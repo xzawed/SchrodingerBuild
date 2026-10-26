@@ -10,6 +10,8 @@
   },
   "dependencies": {
     "@sbuild/crypto": "workspace:*",
+    "jose": "^6.2.13",
+    "otpauth": "^9.5.2",
     "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
