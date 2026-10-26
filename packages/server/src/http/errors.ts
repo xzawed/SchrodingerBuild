@@ -1,0 +1,68 @@
+import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { AuthError } from '../auth/auth-service.js';
+import { KeyDestroyedError, KeyNotFoundError } from '../keys/key-service.js';
+import { UserNotFoundError } from '../users/user-service.js';
+
+export interface ErrorBody {
+  error: string;
+  message?: string;
+}
+
+export class HttpError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+  readonly detail: string | undefined;
+
+  constructor(statusCode: number, code: string, detail?: string) {
+    super(detail ?? code);
+    this.name = 'HttpError';
+    this.statusCode = statusCode;
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+// Fastify's own 4xx errors (bad JSON, wrong content type, ...) carry messages that can quote
+// the request body, so only the status is passed on.
+const CLIENT_ERROR_CODES: Record<number, string> = {
+  400: 'BAD_REQUEST',
+  404: 'NOT_FOUND',
+  405: 'METHOD_NOT_ALLOWED',
+  413: 'PAYLOAD_TOO_LARGE',
+  415: 'UNSUPPORTED_MEDIA_TYPE',
+  429: 'RATE_LIMITED',
+};
+
+function describeZodError(err: z.ZodError): string {
+  return err.issues.map((i) => `${i.path.length > 0 ? i.path.join('.') : 'body'}: ${i.message}`).join('; ');
+}
+
+export function toHttpError(err: unknown): { statusCode: number; body: ErrorBody } {
+  if (err instanceof HttpError) {
+    const body: ErrorBody = { error: err.code };
+    if (err.detail !== undefined) body.message = err.detail;
+    return { statusCode: err.statusCode, body };
+  }
+  if (err instanceof AuthError) return { statusCode: 401, body: { error: err.code } };
+  if (err instanceof z.ZodError) return { statusCode: 400, body: { error: 'BAD_REQUEST', message: describeZodError(err) } };
+  if (err instanceof KeyNotFoundError || err instanceof UserNotFoundError) {
+    return { statusCode: 404, body: { error: 'NOT_FOUND' } };
+  }
+  if (err instanceof KeyDestroyedError) return { statusCode: 410, body: { error: 'KEY_DESTROYED' } };
+  const statusCode = (err as Partial<FastifyError> | null)?.statusCode;
+  if (typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500) {
+    return { statusCode, body: { error: CLIENT_ERROR_CODES[statusCode] ?? 'BAD_REQUEST' } };
+  }
+  return { statusCode: 500, body: { error: 'INTERNAL' } };
+}
+
+export function errorHandler(err: unknown, req: FastifyRequest, reply: FastifyReply): void {
+  const { statusCode, body } = toHttpError(err);
+  if (statusCode >= 500) {
+    // pg errors can reference the client, which holds the connection password: log a few fields only.
+    const e = err as Partial<Error> & { code?: unknown };
+    req.log.error({ errName: e?.name, errCode: e?.code, errStack: e?.stack }, 'request failed');
+  }
+  void reply.code(statusCode).send(body);
+}

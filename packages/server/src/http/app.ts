@@ -1,0 +1,45 @@
+import rateLimit from '@fastify/rate-limit';
+import Fastify, { type FastifyInstance } from 'fastify';
+import type { AppDeps } from '../deps.js';
+import { registerAuth } from './auth-plugin.js';
+import { errorHandler, HttpError } from './errors.js';
+import { registerAuthRoutes } from './routes/auth.js';
+
+export interface BuildAppOptions {
+  logger?: false | { level?: string; stream?: { write(line: string): void } };
+}
+
+const LOG_REDACT = ['req.headers.authorization', 'req.headers.cookie', 'req.body', 'body'];
+
+export async function buildApp(deps: AppDeps, opts: BuildAppOptions = {}): Promise<FastifyInstance> {
+  const { config, pool } = deps;
+  const logger = opts.logger ?? { level: 'info' };
+  const app = Fastify({
+    trustProxy: config.trustProxy,
+    logger: logger && { ...logger, redact: { paths: LOG_REDACT, censor: '[redacted]' } },
+  });
+
+  app.setErrorHandler(errorHandler);
+  app.setNotFoundHandler((_req, reply) => {
+    void reply.code(404).send({ error: 'NOT_FOUND' });
+  });
+
+  if (config.requireHttps) {
+    app.addHook('onRequest', async (req) => {
+      if (req.routeOptions.url !== '/healthz' && req.protocol !== 'https') {
+        throw new HttpError(400, 'HTTPS_REQUIRED');
+      }
+    });
+  }
+
+  await app.register(rateLimit, { global: false });
+  registerAuth(app, deps.authService);
+
+  app.get('/healthz', async () => {
+    await pool.query('SELECT 1');
+    return { ok: true };
+  });
+  registerAuthRoutes(app, deps);
+
+  return app;
+}

@@ -1,0 +1,260 @@
+import { randomBytes } from 'node:crypto';
+import { afterEach, describe, expect, test } from 'vitest';
+import { createTestApp, totpCode, type TestApp } from './helpers/app.js';
+
+const TOKEN_PAIR_KEYS = ['accessExpiresAt', 'accessToken', 'refreshExpiresAt', 'refreshToken'];
+
+describe('HTTP auth', () => {
+  let t: TestApp | undefined;
+
+  afterEach(async () => {
+    await t?.drop();
+    t = undefined;
+  });
+
+  async function start(opts?: Parameters<typeof createTestApp>[0]): Promise<TestApp> {
+    t = await createTestApp(opts);
+    return t;
+  }
+
+  const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+
+  test('GET /healthz returns ok', async () => {
+    const { app } = await start();
+    const res = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+  });
+
+  test('login → /me returns user without password_hash or totp fields', async () => {
+    const { app, deps, createUser } = await start();
+    const user = await createUser('developer', 'Dev@Test.local');
+
+    const login = await app.inject({
+      method: 'POST',
+      url: '/auth/login',
+      headers: { 'x-schrodinger-client': 'cli' },
+      payload: { email: 'dev@test.local', password: user.password, totp: totpCode(user.totpSecret) },
+    });
+    expect(login.statusCode).toBe(200);
+    const pair = login.json();
+    expect(Object.keys(pair).sort()).toEqual(TOKEN_PAIR_KEYS);
+
+    const me = await app.inject({ method: 'GET', url: '/me', headers: bearer(pair.accessToken) });
+    expect(me.statusCode).toBe(200);
+    expect(me.json()).toEqual({ id: user.id, email: 'dev@test.local', role: 'developer' });
+
+    await app.inject({
+      method: 'POST',
+      url: '/auth/login',
+      headers: { 'x-schrodinger-client': 'evil<script>' },
+      payload: { email: 'dev@test.local', password: 'wrong password!', totp: '000000' },
+    });
+    const { rows } = await deps.pool.query('SELECT result, ip, client FROM audit_log WHERE action = $1 ORDER BY id', [
+      'login',
+    ]);
+    expect(rows).toEqual([
+      { result: 'ok', ip: '127.0.0.1', client: 'cli' },
+      { result: 'denied', ip: '127.0.0.1', client: 'unknown' },
+    ]);
+  });
+
+  test('login with bad body returns 400 BAD_REQUEST', async () => {
+    const { app } = await start();
+    const secret = 'super-secret-password-value';
+    const bodies = [
+      { payload: { email: 'a@test.local', password: secret } },
+      { payload: { email: 'a@test.local', password: secret, totp: 123456 } },
+      { payload: { email: ['a@test.local'], password: secret, totp: '123456' } },
+      { payload: `{"email":"a@test.local","password":"${secret}"`, headers: { 'content-type': 'application/json' } },
+      { payload: undefined },
+    ];
+    for (const body of bodies) {
+      const res = await app.inject({ method: 'POST', url: '/auth/login', ...body });
+      expect(res.statusCode).toBe(400);
+      const json = res.json();
+      expect(json.error).toBe('BAD_REQUEST');
+      expect(Object.keys(json).every((k) => k === 'error' || k === 'message')).toBe(true);
+      expect(res.body).not.toContain(secret);
+    }
+  });
+
+  test('11th login attempt in a minute returns 429', async () => {
+    const { app } = await start({ config: { loginRateLimitPerMin: 10 } });
+    const attempt = (remoteAddress?: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/auth/login',
+        remoteAddress,
+        payload: { email: 'nobody@test.local', password: 'not the password', totp: '123456' },
+      });
+
+    for (let i = 0; i < 10; i++) {
+      const res = await attempt();
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toEqual({ error: 'INVALID_CREDENTIALS' });
+    }
+    const limited = await attempt();
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json()).toEqual({ error: 'RATE_LIMITED' });
+
+    expect((await attempt('203.0.113.9')).statusCode).toBe(401);
+  });
+
+  test('refresh and reuse flow over HTTP', async () => {
+    const { app, createUser, loginAs } = await start();
+    const user = await createUser('admin');
+    const p1 = await loginAs(user);
+    const refresh = (refreshToken: string) =>
+      app.inject({ method: 'POST', url: '/auth/refresh', payload: { refreshToken } });
+
+    const r2 = await refresh(p1.refreshToken);
+    expect(r2.statusCode).toBe(200);
+    const p2 = r2.json();
+    expect(Object.keys(p2).sort()).toEqual(TOKEN_PAIR_KEYS);
+    expect(p2.refreshToken).not.toBe(p1.refreshToken);
+    expect(p2.refreshExpiresAt).toBe(p1.refreshExpiresAt);
+    expect((await app.inject({ method: 'GET', url: '/me', headers: bearer(p2.accessToken) })).statusCode).toBe(200);
+
+    const reused = await refresh(p1.refreshToken);
+    expect(reused.statusCode).toBe(401);
+    expect(reused.json()).toEqual({ error: 'REFRESH_REUSED' });
+    const afterReuse = await refresh(p2.refreshToken);
+    expect(afterReuse.statusCode).toBe(401);
+    expect(afterReuse.json()).toEqual({ error: 'REFRESH_REUSED' });
+
+    const unknown = await refresh(randomBytes(32).toString('base64url'));
+    expect(unknown.statusCode).toBe(401);
+    expect(unknown.json()).toEqual({ error: 'INVALID_TOKEN' });
+
+    const bad = await app.inject({ method: 'POST', url: '/auth/refresh', payload: {} });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json()).toMatchObject({ error: 'BAD_REQUEST' });
+  });
+
+  test('logout makes refresh token unusable', async () => {
+    const { app, createUser, loginAs } = await start();
+    const pair = await loginAs(await createUser('developer'));
+
+    const logout = await app.inject({ method: 'POST', url: '/auth/logout', payload: { refreshToken: pair.refreshToken } });
+    expect(logout.statusCode).toBe(204);
+    expect(logout.body).toBe('');
+
+    const refresh = await app.inject({ method: 'POST', url: '/auth/refresh', payload: { refreshToken: pair.refreshToken } });
+    expect(refresh.statusCode).toBe(401);
+    expect(refresh.json()).toEqual({ error: 'INVALID_TOKEN' });
+
+    const unknown = await app.inject({
+      method: 'POST',
+      url: '/auth/logout',
+      payload: { refreshToken: randomBytes(32).toString('base64url') },
+    });
+    expect(unknown.statusCode).toBe(204);
+  });
+
+  test('/me with missing or garbage bearer returns 401', async () => {
+    const { app, deps, createUser, loginAs } = await start();
+    const user = await createUser('developer');
+    const pair = await loginAs(user);
+
+    const headerSets = [{}, bearer('garbage'), { authorization: 'Bearer ' }, { authorization: `Basic ${pair.accessToken}` }];
+    for (const headers of headerSets) {
+      const res = await app.inject({ method: 'GET', url: '/me', headers });
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toEqual({ error: 'INVALID_TOKEN' });
+    }
+
+    await deps.pool.query('UPDATE users SET disabled_at = now() WHERE id = $1', [user.id]);
+    const disabled = await app.inject({ method: 'GET', url: '/me', headers: bearer(pair.accessToken) });
+    expect(disabled.statusCode).toBe(401);
+    expect(disabled.json()).toEqual({ error: 'USER_DISABLED' });
+  });
+
+  test('requireAdmin returns 401 without a user and 403 for developers', async () => {
+    const { app, createUser, loginAs } = await start();
+    app.get('/admin-probe', { preHandler: app.requireAdmin }, async () => ({ ok: true }));
+    const dev = await loginAs(await createUser('developer'));
+    const admin = await loginAs(await createUser('admin'));
+
+    const anonymous = await app.inject({ method: 'GET', url: '/admin-probe' });
+    expect(anonymous.statusCode).toBe(401);
+    expect(anonymous.json()).toEqual({ error: 'INVALID_TOKEN' });
+    const forbidden = await app.inject({ method: 'GET', url: '/admin-probe', headers: bearer(dev.accessToken) });
+    expect(forbidden.statusCode).toBe(403);
+    expect(forbidden.json()).toEqual({ error: 'FORBIDDEN' });
+    const allowed = await app.inject({ method: 'GET', url: '/admin-probe', headers: bearer(admin.accessToken) });
+    expect(allowed.statusCode).toBe(200);
+  });
+
+  test('requireHttps rejects plain http but allows x-forwarded-proto https', async () => {
+    const { app, createUser } = await start({ config: { requireHttps: true, trustProxy: true } });
+    const user = await createUser('developer');
+    const login = (headers: Record<string, string>) =>
+      app.inject({
+        method: 'POST',
+        url: '/auth/login',
+        headers,
+        payload: { email: user.email, password: user.password, totp: totpCode(user.totpSecret) },
+      });
+
+    const plain = await login({});
+    expect(plain.statusCode).toBe(400);
+    expect(plain.json()).toEqual({ error: 'HTTPS_REQUIRED' });
+    const me = await app.inject({ method: 'GET', url: '/me' });
+    expect(me.statusCode).toBe(400);
+    expect(me.json()).toEqual({ error: 'HTTPS_REQUIRED' });
+
+    const health = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(health.statusCode).toBe(200);
+
+    const forwarded = await login({ 'x-forwarded-proto': 'https' });
+    expect(forwarded.statusCode).toBe(200);
+  });
+
+  test('requireHttps ignores x-forwarded-proto when the proxy is not trusted', async () => {
+    const { app } = await start({ config: { requireHttps: true, trustProxy: false } });
+    const res = await app.inject({ method: 'GET', url: '/me', headers: { 'x-forwarded-proto': 'https' } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: 'HTTPS_REQUIRED' });
+  });
+
+  test('500 errors do not leak internal messages', async () => {
+    const { app, deps, createUser, loginAs } = await start();
+    const pair = await loginAs(await createUser('developer'));
+    await deps.pool.query('ALTER TABLE users RENAME TO users_moved');
+
+    const res = await app.inject({ method: 'GET', url: '/me', headers: bearer(pair.accessToken) });
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: 'INTERNAL' });
+  });
+
+  test('unknown routes return 404 NOT_FOUND', async () => {
+    const { app } = await start();
+    const res = await app.inject({ method: 'GET', url: '/nope' });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: 'NOT_FOUND' });
+  });
+
+  test('logs contain no passwords, tokens or TOTP codes', async () => {
+    const lines: string[] = [];
+    const { app, createUser } = await start({ logger: { level: 'trace', stream: { write: (l) => lines.push(l) } } });
+    const user = await createUser('developer');
+    const code = totpCode(user.totpSecret);
+
+    const login = await app.inject({
+      method: 'POST',
+      url: '/auth/login',
+      payload: { email: user.email, password: user.password, totp: code },
+    });
+    const pair = login.json();
+    await app.inject({ method: 'GET', url: '/me', headers: bearer(pair.accessToken) });
+    await app.inject({ method: 'POST', url: '/auth/refresh', payload: { refreshToken: pair.refreshToken } });
+    await app.inject({ method: 'GET', url: '/nope', headers: bearer(pair.accessToken) });
+
+    const log = lines.join('');
+    expect(lines.length).toBeGreaterThan(0);
+    for (const secret of [user.password, pair.accessToken, pair.refreshToken, `"${code}"`, user.totpSecret]) {
+      expect(log).not.toContain(secret);
+    }
+  });
+});
