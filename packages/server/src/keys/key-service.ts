@@ -1,13 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { DecryptionError, generateKey, unwrapKey, wrapKey, zeroize } from '@sbuild/crypto';
 import type pg from 'pg';
+import type { AuditService } from '../audit/audit-service.js';
 import { withTx } from '../db/pool.js';
+import type { AuditActor } from '../projects/project-service.js';
 import type { KeyProvider } from './key-provider.js';
 
 export class RootKeyMismatchError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'RootKeyMismatchError';
+  }
+}
+
+export class UnknownRootKeyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnknownRootKeyError';
   }
 }
 
@@ -86,10 +95,12 @@ async function lockProject(c: pg.PoolClient, projectId: string): Promise<void> {
 export class KeyService {
   readonly #pool: pg.Pool;
   readonly #keys: KeyProvider;
+  readonly #audit: AuditService;
 
-  constructor(pool: pg.Pool, keys: KeyProvider) {
+  constructor(pool: pg.Pool, keys: KeyProvider, audit: AuditService) {
     this.#pool = pool;
     this.#keys = keys;
+    this.#audit = audit;
   }
 
   async verifyOrInit(): Promise<void> {
@@ -106,13 +117,14 @@ export class KeyService {
       } finally {
         zeroize(master.key);
       }
+      await this.#audit.record({ action: 'master_key.create', result: 'ok', detail: { masterKeyId: master.id } }, c);
     });
   }
 
-  async rotateMasterKey(): Promise<{ masterKeyId: string; rewrapped: number }> {
+  async rotateMasterKey(actor: AuditActor = {}): Promise<{ masterKeyId: string; rewrapped: number }> {
     return withTx(this.#pool, async (c) => {
       await lockMaster(c);
-      return this.#rotateLocked(c);
+      return this.#rotateLocked(c, actor, 'admin');
     });
   }
 
@@ -124,7 +136,7 @@ export class KeyService {
       );
       if (rows.length === 0) throw new KeyNotFoundError('no current master key; run verifyOrInit first');
       if (now.getTime() - rows[0]!.created_at.getTime() < maxAgeDays * DAY_MS) return false;
-      await this.#rotateLocked(c);
+      await this.#rotateLocked(c, {}, 'scheduler');
       return true;
     });
   }
@@ -235,6 +247,20 @@ export class KeyService {
     return unwrapKey(root.key, wrapped, secretContext(context));
   }
 
+  assertSealedRootKeysKnown(sealed: Buffer[]): void {
+    const unknown = new Set<string>();
+    for (const s of sealed) {
+      const { rootKeyId } = parseSealed(s);
+      if (!this.#keys.byId(rootKeyId)) unknown.add(rootKeyId);
+    }
+    if (unknown.size > 0) {
+      throw new UnknownRootKeyError(
+        `secrets are sealed under unknown root key id(s) ${[...unknown].join(', ')}; ` +
+          'keep ROOT_KEY_PREVIOUS set until POST /admin/root-key/rewrap has returned',
+      );
+    }
+  }
+
   // Returns undefined when the secret is already sealed under the current root key.
   resealSecret(context: string, sealed: Buffer): Buffer | undefined {
     if (parseSealed(sealed).rootKeyId === this.#keys.current().id) return undefined;
@@ -246,7 +272,11 @@ export class KeyService {
     }
   }
 
-  async #rotateLocked(c: pg.PoolClient): Promise<{ masterKeyId: string; rewrapped: number }> {
+  async #rotateLocked(
+    c: pg.PoolClient,
+    actor: AuditActor,
+    via: 'admin' | 'scheduler',
+  ): Promise<{ masterKeyId: string; rewrapped: number }> {
     const oldRow = await this.#selectCurrentMaster(c);
     if (!oldRow) throw new KeyNotFoundError('no current master key; run verifyOrInit first');
     const oldMaster = this.#unwrapMaster(oldRow);
@@ -275,7 +305,9 @@ export class KeyService {
           zeroize(dek);
         }
       }
-      return { masterKeyId: newMaster.id, rewrapped: rows.length };
+      const result = { masterKeyId: newMaster.id, rewrapped: rows.length };
+      await this.#audit.record({ ...actor, action: 'master_key.rotate', result: 'ok', detail: { ...result, via } }, c);
+      return result;
     } finally {
       zeroize(oldMaster.key);
       zeroize(newMaster.key);

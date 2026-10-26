@@ -43,6 +43,16 @@ describe('migrate', () => {
     );
   });
 
+  test('refresh_tokens is indexed by user_id and family_id', async () => {
+    db = await createTestDb();
+    const { rows } = await db.pool.query<{ indexdef: string }>(
+      `SELECT indexdef FROM pg_indexes WHERE tablename = 'refresh_tokens' ORDER BY indexname`,
+    );
+    const defs = rows.map((r) => r.indexdef);
+    expect(defs.some((d) => /\(user_id\)$/.test(d))).toBe(true);
+    expect(defs.some((d) => /\(family_id\)$/.test(d))).toBe(true);
+  });
+
   test('only one current master key is allowed', async () => {
     db = await createTestDb();
     await db.pool.query("INSERT INTO master_keys (id, root_key_id) VALUES ($1, 'root-1')", [randomUUID()]);

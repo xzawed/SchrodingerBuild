@@ -13,6 +13,7 @@ const refreshBody = z.object({ refreshToken: z.string().min(1).max(512) });
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
   const { authService, userService, config } = deps;
+  const tokenLimit = { config: { rateLimit: { max: config.tokenRateLimitPerMin, timeWindow: '1 minute' } } };
 
   app.post(
     '/auth/login',
@@ -20,14 +21,14 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
     async (req) => authService.login(loginBody.parse(req.body), requestMeta(req)),
   );
 
-  app.post('/auth/refresh', async (req) => {
+  app.post('/auth/refresh', tokenLimit, async (req) => {
     const { refreshToken } = refreshBody.parse(req.body);
     return authService.refresh(refreshToken, requestMeta(req));
   });
 
-  app.post('/auth/logout', async (req, reply) => {
+  app.post('/auth/logout', tokenLimit, async (req, reply) => {
     const { refreshToken } = refreshBody.parse(req.body);
-    await authService.logout(refreshToken);
+    await authService.logout(refreshToken, requestMeta(req));
     return reply.code(204).send();
   });
 

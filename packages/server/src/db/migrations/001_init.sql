@@ -24,6 +24,8 @@ CREATE TABLE refresh_tokens (
   family_id uuid NOT NULL, token_hash bytea NOT NULL UNIQUE,
   expires_at timestamptz NOT NULL, used_at timestamptz, revoked_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX refresh_tokens_user_id ON refresh_tokens (user_id);
+CREATE INDEX refresh_tokens_family_id ON refresh_tokens (family_id);
 CREATE TABLE build_tokens (
   id uuid PRIMARY KEY, token_hash bytea NOT NULL UNIQUE,
   user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,

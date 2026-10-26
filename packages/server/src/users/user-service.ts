@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { zeroize } from '@sbuild/crypto';
 import type pg from 'pg';
 import type { AuditService } from '../audit/audit-service.js';
 import type { AuthService } from '../auth/auth-service.js';
@@ -76,7 +77,13 @@ export class UserService {
     const email = normalizeEmail(input.email);
     const secret = generateTotpSecret();
     const passwordHash = await hashPassword(input.password);
-    const sealed = this.#keys.sealSecret(totpSecretContext(id), Buffer.from(secret, 'utf8'));
+    const plaintext = Buffer.from(secret, 'utf8');
+    let sealed: Buffer;
+    try {
+      sealed = this.#keys.sealSecret(totpSecretContext(id), plaintext);
+    } finally {
+      zeroize(plaintext);
+    }
     await this.#pool
       .query('INSERT INTO users (id, email, password_hash, totp_secret_enc, role) VALUES ($1, $2, $3, $4, $5)', [
         id,
@@ -150,6 +157,12 @@ export class UserService {
       );
       return { rotatedProjects };
     });
+  }
+
+  // Run at startup: otherwise a dropped ROOT_KEY_PREVIOUS only surfaces as failed logins.
+  async verifySealedSecrets(): Promise<void> {
+    const { rows } = await this.#pool.query<{ totp_secret_enc: Buffer }>('SELECT totp_secret_enc FROM users');
+    this.#keys.assertSealedRootKeysKnown(rows.map((r) => r.totp_secret_enc));
   }
 
   async resealSecrets(): Promise<number> {

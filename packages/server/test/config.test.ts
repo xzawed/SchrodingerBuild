@@ -14,6 +14,7 @@ describe('loadConfig', () => {
       requireHttps: false,
       trustProxy: false,
       loginRateLimitPerMin: 10,
+      tokenRateLimitPerMin: 60,
     });
   });
 
@@ -29,6 +30,7 @@ describe('loadConfig', () => {
       REQUIRE_HTTPS: 'true',
       TRUST_PROXY: 'true',
       LOGIN_RATE_LIMIT_PER_MIN: '5',
+      TOKEN_RATE_LIMIT_PER_MIN: '20',
     });
     expect(config).toEqual({
       databaseUrl: 'postgres://x',
@@ -41,7 +43,16 @@ describe('loadConfig', () => {
       requireHttps: true,
       trustProxy: true,
       loginRateLimitPerMin: 5,
+      tokenRateLimitPerMin: 20,
     });
+  });
+
+  test('rejects a non-positive TOKEN_RATE_LIMIT_PER_MIN naming the variable', () => {
+    for (const TOKEN_RATE_LIMIT_PER_MIN of ['0', '-1', 'abc', '']) {
+      expect(() => loadConfig({ DATABASE_URL: 'postgres://x', TOKEN_RATE_LIMIT_PER_MIN })).toThrow(
+        /TOKEN_RATE_LIMIT_PER_MIN/,
+      );
+    }
   });
 
   test('rejects missing DATABASE_URL naming the variable', () => {

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Secret, TOTP } from 'otpauth';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { AuditService } from '../src/audit/audit-service.js';
 import { AuthService } from '../src/auth/auth-service.js';
 import { TokenService } from '../src/auth/token-service.js';
@@ -78,13 +78,14 @@ describe('TokenService', () => {
 
 describe('AuthService', () => {
   let db: TestDb;
+  let keys: KeyService;
   let users: UserService;
   let auth: AuthService;
 
   beforeEach(async () => {
     db = await createTestDb();
-    const keys = new KeyService(db.pool, provider);
     const audit = new AuditService(db.pool);
+    keys = new KeyService(db.pool, provider, audit);
     users = new UserService(db.pool, keys, audit);
     auth = new AuthService(db.pool, keys, new TokenService(provider, ACCESS_TTL), audit, {
       refreshTokenTtlSec: REFRESH_TTL,
@@ -153,6 +154,21 @@ describe('AuthService', () => {
       [null, 'login', 'denied', { reason: 'unknown_email' }],
     ]);
     expect(await db.pool.query('SELECT 1 FROM refresh_tokens')).toMatchObject({ rowCount: 0 });
+  });
+
+  test('login zeroizes the opened TOTP secret, also when the code is wrong', async () => {
+    const user = await createUser();
+    const opened = vi.spyOn(keys, 'openSecret');
+    await auth.login({ email: 'admin@x.com', password: PASSWORD, totp: totpCode(user.secret) }, {});
+    await expect(
+      auth.login({ email: 'admin@x.com', password: PASSWORD, totp: wrongTotpCode(user.secret) }, {}),
+    ).rejects.toMatchObject({ code: 'INVALID_CREDENTIALS' });
+
+    expect(opened).toHaveBeenCalledTimes(2);
+    for (const r of opened.mock.results) {
+      expect(r.type).toBe('return');
+      expect((r.value as Buffer).every((b) => b === 0)).toBe(true);
+    }
   });
 
   test('login rejects reused totp code', async () => {
@@ -312,7 +328,7 @@ describe('AuthService', () => {
     const [rotation, logout] = await raceBehindRowLock(
       p1.refreshToken,
       () => auth.refresh(p1.refreshToken, {}),
-      () => auth.logout(p1.refreshToken),
+      () => auth.logout(p1.refreshToken, {}),
     );
 
     expect(rotation.status).toBe('fulfilled');
@@ -373,11 +389,11 @@ describe('AuthService', () => {
     const user = await createUser();
     const p1 = await auth.login({ email: 'admin@x.com', password: PASSWORD, totp: totpCode(user.secret) }, {});
     const p2 = await auth.refresh(p1.refreshToken, {});
-    await auth.logout(p2.refreshToken);
+    await auth.logout(p2.refreshToken, META);
     await expect(auth.refresh(p2.refreshToken, {})).rejects.toMatchObject({ code: 'INVALID_TOKEN' });
-    await auth.logout(randomBytes(32).toString('base64url'));
+    await auth.logout(randomBytes(32).toString('base64url'), META);
     expect((await auditRows()).filter((r) => r.action === 'logout')).toEqual([
-      { user_id: user.id, action: 'logout', result: 'ok', ip: null, client: null, detail: {} },
+      { user_id: user.id, action: 'logout', result: 'ok', ip: META.ip, client: META.client, detail: {} },
     ]);
   });
 

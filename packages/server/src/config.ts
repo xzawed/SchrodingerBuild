@@ -12,6 +12,7 @@ export interface Config {
   requireHttps: boolean;
   trustProxy: boolean | number | string[];
   loginRateLimitPerMin: number;
+  tokenRateLimitPerMin: number;
 }
 
 const positiveInt = (def: number, max = Number.MAX_SAFE_INTEGER) =>
@@ -64,6 +65,7 @@ const envSchema = z.object({
   REQUIRE_HTTPS: bool(false),
   TRUST_PROXY: trustProxy,
   LOGIN_RATE_LIMIT_PER_MIN: positiveInt(10),
+  TOKEN_RATE_LIMIT_PER_MIN: positiveInt(60),
 });
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
@@ -84,5 +86,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     requireHttps: e.REQUIRE_HTTPS,
     trustProxy: e.TRUST_PROXY,
     loginRateLimitPerMin: e.LOGIN_RATE_LIMIT_PER_MIN,
+    tokenRateLimitPerMin: e.TOKEN_RATE_LIMIT_PER_MIN,
   };
 }

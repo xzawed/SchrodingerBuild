@@ -370,8 +370,22 @@ describe('HTTP admin API', () => {
       'SELECT count(*) FILTER (WHERE retired_at IS NULL)::int AS current, count(*)::int AS total FROM master_keys',
     );
     expect(rows[0]).toEqual({ current: 1, total: 2 });
-    const { rows: audit } = await pool.query(`SELECT user_id, detail FROM audit_log WHERE action = 'master_key.rotate'`);
-    expect(audit).toEqual([{ user_id: f.admin.id, detail: { masterKeyId: expect.any(String), rewrapped: 3 } }]);
+    const { rows: audit } = await pool.query(
+      `SELECT user_id, ip, detail, detail::text AS raw FROM audit_log WHERE action = 'master_key.rotate'`,
+    );
+    const { rows: current } = await pool.query('SELECT id FROM master_keys WHERE retired_at IS NULL');
+    expect(audit).toEqual([
+      {
+        user_id: f.admin.id,
+        ip: '127.0.0.1',
+        detail: { masterKeyId: current[0].id, rewrapped: 3, via: 'admin' },
+        raw: expect.any(String),
+      },
+    ]);
+    for (const k of after) {
+      expect(audit[0].raw).not.toContain(k.key.toString('hex'));
+      expect(audit[0].raw).not.toContain(k.key.toString('base64'));
+    }
   });
 
   test('root-key rewrap reseals TOTP secrets so the previous root key can be dropped', async () => {

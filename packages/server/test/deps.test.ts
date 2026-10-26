@@ -1,0 +1,48 @@
+import { randomBytes } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { loadConfig, type Config } from '../src/config.js';
+import { createDeps, type AppDeps } from '../src/deps.js';
+import { EnvKeyProvider } from '../src/keys/key-provider.js';
+import { createTestDb } from './helpers/db.js';
+
+const rootA = { id: 'root-a', key: randomBytes(32) };
+const rootB = { id: 'root-b', key: randomBytes(32) };
+
+describe('createDeps', () => {
+  let drop: () => Promise<void>;
+  let config: Config;
+  let opened: AppDeps[];
+
+  beforeEach(async () => {
+    opened = [];
+    const db = await createTestDb({ migrate: false });
+    drop = db.drop;
+    config = loadConfig({ DATABASE_URL: db.url });
+  });
+
+  afterEach(async () => {
+    for (const deps of opened) await deps.pool.end();
+    await drop();
+  });
+
+  async function open(keys: EnvKeyProvider): Promise<AppDeps> {
+    const deps = await createDeps(config, keys);
+    opened.push(deps);
+    return deps;
+  }
+
+  test('fails fast when a TOTP secret is sealed under a root key the provider cannot open', async () => {
+    const a = await open(new EnvKeyProvider(rootA));
+    await a.userService.create({ email: 'dev@x.com', password: 'long enough password', role: 'developer' });
+    const rotated = await open(new EnvKeyProvider(rootB, rootA));
+    expect(await rotated.keyService.rewrapMasterKeysWithCurrentRoot()).toBe(1);
+
+    const err: unknown = await createDeps(config, new EnvKeyProvider(rootB)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).name).toBe('UnknownRootKeyError');
+    expect((err as Error).message).toContain(rootA.id);
+    expect((err as Error).message).not.toContain(rootA.key.toString('base64'));
+
+    await expect(open(new EnvKeyProvider(rootB, rootA))).resolves.toBeDefined();
+  });
+});

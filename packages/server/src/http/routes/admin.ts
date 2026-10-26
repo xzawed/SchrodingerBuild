@@ -104,8 +104,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
   });
 
   app.post('/admin/master-key/rotate', admin, async (req) => {
-    const { masterKeyId, rewrapped } = await keyService.rotateMasterKey();
-    await audit.record({ ...actorOf(req), action: 'master_key.rotate', result: 'ok', detail: { masterKeyId, rewrapped } });
+    const { rewrapped } = await keyService.rotateMasterKey(actorOf(req));
     return { rewrapped };
   });
 

@@ -36,7 +36,12 @@ export async function createTestApp(
   let deps: AppDeps | undefined;
   let app: FastifyInstance | undefined;
   try {
-    const config: Config = { ...loadConfig({ DATABASE_URL: db.url }), loginRateLimitPerMin: 1000, ...opts.config };
+    const config: Config = {
+      ...loadConfig({ DATABASE_URL: db.url }),
+      loginRateLimitPerMin: 1000,
+      tokenRateLimitPerMin: 1000,
+      ...opts.config,
+    };
     deps = await createDeps(config, opts.keys ?? new EnvKeyProvider({ id: 'test-root', key: randomBytes(32) }));
     app = await buildApp(deps, { logger: opts.logger ?? false });
   } catch (err) {

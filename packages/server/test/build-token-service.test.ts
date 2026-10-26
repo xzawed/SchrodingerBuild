@@ -18,9 +18,10 @@ describe('BuildTokenService', () => {
 
   beforeEach(async () => {
     db = await createTestDb();
-    const keys = new KeyService(db.pool, new EnvKeyProvider({ id: 'root', key: randomBytes(32) }));
+    const audit = new AuditService(db.pool);
+    const keys = new KeyService(db.pool, new EnvKeyProvider({ id: 'root', key: randomBytes(32) }), audit);
     await keys.verifyOrInit();
-    projects = new ProjectService(db.pool, keys, new AuditService(db.pool));
+    projects = new ProjectService(db.pool, keys, audit);
     svc = new BuildTokenService(db.pool, 300);
     userId = randomUUID();
     await db.pool.query(

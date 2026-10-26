@@ -101,6 +101,33 @@ describe('HTTP auth', () => {
     expect((await attempt('203.0.113.9')).statusCode).toBe(401);
   });
 
+  test('token endpoints return 429 per IP after TOKEN_RATE_LIMIT_PER_MIN and do not audit the 429', async () => {
+    const { app, deps } = await start({ config: { tokenRateLimitPerMin: 3 } });
+    const garbage = randomBytes(32).toString('base64url');
+    const endpoints = [
+      { url: '/auth/refresh', payload: { refreshToken: garbage }, status: 401 },
+      { url: '/auth/logout', payload: { refreshToken: garbage }, status: 204 },
+      { url: '/build-tokens/redeem', payload: { token: garbage }, status: 401 },
+    ];
+    for (const { url, payload, status } of endpoints) {
+      const send = (remoteAddress?: string) => app.inject({ method: 'POST', url, payload, remoteAddress });
+      for (let i = 0; i < 3; i++) expect((await send()).statusCode, url).toBe(status);
+      const limited = await send();
+      expect(limited.statusCode, url).toBe(429);
+      expect(limited.json()).toEqual({ error: 'RATE_LIMITED' });
+      expect((await send('203.0.113.9')).statusCode, url).toBe(status);
+    }
+
+    const { rows } = await deps.pool.query(
+      `SELECT action, count(*)::int AS n FROM audit_log
+        WHERE action IN ('refresh', 'logout', 'build_token.redeem') GROUP BY action ORDER BY action`,
+    );
+    expect(rows).toEqual([
+      { action: 'build_token.redeem', n: 4 },
+      { action: 'refresh', n: 4 },
+    ]);
+  });
+
   const spoofedLogin = (app: TestApp['app'], i: number) =>
     app.inject({
       method: 'POST',
@@ -116,14 +143,14 @@ describe('HTTP auth', () => {
     const statuses: number[] = [];
     for (let i = 0; i < 11; i++) statuses.push((await spoofedLogin(app, i)).statusCode);
     expect(statuses).toEqual([...Array<number>(10).fill(401), 429]);
-    const { rows } = await deps.pool.query('SELECT DISTINCT ip FROM audit_log');
+    const { rows } = await deps.pool.query(`SELECT DISTINCT ip FROM audit_log WHERE action = 'login'`);
     expect(rows).toEqual([{ ip: '198.51.100.1' }]);
   });
 
   test('with trustProxy 1 the X-Forwarded-For client address is the rate-limit key', async () => {
     const { app, deps } = await start({ config: { loginRateLimitPerMin: 10, trustProxy: 1 } });
     for (let i = 0; i < 11; i++) expect((await spoofedLogin(app, i)).statusCode).toBe(401);
-    const { rows } = await deps.pool.query<{ ip: string }>('SELECT ip FROM audit_log ORDER BY id');
+    const { rows } = await deps.pool.query<{ ip: string }>(`SELECT ip FROM audit_log WHERE action = 'login' ORDER BY id`);
     expect(rows.map((r) => r.ip)).toEqual(Array.from({ length: 11 }, (_, i) => `203.0.113.${i + 1}`));
   });
 
@@ -159,12 +186,20 @@ describe('HTTP auth', () => {
   });
 
   test('logout makes refresh token unusable', async () => {
-    const { app, createUser, loginAs } = await start();
-    const pair = await loginAs(await createUser('developer'));
+    const { app, deps, createUser, loginAs } = await start();
+    const user = await createUser('developer');
+    const pair = await loginAs(user);
 
-    const logout = await app.inject({ method: 'POST', url: '/auth/logout', payload: { refreshToken: pair.refreshToken } });
+    const logout = await app.inject({
+      method: 'POST',
+      url: '/auth/logout',
+      headers: { 'x-schrodinger-client': 'extension' },
+      payload: { refreshToken: pair.refreshToken },
+    });
     expect(logout.statusCode).toBe(204);
     expect(logout.body).toBe('');
+    const { rows } = await deps.pool.query(`SELECT user_id, result, ip, client FROM audit_log WHERE action = 'logout'`);
+    expect(rows).toEqual([{ user_id: user.id, result: 'ok', ip: '127.0.0.1', client: 'extension' }]);
 
     const refresh = await app.inject({ method: 'POST', url: '/auth/refresh', payload: { refreshToken: pair.refreshToken } });
     expect(refresh.statusCode).toBe(401);
@@ -226,7 +261,7 @@ describe('HTTP auth', () => {
         headers: { 'x-forwarded-for': '203.0.113.66, 192.0.2.10' },
         payload: { email: 'nobody@test.local', password: 'not the password', totp: '123456' },
       });
-      const { rows } = await deps.pool.query('SELECT ip FROM audit_log');
+      const { rows } = await deps.pool.query(`SELECT ip FROM audit_log WHERE action = 'login'`);
       expect(rows, `trustProxy ${trustProxy}`).toEqual([{ ip }]);
       await drop();
       t = undefined;

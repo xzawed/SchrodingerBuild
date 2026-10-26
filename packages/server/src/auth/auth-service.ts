@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { zeroize } from '@sbuild/crypto';
 import type pg from 'pg';
 import type { AuditService } from '../audit/audit-service.js';
 import type { Config } from '../config.js';
@@ -118,8 +119,13 @@ export class AuthService {
     if (!(await verifyPassword(input.password, user.password_hash))) return deny('bad_password', user.id);
     if (user.disabled_at) return deny('disabled', user.id);
 
-    const secret = this.#keys.openSecret(totpSecretContext(user.id), user.totp_secret_enc).toString('utf8');
-    const step = matchTotpStep(secret, input.totp);
+    const secret = this.#keys.openSecret(totpSecretContext(user.id), user.totp_secret_enc);
+    let step: number | null;
+    try {
+      step = matchTotpStep(secret.toString('utf8'), input.totp);
+    } finally {
+      zeroize(secret);
+    }
     if (step === null) return deny('bad_totp', user.id);
 
     const refresh = await withTx(this.#pool, async (c) => {
@@ -161,7 +167,7 @@ export class AuthService {
     return this.#pair(outcome.userId, outcome.role, outcome.refreshToken, outcome.expiresAt);
   }
 
-  async logout(refreshToken: string): Promise<void> {
+  async logout(refreshToken: string, meta: RequestMeta): Promise<void> {
     await withTx(this.#pool, async (c) => {
       const { rows } = await c.query<{ user_id: string; family_id: string }>(
         'SELECT user_id, family_id FROM refresh_tokens WHERE token_hash = $1',
@@ -173,7 +179,10 @@ export class AuthService {
       await c.query('UPDATE refresh_tokens SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL', [
         token.family_id,
       ]);
-      await this.#audit.record({ userId: token.user_id, action: 'logout', result: 'ok' }, c);
+      await this.#audit.record(
+        { userId: token.user_id, action: 'logout', result: 'ok', ip: meta.ip, client: meta.client },
+        c,
+      );
     });
   }
 

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { AuditService } from '../src/audit/audit-service.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { KeyService } from '../src/keys/key-service.js';
 import { startScheduler } from '../src/scheduler.js';
@@ -22,7 +23,7 @@ describe('startScheduler', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     logs.length = 0;
     db = await createTestDb();
-    keys = new KeyService(db.pool, new EnvKeyProvider({ id: 'root-a', key: randomBytes(32) }));
+    keys = new KeyService(db.pool, new EnvKeyProvider({ id: 'root-a', key: randomBytes(32) }), new AuditService(db.pool));
     await keys.verifyOrInit();
   });
 

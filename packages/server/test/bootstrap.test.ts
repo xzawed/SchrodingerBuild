@@ -37,6 +37,10 @@ describe('runBootstrap', () => {
     return rows[0]!.n;
   }
 
+  async function userCreateAudit() {
+    return (await deps.audit.list({ limit: 10 })).filter((e) => e.action === 'user.create');
+  }
+
   test('bootstrap creates first admin and prints otpauth uri', async () => {
     const code = await runBootstrap(
       ['create-admin', '--email', ' Admin@Example.com ', '--password', PASSWORD],
@@ -60,7 +64,7 @@ describe('runBootstrap', () => {
     expect(await verifyPassword(PASSWORD, rows[0].password_hash)).toBe(true);
     expect(await deps.userService.hasAdmin()).toBe(true);
 
-    const audit = await deps.audit.list({ limit: 10 });
+    const audit = await userCreateAudit();
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({
       action: 'user.create',
@@ -92,7 +96,20 @@ describe('runBootstrap', () => {
     expect(code).toBe(1);
     expect(lines).toEqual(['admin already exists']);
     expect(await userCount()).toBe(1);
-    expect(await deps.audit.list({ limit: 10 })).toEqual([]);
+    expect(await userCreateAudit()).toEqual([]);
+  });
+
+  test('bootstrap prints the admin id and otpauth uri before the audit write', async () => {
+    await deps.pool.query('ALTER TABLE audit_log RENAME TO audit_log_moved');
+
+    await expect(
+      runBootstrap(['create-admin', '--email', 'admin@example.com', '--password', PASSWORD], deps, out),
+    ).rejects.toThrow();
+
+    expect(lines).toHaveLength(2);
+    const id = /^admin user id: ([0-9a-f-]{36})$/.exec(lines[0]!)?.[1];
+    expect(await deps.userService.get(id!)).toMatchObject({ email: 'admin@example.com', role: 'admin' });
+    expect(new URL(lines[1]!).protocol).toBe('otpauth:');
   });
 
   test('bootstrap refuses when the only admin is disabled', async () => {

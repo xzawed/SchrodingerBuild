@@ -23,9 +23,10 @@ describe('ProjectService', () => {
 
   beforeEach(async () => {
     db = await createTestDb();
-    keys = new KeyService(db.pool, new EnvKeyProvider({ id: 'root', key: randomBytes(32) }));
+    const audit = new AuditService(db.pool);
+    keys = new KeyService(db.pool, new EnvKeyProvider({ id: 'root', key: randomBytes(32) }), audit);
     await keys.verifyOrInit();
-    svc = new ProjectService(db.pool, keys, new AuditService(db.pool));
+    svc = new ProjectService(db.pool, keys, audit);
   });
 
   afterEach(async () => {

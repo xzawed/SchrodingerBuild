@@ -59,13 +59,14 @@ export async function runBootstrap(argv: string[], deps: AppDeps, out: (line: st
     out('email is taken');
     return 1;
   }
+  // Printed before the audit write: the TOTP secret cannot be recovered once this process exits.
+  out(`admin user id: ${created.id}`);
+  out(created.totpUri);
   await deps.audit.record({
     action: 'user.create',
     result: 'ok',
     detail: { targetUserId: created.id, role: 'admin', via: 'bootstrap' },
   });
-  out(`admin user id: ${created.id}`);
-  out(created.totpUri);
   return 0;
 }
 

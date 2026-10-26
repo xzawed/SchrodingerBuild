@@ -8,9 +8,10 @@ import { requestMeta } from '../auth-plugin.js';
 const redeemBody = z.object({ token: z.string().min(1).max(256) });
 
 export function registerBuildTokenRoutes(app: FastifyInstance, deps: AppDeps): void {
-  const { buildTokenService, keyService, projectService, audit } = deps;
+  const { buildTokenService, keyService, projectService, audit, config } = deps;
+  const tokenLimit = { config: { rateLimit: { max: config.tokenRateLimitPerMin, timeWindow: '1 minute' } } };
 
-  app.post('/build-tokens/redeem', async (req, reply) => {
+  app.post('/build-tokens/redeem', tokenLimit, async (req, reply) => {
     void reply.header('cache-control', 'no-store');
     const { token } = redeemBody.parse(req.body);
     const meta = requestMeta(req);

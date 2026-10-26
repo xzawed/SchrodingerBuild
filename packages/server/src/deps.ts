@@ -26,16 +26,18 @@ export async function createDeps(config: Config, keys: KeyProvider): Promise<App
   const pool = createPool(config.databaseUrl);
   try {
     await migrate(pool);
-    const keyService = new KeyService(pool, keys);
-    await keyService.verifyOrInit();
     const audit = new AuditService(pool);
+    const keyService = new KeyService(pool, keys, audit);
+    await keyService.verifyOrInit();
+    const userService = new UserService(pool, keyService, audit);
+    await userService.verifySealedSecrets();
     const tokens = new TokenService(keys, config.accessTokenTtlSec);
     return {
       config,
       pool,
       keyService,
       authService: new AuthService(pool, keyService, tokens, audit, config),
-      userService: new UserService(pool, keyService, audit),
+      userService,
       projectService: new ProjectService(pool, keyService, audit),
       buildTokenService: new BuildTokenService(pool, config.buildTokenTtlSec),
       audit,

@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { AuditService } from '../src/audit/audit-service.js';
 import { verifyPassword } from '../src/auth/password.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
@@ -18,8 +18,9 @@ describe('UserService', () => {
 
   beforeEach(async () => {
     db = await createTestDb();
-    keys = new KeyService(db.pool, provider);
-    users = new UserService(db.pool, keys, new AuditService(db.pool));
+    const audit = new AuditService(db.pool);
+    keys = new KeyService(db.pool, provider, audit);
+    users = new UserService(db.pool, keys, audit);
   });
 
   afterEach(async () => {
@@ -41,6 +42,15 @@ describe('UserService', () => {
     expect(await verifyPassword('long enough password', rows[0].password_hash)).toBe(true);
     expect(keys.openSecret(`totp:${id}`, rows[0].totp_secret_enc).toString('utf8')).toBe(secret);
     expect(() => keys.openSecret(`totp:${randomUUID()}`, rows[0].totp_secret_enc)).toThrow();
+  });
+
+  test('create zeroizes the plaintext TOTP secret buffer after sealing', async () => {
+    const seal = vi.spyOn(keys, 'sealSecret');
+    await users.create({ email: 'dev@x.com', password: 'long enough password', role: 'developer' });
+    expect(seal).toHaveBeenCalledTimes(1);
+    const plaintext = seal.mock.calls[0]![1];
+    expect(plaintext.length).toBeGreaterThan(0);
+    expect(plaintext.every((b) => b === 0)).toBe(true);
   });
 
   test('create rejects a duplicate email after normalization', async () => {
