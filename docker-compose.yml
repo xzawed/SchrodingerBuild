@@ -36,8 +36,10 @@ services:
       ROOT_KEY_FILE: /run/secrets/root_key
     secrets:
       - root_key
+    # Loopback only: put a TLS reverse proxy in front (REQUIRE_HTTPS=true, TRUST_PROXY set for it,
+    # see .env.example). Never expose 8080 as plain HTTP on a LAN.
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
 
 secrets:
   root_key:

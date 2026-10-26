@@ -1,8 +1,8 @@
 **/node_modules
 **/dist
-.env
-.env.*
-secrets
+**/.env
+**/.env.*
+**/secrets
 .git
 .worktrees
 .superpowers

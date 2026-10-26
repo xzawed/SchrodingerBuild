@@ -154,7 +154,11 @@ packages/server/
 - Consumes: Task 1의 `aeadEncrypt`, `aeadDecrypt`, `DecryptionError`
 - Produces:
   ```ts
-  // paths.ts — 백슬래시→슬래시, 선행 "./" 제거, 중복 슬래시 축약. 절대 경로·".." 세그먼트는 Error
+  // paths.ts — 정규 상대 경로 (파일 포맷 v1의 일부, 동결):
+  //   1. 제어 문자 U+0000–U+001F, U+007F 포함 시 Error  2. NFC 정규화  3. `\` → `/`
+  //   4. 절대 경로(선행 `/` — `\\server` UNC 포함, 드라이브 문자 `^[A-Za-z]:`)는 Error
+  //   5. `/`로 분할, 빈 세그먼트와 `.` 세그먼트 제거  6. `..` 세그먼트 또는 빈 결과는 Error
+  //   7. `/`로 결합. 대소문자는 그대로
   export function normalizeRelPath(p: string): string;
   // file-format.ts
   export const MAGIC: Buffer;            // Buffer.from('SCHR', 'ascii')
@@ -162,12 +166,12 @@ packages/server/
   export const HEADER_LENGTH = 37;       // 4+1+16+4+12
   export interface FileHeader { formatVersion: number; projectId: string; dekVersion: number; nonce: Buffer }
   export type KeyLookup = (projectId: string, dekVersion: number) => Buffer | undefined;
-  export function isEncrypted(data: Buffer): boolean;  // 길이 ≥4 이고 매직 일치
+  export function isEncrypted(data: Buffer): boolean;  // 길이 ≥ HEADER_LENGTH+16, 매직 일치, 버전 = FORMAT_VERSION. false면 평문으로 취급
   export function parseHeader(data: Buffer): FileHeader; // 길이 < HEADER_LENGTH+16 → MALFORMED, 버전≠1 → UNSUPPORTED_VERSION
   export function encryptFile(p: { key: Buffer; projectId: string; dekVersion: number; relPath: string; plaintext: Buffer }): Buffer;
   export function decryptFile(p: { data: Buffer; relPath: string; getKey: KeyLookup }): { plaintext: Buffer; header: FileHeader };
   ```
-- `projectId`는 UUID 문자열(하이픈 포함, 소문자)이며 16바이트로 직렬화. `dekVersion`은 uint32 big-endian. AAD = `헤더 37바이트 || UTF-8(normalizeRelPath(relPath))`.
+- `projectId`는 UUID 문자열(하이픈 포함, 소문자)이며 16바이트로 직렬화. `dekVersion`은 uint32 big-endian. AAD = `헤더 37바이트 || UTF-8(normalizeRelPath(relPath))`. 레이아웃은 `file-format.test.ts`의 고정 기대값(known-answer) 테스트로 고정한다.
 
 - [ ] **Step 1: 실패하는 테스트 작성**
 
@@ -212,7 +216,8 @@ packages/server/
   export interface Config {
     databaseUrl: string; host: string; port: number;
     accessTokenTtlSec: number; refreshTokenTtlSec: number; buildTokenTtlSec: number;
-    masterKeyRotationDays: number; requireHttps: boolean; trustProxy: boolean; loginRateLimitPerMin: number;
+    masterKeyRotationDays: number; requireHttps: boolean; trustProxy: boolean | number | string[];
+    loginRateLimitPerMin: number; tokenRateLimitPerMin: number;
   }
   export function loadConfig(env: NodeJS.ProcessEnv): Config; // zod 검증, 실패 시 어떤 변수가 틀렸는지 담은 Error
   // db/pool.ts
@@ -223,7 +228,7 @@ packages/server/
   // test/helpers/db.ts — TEST_DATABASE_URL 서버에 무작위 이름 DB를 만들고 마이그레이션
   export function createTestDb(): Promise<{ pool: pg.Pool; url: string; drop: () => Promise<void> }>;
   ```
-- 환경변수 이름과 기본값: `DATABASE_URL`(필수), `HOST=0.0.0.0`, `PORT=8080`, `ACCESS_TOKEN_TTL_SEC=900`, `REFRESH_TOKEN_TTL_SEC=28800`, `BUILD_TOKEN_TTL_SEC=300`, `MASTER_KEY_ROTATION_DAYS=7`, `REQUIRE_HTTPS=false`, `TRUST_PROXY=true`, `LOGIN_RATE_LIMIT_PER_MIN=10`. 루트키 변수는 Task 4.
+- 환경변수 이름과 기본값: `DATABASE_URL`(필수), `HOST=0.0.0.0`, `PORT=8080`, `ACCESS_TOKEN_TTL_SEC=900`, `REFRESH_TOKEN_TTL_SEC=28800`, `BUILD_TOKEN_TTL_SEC=300`, `MASTER_KEY_ROTATION_DAYS=7`, `REQUIRE_HTTPS=false`, `TRUST_PROXY=false`(`false` | `true` | 홉 수(0 이상 정수) | 쉼표로 구분한 IP/CIDR 목록 — Fastify `trustProxy`로 전달; Railway·단일 리버스 프록시는 `1`), `LOGIN_RATE_LIMIT_PER_MIN=10`, `TOKEN_RATE_LIMIT_PER_MIN=60`. 루트키 변수는 Task 4.
 - `docker-compose.dev.yml`: `postgres:17`, 사용자/비밀번호/DB `sbuild`, 호스트 포트 `54329`. 테스트 환경변수 `TEST_DATABASE_URL=postgres://sbuild:sbuild@localhost:54329/sbuild`.
 - 마이그레이션 SQL은 빌드 시 `dist/db/migrations`로 복사(빌드 스크립트에 포함).
 
@@ -305,14 +310,15 @@ CREATE INDEX audit_log_at ON audit_log (at DESC);
   export function deriveSubkey(root: RootKey, purpose: string): Buffer; // HKDF-SHA256, 32바이트
   // key-service.ts
   export class RootKeyMismatchError extends Error {}
+  export class UnknownRootKeyError extends Error {}   // 알 수 없는 루트키 ID로 봉인된 시크릿 → 기동 실패
   export class KeyNotFoundError extends Error {}
   export class KeyDestroyedError extends Error {}
   export interface ProjectKey { version: number; key: Buffer; status: 'active' | 'readonly' }
   export class KeyService {
-    constructor(pool: pg.Pool, keys: KeyProvider);
-    verifyOrInit(): Promise<void>;
-    rotateMasterKey(): Promise<{ masterKeyId: string; rewrapped: number }>;
-    rotateMasterKeyIfDue(maxAgeDays: number, now?: Date): Promise<boolean>;
+    constructor(pool: pg.Pool, keys: KeyProvider, audit: AuditService);
+    verifyOrInit(): Promise<void>;                                   // 첫 마스터키 생성 시 master_key.create 감사
+    rotateMasterKey(actor?: AuditActor): Promise<{ masterKeyId: string; rewrapped: number }>; // master_key.rotate, via 'admin'
+    rotateMasterKeyIfDue(maxAgeDays: number, now?: Date): Promise<boolean>;                  // master_key.rotate, via 'scheduler'
     rewrapMasterKeysWithCurrentRoot(): Promise<number>;
     createProjectKey(projectId: string, client?: pg.PoolClient): Promise<number>; // 새 active 버전 반환, 기존 active→readonly
     getProjectKey(projectId: string, version: number): Promise<ProjectKey>;
@@ -392,7 +398,7 @@ CREATE INDEX audit_log_at ON audit_log (at DESC);
     constructor(pool: pg.Pool, keys: KeyService, tokens: TokenService, audit: AuditService, cfg: Pick<Config, 'refreshTokenTtlSec'>);
     login(input: { email: string; password: string; totp: string }, meta: RequestMeta): Promise<TokenPair>;
     refresh(refreshToken: string, meta: RequestMeta): Promise<TokenPair>;
-    logout(refreshToken: string): Promise<void>;          // 해당 계열 전체 revoke
+    logout(refreshToken: string, meta: RequestMeta): Promise<void>; // 해당 계열 전체 revoke, 감사에 ip·client
     revokeAllSessions(userId: string): Promise<number>;
     authenticate(accessToken: string): Promise<AccessClaims>; // JWT 검증 + DB에서 disabled_at 확인
   }
@@ -480,6 +486,7 @@ CREATE INDEX audit_log_at ON audit_log (at DESC);
   - `POST /auth/login` `{email,password,totp}` → `200 TokenPair` / `401 {"error":"INVALID_CREDENTIALS"}`; `@fastify/rate-limit`로 IP당 분당 `loginRateLimitPerMin`회, 초과 시 `429`
   - `POST /auth/refresh` `{refreshToken}` → `200 TokenPair` / `401 {"error":"REFRESH_REUSED" | "INVALID_TOKEN"}`
   - `POST /auth/logout` `{refreshToken}` → `204`
+  - `/auth/refresh`, `/auth/logout`, `/build-tokens/redeem`은 IP당 분당 `tokenRateLimitPerMin`회, 초과 시 `429 {"error":"RATE_LIMITED"}`
   - `GET /me` → `200 {id,email,role}`
 - 에러 응답 형식은 항상 `{"error": "<CODE>", "message"?: string}`. `errors.ts`가 `AuthError`→401, 권한 없음→403(`FORBIDDEN`), `KeyNotFoundError`/미존재→404(`NOT_FOUND`), `KeyDestroyedError`→410(`KEY_DESTROYED`), zod 검증 실패→400(`BAD_REQUEST`) 매핑. 그 외는 500 `INTERNAL`이고 내부 메시지는 노출하지 않는다.
 - `requireHttps=true`면 `x-forwarded-proto`(trustProxy) 또는 실제 프로토콜이 https가 아닌 요청을 `/healthz` 제외 `400 {"error":"HTTPS_REQUIRED"}`.
@@ -526,7 +533,7 @@ CREATE INDEX audit_log_at ON audit_log (at DESC);
     isMember(projectId: string, userId: string): Promise<boolean>;
     listForUser(userId: string): Promise<ProjectSummary[]>;
     get(projectId: string): Promise<ProjectSummary>;
-    completeRekey(projectId: string): Promise<void>;
+    completeRekey(projectId: string, version: number, actor: AuditActor & { userId: string }): Promise<void>; // version ≠ 현재 active → RekeyStaleError
   }
   export class BuildTokenError extends Error { readonly code: 'INVALID' | 'EXPIRED' | 'USED' }
   export class BuildTokenService {
@@ -542,7 +549,7 @@ CREATE INDEX audit_log_at ON audit_log (at DESC);
   - `GET /projects/:id/keys/active` → `200 {"version":n,"key":"<base64>"}`
   - `GET /projects/:id/keys/:version` → `200 {"version":n,"key":"<base64>","status":"active"|"readonly"}` / 404 / 410
   - `POST /projects/:id/build-tokens` → `201 {"token","expiresAt"}`
-  - `POST /projects/:id/rekey-complete` → `204`
+  - `POST /projects/:id/rekey-complete` `{"version":n}` → `204`; `version`이 현재 active DEK 버전이 아니면 `409 {"error":"REKEY_STALE"}` (조건부 UPDATE 한 번으로 원자적)
   - `POST /build-tokens/redeem` `{token}` (**액세스 토큰 불필요** — 컨테이너용) → `200 {"projectId","keys":[{"version","key","status"}]}` / `401 {"error":"BUILD_TOKEN_INVALID"|"BUILD_TOKEN_EXPIRED"|"BUILD_TOKEN_USED"}`
 - 모든 키 반환에 `key.fetch` 또는 `build_token.redeem` 감사 로그(성공·거부 모두).
 - 키 응답에 `Cache-Control: no-store`.
@@ -599,7 +606,7 @@ CREATE INDEX audit_log_at ON audit_log (at DESC);
   - `POST /admin/projects/:id/keys/rotate` → `200 {"version":n}`
   - `POST /admin/projects/:id/keys/:version/destroy` → `204`; active 버전은 `409 {"error":"KEY_ACTIVE"}`
   - `POST /admin/master-key/rotate` → `200 {"rewrapped":n}`
-  - `POST /admin/root-key/rewrap` → `200 {"rewrapped":n}`
+  - `POST /admin/root-key/rewrap` → `200 {"rewrapped":n,"resealed":m}` (마스터키 재wrap + 모든 TOTP 시크릿을 현재 루트키로 재봉인)
   - `GET /admin/audit?limit=100&since=<ISO>` → 최신순 배열, `limit` 최대 1000
 
 - [ ] **Step 1: 실패하는 테스트 작성**
@@ -644,7 +651,7 @@ CREATE INDEX audit_log_at ON audit_log (at DESC);
 - `main.ts`: `loadConfig` → `EnvKeyProvider.fromEnv` → `createDeps`(실패 시 에러 출력 후 `process.exit(1)`) → `buildApp` → `listen({host, port})` → `startScheduler`. SIGTERM/SIGINT에 스케줄러 중지·서버 종료·풀 종료.
 - 부트스트랩: 관리자가 이미 있으면 `"admin already exists"` 출력, exit 1. 성공 시 사용자 ID와 `otpauth://` URI를 출력하고 exit 0.
 - Dockerfile: 멀티 스테이지(`node:22-slim`), pnpm으로 crypto·server 빌드, 런타임 스테이지는 프로덕션 의존성과 `dist`만, 비루트 사용자, `CMD ["node","packages/server/dist/main.js"]`, `EXPOSE 8080`.
-- `docker-compose.yml`: `postgres:17`(볼륨 `pgdata`, healthcheck) + `server`(빌드, `depends_on: condition: service_healthy`, `env_file: .env`, 포트 `8080:8080`). 루트키는 `ROOT_KEY_FILE=/run/secrets/root_key` + compose `secrets`로 주입하는 예시를 제공.
+- `docker-compose.yml`: `postgres:17`(볼륨 `pgdata`, healthcheck) + `server`(빌드, `depends_on: condition: service_healthy`, `env_file: .env`, 포트 `127.0.0.1:8080:8080` — 앞단에 TLS 리버스 프록시를 두고 `REQUIRE_HTTPS=true`·`TRUST_PROXY` 설정, 8080을 평문 HTTP로 LAN에 노출하지 않음). 루트키는 `ROOT_KEY_FILE=/run/secrets/root_key` + compose `secrets`로 주입하는 예시를 제공.
 - `.env.example`: 모든 변수와 기본값, 루트키 생성 명령 주석(`node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`), **"루트키와 DB를 모두 잃으면 모든 소스가 영구히 복구 불가능"** 경고 주석 (spec 9장).
 
 - [ ] **Step 1: 실패하는 테스트 작성**
