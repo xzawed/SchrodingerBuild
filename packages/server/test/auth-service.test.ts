@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { Secret, TOTP } from 'otpauth';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { AuditService } from '../src/audit/audit-service.js';
@@ -146,10 +146,10 @@ describe('AuthService', () => {
     for (const input of attempts) {
       await expect(auth.login(input, META)).rejects.toMatchObject({ name: 'AuthError', code: 'INVALID_CREDENTIALS' });
     }
-    expect((await auditRows()).map((r) => [r.user_id, r.action, r.result, r.detail.reason])).toEqual([
-      [user.id, 'login', 'denied', 'bad_password'],
-      [user.id, 'login', 'denied', 'bad_totp'],
-      [null, 'login', 'denied', 'unknown_email'],
+    expect((await auditRows()).map((r) => [r.user_id, r.action, r.result, r.detail])).toEqual([
+      [user.id, 'login', 'denied', { reason: 'bad_password' }],
+      [user.id, 'login', 'denied', { reason: 'bad_totp' }],
+      [null, 'login', 'denied', { reason: 'unknown_email' }],
     ]);
     expect(await db.pool.query('SELECT 1 FROM refresh_tokens')).toMatchObject({ rowCount: 0 });
   });
@@ -225,6 +225,115 @@ describe('AuthService', () => {
     const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
     expect(rejected.reason).toMatchObject({ code: 'REFRESH_REUSED' });
     expect(await db.pool.query('SELECT 1 FROM refresh_tokens')).toMatchObject({ rowCount: 2 });
+  });
+
+  async function waitForLockWaiters(n: number): Promise<void> {
+    for (let i = 0; i < 400; i++) {
+      const { rows } = await db.pool.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+      );
+      if (rows[0]!.n >= n) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`timed out waiting for ${n} lock waiters`);
+  }
+
+  // Holds the row lock on `token` so `first` is parked mid-rotation; `second` is started only
+  // once `first` waits, then both are released together.
+  async function raceBehindRowLock<A, B>(
+    token: string,
+    first: () => Promise<A>,
+    second: () => Promise<B>,
+  ): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> {
+    const blocker = await db.pool.connect();
+    let open = false;
+    try {
+      await blocker.query('BEGIN');
+      open = true;
+      await blocker.query('SELECT 1 FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE', [
+        createHash('sha256').update(token).digest(),
+      ]);
+      const a = Promise.allSettled([first()]);
+      await waitForLockWaiters(1);
+      const b = Promise.allSettled([second()]);
+      await waitForLockWaiters(2);
+      await blocker.query('COMMIT');
+      open = false;
+      const [[ra], [rb]] = await Promise.all([a, b]);
+      return [ra!, rb!];
+    } finally {
+      if (open) await blocker.query('ROLLBACK');
+      blocker.release();
+    }
+  }
+
+  async function liveTokens(where: string, param: string): Promise<number> {
+    const { rows } = await db.pool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM refresh_tokens WHERE ${where} = $1 AND revoked_at IS NULL`,
+      [param],
+    );
+    return rows[0]!.n;
+  }
+
+  async function familyOf(token: string): Promise<string> {
+    const { rows } = await db.pool.query<{ family_id: string }>(
+      'SELECT family_id FROM refresh_tokens WHERE token_hash = $1',
+      [createHash('sha256').update(token).digest()],
+    );
+    return rows[0]!.family_id;
+  }
+
+  test('reuse detection revokes a token minted by a concurrent rotation of the same family', async () => {
+    const user = await createUser();
+    const p1 = await auth.login({ email: 'admin@x.com', password: PASSWORD, totp: totpCode(user.secret) }, {});
+    const p2 = await auth.refresh(p1.refreshToken, {});
+    const familyId = await familyOf(p1.refreshToken);
+
+    const [rotation, reuse] = await raceBehindRowLock(
+      p2.refreshToken,
+      () => auth.refresh(p2.refreshToken, {}),
+      () => auth.refresh(p1.refreshToken, {}),
+    );
+
+    expect(rotation.status).toBe('fulfilled');
+    expect(reuse).toMatchObject({ status: 'rejected', reason: { code: 'REFRESH_REUSED' } });
+    expect(await liveTokens('family_id', familyId)).toBe(0);
+    const p3 = (rotation as PromiseFulfilledResult<Awaited<ReturnType<AuthService['refresh']>>>).value;
+    await expect(auth.refresh(p3.refreshToken, {})).rejects.toMatchObject({ code: 'REFRESH_REUSED' });
+  });
+
+  test('logout revokes a token minted by a concurrent refresh of the same family', async () => {
+    const user = await createUser();
+    const p1 = await auth.login({ email: 'admin@x.com', password: PASSWORD, totp: totpCode(user.secret) }, {});
+    const familyId = await familyOf(p1.refreshToken);
+
+    const [rotation, logout] = await raceBehindRowLock(
+      p1.refreshToken,
+      () => auth.refresh(p1.refreshToken, {}),
+      () => auth.logout(p1.refreshToken),
+    );
+
+    expect(rotation.status).toBe('fulfilled');
+    expect(logout.status).toBe('fulfilled');
+    expect(await liveTokens('family_id', familyId)).toBe(0);
+    const p2 = (rotation as PromiseFulfilledResult<Awaited<ReturnType<AuthService['refresh']>>>).value;
+    await expect(auth.refresh(p2.refreshToken, {})).rejects.toMatchObject({ code: 'INVALID_TOKEN' });
+  });
+
+  test('revokeAllSessions revokes a token minted by a concurrent refresh', async () => {
+    const user = await createUser();
+    const p1 = await auth.login({ email: 'admin@x.com', password: PASSWORD, totp: totpCode(user.secret) }, {});
+
+    const [rotation, revoked] = await raceBehindRowLock(
+      p1.refreshToken,
+      () => auth.refresh(p1.refreshToken, {}),
+      () => auth.revokeAllSessions(user.id),
+    );
+
+    expect(rotation.status).toBe('fulfilled');
+    expect(revoked).toEqual({ status: 'fulfilled', value: 1 });
+    expect(await liveTokens('user_id', user.id)).toBe(0);
   });
 
   test('refresh fails after absolute expiry', async () => {
@@ -303,9 +412,20 @@ describe('AuthService', () => {
       client: META.client,
       detail: { reason: 'bad_password' },
     });
+    expect(rows[0]!.detail).toEqual({ reason: 'bad_password' });
+
+    await expect(
+      auth.login({ email: attempted, password: attempted, totp: totpCode(user.secret) }, META),
+    ).rejects.toMatchObject({ code: 'INVALID_CREDENTIALS' });
+    expect((await auditRows()).at(-1)).toMatchObject({ user_id: null, detail: { reason: 'unknown_email' } });
+    expect((await auditRows()).at(-1)!.detail).toEqual({ reason: 'unknown_email' });
+
     const { rows: raw } = await db.pool.query('SELECT detail::text AS text FROM audit_log');
-    expect(raw[0].text).not.toContain(attempted);
-    expect(raw[0].text).not.toContain(PASSWORD);
+    for (const r of raw) {
+      expect(r.text).not.toContain(attempted);
+      expect(r.text).not.toContain(PASSWORD);
+      expect(r.text).not.toContain('admin@x.com');
+    }
   });
 
   test('totp secret is not stored in plaintext', async () => {

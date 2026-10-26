@@ -61,6 +61,16 @@ function hashRefreshToken(token: string): Buffer {
   return createHash('sha256').update(token, 'utf8').digest();
 }
 
+// A revoking UPDATE cannot see a token a concurrent rotation inserts after its snapshot, so
+// rotation and revocation serialize on these locks. Lock order: user, then family.
+async function lockUserSessions(c: pg.PoolClient, userId: string): Promise<void> {
+  await c.query(`SELECT pg_advisory_xact_lock(hashtextextended('refresh-user:' || $1, 0))`, [userId]);
+}
+
+async function lockFamily(c: pg.PoolClient, familyId: string): Promise<void> {
+  await c.query(`SELECT pg_advisory_xact_lock(hashtextextended('refresh-family:' || $1, 0))`, [familyId]);
+}
+
 export class AuthService {
   readonly #pool: pg.Pool;
   readonly #keys: KeyService;
@@ -89,8 +99,9 @@ export class AuthService {
         userId,
         action: 'login',
         result: 'denied',
-        ip: meta.ip, client: meta.client,
-        detail: { reason, email },
+        ip: meta.ip,
+        client: meta.client,
+        detail: { reason },
       });
       throw new AuthError('INVALID_CREDENTIALS');
     };
@@ -119,7 +130,10 @@ export class AuthService {
       );
       if (consumed.rowCount === 0) return null;
       const issued = await this.#insertRefreshToken(c, user.id, randomUUID(), { ttlSec: this.#refreshTtlSec });
-      await this.#audit.record({ userId: user.id, action: 'login', result: 'ok', ip: meta.ip, client: meta.client }, c);
+      await this.#audit.record(
+        { userId: user.id, action: 'login', result: 'ok', ip: meta.ip, client: meta.client },
+        c,
+      );
       return issued;
     });
     if (!refresh) return deny('totp_replay', user.id);
@@ -132,9 +146,13 @@ export class AuthService {
     const outcome = await withTx(this.#pool, async (c): Promise<RefreshOutcome> => {
       const result = await this.#rotate(c, tokenHash);
       await this.#audit.record(
-        result.kind === 'ok'
-          ? { userId: result.userId, action: 'refresh', result: 'ok', ip: meta.ip, client: meta.client }
-          : { userId: result.userId, action: 'refresh', result: 'denied', ip: meta.ip, client: meta.client, detail: { reason: result.reason } },
+        {
+          userId: result.userId,
+          action: 'refresh',
+          ip: meta.ip,
+          client: meta.client,
+          ...(result.kind === 'ok' ? { result: 'ok' } : { result: 'denied', detail: { reason: result.reason } }),
+        },
         c,
       );
       return result;
@@ -151,6 +169,7 @@ export class AuthService {
       );
       const token = rows[0];
       if (!token) return;
+      await lockFamily(c, token.family_id);
       await c.query('UPDATE refresh_tokens SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL', [
         token.family_id,
       ]);
@@ -159,13 +178,16 @@ export class AuthService {
   }
 
   async revokeAllSessions(userId: string): Promise<number> {
-    const { rows } = await this.#pool.query<{ live: boolean }>(
-      `UPDATE refresh_tokens SET revoked_at = now()
-        WHERE user_id = $1 AND revoked_at IS NULL
-        RETURNING (used_at IS NULL AND expires_at > now()) AS live`,
-      [userId],
-    );
-    return rows.filter((r) => r.live).length;
+    return withTx(this.#pool, async (c) => {
+      await lockUserSessions(c, userId);
+      const { rows } = await c.query<{ live: boolean }>(
+        `UPDATE refresh_tokens SET revoked_at = now()
+          WHERE user_id = $1 AND revoked_at IS NULL
+          RETURNING (used_at IS NULL AND expires_at > now()) AS live`,
+        [userId],
+      );
+      return rows.filter((r) => r.live).length;
+    });
   }
 
   async authenticate(accessToken: string): Promise<AccessClaims> {
@@ -181,6 +203,14 @@ export class AuthService {
   }
 
   async #rotate(c: pg.PoolClient, tokenHash: Buffer): Promise<RefreshOutcome> {
+    const { rows: owner } = await c.query<{ user_id: string; family_id: string }>(
+      'SELECT user_id, family_id FROM refresh_tokens WHERE token_hash = $1',
+      [tokenHash],
+    );
+    if (!owner[0]) return { kind: 'denied', code: 'INVALID_TOKEN', reason: 'invalid' };
+    await lockUserSessions(c, owner[0].user_id);
+    await lockFamily(c, owner[0].family_id);
+
     const { rows } = await c.query<{ id: string; user_id: string; family_id: string; role: Role }>(
       `UPDATE refresh_tokens rt SET used_at = now()
          FROM users u
@@ -204,7 +234,7 @@ export class AuthService {
       [tokenHash],
     );
     const token = found[0];
-    if (!token) return { kind: 'denied', code: 'INVALID_TOKEN', reason: 'invalid' };
+    if (!token) return { kind: 'denied', code: 'INVALID_TOKEN', userId: owner[0].user_id, reason: 'invalid' };
     if (token.used_at) {
       // Also marking unused members as used makes any later presentation of them report
       // REFRESH_REUSED; a logout revocation leaves used_at NULL and reports INVALID_TOKEN.
