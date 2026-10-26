@@ -17,6 +17,8 @@ const keyParams = projectParams.extend({
     .pipe(z.number().max(2_147_483_647)),
 });
 
+const rekeyCompleteBody = z.object({ version: z.number().int().min(1).max(2_147_483_647) });
+
 const forbidden = (): HttpError => new HttpError(403, 'FORBIDDEN');
 
 export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void {
@@ -65,7 +67,7 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
   }
 
   async function requireMember(req: FastifyRequest, projectId: string): Promise<void> {
-    if (!(await projectService.isMember(projectId, req.user!.userId))) throw forbidden();
+    if (!(await projectService.canAccessKeys(projectId, req.user!.userId))) throw forbidden();
   }
 
   app.get('/projects', auth, async (req) => projectService.listForUser(req.user!.userId));
@@ -113,8 +115,8 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
 
   app.post('/projects/:id/rekey-complete', auth, async (req, reply) => {
     const { id } = projectParams.parse(req.params);
-    await requireMember(req, id);
-    await projectService.completeRekey(id, { userId: req.user!.userId, ...requestMeta(req) });
+    const { version } = rekeyCompleteBody.parse(req.body);
+    await projectService.completeRekey(id, version, { userId: req.user!.userId, ...requestMeta(req) });
     return reply.code(204).send();
   });
 }

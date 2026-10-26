@@ -3,7 +3,12 @@ import { z } from 'zod';
 import { AuthError } from '../auth/auth-service.js';
 import { BuildTokenError } from '../build-tokens/build-token-service.js';
 import { KeyDestroyedError, KeyNotFoundError } from '../keys/key-service.js';
-import { MemberNotFoundError, ProjectNotFoundError } from '../projects/project-service.js';
+import {
+  MemberNotFoundError,
+  ProjectAccessDeniedError,
+  ProjectNotFoundError,
+  RekeyStaleError,
+} from '../projects/project-service.js';
 import { UserNotFoundError } from '../users/user-service.js';
 
 export interface ErrorBody {
@@ -57,6 +62,8 @@ export function toHttpError(err: unknown): { statusCode: number; body: ErrorBody
   ) {
     return { statusCode: 404, body: { error: 'NOT_FOUND' } };
   }
+  if (err instanceof ProjectAccessDeniedError) return { statusCode: 403, body: { error: 'FORBIDDEN' } };
+  if (err instanceof RekeyStaleError) return { statusCode: 409, body: { error: 'REKEY_STALE' } };
   if (err instanceof KeyDestroyedError) return { statusCode: 410, body: { error: 'KEY_DESTROYED' } };
   const statusCode = (err as Partial<FastifyError> | null)?.statusCode;
   if (typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500) {

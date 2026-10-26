@@ -49,6 +49,20 @@ const toSummary = (r: SummaryRow): ProjectSummary => ({
   activeVersion: r.active_version,
 });
 
+export class ProjectAccessDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProjectAccessDeniedError';
+  }
+}
+
+export class RekeyStaleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RekeyStaleError';
+  }
+}
+
 function memberForeignKeyError(err: unknown, projectId: string, userId: string): unknown {
   const { code, constraint } = err as { code?: string; constraint?: string };
   if (code !== '23503') return err;
@@ -115,7 +129,9 @@ export class ProjectService {
     });
   }
 
-  // c must be a READ COMMITTED transaction that has not yet taken key or project advisory locks.
+  // c must be a READ COMMITTED transaction that holds no row locks a master-lock holder might wait
+  // on, and that never took a project advisory lock without the master lock first (re-taking the
+  // master lock is harmless).
   async rotateKeysForUser(userId: string, c: pg.PoolClient, actor: AuditActor = {}): Promise<string[]> {
     // Project id order keeps per-project lock acquisition consistent across concurrent callers.
     const { rows } = await c.query<{ project_id: string }>(
@@ -166,21 +182,44 @@ export class ProjectService {
     return toSummary(rows[0]!);
   }
 
-  async completeRekey(projectId: string, actor: AuditActor = {}): Promise<void> {
-    await withTx(this.#pool, async (c) => {
-      const { rows } = await c.query<{ version: number }>(
+  async completeRekey(projectId: string, version: number, actor: AuditActor & { userId: string }): Promise<void> {
+    const denial = await withTx(this.#pool, async (c): Promise<Error | undefined> => {
+      const record = (result: 'ok' | 'denied', detail: Record<string, unknown>) =>
+        this.#audit.record({ ...actor, projectId, action: 'rekey.complete', result, detail }, c);
+
+      // Every DEK rotation and access removal updates this row in its own transaction, so once
+      // the lock is held the next statement's snapshot includes any of them that committed first.
+      // A single UPDATE is not enough: its re-check after a lock wait reuses the old snapshot for
+      // the membership and data_keys conditions.
+      await c.query('SELECT 1 FROM projects WHERE id = $1 FOR NO KEY UPDATE', [projectId]);
+      const { rowCount } = await c.query(
         `UPDATE projects p SET rekey_required = false
            FROM data_keys dk
-          WHERE p.id = $1 AND dk.project_id = p.id AND dk.status = 'active'
-          RETURNING dk.version`,
-        [projectId],
+          WHERE p.id = $1 AND dk.project_id = p.id AND dk.status = 'active' AND dk.version = $2
+            AND EXISTS (SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
+                         WHERE m.project_id = p.id AND m.user_id = $3 AND u.disabled_at IS NULL)`,
+        [projectId, version, actor.userId],
       );
-      if (rows.length === 0) throw new ProjectNotFoundError(`no project ${projectId}`);
-      await this.#audit.record(
-        { ...actor, projectId, action: 'rekey.complete', result: 'ok', detail: { version: rows[0]!.version } },
-        c,
+      if (rowCount === 1) {
+        await record('ok', { version });
+        return undefined;
+      }
+
+      const { rows } = await c.query<{ allowed: boolean; active_version: number | null }>(
+        `SELECT EXISTS (SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
+                         WHERE m.project_id = $1 AND m.user_id = $2 AND u.disabled_at IS NULL) AS allowed,
+                (SELECT version FROM data_keys WHERE project_id = $1 AND status = 'active') AS active_version`,
+        [projectId, actor.userId],
       );
+      const state = rows[0]!;
+      if (!state.allowed) {
+        await record('denied', { version, reason: 'not_member' });
+        return new ProjectAccessDeniedError(`user ${actor.userId} cannot access project ${projectId}`);
+      }
+      await record('denied', { version, activeVersion: state.active_version, reason: 'stale' });
+      return new RekeyStaleError(`version ${version} is not the active data key of project ${projectId}`);
     });
+    if (denial) throw denial;
   }
 
   async #rotate(

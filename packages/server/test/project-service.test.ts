@@ -4,7 +4,13 @@ import { AuditService } from '../src/audit/audit-service.js';
 import { withTx } from '../src/db/pool.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { KeyService } from '../src/keys/key-service.js';
-import { MemberNotFoundError, ProjectNotFoundError, ProjectService } from '../src/projects/project-service.js';
+import {
+  MemberNotFoundError,
+  ProjectAccessDeniedError,
+  ProjectNotFoundError,
+  ProjectService,
+  RekeyStaleError,
+} from '../src/projects/project-service.js';
 import { UserNotFoundError } from '../src/users/user-service.js';
 import { createTestDb } from './helpers/db.js';
 
@@ -167,22 +173,106 @@ describe('ProjectService', () => {
     for (const p of shared) expect(await svc.get(p)).toMatchObject({ activeVersion: 3, rekeyRequired: true });
   });
 
-  test('completeRekey clears rekeyRequired and is audited', async () => {
+  async function rekeyAudit(project: string): Promise<Array<{ user_id: string; result: string; detail: object }>> {
+    const { rows } = await db.pool.query(
+      `SELECT user_id, result, detail FROM audit_log WHERE action = 'rekey.complete' AND project_id = $1 ORDER BY id`,
+      [project],
+    );
+    return rows;
+  }
+
+  async function projectNeedingRekey(): Promise<{ project: string; user: string }> {
+    const project = await svc.create('p');
+    const [user, leaver] = [await insertUser(), await insertUser()];
+    await svc.addMember(project, user);
+    await svc.addMember(project, leaver);
+    await svc.removeMember(project, leaver);
+    return { project, user };
+  }
+
+  test('completeRekey with the active version clears rekeyRequired and is audited', async () => {
+    const { project, user } = await projectNeedingRekey();
+
+    await svc.completeRekey(project, 2, { userId: user, ip: '127.0.0.1', client: 'cli' });
+
+    expect(await svc.get(project)).toMatchObject({ rekeyRequired: false, activeVersion: 2 });
+    const { rows } = await db.pool.query(
+      `SELECT user_id, result, ip, client, detail FROM audit_log WHERE action = 'rekey.complete' AND project_id = $1`,
+      [project],
+    );
+    expect(rows).toEqual([{ user_id: user, result: 'ok', ip: '127.0.0.1', client: 'cli', detail: { version: 2 } }]);
+  });
+
+  test('completeRekey with a stale version throws RekeyStaleError and keeps the flag', async () => {
+    const { project, user } = await projectNeedingRekey();
+    await expect(svc.completeRekey(project, 1, { userId: user })).rejects.toThrow(RekeyStaleError);
+    await expect(svc.completeRekey(project, 3, { userId: user })).rejects.toThrow(RekeyStaleError);
+    expect(await svc.get(project)).toMatchObject({ rekeyRequired: true, activeVersion: 2 });
+    expect(await rekeyAudit(project)).toEqual([
+      { user_id: user, result: 'denied', detail: { version: 1, activeVersion: 2, reason: 'stale' } },
+      { user_id: user, result: 'denied', detail: { version: 3, activeVersion: 2, reason: 'stale' } },
+    ]);
+  });
+
+  test("removed user's completeRekey right after removal is rejected and the flag stays set", async () => {
     const project = await svc.create('p');
     const user = await insertUser();
     await svc.addMember(project, user);
     await svc.removeMember(project, user);
 
-    await svc.completeRekey(project, { userId: user, ip: '127.0.0.1', client: 'cli' });
+    await expect(svc.completeRekey(project, 2, { userId: user })).rejects.toThrow(ProjectAccessDeniedError);
 
-    expect(await svc.get(project)).toMatchObject({ rekeyRequired: false, activeVersion: 2 });
-    const { rows } = await db.pool.query(
-      `SELECT user_id, ip, client, detail FROM audit_log WHERE action = 'rekey.complete' AND project_id = $1`,
-      [project],
-    );
-    expect(rows).toEqual([{ user_id: user, ip: '127.0.0.1', client: 'cli', detail: { version: 2 } }]);
-    await expect(svc.completeRekey(randomUUID())).rejects.toThrow(ProjectNotFoundError);
+    expect(await svc.get(project)).toMatchObject({ rekeyRequired: true, activeVersion: 2 });
+    expect(await rekeyAudit(project)).toEqual([
+      { user_id: user, result: 'denied', detail: { version: 2, reason: 'not_member' } },
+    ]);
   });
+
+  test('disabled member and unknown project are denied by completeRekey', async () => {
+    const { project, user } = await projectNeedingRekey();
+    await db.pool.query('UPDATE users SET disabled_at = now() WHERE id = $1', [user]);
+    await expect(svc.completeRekey(project, 2, { userId: user })).rejects.toThrow(ProjectAccessDeniedError);
+    expect(await svc.get(project)).toMatchObject({ rekeyRequired: true });
+    await expect(svc.completeRekey(randomUUID(), 1, { userId: user })).rejects.toThrow(ProjectAccessDeniedError);
+  });
+
+  test('completeRekey waiting on a concurrent removal sees the removal once it commits', async () => {
+    const project = await svc.create('p');
+    const user = await insertUser();
+    await svc.addMember(project, user);
+
+    const removal = await db.pool.connect();
+    try {
+      await removal.query('BEGIN');
+      await removal.query('DELETE FROM project_members WHERE project_id = $1 AND user_id = $2', [project, user]);
+      await keys.createProjectKey(project, removal);
+      await removal.query('UPDATE projects SET rekey_required = true WHERE id = $1', [project]);
+
+      const pending = svc.completeRekey(project, 1, { userId: user }).then(
+        () => 'cleared',
+        (err: unknown) => (err instanceof Error ? err.name : 'unknown'),
+      );
+      await waitForLockWaiters(1);
+      await removal.query('COMMIT');
+
+      expect(await pending).toBe('ProjectAccessDeniedError');
+    } finally {
+      removal.release();
+    }
+    expect(await svc.get(project)).toMatchObject({ rekeyRequired: true, activeVersion: 2 });
+  });
+
+  async function waitForLockWaiters(n: number): Promise<void> {
+    for (let i = 0; i < 200; i++) {
+      const { rows } = await db.pool.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+      );
+      if (rows[0]!.n >= n) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error('no backend started waiting on a lock');
+  }
 
   test('canAccessKeys requires membership and an active user', async () => {
     const project = await svc.create('p');

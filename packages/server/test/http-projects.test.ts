@@ -67,7 +67,8 @@ describe('HTTP projects, keys and build tokens', () => {
       { method: 'GET', url: `/projects/${f.projectId}/keys/active` },
       { method: 'GET', url: `/projects/${f.projectId}/keys/1` },
       { method: 'POST', url: `/projects/${f.projectId}/build-tokens` },
-      { method: 'POST', url: `/projects/${f.projectId}/rekey-complete` },
+      { method: 'POST', url: `/projects/${f.projectId}/rekey-complete`, payload: { version: 1 } },
+      { method: 'POST', url: `/projects/${randomUUID()}/rekey-complete`, payload: { version: 1 } },
       { method: 'GET', url: `/projects/${randomUUID()}/keys/active` },
     ] as const;
     for (const token of [admin.accessToken, outsider.accessToken]) {
@@ -282,18 +283,26 @@ describe('HTTP projects, keys and build tokens', () => {
     }
   });
 
-  test('rekey-complete clears rekeyRequired and is audited', async () => {
-    const f = await setup();
+  async function needRekey(f: Fixture): Promise<void> {
     const other = await f.t.createUser('developer');
     await f.t.deps.projectService.addMember(f.projectId, other.id);
     await f.t.deps.projectService.removeMember(f.projectId, other.id);
     expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ rekeyRequired: true, activeVersion: 2 });
+  }
 
-    const res = await f.t.app.inject({
+  const rekeyComplete = (f: Fixture, payload: unknown, token = f.memberToken) =>
+    f.t.app.inject({
       method: 'POST',
       url: `/projects/${f.projectId}/rekey-complete`,
-      headers: { ...bearer(f.memberToken), 'x-schrodinger-client': 'cli' },
+      headers: { ...bearer(token), 'x-schrodinger-client': 'cli' },
+      ...(payload !== undefined && { payload: payload as object }),
     });
+
+  test('rekey-complete with the active version clears rekeyRequired and is audited', async () => {
+    const f = await setup();
+    await needRekey(f);
+
+    const res = await rekeyComplete(f, { version: 2 });
     expect(res.statusCode).toBe(204);
     expect(res.body).toBe('');
     expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ rekeyRequired: false, activeVersion: 2 });
@@ -304,6 +313,60 @@ describe('HTTP projects, keys and build tokens', () => {
     expect(rows).toEqual([
       { user_id: f.member.id, project_id: f.projectId, result: 'ok', client: 'cli', detail: { version: 2 } },
     ]);
+  });
+
+  test('rekey-complete with a stale version returns 409 REKEY_STALE and keeps the flag', async () => {
+    const f = await setup();
+    await needRekey(f);
+    const res = await rekeyComplete(f, { version: 1 });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: 'REKEY_STALE' });
+    expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ rekeyRequired: true });
+  });
+
+  test('rekey-complete with a malformed body returns 400', async () => {
+    const f = await setup();
+    await needRekey(f);
+    for (const payload of [undefined, {}, { version: 0 }, { version: 1.5 }, { version: '2' }, { version: 2 ** 31 }]) {
+      const res = await rekeyComplete(f, payload);
+      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+      expect(res.json().error).toBe('BAD_REQUEST');
+    }
+    expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ rekeyRequired: true });
+  });
+
+  test('rekey-complete racing the member removal cannot clear the flag the removal set', async () => {
+    const f = await setup();
+    const { pool, keyService, projectService } = f.t.deps;
+    const removal = await pool.connect();
+    try {
+      await removal.query('BEGIN');
+      await removal.query('DELETE FROM project_members WHERE project_id = $1 AND user_id = $2', [
+        f.projectId,
+        f.member.id,
+      ]);
+      await keyService.createProjectKey(f.projectId, removal);
+      await removal.query('UPDATE projects SET rekey_required = true WHERE id = $1', [f.projectId]);
+
+      const pending = rekeyComplete(f, { version: 2 });
+      for (let i = 0; ; i++) {
+        const { rows } = await pool.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+        if (rows[0]!.n > 0) break;
+        if (i > 200) throw new Error('rekey-complete never waited on the removal');
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      await removal.query('COMMIT');
+
+      const res = await pending;
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toEqual({ error: 'FORBIDDEN' });
+    } finally {
+      removal.release();
+    }
+    expect(await projectService.get(f.projectId)).toMatchObject({ rekeyRequired: true, activeVersion: 2 });
   });
 
   test('audit log never contains key material or build tokens', async () => {
