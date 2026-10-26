@@ -10,7 +10,7 @@ import {
   ProjectNotFoundError,
   RekeyStaleError,
 } from '../projects/project-service.js';
-import { EmailTakenError, UserNotFoundError } from '../users/user-service.js';
+import { EmailTakenError, UserDisabledError, UserNotFoundError } from '../users/user-service.js';
 
 export interface ErrorBody {
   error: string;
@@ -67,6 +67,7 @@ export function toHttpError(err: unknown): { statusCode: number; body: ErrorBody
   if (err instanceof RekeyStaleError) return { statusCode: 409, body: { error: 'REKEY_STALE' } };
   if (err instanceof KeyActiveError) return { statusCode: 409, body: { error: 'KEY_ACTIVE' } };
   if (err instanceof EmailTakenError) return { statusCode: 409, body: { error: 'EMAIL_TAKEN' } };
+  if (err instanceof UserDisabledError) return { statusCode: 409, body: { error: 'USER_DISABLED' } };
   if (err instanceof ProjectExistsError) return { statusCode: 409, body: { error: 'PROJECT_EXISTS' } };
   if (err instanceof KeyDestroyedError) return { statusCode: 410, body: { error: 'KEY_DESTROYED' } };
   const statusCode = (err as Partial<FastifyError> | null)?.statusCode;

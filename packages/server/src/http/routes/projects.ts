@@ -8,7 +8,9 @@ import { requestMeta } from '../auth-plugin.js';
 import { HttpError } from '../errors.js';
 
 // Path params are validated before any query: pg error messages can quote parameter values.
-export const projectParams = z.object({ id: z.uuid() });
+// Lowercased so id comparisons in handlers agree with Postgres' case-insensitive uuid equality.
+export const uuidParam = z.uuid().transform((s) => s.toLowerCase());
+export const projectParams = z.object({ id: uuidParam });
 export const keyParams = projectParams.extend({
   version: z
     .string()

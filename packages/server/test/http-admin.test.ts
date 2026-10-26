@@ -6,6 +6,7 @@ import type { TokenPair } from '../src/auth/auth-service.js';
 import { createDeps, type AppDeps } from '../src/deps.js';
 import { buildApp } from '../src/http/app.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
+import { UserDisabledError } from '../src/users/user-service.js';
 import { createTestApp, totpCode, type TestApp, type TestUser } from './helpers/app.js';
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
@@ -258,6 +259,59 @@ describe('HTTP admin API', () => {
     expect(res.json()).toEqual({ error: 'CANNOT_DISABLE_SELF' });
     expect((await f.t.deps.userService.get(f.admin.id)).disabledAt).toBeNull();
     expect((await f.req('GET', '/admin/users')).statusCode).toBe(200);
+
+    const upper = await f.req('POST', `/admin/users/${f.admin.id.toUpperCase()}/disable`);
+    expect(upper.statusCode).toBe(400);
+    expect(upper.json()).toEqual({ error: 'CANNOT_DISABLE_SELF' });
+    expect((await f.t.deps.userService.get(f.admin.id)).disabledAt).toBeNull();
+    expect((await f.req('GET', '/admin/users')).statusCode).toBe(200);
+  });
+
+  test('adding a disabled user to a project returns 409 USER_DISABLED', async () => {
+    const f = await setup();
+    const dev = await f.t.createUser('developer');
+    const projectId = await f.t.deps.projectService.create(projectName());
+    expect((await f.req('POST', `/admin/users/${dev.id}/disable`)).statusCode).toBe(200);
+
+    const res = await f.req('POST', `/admin/projects/${projectId}/members`, { userId: dev.id });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: 'USER_DISABLED' });
+    expect(await f.t.deps.projectService.isMember(projectId, dev.id)).toBe(false);
+  });
+
+  test('addMember waits for an in-flight disable and then refuses the disabled user', async () => {
+    const f = await setup();
+    const dev = await f.t.createUser('developer');
+    const { pool, projectService } = f.t.deps;
+    const projectId = await projectService.create(projectName());
+    const disabling = await pool.connect();
+    try {
+      await disabling.query('BEGIN');
+      await disabling.query('UPDATE users SET disabled_at = now() WHERE id = $1', [dev.id]);
+
+      let settled = false;
+      const adding = projectService.addMember(projectId, dev.id).finally(() => {
+        settled = true;
+      });
+      adding.catch(() => {});
+      for (let i = 0; ; i++) {
+        const { rows } = await pool.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+        if (rows[0]!.n > 0) break;
+        if (i > 200) throw new Error('addMember never waited on the disable');
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      await new Promise((r) => setTimeout(r, 50));
+      expect(settled).toBe(false);
+
+      await disabling.query('COMMIT');
+      await expect(adding).rejects.toThrow(UserDisabledError);
+    } finally {
+      disabling.release();
+    }
+    expect(await projectService.isMember(projectId, dev.id)).toBe(false);
   });
 
   test('destroy active key returns 409; destroy readonly then fetch returns 410', async () => {
@@ -355,6 +409,13 @@ describe('HTTP admin API', () => {
       });
       expect(res.statusCode).toBe(200);
       expect(res.json()).toEqual({ rewrapped: 1, resealed: 2 });
+      const again = await rotated.app.inject({
+        method: 'POST',
+        url: '/admin/root-key/rewrap',
+        headers: bearer(adminLogin.json<TokenPair>().accessToken),
+      });
+      expect(again.statusCode).toBe(200);
+      expect(again.json()).toEqual({ rewrapped: 0, resealed: 0 });
 
       const onlyB = await open(new EnvKeyProvider(rootB));
       for (const user of [dev, f.admin]) {
@@ -363,8 +424,13 @@ describe('HTTP admin API', () => {
       const reloaded = await onlyB.deps.keyService.getReadableProjectKeys(projectId!);
       expect(reloaded.map((k) => k.key.toString('hex'))).toEqual(original.map((k) => k.key.toString('hex')));
 
-      const { rows } = await f.t.deps.pool.query(`SELECT user_id, detail FROM audit_log WHERE action = 'root_key.rewrap'`);
-      expect(rows).toEqual([{ user_id: f.admin.id, detail: { rewrapped: 1, resealed: 2 } }]);
+      const { rows } = await f.t.deps.pool.query(
+        `SELECT user_id, detail FROM audit_log WHERE action = 'root_key.rewrap' ORDER BY id`,
+      );
+      expect(rows).toEqual([
+        { user_id: f.admin.id, detail: { rewrapped: 1, resealed: 2 } },
+        { user_id: f.admin.id, detail: { rewrapped: 0, resealed: 0 } },
+      ]);
     } finally {
       for (const o of opened) {
         await o.app.close();

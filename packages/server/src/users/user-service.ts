@@ -28,6 +28,13 @@ export class UserNotFoundError extends Error {
   }
 }
 
+export class UserDisabledError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserDisabledError';
+  }
+}
+
 export class EmailTakenError extends Error {
   constructor(message: string) {
     super(message);

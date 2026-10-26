@@ -5,10 +5,10 @@ import type { AppDeps } from '../../deps.js';
 import type { AuditActor } from '../../projects/project-service.js';
 import { requestMeta } from '../auth-plugin.js';
 import { HttpError } from '../errors.js';
-import { keyParams, projectParams } from './projects.js';
+import { keyParams, projectParams, uuidParam } from './projects.js';
 
-const userParams = z.object({ id: z.uuid() });
-const memberParams = projectParams.extend({ userId: z.uuid() });
+const userParams = z.object({ id: uuidParam });
+const memberParams = projectParams.extend({ userId: uuidParam });
 
 const createUserBody = z.object({
   email: z.string().trim().max(320).pipe(z.email()),
@@ -16,7 +16,7 @@ const createUserBody = z.object({
   role: z.enum(['admin', 'developer']),
 });
 const createProjectBody = z.object({ name: z.string().trim().min(1).max(200) });
-const addMemberBody = z.object({ userId: z.uuid() });
+const addMemberBody = z.object({ userId: uuidParam });
 
 const auditQuery = z.object({
   limit: z

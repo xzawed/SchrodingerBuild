@@ -4,7 +4,7 @@ import type { AuditService } from '../audit/audit-service.js';
 import type { RequestMeta } from '../auth/auth-service.js';
 import { withTx } from '../db/pool.js';
 import type { KeyService } from '../keys/key-service.js';
-import { UserNotFoundError } from '../users/user-service.js';
+import { UserDisabledError, UserNotFoundError } from '../users/user-service.js';
 
 export interface ProjectSummary {
   id: string;
@@ -108,6 +108,14 @@ export class ProjectService {
 
   async addMember(projectId: string, userId: string, actor: AuditActor = {}): Promise<void> {
     await withTx(this.#pool, async (c) => {
+      // FOR SHARE waits for an in-flight disable (whose member snapshot can't see this insert) and
+      // re-reads the committed row; must stay this transaction's first lock.
+      const { rows } = await c.query<{ disabled_at: Date | null }>(
+        'SELECT disabled_at FROM users WHERE id = $1 FOR SHARE',
+        [userId],
+      );
+      if (rows.length === 0) throw new UserNotFoundError(`no user ${userId}`);
+      if (rows[0]!.disabled_at) throw new UserDisabledError(`user ${userId} is disabled`);
       const { rowCount } = await c
         .query('INSERT INTO project_members (project_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
           projectId,
