@@ -156,8 +156,9 @@ packages/server/
   ```ts
   // paths.ts — 정규 상대 경로 (파일 포맷 v1의 일부, 동결):
   //   1. 제어 문자 U+0000–U+001F, U+007F 포함 시 Error  2. NFC 정규화  3. `\` → `/`
-  //   4. 절대 경로(선행 `/` — `\\server` UNC 포함, 드라이브 문자 `^[A-Za-z]:`)는 Error
-  //   5. `/`로 분할, 빈 세그먼트와 `.` 세그먼트 제거  6. `..` 세그먼트 또는 빈 결과는 Error
+  //   4. 선행 `/`(`\\server` UNC 포함)는 Error
+  //   5. `/`로 분할, 빈 세그먼트와 `.` 세그먼트 제거
+  //   6. 남은 첫 세그먼트가 드라이브 문자 `^[A-Za-z]:`로 시작(`./C:/a` 포함), `..` 세그먼트, 빈 결과는 Error
   //   7. `/`로 결합. 대소문자는 그대로
   export function normalizeRelPath(p: string): string;
   // file-format.ts

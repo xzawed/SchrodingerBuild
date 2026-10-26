@@ -5,9 +5,10 @@
  * 1. Reject control characters U+0000–U+001F and U+007F.
  * 2. Unicode NFC.
  * 3. `\` → `/`.
- * 4. Reject absolute paths: a leading `/` (also `\\server` UNC) or a drive letter `X:`.
+ * 4. Reject a leading `/` (also `\\server` UNC).
  * 5. Split on `/`, dropping empty and `.` segments.
- * 6. Reject `..` segments and an empty result.
+ * 6. Reject a drive letter `X:` at the start of the first remaining segment (so `./C:/a` is
+ *    rejected too), `..` segments, and an empty result.
  * 7. Join with `/`. Case is preserved.
  */
 export function normalizeRelPath(p: string): string {
@@ -15,10 +16,10 @@ export function normalizeRelPath(p: string): string {
     throw new Error('path must not contain control characters');
   }
   const slashed = p.normalize('NFC').replace(/\\/g, '/');
-  if (slashed.startsWith('/') || /^[A-Za-z]:/.test(slashed)) {
+  const segments = slashed.split('/').filter((s) => s !== '' && s !== '.');
+  if (slashed.startsWith('/') || /^[A-Za-z]:/.test(segments[0] ?? '')) {
     throw new Error(`path must be relative: ${p}`);
   }
-  const segments = slashed.split('/').filter((s) => s !== '' && s !== '.');
   if (segments.includes('..')) {
     throw new Error(`path must not contain "..": ${p}`);
   }

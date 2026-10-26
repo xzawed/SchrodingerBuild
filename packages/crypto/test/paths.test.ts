@@ -29,6 +29,8 @@ test.each([
   'C:/a',
   'C:\\x',
   'c:a',
+  './C:/a',
+  '.\\c:x',
   '\\\\srv\\x',
   '\\\\server\\share\\x',
   'a\u0000b',
