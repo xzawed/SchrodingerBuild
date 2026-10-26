@@ -1,0 +1,144 @@
+import { randomBytes } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { EnvKeyProvider } from '../src/keys/key-provider.js';
+import { KeyService } from '../src/keys/key-service.js';
+import { startScheduler } from '../src/scheduler.js';
+import { createTestDb } from './helpers/db.js';
+
+type TestDb = Awaited<ReturnType<typeof createTestDb>>;
+
+const INTERVAL_MS = 60_000;
+
+describe('startScheduler', () => {
+  let db: TestDb;
+  let keys: KeyService;
+  let stop: (() => void) | undefined;
+  const logs: Array<{ msg: string; err?: unknown }> = [];
+  const log = (msg: string, err?: unknown): void => {
+    logs.push({ msg, err });
+  };
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    logs.length = 0;
+    db = await createTestDb();
+    keys = new KeyService(db.pool, new EnvKeyProvider({ id: 'root-a', key: randomBytes(32) }));
+    await keys.verifyOrInit();
+  });
+
+  afterEach(async () => {
+    stop?.();
+    stop = undefined;
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    await db.drop();
+  });
+
+  async function masterIds(): Promise<string[]> {
+    const { rows } = await db.pool.query<{ id: string }>('SELECT id FROM master_keys ORDER BY created_at');
+    return rows.map((r) => r.id);
+  }
+
+  async function ageCurrentMaster(days: number): Promise<void> {
+    await db.pool.query(
+      `UPDATE master_keys SET created_at = now() - make_interval(days => $1) WHERE retired_at IS NULL`,
+      [days],
+    );
+  }
+
+  test('scheduler rotates on start when master key is older than rotationDays', async () => {
+    const [original] = await masterIds();
+    await ageCurrentMaster(8);
+
+    stop = startScheduler(keys, { rotationDays: 7, intervalMs: INTERVAL_MS, log });
+
+    await vi.waitFor(async () => expect(await masterIds()).toHaveLength(2));
+    const { rows } = await db.pool.query('SELECT id FROM master_keys WHERE retired_at IS NULL');
+    expect(rows[0].id).not.toBe(original);
+    await vi.waitFor(() => expect(logs.map((l) => l.msg)).toEqual(['master key rotated']));
+  });
+
+  test('scheduler does not rotate a master key younger than rotationDays', async () => {
+    const spy = vi.spyOn(keys, 'rotateMasterKeyIfDue');
+    stop = startScheduler(keys, { rotationDays: 7, intervalMs: INTERVAL_MS, log });
+
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    await expect(spy.mock.results[0]!.value).resolves.toBe(false);
+    expect(await masterIds()).toHaveLength(1);
+    expect(logs).toEqual([]);
+  });
+
+  test('scheduler keeps running after a rotation error', async () => {
+    const boom = new Error('boom');
+    const spy = vi.spyOn(keys, 'rotateMasterKeyIfDue').mockRejectedValueOnce(boom);
+    stop = startScheduler(keys, { rotationDays: 7, intervalMs: INTERVAL_MS, log });
+
+    await vi.waitFor(() => expect(logs).toEqual([{ msg: 'master key rotation failed', err: boom }]));
+
+    await ageCurrentMaster(8);
+    await vi.waitFor(() => {
+      vi.advanceTimersByTime(INTERVAL_MS);
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    await vi.waitFor(async () => expect(await masterIds()).toHaveLength(2));
+    expect(spy).toHaveBeenLastCalledWith(7);
+    await vi.waitFor(() => expect(logs.at(-1)).toEqual({ msg: 'master key rotated', err: undefined }));
+  });
+
+  test('stop() prevents further rotations', async () => {
+    const spy = vi.spyOn(keys, 'rotateMasterKeyIfDue');
+    stop = startScheduler(keys, { rotationDays: 7, intervalMs: INTERVAL_MS, log });
+    await vi.waitFor(() => {
+      vi.advanceTimersByTime(INTERVAL_MS);
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
+    await spy.mock.results[1]!.value;
+
+    stop();
+    await ageCurrentMaster(8);
+    vi.advanceTimersByTime(INTERVAL_MS * 10);
+
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await masterIds()).toHaveLength(1);
+  });
+
+  test('a tick is skipped while the previous rotation is still in flight', async () => {
+    let release!: (rotated: boolean) => void;
+    const spy = vi
+      .spyOn(keys, 'rotateMasterKeyIfDue')
+      .mockImplementationOnce(() => new Promise<boolean>((resolve) => (release = resolve)));
+    stop = startScheduler(keys, { rotationDays: 7, intervalMs: INTERVAL_MS, log });
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(INTERVAL_MS * 3);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    release(false);
+    await vi.waitFor(() => {
+      vi.advanceTimersByTime(INTERVAL_MS);
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  test('the interval timer does not keep the process alive', () => {
+    const unref = vi.fn();
+    vi.spyOn(globalThis, 'setInterval').mockReturnValueOnce({ unref } as unknown as NodeJS.Timeout);
+    vi.spyOn(keys, 'rotateMasterKeyIfDue').mockResolvedValue(false);
+    stop = startScheduler(keys, { rotationDays: 7, intervalMs: INTERVAL_MS, log });
+    expect(unref).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])('rejects rotationDays %s', (rotationDays) => {
+    const spy = vi.spyOn(keys, 'rotateMasterKeyIfDue');
+    expect(() => startScheduler(keys, { rotationDays, log })).toThrow(RangeError);
+    expect(spy).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test.each([0, -1, Number.NaN])('rejects intervalMs %s', (intervalMs) => {
+    expect(() => startScheduler(keys, { rotationDays: 7, intervalMs, log })).toThrow(RangeError);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

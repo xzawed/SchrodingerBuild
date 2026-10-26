@@ -1,0 +1,47 @@
+# On-prem deployment. Copy .env.example to .env and create ./secrets/root_key first (see .env.example).
+# The explicit project name keeps this stack's containers and volume apart from docker-compose.dev.yml.
+name: sbuild
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sbuild}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-sbuild}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  server:
+    build:
+      context: .
+      dockerfile: docker/server.Dockerfile
+    # No restart policy: a server that fails to start (e.g. RootKeyMismatchError) must stay stopped
+    # instead of crash-looping. Add "restart: unless-stopped" once the deployment is verified.
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-sbuild}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-sbuild}
+      HOST: 0.0.0.0
+      PORT: "8080"
+      ROOT_KEY_FILE: /run/secrets/root_key
+    secrets:
+      - root_key
+    ports:
+      - "8080:8080"
+
+secrets:
+  root_key:
+    file: ./secrets/root_key
+
+volumes:
+  pgdata:

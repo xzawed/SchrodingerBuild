@@ -1,0 +1,42 @@
+import { loadConfig } from './config.js';
+import { createDeps } from './deps.js';
+import { buildApp } from './http/app.js';
+import { EnvKeyProvider } from './keys/key-provider.js';
+import { startScheduler } from './scheduler.js';
+
+// Never print an error object or stack: pg errors reference the client config, including DATABASE_URL.
+const errorSummary = (err: unknown): string => (err instanceof Error ? `${err.name}: ${err.message}` : 'unknown error');
+
+async function main(): Promise<void> {
+  const config = loadConfig(process.env);
+  const deps = await createDeps(config, EnvKeyProvider.fromEnv(process.env));
+  const app = await buildApp(deps);
+  let stopScheduler = (): void => {};
+
+  let shutdown: Promise<void> | undefined;
+  const onSignal = (signal: NodeJS.Signals): void => {
+    shutdown ??= (async () => {
+      app.log.info(`${signal} received, shutting down`);
+      stopScheduler();
+      await app.close();
+      await deps.pool.end();
+    })().catch((err: unknown) => {
+      console.error(`shutdown failed: ${errorSummary(err)}`);
+      process.exit(1);
+    });
+  };
+  process.on('SIGTERM', onSignal);
+  process.on('SIGINT', onSignal);
+
+  await app.listen({ host: config.host, port: config.port });
+  if (shutdown) return;
+  stopScheduler = startScheduler(deps.keyService, {
+    rotationDays: config.masterKeyRotationDays,
+    log: (msg, err) => (err === undefined ? app.log.info(msg) : app.log.error(`${msg}: ${errorSummary(err)}`)),
+  });
+}
+
+main().catch((err: unknown) => {
+  console.error(`startup failed: ${errorSummary(err)}`);
+  process.exit(1);
+});
