@@ -23,12 +23,20 @@ export interface FileHeader {
 
 export type KeyLookup = (projectId: string, dekVersion: number) => Buffer | undefined;
 
+function hasMagicAndLength(data: Buffer): boolean {
+  return data.length >= HEADER_LENGTH + TAG_LENGTH && data.subarray(0, MAGIC.length).equals(MAGIC);
+}
+
+/**
+ * True only for data long enough to hold a header and tag, with the magic and a known format
+ * version. Clients must treat `false` as plaintext.
+ */
 export function isEncrypted(data: Buffer): boolean {
-  return data.length >= MAGIC.length && data.subarray(0, MAGIC.length).equals(MAGIC);
+  return hasMagicAndLength(data) && data[VERSION_OFFSET] === FORMAT_VERSION;
 }
 
 export function parseHeader(data: Buffer): FileHeader {
-  if (data.length < HEADER_LENGTH + TAG_LENGTH || !isEncrypted(data)) {
+  if (!hasMagicAndLength(data)) {
     throw new DecryptionError('MALFORMED', 'not a SchrodingerBuild encrypted file');
   }
   const formatVersion = data[VERSION_OFFSET];

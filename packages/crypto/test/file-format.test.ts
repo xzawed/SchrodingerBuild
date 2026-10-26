@@ -1,3 +1,4 @@
+import { createCipheriv } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { TAG_LENGTH, generateKey } from '../src/aead.js';
 import { DecryptionError, type DecryptionErrorCode } from '../src/errors.js';
@@ -66,6 +67,27 @@ test('isEncrypted is false for plaintext and short buffers', () => {
   expect(isEncrypted(Buffer.alloc(0))).toBe(false);
   expect(isEncrypted(plaintext)).toBe(false);
   expect(isEncrypted(setup().data)).toBe(true);
+  expect(isEncrypted(setup(Buffer.alloc(0)).data)).toBe(true);
+});
+
+test('isEncrypted is false for plaintext starting with SCHR', () => {
+  expect(isEncrypted(Buffer.from('SCHRODINGER build notes: '.padEnd(200, 'x')))).toBe(false);
+});
+
+test('isEncrypted is false for a buffer with magic and version shorter than header + tag', () => {
+  const short = Buffer.alloc(HEADER_LENGTH + TAG_LENGTH - 1);
+  MAGIC.copy(short, 0);
+  short[MAGIC.length] = FORMAT_VERSION;
+  expect(isEncrypted(short)).toBe(false);
+  expect(isEncrypted(Buffer.concat([short, Buffer.alloc(1)]))).toBe(true);
+});
+
+test('isEncrypted is false for an unknown format version', () => {
+  const data = Buffer.from(setup().data);
+  for (const version of [0, 2, 0xff]) {
+    data[MAGIC.length] = version;
+    expect(isEncrypted(data)).toBe(false);
+  }
 });
 
 test('decrypt with backslash path equals forward-slash path', () => {
@@ -146,6 +168,39 @@ test('encryptFile rejects invalid projectId, dekVersion and relPath', () => {
   expect(() => encryptFile({ ...base, dekVersion: 2 ** 32 })).toThrow();
   expect(() => encryptFile({ ...base, dekVersion: 1.5 })).toThrow();
   expect(() => encryptFile({ ...base, relPath: '/abs' })).toThrow();
+});
+
+test('decrypts the golden v1 file and its bytes match an independent AES-256-GCM computation', () => {
+  const golden = Buffer.from(
+    '53434852010f6a1c2e11114222833344445555666600000007cafebabefacedbaddecaf888' +
+      'eccd804bcb1321336f2b26fd0b6fe051794cae70f73b191726ad6b15d7e7029adf72e87de1a943' +
+      '35cf23aaee289558c918907464667f3c',
+    'hex',
+  );
+  const key = Buffer.from('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f', 'hex');
+  const nonce = Buffer.from('cafebabefacedbaddecaf888', 'hex');
+  const goldenDekVersion = 7;
+  const nfcPath = 'src/한글/main.ts'.normalize('NFC');
+  const nfdPath = nfcPath.normalize('NFD');
+  const content = Buffer.from('fn main() { println!("schrodinger"); }\n', 'utf8');
+  expect(nfdPath).not.toBe(nfcPath);
+
+  const getKey: KeyLookup = (id, version) => (id === projectId && version === goldenDekVersion ? key : undefined);
+  const { plaintext: out, header } = decryptFile({ data: golden, relPath: nfdPath, getKey });
+  expect(out.equals(content)).toBe(true);
+  expect(header).toEqual({ formatVersion: 1, projectId, dekVersion: goldenDekVersion, nonce });
+
+  const expectedHeader = Buffer.concat([
+    Buffer.from('SCHR', 'ascii'),
+    Buffer.from([1]),
+    Buffer.from('0f6a1c2e111142228333444455556666', 'hex'),
+    Buffer.from([0, 0, 0, goldenDekVersion]),
+    nonce,
+  ]);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: 16 });
+  cipher.setAAD(Buffer.concat([expectedHeader, Buffer.from(nfcPath, 'utf8')]));
+  const ciphertext = Buffer.concat([cipher.update(content), cipher.final()]);
+  expect(golden.toString('hex')).toBe(Buffer.concat([expectedHeader, ciphertext, cipher.getAuthTag()]).toString('hex'));
 });
 
 test('encrypting the same input twice uses distinct nonces', () => {
