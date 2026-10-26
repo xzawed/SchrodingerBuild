@@ -4,6 +4,8 @@ import type { AppDeps } from '../deps.js';
 import { registerAuth } from './auth-plugin.js';
 import { errorHandler, HttpError } from './errors.js';
 import { registerAuthRoutes } from './routes/auth.js';
+import { registerBuildTokenRoutes } from './routes/build-tokens.js';
+import { registerProjectRoutes } from './routes/projects.js';
 
 export interface BuildAppOptions {
   logger?: false | { level?: string; stream?: { write(line: string): void } };
@@ -48,6 +50,8 @@ export async function buildApp(deps: AppDeps, opts: BuildAppOptions = {}): Promi
     return { ok: true };
   });
   registerAuthRoutes(app, deps);
+  registerProjectRoutes(app, deps);
+  registerBuildTokenRoutes(app, deps);
 
   return app;
 }

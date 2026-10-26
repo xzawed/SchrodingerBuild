@@ -1,0 +1,200 @@
+import { randomUUID } from 'node:crypto';
+import type pg from 'pg';
+import type { AuditService } from '../audit/audit-service.js';
+import type { RequestMeta } from '../auth/auth-service.js';
+import { withTx } from '../db/pool.js';
+import type { KeyService } from '../keys/key-service.js';
+import { UserNotFoundError } from '../users/user-service.js';
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  rekeyRequired: boolean;
+  activeVersion: number;
+}
+
+export interface AuditActor extends RequestMeta {
+  userId?: string;
+}
+
+export class ProjectNotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProjectNotFoundError';
+  }
+}
+
+export class MemberNotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MemberNotFoundError';
+  }
+}
+
+interface SummaryRow {
+  id: string;
+  name: string;
+  rekey_required: boolean;
+  active_version: number;
+}
+
+const SELECT_SUMMARY = `
+  SELECT p.id, p.name, p.rekey_required, dk.version AS active_version
+    FROM projects p JOIN data_keys dk ON dk.project_id = p.id AND dk.status = 'active'`;
+
+const toSummary = (r: SummaryRow): ProjectSummary => ({
+  id: r.id,
+  name: r.name,
+  rekeyRequired: r.rekey_required,
+  activeVersion: r.active_version,
+});
+
+function memberForeignKeyError(err: unknown, projectId: string, userId: string): unknown {
+  const { code, constraint } = err as { code?: string; constraint?: string };
+  if (code !== '23503') return err;
+  if (constraint === 'project_members_project_id_fkey') return new ProjectNotFoundError(`no project ${projectId}`);
+  if (constraint === 'project_members_user_id_fkey') return new UserNotFoundError(`no user ${userId}`);
+  return err;
+}
+
+export class ProjectService {
+  readonly #pool: pg.Pool;
+  readonly #keys: KeyService;
+  readonly #audit: AuditService;
+
+  constructor(pool: pg.Pool, keys: KeyService, audit: AuditService) {
+    this.#pool = pool;
+    this.#keys = keys;
+    this.#audit = audit;
+  }
+
+  async create(name: string, actor: AuditActor = {}): Promise<string> {
+    const id = randomUUID();
+    return withTx(this.#pool, async (c) => {
+      await c.query('INSERT INTO projects (id, name) VALUES ($1, $2)', [id, name]);
+      const version = await this.#keys.createProjectKey(id, c);
+      await this.#audit.record(
+        { ...actor, projectId: id, action: 'project.create', result: 'ok', detail: { name, version } },
+        c,
+      );
+      return id;
+    });
+  }
+
+  async addMember(projectId: string, userId: string, actor: AuditActor = {}): Promise<void> {
+    await withTx(this.#pool, async (c) => {
+      const { rowCount } = await c
+        .query('INSERT INTO project_members (project_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
+          projectId,
+          userId,
+        ])
+        .catch((err: unknown) => {
+          throw memberForeignKeyError(err, projectId, userId);
+        });
+      if (rowCount === 0) return;
+      await this.#audit.record(
+        { ...actor, projectId, action: 'member.add', result: 'ok', detail: { memberId: userId } },
+        c,
+      );
+    });
+  }
+
+  async removeMember(projectId: string, userId: string, actor: AuditActor = {}): Promise<{ newVersion: number }> {
+    return withTx(this.#pool, async (c) => {
+      const { rowCount } = await c.query('DELETE FROM project_members WHERE project_id = $1 AND user_id = $2', [
+        projectId,
+        userId,
+      ]);
+      if (rowCount === 0) throw new MemberNotFoundError(`user ${userId} is not a member of project ${projectId}`);
+      await this.#audit.record(
+        { ...actor, projectId, action: 'member.remove', result: 'ok', detail: { memberId: userId } },
+        c,
+      );
+      const newVersion = await this.#rotate(c, projectId, actor, { reason: 'member_removed', memberId: userId });
+      return { newVersion };
+    });
+  }
+
+  // c must be a READ COMMITTED transaction that has not yet taken key or project advisory locks.
+  async rotateKeysForUser(userId: string, c: pg.PoolClient, actor: AuditActor = {}): Promise<string[]> {
+    // Project id order keeps per-project lock acquisition consistent across concurrent callers.
+    const { rows } = await c.query<{ project_id: string }>(
+      'SELECT project_id FROM project_members WHERE user_id = $1 ORDER BY project_id',
+      [userId],
+    );
+    const projectIds = rows.map((r) => r.project_id);
+    for (const projectId of projectIds) {
+      await this.#rotate(c, projectId, actor, { reason: 'user_disabled', memberId: userId });
+    }
+    return projectIds;
+  }
+
+  async isMember(projectId: string, userId: string): Promise<boolean> {
+    const { rows } = await this.#pool.query<{ exists: boolean }>(
+      'SELECT EXISTS (SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2) AS exists',
+      [projectId, userId],
+    );
+    return rows[0]!.exists;
+  }
+
+  // Key handlers re-check this after reading keys: a removal or disable commits its DEK rotation
+  // together with the access change, so a read that saw the new key is followed by a failed check.
+  async canAccessKeys(projectId: string, userId: string): Promise<boolean> {
+    const { rows } = await this.#pool.query<{ exists: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
+          WHERE m.project_id = $1 AND m.user_id = $2 AND u.disabled_at IS NULL) AS exists`,
+      [projectId, userId],
+    );
+    return rows[0]!.exists;
+  }
+
+  async listForUser(userId: string): Promise<ProjectSummary[]> {
+    const { rows } = await this.#pool.query<SummaryRow>(
+      `${SELECT_SUMMARY}
+         JOIN project_members m ON m.project_id = p.id
+        WHERE m.user_id = $1
+        ORDER BY p.name`,
+      [userId],
+    );
+    return rows.map(toSummary);
+  }
+
+  async get(projectId: string): Promise<ProjectSummary> {
+    const { rows } = await this.#pool.query<SummaryRow>(`${SELECT_SUMMARY} WHERE p.id = $1`, [projectId]);
+    if (rows.length === 0) throw new ProjectNotFoundError(`no project ${projectId}`);
+    return toSummary(rows[0]!);
+  }
+
+  async completeRekey(projectId: string, actor: AuditActor = {}): Promise<void> {
+    await withTx(this.#pool, async (c) => {
+      const { rows } = await c.query<{ version: number }>(
+        `UPDATE projects p SET rekey_required = false
+           FROM data_keys dk
+          WHERE p.id = $1 AND dk.project_id = p.id AND dk.status = 'active'
+          RETURNING dk.version`,
+        [projectId],
+      );
+      if (rows.length === 0) throw new ProjectNotFoundError(`no project ${projectId}`);
+      await this.#audit.record(
+        { ...actor, projectId, action: 'rekey.complete', result: 'ok', detail: { version: rows[0]!.version } },
+        c,
+      );
+    });
+  }
+
+  async #rotate(
+    c: pg.PoolClient,
+    projectId: string,
+    actor: AuditActor,
+    detail: { reason: string; memberId: string },
+  ): Promise<number> {
+    const version = await this.#keys.createProjectKey(projectId, c);
+    await c.query('UPDATE projects SET rekey_required = true WHERE id = $1', [projectId]);
+    await this.#audit.record(
+      { ...actor, projectId, action: 'dek.rotate', result: 'ok', detail: { version, ...detail } },
+      c,
+    );
+    return version;
+  }
+}
