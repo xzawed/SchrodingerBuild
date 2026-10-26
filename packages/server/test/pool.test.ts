@@ -1,5 +1,7 @@
-import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { withTx } from '../src/db/pool.js';
+import { inspect } from 'node:util';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
+import { createPool, withTx } from '../src/db/pool.js';
 import { createTestDb } from './helpers/db.js';
 
 type TestDb = Awaited<ReturnType<typeof createTestDb>>;
@@ -47,5 +49,48 @@ describe('withTx', () => {
     }).catch(() => undefined);
 
     expect(db.pool.totalCount).toBe(db.pool.idleCount);
+  });
+});
+
+describe('createPool', () => {
+  let db: TestDb;
+
+  beforeAll(async () => {
+    db = await createTestDb({ migrate: false });
+  });
+
+  afterAll(async () => {
+    vi.restoreAllMocks();
+    await db.drop();
+  });
+
+  test('survives an idle client whose connection is terminated', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const pool = createPool(db.url);
+    try {
+      const client = await pool.connect();
+      const { rows } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      client.release();
+      expect(pool.idleCount).toBe(1);
+
+      const killer = new pg.Client({ connectionString: db.url });
+      await killer.connect();
+      try {
+        await killer.query('SELECT pg_terminate_backend($1)', [rows[0]!.pid]);
+      } finally {
+        await killer.end();
+      }
+
+      await vi.waitFor(() => expect(pool.totalCount).toBe(0));
+
+      expect((await pool.query('SELECT 1 AS ok')).rows).toEqual([{ ok: 1 }]);
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      const logged = consoleError.mock.calls[0]!.map((a) => inspect(a, { depth: 5 })).join(' ');
+      expect(logged).toContain('57P01');
+      expect(logged).not.toContain(db.url);
+      expect(logged).not.toMatch(/password/i);
+    } finally {
+      await pool.end();
+    }
   });
 });
