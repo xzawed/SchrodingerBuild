@@ -25,6 +25,13 @@ export class KeyDestroyedError extends Error {
   }
 }
 
+export class KeyActiveError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'KeyActiveError';
+  }
+}
+
 export interface ProjectKey {
   version: number;
   key: Buffer;
@@ -58,6 +65,14 @@ interface DataKeyRow {
   master_key_id: string | null;
   master_root_key_id: string | null;
   master_wrapped: Buffer | null;
+}
+
+function parseSealed(sealed: Buffer): { rootKeyId: string; wrapped: Buffer } {
+  const idLength = sealed[0];
+  if (idLength === undefined || idLength === 0 || sealed.length < 1 + idLength) {
+    throw new DecryptionError('MALFORMED', 'sealed secret is too short');
+  }
+  return { rootKeyId: sealed.subarray(1, 1 + idLength).toString('utf8'), wrapped: sealed.subarray(1 + idLength) };
 }
 
 async function lockMaster(c: pg.PoolClient): Promise<void> {
@@ -199,7 +214,7 @@ export class KeyService {
         [projectId, version],
       );
       if (rows.length === 0) throw new KeyNotFoundError(`no data key version ${version} for project ${projectId}`);
-      if (rows[0]!.status === 'active') throw new Error('cannot destroy the active data key version');
+      if (rows[0]!.status === 'active') throw new KeyActiveError('cannot destroy the active data key version');
       await c.query(
         `UPDATE data_keys SET status = 'destroyed', wrapped = NULL WHERE project_id = $1 AND version = $2`,
         [projectId, version],
@@ -214,13 +229,21 @@ export class KeyService {
   }
 
   openSecret(context: string, sealed: Buffer): Buffer {
-    const idLength = sealed[0];
-    if (idLength === undefined || idLength === 0 || sealed.length < 1 + idLength) {
-      throw new DecryptionError('MALFORMED', 'sealed secret is too short');
-    }
-    const root = this.#keys.byId(sealed.subarray(1, 1 + idLength).toString('utf8'));
+    const { rootKeyId, wrapped } = parseSealed(sealed);
+    const root = this.#keys.byId(rootKeyId);
     if (!root) throw new DecryptionError('UNKNOWN_KEY', 'sealed with an unknown root key');
-    return unwrapKey(root.key, sealed.subarray(1 + idLength), secretContext(context));
+    return unwrapKey(root.key, wrapped, secretContext(context));
+  }
+
+  // Returns undefined when the secret is already sealed under the current root key.
+  resealSecret(context: string, sealed: Buffer): Buffer | undefined {
+    if (parseSealed(sealed).rootKeyId === this.#keys.current().id) return undefined;
+    const plaintext = this.openSecret(context, sealed);
+    try {
+      return this.sealSecret(context, plaintext);
+    } finally {
+      zeroize(plaintext);
+    }
   }
 
   async #rotateLocked(c: pg.PoolClient): Promise<{ masterKeyId: string; rewrapped: number }> {

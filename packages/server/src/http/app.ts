@@ -3,6 +3,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import type { AppDeps } from '../deps.js';
 import { registerAuth } from './auth-plugin.js';
 import { errorHandler, HttpError } from './errors.js';
+import { registerAdminRoutes } from './routes/admin.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBuildTokenRoutes } from './routes/build-tokens.js';
 import { registerProjectRoutes } from './routes/projects.js';
@@ -52,6 +53,7 @@ export async function buildApp(deps: AppDeps, opts: BuildAppOptions = {}): Promi
   registerAuthRoutes(app, deps);
   registerProjectRoutes(app, deps);
   registerBuildTokenRoutes(app, deps);
+  registerAdminRoutes(app, deps);
 
   return app;
 }

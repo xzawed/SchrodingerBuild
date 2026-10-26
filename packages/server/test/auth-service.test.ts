@@ -84,8 +84,9 @@ describe('AuthService', () => {
   beforeEach(async () => {
     db = await createTestDb();
     const keys = new KeyService(db.pool, provider);
-    users = new UserService(db.pool, keys);
-    auth = new AuthService(db.pool, keys, new TokenService(provider, ACCESS_TTL), new AuditService(db.pool), {
+    const audit = new AuditService(db.pool);
+    users = new UserService(db.pool, keys, audit);
+    auth = new AuthService(db.pool, keys, new TokenService(provider, ACCESS_TTL), audit, {
       refreshTokenTtlSec: REFRESH_TTL,
     });
   });

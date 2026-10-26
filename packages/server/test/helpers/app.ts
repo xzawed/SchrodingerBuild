@@ -5,7 +5,7 @@ import type { TokenPair } from '../../src/auth/auth-service.js';
 import { loadConfig, type Config } from '../../src/config.js';
 import { createDeps, type AppDeps } from '../../src/deps.js';
 import { buildApp, type BuildAppOptions } from '../../src/http/app.js';
-import { EnvKeyProvider } from '../../src/keys/key-provider.js';
+import { EnvKeyProvider, type KeyProvider } from '../../src/keys/key-provider.js';
 import { createTestDb } from './db.js';
 
 export const TEST_PASSWORD = 'correct horse battery staple';
@@ -30,14 +30,14 @@ export function totpCode(secret: string, timestamp = Date.now()): string {
 }
 
 export async function createTestApp(
-  opts: { config?: Partial<Config>; logger?: BuildAppOptions['logger'] } = {},
+  opts: { config?: Partial<Config>; logger?: BuildAppOptions['logger']; keys?: KeyProvider } = {},
 ): Promise<TestApp> {
   const db = await createTestDb({ migrate: false });
   let deps: AppDeps | undefined;
   let app: FastifyInstance | undefined;
   try {
     const config: Config = { ...loadConfig({ DATABASE_URL: db.url }), loginRateLimitPerMin: 1000, ...opts.config };
-    deps = await createDeps(config, new EnvKeyProvider({ id: 'test-root', key: randomBytes(32) }));
+    deps = await createDeps(config, opts.keys ?? new EnvKeyProvider({ id: 'test-root', key: randomBytes(32) }));
     app = await buildApp(deps, { logger: opts.logger ?? false });
   } catch (err) {
     await deps?.pool.end();

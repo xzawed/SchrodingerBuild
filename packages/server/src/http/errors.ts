@@ -2,14 +2,15 @@ import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AuthError } from '../auth/auth-service.js';
 import { BuildTokenError } from '../build-tokens/build-token-service.js';
-import { KeyDestroyedError, KeyNotFoundError } from '../keys/key-service.js';
+import { KeyActiveError, KeyDestroyedError, KeyNotFoundError } from '../keys/key-service.js';
 import {
   MemberNotFoundError,
   ProjectAccessDeniedError,
+  ProjectExistsError,
   ProjectNotFoundError,
   RekeyStaleError,
 } from '../projects/project-service.js';
-import { UserNotFoundError } from '../users/user-service.js';
+import { EmailTakenError, UserNotFoundError } from '../users/user-service.js';
 
 export interface ErrorBody {
   error: string;
@@ -64,6 +65,9 @@ export function toHttpError(err: unknown): { statusCode: number; body: ErrorBody
   }
   if (err instanceof ProjectAccessDeniedError) return { statusCode: 403, body: { error: 'FORBIDDEN' } };
   if (err instanceof RekeyStaleError) return { statusCode: 409, body: { error: 'REKEY_STALE' } };
+  if (err instanceof KeyActiveError) return { statusCode: 409, body: { error: 'KEY_ACTIVE' } };
+  if (err instanceof EmailTakenError) return { statusCode: 409, body: { error: 'EMAIL_TAKEN' } };
+  if (err instanceof ProjectExistsError) return { statusCode: 409, body: { error: 'PROJECT_EXISTS' } };
   if (err instanceof KeyDestroyedError) return { statusCode: 410, body: { error: 'KEY_DESTROYED' } };
   const statusCode = (err as Partial<FastifyError> | null)?.statusCode;
   if (typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500) {

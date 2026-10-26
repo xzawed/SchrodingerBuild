@@ -35,7 +35,7 @@ export async function createDeps(config: Config, keys: KeyProvider): Promise<App
       pool,
       keyService,
       authService: new AuthService(pool, keyService, tokens, audit, config),
-      userService: new UserService(pool, keyService),
+      userService: new UserService(pool, keyService, audit),
       projectService: new ProjectService(pool, keyService, audit),
       buildTokenService: new BuildTokenService(pool, config.buildTokenTtlSec),
       audit,

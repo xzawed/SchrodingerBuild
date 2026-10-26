@@ -177,8 +177,8 @@ export class AuthService {
     });
   }
 
-  async revokeAllSessions(userId: string): Promise<number> {
-    return withTx(this.#pool, async (c) => {
+  async revokeAllSessions(userId: string, client?: pg.PoolClient): Promise<number> {
+    const run = async (c: pg.PoolClient): Promise<number> => {
       await lockUserSessions(c, userId);
       const { rows } = await c.query<{ live: boolean }>(
         `UPDATE refresh_tokens SET revoked_at = now()
@@ -187,7 +187,8 @@ export class AuthService {
         [userId],
       );
       return rows.filter((r) => r.live).length;
-    });
+    };
+    return client ? run(client) : withTx(this.#pool, run);
   }
 
   async authenticate(accessToken: string): Promise<AccessClaims> {

@@ -1,0 +1,120 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { MIN_PASSWORD_LENGTH } from '../../auth/password.js';
+import type { AppDeps } from '../../deps.js';
+import type { AuditActor } from '../../projects/project-service.js';
+import { requestMeta } from '../auth-plugin.js';
+import { HttpError } from '../errors.js';
+import { keyParams, projectParams } from './projects.js';
+
+const userParams = z.object({ id: z.uuid() });
+const memberParams = projectParams.extend({ userId: z.uuid() });
+
+const createUserBody = z.object({
+  email: z.string().trim().max(320).pipe(z.email()),
+  password: z.string().min(MIN_PASSWORD_LENGTH).max(1024),
+  role: z.enum(['admin', 'developer']),
+});
+const createProjectBody = z.object({ name: z.string().trim().min(1).max(200) });
+const addMemberBody = z.object({ userId: z.uuid() });
+
+const auditQuery = z.object({
+  limit: z
+    .string()
+    .regex(/^[1-9]\d{0,3}$/, 'must be an integer from 1 to 1000')
+    .transform(Number)
+    .pipe(z.number().max(1000))
+    .default(100),
+  since: z.iso
+    .datetime({ offset: true })
+    .transform((s) => new Date(s))
+    .optional(),
+});
+
+const actorOf = (req: FastifyRequest): AuditActor & { userId: string } => ({
+  userId: req.user!.userId,
+  ...requestMeta(req),
+});
+
+export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
+  const { userService, authService, projectService, keyService, audit } = deps;
+  const admin = { preHandler: app.requireAdmin };
+
+  app.get('/admin/users', admin, async () => userService.list());
+
+  app.post('/admin/users', admin, async (req, reply) => {
+    const body = createUserBody.parse(req.body);
+    const created = await userService.create(body);
+    await audit.record({
+      ...actorOf(req),
+      action: 'user.create',
+      result: 'ok',
+      detail: { targetUserId: created.id, role: body.role },
+    });
+    return reply.code(201).header('cache-control', 'no-store').send(created);
+  });
+
+  app.post('/admin/users/:id/disable', admin, async (req) => {
+    const { id } = userParams.parse(req.params);
+    if (id === req.user!.userId) throw new HttpError(400, 'CANNOT_DISABLE_SELF');
+    return userService.disable(id, { auth: authService, projects: projectService, actor: actorOf(req) });
+  });
+
+  app.post('/admin/users/:id/sessions/revoke', admin, async (req) => {
+    const { id } = userParams.parse(req.params);
+    await userService.get(id);
+    const revoked = await authService.revokeAllSessions(id);
+    await audit.record({
+      ...actorOf(req),
+      action: 'session.revoke',
+      result: 'ok',
+      detail: { targetUserId: id, revoked, reason: 'admin' },
+    });
+    return { revoked };
+  });
+
+  app.post('/admin/projects', admin, async (req, reply) => {
+    const { name } = createProjectBody.parse(req.body);
+    const id = await projectService.create(name, actorOf(req));
+    return reply.code(201).send({ id });
+  });
+
+  app.post('/admin/projects/:id/members', admin, async (req, reply) => {
+    const { id } = projectParams.parse(req.params);
+    const { userId } = addMemberBody.parse(req.body);
+    await projectService.addMember(id, userId, actorOf(req));
+    return reply.code(204).send();
+  });
+
+  app.delete('/admin/projects/:id/members/:userId', admin, async (req) => {
+    const { id, userId } = memberParams.parse(req.params);
+    return projectService.removeMember(id, userId, actorOf(req));
+  });
+
+  app.post('/admin/projects/:id/keys/rotate', admin, async (req) => {
+    const { id } = projectParams.parse(req.params);
+    return { version: await projectService.rotateKey(id, actorOf(req)) };
+  });
+
+  app.post('/admin/projects/:id/keys/:version/destroy', admin, async (req, reply) => {
+    const { id, version } = keyParams.parse(req.params);
+    await keyService.destroyProjectKey(id, version);
+    await audit.record({ ...actorOf(req), projectId: id, action: 'dek.destroy', result: 'ok', detail: { version } });
+    return reply.code(204).send();
+  });
+
+  app.post('/admin/master-key/rotate', admin, async (req) => {
+    const { masterKeyId, rewrapped } = await keyService.rotateMasterKey();
+    await audit.record({ ...actorOf(req), action: 'master_key.rotate', result: 'ok', detail: { masterKeyId, rewrapped } });
+    return { rewrapped };
+  });
+
+  app.post('/admin/root-key/rewrap', admin, async (req) => {
+    const rewrapped = await keyService.rewrapMasterKeysWithCurrentRoot();
+    const resealed = await userService.resealSecrets();
+    await audit.record({ ...actorOf(req), action: 'root_key.rewrap', result: 'ok', detail: { rewrapped, resealed } });
+    return { rewrapped, resealed };
+  });
+
+  app.get('/admin/audit', admin, async (req) => audit.list(auditQuery.parse(req.query)));
+}

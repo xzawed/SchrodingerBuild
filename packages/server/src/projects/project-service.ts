@@ -24,6 +24,13 @@ export class ProjectNotFoundError extends Error {
   }
 }
 
+export class ProjectExistsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProjectExistsError';
+  }
+}
+
 export class MemberNotFoundError extends Error {
   constructor(message: string) {
     super(message);
@@ -85,7 +92,11 @@ export class ProjectService {
   async create(name: string, actor: AuditActor = {}): Promise<string> {
     const id = randomUUID();
     return withTx(this.#pool, async (c) => {
-      await c.query('INSERT INTO projects (id, name) VALUES ($1, $2)', [id, name]);
+      await c.query('INSERT INTO projects (id, name) VALUES ($1, $2)', [id, name]).catch((err: unknown) => {
+        const { code, constraint } = err as { code?: string; constraint?: string };
+        if (code === '23505' && constraint === 'projects_name_key') throw new ProjectExistsError('project name is taken');
+        throw err;
+      });
       const version = await this.#keys.createProjectKey(id, c);
       await this.#audit.record(
         { ...actor, projectId: id, action: 'project.create', result: 'ok', detail: { name, version } },
@@ -126,6 +137,14 @@ export class ProjectService {
       );
       const newVersion = await this.#rotate(c, projectId, actor, { reason: 'member_removed', memberId: userId });
       return { newVersion };
+    });
+  }
+
+  async rotateKey(projectId: string, actor: AuditActor = {}): Promise<number> {
+    return withTx(this.#pool, async (c) => {
+      const { rowCount } = await c.query('SELECT 1 FROM projects WHERE id = $1', [projectId]);
+      if (rowCount === 0) throw new ProjectNotFoundError(`no project ${projectId}`);
+      return this.#rotate(c, projectId, actor, { reason: 'manual' });
     });
   }
 
@@ -226,7 +245,7 @@ export class ProjectService {
     c: pg.PoolClient,
     projectId: string,
     actor: AuditActor,
-    detail: { reason: string; memberId: string },
+    detail: { reason: string; memberId?: string },
   ): Promise<number> {
     const version = await this.#keys.createProjectKey(projectId, c);
     await c.query('UPDATE projects SET rekey_required = true WHERE id = $1', [projectId]);

@@ -1,9 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { AuditService } from '../src/audit/audit-service.js';
 import { verifyPassword } from '../src/auth/password.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { KeyService } from '../src/keys/key-service.js';
-import { normalizeEmail, UserNotFoundError, UserService } from '../src/users/user-service.js';
+import { EmailTakenError, normalizeEmail, UserNotFoundError, UserService } from '../src/users/user-service.js';
 import { createTestDb } from './helpers/db.js';
 
 type TestDb = Awaited<ReturnType<typeof createTestDb>>;
@@ -18,7 +19,7 @@ describe('UserService', () => {
   beforeEach(async () => {
     db = await createTestDb();
     keys = new KeyService(db.pool, provider);
-    users = new UserService(db.pool, keys);
+    users = new UserService(db.pool, keys, new AuditService(db.pool));
   });
 
   afterEach(async () => {
@@ -44,9 +45,9 @@ describe('UserService', () => {
 
   test('create rejects a duplicate email after normalization', async () => {
     await users.create({ email: 'dev@x.com', password: 'long enough password', role: 'developer' });
-    await expect(users.create({ email: 'DEV@x.com', password: 'long enough password', role: 'admin' })).rejects.toMatchObject({
-      code: '23505',
-    });
+    await expect(users.create({ email: 'DEV@x.com', password: 'long enough password', role: 'admin' })).rejects.toThrow(
+      EmailTakenError,
+    );
   });
 
   test('list, get and hasAdmin', async () => {

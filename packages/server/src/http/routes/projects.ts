@@ -8,8 +8,8 @@ import { requestMeta } from '../auth-plugin.js';
 import { HttpError } from '../errors.js';
 
 // Path params are validated before any query: pg error messages can quote parameter values.
-const projectParams = z.object({ id: z.uuid() });
-const keyParams = projectParams.extend({
+export const projectParams = z.object({ id: z.uuid() });
+export const keyParams = projectParams.extend({
   version: z
     .string()
     .regex(/^[1-9]\d{0,9}$/, 'must be a positive integer')
