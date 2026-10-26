@@ -101,6 +101,32 @@ describe('HTTP auth', () => {
     expect((await attempt('203.0.113.9')).statusCode).toBe(401);
   });
 
+  const spoofedLogin = (app: TestApp['app'], i: number) =>
+    app.inject({
+      method: 'POST',
+      url: '/auth/login',
+      remoteAddress: '198.51.100.1',
+      headers: { 'x-forwarded-for': `203.0.113.${i + 1}` },
+      payload: { email: 'nobody@test.local', password: 'not the password', totp: '123456' },
+    });
+
+  test('by default a spoofed X-Forwarded-For does not change the rate-limit key', async () => {
+    const { app, deps } = await start({ config: { loginRateLimitPerMin: 10 } });
+    expect(deps.config.trustProxy).toBe(false);
+    const statuses: number[] = [];
+    for (let i = 0; i < 11; i++) statuses.push((await spoofedLogin(app, i)).statusCode);
+    expect(statuses).toEqual([...Array<number>(10).fill(401), 429]);
+    const { rows } = await deps.pool.query('SELECT DISTINCT ip FROM audit_log');
+    expect(rows).toEqual([{ ip: '198.51.100.1' }]);
+  });
+
+  test('with trustProxy 1 the X-Forwarded-For client address is the rate-limit key', async () => {
+    const { app, deps } = await start({ config: { loginRateLimitPerMin: 10, trustProxy: 1 } });
+    for (let i = 0; i < 11; i++) expect((await spoofedLogin(app, i)).statusCode).toBe(401);
+    const { rows } = await deps.pool.query<{ ip: string }>('SELECT ip FROM audit_log ORDER BY id');
+    expect(rows.map((r) => r.ip)).toEqual(Array.from({ length: 11 }, (_, i) => `203.0.113.${i + 1}`));
+  });
+
   test('refresh and reuse flow over HTTP', async () => {
     const { app, createUser, loginAs } = await start();
     const user = await createUser('admin');
@@ -186,8 +212,29 @@ describe('HTTP auth', () => {
     expect(allowed.statusCode).toBe(200);
   });
 
+  test('trustProxy true takes the leftmost X-Forwarded-For entry, 1 the rightmost', async () => {
+    const cases = [
+      { trustProxy: true, ip: '203.0.113.66' },
+      { trustProxy: 1, ip: '192.0.2.10' },
+    ] as const;
+    for (const { trustProxy, ip } of cases) {
+      const { app, deps, drop } = await start({ config: { trustProxy } });
+      await app.inject({
+        method: 'POST',
+        url: '/auth/login',
+        remoteAddress: '198.51.100.1',
+        headers: { 'x-forwarded-for': '203.0.113.66, 192.0.2.10' },
+        payload: { email: 'nobody@test.local', password: 'not the password', totp: '123456' },
+      });
+      const { rows } = await deps.pool.query('SELECT ip FROM audit_log');
+      expect(rows, `trustProxy ${trustProxy}`).toEqual([{ ip }]);
+      await drop();
+      t = undefined;
+    }
+  });
+
   test('requireHttps rejects plain http but allows x-forwarded-proto https', async () => {
-    const { app, createUser } = await start({ config: { requireHttps: true, trustProxy: true } });
+    const { app, createUser } = await start({ config: { requireHttps: true, trustProxy: 1 } });
     const user = await createUser('developer');
     const login = (headers: Record<string, string>) =>
       app.inject({

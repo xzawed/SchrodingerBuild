@@ -12,7 +12,7 @@ describe('loadConfig', () => {
       buildTokenTtlSec: 300,
       masterKeyRotationDays: 7,
       requireHttps: false,
-      trustProxy: true,
+      trustProxy: false,
       loginRateLimitPerMin: 10,
     });
   });
@@ -27,7 +27,7 @@ describe('loadConfig', () => {
       BUILD_TOKEN_TTL_SEC: '30',
       MASTER_KEY_ROTATION_DAYS: '14',
       REQUIRE_HTTPS: 'true',
-      TRUST_PROXY: 'false',
+      TRUST_PROXY: 'true',
       LOGIN_RATE_LIMIT_PER_MIN: '5',
     });
     expect(config).toEqual({
@@ -39,7 +39,7 @@ describe('loadConfig', () => {
       buildTokenTtlSec: 30,
       masterKeyRotationDays: 14,
       requireHttps: true,
-      trustProxy: false,
+      trustProxy: true,
       loginRateLimitPerMin: 5,
     });
   });
@@ -54,5 +54,22 @@ describe('loadConfig', () => {
 
   test('rejects non-boolean REQUIRE_HTTPS naming the variable', () => {
     expect(() => loadConfig({ DATABASE_URL: 'postgres://x', REQUIRE_HTTPS: 'yes' })).toThrow(/REQUIRE_HTTPS/);
+  });
+
+  test('TRUST_PROXY accepts booleans, a hop count, or a list of IPs/CIDRs', () => {
+    const trustProxy = (TRUST_PROXY?: string) => loadConfig({ DATABASE_URL: 'postgres://x', TRUST_PROXY }).trustProxy;
+    expect(trustProxy()).toBe(false);
+    expect(trustProxy('false')).toBe(false);
+    expect(trustProxy('true')).toBe(true);
+    expect(trustProxy('0')).toBe(0);
+    expect(trustProxy('1')).toBe(1);
+    expect(trustProxy('10.0.0.0/8,127.0.0.1')).toEqual(['10.0.0.0/8', '127.0.0.1']);
+    expect(trustProxy(' 10.0.0.0/8 , ::1, fd00::/8 ')).toEqual(['10.0.0.0/8', '::1', 'fd00::/8']);
+  });
+
+  test('rejects invalid TRUST_PROXY naming the variable', () => {
+    for (const TRUST_PROXY of ['-1', 'abc', '1.5', '', '10.0.0.0/33', '10.0.0.1,', '10.0.0.0/8/1', 'yes']) {
+      expect(() => loadConfig({ DATABASE_URL: 'postgres://x', TRUST_PROXY })).toThrow(/TRUST_PROXY/);
+    }
   });
 });

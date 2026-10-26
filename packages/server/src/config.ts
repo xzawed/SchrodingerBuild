@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 export interface Config {
@@ -9,7 +10,7 @@ export interface Config {
   buildTokenTtlSec: number;
   masterKeyRotationDays: number;
   requireHttps: boolean;
-  trustProxy: boolean;
+  trustProxy: boolean | number | string[];
   loginRateLimitPerMin: number;
 }
 
@@ -27,6 +28,31 @@ const bool = (def: boolean) =>
     .transform((v) => v === 'true')
     .prefault(def ? 'true' : 'false');
 
+function isIpOrCidr(entry: string): boolean {
+  const [address = '', prefix, ...rest] = entry.split('/');
+  const family = isIP(address);
+  if (family === 0 || rest.length > 0) return false;
+  if (prefix === undefined) return true;
+  return /^\d{1,3}$/.test(prefix) && Number(prefix) <= (family === 4 ? 32 : 128);
+}
+
+const trustProxy = z
+  .string()
+  .prefault('false')
+  .transform((raw, ctx): Config['trustProxy'] => {
+    const v = raw.trim();
+    if (v === 'true') return true;
+    if (v === 'false') return false;
+    if (/^\d+$/.test(v) && Number.isSafeInteger(Number(v))) return Number(v);
+    const entries = v.split(',').map((e) => e.trim());
+    if (v !== '' && entries.every(isIpOrCidr)) return entries;
+    ctx.addIssue({
+      code: 'custom',
+      message: 'must be "true", "false", a non-negative hop count, or a comma-separated list of IPs/CIDRs',
+    });
+    return z.NEVER;
+  });
+
 const envSchema = z.object({
   DATABASE_URL: z.string({ message: 'is required' }).min(1, 'is required'),
   HOST: z.string().min(1).default('0.0.0.0'),
@@ -36,7 +62,7 @@ const envSchema = z.object({
   BUILD_TOKEN_TTL_SEC: positiveInt(300),
   MASTER_KEY_ROTATION_DAYS: positiveInt(7),
   REQUIRE_HTTPS: bool(false),
-  TRUST_PROXY: bool(true),
+  TRUST_PROXY: trustProxy,
   LOGIN_RATE_LIMIT_PER_MIN: positiveInt(10),
 });
 

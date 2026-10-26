@@ -11,11 +11,19 @@ export interface BuildAppOptions {
 
 const LOG_REDACT = ['req.headers.authorization', 'req.headers.cookie', 'req.body', 'body'];
 
+function fastifyTrustProxy(trustProxy: AppDeps['config']['trustProxy']): boolean | string[] | ((addr: string, i: number) => boolean) {
+  if (typeof trustProxy !== 'number') return trustProxy;
+  // Fastify treats a numeric trustProxy as "trust nothing". Hop counts are only safe when the
+  // server is reachable solely through the proxy chain; a direct client could otherwise spoof XFF.
+  const hops = trustProxy;
+  return (_addr, i) => i < hops;
+}
+
 export async function buildApp(deps: AppDeps, opts: BuildAppOptions = {}): Promise<FastifyInstance> {
   const { config, pool } = deps;
   const logger = opts.logger ?? { level: 'info' };
   const app = Fastify({
-    trustProxy: config.trustProxy,
+    trustProxy: fastifyTrustProxy(config.trustProxy),
     logger: logger && { ...logger, redact: { paths: LOG_REDACT, censor: '[redacted]' } },
   });
 
