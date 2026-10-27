@@ -344,12 +344,18 @@ describe('account lockout', () => {
     expect(res.statusCode).toBe(200);
   });
 
-  test('admin unlock clears the lock, window and counters only when locked', async () => {
-    const unlock = (id = user.id) => withTx(t.deps.pool, (c) => t.deps.lockout.unlock(c, id, 'admin'));
+  test('admin unlock clears the lock, window and counters, also when not locked', async () => {
+    const admin = await t.createUser('admin');
+    const actor = { userId: admin.id, ip: '10.0.0.9' };
+    const unlock = (id = user.id) => withTx(t.deps.pool, (c) => t.deps.lockout.unlock(c, id, 'admin', actor));
+    for (let i = 0; i < 4; i++) await wrongOtp();
+    expect(await lockRow()).toMatchObject({ failed_totp_count: 4, locked_at: null });
     expect(await unlock()).toBe(false);
-    expect(await audits('account.unlock')).toEqual([]);
+    expect(await lockRow()).toMatchObject({ failed_password_count: 0, failed_totp_count: 0, locked_at: null });
 
     await lockByOtp();
+    const mail = await sentMail();
+    expect(mail).toHaveLength(1);
     expect(await unlock()).toBe(true);
     expect(await lockRow()).toMatchObject({
       failed_password_count: 0,
@@ -357,7 +363,20 @@ describe('account lockout', () => {
       locked_at: null,
       unlock_until: null,
     });
-    expect(await audits('account.unlock')).toEqual([{ user_id: user.id, result: 'ok', ip: null, detail: { via: 'admin' } }]);
+    expect(await t.deps.links.findActive(tokenOf(mail[0]!.text))).toBeUndefined();
+    const detail = { via: 'admin', targetUserId: user.id };
+    expect(await audits('account.unlock')).toEqual([
+      { user_id: admin.id, result: 'ok', ip: '10.0.0.9', detail },
+      { user_id: admin.id, result: 'ok', ip: '10.0.0.9', detail },
+    ]);
+    expect(await audits('link.invalidate')).toEqual([
+      {
+        user_id: admin.id,
+        result: 'ok',
+        ip: '10.0.0.9',
+        detail: { purpose: 'unlock', reason: 'superseded', targetUserId: user.id },
+      },
+    ]);
     await resetTotpStep();
     expect((await login(user, totpCode(user.totpSecret))).statusCode).toBe(200);
   });

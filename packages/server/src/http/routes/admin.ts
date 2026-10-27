@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { withTx } from '../../db/pool.js';
 import type { AppDeps } from '../../deps.js';
 import type { AuditActor } from '../../projects/project-service.js';
 import { requestMeta } from '../auth-plugin.js';
@@ -36,10 +37,30 @@ const actorOf = (req: FastifyRequest): AuditActor & { userId: string } => ({
 });
 
 export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
-  const { userService, authService, projectService, keyService, links, audit } = deps;
+  const { userService, authService, projectService, keyService, links, lockout, pool, audit } = deps;
   const admin = { preHandler: app.requireAdmin };
 
   app.get('/admin/users', admin, async () => userService.list());
+
+  for (const kind of ['totp', 'password'] as const) {
+    app.post(`/admin/users/:id/${kind}/reset`, admin, async (req, reply) => {
+      const { id } = userParams.parse(req.params);
+      const issued = await userService.resetCredential(id, kind, { links, auth: authService, actor: actorOf(req) });
+      return reply.header('cache-control', 'no-store').send(issued);
+    });
+  }
+
+  app.post('/admin/users/:id/enable', admin, async (req, reply) => {
+    const { id } = userParams.parse(req.params);
+    await userService.enable(id, actorOf(req));
+    return reply.code(204).send();
+  });
+
+  app.post('/admin/users/:id/unlock', admin, async (req, reply) => {
+    const { id } = userParams.parse(req.params);
+    await withTx(pool, (c) => lockout.unlock(c, id, 'admin', actorOf(req)));
+    return reply.code(204).send();
+  });
 
   app.post('/admin/users', admin, async (req, reply) => {
     const body = createUserBody.parse(req.body);
@@ -50,7 +71,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
   app.post('/admin/users/:id/disable', admin, async (req) => {
     const { id } = userParams.parse(req.params);
     if (id === req.user!.userId) throw new HttpError(400, 'CANNOT_DISABLE_SELF');
-    return userService.disable(id, { auth: authService, projects: projectService, actor: actorOf(req) });
+    return userService.disable(id, { auth: authService, projects: projectService, links, actor: actorOf(req) });
   });
 
   app.post('/admin/users/:id/invite', admin, async (req, reply) => {
@@ -71,6 +92,13 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
       detail: { targetUserId: id, revoked, reason: 'admin' },
     });
     return { revoked };
+  });
+
+  app.get('/admin/projects', admin, async () => projectService.listAll());
+
+  app.get('/admin/projects/:id/members', admin, async (req) => {
+    const { id } = projectParams.parse(req.params);
+    return projectService.listMembers(id);
   });
 
   app.post('/admin/projects', admin, async (req, reply) => {
