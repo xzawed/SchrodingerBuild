@@ -11,16 +11,29 @@ export interface Notifier {
   send(msg: MailMessage): Promise<void>;
 }
 
+export interface SmtpTimeouts {
+  connectionTimeout: number;
+  greetingTimeout: number;
+  socketTimeout: number;
+}
+
+// nodemailer's defaults (2 min / 30 s / 10 min) would hold a send, and shutdown's mail.idle(), on a stalled relay.
+const SMTP_TIMEOUTS: SmtpTimeouts = { connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 30_000 };
+
 export class SmtpNotifier implements Notifier {
   readonly #transport: Transporter;
   readonly #from: string;
 
-  constructor(smtp: NonNullable<Config['smtp']>, from: string) {
+  constructor(smtp: NonNullable<Config['smtp']>, from: string, opts: { timeouts?: Partial<SmtpTimeouts> } = {}) {
     this.#transport = nodemailer.createTransport({
       host: smtp.host,
       port: smtp.port,
       secure: smtp.secure,
       auth: smtp.user ? { user: smtp.user, pass: smtp.password } : undefined,
+      // Credentials must never travel in cleartext when the server does not offer STARTTLS.
+      requireTLS: !smtp.secure && smtp.user !== undefined,
+      ...SMTP_TIMEOUTS,
+      ...opts.timeouts,
     });
     this.#from = from;
   }

@@ -135,6 +135,15 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...SMTP_ENV, SMTP_HOST: '' })).toThrow(/SMTP_HOST/);
   });
 
+  test('SMTP_HOST must not be blank and is trimmed', () => {
+    for (const SMTP_HOST of ['', ' ', '  \t ']) {
+      expect(() => loadConfig({ ...SMTP_ENV, SMTP_HOST }), JSON.stringify(SMTP_HOST)).toThrow(
+        /^Invalid configuration: SMTP_HOST/,
+      );
+    }
+    expect(loadConfig({ ...SMTP_ENV, SMTP_HOST: ' smtp.example.com ' }).smtp?.host).toBe('smtp.example.com');
+  });
+
   test('reports missing mail settings together with other configuration problems', () => {
     expect(() => loadConfig({ DATABASE_URL: 'postgres://x', PORT: 'abc' })).toThrow(
       /^Invalid configuration: PORT: .*; PUBLIC_BASE_URL: .*; SMTP_HOST: .*; MAIL_FROM: /,

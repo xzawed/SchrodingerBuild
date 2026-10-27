@@ -46,7 +46,7 @@ export class MailDispatcher {
       await this.#notifier.send(msg);
     } catch (err) {
       result = 'error';
-      this.#log(`mail.send failed: purpose=${meta.purpose} userId=${meta.userId} ${sendErrorSummary(err)}`);
+      this.#safeLog(`mail.send failed: purpose=${meta.purpose} userId=${meta.userId} ${sendErrorSummary(err)}`);
     }
     try {
       await this.#audit.record({
@@ -55,7 +55,16 @@ export class MailDispatcher {
         detail: { purpose: meta.purpose, targetUserId: meta.userId },
       });
     } catch (err) {
-      this.#log(`mail.send audit failed: ${errorSummary(err)}`);
+      this.#safeLog(`mail.send audit failed: ${errorSummary(err)}`);
+    }
+  }
+
+  // #deliver runs unawaited: a throwing logger must not become an unhandled rejection or reject idle().
+  #safeLog(line: string): void {
+    try {
+      this.#log(line);
+    } catch {
+      // Nowhere left to report it.
     }
   }
 }

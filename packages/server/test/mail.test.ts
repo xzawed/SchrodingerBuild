@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import type { AddressInfo } from 'node:net';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import type pg from 'pg';
 import { SMTPServer, type SMTPServerOptions } from 'smtp-server';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -90,30 +90,68 @@ describe('SmtpNotifier', () => {
     }
   });
 
-  test('SmtpNotifier authenticates when SMTP_USER is set', async () => {
-    const logins: Array<{ username: string | undefined; password: string | null | undefined }> = [];
+  test('SmtpNotifier never sends credentials when the server offers no STARTTLS', async () => {
+    const logins: Array<string | undefined> = [];
     const smtp = await startSmtpServer({
       authOptional: false,
       allowInsecureAuth: true,
       onAuth(auth, _session, callback) {
-        logins.push({ username: auth.username, password: auth.password });
+        logins.push(auth.username);
         callback(null, { user: auth.username });
       },
     });
     try {
-      await new SmtpNotifier(
+      const sending = new SmtpNotifier(
         { host: '127.0.0.1', port: smtp.port, secure: false, user: 'apikey', password: 'smtp-password' },
         'sbuild@test.local',
       ).send({ to: 'dev@test.local', subject: 'hello', text: 'plain body' });
-      expect(logins).toEqual([{ username: 'apikey', password: 'smtp-password' }]);
-      expect(smtp.received).toHaveLength(1);
-      expect(smtp.received[0]).toMatch(/^Subject: hello\r$/m);
-      expect(smtp.received[0]).toContain('plain body');
+      await expect(sending).rejects.toMatchObject({ code: 'ETLS' });
+      expect(logins).toEqual([]);
+      expect(smtp.received).toEqual([]);
     } finally {
       await smtp.close();
     }
   });
+
+  test('SmtpNotifier gives up on a server that greets and then stalls', async () => {
+    const stalled = await startStalledServer();
+    try {
+      const notifier = new SmtpNotifier({ host: '127.0.0.1', port: stalled.port, secure: false }, 'sbuild@test.local', {
+        timeouts: { connectionTimeout: 300, greetingTimeout: 300, socketTimeout: 300 },
+      });
+      const started = Date.now();
+      const err: unknown = await notifier
+        .send({ to: 'dev@test.local', subject: 'hello', text: 'plain body' })
+        .catch((e: unknown) => e);
+      expect(Date.now() - started).toBeLessThan(2000);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error & { code?: string }).code).toBe('ETIMEDOUT');
+    } finally {
+      await stalled.close();
+    }
+  });
 });
+
+// Accepts SMTP connections, sends the greeting, then never answers.
+async function startStalledServer(): Promise<{ port: number; close: () => Promise<void> }> {
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    socket.write('220 hello\r\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  return {
+    port,
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
 
 describe('LogNotifier and MemoryNotifier', () => {
   test('LogNotifier warns once at startup and logs recipient, subject and body', async () => {
@@ -251,6 +289,57 @@ describe('MailDispatcher', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/^mail\.send audit failed: Error: /);
     expect(lines[0]).not.toContain('@');
+  });
+
+  test('MailDispatcher audits an error when the SMTP server stalls', async () => {
+    const stalled = await startStalledServer();
+    try {
+      const notifier = new SmtpNotifier({ host: '127.0.0.1', port: stalled.port, secure: false }, 'sbuild@test.local', {
+        timeouts: { connectionTimeout: 300, greetingTimeout: 300, socketTimeout: 300 },
+      });
+      const lines: string[] = [];
+      const mail = new MailDispatcher(notifier, new AuditService(pool), (line) => lines.push(line));
+      const userId = randomUUID();
+      const started = Date.now();
+      mail.dispatch(unlockMail('dev@test.local', 'http://localhost:8080/links/tok', 15), { purpose: 'unlock', userId });
+      await mail.idle();
+      expect(Date.now() - started).toBeLessThan(2000);
+      const { rows } = await pool.query<{ result: string }>(
+        `SELECT result FROM audit_log WHERE action = 'mail.send' AND detail->>'targetUserId' = $1`,
+        [userId],
+      );
+      expect(rows).toEqual([{ result: 'error' }]);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('code=ETIMEDOUT');
+    } finally {
+      await stalled.close();
+    }
+  });
+
+  test('MailDispatcher survives a throwing log', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const ended = createPool(url);
+      await ended.end();
+      const failing: Notifier = {
+        async send() {
+          throw new Error('send failed');
+        },
+      };
+      const mail = new MailDispatcher(failing, new AuditService(ended), () => {
+        throw new Error('logger closed');
+      });
+      mail.dispatch(inviteCodeMail('dev@test.local', '123456'), { purpose: 'invite_code', userId: randomUUID() });
+      await expect(mail.idle()).resolves.toBeUndefined();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
 

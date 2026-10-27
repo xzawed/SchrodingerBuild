@@ -102,7 +102,7 @@ const envSchema = z.object({
   LOGIN_RATE_LIMIT_PER_MIN: positiveInt(10),
   TOKEN_RATE_LIMIT_PER_MIN: positiveInt(60),
   MAIL_TRANSPORT: z.enum(['smtp', 'log'], { message: 'must be "smtp" or "log"' }).default('smtp'),
-  SMTP_HOST: optionalNonEmpty,
+  SMTP_HOST: z.string().trim().min(1, 'must not be blank').optional(),
   SMTP_PORT: positiveInt(587, 65535),
   SMTP_SECURE: bool(false),
   SMTP_USER: optionalNonEmpty,
