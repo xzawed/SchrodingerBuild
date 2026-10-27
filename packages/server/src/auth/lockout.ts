@@ -97,7 +97,7 @@ export class LockoutService {
       [userId, this.#cfg.unlockWindowMin],
     );
     if (rowCount === 0) return false;
-    await this.#audit.record({ userId, action: 'account.unlock', result: 'ok', detail: { via: 'link' } }, c);
+    await this.#audit.record({ userId, action: 'account.unlock', result: 'ok', detail: { via: 'email' } }, c);
     return true;
   }
 

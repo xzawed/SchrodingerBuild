@@ -261,7 +261,7 @@ describe('account lockout', () => {
     const windowMin = (row.unlock_until!.getTime() - Date.now()) / 60_000;
     expect(windowMin).toBeGreaterThan(14);
     expect(windowMin).toBeLessThanOrEqual(15.1);
-    expect(await audits('account.unlock')).toEqual([{ user_id: user.id, result: 'ok', ip: null, detail: { via: 'link' } }]);
+    expect(await audits('account.unlock')).toEqual([{ user_id: user.id, result: 'ok', ip: null, detail: { via: 'email' } }]);
     expect(await t.deps.userService.get(user.id)).toMatchObject({ state: 'active', lockedAt: expect.any(String) });
     expect(await openWindow()).toBe(false);
 
