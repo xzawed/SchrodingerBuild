@@ -9,8 +9,11 @@ const errorSummary = (err: unknown): string => (err instanceof Error ? `${err.na
 
 async function main(): Promise<void> {
   const config = loadConfig(process.env);
-  const deps = await createDeps(config, EnvKeyProvider.fromEnv(process.env));
+  // Mail lines go to the console until the app logger exists.
+  let mailLog = (line: string): void => console.log(line);
+  const deps = await createDeps(config, EnvKeyProvider.fromEnv(process.env), { log: (line) => mailLog(line) });
   const app = await buildApp(deps);
+  mailLog = (line) => app.log.info(line);
   let stopScheduler = (): void => {};
 
   let shutdown: Promise<void> | undefined;
@@ -19,6 +22,7 @@ async function main(): Promise<void> {
       app.log.info(`${signal} received, shutting down`);
       stopScheduler();
       await app.close();
+      await deps.mail.idle();
       await deps.pool.end();
     })().catch((err: unknown) => {
       console.error(`shutdown failed: ${errorSummary(err)}`);

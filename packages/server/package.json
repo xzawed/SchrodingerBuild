@@ -11,8 +11,10 @@
   "dependencies": {
     "@fastify/rate-limit": "^11.2.1",
     "@sbuild/crypto": "workspace:*",
+    "@types/nodemailer": "^8.0.2",
     "fastify": "^5.12.7",
     "jose": "^6.2.13",
+    "nodemailer": "^10.2.1",
     "otpauth": "^9.5.2",
     "pg": "^8.23.1",
     "zod": "^4.6.7"
@@ -20,6 +22,8 @@
   "devDependencies": {
     "@types/node": "^22.20.5",
     "@types/pg": "^8.23.1",
+    "@types/smtp-server": "^3.5.13",
+    "smtp-server": "^3.21.1",
     "typescript": "^7.0.2",
     "vitest": "^5.0.5"
   }

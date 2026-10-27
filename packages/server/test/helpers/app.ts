@@ -6,9 +6,19 @@ import { loadConfig, type Config } from '../../src/config.js';
 import { createDeps, type AppDeps } from '../../src/deps.js';
 import { buildApp, type BuildAppOptions } from '../../src/http/app.js';
 import { EnvKeyProvider, type KeyProvider } from '../../src/keys/key-provider.js';
+import { MemoryNotifier } from '../../src/mail/notifier.js';
 import { createTestDb } from './db.js';
 
 export const TEST_PASSWORD = 'correct horse battery staple';
+
+export function testConfig(databaseUrl: string): Config {
+  return loadConfig({
+    DATABASE_URL: databaseUrl,
+    MAIL_TRANSPORT: 'log',
+    MAIL_FROM: 'sbuild@test.local',
+    PUBLIC_BASE_URL: 'http://localhost:8080',
+  });
+}
 
 export interface TestUser {
   id: string;
@@ -20,6 +30,7 @@ export interface TestUser {
 export interface TestApp {
   app: FastifyInstance;
   deps: AppDeps;
+  mail: MemoryNotifier;
   drop(): Promise<void>;
   createUser(role: 'admin' | 'developer', email?: string): Promise<TestUser>;
   loginAs(user: TestUser): Promise<TokenPair>;
@@ -33,16 +44,19 @@ export async function createTestApp(
   opts: { config?: Partial<Config>; logger?: BuildAppOptions['logger']; keys?: KeyProvider } = {},
 ): Promise<TestApp> {
   const db = await createTestDb({ migrate: false });
+  const mail = new MemoryNotifier();
   let deps: AppDeps | undefined;
   let app: FastifyInstance | undefined;
   try {
     const config: Config = {
-      ...loadConfig({ DATABASE_URL: db.url }),
+      ...testConfig(db.url),
       loginRateLimitPerMin: 1000,
       tokenRateLimitPerMin: 1000,
       ...opts.config,
     };
-    deps = await createDeps(config, opts.keys ?? new EnvKeyProvider({ id: 'test-root', key: randomBytes(32) }));
+    deps = await createDeps(config, opts.keys ?? new EnvKeyProvider({ id: 'test-root', key: randomBytes(32) }), {
+      notifier: mail,
+    });
     app = await buildApp(deps, { logger: opts.logger ?? false });
   } catch (err) {
     await deps?.pool.end();
@@ -53,8 +67,10 @@ export async function createTestApp(
 
   return {
     ...ready,
+    mail,
     async drop() {
       await ready.app.close();
+      await ready.deps.mail.idle();
       await ready.deps.pool.end();
       await db.drop();
     },

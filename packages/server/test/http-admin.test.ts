@@ -6,6 +6,7 @@ import type { TokenPair } from '../src/auth/auth-service.js';
 import { createDeps, type AppDeps } from '../src/deps.js';
 import { buildApp } from '../src/http/app.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
+import { MemoryNotifier } from '../src/mail/notifier.js';
 import { UserDisabledError } from '../src/users/user-service.js';
 import { createTestApp, totpCode, type TestApp, type TestUser } from './helpers/app.js';
 
@@ -400,7 +401,7 @@ describe('HTTP admin API', () => {
 
     const opened: Array<{ deps: AppDeps; app: FastifyInstance }> = [];
     const open = async (keys: EnvKeyProvider) => {
-      const deps = await createDeps(f.t.deps.config, keys);
+      const deps = await createDeps(f.t.deps.config, keys, { notifier: new MemoryNotifier() });
       const app = await buildApp(deps, { logger: false });
       opened.push({ deps, app });
       return { deps, app };

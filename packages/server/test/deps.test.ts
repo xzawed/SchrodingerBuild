@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { loadConfig, type Config } from '../src/config.js';
+import type { Config } from '../src/config.js';
 import { createDeps, type AppDeps } from '../src/deps.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
+import { MemoryNotifier } from '../src/mail/notifier.js';
+import { testConfig } from './helpers/app.js';
 import { createTestDb } from './helpers/db.js';
 
 const rootA = { id: 'root-a', key: randomBytes(32) };
@@ -17,7 +19,7 @@ describe('createDeps', () => {
     opened = [];
     const db = await createTestDb({ migrate: false });
     drop = db.drop;
-    config = loadConfig({ DATABASE_URL: db.url });
+    config = testConfig(db.url);
   });
 
   afterEach(async () => {
@@ -26,7 +28,7 @@ describe('createDeps', () => {
   });
 
   async function open(keys: EnvKeyProvider): Promise<AppDeps> {
-    const deps = await createDeps(config, keys);
+    const deps = await createDeps(config, keys, { notifier: new MemoryNotifier() });
     opened.push(deps);
     return deps;
   }
@@ -37,7 +39,9 @@ describe('createDeps', () => {
     const rotated = await open(new EnvKeyProvider(rootB, rootA));
     expect(await rotated.keyService.rewrapMasterKeysWithCurrentRoot()).toBe(1);
 
-    const err: unknown = await createDeps(config, new EnvKeyProvider(rootB)).catch((e: unknown) => e);
+    const err: unknown = await createDeps(config, new EnvKeyProvider(rootB), { notifier: new MemoryNotifier() }).catch(
+      (e: unknown) => e,
+    );
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).name).toBe('UnknownRootKeyError');
     expect((err as Error).message).toContain(rootA.id);
