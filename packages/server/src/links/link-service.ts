@@ -33,6 +33,8 @@ export type LinkStep = (typeof LINK_STEPS)[number];
 
 export const MAX_LINK_ATTEMPTS = 5;
 export const STEP_TOKEN_TTL_MIN = 30;
+export const EMAIL_CODE_TTL_MIN = 10;
+export const EMAIL_CODE_RESEND_SEC = 60;
 
 export const pendingTotpContext = (linkId: string): string => `totp-pending:${linkId}`;
 
@@ -62,6 +64,11 @@ const CLEAR_SECRETS_AT_MAX = SECRET_COLUMNS.map(
 
 const hashToken = (token: string): Buffer => createHash('sha256').update(token, 'utf8').digest();
 const newToken = (): string => randomBytes(TOKEN_BYTES).toString('base64url');
+// Salted with the link id: a six-digit code alone has too few values to store as a bare hash.
+const hashEmailCode = (linkId: string, code: string): Buffer =>
+  createHash('sha256').update(`${linkId}:${code}`, 'utf8').digest();
+const sameHash = (stored: Buffer, presented: Buffer): boolean =>
+  stored.length === presented.length && timingSafeEqual(stored, presented);
 
 // The label lands in audit detail: refuse anything else, such as a form value passed by mistake.
 function assertStep(step: LinkStep): void {
@@ -224,8 +231,38 @@ export class LinkService {
     );
     const stored = rows[0]?.step_token_hash;
     if (!stored) return false;
-    const presented = hashToken(stepToken);
-    return stored.length === presented.length && timingSafeEqual(stored, presented);
+    return sameHash(stored, hashToken(stepToken));
+  }
+
+  // Replaces the mail code unless one went out less than EMAIL_CODE_RESEND_SEC ago. The condition
+  // is re-checked on the locked row, so concurrent callers store (and mail) at most one code.
+  async setEmailCode(c: pg.PoolClient, linkId: string, code: string): Promise<boolean> {
+    const { rowCount } = await c.query(
+      `UPDATE account_links
+          SET email_code_hash = $2, email_code_sent_at = now(),
+              email_code_expires_at = now() + make_interval(mins => $3)
+        WHERE id = $1 AND ${ACTIVE}
+          AND (email_code_sent_at IS NULL OR email_code_sent_at <= now() - make_interval(secs => $4))`,
+      [linkId, hashEmailCode(linkId, code), EMAIL_CODE_TTL_MIN, EMAIL_CODE_RESEND_SEC],
+    );
+    if (rowCount !== 0) return true;
+    const { rowCount: active } = await c.query(`SELECT 1 FROM account_links WHERE id = $1 AND ${ACTIVE}`, [linkId]);
+    if (active === 0) throw new LinkNotActiveError(`link ${linkId} is not active`);
+    return false;
+  }
+
+  // Single use: a matching code is cleared. email_code_sent_at stays, so the resend interval holds.
+  async useEmailCode(c: pg.PoolClient, linkId: string, code: string): Promise<boolean> {
+    const { rows } = await c.query<{ email_code_hash: Buffer }>(
+      `SELECT email_code_hash FROM account_links
+        WHERE id = $1 AND ${ACTIVE} AND email_code_hash IS NOT NULL AND email_code_expires_at > now()
+        FOR NO KEY UPDATE`,
+      [linkId],
+    );
+    const stored = rows[0]?.email_code_hash;
+    if (!stored || !sameHash(stored, hashEmailCode(linkId, code))) return false;
+    await c.query('UPDATE account_links SET email_code_hash = NULL, email_code_expires_at = NULL WHERE id = $1', [linkId]);
+    return true;
   }
 
   async setPendingTotp(c: pg.PoolClient, linkId: string, secret: string): Promise<void> {

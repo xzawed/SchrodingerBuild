@@ -7,6 +7,7 @@ import { hashPassword } from '../auth/password.js';
 import { generateTotpSecret, totpUri } from '../auth/totp.js';
 import { withTx } from '../db/pool.js';
 import type { KeyService } from '../keys/key-service.js';
+import type { LinkService } from '../links/link-service.js';
 import type { AuditActor, ProjectService } from '../projects/project-service.js';
 
 export function normalizeEmail(email: string): string {
@@ -44,6 +45,12 @@ export class EmailTakenError extends Error {
     super(message);
     this.name = 'EmailTakenError';
   }
+}
+
+function rethrowEmailTaken(err: unknown): never {
+  const { code, constraint } = err as { code?: string; constraint?: string };
+  if (code === '23505' && constraint === 'users_email_key') throw new EmailTakenError('email is taken');
+  throw err;
 }
 
 interface UserRow {
@@ -108,12 +115,59 @@ export class UserService {
         sealed,
         input.role,
       ])
-      .catch((err: unknown) => {
-        const { code, constraint } = err as { code?: string; constraint?: string };
-        if (code === '23505' && constraint === 'users_email_key') throw new EmailTakenError('email is taken');
-        throw err;
-      });
+      .catch(rethrowEmailTaken);
     return { id, totpUri: totpUri(email, secret) };
+  }
+
+  // A pending user (no password, no OTP) and its invite link, in one transaction.
+  async invite(
+    input: { email: string; role: 'admin' | 'developer' },
+    links: LinkService,
+    actor: AuditActor & { userId: string },
+  ): Promise<{ id: string; inviteUrl: string; expiresAt: string }> {
+    const id = randomUUID();
+    return withTx(this.#pool, async (c) => {
+      await c
+        .query('INSERT INTO users (id, email, role) VALUES ($1, $2, $3)', [id, normalizeEmail(input.email), input.role])
+        .catch(rethrowEmailTaken);
+      await this.#audit.record(
+        { ...actor, action: 'user.create', result: 'ok', detail: { targetUserId: id, role: input.role } },
+        c,
+      );
+      const { url, expiresAt } = await links.issue(c, id, 'invite', actor);
+      return { id, inviteUrl: url, expiresAt: expiresAt.toISOString() };
+    });
+  }
+
+  // Lock order: users row, then the user's sessions lock (revokeAllSessions), then account_links
+  // rows, the same order disable and LinkService use. Lockout state is cleared with the credentials
+  // it counted failures against, so the pending account never answers ACCOUNT_LOCKED.
+  async reinvite(
+    userId: string,
+    deps: { links: LinkService; auth: AuthService; actor: AuditActor & { userId: string } },
+  ): Promise<{ url: string; expiresAt: string }> {
+    return withTx(this.#pool, async (c) => {
+      const { rowCount } = await c.query(
+        `UPDATE users
+            SET password_hash = NULL, totp_secret_enc = NULL, failed_password_count = 0, failed_totp_count = 0,
+                locked_at = NULL, unlock_until = NULL
+          WHERE id = $1 AND disabled_at IS NULL`,
+        [userId],
+      );
+      if (rowCount === 0) {
+        const { rowCount: exists } = await c.query('SELECT 1 FROM users WHERE id = $1', [userId]);
+        if (exists === 0) throw new UserNotFoundError(`no user ${userId}`);
+        throw new UserDisabledError(`user ${userId} is disabled`);
+      }
+      await deps.auth.revokeAllSessions(userId, c);
+      await deps.links.invalidateForUser(c, userId, 'superseded', undefined, deps.actor);
+      const { url, expiresAt } = await deps.links.issue(c, userId, 'invite', deps.actor);
+      await this.#audit.record(
+        { ...deps.actor, action: 'credential.reset', result: 'ok', detail: { kind: 'all', targetUserId: userId } },
+        c,
+      );
+      return { url, expiresAt: expiresAt.toISOString() };
+    });
   }
 
   async list(): Promise<UserSummary[]> {

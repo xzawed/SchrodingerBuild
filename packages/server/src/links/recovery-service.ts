@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { zeroize } from '@sbuild/crypto';
 import type pg from 'pg';
 import QRCode from 'qrcode';
@@ -8,9 +9,16 @@ import { generateTotpSecret, matchTotpStep, totpUri } from '../auth/totp.js';
 import { withTx } from '../db/pool.js';
 import type { KeyService } from '../keys/key-service.js';
 import type { MailDispatcher } from '../mail/dispatcher.js';
-import { credentialChangedMail } from '../mail/templates.js';
+import { credentialChangedMail, inviteCodeMail } from '../mail/templates.js';
 import { totpSecretContext } from '../users/user-service.js';
-import { type ActiveLink, type LinkPurpose, type LinkService, type LinkStep, LinkNotActiveError } from './link-service.js';
+import {
+  type ActiveLink,
+  EMAIL_CODE_TTL_MIN,
+  type LinkPurpose,
+  type LinkService,
+  type LinkStep,
+  LinkNotActiveError,
+} from './link-service.js';
 
 // `retry` carries the step token only when it was verified (a wrong new OTP code), so the page can
 // ask for the code again; without it the flow restarts at the second factor.
@@ -27,6 +35,10 @@ export interface WeakResult {
   stepToken: string;
 }
 
+export type InviteOpenResult = { kind: 'code_form'; resent: boolean } | { kind: 'invalid' };
+
+type ChangedKind = 'password' | 'totp' | 'all';
+
 interface LockedUser {
   totp_secret_enc: Buffer | null;
   totp_last_step: string;
@@ -34,6 +46,10 @@ interface LockedUser {
 
 const INVALID = { kind: 'invalid' } as const;
 const DONE = { kind: 'done' } as const;
+
+const newEmailCode = (): string => String(randomInt(0, 1_000_000)).padStart(6, '0');
+const isWeak = (password: string, confirm: string): boolean =>
+  password.length < MIN_PASSWORD_LENGTH || password !== confirm;
 
 // Lock order inside every transaction: the users row (#lockUser, openWindow) before any
 // account_links row (LinkService). Failures inside a transaction pass its client to recordFailure
@@ -93,44 +109,12 @@ export class RecoveryService {
         await this.#links.setPendingTotp(c, link.id, secret);
         return this.#links.beginStep(c, link.id, 'password');
       });
-      const svg = await QRCode.toString(totpUri(link.email, secret), { type: 'svg' });
-      return { kind: 'qr', stepToken, svg, manualKey: secret.match(/.{1,4}/g)!.join(' ') };
+      return this.#qr(link, secret, stepToken);
     });
   }
 
   async totpComplete(token: string, stepToken: string, code: string): Promise<StepResult> {
-    const link = await this.#active(token, 'totp_reset');
-    if (!link) return INVALID;
-    const result = await this.#orInvalid<StepResult>(INVALID, () =>
-      withTx(this.#pool, async (c): Promise<StepResult> => {
-        await this.#lockUser(c, link.userId);
-        if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', c);
-        const pending = await this.#links.openPendingTotp(c, link.id);
-        if (pending === undefined) return this.#failure(link.id, 'step_token', c);
-        const step = matchTotpStep(pending, code);
-        if (step === null) {
-          const failed = await this.#failure(link.id, 'new_totp', c);
-          return failed.kind === 'retry' ? { ...failed, stepToken } : failed;
-        }
-        const plaintext = Buffer.from(pending, 'utf8');
-        let sealed: Buffer;
-        try {
-          sealed = this.#keys.sealSecret(totpSecretContext(link.userId), plaintext);
-        } finally {
-          zeroize(plaintext);
-        }
-        await c.query('UPDATE users SET totp_secret_enc = $2, totp_last_step = $3 WHERE id = $1', [
-          link.userId,
-          sealed,
-          step,
-        ]);
-        await this.#consume(c, link.id);
-        await this.#recordChange(c, link.userId, 'totp');
-        return DONE;
-      }),
-    );
-    if (result.kind === 'done') this.#notifyChange(link, 'totp');
-    return result;
+    return this.#completeEnrolment(token, 'totp_reset', 'totp', stepToken, code);
   }
 
   async passwordVerifyTotp(token: string, code: string): Promise<StepResult> {
@@ -156,15 +140,7 @@ export class RecoveryService {
   ): Promise<StepResult | WeakResult> {
     const link = await this.#active(token, 'password_reset');
     if (!link) return INVALID;
-    if (password.length < MIN_PASSWORD_LENGTH || password !== confirm) {
-      return this.#orInvalid<StepResult | WeakResult>(INVALID, () =>
-        withTx(this.#pool, async (c): Promise<StepResult | WeakResult> => {
-          await this.#lockUser(c, link.userId);
-          if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', c);
-          return { kind: 'weak', stepToken };
-        }),
-      );
-    }
+    if (isWeak(password, confirm)) return this.#weak(link, stepToken);
 
     const passwordHash = await hashPassword(password);
     const result = await this.#orInvalid<StepResult>(INVALID, () =>
@@ -179,6 +155,65 @@ export class RecoveryService {
     );
     if (result.kind === 'done') this.#notifyChange(link, 'password');
     return result;
+  }
+
+  // The one GET with a side effect (spec §4.2): it only stores and mails a fresh code, at most once
+  // per EMAIL_CODE_RESEND_SEC. The code goes only to the invited address, so a prefetch is harmless.
+  async inviteOpen(token: string): Promise<InviteOpenResult> {
+    const link = await this.#active(token, 'invite');
+    if (!link) return INVALID;
+    return this.#orInvalid<InviteOpenResult>(INVALID, async () => ({
+      kind: 'code_form',
+      resent: await this.#sendEmailCode(link),
+    }));
+  }
+
+  async inviteResend(token: string): Promise<'sent' | 'too_soon' | 'invalid'> {
+    const link = await this.#active(token, 'invite');
+    if (!link) return 'invalid';
+    return this.#orInvalid('invalid', async () => ((await this.#sendEmailCode(link)) ? 'sent' : 'too_soon'));
+  }
+
+  async inviteVerifyCode(token: string, code: string): Promise<StepResult> {
+    const link = await this.#active(token, 'invite');
+    if (!link) return INVALID;
+    return this.#orInvalid<StepResult>(INVALID, () =>
+      withTx(this.#pool, async (c): Promise<StepResult> => {
+        await this.#lockUser(c, link.userId);
+        if (!(await this.#links.useEmailCode(c, link.id, code))) return this.#failure(link.id, 'email_code', c);
+        return { kind: 'password_form', stepToken: await this.#links.beginStep(c, link.id, 'email_code') };
+      }),
+    );
+  }
+
+  // Keeps the step token from inviteVerifyCode. The user stays pending (totp_secret_enc NULL) until
+  // inviteComplete; submitting again replaces both the password and the pending secret.
+  async invitePassword(
+    token: string,
+    stepToken: string,
+    password: string,
+    confirm: string,
+  ): Promise<StepResult | WeakResult> {
+    const link = await this.#active(token, 'invite');
+    if (!link) return INVALID;
+    if (isWeak(password, confirm)) return this.#weak(link, stepToken);
+
+    const passwordHash = await hashPassword(password);
+    const secret = generateTotpSecret();
+    return this.#orInvalid<StepResult>(INVALID, async () => {
+      const failed = await withTx(this.#pool, async (c): Promise<StepResult | undefined> => {
+        await this.#lockUser(c, link.userId);
+        if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', c);
+        await c.query('UPDATE users SET password_hash = $2 WHERE id = $1', [link.userId, passwordHash]);
+        await this.#links.setPendingTotp(c, link.id, secret);
+        return undefined;
+      });
+      return failed ?? this.#qr(link, secret, stepToken);
+    });
+  }
+
+  async inviteComplete(token: string, stepToken: string, code: string): Promise<StepResult> {
+    return this.#completeEnrolment(token, 'invite', 'all', stepToken, code);
   }
 
   async #active(token: string, purpose: LinkPurpose): Promise<ActiveLink | undefined> {
@@ -215,6 +250,81 @@ export class RecoveryService {
     return invalidated ? INVALID : { kind: 'retry', remaining };
   }
 
+  // A weak password is not counted, but the step token is checked (and a wrong one counted) first.
+  async #weak(link: ActiveLink, stepToken: string): Promise<StepResult | WeakResult> {
+    return this.#orInvalid<StepResult | WeakResult>(INVALID, () =>
+      withTx(this.#pool, async (c): Promise<StepResult | WeakResult> => {
+        await this.#lockUser(c, link.userId);
+        if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', c);
+        return { kind: 'weak', stepToken };
+      }),
+    );
+  }
+
+  async #qr(link: ActiveLink, secret: string, stepToken: string): Promise<StepResult> {
+    const svg = await QRCode.toString(totpUri(link.email, secret), { type: 'svg' });
+    return { kind: 'qr', stepToken, svg, manualKey: secret.match(/.{1,4}/g)!.join(' ') };
+  }
+
+  // Moves the pending secret of a totp_reset or invite link into the user once its code matches.
+  async #completeEnrolment(
+    token: string,
+    purpose: 'totp_reset' | 'invite',
+    kind: ChangedKind,
+    stepToken: string,
+    code: string,
+  ): Promise<StepResult> {
+    const link = await this.#active(token, purpose);
+    if (!link) return INVALID;
+    const result = await this.#orInvalid<StepResult>(INVALID, () =>
+      withTx(this.#pool, async (c): Promise<StepResult> => {
+        await this.#lockUser(c, link.userId);
+        if (!(await this.#links.checkStep(c, link.id, stepToken))) return this.#failure(link.id, 'step_token', c);
+        const pending = await this.#links.openPendingTotp(c, link.id);
+        if (pending === undefined) return this.#failure(link.id, 'step_token', c);
+        const step = matchTotpStep(pending, code);
+        if (step === null) {
+          const failed = await this.#failure(link.id, 'new_totp', c);
+          return failed.kind === 'retry' ? { ...failed, stepToken } : failed;
+        }
+        const plaintext = Buffer.from(pending, 'utf8');
+        let sealed: Buffer;
+        try {
+          sealed = this.#keys.sealSecret(totpSecretContext(link.userId), plaintext);
+        } finally {
+          zeroize(plaintext);
+        }
+        await c.query('UPDATE users SET totp_secret_enc = $2, totp_last_step = $3 WHERE id = $1', [
+          link.userId,
+          sealed,
+          step,
+        ]);
+        await this.#consume(c, link.id);
+        await this.#recordChange(c, link.userId, kind);
+        return DONE;
+      }),
+    );
+    if (result.kind === 'done') this.#notifyChange(link, kind);
+    return result;
+  }
+
+  // The code is stored and mailed only after its transaction commits; false when one was sent
+  // less than EMAIL_CODE_RESEND_SEC ago.
+  async #sendEmailCode(link: ActiveLink): Promise<boolean> {
+    const code = newEmailCode();
+    const stored = await withTx(this.#pool, async (c) => {
+      await this.#lockUser(c, link.userId);
+      return this.#links.setEmailCode(c, link.id, code);
+    });
+    if (stored) {
+      this.#mail.dispatch(inviteCodeMail(link.email, code, EMAIL_CODE_TTL_MIN), {
+        purpose: 'invite_code',
+        userId: link.userId,
+      });
+    }
+    return stored;
+  }
+
   #matchCurrentTotp(userId: string, sealed: Buffer, code: string): number | null {
     const secret = this.#keys.openSecret(totpSecretContext(userId), sealed);
     try {
@@ -224,12 +334,12 @@ export class RecoveryService {
     }
   }
 
-  async #recordChange(c: pg.PoolClient, userId: string, kind: 'password' | 'totp'): Promise<void> {
+  async #recordChange(c: pg.PoolClient, userId: string, kind: ChangedKind): Promise<void> {
     await this.#audit.record({ userId, action: 'credential.change', result: 'ok', detail: { kind } }, c);
   }
 
   // Called only after the transaction that changed the credential has committed.
-  #notifyChange(link: ActiveLink, kind: 'password' | 'totp'): void {
+  #notifyChange(link: ActiveLink, kind: ChangedKind): void {
     this.#mail.dispatch(credentialChangedMail(link.email, kind), { purpose: 'credential_changed', userId: link.userId });
   }
 }

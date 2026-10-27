@@ -101,7 +101,13 @@ describe('HTTP link pages', () => {
     const unlock = await issue(t, user, 'unlock');
     const totp = await issue(t, user, 'totp_reset');
     const password = await issue(t, user, 'password_reset');
+    const invite = await issue(t, user, 'invite');
     const before = await t.deps.pool.query('SELECT locked_at, unlock_until FROM users WHERE id = $1', [user.id]);
+    const userBefore = await t.deps.pool.query('SELECT * FROM users WHERE id = $1', [user.id]);
+    const fullLinkRow = async (token: string) =>
+      (await t.deps.pool.query('SELECT * FROM account_links WHERE token_hash = sha256(convert_to($1, $2))', [token, 'UTF8']))
+        .rows[0];
+    const inviteBefore = await fullLinkRow(invite);
 
     const unlockPage = await get(t, unlock);
     expect(unlockPage.statusCode).toBe(200);
@@ -116,13 +122,29 @@ describe('HTTP link pages', () => {
     expect(passwordPage.statusCode).toBe(200);
     expect(passwordPage.body).toContain(`action="${password}/password/verify"`);
     expect(passwordPage.body).toContain('name="code"');
+    // The one GET exception (spec §4.2): an invite link mails its code, changing only the email-code columns.
+    const invitePage = await get(t, invite);
+    expect(invitePage.statusCode).toBe(200);
+    expect(invitePage.body).toContain(`action="${invite}/invite/verify"`);
 
     const after = await t.deps.pool.query('SELECT locked_at, unlock_until FROM users WHERE id = $1', [user.id]);
     expect(after.rows).toEqual(before.rows);
     expect(after.rows[0].unlock_until).toBeNull();
-    for (const token of [unlock, totp, password]) {
+    expect((await t.deps.pool.query('SELECT * FROM users WHERE id = $1', [user.id])).rows).toEqual(userBefore.rows);
+    for (const token of [unlock, totp, password, invite]) {
       expect(await linkRow(t, token)).toEqual({ attempts: 0, used_at: null, invalidated_at: null, pending: false, step: false });
     }
+    for (const token of [unlock, totp, password]) {
+      expect(await fullLinkRow(token)).toMatchObject({ email_code_hash: null, email_code_sent_at: null });
+    }
+    const emailColumns = ['email_code_hash', 'email_code_expires_at', 'email_code_sent_at'];
+    const inviteAfter = await fullLinkRow(invite);
+    for (const [column, value] of Object.entries(inviteBefore)) {
+      if (emailColumns.includes(column)) expect(inviteAfter[column], column).not.toBeNull();
+      else expect(inviteAfter[column], column).toEqual(value);
+    }
+    await t.deps.mail.idle();
+    expect(t.mail.sent).toHaveLength(1);
     const { rows } = await t.deps.pool.query(`SELECT count(*)::int AS n FROM audit_log WHERE action LIKE 'link.%' AND action <> 'link.issue'`);
     expect(rows[0].n).toBe(0);
   });

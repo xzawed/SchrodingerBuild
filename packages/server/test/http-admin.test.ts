@@ -70,8 +70,9 @@ describe('HTTP admin API', () => {
     await f.t.deps.projectService.addMember(projectId, dev.id);
     const routes: Array<{ method: Method; url: string; payload?: object }> = [
       { method: 'GET', url: '/admin/users' },
-      { method: 'POST', url: '/admin/users', payload: { email: 'x@test.local', password: NEW_PASSWORD, role: 'admin' } },
+      { method: 'POST', url: '/admin/users', payload: { email: 'x@test.local', role: 'admin' } },
       { method: 'POST', url: `/admin/users/${f.admin.id}/disable` },
+      { method: 'POST', url: `/admin/users/${f.admin.id}/invite` },
       { method: 'POST', url: `/admin/users/${f.admin.id}/sessions/revoke` },
       { method: 'POST', url: '/admin/projects', payload: { name: 'by-dev' } },
       { method: 'POST', url: `/admin/projects/${projectId}/members`, payload: { userId: f.admin.id } },
@@ -99,33 +100,33 @@ describe('HTTP admin API', () => {
               (SELECT count(*)::int FROM users WHERE disabled_at IS NOT NULL) AS disabled`,
     );
     expect(rows[0]).toEqual({ users: 2, projects: 1, masters: 1, disabled: 0 });
+    const links = await pool.query('SELECT count(*)::int AS n FROM account_links');
+    expect(links.rows[0].n).toBe(0);
   });
 
-  test('create user returns otpauth uri and new user can log in', async () => {
+  test('create user returns an invite url and lists the user as pending', async () => {
     const f = await setup();
-    const res = await f.req('POST', '/admin/users', { email: ' New.Dev@Test.Local ', password: NEW_PASSWORD, role: 'developer' });
+    const res = await f.req('POST', '/admin/users', { email: ' New.Dev@Test.Local ', role: 'developer' });
     expect(res.statusCode).toBe(201);
     expect(res.headers['cache-control']).toBe('no-store');
-    const body = res.json<{ id: string; totpUri: string }>();
-    expect(Object.keys(body).sort()).toEqual(['id', 'totpUri']);
-    const uri = new URL(body.totpUri);
-    expect(uri.protocol).toBe('otpauth:');
-    const secret = uri.searchParams.get('secret')!;
+    const body = res.json<{ id: string; inviteUrl: string; expiresAt: string }>();
+    expect(Object.keys(body).sort()).toEqual(['expiresAt', 'id', 'inviteUrl']);
+    expect(body.inviteUrl).toMatch(/^http:\/\/localhost:8080\/links\/[A-Za-z0-9_-]{43}$/);
+    expect(Number.isNaN(Date.parse(body.expiresAt))).toBe(false);
+    const token = body.inviteUrl.slice(body.inviteUrl.lastIndexOf('/') + 1);
 
     const login = await f.t.app.inject({
       method: 'POST',
       url: '/auth/login',
-      payload: { email: 'new.dev@test.local', password: NEW_PASSWORD, totp: totpCode(secret) },
+      payload: { email: 'new.dev@test.local', password: NEW_PASSWORD, totp: '123456' },
     });
-    expect(login.statusCode).toBe(200);
-    const me = await f.t.app.inject({ method: 'GET', url: '/me', headers: bearer(login.json<TokenPair>().accessToken) });
-    expect(me.json()).toEqual({ id: body.id, email: 'new.dev@test.local', role: 'developer' });
+    expect(login.statusCode).toBe(401);
 
     const list = await f.req('GET', '/admin/users');
     expect(list.statusCode).toBe(200);
     expect(list.json()).toEqual([
       { id: f.admin.id, email: f.admin.email, role: 'admin', disabledAt: null, state: 'active', lockedAt: null },
-      { id: body.id, email: 'new.dev@test.local', role: 'developer', disabledAt: null, state: 'active', lockedAt: null },
+      { id: body.id, email: 'new.dev@test.local', role: 'developer', disabledAt: null, state: 'pending', lockedAt: null },
     ]);
 
     const { rows } = await f.t.deps.pool.query(
@@ -133,8 +134,7 @@ describe('HTTP admin API', () => {
     );
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ user_id: f.admin.id, result: 'ok', detail: { targetUserId: body.id, role: 'developer' } });
-    expect(rows[0].raw).not.toContain(secret);
-    expect(rows[0].raw).not.toContain(NEW_PASSWORD);
+    expect(rows[0].raw).not.toContain(token);
   });
 
   test('disable user rotates DEK for each member project and sets rekeyRequired', async () => {
@@ -568,7 +568,7 @@ describe('HTTP admin API', () => {
 
   test('duplicate email and project name return 409', async () => {
     const f = await setup();
-    const user = await f.req('POST', '/admin/users', { email: f.admin.email.toUpperCase(), password: NEW_PASSWORD, role: 'developer' });
+    const user = await f.req('POST', '/admin/users', { email: f.admin.email.toUpperCase(), role: 'developer' });
     expect(user.statusCode).toBe(409);
     expect(user.json()).toEqual({ error: 'EMAIL_TAKEN' });
 
@@ -585,11 +585,12 @@ describe('HTTP admin API', () => {
     const projectId = await f.t.deps.projectService.create(projectName());
     const uid = f.admin.id;
     const cases: Array<{ method: Method; url: string; payload?: unknown }> = [
-      { method: 'POST', url: '/admin/users', payload: { email: 'a@test.local', password: 'x'.repeat(11), role: 'developer' } },
-      { method: 'POST', url: '/admin/users', payload: { email: 'a@test.local', password: NEW_PASSWORD, role: 'owner' } },
-      { method: 'POST', url: '/admin/users', payload: { email: 'not-an-email', password: NEW_PASSWORD, role: 'developer' } },
-      { method: 'POST', url: '/admin/users', payload: { password: NEW_PASSWORD, role: 'developer' } },
+      { method: 'POST', url: '/admin/users', payload: { email: 'a@test.local', password: NEW_PASSWORD, role: 'developer' } },
+      { method: 'POST', url: '/admin/users', payload: { email: 'a@test.local', role: 'owner' } },
+      { method: 'POST', url: '/admin/users', payload: { email: 'not-an-email', role: 'developer' } },
+      { method: 'POST', url: '/admin/users', payload: { role: 'developer' } },
       { method: 'POST', url: '/admin/users/not-a-uuid/disable' },
+      { method: 'POST', url: '/admin/users/not-a-uuid/invite' },
       { method: 'POST', url: "/admin/users/1'%3B--/sessions/revoke" },
       { method: 'POST', url: '/admin/projects', payload: { name: '' } },
       { method: 'POST', url: '/admin/projects', payload: {} },
@@ -608,8 +609,8 @@ describe('HTTP admin API', () => {
     }
     const { rows } = await f.t.deps.pool.query(
       `SELECT (SELECT count(*)::int FROM users) AS users, (SELECT count(*)::int FROM projects) AS projects,
-              (SELECT count(*)::int FROM data_keys) AS keys`,
+              (SELECT count(*)::int FROM data_keys) AS keys, (SELECT count(*)::int FROM account_links) AS links`,
     );
-    expect(rows[0]).toEqual({ users: 1, projects: 1, keys: 1 });
+    expect(rows[0]).toEqual({ users: 1, projects: 1, keys: 1, links: 0 });
   });
 });

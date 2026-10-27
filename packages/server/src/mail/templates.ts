@@ -21,7 +21,7 @@ export function unlockMail(to: string, url: string, windowMin: number): MailMess
   };
 }
 
-export function inviteCodeMail(to: string, code: string): MailMessage {
+export function inviteCodeMail(to: string, code: string, ttlMin: number): MailMessage {
   return {
     to,
     subject: `${SUBJECT_PREFIX} 초대 확인 코드`,
@@ -30,14 +30,20 @@ export function inviteCodeMail(to: string, code: string): MailMessage {
       '',
       `확인 코드: ${code}`,
       '',
-      '코드는 10분 동안 유효합니다.',
+      `코드는 ${ttlMin}분 동안 유효합니다.`,
       '초대를 요청한 적이 없다면 이 메일을 무시하세요.',
     ].join('\n'),
   };
 }
 
-export function credentialChangedMail(to: string, kind: 'password' | 'totp'): MailMessage {
-  const what = kind === 'password' ? '비밀번호가 변경되었습니다' : 'OTP가 다시 등록되었습니다';
+const CHANGED: Record<'password' | 'totp' | 'all', string> = {
+  password: '비밀번호가 변경되었습니다',
+  totp: 'OTP가 다시 등록되었습니다',
+  all: '비밀번호와 OTP가 등록되었습니다',
+};
+
+export function credentialChangedMail(to: string, kind: 'password' | 'totp' | 'all'): MailMessage {
+  const what = CHANGED[kind];
   return {
     to,
     subject: `${SUBJECT_PREFIX} ${what}`,
