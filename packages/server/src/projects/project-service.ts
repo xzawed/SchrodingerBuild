@@ -4,7 +4,7 @@ import type { AuditService } from '../audit/audit-service.js';
 import type { RequestMeta } from '../auth/auth-service.js';
 import { withTx } from '../db/pool.js';
 import type { KeyService } from '../keys/key-service.js';
-import { UserDisabledError, UserNotFoundError } from '../users/user-service.js';
+import { USER_STATE_SQL, UserDisabledError, UserNotFoundError, type UserSummary } from '../users/user-service.js';
 
 export interface ProjectSummary {
   id: string;
@@ -201,6 +201,43 @@ export class ProjectService {
       [userId],
     );
     return rows.map(toSummary);
+  }
+
+  async listAll(): Promise<
+    Array<{ id: string; name: string; activeVersion: number | null; rekeyRequired: boolean; memberCount: number }>
+  > {
+    const { rows } = await this.#pool.query<{
+      id: string;
+      name: string;
+      active_version: number | null;
+      rekey_required: boolean;
+      member_count: number;
+    }>(
+      `SELECT p.id, p.name, dk.version AS active_version, p.rekey_required,
+              (SELECT count(*)::int FROM project_members m WHERE m.project_id = p.id) AS member_count
+         FROM projects p LEFT JOIN data_keys dk ON dk.project_id = p.id AND dk.status = 'active'
+        ORDER BY p.name`,
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      activeVersion: r.active_version,
+      rekeyRequired: r.rekey_required,
+      memberCount: r.member_count,
+    }));
+  }
+
+  async listMembers(projectId: string): Promise<Array<{ userId: string; email: string; state: UserSummary['state'] }>> {
+    const { rowCount } = await this.#pool.query('SELECT 1 FROM projects WHERE id = $1', [projectId]);
+    if (rowCount === 0) throw new ProjectNotFoundError(`no project ${projectId}`);
+    const { rows } = await this.#pool.query<{ user_id: string; email: string; state: UserSummary['state'] }>(
+      `SELECT u.id AS user_id, u.email, ${USER_STATE_SQL} AS state
+         FROM project_members m JOIN users u ON u.id = m.user_id
+        WHERE m.project_id = $1
+        ORDER BY u.email`,
+      [projectId],
+    );
+    return rows.map((r) => ({ userId: r.user_id, email: r.email, state: r.state }));
   }
 
   async get(projectId: string): Promise<ProjectSummary> {

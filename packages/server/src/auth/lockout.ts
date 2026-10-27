@@ -5,13 +5,13 @@ import { withTx } from '../db/pool.js';
 import type { LinkService } from '../links/link-service.js';
 import type { MailDispatcher } from '../mail/dispatcher.js';
 import { unlockMail } from '../mail/templates.js';
+import type { AuditActor } from '../projects/project-service.js';
+import { USER_LOCKED_SQL as LOCKED, UserDisabledError, UserNotFoundError } from '../users/user-service.js';
 import type { RequestMeta } from './auth-service.js';
 
 export const UNLOCK_MAIL_INTERVAL_MIN = 15;
 
-// Locked = locked_at set and no open unlock window. Same predicate as UserSummary.state 'locked'.
-const LOCKED = 'locked_at IS NOT NULL AND (unlock_until IS NULL OR unlock_until <= now())';
-const NOT_LOCKED = 'NOT (locked_at IS NOT NULL AND (unlock_until IS NULL OR unlock_until <= now()))';
+const NOT_LOCKED = `NOT (${LOCKED})`;
 
 const COUNTER = { password: 'failed_password_count', totp: 'failed_totp_count' } as const;
 
@@ -101,16 +101,33 @@ export class LockoutService {
     return true;
   }
 
-  async unlock(c: pg.PoolClient, userId: string, via: 'admin'): Promise<boolean> {
-    const { rowCount } = await c.query(
-      `UPDATE users
+  // Resets lock, window and counters whether or not the account is locked (spec §7); returns
+  // whether it was locked. Unused unlock links die with the lock (users row first, then links).
+  async unlock(c: pg.PoolClient, userId: string, via: 'admin', actor: AuditActor & { userId: string }): Promise<boolean> {
+    const { rows } = await c.query<{ was_locked: boolean }>(
+      `WITH cur AS (
+         SELECT id, locked_at IS NOT NULL AS was_locked FROM users
+          WHERE id = $1 AND disabled_at IS NULL
+          FOR NO KEY UPDATE
+       )
+       UPDATE users u
           SET locked_at = NULL, unlock_until = NULL, failed_password_count = 0, failed_totp_count = 0
-        WHERE id = $1 AND locked_at IS NOT NULL`,
+         FROM cur
+        WHERE u.id = cur.id
+        RETURNING cur.was_locked`,
       [userId],
     );
-    if (rowCount === 0) return false;
-    await this.#audit.record({ userId, action: 'account.unlock', result: 'ok', detail: { via } }, c);
-    return true;
+    if (!rows[0]) {
+      const { rowCount } = await c.query('SELECT 1 FROM users WHERE id = $1', [userId]);
+      if (rowCount === 0) throw new UserNotFoundError(`no user ${userId}`);
+      throw new UserDisabledError(`user ${userId} is disabled`);
+    }
+    await this.#links.invalidateForUser(c, userId, 'superseded', ['unlock'], actor);
+    await this.#audit.record(
+      { ...actor, action: 'account.unlock', result: 'ok', detail: { via, targetUserId: userId } },
+      c,
+    );
+    return rows[0].was_locked;
   }
 
   async sweepExpiredWindows(): Promise<number> {

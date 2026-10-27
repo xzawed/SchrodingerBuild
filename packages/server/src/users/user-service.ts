@@ -40,6 +40,14 @@ export class UserDisabledError extends Error {
   }
 }
 
+// The other credential is the link's second factor; without it only a reinvite can recover the account.
+export class CredentialMissingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CredentialMissingError';
+  }
+}
+
 export class EmailTakenError extends Error {
   constructor(message: string) {
     super(message);
@@ -62,14 +70,24 @@ interface UserRow {
   locked_at: Date | null;
 }
 
+// Unqualified users columns: usable wherever users is the only joined table with these names.
+// Locked = locked_at set and no open unlock window.
+export const USER_LOCKED_SQL = 'locked_at IS NOT NULL AND (unlock_until IS NULL OR unlock_until <= now())';
+
 // Precedence: disabled > pending > locked > active. An open unlock window does not count as locked.
-const SUMMARY_COLUMNS = `id, email, role, disabled_at, locked_at,
-  CASE
+export const USER_STATE_SQL = `CASE
     WHEN disabled_at IS NOT NULL THEN 'disabled'
     WHEN password_hash IS NULL OR totp_secret_enc IS NULL THEN 'pending'
-    WHEN locked_at IS NOT NULL AND (unlock_until IS NULL OR unlock_until <= now()) THEN 'locked'
+    WHEN ${USER_LOCKED_SQL} THEN 'locked'
     ELSE 'active'
-  END AS state`;
+  END`;
+
+const SUMMARY_COLUMNS = `id, email, role, disabled_at, locked_at, ${USER_STATE_SQL} AS state`;
+
+const CREDENTIAL = {
+  totp: { column: 'totp_secret_enc', other: 'password_hash', purpose: 'totp_reset' },
+  password: { column: 'password_hash', other: 'totp_secret_enc', purpose: 'password_reset' },
+} as const;
 
 const toSummary = (r: UserRow): UserSummary => ({
   id: r.id,
@@ -179,6 +197,67 @@ export class UserService {
     });
   }
 
+  // Same lock order and lockout reset as reinvite. Every other unused link goes too: a
+  // password_reset link cannot succeed once the OTP is cleared, and vice versa.
+  async resetCredential(
+    userId: string,
+    kind: 'totp' | 'password',
+    deps: { links: LinkService; auth: AuthService; actor: AuditActor & { userId: string } },
+  ): Promise<{ url: string; expiresAt: string }> {
+    const { column, other, purpose } = CREDENTIAL[kind];
+    return withTx(this.#pool, async (c) => {
+      const { rowCount } = await c.query(
+        `UPDATE users
+            SET ${column} = NULL, failed_password_count = 0, failed_totp_count = 0,
+                locked_at = NULL, unlock_until = NULL
+          WHERE id = $1 AND disabled_at IS NULL AND ${other} IS NOT NULL`,
+        [userId],
+      );
+      if (rowCount === 0) {
+        const { rows } = await c.query<{ disabled: boolean }>(
+          'SELECT disabled_at IS NOT NULL AS disabled FROM users WHERE id = $1',
+          [userId],
+        );
+        if (!rows[0]) throw new UserNotFoundError(`no user ${userId}`);
+        if (rows[0].disabled) throw new UserDisabledError(`user ${userId} is disabled`);
+        throw new CredentialMissingError(`user ${userId} has no ${other}`);
+      }
+      const revoked = await deps.auth.revokeAllSessions(userId, c);
+      await this.#audit.record(
+        {
+          ...deps.actor,
+          action: 'session.revoke',
+          result: 'ok',
+          detail: { targetUserId: userId, revoked, reason: 'credential_reset' },
+        },
+        c,
+      );
+      await deps.links.invalidateForUser(c, userId, 'superseded', undefined, deps.actor);
+      const { url, expiresAt } = await deps.links.issue(c, userId, purpose, deps.actor);
+      await this.#audit.record(
+        { ...deps.actor, action: 'credential.reset', result: 'ok', detail: { kind, targetUserId: userId } },
+        c,
+      );
+      return { url, expiresAt: expiresAt.toISOString() };
+    });
+  }
+
+  // Credentials stay as they were (spec §7); an already active user is a silent no-op.
+  async enable(userId: string, actor: AuditActor & { userId: string }): Promise<void> {
+    await withTx(this.#pool, async (c) => {
+      const { rowCount } = await c.query(
+        'UPDATE users SET disabled_at = NULL WHERE id = $1 AND disabled_at IS NOT NULL',
+        [userId],
+      );
+      if (rowCount === 0) {
+        const { rowCount: exists } = await c.query('SELECT 1 FROM users WHERE id = $1', [userId]);
+        if (exists === 0) throw new UserNotFoundError(`no user ${userId}`);
+        return;
+      }
+      await this.#audit.record({ ...actor, action: 'user.enable', result: 'ok', detail: { targetUserId: userId } }, c);
+    });
+  }
+
   async list(): Promise<UserSummary[]> {
     const { rows } = await this.#pool.query<UserRow>(
       `SELECT ${SUMMARY_COLUMNS} FROM users ORDER BY created_at, email`,
@@ -204,7 +283,7 @@ export class UserService {
 
   async disable(
     userId: string,
-    deps: { auth: AuthService; projects: ProjectService; actor?: AuditActor },
+    deps: { auth: AuthService; projects: ProjectService; links: LinkService; actor?: AuditActor },
   ): Promise<{ rotatedProjects: string[] }> {
     const actor = deps.actor ?? {};
     return withTx(this.#pool, async (c) => {
@@ -219,6 +298,9 @@ export class UserService {
         if (exists === 0) throw new UserNotFoundError(`no user ${userId}`);
         return { rotatedProjects: [] };
       }
+      // Before the master lock is taken: holding it while waiting on account_links rows would
+      // stall rewrap and rotation behind a link transaction.
+      await deps.links.invalidateForUser(c, userId, 'disabled', undefined, actor);
       const rotatedProjects = await deps.projects.rotateKeysForUser(userId, c, actor);
       await this.#audit.record(
         { ...actor, action: 'user.disable', result: 'ok', detail: { targetUserId: userId, rotatedProjects } },

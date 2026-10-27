@@ -5,7 +5,7 @@ import type { AuditService } from '../audit/audit-service.js';
 import type { Config } from '../config.js';
 import { withTx } from '../db/pool.js';
 import type { KeyService } from '../keys/key-service.js';
-import { normalizeEmail, totpSecretContext } from '../users/user-service.js';
+import { normalizeEmail, totpSecretContext, USER_LOCKED_SQL } from '../users/user-service.js';
 import type { LockoutService } from './lockout.js';
 import { hashPassword, verifyPassword } from './password.js';
 import type { AccessClaims, TokenService } from './token-service.js';
@@ -121,8 +121,7 @@ export class AuthService {
     };
 
     const { rows } = await this.#pool.query<LoginUserRow>(
-      `SELECT id, email, password_hash, totp_secret_enc, role, disabled_at,
-              locked_at IS NOT NULL AND (unlock_until IS NULL OR unlock_until <= now()) AS locked
+      `SELECT id, email, password_hash, totp_secret_enc, role, disabled_at, ${USER_LOCKED_SQL} AS locked
          FROM users WHERE email = $1`,
       [email],
     );
