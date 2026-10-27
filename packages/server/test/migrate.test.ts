@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, test } from 'vitest';
 import { migrate } from '../src/db/migrate.js';
 import { createTestDb } from './helpers/db.js';
@@ -13,13 +13,70 @@ describe('migrate', () => {
     db = undefined;
   });
 
-  test('applies 001_init once and is idempotent', async () => {
+  test('applies migrations in order once and is idempotent', async () => {
     db = await createTestDb({ migrate: false });
-    expect(await migrate(db.pool)).toEqual(['001_init.sql']);
+    expect(await migrate(db.pool)).toEqual(['001_init.sql', '002_account_recovery.sql']);
     expect(await migrate(db.pool)).toEqual([]);
 
-    const { rows } = await db.pool.query<{ name: string }>('SELECT name FROM schema_migrations');
-    expect(rows.map((r) => r.name)).toEqual(['001_init.sql']);
+    const { rows } = await db.pool.query<{ name: string }>('SELECT name FROM schema_migrations ORDER BY name');
+    expect(rows.map((r) => r.name)).toEqual(['001_init.sql', '002_account_recovery.sql']);
+  });
+
+  test('002 adds lock columns and account_links', async () => {
+    db = await createTestDb();
+    const { rows: cols } = await db.pool.query<{
+      column_name: string;
+      data_type: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(
+      `SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'users'`,
+    );
+    const col = (name: string) => cols.find((c) => c.column_name === name);
+    expect(col('password_hash')).toMatchObject({ is_nullable: 'YES' });
+    expect(col('totp_secret_enc')).toMatchObject({ is_nullable: 'YES' });
+    for (const name of ['failed_password_count', 'failed_totp_count']) {
+      expect(col(name), name).toEqual({ column_name: name, data_type: 'integer', is_nullable: 'NO', column_default: '0' });
+    }
+    for (const name of ['locked_at', 'unlock_until', 'last_unlock_mail_at']) {
+      expect(col(name), name).toEqual({
+        column_name: name,
+        data_type: 'timestamp with time zone',
+        is_nullable: 'YES',
+        column_default: null,
+      });
+    }
+
+    const { rows: tables } = await db.pool.query(
+      `SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'account_links'`,
+    );
+    expect(tables).toHaveLength(1);
+
+    const userId = randomUUID();
+    await db.pool.query(`INSERT INTO users (id, email, role) VALUES ($1, 'pending@x.com', 'developer')`, [userId]);
+    const { rows: counts } = await db.pool.query(
+      'SELECT failed_password_count, failed_totp_count, locked_at, unlock_until, last_unlock_mail_at FROM users WHERE id = $1',
+      [userId],
+    );
+    expect(counts[0]).toEqual({
+      failed_password_count: 0,
+      failed_totp_count: 0,
+      locked_at: null,
+      unlock_until: null,
+      last_unlock_mail_at: null,
+    });
+
+    const insertLink = (purpose: string) =>
+      db!.pool.query(
+        `INSERT INTO account_links (id, user_id, purpose, token_hash, expires_at)
+         VALUES ($1, $2, $3, $4, now() + interval '1 hour')`,
+        [randomUUID(), userId, purpose, randomBytes(32)],
+      );
+    await expect(insertLink('bogus')).rejects.toMatchObject({ code: '23514' });
+    await insertLink('invite');
+    const { rows: links } = await db.pool.query('SELECT attempts FROM account_links WHERE user_id = $1', [userId]);
+    expect(links).toEqual([{ attempts: 0 }]);
   });
 
   test('only one active data key per project is allowed', async () => {

@@ -20,6 +20,8 @@ export interface UserSummary {
   email: string;
   role: 'admin' | 'developer';
   disabledAt: string | null;
+  state: 'active' | 'pending' | 'locked' | 'disabled';
+  lockedAt: string | null;
 }
 
 export class UserNotFoundError extends Error {
@@ -48,13 +50,26 @@ interface UserRow {
   email: string;
   role: UserSummary['role'];
   disabled_at: Date | null;
+  state: UserSummary['state'];
+  locked_at: Date | null;
 }
+
+// Precedence: disabled > pending > locked > active. An open unlock window does not count as locked.
+const SUMMARY_COLUMNS = `id, email, role, disabled_at, locked_at,
+  CASE
+    WHEN disabled_at IS NOT NULL THEN 'disabled'
+    WHEN password_hash IS NULL OR totp_secret_enc IS NULL THEN 'pending'
+    WHEN locked_at IS NOT NULL AND (unlock_until IS NULL OR unlock_until <= now()) THEN 'locked'
+    ELSE 'active'
+  END AS state`;
 
 const toSummary = (r: UserRow): UserSummary => ({
   id: r.id,
   email: r.email,
   role: r.role,
   disabledAt: r.disabled_at ? r.disabled_at.toISOString() : null,
+  state: r.state,
+  lockedAt: r.locked_at ? r.locked_at.toISOString() : null,
 });
 
 export class UserService {
@@ -102,14 +117,14 @@ export class UserService {
 
   async list(): Promise<UserSummary[]> {
     const { rows } = await this.#pool.query<UserRow>(
-      'SELECT id, email, role, disabled_at FROM users ORDER BY created_at, email',
+      `SELECT ${SUMMARY_COLUMNS} FROM users ORDER BY created_at, email`,
     );
     return rows.map(toSummary);
   }
 
   async get(id: string): Promise<UserSummary> {
     const { rows } = await this.#pool.query<UserRow>(
-      'SELECT id, email, role, disabled_at FROM users WHERE id = $1',
+      `SELECT ${SUMMARY_COLUMNS} FROM users WHERE id = $1`,
       [id],
     );
     if (rows.length === 0) throw new UserNotFoundError(`no user ${id}`);
@@ -161,14 +176,16 @@ export class UserService {
 
   // Run at startup: otherwise a dropped ROOT_KEY_PREVIOUS only surfaces as failed logins.
   async verifySealedSecrets(): Promise<void> {
-    const { rows } = await this.#pool.query<{ totp_secret_enc: Buffer }>('SELECT totp_secret_enc FROM users');
+    const { rows } = await this.#pool.query<{ totp_secret_enc: Buffer }>(
+      'SELECT totp_secret_enc FROM users WHERE totp_secret_enc IS NOT NULL',
+    );
     this.#keys.assertSealedRootKeysKnown(rows.map((r) => r.totp_secret_enc));
   }
 
   async resealSecrets(): Promise<number> {
     return withTx(this.#pool, async (c) => {
       const { rows } = await c.query<{ id: string; totp_secret_enc: Buffer }>(
-        'SELECT id, totp_secret_enc FROM users ORDER BY id FOR NO KEY UPDATE',
+        'SELECT id, totp_secret_enc FROM users WHERE totp_secret_enc IS NOT NULL ORDER BY id FOR NO KEY UPDATE',
       );
       let resealed = 0;
       for (const row of rows) {

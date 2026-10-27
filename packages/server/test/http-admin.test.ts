@@ -122,8 +122,8 @@ describe('HTTP admin API', () => {
     const list = await f.req('GET', '/admin/users');
     expect(list.statusCode).toBe(200);
     expect(list.json()).toEqual([
-      { id: f.admin.id, email: f.admin.email, role: 'admin', disabledAt: null },
-      { id: body.id, email: 'new.dev@test.local', role: 'developer', disabledAt: null },
+      { id: f.admin.id, email: f.admin.email, role: 'admin', disabledAt: null, state: 'active', lockedAt: null },
+      { id: body.id, email: 'new.dev@test.local', role: 'developer', disabledAt: null, state: 'active', lockedAt: null },
     ]);
 
     const { rows } = await f.t.deps.pool.query(
@@ -155,6 +155,8 @@ describe('HTTP admin API', () => {
       email: dev.email,
       role: 'developer',
       disabledAt: expect.any(String),
+      state: 'disabled',
+      lockedAt: null,
     });
 
     const again = await f.req('POST', `/admin/users/${dev.id}/disable`);

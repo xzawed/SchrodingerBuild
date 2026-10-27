@@ -38,8 +38,8 @@ type Role = AccessClaims['role'];
 
 interface LoginUserRow {
   id: string;
-  password_hash: string;
-  totp_secret_enc: Buffer;
+  password_hash: string | null;
+  totp_secret_enc: Buffer | null;
   role: Role;
   disabled_at: Date | null;
 }
@@ -115,6 +115,10 @@ export class AuthService {
     if (!user) {
       await verifyPassword(input.password, await getDummyHash());
       return deny('unknown_email');
+    }
+    if (user.password_hash === null || user.totp_secret_enc === null) {
+      await verifyPassword(input.password, await getDummyHash());
+      return deny('credential_pending', user.id);
     }
     if (!(await verifyPassword(input.password, user.password_hash))) return deny('bad_password', user.id);
     if (user.disabled_at) return deny('disabled', user.id);
