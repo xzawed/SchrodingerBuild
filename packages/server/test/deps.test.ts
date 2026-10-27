@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import type { Config } from '../src/config.js';
+import { withTx } from '../src/db/pool.js';
 import { createDeps, type AppDeps } from '../src/deps.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { MemoryNotifier } from '../src/mail/notifier.js';
@@ -48,5 +49,26 @@ describe('createDeps', () => {
     expect((err as Error).message).not.toContain(rootA.key.toString('base64'));
 
     await expect(open(new EnvKeyProvider(rootB, rootA))).resolves.toBeDefined();
+  });
+
+  test('fails fast when a pending TOTP secret is sealed under a root key the provider cannot open', async () => {
+    const a = await open(new EnvKeyProvider(rootA));
+    const { id: userId } = await a.userService.create({ email: 'dev@x.com', password: 'long enough password', role: 'developer' });
+    const { url } = await withTx(a.pool, (c) => a.links.issue(c, userId, 'totp_reset', {}));
+    const linkId = (await a.links.findActive(url.slice(url.lastIndexOf('/') + 1)))!.id;
+    await withTx(a.pool, (c) => a.links.setPendingTotp(c, linkId, 'JBSWY3DPEHPK3PXP'));
+    const rotated = await open(new EnvKeyProvider(rootB, rootA));
+    expect(await rotated.keyService.rewrapMasterKeysWithCurrentRoot()).toBe(1);
+    expect(await rotated.userService.resealSecrets()).toBe(1);
+
+    const err: unknown = await createDeps(config, new EnvKeyProvider(rootB), { notifier: new MemoryNotifier() }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).name).toBe('UnknownRootKeyError');
+    expect((err as Error).message).toContain(rootA.id);
+
+    expect(await rotated.links.resealSecrets()).toBe(1);
+    await expect(open(new EnvKeyProvider(rootB))).resolves.toBeDefined();
   });
 });

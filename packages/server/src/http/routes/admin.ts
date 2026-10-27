@@ -37,7 +37,7 @@ const actorOf = (req: FastifyRequest): AuditActor & { userId: string } => ({
 });
 
 export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
-  const { userService, authService, projectService, keyService, audit } = deps;
+  const { userService, authService, projectService, keyService, links, audit } = deps;
   const admin = { preHandler: app.requireAdmin };
 
   app.get('/admin/users', admin, async () => userService.list());
@@ -111,8 +111,10 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
   app.post('/admin/root-key/rewrap', admin, async (req) => {
     const rewrapped = await keyService.rewrapMasterKeysWithCurrentRoot();
     const resealed = await userService.resealSecrets();
-    await audit.record({ ...actorOf(req), action: 'root_key.rewrap', result: 'ok', detail: { rewrapped, resealed } });
-    return { rewrapped, resealed };
+    const resealedPending = await links.resealSecrets();
+    const result = { rewrapped, resealed, resealedPending };
+    await audit.record({ ...actorOf(req), action: 'root_key.rewrap', result: 'ok', detail: result });
+    return result;
   });
 
   app.get('/admin/audit', admin, async (req) => audit.list(auditQuery.parse(req.query)));
