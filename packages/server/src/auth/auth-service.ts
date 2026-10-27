@@ -52,6 +52,10 @@ interface LoginUserRow {
   locked: boolean;
 }
 
+type LoginOutcome =
+  | { kind: 'ok'; refreshToken: string; expiresAt: Date }
+  | { kind: 'denied'; reason: 'disabled' | 'locked' | 'credential_changed' | 'totp_replay'; code?: AuthErrorCode };
+
 type RefreshOutcome =
   | { kind: 'ok'; userId: string; role: Role; refreshToken: string; expiresAt: Date }
   | { kind: 'denied'; code: AuthErrorCode; userId?: string; reason: string };
@@ -160,29 +164,41 @@ export class AuthService {
       return deny('bad_totp', user.id);
     }
 
-    const refresh = await withTx(this.#pool, async (c) => {
-      // A login that loses a race with a lock, or with a reset that replaced the credentials it
-      // verified (the session revocation may already have run), is refused here as totp_replay.
+    const outcome = await withTx(this.#pool, async (c): Promise<LoginOutcome> => {
+      // A login can lose a race with a disable, a lock, or a reset that replaced the credentials it
+      // verified (the session revocation may already have run); the re-read under the row lock the
+      // UPDATE just waited on says which.
       const consumed = await c.query(
         `UPDATE users
             SET totp_last_step = $2, failed_password_count = 0, failed_totp_count = 0,
                 locked_at = NULL, unlock_until = NULL
-          WHERE id = $1 AND totp_last_step < $2 AND disabled_at IS NULL
-            AND (locked_at IS NULL OR unlock_until > now())
+          WHERE id = $1 AND totp_last_step < $2 AND disabled_at IS NULL AND NOT (${USER_LOCKED_SQL})
             AND password_hash = $3 AND totp_secret_enc = $4`,
         [user.id, step, user.password_hash, user.totp_secret_enc],
       );
-      if (consumed.rowCount === 0) return null;
+      if (consumed.rowCount === 0) {
+        const { rows: current } = await c.query<{ disabled: boolean; locked: boolean; same: boolean }>(
+          `SELECT disabled_at IS NOT NULL AS disabled, ${USER_LOCKED_SQL} AS locked,
+                  (password_hash IS NOT DISTINCT FROM $2 AND totp_secret_enc IS NOT DISTINCT FROM $3) AS same
+             FROM users WHERE id = $1`,
+          [user.id, user.password_hash, user.totp_secret_enc],
+        );
+        const row = current[0];
+        if (!row || row.disabled) return { kind: 'denied', reason: 'disabled' };
+        if (row.locked) return { kind: 'denied', reason: 'locked', code: 'ACCOUNT_LOCKED' };
+        if (!row.same) return { kind: 'denied', reason: 'credential_changed' };
+        return { kind: 'denied', reason: 'totp_replay' };
+      }
       const issued = await this.#insertRefreshToken(c, user.id, randomUUID(), { ttlSec: this.#refreshTtlSec });
       await this.#audit.record(
         { userId: user.id, action: 'login', result: 'ok', ip: meta.ip, client: meta.client },
         c,
       );
-      return issued;
+      return { kind: 'ok', ...issued };
     });
-    if (!refresh) return deny('totp_replay', user.id);
+    if (outcome.kind === 'denied') return deny(outcome.reason, user.id, outcome.code);
 
-    return this.#pair(user.id, user.role, refresh.refreshToken, refresh.expiresAt);
+    return this.#pair(user.id, user.role, outcome.refreshToken, outcome.expiresAt);
   }
 
   async refresh(refreshToken: string, meta: RequestMeta): Promise<TokenPair> {

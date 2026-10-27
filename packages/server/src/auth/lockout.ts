@@ -50,10 +50,12 @@ export class LockoutService {
     const pending = await withTx(this.#pool, async (c) => {
       // `cur` row-locks and reads the latest version, so `in_window` is the state this increment
       // applied to. A closed lock is skipped: it cannot lock again, so concurrent failures lock once.
+      // A reset that committed after the login read the row leaves a pending account: not counted.
       const { rows } = await c.query<{ email: string; failed_count: number; reached: boolean; in_window: boolean }>(
         `WITH cur AS (
            SELECT id, locked_at IS NOT NULL AS in_window FROM users
             WHERE id = $1 AND disabled_at IS NULL AND ${NOT_LOCKED}
+              AND password_hash IS NOT NULL AND totp_secret_enc IS NOT NULL
             FOR NO KEY UPDATE
          )
          UPDATE users u
