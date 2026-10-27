@@ -6,6 +6,7 @@ import { errorHandler, HttpError } from './errors.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBuildTokenRoutes } from './routes/build-tokens.js';
+import { registerLinkRoutes } from './routes/links.js';
 import { registerProjectRoutes } from './routes/projects.js';
 
 export interface BuildAppOptions {
@@ -13,6 +14,32 @@ export interface BuildAppOptions {
 }
 
 const LOG_REDACT = ['req.headers.authorization', 'req.headers.cookie', 'req.body', 'body'];
+
+const LINK_TOKEN_IN_URL = /(\/links\/)[^/?#]*/gi;
+
+export function redactUrl(url: string | undefined): string | undefined {
+  return url?.replace(LINK_TOKEN_IN_URL, '$1[redacted]');
+}
+
+// Fastify's default request serializer, with the link token taken out of the URL.
+function serializeRequest(req: {
+  method?: string;
+  url?: string;
+  headers?: Record<string, string | string[] | undefined>;
+  host?: string;
+  ip?: string;
+  socket?: { remotePort?: number } | null;
+}) {
+  const version = req.headers?.['accept-version'];
+  return {
+    method: req.method,
+    url: redactUrl(req.url),
+    version: typeof version === 'string' ? version : undefined,
+    host: req.host,
+    remoteAddress: req.ip,
+    remotePort: req.socket?.remotePort,
+  };
+}
 
 function fastifyTrustProxy(trustProxy: AppDeps['config']['trustProxy']): boolean | string[] | ((addr: string, i: number) => boolean) {
   if (typeof trustProxy !== 'number') return trustProxy;
@@ -27,7 +54,11 @@ export async function buildApp(deps: AppDeps, opts: BuildAppOptions = {}): Promi
   const logger = opts.logger ?? { level: 'info' };
   const app = Fastify({
     trustProxy: fastifyTrustProxy(config.trustProxy),
-    logger: logger && { ...logger, redact: { paths: LOG_REDACT, censor: '[redacted]' } },
+    logger: logger && {
+      ...logger,
+      redact: { paths: LOG_REDACT, censor: '[redacted]' },
+      serializers: { req: serializeRequest },
+    },
   });
 
   app.setErrorHandler(errorHandler);
@@ -54,6 +85,7 @@ export async function buildApp(deps: AppDeps, opts: BuildAppOptions = {}): Promi
   registerProjectRoutes(app, deps);
   registerBuildTokenRoutes(app, deps);
   registerAdminRoutes(app, deps);
+  await registerLinkRoutes(app, deps);
 
   return app;
 }

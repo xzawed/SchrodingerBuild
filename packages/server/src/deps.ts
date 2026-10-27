@@ -10,6 +10,7 @@ import { createPool } from './db/pool.js';
 import type { KeyProvider } from './keys/key-provider.js';
 import { KeyService } from './keys/key-service.js';
 import { LinkService } from './links/link-service.js';
+import { RecoveryService } from './links/recovery-service.js';
 import { MailDispatcher } from './mail/dispatcher.js';
 import { createNotifier, type Notifier } from './mail/notifier.js';
 import { ProjectService } from './projects/project-service.js';
@@ -23,6 +24,7 @@ export interface AppDeps {
   userService: UserService;
   links: LinkService;
   lockout: LockoutService;
+  recovery: RecoveryService;
   projectService: ProjectService;
   buildTokenService: BuildTokenService;
   audit: AuditService;
@@ -59,6 +61,7 @@ export async function createDeps(config: Config, keys: KeyProvider, opts: Create
       userService,
       links,
       lockout,
+      recovery: new RecoveryService(pool, links, lockout, keyService, mail, audit),
       projectService: new ProjectService(pool, keyService, audit),
       buildTokenService: new BuildTokenService(pool, config.buildTokenTtlSec),
       audit,
