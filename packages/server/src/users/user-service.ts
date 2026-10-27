@@ -157,9 +157,12 @@ export class UserService {
     });
   }
 
-  // Lock order: users row, then the user's sessions lock (revokeAllSessions), then account_links
-  // rows, the same order disable and LinkService use. Lockout state is cleared with the credentials
-  // it counted failures against, so the pending account never answers ACCOUNT_LOCKED.
+  // Lock order: every path takes the users row first. Here the user's sessions lock
+  // (revokeAllSessions) comes before account_links rows; disable takes the links first (then the
+  // master lock, then sessions). Both orders are safe: whoever takes both holds the users row
+  // first, and a transaction that takes only one of them never requests the other. Lockout state
+  // is cleared with the credentials it counted failures against, so the pending account never
+  // answers ACCOUNT_LOCKED.
   async reinvite(
     userId: string,
     deps: { links: LinkService; auth: AuthService; actor: AuditActor & { userId: string } },
