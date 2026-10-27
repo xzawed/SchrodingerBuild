@@ -16,9 +16,11 @@ export interface BuildAppOptions {
 const LOG_REDACT = ['req.headers.authorization', 'req.headers.cookie', 'req.body', 'body'];
 
 const LINK_TOKEN_IN_URL = /(\/links\/)[^/?#]*/gi;
+// A link token is 43 base64url characters; this also catches one outside the first /links/ segment.
+const TOKEN_LIKE = /[A-Za-z0-9_-]{43,}/g;
 
 export function redactUrl(url: string | undefined): string | undefined {
-  return url?.replace(LINK_TOKEN_IN_URL, '$1[redacted]');
+  return url?.replace(LINK_TOKEN_IN_URL, '$1[redacted]').replace(TOKEN_LIKE, '[redacted]');
 }
 
 // Fastify's default request serializer, with the link token taken out of the URL.
