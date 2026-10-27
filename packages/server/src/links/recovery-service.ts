@@ -181,6 +181,9 @@ export class RecoveryService {
       withTx(this.#pool, async (c): Promise<StepResult> => {
         await this.#lockUser(c, link.userId);
         if (!(await this.#links.useEmailCode(c, link.id, code))) return this.#failure(link.id, 'email_code', c);
+        // A repeated verification restarts (spec §4.2): an earlier password and pending secret are dropped.
+        await c.query('UPDATE users SET password_hash = NULL WHERE id = $1', [link.userId]);
+        await this.#links.clearPendingTotp(c, link.id);
         return { kind: 'password_form', stepToken: await this.#links.beginStep(c, link.id, 'email_code') };
       }),
     );

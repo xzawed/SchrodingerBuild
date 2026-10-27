@@ -463,6 +463,10 @@ describe('HTTP invite flow', () => {
 
     const resets = await f.t.deps.pool.query(`SELECT user_id, detail FROM audit_log WHERE action = 'credential.reset'`);
     expect(resets.rows).toEqual([{ user_id: f.admin.id, detail: { kind: 'all', targetUserId: dev.id } }]);
+    const revokes = await f.t.deps.pool.query(`SELECT user_id, result, detail FROM audit_log WHERE action = 'session.revoke'`);
+    expect(revokes.rows).toEqual([
+      { user_id: f.admin.id, result: 'ok', detail: { targetUserId: dev.id, revoked: 1, reason: 'reinvite' } },
+    ]);
     const invalidations = await f.t.deps.pool.query(
       `SELECT user_id, detail FROM audit_log WHERE action = 'link.invalidate' ORDER BY detail->>'purpose'`,
     );
@@ -477,6 +481,83 @@ describe('HTTP invite flow', () => {
 
     const { key } = await completeInvite(f.t, tokenOf(body.url));
     expect((await login(f.t, dev.email, NEW_PASSWORD, nextCode(key))).statusCode).toBe(200);
+  });
+
+  // Waits until a backend running a statement that contains `fragment` is blocked on a lock.
+  async function waitForLockWait(app: TestApp, fragment: string): Promise<void> {
+    for (let i = 0; ; i++) {
+      const { rows } = await app.deps.pool.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock' AND position($1 in query) > 0`,
+        [fragment],
+      );
+      if (rows[0]!.n > 0) return;
+      if (i > 500) throw new Error(`no backend waited on a lock running: ${fragment}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+
+  test('a login that verified the old credentials before a reinvite committed gets no session', async () => {
+    const f = await setup();
+    const dev = await f.t.createUser('developer');
+    const { pool } = f.t.deps;
+    // Parks the reinvite after its users-row UPDATE (it next takes this user's sessions lock).
+    const hold = await pool.connect();
+    let reinvite: Promise<LightMyRequestResponse> | undefined;
+    let login: Promise<LightMyRequestResponse> | undefined;
+    try {
+      await hold.query('BEGIN');
+      await hold.query(`SELECT pg_advisory_xact_lock(hashtextextended('refresh-user:' || $1, 0))`, [dev.id]);
+      reinvite = adminReq(f, `/admin/users/${dev.id}/invite`);
+      await waitForLockWait(f.t, 'pg_advisory_xact_lock');
+      // The login reads and verifies the committed (old) credentials, then blocks on the users row.
+      login = f.t.app.inject({
+        method: 'POST',
+        url: '/auth/login',
+        payload: { email: dev.email, password: TEST_PASSWORD, totp: totpCode(dev.totpSecret) },
+      });
+      await waitForLockWait(f.t, 'SET totp_last_step = $2');
+      await hold.query('COMMIT');
+    } finally {
+      hold.release();
+    }
+    const [reinvited, loggedIn] = await Promise.all([reinvite!, login!]);
+    expect(reinvited.statusCode).toBe(200);
+    expect(loggedIn.statusCode).toBe(401);
+    expect(loggedIn.json()).toEqual({ error: 'INVALID_CREDENTIALS' });
+    const { rows } = await pool.query('SELECT count(*)::int AS n FROM refresh_tokens WHERE user_id = $1', [dev.id]);
+    expect(rows[0].n).toBe(0);
+    expect(await userRow(f.t, dev.id)).toMatchObject({ password_hash: null, totp_secret_enc: null });
+  });
+
+  test('re-verifying the email code discards the pending secret and the first password', async () => {
+    const f = await setup();
+    const { id, email, token } = await invite(f);
+    await get(f.t, token);
+    const code1 = codeIn((await sent(f.t))[0]!.text);
+    const step1 = stepOf((await post(f.t, token, 'invite/verify', { code: code1 })).body);
+    const qr1 = await post(f.t, token, 'invite/password', { step: step1, password: TEST_PASSWORD, confirm: TEST_PASSWORD });
+    const key1 = keyOf(qr1.body);
+    expect(key1).toMatch(/^[A-Z2-7]{32}$/);
+
+    await backdateCode(f.t, token, 'email_code_sent_at', EMAIL_CODE_RESEND_SEC + 1);
+    expect((await post(f.t, token, 'invite/resend')).statusCode).toBe(200);
+    const code2 = codeIn((await sent(f.t))[1]!.text);
+    const form = await post(f.t, token, 'invite/verify', { code: code2 });
+    expect(form.statusCode).toBe(200);
+    const step2 = stepOf(form.body);
+    expect(await linkRow(f.t, token)).toMatchObject({ pending_totp_secret_enc: null });
+    expect(await userRow(f.t, id)).toMatchObject({ password_hash: null, totp_secret_enc: null });
+
+    const stale = await post(f.t, token, 'invite/complete', { step: step2, code: totpCode(key1) });
+    expect(stale.statusCode).toBe(400);
+    expect(stale.body).not.toContain('<svg');
+
+    const qr2 = await post(f.t, token, 'invite/password', { step: step2, password: NEW_PASSWORD, confirm: NEW_PASSWORD });
+    const key2 = keyOf(qr2.body);
+    expect((await post(f.t, token, 'invite/complete', { step: step2, code: totpCode(key2) })).statusCode).toBe(200);
+    expect((await login(f.t, email, TEST_PASSWORD, nextCode(key2))).statusCode).toBe(401);
+    expect((await login(f.t, email, NEW_PASSWORD, nextCode(key2))).statusCode).toBe(200);
   });
 
   test('reinvite refuses self, unknown and disabled users', async () => {

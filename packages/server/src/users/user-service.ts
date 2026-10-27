@@ -159,7 +159,16 @@ export class UserService {
         if (exists === 0) throw new UserNotFoundError(`no user ${userId}`);
         throw new UserDisabledError(`user ${userId} is disabled`);
       }
-      await deps.auth.revokeAllSessions(userId, c);
+      const revoked = await deps.auth.revokeAllSessions(userId, c);
+      await this.#audit.record(
+        {
+          ...deps.actor,
+          action: 'session.revoke',
+          result: 'ok',
+          detail: { targetUserId: userId, revoked, reason: 'reinvite' },
+        },
+        c,
+      );
       await deps.links.invalidateForUser(c, userId, 'superseded', undefined, deps.actor);
       const { url, expiresAt } = await deps.links.issue(c, userId, 'invite', deps.actor);
       await this.#audit.record(

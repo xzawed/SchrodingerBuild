@@ -280,6 +280,10 @@ export class LinkService {
     if (rowCount === 0) throw new LinkNotActiveError(`link ${linkId} is not active`);
   }
 
+  async clearPendingTotp(c: pg.PoolClient, linkId: string): Promise<void> {
+    await c.query('UPDATE account_links SET pending_totp_secret_enc = NULL WHERE id = $1', [linkId]);
+  }
+
   async openPendingTotp(c: pg.PoolClient, linkId: string): Promise<string | undefined> {
     const { rows } = await c.query<{ pending_totp_secret_enc: Buffer | null }>(
       `SELECT pending_totp_secret_enc FROM account_links WHERE id = $1 AND ${ACTIVE}`,
