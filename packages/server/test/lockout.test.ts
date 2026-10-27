@@ -1,0 +1,364 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { verifyPassword } from '../src/auth/password.js';
+import { withTx } from '../src/db/pool.js';
+import { createTestApp, totpCode, type TestApp, type TestUser } from './helpers/app.js';
+
+vi.mock('../src/auth/password.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/auth/password.js')>();
+  return { ...actual, verifyPassword: vi.fn(actual.verifyPassword) };
+});
+
+const LINK_PREFIX = 'http://localhost:8080/links/';
+
+function wrongTotpCode(secret: string): string {
+  const now = Date.now();
+  const valid = new Set([-2, -1, 0, 1, 2].map((d) => totpCode(secret, now + d * 30_000)));
+  for (let i = 0; ; i++) {
+    const candidate = String(i).padStart(6, '0');
+    if (!valid.has(candidate)) return candidate;
+  }
+}
+
+interface LockRow {
+  failed_password_count: number;
+  failed_totp_count: number;
+  locked_at: Date | null;
+  unlock_until: Date | null;
+  last_unlock_mail_at: Date | null;
+}
+
+describe('account lockout', () => {
+  let t: TestApp;
+  let user: TestUser;
+
+  beforeEach(async () => {
+    t = await createTestApp();
+    user = await t.createUser('developer');
+    vi.mocked(verifyPassword).mockClear();
+  });
+
+  afterEach(async () => {
+    await t.drop();
+  });
+
+  const login = (
+    u: { email: string; password: string },
+    totp: string,
+    opts: { password?: string; remoteAddress?: string } = {},
+  ) =>
+    t.app.inject({
+      method: 'POST',
+      url: '/auth/login',
+      remoteAddress: opts.remoteAddress,
+      payload: { email: u.email, password: opts.password ?? u.password, totp },
+    });
+
+  const wrongOtp = (opts: { remoteAddress?: string } = {}) => login(user, wrongTotpCode(user.totpSecret), opts);
+  const wrongPassword = () => login(user, totpCode(user.totpSecret), { password: `${user.password}!` });
+
+  async function lockRow(id = user.id): Promise<LockRow> {
+    const { rows } = await t.deps.pool.query<LockRow>(
+      `SELECT failed_password_count, failed_totp_count, locked_at, unlock_until, last_unlock_mail_at
+         FROM users WHERE id = $1`,
+      [id],
+    );
+    return rows[0]!;
+  }
+
+  async function audits(action: string): Promise<Array<{ user_id: string | null; result: string; ip: string | null; detail: Record<string, unknown> }>> {
+    const { rows } = await t.deps.pool.query(
+      'SELECT user_id, result, ip, detail FROM audit_log WHERE action = $1 ORDER BY id',
+      [action],
+    );
+    return rows;
+  }
+
+  async function sentMail(): Promise<TestApp['mail']['sent']> {
+    await t.deps.mail.idle();
+    return t.mail.sent;
+  }
+
+  const tokenOf = (text: string): string => {
+    const match = /\/links\/([A-Za-z0-9_-]+)/.exec(text);
+    if (!match) throw new Error('no link in mail');
+    return match[1]!;
+  };
+
+  async function lockByOtp(): Promise<void> {
+    for (let i = 0; i < 5; i++) expect((await wrongOtp()).json()).toEqual({ error: 'INVALID_CREDENTIALS' });
+  }
+
+  const openWindow = (id = user.id) => withTx(t.deps.pool, (c) => t.deps.lockout.openWindow(c, id));
+
+  // A successful login consumes the TOTP step; reset it so the same 30s code can log in again.
+  const resetTotpStep = () => t.deps.pool.query('UPDATE users SET totp_last_step = 0 WHERE id = $1', [user.id]);
+
+  test('four wrong OTP codes do not lock, the fifth locks and mails one unlock link', async () => {
+    for (let i = 1; i <= 4; i++) {
+      expect((await wrongOtp()).statusCode).toBe(401);
+      expect(await lockRow()).toMatchObject({ failed_totp_count: i, locked_at: null });
+    }
+    expect(await audits('account.lock')).toEqual([]);
+    expect(await sentMail()).toEqual([]);
+
+    const fifth = await wrongOtp();
+    expect(fifth.statusCode).toBe(401);
+    expect(fifth.json()).toEqual({ error: 'INVALID_CREDENTIALS' });
+    expect(await lockRow()).toMatchObject({ failed_totp_count: 5, locked_at: expect.any(Date), unlock_until: null });
+    expect(await audits('account.lock')).toEqual([
+      { user_id: user.id, result: 'ok', ip: '127.0.0.1', detail: { kind: 'totp', failedCount: 5 } },
+    ]);
+
+    const mail = await sentMail();
+    expect(mail).toHaveLength(1);
+    expect(mail[0]!.to).toBe(user.email);
+    expect(mail[0]!.text).toContain(LINK_PREFIX);
+    expect(mail[0]!.text).not.toContain('otpauth');
+    expect(mail[0]!.text).not.toContain(user.totpSecret);
+    expect(await t.deps.links.findActive(tokenOf(mail[0]!.text))).toMatchObject({ userId: user.id, purpose: 'unlock' });
+    expect(await audits('link.issue')).toEqual([
+      { user_id: null, result: 'ok', ip: null, detail: { purpose: 'unlock', targetUserId: user.id } },
+    ]);
+    expect(await audits('mail.send')).toEqual([
+      { user_id: null, result: 'ok', ip: null, detail: { purpose: 'unlock', targetUserId: user.id } },
+    ]);
+
+    const { rows } = await t.deps.pool.query<{ text: string }>('SELECT detail::text AS text FROM audit_log');
+    for (const r of rows) expect(r.text).not.toContain(tokenOf(mail[0]!.text));
+  });
+
+  test('nineteen wrong passwords do not lock, the twentieth locks', async () => {
+    for (let i = 1; i <= 19; i++) expect((await wrongPassword()).json()).toEqual({ error: 'INVALID_CREDENTIALS' });
+    expect(await lockRow()).toMatchObject({ failed_password_count: 19, failed_totp_count: 0, locked_at: null });
+    expect(await audits('account.lock')).toEqual([]);
+
+    expect((await wrongPassword()).json()).toEqual({ error: 'INVALID_CREDENTIALS' });
+    expect(await lockRow()).toMatchObject({ failed_password_count: 20, locked_at: expect.any(Date) });
+    expect((await audits('account.lock')).map((r) => r.detail)).toEqual([{ kind: 'password', failedCount: 20 }]);
+    expect(await sentMail()).toHaveLength(1);
+  });
+
+  test('a locked account rejects correct credentials with ACCOUNT_LOCKED and does not verify the password', async () => {
+    await lockByOtp();
+    const { rows } = await t.deps.pool.query<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = $1', [
+      user.id,
+    ]);
+    const storedHash = rows[0]!.password_hash;
+    const verify = vi.mocked(verifyPassword);
+    verify.mockClear();
+
+    const correct = await login(user, totpCode(user.totpSecret));
+    expect(correct.statusCode).toBe(401);
+    expect(correct.json()).toEqual({ error: 'ACCOUNT_LOCKED' });
+    const wrong = await login(user, totpCode(user.totpSecret), { password: 'not the password at all' });
+    expect(wrong.statusCode).toBe(401);
+    expect(wrong.json()).toEqual({ error: 'ACCOUNT_LOCKED' });
+
+    expect(verify).toHaveBeenCalledTimes(2);
+    for (const call of verify.mock.calls) expect(call[1]).not.toBe(storedHash);
+    expect((await audits('login')).slice(-2).map((r) => r.detail)).toEqual([{ reason: 'locked' }, { reason: 'locked' }]);
+    expect(await lockRow()).toMatchObject({ failed_password_count: 0, failed_totp_count: 5 });
+    expect(await t.deps.pool.query('SELECT 1 FROM refresh_tokens')).toMatchObject({ rowCount: 0 });
+  });
+
+  test('failures from different IPs count toward the same account', async () => {
+    for (let i = 1; i <= 5; i++) await wrongOtp({ remoteAddress: `203.0.113.${i}` });
+    expect((await audits('login')).map((r) => r.ip)).toEqual([1, 2, 3, 4, 5].map((i) => `203.0.113.${i}`));
+    expect(await audits('account.lock')).toHaveLength(1);
+    expect((await login(user, totpCode(user.totpSecret), { remoteAddress: '198.51.100.9' })).json()).toEqual({
+      error: 'ACCOUNT_LOCKED',
+    });
+  });
+
+  test('unknown email, disabled and pending accounts never increment counters', async () => {
+    const disabled = await t.createUser('developer');
+    await t.deps.pool.query('UPDATE users SET disabled_at = now() WHERE id = $1', [disabled.id]);
+    const pending = await t.createUser('developer');
+    await t.deps.pool.query('UPDATE users SET totp_secret_enc = NULL WHERE id = $1', [pending.id]);
+    const unknown = { email: 'nobody@test.local', password: user.password };
+
+    for (const target of [unknown, disabled, pending]) {
+      for (let i = 0; i < 6; i++) {
+        const res = await login(target, i % 2 === 0 ? wrongTotpCode(user.totpSecret) : '000000', {
+          password: i < 3 ? target.password : 'not the password at all',
+        });
+        expect(res.json()).toEqual({ error: 'INVALID_CREDENTIALS' });
+      }
+    }
+
+    const { rows } = await t.deps.pool.query(
+      'SELECT failed_password_count, failed_totp_count, locked_at FROM users WHERE id = ANY($1)',
+      [[user.id, disabled.id, pending.id]],
+    );
+    expect(rows).toEqual(Array(3).fill({ failed_password_count: 0, failed_totp_count: 0, locked_at: null }));
+    expect(await audits('account.lock')).toEqual([]);
+    expect(await sentMail()).toEqual([]);
+  });
+
+  test('a user who is both disabled and pending is denied as disabled', async () => {
+    await t.deps.pool.query('UPDATE users SET disabled_at = now(), password_hash = NULL WHERE id = $1', [user.id]);
+    expect((await login(user, totpCode(user.totpSecret))).json()).toEqual({ error: 'INVALID_CREDENTIALS' });
+    expect((await audits('login')).map((r) => r.detail)).toEqual([{ reason: 'disabled' }]);
+    expect(vi.mocked(verifyPassword)).toHaveBeenCalledTimes(1);
+  });
+
+  test('replaying the last accepted OTP code does not count as a failure', async () => {
+    const code = totpCode(user.totpSecret);
+    expect((await login(user, code)).statusCode).toBe(200);
+    for (let i = 0; i < 6; i++) expect((await login(user, code)).json()).toEqual({ error: 'INVALID_CREDENTIALS' });
+    expect((await audits('login')).at(-1)!.detail).toEqual({ reason: 'totp_replay' });
+    expect(await lockRow()).toMatchObject({ failed_password_count: 0, failed_totp_count: 0, locked_at: null });
+  });
+
+  test('a correct password with a wrong OTP counts only as an OTP failure, and success resets both', async () => {
+    await wrongPassword();
+    await wrongPassword();
+    await wrongOtp();
+    expect(await lockRow()).toMatchObject({ failed_password_count: 2, failed_totp_count: 1 });
+    expect((await login(user, totpCode(user.totpSecret))).statusCode).toBe(200);
+    expect(await lockRow()).toMatchObject({ failed_password_count: 0, failed_totp_count: 0 });
+  });
+
+  test('locked attempts resend the unlock mail only after 15 minutes and supersede the old link', async () => {
+    await lockByOtp();
+    const first = await sentMail();
+    expect(first).toHaveLength(1);
+    const firstToken = tokenOf(first[0]!.text);
+
+    expect((await login(user, totpCode(user.totpSecret))).json()).toEqual({ error: 'ACCOUNT_LOCKED' });
+    expect(await sentMail()).toHaveLength(1);
+
+    await t.deps.pool.query(
+      `UPDATE users SET last_unlock_mail_at = now() - interval '16 minutes' WHERE id = $1`,
+      [user.id],
+    );
+    expect((await login(user, totpCode(user.totpSecret))).json()).toEqual({ error: 'ACCOUNT_LOCKED' });
+    const mail = await sentMail();
+    expect(mail).toHaveLength(2);
+    expect(mail[1]!.to).toBe(user.email);
+    const secondToken = tokenOf(mail[1]!.text);
+    expect(secondToken).not.toBe(firstToken);
+    expect(await t.deps.links.findActive(firstToken)).toBeUndefined();
+    expect(await t.deps.links.findActive(secondToken)).toMatchObject({ userId: user.id, purpose: 'unlock' });
+    expect((await audits('link.invalidate')).map((r) => r.detail)).toEqual([
+      { purpose: 'unlock', reason: 'superseded', targetUserId: user.id },
+    ]);
+
+    expect((await login(user, totpCode(user.totpSecret))).json()).toEqual({ error: 'ACCOUNT_LOCKED' });
+    expect(await sentMail()).toHaveLength(2);
+  });
+
+  test('an open window allows login, success clears the lock and counters', async () => {
+    await lockByOtp();
+    expect(await openWindow()).toBe(true);
+    expect(await lockRow()).toMatchObject({
+      failed_password_count: 0,
+      failed_totp_count: 0,
+      locked_at: expect.any(Date),
+      unlock_until: expect.any(Date),
+    });
+    const row = await lockRow();
+    const windowMin = (row.unlock_until!.getTime() - Date.now()) / 60_000;
+    expect(windowMin).toBeGreaterThan(14);
+    expect(windowMin).toBeLessThanOrEqual(15.1);
+    expect(await audits('account.unlock')).toEqual([{ user_id: user.id, result: 'ok', ip: null, detail: { via: 'link' } }]);
+    expect(await t.deps.userService.get(user.id)).toMatchObject({ state: 'active', lockedAt: expect.any(String) });
+    expect(await openWindow()).toBe(false);
+
+    const res = await login(user, totpCode(user.totpSecret));
+    expect(res.statusCode).toBe(200);
+    expect(await lockRow()).toMatchObject({
+      failed_password_count: 0,
+      failed_totp_count: 0,
+      locked_at: null,
+      unlock_until: null,
+    });
+    expect(await t.deps.userService.get(user.id)).toMatchObject({ state: 'active', lockedAt: null });
+    expect(await openWindow()).toBe(false);
+    expect(await audits('account.unlock')).toHaveLength(1);
+  });
+
+  test('an expired window locks again', async () => {
+    await lockByOtp();
+    expect(await openWindow()).toBe(true);
+    await t.deps.pool.query(`UPDATE users SET unlock_until = now() - interval '1 second' WHERE id = $1`, [user.id]);
+
+    expect((await login(user, totpCode(user.totpSecret))).json()).toEqual({ error: 'ACCOUNT_LOCKED' });
+    expect(await t.deps.userService.get(user.id)).toMatchObject({ state: 'locked' });
+
+    expect(await t.deps.lockout.sweepExpiredWindows()).toBe(1);
+    expect(await lockRow()).toMatchObject({ locked_at: expect.any(Date), unlock_until: null });
+    expect(await audits('account.relock')).toEqual([
+      { user_id: user.id, result: 'ok', ip: null, detail: { reason: 'window_expired' } },
+    ]);
+    expect(await t.deps.lockout.sweepExpiredWindows()).toBe(0);
+    expect(await audits('account.relock')).toHaveLength(1);
+  });
+
+  test('the sweeper leaves open windows and unlocked accounts alone', async () => {
+    const other = await t.createUser('developer');
+    await lockByOtp();
+    expect(await openWindow()).toBe(true);
+    await t.deps.pool.query(`UPDATE users SET unlock_until = now() - interval '1 second' WHERE id = $1`, [other.id]);
+    expect(await t.deps.lockout.sweepExpiredWindows()).toBe(0);
+    expect(await lockRow()).toMatchObject({ unlock_until: expect.any(Date) });
+  });
+
+  test('reaching the threshold inside an open window relocks', async () => {
+    await lockByOtp();
+    expect(await openWindow()).toBe(true);
+    await lockByOtp();
+    expect(await lockRow()).toMatchObject({ failed_totp_count: 5, locked_at: expect.any(Date), unlock_until: null });
+    expect(await audits('account.relock')).toEqual([
+      { user_id: user.id, result: 'ok', ip: '127.0.0.1', detail: { reason: 'failures' } },
+    ]);
+    expect(await audits('account.lock')).toHaveLength(1);
+    expect((await login(user, totpCode(user.totpSecret))).json()).toEqual({ error: 'ACCOUNT_LOCKED' });
+    expect(await sentMail()).toHaveLength(1);
+
+    await t.deps.pool.query(
+      `UPDATE users SET last_unlock_mail_at = now() - interval '16 minutes' WHERE id = $1`,
+      [user.id],
+    );
+    expect(await openWindow()).toBe(true);
+    await lockByOtp();
+    expect(await audits('account.relock')).toHaveLength(2);
+    const mail = await sentMail();
+    expect(mail).toHaveLength(2);
+    expect(await t.deps.links.findActive(tokenOf(mail[1]!.text))).toMatchObject({ purpose: 'unlock' });
+  });
+
+  test('concurrent wrong attempts lock exactly once', async () => {
+    const results = await Promise.all(Array.from({ length: 10 }, () => wrongOtp()));
+    for (const res of results) expect(res.statusCode).toBe(401);
+    expect(await audits('account.lock')).toHaveLength(1);
+    expect(await sentMail()).toHaveLength(1);
+    expect(await audits('link.issue')).toHaveLength(1);
+    expect(await lockRow()).toMatchObject({ failed_totp_count: 5, locked_at: expect.any(Date), unlock_until: null });
+  });
+
+  test('locking does not revoke existing sessions', async () => {
+    const pair = await t.loginAs(user);
+    await lockByOtp();
+    const res = await t.app.inject({ method: 'POST', url: '/auth/refresh', payload: { refreshToken: pair.refreshToken } });
+    expect(res.statusCode).toBe(200);
+  });
+
+  test('admin unlock clears the lock, window and counters only when locked', async () => {
+    const unlock = (id = user.id) => withTx(t.deps.pool, (c) => t.deps.lockout.unlock(c, id, 'admin'));
+    expect(await unlock()).toBe(false);
+    expect(await audits('account.unlock')).toEqual([]);
+
+    await lockByOtp();
+    expect(await unlock()).toBe(true);
+    expect(await lockRow()).toMatchObject({
+      failed_password_count: 0,
+      failed_totp_count: 0,
+      locked_at: null,
+      unlock_until: null,
+    });
+    expect(await audits('account.unlock')).toEqual([{ user_id: user.id, result: 'ok', ip: null, detail: { via: 'admin' } }]);
+    await resetTotpStep();
+    expect((await login(user, totpCode(user.totpSecret))).statusCode).toBe(200);
+  });
+});

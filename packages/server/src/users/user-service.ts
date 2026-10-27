@@ -21,6 +21,7 @@ export interface UserSummary {
   role: 'admin' | 'developer';
   disabledAt: string | null;
   state: 'active' | 'pending' | 'locked' | 'disabled';
+  /** Raw `locked_at`: stays set while an unlock window is open, when `state` is 'active'. */
   lockedAt: string | null;
 }
 

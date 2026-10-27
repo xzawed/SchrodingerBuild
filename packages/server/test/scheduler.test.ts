@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { AuditService } from '../src/audit/audit-service.js';
+import type { LockoutService } from '../src/auth/lockout.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { KeyService } from '../src/keys/key-service.js';
-import { startScheduler } from '../src/scheduler.js';
+import { startLockSweeper, startScheduler } from '../src/scheduler.js';
 import { createTestDb } from './helpers/db.js';
 
 type TestDb = Awaited<ReturnType<typeof createTestDb>>;
@@ -140,6 +141,87 @@ describe('startScheduler', () => {
 
   test.each([0, -1, Number.NaN])('rejects intervalMs %s', (intervalMs) => {
     expect(() => startScheduler(keys, { rotationDays: 7, intervalMs, log })).toThrow(RangeError);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('startLockSweeper', () => {
+  let stop: (() => void) | undefined;
+  const logs: Array<{ msg: string; err?: unknown }> = [];
+  const log = (msg: string, err?: unknown): void => {
+    logs.push({ msg, err });
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    logs.length = 0;
+  });
+
+  afterEach(() => {
+    stop?.();
+    stop = undefined;
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  const fakeLockout = (sweep: () => Promise<number>) =>
+    ({ sweepExpiredWindows: vi.fn(sweep) }) as unknown as LockoutService & {
+      sweepExpiredWindows: ReturnType<typeof vi.fn>;
+    };
+
+  test('startLockSweeper calls sweepExpiredWindows on start and every interval, and stop() halts it', async () => {
+    const lockout = fakeLockout(async () => 0);
+    stop = startLockSweeper(lockout, { intervalMs: INTERVAL_MS, log });
+    expect(lockout.sweepExpiredWindows).toHaveBeenCalledTimes(1);
+
+    await vi.waitFor(() => {
+      vi.advanceTimersByTime(INTERVAL_MS);
+      expect(lockout.sweepExpiredWindows).toHaveBeenCalledTimes(3);
+    });
+
+    stop();
+    vi.advanceTimersByTime(INTERVAL_MS * 10);
+    expect(lockout.sweepExpiredWindows).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(logs).toEqual([]);
+  });
+
+  test('defaults to a one-minute interval and logs relocks and errors without stopping', async () => {
+    const boom = new Error('boom');
+    const results: Array<() => Promise<number>> = [async () => Promise.reject(boom), async () => 2];
+    const lockout = fakeLockout(() => (results.shift() ?? (async () => 0))());
+    // vi.waitFor would advance the fake clock; setImmediate is not faked and just lets the tick settle.
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    stop = startLockSweeper(lockout, { log });
+
+    await settle();
+    expect(logs).toEqual([{ msg: 'lock sweep failed', err: boom }]);
+    vi.advanceTimersByTime(59_999);
+    expect(lockout.sweepExpiredWindows).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(lockout.sweepExpiredWindows).toHaveBeenCalledTimes(2);
+    await settle();
+    expect(logs.at(-1)).toEqual({ msg: 'relocked 2 accounts with expired unlock windows', err: undefined });
+  });
+
+  test('a sweep is skipped while the previous one is still in flight', async () => {
+    let release!: (n: number) => void;
+    const lockout = fakeLockout(() => new Promise<number>((resolve) => (release = resolve)));
+    stop = startLockSweeper(lockout, { intervalMs: INTERVAL_MS, log });
+    vi.advanceTimersByTime(INTERVAL_MS * 3);
+    expect(lockout.sweepExpiredWindows).toHaveBeenCalledTimes(1);
+
+    release(0);
+    await vi.waitFor(() => {
+      vi.advanceTimersByTime(INTERVAL_MS);
+      expect(lockout.sweepExpiredWindows).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  test.each([0, -1, Number.NaN])('rejects intervalMs %s', (intervalMs) => {
+    const lockout = fakeLockout(async () => 0);
+    expect(() => startLockSweeper(lockout, { intervalMs, log })).toThrow(RangeError);
+    expect(lockout.sweepExpiredWindows).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 });

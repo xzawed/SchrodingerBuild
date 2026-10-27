@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import { AuditService } from './audit/audit-service.js';
 import { AuthService } from './auth/auth-service.js';
+import { LockoutService } from './auth/lockout.js';
 import { TokenService } from './auth/token-service.js';
 import { BuildTokenService } from './build-tokens/build-token-service.js';
 import type { Config } from './config.js';
@@ -21,6 +22,7 @@ export interface AppDeps {
   authService: AuthService;
   userService: UserService;
   links: LinkService;
+  lockout: LockoutService;
   projectService: ProjectService;
   buildTokenService: BuildTokenService;
   audit: AuditService;
@@ -47,17 +49,20 @@ export async function createDeps(config: Config, keys: KeyProvider, opts: Create
     const links = new LinkService(pool, keyService, audit, config);
     await links.verifySealedSecrets();
     const tokens = new TokenService(keys, config.accessTokenTtlSec);
+    const mail = new MailDispatcher(opts.notifier ?? createNotifier(config, log), audit, log);
+    const lockout = new LockoutService(pool, links, mail, audit, config);
     return {
       config,
       pool,
       keyService,
-      authService: new AuthService(pool, keyService, tokens, audit, config),
+      authService: new AuthService(pool, keyService, tokens, audit, lockout, config),
       userService,
       links,
+      lockout,
       projectService: new ProjectService(pool, keyService, audit),
       buildTokenService: new BuildTokenService(pool, config.buildTokenTtlSec),
       audit,
-      mail: new MailDispatcher(opts.notifier ?? createNotifier(config, log), audit, log),
+      mail,
     };
   } catch (err) {
     await pool.end();
