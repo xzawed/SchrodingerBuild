@@ -77,12 +77,14 @@ export function toHttpError(err: unknown): { statusCode: number; body: ErrorBody
   return { statusCode: 500, body: { error: 'INTERNAL' } };
 }
 
+export function logServerError(err: unknown, req: FastifyRequest): void {
+  // pg errors can reference the client, which holds the connection password: log a few fields only.
+  const e = err as Partial<Error> & { code?: unknown };
+  req.log.error({ errName: e?.name, errCode: e?.code, errStack: e?.stack }, 'request failed');
+}
+
 export function errorHandler(err: unknown, req: FastifyRequest, reply: FastifyReply): void {
   const { statusCode, body } = toHttpError(err);
-  if (statusCode >= 500) {
-    // pg errors can reference the client, which holds the connection password: log a few fields only.
-    const e = err as Partial<Error> & { code?: unknown };
-    req.log.error({ errName: e?.name, errCode: e?.code, errStack: e?.stack }, 'request failed');
-  }
+  if (statusCode >= 500) logServerError(err, req);
   void reply.code(statusCode).send(body);
 }
