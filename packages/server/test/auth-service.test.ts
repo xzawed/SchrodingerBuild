@@ -3,9 +3,13 @@ import { Secret, TOTP } from 'otpauth';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { AuditService } from '../src/audit/audit-service.js';
 import { AuthService } from '../src/auth/auth-service.js';
+import { LockoutService } from '../src/auth/lockout.js';
 import { TokenService } from '../src/auth/token-service.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { KeyService } from '../src/keys/key-service.js';
+import { LinkService } from '../src/links/link-service.js';
+import { MailDispatcher } from '../src/mail/dispatcher.js';
+import { MemoryNotifier } from '../src/mail/notifier.js';
 import { UserService } from '../src/users/user-service.js';
 import { createTestDb } from './helpers/db.js';
 
@@ -87,7 +91,17 @@ describe('AuthService', () => {
     const audit = new AuditService(db.pool);
     keys = new KeyService(db.pool, provider, audit);
     users = new UserService(db.pool, keys, audit);
-    auth = new AuthService(db.pool, keys, new TokenService(provider, ACCESS_TTL), audit, {
+    const links = new LinkService(db.pool, keys, audit, {
+      publicBaseUrl: 'http://localhost:8080',
+      linkTtlHours: 24,
+      unlockLinkTtlMin: 60,
+    });
+    const lockout = new LockoutService(db.pool, links, new MailDispatcher(new MemoryNotifier(), audit, () => {}), audit, {
+      lockTotpThreshold: 5,
+      lockPasswordThreshold: 20,
+      unlockWindowMin: 15,
+    });
+    auth = new AuthService(db.pool, keys, new TokenService(provider, ACCESS_TTL), audit, lockout, {
       refreshTokenTtlSec: REFRESH_TTL,
     });
   });

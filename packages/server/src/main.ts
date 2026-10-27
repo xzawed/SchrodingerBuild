@@ -2,7 +2,7 @@ import { loadConfig } from './config.js';
 import { createDeps } from './deps.js';
 import { buildApp } from './http/app.js';
 import { EnvKeyProvider } from './keys/key-provider.js';
-import { startScheduler } from './scheduler.js';
+import { startLockSweeper, startScheduler } from './scheduler.js';
 
 // Never print an error object or stack: pg errors reference the client config, including DATABASE_URL.
 const errorSummary = (err: unknown): string => (err instanceof Error ? `${err.name}: ${err.message}` : 'unknown error');
@@ -15,12 +15,14 @@ async function main(): Promise<void> {
   const app = await buildApp(deps);
   mailLog = (line) => app.log.info(line);
   let stopScheduler = (): void => {};
+  let stopLockSweeper = (): void => {};
 
   let shutdown: Promise<void> | undefined;
   const onSignal = (signal: NodeJS.Signals): void => {
     shutdown ??= (async () => {
       app.log.info(`${signal} received, shutting down`);
       stopScheduler();
+      stopLockSweeper();
       await app.close();
       await deps.mail.idle();
       await deps.pool.end();
@@ -34,10 +36,10 @@ async function main(): Promise<void> {
 
   await app.listen({ host: config.host, port: config.port });
   if (shutdown) return;
-  stopScheduler = startScheduler(deps.keyService, {
-    rotationDays: config.masterKeyRotationDays,
-    log: (msg, err) => (err === undefined ? app.log.info(msg) : app.log.error(`${msg}: ${errorSummary(err)}`)),
-  });
+  const schedulerLog = (msg: string, err?: unknown): void =>
+    err === undefined ? app.log.info(msg) : app.log.error(`${msg}: ${errorSummary(err)}`);
+  stopScheduler = startScheduler(deps.keyService, { rotationDays: config.masterKeyRotationDays, log: schedulerLog });
+  stopLockSweeper = startLockSweeper(deps.lockout, { log: schedulerLog });
 }
 
 main().catch((err: unknown) => {

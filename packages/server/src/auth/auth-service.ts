@@ -6,11 +6,17 @@ import type { Config } from '../config.js';
 import { withTx } from '../db/pool.js';
 import type { KeyService } from '../keys/key-service.js';
 import { normalizeEmail, totpSecretContext } from '../users/user-service.js';
+import type { LockoutService } from './lockout.js';
 import { hashPassword, verifyPassword } from './password.js';
 import type { AccessClaims, TokenService } from './token-service.js';
 import { matchTotpStep } from './totp.js';
 
-export type AuthErrorCode = 'INVALID_CREDENTIALS' | 'INVALID_TOKEN' | 'REFRESH_REUSED' | 'USER_DISABLED';
+export type AuthErrorCode =
+  | 'INVALID_CREDENTIALS'
+  | 'INVALID_TOKEN'
+  | 'REFRESH_REUSED'
+  | 'USER_DISABLED'
+  | 'ACCOUNT_LOCKED';
 
 export class AuthError extends Error {
   readonly code: AuthErrorCode;
@@ -38,10 +44,12 @@ type Role = AccessClaims['role'];
 
 interface LoginUserRow {
   id: string;
+  email: string;
   password_hash: string | null;
   totp_secret_enc: Buffer | null;
   role: Role;
   disabled_at: Date | null;
+  locked: boolean;
 }
 
 type RefreshOutcome =
@@ -77,6 +85,7 @@ export class AuthService {
   readonly #keys: KeyService;
   readonly #tokens: TokenService;
   readonly #audit: AuditService;
+  readonly #lockout: LockoutService;
   readonly #refreshTtlSec: number;
 
   constructor(
@@ -84,18 +93,22 @@ export class AuthService {
     keys: KeyService,
     tokens: TokenService,
     audit: AuditService,
+    lockout: LockoutService,
     cfg: Pick<Config, 'refreshTokenTtlSec'>,
   ) {
     this.#pool = pool;
     this.#keys = keys;
     this.#tokens = tokens;
     this.#audit = audit;
+    this.#lockout = lockout;
     this.#refreshTtlSec = cfg.refreshTokenTtlSec;
   }
 
+  // Order: unknown → disabled → locked → pending → password → OTP. Every denial verifies a password
+  // hash (the dummy one where there is none to check) so all paths take about the same time.
   async login(input: { email: string; password: string; totp: string }, meta: RequestMeta): Promise<TokenPair> {
     const email = normalizeEmail(input.email);
-    const deny = async (reason: string, userId?: string): Promise<never> => {
+    const deny = async (reason: string, userId?: string, code: AuthErrorCode = 'INVALID_CREDENTIALS'): Promise<never> => {
       await this.#audit.record({
         userId,
         action: 'login',
@@ -104,11 +117,13 @@ export class AuthService {
         client: meta.client,
         detail: { reason },
       });
-      throw new AuthError('INVALID_CREDENTIALS');
+      throw new AuthError(code);
     };
 
     const { rows } = await this.#pool.query<LoginUserRow>(
-      'SELECT id, password_hash, totp_secret_enc, role, disabled_at FROM users WHERE email = $1',
+      `SELECT id, email, password_hash, totp_secret_enc, role, disabled_at,
+              locked_at IS NOT NULL AND (unlock_until IS NULL OR unlock_until <= now()) AS locked
+         FROM users WHERE email = $1`,
       [email],
     );
     const user = rows[0];
@@ -116,12 +131,23 @@ export class AuthService {
       await verifyPassword(input.password, await getDummyHash());
       return deny('unknown_email');
     }
+    if (user.disabled_at) {
+      const passwordOk = await verifyPassword(input.password, user.password_hash ?? (await getDummyHash()));
+      return deny(passwordOk || user.password_hash === null ? 'disabled' : 'bad_password', user.id);
+    }
+    if (user.locked) {
+      await verifyPassword(input.password, await getDummyHash());
+      await this.#lockout.onLockedAttempt(user.id, user.email);
+      return deny('locked', user.id, 'ACCOUNT_LOCKED');
+    }
     if (user.password_hash === null || user.totp_secret_enc === null) {
       await verifyPassword(input.password, await getDummyHash());
       return deny('credential_pending', user.id);
     }
-    if (!(await verifyPassword(input.password, user.password_hash))) return deny('bad_password', user.id);
-    if (user.disabled_at) return deny('disabled', user.id);
+    if (!(await verifyPassword(input.password, user.password_hash))) {
+      await this.#lockout.recordFailure(user.id, 'password', meta);
+      return deny('bad_password', user.id);
+    }
 
     const secret = this.#keys.openSecret(totpSecretContext(user.id), user.totp_secret_enc);
     let step: number | null;
@@ -130,12 +156,19 @@ export class AuthService {
     } finally {
       zeroize(secret);
     }
-    if (step === null) return deny('bad_totp', user.id);
+    if (step === null) {
+      await this.#lockout.recordFailure(user.id, 'totp', meta);
+      return deny('bad_totp', user.id);
+    }
 
     const refresh = await withTx(this.#pool, async (c) => {
+      // A login that loses a race with a lock is refused here and reported as totp_replay.
       const consumed = await c.query(
-        `UPDATE users SET totp_last_step = $2
-          WHERE id = $1 AND totp_last_step < $2 AND disabled_at IS NULL`,
+        `UPDATE users
+            SET totp_last_step = $2, failed_password_count = 0, failed_totp_count = 0,
+                locked_at = NULL, unlock_until = NULL
+          WHERE id = $1 AND totp_last_step < $2 AND disabled_at IS NULL
+            AND (locked_at IS NULL OR unlock_until > now())`,
         [user.id, step],
       );
       if (consumed.rowCount === 0) return null;
