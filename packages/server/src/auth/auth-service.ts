@@ -1,0 +1,292 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { zeroize } from '@sbuild/crypto';
+import type pg from 'pg';
+import type { AuditService } from '../audit/audit-service.js';
+import type { Config } from '../config.js';
+import { withTx } from '../db/pool.js';
+import type { KeyService } from '../keys/key-service.js';
+import { normalizeEmail, totpSecretContext } from '../users/user-service.js';
+import { hashPassword, verifyPassword } from './password.js';
+import type { AccessClaims, TokenService } from './token-service.js';
+import { matchTotpStep } from './totp.js';
+
+export type AuthErrorCode = 'INVALID_CREDENTIALS' | 'INVALID_TOKEN' | 'REFRESH_REUSED' | 'USER_DISABLED';
+
+export class AuthError extends Error {
+  readonly code: AuthErrorCode;
+
+  constructor(code: AuthErrorCode) {
+    super(code);
+    this.name = 'AuthError';
+    this.code = code;
+  }
+}
+
+export interface TokenPair {
+  accessToken: string;
+  accessExpiresAt: string;
+  refreshToken: string;
+  refreshExpiresAt: string;
+}
+
+export interface RequestMeta {
+  ip?: string;
+  client?: string;
+}
+
+type Role = AccessClaims['role'];
+
+interface LoginUserRow {
+  id: string;
+  password_hash: string;
+  totp_secret_enc: Buffer;
+  role: Role;
+  disabled_at: Date | null;
+}
+
+type RefreshOutcome =
+  | { kind: 'ok'; userId: string; role: Role; refreshToken: string; expiresAt: Date }
+  | { kind: 'denied'; code: AuthErrorCode; userId?: string; reason: string };
+
+const REFRESH_TOKEN_BYTES = 32;
+
+let dummyHash: Promise<string> | undefined;
+
+// Verifying against a fixed hash keeps unknown-email logins about as slow as wrong-password ones.
+function getDummyHash(): Promise<string> {
+  dummyHash ??= hashPassword(randomBytes(32).toString('base64'));
+  return dummyHash;
+}
+
+function hashRefreshToken(token: string): Buffer {
+  return createHash('sha256').update(token, 'utf8').digest();
+}
+
+// A revoking UPDATE cannot see a token a concurrent rotation inserts after its snapshot, so
+// rotation and revocation serialize on these locks. Lock order: user, then family.
+async function lockUserSessions(c: pg.PoolClient, userId: string): Promise<void> {
+  await c.query(`SELECT pg_advisory_xact_lock(hashtextextended('refresh-user:' || $1, 0))`, [userId]);
+}
+
+async function lockFamily(c: pg.PoolClient, familyId: string): Promise<void> {
+  await c.query(`SELECT pg_advisory_xact_lock(hashtextextended('refresh-family:' || $1, 0))`, [familyId]);
+}
+
+export class AuthService {
+  readonly #pool: pg.Pool;
+  readonly #keys: KeyService;
+  readonly #tokens: TokenService;
+  readonly #audit: AuditService;
+  readonly #refreshTtlSec: number;
+
+  constructor(
+    pool: pg.Pool,
+    keys: KeyService,
+    tokens: TokenService,
+    audit: AuditService,
+    cfg: Pick<Config, 'refreshTokenTtlSec'>,
+  ) {
+    this.#pool = pool;
+    this.#keys = keys;
+    this.#tokens = tokens;
+    this.#audit = audit;
+    this.#refreshTtlSec = cfg.refreshTokenTtlSec;
+  }
+
+  async login(input: { email: string; password: string; totp: string }, meta: RequestMeta): Promise<TokenPair> {
+    const email = normalizeEmail(input.email);
+    const deny = async (reason: string, userId?: string): Promise<never> => {
+      await this.#audit.record({
+        userId,
+        action: 'login',
+        result: 'denied',
+        ip: meta.ip,
+        client: meta.client,
+        detail: { reason },
+      });
+      throw new AuthError('INVALID_CREDENTIALS');
+    };
+
+    const { rows } = await this.#pool.query<LoginUserRow>(
+      'SELECT id, password_hash, totp_secret_enc, role, disabled_at FROM users WHERE email = $1',
+      [email],
+    );
+    const user = rows[0];
+    if (!user) {
+      await verifyPassword(input.password, await getDummyHash());
+      return deny('unknown_email');
+    }
+    if (!(await verifyPassword(input.password, user.password_hash))) return deny('bad_password', user.id);
+    if (user.disabled_at) return deny('disabled', user.id);
+
+    const secret = this.#keys.openSecret(totpSecretContext(user.id), user.totp_secret_enc);
+    let step: number | null;
+    try {
+      step = matchTotpStep(secret.toString('utf8'), input.totp);
+    } finally {
+      zeroize(secret);
+    }
+    if (step === null) return deny('bad_totp', user.id);
+
+    const refresh = await withTx(this.#pool, async (c) => {
+      const consumed = await c.query(
+        `UPDATE users SET totp_last_step = $2
+          WHERE id = $1 AND totp_last_step < $2 AND disabled_at IS NULL`,
+        [user.id, step],
+      );
+      if (consumed.rowCount === 0) return null;
+      const issued = await this.#insertRefreshToken(c, user.id, randomUUID(), { ttlSec: this.#refreshTtlSec });
+      await this.#audit.record(
+        { userId: user.id, action: 'login', result: 'ok', ip: meta.ip, client: meta.client },
+        c,
+      );
+      return issued;
+    });
+    if (!refresh) return deny('totp_replay', user.id);
+
+    return this.#pair(user.id, user.role, refresh.refreshToken, refresh.expiresAt);
+  }
+
+  async refresh(refreshToken: string, meta: RequestMeta): Promise<TokenPair> {
+    const tokenHash = hashRefreshToken(refreshToken);
+    const outcome = await withTx(this.#pool, async (c): Promise<RefreshOutcome> => {
+      const result = await this.#rotate(c, tokenHash);
+      await this.#audit.record(
+        {
+          userId: result.userId,
+          action: 'refresh',
+          ip: meta.ip,
+          client: meta.client,
+          ...(result.kind === 'ok' ? { result: 'ok' } : { result: 'denied', detail: { reason: result.reason } }),
+        },
+        c,
+      );
+      return result;
+    });
+    if (outcome.kind === 'denied') throw new AuthError(outcome.code);
+    return this.#pair(outcome.userId, outcome.role, outcome.refreshToken, outcome.expiresAt);
+  }
+
+  async logout(refreshToken: string, meta: RequestMeta): Promise<void> {
+    await withTx(this.#pool, async (c) => {
+      const { rows } = await c.query<{ user_id: string; family_id: string }>(
+        'SELECT user_id, family_id FROM refresh_tokens WHERE token_hash = $1',
+        [hashRefreshToken(refreshToken)],
+      );
+      const token = rows[0];
+      if (!token) return;
+      await lockFamily(c, token.family_id);
+      await c.query('UPDATE refresh_tokens SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL', [
+        token.family_id,
+      ]);
+      await this.#audit.record(
+        { userId: token.user_id, action: 'logout', result: 'ok', ip: meta.ip, client: meta.client },
+        c,
+      );
+    });
+  }
+
+  async revokeAllSessions(userId: string, client?: pg.PoolClient): Promise<number> {
+    const run = async (c: pg.PoolClient): Promise<number> => {
+      await lockUserSessions(c, userId);
+      const { rows } = await c.query<{ live: boolean }>(
+        `UPDATE refresh_tokens SET revoked_at = now()
+          WHERE user_id = $1 AND revoked_at IS NULL
+          RETURNING (used_at IS NULL AND expires_at > now()) AS live`,
+        [userId],
+      );
+      return rows.filter((r) => r.live).length;
+    };
+    return client ? run(client) : withTx(this.#pool, run);
+  }
+
+  async authenticate(accessToken: string): Promise<AccessClaims> {
+    const claims = await this.#tokens.verify(accessToken);
+    const { rows } = await this.#pool.query<{ role: Role; disabled_at: Date | null }>(
+      'SELECT role, disabled_at FROM users WHERE id = $1',
+      [claims.userId],
+    );
+    const user = rows[0];
+    if (!user) throw new AuthError('INVALID_TOKEN');
+    if (user.disabled_at) throw new AuthError('USER_DISABLED');
+    return { userId: claims.userId, role: user.role };
+  }
+
+  async #rotate(c: pg.PoolClient, tokenHash: Buffer): Promise<RefreshOutcome> {
+    const { rows: owner } = await c.query<{ user_id: string; family_id: string }>(
+      'SELECT user_id, family_id FROM refresh_tokens WHERE token_hash = $1',
+      [tokenHash],
+    );
+    if (!owner[0]) return { kind: 'denied', code: 'INVALID_TOKEN', reason: 'invalid' };
+    await lockUserSessions(c, owner[0].user_id);
+    await lockFamily(c, owner[0].family_id);
+
+    const { rows } = await c.query<{ id: string; user_id: string; family_id: string; role: Role }>(
+      `UPDATE refresh_tokens rt SET used_at = now()
+         FROM users u
+        WHERE rt.token_hash = $1 AND u.id = rt.user_id AND u.disabled_at IS NULL
+          AND rt.used_at IS NULL AND rt.revoked_at IS NULL AND rt.expires_at > now()
+        RETURNING rt.id, rt.user_id, rt.family_id, u.role`,
+      [tokenHash],
+    );
+    const current = rows[0];
+    if (current) {
+      const issued = await this.#insertRefreshToken(c, current.user_id, current.family_id, {
+        inheritFrom: current.id,
+      });
+      return { kind: 'ok', userId: current.user_id, role: current.role, ...issued };
+    }
+
+    const { rows: found } = await c.query<{ user_id: string; family_id: string; used_at: Date | null; disabled_at: Date | null }>(
+      `SELECT rt.user_id, rt.family_id, rt.used_at, u.disabled_at
+         FROM refresh_tokens rt JOIN users u ON u.id = rt.user_id
+        WHERE rt.token_hash = $1`,
+      [tokenHash],
+    );
+    const token = found[0];
+    if (!token) return { kind: 'denied', code: 'INVALID_TOKEN', userId: owner[0].user_id, reason: 'invalid' };
+    if (token.used_at) {
+      // Also marking unused members as used makes any later presentation of them report
+      // REFRESH_REUSED; a logout revocation leaves used_at NULL and reports INVALID_TOKEN.
+      await c.query(
+        `UPDATE refresh_tokens SET revoked_at = coalesce(revoked_at, now()), used_at = coalesce(used_at, now())
+          WHERE family_id = $1`,
+        [token.family_id],
+      );
+      return { kind: 'denied', code: 'REFRESH_REUSED', userId: token.user_id, reason: 'reused' };
+    }
+    if (token.disabled_at) return { kind: 'denied', code: 'USER_DISABLED', userId: token.user_id, reason: 'disabled' };
+    return { kind: 'denied', code: 'INVALID_TOKEN', userId: token.user_id, reason: 'invalid' };
+  }
+
+  async #insertRefreshToken(
+    c: pg.PoolClient,
+    userId: string,
+    familyId: string,
+    expiry: { ttlSec: number } | { inheritFrom: string },
+  ): Promise<{ refreshToken: string; expiresAt: Date }> {
+    const refreshToken = randomBytes(REFRESH_TOKEN_BYTES).toString('base64url');
+    const params = [randomUUID(), userId, familyId, hashRefreshToken(refreshToken)];
+    const { rows } = await c.query<{ expires_at: Date }>(
+      'ttlSec' in expiry
+        ? `INSERT INTO refresh_tokens (id, user_id, family_id, token_hash, expires_at)
+           VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))
+           RETURNING expires_at`
+        : `INSERT INTO refresh_tokens (id, user_id, family_id, token_hash, expires_at)
+           SELECT $1, $2, $3, $4, expires_at FROM refresh_tokens WHERE id = $5
+           RETURNING expires_at`,
+      [...params, 'ttlSec' in expiry ? expiry.ttlSec : expiry.inheritFrom],
+    );
+    return { refreshToken, expiresAt: rows[0]!.expires_at };
+  }
+
+  async #pair(userId: string, role: Role, refreshToken: string, refreshExpiresAt: Date): Promise<TokenPair> {
+    const access = await this.#tokens.issue({ userId, role });
+    return {
+      accessToken: access.token,
+      accessExpiresAt: access.expiresAt.toISOString(),
+      refreshToken,
+      refreshExpiresAt: refreshExpiresAt.toISOString(),
+    };
+  }
+}

@@ -1,0 +1,183 @@
+import { randomUUID } from 'node:crypto';
+import { zeroize } from '@sbuild/crypto';
+import type pg from 'pg';
+import type { AuditService } from '../audit/audit-service.js';
+import type { AuthService } from '../auth/auth-service.js';
+import { hashPassword } from '../auth/password.js';
+import { generateTotpSecret, totpUri } from '../auth/totp.js';
+import { withTx } from '../db/pool.js';
+import type { KeyService } from '../keys/key-service.js';
+import type { AuditActor, ProjectService } from '../projects/project-service.js';
+
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+export const totpSecretContext = (userId: string): string => `totp:${userId}`;
+
+export interface UserSummary {
+  id: string;
+  email: string;
+  role: 'admin' | 'developer';
+  disabledAt: string | null;
+}
+
+export class UserNotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserNotFoundError';
+  }
+}
+
+export class UserDisabledError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserDisabledError';
+  }
+}
+
+export class EmailTakenError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EmailTakenError';
+  }
+}
+
+interface UserRow {
+  id: string;
+  email: string;
+  role: UserSummary['role'];
+  disabled_at: Date | null;
+}
+
+const toSummary = (r: UserRow): UserSummary => ({
+  id: r.id,
+  email: r.email,
+  role: r.role,
+  disabledAt: r.disabled_at ? r.disabled_at.toISOString() : null,
+});
+
+export class UserService {
+  readonly #pool: pg.Pool;
+  readonly #keys: KeyService;
+  readonly #audit: AuditService;
+
+  constructor(pool: pg.Pool, keys: KeyService, audit: AuditService) {
+    this.#pool = pool;
+    this.#keys = keys;
+    this.#audit = audit;
+  }
+
+  async create(input: {
+    email: string;
+    password: string;
+    role: 'admin' | 'developer';
+  }): Promise<{ id: string; totpUri: string }> {
+    const id = randomUUID();
+    const email = normalizeEmail(input.email);
+    const secret = generateTotpSecret();
+    const passwordHash = await hashPassword(input.password);
+    const plaintext = Buffer.from(secret, 'utf8');
+    let sealed: Buffer;
+    try {
+      sealed = this.#keys.sealSecret(totpSecretContext(id), plaintext);
+    } finally {
+      zeroize(plaintext);
+    }
+    await this.#pool
+      .query('INSERT INTO users (id, email, password_hash, totp_secret_enc, role) VALUES ($1, $2, $3, $4, $5)', [
+        id,
+        email,
+        passwordHash,
+        sealed,
+        input.role,
+      ])
+      .catch((err: unknown) => {
+        const { code, constraint } = err as { code?: string; constraint?: string };
+        if (code === '23505' && constraint === 'users_email_key') throw new EmailTakenError('email is taken');
+        throw err;
+      });
+    return { id, totpUri: totpUri(email, secret) };
+  }
+
+  async list(): Promise<UserSummary[]> {
+    const { rows } = await this.#pool.query<UserRow>(
+      'SELECT id, email, role, disabled_at FROM users ORDER BY created_at, email',
+    );
+    return rows.map(toSummary);
+  }
+
+  async get(id: string): Promise<UserSummary> {
+    const { rows } = await this.#pool.query<UserRow>(
+      'SELECT id, email, role, disabled_at FROM users WHERE id = $1',
+      [id],
+    );
+    if (rows.length === 0) throw new UserNotFoundError(`no user ${id}`);
+    return toSummary(rows[0]!);
+  }
+
+  async hasAdmin(): Promise<boolean> {
+    const { rows } = await this.#pool.query<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM users WHERE role = 'admin') AS exists`,
+    );
+    return rows[0]!.exists;
+  }
+
+  async disable(
+    userId: string,
+    deps: { auth: AuthService; projects: ProjectService; actor?: AuditActor },
+  ): Promise<{ rotatedProjects: string[] }> {
+    const actor = deps.actor ?? {};
+    return withTx(this.#pool, async (c) => {
+      // rotateKeysForUser takes the master lock while this row lock is held: no master-lock holder
+      // may ever wait on a users row lock.
+      const { rowCount } = await c.query(
+        'UPDATE users SET disabled_at = now() WHERE id = $1 AND disabled_at IS NULL',
+        [userId],
+      );
+      if (rowCount === 0) {
+        const { rowCount: exists } = await c.query('SELECT 1 FROM users WHERE id = $1', [userId]);
+        if (exists === 0) throw new UserNotFoundError(`no user ${userId}`);
+        return { rotatedProjects: [] };
+      }
+      const rotatedProjects = await deps.projects.rotateKeysForUser(userId, c, actor);
+      await this.#audit.record(
+        { ...actor, action: 'user.disable', result: 'ok', detail: { targetUserId: userId, rotatedProjects } },
+        c,
+      );
+      const revoked = await deps.auth.revokeAllSessions(userId, c);
+      await this.#audit.record(
+        {
+          ...actor,
+          action: 'session.revoke',
+          result: 'ok',
+          detail: { targetUserId: userId, revoked, reason: 'user_disabled' },
+        },
+        c,
+      );
+      return { rotatedProjects };
+    });
+  }
+
+  // Run at startup: otherwise a dropped ROOT_KEY_PREVIOUS only surfaces as failed logins.
+  async verifySealedSecrets(): Promise<void> {
+    const { rows } = await this.#pool.query<{ totp_secret_enc: Buffer }>('SELECT totp_secret_enc FROM users');
+    this.#keys.assertSealedRootKeysKnown(rows.map((r) => r.totp_secret_enc));
+  }
+
+  async resealSecrets(): Promise<number> {
+    return withTx(this.#pool, async (c) => {
+      const { rows } = await c.query<{ id: string; totp_secret_enc: Buffer }>(
+        'SELECT id, totp_secret_enc FROM users ORDER BY id FOR NO KEY UPDATE',
+      );
+      let resealed = 0;
+      for (const row of rows) {
+        const sealed = this.#keys.resealSecret(totpSecretContext(row.id), row.totp_secret_enc);
+        if (!sealed) continue;
+        await c.query('UPDATE users SET totp_secret_enc = $2 WHERE id = $1', [row.id, sealed]);
+        resealed++;
+      }
+      return resealed;
+    });
+  }
+}

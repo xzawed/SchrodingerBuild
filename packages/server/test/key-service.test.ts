@@ -1,0 +1,397 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { DecryptionError } from '@sbuild/crypto';
+import type pg from 'pg';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { AuditService } from '../src/audit/audit-service.js';
+import { createPool } from '../src/db/pool.js';
+import { EnvKeyProvider, type KeyProvider } from '../src/keys/key-provider.js';
+import {
+  KeyDestroyedError,
+  KeyNotFoundError,
+  KeyService,
+  RootKeyMismatchError,
+} from '../src/keys/key-service.js';
+import { createTestDb } from './helpers/db.js';
+
+type TestDb = Awaited<ReturnType<typeof createTestDb>>;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const rootA = { id: 'root-a', key: randomBytes(32) };
+const rootB = { id: 'root-b', key: randomBytes(32) };
+const providerA = new EnvKeyProvider(rootA);
+
+const keyService = (pool: pg.Pool, provider: KeyProvider): KeyService =>
+  new KeyService(pool, provider, new AuditService(pool));
+
+describe('KeyService', () => {
+  let db: TestDb;
+
+  beforeEach(async () => {
+    db = await createTestDb();
+  });
+
+  afterEach(async () => {
+    await db.drop();
+  });
+
+  async function insertProject(): Promise<string> {
+    const id = randomUUID();
+    await db.pool.query('INSERT INTO projects (id, name) VALUES ($1, $2)', [id, `p-${id}`]);
+    return id;
+  }
+
+  async function count(sql: string, params: unknown[] = []): Promise<number> {
+    const { rows } = await db.pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${sql}`, params);
+    return rows[0]!.n;
+  }
+
+  async function currentMaster(): Promise<{ id: string; root_key_id: string; created_at: Date }> {
+    const { rows } = await db.pool.query('SELECT id, root_key_id, created_at FROM master_keys WHERE retired_at IS NULL');
+    expect(rows).toHaveLength(1);
+    return rows[0];
+  }
+
+  test('verifyOrInit creates exactly one master key on empty db', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    await svc.verifyOrInit();
+    expect(await count('master_keys')).toBe(1);
+    expect((await currentMaster()).root_key_id).toBe(rootA.id);
+  });
+
+  test('concurrent verifyOrInit on separate pools creates exactly one master key', async () => {
+    const pool2 = createPool(db.url);
+    try {
+      await Promise.all([db.pool.query('SELECT 1'), pool2.query('SELECT 1')]);
+      await Promise.all([
+        keyService(db.pool, providerA).verifyOrInit(),
+        keyService(pool2, providerA).verifyOrInit(),
+      ]);
+    } finally {
+      await pool2.end();
+    }
+    expect(await count('master_keys')).toBe(1);
+  });
+
+  test('verifyOrInit fails fast with wrong root key', async () => {
+    await keyService(db.pool, providerA).verifyOrInit();
+    const providerWithSameIdDifferentBytes = new EnvKeyProvider({ id: rootA.id, key: randomBytes(32) });
+    await expect(keyService(db.pool, providerWithSameIdDifferentBytes).verifyOrInit()).rejects.toThrow(
+      RootKeyMismatchError,
+    );
+    expect(await count('master_keys')).toBe(1);
+  });
+
+  test('verifyOrInit fails when current master was wrapped by unknown root key id', async () => {
+    await keyService(db.pool, providerA).verifyOrInit();
+    await expect(keyService(db.pool, new EnvKeyProvider(rootB)).verifyOrInit()).rejects.toThrow(
+      RootKeyMismatchError,
+    );
+    expect(await count('master_keys')).toBe(1);
+  });
+
+  test('createProjectKey makes v1 active, then v2 active and v1 readonly', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projectId = await insertProject();
+
+    expect(await svc.createProjectKey(projectId)).toBe(1);
+    const v1 = await svc.getActiveProjectKey(projectId);
+    expect(v1.version).toBe(1);
+    expect(v1.status).toBe('active');
+    expect(v1.key).toHaveLength(32);
+
+    expect(await svc.createProjectKey(projectId)).toBe(2);
+    const v2 = await svc.getActiveProjectKey(projectId);
+    expect(v2.version).toBe(2);
+    expect(v2.key.equals(v1.key)).toBe(false);
+
+    const old = await svc.getProjectKey(projectId, 1);
+    expect(old.status).toBe('readonly');
+    expect(old.key.equals(v1.key)).toBe(true);
+
+    const readable = await svc.getReadableProjectKeys(projectId);
+    expect(readable.map((k) => [k.version, k.status])).toEqual([
+      [1, 'readonly'],
+      [2, 'active'],
+    ]);
+  });
+
+  test('createProjectKey joins a caller-supplied transaction', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projectId = await insertProject();
+
+    const client = await db.pool.connect();
+    try {
+      await client.query('BEGIN');
+      expect(await svc.createProjectKey(projectId, client)).toBe(1);
+      await client.query('ROLLBACK');
+    } finally {
+      client.release();
+    }
+    expect(await count('data_keys')).toBe(0);
+  });
+
+  test('getProjectKey/getActiveProjectKey throw KeyNotFoundError for missing project or version', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projectId = await insertProject();
+
+    await expect(svc.getActiveProjectKey(projectId)).rejects.toThrow(KeyNotFoundError);
+    await expect(svc.getActiveProjectKey(randomUUID())).rejects.toThrow(KeyNotFoundError);
+    await svc.createProjectKey(projectId);
+    await expect(svc.getProjectKey(projectId, 2)).rejects.toThrow(KeyNotFoundError);
+    await expect(svc.getProjectKey(randomUUID(), 1)).rejects.toThrow(KeyNotFoundError);
+  });
+
+  test('getProjectKey returns same bytes before and after rotateMasterKey', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projectId = await insertProject();
+    await svc.createProjectKey(projectId);
+    const before = await svc.getProjectKey(projectId, 1);
+    const { rows: wrappedBefore } = await db.pool.query('SELECT wrapped FROM data_keys');
+
+    await svc.rotateMasterKey();
+
+    const after = await svc.getProjectKey(projectId, 1);
+    expect(after.key.equals(before.key)).toBe(true);
+    const { rows: wrappedAfter } = await db.pool.query('SELECT wrapped FROM data_keys');
+    expect((wrappedAfter[0].wrapped as Buffer).equals(wrappedBefore[0].wrapped as Buffer)).toBe(false);
+  });
+
+  test('rotateMasterKey retires old master and nulls its wrapped column', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const oldMaster = await currentMaster();
+    const p1 = await insertProject();
+    const p2 = await insertProject();
+    await svc.createProjectKey(p1);
+    await svc.createProjectKey(p1);
+    await svc.createProjectKey(p2);
+    await svc.createProjectKey(p2);
+    await svc.destroyProjectKey(p2, 1);
+
+    const { masterKeyId, rewrapped } = await svc.rotateMasterKey();
+
+    expect(rewrapped).toBe(3);
+    expect((await currentMaster()).id).toBe(masterKeyId);
+    const { rows } = await db.pool.query('SELECT retired_at, wrapped FROM master_keys WHERE id = $1', [oldMaster.id]);
+    expect(rows[0].retired_at).toBeInstanceOf(Date);
+    expect(rows[0].wrapped).toBeNull();
+    expect(await count(`data_keys WHERE status <> 'destroyed' AND master_key_id <> $1`, [masterKeyId])).toBe(0);
+    expect(await count(`data_keys WHERE status = 'destroyed' AND wrapped IS NULL`)).toBe(1);
+    await expect(svc.getProjectKey(p1, 1)).resolves.toMatchObject({ version: 1, status: 'readonly' });
+    await expect(svc.getActiveProjectKey(p2)).resolves.toMatchObject({ version: 2, status: 'active' });
+  });
+
+  test('concurrent rotations do not lose DEKs', async () => {
+    const pool2 = createPool(db.url);
+    try {
+      const svcA = keyService(db.pool, providerA);
+      const svcB = keyService(pool2, providerA);
+      await svcA.verifyOrInit();
+      const projects: string[] = [];
+      const expected = new Map<string, Buffer>();
+      for (let i = 0; i < 20; i++) {
+        const projectId = await insertProject();
+        projects.push(projectId);
+        await svcA.createProjectKey(projectId);
+        expected.set(projectId, (await svcA.getActiveProjectKey(projectId)).key);
+      }
+      await Promise.all([db.pool, pool2].flatMap((p) => [p.query('SELECT 1'), p.query('SELECT 1')]));
+
+      await Promise.all([
+        svcA.rotateMasterKey(),
+        svcB.rotateMasterKey(),
+        svcA.rotateMasterKey(),
+        svcB.rotateMasterKey(),
+      ]);
+
+      expect(await count('master_keys')).toBe(5);
+      const current = await currentMaster();
+      expect(await count('data_keys WHERE master_key_id <> $1', [current.id])).toBe(0);
+      for (const projectId of projects) {
+        expect((await svcB.getProjectKey(projectId, 1)).key.equals(expected.get(projectId)!)).toBe(true);
+      }
+    } finally {
+      await pool2.end();
+    }
+  });
+
+  test('concurrent createProjectKey and rotateMasterKey do not strand the new DEK', async () => {
+    const pool2 = createPool(db.url);
+    try {
+      const svcA = keyService(db.pool, providerA);
+      const svcB = keyService(pool2, providerA);
+      await svcA.verifyOrInit();
+      const projects = [await insertProject(), await insertProject(), await insertProject()];
+      await Promise.all([db.pool, pool2].flatMap((p) => [p.query('SELECT 1'), p.query('SELECT 1')]));
+
+      await Promise.all([
+        ...projects.map((p) => svcA.createProjectKey(p)),
+        svcB.rotateMasterKey(),
+        svcB.rotateMasterKey(),
+      ]);
+
+      const current = await currentMaster();
+      expect(await count('data_keys WHERE master_key_id <> $1', [current.id])).toBe(0);
+      for (const projectId of projects) {
+        await expect(svcA.getActiveProjectKey(projectId)).resolves.toMatchObject({ version: 1 });
+      }
+    } finally {
+      await pool2.end();
+    }
+  });
+
+  test('rotateMasterKeyIfDue rotates only when older than maxAgeDays', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const first = await currentMaster();
+
+    expect(await svc.rotateMasterKeyIfDue(7, new Date(first.created_at.getTime() + 6 * DAY_MS))).toBe(false);
+    expect((await currentMaster()).id).toBe(first.id);
+
+    expect(await svc.rotateMasterKeyIfDue(7, new Date(first.created_at.getTime() + 8 * DAY_MS))).toBe(true);
+    const second = await currentMaster();
+    expect(second.id).not.toBe(first.id);
+
+    expect(await svc.rotateMasterKeyIfDue(7, new Date(second.created_at.getTime() + 1 * DAY_MS))).toBe(false);
+    expect(await count('master_keys')).toBe(2);
+  });
+
+  async function masterAuditRows(): Promise<
+    Array<{ user_id: string | null; action: string; result: string; ip: string | null; client: string | null; detail: Record<string, unknown> }>
+  > {
+    const { rows } = await db.pool.query(
+      `SELECT user_id, action, result, ip, client, detail FROM audit_log WHERE action LIKE 'master_key.%' ORDER BY id`,
+    );
+    return rows;
+  }
+
+  test('verifyOrInit audits creating the first master key only', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    await svc.verifyOrInit();
+    const master = await currentMaster();
+    expect(await masterAuditRows()).toEqual([
+      { user_id: null, action: 'master_key.create', result: 'ok', ip: null, client: null, detail: { masterKeyId: master.id } },
+    ]);
+  });
+
+  test('rotateMasterKeyIfDue writes exactly one scheduler audit row without key material', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projectId = await insertProject();
+    await svc.createProjectKey(projectId);
+    const dek = (await svc.getActiveProjectKey(projectId)).key;
+    const first = await currentMaster();
+
+    expect(await svc.rotateMasterKeyIfDue(7, new Date(first.created_at.getTime() + 6 * DAY_MS))).toBe(false);
+    expect(await svc.rotateMasterKeyIfDue(7, new Date(first.created_at.getTime() + 8 * DAY_MS))).toBe(true);
+    const second = await currentMaster();
+
+    const rotations = (await masterAuditRows()).filter((r) => r.action === 'master_key.rotate');
+    expect(rotations).toEqual([
+      {
+        user_id: null,
+        action: 'master_key.rotate',
+        result: 'ok',
+        ip: null,
+        client: null,
+        detail: { masterKeyId: second.id, rewrapped: 1, via: 'scheduler' },
+      },
+    ]);
+    const { rows } = await db.pool.query<{ raw: string }>(`SELECT string_agg(detail::text, ' ') AS raw FROM audit_log`);
+    expect(rows[0]!.raw).not.toContain(dek.toString('hex'));
+    expect(rows[0]!.raw).not.toContain(dek.toString('base64'));
+  });
+
+  test('rotateMasterKey audits the actor in the rotation transaction', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const actor = { userId: randomUUID(), ip: '203.0.113.5', client: 'cli' };
+
+    const { masterKeyId, rewrapped } = await svc.rotateMasterKey(actor);
+    expect((await masterAuditRows()).filter((r) => r.action === 'master_key.rotate')).toEqual([
+      {
+        user_id: actor.userId,
+        action: 'master_key.rotate',
+        result: 'ok',
+        ip: actor.ip,
+        client: actor.client,
+        detail: { masterKeyId, rewrapped, via: 'admin' },
+      },
+    ]);
+
+    await db.pool.query('ALTER TABLE audit_log RENAME TO audit_log_moved');
+    await expect(svc.rotateMasterKey(actor)).rejects.toThrow();
+    expect((await currentMaster()).id).toBe(masterKeyId);
+    expect(await count('master_keys')).toBe(2);
+  });
+
+  test('rewrapMasterKeysWithCurrentRoot moves masters from previous to current root id', async () => {
+    const svcA = keyService(db.pool, providerA);
+    await svcA.verifyOrInit();
+    const projectId = await insertProject();
+    await svcA.createProjectKey(projectId);
+    const dek = (await svcA.getActiveProjectKey(projectId)).key;
+
+    const providerB = new EnvKeyProvider(rootB, rootA);
+    const svcB = keyService(db.pool, providerB);
+    await svcB.verifyOrInit();
+    expect(await svcB.rewrapMasterKeysWithCurrentRoot()).toBe(1);
+    expect((await currentMaster()).root_key_id).toBe(rootB.id);
+    expect(await svcB.rewrapMasterKeysWithCurrentRoot()).toBe(0);
+
+    const svcOnlyB = keyService(db.pool, new EnvKeyProvider(rootB));
+    await svcOnlyB.verifyOrInit();
+    expect((await svcOnlyB.getActiveProjectKey(projectId)).key.equals(dek)).toBe(true);
+    await expect(keyService(db.pool, providerA).verifyOrInit()).rejects.toThrow(RootKeyMismatchError);
+  });
+
+  test('destroyProjectKey refuses active version; destroyed version throws KeyDestroyedError on get', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projectId = await insertProject();
+    await svc.createProjectKey(projectId);
+
+    await expect(svc.destroyProjectKey(projectId, 1)).rejects.toThrow(/active/);
+    await svc.createProjectKey(projectId);
+    await svc.destroyProjectKey(projectId, 1);
+
+    await expect(svc.getProjectKey(projectId, 1)).rejects.toThrow(KeyDestroyedError);
+    const { rows } = await db.pool.query('SELECT status, wrapped FROM data_keys WHERE version = 1');
+    expect(rows[0]).toEqual({ status: 'destroyed', wrapped: null });
+    expect((await svc.getReadableProjectKeys(projectId)).map((k) => k.version)).toEqual([2]);
+    await expect(svc.destroyProjectKey(projectId, 9)).rejects.toThrow(KeyNotFoundError);
+  });
+
+  test('sealSecret/openSecret round-trip and survive root key rewrap via previous key', async () => {
+    const svcA = keyService(db.pool, providerA);
+    const secret = randomBytes(20);
+    const sealed = svcA.sealSecret('totp:user-1', secret);
+
+    expect(sealed[0]).toBe(rootA.id.length);
+    expect(sealed.subarray(1, 1 + rootA.id.length).toString('utf8')).toBe(rootA.id);
+    expect(sealed.includes(secret)).toBe(false);
+    expect(svcA.openSecret('totp:user-1', sealed).equals(secret)).toBe(true);
+    expect(() => svcA.openSecret('totp:user-2', sealed)).toThrow(DecryptionError);
+
+    const svcB = keyService(db.pool, new EnvKeyProvider(rootB, rootA));
+    expect(svcB.openSecret('totp:user-1', sealed).equals(secret)).toBe(true);
+    const resealed = svcB.sealSecret('totp:user-1', secret);
+    expect(resealed.subarray(1, 1 + rootB.id.length).toString('utf8')).toBe(rootB.id);
+
+    const svcOnlyB = keyService(db.pool, new EnvKeyProvider(rootB));
+    expect(svcOnlyB.openSecret('totp:user-1', resealed).equals(secret)).toBe(true);
+    expect(() => svcOnlyB.openSecret('totp:user-1', sealed)).toThrow(
+      expect.objectContaining({ code: 'UNKNOWN_KEY' }),
+    );
+    expect(() => svcOnlyB.openSecret('totp:user-1', Buffer.from([200, 1, 2]))).toThrow(
+      expect.objectContaining({ code: 'MALFORMED' }),
+    );
+  });
+});
