@@ -283,7 +283,7 @@ describe('MailDispatcher', () => {
     const lines: string[] = [];
     const notifier = new MemoryNotifier();
     const mail = new MailDispatcher(notifier, new AuditService(ended), (line) => lines.push(line));
-    mail.dispatch(inviteCodeMail('dev@test.local', '123456'), { purpose: 'invite_code', userId: randomUUID() });
+    mail.dispatch(inviteCodeMail('dev@test.local', '123456', 10), { purpose: 'invite_code', userId: randomUUID() });
     await mail.idle();
     expect(notifier.sent).toHaveLength(1);
     expect(lines).toHaveLength(1);
@@ -333,7 +333,7 @@ describe('MailDispatcher', () => {
       const mail = new MailDispatcher(failing, new AuditService(ended), () => {
         throw new Error('logger closed');
       });
-      mail.dispatch(inviteCodeMail('dev@test.local', '123456'), { purpose: 'invite_code', userId: randomUUID() });
+      mail.dispatch(inviteCodeMail('dev@test.local', '123456', 10), { purpose: 'invite_code', userId: randomUUID() });
       await expect(mail.idle()).resolves.toBeUndefined();
       await new Promise((resolve) => setImmediate(resolve));
       expect(unhandled).toEqual([]);
@@ -346,9 +346,10 @@ describe('MailDispatcher', () => {
 describe('templates', () => {
   const all = [
     unlockMail('dev@test.local', 'https://sbuild.example.com/links/tok123', 15),
-    inviteCodeMail('dev@test.local', '042137'),
+    inviteCodeMail('dev@test.local', '042137', 10),
     credentialChangedMail('dev@test.local', 'password'),
     credentialChangedMail('dev@test.local', 'totp'),
+    credentialChangedMail('dev@test.local', 'all'),
   ];
 
   test('templates never contain otpauth or the word secret', () => {
@@ -364,11 +365,13 @@ describe('templates', () => {
       expect(m.subject).toMatch(/[가-힣]/);
       expect(m.text).toMatch(/[가-힣]/);
     }
-    const [unlock, invite, password, totp] = all;
+    const [unlock, invite, password, totp, both] = all;
     expect(unlock!.text).toContain('https://sbuild.example.com/links/tok123');
     expect(unlock!.text).toContain('15분');
     expect(unlock!.text).toContain('관리자');
     expect(invite!.text).toContain('042137');
-    expect(password!.subject).not.toBe(totp!.subject);
+    expect(invite!.text).toContain('10분');
+    expect(inviteCodeMail('dev@test.local', '042137', 7).text).toContain('7분');
+    expect(new Set([password!.subject, totp!.subject, both!.subject]).size).toBe(3);
   });
 });

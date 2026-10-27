@@ -162,14 +162,16 @@ export class AuthService {
     }
 
     const refresh = await withTx(this.#pool, async (c) => {
-      // A login that loses a race with a lock is refused here and reported as totp_replay.
+      // A login that loses a race with a lock, or with a reset that replaced the credentials it
+      // verified (the session revocation may already have run), is refused here as totp_replay.
       const consumed = await c.query(
         `UPDATE users
             SET totp_last_step = $2, failed_password_count = 0, failed_totp_count = 0,
                 locked_at = NULL, unlock_until = NULL
           WHERE id = $1 AND totp_last_step < $2 AND disabled_at IS NULL
-            AND (locked_at IS NULL OR unlock_until > now())`,
-        [user.id, step],
+            AND (locked_at IS NULL OR unlock_until > now())
+            AND password_hash = $3 AND totp_secret_enc = $4`,
+        [user.id, step, user.password_hash, user.totp_secret_enc],
       );
       if (consumed.rowCount === 0) return null;
       const issued = await this.#insertRefreshToken(c, user.id, randomUUID(), { ttlSec: this.#refreshTtlSec });

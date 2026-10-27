@@ -1,6 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { MIN_PASSWORD_LENGTH } from '../../auth/password.js';
 import type { AppDeps } from '../../deps.js';
 import type { AuditActor } from '../../projects/project-service.js';
 import { requestMeta } from '../auth-plugin.js';
@@ -10,9 +9,9 @@ import { keyParams, projectParams, uuidParam } from './projects.js';
 const userParams = z.object({ id: uuidParam });
 const memberParams = projectParams.extend({ userId: uuidParam });
 
-const createUserBody = z.object({
+// Strict: a password (or anything else) sent by an old client is refused, not silently dropped.
+const createUserBody = z.strictObject({
   email: z.string().trim().max(320).pipe(z.email()),
-  password: z.string().min(MIN_PASSWORD_LENGTH).max(1024),
   role: z.enum(['admin', 'developer']),
 });
 const createProjectBody = z.object({ name: z.string().trim().min(1).max(200) });
@@ -44,13 +43,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
 
   app.post('/admin/users', admin, async (req, reply) => {
     const body = createUserBody.parse(req.body);
-    const created = await userService.create(body);
-    await audit.record({
-      ...actorOf(req),
-      action: 'user.create',
-      result: 'ok',
-      detail: { targetUserId: created.id, role: body.role },
-    });
+    const created = await userService.invite(body, links, actorOf(req));
     return reply.code(201).header('cache-control', 'no-store').send(created);
   });
 
@@ -58,6 +51,13 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
     const { id } = userParams.parse(req.params);
     if (id === req.user!.userId) throw new HttpError(400, 'CANNOT_DISABLE_SELF');
     return userService.disable(id, { auth: authService, projects: projectService, actor: actorOf(req) });
+  });
+
+  app.post('/admin/users/:id/invite', admin, async (req, reply) => {
+    const { id } = userParams.parse(req.params);
+    if (id === req.user!.userId) throw new HttpError(400, 'CANNOT_REINVITE_SELF');
+    const issued = await userService.reinvite(id, { links, auth: authService, actor: actorOf(req) });
+    return reply.header('cache-control', 'no-store').send(issued);
   });
 
   app.post('/admin/users/:id/sessions/revoke', admin, async (req) => {
