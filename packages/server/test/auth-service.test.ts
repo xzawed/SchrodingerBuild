@@ -202,6 +202,38 @@ describe('AuthService', () => {
     expect((await auditRows()).at(-1)).toMatchObject({ user_id: user.id, result: 'denied', detail: { reason: 'disabled' } });
   });
 
+  async function failureCounts(userId: string): Promise<{ failed_password_count: number; failed_totp_count: number }> {
+    const { rows } = await db.pool.query(
+      'SELECT failed_password_count, failed_totp_count FROM users WHERE id = $1',
+      [userId],
+    );
+    return rows[0];
+  }
+
+  for (const [label, column] of [
+    ['TOTP', 'totp_secret_enc'],
+    ['password', 'password_hash'],
+  ] as const) {
+    test(`login rejects a user whose ${label} is pending without counting a failure`, async () => {
+      const user = await createUser();
+      const code = totpCode(user.secret);
+      await db.pool.query(`UPDATE users SET ${column} = NULL WHERE id = $1`, [user.id]);
+      for (const input of [
+        { email: 'admin@x.com', password: PASSWORD, totp: code },
+        { email: 'admin@x.com', password: `${PASSWORD}!`, totp: wrongTotpCode(user.secret) },
+      ]) {
+        await expect(auth.login(input, META)).rejects.toMatchObject({ name: 'AuthError', code: 'INVALID_CREDENTIALS' });
+      }
+
+      expect((await auditRows()).map((r) => [r.user_id, r.action, r.result, r.detail])).toEqual([
+        [user.id, 'login', 'denied', { reason: 'credential_pending' }],
+        [user.id, 'login', 'denied', { reason: 'credential_pending' }],
+      ]);
+      expect(await failureCounts(user.id)).toEqual({ failed_password_count: 0, failed_totp_count: 0 });
+      expect(await db.pool.query('SELECT 1 FROM refresh_tokens')).toMatchObject({ rowCount: 0 });
+    });
+  }
+
   test('refresh rotates token and keeps absolute expiry', async () => {
     const user = await createUser('dev@x.com', 'developer');
     const p1 = await auth.login({ email: 'dev@x.com', password: PASSWORD, totp: totpCode(user.secret) }, {});
