@@ -8,6 +8,7 @@ import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
 import type { KeyProvider } from './keys/key-provider.js';
 import { KeyService } from './keys/key-service.js';
+import { LinkService } from './links/link-service.js';
 import { MailDispatcher } from './mail/dispatcher.js';
 import { createNotifier, type Notifier } from './mail/notifier.js';
 import { ProjectService } from './projects/project-service.js';
@@ -19,6 +20,7 @@ export interface AppDeps {
   keyService: KeyService;
   authService: AuthService;
   userService: UserService;
+  links: LinkService;
   projectService: ProjectService;
   buildTokenService: BuildTokenService;
   audit: AuditService;
@@ -42,6 +44,8 @@ export async function createDeps(config: Config, keys: KeyProvider, opts: Create
     await keyService.verifyOrInit();
     const userService = new UserService(pool, keyService, audit);
     await userService.verifySealedSecrets();
+    const links = new LinkService(pool, keyService, audit, config);
+    await links.verifySealedSecrets();
     const tokens = new TokenService(keys, config.accessTokenTtlSec);
     return {
       config,
@@ -49,6 +53,7 @@ export async function createDeps(config: Config, keys: KeyProvider, opts: Create
       keyService,
       authService: new AuthService(pool, keyService, tokens, audit, config),
       userService,
+      links,
       projectService: new ProjectService(pool, keyService, audit),
       buildTokenService: new BuildTokenService(pool, config.buildTokenTtlSec),
       audit,

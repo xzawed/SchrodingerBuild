@@ -3,6 +3,7 @@ import { decryptFile, encryptFile } from '@sbuild/crypto';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { afterEach, describe, expect, test } from 'vitest';
 import type { TokenPair } from '../src/auth/auth-service.js';
+import { withTx } from '../src/db/pool.js';
 import { createDeps, type AppDeps } from '../src/deps.js';
 import { buildApp } from '../src/http/app.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
@@ -398,6 +399,10 @@ describe('HTTP admin API', () => {
     const dev = await f.t.createUser('developer');
     const [projectId] = await memberOf(f, dev, 1);
     const original = await f.t.deps.keyService.getReadableProjectKeys(projectId!);
+    const { links, pool } = f.t.deps;
+    const { url } = await withTx(pool, (c) => links.issue(c, dev.id, 'totp_reset', { userId: f.admin.id }));
+    const pendingLinkId = (await links.findActive(url.slice(url.lastIndexOf('/') + 1)))!.id;
+    await withTx(pool, (c) => links.setPendingTotp(c, pendingLinkId, 'JBSWY3DPEHPK3PXP'));
 
     const opened: Array<{ deps: AppDeps; app: FastifyInstance }> = [];
     const open = async (keys: EnvKeyProvider) => {
@@ -425,14 +430,14 @@ describe('HTTP admin API', () => {
         headers: bearer(adminLogin.json<TokenPair>().accessToken),
       });
       expect(res.statusCode).toBe(200);
-      expect(res.json()).toEqual({ rewrapped: 1, resealed: 2 });
+      expect(res.json()).toEqual({ rewrapped: 1, resealed: 2, resealedPending: 1 });
       const again = await rotated.app.inject({
         method: 'POST',
         url: '/admin/root-key/rewrap',
         headers: bearer(adminLogin.json<TokenPair>().accessToken),
       });
       expect(again.statusCode).toBe(200);
-      expect(again.json()).toEqual({ rewrapped: 0, resealed: 0 });
+      expect(again.json()).toEqual({ rewrapped: 0, resealed: 0, resealedPending: 0 });
 
       const onlyB = await open(new EnvKeyProvider(rootB));
       for (const user of [dev, f.admin]) {
@@ -440,13 +445,14 @@ describe('HTTP admin API', () => {
       }
       const reloaded = await onlyB.deps.keyService.getReadableProjectKeys(projectId!);
       expect(reloaded.map((k) => k.key.toString('hex'))).toEqual(original.map((k) => k.key.toString('hex')));
+      expect(await withTx(pool, (c) => onlyB.deps.links.openPendingTotp(c, pendingLinkId))).toBe('JBSWY3DPEHPK3PXP');
 
       const { rows } = await f.t.deps.pool.query(
         `SELECT user_id, detail FROM audit_log WHERE action = 'root_key.rewrap' ORDER BY id`,
       );
       expect(rows).toEqual([
-        { user_id: f.admin.id, detail: { rewrapped: 1, resealed: 2 } },
-        { user_id: f.admin.id, detail: { rewrapped: 0, resealed: 0 } },
+        { user_id: f.admin.id, detail: { rewrapped: 1, resealed: 2, resealedPending: 1 } },
+        { user_id: f.admin.id, detail: { rewrapped: 0, resealed: 0, resealedPending: 0 } },
       ]);
     } finally {
       for (const o of opened) {
