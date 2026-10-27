@@ -2,9 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { MIN_PASSWORD_LENGTH, verifyPassword } from '../src/auth/password.js';
 import { runBootstrap } from '../src/bootstrap.js';
-import { loadConfig } from '../src/config.js';
 import { createDeps, type AppDeps } from '../src/deps.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
+import { MemoryNotifier } from '../src/mail/notifier.js';
+import { testConfig } from './helpers/app.js';
 import { createTestDb } from './helpers/db.js';
 
 const PASSWORD = 'correct-horse-battery';
@@ -21,10 +22,9 @@ describe('runBootstrap', () => {
     lines = [];
     const db = await createTestDb({ migrate: false });
     drop = db.drop;
-    deps = await createDeps(
-      loadConfig({ DATABASE_URL: db.url }),
-      new EnvKeyProvider({ id: 'root-a', key: randomBytes(32) }),
-    );
+    deps = await createDeps(testConfig(db.url), new EnvKeyProvider({ id: 'root-a', key: randomBytes(32) }), {
+      notifier: new MemoryNotifier(),
+    });
   });
 
   afterEach(async () => {

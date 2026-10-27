@@ -8,6 +8,8 @@ import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
 import type { KeyProvider } from './keys/key-provider.js';
 import { KeyService } from './keys/key-service.js';
+import { MailDispatcher } from './mail/dispatcher.js';
+import { createNotifier, type Notifier } from './mail/notifier.js';
 import { ProjectService } from './projects/project-service.js';
 import { UserService } from './users/user-service.js';
 
@@ -20,9 +22,18 @@ export interface AppDeps {
   projectService: ProjectService;
   buildTokenService: BuildTokenService;
   audit: AuditService;
+  mail: MailDispatcher;
 }
 
-export async function createDeps(config: Config, keys: KeyProvider): Promise<AppDeps> {
+export interface CreateDepsOptions {
+  /** Overrides the transport chosen by MAIL_TRANSPORT (tests use MemoryNotifier). */
+  notifier?: Notifier;
+  /** Receives mail transport output and mail failures. */
+  log?: (line: string) => void;
+}
+
+export async function createDeps(config: Config, keys: KeyProvider, opts: CreateDepsOptions = {}): Promise<AppDeps> {
+  const log = opts.log ?? ((line: string) => console.log(line));
   const pool = createPool(config.databaseUrl);
   try {
     await migrate(pool);
@@ -41,6 +52,7 @@ export async function createDeps(config: Config, keys: KeyProvider): Promise<App
       projectService: new ProjectService(pool, keyService, audit),
       buildTokenService: new BuildTokenService(pool, config.buildTokenTtlSec),
       audit,
+      mail: new MailDispatcher(opts.notifier ?? createNotifier(config, log), audit, log),
     };
   } catch (err) {
     await pool.end();

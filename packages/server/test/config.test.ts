@@ -1,9 +1,18 @@
 import { describe, expect, test } from 'vitest';
 import { loadConfig } from '../src/config.js';
 
+// Smallest valid env: the log transport needs no SMTP settings.
+const ENV = { DATABASE_URL: 'postgres://x', MAIL_TRANSPORT: 'log', PUBLIC_BASE_URL: 'http://localhost:8080' };
+const SMTP_ENV = {
+  DATABASE_URL: 'postgres://x',
+  SMTP_HOST: 'smtp.example.com',
+  MAIL_FROM: 'sbuild@example.com',
+  PUBLIC_BASE_URL: 'https://sbuild.example.com',
+};
+
 describe('loadConfig', () => {
   test('applies defaults', () => {
-    expect(loadConfig({ DATABASE_URL: 'postgres://x' })).toEqual({
+    expect(loadConfig(SMTP_ENV)).toEqual({
       databaseUrl: 'postgres://x',
       host: '0.0.0.0',
       port: 8080,
@@ -15,6 +24,15 @@ describe('loadConfig', () => {
       trustProxy: false,
       loginRateLimitPerMin: 10,
       tokenRateLimitPerMin: 60,
+      mailTransport: 'smtp',
+      smtp: { host: 'smtp.example.com', port: 587, secure: false },
+      mailFrom: 'sbuild@example.com',
+      publicBaseUrl: 'https://sbuild.example.com',
+      linkTtlHours: 24,
+      unlockLinkTtlMin: 60,
+      unlockWindowMin: 15,
+      lockTotpThreshold: 5,
+      lockPasswordThreshold: 20,
     });
   });
 
@@ -31,6 +49,19 @@ describe('loadConfig', () => {
       TRUST_PROXY: 'true',
       LOGIN_RATE_LIMIT_PER_MIN: '5',
       TOKEN_RATE_LIMIT_PER_MIN: '20',
+      MAIL_TRANSPORT: 'smtp',
+      SMTP_HOST: 'smtp.sendgrid.net',
+      SMTP_PORT: '465',
+      SMTP_SECURE: 'true',
+      SMTP_USER: 'apikey',
+      SMTP_PASSWORD: 'smtp-password',
+      MAIL_FROM: 'SchrodingerBuild <sbuild@example.com>',
+      PUBLIC_BASE_URL: 'https://sbuild.example.com/base/',
+      LINK_TTL_HOURS: '48',
+      UNLOCK_LINK_TTL_MIN: '30',
+      UNLOCK_WINDOW_MIN: '10',
+      LOCK_TOTP_THRESHOLD: '3',
+      LOCK_PASSWORD_THRESHOLD: '50',
     });
     expect(config).toEqual({
       databaseUrl: 'postgres://x',
@@ -44,14 +75,21 @@ describe('loadConfig', () => {
       trustProxy: true,
       loginRateLimitPerMin: 5,
       tokenRateLimitPerMin: 20,
+      mailTransport: 'smtp',
+      smtp: { host: 'smtp.sendgrid.net', port: 465, secure: true, user: 'apikey', password: 'smtp-password' },
+      mailFrom: 'SchrodingerBuild <sbuild@example.com>',
+      publicBaseUrl: 'https://sbuild.example.com/base',
+      linkTtlHours: 48,
+      unlockLinkTtlMin: 30,
+      unlockWindowMin: 10,
+      lockTotpThreshold: 3,
+      lockPasswordThreshold: 50,
     });
   });
 
   test('rejects a non-positive TOKEN_RATE_LIMIT_PER_MIN naming the variable', () => {
     for (const TOKEN_RATE_LIMIT_PER_MIN of ['0', '-1', 'abc', '']) {
-      expect(() => loadConfig({ DATABASE_URL: 'postgres://x', TOKEN_RATE_LIMIT_PER_MIN })).toThrow(
-        /TOKEN_RATE_LIMIT_PER_MIN/,
-      );
+      expect(() => loadConfig({ ...ENV, TOKEN_RATE_LIMIT_PER_MIN })).toThrow(/TOKEN_RATE_LIMIT_PER_MIN/);
     }
   });
 
@@ -60,15 +98,15 @@ describe('loadConfig', () => {
   });
 
   test('rejects non-numeric PORT naming the variable', () => {
-    expect(() => loadConfig({ DATABASE_URL: 'postgres://x', PORT: 'abc' })).toThrow(/PORT/);
+    expect(() => loadConfig({ ...ENV, PORT: 'abc' })).toThrow(/PORT/);
   });
 
   test('rejects non-boolean REQUIRE_HTTPS naming the variable', () => {
-    expect(() => loadConfig({ DATABASE_URL: 'postgres://x', REQUIRE_HTTPS: 'yes' })).toThrow(/REQUIRE_HTTPS/);
+    expect(() => loadConfig({ ...ENV, REQUIRE_HTTPS: 'yes' })).toThrow(/REQUIRE_HTTPS/);
   });
 
   test('TRUST_PROXY accepts booleans, a hop count, or a list of IPs/CIDRs', () => {
-    const trustProxy = (TRUST_PROXY?: string) => loadConfig({ DATABASE_URL: 'postgres://x', TRUST_PROXY }).trustProxy;
+    const trustProxy = (TRUST_PROXY?: string) => loadConfig({ ...ENV, TRUST_PROXY }).trustProxy;
     expect(trustProxy()).toBe(false);
     expect(trustProxy('false')).toBe(false);
     expect(trustProxy('true')).toBe(true);
@@ -80,7 +118,85 @@ describe('loadConfig', () => {
 
   test('rejects invalid TRUST_PROXY naming the variable', () => {
     for (const TRUST_PROXY of ['-1', 'abc', '1.5', '', '10.0.0.0/33', '10.0.0.1,', '10.0.0.0/8/1', 'yes']) {
-      expect(() => loadConfig({ DATABASE_URL: 'postgres://x', TRUST_PROXY })).toThrow(/TRUST_PROXY/);
+      expect(() => loadConfig({ ...ENV, TRUST_PROXY })).toThrow(/TRUST_PROXY/);
     }
+  });
+
+  test('smtp transport requires SMTP_HOST and MAIL_FROM', () => {
+    const { SMTP_HOST: _host, MAIL_FROM: _from, ...noMail } = SMTP_ENV;
+    expect(() => loadConfig(noMail)).toThrow(/^Invalid configuration: .*SMTP_HOST/);
+    expect(() => loadConfig(noMail)).toThrow(/MAIL_FROM/);
+    expect(() => loadConfig({ ...noMail, MAIL_TRANSPORT: 'smtp', MAIL_FROM: 'a@b.c' })).toThrow(
+      /^Invalid configuration: SMTP_HOST/,
+    );
+    expect(() => loadConfig({ ...noMail, MAIL_TRANSPORT: 'smtp', SMTP_HOST: 'smtp.example.com' })).toThrow(
+      /^Invalid configuration: MAIL_FROM/,
+    );
+    expect(() => loadConfig({ ...SMTP_ENV, SMTP_HOST: '' })).toThrow(/SMTP_HOST/);
+  });
+
+  test('SMTP_HOST must not be blank and is trimmed', () => {
+    for (const SMTP_HOST of ['', ' ', '  \t ']) {
+      expect(() => loadConfig({ ...SMTP_ENV, SMTP_HOST }), JSON.stringify(SMTP_HOST)).toThrow(
+        /^Invalid configuration: SMTP_HOST/,
+      );
+    }
+    expect(loadConfig({ ...SMTP_ENV, SMTP_HOST: ' smtp.example.com ' }).smtp?.host).toBe('smtp.example.com');
+  });
+
+  test('reports missing mail settings together with other configuration problems', () => {
+    expect(() => loadConfig({ DATABASE_URL: 'postgres://x', PORT: 'abc' })).toThrow(
+      /^Invalid configuration: PORT: .*; PUBLIC_BASE_URL: .*; SMTP_HOST: .*; MAIL_FROM: /,
+    );
+  });
+
+  test('SMTP_USER and SMTP_PASSWORD must be set together', () => {
+    expect(() => loadConfig({ ...SMTP_ENV, SMTP_USER: 'apikey' })).toThrow(/^Invalid configuration: SMTP_PASSWORD/);
+    expect(() => loadConfig({ ...SMTP_ENV, SMTP_PASSWORD: 'pw' })).toThrow(/^Invalid configuration: SMTP_USER/);
+  });
+
+  test('rejects invalid MAIL_TRANSPORT, SMTP_PORT and SMTP_SECURE naming the variable', () => {
+    expect(() => loadConfig({ ...SMTP_ENV, MAIL_TRANSPORT: 'sendmail' })).toThrow(/MAIL_TRANSPORT/);
+    expect(() => loadConfig({ ...SMTP_ENV, SMTP_PORT: '70000' })).toThrow(/SMTP_PORT/);
+    expect(() => loadConfig({ ...SMTP_ENV, SMTP_SECURE: 'yes' })).toThrow(/SMTP_SECURE/);
+  });
+
+  test('PUBLIC_BASE_URL must be https except localhost', () => {
+    const publicBaseUrl = (PUBLIC_BASE_URL?: string) => loadConfig({ ...ENV, PUBLIC_BASE_URL }).publicBaseUrl;
+    expect(publicBaseUrl('http://localhost:8080')).toBe('http://localhost:8080');
+    expect(publicBaseUrl('http://127.0.0.1')).toBe('http://127.0.0.1');
+    expect(publicBaseUrl('https://a.example/')).toBe('https://a.example');
+    expect(publicBaseUrl('https://a.example/sbuild/')).toBe('https://a.example/sbuild');
+    for (const bad of [
+      undefined,
+      '',
+      'http://example.com',
+      'http://localhost.example.com',
+      'ftp://a.example',
+      'not a url',
+      'https://a.example/?x=1',
+      'https://a.example/#x',
+      'https://user:pw@a.example',
+    ]) {
+      expect(() => publicBaseUrl(bad), String(bad)).toThrow(/^Invalid configuration: PUBLIC_BASE_URL/);
+    }
+  });
+
+  test('lockout and link defaults', () => {
+    expect(loadConfig(ENV)).toMatchObject({
+      linkTtlHours: 24,
+      unlockLinkTtlMin: 60,
+      unlockWindowMin: 15,
+      lockTotpThreshold: 5,
+      lockPasswordThreshold: 20,
+    });
+    expect(() => loadConfig({ ...ENV, LOCK_TOTP_THRESHOLD: '0' })).toThrow(/LOCK_TOTP_THRESHOLD/);
+  });
+
+  test('log transport does not need SMTP settings', () => {
+    const config = loadConfig(ENV);
+    expect(config.mailTransport).toBe('log');
+    expect(config.smtp).toBeUndefined();
+    expect(config.publicBaseUrl).toBe('http://localhost:8080');
   });
 });
