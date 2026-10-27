@@ -25,6 +25,12 @@ export interface ActiveLink {
   emailCodeSentAt: Date | null;
 }
 
+// Audit labels for link.verify. `password`/`totp`/`email_code` are second factors (current password,
+// current OTP, invite mail code), `new_totp` is the confirmation code of a newly enrolled secret, and
+// `step_token` is a missing, wrong or expired step token.
+export const LINK_STEPS = ['password', 'totp', 'email_code', 'new_totp', 'step_token'] as const;
+export type LinkStep = (typeof LINK_STEPS)[number];
+
 export const MAX_LINK_ATTEMPTS = 5;
 export const STEP_TOKEN_TTL_MIN = 30;
 
@@ -40,11 +46,27 @@ export class LinkNotActiveError extends Error {
 const TOKEN_BYTES = 32;
 
 const ACTIVE = 'used_at IS NULL AND invalidated_at IS NULL AND expires_at > now()';
-// A link that can never succeed again keeps no pending secret or step token.
-const CLEAR_SECRETS = 'pending_totp_secret_enc = NULL, step_token_hash = NULL, step_expires_at = NULL';
+// A link that can never succeed again keeps no pending secret, step token or mail code.
+const SECRET_COLUMNS = [
+  'pending_totp_secret_enc',
+  'step_token_hash',
+  'step_expires_at',
+  'email_code_hash',
+  'email_code_expires_at',
+  'email_code_sent_at',
+];
+const CLEAR_SECRETS = SECRET_COLUMNS.map((col) => `${col} = NULL`).join(', ');
+const CLEAR_SECRETS_AT_MAX = SECRET_COLUMNS.map(
+  (col) => `${col} = CASE WHEN attempts + 1 >= $2 THEN NULL ELSE ${col} END`,
+).join(', ');
 
 const hashToken = (token: string): Buffer => createHash('sha256').update(token, 'utf8').digest();
 const newToken = (): string => randomBytes(TOKEN_BYTES).toString('base64url');
+
+// The label lands in audit detail: refuse anything else, such as a form value passed by mistake.
+function assertStep(step: LinkStep): void {
+  if (!(LINK_STEPS as readonly string[]).includes(step)) throw new Error('unknown link step');
+}
 
 interface ActiveRow {
   id: string;
@@ -58,8 +80,9 @@ interface ActiveRow {
 }
 
 // Lock order: the users row before any account_links row, and account_links rows in id order.
-// recordFailure runs in its own transaction, so call it only outside a transaction that has
-// already written the same link row; otherwise it waits on that transaction forever.
+// Pass the open client to recordFailure when a transaction is in progress: without it, it takes a
+// second connection and waits forever on a link row that transaction already wrote. A caller
+// that passes its client must commit (report a retry, do not throw) for the failure to count.
 export class LinkService {
   readonly #pool: pg.Pool;
   readonly #keys: KeyService;
@@ -86,7 +109,7 @@ export class LinkService {
   ): Promise<IssuedLink> {
     // Serializes issuers for this user so a concurrent issue cannot leave two unused links.
     await c.query('SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
-    await this.#invalidate(c, userId, 'superseded', [purpose], actor);
+    await this.invalidateForUser(c, userId, 'superseded', [purpose], actor);
 
     const token = newToken();
     const ttlMin = purpose === 'unlock' ? this.#cfg.unlockLinkTtlMin : this.#cfg.linkTtlHours * 60;
@@ -126,15 +149,18 @@ export class LinkService {
     };
   }
 
-  async recordFailure(linkId: string, step: string): Promise<{ invalidated: boolean; remaining: number }> {
-    return withTx(this.#pool, async (c) => {
+  async recordFailure(
+    linkId: string,
+    step: LinkStep,
+    client?: pg.PoolClient,
+  ): Promise<{ invalidated: boolean; remaining: number }> {
+    assertStep(step);
+    const run = async (c: pg.PoolClient): Promise<{ invalidated: boolean; remaining: number }> => {
       const { rows } = await c.query<{ user_id: string; purpose: LinkPurpose; attempts: number }>(
         `UPDATE account_links
             SET attempts = attempts + 1,
                 invalidated_at = CASE WHEN attempts + 1 >= $2 THEN now() END,
-                pending_totp_secret_enc = CASE WHEN attempts + 1 >= $2 THEN NULL ELSE pending_totp_secret_enc END,
-                step_token_hash = CASE WHEN attempts + 1 >= $2 THEN NULL ELSE step_token_hash END,
-                step_expires_at = CASE WHEN attempts + 1 >= $2 THEN NULL ELSE step_expires_at END
+                ${CLEAR_SECRETS_AT_MAX}
           WHERE id = $1 AND ${ACTIVE}
           RETURNING user_id, purpose, attempts`,
         [linkId, MAX_LINK_ATTEMPTS],
@@ -167,10 +193,12 @@ export class LinkService {
         );
       }
       return { invalidated, remaining: MAX_LINK_ATTEMPTS - attempts };
-    });
+    };
+    return client ? run(client) : withTx(this.#pool, run);
   }
 
-  async beginStep(c: pg.PoolClient, linkId: string, step: string): Promise<string> {
+  async beginStep(c: pg.PoolClient, linkId: string, step: LinkStep): Promise<string> {
+    assertStep(step);
     const stepToken = newToken();
     const { rows } = await c.query<{ user_id: string; purpose: LinkPurpose }>(
       `UPDATE account_links
@@ -251,8 +279,30 @@ export class LinkService {
     userId: string,
     reason: 'disabled' | 'superseded',
     purposes?: LinkPurpose[],
+    actor: AuditActor = {},
   ): Promise<number> {
-    return this.#invalidate(c, userId, reason, purposes, {});
+    const { rows } = await c.query<{ purpose: LinkPurpose }>(
+      `UPDATE account_links SET invalidated_at = now(), ${CLEAR_SECRETS}
+        WHERE id IN (
+          SELECT id FROM account_links
+           WHERE user_id = $1 AND used_at IS NULL AND invalidated_at IS NULL
+             AND ($2::text[] IS NULL OR purpose = ANY($2))
+           ORDER BY id FOR NO KEY UPDATE)
+        RETURNING purpose`,
+      [userId, purposes ?? null],
+    );
+    for (const row of rows) {
+      await this.#audit.record(
+        {
+          ...actor,
+          action: 'link.invalidate',
+          result: 'ok',
+          detail: { purpose: row.purpose, reason, targetUserId: userId },
+        },
+        c,
+      );
+    }
+    return rows.length;
   }
 
   // Run at startup: otherwise a dropped ROOT_KEY_PREVIOUS only surfaces as a failed re-enrolment.
@@ -280,36 +330,5 @@ export class LinkService {
       }
       return resealed;
     });
-  }
-
-  async #invalidate(
-    c: pg.PoolClient,
-    userId: string,
-    reason: 'disabled' | 'superseded',
-    purposes: LinkPurpose[] | undefined,
-    actor: AuditActor,
-  ): Promise<number> {
-    const { rows } = await c.query<{ purpose: LinkPurpose }>(
-      `UPDATE account_links SET invalidated_at = now(), ${CLEAR_SECRETS}
-        WHERE id IN (
-          SELECT id FROM account_links
-           WHERE user_id = $1 AND used_at IS NULL AND invalidated_at IS NULL
-             AND ($2::text[] IS NULL OR purpose = ANY($2))
-           ORDER BY id FOR NO KEY UPDATE)
-        RETURNING purpose`,
-      [userId, purposes ?? null],
-    );
-    for (const row of rows) {
-      await this.#audit.record(
-        {
-          ...actor,
-          action: 'link.invalidate',
-          result: 'ok',
-          detail: { purpose: row.purpose, reason, targetUserId: userId },
-        },
-        c,
-      );
-    }
-    return rows.length;
   }
 }

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { AuditService } from '../src/audit/audit-service.js';
 import { withTx } from '../src/db/pool.js';
@@ -391,5 +392,166 @@ describe('LinkService', () => {
     const expiredId = await activeId(tokenOf((await issue(dev, 'unlock')).url));
     await db.pool.query(`UPDATE account_links SET expires_at = now() - interval '1 second' WHERE id = $1`, [expiredId]);
     expect(await withTx(db.pool, (c) => links.consume(c, expiredId))).toBe(false);
+  });
+
+  // On a regression recordFailure waits on a lock its own caller holds; cancel it so the test fails fast.
+  async function withinMs<T>(work: Promise<T>, ms: number): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        void db.pool
+          .query(
+            `SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+          )
+          .finally(() => reject(new Error(`did not complete within ${ms} ms`)));
+      }, ms);
+    });
+    try {
+      return await Promise.race([work, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  test('recordFailure joins the caller transaction after it wrote the same link row', async () => {
+    const dev = await createUser();
+    const id = await activeId(tokenOf((await issue(dev, 'totp_reset')).url));
+
+    const work = withTx(db.pool, async (c) => {
+      await links.beginStep(c, id, 'password');
+      expect(await links.checkStep(c, id, 'not the step token')).toBe(false);
+      return links.recordFailure(id, 'step_token', c);
+    });
+    work.catch(() => {});
+    expect(await withinMs(work, 3000)).toEqual({ invalidated: false, remaining: 4 });
+
+    const { rows } = await db.pool.query('SELECT attempts FROM account_links WHERE id = $1', [id]);
+    expect(rows[0].attempts).toBe(1);
+    expect(await auditRows('link.verify')).toEqual([
+      { user_id: dev, result: 'ok', ip: null, detail: { purpose: 'totp_reset', step: 'password' } },
+      { user_id: dev, result: 'denied', ip: null, detail: { purpose: 'totp_reset', step: 'step_token' } },
+    ]);
+  });
+
+  test('recordFailure with a caller client uses no second connection and rolls back with the caller', async () => {
+    const dev = await createUser();
+    const id = await activeId(tokenOf((await issue(dev, 'password_reset')).url));
+    const single = new pg.Pool({ connectionString: db.url, max: 1, connectionTimeoutMillis: 2000 });
+    try {
+      const scoped = new LinkService(single, keys, audit, cfg);
+      expect(await withTx(single, (c) => scoped.recordFailure(id, 'totp', c))).toEqual({
+        invalidated: false,
+        remaining: 4,
+      });
+      const rolledBack = withTx(single, async (c) => {
+        await scoped.recordFailure(id, 'totp', c);
+        throw new Error('caller aborts');
+      });
+      await expect(rolledBack).rejects.toThrow('caller aborts');
+    } finally {
+      await single.end();
+    }
+    const { rows } = await db.pool.query('SELECT attempts FROM account_links WHERE id = $1', [id]);
+    expect(rows[0].attempts).toBe(1);
+    expect(await auditRows('link.verify')).toHaveLength(1);
+  });
+
+  test('audit step labels are a closed set', async () => {
+    const dev = await createUser();
+    const id = await activeId(tokenOf((await issue(dev, 'totp_reset')).url));
+    const stepToken = await withTx(db.pool, (c) => links.beginStep(c, id, 'password'));
+
+    // @ts-expect-error a form value such as the step token is not a LinkStep
+    await expect(links.recordFailure(id, stepToken)).rejects.toThrow('unknown link step');
+    // @ts-expect-error a form value such as the step token is not a LinkStep
+    await expect(withTx(db.pool, (c) => links.beginStep(c, id, stepToken))).rejects.toThrow('unknown link step');
+
+    const { rows } = await db.pool.query<{ raw: string; attempts: number }>(
+      `SELECT (SELECT string_agg(detail::text, ' ') FROM audit_log) AS raw,
+              (SELECT attempts FROM account_links WHERE id = $1) AS attempts`,
+      [id],
+    );
+    expect(rows[0]!.raw).not.toContain(stepToken);
+    expect(rows[0]!.attempts).toBe(0);
+    expect(await withTx(db.pool, (c) => links.checkStep(c, id, stepToken))).toBe(true);
+  });
+
+  test('dead links keep no pending secret, step token or email code', async () => {
+    const dev = await createUser();
+    const admin = await createUser();
+    const seeded = async (purpose: LinkPurpose) => {
+      const token = tokenOf((await issue(dev, purpose)).url);
+      const id = await activeId(token);
+      await withTx(db.pool, async (c) => {
+        await links.setPendingTotp(c, id, 'JBSWY3DPEHPK3PXP');
+        await links.beginStep(c, id, 'email_code');
+      });
+      await db.pool.query(
+        `UPDATE account_links SET email_code_hash = $2, email_code_expires_at = now() + interval '10 minutes',
+                email_code_sent_at = now() WHERE id = $1`,
+        [id, randomBytes(32)],
+      );
+      return id;
+    };
+    const secrets = async (id: string) =>
+      (
+        await db.pool.query(
+          `SELECT pending_totp_secret_enc, step_token_hash, step_expires_at,
+                  email_code_hash, email_code_expires_at, email_code_sent_at
+             FROM account_links WHERE id = $1`,
+          [id],
+        )
+      ).rows[0];
+    const cleared = {
+      pending_totp_secret_enc: null,
+      step_token_hash: null,
+      step_expires_at: null,
+      email_code_hash: null,
+      email_code_expires_at: null,
+      email_code_sent_at: null,
+    };
+
+    const live = await seeded('password_reset');
+    expect(Object.values(await secrets(live)).every((v) => v !== null)).toBe(true);
+
+    const consumed = await seeded('invite');
+    expect(await withTx(db.pool, (c) => links.consume(c, consumed))).toBe(true);
+    expect(await secrets(consumed)).toEqual(cleared);
+
+    const superseded = await seeded('totp_reset');
+    await issue(dev, 'totp_reset');
+    expect(await secrets(superseded)).toEqual(cleared);
+
+    const attempts = await seeded('unlock');
+    for (let i = 0; i < MAX_LINK_ATTEMPTS; i++) await links.recordFailure(attempts, 'email_code');
+    expect(await secrets(attempts)).toEqual(cleared);
+
+    expect(Object.values(await secrets(live)).every((v) => v !== null)).toBe(true);
+    expect(await withTx(db.pool, (c) => links.invalidateForUser(c, dev, 'disabled', undefined, { userId: admin }))).toBe(2);
+    expect(await secrets(live)).toEqual(cleared);
+  });
+
+  test('invalidateForUser attributes the audit to the actor when one is given', async () => {
+    const dev = await createUser();
+    const admin = await createUser();
+    await issue(dev, 'password_reset');
+    await issue(dev, 'unlock');
+
+    expect(
+      await withTx(db.pool, (c) =>
+        links.invalidateForUser(c, dev, 'disabled', ['password_reset'], { userId: admin, ip: '10.0.0.2' }),
+      ),
+    ).toBe(1);
+    expect(await withTx(db.pool, (c) => links.invalidateForUser(c, dev, 'disabled'))).toBe(1);
+    expect(await auditRows('link.invalidate')).toEqual([
+      {
+        user_id: admin,
+        result: 'ok',
+        ip: '10.0.0.2',
+        detail: { purpose: 'password_reset', reason: 'disabled', targetUserId: dev },
+      },
+      { user_id: null, result: 'ok', ip: null, detail: { purpose: 'unlock', reason: 'disabled', targetUserId: dev } },
+    ]);
   });
 });
