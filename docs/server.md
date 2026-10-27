@@ -1,0 +1,183 @@
+# 인증 서버
+
+`packages/server`는 조직 하나당 프로세스 하나다. 기동하면 마이그레이션을 적용하고, 마스터 키가 없으면 만들고, 봉인된 OTP·대기 비밀이 현재 또는 이전 루트 키로 풀리는지 확인한 뒤 포트를 연다. 이 확인에 실패하면 프로세스는 종료한다. Compose는 그 종료를 재시작하지 않는다.
+
+설계 초안이 말하는 확장·CLI·복호화 컨테이너는 아직 없다. 이 문서는 서버가 지금 노출하는 HTTP와, 그 앞단을 붙일 때 어긋나기 쉬운 제약만 적는다.
+
+환경 변수의 목록과 기본값은 [`.env.example`](../.env.example)이 기준이다. 계정 복구를 누가 언제 쓰는지의 운영 절차는 [`operations/account-recovery.md`](operations/account-recovery.md)에 있다.
+
+## 키와 세션
+
+```
+루트 키 (환경 변수 또는 파일, 32바이트)
+  └ 마스터 키 (DB에 루트 키로 래핑, 서버 밖으로 나가지 않음)
+       └ 프로젝트 데이터 키 (DB에 마스터 키로 래핑, 멤버 API로만 평문 반환)
+```
+
+- 루트 키는 `ROOT_KEY`와 `ROOT_KEY_FILE` 중 정확히 하나다. Compose는 `ROOT_KEY_FILE=/run/secrets/root_key`를 넣으므로 `.env`의 둘은 비워 둔다.
+- 액세스 토큰은 현재 루트 키에서 HKDF-SHA256(`access-token-v1`)으로 뽑은 키의 HS256 JWT다. `sub`는 사용자 id, `role`은 `admin` 또는 `developer`다. 루트 키를 바꾸면 이미 발급한 액세스 토큰은 즉시 무효다. 리프레시 토큰은 랜덤 32바이트(base64url)이고 DB에는 SHA-256만 있으므로, 루트 키 교체 후에도 유효 기간 안이면 `POST /auth/refresh`로 새 액세스 토큰을 받는다.
+- 리프레시 토큰의 만료는 로그인 때 DB 시각부터 `REFRESH_TOKEN_TTL_SEC`(기본 8시간)이다. 갱신은 그 시각을 늘리지 않고, 방금 쓴 토큰의 `expires_at`을 새 토큰에 복사한다.
+- 한 번 쓴 리프레시 토큰을 다시 내면 `401 REFRESH_REUSED`이고, 그 가족 전체가 폐기된다. 로그아웃으로 폐기된 토큰을 다시 내면 `401 INVALID_TOKEN`이다.
+- 데이터 키를 돌리면 이전 `active`는 `readonly`가 되고 프로젝트에 `rekeyRequired: true`가 선다. 멤버가 `POST /projects/:id/rekey-complete`에 현재 `active` 버전을 보내면 플래그가 내려간다. 서버는 파일이 그 버전으로 다시 암호화됐는지 확인하지 않는다. 버전이 현재 `active`가 아니면 `409 REKEY_STALE`이다. 멤버가 아니면 `403`이다.
+- 마스터 키는 기동 직후와 이후 1시간마다 나이를 본다. `MASTER_KEY_ROTATION_DAYS`(기본 7)보다 오래됐으면 돌리고, 데이터 키 래핑을 새 마스터 키로 다시 감싼다. 실패한 회전은 로그만 남기고 프로세스는 유지된다.
+- `POST /admin/root-key/rewrap` 전에 이전 루트 키를 `ROOT_KEY_PREVIOUS_ID`와 `ROOT_KEY_PREVIOUS`로 함께 넣어야 한다. 아직 그 키로 봉인된 마스터 키·OTP·대기 비밀이 있는데 이전 키 없이 재시작하면 `UnknownRootKeyError` 또는 `RootKeyMismatchError`로 기동이 거부된다. `.env.example`의 순서를 따른다.
+
+## 공통 HTTP
+
+JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 POST만 `application/x-www-form-urlencoded`다.
+
+인증이 필요한 라우트는 `Authorization: Bearer <accessToken>`이다. 없거나 검증에 실패하면 `401 {"error":"INVALID_TOKEN"}`이다. 관리자 라우트는 여기에 더해 `role`이 `admin`이 아니면 `403 {"error":"FORBIDDEN"}`이다.
+
+`X-Schrodinger-Client`가 `extension`, `cli`, `container` 중 하나일 때만 감사 로그의 `client`에 그 값이 남는다. 그 외에는 `unknown`이다.
+
+오류 본문은 `{"error":"<CODE>"}`이고, 요청 검증 실패와 일부 `HttpError`만 `message`를 더한다. 4xx의 Fastify 기본 메시지는 본문을 인용할 수 있어 상태 코드만 남긴다. 5xx는 `{"error":"INTERNAL"}`이고, 서버 로그에는 이름·코드·스택만 남는다(pg 오류는 접속 문자열을 품을 수 있다).
+
+| HTTP | `error` | 의미 |
+|---|---|---|
+| 400 | `BAD_REQUEST` | JSON이 아니거나 Zod 검증 실패. `message`에 `필드: 이유`가 이어진다 |
+| 400 | `HTTPS_REQUIRED` | `REQUIRE_HTTPS=true`인데 `/healthz`가 아닌 요청의 프로토콜이 https가 아님 |
+| 400 | `CANNOT_DISABLE_SELF` / `CANNOT_REINVITE_SELF` | 관리자가 자기 계정을 끄거나 다시 초대함 |
+| 401 | `INVALID_CREDENTIALS` | 로그인 거부. 아래 함정 참고 |
+| 401 | `INVALID_TOKEN` | 액세스·리프레시 토큰이 없거나, 폐기됐거나, 만료됨 |
+| 401 | `REFRESH_REUSED` | 이미 회전된 리프레시 토큰. 가족 전체 폐기 |
+| 401 | `USER_DISABLED` | 리프레시 당시 계정이 비활성 |
+| 401 | `ACCOUNT_LOCKED` | 잠긴 계정의 로그인 |
+| 401 | `BUILD_TOKEN_INVALID` / `BUILD_TOKEN_EXPIRED` / `BUILD_TOKEN_USED` | 빌드 토큰 교환 실패 |
+| 403 | `FORBIDDEN` | 관리자가 아니거나, 프로젝트 멤버가 아님(비활성 사용자 포함) |
+| 404 | `NOT_FOUND` | 사용자·프로젝트·멤버·키 버전이 없음. 라우트 자체 없음도 같은 코드 |
+| 409 | `EMAIL_TAKEN` / `PROJECT_EXISTS` / `USER_DISABLED` / `USE_REINVITE` / `REKEY_STALE` / `KEY_ACTIVE` | 충돌. `USE_REINVITE`는 반대쪽 자격 증명이 없어 OTP·비밀번호 초기화를 할 수 없을 때 |
+| 410 | `KEY_DESTROYED` | 요청한 데이터 키 버전이 파기됨 |
+| 429 | `RATE_LIMITED` | 아래 한도. 링크 페이지는 JSON 대신 HTML |
+
+한도는 라우트마다, 그리고 IP마다 따로 센다. `TRUST_PROXY`가 틀리면 한 프록시 뒤의 전원이 한 버킷을 쓴다.
+
+| 라우트 | 분당 기본 한도 | 변수 |
+|---|---|---|
+| `POST /auth/login` | 10 | `LOGIN_RATE_LIMIT_PER_MIN` |
+| `POST /auth/refresh`, `POST /auth/logout`, `POST /build-tokens/redeem`, `/links/...` | 60 | `TOKEN_RATE_LIMIT_PER_MIN` |
+
+경로의 UUID는 소문자로 바꾼 뒤 비교한다. `POST /admin/users`만 추가 필드를 거부한다(`strictObject`). 그 바디에 `password`를 넣으면 `400 BAD_REQUEST`다. 초대는 비밀번호를 받지 않는다.
+
+키·초대 URL·초기화 URL 응답에는 `Cache-Control: no-store`가 붙는다.
+
+## 인증
+
+`POST /auth/login` 바디는 `{ "email", "password", "totp" }`다. `email`은 1–320자, `password`는 1–1024자, `totp`는 1–16자다. 이메일은 앞뒤 공백을 자르고 소문자로 조회한다. 로그인은 이메일 형식과 12자 비밀번호를 검사하지 않는다. 12자 미만은 틀린 비밀번호와 같이 `INVALID_CREDENTIALS`다. 저장되는 비밀번호는 첫 관리자 생성과 초대·재설정 페이지에서만 12자 이상을 요구한다. 해시는 scrypt(N=32768, r=8, p=1)다. OTP는 한 번 쓴 시간 단계를 다시 받지 않는다.
+
+성공 시:
+
+```json
+{
+  "accessToken": "<jwt>",
+  "accessExpiresAt": "<ISO-8601>",
+  "refreshToken": "<base64url>",
+  "refreshExpiresAt": "<ISO-8601>"
+}
+```
+
+`accessExpiresAt`은 발급 시각 + `ACCESS_TOKEN_TTL_SEC`(기본 900초)이다.
+
+로그인 거부의 HTTP 코드는 대부분 `401 INVALID_CREDENTIALS`다. 잠금만 `ACCOUNT_LOCKED`다. 비활성 계정도 로그인에서는 `INVALID_CREDENTIALS`이고, `USER_DISABLED`는 리프레시에서만 나온다. 감사 로그 `action=login`, `result=denied`의 `detail.reason`:
+
+| `detail.reason` | HTTP |
+|---|---|
+| `unknown_email` | `INVALID_CREDENTIALS` |
+| `bad_password` | `INVALID_CREDENTIALS` |
+| `bad_totp` | `INVALID_CREDENTIALS` |
+| `totp_replay` | `INVALID_CREDENTIALS` (같은 OTP 단계, 또는 검증 도중 자격 증명이 바뀜) |
+| `credential_pending` | `INVALID_CREDENTIALS` (초대가 끝나지 않음) |
+| `disabled` | `INVALID_CREDENTIALS` |
+| `locked` | `ACCOUNT_LOCKED` |
+
+잠긴 계정으로 다시 로그인하면 해제 메일을 다시 보낼 수 있다. 메일은 커밋 뒤에 비동기로 나간다. 실패하면 로그에 `mail.send failed: purpose=unlock ...`이 남고 감사 `action`은 `mail.send`, `result`는 `error`다. 수신자 주소는 로그에 넣지 않는다. `MAIL_TRANSPORT=log`는 기동 시 경고를 찍고, 링크와 코드를 로그 본문에 쓴다. 개발용이다.
+
+`POST /auth/refresh`와 `POST /auth/logout` 바디는 `{ "refreshToken" }`이다. 로그아웃은 `204`이고 바디가 없다.
+
+`GET /me`는 `{ "id", "email", "role" }`이다.
+
+## 프로젝트와 데이터 키
+
+멤버십이 있고 계정이 비활성이 아닐 때만 키를 받는다. 아니면 `403 FORBIDDEN`이고 감사 `action=key.fetch`, `result=denied`다.
+
+| 메서드 | 경로 | 성공 |
+|---|---|---|
+| `GET` | `/projects` | 내 프로젝트 배열. `{ id, name, rekeyRequired, activeVersion }` |
+| `GET` | `/projects/:id` | 같은 객체 하나. 멤버가 아니거나 프로젝트가 없으면 403 (없는 id와 비멤버를 구분하지 않음) |
+| `GET` | `/projects/:id/keys/active` | `{ version, key }` — `key`는 32바이트의 base64 |
+| `GET` | `/projects/:id/keys/:version` | `{ version, key, status }` — `status`는 `active` 또는 `readonly`. 파기된 버전은 410 |
+| `POST` | `/projects/:id/build-tokens` | `201 { token, expiresAt }`. 토큰은 1회용, 기본 수명 `BUILD_TOKEN_TTL_SEC` 300초 |
+| `POST` | `/projects/:id/rekey-complete` | 바디 `{ "version": <active 버전> }`, 성공 `204` |
+| `POST` | `/build-tokens/redeem` | 인증 헤더 없음. 바디 `{ "token" }`. `{ projectId, keys: [{ version, key, status }] }`. `active`와 `readonly`만 포함하고 파기된 버전은 빠진다 |
+
+교환 시점에 발급자가 비활성이거나 멤버가 아니면 `401 BUILD_TOKEN_INVALID`다. 이미 쓴 토큰은 `BUILD_TOKEN_USED`, 만료는 `BUILD_TOKEN_EXPIRED`다.
+
+```sh
+curl -sS -X POST http://127.0.0.1:8080/auth/login \
+  -H 'content-type: application/json' \
+  -H 'x-schrodinger-client: cli' \
+  -d '{"email":"admin@example.com","password":"<12자 이상>","totp":"<otp>"}'
+
+curl -sS http://127.0.0.1:8080/projects \
+  -H "authorization: Bearer $ACCESS"
+```
+
+## 관리자 API
+
+모두 관리자 액세스 토큰이 필요하다. 사용자 상태 `state`는 `disabled` > `pending`(비밀번호 또는 OTP가 비어 있음) > `locked` > `active` 순이다. 해제 창이 열려 있으면 `lockedAt`이 남아 있어도 `state`는 `active`다.
+
+| 메서드 | 경로 | 성공 바디 |
+|---|---|---|
+| `GET` | `/admin/users` | `{ id, email, role, disabledAt, state, lockedAt }[]` |
+| `POST` | `/admin/users` | `201 { id, inviteUrl, expiresAt }`. 바디 `{ "email", "role" }`, `role`은 `admin` 또는 `developer` |
+| `POST` | `/admin/users/:id/invite` | `{ url, expiresAt }` |
+| `POST` | `/admin/users/:id/totp/reset` | `{ url, expiresAt }` |
+| `POST` | `/admin/users/:id/password/reset` | `{ url, expiresAt }` |
+| `POST` | `/admin/users/:id/enable` | `204`. 이미 활성이면 감사 없이 204 |
+| `POST` | `/admin/users/:id/disable` | `{ rotatedProjects }` — 멤버이던 프로젝트 id. 이미 비활성이면 `[]` |
+| `POST` | `/admin/users/:id/unlock` | `204`. 잠금·창·실패 횟수를 지우고 미사용 해제 링크를 무효로 함. 비활성은 `409 USER_DISABLED` |
+| `POST` | `/admin/users/:id/sessions/revoke` | `{ revoked }` — 폐기 당시 아직 쓸 수 있던 리프레시 토큰 수. 그 사용자의 미폐기 리프레시는 모두 폐기된다 |
+| `GET` | `/admin/projects` | `{ id, name, activeVersion, rekeyRequired, memberCount }[]`. 활성 키가 없으면 `activeVersion`은 null |
+| `POST` | `/admin/projects` | `201 { id }`. 바디 `{ "name" }` (trim, 1–200자). 이름 중복은 `409 PROJECT_EXISTS` |
+| `GET` | `/admin/projects/:id/members` | `{ userId, email, state }[]` |
+| `POST` | `/admin/projects/:id/members` | `204`. 바디 `{ "userId" }`. 이미 멤버면 204이고 감사는 없음. 비활성 사용자는 `409 USER_DISABLED` |
+| `DELETE` | `/admin/projects/:id/members/:userId` | `{ newVersion }`. 빠지면서 데이터 키가 돈다 |
+| `POST` | `/admin/projects/:id/keys/rotate` | `{ version }` |
+| `POST` | `/admin/projects/:id/keys/:version/destroy` | `204`. `active`는 `409 KEY_ACTIVE`. 이미 파기된 버전도 204(래핑을 지우고 `destroyed`로 둔다) |
+| `POST` | `/admin/master-key/rotate` | `{ rewrapped }` — 다시 감싼 데이터 키 수 |
+| `POST` | `/admin/root-key/rewrap` | `{ rewrapped, resealed, resealedPending }` |
+| `GET` | `/admin/audit` | 쿼리 `limit`(1–1000, 기본 100), `since`(오프셋이 있는 ISO-8601). 최신순 |
+
+비활성화는 그 계정의 미사용 링크를 무효로 하고, 멤버이던 프로젝트의 데이터 키를 돌린 뒤 세션을 끊는다. 비밀번호와 OTP 자체는 지우지 않는다. 다시 활성화해도 멤버십과 자격 증명은 그대로다. 키를 돌린 프로젝트의 이전 버전은 `readonly`로 남아 있으므로, 과거 암호문을 열 수 없게 하려면 그 버전을 destroy 한다.
+
+초대·초기화 URL을 다루는 규칙(두 번째 확인 수단, Slack에 URL만 공유)은 운영 문서를 따른다.
+
+## 링크 페이지
+
+`GET /links/:token`부터는 HTML이다. 토큰은 base64url 43자(32바이트)일 때만 처리하고, 그 외와 만료·사용됨은 404 페이지다. 메일 스캐너가 HEAD로 열어도 초대 메일은 나가지 않는다. GET으로 초대 링크를 열면 확인 코드 메일이 나간다.
+
+페이지는 `no-store`, `no-referrer`, `X-Frame-Options: DENY`를 붙인다. 요청 로그에서는 URL의 `/links/` 뒤를 `[redacted]`로 바꾼다.
+
+단계 토큰은 30분(`STEP_TOKEN_TTL_MIN`), 초대 코드는 10분(`EMAIL_CODE_TTL_MIN`), 코드 재발송은 60초(`EMAIL_CODE_RESEND_SEC`)다. 틀린 확인은 링크당 5회(`MAX_LINK_ATTEMPTS`)다.
+
+## 헬스와 종료
+
+`GET /healthz`는 DB에 `SELECT 1`을 하고 `{ "ok": true }`를 돌려준다. DB가 죽으면 500이다. `REQUIRE_HTTPS` 대상이 아니다.
+
+`SIGINT`/`SIGTERM`이면 스케줄러를 멈추고, 서버를 닫고, 나가던 메일이 끝날 때까지 기다린 뒤 풀을 닫는다. SMTP 한도는 연결 10초, 인사 10초, 소켓 30초라 멈춘 릴레이가 종료를 길게 잡지 않는다.
+
+잠금 해제 창이 지난 계정은 약 60초마다 다시 잠긴다(`account.relock`, `detail.reason=window_expired`).
+
+## 기동이 실패할 때
+
+프로세스는 `startup failed: <이름>: <메시지>`만 찍고 종료한다. 스택과 오류 객체는 찍지 않는다.
+
+| 증상 | 확인할 것 |
+|---|---|
+| `Invalid configuration: ...` | 빈 환경 변수, `TRUST_PROXY` 형식, `PUBLIC_BASE_URL`(https만 허용, `http`는 `localhost`와 `127.0.0.1`만, 쿼리·프래그먼트·자격 증명 금지), SMTP일 때 `SMTP_HOST`·`MAIL_FROM` 누락, `SMTP_USER`와 `SMTP_PASSWORD`를 짝으로 두지 않음 |
+| `set exactly one of ROOT_KEY or ROOT_KEY_FILE` | 둘 다 있거나 둘 다 없음. Compose 안에서는 파일이 주입되므로 `.env`에 키를 두지 않는다 |
+| `ROOT_KEY must be base64 of 32 bytes` | 줄바꿈·잘린 값·hex를 넣음. `randomBytes(32).toString('base64')` |
+| `UnknownRootKeyError` / `RootKeyMismatchError` | 이전 루트 키로 감긴 줄이 남았는데 `ROOT_KEY_PREVIOUS*`가 없음. rewrap가 `rewrapped`/`resealed`/`resealedPending`을 돌려준 뒤에만 이전 키를 뺀다 |
+| `EACCES`로 루트 키 파일을 못 읽음 | 컨테이너 uid 1000이 `./secrets/root_key`를 읽는지 |
+| 로그인은 되는데 해제·초대 메일이 없음 | `GET /admin/audit`에서 `mail.send`가 `error`인지. `MAIL_TRANSPORT=smtp`이고 인증을 쓰면 서버가 STARTTLS를 안 하고 `SMTP_SECURE`도 거짓이면 전송은 `ETLS`로 실패한다 |
+| 프록시 뒤에서 전원이 `429` | `TRUST_PROXY=true`는 공개 배포에 쓰지 않는다. 홉 수 또는 프록시 IP/CIDR. 서버가 그 프록시 말고 다른 경로로도 닿으면 홉 수를 쓰면 클라이언트가 `X-Forwarded-For`를 위조할 수 있다 |
+| `pnpm server:start`가 설정을 못 봄 | 프로세스는 `.env`를 자동으로 읽지 않는다. 셸에서 내보내거나 Compose를 쓴다 |

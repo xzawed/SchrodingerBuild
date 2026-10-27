@@ -1,6 +1,6 @@
 # 계정 복구·잠금 운영 안내
 
-관리자용 요약이다. 설계 근거는 `docs/superpowers/specs/2026-10-27-account-recovery-lockout-design.md`에 있다.
+관리자용 요약이다. 요청·응답 필드와 오류 코드는 [`docs/server.md`](../server.md)의 관리자 API가 기준이다. 설계 근거는 `docs/superpowers/specs/2026-10-27-account-recovery-lockout-design.md`에 있다.
 
 ## 원칙
 
@@ -28,6 +28,7 @@
 - 다시 활성화해도 비밀번호와 OTP는 그대로이고 멤버십도 남아 있다. 현재 키(비활성화 때 교체된 새 키 포함)에 다시 접근할 수 있으니, 원하지 않으면 먼저 멤버에서 제거한다.
 - 비활성화하면 그 계정의 미사용 링크가 모두 무효가 되며, 다시 활성화해도 되살아나지 않는다.
 - 상태 확인: `GET /admin/users`(`state`: active·pending·locked·disabled), `GET /admin/projects`, `GET /admin/projects/:id/members`.
+- 세션만 끊을 때: `POST /admin/users/:id/sessions/revoke`. 비밀번호·OTP·링크는 그대로다. 응답 `revoked`는 그때 아직 쓸 수 있던 리프레시 토큰 수다.
 
 ## 링크가 남의 손에 들어갔을 때 할 수 있는 일
 
