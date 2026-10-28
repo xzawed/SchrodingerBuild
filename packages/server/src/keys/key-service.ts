@@ -53,6 +53,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const masterContext = (masterKeyId: string): string => `master:${masterKeyId}`;
 const dekContext = (projectId: string, version: number): string => `dek:${projectId}:${version}`;
+const nameContext = (projectId: string): string => `name:${projectId}`;
 const secretContext = (context: string): string => `secret:${context}`;
 
 interface MasterRow {
@@ -199,6 +200,64 @@ export class KeyService {
     return client ? run(client) : withTx(this.#pool, run);
   }
 
+  // The name key never changes with the DEK: file names in existing history must stay decryptable.
+  async createNameKey(projectId: string, c: pg.PoolClient): Promise<void> {
+    // Master lock for the same reason as createProjectKey; re-taking it is harmless.
+    await lockMaster(c);
+    const master = await this.#currentMasterKey(c);
+    try {
+      await this.#insertNameKey(c, master, projectId);
+    } finally {
+      zeroize(master.key);
+    }
+  }
+
+  async getNameKey(projectId: string): Promise<Buffer> {
+    const { rows } = await this.#pool.query<{
+      master_key_id: string;
+      wrapped: Buffer;
+      master_root_key_id: string;
+      master_wrapped: Buffer | null;
+    }>(
+      `SELECT nk.master_key_id, nk.wrapped, mk.root_key_id AS master_root_key_id, mk.wrapped AS master_wrapped
+         FROM project_name_keys nk JOIN master_keys mk ON mk.id = nk.master_key_id
+        WHERE nk.project_id = $1`,
+      [projectId],
+    );
+    if (rows.length === 0) throw new KeyNotFoundError(`no name key for project ${projectId}`);
+    const row = rows[0]!;
+    const master = this.#unwrapMaster({
+      id: row.master_key_id,
+      root_key_id: row.master_root_key_id,
+      wrapped: row.master_wrapped,
+    });
+    try {
+      return unwrapKey(master.key, row.wrapped, nameContext(projectId));
+    } finally {
+      zeroize(master.key);
+    }
+  }
+
+  async ensureNameKeys(): Promise<number> {
+    return withTx(this.#pool, async (c) => {
+      await lockMaster(c);
+      const { rows } = await c.query<{ id: string }>(
+        `SELECT p.id FROM projects p
+          WHERE NOT EXISTS (SELECT 1 FROM project_name_keys nk WHERE nk.project_id = p.id)
+          ORDER BY p.id`,
+      );
+      if (rows.length === 0) return 0;
+      const master = await this.#currentMasterKey(c);
+      let created = 0;
+      try {
+        for (const row of rows) created += await this.#insertNameKey(c, master, row.id);
+      } finally {
+        zeroize(master.key);
+      }
+      return created;
+    });
+  }
+
   async getProjectKey(projectId: string, version: number): Promise<ProjectKey> {
     const rows = await this.#selectDataKeys('dk.project_id = $1 AND dk.version = $2', [projectId, version]);
     if (rows.length === 0) throw new KeyNotFoundError(`no data key version ${version} for project ${projectId}`);
@@ -305,6 +364,26 @@ export class KeyService {
           zeroize(dek);
         }
       }
+
+      const { rows: nameRows } = await c.query<{ project_id: string; master_key_id: string; wrapped: Buffer }>(
+        'SELECT project_id, master_key_id, wrapped FROM project_name_keys FOR UPDATE',
+      );
+      for (const row of nameRows) {
+        if (row.master_key_id !== oldMaster.id) {
+          throw new Error(`name key of project ${row.project_id} is not wrapped by the current master key`);
+        }
+        const context = nameContext(row.project_id);
+        const nameKey = unwrapKey(oldMaster.key, row.wrapped, context);
+        try {
+          await c.query('UPDATE project_name_keys SET master_key_id = $2, wrapped = $3 WHERE project_id = $1', [
+            row.project_id,
+            newMaster.id,
+            wrapKey(newMaster.key, nameKey, context),
+          ]);
+        } finally {
+          zeroize(nameKey);
+        }
+      }
       const result = { masterKeyId: newMaster.id, rewrapped: rows.length };
       await this.#audit.record({ ...actor, action: 'master_key.rotate', result: 'ok', detail: { ...result, via } }, c);
       return result;
@@ -319,6 +398,26 @@ export class KeyService {
       'SELECT id, root_key_id, wrapped FROM master_keys WHERE retired_at IS NULL',
     );
     return rows[0];
+  }
+
+  async #currentMasterKey(c: pg.PoolClient): Promise<MasterKey> {
+    const row = await this.#selectCurrentMaster(c);
+    if (!row) throw new KeyNotFoundError('no current master key; run verifyOrInit first');
+    return this.#unwrapMaster(row);
+  }
+
+  async #insertNameKey(c: pg.PoolClient, master: MasterKey, projectId: string): Promise<number> {
+    const nameKey = generateKey();
+    try {
+      const { rowCount } = await c.query(
+        `INSERT INTO project_name_keys (project_id, master_key_id, wrapped) VALUES ($1, $2, $3)
+         ON CONFLICT (project_id) DO NOTHING`,
+        [projectId, master.id, wrapKey(master.key, nameKey, nameContext(projectId))],
+      );
+      return rowCount ?? 0;
+    } finally {
+      zeroize(nameKey);
+    }
   }
 
   async #insertMaster(c: pg.PoolClient, master: MasterKey): Promise<void> {

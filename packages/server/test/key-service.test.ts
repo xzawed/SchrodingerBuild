@@ -3,7 +3,7 @@ import { DecryptionError } from '@sbuild/crypto';
 import type pg from 'pg';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { AuditService } from '../src/audit/audit-service.js';
-import { createPool } from '../src/db/pool.js';
+import { createPool, withTx } from '../src/db/pool.js';
 import { EnvKeyProvider, type KeyProvider } from '../src/keys/key-provider.js';
 import {
   KeyDestroyedError,
@@ -367,6 +367,83 @@ describe('KeyService', () => {
     expect(rows[0]).toEqual({ status: 'destroyed', wrapped: null });
     expect((await svc.getReadableProjectKeys(projectId)).map((k) => k.version)).toEqual([2]);
     await expect(svc.destroyProjectKey(projectId, 9)).rejects.toThrow(KeyNotFoundError);
+  });
+
+  async function nameKeyRows(): Promise<Array<{ project_id: string; master_key_id: string; wrapped: Buffer }>> {
+    const { rows } = await db.pool.query('SELECT project_id, master_key_id, wrapped FROM project_name_keys');
+    return rows;
+  }
+
+  test('createNameKey then getNameKey returns a stable 32-byte key', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projectId = await insertProject();
+
+    await withTx(db.pool, (c) => svc.createNameKey(projectId, c));
+    const first = await svc.getNameKey(projectId);
+    expect(first).toHaveLength(32);
+    const [row] = await nameKeyRows();
+    expect(row!.wrapped.includes(first)).toBe(false);
+
+    await withTx(db.pool, (c) => svc.createNameKey(projectId, c));
+    expect((await svc.getNameKey(projectId)).equals(first)).toBe(true);
+    expect((await nameKeyRows())[0]!.wrapped.equals(row!.wrapped)).toBe(true);
+    expect(await count('project_name_keys')).toBe(1);
+
+    const other = await insertProject();
+    await withTx(db.pool, (c) => svc.createNameKey(other, c));
+    expect((await svc.getNameKey(other)).equals(first)).toBe(false);
+  });
+
+  test('getNameKey throws KeyNotFoundError for a project without one', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projectId = await insertProject();
+    await svc.createProjectKey(projectId);
+
+    await expect(svc.getNameKey(projectId)).rejects.toThrow(KeyNotFoundError);
+    await expect(svc.getNameKey(randomUUID())).rejects.toThrow(KeyNotFoundError);
+  });
+
+  test('master key rotation rewraps name keys without changing them', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projects = [await insertProject(), await insertProject()];
+    const before = new Map<string, Buffer>();
+    for (const projectId of projects) {
+      await withTx(db.pool, (c) => svc.createNameKey(projectId, c));
+      before.set(projectId, await svc.getNameKey(projectId));
+    }
+    const wrappedBefore = new Map((await nameKeyRows()).map((r) => [r.project_id, r.wrapped]));
+
+    const { masterKeyId } = await svc.rotateMasterKey();
+
+    const rows = await nameKeyRows();
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.master_key_id).toBe(masterKeyId);
+      expect(row.wrapped.equals(wrappedBefore.get(row.project_id)!)).toBe(false);
+    }
+    for (const projectId of projects) {
+      expect((await svc.getNameKey(projectId)).equals(before.get(projectId)!)).toBe(true);
+    }
+  });
+
+  test('ensureNameKeys backfills only missing projects', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const [kept, missing] = [await insertProject(), await insertProject()];
+    for (const projectId of [kept, missing]) await withTx(db.pool, (c) => svc.createNameKey(projectId, c));
+    const keptKey = await svc.getNameKey(kept);
+    await db.pool.query('DELETE FROM project_name_keys WHERE project_id = $1', [missing]);
+
+    expect(await svc.ensureNameKeys()).toBe(1);
+    expect(await svc.ensureNameKeys()).toBe(0);
+
+    expect(await svc.getNameKey(missing)).toHaveLength(32);
+    expect((await svc.getNameKey(kept)).equals(keptKey)).toBe(true);
+    const { id: masterId } = await currentMaster();
+    expect(await count('project_name_keys WHERE master_key_id = $1', [masterId])).toBe(2);
   });
 
   test('sealSecret/openSecret round-trip and survive root key rewrap via previous key', async () => {

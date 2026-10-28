@@ -69,6 +69,27 @@ describe('ProjectService', () => {
     ]);
   });
 
+  test('create makes a name key', async () => {
+    const id = await svc.create('alpha');
+    const nameKey = await keys.getNameKey(id);
+    expect(nameKey).toHaveLength(32);
+    expect(nameKey.equals((await keys.getActiveProjectKey(id)).key)).toBe(false);
+    const { rows } = await db.pool.query('SELECT project_id FROM project_name_keys');
+    expect(rows).toEqual([{ project_id: id }]);
+  });
+
+  test('DEK rotation by member removal keeps the name key', async () => {
+    const project = await svc.create('p');
+    const user = await insertUser();
+    await svc.addMember(project, user);
+    const before = await keys.getNameKey(project);
+
+    await svc.removeMember(project, user);
+
+    expect(await svc.get(project)).toMatchObject({ activeVersion: 2 });
+    expect((await keys.getNameKey(project)).equals(before)).toBe(true);
+  });
+
   test('create rolls back the project when the data key cannot be created', async () => {
     await db.pool.query('UPDATE master_keys SET retired_at = now()');
     await expect(svc.create('orphan')).rejects.toThrow();
