@@ -11,6 +11,14 @@ export {
 export { unwrapKey, wrapKey } from './keywrap.js';
 export { normalizeRelPath } from './paths.js';
 export {
+  MAX_NAME_BYTES,
+  NameTooLongError,
+  decryptName,
+  decryptPath,
+  encryptName,
+  encryptPath,
+} from './names.js';
+export {
   FORMAT_VERSION,
   HEADER_LENGTH,
   MAGIC,
