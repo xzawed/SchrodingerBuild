@@ -7,6 +7,7 @@ import { BuildTokenService } from './build-tokens/build-token-service.js';
 import type { Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
+import { EditSessionService } from './edit-sessions/edit-session-service.js';
 import type { KeyProvider } from './keys/key-provider.js';
 import { KeyService } from './keys/key-service.js';
 import { LinkService } from './links/link-service.js';
@@ -27,6 +28,7 @@ export interface AppDeps {
   recovery: RecoveryService;
   projectService: ProjectService;
   buildTokenService: BuildTokenService;
+  editSessionService: EditSessionService;
   audit: AuditService;
   mail: MailDispatcher;
 }
@@ -65,6 +67,7 @@ export async function createDeps(config: Config, keys: KeyProvider, opts: Create
       recovery: new RecoveryService(pool, links, lockout, keyService, mail, audit),
       projectService: new ProjectService(pool, keyService, audit),
       buildTokenService: new BuildTokenService(pool, config.buildTokenTtlSec),
+      editSessionService: new EditSessionService(pool, config),
       audit,
       mail,
     };
