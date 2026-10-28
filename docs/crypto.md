@@ -2,7 +2,7 @@
 
 파일 단위 암호문 형식이다. 키를 보관하거나 네트워크로 보내지 않는다. 키 발급과 권한은 `packages/server`가 맡는다.
 
-공개 진입점은 `packages/crypto/src/index.ts`다. 형식 상수는 여기와 그 파일이 같이 움직인다.
+공개 진입점은 `packages/crypto/src/index.ts`다. 파일 형식 상수(`MAGIC`, `FORMAT_VERSION`, `HEADER_LENGTH`)는 `file-format.ts`에, AES-GCM 상수(`KEY_LENGTH`, `NONCE_LENGTH`, `TAG_LENGTH`)는 `aead.ts`에 있다. 그 밖에 `generateKey`(32바이트 랜덤), 저수준 `aeadEncrypt`/`aeadDecrypt`, 헤더만 읽는 `parseHeader`도 내보낸다.
 
 | 상수 | 값 | 의미 |
 |---|---|---|
@@ -21,9 +21,9 @@
 import { decryptFile, encryptFile, isEncrypted } from '@sbuild/crypto';
 
 const blob = encryptFile({
-  key,                 // 32바이트. 서버의 데이터 키
+  key,                 // 32바이트. 서버의 데이터 키. 길이가 다르면 TypeError
   projectId,           // 소문자 UUID. 대문자면 TypeError
-  dekVersion,          // 0 이상 2^32-1 의 정수
+  dekVersion,          // 0 이상 2^32-1 의 정수. 아니면 RangeError
   relPath: 'src/app.ts',
   plaintext,
 });
@@ -46,7 +46,7 @@ AAD는 헤더 37바이트 뒤에, `normalizeRelPath`를 거친 경로의 UTF-8�
 | `UNKNOWN_KEY` | `getKey`가 `undefined`를 돌려줄 때 |
 | `TAMPERED` | GCM 검증 실패. 잘못된 키, 변조, 또는 정규화 결과가 다른 경로 |
 
-`encryptFile`의 경로 거부는 `DecryptionError`가 아니라 `Error`다.
+`encryptFile`의 경로 거부는 `DecryptionError`가 아니라 `Error`다. `getKey`가 32바이트가 아닌 키를 돌려주면 `DecryptionError`가 아니라 `TypeError`다.
 
 ## 경로 규칙
 
@@ -62,8 +62,36 @@ AAD는 헤더 37바이트 뒤에, `normalizeRelPath`를 거친 경로의 UTF-8�
 
 그래서 `src\\app.ts` 와 `./src/app.ts` 는 둘 다 `src/app.ts` 로 묶인다. 암호화와 복호화가 다른 정규화 결과를 쓰면 `TAMPERED`다.
 
+## 이름 암호화
+
+`packages/crypto/src/names.ts`는 저장소 경로의 파일·폴더 이름을 조각마다 결정적으로 암호화한다. 같은 키, 같은 부모 경로, 같은 이름이면 결과가 늘 같다. 규칙은 배포 뒤 바꿀 수 없다.
+
+```ts
+import { decryptPath, encryptName, encryptPath } from '@sbuild/crypto';
+
+encryptName(nameKey, '', 'src');          // 루트 아래 'src'
+encryptName(nameKey, 'src', 'app.ts');    // 'src' 아래 'app.ts'
+const enc = encryptPath(nameKey, 'src/app.ts'); // 조각마다 암호화한 뒤 '/'로 잇는다
+decryptPath(nameKey, enc);                // 'src/app.ts'
+```
+
+1. 이름은 NFC로 바꾼다. 빈 문자열, `.`, `..`, `/` 나 `\` 를 포함한 이름, U+0000–U+001F·U+007F 는 `Error`다. UTF-8로 `MAX_NAME_BYTES`(143) 바이트를 넘으면 `NameTooLongError`(`maxBytes`, `actualBytes`)다.
+2. 부모 경로는 루트면 `''`, 아니면 `normalizeRelPath`를 거친 평문 경로다. 정규화가 거부하면 `Error`다.
+3. `nameKey`(32바이트, 아니면 `TypeError`)에서 HKDF-SHA256(salt 없음)으로 `sbuild name mac v1`, `sbuild name enc v1` 두 키를 뽑는다.
+4. IV는 HMAC-SHA256(mac 키, 부모 경로 UTF-8 길이 uint32 BE ‖ 부모 경로 ‖ 이름)의 앞 16바이트다. 그래서 같은 이름도 부모가 다르면 결과가 다르다.
+5. 암호문은 AES-256-CTR(enc 키, IV, 이름)이다. 출력은 `IV ‖ 암호문`을 패딩 없는 소문자 RFC 4648 base32로 쓴 것이다. 143바이트 이름이면 255자다.
+
+`decryptName`/`decryptPath`가 던지는 `DecryptionError.code`:
+
+| 코드 | 언제 |
+|---|---|
+| `MALFORMED` | base32 알파벳 밖의 문자, 불가능한 길이, 정규형이 아닌 인코딩, 디코딩 결과가 17바이트(IV 16 + 이름 1)보다 짧음, 경로에 빈 조각 |
+| `TAMPERED` | 복호화한 이름으로 다시 계산한 IV가 맞지 않음. 키가 틀렸거나, 부모 경로가 다르거나, 변조됨 |
+
+서버는 프로젝트를 만들 때 프로젝트마다 이름 키를 하나 만들어 `project_name_keys`에 마스터 키로 감싸 둔다(마이그레이션 `003_name_keys.sql`). 이름 키는 데이터 키를 돌려도 바뀌지 않는다. 아직 이름 키를 돌려주는 HTTP 라우트는 없다.
+
 ## 키 래핑
 
-`wrapKey` / `unwrapKey`는 32바이트 키를 다른 32바이트 키로 감싼다. 결과는 nonce, 암호문, 태그를 이은 버퍼다. 서버는 루트 키로 마스터 키를, 마스터 키로 데이터 키를 감쌀 때 이 함수를 쓴다. 문맥 문자열이 다를 때나 키가 틀리면 `unwrapKey`는 `DecryptionError`다. 입력이 nonce+태그보다 짧으면 `MALFORMED`, GCM이 실패하면 `TAMPERED`다.
+`wrapKey(kek, key, context)` / `unwrapKey(kek, wrapped, context)`는 바이트열을 32바이트 키로 AES-256-GCM 감싼다. 문맥 문자열은 AAD다. 결과는 nonce 12바이트, 암호문, 태그 16바이트를 이은 버퍼다. 서버는 루트 키로 마스터 키(`master:<id>`)를, 마스터 키로 데이터 키(`dek:<projectId>:<version>`)와 이름 키(`name:<projectId>`)를 감싸고, 루트 키로 OTP 비밀을 봉인할 때 이 함수를 쓴다. 문맥 문자열이 다를 때나 키가 틀리면 `unwrapKey`는 `DecryptionError`다. 입력이 nonce+태그보다 짧으면 `MALFORMED`, GCM이 실패하면 `TAMPERED`다. `kek`가 32바이트가 아니면 `TypeError`다.
 
 `zeroize(buf)`는 그 버퍼를 0으로 채운다. 키를 다 쓴 호출부가 호출한다. 복사본은 지우지 않는다.

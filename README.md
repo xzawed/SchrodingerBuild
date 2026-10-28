@@ -193,6 +193,8 @@ curl http://127.0.0.1:8080/healthz
 - [계정 복구·잠금 설계 (M1.1)](docs/superpowers/specs/2026-10-27-account-recovery-lockout-design.md)
 - [M2 편집 핵심 설계](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md)
 - 구현 계획: [M1](docs/superpowers/plans/2026-10-26-m1-crypto-core-auth-server.md), [M1.1](docs/superpowers/plans/2026-10-27-m1.1-account-recovery-lockout.md), [M2-A](docs/superpowers/plans/2026-10-28-m2a-names-edit-sessions-spike.md)
+- [인증 서버 HTTP 계약](docs/server.md) — 라우트별 요청·응답, 오류 코드, 요청 한도, 기동 실패 대처
+- [암호 라이브러리](docs/crypto.md) — 파일 형식 v1, 경로 정규화, 이름 암호화, 키 래핑
 - 운영: [계정 복구·잠금 운영 안내](docs/operations/account-recovery.md)
 - [SECURITY.md](SECURITY.md) — 취약점 신고, 위협 모델, 알고 감수한 위험, 운영자 안내
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 개발 절차, 브랜치·커밋 규칙, 코드 규칙
