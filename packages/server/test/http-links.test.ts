@@ -40,6 +40,14 @@ describe('link page HTML', () => {
     expect(redactUrl('/links/abc/totp/verify?x=1')).toBe('/links/[redacted]/totp/verify?x=1');
     expect(redactUrl('//LINKS/abc')).toBe('//LINKS/[redacted]');
     expect(redactUrl('/auth/login')).toBe('/auth/login');
+    const token = randomBytes(32).toString('base64url');
+    for (const url of [`/links//${token}/unlock`, `/links/a/../${token}`, `/links/x?t=${token}`, `/other?t=${token}#${token}`]) {
+      const out = redactUrl(url)!;
+      expect(out, url).not.toContain(token);
+      expect(out, url).toContain('[redacted]');
+    }
+    expect(redactUrl(`/links//${token}/unlock`)).toBe('/links/[redacted]/[redacted]/unlock');
+    expect(redactUrl(`/links/a/../${token}`)).toBe('/links/[redacted]/../[redacted]');
   });
 });
 
@@ -179,6 +187,18 @@ describe('HTTP link pages', () => {
     expect(limited.headers['content-type']).toBe('text/html; charset=utf-8');
     const other = await t.app.inject({ method: 'GET', url: `/links/${token}`, remoteAddress: '203.0.113.9' });
     expect(other.statusCode).toBe(404);
+  });
+
+  test('all link routes share one per-IP bucket', async () => {
+    const { t } = await start({ config: { tokenRateLimitPerMin: 3 } });
+    const token = randomBytes(32).toString('base64url');
+    expect((await get(t, token)).statusCode).toBe(404);
+    expect((await post(t, token, 'unlock')).statusCode).toBe(404);
+    expect((await post(t, token, 'invite/resend')).statusCode).toBe(404);
+    const limited = await post(t, token, 'password/verify', { code: '000000' });
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers['content-type']).toBe('text/html; charset=utf-8');
+    expect((await get(t, randomBytes(32).toString('base64url'))).statusCode).toBe(429);
   });
 
   test('form bodies are parsed only by link routes', async () => {
@@ -458,13 +478,17 @@ describe('HTTP link pages', () => {
   test('logs never contain the link token or form fields', async () => {
     const lines: string[] = [];
     const { t, user } = await start({
-      config: { tokenRateLimitPerMin: 3 },
+      config: { tokenRateLimitPerMin: 10 },
       logger: { level: 'trace', stream: { write: (l) => lines.push(l) } },
     });
     const secrets = await runFlows(t, user);
     const limitedToken = await issue(t, user, 'unlock');
     const statuses: number[] = [];
-    for (let i = 0; i < 4; i++) statuses.push((await get(t, limitedToken)).statusCode);
+    // Another IP: runFlows used most of 127.0.0.1's shared link budget.
+    for (let i = 0; i < 11; i++) {
+      const res = await t.app.inject({ method: 'GET', url: `/links/${limitedToken}`, remoteAddress: '203.0.113.7' });
+      statuses.push(res.statusCode);
+    }
     expect(statuses.at(-1)).toBe(429);
 
     const log = lines.join('');

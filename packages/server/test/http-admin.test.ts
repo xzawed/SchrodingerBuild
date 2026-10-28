@@ -468,6 +468,95 @@ describe('HTTP admin API', () => {
     }
   });
 
+  test('a TOTP reset and an invite paused at the QR step finish over HTTP after the root key rotates', async () => {
+    const rootA = { id: 'root-a', key: randomBytes(32) };
+    const rootB = { id: 'root-b', key: randomBytes(32) };
+    const f = await setup({ keys: new EnvKeyProvider(rootA) });
+    const stepOf = (body: string): string => /name="step" value="([^"]+)"/.exec(body)?.[1] ?? '';
+    const keyOf = (body: string): string => (/<code>([A-Z2-7 ]+)<\/code>/.exec(body)?.[1] ?? '').replaceAll(' ', '');
+    const tokenOf = (url: string): string => new URL(url).pathname.split('/')[2]!;
+    const postLink = (app: FastifyInstance, token: string, path: string, fields: Record<string, string>) =>
+      app.inject({
+        method: 'POST',
+        url: `/links/${token}/${path}`,
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        payload: new URLSearchParams(fields).toString(),
+      });
+    const login = async (app: FastifyInstance, id: string, email: string, password: string, secret: string) => {
+      await f.t.deps.pool.query('UPDATE users SET totp_last_step = 0 WHERE id = $1', [id]);
+      return app.inject({ method: 'POST', url: '/auth/login', payload: { email, password, totp: totpCode(secret) } });
+    };
+
+    // Both flows reach the QR page under root-a, so each link holds a pending TOTP secret.
+    const dev = await f.t.createUser('developer');
+    const reset = await f.req('POST', `/admin/users/${dev.id}/totp/reset`);
+    expect(reset.statusCode, reset.body).toBe(200);
+    const resetToken = tokenOf(reset.json<{ url: string }>().url);
+    const resetQr = await postLink(f.t.app, resetToken, 'totp/verify', { password: dev.password });
+    expect(resetQr.statusCode, resetQr.body).toBe(200);
+    const devKey = keyOf(resetQr.body);
+
+    const invited = await f.req('POST', '/admin/users', { email: 'rotated@test.local', role: 'developer' });
+    expect(invited.statusCode, invited.body).toBe(201);
+    const { id: inviteeId, inviteUrl } = invited.json<{ id: string; inviteUrl: string }>();
+    const inviteToken = tokenOf(inviteUrl);
+    expect((await f.t.app.inject({ method: 'GET', url: `/links/${inviteToken}` })).statusCode).toBe(200);
+    await f.t.deps.mail.idle();
+    const code = /확인 코드: (\d{6})/.exec(f.t.mail.sent.at(-1)!.text)?.[1] ?? '';
+    const form = await postLink(f.t.app, inviteToken, 'invite/verify', { code });
+    expect(form.statusCode, form.body).toBe(200);
+    const inviteStep = stepOf(form.body);
+    const inviteQr = await postLink(f.t.app, inviteToken, 'invite/password', {
+      step: inviteStep,
+      password: NEW_PASSWORD,
+      confirm: NEW_PASSWORD,
+    });
+    expect(inviteQr.statusCode, inviteQr.body).toBe(200);
+    const inviteeKey = keyOf(inviteQr.body);
+
+    const opened: Array<{ deps: AppDeps; app: FastifyInstance }> = [];
+    const open = async (keys: EnvKeyProvider) => {
+      const deps = await createDeps(f.t.deps.config, keys, { notifier: new MemoryNotifier() });
+      const app = await buildApp(deps, { logger: false });
+      opened.push({ deps, app });
+      return { deps, app };
+    };
+    try {
+      const rotated = await open(new EnvKeyProvider(rootB, rootA));
+      const adminLogin = await login(rotated.app, f.admin.id, f.admin.email, f.admin.password, f.admin.totpSecret);
+      expect(adminLogin.statusCode).toBe(200);
+      const rewrap = await rotated.app.inject({
+        method: 'POST',
+        url: '/admin/root-key/rewrap',
+        headers: bearer(adminLogin.json<TokenPair>().accessToken),
+      });
+      expect(rewrap.statusCode, rewrap.body).toBe(200);
+      expect(rewrap.json()).toEqual({ rewrapped: 1, resealed: 1, resealedPending: 2 });
+
+      const onlyB = await open(new EnvKeyProvider(rootB));
+      const resetDone = await postLink(onlyB.app, resetToken, 'totp/complete', {
+        step: stepOf(resetQr.body),
+        code: totpCode(devKey),
+      });
+      expect(resetDone.statusCode, resetDone.body).toBe(200);
+      const inviteDone = await postLink(onlyB.app, inviteToken, 'invite/complete', {
+        step: inviteStep,
+        code: totpCode(inviteeKey),
+      });
+      expect(inviteDone.statusCode, inviteDone.body).toBe(200);
+
+      expect((await login(onlyB.app, dev.id, dev.email, dev.password, devKey)).statusCode).toBe(200);
+      const invitee = await login(onlyB.app, inviteeId, 'rotated@test.local', NEW_PASSWORD, inviteeKey);
+      expect(invitee.statusCode, invitee.body).toBe(200);
+    } finally {
+      for (const o of opened) {
+        await o.app.close();
+        await o.deps.mail.idle();
+        await o.deps.pool.end();
+      }
+    }
+  });
+
   test('audit endpoint lists dek.rotate and user.disable entries without key material', async () => {
     const f = await setup();
     const dev = await f.t.createUser('developer');

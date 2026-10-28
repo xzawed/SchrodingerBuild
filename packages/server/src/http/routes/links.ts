@@ -115,11 +115,14 @@ const parseToken = (params: unknown): string | undefined => tokenParams.safePars
 
 export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): Promise<void> {
   const { links, recovery, config } = deps;
-  const limit = { config: { rateLimit: { max: config.tokenRateLimitPerMin, timeWindow: '1 minute' } } };
 
   // Encapsulated: form parsing, the security headers and the HTML error pages apply to link routes only.
   await app.register(async (scope) => {
     await scope.register(formbody);
+
+    // One limiter for the whole scope, so every link route draws on the same per-IP budget. A
+    // per-route `config.rateLimit` (even with a shared groupId) gets its own in-memory store.
+    scope.addHook('onRequest', scope.rateLimit({ max: config.tokenRateLimitPerMin, timeWindow: '1 minute' }));
 
     scope.addHook('onSend', async (_req, reply, payload) => {
       void reply.headers(LINK_PAGE_HEADERS);
@@ -140,7 +143,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
 
     // Never changes state (mail scanners prefetch links), except that an invite GET mails its code
     // (spec §4.2). HEAD runs this handler too and must stay side-effect free.
-    scope.get('/links/:token', limit, async (req, reply) => {
+    scope.get('/links/:token', async (req, reply) => {
       const token = parseToken(req.params);
       const link = token ? await links.findActive(token) : undefined;
       if (!token || !link) return sendInvalid(reply);
@@ -164,7 +167,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       }
     });
 
-    scope.post('/links/:token/unlock', limit, async (req, reply) => {
+    scope.post('/links/:token/unlock', async (req, reply) => {
       const token = parseToken(req.params);
       const result = token ? await recovery.unlock(token) : 'invalid';
       if (result === 'invalid') return sendInvalid(reply);
@@ -177,7 +180,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
 
     const totpTitle = 'OTP 다시 등록';
 
-    scope.post('/links/:token/totp/verify', limit, async (req, reply) => {
+    scope.post('/links/:token/totp/verify', async (req, reply) => {
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = totpVerifyBody.parse(req.body);
@@ -186,7 +189,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       return sendTotpFailure(reply, result);
     });
 
-    scope.post('/links/:token/totp/complete', limit, async (req, reply) => {
+    scope.post('/links/:token/totp/complete', async (req, reply) => {
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = totpCompleteBody.parse(req.body);
@@ -207,7 +210,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
 
     const passwordTitle = '비밀번호 재설정';
 
-    scope.post('/links/:token/password/verify', limit, async (req, reply) => {
+    scope.post('/links/:token/password/verify', async (req, reply) => {
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = passwordVerifyBody.parse(req.body);
@@ -216,7 +219,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       return sendPasswordFailure(reply, result);
     });
 
-    scope.post('/links/:token/password/complete', limit, async (req, reply) => {
+    scope.post('/links/:token/password/complete', async (req, reply) => {
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = passwordCompleteBody.parse(req.body);
@@ -237,7 +240,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       return send(reply, 400, layout(passwordTitle, currentOtpForm('verify', message(result.remaining))));
     }
 
-    scope.post('/links/:token/invite/resend', limit, async (req, reply) => {
+    scope.post('/links/:token/invite/resend', async (req, reply) => {
       const token = parseToken(req.params);
       const result = token ? await recovery.inviteResend(token) : 'invalid';
       if (result === 'invalid') return sendInvalid(reply);
@@ -245,7 +248,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       return send(reply, 200, layout(inviteTitle, emailCodeForm('', codeResentNotice)));
     });
 
-    scope.post('/links/:token/invite/verify', limit, async (req, reply) => {
+    scope.post('/links/:token/invite/verify', async (req, reply) => {
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = inviteVerifyBody.parse(req.body);
@@ -254,7 +257,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       return sendInviteFailure(reply, result);
     });
 
-    scope.post('/links/:token/invite/password', limit, async (req, reply) => {
+    scope.post('/links/:token/invite/password', async (req, reply) => {
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = invitePasswordBody.parse(req.body);
@@ -264,7 +267,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       return sendInviteFailure(reply, result, restartMessage);
     });
 
-    scope.post('/links/:token/invite/complete', limit, async (req, reply) => {
+    scope.post('/links/:token/invite/complete', async (req, reply) => {
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = inviteCompleteBody.parse(req.body);

@@ -15,11 +15,44 @@ describe('migrate', () => {
 
   test('applies migrations in order once and is idempotent', async () => {
     db = await createTestDb({ migrate: false });
-    expect(await migrate(db.pool)).toEqual(['001_init.sql', '002_account_recovery.sql']);
+    const all = ['001_init.sql', '002_account_recovery.sql', '003_name_keys.sql'];
+    expect(await migrate(db.pool)).toEqual(all);
     expect(await migrate(db.pool)).toEqual([]);
 
     const { rows } = await db.pool.query<{ name: string }>('SELECT name FROM schema_migrations ORDER BY name');
-    expect(rows.map((r) => r.name)).toEqual(['001_init.sql', '002_account_recovery.sql']);
+    expect(rows.map((r) => r.name)).toEqual(all);
+  });
+
+  test('003 adds project_name_keys', async () => {
+    db = await createTestDb();
+    const { rows: cols } = await db.pool.query<{ column_name: string; data_type: string; is_nullable: string }>(
+      `SELECT column_name, data_type, is_nullable FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'project_name_keys' ORDER BY ordinal_position`,
+    );
+    expect(cols).toEqual([
+      { column_name: 'project_id', data_type: 'uuid', is_nullable: 'NO' },
+      { column_name: 'master_key_id', data_type: 'uuid', is_nullable: 'NO' },
+      { column_name: 'wrapped', data_type: 'bytea', is_nullable: 'NO' },
+      { column_name: 'created_at', data_type: 'timestamp with time zone', is_nullable: 'NO' },
+    ]);
+
+    const projectId = randomUUID();
+    const masterId = randomUUID();
+    await db.pool.query('INSERT INTO projects (id, name) VALUES ($1, $2)', [projectId, 'game']);
+    await db.pool.query("INSERT INTO master_keys (id, root_key_id) VALUES ($1, 'root-1')", [masterId]);
+    const insertNameKey = (master: string) =>
+      db!.pool.query('INSERT INTO project_name_keys (project_id, master_key_id, wrapped) VALUES ($1, $2, $3)', [
+        projectId,
+        master,
+        randomBytes(40),
+      ]);
+    await expect(insertNameKey(randomUUID())).rejects.toMatchObject({ code: '23503' });
+    await insertNameKey(masterId);
+    await expect(insertNameKey(masterId)).rejects.toMatchObject({ code: '23505' });
+
+    await db.pool.query('DELETE FROM projects WHERE id = $1', [projectId]);
+    const { rows } = await db.pool.query('SELECT 1 FROM project_name_keys');
+    expect(rows).toHaveLength(0);
   });
 
   test('002 adds lock columns and account_links', async () => {

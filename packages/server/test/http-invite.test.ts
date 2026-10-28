@@ -5,7 +5,7 @@ import type { TokenPair } from '../src/auth/auth-service.js';
 import { withTx } from '../src/db/pool.js';
 import { EMAIL_CODE_RESEND_SEC, EMAIL_CODE_TTL_MIN } from '../src/links/link-service.js';
 import { credentialChangedMail, inviteCodeMail } from '../src/mail/templates.js';
-import { createTestApp, TEST_PASSWORD, totpCode, type TestApp, type TestUser } from './helpers/app.js';
+import { createTestApp, TEST_PASSWORD, totpCode, waitForLockWait, type TestApp, type TestUser } from './helpers/app.js';
 
 const LINK_HEADERS = {
   'referrer-policy': 'no-referrer',
@@ -483,20 +483,6 @@ describe('HTTP invite flow', () => {
     expect((await login(f.t, dev.email, NEW_PASSWORD, nextCode(key))).statusCode).toBe(200);
   });
 
-  // Waits until a backend running a statement that contains `fragment` is blocked on a lock.
-  async function waitForLockWait(app: TestApp, fragment: string): Promise<void> {
-    for (let i = 0; ; i++) {
-      const { rows } = await app.deps.pool.query<{ n: number }>(
-        `SELECT count(*)::int AS n FROM pg_stat_activity
-          WHERE datname = current_database() AND wait_event_type = 'Lock' AND position($1 in query) > 0`,
-        [fragment],
-      );
-      if (rows[0]!.n > 0) return;
-      if (i > 500) throw new Error(`no backend waited on a lock running: ${fragment}`);
-      await new Promise((r) => setTimeout(r, 10));
-    }
-  }
-
   test('a login that verified the old credentials before a reinvite committed gets no session', async () => {
     const f = await setup();
     const dev = await f.t.createUser('developer');
@@ -527,6 +513,8 @@ describe('HTTP invite flow', () => {
     expect(loggedIn.json()).toEqual({ error: 'INVALID_CREDENTIALS' });
     const { rows } = await pool.query('SELECT count(*)::int AS n FROM refresh_tokens WHERE user_id = $1', [dev.id]);
     expect(rows[0].n).toBe(0);
+    const denied = await pool.query(`SELECT detail FROM audit_log WHERE action = 'login' AND user_id = $1`, [dev.id]);
+    expect(denied.rows).toEqual([{ detail: { reason: 'credential_changed' } }]);
     expect(await userRow(f.t, dev.id)).toMatchObject({ password_hash: null, totp_secret_enc: null });
   });
 

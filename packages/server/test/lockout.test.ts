@@ -1,7 +1,8 @@
+import type { LightMyRequestResponse } from 'fastify';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { verifyPassword } from '../src/auth/password.js';
 import { withTx } from '../src/db/pool.js';
-import { createTestApp, totpCode, type TestApp, type TestUser } from './helpers/app.js';
+import { createTestApp, totpCode, waitForLockWait, type TestApp, type TestUser } from './helpers/app.js';
 
 vi.mock('../src/auth/password.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/auth/password.js')>();
@@ -335,6 +336,71 @@ describe('account lockout', () => {
     expect(await sentMail()).toHaveLength(1);
     expect(await audits('link.issue')).toHaveLength(1);
     expect(await lockRow()).toMatchObject({ failed_totp_count: 5, locked_at: expect.any(Date), unlock_until: null });
+  });
+
+  // `change` commits while the login, which already read and verified the old row, waits on the
+  // users row in the statement containing `waitOn`.
+  async function raceLogin(
+    target: TestUser,
+    change: string,
+    waitOn: string,
+    attempt: () => Promise<LightMyRequestResponse>,
+  ): Promise<LightMyRequestResponse> {
+    const hold = await t.deps.pool.connect();
+    let pending: Promise<LightMyRequestResponse> | undefined;
+    try {
+      await hold.query('BEGIN');
+      await hold.query(`UPDATE users SET ${change} WHERE id = $1`, [target.id]);
+      pending = attempt();
+      await waitForLockWait(t, waitOn);
+      await hold.query('COMMIT');
+    } finally {
+      hold.release();
+    }
+    return pending!;
+  }
+
+  test('a login that verified its credentials before a lock, disable or reset committed is refused by what changed', async () => {
+    const cases = [
+      { change: 'locked_at = now()', error: 'ACCOUNT_LOCKED', reason: 'locked' },
+      { change: 'disabled_at = now()', error: 'INVALID_CREDENTIALS', reason: 'disabled' },
+      { change: 'totp_secret_enc = NULL, failed_totp_count = 0', error: 'INVALID_CREDENTIALS', reason: 'credential_changed' },
+      { change: 'password_hash = NULL', error: 'INVALID_CREDENTIALS', reason: 'credential_changed' },
+    ];
+    for (const c of cases) {
+      const target = await t.createUser('developer');
+      const res = await raceLogin(target, c.change, 'SET totp_last_step = $2', () =>
+        login(target, totpCode(target.totpSecret)),
+      );
+      expect(res.statusCode, c.change).toBe(401);
+      expect(res.json(), c.change).toEqual({ error: c.error });
+      const { rows } = await t.deps.pool.query(
+        `SELECT result, detail FROM audit_log WHERE action = 'login' AND user_id = $1 ORDER BY id`,
+        [target.id],
+      );
+      expect(rows, c.change).toEqual([{ result: 'denied', detail: { reason: c.reason } }]);
+      const tokens = await t.deps.pool.query('SELECT 1 FROM refresh_tokens WHERE user_id = $1', [target.id]);
+      expect(tokens.rowCount, c.change).toBe(0);
+    }
+  });
+
+  test('a failure whose credentials were reset to pending before it was counted does not count', async () => {
+    const otpUser = await t.createUser('developer');
+    await t.deps.pool.query('UPDATE users SET failed_totp_count = 4 WHERE id = $1', [otpUser.id]);
+    const otp = await raceLogin(otpUser, 'totp_secret_enc = NULL', 'WITH cur AS', () =>
+      login(otpUser, wrongTotpCode(otpUser.totpSecret)),
+    );
+    const pwUser = await t.createUser('developer');
+    await t.deps.pool.query('UPDATE users SET failed_password_count = 19 WHERE id = $1', [pwUser.id]);
+    const pw = await raceLogin(pwUser, 'password_hash = NULL', 'WITH cur AS', () =>
+      login(pwUser, totpCode(pwUser.totpSecret), { password: `${pwUser.password}!` }),
+    );
+
+    for (const res of [otp, pw]) expect(res.json()).toEqual({ error: 'INVALID_CREDENTIALS' });
+    expect(await lockRow(otpUser.id)).toMatchObject({ failed_totp_count: 4, locked_at: null });
+    expect(await lockRow(pwUser.id)).toMatchObject({ failed_password_count: 19, locked_at: null });
+    expect(await audits('account.lock')).toEqual([]);
+    expect(await sentMail()).toEqual([]);
   });
 
   test('locking does not revoke existing sessions', async () => {
