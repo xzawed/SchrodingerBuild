@@ -1,0 +1,21 @@
+{
+  "name": "sbuild-spike-ui",
+  "displayName": "SchrodingerBuild spike (UI side)",
+  "version": "0.0.1",
+  "publisher": "sbuild-spike",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.85.0" },
+  "extensionKind": ["ui"],
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "sbuildSpikeUi.whereAmI", "title": "SB Spike: Where am I (UI)" },
+      { "command": "sbuildSpikeUi.openContainer", "title": "SB Spike: Open container window" },
+      { "command": "sbuildSpikeUi.openLocal", "title": "SB Spike: Back to local window" },
+      { "command": "sbuildSpikeUi.sendSecret", "title": "SB Spike: Send in-memory secret to container side" },
+      { "command": "sbuildSpikeUi.runScript", "title": "SB Spike: Run script queue" }
+    ]
+  }
+}
