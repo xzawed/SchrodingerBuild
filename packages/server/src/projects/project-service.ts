@@ -98,6 +98,7 @@ export class ProjectService {
         throw err;
       });
       const version = await this.#keys.createProjectKey(id, c);
+      await this.#keys.createNameKey(id, c);
       await this.#audit.record(
         { ...actor, projectId: id, action: 'project.create', result: 'ok', detail: { name, version } },
         c,

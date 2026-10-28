@@ -46,6 +46,7 @@ export async function createDeps(config: Config, keys: KeyProvider, opts: Create
     const audit = new AuditService(pool);
     const keyService = new KeyService(pool, keys, audit);
     await keyService.verifyOrInit();
+    await keyService.ensureNameKeys();
     const userService = new UserService(pool, keyService, audit);
     await userService.verifySealedSecrets();
     const links = new LinkService(pool, keyService, audit, config);
