@@ -5,6 +5,8 @@ import { AuthError } from './auth-service.js';
 export interface AccessClaims {
   userId: string;
   role: 'admin' | 'developer';
+  /** Epoch seconds of the password + OTP login; absent on tokens issued by refresh. */
+  loginAt?: number;
 }
 
 const ALG = 'HS256';
@@ -22,7 +24,7 @@ export class TokenService {
   async issue(claims: AccessClaims, now: Date = new Date()): Promise<{ token: string; expiresAt: Date }> {
     const iat = Math.floor(now.getTime() / 1000);
     const exp = iat + this.#ttlSec;
-    const token = await new SignJWT({ role: claims.role })
+    const token = await new SignJWT({ role: claims.role, ...(claims.loginAt !== undefined && { lat: claims.loginAt }) })
       .setProtectedHeader({ alg: ALG })
       .setSubject(claims.userId)
       .setIssuedAt(iat)
@@ -41,11 +43,11 @@ export class TokenService {
     } catch {
       throw new AuthError('INVALID_TOKEN');
     }
-    const { sub, role } = payload;
+    const { sub, role, lat } = payload;
     if (typeof sub !== 'string' || (role !== 'admin' && role !== 'developer')) {
       throw new AuthError('INVALID_TOKEN');
     }
-    return { userId: sub, role };
+    return { userId: sub, role, ...(Number.isInteger(lat) && { loginAt: lat as number }) };
   }
 
   #signingKey(): Uint8Array {

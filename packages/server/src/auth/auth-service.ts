@@ -4,10 +4,12 @@ import type pg from 'pg';
 import type { AuditService } from '../audit/audit-service.js';
 import type { Config } from '../config.js';
 import { withTx } from '../db/pool.js';
+import { revokeEditSessions } from '../edit-sessions/edit-session-service.js';
 import type { KeyService } from '../keys/key-service.js';
 import { normalizeEmail, totpSecretContext, USER_LOCKED_SQL } from '../users/user-service.js';
 import type { LockoutService } from './lockout.js';
 import { hashPassword, verifyPassword } from './password.js';
+import { lockUserSessions } from './session-locks.js';
 import type { AccessClaims, TokenService } from './token-service.js';
 import { matchTotpStep } from './totp.js';
 
@@ -72,12 +74,6 @@ function getDummyHash(): Promise<string> {
 
 function hashRefreshToken(token: string): Buffer {
   return createHash('sha256').update(token, 'utf8').digest();
-}
-
-// A revoking UPDATE cannot see a token a concurrent rotation inserts after its snapshot, so
-// rotation and revocation serialize on these locks. Lock order: user, then family.
-async function lockUserSessions(c: pg.PoolClient, userId: string): Promise<void> {
-  await c.query(`SELECT pg_advisory_xact_lock(hashtextextended('refresh-user:' || $1, 0))`, [userId]);
 }
 
 async function lockFamily(c: pg.PoolClient, familyId: string): Promise<void> {
@@ -198,7 +194,7 @@ export class AuthService {
     });
     if (outcome.kind === 'denied') return deny(outcome.reason, user.id, outcome.code);
 
-    return this.#pair(user.id, user.role, outcome.refreshToken, outcome.expiresAt);
+    return this.#pair(user.id, user.role, outcome.refreshToken, outcome.expiresAt, Math.floor(Date.now() / 1000));
   }
 
   async refresh(refreshToken: string, meta: RequestMeta): Promise<TokenPair> {
@@ -249,6 +245,7 @@ export class AuthService {
           RETURNING (used_at IS NULL AND expires_at > now()) AS live`,
         [userId],
       );
+      await revokeEditSessions(c, userId, { reason: 'sessions_revoked' });
       return rows.filter((r) => r.live).length;
     };
     return client ? run(client) : withTx(this.#pool, run);
@@ -263,7 +260,7 @@ export class AuthService {
     const user = rows[0];
     if (!user) throw new AuthError('INVALID_TOKEN');
     if (user.disabled_at) throw new AuthError('USER_DISABLED');
-    return { userId: claims.userId, role: user.role };
+    return { userId: claims.userId, role: user.role, ...(claims.loginAt !== undefined && { loginAt: claims.loginAt }) };
   }
 
   async #rotate(c: pg.PoolClient, tokenHash: Buffer): Promise<RefreshOutcome> {
@@ -334,8 +331,15 @@ export class AuthService {
     return { refreshToken, expiresAt: rows[0]!.expires_at };
   }
 
-  async #pair(userId: string, role: Role, refreshToken: string, refreshExpiresAt: Date): Promise<TokenPair> {
-    const access = await this.#tokens.issue({ userId, role });
+  // Only a password + OTP login sets loginAt; a refreshed access token must not carry it.
+  async #pair(
+    userId: string,
+    role: Role,
+    refreshToken: string,
+    refreshExpiresAt: Date,
+    loginAt?: number,
+  ): Promise<TokenPair> {
+    const access = await this.#tokens.issue({ userId, role, ...(loginAt !== undefined && { loginAt }) });
     return {
       accessToken: access.token,
       accessExpiresAt: access.expiresAt.toISOString(),

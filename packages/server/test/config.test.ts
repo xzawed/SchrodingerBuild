@@ -33,7 +33,16 @@ describe('loadConfig', () => {
       unlockWindowMin: 15,
       lockTotpThreshold: 5,
       lockPasswordThreshold: 20,
+      editSessionTtlSec: 86400,
     });
+  });
+
+  test('EDIT_SESSION_TTL_SEC defaults to 86400', () => {
+    expect(loadConfig(ENV).editSessionTtlSec).toBe(86400);
+    expect(loadConfig({ ...ENV, EDIT_SESSION_TTL_SEC: '3600' }).editSessionTtlSec).toBe(3600);
+    for (const EDIT_SESSION_TTL_SEC of ['0', '-1', 'abc', '']) {
+      expect(() => loadConfig({ ...ENV, EDIT_SESSION_TTL_SEC })).toThrow(/EDIT_SESSION_TTL_SEC/);
+    }
   });
 
   test('reads overrides from env', () => {
@@ -62,6 +71,7 @@ describe('loadConfig', () => {
       UNLOCK_WINDOW_MIN: '10',
       LOCK_TOTP_THRESHOLD: '3',
       LOCK_PASSWORD_THRESHOLD: '50',
+      EDIT_SESSION_TTL_SEC: '7200',
     });
     expect(config).toEqual({
       databaseUrl: 'postgres://x',
@@ -84,6 +94,7 @@ describe('loadConfig', () => {
       unlockWindowMin: 10,
       lockTotpThreshold: 3,
       lockPasswordThreshold: 50,
+      editSessionTtlSec: 7200,
     });
   });
 

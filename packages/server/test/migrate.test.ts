@@ -15,7 +15,7 @@ describe('migrate', () => {
 
   test('applies migrations in order once and is idempotent', async () => {
     db = await createTestDb({ migrate: false });
-    const all = ['001_init.sql', '002_account_recovery.sql', '003_name_keys.sql'];
+    const all = ['001_init.sql', '002_account_recovery.sql', '003_name_keys.sql', '004_edit_sessions.sql'];
     expect(await migrate(db.pool)).toEqual(all);
     expect(await migrate(db.pool)).toEqual([]);
 
@@ -53,6 +53,29 @@ describe('migrate', () => {
     await db.pool.query('DELETE FROM projects WHERE id = $1', [projectId]);
     const { rows } = await db.pool.query('SELECT 1 FROM project_name_keys');
     expect(rows).toHaveLength(0);
+  });
+
+  test('004 adds edit_sessions', async () => {
+    db = await createTestDb();
+    const { rows: tables } = await db.pool.query(
+      `SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'edit_sessions'`,
+    );
+    expect(tables).toHaveLength(1);
+
+    const userId = randomUUID();
+    const projectId = randomUUID();
+    await db.pool.query(`INSERT INTO users (id, email, role) VALUES ($1, 'dev@x.com', 'developer')`, [userId]);
+    await db.pool.query('INSERT INTO projects (id, name) VALUES ($1, $2)', [projectId, 'game']);
+    const insertSession = (reason: string | null) =>
+      db!.pool.query(
+        `INSERT INTO edit_sessions (id, user_id, project_id, clone_id, token_hash, expires_at, revoked_at, revoke_reason)
+         VALUES ($1, $2, $3, $4, $5, now() + interval '1 day', CASE WHEN $6::text IS NULL THEN NULL ELSE now() END, $6)`,
+        [randomUUID(), userId, projectId, randomUUID(), randomBytes(32), reason],
+      );
+    await expect(insertSession('bogus')).rejects.toMatchObject({ code: '23514' });
+    for (const reason of [null, 'ended', 'sessions_revoked', 'member_removed']) await insertSession(reason);
+    const { rows } = await db.pool.query('SELECT 1 FROM edit_sessions');
+    expect(rows).toHaveLength(4);
   });
 
   test('002 adds lock columns and account_links', async () => {

@@ -134,7 +134,7 @@ describe('AuthService', () => {
     expectSecondsFromNow(pair.accessExpiresAt, ACCESS_TTL);
     expectSecondsFromNow(pair.refreshExpiresAt, REFRESH_TTL);
     expect(pair.refreshToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(await auth.authenticate(pair.accessToken)).toEqual({ userId: user.id, role: 'admin' });
+    expect(await auth.authenticate(pair.accessToken)).toEqual({ userId: user.id, role: 'admin', loginAt: expect.any(Number) });
 
     const { rows } = await db.pool.query('SELECT token_hash FROM refresh_tokens');
     expect(rows).toHaveLength(1);
@@ -149,7 +149,21 @@ describe('AuthService', () => {
   test('login normalizes email', async () => {
     const user = await createUser('admin@x.com');
     const pair = await auth.login({ email: ' Admin@X.com ', password: PASSWORD, totp: totpCode(user.secret) }, {});
-    expect(await auth.authenticate(pair.accessToken)).toEqual({ userId: user.id, role: 'admin' });
+    expect(await auth.authenticate(pair.accessToken)).toMatchObject({ userId: user.id, role: 'admin' });
+  });
+
+  test('login access token carries loginAt; refreshed one does not', async () => {
+    const user = await createUser();
+    const login = await auth.login({ email: 'admin@x.com', password: PASSWORD, totp: totpCode(user.secret) }, {});
+    const claims = await auth.authenticate(login.accessToken);
+    expect(Math.abs(claims.loginAt! - Date.now() / 1000)).toBeLessThanOrEqual(5);
+    const payload = JSON.parse(Buffer.from(login.accessToken.split('.')[1]!, 'base64url').toString('utf8'));
+    expect(payload.lat).toBe(claims.loginAt);
+
+    const refresh = await auth.refresh(login.refreshToken, {});
+    const refreshed = await auth.authenticate(refresh.accessToken);
+    expect(refreshed.loginAt).toBeUndefined();
+    expect(refreshed).toEqual({ userId: user.id, role: 'admin' });
   });
 
   test('login rejects wrong password, wrong totp, unknown email with INVALID_CREDENTIALS', async () => {
@@ -425,7 +439,7 @@ describe('AuthService', () => {
     const user = await createUser();
     const pair = await auth.login({ email: 'admin@x.com', password: PASSWORD, totp: totpCode(user.secret) }, {});
     await db.pool.query(`UPDATE users SET role = 'developer' WHERE id = $1`, [user.id]);
-    expect(await auth.authenticate(pair.accessToken)).toEqual({ userId: user.id, role: 'developer' });
+    expect(await auth.authenticate(pair.accessToken)).toMatchObject({ userId: user.id, role: 'developer' });
     await db.pool.query('DELETE FROM users WHERE id = $1', [user.id]);
     await expect(auth.authenticate(pair.accessToken)).rejects.toMatchObject({ code: 'INVALID_TOKEN' });
     await expect(auth.authenticate('not-a-jwt')).rejects.toMatchObject({ code: 'INVALID_TOKEN' });

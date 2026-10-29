@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { AuditService } from '../audit/audit-service.js';
 import type { RequestMeta } from '../auth/auth-service.js';
+import { lockUserSessions } from '../auth/session-locks.js';
 import { withTx } from '../db/pool.js';
+import { revokeEditSessions } from '../edit-sessions/edit-session-service.js';
 import type { KeyService } from '../keys/key-service.js';
 import { USER_STATE_SQL, UserDisabledError, UserNotFoundError, type UserSummary } from '../users/user-service.js';
 
@@ -145,6 +147,9 @@ export class ProjectService {
         c,
       );
       const newVersion = await this.#rotate(c, projectId, actor, { reason: 'member_removed', memberId: userId });
+      // Sessions lock after the master and project locks #rotate took (lock order).
+      await lockUserSessions(c, userId);
+      await revokeEditSessions(c, userId, { projectId, reason: 'member_removed' });
       return { newVersion };
     });
   }
