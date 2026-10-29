@@ -5,6 +5,15 @@
 **소스 코드를 Git, 백업, 노트북 등 저장되는 모든 곳에서 암호문으로 두고, 실제로 쓰는 곳에서만 복호화합니다.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)](#로드맵)
+[![Encryption: AES-256-GCM](https://img.shields.io/badge/encryption-AES--256--GCM-6f42c1)](#동작-방식)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.ko.md)
+
+[![Node.js ≥22.12](https://img.shields.io/badge/Node.js-%E2%89%A522.12-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![pnpm 10.32.1](https://img.shields.io/badge/pnpm-10.32.1-F69220?logo=pnpm&logoColor=white)](https://pnpm.io/)
+[![TypeScript: strict](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![PostgreSQL 17](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
 
 SchrodingerBuild는 언어에 관계없이 저장소의 모든 소스 파일을 암호화합니다. 저장소와 그 이력, 모든 클론에는 암호문만 있습니다. 개발자는 편집할 때 필요한 만큼만 복호화하고, 빌드는 1회용 토큰으로 잠깐 쓰고 버리는 컨테이너 안에서 복호화합니다. 유효한 키가 없으면 코드는 계속 암호문으로 남습니다.
 

@@ -5,6 +5,15 @@
 **Keep source code encrypted everywhere it rests — in Git, in backups, on laptops — and decrypt it only where it is being used.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)](#roadmap)
+[![Encryption: AES-256-GCM](https://img.shields.io/badge/encryption-AES--256--GCM-6f42c1)](#how-it-works)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
+
+[![Node.js ≥22.12](https://img.shields.io/badge/Node.js-%E2%89%A522.12-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![pnpm 10.32.1](https://img.shields.io/badge/pnpm-10.32.1-F69220?logo=pnpm&logoColor=white)](https://pnpm.io/)
+[![TypeScript: strict](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![PostgreSQL 17](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
 
 SchrodingerBuild encrypts every source file in a repository, regardless of language. The repository, its history, and every clone contain only ciphertext. Developers decrypt code on demand to edit it, and builds decrypt it inside short-lived containers with a one-time token. Without a valid key, the code stays encrypted.
 
