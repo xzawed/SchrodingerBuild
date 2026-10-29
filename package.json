@@ -1,6 +1,7 @@
 {
   "name": "schrodinger-build",
   "private": true,
+  "license": "Apache-2.0",
   "packageManager": "pnpm@10.32.1",
   "engines": {
     "node": ">=22.12"
