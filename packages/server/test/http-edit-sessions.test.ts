@@ -375,6 +375,30 @@ describe('HTTP edit sessions', () => {
     for (let i = 0; i < 5; i++) expect((await heartbeat(f, s.token)).statusCode).toBe(200);
   });
 
+  test('once-valid tokens are capped per token across routes before they are audited', async () => {
+    const f = await setup({ config: { editSessionRateLimitPerMin: 2 } });
+    const a = await issue(f);
+    const b = await issue(f);
+    expect((await admin(f, 'POST', `/admin/users/${f.member.id}/sessions/revoke`)).statusCode).toBe(200);
+    expect((await heartbeat(f, a.token)).statusCode).toBe(401);
+    expect((await heartbeat(f, a.token)).statusCode).toBe(401);
+    const limited = await heartbeat(f, a.token);
+    expect(limited.statusCode).toBe(429);
+    expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+    const keys = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys', headers: bearer(a.token) });
+    expect(keys.statusCode).toBe(429);
+    expect(await heartbeat(f, b.token).then((r) => r.json())).toEqual({ error: 'EDIT_SESSION_REVOKED' });
+    expect((await heartbeat(f, randomBytes(32).toString('base64url'))).statusCode).toBe(401);
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT detail->>'reason' AS reason, count(*)::int AS n FROM audit_log
+       WHERE action = 'edit_session.auth' GROUP BY 1 ORDER BY 1`,
+    );
+    expect(rows).toEqual([
+      { reason: 'invalid', n: 1 },
+      { reason: 'revoked', n: 3 },
+    ]);
+  });
+
   test('secrets never reach audit detail or logs', async () => {
     const lines: string[] = [];
     const f = await setup({ logger: { level: 'trace', stream: { write: (line) => void lines.push(line) } } });

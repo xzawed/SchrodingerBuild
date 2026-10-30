@@ -65,6 +65,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `/links/...` 전체(GET·HEAD·POST) | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 링크 라우트 전체가 하나 |
 | `/edit-sessions/current/...` (유효한 토큰) | 10 | `EDIT_SESSION_RATE_LIMIT_PER_MIN` | 라우트별, 편집 세션마다. 토큰을 검증한 뒤 센다 |
 | `/edit-sessions/current/...` (모르는 토큰·헤더 없음) | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 라우트 전체가 하나, IP마다. 감사 기록 전에 센다 |
+| `/edit-sessions/current/...` (폐기·만료·비활성 사용자·멤버 제외 토큰) | 10 | `EDIT_SESSION_RATE_LIMIT_PER_MIN` | 라우트 전체가 하나, 토큰마다. 감사 기록 전에 센다 |
 
 경로의 UUID는 소문자로 바꾼 뒤 비교한다. `POST /admin/users`만 추가 필드를 거부한다(`strictObject`). 그 바디에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
 

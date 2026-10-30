@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import type { AuditService } from '../audit/audit-service.js';
 import { AuthError, type AuthService, type RequestMeta } from '../auth/auth-service.js';
@@ -75,13 +76,20 @@ export function registerAuth(app: FastifyInstance, deps: AuthDeps): void {
     timeWindow: '1 minute',
     keyGenerator: (req) => `${req.editSession!.id}:${req.routeOptions.url}`,
   });
-  // Unknown tokens are capped per IP before they are audited.
+  // Rejected tokens are capped before they are audited. Unknown ones share one bucket per IP; once-valid
+  // ones (revoked, expired, disabled, removed) get one bucket per token, since they exist in the database
+  // and cannot be minted, and an IP bucket would let anyone behind the same NAT exhaust it.
   const invalidLimit = app.createRateLimit({ max: config.tokenRateLimitPerMin, timeWindow: '1 minute' });
+  const deniedLimit = app.createRateLimit({
+    max: config.editSessionRateLimitPerMin,
+    timeWindow: '1 minute',
+    keyGenerator: (req) => createHash('sha256').update(bearerToken(req) ?? '').digest('base64url'),
+  });
 
   // Successful checks are not audited: a heartbeat every 30s per editor would flood the log.
   const requireEditSession: preHandlerAsyncHookHandler = async (req, reply) => {
-    req.editSession = await validateEditSession(req, editSessionService, audit, () =>
-      enforceLimit(invalidLimit, req, reply),
+    req.editSession = await validateEditSession(req, editSessionService, audit, (err) =>
+      enforceLimit(err.code === 'INVALID' ? invalidLimit : deniedLimit, req, reply),
     );
     await enforceLimit(sessionLimit, req, reply);
   };
@@ -95,7 +103,7 @@ export async function validateEditSession(
   req: FastifyRequest,
   editSessionService: EditSessionService,
   audit: AuditService,
-  onInvalid?: () => Promise<void>,
+  onDenied?: (err: EditSessionError) => Promise<void>,
 ): Promise<EditSessionStatus> {
   try {
     const token = bearerToken(req);
@@ -103,7 +111,7 @@ export async function validateEditSession(
     return await editSessionService.validate(token);
   } catch (err) {
     if (err instanceof EditSessionError) {
-      if (err.code === 'INVALID') await onInvalid?.();
+      await onDenied?.(err);
       await audit.record({
         ...(err.userId !== undefined && { userId: err.userId, projectId: err.projectId }),
         action: 'edit_session.auth',
