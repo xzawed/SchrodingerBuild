@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { zeroize } from '@sbuild/crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -7,7 +6,7 @@ import type { AppDeps } from '../../deps.js';
 import { EditSessionError } from '../../edit-sessions/edit-session-service.js';
 import { KeyDestroyedError, KeyNotFoundError, type ProjectKey } from '../../keys/key-service.js';
 import { ProjectAccessDeniedError } from '../../projects/project-service.js';
-import { bearerToken, requestMeta, validateEditSession } from '../auth-plugin.js';
+import { requestMeta, validateEditSession } from '../auth-plugin.js';
 import { HttpError } from '../errors.js';
 import { keyParams, projectParams, rekeyCompleteBody, uuidParam } from './projects.js';
 
@@ -24,20 +23,8 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
     preHandler: app.requireUser,
     config: { rateLimit: { max: config.tokenRateLimitPerMin, timeWindow: '1 minute' } },
   };
-  // Keyed per session, not per IP: several developers behind one NAT share an address.
-  const sessionOpts = {
-    preHandler: app.requireEditSession,
-    config: {
-      rateLimit: {
-        max: config.editSessionRateLimitPerMin,
-        timeWindow: '1 minute',
-        keyGenerator: (req: FastifyRequest) => {
-          const token = bearerToken(req);
-          return token ? createHash('sha256').update(token, 'utf8').digest('hex') : req.ip;
-        },
-      },
-    },
-  };
+  // requireEditSession also applies the per-session request limit.
+  const sessionOpts = { preHandler: app.requireEditSession };
 
   const sessionAudit = (req: FastifyRequest, action: string) => {
     const s = req.editSession!;

@@ -361,6 +361,20 @@ describe('HTTP edit sessions', () => {
     expect((await heartbeat(f, b.token)).statusCode).toBe(200);
   });
 
+  test('unknown tokens are capped per IP before they are audited, valid sessions are not', async () => {
+    const f = await setup({ config: { tokenRateLimitPerMin: 3 } });
+    const s = await issue(f);
+    const statuses: number[] = [];
+    for (let i = 0; i < 5; i++) statuses.push((await heartbeat(f, randomBytes(32).toString('base64url'))).statusCode);
+    expect(statuses).toEqual([401, 401, 401, 429, 429]);
+    const limited = await heartbeat(f, randomBytes(32).toString('base64url'));
+    expect(limited.json()).toEqual({ error: 'RATE_LIMITED' });
+    expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+    const { rows } = await f.t.deps.pool.query(`SELECT count(*)::int AS n FROM audit_log WHERE action = 'edit_session.auth'`);
+    expect(rows[0].n).toBe(3);
+    for (let i = 0; i < 5; i++) expect((await heartbeat(f, s.token)).statusCode).toBe(200);
+  });
+
   test('secrets never reach audit detail or logs', async () => {
     const lines: string[] = [];
     const f = await setup({ logger: { level: 'trace', stream: { write: (line) => void lines.push(line) } } });

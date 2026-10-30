@@ -1,7 +1,8 @@
-import type { FastifyInstance, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import type { AuditService } from '../audit/audit-service.js';
 import { AuthError, type AuthService, type RequestMeta } from '../auth/auth-service.js';
 import type { AccessClaims } from '../auth/token-service.js';
+import type { Config } from '../config.js';
 import {
   EditSessionError,
   type EditSessionService,
@@ -34,13 +35,25 @@ export function bearerToken(req: FastifyRequest): string | undefined {
 }
 
 export interface AuthDeps {
+  config: Pick<Config, 'tokenRateLimitPerMin' | 'editSessionRateLimitPerMin'>;
   authService: AuthService;
   editSessionService: EditSessionService;
   audit: AuditService;
 }
 
+type Limiter = ReturnType<FastifyInstance['createRateLimit']>;
+
+async function enforceLimit(limit: Limiter, req: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const result = await limit(req);
+  if (!result.isAllowed && result.isExceeded) {
+    void reply.header('retry-after', String(result.ttlInSeconds));
+    throw new HttpError(429, 'RATE_LIMITED');
+  }
+}
+
+// Needs @fastify/rate-limit registered first.
 export function registerAuth(app: FastifyInstance, deps: AuthDeps): void {
-  const { authService, editSessionService, audit } = deps;
+  const { config, authService, editSessionService, audit } = deps;
   app.decorateRequest('user', undefined);
   app.decorateRequest('editSession', undefined);
 
@@ -55,9 +68,22 @@ export function registerAuth(app: FastifyInstance, deps: AuthDeps): void {
     if (req.user?.role !== 'admin') throw new HttpError(403, 'FORBIDDEN');
   };
 
+  // Counted per session after validation, not per IP: developers behind one NAT share an address,
+  // and keying on the raw bearer would give every made-up token a fresh bucket.
+  const sessionLimit = app.createRateLimit({
+    max: config.editSessionRateLimitPerMin,
+    timeWindow: '1 minute',
+    keyGenerator: (req) => `${req.editSession!.id}:${req.routeOptions.url}`,
+  });
+  // Unknown tokens are capped per IP before they are audited.
+  const invalidLimit = app.createRateLimit({ max: config.tokenRateLimitPerMin, timeWindow: '1 minute' });
+
   // Successful checks are not audited: a heartbeat every 30s per editor would flood the log.
-  const requireEditSession: preHandlerAsyncHookHandler = async (req) => {
-    req.editSession = await validateEditSession(req, editSessionService, audit);
+  const requireEditSession: preHandlerAsyncHookHandler = async (req, reply) => {
+    req.editSession = await validateEditSession(req, editSessionService, audit, () =>
+      enforceLimit(invalidLimit, req, reply),
+    );
+    await enforceLimit(sessionLimit, req, reply);
   };
 
   app.decorate('requireUser', requireUser);
@@ -69,6 +95,7 @@ export async function validateEditSession(
   req: FastifyRequest,
   editSessionService: EditSessionService,
   audit: AuditService,
+  onInvalid?: () => Promise<void>,
 ): Promise<EditSessionStatus> {
   try {
     const token = bearerToken(req);
@@ -76,6 +103,7 @@ export async function validateEditSession(
     return await editSessionService.validate(token);
   } catch (err) {
     if (err instanceof EditSessionError) {
+      if (err.code === 'INVALID') await onInvalid?.();
       await audit.record({
         ...(err.userId !== undefined && { userId: err.userId, projectId: err.projectId }),
         action: 'edit_session.auth',
