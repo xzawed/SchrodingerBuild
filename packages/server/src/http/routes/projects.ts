@@ -19,7 +19,7 @@ export const keyParams = projectParams.extend({
     .pipe(z.number().max(2_147_483_647)),
 });
 
-const rekeyCompleteBody = z.object({ version: z.number().int().min(1).max(2_147_483_647) });
+export const rekeyCompleteBody = z.object({ version: z.number().int().min(1).max(2_147_483_647) });
 
 const forbidden = (): HttpError => new HttpError(403, 'FORBIDDEN');
 

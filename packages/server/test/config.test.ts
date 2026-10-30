@@ -34,7 +34,22 @@ describe('loadConfig', () => {
       lockTotpThreshold: 5,
       lockPasswordThreshold: 20,
       editSessionTtlSec: 86400,
+      editSessionLoginMaxAgeSec: 300,
+      editSessionRateLimitPerMin: 10,
     });
+  });
+
+  test('edit session login age and rate limit default to 300 and 10', () => {
+    const config = loadConfig(ENV);
+    expect(config.editSessionLoginMaxAgeSec).toBe(300);
+    expect(config.editSessionRateLimitPerMin).toBe(10);
+    const overridden = loadConfig({ ...ENV, EDIT_SESSION_LOGIN_MAX_AGE_SEC: '60', EDIT_SESSION_RATE_LIMIT_PER_MIN: '30' });
+    expect(overridden.editSessionLoginMaxAgeSec).toBe(60);
+    expect(overridden.editSessionRateLimitPerMin).toBe(30);
+    for (const v of ['0', '-1', 'abc', '']) {
+      expect(() => loadConfig({ ...ENV, EDIT_SESSION_LOGIN_MAX_AGE_SEC: v })).toThrow(/EDIT_SESSION_LOGIN_MAX_AGE_SEC/);
+      expect(() => loadConfig({ ...ENV, EDIT_SESSION_RATE_LIMIT_PER_MIN: v })).toThrow(/EDIT_SESSION_RATE_LIMIT_PER_MIN/);
+    }
   });
 
   test('EDIT_SESSION_TTL_SEC defaults to 86400', () => {
@@ -72,6 +87,8 @@ describe('loadConfig', () => {
       LOCK_TOTP_THRESHOLD: '3',
       LOCK_PASSWORD_THRESHOLD: '50',
       EDIT_SESSION_TTL_SEC: '7200',
+      EDIT_SESSION_LOGIN_MAX_AGE_SEC: '120',
+      EDIT_SESSION_RATE_LIMIT_PER_MIN: '20',
     });
     expect(config).toEqual({
       databaseUrl: 'postgres://x',
@@ -95,6 +112,8 @@ describe('loadConfig', () => {
       lockTotpThreshold: 3,
       lockPasswordThreshold: 50,
       editSessionTtlSec: 7200,
+      editSessionLoginMaxAgeSec: 120,
+      editSessionRateLimitPerMin: 20,
     });
   });
 

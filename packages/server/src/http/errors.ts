@@ -2,6 +2,7 @@ import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AuthError } from '../auth/auth-service.js';
 import { BuildTokenError } from '../build-tokens/build-token-service.js';
+import { EditSessionError } from '../edit-sessions/edit-session-service.js';
 import { KeyActiveError, KeyDestroyedError, KeyNotFoundError } from '../keys/key-service.js';
 import {
   MemberNotFoundError,
@@ -54,6 +55,7 @@ export function toHttpError(err: unknown): { statusCode: number; body: ErrorBody
   }
   if (err instanceof AuthError) return { statusCode: 401, body: { error: err.code } };
   if (err instanceof BuildTokenError) return { statusCode: 401, body: { error: `BUILD_TOKEN_${err.code}` } };
+  if (err instanceof EditSessionError) return { statusCode: 401, body: { error: `EDIT_SESSION_${err.code}` } };
   if (err instanceof z.ZodError) return { statusCode: 400, body: { error: 'BAD_REQUEST', message: describeZodError(err) } };
   if (
     err instanceof KeyNotFoundError ||

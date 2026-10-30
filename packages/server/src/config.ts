@@ -23,6 +23,8 @@ export interface Config {
   lockTotpThreshold: number;
   lockPasswordThreshold: number;
   editSessionTtlSec: number;
+  editSessionLoginMaxAgeSec: number;
+  editSessionRateLimitPerMin: number;
 }
 
 const positiveInt = (def: number, max = Number.MAX_SAFE_INTEGER) =>
@@ -116,6 +118,8 @@ const envSchema = z.object({
   LOCK_TOTP_THRESHOLD: positiveInt(5, 1000),
   LOCK_PASSWORD_THRESHOLD: positiveInt(20, 1000),
   EDIT_SESSION_TTL_SEC: positiveInt(86400),
+  EDIT_SESSION_LOGIN_MAX_AGE_SEC: positiveInt(300),
+  EDIT_SESSION_RATE_LIMIT_PER_MIN: positiveInt(10),
 });
 
 // Startup must fail without working mail: a locked-out user can only unlock through the mailed link.
@@ -176,5 +180,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     lockTotpThreshold: e.LOCK_TOTP_THRESHOLD,
     lockPasswordThreshold: e.LOCK_PASSWORD_THRESHOLD,
     editSessionTtlSec: e.EDIT_SESSION_TTL_SEC,
+    editSessionLoginMaxAgeSec: e.EDIT_SESSION_LOGIN_MAX_AGE_SEC,
+    editSessionRateLimitPerMin: e.EDIT_SESSION_RATE_LIMIT_PER_MIN,
   };
 }
