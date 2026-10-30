@@ -11,8 +11,8 @@
 ```
 루트 키 (환경 변수 또는 파일, 32바이트)
   ├ 마스터 키 (DB에 루트 키로 래핑, 서버 밖으로 나가지 않음)
-  │    ├ 프로젝트 데이터 키 (DB에 마스터 키로 래핑, 멤버 API와 빌드 토큰 교환으로만 평문 반환)
-  │    └ 프로젝트 이름 키 (DB에 마스터 키로 래핑, 데이터 키를 돌려도 그대로, 아직 HTTP로 반환하지 않음)
+  │    ├ 프로젝트 데이터 키 (DB에 마스터 키로 래핑, 멤버 API·편집 세션·빌드 토큰 교환으로만 평문 반환)
+  │    └ 프로젝트 이름 키 (DB에 마스터 키로 래핑, 데이터 키를 돌려도 그대로, 편집 세션으로만 평문 반환)
   ├ OTP 비밀·초대/재등록 중인 대기 OTP 비밀 (루트 키로 직접 봉인)
   └ 액세스 토큰 서명 키 (HKDF로 파생)
 ```
@@ -47,6 +47,8 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | 401 | `USER_DISABLED` | 비활성 계정의 액세스 토큰 사용 또는 리프레시 |
 | 401 | `ACCOUNT_LOCKED` | 잠긴 계정의 로그인 |
 | 401 | `BUILD_TOKEN_INVALID` / `BUILD_TOKEN_EXPIRED` / `BUILD_TOKEN_USED` | 빌드 토큰 교환 실패 |
+| 401 | `REAUTH_REQUIRED` | 편집 세션 발급에 쓴 액세스 토큰이 비밀번호+OTP 로그인 직후가 아님 |
+| 401 | `EDIT_SESSION_INVALID` / `EDIT_SESSION_USER_DISABLED` / `EDIT_SESSION_NOT_MEMBER` / `EDIT_SESSION_REVOKED` / `EDIT_SESSION_EXPIRED` | 편집 세션 토큰 검증 실패. 아래 편집 세션 참고 |
 | 403 | `FORBIDDEN` | 관리자가 아니거나, 프로젝트 멤버가 아님 |
 | 404 | `NOT_FOUND` | 사용자·프로젝트·멤버·키 버전이 없음. 라우트 자체가 없거나 메서드가 맞지 않아도 같은 코드 |
 | 409 | `EMAIL_TAKEN` / `PROJECT_EXISTS` / `USER_DISABLED` / `USE_REINVITE` / `REKEY_STALE` / `KEY_ACTIVE` | 충돌. `USE_REINVITE`는 반대쪽 자격 증명이 없어 OTP·비밀번호 초기화를 할 수 없을 때 |
@@ -54,13 +56,14 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | 413 / 415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | Fastify가 거부한 바디. 예: `application/xml` |
 | 429 | `RATE_LIMITED` | 아래 한도. 링크 페이지는 JSON 대신 HTML |
 
-한도는 IP마다 센다. `TRUST_PROXY`가 틀리면 한 프록시 뒤의 전원이 한 버킷을 쓴다. 아래 라우트 외(관리자, 프로젝트, `/me`, `/healthz`)에는 한도가 없다.
+한도는 편집 세션 라우트를 빼고 IP마다 센다. `TRUST_PROXY`가 틀리면 한 프록시 뒤의 전원이 한 버킷을 쓴다. 아래 라우트 외(관리자, 프로젝트, `/me`, `/healthz`)에는 한도가 없다.
 
 | 라우트 | 분당 기본 한도 | 변수 | 버킷 |
 |---|---|---|---|
 | `POST /auth/login` | 10 | `LOGIN_RATE_LIMIT_PER_MIN` | 라우트별 |
-| `POST /auth/refresh`, `POST /auth/logout`, `POST /build-tokens/redeem` | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 라우트별 |
+| `POST /auth/refresh`, `POST /auth/logout`, `POST /build-tokens/redeem`, `POST /projects/:id/edit-sessions` | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 라우트별 |
 | `/links/...` 전체(GET·HEAD·POST) | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 링크 라우트 전체가 하나 |
+| `/edit-sessions/current/...` | 10 | `EDIT_SESSION_RATE_LIMIT_PER_MIN` | 라우트별, 편집 세션 토큰(SHA-256)마다. 토큰이 없으면 IP |
 
 경로의 UUID는 소문자로 바꾼 뒤 비교한다. `POST /admin/users`만 추가 필드를 거부한다(`strictObject`). 그 바디에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
 
@@ -117,6 +120,25 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `POST` | `/build-tokens/redeem` | 인증 헤더 없음. 바디 `{ "token" }`(1–256자). `{ projectId, keys: [{ version, key, status }] }`. `active`와 `readonly`만 포함하고 파기된 버전은 빠진다 |
 
 교환 시점에 발급자가 비활성이거나 멤버가 아니면 `401 BUILD_TOKEN_INVALID`다. 이미 쓴 토큰은 `BUILD_TOKEN_USED`, 만료는 `BUILD_TOKEN_EXPIRED`다.
+
+## 편집 세션
+
+에디터 확장이 프로젝트 하나를 편집하는 동안 쓰는 세션이다. 발급만 액세스 토큰으로 하고, 나머지는 `Authorization: Bearer <편집 세션 토큰>`으로 한다. 편집 세션 토큰은 랜덤 32바이트(base64url, 43자)이고 DB에는 SHA-256만 있다. 수명은 발급 시각부터 `EDIT_SESSION_TTL_SEC`(기본 24시간)이고 늘어나지 않는다. 키를 담은 응답에는 `Cache-Control: no-store`가 붙고, 키는 32바이트의 base64다.
+
+| 메서드 | 경로 | 성공 |
+|---|---|---|
+| `POST` | `/projects/:id/edit-sessions` | 액세스 토큰. 바디 `{ "cloneId": <uuid> }`(추가 필드 거부). `201 { token, expiresAt, expiresInSec, dek: { version, key }, nameKey }` |
+| `POST` | `/edit-sessions/current/heartbeat` | `{ status: "active", expiresAt, expiresInSec, activeVersion, rekeyRequired }` |
+| `GET` | `/edit-sessions/current/keys` | `{ dek: { version, key }, nameKey }` — `dek`는 현재 `active` 버전 |
+| `GET` | `/edit-sessions/current/keys/:version` | `{ version, key, status }`. 파기된 버전은 410, 없는 버전은 404 |
+| `POST` | `/edit-sessions/current/rekey-complete` | 바디 `{ "version" }`, 성공 `204`. 오류는 `/projects/:id/rekey-complete`와 같다 |
+| `DELETE` | `/edit-sessions/current` | `204`. 이 세션만 끝난다. 같은 사용자의 다른 클론 세션은 그대로다 |
+
+- 발급은 비밀번호+OTP 로그인으로 받은 액세스 토큰만 받는다. 로그인 후 `EDIT_SESSION_LOGIN_MAX_AGE_SEC`(기본 300초)가 지났거나 `/auth/refresh`로 받은 토큰이면 `401 REAUTH_REQUIRED`다. 멤버가 아니거나 프로젝트가 없으면 `403 FORBIDDEN`이다.
+- 편집 세션 토큰 검증 순서와 코드: 모르는 토큰·헤더 없음 `EDIT_SESSION_INVALID` → 계정 비활성 `EDIT_SESSION_USER_DISABLED` → 멤버 아님 `EDIT_SESSION_NOT_MEMBER` → 폐기됨 `EDIT_SESSION_REVOKED` → 만료 `EDIT_SESSION_EXPIRED`. 모두 401이다.
+- 비활성화, 관리자 세션 폐기(`sessions/revoke`), 멤버 제외는 편집 세션도 폐기한다. 에디터 확장은 30초마다 상태 확인을 보내도록 설계돼 있어(확장은 아직 없음) 1분 안에 이를 알게 된다.
+- 상태 확인의 `activeVersion`이 가진 버전보다 크면 새 키를 받고, `rekeyRequired`가 `true`면 재암호화한 뒤 `rekey-complete`를 보낸다.
+- 감사: 발급 `edit_session.issue`(ok `{ editSessionId, cloneId, version }`, denied `{ reason }`), 키 반환 `key.fetch`(`detail.via: "edit_session"`), 종료 `edit_session.end`, 토큰 검증 실패 `edit_session.auth`(denied `{ reason, route }`). 정상 상태 확인은 남기지 않는다.
 
 ```sh
 curl -sS -X POST http://127.0.0.1:8080/auth/login \

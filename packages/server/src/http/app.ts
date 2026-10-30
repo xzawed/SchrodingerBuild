@@ -6,6 +6,7 @@ import { errorHandler, HttpError } from './errors.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBuildTokenRoutes } from './routes/build-tokens.js';
+import { registerEditSessionRoutes } from './routes/edit-sessions.js';
 import { registerLinkRoutes } from './routes/links.js';
 import { registerProjectRoutes } from './routes/projects.js';
 
@@ -77,7 +78,7 @@ export async function buildApp(deps: AppDeps, opts: BuildAppOptions = {}): Promi
   }
 
   await app.register(rateLimit, { global: false });
-  registerAuth(app, deps.authService);
+  registerAuth(app, deps);
 
   app.get('/healthz', async () => {
     await pool.query('SELECT 1');
@@ -86,6 +87,7 @@ export async function buildApp(deps: AppDeps, opts: BuildAppOptions = {}): Promi
   registerAuthRoutes(app, deps);
   registerProjectRoutes(app, deps);
   registerBuildTokenRoutes(app, deps);
+  registerEditSessionRoutes(app, deps);
   registerAdminRoutes(app, deps);
   await registerLinkRoutes(app, deps);
 

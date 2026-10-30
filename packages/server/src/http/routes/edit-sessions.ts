@@ -1,0 +1,168 @@
+import { createHash } from 'node:crypto';
+import { zeroize } from '@sbuild/crypto';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { AuditEntry } from '../../audit/audit-service.js';
+import type { AppDeps } from '../../deps.js';
+import { EditSessionError } from '../../edit-sessions/edit-session-service.js';
+import { KeyDestroyedError, KeyNotFoundError, type ProjectKey } from '../../keys/key-service.js';
+import { ProjectAccessDeniedError } from '../../projects/project-service.js';
+import { bearerToken, requestMeta, validateEditSession } from '../auth-plugin.js';
+import { HttpError } from '../errors.js';
+import { keyParams, projectParams, rekeyCompleteBody, uuidParam } from './projects.js';
+
+const issueBody = z.strictObject({ cloneId: uuidParam });
+const versionParams = z.object({ version: keyParams.shape.version });
+
+const forbidden = (): HttpError => new HttpError(403, 'FORBIDDEN');
+const b64 = (key: Buffer): string => key.toString('base64');
+
+export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): void {
+  const { editSessionService, keyService, projectService, audit, config } = deps;
+
+  const issueOpts = {
+    preHandler: app.requireUser,
+    config: { rateLimit: { max: config.tokenRateLimitPerMin, timeWindow: '1 minute' } },
+  };
+  // Keyed per session, not per IP: several developers behind one NAT share an address.
+  const sessionOpts = {
+    preHandler: app.requireEditSession,
+    config: {
+      rateLimit: {
+        max: config.editSessionRateLimitPerMin,
+        timeWindow: '1 minute',
+        keyGenerator: (req: FastifyRequest) => {
+          const token = bearerToken(req);
+          return token ? createHash('sha256').update(token, 'utf8').digest('hex') : req.ip;
+        },
+      },
+    },
+  };
+
+  const sessionAudit = (req: FastifyRequest, action: string) => {
+    const s = req.editSession!;
+    const base = { userId: s.userId, projectId: s.projectId, action, ...requestMeta(req) };
+    return (result: AuditEntry['result'], detail: Record<string, unknown>) => audit.record({ ...base, result, detail });
+  };
+
+  // Keys are read before the session is checked again, so a disable or member removal that
+  // commits in between is seen by the second check: the same reasoning as fetchKey in projects.ts.
+  async function releaseKeys(req: FastifyRequest, keys: Buffer[]): Promise<void> {
+    try {
+      await validateEditSession(req, editSessionService, audit);
+    } catch (err) {
+      for (const k of keys) zeroize(k);
+      throw err;
+    }
+  }
+
+  app.post('/projects/:id/edit-sessions', issueOpts, async (req, reply) => {
+    void reply.header('cache-control', 'no-store');
+    const { id } = projectParams.parse(req.params);
+    const { cloneId } = issueBody.parse(req.body);
+    const user = req.user!;
+    const meta = requestMeta(req);
+    const record = (action: string, result: AuditEntry['result'], detail: Record<string, unknown>) =>
+      audit.record({ userId: user.userId, projectId: id, action, result, ...meta, detail });
+
+    const loginAgeSec = user.loginAt === undefined ? undefined : Math.floor(Date.now() / 1000) - user.loginAt;
+    if (loginAgeSec === undefined || loginAgeSec > config.editSessionLoginMaxAgeSec) {
+      await record('edit_session.issue', 'denied', { reason: 'reauth_required' });
+      throw new HttpError(401, 'REAUTH_REQUIRED');
+    }
+
+    const { token, session } = await editSessionService.issue(user.userId, id, cloneId).catch(async (err: unknown) => {
+      if (err instanceof ProjectAccessDeniedError) await record('edit_session.issue', 'denied', { reason: 'not_member' });
+      throw err;
+    });
+
+    let dek: ProjectKey | undefined;
+    let nameKey: Buffer | undefined;
+    try {
+      dek = await keyService.getActiveProjectKey(id);
+      nameKey = await keyService.getNameKey(id);
+      const status = await editSessionService.validate(token).catch(async (err: unknown) => {
+        if (!(err instanceof EditSessionError)) throw err;
+        await record('edit_session.issue', 'denied', { reason: err.code.toLowerCase() });
+        throw forbidden();
+      });
+      await record('edit_session.issue', 'ok', { editSessionId: session.id, cloneId, version: dek.version });
+      await record('key.fetch', 'ok', { version: dek.version, nameKey: true, via: 'edit_session' });
+      return reply.code(201).send({
+        token,
+        expiresAt: status.expiresAt,
+        expiresInSec: status.expiresInSec,
+        dek: { version: dek.version, key: b64(dek.key) },
+        nameKey: b64(nameKey),
+      });
+    } catch (err) {
+      await editSessionService.end(session.id);
+      throw err;
+    } finally {
+      if (dek) zeroize(dek.key);
+      if (nameKey) zeroize(nameKey);
+    }
+  });
+
+  app.post('/edit-sessions/current/heartbeat', sessionOpts, async (req) => {
+    const s = req.editSession!;
+    return {
+      status: 'active',
+      expiresAt: s.expiresAt,
+      expiresInSec: s.expiresInSec,
+      activeVersion: s.activeVersion,
+      rekeyRequired: s.rekeyRequired,
+    };
+  });
+
+  app.get('/edit-sessions/current/keys', sessionOpts, async (req, reply) => {
+    void reply.header('cache-control', 'no-store');
+    const { projectId } = req.editSession!;
+    const dek = await keyService.getActiveProjectKey(projectId);
+    let nameKey: Buffer | undefined;
+    try {
+      nameKey = await keyService.getNameKey(projectId);
+      await releaseKeys(req, [dek.key, nameKey]);
+      await sessionAudit(req, 'key.fetch')('ok', { version: dek.version, nameKey: true, via: 'edit_session' });
+      return { dek: { version: dek.version, key: b64(dek.key) }, nameKey: b64(nameKey) };
+    } finally {
+      zeroize(dek.key);
+      if (nameKey) zeroize(nameKey);
+    }
+  });
+
+  app.get('/edit-sessions/current/keys/:version', sessionOpts, async (req, reply) => {
+    void reply.header('cache-control', 'no-store');
+    const { version } = versionParams.parse(req.params);
+    const record = sessionAudit(req, 'key.fetch');
+    let key: ProjectKey;
+    try {
+      key = await keyService.getProjectKey(req.editSession!.projectId, version);
+    } catch (err) {
+      if (err instanceof KeyDestroyedError) await record('denied', { version, reason: 'destroyed', via: 'edit_session' });
+      if (err instanceof KeyNotFoundError) await record('denied', { version, reason: 'not_found', via: 'edit_session' });
+      throw err;
+    }
+    try {
+      await releaseKeys(req, [key.key]);
+      await record('ok', { version: key.version, nameKey: false, via: 'edit_session' });
+      return { version: key.version, key: b64(key.key), status: key.status };
+    } finally {
+      zeroize(key.key);
+    }
+  });
+
+  app.post('/edit-sessions/current/rekey-complete', sessionOpts, async (req, reply) => {
+    const { version } = rekeyCompleteBody.parse(req.body);
+    const { userId, projectId } = req.editSession!;
+    await projectService.completeRekey(projectId, version, { userId, ...requestMeta(req) });
+    return reply.code(204).send();
+  });
+
+  app.delete('/edit-sessions/current', sessionOpts, async (req, reply) => {
+    const s = req.editSession!;
+    await editSessionService.end(s.id);
+    await sessionAudit(req, 'edit_session.end')('ok', { editSessionId: s.id });
+    return reply.code(204).send();
+  });
+}

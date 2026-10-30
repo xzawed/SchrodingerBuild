@@ -1,0 +1,384 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Config } from '../src/config.js';
+import type { BuildAppOptions } from '../src/http/app.js';
+import { createTestApp, type TestApp, type TestUser } from './helpers/app.js';
+
+const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+
+interface IssuedSession {
+  token: string;
+  expiresAt: string;
+  expiresInSec: number;
+  dek: { version: number; key: string };
+  nameKey: string;
+}
+
+describe('HTTP edit sessions', () => {
+  let t: TestApp | undefined;
+
+  afterEach(async () => {
+    await t?.drop();
+    t = undefined;
+  });
+
+  interface Fixture {
+    t: TestApp;
+    projectId: string;
+    member: TestUser;
+    memberToken: string;
+    adminToken: string;
+  }
+
+  async function setup(
+    opts: { config?: Partial<Config>; logger?: BuildAppOptions['logger'] } = {},
+  ): Promise<Fixture> {
+    t = await createTestApp(opts);
+    const member = await t.createUser('developer');
+    const projectId = await t.deps.projectService.create(`p-${randomBytes(4).toString('hex')}`);
+    await t.deps.projectService.addMember(projectId, member.id);
+    const { accessToken } = await t.loginAs(member);
+    const admin = await t.loginAs(await t.createUser('admin'));
+    return { t, projectId, member, memberToken: accessToken, adminToken: admin.accessToken };
+  }
+
+  const issueRaw = (f: Fixture, accessToken: string, cloneId: string = randomUUID()) =>
+    f.t.app.inject({
+      method: 'POST',
+      url: `/projects/${f.projectId}/edit-sessions`,
+      headers: bearer(accessToken),
+      payload: { cloneId },
+    });
+
+  async function issue(f: Fixture, accessToken = f.memberToken, cloneId?: string): Promise<IssuedSession> {
+    const res = await issueRaw(f, accessToken, cloneId);
+    expect(res.statusCode, res.body).toBe(201);
+    return res.json<IssuedSession>();
+  }
+
+  const heartbeat = (f: Fixture, token: string) =>
+    f.t.app.inject({ method: 'POST', url: '/edit-sessions/current/heartbeat', headers: bearer(token) });
+
+  const admin = (f: Fixture, method: 'POST' | 'DELETE', url: string) =>
+    f.t.app.inject({ method, url, headers: bearer(f.adminToken) });
+
+  test('member issues an edit session with keys and no-store', async () => {
+    const f = await setup();
+    const res = await issueRaw(f, f.memberToken);
+    expect(res.statusCode).toBe(201);
+    expect(res.headers['cache-control']).toBe('no-store');
+    const body = res.json<IssuedSession>();
+    expect(Object.keys(body).sort()).toEqual(['dek', 'expiresAt', 'expiresInSec', 'nameKey', 'token']);
+    expect(body.token).toHaveLength(43);
+    expect(body.dek.version).toBe(1);
+    expect(Buffer.from(body.dek.key, 'base64')).toHaveLength(32);
+    expect(Buffer.from(body.nameKey, 'base64')).toHaveLength(32);
+    expect(body.nameKey).toBe((await f.t.deps.keyService.getNameKey(f.projectId)).toString('base64'));
+    expect(body.dek.key).toBe((await f.t.deps.keyService.getActiveProjectKey(f.projectId)).key.toString('base64'));
+    expect(body.expiresInSec).toBeGreaterThanOrEqual(86395);
+    expect(body.expiresInSec).toBeLessThanOrEqual(86400);
+    expect(Number.isNaN(Date.parse(body.expiresAt))).toBe(false);
+
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT action, result, detail FROM audit_log WHERE action IN ('edit_session.issue', 'key.fetch') ORDER BY id`,
+    );
+    expect(rows).toEqual([
+      {
+        action: 'edit_session.issue',
+        result: 'ok',
+        detail: { editSessionId: expect.any(String), cloneId: expect.any(String), version: 1 },
+      },
+      { action: 'key.fetch', result: 'ok', detail: { version: 1, nameKey: true, via: 'edit_session' } },
+    ]);
+  });
+
+  test('issue requires a fresh login', async () => {
+    const f = await setup();
+    const login = await f.t.loginAs(f.member);
+    const refreshed = await f.t.app.inject({
+      method: 'POST',
+      url: '/auth/refresh',
+      payload: { refreshToken: login.refreshToken },
+    });
+    expect(refreshed.statusCode).toBe(200);
+    const res = await issueRaw(f, refreshed.json().accessToken);
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'REAUTH_REQUIRED' });
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT result, detail FROM audit_log WHERE action = 'edit_session.issue'`,
+    );
+    expect(rows).toEqual([{ result: 'denied', detail: { reason: 'reauth_required' } }]);
+  });
+
+  test('issue is refused once the login is older than EDIT_SESSION_LOGIN_MAX_AGE_SEC', async () => {
+    const f = await setup();
+    const loggedInAt = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(loggedInAt + 302_000);
+      const stale = await issueRaw(f, f.memberToken);
+      expect(stale.statusCode).toBe(401);
+      expect(stale.json()).toEqual({ error: 'REAUTH_REQUIRED' });
+      const { rows } = await f.t.deps.pool.query('SELECT count(*)::int AS n FROM edit_sessions');
+      expect(rows[0].n).toBe(0);
+
+      vi.setSystemTime(loggedInAt + 290_000);
+      expect((await issueRaw(f, f.memberToken)).statusCode).toBe(201);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('non-member gets 403 and disabled user is rejected on issue', async () => {
+    const f = await setup();
+    const outsider = await f.t.createUser('developer');
+    const outsiderLogin = await f.t.loginAs(outsider);
+    for (const url of [`/projects/${f.projectId}/edit-sessions`, `/projects/${randomUUID()}/edit-sessions`]) {
+      const res = await f.t.app.inject({
+        method: 'POST',
+        url,
+        headers: bearer(outsiderLogin.accessToken),
+        payload: { cloneId: randomUUID() },
+      });
+      expect(res.statusCode, url).toBe(403);
+      expect(res.json()).toEqual({ error: 'FORBIDDEN' });
+    }
+
+    expect((await admin(f, 'POST', `/admin/users/${f.member.id}/disable`)).statusCode).toBe(200);
+    const disabled = await issueRaw(f, f.memberToken);
+    expect(disabled.statusCode).toBe(401);
+    expect(disabled.json()).toEqual({ error: 'USER_DISABLED' });
+
+    const { rows } = await f.t.deps.pool.query('SELECT count(*)::int AS n FROM edit_sessions');
+    expect(rows[0].n).toBe(0);
+    const { rows: audits } = await f.t.deps.pool.query(
+      `SELECT result, detail FROM audit_log WHERE action = 'edit_session.issue' ORDER BY id`,
+    );
+    expect(audits).toEqual([
+      { result: 'denied', detail: { reason: 'not_member' } },
+      { result: 'denied', detail: { reason: 'not_member' } },
+    ]);
+  });
+
+  test('issue rejects a malformed body or project id', async () => {
+    const f = await setup();
+    for (const payload of [{}, { cloneId: 'not-a-uuid' }, { cloneId: randomUUID(), extra: 1 }]) {
+      const res = await f.t.app.inject({
+        method: 'POST',
+        url: `/projects/${f.projectId}/edit-sessions`,
+        headers: bearer(f.memberToken),
+        payload,
+      });
+      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    const res = await f.t.app.inject({
+      method: 'POST',
+      url: '/projects/not-a-uuid/edit-sessions',
+      headers: bearer(f.memberToken),
+      payload: { cloneId: randomUUID() },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  test('heartbeat returns active status', async () => {
+    const f = await setup();
+    const s = await issue(f);
+    const res = await heartbeat(f, s.token);
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body).toEqual({
+      status: 'active',
+      expiresAt: s.expiresAt,
+      expiresInSec: expect.any(Number),
+      activeVersion: 1,
+      rekeyRequired: false,
+    });
+    expect(body.expiresInSec).toBeGreaterThan(86390);
+    const { rows } = await f.t.deps.pool.query(`SELECT count(*)::int AS n FROM audit_log WHERE action = 'edit_session.auth'`);
+    expect(rows[0].n).toBe(0);
+  });
+
+  test('heartbeat after disable returns EDIT_SESSION_USER_DISABLED', async () => {
+    const f = await setup();
+    const s = await issue(f);
+    expect((await admin(f, 'POST', `/admin/users/${f.member.id}/disable`)).statusCode).toBe(200);
+    const res = await heartbeat(f, s.token);
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'EDIT_SESSION_USER_DISABLED' });
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT user_id, project_id, result, detail FROM audit_log WHERE action = 'edit_session.auth'`,
+    );
+    expect(rows).toEqual([
+      {
+        user_id: f.member.id,
+        project_id: f.projectId,
+        result: 'denied',
+        detail: { reason: 'user_disabled', route: '/edit-sessions/current/heartbeat' },
+      },
+    ]);
+  });
+
+  test('heartbeat after admin session revoke returns EDIT_SESSION_REVOKED', async () => {
+    const f = await setup();
+    const s = await issue(f);
+    expect((await admin(f, 'POST', `/admin/users/${f.member.id}/sessions/revoke`)).statusCode).toBe(200);
+    const res = await heartbeat(f, s.token);
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'EDIT_SESSION_REVOKED' });
+  });
+
+  test('heartbeat after expiry returns EDIT_SESSION_EXPIRED', async () => {
+    const f = await setup();
+    const s = await issue(f);
+    await f.t.deps.pool.query(`UPDATE edit_sessions SET expires_at = now() - interval '1 second'`);
+    const res = await heartbeat(f, s.token);
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'EDIT_SESSION_EXPIRED' });
+  });
+
+  test('removing another member bumps activeVersion and keeps old keys readable', async () => {
+    const f = await setup();
+    const other = await f.t.createUser('developer');
+    await f.t.deps.projectService.addMember(f.projectId, other.id);
+    const otherLogin = await f.t.loginAs(other);
+    const mine = await issue(f);
+    const theirs = await issue(f, otherLogin.accessToken);
+
+    expect((await admin(f, 'DELETE', `/admin/projects/${f.projectId}/members/${other.id}`)).statusCode).toBe(200);
+
+    const res = await heartbeat(f, mine.token);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ status: 'active', activeVersion: 2, rekeyRequired: true });
+
+    const old = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/1', headers: bearer(mine.token) });
+    expect(old.statusCode).toBe(200);
+    expect(old.headers['cache-control']).toBe('no-store');
+    expect(old.json()).toEqual({ version: 1, key: mine.dek.key, status: 'readonly' });
+
+    const removed = await heartbeat(f, theirs.token);
+    expect(removed.statusCode).toBe(401);
+    expect(removed.json()).toEqual({ error: 'EDIT_SESSION_NOT_MEMBER' });
+  });
+
+  test('GET keys returns current dek and name key', async () => {
+    const f = await setup();
+    const s = await issue(f);
+    expect((await admin(f, 'POST', `/admin/projects/${f.projectId}/keys/rotate`)).statusCode).toBe(200);
+    const res = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys', headers: bearer(s.token) });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    const body = res.json();
+    expect(body).toEqual({ dek: { version: 2, key: expect.any(String) }, nameKey: s.nameKey });
+    expect(body.dek.key).toBe((await f.t.deps.keyService.getProjectKey(f.projectId, 2)).key.toString('base64'));
+  });
+
+  test('GET keys by version gives 404 for unknown and 410 for destroyed versions', async () => {
+    const f = await setup();
+    const s = await issue(f);
+    expect((await admin(f, 'POST', `/admin/projects/${f.projectId}/keys/rotate`)).statusCode).toBe(200);
+    expect((await admin(f, 'POST', `/admin/projects/${f.projectId}/keys/1/destroy`)).statusCode).toBe(204);
+    const destroyed = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/1', headers: bearer(s.token) });
+    expect(destroyed.statusCode).toBe(410);
+    expect(destroyed.json()).toEqual({ error: 'KEY_DESTROYED' });
+    const missing = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/99', headers: bearer(s.token) });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toEqual({ error: 'NOT_FOUND' });
+    const bad = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/0', headers: bearer(s.token) });
+    expect(bad.statusCode).toBe(400);
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT result, detail FROM audit_log WHERE action = 'key.fetch' AND result = 'denied' ORDER BY id`,
+    );
+    expect(rows).toEqual([
+      { result: 'denied', detail: { version: 1, reason: 'destroyed', via: 'edit_session' } },
+      { result: 'denied', detail: { version: 99, reason: 'not_found', via: 'edit_session' } },
+    ]);
+  });
+
+  test('rekey-complete via edit session clears rekeyRequired', async () => {
+    const f = await setup();
+    const other = await f.t.createUser('developer');
+    await f.t.deps.projectService.addMember(f.projectId, other.id);
+    const s = await issue(f);
+    expect((await admin(f, 'DELETE', `/admin/projects/${f.projectId}/members/${other.id}`)).statusCode).toBe(200);
+
+    const rekey = (version: number) =>
+      f.t.app.inject({
+        method: 'POST',
+        url: '/edit-sessions/current/rekey-complete',
+        headers: bearer(s.token),
+        payload: { version },
+      });
+    const stale = await rekey(1);
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toEqual({ error: 'REKEY_STALE' });
+    expect((await rekey(2)).statusCode).toBe(204);
+    expect((await heartbeat(f, s.token)).json()).toMatchObject({ activeVersion: 2, rekeyRequired: false });
+    expect((await rekey(0)).statusCode).toBe(400);
+  });
+
+  test('DELETE ends only this session', async () => {
+    const f = await setup();
+    const first = await issue(f);
+    const second = await issue(f);
+    const res = await f.t.app.inject({ method: 'DELETE', url: '/edit-sessions/current', headers: bearer(first.token) });
+    expect(res.statusCode).toBe(204);
+    expect((await heartbeat(f, first.token)).json()).toEqual({ error: 'EDIT_SESSION_REVOKED' });
+    expect((await heartbeat(f, second.token)).json()).toMatchObject({ status: 'active' });
+    const { rows } = await f.t.deps.pool.query(`SELECT result, detail FROM audit_log WHERE action = 'edit_session.end'`);
+    expect(rows).toEqual([{ result: 'ok', detail: { editSessionId: expect.any(String) } }]);
+  });
+
+  test('missing or malformed bearer gives EDIT_SESSION_INVALID', async () => {
+    const f = await setup();
+    const requests = [
+      { method: 'POST', url: '/edit-sessions/current/heartbeat' },
+      { method: 'GET', url: '/edit-sessions/current/keys' },
+      { method: 'GET', url: '/edit-sessions/current/keys/1' },
+      { method: 'POST', url: '/edit-sessions/current/rekey-complete', payload: { version: 1 } },
+      { method: 'DELETE', url: '/edit-sessions/current' },
+    ] as const;
+    for (const headers of [{}, { authorization: 'Basic abc' }, bearer('x'.repeat(43)), bearer(f.memberToken)]) {
+      for (const r of requests) {
+        const res = await f.t.app.inject({ ...r, headers });
+        expect(res.statusCode, `${r.method} ${r.url}`).toBe(401);
+        expect(res.json()).toEqual({ error: 'EDIT_SESSION_INVALID' });
+      }
+    }
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT DISTINCT result, detail->>'reason' AS reason FROM audit_log WHERE action = 'edit_session.auth'`,
+    );
+    expect(rows).toEqual([{ result: 'denied', reason: 'invalid' }]);
+  });
+
+  test('per-session rate limit is independent across sessions', async () => {
+    const f = await setup({ config: { editSessionRateLimitPerMin: 2 } });
+    const a = await issue(f);
+    const b = await issue(f);
+    expect((await heartbeat(f, a.token)).statusCode).toBe(200);
+    expect((await heartbeat(f, a.token)).statusCode).toBe(200);
+    const limited = await heartbeat(f, a.token);
+    expect(limited.statusCode).toBe(429);
+    expect((await heartbeat(f, b.token)).statusCode).toBe(200);
+  });
+
+  test('secrets never reach audit detail or logs', async () => {
+    const lines: string[] = [];
+    const f = await setup({ logger: { level: 'trace', stream: { write: (line) => void lines.push(line) } } });
+    const s = await issue(f);
+    expect((await heartbeat(f, s.token)).statusCode).toBe(200);
+    const keys = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys', headers: bearer(s.token) });
+    expect(keys.statusCode).toBe(200);
+    const v1 = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/1', headers: bearer(s.token) });
+    expect(v1.statusCode).toBe(200);
+    await f.t.app.inject({ method: 'DELETE', url: '/edit-sessions/current', headers: bearer(s.token) });
+
+    const logs = lines.join('\n');
+    expect(logs.length).toBeGreaterThan(0);
+    const { rows } = await f.t.deps.pool.query<{ detail: unknown }>('SELECT detail FROM audit_log');
+    const audit = JSON.stringify(rows);
+    for (const secret of [s.token, s.dek.key, s.nameKey, f.memberToken]) {
+      expect(logs).not.toContain(secret);
+      expect(audit).not.toContain(secret);
+    }
+  });
+});
