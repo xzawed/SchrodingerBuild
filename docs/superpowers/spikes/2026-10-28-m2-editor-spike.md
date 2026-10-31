@@ -8,10 +8,18 @@
 | 대안 | 실측 결과 | 비용 |
 |---|---|---|
 | A. 사용자 설정에 `files.hotExit: "off"` | **효과 없음.** 강제 종료 시 백업이 그대로 생김(두 에디터) | 사용자 전역 설정을 바꿔야 함. 그래도 막지 못함 |
-| B. 작업 공간 설정 `files.autoSave: "afterDelay"`, `files.autoSaveDelay: 1000` **(채택)** | **백업 0건**(두 에디터) | 1초마다 저장되므로 저장을 감지하는 도구(핫 리로드 등)가 자주 돈다(예상, 미실측). VS Code 문서상 `afterDelay` 자동 저장에서는 `editor.formatOnSave`가 돌지 않는다(미실측). 저장할 때마다 재암호화하므로 호스트 저장소 쓰기가 잦다 |
+| B. 작업 공간 설정 `files.autoSave: "afterDelay"`, `files.autoSaveDelay: 1000` **(채택)** | **백업 0건**(두 에디터). 마지막 편집 후 5초 이상 지나 강제 종료한 조건이다. 아래 남은 위험 참고 | 1초마다 저장되므로 저장을 감지하는 도구(핫 리로드 등)가 자주 돈다(예상, 미실측). VS Code 문서상 `afterDelay` 자동 저장에서는 `editor.formatOnSave`가 돌지 않는다(미실측). 저장할 때마다 재암호화하므로 호스트 저장소 쓰기가 잦다 |
 | C. 백업 폴더를 확장이 주기적으로 지움 | 시도 안 함 | 지우기 전까지 평문이 디스크에 있음. 경쟁 상태. 채택 불가로 판단 |
 
 `files.hotExit`는 작업 공간 범위로 설정할 수 없다(VS Code가 작업 공간 값을 무시하고, `inspect()`의 `workspaceValue`가 비어 있음을 확인).
+
+**대안 B의 남은 위험 (미실측):**
+
+- **설정 적용 전 편집.** VS Code는 연결 후 약 3초 뒤에 작업 공간 설정을 적용했다. 그 전에 한 편집은 자동 저장 대상이 아니므로 백업될 수 있다.
+- **제목 없는 새 편집기(Ctrl+N).** 파일 경로가 없어 자동 저장이 돌지 않는다. 따라서 백업 대상으로 남을 가능성이 크다(VS Code 동작에 근거한 추정).
+- **마지막 편집 직후의 강제 종료.** 마지막 편집 후 1초 안에 강제 종료하는 경우는 재지 않았다.
+
+이 세 경우는 설계 11장 8번 완료 조건에서 실측한다.
 
 ---
 
@@ -61,7 +69,7 @@ tar -cf - -C <src> . | docker exec -i sbuild-spike-go tar -x -C /workspace
 
 | 경로 | Cursor | VS Code |
 |---|---|---|
-| (a) CLI `--folder-uri` | 됨. 단, 로그인한 Cursor 3.27은 "Cursor Agents" 창을 열고 `--folder-uri`를 무시한다. `--classic`을 붙여야 폴더가 열린다. 실행 후 8.05초에 UI 확장 활성화 | 됨 |
+| (a) CLI `--folder-uri` | 됨. 단, 로그인한 Cursor 3.27은 "Cursor Agents" 창을 열고 `--folder-uri`를 무시한다. `--classic`을 붙여야 폴더가 열린다. 실행 후 8.05초에 UI 확장 활성화(당시 진행 기록 값. 실행 시각 파일은 이후 회차에서 덮어써져 다시 확인할 수 없음) | 됨 |
 | (b) 로컬 창 → 컨테이너 창, `vscode.openFolder(uri)` | 4.9초 | 12.1초 |
 | (c) 컨테이너 창 → 로컬 창, `vscode.openFolder(Uri.file(...))` | 4.3초, 7.2초 | 6.7초, 2.4초 |
 
@@ -97,7 +105,7 @@ tar -cf - -C <src> . | docker exec -i sbuild-spike-go tar -x -C /workspace
 | | Cursor | VS Code |
 |---|---|---|
 | Go (gopls) 자동완성 | 됨. 첫 호출 110,555ms(서버 초기화 포함) | 됨. 30ms (`Message`, `Shout`) |
-| Go 정의로 이동 | 됨. 1,959ms | 됨. `greet/greet.go:10` |
+| Go 정의로 이동 | 됨. 1,959ms | 됨. `greet/greet.go` 11행 |
 | Go 오류 표시 | 됨(`compiler`) | 됨(`compiler`) |
 | Python (basedpyright) | 첫 시도는 빈 결과(서버 준비 전). 두 번째에 자동완성 1,100ms(26개), 정의 이동, 오류 표시 모두 됨 | 첫 시도는 빈 결과. 두 번째에 자동완성 1,639ms(26개), 정의 `pkg/util.py`, 오류 표시 모두 됨 |
 | `docker diff` | 비어 있음 | 비어 있음 |
@@ -118,12 +126,14 @@ tar -cf - -C <src> . | docker exec -i sbuild-spike-go tar -x -C /workspace
   4. 전역 검색(`workbench.action.findInFiles`)
   5. 빠른 열기에서 이름 검색
   6. 저장하지 않은 편집 추가
-  7. Cursor AI 채팅에서 그 파일 질문 (Cursor만)
-  8. 에디터 프로세스 강제 종료(격리 프로필로 띄운 스파이크 인스턴스만)
-  9. 컨테이너 중지
-- **AI 채팅.** 스파이크 창의 채팅 입력란에 "Explain in one sentence what the currently open Go file does."를 넣었다. 전송은 요청자 승인을 받아 UI Automation으로 했으며, 스파이크 프로세스의 창인지 확인한 뒤 Enter를 보냈다. 응답이 온 것을 스크린샷으로 확인했다.
+  7. 에디터 프로세스 강제 종료(격리 프로필로 띄운 스파이크 인스턴스만). 자동 저장 회차에서는 마지막 편집 후 5초를 기다린 뒤 종료했다.
+  8. 컨테이너 중지
+- **회차.** 원래 설정, 자동 저장, 사용자 설정 hotExit off를 에디터별로 각각 돌렸다.
+- **AI 채팅.** 별도 회차로, 자동 저장 구성에서만 Cursor로 수행했다. 원래 설정에서는 AI 단계를 수행하지 않았다. 스파이크 창의 채팅 입력란에 "Explain in one sentence what the currently open Go file does."를 넣었다. 전송은 요청자 승인을 받아 UI Automation으로 했으며, 스파이크 프로세스의 창인지 확인한 뒤 Enter를 보냈다. 응답이 온 것을 스크린샷으로 확인했다.
 - **검색 위치.**
-  - 호스트: `%APPDATA%`(Cursor, Code, 최근 항목, 점프 목록 포함), `%LOCALAPPDATA%`(`%TEMP%` 포함), `~\.cursor`, `~\.vscode`, `~\.vscode-shared`, 스파이크 프로필 폴더, 스파이크 worktree
+  - 호스트: `%APPDATA%\Cursor`, `%APPDATA%\Code`, `%LOCALAPPDATA%`(`%TEMP%` 포함), `~\.cursor`, `~\.vscode`, `~\.vscode-shared`, 스파이크 프로필 폴더, 스파이크 worktree
+    - 마지막 회차(after-cursor-ai)에서는 `%APPDATA%` 전체로 넓혔다. 최근 항목과 점프 목록이 여기에 포함된다.
+    - 빠른 모드의 기준 시각은 모든 회차에서 같다(표식 생성 2분 전). 그래서 마지막 회차가 앞선 회차의 변경도 함께 덮는다.
   - Docker 이름 있는 볼륨 4개(`sbuild-spike-{cursor,code}-{bin,ext}`)
   - 컨테이너 `docker diff`
 - **검색 방식.**
@@ -141,14 +151,16 @@ tar -cf - -C <src> . | docker exec -i sbuild-spike-go tar -x -C /workspace
 | 발견 위치 (프로필 기준) | 표식 | 만든 주체 | 설계 9장 분류 | 원래 설정 | 자동 저장 |
 |---|---|---|---|---|---|
 | `<프로필>\Backups\<hash>\vscode-remote\-<id>` | 내용 + 이름 | 에디터 hot exit 백업 (Cursor, VS Code) | **예외 아님** | **발견** | **0건** |
-| `<프로필>\User\workspaceStorage\<hash>\state.vscdb`(+`-wal`) | 이름, 내용 일부 | Cursor 자체 | 에디터 자체 기록 | 발견 | 발견 |
+| `<프로필>\User\workspaceStorage\<hash>\state.vscdb-wal` | 이름, 내용 일부 | Cursor 자체 | 에디터 자체 기록 | 발견 | 발견 |
 | `<프로필>\logs\<세션>\window<N>\exthost\anysphere.cursor-always-local\Filesync.log` | 이름 | Cursor 파일 동기화(색인) | 코드베이스 색인 | 발견 | 발견 |
-| `<프로필>\User\globalStorage\state.vscdb`(+`-wal`) | 내용 + 이름 | Cursor AI 채팅 | AI 채팅 | AI 단계에서 발견 | AI 단계에서 발견 |
+| `<프로필>\User\globalStorage\state.vscdb`, `state.vscdb-wal` | 내용 + 이름 | Cursor AI 채팅 | AI 채팅 | 미실측(AI 단계 없음) | 발견 |
 | Docker 볼륨 4개 | — | — | — | 0건 | 0건 |
 | `docker diff` | — | — | — | 비어 있음 | 비어 있음 |
 | `~\.cursor`, `%APPDATA%`의 최근 항목·점프 목록, 스냅샷 팩 | — | — | — | 0건 | 0건 |
 
 `<프로필>`은 기본 설치에서 `%APPDATA%\Cursor` 또는 `%APPDATA%\Code`다. 이번 실측에서는 `--user-data-dir`로 지정한 폴더였다.
+
+작업 공간 DB에서 표식이 발견된 파일은 모든 회차에서 `-wal`뿐이었다. SQLite가 체크포인트하면 내용이 본 파일(`state.vscdb`)로 옮겨진다(추정). 그래서 예외 목록에는 두 파일을 모두 적는다.
 
 **DB 안의 위치** (표식이 든 행. 키 이름과 종류만 기록):
 
@@ -172,12 +184,14 @@ tar -cf - -C <src> . | docker exec -i sbuild-spike-go tar -x -C /workspace
 ### 백업의 수명
 
 - 강제 종료로 생긴 백업은 같은 작업 공간을 다시 열 때까지 남는다.
-- 다시 열면 저장하지 않은 내용이 새 세션에 복원되고, 그 뒤 백업 파일은 사라졌다(Cursor에서 관찰).
-- 스파이크 VS Code는 다시 열지 않았으므로 마지막 검색까지 백업이 남아 있었다.
+- 다시 열면 저장하지 않은 내용이 새 세션에 복원되고, 그 뒤 백업 파일은 사라졌다. 두 에디터 모두 관찰했다.
+  - Cursor: after-cursor의 백업이 VAR-autosave-cursor 회차에서 사라졌다.
+  - VS Code: after-code의 백업이 VAR-autosave-code 회차에서 사라졌다.
+- 마지막 검색까지 남은 VS Code 백업은 VAR-userhotexit-code 회차에서 생긴 것이다. 그 뒤 VS Code로 같은 작업 공간을 다시 열지 않았다.
 
 ### 자동 저장의 적용 시점
 
-VS Code는 연결 후 약 3초 뒤에 작업 공간 설정을 적용했다(`getConfig` 로그). 그 전에 입력한 내용은 자동 저장 대상이 아닐 수 있다.
+VS Code는 연결 후 약 3초 뒤에 작업 공간 설정을 적용했다(`getConfig` 로그). 그 전에 입력한 내용은 자동 저장 대상이 아닐 수 있다. 위 "남은 위험"에 넣었다.
 
 ## 5. 성능 — 통과
 
@@ -208,19 +222,24 @@ VS Code는 연결 후 약 3초 뒤에 작업 공간 설정을 적용했다(`getC
 
 **복호화.** `bench-decrypt.mjs`로 M1 `encryptFile`로 암호화한 3,001개 파일을 `decryptFile`로 풀었다.
 
+- 이 스크립트는 파일을 미리 메모리에 읽어 둔 뒤 복호화 시간만 잰다.
 - 2026-10-28 측정: 중앙값 132.2ms
-- 2026-10-31 재측정: 중앙값 34.2ms(885.5MB/s, 파일 캐시가 데워진 상태)
-- 예상 시간에는 큰 값을 쓴다.
+- 2026-10-31 재측정: 중앙값 34.2ms(885.5MB/s). 리뷰어 재실행에서는 35.2ms였다.
+- 회차 간 차이의 원인은 분석하지 않았다. 예상 시간에는 큰 값을 쓴다.
 
 **편집 시작 1회 예상 시간** (복호화 + tar + 연결부터 첫 진단까지):
 
 - Cursor: 0.13 + 3.47 + 34.37 ≈ **38초**
 - VS Code: 0.13 + 2.72 + 37.05 ≈ **40초**
+- 빠진 것: 컨테이너 시작, 이름 복호화, 암호문 디스크 읽기. 모두 측정하지 않았다.
 
-**서버 캐시 볼륨이 없을 때** (서버를 매번 컨테이너에 설치):
+**서버 캐시 볼륨이 없을 때** (서버를 컨테이너에 새로 설치):
 
-- Cursor: 연결까지 66.8초
-- VS Code: 연결까지 62.9초, 첫 진단까지 77.9초
+- VS Code: 같은 3,000개 파일 조건에서 연결까지 62.9초, 첫 진단까지 77.9초
+  - 캐시 볼륨을 쓰면 첫 진단까지 37.1초다(중앙값).
+- Cursor: 같은 조건 **미실측**
+  - 이전에 기록한 66.8초는 작은 예시 프로젝트로 앱 실행부터 잰 값이라 비교할 수 없다.
+  - 3,000개 파일로 처음 잰 회차(warmup2)는 연결 60.8초, 첫 진단 169.6초였다. 다만 그 직전에 볼륨이 비어 있었는지 기록이 없다.
 
 캐시 볼륨에서는 4번 검색 결과 표식이 0건이었다.
 
@@ -244,8 +263,9 @@ VS Code는 연결 후 약 3초 뒤에 작업 공간 설정을 적용했다(`getC
 - **Python 언어 서버:** basedpyright. 두 에디터에서 모두 동작했다.
 - **에디터 서버 실행 파일 캐시 볼륨:** 사용한다.
   - `<server>/bin`, `<server>/extensions`를 에디터별 이름 있는 볼륨으로 둔다.
-  - 첫 연결이 63–67초에서 34–37초(첫 진단 기준)로 준다.
+  - VS Code는 첫 진단까지 77.9초에서 37.1초로 준다. Cursor의 캐시 없는 같은 조건 값은 미실측이다.
   - 볼륨에서 표식은 0건이었다.
+- **누출 검사 도구:** 이번에 쓴 검색 스크립트는 저장소 밖에 있다. M2-B에서 표식이 들어가지 않은 형태로 저장소에 옮긴다. 설계 11장 9번 재실측에 쓴다.
 - **에디터 설정(설계 7장 변경):** 작업 공간 설정으로 다음 세 값을 적용한다. `files.hotExit`는 쓰지 않는다(작업 공간 범위 불가, 사용자 범위로도 효과 없음).
   - `files.autoSave: "afterDelay"`
   - `files.autoSaveDelay: 1000`
@@ -258,7 +278,7 @@ VS Code는 연결 후 약 3초 뒤에 작업 공간 설정을 적용했다(`getC
 | 위치 (Windows 기본 설치) | 들어가는 평문 | 만든 주체 | 근거 (설계 9장) |
 |---|---|---|---|
 | `%APPDATA%\Cursor\User\globalStorage\state.vscdb`, `state.vscdb-wal` — `cursorDiskKV`의 `agentKv:blob:*`, `composerData:*`, `composerConvHeaders:*`, `bubbleId:*`, 테이블 `composerHeaders` | AI가 읽은 파일 내용, 파일 이름 | Cursor AI 채팅 | AI 채팅 |
-| `%APPDATA%\Cursor\User\workspaceStorage\<hash>\state.vscdb`, `-wal` — `history.entries`, `workbench.explorer.treeViewState`, `memento/workbench.parts.editor`, `memento/workbench.editors.files.textFileEditor`, `memento/workbench.view.search`, `workbench.search.history` | 파일 이름, 검색어 | Cursor 자체 | 에디터 자체 기록 |
+| `%APPDATA%\Cursor\User\workspaceStorage\<hash>\state.vscdb`, `-wal`(이번 발견은 `-wal`) — `history.entries`, `workbench.explorer.treeViewState`, `memento/workbench.parts.editor`, `memento/workbench.editors.files.textFileEditor`, `memento/workbench.view.search`, `workbench.search.history` | 파일 이름, 검색어 | Cursor 자체 | 에디터 자체 기록 |
 | `%APPDATA%\Cursor\logs\<세션>\window<N>\exthost\anysphere.cursor-always-local\Filesync.log` | 파일 이름 | Cursor 파일 동기화(색인) | 코드베이스 색인 |
 | `%APPDATA%\Code\User\workspaceStorage\<hash>\state.vscdb` | 파일 이름, 검색어(추정, 이번 절차에서는 0건) | VS Code 자체 | 에디터 자체 기록 |
 | Cursor 서버로의 전송(AI, 색인) | 내용, 이름 | Cursor | AI, 색인 업로드. 네트워크 내용은 실측하지 않음 |
@@ -271,6 +291,8 @@ VS Code는 연결 후 약 3초 뒤에 작업 공간 설정을 적용했다(`getC
 
 - LevelDB `.ldb`(snappy 압축)와 Chromium 디스크 캐시의 압축된 항목은 풀어서 검색하지 않았다. 압축되지 않은 부분만 검색됐다.
 - Docker 가상 머신 디스크(`*.vhdx`)는 검색하지 않았다. 볼륨은 따로 검색했다.
+- 작업 폴더 `D:\sbuild-spike-work`는 표식 원본이 있는 곳이라 검색에서 뺐다.
+- 호스트 `%APPDATA%` 전체는 마지막 회차에서만 검색했다(위 "검색 위치").
 - 읽지 못한 파일은 다른 앱의 쿠키, 토큰 캐시, 잠금 화면 설정 같은 사용 중 파일이었다(부록).
 - 네트워크로 나가는 내용(AI, 색인)은 측정하지 않았다.
 - VS Code의 정상 종료 경로는 측정하지 않았다.
@@ -301,21 +323,21 @@ VS Code는 연결 후 약 3초 뒤에 작업 공간 설정을 적용했다(`getC
 | VAR-autosave-code | 빠른 | 4,882 | 4 | 0 | 3 | 자동 저장. **VS Code 백업 0건** |
 | VAR-userhotexit-cursor | 빠른 | 4,958 | 4 | 0 | 5 | 사용자 설정 hotExit off. **Cursor 백업 다시 생김** |
 | VAR-userhotexit-code | 빠른 | 4,992 | 4 | 0 | 6 | 사용자 설정 hotExit off. **VS Code 백업 다시 생김** |
-| final-full | 전체 | 전부 | 4 | — | 6 | 빠른 모드 결과와 같음 |
-| after-cursor-ai | 빠른 | 13,910 | 4 | 0 | 10 | 자동 저장 + AI 채팅. 새 발견: 전역 `state.vscdb`, `-wal`, `Filesync.log` 3개. Cursor 백업은 앞 회차 것이 복원되며 사라짐 |
+| final-full | 전체 | 전부 | 4 | — | 6 | 빠른 모드 결과와 같음. 호스트 범위는 앞 회차와 같음(`%APPDATA%`는 Cursor, Code만) |
+| after-cursor-ai | 빠른 | 13,910 | 4 | 0 | 10 | 자동 저장 + AI 채팅. 호스트 범위를 `%APPDATA%` 전체로 넓힘. 새 발견: 전역 `state.vscdb`, `-wal`, `Filesync.log` 3개. Cursor 백업은 앞 회차 것이 복원되며 사라짐 |
 
 after-cursor 발견:
 
 ```
 host | name         | 9684    | <spike>\cursor-ud\logs\20261031T130000\window1\exthost\anysphere.cursor-always-local\Filesync.log
-host | content,name | 492     | <spike>\cursor-ud\Backups\d2bd6212d78722c62ad28a96dace9693\vscode-remote\-53b6c0ea
+host | content,name | 492     | <spike>\cursor-ud\Backups\d2bd6212d78722c62ad28a96dace9693\vscode-remote\-<id>
 host | content,name | 1005312 | <spike>\cursor-ud\User\workspaceStorage\d7b436a0d886b0944124ac5e349022d0\state.vscdb-wal
 ```
 
 after-cursor-ai 발견:
 
 ```
-host | content,name | 492     | <spike>\code-ud\Backups\d2bd6212d78722c62ad28a96dace9693\vscode-remote\-53b6c0ea   (VAR-userhotexit-code에서 남은 것)
+host | content,name | 492     | <spike>\code-ud\Backups\d2bd6212d78722c62ad28a96dace9693\vscode-remote\-<id>   (VAR-userhotexit-code에서 남은 것)
 host | name         | 9684    | <spike>\cursor-ud\logs\20261031T130000\...\Filesync.log
 host | name         | 4188    | <spike>\cursor-ud\logs\20261031T182947\...\Filesync.log
 host | name         | 4083    | <spike>\cursor-ud\logs\20261031T183559\...\Filesync.log
