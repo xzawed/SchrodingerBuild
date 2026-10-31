@@ -1,0 +1,17 @@
+{
+  "name": "sbuild-spike-ws",
+  "displayName": "SchrodingerBuild spike (workspace side)",
+  "version": "0.0.1",
+  "publisher": "sbuild-spike",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.85.0" },
+  "extensionKind": ["workspace"],
+  "main": "./extension.js",
+  "activationEvents": ["*"],
+  "contributes": {
+    "commands": [
+      { "command": "sbuildSpikeWs.whereAmI", "title": "SB Spike: Where am I (workspace)" }
+    ]
+  }
+}
