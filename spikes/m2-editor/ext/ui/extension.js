@@ -54,6 +54,9 @@ function wsFile(rel) {
   return vscode.Uri.joinPath(f.uri, rel);
 }
 
+// Leak-scan steps pass redact: true so canary file names never reach this extension's own logs.
+const shown = (a) => (a.redact ? '[redacted]' : a.rel);
+
 function summarizeLocation(l) {
   const uri = l.targetUri ?? l.uri;
   const range = l.targetRange ?? l.range;
@@ -66,7 +69,7 @@ const actions = {
       side: 'ui',
       platform: process.platform,
       hostname: os.hostname(),
-      remoteAuthority: vscode.env.remoteAuthority ?? null,
+      authority: vscode.workspace.workspaceFolders?.[0]?.uri.authority ?? null,
       folders: (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.toString()),
     });
   },
@@ -105,7 +108,7 @@ const actions = {
   async openFile(a) {
     const doc = await vscode.workspace.openTextDocument(wsFile(a.rel));
     await vscode.window.showTextDocument(doc, { preview: false });
-    log('openFile', { rel: a.rel, languageId: doc.languageId });
+    log('openFile', { rel: shown(a), languageId: doc.languageId });
   },
   async waitDiag(a) {
     const t0 = Date.now();
@@ -139,7 +142,7 @@ const actions = {
     const editor = await vscode.window.showTextDocument(wsFile(a.rel), { preview: false });
     const end = editor.document.lineAt(editor.document.lineCount - 1).range.end;
     await editor.edit((e) => e.insert(end, a.text));
-    log('appendText', { rel: a.rel, chars: a.text.length });
+    log('appendText', { rel: shown(a), chars: a.text.length });
   },
   async save() {
     const ok = await vscode.workspace.saveAll(false);
@@ -160,6 +163,28 @@ const actions = {
     } catch (e) {
       log('command', { id: a.id, ok: false, error: String(e) });
     }
+  },
+  async poll(a) {
+    const end = Date.now() + a.ms;
+    log('poll', { ms: a.ms });
+    while (Date.now() < end) {
+      await sleep(1000);
+      if (readQueue().length > 0) await runScript();
+    }
+    log('pollEnd', {});
+  },
+  async listCommands(a) {
+    const re = new RegExp(a.pattern, 'i');
+    const ids = (await vscode.commands.getCommands(true)).filter((id) => re.test(id)).sort();
+    log('listCommands', { pattern: a.pattern, count: ids.length, ids });
+  },
+  async getConfig(a) {
+    const values = {};
+    for (const key of a.keys) {
+      const i = vscode.workspace.getConfiguration().inspect(key);
+      values[key] = { effective: vscode.workspace.getConfiguration().get(key), workspace: i?.workspaceValue ?? null, user: i?.globalValue ?? null };
+    }
+    log('getConfig', { values });
   },
   async sleep(a) {
     await sleep(a.ms);
@@ -203,7 +228,7 @@ async function runScript() {
     try {
       await actions[step.action](step);
     } catch (e) {
-      log('stepError', { action: step.action, error: String(e) });
+      log('stepError', { action: step.action, error: step.redact ? '[redacted]' : String(e) });
     }
     if (WINDOW_CHANGING.has(step.action) && !step.newWindow) return;
   }
@@ -243,7 +268,7 @@ function activate(context) {
     side: 'ui',
     platform: process.platform,
     hostname: os.hostname(),
-    remoteAuthority: vscode.env.remoteAuthority ?? null,
+    authority: vscode.workspace.workspaceFolders?.[0]?.uri.authority ?? null,
     folders: (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.toString()),
   });
   runScript().catch((e) => log('scriptError', { error: String(e) }));
