@@ -6,9 +6,9 @@ import { normalizeRelPath } from './paths.js';
  * Deterministic encryption of each file/folder name in a repository path. Once deployed, every
  * stored path depends on this rule, so it is frozen.
  *
- * 1. Name: Unicode NFC. Reject empty, `.`, `..`, `/`, `\`, U+0000–U+001F and U+007F. At most
- *    `MAX_NAME_BYTES` UTF-8 bytes. A root name (parent `''`) must not start with a drive letter
- *    `X:`, matching `normalizeRelPath`. Decryption applies the same rules to the result and also
+ * 1. Name: Unicode NFC. Reject empty, `.`, `..`, `/`, `\`, U+0000–U+001F, U+007F and lone
+ *    surrogates. At most `MAX_NAME_BYTES` UTF-8 bytes. A root name (parent `''`) must not start
+ *    with a drive letter `X:`, matching `normalizeRelPath`. Decryption applies the same rules to the result and also
  *    requires valid UTF-8 already in NFC; anything else is MALFORMED, because a holder of the name
  *    key can produce a valid ciphertext for any bytes.
  * 2. Parent: `''` for the root, otherwise the `normalizeRelPath` plaintext.
@@ -132,6 +132,8 @@ function validateName(name: string, parentPath: string): Buffer {
   const violation = nameRuleViolation(nfc, parentPath);
   if (violation) throw new Error(violation);
   const bytes = Buffer.from(nfc, 'utf8');
+  // Buffer.from turns a lone surrogate into U+FFFD, so the name would not decrypt to itself.
+  if (bytes.toString('utf8') !== nfc) throw new Error('name must be well-formed Unicode');
   if (bytes.length > MAX_NAME_BYTES) {
     throw new NameTooLongError(bytes.length);
   }

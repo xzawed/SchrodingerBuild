@@ -74,10 +74,11 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
         throw forbidden();
       });
       // A rotation that committed after the key read would leave the client on a readonly DEK.
+      // Fetch the version the check saw, not the active one: a removal after the check rotates again.
       if (status.activeVersion !== dek.version) {
         zeroize(dek.key);
         dek = undefined;
-        dek = await keyService.getActiveProjectKey(id);
+        dek = await keyService.getProjectKey(id, status.activeVersion);
       }
       await record('edit_session.issue', 'ok', { editSessionId: session.id, cloneId, version: dek.version });
       await record('key.fetch', 'ok', { version: dek.version, nameKey: true, via: 'edit_session' });
@@ -117,10 +118,11 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
       nameKey = await keyService.getNameKey(projectId);
       const status = await releaseKeys(req, [dek.key, nameKey]);
       // A rotation that committed after the key read would leave the client on a readonly DEK.
+      // Fetch the version the check saw, not the active one: a removal after the check rotates again.
       if (status.activeVersion !== dek.version) {
         zeroize(dek.key);
         dek = undefined;
-        dek = await keyService.getActiveProjectKey(projectId);
+        dek = await keyService.getProjectKey(projectId, status.activeVersion);
       }
       await sessionAudit(req, 'key.fetch')('ok', { version: dek.version, nameKey: true, via: 'edit_session' });
       return { dek: { version: dek.version, key: b64(dek.key) }, nameKey: b64(nameKey) };

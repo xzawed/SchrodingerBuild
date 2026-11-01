@@ -75,7 +75,7 @@ const enc = encryptPath(nameKey, 'src/app.ts'); // 조각마다 암호화한 뒤
 decryptPath(nameKey, enc);                // 'src/app.ts'
 ```
 
-1. 이름은 NFC로 바꾼다. 빈 문자열, `.`, `..`, `/` 나 `\` 를 포함한 이름, U+0000–U+001F·U+007F 는 `Error`다. UTF-8로 `MAX_NAME_BYTES`(143) 바이트를 넘으면 `NameTooLongError`(`maxBytes`, `actualBytes`)다.
+1. 이름은 NFC로 바꾼다. 빈 문자열, `.`, `..`, `/` 나 `\` 를 포함한 이름, U+0000–U+001F·U+007F, 짝 없는 서로게이트, 루트(부모 `''`)에서 드라이브 문자(`X:`)로 시작하는 이름은 `Error`다. UTF-8로 `MAX_NAME_BYTES`(143) 바이트를 넘으면 `NameTooLongError`(`maxBytes`, `actualBytes`)다.
 2. 부모 경로는 루트면 `''`, 아니면 `normalizeRelPath`를 거친 평문 경로다. 정규화가 거부하면 `Error`다.
 3. `nameKey`(32바이트, 아니면 `TypeError`)에서 HKDF-SHA256(salt 없음)으로 `sbuild name mac v1`, `sbuild name enc v1` 두 키를 뽑는다.
 4. IV는 HMAC-SHA256(mac 키, 부모 경로 UTF-8 길이 uint32 BE ‖ 부모 경로 ‖ 이름)의 앞 16바이트다. 그래서 같은 이름도 부모가 다르면 결과가 다르다.

@@ -284,26 +284,56 @@ describe('HTTP edit sessions', () => {
     });
   }
 
+  // The member is removed right after the given call to validate, which rotates the DEK again.
+  function removeAfterCheck(f: Fixture, call: number) {
+    const sessions = f.t.deps.editSessionService;
+    const original = sessions.validate.bind(sessions);
+    let calls = 0;
+    return vi.spyOn(sessions, 'validate').mockImplementation(async (token) => {
+      const status = await original(token);
+      if (++calls === call) await f.t.deps.projectService.removeMember(f.projectId, f.member.id);
+      return status;
+    });
+  }
+
+  const keyB64 = async (f: Fixture, version: number) =>
+    (await f.t.deps.keyService.getProjectKey(f.projectId, version)).key.toString('base64');
+
   test('issue returns the DEK rotated in while it was being issued', async () => {
     const f = await setup();
-    const spy = rotateAfterFirstRead(f);
+    rotateAfterFirstRead(f);
     const body = await issue(f);
-    expect(spy).toHaveBeenCalledTimes(2);
-    expect(body.dek.version).toBe(2);
-    expect(body.dek.key).toBe((await f.t.deps.keyService.getProjectKey(f.projectId, 2)).key.toString('base64'));
+    expect(body.dek).toEqual({ version: 2, key: await keyB64(f, 2) });
   });
 
   test('GET keys returns the DEK rotated in while it was being read', async () => {
     const f = await setup();
     const s = await issue(f);
-    const spy = rotateAfterFirstRead(f);
+    rotateAfterFirstRead(f);
     const res = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys', headers: bearer(s.token) });
     expect(res.statusCode).toBe(200);
-    expect(spy).toHaveBeenCalledTimes(2);
-    expect(res.json().dek).toEqual({
-      version: 2,
-      key: (await f.t.deps.keyService.getProjectKey(f.projectId, 2)).key.toString('base64'),
-    });
+    expect(res.json().dek).toEqual({ version: 2, key: await keyB64(f, 2) });
+  });
+
+  test('issue never returns the DEK created by a removal after the check', async () => {
+    const f = await setup();
+    rotateAfterFirstRead(f);
+    removeAfterCheck(f, 1);
+    const body = await issue(f);
+    expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ activeVersion: 3 });
+    expect(body.dek).toEqual({ version: 2, key: await keyB64(f, 2) });
+  });
+
+  test('GET keys never returns the DEK created by a removal after the check', async () => {
+    const f = await setup();
+    const s = await issue(f);
+    rotateAfterFirstRead(f);
+    // Call 1 is the requireEditSession preHandler; call 2 is the check after the key read.
+    removeAfterCheck(f, 2);
+    const res = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys', headers: bearer(s.token) });
+    expect(res.statusCode).toBe(200);
+    expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ activeVersion: 3 });
+    expect(res.json().dek).toEqual({ version: 2, key: await keyB64(f, 2) });
   });
 
   test('GET keys by version gives 404 for unknown and 410 for destroyed versions', async () => {

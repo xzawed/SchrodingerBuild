@@ -99,6 +99,8 @@ test('rejects invalid names', () => {
     ['a\u0001', /control/],
     ['a\u001f', /control/],
     ['a\u007f', /control/],
+    ['a\uD800', /well-formed/],
+    ['\uDC00b', /well-formed/],
   ];
   for (const [n, message] of cases) {
     let caught: unknown;
