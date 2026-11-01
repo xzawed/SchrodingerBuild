@@ -737,7 +737,9 @@
   - `ping`의 `engineStopped`는 `engine.stopped()`다.
   - `repoChanged`: 경로마다 `enqueueRepo`
   - `stop`:
-    1. `engine.idle()`을 최대 10초 기다린다.
+    1. `engine.fullRescan()` 뒤 `engine.idle()`을 기다린다. 둘을 합쳐 최대 10초다. 엔진이 이미 멈췄으면(`engine.stopped()`) 재검사는 건너뛴다.
+       - 마지막 저장의 감시 이벤트가 `stop`보다 늦게 오거나 `.gitignore` 반영 대기(2초) 중이어도 저장소 반영이 빠지지 않게 한다.
+       - 재검사가 실패하거나 시간을 넘겨도 2·3단계는 실행한다.
     2. `await engine.dispose()`
     3. `KeyRing.dispose()`, 감시 해제
   - 받은 키 인자(`ArrayBuffer`/`Uint8Array`)는 `Buffer`로 복사한 뒤 원본 뷰를 0으로 채운다.
@@ -892,6 +894,7 @@
   - **`sbuild.startEditing`:**
     1. `detectProtectedRepo`로 저장소를 찾는다. 없으면 `sbuild.connect`를 권한다.
        - `sbuild.connect`는 서버 주소와 프로젝트 ID를 입력받아 `git config`에 쓴다. 빈 새 저장소용이다.
+       - 프로젝트 ID는 소문자로 바꾼 뒤 소문자 UUID인지 검사한다. 파일 헤더(`@sbuild/crypto`)와 `WS.start`·`WS.scanVersions`가 소문자 UUID만 받는다.
     2. 설정을 채운다:
        - 서버 주소가 없으면 입력받고 `normalizeBaseUrl`로 검사한다.
        - `cloneId`가 없으면 `randomUUID()`를 만든다.
@@ -1088,7 +1091,7 @@
 | ID | 설계 11장 | 방법 | 기준 |
 |---|---|---|---|
 | M1 | 1 | 편집을 마친 클론 A를 로컬 창으로 연다 | 탐색기에 평문 이름이 없다. `git ls-files` 출력에 예시 평문 이름이 하나도 없다 |
-| M2 | 2 | 하네스로 편집 → 저장 → 새 파일 → 이름 변경 → 삭제 → 파일이 든 폴더 생성, 그리고 `canaryWrite`. 클론 A에서 커밋하고 bare 원격에 푸시한 뒤, 클론 B에서 편집 시작 | A 저장소의 모든 파일이 `isEncrypted`이다. `git log -p`에 예시 평문 문자열이 0건이다. A와 B의 `hashWorkspace`가 같다. `secretScan`이 A·B 클론 폴더와 bare 원격에서 canary 이름·내용 0건 |
+| M2 | 2 | 하네스로 편집 → 저장 → 새 파일 → 이름 변경 → 삭제 → 파일이 든 폴더 생성, 그리고 `canaryWrite`. 마지막 `writeFile` 바로 뒤에 `wait` 없이 `stopEditing`("편집 종료")을 실행한다. 클론 A에서 커밋하고 bare 원격에 푸시한 뒤, 클론 B에서 편집 시작 | A 저장소의 모든 파일이 `isEncrypted`이다. `git log -p`에 예시 평문 문자열이 0건이다. A와 B의 `hashWorkspace`가 같다. 편집 종료 직전의 마지막 저장도 B의 `hashWorkspace`에 들어 있다. `secretScan`이 A·B 클론 폴더와 bare 원격에서 canary 이름·내용 0건 |
 | M3 | 3 | A와 B의 `git ls-files` | 같다 |
 | M4 | 4 | Go·Python 예시(`spikes/m2-editor/sample-*`)를 하네스 `writeFile`로 넣고 `languageCheck` | 자동완성, 정의로 이동, 오류 표시가 각각 된다 |
 | M5a | 5(일부) | 서버 `EDIT_SESSION_TTL_SEC=180`으로 편집 시작 후 대기 | 발급부터 로컬 창의 UI 확장 활성화까지 180 + 30초 이하. 컨테이너가 없다. 만료 안내가 뜬다 |
