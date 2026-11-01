@@ -1,0 +1,106 @@
+{
+  "name": "sbuild-workspace",
+  "displayName": "SchrodingerBuild (workspace)",
+  "description": "SchrodingerBuild container-side sync between /repo and /workspace.",
+  "publisher": "sbuild",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "sbuild.ws.version",
+        "title": "SchrodingerBuild (internal): version"
+      },
+      {
+        "command": "sbuild.ws.scanVersions",
+        "title": "SchrodingerBuild (internal): scan key versions"
+      },
+      {
+        "command": "sbuild.ws.start",
+        "title": "SchrodingerBuild (internal): start sync"
+      },
+      {
+        "command": "sbuild.ws.ping",
+        "title": "SchrodingerBuild (internal): ping"
+      },
+      {
+        "command": "sbuild.ws.addKeys",
+        "title": "SchrodingerBuild (internal): add keys"
+      },
+      {
+        "command": "sbuild.ws.repoChanged",
+        "title": "SchrodingerBuild (internal): repo changed"
+      },
+      {
+        "command": "sbuild.ws.stop",
+        "title": "SchrodingerBuild (internal): stop sync"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "sbuild.ws.version",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ws.scanVersions",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ws.start",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ws.ping",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ws.addKeys",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ws.repoChanged",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ws.stop",
+          "when": "false"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsc --noEmit && node esbuild.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "package": "vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/sbuild-workspace.vsix"
+  },
+  "devDependencies": {
+    "@sbuild/crypto": "workspace:*",
+    "@sbuild/ext-protocol": "workspace:*",
+    "@sbuild/sync": "workspace:*",
+    "@types/node": "^22.20.5",
+    "@types/vscode": "1.90.0",
+    "@vscode/vsce": "^4.1.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
+  }
+}
