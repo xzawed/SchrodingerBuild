@@ -182,6 +182,61 @@ describe('SessionMonitor', () => {
     expect(m.ends).toHaveLength(1);
   });
 
+  test('the expiry deadline counts from when the heartbeat started, not when it answered', async () => {
+    let release!: (s: HeartbeatStatus) => void;
+    let calls = 0;
+    const m = setup(() => {
+      if (++calls === 1) return new Promise<HeartbeatStatus>((r) => (release = r));
+      return Promise.reject(new NetworkError('heartbeat'));
+    });
+    m.monitor.start(status());
+    await m.clock.advance(30_000); // started at 30 s
+    await m.clock.advance(10_000);
+    release(status(100)); // answered at 40 s
+    await settle();
+    expect(m.statuses).toEqual([status(100)]);
+    expect(m.monitor.remainingSec()).toBe(90);
+    await m.clock.advance(89_999);
+    expect(m.ends).toEqual([]);
+    await m.clock.advance(1);
+    expect(m.ends).toEqual([{ reason: 'expired', code: undefined, at: 130_000 }]);
+  });
+
+  test('a throwing subscriber does not stop the timers or the other subscribers', async () => {
+    let n = 0;
+    const m = setup(async () => {
+      if (++n <= 2) return status();
+      throw new ApiError('heartbeat', 401, 'EDIT_SESSION_REVOKED');
+    });
+    const fresh = new SessionMonitor({ heartbeat: m.hb, clock: m.clock });
+    const seen: string[] = [];
+    fresh.onStatus(() => {
+      throw new Error('subscriber failed');
+    });
+    fresh.onStatus(() => seen.push('status'));
+    fresh.onConnection(() => {
+      throw new Error('subscriber failed');
+    });
+    fresh.onConnection((c) => seen.push(`connection:${c.ok}`));
+    fresh.onEnd(() => {
+      throw new Error('subscriber failed');
+    });
+    fresh.onEnd((reason, code) => seen.push(`end:${reason}:${code}`));
+    fresh.start(status());
+    await m.clock.advance(30_000);
+    await m.clock.advance(30_000);
+    expect(m.hb).toHaveBeenCalledTimes(2);
+    await m.clock.advance(30_000);
+    expect(seen).toEqual([
+      'status',
+      'connection:true',
+      'status',
+      'connection:true',
+      'end:revoked:EDIT_SESSION_REVOKED',
+    ]);
+    expect(m.clock.pending).toBe(0);
+  });
+
   test('a heartbeat that never settles still ends with unreachable at 270 s', async () => {
     const m = setup(() => new Promise<HeartbeatStatus>(() => {}));
     m.monitor.start(status());
@@ -243,7 +298,7 @@ describe('SessionMonitor', () => {
     release(status(500));
     await Promise.all([a, b]);
     expect(m.statuses).toEqual([status(500)]);
-    expect(m.monitor.remainingSec()).toBe(500);
+    expect(m.monitor.remainingSec()).toBe(469);
     // The next heartbeat (60 s) never settles, so no further one starts and the reset deadline decides.
     await m.clock.advance(269_999);
     expect(m.hb).toHaveBeenCalledTimes(2);

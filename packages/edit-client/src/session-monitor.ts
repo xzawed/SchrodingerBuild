@@ -59,7 +59,7 @@ export class SessionMonitor {
   start(first: HeartbeatStatus): void {
     if (this.#running || this.#stopped) return;
     this.#running = true;
-    this.#armDeadlines(first);
+    this.#armDeadlines(first, this.#clock.now());
     this.#scheduleInterval();
   }
 
@@ -95,6 +95,7 @@ export class SessionMonitor {
   }
 
   async #beat(): Promise<void> {
+    const startedAt = this.#clock.now();
     let status: HeartbeatStatus;
     try {
       status = await this.#heartbeat();
@@ -106,19 +107,21 @@ export class SessionMonitor {
       return;
     }
     if (!this.#running) return;
-    this.#armDeadlines(status);
+    this.#armDeadlines(status, startedAt);
     this.#emit(this.#statusCbs, status);
     this.#emit(this.#connectionCbs, { ok: true, failingForMs: 0 });
   }
 
   // Deadlines are timers of their own, so a heartbeat that never settles cannot postpone them.
-  #armDeadlines(status: HeartbeatStatus): void {
+  // Expiry counts from the request start: the server measured expiresInSec somewhere after it,
+  // so the local deadline can only come early, never late.
+  #armDeadlines(status: HeartbeatStatus, requestedAt: number): void {
     const now = this.#clock.now();
     this.#lastSuccessAt = now;
-    this.#expiresAt = now + status.expiresInSec * 1000;
+    this.#expiresAt = requestedAt + status.expiresInSec * 1000;
     this.#cancelExpiry?.();
     this.#cancelUnreachable?.();
-    this.#cancelExpiry = this.#clock.setTimeout(() => this.#end('expired'), status.expiresInSec * 1000);
+    this.#cancelExpiry = this.#clock.setTimeout(() => this.#end('expired'), Math.max(0, this.#expiresAt - now));
     this.#cancelUnreachable = this.#clock.setTimeout(() => this.#end('unreachable'), this.#unreachableMs);
   }
 
@@ -133,11 +136,23 @@ export class SessionMonitor {
   #end(reason: EndReason, code?: string): void {
     if (!this.#running) return;
     this.stop();
-    for (const cb of this.#endCbs) cb(reason, code);
+    for (const cb of this.#endCbs) {
+      try {
+        cb(reason, code);
+      } catch {
+        // A subscriber's failure must not reach the timers or skip the other subscribers.
+      }
+    }
   }
 
   #emit<T>(cbs: ((v: T) => void)[], value: T): void {
-    for (const cb of cbs) cb(value);
+    for (const cb of cbs) {
+      try {
+        cb(value);
+      } catch {
+        // Same isolation as #end.
+      }
+    }
   }
 
   #cancelTimers(): void {
