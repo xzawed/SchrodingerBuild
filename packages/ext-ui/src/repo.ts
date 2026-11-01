@@ -45,10 +45,32 @@ async function getLocal(root: string, key: string): Promise<string | undefined> 
   }
 }
 
+/** Every `sbuild.*` value of the local config in one git call, keyed by git's lowercase name; the last value wins, as with `--get`. */
+async function getLocalSbuild(root: string): Promise<Map<string, string>> {
+  let stdout: string;
+  try {
+    stdout = await git(root, ['config', '--local', '-z', '--get-regexp', '^sbuild\\.']);
+  } catch (err) {
+    // Exit code 1: no matching key.
+    if ((err as { code?: unknown }).code === 1) return new Map();
+    throw err;
+  }
+  const values = new Map<string, string>();
+  // -z: each entry is `<name>\n<value>\0`, or `<name>\0` for a key without a value.
+  for (const entry of stdout.split('\0')) {
+    const newline = entry.indexOf('\n');
+    if (newline < 0) continue;
+    const value = entry.slice(newline + 1).trim();
+    if (value !== '') values.set(entry.slice(0, newline).toLowerCase(), value);
+  }
+  return values;
+}
+
 export async function readSbuildConfig(root: string): Promise<SbuildConfig> {
   const c: SbuildConfig = {};
+  const values = await getLocalSbuild(root);
   for (const key of KEYS) {
-    const value = await getLocal(root, `sbuild.${key}`);
+    const value = values.get(`sbuild.${key}`.toLowerCase());
     if (value === undefined) continue;
     if (key === 'devImage') {
       if (value === 'go' || value === 'python') c.devImage = value;

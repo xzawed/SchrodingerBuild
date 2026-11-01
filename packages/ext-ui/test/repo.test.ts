@@ -9,6 +9,8 @@ import { detectProtectedRepo, readSbuildConfig, writeSbuildConfig } from '../src
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const OTHER = 'fedcba98-7654-4321-8fed-cba987654321';
 const temps: string[] = [];
+// Every test here starts git processes, which take seconds on a loaded Windows machine.
+const GIT_TIMEOUT_MS = 30_000;
 
 afterEach(async () => {
   for (const dir of temps.splice(0)) await rm(dir, { recursive: true, force: true });
@@ -50,14 +52,18 @@ test('write then read sbuild config through git config --local and set core.long
 
   await writeSbuildConfig(dir, { devImage: 'python' });
   expect(await readSbuildConfig(dir)).toEqual({ server: 'https://sbuild.example', projectId: PROJECT, cloneId, devImage: 'python' });
-});
+
+  execFileSync('git', ['-C', dir, 'config', '--local', 'sbuild.devImage', 'rust']);
+  execFileSync('git', ['-C', dir, 'config', '--local', 'sbuild.other.server', 'https://not-this.example']);
+  expect(await readSbuildConfig(dir)).toEqual({ server: 'https://sbuild.example', projectId: PROJECT, cloneId });
+}, GIT_TIMEOUT_MS);
 
 test('detect uses sbuild.projectId first', async () => {
   const dir = await gitRepo();
   await writeFile(join(dir, 'a.bin'), encrypted(OTHER, 'a.txt'));
   await writeSbuildConfig(dir, { projectId: PROJECT });
   expect(await detectProtectedRepo(dir)).toEqual({ projectId: PROJECT });
-});
+}, GIT_TIMEOUT_MS);
 
 test('detect finds the projectId from the first encrypted file and ignores .git and plaintext files', async () => {
   const dir = await gitRepo();
@@ -70,7 +76,7 @@ test('detect finds the projectId from the first encrypted file and ignores .git 
   await writeFile(join(dir, 'sub', 'deep', 'x.bin'), encrypted(PROJECT, 'sub/deep/x.txt'));
 
   expect(await detectProtectedRepo(dir)).toEqual({ projectId: PROJECT });
-});
+}, GIT_TIMEOUT_MS);
 
 test('detect reads at most 200 files, breadth first', async () => {
   const dir = await gitRepo();
@@ -83,7 +89,7 @@ test('detect reads at most 200 files, breadth first', async () => {
   await writeFile(join(dir, 'b-extra.txt'), 'plain');
   // Now 200 top-level files come first; the encrypted one would be the 201st.
   expect(await detectProtectedRepo(dir)).toBeUndefined();
-});
+}, GIT_TIMEOUT_MS);
 
 test('detect returns undefined for an ordinary repository', async () => {
   const dir = await gitRepo();
@@ -92,4 +98,4 @@ test('detect returns undefined for an ordinary repository', async () => {
   await writeFile(join(dir, 'pkg', 'util.go'), 'package pkg\n');
   await writeFile(join(dir, '.git', 'sneaky'), fakeHeader(OTHER));
   expect(await detectProtectedRepo(dir)).toBeUndefined();
-});
+}, GIT_TIMEOUT_MS);
