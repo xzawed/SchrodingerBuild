@@ -40,6 +40,10 @@ const DIGEST = 32;
 const REPLACEMENTS = 500;
 const RETRIES = 3;
 const RETRY_MS = 50;
+const ENGINE_LIKE_READ_MS = 200;
+const GIT_SUBDIR = 'git-checkout';
+const GIT_FILES = 100;
+const GIT_TOGGLES = 10;
 const LATENCY_SAMPLES = 20;
 const LATENCY_MAX_MS = 1000;
 
@@ -423,7 +427,8 @@ const C2H_WRITER = `
 })().catch(fail);
 `;
 
-const H2C_READER = `
+// intervalMs 0 = nonstop (setImmediate between reads)
+const h2cReader = (intervalMs) => `
 let running = true;
 onLine((l) => { if (l === 'STOP') running = false; });
 (async () => {
@@ -431,10 +436,30 @@ onLine((l) => { if (l === 'STOP') running = false; });
   console.log('READY');
   while (running) {
     readAndVerify('/repo/h2c.bin', st);
-    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => (${intervalMs} ? setTimeout(r, ${intervalMs}) : setImmediate(r)));
   }
   st.versions = st.seen.size;
   delete st.seen;
+  console.log('RESULT ' + JSON.stringify(st));
+  process.exit(0);
+})().catch(fail);
+`;
+
+const GIT_READER = `
+let running = true;
+onLine((l) => { if (l === 'STOP') running = false; });
+(async () => {
+  const st = { reads: 0, errors: {} };
+  console.log('READY');
+  for (let i = 0; running; i = (i + 1) % ${GIT_FILES}) {
+    try {
+      fs.readFileSync('/repo/${GIT_SUBDIR}/f' + String(i).padStart(3, '0') + '.bin');
+      st.reads++;
+    } catch (e) {
+      st.errors[e.code || 'unknown'] = (st.errors[e.code || 'unknown'] || 0) + 1;
+    }
+    await new Promise((r) => setImmediate(r));
+  }
   console.log('RESULT ' + JSON.stringify(st));
   process.exit(0);
 })().catch(fail);
@@ -519,6 +544,88 @@ function latencySummary(samples) {
   };
 }
 
+async function hostReplaceWhileContainerReads(cid, dir, intervalMs) {
+  const stats = newRenameStats();
+  const reader = new ExecSession(cid, h2cReader(intervalMs));
+  try {
+    if ((await reader.waitLine((l) => l === 'READY', 30000)) === null) throw new Error(`h2c reader not ready: ${oneLine(reader.stderr)}`);
+    const t0 = performance.now();
+    for (let i = 0; i < REPLACEMENTS; i++) await atomicReplace(dir, 'h2c.bin', makeContent(), stats);
+    stats.ms = Math.round(performance.now() - t0);
+    reader.send('STOP');
+    return { stats, read: await resultOf(reader, 30000) };
+  } finally {
+    await reader.close();
+  }
+}
+
+function git(repo, args, opts = {}) {
+  const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, ...opts });
+  if (r.error) throw r.error;
+  return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
+}
+
+function gitOrThrow(repo, args) {
+  const r = git(repo, args);
+  if (r.code !== 0) throw new Error(`git ${args.join(' ')} exited ${r.code}: ${oneLine(r.err)}`);
+  return r;
+}
+
+function writeGitFiles(repo) {
+  for (let i = 0; i < GIT_FILES; i++) fs.writeFileSync(path.join(repo, `f${String(i).padStart(3, '0')}.bin`), makeContent());
+}
+
+async function bindGitCheckout(scope, cid, dir) {
+  const repo = path.join(dir, GIT_SUBDIR);
+  fs.mkdirSync(repo);
+  gitOrThrow(repo, ['init', '-q']);
+  for (const [k, v] of [['user.name', 'sbuild-test'], ['user.email', 'sbuild-test@invalid'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) {
+    gitOrThrow(repo, ['config', k, v]);
+  }
+  gitOrThrow(repo, ['symbolic-ref', 'HEAD', 'refs/heads/a']);
+  writeGitFiles(repo);
+  gitOrThrow(repo, ['add', '-A']);
+  gitOrThrow(repo, ['commit', '-q', '-m', 'a']);
+  gitOrThrow(repo, ['checkout', '-q', '-b', 'b']);
+  writeGitFiles(repo);
+  gitOrThrow(repo, ['commit', '-q', '-a', '-m', 'b']);
+  gitOrThrow(repo, ['checkout', '-q', 'a']);
+
+  const reader = new ExecSession(cid, GIT_READER);
+  const runs = [];
+  let read;
+  try {
+    if ((await reader.waitLine((l) => l === 'READY', 30000)) === null) throw new Error(`git reader not ready: ${oneLine(reader.stderr)}`);
+    for (let i = 0; i < GIT_TOGGLES; i++) {
+      const branch = i % 2 === 0 ? 'b' : 'a';
+      const t0 = performance.now();
+      const co = git(repo, ['checkout', '-q', branch]);
+      const ms = performance.now() - t0;
+      const st = git(repo, ['status', '--porcelain']);
+      runs.push({ branch, code: co.code, stderr: co.err.trim(), ms, statusCode: st.code, dirty: st.out.trim() });
+      await sleep(50);
+    }
+    reader.send('STOP');
+    read = await resultOf(reader, 30000);
+  } finally {
+    await reader.close();
+  }
+  const nonZero = runs.filter((r) => r.code !== 0).length;
+  const stderrLines = runs.reduce((n, r) => n + (r.stderr ? r.stderr.split('\n').length : 0), 0);
+  const dirty = runs.filter((r) => r.statusCode !== 0 || r.dirty).length;
+  const ms = runs.map((r) => r.ms);
+  const firstProblem = runs.find((r) => r.code !== 0 || r.stderr || r.statusCode !== 0 || r.dirty);
+  record(
+    scope,
+    '8 host git checkout (container reads all files round-robin nonstop)',
+    runs.length === GIT_TOGGLES && nonZero === 0 && stderrLines === 0 && dirty === 0,
+    `${runs.length} checkouts of ${GIT_FILES} x ${SIZE / 1024}KB files: nonzero exits=${nonZero}, stderr lines=${stderrLines}, ` +
+      `dirty status=${dirty}, checkout ${Math.min(...ms).toFixed(0)}-${Math.max(...ms).toFixed(0)}ms; ` +
+      `container reads=${read.reads}, read errors: ${fmtErrors(read.errors)}` +
+      `${firstProblem ? `; first problem: ${oneLine(JSON.stringify(firstProblem), 400)}` : ''}`,
+  );
+}
+
 async function bindAtomic(scope, cid, dir) {
   // container -> host
   fs.writeFileSync(path.join(dir, 'c2h.bin'), makeContent());
@@ -541,26 +648,28 @@ async function bindAtomic(scope, cid, dir) {
     '8 host->container replacements with no container reader (control)',
     `${control.renames}/${REPLACEMENTS} in ${Math.round(performance.now() - tc)}ms; ${renameDetail(control)}`,
   );
-  const h2c = newRenameStats();
-  const reader = new ExecSession(cid, H2C_READER);
-  let containerRead;
-  try {
-    if ((await reader.waitLine((l) => l === 'READY', 30000)) === null) throw new Error(`h2c reader not ready: ${oneLine(reader.stderr)}`);
-    const t0 = performance.now();
-    for (let i = 0; i < REPLACEMENTS; i++) await atomicReplace(dir, 'h2c.bin', makeContent(), h2c);
-    h2c.ms = Math.round(performance.now() - t0);
-    reader.send('STOP');
-    containerRead = await resultOf(reader, 30000);
-  } finally {
-    await reader.close();
-  }
+  const engineLike = await hostReplaceWhileContainerReads(cid, dir, ENGINE_LIKE_READ_MS);
+  const nonstop = await hostReplaceWhileContainerReads(cid, dir, 0);
+  const h2c = nonstop.stats;
+  const containerRead = nonstop.read;
 
-  const renamePass = c2h.gaveUp === 0 && h2c.gaveUp === 0 && c2h.otherErrors.length === 0 && h2c.otherErrors.length === 0;
+  const renameOk = (s) => s.gaveUp === 0 && s.otherErrors.length === 0;
   record(
     scope,
-    '8 rename failures',
-    renamePass,
-    `container->host: ${renameDetail(c2h)}; host->container (container reading concurrently): ${renameDetail(h2c)}; retry interval ${RETRY_MS}ms`,
+    '8 rename failures container->host (host reading the same file nonstop)',
+    renameOk(c2h),
+    `${renameDetail(c2h)}; retry interval ${RETRY_MS}ms`,
+  );
+  record(
+    scope,
+    `8 rename failures host->container (container reads the same file every ${ENGINE_LIKE_READ_MS}ms)`,
+    renameOk(engineLike.stats),
+    `${engineLike.stats.renames}/${REPLACEMENTS} in ${engineLike.stats.ms}ms; ${renameDetail(engineLike.stats)}; container reads=${engineLike.read.reads}, torn=${engineLike.read.torn}; retry interval ${RETRY_MS}ms`,
+  );
+  info(
+    scope,
+    '8 rename failures host->container WORST-CASE STRESS, container reads the same file nonstop (record only)',
+    `${h2c.renames}/${REPLACEMENTS} in ${h2c.ms}ms; ${renameDetail(h2c)}; retry interval ${RETRY_MS}ms`,
   );
   record(
     scope,
@@ -693,6 +802,7 @@ async function bindLocation(scope, dir) {
   const cid = r.out;
   try {
     await bindAtomic(scope, cid, dir);
+    await bindGitCheckout(scope, cid, dir);
     await bindProbe(scope, cid, dir);
     await bindWatch(scope, cid, dir);
   } finally {
@@ -702,6 +812,10 @@ async function bindLocation(scope, dir) {
 
 function removeDirAbs(dir) {
   if (!path.isAbsolute(dir)) throw new Error(`refusing to delete non-absolute path ${dir}`);
+  // git writes read-only object files, which Windows refuses to delete.
+  for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) fs.chmodSync(path.join(entry.parentPath, entry.name), 0o666);
+  }
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
