@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, InvalidServerUrlError, NetworkError, ServerClient } from '../src/index.js';
 
 interface Recorded {
@@ -196,6 +196,73 @@ describe('ServerClient', () => {
     for (const e of [revoked, limited, bad, odd] as ApiError[]) {
       const text = `${e.message} ${String(e)} ${e.stack}`;
       for (const secret of [token, 'secret-password', '654321', srv.url]) expect(text).not.toContain(secret);
+    }
+  });
+
+  test('a redirect is never followed and becomes NetworkError', async () => {
+    const elsewhere = await fakeServer(() => ({ status: 200, body: { accessToken: 'a', refreshToken: 'r' } }));
+    for (const status of [301, 302, 303, 307, 308]) {
+      const srv = await fakeServer((r) => ({ status, headers: { location: `${elsewhere.url}${r.url}` } }));
+      const client = new ServerClient(srv.url);
+      await expect(client.login('dev@test.local', 'pw', '123456'), String(status)).rejects.toBeInstanceOf(NetworkError);
+      await expect(client.logout('refresh-token'), String(status)).rejects.toBeInstanceOf(NetworkError);
+      await expect(client.currentKeys('session-token'), String(status)).rejects.toBeInstanceOf(NetworkError);
+      expect(srv.requests).toHaveLength(3);
+    }
+    expect(elsewhere.requests).toEqual([]);
+  });
+
+  test('malformed success responses are BAD_RESPONSE with the actual status', async () => {
+    const short = randomBytes(16).toString('base64');
+    const good = randomBytes(32).toString('base64');
+    const srv = await fakeServer((r) => {
+      switch (`${r.method} ${r.url}`) {
+        case 'GET /edit-sessions/current/keys':
+          return { status: 200, body: { dek: { version: 1, key: short }, nameKey: good } };
+        case 'GET /edit-sessions/current/keys/1':
+          return { status: 200, body: { version: 1, key: good } };
+        case 'POST /edit-sessions/current/heartbeat':
+          return { status: 200, body: { status: 'active' } };
+        case 'POST /projects/p/edit-sessions':
+          return { status: 201, body: { token: 't', expiresAt: 'x', expiresInSec: 'soon' } };
+        case 'POST /auth/login':
+          return { status: 200, body: ['not', 'an', 'object'] };
+        default:
+          return { status: 404 };
+      }
+    });
+    const client = new ServerClient(srv.url);
+    const cases: [string, () => Promise<unknown>, number][] = [
+      ['short key', () => client.currentKeys('t'), 200],
+      ['missing status', () => client.keyVersion('t', 1), 200],
+      ['heartbeat shape', () => client.heartbeat('t'), 200],
+      ['issue shape', () => client.issueEditSession('a', 'p', 'c'), 201],
+      ['array body', () => client.login('e', 'p', '1'), 200],
+    ];
+    for (const [label, call, status] of cases) {
+      const err = await call().catch((e: unknown) => e);
+      expect(err, label).toBeInstanceOf(ApiError);
+      expect(err, label).toMatchObject({ status, code: 'BAD_RESPONSE' });
+    }
+  });
+
+  test('a bad nameKey zeroes the DEK that was already decoded', async () => {
+    const dek = randomBytes(32).toString('base64');
+    const srv = await fakeServer(() => ({
+      status: 200,
+      body: { dek: { version: 1, key: dek }, nameKey: randomBytes(8).toString('base64') },
+    }));
+    const from = vi.spyOn(Buffer, 'from');
+    try {
+      const err = await new ServerClient(srv.url).currentKeys('t').catch((e: unknown) => e);
+      expect(err).toMatchObject({ status: 200, code: 'BAD_RESPONSE' });
+      const decoded = from.mock.results.filter((_, i) => from.mock.calls[i]![0] === dek);
+      expect(decoded).toHaveLength(1);
+      const key = decoded[0]!.value as Buffer;
+      expect(key).toHaveLength(32);
+      expect(key.every((b) => b === 0)).toBe(true);
+    } finally {
+      from.mockRestore();
     }
   });
 

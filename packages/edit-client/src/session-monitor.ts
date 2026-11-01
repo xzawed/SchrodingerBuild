@@ -56,10 +56,11 @@ export class SessionMonitor {
     this.#unreachableMs = p.unreachableMs ?? 270_000;
   }
 
-  start(first: HeartbeatStatus): void {
+  // obtainedAt: a clock reading taken before the request that produced `first`.
+  start(first: HeartbeatStatus, obtainedAt?: number): void {
     if (this.#running || this.#stopped) return;
     this.#running = true;
-    this.#armDeadlines(first, this.#clock.now());
+    this.#armDeadlines(first, obtainedAt ?? this.#clock.now());
     this.#scheduleInterval();
   }
 
@@ -147,6 +148,8 @@ export class SessionMonitor {
 
   #emit<T>(cbs: ((v: T) => void)[], value: T): void {
     for (const cb of cbs) {
+      // A subscriber may call stop(); nothing is delivered after that.
+      if (!this.#running) return;
       try {
         cb(value);
       } catch {

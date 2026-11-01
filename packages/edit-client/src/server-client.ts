@@ -57,6 +57,11 @@ interface RequestSpec {
   body?: Json;
 }
 
+interface Reply {
+  body: Json;
+  bad: () => ApiError;
+}
+
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isString = (v: unknown): v is string => typeof v === 'string';
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
@@ -87,9 +92,13 @@ export class ServerClient {
   }
 
   async login(email: string, password: string, totp: string): Promise<{ accessToken: string; refreshToken: string }> {
-    const name = 'login';
-    const body = await this.#request({ name, method: 'POST', path: '/auth/login', body: { email, password, totp } });
-    if (!isString(body.accessToken) || !isString(body.refreshToken)) throw badResponse(name);
+    const { body, bad } = await this.#request({
+      name: 'login',
+      method: 'POST',
+      path: '/auth/login',
+      body: { email, password, totp },
+    });
+    if (!isString(body.accessToken) || !isString(body.refreshToken)) throw bad();
     return { accessToken: body.accessToken, refreshToken: body.refreshToken };
   }
 
@@ -98,53 +107,59 @@ export class ServerClient {
   }
 
   async issueEditSession(accessToken: string, projectId: string, cloneId: string): Promise<IssuedSession> {
-    const name = 'issueEditSession';
-    const body = await this.#request({
-      name,
+    const { body, bad } = await this.#request({
+      name: 'issueEditSession',
       method: 'POST',
       path: `/projects/${encodeURIComponent(projectId)}/edit-sessions`,
       bearer: accessToken,
       body: { cloneId },
     });
-    if (!isString(body.token) || !isString(body.expiresAt) || !isCount(body.expiresInSec)) throw badResponse(name);
-    const { dek, nameKey } = decodeKeySet(name, body);
+    if (!isString(body.token) || !isString(body.expiresAt) || !isCount(body.expiresInSec)) throw bad();
+    const { dek, nameKey } = decodeKeySet(body, bad);
     return { token: body.token, expiresAt: body.expiresAt, expiresInSec: body.expiresInSec, dek, nameKey };
   }
 
   async heartbeat(token: string): Promise<HeartbeatStatus> {
-    const name = 'heartbeat';
-    const body = await this.#request({ name, method: 'POST', path: '/edit-sessions/current/heartbeat', bearer: token });
+    const { body, bad } = await this.#request({
+      name: 'heartbeat',
+      method: 'POST',
+      path: '/edit-sessions/current/heartbeat',
+      bearer: token,
+    });
     const { expiresAt, expiresInSec, activeVersion, rekeyRequired } = body;
     if (!isString(expiresAt) || !isCount(expiresInSec) || !isCount(activeVersion) || typeof rekeyRequired !== 'boolean') {
-      throw badResponse(name);
+      throw bad();
     }
     return { expiresAt, expiresInSec, activeVersion, rekeyRequired };
   }
 
   async currentKeys(token: string): Promise<{ dek: { version: number; key: Buffer }; nameKey: Buffer }> {
-    const name = 'currentKeys';
-    const body = await this.#request({ name, method: 'GET', path: '/edit-sessions/current/keys', bearer: token });
-    return decodeKeySet(name, body);
+    const { body, bad } = await this.#request({
+      name: 'currentKeys',
+      method: 'GET',
+      path: '/edit-sessions/current/keys',
+      bearer: token,
+    });
+    return decodeKeySet(body, bad);
   }
 
   async keyVersion(token: string, version: number): Promise<{ version: number; key: Buffer; status: string }> {
-    const name = 'keyVersion';
     if (!Number.isInteger(version) || version < 1) throw new RangeError('key version must be a positive integer');
-    const body = await this.#request({
-      name,
+    const { body, bad } = await this.#request({
+      name: 'keyVersion',
       method: 'GET',
       path: `/edit-sessions/current/keys/${version}`,
       bearer: token,
     });
-    if (!isCount(body.version) || !isString(body.status)) throw badResponse(name);
-    return { version: body.version, key: decodeKey(name, body.key), status: body.status };
+    if (!isCount(body.version) || !isString(body.status)) throw bad();
+    return { version: body.version, key: decodeKey(body.key, bad), status: body.status };
   }
 
   async endEditSession(token: string): Promise<void> {
     await this.#request({ name: 'endEditSession', method: 'DELETE', path: '/edit-sessions/current', bearer: token });
   }
 
-  async #request(spec: RequestSpec): Promise<Json> {
+  async #request(spec: RequestSpec): Promise<Reply> {
     const headers: Record<string, string> = { 'x-schrodinger-client': 'extension' };
     if (spec.bearer !== undefined) headers.authorization = `Bearer ${spec.bearer}`;
     // Fastify rejects an empty body sent as application/json, so the header goes only with a body.
@@ -157,6 +172,8 @@ export class ServerClient {
         method: spec.method,
         headers,
         ...(spec.body !== undefined && { body: JSON.stringify(spec.body) }),
+        // A followed redirect would resend credentials to a URL that normalizeBaseUrl never checked.
+        redirect: 'error',
         signal: AbortSignal.timeout(this.#timeoutMs),
       });
       text = await res.text();
@@ -176,36 +193,34 @@ export class ServerClient {
       const code = isString(error) && ERROR_CODE.test(error) ? error : `HTTP_${res.status}`;
       throw new ApiError(spec.name, res.status, code, parseRetryAfter(res.headers.get('retry-after')));
     }
-    if (res.status === 204) return {};
-    if (!isObject(parsed)) throw badResponse(spec.name, res.status);
-    return parsed;
+    const status = res.status;
+    const bad = () => new ApiError(spec.name, status, 'BAD_RESPONSE');
+    if (status === 204) return { body: {}, bad };
+    if (!isObject(parsed)) throw bad();
+    return { body: parsed, bad };
   }
-}
-
-function badResponse(method: string, status = 200): ApiError {
-  return new ApiError(method, status, 'BAD_RESPONSE');
 }
 
 function parseRetryAfter(header: string | null): number | undefined {
   return header !== null && /^\d{1,9}$/.test(header.trim()) ? Number(header.trim()) : undefined;
 }
 
-function decodeKey(method: string, value: unknown): Buffer {
-  if (!isString(value)) throw badResponse(method);
+function decodeKey(value: unknown, bad: () => ApiError): Buffer {
+  if (!isString(value)) throw bad();
   const key = Buffer.from(value, 'base64');
   if (key.length !== KEY_BYTES) {
     key.fill(0);
-    throw badResponse(method);
+    throw bad();
   }
   return key;
 }
 
-function decodeKeySet(method: string, body: Json): { dek: { version: number; key: Buffer }; nameKey: Buffer } {
+function decodeKeySet(body: Json, bad: () => ApiError): { dek: { version: number; key: Buffer }; nameKey: Buffer } {
   const dek = body.dek;
-  if (!isObject(dek) || !isCount(dek.version)) throw badResponse(method);
-  const dekKey = decodeKey(method, dek.key);
+  if (!isObject(dek) || !isCount(dek.version)) throw bad();
+  const dekKey = decodeKey(dek.key, bad);
   try {
-    return { dek: { version: dek.version, key: dekKey }, nameKey: decodeKey(method, body.nameKey) };
+    return { dek: { version: dek.version, key: dekKey }, nameKey: decodeKey(body.nameKey, bad) };
   } catch (err) {
     dekKey.fill(0);
     throw err;

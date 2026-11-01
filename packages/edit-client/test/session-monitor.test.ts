@@ -237,6 +237,74 @@ describe('SessionMonitor', () => {
     expect(m.clock.pending).toBe(0);
   });
 
+  test('start counts expiry from obtainedAt when given', async () => {
+    const m = setup(() => Promise.reject(new NetworkError('heartbeat')));
+    m.clock.t = 10_000;
+    m.monitor.start(status(100), 0);
+    expect(m.monitor.remainingSec()).toBe(90);
+    await m.clock.advance(89_999);
+    expect(m.ends).toEqual([]);
+    await m.clock.advance(1);
+    expect(m.ends).toEqual([{ reason: 'expired', code: undefined, at: 100_000 }]);
+
+    const late = setup(() => Promise.reject(new NetworkError('heartbeat')));
+    late.clock.t = 10_000;
+    late.monitor.start(status(100));
+    expect(late.monitor.remainingSec()).toBe(100);
+  });
+
+  test('a subscriber that stops the monitor from onStatus gets no later events', async () => {
+    const m = setup(async () => status());
+    const fresh = new SessionMonitor({ heartbeat: m.hb, clock: m.clock });
+    const seen: string[] = [];
+    fresh.onStatus(() => {
+      seen.push('status');
+      fresh.stop();
+    });
+    fresh.onStatus(() => seen.push('status:second'));
+    fresh.onConnection(() => seen.push('connection'));
+    fresh.onEnd(() => seen.push('end'));
+    fresh.start(status());
+    await m.clock.advance(300_000);
+    expect(seen).toEqual(['status']);
+    expect(m.hb).toHaveBeenCalledTimes(1);
+    expect(m.clock.pending).toBe(0);
+  });
+
+  test('stop() during an in-flight heartbeat then a late answer emits nothing and leaves no timers', async () => {
+    const late: [string, (settle: { ok: (s: HeartbeatStatus) => void; fail: (e: unknown) => void }) => void][] = [
+      ['success', (p) => p.ok(status())],
+      ['revoked', (p) => p.fail(new ApiError('heartbeat', 401, 'EDIT_SESSION_REVOKED'))],
+    ];
+    for (const [label, answer] of late) {
+      let pending!: { ok: (s: HeartbeatStatus) => void; fail: (e: unknown) => void };
+      const m = setup(() => new Promise<HeartbeatStatus>((ok, fail) => (pending = { ok, fail })));
+      m.monitor.start(status());
+      await m.clock.advance(30_000);
+      expect(m.hb, label).toHaveBeenCalledTimes(1);
+      m.monitor.stop();
+      answer(pending);
+      await settle();
+      expect(m.statuses, label).toEqual([]);
+      expect(m.connections, label).toEqual([]);
+      expect(m.ends, label).toEqual([]);
+      expect(m.clock.pending, label).toBe(0);
+    }
+  });
+
+  test('a revoked answer after the expiry deadline fired does not end twice', async () => {
+    let fail!: (e: unknown) => void;
+    const m = setup(() => new Promise<HeartbeatStatus>((_, f) => (fail = f)));
+    m.monitor.start(status(40));
+    await m.clock.advance(40_000);
+    expect(m.ends).toEqual([{ reason: 'expired', code: undefined, at: 40_000 }]);
+    fail(new ApiError('heartbeat', 401, 'EDIT_SESSION_REVOKED'));
+    await settle();
+    expect(m.ends).toEqual([{ reason: 'expired', code: undefined, at: 40_000 }]);
+    expect(m.connections).toEqual([]);
+    expect(m.clock.pending).toBe(0);
+  });
+
   test('a heartbeat that never settles still ends with unreachable at 270 s', async () => {
     const m = setup(() => new Promise<HeartbeatStatus>(() => {}));
     m.monitor.start(status());
