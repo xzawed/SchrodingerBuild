@@ -301,7 +301,7 @@ describe('KeyService', () => {
         result: 'ok',
         ip: null,
         client: null,
-        detail: { masterKeyId: second.id, rewrapped: 1, via: 'scheduler' },
+        detail: { masterKeyId: second.id, rewrapped: 1, nameKeysRewrapped: 0, via: 'scheduler' },
       },
     ]);
     const { rows } = await db.pool.query<{ raw: string }>(`SELECT string_agg(detail::text, ' ') AS raw FROM audit_log`);
@@ -322,7 +322,7 @@ describe('KeyService', () => {
         result: 'ok',
         ip: actor.ip,
         client: actor.client,
-        detail: { masterKeyId, rewrapped, via: 'admin' },
+        detail: { masterKeyId, rewrapped, nameKeysRewrapped: 0, via: 'admin' },
       },
     ]);
 

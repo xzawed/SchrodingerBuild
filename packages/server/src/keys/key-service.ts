@@ -385,7 +385,15 @@ export class KeyService {
         }
       }
       const result = { masterKeyId: newMaster.id, rewrapped: rows.length };
-      await this.#audit.record({ ...actor, action: 'master_key.rotate', result: 'ok', detail: { ...result, via } }, c);
+      await this.#audit.record(
+        {
+          ...actor,
+          action: 'master_key.rotate',
+          result: 'ok',
+          detail: { ...result, nameKeysRewrapped: nameRows.length, via },
+        },
+        c,
+      );
       return result;
     } finally {
       zeroize(oldMaster.key);

@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AuditEntry } from '../../audit/audit-service.js';
 import type { AppDeps } from '../../deps.js';
-import { EditSessionError } from '../../edit-sessions/edit-session-service.js';
+import { EditSessionError, type EditSessionStatus } from '../../edit-sessions/edit-session-service.js';
 import { KeyDestroyedError, KeyNotFoundError, type ProjectKey } from '../../keys/key-service.js';
 import { ProjectAccessDeniedError } from '../../projects/project-service.js';
 import { requestMeta, validateEditSession } from '../auth-plugin.js';
@@ -34,9 +34,9 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
 
   // Keys are read before the session is checked again, so a disable or member removal that
   // commits in between is seen by the second check: the same reasoning as fetchKey in projects.ts.
-  async function releaseKeys(req: FastifyRequest, keys: Buffer[]): Promise<void> {
+  async function releaseKeys(req: FastifyRequest, keys: Buffer[]): Promise<EditSessionStatus> {
     try {
-      await validateEditSession(req, editSessionService, audit);
+      return await validateEditSession(req, editSessionService, audit);
     } catch (err) {
       for (const k of keys) zeroize(k);
       throw err;
@@ -73,6 +73,12 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
         await record('edit_session.issue', 'denied', { reason: err.code.toLowerCase() });
         throw forbidden();
       });
+      // A rotation that committed after the key read would leave the client on a readonly DEK.
+      if (status.activeVersion !== dek.version) {
+        zeroize(dek.key);
+        dek = undefined;
+        dek = await keyService.getActiveProjectKey(id);
+      }
       await record('edit_session.issue', 'ok', { editSessionId: session.id, cloneId, version: dek.version });
       await record('key.fetch', 'ok', { version: dek.version, nameKey: true, via: 'edit_session' });
       return reply.code(201).send({
@@ -105,15 +111,21 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
   app.get('/edit-sessions/current/keys', sessionOpts, async (req, reply) => {
     void reply.header('cache-control', 'no-store');
     const { projectId } = req.editSession!;
-    const dek = await keyService.getActiveProjectKey(projectId);
+    let dek: ProjectKey | undefined = await keyService.getActiveProjectKey(projectId);
     let nameKey: Buffer | undefined;
     try {
       nameKey = await keyService.getNameKey(projectId);
-      await releaseKeys(req, [dek.key, nameKey]);
+      const status = await releaseKeys(req, [dek.key, nameKey]);
+      // A rotation that committed after the key read would leave the client on a readonly DEK.
+      if (status.activeVersion !== dek.version) {
+        zeroize(dek.key);
+        dek = undefined;
+        dek = await keyService.getActiveProjectKey(projectId);
+      }
       await sessionAudit(req, 'key.fetch')('ok', { version: dek.version, nameKey: true, via: 'edit_session' });
       return { dek: { version: dek.version, key: b64(dek.key) }, nameKey: b64(nameKey) };
     } finally {
-      zeroize(dek.key);
+      if (dek) zeroize(dek.key);
       if (nameKey) zeroize(nameKey);
     }
   });

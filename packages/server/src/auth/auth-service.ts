@@ -42,6 +42,11 @@ export interface RequestMeta {
   client?: string;
 }
 
+export interface RevokedSessions {
+  revoked: number;
+  editSessionsRevoked: number;
+}
+
 type Role = AccessClaims['role'];
 
 interface LoginUserRow {
@@ -236,8 +241,9 @@ export class AuthService {
     });
   }
 
-  async revokeAllSessions(userId: string, client?: pg.PoolClient): Promise<number> {
-    const run = async (c: pg.PoolClient): Promise<number> => {
+  // `revoked` counts live refresh tokens.
+  async revokeAllSessions(userId: string, client?: pg.PoolClient): Promise<RevokedSessions> {
+    const run = async (c: pg.PoolClient): Promise<RevokedSessions> => {
       await lockUserSessions(c, userId);
       const { rows } = await c.query<{ live: boolean }>(
         `UPDATE refresh_tokens SET revoked_at = now()
@@ -245,8 +251,8 @@ export class AuthService {
           RETURNING (used_at IS NULL AND expires_at > now()) AS live`,
         [userId],
       );
-      await revokeEditSessions(c, userId, { reason: 'sessions_revoked' });
-      return rows.filter((r) => r.live).length;
+      const editSessionsRevoked = await revokeEditSessions(c, userId, { reason: 'sessions_revoked' });
+      return { revoked: rows.filter((r) => r.live).length, editSessionsRevoked };
     };
     return client ? run(client) : withTx(this.#pool, run);
   }

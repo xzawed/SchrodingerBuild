@@ -272,6 +272,40 @@ describe('HTTP edit sessions', () => {
     expect(body.dek.key).toBe((await f.t.deps.keyService.getProjectKey(f.projectId, 2)).key.toString('base64'));
   });
 
+  // The DEK is read before the session is checked again; a rotation that commits in between must
+  // not hand out the previous version as the one to save with.
+  function rotateAfterFirstRead(f: Fixture) {
+    const keys = f.t.deps.keyService;
+    const original = keys.getActiveProjectKey.bind(keys);
+    return vi.spyOn(keys, 'getActiveProjectKey').mockImplementationOnce(async (projectId) => {
+      const key = await original(projectId);
+      await f.t.deps.projectService.rotateKey(projectId);
+      return key;
+    });
+  }
+
+  test('issue returns the DEK rotated in while it was being issued', async () => {
+    const f = await setup();
+    const spy = rotateAfterFirstRead(f);
+    const body = await issue(f);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(body.dek.version).toBe(2);
+    expect(body.dek.key).toBe((await f.t.deps.keyService.getProjectKey(f.projectId, 2)).key.toString('base64'));
+  });
+
+  test('GET keys returns the DEK rotated in while it was being read', async () => {
+    const f = await setup();
+    const s = await issue(f);
+    const spy = rotateAfterFirstRead(f);
+    const res = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys', headers: bearer(s.token) });
+    expect(res.statusCode).toBe(200);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(res.json().dek).toEqual({
+      version: 2,
+      key: (await f.t.deps.keyService.getProjectKey(f.projectId, 2)).key.toString('base64'),
+    });
+  });
+
   test('GET keys by version gives 404 for unknown and 410 for destroyed versions', async () => {
     const f = await setup();
     const s = await issue(f);

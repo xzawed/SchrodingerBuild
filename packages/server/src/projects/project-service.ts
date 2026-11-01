@@ -142,14 +142,14 @@ export class ProjectService {
         userId,
       ]);
       if (rowCount === 0) throw new MemberNotFoundError(`user ${userId} is not a member of project ${projectId}`);
-      await this.#audit.record(
-        { ...actor, projectId, action: 'member.remove', result: 'ok', detail: { memberId: userId } },
-        c,
-      );
       const newVersion = await this.#rotate(c, projectId, actor, { reason: 'member_removed', memberId: userId });
       // Sessions lock after the master and project locks #rotate took (lock order).
       await lockUserSessions(c, userId);
-      await revokeEditSessions(c, userId, { projectId, reason: 'member_removed' });
+      const editSessionsRevoked = await revokeEditSessions(c, userId, { projectId, reason: 'member_removed' });
+      await this.#audit.record(
+        { ...actor, projectId, action: 'member.remove', result: 'ok', detail: { memberId: userId, editSessionsRevoked } },
+        c,
+      );
       return { newVersion };
     });
   }

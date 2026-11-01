@@ -409,7 +409,7 @@ describe('AuthService', () => {
     );
 
     expect(rotation.status).toBe('fulfilled');
-    expect(revoked).toEqual({ status: 'fulfilled', value: 1 });
+    expect(revoked).toEqual({ status: 'fulfilled', value: { revoked: 1, editSessionsRevoked: 0 } });
     expect(await liveTokens('user_id', user.id)).toBe(0);
   });
 
@@ -466,10 +466,10 @@ describe('AuthService', () => {
     const b = await auth.login({ email: 'admin@x.com', password: PASSWORD, totp: totpCode(user.secret) }, {});
     const c = await auth.login({ email: 'dev@x.com', password: PASSWORD, totp: totpCode(other.secret) }, {});
 
-    expect(await auth.revokeAllSessions(user.id)).toBe(2);
+    expect(await auth.revokeAllSessions(user.id)).toEqual({ revoked: 2, editSessionsRevoked: 0 });
     await expect(auth.refresh(b.refreshToken, {})).rejects.toMatchObject({ code: 'INVALID_TOKEN' });
     await expect(auth.refresh(c.refreshToken, {})).resolves.toBeDefined();
-    expect(await auth.revokeAllSessions(user.id)).toBe(0);
+    expect(await auth.revokeAllSessions(user.id)).toEqual({ revoked: 0, editSessionsRevoked: 0 });
   });
 
   test('audit records failed login without password in detail', async () => {

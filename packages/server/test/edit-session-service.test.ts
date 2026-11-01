@@ -123,6 +123,11 @@ describe('EditSessionService', () => {
     const removed = await issue(member.id);
     await t.deps.projectService.removeMember(projectId, member.id);
     await expectCode(removed.token, 'NOT_MEMBER');
+    const { rows: removals } = await t.deps.pool.query(
+      `SELECT detail FROM audit_log WHERE action = 'member.remove' AND detail->>'memberId' = $1`,
+      [member.id],
+    );
+    expect(removals).toEqual([{ detail: { memberId: member.id, editSessionsRevoked: 1 } }]);
 
     const err = await sessions().validate(removed.token).catch((e: unknown) => e);
     expect(err).toMatchObject({ userId: member.id, projectId });
@@ -137,7 +142,7 @@ describe('EditSessionService', () => {
     await t.deps.projectService.addMember(projectId, other.id);
     const untouched = await issue(other.id);
 
-    await t.deps.authService.revokeAllSessions(user.id);
+    expect(await t.deps.authService.revokeAllSessions(user.id)).toEqual({ revoked: 0, editSessionsRevoked: 2 });
 
     for (const s of [a, b]) {
       expect(await sessionRow(s.session.id)).toEqual({ revoked_at: expect.any(Date), revoke_reason: 'sessions_revoked' });
@@ -205,7 +210,7 @@ describe('EditSessionService', () => {
   test('an issue committed before revokeAllSessions is revoked by it', async () => {
     const hold = await t.deps.pool.connect();
     let issued: Promise<Awaited<ReturnType<typeof issue>>> | undefined;
-    let revoked: Promise<number> | undefined;
+    let revoked: Promise<unknown> | undefined;
     try {
       await hold.query('BEGIN');
       await hold.query(`SELECT pg_advisory_xact_lock(hashtextextended('refresh-user:' || $1, 0))`, [user.id]);

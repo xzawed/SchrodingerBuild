@@ -141,8 +141,8 @@ describe('ProjectService', () => {
       { version: 2, status: 'active' },
     ]);
     expect((await auditActions(project)).slice(-2)).toEqual([
-      { action: 'member.remove', result: 'ok', detail: { memberId: user } },
       { action: 'dek.rotate', result: 'ok', detail: { version: 2, reason: 'member_removed', memberId: user } },
+      { action: 'member.remove', result: 'ok', detail: { memberId: user, editSessionsRevoked: 0 } },
     ]);
   });
 

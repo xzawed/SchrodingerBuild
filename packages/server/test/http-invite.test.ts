@@ -465,7 +465,7 @@ describe('HTTP invite flow', () => {
     expect(resets.rows).toEqual([{ user_id: f.admin.id, detail: { kind: 'all', targetUserId: dev.id } }]);
     const revokes = await f.t.deps.pool.query(`SELECT user_id, result, detail FROM audit_log WHERE action = 'session.revoke'`);
     expect(revokes.rows).toEqual([
-      { user_id: f.admin.id, result: 'ok', detail: { targetUserId: dev.id, revoked: 1, reason: 'reinvite' } },
+      { user_id: f.admin.id, result: 'ok', detail: { targetUserId: dev.id, revoked: 1, editSessionsRevoked: 0, reason: 'reinvite' } },
     ]);
     const invalidations = await f.t.deps.pool.query(
       `SELECT user_id, detail FROM audit_log WHERE action = 'link.invalidate' ORDER BY detail->>'purpose'`,

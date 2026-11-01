@@ -21,7 +21,7 @@
 - 액세스 토큰은 현재 루트 키에서 HKDF-SHA256(`access-token-v1`)으로 뽑은 키의 HS256 JWT다. `sub`는 사용자 id, `role`은 `admin` 또는 `developer`다. 다만 요청마다 DB에서 사용자를 다시 읽어 권한은 DB의 `role`로 판단하고, 사용자가 없으면 `401 INVALID_TOKEN`, 비활성이면 `401 USER_DISABLED`다. 루트 키를 바꾸면 이미 발급한 액세스 토큰은 즉시 무효다. 리프레시 토큰은 랜덤 32바이트(base64url)이고 DB에는 SHA-256만 있으므로, 루트 키 교체 후에도 유효 기간 안이면 `POST /auth/refresh`로 새 액세스 토큰을 받는다.
 - 리프레시 토큰의 만료는 로그인 때 DB 시각부터 `REFRESH_TOKEN_TTL_SEC`(기본 8시간)이다. 갱신은 그 시각을 늘리지 않고, 방금 쓴 토큰의 `expires_at`을 새 토큰에 복사한다.
 - 한 번 쓴 리프레시 토큰을 다시 내면 `401 REFRESH_REUSED`이고, 그 가족 전체가 폐기된다. 그 뒤에는 그 가족의 가장 최근 토큰도 `REFRESH_REUSED`다. 로그아웃이나 관리자 세션 폐기로 폐기된 토큰을 다시 내면 `401 INVALID_TOKEN`이다.
-- 세션 폐기(관리자 `sessions/revoke`, 초기화, 초대 재발급, 비활성화)는 리프레시 토큰만 폐기한다. 이미 발급된 액세스 토큰은 만료(`ACCESS_TOKEN_TTL_SEC`, 기본 15분)까지 쓸 수 있다. 비활성화만은 위의 사용자 재조회 때문에 액세스 토큰도 즉시 `USER_DISABLED`가 된다.
+- 세션 폐기(관리자 `sessions/revoke`, 초기화, 초대 재발급, 비활성화)는 그 사용자의 리프레시 토큰과 편집 세션을 모두 폐기한다. 감사 `detail`에는 `revoked`(아직 쓸 수 있던 리프레시 토큰 수)와 `editSessionsRevoked`가 남는다. 이미 발급된 액세스 토큰은 만료(`ACCESS_TOKEN_TTL_SEC`, 기본 15분)까지 쓸 수 있다. 비활성화만은 위의 사용자 재조회 때문에 액세스 토큰도 즉시 `USER_DISABLED`가 된다.
 - 데이터 키를 돌리면 이전 `active`는 `readonly`가 되고 프로젝트에 `rekeyRequired: true`가 선다. 멤버가 `POST /projects/:id/rekey-complete`에 현재 `active` 버전을 보내면 플래그가 내려간다. 서버는 파일이 그 버전으로 다시 암호화됐는지 확인하지 않는다. 버전이 현재 `active`가 아니면 `409 REKEY_STALE`이다. 멤버가 아니면 `403`이다.
 - 마스터 키는 기동 직후와 이후 1시간마다 나이를 본다. `MASTER_KEY_ROTATION_DAYS`(기본 7)보다 오래됐으면 돌리고, 데이터 키와 이름 키의 래핑을 새 마스터 키로 다시 감싼다. 실패한 회전은 로그(`master key rotation failed: ...`)만 남기고 프로세스는 유지된다.
 - `POST /admin/root-key/rewrap` 전에 이전 루트 키를 `ROOT_KEY_PREVIOUS_ID`와 `ROOT_KEY_PREVIOUS`로 함께 넣어야 한다. 아직 그 키로 봉인된 마스터 키·OTP·대기 비밀이 있는데 이전 키 없이 재시작하면 `RootKeyMismatchError`(마스터 키) 또는 `UnknownRootKeyError`(OTP·대기 비밀)로 기동이 거부된다. `.env.example`의 순서를 따른다.
@@ -138,7 +138,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 
 - 발급은 비밀번호+OTP 로그인으로 받은 액세스 토큰만 받는다. 로그인 후 `EDIT_SESSION_LOGIN_MAX_AGE_SEC`(기본 300초)가 지났거나 `/auth/refresh`로 받은 토큰이면 `401 REAUTH_REQUIRED`다. 멤버가 아니거나 프로젝트가 없으면 `403 FORBIDDEN`이다.
 - 편집 세션 토큰 검증 순서와 코드: 모르는 토큰·헤더 없음 `EDIT_SESSION_INVALID` → 계정 비활성 `EDIT_SESSION_USER_DISABLED` → 멤버 아님 `EDIT_SESSION_NOT_MEMBER` → 폐기됨 `EDIT_SESSION_REVOKED` → 만료 `EDIT_SESSION_EXPIRED`. 모두 401이다.
-- 비활성화, 관리자 세션 폐기(`sessions/revoke`), 멤버 제외는 편집 세션도 폐기한다. 에디터 확장은 30초마다 상태 확인을 보내도록 설계돼 있어(확장은 아직 없음) 1분 안에 이를 알게 된다.
+- 비활성화, 관리자 세션 폐기(`sessions/revoke`), 자격 증명 초기화, 초대 재발급, 멤버 제외는 편집 세션도 폐기한다. 멤버 제외는 그 프로젝트의 세션만 폐기하고 `member.remove` 감사 `detail.editSessionsRevoked`에 수를 남긴다. 에디터 확장은 30초마다 상태 확인을 보내도록 설계돼 있어(확장은 아직 없음) 1분 안에 이를 알게 된다.
 - 상태 확인의 `activeVersion`이 가진 버전보다 크면 새 키를 받고, `rekeyRequired`가 `true`면 재암호화한 뒤 `rekey-complete`를 보낸다.
 - 감사: 발급 `edit_session.issue`(ok `{ editSessionId, cloneId, version }`, denied `{ reason }`), 키 반환 `key.fetch`(`detail.via: "edit_session"`), 종료 `edit_session.end`, 토큰 검증 실패 `edit_session.auth`(denied `{ reason, route }`). 정상 상태 확인은 남기지 않는다.
 
@@ -174,7 +174,7 @@ curl -sS http://127.0.0.1:8080/projects \
 | `DELETE` | `/admin/projects/:id/members/:userId` | `{ newVersion }`. 빠지면서 데이터 키가 돈다. 멤버가 아니면 404 |
 | `POST` | `/admin/projects/:id/keys/rotate` | `{ version }` |
 | `POST` | `/admin/projects/:id/keys/:version/destroy` | `204`. `active`는 `409 KEY_ACTIVE`. 이미 파기된 버전도 204(래핑을 지우고 `destroyed`로 둔다) |
-| `POST` | `/admin/master-key/rotate` | `{ rewrapped }` — 다시 감싼 데이터 키 수. 이름 키도 다시 감싸지만 이 수에는 들어가지 않는다 |
+| `POST` | `/admin/master-key/rotate` | `{ rewrapped }` — 다시 감싼 데이터 키 수. 이름 키도 다시 감싸지만 이 수에는 들어가지 않고, 감사 `master_key.rotate`의 `detail.nameKeysRewrapped`에 남는다 |
 | `POST` | `/admin/root-key/rewrap` | `{ rewrapped, resealed, resealedPending }` — 다시 감싼 마스터 키, 다시 봉인한 OTP 비밀, 다시 봉인한 대기 OTP 비밀 수 |
 | `GET` | `/admin/audit` | 쿼리 `limit`(1–1000, 기본 100), `since`(오프셋이 있는 ISO-8601, 그 시각 이후 포함). 최신순. 항목은 `{ id, at, userId?, projectId?, action, result, ip?, client?, detail }` |
 
