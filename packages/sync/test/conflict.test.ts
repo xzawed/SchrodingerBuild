@@ -3,8 +3,9 @@ import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { MAX_NAME_BYTES, encryptPath } from '@sbuild/crypto';
+import { MAX_NAME_BYTES, encryptFile, encryptPath } from '@sbuild/crypto';
 import {
+  OTHER_PROJECT_ID,
   type Pair,
   cleanupAll,
   decryptAt,
@@ -261,5 +262,128 @@ test('a reverse pass on a file of an unavailable version reports KEY_VERSION_UNA
     { code: 'KEY_VERSION_UNAVAILABLE', repoRel: newFile },
     { code: 'KEY_VERSION_UNAVAILABLE', repoRel: synced },
   ]);
+  expect(engine.pendingVersions()).toEqual([]);
+});
+
+test('a synced file replaced by a folder in the workspace replaces the repo file only if the repo copy is unchanged', async () => {
+  {
+    const { pair, keys, repoRel, engine, issues } = await syncedFile('x', 'old file\n');
+    await fsp.rm(join(pair.ws, 'x'));
+    await putPlain(pair.ws, 'x/a.txt', 'new\n');
+
+    engine.enqueueWorkspace('x');
+    await engine.idle();
+
+    expect(issues).toEqual([]);
+    expect((await fsp.lstat(join(pair.repo, repoRel))).isDirectory()).toBe(true);
+    expect((await decryptAt(pair.repo, keys, 'x/a.txt')).text).toBe('new\n');
+    expect(engine.stats()).toMatchObject({ repoDeletes: 1, conflicts: 0 });
+  }
+  {
+    const { pair, keys, engine, issues } = await syncedFile('x', 'old file\n');
+    await fsp.rm(join(pair.ws, 'x'));
+    await putPlain(pair.ws, 'x/a.txt', 'mine\n');
+    await putCipher(pair.repo, keys, 'x', 'theirs\n');
+
+    engine.enqueueWorkspace('x');
+    await engine.idle();
+
+    expect(await readText(join(pair.ws, 'x'))).toBe('theirs\n');
+    expect(await readText(join(pair.ws, copyOf('x'), 'a.txt'))).toBe('mine\n');
+    expect((await decryptAt(pair.repo, keys, 'x')).text).toBe('theirs\n');
+    expect((await decryptAt(pair.repo, keys, `${copyOf('x')}/a.txt`)).text).toBe('mine\n');
+    expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x' }]);
+    expect(engine.stats().repoDeletes).toBe(0);
+  }
+});
+
+test('a synced file replaced by a folder in the repo replaces the workspace file only if it is unedited', async () => {
+  {
+    const { pair, keys, repoRel, engine, issues } = await syncedFile('x', 'old file\n');
+    await fsp.rm(join(pair.repo, repoRel));
+    await putCipher(pair.repo, keys, 'x/a.txt', 'theirs\n');
+
+    engine.enqueueRepo(repoRel);
+    await engine.idle();
+
+    expect(issues).toEqual([]);
+    expect(await listTree(pair.ws)).toEqual(['x/a.txt']);
+    expect(await readText(join(pair.ws, 'x', 'a.txt'))).toBe('theirs\n');
+    expect(engine.stats()).toMatchObject({ workspaceDeletes: 1, conflicts: 0 });
+  }
+  {
+    const { pair, keys, repoRel, engine, issues } = await syncedFile('x', 'old file\n');
+    await fsp.writeFile(join(pair.ws, 'x'), 'mine\n');
+    await fsp.rm(join(pair.repo, repoRel));
+    await putCipher(pair.repo, keys, 'x/a.txt', 'theirs\n');
+
+    engine.enqueueRepo(repoRel);
+    await engine.idle();
+
+    expect(await readText(join(pair.ws, 'x', 'a.txt'))).toBe('theirs\n');
+    expect(await readText(join(pair.ws, copyOf('x')))).toBe('mine\n');
+    expect((await decryptAt(pair.repo, keys, copyOf('x'))).text).toBe('mine\n');
+    expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x' }]);
+    expect(engine.stats().workspaceDeletes).toBe(0);
+  }
+});
+
+test('a workspace save over a WRONG_PROJECT or TAMPERED repo file reports it and does not overwrite', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys, { now });
+  await engine.initialLoad();
+  const wrongRel = encryptPath(keys.nameKey, 'wrong.txt');
+  await fsp.writeFile(
+    join(pair.repo, wrongRel),
+    encryptFile({
+      key: keys.active.key,
+      projectId: OTHER_PROJECT_ID,
+      dekVersion: 1,
+      relPath: 'wrong.txt',
+      plaintext: Buffer.from('other project\n'),
+    }),
+  );
+  const tamperedRel = await putCipher(pair.repo, keys, 'tampered.txt', 'original\n');
+  const tampered = await fsp.readFile(join(pair.repo, tamperedRel));
+  tampered[tampered.length - 1] ^= 0xff;
+  await fsp.writeFile(join(pair.repo, tamperedRel), tampered);
+  const wrongBytes = await fsp.readFile(join(pair.repo, wrongRel));
+  await putPlain(pair.ws, 'wrong.txt', 'mine\n');
+  await putPlain(pair.ws, 'tampered.txt', 'mine\n');
+
+  engine.enqueueWorkspace('wrong.txt');
+  engine.enqueueWorkspace('tampered.txt');
+  await engine.idle();
+
+  expect(issues).toEqual([
+    { code: 'WRONG_PROJECT', repoRel: wrongRel },
+    { code: 'TAMPERED', repoRel: tamperedRel },
+  ]);
+  expect((await fsp.readFile(join(pair.repo, wrongRel))).equals(wrongBytes)).toBe(true);
+  expect((await fsp.readFile(join(pair.repo, tamperedRel))).equals(tampered)).toBe(true);
+  expect(engine.stats().repoWrites).toBe(0);
+  expect(await readText(join(pair.ws, 'wrong.txt'))).toBe('mine\n');
+});
+
+test('a folder-versus-file conflict over an unavailable key version deletes the repo file and syncs the folder', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys, { now });
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'x/a.txt', 'mine\n');
+  const repoRel = await putCipher(pair.repo, keys, 'x', 'theirs\n', { version: 2, key: randomBytes(32) });
+  engine.enqueueWorkspace('x');
+  await engine.idle();
+  expect(engine.pendingVersions()).toEqual([2]);
+  expect((await fsp.lstat(join(pair.repo, repoRel))).isFile()).toBe(true);
+  expect(issues).toEqual([]);
+
+  await engine.markUnavailable(2);
+
+  expect(issues).toEqual([{ code: 'KEY_VERSION_UNAVAILABLE', repoRel }]);
+  expect((await fsp.lstat(join(pair.repo, repoRel))).isDirectory()).toBe(true);
+  expect((await decryptAt(pair.repo, keys, 'x/a.txt')).text).toBe('mine\n');
+  expect(await listTree(pair.ws)).toEqual(['x/a.txt']);
   expect(engine.pendingVersions()).toEqual([]);
 });

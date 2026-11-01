@@ -15,6 +15,7 @@ import {
   type SyncFs,
   atomicWrite,
   errorCode,
+  isRetryable,
   isTempPath,
   nodeFs,
   pruneEmptyDirs,
@@ -362,7 +363,7 @@ export class SyncEngine {
         return;
       } catch (err) {
         if (err instanceof Stopped || this.halted) throw new Stopped();
-        if (errorCode(err) === undefined || attempt >= this.retryDelaysMs.length) {
+        if (!isRetryable(err) || attempt >= this.retryDelaysMs.length) {
           this.report(onFailure);
           return;
         }
@@ -439,6 +440,14 @@ export class SyncEngine {
     }
   }
 
+  private dropPendingItems(...items: string[]): void {
+    this.dropPending((item) => items.includes(item));
+  }
+
+  private dropPendingUnder(prefix: 'w:' | 'r:', rel: string): void {
+    this.dropPending((item) => item.startsWith(prefix) && isAtOrUnder(item.slice(prefix.length), rel));
+  }
+
   // ---- helpers -----------------------------------------------------------------------------
 
   private wsAbs(plainRel: string): string {
@@ -462,6 +471,24 @@ export class SyncEngine {
     const nonce = await readCipherNonce(this.fs, this.repoAbs(repoRel));
     this.check();
     return nonce;
+  }
+
+  /**
+   * False (after reporting UNSUPPORTED_ENTRY) if an existing ancestor of `plainRel` inside the
+   * workspace is not a real folder: a symlinked folder would let reads and writes escape the workspace.
+   */
+  private async insideWorkspace(plainRel: string): Promise<boolean> {
+    const segments = plainRel.split('/');
+    for (let i = 1; i < segments.length; i++) {
+      const st = await this.lstat(this.wsAbs(segments.slice(0, i).join('/')));
+      this.check();
+      if (st === undefined) return true;
+      if (st.isSymbolicLink()) {
+        this.report({ code: 'UNSUPPORTED_ENTRY', plainRel });
+        return false;
+      }
+    }
+    return true;
   }
 
   private isForced(plainRel: string): boolean {
@@ -559,6 +586,7 @@ export class SyncEngine {
   }
 
   private async writeWorkspace(plainRel: string, repoRel: string, content: RepoContent): Promise<void> {
+    if (!(await this.insideWorkspace(plainRel))) return;
     const abs = this.wsAbs(plainRel);
     await this.fs.mkdir(dirname(abs), { recursive: true });
     this.check();
@@ -597,6 +625,7 @@ export class SyncEngine {
     workspaceData: Buffer,
     repo: RepoContent,
   ): Promise<void> {
+    if (!(await this.insideWorkspace(plainRel))) return;
     const copy = await this.conflictName(plainRel);
     await atomicWrite(this.fs, this.wsAbs(copy), workspaceData);
     this.check();
@@ -611,6 +640,7 @@ export class SyncEngine {
     repoRel: string,
     repo: { dir: true } | ({ dir: false } & RepoContent),
   ): Promise<void> {
+    if (!(await this.insideWorkspace(plainRel))) return;
     const copy = await this.conflictName(plainRel);
     await this.fs.rename(this.wsAbs(plainRel), this.wsAbs(copy));
     this.check();
@@ -629,6 +659,7 @@ export class SyncEngine {
     if (neverSynced(plainRel)) return;
     const forced = this.isForced(plainRel);
     if (!forced && (await this.underIgnoredDir(plainRel))) return;
+    if (!(await this.insideWorkspace(plainRel))) return;
     const st = await this.lstat(this.wsAbs(plainRel));
     this.check();
     if (st === undefined) return this.forwardMissing(plainRel);
@@ -652,6 +683,7 @@ export class SyncEngine {
     if (entry?.plainHash === hash) return;
     const repoRel = this.encryptRel(plainRel, true);
     if (repoRel === undefined) return;
+    this.dropPendingItems(`w:${plainRel}`);
     const nonce = await this.nonceOf(repoRel);
     if (nonce === undefined) {
       const st = await this.lstat(this.repoAbs(repoRel));
@@ -694,6 +726,7 @@ export class SyncEngine {
           this.report({ code: 'UNSUPPORTED_ENTRY', repoRel });
           return;
         }
+        this.dropPendingItems(`w:${plainRel}`);
         const entry = this.state.get(plainRel);
         const nonce = await this.nonceOf(repoRel);
         if (entry !== undefined && nonce !== undefined && nonce === entry.cipherNonce) {
@@ -736,6 +769,7 @@ export class SyncEngine {
   }
 
   private async forwardMissing(plainRel: string): Promise<void> {
+    this.dropPendingUnder('w:', plainRel);
     let touched = false;
     for (const [key, entry] of [...this.state]) {
       if (!isAtOrUnder(key, plainRel)) continue;
@@ -784,6 +818,8 @@ export class SyncEngine {
       this.report({ code: 'MALFORMED_NAME', repoRel });
       return;
     }
+    // decryptPath accepts `.git` and `.sbtmp-` names, so the plaintext path needs the same rule.
+    if (neverSynced(plainRel)) return;
     this.forgetIgnoredDirs(plainRel);
     return st.isDirectory() ? this.reverseDir(repoRel, plainRel) : this.reverseFile(repoRel, plainRel);
   }
@@ -802,19 +838,21 @@ export class SyncEngine {
     const entry = this.state.get(plainRel);
     const nonce = await this.nonceOf(repoRel);
     if (entry !== undefined && entry.repoRel === repoRel && nonce !== undefined && entry.cipherNonce === nonce) return;
+    if (!(await this.insideWorkspace(plainRel))) return;
     const repo = await this.readRepo(repoRel, plainRel);
+    this.dropPendingItems(`r:${repoRel}`);
     switch (repo.kind) {
       case 'rejected':
         this.report({ code: repo.code, repoRel });
         return;
       case 'unavailable':
-        this.dropPending((item) => item === `r:${repoRel}`);
         this.report({ code: 'KEY_VERSION_UNAVAILABLE', repoRel });
         return;
       case 'missing-key':
         this.addPending(repo.version, `r:${repoRel}`);
         return;
     }
+    this.dropPendingItems(`w:${plainRel}`);
     const repoHash = sha256hex(repo.plaintext);
     const wsAbs = this.wsAbs(plainRel);
     const st = await this.lstat(wsAbs);
@@ -838,6 +876,7 @@ export class SyncEngine {
 
   private async reverseDir(repoRel: string, plainRel: string): Promise<void> {
     if (repoRel !== '') {
+      if (!(await this.insideWorkspace(plainRel))) return;
       const wsAbs = this.wsAbs(plainRel);
       const st = await this.lstat(wsAbs);
       this.check();
@@ -874,11 +913,14 @@ export class SyncEngine {
   }
 
   private async reverseMissing(repoRel: string): Promise<void> {
-    this.dropPending((item) => item.startsWith('r:') && isAtOrUnder(item.slice(2), repoRel));
+    this.dropPendingUnder('r:', repoRel);
+    const missingPlain = this.decryptRel(repoRel);
+    if (missingPlain !== undefined) this.dropPendingUnder('w:', missingPlain);
     let touched = false;
     for (const [plainRel, entry] of [...this.state]) {
       if (!isAtOrUnder(entry.repoRel, repoRel)) continue;
       touched = true;
+      if (!(await this.insideWorkspace(plainRel))) continue;
       const wsAbs = this.wsAbs(plainRel);
       const st = await this.lstat(wsAbs);
       this.check();
@@ -901,11 +943,10 @@ export class SyncEngine {
       this.check();
       this.noteChange(plainRel);
     }
-    if (touched) return;
-    const plainRel = this.decryptRel(repoRel);
-    if (plainRel === undefined) return;
-    const st = await this.lstat(this.wsAbs(plainRel));
+    if (touched || missingPlain === undefined || neverSynced(missingPlain)) return;
+    if (!(await this.insideWorkspace(missingPlain))) return;
+    const st = await this.lstat(this.wsAbs(missingPlain));
     this.check();
-    if (st?.isDirectory()) await pruneEmptyDirs(this.fs, this.workspaceRoot, this.wsAbs(plainRel));
+    if (st?.isDirectory()) await pruneEmptyDirs(this.fs, this.workspaceRoot, this.wsAbs(missingPlain));
   }
 }

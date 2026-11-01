@@ -22,6 +22,12 @@ export function makeKeys(): KeyRing {
   return new KeyRing(randomBytes(32), { version: 1, key: randomBytes(32) });
 }
 
+export async function tmpDir(): Promise<string> {
+  const dir = await fsp.mkdtemp(join(tmpdir(), 'sbuild-outside-'));
+  cleanups.push(() => fsp.rm(dir, { recursive: true, force: true, maxRetries: 5 }));
+  return dir;
+}
+
 export interface Pair {
   repo: string;
   ws: string;
@@ -123,6 +129,8 @@ export interface Fault {
   times: number;
   /** Instead of throwing EBUSY, wait until `release()`. */
   hold?: boolean;
+  /** Thrown instead of EBUSY. */
+  error?: () => Error;
 }
 
 export function faultyFs(faults: Fault[] = []) {
@@ -144,7 +152,7 @@ export function faultyFs(faults: Fault[] = []) {
           notifyHeld();
           await gate;
         } else {
-          throw Object.assign(new Error(`EBUSY: resource busy (${method})`), { code: 'EBUSY' });
+          throw fault.error?.() ?? Object.assign(new Error(`EBUSY: resource busy (${method})`), { code: 'EBUSY' });
         }
       }
       return (nodeFs[method] as (...a: unknown[]) => Promise<unknown>)(...args);

@@ -39,6 +39,26 @@ export function errorCode(err: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
+// ENOENT/ENOTDIR: the entry changed under us; a retry re-reads the current state.
+const RETRYABLE_CODES = new Set([
+  'EBUSY',
+  'EACCES',
+  'EPERM',
+  'EIO',
+  'ENOSPC',
+  'EAGAIN',
+  'EMFILE',
+  'ENFILE',
+  'ETXTBSY',
+  'ENOENT',
+  'ENOTDIR',
+]);
+
+/** Transient filesystem errors only; other errors that carry a `code` (e.g. DecryptionError) are not. */
+export function isRetryable(err: unknown): boolean {
+  return RETRYABLE_CODES.has(errorCode(err) ?? '');
+}
+
 export async function atomicWrite(fs: SyncFs, absPath: string, data: Buffer): Promise<void> {
   const tmp = join(dirname(absPath), `${TEMP_PREFIX}${randomBytes(8).toString('hex')}`);
   try {

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { decryptFile, encryptFile, encryptPath } from '@sbuild/crypto';
+import { DecryptionError, decryptFile, encryptFile, encryptPath } from '@sbuild/crypto';
 import { KeyRing } from '../src/keyring.js';
 import {
   OTHER_PROJECT_ID,
@@ -17,6 +17,7 @@ import {
   readText,
   settle,
   startEngine,
+  tmpDir,
   tmpPair,
 } from './helpers.js';
 
@@ -595,4 +596,129 @@ test('a large untracked ignored folder is skipped without per-file checks', { ti
     return ffs.calls.filter((c) => c.method === 'lstat').length;
   }
   expect(await lstatCalls(10)).toBe(await lstatCalls(1000));
+});
+
+test('repo names that decrypt to .git or .sbtmp- paths never reach the workspace', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const gitConfig = await putCipher(pair.repo, keys, '.git/config', '[core]\n');
+  const subHead = await putCipher(pair.repo, keys, 'sub/.git/HEAD', 'ref: refs/heads/main\n');
+  const temp = await putCipher(pair.repo, keys, '.sbtmp-0011223344556677', 'partial\n');
+  await putCipher(pair.repo, keys, 'sub/ok.txt', 'ok\n');
+  const { engine, issues } = startEngine(pair, keys);
+
+  await engine.initialLoad();
+  for (const repoRel of [
+    gitConfig,
+    subHead,
+    temp,
+    encryptPath(keys.nameKey, '.git'),
+    encryptPath(keys.nameKey, 'sub'),
+    encryptPath(keys.nameKey, 'sub/.git'),
+  ]) {
+    engine.enqueueRepo(repoRel);
+  }
+  await engine.idle();
+  await engine.fullRescan();
+
+  expect(existsSync(join(pair.ws, '.git'))).toBe(false);
+  expect(existsSync(join(pair.ws, 'sub', '.git'))).toBe(false);
+  expect(existsSync(join(pair.ws, '.sbtmp-0011223344556677'))).toBe(false);
+  expect(await listTree(pair.ws)).toEqual(['sub/ok.txt']);
+  expect(engine.stats().workspaceWrites).toBe(1);
+  expect(issues).toEqual([]);
+});
+
+test.skipIf(process.platform === 'win32')('reverse never writes through a symlinked workspace folder', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const outside = await tmpDir();
+  const synced = await putCipher(pair.repo, keys, 'lib/a.md', 'a\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await fsp.rm(join(pair.ws, 'lib'), { recursive: true });
+  await fsp.writeFile(join(outside, 'a.md'), 'a\n');
+  await fsp.symlink(outside, join(pair.ws, 'lib'));
+  await fsp.symlink(outside, join(pair.ws, 'docs'));
+
+  const docsFile = await putCipher(pair.repo, keys, 'docs/readme.md', 'plan\n');
+  engine.enqueueRepo(docsFile);
+  await engine.idle();
+  engine.enqueueRepo(encryptPath(keys.nameKey, 'docs'));
+  await engine.idle();
+  await putCipher(pair.repo, keys, 'lib/a.md', 'changed\n');
+  engine.enqueueRepo(synced);
+  await engine.idle();
+  await fsp.rm(join(pair.repo, synced));
+  engine.enqueueRepo(synced);
+  await engine.idle();
+
+  expect(await fsp.readdir(outside)).toEqual(['a.md']);
+  expect(await readText(join(outside, 'a.md'))).toBe('a\n');
+  expect(issues).toEqual([
+    { code: 'UNSUPPORTED_ENTRY', plainRel: 'docs/readme.md' },
+    { code: 'UNSUPPORTED_ENTRY', plainRel: 'docs' },
+    { code: 'UNSUPPORTED_ENTRY', plainRel: 'lib/a.md' },
+    { code: 'UNSUPPORTED_ENTRY', plainRel: 'lib/a.md' },
+  ]);
+  expect(engine.stats().workspaceWrites).toBe(1);
+  expect(engine.stats().workspaceDeletes).toBe(0);
+});
+
+test('a pending repo file replaced with an available version is no longer pending', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const repoRel = await putCipher(pair.repo, keys, 'y.txt', 'two\n', { version: 2, key: randomBytes(32) });
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  expect(engine.pendingVersions()).toEqual([2]);
+
+  await putCipher(pair.repo, keys, 'y.txt', 'one\n');
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(await readText(join(pair.ws, 'y.txt'))).toBe('one\n');
+  expect(engine.pendingVersions()).toEqual([]);
+  expect(issues).toEqual([]);
+});
+
+test('a workspace delete drops the deferred workspace path from the pending list', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const repoRel = await putCipher(pair.repo, keys, 'x.txt', 'base\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n');
+  await putCipher(pair.repo, keys, 'x.txt', 'theirs\n', { version: 2, key: randomBytes(32) });
+  engine.enqueueWorkspace('x.txt');
+  await engine.idle();
+  expect(engine.pendingVersions()).toEqual([2]);
+
+  await fsp.rm(join(pair.ws, 'x.txt'));
+  await fsp.rm(join(pair.repo, repoRel));
+  engine.enqueueWorkspace('x.txt');
+  await engine.idle();
+
+  expect(engine.pendingVersions()).toEqual([]);
+  expect(await listTree(pair.repo)).toEqual([]);
+  expect(issues).toEqual([]);
+});
+
+test('a non-filesystem error such as DecryptionError is reported without retries', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const target = join(pair.ws, 'a.txt');
+  const ffs = faultyFs([
+    { method: 'readFile', match: (p) => p === target, times: 1, error: () => new DecryptionError('TAMPERED') },
+  ]);
+  const { engine, issues } = startEngine(pair, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'a.txt', 'a\n');
+
+  engine.enqueueWorkspace('a.txt');
+  await engine.idle();
+
+  expect(issues).toEqual([{ code: 'IO_ERROR', plainRel: 'a.txt' }]);
+  expect(ffs.calls.filter((c) => c.method === 'readFile' && c.paths.includes(target))).toHaveLength(1);
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'a.txt')))).toBe(false);
 });
