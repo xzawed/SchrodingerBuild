@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient, SessionMonitor, type HeartbeatStatus } from '@sbuild/edit-client';
-import { WS, WS_EXTENSION_ID, type AddKeysArgs, type PingResult, type StartArgs } from '@sbuild/ext-protocol';
+import { WS, WS_EXTENSION_ID, type AddKeysArgs, type PingResult, type StartArgs, type StartResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { containerNameFromAuthority, languageExtensionId, type DevImage } from './container.js';
 import { containerRunning, execArgs, execScript } from './docker.js';
@@ -50,6 +50,16 @@ const wire = (key: Buffer): Uint8Array => new Uint8Array(key);
 
 function wipe(...buffers: Array<Uint8Array | undefined>): void {
   for (const b of buffers) if (b !== undefined) zeroize(b as Buffer);
+}
+
+const elapsedMs = (since: number): number => Math.round(performance.now() - since);
+const errorName = (err: unknown): string => (err instanceof Error ? err.name : 'error');
+const countText = (v: unknown): string => (typeof v === 'number' ? String(v) : 'n/a');
+
+function extensionKindText(kind: vscode.ExtensionKind | undefined): string {
+  if (kind === vscode.ExtensionKind.UI) return 'UI';
+  if (kind === vscode.ExtensionKind.Workspace) return 'Workspace';
+  return kind === undefined ? 'n/a' : String(kind);
 }
 
 function reasonFor401(err: ApiError): EndSessionReason {
@@ -121,11 +131,12 @@ export class ContainerWindow {
   }
 
   async start(): Promise<void> {
+    this.ctx.log('container window activated');
     try {
       await this.run();
     } catch (err) {
       if (this.ending !== undefined) return;
-      this.ctx.log(`container window setup failed: ${err instanceof Error ? err.name : 'error'}`);
+      this.ctx.log(`container window setup failed: ${errorName(err)}`);
       void vscode.window.showErrorMessage('SchrodingerBuild: 편집을 시작하지 못했습니다. 로컬 창으로 돌아갑니다.');
       await this.end('workspace_lost');
     }
@@ -203,13 +214,34 @@ export class ContainerWindow {
   // ---- workspace extension -------------------------------------------------------------------
 
   private async workspaceExtensionReady(): Promise<boolean> {
-    const seen = vscode.extensions.getExtension(WS_EXTENSION_ID) !== undefined;
-    if (!(await waitForCommand(WS.version, seen ? COMMAND_WAIT_MS : COMMAND_PROBE_MS))) return false;
-    try {
-      return (await timeout(vscode.commands.executeCommand<string>(WS.version), PING_TIMEOUT_MS)) === __SBUILD_WS_VERSION__;
-    } catch {
+    const { ctx } = this;
+    const probeStart = performance.now();
+    const ext = vscode.extensions.getExtension(WS_EXTENSION_ID);
+    ctx.log(
+      ext === undefined
+        ? 'workspace extension via getExtension: not found'
+        : `workspace extension via getExtension: found (extensionKind=${extensionKindText(ext.extensionKind)})`,
+    );
+    if (!(await waitForCommand(WS.version, ext !== undefined ? COMMAND_WAIT_MS : COMMAND_PROBE_MS))) {
+      ctx.log(`WS.version not available after ${elapsedMs(probeStart)} ms`);
       return false;
     }
+    ctx.log(`WS.version available after ${elapsedMs(probeStart)} ms`);
+    let version: unknown;
+    try {
+      version = await timeout(vscode.commands.executeCommand<unknown>(WS.version), PING_TIMEOUT_MS);
+    } catch (err) {
+      ctx.log(`WS.version failed: ${errorName(err)}`);
+      return false;
+    }
+    const matches = version === __SBUILD_WS_VERSION__;
+    const shown = typeof version === 'string' && /^[0-9A-Za-z.+-]{1,64}$/.test(version) ? version : 'n/a';
+    ctx.log(
+      matches
+        ? `workspace extension version matches (${__SBUILD_WS_VERSION__})`
+        : `workspace extension version differs (bundled ${__SBUILD_WS_VERSION__}, running ${shown})`,
+    );
+    return matches;
   }
 
   private async ensureWorkspaceExtension(): Promise<boolean> {
@@ -386,9 +418,17 @@ export class ContainerWindow {
     // Pings run during the initial load so the container watchdog sees liveness; see judgePing.
     this.startPingTimer();
     this.startInFlight = true;
+    const startedAt = performance.now();
     try {
       const args: StartArgs = { projectId, nameKey, activeVersion, keys };
-      await vscode.commands.executeCommand(WS.start, args);
+      const result = await vscode.commands.executeCommand<Partial<StartResult> | undefined>(WS.start, args);
+      const pending = Array.isArray(result?.pendingVersions) ? String(result.pendingVersions.length) : 'n/a';
+      this.ctx.log(
+        `WS.start done in ${elapsedMs(startedAt)} ms: files=${countText(result?.files)} pendingVersions=${pending} issues=${countText(result?.issues)}`,
+      );
+    } catch (err) {
+      this.ctx.log(`WS.start failed after ${elapsedMs(startedAt)} ms: ${errorName(err)}`);
+      throw err;
     } finally {
       this.startInFlight = false;
       wipe(nameKey, current.nameKey, current.dek.key, ...keys.map((k) => k.key), ...extra.keys.map((k) => k.key));
