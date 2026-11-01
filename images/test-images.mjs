@@ -41,6 +41,7 @@ const REPLACEMENTS = 500;
 const RETRIES = 3;
 const RETRY_MS = 50;
 const ENGINE_LIKE_READ_MS = 200;
+const ENGINE_LIKE_GAP_MS = 20;
 const GIT_SUBDIR = 'git-checkout';
 const GIT_FILES = 100;
 const GIT_TOGGLES = 10;
@@ -544,13 +545,17 @@ function latencySummary(samples) {
   };
 }
 
-async function hostReplaceWhileContainerReads(cid, dir, intervalMs) {
+// The reader counts from READY until STOP, which bracket the replacement loop.
+async function hostReplaceWhileContainerReads(cid, dir, intervalMs, gapMs = 0) {
   const stats = newRenameStats();
   const reader = new ExecSession(cid, h2cReader(intervalMs));
   try {
     if ((await reader.waitLine((l) => l === 'READY', 30000)) === null) throw new Error(`h2c reader not ready: ${oneLine(reader.stderr)}`);
     const t0 = performance.now();
-    for (let i = 0; i < REPLACEMENTS; i++) await atomicReplace(dir, 'h2c.bin', makeContent(), stats);
+    for (let i = 0; i < REPLACEMENTS; i++) {
+      await atomicReplace(dir, 'h2c.bin', makeContent(), stats);
+      if (gapMs) await sleep(gapMs);
+    }
     stats.ms = Math.round(performance.now() - t0);
     reader.send('STOP');
     return { stats, read: await resultOf(reader, 30000) };
@@ -648,7 +653,7 @@ async function bindAtomic(scope, cid, dir) {
     '8 host->container replacements with no container reader (control)',
     `${control.renames}/${REPLACEMENTS} in ${Math.round(performance.now() - tc)}ms; ${renameDetail(control)}`,
   );
-  const engineLike = await hostReplaceWhileContainerReads(cid, dir, ENGINE_LIKE_READ_MS);
+  const engineLike = await hostReplaceWhileContainerReads(cid, dir, ENGINE_LIKE_READ_MS, ENGINE_LIKE_GAP_MS);
   const nonstop = await hostReplaceWhileContainerReads(cid, dir, 0);
   const h2c = nonstop.stats;
   const containerRead = nonstop.read;
@@ -662,9 +667,10 @@ async function bindAtomic(scope, cid, dir) {
   );
   record(
     scope,
-    `8 rename failures host->container (container reads the same file every ${ENGINE_LIKE_READ_MS}ms)`,
+    `8 rename failures host->container (container reads the same file every ${ENGINE_LIKE_READ_MS}ms, host waits ${ENGINE_LIKE_GAP_MS}ms between replacements)`,
     renameOk(engineLike.stats),
-    `${engineLike.stats.renames}/${REPLACEMENTS} in ${engineLike.stats.ms}ms; ${renameDetail(engineLike.stats)}; container reads=${engineLike.read.reads}, torn=${engineLike.read.torn}; retry interval ${RETRY_MS}ms`,
+    `${engineLike.stats.renames}/${REPLACEMENTS} in ${engineLike.stats.ms}ms; ${renameDetail(engineLike.stats)}; ` +
+      `container reads during replacement window=${engineLike.read.reads}, torn=${engineLike.read.torn}; retry interval ${RETRY_MS}ms`,
   );
   info(
     scope,
