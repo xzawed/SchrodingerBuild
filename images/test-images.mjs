@@ -45,6 +45,8 @@ const ENGINE_LIKE_GAP_MS = 20;
 const GIT_SUBDIR = 'git-checkout';
 const GIT_FILES = 100;
 const GIT_TOGGLES = 10;
+const GIT_READ_SUBDIR = 'git-read';
+const GIT_READ_MS = 15000;
 const LATENCY_SAMPLES = 20;
 const LATENCY_MAX_MS = 1000;
 
@@ -147,6 +149,11 @@ ${atomicReplace}
 ${newReadStats}
 ${readAndVerify}
 function onLine(handler) { readline.createInterface({ input: process.stdin }).on('line', handler); }
+function onStop(cb) {
+  const rl = readline.createInterface({ input: process.stdin });
+  rl.on('line', (l) => { if (l === 'STOP') cb(); });
+  rl.on('close', cb);
+}
 function fail(e) { console.log('ERROR ' + String((e && e.stack) || e).replace(/\\n/g, ' | ')); process.exit(1); }
 `;
 
@@ -175,7 +182,13 @@ class ExecSession {
     this.proc.stderr.setEncoding('utf8');
     this.proc.stderr.on('data', (d) => (this.stderr += d));
     this.proc.stdin.on('error', () => {});
-    this.exited = new Promise((res) => this.proc.on('close', (code) => res(code)));
+    this.exited = new Promise((res) => {
+      this.proc.on('close', (code) => res(code));
+      this.proc.on('error', (e) => {
+        this.stderr += `spawn error: ${e.message}`;
+        res(-1);
+      });
+    });
   }
 
   push(line) {
@@ -294,7 +307,7 @@ function checkLabels(lang) {
 
 function checkReadOnly(lang, id) {
   const r = docker(['exec', id, 'touch', '/etc/x']);
-  record(lang, '2 read-only root', r.code !== 0, `touch /etc/x exit=${r.code} ${oneLine(r.err)}`);
+  record(lang, '2 read-only root', r.code !== 0 && /Read-only file system/.test(r.err), `touch /etc/x exit=${r.code} ${oneLine(r.err)}`);
 }
 
 function checkTmpfs(lang, id) {
@@ -349,7 +362,7 @@ async function checkWatchKeepsRunning(lang) {
   let touches = 0;
   let touchFails = 0;
   let lastTouch = t0;
-  for (let k = 0; performance.now() - t0 < 20000; k++) {
+  for (let k = 0; k < 10; k++) {
     const r = docker(['exec', id, 'touch', '/run/sbuild/alive']);
     if (r.code === 0) {
       touches++;
@@ -431,7 +444,7 @@ const C2H_WRITER = `
 // intervalMs 0 = nonstop (setImmediate between reads)
 const h2cReader = (intervalMs) => `
 let running = true;
-onLine((l) => { if (l === 'STOP') running = false; });
+onStop(() => { running = false; });
 (async () => {
   const st = newReadStats();
   console.log('READY');
@@ -446,9 +459,24 @@ onLine((l) => { if (l === 'STOP') running = false; });
 })().catch(fail);
 `;
 
+const C2H_PERIODIC_WRITER = `
+let running = true;
+onStop(() => { running = false; });
+(async () => {
+  const stats = newRenameStats();
+  console.log('READY');
+  while (running) {
+    await atomicReplace('/repo/${GIT_READ_SUBDIR}', 'c.bin', makeContent(), stats);
+    await sleep(${ENGINE_LIKE_READ_MS});
+  }
+  console.log('RESULT ' + JSON.stringify(stats));
+  process.exit(0);
+})().catch(fail);
+`;
+
 const GIT_READER = `
 let running = true;
-onLine((l) => { if (l === 'STOP') running = false; });
+onStop(() => { running = false; });
 (async () => {
   const st = { reads: 0, errors: {} };
   console.log('READY');
@@ -494,8 +522,7 @@ const WATCHER = `
 const events = [];
 const w = fs.watch('/repo', { recursive: true }, (ev, name) => events.push(ev + ':' + name));
 w.on('error', (e) => events.push('error:' + (e.code || e.message)));
-onLine((l) => {
-  if (l !== 'STOP') return;
+onStop(() => {
   w.close();
   console.log('RESULT ' + JSON.stringify(events));
   process.exit(0);
@@ -631,6 +658,40 @@ async function bindGitCheckout(scope, cid, dir) {
   );
 }
 
+async function bindGitRead(scope, cid, dir) {
+  const repo = path.join(dir, GIT_READ_SUBDIR);
+  fs.mkdirSync(repo);
+  gitOrThrow(repo, ['init', '-q']);
+  fs.writeFileSync(path.join(repo, 'c.bin'), makeContent());
+  const writer = new ExecSession(cid, C2H_PERIODIC_WRITER);
+  let runs = 0;
+  let failures = 0;
+  let sample = '';
+  let stats;
+  try {
+    if ((await writer.waitLine((l) => l === 'READY', 30000)) === null) throw new Error(`periodic writer not ready: ${oneLine(writer.stderr)}`);
+    const t0 = performance.now();
+    while (performance.now() - t0 < GIT_READ_MS) {
+      const r = git(repo, ['hash-object', '--no-filters', 'c.bin']);
+      runs++;
+      if (r.code !== 0 || r.err.trim()) {
+        failures++;
+        sample ||= `exit=${r.code} ${oneLine(r.err.replace(/'[^']*'/g, "'<file>'"), 160)}`;
+      }
+    }
+    writer.send('STOP');
+    stats = await resultOf(writer, 30000);
+  } finally {
+    await writer.close();
+  }
+  info(
+    scope,
+    `8 host git reads during container replacement (container replaces every ${ENGINE_LIKE_READ_MS}ms, host runs git hash-object nonstop; record only)`,
+    `host git runs=${runs}, failed=${failures}${sample ? ` (first: ${sample})` : ''}; ` +
+      `container renames=${stats.renames}, ${renameDetail(stats)}`,
+  );
+}
+
 async function bindAtomic(scope, cid, dir) {
   // container -> host
   fs.writeFileSync(path.join(dir, 'c2h.bin'), makeContent());
@@ -661,7 +722,7 @@ async function bindAtomic(scope, cid, dir) {
   const renameOk = (s) => s.gaveUp === 0 && s.otherErrors.length === 0;
   record(
     scope,
-    '8 rename failures container->host (host reading the same file nonstop)',
+    '8 rename failures container->host (host Node reader, opens with FILE_SHARE_DELETE, reads the same file nonstop)',
     renameOk(c2h),
     `${renameDetail(c2h)}; retry interval ${RETRY_MS}ms`,
   );
@@ -680,13 +741,13 @@ async function bindAtomic(scope, cid, dir) {
   record(
     scope,
     '8 atomic replace container->host',
-    hostRead.torn === 0 && hostRead.reads > 0,
+    hostRead.torn === 0 && hostRead.reads > 0 && Object.keys(hostRead.errors).length === 0,
     `${c2h.renames}/${REPLACEMENTS} replacements in ${c2h.ms}ms; host reads=${hostRead.reads}, torn=${hostRead.torn}, distinct versions=${hostRead.versions}, read errors: ${fmtErrors(hostRead.errors)}`,
   );
   record(
     scope,
     '8 atomic replace host->container',
-    containerRead.torn === 0 && containerRead.reads > 0,
+    containerRead.torn === 0 && containerRead.reads > 0 && Object.keys(containerRead.errors).length === 0,
     `${h2c.renames}/${REPLACEMENTS} replacements in ${h2c.ms}ms; container reads=${containerRead.reads}, torn=${containerRead.torn}, distinct versions=${containerRead.versions}, read errors: ${fmtErrors(containerRead.errors)}`,
   );
 }
@@ -803,11 +864,15 @@ async function bindWatch(scope, cid, dir) {
 
 async function bindLocation(scope, dir) {
   console.log(`bind mount [${scope}] host folder: ${dir}`);
+  if (dir.includes(',')) {
+    throw new Error(`bind source ${dir} contains a comma, which docker --mount cannot take; use a TEMP / SBUILD_BIND_TEST_DIR path without commas`);
+  }
   const r = docker(['run', '-d', '--rm', '--label', TEST_LABEL, '--mount', `type=bind,source=${dir},target=/repo`, BIND_IMAGE, 'sleep', 'infinity']);
   if (r.code !== 0) throw new Error(`docker run ${BIND_IMAGE} failed: ${oneLine(r.err)}`);
   const cid = r.out;
   try {
     await bindAtomic(scope, cid, dir);
+    await bindGitRead(scope, cid, dir);
     await bindGitCheckout(scope, cid, dir);
     await bindProbe(scope, cid, dir);
     await bindWatch(scope, cid, dir);
@@ -825,11 +890,32 @@ function removeDirAbs(dir) {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
+const activeBindDirs = new Set();
+let createdBindBase = null;
+
+function removeBindDir(dir) {
+  try {
+    removeDirAbs(dir);
+    activeBindDirs.delete(dir);
+  } catch (e) {
+    console.log(`WARN  could not delete ${dir}: ${e.message}`);
+  }
+}
+
+function removeCreatedBindBase() {
+  if (!createdBindBase) return;
+  try {
+    fs.rmdirSync(createdBindBase);
+    createdBindBase = null;
+  } catch (e) {
+    console.log(`WARN  could not delete ${createdBindBase}: ${e.message}`);
+  }
+}
+
 async function testBindMount() {
   const sameDriveBase = process.env.SBUILD_BIND_TEST_DIR
     ? path.resolve(process.env.SBUILD_BIND_TEST_DIR)
     : path.resolve(REPO_ROOT, '..', 'sbuild-bind-test');
-  let createdBase = false;
   const locations = [
     { scope: 'bind:temp', make: () => fs.mkdtempSync(path.join(os.tmpdir(), 'sbuild-bind-test-')) },
     {
@@ -837,7 +923,7 @@ async function testBindMount() {
       make: () => {
         if (!fs.existsSync(sameDriveBase)) {
           fs.mkdirSync(sameDriveBase, { recursive: true });
-          createdBase = true;
+          createdBindBase = sameDriveBase;
         }
         return fs.mkdtempSync(path.join(sameDriveBase, 'run-'));
       },
@@ -847,26 +933,15 @@ async function testBindMount() {
     let dir;
     try {
       dir = path.resolve(loc.make());
+      activeBindDirs.add(dir);
       await bindLocation(loc.scope, dir);
     } catch (e) {
       record(loc.scope, '8 bind mount', false, `error: ${oneLine(e.message, 600)}`);
     } finally {
-      if (dir) {
-        try {
-          removeDirAbs(dir);
-        } catch (e) {
-          console.log(`WARN  could not delete ${dir}: ${e.message}`);
-        }
-      }
+      if (dir) removeBindDir(dir);
     }
   }
-  if (createdBase) {
-    try {
-      fs.rmdirSync(sameDriveBase);
-    } catch (e) {
-      console.log(`WARN  could not delete ${sameDriveBase}: ${e.message}`);
-    }
-  }
+  removeCreatedBindBase();
 }
 
 // ---------------------------------------------------------------------------
@@ -879,6 +954,8 @@ function cleanupContainers() {
 
 process.on('SIGINT', () => {
   cleanupContainers();
+  for (const dir of [...activeBindDirs]) removeBindDir(dir);
+  removeCreatedBindBase();
   process.exit(130);
 });
 
