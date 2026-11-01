@@ -6,6 +6,7 @@ RUN corepack enable
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/crypto/package.json packages/crypto/
+COPY packages/edit-client/package.json packages/edit-client/
 COPY packages/server/package.json packages/server/
 
 FROM base AS build
