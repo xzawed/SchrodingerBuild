@@ -330,7 +330,7 @@ export function cleanRepoRels(raw: unknown): string[] {
 
 // ---- session -------------------------------------------------------------------------------
 
-type StoppableEngine = Pick<EngineLike, 'idle' | 'dispose'>;
+type StoppableEngine = Pick<EngineLike, 'fullRescan' | 'stopped' | 'idle' | 'dispose'>;
 
 /** One editing session: the engine, the keys it owns and whatever feeds it. */
 export class Session<E extends StoppableEngine = EngineLike> {
@@ -344,7 +344,10 @@ export class Session<E extends StoppableEngine = EngineLike> {
     private readonly idleTimeoutMs: number = STOP_IDLE_TIMEOUT_MS,
   ) {}
 
-  /** Lets queued work finish (up to the timeout), stops the engine, and only then zeroes the keys. */
+  /**
+   * Rescans both sides and lets queued work finish (together up to the timeout), stops the engine,
+   * and only then zeroes the keys.
+   */
   stop(): Promise<void> {
     this.stopping ??= this.run();
     return this.stopping;
@@ -356,8 +359,21 @@ export class Session<E extends StoppableEngine = EngineLike> {
       const timeout = new Promise<void>((resolve) => {
         timer = setTimeout(resolve, this.idleTimeoutMs);
       });
+      // The rescan picks up a save whose watcher event arrives after stop and a pending .gitignore reload.
+      const settle = (async () => {
+        if (!this.engine.stopped()) {
+          try {
+            await this.engine.fullRescan();
+          } catch {
+            // Still wait for idle and dispose.
+          }
+        }
+        await this.engine.idle();
+      })().catch(() => {
+        // Dispose and zeroize regardless.
+      });
       try {
-        await Promise.race([this.engine.idle(), timeout]);
+        await Promise.race([settle, timeout]);
       } finally {
         clearTimeout(timer);
       }

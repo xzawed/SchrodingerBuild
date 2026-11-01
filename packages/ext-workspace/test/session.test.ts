@@ -138,6 +138,10 @@ test('stop waits for the engine before zeroing keys', async () => {
   const order: string[] = [];
   let releaseDispose!: () => void;
   const engine = {
+    fullRescan: vi.fn(async () => {
+      order.push('rescan');
+    }),
+    stopped: () => false,
     idle: vi.fn(async () => {
       order.push('idle');
     }),
@@ -171,6 +175,8 @@ test('stop waits for the engine before zeroing keys', async () => {
 
   // An engine that never goes idle still gets disposed after the idle timeout.
   const stuck = {
+    fullRescan: async () => {},
+    stopped: () => false,
     idle: () => new Promise<void>(() => {}),
     dispose: vi.fn(async () => {}),
   };
@@ -178,6 +184,56 @@ test('stop waits for the engine before zeroing keys', async () => {
   await new Session(stuck, stuckKeys, new IssueReporter(() => {}), [], 30).stop();
   expect(stuck.dispose).toHaveBeenCalled();
   expect(stuckKeys.dispose).toHaveBeenCalled();
+
+  // A rescan that never finishes shares the same deadline: no idle wait after it, dispose and zeroing still happen.
+  const stuckRescan = {
+    fullRescan: vi.fn(() => new Promise<void>(() => {})),
+    stopped: () => false,
+    idle: vi.fn(async () => {}),
+    dispose: vi.fn(async () => {}),
+  };
+  const stuckRescanKeys = { dispose: vi.fn() };
+  const started = performance.now();
+  await new Session(stuckRescan, stuckRescanKeys, new IssueReporter(() => {}), [], 50).stop();
+  expect(performance.now() - started).toBeLessThan(1_000);
+  expect(stuckRescan.fullRescan).toHaveBeenCalled();
+  expect(stuckRescan.idle).not.toHaveBeenCalled();
+  expect(stuckRescan.dispose).toHaveBeenCalled();
+  expect(stuckRescanKeys.dispose).toHaveBeenCalled();
+});
+
+test('stop runs a full rescan before waiting for idle and disposing', async () => {
+  const order: string[] = [];
+  const fake = (opts: { stopped?: boolean; rescanFails?: boolean } = {}) => ({
+    fullRescan: vi.fn(async () => {
+      order.push('rescan');
+      if (opts.rescanFails) throw new Error('rescan failed');
+    }),
+    stopped: () => opts.stopped ?? false,
+    idle: vi.fn(async () => {
+      order.push('idle');
+    }),
+    dispose: vi.fn(async () => {
+      order.push('dispose');
+    }),
+  });
+  const keys = { dispose: vi.fn(() => order.push('keys')) };
+  const watcher = { dispose: vi.fn(() => order.push('watcher')) };
+
+  await new Session(fake(), keys, new IssueReporter(() => {}), [watcher]).stop();
+  expect(order).toEqual(['rescan', 'idle', 'dispose', 'keys', 'watcher']);
+
+  // An already stopped engine is not rescanned.
+  order.length = 0;
+  const stopped = fake({ stopped: true });
+  await new Session(stopped, keys, new IssueReporter(() => {}), []).stop();
+  expect(stopped.fullRescan).not.toHaveBeenCalled();
+  expect(order).toEqual(['idle', 'dispose', 'keys']);
+
+  // A failing rescan does not prevent dispose and zeroing.
+  order.length = 0;
+  await new Session(fake({ rescanFails: true }), keys, new IssueReporter(() => {}), []).stop();
+  expect(order).toEqual(['rescan', 'idle', 'dispose', 'keys']);
 });
 
 test('controller zeroes incoming keys, counts issues only, and zeroes the ring at stop', async () => {
