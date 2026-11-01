@@ -180,13 +180,13 @@ export class UserService {
         if (exists === 0) throw new UserNotFoundError(`no user ${userId}`);
         throw new UserDisabledError(`user ${userId} is disabled`);
       }
-      const revoked = await deps.auth.revokeAllSessions(userId, c);
+      const counts = await deps.auth.revokeAllSessions(userId, c);
       await this.#audit.record(
         {
           ...deps.actor,
           action: 'session.revoke',
           result: 'ok',
-          detail: { targetUserId: userId, revoked, reason: 'reinvite' },
+          detail: { targetUserId: userId, ...counts, reason: 'reinvite' },
         },
         c,
       );
@@ -225,13 +225,13 @@ export class UserService {
         if (rows[0].disabled) throw new UserDisabledError(`user ${userId} is disabled`);
         throw new CredentialMissingError(`user ${userId} has no ${other}`);
       }
-      const revoked = await deps.auth.revokeAllSessions(userId, c);
+      const counts = await deps.auth.revokeAllSessions(userId, c);
       await this.#audit.record(
         {
           ...deps.actor,
           action: 'session.revoke',
           result: 'ok',
-          detail: { targetUserId: userId, revoked, reason: 'credential_reset' },
+          detail: { targetUserId: userId, ...counts, reason: 'credential_reset' },
         },
         c,
       );
@@ -309,13 +309,13 @@ export class UserService {
         { ...actor, action: 'user.disable', result: 'ok', detail: { targetUserId: userId, rotatedProjects } },
         c,
       );
-      const revoked = await deps.auth.revokeAllSessions(userId, c);
+      const counts = await deps.auth.revokeAllSessions(userId, c);
       await this.#audit.record(
         {
           ...actor,
           action: 'session.revoke',
           result: 'ok',
-          detail: { targetUserId: userId, revoked, reason: 'user_disabled' },
+          detail: { targetUserId: userId, ...counts, reason: 'user_disabled' },
         },
         c,
       );

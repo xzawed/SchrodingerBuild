@@ -34,6 +34,19 @@ describe('createDeps', () => {
     return deps;
   }
 
+  test('creates missing project name keys on startup', async () => {
+    const a = await open(new EnvKeyProvider(rootA));
+    const projectId = await a.projectService.create('engine');
+    const nameKey = await a.keyService.getNameKey(projectId);
+    await a.pool.query('DELETE FROM project_name_keys WHERE project_id = $1', [projectId]);
+    await expect(a.keyService.getNameKey(projectId)).rejects.toMatchObject({ name: 'KeyNotFoundError' });
+
+    const restarted = await open(new EnvKeyProvider(rootA));
+    const created = await restarted.keyService.getNameKey(projectId);
+    expect(created).toHaveLength(32);
+    expect(created.equals(nameKey)).toBe(false);
+  });
+
   test('fails fast when a TOTP secret is sealed under a root key the provider cannot open', async () => {
     const a = await open(new EnvKeyProvider(rootA));
     await a.userService.create({ email: 'dev@x.com', password: 'long enough password', role: 'developer' });

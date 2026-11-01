@@ -84,14 +84,14 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
   app.post('/admin/users/:id/sessions/revoke', admin, async (req) => {
     const { id } = userParams.parse(req.params);
     await userService.get(id);
-    const revoked = await authService.revokeAllSessions(id);
+    const counts = await authService.revokeAllSessions(id);
     await audit.record({
       ...actorOf(req),
       action: 'session.revoke',
       result: 'ok',
-      detail: { targetUserId: id, revoked, reason: 'admin' },
+      detail: { targetUserId: id, ...counts, reason: 'admin' },
     });
-    return { revoked };
+    return { revoked: counts.revoked };
   });
 
   app.get('/admin/projects', admin, async () => projectService.listAll());

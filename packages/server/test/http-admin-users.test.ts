@@ -136,7 +136,7 @@ describe('HTTP admin user management', () => {
       { user_id: f.admin.id, detail: { kind: 'totp', targetUserId: dev.id } },
     ]);
     expect(await audits(f.t, 'session.revoke')).toEqual([
-      { user_id: f.admin.id, detail: { targetUserId: dev.id, revoked: 1, reason: 'credential_reset' } },
+      { user_id: f.admin.id, detail: { targetUserId: dev.id, revoked: 1, editSessionsRevoked: 0, reason: 'credential_reset' } },
     ]);
     expect(await audits(f.t, 'link.invalidate')).toEqual([
       { user_id: f.admin.id, detail: { purpose: 'unlock', reason: 'superseded', targetUserId: dev.id } },
@@ -177,7 +177,7 @@ describe('HTTP admin user management', () => {
       { user_id: f.admin.id, detail: { kind: 'password', targetUserId: dev.id } },
     ]);
     expect(await audits(f.t, 'session.revoke')).toEqual([
-      { user_id: f.admin.id, detail: { targetUserId: dev.id, revoked: 2, reason: 'credential_reset' } },
+      { user_id: f.admin.id, detail: { targetUserId: dev.id, revoked: 2, editSessionsRevoked: 0, reason: 'credential_reset' } },
     ]);
 
     await freshStep(f.t, dev.id);

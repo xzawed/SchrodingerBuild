@@ -221,7 +221,7 @@ describe('HTTP admin API', () => {
     );
     expect(live[0].n).toBe(0);
     const { rows } = await pool.query(`SELECT user_id, detail FROM audit_log WHERE action = 'session.revoke'`);
-    expect(rows).toEqual([{ user_id: f.admin.id, detail: { targetUserId: dev.id, revoked: 1, reason: 'user_disabled' } }]);
+    expect(rows).toEqual([{ user_id: f.admin.id, detail: { targetUserId: dev.id, revoked: 1, editSessionsRevoked: 0, reason: 'user_disabled' } }]);
   });
 
   test('key fetched before disable cannot decrypt file encrypted with new active key', async () => {
@@ -388,7 +388,7 @@ describe('HTTP admin API', () => {
       {
         user_id: f.admin.id,
         ip: '127.0.0.1',
-        detail: { masterKeyId: current[0].id, rewrapped: 3, via: 'admin' },
+        detail: { masterKeyId: current[0].id, rewrapped: 3, nameKeysRewrapped: 2, via: 'admin' },
         raw: expect.any(String),
       },
     ]);
@@ -628,7 +628,7 @@ describe('HTTP admin API', () => {
     expect((await f.req('POST', `/admin/users/${randomUUID()}/disable`)).statusCode).toBe(404);
 
     const { rows } = await f.t.deps.pool.query(`SELECT user_id, detail FROM audit_log WHERE action = 'session.revoke'`);
-    expect(rows).toEqual([{ user_id: f.admin.id, detail: { targetUserId: dev.id, revoked: 2, reason: 'admin' } }]);
+    expect(rows).toEqual([{ user_id: f.admin.id, detail: { targetUserId: dev.id, revoked: 2, editSessionsRevoked: 0, reason: 'admin' } }]);
   });
 
   test('project create and membership changes', async () => {
