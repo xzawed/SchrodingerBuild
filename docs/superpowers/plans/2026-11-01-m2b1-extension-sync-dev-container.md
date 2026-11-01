@@ -47,7 +47,7 @@
 - 무시 파일 보관(7.1), `schrodinger.yml`(이미지 변경, 제외 목록)
 - 기존 코드 가져오기(3.7), 저장소 재암호화(3.8). B1은 `rekeyRequired`를 상태 표시줄에 보여 주기만 한다.
 - VSIX 릴리스 CI, 수용 예외 위치 운영 문서, 누출 검사 도구의 저장소 이전, 오프라인 미러 운영 문서
-- 설계 11장 6·7(임시본 복원 거부)·9·11번, 5번의 복원 부분, 8번의 나머지, 13번의 온프레미스 편집 흐름
+- 설계 11장 6·7(임시본 복원 거부)·9·11번, 5번의 복원 부분, 8번의 나머지. 13번은 B1의 Task 6이 온프레미스 compose 위에서 실측하고, B2는 B2가 더하는 흐름만 다시 잰다.
 
 ## Global Constraints
 
@@ -73,12 +73,12 @@
   - 보고서는 "소스는 표준입력 tar로만 넣는다"고 정했다. 스파이크가 평문 소스를 tar로 넣었기 때문이다. B1에서는 평문이 컨테이너 경계를 넘지 않는다. 컨테이너 안 확장이 `/repo`의 암호문을 읽어 tmpfs에 복호화한다.
   - 암호문 바인드 마운트는 스파이크에서 실측하지 않았다. Task 3의 `bind mount` 항목과 Task 6의 M9·M10·M11·M12에서 실측한다.
   - 실패하면 요청자에게 돌아간다. 대안은 둘이다. (a) 클론을 WSL2 파일 시스템에 두게 안내한다. (b) 암호문도 표준입력 tar로 넣고, 정방향 쓰기는 UI 확장이 `docker exec`로 받아 호스트에 쓴다. (b)는 정방향 경로가 길어지고 UI 확장 코드가 늘어난다.
-  - 정확한 인자는 Task 5의 `runArgs`가 유일한 기준이다. 고정 부분은 `images/run-flags.json`에 두고 Task 3의 실측도 같은 파일을 읽는다.
+  - 정확한 인자는 Task 5의 `runArgs`가 유일한 기준이다. 고정 부분은 `packages/ext-ui/src/run-flags.json`에 두고 Task 3의 실측도 같은 파일을 읽는다.
 - 상태 확인 30초. 시간 한도는 설계 11장의 "5분 이내"를 정리까지 포함해 지키도록 다음과 같이 잡는다.
   - 오프라인 유예는 270초다. 연락 두절 판정 + 정리(최대 30초)가 5분 안에 끝난다.
   - 감시 프로세스 생존 시한은 290초다. 감시 주기 5초 + 컨테이너 정지까지 5분 안에 끝난다.
   - 만료는 서버가 준 남은 초를 기준으로 단조 시계(`performance.now()`)로 판단한다(설계 8.3).
-  - 설계 8.3의 "5분 넘게 이어지면"과 다른 값이므로 Task 6에서 설계 8.3과 13장을 갱신한다.
+  - 설계 8.3의 "5분 넘게 이어지면"과 다른 값이다. 요청자 결정 D2를 따르고, Task 6에서 설계 8.3, 4.3, 13장을 갱신한다.
 - 서버 주소는 `https://`여야 한다. `127.0.0.1`, `localhost`, `[::1]`만 `http://`를 허용한다.
 - 서버 요청은 모두 `x-schrodinger-client: extension` 헤더를 붙인다. 감사 기록의 `client`가 이 값이 된다.
 - 서버 요청 수 제한: `/edit-sessions/current/...`는 라우트별·세션마다 분당 10회다.
@@ -119,6 +119,9 @@
   - `pnpm typecheck`
   - `pnpm build`
   - 기본 병렬 실행에서 scrypt 테스트가 5초 타임아웃으로 실패하면 `--maxWorkers=4`와 실패 파일 재실행으로 확인한다(M2-A 관행).
+  - 작업 공간 패키지를 추가하거나 의존성을 바꾸는 작업(1, 2, 4, 5)은 `docker build -f docker/server.Dockerfile -t sbuild-server:check .`도 실행한다.
+    - `docker/server.Dockerfile`은 루트 매니페스트와 `crypto`·`server`의 `package.json`만 복사한 뒤 `pnpm install --frozen-lockfile`을 실행한다. lockfile에 새 패키지가 생기면 이 단계가 깨질 수 있다.
+    - 실패하면 그 작업에서 Dockerfile을 고친다(필요한 `package.json` COPY 추가 등).
 - 작업 의존: 1, 2, 3은 서로 독립이다. 4는 1이 필요하다. 5는 2·3·4가 필요하고, 6은 5가 필요하다.
 - **요청자 확인이 필요한 결정:** 아래 "요청자 결정 사항"의 항목은 PR #24 병합 전에 요청자 답을 받아 반영한다.
 
@@ -128,6 +131,9 @@
   - 이 계획에서 서버 상태 확인은 UI 확장만 한다. 에디터가 강제 종료되면 상태 확인도 멈춘다. 그 사이에 폐기가 일어나면, 컨테이너는 폐기 1분 안이 아니라 에디터 종료 5분 안에 사라진다.
   - **권장안:** 이대로 둔다. 에디터가 죽은 동안에는 화면이 없고, 평문은 tmpfs에만 있다. 이 범위를 설계 4.3에 적는다.
   - **대안:** 작업 공간 확장도 토큰을 받아 UI 핑이 끊기면 직접 상태 확인을 한다. 토큰이 컨테이너 메모리에 들어가고, 작업 공간 확장에 서버 통신이 생긴다.
+- **D2. 시간 한도 값.** 설계 8.3과 13장의 오프라인 유예 5분, 4.3의 생존 신호 5분은 `[설계자 판단]` 값이다. 설계 11장의 "서버 차단 5분 이내", "강제 종료 후 5분 안"은 화면 전환과 컨테이너 소멸까지를 센다.
+  - **권장안:** 정리 시간을 빼서 오프라인 유예 270초, 감시 프로세스 290초로 잡는다. 11장 기준을 정리까지 포함해 지킨다.
+  - **대안:** 두 값을 5분으로 두고, 11장 기준을 "판정까지 5분, 정리는 별도"로 해석해 기록한다.
 
 ## 파일 구조
 
@@ -138,7 +144,6 @@
 | `images/common/sbuild-watch` | 감시 프로세스(POSIX sh) |
 | `images/dev-go/Dockerfile`, `images/dev-python/Dockerfile` | 개발 이미지. 빌드 컨텍스트는 `images/` |
 | `images/test-images.mjs` | 이미지와 바인드 마운트 실측 스크립트(Docker 필요, `pnpm images:test`) |
-| `images/run-flags.json` | 컨테이너 실행 조건의 고정 부분. 확장과 실측 스크립트가 공유 |
 | `packages/ext-protocol/` | `@sbuild/ext-protocol`. 두 확장이 공유하는 명령 이름, 인자 타입, 경로 상수 |
 | `packages/ext-workspace/` | `sbuild-workspace` 확장. 엔진 연결, 명령, 생존 파일 |
 | `packages/ext-ui/` | `sbuild-ui` 확장. 저장소 감지, git 설정, 로그인, 컨테이너, 창 전환, 세션 종료 |
@@ -208,7 +213,7 @@
   export type SyncIssueCode =
     | 'MALFORMED_NAME' | 'NOT_ENCRYPTED' | 'WRONG_PROJECT' | 'TAMPERED'
     | 'NAME_TOO_LONG' | 'INVALID_NAME' | 'UNSUPPORTED_ENTRY'
-    | 'CONFLICT' | 'IO_ERROR' | 'KEYS_UNAVAILABLE';
+    | 'CONFLICT' | 'IO_ERROR' | 'KEYS_DISPOSED' | 'KEY_VERSION_UNAVAILABLE';
   export interface SyncIssue {
     code: SyncIssueCode;
     repoRel?: string;   // 저장소 쪽 문제: 암호화된 경로만
@@ -228,8 +233,10 @@
     enqueueRepo(repoRel: string): void;        // '' = 저장소 전체
     fullRescan(): Promise<void>;               // 양쪽 전체를 다시 맞춘다
     addKey(version: number, key: Buffer): Promise<void>;  // 대기 중이던 파일을 다시 처리
+    markUnavailable(version: number): Promise<void>;      // 서버가 404·410을 준 버전. 대기 중이던 파일을 다시 처리
     setActive(version: number): void;          // KeyRing.setActive
-    pendingVersions(): number[];
+    pendingVersions(): number[];               // 사용 불가로 표시된 버전은 뺀다
+    stopped(): boolean;                        // KEYS_DISPOSED로 멈췄거나 dispose됨
     idle(): Promise<void>;                     // 큐가 빌 때 resolve
     stats(): { repoWrites: number; workspaceWrites: number; repoDeletes: number; workspaceDeletes: number; conflicts: number };
     dispose(): Promise<void>;                  // 새 작업을 받지 않고, 진행 중인 작업이 멈출 때 resolve
@@ -244,15 +251,22 @@
   - `\`가 들어 있거나 `segment.normalize('NFC') !== segment`이면 `INVALID_NAME`(`plainRel`)으로 알리고 쓰지 않는다.
   - Linux에서는 둘 다 정상 파일 이름이지만, 역방향 복호화가 거부하거나(NFC) Windows 클론에서 다른 경로가 된다(역슬래시).
 - **충돌 처리 `conflict(P, E)`:** 저장소 내용과 작업 공간 내용이 둘 다 마지막 동기화 뒤에 바뀐 경우다.
-  1. 작업 공간 내용을 `P.sbuild-conflict-<UTC YYYYMMDDTHHMMSSZ>`(같은 이름이 있으면 `-2`, `-3`…)로 작업 공간에 복사한다.
+  1. 작업 공간 쪽 P를 충돌 사본 이름 C로 옮긴다. 파일이면 복사, 폴더이면 이름 바꾸기다(파일과 폴더가 엇갈린 종류 충돌 포함).
+     - C는 마지막 조각에 `.sbuild-conflict-<UTC YYYYMMDDTHHMMSSZ>`를 붙인 것이다. 같은 이름이 있으면 `-2`, `-3`…을 붙인다.
+     - 붙인 결과가 `MAX_NAME_BYTES`를 넘으면 원래 이름의 앞부분을 UTF-8 문자 경계에서 잘라 맞춘다.
   2. 저장소 평문을 `workspace/P`에 쓰고 상태표를 `{ E, hash(저장소 평문), 저장소 nonce }`로 갱신한다.
-  3. `CONFLICT`(`plainRel: P`)를 알리고, 사본 경로를 정방향 큐에 넣는다. 사본은 일반 새 파일이므로 저장소에도 암호문으로 남는다.
+  3. `CONFLICT`(`plainRel: P`)를 알리고 C를 정방향 큐에 넣는다. C는 무시 규칙과 상관없이 추적 대상으로 취급한다(엔진의 강제 추적 집합). 그래서 저장소에도 암호문으로 남고 세션이 끝나도 사라지지 않는다.
   4. 저장소 파일을 복호화할 키가 아직 없으면 충돌 판정을 미루고 P를 그 버전의 대기 목록에 넣는다. 어느 쪽도 쓰지 않는다.
+  5. 그 버전이 `markUnavailable`로 표시돼 있으면 저장소 내용은 누구도 복호화할 수 없다. 작업 공간 내용을 활성 버전으로 저장소에 쓰고 `KEY_VERSION_UNAVAILABLE`(`repoRel: E`)을 알린다. 작업 공간 편집이 영영 저장되지 않는 상태를 막는다.
 - **정방향(작업 공간 → 저장소), 평문 경로 P:**
   1. 무시 대상 확인:
-     - `IgnoreRules.isIgnored(P)`가 거짓이면 계속한다.
-     - 참이어도 이미 추적 중인 파일이면 계속한다(git과 같다). "추적 중"은 상태표에 P가 있거나 `repo/encryptPath(P)`가 있는 경우다.
-     - 그 밖에는 아무것도 하지 않는다. `.git` 조각과 `.sbtmp-` 이름은 항상 건너뛴다.
+     - `.git` 조각과 `.sbtmp-` 이름은 항상 건너뛴다.
+     - `IgnoreRules.isIgnored(P)`가 거짓이거나 P가 강제 추적 집합에 있으면 계속한다.
+     - 참이면 "추적 중"인지 본다(git과 같다). 추적 중이면 계속하고, 아니면 아무것도 하지 않는다.
+       - "추적 중"은 상태표에 P(폴더면 P 아래 항목)가 있거나, 이름 사전 검사를 통과한 P의 `repo/encryptPath(P)`가 있는 경우다.
+       - 이름 사전 검사나 `encryptPath`가 실패하면 추적 중이 아닌 것으로 보고 조용히 건너뛴다. 무시 대상의 이름 문제는 알리지 않는다.
+     - **무시 폴더 캐시:** 무시 대상이면서 추적 중이 아닌 폴더는 기억해 두고, 그 아래 경로는 개별 검사 없이 건너뛴다. `npm install` 같은 대량 생성이 바인드 마운트 너머의 `lstat`으로 큐를 막지 않게 하려는 것이다.
+       - 캐시는 `.gitignore` 재적재 때, 그리고 그 폴더 아래로 역방향 처리가 들어올 때 비운다.
   2. P가 파일이면:
      - 내용의 해시 h가 상태표의 `plainHash`와 같으면 끝낸다.
      - 이름 사전 검사를 한 뒤 `encryptPath(nameKey, P)`로 E를 구한다.
@@ -261,7 +275,7 @@
        - 상태표가 있고 `n`이 `cipherNonce`와 다르며 `n`이 있으면, 저장소가 그사이 바뀐 것이다. 저장소 평문 해시가 h와 같으면 상태표만 갱신하고, 다르면 `conflict(P, E)`다.
        - 상태표가 없고 `n`이 있으면 같은 판단을 한다(동기화한 적 없는 저장소 파일과 새 작업 공간 파일이 부딪힌 경우).
        - 그 밖(`n`이 없거나 상태표와 같음)이면 계속한다.
-     - 활성 키가 0으로 채워져 있으면(`isZeroKey`) 쓰지 않고 `KEYS_UNAVAILABLE`을 알린 뒤 엔진을 멈춘다.
+     - 활성 키가 0으로 채워져 있으면(`isZeroKey`) 쓰지 않고 `KEYS_DISPOSED`를 알린 뒤 엔진을 멈춘다.
      - `encryptFile({ key: active.key, projectId, dekVersion: active.version, relPath: P, plaintext })`로 암호화한다.
      - 부모 폴더를 만들고 `atomicWrite(repo/E)`로 쓴 뒤 상태표를 `{ E, h, 새 nonce }`로 갱신한다.
   3. P가 폴더이면:
@@ -296,7 +310,7 @@
   - 남은 `.sbtmp-*`는 `initialLoad`와 `fullRescan` 시작 때 양쪽 모두에서 지운다.
 - **키 수명:**
   - 작업 하나는 여러 `await`를 거친다. 각 `await` 뒤와 모든 쓰기 직전에 `disposed`를 확인하고, 참이면 쓰지 않고 그만둔다.
-  - 암호화·복호화 직전에 쓸 키가 0으로 채워져 있으면 `KEYS_UNAVAILABLE`을 알리고 엔진을 멈춘다. 호출자가 키를 먼저 지우는 실수를 막는 마지막 장치다.
+  - 이름 암호화·복호화와 내용 암호화·복호화 직전에 쓸 키(이름용 키 또는 DEK)가 0으로 채워져 있으면 `KEYS_DISPOSED`를 알리고 엔진을 멈춘다(`stopped()`가 참). 호출자가 키를 먼저 지우는 실수를 막는 마지막 장치다.
   - `dispose()`는 진행 중인 작업이 멈춘 뒤 resolve한다. 호출자는 그다음에만 `KeyRing.dispose()`를 부른다.
 - **오류 값 규칙:** `SyncIssue`의 `repoRel`에는 암호화된 경로만 넣는다. `DecryptionError`와 파일 시스템 오류의 메시지는 넣지 않는다.
 
@@ -367,7 +381,8 @@
     - `'dispose waits for the in-flight write and nothing is written after it resolves'`
       - `faultyFs`로 A의 임시 파일 쓰기를 멈춘다 → `dispose()` 호출 → 쓰기를 풀어 준다.
       - `dispose()`는 풀어 준 뒤에 resolve한다. `repo/E`(최종 경로)가 없다.
-    - `'a zeroed key is never used to encrypt'`: `keys.active.key.fill(0)` 뒤 저장 → 저장소 쓰기 0, `KEYS_UNAVAILABLE`
+    - `'a zeroed key is never used to encrypt'`: `keys.active.key.fill(0)` 뒤 저장 → 저장소 쓰기 0, `KEYS_DISPOSED`, `stopped()` 참. `nameKey.fill(0)`도 따로 같은 결과
+    - `'a large untracked ignored folder is skipped without per-file checks'`: `node_modules/`가 무시 대상일 때 그 아래 1,000개 파일 → `faultyFs`가 센 `lstat` 호출이 폴더 수준 몇 번뿐이다
   - `conflict.test.ts`:
     - `'a repo change to a file edited in the workspace keeps both'`
       - 동기화 뒤 작업 공간 `x.txt`를 고치고(큐에 넣지 않음), `putCipher`로 저장소 `x.txt`를 다른 내용으로 바꾼 뒤 `enqueueRepo(E)`
@@ -379,6 +394,10 @@
     - `'a new workspace file colliding with an unsynced repo file becomes a conflict'`: 상태표에 없는 P가 양쪽에 다른 내용으로 있다
     - `'identical content on both sides is adopted without a conflict'`
     - `'a conflict on a file whose key version is missing is deferred until addKey'`
+    - `'after markUnavailable the workspace edit is written with the active version and KEY_VERSION_UNAVAILABLE is reported'`
+    - `'a conflict copy under an ignored folder is still synced'`: 무시 폴더 아래 추적 파일에서 충돌 → 사본도 저장소에 있다
+    - `'a conflict copy name that would exceed MAX_NAME_BYTES is shortened'`
+    - `'a file-versus-folder conflict moves the workspace folder to the conflict name'`
   - `keyring.test.ts`:
     - `'add with the same buffer as an existing version keeps the key usable'`
     - `'add with a different buffer for an existing version zeroes the new buffer'`
@@ -405,7 +424,7 @@
   ```powershell
   $tar = Join-Path $env:TEMP 'sbuild-src.tar'
   git archive -o $tar HEAD
-  docker run --rm --mount "type=bind,source=$tar,target=/src.tar,readonly" node:22-bookworm sh -c "mkdir /src && tar -xf /src.tar -C /src && cd /src && corepack enable && pnpm install --frozen-lockfile && pnpm --filter @sbuild/sync test"
+  docker run --rm -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 --mount "type=bind,source=$tar,target=/src.tar,readonly" node:22-bookworm sh -c "mkdir /src && tar -xf /src.tar -C /src && cd /src && corepack enable && pnpm install --frozen-lockfile && pnpm --filter @sbuild/sync test"
   Remove-Item -LiteralPath $tar
   ```
   Linux에서는 심볼릭 링크와 역슬래시 이름 테스트도 실행된다.
@@ -423,6 +442,7 @@
   - `packages/server/package.json`: devDependencies에 `"@sbuild/edit-client": "workspace:*"`
   - `packages/server/tsconfig.json`: `paths`에 `"@sbuild/edit-client": ["../edit-client/src/index.ts"]`
   - `packages/server/vitest.config.ts`: `resolve.alias`에 같은 항목
+  - `docker/server.Dockerfile`: `COPY packages/edit-client/package.json packages/edit-client/`를 base 단계에 추가한다. server의 개발 의존성이 build 단계의 `pnpm install`에서 해석되어야 하기 때문이다. runtime 단계(`--prod`)는 개발 의존성을 설치하지 않는다.
 - Test:
   - `packages/edit-client/test/server-client.test.ts`: `node:http`로 띄운 가짜 서버
   - `packages/edit-client/test/session-monitor.test.ts`: 시계와 타이머 주입
@@ -525,7 +545,7 @@
   - `pnpm --filter @sbuild/edit-client test` → FAIL
   - `$env:TEST_DATABASE_URL='postgres://sbuild:sbuild@localhost:54341/sbuild'; pnpm --filter @sbuild/server exec vitest run test/edit-client-contract.test.ts` → FAIL
 - [ ] **Step 3: 구현.** `server-client.ts`(`AbortSignal.timeout`) → `session-monitor.ts` → `index.ts`
-- [ ] **Step 4: 통과 확인.** 위 두 명령과 `pnpm -r typecheck`, `pnpm -r build` → 통과
+- [ ] **Step 4: 통과 확인.** 위 두 명령과 `pnpm -r typecheck`, `pnpm -r build`, `docker build -f docker/server.Dockerfile -t sbuild-server:check .` → 통과
 - [ ] **Step 5: 커밋.** `git commit -m "feat(edit-client): 편집 세션 서버 클라이언트와 상태 확인 루프"`
 
 ---
@@ -594,7 +614,7 @@
     - 아래 항목을 차례로 실행하고 `PASS`/`FAIL`과 측정값을 출력한다.
     - 실패가 하나라도 있으면 종료 코드 1이다.
     - 띄운 컨테이너는 `--label io.sbuild.test=1`로 표시하고, 끝에 모두 지운다. 임시 폴더는 절대 경로로 지운다.
-    - 컨테이너 인자는 Task 5 `runArgs`와 같은 tmpfs·`--read-only`·`--rm`을 쓴다. 이 단계에서는 `/repo`와 볼륨을 뺀다. Task 5에서 이 고정 부분을 `images/run-flags.json`으로 옮기고 양쪽이 같은 파일을 읽게 한다.
+    - 컨테이너 인자는 Task 5 `runArgs`와 같은 tmpfs·`--read-only`·`--rm`을 쓴다. 이 단계에서는 `/repo`와 볼륨을 뺀다. Task 5에서 이 고정 부분을 `packages/ext-ui/src/run-flags.json`으로 옮기고 양쪽이 같은 파일을 읽게 한다.
 
 - [ ] **Step 1: 실패하는 실측 스크립트 작성.** `test-images.mjs`에 넣을 항목:
   1. `labels`: `docker image inspect`로 라벨 두 개를 확인한다.
@@ -609,7 +629,9 @@
      - 같은 설정으로 띄우고 2초마다 `docker exec <c> touch /run/sbuild/alive`를 실행한다. 20초 뒤에도 살아 있어야 한다.
      - 그다음 갱신을 멈추면 8–20초 안에 사라져야 한다.
   7. `exec children die with the container`: `docker exec -d <c> sleep 1000`을 띄운 뒤 감시 프로세스가 끝나면 컨테이너와 함께 사라진다.
-  8. `bind mount` (이미지마다가 아니라 한 번, `node:22-bookworm` 컨테이너에 Windows 임시 폴더를 `/repo`로 바인드 마운트). 기록하는 값과 기준:
+  8. `bind mount` (이미지마다가 아니라 한 번, `node:22-bookworm` 컨테이너에 Windows 폴더를 `/repo`로 바인드 마운트). 기록하는 값과 기준:
+     - **측정 위치 두 곳:** `%TEMP%` 아래 폴더와, 저장소 클론과 같은 드라이브의 폴더(환경변수 `SBUILD_BIND_TEST_DIR`, 기본값은 이 저장소의 상위 폴더 아래 `sbuild-bind-test`). 두 곳 모두 아래 항목을 잰다. 끝나면 절대 경로로 지운다.
+     - **이름 바꾸기 실패:** 교체 도중 `EACCES`, `EBUSY`, `EPERM`으로 실패한 횟수를 방향별로 기록한다. 엔진의 I/O 재시도 간격의 근거가 된다. 기준: 3회 재시도로 모두 성공한다.
      - **원자적 교체, 컨테이너 → 호스트:** 컨테이너가 64KB 파일을 `.sbtmp-` 쓰기 + 이름 바꾸기로 500번 교체한다. 각 내용의 끝에는 앞부분의 SHA-256을 붙인다. 그동안 호스트 Node가 계속 읽고 검사한다. 기준: 깨진 읽기 0건.
      - **원자적 교체, 호스트 → 컨테이너:** 방향을 바꿔 같은 검사를 한다. 기준: 깨진 읽기 0건.
      - **반영 지연:** 호스트가 파일을 쓴 뒤 컨테이너가 새 내용을 읽을 때까지 걸린 시간을 20회 잰다. 기준: 최대 1초 이하. 반대 방향도 잰다.
@@ -671,8 +693,11 @@
     keys: Array<{ version: number; key: KeyBytes }>;  // activeVersion 포함
   }
   export interface StartResult { files: number; pendingVersions: number[]; issues: number }
-  export interface PingResult { pendingVersions: number[]; issues: number }
-  export interface AddKeysArgs { keys: Array<{ version: number; key: KeyBytes }>; activeVersion?: number }
+  export interface PingResult { pendingVersions: number[]; issues: number; engineStopped: boolean }
+  export interface AddKeysArgs {
+    keys: Array<{ version: number; key: KeyBytes }>; activeVersion?: number;
+    unavailable?: number[];  // 서버가 404·410을 준 버전
+  }
   export const REPO_ROOT = '/repo';
   export const WORKSPACE_ROOT = '/workspace';
   export const ALIVE_FILE = '/run/sbuild/alive';
@@ -693,7 +718,8 @@
   - `ping`: `ALIVE_FILE`에 현재 시각을 쓰고(mtime 갱신) 핑 시한을 연장한다.
     - 마지막 핑부터 `PING_DEADLINE_MS`가 지나면 `stop`과 같은 처리를 하고 "편집을 잠갔습니다"를 띄운다.
     - 이후 생존 파일은 갱신하지 않는다. 그러면 감시 프로세스가 컨테이너를 끝낸다.
-  - `addKeys`: 키마다 `engine.addKey`, `activeVersion`이 있으면 `engine.setActive(activeVersion)`
+  - `addKeys`: 키마다 `engine.addKey`, `unavailable`마다 `engine.markUnavailable`, `activeVersion`이 있으면 `engine.setActive(activeVersion)`
+  - `ping`의 `engineStopped`는 `engine.stopped()`다.
   - `repoChanged`: 경로마다 `enqueueRepo`
   - `stop`:
     1. `engine.idle()`을 최대 10초 기다린다.
@@ -756,10 +782,12 @@
     - `src/end-session.ts`
     - `src/secrets.ts`: `SecretStorage` 래퍼
     - `src/repo-watcher.ts`: 호스트 저장소 `fs.watch(recursive)` → `repoChanged`
-  - `images/run-flags.json`: `runArgs`의 고정 부분(`--read-only`, `--rm`, tmpfs 네 개)을 담은 문자열 배열. `container.ts`(`resolveJsonModule`)와 `test-images.mjs`가 같은 파일을 읽는다.
+  - `packages/ext-ui/src/run-flags.json`: `runArgs`의 고정 부분을 담은 문자열 배열. `["--rm", "--read-only", "--tmpfs", "/workspace:exec,size=2g", "--tmpfs", "/root:exec,size=2g", "--tmpfs", "/tmp:exec,size=1g", "--tmpfs", "/run/sbuild:size=1m"]`
+    - `container.ts`가 import한다. ext-ui `tsconfig.json`에 `"resolveJsonModule": true`를 둔다. 파일이 `src` 안에 있으므로 `rootDir`은 바꾸지 않는다. esbuild는 JSON을 번들에 넣는다.
+    - `images/test-images.mjs`는 `fs.readFileSync`로 읽는다.
 - Modify:
-  - `images/test-images.mjs`: 하드코딩한 tmpfs·`--read-only`·`--rm` 인자를 `images/run-flags.json`에서 읽도록 바꾼다.
-  - `packages/ext-ui/scripts/copy-resources.mjs`가 `images/`를 복사할 때 `run-flags.json`과 `test-images.mjs`는 빼도 된다(Dockerfile 빌드에 쓰지 않음).
+  - `images/test-images.mjs`: 하드코딩한 tmpfs·`--read-only`·`--rm` 인자를 `packages/ext-ui/src/run-flags.json`에서 읽도록 바꾼다.
+  - `copy-resources.mjs`는 `images/`에서 `common`, `dev-go`, `dev-python`만 복사한다(`test-images.mjs`는 넣지 않는다).
 - Test:
   - `packages/ext-ui/test/repo.test.ts`: 임시 git 저장소
   - `packages/ext-ui/test/container.test.ts`
@@ -823,9 +851,10 @@
   ```
 - **`runArgs` 결과** (순서까지 고정. 비밀값이 들어갈 자리가 없다. 이 배열이 컨테이너 실행 조건의 유일한 기준이다):
   ```
-  run -d --rm --name <name> --read-only
+  run -d
+  --rm --read-only --tmpfs /workspace:exec,size=2g --tmpfs /root:exec,size=2g --tmpfs /tmp:exec,size=1g --tmpfs /run/sbuild:size=1m
+  --name <name>
   --label io.sbuild=1 --label io.sbuild.project=<projectId> --label io.sbuild.clone=<cloneId>
-  --tmpfs /workspace:exec,size=2g --tmpfs /root:exec,size=2g --tmpfs /tmp:exec,size=1g --tmpfs /run/sbuild:size=1m
   --mount type=bind,source=<repoPath>,target=/repo
   --mount type=volume,source=sbuild-<kind>-bin,target=<serverDir>/bin
   --mount type=volume,source=sbuild-<kind>-ext,target=<serverDir>/extensions
@@ -898,15 +927,15 @@
      1. `WS.scanVersions`로 저장소의 키 버전을 받는다.
      2. `currentKeys`를 호출한다. 활성 버전은 이 응답의 `dek.version`이다.
      3. `KeyRequestGate.filter(versionsToFetch(...))`의 버전마다 `keyVersion`을 호출한다.
-        - 404·410은 `markUnavailable`. 그 파일은 대기로 남는다.
+        - 404·410은 `KeyRequestGate.markUnavailable`. 그 버전은 `WS.start` 뒤 `WS.addKeys({ keys: [], unavailable })`로 알린다. 엔진은 그 파일을 읽지 못한다고 알리고, 같은 경로의 작업 공간 편집은 활성 버전으로 저장한다.
         - 429는 `markRateLimited(retryAfterSec)` 뒤 나머지를 다음 핑으로 미룬다.
      4. `WS.start`를 실행한다.
      5. UI 쪽 키 버퍼를 zeroize한다.
   5. 루프를 시작한다:
      - `repo-watcher`: 호스트 `clonePath`에 `fs.watch(recursive)`를 건다. 이벤트 경로는 `normalizeRepoEvent`로 정리한다. 200ms씩 모아 `WS.repoChanged`로 보낸다.
      - 30초 핑:
-       - `WS.ping`의 `pendingVersions`가 있으면 `KeyRequestGate`를 거쳐 `keyVersion` 뒤 `WS.addKeys`를 호출한다.
-       - 핑 호출이 실패하면 작업 공간 확장이 죽은 것이므로 `end-session`을 `workspace_lost`로 실행한다.
+       - `WS.ping`의 `pendingVersions`가 있으면 `KeyRequestGate`를 거쳐 `keyVersion` 뒤 `WS.addKeys`를 호출한다. 404·410은 `unavailable`로 함께 보낸다.
+       - 핑 호출이 실패하거나 `engineStopped`가 참이면 작업 공간 확장이 동기화를 할 수 없는 상태이므로 `end-session`을 `workspace_lost`로 실행한다.
      - `SessionMonitor`:
        - `activeVersion`이 올라가면 `currentKeys`를 호출한다. `WS.addKeys({ keys: [dek], activeVersion: dek.version })`를 보내고, 응답의 `nameKey`와 UI 쪽 `dek.key`를 zeroize한다.
        - `rekeyRequired`는 상태 표시줄에 보여 준다.
@@ -966,7 +995,7 @@
   7. `extension.ts`
   8. `copy-resources.mjs`
   9. `esbuild.mjs`
-  10. `images/run-flags.json`을 만들고 `container.ts`와 `images/test-images.mjs`가 읽게 한 뒤 `pnpm images:test`를 다시 통과시킨다.
+  10. `run-flags.json`을 만들고 `container.ts`와 `images/test-images.mjs`가 읽게 한 뒤 `pnpm images:test`를 다시 통과시킨다.
 - [ ] **Step 4: 통과 확인.** `pnpm --filter sbuild-ui test`, `typecheck`, `build`, `package` → 통과
   - `tar -tf packages/ext-ui/dist/sbuild-ui.vsix`로 확인한다:
     - `extension/resources/`에 작업 공간 VSIX와 이미지 폴더 세 개가 있다.
@@ -995,7 +1024,9 @@
 **Files:**
 - Create:
   - `scripts/e2e/onprem.mjs`:
-    - 온프레미스 compose를 임시 `.env`와 `secrets/`로 띄운다. 프로젝트 이름은 `sbuild-e2e`, 서버 포트는 8080이다.
+    - 온프레미스 compose(저장소 루트 `docker-compose.yml`)를 임시 `.env`와 `secrets/`로 띄운다. 프로젝트 이름은 `sbuild-e2e`, 서버 포트는 8080이다.
+      - compose가 저장소 루트를 기준으로 읽으므로 두 파일은 저장소 루트에 생긴다. 둘 다 `.gitignore`에 있다.
+      - 실행 전에 루트에 `.env`나 `secrets/`가 이미 있으면 덮어쓰지 않고 중단한다. Step 7에서 지운다.
     - 다음을 만든다:
       - 첫 관리자: `docker compose exec -T server node packages/server/dist/bootstrap.js create-admin --email … --password …` 출력의 `otpauth://` URI에서 OTP 비밀을 읽는다
       - 초대 흐름으로 개발자 두 명. `MAIL_TRANSPORT=log`의 서버 로그(`docker compose logs server`)에서 초대 링크를 읽고, 링크 페이지의 비밀번호·OTP 등록 폼을 HTTP로 제출한다. OTP 코드는 `node:crypto` HMAC-SHA1로 계산한다(RFC 6238).
@@ -1006,15 +1037,23 @@
     - 개발 빌드에서만 들어간다(`esbuild` `define: { __SBUILD_DEV__: 'true' }`, 기본 빌드는 `false`이고 코드가 제거된다).
     - 환경변수 `SBUILD_DEV_SCRIPT`(단계 큐 JSON 경로)와 `SBUILD_DEV_LOG`(결과 JSONL 경로)가 있을 때만 동작한다.
     - 단계:
-      - `login`: 큐에는 계정 이름만 있다. 하네스가 `accounts.json`을 읽어 이메일, 비밀번호를 넣고 OTP를 직접 계산한다. 같은 30초 구간에 이미 쓴 코드면 다음 구간까지 기다린다.
+      - `login`: 큐에는 계정 이름만 있다. 하네스가 `accounts.json`을 읽어 이메일, 비밀번호를 넣고 OTP를 직접 계산한다. 서버는 이미 쓴 OTP 단계를 거부하므로(`totp_replay`), 마지막으로 쓴 단계 이후의 구간이 올 때까지 기다린다.
       - `connect`, `startEditing`, `stopEditing`, `wait`, `mark`(시각 기록)
       - `writeFile`·`renameFile`·`deleteFile`·`mkdir`(`vscode.workspace.fs`)
       - `hashWorkspace`: 큐가 준 평문 경로 목록(예시 이름이며 비밀이 아니다)만 해시해 정렬된 해시 목록을 남긴다. 경로는 로그에 남기지 않는다.
       - `languageCheck`: 보고서 3번의 자동완성·정의·진단 호출. 언어 서버 준비를 기다리며 5초 간격으로 최대 12번 다시 시도한다.
-      - `canaryWrite`: 무작위 이름과 무작위 내용(각 24바이트 hex)을 하네스 메모리에서 만들어 작업 공간에 쓴다. 값은 디스크와 로그에 남기지 않는다.
-      - `secretScan`: 아래 M8 대상들을 읽어 하네스 메모리의 비밀값과 canary를 검색하고, 대상마다 건수만 남긴다.
+      - `canaryWrite`: 무작위 이름과 무작위 내용(각 24바이트 hex)을 만들어 작업 공간에 쓴다.
+      - `cleanup`: `SecretStorage`의 `sbuild.dev/canary`와 `globalState`의 `sbuild.dev/*`를 지운다.
+      - `secretScan`: 아래 M8 대상들을 읽어 비밀값과 canary를 검색하고, 대상마다 건수만 남긴다. 검색 방법:
+        - 일반 파일과 명령 출력은 원시 바이트로 검색한다.
+        - git 저장소(bare 원격, 각 클론의 `.git`)는 객체가 zlib로 압축돼 있으므로 `git cat-file --batch-all-objects --batch`의 출력을 검색한다. 작업 트리는 원시 바이트로 검색한다.
+        - 압축 파일(zip, gz 등) 안은 검색하지 않는다. 이 한계를 보고서에 적는다.
+    - **창 전환을 넘는 상태:** 같은 창에서 `openFolder`로 창을 바꾸면 UI 확장 호스트가 다시 시작돼 메모리가 사라진다. 그래서 하네스는 다음을 보존한다.
+      - 진행 위치(완료한 단계 번호)와 계정별 마지막 OTP 단계: `globalState`의 `sbuild.dev/progress`, `sbuild.dev/totpStep/<계정 이름>`. 비밀이 아니다. 하네스는 활성화될 때마다 그다음 단계부터 이어 간다.
+      - canary: `SecretStorage`의 `sbuild.dev/canary`. 편집 세션 토큰과 같은 보관소다. Step 7 정리 때 지운다.
+      - 키: 보존하지 않는다. `secretScan`이 실행될 때 `SecretStorage`의 편집 세션 토큰으로 `currentKeys`와 `keyVersion`을 다시 받아 검색값을 만들고, 끝나면 지운다. 요청은 분당 10회 한도 안에서 한다. 그래서 M8은 편집 중(토큰이 있을 때)에 실행한다.
     - 로그에는 단계 이름, 시각, 통과 여부, 개수, 해시만 남긴다. 평문 경로, 내용, 토큰, 키, canary는 남기지 않는다.
-    - 비밀값을 파일로 내보내는 단계는 없다.
+    - 비밀값을 파일로 내보내는 단계는 없다. `SecretStorage`의 canary는 개발 빌드에만 있는 예외이며 보고서에 적는다.
   - `docs/superpowers/reports/2026-11-xx-m2b1-e2e.md`: 실측 보고서. 파일 이름의 날짜는 실측일이다.
   - `docs/extension.md`
 - Modify:
@@ -1036,10 +1075,10 @@
 | M3 | 3 | A와 B의 `git ls-files` | 같다 |
 | M4 | 4 | Go·Python 예시(`spikes/m2-editor/sample-*`)를 하네스 `writeFile`로 넣고 `languageCheck` | 자동완성, 정의로 이동, 오류 표시가 각각 된다 |
 | M5a | 5(일부) | 서버 `EDIT_SESSION_TTL_SEC=180`으로 편집 시작 후 대기 | 발급부터 로컬 창의 UI 확장 활성화까지 180 + 30초 이하. 컨테이너가 없다. 만료 안내가 뜬다 |
-| M5b | 5(일부) | 관리자가 `POST /admin/users/:id/disable`. 5회 반복(매번 사용자 재활성화·재발급) | 비활성화 응답부터 로컬 창 활성화까지 5회 모두 60초 이하. 최댓값과 중앙값을 적는다. 컨테이너가 없다 |
+| M5b | 5(일부) | 관리자가 `POST /admin/users/:id/disable`. 5회 반복. 1–4회차 뒤에는 `POST /admin/users/:id/enable`로 되살리고 다시 편집을 시작한다. 5회차 뒤에는 되살리지 않고 M7로 간다. 비활성화마다 DEK가 교체되므로 키 버전이 회차마다 늘어난다. 이것도 기록한다 | 비활성화 응답부터 로컬 창 활성화까지 5회 모두 60초 이하. 최댓값과 중앙값을 적는다. 컨테이너가 없다. 다음 회차의 편집 시작에서 저장이 새 활성 버전으로 된다 |
 | M5c | 5(일부) | `docker compose -p sbuild-e2e stop server` | 차단부터 로컬 창 활성화까지 300초 이하. 컨테이너가 없다. 서버를 다시 켜고 편집 시작하면 OTP 없이 이어진다 |
 | M6 | 8(일부) | 격리 프로필 에디터 프로세스 트리를 강제 종료 | 종료부터 컨테이너가 사라질 때까지 300초 이하. 1초마다 `docker ps`로 잰다. 컨테이너 쪽 확장 호스트가 남아 있었는지도 종료 직후 `ps`로 기록한다 |
-| M7 | 7(일부) | M5b 뒤 같은 사용자로 하네스 `login` | `INVALID_CREDENTIALS`. 편집 세션이 발급되지 않는다 |
+| M7 | 7(일부) | M5b 5회차 직후(비활성 상태) 같은 사용자로 하네스 `login`. 끝나면 `enable`로 되살린다 | `INVALID_CREDENTIALS`. 편집 세션이 발급되지 않는다 |
 | M8 | 10 | `secretScan`으로 토큰과 키를 검색한다. 형식은 원문 바이트, base64, base64url, hex이고, 각각 UTF-8과 UTF-16LE로 찾는다 | 모든 대상에서 0건. 대상: 실행 중 `docker inspect` JSON, `docker exec <c> env`, `docker logs <c>`, `docker compose -p sbuild-e2e logs server`, `audit_log.detail` 전체(`psql`), 컨테이너 `<serverDir>/data/logs`, 격리 프로필의 `logs/`·`User/globalStorage/`(`state.vscdb*` 포함)·`User/workspaceStorage/`, 볼륨 `sbuild-<kind>-bin`·`sbuild-<kind>-ext`(`docker run --rm -v <vol>:/v alpine tar -c -C /v .`의 출력) |
 | M9 | — | 3,000개 파일(`spikes/m2-editor/gen-files.mjs`)을 A에서 만들어 푸시하고, B에서 편집 시작. 5회 | 기록만 한다(통과 기준 없음). 중앙값: 시작 명령 → `WS.start` 완료, → 첫 gopls 진단. 비교 대상은 보고서 5번의 38초(평문 tar 방식) |
 | M10 | — | B 편집 중 호스트에서 `git pull`(A가 파일 하나를 고쳐 푸시). B에서 같은 파일을 고치고 있던 경우도 따로 한다 | 작업 공간에 반영될 때까지의 시간. 고치지 않던 파일은 바뀌고, 고치던 파일은 충돌 사본이 생기며 어느 내용도 사라지지 않는다 |
@@ -1059,7 +1098,7 @@
     - 측정 항목 표(값, 원값, 로그 위치)
     - Cursor와 VS Code의 차이
     - 미실측 항목과 이유
-    - 설계 11장 대비 범위: 5번은 복원을 뺀 부분, 7번은 발급 거부만, 8번은 컨테이너 소멸만, 13번은 테스트·타입 검사·빌드만이며 온프레미스 편집 흐름은 M2-B2다.
+    - 설계 11장 대비 범위: 5번은 복원을 뺀 부분, 7번은 발급 거부만, 8번은 컨테이너 소멸만이다. 13번은 테스트·타입 검사·빌드와, 온프레미스 compose 위에서 돈 M1–M12로 실측했다.
     - M2-B2로 넘길 것
   - **`docs/extension.md` 내용:**
     - 설치(VSIX 두 개 중 사용자는 `sbuild-ui`만 설치)
@@ -1075,6 +1114,8 @@
   - **실패 항목이 있으면** 보고서 첫 줄에 적고, 대안과 비용을 붙여 PR 전에 요청자에게 돌아간다.
 - [ ] **Step 7:** 정리한다.
   - `docker compose -p sbuild-e2e down -v`, `%TEMP%\sbuild-e2e` 삭제(절대 경로), 격리 프로필 폴더 삭제(절대 경로)
+  - `onprem.mjs`가 만든 저장소 루트의 `.env`와 `secrets/` 삭제(절대 경로). `git status --short --ignored`로 남은 것이 없는지 확인한다.
+  - 하네스의 `SecretStorage` canary는 격리 프로필과 함께 지워진다. 프로필을 지우기 전에 하네스 `cleanup` 단계로 먼저 지우고 결과를 적는다.
   - `sbuild-*` 테스트 컨테이너와 `sbuild-<kind>-*` 볼륨: 볼륨은 사용자의 실제 사용과 겹칠 수 있으므로 지우기 전에 요청자에게 묻는다.
 
 ---
@@ -1094,5 +1135,5 @@ M2-B1이 병합되면 `docs/superpowers/plans/YYYY-MM-DD-m2b2-drafts-import-rele
 - **누출 검사 도구의 저장소 이전:** 표식 없는 형태로 옮긴다. 이것으로 11장 9번 재실측과 수용 예외 위치 운영 문서를 만든다. 작업 공간 확장의 평문 경로 알림이 호스트 쪽 로그에 남는지도 이때 확인한다.
 - **오프라인 미러 운영 문서(설계 4.1 배포):** 기반 공식 이미지를 사내 레지스트리 미러로 받는 절차
 - **VS Code `imageConfigs`:** 작업 공간 확장 자동 설치 경로를 확인한다.
-- **온프레미스 구성에서 편집 세션 흐름 실측(11장 13번)**
+- **온프레미스 구성 재실측(11장 13번):** B2가 더하는 흐름(임시본, 가져오기, 재암호화)을 온프레미스 compose 위에서 잰다.
 - **서버 정리:** `edit-session-service` ↔ `project-service` import 순환 제거(M2-A Task 3 보류 항목)
