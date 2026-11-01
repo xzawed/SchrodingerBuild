@@ -7,7 +7,10 @@ import { normalizeRelPath } from './paths.js';
  * stored path depends on this rule, so it is frozen.
  *
  * 1. Name: Unicode NFC. Reject empty, `.`, `..`, `/`, `\`, U+0000–U+001F and U+007F. At most
- *    `MAX_NAME_BYTES` UTF-8 bytes.
+ *    `MAX_NAME_BYTES` UTF-8 bytes. A root name (parent `''`) must not start with a drive letter
+ *    `X:`, matching `normalizeRelPath`. Decryption applies the same rules to the result and also
+ *    requires valid UTF-8 already in NFC; anything else is MALFORMED, because a holder of the name
+ *    key can produce a valid ciphertext for any bytes.
  * 2. Parent: `''` for the root, otherwise the `normalizeRelPath` plaintext.
  * 3. Keys: `macKey`/`encKey` = HKDF-SHA256(nameKey, salt = empty, info = `sbuild name mac v1` /
  *    `sbuild name enc v1`, 32 bytes).
@@ -115,17 +118,19 @@ function base32Decode(text: string): Buffer {
   return out;
 }
 
-function validateName(name: string): Buffer {
+// Messages never include the name: on the decrypt side it is untrusted plaintext.
+function nameRuleViolation(nfc: string, parentPath: string): string | undefined {
+  if (nfc === '' || nfc === '.' || nfc === '..') return 'name must not be empty, "." or ".."';
+  if (/[/\\]/.test(nfc)) return 'name must not contain "/" or "\\"';
+  if (/[\u0000-\u001f\u007f]/.test(nfc)) return 'name must not contain control characters';
+  if (parentPath === '' && /^[A-Za-z]:/.test(nfc)) return 'a root name must not start with a drive letter';
+  return undefined;
+}
+
+function validateName(name: string, parentPath: string): Buffer {
   const nfc = name.normalize('NFC');
-  if (nfc === '' || nfc === '.' || nfc === '..') {
-    throw new Error('name must not be empty, "." or ".."');
-  }
-  if (/[/\\]/.test(nfc)) {
-    throw new Error('name must not contain "/" or "\\"');
-  }
-  if (/[\u0000-\u001f\u007f]/.test(nfc)) {
-    throw new Error('name must not contain control characters');
-  }
+  const violation = nameRuleViolation(nfc, parentPath);
+  if (violation) throw new Error(violation);
   const bytes = Buffer.from(nfc, 'utf8');
   if (bytes.length > MAX_NAME_BYTES) {
     throw new NameTooLongError(bytes.length);
@@ -133,9 +138,29 @@ function validateName(name: string): Buffer {
   return bytes;
 }
 
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function checkDecryptedName(nameBytes: Buffer, parentPath: string): string {
+  if (nameBytes.length > MAX_NAME_BYTES) {
+    throw new DecryptionError('MALFORMED', 'decrypted name too long');
+  }
+  let name: string;
+  try {
+    name = strictUtf8.decode(nameBytes);
+  } catch {
+    throw new DecryptionError('MALFORMED', 'decrypted name is not valid UTF-8');
+  }
+  if (name.normalize('NFC') !== name) {
+    throw new DecryptionError('MALFORMED', 'decrypted name is not NFC');
+  }
+  const violation = nameRuleViolation(name, parentPath);
+  if (violation) throw new DecryptionError('MALFORMED', `decrypted ${violation}`);
+  return name;
+}
+
 export function encryptName(nameKey: Buffer, parentPath: string, name: string): string {
   const { macKey, encKey } = deriveKeys(nameKey);
-  const nameBytes = validateName(name);
+  const nameBytes = validateName(name, parentPath);
   const iv = syntheticIv(macKey, canonicalParent(parentPath), nameBytes);
   return base32Encode(Buffer.concat([iv, ctr(encKey, iv, nameBytes)]));
 }
@@ -152,7 +177,7 @@ export function decryptName(nameKey: Buffer, parentPath: string, encoded: string
   if (!timingSafeEqual(iv, syntheticIv(macKey, parent, nameBytes))) {
     throw new DecryptionError('TAMPERED');
   }
-  return nameBytes.toString('utf8');
+  return checkDecryptedName(nameBytes, parentPath);
 }
 
 export function encryptPath(nameKey: Buffer, relPath: string): string {
