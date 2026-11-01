@@ -1,0 +1,15 @@
+#!/bin/sh
+# Stops the dev container when the editor stops sending liveness (design 4.3).
+set -eu
+timeout="${SBUILD_ALIVE_TIMEOUT_SEC:-290}"
+alive=/run/sbuild/alive
+start=$(date +%s)
+while :; do
+  now=$(date +%s)
+  if [ -f "$alive" ]; then last=$(stat -c %Y "$alive"); else last=$start; fi
+  if [ $((now - last)) -ge "$timeout" ]; then
+    echo "sbuild-watch: no liveness for ${timeout}s, stopping" >&2
+    exit 0
+  fi
+  sleep 5
+done

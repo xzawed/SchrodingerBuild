@@ -1,0 +1,779 @@
+// Builds the dev images and measures the dev container contract (M2-B1 Task 3).
+// Usage: pnpm images:test
+//   SBUILD_BIND_TEST_DIR  overrides the same-drive bind mount folder
+//   SBUILD_BUILD_PROXY    HTTP proxy for RUN steps of docker build
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
+
+// ---------------------------------------------------------------------------
+// Fixed part of the dev container run arguments.
+// Task 5 moves this array to packages/ext-ui/src/run-flags.json and reads it from there.
+// The /repo bind mount and the editor volumes are added by Task 5 runArgs, not here.
+const RUN_FLAGS = [
+  '--rm',
+  '--read-only',
+  '--tmpfs', '/workspace:exec,size=2g',
+  '--tmpfs', '/root:exec,size=2g',
+  '--tmpfs', '/tmp:exec,size=1g',
+  '--tmpfs', '/run/sbuild:size=1m',
+];
+// ---------------------------------------------------------------------------
+
+const TEST_LABEL = 'io.sbuild.test=1';
+const IMAGES_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(IMAGES_DIR, '..');
+const LANGS = ['go', 'python'];
+const imageTag = (lang) => `sbuild-dev-${lang}:test`;
+
+const WATCH_TIMEOUT_SEC = '8';
+const GONE_MIN_SEC = 8;
+const GONE_MAX_SEC = 20;
+
+const BIND_IMAGE = 'node:22-bookworm';
+const SIZE = 65536;
+const DIGEST = 32;
+const REPLACEMENTS = 500;
+const RETRIES = 3;
+const RETRY_MS = 50;
+const LATENCY_SAMPLES = 20;
+const LATENCY_MAX_MS = 1000;
+
+const results = [];
+
+function record(scope, item, pass, detail) {
+  results.push({ scope, item, pass });
+  console.log(`${pass ? 'PASS' : 'FAIL'}  [${scope}] ${item} - ${detail}`);
+}
+
+function info(scope, item, detail) {
+  console.log(`INFO  [${scope}] ${item} - ${detail}`);
+}
+
+function docker(args) {
+  const r = spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  if (r.error) throw r.error;
+  return { code: r.status, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() };
+}
+
+function oneLine(s, max = 300) {
+  const t = String(s).replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max)}...` : t;
+}
+
+// The functions below are also injected into container-side scripts via toString(),
+// so they may only use fs, path, crypto, the constants above and each other.
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function makeContent() {
+  const prefix = crypto.randomBytes(SIZE - DIGEST);
+  return Buffer.concat([prefix, crypto.createHash('sha256').update(prefix).digest()]);
+}
+
+function verifyContent(buf) {
+  if (buf.length !== SIZE) return false;
+  const digest = crypto.createHash('sha256').update(buf.subarray(0, SIZE - DIGEST)).digest();
+  return digest.equals(buf.subarray(SIZE - DIGEST));
+}
+
+function newRenameStats() {
+  return { renames: 0, failures: { EACCES: 0, EBUSY: 0, EPERM: 0 }, retriedRenames: 0, maxRetries: 0, gaveUp: 0, otherErrors: [] };
+}
+
+async function atomicReplace(dir, name, buf, stats) {
+  const tmp = path.join(dir, '.sbtmp-' + crypto.randomBytes(8).toString('hex'));
+  fs.writeFileSync(tmp, buf);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(tmp, path.join(dir, name));
+      stats.renames++;
+      if (attempt > 0) stats.retriedRenames++;
+      stats.maxRetries = Math.max(stats.maxRetries, attempt);
+      return;
+    } catch (e) {
+      if (!(e.code in stats.failures)) {
+        stats.otherErrors.push(String(e.code || e.message));
+        try { fs.unlinkSync(tmp); } catch {}
+        return;
+      }
+      stats.failures[e.code]++;
+      if (attempt >= RETRIES) {
+        stats.gaveUp++;
+        try { fs.unlinkSync(tmp); } catch {}
+        return;
+      }
+      await sleep(RETRY_MS);
+    }
+  }
+}
+
+function newReadStats() {
+  return { reads: 0, torn: 0, versions: 0, errors: {}, seen: new Set() };
+}
+
+function readAndVerify(file, st) {
+  try {
+    const buf = fs.readFileSync(file);
+    st.reads++;
+    if (verifyContent(buf)) st.seen.add(buf.subarray(SIZE - DIGEST).toString('hex'));
+    else st.torn++;
+  } catch (e) {
+    st.errors[e.code || 'unknown'] = (st.errors[e.code || 'unknown'] || 0) + 1;
+  }
+}
+
+const CONTAINER_PRELUDE = `
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const readline = require('readline');
+const SIZE = ${SIZE}, DIGEST = ${DIGEST}, RETRIES = ${RETRIES}, RETRY_MS = ${RETRY_MS};
+${sleep}
+${makeContent}
+${verifyContent}
+${newRenameStats}
+${atomicReplace}
+${newReadStats}
+${readAndVerify}
+function onLine(handler) { readline.createInterface({ input: process.stdin }).on('line', handler); }
+function fail(e) { console.log('ERROR ' + String((e && e.stack) || e).replace(/\\n/g, ' | ')); process.exit(1); }
+`;
+
+class ExecSession {
+  constructor(container, body) {
+    const b64 = Buffer.from(`${CONTAINER_PRELUDE}\n${body}`, 'utf8').toString('base64');
+    this.proc = spawn(
+      'docker',
+      ['exec', '-i', container, 'node', '-e', "eval(Buffer.from(process.argv[1],'base64').toString('utf8'))", b64],
+      { stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    this.lines = [];
+    this.waiters = [];
+    this.stderr = '';
+    let buf = '';
+    this.proc.stdout.setEncoding('utf8');
+    this.proc.stdout.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).replace(/\r$/, '');
+        buf = buf.slice(i + 1);
+        this.push(line);
+      }
+    });
+    this.proc.stderr.setEncoding('utf8');
+    this.proc.stderr.on('data', (d) => (this.stderr += d));
+    this.proc.stdin.on('error', () => {});
+    this.exited = new Promise((res) => this.proc.on('close', (code) => res(code)));
+  }
+
+  push(line) {
+    const i = this.waiters.findIndex((w) => w.pred(line));
+    if (i >= 0) {
+      const [w] = this.waiters.splice(i, 1);
+      clearTimeout(w.timer);
+      w.resolve(line);
+    } else {
+      this.lines.push(line);
+    }
+  }
+
+  waitLine(pred, timeoutMs) {
+    const i = this.lines.findIndex(pred);
+    if (i >= 0) return Promise.resolve(this.lines.splice(i, 1)[0]);
+    return new Promise((resolve) => {
+      const w = { pred, resolve };
+      w.timer = setTimeout(() => {
+        this.waiters.splice(this.waiters.indexOf(w), 1);
+        resolve(null);
+      }, timeoutMs);
+      this.waiters.push(w);
+    });
+  }
+
+  send(line) {
+    this.proc.stdin.write(`${line}\n`);
+  }
+
+  async close(timeoutMs = 10000) {
+    this.proc.stdin.end();
+    const code = await Promise.race([this.exited, sleep(timeoutMs).then(() => 'timeout')]);
+    if (code === 'timeout') this.proc.kill();
+    return code;
+  }
+}
+
+async function resultOf(session, timeoutMs) {
+  const line = await session.waitLine((l) => l.startsWith('RESULT ') || l.startsWith('ERROR '), timeoutMs);
+  if (line === null) throw new Error(`no RESULT within ${timeoutMs} ms; stderr: ${oneLine(session.stderr)}`);
+  if (line.startsWith('ERROR ')) throw new Error(`container script: ${line.slice(6)}`);
+  return JSON.parse(line.slice(7));
+}
+
+// ---------------------------------------------------------------------------
+// Items 1-7: per image
+// ---------------------------------------------------------------------------
+
+// SBUILD_BUILD_PROXY (e.g. http://http.docker.internal:3128 on Docker Desktop) only reaches RUN steps
+// through Docker's predefined proxy build args, which are not stored in the image history. A host-wide
+// HTTP(S)_PROXY would also redirect the docker CLI's own registry requests.
+function proxyBuildArgs() {
+  const proxy = process.env.SBUILD_BUILD_PROXY;
+  if (!proxy) return [];
+  return ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'].flatMap((name) => ['--build-arg', `${name}=${proxy}`]);
+}
+
+function buildImage(lang) {
+  const dockerfile = path.join(IMAGES_DIR, `dev-${lang}`, 'Dockerfile');
+  if (!fs.existsSync(dockerfile)) return { ok: false, detail: `missing ${path.relative(REPO_ROOT, dockerfile)}` };
+  const proxy = proxyBuildArgs();
+  console.log(`build ${imageTag(lang)} ...${proxy.length ? ' (proxy build args from SBUILD_BUILD_PROXY)' : ''}`);
+  const t0 = performance.now();
+  const r = docker(['build', '--progress=plain', ...proxy, '-t', imageTag(lang), '-f', dockerfile, IMAGES_DIR]);
+  const sec = ((performance.now() - t0) / 1000).toFixed(1);
+  if (r.code !== 0) {
+    const tail = r.err.split('\n').slice(-25).join('\n');
+    console.log(tail);
+    return { ok: false, detail: `docker build exited ${r.code} after ${sec}s` };
+  }
+  console.log(`build ${imageTag(lang)} done in ${sec}s`);
+  return { ok: true };
+}
+
+function runContainer(lang, env = {}) {
+  const args = ['run', '-d', ...RUN_FLAGS, '--label', TEST_LABEL];
+  for (const [k, v] of Object.entries(env)) args.push('-e', `${k}=${v}`);
+  args.push(imageTag(lang));
+  const r = docker(args);
+  if (r.code !== 0) throw new Error(`docker run failed: ${oneLine(r.err)}`);
+  return r.out;
+}
+
+function removeContainer(id) {
+  docker(['rm', '-f', id]);
+}
+
+function isRunning(id) {
+  return docker(['ps', '-q', '--no-trunc', '--filter', `id=${id}`, '--filter', 'status=running']).out !== '';
+}
+
+async function waitGone(id, fromMs, limitSec = 45) {
+  for (;;) {
+    const r = docker(['ps', '-aq', '--no-trunc', '--filter', `id=${id}`]);
+    const elapsed = (performance.now() - fromMs) / 1000;
+    if (r.code === 0 && r.out === '') return elapsed;
+    if (elapsed > limitSec) return null;
+    await sleep(1000);
+  }
+}
+
+function goneDetail(sec) {
+  return sec === null ? 'still present after 45s' : `gone after ${sec.toFixed(1)}s (window ${GONE_MIN_SEC}-${GONE_MAX_SEC}s, 1s polling)`;
+}
+
+const goneOk = (sec) => sec !== null && sec >= GONE_MIN_SEC && sec <= GONE_MAX_SEC;
+
+function checkLabels(lang) {
+  const r = docker(['image', 'inspect', '--format', '{{json .Config.Labels}}', imageTag(lang)]);
+  if (r.code !== 0) return record(lang, '1 labels', false, oneLine(r.err));
+  const labels = JSON.parse(r.out) ?? {};
+  const pass = labels['io.sbuild.dev-image'] === '1' && labels['io.sbuild.lang'] === lang;
+  record(lang, '1 labels', pass, `io.sbuild.dev-image=${labels['io.sbuild.dev-image']} io.sbuild.lang=${labels['io.sbuild.lang']}`);
+}
+
+function checkReadOnly(lang, id) {
+  const r = docker(['exec', id, 'touch', '/etc/x']);
+  record(lang, '2 read-only root', r.code !== 0, `touch /etc/x exit=${r.code} ${oneLine(r.err)}`);
+}
+
+function checkTmpfs(lang, id) {
+  const writeAll = [
+    'for d in /workspace /root /tmp /run/sbuild; do echo data > "$d/sbuild-t" && test -s "$d/sbuild-t" && echo "write $d ok"; done',
+    "for d in /workspace /root /tmp; do printf '#!/bin/sh\\necho exec-ok\\n' > \"$d/sbuild-t.sh\" && chmod +x \"$d/sbuild-t.sh\" && echo \"exec $d $($d/sbuild-t.sh)\"; done",
+  ].join('; ');
+  const r = docker(['exec', id, 'sh', '-c', writeAll]);
+  const writes = (r.out.match(/^write .* ok$/gm) ?? []).length;
+  const execs = (r.out.match(/^exec .* exec-ok$/gm) ?? []).length;
+  const diff = docker(['diff', id]);
+  const pass = r.code === 0 && writes === 4 && execs === 3 && diff.code === 0 && diff.out === '';
+  record(
+    lang,
+    '3 tmpfs writable',
+    pass,
+    `writes ${writes}/4, exec ${execs}/3 (/workspace,/root,/tmp), docker diff ${diff.out === '' ? 'empty' : `NOT empty: ${oneLine(diff.out)}`}${r.code !== 0 ? `; exit=${r.code} ${oneLine(r.err)}` : ''}`,
+  );
+}
+
+function checkTools(lang, id) {
+  const outputs = [];
+  let pass = true;
+  const run = (args, expect) => {
+    const r = docker(['exec', id, ...args]);
+    const text = `${r.out}\n${r.err}`.trim();
+    const ok = r.code === 0 && (!expect || expect.test(text));
+    pass &&= ok;
+    outputs.push(`${args.join(' ')} -> ${ok ? oneLine(text.split('\n')[0], 80) : `FAILED (exit ${r.code}) ${oneLine(text, 120)}`}`);
+  };
+  if (lang === 'go') {
+    run(['gopls', 'version'], /v0\.18\.1\b/);
+    run(['go', 'version'], /^go version go1\.24/m);
+  } else {
+    run(['python3', '--version'], /^Python 3\.12/m);
+    run(['git', '--version'], /^git version/m);
+  }
+  run(['ps', '-e'], /PID/);
+  record(lang, '4 tools', pass, outputs.join('; '));
+}
+
+async function checkWatchStops(lang) {
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC });
+  const t0 = performance.now();
+  const sec = await waitGone(id, t0);
+  record(lang, '5 watch stops without liveness', goneOk(sec), `timeout=${WATCH_TIMEOUT_SEC}s, no alive file: ${goneDetail(sec)}`);
+}
+
+async function checkWatchKeepsRunning(lang) {
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC });
+  const t0 = performance.now();
+  let touches = 0;
+  let touchFails = 0;
+  let lastTouch = t0;
+  for (let k = 0; performance.now() - t0 < 20000; k++) {
+    const r = docker(['exec', id, 'touch', '/run/sbuild/alive']);
+    if (r.code === 0) {
+      touches++;
+      lastTouch = performance.now();
+    } else {
+      touchFails++;
+    }
+    const wait = t0 + (k + 1) * 2000 - performance.now();
+    if (wait > 0) await sleep(wait);
+  }
+  const aliveAtSec = (performance.now() - t0) / 1000;
+  const running = isRunning(id);
+  const sec = await waitGone(id, lastTouch);
+  const pass = running && touchFails === 0 && goneOk(sec);
+  record(
+    lang,
+    '6 watch keeps running with liveness',
+    pass,
+    `${touches} touches every 2s (${touchFails} failed); running at ${aliveAtSec.toFixed(1)}s: ${running}; after last touch ${goneDetail(sec)}`,
+  );
+}
+
+async function checkExecChildren(lang) {
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC });
+  const t0 = performance.now();
+  const ex = docker(['exec', '-d', id, 'sleep', '1000']);
+  await sleep(500);
+  const ps = docker(['exec', id, 'ps', '-eo', 'pid,args']);
+  const sleepSeen = /\bsleep 1000\b/.test(ps.out);
+  const sec = await waitGone(id, t0);
+  const pass = ex.code === 0 && sleepSeen && goneOk(sec);
+  record(lang, '7 exec children die with the container', pass, `exec -d sleep 1000 running: ${sleepSeen}; container ${goneDetail(sec)}`);
+}
+
+async function testImage(lang, built) {
+  const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container'];
+  if (!built.ok) {
+    for (const item of items) record(lang, item, false, `image not built: ${built.detail}`);
+    return;
+  }
+  const guard = (item, fn) => async () => {
+    try {
+      await fn();
+    } catch (e) {
+      record(lang, item, false, `error: ${oneLine(e.message)}`);
+    }
+  };
+  await guard(items[0], () => checkLabels(lang))();
+  let id;
+  try {
+    id = runContainer(lang);
+    await guard(items[1], () => checkReadOnly(lang, id))();
+    await guard(items[2], () => checkTmpfs(lang, id))();
+    await guard(items[3], () => checkTools(lang, id))();
+  } catch (e) {
+    for (const item of items.slice(1, 4)) record(lang, item, false, `error: ${oneLine(e.message)}`);
+  } finally {
+    if (id) removeContainer(id);
+  }
+  await guard(items[4], () => checkWatchStops(lang))();
+  await guard(items[5], () => checkWatchKeepsRunning(lang))();
+  await guard(items[6], () => checkExecChildren(lang))();
+}
+
+// ---------------------------------------------------------------------------
+// Item 8: bind mount (once, node:22-bookworm, two host locations)
+// ---------------------------------------------------------------------------
+
+const C2H_WRITER = `
+(async () => {
+  const stats = newRenameStats();
+  const t0 = Date.now();
+  for (let i = 0; i < ${REPLACEMENTS}; i++) await atomicReplace('/repo', 'c2h.bin', makeContent(), stats);
+  stats.ms = Date.now() - t0;
+  console.log('RESULT ' + JSON.stringify(stats));
+})().catch(fail);
+`;
+
+const H2C_READER = `
+let running = true;
+onLine((l) => { if (l === 'STOP') running = false; });
+(async () => {
+  const st = newReadStats();
+  console.log('READY');
+  while (running) {
+    readAndVerify('/repo/h2c.bin', st);
+    await new Promise((r) => setImmediate(r));
+  }
+  st.versions = st.seen.size;
+  delete st.seen;
+  console.log('RESULT ' + JSON.stringify(st));
+  process.exit(0);
+})().catch(fail);
+`;
+
+const PROBE = `
+let last = null;
+try { last = fs.readFileSync('/repo/lat-h2c.txt', 'utf8'); } catch {}
+setInterval(() => {
+  let cur;
+  try { cur = fs.readFileSync('/repo/lat-h2c.txt', 'utf8'); } catch { return; }
+  if (cur !== last) { last = cur; console.log('SEEN ' + cur); }
+}, 2);
+onLine((l) => {
+  const [cmd, arg] = l.split(' ');
+  try {
+    if (cmd === 'PING') console.log('PONG ' + arg);
+    else if (cmd === 'W') { fs.writeFileSync('/repo/lat-c2h.txt', arg); console.log('WROTE ' + arg); }
+    else if (cmd === 'M') { fs.writeFileSync('/repo/' + arg, 'container ' + Date.now()); console.log('MADE ' + arg); }
+    else if (cmd === 'STAT') {
+      const s = fs.statSync('/repo/' + arg, { bigint: true });
+      console.log('STAT ' + arg + ' ' + fs.statSync('/repo/' + arg).mtimeMs + ' ' + s.mtimeNs);
+    }
+  } catch (e) { console.log('CMDERR ' + cmd + ' ' + (e.code || e.message)); }
+});
+process.stdin.on('end', () => process.exit(0));
+console.log('READY');
+`;
+
+const WATCHER = `
+const events = [];
+const w = fs.watch('/repo', { recursive: true }, (ev, name) => events.push(ev + ':' + name));
+w.on('error', (e) => events.push('error:' + (e.code || e.message)));
+onLine((l) => {
+  if (l !== 'STOP') return;
+  w.close();
+  console.log('RESULT ' + JSON.stringify(events));
+  process.exit(0);
+});
+console.log('READY');
+`;
+
+function startHostReader(file) {
+  const st = newReadStats();
+  let running = true;
+  const done = (async () => {
+    while (running) {
+      readAndVerify(file, st);
+      await new Promise((r) => setImmediate(r));
+    }
+  })();
+  return async () => {
+    running = false;
+    await done;
+    st.versions = st.seen.size;
+    delete st.seen;
+    return st;
+  };
+}
+
+const fmtFailures = (f) => `EACCES=${f.EACCES} EBUSY=${f.EBUSY} EPERM=${f.EPERM}`;
+function renameDetail(s) {
+  const failed = s.failures.EACCES + s.failures.EBUSY + s.failures.EPERM;
+  const attempts = s.renames + failed;
+  return (
+    `${fmtFailures(s.failures)} (${attempts ? ((100 * failed) / attempts).toFixed(1) : '0.0'}% of ${attempts} attempts), ` +
+    `renames needing retry=${s.retriedRenames}, max retries=${s.maxRetries}, gave up after ${RETRIES} retries=${s.gaveUp}` +
+    `${s.otherErrors.length ? `, other errors=${s.otherErrors.join(',')}` : ''}`
+  );
+}
+const fmtErrors = (e) => (Object.keys(e).length ? Object.entries(e).map(([k, v]) => `${k}=${v}`).join(' ') : 'none');
+
+function latencySummary(samples) {
+  const ok = samples.filter((s) => s !== null);
+  if (!ok.length) return { max: null, text: 'no samples' };
+  const sorted = [...ok].sort((a, b) => a - b);
+  const max = sorted.at(-1);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  return {
+    max,
+    text: `n=${ok.length}/${samples.length} min=${sorted[0].toFixed(1)}ms median=${median.toFixed(1)}ms max=${max.toFixed(1)}ms`,
+  };
+}
+
+async function bindAtomic(scope, cid, dir) {
+  // container -> host
+  fs.writeFileSync(path.join(dir, 'c2h.bin'), makeContent());
+  const stopReader = startHostReader(path.join(dir, 'c2h.bin'));
+  const writer = new ExecSession(cid, C2H_WRITER);
+  let c2h;
+  let hostRead;
+  try {
+    c2h = await resultOf(writer, 300000);
+  } finally {
+    hostRead = await stopReader();
+    await writer.close();
+  }
+  // host -> container, first without a concurrent container reader to separate host-only failures
+  const control = newRenameStats();
+  const tc = performance.now();
+  for (let i = 0; i < REPLACEMENTS; i++) await atomicReplace(dir, 'h2c.bin', makeContent(), control);
+  info(
+    scope,
+    '8 host->container replacements with no container reader (control)',
+    `${control.renames}/${REPLACEMENTS} in ${Math.round(performance.now() - tc)}ms; ${renameDetail(control)}`,
+  );
+  const h2c = newRenameStats();
+  const reader = new ExecSession(cid, H2C_READER);
+  let containerRead;
+  try {
+    if ((await reader.waitLine((l) => l === 'READY', 30000)) === null) throw new Error(`h2c reader not ready: ${oneLine(reader.stderr)}`);
+    const t0 = performance.now();
+    for (let i = 0; i < REPLACEMENTS; i++) await atomicReplace(dir, 'h2c.bin', makeContent(), h2c);
+    h2c.ms = Math.round(performance.now() - t0);
+    reader.send('STOP');
+    containerRead = await resultOf(reader, 30000);
+  } finally {
+    await reader.close();
+  }
+
+  const renamePass = c2h.gaveUp === 0 && h2c.gaveUp === 0 && c2h.otherErrors.length === 0 && h2c.otherErrors.length === 0;
+  record(
+    scope,
+    '8 rename failures',
+    renamePass,
+    `container->host: ${renameDetail(c2h)}; host->container (container reading concurrently): ${renameDetail(h2c)}; retry interval ${RETRY_MS}ms`,
+  );
+  record(
+    scope,
+    '8 atomic replace container->host',
+    hostRead.torn === 0 && hostRead.reads > 0,
+    `${c2h.renames}/${REPLACEMENTS} replacements in ${c2h.ms}ms; host reads=${hostRead.reads}, torn=${hostRead.torn}, distinct versions=${hostRead.versions}, read errors: ${fmtErrors(hostRead.errors)}`,
+  );
+  record(
+    scope,
+    '8 atomic replace host->container',
+    containerRead.torn === 0 && containerRead.reads > 0,
+    `${h2c.renames}/${REPLACEMENTS} replacements in ${h2c.ms}ms; container reads=${containerRead.reads}, torn=${containerRead.torn}, distinct versions=${containerRead.versions}, read errors: ${fmtErrors(containerRead.errors)}`,
+  );
+}
+
+async function bindProbe(scope, cid, dir) {
+  const hostH2c = path.join(dir, 'lat-h2c.txt');
+  const hostC2h = path.join(dir, 'lat-c2h.txt');
+  fs.writeFileSync(hostH2c, 'init');
+  const probe = new ExecSession(cid, PROBE);
+  try {
+    if ((await probe.waitLine((l) => l === 'READY', 30000)) === null) throw new Error(`probe not ready: ${oneLine(probe.stderr)}`);
+
+    const ping = [];
+    for (let i = 0; i < LATENCY_SAMPLES; i++) {
+      const t = `p${i}`;
+      const t0 = performance.now();
+      probe.send(`PING ${t}`);
+      ping.push((await probe.waitLine((l) => l === `PONG ${t}`, 5000)) === null ? null : performance.now() - t0);
+    }
+
+    const h2c = [];
+    for (let i = 0; i < LATENCY_SAMPLES; i++) {
+      const token = `h${i}-${crypto.randomBytes(4).toString('hex')}`;
+      fs.writeFileSync(hostH2c, token);
+      const t0 = performance.now();
+      h2c.push((await probe.waitLine((l) => l === `SEEN ${token}`, 5000)) === null ? null : performance.now() - t0);
+      await sleep(50);
+    }
+
+    const c2h = [];
+    for (let i = 0; i < LATENCY_SAMPLES; i++) {
+      const token = `c${i}-${crypto.randomBytes(4).toString('hex')}`;
+      const t0 = performance.now();
+      probe.send(`W ${token}`);
+      let dt = null;
+      while (performance.now() - t0 < 5000) {
+        let cur;
+        try {
+          cur = fs.readFileSync(hostC2h, 'utf8');
+        } catch {}
+        if (cur === token) {
+          dt = performance.now() - t0;
+          break;
+        }
+        await sleep(1);
+      }
+      c2h.push(dt);
+      await sleep(50);
+    }
+
+    const pingS = latencySummary(ping);
+    const h2cS = latencySummary(h2c);
+    const c2hS = latencySummary(c2h);
+    info(scope, '8 exec stdio round trip (baseline, included in latencies below)', pingS.text);
+    record(
+      scope,
+      '8 propagation latency host->container',
+      h2c.every((s) => s !== null) && h2cS.max <= LATENCY_MAX_MS,
+      `${h2cS.text} (host write -> container read, 2ms container polling, includes container->host stdout relay)`,
+    );
+    record(
+      scope,
+      '8 propagation latency container->host',
+      c2h.every((s) => s !== null) && c2hS.max <= LATENCY_MAX_MS,
+      `${c2hS.text} (command sent -> host read, 1ms host polling, includes host->container stdin relay)`,
+    );
+
+    const rows = [];
+    for (let i = 0; i < 3; i++) {
+      const hn = `mtime-h-${i}.txt`;
+      fs.writeFileSync(path.join(dir, hn), `host ${Date.now()}`);
+      const cn = `mtime-c-${i}.txt`;
+      probe.send(`M ${cn}`);
+      if ((await probe.waitLine((l) => l === `MADE ${cn}`, 5000)) === null) throw new Error('mtime: container write timed out');
+      for (const [writer, name] of [['host', hn], ['container', cn]]) {
+        const hostMs = fs.statSync(path.join(dir, name)).mtimeMs;
+        probe.send(`STAT ${name}`);
+        const line = await probe.waitLine((l) => l.startsWith(`STAT ${name} `) || l.startsWith('CMDERR STAT'), 5000);
+        const containerMs = line && line.startsWith('STAT ') ? Number(line.split(' ')[2]) : NaN;
+        rows.push(`${writer}-written: host ${(hostMs % 1).toFixed(6)} / container ${(containerMs % 1).toFixed(6)}${hostMs === containerMs ? ' (same mtimeMs)' : ` (host ${hostMs} vs container ${containerMs})`}`);
+      }
+    }
+    info(scope, '8 mtimeMs fractional part (record only)', rows.join('; '));
+  } finally {
+    await probe.close();
+  }
+}
+
+async function bindWatch(scope, cid, dir) {
+  const watcher = new ExecSession(cid, WATCHER);
+  try {
+    if ((await watcher.waitLine((l) => l === 'READY', 30000)) === null) throw new Error(`watcher not ready: ${oneLine(watcher.stderr)}`);
+    await sleep(500);
+    fs.writeFileSync(path.join(dir, 'watch-a.txt'), 'one');
+    await sleep(300);
+    fs.appendFileSync(path.join(dir, 'watch-a.txt'), ' two');
+    await sleep(300);
+    fs.mkdirSync(path.join(dir, 'watch-sub'));
+    fs.writeFileSync(path.join(dir, 'watch-sub', 'b.txt'), 'b');
+    await sleep(300);
+    fs.renameSync(path.join(dir, 'watch-a.txt'), path.join(dir, 'watch-a2.txt'));
+    await sleep(3000);
+    watcher.send('STOP');
+    const events = await resultOf(watcher, 10000);
+    info(
+      scope,
+      "8 container fs.watch('/repo',{recursive:true}) on host writes (record only)",
+      `${events.length} events for 5 host operations (create, append, mkdir+create in subdir, rename)${events.length ? `: ${events.slice(0, 12).join(', ')}` : ''}`,
+    );
+  } finally {
+    await watcher.close();
+  }
+}
+
+async function bindLocation(scope, dir) {
+  console.log(`bind mount [${scope}] host folder: ${dir}`);
+  const r = docker(['run', '-d', '--rm', '--label', TEST_LABEL, '--mount', `type=bind,source=${dir},target=/repo`, BIND_IMAGE, 'sleep', 'infinity']);
+  if (r.code !== 0) throw new Error(`docker run ${BIND_IMAGE} failed: ${oneLine(r.err)}`);
+  const cid = r.out;
+  try {
+    await bindAtomic(scope, cid, dir);
+    await bindProbe(scope, cid, dir);
+    await bindWatch(scope, cid, dir);
+  } finally {
+    removeContainer(cid);
+  }
+}
+
+function removeDirAbs(dir) {
+  if (!path.isAbsolute(dir)) throw new Error(`refusing to delete non-absolute path ${dir}`);
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
+async function testBindMount() {
+  const sameDriveBase = process.env.SBUILD_BIND_TEST_DIR
+    ? path.resolve(process.env.SBUILD_BIND_TEST_DIR)
+    : path.resolve(REPO_ROOT, '..', 'sbuild-bind-test');
+  let createdBase = false;
+  const locations = [
+    { scope: 'bind:temp', make: () => fs.mkdtempSync(path.join(os.tmpdir(), 'sbuild-bind-test-')) },
+    {
+      scope: 'bind:repo-drive',
+      make: () => {
+        if (!fs.existsSync(sameDriveBase)) {
+          fs.mkdirSync(sameDriveBase, { recursive: true });
+          createdBase = true;
+        }
+        return fs.mkdtempSync(path.join(sameDriveBase, 'run-'));
+      },
+    },
+  ];
+  for (const loc of locations) {
+    let dir;
+    try {
+      dir = path.resolve(loc.make());
+      await bindLocation(loc.scope, dir);
+    } catch (e) {
+      record(loc.scope, '8 bind mount', false, `error: ${oneLine(e.message, 600)}`);
+    } finally {
+      if (dir) {
+        try {
+          removeDirAbs(dir);
+        } catch (e) {
+          console.log(`WARN  could not delete ${dir}: ${e.message}`);
+        }
+      }
+    }
+  }
+  if (createdBase) {
+    try {
+      fs.rmdirSync(sameDriveBase);
+    } catch (e) {
+      console.log(`WARN  could not delete ${sameDriveBase}: ${e.message}`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+function cleanupContainers() {
+  const r = docker(['ps', '-aq', '--filter', `label=${TEST_LABEL}`]);
+  const ids = r.out.split(/\s+/).filter(Boolean);
+  if (ids.length) docker(['rm', '-f', ...ids]);
+}
+
+process.on('SIGINT', () => {
+  cleanupContainers();
+  process.exit(130);
+});
+
+try {
+  const built = {};
+  for (const lang of LANGS) built[lang] = buildImage(lang);
+  for (const lang of LANGS) await testImage(lang, built[lang]);
+  await testBindMount();
+} catch (e) {
+  record('harness', 'run', false, oneLine(e.stack ?? e.message, 1000));
+} finally {
+  cleanupContainers();
+}
+
+const failed = results.filter((r) => !r.pass);
+console.log(`\n${results.length - failed.length} PASS, ${failed.length} FAIL`);
+for (const f of failed) console.log(`  FAIL [${f.scope}] ${f.item}`);
+process.exitCode = failed.length ? 1 : 0;
