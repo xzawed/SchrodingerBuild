@@ -1,0 +1,42 @@
+import { expect, test } from 'vitest';
+import { ApiError, NetworkError } from '@sbuild/edit-client';
+import { END_REASONS, endNotice, loginErrorNotice } from '../src/notices.js';
+
+const api = (code: string, status = 401) => new ApiError('login', status, code);
+
+test('login errors have the fixed texts', () => {
+  expect(loginErrorNotice(api('INVALID_CREDENTIALS'))).toBe('이메일, 비밀번호 또는 OTP가 맞지 않습니다.');
+  expect(loginErrorNotice(api('ACCOUNT_LOCKED'))).toBe('계정이 잠겼습니다. 메일로 받은 해제 링크를 확인하세요.');
+  expect(loginErrorNotice(api('RATE_LIMITED', 429))).toBe('시도가 너무 많습니다. 잠시 뒤 다시 시도하세요.');
+  expect(loginErrorNotice(api('REAUTH_REQUIRED'))).toBe('다시 로그인해야 합니다. 비밀번호와 OTP를 새로 입력하세요.');
+  expect(loginErrorNotice(new ApiError('issueEditSession', 403, 'FORBIDDEN'))).toBe('이 프로젝트의 멤버가 아닙니다.');
+  expect(loginErrorNotice(new NetworkError('login'))).toBe('인증 서버에 연결할 수 없습니다. 서버 주소와 네트워크를 확인하세요.');
+  expect(loginErrorNotice(api('HTTP_500', 500))).toBe('편집을 시작하지 못했습니다(HTTP_500).');
+});
+
+test('login error texts carry nothing but the code', () => {
+  const secret = 'hunter2-password-123456';
+  const withMessage = Object.assign(api('HTTP_502', 502), { message: secret });
+  expect(loginErrorNotice(withMessage)).toBe('편집을 시작하지 못했습니다(HTTP_502).');
+
+  const weirdCode = new ApiError('login', 400, `pw=${secret}`);
+  expect(loginErrorNotice(weirdCode)).not.toContain(secret);
+
+  const plain = new Error(`failed for ${secret}`);
+  expect(loginErrorNotice(plain)).not.toContain(secret);
+  expect(loginErrorNotice(plain)).toMatch(/^편집을 시작하지 못했습니다\([A-Z_]+\)\.$/);
+  expect(loginErrorNotice(secret)).not.toContain(secret);
+});
+
+test('every end reason has its own text, following design 3.5', () => {
+  expect([...END_REASONS].sort()).toEqual(
+    ['container_gone', 'expired', 'revoked', 'stopped', 'unreachable', 'workspace_lost'].sort(),
+  );
+  const texts = END_REASONS.map(endNotice);
+  for (const t of texts) expect(t.length).toBeGreaterThan(5);
+  expect(new Set(texts).size).toBe(END_REASONS.length);
+
+  expect(endNotice('expired')).toContain('편집 키가 만료되었습니다. 다시 인증하면 이어서 작업할 수 있습니다.');
+  expect(endNotice('revoked')).toContain('편집 권한이 회수되었습니다.');
+  expect(endNotice('unreachable')).toContain('인증 서버에 연결할 수 없어 편집을 잠갔습니다.');
+});

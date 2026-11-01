@@ -1,0 +1,465 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { zeroize } from '@sbuild/crypto';
+import { ApiError, NetworkError, ServerClient, SessionMonitor, type HeartbeatStatus } from '@sbuild/edit-client';
+import { WS, WS_EXTENSION_ID, type AddKeysArgs, type PingResult, type StartArgs } from '@sbuild/ext-protocol';
+import * as vscode from 'vscode';
+import { containerNameFromAuthority, languageExtensionId, type DevImage } from './container.js';
+import { containerRunning, execArgs, execScript } from './docker.js';
+import { confirmStop, endSession } from './end-session.js';
+import type { UiContext } from './extension.js';
+import { KeyRequestGate, versionsToFetch } from './keys.js';
+import type { EndSessionReason } from './notices.js';
+import { readSbuildConfig } from './repo.js';
+import { watchRepo } from './repo-watcher.js';
+import { activeKey, installAttemptsKey, parseActiveRecord, type ActiveRecord } from './state-keys.js';
+import { statusText } from './status.js';
+
+/** Version of the bundled sbuild-workspace VSIX, set by esbuild.mjs. */
+declare const __SBUILD_WS_VERSION__: string;
+
+const PING_MS = 30_000;
+const PING_TIMEOUT_MS = 20_000;
+const STATUS_REFRESH_MS = 15_000;
+const COMMAND_WAIT_MS = 30_000;
+/** Shorter wait when getExtension does not see the workspace extension at all (it may not see remote ones). */
+const COMMAND_PROBE_MS = 10_000;
+const MAX_INSTALL_ATTEMPTS = 2;
+const HEARTBEAT_TRIES = 3;
+const HEARTBEAT_RETRY_MS = 5_000;
+const VSIX_IN_CONTAINER = '/tmp/sbuild-workspace.vsix';
+const VSCODE_CLI_DIR = /^\/root\/\.vscode-server\/bin\/[A-Za-z0-9._-]+$/;
+/** Fixed script: the first running VS Code server's install folder, from the process command lines. */
+const FIND_VSCODE_SERVER =
+  "for f in /proc/[0-9]*/cmdline; do tr '\\000' '\\n' < \"$f\" 2>/dev/null; done | grep -o '^/root/\\.vscode-server/bin/[^/]*' | head -n 1";
+
+type Key = { version: number; key: Buffer };
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** A fresh copy for `executeCommand`, so no pooled Buffer memory travels with the key. */
+const wire = (key: Buffer): Uint8Array => new Uint8Array(key);
+
+function wipe(...buffers: Array<Uint8Array | undefined>): void {
+  for (const b of buffers) if (b !== undefined) zeroize(b as Buffer);
+}
+
+function reasonFor401(err: ApiError): EndSessionReason {
+  return err.code === 'EDIT_SESSION_EXPIRED' ? 'expired' : 'revoked';
+}
+
+async function timeout<T>(p: Thenable<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve(p),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timed out')), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function waitForCommand(command: string, ms: number): Promise<boolean> {
+  const until = performance.now() + ms;
+  for (;;) {
+    if ((await vscode.commands.getCommands(true)).includes(command)) return true;
+    if (performance.now() >= until) return false;
+    await sleep(1000);
+  }
+}
+
+/** One container window: it owns the token, the status loop, the pings and the repo watcher. */
+export class ContainerWindow {
+  private readonly client: ServerClient;
+  private readonly gate = new KeyRequestGate({ now: () => performance.now() });
+  private token: string | undefined;
+  private monitor: SessionMonitor | undefined;
+  private timers: Array<ReturnType<typeof setInterval>> = [];
+  private watcher: { dispose(): void } | undefined;
+  private ending: Promise<void> | undefined;
+  private activeVersion = 0;
+  private rotating = false;
+  private pinging = false;
+  private connected = true;
+  private failingForSec = 0;
+  private rekeyRequired = false;
+
+  private constructor(
+    private readonly ctx: UiContext,
+    readonly name: string,
+    private readonly record: ActiveRecord,
+  ) {
+    this.client = new ServerClient(record.server);
+  }
+
+  /** Undefined when this attached container was not opened by sbuild-ui. */
+  static create(ctx: UiContext): ContainerWindow | undefined {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    const name = folder === undefined ? undefined : containerNameFromAuthority(folder.uri.authority);
+    if (name === undefined) return undefined;
+    const record = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)));
+    if (record === undefined) return undefined;
+    try {
+      return new ContainerWindow(ctx, name, record);
+    } catch {
+      // A stored server address that no longer validates.
+      return undefined;
+    }
+  }
+
+  async start(): Promise<void> {
+    try {
+      await this.run();
+    } catch (err) {
+      if (this.ending !== undefined) return;
+      this.ctx.log(`container window setup failed: ${err instanceof Error ? err.name : 'error'}`);
+      void vscode.window.showErrorMessage('SchrodingerBuild: 편집을 시작하지 못했습니다. 로컬 창으로 돌아갑니다.');
+      await this.end('workspace_lost');
+    }
+  }
+
+  async requestStop(): Promise<void> {
+    if (this.ending !== undefined) return;
+    if (!(await confirmStop())) return;
+    await this.end('stopped');
+  }
+
+  end(reason: EndSessionReason): Promise<void> {
+    this.ending ??= endSession(
+      this.ctx,
+      { name: this.name, record: this.record, client: this.client, token: this.token, stopLoops: () => this.stopLoops() },
+      reason,
+    ).catch(() => {
+      this.ctx.log('ending the session failed part way');
+    });
+    return this.ending;
+  }
+
+  private stopLoops(): void {
+    this.monitor?.stop();
+    for (const t of this.timers.splice(0)) clearInterval(t);
+    this.watcher?.dispose();
+    this.watcher = undefined;
+  }
+
+  private async run(): Promise<void> {
+    const { ctx, name, record } = this;
+
+    // 1. Start state at the trust boundary
+    if ((await containerRunning(name)) !== true) return this.end('container_gone');
+    this.token = await ctx.tokens.get(record.projectId, record.cloneId);
+    if (this.token === undefined) return this.end('stopped');
+
+    // 2. Status check
+    const first = await this.firstHeartbeat();
+    if (first === undefined || this.ending !== undefined) return;
+    this.activeVersion = first.status.activeVersion;
+    this.rekeyRequired = first.status.rekeyRequired;
+    this.showStatus(first.status.expiresInSec);
+
+    // 3. Workspace extension
+    if (!(await this.ensureWorkspaceExtension()) || this.ending !== undefined) return;
+
+    // 4. Keys
+    if (!(await this.sendInitialKeys()) || this.ending !== undefined) return;
+
+    // 5. Loops
+    this.startLoops(first.status, first.obtainedAt);
+  }
+
+  private async firstHeartbeat(): Promise<{ status: HeartbeatStatus; obtainedAt: number } | undefined> {
+    for (let attempt = 1; ; attempt++) {
+      const obtainedAt = performance.now();
+      try {
+        return { status: await this.client.heartbeat(this.token!), obtainedAt };
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          await this.end(reasonFor401(err));
+          return undefined;
+        }
+        if (attempt >= HEARTBEAT_TRIES) {
+          await this.end('unreachable');
+          return undefined;
+        }
+        await sleep(HEARTBEAT_RETRY_MS);
+      }
+    }
+  }
+
+  // ---- workspace extension -------------------------------------------------------------------
+
+  private async workspaceExtensionReady(): Promise<boolean> {
+    const seen = vscode.extensions.getExtension(WS_EXTENSION_ID) !== undefined;
+    if (!(await waitForCommand(WS.version, seen ? COMMAND_WAIT_MS : COMMAND_PROBE_MS))) return false;
+    try {
+      return (await timeout(vscode.commands.executeCommand<string>(WS.version), PING_TIMEOUT_MS)) === __SBUILD_WS_VERSION__;
+    } catch {
+      return false;
+    }
+  }
+
+  private async ensureWorkspaceExtension(): Promise<boolean> {
+    const { ctx, name } = this;
+    if (await this.workspaceExtensionReady()) {
+      await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
+      return true;
+    }
+    const attempts = Number(ctx.ext.globalState.get(installAttemptsKey(name)) ?? 0);
+    if (attempts >= MAX_INSTALL_ATTEMPTS) {
+      void vscode.window.showErrorMessage('SchrodingerBuild: 컨테이너에 작업 공간 확장을 설치하지 못했습니다. 로컬 창으로 돌아갑니다.');
+      await this.end('workspace_lost');
+      return false;
+    }
+    await ctx.ext.globalState.update(installAttemptsKey(name), attempts + 1);
+    ctx.log(`installing the workspace extension (attempt ${attempts + 1})`);
+
+    const devImage = await this.devImage();
+    const vsix = join(ctx.resourcesDir, 'sbuild-workspace.vsix');
+    try {
+      if (this.record.kind === 'cursor') {
+        await this.installWithCommand(vsix, devImage);
+        if (await this.workspaceExtensionReady()) {
+          await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
+          return true;
+        }
+      } else {
+        await this.installWithServerCli(vsix, devImage);
+      }
+    } catch (err) {
+      // The reload below counts as the attempt; after the last one the window goes back.
+      ctx.log(`installing the workspace extension failed: ${err instanceof Error ? err.message : 'error'}`);
+    }
+    if (this.ending !== undefined) return false;
+    await vscode.commands.executeCommand('workbench.action.reloadWindow');
+    return false;
+  }
+
+  private async installWithCommand(vsix: string, devImage: DevImage | undefined): Promise<void> {
+    await vscode.commands.executeCommand('workbench.extensions.installExtension', vscode.Uri.file(vsix));
+    if (devImage === undefined) return;
+    try {
+      await vscode.commands.executeCommand('workbench.extensions.installExtension', languageExtensionId(devImage));
+    } catch {
+      void vscode.window.showWarningMessage('SchrodingerBuild: 언어 확장을 설치하지 못했습니다. 편집은 계속할 수 있습니다.');
+    }
+  }
+
+  private async installWithServerCli(vsix: string, devImage: DevImage | undefined): Promise<void> {
+    const { name } = this;
+    const put = await execScript(name, `cat > ${VSIX_IN_CONTAINER}`, await readFile(vsix));
+    if (put.code !== 0) throw new Error('copying the workspace extension into the container failed');
+    const found = (await execScript(name, FIND_VSCODE_SERVER)).stdout.trim();
+    if (!VSCODE_CLI_DIR.test(found)) throw new Error('VS Code server not found in the container');
+    const cli = `${found}/bin/code-server`;
+    const installed = await execArgs(name, [cli, '--install-extension', VSIX_IN_CONTAINER, '--force']);
+    if (installed.code !== 0) throw new Error('installing the workspace extension failed');
+    if (devImage !== undefined) {
+      const lang = await execArgs(name, [cli, '--install-extension', languageExtensionId(devImage)]);
+      if (lang.code !== 0) {
+        void vscode.window.showWarningMessage('SchrodingerBuild: 언어 확장을 설치하지 못했습니다. 편집은 계속할 수 있습니다.');
+      }
+    }
+  }
+
+  private async devImage(): Promise<DevImage | undefined> {
+    try {
+      return (await readSbuildConfig(this.record.clonePath)).devImage;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // ---- keys ----------------------------------------------------------------------------------
+
+  /** Asks the server for each version the gate lets through. 401 propagates; anything else defers the rest. */
+  private async fetchVersions(versions: number[]): Promise<{ keys: Key[]; unavailable: number[] }> {
+    const keys: Key[] = [];
+    const unavailable: number[] = [];
+    try {
+      for (const version of this.gate.filter(versions)) {
+        try {
+          const k = await this.client.keyVersion(this.token!, version);
+          if (k.version === version) keys.push({ version, key: k.key });
+          else zeroize(k.key);
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+            this.gate.markUnavailable(version);
+            unavailable.push(version);
+            continue;
+          }
+          if (err instanceof ApiError && err.status === 429) {
+            this.gate.markRateLimited(err.retryAfterSec);
+            break;
+          }
+          if (err instanceof ApiError && err.status === 401) throw err;
+          break;
+        }
+      }
+    } catch (err) {
+      for (const k of keys) zeroize(k.key);
+      throw err;
+    }
+    return { keys, unavailable };
+  }
+
+  private async sendKeys(keys: Key[], unavailable: number[], activeVersion?: number): Promise<void> {
+    const sent = keys.map((k) => ({ version: k.version, key: wire(k.key) }));
+    try {
+      const args: AddKeysArgs = { keys: sent, unavailable };
+      if (activeVersion !== undefined) args.activeVersion = activeVersion;
+      await vscode.commands.executeCommand(WS.addKeys, args);
+    } finally {
+      wipe(...sent.map((k) => k.key), ...keys.map((k) => k.key));
+    }
+  }
+
+  private async handleKeyError(err: unknown): Promise<void> {
+    if (err instanceof ApiError && err.status === 401) await this.end(reasonFor401(err));
+    else if (err instanceof NetworkError) await this.end('unreachable');
+    else throw err;
+  }
+
+  private async sendInitialKeys(): Promise<boolean> {
+    const { projectId } = this.record;
+    const scanned = await vscode.commands.executeCommand<unknown>(WS.scanVersions, { projectId });
+    const repoVersions = Array.isArray(scanned) ? scanned.filter((v): v is number => Number.isInteger(v)) : [];
+
+    let current: { dek: Key; nameKey: Buffer };
+    try {
+      current = await this.client.currentKeys(this.token!);
+    } catch (err) {
+      await this.handleKeyError(err);
+      return false;
+    }
+    const activeVersion = current.dek.version;
+    let extra: { keys: Key[]; unavailable: number[] };
+    try {
+      extra = await this.fetchVersions(versionsToFetch(repoVersions, activeVersion));
+    } catch (err) {
+      wipe(current.dek.key, current.nameKey);
+      await this.handleKeyError(err);
+      return false;
+    }
+    if (this.ending !== undefined) {
+      wipe(current.dek.key, current.nameKey, ...extra.keys.map((k) => k.key));
+      return false;
+    }
+
+    const nameKey = wire(current.nameKey);
+    const keys = [current.dek, ...extra.keys].map((k) => ({ version: k.version, key: wire(k.key) }));
+    try {
+      const args: StartArgs = { projectId, nameKey, activeVersion, keys };
+      await vscode.commands.executeCommand(WS.start, args);
+    } finally {
+      wipe(nameKey, current.nameKey, current.dek.key, ...keys.map((k) => k.key), ...extra.keys.map((k) => k.key));
+    }
+    this.activeVersion = Math.max(this.activeVersion, activeVersion);
+    if (extra.unavailable.length > 0) await vscode.commands.executeCommand(WS.addKeys, { keys: [], unavailable: extra.unavailable });
+    this.ctx.log('workspace sync started');
+    return true;
+  }
+
+  private async rotate(): Promise<void> {
+    if (this.rotating || this.ending !== undefined) return;
+    this.rotating = true;
+    try {
+      const current = await this.client.currentKeys(this.token!);
+      zeroize(current.nameKey);
+      if (current.dek.version <= this.activeVersion) {
+        zeroize(current.dek.key);
+        return;
+      }
+      const version = current.dek.version;
+      await this.sendKeys([current.dek], [], version);
+      this.activeVersion = version;
+      this.ctx.log(`active key version is now ${version}`);
+    } catch (err) {
+      // The next status check tries again; 401 ends the session.
+      if (err instanceof ApiError && err.status === 401) await this.end(reasonFor401(err));
+    } finally {
+      this.rotating = false;
+    }
+  }
+
+  // ---- loops ---------------------------------------------------------------------------------
+
+  private startLoops(first: HeartbeatStatus, obtainedAt: number): void {
+    const { ctx, record } = this;
+
+    this.watcher = watchRepo(record.clonePath, (repoRels) => {
+      void Promise.resolve(vscode.commands.executeCommand(WS.repoChanged, { repoRels })).catch(() => {});
+    });
+
+    this.timers.push(setInterval(() => void this.ping(), PING_MS));
+    void this.ping();
+
+    const monitor = new SessionMonitor({ heartbeat: () => this.client.heartbeat(this.token!) });
+    this.monitor = monitor;
+    monitor.onStatus((s) => {
+      this.rekeyRequired = s.rekeyRequired;
+      if (s.activeVersion > this.activeVersion) void this.rotate();
+      this.refreshStatus();
+    });
+    monitor.onConnection((c) => {
+      this.connected = c.ok;
+      this.failingForSec = Math.floor(c.failingForMs / 1000);
+      this.refreshStatus();
+    });
+    monitor.onEnd((reason) => void this.end(reason));
+    monitor.start(first, obtainedAt);
+
+    this.timers.push(setInterval(() => this.refreshStatus(), STATUS_REFRESH_MS));
+    this.refreshStatus();
+    ctx.log('status checks, pings and the repo watcher are running');
+  }
+
+  private async ping(): Promise<void> {
+    if (this.pinging || this.ending !== undefined) return;
+    this.pinging = true;
+    try {
+      let result: PingResult | undefined;
+      try {
+        result = await timeout(vscode.commands.executeCommand<PingResult>(WS.ping), PING_TIMEOUT_MS);
+      } catch {
+        result = undefined;
+      }
+      if (this.ending !== undefined) return;
+      if (result === undefined || result === null || result.engineStopped) {
+        await this.end('workspace_lost');
+        return;
+      }
+      const pending = Array.isArray(result.pendingVersions) ? result.pendingVersions.filter((v) => Number.isInteger(v)) : [];
+      if (pending.length === 0) return;
+      try {
+        const { keys, unavailable } = await this.fetchVersions(pending);
+        if (keys.length > 0 || unavailable.length > 0) await this.sendKeys(keys, unavailable);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) await this.end(reasonFor401(err));
+      }
+    } finally {
+      this.pinging = false;
+    }
+  }
+
+  private showStatus(remainingSec: number): void {
+    const { status } = this.ctx;
+    status.text = statusText({
+      kind: 'editing',
+      remainingSec,
+      connected: this.connected,
+      failingForSec: this.failingForSec,
+      rekeyRequired: this.rekeyRequired,
+    });
+    status.tooltip = 'SchrodingerBuild: 편집 종료';
+    status.command = 'sbuild.stopEditing';
+    status.show();
+  }
+
+  private refreshStatus(): void {
+    if (this.ending !== undefined) return;
+    this.showStatus(this.monitor?.remainingSec() ?? 0);
+  }
+}

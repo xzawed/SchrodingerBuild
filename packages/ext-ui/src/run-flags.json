@@ -1,0 +1,12 @@
+[
+  "--rm",
+  "--read-only",
+  "--tmpfs",
+  "/workspace:exec,size=2g",
+  "--tmpfs",
+  "/root:exec,size=2g",
+  "--tmpfs",
+  "/tmp:exec,size=1g",
+  "--tmpfs",
+  "/run/sbuild:size=1m"
+]

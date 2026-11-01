@@ -1,0 +1,105 @@
+import { REPO_ROOT, WORKSPACE_ROOT } from '@sbuild/ext-protocol';
+import runFlags from './run-flags.json';
+
+export type EditorKind = 'cursor' | 'code';
+export type DevImage = 'go' | 'python';
+
+export const ATTACHED_CONTAINER = 'attached-container';
+export const DEV_IMAGE_LABEL = 'io.sbuild.dev-image';
+
+export function editorKind(uriScheme: string): EditorKind {
+  return uriScheme === 'cursor' ? 'cursor' : 'code';
+}
+
+export function serverDir(k: EditorKind): string {
+  return k === 'cursor' ? '/root/.cursor-server' : '/root/.vscode-server';
+}
+
+export function containerName(cloneId: string): string {
+  return `sbuild-${cloneId.replace(/-/g, '').toLowerCase().slice(0, 12)}`;
+}
+
+export function attachedContainerUri(name: string): string {
+  const hex = Buffer.from(JSON.stringify({ containerName: `/${name}` }), 'utf8').toString('hex');
+  return `vscode-remote://${ATTACHED_CONTAINER}+${hex}${WORKSPACE_ROOT}`;
+}
+
+export function containerNameFromAuthority(authority: string): string | undefined {
+  const prefix = `${ATTACHED_CONTAINER}+`;
+  if (!authority.startsWith(prefix)) return undefined;
+  const hex = authority.slice(prefix.length);
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(hex, 'hex').toString('utf8'));
+    const name = (parsed as { containerName?: unknown } | null)?.containerName;
+    if (typeof name !== 'string' || !name.startsWith('/') || name.length < 2) return undefined;
+    return name.slice(1);
+  } catch {
+    return undefined;
+  }
+}
+
+export function imageTag(lang: DevImage, extVersion: string): string {
+  return `sbuild-dev-${lang}:${extVersion}`;
+}
+
+export class UnsupportedRepoPathError extends Error {
+  constructor() {
+    super('repository path must not contain a comma or a double quote');
+    this.name = 'UnsupportedRepoPathError';
+  }
+}
+
+/** The only place the dev container run arguments are defined. No slot can carry a secret. */
+export function runArgs(p: {
+  name: string;
+  image: string;
+  projectId: string;
+  cloneId: string;
+  repoPath: string;
+  kind: EditorKind;
+}): string[] {
+  // ',' separates --mount fields and '"' starts a CSV-quoted field.
+  if (/[,"]/.test(p.repoPath)) throw new UnsupportedRepoPathError();
+  const dir = serverDir(p.kind);
+  return [
+    'run',
+    '-d',
+    ...(runFlags as string[]),
+    '--name',
+    p.name,
+    '--label',
+    'io.sbuild=1',
+    '--label',
+    `io.sbuild.project=${p.projectId}`,
+    '--label',
+    `io.sbuild.clone=${p.cloneId}`,
+    '--mount',
+    `type=bind,source=${p.repoPath},target=${REPO_ROOT}`,
+    '--mount',
+    `type=volume,source=sbuild-${p.kind}-bin,target=${dir}/bin`,
+    '--mount',
+    `type=volume,source=sbuild-${p.kind}-ext,target=${dir}/extensions`,
+    p.image,
+  ];
+}
+
+export function machineSettings(): Record<string, unknown> {
+  return {
+    'files.autoSave': 'afterDelay',
+    'files.autoSaveDelay': 1000,
+    'workbench.localHistory.enabled': false,
+    'go.toolsManagement.checkForUpdates': 'off',
+    'go.toolsManagement.autoUpdate': false,
+  };
+}
+
+/** Fixed `sh -c` script that writes stdin to the editor server's Machine settings (tmpfs, outside /workspace). */
+export function machineSettingsScript(k: EditorKind): string {
+  const dir = `${serverDir(k)}/data/Machine`;
+  return `mkdir -p ${dir} && cat > ${dir}/settings.json`;
+}
+
+export function languageExtensionId(lang: DevImage): string {
+  return lang === 'go' ? 'golang.go' : 'detachhead.basedpyright';
+}
