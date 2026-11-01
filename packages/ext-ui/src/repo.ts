@@ -18,10 +18,15 @@ const KEYS = ['server', 'projectId', 'cloneId', 'devImage'] as const;
 const DETECT_MAX_FILES = 200;
 
 /** Same rule as the file header in `@sbuild/crypto`; `WS.start` and `WS.scanVersions` accept only this form. */
-export const PROJECT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const LOWERCASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function isProjectId(value: string): boolean {
-  return PROJECT_ID_PATTERN.test(value);
+  return LOWERCASE_UUID.test(value);
+}
+
+/** Clone IDs are `randomUUID()` values; anything else in git config is replaced. */
+export function isCloneId(value: string): boolean {
+  return LOWERCASE_UUID.test(value);
 }
 
 async function git(root: string, args: string[]): Promise<string> {

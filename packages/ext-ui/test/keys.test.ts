@@ -1,5 +1,41 @@
 import { expect, test } from 'vitest';
-import { KeyRequestGate, versionsToFetch } from '../src/keys.js';
+import { ApiError, NetworkError } from '@sbuild/edit-client';
+import {
+  CURRENT_KEYS_TRIES,
+  KeyRequestGate,
+  MAX_REQUEST_VERSION,
+  isUnavailableAnswer,
+  retryDelayMs,
+  unrequestableVersions,
+  versionsToFetch,
+} from '../src/keys.js';
+
+test('versions the server can never answer are not fetched but reported unavailable', () => {
+  const versions = [0, 1, 3, MAX_REQUEST_VERSION, MAX_REQUEST_VERSION + 1, 0xffffffff, 2 ** 32, -1, 1.5, 0];
+  expect(versionsToFetch(versions, 3)).toEqual([1, MAX_REQUEST_VERSION]);
+  expect(unrequestableVersions(versions)).toEqual([0, MAX_REQUEST_VERSION + 1, 0xffffffff]);
+  expect(unrequestableVersions([1, 2])).toEqual([]);
+});
+
+test('400, 404 and 410 mean the version will never come', () => {
+  for (const status of [400, 404, 410]) expect(isUnavailableAnswer(new ApiError('keyVersion', status, 'X'))).toBe(true);
+  for (const status of [401, 403, 429, 500]) expect(isUnavailableAnswer(new ApiError('keyVersion', status, 'X'))).toBe(false);
+  expect(isUnavailableAnswer(new NetworkError('keyVersion'))).toBe(false);
+});
+
+test('currentKeys retries only network errors, 5xx and 429, with growing waits, a bounded number of times', () => {
+  const net = new NetworkError('currentKeys');
+  expect(retryDelayMs(net, 1)).toBe(2_000);
+  expect(retryDelayMs(net, 2)).toBe(4_000);
+  expect(retryDelayMs(net, CURRENT_KEYS_TRIES)).toBeUndefined();
+  expect(retryDelayMs(new ApiError('currentKeys', 503, 'HTTP_503'), 1)).toBe(2_000);
+  expect(retryDelayMs(new ApiError('currentKeys', 429, 'RATE_LIMITED', 7), 1)).toBe(7_000);
+  expect(retryDelayMs(new ApiError('currentKeys', 429, 'RATE_LIMITED', 600), 1)).toBe(30_000);
+  expect(retryDelayMs(new ApiError('currentKeys', 429, 'RATE_LIMITED'), 2)).toBe(4_000);
+  expect(retryDelayMs(new ApiError('currentKeys', 401, 'EDIT_SESSION_REVOKED'), 1)).toBeUndefined();
+  expect(retryDelayMs(new ApiError('currentKeys', 403, 'FORBIDDEN'), 1)).toBeUndefined();
+  expect(retryDelayMs(new Error('x'), 1)).toBeUndefined();
+});
 
 test('versionsToFetch leaves out the active version and sorts', () => {
   expect(versionsToFetch([1, 2, 3], 3)).toEqual([1, 2]);

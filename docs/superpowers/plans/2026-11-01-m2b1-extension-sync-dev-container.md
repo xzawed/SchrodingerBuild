@@ -779,7 +779,7 @@
       - `sbuild.stopEditing` "SchrodingerBuild: 편집 종료"
       - `sbuild.logout` "SchrodingerBuild: 로그아웃"
     - scripts는 Task 4와 같다.
-      - `package`: `pnpm --filter sbuild-workspace package && pnpm run build && node scripts/copy-resources.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/sbuild-ui.vsix`
+      - `package`: `pnpm --filter sbuild-workspace build && pnpm --filter sbuild-workspace package && pnpm run build && node scripts/copy-resources.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/sbuild-ui.vsix`
       - `copy-resources.mjs`는 `../ext-workspace/dist/sbuild-workspace.vsix`와 `../../images/{common,dev-go,dev-python}`을 `resources/`로 복사한다. 작업 공간 확장 패키지에 의존성을 걸지 않는다.
     - devDependencies: `@sbuild/crypto`, `@sbuild/edit-client`, `@sbuild/ext-protocol`(`workspace:*`), 번들·타입 도구(`@types/vscode@1.90.0`)
   - `packages/ext-ui/esbuild.mjs`, `scripts/copy-resources.mjs`, `.vscodeignore`, `tsconfig.json`(`paths`), `vitest.config.ts`(alias)
@@ -947,9 +947,9 @@
      3. `KeyRequestGate.filter(versionsToFetch(...))`의 버전마다 `keyVersion`을 호출한다.
         - 404·410은 `KeyRequestGate.markUnavailable`. 그 버전은 `WS.start` 뒤 `WS.addKeys({ keys: [], unavailable })`로 알린다. 엔진은 그 파일을 읽지 못한다고 알리고, 같은 경로의 작업 공간 편집은 활성 버전으로 저장한다.
         - 429는 `markRateLimited(retryAfterSec)` 뒤 나머지를 다음 핑으로 미룬다.
-     4. `WS.start`를 실행한다.
+     4. 30초 핑 타이머를 건 뒤 `WS.start`를 실행한다. 초기 적재가 감시 프로세스 시한(290초)보다 오래 걸려도 생존 파일이 갱신되게 하기 위해서다. 작업 공간 확장은 적재 전에 세션을 만들므로 적재 중 핑에 답한다. `WS.start`가 끝나기 전의 핑 실패나 `engineStopped`로는 끝내지 않는다. 그 판단은 `WS.start`의 결과로 한다.
      5. UI 쪽 키 버퍼를 zeroize한다.
-  5. 루프를 시작한다:
+  5. 루프를 시작한다(핑 타이머는 4번에서 이미 돌고 있다):
      - `repo-watcher`: 호스트 `clonePath`에 `fs.watch(recursive)`를 건다. 이벤트 경로는 `normalizeRepoEvent`로 정리한다. 200ms씩 모아 `WS.repoChanged`로 보낸다.
      - 30초 핑:
        - `WS.ping`의 `pendingVersions`가 있으면 `KeyRequestGate`를 거쳐 `keyVersion` 뒤 `WS.addKeys`를 호출한다. 404·410은 `unavailable`로 함께 보낸다.

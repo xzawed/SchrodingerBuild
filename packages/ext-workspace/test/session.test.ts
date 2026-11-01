@@ -549,6 +549,31 @@ test('a stop that arrives during start runs after it and leaves nothing behind',
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test('a ping during the initial load refreshes the alive file and reports a running engine', async () => {
+  const { ctl, engines, rings, createEngine, alive } = await fakeController();
+  let releaseLoad!: () => void;
+  createEngine.mockImplementationOnce((o: SyncEngineOptions) => {
+    rings.push(o.keys);
+    const engine = fakeEngine([], '1');
+    engine.initialLoad.mockImplementation(
+      () => new Promise((resolve) => (releaseLoad = () => resolve({ files: 0 }))),
+    );
+    engines.push(engine);
+    return engine;
+  });
+
+  const starting = ctl.start(startArgs());
+  await vi.waitFor(() => expect(releaseLoad).toBeDefined());
+  expect(existsSync(alive)).toBe(false);
+  await expect(ctl.ping()).resolves.toEqual({ pendingVersions: [], issues: 0, engineStopped: false });
+  expect(existsSync(alive)).toBe(true);
+  expect(ctl.locked).toBe(false);
+
+  releaseLoad();
+  await starting;
+  await ctl.stop();
+});
+
 test('projectId must be a lowercase UUID; a rejected start still zeroes its keys', async () => {
   expect(parseProjectId({ projectId: PROJECT })).toBe(PROJECT);
   for (const bad of ['proj', PROJECT.toUpperCase(), `${PROJECT}0`, '', undefined, 42]) {

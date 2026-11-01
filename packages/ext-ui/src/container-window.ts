@@ -8,8 +8,16 @@ import { containerNameFromAuthority, languageExtensionId, type DevImage } from '
 import { containerRunning, execArgs, execScript } from './docker.js';
 import { confirmStop, endSession } from './end-session.js';
 import type { UiContext } from './extension.js';
-import { KeyRequestGate, versionsToFetch } from './keys.js';
+import {
+  KeyRequestGate,
+  isRequestableVersion,
+  isUnavailableAnswer,
+  retryDelayMs,
+  unrequestableVersions,
+  versionsToFetch,
+} from './keys.js';
 import type { EndSessionReason } from './notices.js';
+import { judgePing } from './ping.js';
 import { readSbuildConfig } from './repo.js';
 import { watchRepo } from './repo-watcher.js';
 import { activeKey, installAttemptsKey, parseActiveRecord, type ActiveRecord } from './state-keys.js';
@@ -78,6 +86,8 @@ export class ContainerWindow {
   private token: string | undefined;
   private monitor: SessionMonitor | undefined;
   private timers: Array<ReturnType<typeof setInterval>> = [];
+  private pingTimer: ReturnType<typeof setInterval> | undefined;
+  private startInFlight = false;
   private watcher: { dispose(): void } | undefined;
   private ending: Promise<void> | undefined;
   private activeVersion = 0;
@@ -141,6 +151,7 @@ export class ContainerWindow {
   private stopLoops(): void {
     this.monitor?.stop();
     for (const t of this.timers.splice(0)) clearInterval(t);
+    this.pingTimer = undefined;
     this.watcher?.dispose();
     this.watcher = undefined;
   }
@@ -274,18 +285,24 @@ export class ContainerWindow {
 
   // ---- keys ----------------------------------------------------------------------------------
 
-  /** Asks the server for each version the gate lets through. 401 propagates; anything else defers the rest. */
+  /**
+   * Keys for `versions`: versions the server can never answer are reported unavailable without a
+   * request; the rest go through the gate one by one. 400·404·410 mark that version unavailable, 429
+   * defers the rest to a later ping, 401 propagates, and any other failure skips only that version
+   * (it stays pending in the workspace and is asked for again on a later ping).
+   */
   private async fetchVersions(versions: number[]): Promise<{ keys: Key[]; unavailable: number[] }> {
     const keys: Key[] = [];
-    const unavailable: number[] = [];
+    const unavailable = unrequestableVersions(versions);
+    const requestable = versions.filter(isRequestableVersion);
     try {
-      for (const version of this.gate.filter(versions)) {
+      for (const version of this.gate.filter([...new Set(requestable)].sort((a, b) => a - b))) {
         try {
           const k = await this.client.keyVersion(this.token!, version);
           if (k.version === version) keys.push({ version, key: k.key });
           else zeroize(k.key);
         } catch (err) {
-          if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+          if (isUnavailableAnswer(err)) {
             this.gate.markUnavailable(version);
             unavailable.push(version);
             continue;
@@ -295,7 +312,6 @@ export class ContainerWindow {
             break;
           }
           if (err instanceof ApiError && err.status === 401) throw err;
-          break;
         }
       }
     } catch (err) {
@@ -316,10 +332,24 @@ export class ContainerWindow {
     }
   }
 
-  private async handleKeyError(err: unknown): Promise<void> {
+  /** 401 ends by its code; any other server failure, after retries, counts as the server being unreachable. */
+  private async endForKeyError(err: unknown): Promise<void> {
     if (err instanceof ApiError && err.status === 401) await this.end(reasonFor401(err));
-    else if (err instanceof NetworkError) await this.end('unreachable');
+    else if (err instanceof NetworkError || err instanceof ApiError) await this.end('unreachable');
     else throw err;
+  }
+
+  /** `currentKeys` with a few spaced retries for network errors, 5xx and 429. */
+  private async currentKeysWithRetry(): Promise<{ dek: Key; nameKey: Buffer }> {
+    for (let failures = 1; ; failures++) {
+      try {
+        return await this.client.currentKeys(this.token!);
+      } catch (err) {
+        const delay = retryDelayMs(err, failures);
+        if (delay === undefined || this.ending !== undefined) throw err;
+        await sleep(delay);
+      }
+    }
   }
 
   private async sendInitialKeys(): Promise<boolean> {
@@ -329,18 +359,21 @@ export class ContainerWindow {
 
     let current: { dek: Key; nameKey: Buffer };
     try {
-      current = await this.client.currentKeys(this.token!);
+      current = await this.currentKeysWithRetry();
     } catch (err) {
-      await this.handleKeyError(err);
+      await this.endForKeyError(err);
       return false;
     }
     const activeVersion = current.dek.version;
     let extra: { keys: Key[]; unavailable: number[] };
     try {
-      extra = await this.fetchVersions(versionsToFetch(repoVersions, activeVersion));
+      extra = await this.fetchVersions([
+        ...versionsToFetch(repoVersions, activeVersion),
+        ...unrequestableVersions(repoVersions),
+      ]);
     } catch (err) {
       wipe(current.dek.key, current.nameKey);
-      await this.handleKeyError(err);
+      await this.endForKeyError(err);
       return false;
     }
     if (this.ending !== undefined) {
@@ -350,13 +383,17 @@ export class ContainerWindow {
 
     const nameKey = wire(current.nameKey);
     const keys = [current.dek, ...extra.keys].map((k) => ({ version: k.version, key: wire(k.key) }));
+    // Pings run during the initial load so the container watchdog sees liveness; see judgePing.
+    this.startPingTimer();
+    this.startInFlight = true;
     try {
       const args: StartArgs = { projectId, nameKey, activeVersion, keys };
       await vscode.commands.executeCommand(WS.start, args);
     } finally {
+      this.startInFlight = false;
       wipe(nameKey, current.nameKey, current.dek.key, ...keys.map((k) => k.key), ...extra.keys.map((k) => k.key));
     }
-    this.activeVersion = Math.max(this.activeVersion, activeVersion);
+    this.activeVersion = activeVersion;
     if (extra.unavailable.length > 0) await vscode.commands.executeCommand(WS.addKeys, { keys: [], unavailable: extra.unavailable });
     this.ctx.log('workspace sync started');
     return true;
@@ -393,7 +430,7 @@ export class ContainerWindow {
       void Promise.resolve(vscode.commands.executeCommand(WS.repoChanged, { repoRels })).catch(() => {});
     });
 
-    this.timers.push(setInterval(() => void this.ping(), PING_MS));
+    this.startPingTimer();
     void this.ping();
 
     const monitor = new SessionMonitor({ heartbeat: () => this.client.heartbeat(this.token!) });
@@ -416,10 +453,18 @@ export class ContainerWindow {
     ctx.log('status checks, pings and the repo watcher are running');
   }
 
+  private startPingTimer(): void {
+    if (this.pingTimer !== undefined) return;
+    this.pingTimer = setInterval(() => void this.ping(), PING_MS);
+    this.timers.push(this.pingTimer);
+  }
+
   private async ping(): Promise<void> {
     if (this.pinging || this.ending !== undefined) return;
     this.pinging = true;
     try {
+      // A ping sent while WS.start runs may answer from before the session existed.
+      const sentDuringStart = this.startInFlight;
       let result: PingResult | undefined;
       try {
         result = await timeout(vscode.commands.executeCommand<PingResult>(WS.ping), PING_TIMEOUT_MS);
@@ -427,11 +472,11 @@ export class ContainerWindow {
         result = undefined;
       }
       if (this.ending !== undefined) return;
-      if (result === undefined || result === null || result.engineStopped) {
+      const { verdict, pendingVersions: pending } = judgePing(result, sentDuringStart || this.startInFlight);
+      if (verdict === 'lost') {
         await this.end('workspace_lost');
         return;
       }
-      const pending = Array.isArray(result.pendingVersions) ? result.pendingVersions.filter((v) => Number.isInteger(v)) : [];
       if (pending.length === 0) return;
       try {
         const { keys, unavailable } = await this.fetchVersions(pending);

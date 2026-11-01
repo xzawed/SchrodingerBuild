@@ -46,7 +46,7 @@
     "build": "tsc --noEmit && node esbuild.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "package": "pnpm --filter sbuild-workspace package && pnpm run build && node scripts/copy-resources.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/sbuild-ui.vsix"
+    "package": "pnpm --filter sbuild-workspace build && pnpm --filter sbuild-workspace package && pnpm run build && node scripts/copy-resources.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/sbuild-ui.vsix"
   },
   "devDependencies": {
     "@sbuild/crypto": "workspace:*",

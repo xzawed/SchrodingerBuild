@@ -72,6 +72,19 @@ test('detect finds the projectId from the first encrypted file and ignores .git 
   expect(await detectProtectedRepo(dir)).toEqual({ projectId: PROJECT });
 });
 
+test('detect reads at most 200 files, breadth first', async () => {
+  const dir = await gitRepo();
+  for (let i = 0; i < 199; i++) await writeFile(join(dir, `a${String(i).padStart(3, '0')}.txt`), 'plain');
+  await mkdir(join(dir, 'deeper'));
+  await writeFile(join(dir, 'deeper', 'x.bin'), encrypted(PROJECT, 'deeper/x.txt'));
+  // 199 top-level files, then the 200th file read is the one in the subfolder.
+  expect(await detectProtectedRepo(dir)).toEqual({ projectId: PROJECT });
+
+  await writeFile(join(dir, 'b-extra.txt'), 'plain');
+  // Now 200 top-level files come first; the encrypted one would be the 201st.
+  expect(await detectProtectedRepo(dir)).toBeUndefined();
+});
+
 test('detect returns undefined for an ordinary repository', async () => {
   const dir = await gitRepo();
   await writeFile(join(dir, 'main.go'), 'package main\n');

@@ -27,7 +27,14 @@ import {
 } from './docker.js';
 import type { UiContext } from './extension.js';
 import { endNotice, isEndSessionReason, loginErrorNotice } from './notices.js';
-import { detectProtectedRepo, findEncryptedProjectId, isProjectId, readSbuildConfig, writeSbuildConfig } from './repo.js';
+import {
+  detectProtectedRepo,
+  findEncryptedProjectId,
+  isCloneId,
+  isProjectId,
+  readSbuildConfig,
+  writeSbuildConfig,
+} from './repo.js';
 import {
   ACTIVE_PREFIX,
   activeKey,
@@ -307,18 +314,29 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
   }
   const server = (config.server !== undefined ? validServer(config.server) : undefined) ?? (await askServer());
   if (server === undefined) return;
-  const cloneId = config.cloneId ?? randomUUID();
+  const cloneId = config.cloneId !== undefined && isCloneId(config.cloneId) ? config.cloneId : randomUUID();
   const devImage = config.devImage ?? (await pickDevImage());
   if (devImage === undefined) return;
   const kind = editorKind(vscode.env.uriScheme);
   const name = containerName(cloneId);
+  // A folder copied together with .git shares the clone ID; do not take over the other folder's container.
+  const other = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)));
+  if (other !== undefined && normalizeClonePath(other.clonePath) !== normalizeClonePath(root)) {
+    if ((await containerRunning(name).catch(() => undefined)) !== false) {
+      void error(
+        '같은 클론 ID를 쓰는 다른 폴더가 편집 중입니다. 폴더를 .git째 복사했다면 이 폴더에서 "git config --local --unset sbuild.cloneId"를 실행한 뒤 다시 시도하세요.',
+      );
+      return;
+    }
+    await forgetContainer(ctx, name);
+  }
   const tag = imageTag(devImage, ctx.version);
   let args: string[];
   try {
     args = runArgs({ name, image: tag, projectId, cloneId, repoPath: root, kind });
   } catch (err) {
     if (err instanceof UnsupportedRepoPathError) {
-      void error('클론 경로에 쉼표나 따옴표가 있으면 편집할 수 없습니다. 다른 폴더에 클론하세요.');
+      void error('클론 경로에 쉼표, 따옴표 또는 제어 문자가 있으면 편집할 수 없습니다. 다른 폴더에 클론하세요.');
       return;
     }
     throw err;

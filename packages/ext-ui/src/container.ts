@@ -45,7 +45,7 @@ export function imageTag(lang: DevImage, extVersion: string): string {
 
 export class UnsupportedRepoPathError extends Error {
   constructor() {
-    super('repository path must not contain a comma or a double quote');
+    super('repository path must not contain a comma, a double quote or a control character');
     this.name = 'UnsupportedRepoPathError';
   }
 }
@@ -59,8 +59,8 @@ export function runArgs(p: {
   repoPath: string;
   kind: EditorKind;
 }): string[] {
-  // ',' separates --mount fields and '"' starts a CSV-quoted field.
-  if (/[,"]/.test(p.repoPath)) throw new UnsupportedRepoPathError();
+  // ',' separates --mount fields, '"' starts a CSV-quoted field and a line break ends the record.
+  if (/[,"\x00-\x1f]/.test(p.repoPath)) throw new UnsupportedRepoPathError();
   const dir = serverDir(p.kind);
   return [
     'run',

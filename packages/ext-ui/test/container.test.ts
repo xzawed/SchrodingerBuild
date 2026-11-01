@@ -70,6 +70,8 @@ test('runArgs rejects a repoPath with a comma or a double quote', () => {
   const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, kind: 'cursor' as const };
   expect(() => runArgs({ ...base, repoPath: 'D:\\a,b\\repo' })).toThrow();
   expect(() => runArgs({ ...base, repoPath: 'D:\\a"b\\repo' })).toThrow();
+  expect(() => runArgs({ ...base, repoPath: '/home/u/a\nb' })).toThrow();
+  expect(() => runArgs({ ...base, repoPath: '/home/u/a\tb' })).toThrow();
   expect(() => runArgs({ ...base, repoPath: 'D:\\a b\\repo' })).not.toThrow();
 });
 

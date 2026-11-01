@@ -88,7 +88,9 @@ async function withTimeout<T>(p: Thenable<T>, ms: number): Promise<T | undefined
 }
 
 export async function endSession(ctx: UiContext, target: EndTarget, reason: EndSessionReason): Promise<void> {
-  const { name, record, client, token } = target;
+  const { name, record, client } = target;
+  // A stop pressed early in setup arrives before the window has read its token.
+  const token = target.token ?? (await ctx.tokens.get(record.projectId, record.cloneId).catch(() => undefined));
   ctx.log(`ending the editing session: ${reason}`);
 
   // 1. Loops
