@@ -1,0 +1,598 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import * as fsp from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { afterEach, expect, test, vi } from 'vitest';
+import { decryptFile, encryptFile, encryptPath } from '@sbuild/crypto';
+import { KeyRing } from '../src/keyring.js';
+import {
+  OTHER_PROJECT_ID,
+  cleanupAll,
+  decryptAt,
+  faultyFs,
+  listTree,
+  makeKeys,
+  putCipher,
+  putPlain,
+  readText,
+  settle,
+  startEngine,
+  tmpPair,
+} from './helpers.js';
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await cleanupAll();
+});
+
+const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+test('initialLoad decrypts names and contents into the workspace', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const files: Record<string, string> = {
+    'main.go': 'package main\n',
+    'a/__init__.py': 'A = 1\n',
+    'b/__init__.py': 'B = 2\n',
+  };
+  for (const [rel, content] of Object.entries(files)) await putCipher(pair.repo, keys, rel, content);
+  const { engine, issues } = startEngine(pair, keys);
+
+  expect(await engine.initialLoad()).toEqual({ files: 3 });
+
+  expect(await listTree(pair.ws)).toEqual(Object.keys(files).sort());
+  for (const [rel, content] of Object.entries(files)) {
+    expect(await readText(join(pair.ws, rel))).toBe(content);
+  }
+  const repoFiles = await listTree(pair.repo);
+  expect(repoFiles).toHaveLength(3);
+  expect(new Set(repoFiles.map((p) => p.split('/').at(-1))).size).toBe(3);
+  expect(issues).toEqual([]);
+});
+
+test('initialLoad skips .git and reports foreign files without plaintext', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await fsp.writeFile(join(pair.repo, '.git', 'config'), '[core]\n\tbare = false\n');
+  await fsp.writeFile(join(pair.repo, 'README.md'), '# readme\n');
+  const plainContent = encryptPath(keys.nameKey, 'notes.txt');
+  await fsp.writeFile(join(pair.repo, plainContent), 'plain text notes that are clearly long enough to parse\n');
+  const otherProject = encryptPath(keys.nameKey, 'other.txt');
+  await fsp.writeFile(
+    join(pair.repo, otherProject),
+    encryptFile({
+      key: keys.active.key,
+      projectId: OTHER_PROJECT_ID,
+      dekVersion: 1,
+      relPath: 'other.txt',
+      plaintext: Buffer.from('other project\n'),
+    }),
+  );
+  const { engine, issues } = startEngine(pair, keys);
+
+  expect(await engine.initialLoad()).toEqual({ files: 0 });
+
+  expect(await listTree(pair.ws)).toEqual([]);
+  const byCode = Object.fromEntries(issues.map((i) => [i.code, i]));
+  expect(Object.keys(byCode).sort()).toEqual(['MALFORMED_NAME', 'NOT_ENCRYPTED', 'WRONG_PROJECT']);
+  expect(issues).toHaveLength(3);
+  expect(byCode.MALFORMED_NAME.repoRel).toBe('README.md');
+  expect(byCode.NOT_ENCRYPTED.repoRel).toBe(plainContent);
+  expect(byCode.WRONG_PROJECT.repoRel).toBe(otherProject);
+  for (const issue of issues) expect(issue.plainRel).toBeUndefined();
+});
+
+test('initialLoad defers files whose key version is missing and addKey completes them', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const key2 = randomBytes(32);
+  await putCipher(pair.repo, keys, 'v2.txt', 'two\n', { version: 2, key: key2 });
+  await putCipher(pair.repo, keys, 'v1.txt', 'one\n');
+  const { engine, issues } = startEngine(pair, keys);
+
+  expect(await engine.initialLoad()).toEqual({ files: 1 });
+  expect(engine.pendingVersions()).toEqual([2]);
+  expect(await listTree(pair.ws)).toEqual(['v1.txt']);
+
+  await engine.addKey(2, Buffer.from(key2));
+
+  expect(await readText(join(pair.ws, 'v2.txt'))).toBe('two\n');
+  expect(engine.pendingVersions()).toEqual([]);
+  expect(issues).toEqual([]);
+});
+
+test('initialLoad removes stale .sbtmp- files on both sides', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const encDir = join(pair.repo, encryptPath(keys.nameKey, 'src'));
+  await fsp.mkdir(encDir);
+  await fsp.writeFile(join(pair.repo, '.sbtmp-0123456789abcdef'), 'partial');
+  await fsp.writeFile(join(encDir, '.sbtmp-fedcba9876543210'), 'partial');
+  await fsp.writeFile(join(pair.repo, '.git', '.sbtmp-keep'), 'not ours');
+  await putPlain(pair.ws, '.sbtmp-00112233aabbccdd', 'partial');
+  await putPlain(pair.ws, 'deep/.sbtmp-44556677eeff0011', 'partial');
+  const { engine, issues } = startEngine(pair, keys);
+
+  await engine.initialLoad();
+
+  expect(await listTree(pair.repo)).toEqual([]);
+  expect(await listTree(pair.ws)).toEqual([]);
+  expect(existsSync(join(pair.repo, '.git', '.sbtmp-keep'))).toBe(true);
+  expect(issues).toEqual([]);
+});
+
+test('a workspace save writes ciphertext with the active version and the plaintext path as AAD', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  const content = 'package main\n\nfunc main() { println("hello") }\n';
+  await putPlain(pair.ws, 'src/main.go', content);
+
+  engine.enqueueWorkspace('src/main.go');
+  await engine.idle();
+
+  const data = await fsp.readFile(join(pair.repo, encryptPath(keys.nameKey, 'src/main.go')));
+  expect(data.includes(Buffer.from('func main'))).toBe(false);
+  const getKey = (_: string, v: number) => keys.get(v);
+  const { plaintext, header } = decryptFile({ data, relPath: 'src/main.go', getKey });
+  expect(plaintext.toString()).toBe(content);
+  expect(header.dekVersion).toBe(keys.active.version);
+  expect(() => decryptFile({ data, relPath: 'main.go', getKey })).toThrow();
+  const segments = (await listTree(pair.repo)).flatMap((p) => p.split('/'));
+  expect(segments).not.toContain('src');
+  expect(segments).not.toContain('main.go');
+  expect(engine.stats().repoWrites).toBe(1);
+  expect(issues).toEqual([]);
+});
+
+test('two engines with the same keys write the same repo path (two clones)', async () => {
+  const keysA = makeKeys();
+  const keysB = new KeyRing(Buffer.from(keysA.nameKey), {
+    version: 1,
+    key: Buffer.from(keysA.active.key),
+  });
+  const trees: string[][] = [];
+  for (const keys of [keysA, keysB]) {
+    const pair = await tmpPair();
+    await putPlain(pair.ws, 'cmd/app/main.go', 'package main\n');
+    await putPlain(pair.ws, 'README.md', '# app\n');
+    const { engine } = startEngine(pair, keys);
+    await engine.initialLoad();
+    engine.enqueueWorkspace('');
+    await engine.idle();
+    trees.push(await listTree(pair.repo));
+  }
+  expect(trees[0]).toHaveLength(2);
+  expect(trees[0]).toEqual(trees[1]);
+});
+
+test('unchanged content is not rewritten and its own writes do not bounce back', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'x.txt', 'hello\n');
+  engine.enqueueWorkspace('x.txt');
+  await engine.idle();
+  const first = engine.stats();
+  expect(first.repoWrites).toBe(1);
+
+  engine.enqueueRepo(encryptPath(keys.nameKey, 'x.txt'));
+  await engine.idle();
+  engine.enqueueWorkspace('x.txt');
+  await engine.idle();
+  engine.enqueueRepo('');
+  engine.enqueueWorkspace('');
+  await engine.idle();
+
+  expect(engine.stats()).toEqual(first);
+  expect(first.workspaceWrites).toBe(0);
+  expect(issues).toEqual([]);
+});
+
+test('renaming a folder moves every file to new encrypted paths and re-encrypts with the new path', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'a/x.go', 'package a // x\n');
+  await putPlain(pair.ws, 'a/y.go', 'package a // y\n');
+  engine.enqueueWorkspace('a');
+  await engine.idle();
+  const oldDir = join(pair.repo, encryptPath(keys.nameKey, 'a'));
+  expect(existsSync(oldDir)).toBe(true);
+
+  await fsp.rename(join(pair.ws, 'a'), join(pair.ws, 'b'));
+  engine.enqueueWorkspace('a');
+  engine.enqueueWorkspace('b');
+  await engine.idle();
+
+  expect(existsSync(oldDir)).toBe(false);
+  expect((await decryptAt(pair.repo, keys, 'b/x.go')).text).toBe('package a // x\n');
+  expect((await decryptAt(pair.repo, keys, 'b/y.go')).text).toBe('package a // y\n');
+  expect(await listTree(pair.repo)).toHaveLength(2);
+  expect(issues).toEqual([]);
+});
+
+test('a workspace delete removes the repo file and empty encrypted folders but never .git', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'd/e/f.txt', 'f\n');
+  engine.enqueueWorkspace('d');
+  await engine.idle();
+  expect(await listTree(pair.repo)).toHaveLength(1);
+
+  await fsp.rm(join(pair.ws, 'd'), { recursive: true });
+  engine.enqueueWorkspace('d');
+  await engine.idle();
+
+  expect(await listTree(pair.repo)).toEqual([]);
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'd')))).toBe(false);
+  expect(existsSync(join(pair.repo, '.git', 'HEAD'))).toBe(true);
+  expect(existsSync(pair.repo)).toBe(true);
+  expect(engine.stats().repoDeletes).toBe(1);
+  expect(issues).toEqual([]);
+});
+
+test('a workspace delete keeps a repo file that changed since the last sync and restores it', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'x.txt', 'mine\n');
+  engine.enqueueWorkspace('x.txt');
+  await engine.idle();
+  const repoRel = await putCipher(pair.repo, keys, 'x.txt', 'pulled\n');
+
+  await fsp.rm(join(pair.ws, 'x.txt'));
+  engine.enqueueWorkspace('x.txt');
+  await engine.idle();
+
+  expect(existsSync(join(pair.repo, repoRel))).toBe(true);
+  expect((await decryptAt(pair.repo, keys, 'x.txt')).text).toBe('pulled\n');
+  expect(await readText(join(pair.ws, 'x.txt'))).toBe('pulled\n');
+  expect(engine.stats().repoDeletes).toBe(0);
+  expect(issues).toEqual([]);
+});
+
+test('a repo change updates the workspace and a repo delete removes an unmodified workspace file', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const repoRel = await putCipher(pair.repo, keys, 'src/x.txt', 'v1\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  expect(await readText(join(pair.ws, 'src/x.txt'))).toBe('v1\n');
+
+  await putCipher(pair.repo, keys, 'src/x.txt', 'v2\n');
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+  expect(await readText(join(pair.ws, 'src/x.txt'))).toBe('v2\n');
+
+  await fsp.rm(join(pair.repo, repoRel));
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+  expect(existsSync(join(pair.ws, 'src/x.txt'))).toBe(false);
+  expect(existsSync(join(pair.ws, 'src'))).toBe(false);
+  expect(engine.stats().workspaceDeletes).toBe(1);
+  expect(issues).toEqual([]);
+});
+
+test('a repo delete keeps a workspace file edited after the last sync and writes it back', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const repoRel = await putCipher(pair.repo, keys, 'x.txt', 'v1\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+
+  await fsp.writeFile(join(pair.ws, 'x.txt'), 'edited\n');
+  await fsp.rm(join(pair.repo, repoRel));
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(await readText(join(pair.ws, 'x.txt'))).toBe('edited\n');
+  expect((await decryptAt(pair.repo, keys, 'x.txt')).text).toBe('edited\n');
+  expect(engine.stats().workspaceDeletes).toBe(0);
+  expect(issues).toEqual([]);
+});
+
+test('ignored files and any .git in the workspace never reach the repo', async () => {
+  fakeTimers();
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putPlain(pair.ws, '.gitignore', 'build/\n*.log\n');
+  await putPlain(pair.ws, 'sub/.gitignore', 'local.txt\n');
+  await putPlain(pair.ws, 'build/out.bin', 'binary');
+  await putPlain(pair.ws, 'x.log', 'log line\n');
+  await putPlain(pair.ws, 'sub/local.txt', 'local\n');
+  await putPlain(pair.ws, '.git/config', '[core]\n');
+  await putPlain(pair.ws, 'sub/.git/HEAD', 'ref: refs/heads/main\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+
+  engine.enqueueWorkspace('');
+  await engine.idle();
+
+  const gitignores = [
+    encryptPath(keys.nameKey, '.gitignore'),
+    encryptPath(keys.nameKey, 'sub/.gitignore'),
+  ].sort();
+  expect(await listTree(pair.repo)).toEqual(gitignores);
+  expect(await fsp.readdir(join(pair.repo, '.git'))).toEqual(['HEAD']);
+
+  await fsp.writeFile(join(pair.ws, '.gitignore'), 'build/\n');
+  engine.enqueueWorkspace('.gitignore');
+  await engine.idle();
+  await vi.advanceTimersByTimeAsync(2000);
+  await engine.idle();
+
+  expect(await listTree(pair.repo)).toEqual(
+    [...gitignores, encryptPath(keys.nameKey, 'x.log')].sort(),
+  );
+  expect(issues).toEqual([]);
+});
+
+test('a tracked file that matches .gitignore keeps syncing; a new matching file does not', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putCipher(pair.repo, keys, '.gitignore', '*.local\n');
+  await putCipher(pair.repo, keys, 'config.local', 'v1\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  expect(await readText(join(pair.ws, 'config.local'))).toBe('v1\n');
+
+  await fsp.writeFile(join(pair.ws, 'config.local'), 'v2\n');
+  await fsp.writeFile(join(pair.ws, 'other.local'), 'new\n');
+  engine.enqueueWorkspace('config.local');
+  engine.enqueueWorkspace('other.local');
+  await engine.idle();
+
+  expect((await decryptAt(pair.repo, keys, 'config.local')).text).toBe('v2\n');
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'other.local')))).toBe(false);
+  expect(issues).toEqual([]);
+});
+
+test('.gitignore changes within 2 s trigger one full forward pass', async () => {
+  fakeTimers();
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putPlain(pair.ws, '.gitignore', '*.log\n');
+  await putPlain(pair.ws, 'main.go', 'package main\n');
+  const ffs = faultyFs();
+  const { engine, issues } = startEngine(pair, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+  engine.enqueueWorkspace('');
+  await engine.idle();
+  await vi.advanceTimersByTimeAsync(2000);
+  await engine.idle();
+  ffs.calls.length = 0;
+
+  for (let i = 0; i < 5; i++) {
+    await fsp.writeFile(join(pair.ws, '.gitignore'), `*.log\n# edit ${i}\n`);
+    engine.enqueueWorkspace('.gitignore');
+    await engine.idle();
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  await vi.advanceTimersByTimeAsync(2000);
+  await engine.idle();
+
+  const fullPasses = ffs.calls.filter((c) => c.method === 'readdir' && c.paths[0] === pair.ws);
+  expect(fullPasses).toHaveLength(1);
+  expect((await decryptAt(pair.repo, keys, '.gitignore')).text).toBe('*.log\n# edit 4\n');
+  expect(issues).toEqual([]);
+});
+
+test.skipIf(process.platform === 'win32')('symlinks are skipped with UNSUPPORTED_ENTRY', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'target.txt', 'target\n');
+  await fsp.symlink(join(pair.ws, 'target.txt'), join(pair.ws, 'link'));
+
+  engine.enqueueWorkspace('link');
+  await engine.idle();
+
+  expect(issues).toEqual([{ code: 'UNSUPPORTED_ENTRY', plainRel: 'link' }]);
+  expect(await listTree(pair.repo)).toEqual([]);
+});
+
+test('too long or invalid workspace names are reported with plainRel and nothing is written', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  const tooLong = `${'a'.repeat(140)}.txt`;
+  const nfd = 'e\u0301.txt';
+  const expected = [
+    { code: 'NAME_TOO_LONG', plainRel: tooLong },
+    { code: 'INVALID_NAME', plainRel: nfd },
+  ];
+  await putPlain(pair.ws, tooLong, 'long\n');
+  await putPlain(pair.ws, nfd, 'nfd\n');
+  engine.enqueueWorkspace(tooLong);
+  engine.enqueueWorkspace(nfd);
+  // A backslash is an ordinary name character only on Linux.
+  if (process.platform !== 'win32') {
+    await putPlain(pair.ws, 'a\\b.txt', 'backslash\n');
+    engine.enqueueWorkspace('a\\b.txt');
+    expected.push({ code: 'INVALID_NAME', plainRel: 'a\\b.txt' });
+  }
+  await engine.idle();
+
+  expect(issues).toEqual(expected);
+  expect(await listTree(pair.repo)).toEqual([]);
+});
+
+test('atomic writes leave no temp files and .sbtmp- names are ignored', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'a.txt', 'a\n');
+  engine.enqueueWorkspace('a.txt');
+  await engine.idle();
+  const repoFiles = await listTree(pair.repo);
+  expect(repoFiles).toHaveLength(1);
+  expect(repoFiles.some((p) => basename(p).startsWith('.sbtmp-'))).toBe(false);
+
+  await fsp.writeFile(join(pair.repo, '.sbtmp-abc'), 'partial');
+  engine.enqueueRepo('.sbtmp-abc');
+  engine.enqueueRepo('');
+  await engine.idle();
+
+  expect(issues).toEqual([]);
+  expect(await listTree(pair.ws)).toEqual(['a.txt']);
+});
+
+test('after setActive the next save uses the new version and old files still decrypt', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'a.txt', 'old\n');
+  engine.enqueueWorkspace('a.txt');
+  await engine.idle();
+
+  await engine.addKey(2, randomBytes(32));
+  engine.setActive(2);
+  await putPlain(pair.ws, 'b.txt', 'new\n');
+  engine.enqueueWorkspace('b.txt');
+  await engine.idle();
+
+  expect(await decryptAt(pair.repo, keys, 'a.txt')).toEqual({ text: 'old\n', version: 1 });
+  expect(await decryptAt(pair.repo, keys, 'b.txt')).toEqual({ text: 'new\n', version: 2 });
+
+  const fresh = await tmpPair();
+  await fsp.cp(pair.repo, fresh.repo, { recursive: true });
+  const { engine: second } = startEngine(fresh, keys);
+  expect(await second.initialLoad()).toEqual({ files: 2 });
+  expect(await readText(join(fresh.ws, 'a.txt'))).toBe('old\n');
+  expect(issues).toEqual([]);
+});
+
+test('enqueueing the same path many times writes once', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'x.txt', 'x\n');
+
+  for (let i = 0; i < 50; i++) engine.enqueueWorkspace('x.txt');
+  await engine.idle();
+
+  expect(engine.stats().repoWrites).toBe(1);
+});
+
+test('a failing path is retried three times, reported as IO_ERROR and the queue continues', async () => {
+  fakeTimers();
+  for (const failures of [4, 2]) {
+    const pair = await tmpPair();
+    const keys = makeKeys();
+    const target = join(pair.repo, encryptPath(keys.nameKey, 'a.txt'));
+    const ffs = faultyFs([{ method: 'rename', match: (p) => p === target, times: failures }]);
+    const { engine, issues } = startEngine(pair, keys, { fs: ffs.fs });
+    await engine.initialLoad();
+    await putPlain(pair.ws, 'a.txt', 'a\n');
+    await putPlain(pair.ws, 'b.txt', 'b\n');
+
+    engine.enqueueWorkspace('a.txt');
+    engine.enqueueWorkspace('b.txt');
+    await settle(engine, (ms) => vi.advanceTimersByTimeAsync(ms));
+
+    expect((await decryptAt(pair.repo, keys, 'b.txt')).text).toBe('b\n');
+    const renames = ffs.calls.filter((c) => c.method === 'rename' && c.paths.includes(target));
+    if (failures === 4) {
+      expect(issues).toEqual([{ code: 'IO_ERROR', plainRel: 'a.txt' }]);
+      expect(renames).toHaveLength(4);
+      expect(existsSync(target)).toBe(false);
+      expect((await listTree(pair.repo)).some((p) => basename(p).startsWith('.sbtmp-'))).toBe(false);
+    } else {
+      expect(issues).toEqual([]);
+      expect(renames).toHaveLength(3);
+      expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('a\n');
+    }
+  }
+});
+
+test('dispose waits for the in-flight write and nothing is written after it resolves', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const ffs = faultyFs([
+    {
+      method: 'writeFile',
+      match: (p) => dirname(p) === pair.repo && basename(p).startsWith('.sbtmp-'),
+      times: 1,
+      hold: true,
+    },
+  ]);
+  const { engine } = startEngine(pair, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'a.txt', 'a\n');
+  engine.enqueueWorkspace('a.txt');
+  await ffs.held;
+
+  let resolved = false;
+  const disposed = engine.dispose().then(() => {
+    resolved = true;
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  expect(resolved).toBe(false);
+  ffs.release();
+  await disposed;
+
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'a.txt')))).toBe(false);
+  expect(await listTree(pair.repo)).toEqual([]);
+  expect(engine.stopped()).toBe(true);
+  await putPlain(pair.ws, 'b.txt', 'b\n');
+  engine.enqueueWorkspace('b.txt');
+  await engine.idle();
+  expect(await listTree(pair.repo)).toEqual([]);
+});
+
+test('a zeroed key is never used to encrypt', async () => {
+  for (const which of ['dek', 'name'] as const) {
+    const pair = await tmpPair();
+    const keys = makeKeys();
+    const { engine, issues } = startEngine(pair, keys);
+    await engine.initialLoad();
+    await putPlain(pair.ws, 'a.txt', 'a\n');
+    if (which === 'dek') keys.active.key.fill(0);
+    else keys.nameKey.fill(0);
+
+    engine.enqueueWorkspace('a.txt');
+    await engine.idle();
+
+    expect(await listTree(pair.repo)).toEqual([]);
+    expect(engine.stats().repoWrites).toBe(0);
+    expect(issues).toEqual([{ code: 'KEYS_DISPOSED' }]);
+    expect(engine.stopped()).toBe(true);
+  }
+});
+
+test('a large untracked ignored folder is skipped without per-file checks', { timeout: 60_000 }, async () => {
+  async function lstatCalls(count: number): Promise<number> {
+    const pair = await tmpPair();
+    const keys = makeKeys();
+    await putPlain(pair.ws, '.gitignore', 'node_modules/\n');
+    await putCipher(pair.repo, keys, '.gitignore', 'node_modules/\n');
+    const ffs = faultyFs();
+    const { engine, issues } = startEngine(pair, keys, { fs: ffs.fs });
+    await engine.initialLoad();
+    await fsp.mkdir(join(pair.ws, 'node_modules', 'pkg'), { recursive: true });
+    for (let i = 0; i < count; i++) {
+      await fsp.writeFile(join(pair.ws, 'node_modules', 'pkg', `f${i}.js`), 'module.exports = 1;\n');
+    }
+    ffs.calls.length = 0;
+
+    for (let i = 0; i < count; i++) engine.enqueueWorkspace(`node_modules/pkg/f${i}.js`);
+    await engine.idle();
+
+    expect(await listTree(pair.repo)).toHaveLength(1);
+    expect(issues).toEqual([]);
+    return ffs.calls.filter((c) => c.method === 'lstat').length;
+  }
+  expect(await lstatCalls(10)).toBe(await lstatCalls(1000));
+});
