@@ -1,0 +1,217 @@
+import { randomBytes } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, test } from 'vitest';
+import { ApiError, InvalidServerUrlError, NetworkError, ServerClient } from '../src/index.js';
+
+interface Recorded {
+  method: string;
+  url: string;
+  authorization: string | undefined;
+  client: string | undefined;
+  contentType: string | undefined;
+  body: unknown;
+}
+
+type Reply = { status: number; headers?: Record<string, string>; body?: unknown } | 'hang';
+
+interface FakeServer {
+  url: string;
+  requests: Recorded[];
+}
+
+const servers: Server[] = [];
+
+async function fakeServer(handle: (r: Recorded) => Reply): Promise<FakeServer> {
+  const requests: Recorded[] = [];
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const rec: Recorded = {
+        method: req.method!,
+        url: req.url!,
+        authorization: req.headers.authorization,
+        client: req.headers['x-schrodinger-client'] as string | undefined,
+        contentType: req.headers['content-type'],
+        body: raw === '' ? undefined : JSON.parse(raw),
+      };
+      requests.push(rec);
+      const reply = handle(rec);
+      if (reply === 'hang') return;
+      res.writeHead(reply.status, {
+        ...(reply.body !== undefined && { 'content-type': 'application/json' }),
+        ...reply.headers,
+      });
+      res.end(reply.body === undefined ? undefined : JSON.stringify(reply.body));
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests };
+}
+
+afterEach(async () => {
+  for (const s of servers.splice(0)) {
+    s.closeAllConnections();
+    await new Promise((resolve) => s.close(resolve));
+  }
+});
+
+describe('ServerClient', () => {
+  test('normalizeBaseUrl accepts https and loopback http only', () => {
+    expect(ServerClient.normalizeBaseUrl('https://a.example/')).toBe('https://a.example');
+    expect(ServerClient.normalizeBaseUrl('http://127.0.0.1:8080')).toBe('http://127.0.0.1:8080');
+    expect(ServerClient.normalizeBaseUrl('http://localhost:8080')).toBe('http://localhost:8080');
+    expect(ServerClient.normalizeBaseUrl('http://[::1]:8080')).toBe('http://[::1]:8080');
+    expect(ServerClient.normalizeBaseUrl('https://a.example/sbuild/')).toBe('https://a.example/sbuild');
+    for (const bad of ['http://10.0.0.5', 'ftp://x', 'not a url', 'http://localhost.a.example']) {
+      expect(() => ServerClient.normalizeBaseUrl(bad), bad).toThrow(InvalidServerUrlError);
+    }
+    expect(() => new ServerClient('http://10.0.0.5')).toThrow(InvalidServerUrlError);
+  });
+
+  test('login, issue and keys send the documented bodies, the client header and decode base64 keys', async () => {
+    const dek = randomBytes(32);
+    const nameKey = randomBytes(32);
+    const old = randomBytes(32);
+    const access = 'access-' + randomBytes(8).toString('hex');
+    const refresh = 'refresh-' + randomBytes(8).toString('hex');
+    const session = 'session-' + randomBytes(8).toString('hex');
+    const projectId = '8d0f3c55-1b4e-4c55-9a43-2f4a3f1f6a10';
+    const cloneId = '0b3c1f4e-9d2a-4f6b-8e7d-5c4b3a291807';
+    const srv = await fakeServer((r) => {
+      switch (`${r.method} ${r.url}`) {
+        case 'POST /auth/login':
+          return {
+            status: 200,
+            body: { accessToken: access, accessExpiresAt: 'x', refreshToken: refresh, refreshExpiresAt: 'y' },
+          };
+        case 'POST /auth/logout':
+          return { status: 204 };
+        case `POST /projects/${projectId}/edit-sessions`:
+          return {
+            status: 201,
+            body: {
+              token: session,
+              expiresAt: '2026-11-02T00:00:00.000Z',
+              expiresInSec: 86400,
+              dek: { version: 2, key: dek.toString('base64') },
+              nameKey: nameKey.toString('base64'),
+            },
+          };
+        case 'POST /edit-sessions/current/heartbeat':
+          return {
+            status: 200,
+            body: {
+              status: 'active',
+              expiresAt: '2026-11-02T00:00:00.000Z',
+              expiresInSec: 86390,
+              activeVersion: 2,
+              rekeyRequired: true,
+            },
+          };
+        case 'GET /edit-sessions/current/keys':
+          return { status: 200, body: { dek: { version: 2, key: dek.toString('base64') }, nameKey: nameKey.toString('base64') } };
+        case 'GET /edit-sessions/current/keys/1':
+          return { status: 200, body: { version: 1, key: old.toString('base64'), status: 'readonly' } };
+        case 'DELETE /edit-sessions/current':
+          return { status: 204 };
+        default:
+          return { status: 404, body: { error: 'NOT_FOUND' } };
+      }
+    });
+    const client = new ServerClient(srv.url + '/');
+
+    expect(await client.login('dev@test.local', 'pw', '123456')).toEqual({ accessToken: access, refreshToken: refresh });
+    const issued = await client.issueEditSession(access, projectId, cloneId);
+    await client.logout(refresh);
+    const hb = await client.heartbeat(session);
+    const keys = await client.currentKeys(session);
+    const v1 = await client.keyVersion(session, 1);
+    await client.endEditSession(session);
+
+    expect(issued.token).toBe(session);
+    expect(issued.expiresInSec).toBe(86400);
+    expect(issued.dek.version).toBe(2);
+    for (const k of [issued.dek.key, issued.nameKey, keys.dek.key, keys.nameKey, v1.key]) {
+      expect(Buffer.isBuffer(k)).toBe(true);
+      expect(k).toHaveLength(32);
+    }
+    expect(issued.dek.key.equals(dek)).toBe(true);
+    expect(issued.nameKey.equals(nameKey)).toBe(true);
+    expect(keys.dek).toEqual({ version: 2, key: dek });
+    expect(keys.nameKey.equals(nameKey)).toBe(true);
+    expect(v1).toEqual({ version: 1, key: old, status: 'readonly' });
+    expect(hb).toEqual({
+      expiresAt: '2026-11-02T00:00:00.000Z',
+      expiresInSec: 86390,
+      activeVersion: 2,
+      rekeyRequired: true,
+    });
+
+    expect(srv.requests.map((r) => [r.method, r.url, r.authorization, r.body])).toEqual([
+      ['POST', '/auth/login', undefined, { email: 'dev@test.local', password: 'pw', totp: '123456' }],
+      ['POST', `/projects/${projectId}/edit-sessions`, `Bearer ${access}`, { cloneId }],
+      ['POST', '/auth/logout', undefined, { refreshToken: refresh }],
+      ['POST', '/edit-sessions/current/heartbeat', `Bearer ${session}`, undefined],
+      ['GET', '/edit-sessions/current/keys', `Bearer ${session}`, undefined],
+      ['GET', '/edit-sessions/current/keys/1', `Bearer ${session}`, undefined],
+      ['DELETE', '/edit-sessions/current', `Bearer ${session}`, undefined],
+    ]);
+    for (const r of srv.requests) {
+      expect(r.client).toBe('extension');
+      // Fastify rejects an empty body declared as JSON.
+      expect(r.contentType).toBe(r.body === undefined ? undefined : 'application/json');
+    }
+  });
+
+  test('API errors carry status, code and retry-after but no secrets', async () => {
+    const token = 'tok-' + randomBytes(16).toString('hex');
+    const srv = await fakeServer((r) => {
+      if (r.url === '/edit-sessions/current/heartbeat') return { status: 401, body: { error: 'EDIT_SESSION_REVOKED' } };
+      if (r.url === '/edit-sessions/current/keys') {
+        return { status: 429, headers: { 'retry-after': '17' }, body: { error: 'RATE_LIMITED' } };
+      }
+      if (r.url === '/auth/login') return { status: 502 };
+      return { status: 418, body: { error: 'not a code <script>' } };
+    });
+    const client = new ServerClient(srv.url);
+
+    const revoked = await client.heartbeat(token).catch((e: unknown) => e);
+    expect(revoked).toBeInstanceOf(ApiError);
+    expect(revoked).toMatchObject({ status: 401, code: 'EDIT_SESSION_REVOKED', retryAfterSec: undefined });
+
+    const limited = await client.currentKeys(token).catch((e: unknown) => e);
+    expect(limited).toBeInstanceOf(ApiError);
+    expect(limited).toMatchObject({ status: 429, code: 'RATE_LIMITED', retryAfterSec: 17 });
+
+    const bad = await client.login('dev@test.local', 'secret-password', '654321').catch((e: unknown) => e);
+    expect(bad).toMatchObject({ status: 502, code: 'HTTP_502' });
+
+    const odd = await client.keyVersion(token, 3).catch((e: unknown) => e);
+    expect(odd).toMatchObject({ status: 418, code: 'HTTP_418' });
+
+    for (const e of [revoked, limited, bad, odd] as ApiError[]) {
+      const text = `${e.message} ${String(e)} ${e.stack}`;
+      for (const secret of [token, 'secret-password', '654321', srv.url]) expect(text).not.toContain(secret);
+    }
+  });
+
+  test('a hung server becomes NetworkError after timeoutMs', async () => {
+    const token = 'tok-' + randomBytes(16).toString('hex');
+    const srv = await fakeServer(() => 'hang');
+    const client = new ServerClient(srv.url, { timeoutMs: 200 });
+    const started = performance.now();
+    const err = await client.heartbeat(token).catch((e: unknown) => e);
+    const elapsed = performance.now() - started;
+    expect(err).toBeInstanceOf(NetworkError);
+    expect(elapsed).toBeGreaterThanOrEqual(150);
+    expect(elapsed).toBeLessThan(5000);
+    expect(`${(err as Error).message} ${(err as Error).stack}`).not.toContain(token);
+
+    const refused = new ServerClient('http://127.0.0.1:1', { timeoutMs: 2000 });
+    await expect(refused.heartbeat(token)).rejects.toBeInstanceOf(NetworkError);
+  });
+});

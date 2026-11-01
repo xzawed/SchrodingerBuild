@@ -1,0 +1,254 @@
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import {
+  ApiError,
+  NetworkError,
+  SessionMonitor,
+  type EndReason,
+  type HeartbeatStatus,
+  type MonitorClock,
+} from '../src/index.js';
+
+class FakeClock implements MonitorClock {
+  t = 0;
+  #seq = 0;
+  #timers: { at: number; seq: number; fn: () => void }[] = [];
+
+  now(): number {
+    return this.t;
+  }
+
+  setTimeout(fn: () => void, ms: number): () => void {
+    const timer = { at: this.t + ms, seq: this.#seq++, fn };
+    this.#timers.push(timer);
+    return () => {
+      this.#timers = this.#timers.filter((x) => x !== timer);
+    };
+  }
+
+  get pending(): number {
+    return this.#timers.length;
+  }
+
+  async advance(ms: number): Promise<void> {
+    const target = this.t + ms;
+    for (;;) {
+      const next = this.#timers
+        .filter((x) => x.at <= target)
+        .sort((a, b) => a.at - b.at || a.seq - b.seq)[0];
+      if (!next) break;
+      this.#timers = this.#timers.filter((x) => x !== next);
+      this.t = next.at;
+      next.fn();
+      await settle();
+    }
+    this.t = target;
+    await settle();
+  }
+}
+
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+};
+
+const status = (expiresInSec = 86_400, extra: Partial<HeartbeatStatus> = {}): HeartbeatStatus => ({
+  expiresAt: '2026-11-02T00:00:00.000Z',
+  expiresInSec,
+  activeVersion: 1,
+  rekeyRequired: false,
+  ...extra,
+});
+
+function setup(heartbeat: () => Promise<HeartbeatStatus>) {
+  const clock = new FakeClock();
+  const hb = vi.fn(heartbeat);
+  const monitor = new SessionMonitor({ heartbeat: hb, clock });
+  const statuses: HeartbeatStatus[] = [];
+  const connections: { ok: boolean; failingForMs: number }[] = [];
+  const ends: { reason: EndReason; code?: string; at: number }[] = [];
+  monitor.onStatus((s) => statuses.push(s));
+  monitor.onConnection((c) => connections.push(c));
+  monitor.onEnd((reason, code) => ends.push({ reason, code, at: clock.now() }));
+  return { clock, hb, monitor, statuses, connections, ends };
+}
+
+describe('SessionMonitor', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  test('heartbeats every 30 s and reports status', async () => {
+    let n = 0;
+    const m = setup(async () => status(86_400 - 30 * ++n, { activeVersion: n }));
+    m.monitor.start(status());
+    expect(m.monitor.remainingSec()).toBe(86_400);
+
+    await m.clock.advance(29_999);
+    expect(m.hb).not.toHaveBeenCalled();
+    await m.clock.advance(1);
+    expect(m.hb).toHaveBeenCalledTimes(1);
+    expect(m.statuses).toEqual([status(86_370, { activeVersion: 1 })]);
+    expect(m.connections).toEqual([{ ok: true, failingForMs: 0 }]);
+    expect(m.monitor.remainingSec()).toBe(86_370);
+
+    await m.clock.advance(60_000);
+    expect(m.hb).toHaveBeenCalledTimes(3);
+    expect(m.statuses.map((s) => s.activeVersion)).toEqual([1, 2, 3]);
+    expect(m.monitor.remainingSec()).toBe(86_310);
+    expect(m.ends).toEqual([]);
+
+    m.monitor.stop();
+    expect(m.clock.pending).toBe(0);
+    await m.clock.advance(300_000);
+    expect(m.hb).toHaveBeenCalledTimes(3);
+    expect(m.ends).toEqual([]);
+  });
+
+  test('a revoked code ends with revoked once', async () => {
+    for (const code of [
+      'EDIT_SESSION_REVOKED',
+      'EDIT_SESSION_USER_DISABLED',
+      'EDIT_SESSION_NOT_MEMBER',
+      'EDIT_SESSION_INVALID',
+    ]) {
+      const m = setup(async () => {
+        throw new ApiError('heartbeat', 401, code);
+      });
+      m.monitor.start(status());
+      await m.clock.advance(30_000);
+      expect(m.ends, code).toEqual([{ reason: 'revoked', code, at: 30_000 }]);
+      expect(m.clock.pending, code).toBe(0);
+      await m.monitor.tick();
+      await m.clock.advance(600_000);
+      expect(m.ends, code).toHaveLength(1);
+      expect(m.hb, code).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  test('EDIT_SESSION_EXPIRED ends with expired', async () => {
+    const m = setup(async () => {
+      throw new ApiError('heartbeat', 401, 'EDIT_SESSION_EXPIRED');
+    });
+    m.monitor.start(status());
+    await m.clock.advance(30_000);
+    expect(m.ends).toEqual([{ reason: 'expired', code: 'EDIT_SESSION_EXPIRED', at: 30_000 }]);
+    await m.clock.advance(600_000);
+    expect(m.ends).toHaveLength(1);
+  });
+
+  test('the local deadline ends with expired even when the server is unreachable', async () => {
+    const m = setup(async () => {
+      throw new NetworkError('heartbeat');
+    });
+    m.monitor.start(status(90));
+    await m.clock.advance(89_999);
+    expect(m.ends).toEqual([]);
+    expect(m.monitor.remainingSec()).toBe(1);
+    await m.clock.advance(1);
+    expect(m.ends).toEqual([{ reason: 'expired', code: undefined, at: 90_000 }]);
+    expect(m.monitor.remainingSec()).toBe(0);
+    expect(m.hb).toHaveBeenCalledTimes(2);
+    expect(m.clock.pending).toBe(0);
+    await m.clock.advance(600_000);
+    expect(m.ends).toHaveLength(1);
+  });
+
+  test('failures end with unreachable exactly at 270 s after the last success; a success in between resets it', async () => {
+    let up = true;
+    const m = setup(async () => {
+      if (up) return status();
+      throw new NetworkError('heartbeat');
+    });
+    m.monitor.start(status());
+    await m.clock.advance(30_000); // success at 30 s
+    up = false;
+    await m.clock.advance(60_000); // failures at 60 s, 90 s
+    expect(m.connections).toEqual([
+      { ok: true, failingForMs: 0 },
+      { ok: false, failingForMs: 30_000 },
+      { ok: false, failingForMs: 60_000 },
+    ]);
+    up = true;
+    await m.clock.advance(30_000); // success at 120 s
+    up = false;
+
+    await m.clock.advance(269_999);
+    expect(m.ends).toEqual([]);
+    expect(m.connections.at(-1)).toEqual({ ok: false, failingForMs: 240_000 });
+    await m.clock.advance(1);
+    expect(m.ends).toEqual([{ reason: 'unreachable', code: undefined, at: 390_000 }]);
+    expect(m.clock.pending).toBe(0);
+    await m.clock.advance(600_000);
+    expect(m.ends).toHaveLength(1);
+  });
+
+  test('a heartbeat that never settles still ends with unreachable at 270 s', async () => {
+    const m = setup(() => new Promise<HeartbeatStatus>(() => {}));
+    m.monitor.start(status());
+    await m.clock.advance(269_999);
+    expect(m.ends).toEqual([]);
+    expect(m.hb).toHaveBeenCalledTimes(1);
+    await m.clock.advance(1);
+    expect(m.ends).toEqual([{ reason: 'unreachable', code: undefined, at: 270_000 }]);
+  });
+
+  test('429 and 5xx count as failures, not revocation', async () => {
+    const errors = [
+      new ApiError('heartbeat', 429, 'RATE_LIMITED', 60),
+      new ApiError('heartbeat', 500, 'INTERNAL'),
+      new ApiError('heartbeat', 503, 'HTTP_503'),
+      new ApiError('heartbeat', 403, 'FORBIDDEN'),
+      new Error('unexpected'),
+    ];
+    let i = 0;
+    const m = setup(async () => {
+      throw errors[i++ % errors.length];
+    });
+    m.monitor.start(status());
+    await m.clock.advance(269_999);
+    expect(m.hb).toHaveBeenCalledTimes(8);
+    expect(m.ends).toEqual([]);
+    expect(m.connections.every((c) => !c.ok)).toBe(true);
+    await m.clock.advance(1);
+    expect(m.ends).toEqual([{ reason: 'unreachable', code: undefined, at: 270_000 }]);
+  });
+
+  test('a wall-clock jump does not matter', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-01T00:00:00Z'));
+    const m = setup(async () => {
+      throw new NetworkError('heartbeat');
+    });
+    m.monitor.start(status(1_000));
+    vi.setSystemTime(new Date('2026-11-03T00:00:00Z'));
+    await m.clock.advance(30_000);
+    expect(m.monitor.remainingSec()).toBe(970);
+    expect(m.connections).toEqual([{ ok: false, failingForMs: 30_000 }]);
+    vi.setSystemTime(new Date('2026-10-01T00:00:00Z'));
+    await m.clock.advance(239_999);
+    expect(m.ends).toEqual([]);
+    await m.clock.advance(1);
+    expect(m.ends).toEqual([{ reason: 'unreachable', code: undefined, at: 270_000 }]);
+  });
+
+  test('tick does not start a second heartbeat while one is in flight', async () => {
+    let release!: (s: HeartbeatStatus) => void;
+    const m = setup(() => new Promise<HeartbeatStatus>((r) => (release = r)));
+    m.monitor.start(status());
+    const a = m.monitor.tick();
+    const b = m.monitor.tick();
+    await m.clock.advance(30_000);
+    expect(m.hb).toHaveBeenCalledTimes(1);
+    m.clock.t = 31_000;
+    release(status(500));
+    await Promise.all([a, b]);
+    expect(m.statuses).toEqual([status(500)]);
+    expect(m.monitor.remainingSec()).toBe(500);
+    // The next heartbeat (60 s) never settles, so no further one starts and the reset deadline decides.
+    await m.clock.advance(269_999);
+    expect(m.hb).toHaveBeenCalledTimes(2);
+    expect(m.ends).toEqual([]);
+    await m.clock.advance(1);
+    expect(m.ends).toEqual([{ reason: 'unreachable', code: undefined, at: 301_000 }]);
+  });
+});

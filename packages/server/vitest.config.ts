@@ -5,6 +5,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@sbuild/crypto': fileURLToPath(new URL('../crypto/src/index.ts', import.meta.url)),
+      '@sbuild/edit-client': fileURLToPath(new URL('../edit-client/src/index.ts', import.meta.url)),
     },
   },
   test: {
