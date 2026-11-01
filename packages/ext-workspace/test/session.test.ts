@@ -1,25 +1,99 @@
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
+import { zeroize } from '@sbuild/crypto';
 import { PING_DEADLINE_MS } from '@sbuild/ext-protocol';
+import type { KeyRing, SyncEngineOptions } from '@sbuild/sync';
 import {
+  DEADLINE_CHECK_MS,
   IssueReporter,
+  LOCKED_MESSAGE,
   PingDeadline,
+  RESCAN_INTERVAL_MS,
   Session,
   WorkspaceController,
   autoSaveProblems,
   cleanRepoRels,
+  discardKeys,
+  isSbuildContainer,
+  parseProjectId,
   toBuffer,
   touchAlive,
   workspaceRel,
 } from '../src/session.js';
 
+vi.mock('@sbuild/crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@sbuild/crypto')>();
+  return { ...actual, zeroize: vi.fn(actual.zeroize) };
+});
+
+const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const temps: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const dir of temps.splice(0)) await rm(dir, { recursive: true, force: true });
 });
+
+const isZero = (bytes: Uint8Array) => bytes.every((b) => b === 0);
+
+function fakeEngine(log: string[] = [], name = 'e') {
+  return {
+    initialLoad: vi.fn(async () => {
+      log.push(`load:${name}`);
+      return { files: 0 };
+    }),
+    fullRescan: vi.fn(async () => {
+      log.push(`rescan:${name}`);
+    }),
+    enqueueWorkspace: vi.fn(),
+    enqueueRepo: vi.fn(),
+    addKey: vi.fn(async () => {}),
+    markUnavailable: vi.fn(async () => {}),
+    setActive: vi.fn(),
+    pendingVersions: vi.fn((): number[] => []),
+    stopped: vi.fn(() => false),
+    idle: vi.fn(async () => {}),
+    dispose: vi.fn(async () => {
+      log.push(`dispose:${name}`);
+    }),
+  };
+}
+
+function startArgs(fill = 1) {
+  return {
+    projectId: PROJECT,
+    nameKey: new Uint8Array(32).fill(fill),
+    activeVersion: 1,
+    keys: [{ version: 1, key: new Uint8Array(32).fill(fill + 1) }],
+  };
+}
+
+/** A controller over fake engines that records every KeyRing it was given. */
+async function fakeController(opts: { now?: () => number; log?: string[] } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'sbuild-fake-'));
+  temps.push(dir);
+  const log = opts.log ?? [];
+  const engines: Array<ReturnType<typeof fakeEngine>> = [];
+  const rings: KeyRing[] = [];
+  const shown: string[] = [];
+  const createEngine = vi.fn((o: SyncEngineOptions) => {
+    rings.push(o.keys);
+    const engine = fakeEngine(log, String(engines.length + 1));
+    engines.push(engine);
+    return engine;
+  });
+  const ctl = new WorkspaceController({
+    createEngine,
+    watchWorkspace: () => ({ dispose: () => log.push('watcher') }),
+    showWarning: (message) => shown.push(message),
+    aliveFile: join(dir, 'alive'),
+    now: opts.now,
+  });
+  return { ctl, engines, rings, shown, log, createEngine, alive: join(dir, 'alive') };
+}
 
 test('toBuffer copies ArrayBuffer and Uint8Array keys and zeroes the source view', () => {
   const ab = new ArrayBuffer(32);
@@ -276,7 +350,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
   const nameKey = new Uint8Array(32).fill(1);
   const dek = new ArrayBuffer(32);
   new Uint8Array(dek).fill(2);
-  const result = await ctl.start({ projectId: 'p', nameKey, activeVersion: 1, keys: [{ version: 1, key: dek }] });
+  const result = await ctl.start({ projectId: PROJECT, nameKey, activeVersion: 1, keys: [{ version: 1, key: dek }] });
 
   expect(result).toEqual({ files: 3, pendingVersions: [2], issues: 1 });
   expect(JSON.stringify(result)).not.toContain('secret');
@@ -313,7 +387,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
   const badName = new Uint8Array(16).fill(5);
   const badDek = new Uint8Array(32).fill(6);
   await expect(
-    ctl.start({ projectId: 'p', nameKey: badName, activeVersion: 1, keys: [{ version: 1, key: badDek }] }),
+    ctl.start({ projectId: PROJECT, nameKey: badName, activeVersion: 1, keys: [{ version: 1, key: badDek }] }),
   ).rejects.toThrow();
   expect(badName.every((b) => b === 0)).toBe(true);
   expect(badDek.every((b) => b === 0)).toBe(true);
@@ -349,7 +423,7 @@ test('controller locks after the ping deadline: keys zeroed, warning shown, aliv
     now: () => now,
   });
   await ctl.start({
-    projectId: 'p',
+    projectId: PROJECT,
     nameKey: new Uint8Array(32).fill(1),
     activeVersion: 1,
     keys: [{ version: 1, key: new Uint8Array(32).fill(2) }],
@@ -367,14 +441,151 @@ test('controller locks after the ping deadline: keys zeroed, warning shown, aliv
   expect(ringKey!.every((b) => b === 0)).toBe(true);
   expect((await ctl.ping()).engineStopped).toBe(true);
   expect(Math.abs((await stat(alive)).mtimeMs - old.getTime())).toBeLessThan(2000);
-  await expect(
-    ctl.start({
-      projectId: 'p',
-      nameKey: new Uint8Array(32).fill(1),
-      activeVersion: 1,
-      keys: [{ version: 1, key: new Uint8Array(32).fill(2) }],
-    }),
-  ).rejects.toThrow('locked');
+
+  // A start after the lock is refused, and the copies taken from its arguments are zeroed too.
+  vi.mocked(zeroize).mockClear();
+  const late = startArgs(7);
+  await expect(ctl.start(late)).rejects.toThrow('locked');
+  expect(isZero(late.nameKey)).toBe(true);
+  expect(isZero(late.keys[0].key)).toBe(true);
+  const zeroed = vi.mocked(zeroize).mock.calls.map(([buf]) => buf);
+  expect(zeroed).toHaveLength(2);
+  for (const buf of zeroed) {
+    expect(buf.length).toBe(32);
+    expect(isZero(buf)).toBe(true);
+  }
+});
+
+test('with no ping at all, the periodic deadline check locks the session and stops refreshing the alive file', async () => {
+  vi.useFakeTimers();
+  let now = 0;
+  const { ctl, rings, shown, alive, engines } = await fakeController({ now: () => now });
+  await ctl.start(startArgs());
+  const ring = rings[0];
+
+  now += PING_DEADLINE_MS - 1;
+  await vi.advanceTimersByTimeAsync(DEADLINE_CHECK_MS);
+  expect(ctl.locked).toBe(false);
+  expect(isZero(ring.get(1)!)).toBe(false);
+
+  now += 1;
+  await vi.advanceTimersByTimeAsync(DEADLINE_CHECK_MS);
+  await vi.waitFor(() => expect(shown).toContain(LOCKED_MESSAGE));
+  expect(ctl.locked).toBe(true);
+  expect(engines[0].dispose).toHaveBeenCalledTimes(1);
+  expect(isZero(ring.get(1)!)).toBe(true);
+  expect(isZero(ring.nameKey)).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+
+  // Pings after the lock never touch the alive file, so the watchdog ends the container.
+  expect((await ctl.ping()).engineStopped).toBe(true);
+  expect(existsSync(alive)).toBe(false);
+});
+
+test('fullRescan runs every 120 s while editing and the timers are cleared at stop', async () => {
+  vi.useFakeTimers();
+  let now = 0;
+  const { ctl, engines, shown } = await fakeController({ now: () => now });
+  await ctl.start(startArgs());
+  const engine = engines[0];
+  expect(engine.fullRescan).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(RESCAN_INTERVAL_MS - 1);
+  expect(engine.fullRescan).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(engine.fullRescan).toHaveBeenCalledTimes(2);
+
+  // Keep the session alive past the first period so the deadline does not interfere.
+  await ctl.ping();
+  await ctl.stop();
+  expect(engine.fullRescan).toHaveBeenCalledTimes(3); // the final rescan inside stop
+  expect(vi.getTimerCount()).toBe(0);
+
+  now += 10 * PING_DEADLINE_MS;
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(engine.fullRescan).toHaveBeenCalledTimes(3);
+  expect(ctl.locked).toBe(false);
+  expect(shown).not.toContain(LOCKED_MESSAGE);
+});
+
+test('a second start stops the first session and zeroes its keys before loading the new one', async () => {
+  const log: string[] = [];
+  const { ctl, rings } = await fakeController({ log });
+  await ctl.start(startArgs(1));
+  await ctl.start(startArgs(3));
+
+  expect(log.indexOf('load:1')).toBeLessThan(log.indexOf('dispose:1'));
+  expect(log.indexOf('dispose:1')).toBeLessThan(log.indexOf('load:2'));
+  expect(isZero(rings[0].nameKey)).toBe(true);
+  expect(isZero(rings[0].get(1)!)).toBe(true);
+  expect(rings[1].nameKey.equals(Buffer.alloc(32, 3))).toBe(true);
+  expect(rings[1].get(1)!.equals(Buffer.alloc(32, 4))).toBe(true);
+  await ctl.stop();
+  expect(isZero(rings[1].get(1)!)).toBe(true);
+});
+
+test('a stop that arrives during start runs after it and leaves nothing behind', async () => {
+  vi.useFakeTimers();
+  const { ctl, engines, rings, createEngine } = await fakeController();
+  let releaseLoad!: () => void;
+  createEngine.mockImplementationOnce((o: SyncEngineOptions) => {
+    rings.push(o.keys);
+    const engine = fakeEngine([], '1');
+    engine.initialLoad.mockImplementation(
+      () => new Promise((resolve) => (releaseLoad = () => resolve({ files: 0 }))),
+    );
+    engines.push(engine);
+    return engine;
+  });
+
+  const starting = ctl.start(startArgs());
+  const stopping = ctl.stop();
+  await vi.waitFor(() => expect(releaseLoad).toBeDefined());
+  releaseLoad();
+  await expect(starting).resolves.toMatchObject({ files: 0 });
+  await stopping;
+  expect(ctl.active).toBe(false);
+  expect(isZero(rings[0].get(1)!)).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('projectId must be a lowercase UUID; a rejected start still zeroes its keys', async () => {
+  expect(parseProjectId({ projectId: PROJECT })).toBe(PROJECT);
+  for (const bad of ['proj', PROJECT.toUpperCase(), `${PROJECT}0`, '', undefined, 42]) {
+    expect(() => parseProjectId({ projectId: bad })).toThrow('projectId must be a lowercase UUID');
+  }
+
+  const { ctl, createEngine } = await fakeController();
+  const args = { ...startArgs(), projectId: PROJECT.toUpperCase() };
+  await expect(ctl.start(args)).rejects.toThrow('projectId must be a lowercase UUID');
+  expect(isZero(args.nameKey)).toBe(true);
+  expect(isZero(args.keys[0].key)).toBe(true);
+  expect(createEngine).not.toHaveBeenCalled();
+  expect(ctl.active).toBe(false);
+});
+
+test('isSbuildContainer needs the attached-container remote, /workspace as the only folder, and /run/sbuild', () => {
+  const ok = { remoteName: 'attached-container', folderPaths: ['/workspace'], runDirExists: true };
+  expect(isSbuildContainer(ok)).toBe(true);
+  expect(isSbuildContainer({ ...ok, folderPaths: ['/workspace/'] })).toBe(true);
+  expect(isSbuildContainer({ ...ok, remoteName: undefined })).toBe(false);
+  expect(isSbuildContainer({ ...ok, remoteName: 'dev-container' })).toBe(false);
+  expect(isSbuildContainer({ ...ok, folderPaths: [] })).toBe(false);
+  expect(isSbuildContainer({ ...ok, folderPaths: ['/workspace', '/other'] })).toBe(false);
+  expect(isSbuildContainer({ ...ok, folderPaths: ['/repo'] })).toBe(false);
+  expect(isSbuildContainer({ ...ok, folderPaths: ['/workspace/sub'] })).toBe(false);
+  expect(isSbuildContainer({ ...ok, runDirExists: false })).toBe(false);
+});
+
+test('discardKeys zeroes every key view in start or addKeys arguments', () => {
+  const args = startArgs(5);
+  const extra = new ArrayBuffer(32);
+  new Uint8Array(extra).fill(9);
+  discardKeys({ ...args, keys: [...args.keys, { version: 2, key: extra }] });
+  expect(isZero(args.nameKey)).toBe(true);
+  expect(isZero(args.keys[0].key)).toBe(true);
+  expect(isZero(new Uint8Array(extra))).toBe(true);
+  expect(() => discardKeys(undefined)).not.toThrow();
 });
 
 test('workspaceRel and cleanRepoRels keep paths inside their roots', () => {

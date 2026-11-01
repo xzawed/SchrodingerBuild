@@ -894,6 +894,7 @@
   - **`sbuild.startEditing`:**
     1. `detectProtectedRepo`로 저장소를 찾는다. 없으면 `sbuild.connect`를 권한다.
        - `sbuild.connect`는 서버 주소와 프로젝트 ID를 입력받아 `git config`에 쓴다. 빈 새 저장소용이다.
+       - 프로젝트 ID는 소문자로 바꾼 뒤 소문자 UUID인지 검사한다. 파일 헤더(`@sbuild/crypto`)와 `WS.start`·`WS.scanVersions`가 소문자 UUID만 받는다.
     2. 설정을 채운다:
        - 서버 주소가 없으면 입력받고 `normalizeBaseUrl`로 검사한다.
        - `cloneId`가 없으면 `randomUUID()`를 만든다.

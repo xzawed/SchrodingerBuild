@@ -33,7 +33,8 @@ export type EngineLike = Pick<
   | 'dispose'
 >;
 
-export const STOP_IDLE_TIMEOUT_MS = 10_000;
+/** One deadline for the whole drain at stop: the final full rescan plus waiting for idle. */
+export const STOP_DRAIN_TIMEOUT_MS = 10_000;
 export const RESCAN_INTERVAL_MS = 120_000;
 export const DEADLINE_CHECK_MS = 5_000;
 
@@ -59,7 +60,19 @@ export function toBuffer(bytes: KeyBytes): Buffer {
 const isKeyBytes = (value: unknown): value is KeyBytes =>
   value instanceof ArrayBuffer || ArrayBuffer.isView(value);
 
-const isVersion = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+/** DEK versions are uint32 in the file header. */
+const isVersion = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= 0xffffffff;
+
+/** Same rule as the file header in `@sbuild/crypto` (`serializeHeader`). */
+const PROJECT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function checkProjectId(value: unknown): string {
+  if (typeof value !== 'string' || !PROJECT_ID_PATTERN.test(value)) {
+    throw new TypeError('projectId must be a lowercase UUID');
+  }
+  return value;
+}
 
 /**
  * Takes every key in `raw` (copying it and zeroing the source) before validating anything, so a
@@ -96,13 +109,13 @@ export function takeStartArgs(raw: unknown): TakenStart {
   const nameKey = isKeyBytes(args.nameKey) ? toBuffer(args.nameKey) : undefined;
   const taken = takeKeyList(args.keys);
   try {
-    if (typeof args.projectId !== 'string' || args.projectId === '') throw new TypeError('projectId is required');
+    const projectId = checkProjectId(args.projectId);
     if (nameKey === undefined || nameKey.length !== KEY_LENGTH) throw new TypeError(`nameKey must be ${KEY_LENGTH} bytes`);
     if (!isVersion(args.activeVersion)) throw new TypeError('activeVersion must be a non-negative integer');
     const keys = checkKeys(args.keys, taken);
     const activeVersion = args.activeVersion;
     if (!keys.some((k) => k.version === activeVersion)) throw new TypeError('keys must include activeVersion');
-    return { projectId: args.projectId, nameKey, activeVersion, keys };
+    return { projectId, nameKey, activeVersion, keys };
   } catch (err) {
     if (nameKey !== undefined) zeroize(nameKey);
     for (const { key } of taken) zeroize(key);
@@ -143,9 +156,7 @@ export function discardKeys(raw: unknown): void {
 }
 
 export function parseProjectId(raw: unknown): string {
-  const projectId = (raw as { projectId?: unknown } | null | undefined)?.projectId;
-  if (typeof projectId !== 'string' || projectId === '') throw new TypeError('projectId is required');
-  return projectId;
+  return checkProjectId((raw as { projectId?: unknown } | null | undefined)?.projectId);
 }
 
 // ---- liveness ------------------------------------------------------------------------------
@@ -341,7 +352,7 @@ export class Session<E extends StoppableEngine = EngineLike> {
     private readonly keys: Disposable,
     readonly reporter: IssueReporter,
     private readonly disposables: Disposable[] = [],
-    private readonly idleTimeoutMs: number = STOP_IDLE_TIMEOUT_MS,
+    private readonly drainTimeoutMs: number = STOP_DRAIN_TIMEOUT_MS,
   ) {}
 
   /**
@@ -357,7 +368,7 @@ export class Session<E extends StoppableEngine = EngineLike> {
     try {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, this.idleTimeoutMs);
+        timer = setTimeout(resolve, this.drainTimeoutMs);
       });
       // The rescan picks up a save whose watcher event arrives after stop and a pending .gitignore reload.
       const settle = (async () => {
@@ -403,7 +414,7 @@ export interface ControllerDeps {
   workspaceRoot?: string;
   rescanIntervalMs?: number;
   deadlineCheckMs?: number;
-  stopIdleTimeoutMs?: number;
+  stopDrainTimeoutMs?: number;
 }
 
 /** Everything the commands do, without the editor API. */
@@ -506,7 +517,7 @@ export class WorkspaceController {
         keys,
         onIssue: (issue) => reporter.report(issue),
       });
-      session = new Session(engine, keys, reporter, disposables, this.deps.stopIdleTimeoutMs);
+      session = new Session(engine, keys, reporter, disposables, this.deps.stopDrainTimeoutMs);
       this.session = session;
       this.lastIssues = 0;
 
