@@ -474,21 +474,34 @@ export class SyncEngine {
   }
 
   /**
-   * False (after reporting UNSUPPORTED_ENTRY) if an existing ancestor of `plainRel` inside the
-   * workspace is not a real folder: a symlinked folder would let reads and writes escape the workspace.
+   * False (after reporting UNSUPPORTED_ENTRY) if an existing ancestor of `rel` is a symlink.
+   * `lstat` and `open` follow ancestors, so a symlinked folder lets reads and writes escape `root`.
    */
-  private async insideWorkspace(plainRel: string): Promise<boolean> {
-    const segments = plainRel.split('/');
+  private async insideTree(
+    rel: string,
+    abs: (rel: string) => string,
+    issue: SyncIssue,
+  ): Promise<boolean> {
+    const segments = rel.split('/');
     for (let i = 1; i < segments.length; i++) {
-      const st = await this.lstat(this.wsAbs(segments.slice(0, i).join('/')));
+      const st = await this.lstat(abs(segments.slice(0, i).join('/')));
       this.check();
       if (st === undefined) return true;
       if (st.isSymbolicLink()) {
-        this.report({ code: 'UNSUPPORTED_ENTRY', plainRel });
+        this.report(issue);
         return false;
       }
     }
     return true;
+  }
+
+  private insideWorkspace(plainRel: string): Promise<boolean> {
+    return this.insideTree(plainRel, (rel) => this.wsAbs(rel), { code: 'UNSUPPORTED_ENTRY', plainRel });
+  }
+
+  /** Same rule on the repo side: a pulled symlink directory must not swallow a save or a delete. */
+  private insideRepo(repoRel: string): Promise<boolean> {
+    return this.insideTree(repoRel, (rel) => this.repoAbs(rel), { code: 'UNSUPPORTED_ENTRY', repoRel });
   }
 
   private isForced(plainRel: string): boolean {
@@ -683,6 +696,7 @@ export class SyncEngine {
     if (entry?.plainHash === hash) return;
     const repoRel = this.encryptRel(plainRel, true);
     if (repoRel === undefined) return;
+    if (!(await this.insideRepo(repoRel))) return;
     this.dropPendingItems(`w:${plainRel}`);
     const nonce = await this.nonceOf(repoRel);
     if (nonce === undefined) {
@@ -718,6 +732,7 @@ export class SyncEngine {
     if (plainRel !== '') {
       const repoRel = this.encryptRel(plainRel, true);
       if (repoRel === undefined) return;
+      if (!(await this.insideRepo(repoRel))) return;
       const repoAbs = this.repoAbs(repoRel);
       const st = await this.lstat(repoAbs);
       this.check();
@@ -774,6 +789,7 @@ export class SyncEngine {
     for (const [key, entry] of [...this.state]) {
       if (!isAtOrUnder(key, plainRel)) continue;
       touched = true;
+      if (!(await this.insideRepo(entry.repoRel))) continue;
       const repoAbs = this.repoAbs(entry.repoRel);
       const nonce = await this.nonceOf(entry.repoRel);
       if (nonce === entry.cipherNonce) {
@@ -795,6 +811,7 @@ export class SyncEngine {
     if (touched) return;
     const repoRel = this.encryptRel(plainRel, false);
     if (repoRel === undefined) return;
+    if (!(await this.insideRepo(repoRel))) return;
     const st = await this.lstat(this.repoAbs(repoRel));
     this.check();
     if (st?.isDirectory()) await pruneEmptyDirs(this.fs, this.repoRoot, this.repoAbs(repoRel));
@@ -806,6 +823,7 @@ export class SyncEngine {
     this.check();
     if (repoRel === '') return this.reverseDir('', '');
     if (neverSynced(repoRel)) return;
+    if (!(await this.insideRepo(repoRel))) return;
     const st = await this.lstat(this.repoAbs(repoRel));
     this.check();
     if (st === undefined) return this.reverseMissing(repoRel);
