@@ -7,6 +7,7 @@ import { DecryptionError, decryptFile, encryptFile, encryptPath } from '@sbuild/
 import { KeyRing } from '../src/keyring.js';
 import {
   OTHER_PROJECT_ID,
+  PROJECT_ID,
   cleanupAll,
   decryptAt,
   faultyFs,
@@ -664,6 +665,58 @@ test.skipIf(process.platform === 'win32')('reverse never writes through a symlin
   expect(engine.stats().workspaceWrites).toBe(1);
   expect(engine.stats().workspaceDeletes).toBe(0);
 });
+
+test.skipIf(process.platform === 'win32')(
+  'a symlinked repo folder cannot take a save, a delete, or a reverse read',
+  async () => {
+    const pair = await tmpPair();
+    const keys = makeKeys();
+    const repoRel = await putCipher(pair.repo, keys, 'lib/a.md', 'a\n');
+    const parent = encryptPath(keys.nameKey, 'lib');
+    const leaf = repoRel.slice(parent.length + 1);
+    const { engine, issues } = startEngine(pair, keys);
+    await engine.initialLoad();
+
+    const outside = await tmpDir();
+    const planted = encryptFile({
+      key: keys.active.key,
+      projectId: PROJECT_ID,
+      dekVersion: keys.active.version,
+      relPath: 'lib/a.md',
+      plaintext: Buffer.from('pwned\n'),
+    });
+    await fsp.rm(join(pair.repo, parent), { recursive: true });
+    await fsp.symlink(outside, join(pair.repo, parent));
+    await fsp.writeFile(join(outside, 'keep-me'), 'safe\n');
+    await fsp.writeFile(join(outside, leaf), planted);
+
+    await fsp.writeFile(join(pair.ws, 'lib/a.md'), 'changed\n');
+    engine.enqueueWorkspace('lib/a.md');
+    await engine.idle();
+    await fsp.writeFile(join(pair.ws, 'lib/b.md'), 'new\n');
+    engine.enqueueWorkspace('lib/b.md');
+    await engine.idle();
+    await fsp.rm(join(pair.ws, 'lib/a.md'));
+    engine.enqueueWorkspace('lib/a.md');
+    await engine.idle();
+    engine.enqueueRepo(repoRel);
+    await engine.idle();
+
+    expect((await fsp.readdir(outside)).sort()).toEqual(['keep-me', leaf].sort());
+    expect(await fsp.readFile(join(outside, leaf))).toEqual(planted);
+    expect(await readText(join(outside, 'keep-me'))).toBe('safe\n');
+    expect(existsSync(join(pair.ws, 'lib/a.md'))).toBe(false);
+    expect(await readText(join(pair.ws, 'lib/b.md'))).toBe('new\n');
+    expect(engine.stats()).toMatchObject({ repoWrites: 0, repoDeletes: 0, workspaceWrites: 1, workspaceDeletes: 0 });
+    const bRel = encryptPath(keys.nameKey, 'lib/b.md');
+    expect(issues).toEqual([
+      { code: 'UNSUPPORTED_ENTRY', repoRel },
+      { code: 'UNSUPPORTED_ENTRY', repoRel: bRel },
+      { code: 'UNSUPPORTED_ENTRY', repoRel },
+      { code: 'UNSUPPORTED_ENTRY', repoRel },
+    ]);
+  },
+);
 
 test('a pending repo file replaced with an available version is no longer pending', async () => {
   const pair = await tmpPair();
