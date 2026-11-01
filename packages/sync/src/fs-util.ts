@@ -1,0 +1,153 @@
+import { createHash, randomBytes } from 'node:crypto';
+import * as fsp from 'node:fs/promises';
+import { basename, dirname, join, relative, sep } from 'node:path';
+import { HEADER_LENGTH, TAG_LENGTH, parseHeader } from '@sbuild/crypto';
+
+type FsPromises = typeof fsp;
+
+/** The subset of `node:fs/promises` the engine uses, so tests can inject failures. */
+export interface SyncFs {
+  readFile: FsPromises['readFile'];
+  writeFile: FsPromises['writeFile'];
+  rename: FsPromises['rename'];
+  unlink: FsPromises['unlink'];
+  mkdir: FsPromises['mkdir'];
+  rmdir: FsPromises['rmdir'];
+  readdir: FsPromises['readdir'];
+  lstat: FsPromises['lstat'];
+  open: FsPromises['open'];
+}
+
+export const nodeFs: SyncFs = {
+  readFile: fsp.readFile,
+  writeFile: fsp.writeFile,
+  rename: fsp.rename,
+  unlink: fsp.unlink,
+  mkdir: fsp.mkdir,
+  rmdir: fsp.rmdir,
+  readdir: fsp.readdir,
+  lstat: fsp.lstat,
+  open: fsp.open,
+};
+
+export const TEMP_PREFIX = '.sbtmp-';
+
+export const sha256hex = (data: Buffer): string => createHash('sha256').update(data).digest('hex');
+
+export function errorCode(err: unknown): string | undefined {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+// ENOENT/ENOTDIR: the entry changed under us; a retry re-reads the current state.
+const RETRYABLE_CODES = new Set([
+  'EBUSY',
+  'EACCES',
+  'EPERM',
+  'EIO',
+  'ENOSPC',
+  'EAGAIN',
+  'EMFILE',
+  'ENFILE',
+  'ETXTBSY',
+  'ENOENT',
+  'ENOTDIR',
+]);
+
+/** Transient filesystem errors only; other errors that carry a `code` (e.g. DecryptionError) are not. */
+export function isRetryable(err: unknown): boolean {
+  return RETRYABLE_CODES.has(errorCode(err) ?? '');
+}
+
+export async function atomicWrite(fs: SyncFs, absPath: string, data: Buffer): Promise<void> {
+  const tmp = join(dirname(absPath), `${TEMP_PREFIX}${randomBytes(8).toString('hex')}`);
+  try {
+    await fs.writeFile(tmp, data, { flag: 'wx' });
+    await fs.rename(tmp, absPath);
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => undefined);
+    throw err;
+  }
+}
+
+function isInsideGit(root: string, dir: string): boolean {
+  const rel = relative(root, dir);
+  return rel.split(sep).includes('.git');
+}
+
+/** Removes `fromDir` and its ancestors while they are empty, stopping before `root`. */
+export async function pruneEmptyDirs(fs: SyncFs, root: string, fromDir: string): Promise<void> {
+  let dir = fromDir;
+  for (;;) {
+    const rel = relative(root, dir);
+    if (rel === '' || rel.startsWith('..') || isInsideGit(root, dir)) return;
+    try {
+      await fs.rmdir(dir);
+    } catch (err) {
+      const code = errorCode(err);
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return;
+    }
+    dir = dirname(dir);
+  }
+}
+
+/** First bytes of a file, enough for `isEncrypted`/`parseHeader`; `undefined` if it is not a readable file. */
+export async function readHead(fs: SyncFs, absPath: string): Promise<Buffer | undefined> {
+  let handle: fsp.FileHandle;
+  try {
+    handle = await fs.open(absPath, 'r');
+  } catch (err) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(errorCode(err) ?? '')) return undefined;
+    throw err;
+  }
+  try {
+    const buf = Buffer.alloc(HEADER_LENGTH + TAG_LENGTH);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    return buf.subarray(0, bytesRead);
+  } catch (err) {
+    if (errorCode(err) === 'EISDIR') return undefined;
+    throw err;
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function readCipherNonce(fs: SyncFs, absPath: string): Promise<string | undefined> {
+  const head = await readHead(fs, absPath);
+  if (head === undefined) return undefined;
+  try {
+    return parseHeader(head).nonce.toString('hex');
+  } catch {
+    return undefined;
+  }
+}
+
+/** Deletes leftover temp files outside any `.git` folder. Returns how many were removed. */
+export async function removeStaleTemps(fs: SyncFs, root: string): Promise<number> {
+  let removed = 0;
+  async function walk(dir: string): Promise<void> {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch (err) {
+      if (errorCode(err) === 'ENOENT') return;
+      throw err;
+    }
+    for (const entry of entries) {
+      if (entry.name === '.git') continue;
+      const abs = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(abs);
+      } else if (entry.name.startsWith(TEMP_PREFIX)) {
+        await fs.unlink(abs);
+        removed++;
+      }
+    }
+  }
+  await walk(root);
+  return removed;
+}
+
+export function isTempPath(p: unknown): boolean {
+  return typeof p === 'string' && basename(p).startsWith(TEMP_PREFIX);
+}
