@@ -251,13 +251,15 @@
   - `\`가 들어 있거나 `segment.normalize('NFC') !== segment`이면 `INVALID_NAME`(`plainRel`)으로 알리고 쓰지 않는다.
   - Linux에서는 둘 다 정상 파일 이름이지만, 역방향 복호화가 거부하거나(NFC) Windows 클론에서 다른 경로가 된다(역슬래시).
 - **충돌 처리 `conflict(P, E)`:** 저장소 내용과 작업 공간 내용이 둘 다 마지막 동기화 뒤에 바뀐 경우다.
-  1. 작업 공간 쪽 P를 충돌 사본 이름 C로 옮긴다. 파일이면 복사, 폴더이면 이름 바꾸기다(파일과 폴더가 엇갈린 종류 충돌 포함).
+  1. 작업 공간 쪽 P를 충돌 사본 이름 C로 옮긴다. 같은 종류의 파일 충돌이면 복사이고, 종류 충돌이면 5번대로 이름 바꾸기다.
      - C는 마지막 조각에 `.sbuild-conflict-<UTC YYYYMMDDTHHMMSSZ>`를 붙인 것이다. 같은 이름이 있으면 `-2`, `-3`…을 붙인다.
      - 붙인 결과가 `MAX_NAME_BYTES`를 넘으면 원래 이름의 앞부분을 UTF-8 문자 경계에서 잘라 맞춘다.
   2. 저장소 평문을 `workspace/P`에 쓰고 상태표를 `{ E, hash(저장소 평문), 저장소 nonce }`로 갱신한다.
   3. `CONFLICT`(`plainRel: P`)를 알리고 C를 정방향 큐에 넣는다. C는 무시 규칙과 상관없이 추적 대상으로 취급한다(엔진의 강제 추적 집합). 그래서 저장소에도 암호문으로 남고 세션이 끝나도 사라지지 않는다.
-  4. 저장소 파일을 복호화할 키가 아직 없으면 충돌 판정을 미루고 P를 그 버전의 대기 목록에 넣는다. 어느 쪽도 쓰지 않는다.
-  5. 그 버전이 `markUnavailable`로 표시돼 있으면 저장소 내용은 누구도 복호화할 수 없다. 작업 공간 내용을 활성 버전으로 저장소에 쓰고 `KEY_VERSION_UNAVAILABLE`(`repoRel: E`)을 알린다. 작업 공간 편집이 영영 저장되지 않는 상태를 막는다.
+  4. 1–3 전에 저장소 파일의 키 버전을 본다. 먼저 `markUnavailable`로 표시된 버전인지 확인하고, 그다음 키가 있는지 확인한다.
+     - 사용 불가 버전이면 저장소 내용은 누구도 복호화할 수 없다. 작업 공간 내용을 활성 버전으로 저장소에 쓰고 `KEY_VERSION_UNAVAILABLE`(`repoRel: E`)을 알린다. 작업 공간 편집이 영영 저장되지 않는 상태를 막는다. 덮어쓴 옛 암호문은 git 이력에만 남는다(`docs/extension.md`에 적는다).
+     - 키가 아직 없으면 충돌 판정을 미루고 P를 그 버전의 대기 목록에 넣는다. 어느 쪽도 쓰지 않는다.
+  5. **종류 충돌:** 정방향 2·3단계와 역방향 2·3단계는 반대쪽 같은 경로에 다른 종류(파일과 폴더)가 있으면 `conflict(P, E)`로 넘긴다. 이 경우 작업 공간 쪽은 종류와 상관없이 항상 이름 바꾸기로 C에 옮긴다. 그래야 그 자리에 저장소 쪽 종류를 펼칠 수 있다. 강제 추적 집합은 C와 그 아래 경로 전체에 적용한다.
 - **정방향(작업 공간 → 저장소), 평문 경로 P:**
   1. 무시 대상 확인:
      - `.git` 조각과 `.sbtmp-` 이름은 항상 건너뛴다.
@@ -265,7 +267,7 @@
      - 참이면 "추적 중"인지 본다(git과 같다). 추적 중이면 계속하고, 아니면 아무것도 하지 않는다.
        - "추적 중"은 상태표에 P(폴더면 P 아래 항목)가 있거나, 이름 사전 검사를 통과한 P의 `repo/encryptPath(P)`가 있는 경우다.
        - 이름 사전 검사나 `encryptPath`가 실패하면 추적 중이 아닌 것으로 보고 조용히 건너뛴다. 무시 대상의 이름 문제는 알리지 않는다.
-     - **무시 폴더 캐시:** 무시 대상이면서 추적 중이 아닌 폴더는 기억해 두고, 그 아래 경로는 개별 검사 없이 건너뛴다. `npm install` 같은 대량 생성이 바인드 마운트 너머의 `lstat`으로 큐를 막지 않게 하려는 것이다.
+     - **무시 폴더 캐시:** 무시 대상이면서 추적 중이 아닌 폴더는 기억해 두고, 그 아래 경로는 개별 검사 없이 건너뛴다. 조상 폴더 캐시 확인은 P의 `lstat`보다 먼저 한다. `npm install` 같은 대량 생성이 바인드 마운트 너머의 `lstat`으로 큐를 막지 않게 하려는 것이다.
        - 캐시는 `.gitignore` 재적재 때, 그리고 그 폴더 아래로 역방향 처리가 들어올 때 비운다.
   2. P가 파일이면:
      - 내용의 해시 h가 상태표의 `plainHash`와 같으면 끝낸다.
@@ -294,7 +296,8 @@
      - `decryptPath(nameKey, E)`로 P를 구한다. `DecryptionError`이면 `MALFORMED_NAME`(`repoRel`)이다.
      - `n = readCipherNonce(repo/E)`. 상태표의 P가 `repoRel === E`이고 `cipherNonce === n`이면 끝낸다. 자기가 쓴 파일이 되돌아온 경우이거나 바뀌지 않은 경우다.
      - `isEncrypted`가 거짓이면 `NOT_ENCRYPTED`, 헤더의 projectId가 다르면 `WRONG_PROJECT`다.
-     - 키 버전이 `KeyRing`에 없으면 대기 목록에 넣는다(`pendingVersions`).
+     - 키 버전이 `markUnavailable`로 표시돼 있으면 `KEY_VERSION_UNAVAILABLE`(`repoRel`)로 알리고 그 파일을 대기 목록에서 뺀다. 작업 공간은 건드리지 않는다.
+     - 그 밖에 키 버전이 `KeyRing`에 없으면 대기 목록에 넣는다(`pendingVersions`).
      - `decryptFile`이 `TAMPERED` 등으로 실패하면 `TAMPERED`다.
      - 저장소 평문 해시를 r, `workspace/P`의 해시를 w(없으면 없음)라 할 때:
        - `w === r`: 상태표만 `{ E, r, n }`으로 갱신한다.
@@ -382,7 +385,7 @@
       - `faultyFs`로 A의 임시 파일 쓰기를 멈춘다 → `dispose()` 호출 → 쓰기를 풀어 준다.
       - `dispose()`는 풀어 준 뒤에 resolve한다. `repo/E`(최종 경로)가 없다.
     - `'a zeroed key is never used to encrypt'`: `keys.active.key.fill(0)` 뒤 저장 → 저장소 쓰기 0, `KEYS_DISPOSED`, `stopped()` 참. `nameKey.fill(0)`도 따로 같은 결과
-    - `'a large untracked ignored folder is skipped without per-file checks'`: `node_modules/`가 무시 대상일 때 그 아래 1,000개 파일 → `faultyFs`가 센 `lstat` 호출이 폴더 수준 몇 번뿐이다
+    - `'a large untracked ignored folder is skipped without per-file checks'`: `node_modules/`가 무시 대상일 때 그 아래 파일을 10개 만든 경우와 1,000개 만든 경우, 각 파일을 큐에 넣은 뒤 `faultyFs`가 센 `lstat` 호출 수가 같다
   - `conflict.test.ts`:
     - `'a repo change to a file edited in the workspace keeps both'`
       - 동기화 뒤 작업 공간 `x.txt`를 고치고(큐에 넣지 않음), `putCipher`로 저장소 `x.txt`를 다른 내용으로 바꾼 뒤 `enqueueRepo(E)`
@@ -397,7 +400,9 @@
     - `'after markUnavailable the workspace edit is written with the active version and KEY_VERSION_UNAVAILABLE is reported'`
     - `'a conflict copy under an ignored folder is still synced'`: 무시 폴더 아래 추적 파일에서 충돌 → 사본도 저장소에 있다
     - `'a conflict copy name that would exceed MAX_NAME_BYTES is shortened'`
-    - `'a file-versus-folder conflict moves the workspace folder to the conflict name'`
+    - `'a file-versus-folder conflict moves the workspace folder to the conflict name'`: 작업 공간은 폴더, 저장소는 파일
+    - `'a folder-versus-file conflict moves the workspace file away so the repo folder can be expanded'`: 작업 공간은 파일, 저장소는 폴더
+    - `'a reverse pass on a file of an unavailable version reports KEY_VERSION_UNAVAILABLE and leaves the workspace alone'`
   - `keyring.test.ts`:
     - `'add with the same buffer as an existing version keeps the key usable'`
     - `'add with a different buffer for an existing version zeroes the new buffer'`
@@ -1043,13 +1048,15 @@
       - `hashWorkspace`: 큐가 준 평문 경로 목록(예시 이름이며 비밀이 아니다)만 해시해 정렬된 해시 목록을 남긴다. 경로는 로그에 남기지 않는다.
       - `languageCheck`: 보고서 3번의 자동완성·정의·진단 호출. 언어 서버 준비를 기다리며 5초 간격으로 최대 12번 다시 시도한다.
       - `canaryWrite`: 무작위 이름과 무작위 내용(각 24바이트 hex)을 만들어 작업 공간에 쓴다.
-      - `cleanup`: `SecretStorage`의 `sbuild.dev/canary`와 `globalState`의 `sbuild.dev/*`를 지운다.
+      - `cleanup`: `SecretStorage`의 `sbuild.dev/canary`와 `globalState`의 `sbuild.dev/*`(`sbuild.dev/done` 제외)를 지운다.
       - `secretScan`: 아래 M8 대상들을 읽어 비밀값과 canary를 검색하고, 대상마다 건수만 남긴다. 검색 방법:
         - 일반 파일과 명령 출력은 원시 바이트로 검색한다.
         - git 저장소(bare 원격, 각 클론의 `.git`)는 객체가 zlib로 압축돼 있으므로 `git cat-file --batch-all-objects --batch`의 출력을 검색한다. 작업 트리는 원시 바이트로 검색한다.
         - 압축 파일(zip, gz 등) 안은 검색하지 않는다. 이 한계를 보고서에 적는다.
     - **창 전환을 넘는 상태:** 같은 창에서 `openFolder`로 창을 바꾸면 UI 확장 호스트가 다시 시작돼 메모리가 사라진다. 그래서 하네스는 다음을 보존한다.
-      - 진행 위치(완료한 단계 번호)와 계정별 마지막 OTP 단계: `globalState`의 `sbuild.dev/progress`, `sbuild.dev/totpStep/<계정 이름>`. 비밀이 아니다. 하네스는 활성화될 때마다 그다음 단계부터 이어 간다.
+      - 진행 위치(다음에 실행할 단계 번호)와 계정별 마지막 OTP 단계: `globalState`의 `sbuild.dev/progress`, `sbuild.dev/totpStep/<계정 이름>`. 비밀이 아니다. 하네스는 활성화될 때마다 기록된 단계부터 이어 간다.
+        - 창을 바꾸는 단계(`startEditing`, `stopEditing`)는 `openFolder`를 부르기 전에 진행 위치를 다음 단계로 기록하고, 그 기록이 끝나기를 기다린다. 같은 단계가 반복 실행되지 않게 하기 위해서다.
+        - 큐의 마지막 단계 뒤에는 `sbuild.dev/done`을 남긴다. 이 표시가 있으면 하네스는 아무것도 하지 않는다. `cleanup`은 `done`을 남기고 나머지만 지운다.
       - canary: `SecretStorage`의 `sbuild.dev/canary`. 편집 세션 토큰과 같은 보관소다. Step 7 정리 때 지운다.
       - 키: 보존하지 않는다. `secretScan`이 실행될 때 `SecretStorage`의 편집 세션 토큰으로 `currentKeys`와 `keyVersion`을 다시 받아 검색값을 만들고, 끝나면 지운다. 요청은 분당 10회 한도 안에서 한다. 그래서 M8은 편집 중(토큰이 있을 때)에 실행한다.
     - 로그에는 단계 이름, 시각, 통과 여부, 개수, 해시만 남긴다. 평문 경로, 내용, 토큰, 키, canary는 남기지 않는다.
@@ -1060,9 +1067,9 @@
   - `packages/ext-ui/esbuild.mjs`: `--dev` 인자
   - `docs/superpowers/specs/2026-10-28-m2-editor-core-design.md`:
     - 4.1: 확장 두 개(`sbuild-ui`, `sbuild-workspace`)와 패키지 위치(`packages/ext-ui`, `packages/ext-workspace`, `packages/ext-protocol`, `packages/sync`, `packages/edit-client`)
-    - 4.3: 감시 프로세스는 `tini` 아래에서 생존 신호만 본다는 구현 결정, 290초. 요청자 결정 D1의 결과
+    - 4.3: 감시 프로세스는 `tini` 아래에서 생존 신호만 본다는 구현 결정과 그 시한(D2 결과에 따라, 권장안이면 290초). 요청자 결정 D1의 결과
     - 7장: 작업 공간 설정을 Machine 설정에 둔다는 결정(Task 5 Step 6 결과에 따라)
-    - 8.3과 13장: 오프라인 유예 270초(정리 포함 5분)
+    - 8.3과 13장: 오프라인 유예(D2 결과에 따라, 권장안이면 270초로 정리 포함 5분)
     - 10장: M2-B1 결과 링크
   - `README.md`: 문서 목록에 `docs/extension.md` 추가
 
@@ -1089,7 +1096,7 @@
   - 기본 빌드 VSIX에 하네스 코드가 없어야 한다. `dist/extension.cjs`에서 `SBUILD_DEV_SCRIPT` 문자열을 검색해 0건이면 된다.
   - 커밋한다.
 - [ ] **Step 2:** M1–M4, M9–M12를 Cursor로 측정한다. 큐와 결과 로그는 저장소 밖 `%TEMP%\sbuild-e2e`에 둔다.
-- [ ] **Step 3:** M5a–M5c, M6, M7을 측정한다. M6의 강제 종료는 격리 프로필로 띄운 인스턴스의 PID만 대상으로 한다. 사용자의 에디터 창은 건드리지 않는다.
+- [ ] **Step 3:** M5a → M5c → M6 → M5b → M7 순서로 측정한다. M5b 5회차 뒤 사용자가 비활성 상태로 남아야 M7을 할 수 있기 때문이다. M6의 강제 종료는 격리 프로필로 띄운 인스턴스의 PID만 대상으로 한다. 사용자의 에디터 창은 건드리지 않는다.
 - [ ] **Step 4:** M8을 측정한다.
 - [ ] **Step 5:** VS Code로 M1, M2, M5를 측정한다.
 - [ ] **Step 6:** 보고서, `docs/extension.md`, 설계 문서 갱신을 쓴다.
@@ -1098,6 +1105,7 @@
     - 측정 항목 표(값, 원값, 로그 위치)
     - Cursor와 VS Code의 차이
     - 미실측 항목과 이유
+    - M8의 한계: 검색값은 측정 시점 세션의 토큰과 키다. 앞선 회차(M5b 등)의 토큰은 검색하지 않는다. 그래서 M8은 같은 프로필에서 새 세션 하나만 연 직후에 측정하고, 이 범위를 적는다.
     - 설계 11장 대비 범위: 5번은 복원을 뺀 부분, 7번은 발급 거부만, 8번은 컨테이너 소멸만이다. 13번은 테스트·타입 검사·빌드와, 온프레미스 compose 위에서 돈 M1–M12로 실측했다.
     - M2-B2로 넘길 것
   - **`docs/extension.md` 내용:**
