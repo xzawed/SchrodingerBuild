@@ -43,6 +43,7 @@ function compose(args, opts = {}) {
     encoding: 'utf8',
     stdio: opts.inherit ? 'inherit' : ['ignore', 'pipe', 'pipe'],
     maxBuffer: 256 * 1024 * 1024,
+    env: opts.env === undefined ? process.env : { ...process.env, ...opts.env },
   });
 }
 
@@ -191,10 +192,16 @@ async function up() {
 
   const accounts = {};
   const adminPassword = randomBytes(18).toString('base64url');
-  const boot = compose([
-    'exec', '-T', 'server', 'node', 'packages/server/dist/bootstrap.js', 'create-admin',
-    '--email', 'admin@e2e.local', '--password', adminPassword,
-  ]);
+  let boot;
+  try {
+    boot = compose([
+      'exec', '-T', 'server', 'node', 'packages/server/dist/bootstrap.js', 'create-admin',
+      '--email', 'admin@e2e.local', '--password', adminPassword,
+    ]);
+  } catch (err) {
+    // The error message carries the command line, which has the password.
+    fail(`create-admin failed (exit ${err.status ?? 'n/a'})`);
+  }
   const uri = boot.match(/otpauth:\/\/\S+/)?.[0];
   const adminId = /admin user id: (\S+)/.exec(boot)?.[1];
   if (uri === undefined || adminId === undefined) fail('create-admin output did not have the expected lines');
@@ -270,7 +277,9 @@ async function adminAction(action, name) {
 }
 
 function down() {
-  compose(['down', '-v'], { inherit: true });
+  for (const f of [ACCOUNTS_FILE, TOTP_STEPS_FILE]) rmSync(f, { force: true });
+  // docker-compose.yml marks POSTGRES_PASSWORD required; without .env a placeholder keeps teardown from depending on it.
+  compose(['down', '-v'], { inherit: true, env: existsSync(ENV_FILE) ? undefined : { POSTGRES_PASSWORD: 'unused' } });
   if (existsSync(ENV_FILE)) {
     if (!readFileSync(ENV_FILE, 'utf8').startsWith(ENV_MARKER)) fail('.env was not written by this script; left in place');
     rmSync(ENV_FILE);
@@ -279,8 +288,7 @@ function down() {
     if (!existsSync(SECRETS_MARKER)) fail('secrets/ was not written by this script; left in place');
     rmSync(SECRETS_DIR, { recursive: true });
   }
-  for (const f of [ACCOUNTS_FILE, TOTP_STEPS_FILE]) rmSync(f, { force: true });
-  say('removed the stack, .env, secrets/, accounts.json');
+  say('removed accounts.json, the stack, .env, secrets/');
 }
 
 const [command, ...args] = process.argv.slice(2);

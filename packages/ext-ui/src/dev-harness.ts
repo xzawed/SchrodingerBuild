@@ -607,6 +607,15 @@ class Harness {
   /** Secret values to search for. Keys are fetched again with this window's edit session token and wiped after. */
   private async scanNeedles(values: readonly string[]): Promise<{ needles: Needle[]; summary: Record<string, unknown> } | { error: string }> {
     const needles: Needle[] = [];
+    try {
+      return await this.collectNeedles(values, needles);
+    } catch (err) {
+      wipeNeedles(needles);
+      throw err;
+    }
+  }
+
+  private async collectNeedles(values: readonly string[], needles: Needle[]): Promise<{ needles: Needle[]; summary: Record<string, unknown> } | { error: string }> {
     const summary: Record<string, unknown> = {};
     if (values.includes('canary')) {
       const raw = await this.ctx.ext.secrets.get(CANARY_SECRET_KEY);
@@ -632,16 +641,17 @@ class Harness {
       const current = await client.currentKeys(token);
       const keys = [current.dek.key, current.nameKey];
       let olderFailed = 0;
-      for (let v = Math.max(1, current.dek.version - SCAN_OLDER_KEY_VERSIONS); v < current.dek.version; v++) {
-        try {
-          keys.push((await client.keyVersion(token, v)).key);
-        } catch {
-          olderFailed += 1;
+      try {
+        for (let v = Math.max(1, current.dek.version - SCAN_OLDER_KEY_VERSIONS); v < current.dek.version; v++) {
+          try {
+            keys.push((await client.keyVersion(token, v)).key);
+          } catch {
+            olderFailed += 1;
+          }
         }
-      }
-      for (const key of keys) {
-        needles.push(...bytesNeedles('key', key));
-        key.fill(0);
+        for (const key of keys) needles.push(...bytesNeedles('key', key));
+      } finally {
+        for (const key of keys) key.fill(0);
       }
       Object.assign(summary, { token: true, activeVersion: current.dek.version, keys: keys.length, olderKeyFetchFailed: olderFailed });
     }

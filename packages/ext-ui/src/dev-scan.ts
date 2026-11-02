@@ -1,6 +1,7 @@
 // Dev build only: the secret search behind the harness `secretScan` step. Searches raw bytes of files,
 // command output and git object contents for secret values and reports counts only.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -48,7 +49,8 @@ export function uniqueNeedles(needles: Needle[]): Needle[] {
   const seen = new Set<string>();
   const out: Needle[] = [];
   for (const n of needles) {
-    const id = n.bytes.toString('hex');
+    // A hash, not the bytes: strings cannot be wiped.
+    const id = createHash('sha256').update(n.bytes).digest('hex');
     if (n.bytes.length < 16 || seen.has(id)) {
       n.bytes.fill(0);
       continue;
@@ -86,7 +88,15 @@ export class StreamScanner {
         at = data.indexOf(n.bytes, at + 1);
       }
     }
+    this.tail.fill(0);
     this.tail = this.keep > 0 ? Buffer.from(data.subarray(Math.max(0, data.length - this.keep))) : Buffer.alloc(0);
+    if (data !== chunk) data.fill(0);
+  }
+
+  /** Zeroes the kept tail; call when the stream has ended. */
+  wipe(): void {
+    this.tail.fill(0);
+    this.tail = Buffer.alloc(0);
   }
 }
 
@@ -105,7 +115,11 @@ function addHits(into: Hits, from: Hits): void {
 
 async function scanFile(file: string, needles: readonly Needle[]): Promise<StreamScanner> {
   const scanner = new StreamScanner(needles);
-  for await (const chunk of createReadStream(file, { highWaterMark: 1 << 20 })) scanner.push(chunk as Buffer);
+  try {
+    for await (const chunk of createReadStream(file, { highWaterMark: 1 << 20 })) scanner.push(chunk as Buffer);
+  } finally {
+    scanner.wipe();
+  }
   return scanner;
 }
 
@@ -159,6 +173,8 @@ export function scanCommand(argv: readonly string[], needles: readonly Needle[],
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      out.wipe();
+      err.wipe();
       const hits = zeroHits();
       addHits(hits, out.hits);
       addHits(hits, err.hits);
