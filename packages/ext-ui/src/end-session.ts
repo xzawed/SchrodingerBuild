@@ -106,11 +106,14 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
     }
   }
 
-  // 3. Let the workspace extension flush and drop its keys.
-  try {
-    await withTimeout(vscode.commands.executeCommand(WS.stop), WS_STOP_TIMEOUT_MS);
-  } catch {
-    // The container is removed next anyway.
+  // 3. Let the workspace extension flush and drop its keys. A gone container cannot answer; waiting
+  // for the timeout only kept the window on a dead remote for 15 s.
+  if (reason !== 'container_gone') {
+    try {
+      await withTimeout(vscode.commands.executeCommand(WS.stop), WS_STOP_TIMEOUT_MS);
+    } catch {
+      // The container is removed next anyway.
+    }
   }
 
   // 4. Remaining dirty editors (untitled included) are closed unsaved.
