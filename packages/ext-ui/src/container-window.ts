@@ -4,7 +4,7 @@ import { zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient, SessionMonitor, type HeartbeatStatus } from '@sbuild/edit-client';
 import { WS, WS_EXTENSION_ID, type AddKeysArgs, type PingResult, type StartArgs, type StartResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
-import { containerNameFromAuthority, languageExtensionId, type DevImage } from './container.js';
+import { containerCheckVerdict, containerNameFromAuthority, languageExtensionId, type DevImage } from './container.js';
 import { containerRunning, execArgs, execScript } from './docker.js';
 import { confirmStop, endSession } from './end-session.js';
 import type { UiContext } from './extension.js';
@@ -33,6 +33,12 @@ const COMMAND_WAIT_MS = 30_000;
 /** Shorter wait when getExtension does not see the workspace extension at all (it may not see remote ones). */
 const COMMAND_PROBE_MS = 10_000;
 const MAX_INSTALL_ATTEMPTS = 2;
+const CONTAINER_CHECK_MS = 10_000;
+const VSIX_INSTALL_TIMEOUT_MS = 60_000;
+/** installExtension by ID never settles when the editor server cannot reach the gallery. */
+const LANGUAGE_INSTALL_TIMEOUT_MS = 120_000;
+/** Bounded well inside the watchdog's 290 s, since the server CLI install is awaited before WS.start. */
+const LANGUAGE_CLI_TIMEOUT_MS = 90_000;
 const HEARTBEAT_TRIES = 3;
 const HEARTBEAT_RETRY_MS = 5_000;
 const VSIX_IN_CONTAINER = '/tmp/sbuild-workspace.vsix';
@@ -66,13 +72,28 @@ function reasonFor401(err: ApiError): EndSessionReason {
   return err.code === 'EDIT_SESSION_EXPIRED' ? 'expired' : 'revoked';
 }
 
+class TimeoutError extends Error {
+  constructor() {
+    super('timed out');
+    this.name = 'TimeoutError';
+  }
+}
+
+/** Setup failures whose fixed message may be logged. */
+class InstallError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InstallError';
+  }
+}
+
 async function timeout<T>(p: Thenable<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       Promise.resolve(p),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('timed out')), ms);
+        timer = setTimeout(() => reject(new TimeoutError()), ms);
       }),
     ]);
   } finally {
@@ -97,6 +118,8 @@ export class ContainerWindow {
   private monitor: SessionMonitor | undefined;
   private timers: Array<ReturnType<typeof setInterval>> = [];
   private pingTimer: ReturnType<typeof setInterval> | undefined;
+  private containerTimer: ReturnType<typeof setInterval> | undefined;
+  private checkingContainer = false;
   private startInFlight = false;
   private watcher: { dispose(): void } | undefined;
   private ending: Promise<void> | undefined;
@@ -163,6 +186,7 @@ export class ContainerWindow {
     this.monitor?.stop();
     for (const t of this.timers.splice(0)) clearInterval(t);
     this.pingTimer = undefined;
+    this.containerTimer = undefined;
     this.watcher?.dispose();
     this.watcher = undefined;
   }
@@ -172,6 +196,8 @@ export class ContainerWindow {
 
     // 1. Start state at the trust boundary
     if ((await containerRunning(name)) !== true) return this.end('container_gone');
+    // From here on, also while the setup below waits on the editor.
+    this.startContainerCheck();
     this.token = await ctx.tokens.get(record.projectId, record.cloneId);
     if (this.token === undefined) return this.end('stopped');
 
@@ -273,7 +299,9 @@ export class ContainerWindow {
       }
     } catch (err) {
       // The reload below counts as the attempt; after the last one the window goes back.
-      ctx.log(`installing the workspace extension failed: ${err instanceof Error ? err.message : 'error'}`);
+      // Editor errors may carry the VSIX path; only our own fixed messages are logged.
+      const why = err instanceof InstallError || err instanceof TimeoutError ? err.message : errorName(err);
+      ctx.log(`installing the workspace extension failed: ${why}`);
     }
     if (this.ending !== undefined) return false;
     await vscode.commands.executeCommand('workbench.action.reloadWindow');
@@ -281,28 +309,52 @@ export class ContainerWindow {
   }
 
   private async installWithCommand(vsix: string, devImage: DevImage | undefined): Promise<void> {
-    await vscode.commands.executeCommand('workbench.extensions.installExtension', vscode.Uri.file(vsix));
-    if (devImage === undefined) return;
-    try {
-      await vscode.commands.executeCommand('workbench.extensions.installExtension', languageExtensionId(devImage));
-    } catch {
-      void vscode.window.showWarningMessage('SchrodingerBuild: 언어 확장을 설치하지 못했습니다. 편집은 계속할 수 있습니다.');
-    }
+    await timeout(
+      vscode.commands.executeCommand('workbench.extensions.installExtension', vscode.Uri.file(vsix)),
+      VSIX_INSTALL_TIMEOUT_MS,
+    );
+    if (devImage !== undefined) this.installLanguageInBackground(devImage);
+  }
+
+  /**
+   * Not awaited by the setup: by ID the command needs the gallery and may never settle. A settle after
+   * the session ended (or after a reload dropped this window) does nothing.
+   */
+  private installLanguageInBackground(devImage: DevImage): void {
+    const startedAt = performance.now();
+    timeout(
+      vscode.commands.executeCommand('workbench.extensions.installExtension', languageExtensionId(devImage)),
+      LANGUAGE_INSTALL_TIMEOUT_MS,
+    ).then(
+      () => {
+        if (this.ending === undefined) this.ctx.log(`language extension installed in ${elapsedMs(startedAt)} ms`);
+      },
+      (err: unknown) => {
+        if (this.ending !== undefined) return;
+        this.ctx.log(`installing the language extension failed after ${elapsedMs(startedAt)} ms: ${errorName(err)}`);
+        this.languageExtensionFailed();
+      },
+    );
+  }
+
+  private languageExtensionFailed(): void {
+    void vscode.window.showWarningMessage('SchrodingerBuild: 언어 확장을 설치하지 못했습니다. 편집은 계속할 수 있습니다.');
   }
 
   private async installWithServerCli(vsix: string, devImage: DevImage | undefined): Promise<void> {
     const { name } = this;
     const put = await execScript(name, `cat > ${VSIX_IN_CONTAINER}`, await readFile(vsix));
-    if (put.code !== 0) throw new Error('copying the workspace extension into the container failed');
+    if (put.code !== 0) throw new InstallError('copying the workspace extension into the container failed');
     const found = (await execScript(name, FIND_VSCODE_SERVER)).stdout.trim();
-    if (!VSCODE_CLI_DIR.test(found)) throw new Error('VS Code server not found in the container');
+    if (!VSCODE_CLI_DIR.test(found)) throw new InstallError('VS Code server not found in the container');
     const cli = `${found}/bin/code-server`;
     const installed = await execArgs(name, [cli, '--install-extension', VSIX_IN_CONTAINER, '--force']);
-    if (installed.code !== 0) throw new Error('installing the workspace extension failed');
+    if (installed.code !== 0) throw new InstallError('installing the workspace extension failed');
     if (devImage !== undefined) {
-      const lang = await execArgs(name, [cli, '--install-extension', languageExtensionId(devImage)]);
-      if (lang.code !== 0) {
-        void vscode.window.showWarningMessage('SchrodingerBuild: 언어 확장을 설치하지 못했습니다. 편집은 계속할 수 있습니다.');
+      const lang = await execArgs(name, [cli, '--install-extension', languageExtensionId(devImage)], LANGUAGE_CLI_TIMEOUT_MS);
+      if (lang.code !== 0 && this.ending === undefined) {
+        this.ctx.log(`installing the language extension exited ${lang.code}`);
+        this.languageExtensionFailed();
       }
     }
   }
@@ -491,6 +543,26 @@ export class ContainerWindow {
     this.timers.push(setInterval(() => this.refreshStatus(), STATUS_REFRESH_MS));
     this.refreshStatus();
     ctx.log('status checks, pings and the repo watcher are running');
+  }
+
+  /** Lives in `timers`, so stopLoops clears it; startLoops only adds timers and leaves it running. */
+  private startContainerCheck(): void {
+    if (this.containerTimer !== undefined || this.ending !== undefined) return;
+    this.containerTimer = setInterval(() => void this.checkContainer(), CONTAINER_CHECK_MS);
+    this.timers.push(this.containerTimer);
+  }
+
+  private async checkContainer(): Promise<void> {
+    if (this.checkingContainer || this.ending !== undefined) return;
+    this.checkingContainer = true;
+    try {
+      const running = await containerRunning(this.name).catch(() => undefined);
+      if (this.ending !== undefined || containerCheckVerdict(running) !== 'gone') return;
+      this.ctx.log('the dev container is no longer running');
+      await this.end('container_gone');
+    } finally {
+      this.checkingContainer = false;
+    }
   }
 
   private startPingTimer(): void {

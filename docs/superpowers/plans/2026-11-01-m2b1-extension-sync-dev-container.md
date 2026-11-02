@@ -895,6 +895,7 @@
     1. `detectProtectedRepo`로 저장소를 찾는다. 없으면 `sbuild.connect`를 권한다.
        - `sbuild.connect`는 서버 주소와 프로젝트 ID를 입력받아 `git config`에 쓴다. 빈 새 저장소용이다.
        - 프로젝트 ID는 소문자로 바꾼 뒤 소문자 UUID인지 검사한다. 파일 헤더(`@sbuild/crypto`)와 `WS.start`·`WS.scanVersions`가 소문자 UUID만 받는다.
+       - 이어서 컨테이너 연결 확장(Cursor `anysphere.remote-containers`, VS Code `ms-vscode-remote.remote-containers`, `containersExtensionId`)을 `getExtension`으로 확인한다. 없으면 오류 안내 후 멈춘다(입력·git config·로그인 전). Step 6 실측: 둘 다 내장이 아니고, 없으면 창이 `No remote extension installed to resolve attached-container.`로 열리지 않는다.
     2. 설정을 채운다:
        - 서버 주소가 없으면 입력받고 `normalizeBaseUrl`로 검사한다.
        - `cloneId`가 없으면 `randomUUID()`를 만든다.
@@ -927,17 +928,18 @@
   1. 권한 경계에서 시작 상태를 확인한다:
      - `containerNameFromAuthority`의 이름으로 `activeKey(name)`를 찾는다. 없으면 아무것도 하지 않는다(다른 도구로 연 컨테이너).
      - 컨테이너가 없으면 `end-session`을 `container_gone`으로 실행한다.
+     - 이 확인 뒤 창이 끝날 때까지 10초마다 `docker ps`로 컨테이너를 본다(`timers`에 들어가 `stopLoops`가 멈춘다). 확실히 없으면 `container_gone`, docker CLI 실패는 무시한다. 설정 단계(설치·`WS.start`)가 멈춰 있어도 돈다(Step 6 실측: 설치 대기 중 컨테이너가 사라져도 로컬로 돌아오지 않았다).
   2. 토큰으로 `heartbeat`를 호출한다. 401이면 코드에 따라 `revoked`/`expired`로 끝낸다.
   3. 작업 공간 확장을 확인한다.
      - `vscode.extensions.getExtension(WS_EXTENSION_ID)`가 원격 쪽 확장도 돌려주는지는 Step 6에서 실측한다.
      - 설치 여부 판단: 위 결과가 있으면, `vscode.commands.getCommands(true)`에 `WS.version`이 나타날 때까지 최대 30초 기다린 뒤 `executeCommand(WS.version)`으로 버전을 비교한다. 결과가 없거나, 30초 뒤에도 명령이 없거나, 버전이 다르면 설치한다. 원격 확장 호스트가 늦게 뜨는 경우를 "설치 안 됨"으로 오판하지 않기 위해서다.
      - Cursor:
-       - `workbench.extensions.installExtension`에 `Uri.file(<resources>/sbuild-workspace.vsix)`를 넘긴다.
-       - 언어 확장(`devImage`가 go면 `golang.go`, python이면 `detachhead.basedpyright`)도 같은 명령에 ID 문자열로 설치한다.
+       - `workbench.extensions.installExtension`에 `Uri.file(<resources>/sbuild-workspace.vsix)`를 넘긴다. 최대 60초 기다리고, 넘으면 실패로 보고 재로드(시도 1회)한다. Step 6 실측: 원격 서버에 0.4초 만에 설치됐다.
+       - 언어 확장(`devImage`가 go면 `golang.go`, python이면 `detachhead.basedpyright`)도 같은 명령에 ID 문자열로 설치하되, 기다리지 않고 뒤에서 돌린다(최대 120초, 실패·시간 초과는 경고, 세션이 끝난 뒤 결과는 무시). Step 6 실측: 원격 서버가 갤러리에 못 닿으면 명령이 거부되지 않고 끝나지 않아 `WS.start`까지 막혔다.
      - VS Code:
        1. VSIX를 `docker exec -i <c> sh -c 'cat > /tmp/sbuild-workspace.vsix'`로 넣는다.
        2. 실행 중인 서버 CLI 경로를 `/proc/*/cmdline`에서 `/root/.vscode-server/bin/<commit>`로 찾는다.
-       3. `<cli> --install-extension /tmp/sbuild-workspace.vsix --force`를 실행하고, 같은 CLI로 언어 확장 ID(`golang.go` 또는 `detachhead.basedpyright`)를 설치한다.
+       3. `<cli> --install-extension /tmp/sbuild-workspace.vsix --force`를 실행하고, 같은 CLI로 언어 확장 ID(`golang.go` 또는 `detachhead.basedpyright`)를 설치한다. 언어 확장 설치는 90초로 끊어 감시 프로세스 시한(290초)을 다 쓰지 않게 한다.
        4. `workbench.action.reloadWindow`를 실행한다.
      - 다시 시도는 `installAttemptsKey(name)`의 횟수로 최대 2회다. 넘으면 오류를 띄우고 로컬 창으로 돌아간다.
      - 언어 확장 설치가 실패하면 경고만 띄우고 편집은 계속한다.
@@ -992,6 +994,7 @@
       - 43자 base64url이나 44자 base64 값이 없다.
     - `'runArgs rejects a repoPath with a comma or a double quote'`
     - `'containerName is stable per clone'`, `'editorKind and serverDir'`
+    - `containersExtensionId`(에디터별 컨테이너 연결 확장 ID), `containerCheckVerdict`(`false`만 `gone`, `undefined`는 `unknown`)
     - `'machineSettings has the three autosave values from design 7'`
   - `keys.test.ts`:
     - `versionsToFetch([1,2,3], 3)` → `[1,2]`
