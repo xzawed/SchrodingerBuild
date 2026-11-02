@@ -385,6 +385,12 @@ class Harness {
       case 'mkdir':
         await vscode.workspace.fs.createDirectory(this.containerUri(step.path));
         return { ok: true };
+      case 'openUntitled': {
+        this.containerUri('.');
+        const doc = await vscode.workspace.openTextDocument({ content: step.content });
+        await vscode.window.showTextDocument(doc, { preview: false });
+        return { ok: doc.isUntitled && doc.isDirty, untitled: doc.isUntitled, dirty: doc.isDirty };
+      }
       case 'hashWorkspace':
         return this.hashWorkspace(step.paths);
       case 'languageCheck':
@@ -552,6 +558,12 @@ class Harness {
         'files.autoSave': inspectSetting('files', 'autoSave'),
         'files.autoSaveDelay': inspectSetting('files', 'autoSaveDelay'),
         'workbench.localHistory.enabled': inspectSetting('workbench.localHistory', 'enabled'),
+        'files.hotExit': inspectSetting('files', 'hotExit'),
+      },
+      editors: {
+        tabs: vscode.window.tabGroups.all.reduce((n, g) => n + g.tabs.length, 0),
+        dirtyTabs: vscode.window.tabGroups.all.reduce((n, g) => n + g.tabs.filter((t) => t.isDirty).length, 0),
+        untitledDocs: vscode.workspace.textDocuments.filter((d) => d.isUntitled).length,
       },
     };
     if (this.window === 'container') {

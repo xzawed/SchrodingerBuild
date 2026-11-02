@@ -47,6 +47,7 @@ export type Step = Common &
     | { step: 'renameFile'; from: string; to: string }
     | { step: 'deleteFile'; path: string; recursive?: boolean }
     | { step: 'mkdir'; path: string }
+    | { step: 'openUntitled'; content: string }
     | { step: 'hashWorkspace'; paths: string[] }
     | {
         step: 'languageCheck';
@@ -268,6 +269,9 @@ function parseStep(v: unknown, at: string): Step {
     case 'mkdir':
       keys('path');
       return { ...common, step: 'mkdir', path: str(v, 'path', at, isSafeRelPath) };
+    case 'openUntitled':
+      keys('content');
+      return { ...common, step: 'openUntitled', content: str(v, 'content', at, (x) => x.length <= MAX_CONTENT) };
     case 'hashWorkspace': {
       keys('paths');
       const paths = v.paths;

@@ -82,6 +82,7 @@ describe('parseQueue', () => {
         { step: 'renameFile', from: 'a.txt', to: 'b/c.txt' },
         { step: 'deleteFile', path: 'b', recursive: true },
         { step: 'mkdir', path: 'd/e' },
+        { step: 'openUntitled', content: 'unsaved' },
         { step: 'hashWorkspace', paths: ['a.txt', 'b/c.txt'] },
         { step: 'languageCheck', path: 'main.go', completion: { line: 3, character: 5 }, definition: { line: 4, character: 2 }, diagnostics: true },
         { step: 'canaryWrite' },
@@ -92,7 +93,7 @@ describe('parseQueue', () => {
         { step: 'waitFor', condition: { kind: 'command', id: 'sbuild.ws.ping' }, timeoutMs: 1000 },
       ],
     });
-    expect(q.steps).toHaveLength(14);
+    expect(q.steps).toHaveLength(15);
     expect(q.defaults).toEqual({});
   });
 
