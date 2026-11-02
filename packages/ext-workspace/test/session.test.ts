@@ -64,15 +64,15 @@ function fakeEngine(log: string[] = [], name = 'e') {
   };
 }
 
-/** `[meta, nameKey, keys]` with nameKey filled with `fill` and the version 1 key with `fill + 1`. */
-function startArgs(fill = 1, projectId = PROJECT): [StartMeta, Uint8Array, Uint8Array[]] {
-  const [meta, nameKey, keys] = encodeStartArgs({
+/** `[meta, nameKey, key]` with nameKey filled with `fill` and the version 1 key with `fill + 1`. */
+function startArgs(fill = 1, projectId = PROJECT): [StartMeta, Uint8Array, Uint8Array] {
+  const [meta, nameKey, key] = encodeStartArgs({
     projectId,
     nameKey: new Uint8Array(32).fill(fill),
     activeVersion: 1,
     keys: [{ version: 1, key: new Uint8Array(32).fill(fill + 1) }],
   });
-  return [meta, nameKey as Uint8Array, keys as Uint8Array[]];
+  return [meta, nameKey as Uint8Array, key as Uint8Array];
 }
 
 /** A controller over fake engines that records every KeyRing it was given. */
@@ -446,7 +446,7 @@ test('controller locks after the ping deadline: keys zeroed, warning shown, aliv
   const late = startArgs(7);
   await expect(ctl.start(late)).rejects.toThrow('locked');
   expect(isZero(late[1])).toBe(true);
-  expect(isZero(late[2][0])).toBe(true);
+  expect(isZero(late[2])).toBe(true);
   const zeroed = vi.mocked(zeroize).mock.calls.map(([buf]) => buf);
   expect(zeroed).toHaveLength(2);
   for (const buf of zeroed) {
@@ -583,7 +583,7 @@ test('projectId must be a lowercase UUID; a rejected start still zeroes its keys
   const args = startArgs(1, PROJECT.toUpperCase());
   await expect(ctl.start(args)).rejects.toThrow('projectId must be a lowercase UUID');
   expect(isZero(args[1])).toBe(true);
-  expect(isZero(args[2][0])).toBe(true);
+  expect(isZero(args[2])).toBe(true);
   expect(createEngine).not.toHaveBeenCalled();
   expect(ctl.active).toBe(false);
 });
@@ -602,14 +602,14 @@ test('isSbuildContainer needs the attached-container remote, /workspace as the o
 });
 
 test('discardKeys zeroes every binary argument: top-level, array elements and nested arrays', () => {
-  const [meta, nameKey, keys] = startArgs(5);
+  const [meta, nameKey, key] = startArgs(5);
   const extra = new ArrayBuffer(32);
   new Uint8Array(extra).fill(9);
   const nested = new Uint8Array(32).fill(8);
   const stray = new Uint8Array(32).fill(7);
-  discardKeys([meta, nameKey, [...keys, extra, [nested]], stray]);
+  discardKeys([meta, nameKey, [key, extra, [nested]], stray]);
   expect(isZero(nameKey)).toBe(true);
-  expect(isZero(keys[0])).toBe(true);
+  expect(isZero(key)).toBe(true);
   expect(isZero(new Uint8Array(extra))).toBe(true);
   expect(isZero(nested)).toBe(true);
   expect(isZero(stray)).toBe(true);
@@ -628,35 +628,31 @@ test('takeStartArgs and takeAddKeysArgs reject malformed key lists and zero ever
     { name: 'above uint32', versions: [1, 2 ** 32], keys: [key(1), key(2)], error: /non-negative integer/ },
     { name: 'fraction', versions: [1, 1.5], keys: [key(1), key(2)], error: /non-negative integer/ },
     { name: 'short key', versions: [1, 2], keys: [key(1), new Uint8Array(16).fill(2)], error: /32 bytes/ },
-    { name: 'object element', versions: [1, 2], keys: [key(1), { version: 2, key: key(2) }], error: /list of key bytes/ },
-    { name: 'nested array', versions: [1, 2], keys: [key(1), [key(2)]], error: /list of key bytes/ },
+    { name: 'object element', versions: [1, 2], keys: [key(1), { version: 2, key: key(2) }], error: /must be key bytes/ },
+    { name: 'array element', versions: [1, 2], keys: [key(1), [key(2)]], error: /must be key bytes/ },
   ];
   for (const c of cases) {
     const nameKey = key(9);
-    expect(() => takeStartArgs([meta(c.versions), nameKey, c.keys]), c.name).toThrow(c.error);
+    expect(() => takeStartArgs([meta(c.versions), nameKey, ...c.keys]), c.name).toThrow(c.error);
     expect(isZero(nameKey), c.name).toBe(true);
     for (const k of c.keys.flat()) if (k instanceof Uint8Array) expect(isZero(k), c.name).toBe(true);
 
     const addKeys = c.keys.map((k) => (k instanceof Uint8Array ? new Uint8Array(k.length).fill(3) : k));
-    expect(() => takeAddKeysArgs([{ versions: c.versions }, addKeys]), c.name).toThrow(c.error);
+    expect(() => takeAddKeysArgs([{ versions: c.versions }, ...addKeys]), c.name).toThrow(c.error);
     for (const k of addKeys) if (k instanceof Uint8Array) expect(isZero(k), c.name).toBe(true);
   }
 
-  // A key list that is not an array, a missing activeVersion key, and extra trailing arguments.
-  const lone = key(4);
-  expect(() => takeAddKeysArgs([{ versions: [1] }, lone])).toThrow(/list of key bytes/);
-  expect(isZero(lone)).toBe(true);
+  // The old single-array key list, a missing activeVersion key, and a key argument beyond the versions.
+  const listed = key(4);
+  expect(() => takeAddKeysArgs([{ versions: [1] }, [listed]])).toThrow(/must be key bytes/);
+  expect(isZero(listed)).toBe(true);
   const [m, n, k] = startArgs(5);
   expect(() => takeStartArgs([{ ...m, activeVersion: 2 }, n, k])).toThrow(/include activeVersion/);
-  expect(isZero(n) && isZero(k[0])).toBe(true);
+  expect(isZero(n) && isZero(k)).toBe(true);
   const [m2, n2, k2] = startArgs(6);
   const trailing = key(6);
-  const taken = takeStartArgs([m2, n2, k2, trailing]);
-  expect(isZero(trailing)).toBe(true);
-  expect(taken.keys.map((x) => x.version)).toEqual([1]);
-  expect(taken.nameKey.equals(Buffer.alloc(32, 6))).toBe(true);
-  zeroize(taken.nameKey);
-  for (const x of taken.keys) zeroize(x.key);
+  expect(() => takeStartArgs([m2, n2, k2, trailing])).toThrow(/match keys one to one/);
+  expect(isZero(n2) && isZero(k2) && isZero(trailing)).toBe(true);
 });
 
 test('workspaceRel and cleanRepoRels keep paths inside their roots', () => {

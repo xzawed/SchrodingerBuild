@@ -74,8 +74,8 @@ function checkProjectId(value: unknown): string {
   return value;
 }
 
-// Bytes reach a command only as top-level arguments or array elements (see the wire rule in
-// @sbuild/ext-protocol). Every such value is copied and its source zeroed before anything is validated,
+// Bytes reach a command as top-level arguments and, in Cursor, also as array elements (see the wire rule
+// in @sbuild/ext-protocol). Every such value is copied and its source zeroed before anything is validated,
 // so a rejected call leaves no key bytes behind in the arguments either.
 
 /** Zeroes every binary value the editor can deliver in `value`: itself if binary, else array elements, recursively. */
@@ -95,15 +95,6 @@ const takeKey = (value: unknown): Buffer | undefined => {
   return undefined;
 };
 
-/** Copies of the key array's elements; undefined marks a non-key element or a non-array. */
-function takeKeyArray(raw: unknown): Array<Buffer | undefined> | undefined {
-  if (!Array.isArray(raw)) {
-    discardBinary(raw);
-    return undefined;
-  }
-  return raw.map(takeKey);
-}
-
 function zeroTaken(...taken: Array<Buffer | undefined>): void {
   for (const key of taken) if (key !== undefined) zeroize(key);
 }
@@ -114,8 +105,8 @@ const metaOf = <T>(raw: unknown): Partial<Record<keyof T, unknown>> => {
 };
 
 /** Pairs `versions[i]` with `keys[i]`: same length, uint32 versions without repeats, 32-byte keys. */
-function pairKeys(versions: unknown, taken: Array<Buffer | undefined> | undefined): Array<{ version: number; key: Buffer }> {
-  if (taken === undefined || taken.some((k) => k === undefined)) throw new TypeError('keys must be a list of key bytes');
+function pairKeys(versions: unknown, taken: Array<Buffer | undefined>): Array<{ version: number; key: Buffer }> {
+  if (taken.some((k) => k === undefined)) throw new TypeError('every key argument must be key bytes');
   if (!Array.isArray(versions) || versions.length !== taken.length) throw new TypeError('versions must match keys one to one');
   if (!versions.every(isVersion)) throw new TypeError('key version must be a non-negative integer');
   if (new Set(versions).size !== versions.length) throw new TypeError('key versions must not repeat');
@@ -131,13 +122,12 @@ interface TakenStart {
   keys: Array<{ version: number; key: Buffer }>;
 }
 
-/** `WS.start(meta, nameKey, keys)`. */
+/** `WS.start(meta, nameKey, ...keys)`. */
 export function takeStartArgs(args: readonly unknown[]): TakenStart {
-  const [rawMeta, rawNameKey, rawKeys, ...rest] = args;
-  discardKeys(rest);
+  const [rawMeta, rawNameKey, ...rawKeys] = args;
   const meta = metaOf<StartMeta>(rawMeta);
   const nameKey = takeKey(rawNameKey);
-  const taken = takeKeyArray(rawKeys);
+  const taken = rawKeys.map(takeKey);
   try {
     const projectId = checkProjectId(meta.projectId);
     if (nameKey === undefined || nameKey.length !== KEY_LENGTH) throw new TypeError(`nameKey must be ${KEY_LENGTH} bytes`);
@@ -147,7 +137,7 @@ export function takeStartArgs(args: readonly unknown[]): TakenStart {
     if (!keys.some((k) => k.version === activeVersion)) throw new TypeError('keys must include activeVersion');
     return { projectId, nameKey, activeVersion, keys };
   } catch (err) {
-    zeroTaken(nameKey, ...(taken ?? []));
+    zeroTaken(nameKey, ...taken);
     throw err;
   }
 }
@@ -158,12 +148,11 @@ interface TakenAddKeys {
   unavailable: number[];
 }
 
-/** `WS.addKeys(meta, keys)`. */
+/** `WS.addKeys(meta, ...keys)`. */
 export function takeAddKeysArgs(args: readonly unknown[]): TakenAddKeys {
-  const [rawMeta, rawKeys, ...rest] = args;
-  discardKeys(rest);
+  const [rawMeta, ...rawKeys] = args;
   const meta = metaOf<AddKeysMeta>(rawMeta);
-  const taken = takeKeyArray(rawKeys);
+  const taken = rawKeys.map(takeKey);
   try {
     const keys = pairKeys(meta.versions, taken);
     if (meta.activeVersion !== undefined && !isVersion(meta.activeVersion)) {
@@ -175,7 +164,7 @@ export function takeAddKeysArgs(args: readonly unknown[]): TakenAddKeys {
     }
     return { keys, activeVersion: meta.activeVersion, unavailable };
   } catch (err) {
-    zeroTaken(...(taken ?? []));
+    zeroTaken(...taken);
     throw err;
   }
 }
@@ -464,7 +453,7 @@ export class WorkspaceController {
     return this.session !== undefined;
   }
 
-  /** The command's arguments as they arrived: `(meta, nameKey, keys)`. */
+  /** The command's arguments as they arrived: `(meta, nameKey, ...keys)`. */
   async start(raw: readonly unknown[]): Promise<StartResult> {
     // Copy and zero the incoming key views right away, before queueing behind anything.
     const args = takeStartArgs(raw);
@@ -493,7 +482,7 @@ export class WorkspaceController {
     };
   }
 
-  /** The command's arguments as they arrived: `(meta, keys)`. */
+  /** The command's arguments as they arrived: `(meta, ...keys)`. */
   async addKeys(raw: readonly unknown[]): Promise<void> {
     const args = takeAddKeysArgs(raw);
     const session = this.session;

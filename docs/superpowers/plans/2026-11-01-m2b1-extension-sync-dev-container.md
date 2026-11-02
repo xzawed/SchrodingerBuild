@@ -56,7 +56,7 @@
   - 로그, 출력 채널, 알림, `globalState`·`workspaceState`
 - 로그에는 고정 문구, 종료 코드, 오류 이름만 남긴다. 오류 메시지와 경로는 비밀값이나 평문 이름을 담을 수 있다. 명령 실패는 `failureSummary`(오류 이름 + 스택의 함수 이름)로 남긴다.
 - UI → 작업 공간 확장 전달은 `vscode.commands.executeCommand` 인자로만 한다. 키는 `Uint8Array`로 보낸다. 받는 쪽에는 `ArrayBuffer`로 도착한다(보고서 2번).
-  - 키는 최상위 인자나 배열 원소로만 보내고 객체 안에 넣지 않는다. Task 5 Step 6 실측(Cursor `extensionHostProcess.js`): 편집기는 최상위 인자와 (중첩) 배열 원소만 바이트로 넘기고 일반 객체는 그대로 JSON으로 보내므로, 객체 안 `Uint8Array`는 `{"0":..,"1":..}`로 도착해 `WS.start`가 `nameKey must be 32 bytes`로 실패했다.
+  - 키는 하나씩 최상위 인자로만 보내고 객체나 배열 안에 넣지 않는다. Task 5 Step 6 실측(Cursor `extensionHostProcess.js`): 편집기는 최상위 인자와 (중첩) 배열 원소만 바이트로 넘기고 일반 객체는 그대로 JSON으로 보내므로, 객체 안 `Uint8Array`는 `{"0":..,"1":..}`로 도착해 `WS.start`가 `nameKey must be 32 bytes`로 실패했다. Task 6 실측(VS Code 1.144): 배열 원소의 바이트도 바이트로 오지 않아 `WS.start`가 `keys must be a list of key bytes`로 실패했다. 그래서 키 목록을 배열 하나 대신 나머지 인자(`...keys`)로 보낸다. 명령 형식을 바꿀 때는 `sbuild-workspace` 버전을 올린다. UI 확장은 버전이 다를 때만 컨테이너의 작업 공간 확장을 다시 설치한다.
 - 편집 세션 토큰은 `SecretStorage`에만 둔다. 로그인 응답의 액세스·리프레시 토큰은 편집 세션 발급에만 쓴다.
   - 발급 직후 `POST /auth/logout`으로 리프레시 토큰 가족을 폐기한다. 실패하면 무시한다.
   - 두 토큰은 어디에도 저장하지 않는다.
@@ -705,16 +705,16 @@
   } as const;
   export const WS_EXTENSION_ID = 'sbuild.sbuild-workspace';
   export type KeyBytes = Uint8Array | ArrayBuffer;
-  // 키는 객체 밖(최상위 인자·배열)으로만 보낸다(Global Constraints). versions[i] ↔ keys[i], 반복 없음.
+  // 키는 하나씩 최상위 인자로만 보낸다(Global Constraints). versions[i] ↔ keys[i], 반복 없음.
   export interface StartMeta { projectId: string; activeVersion: number; versions: number[] }  // activeVersion 포함
-  export type StartArgs = [meta: StartMeta, nameKey: KeyBytes, keys: KeyBytes[]];
+  export type StartArgs = [meta: StartMeta, nameKey: KeyBytes, ...keys: KeyBytes[]];
   export interface StartResult { files: number; pendingVersions: number[]; issues: number }
   export interface PingResult { pendingVersions: number[]; issues: number; engineStopped: boolean }
   export interface AddKeysMeta {
     versions: number[]; activeVersion?: number;
     unavailable?: number[];  // 서버가 404·410을 준 버전
   }
-  export type AddKeysArgs = [meta: AddKeysMeta, keys: KeyBytes[]];
+  export type AddKeysArgs = [meta: AddKeysMeta, ...keys: KeyBytes[]];
   // 보내는 쪽(UI)은 encodeStartArgs({ projectId, activeVersion, nameKey, keys: [{ version, key }] })·encodeAddKeysArgs(...)로 만든다.
   export const REPO_ROOT = '/repo';
   export const WORKSPACE_ROOT = '/workspace';
