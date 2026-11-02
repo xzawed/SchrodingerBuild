@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER } from './container.js';
 import { ContainerWindow } from './container-window.js';
 import { activateLocalWindow, connect, logoutLocal, startEditing, stopEditingLocal } from './local-window.js';
+import { failureSummary } from './notices.js';
 import { TokenStore } from './secrets.js';
 
 export interface UiContext {
@@ -43,7 +44,7 @@ export function activate(context: vscode.ExtensionContext): void {
     try {
       await fn();
     } catch (err) {
-      ctx.log(`command failed: ${err instanceof Error ? err.name : 'error'}`);
+      ctx.log(`command failed: ${failureSummary(err)}`);
       void vscode.window.showErrorMessage('SchrodingerBuild: 명령을 실행하지 못했습니다. 출력 창을 확인하세요.');
     }
   };

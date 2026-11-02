@@ -349,7 +349,12 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
     }
     throw err;
   }
-  await writeSbuildConfig(root, { server, projectId, cloneId, devImage });
+  try {
+    await writeSbuildConfig(root, { server, projectId, cloneId, devImage });
+  } catch {
+    void error('git 설정을 쓰지 못했습니다. 잠시 뒤 다시 시도하세요.');
+    return;
+  }
 
   // 3. Edit session token
   const client = new ServerClient(server);

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { ApiError, NetworkError } from '@sbuild/edit-client';
-import { END_REASONS, endNotice, loginErrorNotice } from '../src/notices.js';
+import { END_REASONS, endNotice, failureSummary, loginErrorNotice } from '../src/notices.js';
 
 const api = (code: string, status = 401) => new ApiError('login', status, code);
 
@@ -39,4 +39,24 @@ test('every end reason has its own text, following design 3.5', () => {
   expect(endNotice('expired')).toContain('편집 키가 만료되었습니다. 다시 인증하면 이어서 작업할 수 있습니다.');
   expect(endNotice('revoked')).toContain('편집 권한이 회수되었습니다.');
   expect(endNotice('unreachable')).toContain('인증 서버에 연결할 수 없어 편집을 잠갔습니다.');
+});
+
+test('failure summaries keep the error name and function names only', () => {
+  const secret = 'C:\\Users\\me\\secret-plan.txt';
+  const err = new Error(`cannot open ${secret}`);
+  err.stack = [
+    `Error: cannot open ${secret}`,
+    `    at readHead (file:///C:/Users/me/secret-plan/dist/extension.cjs:10:5)`,
+    `    at async startEditingOnce (file:///C:/x/extension.cjs:20:3)`,
+    `    at file:///C:/Users/me/secret-plan/anon.cjs:1:1`,
+    `    at Object.<anonymous> (node:internal:1:1)`,
+  ].join('\n');
+  const summary = failureSummary(err);
+  expect(summary).toBe('Error at readHead < startEditingOnce < ? < Object.<anonymous>');
+  expect(summary).not.toContain('secret');
+
+  const weird = Object.assign(new Error('x'), { name: `Bad ${secret}` });
+  weird.stack = 'x';
+  expect(failureSummary(weird)).toBe('Error');
+  expect(failureSummary(secret)).toBe('error');
 });

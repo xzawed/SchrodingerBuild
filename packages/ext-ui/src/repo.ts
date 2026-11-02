@@ -81,12 +81,33 @@ export async function readSbuildConfig(root: string): Promise<SbuildConfig> {
   return c;
 }
 
+const WRITE_RETRY_DELAYS_MS = [100, 250, 500, 1000];
+
+// On Windows, git's rename of config.lock over .git/config fails ("Permission denied", exit 4)
+// while another process has the file open; right after a window opens this happens now and then.
+async function gitWrite(root: string, args: string[]): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await git(root, args);
+      return;
+    } catch (err) {
+      // A non-numeric code means git itself could not run; waiting will not help.
+      if (attempt >= WRITE_RETRY_DELAYS_MS.length || typeof (err as { code?: unknown }).code !== 'number') throw err;
+      await new Promise((resolve) => setTimeout(resolve, WRITE_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
+/** Writes only the values that differ, so restarting an existing clone touches no file. */
 export async function writeSbuildConfig(root: string, c: SbuildConfig): Promise<void> {
+  const current = await getLocalSbuild(root);
   for (const key of KEYS) {
     const value = c[key];
-    if (value !== undefined) await git(root, ['config', '--local', `sbuild.${key}`, value]);
+    if (value !== undefined && current.get(`sbuild.${key}`.toLowerCase()) !== value) {
+      await gitWrite(root, ['config', '--local', `sbuild.${key}`, value]);
+    }
   }
-  await git(root, ['config', '--local', 'core.longpaths', 'true']);
+  if ((await getLocal(root, 'core.longpaths')) !== 'true') await gitWrite(root, ['config', '--local', 'core.longpaths', 'true']);
 }
 
 async function readHead(file: string, bytes: number): Promise<Buffer> {
