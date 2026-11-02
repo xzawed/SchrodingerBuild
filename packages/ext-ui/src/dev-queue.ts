@@ -309,6 +309,11 @@ function parseStep(v: unknown, at: string): Step {
   }
 }
 
+/** JSON from a queue or accounts file; PowerShell 5.1 `-Encoding utf8` writes a leading BOM. */
+export function parseJsonText(text: string): unknown {
+  return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+}
+
 export function parseQueue(raw: unknown): Queue {
   if (!isObj(raw)) throw new QueueError('root');
   allowKeys(raw, 'root', ['runId', 'defaults', 'steps']);

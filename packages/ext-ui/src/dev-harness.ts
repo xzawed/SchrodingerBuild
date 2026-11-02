@@ -24,6 +24,7 @@ import {
   lookupAnswer,
   noticeReasonValue,
   parseAccount,
+  parseJsonText,
   parseQueue,
   stateFamilyOf,
   stepAnswers,
@@ -201,7 +202,7 @@ class Harness {
 
   private async loadAccount(name: string): Promise<Account> {
     const file = process.env.SBUILD_DEV_ACCOUNTS || join(tmpdir(), 'sbuild-e2e', 'accounts.json');
-    return parseAccount(JSON.parse(await readFile(file, 'utf8')), name);
+    return parseAccount(parseJsonText(await readFile(file, 'utf8')), name);
   }
 
   /** A code for a time step after the last one this profile used for the account. */
@@ -643,7 +644,7 @@ export async function installDevHarness(ctx: UiContext): Promise<void> {
   const log = new DevLog(logFile);
   let queue: Queue;
   try {
-    queue = parseQueue(JSON.parse(await readFile(script, 'utf8')));
+    queue = parseQueue(parseJsonText(await readFile(script, 'utf8')));
   } catch (err) {
     await log.write({ type: 'queueInvalid', ...errorFields(err) });
     return;

@@ -9,6 +9,7 @@ import {
   lookupAnswer,
   noticeReasonValue,
   parseAccount,
+  parseJsonText,
   parseQueue,
   stepAnswers,
 } from '../src/dev-queue.js';
@@ -222,5 +223,19 @@ describe('globalState summaries', () => {
     expect(noticeReasonValue('expired')).toBe('expired');
     expect(noticeReasonValue('D:\\path')).toBe('other');
     expect(noticeReasonValue(undefined)).toBe('other');
+  });
+});
+
+describe('parseJsonText', () => {
+  it('accepts files with and without a leading UTF-8 BOM (PowerShell 5.1 writes one)', () => {
+    const text = JSON.stringify(STEP6);
+    expect(parseQueue(parseJsonText(`\uFEFF${text}`))).toEqual(parseQueue(parseJsonText(text)));
+    expect(parseJsonText('\uFEFF{"dev1":1}')).toEqual({ dev1: 1 });
+  });
+
+  it('strips only one leading BOM and still rejects malformed JSON', () => {
+    expect(() => parseJsonText('\uFEFF\uFEFF{}')).toThrow(SyntaxError);
+    expect(() => parseJsonText('{} \uFEFF')).toThrow(SyntaxError);
+    expect(() => parseJsonText('')).toThrow(SyntaxError);
   });
 });
