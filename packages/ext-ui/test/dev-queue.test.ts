@@ -1,0 +1,299 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BUILTIN_DEFAULTS,
+  QueueError,
+  buttonLabel,
+  countStateFamilies,
+  isChoice,
+  isSafeRelPath,
+  lookupAnswer,
+  noticeReasonValue,
+  parseAccount,
+  parseJsonText,
+  parseQueue,
+  stepAnswers,
+} from '../src/dev-queue.js';
+import { BUTTONS, MESSAGE_IDS, isButtonPrompt } from '../src/prompt-ids.js';
+import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from '../src/state-keys.js';
+
+const PROJECT = '0123abcd-0000-4000-8000-000000000001';
+
+/** The Task 5 Step 6 example queue from the harness report. */
+const STEP6 = {
+  runId: 'step6-go-1',
+  defaults: { detectNotice: 'later', leftoverContainer: 'dismiss' },
+  steps: [
+    { step: 'connect', server: 'http://127.0.0.1:18080', projectId: PROJECT, window: 'local' },
+    { step: 'startEditing', account: 'dev1', devImage: 'go', window: 'local' },
+    { step: 'waitFor', window: 'container', condition: { kind: 'wsEngineRunning' }, timeoutMs: 300000, pollMs: 2000 },
+    { step: 'probe', window: 'container' },
+    { step: 'writeFile', window: 'container', path: 'hello/main.go', content: 'package main\n\nfunc main() {}\n' },
+    { step: 'wait', ms: 5000 },
+    { step: 'stateCheck', window: 'container' },
+    { step: 'stopEditing', window: 'container' },
+    { step: 'probe', window: 'local' },
+    { step: 'stateCheck', window: 'local' },
+  ],
+};
+
+function at(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (err) {
+    if (err instanceof QueueError) return err.at;
+    throw err;
+  }
+  throw new Error('expected a QueueError');
+}
+
+describe('parseQueue', () => {
+  it('accepts the Step 6 example queue', () => {
+    const q = parseQueue(STEP6);
+    expect(q.runId).toBe('step6-go-1');
+    expect(q.steps.map((s) => s.step)).toEqual([
+      'connect',
+      'startEditing',
+      'waitFor',
+      'probe',
+      'writeFile',
+      'wait',
+      'stateCheck',
+      'stopEditing',
+      'probe',
+      'stateCheck',
+    ]);
+    expect(q.steps[1]).toEqual({ step: 'startEditing', account: 'dev1', devImage: 'go', window: 'local' });
+    expect(q.steps[2]).toEqual({
+      step: 'waitFor',
+      window: 'container',
+      condition: { kind: 'wsEngineRunning' },
+      timeoutMs: 300000,
+      pollMs: 2000,
+    });
+  });
+
+  it('accepts every step kind', () => {
+    const q = parseQueue({
+      runId: 'all',
+      steps: [
+        { step: 'login', account: 'dev2', expectError: 'INVALID_CREDENTIALS', continueOnFail: true },
+        { step: 'closeWindow', switchTimeoutMs: 5000 },
+        { step: 'mark', label: 'before-save' },
+        { step: 'renameFile', from: 'a.txt', to: 'b/c.txt' },
+        { step: 'deleteFile', path: 'b', recursive: true },
+        { step: 'mkdir', path: 'd/e' },
+        { step: 'openUntitled', content: 'unsaved' },
+        { step: 'hashWorkspace', paths: ['a.txt', 'b/c.txt'] },
+        { step: 'languageCheck', path: 'main.go', completion: { line: 3, character: 5 }, definition: { line: 4, character: 2 }, diagnostics: true },
+        { step: 'canaryWrite' },
+        { step: 'cleanup' },
+        { step: 'secretScan', values: ['canary'], targets: [{ kind: 'git', label: 'bare', path: 'C:\\e2e\\bare.git' }] },
+        { step: 'waitFor', condition: { kind: 'stateCount', family: 'active', count: 0 }, timeoutMs: 1000 },
+        { step: 'waitFor', condition: { kind: 'remoteName', equals: 'local' }, timeoutMs: 1000 },
+        { step: 'waitFor', condition: { kind: 'command', id: 'sbuild.ws.ping' }, timeoutMs: 1000 },
+        { step: 'waitFor', condition: { kind: 'fileSha256', path: 'a/b.go', sha256: 'ab'.repeat(32) }, timeoutMs: 1000 },
+        { step: 'conflictCopies', path: 'a/b.go' },
+        { step: 'editUnsaved', path: 'a/b.go', content: 'typing' },
+        { step: 'docState', path: 'a/b.go' },
+      ],
+    });
+    expect(q.steps).toHaveLength(19);
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'waitFor', condition: { kind: 'fileSha256', path: 'a', sha256: 'AB' }, timeoutMs: 1 }] }))).toBe(
+      'steps.0.condition.sha256',
+    );
+    expect(q.defaults).toEqual({});
+  });
+
+  it('names the offending field without its value', () => {
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'nope' }] }))).toBe('steps.0.step');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'writeFile', path: '../escape', content: '' }] }))).toBe('steps.0.path');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', extra: 1 }] }))).toBe('steps.0.extra');
+    expect(at(() => parseQueue({ runId: 'bad id', steps: [] }))).toBe('root.runId');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'wait', ms: -1 }] }))).toBe('steps.0.ms');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'waitFor', condition: { kind: 'x' }, timeoutMs: 1 }] }))).toBe(
+      'steps.0.condition.kind',
+    );
+    const err = (() => {
+      try {
+        parseQueue({ runId: 'x', steps: [{ step: 'writeFile', path: '/abs/secret-name.go', content: 'secret' }] });
+      } catch (e) {
+        return e as Error;
+      }
+    })();
+    expect(err?.message).not.toContain('secret');
+  });
+
+  it('parses secretScan targets and rejects relative paths, unknown profile folders and duplicate labels', () => {
+    const q = parseQueue({
+      runId: 'scan',
+      steps: [
+        {
+          step: 'secretScan',
+          window: 'container',
+          values: ['canary', 'session', 'canary'],
+          timeoutMs: 60000,
+          targets: [
+            { kind: 'path', label: 'cloneA', path: 'C:\\e2e\\a' },
+            { kind: 'profile', label: 'globalStorage', dir: 'User/globalStorage' },
+            { kind: 'command', label: 'inspect', argv: ['docker', 'inspect', '{container}'] },
+            { kind: 'command', label: 'audit', argv: ['docker', 'exec', 'pg', 'psql'], cwd: 'D:\\repo' },
+          ],
+        },
+      ],
+    });
+    expect(q.steps[0]).toEqual({
+      step: 'secretScan',
+      window: 'container',
+      values: ['canary', 'session'],
+      timeoutMs: 60000,
+      targets: [
+        { kind: 'path', label: 'cloneA', path: 'C:\\e2e\\a' },
+        { kind: 'profile', label: 'globalStorage', dir: 'User/globalStorage' },
+        { kind: 'command', label: 'inspect', argv: ['docker', 'inspect', '{container}'] },
+        { kind: 'command', label: 'audit', argv: ['docker', 'exec', 'pg', 'psql'], cwd: 'D:\\repo' },
+      ],
+    });
+    const scan = (s: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [{ step: 'secretScan', values: ['canary'], ...s }] }));
+    expect(scan({ targets: [{ kind: 'path', label: 'a', path: 'relative\\dir' }] })).toBe('steps.0.targets.0.path');
+    expect(scan({ targets: [{ kind: 'profile', label: 'a', dir: 'User' }] })).toBe('steps.0.targets.0.dir');
+    expect(scan({ targets: [{ kind: 'command', label: 'a', argv: [] }] })).toBe('steps.0.targets.0.argv');
+    expect(scan({ targets: [{ kind: 'path', label: 'bad label', path: 'C:\\a' }] })).toBe('steps.0.targets.0.label');
+    expect(scan({ targets: [] })).toBe('steps.0.targets');
+    expect(
+      scan({
+        targets: [
+          { kind: 'path', label: 'a', path: 'C:\\a' },
+          { kind: 'path', label: 'a', path: 'C:\\b' },
+        ],
+      }),
+    ).toBe('steps.0.targets');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'secretScan', values: ['other'], targets: [] }] }))).toBe('steps.0.values');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'secretScan', targets: [{ kind: 'path', label: 'a', path: 'C:\\a' }] }] }))).toBe(
+      'steps.0.values',
+    );
+  });
+
+  it('refuses secret answers in the queue: e-mail, password and OTP come from the accounts file', () => {
+    for (const id of ['email', 'password', 'otp']) {
+      expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { [id]: 'v' } }] }))).toBe(`steps.0.answers.${id}`);
+    }
+  });
+
+  it('checks answer ids and button choices; defaults take only button prompts', () => {
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { unknown: 'v' } }] }))).toBe('steps.0.answers.unknown');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { detectNotice: 'maybe' } }] }))).toBe(
+      'steps.0.answers.detectNotice',
+    );
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { devImage: 'rust' } }] }))).toBe('steps.0.answers.devImage');
+    expect(at(() => parseQueue({ runId: 'x', defaults: { server: 'https://a' }, steps: [] }))).toBe('defaults.server');
+    const q = parseQueue({
+      runId: 'x',
+      defaults: { leftoverContainer: 'cleanup', untitledModal: 'dismiss' },
+      steps: [{ step: 'probe', answers: { server: 'https://a.example', projectId: PROJECT, devImage: 'python', connected: 'start' } }],
+    });
+    expect(q.defaults).toEqual({ leftoverContainer: 'cleanup', untitledModal: 'dismiss' });
+  });
+});
+
+describe('isSafeRelPath', () => {
+  it('accepts workspace-relative slash paths only', () => {
+    expect(isSafeRelPath('a/b.txt')).toBe(true);
+    expect(isSafeRelPath('.gitignore')).toBe(true);
+    for (const bad of ['', '/a', 'a//b', 'a/../b', './a', 'a\\b', 'C:/x', 'a/.', '..', 'a\0b', 5]) {
+      expect(isSafeRelPath(bad)).toBe(false);
+    }
+  });
+});
+
+describe('prompt answers', () => {
+  it('step answer, then queue default, then built-in default', () => {
+    expect(lookupAnswer('detectNotice', { detectNotice: 'start' }, { detectNotice: 'later' })).toBe('start');
+    expect(lookupAnswer('detectNotice', {}, { detectNotice: 'dismiss' })).toBe('dismiss');
+    expect(lookupAnswer('detectNotice', undefined, {})).toBe('later');
+    expect(lookupAnswer('untitledModal', undefined, {})).toBe('continue');
+    expect(lookupAnswer('leftoverContainer', undefined, {})).toBe('dismiss');
+    expect(lookupAnswer('server', undefined, {})).toBeUndefined();
+    expect(lookupAnswer('toString', undefined, {})).toBeUndefined();
+  });
+
+  it('step fields double as answers and the step answers override them', () => {
+    const [connect] = parseQueue({ runId: 'x', steps: [{ step: 'connect', server: 'https://a.example', projectId: PROJECT }] }).steps;
+    expect(stepAnswers(connect)).toEqual({ server: 'https://a.example', projectId: PROJECT });
+    const [start] = parseQueue({
+      runId: 'x',
+      steps: [{ step: 'startEditing', devImage: 'go', answers: { devImage: 'python', notProtected: 'connect' } }],
+    }).steps;
+    expect(stepAnswers(start)).toEqual({ devImage: 'python', notProtected: 'connect' });
+  });
+
+  it('maps choice ids to the button labels the flows use; dismiss means no button', () => {
+    expect(buttonLabel('detectNotice', 'start')).toBe(BUTTONS.detectNotice.start);
+    expect(buttonLabel('leftoverContainer', 'cleanup')).toBe(BUTTONS.leftoverContainer.cleanup);
+    expect(buttonLabel('untitledModal', 'continue')).toBe(BUTTONS.untitledModal.continue);
+    expect(buttonLabel('detectNotice', 'dismiss')).toBeUndefined();
+    expect(buttonLabel('detectNotice', undefined)).toBeUndefined();
+    expect(buttonLabel('detectNotice', 'reconnect')).toBeUndefined();
+  });
+
+  it('every built-in default is a valid choice and every button prompt is a message id', () => {
+    for (const [id, choice] of Object.entries(BUILTIN_DEFAULTS)) {
+      expect(isButtonPrompt(id)).toBe(true);
+      if (isButtonPrompt(id)) expect(isChoice(id, choice)).toBe(true);
+    }
+    for (const id of Object.keys(BUTTONS)) expect((MESSAGE_IDS as readonly string[]).includes(id)).toBe(true);
+  });
+});
+
+describe('accounts', () => {
+  const file = { dev1: { server: 'http://127.0.0.1:8080', email: 'dev1@example.com', password: 'pw-secret', totpSecret: 'GEZDGNBV' } };
+
+  it('reads one account by name', () => {
+    expect(parseAccount(file, 'dev1')).toEqual(file.dev1);
+  });
+
+  it('errors never contain account values', () => {
+    for (const [raw, name] of [
+      [file, 'dev2'],
+      [{ dev1: { ...file.dev1, password: '' } }, 'dev1'],
+      [{ dev1: 'dev1@example.com' }, 'dev1'],
+      [file, 'bad name'],
+    ] as const) {
+      expect(() => parseAccount(raw, name)).toThrow(/^account (not found|malformed)$/);
+    }
+  });
+});
+
+describe('globalState summaries', () => {
+  it('counts the state-keys families and the dev keys, nothing else', () => {
+    const keys = [
+      activeKey('sbuild-0123456789ab'),
+      noticeKey('D:\\src\\secret-project'),
+      noticeKey('D:\\src\\other'),
+      detectNoticeKey('D:\\src\\secret-project'),
+      installAttemptsKey('sbuild-0123456789ab'),
+      'sbuild.dev/progress',
+      'unrelated',
+    ];
+    expect(countStateFamilies(keys)).toEqual({ active: 1, notice: 2, detected: 1, installAttempts: 1, dev: 1 });
+  });
+
+  it('notice values are end reasons or other', () => {
+    expect(noticeReasonValue('expired')).toBe('expired');
+    expect(noticeReasonValue('D:\\path')).toBe('other');
+    expect(noticeReasonValue(undefined)).toBe('other');
+  });
+});
+
+describe('parseJsonText', () => {
+  it('accepts files with and without a leading UTF-8 BOM (PowerShell 5.1 writes one)', () => {
+    const text = JSON.stringify(STEP6);
+    expect(parseQueue(parseJsonText(`\uFEFF${text}`))).toEqual(parseQueue(parseJsonText(text)));
+    expect(parseJsonText('\uFEFF{"dev1":1}')).toEqual({ dev1: 1 });
+  });
+
+  it('strips only one leading BOM and still rejects malformed JSON', () => {
+    expect(() => parseJsonText('\uFEFF\uFEFF{}')).toThrow(SyntaxError);
+    expect(() => parseJsonText('{} \uFEFF')).toThrow(SyntaxError);
+    expect(() => parseJsonText('')).toThrow(SyntaxError);
+  });
+});

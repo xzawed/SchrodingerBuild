@@ -116,7 +116,7 @@ The server does not load `.env` by itself; pass it with Node.js `--env-file`.
 ## Documentation
 
 - [Overall design](docs/superpowers/specs/2026-10-26-schrodinger-build-design.md): goals, threat model, key hierarchy, file format
-- [Editor integration design](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md)
+- [Editor integration design](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md) and [editor extension guide](docs/extension.md)
 - [Server HTTP reference](docs/server.md) and [cryptography library reference](docs/crypto.md)
 - [Operator guides](docs/operations/)
 

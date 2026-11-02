@@ -177,14 +177,19 @@ export class ContainerWindow {
     } catch (err) {
       if (this.ending !== undefined) return;
       this.ctx.log(`container window setup failed: ${errorName(err)}`);
-      void vscode.window.showErrorMessage('SchrodingerBuild: 편집을 시작하지 못했습니다. 로컬 창으로 돌아갑니다.');
+      void this.ctx.prompts.message(
+        'containerSetupFailed',
+        'error',
+        'SchrodingerBuild: 편집을 시작하지 못했습니다. 로컬 창으로 돌아갑니다.',
+        undefined,
+      );
       await this.end('workspace_lost');
     }
   }
 
   async requestStop(): Promise<void> {
     if (this.ending !== undefined) return;
-    if (!(await confirmStop())) return;
+    if (!(await confirmStop(this.ctx))) return;
     await this.end('stopped');
   }
 
@@ -223,8 +228,11 @@ export class ContainerWindow {
       this.untitledWatch?.dispose();
       this.untitledWatch = undefined;
       this.ctx.log('untitled editor open; warned about the plaintext backup');
-      void vscode.window.showWarningMessage(
+      void this.ctx.prompts.message(
+        'untitledBackup',
+        'warn',
         'SchrodingerBuild: 제목 없는 편집기의 내용은 저장하기 전까지 이 PC에 암호화되지 않은 백업으로 남습니다. 작업 폴더 안에 파일로 저장하세요.',
+        undefined,
       );
     };
     this.untitledWatch = vscode.window.tabGroups.onDidChangeTabs(check);
@@ -320,7 +328,12 @@ export class ContainerWindow {
     }
     const attempts = Number(ctx.ext.globalState.get(installAttemptsKey(name)) ?? 0);
     if (attempts >= MAX_INSTALL_ATTEMPTS) {
-      void vscode.window.showErrorMessage('SchrodingerBuild: 컨테이너에 작업 공간 확장을 설치하지 못했습니다. 로컬 창으로 돌아갑니다.');
+      void ctx.prompts.message(
+        'workspaceInstallFailed',
+        'error',
+        'SchrodingerBuild: 컨테이너에 작업 공간 확장을 설치하지 못했습니다. 로컬 창으로 돌아갑니다.',
+        undefined,
+      );
       await this.end('workspace_lost');
       return false;
     }
@@ -393,10 +406,6 @@ export class ContainerWindow {
     );
   }
 
-  private languageExtensionFailed(): void {
-    void vscode.window.showWarningMessage('SchrodingerBuild: 언어 확장을 설치하지 못했습니다. 편집은 계속할 수 있습니다.');
-  }
-
   private async installWithServerCli(vsix: string): Promise<void> {
     const { name } = this;
     const put = await execScript(name, `cat > ${VSIX_IN_CONTAINER}`, await readFile(vsix));
@@ -428,6 +437,15 @@ export class ContainerWindow {
       this.ctx.log(`installing the language extension exited ${lang.code}`);
       this.languageExtensionFailed();
     }
+  }
+
+  private languageExtensionFailed(): void {
+    void this.ctx.prompts.message(
+      'languageExtensionFailed',
+      'warn',
+      'SchrodingerBuild: 언어 확장을 설치하지 못했습니다. 편집은 계속할 수 있습니다.',
+      undefined,
+    );
   }
 
   private async devImage(): Promise<DevImage | undefined> {
@@ -549,6 +567,7 @@ export class ContainerWindow {
       this.ctx.log(
         `WS.start done in ${elapsedMs(startedAt)} ms: files=${countText(result?.files)} pendingVersions=${pending} issues=${countText(result?.issues)}`,
       );
+      this.ctx.onWorkspaceStarted?.();
     } catch (err) {
       this.ctx.log(`WS.start failed after ${elapsedMs(startedAt)} ms: ${errorName(err)}`);
       throw err;

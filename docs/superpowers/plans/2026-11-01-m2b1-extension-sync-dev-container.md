@@ -56,7 +56,7 @@
   - 로그, 출력 채널, 알림, `globalState`·`workspaceState`
 - 로그에는 고정 문구, 종료 코드, 오류 이름만 남긴다. 오류 메시지와 경로는 비밀값이나 평문 이름을 담을 수 있다. 명령 실패는 `failureSummary`(오류 이름 + 스택의 함수 이름)로 남긴다.
 - UI → 작업 공간 확장 전달은 `vscode.commands.executeCommand` 인자로만 한다. 키는 `Uint8Array`로 보낸다. 받는 쪽에는 `ArrayBuffer`로 도착한다(보고서 2번).
-  - 키는 최상위 인자나 배열 원소로만 보내고 객체 안에 넣지 않는다. Task 5 Step 6 실측(Cursor `extensionHostProcess.js`): 편집기는 최상위 인자와 (중첩) 배열 원소만 바이트로 넘기고 일반 객체는 그대로 JSON으로 보내므로, 객체 안 `Uint8Array`는 `{"0":..,"1":..}`로 도착해 `WS.start`가 `nameKey must be 32 bytes`로 실패했다.
+  - 키는 하나씩 최상위 인자로만 보내고 객체나 배열 안에 넣지 않는다. Task 5 Step 6 실측(Cursor `extensionHostProcess.js`): 편집기는 최상위 인자와 (중첩) 배열 원소만 바이트로 넘기고 일반 객체는 그대로 JSON으로 보내므로, 객체 안 `Uint8Array`는 `{"0":..,"1":..}`로 도착해 `WS.start`가 `nameKey must be 32 bytes`로 실패했다. Task 6 실측(VS Code 1.144): 배열 원소의 바이트도 바이트로 오지 않아 `WS.start`가 `keys must be a list of key bytes`로 실패했다. 그래서 키 목록을 배열 하나 대신 나머지 인자(`...keys`)로 보낸다. 명령 형식을 바꿀 때는 `sbuild-workspace` 버전을 올린다. UI 확장은 버전이 다를 때만 컨테이너의 작업 공간 확장을 다시 설치한다.
 - 편집 세션 토큰은 `SecretStorage`에만 둔다. 로그인 응답의 액세스·리프레시 토큰은 편집 세션 발급에만 쓴다.
   - 발급 직후 `POST /auth/logout`으로 리프레시 토큰 가족을 폐기한다. 실패하면 무시한다.
   - 두 토큰은 어디에도 저장하지 않는다.
@@ -77,7 +77,7 @@
   - 실패하면 요청자에게 돌아간다. 대안은 둘이다. (a) 클론을 WSL2 파일 시스템에 두게 안내한다. (b) 암호문도 표준입력 tar로 넣고, 정방향 쓰기는 UI 확장이 `docker exec`로 받아 호스트에 쓴다. (b)는 정방향 경로가 길어지고 UI 확장 코드가 늘어난다.
   - 정확한 인자는 Task 5의 `runArgs`가 유일한 기준이다. 고정 부분은 `packages/ext-ui/src/run-flags.json`에 두고 Task 3의 실측도 같은 파일을 읽는다.
 - 상태 확인 30초. 시간 한도는 설계 11장의 "5분 이내"를 정리까지 포함해 지키도록 다음과 같이 잡는다.
-  - 오프라인 유예는 270초다. 연락 두절 판정 + 정리(최대 30초)가 5분 안에 끝난다.
+  - 오프라인 유예는 270초다. 연락 두절 판정 + 정리(목표 30초)가 5분 안에 끝나게 한다. 구현의 정리 상한은 `WS.stop` 15초 + `docker rm -f` 30초라서 M2-B2에서 줄인다(실측 보고서 참고).
   - 감시 프로세스 생존 시한은 290초다. 감시 주기 5초 + 컨테이너 정지까지 5분 안에 끝난다.
   - 만료는 서버가 준 남은 초를 기준으로 단조 시계(`performance.now()`)로 판단한다(설계 8.3).
   - 설계 8.3의 "5분 넘게 이어지면"과 다른 값이다. 요청자 결정 D2를 따르고, Task 6에서 설계 8.3, 4.3, 13장을 갱신한다.
@@ -705,16 +705,16 @@
   } as const;
   export const WS_EXTENSION_ID = 'sbuild.sbuild-workspace';
   export type KeyBytes = Uint8Array | ArrayBuffer;
-  // 키는 객체 밖(최상위 인자·배열)으로만 보낸다(Global Constraints). versions[i] ↔ keys[i], 반복 없음.
+  // 키는 하나씩 최상위 인자로만 보낸다(Global Constraints). versions[i] ↔ keys[i], 반복 없음.
   export interface StartMeta { projectId: string; activeVersion: number; versions: number[] }  // activeVersion 포함
-  export type StartArgs = [meta: StartMeta, nameKey: KeyBytes, keys: KeyBytes[]];
+  export type StartArgs = [meta: StartMeta, nameKey: KeyBytes, ...keys: KeyBytes[]];
   export interface StartResult { files: number; pendingVersions: number[]; issues: number }
   export interface PingResult { pendingVersions: number[]; issues: number; engineStopped: boolean }
   export interface AddKeysMeta {
     versions: number[]; activeVersion?: number;
     unavailable?: number[];  // 서버가 404·410을 준 버전
   }
-  export type AddKeysArgs = [meta: AddKeysMeta, keys: KeyBytes[]];
+  export type AddKeysArgs = [meta: AddKeysMeta, ...keys: KeyBytes[]];
   // 보내는 쪽(UI)은 encodeStartArgs({ projectId, activeVersion, nameKey, keys: [{ version, key }] })·encodeAddKeysArgs(...)로 만든다.
   export const REPO_ROOT = '/repo';
   export const WORKSPACE_ROOT = '/workspace';
@@ -884,7 +884,8 @@
 - **`machineSettings()`:**
   ```json
   { "files.autoSave": "afterDelay", "files.autoSaveDelay": 1000, "workbench.localHistory.enabled": false,
-    "go.toolsManagement.checkForUpdates": "off", "go.toolsManagement.autoUpdate": false }
+    "go.toolsManagement.checkForUpdates": "off", "go.toolsManagement.autoUpdate": false,
+    "basedpyright.importStrategy": "useBundled" }
   ```
   - 창을 연결하기 전에 `docker exec -i <c> sh -c 'mkdir -p <serverDir>/data/Machine && cat > <serverDir>/data/Machine/settings.json'`의 표준입력으로 쓴다.
   - 이 위치는 tmpfs이고 `/workspace` 밖이라 프로젝트 파일과 섞이지 않는다(설계 7장의 구현자 재량).

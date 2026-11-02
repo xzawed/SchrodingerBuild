@@ -119,6 +119,7 @@ test('machineSettings has the three autosave values from design 7', () => {
     'workbench.localHistory.enabled': false,
     'go.toolsManagement.checkForUpdates': 'off',
     'go.toolsManagement.autoUpdate': false,
+    'basedpyright.importStrategy': 'useBundled',
   });
 });
 
