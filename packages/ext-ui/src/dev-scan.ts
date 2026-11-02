@@ -185,8 +185,12 @@ export function scanCommand(argv: readonly string[], needles: readonly Needle[],
       child.kill();
       finish({ error: 'Timeout' });
     }, opts.timeoutMs);
-    child.stdout.on('data', (c: Buffer) => out.push(c));
-    child.stderr.on('data', (c: Buffer) => err.push(c));
+    child.stdout.on('data', (c: Buffer) => {
+      if (!settled) out.push(c);
+    });
+    child.stderr.on('data', (c: Buffer) => {
+      if (!settled) err.push(c);
+    });
     child.on('error', () => finish({ error: 'SpawnFailed' }));
     child.on('close', (code) => finish(code === 0 ? { exitCode: code } : { exitCode: code, error: 'ExitCode' }));
   });
