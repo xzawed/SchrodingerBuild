@@ -54,7 +54,9 @@
 - 비밀값(편집 세션 토큰, DEK, 이름용 키)은 다음 어디에도 넣지 않는다:
   - Docker 명령줄 인자, 환경변수, 라벨, 파일
   - 로그, 출력 채널, 알림, `globalState`·`workspaceState`
+- 로그에는 고정 문구, 종료 코드, 오류 이름만 남긴다. 오류 메시지와 경로는 비밀값이나 평문 이름을 담을 수 있다. 명령 실패는 `failureSummary`(오류 이름 + 스택의 함수 이름)로 남긴다.
 - UI → 작업 공간 확장 전달은 `vscode.commands.executeCommand` 인자로만 한다. 키는 `Uint8Array`로 보낸다. 받는 쪽에는 `ArrayBuffer`로 도착한다(보고서 2번).
+  - 키는 최상위 인자나 배열 원소로만 보내고 객체 안에 넣지 않는다. Task 5 Step 6 실측(Cursor `extensionHostProcess.js`): 편집기는 최상위 인자와 (중첩) 배열 원소만 바이트로 넘기고 일반 객체는 그대로 JSON으로 보내므로, 객체 안 `Uint8Array`는 `{"0":..,"1":..}`로 도착해 `WS.start`가 `nameKey must be 32 bytes`로 실패했다.
 - 편집 세션 토큰은 `SecretStorage`에만 둔다. 로그인 응답의 액세스·리프레시 토큰은 편집 세션 발급에만 쓴다.
   - 발급 직후 `POST /auth/logout`으로 리프레시 토큰 가족을 폐기한다. 실패하면 무시한다.
   - 두 토큰은 어디에도 저장하지 않는다.
@@ -695,24 +697,25 @@
   export const WS = {
     version: 'sbuild.ws.version',            // () => string (package.json version)
     scanVersions: 'sbuild.ws.scanVersions',  // ({ projectId }) => number[]
-    start: 'sbuild.ws.start',                // (StartArgs) => StartResult
+    start: 'sbuild.ws.start',                // (...StartArgs) => StartResult
     ping: 'sbuild.ws.ping',                  // () => PingResult
-    addKeys: 'sbuild.ws.addKeys',            // (AddKeysArgs) => void
+    addKeys: 'sbuild.ws.addKeys',            // (...AddKeysArgs) => void
     repoChanged: 'sbuild.ws.repoChanged',    // ({ repoRels: string[] }) => void   ('' = 저장소 전체)
     stop: 'sbuild.ws.stop',                  // () => void
   } as const;
   export const WS_EXTENSION_ID = 'sbuild.sbuild-workspace';
   export type KeyBytes = Uint8Array | ArrayBuffer;
-  export interface StartArgs {
-    projectId: string; nameKey: KeyBytes; activeVersion: number;
-    keys: Array<{ version: number; key: KeyBytes }>;  // activeVersion 포함
-  }
+  // 키는 객체 밖(최상위 인자·배열)으로만 보낸다(Global Constraints). versions[i] ↔ keys[i], 반복 없음.
+  export interface StartMeta { projectId: string; activeVersion: number; versions: number[] }  // activeVersion 포함
+  export type StartArgs = [meta: StartMeta, nameKey: KeyBytes, keys: KeyBytes[]];
   export interface StartResult { files: number; pendingVersions: number[]; issues: number }
   export interface PingResult { pendingVersions: number[]; issues: number; engineStopped: boolean }
-  export interface AddKeysArgs {
-    keys: Array<{ version: number; key: KeyBytes }>; activeVersion?: number;
+  export interface AddKeysMeta {
+    versions: number[]; activeVersion?: number;
     unavailable?: number[];  // 서버가 404·410을 준 버전
   }
+  export type AddKeysArgs = [meta: AddKeysMeta, keys: KeyBytes[]];
+  // 보내는 쪽(UI)은 encodeStartArgs({ projectId, activeVersion, nameKey, keys: [{ version, key }] })·encodeAddKeysArgs(...)로 만든다.
   export const REPO_ROOT = '/repo';
   export const WORKSPACE_ROOT = '/workspace';
   export const ALIVE_FILE = '/run/sbuild/alive';
@@ -742,7 +745,7 @@
        - 재검사가 실패하거나 시간을 넘겨도 2·3단계는 실행한다.
     2. `await engine.dispose()`
     3. `KeyRing.dispose()`, 감시 해제
-  - 받은 키 인자(`ArrayBuffer`/`Uint8Array`)는 `Buffer`로 복사한 뒤 원본 뷰를 0으로 채운다.
+  - 받은 키 인자(`ArrayBuffer`/`Uint8Array`)는 `Buffer`로 복사한 뒤 원본 뷰를 0으로 채운다. 검사(길이 일치, 반복 없음, uint32 버전, 32바이트 키) 전에 모든 바이너리 인자를 먼저 복사·0으로 채우고, 실패하면 복사본도 지운다.
 - **자동 저장 확인:**
   - `start` 뒤 `getConfiguration('files')`의 실효값을 확인한다. 기준은 `autoSave === 'afterDelay'`, `autoSaveDelay <= 1000`, `workbench.localHistory.enabled === false`다.
   - 다르면 경고를 띄운다(설계 7장). 설정이 바뀔 때(`onDidChangeConfiguration`)도 다시 확인한다.
@@ -779,7 +782,7 @@
       - `sbuild.stopEditing` "SchrodingerBuild: 편집 종료"
       - `sbuild.logout` "SchrodingerBuild: 로그아웃"
     - scripts는 Task 4와 같다.
-      - `package`: `pnpm --filter sbuild-workspace package && pnpm run build && node scripts/copy-resources.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/sbuild-ui.vsix`
+      - `package`: `pnpm --filter sbuild-workspace build && pnpm --filter sbuild-workspace package && pnpm run build && node scripts/copy-resources.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/sbuild-ui.vsix`
       - `copy-resources.mjs`는 `../ext-workspace/dist/sbuild-workspace.vsix`와 `../../images/{common,dev-go,dev-python}`을 `resources/`로 복사한다. 작업 공간 확장 패키지에 의존성을 걸지 않는다.
     - devDependencies: `@sbuild/crypto`, `@sbuild/edit-client`, `@sbuild/ext-protocol`(`workspace:*`), 번들·타입 도구(`@types/vscode@1.90.0`)
   - `packages/ext-ui/esbuild.mjs`, `scripts/copy-resources.mjs`, `.vscodeignore`, `tsconfig.json`(`paths`), `vitest.config.ts`(alias)
@@ -823,7 +826,8 @@
   // repo.ts
   export interface SbuildConfig { server?: string; projectId?: string; cloneId?: string; devImage?: 'go' | 'python' }
   export async function readSbuildConfig(root: string): Promise<SbuildConfig>;  // git config --local --get sbuild.<key>
-  export async function writeSbuildConfig(root: string, c: SbuildConfig): Promise<void>; // 값마다 git config --local, 그리고 core.longpaths true
+  export async function writeSbuildConfig(root: string, c: SbuildConfig): Promise<void>; // 바뀐 값만 git config --local, core.longpaths true. 쓰기 실패는 4번까지 다시 시도
+  // Step 6 실측(Windows): 창이 막 열린 직후 쓰기가 .git/config 교체에서 Permission denied(종료 코드 4)로 실패했다. 같은 값을 다시 쓰지 않으면 재시작 때 쓰기가 없다.
   export async function detectProtectedRepo(root: string): Promise<{ projectId: string } | undefined>;
   // 1) sbuild.projectId가 있으면 그것  2) 없으면 .git을 뺀 파일을 너비 우선으로 최대 200개 읽어 첫 isEncrypted 헤더의 projectId
 
@@ -895,6 +899,7 @@
     1. `detectProtectedRepo`로 저장소를 찾는다. 없으면 `sbuild.connect`를 권한다.
        - `sbuild.connect`는 서버 주소와 프로젝트 ID를 입력받아 `git config`에 쓴다. 빈 새 저장소용이다.
        - 프로젝트 ID는 소문자로 바꾼 뒤 소문자 UUID인지 검사한다. 파일 헤더(`@sbuild/crypto`)와 `WS.start`·`WS.scanVersions`가 소문자 UUID만 받는다.
+       - 이어서 컨테이너 연결 확장(Cursor `anysphere.remote-containers`, VS Code `ms-vscode-remote.remote-containers`, `containersExtensionId`)을 `getExtension`으로 확인한다. 없으면 오류 안내 후 멈춘다(입력·git config·로그인 전). Step 6 실측: 둘 다 내장이 아니고, 없으면 창이 `No remote extension installed to resolve attached-container.`로 열리지 않는다.
     2. 설정을 채운다:
        - 서버 주소가 없으면 입력받고 `normalizeBaseUrl`로 검사한다.
        - `cloneId`가 없으면 `randomUUID()`를 만든다.
@@ -927,42 +932,46 @@
   1. 권한 경계에서 시작 상태를 확인한다:
      - `containerNameFromAuthority`의 이름으로 `activeKey(name)`를 찾는다. 없으면 아무것도 하지 않는다(다른 도구로 연 컨테이너).
      - 컨테이너가 없으면 `end-session`을 `container_gone`으로 실행한다.
+     - 이 확인 뒤 창이 끝날 때까지 10초마다 `docker ps`로 컨테이너를 본다(`timers`에 들어가 `stopLoops`가 멈춘다). 확실히 없으면 `container_gone`, docker CLI 실패는 무시한다. 설정 단계(설치·`WS.start`)가 멈춰 있어도 돈다(Step 6 실측: 설치 대기 중 컨테이너가 사라져도 로컬로 돌아오지 않았다).
+     - 같은 때부터 제목 없는 편집기가 열리면 창마다 한 번 경고한다("저장하기 전까지 이 PC에 암호화되지 않은 백업으로 남습니다"). Step 6 실측: 내용이 1초 안에 호스트 `Backups`에 평문으로 남고 비정상 종료 뒤에도 남는다. `files.hotExit`는 application 범위라 컨테이너 Machine 설정으로 끌 수 없다. 정상 종료는 4번 단계에서 백업까지 지운다(컨테이너가 사라진 경우 포함).
   2. 토큰으로 `heartbeat`를 호출한다. 401이면 코드에 따라 `revoked`/`expired`로 끝낸다.
   3. 작업 공간 확장을 확인한다.
      - `vscode.extensions.getExtension(WS_EXTENSION_ID)`가 원격 쪽 확장도 돌려주는지는 Step 6에서 실측한다.
      - 설치 여부 판단: 위 결과가 있으면, `vscode.commands.getCommands(true)`에 `WS.version`이 나타날 때까지 최대 30초 기다린 뒤 `executeCommand(WS.version)`으로 버전을 비교한다. 결과가 없거나, 30초 뒤에도 명령이 없거나, 버전이 다르면 설치한다. 원격 확장 호스트가 늦게 뜨는 경우를 "설치 안 됨"으로 오판하지 않기 위해서다.
      - Cursor:
-       - `workbench.extensions.installExtension`에 `Uri.file(<resources>/sbuild-workspace.vsix)`를 넘긴다.
-       - 언어 확장(`devImage`가 go면 `golang.go`, python이면 `detachhead.basedpyright`)도 같은 명령에 ID 문자열로 설치한다.
+       - `workbench.extensions.installExtension`에 `Uri.file(<resources>/sbuild-workspace.vsix)`를 넘긴다. 최대 60초 기다리고, 넘으면 실패로 보고 재로드(시도 1회)한다. Step 6 실측: 원격 서버에 0.4초 만에 설치됐다.
      - VS Code:
        1. VSIX를 `docker exec -i <c> sh -c 'cat > /tmp/sbuild-workspace.vsix'`로 넣는다.
        2. 실행 중인 서버 CLI 경로를 `/proc/*/cmdline`에서 `/root/.vscode-server/bin/<commit>`로 찾는다.
-       3. `<cli> --install-extension /tmp/sbuild-workspace.vsix --force`를 실행하고, 같은 CLI로 언어 확장 ID(`golang.go` 또는 `detachhead.basedpyright`)를 설치한다.
+       3. `<cli> --install-extension /tmp/sbuild-workspace.vsix --force`를 실행한다.
        4. `workbench.action.reloadWindow`를 실행한다.
      - 다시 시도는 `installAttemptsKey(name)`의 횟수로 최대 2회다. 넘으면 오류를 띄우고 로컬 창으로 돌아간다.
-     - 언어 확장 설치가 실패하면 경고만 띄우고 편집은 계속한다.
+     - 언어 확장(`devImage`가 go면 `golang.go`, python이면 `detachhead.basedpyright`)은 작업 공간 확장이 준비된 뒤 따로, 매 시작마다 본다. `docker exec`로 `<서버>/extensions` 목록과 `.obsolete`를 읽어, `.obsolete`에 없는 `<id>-<버전>` 폴더가 없으면 설치하고, 설정 단계는 기다리지 않는다.
+       - Cursor: 같은 설치 명령에 ID 문자열(최대 120초). VS Code: 서버 CLI `--install-extension <id>`를 컨테이너 안 `timeout 85`로 감싸 실행한다(`docker exec` 시간 초과는 클라이언트만 끝내므로, 최대 90초).
+       - 실패·시간 초과는 경고만 띄우고 편집은 계속한다. 세션이 끝난 뒤 결과는 무시한다.
+       - Step 6 실측: 원격 서버가 갤러리에 못 닿으면 ID 설치 명령이 거부되지 않고 끝나지 않아 `WS.start`까지 막혔다. 또 확장 볼륨은 클론끼리 공유되므로, 작업 공간 확장을 설치할 때만 언어 확장을 시도하면 다른 이미지의 클론이 먼저 볼륨을 채운 경우 영영 설치되지 않았다(run17).
   4. 키를 보낸다:
      1. `WS.scanVersions`로 저장소의 키 버전을 받는다.
      2. `currentKeys`를 호출한다. 활성 버전은 이 응답의 `dek.version`이다.
      3. `KeyRequestGate.filter(versionsToFetch(...))`의 버전마다 `keyVersion`을 호출한다.
-        - 404·410은 `KeyRequestGate.markUnavailable`. 그 버전은 `WS.start` 뒤 `WS.addKeys({ keys: [], unavailable })`로 알린다. 엔진은 그 파일을 읽지 못한다고 알리고, 같은 경로의 작업 공간 편집은 활성 버전으로 저장한다.
+        - 404·410은 `KeyRequestGate.markUnavailable`. 그 버전은 `WS.start` 뒤 `WS.addKeys(...encodeAddKeysArgs({ keys: [], unavailable }))`로 알린다. 엔진은 그 파일을 읽지 못한다고 알리고, 같은 경로의 작업 공간 편집은 활성 버전으로 저장한다.
         - 429는 `markRateLimited(retryAfterSec)` 뒤 나머지를 다음 핑으로 미룬다.
-     4. `WS.start`를 실행한다.
+     4. 30초 핑 타이머를 건 뒤 `WS.start`를 실행한다. 초기 적재가 감시 프로세스 시한(290초)보다 오래 걸려도 생존 파일이 갱신되게 하기 위해서다. 작업 공간 확장은 적재 전에 세션을 만들므로 적재 중 핑에 답한다. `WS.start`가 끝나기 전의 핑 실패나 `engineStopped`로는 끝내지 않는다. 그 판단은 `WS.start`의 결과로 한다.
      5. UI 쪽 키 버퍼를 zeroize한다.
-  5. 루프를 시작한다:
+  5. 루프를 시작한다(핑 타이머는 4번에서 이미 돌고 있다):
      - `repo-watcher`: 호스트 `clonePath`에 `fs.watch(recursive)`를 건다. 이벤트 경로는 `normalizeRepoEvent`로 정리한다. 200ms씩 모아 `WS.repoChanged`로 보낸다.
      - 30초 핑:
        - `WS.ping`의 `pendingVersions`가 있으면 `KeyRequestGate`를 거쳐 `keyVersion` 뒤 `WS.addKeys`를 호출한다. 404·410은 `unavailable`로 함께 보낸다.
        - 핑 호출이 실패하거나 `engineStopped`가 참이면 작업 공간 확장이 동기화를 할 수 없는 상태이므로 `end-session`을 `workspace_lost`로 실행한다.
      - `SessionMonitor`:
-       - `activeVersion`이 올라가면 `currentKeys`를 호출한다. `WS.addKeys({ keys: [dek], activeVersion: dek.version })`를 보내고, 응답의 `nameKey`와 UI 쪽 `dek.key`를 zeroize한다.
+       - `activeVersion`이 올라가면 `currentKeys`를 호출한다. `WS.addKeys(...encodeAddKeysArgs({ keys: [dek], activeVersion: dek.version }))`를 보내고, 응답의 `nameKey`와 UI 쪽 `dek.key`를 zeroize한다.
        - `rekeyRequired`는 상태 표시줄에 보여 준다.
        - `onEnd`는 `end-session`을 실행한다.
 - **`end-session(reason)`** (`reason`: `stopped` | `expired` | `revoked` | `unreachable` | `container_gone` | `workspace_lost`):
   1. 상태 확인, 핑, 저장소 감시를 멈춘다.
   2. `stopped`이면 먼저 `workbench.action.files.saveAll`을 실행한다. 아직 키가 있으므로 저장 내용이 저장소에 반영된다.
      - 제목 없는 편집기가 있으면 "제목 없는 편집기 n개는 저장되지 않습니다" 모달을 띄운다. 버튼은 "계속"과 "취소"이고, 취소하면 루프를 다시 켜고 멈춘다.
-  3. `WS.stop`을 최대 15초 기다린다. 실패해도 계속한다.
+  3. `WS.stop`을 최대 15초 기다린다. 실패해도 계속한다. `container_gone`이면 건너뛴다(죽은 원격은 답하지 않는다. Step 6 실측: 기다리면 로컬 복귀가 19.6초, 건너뛰면 5.9초).
   4. 남은 dirty 편집기는 저장하지 않고 닫는다. `tabGroups`의 dirty 탭마다 그 탭으로 이동해 `workbench.action.revertAndCloseActiveEditor`를 실행한다. 제목 없는 편집기도 포함한다.
      - 이유: dirty 편집기가 남은 채 창이 바뀌면 hot exit 백업이 생긴다(보고서 4번). M2-B2에서 이 단계 앞에 임시본 저장이 들어간다.
   5. `docker rm -f <name>`
@@ -983,7 +992,11 @@
       - `encryptFile`로 만든 파일을 둔다.
       - `.git` 안에 SCHR 헤더 파일을 둬도 무시한다.
     - `'detect returns undefined for an ordinary repository'`
+    - Step 6 뒤: `'unchanged values are not written again; a write that keeps failing rejects after the retries'`(`.git/config.lock`으로 쓰기 실패 유도), `'a write that cannot succeed by waiting fails without the retries'`(다중 값 키, 종료 코드 5)
+  - `notices.test.ts`(Step 6 뒤): `failureSummary`는 오류 이름과 스택 함수 이름만 남기고, 메시지(여러 줄 포함)·경로·식별자가 아닌 `name`은 버린다.
+  - `wire.test.ts`(ext-ui·ext-workspace, Step 6 뒤): 편집기 규칙을 흉내 낸 `marshalLikeEditor`로 새 형식은 키 바이트가 그대로 오고 옛 객체 형식은 거부된다.
   - `container.test.ts`:
+    - Step 6 뒤: `extensionInListing`은 `<id>-<버전>` 폴더만 설치로 보고, `.obsolete`에 적힌 폴더와 이름이 ID로 시작하기만 하는 다른 확장은 제외한다.
     - `'attachedContainerUri hex-encodes {"containerName":"/name"} and round-trips through containerNameFromAuthority'`
       - 기대값: 이름 `sbuild-0123456789ab`의 JSON을 직접 16진수로 만든 문자열
     - `'runArgs matches the fixed layout and has no env, no ports and no secret-shaped values'`
@@ -992,6 +1005,7 @@
       - 43자 base64url이나 44자 base64 값이 없다.
     - `'runArgs rejects a repoPath with a comma or a double quote'`
     - `'containerName is stable per clone'`, `'editorKind and serverDir'`
+    - `containersExtensionId`(에디터별 컨테이너 연결 확장 ID), `containerCheckVerdict`(`false`만 `gone`, `undefined`는 `unknown`)
     - `'machineSettings has the three autosave values from design 7'`
   - `keys.test.ts`:
     - `versionsToFetch([1,2,3], 3)` → `[1,2]`

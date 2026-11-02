@@ -10,23 +10,13 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
-// ---------------------------------------------------------------------------
-// Fixed part of the dev container run arguments.
-// Task 5 moves this array to packages/ext-ui/src/run-flags.json and reads it from there.
-// The /repo bind mount and the editor volumes are added by Task 5 runArgs, not here.
-const RUN_FLAGS = [
-  '--rm',
-  '--read-only',
-  '--tmpfs', '/workspace:exec,size=2g',
-  '--tmpfs', '/root:exec,size=2g',
-  '--tmpfs', '/tmp:exec,size=1g',
-  '--tmpfs', '/run/sbuild:size=1m',
-];
-// ---------------------------------------------------------------------------
-
 const TEST_LABEL = 'io.sbuild.test=1';
 const IMAGES_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(IMAGES_DIR, '..');
+
+// Fixed part of the dev container run arguments, shared with the extension's runArgs.
+// The /repo bind mount and the editor volumes are added by runArgs, not here.
+const RUN_FLAGS = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'ext-ui', 'src', 'run-flags.json'), 'utf8'));
 const LANGS = ['go', 'python'];
 const imageTag = (lang) => `sbuild-dev-${lang}:test`;
 

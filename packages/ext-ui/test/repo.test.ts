@@ -1,0 +1,129 @@
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { HEADER_LENGTH, MAGIC, encryptFile } from '@sbuild/crypto';
+import { detectProtectedRepo, gitExitCode, readSbuildConfig, writeSbuildConfig } from '../src/repo.js';
+
+const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
+const OTHER = 'fedcba98-7654-4321-8fed-cba987654321';
+const temps: string[] = [];
+// Every test here starts git processes, which take seconds on a loaded Windows machine.
+const GIT_TIMEOUT_MS = 30_000;
+
+afterEach(async () => {
+  for (const dir of temps.splice(0)) await rm(dir, { recursive: true, force: true });
+});
+
+async function gitRepo(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'sbuild-ui-repo-'));
+  temps.push(dir);
+  execFileSync('git', ['init', '-q', dir]);
+  return dir;
+}
+
+const gitGet = (dir: string, key: string) =>
+  execFileSync('git', ['-C', dir, 'config', '--local', '--get', key], { encoding: 'utf8' }).trim();
+
+function encrypted(projectId: string, relPath: string): Buffer {
+  return encryptFile({ key: Buffer.alloc(32, 7), projectId, dekVersion: 1, relPath, plaintext: Buffer.from('hello') });
+}
+
+/** A SCHR header for another project, padded to a valid length; it must never be read. */
+function fakeHeader(projectId: string): Buffer {
+  const buf = Buffer.alloc(HEADER_LENGTH + 32);
+  MAGIC.copy(buf, 0);
+  buf[MAGIC.length] = 1;
+  Buffer.from(projectId.replace(/-/g, ''), 'hex').copy(buf, MAGIC.length + 1);
+  return buf;
+}
+
+test('write then read sbuild config through git config --local and set core.longpaths', async () => {
+  const dir = await gitRepo();
+  expect(await readSbuildConfig(dir)).toEqual({});
+
+  const cloneId = '11111111-2222-4333-8444-555555555555';
+  await writeSbuildConfig(dir, { server: 'https://sbuild.example', projectId: PROJECT, cloneId, devImage: 'go' });
+
+  expect(await readSbuildConfig(dir)).toEqual({ server: 'https://sbuild.example', projectId: PROJECT, cloneId, devImage: 'go' });
+  expect(gitGet(dir, 'sbuild.projectId')).toBe(PROJECT);
+  expect(gitGet(dir, 'core.longpaths')).toBe('true');
+
+  await writeSbuildConfig(dir, { devImage: 'python' });
+  expect(await readSbuildConfig(dir)).toEqual({ server: 'https://sbuild.example', projectId: PROJECT, cloneId, devImage: 'python' });
+
+  execFileSync('git', ['-C', dir, 'config', '--local', 'sbuild.devImage', 'rust']);
+  execFileSync('git', ['-C', dir, 'config', '--local', 'sbuild.other.server', 'https://not-this.example']);
+  expect(await readSbuildConfig(dir)).toEqual({ server: 'https://sbuild.example', projectId: PROJECT, cloneId });
+}, GIT_TIMEOUT_MS);
+
+test('unchanged values are not written again; a write that keeps failing rejects after the retries', async () => {
+  const dir = await gitRepo();
+  const cloneId = '11111111-2222-4333-8444-555555555555';
+  const config = { server: 'https://sbuild.example', projectId: PROJECT, cloneId, devImage: 'go' as const };
+  await writeSbuildConfig(dir, config);
+  // git refuses every config write while the lock file exists.
+  await writeFile(join(dir, '.git', 'config.lock'), '');
+
+  await writeSbuildConfig(dir, config);
+  await writeSbuildConfig(dir, { projectId: PROJECT });
+
+  const started = Date.now();
+  await expect(writeSbuildConfig(dir, { ...config, devImage: 'python' })).rejects.toThrow();
+  expect(Date.now() - started).toBeGreaterThanOrEqual(1800);
+  expect(gitGet(dir, 'sbuild.devImage')).toBe('go');
+}, GIT_TIMEOUT_MS);
+
+test('a write that cannot succeed by waiting fails without the retries', async () => {
+  const dir = await gitRepo();
+  // Two values for one key: `git config <key> <value>` refuses with exit 5.
+  execFileSync('git', ['-C', dir, 'config', '--local', '--add', 'sbuild.devImage', 'go']);
+  execFileSync('git', ['-C', dir, 'config', '--local', '--add', 'sbuild.devImage', 'python']);
+  const started = Date.now();
+  const failure = await writeSbuildConfig(dir, { devImage: 'go' }).catch((err: unknown) => err);
+  expect(gitExitCode(failure)).toBe(5);
+  expect(Date.now() - started).toBeLessThan(1800);
+}, GIT_TIMEOUT_MS);
+
+test('detect uses sbuild.projectId first', async () => {
+  const dir = await gitRepo();
+  await writeFile(join(dir, 'a.bin'), encrypted(OTHER, 'a.txt'));
+  await writeSbuildConfig(dir, { projectId: PROJECT });
+  expect(await detectProtectedRepo(dir)).toEqual({ projectId: PROJECT });
+}, GIT_TIMEOUT_MS);
+
+test('detect finds the projectId from the first encrypted file and ignores .git and plaintext files', async () => {
+  const dir = await gitRepo();
+  await writeFile(join(dir, '.git', 'aaa-header'), fakeHeader(OTHER));
+  await mkdir(join(dir, 'sub', '.git'), { recursive: true });
+  await writeFile(join(dir, 'sub', '.git', 'HEAD'), fakeHeader(OTHER));
+  await writeFile(join(dir, 'README.md'), '# plaintext\n'.repeat(20));
+  await writeFile(join(dir, 'short.bin'), Buffer.from('SCHR'));
+  await mkdir(join(dir, 'sub', 'deep'), { recursive: true });
+  await writeFile(join(dir, 'sub', 'deep', 'x.bin'), encrypted(PROJECT, 'sub/deep/x.txt'));
+
+  expect(await detectProtectedRepo(dir)).toEqual({ projectId: PROJECT });
+}, GIT_TIMEOUT_MS);
+
+test('detect reads at most 200 files, breadth first', async () => {
+  const dir = await gitRepo();
+  for (let i = 0; i < 199; i++) await writeFile(join(dir, `a${String(i).padStart(3, '0')}.txt`), 'plain');
+  await mkdir(join(dir, 'deeper'));
+  await writeFile(join(dir, 'deeper', 'x.bin'), encrypted(PROJECT, 'deeper/x.txt'));
+  // 199 top-level files, then the 200th file read is the one in the subfolder.
+  expect(await detectProtectedRepo(dir)).toEqual({ projectId: PROJECT });
+
+  await writeFile(join(dir, 'b-extra.txt'), 'plain');
+  // Now 200 top-level files come first; the encrypted one would be the 201st.
+  expect(await detectProtectedRepo(dir)).toBeUndefined();
+}, GIT_TIMEOUT_MS);
+
+test('detect returns undefined for an ordinary repository', async () => {
+  const dir = await gitRepo();
+  await writeFile(join(dir, 'main.go'), 'package main\n');
+  await mkdir(join(dir, 'pkg'));
+  await writeFile(join(dir, 'pkg', 'util.go'), 'package pkg\n');
+  await writeFile(join(dir, '.git', 'sneaky'), fakeHeader(OTHER));
+  expect(await detectProtectedRepo(dir)).toBeUndefined();
+}, GIT_TIMEOUT_MS);

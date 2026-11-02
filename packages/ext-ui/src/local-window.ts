@@ -1,0 +1,444 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { zeroize } from '@sbuild/crypto';
+import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
+import * as vscode from 'vscode';
+import {
+  UnsupportedRepoPathError,
+  attachedContainerUri,
+  containerName,
+  containersExtensionId,
+  editorKind,
+  imageTag,
+  machineSettings,
+  machineSettingsScript,
+  runArgs,
+  type DevImage,
+} from './container.js';
+import {
+  buildDevImage,
+  containerRunning,
+  dockerAvailable,
+  execScript,
+  imageExists,
+  isDevImage,
+  removeCloneContainers,
+  removeContainer,
+  runContainer,
+} from './docker.js';
+import type { UiContext } from './extension.js';
+import { endNotice, isEndSessionReason, loginErrorNotice } from './notices.js';
+import {
+  detectProtectedRepo,
+  findEncryptedProjectId,
+  gitExitCode,
+  isCloneId,
+  isProjectId,
+  readSbuildConfig,
+  writeSbuildConfig,
+} from './repo.js';
+import {
+  ACTIVE_PREFIX,
+  activeKey,
+  detectNoticeKey,
+  installAttemptsKey,
+  normalizeClonePath,
+  noticeKey,
+  parseActiveRecord,
+  type ActiveRecord,
+} from './state-keys.js';
+import { statusText } from './status.js';
+
+const PREFIX = 'SchrodingerBuild: ';
+
+function info(message: string, ...items: string[]): Thenable<string | undefined> {
+  return vscode.window.showInformationMessage(PREFIX + message, ...items);
+}
+
+function warn(message: string, ...items: string[]): Thenable<string | undefined> {
+  return vscode.window.showWarningMessage(PREFIX + message, ...items);
+}
+
+function error(message: string, ...items: string[]): Thenable<string | undefined> {
+  return vscode.window.showErrorMessage(PREFIX + message, ...items);
+}
+
+/** The single local folder this window has open, if any. */
+export function localRoot(): string | undefined {
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  if (folders.length !== 1 || folders[0].uri.scheme !== 'file') return undefined;
+  return folders[0].uri.fsPath;
+}
+
+function validServer(value: string): string | undefined {
+  try {
+    return ServerClient.normalizeBaseUrl(value.trim());
+  } catch {
+    return undefined;
+  }
+}
+
+const SERVER_RULE = 'https:// 주소를 입력하세요. http://는 127.0.0.1, localhost, [::1]만 쓸 수 있습니다.';
+
+async function askServer(): Promise<string | undefined> {
+  const value = await vscode.window.showInputBox({
+    title: 'SchrodingerBuild 인증 서버 주소',
+    prompt: '예: https://sbuild.example.com',
+    ignoreFocusOut: true,
+    validateInput: (v) => (validServer(v) === undefined ? SERVER_RULE : undefined),
+  });
+  return value === undefined ? undefined : validServer(value);
+}
+
+function activeRecords(ctx: UiContext, clonePath: string): Array<{ name: string; record: ActiveRecord }> {
+  const want = normalizeClonePath(clonePath);
+  const out: Array<{ name: string; record: ActiveRecord }> = [];
+  for (const key of ctx.ext.globalState.keys()) {
+    if (!key.startsWith(ACTIVE_PREFIX)) continue;
+    const record = parseActiveRecord(ctx.ext.globalState.get(key));
+    if (record !== undefined && normalizeClonePath(record.clonePath) === want) {
+      out.push({ name: key.slice(ACTIVE_PREFIX.length), record });
+    }
+  }
+  return out;
+}
+
+async function forgetContainer(ctx: UiContext, name: string): Promise<void> {
+  await ctx.ext.globalState.update(activeKey(name), undefined);
+  await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
+}
+
+async function openContainerWindow(name: string): Promise<void> {
+  await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.parse(attachedContainerUri(name)), {
+    forceNewWindow: false,
+  });
+}
+
+async function showPendingNotice(ctx: UiContext, root: string): Promise<void> {
+  const key = noticeKey(root);
+  const reason = ctx.ext.globalState.get(key);
+  if (reason === undefined) return;
+  await ctx.ext.globalState.update(key, undefined);
+  if (!isEndSessionReason(reason)) return;
+  if (reason === 'stopped') void info(endNotice(reason));
+  else void warn(endNotice(reason));
+}
+
+async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<void> {
+  for (const { name } of activeRecords(ctx, root)) {
+    const running = await containerRunning(name).catch(() => undefined);
+    if (running === undefined) continue;
+    if (!running) {
+      await forgetContainer(ctx, name);
+      continue;
+    }
+    void warn('편집 중이던 컨테이너가 남아 있습니다.', '다시 연결', '정리').then(async (choice) => {
+      if (choice === '다시 연결') await openContainerWindow(name);
+      else if (choice === '정리') await cleanupContainer(ctx, name);
+    });
+  }
+}
+
+async function cleanupContainer(ctx: UiContext, name: string): Promise<void> {
+  if (await removeContainer(name)) {
+    await forgetContainer(ctx, name);
+    void info('남은 컨테이너를 정리했습니다.');
+  } else {
+    void error('컨테이너를 지우지 못했습니다. Docker Desktop이 실행 중인지 확인하세요.');
+  }
+}
+
+async function showDetectNotice(ctx: UiContext, root: string): Promise<boolean> {
+  const detected = await detectProtectedRepo(root).catch(() => undefined);
+  if (detected === undefined) return false;
+  const config = await readSbuildConfig(root).catch(() => ({ projectId: undefined }));
+  const key = detectNoticeKey(root);
+  if (config.projectId === undefined && ctx.ext.globalState.get(key) === undefined) {
+    await ctx.ext.globalState.update(key, true);
+    void info('보호된 프로젝트입니다. 편집을 시작할까요?', '편집 시작', '나중에').then((choice) => {
+      if (choice === '편집 시작') void vscode.commands.executeCommand('sbuild.startEditing');
+    });
+  }
+  return true;
+}
+
+export async function activateLocalWindow(ctx: UiContext): Promise<void> {
+  const root = localRoot();
+  if (root === undefined) return;
+  await showPendingNotice(ctx, root);
+  await checkLeftoverContainers(ctx, root);
+  const protectedRepo = await showDetectNotice(ctx, root);
+  if (protectedRepo) {
+    ctx.status.text = statusText({ kind: 'local', protectedRepo });
+    ctx.status.tooltip = 'SchrodingerBuild: 편집 시작';
+    ctx.status.command = 'sbuild.startEditing';
+    ctx.status.show();
+  }
+}
+
+export async function connect(ctx: UiContext): Promise<void> {
+  const root = localRoot();
+  if (root === undefined) {
+    void error('저장소 폴더 하나를 연 로컬 창에서 실행하세요.');
+    return;
+  }
+  const server = await askServer();
+  if (server === undefined) return;
+  const input = await vscode.window.showInputBox({
+    title: 'SchrodingerBuild 프로젝트 ID',
+    prompt: '관리자에게 받은 프로젝트 ID(UUID)',
+    ignoreFocusOut: true,
+    validateInput: (v) => (isProjectId(v.trim().toLowerCase()) ? undefined : '프로젝트 ID는 UUID 형식이어야 합니다.'),
+  });
+  if (input === undefined) return;
+  const projectId = input.trim().toLowerCase();
+  if (!isProjectId(projectId)) return;
+  try {
+    const inFiles = await findEncryptedProjectId(root);
+    if (inFiles !== undefined && inFiles !== projectId) {
+      void error('이 저장소의 암호문은 다른 프로젝트의 것입니다. 프로젝트 ID를 확인하세요.');
+      return;
+    }
+    await writeSbuildConfig(root, { server, projectId });
+  } catch {
+    void error('git 설정을 쓰지 못했습니다. 이 폴더가 git 저장소인지 확인하세요.');
+    return;
+  }
+  ctx.log('connected the clone to a project');
+  const choice = await info('보호된 프로젝트에 연결했습니다.', '편집 시작');
+  if (choice === '편집 시작') await vscode.commands.executeCommand('sbuild.startEditing');
+}
+
+/** Valid edit session token for the clone: the stored one if the server still accepts it, else a new login. */
+async function obtainToken(ctx: UiContext, client: ServerClient, projectId: string, cloneId: string): Promise<string | undefined> {
+  const stored = await ctx.tokens.get(projectId, cloneId);
+  if (stored !== undefined) {
+    try {
+      await client.heartbeat(stored);
+      return stored;
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) {
+        void error(err instanceof NetworkError ? loginErrorNotice(err) : `편집을 시작하지 못했습니다(${err instanceof ApiError ? err.code : 'UNKNOWN'}).`);
+        return undefined;
+      }
+      await ctx.tokens.delete(projectId, cloneId);
+    }
+  }
+
+  const email = await vscode.window.showInputBox({ title: 'SchrodingerBuild 로그인 (1/3)', prompt: '이메일', ignoreFocusOut: true });
+  if (!email) return undefined;
+  const password = await vscode.window.showInputBox({
+    title: 'SchrodingerBuild 로그인 (2/3)',
+    prompt: '비밀번호',
+    password: true,
+    ignoreFocusOut: true,
+  });
+  if (!password) return undefined;
+  const totp = await vscode.window.showInputBox({
+    title: 'SchrodingerBuild 로그인 (3/3)',
+    prompt: 'OTP 6자리',
+    ignoreFocusOut: true,
+    validateInput: (v) => (/^\d{6}$/.test(v.trim()) ? undefined : 'OTP는 숫자 6자리입니다.'),
+  });
+  if (!totp) return undefined;
+
+  let refreshToken: string | undefined;
+  try {
+    const login = await client.login(email.trim(), password, totp.trim());
+    refreshToken = login.refreshToken;
+    const issued = await client.issueEditSession(login.accessToken, projectId, cloneId);
+    // The container window fetches the keys again; none are kept here.
+    zeroize(issued.dek.key);
+    zeroize(issued.nameKey);
+    await ctx.tokens.store(projectId, cloneId, issued.token);
+    return issued.token;
+  } catch (err) {
+    void error(loginErrorNotice(err));
+    return undefined;
+  } finally {
+    // The login tokens served only the issuance; revoke the refresh token family right away.
+    if (refreshToken !== undefined) await client.logout(refreshToken).catch(() => {});
+  }
+}
+
+async function pickDevImage(): Promise<DevImage | undefined> {
+  const picked = await vscode.window.showQuickPick(
+    [
+      { label: 'go', description: 'Go 1.24 + gopls' },
+      { label: 'python', description: 'Python 3.12' },
+    ],
+    { title: 'SchrodingerBuild 개발 이미지', ignoreFocusOut: true },
+  );
+  return picked?.label === 'go' || picked?.label === 'python' ? picked.label : undefined;
+}
+
+let starting = false;
+
+export async function startEditing(ctx: UiContext): Promise<void> {
+  if (starting) return;
+  starting = true;
+  try {
+    await startEditingOnce(ctx);
+  } finally {
+    starting = false;
+  }
+}
+
+async function startEditingOnce(ctx: UiContext): Promise<void> {
+  // 1. Protected repository
+  const root = localRoot();
+  if (root === undefined) {
+    void error('저장소 폴더 하나를 연 로컬 창에서 실행하세요.');
+    return;
+  }
+  const detected = await detectProtectedRepo(root);
+  if (detected === undefined) {
+    const choice = await info(
+      '보호된 프로젝트를 찾지 못했습니다. 빈 새 저장소라면 먼저 "보호된 프로젝트에 연결"을 실행하세요.',
+      '연결',
+    );
+    if (choice === '연결') await vscode.commands.executeCommand('sbuild.connect');
+    return;
+  }
+  const projectId = detected.projectId.toLowerCase();
+  if (!isProjectId(projectId)) {
+    void error('git 설정의 프로젝트 ID가 UUID 형식이 아닙니다. "보호된 프로젝트에 연결"로 다시 설정하세요.');
+    return;
+  }
+  // Without it the container window cannot open; check before any prompt, git config write or login.
+  const kind = editorKind(vscode.env.uriScheme);
+  const containersExt = containersExtensionId(kind);
+  if (vscode.extensions.getExtension(containersExt) === undefined) {
+    ctx.log(`container extension ${containersExt} is not installed or not enabled`);
+    void error(`컨테이너 연결 확장(${containersExt})이 설치되어 있지 않거나 꺼져 있습니다. 설치하거나 켠 뒤 다시 시도하세요.`);
+    return;
+  }
+
+  // 2. Settings
+  let config;
+  try {
+    config = await readSbuildConfig(root);
+  } catch {
+    void error('git 설정을 읽지 못했습니다. 이 폴더가 git 저장소인지 확인하세요.');
+    return;
+  }
+  const server = (config.server !== undefined ? validServer(config.server) : undefined) ?? (await askServer());
+  if (server === undefined) return;
+  const cloneId = config.cloneId !== undefined && isCloneId(config.cloneId) ? config.cloneId : randomUUID();
+  const devImage = config.devImage ?? (await pickDevImage());
+  if (devImage === undefined) return;
+  const name = containerName(cloneId);
+  // A folder copied together with .git shares the clone ID; do not take over the other folder's container.
+  const other = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)));
+  if (other !== undefined && normalizeClonePath(other.clonePath) !== normalizeClonePath(root)) {
+    if ((await containerRunning(name).catch(() => undefined)) !== false) {
+      void error(
+        '같은 클론 ID를 쓰는 다른 폴더가 편집 중입니다. 폴더를 .git째 복사했다면 이 폴더에서 "git config --local --unset sbuild.cloneId"를 실행한 뒤 다시 시도하세요.',
+      );
+      return;
+    }
+    await forgetContainer(ctx, name);
+  }
+  const tag = imageTag(devImage, ctx.version);
+  let args: string[];
+  try {
+    args = runArgs({ name, image: tag, projectId, cloneId, repoPath: root, kind });
+  } catch (err) {
+    if (err instanceof UnsupportedRepoPathError) {
+      void error('클론 경로에 쉼표, 따옴표 또는 제어 문자가 있으면 편집할 수 없습니다. 다른 폴더에 클론하세요.');
+      return;
+    }
+    throw err;
+  }
+  try {
+    await writeSbuildConfig(root, { server, projectId, cloneId, devImage });
+  } catch (err) {
+    ctx.log(`git config write failed (exit ${gitExitCode(err) ?? 'n/a'})`);
+    void error('git 설정을 쓰지 못했습니다. 잠시 뒤 다시 시도하세요.');
+    return;
+  }
+
+  // 3. Edit session token
+  const client = new ServerClient(server);
+  const token = await obtainToken(ctx, client, projectId, cloneId);
+  if (token === undefined) return;
+
+  // 4. Docker
+  const started = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: `${PREFIX}개발 컨테이너 준비` },
+    async (progress) => {
+      progress.report({ message: 'Docker 확인' });
+      if (!(await dockerAvailable())) {
+        void error('Docker Desktop이 실행 중인지 확인하세요.');
+        return false;
+      }
+      if (!(await imageExists(tag))) {
+        progress.report({ message: `이미지 ${tag} 만드는 중` });
+        ctx.out.show(true);
+        ctx.log(`building ${tag}`);
+        const built = await buildDevImage(tag, join(ctx.resourcesDir, 'images'), devImage, (text) => ctx.out.append(text));
+        if (!built) {
+          void error('개발 이미지를 만들지 못했습니다. 출력 창을 확인하세요.');
+          return false;
+        }
+      }
+      if (!(await isDevImage(tag))) {
+        void error(`${tag} 이미지에 개발 이미지 라벨이 없습니다.`);
+        return false;
+      }
+      progress.report({ message: '컨테이너 시작' });
+      await removeCloneContainers(cloneId);
+      const run = await runContainer(args);
+      if (run.code !== 0) {
+        ctx.log(`docker run exited ${run.code}: ${run.stderr.trim()}`);
+        void error(`개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
+        return false;
+      }
+      const settings = await execScript(name, machineSettingsScript(kind), JSON.stringify(machineSettings(), null, 2));
+      if (settings.code !== 0) {
+        ctx.log(`writing Machine settings exited ${settings.code}`);
+        await removeContainer(name);
+        void error('개발 컨테이너에 편집기 설정을 쓰지 못했습니다.');
+        return false;
+      }
+      return true;
+    },
+  );
+  if (!started) return;
+
+  // 5. Record (no secrets) and 6. switch the window
+  const record: ActiveRecord = { projectId, cloneId, clonePath: root, kind, server };
+  await ctx.ext.globalState.update(activeKey(name), record);
+  await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
+  ctx.log(`container ${name} started; switching the window`);
+  await openContainerWindow(name);
+}
+
+export async function logoutLocal(ctx: UiContext): Promise<void> {
+  const root = localRoot();
+  const config = root === undefined ? {} : await readSbuildConfig(root).catch(() => ({}));
+  const { projectId, cloneId, server } = config as { projectId?: string; cloneId?: string; server?: string };
+  if (projectId === undefined || cloneId === undefined) {
+    void info('로그아웃할 편집 세션이 없습니다.');
+    return;
+  }
+  const token = await ctx.tokens.get(projectId, cloneId);
+  if (token === undefined) {
+    void info('로그아웃할 편집 세션이 없습니다.');
+    return;
+  }
+  const base = server === undefined ? undefined : validServer(server);
+  if (base !== undefined) await new ServerClient(base).endEditSession(token).catch(() => {});
+  await ctx.tokens.delete(projectId, cloneId);
+  void info('로그아웃했습니다.');
+}
+
+export async function stopEditingLocal(ctx: UiContext): Promise<void> {
+  const root = localRoot();
+  const leftovers = root === undefined ? [] : activeRecords(ctx, root);
+  if (leftovers.length === 0) {
+    void info('편집 중이 아닙니다.');
+    return;
+  }
+  for (const { name } of leftovers) await cleanupContainer(ctx, name);
+}

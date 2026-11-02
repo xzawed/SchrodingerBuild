@@ -71,7 +71,7 @@ export function activate(context: vscode.ExtensionContext): void {
     <A extends unknown[], R>(fn: (...args: A) => R, carriesKeys = false) =>
     (...args: A): R => {
       if (!inSbuildContainer()) {
-        if (carriesKeys) discardKeys(args[0]);
+        if (carriesKeys) discardKeys(args);
         throw new Error(NOT_SBUILD_CONTAINER);
       }
       return fn(...args);
@@ -85,7 +85,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand(
       WS.start,
-      guarded(async (args: unknown) => {
+      guarded(async (...args: unknown[]) => {
         const result = await ctl.start(args);
         lastAutoSaveWarning = '';
         checkAutoSave();
@@ -95,7 +95,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(WS.ping, guarded(() => ctl.ping())),
     vscode.commands.registerCommand(
       WS.addKeys,
-      guarded(async (args: unknown) => {
+      guarded(async (...args: unknown[]) => {
         await ctl.addKeys(args);
       }, true),
     ),

@@ -1,0 +1,79 @@
+import { ApiError, NetworkError } from '@sbuild/edit-client';
+
+export type EndSessionReason = 'stopped' | 'expired' | 'revoked' | 'unreachable' | 'container_gone' | 'workspace_lost';
+
+export const END_REASONS: readonly EndSessionReason[] = [
+  'stopped',
+  'expired',
+  'revoked',
+  'unreachable',
+  'container_gone',
+  'workspace_lost',
+];
+
+export function isEndSessionReason(value: unknown): value is EndSessionReason {
+  return typeof value === 'string' && (END_REASONS as readonly string[]).includes(value);
+}
+
+/** Shown in the local window after the session ended (design 3.5 for the first three). */
+export function endNotice(reason: EndSessionReason): string {
+  switch (reason) {
+    case 'stopped':
+      return '편집을 종료했습니다. 창이 암호문 보기로 돌아왔습니다.';
+    case 'expired':
+      return '편집 키가 만료되었습니다. 다시 인증하면 이어서 작업할 수 있습니다.';
+    case 'revoked':
+      return '편집 권한이 회수되었습니다.';
+    case 'unreachable':
+      return '인증 서버에 연결할 수 없어 편집을 잠갔습니다.';
+    case 'container_gone':
+      return '개발 컨테이너가 사라져 편집을 끝냈습니다. 다시 편집을 시작하세요.';
+    case 'workspace_lost':
+      return '컨테이너 쪽 동기화가 멈춰 편집을 끝냈습니다. 다시 편집을 시작하세요.';
+  }
+}
+
+const CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+const FRAME = /^\s*at\s+(?:async\s+)?([\w$.<>]+)\s+\(/;
+
+/** `err.name` when it is a plain identifier; editor errors give no guarantee about it. */
+export function safeErrorName(err: unknown): string {
+  if (!(err instanceof Error)) return 'error';
+  return /^\w{1,64}$/.test(err.name) ? err.name : 'Error';
+}
+
+/** Error name plus the calling function names of the first stack frames. Messages and paths may carry secrets or plaintext names; neither is kept. */
+export function failureSummary(err: unknown, maxFrames = 6): string {
+  if (!(err instanceof Error)) return 'error';
+  const name = safeErrorName(err);
+  // The stack starts with "<name>: <message>"; a message line could look like a frame.
+  const headerLines = err.message.split('\n').length;
+  const frames = (err.stack ?? '')
+    .split('\n')
+    .slice(headerLines)
+    .map((line) => FRAME.exec(line)?.[1] ?? (/^\s*at\s/.test(line) ? '?' : undefined))
+    .filter((frame): frame is string => frame !== undefined)
+    .slice(0, maxFrames);
+  return frames.length > 0 ? `${name} at ${frames.join(' < ')}` : name;
+}
+
+/** Login and edit session issuance errors. Only the server's error code ever reaches the text. */
+export function loginErrorNotice(err: unknown): string {
+  if (err instanceof NetworkError) return '인증 서버에 연결할 수 없습니다. 서버 주소와 네트워크를 확인하세요.';
+  const code = err instanceof ApiError && CODE.test(err.code) ? err.code : 'UNKNOWN';
+  switch (code) {
+    case 'INVALID_CREDENTIALS':
+      return '이메일, 비밀번호 또는 OTP가 맞지 않습니다.';
+    case 'ACCOUNT_LOCKED':
+      return '계정이 잠겼습니다. 메일로 받은 해제 링크를 확인하세요.';
+    case 'RATE_LIMITED':
+      return '시도가 너무 많습니다. 잠시 뒤 다시 시도하세요.';
+    case 'REAUTH_REQUIRED':
+      return '다시 로그인해야 합니다. 비밀번호와 OTP를 새로 입력하세요.';
+    case 'FORBIDDEN':
+      return '이 프로젝트의 멤버가 아닙니다.';
+    default:
+      return `편집을 시작하지 못했습니다(${code}).`;
+  }
+}

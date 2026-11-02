@@ -1,0 +1,62 @@
+{
+  "name": "sbuild-ui",
+  "displayName": "SchrodingerBuild",
+  "description": "SchrodingerBuild host-side login, dev container and window switching for protected repositories.",
+  "publisher": "sbuild",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "sbuild.connect",
+        "title": "SchrodingerBuild: 보호된 프로젝트에 연결"
+      },
+      {
+        "command": "sbuild.startEditing",
+        "title": "SchrodingerBuild: 편집 시작"
+      },
+      {
+        "command": "sbuild.stopEditing",
+        "title": "SchrodingerBuild: 편집 종료"
+      },
+      {
+        "command": "sbuild.logout",
+        "title": "SchrodingerBuild: 로그아웃"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "tsc --noEmit && node esbuild.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "package": "pnpm --filter sbuild-workspace build && pnpm --filter sbuild-workspace package && pnpm run build && node scripts/copy-resources.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/sbuild-ui.vsix"
+  },
+  "devDependencies": {
+    "@sbuild/crypto": "workspace:*",
+    "@sbuild/edit-client": "workspace:*",
+    "@sbuild/ext-protocol": "workspace:*",
+    "@types/node": "^22.20.5",
+    "@types/vscode": "1.90.0",
+    "@vscode/vsce": "^4.1.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
+  }
+}
