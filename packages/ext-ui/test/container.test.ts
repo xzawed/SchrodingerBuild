@@ -8,6 +8,7 @@ import {
   editorKind,
   extensionInListing,
   imageTag,
+  listExtensionsScript,
   machineSettings,
   runArgs,
   serverDir,
@@ -129,4 +130,16 @@ test('extensionInListing finds <id>-<version> folders only', () => {
   expect(extensionInListing('Golang.Go-0.58.0\r\n', 'golang.go')).toBe(true);
   // Another extension whose name merely starts with the ID.
   expect(extensionInListing('golang.go-nightly-2026.1.1\n', 'golang.go')).toBe(false);
+});
+
+test('extensionInListing skips folders the server marked obsolete', () => {
+  const script = listExtensionsScript('cursor');
+  expect(script).toContain('ls /root/.cursor-server/extensions;');
+  expect(script).toContain('cat /root/.cursor-server/extensions/.obsolete');
+  const separator = /echo (\S+);/.exec(script)![1]!;
+  const out = (obsolete: string) => `golang.go-0.58.0-universal\n${separator}\n${obsolete}`;
+  expect(extensionInListing(out(''), 'golang.go')).toBe(true);
+  expect(extensionInListing(out('{"golang.go-0.58.0-universal":true}'), 'golang.go')).toBe(false);
+  expect(extensionInListing(out('{"other.ext-1.0.0":true}'), 'golang.go')).toBe(true);
+  expect(extensionInListing(out('not json'), 'golang.go')).toBe(true);
 });

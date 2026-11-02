@@ -85,14 +85,23 @@ const WRITE_RETRY_DELAYS_MS = [100, 250, 500, 1000];
 
 // On Windows, git's rename of config.lock over .git/config fails ("Permission denied", exit 4)
 // while another process has the file open; right after a window opens this happens now and then.
+// Exit 255 is a config.lock held by another git. Other codes (5: a multi-valued key) stay failed.
+const TRANSIENT_WRITE_CODES = new Set([4, 255]);
+
+/** git's exit code, or undefined when git itself could not run. */
+export function gitExitCode(err: unknown): number | undefined {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'number' ? code : undefined;
+}
+
 async function gitWrite(root: string, args: string[]): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
       await git(root, args);
       return;
     } catch (err) {
-      // A non-numeric code means git itself could not run; waiting will not help.
-      if (attempt >= WRITE_RETRY_DELAYS_MS.length || typeof (err as { code?: unknown }).code !== 'number') throw err;
+      const code = gitExitCode(err);
+      if (attempt >= WRITE_RETRY_DELAYS_MS.length || code === undefined || !TRANSIENT_WRITE_CODES.has(code)) throw err;
       await new Promise((resolve) => setTimeout(resolve, WRITE_RETRY_DELAYS_MS[attempt]));
     }
   }

@@ -55,6 +55,10 @@ test('failure summaries keep the error name and function names only', () => {
   expect(summary).toBe('Error at readHead < startEditingOnce < ? < Object.<anonymous>');
   expect(summary).not.toContain('secret');
 
+  const multiline = new Error(`first line\n    at ${'leakedName'} (${secret})`);
+  multiline.stack = [`Error: ${multiline.message}`, '    at realFrame (file:///x.cjs:1:1)'].join('\n');
+  expect(failureSummary(multiline)).toBe('Error at realFrame');
+
   const weird = Object.assign(new Error('x'), { name: `Bad ${secret}` });
   weird.stack = 'x';
   expect(failureSummary(weird)).toBe('Error');
