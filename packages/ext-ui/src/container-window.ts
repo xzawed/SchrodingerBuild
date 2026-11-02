@@ -2,7 +2,14 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient, SessionMonitor, type HeartbeatStatus } from '@sbuild/edit-client';
-import { WS, WS_EXTENSION_ID, type AddKeysArgs, type PingResult, type StartArgs, type StartResult } from '@sbuild/ext-protocol';
+import {
+  WS,
+  WS_EXTENSION_ID,
+  encodeAddKeysArgs,
+  encodeStartArgs,
+  type PingResult,
+  type StartResult,
+} from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { containerCheckVerdict, containerNameFromAuthority, languageExtensionId, type DevImage } from './container.js';
 import { containerRunning, execArgs, execScript } from './docker.js';
@@ -423,9 +430,7 @@ export class ContainerWindow {
   private async sendKeys(keys: Key[], unavailable: number[], activeVersion?: number): Promise<void> {
     const sent = keys.map((k) => ({ version: k.version, key: wire(k.key) }));
     try {
-      const args: AddKeysArgs = { keys: sent, unavailable };
-      if (activeVersion !== undefined) args.activeVersion = activeVersion;
-      await vscode.commands.executeCommand(WS.addKeys, args);
+      await vscode.commands.executeCommand(WS.addKeys, ...encodeAddKeysArgs({ keys: sent, unavailable, activeVersion }));
     } finally {
       wipe(...sent.map((k) => k.key), ...keys.map((k) => k.key));
     }
@@ -487,8 +492,10 @@ export class ContainerWindow {
     this.startInFlight = true;
     const startedAt = performance.now();
     try {
-      const args: StartArgs = { projectId, nameKey, activeVersion, keys };
-      const result = await vscode.commands.executeCommand<Partial<StartResult> | undefined>(WS.start, args);
+      const result = await vscode.commands.executeCommand<Partial<StartResult> | undefined>(
+        WS.start,
+        ...encodeStartArgs({ projectId, nameKey, activeVersion, keys }),
+      );
       const pending = Array.isArray(result?.pendingVersions) ? String(result.pendingVersions.length) : 'n/a';
       this.ctx.log(
         `WS.start done in ${elapsedMs(startedAt)} ms: files=${countText(result?.files)} pendingVersions=${pending} issues=${countText(result?.issues)}`,
@@ -501,7 +508,9 @@ export class ContainerWindow {
       wipe(nameKey, current.nameKey, current.dek.key, ...keys.map((k) => k.key), ...extra.keys.map((k) => k.key));
     }
     this.activeVersion = activeVersion;
-    if (extra.unavailable.length > 0) await vscode.commands.executeCommand(WS.addKeys, { keys: [], unavailable: extra.unavailable });
+    if (extra.unavailable.length > 0) {
+      await vscode.commands.executeCommand(WS.addKeys, ...encodeAddKeysArgs({ keys: [], unavailable: extra.unavailable }));
+    }
     this.ctx.log('workspace sync started');
     return true;
   }

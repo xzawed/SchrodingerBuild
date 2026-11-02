@@ -55,6 +55,7 @@
   - Docker 명령줄 인자, 환경변수, 라벨, 파일
   - 로그, 출력 채널, 알림, `globalState`·`workspaceState`
 - UI → 작업 공간 확장 전달은 `vscode.commands.executeCommand` 인자로만 한다. 키는 `Uint8Array`로 보낸다. 받는 쪽에는 `ArrayBuffer`로 도착한다(보고서 2번).
+  - 키는 최상위 인자나 배열 원소로만 보내고 객체 안에 넣지 않는다. Task 5 Step 6 실측(Cursor `extensionHostProcess.js`): 편집기는 최상위 인자와 (중첩) 배열 원소만 바이트로 넘기고 일반 객체는 그대로 JSON으로 보내므로, 객체 안 `Uint8Array`는 `{"0":..,"1":..}`로 도착해 `WS.start`가 `nameKey must be 32 bytes`로 실패했다.
 - 편집 세션 토큰은 `SecretStorage`에만 둔다. 로그인 응답의 액세스·리프레시 토큰은 편집 세션 발급에만 쓴다.
   - 발급 직후 `POST /auth/logout`으로 리프레시 토큰 가족을 폐기한다. 실패하면 무시한다.
   - 두 토큰은 어디에도 저장하지 않는다.
@@ -695,24 +696,25 @@
   export const WS = {
     version: 'sbuild.ws.version',            // () => string (package.json version)
     scanVersions: 'sbuild.ws.scanVersions',  // ({ projectId }) => number[]
-    start: 'sbuild.ws.start',                // (StartArgs) => StartResult
+    start: 'sbuild.ws.start',                // (...StartArgs) => StartResult
     ping: 'sbuild.ws.ping',                  // () => PingResult
-    addKeys: 'sbuild.ws.addKeys',            // (AddKeysArgs) => void
+    addKeys: 'sbuild.ws.addKeys',            // (...AddKeysArgs) => void
     repoChanged: 'sbuild.ws.repoChanged',    // ({ repoRels: string[] }) => void   ('' = 저장소 전체)
     stop: 'sbuild.ws.stop',                  // () => void
   } as const;
   export const WS_EXTENSION_ID = 'sbuild.sbuild-workspace';
   export type KeyBytes = Uint8Array | ArrayBuffer;
-  export interface StartArgs {
-    projectId: string; nameKey: KeyBytes; activeVersion: number;
-    keys: Array<{ version: number; key: KeyBytes }>;  // activeVersion 포함
-  }
+  // 키는 객체 밖(최상위 인자·배열)으로만 보낸다(Global Constraints). versions[i] ↔ keys[i], 반복 없음.
+  export interface StartMeta { projectId: string; activeVersion: number; versions: number[] }  // activeVersion 포함
+  export type StartArgs = [meta: StartMeta, nameKey: KeyBytes, keys: KeyBytes[]];
   export interface StartResult { files: number; pendingVersions: number[]; issues: number }
   export interface PingResult { pendingVersions: number[]; issues: number; engineStopped: boolean }
-  export interface AddKeysArgs {
-    keys: Array<{ version: number; key: KeyBytes }>; activeVersion?: number;
+  export interface AddKeysMeta {
+    versions: number[]; activeVersion?: number;
     unavailable?: number[];  // 서버가 404·410을 준 버전
   }
+  export type AddKeysArgs = [meta: AddKeysMeta, keys: KeyBytes[]];
+  // 보내는 쪽(UI)은 encodeStartArgs({ projectId, activeVersion, nameKey, keys: [{ version, key }] })·encodeAddKeysArgs(...)로 만든다.
   export const REPO_ROOT = '/repo';
   export const WORKSPACE_ROOT = '/workspace';
   export const ALIVE_FILE = '/run/sbuild/alive';
@@ -742,7 +744,7 @@
        - 재검사가 실패하거나 시간을 넘겨도 2·3단계는 실행한다.
     2. `await engine.dispose()`
     3. `KeyRing.dispose()`, 감시 해제
-  - 받은 키 인자(`ArrayBuffer`/`Uint8Array`)는 `Buffer`로 복사한 뒤 원본 뷰를 0으로 채운다.
+  - 받은 키 인자(`ArrayBuffer`/`Uint8Array`)는 `Buffer`로 복사한 뒤 원본 뷰를 0으로 채운다. 검사(길이 일치, 반복 없음, uint32 버전, 32바이트 키) 전에 모든 바이너리 인자를 먼저 복사·0으로 채우고, 실패하면 복사본도 지운다.
 - **자동 저장 확인:**
   - `start` 뒤 `getConfiguration('files')`의 실효값을 확인한다. 기준은 `autoSave === 'afterDelay'`, `autoSaveDelay <= 1000`, `workbench.localHistory.enabled === false`다.
   - 다르면 경고를 띄운다(설계 7장). 설정이 바뀔 때(`onDidChangeConfiguration`)도 다시 확인한다.
@@ -947,7 +949,7 @@
      1. `WS.scanVersions`로 저장소의 키 버전을 받는다.
      2. `currentKeys`를 호출한다. 활성 버전은 이 응답의 `dek.version`이다.
      3. `KeyRequestGate.filter(versionsToFetch(...))`의 버전마다 `keyVersion`을 호출한다.
-        - 404·410은 `KeyRequestGate.markUnavailable`. 그 버전은 `WS.start` 뒤 `WS.addKeys({ keys: [], unavailable })`로 알린다. 엔진은 그 파일을 읽지 못한다고 알리고, 같은 경로의 작업 공간 편집은 활성 버전으로 저장한다.
+        - 404·410은 `KeyRequestGate.markUnavailable`. 그 버전은 `WS.start` 뒤 `WS.addKeys(...encodeAddKeysArgs({ keys: [], unavailable }))`로 알린다. 엔진은 그 파일을 읽지 못한다고 알리고, 같은 경로의 작업 공간 편집은 활성 버전으로 저장한다.
         - 429는 `markRateLimited(retryAfterSec)` 뒤 나머지를 다음 핑으로 미룬다.
      4. 30초 핑 타이머를 건 뒤 `WS.start`를 실행한다. 초기 적재가 감시 프로세스 시한(290초)보다 오래 걸려도 생존 파일이 갱신되게 하기 위해서다. 작업 공간 확장은 적재 전에 세션을 만들므로 적재 중 핑에 답한다. `WS.start`가 끝나기 전의 핑 실패나 `engineStopped`로는 끝내지 않는다. 그 판단은 `WS.start`의 결과로 한다.
      5. UI 쪽 키 버퍼를 zeroize한다.
@@ -957,7 +959,7 @@
        - `WS.ping`의 `pendingVersions`가 있으면 `KeyRequestGate`를 거쳐 `keyVersion` 뒤 `WS.addKeys`를 호출한다. 404·410은 `unavailable`로 함께 보낸다.
        - 핑 호출이 실패하거나 `engineStopped`가 참이면 작업 공간 확장이 동기화를 할 수 없는 상태이므로 `end-session`을 `workspace_lost`로 실행한다.
      - `SessionMonitor`:
-       - `activeVersion`이 올라가면 `currentKeys`를 호출한다. `WS.addKeys({ keys: [dek], activeVersion: dek.version })`를 보내고, 응답의 `nameKey`와 UI 쪽 `dek.key`를 zeroize한다.
+       - `activeVersion`이 올라가면 `currentKeys`를 호출한다. `WS.addKeys(...encodeAddKeysArgs({ keys: [dek], activeVersion: dek.version }))`를 보내고, 응답의 `nameKey`와 UI 쪽 `dek.key`를 zeroize한다.
        - `rekeyRequired`는 상태 표시줄에 보여 준다.
        - `onEnd`는 `end-session`을 실행한다.
 - **`end-session(reason)`** (`reason`: `stopped` | `expired` | `revoked` | `unreachable` | `container_gone` | `workspace_lost`):

@@ -6,10 +6,10 @@ import {
   PING_DEADLINE_MS,
   REPO_ROOT,
   WORKSPACE_ROOT,
-  type AddKeysArgs,
+  type AddKeysMeta,
   type KeyBytes,
   type PingResult,
-  type StartArgs,
+  type StartMeta,
   type StartResult,
 } from '@sbuild/ext-protocol';
 import { KeyRing, type SyncEngine, type SyncEngineOptions, type SyncIssue } from '@sbuild/sync';
@@ -74,27 +74,54 @@ function checkProjectId(value: unknown): string {
   return value;
 }
 
-/**
- * Takes every key in `raw` (copying it and zeroing the source) before validating anything, so a
- * rejected call leaves no key bytes behind in the arguments either.
- */
-function takeKeyList(raw: unknown): Array<{ version: unknown; key: Buffer }> {
-  if (!Array.isArray(raw)) return [];
-  const out: Array<{ version: unknown; key: Buffer }> = [];
-  for (const item of raw) {
-    const key = (item as { key?: unknown } | null)?.key;
-    if (isKeyBytes(key)) out.push({ version: (item as { version?: unknown }).version, key: toBuffer(key) });
-  }
-  return out;
+// Bytes reach a command only as top-level arguments or array elements (see the wire rule in
+// @sbuild/ext-protocol). Every such value is copied and its source zeroed before anything is validated,
+// so a rejected call leaves no key bytes behind in the arguments either.
+
+/** Zeroes every binary value the editor can deliver in `value`: itself if binary, else array elements, recursively. */
+function discardBinary(value: unknown): void {
+  if (isKeyBytes(value)) zeroize(toBuffer(value));
+  else if (Array.isArray(value)) for (const item of value) discardBinary(item);
 }
 
-function checkKeys(raw: unknown, taken: Array<{ version: unknown; key: Buffer }>): Array<{ version: number; key: Buffer }> {
-  if (!Array.isArray(raw) || taken.length !== raw.length) throw new TypeError('keys must be { version, key } items');
-  for (const { version, key } of taken) {
-    if (!isVersion(version)) throw new TypeError('key version must be a non-negative integer');
-    if (key.length !== KEY_LENGTH) throw new TypeError(`key must be ${KEY_LENGTH} bytes`);
+/** Zeroes every key view in start/addKeys arguments that will not be used. */
+export function discardKeys(args: readonly unknown[]): void {
+  for (const arg of args) discardBinary(arg);
+}
+
+const takeKey = (value: unknown): Buffer | undefined => {
+  if (isKeyBytes(value)) return toBuffer(value);
+  discardBinary(value);
+  return undefined;
+};
+
+/** Copies of the key array's elements; undefined marks a non-key element or a non-array. */
+function takeKeyArray(raw: unknown): Array<Buffer | undefined> | undefined {
+  if (!Array.isArray(raw)) {
+    discardBinary(raw);
+    return undefined;
   }
-  return taken as Array<{ version: number; key: Buffer }>;
+  return raw.map(takeKey);
+}
+
+function zeroTaken(...taken: Array<Buffer | undefined>): void {
+  for (const key of taken) if (key !== undefined) zeroize(key);
+}
+
+const metaOf = <T>(raw: unknown): Partial<Record<keyof T, unknown>> => {
+  discardBinary(raw);
+  return (raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Partial<Record<keyof T, unknown>>;
+};
+
+/** Pairs `versions[i]` with `keys[i]`: same length, uint32 versions without repeats, 32-byte keys. */
+function pairKeys(versions: unknown, taken: Array<Buffer | undefined> | undefined): Array<{ version: number; key: Buffer }> {
+  if (taken === undefined || taken.some((k) => k === undefined)) throw new TypeError('keys must be a list of key bytes');
+  if (!Array.isArray(versions) || versions.length !== taken.length) throw new TypeError('versions must match keys one to one');
+  if (!versions.every(isVersion)) throw new TypeError('key version must be a non-negative integer');
+  if (new Set(versions).size !== versions.length) throw new TypeError('key versions must not repeat');
+  const keys = taken as Buffer[];
+  for (const key of keys) if (key.length !== KEY_LENGTH) throw new TypeError(`key must be ${KEY_LENGTH} bytes`);
+  return versions.map((version, i) => ({ version, key: keys[i] }));
 }
 
 interface TakenStart {
@@ -104,21 +131,23 @@ interface TakenStart {
   keys: Array<{ version: number; key: Buffer }>;
 }
 
-export function takeStartArgs(raw: unknown): TakenStart {
-  const args = (raw ?? {}) as Partial<Record<keyof StartArgs, unknown>>;
-  const nameKey = isKeyBytes(args.nameKey) ? toBuffer(args.nameKey) : undefined;
-  const taken = takeKeyList(args.keys);
+/** `WS.start(meta, nameKey, keys)`. */
+export function takeStartArgs(args: readonly unknown[]): TakenStart {
+  const [rawMeta, rawNameKey, rawKeys, ...rest] = args;
+  discardKeys(rest);
+  const meta = metaOf<StartMeta>(rawMeta);
+  const nameKey = takeKey(rawNameKey);
+  const taken = takeKeyArray(rawKeys);
   try {
-    const projectId = checkProjectId(args.projectId);
+    const projectId = checkProjectId(meta.projectId);
     if (nameKey === undefined || nameKey.length !== KEY_LENGTH) throw new TypeError(`nameKey must be ${KEY_LENGTH} bytes`);
-    if (!isVersion(args.activeVersion)) throw new TypeError('activeVersion must be a non-negative integer');
-    const keys = checkKeys(args.keys, taken);
-    const activeVersion = args.activeVersion;
+    if (!isVersion(meta.activeVersion)) throw new TypeError('activeVersion must be a non-negative integer');
+    const keys = pairKeys(meta.versions, taken);
+    const activeVersion = meta.activeVersion;
     if (!keys.some((k) => k.version === activeVersion)) throw new TypeError('keys must include activeVersion');
     return { projectId, nameKey, activeVersion, keys };
   } catch (err) {
-    if (nameKey !== undefined) zeroize(nameKey);
-    for (const { key } of taken) zeroize(key);
+    zeroTaken(nameKey, ...(taken ?? []));
     throw err;
   }
 }
@@ -129,30 +158,26 @@ interface TakenAddKeys {
   unavailable: number[];
 }
 
-export function takeAddKeysArgs(raw: unknown): TakenAddKeys {
-  const args = (raw ?? {}) as Partial<Record<keyof AddKeysArgs, unknown>>;
-  const taken = takeKeyList(args.keys);
+/** `WS.addKeys(meta, keys)`. */
+export function takeAddKeysArgs(args: readonly unknown[]): TakenAddKeys {
+  const [rawMeta, rawKeys, ...rest] = args;
+  discardKeys(rest);
+  const meta = metaOf<AddKeysMeta>(rawMeta);
+  const taken = takeKeyArray(rawKeys);
   try {
-    const keys = checkKeys(args.keys ?? [], taken);
-    if (args.activeVersion !== undefined && !isVersion(args.activeVersion)) {
+    const keys = pairKeys(meta.versions, taken);
+    if (meta.activeVersion !== undefined && !isVersion(meta.activeVersion)) {
       throw new TypeError('activeVersion must be a non-negative integer');
     }
-    const unavailable = args.unavailable ?? [];
+    const unavailable = meta.unavailable ?? [];
     if (!Array.isArray(unavailable) || !unavailable.every(isVersion)) {
       throw new TypeError('unavailable must be a list of versions');
     }
-    return { keys, activeVersion: args.activeVersion, unavailable };
+    return { keys, activeVersion: meta.activeVersion, unavailable };
   } catch (err) {
-    for (const { key } of taken) zeroize(key);
+    zeroTaken(...(taken ?? []));
     throw err;
   }
-}
-
-/** Zeroes every key view in start/addKeys arguments that will not be used. */
-export function discardKeys(raw: unknown): void {
-  const args = (raw ?? {}) as { nameKey?: unknown; keys?: unknown };
-  if (isKeyBytes(args.nameKey)) zeroize(toBuffer(args.nameKey));
-  for (const { key } of takeKeyList(args.keys)) zeroize(key);
 }
 
 export function parseProjectId(raw: unknown): string {
@@ -439,7 +464,8 @@ export class WorkspaceController {
     return this.session !== undefined;
   }
 
-  async start(raw: unknown): Promise<StartResult> {
+  /** The command's arguments as they arrived: `(meta, nameKey, keys)`. */
+  async start(raw: readonly unknown[]): Promise<StartResult> {
     // Copy and zero the incoming key views right away, before queueing behind anything.
     const args = takeStartArgs(raw);
     return this.serial(async () => {
@@ -467,7 +493,8 @@ export class WorkspaceController {
     };
   }
 
-  async addKeys(raw: unknown): Promise<void> {
+  /** The command's arguments as they arrived: `(meta, keys)`. */
+  async addKeys(raw: readonly unknown[]): Promise<void> {
     const args = takeAddKeysArgs(raw);
     const session = this.session;
     if (session === undefined) {
