@@ -1,0 +1,65 @@
+import { describe, expect, it } from 'vitest';
+import { REDACTED, formatLogLine, redactRecord } from '../src/dev-log.js';
+
+const HASH = 'a'.repeat(64);
+
+describe('dev log redaction', () => {
+  it('keeps step names, counts, booleans, codes, versions and ISO times', () => {
+    const rec = {
+      type: 'step',
+      step: 'waitFor',
+      index: 3,
+      ok: false,
+      error: 'ApiError',
+      code: 'INVALID_CREDENTIALS',
+      wsVersion: '0.1.0',
+      remoteName: 'attached-container',
+      id: 'endNotice.container_gone',
+      at: '2026-11-02T03:48:00.000Z',
+    };
+    expect(redactRecord(rec)).toEqual(rec);
+  });
+
+  it('redacts paths, e-mail addresses, free text and token-shaped strings', () => {
+    const out = redactRecord({
+      win: 'D:\\Source\\repo\\main.go',
+      posix: '/workspace/secret-name.go',
+      rel: 'pkg/main.go',
+      email: 'dev@example.com',
+      text: 'hello world',
+      token: 'A'.repeat(43),
+      b64: 'abcdEFGH1234abcdEFGH1234abcdEFGH1234abcdEFG',
+      canary: 'f'.repeat(48),
+    });
+    for (const v of Object.values(out)) expect(v).toBe(REDACTED);
+  });
+
+  it('hash keys accept only SHA-256 hex, also inside arrays', () => {
+    expect(redactRecord({ sha256: HASH, combined: 'b'.repeat(64), hashes: [HASH, 'c'.repeat(48), 'x'] })).toEqual({
+      sha256: HASH,
+      combined: 'b'.repeat(64),
+      hashes: [HASH, REDACTED, REDACTED],
+    });
+    expect(redactRecord({ other: HASH }).other).toBe(REDACTED);
+  });
+
+  it('recurses into objects, drops unsafe keys and undefined values, caps depth', () => {
+    const out = redactRecord({
+      settings: { 'files.autoSave': { effective: 'afterDelay', globalValue: undefined, workspaceValue: 1000 } },
+      'C:\\path key': 1,
+      deep: { a: { b: { c: { d: { e: { f: 1 } } } } } },
+      notFinite: Number.NaN,
+    });
+    expect(out.settings).toEqual({ 'files.autoSave': { effective: 'afterDelay', workspaceValue: 1000 } });
+    expect(out.droppedKeys).toBe(1);
+    expect(JSON.stringify(out.deep)).toContain(REDACTED);
+    expect(out.notFinite).toBeNull();
+  });
+
+  it('formats one JSON line with ts first', () => {
+    const line = formatLogLine({ type: 'mark', label: 'x' }, new Date('2026-11-02T00:00:00.000Z'));
+    expect(line.endsWith('\n')).toBe(true);
+    expect(Object.keys(JSON.parse(line))).toEqual(['ts', 'type', 'label']);
+    expect(JSON.parse(line).ts).toBe('2026-11-02T00:00:00.000Z');
+  });
+});

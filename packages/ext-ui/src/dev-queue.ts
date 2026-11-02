@@ -1,0 +1,410 @@
+// Dev harness step queue: parsing, validation and scripted prompt answers. Dev build only; no vscode.
+import { isEndSessionReason } from './notices.js';
+import { BUTTONS, INPUT_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId } from './prompt-ids.js';
+import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from './state-keys.js';
+
+// ---- globalState / SecretStorage keys of the harness (never secrets, except the documented canary) ----
+
+export const DEV_PREFIX = 'sbuild.dev/';
+export const PROGRESS_KEY = `${DEV_PREFIX}progress`;
+export const PENDING_KEY = `${DEV_PREFIX}pending`;
+export const DONE_KEY = `${DEV_PREFIX}done`;
+export const totpStepKey = (account: string) => `${DEV_PREFIX}totpStep/${account}`;
+/** SecretStorage; the dev-build-only canary exception of the plan. */
+export const CANARY_SECRET_KEY = `${DEV_PREFIX}canary`;
+
+// ---- queue -------------------------------------------------------------------------------------
+
+export type WindowKind = 'local' | 'container';
+export interface Position {
+  line: number;
+  character: number;
+}
+export type Condition =
+  | { kind: 'remoteName'; equals: WindowKind }
+  | { kind: 'stateCount'; family: StateFamily; count: number }
+  | { kind: 'wsEngineRunning' }
+  | { kind: 'command'; id: string };
+
+interface Common {
+  /** Scripted answers by prompt id, for this step only. */
+  answers?: Record<string, string>;
+  continueOnFail?: boolean;
+  /** Run only in this kind of window; elsewhere the harness waits for the next activation. */
+  window?: WindowKind;
+}
+
+export type Step = Common &
+  (
+    | { step: 'login'; account: string; server?: string; expectError?: string }
+    | { step: 'connect'; server: string; projectId: string }
+    | { step: 'startEditing'; account?: string; devImage?: 'go' | 'python'; server?: string; switchTimeoutMs?: number }
+    | { step: 'stopEditing'; switchTimeoutMs?: number }
+    | { step: 'closeWindow'; switchTimeoutMs?: number }
+    | { step: 'wait'; ms: number }
+    | { step: 'mark'; label: string }
+    | { step: 'writeFile'; path: string; content: string }
+    | { step: 'renameFile'; from: string; to: string }
+    | { step: 'deleteFile'; path: string; recursive?: boolean }
+    | { step: 'mkdir'; path: string }
+    | { step: 'hashWorkspace'; paths: string[] }
+    | {
+        step: 'languageCheck';
+        path: string;
+        completion?: Position;
+        definition?: Position;
+        diagnostics?: boolean;
+        tries?: number;
+        intervalMs?: number;
+      }
+    | { step: 'canaryWrite' }
+    | { step: 'cleanup' }
+    | { step: 'secretScan' }
+    | { step: 'probe' }
+    | { step: 'stateCheck' }
+    | { step: 'waitFor'; condition: Condition; timeoutMs: number; pollMs?: number }
+  );
+export type StepName = Step['step'];
+
+export interface Queue {
+  runId: string;
+  /** Answers to notification buttons outside any step (e.g. at activation); by prompt id. */
+  defaults: Record<string, string>;
+  steps: Step[];
+}
+
+/** `at` names the offending field (e.g. `steps.3.path`); it never carries a value. */
+export class QueueError extends Error {
+  constructor(readonly at: string) {
+    super(`invalid queue at ${at}`);
+    this.name = 'QueueError';
+  }
+}
+
+export const SAFE_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+const COMMAND_ID = /^[A-Za-z0-9._-]{1,128}$/;
+const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const MAX_MS = 60 * 60_000;
+const MAX_CONTENT = 1_000_000;
+
+/** Workspace-relative path with `/` separators, no `.`/`..`/empty segments. */
+export function isSafeRelPath(p: unknown): p is string {
+  if (typeof p !== 'string' || p.length === 0 || p.length > 4096) return false;
+  if (p.startsWith('/') || p.includes('\\') || p.includes('\0') || /^[A-Za-z]:/.test(p)) return false;
+  return p.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
+}
+
+type Obj = Record<string, unknown>;
+
+function isObj(v: unknown): v is Obj {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function allowKeys(o: Obj, at: string, keys: readonly string[]): void {
+  for (const k of Object.keys(o)) if (!keys.includes(k)) throw new QueueError(`${at}.${k}`);
+}
+
+function str(o: Obj, k: string, at: string, test: (v: string) => boolean = () => true): string {
+  const v = o[k];
+  if (typeof v !== 'string' || !test(v)) throw new QueueError(`${at}.${k}`);
+  return v;
+}
+
+function optStr(o: Obj, k: string, at: string, test?: (v: string) => boolean): string | undefined {
+  return o[k] === undefined ? undefined : str(o, k, at, test);
+}
+
+function int(o: Obj, k: string, at: string, min: number, max: number): number {
+  const v = o[k];
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) throw new QueueError(`${at}.${k}`);
+  return v;
+}
+
+function optInt(o: Obj, k: string, at: string, min: number, max: number): number | undefined {
+  return o[k] === undefined ? undefined : int(o, k, at, min, max);
+}
+
+function optBool(o: Obj, k: string, at: string): boolean | undefined {
+  const v = o[k];
+  if (v !== undefined && typeof v !== 'boolean') throw new QueueError(`${at}.${k}`);
+  return v;
+}
+
+function position(o: Obj, k: string, at: string): Position | undefined {
+  const v = o[k];
+  if (v === undefined) return undefined;
+  if (!isObj(v)) throw new QueueError(`${at}.${k}`);
+  allowKeys(v, `${at}.${k}`, ['line', 'character']);
+  return { line: int(v, 'line', `${at}.${k}`, 0, 1_000_000), character: int(v, 'character', `${at}.${k}`, 0, 1_000_000) };
+}
+
+const isUrlish = (v: string) => v.length > 0 && v.length <= 2048;
+const isUuidish = (v: string) => /^[0-9A-Fa-f-]{36}$/.test(v);
+const isDevImage = (v: string): v is 'go' | 'python' => v === 'go' || v === 'python';
+
+/** Button prompt choice ids plus `dismiss` (as if the notification were closed). */
+export function isChoice(id: ButtonPromptId, choice: string): boolean {
+  return choice === 'dismiss' || Object.hasOwn(BUTTONS[id], choice);
+}
+
+function answers(v: unknown, at: string, onlyButtons: boolean): Record<string, string> {
+  if (v === undefined) return {};
+  if (!isObj(v)) throw new QueueError(at);
+  const out: Record<string, string> = {};
+  for (const [id, value] of Object.entries(v)) {
+    const where = `${at}.${id}`;
+    if (typeof value !== 'string') throw new QueueError(where);
+    if (isButtonPrompt(id)) {
+      if (!isChoice(id, value)) throw new QueueError(where);
+    } else if (onlyButtons || (SECRET_INPUT_IDS as readonly string[]).includes(id)) {
+      throw new QueueError(where);
+    } else if (id === 'devImage') {
+      if (!isDevImage(value)) throw new QueueError(where);
+    } else if (id === 'server') {
+      if (!isUrlish(value)) throw new QueueError(where);
+    } else if (id === 'projectId') {
+      if (!isUuidish(value)) throw new QueueError(where);
+    } else if (!(INPUT_IDS as readonly string[]).includes(id) && !(PICK_IDS as readonly string[]).includes(id)) {
+      throw new QueueError(where);
+    }
+    out[id] = value;
+  }
+  return out;
+}
+
+export const STATE_FAMILIES = ['active', 'notice', 'detected', 'installAttempts', 'dev'] as const;
+export type StateFamily = (typeof STATE_FAMILIES)[number];
+
+function condition(v: unknown, at: string): Condition {
+  if (!isObj(v)) throw new QueueError(at);
+  switch (v.kind) {
+    case 'remoteName':
+      allowKeys(v, at, ['kind', 'equals']);
+      return { kind: 'remoteName', equals: str(v, 'equals', at, (x) => x === 'local' || x === 'container') as WindowKind };
+    case 'stateCount':
+      allowKeys(v, at, ['kind', 'family', 'count']);
+      return {
+        kind: 'stateCount',
+        family: str(v, 'family', at, (x) => (STATE_FAMILIES as readonly string[]).includes(x)) as StateFamily,
+        count: int(v, 'count', at, 0, 1_000_000),
+      };
+    case 'wsEngineRunning':
+      allowKeys(v, at, ['kind']);
+      return { kind: 'wsEngineRunning' };
+    case 'command':
+      allowKeys(v, at, ['kind', 'id']);
+      return { kind: 'command', id: str(v, 'id', at, (x) => COMMAND_ID.test(x)) };
+    default:
+      throw new QueueError(`${at}.kind`);
+  }
+}
+
+const COMMON = ['step', 'answers', 'continueOnFail', 'window'] as const;
+
+function parseStep(v: unknown, at: string): Step {
+  if (!isObj(v)) throw new QueueError(at);
+  const common: Common = {};
+  const a = answers(v.answers, `${at}.answers`, false);
+  if (Object.keys(a).length > 0) common.answers = a;
+  const cof = optBool(v, 'continueOnFail', at);
+  if (cof !== undefined) common.continueOnFail = cof;
+  const w = optStr(v, 'window', at, (x) => x === 'local' || x === 'container');
+  if (w !== undefined) common.window = w as WindowKind;
+  const keys = (...more: string[]) => allowKeys(v, at, [...COMMON, ...more]);
+  const switchTimeoutMs = () => optInt(v, 'switchTimeoutMs', at, 1_000, MAX_MS);
+  const drop = (o: Step): Step => {
+    const rec = o as unknown as Obj;
+    for (const k of Object.keys(rec)) if (rec[k] === undefined) delete rec[k];
+    return o;
+  };
+
+  switch (v.step) {
+    case 'login':
+      keys('account', 'server', 'expectError');
+      return drop({
+        ...common,
+        step: 'login',
+        account: str(v, 'account', at, (x) => SAFE_NAME.test(x)),
+        server: optStr(v, 'server', at, isUrlish),
+        expectError: optStr(v, 'expectError', at, (x) => ERROR_CODE.test(x)),
+      });
+    case 'connect':
+      keys('server', 'projectId');
+      return { ...common, step: 'connect', server: str(v, 'server', at, isUrlish), projectId: str(v, 'projectId', at, isUuidish) };
+    case 'startEditing':
+      keys('account', 'devImage', 'server', 'switchTimeoutMs');
+      return drop({
+        ...common,
+        step: 'startEditing',
+        account: optStr(v, 'account', at, (x) => SAFE_NAME.test(x)),
+        devImage: optStr(v, 'devImage', at, isDevImage) as 'go' | 'python' | undefined,
+        server: optStr(v, 'server', at, isUrlish),
+        switchTimeoutMs: switchTimeoutMs(),
+      });
+    case 'stopEditing':
+    case 'closeWindow':
+      keys('switchTimeoutMs');
+      return drop({ ...common, step: v.step, switchTimeoutMs: switchTimeoutMs() });
+    case 'wait':
+      keys('ms');
+      return { ...common, step: 'wait', ms: int(v, 'ms', at, 0, MAX_MS) };
+    case 'mark':
+      keys('label');
+      return { ...common, step: 'mark', label: str(v, 'label', at, (x) => SAFE_NAME.test(x)) };
+    case 'writeFile':
+      keys('path', 'content');
+      return {
+        ...common,
+        step: 'writeFile',
+        path: str(v, 'path', at, isSafeRelPath),
+        content: str(v, 'content', at, (x) => x.length <= MAX_CONTENT),
+      };
+    case 'renameFile':
+      keys('from', 'to');
+      return { ...common, step: 'renameFile', from: str(v, 'from', at, isSafeRelPath), to: str(v, 'to', at, isSafeRelPath) };
+    case 'deleteFile':
+      keys('path', 'recursive');
+      return drop({ ...common, step: 'deleteFile', path: str(v, 'path', at, isSafeRelPath), recursive: optBool(v, 'recursive', at) });
+    case 'mkdir':
+      keys('path');
+      return { ...common, step: 'mkdir', path: str(v, 'path', at, isSafeRelPath) };
+    case 'hashWorkspace': {
+      keys('paths');
+      const paths = v.paths;
+      if (!Array.isArray(paths) || paths.length === 0 || paths.length > 10_000 || !paths.every(isSafeRelPath)) {
+        throw new QueueError(`${at}.paths`);
+      }
+      return { ...common, step: 'hashWorkspace', paths: [...paths] };
+    }
+    case 'languageCheck':
+      keys('path', 'completion', 'definition', 'diagnostics', 'tries', 'intervalMs');
+      return drop({
+        ...common,
+        step: 'languageCheck',
+        path: str(v, 'path', at, isSafeRelPath),
+        completion: position(v, 'completion', at),
+        definition: position(v, 'definition', at),
+        diagnostics: optBool(v, 'diagnostics', at),
+        tries: optInt(v, 'tries', at, 1, 100),
+        intervalMs: optInt(v, 'intervalMs', at, 100, 60_000),
+      });
+    case 'canaryWrite':
+    case 'cleanup':
+    case 'secretScan':
+    case 'probe':
+    case 'stateCheck':
+      keys();
+      return { ...common, step: v.step };
+    case 'waitFor':
+      keys('condition', 'timeoutMs', 'pollMs');
+      return drop({
+        ...common,
+        step: 'waitFor',
+        condition: condition(v.condition, `${at}.condition`),
+        timeoutMs: int(v, 'timeoutMs', at, 0, MAX_MS),
+        pollMs: optInt(v, 'pollMs', at, 100, 60_000),
+      });
+    default:
+      throw new QueueError(`${at}.step`);
+  }
+}
+
+export function parseQueue(raw: unknown): Queue {
+  if (!isObj(raw)) throw new QueueError('root');
+  allowKeys(raw, 'root', ['runId', 'defaults', 'steps']);
+  const runId = str(raw, 'runId', 'root', (x) => SAFE_NAME.test(x));
+  const defaults = answers(raw.defaults, 'defaults', true);
+  if (!Array.isArray(raw.steps) || raw.steps.length > 10_000) throw new QueueError('steps');
+  return { runId, defaults, steps: raw.steps.map((s, i) => parseStep(s, `steps.${i}`)) };
+}
+
+// ---- answers -----------------------------------------------------------------------------------
+
+/** What the harness picks for a button prompt when neither the step nor the queue says. */
+export const BUILTIN_DEFAULTS: Readonly<Record<ButtonPromptId, string>> = {
+  detectNotice: 'later',
+  leftoverContainer: 'dismiss',
+  connected: 'dismiss',
+  notProtected: 'dismiss',
+  untitledModal: 'continue',
+};
+
+/** Step fields that double as prompt answers, then the step's own `answers`. */
+export function stepAnswers(step: Step): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (step.step === 'connect') {
+    out.server = step.server;
+    out.projectId = step.projectId;
+  } else if (step.step === 'startEditing') {
+    if (step.server !== undefined) out.server = step.server;
+    if (step.devImage !== undefined) out.devImage = step.devImage;
+  }
+  return { ...out, ...step.answers };
+}
+
+/** Step answer, else queue default, else built-in default. */
+export function lookupAnswer(
+  id: string,
+  step: Readonly<Record<string, string>> | undefined,
+  defaults: Readonly<Record<string, string>>,
+): string | undefined {
+  if (step !== undefined && Object.hasOwn(step, id)) return step[id];
+  if (Object.hasOwn(defaults, id)) return defaults[id];
+  if (Object.hasOwn(BUILTIN_DEFAULTS, id)) return BUILTIN_DEFAULTS[id as ButtonPromptId];
+  return undefined;
+}
+
+/** Label of the button to press, or undefined to dismiss. */
+export function buttonLabel(id: ButtonPromptId, choice: string | undefined): string | undefined {
+  if (choice === undefined || choice === 'dismiss') return undefined;
+  const labels = BUTTONS[id] as Readonly<Record<string, string>>;
+  return Object.hasOwn(labels, choice) ? labels[choice] : undefined;
+}
+
+// ---- accounts ----------------------------------------------------------------------------------
+
+export interface Account {
+  server: string;
+  email: string;
+  password: string;
+  totpSecret: string;
+}
+
+/** Throws an Error whose message never contains account values. */
+export function parseAccount(raw: unknown, name: string): Account {
+  if (!isObj(raw) || !SAFE_NAME.test(name) || !Object.hasOwn(raw, name)) throw new Error('account not found');
+  const a = raw[name];
+  if (!isObj(a)) throw new Error('account malformed');
+  const ok = (k: string) => typeof a[k] === 'string' && (a[k] as string).length > 0;
+  if (!ok('server') || !ok('email') || !ok('password') || !ok('totpSecret')) throw new Error('account malformed');
+  return { server: a.server as string, email: a.email as string, password: a.password as string, totpSecret: a.totpSecret as string };
+}
+
+// ---- globalState summaries ---------------------------------------------------------------------
+
+const FAMILY_PREFIX: Readonly<Record<StateFamily, string>> = {
+  active: activeKey(''),
+  notice: noticeKey(''),
+  detected: detectNoticeKey(''),
+  installAttempts: installAttemptsKey(''),
+  dev: DEV_PREFIX,
+};
+
+export function stateFamilyOf(key: string): StateFamily | undefined {
+  return STATE_FAMILIES.find((f) => key.startsWith(FAMILY_PREFIX[f]));
+}
+
+/** Count per family. Notice/detected keys embed clone paths, so callers only ever see counts. */
+export function countStateFamilies(keys: readonly string[]): Record<StateFamily, number> {
+  const counts = Object.fromEntries(STATE_FAMILIES.map((f) => [f, 0])) as Record<StateFamily, number>;
+  for (const key of keys) {
+    const f = stateFamilyOf(key);
+    if (f !== undefined) counts[f] += 1;
+  }
+  return counts;
+}
+
+/** Notice values are end reasons; anything else is reported as `other`. */
+export function noticeReasonValue(value: unknown): string {
+  return isEndSessionReason(value) ? value : 'other';
+}

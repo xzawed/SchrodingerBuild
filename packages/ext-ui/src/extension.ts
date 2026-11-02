@@ -3,13 +3,19 @@ import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER } from './container.js';
 import { ContainerWindow } from './container-window.js';
 import { activateLocalWindow, connect, logoutLocal, startEditing, stopEditingLocal } from './local-window.js';
+import { vscodePrompter, type Prompter } from './prompts.js';
 import { TokenStore } from './secrets.js';
+
+/** True only in the dev build (esbuild.mjs --dev); the default build drops the dev harness. */
+declare const __SBUILD_DEV__: boolean;
 
 export interface UiContext {
   ext: vscode.ExtensionContext;
   out: vscode.OutputChannel;
   status: vscode.StatusBarItem;
   tokens: TokenStore;
+  /** Input boxes, quick picks and notifications; the dev harness swaps in scripted answers. */
+  prompts: Prompter;
   /** Extension version; also the dev image tag. */
   version: string;
   resourcesDir: string;
@@ -26,6 +32,7 @@ export function activate(context: vscode.ExtensionContext): void {
     out,
     status,
     tokens: new TokenStore(context.secrets),
+    prompts: vscodePrompter,
     version: String(context.extension.packageJSON.version),
     resourcesDir: join(context.extensionPath, 'resources'),
     log: (message) => out.appendLine(`[${new Date().toISOString()}] ${message}`),
@@ -36,15 +43,18 @@ export function activate(context: vscode.ExtensionContext): void {
   const local = remote === undefined;
 
   const notHere = () =>
-    void vscode.window.showInformationMessage(
+    void ctx.prompts.message(
+      'notHere',
+      'info',
       containerWindow !== undefined ? 'SchrodingerBuild: 이미 편집 중입니다.' : 'SchrodingerBuild: 저장소를 연 로컬 창에서 실행하세요.',
+      undefined,
     );
   const guard = (fn: () => Promise<void>) => async () => {
     try {
       await fn();
     } catch (err) {
       ctx.log(`command failed: ${err instanceof Error ? err.name : 'error'}`);
-      void vscode.window.showErrorMessage('SchrodingerBuild: 명령을 실행하지 못했습니다. 출력 창을 확인하세요.');
+      void ctx.prompts.message('commandFailed', 'error', 'SchrodingerBuild: 명령을 실행하지 못했습니다. 출력 창을 확인하세요.', undefined);
     }
   };
 
@@ -68,8 +78,19 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
   );
 
-  if (containerWindow !== undefined) void containerWindow.start();
-  else if (local) void activateLocalWindow(ctx).catch(() => ctx.log('local window setup failed'));
+  const begin = () => {
+    if (containerWindow !== undefined) void containerWindow.start();
+    else if (local) void activateLocalWindow(ctx).catch(() => ctx.log('local window setup failed'));
+  };
+  if (__SBUILD_DEV__) {
+    // The harness must replace ctx.prompts before the window flows show their first prompt.
+    void import('./dev-harness.js')
+      .then((harness) => harness.installDevHarness(ctx))
+      .catch(() => ctx.log('dev harness failed to start'))
+      .finally(begin);
+  } else {
+    begin();
+  }
 }
 
 export function deactivate(): void {

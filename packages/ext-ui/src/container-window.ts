@@ -137,14 +137,19 @@ export class ContainerWindow {
     } catch (err) {
       if (this.ending !== undefined) return;
       this.ctx.log(`container window setup failed: ${errorName(err)}`);
-      void vscode.window.showErrorMessage('SchrodingerBuild: 편집을 시작하지 못했습니다. 로컬 창으로 돌아갑니다.');
+      void this.ctx.prompts.message(
+        'containerSetupFailed',
+        'error',
+        'SchrodingerBuild: 편집을 시작하지 못했습니다. 로컬 창으로 돌아갑니다.',
+        undefined,
+      );
       await this.end('workspace_lost');
     }
   }
 
   async requestStop(): Promise<void> {
     if (this.ending !== undefined) return;
-    if (!(await confirmStop())) return;
+    if (!(await confirmStop(this.ctx))) return;
     await this.end('stopped');
   }
 
@@ -252,7 +257,12 @@ export class ContainerWindow {
     }
     const attempts = Number(ctx.ext.globalState.get(installAttemptsKey(name)) ?? 0);
     if (attempts >= MAX_INSTALL_ATTEMPTS) {
-      void vscode.window.showErrorMessage('SchrodingerBuild: 컨테이너에 작업 공간 확장을 설치하지 못했습니다. 로컬 창으로 돌아갑니다.');
+      void ctx.prompts.message(
+        'workspaceInstallFailed',
+        'error',
+        'SchrodingerBuild: 컨테이너에 작업 공간 확장을 설치하지 못했습니다. 로컬 창으로 돌아갑니다.',
+        undefined,
+      );
       await this.end('workspace_lost');
       return false;
     }
@@ -286,7 +296,7 @@ export class ContainerWindow {
     try {
       await vscode.commands.executeCommand('workbench.extensions.installExtension', languageExtensionId(devImage));
     } catch {
-      void vscode.window.showWarningMessage('SchrodingerBuild: 언어 확장을 설치하지 못했습니다. 편집은 계속할 수 있습니다.');
+      this.languageExtensionFailed();
     }
   }
 
@@ -302,9 +312,18 @@ export class ContainerWindow {
     if (devImage !== undefined) {
       const lang = await execArgs(name, [cli, '--install-extension', languageExtensionId(devImage)]);
       if (lang.code !== 0) {
-        void vscode.window.showWarningMessage('SchrodingerBuild: 언어 확장을 설치하지 못했습니다. 편집은 계속할 수 있습니다.');
+        this.languageExtensionFailed();
       }
     }
+  }
+
+  private languageExtensionFailed(): void {
+    void this.ctx.prompts.message(
+      'languageExtensionFailed',
+      'warn',
+      'SchrodingerBuild: 언어 확장을 설치하지 못했습니다. 편집은 계속할 수 있습니다.',
+      undefined,
+    );
   }
 
   private async devImage(): Promise<DevImage | undefined> {

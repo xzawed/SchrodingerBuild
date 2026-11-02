@@ -1,0 +1,655 @@
+// Dev build only (esbuild.mjs --dev). Drives the sbuild-ui commands from a step queue and answers their
+// prompts from it, so Task 5 Step 6 and Task 6 can be measured without a person at the keyboard.
+// Active only when SBUILD_DEV_SCRIPT (queue JSON) and SBUILD_DEV_LOG (result JSONL) are set.
+// Logs carry step names, times, outcomes, counts and hashes only: never paths, contents, tokens, keys,
+// canary values, e-mail addresses, passwords or OTPs.
+import { createHash, randomBytes } from 'node:crypto';
+import { appendFile, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
+import { WS, WS_EXTENSION_ID, type PingResult } from '@sbuild/ext-protocol';
+import * as vscode from 'vscode';
+import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority } from './container.js';
+import { formatLogLine } from './dev-log.js';
+import {
+  CANARY_SECRET_KEY,
+  DEV_PREFIX,
+  DONE_KEY,
+  PENDING_KEY,
+  PROGRESS_KEY,
+  QueueError,
+  buttonLabel,
+  countStateFamilies,
+  lookupAnswer,
+  noticeReasonValue,
+  parseAccount,
+  parseQueue,
+  stateFamilyOf,
+  stepAnswers,
+  totpStepKey,
+  type Account,
+  type Condition,
+  type Queue,
+  type Step,
+  type WindowKind,
+} from './dev-queue.js';
+import type { UiContext } from './extension.js';
+import { localRoot } from './local-window.js';
+import { SECRET_INPUT_IDS, isButtonPrompt, type InputId, type MessageId, type PickId } from './prompt-ids.js';
+import type { Prompter, Severity } from './prompts.js';
+import { readSbuildConfig } from './repo.js';
+import { activeKey, parseActiveRecord } from './state-keys.js';
+import { base32Decode, hotp, planTotpStep } from './totp.js';
+
+const SBUILD_COMMANDS = ['sbuild.connect', 'sbuild.startEditing', 'sbuild.stopEditing', 'sbuild.logout'];
+const LANGUAGE_EXTENSIONS = ['golang.go', 'detachhead.basedpyright'];
+const DEFAULT_SWITCH_TIMEOUT_MS = 60_000;
+const WS_CALL_TIMEOUT_MS = 20_000;
+const SAFE_VERSION = /^[0-9A-Za-z.+-]{1,64}$/;
+const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+type Result = { ok: boolean } & Record<string, unknown>;
+interface Pending {
+  runId: string;
+  index: number;
+  step: string;
+  startedAt: number;
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
+const errorName = (err: unknown) => (err instanceof Error ? err.name : 'error');
+
+function errorFields(err: unknown): Record<string, unknown> {
+  if (err instanceof ApiError) {
+    return { error: 'ApiError', status: err.status, code: ERROR_CODE.test(err.code) ? err.code : 'UNKNOWN' };
+  }
+  if (err instanceof NetworkError) return { error: 'NetworkError' };
+  if (err instanceof QueueError) return { error: 'QueueError', at: err.at };
+  return { error: errorName(err) };
+}
+
+async function withTimeout<T>(p: Thenable<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve(p),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timed out')), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function kindText(kind: vscode.ExtensionKind | undefined): string {
+  if (kind === vscode.ExtensionKind.UI) return 'UI';
+  if (kind === vscode.ExtensionKind.Workspace) return 'Workspace';
+  return kind === undefined ? 'n/a' : String(kind);
+}
+
+function extensionInfo(id: string): Record<string, unknown> {
+  const ext = vscode.extensions.getExtension(id);
+  return ext === undefined ? { found: false } : { found: true, kind: kindText(ext.extensionKind), active: ext.isActive };
+}
+
+function settingValue(v: unknown): unknown {
+  return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === undefined ? v : 'non-scalar';
+}
+
+function inspectSetting(section: string, key: string): Record<string, unknown> {
+  const config = vscode.workspace.getConfiguration(section);
+  const i = config.inspect(key);
+  return {
+    effective: settingValue(config.get(key)),
+    defaultValue: settingValue(i?.defaultValue),
+    globalValue: settingValue(i?.globalValue),
+    workspaceValue: settingValue(i?.workspaceValue),
+    workspaceFolderValue: settingValue(i?.workspaceFolderValue),
+  };
+}
+
+class DevLog {
+  private chain: Promise<void> = Promise.resolve();
+  constructor(private readonly file: string) {}
+
+  write(record: Record<string, unknown>): Promise<void> {
+    const line = formatLogLine(record);
+    this.chain = this.chain.then(() => appendFile(this.file, line, 'utf8')).catch(() => {});
+    return this.chain;
+  }
+}
+
+class Harness {
+  private readonly window: WindowKind | 'other';
+  private current: { index: number; answers: Record<string, string>; account?: { name: string; value: Account } } | undefined;
+  private messages: Array<{ id: MessageId; severity: Severity }> = [];
+
+  constructor(
+    private readonly ctx: UiContext,
+    private readonly queue: Queue,
+    private readonly log: DevLog,
+  ) {
+    const remote = vscode.env.remoteName;
+    this.window = remote === undefined ? 'local' : remote === ATTACHED_CONTAINER ? 'container' : 'other';
+  }
+
+  // ---- prompts -----------------------------------------------------------------------------------
+
+  readonly prompter: Prompter = {
+    input: (id, _options) => this.answerInput(id),
+    pick: (id, items, _options) => this.answerPick(id, items),
+    message: (id, severity, _message, _options, ...items) => this.answerMessage(id, severity, items),
+  };
+
+  private answer(id: string): string | undefined {
+    return lookupAnswer(id, this.current?.answers, this.queue.defaults);
+  }
+
+  private async answerInput(id: InputId): Promise<string | undefined> {
+    let value: string | undefined;
+    try {
+      if ((SECRET_INPUT_IDS as readonly string[]).includes(id)) {
+        const account = this.current?.account;
+        if (account !== undefined) {
+          if (id === 'email') value = account.value.email;
+          else if (id === 'password') value = account.value.password;
+          else value = await this.nextOtp(account.name, account.value);
+        }
+      } else {
+        value = this.answer(id) ?? (id === 'server' ? this.current?.account?.value.server : undefined);
+      }
+    } catch (err) {
+      value = undefined;
+      void this.log.write({ type: 'prompt', kind: 'input', id, answered: false, ...errorFields(err) });
+      return undefined;
+    }
+    void this.log.write({ type: 'prompt', kind: 'input', id, answered: value !== undefined, index: this.current?.index });
+    return value;
+  }
+
+  private async answerPick<T extends vscode.QuickPickItem>(id: PickId, items: readonly T[]): Promise<T | undefined> {
+    const want = this.answer(id);
+    const item = want === undefined ? undefined : items.find((i) => i.label === want);
+    void this.log.write({ type: 'prompt', kind: 'pick', id, choice: item?.label, index: this.current?.index });
+    return item;
+  }
+
+  private async answerMessage(id: MessageId, severity: Severity, items: string[]): Promise<string | undefined> {
+    this.messages.push({ id, severity });
+    if (items.length === 0 || !isButtonPrompt(id)) {
+      void this.log.write({ type: 'prompt', kind: 'message', id, severity, index: this.current?.index });
+      return undefined;
+    }
+    const choice = this.answer(id) ?? 'dismiss';
+    const label = buttonLabel(id, choice);
+    const pressed = label !== undefined && items.includes(label) ? label : undefined;
+    void this.log.write({
+      type: 'prompt',
+      kind: 'message',
+      id,
+      severity,
+      choice: pressed === undefined ? 'dismiss' : choice,
+      index: this.current?.index,
+    });
+    return pressed;
+  }
+
+  // ---- accounts and OTP --------------------------------------------------------------------------
+
+  private async loadAccount(name: string): Promise<Account> {
+    const file = process.env.SBUILD_DEV_ACCOUNTS || join(tmpdir(), 'sbuild-e2e', 'accounts.json');
+    return parseAccount(JSON.parse(await readFile(file, 'utf8')), name);
+  }
+
+  /** A code for a time step after the last one this profile used for the account. */
+  private async nextOtp(name: string, account: Account): Promise<string> {
+    const key = totpStepKey(name);
+    const last = this.ctx.ext.globalState.get<unknown>(key);
+    const plan = planTotpStep(Date.now(), typeof last === 'number' ? last : undefined);
+    if (plan.waitMs > 0) {
+      void this.log.write({ type: 'totpWait', waitMs: plan.waitMs, index: this.current?.index });
+      await sleep(plan.waitMs + 100);
+    }
+    await this.ctx.ext.globalState.update(key, plan.step);
+    const secret = base32Decode(account.totpSecret);
+    try {
+      return hotp(secret, plan.step);
+    } finally {
+      secret.fill(0);
+    }
+  }
+
+  // ---- queue -------------------------------------------------------------------------------------
+
+  private get state() {
+    return this.ctx.ext.globalState;
+  }
+
+  private async setProgress(next: number): Promise<void> {
+    await this.state.update(PROGRESS_KEY, { runId: this.queue.runId, next });
+  }
+
+  private async finish(ok: boolean, failedAt?: number): Promise<void> {
+    await this.state.update(DONE_KEY, { runId: this.queue.runId, ok, failedAt });
+    await this.log.write({ type: 'queueDone', runId: this.queue.runId, ok, failedAt, window: this.window });
+  }
+
+  /** Steps after which this extension host is expected to go away (the window reloads or closes). */
+  private switches(step: Step): boolean {
+    if (step.step === 'startEditing') return this.window === 'local';
+    if (step.step === 'stopEditing') return this.window === 'container';
+    return step.step === 'closeWindow';
+  }
+
+  async run(): Promise<void> {
+    const { runId, steps } = this.queue;
+    await this.log.write({ type: 'activate', runId, window: this.window, trusted: vscode.workspace.isTrusted });
+    const done = this.state.get<{ runId?: unknown }>(DONE_KEY);
+    if (done?.runId === runId) {
+      await this.log.write({ type: 'alreadyDone', runId });
+      return;
+    }
+
+    const pending = this.state.get<Pending>(PENDING_KEY);
+    if (pending?.runId === runId) {
+      await this.state.update(PENDING_KEY, undefined);
+      await this.log.write({
+        type: 'step',
+        index: pending.index,
+        step: pending.step,
+        ok: true,
+        phase: 'resumed',
+        window: this.window,
+        elapsedMs: Date.now() - pending.startedAt,
+      });
+    }
+
+    const progress = this.state.get<{ runId?: unknown; next?: unknown }>(PROGRESS_KEY);
+    const start = progress?.runId === runId && typeof progress.next === 'number' ? progress.next : 0;
+    await this.log.write({ type: 'harness', runId, window: this.window, steps: steps.length, startAt: start });
+
+    for (let i = start; i < steps.length; i++) {
+      const step = steps[i];
+      if (step.window !== undefined && step.window !== this.window) {
+        await this.log.write({ type: 'waitingForWindow', index: i, step: step.step, want: step.window, window: this.window });
+        return;
+      }
+      const switching = this.switches(step);
+      const startedAt = Date.now();
+      if (switching) {
+        // Recorded before the window goes away, so the next activation does not run this step again.
+        await this.setProgress(i + 1);
+        const p: Pending = { runId, index: i, step: step.step, startedAt };
+        await this.state.update(PENDING_KEY, p);
+      }
+
+      this.messages = [];
+      this.current = { index: i, answers: stepAnswers(step) };
+      const t0 = performance.now();
+      let result: Result;
+      try {
+        result = await this.execute(step);
+      } catch (err) {
+        result = { ok: false, ...errorFields(err) };
+      }
+      const durationMs = Math.round(performance.now() - t0);
+      const messages = this.messages.map((m) => m.id);
+      this.current = undefined;
+
+      if (switching) {
+        if (result.ok) {
+          await this.log.write({ type: 'step', index: i, step: step.step, phase: 'switching', durationMs, messages });
+          const timeout = 'switchTimeoutMs' in step && step.switchTimeoutMs !== undefined ? step.switchTimeoutMs : DEFAULT_SWITCH_TIMEOUT_MS;
+          await sleep(timeout);
+          const still = this.state.get<Pending>(PENDING_KEY);
+          // Another extension host already resumed from this step.
+          if (still?.runId !== runId || still.startedAt !== startedAt) return;
+          result = { ok: false, error: 'NoWindowSwitch' };
+        }
+        await this.state.update(PENDING_KEY, undefined);
+      }
+
+      await this.log.write({ type: 'step', index: i, step: step.step, durationMs, messages, ...result });
+      if (!switching) await this.setProgress(i + 1);
+      if (!result.ok && step.continueOnFail !== true) {
+        await this.finish(false, i);
+        return;
+      }
+    }
+    await this.finish(true);
+  }
+
+  // ---- steps -------------------------------------------------------------------------------------
+
+  private errorShown(): boolean {
+    return this.messages.some((m) => m.severity === 'error');
+  }
+
+  private folder(): vscode.WorkspaceFolder | undefined {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    return folders.length === 1 ? folders[0] : undefined;
+  }
+
+  /** File steps only touch the container's tmpfs workspace; plaintext never goes to a host folder. */
+  private containerUri(rel: string): vscode.Uri {
+    const folder = this.folder();
+    if (this.window !== 'container' || folder === undefined || folder.uri.scheme !== 'vscode-remote') {
+      throw Object.assign(new Error('not in a container window'), { name: 'NotInContainerWindow' });
+    }
+    return vscode.Uri.joinPath(folder.uri, ...rel.split('/'));
+  }
+
+  private containerName(): string | undefined {
+    const folder = this.folder();
+    return this.window === 'container' && folder !== undefined ? containerNameFromAuthority(folder.uri.authority) : undefined;
+  }
+
+  private activeRecordHere() {
+    const name = this.containerName();
+    return name === undefined ? undefined : parseActiveRecord(this.state.get(activeKey(name)));
+  }
+
+  private async execute(step: Step): Promise<Result> {
+    switch (step.step) {
+      case 'login':
+        return this.login(step.account, step.server, step.expectError);
+      case 'connect':
+        return this.connect(step.projectId);
+      case 'startEditing':
+        return this.startEditing(step.account);
+      case 'stopEditing':
+        return this.stopEditing();
+      case 'closeWindow':
+        await vscode.commands.executeCommand('workbench.action.closeWindow');
+        return { ok: true };
+      case 'wait':
+        await sleep(step.ms);
+        return { ok: true, ms: step.ms };
+      case 'mark':
+        return { ok: true, label: step.label };
+      case 'writeFile': {
+        const data = Buffer.from(step.content, 'utf8');
+        await vscode.workspace.fs.writeFile(this.containerUri(step.path), data);
+        return { ok: true, bytes: data.length, sha256: sha256(data) };
+      }
+      case 'renameFile':
+        await vscode.workspace.fs.rename(this.containerUri(step.from), this.containerUri(step.to), { overwrite: false });
+        return { ok: true };
+      case 'deleteFile':
+        await vscode.workspace.fs.delete(this.containerUri(step.path), { recursive: step.recursive ?? false, useTrash: false });
+        return { ok: true };
+      case 'mkdir':
+        await vscode.workspace.fs.createDirectory(this.containerUri(step.path));
+        return { ok: true };
+      case 'hashWorkspace':
+        return this.hashWorkspace(step.paths);
+      case 'languageCheck':
+        return this.languageCheck(step);
+      case 'canaryWrite':
+        return this.canaryWrite();
+      case 'cleanup':
+        return this.cleanup();
+      case 'secretScan':
+        return { ok: false, error: 'NotImplemented' };
+      case 'probe':
+        return this.probe();
+      case 'stateCheck':
+        return this.stateCheck();
+      case 'waitFor':
+        return this.waitFor(step.condition, step.timeoutMs, step.pollMs ?? 1000);
+    }
+  }
+
+  private async login(name: string, server: string | undefined, expectError: string | undefined): Promise<Result> {
+    const account = await this.loadAccount(name);
+    const client = new ServerClient(server ?? account.server);
+    const otp = await this.nextOtp(name, account);
+    try {
+      const tokens = await client.login(account.email, account.password, otp);
+      // Login only; no edit session. Revoke the refresh token family right away.
+      await client.logout(tokens.refreshToken).catch(() => {});
+      return { ok: expectError === undefined, loggedIn: true };
+    } catch (err) {
+      const fields = errorFields(err);
+      return { ok: expectError !== undefined && fields.code === expectError, loggedIn: false, ...fields };
+    }
+  }
+
+  private async connect(projectId: string): Promise<Result> {
+    await vscode.commands.executeCommand('sbuild.connect');
+    const root = localRoot();
+    const config = root === undefined ? undefined : await readSbuildConfig(root).catch(() => undefined);
+    const configWritten = config?.projectId === projectId.toLowerCase();
+    return { ok: !this.errorShown() && configWritten, configWritten };
+  }
+
+  private async startEditing(accountName: string | undefined): Promise<Result> {
+    if (this.window !== 'local') return { ok: false, error: 'NotInLocalWindow' };
+    if (accountName !== undefined && this.current !== undefined) {
+      this.current.account = { name: accountName, value: await this.loadAccount(accountName) };
+    }
+    await vscode.commands.executeCommand('sbuild.startEditing');
+    const root = localRoot();
+    const config = root === undefined ? undefined : await readSbuildConfig(root).catch(() => undefined);
+    const name = config?.cloneId === undefined ? undefined : containerName(config.cloneId);
+    const recorded = name !== undefined && parseActiveRecord(this.state.get(activeKey(name))) !== undefined;
+    if (this.errorShown() || !recorded) return { ok: false, error: this.errorShown() ? 'ErrorShown' : 'NotStarted' };
+    return { ok: true };
+  }
+
+  private async stopEditing(): Promise<Result> {
+    await vscode.commands.executeCommand('sbuild.stopEditing');
+    if (this.window === 'container') {
+      // endSession drops the active record right before switching the window back.
+      return this.activeRecordHere() === undefined ? { ok: true } : { ok: false, error: 'NotStopped' };
+    }
+    return { ok: !this.errorShown() };
+  }
+
+  private async hashWorkspace(paths: string[]): Promise<Result> {
+    const hashes: string[] = [];
+    let missing = 0;
+    for (const rel of paths) {
+      try {
+        const data = await vscode.workspace.fs.readFile(this.containerUri(rel));
+        hashes.push(sha256(Buffer.concat([Buffer.from(rel, 'utf8'), Buffer.from([0]), Buffer.from(data)])));
+      } catch (err) {
+        if (errorName(err) === 'NotInContainerWindow') throw err;
+        missing += 1;
+      }
+    }
+    hashes.sort();
+    return { ok: true, files: hashes.length, missing, hashes, combined: sha256(hashes.join('\n')) };
+  }
+
+  private async languageCheck(step: Extract<Step, { step: 'languageCheck' }>): Promise<Result> {
+    const uri = this.containerUri(step.path);
+    const doc = await vscode.workspace.openTextDocument(uri);
+    await vscode.window.showTextDocument(doc, { preview: false });
+    const tries = step.tries ?? 12;
+    const intervalMs = step.intervalMs ?? 5_000;
+    const wantDiagnostics = step.diagnostics ?? false;
+    let completion: number | undefined;
+    let definition: number | undefined;
+    let errors = 0;
+    let sources: string[] = [];
+    let attempt = 0;
+    const t0 = performance.now();
+    for (attempt = 1; attempt <= tries; attempt++) {
+      if (step.completion !== undefined) {
+        const pos = new vscode.Position(step.completion.line, step.completion.character);
+        const list = await vscode.commands
+          .executeCommand<vscode.CompletionList | undefined>('vscode.executeCompletionItemProvider', uri, pos)
+          .then(undefined, () => undefined);
+        completion = list?.items.length ?? 0;
+      }
+      if (step.definition !== undefined) {
+        const pos = new vscode.Position(step.definition.line, step.definition.character);
+        const defs = await vscode.commands
+          .executeCommand<unknown[] | undefined>('vscode.executeDefinitionProvider', uri, pos)
+          .then(undefined, () => undefined);
+        definition = Array.isArray(defs) ? defs.length : 0;
+      }
+      const diags = vscode.languages.getDiagnostics(uri).filter((d) => d.severity === vscode.DiagnosticSeverity.Error);
+      errors = diags.length;
+      sources = [...new Set(diags.map((d) => d.source ?? 'n/a'))].sort();
+      const satisfied =
+        (completion === undefined || completion > 0) && (definition === undefined || definition > 0) && (!wantDiagnostics || errors > 0);
+      if (satisfied) break;
+      if (attempt < tries) await sleep(intervalMs);
+    }
+    const ok =
+      (completion === undefined || completion > 0) && (definition === undefined || definition > 0) && (!wantDiagnostics || errors > 0);
+    return {
+      ok,
+      tries: Math.min(attempt, tries),
+      elapsedMs: Math.round(performance.now() - t0),
+      completionItems: completion,
+      definitions: definition,
+      errorDiagnostics: errors,
+      sources,
+    };
+  }
+
+  private async canaryWrite(): Promise<Result> {
+    const name = randomBytes(24).toString('hex');
+    const content = randomBytes(24).toString('hex');
+    const uri = this.containerUri(name);
+    await this.ctx.ext.secrets.store(CANARY_SECRET_KEY, JSON.stringify({ name, content }));
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(content, 'utf8'));
+    return { ok: true };
+  }
+
+  private async cleanup(): Promise<Result> {
+    await this.ctx.ext.secrets.delete(CANARY_SECRET_KEY);
+    let removed = 0;
+    for (const key of this.state.keys()) {
+      if (!key.startsWith(DEV_PREFIX) || key === DONE_KEY) continue;
+      await this.state.update(key, undefined);
+      removed += 1;
+    }
+    const canaryLeft = (await this.ctx.ext.secrets.get(CANARY_SECRET_KEY)) !== undefined;
+    return { ok: !canaryLeft, removedKeys: removed, canaryLeft };
+  }
+
+  private async probe(): Promise<Result> {
+    const commands = await vscode.commands.getCommands(true);
+    const sbuildCommands = Object.fromEntries(SBUILD_COMMANDS.map((c) => [c, commands.includes(c)]));
+    const out: Result = {
+      ok: true,
+      window: this.window,
+      remoteName: vscode.env.remoteName ?? 'local',
+      uriScheme: vscode.env.uriScheme,
+      trusted: vscode.workspace.isTrusted,
+      sbuildCommands,
+      workspaceExtension: extensionInfo(WS_EXTENSION_ID),
+      languageExtensions: Object.fromEntries(LANGUAGE_EXTENSIONS.map((id) => [id, extensionInfo(id)])),
+      settings: {
+        'files.autoSave': inspectSetting('files', 'autoSave'),
+        'files.autoSaveDelay': inspectSetting('files', 'autoSaveDelay'),
+        'workbench.localHistory.enabled': inspectSetting('workbench.localHistory', 'enabled'),
+      },
+    };
+    if (this.window === 'container') {
+      out.wsCommands = { version: commands.includes(WS.version), ping: commands.includes(WS.ping) };
+      try {
+        const v = await withTimeout(vscode.commands.executeCommand<unknown>(WS.version), WS_CALL_TIMEOUT_MS);
+        out.wsVersion = typeof v === 'string' && SAFE_VERSION.test(v) ? v : 'n/a';
+      } catch (err) {
+        out.wsVersionError = errorName(err);
+      }
+      try {
+        out.wsPing = summarizePing(await withTimeout(vscode.commands.executeCommand<PingResult>(WS.ping), WS_CALL_TIMEOUT_MS));
+      } catch (err) {
+        out.wsPingError = errorName(err);
+      }
+    }
+    return out;
+  }
+
+  private async stateCheck(): Promise<Result> {
+    const keys = this.state.keys();
+    const counts = countStateFamilies(keys);
+    const noticeReasons = keys
+      .filter((k) => stateFamilyOf(k) === 'notice')
+      .map((k) => noticeReasonValue(this.state.get(k)))
+      .sort();
+    let tokenPresent: boolean | undefined;
+    try {
+      if (this.window === 'container') {
+        const record = this.activeRecordHere();
+        if (record !== undefined) tokenPresent = (await this.ctx.tokens.get(record.projectId, record.cloneId)) !== undefined;
+      } else {
+        const root = localRoot();
+        const config = root === undefined ? undefined : await readSbuildConfig(root);
+        if (config?.projectId !== undefined && config.cloneId !== undefined) {
+          tokenPresent = (await this.ctx.tokens.get(config.projectId, config.cloneId)) !== undefined;
+        }
+      }
+    } catch {
+      tokenPresent = undefined;
+    }
+    return { ok: true, window: this.window, counts, noticeReasons, tokenPresent };
+  }
+
+  private async conditionMet(c: Condition): Promise<boolean> {
+    switch (c.kind) {
+      case 'remoteName':
+        return this.window === c.equals;
+      case 'stateCount':
+        return countStateFamilies(this.state.keys())[c.family] === c.count;
+      case 'command':
+        return (await vscode.commands.getCommands(true)).includes(c.id);
+      case 'wsEngineRunning': {
+        if (!(await vscode.commands.getCommands(true)).includes(WS.ping)) return false;
+        const r = await withTimeout(vscode.commands.executeCommand<PingResult>(WS.ping), WS_CALL_TIMEOUT_MS).catch(() => undefined);
+        return r !== undefined && r.engineStopped === false;
+      }
+    }
+  }
+
+  private async waitFor(c: Condition, timeoutMs: number, pollMs: number): Promise<Result> {
+    const t0 = performance.now();
+    let polls = 0;
+    for (;;) {
+      polls += 1;
+      if (await this.conditionMet(c)) return { ok: true, condition: c.kind, polls, elapsedMs: Math.round(performance.now() - t0) };
+      if (performance.now() - t0 >= timeoutMs) {
+        return { ok: false, error: 'Timeout', condition: c.kind, polls, elapsedMs: Math.round(performance.now() - t0) };
+      }
+      await sleep(pollMs);
+    }
+  }
+}
+
+function summarizePing(r: PingResult | undefined): Record<string, unknown> {
+  if (r === undefined || typeof r !== 'object') return { answered: false };
+  return {
+    answered: true,
+    pendingVersions: Array.isArray(r.pendingVersions) ? r.pendingVersions.length : 'n/a',
+    issues: typeof r.issues === 'number' ? r.issues : 'n/a',
+    engineStopped: typeof r.engineStopped === 'boolean' ? r.engineStopped : 'n/a',
+  };
+}
+
+/** Installs the scripted prompter and starts the queue in the background. No-op without both env vars. */
+export async function installDevHarness(ctx: UiContext): Promise<void> {
+  const script = process.env.SBUILD_DEV_SCRIPT;
+  const logFile = process.env.SBUILD_DEV_LOG;
+  if (!script || !logFile) return;
+  const log = new DevLog(logFile);
+  let queue: Queue;
+  try {
+    queue = parseQueue(JSON.parse(await readFile(script, 'utf8')));
+  } catch (err) {
+    await log.write({ type: 'queueInvalid', ...errorFields(err) });
+    return;
+  }
+  const harness = new Harness(ctx, queue, log);
+  ctx.prompts = harness.prompter;
+  ctx.log('dev harness active');
+  void harness.run().catch((err) => log.write({ type: 'harnessFailed', ...errorFields(err) }));
+}

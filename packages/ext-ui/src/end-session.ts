@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { removeContainer } from './docker.js';
 import type { UiContext } from './extension.js';
 import type { EndSessionReason } from './notices.js';
+import { BUTTONS } from './prompt-ids.js';
 import { activeKey, installAttemptsKey, noticeKey, type ActiveRecord } from './state-keys.js';
 
 const WS_STOP_TIMEOUT_MS = 15_000;
@@ -42,15 +43,17 @@ export function untitledEditorCount(): number {
  * For `stopped`: asks before untitled editors are thrown away. Cancelling leaves the session running.
  * Runs before the loops stop, so a slow answer does not starve the container's liveness.
  */
-export async function confirmStop(): Promise<boolean> {
+export async function confirmStop(ctx: UiContext): Promise<boolean> {
   const n = untitledEditorCount();
   if (n === 0) return true;
-  const choice = await vscode.window.showWarningMessage(
+  const choice = await ctx.prompts.message(
+    'untitledModal',
+    'warn',
     `SchrodingerBuild: 제목 없는 편집기 ${n}개는 저장되지 않습니다.`,
     { modal: true },
-    '계속',
+    BUTTONS.untitledModal.continue,
   );
-  return choice === '계속';
+  return choice === BUTTONS.untitledModal.continue;
 }
 
 /** Closes every dirty editor without saving, so no hot exit backup is left once the window switches. */
