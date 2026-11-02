@@ -128,6 +128,8 @@ export function machineSettings(): Record<string, unknown> {
     'workbench.localHistory.enabled': false,
     'go.toolsManagement.checkForUpdates': 'off',
     'go.toolsManagement.autoUpdate': false,
+    // The default (fromEnvironment) asks ms-python.python for the interpreter and fails activation without it.
+    'basedpyright.importStrategy': 'useBundled',
   };
 }
 

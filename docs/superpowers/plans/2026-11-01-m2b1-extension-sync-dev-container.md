@@ -884,7 +884,8 @@
 - **`machineSettings()`:**
   ```json
   { "files.autoSave": "afterDelay", "files.autoSaveDelay": 1000, "workbench.localHistory.enabled": false,
-    "go.toolsManagement.checkForUpdates": "off", "go.toolsManagement.autoUpdate": false }
+    "go.toolsManagement.checkForUpdates": "off", "go.toolsManagement.autoUpdate": false,
+    "basedpyright.importStrategy": "useBundled" }
   ```
   - 창을 연결하기 전에 `docker exec -i <c> sh -c 'mkdir -p <serverDir>/data/Machine && cat > <serverDir>/data/Machine/settings.json'`의 표준입력으로 쓴다.
   - 이 위치는 tmpfs이고 `/workspace` 밖이라 프로젝트 파일과 섞이지 않는다(설계 7장의 구현자 재량).
