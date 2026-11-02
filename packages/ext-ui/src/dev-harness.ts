@@ -6,12 +6,24 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
 import { WS, WS_EXTENSION_ID, type PingResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority } from './container.js';
 import { formatLogLine } from './dev-log.js';
+import {
+  bytesNeedles,
+  scanCommand,
+  scanGit,
+  scanPath,
+  textNeedles,
+  tokenNeedles,
+  uniqueNeedles,
+  wipeNeedles,
+  type Needle,
+  type TargetResult,
+} from './dev-scan.js';
 import {
   CANARY_SECRET_KEY,
   DEV_PREFIX,
@@ -47,6 +59,9 @@ const SBUILD_COMMANDS = ['sbuild.connect', 'sbuild.startEditing', 'sbuild.stopEd
 const LANGUAGE_EXTENSIONS = ['golang.go', 'detachhead.basedpyright'];
 const DEFAULT_SWITCH_TIMEOUT_MS = 60_000;
 const WS_CALL_TIMEOUT_MS = 20_000;
+const DEFAULT_SCAN_TIMEOUT_MS = 15 * 60_000;
+/** Older key versions fetched for `secretScan`, on top of `currentKeys`; keeps within the 10/min edit session limit. */
+const SCAN_OLDER_KEY_VERSIONS = 5;
 const SAFE_VERSION = /^[0-9A-Za-z.+-]{1,64}$/;
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
@@ -127,6 +142,7 @@ class Harness {
   private readonly window: WindowKind | 'other';
   private current: { index: number; answers: Record<string, string>; account?: { name: string; value: Account } } | undefined;
   private messages: Array<{ id: MessageId; severity: Severity }> = [];
+  private workspaceStarted = false;
 
   constructor(
     private readonly ctx: UiContext,
@@ -135,6 +151,10 @@ class Harness {
   ) {
     const remote = vscode.env.remoteName;
     this.window = remote === undefined ? 'local' : remote === ATTACHED_CONTAINER ? 'container' : 'other';
+  }
+
+  markWorkspaceStarted(): void {
+    this.workspaceStarted = true;
   }
 
   // ---- prompts -----------------------------------------------------------------------------------
@@ -400,7 +420,7 @@ class Harness {
       case 'cleanup':
         return this.cleanup();
       case 'secretScan':
-        return { ok: false, error: 'NotImplemented' };
+        return this.secretScan(step);
       case 'probe':
         return this.probe();
       case 'stateCheck':
@@ -542,6 +562,82 @@ class Harness {
     return { ok: !canaryLeft, removedKeys: removed, canaryLeft };
   }
 
+  /** Secret values to search for. Keys are fetched again with this window's edit session token and wiped after. */
+  private async scanNeedles(values: readonly string[]): Promise<{ needles: Needle[]; summary: Record<string, unknown> } | { error: string }> {
+    const needles: Needle[] = [];
+    const summary: Record<string, unknown> = {};
+    if (values.includes('canary')) {
+      const raw = await this.ctx.ext.secrets.get(CANARY_SECRET_KEY);
+      let canary: { name?: unknown; content?: unknown } | undefined;
+      try {
+        canary = raw === undefined ? undefined : (JSON.parse(raw) as typeof canary);
+      } catch {
+        canary = undefined;
+      }
+      if (typeof canary?.name !== 'string' || typeof canary.content !== 'string') return { error: 'NoCanary' };
+      needles.push(...textNeedles('canary', canary.name), ...textNeedles('canary', canary.content));
+      summary.canary = true;
+    }
+    if (values.includes('session')) {
+      const record = this.activeRecordHere();
+      const token = record === undefined ? undefined : await this.ctx.tokens.get(record.projectId, record.cloneId);
+      if (record === undefined || token === undefined) {
+        wipeNeedles(needles);
+        return { error: 'NoSession' };
+      }
+      needles.push(...tokenNeedles('token', token));
+      const client = new ServerClient(record.server);
+      const current = await client.currentKeys(token);
+      const keys = [current.dek.key, current.nameKey];
+      let olderFailed = 0;
+      for (let v = Math.max(1, current.dek.version - SCAN_OLDER_KEY_VERSIONS); v < current.dek.version; v++) {
+        try {
+          keys.push((await client.keyVersion(token, v)).key);
+        } catch {
+          olderFailed += 1;
+        }
+      }
+      for (const key of keys) {
+        needles.push(...bytesNeedles('key', key));
+        key.fill(0);
+      }
+      Object.assign(summary, { token: true, activeVersion: current.dek.version, keys: keys.length, olderKeyFetchFailed: olderFailed });
+    }
+    return { needles: uniqueNeedles(needles), summary };
+  }
+
+  private async secretScan(step: Extract<Step, { step: 'secretScan' }>): Promise<Result> {
+    const prepared = await this.scanNeedles(step.values);
+    if ('error' in prepared) return { ok: false, error: prepared.error };
+    const { needles, summary } = prepared;
+    const timeoutMs = step.timeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS;
+    // globalStorageUri is <user data dir>/User/globalStorage/<extension id>.
+    const userDataDir = dirname(dirname(dirname(this.ctx.ext.globalStorageUri.fsPath)));
+    const container = this.containerName();
+    const targets: Array<{ label: string; elapsedMs: number } & TargetResult> = [];
+    try {
+      for (const t of step.targets) {
+        const t0 = performance.now();
+        let r: TargetResult;
+        if (t.kind === 'path') r = await scanPath(t.path, needles);
+        else if (t.kind === 'git') r = await scanGit(t.path, needles, timeoutMs);
+        else if (t.kind === 'profile') r = await scanPath(join(userDataDir, ...t.dir.split('/')), needles);
+        else if (container === undefined && t.argv.some((a) => a.includes('{container}'))) {
+          r = { bytes: 0, error: 'NoContainer', hits: { canary: 0, token: 0, key: 0 } };
+        } else {
+          const argv = t.argv.map((a) => a.split('{container}').join(container ?? ''));
+          r = await scanCommand(argv, needles, { cwd: t.cwd, timeoutMs });
+        }
+        targets.push({ label: t.label, ...r, elapsedMs: Math.round(performance.now() - t0) });
+      }
+    } finally {
+      wipeNeedles(needles);
+    }
+    const totalHits = targets.reduce((n, t) => n + t.hits.canary + t.hits.token + t.hits.key, 0);
+    const failedTargets = targets.filter((t) => t.error !== undefined).length;
+    return { ok: totalHits === 0 && failedTargets === 0, needles: needles.length, ...summary, totalHits, failedTargets, targets };
+  }
+
   private async probe(): Promise<Result> {
     const commands = await vscode.commands.getCommands(true);
     const sbuildCommands = Object.fromEntries(SBUILD_COMMANDS.map((c) => [c, commands.includes(c)]));
@@ -617,6 +713,8 @@ class Harness {
       case 'command':
         return (await vscode.commands.getCommands(true)).includes(c.id);
       case 'wsEngineRunning': {
+        // The engine answers "not stopped" while WS.start is still loading; wait for WS.start itself.
+        if (!this.workspaceStarted) return false;
         if (!(await vscode.commands.getCommands(true)).includes(WS.ping)) return false;
         const r = await withTimeout(vscode.commands.executeCommand<PingResult>(WS.ping), WS_CALL_TIMEOUT_MS).catch(() => undefined);
         return r !== undefined && r.engineStopped === false;
@@ -663,6 +761,7 @@ export async function installDevHarness(ctx: UiContext): Promise<void> {
   }
   const harness = new Harness(ctx, queue, log);
   ctx.prompts = harness.prompter;
+  ctx.onWorkspaceStarted = () => harness.markWorkspaceStarted();
   ctx.log('dev harness active');
   void harness.run().catch((err) => log.write({ type: 'harnessFailed', ...errorFields(err) }));
 }

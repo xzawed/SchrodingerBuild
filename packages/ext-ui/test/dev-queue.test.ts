@@ -87,7 +87,7 @@ describe('parseQueue', () => {
         { step: 'languageCheck', path: 'main.go', completion: { line: 3, character: 5 }, definition: { line: 4, character: 2 }, diagnostics: true },
         { step: 'canaryWrite' },
         { step: 'cleanup' },
-        { step: 'secretScan' },
+        { step: 'secretScan', values: ['canary'], targets: [{ kind: 'git', label: 'bare', path: 'C:\\e2e\\bare.git' }] },
         { step: 'waitFor', condition: { kind: 'stateCount', family: 'active', count: 0 }, timeoutMs: 1000 },
         { step: 'waitFor', condition: { kind: 'remoteName', equals: 'local' }, timeoutMs: 1000 },
         { step: 'waitFor', condition: { kind: 'command', id: 'sbuild.ws.ping' }, timeoutMs: 1000 },
@@ -114,6 +114,56 @@ describe('parseQueue', () => {
       }
     })();
     expect(err?.message).not.toContain('secret');
+  });
+
+  it('parses secretScan targets and rejects relative paths, unknown profile folders and duplicate labels', () => {
+    const q = parseQueue({
+      runId: 'scan',
+      steps: [
+        {
+          step: 'secretScan',
+          window: 'container',
+          values: ['canary', 'session', 'canary'],
+          timeoutMs: 60000,
+          targets: [
+            { kind: 'path', label: 'cloneA', path: 'C:\\e2e\\a' },
+            { kind: 'profile', label: 'globalStorage', dir: 'User/globalStorage' },
+            { kind: 'command', label: 'inspect', argv: ['docker', 'inspect', '{container}'] },
+            { kind: 'command', label: 'audit', argv: ['docker', 'exec', 'pg', 'psql'], cwd: 'D:\\repo' },
+          ],
+        },
+      ],
+    });
+    expect(q.steps[0]).toEqual({
+      step: 'secretScan',
+      window: 'container',
+      values: ['canary', 'session'],
+      timeoutMs: 60000,
+      targets: [
+        { kind: 'path', label: 'cloneA', path: 'C:\\e2e\\a' },
+        { kind: 'profile', label: 'globalStorage', dir: 'User/globalStorage' },
+        { kind: 'command', label: 'inspect', argv: ['docker', 'inspect', '{container}'] },
+        { kind: 'command', label: 'audit', argv: ['docker', 'exec', 'pg', 'psql'], cwd: 'D:\\repo' },
+      ],
+    });
+    const scan = (s: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [{ step: 'secretScan', values: ['canary'], ...s }] }));
+    expect(scan({ targets: [{ kind: 'path', label: 'a', path: 'relative\\dir' }] })).toBe('steps.0.targets.0.path');
+    expect(scan({ targets: [{ kind: 'profile', label: 'a', dir: 'User' }] })).toBe('steps.0.targets.0.dir');
+    expect(scan({ targets: [{ kind: 'command', label: 'a', argv: [] }] })).toBe('steps.0.targets.0.argv');
+    expect(scan({ targets: [{ kind: 'path', label: 'bad label', path: 'C:\\a' }] })).toBe('steps.0.targets.0.label');
+    expect(scan({ targets: [] })).toBe('steps.0.targets');
+    expect(
+      scan({
+        targets: [
+          { kind: 'path', label: 'a', path: 'C:\\a' },
+          { kind: 'path', label: 'a', path: 'C:\\b' },
+        ],
+      }),
+    ).toBe('steps.0.targets');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'secretScan', values: ['other'], targets: [] }] }))).toBe('steps.0.values');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'secretScan', targets: [{ kind: 'path', label: 'a', path: 'C:\\a' }] }] }))).toBe(
+      'steps.0.values',
+    );
   });
 
   it('refuses secret answers in the queue: e-mail, password and OTP come from the accounts file', () => {

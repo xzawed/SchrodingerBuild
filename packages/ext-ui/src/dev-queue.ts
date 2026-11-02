@@ -26,6 +26,20 @@ export type Condition =
   | { kind: 'wsEngineRunning' }
   | { kind: 'command'; id: string };
 
+/** `canary`: the SecretStorage canary. `session`: this container window's edit session token and its keys. */
+export type ScanValue = 'canary' | 'session';
+export const PROFILE_DIRS = ['logs', 'User/globalStorage', 'User/workspaceStorage'] as const;
+export type ProfileDir = (typeof PROFILE_DIRS)[number];
+/**
+ * Labels are logged; paths, argv and cwd are not. In `command` argv, `{container}` becomes this
+ * window's container name.
+ */
+export type ScanTarget =
+  | { kind: 'path'; label: string; path: string }
+  | { kind: 'git'; label: string; path: string }
+  | { kind: 'profile'; label: string; dir: ProfileDir }
+  | { kind: 'command'; label: string; argv: string[]; cwd?: string };
+
 interface Common {
   /** Scripted answers by prompt id, for this step only. */
   answers?: Record<string, string>;
@@ -60,7 +74,7 @@ export type Step = Common &
       }
     | { step: 'canaryWrite' }
     | { step: 'cleanup' }
-    | { step: 'secretScan' }
+    | { step: 'secretScan'; values: ScanValue[]; targets: ScanTarget[]; timeoutMs?: number }
     | { step: 'probe' }
     | { step: 'stateCheck' }
     | { step: 'waitFor'; condition: Condition; timeoutMs: number; pollMs?: number }
@@ -200,6 +214,47 @@ function condition(v: unknown, at: string): Condition {
   }
 }
 
+const isAbsPath = (v: string) => v.length > 0 && v.length <= 4096 && !v.includes('\0') && (/^[A-Za-z]:[\\/]/.test(v) || v.startsWith('/') || v.startsWith('\\\\'));
+const isArg = (v: string) => v.length > 0 && v.length <= 4096 && !v.includes('\0');
+
+function scanTarget(v: unknown, at: string): ScanTarget {
+  if (!isObj(v)) throw new QueueError(at);
+  const label = str(v, 'label', at, (x) => SAFE_NAME.test(x));
+  switch (v.kind) {
+    case 'path':
+    case 'git':
+      allowKeys(v, at, ['kind', 'label', 'path']);
+      return { kind: v.kind, label, path: str(v, 'path', at, isAbsPath) };
+    case 'profile':
+      allowKeys(v, at, ['kind', 'label', 'dir']);
+      return { kind: 'profile', label, dir: str(v, 'dir', at, (x) => (PROFILE_DIRS as readonly string[]).includes(x)) as ProfileDir };
+    case 'command': {
+      allowKeys(v, at, ['kind', 'label', 'argv', 'cwd']);
+      const argv = v.argv;
+      if (!Array.isArray(argv) || argv.length === 0 || argv.length > 64 || !argv.every((x) => typeof x === 'string' && isArg(x))) {
+        throw new QueueError(`${at}.argv`);
+      }
+      const cwd = optStr(v, 'cwd', at, isAbsPath);
+      return cwd === undefined ? { kind: 'command', label, argv: [...argv] } : { kind: 'command', label, argv: [...argv], cwd };
+    }
+    default:
+      throw new QueueError(`${at}.kind`);
+  }
+}
+
+function scanStep(v: Obj, at: string): { values: ScanValue[]; targets: ScanTarget[]; timeoutMs?: number } {
+  const values = v.values;
+  if (!Array.isArray(values) || values.length === 0 || !values.every((x) => x === 'canary' || x === 'session')) {
+    throw new QueueError(`${at}.values`);
+  }
+  const targets = v.targets;
+  if (!Array.isArray(targets) || targets.length === 0 || targets.length > 100) throw new QueueError(`${at}.targets`);
+  const parsed = targets.map((t, i) => scanTarget(t, `${at}.targets.${i}`));
+  if (new Set(parsed.map((t) => t.label)).size !== parsed.length) throw new QueueError(`${at}.targets`);
+  const timeoutMs = optInt(v, 'timeoutMs', at, 1_000, MAX_MS);
+  return { values: [...new Set(values as ScanValue[])], targets: parsed, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
+}
+
 const COMMON = ['step', 'answers', 'continueOnFail', 'window'] as const;
 
 function parseStep(v: unknown, at: string): Step {
@@ -292,9 +347,11 @@ function parseStep(v: unknown, at: string): Step {
         tries: optInt(v, 'tries', at, 1, 100),
         intervalMs: optInt(v, 'intervalMs', at, 100, 60_000),
       });
+    case 'secretScan':
+      keys('values', 'targets', 'timeoutMs');
+      return { ...common, step: 'secretScan', ...scanStep(v, at) };
     case 'canaryWrite':
     case 'cleanup':
-    case 'secretScan':
     case 'probe':
     case 'stateCheck':
       keys();

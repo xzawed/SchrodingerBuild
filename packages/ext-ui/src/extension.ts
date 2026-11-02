@@ -22,6 +22,8 @@ export interface UiContext {
   resourcesDir: string;
   /** Output channel line. Never secrets, plaintext names or contents. */
   log(message: string): void;
+  /** Dev harness hook: `WS.start` resolved in this window. */
+  onWorkspaceStarted?: () => void;
 }
 
 export function activate(context: vscode.ExtensionContext): void {

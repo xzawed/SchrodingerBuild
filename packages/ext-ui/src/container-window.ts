@@ -567,6 +567,7 @@ export class ContainerWindow {
       this.ctx.log(
         `WS.start done in ${elapsedMs(startedAt)} ms: files=${countText(result?.files)} pendingVersions=${pending} issues=${countText(result?.issues)}`,
       );
+      this.ctx.onWorkspaceStarted?.();
     } catch (err) {
       this.ctx.log(`WS.start failed after ${elapsedMs(startedAt)} ms: ${errorName(err)}`);
       throw err;
