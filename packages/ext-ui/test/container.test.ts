@@ -1,8 +1,10 @@
 import { expect, test } from 'vitest';
 import {
   attachedContainerUri,
+  containerCheckVerdict,
   containerName,
   containerNameFromAuthority,
+  containersExtensionId,
   editorKind,
   imageTag,
   machineSettings,
@@ -90,6 +92,18 @@ test('editorKind and serverDir', () => {
   expect(serverDir('code')).toBe('/root/.vscode-server');
   expect(imageTag('go', '0.1.0')).toBe('sbuild-dev-go:0.1.0');
   expect(imageTag('python', '0.1.0')).toBe('sbuild-dev-python:0.1.0');
+});
+
+test('containersExtensionId maps each editor to its attached-container extension', () => {
+  expect(containersExtensionId(editorKind('cursor'))).toBe('anysphere.remote-containers');
+  expect(containersExtensionId(editorKind('vscode'))).toBe('ms-vscode-remote.remote-containers');
+  expect(containersExtensionId(editorKind('vscode-insiders'))).toBe('ms-vscode-remote.remote-containers');
+});
+
+test('containerCheckVerdict ends only on a definite "not running"', () => {
+  expect(containerCheckVerdict(true)).toBe('alive');
+  expect(containerCheckVerdict(false)).toBe('gone');
+  expect(containerCheckVerdict(undefined)).toBe('unknown');
 });
 
 test('machineSettings has the three autosave values from design 7', () => {

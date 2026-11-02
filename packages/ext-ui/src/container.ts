@@ -11,6 +11,17 @@ export function editorKind(uriScheme: string): EditorKind {
   return uriScheme === 'cursor' ? 'cursor' : 'code';
 }
 
+/** The editor's extension that resolves `attached-container` windows. Neither editor ships it built in. */
+export function containersExtensionId(k: EditorKind): string {
+  return k === 'cursor' ? 'anysphere.remote-containers' : 'ms-vscode-remote.remote-containers';
+}
+
+/** What one periodic container check means: only a definite "not running" ends the session. */
+export function containerCheckVerdict(running: boolean | undefined): 'alive' | 'gone' | 'unknown' {
+  if (running === undefined) return 'unknown';
+  return running ? 'alive' : 'gone';
+}
+
 export function serverDir(k: EditorKind): string {
   return k === 'cursor' ? '/root/.cursor-server' : '/root/.vscode-server';
 }

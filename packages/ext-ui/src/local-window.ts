@@ -7,6 +7,7 @@ import {
   UnsupportedRepoPathError,
   attachedContainerUri,
   containerName,
+  containersExtensionId,
   editorKind,
   imageTag,
   machineSettings,
@@ -313,6 +314,14 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
     void error(ctx, 'badProjectId', 'git 설정의 프로젝트 ID가 UUID 형식이 아닙니다. "보호된 프로젝트에 연결"로 다시 설정하세요.');
     return;
   }
+  // Without it the container window cannot open; check before any prompt, git config write or login.
+  const kind = editorKind(vscode.env.uriScheme);
+  const containersExt = containersExtensionId(kind);
+  if (vscode.extensions.getExtension(containersExt) === undefined) {
+    ctx.log(`container extension ${containersExt} is not installed or not enabled`);
+    void error(ctx, 'containersExtensionMissing', `컨테이너 연결 확장(${containersExt})이 설치되어 있지 않거나 꺼져 있습니다. 설치하거나 켠 뒤 다시 시도하세요.`);
+    return;
+  }
 
   // 2. Settings
   let config;
@@ -327,7 +336,6 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
   const cloneId = config.cloneId !== undefined && isCloneId(config.cloneId) ? config.cloneId : randomUUID();
   const devImage = config.devImage ?? (await pickDevImage(ctx));
   if (devImage === undefined) return;
-  const kind = editorKind(vscode.env.uriScheme);
   const name = containerName(cloneId);
   // A folder copied together with .git shares the clone ID; do not take over the other folder's container.
   const other = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)));
