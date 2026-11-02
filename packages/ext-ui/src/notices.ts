@@ -37,13 +37,21 @@ const CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 const FRAME = /^\s*at\s+(?:async\s+)?([\w$.<>]+)\s+\(/;
 
+/** `err.name` when it is a plain identifier; editor errors give no guarantee about it. */
+export function safeErrorName(err: unknown): string {
+  if (!(err instanceof Error)) return 'error';
+  return /^\w{1,64}$/.test(err.name) ? err.name : 'Error';
+}
+
 /** Error name plus the calling function names of the first stack frames. Messages and paths may carry secrets or plaintext names; neither is kept. */
 export function failureSummary(err: unknown, maxFrames = 6): string {
   if (!(err instanceof Error)) return 'error';
-  const name = /^\w{1,64}$/.test(err.name) ? err.name : 'Error';
+  const name = safeErrorName(err);
+  // The stack starts with "<name>: <message>"; a message line could look like a frame.
+  const headerLines = err.message.split('\n').length;
   const frames = (err.stack ?? '')
     .split('\n')
-    .slice(1)
+    .slice(headerLines)
     .map((line) => FRAME.exec(line)?.[1] ?? (/^\s*at\s/.test(line) ? '?' : undefined))
     .filter((frame): frame is string => frame !== undefined)
     .slice(0, maxFrames);

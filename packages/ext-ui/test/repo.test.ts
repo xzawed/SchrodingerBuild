@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { HEADER_LENGTH, MAGIC, encryptFile } from '@sbuild/crypto';
-import { detectProtectedRepo, readSbuildConfig, writeSbuildConfig } from '../src/repo.js';
+import { detectProtectedRepo, gitExitCode, readSbuildConfig, writeSbuildConfig } from '../src/repo.js';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const OTHER = 'fedcba98-7654-4321-8fed-cba987654321';
@@ -73,6 +73,17 @@ test('unchanged values are not written again; a write that keeps failing rejects
   await expect(writeSbuildConfig(dir, { ...config, devImage: 'python' })).rejects.toThrow();
   expect(Date.now() - started).toBeGreaterThanOrEqual(1800);
   expect(gitGet(dir, 'sbuild.devImage')).toBe('go');
+}, GIT_TIMEOUT_MS);
+
+test('a write that cannot succeed by waiting fails without the retries', async () => {
+  const dir = await gitRepo();
+  // Two values for one key: `git config <key> <value>` refuses with exit 5.
+  execFileSync('git', ['-C', dir, 'config', '--local', '--add', 'sbuild.devImage', 'go']);
+  execFileSync('git', ['-C', dir, 'config', '--local', '--add', 'sbuild.devImage', 'python']);
+  const started = Date.now();
+  const failure = await writeSbuildConfig(dir, { devImage: 'go' }).catch((err: unknown) => err);
+  expect(gitExitCode(failure)).toBe(5);
+  expect(Date.now() - started).toBeLessThan(1800);
 }, GIT_TIMEOUT_MS);
 
 test('detect uses sbuild.projectId first', async () => {

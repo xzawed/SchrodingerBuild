@@ -26,12 +26,29 @@ export function serverDir(k: EditorKind): string {
   return k === 'cursor' ? '/root/.cursor-server' : '/root/.vscode-server';
 }
 
-/** `ls` of the server's extensions folder; an installed extension is a `<publisher.name>-<version>` folder. */
-export function extensionInListing(listing: string, id: string): boolean {
+const OBSOLETE_SEPARATOR = '--sbuild-obsolete--';
+
+/** Fixed script: the folders of the server's extensions folder, then its `.obsolete` JSON (uninstalled, not yet removed). */
+export function listExtensionsScript(k: EditorKind): string {
+  const dir = `${serverDir(k)}/extensions`;
+  return `ls ${dir}; echo ${OBSOLETE_SEPARATOR}; cat ${dir}/.obsolete 2>/dev/null; true`;
+}
+
+/** Output of `listExtensionsScript`: an installed extension is a `<publisher.name>-<version>` folder not marked obsolete. */
+export function extensionInListing(output: string, id: string): boolean {
+  const [listing = '', obsoleteText = ''] = output.split(OBSOLETE_SEPARATOR);
+  let obsolete: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(obsoleteText.trim() || '{}');
+    if (parsed !== null && typeof parsed === 'object') obsolete = parsed as Record<string, unknown>;
+  } catch {
+    // A broken file marks nothing.
+  }
+  const gone = new Set(Object.keys(obsolete).map((k) => k.toLowerCase()));
   const prefix = `${id.toLowerCase()}-`;
   return listing.split('\n').some((line) => {
     const entry = line.trim().toLowerCase();
-    return entry.startsWith(prefix) && /^\d/.test(entry.slice(prefix.length));
+    return entry.startsWith(prefix) && /^\d/.test(entry.slice(prefix.length)) && !gone.has(entry);
   });
 }
 

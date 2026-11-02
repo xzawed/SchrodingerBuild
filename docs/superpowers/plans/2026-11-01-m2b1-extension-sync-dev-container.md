@@ -54,6 +54,7 @@
 - 비밀값(편집 세션 토큰, DEK, 이름용 키)은 다음 어디에도 넣지 않는다:
   - Docker 명령줄 인자, 환경변수, 라벨, 파일
   - 로그, 출력 채널, 알림, `globalState`·`workspaceState`
+- 로그에는 고정 문구, 종료 코드, 오류 이름만 남긴다. 오류 메시지와 경로는 비밀값이나 평문 이름을 담을 수 있다. 명령 실패는 `failureSummary`(오류 이름 + 스택의 함수 이름)로 남긴다.
 - UI → 작업 공간 확장 전달은 `vscode.commands.executeCommand` 인자로만 한다. 키는 `Uint8Array`로 보낸다. 받는 쪽에는 `ArrayBuffer`로 도착한다(보고서 2번).
   - 키는 최상위 인자나 배열 원소로만 보내고 객체 안에 넣지 않는다. Task 5 Step 6 실측(Cursor `extensionHostProcess.js`): 편집기는 최상위 인자와 (중첩) 배열 원소만 바이트로 넘기고 일반 객체는 그대로 JSON으로 보내므로, 객체 안 `Uint8Array`는 `{"0":..,"1":..}`로 도착해 `WS.start`가 `nameKey must be 32 bytes`로 실패했다.
 - 편집 세션 토큰은 `SecretStorage`에만 둔다. 로그인 응답의 액세스·리프레시 토큰은 편집 세션 발급에만 쓴다.
@@ -932,7 +933,7 @@
      - `containerNameFromAuthority`의 이름으로 `activeKey(name)`를 찾는다. 없으면 아무것도 하지 않는다(다른 도구로 연 컨테이너).
      - 컨테이너가 없으면 `end-session`을 `container_gone`으로 실행한다.
      - 이 확인 뒤 창이 끝날 때까지 10초마다 `docker ps`로 컨테이너를 본다(`timers`에 들어가 `stopLoops`가 멈춘다). 확실히 없으면 `container_gone`, docker CLI 실패는 무시한다. 설정 단계(설치·`WS.start`)가 멈춰 있어도 돈다(Step 6 실측: 설치 대기 중 컨테이너가 사라져도 로컬로 돌아오지 않았다).
-     - 같은 때부터 제목 없는 편집기가 열리면 세션마다 한 번 경고한다("저장하기 전까지 이 PC에 암호화되지 않은 백업으로 남습니다"). Step 6 실측: 내용이 1초 안에 호스트 `Backups`에 평문으로 남고 비정상 종료 뒤에도 남는다. `files.hotExit`는 application 범위라 컨테이너 Machine 설정으로 끌 수 없다. 정상 종료는 4번 단계에서 백업까지 지운다(컨테이너가 사라진 경우 포함).
+     - 같은 때부터 제목 없는 편집기가 열리면 창마다 한 번 경고한다("저장하기 전까지 이 PC에 암호화되지 않은 백업으로 남습니다"). Step 6 실측: 내용이 1초 안에 호스트 `Backups`에 평문으로 남고 비정상 종료 뒤에도 남는다. `files.hotExit`는 application 범위라 컨테이너 Machine 설정으로 끌 수 없다. 정상 종료는 4번 단계에서 백업까지 지운다(컨테이너가 사라진 경우 포함).
   2. 토큰으로 `heartbeat`를 호출한다. 401이면 코드에 따라 `revoked`/`expired`로 끝낸다.
   3. 작업 공간 확장을 확인한다.
      - `vscode.extensions.getExtension(WS_EXTENSION_ID)`가 원격 쪽 확장도 돌려주는지는 Step 6에서 실측한다.
@@ -945,8 +946,8 @@
        3. `<cli> --install-extension /tmp/sbuild-workspace.vsix --force`를 실행한다.
        4. `workbench.action.reloadWindow`를 실행한다.
      - 다시 시도는 `installAttemptsKey(name)`의 횟수로 최대 2회다. 넘으면 오류를 띄우고 로컬 창으로 돌아간다.
-     - 언어 확장(`devImage`가 go면 `golang.go`, python이면 `detachhead.basedpyright`)은 작업 공간 확장이 준비된 뒤 따로, 매 시작마다 본다. `docker exec <c> ls <서버>/extensions`에 `<id>-<버전>` 폴더가 없으면 설치하고, 설정 단계는 기다리지 않는다.
-       - Cursor: 같은 설치 명령에 ID 문자열(최대 120초). VS Code: 서버 CLI `--install-extension <id>`(최대 90초).
+     - 언어 확장(`devImage`가 go면 `golang.go`, python이면 `detachhead.basedpyright`)은 작업 공간 확장이 준비된 뒤 따로, 매 시작마다 본다. `docker exec`로 `<서버>/extensions` 목록과 `.obsolete`를 읽어, `.obsolete`에 없는 `<id>-<버전>` 폴더가 없으면 설치하고, 설정 단계는 기다리지 않는다.
+       - Cursor: 같은 설치 명령에 ID 문자열(최대 120초). VS Code: 서버 CLI `--install-extension <id>`를 컨테이너 안 `timeout 85`로 감싸 실행한다(`docker exec` 시간 초과는 클라이언트만 끝내므로, 최대 90초).
        - 실패·시간 초과는 경고만 띄우고 편집은 계속한다. 세션이 끝난 뒤 결과는 무시한다.
        - Step 6 실측: 원격 서버가 갤러리에 못 닿으면 ID 설치 명령이 거부되지 않고 끝나지 않아 `WS.start`까지 막혔다. 또 확장 볼륨은 클론끼리 공유되므로, 작업 공간 확장을 설치할 때만 언어 확장을 시도하면 다른 이미지의 클론이 먼저 볼륨을 채운 경우 영영 설치되지 않았다(run17).
   4. 키를 보낸다:
@@ -991,7 +992,11 @@
       - `encryptFile`로 만든 파일을 둔다.
       - `.git` 안에 SCHR 헤더 파일을 둬도 무시한다.
     - `'detect returns undefined for an ordinary repository'`
+    - Step 6 뒤: `'unchanged values are not written again; a write that keeps failing rejects after the retries'`(`.git/config.lock`으로 쓰기 실패 유도), `'a write that cannot succeed by waiting fails without the retries'`(다중 값 키, 종료 코드 5)
+  - `notices.test.ts`(Step 6 뒤): `failureSummary`는 오류 이름과 스택 함수 이름만 남기고, 메시지(여러 줄 포함)·경로·식별자가 아닌 `name`은 버린다.
+  - `wire.test.ts`(ext-ui·ext-workspace, Step 6 뒤): 편집기 규칙을 흉내 낸 `marshalLikeEditor`로 새 형식은 키 바이트가 그대로 오고 옛 객체 형식은 거부된다.
   - `container.test.ts`:
+    - Step 6 뒤: `extensionInListing`은 `<id>-<버전>` 폴더만 설치로 보고, `.obsolete`에 적힌 폴더와 이름이 ID로 시작하기만 하는 다른 확장은 제외한다.
     - `'attachedContainerUri hex-encodes {"containerName":"/name"} and round-trips through containerNameFromAuthority'`
       - 기대값: 이름 `sbuild-0123456789ab`의 JSON을 직접 16진수로 만든 문자열
     - `'runArgs matches the fixed layout and has no env, no ports and no secret-shaped values'`

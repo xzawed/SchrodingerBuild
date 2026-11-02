@@ -31,6 +31,7 @@ import { endNotice, isEndSessionReason, loginErrorNotice } from './notices.js';
 import {
   detectProtectedRepo,
   findEncryptedProjectId,
+  gitExitCode,
   isCloneId,
   isProjectId,
   readSbuildConfig,
@@ -351,7 +352,8 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
   }
   try {
     await writeSbuildConfig(root, { server, projectId, cloneId, devImage });
-  } catch {
+  } catch (err) {
+    ctx.log(`git config write failed (exit ${gitExitCode(err) ?? 'n/a'})`);
     void error('git 설정을 쓰지 못했습니다. 잠시 뒤 다시 시도하세요.');
     return;
   }

@@ -16,7 +16,7 @@ import {
   containerNameFromAuthority,
   extensionInListing,
   languageExtensionId,
-  serverDir,
+  listExtensionsScript,
   type DevImage,
 } from './container.js';
 import { containerRunning, execArgs, execScript } from './docker.js';
@@ -30,7 +30,7 @@ import {
   unrequestableVersions,
   versionsToFetch,
 } from './keys.js';
-import type { EndSessionReason } from './notices.js';
+import { safeErrorName, type EndSessionReason } from './notices.js';
 import { judgePing } from './ping.js';
 import { readSbuildConfig } from './repo.js';
 import { watchRepo } from './repo-watcher.js';
@@ -74,7 +74,7 @@ function wipe(...buffers: Array<Uint8Array | undefined>): void {
 }
 
 const elapsedMs = (since: number): number => Math.round(performance.now() - since);
-const errorName = (err: unknown): string => (err instanceof Error ? err.name : 'error');
+const errorName = safeErrorName;
 const countText = (v: unknown): string => (typeof v === 'number' ? String(v) : 'n/a');
 
 function extensionKindText(kind: vscode.ExtensionKind | undefined): string {
@@ -213,12 +213,15 @@ export class ContainerWindow {
   /**
    * Hot exit copies untitled editors in plaintext to the host's Backups folder within a second and keeps
    * them across a crash. `files.hotExit` is application scope, so the container's Machine settings cannot
-   * turn it off; warn once instead.
+   * turn it off; warn once per window instead.
    */
   private watchUntitled(): void {
+    if (this.ending !== undefined) return;
     const check = () => {
       if (this.untitledWarned || this.ending !== undefined || untitledEditorCount() === 0) return;
       this.untitledWarned = true;
+      this.untitledWatch?.dispose();
+      this.untitledWatch = undefined;
       this.ctx.log('untitled editor open; warned about the plaintext backup');
       void vscode.window.showWarningMessage(
         'SchrodingerBuild: 제목 없는 편집기의 내용은 저장하기 전까지 이 PC에 암호화되지 않은 백업으로 남습니다. 작업 폴더 안에 파일로 저장하세요.',
@@ -361,7 +364,7 @@ export class ContainerWindow {
   private async ensureLanguageExtension(): Promise<void> {
     const devImage = await this.devImage();
     if (devImage === undefined) return;
-    const listing = await execArgs(this.name, ['ls', `${serverDir(this.record.kind)}/extensions`], LIST_TIMEOUT_MS);
+    const listing = await execScript(this.name, listExtensionsScript(this.record.kind), undefined, LIST_TIMEOUT_MS);
     if (listing.code === 0 && extensionInListing(listing.stdout, languageExtensionId(devImage))) return;
     if (this.ending !== undefined) return;
     this.ctx.log('the language extension is not in the container; installing it');
@@ -406,12 +409,18 @@ export class ContainerWindow {
 
   private async installLanguageWithServerCli(devImage: DevImage): Promise<void> {
     const found = (await execScript(this.name, FIND_VSCODE_SERVER)).stdout.trim();
+    if (this.ending !== undefined) return;
     if (!VSCODE_CLI_DIR.test(found)) {
       this.ctx.log('VS Code server not found for the language extension');
       this.languageExtensionFailed();
       return;
     }
-    const lang = await execArgs(this.name, [`${found}/bin/code-server`, '--install-extension', languageExtensionId(devImage)], LANGUAGE_CLI_TIMEOUT_MS);
+    // docker exec's timeout only stops the client; `timeout` also stops the CLI inside the container.
+    const lang = await execArgs(
+      this.name,
+      ['timeout', String(LANGUAGE_CLI_TIMEOUT_MS / 1000 - 5), `${found}/bin/code-server`, '--install-extension', languageExtensionId(devImage)],
+      LANGUAGE_CLI_TIMEOUT_MS,
+    );
     if (this.ending !== undefined) return;
     if (lang.code === 0) {
       this.ctx.log('language extension installed');
