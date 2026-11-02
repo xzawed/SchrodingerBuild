@@ -13,7 +13,7 @@ import {
 import * as vscode from 'vscode';
 import { containerCheckVerdict, containerNameFromAuthority, languageExtensionId, type DevImage } from './container.js';
 import { containerRunning, execArgs, execScript } from './docker.js';
-import { confirmStop, endSession } from './end-session.js';
+import { confirmStop, endSession, untitledEditorCount } from './end-session.js';
 import type { UiContext } from './extension.js';
 import {
   KeyRequestGate,
@@ -129,6 +129,8 @@ export class ContainerWindow {
   private checkingContainer = false;
   private startInFlight = false;
   private watcher: { dispose(): void } | undefined;
+  private untitledWatch: vscode.Disposable | undefined;
+  private untitledWarned = false;
   private ending: Promise<void> | undefined;
   private activeVersion = 0;
   private rotating = false;
@@ -201,6 +203,29 @@ export class ContainerWindow {
     this.containerTimer = undefined;
     this.watcher?.dispose();
     this.watcher = undefined;
+    this.untitledWatch?.dispose();
+    this.untitledWatch = undefined;
+  }
+
+  /**
+   * Hot exit copies untitled editors in plaintext to the host's Backups folder within a second and keeps
+   * them across a crash. `files.hotExit` is application scope, so the container's Machine settings cannot
+   * turn it off; warn once instead.
+   */
+  private watchUntitled(): void {
+    const check = () => {
+      if (this.untitledWarned || this.ending !== undefined || untitledEditorCount() === 0) return;
+      this.untitledWarned = true;
+      this.ctx.log('untitled editor open; warned about the plaintext backup');
+      void this.ctx.prompts.message(
+        'untitledBackup',
+        'warn',
+        'SchrodingerBuild: 제목 없는 편집기의 내용은 저장하기 전까지 이 PC에 암호화되지 않은 백업으로 남습니다. 작업 폴더 안에 파일로 저장하세요.',
+        undefined,
+      );
+    };
+    this.untitledWatch = vscode.window.tabGroups.onDidChangeTabs(check);
+    check();
   }
 
   private async run(): Promise<void> {
@@ -210,6 +235,7 @@ export class ContainerWindow {
     if ((await containerRunning(name)) !== true) return this.end('container_gone');
     // From here on, also while the setup below waits on the editor.
     this.startContainerCheck();
+    this.watchUntitled();
     this.token = await ctx.tokens.get(record.projectId, record.cloneId);
     if (this.token === undefined) return this.end('stopped');
 

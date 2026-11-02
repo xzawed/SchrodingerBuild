@@ -44,6 +44,7 @@ export const MESSAGE_IDS = [
   'workspaceInstallFailed',
   'languageExtensionFailed',
   'untitledModal',
+  'untitledBackup',
   'notHere',
   'commandFailed',
 ] as const;

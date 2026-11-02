@@ -35,6 +35,21 @@ export function endNotice(reason: EndSessionReason): string {
 
 const CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
+const FRAME = /^\s*at\s+(?:async\s+)?([\w$.<>]+)\s+\(/;
+
+/** Error name plus the calling function names of the first stack frames. Messages and paths may carry secrets or plaintext names; neither is kept. */
+export function failureSummary(err: unknown, maxFrames = 6): string {
+  if (!(err instanceof Error)) return 'error';
+  const name = /^\w{1,64}$/.test(err.name) ? err.name : 'Error';
+  const frames = (err.stack ?? '')
+    .split('\n')
+    .slice(1)
+    .map((line) => FRAME.exec(line)?.[1] ?? (/^\s*at\s/.test(line) ? '?' : undefined))
+    .filter((frame): frame is string => frame !== undefined)
+    .slice(0, maxFrames);
+  return frames.length > 0 ? `${name} at ${frames.join(' < ')}` : name;
+}
+
 /** Login and edit session issuance errors. Only the server's error code ever reaches the text. */
 export function loginErrorNotice(err: unknown): string {
   if (err instanceof NetworkError) return '인증 서버에 연결할 수 없습니다. 서버 주소와 네트워크를 확인하세요.';

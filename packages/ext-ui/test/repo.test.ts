@@ -58,6 +58,23 @@ test('write then read sbuild config through git config --local and set core.long
   expect(await readSbuildConfig(dir)).toEqual({ server: 'https://sbuild.example', projectId: PROJECT, cloneId });
 }, GIT_TIMEOUT_MS);
 
+test('unchanged values are not written again; a write that keeps failing rejects after the retries', async () => {
+  const dir = await gitRepo();
+  const cloneId = '11111111-2222-4333-8444-555555555555';
+  const config = { server: 'https://sbuild.example', projectId: PROJECT, cloneId, devImage: 'go' as const };
+  await writeSbuildConfig(dir, config);
+  // git refuses every config write while the lock file exists.
+  await writeFile(join(dir, '.git', 'config.lock'), '');
+
+  await writeSbuildConfig(dir, config);
+  await writeSbuildConfig(dir, { projectId: PROJECT });
+
+  const started = Date.now();
+  await expect(writeSbuildConfig(dir, { ...config, devImage: 'python' })).rejects.toThrow();
+  expect(Date.now() - started).toBeGreaterThanOrEqual(1800);
+  expect(gitGet(dir, 'sbuild.devImage')).toBe('go');
+}, GIT_TIMEOUT_MS);
+
 test('detect uses sbuild.projectId first', async () => {
   const dir = await gitRepo();
   await writeFile(join(dir, 'a.bin'), encrypted(OTHER, 'a.txt'));
