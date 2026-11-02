@@ -26,6 +26,15 @@ export function serverDir(k: EditorKind): string {
   return k === 'cursor' ? '/root/.cursor-server' : '/root/.vscode-server';
 }
 
+/** `ls` of the server's extensions folder; an installed extension is a `<publisher.name>-<version>` folder. */
+export function extensionInListing(listing: string, id: string): boolean {
+  const prefix = `${id.toLowerCase()}-`;
+  return listing.split('\n').some((line) => {
+    const entry = line.trim().toLowerCase();
+    return entry.startsWith(prefix) && /^\d/.test(entry.slice(prefix.length));
+  });
+}
+
 export function containerName(cloneId: string): string {
   return `sbuild-${cloneId.replace(/-/g, '').toLowerCase().slice(0, 12)}`;
 }

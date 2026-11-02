@@ -6,6 +6,7 @@ import {
   containerNameFromAuthority,
   containersExtensionId,
   editorKind,
+  extensionInListing,
   imageTag,
   machineSettings,
   runArgs,
@@ -118,4 +119,14 @@ test('machineSettings has the three autosave values from design 7', () => {
     'go.toolsManagement.checkForUpdates': 'off',
     'go.toolsManagement.autoUpdate': false,
   });
+});
+
+test('extensionInListing finds <id>-<version> folders only', () => {
+  const listing = ['extensions.json', 'sbuild.sbuild-workspace-0.1.0', 'golang.go-0.58.0', '.obsolete', ''].join('\n');
+  expect(extensionInListing(listing, 'golang.go')).toBe(true);
+  expect(extensionInListing(listing, 'detachhead.basedpyright')).toBe(false);
+  expect(extensionInListing('detachhead.basedpyright-1.40.2-linux-x64\n', 'detachhead.basedpyright')).toBe(true);
+  expect(extensionInListing('Golang.Go-0.58.0\r\n', 'golang.go')).toBe(true);
+  // Another extension whose name merely starts with the ID.
+  expect(extensionInListing('golang.go-nightly-2026.1.1\n', 'golang.go')).toBe(false);
 });

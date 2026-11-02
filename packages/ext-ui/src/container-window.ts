@@ -11,7 +11,14 @@ import {
   type StartResult,
 } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
-import { containerCheckVerdict, containerNameFromAuthority, languageExtensionId, type DevImage } from './container.js';
+import {
+  containerCheckVerdict,
+  containerNameFromAuthority,
+  extensionInListing,
+  languageExtensionId,
+  serverDir,
+  type DevImage,
+} from './container.js';
 import { containerRunning, execArgs, execScript } from './docker.js';
 import { confirmStop, endSession, untitledEditorCount } from './end-session.js';
 import type { UiContext } from './extension.js';
@@ -44,8 +51,9 @@ const CONTAINER_CHECK_MS = 10_000;
 const VSIX_INSTALL_TIMEOUT_MS = 60_000;
 /** installExtension by ID never settles when the editor server cannot reach the gallery. */
 const LANGUAGE_INSTALL_TIMEOUT_MS = 120_000;
-/** Bounded well inside the watchdog's 290 s, since the server CLI install is awaited before WS.start. */
+/** The server CLI by ID needs the gallery too; it runs beside the session and must not linger. */
 const LANGUAGE_CLI_TIMEOUT_MS = 90_000;
+const LIST_TIMEOUT_MS = 15_000;
 const HEARTBEAT_TRIES = 3;
 const HEARTBEAT_RETRY_MS = 5_000;
 const VSIX_IN_CONTAINER = '/tmp/sbuild-workspace.vsix';
@@ -240,6 +248,7 @@ export class ContainerWindow {
 
     // 3. Workspace extension
     if (!(await this.ensureWorkspaceExtension()) || this.ending !== undefined) return;
+    void this.ensureLanguageExtension().catch(() => ctx.log('checking the language extension failed'));
 
     // 4. Keys
     if (!(await this.sendInitialKeys()) || this.ending !== undefined) return;
@@ -315,17 +324,16 @@ export class ContainerWindow {
     await ctx.ext.globalState.update(installAttemptsKey(name), attempts + 1);
     ctx.log(`installing the workspace extension (attempt ${attempts + 1})`);
 
-    const devImage = await this.devImage();
     const vsix = join(ctx.resourcesDir, 'sbuild-workspace.vsix');
     try {
       if (this.record.kind === 'cursor') {
-        await this.installWithCommand(vsix, devImage);
+        await this.installWithCommand(vsix);
         if (await this.workspaceExtensionReady()) {
           await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
           return true;
         }
       } else {
-        await this.installWithServerCli(vsix, devImage);
+        await this.installWithServerCli(vsix);
       }
     } catch (err) {
       // The reload below counts as the attempt; after the last one the window goes back.
@@ -338,12 +346,27 @@ export class ContainerWindow {
     return false;
   }
 
-  private async installWithCommand(vsix: string, devImage: DevImage | undefined): Promise<void> {
+  private async installWithCommand(vsix: string): Promise<void> {
     await timeout(
       vscode.commands.executeCommand('workbench.extensions.installExtension', vscode.Uri.file(vsix)),
       VSIX_INSTALL_TIMEOUT_MS,
     );
-    if (devImage !== undefined) this.installLanguageInBackground(devImage);
+  }
+
+  /**
+   * The extensions volume is shared by every clone, so the workspace extension can be there while this
+   * image's language extension is not (another image's clone set the volume up). Checked on every start,
+   * after the workspace extension is ready; the setup does not wait for it.
+   */
+  private async ensureLanguageExtension(): Promise<void> {
+    const devImage = await this.devImage();
+    if (devImage === undefined) return;
+    const listing = await execArgs(this.name, ['ls', `${serverDir(this.record.kind)}/extensions`], LIST_TIMEOUT_MS);
+    if (listing.code === 0 && extensionInListing(listing.stdout, languageExtensionId(devImage))) return;
+    if (this.ending !== undefined) return;
+    this.ctx.log('the language extension is not in the container; installing it');
+    if (this.record.kind === 'cursor') this.installLanguageInBackground(devImage);
+    else await this.installLanguageWithServerCli(devImage);
   }
 
   /**
@@ -371,21 +394,30 @@ export class ContainerWindow {
     void vscode.window.showWarningMessage('SchrodingerBuild: 언어 확장을 설치하지 못했습니다. 편집은 계속할 수 있습니다.');
   }
 
-  private async installWithServerCli(vsix: string, devImage: DevImage | undefined): Promise<void> {
+  private async installWithServerCli(vsix: string): Promise<void> {
     const { name } = this;
     const put = await execScript(name, `cat > ${VSIX_IN_CONTAINER}`, await readFile(vsix));
     if (put.code !== 0) throw new InstallError('copying the workspace extension into the container failed');
     const found = (await execScript(name, FIND_VSCODE_SERVER)).stdout.trim();
     if (!VSCODE_CLI_DIR.test(found)) throw new InstallError('VS Code server not found in the container');
-    const cli = `${found}/bin/code-server`;
-    const installed = await execArgs(name, [cli, '--install-extension', VSIX_IN_CONTAINER, '--force']);
+    const installed = await execArgs(name, [`${found}/bin/code-server`, '--install-extension', VSIX_IN_CONTAINER, '--force']);
     if (installed.code !== 0) throw new InstallError('installing the workspace extension failed');
-    if (devImage !== undefined) {
-      const lang = await execArgs(name, [cli, '--install-extension', languageExtensionId(devImage)], LANGUAGE_CLI_TIMEOUT_MS);
-      if (lang.code !== 0 && this.ending === undefined) {
-        this.ctx.log(`installing the language extension exited ${lang.code}`);
-        this.languageExtensionFailed();
-      }
+  }
+
+  private async installLanguageWithServerCli(devImage: DevImage): Promise<void> {
+    const found = (await execScript(this.name, FIND_VSCODE_SERVER)).stdout.trim();
+    if (!VSCODE_CLI_DIR.test(found)) {
+      this.ctx.log('VS Code server not found for the language extension');
+      this.languageExtensionFailed();
+      return;
+    }
+    const lang = await execArgs(this.name, [`${found}/bin/code-server`, '--install-extension', languageExtensionId(devImage)], LANGUAGE_CLI_TIMEOUT_MS);
+    if (this.ending !== undefined) return;
+    if (lang.code === 0) {
+      this.ctx.log('language extension installed');
+    } else {
+      this.ctx.log(`installing the language extension exited ${lang.code}`);
+      this.languageExtensionFailed();
     }
   }
 
