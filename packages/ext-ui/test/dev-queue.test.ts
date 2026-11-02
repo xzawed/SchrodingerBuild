@@ -91,9 +91,16 @@ describe('parseQueue', () => {
         { step: 'waitFor', condition: { kind: 'stateCount', family: 'active', count: 0 }, timeoutMs: 1000 },
         { step: 'waitFor', condition: { kind: 'remoteName', equals: 'local' }, timeoutMs: 1000 },
         { step: 'waitFor', condition: { kind: 'command', id: 'sbuild.ws.ping' }, timeoutMs: 1000 },
+        { step: 'waitFor', condition: { kind: 'fileSha256', path: 'a/b.go', sha256: 'ab'.repeat(32) }, timeoutMs: 1000 },
+        { step: 'conflictCopies', path: 'a/b.go' },
+        { step: 'editUnsaved', path: 'a/b.go', content: 'typing' },
+        { step: 'docState', path: 'a/b.go' },
       ],
     });
-    expect(q.steps).toHaveLength(15);
+    expect(q.steps).toHaveLength(19);
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'waitFor', condition: { kind: 'fileSha256', path: 'a', sha256: 'AB' }, timeoutMs: 1 }] }))).toBe(
+      'steps.0.condition.sha256',
+    );
     expect(q.defaults).toEqual({});
   });
 

@@ -9,7 +9,7 @@ const SAFE_STRING = /^[A-Za-z0-9._:+-]{0,80}$/;
 const TOKEN_LIKE = /^[A-Za-z0-9_-]{32,}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 /** Keys whose string values must be SHA-256 hex digests. */
-const HASH_KEYS: ReadonlySet<string> = new Set(['sha256', 'hashes', 'combined']);
+const HASH_KEYS: ReadonlySet<string> = new Set(['sha256', 'hashes', 'combined', 'bufferSha256', 'diskSha256']);
 const MAX_DEPTH = 5;
 const MAX_ITEMS = 10_000;
 

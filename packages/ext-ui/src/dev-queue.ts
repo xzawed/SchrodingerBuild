@@ -24,7 +24,9 @@ export type Condition =
   | { kind: 'remoteName'; equals: WindowKind }
   | { kind: 'stateCount'; family: StateFamily; count: number }
   | { kind: 'wsEngineRunning' }
-  | { kind: 'command'; id: string };
+  | { kind: 'command'; id: string }
+  /** A container workspace file whose content has this SHA-256 (hex). */
+  | { kind: 'fileSha256'; path: string; sha256: string };
 
 /** `canary`: the SecretStorage canary. `session`: this container window's edit session token and its keys. */
 export type ScanValue = 'canary' | 'session';
@@ -62,7 +64,13 @@ export type Step = Common &
     | { step: 'deleteFile'; path: string; recursive?: boolean }
     | { step: 'mkdir'; path: string }
     | { step: 'openUntitled'; content: string }
+    /** Replaces a workspace file's editor text without saving (the editor stays dirty until auto save). */
+    | { step: 'editUnsaved'; path: string; content: string }
+    /** Editor and disk state of a workspace file: open, dirty, SHA-256 of the editor text and of the file. */
+    | { step: 'docState'; path: string }
     | { step: 'hashWorkspace'; paths: string[] }
+    /** Counts `<path>.sbuild-conflict-*` copies next to `path` and hashes their contents. */
+    | { step: 'conflictCopies'; path: string }
     | {
         step: 'languageCheck';
         path: string;
@@ -209,6 +217,9 @@ function condition(v: unknown, at: string): Condition {
     case 'command':
       allowKeys(v, at, ['kind', 'id']);
       return { kind: 'command', id: str(v, 'id', at, (x) => COMMAND_ID.test(x)) };
+    case 'fileSha256':
+      allowKeys(v, at, ['kind', 'path', 'sha256']);
+      return { kind: 'fileSha256', path: str(v, 'path', at, isSafeRelPath), sha256: str(v, 'sha256', at, (x) => /^[0-9a-f]{64}$/.test(x)) };
     default:
       throw new QueueError(`${at}.kind`);
   }
@@ -308,10 +319,11 @@ function parseStep(v: unknown, at: string): Step {
       keys('label');
       return { ...common, step: 'mark', label: str(v, 'label', at, (x) => SAFE_NAME.test(x)) };
     case 'writeFile':
+    case 'editUnsaved':
       keys('path', 'content');
       return {
         ...common,
-        step: 'writeFile',
+        step: v.step,
         path: str(v, 'path', at, isSafeRelPath),
         content: str(v, 'content', at, (x) => x.length <= MAX_CONTENT),
       };
@@ -322,8 +334,10 @@ function parseStep(v: unknown, at: string): Step {
       keys('path', 'recursive');
       return drop({ ...common, step: 'deleteFile', path: str(v, 'path', at, isSafeRelPath), recursive: optBool(v, 'recursive', at) });
     case 'mkdir':
+    case 'conflictCopies':
+    case 'docState':
       keys('path');
-      return { ...common, step: 'mkdir', path: str(v, 'path', at, isSafeRelPath) };
+      return { ...common, step: v.step, path: str(v, 'path', at, isSafeRelPath) };
     case 'openUntitled':
       keys('content');
       return { ...common, step: 'openUntitled', content: str(v, 'content', at, (x) => x.length <= MAX_CONTENT) };

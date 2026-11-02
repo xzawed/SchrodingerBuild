@@ -34,11 +34,16 @@
 
    ```powershell
    $p = "$env:TEMP\sbuild-e2e\profiles\cursor"
-   & 'C:\cursor\Cursor.exe' --user-data-dir "$p-ud" --extensions-dir "$p-ext" --install-extension packages\ext-ui\dist\sbuild-ui-dev.vsix
+   $cli = 'C:\cursor\resources\app\bin\cursor.cmd'
+   & $cli --user-data-dir "$p-ud" --extensions-dir "$p-ext" --install-extension packages\ext-ui\dist\sbuild-ui-dev.vsix --force
+   & $cli --user-data-dir "$p-ud" --extensions-dir "$p-ext" --install-extension anysphere.remote-containers
    $env:SBUILD_DEV_SCRIPT = "$env:TEMP\sbuild-e2e\queue-m2.json"   # 단계 큐
    $env:SBUILD_DEV_LOG = "$env:TEMP\sbuild-e2e\m2.jsonl"          # 결과
    Start-Process 'C:\cursor\Cursor.exe' -ArgumentList "--user-data-dir `"$p-ud`" --extensions-dir `"$p-ext`" `"$clone`""
    ```
+
+   - 새 프로필에는 Dev Containers 확장이 없다. 없으면 편집 시작이 `containersExtensionMissing`으로 멈춘다. VS Code는 `ms-vscode-remote.remote-containers`를 설치한다.
+   - 격리 인스턴스가 이미 떠 있으면 새 실행은 그 인스턴스로 넘어가고 환경변수는 이전 값 그대로다. 측정마다 격리 창을 닫고 다시 띄운다.
 
    VS Code는 `code.cmd`를 같은 인자로 쓴다. 하네스는 두 환경변수가 모두 있을 때만 동작하고, `SBUILD_DEV_ACCOUNTS`가 없으면 `%TEMP%\sbuild-e2e\accounts.json`을 읽는다.
 
@@ -86,6 +91,9 @@
 - 강제 종료(M6)도 같은 방법으로 고른 격리 인스턴스의 프로세스 트리만 대상으로 한다.
 - 격리 프로필도 사용자 홈의 `~\.cursor` MCP 설정은 함께 읽는다.
 - 하네스의 `WS.ping` 호출(`probe`, `waitFor wsEngineRunning`)은 컨테이너 생존 파일을 갱신한다. 감시 프로세스 시한을 재는 측정에서는 쓰지 않는다.
+- 컨테이너가 확장 마켓에 닿지 못하는 PC(VPN DNS 등)에서는 언어 확장이 설치되지 않아 언어 기능(M4)을 잴 수 없다. 이때는 같은 `sbuild-cursor-ext` 볼륨을 붙인 임시 컨테이너에서 프록시를 주고 서버 CLI(`cursor-server --install-extension`)로 미리 넣는다. 이 경우 제품의 컨테이너 내 설치 경로는 측정되지 않은 것으로 기록한다.
+- 호스트 저장소의 파일 이름은 암호화되어 있으므로 평문 경로를 쓰는 git pathspec(`git checkout -- notes`)은 실패한다.
+- 단계 큐 추가 단계: `editUnsaved {path, content}`(저장하지 않고 버퍼만 바꾼다), `docState {path}`(열림·dirty·버퍼와 디스크 해시), `conflictCopies {path}`(`<이름>.sbuild-conflict-*` 사본과 해시), 조건 `fileSha256 {path, sha256}`.
 
 ## 정리
 

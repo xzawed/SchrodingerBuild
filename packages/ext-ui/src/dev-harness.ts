@@ -155,6 +155,7 @@ class Harness {
 
   markWorkspaceStarted(): void {
     this.workspaceStarted = true;
+    void this.log.write({ type: 'workspaceStarted', window: this.window });
   }
 
   // ---- prompts -----------------------------------------------------------------------------------
@@ -411,8 +412,14 @@ class Harness {
         await vscode.window.showTextDocument(doc, { preview: false });
         return { ok: doc.isUntitled && doc.isDirty, untitled: doc.isUntitled, dirty: doc.isDirty };
       }
+      case 'editUnsaved':
+        return this.editUnsaved(step.path, step.content);
+      case 'docState':
+        return this.docState(step.path);
       case 'hashWorkspace':
         return this.hashWorkspace(step.paths);
+      case 'conflictCopies':
+        return this.conflictCopies(step.path);
       case 'languageCheck':
         return this.languageCheck(step);
       case 'canaryWrite':
@@ -490,6 +497,41 @@ class Harness {
     }
     hashes.sort();
     return { ok: true, files: hashes.length, missing, hashes, combined: sha256(hashes.join('\n')) };
+  }
+
+  private async editUnsaved(rel: string, content: string): Promise<Result> {
+    const uri = this.containerUri(rel);
+    const doc = await vscode.workspace.openTextDocument(uri);
+    await vscode.window.showTextDocument(doc, { preview: false });
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), content);
+    const applied = await vscode.workspace.applyEdit(edit);
+    return { ok: applied && doc.isDirty, applied, dirty: doc.isDirty };
+  }
+
+  private async docState(rel: string): Promise<Result> {
+    const uri = this.containerUri(rel);
+    const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+    const disk = await vscode.workspace.fs.readFile(uri).then(undefined, () => undefined);
+    return {
+      ok: true,
+      open: doc !== undefined,
+      dirty: doc?.isDirty,
+      bufferSha256: doc === undefined ? undefined : sha256(doc.getText()),
+      diskSha256: disk === undefined ? undefined : sha256(Buffer.from(disk)),
+    };
+  }
+
+  private async conflictCopies(rel: string): Promise<Result> {
+    const slash = rel.lastIndexOf('/');
+    const prefix = `${rel.slice(slash + 1)}.sbuild-conflict-`;
+    const dir = slash < 0 ? this.containerUri('.') : this.containerUri(rel.slice(0, slash));
+    const hashes: string[] = [];
+    for (const [name, type] of await vscode.workspace.fs.readDirectory(dir)) {
+      if (type !== vscode.FileType.File || !name.startsWith(prefix)) continue;
+      hashes.push(sha256(Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(dir, name)))));
+    }
+    return { ok: true, copies: hashes.length, hashes: hashes.sort() };
   }
 
   private async languageCheck(step: Extract<Step, { step: 'languageCheck' }>): Promise<Result> {
@@ -718,6 +760,10 @@ class Harness {
         if (!(await vscode.commands.getCommands(true)).includes(WS.ping)) return false;
         const r = await withTimeout(vscode.commands.executeCommand<PingResult>(WS.ping), WS_CALL_TIMEOUT_MS).catch(() => undefined);
         return r !== undefined && r.engineStopped === false;
+      }
+      case 'fileSha256': {
+        const data = await vscode.workspace.fs.readFile(this.containerUri(c.path)).then(undefined, () => undefined);
+        return data !== undefined && sha256(Buffer.from(data)) === c.sha256;
       }
     }
   }
