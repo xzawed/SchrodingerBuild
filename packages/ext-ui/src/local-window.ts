@@ -522,7 +522,7 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
         }
         const facts = await imageFacts(image.ref);
         if (facts === undefined || customImageVerdict(facts) !== 'ok') {
-          ctx.log('custom image rejected');
+          ctx.log(facts === undefined ? 'custom image inspect failed' : 'custom image rejected');
           void error(
             ctx,
             'customImageRejected',

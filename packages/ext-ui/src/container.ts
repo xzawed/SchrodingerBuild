@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import {
   DEFAULT_IGNORED_MAX_BYTES,
   DRAFTS_ROOT,
@@ -115,13 +115,14 @@ export function checkMountPaths(p: { repoPath: string; draftsPath: string; ignor
   if (UNSAFE_MOUNT_SOURCE.test(p.draftsPath) || UNSAFE_MOUNT_SOURCE.test(p.ignoredPath)) throw new UnsupportedDataPathError();
 }
 
-/** `<base>/SchrodingerBuild/{drafts,ignored}/<projectId>/<cloneId>`; base is LOCALAPPDATA, else `~/.local/share`. */
+/** `<base>/SchrodingerBuild/{drafts,ignored}/<projectId>/<cloneId>`; base is an absolute LOCALAPPDATA, else `~/.local/share`. */
 export function hostDataDirs(p: { projectId: string; cloneId: string; localAppData?: string; home: string }): {
   drafts: string;
   ignored: string;
 } {
   if (!isProjectId(p.projectId) || !isCloneId(p.cloneId)) throw new TypeError('invalid project or clone ID');
-  const base = join(p.localAppData || join(p.home, '.local', 'share'), 'SchrodingerBuild');
+  const root = p.localAppData && isAbsolute(p.localAppData) ? p.localAppData : join(p.home, '.local', 'share');
+  const base = join(root, 'SchrodingerBuild');
   return {
     drafts: join(base, 'drafts', p.projectId, p.cloneId),
     ignored: join(base, 'ignored', p.projectId, p.cloneId),

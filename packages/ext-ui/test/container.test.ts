@@ -139,7 +139,7 @@ test('hostDataDirs is <LOCALAPPDATA or ~/.local/share>/SchrodingerBuild/{drafts,
     drafts: join(local, 'SchrodingerBuild', 'drafts', PROJECT, CLONE),
     ignored: join(local, 'SchrodingerBuild', 'ignored', PROJECT, CLONE),
   });
-  for (const localAppData of [undefined, '']) {
+  for (const localAppData of [undefined, '', 'AppData\\Local']) {
     expect(hostDataDirs({ projectId: PROJECT, cloneId: CLONE, localAppData, home: '/home/u' })).toEqual({
       drafts: join('/home/u', '.local', 'share', 'SchrodingerBuild', 'drafts', PROJECT, CLONE),
       ignored: join('/home/u', '.local', 'share', 'SchrodingerBuild', 'ignored', PROJECT, CLONE),
