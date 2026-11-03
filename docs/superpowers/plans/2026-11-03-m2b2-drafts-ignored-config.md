@@ -202,8 +202,8 @@ export interface DraftInput {
 export interface DraftStoreOptions {
   draftsRoot: string; workspaceRoot: string; projectId: string; keys: KeyRing;
   fs?: SyncFs; now?: () => Date;
-  /** 엔진의 무시 판단(`SyncEngine.isIgnoredPath`). 없으면 모든 경로가 무시 대상이 아닌 것으로 본다. */
-  isIgnored?(plainRel: string): Promise<boolean>;
+  /** 엔진의 무시 판단(`SyncEngine.isIgnoredPath`). 필수: 빠뜨리면 무시 대상 파일의 사본이 저장소로 갈 수 있다. */
+  isIgnored(plainRel: string): Promise<boolean>;
 }
 export interface DraftRestore {
   inPlace: string[];                         // 평문 경로 (작업 공간 확장 안에서만 쓴다)
@@ -297,7 +297,7 @@ test('write stores random names with no plaintext, restore writes in place when 
   const draftsRoot = await tmpDir();
   const keys = makeKeys();
   await putPlain(ws, 'src/main.go', 'package main\n');
-  const store = new DraftStore({ draftsRoot, workspaceRoot: ws, projectId: PROJECT_ID, keys });
+  const store = new DraftStore({ draftsRoot, workspaceRoot: ws, projectId: PROJECT_ID, keys, isIgnored: async () => false });
   const base = sha256hex(Buffer.from('package main\n'));
   expect(await store.write([{ plainRel: 'src/main.go', text: 'package main // edited\n', baseHash: base }])).toEqual({ saved: 1, failed: 0 });
 
@@ -399,7 +399,11 @@ restoreVault(): Promise<{ restored: number; kept: number; missingVersions: numbe
  * 엔진이 이미 멈췄거나, `await this.idle()` 뒤에도 fn이 실행되지 않았으면(멈춤으로 큐에서 버려짐) reject한다.
  */
 runExclusive<T>(fn: () => Promise<T>): Promise<T>;
-/** 작업 공간 경로가 무시 대상인지(자신 또는 상위 폴더, 임시본 사본 규칙 포함, 추적 여부와 무관). runExclusive 안에서 쓴다. */
+/**
+ * 작업 공간 경로가 무시 규칙에 맞는지(자신 또는 상위 폴더, 임시본 사본 규칙 포함).
+ * 추적 여부는 일부러 보지 않는다: 추적 중인 경로의 잘린 사본도 남겨 두는 보수적 판단이다.
+ * 큐에 작업을 넣지 않는다(runExclusive 안에서 불러도 교착되지 않게).
+ */
 isIgnoredPath(plainRel: string): Promise<boolean>;
 /** 이번 세션에서 보관하지 않은 경로 수(이유 합계). PingResult로 UI에 개수만 간다. */
 vaultSkipped(): number;
@@ -965,7 +969,7 @@ N7b(VS Code에서 설정 적용 전 편집)는 Step 3에서 잰다.
 
 ### Step 4: 보고서와 문서
 
-- 보고서: B1 보고서와 같은 형식. H1 다음 줄에 "실패 항목: …"을 먼저 적는다. 각 측정의 값, 고친 것, NOT MEASURED, 남은 위험(N7 결과)을 적는다. canary 값은 쓰지 않는다(CONTENT-CANARY / NAME-CANARY로만).
+- 보고서: B1 보고서와 같은 형식. H1 다음 줄에 "실패 항목: …"을 먼저 적는다. 각 측정의 값, 고친 것, NOT MEASURED, 남은 위험(N7 결과)을 적는다. canary 값은 쓰지 않는다(CONTENT-CANARY / NAME-CANARY로만). 한계 항목에 "고정 진입점·환경변수 고정은 실수로 덮어쓰는 경우를 막을 뿐, 이미지 작성자가 `sbuild-watch`·`tini` 파일 자체를 바꾸는 경우는 막지 못한다(바꾼 이미지는 구성원이 고르는 신뢰 입력)"를 적는다.
 - N7a 또는 N7c에서 `Backups`에 canary가 있으면 설계 11장 8번의 "평문 백업이 없다"를 만족하지 못한 것이다. 보고서에 실패로 적고, 요청자에게 수용 여부를 묻는다(D5는 제목 없는 편집기의 남은 위험을 "실측·기록"으로 정했다).
 - 설계 갱신:
   - 3.5 처리 순서(임시본 → 정리, 30초 상한), 3.6(D4: 파일로 되살림, 사본 이름)
