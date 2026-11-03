@@ -116,6 +116,23 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
 
 - `openUntitled {canary: true}`, `editCanary`, `matchCanary`, `fileMatchesCanary`는 `SecretStorage`에 canary가 없으면 `NoCanary`로 실패한다. 각 큐의 첫 컨테이너 창 단계로 `canaryWrite`를 둔다.
 - `probe`의 `wsPing`에 `ignoredSkipped`(이번 세션에 보관하지 않은 무시 파일 수)가 더해졌다.
+- `endNow`는 개발 빌드에만 있는 훅(`devEndSession`)을 쓴다. 기본 빌드의 `dist/extension.cjs`에는 `devEndSession`이 0건이어야 한다. 바로 앞 단계의 편집이 자동 저장되기 전에 세션을 끝내므로, `editUnsaved` 직후에 두면 "원래 파일에 되살림"을 결정적으로 잴 수 있다.
+
+### M2-B2 측정 준비
+
+- `Backups` 사본: 강제 종료 뒤 에디터를 다시 띄우기 전에 격리 프로필의 `Backups` 폴더를 `%TEMP%\sbuild-e2e\backups-snapshot\<측정 ID>`로 그대로 복사한다. 다시 띄우면 hot exit 복원이 `Backups`를 바꿀 수 있다. 복사 스크립트는 임시로 쓰고 커밋하지 않는다. 파일을 열어 보지 않고 복사만 한다. 검색은 하네스 `secretScan`의 `path` 대상으로 한다.
+- 측정용 이미지(측정 뒤 지운다). `<ui 버전>`은 `sbuild-ui` 버전이다.
+
+  | 이미지 | Dockerfile | 기대 |
+  |---|---|---|
+  | `sbuild-e2e-custom:1` | `FROM sbuild-dev-go:<ui 버전>` + `RUN true` | 시작. 라벨 상속, 이미지 ID로 실행 |
+  | `sbuild-e2e-ep:1` | `FROM sbuild-dev-go:<ui 버전>` + `ENTRYPOINT ["sleep", "infinity"]` | 시작. 고정 진입점이 덮는다 |
+  | `sbuild-e2e-vol:1` | `FROM sbuild-dev-go:<ui 버전>` + `VOLUME /data` | `customImageRejected` |
+  | `sbuild-e2e-env:1` | `FROM sbuild-dev-go:<ui 버전>` + `ENV SBUILD_ALIVE_TIMEOUT_SEC=999999` | `customImageRejected` |
+  | 라벨 없는 이미지 | 로컬에 있는 `golang:1.24-bookworm`. 없으면 새로 받지 말고 `FROM scratch`로 만든 `sbuild-e2e-nolabel:1` | `customImageRejected` |
+
+- `schrodinger.yml`의 `ignoredVault.exclude`와 `devImage`는 편집 시작 때 읽는다. 바꾼 세션에서는 적용되지 않으므로 `stopEditing` 뒤 다음 세션에서 잰다.
+- UI 로그에 측정용 이미지 이름과 yml 내용이 없는지는 출력 채널 로그 파일에서 이미지 이름 문자열로 찾는다. 측정용 이름이라 canary 규칙 대상이 아니다.
 
 ## 알려진 제약
 
@@ -137,4 +154,5 @@ git status --short --ignored         # 남은 것이 없는지 확인
 
 - 프로필을 지우기 전에 하네스 `cleanup` 단계로 `SecretStorage`의 canary를 먼저 지운다.
 - 측정이 남긴 `sbuild-*` 컨테이너는 편집 종료로 사라진다. 남았으면 `docker rm -f <이름>`으로 지운다.
+- M2-B2: `Backups` 사본(`%TEMP%\sbuild-e2e` 아래라 위 명령으로 함께 지워진다), 측정용 이미지(`sbuild-e2e-*`), 측정이 만든 호스트 데이터 폴더 `%LOCALAPPDATA%\SchrodingerBuild\{drafts,ignored}\<측정 프로젝트 ID>`를 지운다. 데이터 폴더는 절대 경로로, 측정 프로젝트 ID 아래만 지운다.
 - `sbuild-<kind>-bin`·`sbuild-<kind>-ext` 볼륨은 실제 사용과 겹칠 수 있으므로 측정 정리에서 지우지 않는다.
