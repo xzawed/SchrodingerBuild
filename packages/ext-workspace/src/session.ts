@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs';
-import { lstat, open, utimes, writeFile } from 'node:fs/promises';
+import { constants, existsSync } from 'node:fs';
+import { open, utimes, writeFile } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { KEY_LENGTH, zeroize } from '@sbuild/crypto';
 import {
@@ -451,16 +451,23 @@ export async function scanAllVersions(
   return [...new Set([...repo, ...drafts, ...ignored])].sort((a, b) => a - b);
 }
 
-/** The file's text, read up to one byte past the size limit so the parser can reject it; undefined if absent. */
+/**
+ * The text of a regular file of at most the size limit; undefined if absent. Checked on the opened
+ * handle (no symbolic link followed, no blocking on a FIFO), and read up to one byte past the limit
+ * so a file that grew meanwhile still reaches the parser's size check.
+ */
 export async function readProjectConfigFile(path: string): Promise<string | undefined> {
+  let handle;
   try {
-    if (!(await lstat(path)).isFile()) throw new Error('not a regular file');
+    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw err;
   }
-  const handle = await open(path, 'r');
   try {
+    const st = await handle.stat();
+    if (!st.isFile()) throw new Error('not a regular file');
+    if (st.size > MAX_PROJECT_CONFIG_BYTES) throw new Error('file too large');
     const buffer = Buffer.alloc(MAX_PROJECT_CONFIG_BYTES + 1);
     let length = 0;
     while (length < buffer.length) {
@@ -514,9 +521,8 @@ export function restoreNotices(drafts: DraftRestore | undefined, ignoredKept: nu
     if (drafts.inPlace.length > 0) {
       notices.info.push(`SchrodingerBuild: 저장하지 않았던 수정 ${drafts.inPlace.length}개를 되살렸습니다: ${listed(drafts.inPlace)}`);
     }
-    // DraftRestore does not mark untitled copies; a root file named like one is announced as untitled.
-    const untitled = drafts.copies.filter((c) => /^Untitled(?:-\d+)?$/.test(c.from));
-    const changed = drafts.copies.filter((c) => !untitled.includes(c));
+    const untitled = drafts.copies.filter((c) => c.untitled === true);
+    const changed = drafts.copies.filter((c) => c.untitled !== true);
     if (untitled.length > 0) {
       notices.info.push(
         `SchrodingerBuild: 제목 없는 편집기 내용 ${untitled.length}개를 파일로 되살렸습니다: ${listed(untitled.map((c) => c.to))}`,

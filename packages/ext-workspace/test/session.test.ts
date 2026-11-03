@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -14,10 +14,12 @@ import {
   encodeStartArgs,
   type StartMeta,
 } from '@sbuild/ext-protocol';
-import { DEFAULT_VAULT_EXCLUDES, type KeyRing, SyncEngine, type SyncEngineOptions, type VaultConfig } from '@sbuild/sync';
+import { DEFAULT_VAULT_EXCLUDES, DraftStore, KeyRing, SyncEngine, type SyncEngineOptions, type VaultConfig } from '@sbuild/sync';
 import {
   CleanHashes,
   DEADLINE_CHECK_MS,
+  DRAFTS_RESTORE_FAILED_MESSAGE,
+  VAULT_RESTORE_FAILED_MESSAGE,
   type EngineLike,
   IssueReporter,
   LOCKED_MESSAGE,
@@ -159,7 +161,7 @@ async function fakeController(opts: FakeControllerOptions = {}) {
     rootExists: opts.rootExists ?? (() => true),
     readProjectConfig: opts.readProjectConfig,
   });
-  return { ctl, engines, rings, shown, infos, log, createEngine, alive: join(dir, 'alive'), drafts, ignored };
+  return { ctl, engines, rings, shown, infos, log, createEngine, alive: join(dir, 'alive'), drafts, ignored, ws: join(dir, 'ws') };
 }
 
 test('toBuffer copies ArrayBuffer and Uint8Array keys and zeroes the source view', () => {
@@ -895,7 +897,8 @@ test('restored drafts and kept records are announced on the workspace side only'
         inPlace: ['src/a.go'],
         copies: [
           { from: 'src/b.go', to: 'src/b.go.sbuild-draft-20261103T010203Z' },
-          { from: 'Untitled-1', to: 'Untitled-1.sbuild-draft-20261103T010203Z' },
+          { from: 'Untitled-1', to: 'Untitled-1.sbuild-draft-20261103T010203Z', untitled: true },
+          { from: 'Untitled-2', to: 'Untitled-2.sbuild-draft-20261103T010203Z' },
         ],
         kept: 2,
         missingVersions: [4],
@@ -903,16 +906,87 @@ test('restored drafts and kept records are announced on the workspace side only'
     },
   });
   const result = await ctl.start(startArgs());
-  expect(result.drafts).toEqual({ restored: 1, copies: 2, kept: 2 });
+  expect(result.drafts).toEqual({ restored: 1, copies: 3, kept: 2 });
   expect(result.ignored).toEqual({ restored: 2, kept: 1 });
   expect(JSON.stringify(result)).not.toContain('src/');
   expect(onlyNumbers(result)).toBe(true);
   const all = [...infos, ...shown].join('\n');
   expect(all).toContain('src/a.go');
-  expect(all).toContain('src/b.go.sbuild-draft-20261103T010203Z');
-  expect(all).toContain('Untitled-1.sbuild-draft-20261103T010203Z');
   expect(all).toMatch(/임시본 2개/);
   expect(all).toMatch(/무시 파일 1개/);
+  const untitledNotice = infos.find((m) => m.includes('제목 없는 편집기'));
+  expect(untitledNotice).toContain('Untitled-1.sbuild-draft-20261103T010203Z');
+  expect(untitledNotice).not.toContain('Untitled-2');
+  const changedNotice = shown.find((m) => m.includes('원래 파일이 바뀌어'));
+  expect(changedNotice).toContain('src/b.go → src/b.go.sbuild-draft-20261103T010203Z');
+  expect(changedNotice).toContain('Untitled-2 → Untitled-2.sbuild-draft-20261103T010203Z');
+  expect(changedNotice).not.toContain('Untitled-1');
+  await ctl.stop();
+});
+
+test('real drafts: a root file named Untitled-1 whose base changed gets the original-changed warning', async () => {
+  const { ctl, ws, drafts, shown, infos } = await fakeController();
+  await mkdir(ws, { recursive: true });
+  await writeFile(join(ws, 'Untitled-1'), 'changed');
+  const keys = new KeyRing(Buffer.alloc(32, 1), { version: 1, key: Buffer.alloc(32, 2) });
+  const store = new DraftStore({ draftsRoot: drafts, workspaceRoot: ws, projectId: PROJECT, keys, isIgnored: async () => false });
+  expect(await store.write([{ plainRel: 'Untitled-1', text: 'draft', baseHash: sha256('base') }])).toEqual({ saved: 1, failed: 0 });
+  keys.dispose();
+
+  const result = await ctl.start(startArgs(1));
+  expect(result.drafts).toEqual({ restored: 0, copies: 1, kept: 0 });
+  expect(shown.filter((m) => m.includes('원래 파일이 바뀌어'))).toHaveLength(1);
+  expect(shown.find((m) => m.includes('원래 파일이 바뀌어'))).toContain('Untitled-1 → Untitled-1.sbuild-draft-');
+  expect(infos.some((m) => m.includes('제목 없는 편집기'))).toBe(false);
+  expect(await readFile(join(ws, 'Untitled-1'), 'utf8')).toBe('changed');
+  await ctl.stop();
+});
+
+test('an engine that stops during the vault restore fails the start and zeroes its keys', async () => {
+  const { ctl, rings, shown } = await fakeController({
+    setup: (engine) => {
+      let halted = false;
+      engine.stopped.mockImplementation(() => halted);
+      engine.restoreVault.mockImplementation(async () => {
+        halted = true;
+        throw new Error('the sync engine has stopped');
+      });
+    },
+  });
+  await expect(ctl.start(startArgs())).rejects.toThrow('stopped');
+  expect(ctl.active).toBe(false);
+  expect(isZero(rings[0].nameKey)).toBe(true);
+  expect(isZero(rings[0].get(1)!)).toBe(true);
+  expect(shown).not.toContain(VAULT_RESTORE_FAILED_MESSAGE);
+});
+
+test('an engine that stops during the drafts restore fails the start and zeroes its keys', async () => {
+  const { ctl, rings, engines, shown } = await fakeController({
+    setup: (engine) => {
+      let halted = false;
+      engine.stopped.mockImplementation(() => halted);
+      engine.runExclusive.mockImplementation(async () => {
+        halted = true;
+        throw new Error('the sync engine has stopped');
+      });
+    },
+  });
+  await expect(ctl.start(startArgs())).rejects.toThrow('stopped');
+  expect(engines[0].fullRescan).not.toHaveBeenCalled();
+  expect(isZero(rings[0].get(1)!)).toBe(true);
+  expect(shown).not.toContain(DRAFTS_RESTORE_FAILED_MESSAGE);
+});
+
+test('a drafts restore failure alone warns exactly once and the session goes on', async () => {
+  const { ctl, engines, shown } = await fakeController({
+    setup: (engine) => engine.runExclusive.mockRejectedValue(new Error('EIO /drafts/abc src/secret.go')),
+  });
+  const result = await ctl.start(startArgs());
+  expect(result.drafts).toEqual({ restored: 0, copies: 0, kept: 0 });
+  expect(shown).toEqual([DRAFTS_RESTORE_FAILED_MESSAGE]);
+  expect(engines[0].fullRescan).toHaveBeenCalled();
+  expect(ctl.active).toBe(true);
+  expect(await ctl.saveDrafts([{ plainRel: 'a.txt', text: 'x' }])).toEqual({ saved: 1, failed: 0 });
   await ctl.stop();
 });
 
@@ -1043,16 +1117,26 @@ test('scanAllVersions merges repo, drafts and ignored versions; only a repo fail
   ).rejects.toThrow('repo unreadable');
 });
 
-test('readProjectConfigFile reads at most one byte past the limit and treats a missing file as absent', async () => {
+test('readProjectConfigFile reads regular files up to the limit and treats a missing file as absent', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sbuild-yml-'));
   temps.push(dir);
   const file = join(dir, 'schrodinger.yml');
   expect(await readProjectConfigFile(file)).toBeUndefined();
   await writeFile(file, 'devImage: go\n');
   expect(await readProjectConfigFile(file)).toBe('devImage: go\n');
-  await writeFile(file, 'x'.repeat(MAX_PROJECT_CONFIG_BYTES * 2));
-  expect((await readProjectConfigFile(file))!.length).toBe(MAX_PROJECT_CONFIG_BYTES + 1);
+  await writeFile(file, 'x'.repeat(MAX_PROJECT_CONFIG_BYTES));
+  expect((await readProjectConfigFile(file))!.length).toBe(MAX_PROJECT_CONFIG_BYTES);
+  await writeFile(file, 'x'.repeat(MAX_PROJECT_CONFIG_BYTES + 1));
+  await expect(readProjectConfigFile(file)).rejects.toThrow();
   await rm(file);
   await mkdir(file);
   await expect(readProjectConfigFile(file)).rejects.toThrow();
+});
+
+test.skipIf(process.platform === 'win32')('readProjectConfigFile does not follow a symbolic link', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sbuild-yml-link-'));
+  temps.push(dir);
+  await writeFile(join(dir, 'target.yml'), 'devImage: go\n');
+  await symlink(join(dir, 'target.yml'), join(dir, 'schrodinger.yml'));
+  await expect(readProjectConfigFile(join(dir, 'schrodinger.yml'))).rejects.toThrow();
 });
