@@ -1,7 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { DecryptionError, encryptFile } from '@sbuild/crypto';
-import { RecordError, isSafeRecordPath, openRecord, sealRecord, type SealedKind } from '../src/sealed.js';
+import {
+  MAX_META_BYTES,
+  RecordError,
+  isSafeRecordPath,
+  openRecord,
+  sealRecord,
+  type SealedKind,
+} from '../src/sealed.js';
 import { OTHER_PROJECT_ID, PROJECT_ID } from './helpers.js';
 
 const key = randomBytes(32);
@@ -123,6 +130,7 @@ test.each(['../x', '/x', 'a\\b', 'a//b', '.git/config', 'a/.git/x', '', 'a/./b',
 
 test('malformed metadata is BAD_META', () => {
   expect(codeOf(() => openDraft(rawRecord({ path: 'a' }, { lengthField: 10_000 })))).toBe('BAD_META');
+  expect(codeOf(() => openDraft(rawRecord({ path: 'a', pad: 'x'.repeat(MAX_META_BYTES) })))).toBe('BAD_META');
   expect(codeOf(() => openDraft(rawRecord({ nope: 1 })))).toBe('BAD_META');
   expect(codeOf(() => openDraft(rawRecord({ path: 'a', baseHash: 'zz' })))).toBe('BAD_META');
   expect(codeOf(() => openDraft(rawRecord({ path: 'a/b', untitled: true })))).toBe('BAD_META');

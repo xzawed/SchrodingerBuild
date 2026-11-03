@@ -1,4 +1,12 @@
-import { MAX_NAME_BYTES, decryptFile, encryptFile, isEncrypted, parseHeader } from '@sbuild/crypto';
+import {
+  HEADER_LENGTH,
+  MAX_NAME_BYTES,
+  TAG_LENGTH,
+  decryptFile,
+  encryptFile,
+  isEncrypted,
+  parseHeader,
+} from '@sbuild/crypto';
 import { isZeroKey } from './keyring.js';
 
 export type SealedKind = 'draft' | 'ignored';
@@ -30,6 +38,9 @@ const FILE_NAMES: Record<SealedKind, RegExp> = {
 const UNTITLED_PATH = /^Untitled(?:-\d{1,6})?$/;
 const HASH = /^[0-9a-f]{64}$/;
 const LENGTH_BYTES = 4;
+export const MAX_META_BYTES = 64 * 1024;
+/** Bytes a sealed record adds around its content, at most. */
+export const RECORD_OVERHEAD_BYTES = HEADER_LENGTH + TAG_LENGTH + LENGTH_BYTES + MAX_META_BYTES;
 
 export function isSafeRecordPath(path: string): boolean {
   if (typeof path !== 'string' || path === '' || path.normalize('NFC') !== path) return false;
@@ -72,6 +83,7 @@ export function sealRecord(p: {
   if (p.meta.baseHash !== undefined) meta.baseHash = p.meta.baseHash;
   if (p.meta.untitled !== undefined) meta.untitled = p.meta.untitled;
   const json = Buffer.from(JSON.stringify(meta), 'utf8');
+  if (json.length > MAX_META_BYTES) throw new RecordError('BAD_META');
   const length = Buffer.alloc(LENGTH_BYTES);
   length.writeUInt32BE(json.length);
   return encryptFile({
@@ -102,8 +114,9 @@ export function openRecord(p: {
     getKey: (projectId, version) => (projectId === p.projectId ? p.getKey(version) : undefined),
   });
   if (plaintext.length < LENGTH_BYTES) throw new RecordError('BAD_META');
-  const metaEnd = LENGTH_BYTES + plaintext.readUInt32BE(0);
-  if (metaEnd > plaintext.length) throw new RecordError('BAD_META');
+  const metaLength = plaintext.readUInt32BE(0);
+  const metaEnd = LENGTH_BYTES + metaLength;
+  if (metaLength > MAX_META_BYTES || metaEnd > plaintext.length) throw new RecordError('BAD_META');
   let meta: unknown;
   try {
     meta = JSON.parse(plaintext.subarray(LENGTH_BYTES, metaEnd).toString('utf8'));

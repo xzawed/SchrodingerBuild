@@ -12,10 +12,18 @@ import {
   sha256hex,
 } from './fs-util.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
-import { RecordError, type SealedMeta, isSafeRecordPath, openRecord, sealRecord } from './sealed.js';
+import {
+  RECORD_OVERHEAD_BYTES,
+  RecordError,
+  type SealedMeta,
+  isSafeRecordPath,
+  openRecord,
+  sealRecord,
+} from './sealed.js';
 
 export const MAX_DRAFT_BYTES = 10 * 1024 * 1024;
 export const MAX_DRAFTS_TOTAL_BYTES = 50 * 1024 * 1024;
+export const MAX_DRAFT_RECORD_BYTES = MAX_DRAFT_BYTES + RECORD_OVERHEAD_BYTES;
 
 export interface DraftInput {
   /** File editors: workspace-relative plaintext path. */
@@ -125,18 +133,22 @@ export class DraftStore {
 
   async restore(): Promise<DraftRestore> {
     await removeStaleTemps(this.fs, this.draftsRoot);
-    const entries: Array<{ name: string; mtimeMs: number }> = [];
+    const entries: Array<{ name: string; mtimeMs: number; size: number }> = [];
     for (const name of await this.fs.readdir(this.draftsRoot)) {
       if (!DRAFT_NAME.test(name)) continue;
       const st = await this.lstat(join(this.draftsRoot, name));
-      if (st?.isFile()) entries.push({ name, mtimeMs: st.mtimeMs });
+      if (st?.isFile()) entries.push({ name, mtimeMs: st.mtimeMs, size: st.size });
     }
     entries.sort((a, b) => a.mtimeMs - b.mtimeMs || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
     const result: DraftRestore = { inPlace: [], copies: [], kept: 0, missingVersions: [] };
     const missing = new Set<number>();
-    for (const { name } of entries) {
+    for (const { name, size } of entries) {
       let restored = false;
+      if (size > MAX_DRAFT_RECORD_BYTES) {
+        result.kept++;
+        continue;
+      }
       try {
         restored = await this.restoreOne(name, result, missing);
       } catch (err) {

@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { DraftStore, MAX_DRAFT_BYTES, type DraftStoreOptions } from '../src/drafts.js';
+import { encryptFile } from '@sbuild/crypto';
+import { DraftStore, MAX_DRAFT_BYTES, MAX_DRAFT_RECORD_BYTES, type DraftStoreOptions } from '../src/drafts.js';
 import { sha256hex } from '../src/fs-util.js';
 import { KeyRing } from '../src/keyring.js';
 import {
@@ -298,6 +299,75 @@ test('a failed workspace write keeps the draft', async () => {
   expect(await fsp.readdir(draftsRoot)).toHaveLength(1);
   expect(await fsp.readdir(ws)).toEqual(['a.txt']);
   expect(await readText(join(ws, 'a.txt'))).toBe('v1');
+});
+
+test.each([
+  ['a copy', { plainRel: 'a.txt', text: 'draft' }],
+  ['an untitled copy', { untitledName: 'Untitled-1', text: 'draft' }],
+])('a failed write of %s keeps the draft', async (_, input) => {
+  const { ws, draftsRoot, keys, store } = await setup();
+  await putPlain(ws, 'a.txt', 'v1');
+  await store.write([input]);
+
+  const faulty = faultyFs([{ method: 'writeFile', match: (p) => p.startsWith(ws), times: Infinity }]);
+  const broken = storeFor(ws, draftsRoot, keys, { fs: faulty.fs });
+  expect(await broken.restore()).toEqual({ inPlace: [], copies: [], kept: 1, missingVersions: [] });
+  expect(await fsp.readdir(draftsRoot)).toHaveLength(1);
+  expect(await fsp.readdir(ws)).toEqual(['a.txt']);
+});
+
+test('a validly encrypted record with an escaping meta path is kept and writes nothing', async () => {
+  const { ws, draftsRoot, keys, store } = await setup();
+  const fileName = randomBytes(16).toString('hex');
+  const json = Buffer.from(JSON.stringify({ path: '../x' }));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(json.length);
+  const { version, key } = keys.active;
+  const data = encryptFile({
+    key,
+    projectId: PROJECT_ID,
+    dekVersion: version,
+    relPath: `.sbuild-draft/${fileName}`,
+    plaintext: Buffer.concat([length, json, Buffer.from('escaped')]),
+  });
+  await fsp.writeFile(join(draftsRoot, fileName), data);
+  const parentBefore = await fsp.readdir(join(ws, '..'));
+
+  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 1, missingVersions: [] });
+  expect(await fsp.readdir(draftsRoot)).toEqual([fileName]);
+  expect(await fsp.readdir(ws)).toEqual([]);
+  expect((await fsp.readdir(join(ws, '..'))).filter((n) => n === 'x' || n.startsWith('x.sbuild-draft-'))).toEqual(
+    parentBefore.filter((n) => n === 'x' || n.startsWith('x.sbuild-draft-')),
+  );
+});
+
+test('drafts with the same mtime are restored in name order', async () => {
+  const { ws, draftsRoot, store } = await setup();
+  await putPlain(ws, 'a.txt', 'v1');
+  await store.write([{ plainRel: 'a.txt', text: 'first', baseHash: hashOf('v1') }]);
+  const [first] = await fsp.readdir(draftsRoot);
+  await store.write([{ plainRel: 'a.txt', text: 'second', baseHash: hashOf('v1') }]);
+  const second = (await fsp.readdir(draftsRoot)).find((n) => n !== first)!;
+  const same = new Date(2020, 0, 1);
+  await fsp.utimes(join(draftsRoot, first), same, same);
+  await fsp.utimes(join(draftsRoot, second), same, same);
+  const [inPlaceText, copyText] = first < second ? ['first', 'second'] : ['second', 'first'];
+
+  await store.restore();
+  expect(await readText(join(ws, 'a.txt'))).toBe(inPlaceText);
+  expect(await readText(join(ws, draftCopy('a.txt')))).toBe(copyText);
+});
+
+test('an oversized record file is kept without being read', async () => {
+  const { ws, draftsRoot, keys } = await setup();
+  const fileName = 'e'.repeat(32);
+  await fsp.writeFile(join(draftsRoot, fileName), Buffer.alloc(MAX_DRAFT_RECORD_BYTES + 1));
+  const faulty = faultyFs();
+  const store = storeFor(ws, draftsRoot, keys, { fs: faulty.fs });
+
+  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 1, missingVersions: [] });
+  expect(faulty.calls.some((c) => c.method === 'readFile' && c.paths.some((p) => p.endsWith(fileName)))).toBe(false);
+  expect(await fsp.readdir(draftsRoot)).toEqual([fileName]);
 });
 
 test('a symlinked parent folder is never written through', async () => {
