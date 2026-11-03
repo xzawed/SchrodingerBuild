@@ -9,6 +9,7 @@ export const WS = {
   addKeys: 'sbuild.ws.addKeys', // (...AddKeysArgs) => void
   repoChanged: 'sbuild.ws.repoChanged', // (RepoChangedArgs) => void
   stop: 'sbuild.ws.stop', // () => void
+  saveDrafts: 'sbuild.ws.saveDrafts', // (SaveDraftsArgs) => SaveDraftsResult; called before stop
 } as const;
 
 export const WS_EXTENSION_ID = 'sbuild.sbuild-workspace';
@@ -38,6 +39,8 @@ export interface StartMeta {
   activeVersion: number;
   /** `versions[i]` is the version of `keys[i]`; includes `activeVersion`, no repeats. */
   versions: number[];
+  /** 0 turns the ignored-file vault off: no restore, update or delete, and its records stay as they are. */
+  ignoredMaxBytes: number;
 }
 
 export type StartArgs = [meta: StartMeta, nameKey: KeyBytes, ...keys: KeyBytes[]];
@@ -47,9 +50,15 @@ export function encodeStartArgs(p: {
   activeVersion: number;
   nameKey: KeyBytes;
   keys: readonly VersionedKey[];
+  ignoredMaxBytes: number;
 }): StartArgs {
   return [
-    { projectId: p.projectId, activeVersion: p.activeVersion, versions: p.keys.map((k) => k.version) },
+    {
+      projectId: p.projectId,
+      activeVersion: p.activeVersion,
+      versions: p.keys.map((k) => k.version),
+      ignoredMaxBytes: p.ignoredMaxBytes,
+    },
     p.nameKey,
     ...p.keys.map((k) => k.key),
   ];
@@ -60,12 +69,31 @@ export interface StartResult {
   files: number;
   pendingVersions: number[];
   issues: number;
+  drafts: { restored: number; copies: number; kept: number };
+  ignored: { restored: number; kept: number };
 }
 
 export interface PingResult {
   pendingVersions: number[];
   issues: number;
   engineStopped: boolean;
+  /** Ignored files not vaulted this session. */
+  ignoredSkipped: number;
+}
+
+/** An untitled editor's content. `name` is the last segment of its URI (e.g. 'Untitled-1'). */
+export interface UntitledDraft {
+  name: string;
+  text: string;
+}
+
+export interface SaveDraftsArgs {
+  untitled: UntitledDraft[];
+}
+
+export interface SaveDraftsResult {
+  saved: number;
+  failed: number;
 }
 
 export interface AddKeysMeta {
@@ -96,5 +124,21 @@ export interface RepoChangedArgs {
 
 export const REPO_ROOT = '/repo';
 export const WORKSPACE_ROOT = '/workspace';
+export const DRAFTS_ROOT = '/drafts';
+export const IGNORED_ROOT = '/ignored';
 export const ALIVE_FILE = '/run/sbuild/alive';
 export const PING_DEADLINE_MS = 290_000;
+
+export const DEFAULT_IGNORED_MAX_BYTES = 1_048_576;
+export const MAX_IGNORED_MAX_BYTES = 100 * 1024 * 1024;
+
+export {
+  type DevImageSpec,
+  MAX_PROJECT_CONFIG_BYTES,
+  PROJECT_CONFIG_FILE,
+  type ProjectConfig,
+  ProjectConfigError,
+  type ProjectConfigField,
+  isImageRef,
+  parseProjectConfig,
+} from './project-config.js';

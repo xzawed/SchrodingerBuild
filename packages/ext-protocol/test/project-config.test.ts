@@ -1,0 +1,123 @@
+import { expect, test } from 'vitest';
+import {
+  MAX_PROJECT_CONFIG_BYTES,
+  ProjectConfigError,
+  isImageRef,
+  parseProjectConfig,
+} from '../src/project-config.js';
+
+function fieldOf(text: string): string | undefined {
+  try {
+    parseProjectConfig(text);
+  } catch (err) {
+    expect(err).toBeInstanceOf(ProjectConfigError);
+    return (err as ProjectConfigError).field;
+  }
+  return undefined;
+}
+
+test('an empty file or comments only give the defaults', () => {
+  for (const text of ['', '# just a comment\n', '\n\n']) {
+    expect(parseProjectConfig(text)).toEqual({ ignoredExclude: [], unknownKeys: 0 });
+  }
+});
+
+test('devImage: builtin languages and custom image references', () => {
+  expect(parseProjectConfig('devImage: python\n').devImage).toEqual({ kind: 'builtin', lang: 'python' });
+  expect(parseProjectConfig('devImage: go\n').devImage).toEqual({ kind: 'builtin', lang: 'go' });
+  expect(parseProjectConfig('devImage: registry.local:5000/team/dev-go:1.2\n').devImage).toEqual({
+    kind: 'image',
+    ref: 'registry.local:5000/team/dev-go:1.2',
+  });
+  const digest = `ghcr.io/a/b@sha256:${'0123456789abcdef'.repeat(4)}`;
+  expect(parseProjectConfig(`devImage: ${digest}\n`).devImage).toEqual({ kind: 'image', ref: digest });
+});
+
+test('devImage rejects option-like, uppercase, spaced, non-string and over-long values', () => {
+  const long = `a/${'b'.repeat(254)}`;
+  expect(long.length).toBe(256);
+  expect(isImageRef(long)).toBe(true);
+  for (const text of ['devImage: -rm', 'devImage: Upper/x', "devImage: 'a b'", 'devImage: 3', 'devImage:', `devImage: ${long}`]) {
+    expect(fieldOf(text), text).toBe('devImage');
+  }
+});
+
+test('isImageRef never accepts a leading dash', () => {
+  expect(isImageRef('alpine')).toBe(true);
+  expect(isImageRef('library/alpine:3.20')).toBe(true);
+  expect(isImageRef('-alpine')).toBe(false);
+  expect(isImageRef('--privileged')).toBe(false);
+  expect(isImageRef('')).toBe(false);
+});
+
+test('ignoredVault.exclude trims spaces and trailing slashes', () => {
+  expect(parseProjectConfig("ignoredVault: { exclude: [data/raw/, ' .cache '] }\n").ignoredExclude).toEqual([
+    'data/raw',
+    '.cache',
+  ]);
+  expect(parseProjectConfig('ignoredVault:\n  exclude: []\n').ignoredExclude).toEqual([]);
+});
+
+test('ignoredVault.exclude rejects escaping, absolute, backslash, empty and non-string entries and long lists', () => {
+  const many = `ignoredVault: { exclude: [${Array.from({ length: 101 }, (_, i) => `e${i}`).join(', ')}] }`;
+  const cases = [
+    "ignoredVault: { exclude: ['../x'] }",
+    "ignoredVault: { exclude: ['/abs'] }",
+    "ignoredVault: { exclude: ['a\\b'] }",
+    "ignoredVault: { exclude: ['a//b'] }",
+    "ignoredVault: { exclude: [''] }",
+    "ignoredVault: { exclude: ['   '] }",
+    'ignoredVault: { exclude: [3] }',
+    'ignoredVault: { exclude: "x" }',
+    `ignoredVault: { exclude: ['${'x'.repeat(256)}'] }`,
+    'ignoredVault: { exclude: ["a\\0b"] }',
+    many,
+  ];
+  for (const text of cases) expect(fieldOf(text), text).toBe('ignoredVault.exclude');
+  expect(parseProjectConfig(`ignoredVault: { exclude: [${Array.from({ length: 100 }, (_, i) => `e${i}`).join(', ')}] }`).ignoredExclude).toHaveLength(100);
+});
+
+test('ignoredVault must be a mapping', () => {
+  expect(fieldOf('ignoredVault: [1]')).toBe('ignoredVault');
+  expect(fieldOf('ignoredVault: x')).toBe('ignoredVault');
+});
+
+test('unknown keys are counted, never named', () => {
+  const config = parseProjectConfig('foo: 1\nignoredVault: { exclude: [], bar: 2 }\n');
+  expect(config).toEqual({ ignoredExclude: [], unknownKeys: 2 });
+  expect(JSON.stringify(config)).not.toContain('foo');
+  expect(JSON.stringify(config)).not.toContain('bar');
+});
+
+test('aliases, duplicate keys, syntax errors, non-mapping roots and oversized files are rejected', () => {
+  expect(fieldOf('a: &x 1\nb: *x\n')).toBe('yaml');
+  expect(fieldOf('devImage: go\ndevImage: python\n')).toBe('yaml');
+  expect(fieldOf('devImage: [unclosed\n')).toBe('yaml');
+  expect(fieldOf('a: 1\n---\nb: 2\n')).toBe('yaml');
+  expect(fieldOf('- go\n- python\n')).toBe('root');
+  expect(fieldOf('just a string\n')).toBe('root');
+  const big = `# ${'x'.repeat(MAX_PROJECT_CONFIG_BYTES)}\n`;
+  expect(fieldOf(big)).toBe('size');
+  // Multi-byte characters count in bytes.
+  expect(fieldOf(`# ${'가'.repeat(Math.ceil(MAX_PROJECT_CONFIG_BYTES / 3))}`)).toBe('size');
+});
+
+test('error messages never include the input', () => {
+  const inputs = [
+    'devImage: SecretRegistry/Img',
+    "ignoredVault: { exclude: ['../secret-dir'] }",
+    'secret-key: &anchor value\nother: *anchor',
+    'secret-root-value',
+    'devImage: [secret-unclosed',
+  ];
+  for (const text of inputs) {
+    let message = '';
+    try {
+      parseProjectConfig(text);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message, text).not.toBe('');
+    expect(message).not.toMatch(/secret|Secret/);
+  }
+});

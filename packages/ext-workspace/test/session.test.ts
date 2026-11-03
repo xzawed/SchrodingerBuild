@@ -1,24 +1,39 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { zeroize } from '@sbuild/crypto';
-import { PING_DEADLINE_MS, encodeAddKeysArgs, encodeStartArgs, type StartMeta } from '@sbuild/ext-protocol';
-import type { KeyRing, SyncEngineOptions } from '@sbuild/sync';
 import {
+  DEFAULT_IGNORED_MAX_BYTES,
+  MAX_IGNORED_MAX_BYTES,
+  MAX_PROJECT_CONFIG_BYTES,
+  PING_DEADLINE_MS,
+  encodeAddKeysArgs,
+  encodeStartArgs,
+  type StartMeta,
+} from '@sbuild/ext-protocol';
+import { DEFAULT_VAULT_EXCLUDES, type KeyRing, SyncEngine, type SyncEngineOptions, type VaultConfig } from '@sbuild/sync';
+import {
+  CleanHashes,
   DEADLINE_CHECK_MS,
+  type EngineLike,
   IssueReporter,
   LOCKED_MESSAGE,
   PingDeadline,
   RESCAN_INTERVAL_MS,
+  STOP_DRAIN_TIMEOUT_MS,
   Session,
   WorkspaceController,
   autoSaveProblems,
   cleanRepoRels,
   discardKeys,
+  draftInputs,
   isSbuildContainer,
   parseProjectId,
+  readProjectConfigFile,
+  scanAllVersions,
   takeAddKeysArgs,
   takeStartArgs,
   toBuffer,
@@ -41,6 +56,15 @@ afterEach(async () => {
 
 const isZero = (bytes: Uint8Array) => bytes.every((b) => b === 0);
 
+/** Runs `fn` right away; a vitest Mock drops the generic signature, so it is added back. */
+function exclusiveMock(onRun: () => void = () => {}) {
+  const mock = vi.fn(async (fn: () => Promise<unknown>) => {
+    onRun();
+    return fn();
+  });
+  return mock as typeof mock & EngineLike['runExclusive'];
+}
+
 function fakeEngine(log: string[] = [], name = 'e') {
   return {
     initialLoad: vi.fn(async () => {
@@ -61,42 +85,81 @@ function fakeEngine(log: string[] = [], name = 'e') {
     dispose: vi.fn(async () => {
       log.push(`dispose:${name}`);
     }),
+    enableVault: vi.fn((_config: VaultConfig) => {
+      log.push(`enableVault:${name}`);
+    }),
+    restoreVault: vi.fn(async () => {
+      log.push(`restoreVault:${name}`);
+      return { restored: 0, kept: 0, missingVersions: [] as number[] };
+    }),
+    runExclusive: exclusiveMock(() => log.push(`exclusive:${name}`)),
+    isIgnoredPath: vi.fn(async (_rel: string) => false),
+    vaultSkipped: vi.fn(() => 0),
   };
 }
 
 /** `[meta, nameKey, key]` with nameKey filled with `fill` and the version 1 key with `fill + 1`. */
-function startArgs(fill = 1, projectId = PROJECT): [StartMeta, Uint8Array, Uint8Array] {
+function startArgs(
+  fill = 1,
+  projectId = PROJECT,
+  ignoredMaxBytes = DEFAULT_IGNORED_MAX_BYTES,
+): [StartMeta, Uint8Array, Uint8Array] {
   const [meta, nameKey, key] = encodeStartArgs({
     projectId,
     nameKey: new Uint8Array(32).fill(fill),
     activeVersion: 1,
     keys: [{ version: 1, key: new Uint8Array(32).fill(fill + 1) }],
+    ignoredMaxBytes,
   });
   return [meta, nameKey as Uint8Array, key as Uint8Array];
 }
 
+interface FakeControllerOptions {
+  now?: () => number;
+  log?: string[];
+  rootExists?: (path: string) => boolean;
+  readProjectConfig?: () => Promise<string | undefined>;
+  /** Adjusts each fake engine as it is created. */
+  setup?: (engine: ReturnType<typeof fakeEngine>) => void;
+}
+
 /** A controller over fake engines that records every KeyRing it was given. */
-async function fakeController(opts: { now?: () => number; log?: string[] } = {}) {
+async function fakeController(opts: FakeControllerOptions = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'sbuild-fake-'));
   temps.push(dir);
   const log = opts.log ?? [];
   const engines: Array<ReturnType<typeof fakeEngine>> = [];
   const rings: KeyRing[] = [];
   const shown: string[] = [];
+  const infos: string[] = [];
   const createEngine = vi.fn((o: SyncEngineOptions) => {
     rings.push(o.keys);
     const engine = fakeEngine(log, String(engines.length + 1));
+    opts.setup?.(engine);
     engines.push(engine);
     return engine;
   });
+  const drafts = join(dir, 'drafts');
+  const ignored = join(dir, 'ignored');
+  await mkdir(drafts);
+  await mkdir(ignored);
   const ctl = new WorkspaceController({
     createEngine,
-    watchWorkspace: () => ({ dispose: () => log.push('watcher') }),
+    watchWorkspace: () => {
+      log.push('watch');
+      return { dispose: () => log.push('watcher') };
+    },
     showWarning: (message) => shown.push(message),
+    showInfo: (message) => infos.push(message),
     aliveFile: join(dir, 'alive'),
     now: opts.now,
+    workspaceRoot: join(dir, 'ws'),
+    draftsRoot: drafts,
+    ignoredRoot: ignored,
+    rootExists: opts.rootExists ?? (() => true),
+    readProjectConfig: opts.readProjectConfig,
   });
-  return { ctl, engines, rings, shown, log, createEngine, alive: join(dir, 'alive') };
+  return { ctl, engines, rings, shown, infos, log, createEngine, alive: join(dir, 'alive'), drafts, ignored };
 }
 
 test('toBuffer copies ArrayBuffer and Uint8Array keys and zeroes the source view', () => {
@@ -338,6 +401,11 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
     stopped: vi.fn(() => false),
     idle: vi.fn(async () => {}),
     dispose: vi.fn(async () => {}),
+    enableVault: vi.fn(),
+    restoreVault: vi.fn(async () => ({ restored: 0, kept: 0, missingVersions: [] })),
+    runExclusive: exclusiveMock(),
+    isIgnoredPath: vi.fn(async () => false),
+    vaultSkipped: vi.fn(() => 0),
   };
   const watcher = { dispose: vi.fn() };
   const ctl = new WorkspaceController({
@@ -348,15 +416,25 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
     },
     watchWorkspace: () => watcher,
     showWarning: (message) => shown.push(message),
+    showInfo: () => {},
     aliveFile: join(dir, 'alive'),
+    rootExists: () => false,
   });
 
   const nameKey = new Uint8Array(32).fill(1);
   const dek = new ArrayBuffer(32);
   new Uint8Array(dek).fill(2);
-  const result = await ctl.start(encodeStartArgs({ projectId: PROJECT, nameKey, activeVersion: 1, keys: [{ version: 1, key: dek }] }));
+  const result = await ctl.start(
+    encodeStartArgs({ projectId: PROJECT, nameKey, activeVersion: 1, keys: [{ version: 1, key: dek }], ignoredMaxBytes: 0 }),
+  );
 
-  expect(result).toEqual({ files: 3, pendingVersions: [2], issues: 1 });
+  expect(result).toEqual({
+    files: 3,
+    pendingVersions: [2],
+    issues: 1,
+    drafts: { restored: 0, copies: 0, kept: 0 },
+    ignored: { restored: 0, kept: 0 },
+  });
   expect(JSON.stringify(result)).not.toContain('secret');
   expect(shown[0]).toContain('secret/plan.txt');
   expect(nameKey.every((b) => b === 0)).toBe(true);
@@ -365,7 +443,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
   expect(engine.fullRescan).toHaveBeenCalledTimes(1);
 
   const ping = await ctl.ping();
-  expect(ping).toEqual({ pendingVersions: [2], issues: 1, engineStopped: false });
+  expect(ping).toEqual({ pendingVersions: [2], issues: 1, engineStopped: false, ignoredSkipped: 0 });
   expect((await stat(join(dir, 'alive'))).isFile()).toBe(true);
 
   const dek2 = new Uint8Array(32).fill(3);
@@ -391,7 +469,15 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
   const badName = new Uint8Array(16).fill(5);
   const badDek = new Uint8Array(32).fill(6);
   await expect(
-    ctl.start(encodeStartArgs({ projectId: PROJECT, nameKey: badName, activeVersion: 1, keys: [{ version: 1, key: badDek }] })),
+    ctl.start(
+      encodeStartArgs({
+        projectId: PROJECT,
+        nameKey: badName,
+        activeVersion: 1,
+        keys: [{ version: 1, key: badDek }],
+        ignoredMaxBytes: 0,
+      }),
+    ),
   ).rejects.toThrow();
   expect(badName.every((b) => b === 0)).toBe(true);
   expect(badDek.every((b) => b === 0)).toBe(true);
@@ -419,12 +505,19 @@ test('controller locks after the ping deadline: keys zeroed, warning shown, aliv
         stopped: () => false,
         idle: async () => {},
         dispose: async () => {},
+        enableVault: () => {},
+        restoreVault: async () => ({ restored: 0, kept: 0, missingVersions: [] }),
+        runExclusive: <T>(fn: () => Promise<T>) => fn(),
+        isIgnoredPath: async () => false,
+        vaultSkipped: () => 0,
       };
     },
     watchWorkspace: () => ({ dispose: () => {} }),
     showWarning: (message) => shown.push(message),
+    showInfo: () => {},
     aliveFile: alive,
     now: () => now,
+    rootExists: () => false,
   });
   await ctl.start(startArgs(1));
 
@@ -564,7 +657,7 @@ test('a ping during the initial load refreshes the alive file and reports a runn
   const starting = ctl.start(startArgs());
   await vi.waitFor(() => expect(releaseLoad).toBeDefined());
   expect(existsSync(alive)).toBe(false);
-  await expect(ctl.ping()).resolves.toEqual({ pendingVersions: [], issues: 0, engineStopped: false });
+  await expect(ctl.ping()).resolves.toEqual({ pendingVersions: [], issues: 0, engineStopped: false, ignoredSkipped: 0 });
   expect(existsSync(alive)).toBe(true);
   expect(ctl.locked).toBe(false);
 
@@ -662,4 +755,304 @@ test('workspaceRel and cleanRepoRels keep paths inside their roots', () => {
   expect(workspaceRel('/workspacex/a')).toBeUndefined();
   expect(cleanRepoRels({ repoRels: ['a\\b', './c/', '.', 'x//y', 3] })).toEqual(['a/b', 'c', '']);
   expect(cleanRepoRels(undefined)).toEqual([]);
+});
+
+// ---- drafts, vault and schrodinger.yml -------------------------------------------------------
+
+const sha256 = (text: string) => createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
+
+/** Every leaf is a number: nothing but counts goes back to the UI extension. */
+function onlyNumbers(value: unknown): boolean {
+  if (typeof value === 'number') return true;
+  if (Array.isArray(value)) return value.every(onlyNumbers);
+  if (value !== null && typeof value === 'object') return Object.values(value).every(onlyNumbers);
+  return false;
+}
+
+test('the stop drain fits inside the UI 8 s WS.stop limit', () => {
+  expect(STOP_DRAIN_TIMEOUT_MS).toBe(6_000);
+});
+
+test('takeStartArgs needs ignoredMaxBytes as an integer from 0 to the maximum, zeroing keys otherwise', () => {
+  for (const bad of [undefined, -1, 1.5, MAX_IGNORED_MAX_BYTES + 1, '1024', null]) {
+    const [meta, nameKey, key] = startArgs(2);
+    const raw = { ...meta, ignoredMaxBytes: bad } as Record<string, unknown>;
+    if (bad === undefined) delete raw.ignoredMaxBytes;
+    expect(() => takeStartArgs([raw, nameKey, key]), String(bad)).toThrow(TypeError);
+    expect(isZero(nameKey) && isZero(key), String(bad)).toBe(true);
+  }
+  for (const ok of [0, 1, MAX_IGNORED_MAX_BYTES]) {
+    const taken = takeStartArgs(startArgs(2, PROJECT, ok));
+    expect(taken.ignoredMaxBytes).toBe(ok);
+    zeroize(taken.nameKey);
+    for (const k of taken.keys) zeroize(k.key);
+  }
+});
+
+test('start order: load, yml, vault enable and restore, drafts restore in the queue, watcher, rescan', async () => {
+  const log: string[] = [];
+  const readProjectConfig = vi.fn(async () => {
+    log.push('yml');
+    return 'ignoredVault:\n  exclude: [data/raw/]\n';
+  });
+  const { ctl, engines, ignored, shown } = await fakeController({ log, readProjectConfig });
+  const result = await ctl.start(startArgs(1, PROJECT, 4096));
+  expect(log).toEqual(['load:1', 'yml', 'enableVault:1', 'restoreVault:1', 'exclusive:1', 'watch', 'rescan:1']);
+  const config = engines[0].enableVault.mock.calls[0][0];
+  expect(config.root).toBe(ignored);
+  expect(config.excludes).toEqual([...DEFAULT_VAULT_EXCLUDES, 'data/raw']);
+  expect(config.maxBytes).toBe(4096);
+  expect(shown).toEqual([]);
+  expect(onlyNumbers(result)).toBe(true);
+  await ctl.stop();
+});
+
+test('ignoredMaxBytes 0 leaves the vault off: no enable, no restore', async () => {
+  const { ctl, engines, shown } = await fakeController();
+  const result = await ctl.start(startArgs(1, PROJECT, 0));
+  expect(engines[0].enableVault).not.toHaveBeenCalled();
+  expect(engines[0].restoreVault).not.toHaveBeenCalled();
+  expect(engines[0].runExclusive).toHaveBeenCalledTimes(1);
+  expect(result.ignored).toEqual({ restored: 0, kept: 0 });
+  expect(shown).toEqual([]);
+  await ctl.stop();
+});
+
+test('a missing /ignored or /drafts turns that feature off with one warning and start still succeeds', async () => {
+  const noVault = await fakeController({ rootExists: (p) => !p.endsWith('ignored') });
+  await noVault.ctl.start(startArgs());
+  expect(noVault.engines[0].enableVault).not.toHaveBeenCalled();
+  expect(noVault.engines[0].runExclusive).toHaveBeenCalledTimes(1);
+  expect(noVault.shown).toHaveLength(1);
+  expect(noVault.shown[0]).toContain('보관소');
+  await noVault.ctl.stop();
+
+  const noDrafts = await fakeController({ rootExists: (p) => !p.endsWith('drafts') });
+  await noDrafts.ctl.start(startArgs());
+  expect(noDrafts.engines[0].enableVault).toHaveBeenCalledTimes(1);
+  expect(noDrafts.engines[0].runExclusive).not.toHaveBeenCalled();
+  expect(noDrafts.shown).toHaveLength(1);
+  expect(noDrafts.shown[0]).toContain('임시본');
+  expect(await noDrafts.ctl.saveDrafts([{ plainRel: 'a.txt', text: 'x' }, { untitledName: 'Untitled-1', text: 'y' }])).toEqual({
+    saved: 0,
+    failed: 2,
+  });
+  expect(await readdir(noDrafts.drafts)).toEqual([]);
+  await noDrafts.ctl.stop();
+});
+
+test('ping reports ignoredSkipped from the engine, 0 without a session', async () => {
+  const { ctl, engines } = await fakeController();
+  expect((await ctl.ping()).ignoredSkipped).toBe(0);
+  await ctl.start(startArgs());
+  engines[0].vaultSkipped.mockReturnValue(3);
+  expect(await ctl.ping()).toMatchObject({ ignoredSkipped: 3 });
+  await ctl.stop();
+  expect((await ctl.ping()).ignoredSkipped).toBe(0);
+});
+
+test('a broken or unreadable schrodinger.yml warns once without its content and uses the default excludes', async () => {
+  for (const readProjectConfig of [
+    async () => 'ignoredVault: { exclude: [../secret-dir] }',
+    async () => 'secret: &a 1\nb: *a',
+    async () => {
+      throw new Error('EACCES /workspace/schrodinger.yml secret');
+    },
+  ]) {
+    const { ctl, engines, shown } = await fakeController({ readProjectConfig });
+    await ctl.start(startArgs());
+    expect(engines[0].enableVault.mock.calls[0][0].excludes).toEqual([...DEFAULT_VAULT_EXCLUDES]);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toContain('schrodinger.yml');
+    expect(shown[0]).not.toContain('secret');
+    await ctl.stop();
+  }
+  const absent = await fakeController({ readProjectConfig: async () => undefined });
+  await absent.ctl.start(startArgs());
+  expect(absent.shown).toEqual([]);
+  await absent.ctl.stop();
+});
+
+test('a failed vault restore warns once without paths and the session goes on, drafts included', async () => {
+  const { ctl, engines, shown } = await fakeController({
+    setup: (engine) => engine.restoreVault.mockRejectedValue(new Error('EIO /ignored/abc secret.txt')),
+  });
+  await expect(ctl.start(startArgs())).resolves.toMatchObject({ ignored: { restored: 0, kept: 0 } });
+  expect(engines[0].runExclusive).toHaveBeenCalledTimes(1);
+  expect(engines[0].fullRescan).toHaveBeenCalled();
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toContain('보관');
+  expect(shown[0]).not.toContain('secret');
+  expect(ctl.active).toBe(true);
+  await ctl.stop();
+});
+
+test('restored drafts and kept records are announced on the workspace side only', async () => {
+  const { ctl, shown, infos } = await fakeController({
+    setup: (engine) => {
+      engine.restoreVault.mockResolvedValue({ restored: 2, kept: 1, missingVersions: [3] });
+      engine.runExclusive.mockResolvedValue({
+        inPlace: ['src/a.go'],
+        copies: [
+          { from: 'src/b.go', to: 'src/b.go.sbuild-draft-20261103T010203Z' },
+          { from: 'Untitled-1', to: 'Untitled-1.sbuild-draft-20261103T010203Z' },
+        ],
+        kept: 2,
+        missingVersions: [4],
+      });
+    },
+  });
+  const result = await ctl.start(startArgs());
+  expect(result.drafts).toEqual({ restored: 1, copies: 2, kept: 2 });
+  expect(result.ignored).toEqual({ restored: 2, kept: 1 });
+  expect(JSON.stringify(result)).not.toContain('src/');
+  expect(onlyNumbers(result)).toBe(true);
+  const all = [...infos, ...shown].join('\n');
+  expect(all).toContain('src/a.go');
+  expect(all).toContain('src/b.go.sbuild-draft-20261103T010203Z');
+  expect(all).toContain('Untitled-1.sbuild-draft-20261103T010203Z');
+  expect(all).toMatch(/임시본 2개/);
+  expect(all).toMatch(/무시 파일 1개/);
+  await ctl.stop();
+});
+
+test('saveDrafts without a session, after stop, and when racing stop never writes after the keys are gone', async () => {
+  const { ctl, drafts } = await fakeController();
+  expect(await ctl.saveDrafts([{ plainRel: 'a.txt', text: 'x' }])).toEqual({ saved: 0, failed: 1 });
+
+  await ctl.start(startArgs());
+  const saved = ctl.saveDrafts([{ plainRel: 'a.txt', text: 'x' }]);
+  const stopping = ctl.stop();
+  const late = ctl.saveDrafts([{ plainRel: 'b.txt', text: 'y' }]);
+  expect(await saved).toEqual({ saved: 1, failed: 0 });
+  await stopping;
+  expect(await late).toEqual({ saved: 0, failed: 1 });
+  expect(await readdir(drafts)).toHaveLength(1);
+});
+
+test('real engine: a draft saved before stop comes back in place at the next start, and ignored files return', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sbuild-ctl-real-'));
+  temps.push(root);
+  const repo = join(root, 'repo');
+  const drafts = join(root, 'drafts');
+  const ignored = join(root, 'ignored');
+  for (const dir of [join(repo, '.git'), drafts, ignored, join(root, 'ws1'), join(root, 'ws2')]) {
+    await mkdir(dir, { recursive: true });
+  }
+  await writeFile(join(root, 'ws1', 'a.txt'), 'base');
+  await writeFile(join(root, 'ws1', '.gitignore'), '.env\n');
+  await writeFile(join(root, 'ws1', '.env'), 'TOKEN=abc\n');
+
+  const controller = (ws: string) =>
+    new WorkspaceController({
+      createEngine: (o) => new SyncEngine({ ...o, retryDelaysMs: [] }),
+      watchWorkspace: () => ({ dispose: () => {} }),
+      showWarning: () => {},
+      showInfo: () => {},
+      aliveFile: join(root, 'alive'),
+      repoRoot: repo,
+      workspaceRoot: ws,
+      draftsRoot: drafts,
+      ignoredRoot: ignored,
+    });
+
+  const first = controller(join(root, 'ws1'));
+  await first.start(startArgs(1));
+  expect(await first.saveDrafts([{ plainRel: 'a.txt', text: 'x', baseHash: sha256('base') }])).toEqual({ saved: 1, failed: 0 });
+  await first.stop();
+  expect(await readdir(drafts)).toHaveLength(1);
+  expect(await readdir(ignored)).toHaveLength(1);
+
+  const second = controller(join(root, 'ws2'));
+  const result = await second.start(startArgs(1));
+  expect(result.drafts).toEqual({ restored: 1, copies: 0, kept: 0 });
+  expect(result.ignored).toEqual({ restored: 1, kept: 0 });
+  expect(onlyNumbers(result)).toBe(true);
+  expect(await readFile(join(root, 'ws2', 'a.txt'), 'utf8')).toBe('x');
+  expect(await readFile(join(root, 'ws2', '.env'), 'utf8')).toBe('TOKEN=abc\n');
+  expect(await readdir(drafts)).toEqual([]);
+  await second.stop();
+});
+
+test('CleanHashes records, overwrites and forgets the sha256 of the clean text', () => {
+  const hashes = new CleanHashes();
+  expect(hashes.baseOf('file:///workspace/a.txt')).toBeUndefined();
+  hashes.noteClean('file:///workspace/a.txt', 'one');
+  expect(hashes.baseOf('file:///workspace/a.txt')).toBe(sha256('one'));
+  hashes.noteClean('file:///workspace/a.txt', '가');
+  expect(hashes.baseOf('file:///workspace/a.txt')).toBe(sha256('가'));
+  hashes.forget('file:///workspace/a.txt');
+  expect(hashes.baseOf('file:///workspace/a.txt')).toBeUndefined();
+});
+
+test('draftInputs keeps dirty workspace files and well-formed untitled arguments only', () => {
+  const hashes = new CleanHashes();
+  hashes.noteClean('file:///workspace/src/a.go', 'clean');
+  const doc = (path: string, over: Partial<{ scheme: string; isDirty: boolean }> = {}) => ({
+    uri: `${over.scheme ?? 'file'}://${path}`,
+    scheme: over.scheme ?? 'file',
+    path,
+    isDirty: over.isDirty ?? true,
+    text: `text of ${path}`,
+  });
+  const docs = [
+    doc('/workspace/src/a.go'),
+    doc('/workspace/src/b.go'),
+    doc('/workspace/src/clean.go', { isDirty: false }),
+    doc('/workspace'),
+    doc('/etc/passwd'),
+    doc('/workspace/.git/config'),
+    doc('/workspace/x\u0001y'),
+    doc('Untitled-9', { scheme: 'untitled' }),
+  ];
+  const untitled = [
+    { name: 'Untitled-1', text: 'one' },
+    { name: 2, text: 'bad' },
+    { name: 'Untitled-3' },
+    'nope',
+    ...Array.from({ length: 120 }, (_, i) => ({ name: `Untitled-${i + 10}`, text: 't' })),
+  ];
+  const inputs = draftInputs(docs, hashes, { untitled });
+  const files = inputs.filter((i) => i.plainRel !== undefined);
+  expect(files).toEqual([
+    { plainRel: 'src/a.go', text: 'text of /workspace/src/a.go', baseHash: sha256('clean') },
+    { plainRel: 'src/b.go', text: 'text of /workspace/src/b.go' },
+  ]);
+  const names = inputs.filter((i) => i.untitledName !== undefined);
+  expect(names).toHaveLength(100);
+  expect(names[0]).toEqual({ untitledName: 'Untitled-1', text: 'one' });
+  expect(draftInputs([], hashes, undefined)).toEqual([]);
+  expect(draftInputs([], hashes, { untitled: 'x' })).toEqual([]);
+});
+
+test('scanAllVersions merges repo, drafts and ignored versions; only a repo failure is thrown', async () => {
+  const roots = { repo: 'R', drafts: 'D', ignored: 'I' };
+  const scan = vi.fn(async (root: string, _projectId: string) => ({ R: [1, 3], D: [3, 4], I: [2] })[root as 'R' | 'D' | 'I']);
+  expect(await scanAllVersions(PROJECT, roots, scan)).toEqual([1, 2, 3, 4]);
+  expect(scan.mock.calls.every((c) => c[1] === PROJECT)).toBe(true);
+
+  const sideFails = async (root: string) => {
+    if (root !== 'R') throw new Error('ENOENT');
+    return [5];
+  };
+  expect(await scanAllVersions(PROJECT, roots, sideFails)).toEqual([5]);
+  await expect(
+    scanAllVersions(PROJECT, roots, async () => {
+      throw new Error('repo unreadable');
+    }),
+  ).rejects.toThrow('repo unreadable');
+});
+
+test('readProjectConfigFile reads at most one byte past the limit and treats a missing file as absent', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sbuild-yml-'));
+  temps.push(dir);
+  const file = join(dir, 'schrodinger.yml');
+  expect(await readProjectConfigFile(file)).toBeUndefined();
+  await writeFile(file, 'devImage: go\n');
+  expect(await readProjectConfigFile(file)).toBe('devImage: go\n');
+  await writeFile(file, 'x'.repeat(MAX_PROJECT_CONFIG_BYTES * 2));
+  expect((await readProjectConfigFile(file))!.length).toBe(MAX_PROJECT_CONFIG_BYTES + 1);
+  await rm(file);
+  await mkdir(file);
+  await expect(readProjectConfigFile(file)).rejects.toThrow();
 });
