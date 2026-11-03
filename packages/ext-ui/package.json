@@ -40,7 +40,20 @@
         "command": "sbuild.logout",
         "title": "SchrodingerBuild: 로그아웃"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "SchrodingerBuild",
+      "properties": {
+        "sbuild.ignoredMaxBytes": {
+          "type": "integer",
+          "default": 1048576,
+          "minimum": 0,
+          "maximum": 104857600,
+          "scope": "machine",
+          "description": "편집 세션이 끝나도 남길 .gitignore 대상 파일의 최대 크기(바이트). 0이면 보관하지 않습니다."
+        }
+      }
+    }
   },
   "scripts": {
     "build": "tsc --noEmit && node esbuild.mjs",

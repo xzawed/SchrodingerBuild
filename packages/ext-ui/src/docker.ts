@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
-import { DEV_IMAGE_LABEL, type DevImage } from './container.js';
+import { isImageRef } from '@sbuild/ext-protocol';
+import { DEV_IMAGE_LABEL, parseImageFacts, parseLabels, type DevImage, type ImageFacts } from './container.js';
 
 // Every call is `execFile('docker', [...])`: an argument array, never a shell string. The only
 // shell is `sh -c` inside the container, with a fixed script and the data on stdin.
@@ -49,6 +50,11 @@ function checkName(name: string): string {
   return name;
 }
 
+function checkImageRef(ref: string): string {
+  if (!isImageRef(ref)) throw new TypeError('invalid image reference');
+  return ref;
+}
+
 export async function dockerAvailable(): Promise<boolean> {
   const r = await docker(['version', '--format', '{{.Server.Version}}'], { timeoutMs: QUICK_TIMEOUT_MS });
   return r.code === 0 && r.stdout.trim() !== '';
@@ -63,6 +69,30 @@ export async function isDevImage(tag: string): Promise<boolean> {
     timeoutMs: QUICK_TIMEOUT_MS,
   });
   return r.code === 0 && r.stdout.trim() === '1';
+}
+
+/** Undefined when docker failed or the output is malformed. */
+export async function imageFacts(ref: string): Promise<ImageFacts | undefined> {
+  const r = await docker(['image', 'inspect', '--format', '{{json .}}', checkImageRef(ref)], { timeoutMs: QUICK_TIMEOUT_MS });
+  return r.code === 0 ? parseImageFacts(r.stdout.trim()) : undefined;
+}
+
+/** The container's `io.sbuild.lang` label (inherited from its image). */
+export async function containerLang(name: string): Promise<DevImage | undefined> {
+  const r = await docker(['container', 'inspect', '--format', '{{json .Config}}', checkName(name)], { timeoutMs: QUICK_TIMEOUT_MS });
+  if (r.code !== 0) return undefined;
+  try {
+    const config: unknown = JSON.parse(r.stdout.trim());
+    if (config === null || typeof config !== 'object' || Array.isArray(config)) return undefined;
+    return parseLabels(config as Record<string, unknown>)?.lang;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The output names the image, so it is dropped; only success counts. */
+export async function pullImage(ref: string): Promise<boolean> {
+  return (await docker(['pull', '--quiet', checkImageRef(ref)], { timeoutMs: 600_000 })).code === 0;
 }
 
 /** `docker build -t <tag> -f <imagesDir>/dev-<lang>/Dockerfile <imagesDir>`. */
@@ -92,8 +122,8 @@ export function runContainer(args: string[]): Promise<DockerResult> {
   return docker(args, { timeoutMs: 120_000 });
 }
 
-export async function removeContainer(name: string): Promise<boolean> {
-  return (await docker(['rm', '-f', checkName(name)], { timeoutMs: QUICK_TIMEOUT_MS })).code === 0;
+export async function removeContainer(name: string, timeoutMs = QUICK_TIMEOUT_MS): Promise<boolean> {
+  return (await docker(['rm', '-f', checkName(name)], { timeoutMs })).code === 0;
 }
 
 /** `docker exec -i <name> sh -c <script>` with `input` on stdin. `script` must be a fixed string. */

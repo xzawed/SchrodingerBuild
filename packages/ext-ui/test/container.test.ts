@@ -1,21 +1,37 @@
+import { join } from 'node:path';
 import { expect, test } from 'vitest';
+import { DEFAULT_IGNORED_MAX_BYTES, MAX_IGNORED_MAX_BYTES } from '@sbuild/ext-protocol';
 import {
+  UnsupportedDataPathError,
+  UnsupportedRepoPathError,
+  WATCH_COMMAND,
+  WATCH_ENTRYPOINT,
   attachedContainerUri,
+  checkMountPaths,
+  chooseDevImage,
   containerCheckVerdict,
   containerName,
   containerNameFromAuthority,
   containersExtensionId,
+  customImageVerdict,
   editorKind,
   extensionInListing,
+  hostDataDirs,
+  ignoredMaxBytesSetting,
   imageTag,
   listExtensionsScript,
   machineSettings,
+  parseImageFacts,
   runArgs,
   serverDir,
 } from '../src/container.js';
+import manifest from '../package.json';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const CLONE = '01234567-89ab-4cde-8f01-23456789abcd';
+const DRAFTS = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\drafts\\p\\c';
+const IGNORED = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\ignored\\p\\c';
+const DATA = { draftsPath: DRAFTS, ignoredPath: IGNORED };
 
 test('attachedContainerUri hex-encodes {"containerName":"/name"} and round-trips through containerNameFromAuthority', () => {
   const name = 'sbuild-0123456789ab';
@@ -30,7 +46,7 @@ test('attachedContainerUri hex-encodes {"containerName":"/name"} and round-trips
   expect(containerNameFromAuthority(`attached-container+${Buffer.from('{"containerName":"x"}').toString('hex')}`)).toBeUndefined();
 });
 
-test('runArgs matches the fixed layout and has no env, no ports and no secret-shaped values', () => {
+test('runArgs matches the fixed layout: pinned watch launch, data mounts, one non-secret env value, no ports', () => {
   const repoPath = 'D:\\Source\\my-repo';
   const args = runArgs({
     name: 'sbuild-0123456789ab',
@@ -38,6 +54,7 @@ test('runArgs matches the fixed layout and has no env, no ports and no secret-sh
     projectId: PROJECT,
     cloneId: CLONE,
     repoPath,
+    ...DATA,
     kind: 'cursor',
   });
   expect(args).toEqual([
@@ -47,22 +64,36 @@ test('runArgs matches the fixed layout and has no env, no ports and no secret-sh
     '--tmpfs', '/root:exec,size=2g',
     '--tmpfs', '/tmp:exec,size=1g',
     '--tmpfs', '/run/sbuild:size=1m',
+    '--entrypoint', '/usr/bin/tini',
+    '--user', '0:0',
+    '-e', 'SBUILD_ALIVE_TIMEOUT_SEC=290',
     '--name', 'sbuild-0123456789ab',
     '--label', 'io.sbuild=1',
     '--label', `io.sbuild.project=${PROJECT}`,
     '--label', `io.sbuild.clone=${CLONE}`,
     '--mount', `type=bind,source=${repoPath},target=/repo`,
+    '--mount', `type=bind,source=${DRAFTS},target=/drafts`,
+    '--mount', `type=bind,source=${IGNORED},target=/ignored`,
     '--mount', 'type=volume,source=sbuild-cursor-bin,target=/root/.cursor-server/bin',
     '--mount', 'type=volume,source=sbuild-cursor-ext,target=/root/.cursor-server/extensions',
-    'sbuild-dev-go:0.1.0',
+    'sbuild-dev-go:0.1.0', '--', '/usr/local/bin/sbuild-watch',
   ]);
+  expect(WATCH_ENTRYPOINT).toBe('/usr/bin/tini');
+  expect(WATCH_COMMAND).toEqual(['--', '/usr/local/bin/sbuild-watch']);
 
-  const code = runArgs({ name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', kind: 'code' });
+  const imageId = `sha256:${'a'.repeat(64)}`;
+  const code = runArgs({ name: 'n', image: imageId, projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' });
   expect(code).toContain('type=volume,source=sbuild-code-bin,target=/root/.vscode-server/bin');
   expect(code).toContain('type=volume,source=sbuild-code-ext,target=/root/.vscode-server/extensions');
+  expect(code.slice(-3)).toEqual([imageId, '--', '/usr/local/bin/sbuild-watch']);
 
+  for (const list of [args, code]) {
+    const envAt = list.flatMap((a, i) => (a === '-e' ? [i] : []));
+    expect(envAt).toHaveLength(1);
+    expect(list[envAt[0]! + 1]).toBe('SBUILD_ALIVE_TIMEOUT_SEC=290');
+  }
   for (const a of [...args, ...code]) {
-    expect(['-e', '--env', '--env-file', '-p', '--publish', '-P', '--publish-all']).not.toContain(a);
+    expect(['--env', '--env-file', '-p', '--publish', '-P', '--publish-all']).not.toContain(a);
     expect(a.startsWith('--env')).toBe(false);
     expect(a.startsWith('--publish')).toBe(false);
     expect(a).not.toMatch(/(^|[^A-Za-z0-9_-])[A-Za-z0-9_-]{43}([^A-Za-z0-9_-]|$)/);
@@ -71,12 +102,123 @@ test('runArgs matches the fixed layout and has no env, no ports and no secret-sh
 });
 
 test('runArgs rejects a repoPath with a comma or a double quote', () => {
-  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, kind: 'cursor' as const };
-  expect(() => runArgs({ ...base, repoPath: 'D:\\a,b\\repo' })).toThrow();
-  expect(() => runArgs({ ...base, repoPath: 'D:\\a"b\\repo' })).toThrow();
-  expect(() => runArgs({ ...base, repoPath: '/home/u/a\nb' })).toThrow();
-  expect(() => runArgs({ ...base, repoPath: '/home/u/a\tb' })).toThrow();
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, ...DATA, kind: 'cursor' as const };
+  expect(() => runArgs({ ...base, repoPath: 'D:\\a,b\\repo' })).toThrow(UnsupportedRepoPathError);
+  expect(() => runArgs({ ...base, repoPath: 'D:\\a"b\\repo' })).toThrow(UnsupportedRepoPathError);
+  expect(() => runArgs({ ...base, repoPath: '/home/u/a\nb' })).toThrow(UnsupportedRepoPathError);
+  expect(() => runArgs({ ...base, repoPath: '/home/u/a\tb' })).toThrow(UnsupportedRepoPathError);
   expect(() => runArgs({ ...base, repoPath: 'D:\\a b\\repo' })).not.toThrow();
+});
+
+test('runArgs rejects a data folder with a comma, a double quote or a line break', () => {
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: 'D:\\r', kind: 'cursor' as const };
+  for (const bad of ['C:\\a,b\\d', 'C:\\a"b\\d', 'C:\\a\nb\\d']) {
+    expect(() => runArgs({ ...base, draftsPath: bad, ignoredPath: IGNORED })).toThrow(UnsupportedDataPathError);
+    expect(() => runArgs({ ...base, draftsPath: DRAFTS, ignoredPath: bad })).toThrow(UnsupportedDataPathError);
+  }
+});
+
+test('runArgs rejects an image that could read as a docker option', () => {
+  const base = { name: 'n', projectId: PROJECT, cloneId: CLONE, repoPath: 'D:\\r', ...DATA, kind: 'cursor' as const };
+  expect(() => runArgs({ ...base, image: '--privileged' })).toThrow(TypeError);
+  expect(() => runArgs({ ...base, image: '' })).toThrow(TypeError);
+});
+
+test('checkMountPaths names the path that failed', () => {
+  expect(() => checkMountPaths({ repoPath: 'D:\\r', ...DATA })).not.toThrow();
+  expect(() => checkMountPaths({ repoPath: 'D:\\a,b', ...DATA })).toThrow(UnsupportedRepoPathError);
+  expect(() => checkMountPaths({ repoPath: 'D:\\r', draftsPath: 'C:\\a"b', ignoredPath: IGNORED })).toThrow(UnsupportedDataPathError);
+  expect(() => checkMountPaths({ repoPath: 'D:\\r', draftsPath: DRAFTS, ignoredPath: 'C:\\a\x01b' })).toThrow(UnsupportedDataPathError);
+  // The repo path is checked first.
+  expect(() => checkMountPaths({ repoPath: 'D:\\a,b', draftsPath: 'C:\\a,b', ignoredPath: IGNORED })).toThrow(UnsupportedRepoPathError);
+});
+
+test('hostDataDirs is <LOCALAPPDATA or ~/.local/share>/SchrodingerBuild/{drafts,ignored}/<project>/<clone>', () => {
+  const local = 'C:\\Users\\u\\AppData\\Local';
+  expect(hostDataDirs({ projectId: PROJECT, cloneId: CLONE, localAppData: local, home: 'C:\\Users\\u' })).toEqual({
+    drafts: join(local, 'SchrodingerBuild', 'drafts', PROJECT, CLONE),
+    ignored: join(local, 'SchrodingerBuild', 'ignored', PROJECT, CLONE),
+  });
+  for (const localAppData of [undefined, '', 'AppData\\Local']) {
+    expect(hostDataDirs({ projectId: PROJECT, cloneId: CLONE, localAppData, home: '/home/u' })).toEqual({
+      drafts: join('/home/u', '.local', 'share', 'SchrodingerBuild', 'drafts', PROJECT, CLONE),
+      ignored: join('/home/u', '.local', 'share', 'SchrodingerBuild', 'ignored', PROJECT, CLONE),
+    });
+  }
+  expect(() => hostDataDirs({ projectId: '..', cloneId: CLONE, localAppData: local, home: '/h' })).toThrow(TypeError);
+  expect(() => hostDataDirs({ projectId: PROJECT, cloneId: '../x', localAppData: local, home: '/h' })).toThrow(TypeError);
+});
+
+test('chooseDevImage: schrodinger.yml, then git config, then ask', () => {
+  const ref = 'registry.example.com/team/dev:1';
+  expect(chooseDevImage({ kind: 'builtin', lang: 'python' }, 'go')).toEqual({ kind: 'builtin', lang: 'python', source: 'yml' });
+  expect(chooseDevImage({ kind: 'image', ref }, 'go')).toEqual({ kind: 'image', ref });
+  expect(chooseDevImage({ kind: 'image', ref }, undefined)).toEqual({ kind: 'image', ref });
+  expect(chooseDevImage(undefined, 'go')).toEqual({ kind: 'builtin', lang: 'go', source: 'git' });
+  expect(chooseDevImage(undefined, undefined)).toEqual({ kind: 'ask' });
+});
+
+const ID = `sha256:${'0123456789abcdef'.repeat(4)}`;
+
+function inspected(over: { Id?: unknown; Labels?: unknown; Volumes?: unknown; Env?: unknown } = {}): string {
+  return JSON.stringify({
+    Id: 'Id' in over ? over.Id : ID,
+    Config: {
+      Labels: 'Labels' in over ? over.Labels : { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'go', other: 'x' },
+      Volumes: 'Volumes' in over ? over.Volumes : null,
+      Env: 'Env' in over ? over.Env : ['PATH=/usr/bin', 'HOME=/root'],
+    },
+  });
+}
+
+test('parseImageFacts and customImageVerdict accept a labelled image without volumes or SBUILD_ env', () => {
+  expect(parseImageFacts(inspected())).toEqual({ id: ID, dev: true, lang: 'go', volumes: 0, sbuildEnv: 0 });
+  expect(customImageVerdict(parseImageFacts(inspected()))).toBe('ok');
+  const python = parseImageFacts(inspected({ Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'python' } }));
+  expect(customImageVerdict(python)).toBe('ok');
+  // Docker leaves Volumes and Env out when the image declares none.
+  expect(customImageVerdict(parseImageFacts(JSON.stringify({ Id: ID, Config: { Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'go' } } })))).toBe('ok');
+});
+
+test('customImageVerdict rejects missing labels, volumes, SBUILD_ env, a non-sha256 ID and broken JSON', () => {
+  const rejected = (json: string) => expect(customImageVerdict(parseImageFacts(json))).toBe('rejected');
+  rejected(inspected({ Labels: null }));
+  rejected(inspected({ Labels: { 'io.sbuild.dev-image': '0', 'io.sbuild.lang': 'go' } }));
+  rejected(inspected({ Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'rust' } }));
+  rejected(inspected({ Labels: { 'io.sbuild.dev-image': '1' } }));
+  rejected(inspected({ Volumes: { '/data': {} } }));
+  rejected(inspected({ Env: ['PATH=/usr/bin', 'SBUILD_ALIVE_TIMEOUT_SEC=999'] }));
+  rejected(inspected({ Id: 'sha256:abc' }));
+  rejected(inspected({ Id: `sha256:${'A'.repeat(64)}` }));
+  rejected(inspected({ Id: 42 }));
+  rejected(inspected({ Env: 'PATH=/usr/bin' }));
+  rejected(inspected({ Volumes: ['/data'] }));
+  rejected('{not json');
+  rejected('null');
+  rejected(JSON.stringify({ Id: ID }));
+  expect(customImageVerdict(undefined)).toBe('rejected');
+  expect(parseImageFacts(inspected({ Env: ['SBUILD_X=1', 'SBUILD_Y=2', 'XSBUILD_=3'] }))?.sbuildEnv).toBe(2);
+  expect(parseImageFacts(inspected({ Volumes: { '/a': {}, '/b': {} } }))?.volumes).toBe(2);
+});
+
+test('ignoredMaxBytesSetting keeps integers in 0..100 MiB and falls back to the default otherwise', () => {
+  expect(ignoredMaxBytesSetting(0)).toBe(0);
+  expect(ignoredMaxBytesSetting(5)).toBe(5);
+  expect(ignoredMaxBytesSetting(100 * 1024 * 1024)).toBe(100 * 1024 * 1024);
+  for (const bad of [undefined, null, -1, 1.5, 100 * 1024 * 1024 + 1, '1024', Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(ignoredMaxBytesSetting(bad)).toBe(1_048_576);
+  }
+});
+
+test('the sbuild.ignoredMaxBytes setting declares the protocol default and bounds', () => {
+  const setting = manifest.contributes.configuration.properties['sbuild.ignoredMaxBytes'];
+  expect(setting).toMatchObject({
+    type: 'integer',
+    default: DEFAULT_IGNORED_MAX_BYTES,
+    minimum: 0,
+    maximum: MAX_IGNORED_MAX_BYTES,
+    scope: 'machine',
+  });
 });
 
 test('containerName is stable per clone', () => {
