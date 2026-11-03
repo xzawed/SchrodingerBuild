@@ -30,6 +30,16 @@ export {
   MAX_DRAFTS_TOTAL_BYTES,
 } from './drafts.js';
 export {
+  DEFAULT_VAULT_EXCLUDES,
+  DEFAULT_VAULT_MAX_BYTES,
+  DEFAULT_VAULT_MAX_FILES,
+  DEFAULT_VAULT_MAX_TOTAL_BYTES,
+  type VaultConfig,
+  type VaultSkipReason,
+  isVaultExcluded,
+  vaultFileName,
+} from './vault.js';
+export {
   SyncEngine,
   type SyncEngineOptions,
   type SyncIssue,

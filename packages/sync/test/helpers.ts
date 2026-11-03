@@ -50,6 +50,24 @@ export async function tmpPair(): Promise<Pair> {
   return { repo, ws };
 }
 
+export interface Triple extends Pair {
+  ignored: string;
+}
+
+export async function tmpTriple(): Promise<Triple> {
+  const pair = await tmpPair();
+  const ignored = join(dirname(pair.repo), 'ignored');
+  await fsp.mkdir(ignored);
+  return { ...pair, ignored };
+}
+
+/** A fresh, empty workspace sharing the repo and vault folder of `t`. */
+export async function tmpPairSharing(t: Triple): Promise<Triple> {
+  const ws = join(dirname(t.repo), `ws-${randomBytes(4).toString('hex')}`);
+  await fsp.mkdir(ws);
+  return { repo: t.repo, ws, ignored: t.ignored };
+}
+
 export type Dek = number | { version: number; key: Buffer };
 
 /** Writes ciphertext straight into the repo, as a `git pull` would. Returns the encrypted path. */
