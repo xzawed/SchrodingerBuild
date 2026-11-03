@@ -120,8 +120,8 @@ export class DraftStore {
       this.requireKeys();
       const { version, key } = this.keys.active;
       const fileName = randomBytes(16).toString('hex');
-      const data = sealRecord({ kind: 'draft', fileName, projectId: this.projectId, dekVersion: version, key, meta, content });
       try {
+        const data = sealRecord({ kind: 'draft', fileName, projectId: this.projectId, dekVersion: version, key, meta, content });
         await atomicWrite(this.fs, join(this.draftsRoot, fileName), data);
         saved++;
       } catch {
