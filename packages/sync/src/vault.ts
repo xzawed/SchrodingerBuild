@@ -1,0 +1,396 @@
+import { createHmac } from 'node:crypto';
+import type { Stats } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DecryptionError } from '@sbuild/crypto';
+import {
+  TEMP_PREFIX,
+  type SyncFs,
+  atomicWrite,
+  errorCode,
+  hasSymlinkAncestor,
+  removeStaleTemps,
+  sha256hex,
+} from './fs-util.js';
+import type { KeyRing } from './keyring.js';
+import { RECORD_OVERHEAD_BYTES, RecordError, isSafeRecordPath, openRecord, sealRecord } from './sealed.js';
+
+export { draftCopyOriginal } from './copy-name.js';
+
+export const DEFAULT_VAULT_EXCLUDES: readonly string[] = [
+  '.venv',
+  'venv',
+  '__pycache__',
+  'node_modules',
+  '.mypy_cache',
+  '.pytest_cache',
+  '.ruff_cache',
+  '.tox',
+  'build',
+  'dist',
+  'out',
+  'target',
+];
+export const DEFAULT_VAULT_MAX_BYTES = 1_048_576;
+export const DEFAULT_VAULT_MAX_FILES = 10_000;
+export const DEFAULT_VAULT_MAX_TOTAL_BYTES = 200 * 1024 * 1024;
+
+const RECORD_NAME = /^[0-9a-f]{64}$/;
+
+/** Entries without `/` match any path segment; entries with `/` match that path and everything under it. */
+export function isVaultExcluded(plainRel: string, excludes: readonly string[]): boolean {
+  const segments = plainRel.split('/');
+  return excludes.some((entry) =>
+    entry.includes('/') ? plainRel === entry || plainRel.startsWith(`${entry}/`) : segments.includes(entry),
+  );
+}
+
+export function vaultFileName(nameKey: Buffer, plainRel: string): string {
+  return createHmac('sha256', nameKey).update(`sbuild-ignored\0${plainRel}`, 'utf8').digest('hex');
+}
+
+export type VaultSkipReason = 'too-large' | 'limit' | 'kept-record';
+
+export interface VaultConfig {
+  root: string;
+  excludes: readonly string[];
+  /** At least 1. With 0 (vault off) the workspace extension does not call enableVault. */
+  maxBytes: number;
+  maxFiles?: number;
+  maxTotalBytes?: number;
+  /**
+   * Once per reason per session, with the first path not vaulted. too-large: over maxBytes.
+   * limit: maxFiles or maxTotalBytes reached. kept-record: a kept record exists for the same path.
+   */
+  onSkipped?(reason: VaultSkipReason, plainRel: string): void;
+}
+
+/** What the engine lends the vault: its guarded fs, keys and stop checks. */
+export interface VaultHost {
+  fs: SyncFs;
+  workspaceRoot: string;
+  projectId: string;
+  keys: KeyRing;
+  /** Throws once the engine has stopped. */
+  check(): void;
+  /** Throws, stopping the engine, if `key` has been zeroed. */
+  requireKey(key: Buffer): void;
+  /** Whether a regular file at `plainRel` belongs in the vault: ignored, untracked, not a conflict copy. */
+  belongs(plainRel: string): Promise<boolean>;
+}
+
+interface VaultEntry {
+  fileName: string;
+  size: number;
+  mtimeMs: number;
+  hash: string;
+  version: number;
+}
+
+const joinRel = (dir: string, name: string) => (dir === '' ? name : `${dir}/${name}`);
+const isUnder = (path: string, dir: string) => dir === '' || path.startsWith(`${dir}/`);
+const isAtOrUnder = (path: string, dir: string) => path === dir || isUnder(path, dir);
+
+/**
+ * Encrypted copies of small ignored files under `config.root`. Runs inside engine jobs only.
+ * Deletes and overwrites only records in its in-memory index (written or restored this session).
+ */
+export class IgnoredVault {
+  private readonly config: VaultConfig;
+  private readonly host: VaultHost;
+  private readonly maxFiles: number;
+  private readonly maxTotalBytes: number;
+  private readonly index = new Map<string, VaultEntry>();
+  private totalBytes = 0;
+  /** Records left alone at restore: never written over or deleted. */
+  private readonly keptNames = new Set<string>();
+  private readonly skippedPaths = new Map<VaultSkipReason, Set<string>>();
+  private restoreStarted = false;
+  /** Until restore() succeeds, records from earlier sessions are unread and must not be written over. */
+  private ready = false;
+
+  constructor(config: VaultConfig, host: VaultHost) {
+    this.config = config;
+    this.host = host;
+    this.maxFiles = config.maxFiles ?? DEFAULT_VAULT_MAX_FILES;
+    this.maxTotalBytes = config.maxTotalBytes ?? DEFAULT_VAULT_MAX_TOTAL_BYTES;
+  }
+
+  skipped(): number {
+    let count = 0;
+    for (const paths of this.skippedPaths.values()) count += paths.size;
+    return count;
+  }
+
+  /** True if the index holds `plainRel` or anything under it. */
+  indexes(plainRel: string): boolean {
+    if (this.index.has(plainRel)) return true;
+    for (const key of this.index.keys()) if (isUnder(key, plainRel)) return true;
+    return false;
+  }
+
+  /** Brings the records for an ignored, untracked `plainRel` (file or folder) in line with the workspace. */
+  async update(plainRel: string): Promise<void> {
+    if (!this.ready) return;
+    if (isVaultExcluded(plainRel, this.config.excludes)) return this.forget(plainRel, isAtOrUnder);
+    if (await hasSymlinkAncestor(this.host.fs, this.host.workspaceRoot, plainRel)) return;
+    this.host.check();
+    const st = await this.lstat(this.wsAbs(plainRel));
+    this.host.check();
+    if (st?.isFile()) {
+      await this.forget(plainRel, isUnder);
+      return this.updateFile(plainRel, st);
+    }
+    if (!st?.isDirectory()) return this.forget(plainRel, isAtOrUnder);
+    await this.remove(plainRel);
+    const seen = new Set<string>();
+    await this.walk(plainRel, seen);
+    await this.forget(plainRel, (key, rel) => isUnder(key, rel) && !seen.has(key));
+  }
+
+  /** Drops index entries whose path no longer holds a vaultable regular file. */
+  async prune(): Promise<void> {
+    if (!this.ready) return;
+    for (const rel of [...this.index.keys()]) {
+      this.host.check();
+      if (!(await this.stillBelongs(rel))) await this.remove(rel);
+    }
+  }
+
+  async restore(): Promise<{ restored: number; kept: number; missingVersions: number[] }> {
+    if (this.restoreStarted) throw new Error('the vault has already been restored');
+    this.restoreStarted = true;
+    const { fs } = this.host;
+    await removeStaleTemps(fs, this.config.root);
+    this.host.check();
+    let names: string[];
+    try {
+      names = await fs.readdir(this.config.root);
+    } catch (err) {
+      if (errorCode(err) !== 'ENOENT') throw err;
+      names = [];
+    }
+    this.host.check();
+    const result = { restored: 0, kept: 0, missingVersions: [] as number[] };
+    const missing = new Set<number>();
+    for (const fileName of names.filter((name) => RECORD_NAME.test(name)).sort()) {
+      this.host.check();
+      let outcome: 'restored' | 'kept' | 'not-a-record';
+      try {
+        outcome = await this.restoreOne(fileName, missing);
+      } catch {
+        this.host.check();
+        outcome = 'kept';
+      }
+      if (outcome === 'restored') result.restored++;
+      if (outcome === 'kept') {
+        result.kept++;
+        this.keptNames.add(fileName);
+      }
+    }
+    result.missingVersions = [...missing].sort((a, b) => a - b);
+    this.ready = true;
+    return result;
+  }
+
+  private async restoreOne(fileName: string, missing: Set<number>): Promise<'restored' | 'kept' | 'not-a-record'> {
+    const { fs, keys } = this.host;
+    const recordAbs = join(this.config.root, fileName);
+    const st = await this.lstat(recordAbs);
+    this.host.check();
+    if (!st?.isFile()) return 'not-a-record';
+    if (st.size > this.config.maxBytes + RECORD_OVERHEAD_BYTES) return 'kept';
+    const data = await fs.readFile(recordAbs);
+    this.host.check();
+    let opened;
+    try {
+      opened = openRecord({ kind: 'ignored', fileName, projectId: this.host.projectId, data, getKey: (v) => keys.get(v) });
+    } catch (err) {
+      if (err instanceof RecordError || err instanceof DecryptionError) return 'kept';
+      throw err;
+    }
+    if (opened.kind === 'missing-key') {
+      missing.add(opened.version);
+      return 'kept';
+    }
+    const { meta, content } = opened;
+    const rel = meta.path;
+    this.host.requireKey(keys.nameKey);
+    if (meta.untitled || vaultFileName(keys.nameKey, rel) !== fileName) return 'kept';
+    if (isVaultExcluded(rel, this.config.excludes) || content.length > this.config.maxBytes) return 'kept';
+    if (this.index.size >= this.maxFiles || this.totalBytes + content.length > this.maxTotalBytes) return 'kept';
+    if (await hasSymlinkAncestor(fs, this.host.workspaceRoot, rel)) return 'kept';
+    this.host.check();
+    const target = this.wsAbs(rel);
+    const existing = await this.lstat(target);
+    this.host.check();
+    // The workspace is a fresh tmpfs: anything already there came from the repo.
+    if (existing !== undefined || !(await this.host.belongs(rel))) return 'kept';
+
+    await fs.mkdir(dirname(target), { recursive: true });
+    this.host.check();
+    await atomicWrite(fs, target, content);
+    this.host.check();
+    const written = await this.lstat(target);
+    this.host.check();
+    const entry: VaultEntry = {
+      fileName,
+      size: written?.size ?? content.length,
+      mtimeMs: written?.mtimeMs ?? 0,
+      hash: sha256hex(content),
+      version: opened.dekVersion,
+    };
+    this.setEntry(rel, entry);
+
+    const active = keys.active;
+    if (opened.dekVersion !== active.version) {
+      this.host.requireKey(active.key);
+      try {
+        const resealed = sealRecord({
+          kind: 'ignored',
+          fileName,
+          projectId: this.host.projectId,
+          dekVersion: active.version,
+          key: active.key,
+          meta: { path: rel },
+          content,
+        });
+        await atomicWrite(fs, recordAbs, resealed);
+        this.setEntry(rel, { ...entry, version: active.version });
+      } catch {
+        // The old record still opens; the next change reseals it.
+        this.host.check();
+      }
+    }
+    return 'restored';
+  }
+
+  private async updateFile(rel: string, st: Stats): Promise<void> {
+    if (!isSafeRecordPath(rel)) return;
+    if (st.size > this.config.maxBytes) {
+      await this.remove(rel);
+      return this.skip('too-large', rel);
+    }
+    const { fs, keys } = this.host;
+    this.host.requireKey(keys.nameKey);
+    const fileName = vaultFileName(keys.nameKey, rel);
+    if (this.keptNames.has(fileName)) return this.skip('kept-record', rel);
+    const entry = this.index.get(rel);
+    if (entry !== undefined && entry.size === st.size && entry.mtimeMs === st.mtimeMs) return;
+    const total = this.totalBytes - (entry?.size ?? 0) + st.size;
+    if ((entry === undefined && this.index.size >= this.maxFiles) || total > this.maxTotalBytes) {
+      await this.remove(rel);
+      return this.skip('limit', rel);
+    }
+    const content = await fs.readFile(this.wsAbs(rel));
+    this.host.check();
+    const hash = sha256hex(content);
+    if (entry !== undefined && entry.hash === hash) {
+      this.setEntry(rel, { ...entry, size: st.size, mtimeMs: st.mtimeMs });
+      return;
+    }
+    const { version, key } = keys.active;
+    this.host.requireKey(key);
+    const data = sealRecord({
+      kind: 'ignored',
+      fileName,
+      projectId: this.host.projectId,
+      dekVersion: version,
+      key,
+      meta: { path: rel },
+      content,
+    });
+    await atomicWrite(fs, join(this.config.root, fileName), data);
+    this.host.check();
+    this.setEntry(rel, { fileName, size: st.size, mtimeMs: st.mtimeMs, hash, version });
+  }
+
+  /** The guarded fs does not block reads, so every entry checks for a stop. */
+  private async walk(dir: string, seen: Set<string>): Promise<void> {
+    let entries;
+    try {
+      entries = await this.host.fs.readdir(this.wsAbs(dir), { withFileTypes: true });
+    } catch (err) {
+      if (['ENOENT', 'ENOTDIR'].includes(errorCode(err) ?? '')) return;
+      throw err;
+    }
+    this.host.check();
+    for (const entry of entries) {
+      this.host.check();
+      const rel = joinRel(dir, entry.name);
+      if (entry.name === '.git' || entry.name.startsWith(TEMP_PREFIX) || entry.isSymbolicLink()) continue;
+      if (isVaultExcluded(rel, this.config.excludes)) continue;
+      if (entry.isDirectory()) {
+        await this.walk(rel, seen);
+      } else if (entry.isFile()) {
+        const st = await this.lstat(this.wsAbs(rel));
+        this.host.check();
+        if (!st?.isFile()) continue;
+        seen.add(rel);
+        await this.updateFile(rel, st);
+      }
+    }
+  }
+
+  private async stillBelongs(rel: string): Promise<boolean> {
+    if (isVaultExcluded(rel, this.config.excludes)) return false;
+    if (await hasSymlinkAncestor(this.host.fs, this.host.workspaceRoot, rel)) return false;
+    this.host.check();
+    const st = await this.lstat(this.wsAbs(rel));
+    this.host.check();
+    if (!st?.isFile() || st.size > this.config.maxBytes) return false;
+    return this.host.belongs(rel);
+  }
+
+  private async forget(plainRel: string, match: (key: string, rel: string) => boolean): Promise<void> {
+    const matched: string[] = [];
+    for (const key of this.index.keys()) if (match(key, plainRel)) matched.push(key);
+    for (const key of matched) await this.remove(key);
+  }
+
+  private async remove(rel: string): Promise<void> {
+    const entry = this.index.get(rel);
+    if (entry === undefined) return;
+    try {
+      await this.host.fs.unlink(join(this.config.root, entry.fileName));
+    } catch (err) {
+      if (errorCode(err) !== 'ENOENT') throw err;
+    }
+    this.host.check();
+    this.index.delete(rel);
+    this.totalBytes -= entry.size;
+  }
+
+  private setEntry(rel: string, entry: VaultEntry): void {
+    this.totalBytes += entry.size - (this.index.get(rel)?.size ?? 0);
+    this.index.set(rel, entry);
+  }
+
+  private skip(reason: VaultSkipReason, rel: string): void {
+    let paths = this.skippedPaths.get(reason);
+    if (paths === undefined) {
+      paths = new Set();
+      this.skippedPaths.set(reason, paths);
+    }
+    if (paths.has(rel)) return;
+    paths.add(rel);
+    if (paths.size !== 1) return;
+    try {
+      this.config.onSkipped?.(reason, rel);
+    } catch {
+      // A failing listener must not stop the queue.
+    }
+  }
+
+  private wsAbs(plainRel: string): string {
+    return join(this.host.workspaceRoot, plainRel);
+  }
+
+  private async lstat(abs: string) {
+    try {
+      return await this.host.fs.lstat(abs);
+    } catch (err) {
+      if (['ENOENT', 'ENOTDIR'].includes(errorCode(err) ?? '')) return undefined;
+      throw err;
+    }
+  }
+}

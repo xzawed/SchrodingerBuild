@@ -9,7 +9,7 @@ import {
   isEncrypted,
   parseHeader,
 } from '@sbuild/crypto';
-import { freeCopyName } from './copy-name.js';
+import { draftCopyOriginal, freeCopyName } from './copy-name.js';
 import {
   TEMP_PREFIX,
   type SyncFs,
@@ -25,6 +25,7 @@ import {
 } from './fs-util.js';
 import { IgnoreRules } from './ignore-rules.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
+import { IgnoredVault, type VaultConfig } from './vault.js';
 
 export type SyncIssueCode =
   | 'MALFORMED_NAME'
@@ -86,6 +87,8 @@ const MUTATING_METHODS = ['writeFile', 'rename', 'unlink', 'mkdir', 'rmdir'] as 
 /** Unwinds the current job once the engine is disposed or its keys are gone. */
 class Stopped extends Error {}
 
+const stoppedError = () => new Error('the sync engine has stopped');
+
 const joinRel = (dir: string, name: string) => (dir === '' ? name : `${dir}/${name}`);
 const isUnder = (path: string, dir: string) => dir === '' || path.startsWith(`${dir}/`);
 const isAtOrUnder = (path: string, dir: string) => path === dir || isUnder(path, dir);
@@ -131,6 +134,8 @@ export class SyncEngine {
   private rulesDirty = false;
   private disposed = false;
   private keysDisposed = false;
+  private vault: IgnoredVault | undefined;
+  private exclusiveCount = 0;
   private readonly counters = {
     repoWrites: 0,
     workspaceWrites: 0,
@@ -190,7 +195,72 @@ export class SyncEngine {
         await this.reloadRulesSafe();
         await this.forwardSafe('');
       }
+      const vault = this.vault;
+      if (vault !== undefined) await this.attempt({ code: 'IO_ERROR', plainRel: '' }, () => vault.prune());
     });
+  }
+
+  /** Once, after initialLoad and before restoreVault. Until then the ignored-path hooks do nothing. */
+  enableVault(config: VaultConfig): void {
+    if (this.vault !== undefined) throw new Error('the vault is already enabled');
+    if (!Number.isInteger(config.maxBytes) || config.maxBytes < 1) {
+      throw new RangeError('maxBytes must be a positive integer');
+    }
+    this.vault = new IgnoredVault(config, {
+      fs: this.fs,
+      workspaceRoot: this.workspaceRoot,
+      projectId: this.projectId,
+      keys: this.keys,
+      check: () => this.check(),
+      requireKey: (key) => this.requireKey(key),
+      belongs: (plainRel) => this.belongsInVault(plainRel),
+    });
+  }
+
+  /** Inside the engine queue: reads the records and restores those whose path is ignored, untracked and absent. */
+  restoreVault(): Promise<{ restored: number; kept: number; missingVersions: number[] }> {
+    const vault = this.vault;
+    if (vault === undefined) return Promise.reject(new Error('the vault is not enabled'));
+    return this.runExclusive(() => vault.restore());
+  }
+
+  /**
+   * Runs `fn` as one job in the engine queue, never alongside another job. Rejects if the engine
+   * has stopped or drops the job. `fn` must not wait for the queue (e.g. `idle()`, `fullRescan()`).
+   */
+  async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.halted) throw stoppedError();
+    let outcome: { ok: true; value: T } | { ok: false; error: unknown } | undefined;
+    let done!: () => void;
+    const finished = new Promise<void>((resolve) => (done = resolve));
+    this.schedule(`!exclusive:${++this.exclusiveCount}`, async () => {
+      try {
+        outcome = { ok: true, value: await fn() };
+      } catch (error) {
+        outcome = { ok: false, error: error instanceof Stopped ? stoppedError() : error };
+      } finally {
+        done();
+      }
+    });
+    await Promise.race([finished, this.idle()]);
+    if (outcome === undefined) throw stoppedError();
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
+  }
+
+  /**
+   * Whether `plainRel` matches the ignore rules (itself or a parent folder, or a draft copy of an
+   * ignored file). Tracked state is deliberately not checked. Enqueues nothing, so it is safe in runExclusive.
+   */
+  async isIgnoredPath(plainRel: string): Promise<boolean> {
+    const rel = trimRel(plainRel);
+    if (rel === '') return false;
+    return this.rules.isIgnored(rel, true) || this.ignoredAsFile(rel);
+  }
+
+  /** Paths not vaulted this session, summed over the reasons. */
+  vaultSkipped(): number {
+    return this.vault?.skipped() ?? 0;
   }
 
   async addKey(version: number, key: Buffer): Promise<void> {
@@ -543,6 +613,27 @@ export class SyncEngine {
     return false;
   }
 
+  /** A draft copy of an ignored file is ignored too, so the copy never reaches the repo. */
+  private draftCopyIgnored(plainRel: string): boolean {
+    const original = draftCopyOriginal(plainRel);
+    return original !== undefined && this.rules.isIgnored(original, false);
+  }
+
+  private ignoredAsFile(plainRel: string): boolean {
+    return this.rules.isIgnored(plainRel, false) || this.draftCopyIgnored(plainRel);
+  }
+
+  private async belongsInVault(plainRel: string): Promise<boolean> {
+    if (neverSynced(plainRel) || this.isForced(plainRel) || !this.ignoredAsFile(plainRel)) return false;
+    return !(await this.isTracked(plainRel, false));
+  }
+
+  private async updateVault(plainRel: string): Promise<void> {
+    const vault = this.vault;
+    if (vault === undefined) return;
+    await this.attempt({ code: 'IO_ERROR', plainRel }, () => vault.update(plainRel));
+  }
+
   private async readRepo(repoRel: string, plainRel: string): Promise<RepoRead> {
     const data = await this.fs.readFile(this.repoAbs(repoRel));
     this.check();
@@ -646,19 +737,23 @@ export class SyncEngine {
     if (plainRel === '') return this.forwardDir('');
     if (neverSynced(plainRel)) return;
     const forced = this.isForced(plainRel);
-    if (!forced && (await this.underIgnoredDir(plainRel))) return;
+    if (!forced && (await this.underIgnoredDir(plainRel))) return this.updateVault(plainRel);
     if (!(await this.insideWorkspace(plainRel))) return;
     const st = await this.lstat(this.wsAbs(plainRel));
     this.check();
-    if (st === undefined) return this.forwardMissing(plainRel);
+    if (st === undefined) {
+      if (this.vault?.indexes(plainRel)) await this.updateVault(plainRel);
+      return this.forwardMissing(plainRel);
+    }
     const isDir = st.isDirectory();
     if (!isDir && !st.isFile()) {
       this.report({ code: 'UNSUPPORTED_ENTRY', plainRel });
       return;
     }
-    if (!forced && this.rules.isIgnored(plainRel, isDir) && !(await this.isTracked(plainRel, isDir))) {
+    const ignored = this.rules.isIgnored(plainRel, isDir) || (!isDir && this.draftCopyIgnored(plainRel));
+    if (!forced && ignored && !(await this.isTracked(plainRel, isDir))) {
       if (isDir) this.ignoredDirs.add(plainRel);
-      return;
+      return this.updateVault(plainRel);
     }
     return isDir ? this.forwardDir(plainRel) : this.forwardFile(plainRel);
   }

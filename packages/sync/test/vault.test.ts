@@ -1,0 +1,638 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import * as fsp from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { encryptPath, parseHeader } from '@sbuild/crypto';
+import type { SyncFs } from '../src/fs-util.js';
+import { KeyRing } from '../src/keyring.js';
+import { openRecord } from '../src/sealed.js';
+import {
+  DEFAULT_VAULT_EXCLUDES,
+  DEFAULT_VAULT_MAX_BYTES,
+  type VaultConfig,
+  type VaultSkipReason,
+  draftCopyOriginal,
+  isVaultExcluded,
+  vaultFileName,
+} from '../src/vault.js';
+import {
+  PROJECT_ID,
+  type Triple,
+  cleanupAll,
+  decryptAt,
+  faultyFs,
+  listTree,
+  makeKeys,
+  putCipher,
+  putPlain,
+  readText,
+  startEngine,
+  tmpPairSharing,
+  tmpTriple,
+} from './helpers.js';
+
+afterEach(cleanupAll);
+
+const STAMP = '20261103T010203Z';
+const RECORD = /^[0-9a-f]{64}$/;
+
+function vaultConfig(t: Triple, extra: Partial<VaultConfig> = {}): VaultConfig {
+  return { root: t.ignored, excludes: DEFAULT_VAULT_EXCLUDES, maxBytes: DEFAULT_VAULT_MAX_BYTES, ...extra };
+}
+
+async function records(t: Triple): Promise<string[]> {
+  return (await fsp.readdir(t.ignored)).filter((name) => RECORD.test(name)).sort();
+}
+
+async function recordText(t: Triple, keys: KeyRing, plainRel: string): Promise<string> {
+  const fileName = vaultFileName(keys.nameKey, plainRel);
+  const opened = openRecord({
+    kind: 'ignored',
+    fileName,
+    projectId: PROJECT_ID,
+    data: await fsp.readFile(join(t.ignored, fileName)),
+    getKey: (v) => keys.get(v),
+  });
+  if (opened.kind !== 'ok') throw new Error('missing key');
+  expect(opened.meta.path).toBe(plainRel);
+  return opened.content.toString('utf8');
+}
+
+/** An engine with the vault enabled, restored and rescanned, as the workspace extension starts it. */
+async function vaulted(
+  opts: { t?: Triple; gitignore?: string; config?: Partial<VaultConfig>; fs?: SyncFs; keys?: KeyRing } = {},
+) {
+  const t = opts.t ?? (await tmpTriple());
+  const keys = opts.keys ?? makeKeys();
+  if (opts.gitignore !== undefined) await putPlain(t.ws, '.gitignore', opts.gitignore);
+  const skipped: Array<[VaultSkipReason, string]> = [];
+  const { engine, issues } = startEngine(t, keys, opts.fs === undefined ? {} : { fs: opts.fs });
+  await engine.initialLoad();
+  engine.enableVault(vaultConfig(t, { onSkipped: (reason, rel) => skipped.push([reason, rel]), ...opts.config }));
+  const restored = await engine.restoreVault();
+  await engine.fullRescan();
+  return { t, keys, engine, issues, skipped, restored };
+}
+
+async function touch(engine: { enqueueWorkspace(rel: string): void; idle(): Promise<void> }, t: Triple, rel: string, content: string) {
+  await putPlain(t.ws, rel, content);
+  engine.enqueueWorkspace(rel);
+  await engine.idle();
+}
+
+test('an ignored small file is vaulted on change and restored into a fresh workspace', async () => {
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  await putPlain(t.ws, '.gitignore', '.env\n');
+  const { engine } = startEngine(t, keys);
+  await engine.initialLoad();
+  engine.enableVault({ root: t.ignored, excludes: DEFAULT_VAULT_EXCLUDES, maxBytes: DEFAULT_VAULT_MAX_BYTES });
+  await engine.restoreVault();
+  await engine.fullRescan();
+  await putPlain(t.ws, '.env', 'TOKEN=abc\n');
+  engine.enqueueWorkspace('.env');
+  await engine.idle();
+
+  const names = await fsp.readdir(t.ignored);
+  expect(names).toEqual([vaultFileName(keys.nameKey, '.env')]);
+  const bytes = await fsp.readFile(join(t.ignored, names[0]));
+  expect(bytes.includes(Buffer.from('.env'))).toBe(false);
+  expect(bytes.includes(Buffer.from('TOKEN'))).toBe(false);
+  expect(await listTree(t.repo)).toHaveLength(1);
+
+  await engine.dispose();
+  const fresh = await tmpPairSharing(t);
+  const second = startEngine(fresh, keys);
+  await second.engine.initialLoad();
+  second.engine.enableVault({ root: t.ignored, excludes: DEFAULT_VAULT_EXCLUDES, maxBytes: DEFAULT_VAULT_MAX_BYTES });
+  expect(await second.engine.restoreVault()).toEqual({ restored: 1, kept: 0, missingVersions: [] });
+  expect(await readText(join(fresh.ws, '.env'))).toBe('TOKEN=abc\n');
+});
+
+test('isVaultExcluded matches bare entries against any segment and path entries as a prefix', () => {
+  const excludes = [...DEFAULT_VAULT_EXCLUDES, 'data/raw'];
+  expect(isVaultExcluded('.venv/lib/a.py', excludes)).toBe(true);
+  expect(isVaultExcluded('pkg/node_modules/x', excludes)).toBe(true);
+  expect(isVaultExcluded('data/raw', excludes)).toBe(true);
+  expect(isVaultExcluded('data/raw/a.csv', excludes)).toBe(true);
+  expect(isVaultExcluded('data/rawer', excludes)).toBe(false);
+  expect(isVaultExcluded('venv2/a', excludes)).toBe(false);
+  expect(isVaultExcluded('x/data/raw', excludes)).toBe(false);
+});
+
+test('vaultFileName is a keyed 64-char hex name per path', () => {
+  const keys = makeKeys();
+  const name = vaultFileName(keys.nameKey, '.env');
+  expect(name).toMatch(RECORD);
+  expect(vaultFileName(keys.nameKey, '.env')).toBe(name);
+  expect(vaultFileName(keys.nameKey, '.env2')).not.toBe(name);
+  expect(vaultFileName(makeKeys().nameKey, '.env')).not.toBe(name);
+});
+
+test('draftCopyOriginal is re-exported from the vault module', () => {
+  expect(draftCopyOriginal(`.env.sbuild-draft-${STAMP}`)).toBe('.env');
+  expect(draftCopyOriginal(`a/b.sbuild-draft-${STAMP}-2`)).toBe('a/b');
+  expect(draftCopyOriginal('x.sbuild-draft-2026')).toBeUndefined();
+});
+
+test('excluded folders and user exclude entries are not vaulted', async () => {
+  const { t, keys, engine } = await vaulted({
+    gitignore: '.venv/\ncache/\n',
+    config: { excludes: [...DEFAULT_VAULT_EXCLUDES, 'cache/x'] },
+  });
+  await putPlain(t.ws, '.venv/lib/a.py', 'a = 1\n');
+  await putPlain(t.ws, 'cache/x/y.txt', 'y\n');
+  await putPlain(t.ws, 'cache/z.txt', 'z\n');
+  await engine.fullRescan();
+  engine.enqueueWorkspace('.venv/lib/a.py');
+  engine.enqueueWorkspace('cache/x/y.txt');
+  await engine.idle();
+
+  expect(await records(t)).toEqual([vaultFileName(keys.nameKey, 'cache/z.txt')]);
+});
+
+test('files over maxBytes are skipped and reported once per session', async () => {
+  const { t, engine, skipped } = await vaulted({ gitignore: '*.log\n', config: { maxBytes: 10 } });
+  await putPlain(t.ws, 'a.log', 'x'.repeat(20));
+  await putPlain(t.ws, 'b.log', 'y'.repeat(20));
+  await engine.fullRescan();
+  await engine.fullRescan();
+
+  expect(await records(t)).toEqual([]);
+  expect(skipped).toHaveLength(1);
+  expect(skipped[0][0]).toBe('too-large');
+  expect(engine.vaultSkipped()).toBe(2);
+});
+
+test('maxFiles stops adding new paths', async () => {
+  const { t, engine, skipped } = await vaulted({ gitignore: '*.log\n', config: { maxFiles: 2 } });
+  for (const name of ['a', 'b', 'c']) await putPlain(t.ws, `${name}.log`, `${name}\n`);
+  await engine.fullRescan();
+
+  expect(await records(t)).toHaveLength(2);
+  expect(skipped.map(([reason]) => reason)).toEqual(['limit']);
+  expect(engine.vaultSkipped()).toBe(1);
+});
+
+test('maxTotalBytes stops adding new paths', async () => {
+  const { t, engine, skipped } = await vaulted({ gitignore: '*.log\n', config: { maxTotalBytes: 25 } });
+  for (const name of ['a', 'b', 'c']) await putPlain(t.ws, `${name}.log`, name.repeat(10));
+  await engine.fullRescan();
+
+  expect(await records(t)).toHaveLength(2);
+  expect(skipped.map(([reason]) => reason)).toEqual(['limit']);
+});
+
+test('a draft copy of an ignored file is vaulted, a draft copy of a synced file is synced', async () => {
+  const { t, keys, engine } = await vaulted({ gitignore: '.env\nsecrets/\n' });
+  const envCopy = `.env.sbuild-draft-${STAMP}`;
+  const textCopy = `a.txt.sbuild-draft-${STAMP}`;
+  await putPlain(t.ws, envCopy, 'TOKEN=draft\n');
+  await putPlain(t.ws, textCopy, 'draft text\n');
+  await engine.fullRescan();
+
+  expect(existsSync(join(t.repo, encryptPath(keys.nameKey, envCopy)))).toBe(false);
+  expect((await decryptAt(t.repo, keys, textCopy)).text).toBe('draft text\n');
+  expect(await records(t)).toEqual([vaultFileName(keys.nameKey, envCopy)]);
+  expect(await recordText(t, keys, envCopy)).toBe('TOKEN=draft\n');
+
+  expect(await engine.isIgnoredPath(envCopy)).toBe(true);
+  expect(await engine.isIgnoredPath('.env')).toBe(true);
+  expect(await engine.isIgnoredPath('secrets/a/b.txt')).toBe(true);
+  expect(await engine.isIgnoredPath('a.txt')).toBe(false);
+  expect(await engine.isIgnoredPath(textCopy)).toBe(false);
+});
+
+test('an ignored folder is vaulted file by file and its records go when it is removed', async () => {
+  const { t, keys, engine } = await vaulted({ gitignore: 'secrets/\n' });
+  await putPlain(t.ws, 'secrets/a.txt', 'a\n');
+  await putPlain(t.ws, 'secrets/b/c.txt', 'c\n');
+  engine.enqueueWorkspace('secrets');
+  await engine.idle();
+
+  const expected = ['secrets/a.txt', 'secrets/b/c.txt'].map((rel) => vaultFileName(keys.nameKey, rel)).sort();
+  expect(await records(t)).toEqual(expected);
+  expect(await listTree(t.repo)).toHaveLength(1);
+
+  await touch(engine, t, 'secrets/a.txt', 'a2\n');
+  expect(await recordText(t, keys, 'secrets/a.txt')).toBe('a2\n');
+
+  await fsp.rm(join(t.ws, 'secrets'), { recursive: true, force: true });
+  engine.enqueueWorkspace('secrets');
+  await engine.idle();
+  expect(await records(t)).toEqual([]);
+});
+
+test('deleting an ignored file removes its record', async () => {
+  const { t, engine } = await vaulted({ gitignore: '.env\n' });
+  await touch(engine, t, '.env', 'A=1\n');
+  expect(await records(t)).toHaveLength(1);
+
+  await fsp.unlink(join(t.ws, '.env'));
+  engine.enqueueWorkspace('.env');
+  await engine.idle();
+  expect(await records(t)).toEqual([]);
+});
+
+test('a path deleted without an event is pruned by the full rescan', async () => {
+  const { t, engine } = await vaulted({ gitignore: '.env\n' });
+  await touch(engine, t, '.env', 'A=1\n');
+  await fsp.unlink(join(t.ws, '.env'));
+  await engine.fullRescan();
+  expect(await records(t)).toEqual([]);
+});
+
+test('a tracked ignored file is synced normally and never vaulted', async () => {
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  await putCipher(t.repo, keys, '.gitignore', '.env\n');
+  await putCipher(t.repo, keys, '.env', 'A=1\n');
+  const { engine } = await vaulted({ t, keys });
+  await touch(engine, t, '.env', 'A=2\n');
+
+  expect((await decryptAt(t.repo, keys, '.env')).text).toBe('A=2\n');
+  expect(await records(t)).toEqual([]);
+});
+
+test('removing the ignore rule syncs the file and drops its record at the next rescan', async () => {
+  const { t, keys, engine } = await vaulted({ gitignore: '.env\n' });
+  await touch(engine, t, '.env', 'TOKEN=abc\n');
+  expect(await records(t)).toHaveLength(1);
+
+  await putPlain(t.ws, '.gitignore', 'other\n');
+  await engine.fullRescan();
+
+  expect((await decryptAt(t.repo, keys, '.env')).text).toBe('TOKEN=abc\n');
+  expect(await records(t)).toEqual([]);
+});
+
+test('restore never overwrites a tracked file and keeps the record', async () => {
+  const first = await vaulted({ gitignore: '.env\n' });
+  const { t, keys } = first;
+  await touch(first.engine, t, '.env', 'TOKEN=abc\n');
+  await first.engine.dispose();
+  await putCipher(t.repo, keys, '.env', 'REPO=1\n');
+  const [name] = await records(t);
+  const before = await fsp.readFile(join(t.ignored, name));
+
+  const fresh = await tmpPairSharing(t);
+  const second = await vaulted({ t: fresh, keys });
+  expect(second.restored).toEqual({ restored: 0, kept: 1, missingVersions: [] });
+  expect(await readText(join(fresh.ws, '.env'))).toBe('REPO=1\n');
+  await second.engine.fullRescan();
+  expect(await fsp.readFile(join(t.ignored, name))).toEqual(before);
+  expect(await readText(join(fresh.ws, '.env'))).toBe('REPO=1\n');
+});
+
+test('restore keeps a record whose path is no longer ignored', async () => {
+  const first = await vaulted({ gitignore: '.env\n' });
+  const { t, keys } = first;
+  await touch(first.engine, t, '.env', 'TOKEN=abc\n');
+  await first.engine.dispose();
+  await putCipher(t.repo, keys, '.gitignore', 'other\n');
+
+  const fresh = await tmpPairSharing(t);
+  const second = await vaulted({ t: fresh, keys });
+  expect(second.restored).toEqual({ restored: 0, kept: 1, missingVersions: [] });
+  expect(existsSync(join(fresh.ws, '.env'))).toBe(false);
+  expect(existsSync(join(t.repo, encryptPath(keys.nameKey, '.env')))).toBe(false);
+  expect(await records(t)).toHaveLength(1);
+});
+
+test('restore keeps a record whose path is now excluded', async () => {
+  const first = await vaulted({ gitignore: 'cache/\n' });
+  const { t, keys } = first;
+  await touch(first.engine, t, 'cache/x/a.txt', 'a\n');
+  await first.engine.dispose();
+  const [name] = await records(t);
+
+  const fresh = await tmpPairSharing(t);
+  const second = await vaulted({ t: fresh, keys, config: { excludes: [...DEFAULT_VAULT_EXCLUDES, 'cache/x'] } });
+  expect(second.restored).toEqual({ restored: 0, kept: 1, missingVersions: [] });
+  expect(existsSync(join(fresh.ws, 'cache/x/a.txt'))).toBe(false);
+  expect(await records(t)).toEqual([name]);
+});
+
+test('a v1 record is restored by a v2 engine and resealed with the active key', async () => {
+  const first = await vaulted({ gitignore: '.env\n' });
+  const { t, keys } = first;
+  await touch(first.engine, t, '.env', 'TOKEN=abc\n');
+  await first.engine.dispose();
+
+  const rotated = new KeyRing(Buffer.from(keys.nameKey), { version: 2, key: randomBytes(32) });
+  rotated.add(1, Buffer.from(keys.get(1)!));
+  const fresh = await tmpPairSharing(t);
+  const second = await vaulted({ t: fresh, keys: rotated });
+  expect(second.restored).toEqual({ restored: 1, kept: 0, missingVersions: [] });
+  expect(await readText(join(fresh.ws, '.env'))).toBe('TOKEN=abc\n');
+  const [name] = await records(t);
+  expect(parseHeader(await fsp.readFile(join(t.ignored, name))).dekVersion).toBe(2);
+  expect(await recordText(t, rotated, '.env')).toBe('TOKEN=abc\n');
+});
+
+test('a record without its key is kept, never pruned and never overwritten', async () => {
+  const first = await vaulted({ gitignore: '.env\n' });
+  const { t, keys } = first;
+  await touch(first.engine, t, '.env', 'TOKEN=abc\n');
+  await first.engine.dispose();
+  const [name] = await records(t);
+  const before = await fsp.readFile(join(t.ignored, name));
+
+  const other = new KeyRing(Buffer.from(keys.nameKey), { version: 2, key: randomBytes(32) });
+  const fresh = await tmpPairSharing(t);
+  await putPlain(fresh.ws, '.gitignore', '.env\n');
+  const second = await vaulted({ t: fresh, keys: other });
+  expect(second.restored).toEqual({ restored: 0, kept: 1, missingVersions: [1] });
+
+  await second.engine.fullRescan();
+  await touch(second.engine, fresh, '.env', 'NEW=1\n');
+  await second.engine.fullRescan();
+
+  expect(await records(t)).toEqual([name]);
+  expect(await fsp.readFile(join(t.ignored, name))).toEqual(before);
+  expect(second.skipped).toEqual([['kept-record', '.env']]);
+  expect(second.engine.vaultSkipped()).toBe(1);
+});
+
+test('a record renamed to another path name fails to decrypt and is kept', async () => {
+  const first = await vaulted({ gitignore: '.env\n' });
+  const { t, keys } = first;
+  await touch(first.engine, t, '.env', 'TOKEN=abc\n');
+  await first.engine.dispose();
+  const [name] = await records(t);
+  const renamed = 'f'.repeat(64);
+  await fsp.rename(join(t.ignored, name), join(t.ignored, renamed));
+
+  const fresh = await tmpPairSharing(t);
+  const second = await vaulted({ t: fresh, keys });
+  expect(second.restored).toEqual({ restored: 0, kept: 1, missingVersions: [] });
+  expect(existsSync(join(fresh.ws, '.env'))).toBe(false);
+  expect(await records(t)).toEqual([renamed]);
+});
+
+test('restoreVault removes leftover temp files from the vault folder', async () => {
+  const t = await tmpTriple();
+  await putPlain(t.ignored, '.sbtmp-0011223344556677', 'partial');
+  await vaulted({ t });
+  expect(await fsp.readdir(t.ignored)).toEqual([]);
+});
+
+test('an unchanged size and mtime is not rewritten', async () => {
+  const t = await tmpTriple();
+  const ffs = faultyFs();
+  const { engine } = await vaulted({ t, gitignore: '.env\n', fs: ffs.fs });
+  await touch(engine, t, '.env', 'A=1\n');
+  const vaultWrites = () =>
+    ffs.calls.filter((c) => c.method === 'writeFile' && c.paths.some((p) => dirname(p) === t.ignored)).length;
+  expect(vaultWrites()).toBe(1);
+
+  engine.enqueueWorkspace('.env');
+  await engine.idle();
+  await engine.fullRescan();
+  expect(vaultWrites()).toBe(1);
+});
+
+test('nothing is vaulted before enableVault', async () => {
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  await putPlain(t.ws, '.gitignore', '.env\n');
+  const { engine } = startEngine(t, keys);
+  await engine.initialLoad();
+  await engine.fullRescan();
+  await touch(engine, t, '.env', 'A=1\n');
+  expect(await fsp.readdir(t.ignored)).toEqual([]);
+  expect(engine.vaultSkipped()).toBe(0);
+});
+
+test('an update cut off by dispose writes no record', async () => {
+  const t = await tmpTriple();
+  const ffs = faultyFs([{ method: 'writeFile', match: (p) => dirname(p) === t.ignored, times: 1, hold: true }]);
+  const { engine } = await vaulted({ t, gitignore: '.env\n', fs: ffs.fs });
+  await putPlain(t.ws, '.env', 'A=1\n');
+  engine.enqueueWorkspace('.env');
+  await ffs.held;
+
+  const disposed = engine.dispose();
+  ffs.release();
+  await disposed;
+  expect(await fsp.readdir(t.ignored)).toEqual([]);
+});
+
+test('disposing while a large ignored folder is walked finishes within a second', { timeout: 60_000 }, async () => {
+  const t = await tmpTriple();
+  await putPlain(t.ws, '.gitignore', 'big/\n');
+  await fsp.mkdir(join(t.ws, 'big'));
+  const files = Array.from({ length: 2000 }, (_, i) => i);
+  for (let i = 0; i < files.length; i += 200) {
+    await Promise.all(files.slice(i, i + 200).map((n) => fsp.writeFile(join(t.ws, 'big', `f${n}.txt`), `${n}\n`)));
+  }
+  const ffs = faultyFs();
+  const keys = makeKeys();
+  const { engine } = startEngine(t, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+  engine.enableVault(vaultConfig(t));
+  await engine.restoreVault();
+
+  const rescan = engine.fullRescan();
+  while (!ffs.calls.some((c) => c.method === 'rename' && c.paths.some((p) => dirname(p) === t.ignored))) {
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  const started = Date.now();
+  await engine.dispose();
+  await rescan;
+  expect(Date.now() - started).toBeLessThan(1000);
+  expect((await records(t)).length).toBeLessThan(2000);
+});
+
+test('runExclusive holds the queue while fn runs', async () => {
+  const t = await tmpTriple();
+  const ffs = faultyFs();
+  const { engine } = startEngine(t, makeKeys(), { fs: ffs.fs });
+  await engine.initialLoad();
+  const repoX = join(t.repo, 'x');
+  const sawX = () => ffs.calls.some((c) => c.paths.includes(repoX));
+
+  const log: string[] = [];
+  const result = engine.runExclusive(async () => {
+    engine.enqueueRepo('x');
+    await new Promise((r) => setTimeout(r, 50));
+    log.push(sawX() ? 'repo job ran inside' : 'exclusive done');
+    return 42;
+  });
+  expect(await result).toBe(42);
+  await engine.idle();
+  expect(log).toEqual(['exclusive done']);
+  expect(sawX()).toBe(true);
+});
+
+test('runExclusive passes errors through and the engine keeps working', async () => {
+  const t = await tmpTriple();
+  const { engine } = startEngine(t, makeKeys());
+  await engine.initialLoad();
+  await expect(
+    engine.runExclusive(async () => {
+      throw new Error('boom');
+    }),
+  ).rejects.toThrow('boom');
+  expect(await engine.runExclusive(async () => 'ok')).toBe('ok');
+});
+
+test('runExclusive rejects once the engine has stopped', async () => {
+  const t = await tmpTriple();
+  const { engine } = startEngine(t, makeKeys());
+  await engine.initialLoad();
+  await engine.dispose();
+  let ran = false;
+  await expect(
+    engine.runExclusive(async () => {
+      ran = true;
+    }),
+  ).rejects.toThrow();
+  expect(ran).toBe(false);
+});
+
+test('runExclusive rejects when dispose drops the queued job', async () => {
+  const t = await tmpTriple();
+  const { engine } = startEngine(t, makeKeys());
+  await engine.initialLoad();
+  let ran = false;
+  const pending = engine.runExclusive(async () => {
+    ran = true;
+  });
+  const disposed = engine.dispose();
+  await expect(pending).rejects.toThrow();
+  await disposed;
+  expect(ran).toBe(false);
+});
+
+test('runExclusive runs every call even when called together', async () => {
+  const t = await tmpTriple();
+  const { engine } = startEngine(t, makeKeys());
+  await engine.initialLoad();
+  expect(await Promise.all([engine.runExclusive(async () => 1), engine.runExclusive(async () => 2)])).toEqual([1, 2]);
+});
+
+async function priorRecord(gitignore: string, rel: string, content: string) {
+  const first = await vaulted({ gitignore });
+  await touch(first.engine, first.t, rel, content);
+  await first.engine.dispose();
+  const [name] = await records(first.t);
+  return { t: first.t, keys: first.keys, name, before: await fsp.readFile(join(first.t.ignored, name)) };
+}
+
+test('a failed restore leaves earlier records untouched for the rest of the session', async () => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  const fresh = await tmpPairSharing(t);
+  const ffs = faultyFs([
+    {
+      method: 'readdir',
+      match: (p) => p === t.ignored,
+      times: 1,
+      error: () => Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }),
+    },
+  ]);
+  const { engine } = startEngine(fresh, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+  engine.enableVault(vaultConfig(fresh));
+  await expect(engine.restoreVault()).rejects.toThrow('EACCES');
+
+  await touch(engine, fresh, '.env', 'NEW=1\n');
+  await engine.fullRescan();
+  expect(await records(t)).toEqual([name]);
+  expect(await fsp.readFile(join(t.ignored, name))).toEqual(before);
+  expect(existsSync(join(t.repo, encryptPath(keys.nameKey, '.env')))).toBe(false);
+});
+
+test('an ignored-file event processed before restore writes no record', async () => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  const fresh = await tmpPairSharing(t);
+  const { engine } = startEngine(fresh, keys);
+  await engine.initialLoad();
+  engine.enableVault(vaultConfig(fresh));
+  await putPlain(fresh.ws, '.env', 'NEW=1\n');
+  engine.enqueueWorkspace('.env');
+
+  expect(await engine.restoreVault()).toEqual({ restored: 0, kept: 1, missingVersions: [] });
+  expect(await fsp.readFile(join(t.ignored, name))).toEqual(before);
+  expect(await readText(join(fresh.ws, '.env'))).toBe('NEW=1\n');
+});
+
+test('nothing is written before restore even without an earlier record', async () => {
+  const t = await tmpTriple();
+  await putPlain(t.ws, '.gitignore', '.env\n');
+  const { engine } = startEngine(t, makeKeys());
+  await engine.initialLoad();
+  engine.enableVault(vaultConfig(t));
+  await touch(engine, t, '.env', 'A=1\n');
+  await engine.fullRescan();
+  expect(await fsp.readdir(t.ignored)).toEqual([]);
+});
+
+test('a folder named like a draft copy of an ignored file is still synced', async () => {
+  const { t, keys, engine } = await vaulted({ gitignore: '.env\n' });
+  const folder = `.env.sbuild-draft-${STAMP}`;
+  await putPlain(t.ws, `${folder}/a.txt`, 'a\n');
+  await engine.fullRescan();
+
+  expect((await decryptAt(t.repo, keys, `${folder}/a.txt`)).text).toBe('a\n');
+  expect(await records(t)).toEqual([]);
+});
+
+test('restore recreates parent folders under an ignored folder', async () => {
+  const { t, keys } = await priorRecord('secrets/\n', 'secrets/a/b.txt', 'b\n');
+  const fresh = await tmpPairSharing(t);
+  const second = await vaulted({ t: fresh, keys });
+  expect(second.restored).toEqual({ restored: 1, kept: 0, missingVersions: [] });
+  expect(await readText(join(fresh.ws, 'secrets/a/b.txt'))).toBe('b\n');
+});
+
+test('restore keeps records over maxBytes, maxFiles or maxTotalBytes without deleting them', async () => {
+  const first = await vaulted({ gitignore: '*.log\n' });
+  const { t, keys } = first;
+  for (const name of ['a', 'b']) await touch(first.engine, t, `${name}.log`, name.repeat(10));
+  await first.engine.dispose();
+  const names = await records(t);
+  expect(names).toHaveLength(2);
+
+  for (const config of [{ maxBytes: 5 }, { maxFiles: 1 }, { maxTotalBytes: 15 }]) {
+    const fresh = await tmpPairSharing(t);
+    const second = await vaulted({ t: fresh, keys, config });
+    const expected = 'maxBytes' in config ? { restored: 0, kept: 2 } : { restored: 1, kept: 1 };
+    expect(second.restored).toEqual({ ...expected, missingVersions: [] });
+    await second.engine.fullRescan();
+    await second.engine.dispose();
+    expect(await records(t)).toEqual(names);
+  }
+});
+
+test('an indexed path growing past maxTotalBytes loses its record', async () => {
+  const { t, keys, engine, skipped } = await vaulted({ gitignore: '*.log\n', config: { maxTotalBytes: 25 } });
+  await touch(engine, t, 'a.log', 'a'.repeat(10));
+  await touch(engine, t, 'b.log', 'b'.repeat(10));
+  expect(await records(t)).toHaveLength(2);
+
+  await touch(engine, t, 'a.log', 'a'.repeat(20));
+  expect(await records(t)).toEqual([vaultFileName(keys.nameKey, 'b.log')]);
+  expect(skipped).toEqual([['limit', 'a.log']]);
+});
+
+test('restore never writes through a symlinked parent folder', async () => {
+  const { t, keys } = await priorRecord('lib/\n', 'lib/a.txt', 'a\n');
+  const fresh = await tmpPairSharing(t);
+  const outside = join(dirname(t.repo), 'outside');
+  await fsp.mkdir(outside);
+  await fsp.symlink(outside, join(fresh.ws, 'lib'), process.platform === 'win32' ? 'junction' : 'dir');
+
+  const second = await vaulted({ t: fresh, keys });
+  expect(second.restored).toEqual({ restored: 0, kept: 1, missingVersions: [] });
+  expect(await fsp.readdir(outside)).toEqual([]);
+  expect(await records(t)).toHaveLength(1);
+});
+
+test('restoreVault requires enableVault', async () => {
+  const t = await tmpTriple();
+  const { engine } = startEngine(t, makeKeys());
+  await engine.initialLoad();
+  await expect(engine.restoreVault()).rejects.toThrow();
+});
