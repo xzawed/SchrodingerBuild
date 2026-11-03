@@ -1,13 +1,20 @@
 import type { ServerClient } from '@sbuild/edit-client';
-import { WS } from '@sbuild/ext-protocol';
+import { WS, type SaveDraftsResult, type UntitledDraft } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { removeContainer } from './docker.js';
+import {
+  END_CLOSE_TIMEOUT_MS,
+  END_DRAFTS_TIMEOUT_MS,
+  END_REMOVE_TIMEOUT_MS,
+  END_SAVE_TIMEOUT_MS,
+  END_TOKEN_TIMEOUT_MS,
+  WS_STOP_TIMEOUT_MS,
+  writesDrafts,
+} from './end-rules.js';
 import type { UiContext } from './extension.js';
-import type { EndSessionReason } from './notices.js';
-import { BUTTONS } from './prompt-ids.js';
+import { safeErrorName, type EndSessionReason } from './notices.js';
 import { activeKey, installAttemptsKey, noticeKey, type ActiveRecord } from './state-keys.js';
 
-const WS_STOP_TIMEOUT_MS = 15_000;
 const MAX_CLOSE_ROUNDS = 200;
 
 export interface EndTarget {
@@ -33,32 +40,41 @@ function dirtyTabs(): vscode.Tab[] {
   return vscode.window.tabGroups.all.flatMap((g) => g.tabs.filter((t) => t.isDirty));
 }
 
-export function untitledEditorCount(): number {
-  return vscode.window.tabGroups.all
-    .flatMap((g) => g.tabs)
-    .filter((t) => tabUri(t)?.scheme === 'untitled').length;
+export interface UntitledTab {
+  tab: vscode.Tab;
+  uri: vscode.Uri;
+  /** Text editors only; notebooks and custom editors have no text document. */
+  isText: boolean;
 }
 
-/**
- * For `stopped`: asks before untitled editors are thrown away. Cancelling leaves the session running.
- * Runs before the loops stop, so a slow answer does not starve the container's liveness.
- */
-export async function confirmStop(ctx: UiContext): Promise<boolean> {
-  const n = untitledEditorCount();
-  if (n === 0) return true;
-  const choice = await ctx.prompts.message(
-    'untitledModal',
-    'warn',
-    `SchrodingerBuild: 제목 없는 편집기 ${n}개는 저장되지 않습니다.`,
-    { modal: true },
-    BUTTONS.untitledModal.continue,
-  );
-  return choice === BUTTONS.untitledModal.continue;
+export function untitledTabs(): UntitledTab[] {
+  const out: UntitledTab[] = [];
+  for (const tab of vscode.window.tabGroups.all.flatMap((g) => g.tabs)) {
+    const uri = tabUri(tab);
+    if (uri?.scheme !== 'untitled') continue;
+    const isText = tab.input instanceof vscode.TabInputText || tab.input instanceof vscode.TabInputTextDiff;
+    out.push({ tab, uri, isText });
+  }
+  return out;
 }
+
+/** Untitled text documents that hold content, for WS.saveDrafts. Never logged. */
+function untitledDrafts(): UntitledDraft[] {
+  const out: UntitledDraft[] = [];
+  for (const doc of vscode.workspace.textDocuments) {
+    if (doc.uri.scheme !== 'untitled') continue;
+    const text = doc.getText();
+    if (text.length === 0) continue;
+    out.push({ name: doc.uri.path.split('/').pop() || 'Untitled', text });
+  }
+  return out;
+}
+
+const countText = (v: unknown): string => (typeof v === 'number' ? String(v) : 'n/a');
 
 /** Closes every dirty editor without saving, so no hot exit backup is left once the window switches. */
-async function revertAndCloseDirty(): Promise<void> {
-  for (let round = 0; round < MAX_CLOSE_ROUNDS; round++) {
+async function revertAndCloseDirty(until: number): Promise<void> {
+  for (let round = 0; round < MAX_CLOSE_ROUNDS && performance.now() < until; round++) {
     const tab = dirtyTabs()[0];
     if (tab === undefined) return;
     const uri = tabUri(tab);
@@ -90,27 +106,66 @@ async function withTimeout<T>(p: Thenable<T>, ms: number): Promise<T | undefined
   }
 }
 
+/** `stopped` ends the server session first; SecretStorage is outside the time limit. */
+async function endToken(ctx: UiContext, target: EndTarget, reason: EndSessionReason): Promise<void> {
+  const { record, client } = target;
+  try {
+    if (reason === 'stopped') {
+      const revoke = async () => {
+        // A stop pressed early in setup arrives before the window has read its token.
+        const token = target.token ?? (await ctx.tokens.get(record.projectId, record.cloneId).catch(() => undefined));
+        if (token !== undefined) await client.endEditSession(token).catch(() => {});
+      };
+      if ((await withTimeout(revoke().then(() => true).catch(() => true), END_TOKEN_TIMEOUT_MS)) === undefined) {
+        ctx.log('ending the server session timed out');
+      }
+      await ctx.tokens.delete(record.projectId, record.cloneId);
+    } else if (reason === 'expired' || reason === 'revoked') {
+      await ctx.tokens.delete(record.projectId, record.cloneId);
+    }
+  } catch {
+    // SecretStorage failures must not keep the window in the container.
+  }
+}
+
 export async function endSession(ctx: UiContext, target: EndTarget, reason: EndSessionReason): Promise<void> {
-  const { name, record, client } = target;
-  // A stop pressed early in setup arrives before the window has read its token.
-  const token = target.token ?? (await ctx.tokens.get(record.projectId, record.cloneId).catch(() => undefined));
+  const { name, record } = target;
   ctx.log(`ending the editing session: ${reason}`);
+  const startedAt = performance.now();
 
   // 1. Loops
   target.stopLoops();
 
-  // 2. Save what can be saved while the workspace extension still holds the keys. Untitled editors were
-  // confirmed already (confirmStop); saveFiles skips them instead of opening Save As dialogs.
+  // 2. Save what can be saved while the workspace extension still holds the keys. saveFiles skips
+  // untitled editors instead of opening Save As dialogs; their content goes into the drafts (3).
   if (reason === 'stopped') {
     try {
-      await vscode.commands.executeCommand('workbench.action.files.saveFiles');
+      const saving = Promise.resolve(vscode.commands.executeCommand('workbench.action.files.saveFiles')).then(() => true);
+      if ((await withTimeout(saving, END_SAVE_TIMEOUT_MS)) === undefined) ctx.log('saving files timed out');
     } catch {
       // Continue ending the session.
     }
   }
 
-  // 3. Let the workspace extension flush and drop its keys. A gone container cannot answer; waiting
-  // for the timeout only kept the window on a dead remote for 15 s.
+  // 3. Unsaved editors become encrypted drafts on the host. Only the counts come back.
+  if (writesDrafts(reason)) {
+    try {
+      const saving = Promise.resolve(
+        vscode.commands.executeCommand<Partial<SaveDraftsResult> | undefined>(WS.saveDrafts, { untitled: untitledDrafts() }),
+      ).then((result) => ({ result }));
+      const done = await withTimeout(saving, END_DRAFTS_TIMEOUT_MS);
+      ctx.log(
+        done === undefined
+          ? 'drafts timed out'
+          : `drafts saved=${countText(done.result?.saved)} failed=${countText(done.result?.failed)}`,
+      );
+    } catch (err) {
+      ctx.log(`drafts failed: ${safeErrorName(err)}`);
+    }
+  }
+
+  // 4. Let the workspace extension flush and drop its keys. A gone container cannot answer. A
+  // saveDrafts still running past its limit delays WS.stop in the workspace; this limit bounds both.
   if (reason !== 'container_gone') {
     try {
       await withTimeout(vscode.commands.executeCommand(WS.stop), WS_STOP_TIMEOUT_MS);
@@ -119,23 +174,19 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
     }
   }
 
-  // 4. Remaining dirty editors (untitled included) are closed unsaved.
-  await revertAndCloseDirty();
+  // 5. Remaining dirty editors (untitled included) are closed unsaved.
+  await withTimeout(revertAndCloseDirty(performance.now() + END_CLOSE_TIMEOUT_MS), END_CLOSE_TIMEOUT_MS);
 
-  // 5. Container
-  if (!(await removeContainer(name).catch(() => false))) ctx.log(`docker rm -f ${name} failed`);
-
-  // 6. Token
-  try {
-    if (reason === 'stopped') {
-      if (token !== undefined) await client.endEditSession(token).catch(() => {});
-      await ctx.tokens.delete(record.projectId, record.cloneId);
-    } else if (reason === 'expired' || reason === 'revoked') {
-      await ctx.tokens.delete(record.projectId, record.cloneId);
-    }
-  } catch {
-    // SecretStorage failures must not keep the window in the container.
-  }
+  // 6. Container and token side by side
+  await Promise.all([
+    withTimeout(
+      removeContainer(name, END_REMOVE_TIMEOUT_MS).catch(() => false),
+      END_REMOVE_TIMEOUT_MS,
+    ).then((removed) => {
+      if (removed !== true) ctx.log(`docker rm -f ${name} failed`);
+    }),
+    endToken(ctx, target, reason),
+  ]);
 
   // 7. State
   await ctx.ext.globalState.update(noticeKey(record.clonePath), reason);
@@ -143,5 +194,6 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
 
   // 8. Back to the ciphertext view; the local window shows the notice (9).
+  ctx.log(`session ended: ${reason} cleanup=${Math.round(performance.now() - startedAt)} ms`);
   await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(record.clonePath), { forceNewWindow: false });
 }

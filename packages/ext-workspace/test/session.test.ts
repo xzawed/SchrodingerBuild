@@ -772,7 +772,10 @@ function onlyNumbers(value: unknown): boolean {
 }
 
 test('the stop drain fits inside the UI 8 s WS.stop limit', () => {
+  // sbuild-ui's WS_STOP_TIMEOUT_MS (end-rules.ts); the workspace tests do not import the UI extension.
+  const UI_WS_STOP_TIMEOUT_MS = 8_000;
   expect(STOP_DRAIN_TIMEOUT_MS).toBe(6_000);
+  expect(STOP_DRAIN_TIMEOUT_MS).toBeLessThan(UI_WS_STOP_TIMEOUT_MS);
 });
 
 test('takeStartArgs needs ignoredMaxBytes as an integer from 0 to the maximum, zeroing keys otherwise', () => {

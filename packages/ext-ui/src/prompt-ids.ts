@@ -50,7 +50,7 @@ export const MESSAGE_IDS = [
   'containerSetupFailed',
   'workspaceInstallFailed',
   'languageExtensionFailed',
-  'untitledModal',
+  'untitledClosed',
   'untitledBackup',
   'notHere',
   'commandFailed',
@@ -63,7 +63,6 @@ export const BUTTONS = {
   leftoverContainer: { reconnect: '다시 연결', cleanup: '정리' },
   connected: { start: '편집 시작' },
   notProtected: { connect: '연결' },
-  untitledModal: { continue: '계속' },
 } as const satisfies Partial<Record<MessageId, Record<string, string>>>;
 export type ButtonPromptId = keyof typeof BUTTONS;
 
