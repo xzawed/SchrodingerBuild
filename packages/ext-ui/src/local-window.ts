@@ -1,14 +1,22 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
+import type { ProjectConfig } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import {
+  UnsupportedDataPathError,
   UnsupportedRepoPathError,
   attachedContainerUri,
+  checkMountPaths,
+  chooseDevImage,
   containerName,
   containersExtensionId,
+  customImageVerdict,
   editorKind,
+  hostDataDirs,
   imageTag,
   machineSettings,
   machineSettingsScript,
@@ -21,13 +29,17 @@ import {
   dockerAvailable,
   execScript,
   imageExists,
+  imageFacts,
   isDevImage,
+  pullImage,
   removeCloneContainers,
   removeContainer,
   runContainer,
 } from './docker.js';
 import type { UiContext } from './extension.js';
-import { endNotice, isEndSessionReason, loginErrorNotice } from './notices.js';
+import { isRequestableVersion, isUnavailableAnswer } from './keys.js';
+import { endNotice, isEndSessionReason, loginErrorNotice, safeErrorName } from './notices.js';
+import { readProjectConfigFile } from './project-config-host.js';
 import { BUTTONS, type MessageId } from './prompt-ids.js';
 import {
   detectProtectedRepo,
@@ -37,6 +49,7 @@ import {
   isProjectId,
   readSbuildConfig,
   writeSbuildConfig,
+  type SbuildConfig,
 } from './repo.js';
 import {
   ACTIVE_PREFIX,
@@ -212,6 +225,14 @@ export async function connect(ctx: UiContext): Promise<void> {
   if (choice === BUTTONS.connected.start) await vscode.commands.executeCommand('sbuild.startEditing');
 }
 
+function tokenCheckFailed(ctx: UiContext, err: unknown): void {
+  void error(
+    ctx,
+    'tokenCheckFailed',
+    err instanceof NetworkError ? loginErrorNotice(err) : `편집을 시작하지 못했습니다(${err instanceof ApiError ? err.code : 'UNKNOWN'}).`,
+  );
+}
+
 /** Valid edit session token for the clone: the stored one if the server still accepts it, else a new login. */
 async function obtainToken(ctx: UiContext, client: ServerClient, projectId: string, cloneId: string): Promise<string | undefined> {
   const stored = await ctx.tokens.get(projectId, cloneId);
@@ -221,11 +242,7 @@ async function obtainToken(ctx: UiContext, client: ServerClient, projectId: stri
       return stored;
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 401)) {
-        void error(
-          ctx,
-          'tokenCheckFailed',
-          err instanceof NetworkError ? loginErrorNotice(err) : `편집을 시작하지 못했습니다(${err instanceof ApiError ? err.code : 'UNKNOWN'}).`,
-        );
+        tokenCheckFailed(ctx, err);
         return undefined;
       }
       await ctx.tokens.delete(projectId, cloneId);
@@ -268,6 +285,72 @@ async function obtainToken(ctx: UiContext, client: ServerClient, projectId: stri
   }
 }
 
+/**
+ * The clone's encrypted schrodinger.yml, decrypted with this session's keys. `null` means stop (a key
+ * request failed); a file that cannot be used is announced and treated as absent. Values never reach the log.
+ */
+async function readHostProjectConfig(
+  ctx: UiContext,
+  client: ServerClient,
+  token: string,
+  root: string,
+  projectId: string,
+): Promise<ProjectConfig | undefined | null> {
+  const fetched: Buffer[] = [];
+  let current: { dek: { version: number; key: Buffer }; nameKey: Buffer } | undefined;
+  try {
+    current = await client.currentKeys(token);
+    const { dek, nameKey } = current;
+    const read = await readProjectConfigFile({
+      clonePath: root,
+      projectId,
+      nameKey,
+      keyFor: async (version) => {
+        if (version === dek.version) return dek.key;
+        if (!isRequestableVersion(version)) return undefined;
+        try {
+          const k = await client.keyVersion(token, version);
+          fetched.push(k.key);
+          return k.version === version ? k.key : undefined;
+        } catch (err) {
+          if (isUnavailableAnswer(err)) return undefined;
+          throw err;
+        }
+      },
+    });
+    switch (read.kind) {
+      case 'none':
+        ctx.log('schrodinger.yml: none');
+        return undefined;
+      case 'unreadable':
+        ctx.log('schrodinger.yml: unreadable');
+        void warn(ctx, 'projectConfigUnreadable', 'schrodinger.yml을 읽지 못해 기본 설정으로 시작합니다.');
+        return undefined;
+      case 'invalid':
+        ctx.log(`schrodinger.yml: invalid (${read.field})`);
+        void warn(ctx, 'projectConfigInvalid', `schrodinger.yml이 올바르지 않아(${read.field}) 기본 설정으로 시작합니다.`);
+        return undefined;
+      case 'ok':
+        ctx.log(`schrodinger.yml: ok (unknown keys ${read.config.unknownKeys})`);
+        if (read.config.unknownKeys > 0) {
+          void warn(ctx, 'projectConfigUnknownKeys', `schrodinger.yml에 이 버전이 모르는 키가 ${read.config.unknownKeys}개 있어 무시합니다.`);
+        }
+        return read.config;
+    }
+  } catch (err) {
+    // The next start's token check sees a 401 and logs in again.
+    ctx.log(`key request for schrodinger.yml failed: ${err instanceof ApiError ? err.status : safeErrorName(err)}`);
+    tokenCheckFailed(ctx, err);
+    return null;
+  } finally {
+    if (current !== undefined) {
+      zeroize(current.dek.key);
+      zeroize(current.nameKey);
+    }
+    for (const key of fetched) zeroize(key);
+  }
+}
+
 async function pickDevImage(ctx: UiContext): Promise<DevImage | undefined> {
   const picked = await ctx.prompts.pick(
     'devImage',
@@ -278,6 +361,17 @@ async function pickDevImage(ctx: UiContext): Promise<DevImage | undefined> {
     { title: 'SchrodingerBuild 개발 이미지', ignoreFocusOut: true },
   );
   return picked?.label === 'go' || picked?.label === 'python' ? picked.label : undefined;
+}
+
+async function writeConfig(ctx: UiContext, root: string, c: SbuildConfig): Promise<boolean> {
+  try {
+    await writeSbuildConfig(root, c);
+    return true;
+  } catch (err) {
+    ctx.log(`git config write failed (exit ${gitExitCode(err) ?? 'n/a'})`);
+    void error(ctx, 'gitConfigWriteFailed', 'git 설정을 쓰지 못했습니다. 잠시 뒤 다시 시도하세요.');
+    return false;
+  }
 }
 
 let starting = false;
@@ -335,8 +429,6 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
   const server = (config.server !== undefined ? validServer(config.server) : undefined) ?? (await askServer(ctx));
   if (server === undefined) return;
   const cloneId = config.cloneId !== undefined && isCloneId(config.cloneId) ? config.cloneId : randomUUID();
-  const devImage = config.devImage ?? (await pickDevImage(ctx));
-  if (devImage === undefined) return;
   const name = containerName(cloneId);
   // A folder copied together with .git shares the clone ID; do not take over the other folder's container.
   const other = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)));
@@ -351,31 +443,48 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
     }
     await forgetContainer(ctx, name);
   }
-  const tag = imageTag(devImage, ctx.version);
-  let args: string[];
+  // 3. Mount paths, before any login
+  const data = hostDataDirs({ projectId, cloneId, localAppData: process.env.LOCALAPPDATA, home: homedir() });
   try {
-    args = runArgs({ name, image: tag, projectId, cloneId, repoPath: root, kind });
+    checkMountPaths({ repoPath: root, draftsPath: data.drafts, ignoredPath: data.ignored });
   } catch (err) {
     if (err instanceof UnsupportedRepoPathError) {
       void error(ctx, 'unsupportedRepoPath', '클론 경로에 쉼표, 따옴표 또는 제어 문자가 있으면 편집할 수 없습니다. 다른 폴더에 클론하세요.');
       return;
     }
+    if (err instanceof UnsupportedDataPathError) {
+      void error(ctx, 'unsupportedDataPath', '사용자 데이터 폴더(LOCALAPPDATA) 경로에 쉼표, 따옴표 또는 제어 문자가 있어 편집할 수 없습니다.');
+      return;
+    }
     throw err;
   }
-  try {
-    await writeSbuildConfig(root, { server, projectId, cloneId, devImage });
-  } catch (err) {
-    ctx.log(`git config write failed (exit ${gitExitCode(err) ?? 'n/a'})`);
-    void error(ctx, 'gitConfigWriteFailed', 'git 설정을 쓰지 못했습니다. 잠시 뒤 다시 시도하세요.');
-    return;
-  }
 
-  // 3. Edit session token
+  // 4. Written before the token: if a later step stops, the next start reuses this clone ID and its token.
+  if (!(await writeConfig(ctx, root, { server, projectId, cloneId, devImage: config.devImage }))) return;
+
+  // 5. Edit session token
   const client = new ServerClient(server);
   const token = await obtainToken(ctx, client, projectId, cloneId);
   if (token === undefined) return;
 
-  // 4. Docker
+  // 6. schrodinger.yml
+  const projectConfig = await readHostProjectConfig(ctx, client, token, root, projectId);
+  if (projectConfig === null) return;
+
+  // 7. Dev image
+  const choice = chooseDevImage(projectConfig?.devImage, config.devImage);
+  let image: { kind: 'builtin'; lang: DevImage } | { kind: 'image'; ref: string };
+  if (choice.kind === 'ask') {
+    const picked = await pickDevImage(ctx);
+    if (picked === undefined) return;
+    if (!(await writeConfig(ctx, root, { devImage: picked }))) return;
+    image = { kind: 'builtin', lang: picked };
+  } else {
+    image = choice.kind === 'builtin' ? { kind: 'builtin', lang: choice.lang } : choice;
+  }
+  ctx.log(image.kind === 'builtin' ? `dev image: built-in ${image.lang}` : 'dev image: custom image');
+
+  // 8. Docker
   const started = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: `${PREFIX}개발 컨테이너 준비` },
     async (progress) => {
@@ -384,25 +493,70 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
         void error(ctx, 'dockerUnavailable', 'Docker Desktop이 실행 중인지 확인하세요.');
         return false;
       }
-      if (!(await imageExists(tag))) {
-        progress.report({ message: `이미지 ${tag} 만드는 중` });
-        ctx.out.show(true);
-        ctx.log(`building ${tag}`);
-        const built = await buildDevImage(tag, join(ctx.resourcesDir, 'images'), devImage, (text) => ctx.out.append(text));
-        if (!built) {
-          void error(ctx, 'imageBuildFailed', '개발 이미지를 만들지 못했습니다. 출력 창을 확인하세요.');
+      let runImage: string;
+      if (image.kind === 'builtin') {
+        const tag = imageTag(image.lang, ctx.version);
+        if (!(await imageExists(tag))) {
+          progress.report({ message: `이미지 ${tag} 만드는 중` });
+          ctx.out.show(true);
+          ctx.log(`building ${tag}`);
+          const built = await buildDevImage(tag, join(ctx.resourcesDir, 'images'), image.lang, (text) => ctx.out.append(text));
+          if (!built) {
+            void error(ctx, 'imageBuildFailed', '개발 이미지를 만들지 못했습니다. 출력 창을 확인하세요.');
+            return false;
+          }
+        }
+        if (!(await isDevImage(tag))) {
+          void error(ctx, 'imageLabelMissing', `${tag} 이미지에 개발 이미지 라벨이 없습니다.`);
           return false;
         }
+        runImage = tag;
+      } else {
+        if (!(await imageExists(image.ref))) {
+          progress.report({ message: 'schrodinger.yml의 개발 이미지 받는 중' });
+          if (!(await pullImage(image.ref))) {
+            ctx.log('pulling the custom image failed');
+            void error(ctx, 'customImagePullFailed', 'schrodinger.yml의 개발 이미지를 받지 못했습니다. 이미지 이름과 레지스트리 접근을 확인하세요.');
+            return false;
+          }
+        }
+        const facts = await imageFacts(image.ref);
+        if (facts === undefined || customImageVerdict(facts) !== 'ok') {
+          ctx.log('custom image rejected');
+          void error(
+            ctx,
+            'customImageRejected',
+            'schrodinger.yml의 개발 이미지는 SchrodingerBuild 기본 이미지를 바탕으로 해야 하고(라벨 io.sbuild.dev-image, io.sbuild.lang) 볼륨이나 SBUILD_ 환경변수를 선언하지 않아야 합니다.',
+          );
+          return false;
+        }
+        // Run what was inspected, not the tag, which could move in between.
+        runImage = facts.id;
       }
-      if (!(await isDevImage(tag))) {
-        void error(ctx, 'imageLabelMissing', `${tag} 이미지에 개발 이미지 라벨이 없습니다.`);
+      try {
+        await mkdir(data.drafts, { recursive: true });
+        await mkdir(data.ignored, { recursive: true });
+      } catch (err) {
+        ctx.log(`creating the data folders failed: ${safeErrorName(err)}`);
+        void error(ctx, 'dataDirFailed', '임시본·보관소 폴더를 만들지 못했습니다.');
         return false;
       }
+      const args = runArgs({
+        name,
+        image: runImage,
+        projectId,
+        cloneId,
+        repoPath: root,
+        draftsPath: data.drafts,
+        ignoredPath: data.ignored,
+        kind,
+      });
       progress.report({ message: '컨테이너 시작' });
       await removeCloneContainers(cloneId);
       const run = await runContainer(args);
       if (run.code !== 0) {
-        ctx.log(`docker run exited ${run.code}: ${run.stderr.trim()}`);
+        // A custom image's stderr carries its name.
+        ctx.log(image.kind === 'builtin' ? `docker run exited ${run.code}: ${run.stderr.trim()}` : `docker run exited ${run.code}`);
         void error(ctx, 'dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
         return false;
       }
@@ -418,7 +572,7 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
   );
   if (!started) return;
 
-  // 5. Record (no secrets) and 6. switch the window
+  // 9. Record (no secrets) and switch the window
   const record: ActiveRecord = { projectId, cloneId, clonePath: root, kind, server };
   await ctx.ext.globalState.update(activeKey(name), record);
   await ctx.ext.globalState.update(installAttemptsKey(name), undefined);

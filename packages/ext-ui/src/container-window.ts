@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient, SessionMonitor, type HeartbeatStatus } from '@sbuild/edit-client';
 import {
-  DEFAULT_IGNORED_MAX_BYTES,
   WS,
   WS_EXTENSION_ID,
   encodeAddKeysArgs,
@@ -16,11 +15,12 @@ import {
   containerCheckVerdict,
   containerNameFromAuthority,
   extensionInListing,
+  ignoredMaxBytesSetting,
   languageExtensionId,
   listExtensionsScript,
   type DevImage,
 } from './container.js';
-import { containerRunning, execArgs, execScript } from './docker.js';
+import { containerLang, containerRunning, execArgs, execScript } from './docker.js';
 import { confirmStop, endSession, untitledEditorCount } from './end-session.js';
 import type { UiContext } from './extension.js';
 import {
@@ -33,7 +33,6 @@ import {
 } from './keys.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
 import { judgePing } from './ping.js';
-import { readSbuildConfig } from './repo.js';
 import { watchRepo } from './repo-watcher.js';
 import { activeKey, installAttemptsKey, parseActiveRecord, type ActiveRecord } from './state-keys.js';
 import { statusText } from './status.js';
@@ -376,8 +375,11 @@ export class ContainerWindow {
    * after the workspace extension is ready; the setup does not wait for it.
    */
   private async ensureLanguageExtension(): Promise<void> {
-    const devImage = await this.devImage();
-    if (devImage === undefined) return;
+    const devImage = await containerLang(this.name).catch(() => undefined);
+    if (devImage === undefined) {
+      this.ctx.log('the container has no language label; skipping the language extension');
+      return;
+    }
     const listing = await execScript(this.name, listExtensionsScript(this.record.kind), undefined, LIST_TIMEOUT_MS);
     if (listing.code === 0 && extensionInListing(listing.stdout, languageExtensionId(devImage))) return;
     if (this.ending !== undefined) return;
@@ -447,14 +449,6 @@ export class ContainerWindow {
       'SchrodingerBuild: 언어 확장을 설치하지 못했습니다. 편집은 계속할 수 있습니다.',
       undefined,
     );
-  }
-
-  private async devImage(): Promise<DevImage | undefined> {
-    try {
-      return (await readSbuildConfig(this.record.clonePath)).devImage;
-    } catch {
-      return undefined;
-    }
   }
 
   // ---- keys ----------------------------------------------------------------------------------
@@ -553,6 +547,7 @@ export class ContainerWindow {
       return false;
     }
 
+    const ignoredMaxBytes = ignoredMaxBytesSetting(vscode.workspace.getConfiguration('sbuild').get<unknown>('ignoredMaxBytes'));
     const nameKey = wire(current.nameKey);
     const keys = [current.dek, ...extra.keys].map((k) => ({ version: k.version, key: wire(k.key) }));
     // Pings run during the initial load so the container watchdog sees liveness; see judgePing.
@@ -562,7 +557,7 @@ export class ContainerWindow {
     try {
       const result = await vscode.commands.executeCommand<Partial<StartResult> | undefined>(
         WS.start,
-        ...encodeStartArgs({ projectId, nameKey, activeVersion, keys, ignoredMaxBytes: DEFAULT_IGNORED_MAX_BYTES }),
+        ...encodeStartArgs({ projectId, nameKey, activeVersion, keys, ignoredMaxBytes }),
       );
       const pending = Array.isArray(result?.pendingVersions) ? String(result.pendingVersions.length) : 'n/a';
       const drafts = result?.drafts;

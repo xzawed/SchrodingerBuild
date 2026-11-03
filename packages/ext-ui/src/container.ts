@@ -1,4 +1,15 @@
-import { REPO_ROOT, WORKSPACE_ROOT } from '@sbuild/ext-protocol';
+import { join } from 'node:path';
+import {
+  DEFAULT_IGNORED_MAX_BYTES,
+  DRAFTS_ROOT,
+  IGNORED_ROOT,
+  MAX_IGNORED_MAX_BYTES,
+  REPO_ROOT,
+  WORKSPACE_ROOT,
+  isImageRef,
+  type DevImageSpec,
+} from '@sbuild/ext-protocol';
+import { isCloneId, isProjectId } from './repo.js';
 import runFlags from './run-flags.json';
 
 export type EditorKind = 'cursor' | 'code';
@@ -6,6 +17,7 @@ export type DevImage = 'go' | 'python';
 
 export const ATTACHED_CONTAINER = 'attached-container';
 export const DEV_IMAGE_LABEL = 'io.sbuild.dev-image';
+export const LANG_LABEL = 'io.sbuild.lang';
 
 export function editorKind(uriScheme: string): EditorKind {
   return uriScheme === 'cursor' ? 'cursor' : 'code';
@@ -87,22 +99,72 @@ export class UnsupportedRepoPathError extends Error {
   }
 }
 
-/** The only place the dev container run arguments are defined. No slot can carry a secret. */
+export class UnsupportedDataPathError extends Error {
+  constructor() {
+    super('data folder path must not contain a comma, a double quote or a control character');
+    this.name = 'UnsupportedDataPathError';
+  }
+}
+
+// ',' separates --mount fields, '"' starts a CSV-quoted field and a line break ends the record.
+const UNSAFE_MOUNT_SOURCE = /[,"\x00-\x1f]/;
+
+/** Called before login, and again by `runArgs`. */
+export function checkMountPaths(p: { repoPath: string; draftsPath: string; ignoredPath: string }): void {
+  if (UNSAFE_MOUNT_SOURCE.test(p.repoPath)) throw new UnsupportedRepoPathError();
+  if (UNSAFE_MOUNT_SOURCE.test(p.draftsPath) || UNSAFE_MOUNT_SOURCE.test(p.ignoredPath)) throw new UnsupportedDataPathError();
+}
+
+/** `<base>/SchrodingerBuild/{drafts,ignored}/<projectId>/<cloneId>`; base is LOCALAPPDATA, else `~/.local/share`. */
+export function hostDataDirs(p: { projectId: string; cloneId: string; localAppData?: string; home: string }): {
+  drafts: string;
+  ignored: string;
+} {
+  if (!isProjectId(p.projectId) || !isCloneId(p.cloneId)) throw new TypeError('invalid project or clone ID');
+  const base = join(p.localAppData || join(p.home, '.local', 'share'), 'SchrodingerBuild');
+  return {
+    drafts: join(base, 'drafts', p.projectId, p.cloneId),
+    ignored: join(base, 'ignored', p.projectId, p.cloneId),
+  };
+}
+
+/**
+ * Pinned for every image, so a custom image's ENTRYPOINT, CMD or USER cannot turn the watchdog off.
+ * Both files must exist in the image; without them `docker run` fails.
+ */
+export const WATCH_ENTRYPOINT = '/usr/bin/tini';
+export const WATCH_COMMAND = ['--', '/usr/local/bin/sbuild-watch'] as const;
+const ALIVE_TIMEOUT_ENV = 'SBUILD_ALIVE_TIMEOUT_SEC=290';
+
+const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
+
+/**
+ * The only place the dev container run arguments are defined. No slot can carry a secret.
+ * `image` is a built-in image's tag or a custom image's inspected ID (`sha256:…`).
+ */
 export function runArgs(p: {
   name: string;
   image: string;
   projectId: string;
   cloneId: string;
   repoPath: string;
+  draftsPath: string;
+  ignoredPath: string;
   kind: EditorKind;
 }): string[] {
-  // ',' separates --mount fields, '"' starts a CSV-quoted field and a line break ends the record.
-  if (/[,"\x00-\x1f]/.test(p.repoPath)) throw new UnsupportedRepoPathError();
+  checkMountPaths(p);
+  if (!isImageRef(p.image) && !IMAGE_ID.test(p.image)) throw new TypeError('invalid image');
   const dir = serverDir(p.kind);
   return [
     'run',
     '-d',
     ...(runFlags as string[]),
+    '--entrypoint',
+    WATCH_ENTRYPOINT,
+    '--user',
+    '0:0',
+    '-e',
+    ALIVE_TIMEOUT_ENV,
     '--name',
     p.name,
     '--label',
@@ -114,11 +176,83 @@ export function runArgs(p: {
     '--mount',
     `type=bind,source=${p.repoPath},target=${REPO_ROOT}`,
     '--mount',
+    `type=bind,source=${p.draftsPath},target=${DRAFTS_ROOT}`,
+    '--mount',
+    `type=bind,source=${p.ignoredPath},target=${IGNORED_ROOT}`,
+    '--mount',
     `type=volume,source=sbuild-${p.kind}-bin,target=${dir}/bin`,
     '--mount',
     `type=volume,source=sbuild-${p.kind}-ext,target=${dir}/extensions`,
     p.image,
+    ...WATCH_COMMAND,
   ];
+}
+
+export type DevImageChoice =
+  | { kind: 'builtin'; lang: DevImage; source: 'yml' | 'git' }
+  | { kind: 'image'; ref: string }
+  | { kind: 'ask' };
+
+/** schrodinger.yml first, then git config, then ask. */
+export function chooseDevImage(yml: DevImageSpec | undefined, git: DevImage | undefined): DevImageChoice {
+  if (yml?.kind === 'builtin') return { kind: 'builtin', lang: yml.lang, source: 'yml' };
+  if (yml?.kind === 'image') return { kind: 'image', ref: yml.ref };
+  if (git !== undefined) return { kind: 'builtin', lang: git, source: 'git' };
+  return { kind: 'ask' };
+}
+
+export interface ImageFacts {
+  id: string;
+  dev: boolean;
+  lang: DevImage | undefined;
+  volumes: number;
+  /** `Config.Env` entries starting with `SBUILD_`. */
+  sbuildEnv: number;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** Labels of a `Config` object: absent or null is none; anything but a string map is malformed. */
+export function parseLabels(config: Record<string, unknown>): { dev: boolean; lang: DevImage | undefined } | undefined {
+  const labels = config.Labels ?? {};
+  if (!isObject(labels)) return undefined;
+  const lang = labels[LANG_LABEL];
+  return { dev: labels[DEV_IMAGE_LABEL] === '1', lang: lang === 'go' || lang === 'python' ? lang : undefined };
+}
+
+/** `docker image inspect --format '{{json .}}'`: only `Id`, `Config.Labels`, `Config.Volumes` and `Config.Env`. Malformed → undefined. */
+export function parseImageFacts(json: string): ImageFacts | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+  if (!isObject(parsed) || typeof parsed.Id !== 'string' || !isObject(parsed.Config)) return undefined;
+  const config = parsed.Config;
+  const labels = parseLabels(config);
+  const volumes = config.Volumes ?? {};
+  const env = config.Env ?? [];
+  if (labels === undefined || !isObject(volumes) || !Array.isArray(env)) return undefined;
+  return {
+    id: parsed.Id,
+    ...labels,
+    volumes: Object.keys(volumes).length,
+    sbuildEnv: env.filter((e) => typeof e !== 'string' || e.startsWith('SBUILD_')).length,
+  };
+}
+
+export function customImageVerdict(f: ImageFacts | undefined): 'ok' | 'rejected' {
+  return f !== undefined && f.dev && f.lang !== undefined && f.volumes === 0 && f.sbuildEnv === 0 && IMAGE_ID.test(f.id)
+    ? 'ok'
+    : 'rejected';
+}
+
+/** The `sbuild.ignoredMaxBytes` setting; anything but an integer in range means the default. */
+export function ignoredMaxBytesSetting(value: unknown): number {
+  return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= MAX_IGNORED_MAX_BYTES
+    ? (value as number)
+    : DEFAULT_IGNORED_MAX_BYTES;
 }
 
 export function machineSettings(): Record<string, unknown> {
