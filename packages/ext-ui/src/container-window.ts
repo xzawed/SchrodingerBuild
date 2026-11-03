@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient, SessionMonitor, type HeartbeatStatus } from '@sbuild/edit-client';
 import {
+  DEFAULT_IGNORED_MAX_BYTES,
   WS,
   WS_EXTENSION_ID,
   encodeAddKeysArgs,
@@ -561,11 +562,15 @@ export class ContainerWindow {
     try {
       const result = await vscode.commands.executeCommand<Partial<StartResult> | undefined>(
         WS.start,
-        ...encodeStartArgs({ projectId, nameKey, activeVersion, keys }),
+        ...encodeStartArgs({ projectId, nameKey, activeVersion, keys, ignoredMaxBytes: DEFAULT_IGNORED_MAX_BYTES }),
       );
       const pending = Array.isArray(result?.pendingVersions) ? String(result.pendingVersions.length) : 'n/a';
+      const drafts = result?.drafts;
+      const ignored = result?.ignored;
       this.ctx.log(
-        `WS.start done in ${elapsedMs(startedAt)} ms: files=${countText(result?.files)} pendingVersions=${pending} issues=${countText(result?.issues)}`,
+        `WS.start done in ${elapsedMs(startedAt)} ms: files=${countText(result?.files)} pendingVersions=${pending} issues=${countText(result?.issues)}` +
+          ` drafts=${countText(drafts?.restored)}/${countText(drafts?.copies)}/${countText(drafts?.kept)}` +
+          ` ignored=${countText(ignored?.restored)}/${countText(ignored?.kept)}`,
       );
       this.ctx.onWorkspaceStarted?.();
     } catch (err) {

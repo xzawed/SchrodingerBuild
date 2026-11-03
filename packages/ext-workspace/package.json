@@ -3,7 +3,7 @@
   "displayName": "SchrodingerBuild (workspace)",
   "description": "SchrodingerBuild container-side sync between /repo and /workspace.",
   "publisher": "sbuild",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "license": "Apache-2.0",
   "engines": {
@@ -49,6 +49,10 @@
         "title": "SchrodingerBuild (internal): repo changed"
       },
       {
+        "command": "sbuild.ws.saveDrafts",
+        "title": "SchrodingerBuild (internal): save drafts"
+      },
+      {
         "command": "sbuild.ws.stop",
         "title": "SchrodingerBuild (internal): stop sync"
       }
@@ -77,6 +81,10 @@
         },
         {
           "command": "sbuild.ws.repoChanged",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ws.saveDrafts",
           "when": "false"
         },
         {

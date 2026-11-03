@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { encodeAddKeysArgs, encodeStartArgs } from '@sbuild/ext-protocol';
+import { DEFAULT_IGNORED_MAX_BYTES, encodeAddKeysArgs, encodeStartArgs } from '@sbuild/ext-protocol';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 
@@ -17,8 +17,19 @@ test('start and addKeys put every key in its own top-level argument, aligned wit
   const nameKey = new Uint8Array(32).fill(1);
   const k2 = new Uint8Array(32).fill(2);
   const k5 = new Uint8Array(32).fill(5);
-  const start = encodeStartArgs({ projectId: PROJECT, activeVersion: 5, nameKey, keys: [{ version: 5, key: k5 }, { version: 2, key: k2 }] });
-  expect(start).toEqual([{ projectId: PROJECT, activeVersion: 5, versions: [5, 2] }, nameKey, k5, k2]);
+  const start = encodeStartArgs({
+    projectId: PROJECT,
+    activeVersion: 5,
+    nameKey,
+    keys: [{ version: 5, key: k5 }, { version: 2, key: k2 }],
+    ignoredMaxBytes: DEFAULT_IGNORED_MAX_BYTES,
+  });
+  expect(start).toEqual([
+    { projectId: PROJECT, activeVersion: 5, versions: [5, 2], ignoredMaxBytes: DEFAULT_IGNORED_MAX_BYTES },
+    nameKey,
+    k5,
+    k2,
+  ]);
   expect(start[1]).toBe(nameKey);
   expect(bytesBelowTop(start)).toBe(false);
 

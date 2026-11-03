@@ -1,18 +1,39 @@
-import { utimes, writeFile } from 'node:fs/promises';
+import { constants, existsSync } from 'node:fs';
+import { open, utimes, writeFile } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { KEY_LENGTH, zeroize } from '@sbuild/crypto';
 import {
   ALIVE_FILE,
+  DRAFTS_ROOT,
+  IGNORED_ROOT,
+  MAX_IGNORED_MAX_BYTES,
+  MAX_PROJECT_CONFIG_BYTES,
   PING_DEADLINE_MS,
   REPO_ROOT,
   WORKSPACE_ROOT,
   type AddKeysMeta,
   type KeyBytes,
   type PingResult,
+  type SaveDraftsArgs,
+  type SaveDraftsResult,
   type StartMeta,
   type StartResult,
+  parseProjectConfig,
 } from '@sbuild/ext-protocol';
-import { KeyRing, type SyncEngine, type SyncEngineOptions, type SyncIssue } from '@sbuild/sync';
+import {
+  DEFAULT_VAULT_EXCLUDES,
+  DraftStore,
+  KeyRing,
+  type DraftInput,
+  type DraftRestore,
+  type SyncEngine,
+  type SyncEngineOptions,
+  type SyncIssue,
+  type VaultSkipReason,
+  isSafeRecordPath,
+  scanRepoVersions,
+  sha256hex,
+} from '@sbuild/sync';
 
 export interface Disposable {
   dispose(): void;
@@ -31,10 +52,15 @@ export type EngineLike = Pick<
   | 'stopped'
   | 'idle'
   | 'dispose'
+  | 'enableVault'
+  | 'restoreVault'
+  | 'runExclusive'
+  | 'isIgnoredPath'
+  | 'vaultSkipped'
 >;
 
-/** One deadline for the whole drain at stop: the final full rescan plus waiting for idle. */
-export const STOP_DRAIN_TIMEOUT_MS = 10_000;
+/** One deadline for the whole drain at stop: the final full rescan plus waiting for idle. Inside the UI's 8 s WS.stop limit. */
+export const STOP_DRAIN_TIMEOUT_MS = 6_000;
 export const RESCAN_INTERVAL_MS = 120_000;
 export const DEADLINE_CHECK_MS = 5_000;
 
@@ -120,6 +146,7 @@ interface TakenStart {
   nameKey: Buffer;
   activeVersion: number;
   keys: Array<{ version: number; key: Buffer }>;
+  ignoredMaxBytes: number;
 }
 
 /** `WS.start(meta, nameKey, ...keys)`. */
@@ -135,7 +162,11 @@ export function takeStartArgs(args: readonly unknown[]): TakenStart {
     const keys = pairKeys(meta.versions, taken);
     const activeVersion = meta.activeVersion;
     if (!keys.some((k) => k.version === activeVersion)) throw new TypeError('keys must include activeVersion');
-    return { projectId, nameKey, activeVersion, keys };
+    const ignoredMaxBytes = meta.ignoredMaxBytes;
+    if (!Number.isSafeInteger(ignoredMaxBytes) || (ignoredMaxBytes as number) < 0 || (ignoredMaxBytes as number) > MAX_IGNORED_MAX_BYTES) {
+      throw new TypeError(`ignoredMaxBytes must be an integer from 0 to ${MAX_IGNORED_MAX_BYTES}`);
+    }
+    return { projectId, nameKey, activeVersion, keys, ignoredMaxBytes: ignoredMaxBytes as number };
   } catch (err) {
     zeroTaken(nameKey, ...taken);
     throw err;
@@ -353,6 +384,171 @@ export function cleanRepoRels(raw: unknown): string[] {
   return [...out];
 }
 
+// ---- drafts --------------------------------------------------------------------------------
+
+export const MAX_UNTITLED_DRAFTS = 100;
+
+/** Document URI string → sha256 hex of its text (UTF-8) when it was last clean. */
+export class CleanHashes {
+  private readonly hashes = new Map<string, string>();
+
+  noteClean(uri: string, text: string): void {
+    this.hashes.set(uri, sha256hex(Buffer.from(text, 'utf8')));
+  }
+
+  forget(uri: string): void {
+    this.hashes.delete(uri);
+  }
+
+  baseOf(uri: string): string | undefined {
+    return this.hashes.get(uri);
+  }
+}
+
+export interface DocSnapshot {
+  uri: string;
+  scheme: string;
+  path: string;
+  isDirty: boolean;
+  text: string;
+}
+
+/**
+ * Dirty `file` documents inside the workspace (not the root itself) plus the untitled editors the UI
+ * sent in `raw` (`SaveDraftsArgs`). Malformed entries are dropped.
+ */
+export function draftInputs(docs: readonly DocSnapshot[], hashes: CleanHashes, raw: unknown): DraftInput[] {
+  const out: DraftInput[] = [];
+  for (const doc of docs) {
+    if (doc.scheme !== 'file' || !doc.isDirty) continue;
+    const rel = workspaceRel(doc.path);
+    if (rel === undefined || rel === '' || !isSafeRecordPath(rel)) continue;
+    const baseHash = hashes.baseOf(doc.uri);
+    out.push(baseHash === undefined ? { plainRel: rel, text: doc.text } : { plainRel: rel, text: doc.text, baseHash });
+  }
+  const untitled = (raw as Partial<Record<keyof SaveDraftsArgs, unknown>> | null | undefined)?.untitled;
+  if (Array.isArray(untitled)) {
+    const valid = untitled.filter(
+      (item): item is { name: string; text: string } =>
+        item !== null && typeof item === 'object' && typeof item.name === 'string' && typeof item.text === 'string',
+    );
+    for (const { name, text } of valid.slice(0, MAX_UNTITLED_DRAFTS)) out.push({ untitledName: name, text });
+  }
+  return out;
+}
+
+/**
+ * Key versions used in /repo (a failed scan throws) and in the drafts and vault folders (missing or
+ * unreadable counts as none), merged and sorted.
+ */
+export async function scanAllVersions(
+  projectId: string,
+  roots: { repo: string; drafts: string; ignored: string } = { repo: REPO_ROOT, drafts: DRAFTS_ROOT, ignored: IGNORED_ROOT },
+  scan: (root: string, projectId: string) => Promise<number[]> = scanRepoVersions,
+): Promise<number[]> {
+  const optional = (root: string) => scan(root, projectId).catch((): number[] => []);
+  const [repo, drafts, ignored] = await Promise.all([scan(roots.repo, projectId), optional(roots.drafts), optional(roots.ignored)]);
+  return [...new Set([...repo, ...drafts, ...ignored])].sort((a, b) => a - b);
+}
+
+/**
+ * The text of a regular file of at most the size limit; undefined if absent. Checked on the opened
+ * handle (no symbolic link followed, no blocking on a FIFO), and read up to one byte past the limit
+ * so a file that grew meanwhile still reaches the parser's size check.
+ */
+export async function readProjectConfigFile(path: string): Promise<string | undefined> {
+  let handle;
+  try {
+    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw err;
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) throw new Error('not a regular file');
+    if (st.size > MAX_PROJECT_CONFIG_BYTES) throw new Error('file too large');
+    const buffer = Buffer.alloc(MAX_PROJECT_CONFIG_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    return buffer.subarray(0, length).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+// ---- workspace-side notices ----------------------------------------------------------------
+// These carry plaintext paths and are shown by this extension only; nothing here goes back to the UI.
+
+const MAX_LISTED = 10;
+
+function listed(items: readonly string[]): string {
+  const shown = items.slice(0, MAX_LISTED).join(', ');
+  return items.length > MAX_LISTED ? `${shown} 외 ${items.length - MAX_LISTED}개` : shown;
+}
+
+export const NO_DRAFTS_ROOT_MESSAGE = 'SchrodingerBuild: 이 컨테이너에는 임시본 폴더가 없어 그 기능을 끕니다.';
+export const NO_IGNORED_ROOT_MESSAGE = 'SchrodingerBuild: 이 컨테이너에는 무시 파일 보관소 폴더가 없어 그 기능을 끕니다.';
+export const PROJECT_CONFIG_FAILED_MESSAGE = 'SchrodingerBuild: schrodinger.yml을 읽지 못해 기본 보관 제외 목록만 씁니다.';
+export const VAULT_RESTORE_FAILED_MESSAGE =
+  'SchrodingerBuild: 보관한 무시 파일을 되살리지 못해 이번 세션에는 무시 파일을 보관하지 않습니다. 보관본은 그대로 두고 다음 편집 시작 때 다시 시도합니다.';
+export const DRAFTS_RESTORE_FAILED_MESSAGE =
+  'SchrodingerBuild: 임시본을 되살리지 못했습니다. 임시본은 그대로 두고 다음 편집 시작 때 다시 시도합니다.';
+
+export function vaultSkippedMessage(reason: VaultSkipReason, plainRel: string, maxBytes: number): string {
+  switch (reason) {
+    case 'too-large':
+      return `SchrodingerBuild: 무시 파일 ${plainRel}은(는) ${maxBytes}바이트를 넘어 보관하지 않습니다. 편집 세션이 끝나면 사라집니다.`;
+    case 'limit':
+      return `SchrodingerBuild: 무시 파일 보관 한도(1만 개 또는 200MiB)에 이르러 ${plainRel} 등은 보관하지 않습니다.`;
+    case 'kept-record':
+      return `SchrodingerBuild: ${plainRel}는 되살리지 못한 이전 보관본이 있어 새 내용을 보관하지 않습니다.`;
+  }
+}
+
+export interface RestoreNotices {
+  info: string[];
+  warnings: string[];
+}
+
+export function restoreNotices(drafts: DraftRestore | undefined, ignoredKept: number): RestoreNotices {
+  const notices: RestoreNotices = { info: [], warnings: [] };
+  if (drafts !== undefined) {
+    if (drafts.inPlace.length > 0) {
+      notices.info.push(`SchrodingerBuild: 저장하지 않았던 수정 ${drafts.inPlace.length}개를 되살렸습니다: ${listed(drafts.inPlace)}`);
+    }
+    const untitled = drafts.copies.filter((c) => c.untitled === true);
+    const changed = drafts.copies.filter((c) => c.untitled !== true);
+    if (untitled.length > 0) {
+      notices.info.push(
+        `SchrodingerBuild: 제목 없는 편집기 내용 ${untitled.length}개를 파일로 되살렸습니다: ${listed(untitled.map((c) => c.to))}`,
+      );
+    }
+    if (changed.length > 0) {
+      notices.warnings.push(
+        `SchrodingerBuild: 원래 파일이 바뀌어 사본으로 남겼습니다: ${listed(changed.map((c) => `${c.from} → ${c.to}`))}` +
+          '(사본은 무시 대상이 아니면 저장소에 암호화되어 반영됩니다)',
+      );
+    }
+    if (drafts.kept > 0) {
+      notices.warnings.push(
+        `SchrodingerBuild: 임시본 ${drafts.kept}개는 키를 받지 못했거나 읽지 못해 남겨 두었습니다. 다음 편집 시작 때 다시 시도합니다.`,
+      );
+    }
+  }
+  if (ignoredKept > 0) {
+    notices.warnings.push(
+      `SchrodingerBuild: 보관한 무시 파일 ${ignoredKept}개는 키를 받지 못했거나, 지금은 무시 대상이 아니거나, ` +
+        '같은 경로에 저장소 파일이 있어 되살리지 않았습니다.',
+    );
+  }
+  return notices;
+}
+
 // ---- session -------------------------------------------------------------------------------
 
 type StoppableEngine = Pick<EngineLike, 'fullRescan' | 'stopped' | 'idle' | 'dispose'>;
@@ -421,11 +617,18 @@ export interface ControllerDeps {
   /** Calls `onChange` with a workspace-relative path for every created, changed or deleted entry. */
   watchWorkspace(onChange: (plainRel: string) => void): Disposable;
   showWarning(message: string): void;
+  showInfo(message: string): void;
   aliveFile?: string;
   /** Monotonic clock in ms. */
   now?: () => number;
   repoRoot?: string;
   workspaceRoot?: string;
+  draftsRoot?: string;
+  ignoredRoot?: string;
+  /** Default `existsSync`. A missing drafts or vault folder turns that feature off for the session. */
+  rootExists?(path: string): boolean;
+  /** The workspace's schrodinger.yml text; undefined if there is none. */
+  readProjectConfig?(): Promise<string | undefined>;
   rescanIntervalMs?: number;
   deadlineCheckMs?: number;
   stopDrainTimeoutMs?: number;
@@ -434,6 +637,8 @@ export interface ControllerDeps {
 /** Everything the commands do, without the editor API. */
 export class WorkspaceController {
   private session: Session | undefined;
+  /** The session's drafts store; undefined without a session or a drafts folder. */
+  private drafts: DraftStore | undefined;
   private deadline: PingDeadline | undefined;
   private timers: Array<ReturnType<typeof setInterval>> = [];
   private lastIssues = 0;
@@ -471,7 +676,7 @@ export class WorkspaceController {
   async ping(): Promise<PingResult> {
     if (this.isLocked || (this.deadline !== undefined && !this.deadline.ping())) {
       void this.lock();
-      return { pendingVersions: [], issues: this.issueCount(), engineStopped: true };
+      return { pendingVersions: [], issues: this.issueCount(), engineStopped: true, ignoredSkipped: 0 };
     }
     await touchAlive(this.deps.aliveFile ?? ALIVE_FILE);
     const engine = this.session?.engine;
@@ -479,7 +684,21 @@ export class WorkspaceController {
       pendingVersions: engine?.pendingVersions() ?? [],
       issues: this.issueCount(),
       engineStopped: engine === undefined || engine.stopped(),
+      ignoredSkipped: engine?.vaultSkipped() ?? 0,
     };
+  }
+
+  /** Writes the drafts with the session's keys; in the serial chain, so never after stop has zeroed them. */
+  saveDrafts(inputs: readonly DraftInput[]): Promise<SaveDraftsResult> {
+    return this.serial(async () => {
+      const store = this.isLocked ? undefined : this.drafts;
+      if (store === undefined) return { saved: 0, failed: inputs.length };
+      try {
+        return await store.write(inputs);
+      } catch {
+        return { saved: 0, failed: inputs.length };
+      }
+    });
   }
 
   /** The command's arguments as they arrived: `(meta, ...keys)`. */
@@ -524,11 +743,15 @@ export class WorkspaceController {
 
     const reporter = new IssueReporter((message) => this.deps.showWarning(message));
     const disposables: Disposable[] = [];
+    const workspaceRoot = this.deps.workspaceRoot ?? WORKSPACE_ROOT;
+    const draftsRoot = this.deps.draftsRoot ?? DRAFTS_ROOT;
+    const ignoredRoot = this.deps.ignoredRoot ?? IGNORED_ROOT;
+    const rootExists = (path: string) => (this.deps.rootExists ?? existsSync)(path);
     let session: Session | undefined;
     try {
       const engine = this.deps.createEngine({
         repoRoot: this.deps.repoRoot ?? REPO_ROOT,
-        workspaceRoot: this.deps.workspaceRoot ?? WORKSPACE_ROOT,
+        workspaceRoot,
         projectId,
         keys,
         onIssue: (issue) => reporter.report(issue),
@@ -538,9 +761,60 @@ export class WorkspaceController {
       this.lastIssues = 0;
 
       const { files } = await engine.initialLoad();
+
+      // Restores run before the watcher and the rescan, so the rescan syncs whatever they wrote.
+      const ignored = { restored: 0, kept: 0 };
+      if (args.ignoredMaxBytes > 0) {
+        if (!rootExists(ignoredRoot)) {
+          this.deps.showWarning(NO_IGNORED_ROOT_MESSAGE);
+        } else {
+          const maxBytes = args.ignoredMaxBytes;
+          engine.enableVault({
+            root: ignoredRoot,
+            excludes: [...DEFAULT_VAULT_EXCLUDES, ...(await this.configExcludes())],
+            maxBytes,
+            onSkipped: (reason, plainRel) => this.deps.showWarning(vaultSkippedMessage(reason, plainRel, maxBytes)),
+          });
+          try {
+            const result = await engine.restoreVault();
+            ignored.restored = result.restored;
+            ignored.kept = result.kept;
+          } catch (err) {
+            // The vault stays off for the session and its records untouched.
+            if (engine.stopped()) throw err;
+            this.deps.showWarning(VAULT_RESTORE_FAILED_MESSAGE);
+          }
+        }
+      }
+
+      let restoredDrafts: DraftRestore | undefined;
+      if (!rootExists(draftsRoot)) {
+        this.deps.showWarning(NO_DRAFTS_ROOT_MESSAGE);
+      } else {
+        const drafts = new DraftStore({
+          draftsRoot,
+          workspaceRoot,
+          projectId,
+          keys,
+          isIgnored: (rel) => engine.isIgnoredPath(rel),
+        });
+        this.drafts = drafts;
+        try {
+          // Inside the engine queue, so it never overlaps a reverse write from repoChanged.
+          restoredDrafts = await engine.runExclusive(() => drafts.restore());
+        } catch (err) {
+          if (engine.stopped()) throw err;
+          this.deps.showWarning(DRAFTS_RESTORE_FAILED_MESSAGE);
+        }
+      }
+
       disposables.push(this.deps.watchWorkspace((rel) => engine.enqueueWorkspace(rel)));
-      // Catches changes made while the initial load ran.
+      // Catches changes made while the initial load and the restores ran.
       await engine.fullRescan();
+
+      const notices = restoreNotices(restoredDrafts, ignored.kept);
+      for (const message of notices.info) this.deps.showInfo(message);
+      for (const message of notices.warnings) this.deps.showWarning(message);
 
       this.deadline = new PingDeadline(this.now);
       this.timers.push(
@@ -551,7 +825,17 @@ export class WorkspaceController {
           }, this.deps.deadlineCheckMs ?? DEADLINE_CHECK_MS),
         ),
       );
-      return { files, pendingVersions: engine.pendingVersions(), issues: reporter.count };
+      return {
+        files,
+        pendingVersions: engine.pendingVersions(),
+        issues: reporter.count,
+        drafts: {
+          restored: restoredDrafts?.inPlace.length ?? 0,
+          copies: restoredDrafts?.copies.length ?? 0,
+          kept: restoredDrafts?.kept ?? 0,
+        },
+        ignored,
+      };
     } catch (err) {
       if (session === undefined) keys.dispose();
       else await this.stopSession().catch(() => {});
@@ -559,9 +843,21 @@ export class WorkspaceController {
     }
   }
 
+  /** `ignoredVault.exclude` from schrodinger.yml; on any failure one warning (no content) and none. */
+  private async configExcludes(): Promise<string[]> {
+    try {
+      const text = await this.deps.readProjectConfig?.();
+      return text === undefined ? [] : parseProjectConfig(text).ignoredExclude;
+    } catch {
+      this.deps.showWarning(PROJECT_CONFIG_FAILED_MESSAGE);
+      return [];
+    }
+  }
+
   private async stopSession(): Promise<void> {
     for (const timer of this.timers.splice(0)) clearInterval(timer);
     this.deadline = undefined;
+    this.drafts = undefined;
     const session = this.session;
     if (session === undefined) return;
     this.session = undefined;

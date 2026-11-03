@@ -48,8 +48,8 @@ export interface DraftStoreOptions {
 export interface DraftRestore {
   /** Plaintext paths: for use inside the workspace extension only. */
   inPlace: string[];
-  /** `from`: the original path or 'Untitled-n'. */
-  copies: Array<{ from: string; to: string }>;
+  /** `from`: the original path, or 'Untitled-n' with `untitled` set for an untitled editor's draft. */
+  copies: Array<{ from: string; to: string; untitled?: true }>;
   /** Drafts left in place: unreadable, missing a key, or not safely restorable. */
   kept: number;
   missingVersions: number[];
@@ -181,7 +181,7 @@ export class DraftStore {
     if (meta.untitled) {
       const to = await this.freeDraftName(meta.path);
       await atomicWrite(this.fs, join(this.workspaceRoot, to), content);
-      result.copies.push({ from: meta.path, to });
+      result.copies.push({ from: meta.path, to, untitled: true });
     } else {
       const rel = meta.path;
       if (await hasSymlinkAncestor(this.fs, this.workspaceRoot, rel)) return false;

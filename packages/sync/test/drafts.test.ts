@@ -178,16 +178,24 @@ test('untitled drafts land at the workspace root, with unsafe names replaced', a
   await store.write([{ untitledName: 'Untitled-3', text: 'scratch' }]);
   expect(await store.restore()).toEqual({
     inPlace: [],
-    copies: [{ from: 'Untitled-3', to: draftCopy('Untitled-3') }],
+    copies: [{ from: 'Untitled-3', to: draftCopy('Untitled-3'), untitled: true }],
     kept: 0,
     missingVersions: [],
   });
   expect(await readText(join(ws, draftCopy('Untitled-3')))).toBe('scratch');
 
   await store.write([{ untitledName: '../evil', text: 'evil' }]);
-  expect((await store.restore()).copies).toEqual([{ from: 'Untitled', to: draftCopy('Untitled') }]);
+  expect((await store.restore()).copies).toEqual([{ from: 'Untitled', to: draftCopy('Untitled'), untitled: true }]);
   expect(await readText(join(ws, draftCopy('Untitled')))).toBe('evil');
   expect(existsSync(join(ws, '..', 'evil'))).toBe(false);
+});
+
+test('a root file named like an untitled editor is a file draft, not marked untitled', async () => {
+  const { ws, store } = await setup();
+  await putPlain(ws, 'Untitled-1', 'v1');
+  await store.write([{ plainRel: 'Untitled-1', text: 'draft', baseHash: hashOf('v0') }]);
+  expect((await store.restore()).copies).toEqual([{ from: 'Untitled-1', to: draftCopy('Untitled-1') }]);
+  expect(await readText(join(ws, 'Untitled-1'))).toBe('v1');
 });
 
 test('of two drafts for one path, the older lands in place and the newer becomes a copy', async () => {

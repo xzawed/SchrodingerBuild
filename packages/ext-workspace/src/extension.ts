@@ -1,16 +1,21 @@
 import { existsSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { ALIVE_FILE, REPO_ROOT, WS } from '@sbuild/ext-protocol';
-import { SyncEngine, scanRepoVersions } from '@sbuild/sync';
+import { dirname, posix } from 'node:path';
+import { ALIVE_FILE, PROJECT_CONFIG_FILE, WORKSPACE_ROOT, WS } from '@sbuild/ext-protocol';
+import { SyncEngine } from '@sbuild/sync';
 import * as vscode from 'vscode';
 import {
+  CleanHashes,
+  type DocSnapshot,
   NOT_SBUILD_CONTAINER,
   WorkspaceController,
   autoSaveProblems,
   autoSaveWarning,
   discardKeys,
+  draftInputs,
   isSbuildContainer,
   parseProjectId,
+  readProjectConfigFile,
+  scanAllVersions,
   workspaceRel,
 } from './session.js';
 
@@ -18,6 +23,36 @@ let controller: WorkspaceController | undefined;
 
 function warn(message: string): void {
   void vscode.window.showWarningMessage(message);
+}
+
+function inform(message: string): void {
+  void vscode.window.showInformationMessage(message);
+}
+
+/** Keeps the sha256 of each file document's text as of when it was last clean (opened, saved or reverted). */
+function trackCleanHashes(hashes: CleanHashes): vscode.Disposable {
+  const noteIfClean = (doc: vscode.TextDocument) => {
+    if (doc.uri.scheme === 'file' && !doc.isDirty) hashes.noteClean(doc.uri.toString(), doc.getText());
+  };
+  for (const doc of vscode.workspace.textDocuments) noteIfClean(doc);
+  return vscode.Disposable.from(
+    vscode.workspace.onDidOpenTextDocument(noteIfClean),
+    vscode.workspace.onDidSaveTextDocument(noteIfClean),
+    vscode.workspace.onDidChangeTextDocument((e) => noteIfClean(e.document)),
+    vscode.workspace.onDidCloseTextDocument((doc) => hashes.forget(doc.uri.toString())),
+  );
+}
+
+function dirtyFileDocs(): DocSnapshot[] {
+  return vscode.workspace.textDocuments
+    .filter((doc) => doc.uri.scheme === 'file' && doc.isDirty)
+    .map((doc) => ({
+      uri: doc.uri.toString(),
+      scheme: doc.uri.scheme,
+      path: doc.uri.path,
+      isDirty: doc.isDirty,
+      text: doc.getText(),
+    }));
 }
 
 function inSbuildContainer(): boolean {
@@ -63,9 +98,12 @@ export function activate(context: vscode.ExtensionContext): void {
     createEngine: (opts) => new SyncEngine(opts),
     watchWorkspace,
     showWarning: warn,
+    showInfo: inform,
+    readProjectConfig: () => readProjectConfigFile(posix.join(WORKSPACE_ROOT, PROJECT_CONFIG_FILE)),
   });
   controller = ctl;
   const version = String(context.extension.packageJSON.version);
+  const hashes = new CleanHashes();
 
   const guarded =
     <A extends unknown[], R>(fn: (...args: A) => R, carriesKeys = false) =>
@@ -78,10 +116,11 @@ export function activate(context: vscode.ExtensionContext): void {
     };
 
   context.subscriptions.push(
+    trackCleanHashes(hashes),
     vscode.commands.registerCommand(WS.version, guarded(() => version)),
     vscode.commands.registerCommand(
       WS.scanVersions,
-      guarded((args: unknown) => scanRepoVersions(REPO_ROOT, parseProjectId(args))),
+      guarded((args: unknown) => scanAllVersions(parseProjectId(args))),
     ),
     vscode.commands.registerCommand(
       WS.start,
@@ -104,6 +143,10 @@ export function activate(context: vscode.ExtensionContext): void {
       guarded((args: unknown) => {
         ctl.repoChanged(args);
       }),
+    ),
+    vscode.commands.registerCommand(
+      WS.saveDrafts,
+      guarded((args: unknown) => ctl.saveDrafts(draftInputs(dirtyFileDocs(), hashes, args))),
     ),
     vscode.commands.registerCommand(WS.stop, guarded(() => ctl.stop())),
     vscode.workspace.onDidChangeConfiguration((e) => {
