@@ -7,6 +7,7 @@ import {
   END_DRAFTS_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
   END_SAVE_TIMEOUT_MS,
+  END_TOKEN_DELETE_TIMEOUT_MS,
   END_TOKEN_TIMEOUT_MS,
   WS_STOP_TIMEOUT_MS,
   writesDrafts,
@@ -73,8 +74,8 @@ function untitledDrafts(): UntitledDraft[] {
 const countText = (v: unknown): string => (typeof v === 'number' ? String(v) : 'n/a');
 
 /** Closes every dirty editor without saving, so no hot exit backup is left once the window switches. */
-async function revertAndCloseDirty(until: number): Promise<void> {
-  for (let round = 0; round < MAX_CLOSE_ROUNDS && performance.now() < until; round++) {
+async function revertAndCloseDirty(abort: { aborted: boolean }): Promise<void> {
+  for (let round = 0; round < MAX_CLOSE_ROUNDS && !abort.aborted; round++) {
     const tab = dirtyTabs()[0];
     if (tab === undefined) return;
     const uri = tabUri(tab);
@@ -85,6 +86,7 @@ async function revertAndCloseDirty(until: number): Promise<void> {
         await vscode.window.tabGroups.close(tab, true);
         continue;
       }
+      if (abort.aborted) return;
       await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     } catch {
       // Try the next round; the loop is bounded.
@@ -106,9 +108,13 @@ async function withTimeout<T>(p: Thenable<T>, ms: number): Promise<T | undefined
   }
 }
 
-/** `stopped` ends the server session first; SecretStorage is outside the time limit. */
+/** `stopped` ends the server session first, then the token leaves SecretStorage. */
 async function endToken(ctx: UiContext, target: EndTarget, reason: EndSessionReason): Promise<void> {
   const { record, client } = target;
+  const deleteToken = async () => {
+    const deleting = ctx.tokens.delete(record.projectId, record.cloneId).then(() => true);
+    if ((await withTimeout(deleting, END_TOKEN_DELETE_TIMEOUT_MS)) === undefined) ctx.log('token delete timed out');
+  };
   try {
     if (reason === 'stopped') {
       const revoke = async () => {
@@ -119,9 +125,9 @@ async function endToken(ctx: UiContext, target: EndTarget, reason: EndSessionRea
       if ((await withTimeout(revoke().then(() => true).catch(() => true), END_TOKEN_TIMEOUT_MS)) === undefined) {
         ctx.log('ending the server session timed out');
       }
-      await ctx.tokens.delete(record.projectId, record.cloneId);
+      await deleteToken();
     } else if (reason === 'expired' || reason === 'revoked') {
-      await ctx.tokens.delete(record.projectId, record.cloneId);
+      await deleteToken();
     }
   } catch {
     // SecretStorage failures must not keep the window in the container.
@@ -175,7 +181,10 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   }
 
   // 5. Remaining dirty editors (untitled included) are closed unsaved.
-  await withTimeout(revertAndCloseDirty(performance.now() + END_CLOSE_TIMEOUT_MS), END_CLOSE_TIMEOUT_MS);
+  // After the limit no revert or close runs, also from a round still awaiting the editor.
+  const closing = { aborted: false };
+  await withTimeout(revertAndCloseDirty(closing), END_CLOSE_TIMEOUT_MS);
+  closing.aborted = true;
 
   // 6. Container and token side by side
   await Promise.all([

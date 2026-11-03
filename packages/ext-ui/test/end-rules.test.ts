@@ -5,7 +5,9 @@ import {
   END_DRAFTS_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
   END_SAVE_TIMEOUT_MS,
+  END_TOKEN_DELETE_TIMEOUT_MS,
   END_TOKEN_TIMEOUT_MS,
+  UntitledSeen,
   WS_STOP_TIMEOUT_MS,
   untitledAction,
   writesDrafts,
@@ -22,8 +24,9 @@ describe('cleanup time limits', () => {
         END_DRAFTS_TIMEOUT_MS +
         WS_STOP_TIMEOUT_MS +
         END_CLOSE_TIMEOUT_MS +
-        Math.max(END_REMOVE_TIMEOUT_MS, END_TOKEN_TIMEOUT_MS),
+        Math.max(END_REMOVE_TIMEOUT_MS, END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS),
     );
+    expect(END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS).toBeLessThanOrEqual(END_REMOVE_TIMEOUT_MS);
   });
 });
 
@@ -37,9 +40,28 @@ describe('writesDrafts', () => {
 });
 
 describe('untitledAction', () => {
-  it('closes only empty untitled editors', () => {
-    expect(untitledAction({ textLength: 0 })).toBe('close');
-    expect(untitledAction({ textLength: 1 })).toBe('warn');
+  it('closes only untitled editors that were empty when first seen', () => {
+    expect(untitledAction({ empty: true, firstSeen: true })).toBe('close');
+    expect(untitledAction({ empty: false, firstSeen: true })).toBe('warn');
+    expect(untitledAction({ empty: false, firstSeen: false })).toBe('warn');
+    expect(untitledAction({ empty: true, firstSeen: false })).toBe('none');
+  });
+
+  it('never closes an editor the user emptied, and treats a reused URI as new once it was closed', () => {
+    const seen = new UntitledSeen();
+    const act = (key: string, empty: boolean) => untitledAction({ empty, firstSeen: seen.firstSeen(key) });
+
+    seen.prune(['untitled:Untitled-1']);
+    expect(act('untitled:Untitled-1', true)).toBe('close');
+
+    seen.prune(['untitled:Untitled-2']);
+    expect(act('untitled:Untitled-2', false)).toBe('warn');
+    seen.prune(['untitled:Untitled-2']);
+    expect(act('untitled:Untitled-2', true)).toBe('none');
+
+    seen.prune([]);
+    seen.prune(['untitled:Untitled-2']);
+    expect(act('untitled:Untitled-2', true)).toBe('close');
   });
 });
 

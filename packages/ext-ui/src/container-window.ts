@@ -21,7 +21,7 @@ import {
   type DevImage,
 } from './container.js';
 import { containerLang, containerRunning, execArgs, execScript } from './docker.js';
-import { untitledAction } from './end-rules.js';
+import { UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
 import {
@@ -143,6 +143,7 @@ export class ContainerWindow {
   private untitledClosedNotified = false;
   /** Untitled URIs whose close is in flight, so a burst of tab events closes each once. */
   private readonly untitledClosing = new Set<string>();
+  private readonly untitledSeen = new UntitledSeen();
   private ending: Promise<void> | undefined;
   private activeVersion = 0;
   private rotating = false;
@@ -221,25 +222,28 @@ export class ContainerWindow {
   /**
    * Hot exit copies untitled editors in plaintext to the host's Backups folder within a second and keeps
    * them across a crash. `files.hotExit` is application scope, so the container's Machine settings cannot
-   * turn it off. Empty untitled editors are closed as they open; ones that already hold content (e.g. a
-   * paste into a new window) are never closed, only warned about once per window.
+   * turn it off. Untitled editors that open empty are closed; ones that already hold content (e.g. a
+   * paste into a new window) or that the user emptied later are never closed. Content is warned about
+   * once per window.
    */
   private watchUntitled(): void {
     if (this.ending !== undefined) return;
     const check = () => {
       if (this.ending !== undefined) return;
-      for (const { tab, uri, isText } of untitledTabs()) {
-        const key = uri.toString();
+      const open = untitledTabs().map((t) => ({ ...t, key: t.uri.toString() }));
+      this.untitledSeen.prune(open.map((t) => t.key));
+      for (const { tab, key, isText } of open) {
         if (this.untitledClosing.has(key)) continue;
-        let action: 'close' | 'warn' = 'warn';
+        let action: 'close' | 'warn' | 'none' = 'warn';
         if (isText) {
           const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
           // Not loaded yet: onDidOpenTextDocument checks it again.
           if (doc === undefined) continue;
-          action = untitledAction({ textLength: doc.getText().length });
+          const empty = doc.lineCount === 1 && doc.lineAt(0).range.isEmpty;
+          action = untitledAction({ empty, firstSeen: this.untitledSeen.firstSeen(key) });
         }
         if (action === 'close') this.closeUntitled(tab, key);
-        else this.warnUntitled();
+        else if (action === 'warn') this.warnUntitled();
       }
     };
     const tabs = vscode.window.tabGroups.onDidChangeTabs(check);
