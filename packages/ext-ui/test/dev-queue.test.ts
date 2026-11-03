@@ -3,8 +3,10 @@ import {
   BUILTIN_DEFAULTS,
   QueueError,
   buttonLabel,
+  countHostFiles,
   countStateFamilies,
   isChoice,
+  isCopyOf,
   isSafeRelPath,
   lookupAnswer,
   noticeReasonValue,
@@ -12,6 +14,7 @@ import {
   parseJsonText,
   parseQueue,
   stepAnswers,
+  summarizePing,
 } from '../src/dev-queue.js';
 import { BUTTONS, MESSAGE_IDS, isButtonPrompt } from '../src/prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from '../src/state-keys.js';
@@ -194,6 +197,91 @@ describe('parseQueue', () => {
     expect(q.defaults).toEqual({ leftoverContainer: 'cleanup', detectNotice: 'dismiss' });
   });
 
+  it('accepts the M2-B2 measurement steps and fields', () => {
+    const q = parseQueue({
+      runId: 'b2',
+      steps: [
+        { step: 'editCanary', path: 'a/b.go' },
+        { step: 'openUntitled', canary: true },
+        { step: 'canaryWrite', dir: 'ignored-canary' },
+        { step: 'docState', path: 'a/b.go', matchCanary: true },
+        { step: 'endNow', reason: 'expired' },
+        { step: 'endNow', reason: 'revoked' },
+        { step: 'endNow', reason: 'unreachable' },
+        { step: 'hostFiles', dir: 'drafts' },
+        { step: 'hostFiles', dir: 'ignored' },
+        { step: 'repoVersion', path: 'a/b.go' },
+        { step: 'untitledCount' },
+        { step: 'conflictCopies', path: 'a/b.go', kind: 'draft', matchCanary: true },
+        { step: 'conflictCopies', path: 'a/b.go', kind: 'conflict' },
+        { step: 'waitFor', condition: { kind: 'fileMatchesCanary', path: 'ignored-canary/x' }, timeoutMs: 1000 },
+        { step: 'secretScan', values: ['canary'], targets: [{ kind: 'profile', label: 'backups', dir: 'Backups' }] },
+      ],
+    });
+    expect(q.steps).toEqual([
+      { step: 'editCanary', path: 'a/b.go' },
+      { step: 'openUntitled', canary: true },
+      { step: 'canaryWrite', dir: 'ignored-canary' },
+      { step: 'docState', path: 'a/b.go', matchCanary: true },
+      { step: 'endNow', reason: 'expired' },
+      { step: 'endNow', reason: 'revoked' },
+      { step: 'endNow', reason: 'unreachable' },
+      { step: 'hostFiles', dir: 'drafts' },
+      { step: 'hostFiles', dir: 'ignored' },
+      { step: 'repoVersion', path: 'a/b.go' },
+      { step: 'untitledCount' },
+      { step: 'conflictCopies', path: 'a/b.go', kind: 'draft', matchCanary: true },
+      { step: 'conflictCopies', path: 'a/b.go', kind: 'conflict' },
+      { step: 'waitFor', condition: { kind: 'fileMatchesCanary', path: 'ignored-canary/x' }, timeoutMs: 1000 },
+      { step: 'secretScan', values: ['canary'], targets: [{ kind: 'profile', label: 'backups', dir: 'Backups' }] },
+    ]);
+  });
+
+  it('keeps the M2-B1 forms of the extended steps', () => {
+    const q = parseQueue({
+      runId: 'b1',
+      steps: [
+        { step: 'canaryWrite' },
+        { step: 'docState', path: 'a' },
+        { step: 'conflictCopies', path: 'a' },
+        { step: 'openUntitled', content: '' },
+      ],
+    });
+    expect(q.steps).toEqual([
+      { step: 'canaryWrite' },
+      { step: 'docState', path: 'a' },
+      { step: 'conflictCopies', path: 'a' },
+      { step: 'openUntitled', content: '' },
+    ]);
+  });
+
+  it('rejects malformed M2-B2 steps by field name', () => {
+    const one = (s: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [s] }));
+    expect(one({ step: 'editCanary', path: '../x' })).toBe('steps.0.path');
+    expect(one({ step: 'editCanary', path: 'a', content: 'x' })).toBe('steps.0.content');
+    expect(one({ step: 'openUntitled' })).toBe('steps.0.content');
+    expect(one({ step: 'openUntitled', content: 'x', canary: true })).toBe('steps.0.canary');
+    expect(one({ step: 'openUntitled', canary: false })).toBe('steps.0.canary');
+    expect(one({ step: 'openUntitled', canary: 'yes' })).toBe('steps.0.canary');
+    expect(one({ step: 'canaryWrite', dir: '/abs' })).toBe('steps.0.dir');
+    expect(one({ step: 'canaryWrite', dir: 'a/../b' })).toBe('steps.0.dir');
+    expect(one({ step: 'docState', path: 'a', matchCanary: false })).toBe('steps.0.matchCanary');
+    expect(one({ step: 'endNow' })).toBe('steps.0.reason');
+    expect(one({ step: 'endNow', reason: 'stopped' })).toBe('steps.0.reason');
+    expect(one({ step: 'endNow', reason: 'container_gone' })).toBe('steps.0.reason');
+    expect(one({ step: 'hostFiles', dir: 'repo' })).toBe('steps.0.dir');
+    expect(one({ step: 'hostFiles' })).toBe('steps.0.dir');
+    expect(one({ step: 'repoVersion', path: 'C:/x' })).toBe('steps.0.path');
+    expect(one({ step: 'untitledCount', path: 'a' })).toBe('steps.0.path');
+    expect(one({ step: 'conflictCopies', path: 'a', kind: 'backup' })).toBe('steps.0.kind');
+    expect(one({ step: 'conflictCopies', path: 'a', matchCanary: 1 })).toBe('steps.0.matchCanary');
+    expect(one({ step: 'mkdir', path: 'a', kind: 'draft' })).toBe('steps.0.kind');
+    expect(one({ step: 'waitFor', condition: { kind: 'fileMatchesCanary', path: '..' }, timeoutMs: 1 })).toBe('steps.0.condition.path');
+    expect(one({ step: 'waitFor', condition: { kind: 'fileMatchesCanary', path: 'a', sha256: 'ab'.repeat(32) }, timeoutMs: 1 })).toBe(
+      'steps.0.condition.sha256',
+    );
+  });
+
   it('rejects the removed stop confirmation as an unknown id', () => {
     expect(at(() => parseQueue({ runId: 'x', defaults: { untitledModal: 'continue' }, steps: [] }))).toBe('defaults.untitledModal');
     expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { untitledModal: 'continue' } }] }))).toBe(
@@ -289,6 +377,43 @@ describe('globalState summaries', () => {
     expect(noticeReasonValue('expired')).toBe('expired');
     expect(noticeReasonValue('D:\\path')).toBe('other');
     expect(noticeReasonValue(undefined)).toBe('other');
+  });
+});
+
+describe('summarizePing', () => {
+  it('keeps counts and flags only, including ignoredSkipped', () => {
+    expect(summarizePing({ pendingVersions: [2, 3], issues: 1, engineStopped: false, ignoredSkipped: 4 })).toEqual({
+      answered: true,
+      pendingVersions: 2,
+      issues: 1,
+      engineStopped: false,
+      ignoredSkipped: 4,
+    });
+    expect(summarizePing(undefined)).toEqual({ answered: false });
+    expect(summarizePing({ pendingVersions: 'x', issues: 'y', engineStopped: 1, ignoredSkipped: 'z' } as never)).toEqual({
+      answered: true,
+      pendingVersions: 'n/a',
+      issues: 'n/a',
+      engineStopped: 'n/a',
+      ignoredSkipped: 'n/a',
+    });
+  });
+});
+
+describe('countHostFiles', () => {
+  it('counts files per header DEK version without names', () => {
+    expect(countHostFiles([1, 2, 1, undefined, 1])).toEqual({ files: 5, unparsed: 1, byVersion: [{ version: 1, files: 3 }, { version: 2, files: 1 }] });
+    expect(countHostFiles([])).toEqual({ files: 0, unparsed: 0, byVersion: [] });
+  });
+});
+
+describe('isCopyOf', () => {
+  it('matches <name>.sbuild-<kind>-* next to the file only', () => {
+    expect(isCopyOf('a.go', 'a.go.sbuild-conflict-20261103T010203Z', 'conflict')).toBe(true);
+    expect(isCopyOf('a.go', 'a.go.sbuild-draft-20261103T010203Z-1', 'draft')).toBe(true);
+    expect(isCopyOf('a.go', 'a.go.sbuild-draft-20261103T010203Z', 'conflict')).toBe(false);
+    expect(isCopyOf('a.go', 'b.go.sbuild-draft-x', 'draft')).toBe(false);
+    expect(isCopyOf('a.go', 'a.go', 'draft')).toBe(false);
   });
 });
 

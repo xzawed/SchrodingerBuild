@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// M2-B1 Task 6: brings up the on-prem compose stack (repository root docker-compose.yml) as project
+// M2-B1/M2-B2 Task 6: brings up the on-prem compose stack (repository root docker-compose.yml) as project
 // "sbuild-e2e" on 127.0.0.1:8080 and seeds an admin, two developers (through the invite flow) and one
 // project. Passwords and OTP secrets go to %TEMP%\sbuild-e2e\accounts.json only; this script prints
 // status codes and timestamps, never a secret.
@@ -7,6 +7,7 @@
 //   node scripts/e2e/onprem.mjs up                    build, start, seed (aborts if .env or secrets/ exist)
 //   node scripts/e2e/onprem.mjs env KEY=VALUE ...     change server settings in .env and recreate the server
 //   node scripts/e2e/onprem.mjs admin <disable|enable> <account>
+//   node scripts/e2e/onprem.mjs admin <remove-member|add-member> <account>   project membership (remove also rotates the key)
 //   node scripts/e2e/onprem.mjs down                  compose down -v, then remove the .env and secrets/ it wrote
 //
 // SBUILD_BUILD_PROXY (e.g. http://http.docker.internal:3128) is passed to the server image build as proxy build args.
@@ -263,15 +264,23 @@ async function setEnv(pairs) {
   await waitHealthy();
 }
 
+const ADMIN_USAGE = 'usage: admin <disable|enable|remove-member|add-member> <account>';
+
 async function adminAction(action, name) {
-  if (!['disable', 'enable'].includes(action) || !name) fail('usage: admin <disable|enable> <account>');
+  if (!['disable', 'enable', 'remove-member', 'add-member'].includes(action) || !name) fail(ADMIN_USAGE);
   const accounts = JSON.parse(readFileSync(ACCOUNTS_FILE, 'utf8'));
   const target = accounts[name];
   if (target?.userId === undefined) fail(`unknown account ${name}`);
   const admin = await login('admin', accounts.admin);
-  const res = await call('POST', `/admin/users/${target.userId}/${action}`, { token: admin.accessToken });
+  const members = `/admin/projects/${accounts.projectId}/members`;
+  let res;
+  if (action === 'remove-member') res = await call('DELETE', `${members}/${target.userId}`, { token: admin.accessToken });
+  else if (action === 'add-member') res = await call('POST', members, { token: admin.accessToken, json: { userId: target.userId } });
+  else res = await call('POST', `/admin/users/${target.userId}/${action}`, { token: admin.accessToken });
   const at = Date.now();
-  say(`${action} ${name}: HTTP ${res.status} at=${at}`);
+  // remove-member rotates the project key; its answer is { newVersion }.
+  const version = Number.isInteger(res.data?.newVersion) ? ` newVersion=${res.data.newVersion}` : '';
+  say(`${action} ${name}: HTTP ${res.status} at=${at}${version}`);
   await logout(admin);
   if (res.status >= 300) process.exit(1);
 }
@@ -306,5 +315,5 @@ switch (command) {
     down();
     break;
   default:
-    fail('usage: onprem.mjs <up|env|admin|down>');
+    fail(`usage: onprem.mjs <up|env|admin|down>; ${ADMIN_USAGE}`);
 }

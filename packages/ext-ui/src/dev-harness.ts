@@ -4,13 +4,14 @@
 // Logs carry step names, times, outcomes, counts and hashes only: never paths, contents, tokens, keys,
 // canary values, e-mail addresses, passwords or OTPs.
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFile, readFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { appendFile, lstat, open, readFile, readdir } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { HEADER_LENGTH, TAG_LENGTH, encryptPath, isEncrypted, parseHeader, zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
 import { WS, WS_EXTENSION_ID, type PingResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
-import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority } from './container.js';
+import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs } from './container.js';
 import { formatLogLine } from './dev-log.js';
 import {
   bytesNeedles,
@@ -32,7 +33,9 @@ import {
   PROGRESS_KEY,
   QueueError,
   buttonLabel,
+  countHostFiles,
   countStateFamilies,
+  isCopyOf,
   lookupAnswer,
   noticeReasonValue,
   parseAccount,
@@ -40,9 +43,13 @@ import {
   parseQueue,
   stateFamilyOf,
   stepAnswers,
+  summarizePing,
   totpStepKey,
   type Account,
   type Condition,
+  type CopyKind,
+  type DevEndReason,
+  type HostDataDir,
   type Queue,
   type Step,
   type WindowKind,
@@ -67,6 +74,10 @@ const SAFE_VERSION = /^[0-9A-Za-z.+-]{1,64}$/;
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 type Result = { ok: boolean } & Record<string, unknown>;
+interface Canary {
+  name: string;
+  content: string;
+}
 interface Pending {
   runId: string;
   index: number;
@@ -77,6 +88,23 @@ interface Pending {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 const errorName = (err: unknown) => (err instanceof Error ? err.name : 'error');
+const named = (name: string) => Object.assign(new Error(name), { name });
+const isMissing = (err: unknown) => (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+
+/** Header DEK version of an encrypted file, from its first bytes only; undefined if it has no valid header. */
+async function headerVersion(path: string): Promise<{ dekVersion: number; projectId: string } | undefined> {
+  const handle = await open(path, 'r');
+  try {
+    const buffer = Buffer.alloc(HEADER_LENGTH + TAG_LENGTH);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const data = buffer.subarray(0, bytesRead);
+    if (!isEncrypted(data)) return undefined;
+    const header = parseHeader(data);
+    return { dekVersion: header.dekVersion, projectId: header.projectId };
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
 
 function errorFields(err: unknown): Record<string, unknown> {
   if (err instanceof ApiError) {
@@ -263,7 +291,7 @@ class Harness {
   /** Steps after which this extension host is expected to go away (the window reloads or closes). */
   private switches(step: Step): boolean {
     if (step.step === 'startEditing') return this.window === 'local';
-    if (step.step === 'stopEditing') return this.window === 'container';
+    if (step.step === 'stopEditing' || step.step === 'endNow') return this.window === 'container';
     return step.step === 'closeWindow';
   }
 
@@ -409,22 +437,33 @@ class Harness {
         return { ok: true };
       case 'openUntitled': {
         this.containerUri('.');
-        const doc = await vscode.workspace.openTextDocument({ content: step.content });
+        const content = 'canary' in step ? (await this.requireCanary()).content : step.content;
+        const doc = await vscode.workspace.openTextDocument({ content });
         await vscode.window.showTextDocument(doc, { preview: false });
         return { ok: doc.isUntitled && doc.isDirty, untitled: doc.isUntitled, dirty: doc.isDirty };
       }
       case 'editUnsaved':
         return this.editUnsaved(step.path, step.content);
+      case 'editCanary':
+        return this.editUnsaved(step.path, (await this.requireCanary()).content);
       case 'docState':
-        return this.docState(step.path);
+        return this.docState(step.path, step.matchCanary === true);
       case 'hashWorkspace':
         return this.hashWorkspace(step.paths);
       case 'conflictCopies':
-        return this.conflictCopies(step.path);
+        return this.conflictCopies(step.path, step.kind ?? 'conflict', step.matchCanary === true);
       case 'languageCheck':
         return this.languageCheck(step);
       case 'canaryWrite':
-        return this.canaryWrite();
+        return this.canaryWrite(step.dir);
+      case 'endNow':
+        return this.endNow(step.reason);
+      case 'hostFiles':
+        return this.hostFiles(step.dir);
+      case 'repoVersion':
+        return this.repoVersion(step.path);
+      case 'untitledCount':
+        return this.untitledCount();
       case 'cleanup':
         return this.cleanup();
       case 'secretScan':
@@ -510,29 +549,43 @@ class Harness {
     return { ok: applied && doc.isDirty, applied, dirty: doc.isDirty };
   }
 
-  private async docState(rel: string): Promise<Result> {
+  /** With `matchCanary`, only booleans: a hash of canary content would identify it in the log. */
+  private async docState(rel: string, matchCanary: boolean): Promise<Result> {
     const uri = this.containerUri(rel);
+    const canary = matchCanary ? Buffer.from((await this.requireCanary()).content, 'utf8') : undefined;
     const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
     const disk = await vscode.workspace.fs.readFile(uri).then(undefined, () => undefined);
+    const state = { ok: true, open: doc !== undefined, dirty: doc?.isDirty };
+    if (canary !== undefined) {
+      return {
+        ...state,
+        bufferMatchesCanary: doc === undefined ? undefined : Buffer.from(doc.getText(), 'utf8').equals(canary),
+        diskMatchesCanary: disk === undefined ? undefined : Buffer.from(disk).equals(canary),
+      };
+    }
     return {
-      ok: true,
-      open: doc !== undefined,
-      dirty: doc?.isDirty,
+      ...state,
       bufferSha256: doc === undefined ? undefined : sha256(doc.getText()),
       diskSha256: disk === undefined ? undefined : sha256(Buffer.from(disk)),
     };
   }
 
-  private async conflictCopies(rel: string): Promise<Result> {
+  private async conflictCopies(rel: string, kind: CopyKind, matchCanary: boolean): Promise<Result> {
     const slash = rel.lastIndexOf('/');
-    const prefix = `${rel.slice(slash + 1)}.sbuild-conflict-`;
+    const base = rel.slice(slash + 1);
     const dir = slash < 0 ? this.containerUri('.') : this.containerUri(rel.slice(0, slash));
+    const canary = matchCanary ? Buffer.from((await this.requireCanary()).content, 'utf8') : undefined;
     const hashes: string[] = [];
+    let copies = 0;
+    let matchingCanary = 0;
     for (const [name, type] of await vscode.workspace.fs.readDirectory(dir)) {
-      if (type !== vscode.FileType.File || !name.startsWith(prefix)) continue;
-      hashes.push(sha256(Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(dir, name)))));
+      if (type !== vscode.FileType.File || !isCopyOf(base, name, kind)) continue;
+      const data = Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(dir, name)));
+      copies += 1;
+      if (canary === undefined) hashes.push(sha256(data));
+      else if (data.equals(canary)) matchingCanary += 1;
     }
-    return { ok: true, copies: hashes.length, hashes: hashes.sort() };
+    return canary === undefined ? { ok: true, kind, copies, hashes: hashes.sort() } : { ok: true, kind, copies, matchingCanary };
   }
 
   private async languageCheck(step: Extract<Step, { step: 'languageCheck' }>): Promise<Result> {
@@ -584,13 +637,112 @@ class Harness {
     };
   }
 
-  private async canaryWrite(): Promise<Result> {
-    const name = randomBytes(24).toString('hex');
-    const content = randomBytes(24).toString('hex');
-    const uri = this.containerUri(name);
-    await this.ctx.ext.secrets.store(CANARY_SECRET_KEY, JSON.stringify({ name, content }));
-    await vscode.workspace.fs.writeFile(uri, Buffer.from(content, 'utf8'));
-    return { ok: true };
+  private async storedCanary(): Promise<Canary | undefined> {
+    const raw = await this.ctx.ext.secrets.get(CANARY_SECRET_KEY);
+    let canary: { name?: unknown; content?: unknown } | undefined;
+    try {
+      canary = raw === undefined ? undefined : (JSON.parse(raw) as typeof canary);
+    } catch {
+      canary = undefined;
+    }
+    return typeof canary?.name === 'string' && typeof canary.content === 'string' ? { name: canary.name, content: canary.content } : undefined;
+  }
+
+  private async requireCanary(): Promise<Canary> {
+    const canary = await this.storedCanary();
+    if (canary === undefined) throw named('NoCanary');
+    return canary;
+  }
+
+  /** One canary per run: a stored canary is reused, so a final `secretScan` finds every earlier measurement's copy. */
+  private async canaryWrite(dir: string | undefined): Promise<Result> {
+    this.containerUri('.');
+    let canary = await this.storedCanary();
+    const reused = canary !== undefined;
+    if (canary === undefined) {
+      canary = { name: randomBytes(24).toString('hex'), content: randomBytes(24).toString('hex') };
+      await this.ctx.ext.secrets.store(CANARY_SECRET_KEY, JSON.stringify(canary));
+    }
+    if (dir !== undefined) await vscode.workspace.fs.createDirectory(this.containerUri(dir));
+    const uri = this.containerUri(dir === undefined ? canary.name : `${dir}/${canary.name}`);
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(canary.content, 'utf8'));
+    return { ok: true, reused };
+  }
+
+  private async endNow(reason: DevEndReason): Promise<Result> {
+    if (this.window !== 'container') return { ok: false, error: 'NotInContainerWindow' };
+    if (this.ctx.devEndSession === undefined) return { ok: false, error: 'NoEndSession' };
+    await this.ctx.devEndSession(reason);
+    return this.activeRecordHere() === undefined ? { ok: true, reason } : { ok: false, reason, error: 'NotStopped' };
+  }
+
+  /** This clone's project and clone IDs: the active record in a container window, the git settings in a local one. */
+  private async cloneIds(): Promise<{ projectId: string; cloneId: string } | undefined> {
+    if (this.window === 'container') return this.activeRecordHere();
+    const root = localRoot();
+    const config = root === undefined ? undefined : await readSbuildConfig(root).catch(() => undefined);
+    return config?.projectId !== undefined && config.cloneId !== undefined ? { projectId: config.projectId, cloneId: config.cloneId } : undefined;
+  }
+
+  /** Counts only; file names in the host data folders are random or keyed and still not logged. */
+  private async hostFiles(dir: HostDataDir): Promise<Result> {
+    const ids = await this.cloneIds();
+    if (ids === undefined) return { ok: false, error: 'NoClone' };
+    const folder = hostDataDirs({ ...ids, localAppData: process.env.LOCALAPPDATA, home: homedir() })[dir];
+    let entries;
+    try {
+      entries = await readdir(folder, { withFileTypes: true });
+    } catch (err) {
+      if (isMissing(err)) return { ok: true, dir, exists: false, ...countHostFiles([]), nonFiles: 0, otherProject: 0 };
+      throw err;
+    }
+    const versions: Array<number | undefined> = [];
+    let nonFiles = 0;
+    let otherProject = 0;
+    for (const entry of entries) {
+      if (!entry.isFile()) {
+        nonFiles += 1;
+        continue;
+      }
+      const header = await headerVersion(join(folder, entry.name)).catch(() => undefined);
+      if (header !== undefined && header.projectId !== ids.projectId) otherProject += 1;
+      versions.push(header?.dekVersion);
+    }
+    return { ok: true, dir, exists: true, ...countHostFiles(versions), nonFiles, otherProject };
+  }
+
+  /** Keys are fetched with this window's token, used for the path name only and zeroized right away. */
+  private async repoVersion(rel: string): Promise<Result> {
+    this.containerUri('.');
+    const record = this.activeRecordHere();
+    const token = record === undefined ? undefined : await this.ctx.tokens.get(record.projectId, record.cloneId);
+    if (record === undefined || token === undefined) return { ok: false, error: 'NoSession' };
+    const keys = await new ServerClient(record.server).currentKeys(token);
+    const activeVersion = keys.dek.version;
+    let encrypted: string;
+    try {
+      encrypted = encryptPath(keys.nameKey, rel);
+    } finally {
+      zeroize(keys.nameKey);
+      zeroize(keys.dek.key);
+    }
+    const path = join(record.clonePath, ...encrypted.split('/'));
+    try {
+      if (!(await lstat(path)).isFile()) return { ok: false, activeVersion, error: 'NotAFile' };
+    } catch (err) {
+      if (isMissing(err)) return { ok: false, activeVersion, error: 'RepoFileMissing' };
+      throw err;
+    }
+    const header = await headerVersion(path);
+    if (header === undefined) return { ok: false, activeVersion, error: 'NotEncrypted' };
+    return { ok: true, dekVersion: header.dekVersion, activeVersion, projectMatches: header.projectId === record.projectId };
+  }
+
+  private untitledCount(): Result {
+    const tabs = vscode.window.tabGroups.all
+      .flatMap((g) => g.tabs)
+      .filter((t) => t.input instanceof vscode.TabInputText && t.input.uri.scheme === 'untitled').length;
+    return { ok: true, untitledTabs: tabs, untitledDocs: vscode.workspace.textDocuments.filter((d) => d.isUntitled).length };
   }
 
   private async cleanup(): Promise<Result> {
@@ -619,14 +771,8 @@ class Harness {
   private async collectNeedles(values: readonly string[], needles: Needle[]): Promise<{ needles: Needle[]; summary: Record<string, unknown> } | { error: string }> {
     const summary: Record<string, unknown> = {};
     if (values.includes('canary')) {
-      const raw = await this.ctx.ext.secrets.get(CANARY_SECRET_KEY);
-      let canary: { name?: unknown; content?: unknown } | undefined;
-      try {
-        canary = raw === undefined ? undefined : (JSON.parse(raw) as typeof canary);
-      } catch {
-        canary = undefined;
-      }
-      if (typeof canary?.name !== 'string' || typeof canary.content !== 'string') return { error: 'NoCanary' };
+      const canary = await this.storedCanary();
+      if (canary === undefined) return { error: 'NoCanary' };
       needles.push(...textNeedles('canary', canary.name), ...textNeedles('canary', canary.content));
       summary.canary = true;
     }
@@ -776,6 +922,11 @@ class Harness {
         const data = await vscode.workspace.fs.readFile(this.containerUri(c.path)).then(undefined, () => undefined);
         return data !== undefined && sha256(Buffer.from(data)) === c.sha256;
       }
+      case 'fileMatchesCanary': {
+        const canary = Buffer.from((await this.requireCanary()).content, 'utf8');
+        const data = await vscode.workspace.fs.readFile(this.containerUri(c.path)).then(undefined, () => undefined);
+        return data !== undefined && Buffer.from(data).equals(canary);
+      }
     }
   }
 
@@ -791,16 +942,6 @@ class Harness {
       await sleep(pollMs);
     }
   }
-}
-
-function summarizePing(r: PingResult | undefined): Record<string, unknown> {
-  if (r === undefined || typeof r !== 'object') return { answered: false };
-  return {
-    answered: true,
-    pendingVersions: Array.isArray(r.pendingVersions) ? r.pendingVersions.length : 'n/a',
-    issues: typeof r.issues === 'number' ? r.issues : 'n/a',
-    engineStopped: typeof r.engineStopped === 'boolean' ? r.engineStopped : 'n/a',
-  };
 }
 
 /** Installs the scripted prompter and starts the queue in the background. No-op without both env vars. */
