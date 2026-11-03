@@ -49,6 +49,7 @@ import {
 } from './dev-queue.js';
 import type { UiContext } from './extension.js';
 import { localRoot } from './local-window.js';
+import type { EndSessionReason } from './notices.js';
 import { SECRET_INPUT_IDS, isButtonPrompt, type InputId, type MessageId, type PickId } from './prompt-ids.js';
 import type { Prompter, Severity } from './prompts.js';
 import { readSbuildConfig } from './repo.js';
@@ -803,7 +804,8 @@ function summarizePing(r: PingResult | undefined): Record<string, unknown> {
 }
 
 /** Installs the scripted prompter and starts the queue in the background. No-op without both env vars. */
-export async function installDevHarness(ctx: UiContext): Promise<void> {
+/** `endSession` ends this container window's session; it becomes `ctx.devEndSession`. */
+export async function installDevHarness(ctx: UiContext, endSession: (reason: EndSessionReason) => Promise<void>): Promise<void> {
   const script = process.env.SBUILD_DEV_SCRIPT;
   const logFile = process.env.SBUILD_DEV_LOG;
   if (!script || !logFile) return;
@@ -818,6 +820,7 @@ export async function installDevHarness(ctx: UiContext): Promise<void> {
   const harness = new Harness(ctx, queue, log);
   ctx.prompts = harness.prompter;
   ctx.onWorkspaceStarted = () => harness.markWorkspaceStarted();
+  ctx.devEndSession = endSession;
   ctx.log('dev harness active');
   void harness.run().catch((err) => log.write({ type: 'harnessFailed', ...errorFields(err) }));
 }

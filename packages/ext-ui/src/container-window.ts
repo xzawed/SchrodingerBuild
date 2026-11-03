@@ -21,7 +21,8 @@ import {
   type DevImage,
 } from './container.js';
 import { containerLang, containerRunning, execArgs, execScript } from './docker.js';
-import { confirmStop, endSession, untitledEditorCount } from './end-session.js';
+import { UntitledSeen, untitledAction } from './end-rules.js';
+import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
 import {
   KeyRequestGate,
@@ -139,6 +140,10 @@ export class ContainerWindow {
   private watcher: { dispose(): void } | undefined;
   private untitledWatch: vscode.Disposable | undefined;
   private untitledWarned = false;
+  private untitledClosedNotified = false;
+  /** Untitled URIs whose close is in flight, so a burst of tab events closes each once. */
+  private readonly untitledClosing = new Set<string>();
+  private readonly untitledSeen = new UntitledSeen();
   private ending: Promise<void> | undefined;
   private activeVersion = 0;
   private rotating = false;
@@ -189,7 +194,6 @@ export class ContainerWindow {
 
   async requestStop(): Promise<void> {
     if (this.ending !== undefined) return;
-    if (!(await confirmStop(this.ctx))) return;
     await this.end('stopped');
   }
 
@@ -218,25 +222,73 @@ export class ContainerWindow {
   /**
    * Hot exit copies untitled editors in plaintext to the host's Backups folder within a second and keeps
    * them across a crash. `files.hotExit` is application scope, so the container's Machine settings cannot
-   * turn it off; warn once per window instead.
+   * turn it off. Untitled editors that open empty are closed; ones that already hold content (e.g. a
+   * paste into a new window) or that the user emptied later are never closed. Content is warned about
+   * once per window.
    */
   private watchUntitled(): void {
     if (this.ending !== undefined) return;
     const check = () => {
-      if (this.untitledWarned || this.ending !== undefined || untitledEditorCount() === 0) return;
-      this.untitledWarned = true;
-      this.untitledWatch?.dispose();
-      this.untitledWatch = undefined;
-      this.ctx.log('untitled editor open; warned about the plaintext backup');
-      void this.ctx.prompts.message(
-        'untitledBackup',
-        'warn',
-        'SchrodingerBuild: 제목 없는 편집기의 내용은 저장하기 전까지 이 PC에 암호화되지 않은 백업으로 남습니다. 작업 폴더 안에 파일로 저장하세요.',
-        undefined,
-      );
+      if (this.ending !== undefined) return;
+      const open = untitledTabs().map((t) => ({ ...t, key: t.uri.toString() }));
+      this.untitledSeen.prune(open.map((t) => t.key));
+      for (const { tab, key, isText } of open) {
+        if (this.untitledClosing.has(key)) continue;
+        let action: 'close' | 'warn' | 'none' = 'warn';
+        if (isText) {
+          const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
+          // Not loaded yet: onDidOpenTextDocument checks it again.
+          if (doc === undefined) continue;
+          const empty = doc.lineCount === 1 && doc.lineAt(0).range.isEmpty;
+          action = untitledAction({ empty, firstSeen: this.untitledSeen.firstSeen(key) });
+        }
+        if (action === 'close') this.closeUntitled(tab, key);
+        else if (action === 'warn') this.warnUntitled();
+      }
     };
-    this.untitledWatch = vscode.window.tabGroups.onDidChangeTabs(check);
+    const tabs = vscode.window.tabGroups.onDidChangeTabs(check);
+    const docs = vscode.workspace.onDidOpenTextDocument((doc) => {
+      if (doc.uri.scheme === 'untitled') check();
+    });
+    this.untitledWatch = vscode.Disposable.from(tabs, docs);
     check();
+  }
+
+  private closeUntitled(tab: vscode.Tab, key: string): void {
+    this.untitledClosing.add(key);
+    Promise.resolve(vscode.window.tabGroups.close(tab, true))
+      .then(
+        (closed) => {
+          if (this.ending !== undefined) return;
+          if (!closed) {
+            this.ctx.log('closing an untitled editor failed');
+            return;
+          }
+          this.ctx.log('untitled editor closed');
+          if (this.untitledClosedNotified) return;
+          this.untitledClosedNotified = true;
+          void this.ctx.prompts.message(
+            'untitledClosed',
+            'warn',
+            'SchrodingerBuild: 제목 없는 편집기는 이 PC에 암호화되지 않은 백업을 남겨서 닫았습니다. 작업 폴더 안에 파일로 만드세요.',
+            undefined,
+          );
+        },
+        () => this.ctx.log('closing an untitled editor failed'),
+      )
+      .finally(() => this.untitledClosing.delete(key));
+  }
+
+  private warnUntitled(): void {
+    if (this.untitledWarned) return;
+    this.untitledWarned = true;
+    this.ctx.log('untitled editor open; warned about the plaintext backup');
+    void this.ctx.prompts.message(
+      'untitledBackup',
+      'warn',
+      'SchrodingerBuild: 제목 없는 편집기의 내용은 저장하기 전까지 이 PC에 암호화되지 않은 백업으로 남습니다. 작업 폴더 안에 파일로 저장하세요.',
+      undefined,
+    );
   }
 
   private async run(): Promise<void> {

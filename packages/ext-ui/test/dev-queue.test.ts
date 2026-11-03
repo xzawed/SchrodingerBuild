@@ -188,10 +188,17 @@ describe('parseQueue', () => {
     expect(at(() => parseQueue({ runId: 'x', defaults: { server: 'https://a' }, steps: [] }))).toBe('defaults.server');
     const q = parseQueue({
       runId: 'x',
-      defaults: { leftoverContainer: 'cleanup', untitledModal: 'dismiss' },
+      defaults: { leftoverContainer: 'cleanup', detectNotice: 'dismiss' },
       steps: [{ step: 'probe', answers: { server: 'https://a.example', projectId: PROJECT, devImage: 'python', connected: 'start' } }],
     });
-    expect(q.defaults).toEqual({ leftoverContainer: 'cleanup', untitledModal: 'dismiss' });
+    expect(q.defaults).toEqual({ leftoverContainer: 'cleanup', detectNotice: 'dismiss' });
+  });
+
+  it('rejects the removed stop confirmation as an unknown id', () => {
+    expect(at(() => parseQueue({ runId: 'x', defaults: { untitledModal: 'continue' }, steps: [] }))).toBe('defaults.untitledModal');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { untitledModal: 'continue' } }] }))).toBe(
+      'steps.0.answers.untitledModal',
+    );
   });
 });
 
@@ -210,7 +217,8 @@ describe('prompt answers', () => {
     expect(lookupAnswer('detectNotice', { detectNotice: 'start' }, { detectNotice: 'later' })).toBe('start');
     expect(lookupAnswer('detectNotice', {}, { detectNotice: 'dismiss' })).toBe('dismiss');
     expect(lookupAnswer('detectNotice', undefined, {})).toBe('later');
-    expect(lookupAnswer('untitledModal', undefined, {})).toBe('continue');
+    expect(lookupAnswer('notProtected', undefined, {})).toBe('dismiss');
+    expect(lookupAnswer('untitledModal', undefined, {})).toBeUndefined();
     expect(lookupAnswer('leftoverContainer', undefined, {})).toBe('dismiss');
     expect(lookupAnswer('server', undefined, {})).toBeUndefined();
     expect(lookupAnswer('toString', undefined, {})).toBeUndefined();
@@ -229,7 +237,7 @@ describe('prompt answers', () => {
   it('maps choice ids to the button labels the flows use; dismiss means no button', () => {
     expect(buttonLabel('detectNotice', 'start')).toBe(BUTTONS.detectNotice.start);
     expect(buttonLabel('leftoverContainer', 'cleanup')).toBe(BUTTONS.leftoverContainer.cleanup);
-    expect(buttonLabel('untitledModal', 'continue')).toBe(BUTTONS.untitledModal.continue);
+    expect(buttonLabel('notProtected', 'connect')).toBe(BUTTONS.notProtected.connect);
     expect(buttonLabel('detectNotice', 'dismiss')).toBeUndefined();
     expect(buttonLabel('detectNotice', undefined)).toBeUndefined();
     expect(buttonLabel('detectNotice', 'reconnect')).toBeUndefined();

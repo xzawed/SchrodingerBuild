@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER } from './container.js';
 import { ContainerWindow } from './container-window.js';
 import { activateLocalWindow, connect, logoutLocal, startEditing, stopEditingLocal } from './local-window.js';
-import { failureSummary } from './notices.js';
+import { failureSummary, type EndSessionReason } from './notices.js';
 import { vscodePrompter, type Prompter } from './prompts.js';
 import { TokenStore } from './secrets.js';
 
@@ -24,6 +24,8 @@ export interface UiContext {
   log(message: string): void;
   /** Dev harness hook: `WS.start` resolved in this window. */
   onWorkspaceStarted?: () => void;
+  /** Dev harness hook: ends this container window's session. Set only in the dev build. */
+  devEndSession?: (reason: EndSessionReason) => Promise<void>;
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -87,8 +89,9 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   if (__SBUILD_DEV__) {
     // The harness must replace ctx.prompts before the window flows show their first prompt.
+    // esbuild keeps this branch's text in the default build; only dev-harness.ts is dropped.
     void import('./dev-harness.js')
-      .then((harness) => harness.installDevHarness(ctx))
+      .then((harness) => harness.installDevHarness(ctx, (reason) => containerWindow?.end(reason) ?? Promise.resolve()))
       .catch(() => ctx.log('dev harness failed to start'))
       .finally(begin);
   } else {

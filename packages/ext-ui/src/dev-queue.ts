@@ -406,7 +406,6 @@ export const BUILTIN_DEFAULTS: Readonly<Record<ButtonPromptId, string>> = {
   leftoverContainer: 'dismiss',
   connected: 'dismiss',
   notProtected: 'dismiss',
-  untitledModal: 'continue',
 };
 
 /** Step fields that double as prompt answers, then the step's own `answers`. */
