@@ -104,6 +104,9 @@ export class IgnoredVault {
   /** Records left alone at restore: never written over or deleted. */
   private readonly keptNames = new Set<string>();
   private readonly skippedPaths = new Map<VaultSkipReason, Set<string>>();
+  private restoreStarted = false;
+  /** Until restore() succeeds, records from earlier sessions are unread and must not be written over. */
+  private ready = false;
 
   constructor(config: VaultConfig, host: VaultHost) {
     this.config = config;
@@ -120,12 +123,14 @@ export class IgnoredVault {
 
   /** True if the index holds `plainRel` or anything under it. */
   indexes(plainRel: string): boolean {
-    for (const key of this.index.keys()) if (isAtOrUnder(key, plainRel)) return true;
+    if (this.index.has(plainRel)) return true;
+    for (const key of this.index.keys()) if (isUnder(key, plainRel)) return true;
     return false;
   }
 
   /** Brings the records for an ignored, untracked `plainRel` (file or folder) in line with the workspace. */
   async update(plainRel: string): Promise<void> {
+    if (!this.ready) return;
     if (isVaultExcluded(plainRel, this.config.excludes)) return this.forget(plainRel, isAtOrUnder);
     if (await hasSymlinkAncestor(this.host.fs, this.host.workspaceRoot, plainRel)) return;
     this.host.check();
@@ -136,7 +141,7 @@ export class IgnoredVault {
       return this.updateFile(plainRel, st);
     }
     if (!st?.isDirectory()) return this.forget(plainRel, isAtOrUnder);
-    await this.forget(plainRel, (key, rel) => key === rel);
+    await this.remove(plainRel);
     const seen = new Set<string>();
     await this.walk(plainRel, seen);
     await this.forget(plainRel, (key, rel) => isUnder(key, rel) && !seen.has(key));
@@ -144,6 +149,7 @@ export class IgnoredVault {
 
   /** Drops index entries whose path no longer holds a vaultable regular file. */
   async prune(): Promise<void> {
+    if (!this.ready) return;
     for (const rel of [...this.index.keys()]) {
       this.host.check();
       if (!(await this.stillBelongs(rel))) await this.remove(rel);
@@ -151,6 +157,8 @@ export class IgnoredVault {
   }
 
   async restore(): Promise<{ restored: number; kept: number; missingVersions: number[] }> {
+    if (this.restoreStarted) throw new Error('the vault has already been restored');
+    this.restoreStarted = true;
     const { fs } = this.host;
     await removeStaleTemps(fs, this.config.root);
     this.host.check();
@@ -180,6 +188,7 @@ export class IgnoredVault {
       }
     }
     result.missingVersions = [...missing].sort((a, b) => a - b);
+    this.ready = true;
     return result;
   }
 
@@ -207,7 +216,8 @@ export class IgnoredVault {
     const rel = meta.path;
     this.host.requireKey(keys.nameKey);
     if (meta.untitled || vaultFileName(keys.nameKey, rel) !== fileName) return 'kept';
-    if (isVaultExcluded(rel, this.config.excludes)) return 'kept';
+    if (isVaultExcluded(rel, this.config.excludes) || content.length > this.config.maxBytes) return 'kept';
+    if (this.index.size >= this.maxFiles || this.totalBytes + content.length > this.maxTotalBytes) return 'kept';
     if (await hasSymlinkAncestor(fs, this.host.workspaceRoot, rel)) return 'kept';
     this.host.check();
     const target = this.wsAbs(rel);
@@ -257,7 +267,7 @@ export class IgnoredVault {
   private async updateFile(rel: string, st: Stats): Promise<void> {
     if (!isSafeRecordPath(rel)) return;
     if (st.size > this.config.maxBytes) {
-      await this.forget(rel, (key, path) => key === path);
+      await this.remove(rel);
       return this.skip('too-large', rel);
     }
     const { fs, keys } = this.host;
@@ -268,7 +278,7 @@ export class IgnoredVault {
     if (entry !== undefined && entry.size === st.size && entry.mtimeMs === st.mtimeMs) return;
     const total = this.totalBytes - (entry?.size ?? 0) + st.size;
     if ((entry === undefined && this.index.size >= this.maxFiles) || total > this.maxTotalBytes) {
-      await this.forget(rel, (key, path) => key === path);
+      await this.remove(rel);
       return this.skip('limit', rel);
     }
     const content = await fs.readFile(this.wsAbs(rel));
@@ -332,9 +342,9 @@ export class IgnoredVault {
   }
 
   private async forget(plainRel: string, match: (key: string, rel: string) => boolean): Promise<void> {
-    for (const key of [...this.index.keys()]) {
-      if (match(key, plainRel)) await this.remove(key);
-    }
+    const matched: string[] = [];
+    for (const key of this.index.keys()) if (match(key, plainRel)) matched.push(key);
+    for (const key of matched) await this.remove(key);
   }
 
   private async remove(rel: string): Promise<void> {

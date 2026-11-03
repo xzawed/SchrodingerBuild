@@ -750,7 +750,7 @@ export class SyncEngine {
       this.report({ code: 'UNSUPPORTED_ENTRY', plainRel });
       return;
     }
-    const ignored = this.rules.isIgnored(plainRel, isDir) || this.draftCopyIgnored(plainRel);
+    const ignored = this.rules.isIgnored(plainRel, isDir) || (!isDir && this.draftCopyIgnored(plainRel));
     if (!forced && ignored && !(await this.isTracked(plainRel, isDir))) {
       if (isDir) this.ignoredDirs.add(plainRel);
       return this.updateVault(plainRel);
