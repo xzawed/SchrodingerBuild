@@ -58,7 +58,7 @@ B2에서 더하는 제약:
 - **임시본·보관소 파일 이름:**
   - 임시본은 무작위 16바이트 hex(32자)다.
   - 보관소는 `HMAC-SHA256(nameKey, "sbuild-ignored\0" + 평문 경로)` hex(64자)다. 같은 경로는 같은 파일을 덮어쓰므로 중간에 죽어도 한 경로에 레코드가 둘 생기지 않는다. 이름용 키 없이는 경로를 알 수 없다. 설계 7.1의 "무작위 이름"과 다르므로 Task 6에서 설계에 설계자 판단으로 적는다.
-- **봉인 레코드의 메타데이터 경로**는 복호화 뒤에도 검사한다: 상대 경로, `/` 구분, `..`·빈 조각·역슬래시·NUL 없음, `.git` 조각 없음. 어기면 그 레코드는 쓰지 않고 남겨 둔다.
+- **봉인 레코드의 메타데이터 경로**는 쓸 때와 복호화 뒤에 같은 규칙(`isSafeRecordPath`)으로 검사한다: 상대 경로, `/` 구분, `.`·`..`·빈 조각·역슬래시·NUL·제어 문자 없음, NFC, 조각마다 `MAX_NAME_BYTES` 이하, `.git` 조각 없음. 열 때 어기면 그 레코드는 쓰지 않고 남겨 둔다.
 - **되살릴 때 덮어쓰지 않는다:**
   - 임시본: 원래 파일의 현재 바이트 해시가 임시본의 기준 해시와 같을 때만 그 파일에 쓴다. 그 밖에는 사본이다.
   - 보관소: 작업 공간에 같은 경로가 이미 있으면 건너뛴다.
@@ -70,6 +70,7 @@ B2에서 더하는 제약:
 - **바꾼 이미지의 조건:**
   - 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`(`go`|`python`)이 있어야 한다. 기본 이미지를 `FROM`으로 쓰면 라벨이 상속된다(설계 13장 "기본 이미지를 바탕으로").
   - 라벨은 누구나 붙일 수 있으므로 라벨만으로 감시 프로세스를 보장하지 않는다. 감시 프로세스는 지금 이미지의 `ENTRYPOINT`로만 돈다(`images/dev-go/Dockerfile`). 그래서 `runArgs`가 모든 이미지에 `--entrypoint /usr/bin/tini`, `--user 0:0`과 이미지 뒤 명령 `-- /usr/local/bin/sbuild-watch`를 고정한다. 바꾼 이미지가 `ENTRYPOINT`·`CMD`·`USER`를 바꿔도 감시 프로세스가 돈다. 두 실행 파일이 없으면 `docker run`이 실패한다(안전한 쪽).
+  - 감시 시한은 `sbuild-watch`가 환경변수 `SBUILD_ALIVE_TIMEOUT_SEC`(기본 290)로 읽는다(`images/common/sbuild-watch`). 그래서 `runArgs`가 `-e SBUILD_ALIVE_TIMEOUT_SEC=290`도 고정하고(비밀값이 아니다), `Config.Env`에 `SBUILD_`로 시작하는 항목이 있는 바꾼 이미지는 거부한다.
   - `Config.Volumes`가 비어 있지 않은 이미지는 거부한다(익명 볼륨에 평문이 쓰일 수 있다).
   - 검사한 이미지는 태그가 아니라 `docker image inspect`의 ID(`sha256:…`)로 실행한다(검사와 실행 사이의 태그 바꿔치기 방지).
   - 위협 모델: `schrodinger.yml`을 커밋할 수 있는 사람은 이미 DEK를 가진 멤버다. 이 조건은 실수로 감시 프로세스가 꺼지는 것을 막는 것이고, 감시 스크립트 자체를 고의로 바꾼 이미지는 막지 못한다. Task 6에서 설계 9장에 적는다.
@@ -81,7 +82,7 @@ B2에서 더하는 제약:
 1. **평문이 호스트에 쓰이지 않는다.** 임시본·보관소 파일의 이름과 바이트, UI 확장으로 돌아가는 값(개수만), UI 로그(`schrodinger.yml` 값 없음). → Task 1, 2, 3, 4
 2. **되살리기가 사용자의 더 새로운 내용을 덮지 않는다.** 기준 해시 비교, 보관소의 기존 경로 건너뛰기, 실패한 레코드 보존. → Task 1, 2, 3
 3. **키를 지운 뒤에는 아무것도 쓰지 않는다.** 임시본은 `WS.stop` 전에 쓰고, 보관소는 엔진의 보호된 파일 시스템을 쓴다. 0 키로 암호화하지 않는다. → Task 1, 2, 3
-4. **바꾼 이미지가 컨테이너 규칙을 우회하지 못한다.** 이미지 참조 검사(`-`로 시작 금지 등), 라벨 검사, 고정 진입점(`tini` + `sbuild-watch`)과 `--user 0:0`, 볼륨 선언 거부, 이미지 ID로 실행. → Task 3, 4
+4. **바꾼 이미지가 컨테이너 규칙을 우회하지 못한다.** 이미지 참조 검사(`-`로 시작 금지 등), 라벨 검사, 고정 진입점(`tini` + `sbuild-watch`)과 `--user 0:0`, 감시 시한 환경변수 고정과 `SBUILD_` 환경변수 거부, 볼륨 선언 거부, 이미지 ID로 실행. → Task 3, 4
 5. **`schrodinger.yml` 파싱이 안전하다.** 크기 상한, 별칭 금지, 중복 키 거부, 알 수 없는 키는 이름 없이 개수만. → Task 3
 6. **정리 상한 30초**와 그 순서(저장 → 임시본 → `WS.stop` → 닫기 → 컨테이너 삭제·토큰 폐기 동시). 기다리는 단계마다 시간 상한이 있다. → Task 5
 7. **제목 없는 편집기 막기가 사용자 내용을 닫지 않는다.** 빈 내용만 닫는다. → Task 5
@@ -155,6 +156,8 @@ export async function freeCopyName(
   now: Date,
   exists: (plainRel: string) => Promise<boolean>,
 ): Promise<string>;
+/** `<원본>.sbuild-draft-<YYYYMMDDTHHMMSSZ>[-n]`이면 원본 경로, 아니면 undefined. */
+export function draftCopyOriginal(plainRel: string): string | undefined;
 
 // sealed.ts
 export type SealedKind = 'draft' | 'ignored';
@@ -199,6 +202,8 @@ export interface DraftInput {
 export interface DraftStoreOptions {
   draftsRoot: string; workspaceRoot: string; projectId: string; keys: KeyRing;
   fs?: SyncFs; now?: () => Date;
+  /** 엔진의 무시 판단(`SyncEngine.isIgnoredPath`). 없으면 모든 경로가 무시 대상이 아닌 것으로 본다. */
+  isIgnored?(plainRel: string): Promise<boolean>;
 }
 export interface DraftRestore {
   inPlace: string[];                         // 평문 경로 (작업 공간 확장 안에서만 쓴다)
@@ -228,6 +233,7 @@ export class DraftStore {
      - 원래 경로가 일반 파일이고 현재 바이트가 임시본 내용과 같으면 이미 반영된 것이다(임시본을 쓴 뒤 `WS.stop` 전에 자동 저장이 디스크에 쓴 경우). 쓰지 않고 임시본만 지우며 `inPlace`에 넣는다.
      - 현재 바이트의 sha256이 `baseHash`와 같으면 원래 경로에 `atomicWrite`한다.
      - 그 밖에는(바뀜, 없음, 폴더, `baseHash` 없음) `freeCopyName(path, 'draft')`에 쓰고 상위 폴더가 없으면 만든다.
+     - 단, 원래 경로가 무시 대상(`isIgnored`)인데 이름 바이트 상한 때문에 사본 이름이 잘려 `draftCopyOriginal(사본) !== 원래 경로`가 되면, 사본이 무시 규칙을 잃고 저장소로 올라가므로 쓰지 않고 임시본을 남긴다(`kept`).
   6. 쓰기가 성공한 뒤에만 임시본 파일을 지운다. 상위 경로에 심볼릭 링크가 있으면 쓰지 않고 남긴다.
 - 텍스트는 `Buffer.from(text, 'utf8')`로 쓴다. 편집기의 기준 해시도 `getText()`의 UTF-8이라, BOM이 있거나 UTF-8이 아닌 파일은 해시가 달라 사본이 된다(안전한 쪽). Task 6 문서에 적는다.
 
@@ -326,12 +332,15 @@ test('write stores random names with no plaintext, restore writes in place when 
 - 크기 상한: `MAX_DRAFT_BYTES`를 넘는 텍스트는 `failed`, 총합이 `MAX_DRAFTS_TOTAL_BYTES`를 넘는 순간부터 `failed`.
 - 쓰기 실패 주입(`faultyFs`의 `writeFile` 영구 실패)이면 임시본 파일을 지우지 않는다.
 - (`test.skipIf(process.platform === 'win32')`) 상위가 작업 공간 밖을 가리키는 심볼릭 링크면 쓰지 않고 남긴다.
+- `isIgnored`가 참인 긴 이름(250바이트) 원본의 사본이 필요하면 쓰지 않고 `kept: 1`. 짧은 이름이면 사본을 쓴다.
+
+`draftCopyOriginal`은 Task 2의 `vault.ts`에 두지만, 이 테스트가 먼저 필요하므로 Task 1에서 `copy-name.ts`에 만들고 Task 2의 `vault.ts`는 다시 export만 한다.
 
 Run: `pnpm --filter @sbuild/sync exec vitest run test/drafts.test.ts` → FAIL.
 
 - [ ] **Step 5: `drafts.ts`, `hasSymlinkAncestor` 구현 → 통과, export 추가**
 
-`index.ts`에 `DraftStore`, `type DraftInput`, `type DraftRestore`, `MAX_DRAFT_BYTES`, `MAX_DRAFTS_TOTAL_BYTES`, `freeCopyName`, `copyStamp`, `sealRecord`, `openRecord`, `RecordError`를 export한다.
+`index.ts`에 `DraftStore`, `type DraftInput`, `type DraftRestore`, `MAX_DRAFT_BYTES`, `MAX_DRAFTS_TOTAL_BYTES`, `freeCopyName`, `copyStamp`, `draftCopyOriginal`, `sealRecord`, `openRecord`, `RecordError`, `isSafeRecordPath`를 export한다.
 
 Run: `pnpm --filter @sbuild/sync test`, `pnpm typecheck` → PASS.
 
@@ -364,8 +373,7 @@ export const DEFAULT_VAULT_MAX_TOTAL_BYTES = 200 * 1024 * 1024;
 /** `/`가 없는 항목은 아무 경로 조각과 같으면, `/`가 있는 항목은 그 경로이거나 그 아래면 제외. */
 export function isVaultExcluded(plainRel: string, excludes: readonly string[]): boolean;
 export function vaultFileName(nameKey: Buffer, plainRel: string): string;
-/** `<원본>.sbuild-draft-<YYYYMMDDTHHMMSSZ>[-n]`이면 원본 경로, 아니면 undefined. */
-export function draftCopyOriginal(plainRel: string): string | undefined;
+// draftCopyOriginal은 Task 1의 copy-name.ts에 있다.
 
 export type VaultSkipReason = 'too-large' | 'limit' | 'kept-record';
 export interface VaultConfig {
@@ -385,8 +393,14 @@ export interface VaultConfig {
 enableVault(config: VaultConfig): void;
 /** 엔진 큐 안에서: 레코드를 읽어 색인을 만들고, 되살릴 조건인 경로만 되살린다. */
 restoreVault(): Promise<{ restored: number; kept: number; missingVersions: number[] }>;
-/** fn을 엔진 큐의 작업 하나로 실행한다(다른 작업과 겹치지 않는다). 엔진이 멈췄으면 reject. */
+/**
+ * fn을 엔진 큐의 작업 하나로 실행한다(다른 작업과 겹치지 않는다).
+ * 작업 키는 호출마다 고유(`!exclusive:<n>`)하다. 결과와 예외는 감싼 함수 안에서 직접 잡는다(`drain`은 예외를 삼킨다).
+ * 엔진이 이미 멈췄거나, `await this.idle()` 뒤에도 fn이 실행되지 않았으면(멈춤으로 큐에서 버려짐) reject한다.
+ */
 runExclusive<T>(fn: () => Promise<T>): Promise<T>;
+/** 작업 공간 경로가 무시 대상인지(자신 또는 상위 폴더, 임시본 사본 규칙 포함, 추적 여부와 무관). runExclusive 안에서 쓴다. */
+isIgnoredPath(plainRel: string): Promise<boolean>;
 /** 이번 세션에서 보관하지 않은 경로 수(이유 합계). PingResult로 UI에 개수만 간다. */
 vaultSkipped(): number;
 ```
@@ -404,7 +418,7 @@ vaultSkipped(): number;
     - 크기가 `maxBytes`를 넘으면 그 레코드를 지우고 `onSkipped('too-large')`.
     - `vaultFileName`이 남긴 레코드 이름이면 쓰지 않고 `onSkipped('kept-record')`.
     - 크기·mtime이 색인과 같으면 아무것도 하지 않는다. 다르면 읽어서 해시가 다를 때만 활성 키로 봉인해 `atomicWrite`한다.
-  - 폴더면 하위를 걷는다. 심볼릭 링크, `.git` 조각, `.sbtmp-` 파일, 제외 대상은 건너뛴다. 걷기가 끝나면 그 폴더 아래 색인 중 이번에 보지 못한 경로를 지운다.
+  - 폴더면 하위를 걷는다. 심볼릭 링크, `.git` 조각, `.sbtmp-` 파일, 제외 대상은 건너뛴다. 항목마다 `check()`를 불러 엔진이 멈추면 바로 끝낸다(보호된 `fs`는 쓰기만 막고 `readdir`·`lstat`·`readFile`은 막지 않는다). 걷기가 끝나면 그 폴더 아래 색인 중 이번에 보지 못한 경로를 지운다.
   - 새 경로를 더하면 색인 개수가 `maxFiles`를 넘거나 색인 크기 합이 `maxTotalBytes`를 넘을 때는 보관하지 않고 `onSkipped('limit')`.
 - 무시 판단에 임시본 사본 규칙을 더한다: 엔진의 무시 판단(`forward`의 두 분기와 `prune`, 복원 조건)에서 `draftCopyOriginal(rel)`이 있으면 원본 경로의 무시 여부를 함께 본다(원본이 무시 대상이면 사본도 무시 대상).
 - 엔진 훅(`forward`): 아래 세 곳에서 보관소가 켜져 있으면 `await this.attempt({ code: 'IO_ERROR', plainRel }, () => vault.update(plainRel))`를 부른다.
@@ -473,7 +487,8 @@ test('an ignored small file is vaulted on change and restored into a fresh works
 - v1 레코드를 활성 v2 엔진으로 복원 → 내용 복원, 레코드 헤더 버전이 2.
 - 키 없는 레코드 → 남고 `kept: 1, missingVersions: [1]`. 이 레코드는 `prune`으로 지워지지 않는다. 같은 경로에 새 파일을 만들어도 레코드를 덮어쓰지 않고 `onSkipped('kept-record')`.
 - `restoreVault` 뒤 `/ignored`에 남은 `.sbtmp-` 파일이 없다.
-- `runExclusive`: 실행 중에는 `enqueueRepo`로 넣은 작업이 시작되지 않는다(작업 순서 기록으로 확인). 엔진이 멈춘 뒤에는 reject.
+- `runExclusive`: 실행 중에는 `enqueueRepo`로 넣은 작업이 시작되지 않는다(작업 순서 기록으로 확인). fn의 반환값과 예외가 그대로 전달된다. 엔진이 멈춘 뒤 부르면 reject. 큐에 넣은 직후(실행 전) `dispose()`하면 reject(끝나지 않는 Promise가 없다). 같은 순간 두 번 부르면 둘 다 실행된다(키가 고유).
+- 큰 무시 폴더(파일 2000개)를 걷는 중 `dispose()`하면 1초 안에 끝난다.
 - 보관소 경로를 바꾼 레코드(파일 이름 교체) → `DecryptionError`로 `kept`.
 - 크기·mtime이 같으면 다시 쓰지 않는다(`faultyFs`의 `calls`에 `/ignored` 쓰기가 늘지 않음).
 - `engine.dispose()` 뒤 훅이 부른 갱신은 쓰지 않는다(보호된 `fs`).
@@ -583,13 +598,13 @@ export interface ControllerDeps {
 saveDrafts(inputs: readonly DraftInput[]): Promise<SaveDraftsResult>;
 ```
 
-- `EngineLike`에 `enableVault`, `restoreVault`, `runExclusive`, `vaultSkipped`를 더한다.
+- `EngineLike`에 `enableVault`, `restoreVault`, `runExclusive`, `isIgnoredPath`, `vaultSkipped`를 더한다.
 - `ControllerDeps`에 `rootExists(path): boolean`을 더한다(기본 `existsSync`). `draftsRoot`나 `ignoredRoot`가 없으면 그 기능을 끄고 작업 공간 쪽 경고를 세션마다 한 번 띄운다: "이 컨테이너에는 임시본(또는 무시 파일 보관소) 폴더가 없어 그 기능을 끕니다."
 - `startSession` 순서(감시와 재검사보다 복원을 먼저 해서, 복원이 쓴 파일은 재검사가 저장소에 반영한다):
   1. 엔진 생성, `initialLoad`
   2. `readProjectConfig` → `parseProjectConfig`. 실패하면 작업 공간 쪽 경고 "schrodinger.yml을 읽지 못해 기본 보관 제외 목록만 씁니다."
   3. `meta.ignoredMaxBytes > 0`이고 보관소 폴더가 있으면 `enableVault({ root: ignoredRoot, excludes: [...DEFAULT_VAULT_EXCLUDES, ...config.ignoredExclude], maxBytes: meta.ignoredMaxBytes, onSkipped })`, `restoreVault()`
-  4. 임시본 폴더가 있으면 `engine.runExclusive(() => drafts.restore())`. 엔진 큐 안에서 돌므로 `repoChanged`로 들어온 역방향 쓰기와 겹치지 않는다.
+  4. 임시본 폴더가 있으면 `engine.runExclusive(() => drafts.restore())`. `DraftStore`의 `isIgnored`는 `(rel) => engine.isIgnoredPath(rel)`. 엔진 큐 안에서 돌므로 `repoChanged`로 들어온 역방향 쓰기와 겹치지 않는다.
   5. 감시 시작, `fullRescan`
   6. 되살린 것이 있으면 작업 공간 쪽 알림(평문 경로, 각 목록 최대 10개):
      - "저장하지 않았던 수정 N개를 되살렸습니다: …"
@@ -637,7 +652,7 @@ Run: `pnpm --filter @sbuild/ext-protocol test` → FAIL.
 - 시작 순서: `initialLoad` → `enableVault`(기본 제외 + yml 항목, `maxBytes`가 메타 값) → `restoreVault` → `runExclusive`(임시본 복원) → 감시 → `fullRescan`.
 - `ignoredMaxBytes: 0`이면 `enableVault`·`restoreVault`를 부르지 않는다.
 - `rootExists`가 `/ignored`에 거짓이면 보관소를, `/drafts`에 거짓이면 임시본을 끄고 각각 경고 한 번. 이때 `saveDrafts`는 `{ saved: 0, failed: n }`이고 시작은 성공한다.
-- `ping()` 결과에 `ignoredSkipped`가 숫자로 있다.
+- `ping()` 결과에 `ignoredSkipped`가 숫자로 있다. ping 결과를 `toEqual`로 비교하는 기존 테스트(지금 `session.test.ts`의 두 곳)를 새 필드에 맞게 고친다.
 - yml이 틀리면 경고 한 번, 기본 제외 목록만.
 - 실제 임시 폴더로: `start` → `saveDrafts([{ plainRel: 'a.txt', text: 'x', baseHash }])` → `stop` → 새 컨트롤러 `start` → `StartResult.drafts`가 `{ restored: 1, copies: 0, kept: 0 }`이고 `a.txt` 내용이 `x`.
 - `saveDrafts`가 세션 없이 불리면 `{ saved: 0, failed: n }`. `stop`과 동시에 불려도 키를 지운 뒤에는 쓰지 않는다(직렬 순서).
@@ -686,7 +701,7 @@ export const WATCH_ENTRYPOINT = '/usr/bin/tini';
 export const WATCH_COMMAND = ['--', '/usr/local/bin/sbuild-watch'] as const;
 export function runArgs(p: { ...기존, draftsPath: string; ignoredPath: string }): string[];
 //   checkMountPaths를 다시 부른다(실행 직전에도 같은 검사).
-//   run-flags 뒤에 '--entrypoint', WATCH_ENTRYPOINT, '--user', '0:0'.
+//   run-flags 뒤에 '--entrypoint', WATCH_ENTRYPOINT, '--user', '0:0', '-e', 'SBUILD_ALIVE_TIMEOUT_SEC=290'.
 //   /repo 마운트 바로 뒤에 type=bind,source=<draftsPath>,target=/drafts 와 ...target=/ignored.
 //   p.image 뒤에 ...WATCH_COMMAND. p.image는 내장이면 태그, 바꾼 이미지면 검사한 이미지 ID(sha256:…).
 export type DevImageChoice =
@@ -696,10 +711,10 @@ export type DevImageChoice =
 /** 우선순위: yml → git 설정 → 묻기. */
 export function chooseDevImage(yml: DevImageSpec | undefined, git: DevImage | undefined): DevImageChoice;
 export const LANG_LABEL = 'io.sbuild.lang';
-export interface ImageFacts { id: string; dev: boolean; lang: DevImage | undefined; volumes: number }
-/** `docker image inspect --format '{{json .}}'`의 `Id`, `Config.Labels`, `Config.Volumes`만 본다. 형식이 틀리면 undefined. */
+export interface ImageFacts { id: string; dev: boolean; lang: DevImage | undefined; volumes: number; sbuildEnv: number }
+/** `docker image inspect --format '{{json .}}'`의 `Id`, `Config.Labels`, `Config.Volumes`, `Config.Env`(SBUILD_로 시작하는 항목 수)만 본다. 형식이 틀리면 undefined. */
 export function parseImageFacts(json: string): ImageFacts | undefined;
-/** 바꾼 이미지 허용: dev && lang !== undefined && volumes === 0 && id가 sha256:<64 hex>. */
+/** 바꾼 이미지 허용: dev && lang !== undefined && volumes === 0 && sbuildEnv === 0 && id가 sha256:<64 hex>. */
 export function customImageVerdict(f: ImageFacts | undefined): 'ok' | 'rejected';
 
 // docker.ts
@@ -737,7 +752,7 @@ export async function readProjectConfigFile(p: {
 7. `chooseDevImage(config?.devImage, gitConfig.devImage)`. `ask`면 `pickDevImage`이고, 고른 값만 `writeSbuildConfig`로 다시 쓴다.
 8. Docker:
    - 내장: 지금과 같다(빌드, `isDevImage`). 실행 이미지는 태그.
-   - 바꾼 이미지: 없으면 `pullImage`(실패 → `customImagePullFailed`). 그 뒤 `customImageVerdict(await imageFacts(ref))`가 `rejected`면 `customImageRejected`("schrodinger.yml의 개발 이미지는 SchrodingerBuild 기본 이미지를 바탕으로 해야 하고(라벨 io.sbuild.dev-image, io.sbuild.lang) 볼륨을 선언하지 않아야 합니다.")로 멈춘다. 실행 이미지는 `facts.id`.
+   - 바꾼 이미지: 없으면 `pullImage`(실패 → `customImagePullFailed`). 그 뒤 `customImageVerdict(await imageFacts(ref))`가 `rejected`면 `customImageRejected`("schrodinger.yml의 개발 이미지는 SchrodingerBuild 기본 이미지를 바탕으로 해야 하고(라벨 io.sbuild.dev-image, io.sbuild.lang) 볼륨이나 SBUILD_ 환경변수를 선언하지 않아야 합니다.")로 멈춘다. 실행 이미지는 `facts.id`.
    - 데이터 폴더 두 개를 `mkdir -p`. 실패하면 `dataDirFailed`.
    - `runArgs`. `docker run`이 실패하면 바꾼 이미지일 때는 종료 코드만 기록한다(stderr에 이미지 이름이 들어간다). 내장 이미지는 지금처럼 stderr도 기록한다.
 9. 나머지(정리, 실행, Machine 설정, 기록, 창 전환)는 그대로. 로그의 이미지 표기는 바꾼 이미지면 `custom image`다.
@@ -761,13 +776,13 @@ export async function readProjectConfigFile(p: {
 
 `test/container.test.ts`에 더할 항목:
 - `runArgs`:
-  - `--entrypoint /usr/bin/tini`와 `--user 0:0`이 있고, 마지막 세 인자가 `<image> -- /usr/local/bin/sbuild-watch`다.
+  - `--entrypoint /usr/bin/tini`, `--user 0:0`, `-e SBUILD_ALIVE_TIMEOUT_SEC=290`이 있고, 마지막 세 인자가 `<image> -- /usr/local/bin/sbuild-watch`다.
   - `/repo` 마운트 바로 뒤에 `/drafts`, `/ignored` 바인드 마운트가 이 순서로 있다. 그 밖의 인자는 B1과 같다(기존 기대값을 갱신).
   - 데이터 폴더 경로에 `,`·`"`·`\n`이 있으면 `UnsupportedDataPathError`.
 - `checkMountPaths`: 세 경로 각각의 오류 종류.
 - `hostDataDirs`: `LOCALAPPDATA`가 있으면 그 아래, 없으면 `~/.local/share` 아래. 프로젝트 ID와 클론 ID가 경로 조각으로 들어간다.
 - `chooseDevImage`: yml 내장 > git, yml 이미지 > git, yml 없음 → git, 둘 다 없음 → `ask`.
-- `parseImageFacts`·`customImageVerdict`: 라벨 둘과 `Config.Volumes: null` → `ok`. 라벨 `null`, 값 `"0"`, 언어 `"rust"`, `Config.Volumes: {"/data":{}}`, `Id`가 sha256 형식이 아님, 잘못된 JSON → `rejected`.
+- `parseImageFacts`·`customImageVerdict`: 라벨 둘과 `Config.Volumes: null`, `Config.Env: ["PATH=..."]` → `ok`. 라벨 `null`, 값 `"0"`, 언어 `"rust"`, `Config.Volumes: {"/data":{}}`, `Config.Env`에 `SBUILD_ALIVE_TIMEOUT_SEC=999`, `Id`가 sha256 형식이 아님, 잘못된 JSON → `rejected`.
 
 `test/project-config-host.test.ts`(실제 `@sbuild/crypto`, 임시 폴더):
 - 파일 없음 → `none`
@@ -863,7 +878,7 @@ Run: `pnpm --filter sbuild-ui test`, `pnpm typecheck`, `pnpm build` → PASS. `p
 - [ ] **Step 3: 에디터 실측(Cursor, 격리 프로필)**
 
 B1 Task 5 Step 6과 같은 방식(scripts/e2e/README의 준비·실행 순서, 온프레미스 compose)으로 개발 빌드를 띄워 다음을 확인한다. 결과는 PR 본문에 적는다. 하나라도 실패하면 고친 뒤 다시 잰다.
-1. `schrodinger.yml` 없음 + git 설정 `go` → 컨테이너 시작, `docker inspect`의 마운트에 `/drafts`·`/ignored`가 있고 호스트 폴더가 만들어졌다. `Config.Entrypoint`가 `["/usr/bin/tini"]`, `Config.Cmd`가 `["--","/usr/local/bin/sbuild-watch"]`, `Config.User`가 `0:0`이고 `docker top`에 `sbuild-watch`가 있다.
+1. `schrodinger.yml` 없음 + git 설정 `go` → 컨테이너 시작. 컨테이너의 `docker inspect <컨테이너>`에서: `Mounts`에 `/drafts`·`/ignored`가 있고 호스트 폴더가 만들어졌다. `Config.Entrypoint`가 `["/usr/bin/tini"]`, `Config.Cmd`가 `["--","/usr/local/bin/sbuild-watch"]`, `Config.User`가 `0:0`, `Config.Env`에 `SBUILD_ALIVE_TIMEOUT_SEC=290`이 있다. `docker top`에 `sbuild-watch`가 있다.
 2. 작업 공간 확장 0.2.0이 설치되고 `WS.start`가 성공한다. 로그에 `drafts`·`ignored` 개수가 나온다.
 3. (B1 회귀) 파일 하나를 고친 직후 `stopEditing` → 다시 시작해 그 내용이 보이고 `drafts saved=0`이다(`saveFiles`가 먼저 저장).
 4. 내용이 있는 제목 없는 편집기를 연 채 `stopEditing` → 다시 시작 → 루트에 `Untitled-1.sbuild-draft-*`가 있고 내용이 같다. 원격 확장 호스트가 아니라 UI 확장이 내용을 넘겼음을 로그(`drafts saved=1`)로 확인한다.
@@ -899,6 +914,8 @@ git commit -m "feat(ext-ui): 세션 종료 때 임시본 저장, 정리 상한 2
 - `untitledCount`: 열린 제목 없는 탭 수.
 - `conflictCopies`에 `kind?: 'conflict' | 'draft'`(기본 `conflict`)와 `matchCanary?: true`. `matchCanary`면 사본 해시 대신 canary 내용과 같은지(참·거짓)만 남긴다.
 - 조건 `fileMatchesCanary { path }`: 그 파일 내용이 canary 내용과 같은지. canary 내용의 해시도 로그에 남기지 않는다.
+- `openUntitled {canary: true}`, `editCanary`, `matchCanary`, `fileMatchesCanary`는 `SecretStorage`에 canary가 없으면 `NoCanary`로 실패한다. 그래서 각 큐의 첫 컨테이너 창 단계로 `canaryWrite`를 둔다(이미 있으면 재사용).
+- `probe`의 `summarizePing`이 `ignoredSkipped`도 남긴다(숫자).
 - `PROFILE_DIRS`에 `Backups`를 더한다.
 - 각 단계의 파서 테스트를 `dev-queue.test.ts`에 더한다.
 
@@ -912,6 +929,7 @@ git commit -m "feat(ext-ui): 세션 종료 때 임시본 저장, 정리 상한 2
 - `sbuild-e2e-custom:1`: `FROM sbuild-dev-go:<ui 버전>` + `RUN true`. 라벨이 상속된다.
 - `sbuild-e2e-ep:1`: `FROM sbuild-dev-go:<ui 버전>` + `ENTRYPOINT ["sleep", "infinity"]`. 고정 진입점이 이를 덮는지 본다.
 - `sbuild-e2e-vol:1`: `FROM sbuild-dev-go:<ui 버전>` + `VOLUME /data`. 거부되어야 한다.
+- `sbuild-e2e-env:1`: `FROM sbuild-dev-go:<ui 버전>` + `ENV SBUILD_ALIVE_TIMEOUT_SEC=999999`. 거부되어야 한다.
 - 라벨 없는 이미지: 로컬에 있는 `golang:1.24-bookworm`을 그대로 쓴다(새로 받지 않는다).
 
 ### Step 2: 측정 (Cursor)
@@ -929,7 +947,7 @@ git commit -m "feat(ext-ui): 세션 종료 때 임시본 저장, 정리 상한 2
 | N7a | 11.8 1초 안 강제 종료 | `editCanary` → `mark` → 외부 스크립트가 mark를 보고 1초 안에 격리 인스턴스 프로세스 트리 강제 종료 → `Backups` 사본 → 5분 대기 → 재시작 | 컨테이너 5분 안에 사라짐. 편집 내용이 보이는지(`fileMatchesCanary`), `Backups` 사본의 canary 건수를 그대로 기록 |
 | N7c | 11.8 제목 없는 편집기 | 제목 없는 편집기(canary) 연 채 강제 종료 → `Backups` 사본 | `Backups` 사본의 canary 건수를 기록(D5의 남은 위험) |
 | N8 | D5 | 빈 제목 없는 편집기 열기, 내용 있는 편집기 열기 | 빈 것은 2초 안에 `untitledCount` 0과 `untitledClosed`, 내용 있는 것은 남고 `untitledBackup` |
-| N9 | yml | (a) git 설정 `go` + yml `devImage: python` → 언어 검사 python (b) yml `devImage: sbuild-e2e-custom:1` → 시작, 언어 go, 실행 이미지가 ID (c) yml `devImage: golang:1.24-bookworm` → `customImageRejected`, 컨테이너 없음 (d) `sbuild-e2e-vol:1` → `customImageRejected` (e) `sbuild-e2e-ep:1` → 시작, `docker top`에 `sbuild-watch`가 있고 `sleep`이 없음 (f) 틀린 yml → `projectConfigInvalid`, 기본으로 시작 | 각 기대대로. UI 로그에 측정용 이미지 이름과 yml 내용이 없음(출력 채널 로그 파일에서 이미지 이름 문자열 검색. 측정용 이름이라 canary 규칙 대상이 아니다) |
+| N9 | yml | (a) git 설정 `go` + yml `devImage: python` → 언어 검사 python (b) yml `devImage: sbuild-e2e-custom:1` → 시작, 언어 go, 실행 이미지가 ID (c) yml `devImage: golang:1.24-bookworm` → `customImageRejected`, 컨테이너 없음 (d) `sbuild-e2e-vol:1`, `sbuild-e2e-env:1` → 각각 `customImageRejected` (e) `sbuild-e2e-ep:1` → 시작, `docker top`에 `sbuild-watch`가 있고 `sleep`이 없음 (f) 틀린 yml → `projectConfigInvalid`, 기본으로 시작 | 각 기대대로. UI 로그에 측정용 이미지 이름과 yml 내용이 없음(출력 채널 로그 파일에서 이미지 이름 문자열 검색. 측정용 이름이라 canary 규칙 대상이 아니다) |
 | N10 | 정리 상한 | N1·N2·N3·`stopEditing`의 `cleanup=` 값 | 모두 30000 이하 |
 | N11 | 누출(부분) | N1–N7 뒤 `secretScan`: `path`(호스트 drafts·ignored 폴더 전체, 클론, `Backups` 사본들), `git`(bare), `profile`(`logs`, `User/globalStorage`, `User/workspaceStorage`, `Backups`) | drafts·ignored·클론·bare·logs에 canary 0건. `Backups` 사본은 N7의 기록과 같은 값 |
 
@@ -961,7 +979,7 @@ N7b(VS Code에서 설정 적용 전 편집)는 Step 3에서 잰다.
 ### Step 5: 정리
 
 - 하네스 `cleanup`으로 `SecretStorage`의 canary를 지운 뒤 프로필 폴더를 지운다.
-- `node scripts/e2e/onprem.mjs down`, 측정 폴더 삭제(절대 경로로. `Backups` 사본 포함), 측정용 이미지 `sbuild-e2e-custom:1`·`sbuild-e2e-ep:1`·`sbuild-e2e-vol:1` 삭제.
+- `node scripts/e2e/onprem.mjs down`, 측정 폴더 삭제(절대 경로로. `Backups` 사본 포함), 측정용 이미지 `sbuild-e2e-custom:1`·`sbuild-e2e-ep:1`·`sbuild-e2e-vol:1`·`sbuild-e2e-env:1` 삭제.
 - 측정이 만든 호스트 데이터 폴더 `%LOCALAPPDATA%\SchrodingerBuild\{drafts,ignored}\<측정 프로젝트 ID>`를 지운다(절대 경로, 측정 프로젝트 ID 아래만).
 - `sbuild-<kind>-bin`·`sbuild-<kind>-ext` 볼륨은 지우지 않는다(요청자 결정: 남김).
 - `git status --short --ignored`로 남은 것이 없는지 확인한다.
