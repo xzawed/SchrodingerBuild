@@ -17,7 +17,7 @@
 
 SchrodingerBuild encrypts every source file in a repository, regardless of language. The repository, its history, and every clone contain only ciphertext. Developers decrypt code on demand to edit it, and builds decrypt it inside short-lived containers with a one-time token. Without a valid key, the code stays encrypted.
 
-> **Status: early development.** The cryptography library and the authentication server work today. The editor integration, the command-line tool, and the build containers are not available yet. See [Roadmap](#roadmap).
+> **Status: early development.** The cryptography library, the authentication server, and the editor extension work today. Build the extension from this repository; there is no published VSIX yet. The command-line tool and the encrypted build containers are not available yet. See [Roadmap](#roadmap) and the [editor extension guide](docs/extension.md).
 
 ## Contents
 
@@ -58,13 +58,19 @@ Source code leaks in ordinary ways: a repository is copied, a backup is exposed,
 
 ```
 packages/
-  crypto/    @sbuild/crypto  - encryption library (file format, key wrapping, paths, names)
-  server/    @sbuild/server  - authentication and key server (Fastify, PostgreSQL)
-docker/                      - server container image
-docker-compose.yml           - self-hosted deployment (PostgreSQL + server)
-docker-compose.dev.yml       - PostgreSQL for local development and tests
-.env.example                 - every configuration variable, with defaults and notes
-docs/                        - design documents, implementation plans, operator guides
+  crypto/          @sbuild/crypto        - encryption library (file format, key wrapping, paths, names)
+  server/          @sbuild/server        - authentication and key server (Fastify, PostgreSQL)
+  sync/            @sbuild/sync          - ciphertext repository ↔ plaintext workspace
+  edit-client/     @sbuild/edit-client   - edit-session HTTP client
+  ext-protocol/    @sbuild/ext-protocol  - commands shared by the two extensions
+  ext-ui/          sbuild-ui             - host extension (login, container, window)
+  ext-workspace/   sbuild-workspace      - container extension (sync); packaged inside sbuild-ui
+images/                                    - dev container images (Go, Python) and the watchdog
+docker/                                    - server container image
+docker-compose.yml                         - self-hosted deployment (PostgreSQL + server)
+docker-compose.dev.yml                     - PostgreSQL for local development and tests
+.env.example                               - every configuration variable, with defaults and notes
+docs/                                      - design documents, implementation plans, operator guides
 ```
 
 ## Getting started
@@ -85,7 +91,7 @@ pnpm build
 pnpm test
 ```
 
-Server tests run against a real PostgreSQL database. Each test creates and drops its own temporary database. To run a single package, use `pnpm --filter @sbuild/crypto test` or `pnpm --filter @sbuild/server test`.
+Server tests run against a real PostgreSQL database. Each test creates and drops its own temporary database. To test one package, use `pnpm --filter <name> test`. The name is the `name` field in that package's `package.json` (for example `@sbuild/sync` or `sbuild-ui`).
 
 ### Run the server locally
 

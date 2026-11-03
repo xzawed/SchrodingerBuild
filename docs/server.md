@@ -138,8 +138,8 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 
 - 발급은 비밀번호+OTP 로그인으로 받은 액세스 토큰만 받는다. 로그인 후 `EDIT_SESSION_LOGIN_MAX_AGE_SEC`(기본 300초)가 지났거나 `/auth/refresh`로 받은 토큰이면 `401 REAUTH_REQUIRED`다. 멤버가 아니거나 프로젝트가 없으면 `403 FORBIDDEN`이다.
 - 편집 세션 토큰 검증 순서와 코드: 모르는 토큰·헤더 없음 `EDIT_SESSION_INVALID` → 계정 비활성 `EDIT_SESSION_USER_DISABLED` → 멤버 아님 `EDIT_SESSION_NOT_MEMBER` → 폐기됨 `EDIT_SESSION_REVOKED` → 만료 `EDIT_SESSION_EXPIRED`. 모두 401이다.
-- 비활성화, 관리자 세션 폐기(`sessions/revoke`), 자격 증명 초기화, 초대 재발급, 멤버 제외는 편집 세션도 폐기한다. 멤버 제외는 그 프로젝트의 세션만 폐기하고 `member.remove` 감사 `detail.editSessionsRevoked`에 수를 남긴다. 에디터 확장은 30초마다 상태 확인을 보내도록 설계돼 있어(확장은 아직 없음) 1분 안에 이를 알게 된다.
-- 상태 확인의 `activeVersion`이 가진 버전보다 크면 새 키를 받고, `rekeyRequired`가 `true`면 재암호화한 뒤 `rekey-complete`를 보낸다.
+- 비활성화, 관리자 세션 폐기(`sessions/revoke`), 자격 증명 초기화, 초대 재발급, 멤버 제외는 편집 세션도 폐기한다. 멤버 제외는 그 프로젝트의 세션만 폐기하고 `member.remove` 감사 `detail.editSessionsRevoked`에 수를 남긴다. 에디터 확장은 30초마다 상태 확인을 보낸다. 폐기·만료는 그 확인으로 알아채며, 확장 문서의 실측은 1분 이내다.
+- 상태 확인의 `activeVersion`이 확장이 가진 버전보다 크면 새 키를 받아 그 뒤의 저장에 쓴다. `rekeyRequired`는 상태 표시줄에만 나온다. 저장소 전체를 다시 암호화하거나 `rekey-complete`를 보내는 명령은 아직 없다. 엔드포인트는 그 명령이 생긴 뒤를 위한 것이다. 서버는 파일이 그 버전으로 다시 암호화됐는지 확인하지 않는다.
 - 감사: 발급 `edit_session.issue`(ok `{ editSessionId, cloneId, version }`, denied `{ reason }`), 키 반환 `key.fetch`(`detail.via: "edit_session"`), 종료 `edit_session.end`, 토큰 검증 실패 `edit_session.auth`(denied `{ reason, route }`). 정상 상태 확인은 남기지 않는다.
 
 ```sh
