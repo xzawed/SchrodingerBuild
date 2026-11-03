@@ -148,6 +148,25 @@ export async function removeStaleTemps(fs: SyncFs, root: string): Promise<number
   return removed;
 }
 
+/**
+ * True if an existing ancestor of `rel` under `root` is a symlink; stops at the first missing segment.
+ * `lstat` and `open` follow ancestors, so a symlinked folder lets reads and writes escape `root`.
+ */
+export async function hasSymlinkAncestor(fs: SyncFs, root: string, rel: string): Promise<boolean> {
+  const segments = rel.split('/');
+  for (let i = 1; i < segments.length; i++) {
+    let st;
+    try {
+      st = await fs.lstat(join(root, ...segments.slice(0, i)));
+    } catch (err) {
+      if (['ENOENT', 'ENOTDIR'].includes(errorCode(err) ?? '')) return false;
+      throw err;
+    }
+    if (st.isSymbolicLink()) return true;
+  }
+  return false;
+}
+
 export function isTempPath(p: unknown): boolean {
   return typeof p === 'string' && basename(p).startsWith(TEMP_PREFIX);
 }

@@ -1,7 +1,6 @@
 import { dirname, join } from 'node:path';
 import {
   DecryptionError,
-  MAX_NAME_BYTES,
   NameTooLongError,
   decryptFile,
   decryptPath,
@@ -10,6 +9,7 @@ import {
   isEncrypted,
   parseHeader,
 } from '@sbuild/crypto';
+import { freeCopyName } from './copy-name.js';
 import {
   TEMP_PREFIX,
   type SyncFs,
@@ -98,25 +98,6 @@ function neverSynced(rel: string): boolean {
 
 function trimRel(rel: string): string {
   return rel === '.' ? '' : rel.replace(/^\.\//, '').replace(/\/+$/, '');
-}
-
-function conflictStamp(date: Date): string {
-  return date
-    .toISOString()
-    .replace(/\.\d+Z$/, 'Z')
-    .replace(/[-:]/g, '');
-}
-
-function truncateUtf8(text: string, maxBytes: number): string {
-  let out = '';
-  let bytes = 0;
-  for (const ch of text) {
-    const size = Buffer.byteLength(ch);
-    if (bytes + size > maxBytes) break;
-    out += ch;
-    bytes += size;
-  }
-  return out;
 }
 
 export class SyncEngine {
@@ -611,18 +592,12 @@ export class SyncEngine {
 
   // ---- conflicts ---------------------------------------------------------------------------
 
-  private async conflictName(plainRel: string): Promise<string> {
-    const slash = plainRel.lastIndexOf('/');
-    const parent = slash < 0 ? '' : plainRel.slice(0, slash);
-    const name = plainRel.slice(slash + 1);
-    const stamp = conflictStamp(this.now());
-    for (let n = 1; ; n++) {
-      const suffix = `.sbuild-conflict-${stamp}${n === 1 ? '' : `-${n}`}`;
-      const candidate = joinRel(parent, truncateUtf8(name, MAX_NAME_BYTES - Buffer.byteLength(suffix)) + suffix);
-      const st = await this.lstat(this.wsAbs(candidate));
+  private conflictName(plainRel: string): Promise<string> {
+    return freeCopyName(plainRel, 'conflict', this.now(), async (rel) => {
+      const st = await this.lstat(this.wsAbs(rel));
       this.check();
-      if (st === undefined) return candidate;
-    }
+      return st !== undefined;
+    });
   }
 
   private finishConflict(plainRel: string, copy: string): void {

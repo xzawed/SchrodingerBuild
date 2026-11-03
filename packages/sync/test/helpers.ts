@@ -28,6 +28,12 @@ export async function tmpDir(): Promise<string> {
   return dir;
 }
 
+export async function tmpDrafts(): Promise<string> {
+  const dir = await fsp.mkdtemp(join(tmpdir(), 'sbuild-drafts-'));
+  cleanups.push(() => fsp.rm(dir, { recursive: true, force: true, maxRetries: 5 }));
+  return dir;
+}
+
 export interface Pair {
   repo: string;
   ws: string;
