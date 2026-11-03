@@ -405,6 +405,15 @@ export class CleanHashes {
   }
 }
 
+/**
+ * Whether a document change event may record the document's text as clean. A content change can
+ * arrive while `isDirty` is still false, so only the dirty-state change (no content changes, after a
+ * save, revert or undo to the saved text) may.
+ */
+export function notesCleanOnChange(contentChanges: number): boolean {
+  return contentChanges === 0;
+}
+
 export interface DocSnapshot {
   uri: string;
   scheme: string;

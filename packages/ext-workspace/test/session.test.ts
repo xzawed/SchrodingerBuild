@@ -33,6 +33,7 @@ import {
   discardKeys,
   draftInputs,
   isSbuildContainer,
+  notesCleanOnChange,
   parseProjectId,
   readProjectConfigFile,
   scanAllVersions,
@@ -1060,6 +1061,12 @@ test('CleanHashes records, overwrites and forgets the sha256 of the clean text',
   expect(hashes.baseOf('file:///workspace/a.txt')).toBe(sha256('가'));
   hashes.forget('file:///workspace/a.txt');
   expect(hashes.baseOf('file:///workspace/a.txt')).toBeUndefined();
+});
+
+test('notesCleanOnChange records the clean text only on a change event without content changes', () => {
+  expect(notesCleanOnChange(0)).toBe(true);
+  expect(notesCleanOnChange(1)).toBe(false);
+  expect(notesCleanOnChange(3)).toBe(false);
 });
 
 test('draftInputs keeps dirty workspace files and well-formed untitled arguments only', () => {

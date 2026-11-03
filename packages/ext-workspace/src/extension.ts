@@ -13,6 +13,7 @@ import {
   discardKeys,
   draftInputs,
   isSbuildContainer,
+  notesCleanOnChange,
   parseProjectId,
   readProjectConfigFile,
   scanAllVersions,
@@ -29,7 +30,7 @@ function inform(message: string): void {
   void vscode.window.showInformationMessage(message);
 }
 
-/** Keeps the sha256 of each file document's text as of when it was last clean (opened, saved or reverted). */
+/** Keeps the sha256 of each file document's text as of when it was last clean (opened, saved, or back to the saved text). */
 function trackCleanHashes(hashes: CleanHashes): vscode.Disposable {
   const noteIfClean = (doc: vscode.TextDocument) => {
     if (doc.uri.scheme === 'file' && !doc.isDirty) hashes.noteClean(doc.uri.toString(), doc.getText());
@@ -38,7 +39,9 @@ function trackCleanHashes(hashes: CleanHashes): vscode.Disposable {
   return vscode.Disposable.from(
     vscode.workspace.onDidOpenTextDocument(noteIfClean),
     vscode.workspace.onDidSaveTextDocument(noteIfClean),
-    vscode.workspace.onDidChangeTextDocument((e) => noteIfClean(e.document)),
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      if (notesCleanOnChange(e.contentChanges.length)) noteIfClean(e.document);
+    }),
     vscode.workspace.onDidCloseTextDocument((doc) => hashes.forget(doc.uri.toString())),
   );
 }
