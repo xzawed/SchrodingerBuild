@@ -50,6 +50,14 @@ export function vaultFileName(nameKey: Buffer, plainRel: string): string {
 
 export type VaultSkipReason = 'too-large' | 'limit' | 'kept-record';
 
+export interface VaultRestore {
+  restored: number;
+  kept: number;
+  /** Records deleted because their key version was destroyed and is not in the ring. */
+  discarded: number;
+  missingVersions: number[];
+}
+
 export interface VaultConfig {
   root: string;
   excludes: readonly string[];
@@ -156,9 +164,10 @@ export class IgnoredVault {
     }
   }
 
-  async restore(): Promise<{ restored: number; kept: number; missingVersions: number[] }> {
+  async restore(opts: { destroyedVersions?: readonly number[] } = {}): Promise<VaultRestore> {
     if (this.restoreStarted) throw new Error('the vault has already been restored');
     this.restoreStarted = true;
+    const destroyed = new Set(opts.destroyedVersions ?? []);
     const { fs } = this.host;
     await removeStaleTemps(fs, this.config.root);
     this.host.check();
@@ -170,18 +179,19 @@ export class IgnoredVault {
       names = [];
     }
     this.host.check();
-    const result = { restored: 0, kept: 0, missingVersions: [] as number[] };
+    const result: VaultRestore = { restored: 0, kept: 0, discarded: 0, missingVersions: [] };
     const missing = new Set<number>();
     for (const fileName of names.filter((name) => RECORD_NAME.test(name)).sort()) {
       this.host.check();
-      let outcome: 'restored' | 'kept' | 'not-a-record';
+      let outcome: 'restored' | 'kept' | 'discarded' | 'not-a-record';
       try {
-        outcome = await this.restoreOne(fileName, missing);
+        outcome = await this.restoreOne(fileName, missing, destroyed);
       } catch {
         this.host.check();
         outcome = 'kept';
       }
       if (outcome === 'restored') result.restored++;
+      if (outcome === 'discarded') result.discarded++;
       if (outcome === 'kept') {
         result.kept++;
         this.keptNames.add(fileName);
@@ -192,7 +202,11 @@ export class IgnoredVault {
     return result;
   }
 
-  private async restoreOne(fileName: string, missing: Set<number>): Promise<'restored' | 'kept' | 'not-a-record'> {
+  private async restoreOne(
+    fileName: string,
+    missing: Set<number>,
+    destroyed: ReadonlySet<number>,
+  ): Promise<'restored' | 'kept' | 'discarded' | 'not-a-record'> {
     const { fs, keys } = this.host;
     const recordAbs = join(this.config.root, fileName);
     const st = await this.lstat(recordAbs);
@@ -209,6 +223,11 @@ export class IgnoredVault {
       throw err;
     }
     if (opened.kind === 'missing-key') {
+      if (destroyed.has(opened.version)) {
+        await fs.unlink(recordAbs);
+        this.host.check();
+        return 'discarded';
+      }
       missing.add(opened.version);
       return 'kept';
     }

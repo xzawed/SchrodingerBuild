@@ -71,6 +71,14 @@ export class IgnoreRules {
     this.matchers = matchers;
   }
 
+  /**
+   * Adds the rules of `<dirRel>/.gitignore`, for a walk that reads the files itself (parents before children,
+   * skipping ignored folders, as `reload` does).
+   */
+  add(dirRel: string, text: string): void {
+    this.matchers.set(dirRel, ignore({ ignorecase: false }).add(text));
+  }
+
   isIgnored(plainRel: string, isDir: boolean): boolean {
     const segments = plainRel.split('/').filter((s) => s !== '');
     if (segments.length === 0) return false;

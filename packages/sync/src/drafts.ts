@@ -52,6 +52,8 @@ export interface DraftRestore {
   copies: Array<{ from: string; to: string; untitled?: true }>;
   /** Drafts left in place: unreadable, missing a key, or not safely restorable. */
   kept: number;
+  /** Drafts deleted because their key version was destroyed and is not in the ring. */
+  discarded: number;
   missingVersions: number[];
 }
 
@@ -131,7 +133,9 @@ export class DraftStore {
     return { saved, failed };
   }
 
-  async restore(): Promise<DraftRestore> {
+  /** Drafts of a `destroyedVersions` version whose key is not in the ring are deleted. */
+  async restore(opts: { destroyedVersions?: readonly number[] } = {}): Promise<DraftRestore> {
+    const destroyed = new Set(opts.destroyedVersions ?? []);
     await removeStaleTemps(this.fs, this.draftsRoot);
     const entries: Array<{ name: string; mtimeMs: number; size: number }> = [];
     for (const name of await this.fs.readdir(this.draftsRoot)) {
@@ -141,27 +145,33 @@ export class DraftStore {
     }
     entries.sort((a, b) => a.mtimeMs - b.mtimeMs || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
-    const result: DraftRestore = { inPlace: [], copies: [], kept: 0, missingVersions: [] };
+    const result: DraftRestore = { inPlace: [], copies: [], kept: 0, discarded: 0, missingVersions: [] };
     const missing = new Set<number>();
     for (const { name, size } of entries) {
-      let restored = false;
+      let outcome: 'restored' | 'kept' | 'discarded' = 'kept';
       if (size > MAX_DRAFT_RECORD_BYTES) {
         result.kept++;
         continue;
       }
       try {
-        restored = await this.restoreOne(name, result, missing);
+        outcome = await this.restoreOne(name, result, missing, destroyed);
       } catch (err) {
         if (err instanceof KeysDisposed) throw err;
       }
-      if (!restored) result.kept++;
+      if (outcome === 'kept') result.kept++;
+      if (outcome === 'discarded') result.discarded++;
     }
     result.missingVersions = [...missing].sort((a, b) => a - b);
     return result;
   }
 
-  /** False if the draft stays in the drafts folder. */
-  private async restoreOne(fileName: string, result: DraftRestore, missing: Set<number>): Promise<boolean> {
+  /** `kept` if the draft stays in the drafts folder. */
+  private async restoreOne(
+    fileName: string,
+    result: DraftRestore,
+    missing: Set<number>,
+    destroyed: ReadonlySet<number>,
+  ): Promise<'restored' | 'kept' | 'discarded'> {
     const draftAbs = join(this.draftsRoot, fileName);
     const data = await this.fs.readFile(draftAbs);
     this.requireKeys();
@@ -169,12 +179,16 @@ export class DraftStore {
     try {
       opened = openRecord({ kind: 'draft', fileName, projectId: this.projectId, data, getKey: (v) => this.keys.get(v) });
     } catch (err) {
-      if (err instanceof RecordError || err instanceof DecryptionError) return false;
+      if (err instanceof RecordError || err instanceof DecryptionError) return 'kept';
       throw err;
     }
     if (opened.kind === 'missing-key') {
+      if (destroyed.has(opened.version)) {
+        await this.fs.unlink(draftAbs);
+        return 'discarded';
+      }
       missing.add(opened.version);
-      return false;
+      return 'kept';
     }
     const { meta, content } = opened;
 
@@ -184,7 +198,7 @@ export class DraftStore {
       result.copies.push({ from: meta.path, to, untitled: true });
     } else {
       const rel = meta.path;
-      if (await hasSymlinkAncestor(this.fs, this.workspaceRoot, rel)) return false;
+      if (await hasSymlinkAncestor(this.fs, this.workspaceRoot, rel)) return 'kept';
       const abs = join(this.workspaceRoot, rel);
       const st = await this.lstat(abs);
       let inPlace = false;
@@ -202,7 +216,7 @@ export class DraftStore {
       } else {
         const to = await this.freeDraftName(rel);
         // A truncated name loses the draft-copy rule, so the copy of an ignored file would be synced.
-        if (draftCopyOriginal(to) !== rel && (await this.isIgnored(rel))) return false;
+        if (draftCopyOriginal(to) !== rel && (await this.isIgnored(rel))) return 'kept';
         const toAbs = join(this.workspaceRoot, to);
         await this.fs.mkdir(dirname(toAbs), { recursive: true });
         await atomicWrite(this.fs, toAbs, content);
@@ -210,7 +224,7 @@ export class DraftStore {
       }
     }
     await this.fs.unlink(draftAbs).catch(() => undefined);
-    return true;
+    return 'restored';
   }
 
   private freeDraftName(plainRel: string): Promise<string> {
