@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { encryptFile, encryptPath } from '@sbuild/crypto';
+import { decryptPath, encryptFile, encryptPath } from '@sbuild/crypto';
 import { LongJobInterruptedError, type RepoRekeyResult, type SyncEngine } from '../src/engine.js';
 import { type SyncFs, nodeFs } from '../src/fs-util.js';
 import { KeyRing } from '../src/keyring.js';
@@ -17,6 +18,7 @@ import {
   makeKeys,
   putCipher,
   putPlain,
+  readText,
   startEngine,
   tmpDir,
   tmpPair,
@@ -81,6 +83,33 @@ function slowRepoReads(repo: string, delayMs: number, at: number) {
     enable: () => (enabled = true),
     reached,
     reads: () => reads,
+  };
+}
+
+type GatedMethod = 'readFile' | 'readdir' | 'lstat';
+
+/** Once armed, holds the next call of `method` on a matching path until released. */
+function gatedFs() {
+  let armed: { method: GatedMethod; match: (p: string) => boolean; held: () => void; gate: Promise<void> } | undefined;
+  const wrap = (method: GatedMethod) =>
+    (async (...args: unknown[]) => {
+      const a = armed;
+      if (a !== undefined && a.method === method && typeof args[0] === 'string' && a.match(args[0])) {
+        armed = undefined;
+        a.held();
+        await a.gate;
+      }
+      return (nodeFs[method] as (...x: unknown[]) => Promise<unknown>)(...args);
+    }) as never;
+  return {
+    fs: { ...nodeFs, readFile: wrap('readFile'), readdir: wrap('readdir'), lstat: wrap('lstat') } as SyncFs,
+    arm(method: GatedMethod, match: (p: string) => boolean) {
+      let held!: () => void;
+      let release!: () => void;
+      const heldPromise = new Promise<void>((resolve) => (held = resolve));
+      armed = { method, match, held, gate: new Promise<void>((resolve) => (release = resolve)) };
+      return { held: heldPromise, release };
+    },
   };
 }
 
@@ -320,6 +349,9 @@ test('interruptLong ends a running rekey at the next file; the queued save and t
   const { engine, issues } = startEngine(pair, keys, { fs: slow.fs });
   await engine.initialLoad();
   await rotate(engine);
+  // The walk follows readdir order, which stays the same while the folder is unchanged; its last file is never reached.
+  const order = (await fsp.readdir(pair.repo)).filter((name) => name !== '.git');
+  const edited = decryptPath(keys.nameKey, order.at(-1)!);
   slow.enable();
 
   const outcome = engine.rekeyRepo().then(
@@ -327,8 +359,8 @@ test('interruptLong ends a running rekey at the next file; the queued save and t
     (err: unknown) => err,
   );
   await slow.reached;
-  await putPlain(pair.ws, 'f00.txt', 'edited\n');
-  engine.enqueueWorkspace('f00.txt');
+  await putPlain(pair.ws, edited, 'edited\n');
+  engine.enqueueWorkspace(edited);
   engine.interruptLong();
 
   expect(await outcome).toBeInstanceOf(LongJobInterruptedError);
@@ -340,17 +372,15 @@ test('interruptLong ends a running rekey at the next file; the queued save and t
   await engine.idle();
   expect(slow.reads() - reads).toBeLessThanOrEqual(1);
 
-  expect(await decryptAt(pair.repo, keys, 'f00.txt')).toEqual({ text: 'edited\n', version: 2 });
+  expect(await decryptAt(pair.repo, keys, edited)).toEqual({ text: 'edited\n', version: 2 });
   let upgraded = 0;
-  for (const name of names.slice(1)) {
+  for (const name of names.filter((n) => n !== edited)) {
     const { text, version } = await decryptAt(pair.repo, keys, name);
     expect(text).toBe(`${name}\n`);
     expect([1, 2]).toContain(version);
     if (version === 2) upgraded++;
   }
-  // The walk goes in encrypted-name order, so f00 may or may not be among the files the rekey rewrote.
-  expect(upgraded).toBeLessThanOrEqual(rewritten);
-  expect(upgraded).toBeGreaterThanOrEqual(rewritten - 1);
+  expect(upgraded).toBe(rewritten);
   expect(engine.stats().conflicts).toBe(0);
   expect(issues).toEqual([]);
 });
@@ -399,3 +429,156 @@ test('addKey and markUnavailable return during a long job without waiting for it
   expect((await rekey).rewritten).toBe(1);
   expect(await decryptAt(pair.repo, keys, 'a.txt')).toEqual({ text: 'a\n', version: 2 });
 });
+
+test('files whose name decrypts to a .git or .sbtmp- path are skipped, not rewritten', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const gitConfig = await putCipher(pair.repo, keys, '.git/config', '[core]\n');
+  const temp = await putCipher(pair.repo, keys, 'sub/.sbtmp-0011223344556677', 'partial\n');
+  await putCipher(pair.repo, keys, 'sub/ok.txt', 'ok\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await rotate(engine);
+  const before = await repoBytes(pair);
+
+  expect(await engine.rekeyRepo()).toEqual(result({ rewritten: 1, skipped: 2 }));
+  const after = await repoBytes(pair);
+  expect(after.get(gitConfig)).toEqual(before.get(gitConfig));
+  expect(after.get(temp)).toEqual(before.get(temp));
+  expect(await decryptAt(pair.repo, keys, 'sub/ok.txt')).toEqual({ text: 'ok\n', version: 2 });
+  expect(issues).toEqual([]);
+});
+
+test('a file deleted between the listing and the read counts as changed, without retries', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const target = join(pair.repo, await putCipher(pair.repo, keys, 'gone.txt', 'gone\n'));
+  await putCipher(pair.repo, keys, 'ok.txt', 'ok\n');
+  let armed = false;
+  const readFile = (async (...args: unknown[]) => {
+    if (armed && args[0] === target) {
+      armed = false;
+      await fsp.unlink(target);
+    }
+    return (nodeFs.readFile as (...a: unknown[]) => Promise<unknown>)(...args);
+  }) as SyncFs['readFile'];
+  const { engine, issues } = startEngine(pair, keys, { fs: { ...nodeFs, readFile } });
+  await engine.initialLoad();
+  await rotate(engine);
+  armed = true;
+
+  const started = Date.now();
+  expect(await engine.rekeyRepo()).toEqual(result({ rewritten: 1, changed: 1 }));
+  expect(Date.now() - started).toBeLessThan(1000);
+  expect(existsSync(target)).toBe(false);
+  expect(issues).toEqual([]);
+});
+
+test('an entry that cannot be inspected counts as failed with IO_ERROR and the rekey goes on', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const broken = await putCipher(pair.repo, keys, 'broken.txt', 'broken\n');
+  await putCipher(pair.repo, keys, 'ok.txt', 'ok\n');
+  let armed = false;
+  const lstat = (async (...args: unknown[]) => {
+    if (armed && args[0] === join(pair.repo, broken)) {
+      throw Object.assign(new Error('EIO: i/o error, lstat'), { code: 'EIO' });
+    }
+    return (nodeFs.lstat as (...a: unknown[]) => Promise<unknown>)(...args);
+  }) as SyncFs['lstat'];
+  const { engine, issues } = startEngine(pair, keys, { fs: { ...nodeFs, lstat }, retryDelaysMs: [1] });
+  await engine.initialLoad();
+  await rotate(engine);
+  armed = true;
+
+  expect(await engine.rekeyRepo()).toEqual(result({ rewritten: 1, failed: 1 }));
+  expect(issues).toEqual([{ code: 'IO_ERROR', repoRel: broken }]);
+});
+
+test('a key added during a long job completes its pending files after the job', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const key2 = randomBytes(32);
+  await putCipher(pair.repo, keys, 'later.txt', 'later\n', { version: 2, key: key2 });
+  const gated = gatedFs();
+  const { engine } = startEngine(pair, keys, { fs: gated.fs });
+  await engine.initialLoad();
+  expect(engine.pendingVersions()).toEqual([2]);
+
+  const gate = gated.arm('readdir', (p) => p === pair.repo);
+  const rekey = engine.rekeyRepo();
+  await gate.held;
+  await engine.addKey(2, Buffer.from(key2));
+  expect(existsSync(join(pair.ws, 'later.txt'))).toBe(false);
+  gate.release();
+
+  expect(await rekey).toEqual(result({ version: 1, newer: 1 }));
+  await engine.idle();
+  expect(await readText(join(pair.ws, 'later.txt'))).toBe('later\n');
+  expect(engine.pendingVersions()).toEqual([]);
+});
+
+test('after a long job finishes, is interrupted or is refused, addKey waits for the queue again', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const gated = gatedFs();
+  const { engine } = startEngine(pair, keys, { fs: gated.fs });
+  await engine.initialLoad();
+  await putCipher(pair.repo, keys, 'a.txt', 'a\n');
+  await rotate(engine);
+
+  async function addKeyWaitsForQueue(version: number): Promise<void> {
+    const rel = `w${version}.txt`;
+    await putPlain(pair.ws, rel, 'w\n');
+    const gate = gated.arm('readFile', (p) => p === join(pair.ws, rel));
+    engine.enqueueWorkspace(rel);
+    await gate.held;
+    let returned = false;
+    const added = engine.addKey(version, randomBytes(32)).then(() => (returned = true));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(returned).toBe(false);
+    gate.release();
+    await added;
+  }
+
+  expect((await engine.rekeyRepo()).rewritten).toBe(1);
+  await addKeyWaitsForQueue(3);
+
+  const gate = gated.arm('readdir', (p) => p === pair.repo);
+  const interrupted = engine.rekeyRepo().then(
+    () => 'resolved',
+    (err: unknown) => err,
+  );
+  await gate.held;
+  engine.interruptLong();
+  gate.release();
+  expect(await interrupted).toBeInstanceOf(LongJobInterruptedError);
+  await addKeyWaitsForQueue(4);
+
+  await expect(engine.rekeyRepo()).rejects.toBeInstanceOf(LongJobInterruptedError);
+  await addKeyWaitsForQueue(5);
+});
+
+test.each(['readdir', 'readFile'] as const)(
+  'interruptLong stops a walk that meets only folders and current files (held on %s)',
+  async (method) => {
+    const pair = await tmpPair();
+    const keys = makeKeys();
+    for (let i = 0; i < 10; i++) await putCipher(pair.repo, keys, `d${i}/sub/f.txt`, `${i}\n`);
+    const gated = gatedFs();
+    const { engine } = startEngine(pair, keys, { fs: gated.fs });
+    await engine.initialLoad();
+
+    const gate = gated.arm(method, (p) => p.startsWith(pair.repo) && p !== pair.repo);
+    const outcome = engine.rekeyRepo().then(
+      () => 'resolved',
+      (err: unknown) => err,
+    );
+    await gate.held;
+    engine.interruptLong();
+    gate.release();
+
+    expect(await outcome).toBeInstanceOf(LongJobInterruptedError);
+    expect(engine.stats().repoWrites).toBe(0);
+  },
+);

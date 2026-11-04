@@ -203,6 +203,85 @@ test('interruptLong during importFrom ends it without the rescan, leaving the co
   expect(await listTree(pair.repo)).toEqual([]);
 });
 
+test.each([
+  ['the source root', ''],
+  ['a subfolder with its own .gitignore', 'pkg'],
+])('interruptLong while the first pass lists %s ends the import promptly with nothing written', async (_, dir) => {
+  const { pair, source } = await setup({ ...basic, 'pkg/.gitignore': '*.log\n', 'pkg/x.log': 'log\n' });
+  const keys = makeKeys();
+  const listed = join(source, dir);
+  const ffs = faultyFs([{ method: 'readdir', match: (p) => p === listed, times: 1, hold: true }]);
+  const { engine } = startEngine(pair, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+
+  const outcome = engine.importFrom(source).then(
+    () => 'resolved',
+    (err: unknown) => err,
+  );
+  await ffs.held;
+  engine.interruptLong();
+  ffs.release();
+
+  expect(await outcome).toBeInstanceOf(LongJobInterruptedError);
+  expect(await fsp.readdir(pair.ws)).toEqual([]);
+  expect(await listTree(pair.repo)).toEqual([]);
+  const opened = ffs.calls.filter((c) => c.method === 'open').flatMap((c) => c.paths);
+  expect(opened.every((p) => p.endsWith('.gitignore'))).toBe(true);
+  expect(opened).toEqual(dir === '' ? [] : [join(source, '.gitignore')]);
+});
+
+test('a source file that cannot be opened is skipped and the import goes on', async () => {
+  const { pair, source } = await setup(basic);
+  const ffs = faultyFs([
+    {
+      method: 'open',
+      match: (p) => p === join(source, 'a.go'),
+      times: Infinity,
+      error: () => Object.assign(new Error('EACCES: permission denied, open'), { code: 'EACCES' }),
+    },
+  ]);
+
+  const result = await importTree({ sourceRoot: source, workspaceRoot: pair.ws, repoRoot: pair.repo, fs: ffs.fs });
+
+  expect(result).toMatchObject({ files: 2, ignored: 2, skipped: 1 });
+  expect(await listTree(pair.ws)).toEqual(['.gitignore', 'pkg/b.go']);
+});
+
+test('a file that grew past the byte limit since the first pass is skipped', async () => {
+  const { pair, source } = await setup({ 'a.txt': 'aaaaa', 'b.txt': 'bbbbb' });
+  let grown = false;
+  const open = (async (...args: unknown[]) => {
+    if (!grown && args[0] === join(source, 'a.txt')) {
+      grown = true;
+      await fsp.writeFile(join(source, 'b.txt'), 'b'.repeat(10));
+    }
+    return (nodeFs.open as (...a: unknown[]) => Promise<unknown>)(...args);
+  }) as SyncFs['open'];
+
+  const result = await importTree({
+    sourceRoot: source,
+    workspaceRoot: pair.ws,
+    repoRoot: pair.repo,
+    fs: { ...nodeFs, open },
+    limits: { maxBytes: 12, maxFiles: 10 },
+  });
+
+  expect(result).toEqual({ files: 1, bytes: 5, ignored: 0, skipped: 1 });
+  expect(await listTree(pair.ws)).toEqual(['a.txt']);
+});
+
+test.skipIf(process.platform === 'win32')('a symlinked .gitignore is not applied, as in IgnoreRules.reload', async () => {
+  const { pair, source } = await setup({ 'a.log': 'log\n', 'b.go': 'go\n' });
+  const outside = await tmpDir();
+  await putPlain(outside, 'rules', '*.log\n');
+  await fsp.symlink(join(outside, 'rules'), join(source, '.gitignore'));
+
+  const result = await importTree({ sourceRoot: source, workspaceRoot: pair.ws, repoRoot: pair.repo });
+
+  expect(result).toEqual({ files: 2, bytes: 7, ignored: 0, skipped: 1 });
+  expect(await listTree(pair.ws)).toEqual(['a.log', 'b.go']);
+});
+
 test.skipIf(process.platform === 'win32')('symlinked files and folders are skipped, never followed', async () => {
   const { pair, source } = await setup({ 'a.go': 'a\n' });
   const outside = await tmpDir();

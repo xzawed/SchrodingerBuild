@@ -393,6 +393,21 @@ test('a record of a destroyed key version is deleted and the path can be vaulted
   expect(second.skipped).toEqual([]);
 });
 
+test('a record of a destroyed version over the size limit stays: the size limit comes before the header', async () => {
+  const first = await vaulted({ gitignore: '.env\n' });
+  const { t, keys } = first;
+  await touch(first.engine, t, '.env', 'x'.repeat(70_000));
+  await first.engine.dispose();
+  const [name] = await records(t);
+
+  const other = new KeyRing(Buffer.from(keys.nameKey), { version: 2, key: randomBytes(32) });
+  const fresh = await tmpPairSharing(t);
+  await putPlain(fresh.ws, '.gitignore', '.env\n');
+  const second = await vaulted({ t: fresh, keys: other, config: { maxBytes: 1 }, destroyedVersions: [1] });
+  expect(second.restored).toEqual({ restored: 0, kept: 1, discarded: 0, missingVersions: [] });
+  expect(await records(t)).toEqual([name]);
+});
+
 test('a record whose key is in the ring is restored even if its version is listed as destroyed', async () => {
   const first = await vaulted({ gitignore: '.env\n' });
   const { t, keys } = first;

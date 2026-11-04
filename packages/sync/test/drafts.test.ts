@@ -410,6 +410,25 @@ test('drafts with the same mtime are restored in name order', async () => {
   expect(await readText(join(ws, draftCopy('a.txt')))).toBe(copyText);
 });
 
+test('an oversized record of a destroyed version stays: the size limit comes before the header', async () => {
+  const ws = await tmpDir();
+  const draftsRoot = await tmpDrafts();
+  const writer = new KeyRing(randomBytes(32), { version: 1, key: randomBytes(32) });
+  await storeFor(ws, draftsRoot, writer).write([{ plainRel: 'a.txt', text: 'draft' }]);
+  const [fileName] = await fsp.readdir(draftsRoot);
+  await fsp.appendFile(join(draftsRoot, fileName), Buffer.alloc(MAX_DRAFT_RECORD_BYTES));
+  const reader = new KeyRing(randomBytes(32), { version: 2, key: randomBytes(32) });
+
+  expect(await storeFor(ws, draftsRoot, reader).restore({ destroyedVersions: [1] })).toEqual({
+    inPlace: [],
+    copies: [],
+    kept: 1,
+    discarded: 0,
+    missingVersions: [],
+  });
+  expect(await fsp.readdir(draftsRoot)).toEqual([fileName]);
+});
+
 test('an oversized record file is kept without being read', async () => {
   const { ws, draftsRoot, keys } = await setup();
   const fileName = 'e'.repeat(32);

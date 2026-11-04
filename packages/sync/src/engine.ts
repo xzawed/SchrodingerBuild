@@ -76,7 +76,7 @@ export interface RepoRekeyResult {
   /** Not encrypted, another project, tampered, undecryptable name, missing key or write failure. */
   failed: number;
   missingVersions: number[];
-  /** Entries that are not regular files or folders (symlinks etc.). */
+  /** Entries that are not regular files or folders (symlinks etc.), and files named for a `.git` or `.sbtmp-` path. */
   skipped: number;
 }
 
@@ -89,7 +89,7 @@ export class LongJobInterruptedError extends Error {
 }
 
 type RekeyOutcome =
-  | { kind: 'rewritten' | 'current' | 'newer' | 'changed' }
+  | { kind: 'rewritten' | 'current' | 'newer' | 'changed' | 'skipped' }
   | { kind: 'unavailable' | 'missing-key'; version: number }
   | { kind: 'failed'; code: 'NOT_ENCRYPTED' | 'WRONG_PROJECT' | 'TAMPERED' | 'MALFORMED_NAME' };
 
@@ -502,18 +502,20 @@ export class SyncEngine {
     if (!(await this.retry(fn)).ok) this.report(onFailure);
   }
 
-  /** `ok: false` once `fn` failed with a non-retryable error or ran out of retries. */
-  private async retry<T>(fn: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> {
+  /** `ok: false` once `fn` failed with a non-retryable error or ran out of retries. `check` runs after each backoff. */
+  private async retry<T>(
+    fn: () => Promise<T>,
+    check: () => void = () => this.check(),
+  ): Promise<{ ok: true; value: T } | { ok: false }> {
     for (let attempt = 0; ; attempt++) {
       try {
         return { ok: true, value: await fn() };
       } catch (err) {
         if (err instanceof Stopped || this.halted) throw new Stopped();
-        if (err instanceof LongJobInterruptedError) throw err;
         if (!isRetryable(err) || attempt >= this.retryDelaysMs.length) return { ok: false };
       }
       await this.sleep(this.retryDelaysMs[attempt]);
-      this.check();
+      check();
     }
   }
 
@@ -1151,8 +1153,9 @@ export class SyncEngine {
     };
     const unavailable = new Set<number>();
     const missing = new Set<number>();
+    const checkLong = () => this.checkLong();
     const walk = async (dir: string): Promise<void> => {
-      const listed = await this.retry(() => this.fs.readdir(this.repoAbs(dir)));
+      const listed = await this.retry(() => this.fs.readdir(this.repoAbs(dir)), checkLong);
       this.check();
       if (!listed.ok) {
         result.failed++;
@@ -1163,18 +1166,22 @@ export class SyncEngine {
         this.checkLong();
         const repoRel = joinRel(dir, name);
         if (neverSynced(repoRel)) continue;
-        const st = await this.lstat(this.repoAbs(repoRel));
-        this.check();
-        if (st === undefined) continue;
-        if (st.isDirectory()) {
+        const probed = await this.retry(() => this.rekeyEntry(repoRel), checkLong);
+        if (!probed.ok) {
+          result.failed++;
+          this.report({ code: 'IO_ERROR', repoRel });
+          continue;
+        }
+        if (probed.value === 'gone') continue;
+        if (probed.value === 'dir') {
           await walk(repoRel);
           continue;
         }
-        if (!st.isFile() || !(await this.insideRepo(repoRel))) {
+        if (probed.value === 'skip') {
           result.skipped++;
           continue;
         }
-        const done = await this.retry(() => this.rekeyFile(repoRel, version, key));
+        const done = await this.retry(() => this.rekeyFile(repoRel, version, key), checkLong);
         if (!done.ok) {
           result.failed++;
           this.report({ code: 'IO_ERROR', repoRel });
@@ -1186,6 +1193,7 @@ export class SyncEngine {
           case 'current':
           case 'newer':
           case 'changed':
+          case 'skipped':
             result[outcome.kind]++;
             break;
           case 'unavailable':
@@ -1209,9 +1217,24 @@ export class SyncEngine {
     return result;
   }
 
+  private async rekeyEntry(repoRel: string): Promise<'gone' | 'dir' | 'file' | 'skip'> {
+    const st = await this.lstat(this.repoAbs(repoRel));
+    this.check();
+    if (st === undefined) return 'gone';
+    if (st.isDirectory()) return 'dir';
+    if (!st.isFile() || !(await this.insideRepo(repoRel))) return 'skip';
+    return 'file';
+  }
+
   private async rekeyFile(repoRel: string, version: number, key: Buffer): Promise<RekeyOutcome> {
     const abs = this.repoAbs(repoRel);
-    const data = await this.fs.readFile(abs);
+    let data: Buffer;
+    try {
+      data = await this.fs.readFile(abs);
+    } catch (err) {
+      if (['ENOENT', 'ENOTDIR'].includes(errorCode(err) ?? '')) return { kind: 'changed' };
+      throw err;
+    }
     this.check();
     if (!isEncrypted(data)) return { kind: 'failed', code: 'NOT_ENCRYPTED' };
     const header = parseHeader(data);
@@ -1224,6 +1247,8 @@ export class SyncEngine {
     this.requireKey(oldKey);
     const plainRel = this.decryptRel(repoRel);
     if (plainRel === undefined) return { kind: 'failed', code: 'MALFORMED_NAME' };
+    // decryptPath accepts `.git` and `.sbtmp-` names; the sync never reads such files, so neither does the rekey.
+    if (neverSynced(plainRel)) return { kind: 'skipped' };
     let plaintext: Buffer;
     try {
       ({ plaintext } = decryptFile({
