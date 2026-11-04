@@ -93,7 +93,7 @@ function fakeEngine(log: string[] = [], name = 'e') {
     }),
     restoreVault: vi.fn(async () => {
       log.push(`restoreVault:${name}`);
-      return { restored: 0, kept: 0, missingVersions: [] as number[] };
+      return { restored: 0, kept: 0, discarded: 0, missingVersions: [] as number[] };
     }),
     runExclusive: exclusiveMock(() => log.push(`exclusive:${name}`)),
     isIgnoredPath: vi.fn(async (_rel: string) => false),
@@ -405,7 +405,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
     idle: vi.fn(async () => {}),
     dispose: vi.fn(async () => {}),
     enableVault: vi.fn(),
-    restoreVault: vi.fn(async () => ({ restored: 0, kept: 0, missingVersions: [] })),
+    restoreVault: vi.fn(async () => ({ restored: 0, kept: 0, discarded: 0, missingVersions: [] })),
     runExclusive: exclusiveMock(),
     isIgnoredPath: vi.fn(async () => false),
     vaultSkipped: vi.fn(() => 0),
@@ -509,7 +509,7 @@ test('controller locks after the ping deadline: keys zeroed, warning shown, aliv
         idle: async () => {},
         dispose: async () => {},
         enableVault: () => {},
-        restoreVault: async () => ({ restored: 0, kept: 0, missingVersions: [] }),
+        restoreVault: async () => ({ restored: 0, kept: 0, discarded: 0, missingVersions: [] }),
         runExclusive: <T>(fn: () => Promise<T>) => fn(),
         isIgnoredPath: async () => false,
         vaultSkipped: () => 0,
@@ -896,7 +896,7 @@ test('a failed vault restore warns once without paths and the session goes on, d
 test('restored drafts and kept records are announced on the workspace side only', async () => {
   const { ctl, shown, infos } = await fakeController({
     setup: (engine) => {
-      engine.restoreVault.mockResolvedValue({ restored: 2, kept: 1, missingVersions: [3] });
+      engine.restoreVault.mockResolvedValue({ restored: 2, kept: 1, discarded: 0, missingVersions: [3] });
       engine.runExclusive.mockResolvedValue({
         inPlace: ['src/a.go'],
         copies: [

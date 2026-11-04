@@ -35,11 +35,23 @@ export {
   DEFAULT_VAULT_MAX_FILES,
   DEFAULT_VAULT_MAX_TOTAL_BYTES,
   type VaultConfig,
+  type VaultRestore,
   type VaultSkipReason,
   isVaultExcluded,
   vaultFileName,
 } from './vault.js';
 export {
+  ImportTargetNotEmptyError,
+  ImportTooLargeError,
+  type ImportLimits,
+  type ImportResult,
+  MAX_IMPORT_BYTES,
+  MAX_IMPORT_FILES,
+  importTree,
+} from './import.js';
+export {
+  LongJobInterruptedError,
+  type RepoRekeyResult,
   SyncEngine,
   type SyncEngineOptions,
   type SyncIssue,

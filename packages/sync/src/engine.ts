@@ -24,8 +24,9 @@ import {
   sha256hex,
 } from './fs-util.js';
 import { IgnoreRules } from './ignore-rules.js';
+import { type ImportLimits, type ImportResult, importTree } from './import.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
-import { IgnoredVault, type VaultConfig } from './vault.js';
+import { IgnoredVault, type VaultConfig, type VaultRestore } from './vault.js';
 
 export type SyncIssueCode =
   | 'MALFORMED_NAME'
@@ -58,6 +59,39 @@ export interface SyncEngineOptions {
   retryDelaysMs?: number[];
   now?: () => Date;
 }
+
+export interface RepoRekeyResult {
+  /** The active version the files were rewritten with (`keys.active.version` when the rekey started). */
+  version: number;
+  rewritten: number;
+  /** Already at `version`. */
+  current: number;
+  /** Not rewritten because their version was marked unavailable; those versions, ascending. */
+  unavailable: number;
+  unavailableVersions: number[];
+  /** Not rewritten because their header version is above `version`. */
+  newer: number;
+  /** Not rewritten because the nonce changed between the read and the write (e.g. host git). */
+  changed: number;
+  /** Not encrypted, another project, tampered, undecryptable name, missing key or write failure. */
+  failed: number;
+  missingVersions: number[];
+  /** Entries that are not regular files or folders (symlinks etc.). */
+  skipped: number;
+}
+
+/** A long job (`rekeyRepo`, `importFrom`) ended or refused by `interruptLong()`. */
+export class LongJobInterruptedError extends Error {
+  constructor() {
+    super('the long-running job was interrupted');
+    this.name = 'LongJobInterruptedError';
+  }
+}
+
+type RekeyOutcome =
+  | { kind: 'rewritten' | 'current' | 'newer' | 'changed' }
+  | { kind: 'unavailable' | 'missing-key'; version: number }
+  | { kind: 'failed'; code: 'NOT_ENCRYPTED' | 'WRONG_PROJECT' | 'TAMPERED' | 'MALFORMED_NAME' };
 
 /** The last state in which both sides agreed, per plaintext path. Never persisted. */
 interface Entry {
@@ -136,6 +170,9 @@ export class SyncEngine {
   private keysDisposed = false;
   private vault: IgnoredVault | undefined;
   private exclusiveCount = 0;
+  /** Long jobs from their call until they settle, queued or running. */
+  private longRunning = 0;
+  private longInterrupted = false;
   private readonly counters = {
     repoWrites: 0,
     workspaceWrites: 0,
@@ -217,11 +254,49 @@ export class SyncEngine {
     });
   }
 
-  /** Inside the engine queue: reads the records and restores those whose path is ignored, untracked and absent. */
-  restoreVault(): Promise<{ restored: number; kept: number; missingVersions: number[] }> {
+  /**
+   * Inside the engine queue: reads the records and restores those whose path is ignored, untracked and absent.
+   * Records of a `destroyedVersions` version whose key is not in the ring are deleted.
+   */
+  restoreVault(opts: { destroyedVersions?: readonly number[] } = {}): Promise<VaultRestore> {
     const vault = this.vault;
     if (vault === undefined) return Promise.reject(new Error('the vault is not enabled'));
-    return this.runExclusive(() => vault.restore());
+    return this.runExclusive(() => vault.restore(opts));
+  }
+
+  /**
+   * Inside the engine queue: rewrites every repo file of an older key version with the active version.
+   * Writes repo files only; the workspace and the plaintext hashes stay as they are.
+   */
+  rekeyRepo(): Promise<RepoRekeyResult> {
+    return this.longJob(() => this.runExclusive(() => this.rekeyAll()));
+  }
+
+  /**
+   * Inside the engine queue: `importTree` into this engine's workspace with its guarded fs and checks, then a
+   * full rescan writes the files to the repo. Interrupted, it throws without the rescan.
+   */
+  importFrom(sourceRoot: string, limits?: ImportLimits): Promise<ImportResult> {
+    return this.longJob(async () => {
+      const result = await this.runExclusive(() =>
+        importTree({
+          sourceRoot,
+          workspaceRoot: this.workspaceRoot,
+          repoRoot: this.repoRoot,
+          fs: this.fs,
+          check: () => this.checkLong(),
+          limits,
+        }),
+      );
+      await this.fullRescan();
+      if (this.halted) throw stoppedError();
+      return result;
+    });
+  }
+
+  /** Ends a running long job at its next entry and refuses later ones. Irreversible (for the end of a session). */
+  interruptLong(): void {
+    this.longInterrupted = true;
   }
 
   /**
@@ -263,16 +338,17 @@ export class SyncEngine {
     return this.vault?.skipped() ?? 0;
   }
 
+  /** Waits for the queue to drain, except during a long job, which would hold up key delivery. */
   async addKey(version: number, key: Buffer): Promise<void> {
     this.keys.add(version, key);
     this.requeuePending(version);
-    await this.idle();
+    if (this.longRunning === 0) await this.idle();
   }
 
   async markUnavailable(version: number): Promise<void> {
     this.unavailable.add(version);
     this.requeuePending(version);
-    await this.idle();
+    if (this.longRunning === 0) await this.idle();
   }
 
   setActive(version: number): void {
@@ -390,6 +466,21 @@ export class SyncEngine {
     if (this.halted) throw new Stopped();
   }
 
+  private checkLong(): void {
+    this.check();
+    if (this.longInterrupted) throw new LongJobInterruptedError();
+  }
+
+  private async longJob<T>(fn: () => Promise<T>): Promise<T> {
+    this.longRunning++;
+    try {
+      if (this.longInterrupted) throw new LongJobInterruptedError();
+      return await fn();
+    } finally {
+      this.longRunning--;
+    }
+  }
+
   private requireKey(key: Buffer): void {
     if (!isZeroKey(key)) return;
     if (!this.keysDisposed) {
@@ -408,16 +499,18 @@ export class SyncEngine {
   }
 
   private async attempt(onFailure: SyncIssue, fn: () => Promise<void>): Promise<void> {
+    if (!(await this.retry(fn)).ok) this.report(onFailure);
+  }
+
+  /** `ok: false` once `fn` failed with a non-retryable error or ran out of retries. */
+  private async retry<T>(fn: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> {
     for (let attempt = 0; ; attempt++) {
       try {
-        await fn();
-        return;
+        return { ok: true, value: await fn() };
       } catch (err) {
         if (err instanceof Stopped || this.halted) throw new Stopped();
-        if (!isRetryable(err) || attempt >= this.retryDelaysMs.length) {
-          this.report(onFailure);
-          return;
-        }
+        if (err instanceof LongJobInterruptedError) throw err;
+        if (!isRetryable(err) || attempt >= this.retryDelaysMs.length) return { ok: false };
       }
       await this.sleep(this.retryDelaysMs[attempt]);
       this.check();
@@ -1036,5 +1129,123 @@ export class SyncEngine {
     const st = await this.lstat(this.wsAbs(missingPlain));
     this.check();
     if (st?.isDirectory()) await pruneEmptyDirs(this.fs, this.workspaceRoot, this.wsAbs(missingPlain));
+  }
+
+  // ---- rekey -------------------------------------------------------------------------------
+
+  private async rekeyAll(): Promise<RepoRekeyResult> {
+    this.checkLong();
+    const { version, key } = this.keys.active;
+    this.requireKey(key);
+    const result: RepoRekeyResult = {
+      version,
+      rewritten: 0,
+      current: 0,
+      unavailable: 0,
+      unavailableVersions: [],
+      newer: 0,
+      changed: 0,
+      failed: 0,
+      missingVersions: [],
+      skipped: 0,
+    };
+    const unavailable = new Set<number>();
+    const missing = new Set<number>();
+    const walk = async (dir: string): Promise<void> => {
+      const listed = await this.retry(() => this.fs.readdir(this.repoAbs(dir)));
+      this.check();
+      if (!listed.ok) {
+        result.failed++;
+        this.report({ code: 'IO_ERROR', repoRel: dir });
+        return;
+      }
+      for (const name of listed.value) {
+        this.checkLong();
+        const repoRel = joinRel(dir, name);
+        if (neverSynced(repoRel)) continue;
+        const st = await this.lstat(this.repoAbs(repoRel));
+        this.check();
+        if (st === undefined) continue;
+        if (st.isDirectory()) {
+          await walk(repoRel);
+          continue;
+        }
+        if (!st.isFile() || !(await this.insideRepo(repoRel))) {
+          result.skipped++;
+          continue;
+        }
+        const done = await this.retry(() => this.rekeyFile(repoRel, version, key));
+        if (!done.ok) {
+          result.failed++;
+          this.report({ code: 'IO_ERROR', repoRel });
+          continue;
+        }
+        const outcome = done.value;
+        switch (outcome.kind) {
+          case 'rewritten':
+          case 'current':
+          case 'newer':
+          case 'changed':
+            result[outcome.kind]++;
+            break;
+          case 'unavailable':
+            result.unavailable++;
+            unavailable.add(outcome.version);
+            break;
+          case 'missing-key':
+            result.failed++;
+            missing.add(outcome.version);
+            break;
+          case 'failed':
+            result.failed++;
+            this.report({ code: outcome.code, repoRel });
+            break;
+        }
+      }
+    };
+    await walk('');
+    result.unavailableVersions = [...unavailable].sort((a, b) => a - b);
+    result.missingVersions = [...missing].sort((a, b) => a - b);
+    return result;
+  }
+
+  private async rekeyFile(repoRel: string, version: number, key: Buffer): Promise<RekeyOutcome> {
+    const abs = this.repoAbs(repoRel);
+    const data = await this.fs.readFile(abs);
+    this.check();
+    if (!isEncrypted(data)) return { kind: 'failed', code: 'NOT_ENCRYPTED' };
+    const header = parseHeader(data);
+    if (header.projectId !== this.projectId) return { kind: 'failed', code: 'WRONG_PROJECT' };
+    if (header.dekVersion === version) return { kind: 'current' };
+    if (header.dekVersion > version) return { kind: 'newer' };
+    if (this.unavailable.has(header.dekVersion)) return { kind: 'unavailable', version: header.dekVersion };
+    const oldKey = this.keys.get(header.dekVersion);
+    if (oldKey === undefined) return { kind: 'missing-key', version: header.dekVersion };
+    this.requireKey(oldKey);
+    const plainRel = this.decryptRel(repoRel);
+    if (plainRel === undefined) return { kind: 'failed', code: 'MALFORMED_NAME' };
+    let plaintext: Buffer;
+    try {
+      ({ plaintext } = decryptFile({
+        data,
+        relPath: plainRel,
+        getKey: (projectId, v) => (projectId === this.projectId ? this.keys.get(v) : undefined),
+      }));
+    } catch (err) {
+      if (err instanceof DecryptionError) return { kind: 'failed', code: 'TAMPERED' };
+      throw err;
+    }
+    this.requireKey(key);
+    const next = encryptFile({ key, projectId: this.projectId, dekVersion: version, relPath: plainRel, plaintext });
+    const oldNonce = header.nonce.toString('hex');
+    // Host git changes /repo outside the queue; a short window between this check and the rename remains.
+    if ((await this.nonceOf(repoRel)) !== oldNonce) return { kind: 'changed' };
+    await atomicWrite(this.fs, abs, next);
+    const entry = this.state.get(plainRel);
+    if (entry !== undefined && entry.repoRel === repoRel && entry.cipherNonce === oldNonce) {
+      this.state.set(plainRel, { ...entry, cipherNonce: parseHeader(next).nonce.toString('hex') });
+    }
+    this.counters.repoWrites++;
+    return { kind: 'rewritten' };
   }
 }
