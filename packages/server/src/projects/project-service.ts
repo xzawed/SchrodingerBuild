@@ -4,7 +4,7 @@ import type { AuditService } from '../audit/audit-service.js';
 import type { RequestMeta } from '../auth/auth-service.js';
 import { lockUserSessions } from '../auth/session-locks.js';
 import { withTx } from '../db/pool.js';
-import { revokeEditSessions } from '../edit-sessions/edit-session-service.js';
+import { EditSessionError, revokeEditSessions } from '../edit-sessions/edit-session-service.js';
 import type { KeyService } from '../keys/key-service.js';
 import { USER_STATE_SQL, UserDisabledError, UserNotFoundError, type UserSummary } from '../users/user-service.js';
 
@@ -297,13 +297,19 @@ export class ProjectService {
 
       // Same lock as completeRekey, so a removal or rotation that committed first is seen below.
       await c.query('SELECT 1 FROM projects WHERE id = $1 FOR NO KEY UPDATE', [projectId]);
+      // The route checked the session before this transaction, but a session revoke or credential
+      // reset does not touch the projects row, so it can commit in between.
       const { rows } = await c.query<{
         allowed: boolean;
+        session_state: 'revoked' | 'expired' | 'live' | null;
         held_by_other: boolean;
         active_version: number | null;
         rekey_required: boolean | null;
       }>(
         `SELECT ${LIVE_MEMBER_SQL} AS allowed,
+                (SELECT CASE WHEN revoked_at IS NOT NULL THEN 'revoked'
+                             WHEN expires_at <= now() THEN 'expired' ELSE 'live' END
+                   FROM edit_sessions WHERE id = $3) AS session_state,
                 EXISTS (${LIVE_LEASE_SQL} AND p.rekey_lease_session <> $3) AS held_by_other,
                 (SELECT version FROM data_keys WHERE project_id = $1 AND status = 'active') AS active_version,
                 (SELECT rekey_required FROM projects WHERE id = $1) AS rekey_required`,
@@ -314,23 +320,35 @@ export class ProjectService {
         await record('denied', { reason: 'not_member' });
         return new ProjectAccessDeniedError(`user ${actor.userId} cannot access project ${projectId}`);
       }
+      if (state.session_state !== 'live') {
+        await record('denied', { reason: 'session_ended' });
+        const code = { revoked: 'REVOKED', expired: 'EXPIRED' } as const;
+        const owner = { userId: actor.userId, projectId };
+        return new EditSessionError(state.session_state === null ? 'INVALID' : code[state.session_state], owner);
+      }
       if (state.held_by_other) {
         await record('denied', { reason: 'in_progress' });
         return new RekeyInProgressError(`project ${projectId} is being rekeyed by another edit session`);
       }
-      const { rows: leased } = await c.query<{ expires_at: Date }>(
-        `UPDATE projects SET rekey_lease_session = $2, rekey_lease_expires_at = now() + make_interval(secs => $3)
-          WHERE id = $1 RETURNING rekey_lease_expires_at AS expires_at`,
+      const { rows: leased } = await c.query<{ expires_at: Date; remaining_sec: string }>(
+        `UPDATE projects
+            SET rekey_lease_session = $2,
+                rekey_lease_expires_at = least(now() + make_interval(secs => $3),
+                                               (SELECT expires_at FROM edit_sessions WHERE id = $2))
+          WHERE id = $1
+          RETURNING rekey_lease_expires_at AS expires_at,
+                    extract(epoch from rekey_lease_expires_at - now()) AS remaining_sec`,
         [projectId, editSessionId, this.#rekeyLeaseSec],
       );
+      const expiresInSec = Math.max(0, Math.floor(Number(leased[0]!.remaining_sec)));
       await record('ok', {
         version: state.active_version,
-        leaseSec: this.#rekeyLeaseSec,
+        leaseSec: expiresInSec,
         rekeyRequired: state.rekey_required,
       });
       return {
         expiresAt: leased[0]!.expires_at.toISOString(),
-        expiresInSec: this.#rekeyLeaseSec,
+        expiresInSec,
         activeVersion: state.active_version!,
       };
     });
@@ -379,11 +397,10 @@ export class ProjectService {
         `UPDATE projects p SET rekey_required = false
                 ${viaSession ? ', rekey_lease_session = NULL, rekey_lease_expires_at = NULL' : ''}
            FROM data_keys dk
-          WHERE p.id = $1 AND dk.project_id = p.id AND dk.status = 'active' AND dk.version = $2
-            AND EXISTS (SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
-                         WHERE m.project_id = p.id AND m.user_id = $3 AND u.disabled_at IS NULL)
+          WHERE p.id = $1 AND dk.project_id = p.id AND dk.status = 'active' AND dk.version = $3
+            AND ${LIVE_MEMBER_SQL}
             AND ${viaSession ? `$4 IN (${LIVE_LEASE_SQL})` : `NOT EXISTS (${LIVE_LEASE_SQL})`}`,
-        viaSession ? [projectId, version, actor.userId, editSessionId] : [projectId, version, actor.userId],
+        viaSession ? [projectId, actor.userId, version, editSessionId] : [projectId, actor.userId, version],
       );
       if (rowCount === 1) {
         await record('ok', { version });
