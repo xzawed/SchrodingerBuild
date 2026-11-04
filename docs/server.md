@@ -51,7 +51,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | 401 | `EDIT_SESSION_INVALID` / `EDIT_SESSION_USER_DISABLED` / `EDIT_SESSION_NOT_MEMBER` / `EDIT_SESSION_REVOKED` / `EDIT_SESSION_EXPIRED` | 편집 세션 토큰 검증 실패. 아래 편집 세션 참고 |
 | 403 | `FORBIDDEN` | 관리자가 아니거나, 프로젝트 멤버가 아님 |
 | 404 | `NOT_FOUND` | 사용자·프로젝트·멤버·키 버전이 없음. 라우트 자체가 없거나 메서드가 맞지 않아도 같은 코드 |
-| 409 | `EMAIL_TAKEN` / `PROJECT_EXISTS` / `USER_DISABLED` / `USE_REINVITE` / `REKEY_STALE` / `KEY_ACTIVE` | 충돌. `USE_REINVITE`는 반대쪽 자격 증명이 없어 OTP·비밀번호 초기화를 할 수 없을 때 |
+| 409 | `EMAIL_TAKEN` / `PROJECT_EXISTS` / `USER_DISABLED` / `USE_REINVITE` / `REKEY_STALE` / `REKEY_IN_PROGRESS` / `REKEY_LEASE_REQUIRED` / `KEY_ACTIVE` | 충돌. `USE_REINVITE`는 반대쪽 자격 증명이 없어 OTP·비밀번호 초기화를 할 수 없을 때. 재암호화 점유는 아래 편집 세션 참고 |
 | 410 | `KEY_DESTROYED` | 요청한 데이터 키 버전이 파기됨 |
 | 413 / 415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | Fastify가 거부한 바디. 예: `application/xml` |
 | 429 | `RATE_LIMITED` | 아래 한도. 링크 페이지는 JSON 대신 HTML |
@@ -118,7 +118,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `GET` | `/projects/:id/keys/active` | `{ version, key }` — `key`는 32바이트의 base64 |
 | `GET` | `/projects/:id/keys/:version` | `{ version, key, status }` — `status`는 `active` 또는 `readonly`. 파기된 버전은 410, 없는 버전은 404 |
 | `POST` | `/projects/:id/build-tokens` | `201 { token, expiresAt }`. 토큰은 1회용, 기본 수명 `BUILD_TOKEN_TTL_SEC` 300초 |
-| `POST` | `/projects/:id/rekey-complete` | 바디 `{ "version": <active 버전> }`, 성공 `204` |
+| `POST` | `/projects/:id/rekey-complete` | 바디 `{ "version": <active 버전> }`, 성공 `204`. 편집 세션이 살아 있는 재암호화 점유를 가지고 있으면 `409 REKEY_IN_PROGRESS` |
 | `POST` | `/build-tokens/redeem` | 인증 헤더 없음. 바디 `{ "token" }`(1–256자). `{ projectId, keys: [{ version, key, status }] }`. `active`와 `readonly`만 포함하고 파기된 버전은 빠진다 |
 
 교환 시점에 발급자가 비활성이거나 멤버가 아니면 `401 BUILD_TOKEN_INVALID`다. 이미 쓴 토큰은 `BUILD_TOKEN_USED`, 만료는 `BUILD_TOKEN_EXPIRED`다.
@@ -133,14 +133,17 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `POST` | `/edit-sessions/current/heartbeat` | `{ status: "active", expiresAt, expiresInSec, activeVersion, rekeyRequired }` |
 | `GET` | `/edit-sessions/current/keys` | `{ dek: { version, key }, nameKey }` — `dek`는 현재 `active` 버전 |
 | `GET` | `/edit-sessions/current/keys/:version` | `{ version, key, status }`. 파기된 버전은 410, 없는 버전은 404 |
-| `POST` | `/edit-sessions/current/rekey-complete` | 바디 `{ "version" }`, 성공 `204`. 오류는 `/projects/:id/rekey-complete`와 같다 |
+| `POST` | `/edit-sessions/current/rekey-lease` | 바디 없음. 재암호화 점유를 얻거나 갱신한다. `{ expiresAt, expiresInSec, activeVersion }`. 다른 세션이 살아 있는 점유를 가지면 `409 REKEY_IN_PROGRESS` |
+| `DELETE` | `/edit-sessions/current/rekey-lease` | `204`. 이 세션의 점유만 푼다. 점유가 없거나 남의 것이어도 `204` |
+| `POST` | `/edit-sessions/current/rekey-complete` | 바디 `{ "version" }`, 성공 `204`이고 점유가 풀린다. 이 세션의 살아 있는 점유가 없으면 `409 REKEY_LEASE_REQUIRED`. 그 밖의 오류는 `/projects/:id/rekey-complete`와 같다 |
 | `DELETE` | `/edit-sessions/current` | `204`. 이 세션만 끝난다. 같은 사용자의 다른 클론 세션은 그대로다 |
 
 - 발급은 비밀번호+OTP 로그인으로 받은 액세스 토큰만 받는다. 로그인 후 `EDIT_SESSION_LOGIN_MAX_AGE_SEC`(기본 300초)가 지났거나 `/auth/refresh`로 받은 토큰이면 `401 REAUTH_REQUIRED`다. 멤버가 아니거나 프로젝트가 없으면 `403 FORBIDDEN`이다.
 - 편집 세션 토큰 검증 순서와 코드: 모르는 토큰·헤더 없음 `EDIT_SESSION_INVALID` → 계정 비활성 `EDIT_SESSION_USER_DISABLED` → 멤버 아님 `EDIT_SESSION_NOT_MEMBER` → 폐기됨 `EDIT_SESSION_REVOKED` → 만료 `EDIT_SESSION_EXPIRED`. 모두 401이다.
 - 비활성화, 관리자 세션 폐기(`sessions/revoke`), 자격 증명 초기화, 초대 재발급, 멤버 제외는 편집 세션도 폐기한다. 멤버 제외는 그 프로젝트의 세션만 폐기하고 `member.remove` 감사 `detail.editSessionsRevoked`에 수를 남긴다. 에디터 확장은 30초마다 상태 확인을 보내도록 설계돼 있어(확장은 아직 없음) 1분 안에 이를 알게 된다.
-- 상태 확인의 `activeVersion`이 가진 버전보다 크면 새 키를 받고, `rekeyRequired`가 `true`면 재암호화한 뒤 `rekey-complete`를 보낸다.
-- 감사: 발급 `edit_session.issue`(ok `{ editSessionId, cloneId, version }`, denied `{ reason }`), 키 반환 `key.fetch`(`detail.via: "edit_session"`), 종료 `edit_session.end`, 토큰 검증 실패 `edit_session.auth`(denied `{ reason, route }`). 정상 상태 확인은 남기지 않는다.
+- 상태 확인의 `activeVersion`이 가진 버전보다 크면 새 키를 받고, `rekeyRequired`가 `true`면 재암호화 점유를 얻고 재암호화한 뒤 `rekey-complete`를 보낸다.
+- 재암호화 점유는 프로젝트마다 하나이고 편집 세션 단위다. 수명은 `REKEY_LEASE_SEC`(기본 1800초)이되 그 편집 세션의 만료 시각을 넘지 않고, 같은 세션이 다시 요청하면 갱신된다. 점유를 얻는 사이 세션이 폐기·만료되면 `401 EDIT_SESSION_REVOKED`/`EDIT_SESSION_EXPIRED`이고 점유는 생기지 않는다. 만료됐거나, 가진 세션이 폐기·만료됐으면 점유가 없는 것으로 본다. `rekeyRequired`가 `false`여도 얻을 수 있다. 키 교체는 점유를 건드리지 않으므로, 점유 중 키가 바뀌면 완료는 `409 REKEY_STALE`이다.
+- 감사: 발급 `edit_session.issue`(ok `{ editSessionId, cloneId, version }`, denied `{ reason }`), 키 반환 `key.fetch`(`detail.via: "edit_session"`), 종료 `edit_session.end`, 토큰 검증 실패 `edit_session.auth`(denied `{ reason, route }`), 점유 `rekey.lease`(ok `{ version, leaseSec, rekeyRequired }` — `leaseSec`은 실제로 준 초, denied `{ reason: not_member | session_ended | in_progress }`), 점유 해제 `rekey.release`(푼 경우만 ok), 완료 `rekey.complete`(denied `reason`에 `no_lease`·`leased` 추가). 정상 상태 확인은 남기지 않는다.
 
 ```sh
 curl -sS -X POST http://127.0.0.1:8080/auth/login \

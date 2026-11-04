@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { AuditService } from '../src/audit/audit-service.js';
 import { withTx } from '../src/db/pool.js';
+import { EditSessionService } from '../src/edit-sessions/edit-session-service.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { KeyService } from '../src/keys/key-service.js';
 import {
@@ -9,6 +10,8 @@ import {
   ProjectAccessDeniedError,
   ProjectNotFoundError,
   ProjectService,
+  RekeyInProgressError,
+  RekeyLeaseRequiredError,
   RekeyStaleError,
 } from '../src/projects/project-service.js';
 import { UserNotFoundError } from '../src/users/user-service.js';
@@ -20,6 +23,7 @@ describe('ProjectService', () => {
   let db: TestDb;
   let keys: KeyService;
   let svc: ProjectService;
+  let sessions: EditSessionService;
 
   beforeEach(async () => {
     db = await createTestDb();
@@ -27,6 +31,7 @@ describe('ProjectService', () => {
     keys = new KeyService(db.pool, new EnvKeyProvider({ id: 'root', key: randomBytes(32) }), audit);
     await keys.verifyOrInit();
     svc = new ProjectService(db.pool, keys, audit);
+    sessions = new EditSessionService(db.pool, { editSessionTtlSec: 86400 });
   });
 
   afterEach(async () => {
@@ -295,6 +300,311 @@ describe('ProjectService', () => {
     }
     throw new Error('no backend started waiting on a lock');
   }
+
+  async function editSession(project: string, user: string): Promise<string> {
+    return (await sessions.issue(user, project, randomUUID())).session.id;
+  }
+
+  async function leaseRow(project: string): Promise<{ session: string | null; expires_at: Date | null }> {
+    const { rows } = await db.pool.query(
+      'SELECT rekey_lease_session AS session, rekey_lease_expires_at AS expires_at FROM projects WHERE id = $1',
+      [project],
+    );
+    return rows[0];
+  }
+
+  async function auditOf(project: string, action: string): Promise<Array<{ result: string; detail: object }>> {
+    const { rows } = await db.pool.query(
+      'SELECT result, detail FROM audit_log WHERE action = $2 AND project_id = $1 ORDER BY id',
+      [project, action],
+    );
+    return rows;
+  }
+
+  const expireLease = (project: string) =>
+    db.pool.query(`UPDATE projects SET rekey_lease_expires_at = now() - interval '1 second' WHERE id = $1`, [project]);
+
+  test('acquireRekeyLease grants the lease with the active version and renews it for the same session', async () => {
+    const { project, user } = await projectNeedingRekey();
+    const a = await editSession(project, user);
+
+    const lease = await svc.acquireRekeyLease(project, a, { userId: user, ip: '127.0.0.1', client: 'extension' });
+
+    expect(lease).toEqual({ expiresAt: expect.any(String), expiresInSec: 1800, activeVersion: 2 });
+    const row = await leaseRow(project);
+    expect(row.session).toBe(a);
+    expect(row.expires_at!.toISOString()).toBe(lease.expiresAt);
+
+    await db.pool.query(`UPDATE projects SET rekey_lease_expires_at = now() + interval '1 minute' WHERE id = $1`, [
+      project,
+    ]);
+    const shortened = (await leaseRow(project)).expires_at!.getTime();
+    const renewed = await svc.acquireRekeyLease(project, a, { userId: user });
+    expect(Date.parse(renewed.expiresAt)).toBeGreaterThan(shortened + 1000 * 1000);
+    expect(await leaseRow(project)).toEqual({ session: a, expires_at: new Date(renewed.expiresAt) });
+
+    const { rows } = await db.pool.query(
+      `SELECT user_id, ip, client FROM audit_log WHERE action = 'rekey.lease' AND project_id = $1 ORDER BY id LIMIT 1`,
+      [project],
+    );
+    expect(rows).toEqual([{ user_id: user, ip: '127.0.0.1', client: 'extension' }]);
+    expect(await auditOf(project, 'rekey.lease')).toEqual([
+      { result: 'ok', detail: { version: 2, leaseSec: 1800, rekeyRequired: true } },
+      { result: 'ok', detail: { version: 2, leaseSec: 1800, rekeyRequired: true } },
+    ]);
+  });
+
+  test('another session cannot take a live lease, but can once it expires or its session is revoked or expired', async () => {
+    const { project, user } = await projectNeedingRekey();
+    const a = await editSession(project, user);
+    const b = await editSession(project, user);
+    await svc.acquireRekeyLease(project, a, { userId: user });
+
+    await expect(svc.acquireRekeyLease(project, b, { userId: user })).rejects.toThrow(RekeyInProgressError);
+    expect((await leaseRow(project)).session).toBe(a);
+
+    await expireLease(project);
+    await svc.acquireRekeyLease(project, b, { userId: user });
+    expect((await leaseRow(project)).session).toBe(b);
+
+    await sessions.end(b);
+    await svc.acquireRekeyLease(project, a, { userId: user });
+    expect((await leaseRow(project)).session).toBe(a);
+
+    const c = await editSession(project, user);
+    await db.pool.query(`UPDATE edit_sessions SET expires_at = now() - interval '1 second' WHERE id = $1`, [a]);
+    await svc.acquireRekeyLease(project, c, { userId: user });
+    expect((await leaseRow(project)).session).toBe(c);
+
+    expect((await auditOf(project, 'rekey.lease')).map((r) => [r.result, r.detail])).toEqual([
+      ['ok', { version: 2, leaseSec: 1800, rekeyRequired: true }],
+      ['denied', { reason: 'in_progress' }],
+      ['ok', { version: 2, leaseSec: 1800, rekeyRequired: true }],
+      ['ok', { version: 2, leaseSec: 1800, rekeyRequired: true }],
+      ['ok', { version: 2, leaseSec: 1800, rekeyRequired: true }],
+    ]);
+  });
+
+  test('acquireRekeyLease works without rekeyRequired and denies disabled or removed members first', async () => {
+    const project = await svc.create('p');
+    const [user, disabled, removed] = [await insertUser(), await insertUser(), await insertUser()];
+    for (const u of [user, disabled, removed]) await svc.addMember(project, u);
+    const [a, d, r] = [
+      await editSession(project, user),
+      await editSession(project, disabled),
+      await editSession(project, removed),
+    ];
+
+    expect(await svc.acquireRekeyLease(project, a, { userId: user })).toMatchObject({ activeVersion: 1 });
+
+    await db.pool.query('UPDATE users SET disabled_at = now() WHERE id = $1', [disabled]);
+    await expect(svc.acquireRekeyLease(project, d, { userId: disabled })).rejects.toThrow(ProjectAccessDeniedError);
+    await svc.removeMember(project, removed);
+    await expect(svc.acquireRekeyLease(project, r, { userId: removed })).rejects.toThrow(ProjectAccessDeniedError);
+    await expect(svc.acquireRekeyLease(randomUUID(), a, { userId: user })).rejects.toThrow(ProjectAccessDeniedError);
+
+    expect((await leaseRow(project)).session).toBe(a);
+    expect(await auditOf(project, 'rekey.lease')).toEqual([
+      { result: 'ok', detail: { version: 1, leaseSec: 1800, rekeyRequired: false } },
+      { result: 'denied', detail: { reason: 'not_member' } },
+      { result: 'denied', detail: { reason: 'not_member' } },
+    ]);
+  });
+
+  test('acquireRekeyLease refuses a session revoked or expired after the route checked it', async () => {
+    const { project, user } = await projectNeedingRekey();
+    const [revoked, expired] = [await editSession(project, user), await editSession(project, user)];
+    await db.pool.query(
+      `UPDATE edit_sessions SET revoked_at = now(), revoke_reason = 'sessions_revoked' WHERE id = $1`,
+      [revoked],
+    );
+    await db.pool.query(`UPDATE edit_sessions SET expires_at = now() - interval '1 second' WHERE id = $1`, [expired]);
+
+    await expect(svc.acquireRekeyLease(project, revoked, { userId: user })).rejects.toMatchObject({
+      name: 'EditSessionError',
+      code: 'REVOKED',
+    });
+    await expect(svc.acquireRekeyLease(project, expired, { userId: user })).rejects.toMatchObject({
+      name: 'EditSessionError',
+      code: 'EXPIRED',
+    });
+
+    expect(await leaseRow(project)).toEqual({ session: null, expires_at: null });
+    expect(await auditOf(project, 'rekey.lease')).toEqual([
+      { result: 'denied', detail: { reason: 'session_ended' } },
+      { result: 'denied', detail: { reason: 'session_ended' } },
+    ]);
+    await svc.acquireRekeyLease(project, await editSession(project, user), { userId: user });
+  });
+
+  test('the lease never outlives the session that holds it', async () => {
+    const { project, user } = await projectNeedingRekey();
+    const a = await editSession(project, user);
+    await db.pool.query(`UPDATE edit_sessions SET expires_at = now() + interval '10 minutes' WHERE id = $1`, [a]);
+    const { rows } = await db.pool.query<{ expires_at: Date }>('SELECT expires_at FROM edit_sessions WHERE id = $1', [a]);
+
+    const lease = await svc.acquireRekeyLease(project, a, { userId: user });
+
+    expect(lease.expiresAt).toBe(rows[0]!.expires_at.toISOString());
+    expect(lease.expiresInSec).toBeGreaterThan(590);
+    expect(lease.expiresInSec).toBeLessThanOrEqual(600);
+    expect((await leaseRow(project)).expires_at).toEqual(rows[0]!.expires_at);
+    expect(await auditOf(project, 'rekey.lease')).toEqual([
+      { result: 'ok', detail: { version: 2, leaseSec: lease.expiresInSec, rekeyRequired: true } },
+    ]);
+  });
+
+  test('completeRekey checks the lease before the version', async () => {
+    const { project, user } = await projectNeedingRekey();
+    const [a, b] = [await editSession(project, user), await editSession(project, user)];
+
+    await expect(svc.completeRekey(project, 1, { userId: user }, { editSessionId: a })).rejects.toThrow(
+      RekeyLeaseRequiredError,
+    );
+    await svc.acquireRekeyLease(project, b, { userId: user });
+    await expect(svc.completeRekey(project, 1, { userId: user })).rejects.toThrow(RekeyInProgressError);
+
+    expect(await svc.get(project)).toMatchObject({ rekeyRequired: true });
+    expect((await rekeyAudit(project)).map((r) => r.detail)).toEqual([
+      { version: 1, reason: 'no_lease' },
+      { version: 1, reason: 'leased' },
+    ]);
+  });
+
+  test('the lease length comes from rekeyLeaseSec', async () => {
+    const short = new ProjectService(db.pool, keys, new AuditService(db.pool), { rekeyLeaseSec: 60 });
+    const project = await short.create('p');
+    const user = await insertUser();
+    await short.addMember(project, user);
+    const lease = await short.acquireRekeyLease(project, await editSession(project, user), { userId: user });
+    expect(lease.expiresInSec).toBe(60);
+    expect(await auditOf(project, 'rekey.lease')).toEqual([
+      { result: 'ok', detail: { version: 1, leaseSec: 60, rekeyRequired: false } },
+    ]);
+  });
+
+  test("completeRekey through an edit session needs that session's live lease and clears it", async () => {
+    const { project, user } = await projectNeedingRekey();
+    const a = await editSession(project, user);
+    const b = await editSession(project, user);
+    const viaA = { editSessionId: a };
+
+    await expect(svc.completeRekey(project, 2, { userId: user }, viaA)).rejects.toThrow(RekeyLeaseRequiredError);
+    await svc.acquireRekeyLease(project, b, { userId: user });
+    await expect(svc.completeRekey(project, 2, { userId: user }, viaA)).rejects.toThrow(RekeyLeaseRequiredError);
+    await expireLease(project);
+    await expect(svc.completeRekey(project, 2, { userId: user }, { editSessionId: b })).rejects.toThrow(
+      RekeyLeaseRequiredError,
+    );
+    expect(await svc.get(project)).toMatchObject({ rekeyRequired: true });
+
+    await svc.acquireRekeyLease(project, a, { userId: user });
+    await expect(svc.completeRekey(project, 1, { userId: user }, viaA)).rejects.toThrow(RekeyStaleError);
+    expect((await leaseRow(project)).session).toBe(a);
+    await svc.completeRekey(project, 2, { userId: user }, viaA);
+
+    expect(await svc.get(project)).toMatchObject({ rekeyRequired: false, activeVersion: 2 });
+    expect(await leaseRow(project)).toEqual({ session: null, expires_at: null });
+    expect(await rekeyAudit(project)).toEqual([
+      { user_id: user, result: 'denied', detail: { version: 2, reason: 'no_lease' } },
+      { user_id: user, result: 'denied', detail: { version: 2, reason: 'no_lease' } },
+      { user_id: user, result: 'denied', detail: { version: 2, reason: 'no_lease' } },
+      { user_id: user, result: 'denied', detail: { version: 1, activeVersion: 2, reason: 'stale' } },
+      { user_id: user, result: 'ok', detail: { version: 2 } },
+    ]);
+  });
+
+  test('completeRekey through a revoked session is refused even if its lease has not expired', async () => {
+    const { project, user } = await projectNeedingRekey();
+    const a = await editSession(project, user);
+    await svc.acquireRekeyLease(project, a, { userId: user });
+    await sessions.end(a);
+    await expect(svc.completeRekey(project, 2, { userId: user }, { editSessionId: a })).rejects.toThrow(
+      RekeyLeaseRequiredError,
+    );
+    expect(await svc.get(project)).toMatchObject({ rekeyRequired: true });
+  });
+
+  test('completeRekey checks membership before the lease', async () => {
+    const { project, user } = await projectNeedingRekey();
+    const a = await editSession(project, user);
+    await svc.acquireRekeyLease(project, a, { userId: user });
+    const outsider = await insertUser();
+    await expect(svc.completeRekey(project, 2, { userId: outsider })).rejects.toThrow(ProjectAccessDeniedError);
+    await expect(svc.completeRekey(project, 2, { userId: outsider }, { editSessionId: a })).rejects.toThrow(
+      ProjectAccessDeniedError,
+    );
+    expect((await rekeyAudit(project)).map((r) => r.detail)).toEqual([
+      { version: 2, reason: 'not_member' },
+      { version: 2, reason: 'not_member' },
+    ]);
+  });
+
+  test('user-path completeRekey is refused while a live lease exists and proceeds once it expired', async () => {
+    const { project, user } = await projectNeedingRekey();
+    await svc.acquireRekeyLease(project, await editSession(project, user), { userId: user });
+
+    await expect(svc.completeRekey(project, 2, { userId: user })).rejects.toThrow(RekeyInProgressError);
+    expect(await svc.get(project)).toMatchObject({ rekeyRequired: true });
+
+    await expireLease(project);
+    await svc.completeRekey(project, 2, { userId: user });
+    expect(await svc.get(project)).toMatchObject({ rekeyRequired: false });
+    expect(await rekeyAudit(project)).toEqual([
+      { user_id: user, result: 'denied', detail: { version: 2, reason: 'leased' } },
+      { user_id: user, result: 'ok', detail: { version: 2 } },
+    ]);
+  });
+
+  test('releaseRekeyLease clears only the caller session lease', async () => {
+    const { project, user } = await projectNeedingRekey();
+    const a = await editSession(project, user);
+    const b = await editSession(project, user);
+    await svc.acquireRekeyLease(project, a, { userId: user });
+
+    await svc.releaseRekeyLease(project, b, { userId: user });
+    expect((await leaseRow(project)).session).toBe(a);
+    expect(await auditOf(project, 'rekey.release')).toEqual([]);
+
+    await svc.releaseRekeyLease(project, a, { userId: user });
+    expect(await leaseRow(project)).toEqual({ session: null, expires_at: null });
+    await svc.releaseRekeyLease(project, a, { userId: user });
+    expect(await auditOf(project, 'rekey.release')).toEqual([{ result: 'ok', detail: {} }]);
+
+    await svc.acquireRekeyLease(project, b, { userId: user });
+    expect((await leaseRow(project)).session).toBe(b);
+  });
+
+  async function acquireDuringRemoval(removed: 'self' | 'other'): Promise<unknown> {
+    const project = await svc.create(`p-${removed}`);
+    const [user, other] = [await insertUser(), await insertUser()];
+    await svc.addMember(project, user);
+    await svc.addMember(project, other);
+    const a = await editSession(project, user);
+
+    const removal = await db.pool.connect();
+    try {
+      await removal.query('BEGIN');
+      await removal.query('DELETE FROM project_members WHERE project_id = $1 AND user_id = $2', [
+        project,
+        removed === 'self' ? user : other,
+      ]);
+      await keys.createProjectKey(project, removal);
+      await removal.query('UPDATE projects SET rekey_required = true WHERE id = $1', [project]);
+
+      const pending = svc.acquireRekeyLease(project, a, { userId: user }).catch((err: unknown) => err);
+      await waitForLockWaiters(1);
+      await removal.query('COMMIT');
+      return await pending;
+    } finally {
+      removal.release();
+    }
+  }
+
+  test('acquireRekeyLease waiting on a concurrent removal sees the removal once it commits', async () => {
+    expect(await acquireDuringRemoval('self')).toBeInstanceOf(ProjectAccessDeniedError);
+    expect(await acquireDuringRemoval('other')).toMatchObject({ activeVersion: 2, expiresInSec: 1800 });
+  });
 
   test('canAccessKeys requires membership and an active user', async () => {
     const project = await svc.create('p');

@@ -105,6 +105,25 @@ describe('edit-client against the real server', () => {
     }
   });
 
+  test('rekey lease → complete over real HTTP clears rekeyRequired', async () => {
+    const f = await setup();
+    const { issued } = await loginAndIssue(f);
+    const other = await f.t.createUser('developer');
+    await f.t.deps.projectService.addMember(f.projectId, other.id);
+    await f.t.deps.projectService.removeMember(f.projectId, other.id);
+
+    const noLease = await f.client.completeRekey(issued.token, 2).catch((e: unknown) => e);
+    expect(noLease).toBeInstanceOf(ApiError);
+    expect(noLease).toMatchObject({ status: 409, code: 'REKEY_LEASE_REQUIRED' });
+
+    const lease = await f.client.acquireRekeyLease(issued.token);
+    expect(lease.activeVersion).toBe(2);
+    expect(lease.expiresInSec).toBeGreaterThan(0);
+    await f.client.completeRekey(issued.token, 2);
+    expect(await f.client.heartbeat(issued.token)).toMatchObject({ activeVersion: 2, rekeyRequired: false });
+    await f.client.releaseRekeyLease(issued.token);
+  });
+
   test('keyVersion of an unknown version is ApiError 404', async () => {
     const f = await setup();
     const { issued } = await loginAndIssue(f);

@@ -42,6 +42,12 @@ export interface HeartbeatStatus {
   rekeyRequired: boolean;
 }
 
+export interface RekeyLease {
+  expiresAt: string;
+  expiresInSec: number;
+  activeVersion: number;
+}
+
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const KEY_BYTES = 32;
@@ -153,6 +159,38 @@ export class ServerClient {
     });
     if (!isCount(body.version) || !isString(body.status)) throw bad();
     return { version: body.version, key: decodeKey(body.key, bad), status: body.status };
+  }
+
+  async acquireRekeyLease(token: string): Promise<RekeyLease> {
+    const { body, bad } = await this.#request({
+      name: 'acquireRekeyLease',
+      method: 'POST',
+      path: '/edit-sessions/current/rekey-lease',
+      bearer: token,
+    });
+    const { expiresAt, expiresInSec, activeVersion } = body;
+    if (!isString(expiresAt) || !isCount(expiresInSec) || !isCount(activeVersion)) throw bad();
+    return { expiresAt, expiresInSec, activeVersion };
+  }
+
+  async releaseRekeyLease(token: string): Promise<void> {
+    await this.#request({
+      name: 'releaseRekeyLease',
+      method: 'DELETE',
+      path: '/edit-sessions/current/rekey-lease',
+      bearer: token,
+    });
+  }
+
+  async completeRekey(token: string, version: number): Promise<void> {
+    if (!Number.isInteger(version) || version < 1) throw new RangeError('key version must be a positive integer');
+    await this.#request({
+      name: 'completeRekey',
+      method: 'POST',
+      path: '/edit-sessions/current/rekey-complete',
+      bearer: token,
+      body: { version },
+    });
   }
 
   async endEditSession(token: string): Promise<void> {
