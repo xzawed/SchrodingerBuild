@@ -1,6 +1,6 @@
-# M2-B1 끝까지 도는 실측 (Task 6)
+# M2-B1·M2-B2 끝까지 도는 실측 (Task 6)
 
-온프레미스 compose 위에서 `sbuild-ui` 개발 빌드를 격리 프로필로 띄우고, 개발 하네스가 단계 큐를 실행해 결과를 JSONL로 남긴다. 계획: `docs/superpowers/plans/2026-11-01-m2b1-extension-sync-dev-container.md` Task 6.
+온프레미스 compose 위에서 `sbuild-ui` 개발 빌드를 격리 프로필로 띄우고, 개발 하네스가 단계 큐를 실행해 결과를 JSONL로 남긴다. 계획: `docs/superpowers/plans/2026-11-01-m2b1-extension-sync-dev-container.md` Task 6, `docs/superpowers/plans/2026-11-03-m2b2-drafts-ignored-config.md` Task 6.
 
 ## 준비
 
@@ -42,6 +42,12 @@
    Start-Process 'C:\cursor\Cursor.exe' -ArgumentList "--user-data-dir `"$p-ud`" --extensions-dir `"$p-ext`" `"$clone`""
    ```
 
+   - 첫 실행 전에 격리 프로필의 `User/settings.json`(`"$p-ud\User\settings.json"`)에 `"update.mode": "none"`을 넣는다. M2-B2 Task 5 실측 때 격리 인스턴스가 시작한 Cursor 백그라운드 업데이트로 창이 Agents 창으로 바뀌었고, `User/globalStorage/storage.json`에 `windowsState.lastActiveWindow.uiState.glassMode: true`가 남았다. 그렇게 되었으면 격리 인스턴스를 닫고 그 값을 `false`로 고친다.
+
+     ```json
+     { "update.mode": "none" }
+     ```
+
    - 새 프로필에는 Dev Containers 확장이 없다. 없으면 편집 시작이 `containersExtensionMissing`으로 멈춘다. VS Code는 `ms-vscode-remote.remote-containers`를 설치한다.
    - 격리 인스턴스가 이미 떠 있으면 새 실행은 그 인스턴스로 넘어가고 환경변수는 이전 값 그대로다. 측정마다 격리 창을 닫고 다시 띄운다.
 
@@ -53,9 +59,14 @@
    node scripts/e2e/onprem.mjs env EDIT_SESSION_TTL_SEC=180      # M5a: .env를 고치고 서버를 다시 만든다
    node scripts/e2e/onprem.mjs admin disable dev1                # M5b: 응답 시각(at=ms)을 찍는다
    node scripts/e2e/onprem.mjs admin enable dev1
+   node scripts/e2e/onprem.mjs admin remove-member dev1          # M2-B2 N2: 멤버 제거(편집 세션 폐기 + 키 교체), newVersion을 찍는다
+   node scripts/e2e/onprem.mjs admin add-member dev1             # 다시 멤버로 넣는다
    docker compose -p sbuild-e2e stop server                      # M5c
    docker compose -p sbuild-e2e start server
    ```
+
+   - `admin` 명령은 모두 상태 코드와 응답을 받은 시각(`at=ms`)을 찍는다.
+   - `remove-member`는 `DELETE /admin/projects/:id/members/:userId`, `add-member`는 `POST /admin/projects/:id/members`(본문 `{ userId }`)다. 프로젝트 ID와 사용자 ID는 `accounts.json`에서 읽는다.
 
 ## 단계 큐
 
@@ -79,11 +90,49 @@
   }
   ```
 
+  - `profile`의 `dir`: `logs`, `User/globalStorage`, `User/workspaceStorage`, `Backups`.
   - `values`: `canary`는 `canaryWrite`가 `SecretStorage`에 둔 이름과 내용, `session`은 이 컨테이너 창의 편집 세션 토큰과 그 토큰으로 다시 받은 키(활성 버전, 이름 키, 이전 버전 최대 5개)다. 키는 검색이 끝나면 지운다.
   - 형식: 원문 바이트, base64, base64url, hex(소문자·대문자)를 각각 UTF-8과 UTF-16LE로 찾는다. canary는 문자열의 UTF-8과 UTF-16LE다.
-  - `git`은 폴더의 모든 파일(원시 바이트)과 `git cat-file --batch-all-objects --batch` 출력을 검색한다. `profile`은 격리 프로필의 `logs`, `User/globalStorage`, `User/workspaceStorage`다. `command`의 `{container}`는 이 창의 컨테이너 이름으로 바뀐다.
+  - `git`은 폴더의 모든 파일(원시 바이트)과 `git cat-file --batch-all-objects --batch` 출력을 검색한다. `profile`은 격리 프로필 아래의 그 폴더다. `command`의 `{container}`는 이 창의 컨테이너 이름으로 바뀐다.
   - 압축 파일(zip, gz 등) 안은 검색하지 않는다.
   - 로그에는 대상 이름(`label`), 바이트 수, 파일 수, 분류별 건수(`canary`·`token`·`key`)만 남는다. 경로, 명령, 값은 남지 않는다.
+
+### M2-B2 단계
+
+canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 않는다. canary를 다루는 단계는 참·거짓과 개수만 남긴다.
+
+| 단계 | 하는 일 | 로그에 남는 것 |
+|---|---|---|
+| `canaryWrite {dir?}` | `dir`(작업 공간 상대 경로) 아래, 없으면 작업 공간 루트에 canary 이름·내용 파일을 쓴다. `SecretStorage`에 canary가 있으면 그 값을 다시 쓴다(실행 하나에 canary 하나). | `reused` |
+| `editCanary {path}` | 그 파일의 버퍼를 canary 내용으로 바꾸고 저장하지 않는다. | `applied`, `dirty` |
+| `openUntitled {content}` 또는 `{canary: true}` | 둘 중 하나만. `canary`면 canary 내용으로 제목 없는 편집기를 연다. | `untitled`, `dirty` |
+| `docState {path, matchCanary?: true}` | `matchCanary`면 해시 대신 버퍼·디스크가 canary 내용과 같은지만 본다. canary 내용이 들어간 버퍼는 반드시 이 형식으로 본다. | `open`, `dirty`, `bufferMatchesCanary`, `diskMatchesCanary` |
+| `conflictCopies {path, kind?, matchCanary?: true}` | `kind`는 `conflict`(기본, `<이름>.sbuild-conflict-*`) 또는 `draft`(`<이름>.sbuild-draft-*`). `matchCanary`면 해시 대신 canary와 같은 사본 수. | `kind`, `copies`, `hashes` 또는 `matchingCanary` |
+| `endNow {reason}` | 컨테이너 창에서 `expired`·`revoked`·`unreachable` 이유로 바로 세션을 끝낸다(창이 바뀌는 단계). | `reason` |
+| `hostFiles {dir}` | `drafts`·`ignored`: 이 클론의 호스트 데이터 폴더(`%LOCALAPPDATA%\SchrodingerBuild\<dir>\<프로젝트>\<클론>`)의 파일 수와 헤더 DEK 버전별 개수. 두 창 모두에서 쓴다. | `files`, `byVersion`, `unparsed`, `nonFiles`, `otherProject`, `exists` |
+| `repoVersion {path}` | 컨테이너 창: 그 평문 경로의 호스트 저장소 파일 헤더 DEK 버전. 이 창의 토큰으로 받은 이름 키로 경로를 암호화해 찾고, 키는 바로 지운다. | `dekVersion`, `activeVersion`, `projectMatches` |
+| `untitledCount` | 열린 제목 없는 탭 수. | `untitledTabs`, `untitledDocs` |
+| 조건 `fileMatchesCanary {path}` | `waitFor`에서 그 파일 내용이 canary 내용과 같을 때까지 기다린다. | `condition`, `polls` |
+
+- `openUntitled {canary: true}`, `editCanary`, `matchCanary`, `fileMatchesCanary`는 `SecretStorage`에 canary가 없으면 `NoCanary`로 실패한다. 각 큐의 첫 컨테이너 창 단계로 `canaryWrite`를 둔다.
+- `probe`의 `wsPing`에 `ignoredSkipped`(이번 세션에 보관하지 않은 무시 파일 수)가 더해졌다.
+- `endNow`는 개발 빌드에만 있는 훅(`devEndSession`)을 쓴다. 기본 빌드의 `dist/extension.cjs`에는 `devEndSession`이 0건이어야 한다. 바로 앞 단계의 편집이 자동 저장되기 전에 세션을 끝내므로, `editUnsaved` 직후에 두면 "원래 파일에 되살림"을 결정적으로 잴 수 있다.
+
+### M2-B2 측정 준비
+
+- `Backups` 사본: 강제 종료 뒤 에디터를 다시 띄우기 전에 격리 프로필의 `Backups` 폴더를 `%TEMP%\sbuild-e2e\backups-snapshot\<측정 ID>`로 그대로 복사한다. 다시 띄우면 hot exit 복원이 `Backups`를 바꿀 수 있다. 복사 스크립트는 임시로 쓰고 커밋하지 않는다. 파일을 열어 보지 않고 복사만 한다. 검색은 하네스 `secretScan`의 `path` 대상으로 한다.
+- 측정용 이미지(측정 뒤 지운다). `<ui 버전>`은 `sbuild-ui` 버전이다.
+
+  | 이미지 | Dockerfile | 기대 |
+  |---|---|---|
+  | `sbuild-e2e-custom:1` | `FROM sbuild-dev-go:<ui 버전>` + `RUN true` | 시작. 라벨 상속, 이미지 ID로 실행 |
+  | `sbuild-e2e-ep:1` | `FROM sbuild-dev-go:<ui 버전>` + `ENTRYPOINT ["sleep", "infinity"]` | 시작. 고정 진입점이 덮는다 |
+  | `sbuild-e2e-vol:1` | `FROM sbuild-dev-go:<ui 버전>` + `VOLUME /data` | `customImageRejected` |
+  | `sbuild-e2e-env:1` | `FROM sbuild-dev-go:<ui 버전>` + `ENV SBUILD_ALIVE_TIMEOUT_SEC=999999` | `customImageRejected` |
+  | 라벨 없는 이미지 | 로컬에 있는 `golang:1.24-bookworm`. 없으면 새로 받지 말고 `FROM scratch`로 만든 `sbuild-e2e-nolabel:1` | `customImageRejected` |
+
+- `schrodinger.yml`의 `ignoredVault.exclude`와 `devImage`는 편집 시작 때 읽는다. 바꾼 세션에서는 적용되지 않으므로 `stopEditing` 뒤 다음 세션에서 잰다.
+- UI 로그에 측정용 이미지 이름과 yml 내용이 없는지는 출력 채널 로그 파일에서 이미지 이름 문자열로 찾는다. 측정용 이름이라 canary 규칙 대상이 아니다.
 
 ## 알려진 제약
 
@@ -105,4 +154,5 @@ git status --short --ignored         # 남은 것이 없는지 확인
 
 - 프로필을 지우기 전에 하네스 `cleanup` 단계로 `SecretStorage`의 canary를 먼저 지운다.
 - 측정이 남긴 `sbuild-*` 컨테이너는 편집 종료로 사라진다. 남았으면 `docker rm -f <이름>`으로 지운다.
+- M2-B2: `Backups` 사본(`%TEMP%\sbuild-e2e` 아래라 위 명령으로 함께 지워진다), 측정용 이미지(`sbuild-e2e-*`), 측정이 만든 호스트 데이터 폴더 `%LOCALAPPDATA%\SchrodingerBuild\{drafts,ignored}\<측정 프로젝트 ID>`를 지운다. 데이터 폴더는 절대 경로로, 측정 프로젝트 ID 아래만 지운다.
 - `sbuild-<kind>-bin`·`sbuild-<kind>-ext` 볼륨은 실제 사용과 겹칠 수 있으므로 측정 정리에서 지우지 않는다.

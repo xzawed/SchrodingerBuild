@@ -1,4 +1,5 @@
 // Dev harness step queue: parsing, validation and scripted prompt answers. Dev build only; no vscode.
+import type { PingResult } from '@sbuild/ext-protocol';
 import { isEndSessionReason } from './notices.js';
 import { BUTTONS, INPUT_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId } from './prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from './state-keys.js';
@@ -26,11 +27,13 @@ export type Condition =
   | { kind: 'wsEngineRunning' }
   | { kind: 'command'; id: string }
   /** A container workspace file whose content has this SHA-256 (hex). */
-  | { kind: 'fileSha256'; path: string; sha256: string };
+  | { kind: 'fileSha256'; path: string; sha256: string }
+  /** A container workspace file whose content is the canary content. */
+  | { kind: 'fileMatchesCanary'; path: string };
 
 /** `canary`: the SecretStorage canary. `session`: this container window's edit session token and its keys. */
 export type ScanValue = 'canary' | 'session';
-export const PROFILE_DIRS = ['logs', 'User/globalStorage', 'User/workspaceStorage'] as const;
+export const PROFILE_DIRS = ['logs', 'User/globalStorage', 'User/workspaceStorage', 'Backups'] as const;
 export type ProfileDir = (typeof PROFILE_DIRS)[number];
 /**
  * Labels are logged; paths, argv and cwd are not. In `command` argv, `{container}` becomes this
@@ -64,13 +67,23 @@ export type Step = Common &
     | { step: 'deleteFile'; path: string; recursive?: boolean }
     | { step: 'mkdir'; path: string }
     | { step: 'openUntitled'; content: string }
+    /** An untitled editor with the canary content. */
+    | { step: 'openUntitled'; canary: true }
     /** Replaces a workspace file's editor text without saving (the editor stays dirty until auto save). */
     | { step: 'editUnsaved'; path: string; content: string }
-    /** Editor and disk state of a workspace file: open, dirty, SHA-256 of the editor text and of the file. */
-    | { step: 'docState'; path: string }
+    /** `editUnsaved` with the canary content. */
+    | { step: 'editCanary'; path: string }
+    /**
+     * Editor and disk state of a workspace file: open, dirty, SHA-256 of the editor text and of the file.
+     * With `matchCanary`, only whether each equals the canary content (no hashes).
+     */
+    | { step: 'docState'; path: string; matchCanary?: true }
     | { step: 'hashWorkspace'; paths: string[] }
-    /** Counts `<path>.sbuild-conflict-*` copies next to `path` and hashes their contents. */
-    | { step: 'conflictCopies'; path: string }
+    /**
+     * Counts `<path>.sbuild-<kind>-*` copies next to `path` (kind defaults to `conflict`) and hashes their
+     * contents; with `matchCanary`, only how many equal the canary content.
+     */
+    | { step: 'conflictCopies'; path: string; kind?: CopyKind; matchCanary?: true }
     | {
         step: 'languageCheck';
         path: string;
@@ -80,7 +93,15 @@ export type Step = Common &
         tries?: number;
         intervalMs?: number;
       }
-    | { step: 'canaryWrite' }
+    /** Writes the canary file (under `dir`); reuses the stored canary, so one run has one canary. */
+    | { step: 'canaryWrite'; dir?: string }
+    /** Ends this container window's session as if for `reason`. */
+    | { step: 'endNow'; reason: DevEndReason }
+    /** File count and counts per header DEK version in this clone's host data folder. */
+    | { step: 'hostFiles'; dir: HostDataDir }
+    /** Header DEK version of the repository file of a plaintext path (container window). */
+    | { step: 'repoVersion'; path: string }
+    | { step: 'untitledCount' }
     | { step: 'cleanup' }
     | { step: 'secretScan'; values: ScanValue[]; targets: ScanTarget[]; timeoutMs?: number }
     | { step: 'probe' }
@@ -88,6 +109,18 @@ export type Step = Common &
     | { step: 'waitFor'; condition: Condition; timeoutMs: number; pollMs?: number }
   );
 export type StepName = Step['step'];
+
+export const COPY_KINDS = ['conflict', 'draft'] as const;
+export type CopyKind = (typeof COPY_KINDS)[number];
+export const DEV_END_REASONS = ['expired', 'revoked', 'unreachable'] as const;
+export type DevEndReason = (typeof DEV_END_REASONS)[number];
+export const HOST_DATA_DIRS = ['drafts', 'ignored'] as const;
+export type HostDataDir = (typeof HOST_DATA_DIRS)[number];
+
+const oneOf =
+  <T extends string>(values: readonly T[]) =>
+  (v: string): v is T =>
+    (values as readonly string[]).includes(v);
 
 export interface Queue {
   runId: string;
@@ -150,6 +183,13 @@ function optInt(o: Obj, k: string, at: string, min: number, max: number): number
 function optBool(o: Obj, k: string, at: string): boolean | undefined {
   const v = o[k];
   if (v !== undefined && typeof v !== 'boolean') throw new QueueError(`${at}.${k}`);
+  return v;
+}
+
+/** A flag that is either absent or exactly `true`. */
+function optTrue(o: Obj, k: string, at: string): true | undefined {
+  const v = o[k];
+  if (v !== undefined && v !== true) throw new QueueError(`${at}.${k}`);
   return v;
 }
 
@@ -220,6 +260,9 @@ function condition(v: unknown, at: string): Condition {
     case 'fileSha256':
       allowKeys(v, at, ['kind', 'path', 'sha256']);
       return { kind: 'fileSha256', path: str(v, 'path', at, isSafeRelPath), sha256: str(v, 'sha256', at, (x) => /^[0-9a-f]{64}$/.test(x)) };
+    case 'fileMatchesCanary':
+      allowKeys(v, at, ['kind', 'path']);
+      return { kind: 'fileMatchesCanary', path: str(v, 'path', at, isSafeRelPath) };
     default:
       throw new QueueError(`${at}.kind`);
   }
@@ -334,13 +377,38 @@ function parseStep(v: unknown, at: string): Step {
       keys('path', 'recursive');
       return drop({ ...common, step: 'deleteFile', path: str(v, 'path', at, isSafeRelPath), recursive: optBool(v, 'recursive', at) });
     case 'mkdir':
-    case 'conflictCopies':
-    case 'docState':
+    case 'editCanary':
+    case 'repoVersion':
       keys('path');
       return { ...common, step: v.step, path: str(v, 'path', at, isSafeRelPath) };
+    case 'docState':
+      keys('path', 'matchCanary');
+      return drop({ ...common, step: 'docState', path: str(v, 'path', at, isSafeRelPath), matchCanary: optTrue(v, 'matchCanary', at) });
+    case 'conflictCopies':
+      keys('path', 'kind', 'matchCanary');
+      return drop({
+        ...common,
+        step: 'conflictCopies',
+        path: str(v, 'path', at, isSafeRelPath),
+        kind: optStr(v, 'kind', at, oneOf(COPY_KINDS)) as CopyKind | undefined,
+        matchCanary: optTrue(v, 'matchCanary', at),
+      });
     case 'openUntitled':
-      keys('content');
+      keys('content', 'canary');
+      if (v.canary !== undefined) {
+        if (v.canary !== true || v.content !== undefined) throw new QueueError(`${at}.canary`);
+        return { ...common, step: 'openUntitled', canary: true };
+      }
       return { ...common, step: 'openUntitled', content: str(v, 'content', at, (x) => x.length <= MAX_CONTENT) };
+    case 'canaryWrite':
+      keys('dir');
+      return drop({ ...common, step: 'canaryWrite', dir: optStr(v, 'dir', at, isSafeRelPath) });
+    case 'endNow':
+      keys('reason');
+      return { ...common, step: 'endNow', reason: str(v, 'reason', at, oneOf(DEV_END_REASONS)) as DevEndReason };
+    case 'hostFiles':
+      keys('dir');
+      return { ...common, step: 'hostFiles', dir: str(v, 'dir', at, oneOf(HOST_DATA_DIRS)) as HostDataDir };
     case 'hashWorkspace': {
       keys('paths');
       const paths = v.paths;
@@ -364,7 +432,7 @@ function parseStep(v: unknown, at: string): Step {
     case 'secretScan':
       keys('values', 'targets', 'timeoutMs');
       return { ...common, step: 'secretScan', ...scanStep(v, at) };
-    case 'canaryWrite':
+    case 'untitledCount':
     case 'cleanup':
     case 'probe':
     case 'stateCheck':
@@ -486,4 +554,39 @@ export function countStateFamilies(keys: readonly string[]): Record<StateFamily,
 /** Notice values are end reasons; anything else is reported as `other`. */
 export function noticeReasonValue(value: unknown): string {
   return isEndSessionReason(value) ? value : 'other';
+}
+
+// ---- step results ------------------------------------------------------------------------------
+
+export function summarizePing(r: PingResult | undefined): Record<string, unknown> {
+  if (r === undefined || typeof r !== 'object') return { answered: false };
+  const count = (v: unknown) => (typeof v === 'number' ? v : 'n/a');
+  return {
+    answered: true,
+    pendingVersions: Array.isArray(r.pendingVersions) ? r.pendingVersions.length : 'n/a',
+    issues: count(r.issues),
+    engineStopped: typeof r.engineStopped === 'boolean' ? r.engineStopped : 'n/a',
+    ignoredSkipped: count(r.ignoredSkipped),
+  };
+}
+
+/** One entry per file: its header DEK version, or undefined when the header does not parse. */
+export function countHostFiles(versions: ReadonlyArray<number | undefined>): {
+  files: number;
+  unparsed: number;
+  byVersion: Array<{ version: number; files: number }>;
+} {
+  const per = new Map<number, number>();
+  let unparsed = 0;
+  for (const v of versions) {
+    if (v === undefined) unparsed += 1;
+    else per.set(v, (per.get(v) ?? 0) + 1);
+  }
+  const byVersion = [...per].sort(([a], [b]) => a - b).map(([version, files]) => ({ version, files }));
+  return { files: versions.length, unparsed, byVersion };
+}
+
+/** `entry` is a `<name>.sbuild-<kind>-*` copy of the file `name` in the same folder. */
+export function isCopyOf(name: string, entry: string, kind: CopyKind): boolean {
+  return entry.startsWith(`${name}.sbuild-${kind}-`);
 }

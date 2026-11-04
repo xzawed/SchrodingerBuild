@@ -117,6 +117,7 @@ pnpm test
 
 - [전체 설계](docs/superpowers/specs/2026-10-26-schrodinger-build-design.md): 목표, 위협 모델, 키 계층, 파일 형식
 - [에디터 연동 설계](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md)와 [에디터 확장 사용법](docs/extension.md)
+- 끝까지 도는 실측 보고서: [M2-B1](docs/superpowers/reports/2026-11-02-m2b1-e2e.md), [M2-B2](docs/superpowers/reports/2026-11-04-m2b2-e2e.md)
 - [서버 HTTP 레퍼런스](docs/server.md), [암호 라이브러리 레퍼런스](docs/crypto.md)
 - [운영 안내](docs/operations/)
 
