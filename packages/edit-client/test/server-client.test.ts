@@ -167,6 +167,61 @@ describe('ServerClient', () => {
     }
   });
 
+  test('rekey lease, release and completion use the edit session token', async () => {
+    const session = 'session-' + randomBytes(8).toString('hex');
+    const srv = await fakeServer((r) => {
+      switch (`${r.method} ${r.url}`) {
+        case 'POST /edit-sessions/current/rekey-lease':
+          return { status: 200, body: { expiresAt: '2026-11-04T01:30:00.000Z', expiresInSec: 1800, activeVersion: 3 } };
+        case 'DELETE /edit-sessions/current/rekey-lease':
+        case 'POST /edit-sessions/current/rekey-complete':
+          return { status: 204 };
+        default:
+          return { status: 404, body: { error: 'NOT_FOUND' } };
+      }
+    });
+    const client = new ServerClient(srv.url);
+
+    expect(await client.acquireRekeyLease(session)).toEqual({
+      expiresAt: '2026-11-04T01:30:00.000Z',
+      expiresInSec: 1800,
+      activeVersion: 3,
+    });
+    expect(await client.completeRekey(session, 3)).toBeUndefined();
+    expect(await client.releaseRekeyLease(session)).toBeUndefined();
+
+    expect(srv.requests.map((r) => [r.method, r.url, r.authorization, r.contentType, r.body])).toEqual([
+      ['POST', '/edit-sessions/current/rekey-lease', `Bearer ${session}`, undefined, undefined],
+      ['POST', '/edit-sessions/current/rekey-complete', `Bearer ${session}`, 'application/json', { version: 3 }],
+      ['DELETE', '/edit-sessions/current/rekey-lease', `Bearer ${session}`, undefined, undefined],
+    ]);
+    for (const r of srv.requests) expect(r.client).toBe('extension');
+
+    await expect(client.completeRekey(session, 0)).rejects.toBeInstanceOf(RangeError);
+    await expect(client.completeRekey(session, 1.5)).rejects.toBeInstanceOf(RangeError);
+    expect(srv.requests).toHaveLength(3);
+  });
+
+  test('rekey conflicts arrive as ApiError codes', async () => {
+    const srv = await fakeServer((r) => {
+      if (r.url === '/edit-sessions/current/rekey-lease') return { status: 409, body: { error: 'REKEY_IN_PROGRESS' } };
+      if (r.url === '/edit-sessions/current/rekey-complete') {
+        const stale = (r.body as { version: number }).version === 1;
+        return { status: 409, body: { error: stale ? 'REKEY_STALE' : 'REKEY_LEASE_REQUIRED' } };
+      }
+      return { status: 404 };
+    });
+    const client = new ServerClient(srv.url);
+    const busy = await client.acquireRekeyLease('t').catch((e: unknown) => e);
+    expect(busy).toBeInstanceOf(ApiError);
+    expect(busy).toMatchObject({ status: 409, code: 'REKEY_IN_PROGRESS' });
+    expect(await client.completeRekey('t', 2).catch((e: unknown) => e)).toMatchObject({
+      status: 409,
+      code: 'REKEY_LEASE_REQUIRED',
+    });
+    expect(await client.completeRekey('t', 1).catch((e: unknown) => e)).toMatchObject({ status: 409, code: 'REKEY_STALE' });
+  });
+
   test('API errors carry status, code and retry-after but no secrets', async () => {
     const token = 'tok-' + randomBytes(16).toString('hex');
     const srv = await fakeServer((r) => {
@@ -227,12 +282,15 @@ describe('ServerClient', () => {
           return { status: 201, body: { token: 't', expiresAt: 'x', expiresInSec: 'soon' } };
         case 'POST /auth/login':
           return { status: 200, body: ['not', 'an', 'object'] };
+        case 'POST /edit-sessions/current/rekey-lease':
+          return { status: 200, body: { expiresAt: 'x', expiresInSec: 1800 } };
         default:
           return { status: 404 };
       }
     });
     const client = new ServerClient(srv.url);
     const cases: [string, () => Promise<unknown>, number][] = [
+      ['lease shape', () => client.acquireRekeyLease('t'), 200],
       ['short key', () => client.currentKeys('t'), 200],
       ['missing status', () => client.keyVersion('t', 1), 200],
       ['heartbeat shape', () => client.heartbeat('t'), 200],

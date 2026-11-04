@@ -65,7 +65,7 @@ export async function createDeps(config: Config, keys: KeyProvider, opts: Create
       links,
       lockout,
       recovery: new RecoveryService(pool, links, lockout, keyService, mail, audit),
-      projectService: new ProjectService(pool, keyService, audit),
+      projectService: new ProjectService(pool, keyService, audit, { rekeyLeaseSec: config.rekeyLeaseSec }),
       buildTokenService: new BuildTokenService(pool, config.buildTokenTtlSec),
       editSessionService: new EditSessionService(pool, config),
       audit,

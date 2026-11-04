@@ -36,7 +36,16 @@ describe('loadConfig', () => {
       editSessionTtlSec: 86400,
       editSessionLoginMaxAgeSec: 300,
       editSessionRateLimitPerMin: 10,
+      rekeyLeaseSec: 1800,
     });
+  });
+
+  test('REKEY_LEASE_SEC defaults to 1800 and is capped at a day', () => {
+    expect(loadConfig(ENV).rekeyLeaseSec).toBe(1800);
+    expect(loadConfig({ ...ENV, REKEY_LEASE_SEC: '86400' }).rekeyLeaseSec).toBe(86400);
+    for (const REKEY_LEASE_SEC of ['0', '-1', 'abc', '', '86401']) {
+      expect(() => loadConfig({ ...ENV, REKEY_LEASE_SEC })).toThrow(/REKEY_LEASE_SEC/);
+    }
   });
 
   test('edit session login age and rate limit default to 300 and 10', () => {
@@ -89,6 +98,7 @@ describe('loadConfig', () => {
       EDIT_SESSION_TTL_SEC: '7200',
       EDIT_SESSION_LOGIN_MAX_AGE_SEC: '120',
       EDIT_SESSION_RATE_LIMIT_PER_MIN: '20',
+      REKEY_LEASE_SEC: '600',
     });
     expect(config).toEqual({
       databaseUrl: 'postgres://x',
@@ -114,6 +124,7 @@ describe('loadConfig', () => {
       editSessionTtlSec: 7200,
       editSessionLoginMaxAgeSec: 120,
       editSessionRateLimitPerMin: 20,
+      rekeyLeaseSec: 600,
     });
   });
 

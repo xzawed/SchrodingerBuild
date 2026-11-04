@@ -9,6 +9,8 @@ import {
   ProjectAccessDeniedError,
   ProjectExistsError,
   ProjectNotFoundError,
+  RekeyInProgressError,
+  RekeyLeaseRequiredError,
   RekeyStaleError,
 } from '../projects/project-service.js';
 import { CredentialMissingError, EmailTakenError, UserDisabledError, UserNotFoundError } from '../users/user-service.js';
@@ -67,6 +69,8 @@ export function toHttpError(err: unknown): { statusCode: number; body: ErrorBody
   }
   if (err instanceof ProjectAccessDeniedError) return { statusCode: 403, body: { error: 'FORBIDDEN' } };
   if (err instanceof RekeyStaleError) return { statusCode: 409, body: { error: 'REKEY_STALE' } };
+  if (err instanceof RekeyInProgressError) return { statusCode: 409, body: { error: 'REKEY_IN_PROGRESS' } };
+  if (err instanceof RekeyLeaseRequiredError) return { statusCode: 409, body: { error: 'REKEY_LEASE_REQUIRED' } };
   if (err instanceof KeyActiveError) return { statusCode: 409, body: { error: 'KEY_ACTIVE' } };
   if (err instanceof EmailTakenError) return { statusCode: 409, body: { error: 'EMAIL_TAKEN' } };
   if (err instanceof UserDisabledError) return { statusCode: 409, body: { error: 'USER_DISABLED' } };

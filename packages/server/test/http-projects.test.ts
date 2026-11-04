@@ -324,6 +324,30 @@ describe('HTTP projects, keys and build tokens', () => {
     expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ rekeyRequired: true });
   });
 
+  test('rekey-complete returns 409 REKEY_IN_PROGRESS while an edit session holds the rekey lease', async () => {
+    const f = await setup();
+    await needRekey(f);
+    const issued = await f.t.app.inject({
+      method: 'POST',
+      url: `/projects/${f.projectId}/edit-sessions`,
+      headers: bearer(f.memberToken),
+      payload: { cloneId: randomUUID() },
+    });
+    expect(issued.statusCode).toBe(201);
+    const lease = (method: 'POST' | 'DELETE') =>
+      f.t.app.inject({ method, url: '/edit-sessions/current/rekey-lease', headers: bearer(issued.json().token) });
+    expect((await lease('POST')).statusCode).toBe(200);
+
+    const res = await rekeyComplete(f, { version: 2 });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: 'REKEY_IN_PROGRESS' });
+    expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ rekeyRequired: true });
+
+    expect((await lease('DELETE')).statusCode).toBe(204);
+    expect((await rekeyComplete(f, { version: 2 })).statusCode).toBe(204);
+    expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ rekeyRequired: false });
+  });
+
   test('rekey-complete with a malformed body returns 400', async () => {
     const f = await setup();
     await needRekey(f);

@@ -72,6 +72,36 @@ export class RekeyStaleError extends Error {
   }
 }
 
+export class RekeyInProgressError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RekeyInProgressError';
+  }
+}
+
+export class RekeyLeaseRequiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RekeyLeaseRequiredError';
+  }
+}
+
+export interface RekeyLease {
+  expiresAt: string;
+  expiresInSec: number;
+  activeVersion: number;
+}
+
+const DEFAULT_REKEY_LEASE_SEC = 1800;
+
+const LIVE_MEMBER_SQL = `EXISTS (SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
+                  WHERE m.project_id = $1 AND m.user_id = $2 AND u.disabled_at IS NULL)`;
+
+// A lease counts only while it is unexpired and held by an unrevoked, unexpired edit session.
+const LIVE_LEASE_SQL = `SELECT p.rekey_lease_session
+    FROM projects p JOIN edit_sessions s ON s.id = p.rekey_lease_session
+   WHERE p.id = $1 AND p.rekey_lease_expires_at > now() AND s.revoked_at IS NULL AND s.expires_at > now()`;
+
 function memberForeignKeyError(err: unknown, projectId: string, userId: string): unknown {
   const { code, constraint } = err as { code?: string; constraint?: string };
   if (code !== '23503') return err;
@@ -84,11 +114,13 @@ export class ProjectService {
   readonly #pool: pg.Pool;
   readonly #keys: KeyService;
   readonly #audit: AuditService;
+  readonly #rekeyLeaseSec: number;
 
-  constructor(pool: pg.Pool, keys: KeyService, audit: AuditService) {
+  constructor(pool: pg.Pool, keys: KeyService, audit: AuditService, opts: { rekeyLeaseSec?: number } = {}) {
     this.#pool = pool;
     this.#keys = keys;
     this.#audit = audit;
+    this.#rekeyLeaseSec = opts.rekeyLeaseSec ?? DEFAULT_REKEY_LEASE_SEC;
   }
 
   async create(name: string, actor: AuditActor = {}): Promise<string> {
@@ -252,7 +284,87 @@ export class ProjectService {
     return toSummary(rows[0]!);
   }
 
-  async completeRekey(projectId: string, version: number, actor: AuditActor & { userId: string }): Promise<void> {
+  // The lease may be taken while rekeyRequired is false: files of an old version can come back
+  // through a merge after completion, and rewriting them must not run twice at once either.
+  async acquireRekeyLease(
+    projectId: string,
+    editSessionId: string,
+    actor: AuditActor & { userId: string },
+  ): Promise<RekeyLease> {
+    const outcome = await withTx(this.#pool, async (c): Promise<RekeyLease | Error> => {
+      const record = (result: 'ok' | 'denied', detail: Record<string, unknown>) =>
+        this.#audit.record({ ...actor, projectId, action: 'rekey.lease', result, detail }, c);
+
+      // Same lock as completeRekey, so a removal or rotation that committed first is seen below.
+      await c.query('SELECT 1 FROM projects WHERE id = $1 FOR NO KEY UPDATE', [projectId]);
+      const { rows } = await c.query<{
+        allowed: boolean;
+        held_by_other: boolean;
+        active_version: number | null;
+        rekey_required: boolean | null;
+      }>(
+        `SELECT ${LIVE_MEMBER_SQL} AS allowed,
+                EXISTS (${LIVE_LEASE_SQL} AND p.rekey_lease_session <> $3) AS held_by_other,
+                (SELECT version FROM data_keys WHERE project_id = $1 AND status = 'active') AS active_version,
+                (SELECT rekey_required FROM projects WHERE id = $1) AS rekey_required`,
+        [projectId, actor.userId, editSessionId],
+      );
+      const state = rows[0]!;
+      if (!state.allowed) {
+        await record('denied', { reason: 'not_member' });
+        return new ProjectAccessDeniedError(`user ${actor.userId} cannot access project ${projectId}`);
+      }
+      if (state.held_by_other) {
+        await record('denied', { reason: 'in_progress' });
+        return new RekeyInProgressError(`project ${projectId} is being rekeyed by another edit session`);
+      }
+      const { rows: leased } = await c.query<{ expires_at: Date }>(
+        `UPDATE projects SET rekey_lease_session = $2, rekey_lease_expires_at = now() + make_interval(secs => $3)
+          WHERE id = $1 RETURNING rekey_lease_expires_at AS expires_at`,
+        [projectId, editSessionId, this.#rekeyLeaseSec],
+      );
+      await record('ok', {
+        version: state.active_version,
+        leaseSec: this.#rekeyLeaseSec,
+        rekeyRequired: state.rekey_required,
+      });
+      return {
+        expiresAt: leased[0]!.expires_at.toISOString(),
+        expiresInSec: this.#rekeyLeaseSec,
+        activeVersion: state.active_version!,
+      };
+    });
+    if (outcome instanceof Error) throw outcome;
+    return outcome;
+  }
+
+  async releaseRekeyLease(
+    projectId: string,
+    editSessionId: string,
+    actor: AuditActor & { userId: string },
+  ): Promise<void> {
+    await withTx(this.#pool, async (c) => {
+      await c.query('SELECT 1 FROM projects WHERE id = $1 FOR NO KEY UPDATE', [projectId]);
+      const { rowCount } = await c.query(
+        `UPDATE projects SET rekey_lease_session = NULL, rekey_lease_expires_at = NULL
+          WHERE id = $1 AND rekey_lease_session = $2`,
+        [projectId, editSessionId],
+      );
+      if (rowCount === 1) await this.#audit.record({ ...actor, projectId, action: 'rekey.release', result: 'ok' }, c);
+    });
+  }
+
+  /**
+   * With editSessionId, that session must hold the live rekey lease, which completion releases.
+   * Without it (the user route), no live lease may exist.
+   */
+  async completeRekey(
+    projectId: string,
+    version: number,
+    actor: AuditActor & { userId: string },
+    opts: { editSessionId?: string } = {},
+  ): Promise<void> {
+    const { editSessionId } = opts;
     const denial = await withTx(this.#pool, async (c): Promise<Error | undefined> => {
       const record = (result: 'ok' | 'denied', detail: Record<string, unknown>) =>
         this.#audit.record({ ...actor, projectId, action: 'rekey.complete', result, detail }, c);
@@ -262,29 +374,46 @@ export class ProjectService {
       // A single UPDATE is not enough: its re-check after a lock wait reuses the old snapshot for
       // the membership and data_keys conditions.
       await c.query('SELECT 1 FROM projects WHERE id = $1 FOR NO KEY UPDATE', [projectId]);
+      const viaSession = editSessionId !== undefined;
       const { rowCount } = await c.query(
         `UPDATE projects p SET rekey_required = false
+                ${viaSession ? ', rekey_lease_session = NULL, rekey_lease_expires_at = NULL' : ''}
            FROM data_keys dk
           WHERE p.id = $1 AND dk.project_id = p.id AND dk.status = 'active' AND dk.version = $2
             AND EXISTS (SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
-                         WHERE m.project_id = p.id AND m.user_id = $3 AND u.disabled_at IS NULL)`,
-        [projectId, version, actor.userId],
+                         WHERE m.project_id = p.id AND m.user_id = $3 AND u.disabled_at IS NULL)
+            AND ${viaSession ? `$4 IN (${LIVE_LEASE_SQL})` : `NOT EXISTS (${LIVE_LEASE_SQL})`}`,
+        viaSession ? [projectId, version, actor.userId, editSessionId] : [projectId, version, actor.userId],
       );
       if (rowCount === 1) {
         await record('ok', { version });
         return undefined;
       }
 
-      const { rows } = await c.query<{ allowed: boolean; active_version: number | null }>(
-        `SELECT EXISTS (SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
-                         WHERE m.project_id = $1 AND m.user_id = $2 AND u.disabled_at IS NULL) AS allowed,
-                (SELECT version FROM data_keys WHERE project_id = $1 AND status = 'active') AS active_version`,
-        [projectId, actor.userId],
+      const { rows } = await c.query<{
+        allowed: boolean;
+        active_version: number | null;
+        leased: boolean;
+        mine: boolean;
+      }>(
+        `SELECT ${LIVE_MEMBER_SQL} AS allowed,
+                (SELECT version FROM data_keys WHERE project_id = $1 AND status = 'active') AS active_version,
+                EXISTS (${LIVE_LEASE_SQL}) AS leased,
+                coalesce($3::uuid IN (${LIVE_LEASE_SQL}), false) AS mine`,
+        [projectId, actor.userId, editSessionId ?? null],
       );
       const state = rows[0]!;
       if (!state.allowed) {
         await record('denied', { version, reason: 'not_member' });
         return new ProjectAccessDeniedError(`user ${actor.userId} cannot access project ${projectId}`);
+      }
+      if (viaSession && !state.mine) {
+        await record('denied', { version, reason: 'no_lease' });
+        return new RekeyLeaseRequiredError(`the edit session does not hold the rekey lease of project ${projectId}`);
+      }
+      if (!viaSession && state.leased) {
+        await record('denied', { version, reason: 'leased' });
+        return new RekeyInProgressError(`project ${projectId} is being rekeyed by an edit session`);
       }
       await record('denied', { version, activeVersion: state.active_version, reason: 'stale' });
       return new RekeyStaleError(`version ${version} is not the active data key of project ${projectId}`);

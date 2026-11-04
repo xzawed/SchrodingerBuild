@@ -358,26 +358,94 @@ describe('HTTP edit sessions', () => {
     ]);
   });
 
-  test('rekey-complete via edit session clears rekeyRequired', async () => {
+  const rekeyLease = (f: Fixture, method: 'POST' | 'DELETE', token: string) =>
+    f.t.app.inject({ method, url: '/edit-sessions/current/rekey-lease', headers: bearer(token) });
+
+  const rekeyComplete = (f: Fixture, token: string, version: number) =>
+    f.t.app.inject({
+      method: 'POST',
+      url: '/edit-sessions/current/rekey-complete',
+      headers: bearer(token),
+      payload: { version },
+    });
+
+  const leaseHolder = async (f: Fixture): Promise<string | null> => {
+    const { rows } = await f.t.deps.pool.query('SELECT rekey_lease_session FROM projects WHERE id = $1', [f.projectId]);
+    return rows[0].rekey_lease_session;
+  };
+
+  test('rekey-complete via edit session needs the lease and clears rekeyRequired', async () => {
     const f = await setup();
     const other = await f.t.createUser('developer');
     await f.t.deps.projectService.addMember(f.projectId, other.id);
     const s = await issue(f);
     expect((await admin(f, 'DELETE', `/admin/projects/${f.projectId}/members/${other.id}`)).statusCode).toBe(200);
 
-    const rekey = (version: number) =>
-      f.t.app.inject({
-        method: 'POST',
-        url: '/edit-sessions/current/rekey-complete',
-        headers: bearer(s.token),
-        payload: { version },
-      });
-    const stale = await rekey(1);
+    const noLease = await rekeyComplete(f, s.token, 2);
+    expect(noLease.statusCode).toBe(409);
+    expect(noLease.json()).toEqual({ error: 'REKEY_LEASE_REQUIRED' });
+    expect((await heartbeat(f, s.token)).json()).toMatchObject({ rekeyRequired: true });
+
+    expect((await rekeyLease(f, 'POST', s.token)).statusCode).toBe(200);
+    const stale = await rekeyComplete(f, s.token, 1);
     expect(stale.statusCode).toBe(409);
     expect(stale.json()).toEqual({ error: 'REKEY_STALE' });
-    expect((await rekey(2)).statusCode).toBe(204);
+    expect((await rekeyComplete(f, s.token, 2)).statusCode).toBe(204);
     expect((await heartbeat(f, s.token)).json()).toMatchObject({ activeVersion: 2, rekeyRequired: false });
-    expect((await rekey(0)).statusCode).toBe(400);
+    expect(await leaseHolder(f)).toBeNull();
+    expect((await rekeyComplete(f, s.token, 0)).statusCode).toBe(400);
+  });
+
+  test('rekey-lease is held by one edit session at a time', async () => {
+    const f = await setup();
+    const a = await issue(f);
+    const b = await issue(f);
+
+    const res = await rekeyLease(f, 'POST', a.token);
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(Object.keys(body).sort()).toEqual(['activeVersion', 'expiresAt', 'expiresInSec']);
+    expect(body).toMatchObject({ activeVersion: 1, expiresInSec: 1800 });
+    expect(Number.isNaN(Date.parse(body.expiresAt))).toBe(false);
+    for (const secret of [a.token, a.dek.key, a.nameKey]) expect(res.body).not.toContain(secret);
+
+    const busy = await rekeyLease(f, 'POST', b.token);
+    expect(busy.statusCode).toBe(409);
+    expect(busy.json()).toEqual({ error: 'REKEY_IN_PROGRESS' });
+    expect((await rekeyComplete(f, b.token, 1)).json()).toEqual({ error: 'REKEY_LEASE_REQUIRED' });
+
+    const notMine = await rekeyLease(f, 'DELETE', b.token);
+    expect(notMine.statusCode).toBe(204);
+    expect(notMine.body).toBe('');
+    expect((await rekeyLease(f, 'POST', b.token)).statusCode).toBe(409);
+    expect((await rekeyLease(f, 'DELETE', a.token)).statusCode).toBe(204);
+    expect((await rekeyLease(f, 'POST', b.token)).statusCode).toBe(200);
+
+    const ended = await f.t.app.inject({ method: 'DELETE', url: '/edit-sessions/current', headers: bearer(b.token) });
+    expect(ended.statusCode).toBe(204);
+    expect((await rekeyLease(f, 'POST', a.token)).statusCode).toBe(200);
+    expect(await leaseHolder(f)).not.toBeNull();
+
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT action, result, detail FROM audit_log WHERE action IN ('rekey.lease', 'rekey.release') ORDER BY id`,
+    );
+    const ok = { version: 1, leaseSec: 1800, rekeyRequired: false };
+    expect(rows).toEqual([
+      { action: 'rekey.lease', result: 'ok', detail: ok },
+      { action: 'rekey.lease', result: 'denied', detail: { reason: 'in_progress' } },
+      { action: 'rekey.lease', result: 'denied', detail: { reason: 'in_progress' } },
+      { action: 'rekey.release', result: 'ok', detail: {} },
+      { action: 'rekey.lease', result: 'ok', detail: ok },
+      { action: 'rekey.lease', result: 'ok', detail: ok },
+    ]);
+  });
+
+  test('rekey-lease length follows REKEY_LEASE_SEC', async () => {
+    const f = await setup({ config: { rekeyLeaseSec: 120 } });
+    const s = await issue(f);
+    const res = await rekeyLease(f, 'POST', s.token);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().expiresInSec).toBe(120);
   });
 
   test('DELETE ends only this session', async () => {
@@ -399,6 +467,8 @@ describe('HTTP edit sessions', () => {
       { method: 'GET', url: '/edit-sessions/current/keys' },
       { method: 'GET', url: '/edit-sessions/current/keys/1' },
       { method: 'POST', url: '/edit-sessions/current/rekey-complete', payload: { version: 1 } },
+      { method: 'POST', url: '/edit-sessions/current/rekey-lease' },
+      { method: 'DELETE', url: '/edit-sessions/current/rekey-lease' },
       { method: 'DELETE', url: '/edit-sessions/current' },
     ] as const;
     for (const headers of [{}, { authorization: 'Basic abc' }, bearer('x'.repeat(43)), bearer(f.memberToken)]) {
@@ -472,6 +542,8 @@ describe('HTTP edit sessions', () => {
     expect(keys.statusCode).toBe(200);
     const v1 = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/1', headers: bearer(s.token) });
     expect(v1.statusCode).toBe(200);
+    expect((await rekeyLease(f, 'POST', s.token)).statusCode).toBe(200);
+    expect((await rekeyLease(f, 'DELETE', s.token)).statusCode).toBe(204);
     await f.t.app.inject({ method: 'DELETE', url: '/edit-sessions/current', headers: bearer(s.token) });
 
     const logs = lines.join('\n');

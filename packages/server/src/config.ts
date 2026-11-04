@@ -25,6 +25,7 @@ export interface Config {
   editSessionTtlSec: number;
   editSessionLoginMaxAgeSec: number;
   editSessionRateLimitPerMin: number;
+  rekeyLeaseSec: number;
 }
 
 const positiveInt = (def: number, max = Number.MAX_SAFE_INTEGER) =>
@@ -120,6 +121,7 @@ const envSchema = z.object({
   EDIT_SESSION_TTL_SEC: positiveInt(86400),
   EDIT_SESSION_LOGIN_MAX_AGE_SEC: positiveInt(300),
   EDIT_SESSION_RATE_LIMIT_PER_MIN: positiveInt(10),
+  REKEY_LEASE_SEC: positiveInt(1800, 86400),
 });
 
 // Startup must fail without working mail: a locked-out user can only unlock through the mailed link.
@@ -182,5 +184,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     editSessionTtlSec: e.EDIT_SESSION_TTL_SEC,
     editSessionLoginMaxAgeSec: e.EDIT_SESSION_LOGIN_MAX_AGE_SEC,
     editSessionRateLimitPerMin: e.EDIT_SESSION_RATE_LIMIT_PER_MIN,
+    rekeyLeaseSec: e.REKEY_LEASE_SEC,
   };
 }

@@ -153,10 +153,25 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
     }
   });
 
+  app.post('/edit-sessions/current/rekey-lease', sessionOpts, async (req) => {
+    const { id, userId, projectId } = req.editSession!;
+    const { expiresAt, expiresInSec, activeVersion } = await projectService.acquireRekeyLease(projectId, id, {
+      userId,
+      ...requestMeta(req),
+    });
+    return { expiresAt, expiresInSec, activeVersion };
+  });
+
+  app.delete('/edit-sessions/current/rekey-lease', sessionOpts, async (req, reply) => {
+    const { id, userId, projectId } = req.editSession!;
+    await projectService.releaseRekeyLease(projectId, id, { userId, ...requestMeta(req) });
+    return reply.code(204).send();
+  });
+
   app.post('/edit-sessions/current/rekey-complete', sessionOpts, async (req, reply) => {
     const { version } = rekeyCompleteBody.parse(req.body);
-    const { userId, projectId } = req.editSession!;
-    await projectService.completeRekey(projectId, version, { userId, ...requestMeta(req) });
+    const { id, userId, projectId } = req.editSession!;
+    await projectService.completeRekey(projectId, version, { userId, ...requestMeta(req) }, { editSessionId: id });
     return reply.code(204).send();
   });
 

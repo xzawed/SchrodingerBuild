@@ -15,7 +15,13 @@ describe('migrate', () => {
 
   test('applies migrations in order once and is idempotent', async () => {
     db = await createTestDb({ migrate: false });
-    const all = ['001_init.sql', '002_account_recovery.sql', '003_name_keys.sql', '004_edit_sessions.sql'];
+    const all = [
+      '001_init.sql',
+      '002_account_recovery.sql',
+      '003_name_keys.sql',
+      '004_edit_sessions.sql',
+      '005_rekey_lease.sql',
+    ];
     expect(await migrate(db.pool)).toEqual(all);
     expect(await migrate(db.pool)).toEqual([]);
 
@@ -76,6 +82,41 @@ describe('migrate', () => {
     for (const reason of [null, 'ended', 'sessions_revoked', 'member_removed']) await insertSession(reason);
     const { rows } = await db.pool.query('SELECT 1 FROM edit_sessions');
     expect(rows).toHaveLength(4);
+  });
+
+  test('005 adds the rekey lease columns, cleared when the session row goes away', async () => {
+    db = await createTestDb();
+    const { rows: cols } = await db.pool.query<{ column_name: string; data_type: string; is_nullable: string }>(
+      `SELECT column_name, data_type, is_nullable FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'projects' AND column_name LIKE 'rekey_lease_%'
+        ORDER BY ordinal_position`,
+    );
+    expect(cols).toEqual([
+      { column_name: 'rekey_lease_session', data_type: 'uuid', is_nullable: 'YES' },
+      { column_name: 'rekey_lease_expires_at', data_type: 'timestamp with time zone', is_nullable: 'YES' },
+    ]);
+
+    const userId = randomUUID();
+    const projectId = randomUUID();
+    const sessionId = randomUUID();
+    await db.pool.query(`INSERT INTO users (id, email, role) VALUES ($1, 'dev@x.com', 'developer')`, [userId]);
+    await db.pool.query('INSERT INTO projects (id, name) VALUES ($1, $2)', [projectId, 'game']);
+    const lease = (session: string) =>
+      db!.pool.query(
+        `UPDATE projects SET rekey_lease_session = $2, rekey_lease_expires_at = now() + interval '30 minutes'
+          WHERE id = $1`,
+        [projectId, session],
+      );
+    await expect(lease(randomUUID())).rejects.toMatchObject({ code: '23503' });
+    await db.pool.query(
+      `INSERT INTO edit_sessions (id, user_id, project_id, clone_id, token_hash, expires_at)
+       VALUES ($1, $2, $3, $4, $5, now() + interval '1 day')`,
+      [sessionId, userId, projectId, randomUUID(), randomBytes(32)],
+    );
+    await lease(sessionId);
+    await db.pool.query('DELETE FROM edit_sessions WHERE id = $1', [sessionId]);
+    const { rows } = await db.pool.query('SELECT rekey_lease_session FROM projects WHERE id = $1', [projectId]);
+    expect(rows).toEqual([{ rekey_lease_session: null }]);
   });
 
   test('002 adds lock columns and account_links', async () => {
