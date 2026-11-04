@@ -87,6 +87,8 @@ pnpm test
 
 서버 테스트는 실제 PostgreSQL로 실행합니다. 테스트마다 임시 데이터베이스를 만들고 지웁니다. 패키지 하나만 실행하려면 `pnpm --filter @sbuild/crypto test`나 `pnpm --filter @sbuild/server test`를 씁니다.
 
+`node scripts/test-linux.mjs`는 `@sbuild/sync`와 `sbuild-workspace` 테스트를 Linux 컨테이너(Docker)에서 실행합니다. Windows에서 건너뛰는 심볼릭 링크 테스트도 함께 실행합니다.
+
 ### 로컬에서 서버 실행
 
 서버는 `.env`를 스스로 읽지 않습니다. Node.js의 `--env-file`로 넘깁니다.
