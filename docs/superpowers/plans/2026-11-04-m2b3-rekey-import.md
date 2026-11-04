@@ -406,7 +406,7 @@ WorkspaceController.importCode(): Promise<ImportCodeResult>;
 **규칙:**
 - `takeStartArgs`: `destroyedVersions`는 uint32 배열(중복 허용하지 않음, 최대 1000개). 아니면 `TypeError`(키는 지금처럼 지운다).
 - 시작: `restoreVault({ destroyedVersions })`, `drafts.restore({ destroyedVersions })`. `StartResult`에 `discarded`. 작업 공간 쪽 알림: 지운 것이 있으면 "SchrodingerBuild: 서버가 파기한 키로 암호화된 임시본 N개·보관한 무시 파일 M개를 지웠습니다(복구할 수 없습니다)." 한 번.
-- `EngineLike`에 `rekeyRepo`·`importFrom`·`interruptLong`을 더한다.
+- `EngineLike`에 `rekeyRepo`·`importFrom`·`interruptLong`을 더한다. `Session`이 받는 `StoppableEngine`(`Pick<…, 'fullRescan' | 'stopped' | 'idle' | 'dispose'>`)에도 `interruptLong`을 더하고, 기존 시험의 가짜 엔진들을 같은 PR에서 맞춘다.
 - `Session.stop`(`run()`)은 `fullRescan` 전에 `engine.interruptLong()`을 부른다(Global Constraints). 잠금(`lock`)도 `Session.stop`을 거치므로 같다.
 - `rekey()`·`importCode()`는 **`serial` 밖에서** 돈다(Global Constraints). 호출 시점의 `this.session`을 잡고, 잠겼거나 세션이 없으면 거부한다. 그 뒤의 순서는 엔진의 `runExclusive`가 정한다. 세션이 그사이 멈추면 엔진이 `LongJobInterruptedError` 또는 `Stopped`로 끊고, 컨트롤러는 그 오류를 그대로 던진다(`rekey`) 또는 `failed`로 돌려준다(`importCode`).
 - `rekey()`: 세션이 없거나 잠겼으면 `Error('no editing session')`. `engine.rekeyRepo()`의 결과를 `RekeyResult`로 그대로 돌려준다(평문 없음). 완료 알림은 UI가 띄우므로 여기서는 띄우지 않는다. 다시 쓰지 못한 파일은 엔진의 기존 문제 보고(작업 공간 쪽 경고)로 보인다.
@@ -487,7 +487,7 @@ Prompter.pickFolder(id: PickFolderId, options: { title: string; openLabel: strin
    - 거짓: "재암호화가 필요한 상태는 아닙니다. 병합 등으로 옛 키의 파일이 남았다면 다시 씁니다. (나머지 같음)"
    - 호스트 클론이 upstream보다 뒤처졌으면(`commitsBehindUpstream > 0`) 문구 앞에 "이 클론은 upstream보다 N개 커밋 뒤처져 있습니다. 먼저 git pull 하세요."를 붙인다. 버튼 `진행`. 아니면 끝.
 3. `acquireRekeyLease`. 409 `REKEY_IN_PROGRESS` → `rekeyInProgress`(warn, "다른 멤버가 재암호화 중입니다. 끝난 뒤 git pull 하세요."). 401 → `end(reasonFor401)`. 그 밖 → `rekeyFailed`.
-4. 점유의 `activeVersion`이 창의 `activeVersion`보다 크면 `rotate()`를 기다린다. 지금의 `rotate()`는 교체 중(`rotating`)이면 바로 돌아오므로, 진행 중인 교체의 promise(`rotation`)를 두고 교체 중이면 그것을 돌려주게 바꾼다(하트비트 쪽 `void this.rotate()`는 그대로). 그래도 다르면 점유를 풀고 `rekeyFailed`.
+4. 점유의 `activeVersion`이 창의 `activeVersion`보다 크면 `rotate()`를 기다린다. 지금의 `rotate()`는 교체 중(`rotating`)이면 바로 돌아오므로, 진행 중인 교체의 promise(`rotation`)를 두고 교체 중이면 그것을 돌려주게 바꾼다(하트비트 쪽 `void this.rotate()`는 그대로). 기다린 뒤에도 창의 버전이 작으면(그 교체가 점유 전에 서버 키를 읽은 경우) `rotate()`를 한 번 더 기다린다. 그래도 다르면 점유를 풀고 `rekeyFailed`.
 5. 진행 알림(`withProgress`, "재암호화 중") 안에서 `WS.rekey`. 기다리는 동안 10분마다 `acquireRekeyLease`로 점유를 갱신한다(실패는 기록만). 로그 `rekey rewritten=N current=M unavailable=U newer=W changed=C failed=F skipped=S version=V`.
 6. `rekeyVerdict`:
    - `complete` → `completeRekey(token, result.version)`. 성공 → `rekeyRequired = false`, 상태 갱신, `rekeyDone`(info, "파일 N개를 새 키로 다시 썼습니다. 호스트에서 커밋하고 push하세요." + 파기된 버전 파일이 있으면 "파기된 키의 파일 U개는 다시 쓸 수 없어 그대로 두었습니다"). 409 `REKEY_STALE` → `rekeyStale`(키가 다시 바뀜, 다시 실행). 409 `REKEY_LEASE_REQUIRED` → `rekeyLeaseLost`. 로그 `rekey complete: ok|<code>`.
@@ -615,7 +615,7 @@ B2와 같이 온프레미스 compose(`node scripts/e2e/onprem.mjs up`)와 격리
 | R6 | 파기된 버전 정리 | `admin create-project r6` → 빈 bare + 빈 클론 E, `connect` → 편집 시작 → 내용 있는 제목 없는 편집기(canary)로 `stopEditing` → `hostFiles drafts`(1건 v1) → `admin rotate --project r6`(v2) → `admin destroy 1 --project r6` → 재시작 | 재시작 로그 `drafts=0/0/0/1`, `hostFiles drafts` 0건, 작업 공간 쪽 파기 알림 한 번. 보관소 쪽은 Task 2·3의 단위 시험으로 대신한다(보고서에 적는다) |
 | R7 | B2 N5 재측정 | `editUnsaved` 직후 `endNow expired` → 재시작 | 원래 파일 해시 = 편집 내용, `conflictCopies kind=draft` 0건 |
 | R8 | 디스크 변경 뒤 깨끗한 해시 | `openFile`(깨끗한 채로 연다) → `writeFile`로 디스크 내용을 바꾼다 → `waitFor docMatchesDisk` → `editUnsaved` → `endNow expired` → 재시작 | `writeFile` 뒤 `docState`의 `bufferSha256 = diskSha256`, `dirty=false`. 재시작 뒤 원래 파일 해시 = 편집 내용(사본 아님), `conflictCopies kind=draft` 0건 |
-| R9 | 누출(부분) | R1–R8 뒤 `secretScan`: 값 `canary`·`importSource`, 대상 `path`(호스트 drafts·ignored, 클론 A·B·C·D, 측정 원본은 제외), `git`(bare 둘), `profile`(`logs`, `User/globalStorage`, `User/workspaceStorage`) | canary 0건. SchrodingerBuild 출력 채널 로그(`profile logs` 안의 이 확장 로그 파일)에 `importSource` 경로 문자열 0건. 다른 확장(컨테이너 연결 확장 등)의 로그에서 나오면 실패가 아니라 9장의 "Docker 메타데이터에 남음"으로 분류하고 위치와 개수를 보고서에 적는다 |
+| R9 | 누출(부분) | R1–R8 뒤 `secretScan`: 값 `canary`·`importSource`, 대상 `path`(호스트 drafts·ignored, 클론 A·B·C·D, SchrodingerBuild 출력 채널 로그 파일 — `secretScan`은 대상별 개수만 내므로 따로 둔다, 측정 원본은 제외), `git`(bare 둘), `profile`(`logs`, `User/globalStorage`, `User/workspaceStorage`) | canary 0건. SchrodingerBuild 출력 채널 로그(`profile logs` 안의 이 확장 로그 파일)에 `importSource` 경로 문자열 0건. 다른 확장(컨테이너 연결 확장 등)의 로그에서 나오면 실패가 아니라 9장의 "Docker 메타데이터에 남음"으로 분류하고 위치와 개수를 보고서에 적는다 |
 
 주: R6는 저장소 파일이 없는 새 프로젝트에서 한다(v1으로 쓴 저장소 파일도 파기 뒤 읽을 수 없게 되기 때문). 파기는 활성 버전이 아니어야 하므로 반드시 `rotate` 뒤에 한다. 보고서에 각 단계의 `hostFiles` 버전을 그대로 적는다.
 
@@ -634,7 +634,7 @@ B2와 같이 온프레미스 compose(`node scripts/e2e/onprem.mjs up`)와 격리
   - 7장·7.1(파기된 버전 레코드는 지움. 파기 판단은 410 + `KEY_DESTROYED`만이고 404 등은 지우지 않음 — 설계자 판단. 한계: 크기 상한을 넘는 레코드와 보관소가 꺼진 경우는 지우지 않고 남음)
   - 9장(가져오기 원본 경로가 Docker 메타데이터에 남음. UI 로그에는 남기지 않고, 가져오기 때 `docker run` 실패 stderr도 기록하지 않음)
   - 11장 11번의 B3 측정 위치, 13장(새 설계자 판단: 파기된 버전 파일과 완료, 404 레코드 보존, 플래그가 거짓일 때의 점유)
-- `docs/extension.md`: 두 명령, 재암호화 순서(pull → 재암호화 → 커밋·push, 그동안 git 명령 금지), 재암호화가 필요할 때 상태 표시줄이 재암호화 명령으로 바뀌고 편집 종료는 명령 팔레트로 한다는 점, 가져오기 조건과 상한, 가져오기 중 쓰지 못한 파일 알림은 세션이 끝나면 사라진다는 점, 파기된 버전 레코드 정리, 알려진 한계에서 "열린 깨끗한 파일의 디스크 변경"을 R8 결과로 갱신
+- `docs/extension.md`: 두 명령, 재암호화 순서(pull → 재암호화 → 커밋·push, 그동안 git 명령 금지), 재암호화가 필요할 때 상태 표시줄이 재암호화 명령으로 바뀌고 편집 종료는 명령 팔레트로 한다는 점, 가져오기 조건과 상한, 가져오기 중 쓰지 못한 파일 알림은 세션이 끝나면 사라진다는 점, 가져오기 뒤 저장소 반영 단계(`fullRescan`)는 끊을 수 없어 그 사이 종료하면 B2와 같이 6초 상한 뒤의 저장이 남지 않을 수 있다는 점, 긴 작업 직전에 키 전달이 걸리면 잠길 수 있다는 점, 파기된 버전 레코드 정리, 알려진 한계에서 "열린 깨끗한 파일의 디스크 변경"을 R8 결과로 갱신
 - `scripts/e2e/README.md`: 새 단계와 `onprem.mjs` 명령
 
 ### Step 5: 정리
