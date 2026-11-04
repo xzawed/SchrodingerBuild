@@ -54,7 +54,7 @@ function storeFor(ws: string, draftsRoot: string, keys: KeyRing, overrides: Part
   });
 }
 
-const noChange = { inPlace: [], copies: [], kept: 0, missingVersions: [] };
+const noChange = { inPlace: [], copies: [], kept: 0, discarded: 0, missingVersions: [] };
 
 test('write stores random names with no plaintext, restore writes in place when the file is unchanged', async () => {
   const ws = await tmpDir();
@@ -73,7 +73,7 @@ test('write stores random names with no plaintext, restore writes in place when 
   expect(bytes.includes(Buffer.from('edited'))).toBe(false);
 
   const result = await store.restore();
-  expect(result).toEqual({ inPlace: ['src/main.go'], copies: [], kept: 0, missingVersions: [] });
+  expect(result).toEqual({ inPlace: ['src/main.go'], copies: [], kept: 0, discarded: 0, missingVersions: [] });
   expect(await readText(join(ws, 'src/main.go'))).toBe('package main // edited\n');
   expect(await fsp.readdir(draftsRoot)).toEqual([]);
 });
@@ -88,6 +88,7 @@ test('a changed original stays and the draft becomes a copy beside it', async ()
     inPlace: [],
     copies: [{ from: 'src/main.go', to: draftCopy('src/main.go') }],
     kept: 0,
+    discarded: 0,
     missingVersions: [],
   });
   expect(await readText(join(ws, 'src/main.go'))).toBe('v2 from elsewhere\n');
@@ -101,7 +102,7 @@ test('an original that already holds the draft content needs no copy', async () 
   await store.write([{ plainRel: 'a.txt', text: 'saved by autosave', baseHash: hashOf('v1') }]);
   await putPlain(ws, 'a.txt', 'saved by autosave');
 
-  expect(await store.restore()).toEqual({ inPlace: ['a.txt'], copies: [], kept: 0, missingVersions: [] });
+  expect(await store.restore()).toEqual({ inPlace: ['a.txt'], copies: [], kept: 0, discarded: 0, missingVersions: [] });
   expect(await fsp.readdir(ws)).toEqual(['a.txt']);
   expect(await fsp.readdir(draftsRoot)).toEqual([]);
 });
@@ -180,6 +181,7 @@ test('untitled drafts land at the workspace root, with unsafe names replaced', a
     inPlace: [],
     copies: [{ from: 'Untitled-3', to: draftCopy('Untitled-3'), untitled: true }],
     kept: 0,
+    discarded: 0,
     missingVersions: [],
   });
   expect(await readText(join(ws, draftCopy('Untitled-3')))).toBe('scratch');
@@ -210,6 +212,7 @@ test('of two drafts for one path, the older lands in place and the newer becomes
     inPlace: ['a.txt'],
     copies: [{ from: 'a.txt', to: draftCopy('a.txt') }],
     kept: 0,
+    discarded: 0,
     missingVersions: [],
   });
   expect(await readText(join(ws, 'a.txt'))).toBe('first');
@@ -231,6 +234,7 @@ test('a draft written with v1 restores after the active key moved to v2', async 
     inPlace: ['a.txt'],
     copies: [],
     kept: 0,
+    discarded: 0,
     missingVersions: [],
   });
   expect(await readText(join(ws, 'a.txt'))).toBe('draft');
@@ -246,12 +250,52 @@ test('a draft whose key is missing is kept until the key arrives', async () => {
 
   const reader = new KeyRing(randomBytes(32), { version: 2, key: randomBytes(32) });
   const store = storeFor(ws, draftsRoot, reader);
-  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 1, missingVersions: [1] });
+  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 1, discarded: 0, missingVersions: [1] });
   expect(await fsp.readdir(draftsRoot)).toHaveLength(1);
   expect(await readText(join(ws, 'a.txt'))).toBe('v1');
 
   reader.add(1, Buffer.from(v1));
-  expect(await store.restore()).toEqual({ inPlace: ['a.txt'], copies: [], kept: 0, missingVersions: [] });
+  expect(await store.restore()).toEqual({ inPlace: ['a.txt'], copies: [], kept: 0, discarded: 0, missingVersions: [] });
+  expect(await readText(join(ws, 'a.txt'))).toBe('draft');
+});
+
+test('a draft of a destroyed key version is deleted and counted only while its key is missing', async () => {
+  const ws = await tmpDir();
+  const draftsRoot = await tmpDrafts();
+  const nameKey = randomBytes(32);
+  const v1 = randomBytes(32);
+  await putPlain(ws, 'a.txt', 'v1');
+  const writer = new KeyRing(Buffer.from(nameKey), { version: 1, key: Buffer.from(v1) });
+  const reader = new KeyRing(Buffer.from(nameKey), { version: 2, key: randomBytes(32) });
+  const store = storeFor(ws, draftsRoot, reader);
+
+  await storeFor(ws, draftsRoot, writer).write([{ plainRel: 'a.txt', text: 'draft', baseHash: hashOf('v1') }]);
+  expect(await store.restore({ destroyedVersions: [3] })).toEqual({
+    inPlace: [],
+    copies: [],
+    kept: 1,
+    discarded: 0,
+    missingVersions: [1],
+  });
+  expect(await store.restore({ destroyedVersions: [1] })).toEqual({
+    inPlace: [],
+    copies: [],
+    kept: 0,
+    discarded: 1,
+    missingVersions: [],
+  });
+  expect(await fsp.readdir(draftsRoot)).toEqual([]);
+  expect(await readText(join(ws, 'a.txt'))).toBe('v1');
+
+  await storeFor(ws, draftsRoot, writer).write([{ plainRel: 'a.txt', text: 'draft', baseHash: hashOf('v1') }]);
+  reader.add(1, Buffer.from(v1));
+  expect(await store.restore({ destroyedVersions: [1] })).toEqual({
+    inPlace: ['a.txt'],
+    copies: [],
+    kept: 0,
+    discarded: 0,
+    missingVersions: [],
+  });
   expect(await readText(join(ws, 'a.txt'))).toBe('draft');
 });
 
@@ -267,7 +311,7 @@ test('tampered, foreign-project and unrecognised files are left alone', async ()
   await putPlain(draftsRoot, 'notes.txt', 'not a draft');
   await putPlain(draftsRoot, 'f'.repeat(32), 'plaintext with a draft-shaped name');
 
-  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 3, missingVersions: [] });
+  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 3, discarded: 0, missingVersions: [] });
   expect(await fsp.readdir(draftsRoot)).toHaveLength(4);
   expect(await fsp.readdir(ws)).toEqual([]);
 });
@@ -303,7 +347,7 @@ test('a failed workspace write keeps the draft', async () => {
 
   const faulty = faultyFs([{ method: 'writeFile', match: (p) => p.startsWith(ws), times: Infinity }]);
   const broken = storeFor(ws, draftsRoot, keys, { fs: faulty.fs });
-  expect(await broken.restore()).toEqual({ inPlace: [], copies: [], kept: 1, missingVersions: [] });
+  expect(await broken.restore()).toEqual({ inPlace: [], copies: [], kept: 1, discarded: 0, missingVersions: [] });
   expect(await fsp.readdir(draftsRoot)).toHaveLength(1);
   expect(await fsp.readdir(ws)).toEqual(['a.txt']);
   expect(await readText(join(ws, 'a.txt'))).toBe('v1');
@@ -319,7 +363,7 @@ test.each([
 
   const faulty = faultyFs([{ method: 'writeFile', match: (p) => p.startsWith(ws), times: Infinity }]);
   const broken = storeFor(ws, draftsRoot, keys, { fs: faulty.fs });
-  expect(await broken.restore()).toEqual({ inPlace: [], copies: [], kept: 1, missingVersions: [] });
+  expect(await broken.restore()).toEqual({ inPlace: [], copies: [], kept: 1, discarded: 0, missingVersions: [] });
   expect(await fsp.readdir(draftsRoot)).toHaveLength(1);
   expect(await fsp.readdir(ws)).toEqual(['a.txt']);
 });
@@ -341,7 +385,7 @@ test('a validly encrypted record with an escaping meta path is kept and writes n
   await fsp.writeFile(join(draftsRoot, fileName), data);
   const parentBefore = await fsp.readdir(join(ws, '..'));
 
-  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 1, missingVersions: [] });
+  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 1, discarded: 0, missingVersions: [] });
   expect(await fsp.readdir(draftsRoot)).toEqual([fileName]);
   expect(await fsp.readdir(ws)).toEqual([]);
   expect((await fsp.readdir(join(ws, '..'))).filter((n) => n === 'x' || n.startsWith('x.sbuild-draft-'))).toEqual(
@@ -366,6 +410,25 @@ test('drafts with the same mtime are restored in name order', async () => {
   expect(await readText(join(ws, draftCopy('a.txt')))).toBe(copyText);
 });
 
+test('an oversized record of a destroyed version stays: the size limit comes before the header', async () => {
+  const ws = await tmpDir();
+  const draftsRoot = await tmpDrafts();
+  const writer = new KeyRing(randomBytes(32), { version: 1, key: randomBytes(32) });
+  await storeFor(ws, draftsRoot, writer).write([{ plainRel: 'a.txt', text: 'draft' }]);
+  const [fileName] = await fsp.readdir(draftsRoot);
+  await fsp.appendFile(join(draftsRoot, fileName), Buffer.alloc(MAX_DRAFT_RECORD_BYTES));
+  const reader = new KeyRing(randomBytes(32), { version: 2, key: randomBytes(32) });
+
+  expect(await storeFor(ws, draftsRoot, reader).restore({ destroyedVersions: [1] })).toEqual({
+    inPlace: [],
+    copies: [],
+    kept: 1,
+    discarded: 0,
+    missingVersions: [],
+  });
+  expect(await fsp.readdir(draftsRoot)).toEqual([fileName]);
+});
+
 test('an oversized record file is kept without being read', async () => {
   const { ws, draftsRoot, keys } = await setup();
   const fileName = 'e'.repeat(32);
@@ -373,7 +436,7 @@ test('an oversized record file is kept without being read', async () => {
   const faulty = faultyFs();
   const store = storeFor(ws, draftsRoot, keys, { fs: faulty.fs });
 
-  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 1, missingVersions: [] });
+  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 1, discarded: 0, missingVersions: [] });
   expect(faulty.calls.some((c) => c.method === 'readFile' && c.paths.some((p) => p.endsWith(fileName)))).toBe(false);
   expect(await fsp.readdir(draftsRoot)).toEqual([fileName]);
 });
@@ -384,7 +447,7 @@ test('a symlinked parent folder is never written through', async () => {
   await store.write([{ plainRel: 'lib/a.txt', text: 'draft' }]);
   await fsp.symlink(outside, join(ws, 'lib'), process.platform === 'win32' ? 'junction' : 'dir');
 
-  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 1, missingVersions: [] });
+  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 1, discarded: 0, missingVersions: [] });
   expect(await fsp.readdir(outside)).toEqual([]);
   expect(await fsp.readdir(draftsRoot)).toHaveLength(1);
 });
@@ -393,7 +456,7 @@ test('an ignored original whose copy name would be truncated is kept, a short on
   const { ws, draftsRoot, store } = await setup({ isIgnored: async () => true });
   const long = 'a'.repeat(140);
   await store.write([{ plainRel: long, text: 'long draft' }]);
-  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 1, missingVersions: [] });
+  expect(await store.restore()).toEqual({ inPlace: [], copies: [], kept: 1, discarded: 0, missingVersions: [] });
   expect(await fsp.readdir(ws)).toEqual([]);
   expect(await fsp.readdir(draftsRoot)).toHaveLength(1);
   await fsp.rm(join(draftsRoot, (await fsp.readdir(draftsRoot))[0]));
