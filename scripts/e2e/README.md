@@ -107,7 +107,7 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
 | `editCanary {path}` | 그 파일의 버퍼를 canary 내용으로 바꾸고 저장하지 않는다. | `applied`, `dirty` |
 | `openUntitled {content}` 또는 `{canary: true}` | 둘 중 하나만. `canary`면 canary 내용으로 제목 없는 편집기를 연다. | `untitled`, `dirty` |
 | `docState {path, matchCanary?: true}` | `matchCanary`면 해시 대신 버퍼·디스크가 canary 내용과 같은지만 본다. canary 내용이 들어간 버퍼는 반드시 이 형식으로 본다. | `open`, `dirty`, `bufferMatchesCanary`, `diskMatchesCanary` |
-| `conflictCopies {path, kind?, matchCanary?: true}` | `kind`는 `conflict`(기본, `<이름>.sbuild-conflict-*`) 또는 `draft`(`<이름>.sbuild-draft-*`). `matchCanary`면 해시 대신 canary와 같은 사본 수. | `copies`, `hashes` 또는 `matchingCanary` |
+| `conflictCopies {path, kind?, matchCanary?: true}` | `kind`는 `conflict`(기본, `<이름>.sbuild-conflict-*`) 또는 `draft`(`<이름>.sbuild-draft-*`). `matchCanary`면 해시 대신 canary와 같은 사본 수. | `kind`, `copies`, `hashes` 또는 `matchingCanary` |
 | `endNow {reason}` | 컨테이너 창에서 `expired`·`revoked`·`unreachable` 이유로 바로 세션을 끝낸다(창이 바뀌는 단계). | `reason` |
 | `hostFiles {dir}` | `drafts`·`ignored`: 이 클론의 호스트 데이터 폴더(`%LOCALAPPDATA%\SchrodingerBuild\<dir>\<프로젝트>\<클론>`)의 파일 수와 헤더 DEK 버전별 개수. 두 창 모두에서 쓴다. | `files`, `byVersion`, `unparsed`, `nonFiles`, `otherProject`, `exists` |
 | `repoVersion {path}` | 컨테이너 창: 그 평문 경로의 호스트 저장소 파일 헤더 DEK 버전. 이 창의 토큰으로 받은 이름 키로 경로를 암호화해 찾고, 키는 바로 지운다. | `dekVersion`, `activeVersion`, `projectMatches` |
