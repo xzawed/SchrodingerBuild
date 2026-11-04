@@ -28,7 +28,8 @@ interface LockRow {
   last_unlock_mail_at: Date | null;
 }
 
-describe('account lockout', () => {
+// Each test runs up to 20 scrypt logins in sequence; the 5 s default is too tight on a loaded machine.
+describe('account lockout', { timeout: 30_000 }, () => {
   let t: TestApp;
   let user: TestUser;
 
