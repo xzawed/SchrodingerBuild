@@ -47,7 +47,9 @@ B3에서 더하는 제약:
 - **재암호화는 작업 공간을 쓰지 않는다.** 저장소 파일만 다시 쓰고, 엔진 상태의 `cipherNonce`만 갱신한다. 평문 해시는 그대로다.
 - **재암호화는 더 새로운 버전을 내리지 않는다.** 헤더 버전이 다시 쓰는 버전보다 크면(핑으로 새 키가 들어왔지만 활성 전환 전) 다시 쓰지 않고 `newer`로 센다. 제거된 멤버가 가진 옛 키로 내려 쓰는 일을 막는다.
 - **재암호화는 그사이 바뀐 파일을 덮지 않는다.** 호스트 git은 엔진 큐 밖에서 `/repo`를 바꾼다. 쓰기 직전에 nonce를 다시 읽어 처음과 다르면 쓰지 않고 `changed`로 센다. 확인 모달에 "재암호화 중에는 git 명령을 실행하지 마세요"를 넣는다.
-- **오래 걸리는 작업은 컨트롤러의 `serial` 체인을 잡지 않는다.** `rekey()`·`importCode()`는 세션 존재만 확인하고 엔진의 `runExclusive`에 순서를 맡긴다. 그래서 그 사이 세션이 끝나도 `saveDrafts`(5초 상한)와 `stop`·잠금이 기다리지 않는다. `stop`은 엔진을 멈춰 두 작업을 `Stopped`로 끊는다.
+- **오래 걸리는 작업은 컨트롤러의 `serial` 체인을 잡지 않는다.** `rekey()`·`importCode()`는 세션 존재만 확인하고 엔진의 `runExclusive`에 순서를 맡긴다. 그래서 그 사이 세션이 끝나도 `saveDrafts`(5초 상한)와 `stop`·잠금이 기다리지 않는다.
+- **세션이 끝나면 긴 작업을 먼저 끊고 남은 반영을 마친다.** 긴 작업은 엔진 큐의 작업 하나라서, 그 뒤에 줄 선 반영 작업(종료 직전 `saveFiles`로 저장한 파일 등)과 `Session.stop`의 `fullRescan`은 긴 작업이 끝나야 돈다. 6초 상한 뒤 `dispose`가 큐를 비우면 그 저장은 저장소에 가지 않고 tmpfs와 함께 사라진다. 그래서 `Session.stop`은 `fullRescan` 전에 `engine.interruptLong()`을 부르고, `rekeyRepo`·`importTree`는 파일마다 이를 확인해 `LongJobInterruptedError`로 바로 끝난다. 이미 쓴 파일은 온전하다(원자적 쓰기).
+- **긴 작업 중에도 키 전달이 막히지 않는다.** `addKey`·`markUnavailable`은 큐가 빌 때까지 기다리는데(`engine.ts`), 긴 작업 중이면 핑의 키 전달이 그만큼 멈추고 290초 뒤 작업 공간이 잠긴다. 그래서 긴 작업이 도는 동안에는 키를 등록하고 다시 줄 세운 뒤 기다리지 않고 돌아온다.
 - **재암호화 완료 판정**(`rekeyVerdict`, Task 4):
   - `failed === 0`, `newer === 0`, `changed === 0`이고, 다시 쓰지 못한 파일의 버전이 모두 서버가 파기한 버전이고, 다시 쓴 버전이 점유 응답의 활성 버전과 같을 때만 `rekey-complete`를 부른다.
   - 파기된 버전의 파일은 누구도 복호화할 수 없어 다시 쓸 수 없다. 이것이 완료를 막으면 그 프로젝트는 영원히 "재암호화 필요"로 남는다. 그래서 완료를 막지 않고 개수를 알린다. **[설계자 판단]** Task 6에서 설계 3.8·13장에 적는다.
@@ -65,7 +67,7 @@ B3에서 더하는 제약:
 1. **동시 재암호화가 막힌다.** 점유 획득·갱신·만료·해제, 폐기·종료된 세션의 점유는 살아 있지 않음, 점유 없는 `rekey-complete` 거부, 사용자 경로(`/projects/:id/rekey-complete`)도 점유 중에는 거부, 회원 제거와 겹칠 때의 잠금 순서. → Task 1
 2. **재암호화가 내용을 바꾸지 않는다.** 다시 쓴 파일의 평문이 같고, 경로가 같고, 작업 공간을 건드리지 않고, 엔진 상태가 다음 동기화에서 충돌을 만들지 않는다. 0 키로 쓰지 않는다. 더 새로운 버전을 내리지 않고, 그사이 git이 바꾼 파일을 덮지 않는다. → Task 2
 3. **완료 판정이 잘못 풀리지 않는다.** 실패·키 없음·다른 프로젝트·변조·더 새로운 버전·그사이 바뀐 파일이 있으면 완료를 부르지 않는다. 키가 그사이 다시 바뀌면(`REKEY_STALE`) 점유를 풀고 알린다. → Task 2, 4
-4. **오래 걸리는 작업이 세션 종료를 막지 않는다.** 재암호화·가져오기 중에도 `saveDrafts`·`stop`·잠금이 기다리지 않고, 상태 확인이 돈다. → Task 3, 4
+4. **오래 걸리는 작업이 세션 종료를 막지 않고, 종료 직전 저장을 잃지 않는다.** 재암호화·가져오기 중에도 `saveDrafts`·`stop`·잠금이 기다리지 않고, 상태 확인과 핑의 키 전달이 돈다. `stop`은 긴 작업을 먼저 끊어 줄 선 반영 작업과 `fullRescan`이 상한 안에 돈다. → Task 2, 3, 4
 5. **가져오기가 원본을 바꾸지 않고, 이력·무시 대상·심볼릭 링크를 가져오지 않는다.** 읽기 전용 마운트, `.git` 건너뛰기, 원본 `.gitignore` 적용, 크기 상한을 넘으면 아무것도 쓰지 않음, 비어 있지 않은 대상 거부, 원본 경로가 UI 로그에 없음. → Task 2, 3, 4
 6. **파기된 버전 레코드만 지운다.** 410과 `KEY_DESTROYED`가 함께일 때만, 키가 링에 없을 때만. → Task 2, 4
 7. **깨끗한 해시 갱신이 편집한 내용을 기준으로 적지 않는다.** dirty면 적지 않고, 내용 변경 이벤트에서는 디스크 바이트 해시가 버퍼 해시와 같을 때만 적는다. → Task 3
@@ -253,6 +255,11 @@ export interface RepoRekeyResult {
 rekeyRepo(): Promise<RepoRekeyResult>;
 /** 엔진 큐 안에서 importTree를 엔진의 보호된 fs와 check로 돌린 뒤 fullRescan. 멈추면 Stopped 대신 stoppedError로 거부. */
 importFrom(sourceRoot: string, limits?: { maxBytes: number; maxFiles: number }): Promise<ImportResult>;
+/** 도는 긴 작업(rekeyRepo·importFrom)을 다음 파일에서 끝내게 한다. 되돌리지 않는다(세션 종료용). 이후의 긴 작업은 바로 거부된다. */
+interruptLong(): void;
+
+// engine.ts 또는 errors
+export class LongJobInterruptedError extends Error {}
 restoreVault(opts?: { destroyedVersions?: readonly number[] }): Promise<{ restored: number; kept: number; discarded: number; missingVersions: number[] }>;
 
 // import.ts
@@ -291,6 +298,13 @@ restore(opts?: { destroyedVersions?: readonly number[] }): Promise<DraftRestore>
 - 평문 버퍼는 쓴 뒤 버린다(키가 아니므로 `zeroize` 대상은 아니다).
 - 엔진이 멈추면(`Stopped`) 그대로 던진다. 이미 쓴 파일은 새 버전으로 온전하다.
 
+**긴 작업 공통(`rekeyRepo`·`importFrom`):**
+- 엔진은 긴 작업이 도는 동안 `longRunning`을 세운다(작업 함수의 시작과 `finally`).
+- 순회의 항목마다(폴더 포함, 다시 쓸 것이 없는 `current` 파일도) 먼저 `check()`(멈췄으면 `Stopped`)와 `interruptLong` 확인(`LongJobInterruptedError`)을 한다. `importTree`에는 둘을 합친 `check`를 넘긴다.
+- `interruptLong()` 뒤에는 `rekeyRepo`·`importFrom`이 시작하자마자 `LongJobInterruptedError`로 거부한다. 일반 반영 작업과 `fullRescan`은 영향이 없다.
+- `importFrom`이 끊기면 `fullRescan`을 하지 않고 던진다. 작업 공간에 이미 복사된 파일은 `Session.stop`의 `fullRescan`이 저장소에 쓴다(부분 가져오기). Task 6에서 `docs/extension.md`에 "가져오기 중 편집이 끝나면 일부만 들어간다. 다시 하려면 클론의 새 파일을 지우고(`git clean`) 다시 가져온다"를 적는다.
+- `addKey`·`markUnavailable`: `longRunning`이면 `requeuePending` 뒤 `idle()`을 기다리지 않고 돌아온다. 아니면 지금처럼 기다린다.
+
 **`importTree` 규칙:**
 1. `repoRoot`에 `.git` 말고 항목이 있거나 `workspaceRoot`에 항목이 있으면 `ImportTargetNotEmptyError`. 아무것도 쓰지 않는다.
 2. `new IgnoreRules(sourceRoot).reload()`로 원본의 `.gitignore`들을 읽는다.
@@ -321,6 +335,9 @@ restore(opts?: { destroyedVersions?: readonly number[] }): Promise<DraftRestore>
 - `.git` 안 파일과 `.sbtmp-` 파일은 세지도 쓰지도 않는다.
 - 키를 지운 뒤(`requireKey`가 0 키) 부르면 멈추고 아무것도 쓰지 않는다.
 - (Linux만, `skipIf(win32)`) 심볼릭 링크는 `skipped`, 링크된 폴더 안으로 들어가지 않는다.
+- 끊기와 종료 직전 저장(실제 엔진, 저장소 `readFile`을 파일마다 늦추는 시험용 fs, v1 파일 30개, 활성 v2): `rekeyRepo()`가 도는 중에 작업 공간 파일 하나를 고치고 `enqueueWorkspace`한 뒤 `interruptLong()` → `rekeyRepo`가 `LongJobInterruptedError`로 거부되고 다시 쓴 파일 수 < 30, 그 뒤 `fullRescan()`·`idle()`이 늦춘 fs 기준으로 짧게 끝나며 고친 내용이 저장소에 v2로 들어 있다. 다시 쓴 파일은 모두 v2로 온전하고 나머지는 v1 그대로다.
+- `interruptLong()` 뒤 `rekeyRepo()`·`importFrom()`은 바로 거부되고, 일반 `enqueueWorkspace`·`fullRescan`은 그대로 돈다.
+- 긴 작업 중 `addKey(3, key)`·`markUnavailable(4)`는 긴 작업이 끝나기 전에 돌아온다. 긴 작업이 없으면 지금처럼 `idle` 뒤에 돌아온다(기존 시험 그대로).
 
 `import.test.ts`:
 - 원본: `a.go`, `pkg/b.go`, `.gitignore`(`.env`, `node_modules/`), `.env`, `node_modules/x.js`, `.git/config` → 작업 공간에 `a.go`, `pkg/b.go`, `.gitignore`만, `files 3`, `ignored 2`, `bytes` = 세 파일 합.
@@ -330,6 +347,7 @@ restore(opts?: { destroyedVersions?: readonly number[] }): Promise<DraftRestore>
 - 원본 쪽 fs의 `writeFile`·`rename`·`unlink`·`mkdir`·`rmdir`이 원본 경로로 한 번도 불리지 않는다(감시용 fs 래퍼).
 - 빈 폴더는 만들지 않는다.
 - `check`가 세 번째 파일에서 던지면 그 뒤로 아무것도 쓰지 않는다.
+- `SyncEngine.importFrom` 중 `interruptLong()` → `LongJobInterruptedError`, `fullRescan`을 부르지 않는다(가져온 일부는 작업 공간에 있다).
 - `SyncEngine.importFrom`: 가져온 파일이 `fullRescan`으로 저장소에 암호화되어 쓰인다(헤더 프로젝트·버전, 경로는 `encryptPath`). `dispose()` 뒤에 부르면 거부된다.
 - (Linux만) 심볼릭 링크 파일·폴더는 `skipped`, 따라가지 않는다.
 
@@ -388,8 +406,9 @@ WorkspaceController.importCode(): Promise<ImportCodeResult>;
 **규칙:**
 - `takeStartArgs`: `destroyedVersions`는 uint32 배열(중복 허용하지 않음, 최대 1000개). 아니면 `TypeError`(키는 지금처럼 지운다).
 - 시작: `restoreVault({ destroyedVersions })`, `drafts.restore({ destroyedVersions })`. `StartResult`에 `discarded`. 작업 공간 쪽 알림: 지운 것이 있으면 "SchrodingerBuild: 서버가 파기한 키로 암호화된 임시본 N개·보관한 무시 파일 M개를 지웠습니다(복구할 수 없습니다)." 한 번.
-- `EngineLike`에 `rekeyRepo`·`importFrom`을 더한다.
-- `rekey()`·`importCode()`는 **`serial` 밖에서** 돈다(Global Constraints). 호출 시점의 `this.session`을 잡고, 잠겼거나 세션이 없으면 거부한다. 그 뒤의 순서는 엔진의 `runExclusive`가 정한다. 세션이 그사이 멈추면 엔진이 `Stopped`로 끊고, 컨트롤러는 그 오류를 그대로 던진다(`rekey`) 또는 `failed`로 돌려준다(`importCode`).
+- `EngineLike`에 `rekeyRepo`·`importFrom`·`interruptLong`을 더한다.
+- `Session.stop`(`run()`)은 `fullRescan` 전에 `engine.interruptLong()`을 부른다(Global Constraints). 잠금(`lock`)도 `Session.stop`을 거치므로 같다.
+- `rekey()`·`importCode()`는 **`serial` 밖에서** 돈다(Global Constraints). 호출 시점의 `this.session`을 잡고, 잠겼거나 세션이 없으면 거부한다. 그 뒤의 순서는 엔진의 `runExclusive`가 정한다. 세션이 그사이 멈추면 엔진이 `LongJobInterruptedError` 또는 `Stopped`로 끊고, 컨트롤러는 그 오류를 그대로 던진다(`rekey`) 또는 `failed`로 돌려준다(`importCode`).
 - `rekey()`: 세션이 없거나 잠겼으면 `Error('no editing session')`. `engine.rekeyRepo()`의 결과를 `RekeyResult`로 그대로 돌려준다(평문 없음). 완료 알림은 UI가 띄우므로 여기서는 띄우지 않는다. 다시 쓰지 못한 파일은 엔진의 기존 문제 보고(작업 공간 쪽 경고)로 보인다.
 - `importCode()`:
   1. 세션 없음·잠김 → `{ ok: false, reason: 'no-session' }`. `IMPORT_ROOT`가 없으면 `no-source`.
@@ -406,6 +425,7 @@ WorkspaceController.importCode(): Promise<ImportCodeResult>;
 - 컨트롤러 시작: 가짜 엔진·임시 폴더로 파기 버전 레코드가 지워지고 `StartResult.drafts.discarded`·`ignored.discarded`가 맞고 알림이 한 번.
 - `rekey()`: 엔진의 `rekeyRepo` 결과를 그대로 돌려준다. 세션 없음·잠김 → 거부.
 - `rekey()`가 끝나지 않은 동안(가짜 엔진의 `rekeyRepo`가 대기) `saveDrafts`가 바로 처리되고, `stop()`이 엔진을 멈춰 `rekey()`가 거부된다(키는 `stop`이 지운다).
+- `stop()`이 가짜 엔진에 `interruptLong` → `fullRescan` → `idle` → `dispose` 순서로 부른다(호출 순서 기록).
 - `importCode()`: 성공(개수, `importFrom` 호출됨), `no-source`, `not-empty`, `too-large`, 세션 없음, 진행 중 `stop()` → `failed`. 진행 중에도 `saveDrafts`가 바로 처리된다.
 - `cleanNoteOnChange`: `{0,false}` → note, `{2,false}` → verify-disk, `{0,true}`·`{2,true}` → skip.
 - 기존 `STOP_DRAIN_TIMEOUT_MS` 시험 등은 그대로 통과.
@@ -467,7 +487,7 @@ Prompter.pickFolder(id: PickFolderId, options: { title: string; openLabel: strin
    - 거짓: "재암호화가 필요한 상태는 아닙니다. 병합 등으로 옛 키의 파일이 남았다면 다시 씁니다. (나머지 같음)"
    - 호스트 클론이 upstream보다 뒤처졌으면(`commitsBehindUpstream > 0`) 문구 앞에 "이 클론은 upstream보다 N개 커밋 뒤처져 있습니다. 먼저 git pull 하세요."를 붙인다. 버튼 `진행`. 아니면 끝.
 3. `acquireRekeyLease`. 409 `REKEY_IN_PROGRESS` → `rekeyInProgress`(warn, "다른 멤버가 재암호화 중입니다. 끝난 뒤 git pull 하세요."). 401 → `end(reasonFor401)`. 그 밖 → `rekeyFailed`.
-4. 점유의 `activeVersion`이 창의 `activeVersion`보다 크면 `rotate()`를 기다린다. 그래도 다르면 점유를 풀고 `rekeyFailed`.
+4. 점유의 `activeVersion`이 창의 `activeVersion`보다 크면 `rotate()`를 기다린다. 지금의 `rotate()`는 교체 중(`rotating`)이면 바로 돌아오므로, 진행 중인 교체의 promise(`rotation`)를 두고 교체 중이면 그것을 돌려주게 바꾼다(하트비트 쪽 `void this.rotate()`는 그대로). 그래도 다르면 점유를 풀고 `rekeyFailed`.
 5. 진행 알림(`withProgress`, "재암호화 중") 안에서 `WS.rekey`. 기다리는 동안 10분마다 `acquireRekeyLease`로 점유를 갱신한다(실패는 기록만). 로그 `rekey rewritten=N current=M unavailable=U newer=W changed=C failed=F skipped=S version=V`.
 6. `rekeyVerdict`:
    - `complete` → `completeRekey(token, result.version)`. 성공 → `rekeyRequired = false`, 상태 갱신, `rekeyDone`(info, "파일 N개를 새 키로 다시 썼습니다. 호스트에서 커밋하고 push하세요." + 파기된 버전 파일이 있으면 "파기된 키의 파일 U개는 다시 쓸 수 없어 그대로 두었습니다"). 409 `REKEY_STALE` → `rekeyStale`(키가 다시 바뀜, 다시 실행). 409 `REKEY_LEASE_REQUIRED` → `rekeyLeaseLost`. 로그 `rekey complete: ok|<code>`.
@@ -566,8 +586,9 @@ git commit -m "test: Linux 컨테이너에서 symlink 시험을 돌리는 script
 - `command { id: 'sbuild.rekey' | 'sbuild.importCode' }`: 명령을 실행하고 끝날 때까지 기다린다(모달·폴더 답은 큐의 기본 답 또는 단계의 `answers`).
 - `repoVersions`(컨테이너 창): 호스트 클론에서 `git ls-files -z --cached --others --exclude-standard`로 경로를 얻고 각 파일의 헤더를 읽는다. 남기는 값: `files`, 버전별 파일 수, `otherProject`(헤더 프로젝트 ≠ 이 창의 프로젝트), `unreadable`(헤더를 못 읽음), `plainNames`(경로의 어느 조각이든 `^[a-z2-7]{27,255}$`가 아닌 파일 수 — 암호화된 이름은 소문자 base32, 최소 17바이트라서). 이름은 남기지 않는다.
 - 조건 `fileMatchesCanary { dir }`(B2에서 넘어온 형식): `canaryWrite {dir}`이 만든 파일(이름은 `SecretStorage`의 canary 이름)을 가리킨다. `path`와 둘 중 하나만.
-- `treeDigest { root: 'importSource' | 'workspace'; exclude?: string[] }`: (상대 경로, 크기, sha256) 목록을 정렬한 sha256과 파일 수만 남긴다. `importSource`는 큐 최상위 설정 `importSource`(절대 경로, 로그에 남기지 않음)를 호스트에서 읽고, `workspace`는 컨테이너 창의 `/workspace`를 `vscode.workspace.fs`로 읽는다. `exclude`는 안전한 상대 경로이며 그 경로와 그 아래를 뺀다.
+- `treeDigest { root: 'importSource' | 'workspace'; exclude?: string[] }`: (상대 경로, 크기, sha256) 목록을 정렬한 sha256과 파일 수만 남긴다. 상대 경로는 구분자를 `/`로 맞춘 NFC 문자열이고, UTF-8 바이트 순서로 정렬한다(호스트 Windows와 컨테이너의 값이 같아야 한다). 일반 파일만 세고 심볼릭 링크는 따라가지 않는다. `importSource`는 큐 최상위 설정 `importSource`(절대 경로, 로그에 남기지 않음)를 호스트에서 읽고, `workspace`는 컨테이너 창의 `/workspace`를 `vscode.workspace.fs`로 읽는다. `exclude`는 안전한 상대 경로이며 그 경로와 그 아래를 뺀다.
 - `openFile { path }`: 작업 공간 파일을 편집하지 않고 연다(`openTextDocument` + `showTextDocument`). `open`·`dirty`를 남긴다.
+- 조건 `docMatchesDisk { path }`: 그 파일이 열려 있고 깨끗하며 버퍼 sha256 = 디스크 sha256(`waitFor`용, R8).
 - `ScanValue`에 `'importSource'`를 더한다: 큐의 `importSource` 경로 문자열(`\`·`/` 두 형태)을 찾는다.
 - 큐의 `pickFolder` 기본 답은 `importSource`다.
 - 각 단계의 파서 시험을 `dev-queue.test.ts`에 더한다.
@@ -576,7 +597,7 @@ git commit -m "test: Linux 컨테이너에서 symlink 시험을 돌리는 script
 - `admin rotate [--project <name>]`(`POST /admin/projects/:id/keys/rotate`), `admin destroy <version> [--project <name>]`(`POST /admin/projects/:id/keys/:version/destroy`). 응답의 버전·`at=ms`를 찍는다. `--project`가 없으면 기본 프로젝트(`accounts.json`의 `projectId`).
 - `admin create-project <name>`: 새 프로젝트를 만들고 dev1·dev2를 넣고 `accounts.json`의 `projects.<name>`에 ID를 적는다.
 - `admin audit <action> [--project <name>] [--since <ms>]`: 감사 조회 HTTP 경로가 없으므로 `docker compose exec -T postgres psql`로 `audit_log`를 읽는다. 찍는 값은 행마다 `at`(ms)·`result`·`detail`의 정해진 키(`version`·`rekeyRequired`)뿐이다(사용자 ID·IP는 찍지 않는다).
-- `lease <account> <acquire|release>`: `acquire`는 그 계정으로 로그인해 새 클론 ID로 편집 세션을 받고 점유를 얻는다(토큰은 `accounts.json`의 `leaseTokens.<account>`에 두고 출력하지 않는다). `release`는 점유를 풀고 `DELETE /edit-sessions/current`로 세션을 끝낸 뒤 토큰을 지운다. `down`도 남은 토큰을 지운다. HTTP 상태와 코드만 찍는다.
+- `lease <account> <acquire|release>`: `acquire`는 그 계정으로 로그인해 새 클론 ID로 편집 세션을 받고 점유를 얻는다(토큰은 `accounts.json`의 `leaseTokens.<account>`에 두고 출력하지 않는다. 발급 응답의 DEK·이름용 키는 받자마자 0으로 채워 버리고 파일·출력에 남기지 않는다). `release`는 점유를 풀고 `DELETE /edit-sessions/current`로 세션을 끝낸 뒤 토큰을 지운다. `down`도 남은 토큰을 지운다. HTTP 상태와 코드만 찍는다.
 - `heartbeat <account>`: 위 토큰으로 `rekeyRequired`·`activeVersion`만 찍는다.
 - 사용법 문구와 README 갱신.
 
@@ -593,8 +614,8 @@ B2와 같이 온프레미스 compose(`node scripts/e2e/onprem.mjs up`)와 격리
 | R5 | 가져오기 거부 | 비어 있지 않은 클론에서 `command sbuild.importCode` | `importRepoNotEmpty`, 컨테이너 없음 |
 | R6 | 파기된 버전 정리 | `admin create-project r6` → 빈 bare + 빈 클론 E, `connect` → 편집 시작 → 내용 있는 제목 없는 편집기(canary)로 `stopEditing` → `hostFiles drafts`(1건 v1) → `admin rotate --project r6`(v2) → `admin destroy 1 --project r6` → 재시작 | 재시작 로그 `drafts=0/0/0/1`, `hostFiles drafts` 0건, 작업 공간 쪽 파기 알림 한 번. 보관소 쪽은 Task 2·3의 단위 시험으로 대신한다(보고서에 적는다) |
 | R7 | B2 N5 재측정 | `editUnsaved` 직후 `endNow expired` → 재시작 | 원래 파일 해시 = 편집 내용, `conflictCopies kind=draft` 0건 |
-| R8 | 디스크 변경 뒤 깨끗한 해시 | `openFile`(깨끗한 채로 연다) → `writeFile`로 디스크 내용을 바꾼다 → `waitFor`로 `docState`의 버퍼 = 새 디스크가 될 때까지 → `editUnsaved` → `endNow expired` → 재시작 | `writeFile` 뒤 `docState`의 `bufferSha256 = diskSha256`, `dirty=false`. 재시작 뒤 원래 파일 해시 = 편집 내용(사본 아님), `conflictCopies kind=draft` 0건 |
-| R9 | 누출(부분) | R1–R8 뒤 `secretScan`: 값 `canary`·`importSource`, 대상 `path`(호스트 drafts·ignored, 클론 A·B·C·D, 측정 원본은 제외), `git`(bare 둘), `profile`(`logs`, `User/globalStorage`, `User/workspaceStorage`) | canary 0건. `importSource` 경로 문자열 0건(UI 출력 채널 로그는 `profile logs`에 있다) |
+| R8 | 디스크 변경 뒤 깨끗한 해시 | `openFile`(깨끗한 채로 연다) → `writeFile`로 디스크 내용을 바꾼다 → `waitFor docMatchesDisk` → `editUnsaved` → `endNow expired` → 재시작 | `writeFile` 뒤 `docState`의 `bufferSha256 = diskSha256`, `dirty=false`. 재시작 뒤 원래 파일 해시 = 편집 내용(사본 아님), `conflictCopies kind=draft` 0건 |
+| R9 | 누출(부분) | R1–R8 뒤 `secretScan`: 값 `canary`·`importSource`, 대상 `path`(호스트 drafts·ignored, 클론 A·B·C·D, 측정 원본은 제외), `git`(bare 둘), `profile`(`logs`, `User/globalStorage`, `User/workspaceStorage`) | canary 0건. SchrodingerBuild 출력 채널 로그(`profile logs` 안의 이 확장 로그 파일)에 `importSource` 경로 문자열 0건. 다른 확장(컨테이너 연결 확장 등)의 로그에서 나오면 실패가 아니라 9장의 "Docker 메타데이터에 남음"으로 분류하고 위치와 개수를 보고서에 적는다 |
 
 주: R6는 저장소 파일이 없는 새 프로젝트에서 한다(v1으로 쓴 저장소 파일도 파기 뒤 읽을 수 없게 되기 때문). 파기는 활성 버전이 아니어야 하므로 반드시 `rotate` 뒤에 한다. 보고서에 각 단계의 `hostFiles` 버전을 그대로 적는다.
 
@@ -607,7 +628,9 @@ B2와 같이 온프레미스 compose(`node scripts/e2e/onprem.mjs up`)와 격리
 - 보고서: B2 보고서와 같은 형식. H1 다음 줄에 "실패 항목: …"을 먼저 적는다. 각 측정의 값, 고친 것, NOT MEASURED, Linux 시험 결과(Task 5)를 적는다. canary 값은 쓰지 않는다(CONTENT-CANARY / NAME-CANARY로만).
 - 설계 갱신:
   - 3.7(컨테이너 안 가져오기, 읽기 전용 `/import`, 비어 있는 대상, 1 GiB·10만 개 상한, 무시 대상은 보관소에도 넣지 않음, 한 번만 부름, 상태 확인·핑과 함께 돌고 세션 직렬 큐를 막지 않음, `info/exclude`·`ignorecase`는 적용하지 않음, 원본 symlink는 건너뜀)
-  - 3.8(점유 30분·작업 중 10분마다 갱신, 플래그가 거짓이어도 점유를 얻어 옛 버전 파일을 다시 쓸 수 있음, 완료는 파일을 다 쓴 뒤, "완료"는 서버 플래그를 내리는 것일 뿐 저장소 반영은 사용자의 커밋·push라는 의미, upstream 뒤처짐 경고와 "끝날 때까지 git 명령 금지", 새 버전 파일은 내리지 않음(`newer`), 쓰는 사이 바뀐 파일은 덮지 않음(`changed`), 파기된 버전 파일은 완료를 막지 않음 — 설계자 판단, `REKEY_STALE`·`REKEY_LEASE_REQUIRED` 처리)
+  - 3.8(작업 공간 tmpfs 사본을 다시 쓰는 대신 저장소 파일을 복호화·재암호화한다는 방식 변경과 그 이유 — 작업 공간을 건드리지 않아 편집 중인 내용과 충돌하지 않고, 작업 공간에 없는 파일(무시 규칙이 바뀐 파일 등)도 다시 쓴다. 점유 30분·작업 중 10분마다 갱신, 플래그가 거짓이어도 점유를 얻어 옛 버전 파일을 다시 쓸 수 있음, 완료는 파일을 다 쓴 뒤, "완료"는 서버 플래그를 내리는 것일 뿐 저장소 반영은 사용자의 커밋·push라는 의미, upstream 뒤처짐 경고와 "끝날 때까지 git 명령 금지", 새 버전 파일은 내리지 않음(`newer`), 쓰는 사이 바뀐 파일은 덮지 않음(`changed`), 파기된 버전 파일은 완료를 막지 않음 — 설계자 판단, `REKEY_STALE`·`REKEY_LEASE_REQUIRED` 처리)
+  - API 표(편집 세션 `rekey-lease` POST·DELETE 추가, 편집 세션의 `rekey-complete`는 점유 필요, 사용자 경로 `rekey-complete`는 살아 있는 점유가 있으면 409 — "기존과 같은 처리" 문구 갱신)
+  - 세션 종료 때 긴 작업을 먼저 끊는다는 점(`interruptLong`)과 끊긴 가져오기는 일부만 들어간다는 점
   - 7장·7.1(파기된 버전 레코드는 지움. 파기 판단은 410 + `KEY_DESTROYED`만이고 404 등은 지우지 않음 — 설계자 판단. 한계: 크기 상한을 넘는 레코드와 보관소가 꺼진 경우는 지우지 않고 남음)
   - 9장(가져오기 원본 경로가 Docker 메타데이터에 남음. UI 로그에는 남기지 않고, 가져오기 때 `docker run` 실패 stderr도 기록하지 않음)
   - 11장 11번의 B3 측정 위치, 13장(새 설계자 판단: 파기된 버전 파일과 완료, 404 레코드 보존, 플래그가 거짓일 때의 점유)
