@@ -7,6 +7,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { zeroize } from '@sbuild/crypto';
 import {
   DEFAULT_IGNORED_MAX_BYTES,
+  MAX_DESTROYED_VERSIONS,
   MAX_IGNORED_MAX_BYTES,
   MAX_PROJECT_CONFIG_BYTES,
   PING_DEADLINE_MS,
@@ -14,7 +15,20 @@ import {
   encodeStartArgs,
   type StartMeta,
 } from '@sbuild/ext-protocol';
-import { DEFAULT_VAULT_EXCLUDES, DraftStore, KeyRing, SyncEngine, type SyncEngineOptions, type VaultConfig } from '@sbuild/sync';
+import {
+  DEFAULT_VAULT_EXCLUDES,
+  DraftStore,
+  ImportTargetNotEmptyError,
+  ImportTooLargeError,
+  type ImportLimits,
+  type ImportResult,
+  KeyRing,
+  LongJobInterruptedError,
+  type RepoRekeyResult,
+  SyncEngine,
+  type SyncEngineOptions,
+  type VaultConfig,
+} from '@sbuild/sync';
 import {
   CleanHashes,
   DEADLINE_CHECK_MS,
@@ -29,11 +43,12 @@ import {
   Session,
   WorkspaceController,
   autoSaveProblems,
+  cleanNoteOnChange,
   cleanRepoRels,
   discardKeys,
+  diskMatchesText,
   draftInputs,
   isSbuildContainer,
-  notesCleanOnChange,
   parseProjectId,
   readProjectConfigFile,
   scanAllVersions,
@@ -68,8 +83,28 @@ function exclusiveMock(onRun: () => void = () => {}) {
   return mock as typeof mock & EngineLike['runExclusive'];
 }
 
+const REKEY_RESULT: RepoRekeyResult = {
+  version: 2,
+  rewritten: 3,
+  current: 1,
+  unavailable: 1,
+  unavailableVersions: [1],
+  newer: 0,
+  changed: 0,
+  failed: 0,
+  missingVersions: [],
+  skipped: 0,
+};
+
 function fakeEngine(log: string[] = [], name = 'e') {
   return {
+    rekeyRepo: vi.fn(async (): Promise<RepoRekeyResult> => ({ ...REKEY_RESULT })),
+    importFrom: vi.fn(
+      async (_sourceRoot: string, _limits?: ImportLimits): Promise<ImportResult> => ({ files: 0, bytes: 0, ignored: 0, skipped: 0 }),
+    ),
+    interruptLong: vi.fn(() => {
+      log.push(`interrupt:${name}`);
+    }),
     initialLoad: vi.fn(async () => {
       log.push(`load:${name}`);
       return { files: 0 };
@@ -106,6 +141,7 @@ function startArgs(
   fill = 1,
   projectId = PROJECT,
   ignoredMaxBytes = DEFAULT_IGNORED_MAX_BYTES,
+  destroyedVersions: number[] = [],
 ): [StartMeta, Uint8Array, Uint8Array] {
   const [meta, nameKey, key] = encodeStartArgs({
     projectId,
@@ -113,6 +149,7 @@ function startArgs(
     activeVersion: 1,
     keys: [{ version: 1, key: new Uint8Array(32).fill(fill + 1) }],
     ignoredMaxBytes,
+    destroyedVersions,
   });
   return [meta, nameKey as Uint8Array, key as Uint8Array];
 }
@@ -120,6 +157,7 @@ function startArgs(
 interface FakeControllerOptions {
   now?: () => number;
   log?: string[];
+  /** Gets the controller's import root as well. */
   rootExists?: (path: string) => boolean;
   readProjectConfig?: () => Promise<string | undefined>;
   /** Adjusts each fake engine as it is created. */
@@ -159,10 +197,24 @@ async function fakeController(opts: FakeControllerOptions = {}) {
     workspaceRoot: join(dir, 'ws'),
     draftsRoot: drafts,
     ignoredRoot: ignored,
+    importRoot: join(dir, 'import'),
     rootExists: opts.rootExists ?? (() => true),
     readProjectConfig: opts.readProjectConfig,
   });
-  return { ctl, engines, rings, shown, infos, log, createEngine, alive: join(dir, 'alive'), drafts, ignored, ws: join(dir, 'ws') };
+  return {
+    ctl,
+    engines,
+    rings,
+    shown,
+    infos,
+    log,
+    createEngine,
+    alive: join(dir, 'alive'),
+    drafts,
+    ignored,
+    ws: join(dir, 'ws'),
+    importRoot: join(dir, 'import'),
+  };
 }
 
 test('toBuffer copies ArrayBuffer and Uint8Array keys and zeroes the source view', () => {
@@ -282,6 +334,7 @@ test('stop waits for the engine before zeroing keys', async () => {
   const order: string[] = [];
   let releaseDispose!: () => void;
   const engine = {
+    interruptLong: vi.fn(),
     fullRescan: vi.fn(async () => {
       order.push('rescan');
     }),
@@ -319,6 +372,7 @@ test('stop waits for the engine before zeroing keys', async () => {
 
   // An engine that never goes idle still gets disposed after the idle timeout.
   const stuck = {
+    interruptLong: () => {},
     fullRescan: async () => {},
     stopped: () => false,
     idle: () => new Promise<void>(() => {}),
@@ -331,6 +385,7 @@ test('stop waits for the engine before zeroing keys', async () => {
 
   // A rescan that never finishes shares the same deadline: no idle wait after it, dispose and zeroing still happen.
   const stuckRescan = {
+    interruptLong: () => {},
     fullRescan: vi.fn(() => new Promise<void>(() => {})),
     stopped: () => false,
     idle: vi.fn(async () => {}),
@@ -346,9 +401,13 @@ test('stop waits for the engine before zeroing keys', async () => {
   expect(stuckRescanKeys.dispose).toHaveBeenCalled();
 });
 
-test('stop runs a full rescan before waiting for idle and disposing', async () => {
+test('stop interrupts long jobs, then runs a full rescan before waiting for idle and disposing', async () => {
   const order: string[] = [];
-  const fake = (opts: { stopped?: boolean; rescanFails?: boolean } = {}) => ({
+  const fake = (opts: { stopped?: boolean; rescanFails?: boolean; interruptFails?: boolean } = {}) => ({
+    interruptLong: vi.fn(() => {
+      order.push('interrupt');
+      if (opts.interruptFails) throw new Error('interrupt failed');
+    }),
     fullRescan: vi.fn(async () => {
       order.push('rescan');
       if (opts.rescanFails) throw new Error('rescan failed');
@@ -365,19 +424,24 @@ test('stop runs a full rescan before waiting for idle and disposing', async () =
   const watcher = { dispose: vi.fn(() => order.push('watcher')) };
 
   await new Session(fake(), keys, new IssueReporter(() => {}), [watcher]).stop();
-  expect(order).toEqual(['rescan', 'idle', 'dispose', 'keys', 'watcher']);
+  expect(order).toEqual(['interrupt', 'rescan', 'idle', 'dispose', 'keys', 'watcher']);
 
   // An already stopped engine is not rescanned.
   order.length = 0;
   const stopped = fake({ stopped: true });
   await new Session(stopped, keys, new IssueReporter(() => {}), []).stop();
   expect(stopped.fullRescan).not.toHaveBeenCalled();
-  expect(order).toEqual(['idle', 'dispose', 'keys']);
+  expect(order).toEqual(['interrupt', 'idle', 'dispose', 'keys']);
 
   // A failing rescan does not prevent dispose and zeroing.
   order.length = 0;
   await new Session(fake({ rescanFails: true }), keys, new IssueReporter(() => {}), []).stop();
-  expect(order).toEqual(['rescan', 'idle', 'dispose', 'keys']);
+  expect(order).toEqual(['interrupt', 'rescan', 'idle', 'dispose', 'keys']);
+
+  // Nor does a failing interrupt, which leaves the rescan in place too.
+  order.length = 0;
+  await new Session(fake({ interruptFails: true }), keys, new IssueReporter(() => {}), []).stop();
+  expect(order).toEqual(['interrupt', 'rescan', 'idle', 'dispose', 'keys']);
 });
 
 test('controller zeroes incoming keys, counts issues only, and zeroes the ring at stop', async () => {
@@ -387,6 +451,9 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
   let ring: { get(version: number): Buffer | undefined; nameKey: Buffer } | undefined;
   let report: ((issue: { code: 'CONFLICT'; plainRel: string }) => void) | undefined;
   const engine = {
+    rekeyRepo: vi.fn(async () => ({ ...REKEY_RESULT })),
+    importFrom: vi.fn(async () => ({ files: 0, bytes: 0, ignored: 0, skipped: 0 })),
+    interruptLong: vi.fn(),
     initialLoad: vi.fn(async () => {
       report?.({ code: 'CONFLICT', plainRel: 'secret/plan.txt' });
       return { files: 3 };
@@ -428,15 +495,22 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
   const dek = new ArrayBuffer(32);
   new Uint8Array(dek).fill(2);
   const result = await ctl.start(
-    encodeStartArgs({ projectId: PROJECT, nameKey, activeVersion: 1, keys: [{ version: 1, key: dek }], ignoredMaxBytes: 0 }),
+    encodeStartArgs({
+      projectId: PROJECT,
+      nameKey,
+      activeVersion: 1,
+      keys: [{ version: 1, key: dek }],
+      ignoredMaxBytes: 0,
+      destroyedVersions: [],
+    }),
   );
 
   expect(result).toEqual({
     files: 3,
     pendingVersions: [2],
     issues: 1,
-    drafts: { restored: 0, copies: 0, kept: 0 },
-    ignored: { restored: 0, kept: 0 },
+    drafts: { restored: 0, copies: 0, kept: 0, discarded: 0 },
+    ignored: { restored: 0, kept: 0, discarded: 0 },
   });
   expect(JSON.stringify(result)).not.toContain('secret');
   expect(shown[0]).toContain('secret/plan.txt');
@@ -479,6 +553,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
         activeVersion: 1,
         keys: [{ version: 1, key: badDek }],
         ignoredMaxBytes: 0,
+        destroyedVersions: [],
       }),
     ),
   ).rejects.toThrow();
@@ -497,6 +572,9 @@ test('controller locks after the ping deadline: keys zeroed, warning shown, aliv
     createEngine: (opts) => {
       ringKey = opts.keys.get(1);
       return {
+        rekeyRepo: async () => ({ ...REKEY_RESULT }),
+        importFrom: async () => ({ files: 0, bytes: 0, ignored: 0, skipped: 0 }),
+        interruptLong: () => {},
         initialLoad: async () => ({ files: 0 }),
         fullRescan: async () => {},
         enqueueWorkspace: () => {},
@@ -819,7 +897,7 @@ test('ignoredMaxBytes 0 leaves the vault off: no enable, no restore', async () =
   expect(engines[0].enableVault).not.toHaveBeenCalled();
   expect(engines[0].restoreVault).not.toHaveBeenCalled();
   expect(engines[0].runExclusive).toHaveBeenCalledTimes(1);
-  expect(result.ignored).toEqual({ restored: 0, kept: 0 });
+  expect(result.ignored).toEqual({ restored: 0, kept: 0, discarded: 0 });
   expect(shown).toEqual([]);
   await ctl.stop();
 });
@@ -883,7 +961,7 @@ test('a failed vault restore warns once without paths and the session goes on, d
   const { ctl, engines, shown } = await fakeController({
     setup: (engine) => engine.restoreVault.mockRejectedValue(new Error('EIO /ignored/abc secret.txt')),
   });
-  await expect(ctl.start(startArgs())).resolves.toMatchObject({ ignored: { restored: 0, kept: 0 } });
+  await expect(ctl.start(startArgs())).resolves.toMatchObject({ ignored: { restored: 0, kept: 0, discarded: 0 } });
   expect(engines[0].runExclusive).toHaveBeenCalledTimes(1);
   expect(engines[0].fullRescan).toHaveBeenCalled();
   expect(shown).toHaveLength(1);
@@ -910,8 +988,8 @@ test('restored drafts and kept records are announced on the workspace side only'
     },
   });
   const result = await ctl.start(startArgs());
-  expect(result.drafts).toEqual({ restored: 1, copies: 3, kept: 2 });
-  expect(result.ignored).toEqual({ restored: 2, kept: 1 });
+  expect(result.drafts).toEqual({ restored: 1, copies: 3, kept: 2, discarded: 0 });
+  expect(result.ignored).toEqual({ restored: 2, kept: 1, discarded: 0 });
   expect(JSON.stringify(result)).not.toContain('src/');
   expect(onlyNumbers(result)).toBe(true);
   const all = [...infos, ...shown].join('\n');
@@ -938,7 +1016,7 @@ test('real drafts: a root file named Untitled-1 whose base changed gets the orig
   keys.dispose();
 
   const result = await ctl.start(startArgs(1));
-  expect(result.drafts).toEqual({ restored: 0, copies: 1, kept: 0 });
+  expect(result.drafts).toEqual({ restored: 0, copies: 1, kept: 0, discarded: 0 });
   expect(shown.filter((m) => m.includes('원래 파일이 바뀌어'))).toHaveLength(1);
   expect(shown.find((m) => m.includes('원래 파일이 바뀌어'))).toContain('Untitled-1 → Untitled-1.sbuild-draft-');
   expect(infos.some((m) => m.includes('제목 없는 편집기'))).toBe(false);
@@ -986,7 +1064,7 @@ test('a drafts restore failure alone warns exactly once and the session goes on'
     setup: (engine) => engine.runExclusive.mockRejectedValue(new Error('EIO /drafts/abc src/secret.go')),
   });
   const result = await ctl.start(startArgs());
-  expect(result.drafts).toEqual({ restored: 0, copies: 0, kept: 0 });
+  expect(result.drafts).toEqual({ restored: 0, copies: 0, kept: 0, discarded: 0 });
   expect(shown).toEqual([DRAFTS_RESTORE_FAILED_MESSAGE]);
   expect(engines[0].fullRescan).toHaveBeenCalled();
   expect(ctl.active).toBe(true);
@@ -1043,8 +1121,8 @@ test('real engine: a draft saved before stop comes back in place at the next sta
 
   const second = controller(join(root, 'ws2'));
   const result = await second.start(startArgs(1));
-  expect(result.drafts).toEqual({ restored: 1, copies: 0, kept: 0 });
-  expect(result.ignored).toEqual({ restored: 1, kept: 0 });
+  expect(result.drafts).toEqual({ restored: 1, copies: 0, kept: 0, discarded: 0 });
+  expect(result.ignored).toEqual({ restored: 1, kept: 0, discarded: 0 });
   expect(onlyNumbers(result)).toBe(true);
   expect(await readFile(join(root, 'ws2', 'a.txt'), 'utf8')).toBe('x');
   expect(await readFile(join(root, 'ws2', '.env'), 'utf8')).toBe('TOKEN=abc\n');
@@ -1063,10 +1141,22 @@ test('CleanHashes records, overwrites and forgets the sha256 of the clean text',
   expect(hashes.baseOf('file:///workspace/a.txt')).toBeUndefined();
 });
 
-test('notesCleanOnChange records the clean text only on a change event without content changes', () => {
-  expect(notesCleanOnChange(0)).toBe(true);
-  expect(notesCleanOnChange(1)).toBe(false);
-  expect(notesCleanOnChange(3)).toBe(false);
+test('cleanNoteOnChange: dirty skips, a dirty-state change notes, a content change on a clean document checks the disk', () => {
+  expect(cleanNoteOnChange({ contentChanges: 0, isDirty: false })).toBe('note');
+  expect(cleanNoteOnChange({ contentChanges: 2, isDirty: false })).toBe('verify-disk');
+  expect(cleanNoteOnChange({ contentChanges: 0, isDirty: true })).toBe('skip');
+  expect(cleanNoteOnChange({ contentChanges: 2, isDirty: true })).toBe('skip');
+});
+
+test('diskMatchesText compares the regular file bytes with the UTF-8 text; anything unreadable is no match', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sbuild-disk-'));
+  temps.push(dir);
+  const file = join(dir, 'a.txt');
+  await writeFile(file, '가나\n');
+  expect(await diskMatchesText(file, '가나\n')).toBe(true);
+  expect(await diskMatchesText(file, '가나')).toBe(false);
+  expect(await diskMatchesText(join(dir, 'missing.txt'), '')).toBe(false);
+  expect(await diskMatchesText(dir, '')).toBe(false);
 });
 
 test('draftInputs keeps dirty workspace files and well-formed untitled arguments only', () => {
@@ -1149,4 +1239,184 @@ test.skipIf(process.platform === 'win32')('readProjectConfigFile does not follow
   await writeFile(join(dir, 'target.yml'), 'devImage: go\n');
   await symlink(join(dir, 'target.yml'), join(dir, 'schrodinger.yml'));
   await expect(readProjectConfigFile(join(dir, 'schrodinger.yml'))).rejects.toThrow();
+});
+
+// ---- destroyed versions, rekey and import ---------------------------------------------------
+
+test('takeStartArgs needs destroyedVersions as distinct uint32 versions, at most the maximum, zeroing keys otherwise', () => {
+  expect(MAX_DESTROYED_VERSIONS).toBe(1000);
+  const tooMany = Array.from({ length: MAX_DESTROYED_VERSIONS + 1 }, (_, i) => i);
+  for (const bad of [undefined, null, 'x', 1, {}, [-1], [1.5], [2 ** 32], ['1'], [1, 1], tooMany]) {
+    const [meta, nameKey, key] = startArgs(2);
+    const raw = { ...meta, destroyedVersions: bad } as Record<string, unknown>;
+    if (bad === undefined) delete raw.destroyedVersions;
+    expect(() => takeStartArgs([raw, nameKey, key]), JSON.stringify(bad)).toThrow(TypeError);
+    expect(isZero(nameKey) && isZero(key), JSON.stringify(bad)).toBe(true);
+  }
+  for (const ok of [[], [0, 3, 0xffffffff], Array.from({ length: MAX_DESTROYED_VERSIONS }, (_, i) => i)]) {
+    const taken = takeStartArgs(startArgs(2, PROJECT, DEFAULT_IGNORED_MAX_BYTES, ok));
+    expect(taken.destroyedVersions).toEqual(ok);
+    zeroize(taken.nameKey);
+    for (const k of taken.keys) zeroize(k.key);
+  }
+});
+
+/** A v1 draft of `a.txt` (base 'base') written with nameKey filled with 1, then start args with only a v2 key. */
+async function v1DraftThenV2Start(ws: string, drafts: string, destroyedVersions: number[]) {
+  await mkdir(ws, { recursive: true });
+  await writeFile(join(ws, 'a.txt'), 'base');
+  const writer = new KeyRing(Buffer.alloc(32, 1), { version: 1, key: Buffer.alloc(32, 9) });
+  const store = new DraftStore({ draftsRoot: drafts, workspaceRoot: ws, projectId: PROJECT, keys: writer, isIgnored: async () => false });
+  expect(await store.write([{ plainRel: 'a.txt', text: 'draft', baseHash: sha256('base') }])).toEqual({ saved: 1, failed: 0 });
+  writer.dispose();
+  return encodeStartArgs({
+    projectId: PROJECT,
+    nameKey: new Uint8Array(32).fill(1),
+    activeVersion: 2,
+    keys: [{ version: 2, key: new Uint8Array(32).fill(2) }],
+    ignoredMaxBytes: DEFAULT_IGNORED_MAX_BYTES,
+    destroyedVersions,
+  });
+}
+
+test('start deletes the records of destroyed versions, counts them and says so once on the workspace side', async () => {
+  const { ctl, engines, drafts, ws, shown, infos } = await fakeController({
+    setup: (engine) => engine.restoreVault.mockResolvedValue({ restored: 0, kept: 0, discarded: 2, missingVersions: [] }),
+  });
+  const result = await ctl.start(await v1DraftThenV2Start(ws, drafts, [1]));
+  expect(engines[0].restoreVault).toHaveBeenCalledWith({ destroyedVersions: [1] });
+  expect(result.drafts).toEqual({ restored: 0, copies: 0, kept: 0, discarded: 1 });
+  expect(result.ignored).toEqual({ restored: 0, kept: 0, discarded: 2 });
+  expect(onlyNumbers(result)).toBe(true);
+  expect(await readdir(drafts)).toEqual([]);
+  expect(await readFile(join(ws, 'a.txt'), 'utf8')).toBe('base');
+  const notices = [...shown, ...infos].filter((m) => m.includes('파기'));
+  expect(notices).toHaveLength(1);
+  expect(notices[0]).toContain('임시본 1개');
+  expect(notices[0]).toContain('무시 파일 2개');
+  expect(notices[0]).not.toContain('a.txt');
+  await ctl.stop();
+});
+
+test('without destroyedVersions the record of a missing key stays and nothing is announced as destroyed', async () => {
+  const { ctl, engines, drafts, ws, shown, infos } = await fakeController();
+  const result = await ctl.start(await v1DraftThenV2Start(ws, drafts, []));
+  expect(engines[0].restoreVault).toHaveBeenCalledWith({ destroyedVersions: [] });
+  expect(result.drafts).toEqual({ restored: 0, copies: 0, kept: 1, discarded: 0 });
+  expect(result.ignored).toEqual({ restored: 0, kept: 0, discarded: 0 });
+  expect(await readdir(drafts)).toHaveLength(1);
+  expect([...shown, ...infos].some((m) => m.includes('파기'))).toBe(false);
+  await ctl.stop();
+});
+
+test('rekey returns the engine result as counts; without a session or once locked it is refused', async () => {
+  let now = 0;
+  const { ctl, engines } = await fakeController({ now: () => now });
+  await expect(ctl.rekey()).rejects.toThrow('no editing session');
+
+  await ctl.start(startArgs());
+  const result = await ctl.rekey();
+  expect(result).toEqual(REKEY_RESULT);
+  expect(onlyNumbers(result)).toBe(true);
+  expect(engines[0].rekeyRepo).toHaveBeenCalledTimes(1);
+
+  now += PING_DEADLINE_MS;
+  await ctl.ping();
+  expect(ctl.locked).toBe(true);
+  await expect(ctl.rekey()).rejects.toThrow('no editing session');
+  expect(engines[0].rekeyRepo).toHaveBeenCalledTimes(1);
+});
+
+/** A fake engine whose `method` waits until `interruptLong` ends it with LongJobInterruptedError. */
+function interruptible(method: 'rekeyRepo' | 'importFrom') {
+  const state: { started: boolean } = { started: false };
+  const setup = (engine: ReturnType<typeof fakeEngine>) => {
+    let reject: ((err: Error) => void) | undefined;
+    engine[method].mockImplementation(
+      () =>
+        new Promise<never>((_, rej) => {
+          state.started = true;
+          reject = rej;
+        }),
+    );
+    engine.interruptLong.mockImplementation(() => reject?.(new LongJobInterruptedError()));
+  };
+  return { state, setup };
+}
+
+test('rekey runs outside the serial chain: saveDrafts goes through meanwhile and stop interrupts it', async () => {
+  const { state, setup } = interruptible('rekeyRepo');
+  const { ctl, engines, rings, drafts } = await fakeController({ setup });
+  await ctl.start(startArgs());
+  const rekeying = ctl.rekey();
+  rekeying.catch(() => {});
+  await vi.waitFor(() => expect(state.started).toBe(true));
+
+  expect(await ctl.saveDrafts([{ plainRel: 'a.txt', text: 'x' }])).toEqual({ saved: 1, failed: 0 });
+  expect(await readdir(drafts)).toHaveLength(1);
+
+  await ctl.stop();
+  await expect(rekeying).rejects.toThrow(LongJobInterruptedError);
+  expect(engines[0].interruptLong).toHaveBeenCalledTimes(1);
+  expect(engines[0].dispose).toHaveBeenCalledTimes(1);
+  expect(isZero(rings[0].get(1)!)).toBe(true);
+});
+
+test('importCode: counts and issues on success, a reason for each failure, no session or source', async () => {
+  let now = 0;
+  const { ctl, engines, rings, createEngine, importRoot } = await fakeController({ now: () => now });
+  expect(await ctl.importCode()).toEqual({ ok: false, reason: 'no-session' });
+
+  createEngine.mockImplementationOnce((o: SyncEngineOptions) => {
+    rings.push(o.keys);
+    const engine = fakeEngine([], '1');
+    engine.importFrom.mockImplementation(async () => {
+      o.onIssue({ code: 'IO_ERROR', plainRel: 'secret/a.go' });
+      return { files: 3, bytes: 42, ignored: 2, skipped: 1 };
+    });
+    engines.push(engine);
+    return engine;
+  });
+  await ctl.start(startArgs());
+  const engine = engines[0];
+  const ok = await ctl.importCode();
+  expect(ok).toEqual({ ok: true, files: 3, bytes: 42, ignored: 2, skipped: 1, issues: 1 });
+  expect(JSON.stringify(ok)).not.toContain('secret');
+  expect(engine.importFrom).toHaveBeenCalledWith(importRoot);
+
+  engine.importFrom.mockRejectedValueOnce(new ImportTargetNotEmptyError());
+  expect(await ctl.importCode()).toEqual({ ok: false, reason: 'not-empty' });
+  engine.importFrom.mockRejectedValueOnce(new ImportTooLargeError());
+  expect(await ctl.importCode()).toEqual({ ok: false, reason: 'too-large' });
+  engine.importFrom.mockRejectedValueOnce(new Error('EIO /import/secret'));
+  expect(await ctl.importCode()).toEqual({ ok: false, reason: 'failed' });
+
+  now += PING_DEADLINE_MS;
+  await ctl.ping();
+  expect(ctl.locked).toBe(true);
+  expect(await ctl.importCode()).toEqual({ ok: false, reason: 'no-session' });
+  expect(engine.importFrom).toHaveBeenCalledTimes(4);
+});
+
+test('importCode without the import folder answers no-source and does not call the engine', async () => {
+  const { ctl, engines } = await fakeController({ rootExists: (p) => !p.endsWith('import') });
+  await ctl.start(startArgs());
+  expect(await ctl.importCode()).toEqual({ ok: false, reason: 'no-source' });
+  expect(engines[0].importFrom).not.toHaveBeenCalled();
+  await ctl.stop();
+});
+
+test('importCode runs outside the serial chain: saveDrafts goes through meanwhile and stop turns it into failed', async () => {
+  const { state, setup } = interruptible('importFrom');
+  const { ctl, engines, rings } = await fakeController({ setup });
+  await ctl.start(startArgs());
+  const importing = ctl.importCode();
+  await vi.waitFor(() => expect(state.started).toBe(true));
+
+  expect(await ctl.saveDrafts([{ plainRel: 'a.txt', text: 'x' }])).toEqual({ saved: 1, failed: 0 });
+
+  await ctl.stop();
+  expect(await importing).toEqual({ ok: false, reason: 'failed' });
+  expect(engines[0].interruptLong).toHaveBeenCalledTimes(1);
+  expect(isZero(rings[0].get(1)!)).toBe(true);
 });

@@ -6,14 +6,18 @@ import {
   ALIVE_FILE,
   DRAFTS_ROOT,
   IGNORED_ROOT,
+  IMPORT_ROOT,
+  MAX_DESTROYED_VERSIONS,
   MAX_IGNORED_MAX_BYTES,
   MAX_PROJECT_CONFIG_BYTES,
   PING_DEADLINE_MS,
   REPO_ROOT,
   WORKSPACE_ROOT,
   type AddKeysMeta,
+  type ImportCodeResult,
   type KeyBytes,
   type PingResult,
+  type RekeyResult,
   type SaveDraftsArgs,
   type SaveDraftsResult,
   type StartMeta,
@@ -23,6 +27,8 @@ import {
 import {
   DEFAULT_VAULT_EXCLUDES,
   DraftStore,
+  ImportTargetNotEmptyError,
+  ImportTooLargeError,
   KeyRing,
   type DraftInput,
   type DraftRestore,
@@ -57,6 +63,9 @@ export type EngineLike = Pick<
   | 'runExclusive'
   | 'isIgnoredPath'
   | 'vaultSkipped'
+  | 'rekeyRepo'
+  | 'importFrom'
+  | 'interruptLong'
 >;
 
 /** One deadline for the whole drain at stop: the final full rescan plus waiting for idle. Inside the UI's 8 s WS.stop limit. */
@@ -147,6 +156,7 @@ interface TakenStart {
   activeVersion: number;
   keys: Array<{ version: number; key: Buffer }>;
   ignoredMaxBytes: number;
+  destroyedVersions: number[];
 }
 
 /** `WS.start(meta, nameKey, ...keys)`. */
@@ -166,7 +176,19 @@ export function takeStartArgs(args: readonly unknown[]): TakenStart {
     if (!Number.isSafeInteger(ignoredMaxBytes) || (ignoredMaxBytes as number) < 0 || (ignoredMaxBytes as number) > MAX_IGNORED_MAX_BYTES) {
       throw new TypeError(`ignoredMaxBytes must be an integer from 0 to ${MAX_IGNORED_MAX_BYTES}`);
     }
-    return { projectId, nameKey, activeVersion, keys, ignoredMaxBytes: ignoredMaxBytes as number };
+    const destroyed = meta.destroyedVersions;
+    if (!Array.isArray(destroyed) || destroyed.length > MAX_DESTROYED_VERSIONS || !destroyed.every(isVersion)) {
+      throw new TypeError(`destroyedVersions must be a list of at most ${MAX_DESTROYED_VERSIONS} versions`);
+    }
+    if (new Set(destroyed).size !== destroyed.length) throw new TypeError('destroyedVersions must not repeat');
+    return {
+      projectId,
+      nameKey,
+      activeVersion,
+      keys,
+      ignoredMaxBytes: ignoredMaxBytes as number,
+      destroyedVersions: [...destroyed],
+    };
   } catch (err) {
     zeroTaken(nameKey, ...taken);
     throw err;
@@ -406,12 +428,32 @@ export class CleanHashes {
 }
 
 /**
- * Whether a document change event may record the document's text as clean. A content change can
- * arrive while `isDirty` is still false, so only the dirty-state change (no content changes, after a
- * save, revert or undo to the saved text) may.
+ * How a document change event treats the clean hash. A content change can arrive while `isDirty` is
+ * still false (the user's first edit), so only the dirty-state change without content changes (after a
+ * save, revert or undo to the saved text) notes the text right away. A content change on a clean
+ * document (the file changed on disk) notes it only once the disk bytes are seen to match the text.
  */
-export function notesCleanOnChange(contentChanges: number): boolean {
-  return contentChanges === 0;
+export function cleanNoteOnChange(e: { contentChanges: number; isDirty: boolean }): 'note' | 'verify-disk' | 'skip' {
+  if (e.isDirty) return 'skip';
+  return e.contentChanges === 0 ? 'note' : 'verify-disk';
+}
+
+/** Whether `path` is a regular file whose bytes hash the same as `text` in UTF-8. Unreadable is false. */
+export async function diskMatchesText(path: string, text: string): Promise<boolean> {
+  let handle;
+  try {
+    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch {
+    return false;
+  }
+  try {
+    if (!(await handle.stat()).isFile()) return false;
+    return sha256hex(await handle.readFile()) === sha256hex(Buffer.from(text, 'utf8'));
+  } catch {
+    return false;
+  } finally {
+    await handle.close().catch(() => {});
+  }
 }
 
 export interface DocSnapshot {
@@ -524,8 +566,17 @@ export interface RestoreNotices {
   warnings: string[];
 }
 
-export function restoreNotices(drafts: DraftRestore | undefined, ignoredKept: number): RestoreNotices {
+export function restoreNotices(
+  drafts: DraftRestore | undefined,
+  ignored: { kept: number; discarded: number },
+): RestoreNotices {
   const notices: RestoreNotices = { info: [], warnings: [] };
+  const draftsDiscarded = drafts?.discarded ?? 0;
+  if (draftsDiscarded > 0 || ignored.discarded > 0) {
+    notices.warnings.push(
+      `SchrodingerBuild: 서버가 파기한 키로 암호화된 임시본 ${draftsDiscarded}개·보관한 무시 파일 ${ignored.discarded}개를 지웠습니다(복구할 수 없습니다).`,
+    );
+  }
   if (drafts !== undefined) {
     if (drafts.inPlace.length > 0) {
       notices.info.push(`SchrodingerBuild: 저장하지 않았던 수정 ${drafts.inPlace.length}개를 되살렸습니다: ${listed(drafts.inPlace)}`);
@@ -549,9 +600,9 @@ export function restoreNotices(drafts: DraftRestore | undefined, ignoredKept: nu
       );
     }
   }
-  if (ignoredKept > 0) {
+  if (ignored.kept > 0) {
     notices.warnings.push(
-      `SchrodingerBuild: 보관한 무시 파일 ${ignoredKept}개는 키를 받지 못했거나, 지금은 무시 대상이 아니거나, ` +
+      `SchrodingerBuild: 보관한 무시 파일 ${ignored.kept}개는 키를 받지 못했거나, 지금은 무시 대상이 아니거나, ` +
         '같은 경로에 저장소 파일이 있어 되살리지 않았습니다.',
     );
   }
@@ -560,7 +611,7 @@ export function restoreNotices(drafts: DraftRestore | undefined, ignoredKept: nu
 
 // ---- session -------------------------------------------------------------------------------
 
-type StoppableEngine = Pick<EngineLike, 'fullRescan' | 'stopped' | 'idle' | 'dispose'>;
+type StoppableEngine = Pick<EngineLike, 'interruptLong' | 'fullRescan' | 'stopped' | 'idle' | 'dispose'>;
 
 /** One editing session: the engine, the keys it owns and whatever feeds it. */
 export class Session<E extends StoppableEngine = EngineLike> {
@@ -575,8 +626,8 @@ export class Session<E extends StoppableEngine = EngineLike> {
   ) {}
 
   /**
-   * Rescans both sides and lets queued work finish (together up to the timeout), stops the engine,
-   * and only then zeroes the keys.
+   * Ends a running rekey or import, rescans both sides and lets queued work finish (together up to the
+   * timeout), stops the engine, and only then zeroes the keys.
    */
   stop(): Promise<void> {
     this.stopping ??= this.run();
@@ -590,7 +641,13 @@ export class Session<E extends StoppableEngine = EngineLike> {
         timer = setTimeout(resolve, this.drainTimeoutMs);
       });
       // The rescan picks up a save whose watcher event arrives after stop and a pending .gitignore reload.
+      // A long job holds the queue, so it is interrupted first or the queued writes and the rescan miss the deadline.
       const settle = (async () => {
+        try {
+          this.engine.interruptLong();
+        } catch {
+          // Still rescan, wait for idle and dispose.
+        }
         if (!this.engine.stopped()) {
           try {
             await this.engine.fullRescan();
@@ -634,7 +691,8 @@ export interface ControllerDeps {
   workspaceRoot?: string;
   draftsRoot?: string;
   ignoredRoot?: string;
-  /** Default `existsSync`. A missing drafts or vault folder turns that feature off for the session. */
+  importRoot?: string;
+  /** Default `existsSync`. A missing drafts or vault folder turns that feature off for the session; a missing import folder fails the import. */
   rootExists?(path: string): boolean;
   /** The workspace's schrodinger.yml text; undefined if there is none. */
   readProjectConfig?(): Promise<string | undefined>;
@@ -730,6 +788,44 @@ export class WorkspaceController {
     for (const rel of cleanRepoRels(raw)) engine.enqueueRepo(rel);
   }
 
+  // rekey and importCode stay out of the serial chain so saveDrafts, stop and the lock never wait for
+  // them; the engine queue orders them, and a session stop interrupts them.
+
+  /** Rewrites the repo files of older key versions with the active one. Rejects without a session. */
+  async rekey(): Promise<RekeyResult> {
+    const session = this.isLocked ? undefined : this.session;
+    if (session === undefined) throw new Error('no editing session');
+    const r = await session.engine.rekeyRepo();
+    return {
+      version: r.version,
+      rewritten: r.rewritten,
+      current: r.current,
+      unavailable: r.unavailable,
+      unavailableVersions: [...r.unavailableVersions],
+      newer: r.newer,
+      changed: r.changed,
+      failed: r.failed,
+      missingVersions: [...r.missingVersions],
+      skipped: r.skipped,
+    };
+  }
+
+  /** Copies the plaintext at the import folder into the empty workspace; the engine encrypts it into the repo. */
+  async importCode(): Promise<ImportCodeResult> {
+    const session = this.isLocked ? undefined : this.session;
+    if (session === undefined) return { ok: false, reason: 'no-session' };
+    const importRoot = this.deps.importRoot ?? IMPORT_ROOT;
+    if (!(this.deps.rootExists ?? existsSync)(importRoot)) return { ok: false, reason: 'no-source' };
+    try {
+      const r = await session.engine.importFrom(importRoot);
+      return { ok: true, files: r.files, bytes: r.bytes, ignored: r.ignored, skipped: r.skipped, issues: session.reporter.count };
+    } catch (err) {
+      if (err instanceof ImportTargetNotEmptyError) return { ok: false, reason: 'not-empty' };
+      if (err instanceof ImportTooLargeError) return { ok: false, reason: 'too-large' };
+      return { ok: false, reason: 'failed' };
+    }
+  }
+
   stop(): Promise<void> {
     return this.serial(() => this.stopSession());
   }
@@ -772,7 +868,8 @@ export class WorkspaceController {
       const { files } = await engine.initialLoad();
 
       // Restores run before the watcher and the rescan, so the rescan syncs whatever they wrote.
-      const ignored = { restored: 0, kept: 0 };
+      const ignored = { restored: 0, kept: 0, discarded: 0 };
+      const { destroyedVersions } = args;
       if (args.ignoredMaxBytes > 0) {
         if (!rootExists(ignoredRoot)) {
           this.deps.showWarning(NO_IGNORED_ROOT_MESSAGE);
@@ -785,9 +882,10 @@ export class WorkspaceController {
             onSkipped: (reason, plainRel) => this.deps.showWarning(vaultSkippedMessage(reason, plainRel, maxBytes)),
           });
           try {
-            const result = await engine.restoreVault();
+            const result = await engine.restoreVault({ destroyedVersions });
             ignored.restored = result.restored;
             ignored.kept = result.kept;
+            ignored.discarded = result.discarded;
           } catch (err) {
             // The vault stays off for the session and its records untouched.
             if (engine.stopped()) throw err;
@@ -810,7 +908,7 @@ export class WorkspaceController {
         this.drafts = drafts;
         try {
           // Inside the engine queue, so it never overlaps a reverse write from repoChanged.
-          restoredDrafts = await engine.runExclusive(() => drafts.restore());
+          restoredDrafts = await engine.runExclusive(() => drafts.restore({ destroyedVersions }));
         } catch (err) {
           if (engine.stopped()) throw err;
           this.deps.showWarning(DRAFTS_RESTORE_FAILED_MESSAGE);
@@ -821,7 +919,7 @@ export class WorkspaceController {
       // Catches changes made while the initial load and the restores ran.
       await engine.fullRescan();
 
-      const notices = restoreNotices(restoredDrafts, ignored.kept);
+      const notices = restoreNotices(restoredDrafts, ignored);
       for (const message of notices.info) this.deps.showInfo(message);
       for (const message of notices.warnings) this.deps.showWarning(message);
 
@@ -842,6 +940,7 @@ export class WorkspaceController {
           restored: restoredDrafts?.inPlace.length ?? 0,
           copies: restoredDrafts?.copies.length ?? 0,
           kept: restoredDrafts?.kept ?? 0,
+          discarded: restoredDrafts?.discarded ?? 0,
         },
         ignored,
       };

@@ -46,12 +46,21 @@ for (const [editor, marshal] of Object.entries(editors)) {
   test(`${editor}: the start and addKeys wire format delivers the exact key bytes`, () => {
     const nameKey = new Uint8Array(randomBytes(32));
     const keys = [3, 1, 7].map((version) => ({ version, key: new Uint8Array(randomBytes(32)) }));
-    const delivered = marshal(encodeStartArgs({ projectId: PROJECT, activeVersion: 3, nameKey, keys, ignoredMaxBytes: 2048 }));
-    expect(delivered[0]).toEqual({ projectId: PROJECT, activeVersion: 3, versions: [3, 1, 7], ignoredMaxBytes: 2048 });
+    const delivered = marshal(
+      encodeStartArgs({ projectId: PROJECT, activeVersion: 3, nameKey, keys, ignoredMaxBytes: 2048, destroyedVersions: [2] }),
+    );
+    expect(delivered[0]).toEqual({
+      projectId: PROJECT,
+      activeVersion: 3,
+      versions: [3, 1, 7],
+      ignoredMaxBytes: 2048,
+      destroyedVersions: [2],
+    });
     const taken = takeStartArgs(delivered);
     expect(taken.projectId).toBe(PROJECT);
     expect(taken.activeVersion).toBe(3);
     expect(taken.ignoredMaxBytes).toBe(2048);
+    expect(taken.destroyedVersions).toEqual([2]);
     expect(taken.nameKey.equals(Buffer.from(nameKey))).toBe(true);
     expect(taken.keys.map((k) => k.version)).toEqual([3, 1, 7]);
     taken.keys.forEach((k, i) => expect(k.key.equals(Buffer.from(keys[i].key))).toBe(true));

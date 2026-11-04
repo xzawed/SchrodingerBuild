@@ -10,10 +10,11 @@ import {
   WorkspaceController,
   autoSaveProblems,
   autoSaveWarning,
+  cleanNoteOnChange,
   discardKeys,
+  diskMatchesText,
   draftInputs,
   isSbuildContainer,
-  notesCleanOnChange,
   parseProjectId,
   readProjectConfigFile,
   scanAllVersions,
@@ -30,17 +31,37 @@ function inform(message: string): void {
   void vscode.window.showInformationMessage(message);
 }
 
-/** Keeps the sha256 of each file document's text as of when it was last clean (opened, saved, or back to the saved text). */
+/**
+ * Keeps the sha256 of each file document's text as of when it was last clean (opened, saved, back to the
+ * saved text, or reloaded from a disk change).
+ */
 function trackCleanHashes(hashes: CleanHashes): vscode.Disposable {
   const noteIfClean = (doc: vscode.TextDocument) => {
     if (doc.uri.scheme === 'file' && !doc.isDirty) hashes.noteClean(doc.uri.toString(), doc.getText());
+  };
+  // A clean document's content change is a reload from disk only if the disk holds that text and the
+  // document is still clean at that version once the read is done; otherwise it may be the user's edit.
+  const noteIfDiskMatches = async (doc: vscode.TextDocument) => {
+    const rel = workspaceRel(doc.uri.path);
+    if (doc.uri.scheme !== 'file' || rel === undefined || rel === '') return;
+    const text = doc.getText();
+    const version = doc.version;
+    if (!(await diskMatchesText(doc.uri.fsPath, text))) return;
+    if (!doc.isDirty && doc.version === version) hashes.noteClean(doc.uri.toString(), text);
   };
   for (const doc of vscode.workspace.textDocuments) noteIfClean(doc);
   return vscode.Disposable.from(
     vscode.workspace.onDidOpenTextDocument(noteIfClean),
     vscode.workspace.onDidSaveTextDocument(noteIfClean),
     vscode.workspace.onDidChangeTextDocument((e) => {
-      if (notesCleanOnChange(e.contentChanges.length)) noteIfClean(e.document);
+      switch (cleanNoteOnChange({ contentChanges: e.contentChanges.length, isDirty: e.document.isDirty })) {
+        case 'note':
+          noteIfClean(e.document);
+          break;
+        case 'verify-disk':
+          void noteIfDiskMatches(e.document);
+          break;
+      }
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => hashes.forget(doc.uri.toString())),
   );
@@ -152,6 +173,8 @@ export function activate(context: vscode.ExtensionContext): void {
       guarded((args: unknown) => ctl.saveDrafts(draftInputs(dirtyFileDocs(), hashes, args))),
     ),
     vscode.commands.registerCommand(WS.stop, guarded(() => ctl.stop())),
+    vscode.commands.registerCommand(WS.rekey, guarded(() => ctl.rekey())),
+    vscode.commands.registerCommand(WS.importCode, guarded(() => ctl.importCode())),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!ctl.active) return;
       if (
