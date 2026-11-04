@@ -299,7 +299,7 @@ restore(opts?: { destroyedVersions?: readonly number[] }): Promise<DraftRestore>
 - 엔진이 멈추면(`Stopped`) 그대로 던진다. 이미 쓴 파일은 새 버전으로 온전하다.
 
 **긴 작업 공통(`rekeyRepo`·`importFrom`):**
-- 엔진은 긴 작업이 도는 동안 `longRunning`을 세운다(작업 함수의 시작과 `finally`).
+- 엔진은 `rekeyRepo`·`importFrom`이 불린 때(큐에 넣기 전)부터 그 promise가 끝날 때까지 `longRunning`을 센다(카운터, `finally`에서 뺀다). 긴 작업이 들어오기 전에 이미 `idle()`을 기다리던 `addKey`는 계속 기다릴 수 있다(아주 좁은 경쟁). 그때 핑이 290초를 넘기면 잠금이 되지만, 잠금도 `interruptLong`을 거치므로 데이터는 잃지 않는다. Task 6에서 한계로 적는다.
 - 순회의 항목마다(폴더 포함, 다시 쓸 것이 없는 `current` 파일도) 먼저 `check()`(멈췄으면 `Stopped`)와 `interruptLong` 확인(`LongJobInterruptedError`)을 한다. `importTree`에는 둘을 합친 `check`를 넘긴다.
 - `interruptLong()` 뒤에는 `rekeyRepo`·`importFrom`이 시작하자마자 `LongJobInterruptedError`로 거부한다. 일반 반영 작업과 `fullRescan`은 영향이 없다.
 - `importFrom`이 끊기면 `fullRescan`을 하지 않고 던진다. 작업 공간에 이미 복사된 파일은 `Session.stop`의 `fullRescan`이 저장소에 쓴다(부분 가져오기). Task 6에서 `docs/extension.md`에 "가져오기 중 편집이 끝나면 일부만 들어간다. 다시 하려면 클론의 새 파일을 지우고(`git clean`) 다시 가져온다"를 적는다.
