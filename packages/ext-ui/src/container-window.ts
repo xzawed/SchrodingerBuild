@@ -744,8 +744,8 @@ export class ContainerWindow {
     try {
       completed = await this.rekeyUnderLease(lease);
     } finally {
-      // An ended session's lease is no longer live on the server; an unreleased one expires.
-      if (!completed && this.ending === undefined) await this.client.releaseRekeyLease(this.token!).catch(() => {});
+      // Also while ending: only a stop revokes the server session, and a live lease blocks the others for 30 minutes.
+      if (!completed) await this.client.releaseRekeyLease(this.token!).catch(() => {});
     }
   }
 
@@ -757,7 +757,9 @@ export class ContainerWindow {
     if (this.ending !== undefined) return false;
     if (this.activeVersion !== lease.activeVersion) {
       ctx.log(`rekey: window key version ${this.activeVersion} is not the lease version ${lease.activeVersion}`);
-      this.rekeyFailed();
+      // Above it: the key changed again after the lease was taken.
+      if (this.activeVersion > lease.activeVersion) this.rekeyStale();
+      else this.rekeyFailed();
       return false;
     }
 
@@ -782,7 +784,15 @@ export class ContainerWindow {
       ctx.log(`rekey complete: ${err instanceof ApiError ? err.code : errorName(err)}`);
       if (this.ending !== undefined) return false;
       if (isApiError(err, 409, 'REKEY_STALE')) {
-        void ctx.prompts.message('rekeyStale', 'warn', 'SchrodingerBuild: 재암호화 중 키가 다시 바뀌었습니다. 다시 실행하세요.', undefined);
+        this.rekeyStale();
+      } else if (err instanceof NetworkError) {
+        // The server may have completed it; the status bar tells.
+        void ctx.prompts.message(
+          'rekeyFailed',
+          'warn',
+          "SchrodingerBuild: 재암호화 완료 응답을 받지 못했습니다. 상태 표시줄이 계속 '재암호화 필요'면 다시 실행하세요.",
+          undefined,
+        );
       } else if (isApiError(err, 409, 'REKEY_LEASE_REQUIRED')) {
         void ctx.prompts.message(
           'rekeyLeaseLost',
@@ -805,12 +815,24 @@ export class ContainerWindow {
     return true;
   }
 
-  /** `WS.rekey` under a progress notification, renewing the lease meanwhile. Undefined on failure. */
+  /**
+   * `WS.rekey` under a progress notification, renewing the lease meanwhile. Undefined on failure. Returns
+   * only after a renewal in flight has settled, so it cannot reach the server after the completion or
+   * release and take the lease again.
+   */
   private async runRekey(): Promise<RekeyResult | undefined> {
+    let renewing: Promise<void> | undefined;
     const renew = setInterval(() => {
-      void this.client.acquireRekeyLease(this.token!).catch((err: unknown) => {
-        this.ctx.log(`rekey lease renewal failed: ${failureText(err)}`);
-      });
+      if (this.ending !== undefined || renewing !== undefined) return;
+      renewing = this.client
+        .acquireRekeyLease(this.token!)
+        .then(
+          () => {},
+          (err: unknown) => this.ctx.log(`rekey lease renewal failed: ${failureText(err)}`),
+        )
+        .finally(() => {
+          renewing = undefined;
+        });
     }, REKEY_LEASE_RENEW_MS);
     try {
       const answer = await vscode.window.withProgress(
@@ -825,11 +847,16 @@ export class ContainerWindow {
       return undefined;
     } finally {
       clearInterval(renew);
+      await renewing;
     }
   }
 
   private rekeyFailed(): void {
     void this.ctx.prompts.message('rekeyFailed', 'error', 'SchrodingerBuild: 재암호화하지 못했습니다. 출력 창을 확인하세요.', undefined);
+  }
+
+  private rekeyStale(): void {
+    void this.ctx.prompts.message('rekeyStale', 'warn', 'SchrodingerBuild: 재암호화 중 키가 다시 바뀌었습니다. 다시 실행하세요.', undefined);
   }
 
   /** `WS.importCode` once: the record loses `importPending` first, so a reload never imports again. */

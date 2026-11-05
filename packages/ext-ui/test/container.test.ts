@@ -1,3 +1,5 @@
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { DEFAULT_IGNORED_MAX_BYTES, MAX_IGNORED_MAX_BYTES } from '@sbuild/ext-protocol';
@@ -25,6 +27,7 @@ import {
   listExtensionsScript,
   machineSettings,
   parseImageFacts,
+  resolveImportSource,
   runArgs,
   serverDir,
 } from '../src/container.js';
@@ -121,17 +124,28 @@ test('runArgs rejects a data folder with a comma, a double quote or a line break
   }
 });
 
+// runArgs checks the import source with the host's own path rules.
+const WIN = process.platform === 'win32';
+const HOST_REPO = WIN ? 'D:\\Source\\new-repo' : '/src/new-repo';
+const HOST_IMPORT = WIN ? 'D:\\old code\\app' : '/old code/app';
+
 test('runArgs with importPath adds one read-only bind of the source at /import and nothing else', () => {
-  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: 'D:\\Source\\new-repo', ...DATA, kind: 'cursor' as const };
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: HOST_REPO, ...DATA, kind: 'cursor' as const };
   const plain = runArgs(base);
-  const importPath = 'D:\\old code\\app';
-  const withImport = runArgs({ ...base, importPath });
-  const mount = `type=bind,source=${importPath},target=/import,readonly`;
+  const withImport = runArgs({ ...base, importPath: HOST_IMPORT });
+  const mount = `type=bind,source=${HOST_IMPORT},target=/import,readonly`;
   expect(withImport.filter((a) => a.includes('/import'))).toEqual([mount]);
   const at = withImport.indexOf(mount);
   expect(withImport[at - 1]).toBe('--mount');
   expect([...withImport.slice(0, at - 1), ...withImport.slice(at + 1)]).toEqual(plain);
   expect(runArgs({ ...base, importPath: undefined })).toEqual(plain);
+});
+
+test('runArgs mounts only a source that is already in checked form', () => {
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: HOST_REPO, ...DATA, kind: 'cursor' as const };
+  const unresolved = WIN ? 'D:\\old code\\x\\..\\app' : '/old code/x/../app';
+  expect(() => runArgs({ ...base, importPath: unresolved })).toThrow(ImportPathError);
+  expect(() => runArgs({ ...base, importPath: `${HOST_IMPORT}${WIN ? '\\' : '/'}` })).toThrow(ImportPathError);
 });
 
 test('runArgs rejects an importPath with a comma, a double quote or a control character', () => {
@@ -152,29 +166,99 @@ test('runArgs rejects an importPath with a comma, a double quote or a control ch
   expect(() => runArgs({ ...base, importPath: 'D:\\r\\sub' })).toThrow(ImportPathError);
 });
 
-test('checkImportSource: absolute, safe characters, and neither the clone nor inside or around it', () => {
-  const code = (source: string, repoPath = 'D:\\Source\\new-repo') => {
-    try {
-      checkImportSource({ source, repoPath });
-      return 'ok';
-    } catch (err) {
-      if (err instanceof ImportPathError) return err.code;
-      throw err;
-    }
-  };
+function importCode(source: string, repoPath: string, pathStyle: 'win32' | 'posix'): string {
+  try {
+    checkImportSource({ source, repoPath, pathStyle });
+    return 'ok';
+  } catch (err) {
+    if (err instanceof ImportPathError) return err.code;
+    throw err;
+  }
+}
+
+test('checkImportSource (Windows): drive or UNC path, safe characters, and neither the clone nor inside or around it', () => {
+  const code = (source: string, repoPath = 'D:\\Source\\new-repo') => importCode(source, repoPath, 'win32');
   expect(code('D:\\old\\app')).toBe('ok');
   expect(code('D:\\Source\\new-repo-old')).toBe('ok');
-  expect(code('/home/u/old', '/home/u/new')).toBe('ok');
+  expect(code('E:/old/app')).toBe('ok');
+  expect(code('\\\\server\\share\\old')).toBe('ok');
   expect(code('old\\app')).toBe('relative');
   expect(code('.\\app')).toBe('relative');
   expect(code('')).toBe('relative');
+  expect(code('D:old')).toBe('relative');
+  expect(code('/')).toBe('relative');
+  expect(code('\\old\\app')).toBe('relative');
   expect(code('D:\\a,b')).toBe('unsafe');
   expect(code('D:\\Source\\new-repo')).toBe('overlap');
   expect(code('d:/source/NEW-REPO/')).toBe('overlap');
   expect(code('D:\\Source\\new-repo\\vendor')).toBe('overlap');
   expect(code('D:\\Source')).toBe('overlap');
   expect(code('D:\\')).toBe('overlap');
-  expect(code('/home/u/new/sub', '/home/u/new')).toBe('overlap');
+});
+
+test('checkImportSource (Windows) resolves dot segments and rejects device paths and names Windows would trim', () => {
+  const code = (source: string) => importCode(source, 'D:\\Source\\new-repo', 'win32');
+  expect(code('D:\\Source\\x\\..\\new-repo')).toBe('overlap');
+  expect(code('D:\\Source\\.\\new-repo\\sub')).toBe('overlap');
+  expect(code('D:\\Source\\new-repo.')).toBe('unsupported');
+  expect(code('D:\\Source\\new-repo ')).toBe('unsupported');
+  expect(code('D:\\old.\\app')).toBe('unsupported');
+  expect(code('\\\\?\\D:\\Source\\new-repo')).toBe('unsupported');
+  expect(code('\\\\?\\D:\\old')).toBe('unsupported');
+  expect(code('\\\\.\\D:\\old')).toBe('unsupported');
+  expect(code('//?/D:/old')).toBe('unsupported');
+  expect(code('\\\\?\\UNC\\server\\share')).toBe('unsupported');
+  expect(code('D:\\old\\.hidden')).toBe('ok');
+  expect(code('D:\\old\\..\\app')).toBe('ok');
+});
+
+test('checkImportSource returns the resolved form and accepts it again unchanged', () => {
+  const win = checkImportSource({ source: 'D:\\old\\x\\..\\app\\', repoPath: 'D:\\Source\\new-repo', pathStyle: 'win32' });
+  expect(win).toBe('D:\\old\\app');
+  expect(checkImportSource({ source: win, repoPath: 'D:\\Source\\new-repo', pathStyle: 'win32' })).toBe(win);
+  expect(checkImportSource({ source: 'E:/old/app', repoPath: 'D:\\r', pathStyle: 'win32' })).toBe('E:\\old\\app');
+  expect(checkImportSource({ source: '/home/u/x/../old/', repoPath: '/home/u/new', pathStyle: 'posix' })).toBe('/home/u/old');
+});
+
+test('resolveImportSource checks again with links resolved: a link into the clone is overlap, a file or nothing is missing', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'sbuild-ui-import-'));
+  try {
+    const repo = join(base, 'repo');
+    const old = join(base, 'old');
+    await mkdir(join(repo, 'inner'), { recursive: true });
+    await mkdir(old);
+    await writeFile(join(base, 'file.txt'), 'x');
+    // A junction needs no admin rights on Windows; elsewhere the type is ignored.
+    await symlink(join(repo, 'inner'), join(base, 'link-into-repo'), 'junction');
+    await symlink(old, join(base, 'link-to-old'), 'junction');
+
+    expect(await resolveImportSource({ source: old, repoPath: repo })).toBe(await realpath(old));
+    expect(await resolveImportSource({ source: join(base, 'link-to-old'), repoPath: repo })).toBe(await realpath(old));
+    const code = (source: string) =>
+      resolveImportSource({ source, repoPath: repo }).then(
+        () => 'ok',
+        (err: unknown) => (err instanceof ImportPathError ? err.code : 'other'),
+      );
+    expect(await code(join(base, 'link-into-repo'))).toBe('overlap');
+    expect(await code(join(base, 'file.txt'))).toBe('missing');
+    expect(await code(join(base, 'nothing'))).toBe('missing');
+    expect(await code(join(repo, 'inner'))).toBe('overlap');
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('checkImportSource (POSIX): absolute only, dot segments resolved', () => {
+  const code = (source: string, repoPath = '/home/u/new') => importCode(source, repoPath, 'posix');
+  expect(code('/home/u/old')).toBe('ok');
+  expect(code('/home/u/old.')).toBe('ok');
+  expect(code('old')).toBe('relative');
+  expect(code('C:\\old')).toBe('relative');
+  expect(code('/home/u/new/sub')).toBe('overlap');
+  expect(code('/home/u/x/../new')).toBe('overlap');
+  expect(code('/home/u/./new/sub')).toBe('overlap');
+  expect(code('/home')).toBe('overlap');
+  expect(code('/')).toBe('overlap');
 });
 
 test('dockerRunFailureLog keeps stderr only for a built-in image without an import source', () => {

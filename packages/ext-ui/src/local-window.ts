@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, stat } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { zeroize } from '@sbuild/crypto';
@@ -11,7 +11,6 @@ import {
   UnsupportedDataPathError,
   UnsupportedRepoPathError,
   attachedContainerUri,
-  checkImportSource,
   checkMountPaths,
   chooseDevImage,
   containerName,
@@ -23,6 +22,7 @@ import {
   imageTag,
   machineSettings,
   machineSettingsScript,
+  resolveImportSource,
   runArgs,
   type DevImage,
 } from './container.js';
@@ -40,6 +40,7 @@ import {
   runContainer,
 } from './docker.js';
 import type { UiContext } from './extension.js';
+import { OneAtATime, onChoice } from './flow-gate.js';
 import { isRequestableVersion, isUnavailableAnswer } from './keys.js';
 import { endNotice, isEndSessionReason, loginErrorNotice, safeErrorName } from './notices.js';
 import { readProjectConfigFile } from './project-config-host.js';
@@ -378,46 +379,31 @@ async function writeConfig(ctx: UiContext, root: string, c: SbuildConfig): Promi
   }
 }
 
-let starting = false;
-
-/** Starting and importing share one flag: both end in this clone's container. */
-async function exclusive(run: () => Promise<void>): Promise<void> {
-  if (starting) return;
-  starting = true;
-  try {
-    await run();
-  } finally {
-    starting = false;
-  }
-}
+/** Starting and importing share one gate: both end in this clone's container. */
+const startGate = new OneAtATime();
 
 export function startEditing(ctx: UiContext): Promise<void> {
-  return exclusive(() => startEditingOnce(ctx));
+  return startGate.run(() => startEditingOnce(ctx));
 }
 
 export function importCode(ctx: UiContext): Promise<void> {
-  return exclusive(() => importCodeOnce(ctx));
+  return startGate.run(() => importCodeOnce(ctx));
 }
 
-/** Notice text for a rejected import source, or undefined when it is a usable folder. Never names the path. */
-async function importSourceProblem(ctx: UiContext, source: string, root: string): Promise<string | undefined> {
-  try {
-    checkImportSource({ source, repoPath: root });
-  } catch (err) {
-    if (!(err instanceof ImportPathError)) throw err;
-    ctx.log(`import source rejected: ${err.code}`);
-    switch (err.code) {
-      case 'unsafe':
-        return '가져올 폴더 경로에 쉼표, 따옴표 또는 제어 문자가 있으면 가져올 수 없습니다.';
-      case 'relative':
-        return '가져올 폴더는 절대 경로여야 합니다.';
-      case 'overlap':
-        return '가져올 폴더가 이 클론과 같거나, 클론 안에 있거나, 클론을 포함합니다. 다른 폴더를 고르세요.';
-    }
+/** Never names the path. */
+function importPathNotice(err: ImportPathError): string {
+  switch (err.code) {
+    case 'unsafe':
+      return '가져올 폴더 경로에 쉼표, 따옴표 또는 제어 문자가 있으면 가져올 수 없습니다.';
+    case 'relative':
+      return '가져올 폴더는 절대 경로여야 합니다(Windows에서는 드라이브 문자나 \\\\서버\\공유로 시작).';
+    case 'unsupported':
+      return '장치 경로(\\\\?\\ 등)나 이름 끝이 점·공백인 폴더는 가져올 수 없습니다. 다른 폴더를 고르세요.';
+    case 'overlap':
+      return '가져올 폴더가 이 클론과 같거나, 클론 안에 있거나, 클론을 포함합니다. 다른 폴더를 고르세요.';
+    case 'missing':
+      return '가져올 폴더를 찾지 못했거나 폴더가 아닙니다.';
   }
-  if (await stat(source).then((s) => s.isDirectory(), () => false)) return undefined;
-  ctx.log('import source rejected: not a folder');
-  return '가져올 폴더를 찾지 못했거나 폴더가 아닙니다.';
 }
 
 async function importCodeOnce(ctx: UiContext): Promise<void> {
@@ -435,8 +421,11 @@ async function importCodeOnce(ctx: UiContext): Promise<void> {
   }
   if (config.projectId === undefined) {
     const { connect: connectLabel } = BUTTONS.importNotConnected;
-    const choice = await error(ctx, 'importNotConnected', '가져오기 전에 이 빈 저장소를 "보호된 프로젝트에 연결"로 연결하세요.', connectLabel);
-    if (choice === connectLabel) await vscode.commands.executeCommand('sbuild.connect');
+    onChoice(
+      error(ctx, 'importNotConnected', '가져오기 전에 이 빈 저장소를 "보호된 프로젝트에 연결"로 연결하세요.', connectLabel),
+      connectLabel,
+      () => vscode.commands.executeCommand('sbuild.connect'),
+    );
     return;
   }
   if (!(await cloneIsEmpty(root).catch(() => false))) {
@@ -446,9 +435,13 @@ async function importCodeOnce(ctx: UiContext): Promise<void> {
   const source = await ctx.prompts.pickFolder('importSource', { title: '가져올 기존 코드 폴더', openLabel: '가져오기' });
   if (source === undefined) return;
   ctx.log('import source chosen');
-  const problem = await importSourceProblem(ctx, source, root);
-  if (problem !== undefined) {
-    void error(ctx, 'importSourceInvalid', problem);
+  let importPath: string;
+  try {
+    importPath = await resolveImportSource({ source, repoPath: root });
+  } catch (err) {
+    if (!(err instanceof ImportPathError)) throw err;
+    ctx.log(`import source rejected: ${err.code}`);
+    void error(ctx, 'importSourceInvalid', importPathNotice(err));
     return;
   }
   const { import: importLabel } = BUTTONS.importConfirm;
@@ -460,7 +453,7 @@ async function importCodeOnce(ctx: UiContext): Promise<void> {
     importLabel,
   );
   if (confirmed !== importLabel) return;
-  await startEditingOnce(ctx, { importPath: source });
+  await startEditingOnce(ctx, { importPath });
 }
 
 async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = {}): Promise<void> {
@@ -472,13 +465,11 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
   }
   const detected = await detectProtectedRepo(root);
   if (detected === undefined) {
-    const choice = await info(
-      ctx,
-      'notProtected',
-      '보호된 프로젝트를 찾지 못했습니다. 빈 새 저장소라면 먼저 "보호된 프로젝트에 연결"을 실행하세요.',
+    onChoice(
+      info(ctx, 'notProtected', '보호된 프로젝트를 찾지 못했습니다. 빈 새 저장소라면 먼저 "보호된 프로젝트에 연결"을 실행하세요.', BUTTONS.notProtected.connect),
       BUTTONS.notProtected.connect,
+      () => vscode.commands.executeCommand('sbuild.connect'),
     );
-    if (choice === BUTTONS.notProtected.connect) await vscode.commands.executeCommand('sbuild.connect');
     return;
   }
   const projectId = detected.projectId.toLowerCase();
