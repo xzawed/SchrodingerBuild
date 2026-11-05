@@ -10,6 +10,8 @@ export const WS = {
   repoChanged: 'sbuild.ws.repoChanged', // (RepoChangedArgs) => void
   stop: 'sbuild.ws.stop', // () => void
   saveDrafts: 'sbuild.ws.saveDrafts', // (SaveDraftsArgs) => SaveDraftsResult; called before stop
+  rekey: 'sbuild.ws.rekey', // () => RekeyResult
+  importCode: 'sbuild.ws.importCode', // () => ImportCodeResult
 } as const;
 
 export const WS_EXTENSION_ID = 'sbuild.sbuild-workspace';
@@ -41,7 +43,14 @@ export interface StartMeta {
   versions: number[];
   /** 0 turns the ignored-file vault off: no restore, update or delete, and its records stay as they are. */
   ignoredMaxBytes: number;
+  /**
+   * Versions the server answered with 410 KEY_DESTROYED. Draft and vault records of these versions are
+   * deleted when their key is not among `versions`. Distinct, at most `MAX_DESTROYED_VERSIONS`.
+   */
+  destroyedVersions: number[];
 }
+
+export const MAX_DESTROYED_VERSIONS = 1000;
 
 export type StartArgs = [meta: StartMeta, nameKey: KeyBytes, ...keys: KeyBytes[]];
 
@@ -51,6 +60,7 @@ export function encodeStartArgs(p: {
   nameKey: KeyBytes;
   keys: readonly VersionedKey[];
   ignoredMaxBytes: number;
+  destroyedVersions: readonly number[];
 }): StartArgs {
   return [
     {
@@ -58,6 +68,7 @@ export function encodeStartArgs(p: {
       activeVersion: p.activeVersion,
       versions: p.keys.map((k) => k.version),
       ignoredMaxBytes: p.ignoredMaxBytes,
+      destroyedVersions: [...p.destroyedVersions],
     },
     p.nameKey,
     ...p.keys.map((k) => k.key),
@@ -69,9 +80,32 @@ export interface StartResult {
   files: number;
   pendingVersions: number[];
   issues: number;
-  drafts: { restored: number; copies: number; kept: number };
-  ignored: { restored: number; kept: number };
+  /** `discarded`: records deleted because their key version was destroyed. */
+  drafts: { restored: number; copies: number; kept: number; discarded: number };
+  ignored: { restored: number; kept: number; discarded: number };
 }
+
+/** `WS.rekey`: counts and versions only. */
+export interface RekeyResult {
+  /** The active version the files were rewritten with. */
+  version: number;
+  rewritten: number;
+  current: number;
+  unavailable: number;
+  unavailableVersions: number[];
+  /** Left alone because their version is above `version`. */
+  newer: number;
+  /** Left alone because they changed between the read and the write. */
+  changed: number;
+  failed: number;
+  missingVersions: number[];
+  skipped: number;
+}
+
+/** `WS.importCode`: counts only. `issues` is the session's issue count after the import. */
+export type ImportCodeResult =
+  | { ok: true; files: number; bytes: number; ignored: number; skipped: number; issues: number }
+  | { ok: false; reason: 'no-session' | 'no-source' | 'not-empty' | 'too-large' | 'failed' };
 
 export interface PingResult {
   pendingVersions: number[];
@@ -126,6 +160,8 @@ export const REPO_ROOT = '/repo';
 export const WORKSPACE_ROOT = '/workspace';
 export const DRAFTS_ROOT = '/drafts';
 export const IGNORED_ROOT = '/ignored';
+/** The plaintext source of an import, mounted read-only. */
+export const IMPORT_ROOT = '/import';
 export const ALIVE_FILE = '/run/sbuild/alive';
 export const PING_DEADLINE_MS = 290_000;
 

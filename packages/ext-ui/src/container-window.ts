@@ -609,7 +609,7 @@ export class ContainerWindow {
     try {
       const result = await vscode.commands.executeCommand<Partial<StartResult> | undefined>(
         WS.start,
-        ...encodeStartArgs({ projectId, nameKey, activeVersion, keys, ignoredMaxBytes }),
+        ...encodeStartArgs({ projectId, nameKey, activeVersion, keys, ignoredMaxBytes, destroyedVersions: [] }),
       );
       const pending = Array.isArray(result?.pendingVersions) ? String(result.pendingVersions.length) : 'n/a';
       const drafts = result?.drafts;

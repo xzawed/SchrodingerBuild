@@ -3,7 +3,7 @@
   "displayName": "SchrodingerBuild (workspace)",
   "description": "SchrodingerBuild container-side sync between /repo and /workspace.",
   "publisher": "sbuild",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "license": "Apache-2.0",
   "engines": {
@@ -55,6 +55,14 @@
       {
         "command": "sbuild.ws.stop",
         "title": "SchrodingerBuild (internal): stop sync"
+      },
+      {
+        "command": "sbuild.ws.rekey",
+        "title": "SchrodingerBuild (internal): rekey repo"
+      },
+      {
+        "command": "sbuild.ws.importCode",
+        "title": "SchrodingerBuild (internal): import code"
       }
     ],
     "menus": {
@@ -89,6 +97,14 @@
         },
         {
           "command": "sbuild.ws.stop",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ws.rekey",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ws.importCode",
           "when": "false"
         }
       ]
