@@ -4,7 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { HEADER_LENGTH, MAGIC, encryptFile } from '@sbuild/crypto';
-import { detectProtectedRepo, gitExitCode, readSbuildConfig, writeSbuildConfig } from '../src/repo.js';
+import {
+  cloneIsEmpty,
+  commitsBehindUpstream,
+  detectProtectedRepo,
+  gitExitCode,
+  parseBehind,
+  readSbuildConfig,
+  writeSbuildConfig,
+} from '../src/repo.js';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const OTHER = 'fedcba98-7654-4321-8fed-cba987654321';
@@ -117,6 +125,54 @@ test('detect reads at most 200 files, breadth first', async () => {
   await writeFile(join(dir, 'b-extra.txt'), 'plain');
   // Now 200 top-level files come first; the encrypted one would be the 201st.
   expect(await detectProtectedRepo(dir)).toBeUndefined();
+}, GIT_TIMEOUT_MS);
+
+test('parseBehind reads the behind count of the branch line; no upstream is undefined', () => {
+  expect(parseBehind('## master...origin/master [behind 3]')).toBe(3);
+  expect(parseBehind('## master...origin/master [ahead 1, behind 2]')).toBe(2);
+  expect(parseBehind('## master...origin/master [ahead 1]')).toBe(0);
+  expect(parseBehind('## master...origin/master')).toBe(0);
+  expect(parseBehind('## feat/x...origin/feat/x [behind 12]')).toBe(12);
+  expect(parseBehind('## master')).toBeUndefined();
+  expect(parseBehind('## HEAD (no branch)')).toBeUndefined();
+  expect(parseBehind('## master...origin/master [gone]')).toBeUndefined();
+  expect(parseBehind(' M a.txt')).toBeUndefined();
+  expect(parseBehind('')).toBeUndefined();
+});
+
+test('commitsBehindUpstream counts commits fetched but not merged, without the network', async () => {
+  const origin = await gitRepo();
+  const commit = (dir: string, file: string) => {
+    execFileSync('git', ['-C', dir, 'add', '-A']);
+    execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', file]);
+  };
+  await writeFile(join(origin, 'a.txt'), 'a');
+  commit(origin, 'a');
+  const clone = await mkdtemp(join(tmpdir(), 'sbuild-ui-clone-'));
+  temps.push(clone);
+  execFileSync('git', ['clone', '-q', origin, clone]);
+  expect(await commitsBehindUpstream(clone)).toBe(0);
+
+  await writeFile(join(origin, 'b.txt'), 'b');
+  commit(origin, 'b');
+  await writeFile(join(origin, 'c.txt'), 'c');
+  commit(origin, 'c');
+  expect(await commitsBehindUpstream(clone)).toBe(0);
+  execFileSync('git', ['-C', clone, 'fetch', '-q']);
+  expect(await commitsBehindUpstream(clone)).toBe(2);
+
+  expect(await commitsBehindUpstream(origin)).toBeUndefined();
+  expect(await commitsBehindUpstream(join(clone, 'missing'))).toBeUndefined();
+}, GIT_TIMEOUT_MS);
+
+test('cloneIsEmpty: nothing but .git', async () => {
+  const dir = await gitRepo();
+  expect(await cloneIsEmpty(dir)).toBe(true);
+  await mkdir(join(dir, 'empty'));
+  expect(await cloneIsEmpty(dir)).toBe(false);
+  await rm(join(dir, 'empty'), { recursive: true });
+  await writeFile(join(dir, '.gitignore'), 'x\n');
+  expect(await cloneIsEmpty(dir)).toBe(false);
 }, GIT_TIMEOUT_MS);
 
 test('detect returns undefined for an ordinary repository', async () => {

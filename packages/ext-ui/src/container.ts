@@ -1,8 +1,10 @@
-import { isAbsolute, join } from 'node:path';
+import { realpath, stat } from 'node:fs/promises';
+import { isAbsolute, join, posix, win32 } from 'node:path';
 import {
   DEFAULT_IGNORED_MAX_BYTES,
   DRAFTS_ROOT,
   IGNORED_ROOT,
+  IMPORT_ROOT,
   MAX_IGNORED_MAX_BYTES,
   REPO_ROOT,
   WORKSPACE_ROOT,
@@ -115,6 +117,70 @@ export function checkMountPaths(p: { repoPath: string; draftsPath: string; ignor
   if (UNSAFE_MOUNT_SOURCE.test(p.draftsPath) || UNSAFE_MOUNT_SOURCE.test(p.ignoredPath)) throw new UnsupportedDataPathError();
 }
 
+/** The message names only the code: the source is a plaintext path. */
+export class ImportPathError extends Error {
+  constructor(readonly code: 'unsafe' | 'relative' | 'unsupported' | 'overlap' | 'missing') {
+    super(`import source rejected: ${code}`);
+    this.name = 'ImportPathError';
+  }
+}
+
+export type PathStyle = 'win32' | 'posix';
+
+const hostPathStyle = (): PathStyle => (process.platform === 'win32' ? 'win32' : 'posix');
+
+// `\\?\` and `\\.\` device paths skip Windows' own normalization.
+const WIN_DEVICE_PATH = /^[\\/]{2}[?.][\\/]/;
+const WIN_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
+const WIN_UNC_PATH = /^[\\/]{2}[^\\/]+[\\/][^\\/]+/;
+// Windows drops a trailing dot or space from a name, so `repo.` opens `repo`.
+const WIN_TRIMMED_NAME = /[. ]$/;
+
+/**
+ * Absolute (on Windows a drive or UNC path), the mount character rule, and after resolving `.`/`..`
+ * neither the clone nor inside or around it (case ignored). Returns the resolved source, the form to mount.
+ */
+export function checkImportSource(p: { source: string; repoPath: string; pathStyle?: PathStyle }): string {
+  const style = p.pathStyle ?? hostPathStyle();
+  if (UNSAFE_MOUNT_SOURCE.test(p.source)) throw new ImportPathError('unsafe');
+  let source: string;
+  let repo: string;
+  if (style === 'win32') {
+    if (WIN_DEVICE_PATH.test(p.source)) throw new ImportPathError('unsupported');
+    if (!WIN_DRIVE_PATH.test(p.source) && !WIN_UNC_PATH.test(p.source)) throw new ImportPathError('relative');
+    const trimmed = p.source.split(/[\\/]/).some((seg) => seg !== '.' && seg !== '..' && WIN_TRIMMED_NAME.test(seg));
+    if (trimmed) throw new ImportPathError('unsupported');
+    source = win32.resolve(p.source);
+    repo = win32.resolve(p.repoPath);
+  } else {
+    if (!p.source.startsWith('/')) throw new ImportPathError('relative');
+    source = posix.resolve(p.source);
+    repo = posix.resolve(p.repoPath);
+  }
+  const sep = style === 'win32' ? '\\' : '/';
+  const dir = (x: string) => (x.endsWith(sep) ? x : x + sep).toLowerCase();
+  if (dir(source).startsWith(dir(repo)) || dir(repo).startsWith(dir(source))) throw new ImportPathError('overlap');
+  return source;
+}
+
+/**
+ * `checkImportSource` as written, then again with links (symlinks, junctions) resolved on both sides.
+ * Returns the folder to mount; `missing` when either path does not resolve or the source is not a folder.
+ */
+export async function resolveImportSource(p: { source: string; repoPath: string; pathStyle?: PathStyle }): Promise<string> {
+  checkImportSource(p);
+  const resolved = await Promise.all([realpath(p.source), realpath(p.repoPath)]).catch(() => undefined);
+  if (resolved === undefined) throw new ImportPathError('missing');
+  const real = checkImportSource({ source: resolved[0], repoPath: resolved[1], pathStyle: p.pathStyle });
+  if (!(await stat(real).then((s) => s.isDirectory(), () => false))) throw new ImportPathError('missing');
+  return real;
+}
+
+/** A custom image's stderr carries its name, and with an import source it can carry the bind source path. */
+export function dockerRunFailureLog(p: { code: number; stderr: string; custom: boolean; importing: boolean }): string {
+  return p.custom || p.importing ? `docker run exited ${p.code}` : `docker run exited ${p.code}: ${p.stderr.trim()}`;
+}
+
 /** `<base>/SchrodingerBuild/{drafts,ignored}/<projectId>/<cloneId>`; base is an absolute LOCALAPPDATA, else `~/.local/share`. */
 export function hostDataDirs(p: { projectId: string; cloneId: string; localAppData?: string; home: string }): {
   drafts: string;
@@ -152,8 +218,14 @@ export function runArgs(p: {
   draftsPath: string;
   ignoredPath: string;
   kind: EditorKind;
+  /** Plaintext source of an import, mounted read-only at /import. */
+  importPath?: string;
 }): string[] {
   checkMountPaths(p);
+  // The mounted path must be exactly the checked one.
+  if (p.importPath !== undefined && checkImportSource({ source: p.importPath, repoPath: p.repoPath }) !== p.importPath) {
+    throw new ImportPathError('unsupported');
+  }
   if (!isImageRef(p.image) && !IMAGE_ID.test(p.image)) throw new TypeError('invalid image');
   const dir = serverDir(p.kind);
   return [
@@ -180,6 +252,7 @@ export function runArgs(p: {
     `type=bind,source=${p.draftsPath},target=${DRAFTS_ROOT}`,
     '--mount',
     `type=bind,source=${p.ignoredPath},target=${IGNORED_ROOT}`,
+    ...(p.importPath === undefined ? [] : ['--mount', `type=bind,source=${p.importPath},target=${IMPORT_ROOT},readonly`]),
     '--mount',
     `type=volume,source=sbuild-${p.kind}-bin,target=${dir}/bin`,
     '--mount',

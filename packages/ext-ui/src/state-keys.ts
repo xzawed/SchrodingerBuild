@@ -21,6 +21,8 @@ export interface ActiveRecord {
   clonePath: string;
   kind: 'cursor' | 'code';
   server: string;
+  /** The container has an import source at /import; the container window imports it once. */
+  importPending?: true;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -32,5 +34,12 @@ export function parseActiveRecord(value: unknown): ActiveRecord | undefined {
   if (!str(v.projectId) || !str(v.cloneId) || !str(v.clonePath) || !str(v.server)) return undefined;
   if (!UUID.test(v.projectId) || !UUID.test(v.cloneId)) return undefined;
   if (v.kind !== 'cursor' && v.kind !== 'code') return undefined;
-  return { projectId: v.projectId, cloneId: v.cloneId, clonePath: v.clonePath, kind: v.kind, server: v.server };
+  return {
+    projectId: v.projectId,
+    cloneId: v.cloneId,
+    clonePath: v.clonePath,
+    kind: v.kind,
+    server: v.server,
+    ...(v.importPending === true ? { importPending: true as const } : {}),
+  };
 }

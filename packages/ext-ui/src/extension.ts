@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER } from './container.js';
 import { ContainerWindow } from './container-window.js';
-import { activateLocalWindow, connect, logoutLocal, startEditing, stopEditingLocal } from './local-window.js';
+import { activateLocalWindow, connect, importCode, logoutLocal, startEditing, stopEditingLocal } from './local-window.js';
 import { failureSummary, type EndSessionReason } from './notices.js';
 import { vscodePrompter, type Prompter } from './prompts.js';
 import { TokenStore } from './secrets.js';
@@ -81,6 +81,14 @@ export function activate(context: vscode.ExtensionContext): void {
         else await logoutLocal(ctx);
       }),
     ),
+    vscode.commands.registerCommand(
+      'sbuild.rekey',
+      guard(async () => {
+        if (containerWindow !== undefined) await containerWindow.rekey();
+        else void ctx.prompts.message('rekeyNotHere', 'info', 'SchrodingerBuild: 편집 중인 컨테이너 창에서 실행하세요.', undefined);
+      }),
+    ),
+    vscode.commands.registerCommand('sbuild.importCode', guard(async () => (local ? importCode(ctx) : notHere()))),
   );
 
   const begin = () => {

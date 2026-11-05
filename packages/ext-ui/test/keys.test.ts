@@ -4,11 +4,14 @@ import {
   CURRENT_KEYS_TRIES,
   KeyRequestGate,
   MAX_REQUEST_VERSION,
+  isDestroyedAnswer,
   isUnavailableAnswer,
   retryDelayMs,
+  startDestroyedVersions,
   unrequestableVersions,
   versionsToFetch,
 } from '../src/keys.js';
+import { MAX_DESTROYED_VERSIONS } from '@sbuild/ext-protocol';
 
 test('versions the server can never answer are not fetched but reported unavailable', () => {
   const versions = [0, 1, 3, MAX_REQUEST_VERSION, MAX_REQUEST_VERSION + 1, 0xffffffff, 2 ** 32, -1, 1.5, 0];
@@ -21,6 +24,22 @@ test('400, 404 and 410 mean the version will never come', () => {
   for (const status of [400, 404, 410]) expect(isUnavailableAnswer(new ApiError('keyVersion', status, 'X'))).toBe(true);
   for (const status of [401, 403, 429, 500]) expect(isUnavailableAnswer(new ApiError('keyVersion', status, 'X'))).toBe(false);
   expect(isUnavailableAnswer(new NetworkError('keyVersion'))).toBe(false);
+});
+
+test('only 410 with KEY_DESTROYED counts as destroyed; a proxy 410 or a 404 does not', () => {
+  expect(isDestroyedAnswer(new ApiError('keyVersion', 410, 'KEY_DESTROYED'))).toBe(true);
+  expect(isDestroyedAnswer(new ApiError('keyVersion', 410, 'HTTP_410'))).toBe(false);
+  expect(isDestroyedAnswer(new ApiError('keyVersion', 404, 'KEY_NOT_FOUND'))).toBe(false);
+  expect(isDestroyedAnswer(new ApiError('keyVersion', 409, 'KEY_DESTROYED'))).toBe(false);
+  expect(isDestroyedAnswer(new NetworkError('keyVersion'))).toBe(false);
+  expect(isDestroyedAnswer(new Error('KEY_DESTROYED'))).toBe(false);
+});
+
+test('startDestroyedVersions is distinct, ascending and within the protocol limit', () => {
+  expect(startDestroyedVersions([3, 1, 3, 2])).toEqual([1, 2, 3]);
+  expect(startDestroyedVersions(new Set<number>())).toEqual([]);
+  const many = Array.from({ length: MAX_DESTROYED_VERSIONS + 5 }, (_, i) => i + 1);
+  expect(startDestroyedVersions(many)).toEqual(many.slice(0, MAX_DESTROYED_VERSIONS));
 });
 
 test('currentKeys retries only network errors, 5xx and 429, with growing waits, a bounded number of times', () => {

@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { InputId, MessageId, PickId } from './prompt-ids.js';
+import type { InputId, MessageId, PickFolderId, PickId } from './prompt-ids.js';
 
 export type Severity = 'info' | 'warn' | 'error';
 
@@ -14,6 +14,8 @@ export interface Prompter {
     options: vscode.MessageOptions | undefined,
     ...items: string[]
   ): Thenable<string | undefined>;
+  /** One local folder; its absolute path, or undefined when cancelled. */
+  pickFolder(id: PickFolderId, options: { title: string; openLabel: string }): Thenable<string | undefined>;
 }
 
 function showMessage(severity: Severity, message: string, ...items: string[]): Thenable<string | undefined> {
@@ -39,4 +41,9 @@ export const vscodePrompter: Prompter = {
   pick: (_id, items, options) => vscode.window.showQuickPick(items, options),
   message: (_id, severity, message, options, ...items) =>
     options === undefined ? showMessage(severity, message, ...items) : showMessageWith(severity, message, options, ...items),
+  pickFolder: async (_id, { title, openLabel }) => {
+    const picked = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, title, openLabel });
+    const uri = picked?.[0];
+    return uri?.scheme === 'file' ? uri.fsPath : undefined;
+  },
 };

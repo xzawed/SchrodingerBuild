@@ -7,6 +7,7 @@ import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
 import type { ProjectConfig } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import {
+  ImportPathError,
   UnsupportedDataPathError,
   UnsupportedRepoPathError,
   attachedContainerUri,
@@ -15,11 +16,13 @@ import {
   containerName,
   containersExtensionId,
   customImageVerdict,
+  dockerRunFailureLog,
   editorKind,
   hostDataDirs,
   imageTag,
   machineSettings,
   machineSettingsScript,
+  resolveImportSource,
   runArgs,
   type DevImage,
 } from './container.js';
@@ -37,11 +40,13 @@ import {
   runContainer,
 } from './docker.js';
 import type { UiContext } from './extension.js';
+import { OneAtATime, onChoice } from './flow-gate.js';
 import { isRequestableVersion, isUnavailableAnswer } from './keys.js';
 import { endNotice, isEndSessionReason, loginErrorNotice, safeErrorName } from './notices.js';
 import { readProjectConfigFile } from './project-config-host.js';
 import { BUTTONS, type MessageId } from './prompt-ids.js';
 import {
+  cloneIsEmpty,
   detectProtectedRepo,
   findEncryptedProjectId,
   gitExitCode,
@@ -374,19 +379,84 @@ async function writeConfig(ctx: UiContext, root: string, c: SbuildConfig): Promi
   }
 }
 
-let starting = false;
+/** Starting and importing share one gate: both end in this clone's container. */
+const startGate = new OneAtATime();
 
-export async function startEditing(ctx: UiContext): Promise<void> {
-  if (starting) return;
-  starting = true;
-  try {
-    await startEditingOnce(ctx);
-  } finally {
-    starting = false;
+export function startEditing(ctx: UiContext): Promise<void> {
+  return startGate.run(() => startEditingOnce(ctx));
+}
+
+export function importCode(ctx: UiContext): Promise<void> {
+  return startGate.run(() => importCodeOnce(ctx));
+}
+
+/** Never names the path. */
+function importPathNotice(err: ImportPathError): string {
+  switch (err.code) {
+    case 'unsafe':
+      return '가져올 폴더 경로에 쉼표, 따옴표 또는 제어 문자가 있으면 가져올 수 없습니다.';
+    case 'relative':
+      return '가져올 폴더는 절대 경로여야 합니다(Windows에서는 드라이브 문자나 \\\\서버\\공유로 시작).';
+    case 'unsupported':
+      return '장치 경로(\\\\?\\ 등)나 이름 끝이 점·공백인 폴더는 가져올 수 없습니다. 다른 폴더를 고르세요.';
+    case 'overlap':
+      return '가져올 폴더가 이 클론과 같거나, 클론 안에 있거나, 클론을 포함합니다. 다른 폴더를 고르세요.';
+    case 'missing':
+      return '가져올 폴더를 찾지 못했거나 폴더가 아닙니다.';
   }
 }
 
-async function startEditingOnce(ctx: UiContext): Promise<void> {
+async function importCodeOnce(ctx: UiContext): Promise<void> {
+  const root = localRoot();
+  if (root === undefined) {
+    void error(ctx, 'noLocalFolder', '저장소 폴더 하나를 연 로컬 창에서 실행하세요.');
+    return;
+  }
+  let config: SbuildConfig;
+  try {
+    config = await readSbuildConfig(root);
+  } catch {
+    void error(ctx, 'gitConfigReadFailed', 'git 설정을 읽지 못했습니다. 이 폴더가 git 저장소인지 확인하세요.');
+    return;
+  }
+  if (config.projectId === undefined) {
+    const { connect: connectLabel } = BUTTONS.importNotConnected;
+    onChoice(
+      error(ctx, 'importNotConnected', '가져오기 전에 이 빈 저장소를 "보호된 프로젝트에 연결"로 연결하세요.', connectLabel),
+      connectLabel,
+      () => vscode.commands.executeCommand('sbuild.connect'),
+    );
+    return;
+  }
+  if (!(await cloneIsEmpty(root).catch(() => false))) {
+    void error(ctx, 'importRepoNotEmpty', '가져오기는 비어 있는 새 저장소에만 할 수 있습니다. 이 클론에 .git 말고 다른 항목이 있습니다.');
+    return;
+  }
+  const source = await ctx.prompts.pickFolder('importSource', { title: '가져올 기존 코드 폴더', openLabel: '가져오기' });
+  if (source === undefined) return;
+  ctx.log('import source chosen');
+  let importPath: string;
+  try {
+    importPath = await resolveImportSource({ source, repoPath: root });
+  } catch (err) {
+    if (!(err instanceof ImportPathError)) throw err;
+    ctx.log(`import source rejected: ${err.code}`);
+    void error(ctx, 'importSourceInvalid', importPathNotice(err));
+    return;
+  }
+  const { import: importLabel } = BUTTONS.importConfirm;
+  const confirmed = await ctx.prompts.message(
+    'importConfirm',
+    'info',
+    `${PREFIX}원본 폴더는 읽기만 하고 바꾸지 않습니다. Git 이력과 .gitignore 대상은 가져오지 않습니다. 원본 정리는 직접 하세요.`,
+    { modal: true },
+    importLabel,
+  );
+  if (confirmed !== importLabel) return;
+  await startEditingOnce(ctx, { importPath });
+}
+
+async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = {}): Promise<void> {
   // 1. Protected repository
   const root = localRoot();
   if (root === undefined) {
@@ -395,13 +465,11 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
   }
   const detected = await detectProtectedRepo(root);
   if (detected === undefined) {
-    const choice = await info(
-      ctx,
-      'notProtected',
-      '보호된 프로젝트를 찾지 못했습니다. 빈 새 저장소라면 먼저 "보호된 프로젝트에 연결"을 실행하세요.',
+    onChoice(
+      info(ctx, 'notProtected', '보호된 프로젝트를 찾지 못했습니다. 빈 새 저장소라면 먼저 "보호된 프로젝트에 연결"을 실행하세요.', BUTTONS.notProtected.connect),
       BUTTONS.notProtected.connect,
+      () => vscode.commands.executeCommand('sbuild.connect'),
     );
-    if (choice === BUTTONS.notProtected.connect) await vscode.commands.executeCommand('sbuild.connect');
     return;
   }
   const projectId = detected.projectId.toLowerCase();
@@ -550,13 +618,15 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
         draftsPath: data.drafts,
         ignoredPath: data.ignored,
         kind,
+        importPath: opts.importPath,
       });
       progress.report({ message: '컨테이너 시작' });
       await removeCloneContainers(cloneId);
       const run = await runContainer(args);
       if (run.code !== 0) {
-        // A custom image's stderr carries its name.
-        ctx.log(image.kind === 'builtin' ? `docker run exited ${run.code}: ${run.stderr.trim()}` : `docker run exited ${run.code}`);
+        ctx.log(
+          dockerRunFailureLog({ code: run.code, stderr: run.stderr, custom: image.kind !== 'builtin', importing: opts.importPath !== undefined }),
+        );
         void error(ctx, 'dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
         return false;
       }
@@ -573,7 +643,14 @@ async function startEditingOnce(ctx: UiContext): Promise<void> {
   if (!started) return;
 
   // 9. Record (no secrets) and switch the window
-  const record: ActiveRecord = { projectId, cloneId, clonePath: root, kind, server };
+  const record: ActiveRecord = {
+    projectId,
+    cloneId,
+    clonePath: root,
+    kind,
+    server,
+    ...(opts.importPath !== undefined ? { importPending: true as const } : {}),
+  };
   await ctx.ext.globalState.update(activeKey(name), record);
   await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
   ctx.log(`container ${name} started; switching the window`);

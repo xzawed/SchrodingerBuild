@@ -1,4 +1,5 @@
 import { ApiError, NetworkError } from '@sbuild/edit-client';
+import { MAX_DESTROYED_VERSIONS } from '@sbuild/ext-protocol';
 
 const DEFAULT_RETRY_AFTER_SEC = 60;
 
@@ -33,6 +34,16 @@ export function unrequestableVersions(versions: unknown[]): number[] {
 /** Answers that mean "this version will never come": not found, destroyed, or rejected as a version. */
 export function isUnavailableAnswer(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 400 || err.status === 404 || err.status === 410);
+}
+
+/** The server's answer for a destroyed version: 410 with KEY_DESTROYED. A proxy's 410 and the like are not. */
+export function isDestroyedAnswer(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 410 && err.code === 'KEY_DESTROYED';
+}
+
+/** `StartMeta.destroyedVersions`: distinct, ascending, at most `MAX_DESTROYED_VERSIONS`. */
+export function startDestroyedVersions(versions: Iterable<number>): number[] {
+  return [...new Set(versions)].sort((a, b) => a - b).slice(0, MAX_DESTROYED_VERSIONS);
 }
 
 export const CURRENT_KEYS_TRIES = 3;
