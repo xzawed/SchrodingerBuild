@@ -447,7 +447,8 @@ export async function diskMatchesText(path: string, text: string): Promise<boole
     return false;
   }
   try {
-    if (!(await handle.stat()).isFile()) return false;
+    const st = await handle.stat();
+    if (!st.isFile() || st.size !== Buffer.byteLength(text, 'utf8')) return false;
     return sha256hex(await handle.readFile()) === sha256hex(Buffer.from(text, 'utf8'));
   } catch {
     return false;
@@ -704,6 +705,8 @@ export interface ControllerDeps {
 /** Everything the commands do, without the editor API. */
 export class WorkspaceController {
   private session: Session | undefined;
+  /** The session once its start has completed; rekey and importCode wait for this. */
+  private readySession: Session | undefined;
   /** The session's drafts store; undefined without a session or a drafts folder. */
   private drafts: DraftStore | undefined;
   private deadline: PingDeadline | undefined;
@@ -791,9 +794,9 @@ export class WorkspaceController {
   // rekey and importCode stay out of the serial chain so saveDrafts, stop and the lock never wait for
   // them; the engine queue orders them, and a session stop interrupts them.
 
-  /** Rewrites the repo files of older key versions with the active one. Rejects without a session. */
+  /** Rewrites the repo files of older key versions with the active one. Rejects until a session has started. */
   async rekey(): Promise<RekeyResult> {
-    const session = this.isLocked ? undefined : this.session;
+    const session = this.isLocked ? undefined : this.readySession;
     if (session === undefined) throw new Error('no editing session');
     const r = await session.engine.rekeyRepo();
     return {
@@ -812,7 +815,7 @@ export class WorkspaceController {
 
   /** Copies the plaintext at the import folder into the empty workspace; the engine encrypts it into the repo. */
   async importCode(): Promise<ImportCodeResult> {
-    const session = this.isLocked ? undefined : this.session;
+    const session = this.isLocked ? undefined : this.readySession;
     if (session === undefined) return { ok: false, reason: 'no-session' };
     const importRoot = this.deps.importRoot ?? IMPORT_ROOT;
     if (!(this.deps.rootExists ?? existsSync)(importRoot)) return { ok: false, reason: 'no-source' };
@@ -932,6 +935,7 @@ export class WorkspaceController {
           }, this.deps.deadlineCheckMs ?? DEADLINE_CHECK_MS),
         ),
       );
+      this.readySession = session;
       return {
         files,
         pendingVersions: engine.pendingVersions(),
@@ -966,6 +970,7 @@ export class WorkspaceController {
     for (const timer of this.timers.splice(0)) clearInterval(timer);
     this.deadline = undefined;
     this.drafts = undefined;
+    this.readySession = undefined;
     const session = this.session;
     if (session === undefined) return;
     this.session = undefined;

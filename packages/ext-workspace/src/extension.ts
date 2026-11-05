@@ -47,7 +47,7 @@ function trackCleanHashes(hashes: CleanHashes): vscode.Disposable {
     const text = doc.getText();
     const version = doc.version;
     if (!(await diskMatchesText(doc.uri.fsPath, text))) return;
-    if (!doc.isDirty && doc.version === version) hashes.noteClean(doc.uri.toString(), text);
+    if (!doc.isClosed && !doc.isDirty && doc.version === version) hashes.noteClean(doc.uri.toString(), text);
   };
   for (const doc of vscode.workspace.textDocuments) noteIfClean(doc);
   return vscode.Disposable.from(

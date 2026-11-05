@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
@@ -1159,6 +1160,27 @@ test('diskMatchesText compares the regular file bytes with the UTF-8 text; anyth
   expect(await diskMatchesText(dir, '')).toBe(false);
 });
 
+test.skipIf(process.platform === 'win32')('diskMatchesText does not follow a symbolic link', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sbuild-disk-link-'));
+  temps.push(dir);
+  await writeFile(join(dir, 'target.txt'), 'same');
+  await symlink(join(dir, 'target.txt'), join(dir, 'a.txt'));
+  expect(await diskMatchesText(join(dir, 'target.txt'), 'same')).toBe(true);
+  expect(await diskMatchesText(join(dir, 'a.txt'), 'same')).toBe(false);
+});
+
+test.skipIf(process.platform === 'win32')('diskMatchesText answers false for a FIFO without blocking', async (ctx) => {
+  const dir = await mkdtemp(join(tmpdir(), 'sbuild-disk-fifo-'));
+  temps.push(dir);
+  const fifo = join(dir, 'a.txt');
+  try {
+    execFileSync('mkfifo', [fifo]);
+  } catch {
+    ctx.skip();
+  }
+  expect(await diskMatchesText(fifo, '')).toBe(false);
+});
+
 test('draftInputs keeps dirty workspace files and well-formed untitled arguments only', () => {
   const hashes = new CleanHashes();
   hashes.noteClean('file:///workspace/src/a.go', 'clean');
@@ -1315,9 +1337,11 @@ test('rekey returns the engine result as counts; without a session or once locke
   await expect(ctl.rekey()).rejects.toThrow('no editing session');
 
   await ctl.start(startArgs());
+  engines[0].rekeyRepo.mockResolvedValueOnce({ ...REKEY_RESULT, plainRel: 'secret/a.go' } as RepoRekeyResult);
   const result = await ctl.rekey();
   expect(result).toEqual(REKEY_RESULT);
   expect(onlyNumbers(result)).toBe(true);
+  expect(JSON.stringify(result)).not.toContain('secret');
   expect(engines[0].rekeyRepo).toHaveBeenCalledTimes(1);
 
   now += PING_DEADLINE_MS;
@@ -1362,6 +1386,63 @@ test('rekey runs outside the serial chain: saveDrafts goes through meanwhile and
   expect(isZero(rings[0].get(1)!)).toBe(true);
 });
 
+test('the lock interrupts a running rekey and zeroes the keys', async () => {
+  let now = 0;
+  const { state, setup } = interruptible('rekeyRepo');
+  const { ctl, engines, rings, shown } = await fakeController({ now: () => now, setup });
+  await ctl.start(startArgs());
+  const rekeying = ctl.rekey();
+  rekeying.catch(() => {});
+  await vi.waitFor(() => expect(state.started).toBe(true));
+
+  now += PING_DEADLINE_MS;
+  expect((await ctl.ping()).engineStopped).toBe(true);
+  await expect(rekeying).rejects.toThrow(LongJobInterruptedError);
+  await vi.waitFor(() => expect(shown).toContain(LOCKED_MESSAGE));
+  expect(engines[0].interruptLong).toHaveBeenCalledTimes(1);
+  expect(engines[0].dispose).toHaveBeenCalledTimes(1);
+  expect(isZero(rings[0].nameKey)).toBe(true);
+  expect(isZero(rings[0].get(1)!)).toBe(true);
+});
+
+test('rekey and importCode are refused until the start has completed, and after a failed start', async () => {
+  const { ctl, engines, rings, createEngine } = await fakeController();
+  let releaseLoad!: () => void;
+  createEngine.mockImplementationOnce((o: SyncEngineOptions) => {
+    rings.push(o.keys);
+    const engine = fakeEngine([], '1');
+    engine.initialLoad.mockImplementation(() => new Promise((resolve) => (releaseLoad = () => resolve({ files: 0 }))));
+    engines.push(engine);
+    return engine;
+  });
+
+  const starting = ctl.start(startArgs());
+  await vi.waitFor(() => expect(releaseLoad).toBeDefined());
+  expect(ctl.active).toBe(true);
+  await expect(ctl.rekey()).rejects.toThrow('no editing session');
+  expect(await ctl.importCode()).toEqual({ ok: false, reason: 'no-session' });
+  expect(engines[0].rekeyRepo).not.toHaveBeenCalled();
+  expect(engines[0].importFrom).not.toHaveBeenCalled();
+
+  releaseLoad();
+  await starting;
+  await expect(ctl.rekey()).resolves.toEqual(REKEY_RESULT);
+  expect((await ctl.importCode()).ok).toBe(true);
+
+  createEngine.mockImplementationOnce((o: SyncEngineOptions) => {
+    rings.push(o.keys);
+    const engine = fakeEngine([], '2');
+    engine.fullRescan.mockRejectedValue(new Error('rescan failed'));
+    engines.push(engine);
+    return engine;
+  });
+  await expect(ctl.start(startArgs(3))).rejects.toThrow('rescan failed');
+  await expect(ctl.rekey()).rejects.toThrow('no editing session');
+  expect(await ctl.importCode()).toEqual({ ok: false, reason: 'no-session' });
+  expect(engines[1].rekeyRepo).not.toHaveBeenCalled();
+  expect(engines[1].importFrom).not.toHaveBeenCalled();
+});
+
 test('importCode: counts and issues on success, a reason for each failure, no session or source', async () => {
   let now = 0;
   const { ctl, engines, rings, createEngine, importRoot } = await fakeController({ now: () => now });
@@ -1372,7 +1453,7 @@ test('importCode: counts and issues on success, a reason for each failure, no se
     const engine = fakeEngine([], '1');
     engine.importFrom.mockImplementation(async () => {
       o.onIssue({ code: 'IO_ERROR', plainRel: 'secret/a.go' });
-      return { files: 3, bytes: 42, ignored: 2, skipped: 1 };
+      return { files: 3, bytes: 42, ignored: 2, skipped: 1, plainRel: 'secret/a.go' } as ImportResult;
     });
     engines.push(engine);
     return engine;
