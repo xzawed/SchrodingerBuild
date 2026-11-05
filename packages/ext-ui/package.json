@@ -39,6 +39,14 @@
       {
         "command": "sbuild.logout",
         "title": "SchrodingerBuild: 로그아웃"
+      },
+      {
+        "command": "sbuild.rekey",
+        "title": "SchrodingerBuild: 저장소 재암호화"
+      },
+      {
+        "command": "sbuild.importCode",
+        "title": "SchrodingerBuild: 기존 코드 가져오기"
       }
     ],
     "configuration": {

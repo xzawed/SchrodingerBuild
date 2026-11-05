@@ -57,7 +57,7 @@ import {
 import type { UiContext } from './extension.js';
 import { localRoot } from './local-window.js';
 import type { EndSessionReason } from './notices.js';
-import { SECRET_INPUT_IDS, isButtonPrompt, type InputId, type MessageId, type PickId } from './prompt-ids.js';
+import { SECRET_INPUT_IDS, isButtonPrompt, type InputId, type MessageId, type PickFolderId, type PickId } from './prompt-ids.js';
 import type { Prompter, Severity } from './prompts.js';
 import { readSbuildConfig } from './repo.js';
 import { activeKey, parseActiveRecord } from './state-keys.js';
@@ -193,6 +193,7 @@ class Harness {
     input: (id, _options) => this.answerInput(id),
     pick: (id, items, _options) => this.answerPick(id, items),
     message: (id, severity, _message, _options, ...items) => this.answerMessage(id, severity, items),
+    pickFolder: (id, _options) => this.answerPickFolder(id),
   };
 
   private answer(id: string): string | undefined {
@@ -226,6 +227,12 @@ class Harness {
     const item = want === undefined ? undefined : items.find((i) => i.label === want);
     void this.log.write({ type: 'prompt', kind: 'pick', id, choice: item?.label, index: this.current?.index });
     return item;
+  }
+
+  private async answerPickFolder(id: PickFolderId): Promise<string | undefined> {
+    const path = this.answer(id);
+    void this.log.write({ type: 'prompt', kind: 'pickFolder', id, answered: path !== undefined, index: this.current?.index });
+    return path;
   }
 
   private async answerMessage(id: MessageId, severity: Severity, items: string[]): Promise<string | undefined> {

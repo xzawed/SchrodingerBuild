@@ -9,6 +9,10 @@ export const SECRET_INPUT_IDS: readonly InputId[] = ['email', 'password', 'otp']
 export const PICK_IDS = ['devImage'] as const;
 export type PickId = (typeof PICK_IDS)[number];
 
+/** Folder dialogs; the answer is an absolute host path, never logged. */
+export const PICK_FOLDER_IDS = ['importSource'] as const;
+export type PickFolderId = (typeof PICK_FOLDER_IDS)[number];
+
 export const MESSAGE_IDS = [
   'endNotice.stopped',
   'endNotice.expired',
@@ -54,6 +58,23 @@ export const MESSAGE_IDS = [
   'untitledBackup',
   'notHere',
   'commandFailed',
+  'rekeyNotHere',
+  'rekeyNotReady',
+  'rekeyConfirm',
+  'rekeyInProgress',
+  'rekeyStale',
+  'rekeyLeaseLost',
+  'rekeyIncomplete',
+  'rekeyDone',
+  'rekeyFailed',
+  'importNotConnected',
+  'importRepoNotEmpty',
+  'importSourceInvalid',
+  'importConfirm',
+  'importDone',
+  'importNotEmpty',
+  'importTooLarge',
+  'importFailed',
 ] as const;
 export type MessageId = (typeof MESSAGE_IDS)[number];
 
@@ -63,6 +84,9 @@ export const BUTTONS = {
   leftoverContainer: { reconnect: '다시 연결', cleanup: '정리' },
   connected: { start: '편집 시작' },
   notProtected: { connect: '연결' },
+  rekeyConfirm: { proceed: '진행' },
+  importConfirm: { import: '가져오기' },
+  importNotConnected: { connect: '연결' },
 } as const satisfies Partial<Record<MessageId, Record<string, string>>>;
 export type ButtonPromptId = keyof typeof BUTTONS;
 

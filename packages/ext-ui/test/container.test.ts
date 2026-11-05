@@ -2,11 +2,13 @@ import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { DEFAULT_IGNORED_MAX_BYTES, MAX_IGNORED_MAX_BYTES } from '@sbuild/ext-protocol';
 import {
+  ImportPathError,
   UnsupportedDataPathError,
   UnsupportedRepoPathError,
   WATCH_COMMAND,
   WATCH_ENTRYPOINT,
   attachedContainerUri,
+  checkImportSource,
   checkMountPaths,
   chooseDevImage,
   containerCheckVerdict,
@@ -14,6 +16,7 @@ import {
   containerNameFromAuthority,
   containersExtensionId,
   customImageVerdict,
+  dockerRunFailureLog,
   editorKind,
   extensionInListing,
   hostDataDirs,
@@ -116,6 +119,75 @@ test('runArgs rejects a data folder with a comma, a double quote or a line break
     expect(() => runArgs({ ...base, draftsPath: bad, ignoredPath: IGNORED })).toThrow(UnsupportedDataPathError);
     expect(() => runArgs({ ...base, draftsPath: DRAFTS, ignoredPath: bad })).toThrow(UnsupportedDataPathError);
   }
+});
+
+test('runArgs with importPath adds one read-only bind of the source at /import and nothing else', () => {
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: 'D:\\Source\\new-repo', ...DATA, kind: 'cursor' as const };
+  const plain = runArgs(base);
+  const importPath = 'D:\\old code\\app';
+  const withImport = runArgs({ ...base, importPath });
+  const mount = `type=bind,source=${importPath},target=/import,readonly`;
+  expect(withImport.filter((a) => a.includes('/import'))).toEqual([mount]);
+  const at = withImport.indexOf(mount);
+  expect(withImport[at - 1]).toBe('--mount');
+  expect([...withImport.slice(0, at - 1), ...withImport.slice(at + 1)]).toEqual(plain);
+  expect(runArgs({ ...base, importPath: undefined })).toEqual(plain);
+});
+
+test('runArgs rejects an importPath with a comma, a double quote or a control character', () => {
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: 'D:\\r', ...DATA, kind: 'cursor' as const };
+  for (const bad of ['D:\\a,b', 'D:\\a"b', 'D:\\a\nb', 'D:\\a\x01b']) {
+    const err = (() => {
+      try {
+        runArgs({ ...base, importPath: bad });
+      } catch (e) {
+        return e;
+      }
+      return undefined;
+    })();
+    expect(err).toBeInstanceOf(ImportPathError);
+    expect((err as ImportPathError).code).toBe('unsafe');
+    expect((err as Error).message).not.toContain(bad);
+  }
+  expect(() => runArgs({ ...base, importPath: 'D:\\r\\sub' })).toThrow(ImportPathError);
+});
+
+test('checkImportSource: absolute, safe characters, and neither the clone nor inside or around it', () => {
+  const code = (source: string, repoPath = 'D:\\Source\\new-repo') => {
+    try {
+      checkImportSource({ source, repoPath });
+      return 'ok';
+    } catch (err) {
+      if (err instanceof ImportPathError) return err.code;
+      throw err;
+    }
+  };
+  expect(code('D:\\old\\app')).toBe('ok');
+  expect(code('D:\\Source\\new-repo-old')).toBe('ok');
+  expect(code('/home/u/old', '/home/u/new')).toBe('ok');
+  expect(code('old\\app')).toBe('relative');
+  expect(code('.\\app')).toBe('relative');
+  expect(code('')).toBe('relative');
+  expect(code('D:\\a,b')).toBe('unsafe');
+  expect(code('D:\\Source\\new-repo')).toBe('overlap');
+  expect(code('d:/source/NEW-REPO/')).toBe('overlap');
+  expect(code('D:\\Source\\new-repo\\vendor')).toBe('overlap');
+  expect(code('D:\\Source')).toBe('overlap');
+  expect(code('D:\\')).toBe('overlap');
+  expect(code('/home/u/new/sub', '/home/u/new')).toBe('overlap');
+});
+
+test('dockerRunFailureLog keeps stderr only for a built-in image without an import source', () => {
+  expect(dockerRunFailureLog({ code: 125, stderr: ' boom \n', custom: false, importing: false })).toBe('docker run exited 125: boom');
+  expect(dockerRunFailureLog({ code: 125, stderr: 'D:\\old code\\app', custom: false, importing: true })).toBe('docker run exited 125');
+  expect(dockerRunFailureLog({ code: 1, stderr: 'registry/x', custom: true, importing: false })).toBe('docker run exited 1');
+  expect(dockerRunFailureLog({ code: 1, stderr: 'x', custom: true, importing: true })).toBe('docker run exited 1');
+});
+
+test('the rekey and import commands are contributed', () => {
+  const commands = manifest.contributes.commands.map((c) => c.command);
+  expect(commands).toContain('sbuild.rekey');
+  expect(commands).toContain('sbuild.importCode');
 });
 
 test('runArgs rejects an image that could read as a docker option', () => {

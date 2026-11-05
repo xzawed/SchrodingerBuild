@@ -1,7 +1,7 @@
 // Dev harness step queue: parsing, validation and scripted prompt answers. Dev build only; no vscode.
 import type { PingResult } from '@sbuild/ext-protocol';
 import { isEndSessionReason } from './notices.js';
-import { BUTTONS, INPUT_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId } from './prompt-ids.js';
+import { BUTTONS, INPUT_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId } from './prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from './state-keys.js';
 
 // ---- globalState / SecretStorage keys of the harness (never secrets, except the documented canary) ----
@@ -227,6 +227,8 @@ function answers(v: unknown, at: string, onlyButtons: boolean): Record<string, s
       if (!isUrlish(value)) throw new QueueError(where);
     } else if (id === 'projectId') {
       if (!isUuidish(value)) throw new QueueError(where);
+    } else if ((PICK_FOLDER_IDS as readonly string[]).includes(id)) {
+      if (!isAbsPath(value)) throw new QueueError(where);
     } else if (!(INPUT_IDS as readonly string[]).includes(id) && !(PICK_IDS as readonly string[]).includes(id)) {
       throw new QueueError(where);
     }
@@ -474,6 +476,9 @@ export const BUILTIN_DEFAULTS: Readonly<Record<ButtonPromptId, string>> = {
   leftoverContainer: 'dismiss',
   connected: 'dismiss',
   notProtected: 'dismiss',
+  rekeyConfirm: 'dismiss',
+  importConfirm: 'dismiss',
+  importNotConnected: 'dismiss',
 };
 
 /** Step fields that double as prompt answers, then the step's own `answers`. */

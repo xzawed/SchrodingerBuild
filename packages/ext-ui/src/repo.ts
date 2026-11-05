@@ -167,6 +167,30 @@ export async function findEncryptedProjectId(root: string): Promise<string | und
   return undefined;
 }
 
+/** An import target: nothing in the clone folder but `.git`. */
+export async function cloneIsEmpty(root: string): Promise<boolean> {
+  return (await readdir(root)).every(isGitEntry);
+}
+
+/** `## <branch>...<upstream> [ahead A, behind B]`: B, 0 without a behind count, undefined without an upstream. */
+export function parseBehind(statusFirstLine: string): number | undefined {
+  if (!statusFirstLine.startsWith('## ')) return undefined;
+  const branch = statusFirstLine.slice(3);
+  if (!branch.includes('...') || branch.endsWith('[gone]')) return undefined;
+  const behind = /\[(?:ahead \d+, )?behind (\d+)\]$/.exec(branch);
+  return behind === null ? 0 : Number(behind[1]);
+}
+
+/** Commits the upstream has that the branch lacks, as of the last fetch (no network); undefined if unknown. */
+export async function commitsBehindUpstream(root: string): Promise<number | undefined> {
+  try {
+    const out = await git(root, ['status', '-b', '--porcelain=v1', '--untracked-files=no']);
+    return parseBehind(out.split('\n', 1)[0]!.trimEnd());
+  } catch {
+    return undefined;
+  }
+}
+
 export async function detectProtectedRepo(root: string): Promise<{ projectId: string } | undefined> {
   // Outside a git repository there is no config to read; the headers still tell.
   const configured = await getLocal(root, 'sbuild.projectId').catch(() => undefined);

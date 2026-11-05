@@ -1,13 +1,14 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { zeroize } from '@sbuild/crypto';
-import { ApiError, NetworkError, ServerClient, SessionMonitor, type HeartbeatStatus } from '@sbuild/edit-client';
+import { ApiError, NetworkError, ServerClient, SessionMonitor, type HeartbeatStatus, type RekeyLease } from '@sbuild/edit-client';
 import {
   WS,
   WS_EXTENSION_ID,
   encodeAddKeysArgs,
   encodeStartArgs,
   type PingResult,
+  type RekeyResult,
   type StartResult,
 } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
@@ -26,14 +27,27 @@ import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
 import {
   KeyRequestGate,
+  isDestroyedAnswer,
   isRequestableVersion,
   isUnavailableAnswer,
   retryDelayMs,
+  startDestroyedVersions,
   unrequestableVersions,
   versionsToFetch,
 } from './keys.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
 import { judgePing } from './ping.js';
+import { BUTTONS } from './prompt-ids.js';
+import {
+  importDoneText,
+  parseImportResult,
+  parseRekeyResult,
+  rekeyConfirmText,
+  rekeyDoneText,
+  rekeyIncompleteText,
+  rekeyVerdict,
+} from './rekey-rules.js';
+import { commitsBehindUpstream } from './repo.js';
 import { watchRepo } from './repo-watcher.js';
 import { activeKey, installAttemptsKey, parseActiveRecord, type ActiveRecord } from './state-keys.js';
 import { statusText } from './status.js';
@@ -57,6 +71,8 @@ const LANGUAGE_CLI_TIMEOUT_MS = 90_000;
 const LIST_TIMEOUT_MS = 15_000;
 const HEARTBEAT_TRIES = 3;
 const HEARTBEAT_RETRY_MS = 5_000;
+/** The server's rekey lease lasts 30 minutes; renewed well before that while WS.rekey runs. */
+const REKEY_LEASE_RENEW_MS = 10 * 60_000;
 const VSIX_IN_CONTAINER = '/tmp/sbuild-workspace.vsix';
 const VSCODE_CLI_DIR = /^\/root\/\.vscode-server\/bin\/[A-Za-z0-9._-]+$/;
 /** Fixed script: the first running VS Code server's install folder, from the process command lines. */
@@ -87,6 +103,12 @@ function extensionKindText(kind: vscode.ExtensionKind | undefined): string {
 function reasonFor401(err: ApiError): EndSessionReason {
   return err.code === 'EDIT_SESSION_EXPIRED' ? 'expired' : 'revoked';
 }
+
+const isApiError = (err: unknown, status: number, code?: string): err is ApiError =>
+  err instanceof ApiError && err.status === status && (code === undefined || err.code === code);
+
+/** ApiError codes are checked by the client; other errors give only their name. */
+const failureText = (err: unknown): string => (err instanceof ApiError ? `${err.status} ${err.code}` : errorName(err));
 
 class TimeoutError extends Error {
   constructor() {
@@ -146,11 +168,15 @@ export class ContainerWindow {
   private readonly untitledSeen = new UntitledSeen();
   private ending: Promise<void> | undefined;
   private activeVersion = 0;
-  private rotating = false;
+  private rotation: Promise<void> | undefined;
   private pinging = false;
   private connected = true;
   private failingForSec = 0;
   private rekeyRequired = false;
+  private workspaceReady = false;
+  private rekeying = false;
+  /** Versions the server answered with 410 KEY_DESTROYED, at the start and on pings. */
+  private readonly destroyed = new Set<number>();
 
   private constructor(
     private readonly ctx: UiContext,
@@ -195,6 +221,21 @@ export class ContainerWindow {
   async requestStop(): Promise<void> {
     if (this.ending !== undefined) return;
     await this.end('stopped');
+  }
+
+  /** `sbuild.rekey`: rewrites the repository with the active key under the server's lease, then clears the flag. */
+  async rekey(): Promise<void> {
+    if (this.rekeying || this.ending !== undefined) return;
+    if (!this.workspaceReady) {
+      void this.ctx.prompts.message('rekeyNotReady', 'info', 'SchrodingerBuild: 작업 공간 동기화가 시작된 뒤 다시 실행하세요.', undefined);
+      return;
+    }
+    this.rekeying = true;
+    try {
+      await this.rekeyOnce();
+    } finally {
+      this.rekeying = false;
+    }
   }
 
   end(reason: EndSessionReason): Promise<void> {
@@ -318,6 +359,9 @@ export class ContainerWindow {
 
     // 5. Loops
     this.startLoops(first.status, first.obtainedAt);
+
+    // 6. Import, once; run() does not wait for it, so the loops judge the session meanwhile.
+    if (record.importPending === true) void this.runImport().catch(() => ctx.log('the import failed part way'));
   }
 
   private async firstHeartbeat(): Promise<{ status: HeartbeatStatus; obtainedAt: number } | undefined> {
@@ -525,6 +569,7 @@ export class ContainerWindow {
           if (isUnavailableAnswer(err)) {
             this.gate.markUnavailable(version);
             unavailable.push(version);
+            if (isDestroyedAnswer(err)) this.destroyed.add(version);
             continue;
           }
           if (err instanceof ApiError && err.status === 429) {
@@ -609,15 +654,22 @@ export class ContainerWindow {
     try {
       const result = await vscode.commands.executeCommand<Partial<StartResult> | undefined>(
         WS.start,
-        ...encodeStartArgs({ projectId, nameKey, activeVersion, keys, ignoredMaxBytes, destroyedVersions: [] }),
+        ...encodeStartArgs({
+          projectId,
+          nameKey,
+          activeVersion,
+          keys,
+          ignoredMaxBytes,
+          destroyedVersions: startDestroyedVersions(this.destroyed),
+        }),
       );
       const pending = Array.isArray(result?.pendingVersions) ? String(result.pendingVersions.length) : 'n/a';
       const drafts = result?.drafts;
       const ignored = result?.ignored;
       this.ctx.log(
         `WS.start done in ${elapsedMs(startedAt)} ms: files=${countText(result?.files)} pendingVersions=${pending} issues=${countText(result?.issues)}` +
-          ` drafts=${countText(drafts?.restored)}/${countText(drafts?.copies)}/${countText(drafts?.kept)}` +
-          ` ignored=${countText(ignored?.restored)}/${countText(ignored?.kept)}`,
+          ` drafts=${countText(drafts?.restored)}/${countText(drafts?.copies)}/${countText(drafts?.kept)}/${countText(drafts?.discarded)}` +
+          ` ignored=${countText(ignored?.restored)}/${countText(ignored?.kept)}/${countText(ignored?.discarded)}`,
       );
       this.ctx.onWorkspaceStarted?.();
     } catch (err) {
@@ -631,13 +683,21 @@ export class ContainerWindow {
     if (extra.unavailable.length > 0) {
       await vscode.commands.executeCommand(WS.addKeys, ...encodeAddKeysArgs({ keys: [], unavailable: extra.unavailable }));
     }
+    this.workspaceReady = true;
     this.ctx.log('workspace sync started');
     return true;
   }
 
-  private async rotate(): Promise<void> {
-    if (this.rotating || this.ending !== undefined) return;
-    this.rotating = true;
+  /** One rotation at a time; a call during one gets that one, so the rekey flow can wait for it. */
+  private rotate(): Promise<void> {
+    if (this.ending !== undefined) return Promise.resolve();
+    this.rotation ??= this.rotateOnce().finally(() => {
+      this.rotation = undefined;
+    });
+    return this.rotation;
+  }
+
+  private async rotateOnce(): Promise<void> {
     try {
       const current = await this.client.currentKeys(this.token!);
       zeroize(current.nameKey);
@@ -652,8 +712,172 @@ export class ContainerWindow {
     } catch (err) {
       // The next status check tries again; 401 ends the session.
       if (err instanceof ApiError && err.status === 401) await this.end(reasonFor401(err));
+    }
+  }
+
+  // ---- rekey and import ----------------------------------------------------------------------
+
+  private async rekeyOnce(): Promise<void> {
+    const { ctx } = this;
+    const behind = await commitsBehindUpstream(this.record.clonePath);
+    const { proceed } = BUTTONS.rekeyConfirm;
+    const choice = await ctx.prompts.message('rekeyConfirm', 'warn', rekeyConfirmText(this.rekeyRequired, behind), { modal: true }, proceed);
+    if (choice !== proceed || this.ending !== undefined) return;
+
+    let lease: RekeyLease;
+    try {
+      lease = await this.client.acquireRekeyLease(this.token!);
+    } catch (err) {
+      ctx.log(`rekey lease failed: ${failureText(err)}`);
+      if (this.ending !== undefined) return;
+      if (isApiError(err, 409, 'REKEY_IN_PROGRESS')) {
+        void ctx.prompts.message('rekeyInProgress', 'warn', 'SchrodingerBuild: 다른 멤버가 재암호화 중입니다. 끝난 뒤 git pull 하세요.', undefined);
+      } else if (isApiError(err, 401)) {
+        await this.end(reasonFor401(err));
+      } else {
+        this.rekeyFailed();
+      }
+      return;
+    }
+    ctx.log(`rekey lease acquired (version ${lease.activeVersion})`);
+    let completed = false;
+    try {
+      completed = await this.rekeyUnderLease(lease);
     } finally {
-      this.rotating = false;
+      // An ended session's lease is no longer live on the server; an unreleased one expires.
+      if (!completed && this.ending === undefined) await this.client.releaseRekeyLease(this.token!).catch(() => {});
+    }
+  }
+
+  /** True only when the server accepted `rekey-complete`, which also released the lease. */
+  private async rekeyUnderLease(lease: RekeyLease): Promise<boolean> {
+    const { ctx } = this;
+    // A rotation already in flight may have read the server's keys before this lease; then once more.
+    for (let i = 0; i < 2 && this.activeVersion < lease.activeVersion && this.ending === undefined; i++) await this.rotate();
+    if (this.ending !== undefined) return false;
+    if (this.activeVersion !== lease.activeVersion) {
+      ctx.log(`rekey: window key version ${this.activeVersion} is not the lease version ${lease.activeVersion}`);
+      this.rekeyFailed();
+      return false;
+    }
+
+    const result = await this.runRekey();
+    if (this.ending !== undefined) return false;
+    if (result === undefined) {
+      this.rekeyFailed();
+      return false;
+    }
+    ctx.log(
+      `rekey rewritten=${result.rewritten} current=${result.current} unavailable=${result.unavailable} newer=${result.newer}` +
+        ` changed=${result.changed} failed=${result.failed} skipped=${result.skipped} version=${result.version}`,
+    );
+    if (rekeyVerdict(result, { leaseVersion: lease.activeVersion, destroyed: this.destroyed }) === 'incomplete') {
+      void ctx.prompts.message('rekeyIncomplete', 'warn', rekeyIncompleteText(result, lease.activeVersion), undefined);
+      return false;
+    }
+
+    try {
+      await this.client.completeRekey(this.token!, result.version);
+    } catch (err) {
+      ctx.log(`rekey complete: ${err instanceof ApiError ? err.code : errorName(err)}`);
+      if (this.ending !== undefined) return false;
+      if (isApiError(err, 409, 'REKEY_STALE')) {
+        void ctx.prompts.message('rekeyStale', 'warn', 'SchrodingerBuild: 재암호화 중 키가 다시 바뀌었습니다. 다시 실행하세요.', undefined);
+      } else if (isApiError(err, 409, 'REKEY_LEASE_REQUIRED')) {
+        void ctx.prompts.message(
+          'rekeyLeaseLost',
+          'warn',
+          'SchrodingerBuild: 재암호화 점유가 만료되어 완료를 알리지 못했습니다. 다시 실행하세요.',
+          undefined,
+        );
+      } else if (isApiError(err, 401)) {
+        await this.end(reasonFor401(err));
+      } else {
+        this.rekeyFailed();
+      }
+      return false;
+    }
+    ctx.log('rekey complete: ok');
+    if (this.ending !== undefined) return true;
+    this.rekeyRequired = false;
+    this.refreshStatus();
+    void ctx.prompts.message('rekeyDone', 'info', rekeyDoneText(result), undefined);
+    return true;
+  }
+
+  /** `WS.rekey` under a progress notification, renewing the lease meanwhile. Undefined on failure. */
+  private async runRekey(): Promise<RekeyResult | undefined> {
+    const renew = setInterval(() => {
+      void this.client.acquireRekeyLease(this.token!).catch((err: unknown) => {
+        this.ctx.log(`rekey lease renewal failed: ${failureText(err)}`);
+      });
+    }, REKEY_LEASE_RENEW_MS);
+    try {
+      const answer = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'SchrodingerBuild: 재암호화 중' },
+        () => Promise.resolve(vscode.commands.executeCommand<unknown>(WS.rekey)),
+      );
+      const result = parseRekeyResult(answer);
+      if (result === undefined) this.ctx.log('WS.rekey answer is malformed');
+      return result;
+    } catch (err) {
+      if (this.ending === undefined) this.ctx.log(`WS.rekey failed: ${errorName(err)}`);
+      return undefined;
+    } finally {
+      clearInterval(renew);
+    }
+  }
+
+  private rekeyFailed(): void {
+    void this.ctx.prompts.message('rekeyFailed', 'error', 'SchrodingerBuild: 재암호화하지 못했습니다. 출력 창을 확인하세요.', undefined);
+  }
+
+  /** `WS.importCode` once: the record loses `importPending` first, so a reload never imports again. */
+  private async runImport(): Promise<void> {
+    const { ctx, name } = this;
+    const record: ActiveRecord = { ...this.record };
+    delete record.importPending;
+    await ctx.ext.globalState.update(activeKey(name), record);
+    if (this.ending !== undefined) return;
+
+    let answer: unknown;
+    try {
+      answer = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'SchrodingerBuild: 기존 코드 가져오는 중' },
+        () => Promise.resolve(vscode.commands.executeCommand<unknown>(WS.importCode)),
+      );
+    } catch (err) {
+      if (this.ending === undefined) ctx.log(`WS.importCode failed: ${errorName(err)}`);
+    }
+    if (this.ending !== undefined) return;
+    const result = parseImportResult(answer) ?? { ok: false, reason: 'failed' };
+    if (result.ok) {
+      ctx.log(`import files=${result.files} bytes=${result.bytes} ignored=${result.ignored} skipped=${result.skipped} issues=${result.issues}`);
+      void ctx.prompts.message('importDone', 'info', importDoneText(result), undefined);
+      return;
+    }
+    ctx.log(`import failed: ${result.reason}`);
+    if (result.reason === 'not-empty') {
+      void ctx.prompts.message(
+        'importNotEmpty',
+        'error',
+        'SchrodingerBuild: 저장소나 작업 공간이 비어 있지 않아 아무것도 가져오지 않았습니다. 비어 있는 새 저장소에서 다시 하세요.',
+        undefined,
+      );
+    } else if (result.reason === 'too-large') {
+      void ctx.prompts.message(
+        'importTooLarge',
+        'error',
+        'SchrodingerBuild: 가져올 코드가 상한(1 GiB, 파일 10만 개)을 넘어 아무것도 가져오지 않았습니다. .gitignore로 빌드 결과물 등을 빼고 다시 하세요.',
+        undefined,
+      );
+    } else {
+      void ctx.prompts.message(
+        'importFailed',
+        'error',
+        'SchrodingerBuild: 기존 코드를 가져오지 못했습니다. 일부만 들어갔을 수 있으니 클론의 새 파일과 출력 창을 확인하세요.',
+        undefined,
+      );
     }
   }
 
@@ -754,8 +978,9 @@ export class ContainerWindow {
       failingForSec: this.failingForSec,
       rekeyRequired: this.rekeyRequired,
     });
-    status.tooltip = 'SchrodingerBuild: 편집 종료';
-    status.command = 'sbuild.stopEditing';
+    // While a rekey is needed the item starts it; stopping stays in the command palette.
+    status.tooltip = this.rekeyRequired ? 'SchrodingerBuild: 저장소 재암호화' : 'SchrodingerBuild: 편집 종료';
+    status.command = this.rekeyRequired ? 'sbuild.rekey' : 'sbuild.stopEditing';
     status.show();
   }
 

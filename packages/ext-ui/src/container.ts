@@ -3,6 +3,7 @@ import {
   DEFAULT_IGNORED_MAX_BYTES,
   DRAFTS_ROOT,
   IGNORED_ROOT,
+  IMPORT_ROOT,
   MAX_IGNORED_MAX_BYTES,
   REPO_ROOT,
   WORKSPACE_ROOT,
@@ -115,6 +116,31 @@ export function checkMountPaths(p: { repoPath: string; draftsPath: string; ignor
   if (UNSAFE_MOUNT_SOURCE.test(p.draftsPath) || UNSAFE_MOUNT_SOURCE.test(p.ignoredPath)) throw new UnsupportedDataPathError();
 }
 
+/** The message names only the code: the source is a plaintext path. */
+export class ImportPathError extends Error {
+  constructor(readonly code: 'unsafe' | 'relative' | 'overlap') {
+    super(`import source rejected: ${code}`);
+    this.name = 'ImportPathError';
+  }
+}
+
+const ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\/|\\\\)/;
+const comparablePath = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+
+/** Absolute, the mount character rule, and neither the clone nor inside or around it (case and separators ignored). */
+export function checkImportSource(p: { source: string; repoPath: string }): void {
+  if (UNSAFE_MOUNT_SOURCE.test(p.source)) throw new ImportPathError('unsafe');
+  if (!ABSOLUTE_PATH.test(p.source)) throw new ImportPathError('relative');
+  const source = comparablePath(p.source);
+  const repo = comparablePath(p.repoPath);
+  if (source === repo || source.startsWith(`${repo}/`) || repo.startsWith(`${source}/`)) throw new ImportPathError('overlap');
+}
+
+/** A custom image's stderr carries its name, and with an import source it can carry the bind source path. */
+export function dockerRunFailureLog(p: { code: number; stderr: string; custom: boolean; importing: boolean }): string {
+  return p.custom || p.importing ? `docker run exited ${p.code}` : `docker run exited ${p.code}: ${p.stderr.trim()}`;
+}
+
 /** `<base>/SchrodingerBuild/{drafts,ignored}/<projectId>/<cloneId>`; base is an absolute LOCALAPPDATA, else `~/.local/share`. */
 export function hostDataDirs(p: { projectId: string; cloneId: string; localAppData?: string; home: string }): {
   drafts: string;
@@ -152,8 +178,11 @@ export function runArgs(p: {
   draftsPath: string;
   ignoredPath: string;
   kind: EditorKind;
+  /** Plaintext source of an import, mounted read-only at /import. */
+  importPath?: string;
 }): string[] {
   checkMountPaths(p);
+  if (p.importPath !== undefined) checkImportSource({ source: p.importPath, repoPath: p.repoPath });
   if (!isImageRef(p.image) && !IMAGE_ID.test(p.image)) throw new TypeError('invalid image');
   const dir = serverDir(p.kind);
   return [
@@ -180,6 +209,7 @@ export function runArgs(p: {
     `type=bind,source=${p.draftsPath},target=${DRAFTS_ROOT}`,
     '--mount',
     `type=bind,source=${p.ignoredPath},target=${IGNORED_ROOT}`,
+    ...(p.importPath === undefined ? [] : ['--mount', `type=bind,source=${p.importPath},target=${IMPORT_ROOT},readonly`]),
     '--mount',
     `type=volume,source=sbuild-${p.kind}-bin,target=${dir}/bin`,
     '--mount',

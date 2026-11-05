@@ -16,7 +16,7 @@ import {
   stepAnswers,
   summarizePing,
 } from '../src/dev-queue.js';
-import { BUTTONS, MESSAGE_IDS, isButtonPrompt } from '../src/prompt-ids.js';
+import { BUTTONS, MESSAGE_IDS, PICK_FOLDER_IDS, isButtonPrompt } from '../src/prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from '../src/state-keys.js';
 
 const PROJECT = '0123abcd-0000-4000-8000-000000000001';
@@ -329,6 +329,58 @@ describe('prompt answers', () => {
     expect(buttonLabel('detectNotice', 'dismiss')).toBeUndefined();
     expect(buttonLabel('detectNotice', undefined)).toBeUndefined();
     expect(buttonLabel('detectNotice', 'reconnect')).toBeUndefined();
+  });
+
+  it('answers the import source folder with an absolute path from a step only', () => {
+    const [step] = parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { importSource: 'C:\\e2e\\old-code' } }] }).steps;
+    expect(step.answers).toEqual({ importSource: 'C:\\e2e\\old-code' });
+    expect(parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { importSource: '/srv/old' } }] }).steps[0].answers).toEqual({
+      importSource: '/srv/old',
+    });
+    for (const bad of ['old-code', '.\\old', '', 'C:old']) {
+      expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { importSource: bad } }] }))).toBe(
+        'steps.0.answers.importSource',
+      );
+    }
+    expect(at(() => parseQueue({ runId: 'x', defaults: { importSource: 'C:\\e2e\\old' }, steps: [] }))).toBe('defaults.importSource');
+  });
+
+  it('the new modals dismiss unless a step or the queue answers them', () => {
+    for (const id of ['rekeyConfirm', 'importConfirm', 'importNotConnected'] as const) {
+      expect(lookupAnswer(id, undefined, {})).toBe('dismiss');
+    }
+    expect(buttonLabel('rekeyConfirm', 'proceed')).toBe(BUTTONS.rekeyConfirm.proceed);
+    expect(buttonLabel('importConfirm', 'import')).toBe(BUTTONS.importConfirm.import);
+    expect(buttonLabel('importNotConnected', 'connect')).toBe(BUTTONS.importNotConnected.connect);
+    expect(parseQueue({ runId: 'x', defaults: { rekeyConfirm: 'proceed' }, steps: [{ step: 'probe', answers: { importConfirm: 'import' } }] }).defaults).toEqual({
+      rekeyConfirm: 'proceed',
+    });
+    expect(at(() => parseQueue({ runId: 'x', defaults: { rekeyConfirm: 'import' }, steps: [] }))).toBe('defaults.rekeyConfirm');
+  });
+
+  it('every rekey and import notification has a stable id', () => {
+    for (const id of [
+      'rekeyNotHere',
+      'rekeyNotReady',
+      'rekeyConfirm',
+      'rekeyInProgress',
+      'rekeyStale',
+      'rekeyLeaseLost',
+      'rekeyIncomplete',
+      'rekeyDone',
+      'rekeyFailed',
+      'importNotConnected',
+      'importRepoNotEmpty',
+      'importSourceInvalid',
+      'importConfirm',
+      'importDone',
+      'importNotEmpty',
+      'importTooLarge',
+      'importFailed',
+    ]) {
+      expect((MESSAGE_IDS as readonly string[]).includes(id)).toBe(true);
+    }
+    expect(PICK_FOLDER_IDS).toEqual(['importSource']);
   });
 
   it('every built-in default is a valid choice and every button prompt is a message id', () => {
