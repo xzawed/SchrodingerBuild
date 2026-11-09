@@ -290,8 +290,10 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 
 - `sbuild-dev-go:<sbuild-ui 버전>`(Go 1.24 + gopls), `sbuild-dev-python:<sbuild-ui 버전>`(Python 3.12). 확장에 든 Dockerfile로 처음 쓸 때 PC에서 만든다. 라벨 `io.sbuild.dev-image`가 없으면 쓰지 않는다.
 - 언어 확장은 컨테이너에 처음 연결할 때 확장 마켓에서 설치한다. 컨테이너가 확장 마켓에 닿지 못하면 "언어 확장을 설치하지 못했습니다" 경고가 뜨고, 편집과 동기화는 계속된다.
-- 이미지 빌드 절차, 오프라인 PC의 언어 확장 준비, 사내 레지스트리 미러는 M2-B3에서 보강한다.
+- `sbuild-workspace`는 마켓플레이스 확장이 아니다. UI 확장이 들어 있는 VSIX를 컨테이너에 설치한다. Dev Containers의 `imageConfigs/<이미지>.json`은 마켓플레이스 ID를 설치하므로 이 경로를 쓰지 않는다. 그 자동 설치가 되는지는 실측하지 않았다.
+- 오프라인 PC에서 기반 이미지를 받는 절차와 언어 확장을 미리 넣는 방법은 `docs/operations/offline-mirror.md`.
 - `schrodinger.yml`로 다른 이미지를 쓸 수 있다(위 "바꾼 개발 이미지"). 언어 확장은 컨테이너의 `io.sbuild.lang` 라벨로 고른다.
+- GitHub 릴리스의 `sbuild-ui.vsix`가 사용자가 설치하는 파일이다. 릴리스 워크플로가 그 파일을 올리고, 번들에 적힌 작업 공간 확장 버전이 `sbuild-workspace` 패키지 버전과 같은지 확인한다.
 
 ## 개발자 메모
 
