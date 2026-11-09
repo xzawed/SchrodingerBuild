@@ -13,7 +13,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 
 - `sbuild-workspace`는 `sbuild-ui` 안에 들어 있다. 컨테이너에 연결될 때 버전이 다르면 `sbuild-ui`가 설치하고 창을 한 번 다시 불러온다.
 - 컨테이너 연결 확장이 필요하다. Cursor는 `anysphere.remote-containers`, VS Code는 `ms-vscode-remote.remote-containers`다. 없거나 꺼져 있으면 편집 시작이 멈추고 그 확장 이름을 알려 준다.
-- VSIX 릴리스(GitHub 릴리스)는 M2-B3에서 만든다. 지금은 저장소에서 빌드한다.
+- GitHub 릴리스를 게시하면 릴리스 워크플로가 `sbuild-ui.vsix`를 그 릴리스에 올린다. 릴리스가 없으면 저장소에서 빌드한다.
 
   ```sh
   pnpm --filter sbuild-ui package       # packages/ext-ui/dist/sbuild-ui.vsix

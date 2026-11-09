@@ -24,7 +24,7 @@
 | 미사용 링크(초대·재등록·재설정·해제) | 모두 무효. 다시 활성화해도 되살아나지 않는다 |
 | 데이터 키 | 그 사람이 멤버였던 모든 프로젝트에 새 버전이 생기고 `rekeyRequired: true`가 선다. 이전 버전은 `readonly`로 남아 기존 파일은 계속 열린다 |
 
-- 에디터 확장은 30초마다 상태 확인을 보내도록 설계돼 있다(확장은 아직 없음). 그래서 열려 있던 편집 세션은 1분 안에 끝난다.
+- 에디터 확장은 30초마다 상태 확인을 보낸다. 열려 있던 편집은 그 확인으로 끝나고, 확장 문서의 실측은 1분 이내다. 저장하지 않은 내용은 임시본으로 남는다. 조건은 [`docs/extension.md`](../extension.md)에 있다.
 - 응답 `rotatedProjects`가 새 데이터 키 버전이 생긴 프로젝트 목록이다.
 - 감사 로그에 `user.disable`, `session.revoke`(`reason: user_disabled`), 프로젝트마다 데이터 키 교체가 남는다. `GET /admin/audit`로 확인한다.
 
@@ -43,10 +43,9 @@
 
 데이터 키가 바뀐 프로젝트는 남은 멤버가 파일을 새 버전으로 다시 암호화해야 한다. 새 키로 암호화하기 전까지 저장소의 파일은 떠난 사람이 가진 이전 키로 열린다.
 
-1. 남은 멤버의 상태 확인(`POST /edit-sessions/current/heartbeat`)에 `activeVersion`이 새 버전으로, `rekeyRequired: true`로 온다.
-2. 에디터 확장이 새 데이터 키(`GET /edit-sessions/current/keys`)로 파일을 다시 암호화하고 커밋한다. 이전 버전 키는 `GET /edit-sessions/current/keys/:version`으로 받아 복호화에 쓴다.
-3. 다시 암호화한 버전을 `POST /edit-sessions/current/rekey-complete`(바디 `{ "version" }`)로 알린다. 편집 세션이 없으면 액세스 토큰으로 `POST /projects/:id/rekey-complete`를 써도 같다.
-4. `GET /admin/projects`에서 그 프로젝트의 `rekeyRequired`가 `false`인지 확인한다.
+1. 남은 멤버의 상태 확인(`POST /edit-sessions/current/heartbeat`)에 `activeVersion`이 새 버전으로, `rekeyRequired: true`로 온다. 확장은 상태 표시줄에 `재암호화 필요`를 보여 준다.
+2. 그 멤버가 상태 표시줄 또는 명령 `sbuild.rekey`로 저장소를 다시 암호화한다. 확장이 점유를 얻고, 이전 버전 키로 복호화한 뒤 새 키로 다시 쓰고, `POST /edit-sessions/current/rekey-complete`를 보낸다. 순서는 [`docs/extension.md`](../extension.md)의 저장소 재암호화다. 편집 세션이 없으면 액세스 토큰으로 `POST /projects/:id/rekey-complete`를 써도 같다.
+3. `GET /admin/projects`에서 그 프로젝트의 `rekeyRequired`가 `false`인지 확인한다.
 
 - 서버는 파일이 실제로 다시 암호화됐는지 확인하지 않는다. 플래그를 내리기 전에 저장소에 이전 버전으로 암호화된 파일이 남지 않았는지 확인한다.
 - 보낸 버전이 그새 또 바뀌었으면 `409 REKEY_STALE`이다. 최신 버전으로 다시 암호화한다.
