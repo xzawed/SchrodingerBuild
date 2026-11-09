@@ -60,7 +60,7 @@ export function untitledTabs(): UntitledTab[] {
 }
 
 /** Untitled text documents that hold content, for WS.saveDrafts. Never logged. */
-function untitledDrafts(): UntitledDraft[] {
+export function untitledDrafts(): UntitledDraft[] {
   const out: UntitledDraft[] = [];
   for (const doc of vscode.workspace.textDocuments) {
     if (doc.uri.scheme !== 'untitled') continue;

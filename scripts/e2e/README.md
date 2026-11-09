@@ -180,6 +180,25 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
 
 `secretScan`의 `values`에 `importSource`를 넣을 수 있다. 건수는 `canary`·`token`·`key`와 따로 `importSource`로 센다.
 
+## 이 저장소를 띄운 Linux 에이전트의 측정
+
+Windows와 Cursor에서 도는 11장의 완료 실측을 대신하지 않는다. 세 스크립트는 그 아래에서 닫을 수 있는 것만 닫는다.
+
+```bash
+# dockerd가 떠 있어야 한다. systemd가 없으면 dockerd를 직접 실행한다.
+# 컨테이너끼리 TCP가 안 되는 커널에서는 SBUILD_E2E_HOSTNET=1 을 붙인다.
+SBUILD_AGENT_LAYER1=1 SBUILD_E2E_HOSTNET=1 SBUILD_LAYER1_OUT=/tmp/sbuild-layer1.json \
+  pnpm --filter sbuild-ui exec vitest run test/agent-layer1.test.ts
+node scripts/e2e/agent-layer2.mjs
+node scripts/e2e/agent-layer3.mjs
+node scripts/e2e/onprem.mjs down
+```
+
+- 1층은 서버, `runArgs`로 띄운 컨테이너의 `/import` 읽기 전용 마운트, 그리고 호스트에서 호출한 동기화 엔진이다. 상태 표시줄과 창 전환은 보지 않는다.
+- 2층은 `@vscode/test-electron`으로 확장 호스트만 띄운다. Dev Containers는 쓰지 않는다. R7·R8의 폴더는 로컬 `/workspace`라서, 컨테이너 안에서와 같은 경로 검사를 탄다. `/workspace`가 심볼릭 링크면 실행 동안만 빈 디렉터리로 바꾸고 끝나면 링크를 되돌린다. 시험 대상은 문서 추적과 가져오기 거절 알림이다.
+- 3층은 작업 공간 확장 VSIX와 개발 이미지 빌드 맥락을 `resources/`에 복사한 뒤, 로컬 창에서 컨테이너 창으로 한 번 시도한다. 컨테이너 연결 확장은 CLI로 VSIX를 설치하고, 폴더가 생겼을 때만 설치된 것으로 본다. 창 전환이 안 되면 그 항목만 NOT MEASURED다.
+- `sbuild.layer2.untitled`는 개발 빌드 하네스 안에서 `SBUILD_LAYER2=1`일 때만 등록된다. 기본 빌드 번들에는 이 명령이 없다. `sbuild.ws.layer2`는 작업 공간 번들에 코드가 있지만 같은 변수가 있을 때만 등록되고, `package.json`에는 없다. 반환은 개수와 참·거짓뿐이다.
+
 ## 정리
 
 ```powershell

@@ -543,7 +543,7 @@ M2에서 가장 불확실한 부분이다. 아래를 **실측**으로 확인한 
    - M2-B2 실측(부분): N11. 호스트 임시본·보관소 폴더, 클론, bare 저장소, 프로필 `logs`·`User/globalStorage`·`User/workspaceStorage`에서 canary 0건. `Backups`는 N7c의 1건. 전체 재실측은 M2-B3.
 10. 비밀값(토큰, DEK, 이름용 키)이 `docker inspect`, 컨테이너 환경변수, 로그, 감사 기록 상세에 없다.
 11. 기존 코드 가져오기와 저장소 재암호화가 동작한다. 재암호화 뒤 서버의 재암호화 필요 상태가 해제된다.
-   - M2-B3 측정 위치: `docs/superpowers/reports/2026-11-09-m2b3-e2e.md`의 R1(재암호화), R4(가져오기). 이 보고서의 실측은 NOT MEASURED다. 측정 하네스와 `scripts/e2e/onprem.mjs` 명령은 들어가 있다.
+   - M2-B3 측정 위치: `docs/superpowers/reports/2026-11-09-m2b3-e2e.md`. Linux 에이전트가 서버와 호스트의 동기화 엔진으로 재암호화 뒤 헤더가 새 버전만 남고 평문 해시가 유지되며 `rekeyRequired`가 거짓이 되는 것, 그리고 읽기 전용 `/import`와 가져온 트리의 다이제스트를 확인했다. 상태 표시줄, 창 전환, Windows와 Cursor의 완료 실측은 NOT MEASURED다.
 12. 위 흐름이 Cursor에서 모두 동작하고, VS Code에서 1, 2, 5번이 동작한다.
    - M2-B2 실측: VS Code에서 5번의 세 경우 각각 복원까지(N1–N3).
 13. 서버, 암호 라이브러리, 확장의 테스트 스위트, 타입 검사, 빌드가 통과한다. 온프레미스 Docker 구성에서 편집 세션 흐름을 실측한다.

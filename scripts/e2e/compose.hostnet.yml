@@ -1,0 +1,11 @@
+# Optional overlay for scripts/e2e/onprem.mjs when SBUILD_E2E_HOSTNET=1.
+# The Docker bridge on this machine does not forward TCP between containers. Host
+# networking keeps Postgres on 127.0.0.1:5432 and the server on 127.0.0.1:8080.
+services:
+  postgres:
+    network_mode: host
+  server:
+    network_mode: host
+    ports: !reset []
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-sbuild}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@127.0.0.1:5432/${POSTGRES_DB:-sbuild}

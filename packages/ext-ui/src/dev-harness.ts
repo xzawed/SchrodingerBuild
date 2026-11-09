@@ -13,6 +13,7 @@ import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
 import { WS, WS_EXTENSION_ID, type PingResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs } from './container.js';
+import { untitledDrafts } from './end-session.js';
 import { formatLogLine } from './dev-log.js';
 import {
   bytesNeedles,
@@ -1115,6 +1116,18 @@ export async function installDevHarness(ctx: UiContext, endSession: (reason: End
   }
   const harness = new Harness(ctx, queue, log);
   ctx.prompts = harness.prompter;
+  if (process.env.SBUILD_LAYER2 === '1') {
+    // Counts only. The extension-host measurement reads the same collector endSession sends to the container.
+    ctx.ext.subscriptions.push(
+      vscode.commands.registerCommand('sbuild.layer2.untitled', () => {
+        const drafts = untitledDrafts();
+        return {
+          count: drafts.length,
+          namesOk: drafts.every((d) => d.name === 'Untitled' || /^Untitled-\d{1,6}$/.test(d.name)),
+        };
+      }),
+    );
+  }
   ctx.onWorkspaceStarted = () => harness.markWorkspaceStarted();
   ctx.devEndSession = endSession;
   ctx.log('dev harness active');

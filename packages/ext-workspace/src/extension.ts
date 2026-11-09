@@ -3,6 +3,7 @@ import { dirname, posix } from 'node:path';
 import { ALIVE_FILE, PROJECT_CONFIG_FILE, WORKSPACE_ROOT, WS } from '@sbuild/ext-protocol';
 import { SyncEngine } from '@sbuild/sync';
 import * as vscode from 'vscode';
+import { registerLayer2 } from './dev-layer2.js';
 import {
   CleanHashes,
   type DocSnapshot,
@@ -141,6 +142,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     trackCleanHashes(hashes),
+    ...(process.env.SBUILD_LAYER2 === '1' ? [registerLayer2(hashes)] : []),
     vscode.commands.registerCommand(WS.version, guarded(() => version)),
     vscode.commands.registerCommand(
       WS.scanVersions,

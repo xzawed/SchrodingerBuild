@@ -45,7 +45,10 @@ function fail(message) {
 }
 
 function compose(args, opts = {}) {
-  return execFileSync('docker', ['compose', '-p', PROJECT, ...args], {
+  // Some kernels bridge Ethernet between veths but drop TCP. Host networking keeps the
+  // published loopback ports and lets the server reach Postgres without that bridge.
+  const files = process.env.SBUILD_E2E_HOSTNET === '1' ? ['-f', 'docker-compose.yml', '-f', 'scripts/e2e/compose.hostnet.yml'] : [];
+  return execFileSync('docker', ['compose', '-p', PROJECT, ...files, ...args], {
     cwd: ROOT,
     encoding: 'utf8',
     stdio: opts.inherit ? 'inherit' : ['ignore', 'pipe', 'pipe'],
