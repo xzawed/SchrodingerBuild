@@ -1,4 +1,5 @@
 // Dev harness step queue: parsing, validation and scripted prompt answers. Dev build only; no vscode.
+import { createHash } from 'node:crypto';
 import type { PingResult } from '@sbuild/ext-protocol';
 import { isEndSessionReason } from './notices.js';
 import { BUTTONS, INPUT_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId } from './prompt-ids.js';
@@ -28,11 +29,21 @@ export type Condition =
   | { kind: 'command'; id: string }
   /** A container workspace file whose content has this SHA-256 (hex). */
   | { kind: 'fileSha256'; path: string; sha256: string }
-  /** A container workspace file whose content is the canary content. */
-  | { kind: 'fileMatchesCanary'; path: string };
+  /** A container workspace file whose content is the canary content. Exactly one of `path` or `dir`. */
+  | { kind: 'fileMatchesCanary'; path: string }
+  /** The file `canaryWrite {dir}` wrote: `<dir>/<canary name>`. */
+  | { kind: 'fileMatchesCanary'; dir: string }
+  /** The file is open, clean, and its editor text hashes the same as the disk bytes. */
+  | { kind: 'docMatchesDisk'; path: string };
 
-/** `canary`: the SecretStorage canary. `session`: this container window's edit session token and its keys. */
-export type ScanValue = 'canary' | 'session';
+/** `canary`: the SecretStorage canary. `session`: this container window's edit session token and its keys. `importSource`: the queue's import folder path, both slash forms. */
+export type ScanValue = 'canary' | 'session' | 'importSource';
+
+/** Commands the harness may run. Anything else stays a `waitFor` registration check. */
+export const DEV_COMMAND_IDS = ['sbuild.rekey', 'sbuild.importCode'] as const;
+export type DevCommandId = (typeof DEV_COMMAND_IDS)[number];
+export const TREE_ROOTS = ['importSource', 'workspace'] as const;
+export type TreeRoot = (typeof TREE_ROOTS)[number];
 export const PROFILE_DIRS = ['logs', 'User/globalStorage', 'User/workspaceStorage', 'Backups'] as const;
 export type ProfileDir = (typeof PROFILE_DIRS)[number];
 /**
@@ -103,6 +114,17 @@ export type Step = Common &
     | { step: 'repoVersion'; path: string }
     | { step: 'untitledCount' }
     | { step: 'cleanup' }
+    /** Runs a UI command and waits until it returns. Modal answers come from the step or the queue. */
+    | { step: 'command'; id: DevCommandId }
+    /** Header versions of every non-ignored file in this window's host clone. Counts only; no paths. */
+    | { step: 'repoVersions' }
+    /** Opens a workspace file without editing it. */
+    | { step: 'openFile'; path: string }
+    /**
+     * SHA-256 of the sorted (relative path, size, sha256) list of regular files under `root`.
+     * `importSource` is the queue's host folder. `workspace` is this container window.
+     */
+    | { step: 'treeDigest'; root: TreeRoot; exclude?: string[] }
     | { step: 'secretScan'; values: ScanValue[]; targets: ScanTarget[]; timeoutMs?: number }
     | { step: 'probe' }
     | { step: 'stateCheck' }
@@ -126,6 +148,8 @@ export interface Queue {
   runId: string;
   /** Answers to notification buttons outside any step (e.g. at activation); by prompt id. */
   defaults: Record<string, string>;
+  /** Absolute host path of the plaintext import folder. Never logged. Default answer of the folder prompt. */
+  importSource?: string;
   steps: Step[];
 }
 
@@ -262,9 +286,18 @@ function condition(v: unknown, at: string): Condition {
     case 'fileSha256':
       allowKeys(v, at, ['kind', 'path', 'sha256']);
       return { kind: 'fileSha256', path: str(v, 'path', at, isSafeRelPath), sha256: str(v, 'sha256', at, (x) => /^[0-9a-f]{64}$/.test(x)) };
-    case 'fileMatchesCanary':
+    case 'fileMatchesCanary': {
+      allowKeys(v, at, ['kind', 'path', 'dir']);
+      const hasPath = v.path !== undefined;
+      const hasDir = v.dir !== undefined;
+      if (hasPath === hasDir) throw new QueueError(hasPath ? `${at}.dir` : `${at}.path`);
+      return hasPath
+        ? { kind: 'fileMatchesCanary', path: str(v, 'path', at, isSafeRelPath) }
+        : { kind: 'fileMatchesCanary', dir: str(v, 'dir', at, isSafeRelPath) };
+    }
+    case 'docMatchesDisk':
       allowKeys(v, at, ['kind', 'path']);
-      return { kind: 'fileMatchesCanary', path: str(v, 'path', at, isSafeRelPath) };
+      return { kind: 'docMatchesDisk', path: str(v, 'path', at, isSafeRelPath) };
     default:
       throw new QueueError(`${at}.kind`);
   }
@@ -300,7 +333,7 @@ function scanTarget(v: unknown, at: string): ScanTarget {
 
 function scanStep(v: Obj, at: string): { values: ScanValue[]; targets: ScanTarget[]; timeoutMs?: number } {
   const values = v.values;
-  if (!Array.isArray(values) || values.length === 0 || !values.every((x) => x === 'canary' || x === 'session')) {
+  if (!Array.isArray(values) || values.length === 0 || !values.every((x) => x === 'canary' || x === 'session' || x === 'importSource')) {
     throw new QueueError(`${at}.values`);
   }
   const targets = v.targets;
@@ -312,6 +345,11 @@ function scanStep(v: Obj, at: string): { values: ScanValue[]; targets: ScanTarge
 }
 
 const COMMON = ['step', 'answers', 'continueOnFail', 'window'] as const;
+
+function relList(v: unknown, at: string): string[] {
+  if (!Array.isArray(v) || v.length > 1_000 || !v.every(isSafeRelPath)) throw new QueueError(at);
+  return [...v];
+}
 
 function parseStep(v: unknown, at: string): Step {
   if (!isObj(v)) throw new QueueError(at);
@@ -434,6 +472,21 @@ function parseStep(v: unknown, at: string): Step {
     case 'secretScan':
       keys('values', 'targets', 'timeoutMs');
       return { ...common, step: 'secretScan', ...scanStep(v, at) };
+    case 'command':
+      keys('id');
+      return { ...common, step: 'command', id: str(v, 'id', at, (x) => (DEV_COMMAND_IDS as readonly string[]).includes(x)) as DevCommandId };
+    case 'repoVersions':
+      keys();
+      return { ...common, step: 'repoVersions' };
+    case 'openFile':
+      keys('path');
+      return { ...common, step: 'openFile', path: str(v, 'path', at, isSafeRelPath) };
+    case 'treeDigest': {
+      keys('root', 'exclude');
+      const root = str(v, 'root', at, (x) => (TREE_ROOTS as readonly string[]).includes(x)) as TreeRoot;
+      const exclude = v.exclude === undefined ? undefined : relList(v.exclude, `${at}.exclude`);
+      return drop({ ...common, step: 'treeDigest', root, exclude });
+    }
     case 'untitledCount':
     case 'cleanup':
     case 'probe':
@@ -461,11 +514,17 @@ export function parseJsonText(text: string): unknown {
 
 export function parseQueue(raw: unknown): Queue {
   if (!isObj(raw)) throw new QueueError('root');
-  allowKeys(raw, 'root', ['runId', 'defaults', 'steps']);
+  allowKeys(raw, 'root', ['runId', 'defaults', 'steps', 'importSource']);
   const runId = str(raw, 'runId', 'root', (x) => SAFE_NAME.test(x));
   const defaults = answers(raw.defaults, 'defaults', true);
+  const importSource = raw.importSource === undefined ? undefined : str(raw, 'importSource', 'root', isAbsPath);
   if (!Array.isArray(raw.steps) || raw.steps.length > 10_000) throw new QueueError('steps');
-  return { runId, defaults, steps: raw.steps.map((s, i) => parseStep(s, `steps.${i}`)) };
+  return {
+    runId,
+    defaults,
+    ...(importSource === undefined ? {} : { importSource }),
+    steps: raw.steps.map((s, i) => parseStep(s, `steps.${i}`)),
+  };
 }
 
 // ---- answers -----------------------------------------------------------------------------------
@@ -573,6 +632,65 @@ export function summarizePing(r: PingResult | undefined): Record<string, unknown
     engineStopped: typeof r.engineStopped === 'boolean' ? r.engineStopped : 'n/a',
     ignoredSkipped: count(r.ignoredSkipped),
   };
+}
+
+/** Lowercase base32 (no padding) long enough to be an encrypted path segment. */
+export const ENCRYPTED_NAME = /^[a-z2-7]{27,255}$/;
+
+/** True when any `/`-separated segment is not an encrypted name. */
+export function pathHasPlainSegment(rel: string): boolean {
+  return rel.split('/').some((seg) => !ENCRYPTED_NAME.test(seg));
+}
+
+export interface RepoVersionRow {
+  plain: boolean;
+  /** Undefined when the header does not parse. */
+  version: number | undefined;
+  otherProject: boolean;
+}
+
+/** Counts for `repoVersions`. Names are not part of the result. */
+export function summarizeRepoVersions(rows: readonly RepoVersionRow[]): {
+  files: number;
+  byVersion: Array<{ version: number; files: number }>;
+  otherProject: number;
+  unreadable: number;
+  plainNames: number;
+} {
+  const per = new Map<number, number>();
+  let otherProject = 0;
+  let unreadable = 0;
+  let plainNames = 0;
+  for (const row of rows) {
+    if (row.plain) plainNames += 1;
+    if (row.otherProject) otherProject += 1;
+    if (row.version === undefined) unreadable += 1;
+    else per.set(row.version, (per.get(row.version) ?? 0) + 1);
+  }
+  const byVersion = [...per].sort(([a], [b]) => a - b).map(([version, files]) => ({ version, files }));
+  return { files: rows.length, byVersion, otherProject, unreadable, plainNames };
+}
+
+/** True for `rel` and everything under it. `build` does not exclude `builder`. */
+export function excludedBy(rel: string, exclude: readonly string[]): boolean {
+  return exclude.some((rule) => rel === rule || rel.startsWith(`${rule}/`));
+}
+
+export interface TreeEntry {
+  /** NFC relative path with `/` separators. */
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+/**
+ * SHA-256 of the entries sorted by the UTF-8 bytes of `path`. Each line is
+ * `JSON.stringify([path, size, sha256])`. The same files on Windows and in the container hash the same.
+ */
+export function treeDigest(entries: readonly TreeEntry[]): { files: number; digest: string } {
+  const sorted = [...entries].sort((a, b) => Buffer.compare(Buffer.from(a.path, 'utf8'), Buffer.from(b.path, 'utf8')));
+  const body = sorted.map((e) => JSON.stringify([e.path, e.size, e.sha256])).join('\n');
+  return { files: sorted.length, digest: createHash('sha256').update(body).digest('hex') };
 }
 
 /** One entry per file: its header DEK version, or undefined when the header does not parse. */

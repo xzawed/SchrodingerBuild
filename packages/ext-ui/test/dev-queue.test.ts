@@ -13,8 +13,12 @@ import {
   parseAccount,
   parseJsonText,
   parseQueue,
+  pathHasPlainSegment,
   stepAnswers,
   summarizePing,
+  summarizeRepoVersions,
+  treeDigest,
+  excludedBy,
 } from '../src/dev-queue.js';
 import { BUTTONS, MESSAGE_IDS, PICK_FOLDER_IDS, isButtonPrompt } from '../src/prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from '../src/state-keys.js';
@@ -466,6 +470,113 @@ describe('isCopyOf', () => {
     expect(isCopyOf('a.go', 'a.go.sbuild-draft-20261103T010203Z', 'conflict')).toBe(false);
     expect(isCopyOf('a.go', 'b.go.sbuild-draft-x', 'draft')).toBe(false);
     expect(isCopyOf('a.go', 'a.go', 'draft')).toBe(false);
+  });
+});
+
+const ENC = 'a'.repeat(27);
+
+describe('M2-B3 harness steps', () => {
+  const at = (fn: () => unknown) => {
+    try {
+      fn();
+    } catch (err) {
+      return err instanceof QueueError ? err.at : 'other';
+    }
+    return 'ok';
+  };
+
+  it('parses the rekey and import steps and the import folder', () => {
+    const q = parseQueue({
+      runId: 'b3',
+      importSource: 'C:\\measure\\src',
+      steps: [
+        { step: 'command', id: 'sbuild.rekey' },
+        { step: 'command', id: 'sbuild.importCode', answers: { importConfirm: 'import' } },
+        { step: 'repoVersions', window: 'container' },
+        { step: 'openFile', path: 'a/b.go' },
+        { step: 'treeDigest', root: 'importSource', exclude: ['.git', '.env', 'build'] },
+        { step: 'treeDigest', root: 'workspace' },
+        { step: 'waitFor', condition: { kind: 'fileMatchesCanary', dir: 'notes' }, timeoutMs: 1000 },
+        { step: 'waitFor', condition: { kind: 'docMatchesDisk', path: 'a/b.go' }, timeoutMs: 1000 },
+        { step: 'secretScan', values: ['canary', 'importSource'], targets: [{ kind: 'path', label: 'logs', path: 'C:\\e2e\\logs' }] },
+      ],
+    });
+    expect(q.importSource).toBe('C:\\measure\\src');
+    expect(q.steps.map((s) => s.step)).toEqual([
+      'command',
+      'command',
+      'repoVersions',
+      'openFile',
+      'treeDigest',
+      'treeDigest',
+      'waitFor',
+      'waitFor',
+      'secretScan',
+    ]);
+    expect(q.steps[4]).toEqual({ step: 'treeDigest', root: 'importSource', exclude: ['.git', '.env', 'build'] });
+    expect(q.steps[5]).toEqual({ step: 'treeDigest', root: 'workspace' });
+    expect(q.steps[6]).toEqual({ step: 'waitFor', condition: { kind: 'fileMatchesCanary', dir: 'notes' }, timeoutMs: 1000 });
+  });
+
+  it('rejects a command id, a tree root, and a canary condition that is not exactly one of path or dir', () => {
+    const one = (s: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [s] }));
+    expect(one({ step: 'command', id: 'sbuild.stopEditing' })).toBe('steps.0.id');
+    expect(one({ step: 'command' })).toBe('steps.0.id');
+    expect(one({ step: 'repoVersions', path: 'a' })).toBe('steps.0.path');
+    expect(one({ step: 'openFile', path: '../x' })).toBe('steps.0.path');
+    expect(one({ step: 'treeDigest', root: 'clone' })).toBe('steps.0.root');
+    expect(one({ step: 'treeDigest', root: 'workspace', exclude: ['../x'] })).toBe('steps.0.exclude');
+    expect(one({ step: 'waitFor', condition: { kind: 'fileMatchesCanary', path: 'a', dir: 'b' }, timeoutMs: 1 })).toBe('steps.0.condition.dir');
+    expect(one({ step: 'waitFor', condition: { kind: 'fileMatchesCanary' }, timeoutMs: 1 })).toBe('steps.0.condition.path');
+    expect(one({ step: 'waitFor', condition: { kind: 'docMatchesDisk', path: '/a' }, timeoutMs: 1 })).toBe('steps.0.condition.path');
+    expect(at(() => parseQueue({ runId: 'x', importSource: 'relative', steps: [] }))).toBe('root.importSource');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'secretScan', values: ['import'], targets: [{ kind: 'path', label: 'a', path: '/a' }] }] }))).toBe(
+      'steps.0.values',
+    );
+  });
+
+  it('hashes a file tree independent of input order and excludes a directory without eating its prefix', () => {
+    const sha = 'ab'.repeat(32);
+    const first = treeDigest([
+      { path: 'b', size: 1, sha256: sha },
+      { path: 'a', size: 2, sha256: sha },
+    ]);
+    const second = treeDigest([
+      { path: 'a', size: 2, sha256: sha },
+      { path: 'b', size: 1, sha256: sha },
+    ]);
+    expect(first).toEqual(second);
+    expect(first.files).toBe(2);
+    expect(first.digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(treeDigest([])).toEqual({ files: 0, digest: treeDigest([]).digest });
+    expect(excludedBy('build/a', ['build'])).toBe(true);
+    expect(excludedBy('build', ['build'])).toBe(true);
+    expect(excludedBy('builder', ['build'])).toBe(false);
+    expect(excludedBy('.env', ['.git', '.env', 'build'])).toBe(true);
+  });
+
+  it('counts plain path segments and header versions without names', () => {
+    expect(pathHasPlainSegment('plain.txt')).toBe(true);
+    expect(pathHasPlainSegment(`${ENC}/${ENC}`)).toBe(false);
+    expect(pathHasPlainSegment(`${ENC}/Plain`)).toBe(true);
+    expect(pathHasPlainSegment('a'.repeat(26))).toBe(true);
+    expect(
+      summarizeRepoVersions([
+        { plain: false, version: 2, otherProject: false },
+        { plain: true, version: undefined, otherProject: false },
+        { plain: false, version: 1, otherProject: true },
+        { plain: false, version: 2, otherProject: false },
+      ]),
+    ).toEqual({
+      files: 4,
+      byVersion: [
+        { version: 1, files: 1 },
+        { version: 2, files: 2 },
+      ],
+      otherProject: 1,
+      unreadable: 1,
+      plainNames: 1,
+    });
   });
 });
 

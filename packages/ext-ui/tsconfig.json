@@ -7,7 +7,8 @@
     "paths": {
       "@sbuild/crypto": ["../crypto/src/index.ts"],
       "@sbuild/edit-client": ["../edit-client/src/index.ts"],
-      "@sbuild/ext-protocol": ["../ext-protocol/src/index.ts"]
+      "@sbuild/ext-protocol": ["../ext-protocol/src/index.ts"],
+      "@sbuild/sync": ["../sync/src/index.ts"]
     }
   },
   "include": ["src", "test"]

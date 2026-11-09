@@ -68,6 +68,27 @@
    - `admin` 명령은 모두 상태 코드와 응답을 받은 시각(`at=ms`)을 찍는다.
    - `remove-member`는 `DELETE /admin/projects/:id/members/:userId`, `add-member`는 `POST /admin/projects/:id/members`(본문 `{ userId }`)다. 프로젝트 ID와 사용자 ID는 `accounts.json`에서 읽는다.
 
+### M2-B3 서버 조작
+
+`--project`가 없으면 `accounts.json`의 기본 프로젝트다. `up`은 그 프로젝트를 `projects.e2e`에도 적는다. 비밀번호·토큰·키는 화면에 나오지 않는다. 편집 세션 발급 응답의 DEK와 이름용 키는 받자마자 버린다.
+
+```powershell
+node scripts/e2e/onprem.mjs admin rotate [--project <name>]
+node scripts/e2e/onprem.mjs admin destroy <version> [--project <name>]
+node scripts/e2e/onprem.mjs admin create-project <name>
+node scripts/e2e/onprem.mjs admin audit <action> [--project <name>] [--since <ms>]
+node scripts/e2e/onprem.mjs lease <account> acquire
+node scripts/e2e/onprem.mjs lease <account> release
+node scripts/e2e/onprem.mjs heartbeat <account>
+```
+
+- `rotate`는 `POST /admin/projects/:id/keys/rotate`. 버전과 `at=ms`를 찍는다.
+- `destroy`는 `POST /admin/projects/:id/keys/:version/destroy`. `at=ms`를 찍는다.
+- `create-project`는 프로젝트를 만들고 dev1·dev2를 넣은 뒤 `accounts.json`의 `projects.<name>`에 ID를 적는다.
+- `audit`는 HTTP가 아니라 `docker compose exec -T postgres psql`로 `audit_log`를 읽는다. 행마다 `at`(ms)·`result`와, detail에 있으면 `version`·`rekeyRequired`만 찍는다.
+- `lease acquire`는 그 계정으로 로그인해 새 클론 ID의 편집 세션을 받고 재암호화 점유를 얻는다. 토큰은 `accounts.json`의 `leaseTokens.<account>`에만 둔다. `release`는 점유를 풀고 세션을 끝낸 뒤 토큰을 지운다. `down`도 남은 토큰을 파일에서 지운다.
+- `heartbeat`는 그 토큰으로 `rekeyRequired`와 `activeVersion`만 찍는다.
+
 ## 단계 큐
 
 형식은 `packages/ext-ui/src/dev-queue.ts`의 `parseQueue`가 정한다. `{ "runId": "...", "defaults": {...}, "steps": [...] }`이고, 단계마다 `window`(`local`·`container`), `continueOnFail`, `answers`를 줄 수 있다.
@@ -143,6 +164,40 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
 - 컨테이너가 확장 마켓에 닿지 못하는 PC(VPN DNS 등)에서는 언어 확장이 설치되지 않아 언어 기능(M4)을 잴 수 없다. 이때는 같은 `sbuild-cursor-ext` 볼륨을 붙인 임시 컨테이너에서 프록시를 주고 서버 CLI(`cursor-server --install-extension`)로 미리 넣는다. 이 경우 제품의 컨테이너 내 설치 경로는 측정되지 않은 것으로 기록한다.
 - 호스트 저장소의 파일 이름은 암호화되어 있으므로 평문 경로를 쓰는 git pathspec(`git checkout -- notes`)은 실패한다.
 - 단계 큐 추가 단계: `editUnsaved {path, content}`(저장하지 않고 버퍼만 바꾼다), `docState {path}`(열림·dirty·버퍼와 디스크 해시), `conflictCopies {path}`(`<이름>.sbuild-conflict-*` 사본과 해시), 조건 `fileSha256 {path, sha256}`.
+
+### M2-B3 단계
+
+큐 최상위에 `importSource`(절대 경로)를 두면 폴더 선택(`pickFolder`)의 기본 답이 되고, `secretScan`의 `importSource` 값이 그 경로의 `\`·`/` 두 형태를 찾는다. 경로는 로그에 남지 않는다.
+
+| 단계 | 하는 일 | 로그에 남는 것 |
+|---|---|---|
+| `command {id}` | `sbuild.rekey` 또는 `sbuild.importCode`를 실행하고 끝날 때까지 기다린다. 모달 답은 단계의 `answers` 또는 큐 기본값 | `id`. 알림 id는 단계의 `messages` |
+| `repoVersions` | 컨테이너 창. 호스트 클론의 `git ls-files -z --cached --others --exclude-standard` 파일마다 헤더를 읽는다 | `files`, `byVersion`, `otherProject`, `unreadable`, `plainNames` |
+| `openFile {path}` | 작업 공간 파일을 편집하지 않고 연다 | `open`, `dirty` |
+| `treeDigest {root, exclude?}` | `root`는 `importSource`(호스트 폴더) 또는 `workspace`(컨테이너 `/workspace`). 일반 파일만, 심볼릭 링크는 따라가지 않는다. `exclude`와 그 아래는 뺀다. 상대 경로는 `/`와 NFC로 맞추고 UTF-8 바이트 순으로 정렬한 목록의 sha256 | `root`, `files`, `digest` |
+| 조건 `fileMatchesCanary {dir}` | `path`와 둘 중 하나만. `canaryWrite {dir}`가 만든 파일(이름은 `SecretStorage`의 canary 이름) | `condition`, `polls` |
+| 조건 `docMatchesDisk {path}` | 그 파일이 열려 있고 깨끗하며 버퍼 sha256이 디스크 sha256과 같다 | `condition`, `polls` |
+
+`secretScan`의 `values`에 `importSource`를 넣을 수 있다. 건수는 `canary`·`token`·`key`와 따로 `importSource`로 센다.
+
+## 이 저장소를 띄운 Linux 에이전트의 측정
+
+Windows와 Cursor에서 도는 11장의 완료 실측을 대신하지 않는다. 세 스크립트는 그 아래에서 닫을 수 있는 것만 닫는다.
+
+```bash
+# dockerd가 떠 있어야 한다. systemd가 없으면 dockerd를 직접 실행한다.
+# 컨테이너끼리 TCP가 안 되는 커널에서는 SBUILD_E2E_HOSTNET=1 을 붙인다.
+SBUILD_AGENT_LAYER1=1 SBUILD_E2E_HOSTNET=1 SBUILD_LAYER1_OUT=/tmp/sbuild-layer1.json \
+  pnpm --filter sbuild-ui exec vitest run test/agent-layer1.test.ts
+node scripts/e2e/agent-layer2.mjs
+node scripts/e2e/agent-layer3.mjs
+node scripts/e2e/onprem.mjs down
+```
+
+- 1층은 서버, `runArgs`로 띄운 컨테이너의 `/import` 읽기 전용 마운트, 그리고 호스트에서 호출한 동기화 엔진이다. 상태 표시줄과 창 전환은 보지 않는다.
+- 2층은 `@vscode/test-electron`으로 확장 호스트만 띄운다. Dev Containers는 쓰지 않는다. R7·R8의 폴더는 로컬 `/workspace`라서, 컨테이너 안에서와 같은 경로 검사를 탄다. `/workspace`가 심볼릭 링크면 실행 동안만 빈 디렉터리로 바꾸고 끝나면 링크를 되돌린다. 시험 대상은 문서 추적과 가져오기 거절 알림이다.
+- 3층은 작업 공간 확장 VSIX와 개발 이미지 빌드 맥락을 `resources/`에 복사한 뒤, 로컬 창에서 컨테이너 창으로 한 번 시도한다. 컨테이너 연결 확장은 CLI로 VSIX를 설치하고, 폴더가 생겼을 때만 설치된 것으로 본다. 창 전환이 안 되면 그 항목만 NOT MEASURED다.
+- `sbuild.layer2.untitled`는 개발 빌드 하네스 안에서 `SBUILD_LAYER2=1`일 때만 등록된다. 기본 빌드 번들에는 이 명령이 없다. `sbuild.ws.layer2`는 작업 공간 번들에 코드가 있지만 같은 변수가 있을 때만 등록되고, `package.json`에는 없다. 반환은 개수와 참·거짓뿐이다.
 
 ## 정리
 

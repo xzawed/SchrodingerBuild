@@ -6,14 +6,14 @@ import { createReadStream } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export type NeedleCategory = 'canary' | 'token' | 'key';
+export type NeedleCategory = 'canary' | 'token' | 'key' | 'importSource';
 export interface Needle {
   category: NeedleCategory;
   bytes: Buffer;
 }
 export type Hits = Record<NeedleCategory, number>;
 
-const zeroHits = (): Hits => ({ canary: 0, token: 0, key: 0 });
+const zeroHits = (): Hits => ({ canary: 0, token: 0, key: 0, importSource: 0 });
 
 function textForms(text: string): Buffer[] {
   return [Buffer.from(text, 'utf8'), Buffer.from(text, 'utf16le')];
