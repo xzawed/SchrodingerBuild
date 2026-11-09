@@ -3,6 +3,7 @@
 // Active only when SBUILD_DEV_SCRIPT (queue JSON) and SBUILD_DEV_LOG (result JSONL) are set.
 // Logs carry step names, times, outcomes, counts and hashes only: never paths, contents, tokens, keys,
 // canary values, e-mail addresses, passwords or OTPs.
+import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFile, lstat, open, readFile, readdir } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -35,23 +36,29 @@ import {
   buttonLabel,
   countHostFiles,
   countStateFamilies,
+  excludedBy,
   isCopyOf,
   lookupAnswer,
   noticeReasonValue,
   parseAccount,
   parseJsonText,
   parseQueue,
+  pathHasPlainSegment,
   stateFamilyOf,
   stepAnswers,
   summarizePing,
+  summarizeRepoVersions,
   totpStepKey,
+  treeDigest,
   type Account,
   type Condition,
   type CopyKind,
+  type DevCommandId,
   type DevEndReason,
   type HostDataDir,
   type Queue,
   type Step,
+  type TreeEntry,
   type WindowKind,
 } from './dev-queue.js';
 import type { UiContext } from './extension.js';
@@ -63,7 +70,7 @@ import { readSbuildConfig } from './repo.js';
 import { activeKey, parseActiveRecord } from './state-keys.js';
 import { base32Decode, hotp, planTotpStep } from './totp.js';
 
-const SBUILD_COMMANDS = ['sbuild.connect', 'sbuild.startEditing', 'sbuild.stopEditing', 'sbuild.logout'];
+const SBUILD_COMMANDS = ['sbuild.connect', 'sbuild.startEditing', 'sbuild.stopEditing', 'sbuild.logout', 'sbuild.rekey', 'sbuild.importCode'];
 const LANGUAGE_EXTENSIONS = ['golang.go', 'detachhead.basedpyright'];
 const DEFAULT_SWITCH_TIMEOUT_MS = 60_000;
 const WS_CALL_TIMEOUT_MS = 20_000;
@@ -90,6 +97,45 @@ const sha256 = (data: Buffer | string) => createHash('sha256').update(data).dige
 const errorName = (err: unknown) => (err instanceof Error ? err.name : 'error');
 const named = (name: string) => Object.assign(new Error(name), { name });
 const isMissing = (err: unknown) => (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+
+/** Host path of a git-listed file, or undefined when the listing could leave the clone. */
+function safeCloneFile(root: string, rel: string): string | undefined {
+  if (rel.includes('\\') || rel.startsWith('/') || /^[A-Za-z]:/.test(rel)) return undefined;
+  const parts = rel.split('/');
+  if (parts.some((seg) => seg === '' || seg === '.' || seg === '..')) return undefined;
+  return join(root, ...parts);
+}
+
+/** NUL-separated `git ls-files`. stderr is discarded; a non-zero exit rejects. */
+function gitListedFiles(cwd: string): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd });
+    const chunks: Buffer[] = [];
+    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => chunk.fill(0));
+    child.on('error', () => reject(named('GitFailed')));
+    child.on('close', (code) => {
+      if (code !== 0) reject(named('GitFailed'));
+      else resolve(Buffer.concat(chunks).toString('utf8').split('\0').filter((name) => name.length > 0));
+    });
+  });
+}
+
+/** Regular files under `abs`. Symbolic links are not followed and not counted. */
+async function walkHostTree(abs: string, prefix: string, exclude: readonly string[], out: TreeEntry[]): Promise<void> {
+  const entries = await readdir(abs, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const rel = (prefix === '' ? entry.name : `${prefix}/${entry.name}`).normalize('NFC');
+    if (excludedBy(rel, exclude)) continue;
+    const full = join(abs, entry.name);
+    if (entry.isDirectory()) await walkHostTree(full, rel, exclude, out);
+    else if (entry.isFile()) {
+      const data = await readFile(full);
+      out.push({ path: rel, size: data.length, sha256: sha256(data) });
+    }
+  }
+}
 
 /** Header DEK version of an encrypted file, from its first bytes only; undefined if it has no valid header. */
 async function headerVersion(path: string): Promise<{ dekVersion: number; projectId: string } | undefined> {
@@ -230,7 +276,7 @@ class Harness {
   }
 
   private async answerPickFolder(id: PickFolderId): Promise<string | undefined> {
-    const path = this.answer(id);
+    const path = this.answer(id) ?? (id === 'importSource' ? this.queue.importSource : undefined);
     void this.log.write({ type: 'prompt', kind: 'pickFolder', id, answered: path !== undefined, index: this.current?.index });
     return path;
   }
@@ -473,6 +519,14 @@ class Harness {
         return this.untitledCount();
       case 'cleanup':
         return this.cleanup();
+      case 'command':
+        return this.runCommand(step.id);
+      case 'repoVersions':
+        return this.repoVersions();
+      case 'openFile':
+        return this.openFile(step.path);
+      case 'treeDigest':
+        return this.treeDigestStep(step.root, step.exclude ?? []);
       case 'secretScan':
         return this.secretScan(step);
       case 'probe':
@@ -783,6 +837,18 @@ class Harness {
       needles.push(...textNeedles('canary', canary.name), ...textNeedles('canary', canary.content));
       summary.canary = true;
     }
+    if (values.includes('importSource')) {
+      const source = this.queue.importSource;
+      if (source === undefined) {
+        wipeNeedles(needles);
+        return { error: 'NoImportSource' };
+      }
+      const slash = source.replaceAll('\\', '/');
+      const back = source.replaceAll('/', '\\');
+      needles.push(...textNeedles('importSource', slash));
+      if (back !== slash) needles.push(...textNeedles('importSource', back));
+      summary.importSource = true;
+    }
     if (values.includes('session')) {
       const record = this.activeRecordHere();
       const token = record === undefined ? undefined : await this.ctx.tokens.get(record.projectId, record.cloneId);
@@ -829,7 +895,7 @@ class Harness {
         else if (t.kind === 'git') r = await scanGit(t.path, needles, timeoutMs);
         else if (t.kind === 'profile') r = await scanPath(join(userDataDir, ...t.dir.split('/')), needles);
         else if (container === undefined && t.argv.some((a) => a.includes('{container}'))) {
-          r = { bytes: 0, error: 'NoContainer', hits: { canary: 0, token: 0, key: 0 } };
+          r = { bytes: 0, error: 'NoContainer', hits: { canary: 0, token: 0, key: 0, importSource: 0 } };
         } else {
           const argv = t.argv.map((a) => a.split('{container}').join(container ?? ''));
           r = await scanCommand(argv, needles, { cwd: t.cwd, timeoutMs });
@@ -839,7 +905,7 @@ class Harness {
     } finally {
       wipeNeedles(needles);
     }
-    const totalHits = targets.reduce((n, t) => n + t.hits.canary + t.hits.token + t.hits.key, 0);
+    const totalHits = targets.reduce((n, t) => n + t.hits.canary + t.hits.token + t.hits.key + t.hits.importSource, 0);
     const failedTargets = targets.filter((t) => t.error !== undefined).length;
     return { ok: totalHits === 0 && failedTargets === 0, needles: needles.length, ...summary, totalHits, failedTargets, targets };
   }
@@ -930,9 +996,91 @@ class Harness {
         return data !== undefined && sha256(Buffer.from(data)) === c.sha256;
       }
       case 'fileMatchesCanary': {
-        const canary = Buffer.from((await this.requireCanary()).content, 'utf8');
-        const data = await vscode.workspace.fs.readFile(this.containerUri(c.path)).then(undefined, () => undefined);
-        return data !== undefined && Buffer.from(data).equals(canary);
+        const canary = await this.requireCanary();
+        const rel = 'dir' in c ? `${c.dir}/${canary.name}` : c.path;
+        const data = await vscode.workspace.fs.readFile(this.containerUri(rel)).then(undefined, () => undefined);
+        return data !== undefined && Buffer.from(data).equals(Buffer.from(canary.content, 'utf8'));
+      }
+      case 'docMatchesDisk': {
+        const uri = this.containerUri(c.path);
+        const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+        if (doc === undefined || doc.isDirty) return false;
+        const disk = await vscode.workspace.fs.readFile(uri).then(undefined, () => undefined);
+        return disk !== undefined && sha256(doc.getText()) === sha256(Buffer.from(disk));
+      }
+    }
+  }
+
+  private async runCommand(id: DevCommandId): Promise<Result> {
+    await vscode.commands.executeCommand(id);
+    return { ok: !this.errorShown(), id };
+  }
+
+  /** `git ls-files -z` of the host clone. Paths are not logged. A failing git is `GitFailed`. */
+  private async repoVersions(): Promise<Result> {
+    this.containerUri('.');
+    const record = this.activeRecordHere();
+    if (record === undefined) return { ok: false, error: 'NoSession' };
+    let listed: string[];
+    try {
+      listed = await gitListedFiles(record.clonePath);
+    } catch {
+      return { ok: false, error: 'GitFailed' };
+    }
+    const rows = [];
+    for (const rel of listed) {
+      const full = safeCloneFile(record.clonePath, rel);
+      const header = full === undefined ? undefined : await headerVersion(full).catch(() => undefined);
+      rows.push({
+        plain: pathHasPlainSegment(rel),
+        version: header?.dekVersion,
+        otherProject: header !== undefined && header.projectId !== record.projectId,
+      });
+    }
+    return { ok: true, ...summarizeRepoVersions(rows) };
+  }
+
+  private async openFile(rel: string): Promise<Result> {
+    const doc = await vscode.workspace.openTextDocument(this.containerUri(rel));
+    await vscode.window.showTextDocument(doc, { preview: false });
+    return { ok: true, open: !doc.isClosed, dirty: doc.isDirty };
+  }
+
+  private async treeDigestStep(root: 'importSource' | 'workspace', exclude: readonly string[]): Promise<Result> {
+    let entries: TreeEntry[];
+    try {
+      entries = root === 'workspace' ? await this.workspaceTree(exclude) : await this.importTree(exclude);
+    } catch (err) {
+      if (errorName(err) === 'NotInContainerWindow' || errorName(err) === 'NoImportSource') throw err;
+      return { ok: false, error: 'WalkFailed' };
+    }
+    return { ok: true, root, ...treeDigest(entries) };
+  }
+
+  private async importTree(exclude: readonly string[]): Promise<TreeEntry[]> {
+    const source = this.queue.importSource;
+    if (source === undefined) throw named('NoImportSource');
+    const out: TreeEntry[] = [];
+    await walkHostTree(source, '', exclude, out);
+    return out;
+  }
+
+  private async workspaceTree(exclude: readonly string[]): Promise<TreeEntry[]> {
+    const out: TreeEntry[] = [];
+    await this.walkWorkspace(this.containerUri('.'), '', exclude, out);
+    return out;
+  }
+
+  private async walkWorkspace(dir: vscode.Uri, prefix: string, exclude: readonly string[], out: TreeEntry[]): Promise<void> {
+    for (const [name, type] of await vscode.workspace.fs.readDirectory(dir)) {
+      if ((type & vscode.FileType.SymbolicLink) !== 0) continue;
+      const rel = (prefix === '' ? name : `${prefix}/${name}`).normalize('NFC');
+      if (excludedBy(rel, exclude)) continue;
+      const uri = vscode.Uri.joinPath(dir, name);
+      if ((type & vscode.FileType.Directory) !== 0) await this.walkWorkspace(uri, rel, exclude, out);
+      else if ((type & vscode.FileType.File) !== 0) {
+        const data = Buffer.from(await vscode.workspace.fs.readFile(uri));
+        out.push({ path: rel, size: data.length, sha256: sha256(data) });
       }
     }
   }

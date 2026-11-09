@@ -8,11 +8,17 @@
 //   node scripts/e2e/onprem.mjs env KEY=VALUE ...     change server settings in .env and recreate the server
 //   node scripts/e2e/onprem.mjs admin <disable|enable> <account>
 //   node scripts/e2e/onprem.mjs admin <remove-member|add-member> <account>   project membership (remove also rotates the key)
+//   node scripts/e2e/onprem.mjs admin rotate [--project <name>]
+//   node scripts/e2e/onprem.mjs admin destroy <version> [--project <name>]
+//   node scripts/e2e/onprem.mjs admin create-project <name>                  adds dev1 and dev2; stores projects.<name>
+//   node scripts/e2e/onprem.mjs admin audit <action> [--project <name>] [--since <ms>]
+//   node scripts/e2e/onprem.mjs lease <account> <acquire|release>            edit-session rekey lease; token stays in accounts.json
+//   node scripts/e2e/onprem.mjs heartbeat <account>                          prints rekeyRequired and activeVersion only
 //   node scripts/e2e/onprem.mjs down                  compose down -v, then remove the .env and secrets/ it wrote
 //
 // SBUILD_BUILD_PROXY (e.g. http://http.docker.internal:3128) is passed to the server image build as proxy build args.
 import { execFileSync } from 'node:child_process';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -218,7 +224,7 @@ async function up() {
   }
   await logout(admin);
 
-  writeFileSync(ACCOUNTS_FILE, JSON.stringify({ projectId, ...accounts }, null, 2));
+  writeFileSync(ACCOUNTS_FILE, JSON.stringify({ projectId, projects: { e2e: projectId }, ...accounts }, null, 2));
   say(`wrote ${ACCOUNTS_FILE} (projectId ${projectId})`);
   await waitPastUsedSteps();
   say('ready');
@@ -264,11 +270,67 @@ async function setEnv(pairs) {
   await waitHealthy();
 }
 
-const ADMIN_USAGE = 'usage: admin <disable|enable|remove-member|add-member> <account>';
+const ADMIN_USAGE = 'usage: admin <disable|enable|remove-member|add-member> <account> | rotate [--project name] | destroy <version> [--project name] | create-project <name> | audit <action> [--project name] [--since ms]';
+const NAME = /^[A-Za-z0-9._-]{1,64}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const AUDIT_ACTION = /^[a-z][a-z0-9._]{0,63}$/;
+
+function readAccounts() {
+  return JSON.parse(readFileSync(ACCOUNTS_FILE, 'utf8'));
+}
+
+function writeAccounts(accounts) {
+  writeFileSync(ACCOUNTS_FILE, JSON.stringify(accounts, null, 2));
+}
+
+/** `--project` defaults to the project `up` created. */
+function resolveProject(accounts, name) {
+  if (name === undefined) {
+    if (typeof accounts.projectId !== 'string' || !UUID.test(accounts.projectId)) fail('accounts.json has no projectId');
+    return accounts.projectId;
+  }
+  if (!NAME.test(name)) fail('bad project name');
+  const id = accounts.projects?.[name];
+  if (typeof id !== 'string' || !UUID.test(id)) fail(`unknown project ${name}`);
+  return id;
+}
+
+function errorCode(data) {
+  const code = data && typeof data === 'object' ? data.error : undefined;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? ` code=${code}` : '';
+}
+
+/** Drops DEK and name-key material from an edit-session issue body. The token string is kept by the caller. */
+function wipeIssuedKeys(data) {
+  if (!data || typeof data !== 'object') return;
+  if (data.dek && typeof data.dek === 'object' && typeof data.dek.key === 'string') {
+    Buffer.from(data.dek.key).fill(0);
+    data.dek.key = '';
+  }
+  if (typeof data.nameKey === 'string') {
+    Buffer.from(data.nameKey).fill(0);
+    data.nameKey = '';
+  }
+}
+
+function parseFlags(args) {
+  const flags = {};
+  const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--project' || arg === '--since') {
+      const value = args[++i];
+      if (value === undefined || value.startsWith('--')) fail(`missing value for ${arg}`);
+      flags[arg.slice(2)] = value;
+    } else if (arg.startsWith('--')) fail(`unknown flag ${arg}`);
+    else rest.push(arg);
+  }
+  return { flags, rest };
+}
 
 async function adminAction(action, name) {
   if (!['disable', 'enable', 'remove-member', 'add-member'].includes(action) || !name) fail(ADMIN_USAGE);
-  const accounts = JSON.parse(readFileSync(ACCOUNTS_FILE, 'utf8'));
+  const accounts = readAccounts();
   const target = accounts[name];
   if (target?.userId === undefined) fail(`unknown account ${name}`);
   const admin = await login('admin', accounts.admin);
@@ -285,7 +347,165 @@ async function adminAction(action, name) {
   if (res.status >= 300) process.exit(1);
 }
 
+async function rotateKey(projectName) {
+  const accounts = readAccounts();
+  const id = resolveProject(accounts, projectName);
+  const admin = await login('admin', accounts.admin);
+  const res = await call('POST', `/admin/projects/${id}/keys/rotate`, { token: admin.accessToken });
+  const at = Date.now();
+  await logout(admin);
+  const version = Number.isInteger(res.data?.version) ? ` version=${res.data.version}` : '';
+  say(`rotate: HTTP ${res.status} at=${at}${version}${res.status === 200 ? '' : errorCode(res.data)}`);
+  if (res.status !== 200 || !Number.isInteger(res.data?.version)) process.exit(1);
+}
+
+async function destroyKey(version, projectName) {
+  const accounts = readAccounts();
+  const id = resolveProject(accounts, projectName);
+  const admin = await login('admin', accounts.admin);
+  const res = await call('POST', `/admin/projects/${id}/keys/${version}/destroy`, { token: admin.accessToken });
+  const at = Date.now();
+  await logout(admin);
+  say(`destroy ${version}: HTTP ${res.status} at=${at}${res.status === 204 ? '' : errorCode(res.data)}`);
+  if (res.status !== 204) process.exit(1);
+}
+
+async function createProject(name) {
+  if (!NAME.test(name)) fail('usage: admin create-project <name>');
+  const accounts = readAccounts();
+  if (accounts.projects?.[name] !== undefined) fail(`project ${name} already exists`);
+  const admin = await login('admin', accounts.admin);
+  const created = await call('POST', '/admin/projects', { token: admin.accessToken, json: { name } });
+  const id = created.data?.id;
+  say(`create-project ${name}: HTTP ${created.status}${typeof id === 'string' ? '' : errorCode(created.data)}`);
+  if (created.status !== 201 || typeof id !== 'string' || !UUID.test(id)) {
+    await logout(admin);
+    process.exit(1);
+  }
+  for (const member of DEVELOPERS) {
+    const added = await call('POST', `/admin/projects/${id}/members`, { token: admin.accessToken, json: { userId: accounts[member].userId } });
+    say(`add member ${member}: HTTP ${added.status}${added.status === 204 ? '' : errorCode(added.data)}`);
+    if (added.status !== 204) {
+      await logout(admin);
+      process.exit(1);
+    }
+  }
+  await logout(admin);
+  accounts.projects = { ...accounts.projects, [name]: id };
+  writeAccounts(accounts);
+}
+
+async function auditLog(action, flags) {
+  if (!AUDIT_ACTION.test(action)) fail('bad audit action');
+  if (flags.since !== undefined && !/^\d{1,16}$/.test(flags.since)) fail('bad --since');
+  const accounts = readAccounts();
+  const projectId = resolveProject(accounts, flags.project);
+  const env = readEnv();
+  const since = flags.since === undefined ? '' : ` AND at >= to_timestamp(${flags.since}::numeric / 1000.0)`;
+  const sql = `SELECT (EXTRACT(EPOCH FROM at) * 1000)::bigint, result, COALESCE(detail->>'version',''), COALESCE(detail->>'rekeyRequired','') FROM audit_log WHERE action = '${action}' AND project_id = '${projectId}'${since} ORDER BY id`;
+  let out;
+  try {
+    out = compose(['exec', '-T', 'postgres', 'psql', '-U', env.POSTGRES_USER, '-d', env.POSTGRES_DB, '-v', 'ON_ERROR_STOP=1', '-A', '-F', '|', '-t', '-c', sql]);
+  } catch {
+    fail('audit query failed');
+  }
+  let rows = 0;
+  for (const line of out.split('\n')) {
+    if (line.trim() === '') continue;
+    const [at, result, version, rekeyRequired] = line.split('|');
+    if (!/^\d+$/.test(at) || (result !== 'ok' && result !== 'denied' && result !== 'error')) fail('audit query failed');
+    let text = `at=${at} result=${result}`;
+    if (version !== '') text += ` version=${version}`;
+    if (rekeyRequired !== '') text += ` rekeyRequired=${rekeyRequired}`;
+    say(`audit ${action}: ${text}`);
+    rows += 1;
+  }
+  say(`audit ${action}: rows=${rows}`);
+}
+
+async function adminCommand(args) {
+  const { flags, rest } = parseFlags(args);
+  const [action, ...pos] = rest;
+  if (action === 'rotate' && pos.length === 0 && flags.since === undefined) return rotateKey(flags.project);
+  if (action === 'destroy' && pos.length === 1 && /^[1-9]\d{0,8}$/.test(pos[0]) && flags.since === undefined) return destroyKey(pos[0], flags.project);
+  if (action === 'create-project' && pos.length === 1 && flags.project === undefined && flags.since === undefined) return createProject(pos[0]);
+  if (action === 'audit' && pos.length === 1) return auditLog(pos[0], flags);
+  if (['disable', 'enable', 'remove-member', 'add-member'].includes(action) && pos.length === 1 && flags.project === undefined && flags.since === undefined) {
+    return adminAction(action, pos[0]);
+  }
+  fail(ADMIN_USAGE);
+}
+
+async function lease(name, op) {
+  if (!NAME.test(name ?? '') || (op !== 'acquire' && op !== 'release')) fail('usage: lease <account> <acquire|release>');
+  const accounts = readAccounts();
+  const account = accounts[name];
+  if (account?.password === undefined) fail(`unknown account ${name}`);
+  if (op === 'release') {
+    const token = accounts.leaseTokens?.[name];
+    if (typeof token !== 'string' || token.length === 0) fail(`no lease token for ${name}`);
+    const released = await call('DELETE', '/edit-sessions/current/rekey-lease', { token });
+    const ended = await call('DELETE', '/edit-sessions/current', { token });
+    if (ended.status === 204) {
+      delete accounts.leaseTokens[name];
+      if (Object.keys(accounts.leaseTokens).length === 0) delete accounts.leaseTokens;
+      writeAccounts(accounts);
+    }
+    say(`lease ${name} release: lease HTTP ${released.status}${errorCode(released.data)} session HTTP ${ended.status}${errorCode(ended.data)}`);
+    if (released.status !== 204 || ended.status !== 204) process.exit(1);
+    return;
+  }
+  const loggedIn = await login(name, account);
+  const projectId = resolveProject(accounts, undefined);
+  const issued = await call('POST', `/projects/${projectId}/edit-sessions`, { token: loggedIn.accessToken, json: { cloneId: randomUUID() } });
+  const sessionToken = typeof issued.data?.token === 'string' ? issued.data.token : undefined;
+  wipeIssuedKeys(issued.data);
+  say(`lease ${name} issue: HTTP ${issued.status}${issued.status === 201 ? '' : errorCode(issued.data)}`);
+  if (issued.status !== 201 || sessionToken === undefined) {
+    await logout(loggedIn);
+    process.exit(1);
+  }
+  const acquired = await call('POST', '/edit-sessions/current/rekey-lease', { token: sessionToken });
+  say(`lease ${name} acquire: HTTP ${acquired.status}${acquired.status === 200 ? '' : errorCode(acquired.data)}`);
+  await logout(loggedIn);
+  if (acquired.status !== 200) {
+    await call('DELETE', '/edit-sessions/current', { token: sessionToken });
+    process.exit(1);
+  }
+  accounts.leaseTokens = { ...accounts.leaseTokens, [name]: sessionToken };
+  writeAccounts(accounts);
+}
+
+async function heartbeat(name) {
+  if (!NAME.test(name ?? '')) fail('usage: heartbeat <account>');
+  const accounts = readAccounts();
+  const token = accounts.leaseTokens?.[name];
+  if (typeof token !== 'string' || token.length === 0) fail(`no lease token for ${name}`);
+  const res = await call('POST', '/edit-sessions/current/heartbeat', { token });
+  const at = Date.now();
+  if (res.status !== 200) {
+    say(`heartbeat ${name}: HTTP ${res.status} at=${at}${errorCode(res.data)}`);
+    process.exit(1);
+  }
+  const rekey = res.data?.rekeyRequired;
+  const version = res.data?.activeVersion;
+  const rekeyText = rekey === true || rekey === false ? String(rekey) : 'n/a';
+  const versionText = Number.isInteger(version) ? String(version) : 'n/a';
+  say(`heartbeat ${name}: HTTP 200 at=${at} rekeyRequired=${rekeyText} activeVersion=${versionText}`);
+}
+
 function down() {
+  if (existsSync(ACCOUNTS_FILE)) {
+    try {
+      const accounts = readAccounts();
+      if (accounts.leaseTokens !== undefined) {
+        delete accounts.leaseTokens;
+        writeAccounts(accounts);
+      }
+    } catch {
+      // The file is removed below either way.
+    }
+  }
   for (const f of [ACCOUNTS_FILE, TOTP_STEPS_FILE]) rmSync(f, { force: true });
   // docker-compose.yml marks POSTGRES_PASSWORD required; without .env a placeholder keeps teardown from depending on it.
   compose(['down', '-v'], { inherit: true, env: existsSync(ENV_FILE) ? undefined : { POSTGRES_PASSWORD: 'unused' } });
@@ -309,11 +529,17 @@ switch (command) {
     await setEnv(args);
     break;
   case 'admin':
-    await adminAction(args[0], args[1]);
+    await adminCommand(args);
+    break;
+  case 'lease':
+    await lease(args[0], args[1]);
+    break;
+  case 'heartbeat':
+    await heartbeat(args[0]);
     break;
   case 'down':
     down();
     break;
   default:
-    fail(`usage: onprem.mjs <up|env|admin|down>; ${ADMIN_USAGE}`);
+    fail(`usage: onprem.mjs <up|env|admin|lease|heartbeat|down>; ${ADMIN_USAGE}`);
 }
