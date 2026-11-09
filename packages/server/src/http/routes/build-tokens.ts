@@ -32,23 +32,27 @@ export function registerBuildTokenRoutes(app: FastifyInstance, deps: AppDeps): v
       throw err;
     });
     const keys = await keyService.getReadableProjectKeys(owner.projectId);
+    let nameKey: Buffer | undefined;
     try {
       if (!(await projectService.canAccessKeys(owner.projectId, owner.userId))) {
         await deny(new BuildTokenError('INVALID', 'access_revoked', owner));
       }
+      nameKey = await keyService.getNameKey(owner.projectId);
       await audit.record({
         ...owner,
         action: 'build_token.redeem',
         result: 'ok',
         ...meta,
-        detail: { versions: keys.map((k) => k.version) },
+        detail: { versions: keys.map((k) => k.version), nameKey: true },
       });
       return {
         projectId: owner.projectId,
         keys: keys.map((k) => ({ version: k.version, key: k.key.toString('base64'), status: k.status })),
+        nameKey: nameKey.toString('base64'),
       };
     } finally {
       for (const k of keys) zeroize(k.key);
+      if (nameKey) zeroize(nameKey);
     }
   });
 }

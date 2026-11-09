@@ -226,7 +226,7 @@ build:
 - `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`
 - `GET /projects/:id/keys/:version` — DEK 요청 (액세스 토큰 필요)
 - `POST /projects/:id/build-tokens` — 빌드 토큰 발급 (액세스 토큰 필요)
-- `POST /build-tokens/redeem` — 빌드 토큰을 DEK로 교환 (1회, 원자적으로 사용 처리)
+- `POST /build-tokens/redeem` — 빌드 토큰을 DEK와 이름용 키로 교환 (1회, 원자적으로 사용 처리). 이름용 키는 암호화된 경로를 풀 때 필요하다.
 - 관리자용: 사용자/프로젝트/권한 CRUD, 세션 강제 종료, 마스터키 즉시 갱신, DEK 교체, 루트키 교체, 감사 로그 조회
 
 ### 5.6 감사 로그 **[설계자 판단]**

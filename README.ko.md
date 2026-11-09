@@ -17,7 +17,7 @@
 
 SchrodingerBuild는 언어에 관계없이 저장소의 모든 소스 파일을 암호화합니다. 저장소와 그 이력, 모든 클론에는 암호문만 있습니다. 개발자는 편집할 때 필요한 만큼만 복호화하고, 빌드는 1회용 토큰으로 잠깐 쓰고 버리는 컨테이너 안에서 복호화합니다. 유효한 키가 없으면 코드는 계속 암호문으로 남습니다.
 
-> **상태: 초기 개발 단계.** 지금 동작하는 것은 암호 라이브러리와 인증 서버입니다. 에디터 연동, 명령줄 도구, 빌드 컨테이너는 아직 없습니다. [로드맵](#로드맵)을 참고하세요.
+> **상태: 초기 개발 단계.** 지금 동작하는 것은 암호 라이브러리, 인증 서버, 에디터 확장입니다. 확장은 이 저장소에서 빌드합니다. GitHub 릴리스를 게시하면 VSIX가 올라갑니다. 명령줄 도구와 암호화된 빌드 컨테이너는 아직 없습니다. [로드맵](#로드맵)과 [에디터 확장 사용법](docs/extension.md)을 참고하세요.
 
 ## 목차
 
@@ -58,13 +58,19 @@ SchrodingerBuild는 언어에 관계없이 저장소의 모든 소스 파일을 
 
 ```
 packages/
-  crypto/    @sbuild/crypto  - 암호 라이브러리(파일 형식, 키 감싸기, 경로, 이름)
-  server/    @sbuild/server  - 인증·키 서버(Fastify, PostgreSQL)
-docker/                      - 서버 컨테이너 이미지
-docker-compose.yml           - 직접 운영용 배포(PostgreSQL + 서버)
-docker-compose.dev.yml       - 로컬 개발·테스트용 PostgreSQL
-.env.example                 - 모든 설정 변수와 기본값, 설명
-docs/                        - 설계 문서, 구현 계획, 운영 안내
+  crypto/          @sbuild/crypto        - 암호 라이브러리(파일 형식, 키 감싸기, 경로, 이름)
+  server/          @sbuild/server        - 인증·키 서버(Fastify, PostgreSQL)
+  sync/            @sbuild/sync          - 암호문 저장소와 평문 작업 공간 사이 동기화
+  edit-client/     @sbuild/edit-client   - 편집 세션 HTTP 클라이언트
+  ext-protocol/    @sbuild/ext-protocol  - 두 확장이 공유하는 명령
+  ext-ui/          sbuild-ui             - 호스트 확장(로그인, 컨테이너, 창)
+  ext-workspace/   sbuild-workspace      - 컨테이너 확장(동기화). sbuild-ui 안에 들어 있다
+images/                                    - 개발 컨테이너 이미지(Go, Python)와 감시 프로세스
+docker/                                    - 서버 컨테이너 이미지
+docker-compose.yml                         - 직접 운영용 배포(PostgreSQL + 서버)
+docker-compose.dev.yml                     - 로컬 개발·테스트용 PostgreSQL
+.env.example                               - 모든 설정 변수와 기본값, 설명
+docs/                                      - 설계 문서, 구현 계획, 운영 안내
 ```
 
 ## 시작하기
@@ -85,7 +91,7 @@ pnpm build
 pnpm test
 ```
 
-서버 테스트는 실제 PostgreSQL로 실행합니다. 테스트마다 임시 데이터베이스를 만들고 지웁니다. 패키지 하나만 실행하려면 `pnpm --filter @sbuild/crypto test`나 `pnpm --filter @sbuild/server test`를 씁니다.
+서버 테스트는 실제 PostgreSQL로 실행합니다. 테스트마다 임시 데이터베이스를 만들고 지웁니다. 패키지 하나만 실행하려면 `pnpm --filter <name> test`를 씁니다. `name`은 그 패키지 `package.json`의 `name`입니다(예: `@sbuild/sync`, `sbuild-ui`).
 
 `node scripts/test-linux.mjs`는 `@sbuild/sync`와 `sbuild-workspace` 테스트를 Linux 컨테이너(Docker)에서 실행합니다. Windows에서 건너뛰는 심볼릭 링크 테스트도 함께 실행합니다.
 
