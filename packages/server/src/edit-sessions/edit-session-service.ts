@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { lockUserSessions } from '../auth/session-locks.js';
 import type { Config } from '../config.js';
 import { withTx } from '../db/pool.js';
-import { ProjectAccessDeniedError } from '../projects/project-service.js';
+import { ProjectAccessDeniedError } from '../projects/access-error.js';
 
 export type EditSessionErrorCode = 'INVALID' | 'EXPIRED' | 'REVOKED' | 'USER_DISABLED' | 'NOT_MEMBER';
 

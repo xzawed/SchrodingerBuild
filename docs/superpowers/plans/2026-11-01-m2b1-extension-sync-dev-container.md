@@ -1174,7 +1174,7 @@ M2-B1이 병합되면 `docs/superpowers/plans/YYYY-MM-DD-m2b2-drafts-import-rele
 - **기존 코드 가져오기(3.7), 저장소 재암호화(3.8):** `rekey-complete` 호출(11장 11번)
 - **VSIX 릴리스 CI:** GitHub 릴리스에 `sbuild-ui` VSIX를 올린다.
 - **누출 검사 도구의 저장소 이전:** 표식 없는 형태로 옮긴다. 이것으로 11장 9번 재실측과 수용 예외 위치 운영 문서를 만든다. 작업 공간 확장의 평문 경로 알림이 호스트 쪽 로그에 남는지도 이때 확인한다.
-- **오프라인 미러 운영 문서(설계 4.1 배포):** 기반 공식 이미지를 사내 레지스트리 미러로 받는 절차
+- **오프라인 미러 운영 문서(설계 4.1 배포):** 연결된 PC에서 빌드가 끝난 `sbuild-dev-<lang>:<확장 버전>`을 저장해 오프라인 PC에서 `docker load`한다. 절차는 `docs/operations/offline-mirror.md`.
 - **VS Code `imageConfigs`:** 작업 공간 확장 자동 설치 경로를 확인한다.
 - **온프레미스 구성 재실측(11장 13번):** B2가 더하는 흐름(임시본, 가져오기, 재암호화)을 온프레미스 compose 위에서 잰다.
 - **서버 정리:** `edit-session-service` ↔ `project-service` import 순환 제거(M2-A Task 3 보류 항목)

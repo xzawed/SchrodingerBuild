@@ -5,6 +5,7 @@ import type { RequestMeta } from '../auth/auth-service.js';
 import { lockUserSessions } from '../auth/session-locks.js';
 import { withTx } from '../db/pool.js';
 import { EditSessionError, revokeEditSessions } from '../edit-sessions/edit-session-service.js';
+import { ProjectAccessDeniedError } from './access-error.js';
 import type { KeyService } from '../keys/key-service.js';
 import { USER_STATE_SQL, UserDisabledError, UserNotFoundError, type UserSummary } from '../users/user-service.js';
 
@@ -58,12 +59,7 @@ const toSummary = (r: SummaryRow): ProjectSummary => ({
   activeVersion: r.active_version,
 });
 
-export class ProjectAccessDeniedError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ProjectAccessDeniedError';
-  }
-}
+export { ProjectAccessDeniedError };
 
 export class RekeyStaleError extends Error {
   constructor(message: string) {

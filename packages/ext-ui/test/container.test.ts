@@ -291,9 +291,11 @@ test('checkMountPaths names the path that failed', () => {
 
 test('hostDataDirs is <LOCALAPPDATA or ~/.local/share>/SchrodingerBuild/{drafts,ignored}/<project>/<clone>', () => {
   const local = 'C:\\Users\\u\\AppData\\Local';
+  // path.isAbsolute is platform-specific, so a Windows LOCALAPPDATA is only absolute on win32.
+  const root = process.platform === 'win32' ? local : join('C:\\Users\\u', '.local', 'share');
   expect(hostDataDirs({ projectId: PROJECT, cloneId: CLONE, localAppData: local, home: 'C:\\Users\\u' })).toEqual({
-    drafts: join(local, 'SchrodingerBuild', 'drafts', PROJECT, CLONE),
-    ignored: join(local, 'SchrodingerBuild', 'ignored', PROJECT, CLONE),
+    drafts: join(root, 'SchrodingerBuild', 'drafts', PROJECT, CLONE),
+    ignored: join(root, 'SchrodingerBuild', 'ignored', PROJECT, CLONE),
   });
   for (const localAppData of [undefined, '', 'AppData\\Local']) {
     expect(hostDataDirs({ projectId: PROJECT, cloneId: CLONE, localAppData, home: '/home/u' })).toEqual({
