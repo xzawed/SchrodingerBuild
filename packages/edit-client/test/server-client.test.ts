@@ -339,4 +339,48 @@ describe('ServerClient', () => {
     const refused = new ServerClient('http://127.0.0.1:1', { timeoutMs: 2000 });
     await expect(refused.heartbeat(token)).rejects.toBeInstanceOf(NetworkError);
   });
+
+  test('redeemBuildToken sends the token once, as the container client, and decodes the keys', async () => {
+    const token = 'bt-' + randomBytes(16).toString('hex');
+    const projectId = '8d0f3c55-1b4e-4c55-9a43-2f4a3f1f6a10';
+    const nameKey = randomBytes(32);
+    const active = randomBytes(32);
+    const older = randomBytes(32);
+    const srv = await fakeServer(() => ({
+      status: 200,
+      body: {
+        projectId,
+        nameKey: nameKey.toString('base64'),
+        keys: [
+          { version: 2, key: older.toString('base64'), status: 'readonly' },
+          { version: 3, key: active.toString('base64'), status: 'active' },
+        ],
+      },
+    }));
+    const redeemed = await new ServerClient(srv.url).redeemBuildToken(token);
+    expect(srv.requests).toEqual([
+      expect.objectContaining({
+        method: 'POST',
+        url: '/build-tokens/redeem',
+        authorization: undefined,
+        client: 'container',
+        body: { token },
+      }),
+    ]);
+    expect(redeemed.projectId).toBe(projectId);
+    expect(redeemed.nameKey.equals(nameKey)).toBe(true);
+    expect(redeemed.keys.map((k) => [k.version, k.status])).toEqual([
+      [2, 'readonly'],
+      [3, 'active'],
+    ]);
+    expect(redeemed.keys[0]!.key.equals(older)).toBe(true);
+    expect(redeemed.keys[1]!.key.equals(active)).toBe(true);
+    for (const key of [redeemed.nameKey, ...redeemed.keys.map((k) => k.key)]) key.fill(0);
+
+    const denied = await fakeServer(() => ({ status: 401, body: { error: 'BUILD_TOKEN_USED' } }));
+    const err = await new ServerClient(denied.url).redeemBuildToken(token).catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 401, code: 'BUILD_TOKEN_USED' });
+    expect(`${(err as Error).message} ${(err as Error).stack}`).not.toContain(token);
+    await expect(new ServerClient(srv.url).redeemBuildToken('')).rejects.toThrow(RangeError);
+  });
 });

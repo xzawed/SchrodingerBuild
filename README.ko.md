@@ -65,6 +65,7 @@ packages/
   ext-protocol/    @sbuild/ext-protocol  - 두 확장이 공유하는 명령
   ext-ui/          sbuild-ui             - 호스트 확장(로그인, 컨테이너, 창)
   ext-workspace/   sbuild-workspace      - 컨테이너 확장(동기화). sbuild-ui 안에 들어 있다
+  decryptor/       @sbuild/decryptor     - 암호문 트리를 한 번 푸는 복호화 프로그램
 images/                                    - 개발 컨테이너 이미지(Go, Python)와 감시 프로세스
 docker/                                    - 서버 컨테이너 이미지
 docker-compose.yml                         - 직접 운영용 배포(PostgreSQL + 서버)

@@ -48,7 +48,20 @@ export interface RekeyLease {
   activeVersion: number;
 }
 
+export interface RedeemedKey {
+  version: number;
+  key: Buffer;
+  status: string;
+}
+
+export interface RedeemedBuildToken {
+  projectId: string;
+  nameKey: Buffer;
+  keys: RedeemedKey[];
+}
+
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const KEY_BYTES = 32;
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -61,6 +74,7 @@ interface RequestSpec {
   path: string;
   bearer?: string;
   body?: Json;
+  client?: 'extension' | 'container';
 }
 
 interface Reply {
@@ -197,8 +211,37 @@ export class ServerClient {
     await this.#request({ name: 'endEditSession', method: 'DELETE', path: '/edit-sessions/current', bearer: token });
   }
 
+  /** Exchanges a one-time build token. The caller zeroes every returned key buffer. */
+  async redeemBuildToken(token: string): Promise<RedeemedBuildToken> {
+    if (token.length < 1 || token.length > 256) throw new RangeError('build token must be 1 to 256 characters');
+    const { body, bad } = await this.#request({
+      name: 'redeemBuildToken',
+      method: 'POST',
+      path: '/build-tokens/redeem',
+      body: { token },
+      client: 'container',
+    });
+    if (!isString(body.projectId) || !UUID.test(body.projectId) || !Array.isArray(body.keys)) throw bad();
+    const keys: RedeemedKey[] = [];
+    let nameKey: Buffer | undefined;
+    try {
+      nameKey = decodeKey(body.nameKey, bad);
+      for (const item of body.keys) {
+        if (!isObject(item) || !isCount(item.version) || item.version < 1 || !isString(item.status) || !/^[a-z_]{1,32}$/.test(item.status)) {
+          throw bad();
+        }
+        keys.push({ version: item.version, key: decodeKey(item.key, bad), status: item.status });
+      }
+      return { projectId: body.projectId, nameKey, keys };
+    } catch (err) {
+      if (nameKey) nameKey.fill(0);
+      for (const k of keys) k.key.fill(0);
+      throw err;
+    }
+  }
+
   async #request(spec: RequestSpec): Promise<Reply> {
-    const headers: Record<string, string> = { 'x-schrodinger-client': 'extension' };
+    const headers: Record<string, string> = { 'x-schrodinger-client': spec.client ?? 'extension' };
     if (spec.bearer !== undefined) headers.authorization = `Bearer ${spec.bearer}`;
     // Fastify rejects an empty body sent as application/json, so the header goes only with a body.
     if (spec.body !== undefined) headers['content-type'] = 'application/json';
