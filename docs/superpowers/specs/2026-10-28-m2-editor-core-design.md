@@ -240,7 +240,7 @@ M2의 결정 몇 가지가 [1단계 전체 설계](2026-10-26-schrodinger-build-
   - 프로젝트 Dockerfile과 맞추는 일은 M3에서 다룬다.
 - **배포 [설계자 판단]:**
   - 확장은 VSIX 파일로 배포한다. CI가 GitHub 릴리스에 올린다. Open VSX나 마켓플레이스 등록은 후속 단계다.
-  - 개발 이미지는 확장에 포함된 Dockerfile로 개발자 PC에서 처음 쓸 때 빌드한다. 인터넷이 없는 온프레미스에서는 기반 공식 이미지를 사내 레지스트리 미러로 받는다. 절차는 `docs/operations/offline-mirror.md`.
+  - 개발 이미지는 확장에 포함된 Dockerfile로 개발자 PC에서 처음 쓸 때 빌드한다. 인터넷이 없는 온프레미스에서는 연결된 PC에서 만든 같은 태그의 이미지를 옮긴다. **[M2-B4 구현]** Dockerfile은 `FROM` 뒤에도 패키지를 설치하므로, 옮기는 것은 빌드가 끝난 `sbuild-dev-<lang>:<확장 버전>`이다. 절차는 `docs/operations/offline-mirror.md`.
 
 ### 4.2 개발 컨테이너 규칙
 
