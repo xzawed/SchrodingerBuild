@@ -206,7 +206,10 @@ describe('HTTP projects, keys and build tokens', () => {
     });
     expect(res.statusCode).toBe(200);
     const body = res.json();
+    expect(Object.keys(body).sort()).toEqual(['keys', 'nameKey', 'projectId']);
     expect(body.projectId).toBe(f.projectId);
+    expect(Buffer.from(body.nameKey, 'base64')).toHaveLength(32);
+    expect(body.nameKey).toBe((await keyService.getNameKey(f.projectId)).toString('base64'));
     expect(body.keys.map((k: { version: number; status: string }) => [k.version, k.status])).toEqual([
       [2, 'readonly'],
       [3, 'active'],
@@ -227,7 +230,7 @@ describe('HTTP projects, keys and build tokens', () => {
     );
     expect(rows).toEqual([
       { action: 'build_token.issue', result: 'ok', user_id: f.member.id, project_id: f.projectId, client: 'unknown', detail: {} },
-      { action: 'build_token.redeem', result: 'ok', user_id: f.member.id, project_id: f.projectId, client: 'container', detail: { versions: [2, 3] } },
+      { action: 'build_token.redeem', result: 'ok', user_id: f.member.id, project_id: f.projectId, client: 'container', detail: { versions: [2, 3], nameKey: true } },
       { action: 'build_token.redeem', result: 'denied', user_id: f.member.id, project_id: f.projectId, client: 'unknown', detail: { reason: 'used' } },
     ]);
   });
@@ -398,10 +401,11 @@ describe('HTTP projects, keys and build tokens', () => {
     const headers = bearer(f.memberToken);
     const active = await f.t.app.inject({ method: 'GET', url: `/projects/${f.projectId}/keys/active`, headers });
     const token = await issueBuildToken(f);
-    await redeem(f, token);
+    const redeemed = await redeem(f, token);
     await redeem(f, token);
     const { rows } = await f.t.deps.pool.query(`SELECT string_agg(detail::text, ' ') AS all FROM audit_log`);
     expect(rows[0].all).not.toContain(active.json().key);
+    expect(rows[0].all).not.toContain(redeemed.json().nameKey);
     expect(rows[0].all).not.toContain(token);
   });
 });
