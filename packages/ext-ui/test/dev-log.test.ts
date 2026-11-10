@@ -62,4 +62,15 @@ describe('dev log redaction', () => {
     expect(Object.keys(JSON.parse(line))).toEqual(['ts', 'type', 'label']);
     expect(JSON.parse(line).ts).toBe('2026-11-02T00:00:00.000Z');
   });
+
+  it('keeps a redacted relative location path and still redacts every other path-shaped string', () => {
+    const kept = ['Cursor/logs/<canary>.log', 'User/workspaceStorage/0123456789abcdef0123456789abcdef/state.vscdb', 'a/d?.txt'];
+    for (const path of kept) {
+      expect(JSON.parse(formatLogLine({ path })).path).toBe(path);
+    }
+    for (const path of ['C:/Users/x', 'a\\b', '../x', '/abs', 'a/../b', 'a//b', 'x=y', 'a;b', 'a,b', 'a<b', 'a>b']) {
+      expect(JSON.parse(formatLogLine({ path })).path).toBe(REDACTED);
+    }
+    expect(JSON.parse(formatLogLine({ note: kept[0] })).note).toBe(REDACTED);
+  });
 });
