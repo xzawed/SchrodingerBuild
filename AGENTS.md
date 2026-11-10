@@ -1,0 +1,108 @@
+# AGENTS.md
+
+이 저장소에서 일하는 코딩 에이전트(Claude Code, Cursor 등) 공통 지침이다. Claude Code는 `CLAUDE.md`가 이 파일을 가져온다.
+
+## 개요
+
+소스를 저장소·Git·백업에는 암호문으로만 두고, 편집은 개발 컨테이너의 메모리(tmpfs)에서만 평문으로 하는 시스템이다. 인증·키 서버, 암호 라이브러리, Cursor/VS Code 확장 두 개로 이뤄진 pnpm 모노레포다.
+
+사실은 아래 원천에 있다. 여기에 옮겨 적지 않는다.
+
+| 무엇 | 원천 |
+|---|---|
+| 목표, 위협 모델, 키 계층 | `docs/superpowers/specs/2026-10-26-schrodinger-build-design.md` |
+| 편집 구조(위 문서와 다르면 이쪽이 우선) | `docs/superpowers/specs/2026-10-28-m2-editor-core-design.md` |
+| 서버 HTTP 계약, 오류 코드, 요청 한도 | `docs/server.md` |
+| 파일 형식, 경로 정규화, 이름 암호화 | `docs/crypto.md` |
+| 확장 동작, 컨테이너 실행 조건 | `docs/extension.md` |
+| 환경 변수와 기본값 | `.env.example` |
+| 운영 절차, 수용된 평문 위치 | `docs/operations/` (평문 위치는 `plaintext-locations.md`) |
+| 작업 계획과 계획마다의 Global Constraints | `docs/superpowers/plans/` |
+| 실측(e2e) 보고서와 하네스 | `docs/superpowers/reports/`, `scripts/e2e/README.md` |
+
+## 명령
+
+```sh
+corepack enable && pnpm install
+pnpm dev:db        # 서버 시험용 PostgreSQL(docker-compose.dev.yml)
+pnpm typecheck
+pnpm build
+pnpm test
+```
+
+- CI(`.github/workflows/ci.yml`)는 push와 PR마다 `typecheck`, `test`(PostgreSQL 서비스), `scripts/test-linux.mjs`를 돌린다. `pnpm build`는 돌리지 않으니 직접 돌린다. GitHub 릴리스를 게시하면 `release-vsix.yml`이 VSIX를 만들어 올린다.
+- `--filter`에는 `package.json`의 `name`을 쓴다. 확장 둘은 범위 없이 `sbuild-ui`(`packages/ext-ui`), `sbuild-workspace`(`packages/ext-workspace`)라서 `--filter @sbuild/ext-ui`는 아무것도 고르지 않는다.
+- 시험 파일 하나, 이름 하나: `pnpm --filter @sbuild/crypto test test/names.test.ts -t "<시험 이름>"`.
+- 패키지를 뺄 때는 `pnpm --filter "./packages/*" --filter "!@sbuild/server" test`처럼 쓴다. `--filter "!X"`만 쓰면 루트 패키지도 골라지고, 루트의 `test`(`pnpm -r test`)가 모든 패키지를 다시 돌린다.
+- 서버 시험은 실제 PostgreSQL에 시험마다 임시 DB를 만들고 지운다. 접속 기본값은 `packages/server/test/helpers/db.ts`, 다른 인스턴스는 `TEST_DATABASE_URL`로 가리킨다. scrypt 시험이 시간 초과로 흔들리면 `pnpm --filter @sbuild/server exec vitest run --maxWorkers=4 --exclude test/lockout.test.ts`를 돌리고 `test/lockout.test.ts`는 따로 돌린다.
+- 심볼릭 링크 시험은 Windows에서 건너뛴다. `node scripts/test-linux.mjs`가 `@sbuild/sync`·`sbuild-workspace` 시험을 Linux 컨테이너에서 돌리고, 건너뛴 시험이 있으면 실패로 친다.
+- 린터와 포매터는 없다. 검사는 타입 검사와 시험이다.
+- 한 패키지만 빌드할 때는 `pnpm --filter "@sbuild/server..." build`로 의존 패키지까지 빌드한다. `tsconfig.build.json` 빌드만 의존 패키지의 `dist`를 읽는다. 타입 검사, 시험, 확장 번들(esbuild가 `tsconfig.json`의 `paths`를 따른다)은 의존 패키지의 `src`를 직접 읽는다.
+- VSIX: `pnpm --filter sbuild-ui package` → `packages/ext-ui/dist/sbuild-ui.vsix`. `sbuild-workspace` VSIX와 `images/`의 빌드 컨텍스트가 그 안에 들어간다. `package:dev`는 e2e 하네스(`dev-harness.ts`)를 넣는다. 기본 빌드의 `dist/extension.cjs`에는 `SBUILD_DEV_SCRIPT`와 `devEndSession`이 없어야 한다.
+- 서버를 로컬에서 띄우고 첫 관리자를 만드는 절차는 README "Run the server locally"에 있다. 서버는 `.env`를 스스로 읽지 않는다(`node --env-file=.env …`).
+- 개발 이미지를 만들고 컨테이너 계약을 실측: `pnpm images:test`.
+- 의존성이나 작업 공간 패키지를 바꾸면 `docker build -f docker/server.Dockerfile -t sbuild-server:check .`도 돌린다. Dockerfile은 서버가 쓰는 패키지의 `package.json`만 골라 복사한 뒤 `--frozen-lockfile`로 설치한다.
+
+## 구조
+
+패키지 배치와 한 줄 역할은 README "Repository layout"에 있다. 판단 로직은 에디터 API를 쓰지 않는 패키지에 둔다. `/repo`(암호문)와 `/workspace`(평문) 사이의 동기화와 임시본, 무시 파일 보관소, 가져오기, 재암호화는 `sync`(`SyncEngine`)에, 서버 호출과 상태 확인 루프는 `edit-client`(`SessionMonitor`)에, 두 확장 사이의 명령 형식은 `ext-protocol`에 있다. 확장 둘은 이것들을 에디터에 잇는다. `spikes/`는 버린 프로토타입이라 작업 공간과 시험 대상이 아니다.
+
+**서버**(`packages/server`): `src/main.ts` → `createDeps`(`src/deps.ts`: 마이그레이션 → 마스터 키·봉인된 비밀이 루트 키로 풀리는지 확인 → 서비스 생성) → `buildApp`(`src/http/app.ts`) → `src/http/routes/*`. 하나라도 실패하면 기동하지 않는다. 서비스는 생성자 주입을 받고, 도메인 오류는 `src/http/errors.ts`가 HTTP 상태와 `{"error":"CODE"}`로 바꾼다. `edit-client`와의 계약은 `packages/server/test/edit-client-contract.test.ts`가 실제 서버로 시험한다.
+
+**편집 흐름**(상세는 M2 설계 3·4장과 `docs/extension.md`):
+
+1. 로컬 창(호스트 클론, 암호문)에서 편집 시작 → 비밀번호 + OTP 로그인 → 편집 세션 발급. 로그인 토큰은 발급에만 쓰고 버린다.
+2. `sbuild-ui`가 `runArgs`(`packages/ext-ui/src/container.ts`, 고정 인자는 `run-flags.json`)로 컨테이너를 띄운다. 루트는 읽기 전용이고 평문은 tmpfs에만 있다. 호스트와는 암호문 바인드 마운트(`/repo`, `/drafts`, `/ignored`)로만 오간다.
+3. 창이 컨테이너 연결 창으로 바뀐다. `sbuild-ui`는 `extensionKind`가 `ui`라 그 창에서도 호스트에서 돌고, `sbuild-workspace`(`workspace`)는 컨테이너에서 돈다. UI가 `WS.*` 명령을 `vscode.commands.executeCommand`로 부르고, 키도 그 인자로 메모리에서 넘어간다.
+4. `WS.start`를 받은 엔진이 `/repo`를 `/workspace`에 복호화해 풀고, 이후 양쪽 변경을 엔진의 직렬 작업 큐에서 반영한다. 저장소 쓰기는 원자적이다(`.sbtmp-` 임시 파일 → 이름 바꾸기). 컨테이너 안 `fs.watch`는 호스트 변경을 받지 못하므로 `sbuild-ui`가 호스트 저장소를 감시해 `WS.repoChanged`로 알린다.
+5. `SessionMonitor`가 서버 상태 확인으로 만료·폐기·연락 두절을 판정한다. `WS.ping`이 생존 파일을 갱신한다. 핑이 끊기면 `sbuild-workspace`는 키를 지우고 동기화를 멈추고(`PING_DEADLINE_MS`), PID 1의 `images/common/sbuild-watch`는 컨테이너를 끝낸다(`SBUILD_ALIVE_TIMEOUT_SEC`, `runArgs`가 고정).
+6. 세션이 끝나면 `end-session.ts`가 저장 → 임시본 → `WS.stop`(키 삭제) → 편집기 닫기 → 컨테이너 삭제·토큰 처리 순서로 정리한다. 기다리는 단계마다 시간 상한이 있다(`end-rules.ts`, 합계를 시험으로 고정).
+
+## 지켜야 할 규칙
+
+근거는 CONTRIBUTING "Security-sensitive changes"와 각 계획의 Global Constraints다.
+
+- 비밀값(편집 세션 토큰, DEK, 이름 키, 비밀번호, OTP 비밀, 링크 토큰, 이메일 주소)을 로그, 출력 채널, 알림, `globalState`, 감사 `detail`, 오류 응답에 넣지 않는다. 컨테이너의 인자, 환경 변수, 라벨, 파일로도 넘기지 않는다.
+- 평문 파일 이름과 내용을 호스트 디스크, `sbuild-ui`의 로그·알림·상태, `sbuild-workspace`가 UI로 돌려주는 값에 넣지 않는다. 돌려주는 값은 개수와 버전 번호뿐이다. 평문 경로가 든 경고는 `sbuild-workspace`가 자기 창에만 띄운다.
+- 오류 객체와 스택을 통째로 찍지 않는다. 서버 로그는 `이름: 메시지`까지다(`packages/server/src/main.ts`의 `errorSummary`). pg 오류 객체는 `DATABASE_URL`을 담은 클라이언트 설정을 가리킨다. 확장 로그는 고정 문구, 종료 코드, 오류 이름과 스택의 함수 이름까지다(`safeErrorName`, `failureSummary`). 메시지와 경로에 평문 이름이 들어갈 수 있기 때문이다.
+- 키는 명령 인자에 하나씩 최상위로 보낸다(`encodeStartArgs`, `encodeAddKeysArgs`). VS Code는 배열 안 바이트를 바이트로 넘기지 않고, 객체는 JSON으로 바뀐다(`packages/ext-protocol/src/index.ts` 주석).
+- `WS.*` 명령 형식을 바꾸면 `packages/ext-workspace/package.json`의 버전을 올린다. `sbuild-ui`는 컨테이너에 설치된 버전이 번들한 버전과 다를 때만 다시 설치한다.
+- `images/`를 바꾸면 `packages/ext-ui/package.json`의 버전을 올린다. 기본 이미지 태그가 `sbuild-dev-<언어>:<sbuild-ui 버전>`이고, 같은 태그가 있으면 다시 빌드하지 않는다(`local-window.ts`).
+- 키 버퍼는 쓴 뒤 `zeroize`한다. 0으로 채운 키로는 암호화하지 않는다.
+- 컨테이너 실행 인자는 `runArgs` 하나로만 만든다. `run-flags.json`은 `images/test-images.mjs`도 읽는다.
+- 파일 형식 v1, `normalizeRelPath`, 이름 암호화 규칙은 바꾸지 않는다. 바꾸면 기존 저장소를 열 수 없다. 새 형식 버전을 더하고 기존 골든 벡터 시험이 그대로 통과해야 한다. 암호는 Node 내장 `crypto`만 쓴다.
+- 마이그레이션(`packages/server/src/db/migrations/`)은 고치지 않고 더 큰 번호의 파일을 더한다. 기동할 때 파일 이름 순서로 적용된다.
+- 동시성 제어는 트랜잭션 범위 advisory lock(`pg_advisory_xact_lock`)과 행 잠금만 쓴다. 트랜잭션 모드 풀러 뒤에서도 동작해야 하기 때문이다. 잠금 순서는 각 서비스의 `Lock order` 주석과 M1.1·M2-A 계획에 있고, 지금까지의 계획은 새 advisory lock 키를 금했다.
+- 라우트는 zod로 검증한 뒤에만 쿼리한다. 키를 담은 응답에는 `cache-control: no-store`를 붙인다. 거부된 요청도 감사 기록에 남기고 그 경로를 시험한다.
+- 특정 호스팅의 고유 기능(Supabase Auth 등)과 Microsoft 전용 확장(Pylance 등, Cursor에서 쓸 수 없다)에 기대지 않는다.
+
+## 시험
+
+- Vitest, 패키지마다 `test/**/*.test.ts`. DB는 흉내 내지 않고 실제 PostgreSQL을 쓴다. 성공 경로와 함께 권한 없음, 만료, 재사용, 변조, 동시 요청 같은 거부 경로를 시험한다.
+- `vscode`를 import하는 모듈(`from 'vscode'`로 찾는다)은 시험에서 불러올 수 없으므로 연결 코드만 둔다. 판단 로직은 `vscode` 없는 모듈로 빼서 시험하고, 에디터 연결은 e2e 하네스로 실측한다.
+
+## 작업 방식
+
+- 설계(`docs/superpowers/specs/`) → 계획(`docs/superpowers/plans/`, 작업마다 실패하는 시험부터) → 작업 하나에 PR 하나 → 실측 보고서 순서다.
+- 설계 문서의 **[결정]**과 "요청자 결정 Dn"은 요청자가 정한 것이다. 바꿔야 하면 먼저 묻는다. **[설계자 판단]**과 **[구현자 재량]**은 근거를 적고 바꿀 수 있다. 구현이 설계와 달라지면 해당 절에 `**[M2-Bn 구현]**` 같은 문단으로 적는다.
+- 브랜치는 최신 `origin/master`에서 `<type>/<짧은 설명>`으로 만들고, 계획의 작업은 `feat/<마일스톤>-t<N>-<slug>`로 한다. `master`는 보호돼 있다. 병합한 브랜치도 지우지 않는다.
+- 커밋과 PR 제목은 Conventional Commits에 범위를 붙인다(`feat(server): …`). 범위는 패키지 폴더 이름이나 `plan`, `report`, `e2e`, `scripts`, `images`이고, 요약은 이력처럼 한국어로 쓴다.
+- 리뷰를 요청하기 전(draft를 풀기 전)에 타입 검사, 빌드, 시험을 실제로 돌리고 그 숫자를 PR 본문에 적는다. 돌리지 못한 검사는 그렇다고 적는다.
+- PowerShell에서는 `gh`의 PR 본문과 댓글을 `--body-file`로 넘긴다(따옴표 문제). 병합은 `gh pr merge <N> --merge`.
+- 동작을 바꾸면 같은 PR에서 `docs/`와 `.env.example`을 고친다. 루트 문서(README, CONTRIBUTING, SECURITY)는 영어 원문과 `*.ko.md`를 함께 고친다. 설계·운영 문서와 사용자에게 보이는 문구는 한국어이고, 코드·식별자·주석은 영어다.
+- 임시 스크립트와 측정 산출물은 커밋하지 않는다(`.env`, `secrets/`, `dist/`, `*.vsix`는 이미 무시된다).
+
+## 병렬 작업
+
+로컬 세션과 Cursor 클라우드 에이전트가 같은 저장소에서 동시에 PR을 연다. 서로의 작업이 보이지 않으면 같은 작업을 두 번 하게 된다(M2-B3 Task 6, `docs/superpowers/reports/2026-11-09-m2b3-e2e.md` 머리말).
+
+- 시작하기 전에 `git fetch origin`으로 `origin/master`를 받고, 열린 PR(`gh pr list`)과 원격 브랜치에 같은 작업이 있는지 본다. 있으면 시작하지 않고 요청자에게 묻는다.
+- 작업을 시작하면 첫 커밋을 바로 push하고 draft PR을 연다. 제목은 위의 커밋 형식을 따르고 마일스톤과 작업 번호를 넣는다(예: `feat(e2e): M2-B3 Task 6 실측 하네스`). draft는 다른 에이전트에게 보이게 하려는 것이고, 검사 숫자는 리뷰를 요청하기 전에 채운다. 실측 보고서도 측정한 날 push한다.
+- 계획 문서가 `master`에 없는 마일스톤 작업은 시작하지 않는다. 계획부터 쓰고 병합한다.
+
+## 환경
+
+- 주 개발 환경은 Windows + Docker Desktop(WSL2) + PowerShell이다.
+- 루트의 `.env`와 `secrets/`는 로컬 서버나 e2e(`node scripts/e2e/onprem.mjs up`)가 만든 것이다. 읽어서 출력하거나 지우지 않는다. e2e가 만든 것은 `onprem.mjs down`이 지운다.
+- e2e 에디터는 격리 프로필(`--user-data-dir`, `--extensions-dir`)로만 띄운다. 사용자 프로필을 건드리지 않는다.
+- 호스트 클론의 파일 이름은 암호화돼 있다. 평문 경로로 쓴 git pathspec은 맞지 않는다.
