@@ -1,6 +1,7 @@
 // Dev harness JSONL records. Dev build only; no vscode.
 // Defence in depth: the harness only logs counts, hashes, names and codes, and this filter drops
 // anything shaped like a path, an e-mail address, free text or a token.
+// `path` is the exception: a redacted relative hit location. SAFE_STRING would drop every one of them.
 
 export const REDACTED = '[redacted]';
 
@@ -8,6 +9,18 @@ const SAFE_KEY = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const SAFE_STRING = /^[A-Za-z0-9._:+-]{0,80}$/;
 const TOKEN_LIKE = /^[A-Za-z0-9_-]{32,}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+// `?` is the scan's one-character mask, so a redacted location may contain it. A segment may mix safe
+// runs with `<category>` placeholders (`pre<canary>post.txt`). TOKEN_LIKE does not apply: a segment can be a long hash.
+const LOCATION_SEGMENT = /^(?:[A-Za-z0-9._ ()@+?-]+|<[a-zA-Z]+>)+$/;
+const MAX_LOCATION_PATH = 240;
+
+function isLocationPath(value: string): boolean {
+  if (value.length === 0 || value.length > MAX_LOCATION_PATH || value.startsWith('/') || value.includes('\\') || value.includes(':')) {
+    return false;
+  }
+  return value.split('/').every((seg) => seg !== '.' && seg !== '..' && LOCATION_SEGMENT.test(seg));
+}
+
 /** Keys whose string values must be SHA-256 hex digests. */
 const HASH_KEYS: ReadonlySet<string> = new Set(['sha256', 'hashes', 'combined', 'bufferSha256', 'diskSha256']);
 const MAX_DEPTH = 5;
@@ -18,6 +31,7 @@ function redactValue(value: unknown, key: string, depth: number): unknown {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value === 'string') {
     if (HASH_KEYS.has(key)) return SHA256_HEX.test(value) ? value : REDACTED;
+    if (key === 'path') return isLocationPath(value) ? value : REDACTED;
     return SAFE_STRING.test(value) && !TOKEN_LIKE.test(value) ? value : REDACTED;
   }
   if (depth >= MAX_DEPTH) return REDACTED;

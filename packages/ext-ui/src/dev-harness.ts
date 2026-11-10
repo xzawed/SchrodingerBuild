@@ -1,8 +1,9 @@
 // Dev build only (esbuild.mjs --dev). Drives the sbuild-ui commands from a step queue and answers their
 // prompts from it, so Task 5 Step 6 and Task 6 can be measured without a person at the keyboard.
 // Active only when SBUILD_DEV_SCRIPT (queue JSON) and SBUILD_DEV_LOG (result JSONL) are set.
-// Logs carry step names, times, outcomes, counts and hashes only: never paths, contents, tokens, keys,
-// canary values, e-mail addresses, passwords or OTPs.
+// Logs carry step names, times, outcomes, counts and hashes only: never absolute paths, contents, tokens,
+// keys, canary values, e-mail addresses, passwords or OTPs. secretScan may add skipped counts and redacted
+// relative hit locations (the canary name is already replaced there).
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFile, lstat, open, readFile, readdir } from 'node:fs/promises';
@@ -24,7 +25,9 @@ import {
   tokenNeedles,
   uniqueNeedles,
   wipeNeedles,
+  type NameNeedle,
   type Needle,
+  type ScanPathOptions,
   type TargetResult,
 } from './dev-scan.js';
 import {
@@ -57,6 +60,7 @@ import {
   type DevCommandId,
   type DevEndReason,
   type HostDataDir,
+  type PathScanOptions,
   type Queue,
   type Step,
   type TreeEntry,
@@ -78,6 +82,7 @@ const WS_CALL_TIMEOUT_MS = 20_000;
 const DEFAULT_SCAN_TIMEOUT_MS = 15 * 60_000;
 /** Older key versions fetched for `secretScan`, on top of `currentKeys`; keeps within the 10/min edit session limit. */
 const SCAN_OLDER_KEY_VERSIONS = 5;
+const MAX_HIT_LOCATIONS = 50;
 const SAFE_VERSION = /^[0-9A-Za-z.+-]{1,64}$/;
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
@@ -98,6 +103,18 @@ const sha256 = (data: Buffer | string) => createHash('sha256').update(data).dige
 const errorName = (err: unknown) => (err instanceof Error ? err.name : 'error');
 const named = (name: string) => Object.assign(new Error(name), { name });
 const isMissing = (err: unknown) => (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+
+/** `locations: true` becomes a cap. The canary name is a name needle, not a logged value. */
+function toScanPathOptions(options: PathScanOptions | undefined, names: readonly NameNeedle[] | undefined): ScanPathOptions | undefined {
+  const out: ScanPathOptions = {};
+  if (options?.modifiedSinceMs !== undefined) out.modifiedSinceMs = options.modifiedSinceMs;
+  if (options?.skipExtensions !== undefined) out.skipExtensions = options.skipExtensions;
+  if (options?.maxFileBytes !== undefined) out.maxFileBytes = options.maxFileBytes;
+  if (options?.skipDirs !== undefined) out.skipDirs = options.skipDirs;
+  if (names !== undefined) out.names = names;
+  if (options?.locations === true) out.maxLocations = MAX_HIT_LOCATIONS;
+  return Object.keys(out).length === 0 ? undefined : out;
+}
 
 /** Host path of a git-listed file, or undefined when the listing could leave the clone. */
 function safeCloneFile(root: string, rel: string): string | undefined {
@@ -820,7 +837,9 @@ class Harness {
   }
 
   /** Secret values to search for. Keys are fetched again with this window's edit session token and wiped after. */
-  private async scanNeedles(values: readonly string[]): Promise<{ needles: Needle[]; summary: Record<string, unknown> } | { error: string }> {
+  private async scanNeedles(
+    values: readonly string[],
+  ): Promise<{ needles: Needle[]; names?: NameNeedle[]; summary: Record<string, unknown> } | { error: string }> {
     const needles: Needle[] = [];
     try {
       return await this.collectNeedles(values, needles);
@@ -830,12 +849,17 @@ class Harness {
     }
   }
 
-  private async collectNeedles(values: readonly string[], needles: Needle[]): Promise<{ needles: Needle[]; summary: Record<string, unknown> } | { error: string }> {
+  private async collectNeedles(
+    values: readonly string[],
+    needles: Needle[],
+  ): Promise<{ needles: Needle[]; names?: NameNeedle[]; summary: Record<string, unknown> } | { error: string }> {
     const summary: Record<string, unknown> = {};
+    let names: NameNeedle[] | undefined;
     if (values.includes('canary')) {
       const canary = await this.storedCanary();
       if (canary === undefined) return { error: 'NoCanary' };
       needles.push(...textNeedles('canary', canary.name), ...textNeedles('canary', canary.content));
+      names = [{ category: 'canary', text: canary.name }];
       summary.canary = true;
     }
     if (values.includes('importSource')) {
@@ -876,13 +900,13 @@ class Harness {
       }
       Object.assign(summary, { token: true, activeVersion: current.dek.version, keys: keys.length, olderKeyFetchFailed: olderFailed });
     }
-    return { needles: uniqueNeedles(needles), summary };
+    return names === undefined ? { needles: uniqueNeedles(needles), summary } : { needles: uniqueNeedles(needles), summary, names };
   }
 
   private async secretScan(step: Extract<Step, { step: 'secretScan' }>): Promise<Result> {
     const prepared = await this.scanNeedles(step.values);
     if ('error' in prepared) return { ok: false, error: prepared.error };
-    const { needles, summary } = prepared;
+    const { needles, names, summary } = prepared;
     const timeoutMs = step.timeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS;
     // globalStorageUri is <user data dir>/User/globalStorage/<extension id>.
     const userDataDir = dirname(dirname(dirname(this.ctx.ext.globalStorageUri.fsPath)));
@@ -892,9 +916,9 @@ class Harness {
       for (const t of step.targets) {
         const t0 = performance.now();
         let r: TargetResult;
-        if (t.kind === 'path') r = await scanPath(t.path, needles);
+        if (t.kind === 'path') r = await scanPath(t.path, needles, toScanPathOptions(t.options, names));
         else if (t.kind === 'git') r = await scanGit(t.path, needles, timeoutMs);
-        else if (t.kind === 'profile') r = await scanPath(join(userDataDir, ...t.dir.split('/')), needles);
+        else if (t.kind === 'profile') r = await scanPath(join(userDataDir, ...t.dir.split('/')), needles, toScanPathOptions(t.options, names));
         else if (container === undefined && t.argv.some((a) => a.includes('{container}'))) {
           r = { bytes: 0, error: 'NoContainer', hits: { canary: 0, token: 0, key: 0, importSource: 0 } };
         } else {

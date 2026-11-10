@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -79,6 +79,110 @@ test('scanPath walks folders and finds UTF-16LE text; a missing path is an error
   expect(r).toMatchObject({ files: 2, unreadable: 0, hits: { canary: 1, token: 0, key: 0 } });
   expect((await scanPath(join(dir, 'missing'), needles)).error).toBe('NotFound');
 });
+
+test('modifiedSinceMs skips older files but walks old folders', async () => {
+  const dir = await tempDir();
+  const value = randomBytes(24).toString('hex');
+  const folder = join(dir, 'old');
+  await mkdir(folder);
+  await writeFile(join(folder, 'new.txt'), value);
+  await writeFile(join(folder, 'old.txt'), value);
+  const past = new Date('2019-01-01T00:00:00.000Z');
+  await utimes(join(folder, 'old.txt'), past, past);
+  await utimes(folder, past, past);
+  const r = await scanPath(dir, textNeedles('canary', value), { modifiedSinceMs: past.getTime() + 86_400_000 });
+  expect(r.hits.canary).toBe(1);
+  expect(r.skipped).toBe(1);
+  expect(r.files).toBe(1);
+});
+
+test('skipExtensions and maxFileBytes skip files', async () => {
+  const dir = await tempDir();
+  const value = randomBytes(24).toString('hex');
+  await writeFile(join(dir, 'a.vhdx'), value);
+  await writeFile(join(dir, 'big.bin'), Buffer.concat([Buffer.alloc(32, 1), Buffer.from(value, 'utf8')]));
+  const r = await scanPath(dir, textNeedles('canary', value), { skipExtensions: ['.vhdx'], maxFileBytes: 16 });
+  expect(r.hits.canary).toBe(0);
+  expect(r.skipped).toBe(2);
+  expect(r.files).toBe(0);
+});
+
+test('skipDirs is not walked', async () => {
+  const dir = await tempDir();
+  const value = randomBytes(24).toString('hex');
+  await mkdir(join(dir, 'cache'));
+  await writeFile(join(dir, 'cache', 'x.txt'), value);
+  const r = await scanPath(dir, textNeedles('canary', value), { skipDirs: ['cache'], maxLocations: 5 });
+  expect(r.hits.canary).toBe(0);
+  expect(r.files).toBe(0);
+  expect(r.skipped).toBeUndefined();
+  expect(r.locations).toEqual([]);
+  expect(r.locationsTruncated).toBeUndefined();
+});
+
+test('names count a name-only hit', async () => {
+  const dir = await tempDir();
+  const canary = randomBytes(24).toString('hex');
+  await writeFile(join(dir, `pre${canary}post.txt`), '');
+  const names = [{ category: 'canary' as const, text: canary }];
+  const r = await scanPath(dir, textNeedles('canary', canary), { names, maxLocations: 10 });
+  expect(r.hits.canary).toBe(1);
+  expect(r.locations).toEqual([
+    { path: 'pre<canary>post.txt', name: true, hits: { canary: 1, token: 0, key: 0, importSource: 0 } },
+  ]);
+  for (const loc of r.locations ?? []) expect(loc.path.includes(canary)).toBe(false);
+
+  await mkdir(join(dir, `SUB${canary.toUpperCase()}`));
+  const again = await scanPath(dir, textNeedles('canary', canary), { names, maxLocations: 10 });
+  expect(again.hits.canary).toBe(2);
+  expect(again.locations?.map((l) => l.path).sort()).toEqual(['SUB<canary>', 'pre<canary>post.txt']);
+  for (const loc of again.locations ?? []) {
+    expect(loc.path.includes(canary)).toBe(false);
+    expect(loc.path.toLowerCase().includes(canary)).toBe(false);
+  }
+});
+
+test('locations report content hits with redacted paths and a cap', async () => {
+  const dir = await tempDir();
+  const value = randomBytes(24).toString('hex');
+  await mkdir(join(dir, 'a'), { recursive: true });
+  await writeFile(join(dir, 'a', 'b.txt'), value);
+  await writeFile(join(dir, 'c.txt'), value);
+  await writeFile(join(dir, 'd!.txt'), value);
+  const needles = textNeedles('canary', value);
+  const capped = await scanPath(dir, needles, { maxLocations: 2 });
+  expect(capped.hits.canary).toBe(3);
+  expect(capped.locations).toHaveLength(2);
+  expect(capped.locationsTruncated).toBe(true);
+  for (const loc of capped.locations ?? []) expect(loc.path.includes('\\')).toBe(false);
+
+  const full = await scanPath(dir, needles, { maxLocations: 10 });
+  expect(full.locationsTruncated).toBeUndefined();
+  expect(full.locations?.map((l) => l.path).sort()).toEqual(['a/b.txt', 'c.txt', 'd?.txt']);
+  expect(full.locations?.find((l) => l.path === 'a/b.txt')).toMatchObject({ path: 'a/b.txt', name: false, hits: { canary: 1 } });
+});
+
+// A mode-0 directory is still readable by root, and Windows does not enforce POSIX mode bits.
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'an unreadable entry is counted and the walk continues',
+  async () => {
+    const dir = await tempDir();
+    const value = randomBytes(24).toString('hex');
+    const locked = join(dir, 'locked');
+    await mkdir(locked);
+    await writeFile(join(locked, 'hidden.txt'), value);
+    await chmod(locked, 0);
+    try {
+      await writeFile(join(dir, 'visible.txt'), value);
+      const r = await scanPath(dir, textNeedles('canary', value));
+      expect(r.unreadable).toBe(1);
+      expect(r.hits.canary).toBe(1);
+      expect(r.files).toBe(1);
+    } finally {
+      await chmod(locked, 0o755);
+    }
+  },
+);
 
 test('scanCommand searches stdout and stderr and reports a failing exit code', async () => {
   const value = randomBytes(24).toString('hex');
