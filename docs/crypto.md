@@ -88,7 +88,7 @@ decryptPath(nameKey, enc);                // 'src/app.ts'
 | `MALFORMED` | base32 알파벳 밖의 문자, 불가능한 길이, 정규형이 아닌 인코딩, 디코딩 결과가 17바이트(IV 16 + 이름 1)보다 짧음, 경로에 빈 조각. IV가 맞더라도 복호화한 이름이 143바이트를 넘거나, 올바른 UTF-8·NFC가 아니거나, 이름 규칙(빈 이름·`.`·`..`·`/`·`\`·제어 문자·루트의 드라이브 문자)을 어기면 이것이다. 메시지에 이름 원문은 넣지 않는다 |
 | `TAMPERED` | 복호화한 이름으로 다시 계산한 IV가 맞지 않음. 키가 틀렸거나, 부모 경로가 다르거나, 변조됨 |
 
-서버는 프로젝트를 만들 때 프로젝트마다 이름 키를 하나 만들어 `project_name_keys`에 마스터 키로 감싸 둔다(마이그레이션 `003_name_keys.sql`). 이름 키는 데이터 키를 돌려도 바뀌지 않는다. 이름 키는 편집 세션 발급(`POST /projects/:id/edit-sessions`)과 `GET /edit-sessions/current/keys` 응답의 `nameKey`로만 나간다([server.md](server.md)).
+서버는 프로젝트를 만들 때 프로젝트마다 이름 키를 하나 만들어 `project_name_keys`에 마스터 키로 감싸 둔다(마이그레이션 `003_name_keys.sql`). 이름 키는 데이터 키를 돌려도 바뀌지 않는다. 이름 키는 편집 세션 발급(`POST /projects/:id/edit-sessions`), `GET /edit-sessions/current/keys`, 빌드 토큰 교환(`POST /build-tokens/redeem`) 응답의 `nameKey`로만 나간다([server.md](server.md)).
 
 ## 키 래핑
 
