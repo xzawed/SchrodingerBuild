@@ -80,7 +80,7 @@ SchrodingerBuild does **not** try to protect against:
 
 ### Known limitations
 
-- While you edit, decrypted code lives only in the development container's memory (tmpfs). The editor itself can still write plaintext file names and code fragments to its own storage on your machine, such as recent files, search history, and AI chat caches. If the editor crashes while an untitled editor holds unsaved content, that content stays in the editor's `Backups` folder. The accepted locations are listed in [`docs/operations/plaintext-locations.md`](docs/operations/plaintext-locations.md).
+- While you edit, decrypted code lives only in the development container's memory (tmpfs). The editor still records some plaintext on your machine: its own state and Cursor's indexing log keep file names and search terms, and Cursor's AI chat state keeps file names and the file contents the AI read. If the editor crashes while an untitled editor holds unsaved content, that content stays in the editor's `Backups` folder. The accepted locations are listed in [`docs/operations/plaintext-locations.md`](docs/operations/plaintext-locations.md).
 - Editor features that process code, such as AI assistants and third-party extensions, may read decrypted code and keep their own caches or send code to their providers. Use them according to your organization's policy.
 
 ## Guidance for operators

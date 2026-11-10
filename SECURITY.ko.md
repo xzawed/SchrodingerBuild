@@ -80,7 +80,7 @@ SchrodingerBuild가 막으려 하지 **않는** 것:
 
 ### 알려진 한계
 
-- 편집하는 동안 복호화된 코드는 개발 컨테이너의 메모리(tmpfs)에만 있습니다. 다만 에디터 자체는 최근 연 파일, 검색 기록, AI 채팅 캐시처럼 평문 파일 이름과 코드 일부를 이 PC의 자체 저장소에 쓸 수 있습니다. 저장하지 않은 내용이 있는 제목 없는 편집기를 연 채 에디터가 비정상 종료되면 그 내용이 에디터의 `Backups` 폴더에 남습니다. 수용한 위치는 [`docs/operations/plaintext-locations.md`](docs/operations/plaintext-locations.md)에 있습니다.
+- 편집하는 동안 복호화된 코드는 개발 컨테이너의 메모리(tmpfs)에만 있습니다. 다만 에디터는 이 PC에 평문 일부를 남깁니다. 에디터 자체 상태와 Cursor 색인 로그에는 파일 이름과 검색어가, Cursor AI 채팅 상태에는 파일 이름과 AI가 읽은 파일 내용이 남습니다. 저장하지 않은 내용이 있는 제목 없는 편집기를 연 채 에디터가 비정상 종료되면 그 내용이 에디터의 `Backups` 폴더에 남습니다. 수용한 위치는 [`docs/operations/plaintext-locations.md`](docs/operations/plaintext-locations.md)에 있습니다.
 - AI 도우미나 외부 확장처럼 코드를 다루는 에디터 기능은 복호화된 코드를 읽고, 자체 캐시에 남기거나 제공사로 보낼 수 있습니다. 조직의 정책에 맞게 사용하세요.
 
 ## 운영자 안내
