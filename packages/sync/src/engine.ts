@@ -703,6 +703,35 @@ export class SyncEngine {
     return st !== undefined;
   }
 
+  /**
+   * True when a `.gitignore` already on disk, in this path's directory or a parent, differs from the
+   * rules last loaded. A symlink ancestor is not read (that path is rejected later).
+   */
+  private async rulesOutdated(plainRel: string): Promise<boolean> {
+    const segments = plainRel.split('/').filter((s) => s !== '');
+    const parents: string[] = [''];
+    for (let i = 0; i < segments.length - 1; i++) {
+      const dir = segments.slice(0, i + 1).join('/');
+      const st = await this.lstat(this.wsAbs(dir));
+      this.check();
+      if (st?.isSymbolicLink()) return false;
+      parents.push(dir);
+    }
+    for (const dir of parents) {
+      const rel = dir === '' ? GITIGNORE : `${dir}/${GITIGNORE}`;
+      const st = await this.lstat(this.wsAbs(rel));
+      this.check();
+      let onDisk: string | undefined;
+      if (st?.isFile()) {
+        const data = await this.fs.readFile(this.wsAbs(rel));
+        this.check();
+        onDisk = Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
+      }
+      if (onDisk !== this.rules.loadedText(dir)) return true;
+    }
+    return false;
+  }
+
   /** Decided before touching `plainRel` itself, so bulk writes under e.g. node_modules stay cheap. */
   private async underIgnoredDir(plainRel: string): Promise<boolean> {
     const segments = plainRel.split('/');
@@ -842,7 +871,14 @@ export class SyncEngine {
     // The full pass still runs when the debounce fires; this only reloads the rules early.
     if (this.rulesStale && lastSegment(plainRel) !== GITIGNORE) await this.reloadRulesSafe();
     const forced = this.isForced(plainRel);
+    // Cheap path: a directory already ignored (node_modules and the like) never reads sibling rules.
     if (!forced && (await this.underIgnoredDir(plainRel))) return this.updateVault(plainRel);
+    // The watcher emits one path at a time and does not order .gitignore first. Judge this path
+    // against .gitignore files already on disk, even when their own events have not run yet.
+    if (lastSegment(plainRel) !== GITIGNORE && (await this.rulesOutdated(plainRel))) {
+      await this.reloadRulesSafe();
+      if (!this.isForced(plainRel) && (await this.underIgnoredDir(plainRel))) return this.updateVault(plainRel);
+    }
     if (!(await this.insideWorkspace(plainRel))) return;
     const st = await this.lstat(this.wsAbs(plainRel));
     this.check();
