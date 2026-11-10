@@ -1,6 +1,6 @@
 # 에디터 확장
 
-Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장소에는 암호문만 있고, 평문은 개발 컨테이너의 메모리 파일 시스템(tmpfs)에서만 편집한다. 설계: `docs/superpowers/specs/2026-10-28-m2-editor-core-design.md`. 실측: `docs/superpowers/reports/2026-11-02-m2b1-e2e.md`(M2-B1), `docs/superpowers/reports/2026-11-04-m2b2-e2e.md`(M2-B2), `docs/superpowers/reports/2026-11-05-m2b3-e2e.md`(M2-B3, Windows·Cursor), `docs/superpowers/reports/2026-11-09-m2b3-e2e.md`(M2-B3, Linux 에이전트).
+Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장소에는 암호문만 있고, 평문은 개발 컨테이너의 메모리 파일 시스템(tmpfs)에서만 편집한다. 설계: `docs/superpowers/specs/2026-10-28-m2-editor-core-design.md`. 실측: `docs/superpowers/reports/2026-11-02-m2b1-e2e.md`(M2-B1), `docs/superpowers/reports/2026-11-04-m2b2-e2e.md`(M2-B2), `docs/superpowers/reports/2026-11-05-m2b3-e2e.md`(M2-B3, Windows·Cursor), `docs/superpowers/reports/2026-11-09-m2b3-e2e.md`(M2-B3, Linux 에이전트), `docs/superpowers/reports/2026-11-10-m2b4-e2e.md`(M2-B4).
 
 ## 설치
 
@@ -162,7 +162,17 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 - 되살리지 못하고 남은 보관본이 있는 경로에 새 파일을 만들면 그 내용은 보관하지 않고 경고한다.
 - 파일을 지우거나, 제외 목록에 넣거나, `.gitignore`에서 규칙을 빼면 보관본이 지워진다. 규칙을 뺀 파일은 저장소에 암호문으로 반영된다.
 - 보관본을 되살리는 데 실패하면 그 세션 동안 보관소가 꺼진다. 보관본은 그대로 두고 다음 편집 시작 때 다시 시도한다.
-- 이미 저장소에 반영된 파일은 나중에 `.gitignore`에 규칙을 더해도 저장소에 암호문으로 남는다. 호스트 git은 암호화된 `.gitignore`를 읽지 못하므로 그 파일은 추적되지 않은 파일로 보이고 `git add -A`로 커밋될 수 있다. 무시할 파일은 규칙을 먼저 저장한 뒤 만든다.
+- 이미 저장소에 있는 파일을 나중에 무시해도 암호문은 남는다. 규칙을 언제 다시 읽고, 호스트 git이 그 규칙을 왜 못 보는지는 아래 "`.gitignore`".
+
+## `.gitignore`
+
+편집 중 무시 판정은 작업 공간의 `.gitignore`만 본다. `.git/info/exclude`, 전역 ignore, git 설정 `core.ignorecase`는 적용하지 않고, 비교는 대소문자를 구분한다. 한 경로에 규칙이 겹치면 가장 깊은 `.gitignore`가 결정한다. 상위 폴더가 무시되면 그 아래의 재포함(`!`)은 적용되지 않는다. `.git`과 이름이 `.sbtmp-`로 시작하는 항목은 항상 무시한다.
+
+- `.gitignore`를 저장하면 규칙을 낡은 것으로 표시한다. 다음에 다른 경로를 반영하기 전에 작업 공간의 `.gitignore`를 다시 읽으므로, 규칙을 저장한 직후 만든 파일(예: `.env`)은 2초를 기다리지 않아도 새 규칙으로 판정된다.
+- 폴더를 반영할 때는 그 폴더의 `.gitignore`를 다른 항목보다 먼저 반영한다. 이름 순이면 `.env`가 `.gitignore`보다 앞이라, 옛 규칙으로 저장소에 쓰인 파일은 규칙이 생긴 뒤에도 지워지지 않기 때문이다. `.gitignore`와 함께 생긴 폴더의 무시 대상은 저장소에 쓰이지 않는다.
+- 다시 읽기와 작업 공간 전체 반영은 마지막 `.gitignore` 변경으로부터 2초 뒤에 한 번 한다. 2초 안에 여러 번 고쳐도 전체 반영은 한 번이다.
+- 다시 읽기가 실패하면 낡은 표시를 지우지 않는다. 오류 코드가 `EBUSY`, `EPERM`, `EACCES`, `EIO`, `ENOSPC`, `EAGAIN`, `EMFILE`, `ENFILE`, `ETXTBSY`, `ENOENT`, `ENOTDIR`이면 100ms, 400ms, 1600ms 간격으로 다시 시도하고, 그 밖은 바로 실패다. 실패하면 컨테이너 창에 그 세션에서 한 번 `SchrodingerBuild: .gitignore: 읽거나 쓰지 못했습니다. 다시 시도해도 실패했습니다.`가 뜬다. 다음 다른 경로의 반영과 예약된 2초 뒤 전체 반영이 다시 읽는다. 성공하기 전에는 마지막으로 성공한 규칙을 쓴다.
+- 이미 저장소에 있는 파일은 나중에 규칙을 더해도 지워지지 않고, 이후 저장도 저장소에 반영된다. 같은 규칙에 맞는 새 파일은 저장소로 가지 않는다(작은 파일은 위 "무시 파일 보관소"). 호스트 git은 암호화된 `.gitignore`를 읽지 못하므로, 이미 쓰인 파일은 추적되지 않은 파일로 보이고 `git add -A`로 커밋될 수 있다. 저장소에 두지 않을 파일은 처음 반영되기 전에 규칙을 둔다(M2-B4 실측 F4).
 
 ## `schrodinger.yml`
 
