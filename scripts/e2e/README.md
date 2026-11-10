@@ -28,7 +28,7 @@
    pnpm --filter sbuild-ui package:dev    # packages/ext-ui/dist/sbuild-ui-dev.vsix
    ```
 
-   기본 빌드(`package`)에는 하네스가 없다. `dist/extension.cjs`에서 `SBUILD_DEV_SCRIPT`가 0건이어야 한다.
+   기본 빌드(`package`)에는 하네스가 없다. `node scripts/check-dev-hooks.mjs`가 두 기본 번들에서 개발 훅을 찾고, 있으면 종료 코드 1이다.
 
 3. 격리 프로필로 에디터를 띄운다. 사용자 프로필과 섞이지 않도록 `--user-data-dir`와 `--extensions-dir`를 `%TEMP%\sbuild-e2e\profiles` 아래로 준다.
 
@@ -137,7 +137,7 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
 
 - `openUntitled {canary: true}`, `editCanary`, `matchCanary`, `fileMatchesCanary`는 `SecretStorage`에 canary가 없으면 `NoCanary`로 실패한다. 각 큐의 첫 컨테이너 창 단계로 `canaryWrite`를 둔다.
 - `probe`의 `wsPing`에 `ignoredSkipped`(이번 세션에 보관하지 않은 무시 파일 수)가 더해졌다.
-- `endNow`는 개발 빌드에만 있는 훅(`devEndSession`)을 쓴다. 기본 빌드의 `dist/extension.cjs`에는 `devEndSession`이 0건이어야 한다. 바로 앞 단계의 편집이 자동 저장되기 전에 세션을 끝내므로, `editUnsaved` 직후에 두면 "원래 파일에 되살림"을 결정적으로 잴 수 있다.
+- `endNow`는 개발 빌드에만 있는 훅(`devEndSession`)을 쓴다. 기본 빌드에 없는지는 `check-dev-hooks.mjs`가 검사한다. 바로 앞 단계의 편집이 자동 저장되기 전에 세션을 끝내므로, `editUnsaved` 직후에 두면 "원래 파일에 되살림"을 결정적으로 잴 수 있다.
 
 ### M2-B2 측정 준비
 
@@ -197,7 +197,7 @@ node scripts/e2e/onprem.mjs down
 - 1층은 서버, `runArgs`로 띄운 컨테이너의 `/import` 읽기 전용 마운트, 그리고 호스트에서 호출한 동기화 엔진이다. 상태 표시줄과 창 전환은 보지 않는다.
 - 2층은 `@vscode/test-electron`으로 확장 호스트만 띄운다. Dev Containers는 쓰지 않는다. R7·R8의 폴더는 로컬 `/workspace`라서, 컨테이너 안에서와 같은 경로 검사를 탄다. `/workspace`가 심볼릭 링크면 실행 동안만 빈 디렉터리로 바꾸고 끝나면 링크를 되돌린다. 시험 대상은 문서 추적과 가져오기 거절 알림이다.
 - 3층은 작업 공간 확장 VSIX와 개발 이미지 빌드 맥락을 `resources/`에 복사한 뒤, 로컬 창에서 컨테이너 창으로 한 번 시도한다. 컨테이너 연결 확장은 CLI로 VSIX를 설치하고, 폴더가 생겼을 때만 설치된 것으로 본다. 창 전환이 안 되면 그 항목만 NOT MEASURED다.
-- `sbuild.layer2.untitled`는 개발 빌드 하네스 안에서 `SBUILD_LAYER2=1`일 때만 등록된다. 기본 빌드 번들에는 이 명령이 없다. `sbuild.ws.layer2`는 작업 공간 번들에 코드가 있지만 같은 변수가 있을 때만 등록되고, `package.json`에는 없다. 반환은 개수와 참·거짓뿐이다.
+- `sbuild.layer2.untitled`는 개발 빌드 하네스 안에서 `SBUILD_LAYER2=1`일 때만 등록된다. 기본 빌드 번들에는 이 명령이 없다. `sbuild.ws.layer2`는 작업 공간 확장의 개발 빌드(`build:dev`, `agent-layer2.mjs`가 쓴다)에만 있고, 그 안에서도 같은 변수가 있을 때만 등록된다. `package.json`에는 없다. 반환은 개수와 참·거짓뿐이다.
 
 ## 정리
 

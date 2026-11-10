@@ -22,6 +22,9 @@ import {
   workspaceRel,
 } from './session.js';
 
+/** True only in the dev build (esbuild.mjs --dev); the default build drops the layer-2 test commands. */
+declare const __SBUILD_DEV__: boolean;
+
 let controller: WorkspaceController | undefined;
 
 function warn(message: string): void {
@@ -142,7 +145,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     trackCleanHashes(hashes),
-    ...(process.env.SBUILD_LAYER2 === '1' ? [registerLayer2(hashes)] : []),
+    // Dev build only (Linux agent layer 2); esbuild drops dev-layer2.ts from the default build.
+    ...(__SBUILD_DEV__ && process.env.SBUILD_LAYER2 === '1' ? [registerLayer2(hashes)] : []),
     vscode.commands.registerCommand(WS.version, guarded(() => version)),
     vscode.commands.registerCommand(
       WS.scanVersions,

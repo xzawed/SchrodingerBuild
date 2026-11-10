@@ -20,7 +20,7 @@ const dir = join(tmpdir(), 'sbuild-layer2');
 mkdirSync(dir, { recursive: true });
 
 execFileSync('corepack', ['pnpm', '--filter', 'sbuild-ui', 'run', 'build:dev'], { cwd: ROOT, stdio: 'inherit' });
-execFileSync('corepack', ['pnpm', '--filter', 'sbuild-workspace', 'run', 'build'], { cwd: ROOT, stdio: 'inherit' });
+execFileSync('corepack', ['pnpm', '--filter', 'sbuild-workspace', 'run', 'build:dev'], { cwd: ROOT, stdio: 'inherit' });
 
 function gitRepo() {
   const repo = join(dir, 'nonempty');

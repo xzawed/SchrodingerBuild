@@ -20,6 +20,7 @@ jobs:
       - run: corepack pnpm install --frozen-lockfile
       - run: corepack pnpm --filter sbuild-ui run package
       - run: node scripts/check-ws-version.mjs
+      - run: node scripts/check-dev-hooks.mjs
       - name: upload the VSIX
         env:
           GH_TOKEN: ${{ github.token }}

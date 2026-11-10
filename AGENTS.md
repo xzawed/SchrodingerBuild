@@ -38,7 +38,7 @@ pnpm test
 - 심볼릭 링크 시험은 Windows에서 건너뛴다. `node scripts/test-linux.mjs`가 `@sbuild/sync`·`sbuild-workspace` 시험을 Linux 컨테이너에서 돌리고, 건너뛴 시험이 있으면 실패로 친다.
 - 린터와 포매터는 없다. 검사는 타입 검사와 시험이다.
 - 한 패키지만 빌드할 때는 `pnpm --filter "@sbuild/server..." build`로 의존 패키지까지 빌드한다. `tsconfig.build.json` 빌드만 의존 패키지의 `dist`를 읽는다. 타입 검사, 시험, 확장 번들(esbuild가 `tsconfig.json`의 `paths`를 따른다)은 의존 패키지의 `src`를 직접 읽는다.
-- VSIX: `pnpm --filter sbuild-ui package` → `packages/ext-ui/dist/sbuild-ui.vsix`. `sbuild-workspace` VSIX와 `images/`의 빌드 컨텍스트가 그 안에 들어간다. `package:dev`는 e2e 하네스(`dev-harness.ts`)를 넣는다. 기본 빌드의 `dist/extension.cjs`에는 `SBUILD_DEV_SCRIPT`와 `devEndSession`이 없어야 한다.
+- VSIX: `pnpm --filter sbuild-ui package` → `packages/ext-ui/dist/sbuild-ui.vsix`. `sbuild-workspace` VSIX와 `images/`의 빌드 컨텍스트가 그 안에 들어간다. `package:dev`는 e2e 하네스(`dev-harness.ts`)를 넣는다. 작업 공간 확장의 2층 시험 명령(`dev-layer2.ts`)은 `pnpm --filter sbuild-workspace run build:dev`에만 들어간다. 기본 번들에 개발 훅이 없는지는 `package` 뒤 `node scripts/check-dev-hooks.mjs`로 검사한다(릴리스 워크플로도 돌린다).
 - 서버를 로컬에서 띄우고 첫 관리자를 만드는 절차는 README "Run the server locally"에 있다. 서버는 `.env`를 스스로 읽지 않는다(`node --env-file=.env …`).
 - 개발 이미지를 만들고 컨테이너 계약을 실측: `pnpm images:test`.
 - 의존성이나 작업 공간 패키지를 바꾸면 `docker build -f docker/server.Dockerfile -t sbuild-server:check .`도 돌린다. Dockerfile은 서버가 쓰는 패키지의 `package.json`만 골라 복사한 뒤 `--frozen-lockfile`로 설치한다.
