@@ -593,3 +593,55 @@ describe('parseJsonText', () => {
     expect(() => parseJsonText('')).toThrow(SyntaxError);
   });
 });
+
+describe('M2-B4 harness steps', () => {
+  const at = (fn: () => unknown) => {
+    try {
+      fn();
+    } catch (err) {
+      return err instanceof QueueError ? err.at : 'other';
+    }
+    return 'ok';
+  };
+  const one = (s: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [s] }));
+
+  it('parses the chapter 10 item 4 steps, the status bar step and the notification condition', () => {
+    const q = parseQueue({
+      runId: 'b4',
+      steps: [
+        { step: 'canaryWrite', dir: 'leak', suffix: '.go' },
+        { step: 'canaryOpen', dir: 'leak', suffix: '.go' },
+        { step: 'canaryOpen' },
+        { step: 'searchCanary' },
+        { step: 'searchCanary', waitMs: 5000 },
+        { step: 'quickOpenCanary', waitMs: 0 },
+        { step: 'statusBar', window: 'container' },
+        { step: 'waitFor', condition: { kind: 'messageShown', id: 'importDone' }, timeoutMs: 1000 },
+      ],
+    });
+    expect(q.steps).toEqual([
+      { step: 'canaryWrite', dir: 'leak', suffix: '.go' },
+      { step: 'canaryOpen', dir: 'leak', suffix: '.go' },
+      { step: 'canaryOpen' },
+      { step: 'searchCanary' },
+      { step: 'searchCanary', waitMs: 5000 },
+      { step: 'quickOpenCanary', waitMs: 0 },
+      { step: 'statusBar', window: 'container' },
+      { step: 'waitFor', condition: { kind: 'messageShown', id: 'importDone' }, timeoutMs: 1000 },
+    ]);
+  });
+
+  it('rejects other suffixes, wait times out of range, unknown notification ids and values in the queue', () => {
+    expect(one({ step: 'canaryWrite', suffix: '.exe' })).toBe('steps.0.suffix');
+    expect(one({ step: 'canaryOpen', suffix: 'go' })).toBe('steps.0.suffix');
+    expect(one({ step: 'canaryOpen', dir: '../x' })).toBe('steps.0.dir');
+    expect(one({ step: 'searchCanary', waitMs: -1 })).toBe('steps.0.waitMs');
+    expect(one({ step: 'quickOpenCanary', waitMs: 60_001 })).toBe('steps.0.waitMs');
+    expect(one({ step: 'searchCanary', query: 'secret' })).toBe('steps.0.query');
+    expect(one({ step: 'quickOpenCanary', name: 'secret' })).toBe('steps.0.name');
+    expect(one({ step: 'statusBar', text: 'x' })).toBe('steps.0.text');
+    expect(one({ step: 'waitFor', condition: { kind: 'messageShown', id: 'noSuchMessage' }, timeoutMs: 1 })).toBe('steps.0.condition.id');
+    expect(one({ step: 'waitFor', condition: { kind: 'messageShown' }, timeoutMs: 1 })).toBe('steps.0.condition.id');
+    expect(MESSAGE_IDS).toContain('importDone');
+  });
+});

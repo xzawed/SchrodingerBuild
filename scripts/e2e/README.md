@@ -180,6 +180,21 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
 
 `secretScan`의 `values`에 `importSource`를 넣을 수 있다. 건수는 `canary`·`token`·`key`와 따로 `importSource`로 센다.
 
+### M2-B4 단계
+
+설계 10장 4번 절차(열기, 편집, 저장, 전역 검색, 빠른 열기)와 B3에서 재지 못한 상태 표시줄을 위한 단계다. canary 값은 하네스가 `SecretStorage`에서 읽으므로 큐에 쓰지 않는다. 값을 담는 필드(`query` 등)를 큐에 주면 거절한다.
+
+| 단계 | 하는 일 | 로그에 남는 것 |
+|---|---|---|
+| `canaryWrite {dir?, suffix?}` | `suffix`(`.go`·`.py`·`.txt`)를 붙이면 언어 서버가 그 파일을 읽는다. 이름 검색은 접미사 없는 canary 이름으로 한다 | `reused` |
+| `canaryOpen {dir?, suffix?}` | 그 canary 파일을 편집하지 않고 연다 | `open`, `dirty` |
+| `searchCanary {waitMs?}` | 검색 뷰에서 CONTENT-CANARY로 작업 공간 전체를 찾고 `waitMs`(기본 3000, 0–60000) 기다린다 | `ok` |
+| `quickOpenCanary {waitMs?}` | 빠른 열기에 NAME-CANARY를 넣고 `waitMs`(기본 2000) 뒤 닫는다 | `ok` |
+| `statusBar` | UI 확장의 상태 표시줄 항목. 문구에는 공백과 한글이 있어 로그 정제기를 통과하지 못하므로 낱말 여부로 남긴다 | `editing`, `disconnected`, `rekeyRequired`, `command`(항목의 명령 id) |
+| 조건 `messageShown {id}` | 이 확장 호스트에서 하네스가 설치된 뒤 그 알림 id가 한 번이라도 떴다. 단계마다 비우는 `messages`가 아니라 따로 모은 집합으로 본다 | `condition`, `polls` |
+
+- 키 교체 뒤의 "재암호화 필요"는 다음 상태 확인(30초 주기)에서 반영된다. `statusBar` 전에 35초 넘게 기다린다.
+
 ## 이 저장소를 띄운 Linux 에이전트의 측정
 
 Windows와 Cursor에서 도는 11장의 완료 실측을 대신하지 않는다. 세 스크립트는 그 아래에서 닫을 수 있는 것만 닫는다.
