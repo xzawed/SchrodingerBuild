@@ -55,6 +55,7 @@ import {
   totpStepKey,
   treeDigest,
   type Account,
+  type CanarySuffix,
   type Condition,
   type CopyKind,
   type DevCommandId,
@@ -235,6 +236,8 @@ class Harness {
   private readonly window: WindowKind | 'other';
   private current: { index: number; answers: Record<string, string>; account?: { name: string; value: Account } } | undefined;
   private messages: Array<{ id: MessageId; severity: Severity }> = [];
+  /** Every notification id shown in this extension host, for the `messageShown` condition (`messages` resets per step). */
+  private readonly shown = new Set<MessageId>();
   private workspaceStarted = false;
 
   constructor(
@@ -301,6 +304,7 @@ class Harness {
 
   private async answerMessage(id: MessageId, severity: Severity, items: string[]): Promise<string | undefined> {
     this.messages.push({ id, severity });
+    this.shown.add(id);
     if (items.length === 0 || !isButtonPrompt(id)) {
       void this.log.write({ type: 'prompt', kind: 'message', id, severity, index: this.current?.index });
       return undefined;
@@ -526,7 +530,15 @@ class Harness {
       case 'languageCheck':
         return this.languageCheck(step);
       case 'canaryWrite':
-        return this.canaryWrite(step.dir);
+        return this.canaryWrite(step.dir, step.suffix);
+      case 'canaryOpen':
+        return this.canaryOpen(step.dir, step.suffix);
+      case 'searchCanary':
+        return this.searchCanary(step.waitMs ?? 3_000);
+      case 'quickOpenCanary':
+        return this.quickOpenCanary(step.waitMs ?? 2_000);
+      case 'statusBar':
+        return this.statusBar();
       case 'endNow':
         return this.endNow(step.reason);
       case 'hostFiles':
@@ -734,7 +746,7 @@ class Harness {
   }
 
   /** One canary per run: a stored canary is reused, so a final `secretScan` finds every earlier measurement's copy. */
-  private async canaryWrite(dir: string | undefined): Promise<Result> {
+  private async canaryWrite(dir: string | undefined, suffix: CanarySuffix | undefined): Promise<Result> {
     this.containerUri('.');
     let canary = await this.storedCanary();
     const reused = canary !== undefined;
@@ -743,9 +755,60 @@ class Harness {
       await this.ctx.ext.secrets.store(CANARY_SECRET_KEY, JSON.stringify(canary));
     }
     if (dir !== undefined) await vscode.workspace.fs.createDirectory(this.containerUri(dir));
-    const uri = this.containerUri(dir === undefined ? canary.name : `${dir}/${canary.name}`);
-    await vscode.workspace.fs.writeFile(uri, Buffer.from(canary.content, 'utf8'));
+    await vscode.workspace.fs.writeFile(this.canaryUri(canary, dir, suffix), Buffer.from(canary.content, 'utf8'));
     return { ok: true, reused };
+  }
+
+  /** The suffix only makes a language server pick the file up; name searches use the bare canary name. */
+  private canaryUri(canary: Canary, dir: string | undefined, suffix: CanarySuffix | undefined): vscode.Uri {
+    const name = `${canary.name}${suffix ?? ''}`;
+    return this.containerUri(dir === undefined ? name : `${dir}/${name}`);
+  }
+
+  private async canaryOpen(dir: string | undefined, suffix: CanarySuffix | undefined): Promise<Result> {
+    const canary = await this.requireCanary();
+    const doc = await vscode.workspace.openTextDocument(this.canaryUri(canary, dir, suffix));
+    await vscode.window.showTextDocument(doc, { preview: false });
+    return { ok: true, open: !doc.isClosed, dirty: doc.isDirty };
+  }
+
+  /** Chapter 10 item 4 "search": the search view holds the query, which is the canary content. */
+  private async searchCanary(waitMs: number): Promise<Result> {
+    this.containerUri('.');
+    const canary = await this.requireCanary();
+    await vscode.commands.executeCommand('workbench.action.findInFiles', {
+      query: canary.content,
+      triggerSearch: true,
+      isRegex: false,
+      isCaseSensitive: true,
+      matchWholeWord: false,
+    });
+    await sleep(waitMs);
+    return { ok: true };
+  }
+
+  /** Chapter 10 item 4 "quick open by name". */
+  private async quickOpenCanary(waitMs: number): Promise<Result> {
+    this.containerUri('.');
+    const canary = await this.requireCanary();
+    await vscode.commands.executeCommand('workbench.action.quickOpen', canary.name);
+    await sleep(waitMs);
+    await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
+    return { ok: true };
+  }
+
+  /** The item's text has spaces and Korean, which the log filter drops; the flags carry what a measurement needs. */
+  private statusBar(): Result {
+    const item = this.ctx.status;
+    const text = item.text ?? '';
+    const command = typeof item.command === 'string' ? item.command : item.command?.command;
+    return {
+      ok: true,
+      editing: text.includes('편집 중'),
+      disconnected: text.includes('서버 연결 끊김'),
+      rekeyRequired: text.includes('재암호화 필요'),
+      command: command ?? 'none',
+    };
   }
 
   private async endNow(reason: DevEndReason): Promise<Result> {
@@ -1033,6 +1096,8 @@ class Harness {
         const disk = await vscode.workspace.fs.readFile(uri).then(undefined, () => undefined);
         return disk !== undefined && sha256(doc.getText()) === sha256(Buffer.from(disk));
       }
+      case 'messageShown':
+        return this.shown.has(c.id);
     }
   }
 

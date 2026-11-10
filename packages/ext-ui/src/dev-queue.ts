@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import type { PingResult } from '@sbuild/ext-protocol';
 import { isEndSessionReason } from './notices.js';
-import { BUTTONS, INPUT_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId } from './prompt-ids.js';
+import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId, type MessageId } from './prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from './state-keys.js';
 
 // ---- globalState / SecretStorage keys of the harness (never secrets, except the documented canary) ----
@@ -34,7 +34,9 @@ export type Condition =
   /** The file `canaryWrite {dir}` wrote: `<dir>/<canary name>`. */
   | { kind: 'fileMatchesCanary'; dir: string }
   /** The file is open, clean, and its editor text hashes the same as the disk bytes. */
-  | { kind: 'docMatchesDisk'; path: string };
+  | { kind: 'docMatchesDisk'; path: string }
+  /** This notification id was shown in this extension host since the harness started. */
+  | { kind: 'messageShown'; id: MessageId };
 
 /** `canary`: the SecretStorage canary. `session`: this container window's edit session token and its keys. `importSource`: the queue's import folder path, both slash forms. */
 export type ScanValue = 'canary' | 'session' | 'importSource';
@@ -42,6 +44,9 @@ export type ScanValue = 'canary' | 'session' | 'importSource';
 /** Commands the harness may run. Anything else stays a `waitFor` registration check. */
 export const DEV_COMMAND_IDS = ['sbuild.rekey', 'sbuild.importCode'] as const;
 export type DevCommandId = (typeof DEV_COMMAND_IDS)[number];
+/** Canary file name suffixes, so that a language server picks the file up. */
+export const CANARY_SUFFIXES = ['.go', '.py', '.txt'] as const;
+export type CanarySuffix = (typeof CANARY_SUFFIXES)[number];
 export const TREE_ROOTS = ['importSource', 'workspace'] as const;
 export type TreeRoot = (typeof TREE_ROOTS)[number];
 export const PROFILE_DIRS = ['logs', 'User/globalStorage', 'User/workspaceStorage', 'Backups'] as const;
@@ -114,7 +119,15 @@ export type Step = Common &
         intervalMs?: number;
       }
     /** Writes the canary file (under `dir`); reuses the stored canary, so one run has one canary. */
-    | { step: 'canaryWrite'; dir?: string }
+    | { step: 'canaryWrite'; dir?: string; suffix?: CanarySuffix }
+    /** Opens the canary file without editing it. */
+    | { step: 'canaryOpen'; dir?: string; suffix?: CanarySuffix }
+    /** Searches the workspace for the canary content (search view), then waits. */
+    | { step: 'searchCanary'; waitMs?: number }
+    /** Types the canary name into quick open, waits, and closes it. */
+    | { step: 'quickOpenCanary'; waitMs?: number }
+    /** Reads this extension's own status bar item; logs flags and the command id, not the text. */
+    | { step: 'statusBar' }
     /** Ends this container window's session as if for `reason`. */
     | { step: 'endNow'; reason: DevEndReason }
     /** File count and counts per header DEK version in this clone's host data folder. */
@@ -307,6 +320,9 @@ function condition(v: unknown, at: string): Condition {
     case 'docMatchesDisk':
       allowKeys(v, at, ['kind', 'path']);
       return { kind: 'docMatchesDisk', path: str(v, 'path', at, isSafeRelPath) };
+    case 'messageShown':
+      allowKeys(v, at, ['kind', 'id']);
+      return { kind: 'messageShown', id: str(v, 'id', at, oneOf(MESSAGE_IDS)) as MessageId };
     default:
       throw new QueueError(`${at}.kind`);
   }
@@ -483,8 +499,21 @@ function parseStep(v: unknown, at: string): Step {
       }
       return { ...common, step: 'openUntitled', content: str(v, 'content', at, (x) => x.length <= MAX_CONTENT) };
     case 'canaryWrite':
-      keys('dir');
-      return drop({ ...common, step: 'canaryWrite', dir: optStr(v, 'dir', at, isSafeRelPath) });
+    case 'canaryOpen':
+      keys('dir', 'suffix');
+      return drop({
+        ...common,
+        step: v.step,
+        dir: optStr(v, 'dir', at, isSafeRelPath),
+        suffix: optStr(v, 'suffix', at, oneOf(CANARY_SUFFIXES)) as CanarySuffix | undefined,
+      });
+    case 'searchCanary':
+    case 'quickOpenCanary':
+      keys('waitMs');
+      return drop({ ...common, step: v.step, waitMs: optInt(v, 'waitMs', at, 0, 60_000) });
+    case 'statusBar':
+      keys();
+      return { ...common, step: 'statusBar' };
     case 'endNow':
       keys('reason');
       return { ...common, step: 'endNow', reason: str(v, 'reason', at, oneOf(DEV_END_REASONS)) as DevEndReason };
