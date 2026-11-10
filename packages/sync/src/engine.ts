@@ -543,8 +543,9 @@ export class SyncEngine {
 
   private reloadRulesSafe(): Promise<void> {
     return this.attempt({ code: 'IO_ERROR', plainRel: GITIGNORE }, async () => {
-      this.rulesStale = false;
       await this.rules.reload();
+      // Only after a successful reload; a failed one keeps the next forward trying again.
+      this.rulesStale = false;
       this.check();
       this.ignoredDirs.clear();
       this.rulesDirty = false;
@@ -948,7 +949,9 @@ export class SyncEngine {
     }
     const names = await this.fs.readdir(this.wsAbs(plainRel));
     this.check();
-    for (const name of names) await this.forwardSafe(joinRel(plainRel, name));
+    // The folder's own .gitignore first, so a new folder's siblings are judged by its rules.
+    const ordered = [...names.filter((n) => n === GITIGNORE), ...names.filter((n) => n !== GITIGNORE)];
+    for (const name of ordered) await this.forwardSafe(joinRel(plainRel, name));
     const present = new Set(names);
     const vanished = new Set<string>();
     for (const key of this.state.keys()) {

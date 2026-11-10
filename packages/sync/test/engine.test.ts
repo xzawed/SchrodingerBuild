@@ -412,6 +412,31 @@ test('a file created right after a .gitignore change is judged by the new rules'
   expect(issues).toEqual([]);
 });
 
+test('a new folder that brings its own .gitignore keeps the files it ignores out of the repo', async () => {
+  fakeTimers();
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  engine.enqueueWorkspace('');
+  await engine.idle();
+
+  // Sorted by name, .env would be walked before .gitignore.
+  await putPlain(pair.ws, 'proj/.env', 'SECRET=1\n');
+  await putPlain(pair.ws, 'proj/.gitignore', '.env\n');
+  await putPlain(pair.ws, 'proj/main.go', 'package main\n');
+  engine.enqueueWorkspace('proj');
+  await engine.idle();
+
+  const envInRepo = join(pair.repo, encryptPath(keys.nameKey, 'proj/.env'));
+  expect(existsSync(envInRepo)).toBe(false);
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'proj/main.go')))).toBe(true);
+  await vi.advanceTimersByTimeAsync(2000);
+  await engine.idle();
+  expect(existsSync(envInRepo)).toBe(false);
+  expect(issues).toEqual([]);
+});
+
 test.skipIf(process.platform === 'win32')('symlinks are skipped with UNSUPPORTED_ENTRY', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();
