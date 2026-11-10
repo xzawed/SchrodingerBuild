@@ -166,6 +166,11 @@ export class SyncEngine {
   /** Set during initialLoad/fullRescan, which reload the ignore rules themselves. */
   private bulk = false;
   private rulesDirty = false;
+  /**
+   * A .gitignore changed and its debounced reload has not run. The next other path forwarded reloads
+   * the rules first, so a file created right after the change does not reach the repo under the old rules.
+   */
+  private rulesStale = false;
   private disposed = false;
   private keysDisposed = false;
   private vault: IgnoredVault | undefined;
@@ -538,6 +543,7 @@ export class SyncEngine {
 
   private reloadRulesSafe(): Promise<void> {
     return this.attempt({ code: 'IO_ERROR', plainRel: GITIGNORE }, async () => {
+      this.rulesStale = false;
       await this.rules.reload();
       this.check();
       this.ignoredDirs.clear();
@@ -551,6 +557,7 @@ export class SyncEngine {
       this.rulesDirty = true;
       return;
     }
+    this.rulesStale = true;
     clearTimeout(this.gitignoreTimer);
     this.gitignoreTimer = setTimeout(() => {
       this.gitignoreTimer = undefined;
@@ -831,6 +838,8 @@ export class SyncEngine {
     this.check();
     if (plainRel === '') return this.forwardDir('');
     if (neverSynced(plainRel)) return;
+    // The full pass still runs when the debounce fires; this only reloads the rules early.
+    if (this.rulesStale && lastSegment(plainRel) !== GITIGNORE) await this.reloadRulesSafe();
     const forced = this.isForced(plainRel);
     if (!forced && (await this.underIgnoredDir(plainRel))) return this.updateVault(plainRel);
     if (!(await this.insideWorkspace(plainRel))) return;

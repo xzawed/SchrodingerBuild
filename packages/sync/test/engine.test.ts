@@ -386,6 +386,32 @@ test('.gitignore changes within 2 s trigger one full forward pass', async () => 
   expect(issues).toEqual([]);
 });
 
+test('a file created right after a .gitignore change is judged by the new rules', async () => {
+  fakeTimers();
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putPlain(pair.ws, 'main.go', 'package main\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  engine.enqueueWorkspace('');
+  await engine.idle();
+
+  // Both land before the debounced reload of the rules.
+  await putPlain(pair.ws, '.gitignore', '.env\n');
+  engine.enqueueWorkspace('.gitignore');
+  await putPlain(pair.ws, '.env', 'SECRET=1\n');
+  engine.enqueueWorkspace('.env');
+  await engine.idle();
+
+  const envInRepo = join(pair.repo, encryptPath(keys.nameKey, '.env'));
+  expect(existsSync(envInRepo)).toBe(false);
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, '.gitignore')))).toBe(true);
+  await vi.advanceTimersByTimeAsync(2000);
+  await engine.idle();
+  expect(existsSync(envInRepo)).toBe(false);
+  expect(issues).toEqual([]);
+});
+
 test.skipIf(process.platform === 'win32')('symlinks are skipped with UNSUPPORTED_ENTRY', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();
