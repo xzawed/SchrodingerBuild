@@ -1,6 +1,6 @@
-# M2-B1·M2-B2 끝까지 도는 실측 (Task 6)
+# 끝까지 도는 실측 하네스
 
-온프레미스 compose 위에서 `sbuild-ui` 개발 빌드를 격리 프로필로 띄우고, 개발 하네스가 단계 큐를 실행해 결과를 JSONL로 남긴다. 계획: `docs/superpowers/plans/2026-11-01-m2b1-extension-sync-dev-container.md` Task 6, `docs/superpowers/plans/2026-11-03-m2b2-drafts-ignored-config.md` Task 6.
+온프레미스 compose 위에서 `sbuild-ui` 개발 빌드를 격리 프로필로 띄우고, 개발 하네스가 단계 큐를 실행해 결과를 JSONL로 남긴다. 계획: `docs/superpowers/plans/2026-11-01-m2b1-extension-sync-dev-container.md` Task 6, `docs/superpowers/plans/2026-11-03-m2b2-drafts-ignored-config.md` Task 6, `docs/superpowers/plans/2026-11-04-m2b3-rekey-import.md` Task 6.
 
 ## 준비
 
