@@ -46,14 +46,23 @@ export const TREE_ROOTS = ['importSource', 'workspace'] as const;
 export type TreeRoot = (typeof TREE_ROOTS)[number];
 export const PROFILE_DIRS = ['logs', 'User/globalStorage', 'User/workspaceStorage', 'Backups'] as const;
 export type ProfileDir = (typeof PROFILE_DIRS)[number];
+/** `path` and `profile` only. `modifiedSinceMs` skips old files, not folders. `locations` asks for up to 50 redacted hit paths. */
+export interface PathScanOptions {
+  modifiedSinceMs?: number;
+  skipExtensions?: string[];
+  maxFileBytes?: number;
+  skipDirs?: string[];
+  locations?: true;
+}
+
 /**
  * Labels are logged; paths, argv and cwd are not. In `command` argv, `{container}` becomes this
  * window's container name.
  */
 export type ScanTarget =
-  | { kind: 'path'; label: string; path: string }
+  | { kind: 'path'; label: string; path: string; options?: PathScanOptions }
   | { kind: 'git'; label: string; path: string }
-  | { kind: 'profile'; label: string; dir: ProfileDir }
+  | { kind: 'profile'; label: string; dir: ProfileDir; options?: PathScanOptions }
   | { kind: 'command'; label: string; argv: string[]; cwd?: string };
 
 interface Common {
@@ -305,18 +314,51 @@ function condition(v: unknown, at: string): Condition {
 
 const isAbsPath = (v: string) => v.length > 0 && v.length <= 4096 && !v.includes('\0') && (/^[A-Za-z]:[\\/]/.test(v) || v.startsWith('/') || v.startsWith('\\\\'));
 const isArg = (v: string) => v.length > 0 && v.length <= 4096 && !v.includes('\0');
+const SCAN_EXT = /^\.[a-z0-9]{1,16}$/;
+const MAX_SAFE_INT = Number.MAX_SAFE_INTEGER;
+
+function limitedStrings(v: unknown, at: string, max: number, test: (s: string) => boolean): string[] {
+  if (!Array.isArray(v) || v.length > max || !v.every((x) => typeof x === 'string' && test(x))) throw new QueueError(at);
+  return [...v];
+}
+
+function pathScanOptions(v: unknown, at: string): PathScanOptions | undefined {
+  if (v === undefined) return undefined;
+  if (!isObj(v)) throw new QueueError(at);
+  allowKeys(v, at, ['modifiedSinceMs', 'skipExtensions', 'maxFileBytes', 'skipDirs', 'locations']);
+  const modifiedSinceMs = optInt(v, 'modifiedSinceMs', at, 0, MAX_SAFE_INT);
+  const maxFileBytes = optInt(v, 'maxFileBytes', at, 1, MAX_SAFE_INT);
+  const locations = optTrue(v, 'locations', at);
+  const skipExtensions = v.skipExtensions === undefined ? undefined : limitedStrings(v.skipExtensions, `${at}.skipExtensions`, 32, (s) => SCAN_EXT.test(s));
+  const skipDirs = v.skipDirs === undefined ? undefined : limitedStrings(v.skipDirs, `${at}.skipDirs`, 64, isSafeRelPath);
+  const options: PathScanOptions = {};
+  if (modifiedSinceMs !== undefined) options.modifiedSinceMs = modifiedSinceMs;
+  if (skipExtensions !== undefined) options.skipExtensions = skipExtensions;
+  if (maxFileBytes !== undefined) options.maxFileBytes = maxFileBytes;
+  if (skipDirs !== undefined) options.skipDirs = skipDirs;
+  if (locations !== undefined) options.locations = locations;
+  return Object.keys(options).length === 0 ? undefined : options;
+}
 
 function scanTarget(v: unknown, at: string): ScanTarget {
   if (!isObj(v)) throw new QueueError(at);
   const label = str(v, 'label', at, (x) => SAFE_NAME.test(x));
   switch (v.kind) {
-    case 'path':
+    case 'path': {
+      allowKeys(v, at, ['kind', 'label', 'path', 'options']);
+      const options = pathScanOptions(v.options, `${at}.options`);
+      const path = str(v, 'path', at, isAbsPath);
+      return options === undefined ? { kind: 'path', label, path } : { kind: 'path', label, path, options };
+    }
     case 'git':
       allowKeys(v, at, ['kind', 'label', 'path']);
-      return { kind: v.kind, label, path: str(v, 'path', at, isAbsPath) };
-    case 'profile':
-      allowKeys(v, at, ['kind', 'label', 'dir']);
-      return { kind: 'profile', label, dir: str(v, 'dir', at, (x) => (PROFILE_DIRS as readonly string[]).includes(x)) as ProfileDir };
+      return { kind: 'git', label, path: str(v, 'path', at, isAbsPath) };
+    case 'profile': {
+      allowKeys(v, at, ['kind', 'label', 'dir', 'options']);
+      const options = pathScanOptions(v.options, `${at}.options`);
+      const dir = str(v, 'dir', at, (x) => (PROFILE_DIRS as readonly string[]).includes(x)) as ProfileDir;
+      return options === undefined ? { kind: 'profile', label, dir } : { kind: 'profile', label, dir, options };
+    }
     case 'command': {
       allowKeys(v, at, ['kind', 'label', 'argv', 'cwd']);
       const argv = v.argv;

@@ -1,10 +1,11 @@
 // Dev build only: the secret search behind the harness `secretScan` step. Searches raw bytes of files,
-// command output and git object contents for secret values and reports counts only.
+// command output and git object contents for secret values and reports counts. Requested hit locations
+// are redacted relative paths: needle text becomes `<category>`, never an absolute path or the raw text.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 
 export type NeedleCategory = 'canary' | 'token' | 'key' | 'importSource';
 export interface Needle {
@@ -100,13 +101,40 @@ export class StreamScanner {
   }
 }
 
+export interface NameNeedle {
+  category: NeedleCategory;
+  text: string;
+}
+
+/** `modifiedSinceMs` skips reading a file, not walking a folder. Locations are kept only when `maxLocations` is set. */
+export interface ScanPathOptions {
+  modifiedSinceMs?: number;
+  skipExtensions?: readonly string[];
+  maxFileBytes?: number;
+  skipDirs?: readonly string[];
+  names?: readonly NameNeedle[];
+  maxLocations?: number;
+}
+
+/** `path` is relative to the scan root (`/` separators). Needle text is `<category>`; other unsafe characters are `?`. */
+export interface HitLocation {
+  path: string;
+  hits: Hits;
+  name: boolean;
+}
+
 export interface TargetResult {
   bytes: number;
   files?: number;
   unreadable?: number;
+  /** Set only when mtime, extension, or size skipping is requested. Counts files that were not read. */
+  skipped?: number;
   exitCode?: number | null;
   error?: string;
   hits: Hits;
+  /** Present, possibly empty, whenever `maxLocations` was set. */
+  locations?: HitLocation[];
+  locationsTruncated?: boolean;
 }
 
 function addHits(into: Hits, from: Hits): void {
@@ -123,10 +151,100 @@ async function scanFile(file: string, needles: readonly Needle[]): Promise<Strea
   return scanner;
 }
 
+const LOCATION_CHAR = /[A-Za-z0-9._ ()@+-]/;
+
+function hitTotal(hits: Hits): number {
+  return hits.canary + hits.token + hits.key + hits.importSource;
+}
+
+function relPosix(root: string, p: string): string {
+  if (p === root) return '';
+  return relative(root, p).split(sep).join('/');
+}
+
+/** `skipDirs` entries are `/`-separated and relative to the root. The folder itself is included. */
+function isSkippedDir(rel: string, skipDirs: readonly string[] | undefined): boolean {
+  if (rel === '' || skipDirs === undefined) return false;
+  for (const dir of skipDirs) {
+    if (rel === dir || rel.startsWith(`${dir}/`)) return true;
+  }
+  return false;
+}
+
+function skipsFiles(opts: ScanPathOptions | undefined): boolean {
+  return opts?.modifiedSinceMs !== undefined || opts?.skipExtensions !== undefined || opts?.maxFileBytes !== undefined;
+}
+
+function fileSkipped(name: string, size: number, mtimeMs: number, opts: ScanPathOptions): boolean {
+  if (opts.modifiedSinceMs !== undefined && mtimeMs < opts.modifiedSinceMs) return true;
+  if (opts.maxFileBytes !== undefined && size > opts.maxFileBytes) return true;
+  if (opts.skipExtensions !== undefined) {
+    const lower = name.toLowerCase();
+    if (opts.skipExtensions.some((ext) => lower.endsWith(ext))) return true;
+  }
+  return false;
+}
+
+/** One hit per needle whose text is contained in the name, case-insensitively. An empty text matches nothing. */
+function countNameHits(name: string, names: readonly NameNeedle[] | undefined, into: Hits): boolean {
+  if (names === undefined) return false;
+  const lower = name.toLowerCase();
+  let matched = false;
+  for (const n of names) {
+    if (n.text.length > 0 && lower.includes(n.text.toLowerCase())) {
+      into[n.category] += 1;
+      matched = true;
+    }
+  }
+  return matched;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Needle text is replaced before masking, via a sentinel, so the inserted `<category>` is not itself masked
+ * and a later needle cannot match inside it.
+ */
+function redactRelPath(rel: string, names: readonly NameNeedle[] | undefined): string {
+  const ordered = [...(names ?? [])].filter((n) => n.text.length > 0).sort((a, b) => b.text.length - a.text.length);
+  const categories: string[] = [];
+  let s = rel;
+  for (const n of ordered) {
+    const token = `\0${categories.length}\0`;
+    categories.push(n.category);
+    s = s.replace(new RegExp(escapeRegExp(n.text), 'gi'), token);
+  }
+  let out = '';
+  for (let i = 0; i < s.length; ) {
+    if (s.charCodeAt(i) === 0) {
+      const end = s.indexOf('\0', i + 1);
+      const category = end === -1 ? undefined : categories[Number(s.slice(i + 1, end))];
+      out += category === undefined ? '?' : `<${category}>`;
+      i = end === -1 ? i + 1 : end + 1;
+      continue;
+    }
+    const ch = s[i] ?? '';
+    out += ch === '/' || LOCATION_CHAR.test(ch) ? ch : '?';
+    i += 1;
+  }
+  return out;
+}
+
 /** Every regular file under `root` (or `root` itself), raw bytes. Symbolic links are not followed. */
-export async function scanPath(root: string, needles: readonly Needle[]): Promise<TargetResult> {
+export async function scanPath(root: string, needles: readonly Needle[], opts?: ScanPathOptions): Promise<TargetResult> {
   const result: TargetResult = { bytes: 0, files: 0, unreadable: 0, hits: zeroHits() };
+  if (skipsFiles(opts)) result.skipped = 0;
+  if (opts?.maxLocations !== undefined) result.locations = [];
+  const record = (rel: string, hits: Hits, name: boolean): void => {
+    if (opts?.maxLocations === undefined || result.locations === undefined || hitTotal(hits) === 0) return;
+    if (result.locations.length < opts.maxLocations) result.locations.push({ path: redactRelPath(rel, opts.names), hits: { ...hits }, name });
+    else result.locationsTruncated = true;
+  };
   const walk = async (p: string): Promise<void> => {
+    const rel = relPosix(root, p);
+    if (isSkippedDir(rel, opts?.skipDirs)) return;
     let st;
     try {
       st = await lstat(p);
@@ -135,22 +253,46 @@ export async function scanPath(root: string, needles: readonly Needle[]): Promis
       return;
     }
     if (st.isDirectory()) {
-      let names: string[];
+      // The root's own name is the scan target, not a location under it.
+      if (rel !== '') {
+        const named = zeroHits();
+        if (countNameHits(basename(p), opts?.names, named)) {
+          addHits(result.hits, named);
+          record(rel, named, true);
+        }
+      }
+      let entries: string[];
       try {
-        names = await readdir(p);
+        entries = await readdir(p);
       } catch {
         result.unreadable! += 1;
         return;
       }
-      for (const name of names) await walk(join(p, name));
+      for (const name of entries) await walk(join(p, name));
     } else if (st.isFile()) {
+      const named = zeroHits();
+      const nameHit = countNameHits(basename(p), opts?.names, named);
+      if (nameHit) addHits(result.hits, named);
+      const loc = rel === '' ? basename(p) : rel;
+      if (opts !== undefined && skipsFiles(opts) && fileSkipped(basename(p), st.size, st.mtimeMs, opts)) {
+        result.skipped! += 1;
+        if (nameHit) record(loc, named, true);
+        return;
+      }
       try {
         const s = await scanFile(p, needles);
         result.files! += 1;
         result.bytes += s.bytes;
         addHits(result.hits, s.hits);
+        if (nameHit || hitTotal(s.hits) > 0) {
+          const combined = zeroHits();
+          addHits(combined, named);
+          addHits(combined, s.hits);
+          record(loc, combined, nameHit);
+        }
       } catch {
         result.unreadable! += 1;
+        if (nameHit) record(loc, named, true);
       }
     }
   };

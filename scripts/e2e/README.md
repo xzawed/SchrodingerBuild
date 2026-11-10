@@ -112,11 +112,18 @@ node scripts/e2e/onprem.mjs heartbeat <account>
   ```
 
   - `profile`의 `dir`: `logs`, `User/globalStorage`, `User/workspaceStorage`, `Backups`.
-  - `values`: `canary`는 `canaryWrite`가 `SecretStorage`에 둔 이름과 내용, `session`은 이 컨테이너 창의 편집 세션 토큰과 그 토큰으로 다시 받은 키(활성 버전, 이름 키, 이전 버전 최대 5개)다. 키는 검색이 끝나면 지운다.
+  - `values`: `canary`는 `canaryWrite`가 `SecretStorage`에 둔 이름과 내용, `session`은 이 컨테이너 창의 편집 세션 토큰과 그 토큰으로 다시 받은 키(활성 버전, 이름 키, 이전 버전 최대 5개)다. 키는 검색이 끝나면 지운다. `canary`면 파일·폴더 이름도 대소문자 무시로 찾는다. 이름만 맞아도 적중이다.
   - 형식: 원문 바이트, base64, base64url, hex(소문자·대문자)를 각각 UTF-8과 UTF-16LE로 찾는다. canary는 문자열의 UTF-8과 UTF-16LE다.
   - `git`은 폴더의 모든 파일(원시 바이트)과 `git cat-file --batch-all-objects --batch` 출력을 검색한다. `profile`은 격리 프로필 아래의 그 폴더다. `command`의 `{container}`는 이 창의 컨테이너 이름으로 바뀐다.
+  - `path`와 `profile`은 `options`를 받을 수 있다. `git`·`command`에 있으면 큐가 거절한다.
+    - `modifiedSinceMs`: 이 시각(ms, 0 이상)보다 먼저 수정된 파일은 읽지 않는다. 폴더는 수정 시각과 관계없이 걷는다.
+    - `skipExtensions`: `.vhdx`처럼 점이 있는 소문자 확장자. 이름이 그것으로 끝나면 읽지 않는다. 최대 32개.
+    - `maxFileBytes`: 이보다 큰 파일은 읽지 않는다.
+    - `skipDirs`: 루트 기준 `/` 상대 경로. 그 폴더와 아래는 걷지 않는다. 최대 64개.
+    - `locations: true`: 적중 위치를 최대 50개 남긴다.
+  - 적중 위치의 `path`는 대상 루트 기준 상대 경로다(`/`만 쓴다). 이름 검색 문자열은 대소문자를 무시하고 `<canary>`처럼 `<분류>`로 가린다. 그 다음 `[A-Za-z0-9._ ()@+-]` 밖의 글자는 한 글자씩 `?`로 바꾼다. `/`와 넣은 `<분류>`는 남긴다. 절대 경로와 canary 원문은 넣지 않는다.
   - 압축 파일(zip, gz 등) 안은 검색하지 않는다.
-  - 로그에는 대상 이름(`label`), 바이트 수, 파일 수, 분류별 건수(`canary`·`token`·`key`)만 남는다. 경로, 명령, 값은 남지 않는다.
+  - 로그에는 대상 이름(`label`), 바이트 수, 파일 수, 분류별 건수와 함께, 대상마다 `skipped`·`locations`·`locationsTruncated`만 더한다. 절대 경로, 명령, 값, canary 원문은 남지 않는다. `locations`의 `path`는 위에서 가린 상대 경로다.
 
 ### M2-B2 단계
 

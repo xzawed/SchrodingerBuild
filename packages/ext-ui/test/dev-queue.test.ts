@@ -180,6 +180,63 @@ describe('parseQueue', () => {
     );
   });
 
+  it('parses path and profile scan options and rejects malformed options', () => {
+    const options = {
+      modifiedSinceMs: 0,
+      skipExtensions: ['.vhdx', '.abcdef0123456789'],
+      maxFileBytes: 1024,
+      skipDirs: ['cache', 'a/b'],
+      locations: true as const,
+    };
+    const q = parseQueue({
+      runId: 'scan-opts',
+      steps: [
+        {
+          step: 'secretScan',
+          values: ['canary'],
+          targets: [
+            { kind: 'path', label: 'tree', path: 'C:\\e2e\\a', options },
+            { kind: 'profile', label: 'logs', dir: 'logs', options: { locations: true } },
+          ],
+        },
+      ],
+    });
+    expect(q.steps[0]).toEqual({
+      step: 'secretScan',
+      values: ['canary'],
+      targets: [
+        { kind: 'path', label: 'tree', path: 'C:\\e2e\\a', options },
+        { kind: 'profile', label: 'logs', dir: 'logs', options: { locations: true } },
+      ],
+    });
+    const scan = (target: Record<string, unknown>) =>
+      at(() => parseQueue({ runId: 'x', steps: [{ step: 'secretScan', values: ['canary'], targets: [target] }] }));
+    const path = (extra: Record<string, unknown>) => scan({ kind: 'path', label: 'a', path: 'C:\\a', options: extra });
+    expect(path({ modifiedSinceMs: -1 })).toBe('steps.0.targets.0.options.modifiedSinceMs');
+    expect(path({ modifiedSinceMs: 1.5 })).toBe('steps.0.targets.0.options.modifiedSinceMs');
+    expect(path({ modifiedSinceMs: Number.MAX_SAFE_INTEGER + 1 })).toBe('steps.0.targets.0.options.modifiedSinceMs');
+    expect(path({ modifiedSinceMs: '0' })).toBe('steps.0.targets.0.options.modifiedSinceMs');
+    expect(path({ maxFileBytes: 0 })).toBe('steps.0.targets.0.options.maxFileBytes');
+    expect(path({ maxFileBytes: -1 })).toBe('steps.0.targets.0.options.maxFileBytes');
+    expect(path({ maxFileBytes: 1.5 })).toBe('steps.0.targets.0.options.maxFileBytes');
+    expect(path({ skipExtensions: ['.VHDX'] })).toBe('steps.0.targets.0.options.skipExtensions');
+    expect(path({ skipExtensions: ['vhdx'] })).toBe('steps.0.targets.0.options.skipExtensions');
+    expect(path({ skipExtensions: ['.'] })).toBe('steps.0.targets.0.options.skipExtensions');
+    expect(path({ skipExtensions: Array.from({ length: 33 }, () => '.a') })).toBe('steps.0.targets.0.options.skipExtensions');
+    expect(path({ skipDirs: ['../x'] })).toBe('steps.0.targets.0.options.skipDirs');
+    expect(path({ skipDirs: ['/abs'] })).toBe('steps.0.targets.0.options.skipDirs');
+    expect(path({ skipDirs: ['a\\b'] })).toBe('steps.0.targets.0.options.skipDirs');
+    expect(path({ skipDirs: 'cache' })).toBe('steps.0.targets.0.options.skipDirs');
+    expect(path({ skipDirs: Array.from({ length: 65 }, (_, i) => `d${i}`) })).toBe('steps.0.targets.0.options.skipDirs');
+    expect(path({ locations: false })).toBe('steps.0.targets.0.options.locations');
+    expect(path({ locations: 'true' })).toBe('steps.0.targets.0.options.locations');
+    expect(path({ extra: 1 })).toBe('steps.0.targets.0.options.extra');
+    expect(scan({ kind: 'path', label: 'a', path: 'C:\\a', options: [] })).toBe('steps.0.targets.0.options');
+    expect(scan({ kind: 'git', label: 'a', path: 'C:\\a', options: { locations: true } })).toBe('steps.0.targets.0.options');
+    expect(scan({ kind: 'command', label: 'a', argv: ['docker'], options: { locations: true } })).toBe('steps.0.targets.0.options');
+    expect(scan({ kind: 'profile', label: 'a', dir: 'logs', options: { nope: true } })).toBe('steps.0.targets.0.options.nope');
+  });
+
   it('refuses secret answers in the queue: e-mail, password and OTP come from the accounts file', () => {
     for (const id of ['email', 'password', 'otp']) {
       expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { [id]: 'v' } }] }))).toBe(`steps.0.answers.${id}`);
