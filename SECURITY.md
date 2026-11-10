@@ -50,6 +50,8 @@ Please give us a reasonable amount of time to fix the issue before you disclose 
 
 - The cryptography library (`packages/crypto`)
 - The authentication and key server (`packages/server`)
+- The editor extensions (`packages/ext-ui`, `packages/ext-workspace`) and the packages they bundle (`packages/sync`, `packages/edit-client`, `packages/ext-protocol`)
+- The development container images (`images/`)
 - The deployment configuration in this repository (`docker/`, `docker-compose*.yml`)
 
 **Out of scope**
@@ -78,7 +80,7 @@ SchrodingerBuild does **not** try to protect against:
 
 ### Known limitations
 
-- Today only the cryptography library and the server are implemented. Client-side protections described in the design, such as keeping plaintext off disk, are goals rather than shipped features.
+- While you edit, decrypted code lives only in the development container's memory (tmpfs). The editor still records some plaintext on your machine: its own state and Cursor's indexing log keep file names and search terms, and Cursor's AI chat state keeps file names and the file contents the AI read. If the editor crashes while an untitled editor holds unsaved content, that content stays in the editor's `Backups` folder. The accepted locations are listed in [`docs/operations/plaintext-locations.md`](docs/operations/plaintext-locations.md).
 - Editor features that process code, such as AI assistants and third-party extensions, may read decrypted code and keep their own caches or send code to their providers. Use them according to your organization's policy.
 
 ## Guidance for operators

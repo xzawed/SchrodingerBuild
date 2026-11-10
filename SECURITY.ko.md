@@ -50,6 +50,8 @@ SchrodingerBuild는 정식 출시 전입니다. 아직 배포한 릴리스가 �
 
 - 암호 라이브러리(`packages/crypto`)
 - 인증·키 서버(`packages/server`)
+- 에디터 확장(`packages/ext-ui`, `packages/ext-workspace`)과 확장이 함께 묶는 패키지(`packages/sync`, `packages/edit-client`, `packages/ext-protocol`)
+- 개발 컨테이너 이미지(`images/`)
 - 이 저장소의 배포 구성(`docker/`, `docker-compose*.yml`)
 
 **대상 아님**
@@ -78,7 +80,7 @@ SchrodingerBuild가 막으려 하지 **않는** 것:
 
 ### 알려진 한계
 
-- 지금 구현된 것은 암호 라이브러리와 서버뿐입니다. 평문을 디스크에 남기지 않는 것처럼 설계에 적힌 클라이언트 쪽 보호는 아직 목표이며, 제공되는 기능이 아닙니다.
+- 편집하는 동안 복호화된 코드는 개발 컨테이너의 메모리(tmpfs)에만 있습니다. 다만 에디터는 이 PC에 평문 일부를 남깁니다. 에디터 자체 상태와 Cursor 색인 로그에는 파일 이름과 검색어가, Cursor AI 채팅 상태에는 파일 이름과 AI가 읽은 파일 내용이 남습니다. 저장하지 않은 내용이 있는 제목 없는 편집기를 연 채 에디터가 비정상 종료되면 그 내용이 에디터의 `Backups` 폴더에 남습니다. 수용한 위치는 [`docs/operations/plaintext-locations.md`](docs/operations/plaintext-locations.md)에 있습니다.
 - AI 도우미나 외부 확장처럼 코드를 다루는 에디터 기능은 복호화된 코드를 읽고, 자체 캐시에 남기거나 제공사로 보낼 수 있습니다. 조직의 정책에 맞게 사용하세요.
 
 ## 운영자 안내

@@ -131,7 +131,7 @@ Changes that touch cryptography, keys, tokens, authentication, or audit logging 
 - Never write plaintext source code or keys to disk, including caches, temporary files, and logs.
 - Zero key buffers after use. Responses that contain keys must send `cache-control: no-store`.
 - Never put passwords, one-time-code secrets, tokens, keys, or email addresses in logs, audit details, or error responses.
-- Do not log raw error objects, which can contain connection strings. Log only the error name and message.
+- Do not log raw error objects or stacks; a database error references the connection settings. The server logs only the error name and message. The editor extensions log only the error name and the calling function names, because messages and paths can contain plaintext file names.
 - Record denied requests in the audit log and test those paths.
 - The encrypted file format and the path normalization rules are fixed: changing them would make existing files unreadable. Add a new format version instead, and keep the existing golden-vector tests passing.
 - Never commit `.env`, `secrets/`, real keys or tokens, or temporary scripts. Use test values in tests.
