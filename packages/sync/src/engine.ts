@@ -166,6 +166,11 @@ export class SyncEngine {
   /** Set during initialLoad/fullRescan, which reload the ignore rules themselves. */
   private bulk = false;
   private rulesDirty = false;
+  /**
+   * A .gitignore changed and its debounced reload has not run. The next other path forwarded reloads
+   * the rules first, so a file created right after the change does not reach the repo under the old rules.
+   */
+  private rulesStale = false;
   private disposed = false;
   private keysDisposed = false;
   private vault: IgnoredVault | undefined;
@@ -539,6 +544,8 @@ export class SyncEngine {
   private reloadRulesSafe(): Promise<void> {
     return this.attempt({ code: 'IO_ERROR', plainRel: GITIGNORE }, async () => {
       await this.rules.reload();
+      // Only after a successful reload; a failed one keeps the next forward trying again.
+      this.rulesStale = false;
       this.check();
       this.ignoredDirs.clear();
       this.rulesDirty = false;
@@ -551,6 +558,7 @@ export class SyncEngine {
       this.rulesDirty = true;
       return;
     }
+    this.rulesStale = true;
     clearTimeout(this.gitignoreTimer);
     this.gitignoreTimer = setTimeout(() => {
       this.gitignoreTimer = undefined;
@@ -831,6 +839,8 @@ export class SyncEngine {
     this.check();
     if (plainRel === '') return this.forwardDir('');
     if (neverSynced(plainRel)) return;
+    // The full pass still runs when the debounce fires; this only reloads the rules early.
+    if (this.rulesStale && lastSegment(plainRel) !== GITIGNORE) await this.reloadRulesSafe();
     const forced = this.isForced(plainRel);
     if (!forced && (await this.underIgnoredDir(plainRel))) return this.updateVault(plainRel);
     if (!(await this.insideWorkspace(plainRel))) return;
@@ -939,7 +949,9 @@ export class SyncEngine {
     }
     const names = await this.fs.readdir(this.wsAbs(plainRel));
     this.check();
-    for (const name of names) await this.forwardSafe(joinRel(plainRel, name));
+    // The folder's own .gitignore first, so a new folder's siblings are judged by its rules.
+    const ordered = [...names.filter((n) => n === GITIGNORE), ...names.filter((n) => n !== GITIGNORE)];
+    for (const name of ordered) await this.forwardSafe(joinRel(plainRel, name));
     const present = new Set(names);
     const vanished = new Set<string>();
     for (const key of this.state.keys()) {
