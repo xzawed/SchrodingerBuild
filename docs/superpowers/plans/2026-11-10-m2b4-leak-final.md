@@ -47,14 +47,14 @@ B4에서 더하는 제약:
 
 1. **이름에만 canary가 든 파일.** 내용에는 없고 이름에만 NAME-CANARY가 있는 파일·폴더도 적중으로 센다. → Task 1 시험
 2. **큰 루트와 잠긴 파일.** `%LOCALAPPDATA%`에는 수 GB의 `*.vhdx`와 사용 중인 파일이 있다. 건너뛰거나 `unreadable`로 세고 검색은 끝까지 간다. → Task 1 시험
-3. **위치가 canary를 흘림.** canary 이름이 든 경로를 그대로 남기면 로그가 오염된다. 가린 경로만 남긴다. → Task 1 시험
+3. **위치가 canary를 흘리거나 로그에서 사라짐.** canary 이름이 든 경로를 그대로 남기면 로그가 오염된다. 반대로 로그 정제기(`dev-log.ts`의 `SAFE_STRING`)는 `/`·`<`·`>`·공백·한글이 든 문자열을 `[redacted]`로 바꾸므로, 그대로 두면 위치가 보고서에 오지 못한다. 가린 상대 경로만, 정해진 문자로만 남긴다. → Task 1 시험
 4. **빠른 모드가 새 파일을 놓침.** 수정 시각이 오래된 폴더 안의 새 파일도 검색한다(폴더 시각으로 건너뛰지 않는다). → Task 1 시험
 5. **기본 번들에 개발 훅이 남음.** 기본 빌드의 두 번들에 하네스·2층 명령이 없어야 하고, 개발 빌드에는 있어야 검사가 의미가 있다. → Task 3 검사
 
 ## PR 규칙
 
 - 계획 PR(`docs/m2b4-plan`)을 먼저 병합한다. 작업마다 `origin/master` 최신에서 `feat/m2b4-t<N>-<slug>` 브랜치를 만들고, 첫 커밋을 push해 draft PR을 연다(`AGENTS.md` "병렬 작업"). 브랜치는 지우지 않는다.
-- 실행 순서: 1 → 2 → 3 → 4 → 5. Task 4는 Task 1–3이 병합된 `master`로 잰다.
+- 실행 순서: 1 → 2 → 4 → 5. Task 3은 1·2와 파일이 겹치지 않아 그 사이에 따로 해도 된다. Task 4는 Task 1–3이 병합된 `master`로 잰다.
 - 병합 조건: 아래가 모두 통과하고, 리뷰(서브에이전트 또는 Grok 읽기 전용 검토) 지적을 코드로 확인해 반영했다.
   - `pnpm typecheck`, `pnpm build`
   - 서버: `pnpm --filter @sbuild/server exec vitest run --maxWorkers=4 --exclude test/lockout.test.ts`와 `test/lockout.test.ts` 따로(서버를 바꾼 PR만)
@@ -67,9 +67,11 @@ B4에서 더하는 제약:
 ```
 packages/ext-ui/
   src/dev-scan.ts        (변경) scanPath 옵션: 수정 시각, 확장자·크기·폴더 제외, 이름 검색, 적중 위치
+  src/dev-log.ts         (변경) 적중 위치의 상대 경로(`path` 키)만 정해진 문자로 통과
   src/dev-queue.ts       (변경) 검색 대상 옵션, 새 단계·조건 파서
   src/dev-harness.ts     (변경) 옵션 연결, 새 단계 실행
   test/dev-scan.test.ts  (변경)
+  test/dev-log.test.ts   (변경)
   test/dev-queue.test.ts (변경)
 packages/ext-workspace/
   esbuild.mjs            (변경) --dev 플래그
@@ -92,8 +94,8 @@ docs/operations/plaintext-locations.md (변경) 판정 결과
 ## Task 1: 누출 검사 도구 보강 (`dev-scan.ts`)
 
 **Files:**
-- Modify: `packages/ext-ui/src/dev-scan.ts`, `packages/ext-ui/src/dev-queue.ts`, `packages/ext-ui/src/dev-harness.ts`
-- Test: `packages/ext-ui/test/dev-scan.test.ts`, `packages/ext-ui/test/dev-queue.test.ts`
+- Modify: `packages/ext-ui/src/dev-scan.ts`, `packages/ext-ui/src/dev-queue.ts`, `packages/ext-ui/src/dev-harness.ts`, `packages/ext-ui/src/dev-log.ts`
+- Test: `packages/ext-ui/test/dev-scan.test.ts`, `packages/ext-ui/test/dev-queue.test.ts`, `packages/ext-ui/test/dev-log.test.ts`
 - Modify: `scripts/e2e/README.md`("`secretScan`" 절)
 
 **Interfaces:**
@@ -110,7 +112,8 @@ export interface ScanPathOptions {
   names?: readonly NameNeedle[];     // 파일·폴더 이름에서 찾는다. 적중은 그 범주로 센다
   maxLocations?: number;             // 있으면 적중 위치를 이만큼까지 남긴다
 }
-export interface HitLocation { path: string; hits: Hits; name: boolean } // path는 '/' 상대 경로, names의 text는 '<category>'로 가림
+export interface HitLocation { path: string; hits: Hits; name: boolean }
+// path: '/' 상대 경로. names의 text는 '<category>'로 가리고, [A-Za-z0-9._ ()@+-] 밖의 글자는 한 글자씩 '?'로 바꾼다
 export interface TargetResult { /* 기존 필드 */ skipped?: number; locations?: HitLocation[]; locationsTruncated?: boolean }
 export async function scanPath(root: string, needles: readonly Needle[], opts?: ScanPathOptions): Promise<TargetResult>;
 ```
@@ -122,6 +125,7 @@ type PathScanOptions = { modifiedSinceMs?: number; skipExtensions?: string[]; ma
 ```
 
 - 하네스: `values`에 `canary`가 있으면 `names`에 canary 이름(범주 `canary`)을 넣는다. `options.locations`면 `maxLocations: 50`.
+- `dev-log.ts`: 키가 `path`인 문자열은 `SAFE_STRING` 대신 상대 경로 규칙으로 본다. 조각이 `[A-Za-z0-9._ ()@+-]+` 또는 `<[a-zA-Z]+>`이고 `/`로 이어지며 240자 이하일 때만 통과한다. 드라이브 문자(`C:`), 역슬래시, `..` 조각, 맨 앞 `/`는 지운다(`[redacted]`).
 
 - [ ] **Step 1: 실패하는 시험을 쓴다** (`dev-scan.test.ts`, 임시 폴더에 파일을 만들어 검사)
   - `modifiedSinceMs skips older files but walks old folders`: 오래된 폴더(`utimes`로 과거) 안의 새 파일은 적중 1, 같은 폴더의 오래된 파일(canary 내용)은 0. `skipped`는 1.
@@ -130,9 +134,10 @@ type PathScanOptions = { modifiedSinceMs?: number; skipExtensions?: string[]; ma
   - `names count a name-only hit`: 내용 없는 `pre<canary>post.txt` → `hits.canary === 1`, `locations[0]`이 `{ path: 'pre<canary>post.txt', name: true }`. 경로에 canary 원문이 없다.
   - `locations report content hits with redacted paths and a cap`: 세 파일에 내용 적중, `maxLocations: 2` → 위치 2개, `locationsTruncated: true`. `a/b.txt`의 `path`는 `'a/b.txt'`(구분자 `/`).
   - `an unreadable file is counted and the walk continues`: 읽을 수 없는 항목(시험에서 만든 깨진 링크나 권한 없는 파일, 플랫폼에 맞게) 뒤의 파일도 검색한다.
+  - `dev-log.test.ts`: `formatLogLine`이 `{ path: 'Cursor/logs/<canary>.log' }`는 그대로 두고, `C:/Users/x`, `a\b`, `../x`, `/abs`는 `[redacted]`로 바꾼다. 다른 키의 경로 모양 문자열은 지금처럼 지운다.
   - `dev-queue.test.ts`: `options`의 각 필드 형식 검사(음수·비정수 거부, `skipDirs`는 안전한 상대 경로만, 알 수 없는 필드 거부), `command`·`git` 대상에 `options`가 있으면 거부.
 - [ ] **Step 2: 시험이 실패하는지 본다**
-  Run: `pnpm --filter sbuild-ui exec vitest run test/dev-scan.test.ts test/dev-queue.test.ts`
+  Run: `pnpm --filter sbuild-ui exec vitest run test/dev-scan.test.ts test/dev-queue.test.ts test/dev-log.test.ts`
   Expected: 새 시험 FAIL
 - [ ] **Step 3: `scanPath`에 `ScanPathOptions`를 구현하고, 큐 파서와 하네스 연결을 더한다**
   - 이름 비교는 `name.toLowerCase().includes(text.toLowerCase())`. 위치의 가림도 대소문자를 무시한다.
@@ -156,11 +161,10 @@ type PathScanOptions = { modifiedSinceMs?: number; skipExtensions?: string[]; ma
 | `canaryOpen { dir?, suffix? }` | 그 파일을 편집하지 않고 연다 | `open`, `dirty` |
 | `searchCanary { waitMs? }` | `workbench.action.findInFiles`를 `{ query: <CONTENT-CANARY>, triggerSearch: true, isRegex: false, isCaseSensitive: true }`로 실행하고 `waitMs`(기본 3000) 기다린다 | `ok` |
 | `quickOpenCanary { waitMs? }` | `workbench.action.quickOpen`을 NAME-CANARY로 열고 `waitMs`(기본 2000) 뒤 `workbench.action.closeQuickOpen` | `ok` |
-| `statusBar` | UI 확장 자신의 상태 표시줄 항목(`ctx.status`)의 문구 | `text`, `visible` |
-| 조건 `messageShown { id }` | `waitFor`: 이 창에서 그 알림 id가 떴다(하네스의 `messages` 기록) | `condition`, `polls` |
+| `statusBar` | UI 확장 자신의 상태 표시줄 항목(`ctx.status`)을 읽는다. 문구는 로그 정제기를 통과하지 못하므로 낱말 여부로 남긴다 | `rekeyRequired`(문구에 "재암호화 필요"), `editing`("편집 중"), `disconnected`("서버 연결 끊김"), `command`(항목의 명령 id) |
+| 조건 `messageShown { id }` | `waitFor`: 이 확장 호스트에서 하네스가 설치된 뒤 그 알림 id가 한 번이라도 떴다. 단계마다 비우는 `messages`가 아니라 따로 모은 집합으로 본다(로컬 브랜치 `b93b561`의 방식) | `condition`, `polls` |
 
 - canary를 쓰는 새 단계는 `SecretStorage`에 canary가 없으면 `NoCanary`로 실패한다(기존 규칙).
-- `statusBar`의 문구는 남은 시간과 상태 낱말뿐이라 남긴다. 평문 경로가 들어가지 않는다(UI 규칙).
 
 - [ ] **Step 1: 실패하는 시험을 쓴다** (`dev-queue.test.ts`): 각 단계·조건의 파싱, `suffix` 허용값 밖 거부, `waitMs` 범위(0–60000) 밖 거부, `messageShown`의 `id`가 `MESSAGE_IDS` 밖이면 거부, 값을 담는 필드(`query` 등)를 큐에 주면 거부(알 수 없는 필드).
 - [ ] **Step 2: 시험이 실패하는지 본다**
@@ -207,7 +211,9 @@ type PathScanOptions = { modifiedSinceMs?: number; skipExtensions?: string[]; ma
 ### Step 1: 준비
 
 - Task 1–3이 병합된 `master`에서 `pnpm --filter sbuild-ui package:dev`. 기본 빌드로 `node scripts/check-dev-hooks.mjs`가 통과하는 것도 확인한다.
-- `node scripts/e2e/onprem.mjs up`. 격리 프로필(`update.mode: none`), Dev Containers 확장 설치. VS Code의 첫 연결 안내는 B1처럼 넘긴다.
+- `node scripts/e2e/onprem.mjs up`. 격리 프로필(`update.mode: none`), Dev Containers 확장 설치.
+- VS Code: 첫 연결 모달은 B1·B2처럼 격리 프로필 `User/globalStorage/state.vscdb`의 `ms-vscode-remote.remote-containers` 항목에 `userConfirmedAttachToContainerRequiresTrust: true`를 에디터를 띄우기 전에 써서 넘긴다. 작업 공간 신뢰는 B1·B2와 같이 끈다(신뢰를 켠 경우는 `docs/extension.md`대로 미실측으로 남는다).
+- 측정하는 커밋에서 11장 13번의 스위트를 모두 돌린다: `pnpm typecheck`, `pnpm build`, 서버 두 번(위 PR 규칙), `@sbuild/crypto`·`@sbuild/sync`·`@sbuild/edit-client`·`@sbuild/ext-protocol`·`sbuild-ui`·`sbuild-workspace`, `node scripts/test-linux.mjs`. 숫자를 보고서에 적는다.
 - 개발 이미지 `sbuild-dev-go`·`sbuild-dev-python`이 `images/`의 마지막 변경 뒤에 만들어졌는지 확인한다. 아니면 지우고 확장이 다시 만들게 한다.
 - 컨테이너 창 `probe`의 `wsVersion`이 0.3.1인지 본다(캐시 볼륨의 0.3.0이 아닌지).
 
@@ -220,15 +226,16 @@ type PathScanOptions = { modifiedSinceMs?: number; skipExtensions?: string[]; ma
 | F1 | 1·2·3 | 클론 A: 편집 시작 → 저장 → 새 파일 → 이름 변경 → 삭제 → 파일이 든 폴더 생성 → 커밋·push. 클론 B: pull 뒤 편집 시작 | `repoVersions.plainNames=0`. 클론 B의 `hashWorkspace`가 A와 같다. 두 클론의 `git ls-files`(암호화된 이름) 목록이 같다 |
 | F2 | 4 | Go·Python 예시에서 `languageCheck` | 자동완성·정의·오류 표시가 B1 M4와 같은 기준으로 동작. 컨테이너가 확장 마켓에 닿지 못하면 그 사실과 방법을 적는다 |
 | F3 | 5·6·7 | 각 경우 저장하지 않은 편집을 두고: 만료(`onprem.mjs env EDIT_SESSION_TTL_SEC=180`), 비활성화(`admin disable`), 서버 차단(`docker compose -p sbuild-e2e stop server`), 키 교체(`admin remove-member` 뒤 다시 넣음) | 만료·서버 차단·키 교체는 다음 편집 시작에 편집이 되살아난다. 비활성화는 판정 60초 안, 비활성 동안 로그인 거부, 임시본은 남고 되살린 뒤 복원. 서버 차단은 판정 270초 + 정리 28초 안. 키 교체 뒤 임시본은 옛 버전, 새 저장은 새 버전. 모든 경우 컨테이너가 사라지고 로컬 창으로 돌아온다 |
-| F4 | 8 | 마지막 편집 1초 안 강제 종료, 5초 뒤 강제 종료 | 컨테이너가 300초 안에 사라진다. 5초 경우는 다음 시작에 자동 저장된 편집이 보인다. `Backups`에 canary 0건(제목 없는 편집기 N7c는 수용된 남은 위험이라 이 절차에 넣지 않는다) |
+| F4 | 8 | 마지막 편집 1초 안 강제 종료, 5초 뒤 강제 종료. 그 전에 `.env`(작은 무시 파일), `.venv/x.py`, 크기 기준을 넘는 무시 파일을 둔다 | 컨테이너가 300초 안에 사라진다. 5초 경우는 다음 시작에 자동 저장된 편집이 보인다. `Backups`에 canary 0건(제목 없는 편집기 N7c는 수용된 남은 위험이라 이 절차에 넣지 않는다). 다음 시작에 `.env`만 되살아나고 `.venv`·큰 파일은 없다(B3가 보관소 코드를 바꿨으므로 B2 N6을 다시 잰다) |
 | F5 | 9(10장 4번) | `canaryWrite {suffix: '.go'}` → `canaryOpen` → 편집·저장(`editUnsaved` 뒤 자동 저장 대기) → `searchCanary` → `quickOpenCanary` → 저장하지 않은 편집 → `secretScan`(컨테이너 창: `docker diff {container}`) → 5초 뒤 강제 종료 → `Backups` 사본 → 컨테이너가 사라질 때까지 대기 → 같은 프로필로 다시 띄워 검색 | 아래 "F5 검색"의 모든 적중이 수용 예외 위치에 있다. 새 위치는 Task 5에서 판정한다 |
 | F6 | 10 | 컨테이너 창 `secretScan`, `values: ['session']`: `docker inspect {container}`, 프로필 `logs`, 감사 기록 상세(`onprem.mjs audit`와 같은 psql 접속으로 `audit_log.detail` 전체를 출력하는 `command` 대상), 두 캐시 볼륨 | 토큰·키 0건 |
-| F7 | 11 | `admin rotate` → `statusBar` → `command sbuild.rekey` → 커밋·push → `statusBar` | 교체 뒤 문구에 "재암호화 필요", 재암호화 뒤 없어짐(B3 R1의 미실측 항목). 가져오기는 B3 R4·R5 뒤 코드가 바뀌지 않았으면(`git diff c0223a4 -- packages/sync/src/import.ts packages/ext-ui/src/local-window.ts packages/ext-workspace/src/session.ts`) 그 측정을 인용한다 |
-| F8 | 9 후보 | F5 검색의 위치와, 편집 중 컨테이너의 프로세스 목록(`docker exec <컨테이너> ps -eo args`, 호스트 스크립트) | 아래 "후보 판정"의 입력 |
+| F7 | 11 | `admin rotate` → 상태 확인 주기를 넘겨 35초 이상 기다림(재암호화 필요는 다음 상태 확인에서 반영된다) → `statusBar` → `command sbuild.rekey` → 커밋·push → `statusBar` | 교체 뒤 `rekeyRequired: true`와 `command: sbuild.rekey`, 재암호화 뒤 둘 다 풀림(B3 R1의 미실측 항목). 가져오기는 B3 R4·R5 뒤 코드가 바뀌지 않았으면(`git diff c0223a4 -- packages/sync/src/import.ts packages/ext-ui/src/local-window.ts packages/ext-workspace/src/session.ts`) 그 측정을 인용한다 |
+| F8 | 9 후보 | F5 검색의 위치와, 편집 중 컨테이너의 프로세스 목록(호스트 스크립트의 `docker exec <컨테이너> ps -eo args`). 명령줄은 그대로 남기지 않고 `git` 프로세스 수와 원격 주소의 호스트 이름만 적는다(명령줄에 NAME-CANARY가 든 경로가 있을 수 있다) | 아래 "후보 판정"의 입력 |
 
 **F5 검색** (다시 띄운 창의 `secretScan`, `values: ['canary']`, 위치 남김):
 - 빠른 모드(`modifiedSinceMs` = canary 생성 2분 전): `%APPDATA%` 전체, `%LOCALAPPDATA%` 전체(`skipExtensions: ['.vhdx']`, `skipDirs`에 측정 작업 폴더의 큐·스크립트), `~\.cursor`, `~\.vscode`, `~\.vscode-shared`(있으면)
-- 전체 모드: 격리 프로필 폴더, `Backups` 사본, `~\.cursor`
+- 전체 모드: 격리 프로필 폴더 전체(`profile` 대상은 정해진 네 폴더뿐이라 `path` 대상으로), `Backups` 사본, `~\.cursor`
+- 격리 프로필의 Cursor `snapshots` 아래 git 팩(zlib 압축이라 원시 검색으로 안 보인다): 스파이크 4번처럼 팩을 측정 폴더의 임시 bare 저장소에 복사해 `git` 대상으로 검색한다. 없으면 없다고 적는다.
 - `git`: 클론 A·B, bare 원격
 - `path`: 이 클론의 호스트 데이터 폴더(`drafts`, `ignored`)
 - `command`: 캐시 볼륨 둘을 `docker run --rm --entrypoint tar -v <볼륨>:/v:ro sbuild-dev-go:<ui 버전> -C /v -cf - .`로 묶은 스트림(tar 머리에 파일 이름이 있어 이름도 찾는다)
@@ -239,14 +246,14 @@ type PathScanOptions = { modifiedSinceMs?: number; skipExtensions?: string[]; ma
 | ID | 설계 11장 | 절차 | 통과 기준 |
 |---|---|---|---|
 | V1 | 12(1·2번) | F1과 같은 흐름(클론 B 포함) | F1과 같다 |
-| V2 | 12(5번) | F3의 만료·비활성화·서버 차단 | F3과 같다 |
+| V2 | 12(5번), 8 | F3의 만료·비활성화·서버 차단. 그리고 B2 N7b와 같이 엔진 시작 직후 편집하고 5초 뒤 강제 종료 | F3과 같다. N7b 경우 `Backups`에 canary 0건 |
 | V3 | 9 | F5의 절차에서 AI 단계를 뺀 것. 검색은 격리 프로필, `Backups` 사본, `~\.vscode*`, `%APPDATA%`·`%LOCALAPPDATA%` 빠른 모드 | 적중이 수용 예외 위치에만 있다 |
 
 ### Step 4: 후보 판정 입력 정리
 
 - `renderer.log`, `cursor-sentry-events.log`: F5 위치에 나왔는지, 나왔다면 어느 파일(가린 경로)과 건수.
-- 창 제목: 컨테이너 창에서 canary 파일을 연 동안의 제목(화면)과, F5 검색에서 최근 항목·점프 목록(`%APPDATA%\Microsoft\Windows\Recent` 등)의 적중.
-- 컨테이너 안 git 바깥 연결: 프로세스 목록의 `git` 명령과 원격 주소(평문 경로 없음), 그 설정이 사용자 홈의 `~\.cursor`에서 오는지.
+- 창 제목: 제목은 화면 표시라 그대로 적지 않는다(NAME-CANARY가 들어간다). 호스트에 남는지는 F5 검색의 최근 항목·점프 목록(`%APPDATA%\Microsoft\Windows\Recent` 등) 적중으로 본다.
+- 컨테이너 안 git 바깥 연결: `git` 프로세스 수와 원격 호스트 이름, 그 설정이 사용자 홈의 `~\.cursor`에서 오는지.
 
 ### Step 5: 보고서와 정리
 
@@ -264,7 +271,7 @@ type PathScanOptions = { modifiedSinceMs?: number; skipExtensions?: string[]; ma
 - [ ] **Step 2: 설계 갱신.**
   - 10장 M2-B4 결과, 11장 9·12·13번의 측정 위치.
   - 8.3의 낡은 문장("정리 상한은 … 45초다 … M2-B2에서 한다" → 지금 상한은 3.5의 28초를 가리키게)과 8.4 제목의 "마이그레이션 003"(이름 키 003, 편집 세션 004, 재암호화 점유 005)을 고친다.
-- [ ] **Step 3: M2 완료 판정 보고서.** 11장 1–13번마다 판정(통과, 수용된 예외와 그 결정, 실패)과 근거(보고서와 측정 ID)를 표로 쓴다. 판정이 "실패"이거나 요청자 결정이 필요한 항목은 그대로 적고 완료로 표시하지 않는다.
+- [ ] **Step 3: M2 완료 판정 보고서.** 11장 1–13번마다 판정(통과, 수용된 예외와 그 결정, 실패)과 근거(보고서와 측정 ID)를 표로 쓴다. 13번은 Task 4 Step 1의 스위트 숫자를 인용한다. 8번의 설정 적용 전 편집은 V2와 B2 N7b를 인용한다. 판정이 "실패"이거나 요청자 결정이 필요한 항목은 그대로 적고 완료로 표시하지 않는다.
 - [ ] **Step 4: README 로드맵.** 판정이 통과면 편집 연동 행을 "Done"으로 바꾸고, 보고서 목록에 M2-B4와 완료 판정을 더한다(영·한).
 - [ ] **Step 5: 커밋**
   `git commit -m "docs: M2 완료 판정과 평문 위치 후보 판정을 반영한다 (M2-B4 Task 5)"`
