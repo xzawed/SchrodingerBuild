@@ -196,6 +196,18 @@ describe('sbuild build', () => {
     expect(h.server.calls).toEqual([]);
   });
 
+  test('a volume docker refuses to create is reported and not removed', async () => {
+    const { h, run } = await setup();
+    h.docker.volumeCreateFails = true;
+
+    expect(await run()).toBe(EXIT.FAILED);
+
+    expect(h.err()).toContain('docker가 tmpfs 볼륨을 만들지 못했습니다');
+    expect(h.err()).not.toContain('볼륨을 지우지 못했습니다');
+    expect(h.docker.calls).not.toContain('volume rm sbuild-build');
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+
   test('an interrupt while docker hangs on the volume still cleans up and logs out', async () => {
     const { h, run } = await setup();
     h.docker.volumeCreateGate = new Promise(() => {});

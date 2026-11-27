@@ -95,6 +95,8 @@ export class FakeDocker implements DockerPort {
   neverRunning = false;
   /** Holds `volume create` until the promise settles. */
   volumeCreateGate: Promise<void> = Promise.resolve();
+  /** `volume create` fails as docker does when it refuses. */
+  volumeCreateFails = false;
   #inspects = 0;
   #n = 0;
 
@@ -105,6 +107,7 @@ export class FakeDocker implements DockerPort {
       const name = args.at(-1)!;
       this.calls.push(`volume create ${short(name)}`);
       await this.volumeCreateGate;
+      if (this.volumeCreateFails) return { code: 1, stdout: '', stderr: 'Error response from daemon: refused' };
       this.volumes.set(name, await mkdtemp(join(tmpdir(), 'sbuild-vol-')));
       return ok(`${name}\n`);
     }

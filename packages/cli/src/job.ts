@@ -179,7 +179,11 @@ export class Job {
     // Named before docker answers: if it hangs and the job is cancelled, cleanup still tries the volume.
     this.#volume = name;
     const r = await this.until(this.#deps.docker.run(tmpfsVolumeCreateArgs(name, this.ids, kind, bytes)));
-    if (r.code !== 0) throw new DockerFailed('volume');
+    if (r.code !== 0) {
+      // Docker refused it: there is nothing to remove.
+      this.#volume = undefined;
+      throw new DockerFailed('volume');
+    }
     return name;
   }
 
