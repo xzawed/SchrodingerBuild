@@ -60,7 +60,7 @@ describe('BuildTokenService', () => {
 
   test('build token redeems once', async () => {
     const { token } = await svc.issue(userId, projectId, 0);
-    expect(await svc.redeem(token)).toEqual({ userId, projectId });
+    expect(await svc.redeem(token)).toEqual({ userId, projectId, sessionEpoch: 0 });
     const err = await expectRedeemError(token, 'USED');
     expect(err).toMatchObject({ userId, projectId, reason: 'used' });
   });
@@ -94,7 +94,7 @@ describe('BuildTokenService', () => {
     const err = await expectRedeemError(token, 'INVALID');
     expect(err).toMatchObject({ userId, projectId, reason: 'user_disabled' });
     await db.pool.query('UPDATE users SET disabled_at = NULL WHERE id = $1', [userId]);
-    expect(await svc.redeem(token)).toEqual({ userId, projectId });
+    expect(await svc.redeem(token)).toEqual({ userId, projectId, sessionEpoch: 0 });
   });
 
   test('redeem fails if issuing user is no longer a member', async () => {
@@ -113,11 +113,20 @@ describe('BuildTokenService', () => {
     expect(err).toMatchObject({ userId, projectId, reason: 'sessions_revoked' });
   });
 
+  test('a real disable, which also bumps the epoch, is still reported as user_disabled', async () => {
+    const { token } = await svc.issue(userId, projectId, 0);
+    await db.pool.query('UPDATE users SET disabled_at = now(), session_epoch = session_epoch + 1 WHERE id = $1', [userId]);
+
+    const err = await expectRedeemError(token, 'INVALID');
+
+    expect(err).toMatchObject({ userId, projectId, reason: 'user_disabled' });
+  });
+
   test('a build token minted under the current epoch is redeemed', async () => {
     await db.pool.query('UPDATE users SET session_epoch = 1 WHERE id = $1', [userId]);
     const { token } = await svc.issue(userId, projectId, 1);
 
-    expect(await svc.redeem(token)).toEqual({ userId, projectId });
+    expect(await svc.redeem(token)).toEqual({ userId, projectId, sessionEpoch: 1 });
   });
 
   async function waitForLockWait(fragment: string): Promise<void> {

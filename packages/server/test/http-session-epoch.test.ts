@@ -205,6 +205,54 @@ describe('HTTP session epoch', () => {
     expect(rows).toEqual([{ result: 'denied', detail: { reason: 'sessions_revoked' } }]);
   });
 
+  const issueBuildToken = async (f: Fixture, accessToken: string): Promise<string> => {
+    const issued = await f.t.app.inject({
+      method: 'POST',
+      url: `/projects/${f.projectId}/build-tokens`,
+      headers: bearer(accessToken),
+    });
+    expect(issued.statusCode).toBe(201);
+    return issued.json<{ token: string }>().token;
+  };
+
+  const redeemBuildToken = (f: Fixture, token: string) =>
+    f.t.app.inject({ method: 'POST', url: '/build-tokens/redeem', payload: { token } });
+
+  test('a revocation that commits between redeem and the key read still keeps the keys', async () => {
+    const f = await setup();
+    const { accessToken } = await f.t.loginAs(f.member);
+    const token = await issueBuildToken(f, accessToken);
+    const keyService = f.t.deps.keyService;
+    const readKeys = keyService.getReadableProjectKeys.bind(keyService);
+    // The token is used and its transaction has committed; the revocation lands before any key leaves.
+    keyService.getReadableProjectKeys = async (projectId: string) => {
+      await revoke(f);
+      return readKeys(projectId);
+    };
+
+    const res = await redeemBuildToken(f, token);
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'BUILD_TOKEN_INVALID' });
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT result, detail FROM audit_log WHERE action = 'build_token.redeem' AND user_id = $1`,
+      [f.member.id],
+    );
+    expect(rows).toEqual([{ result: 'denied', detail: { reason: 'sessions_revoked' } }]);
+  });
+
+  test('a build token issued after a revocation and a new login is redeemed', async () => {
+    const f = await setup();
+    await f.t.loginAs(f.member);
+    await revoke(f);
+    const { accessToken } = await f.t.loginAs(f.member);
+
+    const res = await redeemBuildToken(f, await issueBuildToken(f, accessToken));
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json<{ projectId: string }>().projectId).toBe(f.projectId);
+  });
+
   test('a revoke that commits while an edit session is issued leaves no live session', async () => {
     const f = await setup();
     const { accessToken } = await f.t.loginAs(f.member);
