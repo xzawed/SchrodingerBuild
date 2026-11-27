@@ -111,6 +111,7 @@ test('a format-2 repo file is never overwritten and is reported as UNSUPPORTED_V
   const { engine, issues } = startEngine(pair, keys);
 
   await engine.initialLoad();
+  expect(existsSync(join(pair.ws, 'next.txt'))).toBe(false);
   engine.enqueueRepo(repoRel);
   await engine.idle();
   await putPlain(pair.ws, 'next.txt', 'my edit\n');
@@ -141,6 +142,27 @@ test('a truncated repo file is not overwritten', async () => {
 
   expect(await fsp.readFile(join(pair.repo, repoRel))).toEqual(head);
   expect(issues).toEqual([{ code: 'NOT_ENCRYPTED', repoRel }]);
+});
+
+test('a refused path syncs again once the bad repo file is gone', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  const repoRel = encryptPath(keys.nameKey, 'notes.txt');
+  await fsp.writeFile(join(pair.repo, repoRel), 'plaintext committed by mistake, long enough to fill a header\n');
+  await putPlain(pair.ws, 'notes.txt', 'my edit\n');
+  engine.enqueueWorkspace('notes.txt');
+  await engine.idle();
+  expect(issues).toEqual([{ code: 'NOT_ENCRYPTED', repoRel }]);
+
+  // The user removes the bad file (git rm) and saves again.
+  await fsp.unlink(join(pair.repo, repoRel));
+  engine.enqueueWorkspace('notes.txt');
+  await engine.idle();
+
+  expect(await decryptAt(pair.repo, keys, 'notes.txt')).toEqual({ text: 'my edit\n', version: 1 });
+  expect(issues).toHaveLength(1);
 });
 
 test('initialLoad defers files whose key version is missing and addKey completes them', async () => {
