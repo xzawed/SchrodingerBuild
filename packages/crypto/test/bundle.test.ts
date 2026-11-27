@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto';
-import { expect, test } from 'vitest';
+import { hkdfSync, randomBytes } from 'node:crypto';
+import { expect, test, vi } from 'vitest';
 import { generateKey } from '../src/aead.js';
 import {
   BUNDLE_CHUNK_SIZE,
@@ -18,6 +18,24 @@ import { decryptFile, encryptFile, isEncrypted } from '../src/file-format.js';
 
 const CHUNK = BUNDLE_CHUNK_SIZE;
 const TAG = 16;
+
+// Every buffer bundle.ts zeroizes, copied just before it is filled with zeros.
+const zeroized = vi.hoisted(() => [] as Buffer[]);
+vi.mock('../src/aead.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/aead.js')>();
+  return {
+    ...actual,
+    zeroize: (buf: Buffer) => {
+      zeroized.push(Buffer.from(buf));
+      actual.zeroize(buf);
+    },
+  };
+});
+
+/** The bundle key, computed here without bundle.ts. */
+function bundleKeyOf(artifactKey: Buffer, bundleId: Buffer): Buffer {
+  return Buffer.from(hkdfSync('sha256', artifactKey, bundleId, Buffer.from('sbuild bundle v1'), 32));
+}
 
 // Computed once, outside bundle.ts: the artifact key with Python's standard library (RFC 5869),
 // the bundle with a one-off Node script calling hkdfSync and createCipheriv directly.
@@ -187,6 +205,51 @@ test('parseBundleHeader rejects short input and a wrong magic as MALFORMED and v
   expect(o.header).toBeUndefined();
   o.push(header.subarray(20));
   expect(o.header).toEqual(h);
+});
+
+test('the bundle key is zeroized after final(), after end() and on every failure, the artifact key never', () => {
+  const key = generateKey();
+  const header = headerFor();
+  const bundleKey = bundleKeyOf(key, header.bundleId);
+  const zeroizedNow = (fn: () => unknown): boolean => {
+    zeroized.length = 0;
+    try {
+      fn();
+    } catch {
+      // the failure paths are what is being checked
+    }
+    return zeroized.some((b) => b.equals(bundleKey));
+  };
+  let data = Buffer.alloc(0);
+
+  expect(zeroizedNow(() => (data = Buffer.concat(seal(key, randomBytes(2 * CHUNK + 5), header))))).toBe(true);
+  expect(zeroizedNow(() => new BundleSealer({ artifactKey: key, header }).final())).toBe(true); // empty payload
+  expect(zeroizedNow(() => open(data, () => key))).toBe(true);
+  const badFirst = Buffer.from(data);
+  badFirst[BUNDLE_HEADER_LENGTH]! ^= 0x01; // fails inside push()
+  expect(zeroizedNow(() => open(badFirst, () => key))).toBe(true);
+  const badLast = Buffer.from(data);
+  badLast[badLast.length - 1]! ^= 0x01; // fails inside end()
+  expect(zeroizedNow(() => open(badLast, () => key))).toBe(true);
+  expect(zeroized.some((b) => b.equals(key))).toBe(false);
+});
+
+test('a sealer and an opener refuse to be used after they finish', () => {
+  const key = generateKey();
+  const s = new BundleSealer({ artifactKey: key, header: headerFor() });
+  const data = Buffer.concat([s.header, ...s.update(randomBytes(10)), ...s.final()]);
+  expect(() => s.final()).toThrow('finished');
+  expect(() => s.update(randomBytes(1))).toThrow('finished');
+
+  const o = new BundleOpener({ getArtifactKey: () => key });
+  o.push(data);
+  o.end();
+  expect(() => o.push(Buffer.alloc(1))).toThrow('finished');
+  expect(() => o.end()).toThrow('finished');
+
+  const failed = new BundleOpener({ getArtifactKey: () => undefined });
+  expectCode(() => failed.push(data), 'UNKNOWN_KEY');
+  expect(() => failed.push(data)).toThrow('finished');
 });
 
 test('isEncrypted is false for a bundle', () => {
