@@ -369,8 +369,25 @@ describe('ServerClient', () => {
     });
   });
 
+  /** Every buffer Buffer.from made from one of `encoded` during `run`, so a test can check each is zeroed. */
+  async function decodedFrom(encoded: string[], run: () => Promise<unknown>): Promise<{ err: unknown; buffers: Buffer[] }> {
+    const from = vi.spyOn(Buffer, 'from');
+    try {
+      const err = await run().catch((e: unknown) => e);
+      const buffers = from.mock.results
+        .filter((_, i) => encoded.includes(from.mock.calls[i]![0] as string))
+        .map((r) => r.value as Buffer);
+      return { err, buffers };
+    } finally {
+      from.mockRestore();
+    }
+  }
+
+  const allZero = (b: Buffer) => b.every((x) => x === 0);
+
   test('redeemBuildToken rejects a 31-byte key and zeroes the keys it already decoded', async () => {
     const good = randomBytes(32).toString('base64');
+    const short = randomBytes(31).toString('base64');
     const srv = await fakeServer(() => ({
       status: 200,
       body: {
@@ -378,20 +395,50 @@ describe('ServerClient', () => {
         purpose: 'run',
         artifactKeys: [
           { version: 1, key: good, status: 'readonly' },
-          { version: 2, key: randomBytes(31).toString('base64'), status: 'active' },
+          { version: 2, key: short, status: 'active' },
         ],
       },
     }));
-    const from = vi.spyOn(Buffer, 'from');
-    try {
-      const err = await new ServerClient(srv.url).redeemBuildToken('tok').catch((e: unknown) => e);
-      expect(err).toMatchObject({ status: 200, code: 'BAD_RESPONSE' });
-      const decoded = from.mock.results.filter((_, i) => from.mock.calls[i]![0] === good);
-      expect(decoded).toHaveLength(1);
-      expect((decoded[0]!.value as Buffer).every((b) => b === 0)).toBe(true);
-    } finally {
-      from.mockRestore();
-    }
+
+    const { err, buffers } = await decodedFrom([good, short], () => new ServerClient(srv.url).redeemBuildToken('tok'));
+
+    expect(err).toMatchObject({ status: 200, code: 'BAD_RESPONSE' });
+    expect(buffers.map((b) => b.length)).toEqual([32, 31]);
+    expect(buffers.every(allZero)).toBe(true);
+  });
+
+  test('a build reply with a bad name key zeroes the data keys it already decoded', async () => {
+    const dek = randomBytes(32).toString('base64');
+    const shortName = randomBytes(31).toString('base64');
+    const srv = await fakeServer(() => ({
+      status: 200,
+      body: { projectId: tokenProjectId, purpose: 'build', nameKey: shortName, keys: [{ version: 1, key: dek, status: 'active' }] },
+    }));
+
+    const { err, buffers } = await decodedFrom([dek, shortName], () => new ServerClient(srv.url).redeemBuildToken('tok'));
+
+    expect(err).toMatchObject({ status: 200, code: 'BAD_RESPONSE' });
+    expect(buffers.map((b) => b.length)).toEqual([32, 31]);
+    expect(buffers.every(allZero)).toBe(true);
+  });
+
+  test('a reply with an unknown purpose leaves no decoded key unzeroed', async () => {
+    const keys = [randomBytes(32), randomBytes(32), randomBytes(32)].map((k) => k.toString('base64'));
+    const srv = await fakeServer(() => ({
+      status: 200,
+      body: {
+        projectId: tokenProjectId,
+        purpose: 'deploy',
+        nameKey: keys[0],
+        keys: [{ version: 1, key: keys[1], status: 'active' }],
+        artifactKeys: [{ version: 1, key: keys[2], status: 'active' }],
+      },
+    }));
+
+    const { err, buffers } = await decodedFrom(keys, () => new ServerClient(srv.url).redeemBuildToken('tok'));
+
+    expect(err).toMatchObject({ status: 200, code: 'BAD_RESPONSE' });
+    expect(buffers.every(allZero)).toBe(true);
   });
 
   test('redeemBuildToken rejects an unknown purpose, an unknown status and a missing key list', async () => {
