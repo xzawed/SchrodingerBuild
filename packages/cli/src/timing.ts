@@ -1,3 +1,5 @@
+import { CLEANUP_GRACE_MS } from './helper/main.js';
+
 // Every timing the cleanup rule depends on (design 5.9). [계획 결정] The session check and the
 // unreachable verdict match M2's SessionMonitor defaults.
 
@@ -34,7 +36,8 @@ export function worstCaseMs(path: CleanupPath): number {
       // The guards see EOF at once and give the command its grace.
       return GUARD_GRACE_S * 1000;
     case 'cli-hang':
-      // The guards stop after the deadline and the grace; the helper after the deadline alone.
-      return Math.max((GUARD_DEADLINE_S + GUARD_GRACE_S) * 1000, GUARD_DEADLINE_S * 1000);
+      // The guards stop after the deadline and the grace; the helper after the deadline, plus the
+      // time it gives a seal or an unseal to clean up after the abort.
+      return Math.max((GUARD_DEADLINE_S + GUARD_GRACE_S) * 1000, GUARD_DEADLINE_S * 1000 + CLEANUP_GRACE_MS);
   }
 }

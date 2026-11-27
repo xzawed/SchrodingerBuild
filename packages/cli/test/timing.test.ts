@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { CLEANUP_GRACE_MS } from '../src/helper/main.js';
 import {
   DOCKER_STOP_TIMEOUT_S,
   GUARD_DEADLINE_S,
@@ -17,7 +18,7 @@ test('every cleanup path ends within 15 minutes', () => {
     expired: DOCKER_STOP_TIMEOUT_S * 1000,
     unreachable: UNREACHABLE_MS + DOCKER_STOP_TIMEOUT_S * 1000,
     'cli-exit': GUARD_GRACE_S * 1000,
-    'cli-hang': Math.max((GUARD_DEADLINE_S + GUARD_GRACE_S) * 1000, GUARD_DEADLINE_S * 1000),
+    'cli-hang': Math.max((GUARD_DEADLINE_S + GUARD_GRACE_S) * 1000, GUARD_DEADLINE_S * 1000 + CLEANUP_GRACE_MS),
   };
 
   for (const [path, ms] of Object.entries(fromConstants) as [CleanupPath, number][]) {
