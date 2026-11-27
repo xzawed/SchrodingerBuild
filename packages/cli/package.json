@@ -1,0 +1,31 @@
+{
+  "name": "@sbuild/cli",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "sbuild": "dist/sbuild.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "build:guard": "node scripts/build-guard.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@sbuild/crypto": "workspace:*",
+    "@sbuild/edit-client": "workspace:*",
+    "@sbuild/ext-protocol": "workspace:*",
+    "@types/node": "^22.20.5",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
+  }
+}

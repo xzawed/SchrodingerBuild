@@ -8,6 +8,30 @@ importers:
 
   .: {}
 
+  packages/cli:
+    devDependencies:
+      '@sbuild/crypto':
+        specifier: workspace:*
+        version: link:../crypto
+      '@sbuild/edit-client':
+        specifier: workspace:*
+        version: link:../edit-client
+      '@sbuild/ext-protocol':
+        specifier: workspace:*
+        version: link:../ext-protocol
+      '@types/node':
+        specifier: ^22.20.5
+        version: 22.20.5
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.0.5
+        version: 5.0.5(@types/node@22.20.5)(vite@8.3.5(@types/node@22.20.5)(esbuild@0.28.2)(yaml@2.9.1))
+
   packages/crypto:
     devDependencies:
       '@types/node':

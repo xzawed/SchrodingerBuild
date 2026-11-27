@@ -65,6 +65,7 @@ packages/
   ext-protocol/    @sbuild/ext-protocol  - commands shared by the two extensions
   ext-ui/          sbuild-ui             - host extension (login, container, window)
   ext-workspace/   sbuild-workspace      - container extension (sync); packaged inside sbuild-ui
+  cli/             @sbuild/cli           - sbuild command: sealed build and run (M3-A); guard/ is the Go guard
 images/                                    - dev container images (Go, Python) and the watchdog
 docker/                                    - server container image
 docker-compose.yml                         - self-hosted deployment (PostgreSQL + server)
