@@ -1,0 +1,201 @@
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { deriveArtifactKey } from '@sbuild/crypto';
+import { describe, expect, test, vi } from 'vitest';
+import { buildCommand, EXIT } from '../src/build-command.js';
+import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
+import { BUILD_DOCKERFILE, harness, makeClone, RUN_DOCKERFILE } from './command-fixtures.js';
+import type { ContainerContext } from './fake-docker.js';
+import { PROJECT, openBundle, useTempDirs } from './helper-fixtures.js';
+
+const tempDir = useTempDirs();
+const zero = (b: Uint8Array) => b.every((x) => x === 0);
+const BUNDLE_NAME = /^\d{8}T\d{6}Z-[0-9a-f]{8}\.sbx$/;
+
+/** What the build in the example does: copy the source into out/app. */
+async function compile(ctx: ContainerContext): Promise<number> {
+  await mkdir(join(ctx.workdir, 'out'), { recursive: true });
+  await writeFile(join(ctx.workdir, 'out', 'app'), 'compiled');
+  return 0;
+}
+
+async function setup() {
+  const { root, keys } = await makeClone(tempDir);
+  const h = await harness(keys, tempDir);
+  const outDir = join(await tempDir(), 'out');
+  h.docker.onBuild = compile;
+  return { root, keys, h, outDir, run: () => buildCommand({ cwd: root, outDir, rebuildEnv: false }, h.deps) };
+}
+
+const helperText = (h: Awaited<ReturnType<typeof setup>>['h']) => h.docker.helperInput.map((c) => c.toString('latin1')).join('');
+
+describe('sbuild build', () => {
+  test('builds in the design order and names the bundle <YYYYMMDDTHHMMSSZ>-<8 hex>.sbx', async () => {
+    const { keys, h, outDir, run } = await setup();
+
+    expect(await run()).toBe(EXIT.OK);
+
+    expect(h.docker.calls).toEqual(['volume ls', 'volume create sbuild-build', 'spawn helper', 'build env', 'spawn build', 'volume rm sbuild-build']);
+    expect(h.server.calls).toEqual(['POST /auth/login', `POST /projects/${PROJECT}/build-tokens`, 'POST /build-tokens/redeem', 'POST /auth/logout']);
+    const files = await readdir(outDir);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(BUNDLE_NAME);
+    expect(h.out()).toContain(join(outDir, files[0]!));
+    expect(h.docker.envBuilds).toEqual([BUILD_DOCKERFILE]);
+    const { manifest, files: bytes } = await openBundle(join(outDir, files[0]!), deriveArtifactKey(keys.deks.get(2)!));
+    expect(manifest).toMatchObject({
+      target: 'api',
+      files: [{ path: 'out/app', mode: 0o644, size: 8 }],
+      run: { dockerfile: RUN_DOCKERFILE, command: ['./out/app', '--serve'], ports: [8080], env: { MODE: 'test' }, writable: [] },
+    });
+    expect(bytes[0]!.toString()).toBe('compiled');
+    const build = h.docker.containers.get('build')!;
+    expect(build.command).toEqual(['sh', '-c', 'mkdir -p out && cp src/main.txt out/app']);
+    expect(build.args).toContain('/work/src/services/api');
+    expect(build.mounts['/cache/x']).toMatch(/^sbuild-cache-0f6a1c2e-[0-9a-f]{12}$/);
+  });
+
+  test('zeroes the frame buffer and its key copies once the frame write completes', async () => {
+    const { h, run } = await setup();
+
+    expect(await run()).toBe(EXIT.OK);
+
+    const frame = h.docker.helperInput[0]!;
+    expect(frame.length).toBeGreaterThan(100);
+    expect(zero(frame)).toBe(true);
+    expect(h.server.handedOut.length).toBe(3);
+    expect(h.server.handedOut.every(zero)).toBe(true);
+  });
+
+  test('pings the helper and the guards while the session lives', async () => {
+    const { h, run } = await setup();
+    let finish!: () => void;
+    const done = new Promise<void>((r) => (finish = r));
+    h.docker.onBuild = async (ctx) => {
+      await done;
+      return compile(ctx);
+    };
+    const result = run();
+    await vi.waitFor(() => expect(h.docker.calls).toContain('spawn build'));
+
+    await h.clock.advance(GUARD_PING_MS);
+    await h.clock.advance(GUARD_PING_MS);
+
+    expect(h.docker.containers.get('build')!.lines.filter((l) => l === 'ping')).toHaveLength(2);
+    expect(helperText(h).match(/ping\n/g)?.length).toBeGreaterThanOrEqual(2);
+    finish();
+    expect(await result).toBe(EXIT.OK);
+  });
+
+  test("a failed build aborts the helper, removes the volume and returns the build's code", async () => {
+    const { h, outDir, run } = await setup();
+    h.docker.onBuild = async () => 3;
+
+    expect(await run()).toBe(3);
+
+    expect(helperText(h)).toContain('abort\n');
+    expect(helperText(h)).not.toContain('seal ');
+    expect(await readdir(outDir)).toEqual([]);
+    expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-build');
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+
+  test('a session that ends during the build stops the build, aborts the helper and removes the volume', async () => {
+    const { h, run } = await setup();
+    h.docker.onBuild = async (ctx) => {
+      await ctx.stopped;
+      return 143;
+    };
+    const result = run();
+    await vi.waitFor(() => expect(h.docker.calls).toContain('spawn build'));
+
+    h.server.revoked = true;
+    await h.clock.advance(SESSION_CHECK_MS);
+
+    expect(await result).toBe(EXIT.SESSION_ENDED);
+    expect(h.docker.containers.get('build')!.lines).toContain('stop');
+    expect(h.docker.calls).toContain('stop sbuild-build');
+    expect(helperText(h)).toContain('abort\n');
+    expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-build');
+    expect(h.err()).toContain('세션');
+  });
+
+  test('an interrupt in every phase removes the volume and closes the helper', async () => {
+    type Setup = Awaited<ReturnType<typeof setup>>;
+    // Each phase: how to hold the job there, and how to see that it got there.
+    const phases: [string, (s: Setup) => void, (s: Setup) => void][] = [
+      // The helper never gets its frame, so it is still "unpacking".
+      ['unpacking', (s) => (s.h.docker.holdHelperInput = () => true), (s) => expect(s.h.docker.calls).toContain('build env')],
+      ['env image', (s) => (s.h.docker.envBuildGate = new Promise(() => {})), (s) => expect(s.h.docker.calls).toContain('build env')],
+      [
+        'build',
+        (s) =>
+          (s.h.docker.onBuild = async (ctx) => {
+            await ctx.stopped;
+            return 143;
+          }),
+        (s) => expect(s.h.docker.calls).toContain('spawn build'),
+      ],
+      // The helper never gets `seal`, so the CLI waits for `sealed`.
+      ['sealing', (s) => (s.h.docker.holdHelperInput = (text) => text.includes('seal ')), (s) => expect(helperText(s.h)).toContain('seal sha256:')],
+    ];
+    for (const [phase, hold, reached] of phases) {
+      const s = await setup();
+      hold(s);
+      const result = s.run();
+      await vi.waitFor(() => reached(s));
+
+      s.h.interrupt();
+
+      expect(await result, phase).toBe(EXIT.INTERRUPTED);
+      expect(s.h.docker.removedVolumes, phase).toHaveLength(1);
+      expect(s.h.docker.stdinEnded, phase).toContain('helper');
+      expect(await readdir(s.outDir).catch(() => []), phase).toEqual([]);
+      expect(s.h.server.calls.at(-1), phase).toBe('POST /auth/logout');
+    }
+  });
+
+  test('a second interrupt exits at once and ends every docker stdin so the guards and the helper stop', async () => {
+    const { h, run } = await setup();
+    h.docker.stopHangs = true;
+    h.docker.onBuild = () => new Promise<number>(() => {});
+    const result = run();
+    await vi.waitFor(() => expect(h.docker.calls).toContain('spawn build'));
+
+    h.interrupt();
+    h.interrupt();
+
+    expect(await result).toBe(EXIT.INTERRUPTED);
+    expect(h.docker.stdinEnded).toEqual(expect.arrayContaining(['build', 'helper']));
+  });
+
+  test('an output folder inside the clone is refused before login', async () => {
+    const { root, h } = await setup();
+
+    expect(await buildCommand({ cwd: root, outDir: join(root, 'sbuild-out'), rebuildEnv: false }, h.deps)).toBe(EXIT.USAGE);
+
+    expect(h.server.calls).toEqual([]);
+    expect(h.docker.calls).toEqual([]);
+  });
+
+  test('a missing bind source is refused before docker run', async () => {
+    const { h, run } = await setup();
+    const missing = join(await tempDir(), 'no-guard-here');
+    h.deps.guardMount = async () => ({ kind: 'bind', source: missing });
+
+    expect(await run()).toBe(EXIT.FAILED);
+
+    expect(h.docker.calls.filter((c) => c.startsWith('spawn'))).toEqual([]);
+    expect(h.server.calls).toEqual([]);
+  });
+
+  test('an unknown target name is refused, and a single target needs no name', async () => {
+    const { root, h, outDir } = await setup();
+
+    expect(await buildCommand({ cwd: root, target: 'web', outDir, rebuildEnv: false }, h.deps)).toBe(EXIT.USAGE);
+
+    expect(h.err()).toContain('api');
+    expect(h.docker.calls.filter((c) => c.startsWith('spawn'))).toEqual([]);
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+});

@@ -1,0 +1,278 @@
+import { randomBytes } from 'node:crypto';
+import type { EndReason, MonitorClock, ServerClient } from '@sbuild/edit-client';
+import { tmpfsVolumeCreateArgs, type GuardMount, type JobIds } from './docker-args.js';
+import type { DockerPort, DockerProcess } from './docker.js';
+import { HelperError, type HelperErrorCode } from './helper/errors.js';
+import type { Prompter } from './session.js';
+import { DOCKER_STOP_TIMEOUT_S, GUARD_GRACE_S, GUARD_PING_MS } from './timing.js';
+
+export interface CommandDeps {
+  docker: DockerPort;
+  client: (server: string) => ServerClient;
+  prompter: Prompter;
+  clock: MonitorClock;
+  interrupts: { on(cb: () => void): void };
+  stdout: NodeJS.WritableStream;
+  stderr: NodeJS.WritableStream;
+  guardMount(): Promise<GuardMount>;
+  helperImage(): Promise<string>;
+}
+
+export const EXIT = { OK: 0, FAILED: 1, USAGE: 2, SESSION_ENDED: 3, INTERRUPTED: 130 } as const;
+
+/** Why a job stopped before its end: Ctrl+C, or the login session ended. */
+export class Cancelled extends Error {
+  constructor(
+    readonly why: 'interrupt' | 'session',
+    readonly reason?: EndReason,
+  ) {
+    super(why);
+    this.name = 'Cancelled';
+  }
+}
+
+export class DockerFailed extends Error {
+  constructor(readonly step: 'volume') {
+    super(`docker failed: ${step}`);
+    this.name = 'DockerFailed';
+  }
+}
+
+// How long cleanup waits for a container to go after asking it to stop: the guard's grace plus
+// docker stop's own timeout, with room to spare. A docker that hangs past this is left to the guard.
+const CHILD_EXIT_WAIT_MS = (GUARD_GRACE_S + DOCKER_STOP_TIMEOUT_S + 5) * 1000;
+// docker run --rm removes the container just after it exits; until then the volume is in use.
+const VOLUME_RM_TRIES = 10;
+const VOLUME_RM_DELAY_MS = 300;
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** `promise`, or `signal`'s reason as soon as it aborts. */
+export function until<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+type Kind = 'helper' | 'build' | 'app';
+
+export interface Child {
+  kind: Kind;
+  name: string;
+  proc: DockerProcess;
+  code: Promise<number>;
+  done: boolean;
+  inputEnded: boolean;
+}
+
+type Event = Record<string, unknown>;
+
+/** The helper's one-line JSON events, read as they come. */
+class HelperEvents {
+  readonly #events: Event[] = [];
+  #closed = false;
+  #wake: (() => void) | undefined;
+
+  constructor(stdout: NodeJS.ReadableStream, exit: Promise<number>) {
+    let text = '';
+    stdout.on('data', (d: Buffer | string) => {
+      text += d.toString();
+      for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n')) {
+        const line = text.slice(0, i);
+        text = text.slice(i + 1);
+        try {
+          const event = JSON.parse(line) as unknown;
+          if (typeof event === 'object' && event !== null) this.#events.push(event as Event);
+        } catch {
+          // Not an event; the helper writes nothing else, so this is noise from docker.
+        }
+      }
+      this.#wake?.();
+    });
+    const close = () => {
+      this.#closed = true;
+      this.#wake?.();
+    };
+    stdout.on('end', close);
+    void exit.then(close, close);
+  }
+
+  /** The next `name` event; an `error` event or the helper's exit before it rejects. */
+  async next(name: string, signal: AbortSignal): Promise<Event> {
+    for (;;) {
+      const i = this.#events.findIndex((e) => e.event === name || e.event === 'error');
+      if (i >= 0) {
+        const [event] = this.#events.splice(i, 1) as [Event];
+        if (event.event !== 'error') return event;
+        const num = (v: unknown) => (typeof v === 'number' ? v : undefined);
+        throw new HelperError(String(event.code) as HelperErrorCode, { failed: num(event.failed), pattern: num(event.pattern) });
+      }
+      if (this.#closed) throw new HelperError('INTERNAL');
+      await until(new Promise<void>((r) => (this.#wake = r)), signal);
+    }
+  }
+}
+
+/**
+ * One build or run: its ids, the containers it started, the pings that keep their guards (and the
+ * helper) alive, and how it stops. The first interrupt cancels the job gracefully; the second ends
+ * every docker stdin at once, so the guards and the helper stop on EOF while the CLI exits.
+ */
+export class Job {
+  readonly ids: JobIds;
+  readonly forced: Promise<void>;
+  readonly #deps: CommandDeps;
+  readonly #controller = new AbortController();
+  readonly #children = new Map<Kind, Child>();
+  #events: HelperEvents | undefined;
+  #volume: string | undefined;
+  #stopPings: (() => void) | undefined;
+  #interrupts = 0;
+  #force!: () => void;
+
+  constructor(deps: CommandDeps, projectId: string) {
+    this.#deps = deps;
+    this.ids = { job: randomBytes(6).toString('hex'), projectId, createdAtSec: Math.floor(deps.clock.now() / 1000) };
+    this.forced = new Promise((r) => (this.#force = r));
+    deps.interrupts.on(() => this.#interrupt());
+  }
+
+  get signal(): AbortSignal {
+    return this.#controller.signal;
+  }
+
+  until<T>(promise: Promise<T>): Promise<T> {
+    promise.catch(() => undefined);
+    return until(promise, this.signal);
+  }
+
+  cancel(why: 'interrupt' | 'session', reason?: EndReason): void {
+    if (this.signal.aborted) return;
+    this.#controller.abort(new Cancelled(why, reason));
+    for (const child of this.#children.values()) this.#stop(child);
+  }
+
+  async createVolume(kind: 'build' | 'run', bytes: number): Promise<string> {
+    const name = `sbuild-${kind}-${this.ids.job}`;
+    const r = await this.#deps.docker.run(tmpfsVolumeCreateArgs(name, this.ids, kind, bytes));
+    if (r.code !== 0) throw new DockerFailed('volume');
+    this.#volume = name;
+    return name;
+  }
+
+  spawn(kind: Kind, args: string[]): Child {
+    this.signal.throwIfAborted();
+    const proc = this.#deps.docker.spawn(args);
+    const child: Child = { kind, name: `sbuild-${kind}-${this.ids.job}`, proc, code: proc.exit, done: false, inputEnded: false };
+    child.code = proc.exit.finally(() => {
+      child.done = true;
+    });
+    child.code.catch(() => undefined);
+    if (kind === 'helper') this.#events = new HelperEvents(proc.stdout, child.code);
+    // A build's or an app's output belongs on screen (design 5.10).
+    else proc.stdout.on('data', (d: Buffer) => this.#deps.stdout.write(d));
+    this.#children.set(kind, child);
+    return child;
+  }
+
+  /** Writes the key frame; once written, the frame and the key buffers it was made from are zeroed. */
+  writeFrame(helper: Child, frame: Buffer, keys: Buffer[]): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      helper.proc.stdin.write(frame, (err) => {
+        frame.fill(0);
+        for (const k of keys) k.fill(0);
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+  }
+
+  helperEvent(name: string): Promise<Event> {
+    if (this.#events === undefined) return Promise.reject(new HelperError('INTERNAL'));
+    return this.#events.next(name, this.signal);
+  }
+
+  send(kind: Kind, line: string): void {
+    const child = this.#children.get(kind);
+    if (child !== undefined && !child.inputEnded) child.proc.stdin.write(`${line}\n`);
+  }
+
+  /** Every GUARD_PING_MS a ping to each container still running, the helper included. */
+  startPings(): void {
+    const tick = () => {
+      for (const child of this.#children.values()) if (!child.done) this.send(child.kind, 'ping');
+      this.#stopPings = this.#deps.clock.setTimeout(tick, GUARD_PING_MS);
+    };
+    this.#stopPings = this.#deps.clock.setTimeout(tick, GUARD_PING_MS);
+  }
+
+  /** Waits a while for `kind` to exit on its own, as the helper does after sealed or release. */
+  async settle(kind: Kind, ms: number): Promise<void> {
+    const child = this.#children.get(kind);
+    if (child === undefined || child.done) return;
+    await Promise.race([child.code.catch(() => undefined), sleep(ms)]);
+  }
+
+  /**
+   * Stops what still runs, waits (bounded) for it to go, and removes the volume. The volume goes last:
+   * docker refuses to remove one a container still uses.
+   */
+  async cleanup(): Promise<void> {
+    this.#stopPings?.();
+    for (const child of this.#children.values()) this.#stop(child);
+    await Promise.all([...this.#children.values()].map((c) => Promise.race([c.code.catch(() => undefined), sleep(CHILD_EXIT_WAIT_MS)])));
+    for (const child of this.#children.values()) this.#endInput(child);
+    if (this.#volume !== undefined) await this.#removeVolume(this.#volume);
+  }
+
+  #stop(child: Child): void {
+    if (child.done || child.inputEnded) return;
+    if (child.kind === 'helper') {
+      // The helper wipes its keys and exits on abort, and on EOF.
+      this.send('helper', 'abort');
+      this.#endInput(child);
+    } else {
+      this.send(child.kind, 'stop');
+      void this.#deps.docker.run(['stop', '-t', String(DOCKER_STOP_TIMEOUT_S), child.name]).catch(() => undefined);
+    }
+  }
+
+  #endInput(child: Child): void {
+    if (child.inputEnded) return;
+    child.inputEnded = true;
+    child.proc.stdin.end();
+  }
+
+  async #removeVolume(name: string): Promise<void> {
+    for (let i = 0; i < VOLUME_RM_TRIES; i++) {
+      const r = await this.#deps.docker.run(['volume', 'rm', name]).catch(() => undefined);
+      if (r?.code === 0) return;
+      await sleep(VOLUME_RM_DELAY_MS);
+    }
+    this.#deps.stderr.write('볼륨을 지우지 못했습니다. 다음 실행이 정리합니다.\n');
+  }
+
+  #interrupt(): void {
+    this.#interrupts++;
+    if (this.#interrupts === 1) {
+      this.#deps.stderr.write('\n중단합니다. 정리하는 중입니다(한 번 더 누르면 바로 끝냅니다).\n');
+      this.cancel('interrupt');
+    } else {
+      this.#deps.stderr.write('바로 끝냅니다. 감시와 도우미가 표준입력이 닫힌 것을 보고 컨테이너를 끝냅니다.\n');
+      for (const child of this.#children.values()) this.#endInput(child);
+      this.#force();
+    }
+  }
+}

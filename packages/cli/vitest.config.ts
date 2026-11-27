@@ -1,5 +1,9 @@
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
+
+// Tests that need a real Docker run only with SBUILD_DOCKER_TESTS=1 (CI's cli-docker job). Left out
+// otherwise rather than skipped, so scripts/test-linux.mjs, which fails on any skipped test, stays green.
+const dockerTests = process.env.SBUILD_DOCKER_TESTS === '1';
 
 export default defineConfig({
   resolve: {
@@ -11,5 +15,6 @@ export default defineConfig({
   },
   test: {
     include: ['test/**/*.test.ts'],
+    exclude: dockerTests ? configDefaults.exclude : [...configDefaults.exclude, 'test/**/*.integration.test.ts'],
   },
 });

@@ -1,0 +1,84 @@
+import { createHash } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { envImageBuildArgs } from './docker-args.js';
+import type { DockerPort } from './docker.js';
+
+export type ImageErrorCode = 'GUARD_MISSING' | 'GUARD_ARCH' | 'HELPER_BUILD' | 'ENV_BUILD';
+
+export class ImageError extends Error {
+  constructor(readonly code: ImageErrorCode) {
+    super(code);
+    this.name = 'ImageError';
+  }
+}
+
+const sha12 = (...parts: (string | Buffer)[]) => {
+  const h = createHash('sha256');
+  for (const p of parts) h.update(p);
+  return h.digest('hex').slice(0, 12);
+};
+
+/**
+ * sbuild-helper:<CLI version>-<sha256(helper.mjs ‖ Dockerfile) 12>. A changed helper gets a new tag,
+ * so a stale helper image is never reused (Global Constraints "버전").
+ */
+export async function helperImageTag(helperDir: string, version: string): Promise<string> {
+  const [js, dockerfile] = await Promise.all([readFile(join(helperDir, 'helper.mjs')), readFile(join(helperDir, 'Dockerfile'))]);
+  return `sbuild-helper:${version}-${sha12(js, dockerfile)}`;
+}
+
+export async function imageId(docker: DockerPort, tag: string): Promise<string | undefined> {
+  const r = await docker.run(['image', 'inspect', '--format', '{{.Id}}', tag]);
+  return r.code === 0 && r.stdout.trim() !== '' ? r.stdout.trim() : undefined;
+}
+
+/** Builds the helper image from dist/helper when its tag is missing; returns the tag. */
+export async function ensureHelperImage(docker: DockerPort, helperDir: string, version: string): Promise<string> {
+  const tag = await helperImageTag(helperDir, version);
+  if ((await imageId(docker, tag)) === undefined) {
+    const r = await docker.run(['build', '-t', tag, '--label', 'io.sbuild=1', helperDir]);
+    if (r.code !== 0) throw new ImageError('HELPER_BUILD');
+  }
+  return tag;
+}
+
+/** sbuild-env-<project 8>:<sha256(Dockerfile) 12>: the same Dockerfile of one project builds once. */
+export function envImageTag(projectId: string, dockerfile: string): string {
+  return `sbuild-env-${projectId.slice(0, 8)}:${sha12(dockerfile)}`;
+}
+
+/**
+ * The build or run environment image for `dockerfile`, built from stdin with no context when its
+ * tag is missing or `rebuild` asks. Returns the image ID. docker build's output goes to `screen`
+ * (design 5.10: it may quote the Dockerfile, which is allowed on screen and nowhere else).
+ */
+export async function ensureEnvImage(
+  docker: DockerPort,
+  projectId: string,
+  dockerfile: string,
+  rebuild: boolean,
+  screen: NodeJS.WritableStream,
+): Promise<string> {
+  const tag = envImageTag(projectId, dockerfile);
+  const existing = rebuild ? undefined : await imageId(docker, tag);
+  if (existing !== undefined) return existing;
+  const r = await docker.run(envImageBuildArgs(tag, projectId), dockerfile);
+  if (r.stdout !== '') screen.write(r.stdout);
+  if (r.stderr !== '') screen.write(r.stderr);
+  if (r.code !== 0) throw new ImageError('ENV_BUILD');
+  const id = await imageId(docker, tag);
+  if (id === undefined) throw new ImageError('ENV_BUILD');
+  return id;
+}
+
+const ARCH: Record<string, 'amd64' | 'arm64'> = { x86_64: 'amd64', amd64: 'amd64', aarch64: 'arm64', arm64: 'arm64' };
+
+/** The guard binary for the docker host's architecture (`docker info`), from dist/guard. */
+export async function guardBinary(guardDir: string, dockerArch: string): Promise<string> {
+  const arch = ARCH[dockerArch.trim()];
+  if (arch === undefined) throw new ImageError('GUARD_ARCH');
+  const path = join(guardDir, `sbuild-guard-linux-${arch}`);
+  if (!(await stat(path).catch(() => undefined))?.isFile()) throw new ImageError('GUARD_MISSING');
+  return path;
+}

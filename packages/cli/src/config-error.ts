@@ -5,7 +5,7 @@
 export class TargetsConfigError extends Error {
   constructor(
     readonly item: string,
-    problem: 'invalid' | 'missing' | 'unknown key' = 'invalid',
+    readonly problem: 'invalid' | 'missing' | 'unknown key' = 'invalid',
   ) {
     super(`schrodinger.yml: ${problem} ${item}`);
     this.name = 'TargetsConfigError';
