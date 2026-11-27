@@ -23,6 +23,15 @@ export class EditSessionError extends Error {
   }
 }
 
+// The access token was issued before a session revocation. Not an AuthError: auth-service imports
+// this module, so importing it back would make a cycle. errors.ts maps it to 401 INVALID_TOKEN.
+export class SessionEpochError extends Error {
+  constructor() {
+    super('SESSIONS_REVOKED');
+    this.name = 'SessionEpochError';
+  }
+}
+
 export interface EditSession {
   id: string;
   userId: string;
@@ -82,18 +91,25 @@ export class EditSessionService {
     this.#ttlSec = cfg.editSessionTtlSec;
   }
 
-  // Statement order is what serializes an issue against a disable and a member removal: the FOR
-  // SHARE reads wait for an in-flight disable or removal and re-read the committed rows, and the
-  // sessions lock orders the insert before or after any revocation. The users row lock comes
-  // first, before anything a master-lock holder could wait on.
-  async issue(userId: string, projectId: string, cloneId: string): Promise<{ token: string; session: EditSession }> {
+  // Statement order is what serializes an issue against a disable, a member removal and a session
+  // revocation: the FOR SHARE reads wait for an in-flight disable, removal or epoch bump and
+  // re-read the committed rows, and the sessions lock orders the insert before or after any
+  // revocation. The users row lock comes first, before anything a master-lock holder could wait on.
+  // `sessionEpoch` is the one the caller's access token carries.
+  async issue(
+    userId: string,
+    projectId: string,
+    cloneId: string,
+    sessionEpoch: number,
+  ): Promise<{ token: string; session: EditSession }> {
     return withTx(this.#pool, async (c) => {
       const denied = () => new ProjectAccessDeniedError(`user ${userId} cannot access project ${projectId}`);
-      const { rows: users } = await c.query<{ disabled_at: Date | null }>(
-        'SELECT disabled_at FROM users WHERE id = $1 FOR SHARE',
+      const { rows: users } = await c.query<{ disabled_at: Date | null; session_epoch: number }>(
+        'SELECT disabled_at, session_epoch FROM users WHERE id = $1 FOR SHARE',
         [userId],
       );
       if (!users[0] || users[0].disabled_at) throw denied();
+      if (users[0].session_epoch !== sessionEpoch) throw new SessionEpochError();
       const { rowCount } = await c.query(
         'SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2 FOR SHARE',
         [projectId, userId],

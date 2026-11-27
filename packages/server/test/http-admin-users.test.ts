@@ -207,9 +207,11 @@ describe('HTTP admin user management', () => {
     ]);
 
     const self = await reset(f, f.admin.id, 'password');
+    // The reset revoked the admin's own sessions, including the access token that asked for it.
     const me = await f.req('GET', '/admin/users');
-    expect(me.statusCode).toBe(200);
-    expect(me.json()).toContainEqual(expect.objectContaining({ id: f.admin.id, state: 'pending' }));
+    expect(me.statusCode).toBe(401);
+    expect(me.json()).toEqual({ error: 'INVALID_TOKEN' });
+    expect(await f.t.deps.userService.list()).toContainEqual(expect.objectContaining({ id: f.admin.id, state: 'pending' }));
     expect(await liveSessions(f.t, f.admin.id)).toBe(0);
     expect((await getLink(f.t, self.token)).statusCode).toBe(200);
   });
