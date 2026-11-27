@@ -9,6 +9,8 @@ export const ACTIVE_PREFIX = 'sbuild.active/';
 export const activeKey = (containerName: string) => `${ACTIVE_PREFIX}${containerName}`;
 export const noticeKey = (clonePath: string) => `sbuild.notice/${normalizeClonePath(clonePath)}`;
 export const installAttemptsKey = (containerName: string) => `sbuild.installAttempts/${containerName}`;
+/** Epoch ms when this profile's container window on that container last closed. */
+export const detachedKey = (containerName: string) => `sbuild.detached/${containerName}`;
 export const detectNoticeKey = (clonePath: string) => `sbuild.detected/${normalizeClonePath(clonePath)}`;
 
 /** SecretStorage key of the edit session token. */

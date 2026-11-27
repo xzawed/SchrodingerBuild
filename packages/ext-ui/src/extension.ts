@@ -6,6 +6,7 @@ import { activateLocalWindow, connect, importCode, logoutLocal, startEditing, st
 import { failureSummary, type EndSessionReason } from './notices.js';
 import { vscodePrompter, type Prompter } from './prompts.js';
 import { TokenStore } from './secrets.js';
+import { detachedKey } from './state-keys.js';
 
 /** True only in the dev build (esbuild.mjs --dev); the default build drops the dev harness. */
 declare const __SBUILD_DEV__: boolean;
@@ -28,6 +29,9 @@ export interface UiContext {
   devEndSession?: (reason: EndSessionReason) => Promise<void>;
 }
 
+/** Set in a container window: records when it closes (see deactivate). */
+let recordDetach: (() => Thenable<void>) | undefined;
+
 export function activate(context: vscode.ExtensionContext): void {
   const out = vscode.window.createOutputChannel('SchrodingerBuild');
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
@@ -46,6 +50,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const remote = vscode.env.remoteName;
   const containerWindow = remote === ATTACHED_CONTAINER ? ContainerWindow.create(ctx) : undefined;
   const local = remote === undefined;
+  if (containerWindow !== undefined) {
+    const name = containerWindow.name;
+    recordDetach = () => ctx.ext.globalState.update(detachedKey(name), Date.now());
+  }
 
   const notHere = () =>
     void ctx.prompts.message(
@@ -107,6 +115,8 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 }
 
-export function deactivate(): void {
+export function deactivate(): Thenable<void> | undefined {
   // Closing a container window leaves the container; the local window offers to reconnect or clean up.
+  // The close time lets it tell this window apart from another one still attached (leftover.ts).
+  return recordDetach?.();
 }

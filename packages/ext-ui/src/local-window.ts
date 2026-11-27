@@ -60,6 +60,7 @@ import {
 import {
   ACTIVE_PREFIX,
   activeKey,
+  detachedKey,
   detectNoticeKey,
   installAttemptsKey,
   normalizeClonePath,
@@ -127,6 +128,7 @@ function activeRecords(ctx: UiContext, clonePath: string): Array<{ name: string;
 async function forgetContainer(ctx: UiContext, name: string): Promise<void> {
   await ctx.ext.globalState.update(activeKey(name), undefined);
   await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
+  await ctx.ext.globalState.update(detachedKey(name), undefined);
 }
 
 async function openContainerWindow(name: string): Promise<void> {
@@ -149,13 +151,15 @@ async function showPendingNotice(ctx: UiContext, root: string): Promise<void> {
  * Whether a running container of this clone may still have a window attached: its alive file moved
  * recently, or it is too young to have one. A container that cannot be judged counts as attached.
  */
-async function attachedElsewhere(name: string): Promise<boolean> {
-  return leftoverVerdict(await containerLiveness(name).catch(() => undefined)) !== 'stale';
+async function attachedElsewhere(ctx: UiContext, name: string): Promise<boolean> {
+  const at = ctx.ext.globalState.get<unknown>(detachedKey(name));
+  const detachedAgeSec = typeof at === 'number' && Number.isFinite(at) ? (Date.now() - at) / 1000 : undefined;
+  return leftoverVerdict(await containerLiveness(name).catch(() => undefined), detachedAgeSec) !== 'stale';
 }
 
 /** A running container of this clone that another window may be attached to. Judged now, not earlier. */
-async function inUseElsewhere(name: string): Promise<boolean> {
-  return (await containerRunning(name).catch(() => undefined)) === true && (await attachedElsewhere(name));
+async function inUseElsewhere(ctx: UiContext, name: string): Promise<boolean> {
+  return (await containerRunning(name).catch(() => undefined)) === true && (await attachedElsewhere(ctx, name));
 }
 
 const IN_USE = '이 클론은 다른 창에서 편집 중입니다.';
@@ -169,14 +173,14 @@ async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<vo
       await forgetContainer(ctx, name);
       continue;
     }
-    if (await attachedElsewhere(name)) {
+    if (await attachedElsewhere(ctx, name)) {
       void info(ctx, 'containerInUse', `${IN_USE} 그 창에서 계속하세요.`);
       continue;
     }
     void warn(ctx, 'leftoverContainer', '편집 중이던 컨테이너가 남아 있습니다.', reconnect, cleanup).then(async (choice) => {
       if (choice !== reconnect && choice !== cleanup) return;
       // The notice can wait for a long time: another window may have attached since it was shown.
-      if (await inUseElsewhere(name)) {
+      if (await inUseElsewhere(ctx, name)) {
         void info(ctx, 'containerInUse', `${IN_USE} 그 창에서 계속하세요.`);
         return;
       }
@@ -485,7 +489,7 @@ async function importCodeOnce(ctx: UiContext): Promise<void> {
 
 /** True (after telling the user) when this clone's container is running and another window may be attached. */
 async function cloneInUse(ctx: UiContext, name: string): Promise<boolean> {
-  if (!(await inUseElsewhere(name))) return false;
+  if (!(await inUseElsewhere(ctx, name))) return false;
   void error(ctx, 'cloneInUse', `${IN_USE} 그 창에서 계속하거나, 그 창에서 편집을 끝낸 뒤 다시 시도하세요.`);
   return true;
 }
@@ -722,7 +726,7 @@ export async function stopEditingLocal(ctx: UiContext): Promise<void> {
     return;
   }
   for (const { name } of leftovers) {
-    if (await inUseElsewhere(name)) {
+    if (await inUseElsewhere(ctx, name)) {
       const { stop } = BUTTONS.stopLiveConfirm;
       const choice = await ctx.prompts.message(
         'stopLiveConfirm',
