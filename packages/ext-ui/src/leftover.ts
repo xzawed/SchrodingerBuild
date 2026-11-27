@@ -14,11 +14,27 @@ export interface Liveness {
   startedAgeSec?: number;
 }
 
-/** live: another window is attached or still preparing. stale: its pings stopped long ago. unknown: no data. */
-export function leftoverVerdict(l: Liveness | undefined): 'live' | 'stale' | 'unknown' {
-  if (l?.aliveAgeSec !== undefined) return Math.max(0, l.aliveAgeSec) < LIVE_PING_AGE_SEC ? 'live' : 'stale';
+/** A ping in flight when a window closed can still touch the alive file just after the close. */
+export const DETACH_MARGIN_SEC = 5;
+
+/**
+ * live: another window is attached or still preparing. stale: nobody pings any more. unknown: no data.
+ * `detachedAgeSec`: how long ago this profile's own window on a container of this name closed (host
+ * clock). Only ages are compared, each taken on its own clock, so a clock difference does not matter.
+ */
+export function leftoverVerdict(l: Liveness | undefined, detachedAgeSec?: number): 'live' | 'stale' | 'unknown' {
+  if (l === undefined) return 'unknown';
+  const alive = l.aliveAgeSec === undefined ? undefined : Math.max(0, l.aliveAgeSec);
+  const started = l.startedAgeSec === undefined ? undefined : Math.max(0, l.startedAgeSec);
+  // The closed window was on this very container (it started before the close), and nothing has
+  // pinged since the close: the user's own window, not another one, so offer to reconnect at once.
+  // A close in the future means the host clock moved back: the record says nothing then.
+  if (detachedAgeSec !== undefined && detachedAgeSec >= 0 && started !== undefined && started > detachedAgeSec) {
+    if (alive === undefined || alive + DETACH_MARGIN_SEC >= detachedAgeSec) return 'stale';
+  }
+  if (alive !== undefined) return alive < LIVE_PING_AGE_SEC ? 'live' : 'stale';
   // No ping has touched the file yet: the watchdog gives a new container ALIVE_TIMEOUT_SEC.
-  if (l?.startedAgeSec !== undefined) return Math.max(0, l.startedAgeSec) < ALIVE_TIMEOUT_SEC ? 'live' : 'stale';
+  if (started !== undefined) return started < ALIVE_TIMEOUT_SEC ? 'live' : 'stale';
   return 'unknown';
 }
 

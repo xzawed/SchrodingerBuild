@@ -24,6 +24,38 @@ describe('leftoverVerdict', () => {
     expect(leftoverVerdict({ aliveAgeSec: 200, startedAgeSec: 10 })).toBe('stale');
   });
 
+  test("the user's own window that just closed does not count as attached", () => {
+    // Last ping 20 s ago, this profile's window on the container closed 10 s ago.
+    expect(leftoverVerdict({ aliveAgeSec: 20, startedAgeSec: 600 }, 10)).toBe('stale');
+    // A ping in flight when the window closed may land just after: within DETACH_MARGIN_SEC.
+    expect(leftoverVerdict({ aliveAgeSec: 6, startedAgeSec: 600 }, 10)).toBe('stale');
+  });
+
+  test('a ping after the close means another window attached', () => {
+    expect(leftoverVerdict({ aliveAgeSec: 4, startedAgeSec: 600 }, 10)).toBe('live');
+    expect(leftoverVerdict({ aliveAgeSec: 3, startedAgeSec: 600 }, 60)).toBe('live');
+  });
+
+  test('a window closed before its first ping leaves nobody attached', () => {
+    expect(leftoverVerdict({ startedAgeSec: 60 }, 10)).toBe('stale');
+  });
+
+  test('a close recorded before this container started is about an older container', () => {
+    expect(leftoverVerdict({ startedAgeSec: 5 }, 10)).toBe('live');
+    expect(leftoverVerdict({ aliveAgeSec: 2, startedAgeSec: 30 }, 60)).toBe('live');
+    expect(leftoverVerdict({ startedAgeSec: 10 }, 10)).toBe('live');
+  });
+
+  test('a ping more than the margin after the close keeps the container attached', () => {
+    // Touched 8 s after a close 20 s ago: another window pinged since.
+    expect(leftoverVerdict({ aliveAgeSec: 12, startedAgeSec: 600 }, 20)).toBe('live');
+  });
+
+  test('a close time in the future (host clock moved back) is not used', () => {
+    expect(leftoverVerdict({ aliveAgeSec: 3, startedAgeSec: 600 }, -30)).toBe('live');
+    expect(leftoverVerdict({ aliveAgeSec: 200, startedAgeSec: 600 }, -30)).toBe('stale');
+  });
+
   test('nothing known is unknown', () => {
     expect(leftoverVerdict(undefined)).toBe('unknown');
     expect(leftoverVerdict({})).toBe('unknown');
