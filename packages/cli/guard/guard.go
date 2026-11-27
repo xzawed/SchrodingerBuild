@@ -70,8 +70,15 @@ func run(args []string, stdin io.Reader, stderr io.Writer, signals <-chan os.Sig
 		case err := <-childDone:
 			return exitCode(err, stderr)
 		case reason := <-stops:
+			// The command's own exit, if it is already queued, wins over a stop that raced it.
+			if code, done := exited(childDone, stderr); done {
+				return code
+			}
 			return stop(reason, child.Process.Pid, *grace, childDone, stderr)
 		case <-signals:
+			if code, done := exited(childDone, stderr); done {
+				return code
+			}
 			return stop("signal", child.Process.Pid, *grace, childDone, stderr)
 		case <-pings:
 			timer.Reset(*deadline)
@@ -107,6 +114,16 @@ func readCommands(stdin io.Reader, pings chan<- struct{}, stops chan<- string) {
 	offer(stops, "eof")
 }
 
+// exited reports the command's exit code when its exit is already queued, without waiting.
+func exited(childDone <-chan error, stderr io.Writer) (int, bool) {
+	select {
+	case err := <-childDone:
+		return exitCode(err, stderr), true
+	default:
+		return 0, false
+	}
+}
+
 func offer(stops chan<- string, reason string) {
 	select {
 	case stops <- reason:
@@ -123,8 +140,13 @@ func stop(reason string, pid int, grace time.Duration, childDone <-chan error, s
 	select {
 	case <-childDone:
 	case <-graceTimer.C:
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		<-childDone
+		// Do not signal a group whose leader was reaped in the same instant: its id may be reused.
+		select {
+		case <-childDone:
+		default:
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			<-childDone
+		}
 	}
 	return stopExitCode
 }
