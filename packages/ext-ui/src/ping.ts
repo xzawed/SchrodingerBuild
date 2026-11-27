@@ -1,5 +1,11 @@
 export type PingVerdict = 'ok' | 'lost' | 'wait';
 
+/** How often the container window pings the workspace extension, and how long it waits for each answer. */
+export const PING_MS = 30_000;
+export const PING_TIMEOUT_MS = 20_000;
+/** Unanswered pings in a row that end the session as workspace_lost. */
+export const PING_FAILURES_BEFORE_LOST = 3;
+
 const isHeaderVersion = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 0xffffffff;
 
 /**
@@ -14,4 +20,20 @@ export function judgePing(result: unknown, startInFlight: boolean): { verdict: P
   if (startInFlight) return { verdict: 'wait', pendingVersions: [] };
   const pending = Array.isArray(r.pendingVersions) ? r.pendingVersions.filter(isHeaderVersion) : [];
   return { verdict: 'ok', pendingVersions: pending };
+}
+
+/**
+ * Counts unanswered pings in a row: 'ok' resets the count and 'wait' keeps it. A 'lost' verdict adds
+ * one and ends the session at PING_FAILURES_BEFORE_LOST, or at once when the workspace did answer
+ * (its engine stopped, or the answer is malformed): waiting does not bring that back.
+ */
+export function countPingFailure(
+  failures: number,
+  verdict: PingVerdict,
+  answered: boolean,
+): { failures: number; lost: boolean } {
+  if (verdict === 'ok') return { failures: 0, lost: false };
+  if (verdict === 'wait') return { failures, lost: false };
+  const next = failures + 1;
+  return { failures: next, lost: answered || next >= PING_FAILURES_BEFORE_LOST };
 }

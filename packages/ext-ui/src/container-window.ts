@@ -36,7 +36,7 @@ import {
   versionsToFetch,
 } from './keys.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
-import { judgePing } from './ping.js';
+import { PING_FAILURES_BEFORE_LOST, PING_MS, PING_TIMEOUT_MS, countPingFailure, judgePing } from './ping.js';
 import { BUTTONS } from './prompt-ids.js';
 import {
   importDoneText,
@@ -55,8 +55,6 @@ import { statusText } from './status.js';
 /** Version of the bundled sbuild-workspace VSIX, set by esbuild.mjs. */
 declare const __SBUILD_WS_VERSION__: string;
 
-const PING_MS = 30_000;
-const PING_TIMEOUT_MS = 20_000;
 const STATUS_REFRESH_MS = 15_000;
 const COMMAND_WAIT_MS = 30_000;
 /** Shorter wait when getExtension does not see the workspace extension at all (it may not see remote ones). */
@@ -170,6 +168,7 @@ export class ContainerWindow {
   private activeVersion = 0;
   private rotation: Promise<void> | undefined;
   private pinging = false;
+  private pingFailures = 0;
   private connected = true;
   private failingForSec = 0;
   private rekeyRequired = false;
@@ -980,8 +979,14 @@ export class ContainerWindow {
       }
       if (this.ending !== undefined) return;
       const { verdict, pendingVersions: pending } = judgePing(result, sentDuringStart || this.startInFlight);
-      if (verdict === 'lost') {
+      const counted = countPingFailure(this.pingFailures, verdict, result !== undefined);
+      this.pingFailures = counted.failures;
+      if (counted.lost) {
         await this.end('workspace_lost');
+        return;
+      }
+      if (verdict === 'lost') {
+        this.ctx.log(`WS.ping failed (${counted.failures}/${PING_FAILURES_BEFORE_LOST})`);
         return;
       }
       if (pending.length === 0) return;
