@@ -913,7 +913,22 @@ export class SyncEngine {
       this.report({ code: 'UNSUPPORTED_ENTRY', plainRel });
       return;
     }
-    const ignored = this.rules.isIgnored(plainRel, isDir) || (!isDir && this.draftCopyIgnored(plainRel));
+    let ignored = this.rules.isIgnored(plainRel, isDir) || (!isDir && this.draftCopyIgnored(plainRel));
+    // A walk compared each folder's .gitignore once on the way in. One saved since then, whose event has
+    // not run or was lost, must still keep a new file out of the repo: compare again before a file the
+    // sync does not track yet is written. Tracked files sync whatever the rules say, so they skip this.
+    if (
+      walked &&
+      !isDir &&
+      !forced &&
+      !ignored &&
+      !this.state.has(plainRel) &&
+      lastSegment(plainRel) !== GITIGNORE &&
+      (await this.rulesOutdated(plainRel))
+    ) {
+      await this.reloadRulesSafe();
+      ignored = this.rules.isIgnored(plainRel, false) || this.draftCopyIgnored(plainRel);
+    }
     if (!forced && ignored && !(await this.isTracked(plainRel, isDir))) {
       if (isDir) this.ignoredDirs.add(plainRel);
       return this.updateVault(plainRel);

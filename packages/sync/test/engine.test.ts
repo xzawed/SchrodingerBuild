@@ -601,6 +601,31 @@ test('a parent .gitignore saved during a walk applies to the rest of the walk', 
   expect(issues).toEqual([]);
 });
 
+test('a .gitignore saved with no watcher event during a walk still keeps a new file out of the repo', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putPlain(pair.ws, 'proj/main.go', 'package main\n');
+  let armed = false;
+  const envAbs = join(pair.ws, 'proj', '.env');
+  const ffs = faultyFs([{ method: 'lstat', match: (p) => armed && p === envAbs, times: 1, hold: true }]);
+  const { engine, issues } = startEngine(pair, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+  await engine.fullRescan();
+  // Created just before the rescan; its own event has not run, so the walk meets it untracked.
+  await putPlain(pair.ws, 'proj/.env', 'SECRET=1\n');
+
+  armed = true;
+  const rescan = engine.fullRescan();
+  // The walk has compared proj's rules on the way in and is about to judge proj/.env.
+  await ffs.held;
+  await putPlain(pair.ws, 'proj/.gitignore', '.env\n');
+  ffs.release();
+  await rescan;
+
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'proj/.env')))).toBe(false);
+  expect(issues).toEqual([]);
+});
+
 test('a new folder that brings its own .gitignore keeps the files it ignores out of the repo', async () => {
   fakeTimers();
   const pair = await tmpPair();
