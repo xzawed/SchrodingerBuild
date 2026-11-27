@@ -374,4 +374,30 @@ describe('SessionMonitor', () => {
     await m.clock.advance(1);
     expect(m.ends).toEqual([{ reason: 'unreachable', code: undefined, at: 301_000 }]);
   });
+
+  test('a custom classifier ends the session as revoked on INVALID_TOKEN', async () => {
+    const clock = new FakeClock();
+    let failWith: string | undefined;
+    const live = { expiresAt: '2026-11-28T08:00:00.000Z', expiresInSec: 86_400 };
+    const monitor = new SessionMonitor<{ expiresAt: string; expiresInSec: number }>({
+      heartbeat: async () => {
+        if (failWith !== undefined) throw new ApiError('me', 401, failWith);
+        return live;
+      },
+      clock,
+      classify: (code) => (code === 'INVALID_TOKEN' ? 'revoked' : undefined),
+    });
+    const ends: { reason: EndReason; code?: string }[] = [];
+    monitor.onEnd((reason, code) => ends.push({ reason, code }));
+    monitor.start(live);
+
+    // A code the custom classifier does not know is a failed heartbeat, not an end.
+    failWith = 'EDIT_SESSION_REVOKED';
+    await clock.advance(30_000);
+    expect(ends).toEqual([]);
+    failWith = 'INVALID_TOKEN';
+    await clock.advance(30_000);
+
+    expect(ends).toEqual([{ reason: 'revoked', code: 'INVALID_TOKEN' }]);
+  });
 });

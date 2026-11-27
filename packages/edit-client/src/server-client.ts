@@ -48,6 +48,29 @@ export interface RekeyLease {
   activeVersion: number;
 }
 
+export interface LoginTokens {
+  accessToken: string;
+  accessExpiresAt: string;
+  refreshToken: string;
+  refreshExpiresAt: string;
+}
+
+/** What a build token unlocks (M3-A): 'run' redeems to artifact keys only, never a data key. */
+export type BuildTokenPurpose = 'build' | 'run';
+
+export interface KeyVersion {
+  version: number;
+  key: Buffer;
+  status: 'active' | 'readonly';
+}
+
+export type RedeemedBuildToken =
+  | { purpose: 'build'; projectId: string; nameKey: Buffer; keys: KeyVersion[] }
+  | { purpose: 'run'; projectId: string; artifactKeys: KeyVersion[] };
+
+/** The x-schrodinger-client label the server records in the audit log. */
+export type ClientLabel = 'extension' | 'cli' | 'container';
+
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const KEY_BYTES = 32;
@@ -76,11 +99,13 @@ export class ServerClient {
   readonly baseUrl: string;
   readonly #timeoutMs: number;
   readonly #fetch: typeof fetch;
+  readonly #client: ClientLabel;
 
-  constructor(baseUrl: string, opts: { timeoutMs?: number; fetch?: typeof fetch } = {}) {
+  constructor(baseUrl: string, opts: { timeoutMs?: number; fetch?: typeof fetch; client?: ClientLabel } = {}) {
     this.baseUrl = ServerClient.normalizeBaseUrl(baseUrl);
     this.#timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.#fetch = opts.fetch ?? fetch;
+    this.#client = opts.client ?? 'extension';
   }
 
   static normalizeBaseUrl(input: string): string {
@@ -97,15 +122,59 @@ export class ServerClient {
     return `${url.origin}${url.pathname}`.replace(/\/+$/, '');
   }
 
-  async login(email: string, password: string, totp: string): Promise<{ accessToken: string; refreshToken: string }> {
+  async login(email: string, password: string, totp: string): Promise<LoginTokens> {
     const { body, bad } = await this.#request({
       name: 'login',
       method: 'POST',
       path: '/auth/login',
       body: { email, password, totp },
     });
-    if (!isString(body.accessToken) || !isString(body.refreshToken)) throw bad();
-    return { accessToken: body.accessToken, refreshToken: body.refreshToken };
+    return decodeLoginTokens(body, bad);
+  }
+
+  /** Rotates the refresh token. The family's expiry stays the one login set. */
+  async refresh(refreshToken: string): Promise<LoginTokens> {
+    const { body, bad } = await this.#request({ name: 'refresh', method: 'POST', path: '/auth/refresh', body: { refreshToken } });
+    return decodeLoginTokens(body, bad);
+  }
+
+  /** The reply also carries the email; it is dropped so it is never held or logged. */
+  async me(accessToken: string): Promise<{ id: string; role: string }> {
+    const { body, bad } = await this.#request({ name: 'me', method: 'GET', path: '/me', bearer: accessToken });
+    if (!isString(body.id) || !isString(body.role)) throw bad();
+    return { id: body.id, role: body.role };
+  }
+
+  async issueBuildToken(
+    accessToken: string,
+    projectId: string,
+    purpose: BuildTokenPurpose,
+  ): Promise<{ token: string; expiresAt: string }> {
+    const { body, bad } = await this.#request({
+      name: 'issueBuildToken',
+      method: 'POST',
+      path: `/projects/${encodeURIComponent(projectId)}/build-tokens`,
+      bearer: accessToken,
+      body: { purpose },
+    });
+    if (!isString(body.token) || !isString(body.expiresAt)) throw bad();
+    return { token: body.token, expiresAt: body.expiresAt };
+  }
+
+  async redeemBuildToken(token: string): Promise<RedeemedBuildToken> {
+    const { body, bad } = await this.#request({ name: 'redeemBuildToken', method: 'POST', path: '/build-tokens/redeem', body: { token } });
+    if (!isString(body.projectId)) throw bad();
+    if (body.purpose === 'run') {
+      return { purpose: 'run', projectId: body.projectId, artifactKeys: decodeKeyVersions(body.artifactKeys, bad) };
+    }
+    if (body.purpose !== 'build') throw bad();
+    const keys = decodeKeyVersions(body.keys, bad);
+    try {
+      return { purpose: 'build', projectId: body.projectId, nameKey: decodeKey(body.nameKey, bad), keys };
+    } catch (err) {
+      for (const k of keys) k.key.fill(0);
+      throw err;
+    }
   }
 
   async logout(refreshToken: string): Promise<void> {
@@ -198,7 +267,7 @@ export class ServerClient {
   }
 
   async #request(spec: RequestSpec): Promise<Reply> {
-    const headers: Record<string, string> = { 'x-schrodinger-client': 'extension' };
+    const headers: Record<string, string> = { 'x-schrodinger-client': this.#client };
     if (spec.bearer !== undefined) headers.authorization = `Bearer ${spec.bearer}`;
     // Fastify rejects an empty body sent as application/json, so the header goes only with a body.
     if (spec.body !== undefined) headers['content-type'] = 'application/json';
@@ -251,6 +320,32 @@ function decodeKey(value: unknown, bad: () => ApiError): Buffer {
     throw bad();
   }
   return key;
+}
+
+function decodeLoginTokens(body: Json, bad: () => ApiError): LoginTokens {
+  const { accessToken, accessExpiresAt, refreshToken, refreshExpiresAt } = body;
+  if (!isString(accessToken) || !isString(accessExpiresAt) || !isString(refreshToken) || !isString(refreshExpiresAt)) {
+    throw bad();
+  }
+  return { accessToken, accessExpiresAt, refreshToken, refreshExpiresAt };
+}
+
+/** A non-empty list of { version, key, status }; on any bad entry the keys decoded so far are zeroed. */
+function decodeKeyVersions(value: unknown, bad: () => ApiError): KeyVersion[] {
+  if (!Array.isArray(value) || value.length === 0) throw bad();
+  const out: KeyVersion[] = [];
+  try {
+    for (const entry of value) {
+      if (!isObject(entry) || !isCount(entry.version) || (entry.status !== 'active' && entry.status !== 'readonly')) {
+        throw bad();
+      }
+      out.push({ version: entry.version, key: decodeKey(entry.key, bad), status: entry.status });
+    }
+    return out;
+  } catch (err) {
+    for (const k of out) k.key.fill(0);
+    throw err;
+  }
 }
 
 function decodeKeySet(body: Json, bad: () => ApiError): { dek: { version: number; key: Buffer }; nameKey: Buffer } {
