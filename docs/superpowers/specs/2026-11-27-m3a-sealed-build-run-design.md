@@ -66,6 +66,7 @@ M2까지로 저장소가 유출돼도 코드가 드러나지 않게 됐다. M3-A
 - 동시성은 기존 잠금만 쓰고 새 advisory lock 키를 만들지 않는다(M1.1·M2 계획의 Global Constraints).
 - Docker 자원은 이름 접두사 `sbuild-`와 라벨 `io.sbuild`·`io.sbuild.project`로 주인을 적는다. 지울 때는 라벨로 좁힌다(M2 `docs/extension.md`의 컨테이너 표와 같다).
 - 주 환경은 Windows + Docker Desktop(WSL2)이다. tmpfs는 Docker 가상 머신의 메모리이고, 이 PC는 메모리가 빠듯하다.
+- 지원하는 Docker는 Docker Desktop과 Linux의 일반(rootful) Docker Engine이다. rootless, userns-remap, SELinux 강제 모드의 바인드 라벨은 M3-A 밖이다.
 - 런타임 하한은 루트 `package.json`의 `engines`를 따른다.
 
 ## 4. 접근
@@ -164,7 +165,7 @@ build:
   artifacts:                        # 소스 루트 기준 glob. 일반 파일만 맞는다
     - target/release/hello
   caches:                           # 디스크 볼륨으로 남는다. 내려받은 의존성만 둔다
-    - /usr/local/cargo/registry
+    - /cache/cargo                  # 빌드 Dockerfile에 ENV CARGO_HOME=/cache/cargo
   writable: []                      # 더할 tmpfs 경로. /tmp와 /root는 기본이다
   network: true                     # false면 --network none
   memory: 4g                        # 소스 tmpfs 볼륨 상한
@@ -177,13 +178,25 @@ run:
 ```
 
 - 파일 전체 규칙(64KiB 이하, YAML 별칭과 중복 키는 오류)은 M2와 같다(`docs/extension.md` "`schrodinger.yml`").
-- `build`·`run` 안의 모르는 키는 오류다. **[설계자 판단]** M2는 모르는 키를 무시하지만, 여기서는 `netwrok: false` 같은 오타가 보안 설정을 조용히 꺼 버리면 안 되기 때문이다.
+- `build`·`run` 안의 모르는 키는 CLI에서 오류다. **[설계자 판단]** M2는 모르는 키를 무시하지만, 여기서는 `netwrok: false` 같은 오타가 보안 설정을 조용히 꺼 버리면 안 되기 때문이다.
+- 검사는 두 층이다. **[설계자 판단]**
+  - 편집기(M2)의 파서는 `build`·`run`을 통째로 건너뛴다. 모르는 키로 세지 않고, 그 안의 오류로 파일을 틀렸다고 하지도 않는다.
+  - 엄격한 검사는 CLI만 한다.
+  - 빌드 설정의 오타 하나로 편집기가 `devImage`를 버리고 기본 이미지로 열리면 안 되기 때문이다(`docs/extension.md`: 틀린 파일이면 기본 설정으로 시작한다).
 - 경로 규칙:
   - `dockerfile`과 `artifacts`는 저장소 루트 기준 상대 경로이고 `normalizeRelPath`를 거친다.
   - `caches`와 `writable`은 절대 경로다. `/work`, `/app`과 그 아래는 거부한다.
 - `command`는 문자열 배열이다. 셸을 거치지 않으므로, 셸이 필요하면 `[sh, -c, …]`로 쓴다.
 - `run`은 M3-A에서 필수다. **[설계자 판단]** M3-A에는 봉인 파일을 풀어 쓰는 다른 길이 없다. 호스트로 푸는 명령은 반목표 A1이라 만들지 않는다.
-- M2 작업 공간 확장의 파서가 `build`·`run`을 모르는 키로 세어 알리지 않게 한다. 이 파서는 `ext-protocol`에 있으므로 `sbuild-workspace` 버전을 올린다(AGENTS.md).
+- `artifacts` glob 문법 **[설계자 판단]**:
+  - 경로 조각 단위로 맞춘다. `*`는 한 조각 안의 0자 이상이고 `/`를 넘지 않는다. `?`는 한 글자다. 조각 전체가 `**`이면 0개 이상의 조각이다.
+  - 대소문자를 구분하고, `.`으로 시작하는 이름도 맞는다.
+  - glob 문자가 없는 패턴은 그 경로 하나다. 그 경로가 폴더면 그 아래 일반 파일 전체다.
+  - 패턴 하나가 아무것도 맞추지 못하면 오류다. 오타로 결과물이 조용히 빠지는 것을 막는다.
+- 빌드 도구가 이미지 루트에 쓰는 곳은 빌드 Dockerfile의 `ENV`로 캐시 경로나 tmpfs(`/tmp`, `/root`)로 옮긴다.
+  - 예: Rust는 `CARGO_HOME` 전체(잠금 파일 `.package-cache`도 여기에 쓴다), Go는 `GOMODCACHE`(기본 `/go/pkg/mod`).
+  - 이미지의 실행 파일이 든 폴더(예: `/usr/local/cargo/bin`)를 캐시로 덮지 않는다. 첫 마운트 때 이미지 내용이 볼륨에 복사돼 낡는다.
+  - 세 예제의 정확한 설정은 S3에서 정한다.
 - 봉인에 쓰는 `artifacts`와 `run`은 빌드 컨테이너가 돌기 **전에** 읽은 값이다. 빌드가 소스 안의 `schrodinger.yml`을 바꿔도 따르지 않는다. 빌드 단계가 결과물 목록을 늘려 소스를 봉인 파일에 넣는 것을 막으려는 것이다(G4).
 
 ### 5.3 봉인 파일 형식 v1 **[설계자 판단]**
@@ -224,7 +237,7 @@ run:
 {
   "v": 1,
   "createdAt": "2026-11-27T12:00:00Z",
-  "source": { "commit": "<클론의 HEAD>", "dirty": false },
+  "source": { "commit": "<클론의 HEAD>", "dirty": false, "buildImage": "sha256:…" },
   "files": [{ "path": "target/release/hello", "mode": 493, "size": 1048576 }],
   "run": { "dockerfile": "…", "command": ["…"], "ports": [8080], "env": {}, "writable": [] }
 }
@@ -248,11 +261,12 @@ run:
 - **마이그레이션 `008_build_token_purpose.sql`:**
   - `build_tokens`에 `purpose text NOT NULL DEFAULT 'build' CHECK (purpose IN ('build', 'run'))`를 더한다.
 - **`POST /projects/:id/build-tokens`:**
-  - 바디 `{ "purpose": "build" | "run" }`는 선택이다. 없거나 빈 바디면 `build`이고, 다른 필드는 거부한다.
+  - 바디 `{ "purpose": "build" | "run" }`는 선택이다. 다른 필드는 거부한다.
+  - 바디 없이(`Content-Type` 없이) 보낸 지금의 호출과 `{}`는 `build`다. `Content-Type: application/json`에 빈 바디는 지금처럼 `400 BAD_REQUEST`다(`docs/server.md` "공통 HTTP"). CLI는 늘 `purpose`를 적어 보낸다.
   - 응답은 그대로다. 감사 `build_token.issue`의 detail에 `{ purpose }`를 더한다.
 - **`POST /build-tokens/redeem`:**
   - `build`: 지금 응답에 `purpose: "build"`만 더한다. `{ projectId, purpose, nameKey, keys }`.
-  - `run`: `{ projectId, purpose: "run", artifactKeys: [{ version, key, status }] }`. `key`는 그 판 DEK에서 파생한 결과물 키(5.3)다. DEK와 이름 키는 없다.
+  - `run`: `{ projectId, purpose: "run", artifactKeys: [{ version, key, status }] }`. `key`는 그 판 DEK에서 파생한 결과물 키(5.3)이고, 기존 `key`처럼 32바이트의 base64다. DEK와 이름 키는 없다.
   - 감사 detail은 `build`면 `{ purpose, versions, nameKey: true }`, `run`이면 `{ purpose, versions }`다. 키 바이트는 넣지 않는다.
   - 거부 판단은 용도와 무관하게 지금과 같다: 쓴 토큰, 만료, 비활성, 세션 폐기(#77), 멤버 아님. 잠금 순서도 같다. 응답에는 `cache-control: no-store`를 붙인다.
 - **계약 시험:** `edit-client`와의 계약 시험(`packages/server/test/edit-client-contract.test.ts`)이 두 용도를 모두 실제 서버로 시험한다.
@@ -261,7 +275,11 @@ run:
 ### 5.5 도우미 컨테이너
 
 - **이미지:** `sbuild-helper:<CLI 버전>`. 태그가 없을 때 CLI가 패키지에 든 Dockerfile과 번들 JS 하나로 빌드한다. M2 개발 이미지와 같은 방식이다.
-  - 베이스는 Node(`engines`)다. **[설계자 판단]** `/app`의 파일은 앱의 사용자와 무관하게 읽을 수 있어야 하므로, 컨테이너 안 root로 돌고 능력은 모두 뺀다(5.8). 그래서 tmpfs 볼륨의 파일 소유가 단순해진다.
+  - 베이스는 Node(`engines`)다.
+  - **[설계자 판단]** 컨테이너 안 root로 돌고, 능력은 `DAC_OVERRIDE` 하나만 남긴다(5.8).
+    - Linux의 Docker Engine에서는 바인드한 클론과 출력 폴더가 호스트 사용자 소유다. 능력이 없는 root는 그 출력 폴더에 쓰지 못하고, 권한이 좁은 파일을 읽지 못한다.
+    - 도우미는 네트워크가 없고, 붙인 것만 본다.
+    - tmpfs 볼륨에 푸는 파일은 root 소유에 `0644`나 `0755`다. 그래서 앱이 어떤 사용자로 돌든 읽을 수 있다.
 - **입출력:** 모두 표준입출력이다.
   - 처음에 키 틀이 들어온다. 키는 문자열로 바꾸지 않고 바이트로 넘긴다.
     - build 모드: 프로젝트 ID, active 판, 읽을 수 있는 DEK들, 이름 키, 봉인 설정(`artifacts`, `run`, `source`).
@@ -276,7 +294,7 @@ run:
   2. active 판의 결과물 키를 파생한 뒤 DEK와 이름 키를 바로 지운다. 빌드 동안에는 결과물 키만 메모리에 있다.
   3. `seal`을 받으면:
      - `/work/src`에서 `artifacts`에 맞는 일반 파일을 모은다. 심볼릭 링크는 오류이고, 0개도 오류다.
-     - `/sealed/<이름>.partial`에 쓴 뒤 이름을 바꾼다.
+     - `/sealed/<이름>.partial`에 쓴 뒤 이름을 바꾼다. Windows 출력 폴더에서는 Docker 파일 공유가 파일을 잡고 있는 동안 이름 바꾸기가 거부된다. 그래서 동기화 엔진처럼 다시 시도한다(`docs/extension.md`). 끝내 실패하면 `.partial`을 지우고 실패한다.
      - 결과물 키를 지우고 끝난다.
 - **unseal 모드:**
   1. 헤더의 프로젝트가 키 틀과 같은지 본다.
@@ -299,6 +317,8 @@ run:
    - 키 틀과 봉인 설정을 넘기고, CLI는 자기 키 사본을 바로 지운다.
    - 이 단계는 오래 걸리는 단계(이미지 빌드, 빌드 실행)보다 앞에 둔다.
 7. **빌드 환경 이미지:** 태그 `sbuild-env-…:<Dockerfile 해시>`가 없으면 `docker build -`(표준입력 Dockerfile, 빈 컨텍스트)로 만든다. 도우미가 푸는 동안 해도 된다.
+   - 태그가 있으면 다시 만들지 않는다. 그래서 베이스를 `@sha256:` 다이제스트로 고정하지 않으면 같은 Dockerfile도 기계마다 다른 베이스로 빌드된다. 문서에 고정을 권하고, 다시 만드는 옵션을 둔다. **[구현자 재량]** 옵션 이름
+   - 쓴 이미지 ID를 봉인 목록의 `source.buildImage`에 적는다.
 8. 도우미의 `ready`를 기다린다.
 9. **빌드 컨테이너 실행:**
    - `/work`를 붙이고 작업 폴더는 `/work/src`다. 로그는 화면에 그대로 보인다.
@@ -307,7 +327,7 @@ run:
 11. `sealed`를 받으면 봉인 파일 경로, 파일 수, 바이트 수를 출력한다.
 12. 볼륨을 지운다. 종료 코드는 빌드의 결과다.
 
-출력 폴더는 클론 밖이어야 한다. 클론 안에 두면 호스트 감시가 암호문이 아닌 파일을 보고, 실수로 커밋되기도 한다. 파일 이름은 `<UTC 시각>-<봉인 ID 앞 8자>.sbx`로, 소스에서 나온 것이 없다(A5).
+출력 폴더는 클론 밖이어야 한다. 클론 안에 두면 호스트 감시가 암호문이 아닌 파일을 보고, 실수로 커밋되기도 한다. 파일 이름은 `<UTC 시각 YYYYMMDDTHHMMSSZ>-<봉인 ID 앞 8자, 16진>.sbx`다. Windows가 거부하는 `:`가 없고, 소스에서 나온 것도 없다(A5).
 
 ### 5.7 `sbuild run` 순서
 
@@ -325,24 +345,31 @@ run:
    - 앱 로그를 화면에 보이고, 앱이 끝나면 볼륨을 지운다. 종료 코드는 앱의 것이다.
    - Ctrl+C를 누르면 앱을 멈추고 정리한다.
    - `--detach`를 주면 CLI만 끝나고 앱은 계속 돈다.
-8. 실행할 때 포트, 환경 변수, 인자를 덮어쓸 수 있다. 앱의 비밀(DB 비밀번호 등)은 봉인 파일이 아니라 이때 넘긴다. **[구현자 재량]** 옵션 이름과 형식
+8. 실행할 때 포트, 환경 변수, 인자를 덮어쓸 수 있다. 앱이 쓸 사용자 Docker 네트워크와 데이터 볼륨도 붙일 수 있다. **[구현자 재량]** 옵션 이름과 형식
+   - 데이터 볼륨은 `/app`, `/work`와 그 아래에 붙일 수 없다.
+   - 앱의 비밀(DB 비밀번호 등)은 M3-A가 다루지 않는다(L13). `run.env`는 봉인 파일 안에 들어가므로 비밀이 아닌 값만 둔다.
 
 ### 5.8 컨테이너 규칙
 
 | | 도우미 | 빌드 | 앱 |
 |---|---|---|---|
 | 루트 파일 시스템 | `--read-only` | `--read-only` | `--read-only` |
-| 권한 | `--cap-drop ALL`, `--security-opt no-new-privileges` | 같음 | 같음 |
+| 권한 | `--cap-drop ALL --cap-add DAC_OVERRIDE`, `--security-opt no-new-privileges` | `--cap-drop ALL`, `--security-opt no-new-privileges` | 빌드와 같음 |
 | 네트워크 | `none` | 기본. `build.network: false`면 `none` | 기본. 포트는 `127.0.0.1` |
 | tmpfs | `/tmp` | `/tmp`, `/root`, `build.writable` | `/tmp`, `/root`, `run.writable` |
 | 볼륨 | `/work` 또는 `/app`(읽기·쓰기) | `/work`(읽기·쓰기), 캐시 볼륨 | `/app`(읽기 전용) |
 | 바인드 | `/cipher`(읽기 전용)와 `/sealed`, 또는 봉인 파일(읽기 전용) | 없음 | 없음 |
+| 로그 | `--log-driver none` | 같음 | 같음 |
 | 그 밖 | `--rm`, `-i` | `--rm` | `--rm` |
 
 - 이름과 라벨:
   - 컨테이너와 볼륨은 이름이 `sbuild-`로 시작한다.
   - 라벨은 `io.sbuild=1`, `io.sbuild.project=<id>`, `io.sbuild.kind=build|run|cache`다. 도우미·빌드·앱 컨테이너에는 작업 ID 라벨도 붙인다.
 - 캐시 볼륨 이름은 프로젝트와 경로의 해시로 정한다. 그래서 같은 프로젝트의 다음 빌드가 같은 볼륨을 다시 쓴다.
+- 로그 드라이버가 `none`인 까닭:
+  - Docker의 기본 `json-file`은 컨테이너 출력을 Docker 디스크에 파일로 남긴다. 컴파일 오류와 스택 추적에는 소스 줄이 들어 있다. 1단계 7.2는 "로그 파일로 저장하지 않음"이다.
+  - 붙어 있는(attach) 출력은 드라이버와 무관하게 화면에 나온다. 대신 `docker logs`로는 볼 수 없다.
+- 바인드는 모두 `--mount type=bind`로 한다. `-v`와 달리 원본이 없으면 폴더를 만들지 않고 실패한다. 도우미는 봉인 파일이 일반 파일인지 확인한다.
 - 루트를 읽기 전용으로 하는 까닭: 빌드나 앱이 소스 폴더 밖(예: `/var/…`)에 쓰면 그 파생물이 Docker 디스크의 쓰기 층에 남는다(A1). 그렇게 쓰려고 하면 EROFS로 바로 실패하고, 사용자가 `writable`이나 `caches`로 고친다.
 - 인자는 컨테이너 종류마다 함수 하나로만 만든다. 필수 플래그가 있고 인자·환경 변수·라벨에 키와 토큰이 없다는 것을 시험으로 고정한다. M2의 `runArgs` 규칙과 같은 까닭이다.
 - 빌드 환경 이미지와 실행 환경 이미지:
@@ -359,7 +386,11 @@ run:
 - **CLI가 비정상 종료되면:**
   - 도우미는 표준입력 EOF로 키를 지우고 끝난다.
   - 빌드 컨테이너는 빌드가 끝날 때까지 돌고, 앱은 계속 돈다.
-- **시작할 때 정리:** 이 프로젝트 라벨의 sbuild 볼륨 중 아무 컨테이너도 붙이지 않은 것을 지운다. 도우미가 없는 빌드 컨테이너(고아)는 멈춘다. 다른 CLI가 진행 중인 빌드와 실행 중인 앱은 건드리지 않는다.
+- **시작할 때 정리:**
+  - 볼륨에는 만든 시각 라벨(`io.sbuild.created`)을 붙인다.
+  - 이 프로젝트 라벨의 sbuild 볼륨 가운데, 아무 컨테이너도 붙이지 않았고 만든 지 10분이 지난 것만 지운다. 다른 CLI가 막 만들어 아직 도우미를 붙이지 않은 볼륨을 지우지 않으려는 것이다.
+  - 도우미가 없는 빌드 컨테이너(고아)는 멈춘다.
+  - 다른 CLI가 진행 중인 빌드와 실행 중인 앱은 건드리지 않는다.
 - **평문의 수명:** tmpfs 볼륨의 평문은 그 볼륨을 붙인 컨테이너가 살아 있는 동안 있다.
   - 마지막 컨테이너가 볼륨을 떼면 Docker가 tmpfs를 내리는지는 7장 S1에서 확인한다.
   - 내리지 않으면 위의 시작할 때 정리와 문서로 보완한다.
@@ -368,7 +399,7 @@ run:
 ### 5.10 출력과 로그
 
 - CLI와 도우미는 파일에 로그를 쓰지 않는다.
-- 다음은 화면에 그대로 나온다: 빌드·앱 컨테이너의 출력, `docker build`의 출력. 1단계 7.2대로 소스 일부가 섞여도 되고, 저장하지 않는다.
+- 다음은 화면에 그대로 나온다: 빌드·앱 컨테이너의 출력, `docker build`의 출력. 1단계 7.2대로 소스 일부가 섞여도 되고, 저장하지 않는다. 컨테이너 쪽 저장은 로그 드라이버 `none`으로 막는다(5.8).
 - CLI와 도우미 자신의 메시지에 넣는 것:
   - 넣는다: 고정 문구, 개수, 코드, 사용자가 준 경로, 봉인 파일 경로.
   - 넣지 않는다: 소스 파일 이름, 설정 값, 키, 토큰, 이메일.
@@ -382,7 +413,8 @@ run:
 - **바뀌는 다른 패키지:**
   - `@sbuild/crypto`: 봉인 형식과 결과물 키 파생.
   - `@sbuild/edit-client`: 빌드 토큰 발급·교환 메서드.
-  - `@sbuild/ext-protocol`: `schrodinger.yml` 파서. 그래서 `sbuild-workspace` 버전을 올린다.
+  - `@sbuild/ext-protocol`: `schrodinger.yml` 파서.
+  - `crypto`와 `ext-protocol`의 `src`는 작업 공간 확장 번들에 들어간다. 그래서 `sbuild-workspace` 버전을 올린다(AGENTS.md, `scripts/lib/ws-bump.mjs`).
 - **도우미 이미지 태그는 CLI 버전이다.** 같은 태그가 있으면 다시 빌드하지 않으므로, 도우미에 들어가는 코드를 바꾸면 CLI 버전을 올린다. `check-ws-bump`처럼 CI로 검사한다. **[구현자 재량]** 검사 방식
 - **배포:**
   - M3-A는 `npm pack` 파일로 배포한다(`npm i -g`로 설치). **[구현자 재량]** 릴리스 자동화
@@ -392,7 +424,7 @@ run:
 
 - **예제:** 이 저장소의 `examples/rust`, `examples/go`, `examples/python`이다(1단계 7.3의 `examples/`).
   - 각 예제에 `schrodinger.yml`, 빌드·실행 Dockerfile, 작은 HTTP 서버가 있다.
-  - Python은 빌드가 의존성을 `pip install --target`으로 결과물 폴더에 넣는다. 그래서 `.py` 파일도 봉인 파일 안에만 있다(D3).
+  - Python은 빌드가 앱 소스와 의존성을 결과물 폴더에 모은다. 의존성은 `pip install --target`으로, 앱 소스는 `artifacts` glob이나 빌드 명령의 복사로 넣는다. 그래서 `.py` 파일은 봉인 파일 안에만 있다(D3). Dockerfile에 코드를 넣지 않는다(L4).
   - 소스에는 표식 자리(`__SBUILD_CANARY__`)를 두고 측정할 때 무작위 값으로 바꾼다. 표식 값은 커밋하지 않는다(`docs/operations/plaintext-locations.md`의 방식).
 - **시험 저장소(D7):**
   - GitHub 비공개 저장소 하나에 세 예제를 보호된 저장소로 올린다. 이름은 `sbuild-m3-testbed`를 제안한다. 저장소에는 암호문만 있다.
@@ -406,6 +438,7 @@ run:
     - 빌드·앱 컨테이너의 `docker diff`가 비어 있다.
     - 환경 이미지의 `docker save`에서 표식 0건이다.
     - 캐시 볼륨에서 표식 0건이다.
+    - 세 컨테이너의 로그 드라이버가 `none`이다.
   - **R5** 끝난 뒤 이 프로젝트 라벨의 sbuild 컨테이너와 tmpfs 볼륨이 0개다. 정상 종료, 빌드 실패, Ctrl+C 각각에서 본다.
   - **R6** 실행 토큰을 교환한 응답에 DEK와 이름 키가 없다. 결과물 키로 저장소 파일을 열면 `TAMPERED`다.
   - **R7** 세션을 폐기하면, 그 전에 받은 실행 토큰은 거부된다(#77).
@@ -422,7 +455,9 @@ run:
   - 크기 상한이 지켜지는가.
 - **S2 `docker build -`(표준입력 Dockerfile, 컨텍스트 없음):** `COPY`가 실패하는지, 이미지 기록에 무엇이 남는지 본다.
 - **S3 세 언어 예제:** 5.8의 플래그(`--read-only`, `--cap-drop ALL`, `no-new-privileges`)와 tmpfs, 캐시 볼륨만으로 빌드되고 실행되는지 본다.
-- **S4 Windows 경로 바인드:** 클론(읽기 전용), 출력 폴더(쓰기), 봉인 파일 하나(읽기 전용)를 붙여 본다.
+- **S4 바인드:**
+  - Windows 경로: 클론(읽기 전용), 출력 폴더(쓰기), 봉인 파일 하나(읽기 전용)를 붙여 본다.
+  - Linux: 사용자 소유 폴더를 붙여 본다. CI의 Ubuntu 러너에서 하고, S1의 Linux 쪽도 거기서 본다.
 - **결과 처리:**
   - 결과는 계획 문서 머리말에 적는다.
   - S1이나 S3이 이 설계를 바꿀 만큼 다르게 나오면 계획을 쓰기 전에 요청자에게 알린다.
@@ -453,16 +488,17 @@ run:
 | L10 | CLI가 비정상 종료되면 빌드 컨테이너는 빌드가 끝날 때까지 돈다 | 다음 `sbuild` 실행이 고아 컨테이너를 멈춘다(5.9) |
 | L11 | tmpfs는 Docker 가상 머신의 메모리를 쓴다. Rust의 `target/`처럼 큰 빌드는 그만큼 메모리가 있어야 한다 | `build.memory`. 보장 범위는 1단계 7.2의 대상 규모까지다 |
 | L12 | OTP는 한 번 쓴 시간 단계를 다시 받지 않는다. 그래서 빌드 직후 실행하면 다음 OTP를 최대 30초 기다린다 | 로그인 세션 보관(후속) |
+| L13 | 앱의 비밀과 앱이 쓰는 데이터는 이 설계가 지키는 대상이 아니다. 실행 때 넘긴 환경 변수는 Docker 컨테이너 설정에 남아 `docker inspect`로 보인다. 앱이 데이터 볼륨에 쓰는 것(스스로 남긴 로그와 스택 추적 포함)은 앱의 책임이다 | 비밀 관리는 후속(배포 자격 증명과 함께) |
 
 ## 10. 구현자 재량
 
 - 키 틀, 명령 줄, 사건 줄의 정확한 형식.
-- glob 구현(Node `fs.glob` 또는 작은 구현). 목록 크기와 파일 수의 상한.
+- 목록 크기와 파일 수의 상한.
 - 이미지, 볼륨, 컨테이너 이름의 정확한 모양. 접두사 `sbuild-`와 라벨 `io.sbuild`·`io.sbuild.project`·`io.sbuild.kind`는 고정이다.
 - 기본값: `build.memory`, 출력 폴더(클론 밖이어야 한다).
 - `run` 덮어쓰기 옵션의 이름.
 - 봉인 목록의 `run` 절을 CLI가 직접 읽을지, 도우미가 `ready`에 실어 보낼지.
-- 환경 이미지를 다시 빌드하는 옵션. 비밀번호를 가려 입력받는 방법.
+- 비밀번호를 가려 입력받는 방법.
 
 ## 11. 후속
 
