@@ -28,6 +28,7 @@ import {
 } from './container.js';
 import {
   buildDevImage,
+  containerLiveness,
   containerRunning,
   dockerAvailable,
   execScript,
@@ -66,6 +67,7 @@ import {
   parseActiveRecord,
   type ActiveRecord,
 } from './state-keys.js';
+import { leftoverVerdict } from './leftover.js';
 import { statusText } from './status.js';
 
 const PREFIX = 'SchrodingerBuild: ';
@@ -143,6 +145,21 @@ async function showPendingNotice(ctx: UiContext, root: string): Promise<void> {
   else void warn(ctx, `endNotice.${reason}`, endNotice(reason));
 }
 
+/**
+ * Whether a running container of this clone may still have a window attached: its alive file moved
+ * recently, or it is too young to have one. A container that cannot be judged counts as attached.
+ */
+async function attachedElsewhere(name: string): Promise<boolean> {
+  return leftoverVerdict(await containerLiveness(name).catch(() => undefined)) !== 'stale';
+}
+
+/** A running container of this clone that another window may be attached to. Judged now, not earlier. */
+async function inUseElsewhere(name: string): Promise<boolean> {
+  return (await containerRunning(name).catch(() => undefined)) === true && (await attachedElsewhere(name));
+}
+
+const IN_USE = '이 클론은 다른 창에서 편집 중입니다.';
+
 async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<void> {
   const { reconnect, cleanup } = BUTTONS.leftoverContainer;
   for (const { name } of activeRecords(ctx, root)) {
@@ -152,9 +169,19 @@ async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<vo
       await forgetContainer(ctx, name);
       continue;
     }
+    if (await attachedElsewhere(name)) {
+      void info(ctx, 'containerInUse', `${IN_USE} 그 창에서 계속하세요.`);
+      continue;
+    }
     void warn(ctx, 'leftoverContainer', '편집 중이던 컨테이너가 남아 있습니다.', reconnect, cleanup).then(async (choice) => {
+      if (choice !== reconnect && choice !== cleanup) return;
+      // The notice can wait for a long time: another window may have attached since it was shown.
+      if (await inUseElsewhere(name)) {
+        void info(ctx, 'containerInUse', `${IN_USE} 그 창에서 계속하세요.`);
+        return;
+      }
       if (choice === reconnect) await openContainerWindow(name);
-      else if (choice === cleanup) await cleanupContainer(ctx, name);
+      else await cleanupContainer(ctx, name);
     });
   }
 }
@@ -456,6 +483,13 @@ async function importCodeOnce(ctx: UiContext): Promise<void> {
   await startEditingOnce(ctx, { importPath });
 }
 
+/** True (after telling the user) when this clone's container is running and another window may be attached. */
+async function cloneInUse(ctx: UiContext, name: string): Promise<boolean> {
+  if (!(await inUseElsewhere(name))) return false;
+  void error(ctx, 'cloneInUse', `${IN_USE} 그 창에서 계속하거나, 그 창에서 편집을 끝낸 뒤 다시 시도하세요.`);
+  return true;
+}
+
 async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = {}): Promise<void> {
   // 1. Protected repository
   const root = localRoot();
@@ -511,6 +545,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
     }
     await forgetContainer(ctx, name);
   }
+  // Starting would remove a container another window may be editing in.
+  if (await cloneInUse(ctx, name)) return;
   // 3. Mount paths, before any login
   const data = hostDataDirs({ projectId, cloneId, localAppData: process.env.LOCALAPPDATA, home: homedir() });
   try {
@@ -621,6 +657,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
         importPath: opts.importPath,
       });
       progress.report({ message: '컨테이너 시작' });
+      // Again: another window may have started this clone while this one logged in.
+      if (await cloneInUse(ctx, name)) return false;
       await removeCloneContainers(cloneId);
       const run = await runContainer(args);
       if (run.code !== 0) {
@@ -683,5 +721,18 @@ export async function stopEditingLocal(ctx: UiContext): Promise<void> {
     void info(ctx, 'notEditing', '편집 중이 아닙니다.');
     return;
   }
-  for (const { name } of leftovers) await cleanupContainer(ctx, name);
+  for (const { name } of leftovers) {
+    if (await inUseElsewhere(name)) {
+      const { stop } = BUTTONS.stopLiveConfirm;
+      const choice = await ctx.prompts.message(
+        'stopLiveConfirm',
+        'warn',
+        `${PREFIX}다른 창에서 편집 중인 세션을 끝냅니다. 그 창의 저장하지 않은 편집은 임시본 없이 사라집니다.`,
+        { modal: true },
+        stop,
+      );
+      if (choice !== stop) continue;
+    }
+    await cleanupContainer(ctx, name);
+  }
 }

@@ -604,6 +604,7 @@ export function parseQueue(raw: unknown): Queue {
 export const BUILTIN_DEFAULTS: Readonly<Record<ButtonPromptId, string>> = {
   detectNotice: 'later',
   leftoverContainer: 'dismiss',
+  stopLiveConfirm: 'dismiss',
   connected: 'dismiss',
   notProtected: 'dismiss',
   rekeyConfirm: 'dismiss',

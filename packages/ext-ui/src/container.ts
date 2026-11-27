@@ -201,7 +201,9 @@ export function hostDataDirs(p: { projectId: string; cloneId: string; localAppDa
  */
 export const WATCH_ENTRYPOINT = '/usr/bin/tini';
 export const WATCH_COMMAND = ['--', '/usr/local/bin/sbuild-watch'] as const;
-const ALIVE_TIMEOUT_ENV = 'SBUILD_ALIVE_TIMEOUT_SEC=290';
+/** sbuild-watch stops the container once the alive file is this old (or, without one, the container). */
+export const ALIVE_TIMEOUT_SEC = 290;
+const ALIVE_TIMEOUT_ENV = `SBUILD_ALIVE_TIMEOUT_SEC=${ALIVE_TIMEOUT_SEC}`;
 
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 
