@@ -28,8 +28,9 @@ export function leftoverVerdict(l: Liveness | undefined, detachedAgeSec?: number
   const started = l.startedAgeSec === undefined ? undefined : Math.max(0, l.startedAgeSec);
   // The closed window was on this very container (it started before the close), and nothing has
   // pinged since the close: the user's own window, not another one, so offer to reconnect at once.
-  if (detachedAgeSec !== undefined && started !== undefined && started > Math.max(0, detachedAgeSec)) {
-    if (alive === undefined || alive + DETACH_MARGIN_SEC >= Math.max(0, detachedAgeSec)) return 'stale';
+  // A close in the future means the host clock moved back: the record says nothing then.
+  if (detachedAgeSec !== undefined && detachedAgeSec >= 0 && started !== undefined && started > detachedAgeSec) {
+    if (alive === undefined || alive + DETACH_MARGIN_SEC >= detachedAgeSec) return 'stale';
   }
   if (alive !== undefined) return alive < LIVE_PING_AGE_SEC ? 'live' : 'stale';
   // No ping has touched the file yet: the watchdog gives a new container ALIVE_TIMEOUT_SEC.

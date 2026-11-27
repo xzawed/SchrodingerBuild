@@ -43,6 +43,17 @@ describe('leftoverVerdict', () => {
   test('a close recorded before this container started is about an older container', () => {
     expect(leftoverVerdict({ startedAgeSec: 5 }, 10)).toBe('live');
     expect(leftoverVerdict({ aliveAgeSec: 2, startedAgeSec: 30 }, 60)).toBe('live');
+    expect(leftoverVerdict({ startedAgeSec: 10 }, 10)).toBe('live');
+  });
+
+  test('a ping more than the margin after the close keeps the container attached', () => {
+    // Touched 8 s after a close 20 s ago: another window pinged since.
+    expect(leftoverVerdict({ aliveAgeSec: 12, startedAgeSec: 600 }, 20)).toBe('live');
+  });
+
+  test('a close time in the future (host clock moved back) is not used', () => {
+    expect(leftoverVerdict({ aliveAgeSec: 3, startedAgeSec: 600 }, -30)).toBe('live');
+    expect(leftoverVerdict({ aliveAgeSec: 200, startedAgeSec: 600 }, -30)).toBe('stale');
   });
 
   test('nothing known is unknown', () => {

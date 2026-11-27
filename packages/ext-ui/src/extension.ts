@@ -52,6 +52,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const local = remote === undefined;
   if (containerWindow !== undefined) {
     const name = containerWindow.name;
+    // A window attaching again (reload, reconnect) undoes its earlier close; it pings from now on.
+    void ctx.ext.globalState.update(detachedKey(name), undefined);
     recordDetach = () => ctx.ext.globalState.update(detachedKey(name), Date.now());
   }
 
