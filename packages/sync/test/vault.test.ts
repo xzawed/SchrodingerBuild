@@ -459,6 +459,62 @@ test('an unchanged size and mtime is not rewritten', async () => {
   expect(vaultWrites()).toBe(1);
 });
 
+test('an unchanged record is resealed with the new active key at the next rescan', async () => {
+  const { t, keys, engine } = await vaulted({ gitignore: '.env\n' });
+  await touch(engine, t, '.env', 'TOKEN=abc\n');
+  const [name] = await records(t);
+  expect(parseHeader(await fsp.readFile(join(t.ignored, name))).dekVersion).toBe(1);
+  const k2 = randomBytes(32);
+  keys.add(2, Buffer.from(k2));
+  keys.setActive(2);
+
+  await engine.fullRescan();
+
+  expect(await records(t)).toEqual([name]);
+  expect(parseHeader(await fsp.readFile(join(t.ignored, name))).dekVersion).toBe(2);
+  // dispose leaves the KeyRing alone; copy the name key anyway, the next ring owns its buffers.
+  const nameKey = Buffer.from(keys.nameKey);
+  await engine.dispose();
+  const fresh = await tmpPairSharing(t);
+  await putPlain(fresh.ws, '.gitignore', '.env\n');
+  const second = await vaulted({ t: fresh, keys: new KeyRing(nameKey, { version: 2, key: k2 }), destroyedVersions: [1] });
+  expect(second.restored).toEqual({ restored: 1, kept: 0, discarded: 0, missingVersions: [] });
+  expect(await readText(join(fresh.ws, '.env'))).toBe('TOKEN=abc\n');
+});
+
+test('a resealed record is not rewritten again', async () => {
+  const t = await tmpTriple();
+  const ffs = faultyFs();
+  const { engine, keys } = await vaulted({ t, gitignore: '.env\n', fs: ffs.fs });
+  await touch(engine, t, '.env', 'A=1\n');
+  const vaultWrites = () =>
+    ffs.calls.filter((c) => c.method === 'writeFile' && c.paths.some((p) => dirname(p) === t.ignored)).length;
+  expect(vaultWrites()).toBe(1);
+  keys.add(2, randomBytes(32));
+  keys.setActive(2);
+
+  await engine.fullRescan();
+  expect(vaultWrites()).toBe(2);
+  const [name] = await records(t);
+  expect(parseHeader(await fsp.readFile(join(t.ignored, name))).dekVersion).toBe(2);
+  await engine.fullRescan();
+  expect(vaultWrites()).toBe(2);
+});
+
+test('a record that fills the total cap is resealed, not dropped as over the limit', async () => {
+  const { t, keys, engine, skipped } = await vaulted({ gitignore: '.env\n', config: { maxTotalBytes: 4 } });
+  await touch(engine, t, '.env', 'A=1\n');
+  const [name] = await records(t);
+  keys.add(2, randomBytes(32));
+  keys.setActive(2);
+
+  await engine.fullRescan();
+
+  expect(await records(t)).toEqual([name]);
+  expect(parseHeader(await fsp.readFile(join(t.ignored, name))).dekVersion).toBe(2);
+  expect(skipped).toEqual([]);
+});
+
 test('nothing is vaulted before enableVault', async () => {
   const t = await tmpTriple();
   const keys = makeKeys();

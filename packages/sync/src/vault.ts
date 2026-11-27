@@ -294,7 +294,10 @@ export class IgnoredVault {
     const fileName = vaultFileName(keys.nameKey, rel);
     if (this.keptNames.has(fileName)) return this.skip('kept-record', rel);
     const entry = this.index.get(rel);
-    if (entry !== undefined && entry.size === st.size && entry.mtimeMs === st.mtimeMs) return;
+    // A record sealed under an older version is resealed even when the file did not change: once
+    // that version is destroyed, the next start discards the record.
+    const current = entry !== undefined && entry.version === keys.active.version;
+    if (current && entry.size === st.size && entry.mtimeMs === st.mtimeMs) return;
     const total = this.totalBytes - (entry?.size ?? 0) + st.size;
     if ((entry === undefined && this.index.size >= this.maxFiles) || total > this.maxTotalBytes) {
       await this.remove(rel);
@@ -303,7 +306,7 @@ export class IgnoredVault {
     const content = await fs.readFile(this.wsAbs(rel));
     this.host.check();
     const hash = sha256hex(content);
-    if (entry !== undefined && entry.hash === hash) {
+    if (current && entry.hash === hash) {
       this.setEntry(rel, { ...entry, size: st.size, mtimeMs: st.mtimeMs });
       return;
     }

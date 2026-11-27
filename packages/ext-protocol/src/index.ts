@@ -1,7 +1,8 @@
 /** Commands the workspace extension (in the container) exposes to the UI extension (on the host). */
 export const WS = {
   // () => string (package.json version). The UI reinstalls the workspace extension only when this differs
-  // from the bundled version, so any change to these commands needs a new sbuild-workspace version.
+  // from the bundled version. Any change to the bundled code (these commands, ext-workspace, sync, crypto,
+  // ext-protocol sources) needs a new sbuild-workspace version. CI checks it in PRs (scripts/check-ws-bump.mjs).
   version: 'sbuild.ws.version',
   scanVersions: 'sbuild.ws.scanVersions', // ({ projectId }) => number[]
   start: 'sbuild.ws.start', // (...StartArgs) => StartResult
