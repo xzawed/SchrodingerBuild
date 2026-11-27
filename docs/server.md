@@ -12,6 +12,7 @@
 루트 키 (환경 변수 또는 파일, 32바이트)
   ├ 마스터 키 (DB에 루트 키로 래핑, 서버 밖으로 나가지 않음)
   │    ├ 프로젝트 데이터 키 (DB에 마스터 키로 래핑, 멤버 API·편집 세션·빌드 토큰 교환으로만 평문 반환)
+  │    │    └ 결과물 키 (데이터 키에서 HKDF로 파생, 저장하지 않음, 실행 토큰 교환으로만 반환)
   │    └ 프로젝트 이름 키 (DB에 마스터 키로 래핑, 데이터 키를 돌려도 그대로, 편집 세션·빌드 토큰 교환으로만 평문 반환)
   ├ OTP 비밀·초대/재등록 중인 대기 OTP 비밀 (루트 키로 직접 봉인)
   └ 액세스 토큰 서명 키 (HKDF로 파생)
@@ -120,11 +121,13 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `GET` | `/projects/:id` | 같은 객체 하나. 멤버가 아니거나 프로젝트가 없으면 403 (없는 id와 비멤버를 구분하지 않음) |
 | `GET` | `/projects/:id/keys/active` | `{ version, key }` — `key`는 32바이트의 base64 |
 | `GET` | `/projects/:id/keys/:version` | `{ version, key, status }` — `status`는 `active` 또는 `readonly`. 파기된 버전은 410, 없는 버전은 404 |
-| `POST` | `/projects/:id/build-tokens` | `201 { token, expiresAt }`. 토큰은 1회용, 기본 수명 `BUILD_TOKEN_TTL_SEC` 300초 |
+| `POST` | `/projects/:id/build-tokens` | 바디는 없거나, `{}`, 또는 `{ "purpose": "build" \| "run" }`이다(다른 필드는 거부). 없거나 `{}`면 `build`다. `201 { token, expiresAt }`. 토큰은 1회용이고, 기본 수명은 `BUILD_TOKEN_TTL_SEC` 300초다. 감사 상세는 `{ purpose }`다 |
 | `POST` | `/projects/:id/rekey-complete` | 바디 `{ "version": <active 버전> }`, 성공 `204`. 편집 세션이 살아 있는 재암호화 점유를 가지고 있으면 `409 REKEY_IN_PROGRESS` |
-| `POST` | `/build-tokens/redeem` | 인증 헤더 없음. 바디 `{ "token" }`(1–256자). `{ projectId, nameKey, keys: [{ version, key, status }] }`. `nameKey`와 `key`는 32바이트의 base64다. `active`와 `readonly`만 포함하고 파기된 버전은 빠진다. 감사 상세는 `{ versions, nameKey: true }`이고 키 바이트는 넣지 않는다 |
+| `POST` | `/build-tokens/redeem` | 인증 헤더 없음. 바디 `{ "token" }`(1–256자). 응답은 토큰의 용도에 따라 다르다. 빌드 토큰은 `{ projectId, purpose: "build", nameKey, keys: [{ version, key, status }] }`, 실행 토큰은 `{ projectId, purpose: "run", artifactKeys: [{ version, key, status }] }`다. `nameKey`와 `key`는 32바이트의 base64다. `active`와 `readonly`만 포함하고 파기된 버전은 빠진다. 감사 상세는 빌드면 `{ purpose, versions, nameKey: true }`, 실행이면 `{ purpose, versions }`이고, 키 바이트는 넣지 않는다 |
 
-교환 시점에 발급자가 비활성이거나 멤버가 아니면 `401 BUILD_TOKEN_INVALID`다. 발급 뒤 그 사용자의 세션이 폐기됐어도(세션 세대가 바뀌었어도) `401 BUILD_TOKEN_INVALID`이고 감사 reason은 `sessions_revoked`다. 빌드 토큰은 발급한 액세스 토큰의 세대를 적어 두고, 교환은 users 행을 `FOR SHARE`로 잡은 뒤 지금 세대와 비교한다. 진행 중인 폐기는 기다린다. 키를 읽은 뒤에도 접근 권한과 세대를 한 번 더 보므로, 교환과 키 읽기 사이에 커밋된 폐기·비활성화·멤버 제외에도 키는 나가지 않는다(토큰은 쓴 것으로 남는다). 이미 쓴 토큰은 `BUILD_TOKEN_USED`, 만료는 `BUILD_TOKEN_EXPIRED`다.
+교환 시점에 발급자가 비활성이거나 멤버가 아니면 `401 BUILD_TOKEN_INVALID`다. 발급 뒤 그 사용자의 세션이 폐기됐어도(세션 세대가 바뀌었어도) `401 BUILD_TOKEN_INVALID`이고 감사 reason은 `sessions_revoked`다. 빌드 토큰은 발급한 액세스 토큰의 세대를 적어 두고, 교환은 users 행을 `FOR SHARE`로 잡은 뒤 지금 세대와 비교한다. 진행 중인 폐기는 기다린다. 키를 읽은 뒤에도 접근 권한과 세대를 한 번 더 보므로, 교환과 키 읽기 사이에 커밋된 폐기·비활성화·멤버 제외에도 키는 나가지 않는다(토큰은 쓴 것으로 남는다). 이미 쓴 토큰은 `BUILD_TOKEN_USED`, 만료는 `BUILD_TOKEN_EXPIRED`다. 이 거부 판단은 두 용도가 같다.
+
+실행 토큰(`purpose: "run"`)은 데이터 키와 이름 키를 돌려주지 않는다. 대신 판마다 그 데이터 키에서 파생한 결과물 키를 준다([crypto.md](crypto.md) "봉인 파일"). 결과물 키로는 봉인 파일만 열 수 있고 저장소 파일은 열 수 없다. 그래서 실행 권한이 저장소 소스를 푸는 권한이 되지 않는다(M3-A 설계 4.4).
 
 ## 편집 세션
 
