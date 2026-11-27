@@ -504,6 +504,7 @@ targets:
   - Python은 빌드가 앱 소스와 의존성을 결과물 폴더에 모은다. 의존성은 `pip install --target`으로, 앱 소스는 `artifacts` glob이나 빌드 명령의 복사로 넣는다. 그래서 `.py` 파일은 봉인 파일 안에만 있다(D3). Dockerfile에 코드를 넣지 않는다(L4).
   - **[M3-A 스파이크]** 이 PC의 Docker Desktop에서는 glibc 이미지(`python:3.12-slim`)가 `files.pythonhosted.org`를 풀지 못했다. 플래그와는 무관하다. 그래서 예제는 alpine 이미지를 쓴다(S3).
   - 소스에는 표식 자리(`__SBUILD_CANARY__`)를 두고 측정할 때 무작위 값으로 바꾼다. 표식 값은 커밋하지 않는다(`docs/operations/plaintext-locations.md`의 방식).
+  - **[M3-A 구현]** Rust 예제는 crates.io 의존성 하나(`itoa`)를 받는다. 캐시 볼륨 검사(R4)가 실제로 내려받은 것을 보게 하려는 것이다(S3의 시제품과 같다). 베이스 이미지는 `<태그>@sha256:<다이제스트>`로 고정했다. 예제 폴더는 `* text eol=lf`다(`images/`와 같다).
 - **시험 저장소(D7):**
   - `examples/`를 보호된 저장소로 만들어 GitHub 비공개 저장소 하나에 올린다. 이름은 `sbuild-m3-testbed`를 제안한다. 한 트리에 대상 셋이 있고, 저장소에는 암호문만 있다.
   - 측정은 새로 클론해서 빌드한다.
@@ -514,6 +515,7 @@ targets:
   - **R3** 호스트 검색(`secretScan`)에서 표식 0건이다. 대상은 클론, 출력 폴더, `%TEMP%`, `%LOCALAPPDATA%`다.
   - **R4** Docker 쪽 검사:
     - 빌드·앱 컨테이너의 `docker diff`에 마운트 지점 폴더 말고는 없다. **[M3-A 스파이크]** 이미지에 없는 마운트 지점은 Docker가 쓰기 층에 빈 폴더로 만든다(S3).
+      - **[M3-A 구현]** 실측에서는 둘이 더 있었다. 빌드 컨테이너의 작업 폴더 `/work/src/<dir>`(5.6)도 Docker가 볼륨 아래 쓰기 층에 빈 폴더로 만든다. `--init`은 `/sbin/docker-init`을 붙인다. 그래서 기준을 "마운트 지점, 작업 폴더, Docker 자신의 파일"로 잰다. 둘 다 내용이 없고 `--rm`으로 컨테이너와 함께 지워진다.
     - 환경 이미지의 `docker save`에서 표식 0건이다.
     - 캐시 볼륨에서 표식 0건이다.
     - 세 컨테이너의 로그 드라이버가 `none`이다.
@@ -526,6 +528,7 @@ targets:
     - 세션 폐기
     - CLI 강제 종료
     - CLI 멈춤(신호 중단)
+    - **[M3-A 구현]** 실측은 계획 Task 10대로 세션 만료와 서버 연락 두절을 더해 다섯 경로를 잰다. 기준은 경로마다 `worstCaseMs`(`packages/cli/src/timing.ts`)다.
 - **보고서:** `docs/superpowers/reports/<날짜>-m3a-e2e.md`. 측정이 끝나면 이 PC의 메모리를 회수한다(전역 규칙).
 
 ## 7. 기술 검증 (계획 전에 하는 버리는 스파이크)

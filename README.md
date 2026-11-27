@@ -17,7 +17,7 @@
 
 SchrodingerBuild encrypts every source file in a repository, regardless of language. The repository, its history, and every clone contain only ciphertext. Developers decrypt code on demand to edit it, and builds decrypt it inside short-lived containers with a one-time token. Without a valid key, the code stays encrypted.
 
-> **Status: early development.** The cryptography library, the authentication server, and the editor extension work today. Build the extension from this repository. Publishing a GitHub release uploads the VSIX. The command-line tool and the encrypted build containers are not available yet. See [Roadmap](#roadmap) and the [editor extension guide](docs/extension.md).
+> **Status: early development.** The cryptography library, the authentication server, the editor extension, and the `sbuild` command (sealed builds and protected runs) work today. Build the extension and the command from this repository. Publishing a GitHub release uploads the VSIX. See [Roadmap](#roadmap), the [editor extension guide](docs/extension.md), and the [CLI guide](docs/cli.md).
 
 ## Contents
 
@@ -50,7 +50,9 @@ Source code leaks in ordinary ways: a repository is copied, a backup is exposed,
 | Authentication and key server (login with TOTP, projects and members, key rotation, account recovery, audit log) | Done |
 | Self-hosted deployment with Docker Compose | Done |
 | Editor integration (Cursor first, VS Code compatible): edit in a container, encrypt on save, encrypted file names | Done |
-| Run, test, and debug inside containers; encrypted builds | Planned |
+| Sealed builds and protected runs from the command line (`sbuild build`, `sbuild run`): plaintext only in tmpfs volumes, build output sealed with its own key | Done |
+| Run, test, and debug inside the editor's container | Planned |
+| Deploy credentials for unattended runs that can open build output but not source | Planned |
 | Readable Git diff and merge for encrypted files | Planned |
 | More languages (C#, Java, C/C++) | Planned |
 
@@ -128,7 +130,8 @@ The server does not load `.env` by itself; pass it with Node.js `--env-file`.
 
 - [Overall design](docs/superpowers/specs/2026-10-26-schrodinger-build-design.md): goals, threat model, key hierarchy, file format
 - [Editor integration design](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md) and [editor extension guide](docs/extension.md)
-- End-to-end measurement reports: [M2-B1](docs/superpowers/reports/2026-11-02-m2b1-e2e.md), [M2-B2](docs/superpowers/reports/2026-11-04-m2b2-e2e.md), M2-B3 ([Windows and Cursor](docs/superpowers/reports/2026-11-05-m2b3-e2e.md), [Linux agent](docs/superpowers/reports/2026-11-09-m2b3-e2e.md)), [M2-B4 final measurement](docs/superpowers/reports/2026-11-10-m2b4-e2e.md), and the [M2 completion judgment](docs/superpowers/reports/2026-11-10-m2-completion.md)
+- [Sealed build and run design (M3-A)](docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md) and [CLI guide](docs/cli.md)
+- End-to-end measurement reports: [M2-B1](docs/superpowers/reports/2026-11-02-m2b1-e2e.md), [M2-B2](docs/superpowers/reports/2026-11-04-m2b2-e2e.md), M2-B3 ([Windows and Cursor](docs/superpowers/reports/2026-11-05-m2b3-e2e.md), [Linux agent](docs/superpowers/reports/2026-11-09-m2b3-e2e.md)), [M2-B4 final measurement](docs/superpowers/reports/2026-11-10-m2b4-e2e.md), the [M2 completion judgment](docs/superpowers/reports/2026-11-10-m2-completion.md), and [M3-A sealed build and run](docs/superpowers/reports/2026-11-28-m3a-e2e.md)
 - [Server HTTP reference](docs/server.md) and [cryptography library reference](docs/crypto.md)
 - [Operator guides](docs/operations/)
 
