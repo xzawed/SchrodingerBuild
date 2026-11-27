@@ -20,6 +20,7 @@ import {
   nodeFs,
   pruneEmptyDirs,
   readCipherNonce,
+  readHead,
   removeStaleTemps,
   sha256hex,
 } from './fs-util.js';
@@ -31,6 +32,7 @@ import { IgnoredVault, type VaultConfig, type VaultRestore } from './vault.js';
 export type SyncIssueCode =
   | 'MALFORMED_NAME'
   | 'NOT_ENCRYPTED'
+  | 'UNSUPPORTED_VERSION'
   | 'WRONG_PROJECT'
   | 'TAMPERED'
   | 'NAME_TOO_LONG'
@@ -91,7 +93,7 @@ export class LongJobInterruptedError extends Error {
 type RekeyOutcome =
   | { kind: 'rewritten' | 'current' | 'newer' | 'changed' | 'skipped' }
   | { kind: 'unavailable' | 'missing-key'; version: number }
-  | { kind: 'failed'; code: 'NOT_ENCRYPTED' | 'WRONG_PROJECT' | 'TAMPERED' | 'MALFORMED_NAME' };
+  | { kind: 'failed'; code: UnreadableCode | 'WRONG_PROJECT' | 'TAMPERED' | 'MALFORMED_NAME' };
 
 /** The last state in which both sides agreed, per plaintext path. Never persisted. */
 interface Entry {
@@ -111,7 +113,19 @@ type RepoRead =
   | ({ kind: 'ok' } & RepoContent)
   | { kind: 'unavailable' }
   | { kind: 'missing-key'; version: number }
-  | { kind: 'rejected'; code: 'NOT_ENCRYPTED' | 'WRONG_PROJECT' | 'TAMPERED' };
+  | { kind: 'rejected'; code: UnreadableCode | 'WRONG_PROJECT' | 'TAMPERED' };
+
+type UnreadableCode = 'NOT_ENCRYPTED' | 'UNSUPPORTED_VERSION';
+
+/** Why a repo file's header does not read: only the format version is unknown, or it is not ciphertext at all. */
+function unreadableCode(head: Buffer): UnreadableCode {
+  try {
+    parseHeader(head);
+  } catch (err) {
+    if (err instanceof DecryptionError && err.code === 'UNSUPPORTED_VERSION') return 'UNSUPPORTED_VERSION';
+  }
+  return 'NOT_ENCRYPTED';
+}
 
 const GITIGNORE = '.gitignore';
 const GITIGNORE_DEBOUNCE_MS = 2000;
@@ -769,7 +783,7 @@ export class SyncEngine {
   private async readRepo(repoRel: string, plainRel: string): Promise<RepoRead> {
     const data = await this.fs.readFile(this.repoAbs(repoRel));
     this.check();
-    if (!isEncrypted(data)) return { kind: 'rejected', code: 'NOT_ENCRYPTED' };
+    if (!isEncrypted(data)) return { kind: 'rejected', code: unreadableCode(data) };
     const header = parseHeader(data);
     if (header.projectId !== this.projectId) return { kind: 'rejected', code: 'WRONG_PROJECT' };
     if (this.unavailable.has(header.dekVersion)) return { kind: 'unavailable' };
@@ -914,6 +928,14 @@ export class SyncEngine {
       const st = await this.lstat(this.repoAbs(repoRel));
       this.check();
       if (st?.isDirectory()) return this.kindConflict(plainRel, repoRel, { dir: true });
+      if (st?.isFile()) {
+        // A repo file whose header does not read: plaintext committed by mistake, a newer format, or
+        // a file git is still writing. The reverse direction refuses it too; never write over it.
+        const head = await readHead(this.fs, this.repoAbs(repoRel));
+        this.check();
+        this.report({ code: unreadableCode(head ?? Buffer.alloc(0)), repoRel });
+        return;
+      }
     } else if (entry === undefined || nonce !== entry.cipherNonce) {
       const repo = await this.readRepo(repoRel, plainRel);
       switch (repo.kind) {
@@ -1284,7 +1306,7 @@ export class SyncEngine {
       throw err;
     }
     this.check();
-    if (!isEncrypted(data)) return { kind: 'failed', code: 'NOT_ENCRYPTED' };
+    if (!isEncrypted(data)) return { kind: 'failed', code: unreadableCode(data) };
     const header = parseHeader(data);
     if (header.projectId !== this.projectId) return { kind: 'failed', code: 'WRONG_PROJECT' };
     if (header.dekVersion === version) return { kind: 'current' };

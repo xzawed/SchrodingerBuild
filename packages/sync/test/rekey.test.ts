@@ -223,6 +223,24 @@ test('plaintext, foreign, tampered, misnamed and keyless files fail and stay as 
   );
 });
 
+test('a format-2 file fails as UNSUPPORTED_VERSION and stays as it is', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const repoRel = await putCipher(pair.repo, keys, 'next.txt', 'written by a newer client\n');
+  const bytes = await fsp.readFile(join(pair.repo, repoRel));
+  bytes[4] = 2;
+  await fsp.writeFile(join(pair.repo, repoRel), bytes);
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await rotate(engine, 3);
+  issues.length = 0;
+
+  expect(await engine.rekeyRepo()).toEqual(result({ version: 3, failed: 1 }));
+
+  expect(await fsp.readFile(join(pair.repo, repoRel))).toEqual(bytes);
+  expect(issues).toEqual([{ code: 'UNSUPPORTED_VERSION', repoRel }]);
+});
+
 test('files of a version marked unavailable are counted with their version and left alone', async () => {
   const pair = await tmpPair();
   const keys = new KeyRing(randomBytes(32), { version: 2, key: randomBytes(32) });
