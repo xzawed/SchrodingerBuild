@@ -71,6 +71,8 @@ docker-compose.yml                         - 직접 운영용 배포(PostgreSQL 
 docker-compose.dev.yml                     - 로컬 개발·테스트용 PostgreSQL
 .env.example                               - 모든 설정 변수와 기본값, 설명
 docs/                                      - 설계 문서, 구현 계획, 운영 안내
+scripts/                                   - CI와 개발 스크립트: check-ws-version, check-dev-hooks, check-ws-bump, test-linux, scripts/e2e의 e2e 하네스
+spikes/                                    - 버린 프로토타입. 작업 공간과 시험에 들어 있지 않다
 ```
 
 ## 시작하기

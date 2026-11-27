@@ -21,7 +21,7 @@ docker build -t sbuild-dev-<lang>:<sbuild-ui 버전> -f images/dev-<lang>/Docker
 - `sbuild-dev-go-<버전>.tar`
 - `sbuild-dev-python-<버전>.tar`
 
-Dockerfile은 `FROM` 다음에도 패키지를 설치한다. Go 이미지는 `apt-get`으로 `tini`를 설치하고 `go install golang.org/x/tools/gopls@v0.18.1`을 실행한다. Python 이미지는 `apt-get`으로 `tini`, `procps`, `git`을 설치한다. 그래서 옮기는 파일은 빌드가 끝난 이미지다. 기반 이미지의 이름:
+Dockerfile은 `FROM` 다음에도 패키지를 설치한다. Go 이미지는 `apt-get`으로 `tini`, `procps`를 설치하고 `go install golang.org/x/tools/gopls@v0.18.1`을 실행한다. Python 이미지는 `apt-get`으로 `tini`, `procps`, `git`을 설치한다. 그래서 옮기는 파일은 빌드가 끝난 이미지다. 기반 이미지의 이름:
 
 | Dockerfile | `FROM` |
 |---|---|

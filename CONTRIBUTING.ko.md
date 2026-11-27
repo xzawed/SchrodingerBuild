@@ -88,18 +88,7 @@ pnpm test
 
 ### 커밋 메시지
 
-범위(scope)를 붙인 [Conventional Commits](https://www.conventionalcommits.org/) 형식을 씁니다.
-
-```
-feat(server): add edit session heartbeat endpoint
-fix(crypto): reject drive-letter paths after dropping dot segments
-test(server): cover expired build tokens
-docs: clarify root key backup guidance
-```
-
-- 제목은 영어 명령형으로, 소문자로 시작합니다.
-- 범위는 바꾼 패키지(`crypto` 또는 `server`)입니다.
-- 풀 리퀘스트 제목도 같은 형식을 씁니다.
+커밋과 풀 리퀘스트 제목은 범위를 붙인 [Conventional Commits](https://www.conventionalcommits.org/)를 씁니다. 범위, 한국어 요약, 그 밖의 규칙은 AGENTS.md의 「작업 방식」에 있습니다.
 
 ## 코드 규칙
 
@@ -131,7 +120,7 @@ docs: clarify root key backup guidance
 - 평문 소스 코드나 키를 디스크에 쓰지 않습니다. 캐시, 임시 파일, 로그도 포함합니다.
 - 키 버퍼는 다 쓴 뒤 0으로 덮어씁니다. 키를 담은 응답에는 `cache-control: no-store`를 붙입니다.
 - 비밀번호, 1회용 코드의 비밀값, 토큰, 키, 이메일 주소는 로그, 감사 기록 상세, 오류 응답에 넣지 않습니다.
-- 오류 객체와 스택을 그대로 로그에 남기지 않습니다. 데이터베이스 오류는 연결 설정을 가리킵니다. 서버는 오류 이름과 메시지만 남깁니다. 에디터 확장은 메시지와 경로에 평문 파일 이름이 들어갈 수 있으므로 오류 이름과 호출한 함수 이름만 남깁니다.
+- 오류 객체를 그대로 로그에 남기지 않습니다. 데이터베이스 오류는 연결 설정을 가리킵니다. 서버는 기동 실패면 오류 이름과 메시지를, 요청 처리 중 5xx면 오류 이름, 코드, 스택을 남깁니다(코드 위치는 AGENTS.md). 에디터 확장은 메시지와 경로에 평문 파일 이름이 들어갈 수 있으므로 오류 이름과 호출한 함수 이름만 남깁니다.
 - 거부된 요청은 감사 로그에 남기고, 그 경로를 테스트합니다.
 - 암호화 파일 형식과 경로 정규화 규칙은 고정돼 있습니다. 바꾸면 기존 파일을 열 수 없습니다. 새 형식 버전을 추가하고, 기존 골든 벡터 테스트는 그대로 통과해야 합니다.
 - `.env`, `secrets/`, 실제 키나 토큰, 임시 스크립트는 커밋하지 않습니다. 테스트에는 테스트용 값을 씁니다.

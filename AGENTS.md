@@ -64,7 +64,7 @@ pnpm test
 
 - 비밀값(편집 세션 토큰, DEK, 이름 키, 비밀번호, OTP 비밀, 링크 토큰, 이메일 주소)을 로그, 출력 채널, 알림, `globalState`, 감사 `detail`, 오류 응답에 넣지 않는다. 컨테이너의 인자, 환경 변수, 라벨, 파일로도 넘기지 않는다.
 - 평문 파일 이름과 내용을 호스트 디스크, `sbuild-ui`의 로그·알림·상태, `sbuild-workspace`가 UI로 돌려주는 값에 넣지 않는다. 돌려주는 값은 개수와 버전 번호뿐이다. 평문 경로가 든 경고는 `sbuild-workspace`가 자기 창에만 띄운다.
-- 오류 객체와 스택을 통째로 찍지 않는다. 서버 로그는 `이름: 메시지`까지다(`packages/server/src/main.ts`의 `errorSummary`). pg 오류 객체는 `DATABASE_URL`을 담은 클라이언트 설정을 가리킨다. 확장 로그는 고정 문구, 종료 코드, 오류 이름과 스택의 함수 이름까지다(`safeErrorName`, `failureSummary`). 메시지와 경로에 평문 이름이 들어갈 수 있기 때문이다.
+- 오류 객체를 통째로 찍지 않는다. pg 오류 객체는 `DATABASE_URL`을 담은 클라이언트 설정을 가리킨다. 기동 실패는 `이름: 메시지`다(`packages/server/src/main.ts`의 `errorSummary`). 요청 처리 중 5xx는 오류 이름, 코드, 스택을 남긴다(`packages/server/src/http/errors.ts`의 `logServerError`). 확장 로그는 고정 문구, 종료 코드, 오류 이름과 스택의 함수 이름까지다(`safeErrorName`, `failureSummary`). 메시지와 경로에 평문 이름이 들어갈 수 있기 때문이다.
 - 키는 명령 인자에 하나씩 최상위로 보낸다(`encodeStartArgs`, `encodeAddKeysArgs`). VS Code는 배열 안 바이트를 바이트로 넘기지 않고, 객체는 JSON으로 바뀐다(`packages/ext-protocol/src/index.ts` 주석).
 - 작업 공간 확장 번들에 들어가는 코드(ext-workspace·sync·crypto·ext-protocol의 `src`와 의존성)를 바꾸면 `packages/ext-workspace/package.json`의 버전을 올린다. `sbuild-ui`는 컨테이너에 설치된 버전이 번들한 버전과 다를 때만 다시 설치한다. CI가 PR마다 검사한다(`scripts/check-ws-bump.mjs`). 잠금 파일만 바꾸는 의존성 갱신은 검사가 잡지 못하므로 직접 올린다.
 - `images/`를 바꾸면 `packages/ext-ui/package.json`의 버전을 올린다. 기본 이미지 태그가 `sbuild-dev-<언어>:<sbuild-ui 버전>`이고, 같은 태그가 있으면 다시 빌드하지 않는다(`local-window.ts`).

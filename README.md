@@ -71,6 +71,8 @@ docker-compose.yml                         - self-hosted deployment (PostgreSQL 
 docker-compose.dev.yml                     - PostgreSQL for local development and tests
 .env.example                               - every configuration variable, with defaults and notes
 docs/                                      - design documents, implementation plans, operator guides
+scripts/                                   - CI and dev scripts: check-ws-version, check-dev-hooks, check-ws-bump, test-linux, and the e2e harness under scripts/e2e
+spikes/                                    - discarded prototypes; not part of the workspace or the tests
 ```
 
 ## Getting started

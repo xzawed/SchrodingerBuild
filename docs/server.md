@@ -70,7 +70,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `/edit-sessions/current/...` (모르는 토큰·헤더 없음) | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 라우트 전체가 하나, IP마다. 감사 기록 전에 센다 |
 | `/edit-sessions/current/...` (폐기·만료·비활성 사용자·멤버 제외 토큰) | 10 | `EDIT_SESSION_RATE_LIMIT_PER_MIN` | 라우트 전체가 하나, 토큰마다. 감사 기록 전에 센다 |
 
-경로의 UUID는 소문자로 바꾼 뒤 비교한다. `POST /admin/users`만 추가 필드를 거부한다(`strictObject`). 그 바디에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
+경로의 UUID는 소문자로 바꾼 뒤 비교한다. 추가 필드를 거부하는 본문은 `z.strictObject`로 선언된 것이다. `POST /admin/users`와 편집 세션 발급 `POST /projects/:id/edit-sessions`(바디 `{ "cloneId" }`)가 그렇다. `POST /admin/users`에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
 
 키·빌드 토큰·초대 URL·초기화 URL 응답에는 `Cache-Control: no-store`가 붙는다.
 
@@ -112,7 +112,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 
 ## 프로젝트와 데이터 키
 
-멤버십이 있고 계정이 비활성이 아닐 때만 키를 받는다. 아니면 `403 FORBIDDEN`이고 감사 `action=key.fetch`, `result=denied`다.
+멤버가 아니면 `403 FORBIDDEN`이고 감사 `action=key.fetch`, `result=denied`(`reason: not_member`)다. 이미 비활성인 계정의 액세스 토큰은 라우트에 들어가기 전에 `requireUser`가 `authenticate`에서 `401 USER_DISABLED`로 거부한다. 그때는 `key.fetch` 감사가 없다.
 
 | 메서드 | 경로 | 성공 |
 |---|---|---|
@@ -210,11 +210,11 @@ curl -sS http://127.0.0.1:8080/projects \
 
 | 증상 | 확인할 것 |
 |---|---|
-| `Invalid configuration: ...` | `DATABASE_URL`·`PUBLIC_BASE_URL` 누락, 빈 환경 변수(`PORT=`), 양의 정수가 아닌 숫자 값이나 범위 초과(`PORT`≤65535, `LINK_TTL_HOURS`≤720, `UNLOCK_*`≤1440, `LOCK_*`≤1000), `true`/`false`가 아닌 불리언, `TRUST_PROXY` 형식, `PUBLIC_BASE_URL`(https만 허용, `http`는 `localhost`와 `127.0.0.1`만, 쿼리·프래그먼트·자격 증명 금지), SMTP일 때 `SMTP_HOST`·`MAIL_FROM` 누락, `SMTP_USER`와 `SMTP_PASSWORD`를 짝으로 두지 않음. 문제를 한 줄에 `;`로 모아 보여 준다 |
+| `Invalid configuration: ...` | `DATABASE_URL`·`PUBLIC_BASE_URL` 누락, 빈 환경 변수(`PORT=`), 양의 정수가 아닌 숫자 값이나 범위 초과(`PORT`≤65535, `SMTP_PORT` 1–65535, `REKEY_LEASE_SEC` 1–86400, `LINK_TTL_HOURS`≤720, `UNLOCK_*`≤1440, `LOCK_*`≤1000), `true`/`false`가 아닌 불리언, `TRUST_PROXY` 형식, `PUBLIC_BASE_URL`(https만 허용, `http`는 `localhost`와 `127.0.0.1`만, 쿼리·프래그먼트·자격 증명 금지), SMTP일 때 `SMTP_HOST`·`MAIL_FROM` 누락, `SMTP_USER`와 `SMTP_PASSWORD`를 짝으로 두지 않음. 문제를 한 줄에 `;`로 모아 보여 준다 |
 | `ROOT_KEY_ID is required` / `ROOT_KEY_ID must be 1-255 bytes` | `ROOT_KEY_ID`가 없거나 비었거나 255바이트를 넘음 |
 | `set exactly one of ROOT_KEY or ROOT_KEY_FILE` | 둘 다 있거나 둘 다 없음. Compose 안에서는 파일이 주입되므로 `.env`에 키를 두지 않는다 |
 | `ROOT_KEY must be base64 of 32 bytes` (`ROOT_KEY_FILE ...`, `ROOT_KEY_PREVIOUS ...`도 같음) | 잘린 값, hex, 32바이트가 아닌 키, 정규형이 아닌 base64. 앞뒤 공백과 끝 줄바꿈은 지운 뒤 검사한다. `randomBytes(32).toString('base64')` |
-| `ROOT_KEY_PREVIOUS_ID and ROOT_KEY_PREVIOUS must be set together` / `previous root key id must differ ...` | 이전 키 짝이 맞지 않거나 현재 키와 id가 같음 |
+| `ROOT_KEY_PREVIOUS_ID and ROOT_KEY_PREVIOUS must be set together` / `previous root key id must be 1-255 bytes` / `previous root key id must differ ...` | `ROOT_KEY_PREVIOUS_ID`는 1–255바이트다. 이전 키와 짝이 맞지 않거나 현재 키와 id가 같음 |
 | `RootKeyMismatchError` | 마스터 키가 모르는 루트 키 id로 감겨 있음(이전 키 없이 재시작), 또는 같은 `ROOT_KEY_ID`에 다른 키 값을 넣음 |
 | `UnknownRootKeyError` | OTP 비밀·대기 비밀이 모르는 루트 키 id로 봉인돼 있음. rewrap이 `rewrapped`/`resealed`/`resealedPending`을 돌려준 뒤에만 이전 키를 뺀다 |
 | `EACCES`로 루트 키 파일을 못 읽음 | 컨테이너 uid 1000이 `./secrets/root_key`를 읽는지 |
