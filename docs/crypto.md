@@ -1,6 +1,6 @@
 # `@sbuild/crypto`
 
-파일 단위 암호문 형식이다. 키를 보관하거나 네트워크로 보내지 않는다. 키 발급과 권한은 `packages/server`가 맡는다.
+파일 단위 암호문 형식과 빌드 결과물의 봉인 형식("봉인 파일")이다. 키를 보관하거나 네트워크로 보내지 않는다. 키 발급과 권한은 `packages/server`가 맡는다.
 
 공개 진입점은 `packages/crypto/src/index.ts`다. 파일 형식 상수(`MAGIC`, `FORMAT_VERSION`, `HEADER_LENGTH`)는 `file-format.ts`에, AES-GCM 상수(`KEY_LENGTH`, `NONCE_LENGTH`, `TAG_LENGTH`)는 `aead.ts`에 있다. 그 밖에 `generateKey`(32바이트 랜덤), 저수준 `aeadEncrypt`/`aeadDecrypt`, 헤더만 읽는 `parseHeader`도 내보낸다.
 
@@ -100,6 +100,56 @@ decryptPath(nameKey, enc);                // 'src/app.ts'
 - 경로의 `/`는 암호화하지 않는다. `encryptPath`가 조각마다 `encryptName`을 부르고 `/`로 잇는다. 폴더가 몇 겹인지, 어느 이름이 같은 폴더에 있는지가 보인다.
 - 내용 파일의 크기는 평문 바이트 수에 53을 더한 것이다. 헤더 37바이트와 태그 16바이트이고, 암호문 길이는 평문과 같다(위 상수 표의 `HEADER_LENGTH`, `TAG_LENGTH`).
 - 헤더는 암호화되지 않는다. 매직, 형식 버전, 프로젝트 ID, 키 버전, nonce가 그대로 보인다(위 상수 표).
+
+## 봉인 파일
+
+`packages/crypto/src/bundle.ts`는 빌드 결과물을 봉인하는 형식 v1이다(M3-A 설계 5.3). 파일 형식 v1과 매직이 달라서, 봉인 파일에는 `isEncrypted`가 거짓이다.
+
+| 상수 | 값 | 의미 |
+|---|---|---|
+| `BUNDLE_MAGIC` | ASCII `SBND` | 앞 4바이트 |
+| `BUNDLE_FORMAT_VERSION` | `1` | 헤더의 버전 바이트 |
+| `BUNDLE_HEADER_LENGTH` | 41 | 매직 4 + 버전 1 + 프로젝트 UUID 16 + 키 판 4(uint32 BE) + 봉인 ID 16 |
+| `BUNDLE_CHUNK_SIZE` | 1048576 | 평문 청크 크기 |
+
+**키.**
+- `deriveArtifactKey(dek)`는 HKDF-SHA256(DEK, 빈 salt, info `sbuild artifact v1`, 32바이트)다.
+  - 서버는 실행 토큰을 교환할 때 이 결과물 키만 준다([server.md](server.md)).
+  - 결과물 키로는 저장소 파일을 열 수 없고, DEK로는 봉인 파일을 열 수 없다.
+- 봉인 키는 HKDF-SHA256(결과물 키, salt = 봉인 ID, info `sbuild bundle v1`, 32바이트)다. 봉인 파일마다 다르므로, 같은 결과물 키로 봉인 파일을 아무리 많이 만들어도 nonce가 겹치지 않는다.
+
+**본문.**
+- 평문을 1 MiB 청크로 나누고, 청크마다 봉인 키로 AES-256-GCM 암호화한 뒤 태그 16바이트를 붙인다. AAD는 헤더 41바이트다.
+- `nonce_i = 0x00×7 ‖ uint32 BE i ‖ (마지막 청크면 0x01, 아니면 0x00)`이다. 마지막 청크만 1 MiB보다 짧을 수 있고, 빈 청크는 없다.
+- `BundleSealer`는 평문이 1 MiB를 넘을 때만 앞 청크를 내보내고, `final()`이 남은 것을 마지막 청크로 내보낸다. 그래서 평문이 1 MiB의 정확한 배수여도 마지막 청크가 표시된다. 평문이 하나도 없으면 `final()`은 `Error`다.
+- `BundleOpener`는 검증한 평문만 돌려준다.
+  - 꽉 찬 청크는 뒤에 데이터가 더 올 때만 연다.
+  - `end()`는 남은 것을 마지막 청크로 열어 그 평문을 돌려준다.
+  - 그래서 `push()`와 `end()`의 출력을 모두 써야 한다. 청크가 하나인 봉인 파일은 평문이 모두 `end()`에서 나온다.
+
+`BundleOpener`가 던지는 `DecryptionError.code`:
+
+| 코드 | 언제 |
+|---|---|
+| `MALFORMED` | 헤더가 41바이트보다 짧거나 매직이 다를 때 |
+| `UNSUPPORTED_VERSION` | 버전 바이트가 1이 아닐 때 |
+| `UNKNOWN_KEY` | `getArtifactKey`가 `undefined`를 돌려줄 때 |
+| `TAMPERED` | GCM 검증 실패(키가 틀림, 변조, 청크 순서 바뀜), 마지막 청크가 없을 때(잘림), 마지막 청크 뒤에 바이트가 더 있을 때 |
+
+**입력 검사.**
+- 다음은 `TypeError`다:
+  - 프로젝트 ID가 소문자 UUID가 아닐 때
+  - 봉인 ID가 16바이트가 아닐 때
+  - 키(DEK, 결과물 키, `getArtifactKey`의 반환값)가 32바이트가 아닐 때
+- 키 판이 uint32가 아니면 `RangeError`다.
+
+**키 지우기.** 봉인 키는 `final()`·`end()` 뒤와 오류가 났을 때 0으로 채운다. 결과물 키는 호출한 쪽이 지운다.
+
+**봉인 파일에서 보이는 것.** 키 없이 알 수 있는 것은 다음뿐이다.
+- 헤더: 매직, 형식 판, 프로젝트 ID, 키 판, 봉인 ID.
+- 크기: 평문 크기 + 41 + 청크마다 16.
+
+평문 안의 목록(파일 이름, 실행 설정)은 암호문이라, 파일 이름·개수·언어는 보이지 않는다(M3-A 설계 9장 L6).
 
 ## 키 래핑
 
