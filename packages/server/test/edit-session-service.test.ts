@@ -22,7 +22,7 @@ describe('EditSessionService', () => {
 
   const sessions = () => t.deps.editSessionService;
   const issue = (userId = user.id, project = projectId, cloneId = randomUUID()) =>
-    sessions().issue(userId, project, cloneId);
+    sessions().issue(userId, project, cloneId, 0);
 
   async function sessionRow(id: string): Promise<{ revoked_at: Date | null; revoke_reason: string | null }> {
     const { rows } = await t.deps.pool.query('SELECT revoked_at, revoke_reason FROM edit_sessions WHERE id = $1', [id]);
@@ -56,7 +56,7 @@ describe('EditSessionService', () => {
 
   test('issue returns a 43-char token and stores only its hash', async () => {
     const cloneId = randomUUID();
-    const { token, session } = await sessions().issue(user.id, projectId, cloneId);
+    const { token, session } = await sessions().issue(user.id, projectId, cloneId, 0);
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(session).toEqual({ id: expect.any(String), userId: user.id, projectId, cloneId, expiresAt: expect.any(Date) });
 
@@ -217,7 +217,8 @@ describe('EditSessionService', () => {
       issued = issue();
       await waitForSessionLockWaiters(1);
       revoked = t.deps.authService.revokeAllSessions(user.id);
-      await waitForSessionLockWaiters(2);
+      // The revocation takes the users row first, so it queues behind the issue's FOR SHARE read.
+      await waitForLockWait(t, 'SET session_epoch');
       await hold.query('COMMIT');
     } finally {
       hold.release();

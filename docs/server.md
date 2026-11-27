@@ -18,10 +18,13 @@
 ```
 
 - 루트 키는 `ROOT_KEY`와 `ROOT_KEY_FILE` 중 정확히 하나다. `ROOT_KEY_ID`(1–255바이트)는 필수이고, 이 키로 감싼 모든 값 옆에 저장된다. Compose는 `ROOT_KEY_FILE=/run/secrets/root_key`를 넣으므로 `.env`의 둘은 비워 둔다.
-- 액세스 토큰은 현재 루트 키에서 HKDF-SHA256(`access-token-v1`)으로 뽑은 키의 HS256 JWT다. `sub`는 사용자 id, `role`은 `admin` 또는 `developer`다. 다만 요청마다 DB에서 사용자를 다시 읽어 권한은 DB의 `role`로 판단하고, 사용자가 없으면 `401 INVALID_TOKEN`, 비활성이면 `401 USER_DISABLED`다. 루트 키를 바꾸면 이미 발급한 액세스 토큰은 즉시 무효다. 리프레시 토큰은 랜덤 32바이트(base64url)이고 DB에는 SHA-256만 있으므로, 루트 키 교체 후에도 유효 기간 안이면 `POST /auth/refresh`로 새 액세스 토큰을 받는다.
+- 액세스 토큰은 현재 루트 키에서 HKDF-SHA256(`access-token-v1`)으로 뽑은 키의 HS256 JWT다. `sub`는 사용자 id, `role`은 `admin` 또는 `developer`, `sep`은 발급 때 사용자의 세션 세대(`users.session_epoch`)다. 다만 요청마다 DB에서 사용자를 다시 읽어 권한은 DB의 `role`로 판단하고, 사용자가 없으면 `401 INVALID_TOKEN`, 비활성이면 `401 USER_DISABLED`, 세대가 DB와 다르면 `401 INVALID_TOKEN`이다. `sep`이 없는 토큰(이 클레임 전에 발급된 것)은 세대 0으로 본다. 루트 키를 바꾸면 이미 발급한 액세스 토큰은 즉시 무효다. 리프레시 토큰은 랜덤 32바이트(base64url)이고 DB에는 SHA-256만 있으므로, 루트 키 교체 후에도 유효 기간 안이면 `POST /auth/refresh`로 새 액세스 토큰을 받는다.
 - 리프레시 토큰의 만료는 로그인 때 DB 시각부터 `REFRESH_TOKEN_TTL_SEC`(기본 8시간)이다. 갱신은 그 시각을 늘리지 않고, 방금 쓴 토큰의 `expires_at`을 새 토큰에 복사한다.
 - 한 번 쓴 리프레시 토큰을 다시 내면 `401 REFRESH_REUSED`이고, 그 가족 전체가 폐기된다. 그 뒤에는 그 가족의 가장 최근 토큰도 `REFRESH_REUSED`다. 로그아웃이나 관리자 세션 폐기로 폐기된 토큰을 다시 내면 `401 INVALID_TOKEN`이다.
-- 세션 폐기(관리자 `sessions/revoke`, 초기화, 초대 재발급, 비활성화)는 그 사용자의 리프레시 토큰과 편집 세션을 모두 폐기한다. 감사 `detail`에는 `revoked`(아직 쓸 수 있던 리프레시 토큰 수)와 `editSessionsRevoked`가 남는다. 이미 발급된 액세스 토큰은 만료(`ACCESS_TOKEN_TTL_SEC`, 기본 15분)까지 쓸 수 있다. 비활성화만은 위의 사용자 재조회 때문에 액세스 토큰도 즉시 `USER_DISABLED`가 된다.
+- 세션 폐기(관리자 `sessions/revoke`, 초기화, 초대 재발급, 비활성화)는 그 사용자의 세션 세대를 올리고, 리프레시 토큰과 편집 세션을 모두 폐기한다. 감사 `detail`에는 `revoked`(아직 쓸 수 있던 리프레시 토큰 수)와 `editSessionsRevoked`가 남는다.
+  - 세대가 바뀌므로 이미 발급된 액세스 토큰도 즉시 `401 INVALID_TOKEN`이다. 비활성화는 사용자 재조회에서 먼저 `USER_DISABLED`가 되고, 다시 활성화해도 그 전 토큰은 `INVALID_TOKEN`으로 남는다. 관리자가 자기 자격 증명을 초기화하면 그 요청에 쓴 액세스 토큰도 끝난다.
+  - 폐기와 겹친 편집 세션 발급은 트랜잭션 안에서 세대를 다시 보고 `401 INVALID_TOKEN`으로 거부된다(감사 `edit_session.issue` denied, `reason: sessions_revoked`).
+  - 로그아웃은 그 리프레시 가족만 폐기하고 세대를 올리지 않는다. 같은 사용자의 다른 액세스 토큰은 그대로다.
 - 데이터 키를 돌리면 이전 `active`는 `readonly`가 되고 프로젝트에 `rekeyRequired: true`가 선다. 멤버가 `POST /projects/:id/rekey-complete`에 현재 `active` 버전을 보내면 플래그가 내려간다. 서버는 파일이 그 버전으로 다시 암호화됐는지 확인하지 않는다. 버전이 현재 `active`가 아니면 `409 REKEY_STALE`이다. 멤버가 아니면 `403`이다.
 - 마스터 키는 기동 직후와 이후 1시간마다 나이를 본다. `MASTER_KEY_ROTATION_DAYS`(기본 7)보다 오래됐으면 돌리고, 데이터 키와 이름 키의 래핑을 새 마스터 키로 다시 감싼다. 실패한 회전은 로그(`master key rotation failed: ...`)만 남기고 프로세스는 유지된다.
 - `POST /admin/root-key/rewrap` 전에 이전 루트 키를 `ROOT_KEY_PREVIOUS_ID`와 `ROOT_KEY_PREVIOUS`로 함께 넣어야 한다. 아직 그 키로 봉인된 마스터 키·OTP·대기 비밀이 있는데 이전 키 없이 재시작하면 `RootKeyMismatchError`(마스터 키) 또는 `UnknownRootKeyError`(OTP·대기 비밀)로 기동이 거부된다. `.env.example`의 순서를 따른다.
@@ -169,7 +172,7 @@ curl -sS http://127.0.0.1:8080/projects \
 | `POST` | `/admin/users/:id/enable` | `204`. 이미 활성이면 감사 없이 204 |
 | `POST` | `/admin/users/:id/disable` | `{ rotatedProjects }` — 멤버이던 프로젝트 id. 이미 비활성이면 `[]` |
 | `POST` | `/admin/users/:id/unlock` | `204`. 잠금·창·실패 횟수를 지우고 미사용 해제 링크를 무효로 함. 비활성은 `409 USER_DISABLED` |
-| `POST` | `/admin/users/:id/sessions/revoke` | `{ revoked }` — 폐기 당시 아직 쓸 수 있던 리프레시 토큰 수. 그 사용자의 미폐기 리프레시는 모두 폐기된다. 액세스 토큰은 만료까지 유효 |
+| `POST` | `/admin/users/:id/sessions/revoke` | `{ revoked }` — 폐기 당시 아직 쓸 수 있던 리프레시 토큰 수. 그 사용자의 미폐기 리프레시는 모두 폐기되고, 이미 발급된 액세스 토큰도 즉시 무효다 |
 | `GET` | `/admin/projects` | `{ id, name, activeVersion, rekeyRequired, memberCount }[]`. 활성 키가 없으면 `activeVersion`은 null |
 | `POST` | `/admin/projects` | `201 { id }`. 바디 `{ "name" }` (trim, 1–200자). 이름 중복은 `409 PROJECT_EXISTS`. 데이터 키 버전 1과 이름 키를 함께 만든다 |
 | `GET` | `/admin/projects/:id/members` | `{ userId, email, state }[]` |

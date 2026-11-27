@@ -60,11 +60,11 @@ interface LoginUserRow {
 }
 
 type LoginOutcome =
-  | { kind: 'ok'; refreshToken: string; expiresAt: Date }
+  | { kind: 'ok'; sessionEpoch: number; refreshToken: string; expiresAt: Date }
   | { kind: 'denied'; reason: 'disabled' | 'locked' | 'credential_changed' | 'totp_replay'; code?: AuthErrorCode };
 
 type RefreshOutcome =
-  | { kind: 'ok'; userId: string; role: Role; refreshToken: string; expiresAt: Date }
+  | { kind: 'ok'; userId: string; role: Role; sessionEpoch: number; refreshToken: string; expiresAt: Date }
   | { kind: 'denied'; code: AuthErrorCode; userId?: string; reason: string };
 
 const REFRESH_TOKEN_BYTES = 32;
@@ -169,15 +169,17 @@ export class AuthService {
       // A login can lose a race with a disable, a lock, or a reset that replaced the credentials it
       // verified (the session revocation may already have run); the re-read under the row lock the
       // UPDATE just waited on says which.
-      const consumed = await c.query(
+      const consumed = await c.query<{ session_epoch: number }>(
         `UPDATE users
             SET totp_last_step = $2, failed_password_count = 0, failed_totp_count = 0,
                 locked_at = NULL, unlock_until = NULL
           WHERE id = $1 AND totp_last_step < $2 AND disabled_at IS NULL AND NOT (${USER_LOCKED_SQL})
-            AND password_hash = $3 AND totp_secret_enc = $4`,
+            AND password_hash = $3 AND totp_secret_enc = $4
+          RETURNING session_epoch`,
         [user.id, step, user.password_hash, user.totp_secret_enc],
       );
-      if (consumed.rowCount === 0) {
+      const consumedRow = consumed.rows[0];
+      if (!consumedRow) {
         const { rows: current } = await c.query<{ disabled: boolean; locked: boolean; same: boolean }>(
           `SELECT disabled_at IS NOT NULL AS disabled, ${USER_LOCKED_SQL} AS locked,
                   (password_hash IS NOT DISTINCT FROM $2 AND totp_secret_enc IS NOT DISTINCT FROM $3) AS same
@@ -195,11 +197,18 @@ export class AuthService {
         { userId: user.id, action: 'login', result: 'ok', ip: meta.ip, client: meta.client },
         c,
       );
-      return { kind: 'ok', ...issued };
+      return { kind: 'ok', sessionEpoch: consumedRow.session_epoch, ...issued };
     });
     if (outcome.kind === 'denied') return deny(outcome.reason, user.id, outcome.code);
 
-    return this.#pair(user.id, user.role, outcome.refreshToken, outcome.expiresAt, Math.floor(Date.now() / 1000));
+    return this.#pair(
+      user.id,
+      user.role,
+      outcome.sessionEpoch,
+      outcome.refreshToken,
+      outcome.expiresAt,
+      Math.floor(Date.now() / 1000),
+    );
   }
 
   async refresh(refreshToken: string, meta: RequestMeta): Promise<TokenPair> {
@@ -219,7 +228,7 @@ export class AuthService {
       return result;
     });
     if (outcome.kind === 'denied') throw new AuthError(outcome.code);
-    return this.#pair(outcome.userId, outcome.role, outcome.refreshToken, outcome.expiresAt);
+    return this.#pair(outcome.userId, outcome.role, outcome.sessionEpoch, outcome.refreshToken, outcome.expiresAt);
   }
 
   async logout(refreshToken: string, meta: RequestMeta): Promise<void> {
@@ -241,9 +250,12 @@ export class AuthService {
     });
   }
 
-  // `revoked` counts live refresh tokens.
+  // `revoked` counts live refresh tokens. Lock order: the users row, then the user's sessions lock.
+  // The epoch bump ends every access token already issued (authenticate compares it), and an
+  // edit-session issue waiting on the row (FOR SHARE) re-reads the new epoch and refuses.
   async revokeAllSessions(userId: string, client?: pg.PoolClient): Promise<RevokedSessions> {
     const run = async (c: pg.PoolClient): Promise<RevokedSessions> => {
+      await c.query('UPDATE users SET session_epoch = session_epoch + 1 WHERE id = $1', [userId]);
       await lockUserSessions(c, userId);
       const { rows } = await c.query<{ live: boolean }>(
         `UPDATE refresh_tokens SET revoked_at = now()
@@ -259,14 +271,20 @@ export class AuthService {
 
   async authenticate(accessToken: string): Promise<AccessClaims> {
     const claims = await this.#tokens.verify(accessToken);
-    const { rows } = await this.#pool.query<{ role: Role; disabled_at: Date | null }>(
-      'SELECT role, disabled_at FROM users WHERE id = $1',
+    const { rows } = await this.#pool.query<{ role: Role; disabled_at: Date | null; session_epoch: number }>(
+      'SELECT role, disabled_at, session_epoch FROM users WHERE id = $1',
       [claims.userId],
     );
     const user = rows[0];
     if (!user) throw new AuthError('INVALID_TOKEN');
     if (user.disabled_at) throw new AuthError('USER_DISABLED');
-    return { userId: claims.userId, role: user.role, ...(claims.loginAt !== undefined && { loginAt: claims.loginAt }) };
+    if (user.session_epoch !== claims.sessionEpoch) throw new AuthError('INVALID_TOKEN');
+    return {
+      userId: claims.userId,
+      role: user.role,
+      sessionEpoch: user.session_epoch,
+      ...(claims.loginAt !== undefined && { loginAt: claims.loginAt }),
+    };
   }
 
   async #rotate(c: pg.PoolClient, tokenHash: Buffer): Promise<RefreshOutcome> {
@@ -278,12 +296,15 @@ export class AuthService {
     await lockUserSessions(c, owner[0].user_id);
     await lockFamily(c, owner[0].family_id);
 
-    const { rows } = await c.query<{ id: string; user_id: string; family_id: string; role: Role }>(
+    // The users row is read, not locked: a revocation holds that row while it waits for the
+    // sessions lock taken above. The epoch read here may be the one that revocation is replacing;
+    // the revocation then revokes the token inserted below as well, and the access token fails.
+    const { rows } = await c.query<{ id: string; user_id: string; family_id: string; role: Role; session_epoch: number }>(
       `UPDATE refresh_tokens rt SET used_at = now()
          FROM users u
         WHERE rt.token_hash = $1 AND u.id = rt.user_id AND u.disabled_at IS NULL
           AND rt.used_at IS NULL AND rt.revoked_at IS NULL AND rt.expires_at > now()
-        RETURNING rt.id, rt.user_id, rt.family_id, u.role`,
+        RETURNING rt.id, rt.user_id, rt.family_id, u.role, u.session_epoch`,
       [tokenHash],
     );
     const current = rows[0];
@@ -291,7 +312,7 @@ export class AuthService {
       const issued = await this.#insertRefreshToken(c, current.user_id, current.family_id, {
         inheritFrom: current.id,
       });
-      return { kind: 'ok', userId: current.user_id, role: current.role, ...issued };
+      return { kind: 'ok', userId: current.user_id, role: current.role, sessionEpoch: current.session_epoch, ...issued };
     }
 
     const { rows: found } = await c.query<{ user_id: string; family_id: string; used_at: Date | null; disabled_at: Date | null }>(
@@ -341,11 +362,12 @@ export class AuthService {
   async #pair(
     userId: string,
     role: Role,
+    sessionEpoch: number,
     refreshToken: string,
     refreshExpiresAt: Date,
     loginAt?: number,
   ): Promise<TokenPair> {
-    const access = await this.#tokens.issue({ userId, role, ...(loginAt !== undefined && { loginAt }) });
+    const access = await this.#tokens.issue({ userId, role, sessionEpoch, ...(loginAt !== undefined && { loginAt }) });
     return {
       accessToken: access.token,
       accessExpiresAt: access.expiresAt.toISOString(),

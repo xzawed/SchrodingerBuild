@@ -21,6 +21,7 @@ describe('migrate', () => {
       '003_name_keys.sql',
       '004_edit_sessions.sql',
       '005_rekey_lease.sql',
+      '006_session_epoch.sql',
     ];
     expect(await migrate(db.pool)).toEqual(all);
     expect(await migrate(db.pool)).toEqual([]);

@@ -47,7 +47,7 @@ describe('TokenService', () => {
 
   test('issue/verify round-trip with HS256 and sub/role/iat/exp claims', async () => {
     const now = new Date();
-    const { token, expiresAt } = await tokens.issue({ userId: 'u-1', role: 'admin' }, now);
+    const { token, expiresAt } = await tokens.issue({ userId: 'u-1', role: 'admin', sessionEpoch: 3 }, now);
     expect(expiresAt.getTime()).toBe(Math.floor(now.getTime() / 1000) * 1000 + ACCESS_TTL * 1000);
     const [header, payload] = token
       .split('.')
@@ -57,20 +57,22 @@ describe('TokenService', () => {
     expect(payload).toEqual({
       sub: 'u-1',
       role: 'admin',
+      sep: 3,
       iat: Math.floor(now.getTime() / 1000),
       exp: Math.floor(now.getTime() / 1000) + ACCESS_TTL,
     });
-    expect(await tokens.verify(token)).toEqual({ userId: 'u-1', role: 'admin' });
+    expect(await tokens.verify(token)).toEqual({ userId: 'u-1', role: 'admin', sessionEpoch: 3 });
   });
 
   test('verify rejects expired, tampered, foreign-key and garbage tokens with INVALID_TOKEN', async () => {
-    const expired = await tokens.issue({ userId: 'u-1', role: 'developer' }, new Date(Date.now() - 2 * ACCESS_TTL * 1000));
-    const valid = await tokens.issue({ userId: 'u-1', role: 'developer' });
+    const expired = await tokens.issue({ userId: 'u-1', role: 'developer', sessionEpoch: 0 }, new Date(Date.now() - 2 * ACCESS_TTL * 1000));
+    const valid = await tokens.issue({ userId: 'u-1', role: 'developer', sessionEpoch: 0 });
     const [h, p, s] = valid.token.split('.');
     const forgedPayload = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(p!, 'base64url').toString()), role: 'admin' })).toString('base64url');
     const foreign = await new TokenService(new EnvKeyProvider({ id: 'root-x', key: randomBytes(32) }), ACCESS_TTL).issue({
       userId: 'u-1',
       role: 'admin',
+      sessionEpoch: 0,
     });
     const unsigned = `${Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url')}.${p}.`;
 
@@ -134,7 +136,7 @@ describe('AuthService', () => {
     expectSecondsFromNow(pair.accessExpiresAt, ACCESS_TTL);
     expectSecondsFromNow(pair.refreshExpiresAt, REFRESH_TTL);
     expect(pair.refreshToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(await auth.authenticate(pair.accessToken)).toEqual({ userId: user.id, role: 'admin', loginAt: expect.any(Number) });
+    expect(await auth.authenticate(pair.accessToken)).toEqual({ userId: user.id, role: 'admin', sessionEpoch: 0, loginAt: expect.any(Number) });
 
     const { rows } = await db.pool.query('SELECT token_hash FROM refresh_tokens');
     expect(rows).toHaveLength(1);
@@ -163,7 +165,7 @@ describe('AuthService', () => {
     const refresh = await auth.refresh(login.refreshToken, {});
     const refreshed = await auth.authenticate(refresh.accessToken);
     expect(refreshed.loginAt).toBeUndefined();
-    expect(refreshed).toEqual({ userId: user.id, role: 'admin' });
+    expect(refreshed).toEqual({ userId: user.id, role: 'admin', sessionEpoch: 0 });
   });
 
   test('login rejects wrong password, wrong totp, unknown email with INVALID_CREDENTIALS', async () => {
@@ -269,7 +271,7 @@ describe('AuthService', () => {
 
     expect(p2.refreshToken).not.toBe(p1.refreshToken);
     expect(p2.refreshExpiresAt).toBe(p1.refreshExpiresAt);
-    expect(await auth.authenticate(p2.accessToken)).toEqual({ userId: user.id, role: 'developer' });
+    expect(await auth.authenticate(p2.accessToken)).toEqual({ userId: user.id, role: 'developer', sessionEpoch: 0 });
     const { rows } = await db.pool.query('SELECT DISTINCT family_id, expires_at FROM refresh_tokens');
     expect(rows).toHaveLength(1);
 

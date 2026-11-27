@@ -302,7 +302,7 @@ describe('ProjectService', () => {
   }
 
   async function editSession(project: string, user: string): Promise<string> {
-    return (await sessions.issue(user, project, randomUUID())).session.id;
+    return (await sessions.issue(user, project, randomUUID(), 0)).session.id;
   }
 
   async function leaseRow(project: string): Promise<{ session: string | null; expires_at: Date | null }> {

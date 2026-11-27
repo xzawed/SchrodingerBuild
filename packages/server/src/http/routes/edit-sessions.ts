@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AuditEntry } from '../../audit/audit-service.js';
 import type { AppDeps } from '../../deps.js';
-import { EditSessionError, type EditSessionStatus } from '../../edit-sessions/edit-session-service.js';
+import { EditSessionError, SessionEpochError, type EditSessionStatus } from '../../edit-sessions/edit-session-service.js';
 import { KeyDestroyedError, KeyNotFoundError, type ProjectKey } from '../../keys/key-service.js';
 import { ProjectAccessDeniedError } from '../../projects/project-service.js';
 import { requestMeta, validateEditSession } from '../auth-plugin.js';
@@ -58,10 +58,15 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
       throw new HttpError(401, 'REAUTH_REQUIRED');
     }
 
-    const { token, session } = await editSessionService.issue(user.userId, id, cloneId).catch(async (err: unknown) => {
-      if (err instanceof ProjectAccessDeniedError) await record('edit_session.issue', 'denied', { reason: 'not_member' });
-      throw err;
-    });
+    const { token, session } = await editSessionService
+      .issue(user.userId, id, cloneId, user.sessionEpoch)
+      .catch(async (err: unknown) => {
+        if (err instanceof ProjectAccessDeniedError) await record('edit_session.issue', 'denied', { reason: 'not_member' });
+        if (err instanceof SessionEpochError) {
+          await record('edit_session.issue', 'denied', { reason: 'sessions_revoked' });
+        }
+        throw err;
+      });
 
     let dek: ProjectKey | undefined;
     let nameKey: Buffer | undefined;
