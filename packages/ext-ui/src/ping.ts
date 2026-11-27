@@ -37,3 +37,13 @@ export function countPingFailure(
   const next = failures + 1;
   return { failures: next, lost: answered || next >= PING_FAILURES_BEFORE_LOST };
 }
+
+/** One ping's effect on the session: `result` is the answer, undefined when the call got none. */
+export function pingStep(
+  result: unknown,
+  startInFlight: boolean,
+  failures: number,
+): { verdict: PingVerdict; pendingVersions: number[]; failures: number; lost: boolean } {
+  const judged = judgePing(result, startInFlight);
+  return { ...judged, ...countPingFailure(failures, judged.verdict, result !== undefined) };
+}
