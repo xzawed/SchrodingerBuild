@@ -128,14 +128,7 @@ async function login(name, account) {
 
 const logout = (tokens) => call('POST', '/auth/logout', { json: { refreshToken: tokens.refreshToken } }).catch(() => undefined);
 
-async function revokeSessions(accounts, name) {
-  const admin = await login('admin', accounts.admin);
-  try {
-    return await call('POST', `/admin/users/${accounts[name].userId}/sessions/revoke`, { token: admin.accessToken });
-  } finally {
-    await logout(admin);
-  }
-}
+const revoke = (admin, accounts, name) => call('POST', `/admin/users/${accounts[name].userId}/sessions/revoke`, { token: admin.accessToken });
 
 // ---- the protected repository -------------------------------------------------------------------
 
@@ -324,15 +317,41 @@ function diffAllowed(inspect) {
   return allowed;
 }
 
-/** `docker diff` of a running container against diffAllowed; undefined if it has gone. */
-async function checkDiff(id) {
+/**
+ * One look at a running container for R4; undefined if it has gone. Counts and booleans only: a diff
+ * entry or a mount path can be a plaintext name, so none goes to the results.
+ */
+async function lookAt(id, target) {
   const [inspect] = JSON.parse(await docker('inspect', id).catch(() => '[]'));
   if (inspect === undefined) return undefined;
-  const entries = lines(await docker('diff', id).catch(() => ''));
+  const diff = await docker('diff', id).then(lines, () => undefined);
+  if (diff === undefined) return undefined;
   const allowed = diffAllowed(inspect);
-  const extra = entries.filter((e) => !allowed.has(e.replace(/^[ACD] /, '')));
-  return { kind: inspect.Name.replace(/^\/?sbuild-([a-z]+)-[0-9a-f]{12}$/, '$1'), entries, extra };
+  return {
+    kind: inspect.Name.replace(/^\/?sbuild-([a-z]+)-[0-9a-f]{12}$/, '$1'),
+    readOnly: inspect.HostConfig?.ReadonlyRootfs === true,
+    log: inspect.HostConfig?.LogConfig?.Type ?? 'unknown',
+    entries: diff.length,
+    extra: diff.filter((e) => !allowed.has(e.replace(/^[ACD] /, ''))).length,
+    targetInMeta: target.length >= 4 && containerMeta(inspect).includes(target),
+    looks: 1,
+  };
 }
+
+/** Two looks at one container: a write to the root after the first look shows in a later one. */
+function mergeLooks(a, b) {
+  return {
+    kind: a.kind,
+    readOnly: a.readOnly && b.readOnly,
+    log: a.log === b.log ? a.log : `${a.log}+${b.log}`,
+    entries: Math.max(a.entries, b.entries),
+    extra: Math.max(a.extra, b.extra),
+    targetInMeta: a.targetInMeta || b.targetInMeta,
+    looks: a.looks + b.looks,
+  };
+}
+
+const lookNote = (l) => `${l.kind}: log ${l.log}, ${l.readOnly ? 'read-only root' : 'WRITABLE root'}, ${l.entries} diff entries, ${l.extra} unexpected (${l.looks} looks)`;
 
 /** What docker keeps about a container that the CLI chose: its name, labels, mounts, networks. */
 function containerMeta(inspect) {
@@ -348,17 +367,31 @@ function containerMeta(inspect) {
 
 // ---- secret scan --------------------------------------------------------------------------------
 
-/** Hits of the canary (UTF-8, UTF-16LE, and in names) under `root`, reading only files changed since `sinceMs`. */
+const needlesOf = (canary) => [Buffer.from(canary, 'utf8'), Buffer.from(canary, 'utf16le')];
+
+/**
+ * Hits of the canary (UTF-8, UTF-16LE, and in names) under `root`, reading only files changed since
+ * `sinceMs`. A file that cannot be read is tried again after the walk; what stays unreadable is counted,
+ * and its path is printed for the operator (never recorded: a path is not proof of anything).
+ */
 async function scanTree(root, canary, { sinceMs = 0, maxFileBytes = 1024 * 1024 * 1024, skipDirs = [], skipExtensions = ['.vhdx', '.vmdk'] } = {}) {
-  const needles = [Buffer.from(canary, 'utf8'), Buffer.from(canary, 'utf16le')];
+  const needles = needlesOf(canary);
   const lower = canary.toLowerCase();
-  const result = { hits: 0, files: 0, skipped: 0 };
+  const result = { hits: 0, files: 0, excluded: 0, unreadable: 0 };
+  const retry = [];
+  const read = async (abs) => {
+    const data = await readFile(abs).catch(() => undefined);
+    if (data === undefined) return false;
+    result.files++;
+    if (needles.some((n) => data.includes(n))) result.hits++;
+    return true;
+  };
   const walk = async (dir) => {
     let entries;
     try {
       entries = await readdir(dir, { withFileTypes: true });
     } catch {
-      result.skipped++;
+      retry.push({ abs: dir, dir: true });
       return;
     }
     for (const e of entries) {
@@ -368,38 +401,58 @@ async function scanTree(root, canary, { sinceMs = 0, maxFileBytes = 1024 * 1024 
         if (!skipDirs.some((s) => abs === s || abs.startsWith(s + sep))) await walk(abs);
       } else if (e.isFile()) {
         if (skipExtensions.some((x) => e.name.toLowerCase().endsWith(x))) {
-          result.skipped++;
+          result.excluded++;
           continue;
         }
         const st = await stat(abs).catch(() => undefined);
         if (st === undefined || st.mtimeMs < sinceMs) continue;
         if (st.size > maxFileBytes) {
-          result.skipped++;
+          result.excluded++;
           continue;
         }
-        const data = await readFile(abs).catch(() => undefined);
-        if (data === undefined) {
-          result.skipped++;
-          continue;
-        }
-        result.files++;
-        if (needles.some((n) => data.includes(n))) result.hits++;
+        if (!(await read(abs))) retry.push({ abs, dir: false });
       }
     }
   };
   await walk(root);
+  for (let round = 0; round < 3 && retry.length > 0; round++) {
+    await sleep(1_000);
+    for (const item of retry.splice(0)) {
+      if (item.dir) {
+        const ok = await readdir(item.abs).then(() => true, () => false);
+        if (ok) await walk(item.abs);
+        else retry.push(item);
+      } else if (!(await read(item.abs))) retry.push(item);
+    }
+  }
+  result.unreadable = retry.length;
+  for (const item of retry) say(`  unreadable: ${item.abs}`);
   return result;
 }
 
-/** Hits of the canary in a command's output (docker save, a cache volume's files). */
+/**
+ * The canary in a command's output, scanned as it streams (a docker save is hundreds of MB). A failed
+ * command is reported, not read as "no hits".
+ */
 async function scanCommand(argv, canary) {
-  const out = await new Promise((resolveOut) => {
-    const chunks = [];
+  const needles = needlesOf(canary);
+  const keep = Math.max(...needles.map((n) => n.length)) - 1;
+  return new Promise((resolveScan) => {
+    const found = new Set();
+    let tail = Buffer.alloc(0);
+    let bytes = 0;
     const child = spawn(argv[0], argv.slice(1), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    child.stdout.on('data', (d) => chunks.push(d));
-    child.on('close', () => resolveOut(Buffer.concat(chunks)));
+    child.stdout.on('data', (chunk) => {
+      bytes += chunk.length;
+      const window = Buffer.concat([tail, chunk]);
+      needles.forEach((n, i) => {
+        if (window.includes(n)) found.add(i);
+      });
+      tail = window.subarray(Math.max(0, window.length - keep));
+    });
+    child.on('error', () => resolveScan({ hits: found.size, bytes, code: -1 }));
+    child.on('close', (code) => resolveScan({ hits: found.size, bytes, code: code ?? -1 }));
   });
-  return [Buffer.from(canary, 'utf8'), Buffer.from(canary, 'utf16le')].filter((n) => out.includes(n)).length;
 }
 
 // ---- Ctrl+C and suspension on Windows -----------------------------------------------------------
@@ -437,33 +490,26 @@ async function measureTarget(target, ctx) {
   const t0 = Date.now();
   // Build. dev1 logs in; the run below logs in as dev2, so neither waits for a fresh OTP step.
   const build = startCli(['build', target, '--out', outDir], clone, accounts.dev1, 'dev1');
-  // R4 while the build runs: the helper and the build container have no log driver, and their
-  // docker diff holds only mount points.
-  const drivers = new Set();
-  const diffs = new Map();
+  // R4 while the build runs: the helper and the build container are looked at on every poll, so a
+  // write to the root after the first look still shows.
+  const looks = new Map();
   const watching = (async () => {
     for (let done = false; !done; ) {
       done = await Promise.race([build.exit.then(() => true), sleep(300).then(() => false)]);
       for (const id of await running(projectId, 'sbuild-')) {
-        const seen = await docker('inspect', '--format', '{{.Name}}/{{.HostConfig.LogConfig.Type}}', id).catch(() => '');
-        if (seen !== '') drivers.add(seen.replace(/^\/?sbuild-([a-z]+)-[0-9a-f]{12}/, '$1'));
-        if (!diffs.has(id)) {
-          const d = await checkDiff(id);
-          if (d !== undefined) diffs.set(id, d);
-        }
+        const look = await lookAt(id, target);
+        if (look !== undefined) looks.set(id, looks.has(id) ? mergeLooks(looks.get(id), look) : look);
       }
     }
   })();
   const buildCode = await build.exit;
   await watching;
-  const seen = [...drivers];
-  const kinds = new Set(seen.map((d) => d.split('/')[0]));
-  record({ id: `${target}.R4-build-log`, pass: kinds.has('helper') && kinds.has('build') && seen.every((d) => d.endsWith('/none')), note: seen.join(' ') });
-  const buildDiffs = [...diffs.values()];
+  const seen = [...looks.values()];
+  const kinds = new Set(seen.map((l) => l.kind));
   record({
-    id: `${target}.R4-build-diff`,
-    pass: buildDiffs.length > 0 && buildDiffs.every((d) => d.extra.length === 0),
-    note: buildDiffs.map((d) => `${d.kind}: ${d.entries.join(', ') || '(none)'}${d.extra.length > 0 ? ` (unexpected: ${d.extra.join(', ')})` : ''}`).join('; '),
+    id: `${target}.R4-build`,
+    pass: kinds.has('helper') && kinds.has('build') && seen.every((l) => l.log === 'none' && l.readOnly && l.extra === 0 && !l.targetInMeta),
+    note: `${seen.map(lookNote).join('; ')}; target name in name, labels, mounts, networks ${target.length < 4 ? 'not tested' : seen.some((l) => l.targetInMeta)}`,
   });
   const bundleLine = /봉인 파일: (.+\.sbx) \(/.exec(build.out());
   record({ id: `${target}.build`, pass: buildCode === 0 && bundleLine !== null, note: `exit ${buildCode}, ${Date.now() - t0} ms` });
@@ -500,13 +546,11 @@ async function measureTarget(target, ctx) {
   // R4 while the app runs: no log driver, no target name in what docker keeps, docker diff only mount points.
   const [appId] = await running(projectId, 'sbuild-app-');
   if (appId !== undefined) {
-    const [inspect] = JSON.parse(await docker('inspect', appId));
-    const nameFree = target.length < 4 || !containerMeta(inspect).includes(target);
-    const diff = await checkDiff(appId);
+    const look = await lookAt(appId, target);
     record({
       id: `${target}.R4-app`,
-      pass: inspect.HostConfig.LogConfig.Type === 'none' && nameFree && diff !== undefined && diff.extra.length === 0,
-      note: `log ${inspect.HostConfig.LogConfig.Type}; target name in name, labels, mounts, networks ${target.length < 4 ? 'not tested' : !nameFree}; docker diff ${diff?.entries.join(', ') || '(none)'}${diff?.extra.length ? ` (unexpected: ${diff.extra.join(', ')})` : ''}`,
+      pass: look !== undefined && look.log === 'none' && look.readOnly && look.extra === 0 && !look.targetInMeta,
+      note: look === undefined ? 'the app container went away' : `${lookNote(look)}; target name in name, labels, mounts, networks ${target.length < 4 ? 'not tested' : look.targetInMeta}`,
     });
     // End the app: stop its container; the CLI then removes the volume and logs out.
     await docker('stop', '-t', '10', appId).catch(() => undefined);
@@ -515,7 +559,8 @@ async function measureTarget(target, ctx) {
   }
   const appCode = await Promise.race([app.exit, sleep(120_000).then(() => 'timeout')]);
   const cleanMs = await waitFor(() => projectClean(projectId), 60_000);
-  record({ id: `${target}.R5-normal`, pass: cleanMs !== undefined, note: `run exit ${appCode}; containers and tmpfs volumes gone after ${cleanMs ?? 'timeout'} ms` });
+  // docs/cli.md: an app stopped from outside (docker stop) makes `sbuild run` exit 143.
+  record({ id: `${target}.R5-normal`, pass: cleanMs !== undefined && appCode === 143, note: `run exit ${appCode}; containers and tmpfs volumes gone after ${cleanMs ?? 'timeout'} ms` });
   record({ id: `${target}.R8b`, pass: cleanMs !== undefined, note: 'no container holds the app volume after the app' });
 }
 
@@ -523,23 +568,33 @@ async function r4Images(ctx) {
   // The env images carry the project label; their saved layers must not hold the canary (L4: environment only).
   const images = [...new Set(lines(await docker('image', 'ls', '-q', ...byProject(ctx.projectId))))];
   let hits = 0;
+  let bytes = 0;
+  let failed = 0;
   let envLines = 0;
   for (const id of images) {
-    hits += await scanCommand(['docker', 'save', id], ctx.canary);
+    const scan = await scanCommand(['docker', 'save', id], ctx.canary);
+    hits += scan.hits;
+    bytes += scan.bytes;
+    if (scan.code !== 0 || scan.bytes === 0) failed++;
     // L4: the Dockerfile's own lines stay in the image history.
     envLines += lines(await docker('image', 'history', '--no-trunc', '--format', '{{.CreatedBy}}', id)).filter((l) => /\bENV\b/.test(l)).length;
   }
-  record({ id: 'R4-images', pass: hits === 0, note: `${images.length} env images, ${hits} hits; ${envLines} ENV lines in their history (L4)` });
+  record({ id: 'R4-images', pass: images.length > 0 && hits === 0 && failed === 0, note: `${images.length} env images, ${bytes} bytes saved, ${failed} failed saves, ${hits} hits; ${envLines} ENV lines in their history (L4)` });
   // Cache volumes: downloaded dependencies only (L5).
   const caches = lines(await docker('volume', 'ls', ...byProject(ctx.projectId), '--filter', 'label=io.sbuild.kind=cache', '-q'));
   let cacheHits = 0;
   let cacheFiles = 0;
+  let cacheBytes = 0;
+  let cacheFailed = 0;
   for (const v of caches) {
     const reader = ['docker', 'run', '--rm', '--label', 'project=SchrodingerBuild', '--network', 'none', '-v', `${v}:/c:ro`, 'alpine:3.20'];
-    cacheHits += await scanCommand([...reader, 'sh', '-c', 'find /c -type f -exec cat {} +'], ctx.canary);
+    const scan = await scanCommand([...reader, 'sh', '-c', 'find /c -type f -exec cat {} +'], ctx.canary);
+    cacheHits += scan.hits;
+    cacheBytes += scan.bytes;
+    if (scan.code !== 0) cacheFailed++;
     cacheFiles += Number((await run(reader[0], [...reader.slice(1), 'sh', '-c', 'find /c -type f | wc -l'], { windowsHide: true })).stdout.trim()) || 0;
   }
-  record({ id: 'R4-caches', pass: cacheHits === 0, note: `${caches.length} cache volumes, ${cacheFiles} files, ${cacheHits} hits` });
+  record({ id: 'R4-caches', pass: cacheHits === 0 && cacheFailed === 0, note: `${caches.length} cache volumes, ${cacheFiles} files, ${cacheBytes} bytes read, ${cacheFailed} failed reads, ${cacheHits} hits` });
 }
 
 async function r3Scan(ctx) {
@@ -552,7 +607,7 @@ async function r3Scan(ctx) {
   ];
   for (const [label, root, opts] of targets) {
     const r = await scanTree(root, ctx.canary, opts);
-    record({ id: `R3-${label}`, pass: r.hits === 0, note: `${r.files} files read, ${r.skipped} skipped, ${r.hits} hits` });
+    record({ id: `R3-${label}`, pass: r.hits === 0, note: `${r.files} files read, ${r.unreadable} unreadable after 3 retries, ${r.excluded} excluded (VM disks, over 1 GiB), ${r.hits} hits` });
   }
 }
 
@@ -580,12 +635,22 @@ async function r6(ctx) {
 }
 
 async function r7(ctx) {
-  // A run token issued before sessions/revoke is refused after it.
+  // Two run tokens issued before sessions/revoke: the control is redeemed before it and works, the
+  // other after it and is refused. So the refusal comes from the revoke, not from the token.
   const dev = await login('dev2', ctx.accounts.dev2);
-  const issued = await call('POST', `/projects/${ctx.projectId}/build-tokens`, { token: dev.accessToken, json: { purpose: 'run' } });
-  const revoked = await revokeSessions(ctx.accounts, 'dev2');
-  const redeemed = await call('POST', '/build-tokens/redeem', { json: { token: issued.data?.token } });
-  record({ id: 'R7', pass: issued.status === 201 && revoked.status === 200 && redeemed.status === 401, note: `issue HTTP ${issued.status}, revoke HTTP ${revoked.status}, redeem after it HTTP ${redeemed.status} ${redeemed.data?.error ?? ''}`.trimEnd() });
+  const issue = () => call('POST', `/projects/${ctx.projectId}/build-tokens`, { token: dev.accessToken, json: { purpose: 'run' } });
+  const control = await issue();
+  const issued = await issue();
+  const before = await call('POST', '/build-tokens/redeem', { json: { token: control.data?.token } });
+  const admin = await login('admin', ctx.accounts.admin);
+  const revoked = await revoke(admin, ctx.accounts, 'dev2');
+  await logout(admin);
+  const after = await call('POST', '/build-tokens/redeem', { json: { token: issued.data?.token } });
+  record({
+    id: 'R7',
+    pass: control.status === 201 && issued.status === 201 && before.status === 200 && revoked.status === 200 && after.status === 401,
+    note: `issue HTTP ${control.status}/${issued.status}, control redeem before the revoke HTTP ${before.status}, revoke HTTP ${revoked.status}, redeem after it HTTP ${after.status} ${after.data?.error ?? ''}`.trimEnd(),
+  });
 }
 
 /** R5: a failed build and a Ctrl+C each leave no container and no tmpfs volume of the project. */
@@ -619,8 +684,11 @@ async function r5(ctx) {
 
 /** worstCaseMs of packages/cli/src/timing.ts, as numbers so the results can show them. */
 const WORST = { revoked: 60_000, expired: 10_000, unreachable: 280_000, 'cli-exit': 10_000, 'cli-hang': 70_000 };
-/** expired is timed from when the OTP went out, which comes before the server sets the expiry by the login's round trip. */
-const EXPIRY_SLACK_MS = 2_000;
+/**
+ * What the CLI says when a session path ends the job (messages.ts sessionEnded). expired is timed from
+ * when the OTP went out, before the server sets the expiry, so its figure is a little long, never short.
+ */
+const REASON = { revoked: '(폐기)', expired: '(만료)', unreachable: '(서버 연락 두절)' };
 
 /** R9: how long the plaintext outlives each way a job ends: until no container of the project holds a volume. */
 async function r9(ctx, path, phase) {
@@ -635,9 +703,12 @@ async function r9(ctx, path, phase) {
     await killHard(cli.child.pid);
     return record({ id, pass: false, note: 'the container never started' });
   }
+  // The admin logs in before the clock starts: waiting for its OTP step is not the CLI's time.
+  const admin = path === 'revoked' ? await login('admin', accounts.admin) : undefined;
   let t0 = Date.now();
   if (path === 'revoked') {
-    await revokeSessions(accounts, account);
+    await revoke(admin, accounts, account);
+    await logout(admin);
   } else if (path === 'unreachable') {
     await run('docker', ['compose', '-p', 'sbuild-e2e', 'stop', 'server'], { cwd: ROOT, windowsHide: true });
   } else if (path === 'cli-exit') {
@@ -648,10 +719,16 @@ async function r9(ctx, path, phase) {
     // Nothing to do: the session ends at the login plus the refresh TTL.
     t0 = cli.loginAt() + ctx.refreshTtlMs;
   }
-  const limit = WORST[path] + (path === 'expired' ? EXPIRY_SLACK_MS : 0);
-  const gone = await waitFor(async () => (await projectContainers(projectId)).length === 0, Math.max(0, t0 - Date.now()) + limit + 120_000, 500);
+  const gone = await waitFor(async () => (await projectContainers(projectId)).length === 0, Math.max(0, t0 - Date.now()) + WORST[path] + 120_000, 500);
   const ms = gone === undefined ? undefined : Date.now() - t0;
-  record({ id, pass: ms !== undefined && ms >= 0 && ms <= limit, note: `containers gone ${ms ?? 'timeout'} ms after it, worst case ${WORST[path]} ms${path === 'expired' ? ` (+${EXPIRY_SLACK_MS} ms login round trip)` : ''}` });
+  // For the session paths the CLI itself must have ended the job, for that reason, with exit 3.
+  const code = path in REASON ? await Promise.race([cli.exit, sleep(60_000).then(() => 'timeout')]) : undefined;
+  const reasonOk = !(path in REASON) || (code === 3 && cli.err().includes(REASON[path]));
+  record({
+    id,
+    pass: ms !== undefined && ms <= WORST[path] && reasonOk,
+    note: `containers gone ${ms ?? 'timeout'} ms after it, worst case ${WORST[path]} ms${path in REASON ? `; CLI exit ${code}, said ${REASON[path]} ${reasonOk}` : ''}`,
+  });
   if (path === 'unreachable') {
     await run('docker', ['compose', '-p', 'sbuild-e2e', 'start', 'server'], { cwd: ROOT, windowsHide: true });
     await waitFor(async () => (await fetch(`${BASE}/healthz`).then((r) => r.status, () => 0)) === 200, 180_000, 1000);
@@ -660,11 +737,11 @@ async function r9(ctx, path, phase) {
     await resume(cli.child.pid).catch(() => undefined);
     await killHard(cli.child.pid);
   }
-  const code = await Promise.race([cli.exit, sleep(60_000).then(() => 'timeout')]);
-  if (code === 'timeout') await killHard(cli.child.pid);
+  const ended = await Promise.race([cli.exit, sleep(60_000).then(() => 'timeout')]);
+  if (ended === 'timeout') await killHard(cli.child.pid);
   // A killed or hung CLI leaves empty volume objects for the next run's sweep; the harness removes them now.
   for (const v of await projectTmpfsVolumes(projectId)) await docker('volume', 'rm', v).catch(() => undefined);
-  say(`${id}: the CLI ended with ${code}`);
+  say(`${id}: the CLI ended with ${ended}`);
 }
 
 /** The apps for the browser check of R2, after R3. Each body's sha256 is recorded, never the body. */
