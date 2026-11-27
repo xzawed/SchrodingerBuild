@@ -770,8 +770,16 @@ async function cleanCommand() {
   for (const id of await projectContainers(accounts.projectId)) await docker('rm', '-f', id).catch(() => undefined);
   for (const v of lines(await docker('volume', 'ls', '-q', ...byProject(accounts.projectId)))) await docker('volume', 'rm', v).catch(() => undefined);
   for (const i of lines(await docker('image', 'ls', '-q', ...byProject(accounts.projectId)))) await docker('image', 'rm', '-f', i).catch(() => undefined);
+  // The BuildKit records of the env images keep each Dockerfile (L4). Only this project's: `--all` would
+  // take every other project's records too.
+  const project = new RegExp(`io\\.sbuild\\.project\\s+${accounts.projectId}`);
+  let records = 0;
+  for (const ref of lines(await docker('buildx', 'history', 'ls', '--format', '{{.Ref}}').catch(() => ''))) {
+    if (!project.test(await docker('buildx', 'history', 'inspect', ref).catch(() => ''))) continue;
+    if (await docker('buildx', 'history', 'rm', ref).then(() => true, () => false)) records++;
+  }
   await rm(WORK, { recursive: true, force: true });
-  say('removed the e2e project containers, volumes and env images, and the work folder');
+  say(`removed the e2e project containers, volumes, env images and ${records} build records, and the work folder`);
 }
 
 async function main() {

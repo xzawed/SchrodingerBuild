@@ -257,7 +257,7 @@ node scripts/e2e/m3a.mjs clean
 - CLI 멈춤은 `NtSuspendProcess`, 강제 종료는 `Stop-Process -Force`, 연락 두절은 `docker compose -p sbuild-e2e stop server`다.
 - 만료는 따로 돈다. 짧은 리프레시 기한은 `run`의 빌드도 끊기 때문이다. `r9`는 마지막 `run`의 클론과 봉인 파일 경로(`m3a\state.json`, 비밀 없음)를 쓴다. 시간은 OTP를 보낸 때에 기한을 더한 시각부터 잰다. 서버가 기한을 정하는 것은 로그인 왕복 뒤라서 2초를 더 준다.
 - `--hold`: R3 뒤에 앱을 다시 띄우고 `%TEMP%\sbuild-e2e\m3a\release` 파일이 생길 때까지 기다린다. 브라우저 확인(AntiGravity)은 이때 한다. 브라우저와 그 도구는 본 화면을 남기므로 R3 뒤에 한다. 하네스는 본문의 sha256만 남기고, 브라우저 쪽도 보이는 글자의 sha256을 내서 대조한다.
-- `clean`은 e2e 프로젝트 라벨의 컨테이너·볼륨·환경 이미지와 `m3a` 작업 폴더를 지운다. 도우미 이미지(`sbuild-helper:*`, 프로젝트 라벨 없음)와 베이스 이미지는 남는다.
+- `clean`은 e2e 프로젝트 라벨의 컨테이너·볼륨·환경 이미지, 그 환경 이미지의 BuildKit 빌드 기록, `m3a` 작업 폴더를 지운다. 빌드 기록은 라벨로 골라 하나씩 지운다. `docker buildx history rm --all`은 다른 프로젝트의 기록도 지운다. 도우미 이미지(`sbuild-helper:*`, 프로젝트 라벨 없음)와 베이스 이미지는 남는다.
 
 ## 정리
 
