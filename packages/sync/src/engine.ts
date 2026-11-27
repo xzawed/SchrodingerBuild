@@ -228,6 +228,9 @@ export class SyncEngine {
 
   enqueueWorkspace(plainRel: string): void {
     const rel = trimRel(plainRel);
+    // Marked now, not when the job runs: a walk in progress has already compared the folders it
+    // passed, and reloads the rules before its next path.
+    if (lastSegment(rel) === GITIGNORE) this.rulesStale = true;
     this.schedule(`w:${rel}`, () => this.forwardSafe(rel));
   }
 
@@ -538,8 +541,9 @@ export class SyncEngine {
     }
   }
 
-  private forwardSafe(plainRel: string): Promise<void> {
-    return this.attempt({ code: 'IO_ERROR', plainRel }, () => this.forward(plainRel));
+  /** `walked`: reached from forwardDir, which already compared this path's folders with their rules. */
+  private forwardSafe(plainRel: string, walked = false): Promise<void> {
+    return this.attempt({ code: 'IO_ERROR', plainRel }, () => this.forward(plainRel, walked));
   }
 
   private reverseSafe(repoRel: string): Promise<void> {
@@ -731,19 +735,22 @@ export class SyncEngine {
       if (st?.isSymbolicLink()) return false;
       parents.push(dir);
     }
-    for (const dir of parents) {
-      const rel = dir === '' ? GITIGNORE : `${dir}/${GITIGNORE}`;
-      const st = await this.lstat(this.wsAbs(rel));
-      this.check();
-      let onDisk: string | undefined;
-      if (st?.isFile()) {
-        const data = await this.fs.readFile(this.wsAbs(rel));
-        this.check();
-        onDisk = Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
-      }
-      if (onDisk !== this.rules.loadedText(dir)) return true;
-    }
+    for (const dir of parents) if (await this.dirRulesOutdated(dir)) return true;
     return false;
+  }
+
+  /** True when `dirRel`'s own `.gitignore` on disk (or its absence) differs from the one last loaded. */
+  private async dirRulesOutdated(dirRel: string): Promise<boolean> {
+    const rel = dirRel === '' ? GITIGNORE : `${dirRel}/${GITIGNORE}`;
+    const st = await this.lstat(this.wsAbs(rel));
+    this.check();
+    let onDisk: string | undefined;
+    if (st?.isFile()) {
+      const data = await this.fs.readFile(this.wsAbs(rel));
+      this.check();
+      onDisk = Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
+    }
+    return onDisk !== this.rules.loadedText(dirRel);
   }
 
   /** Decided before touching `plainRel` itself, so bulk writes under e.g. node_modules stay cheap. */
@@ -878,7 +885,7 @@ export class SyncEngine {
 
   // ---- workspace → repo --------------------------------------------------------------------
 
-  private async forward(plainRel: string): Promise<void> {
+  private async forward(plainRel: string, walked = false): Promise<void> {
     this.check();
     if (plainRel === '') return this.forwardDir('');
     if (neverSynced(plainRel)) return;
@@ -889,7 +896,8 @@ export class SyncEngine {
     if (!forced && (await this.underIgnoredDir(plainRel))) return this.updateVault(plainRel);
     // The watcher emits one path at a time and does not order .gitignore first. Judge this path
     // against .gitignore files already on disk, even when their own events have not run yet.
-    if (lastSegment(plainRel) !== GITIGNORE && (await this.rulesOutdated(plainRel))) {
+    // A walk compares each folder once on the way in (forwardDir), not every file again.
+    if (!walked && lastSegment(plainRel) !== GITIGNORE && (await this.rulesOutdated(plainRel))) {
       await this.reloadRulesSafe();
       if (!this.isForced(plainRel) && (await this.underIgnoredDir(plainRel))) return this.updateVault(plainRel);
     }
@@ -1007,15 +1015,18 @@ export class SyncEngine {
     }
     const names = await this.fs.readdir(this.wsAbs(plainRel));
     this.check();
+    // A .gitignore written here since the rules were last read (even during this walk) applies to
+    // everything below; the children skip this comparison.
+    if (await this.dirRulesOutdated(plainRel)) await this.reloadRulesSafe();
     // The folder's own .gitignore first, so a new folder's siblings are judged by its rules.
     const ordered = [...names.filter((n) => n === GITIGNORE), ...names.filter((n) => n !== GITIGNORE)];
-    for (const name of ordered) await this.forwardSafe(joinRel(plainRel, name));
+    for (const name of ordered) await this.forwardSafe(joinRel(plainRel, name), true);
     const present = new Set(names);
     const vanished = new Set<string>();
     for (const key of this.state.keys()) {
       if (isUnder(key, plainRel) && !present.has(childOf(key, plainRel))) vanished.add(childOf(key, plainRel));
     }
-    for (const name of vanished) await this.forwardSafe(joinRel(plainRel, name));
+    for (const name of vanished) await this.forwardSafe(joinRel(plainRel, name), true);
   }
 
   private async forwardMissing(plainRel: string): Promise<void> {

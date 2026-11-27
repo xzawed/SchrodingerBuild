@@ -528,6 +528,79 @@ test('a file event queued before .gitignore still uses the rules already on disk
   expect(issues).toEqual([]);
 });
 
+test('the .gitignore reads of a full rescan do not grow with the number of files', async () => {
+  async function gitignoreReads(files: number): Promise<number> {
+    const pair = await tmpPair();
+    const keys = makeKeys();
+    await putPlain(pair.ws, '.gitignore', '*.log\n');
+    await putPlain(pair.ws, 'src/.gitignore', '*.tmp\n');
+    for (let i = 0; i < files; i++) await putPlain(pair.ws, `src/f${i}.go`, `package f${i}\n`);
+    const ffs = faultyFs();
+    const { engine } = startEngine(pair, keys, { fs: ffs.fs });
+    await engine.initialLoad();
+    await engine.fullRescan();
+    ffs.calls.length = 0;
+    await engine.fullRescan();
+    return ffs.calls.filter((c) => c.method === 'readFile' && c.paths.some((p) => p.endsWith('.gitignore'))).length;
+  }
+
+  expect(await gitignoreReads(40)).toBe(await gitignoreReads(10));
+});
+
+/** Holds the walk's first call into `dir` (its second lstat: the reverse pass stats it first). */
+function holdWalkInto(dirAbs: string) {
+  let armed = false;
+  let seen = 0;
+  const ffs = faultyFs([{ method: 'lstat', match: (p) => armed && p === dirAbs && ++seen === 2, times: 1, hold: true }]);
+  return { ...ffs, arm: () => (armed = true) };
+}
+
+test("a .gitignore created in a folder during a full rescan applies to that folder's files", async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putPlain(pair.ws, 'proj/main.go', 'package main\n');
+  const ffs = holdWalkInto(join(pair.ws, 'proj'));
+  const { engine, issues } = startEngine(pair, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+  await engine.fullRescan();
+
+  ffs.arm();
+  const rescan = engine.fullRescan();
+  await ffs.held;
+  await putPlain(pair.ws, 'proj/.gitignore', '*.log\n');
+  await putPlain(pair.ws, 'proj/a.log', 'log\n');
+  ffs.release();
+  await rescan;
+
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'proj/a.log')))).toBe(false);
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'proj/.gitignore')))).toBe(true);
+  expect(issues).toEqual([]);
+});
+
+test('a parent .gitignore saved during a walk applies to the rest of the walk', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putPlain(pair.ws, '.gitignore', '');
+  await putPlain(pair.ws, 'a/one.go', 'package a\n');
+  await fsp.mkdir(join(pair.ws, 'b'));
+  const ffs = holdWalkInto(join(pair.ws, 'b'));
+  const { engine, issues } = startEngine(pair, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+  await engine.fullRescan();
+
+  ffs.arm();
+  const rescan = engine.fullRescan();
+  await ffs.held;
+  await putPlain(pair.ws, '.gitignore', '*.log\n');
+  await putPlain(pair.ws, 'b/new.log', 'log\n');
+  engine.enqueueWorkspace('.gitignore');
+  ffs.release();
+  await rescan;
+
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'b/new.log')))).toBe(false);
+  expect(issues).toEqual([]);
+});
+
 test('a new folder that brings its own .gitignore keeps the files it ignores out of the repo', async () => {
   fakeTimers();
   const pair = await tmpPair();
