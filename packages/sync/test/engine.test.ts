@@ -4,6 +4,7 @@ import * as fsp from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { DecryptionError, decryptFile, encryptFile, encryptPath } from '@sbuild/crypto';
+import { IgnoreRules } from '../src/ignore-rules.js';
 import { KeyRing } from '../src/keyring.js';
 import {
   OTHER_PROJECT_ID,
@@ -623,6 +624,80 @@ test('a .gitignore saved with no watcher event during a walk still keeps a new f
   await rescan;
 
   expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'proj/.env')))).toBe(false);
+  expect(issues).toEqual([]);
+});
+
+test('a tracked folder that is also ignored does not reload the rules on every walk', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putPlain(pair.ws, 'build/out.txt', 'v1\n');
+  await putPlain(pair.ws, 'build/.gitignore', '*.tmp\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await engine.fullRescan();
+  // The rule comes after build/ was synced: the folder is ignored and still tracked.
+  await putPlain(pair.ws, '.gitignore', 'build/\n');
+  await engine.fullRescan();
+  const reload = vi.spyOn(IgnoreRules.prototype, 'reload');
+
+  await engine.fullRescan();
+
+  expect(reload).toHaveBeenCalledTimes(1);
+  reload.mockRestore();
+  await putPlain(pair.ws, 'build/out.txt', 'v2\n');
+  engine.enqueueWorkspace('build/out.txt');
+  await engine.idle();
+  expect(await decryptAt(pair.repo, keys, 'build/out.txt')).toEqual({ text: 'v2\n', version: 1 });
+  expect(issues).toEqual([]);
+});
+
+test('a folder un-ignored by its parent gets its own .gitignore applied', async () => {
+  fakeTimers();
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putPlain(pair.ws, '.gitignore', 'build/\n');
+  await putPlain(pair.ws, 'build/.gitignore', '*.tmp\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  engine.enqueueWorkspace('');
+  await engine.idle();
+  await vi.advanceTimersByTimeAsync(2000);
+  await engine.idle();
+
+  await putPlain(pair.ws, '.gitignore', '');
+  await putPlain(pair.ws, 'build/x.tmp', 'tmp\n');
+  await putPlain(pair.ws, 'build/y.txt', 'y\n');
+  engine.enqueueWorkspace('.gitignore');
+  await engine.idle();
+  // idle() does not wait for the .gitignore debounce (GITIGNORE_DEBOUNCE_MS) and its full pass.
+  await vi.advanceTimersByTimeAsync(2000);
+  await engine.idle();
+
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'build/x.tmp')))).toBe(false);
+  expect(await decryptAt(pair.repo, keys, 'build/y.txt')).toEqual({ text: 'y\n', version: 1 });
+  expect(issues).toEqual([]);
+});
+
+test('a .gitignore created in a folder during a rescan keeps its newly ignored subfolder out of the repo', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putPlain(pair.ws, 'proj/main.go', 'package main\n');
+  const ffs = holdWalkInto(join(pair.ws, 'proj'));
+  const { engine, issues } = startEngine(pair, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+  await engine.fullRescan();
+
+  ffs.arm();
+  const rescan = engine.fullRescan();
+  await ffs.held;
+  await putPlain(pair.ws, 'proj/.gitignore', 'sub/\n');
+  await putPlain(pair.ws, 'proj/sub/x.txt', 'x\n');
+  ffs.release();
+  await rescan;
+
+  // Without the folder's own check on the way in, the walk would create an empty encrypted folder.
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'proj/sub')))).toBe(false);
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'proj/sub/x.txt')))).toBe(false);
   expect(issues).toEqual([]);
 });
 

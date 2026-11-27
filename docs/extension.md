@@ -176,7 +176,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 편집 중 무시 판정은 작업 공간의 `.gitignore`만 본다. `.git/info/exclude`, 전역 ignore, git 설정 `core.ignorecase`는 적용하지 않고, 비교는 대소문자를 구분한다. 한 경로에 규칙이 겹치면 가장 깊은 `.gitignore`가 결정한다. 상위 폴더가 무시되면 그 아래의 재포함(`!`)은 적용되지 않는다. `.git`과 이름이 `.sbtmp-`로 시작하는 항목은 항상 무시한다.
 
 - 감시가 `.gitignore` 변경을 알리면 그 즉시 규칙을 낡은 것으로 표시한다(`enqueueWorkspace`). 그 `.gitignore`의 이벤트를 아직 처리하지 않았어도, 경로는 디스크에 이미 있는 `.gitignore`로 판정한다(`rulesOutdated`). 상위 폴더가 심볼릭 링크면 그 경로는 읽지 않는다.
-- 폴더를 걷는 반영(전체 재검사, 폴더 이벤트)은 폴더에 들어갈 때 그 폴더의 `.gitignore`를 디스크와 한 번 비교한다(`forwardDir`, `dirRulesOutdated`). 그 폴더의 `.gitignore`를 다른 항목보다 먼저 반영한다.
+- 폴더를 걷는 반영(전체 재검사, 폴더 이벤트)은 폴더에 들어갈 때 그 폴더의 `.gitignore`를 디스크와 한 번 비교한다(`forwardDir`, `dirRulesOutdated`). 그 폴더의 `.gitignore`를 다른 항목보다 먼저 반영한다. 무시되는 폴더 안의 `.gitignore`는 규칙에 쓰이지 않으므로 비교하지 않는다.
 - 걷는 동안, 동기화가 아직 추적하지 않는 파일은 저장소에 쓰기 직전에 그 파일이 있는 폴더와 상위 폴더의 `.gitignore`를 디스크와 다시 비교한다(`forward`의 `walked`).
 - 규칙을 다시 읽고 작업 공간 전체를 반영하는 일은 마지막 `.gitignore` 변경으로부터 2초 뒤에 한 번 한다. 2초 안에 여러 번 고쳐도 그 전체 반영은 한 번이다.
 - 다시 읽기가 실패하면 낡은 표시를 지우지 않는다. 재시도할 오류 코드와 간격은 `packages/sync/src/fs-util.ts`(`isRetryable`)와 `packages/sync/src/engine.ts`(`DEFAULT_RETRY_DELAYS_MS`)에 있다. 그 밖은 바로 실패다. 실패하면 컨테이너 창에 그 세션에서 한 번 `SchrodingerBuild: .gitignore: 읽거나 쓰지 못했습니다. 다시 시도해도 실패했습니다.`가 뜬다. 다음 다른 경로의 반영과 예약된 2초 뒤 전체 반영이 다시 읽는다. 성공하기 전에는 마지막으로 성공한 규칙을 쓴다.

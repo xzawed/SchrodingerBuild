@@ -741,6 +741,9 @@ export class SyncEngine {
 
   /** True when `dirRel`'s own `.gitignore` on disk (or its absence) differs from the one last loaded. */
   private async dirRulesOutdated(dirRel: string): Promise<boolean> {
+    // The loader never reads a .gitignore inside an ignored folder, and it would change nothing: tracked
+    // files there sync whatever the rules say, and new ones are already ignored by the parent rule.
+    if (dirRel !== '' && this.rules.isIgnored(dirRel, true)) return false;
     const rel = dirRel === '' ? GITIGNORE : `${dirRel}/${GITIGNORE}`;
     const st = await this.lstat(this.wsAbs(rel));
     this.check();
