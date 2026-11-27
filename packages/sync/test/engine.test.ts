@@ -412,6 +412,41 @@ test('a file created right after a .gitignore change is judged by the new rules'
   expect(issues).toEqual([]);
 });
 
+test('a file event queued before .gitignore still uses the rules already on disk', async () => {
+  fakeTimers();
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  engine.enqueueWorkspace('');
+  await engine.idle();
+
+  // The workspace watcher reports each path on its own. Creation order is not
+  // gitignore-then-file, and it does not enqueue the parent folder.
+  await putPlain(pair.ws, '.gitignore', '.env\n');
+  await putPlain(pair.ws, '.env', 'SECRET=1\n');
+  await putPlain(pair.ws, 'proj/.gitignore', '*.log\n');
+  await putPlain(pair.ws, 'proj/sub/a.log', 'log\n');
+  await putPlain(pair.ws, 'proj/main.go', 'package main\n');
+  engine.enqueueWorkspace('.env');
+  engine.enqueueWorkspace('proj/sub/a.log');
+  engine.enqueueWorkspace('.gitignore');
+  engine.enqueueWorkspace('proj/.gitignore');
+  engine.enqueueWorkspace('proj/main.go');
+  await engine.idle();
+
+  const envInRepo = join(pair.repo, encryptPath(keys.nameKey, '.env'));
+  const logInRepo = join(pair.repo, encryptPath(keys.nameKey, 'proj/sub/a.log'));
+  expect(existsSync(envInRepo)).toBe(false);
+  expect(existsSync(logInRepo)).toBe(false);
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'proj/main.go')))).toBe(true);
+  await vi.advanceTimersByTimeAsync(2000);
+  await engine.idle();
+  expect(existsSync(envInRepo)).toBe(false);
+  expect(existsSync(logInRepo)).toBe(false);
+  expect(issues).toEqual([]);
+});
+
 test('a new folder that brings its own .gitignore keeps the files it ignores out of the repo', async () => {
   fakeTimers();
   const pair = await tmpPair();

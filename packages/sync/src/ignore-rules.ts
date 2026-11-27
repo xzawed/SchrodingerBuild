@@ -38,6 +38,8 @@ function ignoredBy(matchers: Matchers, segments: string[], isDir: boolean): bool
 export class IgnoreRules {
   private readonly workspaceRoot: string;
   private matchers: Matchers = new Map();
+  /** Text of each `.gitignore` from the last `reload` or `add`, keyed by its directory (`''` is the root). */
+  private texts = new Map<string, string>();
 
   constructor(workspaceRoot: string) {
     this.workspaceRoot = workspaceRoot;
@@ -46,6 +48,7 @@ export class IgnoreRules {
   /** Re-reads every .gitignore in the workspace, skipping folders that are already ignored. */
   async reload(): Promise<void> {
     const matchers: Matchers = new Map();
+    const texts = new Map<string, string>();
     const walk = async (rel: string): Promise<void> => {
       let entries;
       try {
@@ -57,6 +60,7 @@ export class IgnoreRules {
       const gitignore = entries.find((e) => e.name === '.gitignore' && e.isFile());
       if (gitignore) {
         const text = await fsp.readFile(join(this.workspaceRoot, rel, '.gitignore'), 'utf8');
+        texts.set(rel, text);
         matchers.set(rel, ignore({ ignorecase: false }).add(text));
       }
       for (const entry of entries) {
@@ -69,6 +73,12 @@ export class IgnoreRules {
     };
     await walk('');
     this.matchers = matchers;
+    this.texts = texts;
+  }
+
+  /** Text loaded for `<dirRel>/.gitignore`, or `undefined` when that directory had none. */
+  loadedText(dirRel: string): string | undefined {
+    return this.texts.get(dirRel);
   }
 
   /**
@@ -76,6 +86,7 @@ export class IgnoreRules {
    * skipping ignored folders, as `reload` does).
    */
   add(dirRel: string, text: string): void {
+    this.texts.set(dirRel, text);
     this.matchers.set(dirRel, ignore({ ignorecase: false }).add(text));
   }
 
