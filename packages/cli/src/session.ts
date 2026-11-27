@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
 import {
   ApiError,
   SessionMonitor,
@@ -32,7 +33,9 @@ export const CLI_END_CLASSIFIER: EndClassifier = (code) => (REVOKED_CODES.has(co
 export class CliSession {
   readonly #client: ServerClient;
   readonly #now: () => number;
-  #tokens: LoginTokens;
+  #tokens: LoginTokens | undefined;
+  /** One check at a time: two refreshes of the same token would be a reuse, and the server would revoke the family. */
+  #checking: Promise<SessionStatus> | undefined;
 
   private constructor(client: ServerClient, tokens: LoginTokens, now: () => number) {
     this.#client = client;
@@ -48,13 +51,14 @@ export class CliSession {
   }
 
   get accessToken(): string {
-    return this.#tokens.accessToken;
+    return this.#live().accessToken;
   }
 
   /** The session's lifetime as the tokens say, without a request. */
   status(): SessionStatus {
-    const remaining = Date.parse(this.#tokens.refreshExpiresAt) - this.#now();
-    return { expiresAt: this.#tokens.refreshExpiresAt, expiresInSec: Math.max(0, Math.floor(remaining / 1000)) };
+    const tokens = this.#live();
+    const remaining = Date.parse(tokens.refreshExpiresAt) - this.#now();
+    return { expiresAt: tokens.refreshExpiresAt, expiresInSec: Math.max(0, Math.floor(remaining / 1000)) };
   }
 
   /**
@@ -62,34 +66,51 @@ export class CliSession {
    * fails on the network keeps the old token for the next check; if the server had rotated it, that
    * check gets REFRESH_REUSED and the session ends as revoked, which fails safe (docs/cli.md).
    */
-  async check(): Promise<SessionStatus> {
-    let refreshed = false;
-    if (Date.parse(this.#tokens.accessExpiresAt) - this.#now() <= REFRESH_MARGIN_MS) {
-      await this.#refresh();
-      refreshed = true;
-    }
-    try {
-      await this.#client.me(this.#tokens.accessToken);
-    } catch (err) {
-      // An access token can expire early by the server's clock; one refresh tells that from a revocation.
-      if (!(err instanceof ApiError) || err.code !== 'INVALID_TOKEN' || refreshed) throw err;
-      await this.#refresh();
-      await this.#client.me(this.#tokens.accessToken);
-    }
-    return this.status();
+  check(): Promise<SessionStatus> {
+    this.#checking ??= this.#check().finally(() => {
+      this.#checking = undefined;
+    });
+    return this.#checking;
   }
 
-  /** Best effort: the job is over either way. */
+  /** Best effort: the job is over either way. Afterwards the session holds no token. */
   async logout(): Promise<void> {
+    const tokens = this.#tokens;
+    this.#tokens = undefined;
+    if (tokens === undefined) return;
     try {
-      await this.#client.logout(this.#tokens.refreshToken);
+      await this.#client.logout(tokens.refreshToken);
     } catch {
       // The family expires on its own.
     }
   }
 
+  async #check(): Promise<SessionStatus> {
+    let refreshed = false;
+    if (Date.parse(this.#live().accessExpiresAt) - this.#now() <= REFRESH_MARGIN_MS) {
+      await this.#refresh();
+      refreshed = true;
+    }
+    try {
+      await this.#client.me(this.#live().accessToken);
+    } catch (err) {
+      // An access token can expire early by the server's clock; one refresh tells that from a revocation.
+      if (!(err instanceof ApiError) || err.code !== 'INVALID_TOKEN' || refreshed) throw err;
+      await this.#refresh();
+      await this.#client.me(this.#live().accessToken);
+    }
+    return this.status();
+  }
+
+  #live(): LoginTokens {
+    if (this.#tokens === undefined) throw new ApiError('session', 401, 'INVALID_TOKEN');
+    return this.#tokens;
+  }
+
   async #refresh(): Promise<void> {
-    this.#tokens = checked(await this.#client.refresh(this.#tokens.refreshToken), 'refresh');
+    const tokens = checked(await this.#client.refresh(this.#live().refreshToken), 'refresh');
+    // A logout while the refresh ran wins.
+    if (this.#tokens !== undefined) this.#tokens = tokens;
   }
 }
 
@@ -193,6 +214,8 @@ function ttyPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteStream): Prom
       new Promise<string>((resolve, reject) => {
         output.write(prompt);
         const wasRaw = input.isRaw;
+        // A multi-byte character can arrive split across two chunks.
+        const decoder = new StringDecoder('utf8');
         let value = '';
         const finish = (err?: Error) => {
           input.removeListener('data', onData);
@@ -203,7 +226,8 @@ function ttyPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteStream): Prom
           else resolve(value);
         };
         const onData = (chunk: Buffer | string) => {
-          for (const ch of chunk.toString()) {
+          const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
+          for (const ch of text) {
             if (ch === '\r' || ch === '\n') return finish();
             if (ch === '\u0003') return finish(new Error('interrupted'));
             if (ch === '\u0004' && value === '') return finish(new Error('input ended'));

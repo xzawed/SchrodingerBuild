@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
+import { constants } from 'node:os';
 
 export interface DockerProcess {
   stdin: NodeJS.WritableStream;
@@ -17,42 +18,64 @@ export interface DockerPort {
 
 const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
 
+/** The docker client could not be started at all (not installed, not on PATH). */
+export class DockerUnavailableError extends Error {
+  constructor() {
+    super('the docker command could not be started');
+    this.name = 'DockerUnavailableError';
+  }
+}
+
+/** The exit code, or 128 + the signal number as a shell reports a killed process. */
 function exitCode(child: ReturnType<typeof spawn>): Promise<number> {
-  return new Promise((resolve) => {
-    child.once('error', () => resolve(127));
-    child.once('close', (code, signal) => resolve(code ?? (signal !== null ? 128 : 1)));
+  return new Promise((resolve, reject) => {
+    child.once('error', () => reject(new DockerUnavailableError()));
+    child.once('close', (code, signal) => {
+      if (code !== null) resolve(code);
+      else resolve(128 + (signal !== null ? (constants.signals[signal] ?? 0) : 0));
+    });
   });
 }
 
-/**
- * The real docker client, with no shell in between (arguments are never parsed by a shell).
- * spawn, not execFile: execFile buffers a long-running container's output and kills it past maxBuffer.
- */
-export const systemDocker: DockerPort = {
-  async run(args, input) {
-    const child = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    let captured = 0;
-    const keep = (into: Buffer[]) => (chunk: Buffer) => {
-      captured += chunk.length;
-      if (captured <= MAX_CAPTURE_BYTES) into.push(chunk);
-    };
-    child.stdout.on('data', keep(out));
-    child.stderr.on('data', keep(err));
-    child.stdin.on('error', () => undefined);
-    child.stdin.end(input);
-    const code = await exitCode(child);
-    return { code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') };
-  },
+/** Up to MAX_CAPTURE_BYTES of one stream; each stream has its own budget. */
+function capture(stream: NodeJS.ReadableStream): () => string {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  stream.on('data', (chunk: Buffer) => {
+    size += chunk.length;
+    if (size <= MAX_CAPTURE_BYTES) chunks.push(chunk);
+  });
+  return () => Buffer.concat(chunks).toString('utf8');
+}
 
-  spawn(args) {
-    const child = spawn('docker', args, { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
-    // A closed pipe surfaces as the process's exit, not as an unhandled stream error.
-    child.stdin.on('error', () => undefined);
-    return { stdin: child.stdin, stdout: child.stdout, exit: exitCode(child) };
-  },
-};
+/**
+ * A docker client run with no shell in between (arguments are never parsed by a shell). spawn, not
+ * execFile: execFile buffers a long-running container's output and kills it past maxBuffer.
+ */
+export function createDockerPort(bin: string): DockerPort {
+  return {
+    async run(args, input) {
+      const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const exit = exitCode(child);
+      const stdout = capture(child.stdout);
+      const stderr = capture(child.stderr);
+      child.stdin.on('error', () => undefined);
+      child.stdin.end(input);
+      const code = await exit;
+      return { code, stdout: stdout(), stderr: stderr() };
+    },
+
+    spawn(args) {
+      const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+      const exit = exitCode(child);
+      // A closed pipe surfaces as the process's exit, not as an unhandled stream error.
+      child.stdin.on('error', () => undefined);
+      return { stdin: child.stdin, stdout: child.stdout, exit };
+    },
+  };
+}
+
+export const systemDocker: DockerPort = createDockerPort('docker');
 
 export class BindSourceError extends Error {
   constructor(readonly code: 'MISSING' | 'WRONG_KIND') {

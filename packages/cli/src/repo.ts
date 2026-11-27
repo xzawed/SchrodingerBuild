@@ -7,12 +7,13 @@ import { DecryptionError, decryptFile, encryptPath, type KeyLookup } from '@sbui
 const run = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export type RepoErrorCode = 'NOT_A_CLONE' | 'NO_PROJECT' | 'NO_SERVER' | 'FILE_MISSING' | 'FILE_UNREADABLE';
+export type RepoErrorCode = 'NOT_A_CLONE' | 'NO_PROJECT' | 'NO_SERVER' | 'GIT_FAILED' | 'FILE_MISSING' | 'FILE_UNREADABLE';
 
 const MESSAGES: Record<RepoErrorCode, string> = {
   NOT_A_CLONE: 'not inside a git clone',
   NO_PROJECT: 'the clone has no valid sbuild.projectId in its git config',
   NO_SERVER: 'the clone has no sbuild.server in its git config',
+  GIT_FAILED: 'git could not read the clone',
   FILE_MISSING: 'a file the configuration names is not in the clone',
   FILE_UNREADABLE: 'a file of the clone does not decrypt',
 };
@@ -25,8 +26,18 @@ export class RepoError extends Error {
   }
 }
 
+// GIT_DIR, GIT_WORK_TREE and the rest would point git at another repository than the one at `root`.
+function gitEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_')));
+}
+
 async function git(root: string, args: string[]): Promise<string> {
-  const { stdout } = await run('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true });
+  const { stdout } = await run('git', ['-C', root, ...args], {
+    encoding: 'utf8',
+    windowsHide: true,
+    env: gitEnv(),
+    maxBuffer: 64 * 1024 * 1024,
+  });
   return stdout;
 }
 
@@ -37,7 +48,8 @@ async function localConfig(root: string, key: string): Promise<string | undefine
     return value === '' ? undefined : value;
   } catch (err) {
     if ((err as { code?: unknown }).code === 1) return undefined;
-    throw err;
+    // git's message quotes the command line and the repository path.
+    throw new RepoError('GIT_FAILED');
   }
 }
 
@@ -64,7 +76,12 @@ export async function cloneHead(root: string): Promise<{ commit: string; dirty: 
   } catch {
     // No commit yet.
   }
-  const status = await git(root, ['status', '--porcelain', '--untracked-files=normal']);
+  let status: string;
+  try {
+    status = await git(root, ['status', '--porcelain', '--untracked-files=normal']);
+  } catch {
+    throw new RepoError('GIT_FAILED');
+  }
   return { commit, dirty: status.trim() !== '' };
 }
 

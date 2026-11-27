@@ -82,6 +82,27 @@ describe('docker arguments', () => {
     for (const args of [build(), app()]) expect(args).toContain('--init');
   });
 
+  test('no docker option outside the design set appears, so nothing widens the container', () => {
+    const allowed = new Set([
+      '--rm', '-i', '--read-only', '--security-opt', '--log-driver', '--cap-drop', '--cap-add', '--network', '--tmpfs',
+      '--name', '--label', '--mount', '--init', '--workdir', '--entrypoint', '--publish', '--env',
+    ]);
+    const cases: [string[], string][] = [
+      [helper('build'), HELPER_IMAGE],
+      [helper('unseal'), HELPER_IMAGE],
+      [build(), BUILD_IMAGE],
+      [app({ networks: ['backend'], dataVolumes: [{ source: 'pgdata', target: '/var/lib/data' }] }), APP_IMAGE],
+    ];
+    for (const [args, image] of cases) {
+      const options = args.slice(1, args.indexOf(image)).filter((a, i, all) => a.startsWith('-') && !(all[i - 1] ?? '').startsWith('--'));
+      for (const option of options) expect(allowed, option).toContain(option);
+    }
+  });
+
+  test('the app cannot join the host network or none', () => {
+    for (const network of ['host', 'none', 'HOST']) expect(() => app({ networks: [network] }), network).toThrow(TypeError);
+  });
+
   test('only the helper adds DAC_OVERRIDE and only the helper has network none', () => {
     expect(values(helper('build'), '--cap-add')).toEqual(['DAC_OVERRIDE']);
     expect(values(helper('unseal'), '--cap-add')).toEqual(['DAC_OVERRIDE']);

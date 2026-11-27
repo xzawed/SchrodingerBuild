@@ -14,6 +14,8 @@ export const FRAME_DEADLINE_MS = 60_000;
  * /app) before it exits anyway, so a hung write cannot hold the volume.
  */
 export const CLEANUP_GRACE_MS = 5_000;
+/** How long the helper's entry waits for stdout to drain before it exits anyway. */
+export const HELPER_EXIT_FLUSH_MS = 2_000;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 
 export interface HelperIO {

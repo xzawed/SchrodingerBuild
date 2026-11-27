@@ -1,6 +1,6 @@
 // The helper container's entry point (dist/helper/helper.mjs). Kept apart from main.ts so tests can
 // import runHelper without starting a helper.
-import { runHelper } from './main.js';
+import { HELPER_EXIT_FLUSH_MS, runHelper } from './main.js';
 import { HELPER_PATHS } from './paths.js';
 
 // Nothing may reach stderr: an error message or a stack can carry a plaintext path (AGENTS.md).
@@ -13,4 +13,4 @@ const code = await runHelper({ stdin: process.stdin, stdout: process.stdout, pat
 // drops writes still queued for a pipe. A reader that is gone never drains it; the timer covers that.
 const exit = () => process.exit(code);
 process.stdout.write('', exit);
-setTimeout(exit, 2_000);
+setTimeout(exit, HELPER_EXIT_FLUSH_MS);

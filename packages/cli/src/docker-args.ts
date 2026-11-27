@@ -244,7 +244,11 @@ export function appRunArgs(p: {
   }
   const env = Object.entries(p.env);
   if (!env.every(([k, v]) => isEnvKey(k) && isEnvValue(v))) throw invalid('env');
-  for (const network of p.networks) checkName(network, 'network');
+  for (const network of p.networks) {
+    checkName(network, 'network');
+    // host would share the machine's network and bypass the 127.0.0.1 ports; none has no network at all.
+    if (['host', 'none'].includes(network.toLowerCase())) throw invalid('network');
+  }
   for (const v of p.dataVolumes) checkName(v.source, 'data volume');
   checkTargets([...p.writable, ...p.dataVolumes.map((v) => v.target)], 'mounts');
   return [

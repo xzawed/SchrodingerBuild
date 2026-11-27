@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream';
 import { ServerClient, type EndReason, type MonitorClock } from '@sbuild/edit-client';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CLI_END_CLASSIFIER, CliSession, monitorSession, terminalPrompter, type Prompter } from '../src/session.js';
 import { SESSION_CHECK_MS, UNREACHABLE_MS } from '../src/timing.js';
 
@@ -215,14 +215,44 @@ describe('CliSession', () => {
     expect(ends).toEqual(['revoked']);
   });
 
-  test('logout is best effort', async () => {
+  test('concurrent checks share one refresh', async () => {
+    const { clock, server, session } = await setup();
+    stopMonitor?.();
+    clock.t += 14 * MINUTE + 30_000;
+
+    const both = await Promise.all([session.check(), session.check()]);
+
+    expect(server.refreshes).toBe(1);
+    expect(both[0]).toEqual(both[1]);
+    expect(session.accessToken).toBe('a2');
+  });
+
+  test('after logout the session no longer checks or hands out a token', async () => {
     const { server, session } = await setup();
-    server.logoutFails = true;
-    await expect(session.logout()).resolves.toBeUndefined();
-    server.down = true;
-    await expect(session.logout()).resolves.toBeUndefined();
-    expect(server.calls.filter((c) => c === 'POST /auth/logout')).toHaveLength(2);
-    expect(server.bodies.at(-1)).toEqual({ refreshToken: 'r1' });
+    stopMonitor?.();
+
+    await session.logout();
+
+    await expect(session.check()).rejects.toThrow();
+    expect(() => session.accessToken).toThrow();
+    expect(server.calls.filter((c) => c === 'GET /me')).toHaveLength(0);
+  });
+
+  test('logout is best effort', async () => {
+    const failing = await setup();
+    failing.server.logoutFails = true;
+    await expect(failing.session.logout()).resolves.toBeUndefined();
+    expect(failing.server.calls.filter((c) => c === 'POST /auth/logout')).toHaveLength(1);
+    expect(failing.server.bodies.at(-1)).toEqual({ refreshToken: 'r1' });
+    stopMonitor?.();
+
+    const offline = await setup();
+    offline.server.down = true;
+    await expect(offline.session.logout()).resolves.toBeUndefined();
+    expect(offline.server.calls.filter((c) => c === 'POST /auth/logout')).toHaveLength(1);
+    // A second logout sends nothing: the session already gave up its tokens.
+    await expect(offline.session.logout()).resolves.toBeUndefined();
+    expect(offline.server.calls.filter((c) => c === 'POST /auth/logout')).toHaveLength(1);
   });
 
   test('the end classifier turns only the account codes into revoked', () => {
@@ -232,6 +262,30 @@ describe('CliSession', () => {
 });
 
 describe('terminalPrompter', () => {
+  test('a TTY secret is read raw, decodes UTF-8 split across chunks and restores the mode', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: vi.fn() });
+    input.setRawMode.mockImplementation((mode: boolean) => {
+      input.isRaw = mode;
+      return input;
+    });
+    const output = new PassThrough();
+    let shown = '';
+    output.on('data', (d: Buffer) => (shown += d.toString()));
+    const prompter = terminalPrompter(input as unknown as NodeJS.ReadStream, output as unknown as NodeJS.WriteStream);
+    const secret = Buffer.from('pä€\r', 'utf8');
+
+    const answer = prompter.secret('Password: ');
+    // Split inside the two-byte ä and inside the three-byte €.
+    for (const piece of [secret.subarray(0, 2), secret.subarray(2, 4), secret.subarray(4)]) {
+      input.write(piece);
+      await new Promise((r) => setImmediate(r));
+    }
+
+    expect(await answer).toBe('pä€');
+    expect(input.setRawMode.mock.calls).toEqual([[true], [false]]);
+    expect(shown).toBe('Password: \n');
+  });
+
   test('a non-TTY prompter reads email, password and OTP lines', async () => {
     const input = new PassThrough();
     const output = new PassThrough();

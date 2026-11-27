@@ -47,6 +47,42 @@ describe('findClone', () => {
   });
 });
 
+describe('git environment', () => {
+  test('GIT_DIR and GIT_WORK_TREE in the environment do not redirect the lookup', async () => {
+    const mine = await newClone();
+    const other = await newClone({ 'sbuild.server': 'https://elsewhere.test', 'sbuild.projectId': '7a6b5c4d-2222-4333-8444-555566667777' });
+    const saved = { dir: process.env.GIT_DIR, tree: process.env.GIT_WORK_TREE };
+    process.env.GIT_DIR = join(other, '.git');
+    process.env.GIT_WORK_TREE = other;
+    try {
+      expect(await findClone(mine)).toMatchObject({ server: 'https://sbuild.example.test', projectId: PROJECT });
+    } finally {
+      if (saved.dir === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved.dir;
+      if (saved.tree === undefined) delete process.env.GIT_WORK_TREE;
+      else process.env.GIT_WORK_TREE = saved.tree;
+    }
+  });
+
+  test('a git failure is a fixed message without the path', async () => {
+    // A broken config already fails the toplevel lookup, with a fixed message.
+    const broken = await newClone();
+    await writeFile(join(broken, '.git', 'config'), '[core\nthis is not a config');
+    expect(await findClone(broken).catch((e: unknown) => e)).toMatchObject({ code: 'NOT_A_CLONE' });
+    // A corrupt index fails git status after the clone was found: git's own message names the path.
+    const root = await newClone();
+    await writeFile(join(root, 'a.txt'), 'a');
+    await writeFile(join(root, '.git', 'index'), 'this is not an index');
+
+    const err = await cloneHead(root).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(RepoError);
+    expect(err).toMatchObject({ code: 'GIT_FAILED' });
+    expect((err as Error).message).not.toContain(root);
+    expect((err as Error).message).not.toMatch(/sbuild-helper-|\.git|index/);
+  });
+});
+
 describe('cloneHead', () => {
   test('reports no commit, then the commit and whether the tree is dirty', async () => {
     const root = await newClone();
