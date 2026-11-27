@@ -38,9 +38,16 @@ describe('parseLiveness', () => {
     expect(parseLiveness('1000\r\n990\r\n', '1970-01-01T00:06:40Z')).toEqual({ aliveAgeSec: 10, startedAgeSec: 600 });
   });
 
-  test('parseLiveness reads the nanosecond start time docker prints', () => {
-    // 2026-11-27T06:23:04Z is epoch 1795760584.
-    expect(parseLiveness('1795760684\n-\n', '2026-11-27T06:23:04.123456789Z')).toEqual({ startedAgeSec: 100 });
+  test('parseLiveness reads the start time in the shapes docker inspect prints', () => {
+    // 2026-11-27T06:23:04Z is epoch 1795760584. Go trims trailing zeros, so the fraction has 0–9 digits.
+    for (const startedAt of [
+      '2026-11-27T06:23:04.123456789Z\n',
+      '2026-11-27T06:23:04.5Z',
+      '2026-11-27T06:23:04Z',
+      '2026-11-27T06:23:04.12+00:00',
+    ]) {
+      expect(parseLiveness('1795760684\n-\n', startedAt)).toEqual({ startedAgeSec: 100 });
+    }
   });
 
   test('parseLiveness gives up on anything it cannot read', () => {

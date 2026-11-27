@@ -153,6 +153,11 @@ async function attachedElsewhere(name: string): Promise<boolean> {
   return leftoverVerdict(await containerLiveness(name).catch(() => undefined)) !== 'stale';
 }
 
+/** A running container of this clone that another window may be attached to. Judged now, not earlier. */
+async function inUseElsewhere(name: string): Promise<boolean> {
+  return (await containerRunning(name).catch(() => undefined)) === true && (await attachedElsewhere(name));
+}
+
 const IN_USE = '이 클론은 다른 창에서 편집 중입니다.';
 
 async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<void> {
@@ -169,8 +174,14 @@ async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<vo
       continue;
     }
     void warn(ctx, 'leftoverContainer', '편집 중이던 컨테이너가 남아 있습니다.', reconnect, cleanup).then(async (choice) => {
+      if (choice !== reconnect && choice !== cleanup) return;
+      // The notice can wait for a long time: another window may have attached since it was shown.
+      if (await inUseElsewhere(name)) {
+        void info(ctx, 'containerInUse', `${IN_USE} 그 창에서 계속하세요.`);
+        return;
+      }
       if (choice === reconnect) await openContainerWindow(name);
-      else if (choice === cleanup) await cleanupContainer(ctx, name);
+      else await cleanupContainer(ctx, name);
     });
   }
 }
@@ -474,7 +485,7 @@ async function importCodeOnce(ctx: UiContext): Promise<void> {
 
 /** True (after telling the user) when this clone's container is running and another window may be attached. */
 async function cloneInUse(ctx: UiContext, name: string): Promise<boolean> {
-  if ((await containerRunning(name).catch(() => undefined)) !== true || !(await attachedElsewhere(name))) return false;
+  if (!(await inUseElsewhere(name))) return false;
   void error(ctx, 'cloneInUse', `${IN_USE} 그 창에서 계속하거나, 그 창에서 편집을 끝낸 뒤 다시 시도하세요.`);
   return true;
 }
@@ -711,7 +722,7 @@ export async function stopEditingLocal(ctx: UiContext): Promise<void> {
     return;
   }
   for (const { name } of leftovers) {
-    if ((await containerRunning(name).catch(() => undefined)) === true && (await attachedElsewhere(name))) {
+    if (await inUseElsewhere(name)) {
       const { stop } = BUTTONS.stopLiveConfirm;
       const choice = await ctx.prompts.message(
         'stopLiveConfirm',
