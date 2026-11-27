@@ -115,7 +115,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - **15분 정리(D8):** 경로마다 평문 볼륨이 사라지기까지의 최댓값이 900000 ms 이하다. 경로는 폐기, 만료, 연락 두절, CLI 종료, CLI 멈춤이다. 시험으로 고정한다(Task 8).
 - **버전:**
   - `crypto`·`ext-protocol`의 `src`를 바꾸는 PR은 `packages/ext-workspace/package.json`의 버전을 올린다(`check-ws-bump`).
-  - 도우미·감시에 들어가는 코드(`packages/cli/src/helper/`, `packages/cli/helper/`, `packages/cli/guard/`, `crypto`·`ext-protocol`의 `src`)를 바꾸는 PR은 `packages/cli/package.json`의 버전을 올린다(Task 5의 `check-cli-bump`).
+  - 도우미 이미지 태그는 `sbuild-helper:<CLI 버전>-<dist/helper의 helper.mjs와 Dockerfile을 이은 sha256 앞 12자>`다. 내용이 바뀌면 태그도 바뀌어 다시 빌드되므로, 버전 검사를 두지 않는다. 감시는 이미지가 아니라 `dist/guard/`의 바이너리를 그대로 붙인다.
+    - **[계획 결정]** 설계 5.11의 "CLI 버전을 따르고 CI로 검사"를 바꿨다. 도우미가 묶는 파일(`glob.ts` 등)을 정규식으로 빠짐없이 적기 어려워서다. 이렇게 하면 낡은 도우미가 도는 경우가 구조로 없어진다(Grok 교차 검증).
 - **지원하는 Docker:** Docker Desktop과 Linux의 rootful Docker Engine이다.
 - **문서:**
   - 동작을 바꾸면 같은 PR에서 `docs/`를 고친다.
@@ -153,7 +154,6 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | `packages/edit-client/src/server-client.ts`, `src/session-monitor.ts` | 토큰·세션 클라이언트, 넓힌 감시 루프 | 3 |
 | `packages/ext-protocol/src/project-config.ts` | 편집기 파서가 `targets`를 건너뜀, 공용 YAML 검사 | 4 |
 | `packages/cli/package.json`, `esbuild.mjs`, `src/targets.ts`, `src/glob.ts` | CLI 패키지, `targets` 엄격 검사, glob | 5 |
-| `scripts/lib/cli-bump.mjs`, `scripts/check-cli-bump.mjs` | CLI 버전 검사 | 5 |
 | `packages/cli/guard/` | 감시(Go) | 6 |
 | `packages/cli/src/helper/*.ts`, `packages/cli/helper/Dockerfile` | 도우미: 키 틀, 트리 복호화, 목록, 봉인, 풀기 | 7 |
 | `packages/cli/src/docker-args.ts`, `src/timing.ts`, `src/session.ts`, `src/repo.ts`, `src/docker.ts` | 실행 부품 | 8 |
@@ -238,6 +238,7 @@ test('a bundle cut at a chunk boundary is TAMPERED', ...)      // 2*CHUNK+5 byte
 test('bytes appended after the final chunk are TAMPERED', ...)  // both a full and a short final chunk
 test('swapped chunks are TAMPERED', ...)
 test('a changed bundle id is TAMPERED and an unknown key version is UNKNOWN_KEY', ...)
+test('a bundle of another project is UNKNOWN_KEY when the lookup is keyed by project and TAMPERED when it is not', ...)
 test('a DEK does not open a bundle and an artifact key does not open a v1 file', ...)
 test('parseBundleHeader rejects short input and a wrong magic as MALFORMED and version 2 as UNSUPPORTED_VERSION', ...)
 test('isEncrypted is false for a bundle', ...)
@@ -248,7 +249,8 @@ test('isEncrypted is false for a bundle', ...)
   - 기대: FAIL(`bundle.js`를 찾지 못함)
 
 - [ ] **Step 4: `packages/crypto/src/bundle.ts`를 구현하고 `index.ts`에서 내보낸다**
-  - HKDF는 `crypto.hkdfSync`, 청크 암호는 청크마다 새 `createCipheriv`/`createDecipheriv`(`setAAD(header)`)를 쓴다.
+  - HKDF는 `crypto.hkdfSync`다. 돌려받은 `ArrayBuffer`는 `Buffer.from(ab)`(복사 없이 같은 메모리를 보는 뷰)로 감싼다. 그래야 그 `Buffer`를 `zeroize`하면 키 바이트가 지워진다.
+  - 청크 암호는 청크마다 새 `createCipheriv`/`createDecipheriv`(`setAAD(header)`)를 쓴다.
 
 - [ ] **Step 5: 통과를 확인한다**
   - 실행: `pnpm --filter @sbuild/crypto test`, `pnpm --filter @sbuild/crypto typecheck`
@@ -310,7 +312,7 @@ ALTER TABLE build_tokens ADD COLUMN purpose text NOT NULL DEFAULT 'build' CHECK 
 - [ ] **Step 1: 실패하는 시험을 쓴다**
   - `build-token-service.test.ts`:
     - `issue stores the purpose and redeem returns it` — `run`으로 발급하면 교환 결과가 `{ userId, projectId, sessionEpoch: 0, purpose: 'run' }`다.
-    - 기존 호출 7곳은 `'build'`를 넘긴다. 정확한 모양을 비교하는 단언에는 `purpose: 'build'`를 더한다.
+    - 기존 `svc.issue(` 호출 모두와 `projects.ts`의 발급 호출이 용도를 넘긴다(시험은 `'build'`). 교환 결과를 정확히 비교하는 단언에는 `purpose: 'build'`를 더한다.
   - `http-projects.test.ts`:
     - `a run token redeems to the artifact keys of every readable version and nothing else`
       - 한 번 돌려 판 1(readonly)과 판 2(active)를 만든다.
@@ -320,8 +322,10 @@ ALTER TABLE build_tokens ADD COLUMN purpose text NOT NULL DEFAULT 'build' CHECK 
       - 바디 없음 → 201이고 DB의 `purpose`는 `build`다. `{}`도 `build`다.
       - `{ purpose: 'run' }`은 `run`이다.
       - `{ purpose: 'deploy' }`와 `{ purpose: 'run', x: 1 }`은 400이다.
-    - 기존 `build token redeems once with all readable keys`에 `purpose: 'build'` 단언을 더한다.
+      - `Content-Type: application/json`에 빈 바디도 400이다(`docs/server.md` "공통 HTTP").
+    - 기존 `build token redeems once with all readable keys`를 고친다. 키 목록 단언(`['keys', 'nameKey', 'projectId']`)에 `purpose`를, 감사 detail 단언(`{ versions, nameKey: true }`)에 `purpose: 'build'`를 더한다.
     - 기존 `audit log never contains key material or build tokens`를 실행 토큰으로도 돌린다. detail은 위 모양이고, 어떤 행에도 키의 base64가 없다.
+    - `the run redeem zeroes the DEKs it read` — `keyService.getReadableProjectKeys`를 감싸 돌려준 버퍼를 잡아 두고, 응답 뒤 모두 0인지 본다.
   - `http-session-epoch.test.ts`:
     - `a run token issued before sessions/revoke cannot be redeemed` — 401 `BUILD_TOKEN_INVALID`, 감사 `reason: sessions_revoked`.
   - `migrate.test.ts`: 목록에 `'008_build_token_purpose.sql'`을 더한다.
@@ -330,7 +334,7 @@ ALTER TABLE build_tokens ADD COLUMN purpose text NOT NULL DEFAULT 'build' CHECK 
   - 실행: `pnpm dev:db`, 그다음 `pnpm --filter @sbuild/server exec vitest run test/build-token-service.test.ts test/http-projects.test.ts test/http-session-epoch.test.ts test/migrate.test.ts`
   - 기대: 새 시험이 FAIL(`purpose` 열 없음, 응답에 `artifactKeys` 없음)
 
-- [ ] **Step 3: 마이그레이션, 서비스, 두 라우트를 구현한다**
+- [ ] **Step 3: 마이그레이션, 서비스, 두 라우트를 구현한다.** `run` 갈래도 지금의 `try/finally`(DEK를 지우는 곳) 안에 둔다. 파생한 버퍼도 base64로 바꾼 뒤 지운다.
 
 - [ ] **Step 4: 통과를 확인한다**
   - 실행: `pnpm --filter @sbuild/server exec vitest run --maxWorkers=4 --exclude test/lockout.test.ts`, 그다음 `pnpm --filter @sbuild/server exec vitest run test/lockout.test.ts`, `pnpm --filter @sbuild/server typecheck`
@@ -392,6 +396,7 @@ export class SessionMonitor<S extends SessionStatus = HeartbeatStatus> {
     - `issueBuildToken sends the purpose in the body`
     - `me returns id and role and drops the email`
     - `login and refresh return both expiry times`
+    - 기존 `login` 단언(`toEqual({ accessToken, refreshToken })`)은 네 필드 모양으로 고친다.
   - `session-monitor.test.ts`:
     - `a custom classifier ends the session as revoked on INVALID_TOKEN`
     - 기존 시험은 바꾸지 않고 그대로 통과해야 한다.
@@ -450,7 +455,7 @@ git add packages/ext-protocol packages/ext-workspace/package.json docs/extension
 git commit -m "feat(ext-protocol): 편집기 설정 파서가 targets를 건너뛴다 (M3-A Task 4)"
 ```
 
-### Task 5: CLI 패키지, `targets` 엄격 검사, glob, CLI 버전 검사
+### Task 5: CLI 패키지, `targets` 엄격 검사, glob
 
 근거: 설계 5.2, 5.11.
 
@@ -462,12 +467,10 @@ git commit -m "feat(ext-protocol): 편집기 설정 파서가 targets를 건너�
   - `packages/cli/tsconfig.json`, `packages/cli/vitest.config.ts`: `edit-client`와 같은 모양이다.
   - `packages/cli/esbuild.mjs`: `src/main.ts`를 `dist/sbuild.mjs` 하나로 묶는다(ESM, node22, 첫 줄 `#!/usr/bin/env node`). 이 작업의 `main.ts`는 `--version`만 한다.
   - `packages/cli/src/targets.ts`, `packages/cli/src/glob.ts`
-  - `scripts/lib/cli-bump.mjs`, `scripts/lib/cli-bump.test.mjs`, `scripts/check-cli-bump.mjs`
 - Test: `packages/cli/test/targets.test.ts`, `packages/cli/test/glob.test.ts`
 - Modify:
-  - `.github/workflows/ci.yml`: `node --test scripts/lib/cli-bump.test.mjs`를 더한다. PR에서는 `node scripts/check-cli-bump.mjs origin/${{ github.base_ref }}`, master push에서는 `HEAD^1`로 돌린다. `ws-bump` 두 줄과 같은 조건이다.
   - `README.md`·`README.ko.md`: 저장소 배치에 `packages/cli` 한 줄
-  - `AGENTS.md`: 명령에 `--filter @sbuild/cli`, 규칙에 CLI 버전 한 줄
+  - `AGENTS.md`: 명령에 `--filter @sbuild/cli`
 
 **Interfaces:**
 - Consumes: `loadConfigDocument`(Task 4), `normalizeRelPath`
@@ -484,8 +487,6 @@ export function selectTarget(targets: Map<string, Target>, name: string | undefi
 // glob.ts
 export function validateGlob(pattern: string): void;                     // throws TargetsConfigError
 export function compileGlob(pattern: string): (relPath: string) => boolean;
-// scripts/lib/cli-bump.mjs
-export const CLI_BUNDLE_INPUTS: RegExp; // /^packages\/(cli\/(src\/helper\/|helper\/|guard\/)|(crypto|ext-protocol)\/src\/)/
 ```
 
 `parseTargets` 규칙(설계 5.2, 빈 곳은 계획이 정한다):
@@ -538,13 +539,12 @@ export const CLI_BUNDLE_INPUTS: RegExp; // /^packages\/(cli\/(src\/helper\/|help
     - `rejects caches under /work or /app, SBUILD_ env keys, bad ports and memory outside 64m-64g`
     - `a leading hyphen in a target name is rejected`
     - `selectTarget needs a name only when there are several targets`
-  - `cli-bump.test.mjs`(`ws-bump.test.mjs`와 같은 방식): 입력이 바뀌었는데 버전이 그대로면 실패, 올렸으면 통과, 입력 밖만 바뀌면 통과.
 
 - [ ] **Step 2: 실패를 확인한다**
-  - 실행: `pnpm install`, `pnpm --filter @sbuild/cli test`, `node --test scripts/lib/cli-bump.test.mjs`
+  - 실행: `pnpm install`, `pnpm --filter @sbuild/cli test`
   - 기대: FAIL(모듈 없음)
 
-- [ ] **Step 3: 구현한다.** 스크립트는 `scripts/lib/ws-bump.mjs`·`scripts/check-ws-bump.mjs`의 구조를 따른다.
+- [ ] **Step 3: 구현한다.**
 
 - [ ] **Step 4: 통과를 확인한다**
   - 실행: 위 명령, `pnpm --filter @sbuild/cli build`, `pnpm typecheck`
@@ -553,7 +553,7 @@ export const CLI_BUNDLE_INPUTS: RegExp; // /^packages\/(cli\/(src\/helper\/|help
 - [ ] **Step 5: 커밋**
 
 ```bash
-git add packages/cli scripts/lib/cli-bump.mjs scripts/lib/cli-bump.test.mjs scripts/check-cli-bump.mjs .github/workflows/ci.yml README.md README.ko.md AGENTS.md pnpm-lock.yaml
+git add packages/cli README.md README.ko.md AGENTS.md pnpm-lock.yaml
 git commit -m "feat(cli): CLI 패키지와 targets 설정 검사를 더한다 (M3-A Task 5)"
 ```
 
@@ -622,25 +622,26 @@ git commit -m "feat(cli): 빌드·앱 컨테이너의 감시 sbuild-guard를 더
 - Create: `packages/cli/helper/Dockerfile`
   - `FROM node:22-slim`. 정확한 태그나 다이제스트로 고정한다.
   - `COPY helper.mjs /opt/sbuild/helper.mjs`, `ENTRYPOINT ["node", "/opt/sbuild/helper.mjs"]`, `LABEL io.sbuild=1`
-- Modify: `packages/cli/esbuild.mjs`(`src/helper/main.ts`를 `dist/helper/helper.mjs`로 묶고, Dockerfile을 `dist/helper/`로 복사), `packages/cli/package.json`(버전 올림)
+- Modify: `packages/cli/esbuild.mjs`(`src/helper/main.ts`를 `dist/helper/helper.mjs`로 묶고, Dockerfile을 `dist/helper/`로 복사)
 - Test: `packages/cli/test/helper-frame.test.ts`, `helper-tree.test.ts`, `helper-payload.test.ts`, `helper-seal.test.ts`, `helper-unseal.test.ts`, `helper-main.test.ts`
 
 **Interfaces:**
-- Consumes: Task 1의 `BundleSealer`·`BundleOpener`·`deriveArtifactKey`, Task 5의 `RunSection`·`compileGlob`, `decryptName`·`decryptFile`·`normalizeRelPath`·`zeroize`
+- Consumes: Task 1의 `BundleSealer`·`BundleOpener`·`deriveArtifactKey`, Task 5의 `compileGlob`, `decryptName`·`decryptFile`·`normalizeRelPath`·`zeroize`
 - Produces:
 
 ```ts
 // frame.ts — stdin starts with: uint32 BE total length ‖ frame; then newline-delimited commands
-export interface SealSettings { target: string; dir: string; artifacts: string[]; run: RunSection; source: { commit: string; dirty: boolean }; outputName: string }
-export interface BuildFrame { mode: 'build'; projectId: string; activeVersion: number; deks: { version: number; key: Buffer }[]; nameKey: Buffer; seal: SealSettings }
-export interface UnsealFrame { mode: 'unseal'; projectId: string; artifactKeys: { version: number; key: Buffer }[]; bundleName: string }
+export interface RunManifest { dockerfile: string /* the run Dockerfile text, at most 64 KiB */; command: string[]; ports: number[]; env: Record<string, string>; writable: string[] }
+export interface SealSettings { target: string; dir: string; artifacts: string[]; run: RunManifest; source: { commit: string; dirty: boolean }; outputName: string }
+export interface BuildFrame { mode: 'build'; projectId: string; activeVersion: number; pingDeadlineSec: number; deks: { version: number; key: Buffer }[]; nameKey: Buffer; seal: SealSettings }
+export interface UnsealFrame { mode: 'unseal'; projectId: string; pingDeadlineSec: number; artifactKeys: { version: number; key: Buffer }[]; bundleName: string }
 export function encodeFrame(f: BuildFrame | UnsealFrame): Buffer;   // keys as raw bytes after a JSON part that holds no key
 export function decodeFrame(data: Buffer): BuildFrame | UnsealFrame;
 // tree.ts
 export class TreeError extends Error { readonly code: 'DECRYPT_FAILED' | 'SOURCE_CHANGED'; readonly failed: number }
 export function decryptTree(p: { cipherRoot: string; plainRoot: string; projectId: string; nameKey: Uint8Array; getKey: KeyLookup }): Promise<{ files: number; bytes: number; skipped: number }>;
 // payload.ts
-export interface Manifest { v: 1; target: string; createdAt: string; source: { commit: string; dirty: boolean; buildImage: string }; files: { path: string; mode: 0o644 | 0o755; size: number }[]; run: RunSection }
+export interface Manifest { v: 1; target: string; createdAt: string; source: { commit: string; dirty: boolean; buildImage: string }; files: { path: string; mode: 0o644 | 0o755; size: number }[]; run: RunManifest }
 export function encodePayloadHead(m: Manifest): Buffer;             // uint32 BE length ‖ UTF-8 JSON
 export type PayloadEvent = { kind: 'manifest'; manifest: Manifest } | { kind: 'data'; index: number; bytes: Buffer } | { kind: 'fileEnd'; index: number };
 export class PayloadReader { push(data: Buffer): PayloadEvent[]; end(): void }
@@ -668,11 +669,18 @@ export function runHelper(io: { stdin: NodeJS.ReadableStream; stdout: NodeJS.Wri
 
 **봉인:**
 - `collectArtifacts`는 일반 파일만 모은다. 심볼릭 링크는 오류다. 맞는 것이 없는 패턴은 "몇 번째 패턴"으로 오류를 낸다.
+- `collectArtifacts`는 결과물 파일의 실제 모드를 읽는다. 실행 비트가 하나라도 있으면 `0o755`, 아니면 `0o644`다(설계 5.3). 소스 트리를 풀 때의 `0644`와는 다르다. 빌드가 만든 실행 파일은 실행 비트를 갖고 나와야 한다.
 - `.partial`에 쓴 뒤 이름을 바꾼다. 거부되면 100ms 간격으로 20번까지 다시 시도하고, 끝내 실패하면 `.partial`을 지우고 실패한다.
 
 **풀기:** 실패하면 `/app`을 비운다.
 
 **`runHelper` 순서:**
+- 키 틀을 해석한 뒤에는 표준입력에서 받은 원래 바이트를 0으로 채운다.
+- 키 틀 다음의 명령 줄은 도착하는 대로 처리한다. 트리를 푸는 중에도 그렇다.
+  - `ping`은 시한을 늘린다.
+  - `abort`와 EOF는 어느 단계에서든 작업을 멈추고, 키를 지우고, 1로 끝난다.
+  - 키 틀의 `pingDeadlineSec`(CLI의 `GUARD_DEADLINE_S`) 안에 `ping`이 오지 않아도 같다.
+  - 까닭: CLI가 멈추면 감시는 빌드·앱 컨테이너를 끝내지만, 도우미가 볼륨을 붙들고 있으면 평문이 남는다. 도우미가 끝나야 볼륨이 풀린다(Grok 교차 검증).
 - build 모드:
   1. 키 틀을 읽고 트리를 푼다.
   2. active 판의 결과물 키를 파생한 뒤 DEK와 이름 키를 `zeroize`한다.
@@ -689,6 +697,7 @@ export function runHelper(io: { stdin: NodeJS.ReadableStream; stdout: NodeJS.Wri
   - `helper-frame.test.ts`:
     - `a frame round trips and its JSON part holds no key bytes`
     - `a truncated frame is rejected`
+    - `keys containing 0x0A and 0x0D round trip and are not read as command lines`
   - `helper-tree.test.ts`:
     - `decrypts nested and Korean names`
     - `skips .git, .sbtmp- files and symlinks`
@@ -701,14 +710,18 @@ export function runHelper(io: { stdin: NodeJS.ReadableStream; stdout: NodeJS.Wri
   - `helper-seal.test.ts`:
     - `collects regular files per pattern and names the pattern that matched nothing`
     - `a symlink artifact is an error`
+    - `collectArtifacts keeps an executable bit as 0o755`
     - `the partial file is renamed after retries when the rename is refused twice`
   - `helper-unseal.test.ts`:
-    - `unseals with modes`
+    - `unseals with modes and the 0o755 file is executable`
+    - `a bundle of another project is refused before any key lookup`
     - `a tampered bundle empties the app folder and fails TAMPERED`
   - `helper-main.test.ts`:
     - `build: ready, seal, sealed and the keys are zeroed`
     - `build: EOF before seal exits 1 and writes no bundle`
     - `unseal: ready carries the run section and release exits 0`
+    - `a missing ping for the deadline ends the helper with exit 1 in every phase`
+    - `abort during the tree walk stops the walk and exits 1`
 
 - [ ] **Step 2: 실패를 확인한다**
   - 실행: `pnpm --filter @sbuild/cli test`
@@ -750,7 +763,7 @@ export function cacheVolumeName(projectId: string, path: string): string;   // s
 export function helperRunArgs(p: { ids: JobIds; mode: 'build' | 'unseal'; image: string; volume: string; cipherDir?: string; sealedDir?: string; bundleDir?: string }): string[];
 export function buildRunArgs(p: { ids: JobIds; image: string; volume: string; workdir: string; caches: { volume: string; path: string }[]; writable: string[]; network: boolean; guard: GuardMount; command: string[] }): string[];
 export function appRunArgs(p: { ids: JobIds; image: string; volume: string; ports: { host: number; container: number; bind: string }[]; env: Record<string, string>; writable: string[]; networks: string[]; dataVolumes: { source: string; target: string }[]; guard: GuardMount; command: string[] }): string[];
-export function envImageBuildArgs(tag: string, projectId: string): string[];  // ['build', '-q', '-t', tag, '--label', …, '-']
+export function envImageBuildArgs(tag: string, projectId: string): string[];  // ['build', '-t', tag, '--label', …, '-']; output stays on screen, the image id comes from `docker image inspect`
 // timing.ts
 export const SESSION_CHECK_MS = 30_000;
 export const UNREACHABLE_MS = 270_000;
@@ -789,7 +802,7 @@ export function assertBindSource(path: string, kind: 'dir' | 'file'): Promise<vo
 | 만료 | 로컬 만료 타이머 + `DOCKER_STOP_TIMEOUT_S` | 10 s |
 | 두절 | `UNREACHABLE_MS` + `DOCKER_STOP_TIMEOUT_S` | 280 s |
 | CLI 종료 | EOF + `GUARD_GRACE_S` | 10 s |
-| CLI 멈춤 | `GUARD_DEADLINE_S` + `GUARD_GRACE_S` | 70 s |
+| CLI 멈춤 | 감시는 `GUARD_DEADLINE_S` + `GUARD_GRACE_S`, 도우미는 `GUARD_DEADLINE_S`. 둘 중 큰 쪽 | 70 s |
 
 **[계획 결정]** 설계가 계획에 맡긴 값이다. 세션 확인 간격과 두절 판정은 M2 `SessionMonitor`의 기본값과 같다.
 
@@ -807,6 +820,8 @@ export function assertBindSource(path: string, kind: 'dir' | 'file'): Promise<vo
     - `ends as revoked when me returns INVALID_TOKEN and refresh fails`
     - `ends as expired at refreshExpiresAt`
     - `network failures shorter than UNREACHABLE_MS do not end the session`
+    - `network failures longer than UNREACHABLE_MS end the session as unreachable`
+    - `a refresh retried after a lost reply ends the session as revoked`
     - `logout is best effort`
     - `a non-TTY prompter reads email, password and OTP lines`
   - `repo.test.ts`:
@@ -820,6 +835,7 @@ export function assertBindSource(path: string, kind: 'dir' | 'file'): Promise<vo
   - 기대: 새 시험 FAIL
 
 - [ ] **Step 3: 구현한다.** `docker.ts`는 `execFile`(셸 없음)만 쓴다. `terminalPrompter`의 비밀번호는 TTY에서 화면에 보이지 않게 받고, 어디에도 저장하지 않는다.
+  - 리프레시가 네트워크 오류면 다음 확인 때 같은 토큰으로 다시 시도한다. 서버가 이미 토큰을 돌렸다면 `REFRESH_REUSED`라 세션이 폐기로 끝난다. 안전한 쪽으로 실패하는 것이고, `docs/cli.md`에 적는다.
 
 - [ ] **Step 4: 통과를 확인한다**
   - 실행: `pnpm --filter @sbuild/cli test`, `pnpm typecheck`
@@ -841,7 +857,7 @@ git commit -m "feat(cli): Docker 인자, 시한, 로그인 세션, 클론 읽기
 - Test: `packages/cli/test/build-command.test.ts`, `run-command.test.ts`, `cleanup.test.ts`, `packages/cli/test/docker.integration.test.ts`(`SBUILD_DOCKER_TESTS=1`일 때만 돈다)
 - Modify:
   - `.github/workflows/ci.yml`: ubuntu 잡 하나를 더한다. `actions/setup-go`, `pnpm --filter @sbuild/cli run build:guard`, `pnpm --filter @sbuild/cli build`, `SBUILD_DOCKER_TESTS=1 pnpm --filter @sbuild/cli exec vitest run test/docker.integration.test.ts`
-  - `packages/cli/package.json`: 버전 올림. `pack:cli` 스크립트는 `build`, `build:guard`, `pnpm pack --pack-destination dist` 순서다.
+  - `packages/cli/package.json`: `pack:cli` 스크립트는 `build`, `build:guard`, `pnpm pack --pack-destination dist` 순서다.
 - Create: `docs/cli.md`(설치, `build`·`run`, `schrodinger.yml`의 `targets`, 실행 비트 주의, 정리, 한계는 설계 9장을 가리킴)
 - Modify: `docs/extension.md`(`targets` 줄이 `docs/cli.md`를 가리킨다), `AGENTS.md`(구조에 CLI 한 단락, 원천 표에 `docs/cli.md`)
 
@@ -853,7 +869,7 @@ git commit -m "feat(cli): Docker 인자, 시한, 로그인 세션, 클론 읽기
 export interface CommandDeps { docker: DockerPort; client: (server: string) => ServerClient; prompter: Prompter; clock: MonitorClock; interrupts: { on(cb: () => void): void }; stdout: NodeJS.WritableStream; stderr: NodeJS.WritableStream; guardMount(): Promise<GuardMount>; helperImage(): Promise<string> }
 export function buildCommand(p: { cwd: string; target?: string; outDir: string; rebuildEnv: boolean }, deps: CommandDeps): Promise<number>;
 export function runCommand(p: { bundlePath: string; cwd: string; server?: string; publish: { host: number; container: number; bind: string }[]; env: Record<string, string>; networks: string[]; dataVolumes: { source: string; target: string }[]; args: string[]; rebuildEnv: boolean }, deps: CommandDeps): Promise<number>;
-export function sweep(docker: DockerPort, projectId: string, nowSec: number): Promise<{ removed: number }>;   // unused volumes of this project older than 600 s only
+export function sweep(docker: DockerPort, projectId: string, nowSec: number): Promise<{ removed: number }>;   // unused build/run (tmpfs) volumes of this project older than 600 s; never cache volumes or containers
 ```
 
 **명령줄:**
@@ -866,22 +882,27 @@ export function sweep(docker: DockerPort, projectId: string, nowSec: number): Pr
 **순서:**
 - 설계 5.6·5.7을 그대로 따른다.
 - **로그인:** 로그인 → 발급 → 교환. 세션 확인은 `monitorSession`으로 한다. 끝나면 로그아웃한다.
-- **도우미:** 키 틀을 쓴 직후 CLI의 키 버퍼를 `zeroize`한다.
 - **빌드·앱:** `GUARD_PING_MS`마다 `ping\n`을 쓴다. 세션이 끝나면 `stop\n`을 쓰고 `docker stop -t DOCKER_STOP_TIMEOUT_S`를 부른다.
 - **봉인:** 빌드가 성공하면 도우미에 `seal <빌드 이미지 ID>`, 실패하면 `abort`를 쓴다.
+- **도우미 신호:** 도우미가 떠 있는 동안 `GUARD_PING_MS`마다 도우미에도 `ping`을 쓴다(Task 7의 시한).
+- **봉인 설정:** 대상의 `run.dockerfile`을 클론에서 메모리로 복호화하고, 그 내용을 `RunManifest.dockerfile`에 넣는다(설계 5.6 4번). 실행 쪽은 이 내용으로 실행 환경 이미지를 만든다.
+- **키 틀:** 쓰기가 끝난 뒤(write 콜백) 틀 버퍼와 키 원본을 모두 `zeroize`한다. 끝나기 전에 지우면 보낼 바이트가 망가진다.
+- **Ctrl+C(Windows):** 같은 콘솔의 docker 클라이언트도 신호를 받아 먼저 끝날 수 있다. 그러면 감시와 도우미가 EOF로 멈춘다. CLI는 그 경우에도 볼륨 삭제와 로그아웃까지 정리를 끝낸다(실측 R5).
 - **실행:** 봉인 파일 이름은 키 틀로, 그 폴더는 바인드로 넘긴다. `ready`의 `run` 절로 실행 환경 이미지를 만든다.
 - **이미지:**
-  - 도우미 이미지 태그는 `sbuild-helper:<CLI 버전>`이다. 없으면 `dist/helper/`로 빌드한다.
+  - 도우미 이미지 태그는 `sbuild-helper:<CLI 버전>-<내용 해시 12자>`다(Global Constraints "버전"). 없으면 `dist/helper/`로 빌드한다.
   - 감시는 `dist/guard/`의 바이너리를 아키텍처(`docker info`)에 맞춰 바인드한다. 바이너리가 없으면 `pnpm --filter @sbuild/cli run build:guard`를 안내하고 멈춘다.
 - **서버 주소(run):** `--server` → `SBUILD_SERVER` → 현재 폴더가 **같은 프로젝트**의 클론일 때만 그 git config. 다른 프로젝트의 클론이면 주소를 요구한다.
 
 - [ ] **Step 1: 실패하는 시험을 쓴다.** 가짜 `DockerPort`와 가짜 서버로 부른 순서와 인자를 기록한다.
   - `build-command.test.ts`:
     - `builds in the design order and names the bundle <YYYYMMDDTHHMMSSZ>-<8 hex>.sbx`
-    - `zeroes its key copies after writing the frame`
+    - `zeroes the frame buffer and its key copies once the frame write completes`
+    - `pings the helper and the guards while the session lives`
     - `a failed build aborts the helper, removes the volume and returns the build's code`
     - `a session that ends during the build stops the build, aborts the helper and removes the volume`
     - `an interrupt in every phase removes the volume and closes the helper` — 단계는 도우미가 푸는 중, 환경 이미지 빌드 중, 빌드 중, 봉인 중이다.
+    - `a second interrupt exits at once and ends every docker stdin so the guards and the helper stop`
     - `an output folder inside the clone is refused before login`
     - `a missing bind source is refused before docker run`
   - `run-command.test.ts`:
@@ -889,10 +910,11 @@ export function sweep(docker: DockerPort, projectId: string, nowSec: number): Pr
     - `never decrypts the bundle body itself` — 결과물 키로 `BundleOpener`를 만들지 않는다.
     - `uses the clone's server only for the same project`
     - `an interrupt stops the app and removes the volume`
+    - `a data volume onto /app or /work is refused before login`
   - `cleanup.test.ts`:
-    - `sweep removes only this project's unused volumes older than 600 s and never touches containers`
+    - `sweep removes only this project's unused build and run volumes older than 600 s and never touches cache volumes or containers`
   - `docker.integration.test.ts`(Linux CI):
-    - 시험 안에서 랜덤 키로 암호문 클론(alpine 대상 하나: 표식을 담은 `out/x.txt`를 만들고 `sh /app/out/run.sh`로 출력)을 만든다.
+    - 시험 안에서 랜덤 키로 암호문 클론(alpine 대상 하나: 빌드가 표식을 담은 `out/x.txt`와 `#!/bin/sh`로 시작하는 실행 파일 `out/run.sh`(0755)를 만든다. 실행 명령은 `./out/run.sh`다. 실행 비트가 봉인을 거쳐 살아 있어야 돈다)을 만든다.
     - 가짜 서버로 `build`와 `run`을 실제 Docker에서 돌린다.
     - 단언:
       - 앱 출력에 표식이 있다.
@@ -910,7 +932,7 @@ export function sweep(docker: DockerPort, projectId: string, nowSec: number): Pr
   - 실행:
     - `pnpm --filter @sbuild/cli test`, `pnpm typecheck`, `pnpm build`
     - CI의 통합 잡(로컬에서는 `docker desktop start` 뒤 `SBUILD_DOCKER_TESTS=1 pnpm --filter @sbuild/cli exec vitest run test/docker.integration.test.ts`. 끝나면 메모리를 회수한다)
-    - `pnpm --filter @sbuild/cli run pack:cli`로 만든 tarball을 scratch 폴더에 `npm install --prefix <scratch> <tgz>`로 설치하고 `sbuild --version`을 돌린다. 전역 npm은 건드리지 않는다.
+    - `pnpm --filter @sbuild/cli run pack:cli`로 만든 tarball을 scratch 폴더에 `npm install --prefix <scratch> <tgz>`로 설치하고 `sbuild --version`을 돌린다. 전역 npm은 건드리지 않는다. `dist/helper/`·`dist/guard/`가 빠지면 루트 `.gitignore`의 `dist`가 적용된 것이니 `packages/cli/.npmignore`(빈 파일)를 둔다.
   - 기대: PASS. tarball에 `dist/sbuild.mjs`, `dist/helper/`, `dist/guard/`가 있다.
 
 - [ ] **Step 5: 커밋**
@@ -969,10 +991,12 @@ git commit -m "feat(cli): sbuild build와 sbuild run 명령을 더한다 (M3-A T
   - **R6** 실행 토큰을 교환한 응답의 키 이름을 확인한다. 결과물 키로 저장소 파일을 열면 `TAMPERED`다.
   - **R7** 세션을 폐기한 뒤에는, 미리 받은 실행 토큰이 거부된다.
   - **R8** 핸드오프: 앱 실행 중에 도우미가 끝난 뒤에도 앱이 응답하고, 앱이 끝나면 볼륨 내용이 사라진다.
-  - **R9** 빌드 중과 실행 중 각각에서 아래 셋을 하고, 평문 볼륨이 사라지기까지 걸린 시간을 적는다. 각각 `worstCaseMs` 안이어야 한다.
+  - **R9** 빌드 중과 실행 중 각각에서 아래 다섯을 하고, 평문 볼륨이 사라지기까지 걸린 시간을 적는다. 각각 `worstCaseMs` 안이어야 한다.
     - 세션 폐기(관리자 API)
+    - 세션 만료(측정 서버의 `REFRESH_TOKEN_TTL_SEC`를 짧게, 예: 180초)
+    - 서버 연락 두절(측정 중 서버를 멈춘다)
     - CLI 강제 종료(`Stop-Process -Force`)
-    - CLI 멈춤(PowerShell에서 `NtSuspendProcess`)
+    - CLI 멈춤(PowerShell에서 `NtSuspendProcess`). 감시와 도우미가 모두 끝나야 한다.
 
 - [ ] **Step 3: 측정한다.** 이 PC는 메모리가 빠듯하다. 에디터는 띄우지 않고 대상 하나씩 한다.
 
