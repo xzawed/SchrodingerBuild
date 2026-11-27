@@ -221,6 +221,43 @@ node scripts/e2e/onprem.mjs down
 - 3층은 작업 공간 확장 VSIX와 개발 이미지 빌드 맥락을 `resources/`에 복사한 뒤, 로컬 창에서 컨테이너 창으로 한 번 시도한다. 컨테이너 연결 확장은 CLI로 VSIX를 설치하고, 폴더가 생겼을 때만 설치된 것으로 본다. 창 전환이 안 되면 그 항목만 NOT MEASURED다.
 - `sbuild.layer2.untitled`는 개발 빌드 하네스 안에서 `SBUILD_LAYER2=1`일 때만 등록된다. 기본 빌드 번들에는 이 명령이 없다. `sbuild.ws.layer2`는 작업 공간 확장의 개발 빌드(`build:dev`, `agent-layer2.mjs`가 쓴다)에만 있고, 그 안에서도 같은 변수가 있을 때만 등록된다. `package.json`에는 없다. 반환은 개수와 참·거짓뿐이다.
 
+## M3-A 봉인 빌드와 실행 (`m3a.mjs`)
+
+계획: `docs/superpowers/plans/2026-11-27-m3a-sealed-build-run.md` Task 10. 에디터는 띄우지 않는다. `examples/`의 세 대상(`rust`, `go`, `python`)을 `sbuild build`로 봉인하고 `sbuild run`으로 실행한다.
+
+```powershell
+node scripts/e2e/onprem.mjs up
+pnpm build; pnpm --filter @sbuild/cli run build:guard     # 감시 바이너리. Go가 필요하다
+node scripts/e2e/m3a.mjs run --r9 revoked,unreachable,cli-exit,cli-hang --hold
+node scripts/e2e/onprem.mjs env REFRESH_TOKEN_TTL_SEC=180
+node scripts/e2e/m3a.mjs r9 --paths expired --refresh-ttl 180
+node scripts/e2e/m3a.mjs clean
+```
+
+- 표식은 실행마다 무작위로 만들고 하네스 메모리에만 둔다. `examples/` 사본의 `__SBUILD_CANARY__`를 메모리에서 바꾸고 바로 암호화하므로 디스크에는 암호문만 닿는다. 키는 `dev1`의 `build` 토큰 교환으로 받는다.
+- 암호문 저장소는 비공개 저장소(`--testbed`, 기본 `xzawed/sbuild-m3-testbed`)의 `run-<시각>` 가지에 올리고, 새로 클론해 `sbuild.server`·`sbuild.projectId`를 적는다. 저장소가 없으면 `gh repo create --private`로 만든다.
+- 하네스 사본의 `schrodinger.yml`에만 대상 둘이 더 있다(R5·R9). `broken`은 `exit 7`로 빌드가 실패한다. 7은 CLI 자신의 종료 코드와 겹치지 않는다. `slow`는 `sleep 900`이다.
+- CLI는 하네스의 자식 프로세스이고 로그인 세 줄을 표준입력으로 받는다. OTP는 CLI가 묻는 순간 만든다. 빌드는 `dev1`, 실행은 `dev2`로 해서 OTP 단계를 기다리는 일을 줄인다. 로그인은 한 번에 하나씩 한다.
+- 결과는 `%TEMP%\sbuild-e2e\m3a.jsonl`에 개수, 참·거짓, 코드, 해시, 시간으로만 남는다.
+
+| 항목 | 하네스가 보는 것 |
+|---|---|
+| R1 | 봉인 파일 바이트에 표식, 그 대상의 소스·결과물 파일 이름, 대상 이름이 없다. 4바이트 미만(`go`)은 우연히 맞을 수 있어 보지 않는다 |
+| R2 | `http://127.0.0.1:<포트>/`가 `<언어>:<표식>`이다 |
+| R3 | 클론, 출력 폴더, `%TEMP%`·`%LOCALAPPDATA%`에 표식이 없다. 뒤의 둘은 측정 시작 뒤 바뀐 파일만 읽고, `%LOCALAPPDATA%\Docker`와 `.vhdx`는 뺀다 |
+| R4 | 빌드 중의 도우미·빌드 컨테이너와 실행 중의 앱 컨테이너: 로그 드라이버가 `none`이고, `docker diff`가 마운트 지점과 Docker 자신의 파일(`/sbin/docker-init`, `/etc/hosts` 등)뿐이다. 앱 컨테이너의 이름·라벨·마운트·네트워크에 대상 이름이 없다. 환경 이미지의 `docker save`와 캐시 볼륨 파일에 표식이 없다 |
+| R5 | 정상 종료(앱 컨테이너 `docker stop`), 빌드 실패, Ctrl+C 뒤에 이 프로젝트 라벨의 컨테이너와 tmpfs 볼륨이 없다 |
+| R6 | 실행 토큰 교환 응답의 키가 `artifactKeys, projectId, purpose`이고, 결과물 키로 저장소 파일을 열면 `TAMPERED`다 |
+| R7 | 세션 폐기 전에 받은 실행 토큰을 폐기 뒤에 교환하면 401이다 |
+| R8 | 앱이 응답하는 동안 도우미가 끝나고, 앱이 끝나면 볼륨을 붙든 컨테이너가 없다 |
+| R9 | 빌드 중(`slow`)과 실행 중(`go`)에 폐기·연락 두절·CLI 강제 종료·CLI 멈춤·만료를 일으키고, 이 프로젝트의 컨테이너가 모두 없어지기까지의 시간을 `worstCaseMs`와 비교한다 |
+
+- Ctrl+C: 표준입출력이 모두 파이프이고 `windowsHide`라서, CLI는 하네스의 자식이어도 자기 콘솔을 따로 받는다(libuv의 `CREATE_NO_WINDOW`). 하네스는 PowerShell에서 그 콘솔에 붙어(`AttachConsole`) `GenerateConsoleCtrlEvent`를 보낸다. 보내는 쪽은 자기 처리기를 꺼 둔다.
+- CLI 멈춤은 `NtSuspendProcess`, 강제 종료는 `Stop-Process -Force`, 연락 두절은 `docker compose -p sbuild-e2e stop server`다.
+- 만료는 따로 돈다. 짧은 리프레시 기한은 `run`의 빌드도 끊기 때문이다. `r9`는 마지막 `run`의 클론과 봉인 파일 경로(`m3a\state.json`, 비밀 없음)를 쓴다. 시간은 OTP를 보낸 때에 기한을 더한 시각부터 잰다. 서버가 기한을 정하는 것은 로그인 왕복 뒤라서 2초를 더 준다.
+- `--hold`: R3 뒤에 앱을 다시 띄우고 `%TEMP%\sbuild-e2e\m3a\release` 파일이 생길 때까지 기다린다. 브라우저 확인(AntiGravity)은 이때 한다. 브라우저와 그 도구는 본 화면을 남기므로 R3 뒤에 한다. 하네스는 본문의 sha256만 남기고, 브라우저 쪽도 보이는 글자의 sha256을 내서 대조한다.
+- `clean`은 e2e 프로젝트 라벨의 컨테이너·볼륨·환경 이미지와 `m3a` 작업 폴더를 지운다. 도우미 이미지(`sbuild-helper:*`, 프로젝트 라벨 없음)와 베이스 이미지는 남는다.
+
 ## 정리
 
 ```powershell

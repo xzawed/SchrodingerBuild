@@ -1,0 +1,2 @@
+FROM rust:1.88-alpine@sha256:9dfaae478ecd298b6b5a039e1f2cc4fc040fc818a2de9aa78fa714dea036574d
+ENV CARGO_HOME=/cache/cargo

@@ -1,0 +1,8 @@
+[package]
+name = "sbuild-example-rust"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# One crates.io dependency, so the build fetches into the /cache/cargo volume (spike S3).
+itoa = "1"

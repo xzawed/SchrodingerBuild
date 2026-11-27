@@ -1,0 +1,36 @@
+targets:
+  rust:
+    dir: rust
+    build:
+      dockerfile: build.Dockerfile
+      command: [cargo, build, --release, --locked]
+      artifacts: [target/release/sbuild-example-rust]
+      caches: [/cache/cargo]
+      network: true
+    run:
+      dockerfile: run.Dockerfile
+      command: [./target/release/sbuild-example-rust]
+      ports: [8081]
+  go:
+    dir: go
+    build:
+      dockerfile: build.Dockerfile
+      command: [go, build, -o, out/server, .]
+      artifacts: [out/server]
+      caches: [/cache/gomod]
+      network: false
+    run:
+      dockerfile: run.Dockerfile
+      command: [./out/server]
+      ports: [8082]
+  python:
+    dir: python
+    build:
+      dockerfile: build.Dockerfile
+      command: [sh, -c, "pip install --no-cache-dir --target out/deps -r requirements.txt && cp -r app out/app"]
+      artifacts: [out]
+      network: true
+    run:
+      dockerfile: run.Dockerfile
+      command: [python, -m, app]
+      ports: [8083]
