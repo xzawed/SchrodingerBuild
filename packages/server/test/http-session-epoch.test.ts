@@ -124,6 +124,61 @@ describe('HTTP session epoch', () => {
     expect(refused.json()).toEqual({ error: 'INVALID_TOKEN' });
   });
 
+  test('a token from before a disable stays refused after the user is enabled again', async () => {
+    const f = await setup();
+    const { accessToken } = await f.t.loginAs(f.member);
+    expect((await adminPost(f, `/admin/users/${f.member.id}/disable`)).statusCode).toBe(200);
+    expect((await adminPost(f, `/admin/users/${f.member.id}/enable`)).statusCode).toBe(204);
+
+    const refused = await me(f, accessToken);
+
+    expect(refused.statusCode).toBe(401);
+    expect(refused.json()).toEqual({ error: 'INVALID_TOKEN' });
+  });
+
+  async function waitForSessionLockWaiters(f: Fixture, n: number): Promise<void> {
+    for (let i = 0; ; i++) {
+      const { rows } = await f.t.deps.pool.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock' AND position('refresh-user:' in query) > 0`,
+      );
+      if (rows[0]!.n >= n) return;
+      if (i > 500) throw new Error(`fewer than ${n} backends waited on the sessions lock`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+
+  test('a refresh that commits while a revoke waits yields an access token the revoke ends', async () => {
+    const f = await setup();
+    const pair = await f.t.loginAs(f.member);
+    const hold = await f.t.deps.pool.connect();
+    let refreshing: ReturnType<typeof f.t.app.inject> | undefined;
+    let revoking: Promise<unknown> | undefined;
+    try {
+      await hold.query('BEGIN');
+      await hold.query(`SELECT pg_advisory_xact_lock(hashtextextended('refresh-user:' || $1, 0))`, [f.member.id]);
+      refreshing = f.t.app.inject({ method: 'POST', url: '/auth/refresh', payload: { refreshToken: pair.refreshToken } });
+      await waitForSessionLockWaiters(f, 1);
+      // The revoke bumps the epoch (uncommitted) and then queues behind the refresh on the same lock.
+      revoking = revoke(f);
+      await waitForSessionLockWaiters(f, 2);
+      await hold.query('COMMIT');
+    } catch (err) {
+      await hold.query('ROLLBACK');
+      throw err;
+    } finally {
+      hold.release();
+    }
+
+    const refreshed = await refreshing;
+    await revoking;
+    expect(refreshed.statusCode).toBe(200);
+    const tokens = refreshed.json<{ accessToken: string; refreshToken: string }>();
+    expect((await me(f, tokens.accessToken)).json()).toEqual({ error: 'INVALID_TOKEN' });
+    const again = await f.t.app.inject({ method: 'POST', url: '/auth/refresh', payload: { refreshToken: tokens.refreshToken } });
+    expect(again.statusCode).toBe(401);
+  });
+
   test('a revoke that commits while an edit session is issued leaves no live session', async () => {
     const f = await setup();
     const { accessToken } = await f.t.loginAs(f.member);

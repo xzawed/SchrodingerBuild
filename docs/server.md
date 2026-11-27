@@ -22,7 +22,7 @@
 - 리프레시 토큰의 만료는 로그인 때 DB 시각부터 `REFRESH_TOKEN_TTL_SEC`(기본 8시간)이다. 갱신은 그 시각을 늘리지 않고, 방금 쓴 토큰의 `expires_at`을 새 토큰에 복사한다.
 - 한 번 쓴 리프레시 토큰을 다시 내면 `401 REFRESH_REUSED`이고, 그 가족 전체가 폐기된다. 그 뒤에는 그 가족의 가장 최근 토큰도 `REFRESH_REUSED`다. 로그아웃이나 관리자 세션 폐기로 폐기된 토큰을 다시 내면 `401 INVALID_TOKEN`이다.
 - 세션 폐기(관리자 `sessions/revoke`, 초기화, 초대 재발급, 비활성화)는 그 사용자의 세션 세대를 올리고, 리프레시 토큰과 편집 세션을 모두 폐기한다. 감사 `detail`에는 `revoked`(아직 쓸 수 있던 리프레시 토큰 수)와 `editSessionsRevoked`가 남는다.
-  - 세대가 바뀌므로 이미 발급된 액세스 토큰도 즉시 `401 INVALID_TOKEN`이다. 비활성화는 사용자 재조회에서 먼저 `USER_DISABLED`가 된다. 관리자가 자기 자격 증명을 초기화하면 그 요청에 쓴 액세스 토큰도 끝난다.
+  - 세대가 바뀌므로 이미 발급된 액세스 토큰도 즉시 `401 INVALID_TOKEN`이다. 비활성화는 사용자 재조회에서 먼저 `USER_DISABLED`가 되고, 다시 활성화해도 그 전 토큰은 `INVALID_TOKEN`으로 남는다. 관리자가 자기 자격 증명을 초기화하면 그 요청에 쓴 액세스 토큰도 끝난다.
   - 폐기와 겹친 편집 세션 발급은 트랜잭션 안에서 세대를 다시 보고 `401 INVALID_TOKEN`으로 거부된다(감사 `edit_session.issue` denied, `reason: sessions_revoked`).
   - 로그아웃은 그 리프레시 가족만 폐기하고 세대를 올리지 않는다. 같은 사용자의 다른 액세스 토큰은 그대로다.
 - 데이터 키를 돌리면 이전 `active`는 `readonly`가 되고 프로젝트에 `rekeyRequired: true`가 선다. 멤버가 `POST /projects/:id/rekey-complete`에 현재 `active` 버전을 보내면 플래그가 내려간다. 서버는 파일이 그 버전으로 다시 암호화됐는지 확인하지 않는다. 버전이 현재 `active`가 아니면 `409 REKEY_STALE`이다. 멤버가 아니면 `403`이다.
