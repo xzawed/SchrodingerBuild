@@ -84,6 +84,87 @@ test('initialLoad skips .git and reports foreign files without plaintext', async
   for (const issue of issues) expect(issue.plainRel).toBeUndefined();
 });
 
+test('saving over a repo file that is not ciphertext keeps the repo bytes and reports NOT_ENCRYPTED', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  const repoRel = encryptPath(keys.nameKey, 'notes.txt');
+  const committed = Buffer.from('plaintext committed by mistake, long enough to fill a header\n');
+  await fsp.writeFile(join(pair.repo, repoRel), committed);
+  await putPlain(pair.ws, 'notes.txt', 'my edit\n');
+
+  engine.enqueueWorkspace('notes.txt');
+  await engine.idle();
+
+  expect(await fsp.readFile(join(pair.repo, repoRel))).toEqual(committed);
+  expect(issues).toEqual([{ code: 'NOT_ENCRYPTED', repoRel }]);
+});
+
+test('a format-2 repo file is never overwritten and is reported as UNSUPPORTED_VERSION', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const repoRel = await putCipher(pair.repo, keys, 'next.txt', 'written by a newer client\n');
+  const bytes = await fsp.readFile(join(pair.repo, repoRel));
+  bytes[4] = 2; // the format version byte, right after the magic
+  await fsp.writeFile(join(pair.repo, repoRel), bytes);
+  const { engine, issues } = startEngine(pair, keys);
+
+  await engine.initialLoad();
+  expect(existsSync(join(pair.ws, 'next.txt'))).toBe(false);
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+  await putPlain(pair.ws, 'next.txt', 'my edit\n');
+  engine.enqueueWorkspace('next.txt');
+  await engine.idle();
+
+  expect(issues).toEqual([
+    { code: 'UNSUPPORTED_VERSION', repoRel },
+    { code: 'UNSUPPORTED_VERSION', repoRel },
+    { code: 'UNSUPPORTED_VERSION', repoRel },
+  ]);
+  expect(await fsp.readFile(join(pair.repo, repoRel))).toEqual(bytes);
+});
+
+test('a truncated repo file is not overwritten', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  const repoRel = await putCipher(pair.repo, keys, 'half.txt', 'git is still writing this file\n');
+  // A reader can see the first bytes of a file git has not finished writing.
+  const head = (await fsp.readFile(join(pair.repo, repoRel))).subarray(0, 20);
+  await fsp.writeFile(join(pair.repo, repoRel), head);
+  await putPlain(pair.ws, 'half.txt', 'my edit\n');
+
+  engine.enqueueWorkspace('half.txt');
+  await engine.idle();
+
+  expect(await fsp.readFile(join(pair.repo, repoRel))).toEqual(head);
+  expect(issues).toEqual([{ code: 'NOT_ENCRYPTED', repoRel }]);
+});
+
+test('a refused path syncs again once the bad repo file is gone', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  const repoRel = encryptPath(keys.nameKey, 'notes.txt');
+  await fsp.writeFile(join(pair.repo, repoRel), 'plaintext committed by mistake, long enough to fill a header\n');
+  await putPlain(pair.ws, 'notes.txt', 'my edit\n');
+  engine.enqueueWorkspace('notes.txt');
+  await engine.idle();
+  expect(issues).toEqual([{ code: 'NOT_ENCRYPTED', repoRel }]);
+
+  // The user removes the bad file (git rm) and saves again.
+  await fsp.unlink(join(pair.repo, repoRel));
+  engine.enqueueWorkspace('notes.txt');
+  await engine.idle();
+
+  expect(await decryptAt(pair.repo, keys, 'notes.txt')).toEqual({ text: 'my edit\n', version: 1 });
+  expect(issues).toHaveLength(1);
+});
+
 test('initialLoad defers files whose key version is missing and addKey completes them', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();

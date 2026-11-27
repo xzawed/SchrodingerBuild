@@ -313,6 +313,17 @@ test('issue reporter shows each issue once and counts them; repo issues never in
   expect(sameRepoPathOtherPlain.count).toBe(1);
 });
 
+test('a repo file in a newer format asks for an extension update and never names the plaintext path', () => {
+  const shown: string[] = [];
+  new IssueReporter((message) => shown.push(message)).report({ code: 'UNSUPPORTED_VERSION', repoRel: 'x', plainRel: 'secret.go' });
+
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toContain('확장을 업데이트하세요');
+  expect(shown[0]).toContain('저장소 파일은 덮어쓰지 않았');
+  expect(shown[0]).toContain('x');
+  expect(shown[0]).not.toContain('secret.go');
+});
+
 test('autoSaveProblems lists the settings that do not match', () => {
   expect(
     autoSaveProblems({ autoSave: 'afterDelay', autoSaveDelay: 1000, localHistoryEnabled: false }),

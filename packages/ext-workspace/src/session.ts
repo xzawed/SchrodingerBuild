@@ -277,6 +277,8 @@ function repoIssueMessage(code: SyncIssue['code'], repoRel: string): string {
       return `${where}: 변조되었거나 손상되어 복호화하지 못했습니다. ${KEPT}`;
     case 'NOT_ENCRYPTED':
       return `${where}: 암호화되지 않은 파일이라 작업 공간으로 가져오지 않았습니다. ${KEPT}`;
+    case 'UNSUPPORTED_VERSION':
+      return `${where}: 이 확장이 모르는 새 형식으로 암호화되어 작업 공간으로 가져오지 않았습니다. 확장을 업데이트하세요. ${KEPT}`;
     case 'MALFORMED_NAME':
       return `${where}: 이름을 복호화하지 못해 작업 공간으로 가져오지 않았습니다. 저장소 파일은 그대로 둡니다.`;
     case 'KEY_VERSION_UNAVAILABLE':
