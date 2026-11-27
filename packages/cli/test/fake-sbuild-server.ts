@@ -9,6 +9,8 @@ import type { Keys } from './helper-fixtures.js';
 export class FakeSbuildServer {
   readonly calls: string[] = [];
   revoked = false;
+  /** Answers a redeem as if the token had the other purpose. */
+  swapPurpose = false;
   /** Every key buffer a redeem handed to the CLI, so a test can check that each was zeroed. */
   readonly handedOut: Buffer[] = [];
   #n = 0;
@@ -46,9 +48,10 @@ export class FakeSbuildServer {
       return reply(201, { token, expiresAt: iso(this.now() + 300_000) });
     }
     if (path === '/build-tokens/redeem') {
-      const purpose = this.#tokens.get(body.token!);
+      const issuedAs = this.#tokens.get(body.token!);
       this.#tokens.delete(body.token!);
-      if (purpose === undefined) return reply(401, { error: 'BUILD_TOKEN_INVALID' });
+      if (issuedAs === undefined) return reply(401, { error: 'BUILD_TOKEN_INVALID' });
+      const purpose = this.swapPurpose ? (issuedAs === 'build' ? 'run' : 'build') : issuedAs;
       const versions = [...this.keys.deks.keys()].sort((a, b) => a - b);
       const status = (v: number) => (v === this.activeVersion ? 'active' : 'readonly');
       if (purpose === 'build') {

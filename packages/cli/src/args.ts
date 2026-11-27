@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 import { DEFAULT_PORT_BIND } from './docker-args.js';
-import { isEnvKey, isEnvValue, isMountPath, isPort } from './rules.js';
+import { isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS } from './rules.js';
 
 /** A command line the CLI cannot read; exit code 2. The message may quote what the user typed. */
 export class UsageError extends Error {
@@ -53,8 +53,10 @@ function* options(argv: string[], withValue: ReadonlySet<string>): Generator<{ f
       yield { flag };
       continue;
     }
-    const value = a.startsWith('--') && eq > 0 ? a.slice(eq + 1) : argv[++i];
-    if (value === undefined) throw new UsageError(`${flag}에 값이 없습니다`);
+    const inline = a.startsWith('--') && eq > 0;
+    const value = inline ? a.slice(eq + 1) : argv[++i];
+    // `--out --rebuild-env` is a forgotten value, not a folder named --rebuild-env.
+    if (value === undefined || (!inline && value.startsWith('-'))) throw new UsageError(`${flag}에 값이 없습니다`);
     yield { flag, value };
   }
 }
@@ -160,6 +162,12 @@ function parseRun(argv: string[]): Command {
     }
   }
   if (out.bundlePath === '') throw new UsageError('봉인 파일을 주세요');
+  // The same limits as schrodinger.yml, so docker-args never refuses what the command line took.
+  if (out.args.length > LIMITS.commandArgs - 1 || !out.args.every(isCommandArg)) throw new UsageError('-- 뒤의 인자는 빈 문자열이나 NUL을 담을 수 없습니다');
+  if (new Set(out.dataVolumes.map((v) => v.target)).size !== out.dataVolumes.length) throw new UsageError('같은 경로에 -v를 둘 줄 수 없습니다');
+  if (out.publish.length > LIMITS.ports) throw new UsageError(`-p는 ${LIMITS.ports}개까지입니다`);
+  if (out.dataVolumes.length > LIMITS.mounts) throw new UsageError(`-v는 ${LIMITS.mounts}개까지입니다`);
+  if (Object.keys(out.env).length > LIMITS.env) throw new UsageError(`-e는 ${LIMITS.env}개까지입니다`);
   return out;
 }
 

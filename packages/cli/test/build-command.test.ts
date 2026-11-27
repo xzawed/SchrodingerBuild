@@ -4,7 +4,8 @@ import { deriveArtifactKey } from '@sbuild/crypto';
 import { describe, expect, test, vi } from 'vitest';
 import { buildCommand, EXIT } from '../src/build-command.js';
 import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
-import { BUILD_DOCKERFILE, harness, makeClone, RUN_DOCKERFILE } from './command-fixtures.js';
+import { PromptCancelled } from '../src/session.js';
+import { answers, BUILD_DOCKERFILE, harness, makeClone, RUN_DOCKERFILE } from './command-fixtures.js';
 import type { ContainerContext } from './fake-docker.js';
 import { PROJECT, openBundle, useTempDirs } from './helper-fixtures.js';
 
@@ -167,6 +168,57 @@ describe('sbuild build', () => {
 
     expect(await result).toBe(EXIT.INTERRUPTED);
     expect(h.docker.stdinEnded).toEqual(expect.arrayContaining(['build', 'helper']));
+  });
+
+  test('a redeem answer of the wrong purpose fails, and its keys are zeroed all the same', async () => {
+    const { h, run } = await setup();
+    h.server.swapPurpose = true;
+
+    expect(await run()).toBe(EXIT.FAILED);
+
+    expect(h.server.handedOut.length).toBeGreaterThan(0);
+    expect(h.server.handedOut.every(zero)).toBe(true);
+    expect(h.docker.calls.filter((c) => c.startsWith('spawn'))).toEqual([]);
+  });
+
+  test('Ctrl+C at a login question exits 130 without an error text', async () => {
+    const { h, run } = await setup();
+    h.deps.prompter = {
+      line: async () => 'dev@test.local',
+      secret: async () => {
+        throw new PromptCancelled();
+      },
+    };
+
+    expect(await run()).toBe(EXIT.INTERRUPTED);
+
+    expect(h.err()).not.toContain('예상하지 못한');
+    expect(h.server.calls).toEqual([]);
+  });
+
+  test('an interrupt while docker hangs on the volume still cleans up and logs out', async () => {
+    const { h, run } = await setup();
+    h.docker.volumeCreateGate = new Promise(() => {});
+    const result = run();
+    await vi.waitFor(() => expect(h.docker.calls).toContain('volume create sbuild-build'));
+
+    h.interrupt();
+
+    expect(await result).toBe(EXIT.INTERRUPTED);
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+
+  test('--rebuild-env builds the environment image again although its tag exists', async () => {
+    const { root, h, outDir } = await setup();
+    expect(await buildCommand({ cwd: root, outDir, rebuildEnv: false }, h.deps)).toBe(EXIT.OK);
+    h.deps.prompter = answers();
+    expect(await buildCommand({ cwd: root, outDir, rebuildEnv: false }, h.deps)).toBe(EXIT.OK);
+    expect(h.docker.envBuilds).toHaveLength(1);
+    h.deps.prompter = answers();
+
+    expect(await buildCommand({ cwd: root, outDir, rebuildEnv: true }, h.deps)).toBe(EXIT.OK);
+
+    expect(h.docker.envBuilds).toHaveLength(2);
   });
 
   test('an output folder inside the clone is refused before login', async () => {

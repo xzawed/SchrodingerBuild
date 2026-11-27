@@ -76,7 +76,16 @@ describe('sbuild run', () => {
     const code = await runCommand(runParams(await bundleFor(keys), root, { args: ['--port', '9'] }), h.deps);
 
     expect(code).toBe(7);
-    expect(h.docker.calls).toEqual(['volume ls', 'volume create sbuild-run', 'spawn helper', 'build env', 'spawn app', 'volume rm sbuild-run']);
+    expect(h.docker.calls).toEqual([
+      'volume ls',
+      'volume create sbuild-run',
+      'spawn helper',
+      'build env',
+      'spawn app',
+      'inspect running',
+      'helper release',
+      'volume rm sbuild-run',
+    ]);
     expect(h.server.calls).toEqual(['POST /auth/login', `POST /projects/${PROJECT}/build-tokens`, 'POST /build-tokens/redeem', 'POST /auth/logout']);
     expect(h.docker.envBuilds).toEqual([RUN_DOCKERFILE]);
     expect(appFiles).toEqual(['out/app', 'out/conf.toml']);
@@ -140,6 +149,53 @@ describe('sbuild run', () => {
     expect(await servers(other.root, { server: 'https://given.example.test' })).toMatchObject({ used: ['https://given.example.test'] });
     process.env.SBUILD_SERVER = 'https://env.example.test';
     expect(await servers(other.root)).toMatchObject({ used: ['https://env.example.test'] });
+  });
+
+  test('the helper is released only after docker reports the app container running', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.runningAfterInspects = 3;
+    h.docker.onApp = async () => {
+      await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(0);
+
+    const order = h.docker.calls.filter((c) => c === 'inspect running' || c === 'helper release');
+    expect(order[0]).toBe('inspect running');
+    expect(order).toContain('helper release');
+  });
+
+  test('an app that never shows as running is not released, and the job fails and cleans up', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.neverRunning = true;
+    const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
+    await vi.waitFor(() => expect(h.docker.calls).toContain('spawn app'));
+
+    // The wait for the app is measured on the job's clock.
+    h.clock.t += 61_000;
+
+    expect(await result).toBe(EXIT.FAILED);
+    expect(helperText(h)).not.toContain('release\n');
+    expect(h.docker.calls).toContain('volume rm sbuild-run');
+  });
+
+  test('arguments that docker would refuse are refused before login', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const bundlePath = await bundleFor(keys);
+    for (const extra of [
+      { args: [''] },
+      { args: ['a\u0000b'] },
+      { dataVolumes: [{ source: 'one', target: '/data' }, { source: 'two', target: '/data' }] },
+      { publish: Array.from({ length: 17 }, (_, i) => ({ host: 9000 + i, container: 80 + i, bind: '127.0.0.1' })) },
+      { env: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`V${i}`, 'x'])) },
+    ]) {
+      const h = await harness(keys, tempDir);
+      expect(await runCommand(runParams(bundlePath, root, extra), h.deps), JSON.stringify(extra).slice(0, 60)).toBe(EXIT.USAGE);
+      expect(h.server.calls).toEqual([]);
+    }
   });
 
   test('an interrupt stops the app and removes the volume', async () => {

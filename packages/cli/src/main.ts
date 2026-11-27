@@ -5,7 +5,7 @@ import { ServerClient, type MonitorClock } from '@sbuild/edit-client';
 import { parseArgs, parseEnvEntry, USAGE, UsageError } from './args.js';
 import { buildCommand, EXIT, type CommandDeps } from './build-command.js';
 import { systemDocker } from './docker.js';
-import { ensureHelperImage, guardBinary } from './images.js';
+import { ensureHelperImage, guardMountFor } from './images.js';
 import { describeError } from './messages.js';
 import { runCommand } from './run-command.js';
 import { terminalPrompter } from './session.js';
@@ -51,10 +51,7 @@ function realDeps(): CommandDeps {
     interrupts: { on: (cb) => process.on('SIGINT', cb) },
     stdout: process.stdout,
     stderr: process.stderr,
-    guardMount: async () => {
-      const info = await systemDocker.run(['info', '--format', '{{.Architecture}}']);
-      return { kind: 'bind', source: await guardBinary(join(distDir, 'guard'), info.stdout) };
-    },
+    guardMount: () => guardMountFor(systemDocker, join(distDir, 'guard')),
     helperImage: () => ensureHelperImage(systemDocker, join(distDir, 'helper'), __SBUILD_VERSION__),
   };
 }
@@ -99,11 +96,15 @@ async function main(argv: string[]): Promise<number> {
   );
 }
 
-main(process.argv.slice(2)).then(
-  (code) => process.exit(code),
-  (err: unknown) => {
-    // Only the error's name: a message or a stack can carry a path (AGENTS.md).
-    process.stderr.write(`sbuild: ${describeError(err)}\n`);
-    process.exit(EXIT.FAILED);
-  },
-);
+/** Exits once stdout has drained: process.exit would drop a bundle path still queued for a pipe. */
+function exit(code: number): void {
+  const done = () => process.exit(code);
+  process.stdout.write('', done);
+  setTimeout(done, 2_000).unref();
+}
+
+main(process.argv.slice(2)).then(exit, (err: unknown) => {
+  // Only the error's name: a message or a stack can carry a path (AGENTS.md).
+  process.stderr.write(`sbuild: ${describeError(err)}\n`);
+  exit(EXIT.FAILED);
+});

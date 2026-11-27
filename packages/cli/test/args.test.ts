@@ -70,6 +70,11 @@ describe('parseArgs', () => {
       ['run', 'b.sbx', '-e', 'SBUILD_X=1'],
       ['run', 'b.sbx', '-v', 'data'],
       ['run', 'b.sbx', '-v', 'data:/app/x'],
+      ['build', '--out', '--rebuild-env'],
+      ['run', 'b.sbx', '-e', '--', 'FOO=1'],
+      ['run', 'b.sbx', '--', ''],
+      ['run', 'b.sbx', '-v', 'one:/data', '-v', 'two:/data'],
+      ['run', 'b.sbx', ...Array.from({ length: 17 }, (_, i) => ['-p', `${9000 + i}:80`]).flat()],
       ['--version', 'extra'],
     ]) {
       expect(() => parseArgs(argv), argv.join(' ')).toThrow(UsageError);

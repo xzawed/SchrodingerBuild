@@ -18,6 +18,14 @@ export interface Prompter {
   secret(prompt: string): Promise<string>;
 }
 
+/** Ctrl+C at a login question. */
+export class PromptCancelled extends Error {
+  constructor() {
+    super('cancelled');
+    this.name = 'PromptCancelled';
+  }
+}
+
 /** Refresh when the access token has this little left. */
 const REFRESH_MARGIN_MS = 60_000;
 
@@ -203,7 +211,7 @@ function ttyPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteStream): Prom
         const rl = createInterface({ input, output, terminal: true });
         rl.once('SIGINT', () => {
           rl.close();
-          reject(new Error('interrupted'));
+          reject(new PromptCancelled());
         });
         rl.question(prompt, (answer) => {
           rl.close();
@@ -229,7 +237,7 @@ function ttyPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteStream): Prom
           const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
           for (const ch of text) {
             if (ch === '\r' || ch === '\n') return finish();
-            if (ch === '\u0003') return finish(new Error('interrupted'));
+            if (ch === '\u0003') return finish(new PromptCancelled());
             if (ch === '\u0004' && value === '') return finish(new Error('input ended'));
             if (ch === '\u007f' || ch === '\b') value = Array.from(value).slice(0, -1).join('');
             else if (ch >= ' ') value += ch;

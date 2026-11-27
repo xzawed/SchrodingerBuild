@@ -89,6 +89,13 @@ export class FakeDocker implements DockerPort {
   envBuildCode = 0;
   /** docker stop returns without stopping anything. */
   stopHangs = false;
+  /** How many `container inspect` calls answer false before a running container shows as running. */
+  runningAfterInspects = 0;
+  /** A running container never shows as running. */
+  neverRunning = false;
+  /** Holds `volume create` until the promise settles. */
+  volumeCreateGate: Promise<void> = Promise.resolve();
+  #inspects = 0;
   #n = 0;
 
   async run(args: string[], input?: string | Buffer): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -97,6 +104,7 @@ export class FakeDocker implements DockerPort {
     if (args[0] === 'volume' && args[1] === 'create') {
       const name = args.at(-1)!;
       this.calls.push(`volume create ${short(name)}`);
+      await this.volumeCreateGate;
       this.volumes.set(name, await mkdtemp(join(tmpdir(), 'sbuild-vol-')));
       return ok(`${name}\n`);
     }
@@ -125,7 +133,9 @@ export class FakeDocker implements DockerPort {
       return ok();
     }
     if (args[0] === 'container' && args[1] === 'inspect') {
-      return ok(this.#running.has(args.at(-1)!) ? 'true\n' : 'false\n');
+      const running = this.#running.has(args.at(-1)!) && !this.neverRunning && ++this.#inspects > this.runningAfterInspects;
+      if (running) this.calls.push('inspect running');
+      return ok(running ? 'true\n' : 'false\n');
     }
     if (args[0] === 'stop') {
       const name = args.at(-1)!;
@@ -164,6 +174,7 @@ export class FakeDocker implements DockerPort {
         // The CLI's own buffer is kept as is; the helper gets a copy and zeroes that one. So a test
         // sees whether the CLI zeroed what it wrote.
         this.helperInput.push(chunk);
+        if (chunk.toString('latin1').includes('release\n')) this.calls.push('helper release');
         if (!holding && this.holdHelperInput?.(chunk.toString('latin1'))) holding = true;
         if (holding) held.push(Buffer.from(chunk));
         else toHelper.write(Buffer.from(chunk));

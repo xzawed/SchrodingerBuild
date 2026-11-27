@@ -1,17 +1,17 @@
 import { open, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { BUNDLE_HEADER_LENGTH, parseBundleHeader } from '@sbuild/crypto';
-import type { ServerClient, SessionMonitor, SessionStatus } from '@sbuild/edit-client';
+import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { UsageError } from './args.js';
-import { assertBinds, failure } from './build-command.js';
+import { assertBinds, failure, redeemedKeys } from './build-command.js';
 import { sweep } from './cleanup.js';
 import { appRunArgs, DEFAULT_PORT_BIND, helperRunArgs, type GuardMount } from './docker-args.js';
 import { encodeFrame, isBundleName, isRunManifest, type RunManifest } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
-import { EXIT, Job, type CommandDeps } from './job.js';
+import { AppNotStarted, EXIT, Job, type CommandDeps } from './job.js';
 import { sessionEnded } from './messages.js';
 import { findClone } from './repo.js';
-import { isMountPath } from './rules.js';
+import { isCommandArg, isEnvKey, isEnvValue, isMountPath, LIMITS } from './rules.js';
 import { CliSession, monitorSession } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
 
@@ -19,6 +19,7 @@ const DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const MIB = 1024 * 1024;
 /** How long to wait for the app container to be running before the helper lets the volume go. */
 const APP_START_WAIT_MS = 60_000;
+
 
 export interface RunParams {
   bundlePath: string;
@@ -80,6 +81,13 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
       // /app and /work belong to sbuild, and nothing may be mounted below them.
       if (!DOCKER_NAME.test(v.source) || !isMountPath(v.target)) throw new UsageError(`데이터 볼륨을 붙일 수 없는 경로입니다: ${v.target}`);
     }
+    // What docker-args would refuse after login is refused here, before the user spends an OTP.
+    if (new Set(p.dataVolumes.map((v) => v.target)).size !== p.dataVolumes.length) throw new UsageError('같은 경로에 데이터 볼륨을 둘 붙일 수 없습니다');
+    if (p.dataVolumes.length > LIMITS.mounts) throw new UsageError(`데이터 볼륨은 ${LIMITS.mounts}개까지입니다`);
+    if (p.publish.length > LIMITS.ports) throw new UsageError(`포트는 ${LIMITS.ports}개까지입니다`);
+    const env = Object.entries(p.env);
+    if (env.length > LIMITS.env || !env.every(([k, v]) => isEnvKey(k) && isEnvValue(v))) throw new UsageError(`환경 변수는 ${LIMITS.env}개까지이고 SBUILD_로 시작할 수 없습니다`);
+    if (p.args.length > LIMITS.commandArgs - 1 || !p.args.every(isCommandArg)) throw new UsageError('-- 뒤의 인자는 빈 문자열이나 NUL을 담을 수 없습니다');
     const bundlePath = resolve(p.cwd, p.bundlePath);
     if (!isBundleName(basename(bundlePath))) throw new UsageError('봉인 파일 이름은 영문자, 숫자, ".", "_", "-"로만 되어야 합니다');
     const header = await readHeader(bundlePath);
@@ -127,8 +135,8 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, session: CliSes
   try {
     const issued = await job.until(ctx.client.issueBuildToken(session.accessToken, ctx.projectId, 'run'));
     const redeemed = await job.until(ctx.client.redeemBuildToken(issued.token));
-    if (redeemed.purpose !== 'run') throw new UsageError('서버가 실행 토큰을 빌드 토큰으로 바꿨습니다');
-    keyBuffers.push(...redeemed.artifactKeys.map((k) => k.key));
+    keyBuffers.push(...redeemedKeys(redeemed));
+    if (redeemed.purpose !== 'run') throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
 
     const volume = await job.createVolume('run', ctx.volumeBytes);
     await assertBinds([dirname(ctx.bundlePath)], ctx.guard);
@@ -171,8 +179,9 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, session: CliSes
       }),
     );
     // The volume must always have a container: the helper lets go only once the app holds it (5.7).
-    await waitRunning(deps, job, app.name, () => app.done);
-    job.send('helper', 'release');
+    const state = await waitRunning(deps, job, app.name, () => app.done);
+    if (state === 'timeout') throw new AppNotStarted();
+    if (state === 'running') job.send('helper', 'release');
     return await job.until(app.code);
   } finally {
     for (const k of keyBuffers) k.fill(0);
@@ -180,12 +189,14 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, session: CliSes
   }
 }
 
-async function waitRunning(deps: CommandDeps, job: Job, name: string, exited: () => boolean): Promise<void> {
-  const until = Date.now() + APP_START_WAIT_MS;
-  while (!exited() && Date.now() < until) {
-    job.signal.throwIfAborted();
-    const r = await deps.docker.run(['container', 'inspect', '--format', '{{.State.Running}}', name]);
-    if (r.code === 0 && r.stdout.trim() === 'true') return;
-    await new Promise((r) => setTimeout(r, 100));
+/** 'running' once docker says so; 'exited' if the app ended first (nothing holds the volume to hand over). */
+async function waitRunning(deps: CommandDeps, job: Job, name: string, exited: () => boolean): Promise<'running' | 'exited' | 'timeout'> {
+  const deadline = deps.clock.now() + APP_START_WAIT_MS;
+  for (;;) {
+    if (exited()) return 'exited';
+    if (deps.clock.now() >= deadline) return 'timeout';
+    const r = await job.until(deps.docker.run(['container', 'inspect', '--format', '{{.State.Running}}', name]));
+    if (r.code === 0 && r.stdout.trim() === 'true') return 'running';
+    await job.until(new Promise((r) => setTimeout(r, 100)));
   }
 }

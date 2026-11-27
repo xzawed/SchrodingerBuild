@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import type { DockerPort } from '../src/docker.js';
-import { ensureHelperImage, envImageTag, guardBinary, helperImageTag } from '../src/images.js';
+import { DockerUnavailableError, type DockerPort } from '../src/docker.js';
+import { ensureHelperImage, envImageTag, guardBinary, guardMountFor, helperImageTag } from '../src/images.js';
 import { useTempDirs } from './helper-fixtures.js';
 
 const tempDir = useTempDirs();
@@ -54,6 +54,21 @@ describe('images', () => {
     expect(envImageTag(PROJECT, 'FROM alpine\n')).toBe(`sbuild-env-0f6a1c2e:${hash}`);
   });
 
+  test('a docker that does not answer is DockerUnavailableError, not an unsupported architecture', async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, 'sbuild-guard-linux-amd64'), 'x');
+    const down: DockerPort = {
+      async run() {
+        return { code: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon' };
+      },
+      spawn() {
+        throw new Error('no');
+      },
+    };
+
+    await expect(guardMountFor(down, dir)).rejects.toBeInstanceOf(DockerUnavailableError);
+  });
+
   test('the guard binary follows the docker architecture, and a missing one says how to build it', async () => {
     const dir = await tempDir();
     await writeFile(join(dir, 'sbuild-guard-linux-amd64'), 'x');
@@ -62,6 +77,8 @@ describe('images', () => {
     expect(await guardBinary(dir, 'x86_64')).toBe(join(dir, 'sbuild-guard-linux-amd64'));
     expect(await guardBinary(dir, 'amd64')).toBe(join(dir, 'sbuild-guard-linux-amd64'));
     expect(await guardBinary(dir, 'aarch64')).toBe(join(dir, 'sbuild-guard-linux-arm64'));
+    // `docker info --format {{.Architecture}}` ends its answer with a newline.
+    expect(await guardBinary(dir, 'x86_64\n')).toBe(join(dir, 'sbuild-guard-linux-amd64'));
     await expect(guardBinary(dir, 'riscv64')).rejects.toMatchObject({ code: 'GUARD_ARCH' });
     await expect(guardBinary(await tempDir(), 'x86_64')).rejects.toMatchObject({ code: 'GUARD_MISSING' });
   });

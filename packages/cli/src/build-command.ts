@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import type { ServerClient, SessionMonitor, SessionStatus } from '@sbuild/edit-client';
+import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { UsageError } from './args.js';
 import { sweep } from './cleanup.js';
 import { buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
@@ -11,7 +11,7 @@ import { ensureEnvImage } from './images.js';
 import { Cancelled, EXIT, Job, type CommandDeps } from './job.js';
 import { describeError, sessionEnded } from './messages.js';
 import { cloneHead, findClone, readEncryptedFile } from './repo.js';
-import { CliSession, monitorSession } from './session.js';
+import { CliSession, monitorSession, PromptCancelled } from './session.js';
 import { parseTargets, selectTarget, TargetSelectError } from './targets.js';
 import { GUARD_DEADLINE_S } from './timing.js';
 
@@ -24,6 +24,11 @@ interface BuildContext {
   guard: GuardMount;
   helperImage: string;
   client: ServerClient;
+}
+
+/** Every key buffer of a redeem reply, of either purpose. */
+export function redeemedKeys(r: Awaited<ReturnType<ServerClient['redeemBuildToken']>>): Buffer[] {
+  return r.purpose === 'build' ? [r.nameKey, ...r.keys.map((k) => k.key)] : r.artifactKeys.map((k) => k.key);
 }
 
 /** How long the helper may take to exit after `sealed`. */
@@ -49,6 +54,10 @@ export async function assertBinds(dirs: string[], guard: GuardMount): Promise<vo
 /** Exit code of an error: a command line or a target name the user can fix is a usage error. */
 export function failure(err: unknown, deps: CommandDeps): number {
   if (err instanceof Cancelled) return err.why === 'interrupt' ? EXIT.INTERRUPTED : EXIT.SESSION_ENDED;
+  if (err instanceof PromptCancelled) {
+    deps.stderr.write('\n중단했습니다.\n');
+    return EXIT.INTERRUPTED;
+  }
   deps.stderr.write(`sbuild: ${describeError(err)}\n`);
   return err instanceof UsageError || err instanceof TargetSelectError ? EXIT.USAGE : EXIT.FAILED;
 }
@@ -116,8 +125,9 @@ async function runBuild(
   try {
     const issued = await job.until(ctx.client.issueBuildToken(session.accessToken, ctx.projectId, 'build'));
     const redeemed = await job.until(ctx.client.redeemBuildToken(issued.token));
-    if (redeemed.purpose !== 'build') throw new UsageError('서버가 빌드 토큰을 실행 토큰으로 바꿨습니다');
-    keyBuffers.push(redeemed.nameKey, ...redeemed.keys.map((k) => k.key));
+    // Every key the reply carried is zeroed in finally, whatever the purpose turned out to be.
+    keyBuffers.push(...redeemedKeys(redeemed));
+    if (redeemed.purpose !== 'build') throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
     const getKey = (projectId: string, version: number) =>
       projectId === ctx.projectId ? redeemed.keys.find((k) => k.version === version)?.key : undefined;
 
@@ -137,7 +147,7 @@ async function runBuild(
       helperRunArgs({ ids: job.ids, mode: 'build', image: ctx.helperImage, volume, cipherDir: ctx.root, sealedDir: ctx.outDir }),
     );
     const active = redeemed.keys.find((k) => k.status === 'active');
-    if (active === undefined) throw new UsageError('서버가 활성 키를 주지 않았습니다');
+    if (active === undefined) throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
     const frame = encodeFrame({
       mode: 'build',
       projectId: ctx.projectId,

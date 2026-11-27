@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { envImageBuildArgs } from './docker-args.js';
-import type { DockerPort } from './docker.js';
+import { envImageBuildArgs, type GuardMount } from './docker-args.js';
+import { DockerUnavailableError, type DockerPort } from './docker.js';
 
 export type ImageErrorCode = 'GUARD_MISSING' | 'GUARD_ARCH' | 'HELPER_BUILD' | 'ENV_BUILD';
 
@@ -73,6 +73,13 @@ export async function ensureEnvImage(
 }
 
 const ARCH: Record<string, 'amd64' | 'arm64'> = { x86_64: 'amd64', amd64: 'amd64', aarch64: 'arm64', arm64: 'arm64' };
+
+/** The guard to bind, for the architecture `docker info` reports. A docker that does not answer is DockerUnavailableError. */
+export async function guardMountFor(docker: DockerPort, guardDir: string): Promise<GuardMount> {
+  const info = await docker.run(['info', '--format', '{{.Architecture}}']);
+  if (info.code !== 0 || info.stdout.trim() === '') throw new DockerUnavailableError();
+  return { kind: 'bind', source: await guardBinary(guardDir, info.stdout) };
+}
 
 /** The guard binary for the docker host's architecture (`docker info`), from dist/guard. */
 export async function guardBinary(guardDir: string, dockerArch: string): Promise<string> {

@@ -38,6 +38,14 @@ export class DockerFailed extends Error {
   }
 }
 
+/** The app container did not show as running in time; the helper keeps the volume and the job fails. */
+export class AppNotStarted extends Error {
+  constructor() {
+    super('the app container did not start');
+    this.name = 'AppNotStarted';
+  }
+}
+
 // How long cleanup waits for a container to go after asking it to stop: the guard's grace plus
 // docker stop's own timeout, with room to spare. A docker that hangs past this is left to the guard.
 const CHILD_EXIT_WAIT_MS = (GUARD_GRACE_S + DOCKER_STOP_TIMEOUT_S + 5) * 1000;
@@ -161,14 +169,17 @@ export class Job {
   cancel(why: 'interrupt' | 'session', reason?: EndReason): void {
     if (this.signal.aborted) return;
     this.#controller.abort(new Cancelled(why, reason));
+    // The guards are told to stop; a ping would only keep them waiting for the grace.
+    this.#stopPings?.();
     for (const child of this.#children.values()) this.#stop(child);
   }
 
   async createVolume(kind: 'build' | 'run', bytes: number): Promise<string> {
     const name = `sbuild-${kind}-${this.ids.job}`;
-    const r = await this.#deps.docker.run(tmpfsVolumeCreateArgs(name, this.ids, kind, bytes));
-    if (r.code !== 0) throw new DockerFailed('volume');
+    // Named before docker answers: if it hangs and the job is cancelled, cleanup still tries the volume.
     this.#volume = name;
+    const r = await this.until(this.#deps.docker.run(tmpfsVolumeCreateArgs(name, this.ids, kind, bytes)));
+    if (r.code !== 0) throw new DockerFailed('volume');
     return name;
   }
 

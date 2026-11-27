@@ -4,6 +4,8 @@ import { TargetsConfigError } from './config-error.js';
 import { BindSourceError, DockerUnavailableError } from './docker.js';
 import { HelperError, type HelperErrorCode } from './helper/errors.js';
 import { ImageError } from './images.js';
+import { AppNotStarted, DockerFailed } from './job.js';
+import { PromptCancelled } from './session.js';
 import { RepoError } from './repo.js';
 import { TargetSelectError } from './targets.js';
 
@@ -79,6 +81,11 @@ export function describeError(err: unknown): string {
   if (err instanceof ImageError) return IMAGE[err.code];
   if (err instanceof HelperError) return helperFailed(err.code, err.detail);
   if (err instanceof DockerUnavailableError) return 'docker 명령을 실행하지 못했습니다. Docker가 설치되어 있고 실행 중인지 확인하세요';
+  if (err instanceof DockerFailed) return 'docker가 tmpfs 볼륨을 만들지 못했습니다';
+  if (err instanceof AppNotStarted) return '앱 컨테이너가 60초 안에 시작하지 않았습니다. 볼륨을 넘기지 않고 멈춥니다';
+  if (err instanceof PromptCancelled) return '중단했습니다';
+  // docker-args refuses a value only after the command line and the bundle were checked: a fixed text.
+  if (err instanceof TypeError && /^invalid [a-z ]+$/.test(err.message)) return '컨테이너 인자가 규칙에 맞지 않습니다';
   if (err instanceof InvalidServerUrlError) return '서버 주소가 올바르지 않습니다';
   if (err instanceof NetworkError) return '서버에 연결하지 못했습니다';
   if (err instanceof ApiError) return `서버가 요청을 거부했습니다(${err.code})`;
