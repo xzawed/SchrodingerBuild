@@ -303,5 +303,5 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 ## 개발자 메모
 
 - 두 확장 사이의 명령 형식은 `@sbuild/ext-protocol`에 있다. 키는 하나씩 최상위 인자로 보낸다. VS Code는 배열 안의 바이트를 바이트로 넘기지 않는다.
-- 명령 형식을 바꾸면 `sbuild-workspace` 버전을 올린다. UI 확장은 버전이 다를 때만 컨테이너의 작업 공간 확장을 다시 설치한다.
+- 명령 형식을 바꾸거나 작업 공간 확장 번들에 들어가는 코드(ext-workspace·sync·crypto·ext-protocol의 `src`와 의존성)를 바꾸면 `sbuild-workspace` 버전을 올린다. `sbuild-ui`는 컨테이너에 설치된 버전이 번들한 버전과 다를 때만 다시 설치한다. CI가 PR마다 검사한다(`scripts/check-ws-bump.mjs`). 잠금 파일만 바꾸는 의존성 갱신은 검사가 잡지 못하므로 직접 올린다.
 - 끝까지 도는 실측 방법: `scripts/e2e/README.md`.
