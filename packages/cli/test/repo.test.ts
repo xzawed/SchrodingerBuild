@@ -1,0 +1,78 @@
+import { execFile } from 'node:child_process';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { describe, expect, test } from 'vitest';
+import { cloneHead, findClone, readEncryptedFile, RepoError } from '../src/repo.js';
+import { PROJECT, keyLookup, newKeys, useTempDirs, writeCipherTree } from './helper-fixtures.js';
+
+const run = promisify(execFile);
+const tempDir = useTempDirs();
+
+async function git(root: string, ...args: string[]): Promise<string> {
+  const { stdout } = await run('git', ['-C', root, ...args], { encoding: 'utf8' });
+  return stdout.trim();
+}
+
+async function newClone(config: Record<string, string> = { 'sbuild.server': 'https://sbuild.example.test', 'sbuild.projectId': PROJECT }) {
+  const root = await tempDir();
+  await git(root, 'init', '-q');
+  for (const [key, value] of Object.entries(config)) await git(root, 'config', '--local', key, value);
+  return root;
+}
+
+describe('findClone', () => {
+  test('finds the clone and its sbuild git config', async () => {
+    const root = await newClone();
+    const deep = join(root, 'a', 'b');
+    await mkdir(deep, { recursive: true });
+
+    const found = await findClone(deep);
+
+    expect(await realpath(found.root)).toBe(await realpath(root));
+    expect(found).toMatchObject({ server: 'https://sbuild.example.test', projectId: PROJECT });
+  });
+
+  test('fails without sbuild.projectId', async () => {
+    const noProject = await newClone({ 'sbuild.server': 'https://sbuild.example.test' });
+    await expect(findClone(noProject)).rejects.toMatchObject({ code: 'NO_PROJECT' });
+    const badProject = await newClone({ 'sbuild.server': 'https://sbuild.example.test', 'sbuild.projectId': 'not-a-uuid' });
+    await expect(findClone(badProject)).rejects.toMatchObject({ code: 'NO_PROJECT' });
+    const noServer = await newClone({ 'sbuild.projectId': PROJECT });
+    await expect(findClone(noServer)).rejects.toMatchObject({ code: 'NO_SERVER' });
+    const notAClone = await tempDir();
+    const err = await findClone(notAClone).catch((e: unknown) => e);
+    // A temp folder can sit inside some other repository; then it is that one's missing config.
+    expect(err).toBeInstanceOf(RepoError);
+  });
+});
+
+describe('cloneHead', () => {
+  test('reports no commit, then the commit and whether the tree is dirty', async () => {
+    const root = await newClone();
+    expect(await cloneHead(root)).toEqual({ commit: '', dirty: false });
+    await writeFile(join(root, 'a.txt'), 'a');
+    expect(await cloneHead(root)).toEqual({ commit: '', dirty: true });
+    await git(root, 'add', 'a.txt');
+    await git(root, '-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-m', 'one');
+    const head = await git(root, 'rev-parse', 'HEAD');
+    expect(await cloneHead(root)).toEqual({ commit: head, dirty: false });
+    await writeFile(join(root, 'a.txt'), 'changed');
+    expect(await cloneHead(root)).toEqual({ commit: head, dirty: true });
+  });
+});
+
+describe('readEncryptedFile', () => {
+  test('readEncryptedFile finds a file by its encrypted path', async () => {
+    const root = await newClone();
+    const keys = newKeys([3]);
+    await writeCipherTree(root, keys, { 'schrodinger.yml': 'targets: {}\n', 'services/api/run.Dockerfile': 'FROM alpine\n' });
+
+    expect((await readEncryptedFile(root, keys.nameKey, 'schrodinger.yml', keyLookup(keys))).toString()).toBe('targets: {}\n');
+    expect((await readEncryptedFile(root, keys.nameKey, 'services/api/run.Dockerfile', keyLookup(keys))).toString()).toBe('FROM alpine\n');
+    await expect(readEncryptedFile(root, keys.nameKey, 'missing.yml', keyLookup(keys))).rejects.toMatchObject({ code: 'FILE_MISSING' });
+    const err = await readEncryptedFile(root, keys.nameKey, 'schrodinger.yml', () => undefined).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'FILE_UNREADABLE' });
+    expect((err as Error).message).not.toContain('schrodinger');
+  });
+});
