@@ -66,7 +66,13 @@ describe('unsealTo', () => {
     );
     const app = await tempDir();
 
-    await unsealTo({ bundlePath, appRoot: app, projectId: PROJECT, getArtifactKey: lookup(artifactKey, dekVersion) });
+    // A narrow umask must not narrow the modes: the app may run as any user.
+    const old = process.umask(0o077);
+    try {
+      await unsealTo({ bundlePath, appRoot: app, projectId: PROJECT, getArtifactKey: lookup(artifactKey, dekVersion) });
+    } finally {
+      process.umask(old);
+    }
 
     expect((await stat(join(app, 'out', 'run.sh'))).mode & 0o777).toBe(0o755);
     expect((await stat(join(app, 'out', 'data.txt'))).mode & 0o777).toBe(0o644);
@@ -119,8 +125,10 @@ describe('unsealTo', () => {
     const getArtifactKey = vi.fn();
 
     for (const bundlePath of [dir, notBundle, join(dir, 'missing.sbx')]) {
+      await mkdir(join(app, 'stale'), { recursive: true });
       const err = await unsealTo({ bundlePath, appRoot: app, projectId: PROJECT, getArtifactKey }).catch((e: unknown) => e);
       expect(err, bundlePath).toMatchObject({ code: 'BAD_BUNDLE' });
+      expect(await readdir(app), bundlePath).toEqual([]);
     }
     expect(getArtifactKey).not.toHaveBeenCalled();
   });

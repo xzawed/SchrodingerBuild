@@ -26,10 +26,17 @@ function neverSynced(name: string): boolean {
   return name === '.git' || name.startsWith(TEMP_PREFIX);
 }
 
-/** Reads without following a symlink that replaced the file after the listing. */
-async function readNoFollow(path: string): Promise<Buffer> {
-  const fh = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+/** The listed entry is no longer a regular file. */
+class KindChanged extends Error {}
+
+/**
+ * Reads a listed file without following a symlink that replaced it (O_NOFOLLOW), without blocking on
+ * a FIFO that replaced it (O_NONBLOCK), and only if it is still a regular file.
+ */
+export async function readNoFollow(path: string): Promise<Buffer> {
+  const fh = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
+    if (!(await fh.stat()).isFile()) throw new KindChanged();
     return await fh.readFile();
   } finally {
     await fh.close();
@@ -59,7 +66,8 @@ export async function decryptTree(p: {
   // The sync replaces files by rename, so an entry from the listing may be gone when it is read.
   const changed = (err: unknown): unknown => {
     const code = (err as NodeJS.ErrnoException | null)?.code;
-    return code === 'ENOENT' || code === 'ELOOP' || code === 'ENOTDIR' ? new TreeError('SOURCE_CHANGED', failed) : err;
+    const gone = err instanceof KindChanged || code === 'ENOENT' || code === 'ELOOP' || code === 'ENOTDIR' || code === 'EISDIR';
+    return gone ? new TreeError('SOURCE_CHANGED', failed) : err;
   };
 
   const decryptContent = (data: Buffer, rel: string): Buffer | undefined => {

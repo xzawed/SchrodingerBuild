@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { HelperError } from '../src/helper/errors.js';
 import { decodeFrame, encodeFrame, InputReader, type BuildFrame, type UnsealFrame } from '../src/helper/frame.js';
 import { OUTPUT_NAME, PROJECT, RUN } from './helper-fixtures.js';
@@ -111,6 +111,8 @@ describe('encodeFrame and decodeFrame', () => {
       { ...build, seal: { ...seal, outputName: 'x.sbx.partial' } },
       { ...build, seal: { ...seal, dir: '../up' } },
       { ...build, seal: { ...seal, dir: '/abs' } },
+      { ...build, seal: { ...seal, dir: 'foo/../../etc' } },
+      { ...build, seal: { ...seal, artifacts: ['out/../../etc/passwd'] } },
       { ...build, seal: { ...seal, artifacts: [] } },
       { ...build, seal: { ...seal, artifacts: ['../src'] } },
       { ...build, seal: { ...seal, target: '-api' } },
@@ -175,12 +177,39 @@ describe('InputReader', () => {
     }
   });
 
-  test('a frame length over the limit is refused before the rest arrives', () => {
+  test('a frame length over the limit is refused before the rest arrives, and the bytes are zeroed', () => {
     const reader = new InputReader();
     const head = Buffer.alloc(4);
     head.writeUInt32BE(64 * 1024 * 1024, 0);
 
     expect(() => reader.push(head)).toThrow(HelperError);
+    expect(head.every((b) => b === 0)).toBe(true);
+  });
+
+  test('wipe zeroes the stdin chunks of a frame that never completed', () => {
+    const reader = new InputReader();
+    const encoded = encodeFrame(buildFrame());
+    const first = Buffer.from(encoded.subarray(0, encoded.length - 40));
+    reader.push(first);
+
+    reader.wipe();
+
+    expect(first.every((b) => b === 0)).toBe(true);
+  });
+
+  test('a frame followed by an overlong line in the same chunk zeroes the key copies it decoded', () => {
+    const frame = buildFrame();
+    const bytes = Buffer.concat([encodeFrame(frame), Buffer.from('x'.repeat(5000))]);
+    const from = vi.spyOn(Buffer, 'from');
+    try {
+      expect(() => new InputReader().push(bytes)).toThrow(HelperError);
+      const copies = from.mock.results.map((r) => r.value as Buffer).filter((b) => Buffer.isBuffer(b) && b.length === 32);
+      // Two DEKs and the name key were copied out of the frame, and each copy is zero now.
+      expect(copies).toHaveLength(3);
+      expect(copies.every((b) => b.every((x) => x === 0))).toBe(true);
+    } finally {
+      from.mockRestore();
+    }
   });
 
   test('an overlong command line is refused', () => {

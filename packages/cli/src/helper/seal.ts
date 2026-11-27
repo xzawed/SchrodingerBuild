@@ -168,17 +168,28 @@ export async function sealTo(p: {
     throw err;
   }
   const rename = p.rename ?? fsRename;
+  const bundle = join(p.outDir, p.outputName);
   for (let attempt = 0; ; attempt++) {
     try {
-      await rename(partial, join(p.outDir, p.outputName));
+      p.signal?.throwIfAborted();
+      await rename(partial, bundle);
       break;
-    } catch {
-      if (attempt === RENAME_RETRIES || p.signal?.aborted) {
+    } catch (err) {
+      if (p.signal?.aborted) {
+        await unlink(partial).catch(() => undefined);
+        throw p.signal.reason;
+      }
+      if (attempt === RENAME_RETRIES) {
         await unlink(partial).catch(() => undefined);
         throw new HelperError('WRITE_FAILED');
       }
       await sleep(p.retryDelayMs ?? RENAME_DELAY_MS);
     }
+  }
+  // An abort that came while the rename ran: the CLI no longer wants this bundle.
+  if (p.signal?.aborted) {
+    await unlink(bundle).catch(() => undefined);
+    throw p.signal.reason;
   }
   return { files: files.length, bytes };
 }
