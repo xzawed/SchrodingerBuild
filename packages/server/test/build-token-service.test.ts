@@ -129,6 +129,17 @@ describe('BuildTokenService', () => {
     expect(await svc.redeem(token)).toEqual({ userId, projectId, sessionEpoch: 1, purpose: 'build' });
   });
 
+  test('a token row written without a purpose, as before migration 008, is a build token', async () => {
+    const token = randomBytes(32).toString('base64url');
+    await db.pool.query(
+      `INSERT INTO build_tokens (id, token_hash, user_id, project_id, expires_at, session_epoch)
+       VALUES ($1, $2, $3, $4, now() + interval '5 minutes', 0)`,
+      [randomUUID(), createHash('sha256').update(token).digest(), userId, projectId],
+    );
+
+    expect(await svc.redeem(token)).toEqual({ userId, projectId, sessionEpoch: 0, purpose: 'build' });
+  });
+
   test('issue stores the purpose and redeem returns it', async () => {
     const { token } = await svc.issue(userId, projectId, 0, 'run');
 

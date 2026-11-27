@@ -1,9 +1,23 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { decryptFile, deriveArtifactKey, encryptFile } from '@sbuild/crypto';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createTestApp, type TestApp, type TestUser } from './helpers/app.js';
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+
+// Every artifact key the server derives, so a test can check the redeem zeroized it afterwards.
+const derivedKeys = vi.hoisted(() => [] as Buffer[]);
+vi.mock('@sbuild/crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@sbuild/crypto')>();
+  return {
+    ...actual,
+    deriveArtifactKey: (dek: Uint8Array) => {
+      const key = actual.deriveArtifactKey(dek);
+      derivedKeys.push(key);
+      return key;
+    },
+  };
+});
 
 describe('HTTP projects, keys and build tokens', () => {
   let t: TestApp | undefined;
@@ -85,6 +99,9 @@ describe('HTTP projects, keys and build tokens', () => {
     );
     expect(rows).toHaveLength(8);
     expect(rows.every((r) => r.result === 'denied' && r.detail.reason === 'not_member')).toBe(true);
+    const issueRows = rows.filter((r) => r.action === 'build_token.issue');
+    expect(issueRows.length).toBeGreaterThan(0);
+    for (const r of issueRows) expect(r.detail).toEqual({ reason: 'not_member', purpose: 'build' });
     const { rows: tokens } = await f.t.deps.pool.query('SELECT count(*)::int AS n FROM build_tokens');
     expect(tokens[0].n).toBe(0);
   });
@@ -302,9 +319,10 @@ describe('HTTP projects, keys and build tokens', () => {
     ]);
   });
 
-  test('the run redeem zeroes the DEKs it read', async () => {
+  test('the run redeem zeroes the DEKs it read and the artifact keys it derived', async () => {
     const f = await setup();
     const { keyService } = f.t.deps;
+    await keyService.createProjectKey(f.projectId);
     const read = keyService.getReadableProjectKeys.bind(keyService);
     const handedOut: Buffer[] = [];
     keyService.getReadableProjectKeys = async (projectId: string) => {
@@ -312,13 +330,17 @@ describe('HTTP projects, keys and build tokens', () => {
       handedOut.push(...keys.map((k) => k.key));
       return keys;
     };
+    const token = await issueBuildToken(f, { purpose: 'run' });
+    derivedKeys.length = 0;
 
-    const res = await redeem(f, await issueBuildToken(f, { purpose: 'run' }));
+    const res = await redeem(f, token);
 
     expect(res.statusCode).toBe(200);
     expect(res.json().purpose).toBe('run');
-    expect(handedOut.length).toBeGreaterThan(0);
+    expect(handedOut).toHaveLength(2);
     for (const key of handedOut) expect(key.every((b) => b === 0)).toBe(true);
+    expect(derivedKeys).toHaveLength(2);
+    for (const key of derivedKeys) expect(key.every((b) => b === 0)).toBe(true);
   });
 
   test('redeem after 300s returns BUILD_TOKEN_EXPIRED', async () => {
