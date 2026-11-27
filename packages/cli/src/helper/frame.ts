@@ -268,6 +268,16 @@ export function decodeFrame(data: Buffer): Frame {
   };
 }
 
+/** Zeroes every key the frame holds. */
+export function zeroFrameKeys(f: Frame): void {
+  if (f.mode === 'build') {
+    for (const d of f.deks) d.key.fill(0);
+    f.nameKey.fill(0);
+  } else {
+    for (const k of f.artifactKeys) k.key.fill(0);
+  }
+}
+
 export type InputEvent = { kind: 'frame'; frame: Frame } | { kind: 'command'; line: string };
 
 /**
@@ -290,7 +300,7 @@ export class InputReader {
       if (this.#frameLength === undefined && this.#pendingLength >= 4) {
         const total = Buffer.concat(this.#pending, 4).readUInt32BE(0);
         if (total < 4 || 4 + total > MAX_FRAME_BYTES) {
-          this.#wipe();
+          this.wipe();
           throw badFrame();
         }
         this.#frameLength = 4 + total;
@@ -302,23 +312,30 @@ export class InputReader {
         events.push({ kind: 'frame', frame: decodeFrame(all.subarray(0, this.#frameLength)) });
       } finally {
         all.fill(0);
-        this.#wipe();
+        this.wipe();
       }
       this.#frameDone = true;
     }
-    // Commands are ASCII; latin1 keeps a line split across chunks intact.
-    this.#line += rest.toString('latin1');
-    for (let i = this.#line.indexOf('\n'); i >= 0; i = this.#line.indexOf('\n')) {
-      let line = this.#line.slice(0, i);
-      this.#line = this.#line.slice(i + 1);
-      if (line.endsWith('\r')) line = line.slice(0, -1);
-      if (line !== '') events.push({ kind: 'command', line });
+    try {
+      // Commands are ASCII; latin1 keeps a line split across chunks intact.
+      this.#line += rest.toString('latin1');
+      for (let i = this.#line.indexOf('\n'); i >= 0; i = this.#line.indexOf('\n')) {
+        let line = this.#line.slice(0, i);
+        this.#line = this.#line.slice(i + 1);
+        if (line.endsWith('\r')) line = line.slice(0, -1);
+        if (line !== '') events.push({ kind: 'command', line });
+      }
+      if (this.#line.length > MAX_COMMAND_LINE) throw new HelperError('BAD_COMMAND');
+    } catch (err) {
+      // A frame decoded in this call never reaches the caller, so its key copies are zeroed here.
+      for (const event of events) if (event.kind === 'frame') zeroFrameKeys(event.frame);
+      throw err;
     }
-    if (this.#line.length > MAX_COMMAND_LINE) throw new HelperError('BAD_COMMAND');
     return events;
   }
 
-  #wipe(): void {
+  /** Zeroes the stdin chunks of a frame still being received, for a helper that stops before it completes. */
+  wipe(): void {
     for (const piece of this.#pending) piece.fill(0);
     this.#pending = [];
     this.#pendingLength = 0;

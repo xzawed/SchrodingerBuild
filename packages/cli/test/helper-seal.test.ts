@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { chmod, readdir, readFile, rename, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseBundleHeader } from '@sbuild/crypto';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { HelperError } from '../src/helper/errors.js';
 import type { Manifest } from '../src/helper/payload.js';
 import { collectArtifacts, sealTo } from '../src/helper/seal.js';
@@ -138,6 +138,56 @@ describe('sealTo', () => {
 
     expect(await run.catch((e: unknown) => e)).toMatchObject({ code: 'WRITE_FAILED' });
     expect(calls).toBe(21);
+    expect(await readdir(outDir)).toEqual([]);
+  });
+
+  test('an abort that arrives while the bundle is renamed leaves no bundle', async () => {
+    const controller = new AbortController();
+    const root = await tempDir();
+    const outDir = await tempDir();
+    await writeFiles(root, { 'out/a': 'a' });
+    const abortingRename = async (from: string, to: string) => {
+      controller.abort();
+      await rename(from, to);
+    };
+
+    const err = await sealTo({
+      root,
+      patterns: ['out'],
+      outDir,
+      outputName: OUTPUT_NAME,
+      artifactKey: randomBytes(32),
+      header: { projectId: PROJECT, dekVersion: 1, bundleId: randomBytes(16) },
+      manifest: manifestBase,
+      signal: controller.signal,
+      rename: abortingRename,
+    }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(await readdir(outDir)).toEqual([]);
+  });
+
+  test('an abort while the files are sealed removes the partial file', async () => {
+    const controller = new AbortController();
+    const root = await tempDir();
+    const outDir = await tempDir();
+    await writeFiles(root, { 'out/big': randomBytes(64 * 1024 * 1024) });
+    const run = sealTo({
+      root,
+      patterns: ['out'],
+      outDir,
+      outputName: OUTPUT_NAME,
+      artifactKey: randomBytes(32),
+      header: { projectId: PROJECT, dekVersion: 1, bundleId: randomBytes(16) },
+      manifest: manifestBase,
+      signal: controller.signal,
+    });
+    run.catch(() => undefined);
+    await vi.waitFor(async () => expect(await readdir(outDir)).toEqual([`${OUTPUT_NAME}.partial`]), { timeout: 5000, interval: 1 });
+
+    controller.abort();
+
+    expect(await run.catch((e: unknown) => e)).toBeInstanceOf(Error);
     expect(await readdir(outDir)).toEqual([]);
   });
 

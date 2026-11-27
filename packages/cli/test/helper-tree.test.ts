@@ -1,8 +1,9 @@
-import { mkdir, readFile, symlink, unlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, readFile, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { encryptPath } from '@sbuild/crypto';
 import { describe, expect, test } from 'vitest';
-import { decryptTree, TreeError } from '../src/helper/tree.js';
+import { decryptTree, readNoFollow, TreeError } from '../src/helper/tree.js';
 import {
   OTHER_PROJECT,
   PROJECT,
@@ -108,6 +109,57 @@ describe('decryptTree', () => {
 
     expect(err).toBeInstanceOf(TreeError);
     expect(err).toMatchObject({ code: 'SOURCE_CHANGED' });
+  });
+
+  test('a listed file that became a folder fails as SOURCE_CHANGED', async () => {
+    const { cipher, plain } = await roots();
+    const keys = newKeys();
+    await writeCipherTree(cipher, keys, { 'a.txt': 'a' });
+    const intoFolder = async (path: string): Promise<Buffer> => {
+      await unlink(path);
+      await mkdir(path);
+      return readNoFollow(path);
+    };
+
+    await expect(
+      decryptTree({ cipherRoot: cipher, plainRoot: plain, projectId: PROJECT, nameKey: keys.nameKey, getKey: keyLookup(keys), readFile: intoFolder }),
+    ).rejects.toMatchObject({ code: 'SOURCE_CHANGED' });
+  });
+
+  test.skipIf(win32)('a listed file that became a symlink or a FIFO fails as SOURCE_CHANGED without blocking', async () => {
+    for (const swap of ['symlink', 'fifo'] as const) {
+      const { cipher, plain } = await roots();
+      const keys = newKeys();
+      await writeCipherTree(cipher, keys, { 'a.txt': 'a', 'b.txt': 'b' });
+      const swapped = async (path: string): Promise<Buffer> => {
+        await unlink(path);
+        if (swap === 'symlink') await symlink(cipherPath(cipher, keys, 'b.txt'), path);
+        else execFileSync('mkfifo', [path]);
+        return readNoFollow(path);
+      };
+
+      await expect(
+        decryptTree({ cipherRoot: cipher, plainRoot: plain, projectId: PROJECT, nameKey: keys.nameKey, getKey: keyLookup(keys), readFile: swapped }),
+        swap,
+      ).rejects.toMatchObject({ code: 'SOURCE_CHANGED' });
+    }
+  });
+
+  test.skipIf(win32)('decrypted files are 0644 and folders 0755', async () => {
+    const { cipher, plain } = await roots();
+    const keys = newKeys();
+    await writeCipherTree(cipher, keys, { 'run.sh': '#!/bin/sh\n', 'sub/x.txt': 'x' });
+    const old = process.umask(0o077);
+    try {
+      await decryptTree({ cipherRoot: cipher, plainRoot: plain, projectId: PROJECT, nameKey: keys.nameKey, getKey: keyLookup(keys) });
+    } finally {
+      process.umask(old);
+    }
+
+    expect((await stat(join(plain, 'run.sh'))).mode & 0o777).toBe(0o644);
+    expect((await stat(join(plain, 'sub', 'x.txt'))).mode & 0o777).toBe(0o644);
+    expect((await stat(join(plain, 'sub'))).mode & 0o777).toBe(0o755);
+    expect((await stat(plain)).mode & 0o777).toBe(0o755);
   });
 
   test('an aborted walk stops before the next entry', async () => {

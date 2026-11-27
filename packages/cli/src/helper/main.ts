@@ -2,13 +2,18 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { deriveArtifactKey, zeroize, type KeyLookup } from '@sbuild/crypto';
 import { HelperError, type HelperErrorCode } from './errors.js';
-import { InputReader, type BuildFrame, type Frame, type UnsealFrame } from './frame.js';
+import { InputReader, zeroFrameKeys, type BuildFrame, type Frame, type UnsealFrame } from './frame.js';
 import { sealTo } from './seal.js';
 import { decryptTree } from './tree.js';
 import { unsealTo } from './unseal.js';
 
 /** How long the helper waits for the key frame. After it, the frame's pingDeadlineSec applies. */
 export const FRAME_DEADLINE_MS = 60_000;
+/**
+ * After an abort, how long the helper waits for a seal or an unseal to clean up (the partial file,
+ * /app) before it exits anyway, so a hung write cannot hold the volume.
+ */
+export const CLEANUP_GRACE_MS = 5_000;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 
 export interface HelperIO {
@@ -43,6 +48,27 @@ function until<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
       },
     );
   });
+}
+
+/** Like `until`, but after an abort waits up to `graceMs` for `promise` to settle: it cleans up after itself. */
+async function untilCleanedUp<T>(promise: Promise<T>, signal: AbortSignal, graceMs: number): Promise<T> {
+  promise.catch(() => undefined);
+  try {
+    return await until(promise, signal);
+  } catch (err) {
+    if (signal.aborted) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        promise.then(
+          () => undefined,
+          () => undefined,
+        ),
+        new Promise<void>((r) => (timer = setTimeout(r, graceMs))),
+      ]);
+      clearTimeout(timer);
+    }
+    throw err;
+  }
 }
 
 /**
@@ -136,12 +162,8 @@ export async function runHelper(io: HelperIO): Promise<number> {
     clearTimeout(deadline);
     // Stops whatever still runs in the background, such as a tree walk that was raced against the signal.
     stop('ABORTED');
-    if (frame?.mode === 'build') {
-      for (const d of frame.deks) zeroize(d.key);
-      zeroize(frame.nameKey);
-    } else if (frame !== undefined) {
-      for (const k of frame.artifactKeys) zeroize(k.key);
-    }
+    if (frame !== undefined) zeroFrameKeys(frame);
+    reader.wipe();
     io.stdin.removeListener('data', onData);
     io.stdin.removeListener('end', onEnd);
     io.stdin.removeListener('error', onEnd);
@@ -182,7 +204,7 @@ async function build(
     markReady();
 
     const buildImage = await until(sealAsked, signal);
-    const sealed = await sealTo({
+    const sealing = sealTo({
       root: f.seal.dir === '' ? srcRoot : join(srcRoot, ...f.seal.dir.split('/')),
       patterns: f.seal.artifacts,
       outDir: io.paths.sealed,
@@ -198,6 +220,7 @@ async function build(
       },
       signal,
     });
+    const sealed = await untilCleanedUp(sealing, signal, CLEANUP_GRACE_MS);
     emit({ event: 'sealed', file: f.seal.outputName, files: sealed.files, bytes: sealed.bytes });
   } finally {
     if (artifactKey !== undefined) zeroize(artifactKey);
@@ -213,13 +236,14 @@ async function unseal(
   releaseAsked: Promise<void>,
 ): Promise<void> {
   const keys = new Map(f.artifactKeys.map((k) => [k.version, k.key]));
-  const result = await unsealTo({
+  const unsealing = unsealTo({
     bundlePath: join(io.paths.bundleDir, f.bundleName),
     appRoot: io.paths.app,
     projectId: f.projectId,
     getArtifactKey: (projectId, version) => (projectId === f.projectId ? keys.get(version) : undefined),
     signal,
   });
+  const result = await untilCleanedUp(unsealing, signal, CLEANUP_GRACE_MS);
   for (const k of f.artifactKeys) zeroize(k.key);
   emit({ event: 'ready', files: result.files, bytes: result.bytes, run: result.manifest.run });
   markReady();

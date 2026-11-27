@@ -100,13 +100,14 @@ export async function unsealTo(p: {
   getArtifactKey: ArtifactKeyLookup;
   signal?: AbortSignal;
 }): Promise<{ manifest: Manifest; files: number; bytes: number }> {
-  const st = await lstat(p.bundlePath).catch(() => undefined);
-  if (st === undefined || !st.isFile()) throw new HelperError('BAD_BUNDLE');
-  const fh = await open(p.bundlePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(() => {
-    throw new HelperError('BAD_BUNDLE');
-  });
   const writer = new AppWriter(p.appRoot);
+  let fh: FileHandle | undefined;
   try {
+    const st = await lstat(p.bundlePath).catch(() => undefined);
+    if (st === undefined || !st.isFile()) throw new HelperError('BAD_BUNDLE');
+    fh = await open(p.bundlePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(() => {
+      throw new HelperError('BAD_BUNDLE');
+    });
     const head = Buffer.alloc(BUNDLE_HEADER_LENGTH);
     const { bytesRead } = await fh.read(head, 0, head.length, 0);
     if (bytesRead < head.length) throw new HelperError('BAD_BUNDLE');
@@ -160,6 +161,6 @@ export async function unsealTo(p: {
     // A failed mkdir, open or write under /app.
     throw new HelperError('UNSEAL_FAILED');
   } finally {
-    await fh.close();
+    await fh?.close();
   }
 }
