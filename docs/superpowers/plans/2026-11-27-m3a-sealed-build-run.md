@@ -196,13 +196,15 @@ export class BundleOpener {
   constructor(p: { getArtifactKey: (projectId: string, dekVersion: number) => Uint8Array | undefined });
   get header(): BundleHeader | undefined;
   push(data: Uint8Array): Buffer[];           // verified plaintext only
-  end(): void;
+  end(): Buffer[];                            // the final chunk's verified plaintext; throws TAMPERED when it is missing or bad
 }
 ```
 
 규칙(구현자가 그대로 따른다):
 - **봉인하는 쪽:** 평문이 1 MiB를 **넘을** 때만 앞의 1 MiB를 마지막 아님으로 내보낸다. `final()`이 남은 1..1 MiB를 마지막으로 내보낸다. 그래서 정확한 배수도 마지막 청크가 꽉 찬 채로 표시된다. 평문이 하나도 없으면 `final()`은 `Error`다.
-- **여는 쪽:** 암호문이 `1 MiB + 16`을 **넘을** 때만 앞 청크를 마지막 아님으로 푼다. `end()`에서는 남은 것(17..1 MiB+16바이트)을 마지막으로 푼다.
+- **여는 쪽:** 암호문이 `1 MiB + 16`을 **넘을** 때만 앞 청크를 마지막 아님으로 푼다. `end()`는 남은 것(17..1 MiB+16바이트)을 마지막으로 풀고 그 평문을 돌려준다.
+  - 그래서 호출한 쪽은 `push()`와 `end()`의 출력을 모두 써야 한다.
+  - 작은 봉인 파일은 청크가 하나라, 평문이 모두 `end()`에서 나온다.
   - 남은 것이 없거나 17바이트보다 짧으면 `TAMPERED`다.
   - 마지막 청크 뒤에 덧붙은 바이트도 이 규칙으로 `TAMPERED`가 된다.
 - **오류:**
@@ -232,7 +234,9 @@ test('deriveArtifactKey is HKDF-SHA256 over the DEK with info "sbuild artifact v
 test('a sealed bundle matches the golden bytes', ...)
   // Buffer.concat([s.header, ...s.update(pt), ...s.final()]).toString('hex') === GOLDEN_BUNDLE_HEX
 test.each([1, CHUNK - 1, CHUNK, CHUNK + 1, 2 * CHUNK, 2 * CHUNK + 5])('round trips %i bytes fed in uneven pieces', ...)
-  // pieces of 7, 65_537 and the rest; opener fed in pieces of 1_000; output equals input
+  // pieces of 7, 65_537 and the rest; opener fed in pieces of 1_000; push() outputs plus end() output equal the input
+test('a single-chunk bundle yields all of its plaintext from end()', ...)
+  // push() returns no plaintext for a bundle of one chunk; end() returns all of it
 test('sealing an empty payload throws', ...)
 test('a bundle cut at a chunk boundary is TAMPERED', ...)      // 2*CHUNK+5 bytes, drop the last chunk
 test('bytes appended after the final chunk are TAMPERED', ...)  // both a full and a short final chunk
