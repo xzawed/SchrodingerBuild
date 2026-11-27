@@ -36,7 +36,7 @@ import {
   versionsToFetch,
 } from './keys.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
-import { judgePing } from './ping.js';
+import { PING_FAILURES_BEFORE_LOST, PING_MS, PING_TIMEOUT_MS, pingStep } from './ping.js';
 import { BUTTONS } from './prompt-ids.js';
 import {
   importDoneText,
@@ -55,8 +55,6 @@ import { statusText } from './status.js';
 /** Version of the bundled sbuild-workspace VSIX, set by esbuild.mjs. */
 declare const __SBUILD_WS_VERSION__: string;
 
-const PING_MS = 30_000;
-const PING_TIMEOUT_MS = 20_000;
 const STATUS_REFRESH_MS = 15_000;
 const COMMAND_WAIT_MS = 30_000;
 /** Shorter wait when getExtension does not see the workspace extension at all (it may not see remote ones). */
@@ -170,6 +168,8 @@ export class ContainerWindow {
   private activeVersion = 0;
   private rotation: Promise<void> | undefined;
   private pinging = false;
+  private pingFailures = 0;
+  private deliveringKeys = false;
   private connected = true;
   private failingForSec = 0;
   private rekeyRequired = false;
@@ -979,20 +979,38 @@ export class ContainerWindow {
         result = undefined;
       }
       if (this.ending !== undefined) return;
-      const { verdict, pendingVersions: pending } = judgePing(result, sentDuringStart || this.startInFlight);
-      if (verdict === 'lost') {
+      const step = pingStep(result, sentDuringStart || this.startInFlight, this.pingFailures);
+      this.pingFailures = step.failures;
+      if (step.lost) {
         await this.end('workspace_lost');
         return;
       }
-      if (pending.length === 0) return;
-      try {
-        const { keys, unavailable } = await this.fetchVersions(pending);
-        if (keys.length > 0 || unavailable.length > 0) await this.sendKeys(keys, unavailable);
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) await this.end(reasonFor401(err));
+      if (step.verdict === 'lost') {
+        this.ctx.log(`WS.ping failed (${step.failures}/${PING_FAILURES_BEFORE_LOST})`);
+        return;
       }
+      if (step.pendingVersions.length === 0 || this.deliveringKeys) return;
+      // Delivery waits on the server and on the workspace engine (WS.addKeys waits for it to go idle).
+      // Pings keep the alive file and the workspace deadline moving, so they must not wait for it.
+      this.deliveringKeys = true;
+      void this.deliverPendingKeys(step.pendingVersions).finally(() => {
+        this.deliveringKeys = false;
+      });
     } finally {
       this.pinging = false;
+    }
+  }
+
+  private async deliverPendingKeys(pending: number[]): Promise<void> {
+    try {
+      const { keys, unavailable } = await this.fetchVersions(pending);
+      if (this.ending !== undefined) {
+        for (const k of keys) zeroize(k.key);
+        return;
+      }
+      if (keys.length > 0 || unavailable.length > 0) await this.sendKeys(keys, unavailable);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) await this.end(reasonFor401(err));
     }
   }
 

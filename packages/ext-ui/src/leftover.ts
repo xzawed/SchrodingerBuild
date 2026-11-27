@@ -2,8 +2,9 @@ import { ALIVE_TIMEOUT_SEC } from './container.js';
 
 /**
  * Seconds since the alive file last moved below which another window is taken to be attached.
- * The window pings every 30 s, waits up to 20 s for each answer, and ends its session only after
- * PING_FAILURES_BEFORE_LOST (3) pings in a row got none: 3 × 30 + 20 = 110 s, plus a margin.
+ * The window pings every PING_MS, waits up to PING_TIMEOUT_MS for each answer, and ends its session
+ * only after PING_FAILURES_BEFORE_LOST pings in a row got none (ping.ts): 3 × 30 + 20 = 110 s, plus a
+ * margin. ping.test.ts checks that relation.
  */
 export const LIVE_PING_AGE_SEC = 120;
 
