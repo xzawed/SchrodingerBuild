@@ -49,7 +49,7 @@ Source code leaks in ordinary ways: a repository is copied, a backup is exposed,
 | Cryptography library (file format, key wrapping, path and file-name encryption) | Done |
 | Authentication and key server (login with TOTP, projects and members, key rotation, account recovery, audit log) | Done |
 | Self-hosted deployment with Docker Compose | Done |
-| Editor integration (Cursor first, VS Code compatible): edit in a container, encrypt on save, encrypted file names | In progress |
+| Editor integration (Cursor first, VS Code compatible): edit in a container, encrypt on save, encrypted file names | Done |
 | Run, test, and debug inside containers; encrypted builds | Planned |
 | Readable Git diff and merge for encrypted files | Planned |
 | More languages (C#, Java, C/C++) | Planned |
