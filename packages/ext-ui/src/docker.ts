@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
-import { isImageRef } from '@sbuild/ext-protocol';
+import { ALIVE_FILE, isImageRef } from '@sbuild/ext-protocol';
 import { DEV_IMAGE_LABEL, parseImageFacts, parseLabels, type DevImage, type ImageFacts } from './container.js';
+import { parseLiveness, type Liveness } from './leftover.js';
 
 // Every call is `execFile('docker', [...])`: an argument array, never a shell string. The only
 // shell is `sh -c` inside the container, with a fixed script and the data on stdin.
@@ -116,6 +117,20 @@ export async function containerRunning(name: string): Promise<boolean | undefine
   );
   if (r.code !== 0) return undefined;
   return r.stdout.trim() !== '';
+}
+
+const LIVENESS_TIMEOUT_MS = 10_000;
+// Both values come from the container's clock; `script` is a fixed string.
+const LIVENESS_SCRIPT = `date +%s; stat -c %Y ${ALIVE_FILE} 2>/dev/null || echo -`;
+
+/** How long ago the alive file moved and the container started; undefined when docker cannot say. */
+export async function containerLiveness(name: string): Promise<Liveness | undefined> {
+  const [exec, inspect] = await Promise.all([
+    docker(['exec', checkName(name), 'sh', '-c', LIVENESS_SCRIPT], { timeoutMs: LIVENESS_TIMEOUT_MS }),
+    docker(['inspect', '-f', '{{.State.StartedAt}}', checkName(name)], { timeoutMs: LIVENESS_TIMEOUT_MS }),
+  ]);
+  if (exec.code !== 0 || inspect.code !== 0) return undefined;
+  return parseLiveness(exec.stdout, inspect.stdout);
 }
 
 export function runContainer(args: string[]): Promise<DockerResult> {

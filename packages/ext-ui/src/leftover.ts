@@ -1,0 +1,43 @@
+import { ALIVE_TIMEOUT_SEC } from './container.js';
+
+/**
+ * Seconds since the alive file last moved below which another window is taken to be attached.
+ * The window pings every 30 s, waits up to 20 s for each answer, and ends its session only after
+ * PING_FAILURES_BEFORE_LOST (3) pings in a row got none: 3 × 30 + 20 = 110 s, plus a margin.
+ */
+export const LIVE_PING_AGE_SEC = 120;
+
+/** Ages on the container's clock, so a host and Docker VM clock difference does not matter. */
+export interface Liveness {
+  aliveAgeSec?: number;
+  startedAgeSec?: number;
+}
+
+/** live: another window is attached or still preparing. stale: its pings stopped long ago. unknown: no data. */
+export function leftoverVerdict(l: Liveness | undefined): 'live' | 'stale' | 'unknown' {
+  if (l?.aliveAgeSec !== undefined) return Math.max(0, l.aliveAgeSec) < LIVE_PING_AGE_SEC ? 'live' : 'stale';
+  // No ping has touched the file yet: the watchdog gives a new container ALIVE_TIMEOUT_SEC.
+  if (l?.startedAgeSec !== undefined) return Math.max(0, l.startedAgeSec) < ALIVE_TIMEOUT_SEC ? 'live' : 'stale';
+  return 'unknown';
+}
+
+const EPOCH_SEC = /^\d+$/;
+
+/**
+ * `execStdout` is the container's `date +%s` and the alive file's mtime (or `-` without one), one per
+ * line; `startedAtIso` is `docker inspect`'s `.State.StartedAt`. Undefined when either cannot be read.
+ */
+export function parseLiveness(execStdout: string, startedAtIso: string): Liveness | undefined {
+  const [now, mtime] = execStdout.split(/\r?\n/);
+  if (now === undefined || !EPOCH_SEC.test(now) || mtime === undefined || (mtime !== '-' && !EPOCH_SEC.test(mtime))) {
+    return undefined;
+  }
+  // Docker prints nanoseconds; Date.parse is only specified for milliseconds.
+  const startedMs = Date.parse(startedAtIso.trim().replace(/(\.\d{3})\d+/, '$1'));
+  if (Number.isNaN(startedMs)) return undefined;
+  const nowSec = Number(now);
+  return {
+    ...(mtime !== '-' && { aliveAgeSec: nowSec - Number(mtime) }),
+    startedAgeSec: nowSec - Math.floor(startedMs / 1000),
+  };
+}
