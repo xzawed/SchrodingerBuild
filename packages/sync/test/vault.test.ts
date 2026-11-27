@@ -495,8 +495,24 @@ test('a resealed record is not rewritten again', async () => {
 
   await engine.fullRescan();
   expect(vaultWrites()).toBe(2);
+  const [name] = await records(t);
+  expect(parseHeader(await fsp.readFile(join(t.ignored, name))).dekVersion).toBe(2);
   await engine.fullRescan();
   expect(vaultWrites()).toBe(2);
+});
+
+test('a record that fills the total cap is resealed, not dropped as over the limit', async () => {
+  const { t, keys, engine, skipped } = await vaulted({ gitignore: '.env\n', config: { maxTotalBytes: 4 } });
+  await touch(engine, t, '.env', 'A=1\n');
+  const [name] = await records(t);
+  keys.add(2, randomBytes(32));
+  keys.setActive(2);
+
+  await engine.fullRescan();
+
+  expect(await records(t)).toEqual([name]);
+  expect(parseHeader(await fsp.readFile(join(t.ignored, name))).dekVersion).toBe(2);
+  expect(skipped).toEqual([]);
 });
 
 test('nothing is vaulted before enableVault', async () => {
