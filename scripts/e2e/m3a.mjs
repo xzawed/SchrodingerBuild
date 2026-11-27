@@ -355,9 +355,12 @@ const lookNote = (l) => `${l.kind}: log ${l.log}, ${l.readOnly ? 'read-only root
 
 /** What docker keeps about a container that the CLI chose: its name, labels, mounts, networks. */
 function containerMeta(inspect) {
+  // Only the labels the CLI adds: a container also carries its image's, and the official rust image's
+  // org.opencontainers.image.source names rust-lang/docker-rust.
+  const labels = Object.fromEntries(Object.entries(inspect.Config?.Labels ?? {}).filter(([k]) => k.startsWith('io.sbuild')));
   return JSON.stringify({
     name: inspect.Name,
-    labels: inspect.Config?.Labels,
+    labels,
     hostname: inspect.Config?.Hostname,
     image: inspect.Config?.Image,
     mounts: (inspect.Mounts ?? []).map((m) => [m.Name, m.Source, m.Destination]),
