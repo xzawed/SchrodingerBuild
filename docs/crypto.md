@@ -92,6 +92,15 @@ decryptPath(nameKey, enc);                // 'src/app.ts'
 
 서버는 프로젝트를 만들 때 프로젝트마다 이름 키를 하나 만들어 `project_name_keys`에 마스터 키로 감싸 둔다(마이그레이션 `003_name_keys.sql`). 이름 키는 데이터 키를 돌려도 바뀌지 않는다. 이름 키는 편집 세션 발급(`POST /projects/:id/edit-sessions`), `GET /edit-sessions/current/keys`, 빌드 토큰 교환(`POST /build-tokens/redeem`) 응답의 `nameKey`로만 나간다([server.md](server.md)).
 
+## 저장소에서 보이는 것
+
+키 없이 저장소와 Git 이력을 보는 쪽이 알 수 있는 것이다.
+
+- 암호화된 이름 하나의 글자 수는 평문 이름을 NFC로 맞춘 뒤의 UTF-8 바이트 수 `L`로 정해진다. `encryptName`은 IV 16바이트와 길이가 `L`인 암호문을 이어 패딩 없는 base32로 쓰므로, 글자 수는 `ceil((16 + L) × 8 / 5)`이다. `L`이 늘면 글자 수도 늘어서 글자 수만으로 `L`이 정해진다(`packages/crypto/src/names.ts`).
+- 경로의 `/`는 암호화하지 않는다. `encryptPath`가 조각마다 `encryptName`을 부르고 `/`로 잇는다. 폴더가 몇 겹인지, 어느 이름이 같은 폴더에 있는지가 보인다.
+- 내용 파일의 크기는 평문 바이트 수에 53을 더한 것이다. 헤더 37바이트와 태그 16바이트이고, 암호문 길이는 평문과 같다(위 상수 표의 `HEADER_LENGTH`, `TAG_LENGTH`).
+- 헤더는 암호화되지 않는다. 매직, 형식 버전, 프로젝트 ID, 키 버전, nonce가 그대로 보인다(위 상수 표).
+
 ## 키 래핑
 
 `wrapKey(kek, key, context)` / `unwrapKey(kek, wrapped, context)`는 바이트열을 32바이트 키로 AES-256-GCM 감싼다. 문맥 문자열은 AAD다. 결과는 nonce 12바이트, 암호문, 태그 16바이트를 이은 버퍼다. 서버는 루트 키로 마스터 키(`master:<id>`)를, 마스터 키로 데이터 키(`dek:<projectId>:<version>`)와 이름 키(`name:<projectId>`)를 감싸고, 루트 키로 OTP 비밀을 봉인할 때 이 함수를 쓴다. 문맥 문자열이 다를 때나 키가 틀리면 `unwrapKey`는 `DecryptionError`다. 입력이 nonce+태그보다 짧으면 `MALFORMED`, GCM이 실패하면 `TAMPERED`다. `kek`가 32바이트가 아니면 `TypeError`다.

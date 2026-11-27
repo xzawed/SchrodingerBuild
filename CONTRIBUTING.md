@@ -88,18 +88,7 @@ Use `<type>/<short-description>`, for example `feat/encrypted-file-names`, `fix/
 
 ### Commit messages
 
-Follow [Conventional Commits](https://www.conventionalcommits.org/) with a scope:
-
-```
-feat(server): add edit session heartbeat endpoint
-fix(crypto): reject drive-letter paths after dropping dot segments
-test(server): cover expired build tokens
-docs: clarify root key backup guidance
-```
-
-- Write the subject in the imperative mood, starting with a lowercase letter.
-- The scope is the package you changed (`crypto` or `server`).
-- Pull request titles use the same format.
+Commit and pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/) with a scope. The scope, the Korean summary, and the rest of the rule are in AGENTS.md under "작업 방식".
 
 ## Coding guidelines
 
@@ -131,7 +120,7 @@ Changes that touch cryptography, keys, tokens, authentication, or audit logging 
 - Never write plaintext source code or keys to disk, including caches, temporary files, and logs.
 - Zero key buffers after use. Responses that contain keys must send `cache-control: no-store`.
 - Never put passwords, one-time-code secrets, tokens, keys, or email addresses in logs, audit details, or error responses.
-- Do not log raw error objects or stacks; a database error references the connection settings. The server logs only the error name and message. The editor extensions log only the error name and the calling function names, because messages and paths can contain plaintext file names.
+- Do not log raw error objects; a database error references the connection settings. A server startup failure logs the error name and message; a 5xx during a request logs the error name, code, and stack (AGENTS.md has the code references). The editor extensions log only the error name and the calling function names, because messages and paths can contain plaintext file names.
 - Record denied requests in the audit log and test those paths.
 - The encrypted file format and the path normalization rules are fixed: changing them would make existing files unreadable. Add a new format version instead, and keep the existing golden-vector tests passing.
 - Never commit `.env`, `secrets/`, real keys or tokens, or temporary scripts. Use test values in tests.
