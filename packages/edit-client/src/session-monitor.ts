@@ -23,15 +23,29 @@ const REVOKED_CODES = new Set([
 ]);
 const EXPIRED_CODE = 'EDIT_SESSION_EXPIRED';
 
+/** What a heartbeat must report: the absolute and the remaining lifetime of what it watches. */
+export interface SessionStatus {
+  expiresAt: string;
+  expiresInSec: number;
+}
+
+/** Maps a server error code to the end it means; undefined counts as a failed heartbeat. */
+export type EndClassifier = (code: string) => 'revoked' | 'expired' | undefined;
+
+/** The edit-session codes, the default, so sbuild-ui keeps its behavior. */
+export const editSessionEnd: EndClassifier = (code) =>
+  REVOKED_CODES.has(code) ? 'revoked' : code === EXPIRED_CODE ? 'expired' : undefined;
+
 type Connection = { ok: boolean; failingForMs: number };
 
-export class SessionMonitor {
-  readonly #heartbeat: () => Promise<HeartbeatStatus>;
+export class SessionMonitor<S extends SessionStatus = HeartbeatStatus> {
+  readonly #heartbeat: () => Promise<S>;
   readonly #clock: MonitorClock;
   readonly #intervalMs: number;
   readonly #unreachableMs: number;
+  readonly #classify: EndClassifier;
 
-  readonly #statusCbs: ((s: HeartbeatStatus) => void)[] = [];
+  readonly #statusCbs: ((s: S) => void)[] = [];
   readonly #connectionCbs: ((c: Connection) => void)[] = [];
   readonly #endCbs: ((reason: EndReason, code?: string) => void)[] = [];
 
@@ -45,26 +59,28 @@ export class SessionMonitor {
   #cancelUnreachable: (() => void) | undefined;
 
   constructor(p: {
-    heartbeat: () => Promise<HeartbeatStatus>;
+    heartbeat: () => Promise<S>;
     clock?: MonitorClock;
     intervalMs?: number;
     unreachableMs?: number;
+    classify?: EndClassifier;
   }) {
     this.#heartbeat = p.heartbeat;
     this.#clock = p.clock ?? systemClock;
     this.#intervalMs = p.intervalMs ?? 30_000;
     this.#unreachableMs = p.unreachableMs ?? 270_000;
+    this.#classify = p.classify ?? editSessionEnd;
   }
 
   // obtainedAt: a clock reading taken before the request that produced `first`.
-  start(first: HeartbeatStatus, obtainedAt?: number): void {
+  start(first: S, obtainedAt?: number): void {
     if (this.#running || this.#stopped) return;
     this.#running = true;
     this.#armDeadlines(first, obtainedAt ?? this.#clock.now());
     this.#scheduleInterval();
   }
 
-  onStatus(cb: (s: HeartbeatStatus) => void): void {
+  onStatus(cb: (s: S) => void): void {
     this.#statusCbs.push(cb);
   }
 
@@ -97,13 +113,13 @@ export class SessionMonitor {
 
   async #beat(): Promise<void> {
     const startedAt = this.#clock.now();
-    let status: HeartbeatStatus;
+    let status: S;
     try {
       status = await this.#heartbeat();
     } catch (err) {
       if (!this.#running) return;
-      if (err instanceof ApiError && REVOKED_CODES.has(err.code)) return this.#end('revoked', err.code);
-      if (err instanceof ApiError && err.code === EXPIRED_CODE) return this.#end('expired', err.code);
+      const end = err instanceof ApiError ? this.#classify(err.code) : undefined;
+      if (end !== undefined) return this.#end(end, (err as ApiError).code);
       this.#emit(this.#connectionCbs, { ok: false, failingForMs: this.#clock.now() - this.#lastSuccessAt });
       return;
     }
@@ -116,7 +132,7 @@ export class SessionMonitor {
   // Deadlines are timers of their own, so a heartbeat that never settles cannot postpone them.
   // Expiry counts from the request start: the server measured expiresInSec somewhere after it,
   // so the local deadline can only come early, never late.
-  #armDeadlines(status: HeartbeatStatus, requestedAt: number): void {
+  #armDeadlines(status: S, requestedAt: number): void {
     const now = this.#clock.now();
     this.#lastSuccessAt = now;
     this.#expiresAt = requestedAt + status.expiresInSec * 1000;

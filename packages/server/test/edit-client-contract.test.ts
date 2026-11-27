@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import { deriveArtifactKey } from '@sbuild/crypto';
 import { ApiError, ServerClient, SessionMonitor, type EndReason } from '@sbuild/edit-client';
 import { afterEach, describe, expect, test } from 'vitest';
 import { createTestApp, totpCode, type TestApp, type TestUser } from './helpers/app.js';
@@ -73,6 +74,52 @@ describe('edit-client against the real server', () => {
       { action: 'logout', result: 'ok', client: 'extension' },
       { action: 'edit_session.end', result: 'ok', client: 'extension' },
     ]);
+  });
+
+  test('edit-client issues and redeems a build token and a run token', async () => {
+    const f = await setup();
+    const { keyService } = f.t.deps;
+    await keyService.createProjectKey(f.projectId);
+    const login = await f.client.login(f.member.email, f.member.password, totpCode(f.member.totpSecret));
+    const build = await f.client.issueBuildToken(login.accessToken, f.projectId, 'build');
+    const run = await f.client.issueBuildToken(login.accessToken, f.projectId, 'run');
+    await f.client.logout(login.refreshToken);
+
+    const forBuild = await f.client.redeemBuildToken(build.token);
+    const forRun = await f.client.redeemBuildToken(run.token);
+
+    if (forBuild.purpose !== 'build' || forRun.purpose !== 'run') throw new Error('wrong purposes');
+    expect(forBuild.projectId).toBe(f.projectId);
+    expect(forBuild.nameKey.equals(await keyService.getNameKey(f.projectId))).toBe(true);
+    expect(forBuild.keys.map((k) => [k.version, k.status])).toEqual([
+      [1, 'readonly'],
+      [2, 'active'],
+    ]);
+    for (const k of forBuild.keys) expect(k.key.equals((await keyService.getProjectKey(f.projectId, k.version)).key)).toBe(true);
+    expect(forRun.artifactKeys.map((k) => [k.version, k.status])).toEqual([
+      [1, 'readonly'],
+      [2, 'active'],
+    ]);
+    for (const k of forRun.artifactKeys) {
+      const dek = (await keyService.getProjectKey(f.projectId, k.version)).key;
+      expect(k.key.equals(deriveArtifactKey(dek))).toBe(true);
+    }
+  });
+
+  test('edit-client logs in, refreshes and reads me', async () => {
+    const f = await setup();
+    const login = await f.client.login(f.member.email, f.member.password, totpCode(f.member.totpSecret));
+    expect(Date.parse(login.accessExpiresAt)).toBeGreaterThan(Date.now());
+    expect(Date.parse(login.refreshExpiresAt)).toBeGreaterThan(Date.parse(login.accessExpiresAt));
+    expect(await f.client.me(login.accessToken)).toEqual({ id: f.member.id, role: 'developer' });
+
+    const refreshed = await f.client.refresh(login.refreshToken);
+
+    expect(refreshed.refreshToken).not.toBe(login.refreshToken);
+    expect(refreshed.refreshExpiresAt).toBe(login.refreshExpiresAt);
+    expect(await f.client.me(refreshed.accessToken)).toEqual({ id: f.member.id, role: 'developer' });
+    const reused = await f.client.refresh(login.refreshToken).catch((e: unknown) => e);
+    expect(reused).toMatchObject({ status: 401, code: 'REFRESH_REUSED' });
   });
 
   test('logout after issue leaves the refresh token unusable', async () => {

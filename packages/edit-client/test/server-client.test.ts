@@ -124,7 +124,12 @@ describe('ServerClient', () => {
     });
     const client = new ServerClient(srv.url + '/');
 
-    expect(await client.login('dev@test.local', 'pw', '123456')).toEqual({ accessToken: access, refreshToken: refresh });
+    expect(await client.login('dev@test.local', 'pw', '123456')).toEqual({
+      accessToken: access,
+      accessExpiresAt: 'x',
+      refreshToken: refresh,
+      refreshExpiresAt: 'y',
+    });
     const issued = await client.issueEditSession(access, projectId, cloneId);
     await client.logout(refresh);
     const hb = await client.heartbeat(session);
@@ -322,6 +327,183 @@ describe('ServerClient', () => {
     } finally {
       from.mockRestore();
     }
+  });
+
+  const tokenProjectId = '0f6a1c2e-1111-4222-8333-444455556666';
+  const keyEntry = (version: number, key: Buffer, status: string) => ({ version, key: key.toString('base64'), status });
+
+  test('redeemBuildToken decodes a run reply into artifact keys', async () => {
+    const k1 = randomBytes(32);
+    const k2 = randomBytes(32);
+    const srv = await fakeServer(() => ({
+      status: 200,
+      body: { projectId: tokenProjectId, purpose: 'run', artifactKeys: [keyEntry(1, k1, 'readonly'), keyEntry(2, k2, 'active')] },
+    }));
+
+    const redeemed = await new ServerClient(srv.url).redeemBuildToken('tok');
+
+    expect(redeemed).toEqual({
+      purpose: 'run',
+      projectId: tokenProjectId,
+      artifactKeys: [
+        { version: 1, key: k1, status: 'readonly' },
+        { version: 2, key: k2, status: 'active' },
+      ],
+    });
+    expect(srv.requests[0]).toMatchObject({ method: 'POST', url: '/build-tokens/redeem', authorization: undefined, body: { token: 'tok' } });
+  });
+
+  test('redeemBuildToken decodes a build reply into data keys and the name key', async () => {
+    const dek = randomBytes(32);
+    const nameKey = randomBytes(32);
+    const srv = await fakeServer(() => ({
+      status: 200,
+      body: { projectId: tokenProjectId, purpose: 'build', nameKey: nameKey.toString('base64'), keys: [keyEntry(3, dek, 'active')] },
+    }));
+
+    expect(await new ServerClient(srv.url).redeemBuildToken('tok')).toEqual({
+      purpose: 'build',
+      projectId: tokenProjectId,
+      nameKey,
+      keys: [{ version: 3, key: dek, status: 'active' }],
+    });
+  });
+
+  /** Every buffer Buffer.from made from one of `encoded` during `run`, so a test can check each is zeroed. */
+  async function decodedFrom(encoded: string[], run: () => Promise<unknown>): Promise<{ err: unknown; buffers: Buffer[] }> {
+    const from = vi.spyOn(Buffer, 'from');
+    try {
+      const err = await run().catch((e: unknown) => e);
+      const buffers = from.mock.results
+        .filter((_, i) => encoded.includes(from.mock.calls[i]![0] as string))
+        .map((r) => r.value as Buffer);
+      return { err, buffers };
+    } finally {
+      from.mockRestore();
+    }
+  }
+
+  const allZero = (b: Buffer) => b.every((x) => x === 0);
+
+  test('redeemBuildToken rejects a 31-byte key and zeroes the keys it already decoded', async () => {
+    const good = randomBytes(32).toString('base64');
+    const short = randomBytes(31).toString('base64');
+    const srv = await fakeServer(() => ({
+      status: 200,
+      body: {
+        projectId: tokenProjectId,
+        purpose: 'run',
+        artifactKeys: [
+          { version: 1, key: good, status: 'readonly' },
+          { version: 2, key: short, status: 'active' },
+        ],
+      },
+    }));
+
+    const { err, buffers } = await decodedFrom([good, short], () => new ServerClient(srv.url).redeemBuildToken('tok'));
+
+    expect(err).toMatchObject({ status: 200, code: 'BAD_RESPONSE' });
+    expect(buffers.map((b) => b.length)).toEqual([32, 31]);
+    expect(buffers.every(allZero)).toBe(true);
+  });
+
+  test('a build reply with a bad name key zeroes the data keys it already decoded', async () => {
+    const dek = randomBytes(32).toString('base64');
+    const shortName = randomBytes(31).toString('base64');
+    const srv = await fakeServer(() => ({
+      status: 200,
+      body: { projectId: tokenProjectId, purpose: 'build', nameKey: shortName, keys: [{ version: 1, key: dek, status: 'active' }] },
+    }));
+
+    const { err, buffers } = await decodedFrom([dek, shortName], () => new ServerClient(srv.url).redeemBuildToken('tok'));
+
+    expect(err).toMatchObject({ status: 200, code: 'BAD_RESPONSE' });
+    expect(buffers.map((b) => b.length)).toEqual([32, 31]);
+    expect(buffers.every(allZero)).toBe(true);
+  });
+
+  test('a reply with an unknown purpose leaves no decoded key unzeroed', async () => {
+    const keys = [randomBytes(32), randomBytes(32), randomBytes(32)].map((k) => k.toString('base64'));
+    const srv = await fakeServer(() => ({
+      status: 200,
+      body: {
+        projectId: tokenProjectId,
+        purpose: 'deploy',
+        nameKey: keys[0],
+        keys: [{ version: 1, key: keys[1], status: 'active' }],
+        artifactKeys: [{ version: 1, key: keys[2], status: 'active' }],
+      },
+    }));
+
+    const { err, buffers } = await decodedFrom(keys, () => new ServerClient(srv.url).redeemBuildToken('tok'));
+
+    expect(err).toMatchObject({ status: 200, code: 'BAD_RESPONSE' });
+    expect(buffers.every(allZero)).toBe(true);
+  });
+
+  test('redeemBuildToken rejects an unknown purpose, an unknown status and a missing key list', async () => {
+    const bodies = [
+      { projectId: tokenProjectId, purpose: 'deploy', artifactKeys: [] },
+      { projectId: tokenProjectId, purpose: 'run', artifactKeys: [keyEntry(1, randomBytes(32), 'destroyed')] },
+      { projectId: tokenProjectId, purpose: 'run' },
+      { projectId: tokenProjectId, purpose: 'build', keys: [] },
+    ];
+    for (const body of bodies) {
+      const srv = await fakeServer(() => ({ status: 200, body }));
+      const err = await new ServerClient(srv.url).redeemBuildToken('tok').catch((e: unknown) => e);
+      expect(err, JSON.stringify(body)).toMatchObject({ code: 'BAD_RESPONSE' });
+    }
+  });
+
+  test('issueBuildToken sends the purpose in the body', async () => {
+    const srv = await fakeServer(() => ({ status: 201, body: { token: 'bt', expiresAt: '2026-11-28T00:05:00.000Z' } }));
+
+    const issued = await new ServerClient(srv.url).issueBuildToken('access', tokenProjectId, 'run');
+
+    expect(issued).toEqual({ token: 'bt', expiresAt: '2026-11-28T00:05:00.000Z' });
+    expect(srv.requests[0]).toMatchObject({
+      method: 'POST',
+      url: `/projects/${tokenProjectId}/build-tokens`,
+      authorization: 'Bearer access',
+      contentType: 'application/json',
+      body: { purpose: 'run' },
+    });
+  });
+
+  test('me returns id and role and drops the email', async () => {
+    const srv = await fakeServer(() => ({ status: 200, body: { id: 'u1', email: 'dev@test.local', role: 'developer' } }));
+
+    const me = await new ServerClient(srv.url).me('access');
+
+    expect(me).toEqual({ id: 'u1', role: 'developer' });
+    expect(JSON.stringify(me)).not.toContain('@');
+    expect(srv.requests[0]).toMatchObject({ method: 'GET', url: '/me', authorization: 'Bearer access' });
+  });
+
+  test('login and refresh return both expiry times', async () => {
+    const tokens = {
+      accessToken: 'a2',
+      accessExpiresAt: '2026-11-28T00:15:00.000Z',
+      refreshToken: 'r2',
+      refreshExpiresAt: '2026-11-28T08:00:00.000Z',
+    };
+    const srv = await fakeServer(() => ({ status: 200, body: tokens }));
+    const client = new ServerClient(srv.url);
+
+    expect(await client.login('dev@test.local', 'pw', '123456')).toEqual(tokens);
+    expect(await client.refresh('r1')).toEqual(tokens);
+    expect(srv.requests[1]).toMatchObject({ method: 'POST', url: '/auth/refresh', body: { refreshToken: 'r1' } });
+    const old = await fakeServer(() => ({ status: 200, body: { accessToken: 'a', refreshToken: 'r' } }));
+    expect(await new ServerClient(old.url).login('e', 'p', '1').catch((e: unknown) => e)).toMatchObject({ code: 'BAD_RESPONSE' });
+  });
+
+  test('the client label defaults to extension and can be cli', async () => {
+    const srv = await fakeServer(() => ({ status: 200, body: { id: 'u1', role: 'developer' } }));
+
+    await new ServerClient(srv.url).me('a');
+    await new ServerClient(srv.url, { client: 'cli' }).me('a');
+
+    expect(srv.requests.map((r) => r.client)).toEqual(['extension', 'cli']);
   });
 
   test('a hung server becomes NetworkError after timeoutMs', async () => {

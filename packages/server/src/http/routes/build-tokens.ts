@@ -1,4 +1,4 @@
-import { zeroize } from '@sbuild/crypto';
+import { deriveArtifactKey, zeroize } from '@sbuild/crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { BuildTokenError } from '../../build-tokens/build-token-service.js';
@@ -34,6 +34,7 @@ export function registerBuildTokenRoutes(app: FastifyInstance, deps: AppDeps): v
     const owner = { userId: redeemed.userId, projectId: redeemed.projectId };
     const keys = await keyService.getReadableProjectKeys(owner.projectId);
     let nameKey: Buffer | undefined;
+    const artifactKeys: Buffer[] = [];
     try {
       // After the key read: a disable, a member removal or a session revocation that committed after
       // the redeem's transaction is seen here, before any key leaves.
@@ -43,21 +44,34 @@ export function registerBuildTokenRoutes(app: FastifyInstance, deps: AppDeps): v
       if (!(await buildTokenService.sessionsCurrent(owner.userId, redeemed.sessionEpoch))) {
         await deny(new BuildTokenError('INVALID', 'sessions_revoked', owner));
       }
+      const versions = keys.map((k) => k.version);
+      if (redeemed.purpose === 'run') {
+        // A run token opens sealed artifacts only: never a data key or the name key (M3-A design 5.4).
+        const derived = keys.map((k) => {
+          const key = deriveArtifactKey(k.key);
+          artifactKeys.push(key);
+          return { version: k.version, key: key.toString('base64'), status: k.status };
+        });
+        await audit.record({ ...owner, action: 'build_token.redeem', result: 'ok', ...meta, detail: { purpose: 'run', versions } });
+        return { projectId: owner.projectId, purpose: 'run', artifactKeys: derived };
+      }
       nameKey = await keyService.getNameKey(owner.projectId);
       await audit.record({
         ...owner,
         action: 'build_token.redeem',
         result: 'ok',
         ...meta,
-        detail: { versions: keys.map((k) => k.version), nameKey: true },
+        detail: { purpose: 'build', versions, nameKey: true },
       });
       return {
         projectId: owner.projectId,
+        purpose: 'build',
         keys: keys.map((k) => ({ version: k.version, key: k.key.toString('base64'), status: k.status })),
         nameKey: nameKey.toString('base64'),
       };
     } finally {
       for (const k of keys) zeroize(k.key);
+      for (const k of artifactKeys) zeroize(k);
       if (nameKey) zeroize(nameKey);
     }
   });
