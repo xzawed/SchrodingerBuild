@@ -302,13 +302,15 @@ function portFree(port) {
 }
 
 /**
- * S3: a read-only container's `docker diff` holds only the folders Docker made for its mounts. Allowed
- * are the mount points and their parents, and what Docker itself puts in every container.
+ * S3: a read-only container's `docker diff` holds only the folders Docker made for its mounts and its
+ * working folder (design 5.6: /work/src/<dir>, made empty in the writable layer under the volume).
+ * Allowed are those and their parents, and what Docker itself puts in every container.
  */
 function diffAllowed(inspect) {
   const points = [
     ...(inspect.Mounts ?? []).map((m) => m.Destination),
     ...Object.keys(inspect.HostConfig?.Tmpfs ?? {}),
+    ...(inspect.Config?.WorkingDir ? [inspect.Config.WorkingDir] : []),
     '/sbin/docker-init',
     '/etc/hosts',
     '/etc/hostname',

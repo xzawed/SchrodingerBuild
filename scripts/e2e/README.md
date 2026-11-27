@@ -253,6 +253,7 @@ node scripts/e2e/m3a.mjs clean
 | R9 | 빌드 중(`slow`)과 실행 중(`go`)에 폐기·연락 두절·CLI 강제 종료·CLI 멈춤·만료를 일으키고, 이 프로젝트의 컨테이너가 모두 없어지기까지의 시간을 `worstCaseMs`와 비교한다 |
 
 - Ctrl+C: 표준입출력이 모두 파이프이고 `windowsHide`라서, CLI는 하네스의 자식이어도 자기 콘솔을 따로 받는다(libuv의 `CREATE_NO_WINDOW`). 하네스는 PowerShell에서 그 콘솔에 붙어(`AttachConsole`) `GenerateConsoleCtrlEvent`를 보낸다. 보내는 쪽은 자기 처리기를 꺼 둔다.
+- 하네스는 PowerShell이나 cmd에서 띄운다. Git Bash에서 띄우면 "Ctrl+C 무시" 속성이 하네스를 거쳐 CLI까지 물려져 R5의 Ctrl+C가 닿지 않는다. 이 PC에서 같은 방식으로 띄운 Node 자식은 Git Bash에서는 15초 동안 SIGINT를 받지 못했고, PowerShell에서는 0.8초 만에 받았다.
 - CLI 멈춤은 `NtSuspendProcess`, 강제 종료는 `Stop-Process -Force`, 연락 두절은 `docker compose -p sbuild-e2e stop server`다.
 - 만료는 따로 돈다. 짧은 리프레시 기한은 `run`의 빌드도 끊기 때문이다. `r9`는 마지막 `run`의 클론과 봉인 파일 경로(`m3a\state.json`, 비밀 없음)를 쓴다. 시간은 OTP를 보낸 때에 기한을 더한 시각부터 잰다. 서버가 기한을 정하는 것은 로그인 왕복 뒤라서 2초를 더 준다.
 - `--hold`: R3 뒤에 앱을 다시 띄우고 `%TEMP%\sbuild-e2e\m3a\release` 파일이 생길 때까지 기다린다. 브라우저 확인(AntiGravity)은 이때 한다. 브라우저와 그 도구는 본 화면을 남기므로 R3 뒤에 한다. 하네스는 본문의 sha256만 남기고, 브라우저 쪽도 보이는 글자의 sha256을 내서 대조한다.
