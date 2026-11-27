@@ -29,3 +29,16 @@ export {
   isEncrypted,
   parseHeader,
 } from './file-format.js';
+export {
+  BUNDLE_CHUNK_SIZE,
+  BUNDLE_FORMAT_VERSION,
+  BUNDLE_HEADER_LENGTH,
+  BUNDLE_MAGIC,
+  BundleOpener,
+  BundleSealer,
+  type ArtifactKeyLookup,
+  type BundleHeader,
+  deriveArtifactKey,
+  encodeBundleHeader,
+  parseBundleHeader,
+} from './bundle.js';
