@@ -69,8 +69,9 @@ export class BuildTokenService {
 
   // Lock order: the users row only (FOR SHARE), as an edit-session issue takes it first. A session
   // revocation or a disable in flight holds that row; the redeem waits for it and the UPDATE that
-  // follows sees the committed epoch. One that commits after this transaction is caught by the
-  // route's second check, after the key read (sessionsCurrent).
+  // follows sees the committed epoch. One that commits after this transaction but before the route's
+  // second check (after the key read, sessionsCurrent) is caught there. A revocation still in flight
+  // at that check is not waited for: its admin call has not returned yet, so the keys go out before it.
   async redeem(token: string): Promise<RedeemedBuildToken> {
     const tokenHash = hashToken(token);
     return withTx(this.#pool, async (c) => {
