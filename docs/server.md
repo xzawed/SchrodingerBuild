@@ -124,7 +124,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `POST` | `/projects/:id/rekey-complete` | 바디 `{ "version": <active 버전> }`, 성공 `204`. 편집 세션이 살아 있는 재암호화 점유를 가지고 있으면 `409 REKEY_IN_PROGRESS` |
 | `POST` | `/build-tokens/redeem` | 인증 헤더 없음. 바디 `{ "token" }`(1–256자). `{ projectId, nameKey, keys: [{ version, key, status }] }`. `nameKey`와 `key`는 32바이트의 base64다. `active`와 `readonly`만 포함하고 파기된 버전은 빠진다. 감사 상세는 `{ versions, nameKey: true }`이고 키 바이트는 넣지 않는다 |
 
-교환 시점에 발급자가 비활성이거나 멤버가 아니면 `401 BUILD_TOKEN_INVALID`다. 이미 쓴 토큰은 `BUILD_TOKEN_USED`, 만료는 `BUILD_TOKEN_EXPIRED`다.
+교환 시점에 발급자가 비활성이거나 멤버가 아니면 `401 BUILD_TOKEN_INVALID`다. 발급 뒤 그 사용자의 세션이 폐기됐어도(세션 세대가 바뀌었어도) `401 BUILD_TOKEN_INVALID`이고 감사 reason은 `sessions_revoked`다. 빌드 토큰은 발급한 액세스 토큰의 세대를 적어 두고, 교환은 users 행을 `FOR SHARE`로 잡은 뒤 지금 세대와 비교한다. 진행 중인 폐기는 기다린다. 이미 쓴 토큰은 `BUILD_TOKEN_USED`, 만료는 `BUILD_TOKEN_EXPIRED`다.
 
 ## 편집 세션
 
