@@ -63,7 +63,11 @@ function parseExclude(value: unknown): string[] {
   });
 }
 
-export function parseProjectConfig(text: string): ProjectConfig {
+/**
+ * File-wide rules for `schrodinger.yml`: at most 64 KiB, no aliases, no duplicate keys,
+ * and a mapping at the root. An empty document is the empty mapping.
+ */
+export function loadConfigDocument(text: string): Record<string, unknown> {
   if (new TextEncoder().encode(text).byteLength > MAX_PROJECT_CONFIG_BYTES) throw new ProjectConfigError('size');
   const doc = parseDocument(text, { uniqueKeys: true });
   if (doc.errors.length > 0) throw new ProjectConfigError('yaml');
@@ -73,11 +77,17 @@ export function parseProjectConfig(text: string): ProjectConfig {
   } catch {
     throw new ProjectConfigError('yaml');
   }
-
-  const config: ProjectConfig = { ignoredExclude: [], unknownKeys: 0 };
-  if (root === null || root === undefined) return config;
+  if (root === null || root === undefined) return {};
   if (!isMapping(root)) throw new ProjectConfigError('root');
+  return root;
+}
+
+export function parseProjectConfig(text: string): ProjectConfig {
+  const root = loadConfigDocument(text);
+  const config: ProjectConfig = { ignoredExclude: [], unknownKeys: 0 };
   for (const [key, value] of Object.entries(root)) {
+    // The editor never counts or validates this key. The sbuild CLI owns it (design 5.2).
+    if (key === 'targets') continue;
     if (key === 'devImage') {
       config.devImage = parseDevImage(value);
     } else if (key === 'ignoredVault') {

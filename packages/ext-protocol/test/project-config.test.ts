@@ -3,6 +3,7 @@ import {
   MAX_PROJECT_CONFIG_BYTES,
   ProjectConfigError,
   isImageRef,
+  loadConfigDocument,
   parseProjectConfig,
 } from '../src/project-config.js';
 
@@ -120,4 +121,30 @@ test('error messages never include the input', () => {
     expect(message, text).not.toBe('');
     expect(message).not.toMatch(/secret|Secret/);
   }
+});
+
+test('the editor parser skips targets without counting or validating them', () => {
+  const config = parseProjectConfig('devImage: go\ntargets: { x: { build: 42, nonsense: [1] } }\n');
+  expect(config).toEqual({
+    devImage: { kind: 'builtin', lang: 'go' },
+    ignoredExclude: [],
+    unknownKeys: 0,
+  });
+});
+
+test('loadConfigDocument applies the file rules', () => {
+  const documentField = (text: string): string | undefined => {
+    try {
+      loadConfigDocument(text);
+    } catch (err) {
+      expect(err).toBeInstanceOf(ProjectConfigError);
+      return (err as ProjectConfigError).field;
+    }
+    return undefined;
+  };
+  expect(documentField(`# ${'x'.repeat(MAX_PROJECT_CONFIG_BYTES)}\n`)).toBe('size');
+  expect(documentField('a: &x 1\nb: *x\n')).toBe('yaml');
+  expect(documentField('devImage: go\ndevImage: python\n')).toBe('yaml');
+  expect(documentField('- go\n- python\n')).toBe('root');
+  expect(documentField('just a string\n')).toBe('root');
 });

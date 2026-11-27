@@ -177,5 +177,6 @@ export {
   ProjectConfigError,
   type ProjectConfigField,
   isImageRef,
+  loadConfigDocument,
   parseProjectConfig,
 } from './project-config.js';
