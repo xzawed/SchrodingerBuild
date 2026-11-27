@@ -1,0 +1,322 @@
+import { randomBytes } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { deriveArtifactKey } from '@sbuild/crypto';
+import { describe, expect, test, vi } from 'vitest';
+import { encodeFrame, type BuildFrame, type UnsealFrame } from '../src/helper/frame.js';
+import { runHelper } from '../src/helper/main.js';
+import { sealTo } from '../src/helper/seal.js';
+import {
+  IMAGE_ID,
+  OTHER_PROJECT,
+  OUTPUT_NAME,
+  PROJECT,
+  RUN,
+  listFiles,
+  newKeys,
+  openBundle,
+  useTempDirs,
+  writeCipherTree,
+  writeFiles,
+  type Keys,
+} from './helper-fixtures.js';
+
+// The buffers the helper hands to the crypto library, so a test can check that each was zeroed.
+const seen = vi.hoisted(() => ({ derived: [] as { dek: Uint8Array; key: Buffer }[], nameKeys: [] as Buffer[] }));
+vi.mock('@sbuild/crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@sbuild/crypto')>();
+  return {
+    ...actual,
+    deriveArtifactKey: (dek: Uint8Array) => {
+      const key = actual.deriveArtifactKey(dek);
+      seen.derived.push({ dek, key });
+      return key;
+    },
+    decryptName: (nameKey: Buffer, parent: string, encoded: string) => {
+      if (!seen.nameKeys.includes(nameKey)) seen.nameKeys.push(nameKey);
+      return actual.decryptName(nameKey, parent, encoded);
+    },
+  };
+});
+
+const tempDir = useTempDirs();
+const zero = (b: Uint8Array) => b.every((x) => x === 0);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type Paths = Parameters<typeof runHelper>[0]['paths'];
+type Event = Record<string, unknown>;
+
+async function helperPaths(): Promise<Paths> {
+  return { cipher: await tempDir(), work: await tempDir(), sealed: await tempDir(), bundleDir: await tempDir(), app: await tempDir() };
+}
+
+function start(paths: Paths, extra: { readFile?: (path: string) => Promise<Buffer>; frameDeadlineMs?: number } = {}) {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const events: Event[] = [];
+  let text = '';
+  stdout.on('data', (d: Buffer) => {
+    text += d.toString('utf8');
+    for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n')) {
+      events.push(JSON.parse(text.slice(0, i)) as Event);
+      text = text.slice(i + 1);
+    }
+  });
+  const exit = runHelper({ stdin, stdout, paths, ...extra });
+  const next = (name: string) =>
+    vi.waitFor(
+      () => {
+        const e = events.find((x) => x.event === name);
+        if (e === undefined) throw new Error(`no ${name} event yet`);
+        return e;
+      },
+      { timeout: 5000, interval: 5 },
+    );
+  return { stdin, events, exit, next };
+}
+
+function buildFrame(keys: Keys, extra: Partial<BuildFrame> = {}): BuildFrame {
+  return {
+    mode: 'build',
+    projectId: PROJECT,
+    activeVersion: Math.max(...keys.deks.keys()),
+    pingDeadlineSec: 30,
+    deks: [...keys.deks].map(([version, key]) => ({ version, key })),
+    nameKey: keys.nameKey,
+    seal: {
+      target: 'api',
+      dir: 'services/api',
+      artifacts: ['out/app'],
+      run: RUN,
+      source: { commit: 'c'.repeat(40), dirty: true },
+      outputName: OUTPUT_NAME,
+    },
+    ...extra,
+  };
+}
+
+async function buildCase(extra: Partial<BuildFrame> = {}) {
+  const keys = newKeys([1, 2]);
+  const paths = await helperPaths();
+  await writeCipherTree(paths.cipher, keys, { 'services/api/src/main.txt': 'source', 'README.md': 'r' }, { version: 1 });
+  await writeCipherTree(paths.cipher, keys, { 'services/api/Cargo.toml': '[package]' }, { version: 2 });
+  return { keys, paths, frame: buildFrame(keys, extra) };
+}
+
+async function unsealCase(extra: Partial<UnsealFrame> = {}) {
+  const paths = await helperPaths();
+  const root = await tempDir();
+  await writeFiles(root, { 'out/app': 'binary', 'out/conf/app.toml': 'port = 8080' });
+  const artifactKey = randomBytes(32);
+  await sealTo({
+    root,
+    patterns: ['out'],
+    outDir: paths.bundleDir,
+    outputName: OUTPUT_NAME,
+    artifactKey,
+    header: { projectId: PROJECT, dekVersion: 5, bundleId: randomBytes(16) },
+    manifest: { v: 1, target: 'api', createdAt: '2026-11-28T12:00:00.000Z', source: { commit: '', dirty: false, buildImage: IMAGE_ID }, run: RUN },
+  });
+  const frame: UnsealFrame = {
+    mode: 'unseal',
+    projectId: PROJECT,
+    pingDeadlineSec: 30,
+    artifactKeys: [{ version: 5, key: Buffer.from(artifactKey) }],
+    bundleName: OUTPUT_NAME,
+    ...extra,
+  };
+  return { paths, frame };
+}
+
+describe('runHelper build mode', () => {
+  test('build: ready, seal, sealed and the keys are zeroed', async () => {
+    const { keys, paths, frame } = await buildCase();
+    const frameBytes = encodeFrame(frame);
+    seen.derived.length = 0;
+    seen.nameKeys.length = 0;
+    const h = start(paths);
+
+    h.stdin.write(frameBytes);
+
+    expect(await h.next('ready')).toEqual({ event: 'ready', files: 3, bytes: 6 + 1 + 9, skipped: 0 });
+    expect(zero(frameBytes)).toBe(true);
+    expect(seen.derived).toHaveLength(1);
+    const { dek, key: artifactKey } = seen.derived[0]!;
+    expect(zero(dek)).toBe(true);
+    expect(seen.nameKeys.length).toBeGreaterThan(0);
+    expect(seen.nameKeys.every(zero)).toBe(true);
+    expect(zero(artifactKey)).toBe(false);
+    expect(await readFile(join(paths.work, 'src', 'services', 'api', 'src', 'main.txt'), 'utf8')).toBe('source');
+
+    // The build container writes its output; then the CLI asks for the seal.
+    await writeFiles(join(paths.work, 'src', 'services', 'api'), { 'out/app': 'compiled' });
+    h.stdin.write(`seal ${IMAGE_ID}\n`);
+
+    expect(await h.exit).toBe(0);
+    expect(h.events).toEqual([
+      { event: 'ready', files: 3, bytes: 16, skipped: 0 },
+      { event: 'sealed', file: OUTPUT_NAME, files: 1, bytes: 8 },
+    ]);
+    expect(zero(artifactKey)).toBe(true);
+    expect(await readdir(paths.sealed)).toEqual([OUTPUT_NAME]);
+    const { manifest, files } = await openBundle(join(paths.sealed, OUTPUT_NAME), deriveArtifactKey(keys.deks.get(2)!));
+    expect(manifest).toMatchObject({
+      v: 1,
+      target: 'api',
+      source: { commit: 'c'.repeat(40), dirty: true, buildImage: IMAGE_ID },
+      run: RUN,
+      files: [{ path: 'out/app', mode: 0o644, size: 8 }],
+    });
+    expect(files[0]!.toString()).toBe('compiled');
+  });
+
+  test('build: EOF before seal exits 1 and writes no bundle', async () => {
+    const { paths, frame } = await buildCase();
+    const h = start(paths);
+    h.stdin.write(encodeFrame(frame));
+    await h.next('ready');
+
+    h.stdin.end();
+
+    expect(await h.exit).toBe(1);
+    expect(h.events.at(-1)).toEqual({ event: 'error', code: 'ABORTED' });
+    expect(await readdir(paths.sealed)).toEqual([]);
+  });
+
+  test('a tree that fails to decrypt reports only the count and zeroes the keys', async () => {
+    const { keys, paths, frame } = await buildCase();
+    await writeCipherTree(paths.cipher, keys, { 'foreign.txt': 'x' }, { version: 1, projectId: OTHER_PROJECT });
+    seen.nameKeys.length = 0;
+    const h = start(paths);
+
+    h.stdin.write(encodeFrame(frame));
+
+    expect(await h.exit).toBe(1);
+    expect(h.events).toEqual([{ event: 'error', code: 'DECRYPT_FAILED', failed: 1 }]);
+    expect(seen.nameKeys.every(zero)).toBe(true);
+  });
+
+  test('abort during the tree walk stops the walk and exits 1', async () => {
+    const { paths, frame } = await buildCase();
+    let reads = 0;
+    let started!: () => void;
+    const walking = new Promise<void>((r) => (started = r));
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    const slowRead = async (path: string) => {
+      reads++;
+      started();
+      await gate;
+      return readFile(path);
+    };
+    const h = start(paths, { readFile: slowRead });
+    h.stdin.write(encodeFrame(frame));
+    await walking;
+
+    h.stdin.write('abort\n');
+
+    expect(await h.exit).toBe(1);
+    expect(h.events).toEqual([{ event: 'error', code: 'ABORTED' }]);
+    open();
+    await sleep(50);
+    expect(reads).toBe(1);
+  });
+
+  test('a bad frame, an unknown command and a seal before ready each exit 1 with a code', async () => {
+    const garbage = start(await helperPaths());
+    garbage.stdin.write(Buffer.from([0xff, 0xff, 0xff, 0xff]));
+    expect(await garbage.exit).toBe(1);
+    expect(garbage.events).toEqual([{ event: 'error', code: 'BAD_FRAME' }]);
+
+    for (const line of ['release', 'seal not-an-image-id', 'launch']) {
+      const { paths, frame } = await buildCase();
+      const h = start(paths);
+      h.stdin.write(encodeFrame(frame));
+      await h.next('ready');
+      h.stdin.write(`${line}\n`);
+      expect(await h.exit, line).toBe(1);
+      expect(h.events.at(-1), line).toEqual({ event: 'error', code: 'BAD_COMMAND' });
+      expect(await readdir(paths.sealed)).toEqual([]);
+    }
+  });
+});
+
+describe('runHelper unseal mode', () => {
+  test('unseal: ready carries the run section and release exits 0', async () => {
+    const { paths, frame } = await unsealCase();
+    const frameBytes = encodeFrame(frame);
+    const h = start(paths);
+
+    h.stdin.write(frameBytes);
+
+    expect(await h.next('ready')).toEqual({ event: 'ready', files: 2, bytes: 6 + 11, run: RUN });
+    expect(zero(frameBytes)).toBe(true);
+    expect(await listFiles(paths.app)).toEqual(['out/app', 'out/conf/app.toml']);
+    h.stdin.write('release\n');
+    expect(await h.exit).toBe(0);
+  });
+
+  test('unseal: a bundle of another project fails WRONG_PROJECT and leaves /app empty', async () => {
+    const { paths, frame } = await unsealCase({ projectId: OTHER_PROJECT });
+    const h = start(paths);
+
+    h.stdin.write(encodeFrame(frame));
+
+    expect(await h.exit).toBe(1);
+    expect(h.events).toEqual([{ event: 'error', code: 'WRONG_PROJECT' }]);
+    expect(await readdir(paths.app)).toEqual([]);
+  });
+});
+
+describe('runHelper deadlines', () => {
+  test('a missing ping for the deadline ends the helper with exit 1 in every phase', async () => {
+    // Before the frame.
+    const idle = start(await helperPaths(), { frameDeadlineMs: 100 });
+    expect(await idle.exit).toBe(1);
+    expect(idle.events).toEqual([{ event: 'error', code: 'PING_TIMEOUT' }]);
+
+    // During the tree walk: the read never returns.
+    const walk = await buildCase({ pingDeadlineSec: 0.2 });
+    const stuck = start(walk.paths, { readFile: () => new Promise<Buffer>(() => {}) });
+    stuck.stdin.write(encodeFrame(walk.frame));
+    expect(await stuck.exit).toBe(1);
+    expect(stuck.events).toEqual([{ event: 'error', code: 'PING_TIMEOUT' }]);
+
+    // Built and waiting for seal.
+    const waiting = await buildCase({ pingDeadlineSec: 0.2 });
+    const built = start(waiting.paths);
+    built.stdin.write(encodeFrame(waiting.frame));
+    await built.next('ready');
+    expect(await built.exit).toBe(1);
+    expect(built.events.at(-1)).toEqual({ event: 'error', code: 'PING_TIMEOUT' });
+    expect(await readdir(waiting.paths.sealed)).toEqual([]);
+
+    // Unsealed and waiting for release.
+    const unsealed = await unsealCase({ pingDeadlineSec: 0.2 });
+    const app = start(unsealed.paths);
+    app.stdin.write(encodeFrame(unsealed.frame));
+    await app.next('ready');
+    expect(await app.exit).toBe(1);
+    expect(app.events.at(-1)).toEqual({ event: 'error', code: 'PING_TIMEOUT' });
+  });
+
+  test('each ping extends the deadline', async () => {
+    const { paths, frame } = await buildCase({ pingDeadlineSec: 0.3 });
+    const h = start(paths);
+    h.stdin.write(encodeFrame(frame));
+    await h.next('ready');
+    let exited = false;
+    void h.exit.then(() => (exited = true));
+
+    for (let i = 0; i < 8; i++) {
+      await sleep(100);
+      h.stdin.write('ping\n');
+    }
+
+    expect(exited).toBe(false);
+    await writeFiles(join(paths.work, 'src', 'services', 'api'), { 'out/app': 'compiled' });
+    h.stdin.write(`seal ${IMAGE_ID}\n`);
+    expect(await h.exit).toBe(0);
+  });
+});

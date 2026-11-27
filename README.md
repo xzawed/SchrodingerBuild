@@ -96,7 +96,7 @@ pnpm test
 
 Server tests run against a real PostgreSQL database. Each test creates and drops its own temporary database. To test one package, use `pnpm --filter <name> test`. The name is the `name` field in that package's `package.json` (for example `@sbuild/sync` or `sbuild-ui`).
 
-`node scripts/test-linux.mjs` runs the `@sbuild/sync` and `sbuild-workspace` tests in a Linux container (Docker), including the symbolic link tests that are skipped on Windows.
+`node scripts/test-linux.mjs` runs the `@sbuild/sync`, `sbuild-workspace` and `@sbuild/cli` tests in a Linux container (Docker), including the symbolic link and file mode tests that are skipped on Windows.
 
 ### Run the server locally
 

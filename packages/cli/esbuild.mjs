@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
@@ -24,3 +24,18 @@ await build({
   sourcemap: false,
   logLevel: 'info',
 });
+
+// The helper image's context: the bundle and its Dockerfile, side by side. The image tag hashes both
+// (Global Constraints "버전"), so a changed helper always gets a new image.
+await build({
+  entryPoints: ['src/helper/entry.ts'],
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  outfile: 'dist/helper/helper.mjs',
+  sourcemap: false,
+  logLevel: 'info',
+});
+mkdirSync('dist/helper', { recursive: true });
+copyFileSync('helper/Dockerfile', 'dist/helper/Dockerfile');
