@@ -20,6 +20,8 @@ export const keyParams = projectParams.extend({
 });
 
 export const rekeyCompleteBody = z.object({ version: z.number().int().min(1).max(2_147_483_647) });
+/** No body, `{}` or `{ purpose }`. A request without a body is a build token, as before M3-A. */
+export const buildTokenIssueBody = z.object({ purpose: z.enum(['build', 'run']).optional() }).strict();
 
 const forbidden = (): HttpError => new HttpError(403, 'FORBIDDEN');
 
@@ -105,13 +107,14 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
   app.post('/projects/:id/build-tokens', auth, async (req, reply) => {
     void reply.header('cache-control', 'no-store');
     const { id } = projectParams.parse(req.params);
+    const purpose = buildTokenIssueBody.parse(req.body ?? {}).purpose ?? 'build';
     const record = auditFor(req, id, 'build_token.issue');
     if (!(await projectService.canAccessKeys(id, req.user!.userId))) {
-      await record('denied', { reason: 'not_member' });
+      await record('denied', { reason: 'not_member', purpose });
       throw forbidden();
     }
-    const issued = await buildTokenService.issue(req.user!.userId, id, req.user!.sessionEpoch);
-    await record('ok');
+    const issued = await buildTokenService.issue(req.user!.userId, id, req.user!.sessionEpoch, purpose);
+    await record('ok', { purpose });
     return reply.code(201).send(issued);
   });
 

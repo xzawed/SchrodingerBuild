@@ -253,6 +253,31 @@ describe('HTTP session epoch', () => {
     expect(res.json<{ projectId: string }>().projectId).toBe(f.projectId);
   });
 
+  test('a run token issued before sessions/revoke cannot be redeemed', async () => {
+    const f = await setup();
+    const { accessToken } = await f.t.loginAs(f.member);
+    const issued = await f.t.app.inject({
+      method: 'POST',
+      url: `/projects/${f.projectId}/build-tokens`,
+      headers: bearer(accessToken),
+      payload: { purpose: 'run' },
+    });
+    expect(issued.statusCode).toBe(201);
+    const stored = await f.t.deps.pool.query('SELECT purpose FROM build_tokens');
+    expect(stored.rows).toEqual([{ purpose: 'run' }]);
+    await revoke(f);
+
+    const res = await redeemBuildToken(f, issued.json<{ token: string }>().token);
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'BUILD_TOKEN_INVALID' });
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT result, detail FROM audit_log WHERE action = 'build_token.redeem' AND user_id = $1`,
+      [f.member.id],
+    );
+    expect(rows).toEqual([{ result: 'denied', detail: { reason: 'sessions_revoked' } }]);
+  });
+
   test('a revoke that commits while an edit session is issued leaves no live session', async () => {
     const f = await setup();
     const { accessToken } = await f.t.loginAs(f.member);

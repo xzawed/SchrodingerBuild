@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { decryptFile, encryptFile } from '@sbuild/crypto';
+import { decryptFile, deriveArtifactKey, encryptFile } from '@sbuild/crypto';
 import { afterEach, describe, expect, test } from 'vitest';
 import { createTestApp, type TestApp, type TestUser } from './helpers/app.js';
 
@@ -29,11 +29,13 @@ describe('HTTP projects, keys and build tokens', () => {
     return { t, projectId, member, memberToken: accessToken };
   }
 
-  async function issueBuildToken(f: Fixture): Promise<string> {
+  /** Without `body` the request has no body at all, as every caller sent before M3-A. */
+  async function issueBuildToken(f: Fixture, body?: object): Promise<string> {
     const res = await f.t.app.inject({
       method: 'POST',
       url: `/projects/${f.projectId}/build-tokens`,
       headers: bearer(f.memberToken),
+      ...(body === undefined ? {} : { payload: body }),
     });
     expect(res.statusCode).toBe(201);
     return res.json().token;
@@ -206,8 +208,9 @@ describe('HTTP projects, keys and build tokens', () => {
     });
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(Object.keys(body).sort()).toEqual(['keys', 'nameKey', 'projectId']);
+    expect(Object.keys(body).sort()).toEqual(['keys', 'nameKey', 'projectId', 'purpose']);
     expect(body.projectId).toBe(f.projectId);
+    expect(body.purpose).toBe('build');
     expect(Buffer.from(body.nameKey, 'base64')).toHaveLength(32);
     expect(body.nameKey).toBe((await keyService.getNameKey(f.projectId)).toString('base64'));
     expect(body.keys.map((k: { version: number; status: string }) => [k.version, k.status])).toEqual([
@@ -229,10 +232,93 @@ describe('HTTP projects, keys and build tokens', () => {
         WHERE action LIKE 'build_token.%' ORDER BY id`,
     );
     expect(rows).toEqual([
-      { action: 'build_token.issue', result: 'ok', user_id: f.member.id, project_id: f.projectId, client: 'unknown', detail: {} },
-      { action: 'build_token.redeem', result: 'ok', user_id: f.member.id, project_id: f.projectId, client: 'container', detail: { versions: [2, 3], nameKey: true } },
+      { action: 'build_token.issue', result: 'ok', user_id: f.member.id, project_id: f.projectId, client: 'unknown', detail: { purpose: 'build' } },
+      { action: 'build_token.redeem', result: 'ok', user_id: f.member.id, project_id: f.projectId, client: 'container', detail: { purpose: 'build', versions: [2, 3], nameKey: true } },
       { action: 'build_token.redeem', result: 'denied', user_id: f.member.id, project_id: f.projectId, client: 'unknown', detail: { reason: 'used' } },
     ]);
+  });
+
+  test('a run token redeems to the artifact keys of every readable version and nothing else', async () => {
+    const f = await setup();
+    const { keyService, pool } = f.t.deps;
+    await keyService.createProjectKey(f.projectId);
+    const token = await issueBuildToken(f, { purpose: 'run' });
+
+    const res = await redeem(f, token);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    const body = res.json();
+    expect(Object.keys(body).sort()).toEqual(['artifactKeys', 'projectId', 'purpose']);
+    expect(body).toMatchObject({ projectId: f.projectId, purpose: 'run' });
+    expect(body.artifactKeys.map((k: { version: number; status: string }) => [k.version, k.status])).toEqual([
+      [1, 'readonly'],
+      [2, 'active'],
+    ]);
+    for (const k of body.artifactKeys) {
+      const dek = (await keyService.getProjectKey(f.projectId, k.version)).key;
+      const key = Buffer.from(k.key, 'base64');
+      expect(key.equals(deriveArtifactKey(dek))).toBe(true);
+      expect(key.equals(dek)).toBe(false);
+    }
+    const { rows } = await pool.query(
+      `SELECT action, result, detail FROM audit_log WHERE action LIKE 'build_token.%' ORDER BY id`,
+    );
+    expect(rows).toEqual([
+      { action: 'build_token.issue', result: 'ok', detail: { purpose: 'run' } },
+      { action: 'build_token.redeem', result: 'ok', detail: { purpose: 'run', versions: [1, 2] } },
+    ]);
+  });
+
+  test('issue accepts no body, {} and a purpose and rejects anything else', async () => {
+    const f = await setup();
+    const url = `/projects/${f.projectId}/build-tokens`;
+    const post = (payload: object) => f.t.app.inject({ method: 'POST', url, headers: bearer(f.memberToken), payload });
+    await issueBuildToken(f);
+    await issueBuildToken(f, {});
+    await issueBuildToken(f, { purpose: 'build' });
+    await issueBuildToken(f, { purpose: 'run' });
+
+    for (const bad of [{ purpose: 'deploy' }, { purpose: 'run', x: 1 }, { purpose: 1 }]) {
+      const res = await post(bad);
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toBe('BAD_REQUEST');
+    }
+    // An empty JSON body is a 400 on every route (docs/server.md "공통 HTTP").
+    const empty = await f.t.app.inject({
+      method: 'POST',
+      url,
+      headers: { ...bearer(f.memberToken), 'content-type': 'application/json' },
+      payload: '',
+    });
+    expect(empty.statusCode).toBe(400);
+
+    const { rows } = await f.t.deps.pool.query(
+      'SELECT purpose, count(*)::int AS n FROM build_tokens GROUP BY purpose ORDER BY purpose',
+    );
+    expect(rows).toEqual([
+      { purpose: 'build', n: 3 },
+      { purpose: 'run', n: 1 },
+    ]);
+  });
+
+  test('the run redeem zeroes the DEKs it read', async () => {
+    const f = await setup();
+    const { keyService } = f.t.deps;
+    const read = keyService.getReadableProjectKeys.bind(keyService);
+    const handedOut: Buffer[] = [];
+    keyService.getReadableProjectKeys = async (projectId: string) => {
+      const keys = await read(projectId);
+      handedOut.push(...keys.map((k) => k.key));
+      return keys;
+    };
+
+    const res = await redeem(f, await issueBuildToken(f, { purpose: 'run' }));
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().purpose).toBe('run');
+    expect(handedOut.length).toBeGreaterThan(0);
+    for (const key of handedOut) expect(key.every((b) => b === 0)).toBe(true);
   });
 
   test('redeem after 300s returns BUILD_TOKEN_EXPIRED', async () => {
@@ -403,9 +489,14 @@ describe('HTTP projects, keys and build tokens', () => {
     const token = await issueBuildToken(f);
     const redeemed = await redeem(f, token);
     await redeem(f, token);
+    const runToken = await issueBuildToken(f, { purpose: 'run' });
+    const runRedeemed = await redeem(f, runToken);
+    expect(runRedeemed.statusCode).toBe(200);
     const { rows } = await f.t.deps.pool.query(`SELECT string_agg(detail::text, ' ') AS all FROM audit_log`);
     expect(rows[0].all).not.toContain(active.json().key);
     expect(rows[0].all).not.toContain(redeemed.json().nameKey);
     expect(rows[0].all).not.toContain(token);
+    expect(rows[0].all).not.toContain(runToken);
+    for (const k of runRedeemed.json().artifactKeys) expect(rows[0].all).not.toContain(k.key);
   });
 });

@@ -9,9 +9,13 @@ export interface BuildTokenOwner {
   projectId: string;
 }
 
-/** A redeemed token's owner and the session epoch it was issued under. */
+/** 'build' redeems to the data keys and the name key, 'run' only to the derived artifact keys (M3-A). */
+export type BuildTokenPurpose = 'build' | 'run';
+
+/** A redeemed token's owner, the session epoch it was issued under, and what it unlocks. */
 export interface RedeemedBuildToken extends BuildTokenOwner {
   sessionEpoch: number;
+  purpose: BuildTokenPurpose;
 }
 
 export class BuildTokenError extends Error {
@@ -56,13 +60,18 @@ export class BuildTokenService {
   }
 
   /** `sessionEpoch` is the one the issuing access token carries (users.session_epoch when it was verified). */
-  async issue(userId: string, projectId: string, sessionEpoch: number): Promise<{ token: string; expiresAt: string }> {
+  async issue(
+    userId: string,
+    projectId: string,
+    sessionEpoch: number,
+    purpose: BuildTokenPurpose,
+  ): Promise<{ token: string; expiresAt: string }> {
     const token = randomBytes(TOKEN_BYTES).toString('base64url');
     const { rows } = await this.#pool.query<{ expires_at: Date }>(
-      `INSERT INTO build_tokens (id, token_hash, user_id, project_id, expires_at, session_epoch)
-       VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6)
+      `INSERT INTO build_tokens (id, token_hash, user_id, project_id, expires_at, session_epoch, purpose)
+       VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6, $7)
        RETURNING expires_at`,
-      [randomUUID(), hashToken(token), userId, projectId, this.#ttlSec, sessionEpoch],
+      [randomUUID(), hashToken(token), userId, projectId, this.#ttlSec, sessionEpoch, purpose],
     );
     return { token, expiresAt: rows[0]!.expires_at.toISOString() };
   }
@@ -78,18 +87,25 @@ export class BuildTokenService {
       await c.query('SELECT 1 FROM build_tokens bt JOIN users u ON u.id = bt.user_id WHERE bt.token_hash = $1 FOR SHARE OF u', [
         tokenHash,
       ]);
-      const { rows } = await c.query<{ user_id: string; project_id: string; session_epoch: number }>(
+      const { rows } = await c.query<{ user_id: string; project_id: string; session_epoch: number; purpose: string }>(
         `UPDATE build_tokens bt SET used_at = now()
           WHERE bt.token_hash = $1 AND bt.used_at IS NULL AND bt.expires_at > now()
             AND EXISTS (SELECT 1 FROM users u
                          WHERE u.id = bt.user_id AND u.disabled_at IS NULL AND u.session_epoch = bt.session_epoch)
             AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = bt.project_id AND m.user_id = bt.user_id)
-          RETURNING bt.user_id, bt.project_id, bt.session_epoch`,
+          RETURNING bt.user_id, bt.project_id, bt.session_epoch, bt.purpose`,
         [tokenHash],
       );
       const redeemed = rows[0];
       if (redeemed) {
-        return { userId: redeemed.user_id, projectId: redeemed.project_id, sessionEpoch: redeemed.session_epoch };
+        // The CHECK constraint allows only these two. Anything else fails closed, never as a build token.
+        if (redeemed.purpose !== 'build' && redeemed.purpose !== 'run') throw new Error('unknown build token purpose');
+        return {
+          userId: redeemed.user_id,
+          projectId: redeemed.project_id,
+          sessionEpoch: redeemed.session_epoch,
+          purpose: redeemed.purpose,
+        };
       }
       throw await this.#rejection(c, tokenHash);
     });
