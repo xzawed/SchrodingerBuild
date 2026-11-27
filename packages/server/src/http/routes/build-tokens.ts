@@ -27,15 +27,21 @@ export function registerBuildTokenRoutes(app: FastifyInstance, deps: AppDeps): v
       throw err;
     };
 
-    const owner = await buildTokenService.redeem(token).catch((err: unknown) => {
+    const redeemed = await buildTokenService.redeem(token).catch((err: unknown) => {
       if (err instanceof BuildTokenError) return deny(err);
       throw err;
     });
+    const owner = { userId: redeemed.userId, projectId: redeemed.projectId };
     const keys = await keyService.getReadableProjectKeys(owner.projectId);
     let nameKey: Buffer | undefined;
     try {
+      // After the key read: a disable, a member removal or a session revocation that committed after
+      // the redeem's transaction is seen here, before any key leaves.
       if (!(await projectService.canAccessKeys(owner.projectId, owner.userId))) {
         await deny(new BuildTokenError('INVALID', 'access_revoked', owner));
+      }
+      if (!(await buildTokenService.sessionsCurrent(owner.userId, redeemed.sessionEpoch))) {
+        await deny(new BuildTokenError('INVALID', 'sessions_revoked', owner));
       }
       nameKey = await keyService.getNameKey(owner.projectId);
       await audit.record({

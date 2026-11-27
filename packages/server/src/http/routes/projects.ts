@@ -110,7 +110,7 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
       await record('denied', { reason: 'not_member' });
       throw forbidden();
     }
-    const issued = await buildTokenService.issue(req.user!.userId, id);
+    const issued = await buildTokenService.issue(req.user!.userId, id, req.user!.sessionEpoch);
     await record('ok');
     return reply.code(201).send(issued);
   });
