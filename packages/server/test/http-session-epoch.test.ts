@@ -152,7 +152,7 @@ describe('HTTP session epoch', () => {
     const f = await setup();
     const pair = await f.t.loginAs(f.member);
     const hold = await f.t.deps.pool.connect();
-    let refreshing: ReturnType<typeof f.t.app.inject> | undefined;
+    let refreshing: ReturnType<typeof issueRaw> | undefined;
     let revoking: Promise<unknown> | undefined;
     try {
       await hold.query('BEGIN');
