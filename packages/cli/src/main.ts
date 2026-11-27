@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ServerClient, type MonitorClock } from '@sbuild/edit-client';
-import { parseArgs, parseEnvEntry, USAGE, UsageError } from './args.js';
+import { parseArgs, parseEnvFile, USAGE, UsageError } from './args.js';
 import { buildCommand, EXIT, type CommandDeps } from './build-command.js';
 import { systemDocker } from './docker.js';
 import { ensureHelperImage, guardMountFor } from './images.js';
@@ -25,18 +25,14 @@ const systemClock: MonitorClock = {
   },
 };
 
-/** KEY=VALUE lines; blank lines and lines starting with # are skipped. */
+/** The env files in order; a later file's key wins. */
 async function readEnvFiles(paths: string[]): Promise<Record<string, string>> {
   const env: Record<string, string> = {};
   for (const path of paths) {
     const text = await readFile(path, 'utf8').catch(() => {
       throw new UsageError(`환경 변수 파일을 읽지 못했습니다: ${path}`);
     });
-    for (const line of text.split(/\r?\n/)) {
-      if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
-      const [k, v] = parseEnvEntry(line, path);
-      env[k] = v;
-    }
+    Object.assign(env, parseEnvFile(text, path));
   }
   return env;
 }
