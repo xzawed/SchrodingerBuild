@@ -31,7 +31,7 @@ pnpm build
 pnpm test
 ```
 
-- CI(`.github/workflows/ci.yml`)는 push와 PR마다 감시(`packages/cli/guard`)의 Go 시험과 빌드, `typecheck`, `build`, `test`(PostgreSQL 서비스), VSIX 패키징 뒤 `check-ws-version`·`check-dev-hooks`·`ws-bump` 시험, `scripts/test-linux.mjs`, 서버 이미지 빌드를 돌린다. PR에서는 `scripts/check-ws-bump.mjs`도 돌린다. master push에서는 직전 master(`HEAD^1`)와 다시 비교해, 병렬 PR이 같은 버전으로 올린 경우를 병합 뒤에 알린다. 병합 전에 막으려면 master에 필수·최신 상태 검사(저장소 설정)가 필요하다. GitHub 릴리스를 게시하면 `release-vsix.yml`이 VSIX를 만들어 올린다.
+- CI(`.github/workflows/ci.yml`)는 push와 PR마다 감시(`packages/cli/guard`)의 Go 시험과 빌드, `typecheck`, `build`, `test`(PostgreSQL 서비스), VSIX 패키징 뒤 `check-ws-version`·`check-dev-hooks`·`ws-bump` 시험, `scripts/test-linux.mjs`, 서버 이미지 빌드, `cli-docker` 잡(감시를 만들고 `scripts/check-cli-pack.mjs`로 묶은 CLI의 실행 비트를 본 뒤 실제 Docker로 CLI 통합 시험)을 돌린다. PR에서는 `scripts/check-ws-bump.mjs`도 돌린다. master push에서는 직전 master(`HEAD^1`)와 다시 비교해, 병렬 PR이 같은 버전으로 올린 경우를 병합 뒤에 알린다. 병합 전에 막으려면 master에 필수·최신 상태 검사(저장소 설정)가 필요하다. GitHub 릴리스를 게시하면 `release-vsix.yml`이 VSIX를 만들어 올린다.
 - `--filter`에는 `package.json`의 `name`을 쓴다. 확장 둘은 범위 없이 `sbuild-ui`(`packages/ext-ui`), `sbuild-workspace`(`packages/ext-workspace`)라서 `--filter @sbuild/ext-ui`는 아무것도 고르지 않는다.
 - 시험 파일 하나, 이름 하나: `pnpm --filter @sbuild/crypto test test/names.test.ts -t "<시험 이름>"`.
 - 패키지를 뺄 때는 `pnpm --filter "./packages/*" --filter "!@sbuild/server" test`처럼 쓴다. `--filter "!X"`만 쓰면 루트 패키지도 골라지고, 루트의 `test`(`pnpm -r test`)가 모든 패키지를 다시 돌린다.
@@ -72,6 +72,7 @@ pnpm test
 - 오류 객체를 통째로 찍지 않는다. pg 오류 객체는 `DATABASE_URL`을 담은 클라이언트 설정을 가리킨다. 기동 실패는 `이름: 메시지`다(`packages/server/src/main.ts`의 `errorSummary`). 요청 처리 중 5xx는 오류 이름, 코드, 스택을 남긴다(`packages/server/src/http/errors.ts`의 `logServerError`). 확장 로그는 고정 문구, 종료 코드, 오류 이름과 스택의 함수 이름까지다(`safeErrorName`, `failureSummary`). 메시지와 경로에 평문 이름이 들어갈 수 있기 때문이다.
 - 키는 명령 인자에 하나씩 최상위로 보낸다(`encodeStartArgs`, `encodeAddKeysArgs`). VS Code는 배열 안 바이트를 바이트로 넘기지 않고, 객체는 JSON으로 바뀐다(`packages/ext-protocol/src/index.ts` 주석).
 - 작업 공간 확장 번들에 들어가는 코드(ext-workspace·sync·crypto·ext-protocol의 `src`와 의존성)를 바꾸면 `packages/ext-workspace/package.json`의 버전을 올린다. `sbuild-ui`는 컨테이너에 설치된 버전이 번들한 버전과 다를 때만 다시 설치한다. CI가 PR마다 검사한다(`scripts/check-ws-bump.mjs`). 잠금 파일만 바꾸는 의존성 갱신은 검사가 잡지 못하므로 직접 올린다.
+- 도우미 이미지 태그는 `sbuild-helper:<CLI 버전>-<dist/helper 내용 해시 12자>`라서, 도우미 코드를 바꿔도 CLI 버전을 올리지 않아도 된다. 감시는 CLI 패키지의 `dist/guard`를 그대로 붙이므로 태그가 없고, 패키지에서 실행 비트를 지켜야 한다(`publishConfig.executableFiles`, `scripts/check-cli-pack.mjs`). 설계 5.11.
 - `images/`를 바꾸면 `packages/ext-ui/package.json`의 버전을 올린다. 기본 이미지 태그가 `sbuild-dev-<언어>:<sbuild-ui 버전>`이고, 같은 태그가 있으면 다시 빌드하지 않는다(`local-window.ts`).
 - 키 버퍼는 쓴 뒤 `zeroize`한다. 0으로 채운 키로는 암호화하지 않는다.
 - 컨테이너 실행 인자는 `runArgs` 하나로만 만든다. `run-flags.json`은 `images/test-images.mjs`도 읽는다.
