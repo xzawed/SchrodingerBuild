@@ -136,9 +136,12 @@ function isMapping(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** A key as it may appear in an item: control and format characters replaced, at most 64 characters. */
+/**
+ * A key as it may appear in an item: control and format characters (ESC, bidi overrides) and the
+ * line and paragraph separators replaced, at most 64 characters.
+ */
 function showKey(key: string): string {
-  const chars = Array.from(key.replace(/[\p{Cc}\p{Cf}]/gu, '?'));
+  const chars = Array.from(key.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?'));
   return chars.length > 64 ? `${chars.slice(0, 64).join('')}…` : chars.join('');
 }
 

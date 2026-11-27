@@ -276,6 +276,31 @@ describe('parseTargets', () => {
     ]);
   });
 
+  test('the upper bounds are accepted and omitted keys take their defaults', () => {
+    const max = parseTargets(
+      withApi((t) => {
+        t.build.command = Array.from({ length: 256 }, () => 'x');
+        t.build.artifacts = Array.from({ length: 64 }, (_, i) => `out/${i}`);
+        t.build.caches = Array.from({ length: 32 }, (_, i) => `/c/${i}`);
+        t.build.writable = Array.from({ length: 32 }, (_, i) => `/w/${i}`);
+        t.run.writable = Array.from({ length: 32 }, (_, i) => `/w/${i}`);
+        t.run.env = Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`V${i}`, 'x']));
+        t.run.ports = Array.from({ length: 16 }, (_, i) => 8000 + i);
+      }),
+    ).get('api')!;
+    expect(max.build.command).toHaveLength(256);
+    expect(max.build.artifacts).toHaveLength(64);
+    expect(max.build.caches).toHaveLength(32);
+    expect(max.build.writable).toHaveLength(32);
+    expect(max.run.writable).toHaveLength(32);
+    expect(Object.keys(max.run.env)).toHaveLength(64);
+    expect(max.run.ports).toHaveLength(16);
+
+    const defaults = parseTargets(JSON.stringify(minimal())).get('api')!;
+    expect(defaults.build).toMatchObject({ caches: [], writable: [], network: true, memoryBytes: 2 * GIB });
+    expect(defaults.run).toMatchObject({ ports: [], env: {}, writable: [] });
+  });
+
   test('the file rules still apply, as TargetsConfigError', () => {
     expect(configError('a: &x 1\nb: *x\n').item).toBe('yaml');
     expect(configError('targets: 1\ntargets: 2\n').item).toBe('yaml');
@@ -303,9 +328,10 @@ describe('parseTargets', () => {
   });
 
   test('a key is named without control characters and at a bounded length', () => {
-    const escape = configError(withApi((t) => (t.build['net\u001b[31mwork‮'] = false)));
+    // ESC, a bidi override and the line and paragraph separators would each bend a terminal or a log line.
+    const escape = configError(withApi((t) => (t.build['net\u001b[31mwork\u202e\u2028\u2029'] = false)));
     expect(escape.item).toMatch(/^targets\.api\.build\.net.*work/);
-    expect(escape.item).not.toMatch(/[\u0000-\u001f\u007f-\u009f‮]/);
+    expect(escape.item).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u202e\u2028\u2029]/);
     const long = configError(withApi((t) => (t.build['k'.repeat(500)] = 1)));
     expect(long.item.length).toBeLessThan(120);
   });

@@ -32,6 +32,13 @@ test('matches the design grammar', () => {
     ['{a,b}', '{a,b}', true],
     ['{a,b}', 'a', false],
     ['target/release/hello', 'target/release/hello2', false],
+    // Several stars in one segment, and ** walking through folders whose names start with a dot.
+    ['a*b*c', 'abc', true],
+    ['a*b*c', 'aXXbYYc', true],
+    ['*a*', 'bab', true],
+    ['a*b*c', 'acb', false],
+    ['**/*.py', '.hid/a.py', true],
+    ['**/x', '.a/.b/x', true],
   ];
   for (const [pattern, path, expected] of cases) {
     expect(compileGlob(pattern)(path), `${pattern} ~ ${path}`).toBe(expected);
