@@ -12,6 +12,12 @@
     "dist/helper",
     "dist/guard"
   ],
+  "publishConfig": {
+    "executableFiles": [
+      "./dist/guard/sbuild-guard-linux-amd64",
+      "./dist/guard/sbuild-guard-linux-arm64"
+    ]
+  },
   "engines": {
     "node": ">=22.12"
   },

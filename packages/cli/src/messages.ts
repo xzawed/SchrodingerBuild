@@ -47,6 +47,7 @@ const HELPER: Record<HelperErrorCode, string> = {
 const IMAGE: Record<ImageError['code'], string> = {
   GUARD_MISSING: '감시 바이너리가 없습니다. `pnpm --filter @sbuild/cli run build:guard`로 만드세요(Go가 필요합니다)',
   GUARD_ARCH: 'Docker의 아키텍처를 지원하지 않습니다(amd64, arm64만)',
+  GUARD_MODE: '감시 바이너리에 실행 권한이 없습니다. CLI 패키지의 dist/guard/sbuild-guard-linux-*에 chmod 755를 주세요',
   HELPER_BUILD: '도우미 이미지를 만들지 못했습니다',
   ENV_BUILD: '환경 이미지를 만들지 못했습니다. 위의 docker build 출력을 보세요',
 };

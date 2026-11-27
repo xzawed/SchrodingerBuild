@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { envImageBuildArgs, type GuardMount } from './docker-args.js';
 import { DockerUnavailableError, type DockerPort } from './docker.js';
 
-export type ImageErrorCode = 'GUARD_MISSING' | 'GUARD_ARCH' | 'HELPER_BUILD' | 'ENV_BUILD';
+export type ImageErrorCode = 'GUARD_MISSING' | 'GUARD_ARCH' | 'GUARD_MODE' | 'HELPER_BUILD' | 'ENV_BUILD';
 
 export class ImageError extends Error {
   constructor(readonly code: ImageErrorCode) {
@@ -86,6 +86,11 @@ export async function guardBinary(guardDir: string, dockerArch: string): Promise
   const arch = ARCH[dockerArch.trim()];
   if (arch === undefined) throw new ImageError('GUARD_ARCH');
   const path = join(guardDir, `sbuild-guard-linux-${arch}`);
-  if (!(await stat(path).catch(() => undefined))?.isFile()) throw new ImageError('GUARD_MISSING');
+  const st = await stat(path).catch(() => undefined);
+  if (!st?.isFile()) throw new ImageError('GUARD_MISSING');
+  // A Linux host bind-mounts the guard as the containers' entrypoint, run by a user that is neither its
+  // owner nor in its group and has no capabilities: without the execute bit for others every container
+  // exits 126. Docker Desktop on Windows shows host files as 0777.
+  if (process.platform !== 'win32' && (st.mode & 0o001) === 0) throw new ImageError('GUARD_MODE');
   return path;
 }
