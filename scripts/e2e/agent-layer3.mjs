@@ -185,13 +185,25 @@ if (stepError !== undefined) report.stepError = stepError;
 const blocked = ['containersExtensionMissing', 'dockerUnavailable', 'imageBuildFailed', 'imageLabelMissing'].some((id) => messages.includes(id));
 report.windowSwitch = finished === 0 && stepError === undefined && !blocked ? 'pass' : 'NOT MEASURED';
 
-try {
-  const { stdout } = await exec('docker', ['ps', '-a', '--filter', 'label=io.sbuild=1', '--format', '{{.Names}}']);
-  const names = stdout.split('\n').map((n) => n.trim()).filter((n) => n.startsWith('sbuild-'));
-  report.containersSeen = names.length;
-  for (const name of names) await exec('docker', ['rm', '-f', name]).catch(() => undefined);
-} catch {
+// runArgs labels each container io.sbuild.project=<lowercased id>. Anything else removes nothing.
+const HARNESS_PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const harnessProjectId = typeof accounts.projectId === 'string' ? accounts.projectId.toLowerCase() : '';
+if (!HARNESS_PROJECT_ID.test(harnessProjectId)) {
   report.containersSeen = null;
+} else {
+  try {
+    const { stdout } = await exec('docker', [
+      'ps', '-a',
+      '--filter', 'label=io.sbuild=1',
+      '--filter', `label=io.sbuild.project=${harnessProjectId}`,
+      '--format', '{{.Names}}',
+    ]);
+    const names = stdout.split('\n').map((n) => n.trim()).filter((n) => n.startsWith('sbuild-'));
+    report.containersSeen = names.length;
+    for (const name of names) await exec('docker', ['rm', '-f', name]).catch(() => undefined);
+  } catch {
+    report.containersSeen = null;
+  }
 }
 
 write();
