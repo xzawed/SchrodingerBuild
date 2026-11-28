@@ -207,6 +207,55 @@ export const WATCH_COMMAND = ['--', '/usr/local/bin/sbuild-watch'] as const;
 /** sbuild-watch stops the container once the alive file is this old (or, without one, the container). */
 export const ALIVE_TIMEOUT_SEC = 290;
 
+// M3-B design 5.8: a proxy for dev image builds and the dev container, where container DNS cannot resolve
+// registries. The value is never a secret: user info, a path, a query and a fragment are all refused.
+const PROXY_NAMES = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'] as const;
+const NO_PROXY = 'localhost,127.0.0.1';
+
+export type ContainerProxy = { kind: 'none' } | { kind: 'ok'; url: string } | { kind: 'invalid' };
+
+/** The `sbuild.containerProxy` setting: `http(s)://host[:port]` with at most a trailing `/`; `url` is the origin. */
+export function containerProxySetting(value: unknown): ContainerProxy {
+  if (value === undefined || value === null) return { kind: 'none' };
+  if (typeof value !== 'string') return { kind: 'invalid' };
+  if (value.trim() === '') return { kind: 'none' };
+  // URL drops an empty query or fragment, so the raw text is checked as well.
+  if (/[\s?#]/.test(value)) return { kind: 'invalid' };
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return { kind: 'invalid' };
+  }
+  const plain =
+    (url.protocol === 'http:' || url.protocol === 'https:') &&
+    url.username === '' &&
+    url.password === '' &&
+    url.hostname !== '' &&
+    url.pathname === '/' &&
+    url.search === '' &&
+    url.hash === '';
+  return plain ? { kind: 'ok', url: url.origin } : { kind: 'invalid' };
+}
+
+function checkedProxy(proxy: string): string {
+  const v = containerProxySetting(proxy);
+  if (v.kind !== 'ok' || v.url !== proxy) throw new TypeError('invalid proxy');
+  return proxy;
+}
+
+/** Six `-e` pairs: the four proxy names, then NO_PROXY in both cases. */
+export function proxyEnvArgs(url: string): string[] {
+  const proxy = checkedProxy(url);
+  return [...PROXY_NAMES.flatMap((n) => ['-e', `${n}=${proxy}`]), '-e', `NO_PROXY=${NO_PROXY}`, '-e', `no_proxy=${NO_PROXY}`];
+}
+
+/** `docker build` for a built-in image. Docker keeps these predefined proxy args out of the image. */
+export function devImageBuildArgs(tag: string, imagesDir: string, lang: DevImage, proxy?: string): string[] {
+  const args = proxy === undefined ? [] : PROXY_NAMES.flatMap((n) => ['--build-arg', `${n}=${checkedProxy(proxy)}`]);
+  return ['build', ...args, '-t', tag, '-f', join(imagesDir, `dev-${lang}`, 'Dockerfile'), imagesDir];
+}
+
 /** `/workspace` tmpfs size when `dev.memory` is absent; `run-flags.json` holds the same value (2g). */
 export const DEFAULT_WORKSPACE_BYTES = 2 * 1024 ** 3;
 
@@ -288,6 +337,8 @@ export function runArgs(p: {
   workspaceBytes?: number;
   /** `dev.caches`: one disk volume per name, on its fixed path. */
   caches?: readonly DevCacheName[];
+  /** `sbuild.containerProxy` origin (5.8); never a secret. */
+  proxy?: string;
 }): string[] {
   checkMountPaths(p);
   // The mounted path must be exactly the checked one.
@@ -312,6 +363,7 @@ export function runArgs(p: {
     '0:0',
     '-e',
     ALIVE_TIMEOUT_ENV,
+    ...(p.proxy === undefined ? [] : proxyEnvArgs(p.proxy)),
     '--name',
     p.name,
     '--label',

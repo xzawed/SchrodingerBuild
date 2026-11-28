@@ -27,6 +27,9 @@ import {
   languageExtensionId,
   listExtensionsScript,
   machineSettings,
+  containerProxySetting,
+  devImageBuildArgs,
+  proxyEnvArgs,
   DEFAULT_WORKSPACE_BYTES,
   UnsupportedDotGitError,
   devCacheTarget,
@@ -546,4 +549,61 @@ test('devCacheVolumeAfterCreate trusts only the labels read back after creating'
   expect(devCacheVolumeAfterCreate({}, PROJECT)).toBe('foreign');
   expect(devCacheVolumeAfterCreate({ ...ours, 'io.sbuild.project': 'other' }, PROJECT)).toBe('foreign');
   expect(devCacheVolumeAfterCreate(undefined, PROJECT)).toBe('failed');
+});
+
+// M3-B Task 4: the container proxy (design 5.8).
+test('containerProxySetting accepts only scheme, host and port', () => {
+  for (const v of [undefined, '', '  ']) expect(containerProxySetting(v), String(v)).toEqual({ kind: 'none' });
+  const ok: Array<[string, string]> = [
+    ['http://http.docker.internal:3128', 'http://http.docker.internal:3128'],
+    ['http://proxy:3128/', 'http://proxy:3128'],
+    ['https://proxy', 'https://proxy'],
+    ['http://[::1]:3128', 'http://[::1]:3128'],
+  ];
+  for (const [v, url] of ok) expect(containerProxySetting(v), v).toEqual({ kind: 'ok', url });
+  for (const v of [
+    'http://user@proxy:3128',
+    'http://user:pass@proxy:3128',
+    'http://proxy:3128/path',
+    'http://proxy:3128/?a=1',
+    'http://proxy:3128/#x',
+    'http://proxy:3128/?',
+    'http://proxy:3128 ',
+    'socks5://proxy:1080',
+    'proxy:3128',
+    42,
+  ]) {
+    expect(containerProxySetting(v), String(v)).toEqual({ kind: 'invalid' });
+  }
+});
+
+test('runArgs passes the proxy to the container only when set', () => {
+  const url = 'http://http.docker.internal:3128';
+  const args = runArgs({ ...base(), proxy: url });
+  const env = args.flatMap((a, i) => (a === '-e' ? [args[i + 1]!] : []));
+  expect(env).toEqual([
+    'SBUILD_ALIVE_TIMEOUT_SEC=290',
+    `HTTP_PROXY=${url}`,
+    `HTTPS_PROXY=${url}`,
+    `http_proxy=${url}`,
+    `https_proxy=${url}`,
+    'NO_PROXY=localhost,127.0.0.1',
+    'no_proxy=localhost,127.0.0.1',
+  ]);
+  expect(proxyEnvArgs(url)).toEqual(args.slice(args.indexOf(`HTTP_PROXY=${url}`) - 1, args.indexOf('no_proxy=localhost,127.0.0.1') + 1));
+  expect(runArgs(base()).some((a) => /proxy/i.test(a))).toBe(false);
+});
+
+test('devImageBuildArgs adds the four proxy build args', () => {
+  const url = 'http://http.docker.internal:3128';
+  const dockerfile = join('/r/images', 'dev-rust', 'Dockerfile');
+  expect(devImageBuildArgs('sbuild-dev-rust:0.2.0', '/r/images', 'rust', url)).toEqual([
+    'build',
+    '--build-arg', `HTTP_PROXY=${url}`,
+    '--build-arg', `HTTPS_PROXY=${url}`,
+    '--build-arg', `http_proxy=${url}`,
+    '--build-arg', `https_proxy=${url}`,
+    '-t', 'sbuild-dev-rust:0.2.0', '-f', dockerfile, '/r/images',
+  ]);
+  expect(devImageBuildArgs('sbuild-dev-go:0.2.0', '/r/images', 'go')).toEqual(['build', '-t', 'sbuild-dev-go:0.2.0', '-f', join('/r/images', 'dev-go', 'Dockerfile'), '/r/images']);
 });

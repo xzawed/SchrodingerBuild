@@ -255,6 +255,7 @@ FROM sbuild-dev-go:0.2.0
 
 | 설정 | 기본값 | 뜻 |
 |---|---|---|
+| `sbuild.containerProxy` | 빈 값 | 개발 이미지 빌드와 개발 컨테이너가 쓸 HTTP(S) 프록시. `http://` 또는 `https://`에 호스트와 포트만 쓴다(끝의 `/` 하나는 허용). 사용자 정보, 경로, 쿼리, 조각이 있으면 "sbuild.containerProxy는 http(s)://호스트:포트 꼴만 쓸 수 있어 프록시 없이 시작합니다"를 띄우고 프록시 없이 시작한다. 값이 있으면 이미지 빌드에 `--build-arg` `HTTP_PROXY`·`HTTPS_PROXY`(대·소문자)를, 컨테이너에 같은 환경 변수와 `NO_PROXY=localhost,127.0.0.1`을 준다. 비밀값이 아니므로 컨테이너 환경 변수에 둔다. 컨테이너 안에서 이름을 풀지 못하는 네트워크(예: VPN DNS)에서 쓴다. Docker Desktop의 프록시는 `http://http.docker.internal:3128`이다. 설정 범위는 `machine` |
 | `sbuild.ignoredMaxBytes` | `1048576` | 보관할 무시 파일의 최대 크기(바이트). 0–104857600. 0이면 보관소를 끈다(되살리기, 갱신, 삭제 모두 하지 않고 기존 보관본은 그대로 둔다). 범위 밖이거나 정수가 아니면 기본값을 쓴다. 설정 범위는 `machine` |
 
 ## 알려진 한계
