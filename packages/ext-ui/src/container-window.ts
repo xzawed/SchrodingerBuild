@@ -342,6 +342,11 @@ export class ContainerWindow {
 
     // 1. Start state at the trust boundary
     if ((await containerRunning(name)) !== true) return this.end('container_gone');
+    // M3-B design 5.9: the attach may have copied the host git config (the e-mail address) before this window ran.
+    // First and awaited, on every attach: the setup below can wait minutes on trust dialogs or reload the window.
+    // `docker exec` from the host, so it needs nothing in the container.
+    const cleanup = await execScript(name, GIT_COPY_CLEANUP_SCRIPT).catch(() => undefined);
+    ctx.log(cleanup === undefined ? 'git config copy cleanup failed' : `git config copy cleanup exited ${cleanup.code}`);
     // From here on, also while the setup below waits on the editor.
     this.startContainerCheck();
     this.watchUntitled();
@@ -358,10 +363,6 @@ export class ContainerWindow {
     // 3. Workspace extension
     if (!(await this.ensureWorkspaceExtension()) || this.ending !== undefined) return;
     void this.ensureLanguageExtension().catch(() => ctx.log('checking the language extension failed'));
-    // M3-B design 5.9: the attach may have copied the host git config; it is rewritten on every attach.
-    void execScript(this.name, GIT_COPY_CLEANUP_SCRIPT)
-      .then((r) => ctx.log(`git config copy cleanup exited ${r.code}`))
-      .catch(() => ctx.log('git config copy cleanup failed'));
 
     // 4. Keys
     if (!(await this.sendInitialKeys()) || this.ending !== undefined) return;

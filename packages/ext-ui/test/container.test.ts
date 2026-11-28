@@ -626,6 +626,7 @@ test('machineSettings stops the container extension copying git config or forwar
   expect(s['dev.containers.enableSSHAgentForwarding']).toBe(false);
 });
 
+// Grok review of PR #103: a host whose git config is ~/.config/git/config gets it copied to the XDG path.
 test('the git copy cleanup is a fixed script that removes only the copied files', () => {
-  expect(GIT_COPY_CLEANUP_SCRIPT).toBe('rm -f /root/.gitconfig /root/.ssh/known_hosts');
+  expect(GIT_COPY_CLEANUP_SCRIPT).toBe('rm -f /root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts');
 });

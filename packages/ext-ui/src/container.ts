@@ -219,7 +219,7 @@ export const SETUP_ALIVE_SCRIPT = `touch ${ALIVE_FILE}`;
  * Fixed `sh -c` script run after every attach: removes what the container extension may still have copied
  * from the host (git config with the e-mail address, SSH known hosts) if the settings above were not honored.
  */
-export const GIT_COPY_CLEANUP_SCRIPT = 'rm -f /root/.gitconfig /root/.ssh/known_hosts';
+export const GIT_COPY_CLEANUP_SCRIPT = 'rm -f /root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts';
 
 // M3-B design 5.8: a proxy for dev image builds and the dev container, where container DNS cannot resolve
 // registries. The value is never a secret: user info, a path, a query and a fragment are all refused.
