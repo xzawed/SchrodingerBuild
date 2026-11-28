@@ -83,7 +83,7 @@ export async function buildCommand(p: { cwd: string; target?: string; outDir: st
     job = new Job(deps, clone.projectId);
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
-    session = await CliSession.login(client, deps.prompter, () => deps.clock.now());
+    session = await CliSession.login(client, deps.prompter, () => deps.clock.now(), job.signal);
   } catch (err) {
     return failure(err, deps);
   }

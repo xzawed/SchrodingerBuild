@@ -51,10 +51,17 @@ export class CliSession {
     this.#tokens = checked(tokens, 'login');
   }
 
-  static async login(client: ServerClient, prompter: Prompter, now: () => number = Date.now): Promise<CliSession> {
+  /**
+   * Asks the three questions and logs in. `signal` is checked after each answer: a job cancelled
+   * meanwhile (its output closed while a question was written) sends no login, so no OTP is spent.
+   */
+  static async login(client: ServerClient, prompter: Prompter, now: () => number = Date.now, signal?: AbortSignal): Promise<CliSession> {
     const email = (await prompter.line('Email: ')).trim();
+    signal?.throwIfAborted();
     const password = await prompter.secret('Password: ');
+    signal?.throwIfAborted();
     const otp = (await prompter.line('OTP code: ')).trim();
+    signal?.throwIfAborted();
     return new CliSession(client, await client.login(email, password, otp), now);
   }
 

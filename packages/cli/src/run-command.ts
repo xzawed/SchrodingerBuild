@@ -100,7 +100,7 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
     job = new Job(deps, header.projectId);
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, header.projectId, job.ids.createdAtSec));
-    session = await CliSession.login(client, deps.prompter, () => deps.clock.now());
+    session = await CliSession.login(client, deps.prompter, () => deps.clock.now(), job.signal);
   } catch (err) {
     return failure(err, deps);
   }

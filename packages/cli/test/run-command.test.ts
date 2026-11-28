@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { PassThrough } from 'node:stream';
 import { deriveArtifactKey } from '@sbuild/crypto';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { EXIT } from '../src/build-command.js';
@@ -257,6 +258,41 @@ describe('sbuild run', () => {
     await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
 
     h.deps.stderr.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+
+    expect(await result).toBe(EXIT.INTERRUPTED);
+    expect(h.docker.calls).toContain('stop sbuild-app');
+    expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-run');
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+
+  test('an output error during the login questions sends no login, so no OTP is spent', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    const lines = ['dev@test.local', '123456'];
+    h.deps.prompter = {
+      // The real prompter writes each question to stderr; here the first one finds the pipe closed.
+      line: async (question) => {
+        if (question === 'Email: ') h.deps.stderr.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+        return lines.shift()!;
+      },
+      secret: async () => 'pw',
+    };
+
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(EXIT.INTERRUPTED);
+
+    expect(h.server.calls).toEqual([]);
+    expect(h.docker.calls).toEqual(['volume ls']);
+  });
+
+  test('stdout and stderr on one pipe that closes (2>&1 | head) still stop the app and clean up', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    // One stream for both, as with 2>&1: the notice about the closed pipe lands in that same pipe.
+    h.deps.stderr = h.deps.stdout;
+    const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
+    await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+
+    (h.deps.stdout as PassThrough).destroy(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
 
     expect(await result).toBe(EXIT.INTERRUPTED);
     expect(h.docker.calls).toContain('stop sbuild-app');
