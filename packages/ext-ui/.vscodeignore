@@ -2,4 +2,5 @@
 !dist/extension.cjs
 !package.json
 !resources/sbuild-workspace.vsix
+!resources/rust-analyzer-linux-x64.vsix
 !resources/images/**

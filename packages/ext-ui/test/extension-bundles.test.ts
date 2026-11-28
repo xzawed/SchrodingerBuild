@@ -1,0 +1,70 @@
+import { expect, test } from 'vitest';
+import { bundleNotice, installDeclined, languageBundle, missingItems, pulledAlong } from '../src/extension-bundles.js';
+
+// M3-B design 5.2 and 5.5.
+
+test("languageBundle lists each editor's extensions", () => {
+  const go = { items: [{ id: 'golang.go', from: 'gallery' }], skipped: [] };
+  expect(languageBundle('go', 'cursor', 'amd64')).toEqual(go);
+  expect(languageBundle('go', 'code', 'amd64')).toEqual(go);
+  const python = {
+    items: [
+      { id: 'detachhead.basedpyright', from: 'gallery' },
+      { id: 'ms-python.debugpy', from: 'gallery' },
+    ],
+    skipped: [],
+  };
+  expect(languageBundle('python', 'cursor', 'amd64')).toEqual(python);
+  expect(languageBundle('python', 'code', 'amd64')).toEqual(python);
+  expect(languageBundle('rust', 'cursor', 'amd64')).toEqual({
+    items: [
+      { id: 'rust-lang.rust-analyzer', from: 'vsix', resource: 'rust-analyzer-linux-x64.vsix' },
+      { id: 'vadimcn.vscode-lldb', from: 'gallery' },
+    ],
+    skipped: [],
+  });
+  expect(languageBundle('rust', 'code', 'amd64')).toEqual({
+    items: [
+      { id: 'rust-lang.rust-analyzer', from: 'gallery' },
+      { id: 'vadimcn.vscode-lldb', from: 'gallery' },
+    ],
+    skipped: [],
+  });
+});
+
+test('Cursor skips the rust-analyzer VSIX on other architectures', () => {
+  for (const arch of ['arm64', undefined]) {
+    expect(languageBundle('rust', 'cursor', arch)).toEqual({ items: [{ id: 'vadimcn.vscode-lldb', from: 'gallery' }], skipped: ['rust-lang.rust-analyzer'] });
+  }
+  // VS Code takes rust-analyzer from the marketplace for any architecture.
+  expect(languageBundle('rust', 'code', 'arm64').skipped).toEqual([]);
+});
+
+test('missingItems uses the extension listing', () => {
+  const items = languageBundle('go', 'cursor', 'amd64').items;
+  expect(missingItems(['extensions.json', 'golang.go-0.58.0'].join('\n'), items)).toEqual([]);
+  expect(missingItems('extensions.json\n', items)).toEqual(items);
+  const rust = languageBundle('rust', 'cursor', 'amd64').items;
+  expect(missingItems('rust-lang.rust-analyzer-0.4.3114-linux-x64\n', rust)).toEqual([{ id: 'vadimcn.vscode-lldb', from: 'gallery' }]);
+});
+
+test('bundleNotice names pulled-along extensions', () => {
+  const cursor = bundleNotice(languageBundle('python', 'cursor', 'amd64').items, 'cursor');
+  for (const id of ['detachhead.basedpyright', 'ms-python.debugpy', 'ms-python.python', 'anysphere.cursorpyright']) expect(cursor).toContain(id);
+  expect(cursor).toContain('신뢰');
+  // VS Code installs through the editor server CLI, which asks nothing.
+  expect(bundleNotice(languageBundle('go', 'code', 'amd64').items, 'code')).not.toContain('신뢰');
+  expect(pulledAlong('ms-python.debugpy', 'cursor')).toEqual(['ms-python.python', 'anysphere.cursorpyright']);
+  expect(pulledAlong('ms-python.debugpy', 'code')).toEqual(['ms-python.python']);
+  expect(pulledAlong('golang.go', 'cursor')).toEqual([]);
+});
+
+test('installDeclined is the cancellation the trust dialog causes, nothing else', () => {
+  const canceled = new Error('Canceled');
+  canceled.name = 'Canceled';
+  expect(installDeclined(canceled)).toBe(true);
+  expect(installDeclined(new Error('Server returned 503'))).toBe(false);
+  expect(installDeclined(Object.assign(new Error('timeout'), { name: 'TimeoutError' }))).toBe(false);
+  expect(installDeclined('Canceled')).toBe(false);
+  expect(installDeclined(undefined)).toBe(false);
+});

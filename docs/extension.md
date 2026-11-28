@@ -338,6 +338,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 - `files.autoSave: "afterDelay"`, `files.autoSaveDelay: 1000`, `workbench.localHistory.enabled: false`: 저장하지 않은 내용과 로컬 기록이 호스트에 평문으로 남지 않게 한다(설계 7장).
 - `go.toolsManagement.checkForUpdates: "off"`, `go.toolsManagement.autoUpdate: false`: 이미지의 gopls를 그대로 쓴다.
 - `basedpyright.importStrategy: "useBundled"`: 기본값은 `ms-python.python`에 인터프리터를 묻고, 그 확장이 없으면 활성화에 실패한다.
+- `python.languageServer: "None"`, `cursorpyright.disableLanguageServices: true`: `ms-python.debugpy`가 함께 설치하는 `ms-python.python`과 (Cursor의) `anysphere.cursorpyright`의 언어 서버를 끈다. Python 언어 서버는 basedpyright 하나만 돈다(아래 "언어 확장과 게시자 신뢰").
 - `terminal.integrated.enablePersistentSessions: false`, `terminal.integrated.persistentSessionReviveProcess: "never"`, `terminal.integrated.shellIntegration.history: 0`: 에디터가 터미널 스크롤백과 명령 기록을 이 PC에 남기지 않게 한다. 켜 두면 출력과 친 명령이 작업 공간·전역 상태 DB에 남았다(M3-B 스파이크 S6).
 
 ## 캐시 볼륨에 남는 것
@@ -345,17 +346,35 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | 볼륨 | 내용 |
 |---|---|
 | `sbuild-<kind>-bin` | 에디터 서버 실행 파일(Cursor 서버 또는 VS Code 서버). 에디터 버전마다 하나 |
-| `sbuild-<kind>-ext` | 컨테이너 쪽 확장 설치본: `sbuild-workspace`, 언어 확장(`golang.go`, `detachhead.basedpyright`, `rust-lang.rust-analyzer`). 이전 버전은 `.obsolete` 표시와 함께 남을 수 있다 |
+| `sbuild-<kind>-ext` | 컨테이너 쪽 확장 설치본: `sbuild-workspace`, 언어별 확장 묶음(아래 "언어 확장과 게시자 신뢰")과 함께 설치된 확장. 이전 버전은 `.obsolete` 표시와 함께 남을 수 있다 |
 | `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>` | `dev.caches`로 고른 받은 의존성(Go 모듈, pip 내려받기·휠, cargo 레지스트리·git 의존성). 비공개 의존성을 받으면 그것도 평문으로 남는다. 컴파일 캐시와 언어 서버 색인은 이름이 없어 둘 수 없다 |
 
 설계 4.2는 소스에서 파생되지 않는 것만 볼륨에 캐시하도록 한다. 두 볼륨의 내용은 에디터 배포판과 확장 배포판에서 온 파일이고, 저장소 내용이나 이름으로 만들어지지 않는다. 에디터 서버의 데이터 폴더(로그, 상태, 설정)는 볼륨이 아니라 `/root` tmpfs에 있다. M8 실측에서 두 볼륨(468 MB, 34 MB)의 토큰·키 검색은 0건이었다.
 
 볼륨은 클론과 프로젝트 사이에서 공유된다. 지워도 다음 연결 때 다시 내려받는다.
 
+## 언어 확장과 게시자 신뢰
+
+컨테이너에 연결할 때마다 이미지 언어의 확장 묶음 가운데 없는 것만 설치한다(M3-B 설계 5.2, 5.5). 판단은 `packages/ext-ui/src/extension-bundles.ts`다.
+
+| 언어 | Cursor | VS Code |
+|---|---|---|
+| Go | `golang.go`(디버거는 이미지의 `dlv`) | 같음 |
+| Python | `detachhead.basedpyright`, `ms-python.debugpy` | 같음 |
+| Rust | rust-analyzer 고정 VSIX(linux-x64), `vadimcn.vscode-lldb`(CodeLLDB) | `rust-lang.rust-analyzer`, `vadimcn.vscode-lldb` |
+
+- **설치 전 안내:** 설치할 확장과 함께 설치되는 확장의 이름, 이 확장들이 평문 코드를 읽는다는 것을 한 번 알린다(`languageBundleNotice`). Cursor에서 `ms-python.debugpy`는 `ms-python.python`과 `anysphere.cursorpyright`를 함께 설치한다. 그 둘의 언어 서버는 컨테이너 편집기 설정으로 끈다(위 "컨테이너 안 편집기 설정").
+- **Cursor의 게시자 신뢰:** Cursor는 아직 신뢰하지 않은 게시자의 확장을 설치할 때 "Do you trust the publisher?"를 묻고, 설치 명령은 그 답을 기다린다. 묻는지는 게시자마다 다르다(Task 5 확인: `detachhead`, `golang`은 물었고 `ms-python`, `vadimcn`은 묻지 않았다). 설치는 배경에서 항목마다 하나씩 하고, 항목마다 최대 10분 기다린다. 편집은 막지 않는다.
+- **거절:** 사용자가 취소하면 설치 명령이 `Canceled` 오류로 끝난다. 그때는 "…를 설치하지 않아 그 언어의 디버그·언어 기능 없이 편집을 계속합니다"를 띄운다(`languageExtensionDeclined`). 다른 실패는 기존 "언어 확장을 설치하지 못했습니다"다.
+- **작업 공간 확장:** `sbuild-workspace` VSIX도 Cursor에서 같은 대화 상자를 기다릴 수 있다. 설치 전에 알리고(`workspaceExtensionNotice`) 최대 5분 기다린다. 핑은 이 확장이 준비된 뒤에야 시작하고, 감시 프로세스는 생존 파일이 없으면 컨테이너 시작부터 290초를 센다. 그래서 기다리는 동안 UI 확장이 30초마다 컨테이너의 생존 파일을 직접 갱신한다(고정 스크립트 `touch /run/sbuild/alive`). 편집기가 죽으면 이 갱신도 멈춘다.
+- **rust-analyzer(Cursor):** 0.4.3115부터 VS Code 엔진 `^1.144`를 요구해 Cursor(3.29.9 = 1.128)의 마켓에서 설치되지 않는다. 그래서 `engines.vscode`가 맞는 마지막 판 0.4.3114의 linux-x64 VSIX를 `sbuild-ui`에 넣는다(`packages/ext-ui/pinned-resources.json`, 크기와 SHA-256으로 고정). 이미지가 amd64가 아니면 설치하지 않고 알린다(`rustAnalyzerUnsupportedArch`). CodeLLDB만 설치한다.
+- **판 고정:** Cursor의 설치 명령은 `id@판`을 받지 못한다(Task 5 확인: 마켓이 503을 돌려준다). 그래서 마켓 확장은 설치할 때의 최신 판이다. rust-analyzer만 VSIX 판으로 고정된다.
+- **VS Code:** 편집기 서버 CLI로 항목마다 설치한다. 이 경로는 신뢰를 묻지 않으므로 안내만 한다.
+
 ## 개발 이미지
 
 - `sbuild-dev-go:<sbuild-ui 버전>`(Go 1.24 + gopls + dlv 1.25.2), `sbuild-dev-python:<sbuild-ui 버전>`(Python 3.12), `sbuild-dev-rust:<sbuild-ui 버전>`(Rust 1.88 + rust-src). 확장에 든 Dockerfile로 처음 쓸 때 PC에서 만든다. 라벨 `io.sbuild.dev-image`가 없으면 쓰지 않는다. 베이스와 도구는 위 "기본 개발 이미지".
-- 언어 확장은 컨테이너에 처음 연결할 때 확장 마켓에서 설치한다. 컨테이너가 확장 마켓에 닿지 못하면 "언어 확장을 설치하지 못했습니다" 경고가 뜨고, 편집과 동기화는 계속된다.
+- 언어 확장은 컨테이너에 처음 연결할 때 설치한다(아래 "언어 확장과 게시자 신뢰"). 컨테이너가 확장 마켓에 닿지 못하면 "언어 확장을 설치하지 못했습니다" 경고가 뜨고, 편집과 동기화는 계속된다.
 - `sbuild-workspace`는 마켓플레이스 확장이 아니다. UI 확장이 들어 있는 VSIX를 컨테이너에 설치한다. Dev Containers의 `imageConfigs/<이미지>.json`은 마켓플레이스 ID를 설치하므로 이 경로를 쓰지 않는다. 그 자동 설치가 되는지는 실측하지 않았다.
 - 오프라인 PC는 연결된 PC에서 `node scripts/pack-dev-images.mjs`로 저장한 이미지를 `docker load`한다. 태그가 있으면 확장은 다시 빌드하지 않는다. 절차는 `docs/operations/offline-mirror.md`.
 - `schrodinger.yml`로 다른 이미지를 쓸 수 있다(위 "바꾼 개발 이미지"). 언어 확장은 컨테이너의 `io.sbuild.lang` 라벨로 고른다.

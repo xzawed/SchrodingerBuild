@@ -18,6 +18,7 @@ jobs:
           node-version: 22
       - run: corepack enable
       - run: corepack pnpm install --frozen-lockfile
+      - run: node --test packages/ext-ui/scripts/pinned.test.mjs
       - run: corepack pnpm --filter sbuild-ui run package
       - run: node scripts/check-ws-version.mjs
       - run: node scripts/check-dev-hooks.mjs

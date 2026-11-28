@@ -1,8 +1,9 @@
-// Copies the workspace extension VSIX and the dev image build contexts into resources/ for vsce.
-// No package dependency on sbuild-workspace: the VSIX is taken from its dist folder.
-import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+// Copies the workspace extension VSIX, the dev image build contexts and the pinned third-party files into
+// resources/ for vsce. No package dependency on sbuild-workspace: the VSIX is taken from its dist folder.
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pinnedBytes } from './pinned.mjs';
 
 const pkg = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const resources = join(pkg, 'resources');
@@ -16,4 +17,9 @@ rmSync(resources, { recursive: true, force: true });
 mkdirSync(join(resources, 'images'), { recursive: true });
 copyFileSync(vsix, join(resources, 'sbuild-workspace.vsix'));
 for (const dir of IMAGE_DIRS) cpSync(join(images, dir), join(resources, 'images', dir), { recursive: true });
-console.log(`copied sbuild-workspace.vsix and images/{${IMAGE_DIRS.join(',')}} to ${resources}`);
+// M3-B design 5.2: rust-analyzer for Cursor, pinned (Cursor's marketplace lags the VS Code engine).
+const pins = JSON.parse(readFileSync(join(pkg, 'pinned-resources.json'), 'utf8'));
+for (const [name, pin] of Object.entries(pins)) {
+  writeFileSync(join(resources, name), await pinnedBytes(name, pin, join(pkg, '.cache')));
+}
+console.log(`copied sbuild-workspace.vsix, images/{${IMAGE_DIRS.join(',')}} and ${Object.keys(pins).join(', ')} to ${resources}`);
