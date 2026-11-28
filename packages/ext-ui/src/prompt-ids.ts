@@ -55,6 +55,7 @@ export const MESSAGE_IDS = [
   'cloneForeignEntries',
   'cloneNotReopened',
   'cloneForeignEntriesAfterCrash',
+  'cloneForeignEntriesAtStart',
   'projectConfigUnreadable',
   'projectConfigUnknownKeys',
   'dockerUnavailable',

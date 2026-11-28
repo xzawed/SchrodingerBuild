@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { parseActiveRecord } from '../src/state-keys.js';
+import { cloneTrustKey, parseActiveRecord, parseCloneTrust } from '../src/state-keys.js';
 
 const RECORD = {
   projectId: '0123abcd-4567-89ab-cdef-0123456789ab',
@@ -34,4 +34,16 @@ test('cloneBaseline round trips; malformed or oversized values read as unknown',
     expect(parseActiveRecord({ ...RECORD, cloneBaseline: bad })).toEqual({ ...RECORD, cloneBaseline: 'unknown' });
   }
   expect(parseActiveRecord(RECORD)).toEqual(RECORD);
+});
+
+// The per-clone trust record (M3-B design 5.12): absent means no history; anything malformed reads as not trusted.
+test('cloneTrust round trips and fails closed', () => {
+  const hex = (c: string) => c.repeat(64);
+  expect(cloneTrustKey('0b1c2d3e-0000-4000-8000-000000000000')).toBe('sbuild.cloneTrust/0b1c2d3e-0000-4000-8000-000000000000');
+  expect(parseCloneTrust(undefined)).toBeUndefined();
+  expect(parseCloneTrust({ baseline: [hex('a')], trusted: true })).toEqual({ baseline: [hex('a')], trusted: true });
+  expect(parseCloneTrust({ baseline: 'unknown', trusted: false })).toEqual({ baseline: 'unknown', trusted: false });
+  for (const bad of [null, 'x', { baseline: [hex('a')] }, { baseline: [hex('a')], trusted: 'yes' }, { baseline: ['short'], trusted: true }]) {
+    expect(parseCloneTrust(bad)).toEqual({ baseline: 'unknown', trusted: false });
+  }
 });

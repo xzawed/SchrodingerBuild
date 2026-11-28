@@ -1,7 +1,7 @@
 import type { ServerClient } from '@sbuild/edit-client';
 import { WS, type SaveDraftsResult, type UntitledDraft } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
-import { scanClone, type CloneScan } from './clone-check.js';
+import { endTrust, scanClone, type CloneScan } from './clone-check.js';
 import { containerGone, removeContainer } from './docker.js';
 import {
   END_CLONE_SCAN_TIMEOUT_MS,
@@ -18,7 +18,7 @@ import {
 import type { UiContext } from './extension.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
 import { BUTTONS } from './prompt-ids.js';
-import { activeKey, installAttemptsKey, noticeKey, type ActiveRecord } from './state-keys.js';
+import { activeKey, cloneTrustKey, installAttemptsKey, noticeKey, type ActiveRecord } from './state-keys.js';
 
 const MAX_CLOSE_ROUNDS = 200;
 
@@ -226,13 +226,18 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
     }
   }
   const decision = reopenDecision({ removed, scan, baseline: record.cloneBaseline ?? 'unknown' });
+  // The clone's lasting record: trusted again only after a clean check or an explicit open (M3-B design 5.12).
+  const trust = (outcome: 'open' | 'accepted' | 'flagged' | 'stay') =>
+    ctx.ext.globalState.update(cloneTrustKey(record.cloneId), endTrust(record.cloneBaseline ?? 'unknown', outcome, scan));
   ctx.log(`clone reopen: ${decision.action}${decision.action === 'ask' ? ` (${decision.count ?? 'unknown'} new)` : ''}`);
   if (decision.action === 'open') {
+    await trust('open');
     await forget();
     await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(record.clonePath), { forceNewWindow: false });
     return;
   }
   if (decision.action === 'stay') {
+    await trust('stay');
     await ctx.prompts.message(
       'cloneNotReopened',
       'warn',
@@ -253,10 +258,12 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
       open,
     );
     if (choice === open) {
+      await trust('accepted');
       await forget();
       await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(record.clonePath), { forceNewWindow: false });
       return;
     }
+    await trust('flagged');
     if (choice === copyPath) await Promise.resolve(vscode.env.clipboard.writeText(record.clonePath)).catch(() => ctx.log('copying the clone path failed'));
   }
   await forget();

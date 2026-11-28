@@ -40,6 +40,25 @@ function parseCloneBaseline(value: unknown): string[] | 'unknown' {
   return 'unknown';
 }
 
+/** M3-B design 5.12: the clone's baseline across sessions, and whether the clone was found clean since it was set. */
+export const cloneTrustKey = (cloneId: string) => `sbuild.cloneTrust/${cloneId}`;
+export interface CloneTrust {
+  baseline: string[] | 'unknown';
+  trusted: boolean;
+}
+
+/** Absent means no history. Anything malformed reads as not trusted, with an unknown baseline (fail closed). */
+export function parseCloneTrust(value: unknown): CloneTrust | undefined {
+  if (value === undefined) return undefined;
+  const untrusted: CloneTrust = { baseline: 'unknown', trusted: false };
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return untrusted;
+  const v = value as { baseline?: unknown; trusted?: unknown };
+  if (typeof v.trusted !== 'boolean') return untrusted;
+  const baseline = parseCloneBaseline(v.baseline);
+  if (baseline === 'unknown' && v.baseline !== 'unknown') return untrusted;
+  return { baseline, trusted: v.trusted };
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function parseActiveRecord(value: unknown): ActiveRecord | undefined {

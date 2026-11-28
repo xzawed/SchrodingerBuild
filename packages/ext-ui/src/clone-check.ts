@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readdir, readlink, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { MAX_CLONE_BASELINE, type CloneTrust } from './state-keys.js';
 
 /** Lowercase RFC 4648 base32 of IV (16 bytes) + at least one name byte: 28 characters or more (`docs/crypto.md`). */
 export const ENCRYPTED_NAME = /^[a-z2-7]{28,255}$/;
@@ -129,6 +130,29 @@ export function startBaseline(
     baseline: previous === 'unknown' ? 'unknown' : [...previous],
     newSincePrevious: scan?.kind === 'ok' ? newForeignCount(previous, scan.foreign) : undefined,
   };
+}
+
+/**
+ * Which stored baseline a new session keeps (the clone's `cloneTrustKey` record). A fresh scan is trusted only when
+ * the clone was found clean at its last end check, or the user opened it anyway, and no container of it was left.
+ * Otherwise the stored baseline stays, so what a crashed or flagged session's container wrote keeps counting as new:
+ * the session record that also holds the baseline is forgotten once that container is gone.
+ */
+export function keptBaseline(stored: CloneTrust | undefined, leftover: { removed: number; gone: boolean }): string[] | 'unknown' | undefined {
+  if (stored === undefined) return undefined;
+  if (stored.trusted && leftover.removed === 0 && leftover.gone) return undefined;
+  return stored.baseline;
+}
+
+/**
+ * The clone's record after the end check. Trusted only after a clean check (`open`) or an explicit open anyway
+ * (`accepted`) with a complete scan, which then becomes the baseline; otherwise this session's baseline stays.
+ */
+export function endTrust(baseline: string[] | 'unknown', outcome: 'open' | 'accepted' | 'flagged' | 'stay', scan: CloneScan | undefined): CloneTrust {
+  if ((outcome === 'open' || outcome === 'accepted') && scan?.kind === 'ok') {
+    return { baseline: scan.foreign.length <= MAX_CLONE_BASELINE ? scan.foreign : 'unknown', trusted: true };
+  }
+  return { baseline, trusted: false };
 }
 
 /** Foreign entries not in the baseline. An unknown baseline (none taken, or too large) counts every one. */

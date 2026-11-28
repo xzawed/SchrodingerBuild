@@ -69,12 +69,15 @@ import {
   detectNoticeKey,
   installAttemptsKey,
   MAX_CLONE_BASELINE,
+  cloneTrustKey,
+  parseCloneTrust,
+  type CloneTrust,
   normalizeClonePath,
   noticeKey,
   parseActiveRecord,
   type ActiveRecord,
 } from './state-keys.js';
-import { newForeignCount, scanClone, startBaseline, type CloneScan } from './clone-check.js';
+import { keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from './clone-check.js';
 import { CLONE_SCAN_START_TIMEOUT_MS } from './end-rules.js';
 import { leftoverVerdict } from './leftover.js';
 import { statusText } from './status.js';
@@ -220,6 +223,15 @@ function warnForeign(ctx: UiContext, count: number | undefined): void {
     ctx,
     'cloneForeignEntriesAfterCrash',
     `지난 편집 세션이 정상적으로 끝나지 않았고, 그 뒤 저장소 폴더에 암호문이 아닌 항목이 ${count === undefined ? '몇 개' : `${count}개`} 새로 생기거나 바뀌어 있습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있으니 확인하세요. 파일 탐색기로 그 폴더 안을 열 때도 조심하세요.`,
+  );
+}
+
+function warnForeignAtStart(ctx: UiContext, count: number): void {
+  ctx.log(`clone at start: ${count} new foreign entries since the last check`);
+  void warn(
+    ctx,
+    'cloneForeignEntriesAtStart',
+    `저장소 폴더에 마지막 확인 뒤 암호문이 아닌 항목이 ${count}개 새로 생기거나 바뀌어 있습니다. 지난 세션의 컨테이너 안에서 돈 코드가 만든 것일 수 있으니 확인하세요. 이 세션이 끝날 때 다시 묻습니다.`,
   );
 }
 
@@ -751,8 +763,9 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       progress.report({ message: '컨테이너 시작' });
       // Again: another window may have started this clone while this one logged in.
       if (await cloneInUse(ctx, name)) return false;
-      // A record still here is a session that never reached the end check: keep its baseline (startBaseline).
-      const previousBaseline = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)))?.cloneBaseline;
+      // The clone's lasting record: a session that never reached its end check, or whose check was dismissed, left it
+      // untrusted, and its baseline is kept (keptBaseline).
+      const stored = parseCloneTrust(ctx.ext.globalState.get(cloneTrustKey(cloneId)));
       const leftover = await removeCloneContainers(cloneId);
       if (leftover.removed > 0 || !leftover.gone) ctx.log(`leftover containers: ${leftover.removed} removed, gone=${leftover.gone}`);
       let base: CloneScan | undefined;
@@ -761,10 +774,13 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       } catch (err) {
         ctx.log(`clone baseline scan failed: ${safeErrorName(err)}`);
       }
-      const start = startBaseline(previousBaseline, base, leftover);
+      const kept = keptBaseline(stored, leftover);
+      const start = startBaseline(kept, base, leftover);
       cloneBaseline = Array.isArray(start.baseline) && start.baseline.length > MAX_CLONE_BASELINE ? 'unknown' : start.baseline;
-      ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}${previousBaseline !== undefined ? ' (kept from an unfinished session)' : ''}`);
-      if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) warnForeign(ctx, start.newSincePrevious);
+      // Untrusted until this session's end check passes: a crash leaves it so for the next start.
+      await ctx.ext.globalState.update(cloneTrustKey(cloneId), { baseline: cloneBaseline, trusted: false } satisfies CloneTrust);
+      ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}${kept !== undefined ? ' (kept)' : ''}`);
+      if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) warnForeignAtStart(ctx, start.newSincePrevious);
       const run = await runContainer(args);
       if (run.code !== 0) {
         ctx.log(

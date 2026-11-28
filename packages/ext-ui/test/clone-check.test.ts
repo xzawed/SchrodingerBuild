@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { encryptName } from '@sbuild/crypto';
-import { ENCRYPTED_NAME, newForeignCount, scanClone, startBaseline, type CloneScan } from '../src/clone-check.js';
+import { ENCRYPTED_NAME, endTrust, keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from '../src/clone-check.js';
 import { BUTTONS } from '../src/prompt-ids.js';
 
 // Only `readdir` is replaced, and only by the test that makes one folder unlistable.
@@ -176,4 +176,28 @@ test('startBaseline does not trust a fresh scan when a leftover container was th
 
 test('the foreign-entries prompt offers no file manager: Explorer can render a planted desktop.ini', () => {
   expect(BUTTONS.cloneForeignEntries).toEqual({ copyPath: '경로 복사', open: '그래도 열기' });
+});
+
+// Cursor Bugbot and Security Review of PR #105: the baseline must outlive the session record, or a crash (the record is
+// forgotten once the container is gone) or a dismissed warning lets the next start absorb what the container wrote.
+test('keptBaseline keeps the stored baseline unless the clone was trusted and no container was left', () => {
+  const trusted = { baseline: [D('a')], trusted: true };
+  const untrusted = { baseline: [D('a')], trusted: false };
+  expect(keptBaseline(undefined, NONE_LEFT)).toBeUndefined();
+  expect(keptBaseline(trusted, NONE_LEFT)).toBeUndefined();
+  expect(keptBaseline(trusted, { removed: 1, gone: true })).toEqual([D('a')]);
+  expect(keptBaseline(trusted, { removed: 0, gone: false })).toEqual([D('a')]);
+  expect(keptBaseline(untrusted, NONE_LEFT)).toEqual([D('a')]);
+  expect(keptBaseline({ baseline: 'unknown', trusted: false }, NONE_LEFT)).toBe('unknown');
+});
+
+test('endTrust trusts the clone only after a clean check or an explicit open with a complete scan', () => {
+  const prev = [D('a')];
+  const now = ok([D('a'), D('b')]);
+  expect(endTrust(prev, 'open', ok([D('a')]))).toEqual({ baseline: [D('a')], trusted: true });
+  expect(endTrust(prev, 'accepted', now)).toEqual({ baseline: [D('a'), D('b')], trusted: true });
+  expect(endTrust(prev, 'accepted', { kind: 'timeout' })).toEqual({ baseline: prev, trusted: false });
+  expect(endTrust(prev, 'accepted', undefined)).toEqual({ baseline: prev, trusted: false });
+  expect(endTrust(prev, 'flagged', now)).toEqual({ baseline: prev, trusted: false });
+  expect(endTrust('unknown', 'stay', undefined)).toEqual({ baseline: 'unknown', trusted: false });
 });
