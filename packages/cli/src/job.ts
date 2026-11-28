@@ -151,6 +151,7 @@ export class Job {
   #volume: string | undefined;
   #stopPings: (() => void) | undefined;
   #interrupts = 0;
+  #stdoutClosed = false;
   #force!: () => void;
 
   constructor(deps: CommandDeps, projectId: string) {
@@ -158,6 +159,9 @@ export class Job {
     this.ids = { job: randomBytes(6).toString('hex'), projectId, createdAtSec: Math.floor(deps.clock.now() / 1000) };
     this.forced = new Promise((r) => (this.#force = r));
     deps.interrupts.on(() => this.#interrupt());
+    // `sbuild run … | head`: once stdout's reader is gone, the output has nowhere to go. Without a
+    // listener the EPIPE would kill the CLI with its containers still up and its session still open.
+    deps.stdout.on('error', () => this.#outputClosed());
   }
 
   get signal(): AbortSignal {
@@ -199,8 +203,9 @@ export class Job {
     });
     child.code.catch(() => undefined);
     if (kind === 'helper') this.#events = new HelperEvents(proc.stdout, child.code);
-    // A build's or an app's output belongs on screen (design 5.10).
-    else proc.stdout.on('data', (d: Buffer) => this.#deps.stdout.write(d));
+    // A build's or an app's output belongs on screen (design 5.10). Still read once stdout is closed,
+    // so the container is never held up by a full pipe.
+    else proc.stdout.on('data', (d: Buffer) => this.#stdoutClosed || this.#deps.stdout.write(d));
     this.#children.set(kind, child);
     return child;
   }
@@ -280,6 +285,15 @@ export class Job {
       await sleep(VOLUME_RM_DELAY_MS);
     }
     this.#deps.stderr.write('볼륨을 지우지 못했습니다. 다음 실행이 정리합니다.\n');
+  }
+
+  /** Stops as one Ctrl+C does, once: a later write error must not count as the second press. */
+  #outputClosed(): void {
+    if (this.#stdoutClosed) return;
+    this.#stdoutClosed = true;
+    if (this.signal.aborted) return;
+    this.#deps.stderr.write('\n출력을 받는 쪽이 닫혀 멈춥니다. 정리하는 중입니다.\n');
+    this.cancel('interrupt');
   }
 
   #interrupt(): void {

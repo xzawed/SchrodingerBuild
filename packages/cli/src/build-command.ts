@@ -81,7 +81,8 @@ export async function buildCommand(p: { cwd: string; target?: string; outDir: st
     const client = deps.client(clone.server);
     ctx = { root: clone.root, projectId: clone.projectId, outDir, guard, helperImage: await deps.helperImage(), client };
     job = new Job(deps, clone.projectId);
-    await sweep(deps.docker, clone.projectId, job.ids.createdAtSec);
+    // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
+    await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
     session = await CliSession.login(client, deps.prompter, () => deps.clock.now());
   } catch (err) {
     return failure(err, deps);

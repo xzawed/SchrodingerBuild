@@ -98,7 +98,8 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
     const volumeBytes = Math.max(64 * MIB, 2 * header.size);
     ctx = { bundlePath, projectId: header.projectId, guard, helperImage: await deps.helperImage(), client, volumeBytes };
     job = new Job(deps, header.projectId);
-    await sweep(deps.docker, header.projectId, job.ids.createdAtSec);
+    // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
+    await job.until(sweep(deps.docker, header.projectId, job.ids.createdAtSec));
     session = await CliSession.login(client, deps.prompter, () => deps.clock.now());
   } catch (err) {
     return failure(err, deps);

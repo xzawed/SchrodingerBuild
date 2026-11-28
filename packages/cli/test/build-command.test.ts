@@ -5,7 +5,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { buildCommand, EXIT } from '../src/build-command.js';
 import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
 import { PromptCancelled } from '../src/session.js';
-import { answers, BUILD_DOCKERFILE, harness, makeClone, RUN_DOCKERFILE } from './command-fixtures.js';
+import { answers, BUILD_DOCKERFILE, countingPrompter, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE } from './command-fixtures.js';
 import type { ContainerContext } from './fake-docker.js';
 import { PROJECT, openBundle, useTempDirs } from './helper-fixtures.js';
 
@@ -194,6 +194,19 @@ describe('sbuild build', () => {
 
     expect(h.err()).not.toContain('예상하지 못한');
     expect(h.server.calls).toEqual([]);
+  });
+
+  test('Ctrl+C before the login questions exits 130 without asking them', async () => {
+    const { h, run } = await setup();
+    const { prompter, asked } = countingPrompter();
+    h.deps.prompter = prompter;
+    interruptAtSweep(h);
+
+    expect(await run()).toBe(EXIT.INTERRUPTED);
+
+    expect(asked()).toBe(0);
+    expect(h.server.calls).toEqual([]);
+    expect(h.docker.calls.filter((c) => c.startsWith('spawn') || c.startsWith('volume create'))).toEqual([]);
   });
 
   test('a volume docker refuses to create is reported and not removed', async () => {

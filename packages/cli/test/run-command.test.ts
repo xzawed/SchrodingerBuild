@@ -7,7 +7,7 @@ import { EXIT } from '../src/build-command.js';
 import { InputReader } from '../src/helper/frame.js';
 import { runCommand } from '../src/run-command.js';
 import { sealTo } from '../src/helper/seal.js';
-import { RUN_DOCKERFILE, SERVER, harness, makeClone } from './command-fixtures.js';
+import { RUN_DOCKERFILE, SERVER, countingPrompter, harness, interruptAtSweep, makeClone } from './command-fixtures.js';
 import { IMAGE_ID, OTHER_PROJECT, OUTPUT_NAME, PROJECT, listFiles, newKeys, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
 
 // Counts every BundleOpener, so a test can tell that the CLI never opened the bundle body itself.
@@ -212,6 +212,38 @@ describe('sbuild run', () => {
     expect(h.docker.calls).toContain('stop sbuild-app');
     expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-run');
     expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+
+  test('a stdout whose reader went away (sbuild run | head) stops the app as Ctrl+C does', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
+    await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+
+    h.deps.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    h.deps.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+
+    expect(await result).toBe(EXIT.INTERRUPTED);
+    expect(h.docker.calls).toContain('stop sbuild-app');
+    expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-run');
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+    // Once, and not as a second Ctrl+C that would skip the cleanup.
+    expect(h.err().match(/출력을 받는 쪽이 닫혀/g)).toHaveLength(1);
+    expect(h.err()).not.toContain('바로 끝냅니다');
+  });
+
+  test('Ctrl+C before the login questions exits 130 without asking them', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    const { prompter, asked } = countingPrompter();
+    h.deps.prompter = prompter;
+    interruptAtSweep(h);
+
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(EXIT.INTERRUPTED);
+
+    expect(asked()).toBe(0);
+    expect(h.server.calls).toEqual([]);
+    expect(h.docker.calls).toEqual(['volume ls']);
   });
 
   test('a data volume onto /app or /work is refused before login', async () => {
