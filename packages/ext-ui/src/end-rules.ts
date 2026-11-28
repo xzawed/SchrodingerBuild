@@ -39,7 +39,7 @@ export function reopenDecision(p: {
   baseline: readonly string[] | 'unknown';
 }): ReopenDecision {
   if (!p.removed) return { action: 'stay' };
-  if (p.scan === undefined || p.scan.kind === 'timeout') return { action: 'ask', count: undefined };
+  if (p.scan === undefined || p.scan.kind !== 'ok') return { action: 'ask', count: undefined };
   const count = newForeignCount(p.baseline, p.scan.foreign);
   return count === 0 ? { action: 'open' } : { action: 'ask', count };
 }

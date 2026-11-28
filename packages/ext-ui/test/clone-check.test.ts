@@ -1,9 +1,17 @@
+import * as fsp from 'node:fs/promises';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { encryptName } from '@sbuild/crypto';
-import { ENCRYPTED_NAME, newForeignCount, revealCommand, scanClone, startBaseline, type CloneScan } from '../src/clone-check.js';
+import { ENCRYPTED_NAME, newForeignCount, scanClone, startBaseline, type CloneScan } from '../src/clone-check.js';
+import { BUTTONS } from '../src/prompt-ids.js';
+
+// Only `readdir` is replaced, and only by the test that makes one folder unlistable.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readdir: vi.fn(actual.readdir) };
+});
 
 // M3-B design 5.12: entries in the host clone that the engine never writes.
 
@@ -123,20 +131,49 @@ test('the digests carry no plaintext name', async () => {
 });
 
 // Security review of Task 8: a leftover container's writes must not be laundered into a fresh baseline.
+const D = (c: string) => c.repeat(64);
+const ok = (list: string[]) => ({ kind: 'ok' as const, foreign: list });
+const NONE_LEFT = { removed: 0, gone: true };
+
 test('startBaseline keeps the previous baseline of a session that did not end through the check', () => {
-  const D = (c: string) => c.repeat(64);
-  const ok = (foreign: string[]) => ({ kind: 'ok' as const, foreign });
-  expect(startBaseline(undefined, ok([D('a')]))).toEqual({ baseline: [D('a')], newSincePrevious: undefined });
-  expect(startBaseline(undefined, { kind: 'timeout' })).toEqual({ baseline: 'unknown', newSincePrevious: undefined });
-  expect(startBaseline(undefined, undefined)).toEqual({ baseline: 'unknown', newSincePrevious: undefined });
-  expect(startBaseline([D('a')], ok([D('a'), D('b')]))).toEqual({ baseline: [D('a')], newSincePrevious: 1 });
-  expect(startBaseline([D('a')], ok([D('a')]))).toEqual({ baseline: [D('a')], newSincePrevious: 0 });
-  expect(startBaseline('unknown', ok([D('a')]))).toEqual({ baseline: 'unknown', newSincePrevious: 1 });
-  expect(startBaseline([D('a')], { kind: 'timeout' })).toEqual({ baseline: [D('a')], newSincePrevious: undefined });
+  expect(startBaseline(undefined, ok([D('a')]), NONE_LEFT)).toEqual({ baseline: [D('a')], newSincePrevious: undefined });
+  expect(startBaseline(undefined, { kind: 'timeout' }, NONE_LEFT)).toEqual({ baseline: 'unknown', newSincePrevious: undefined });
+  expect(startBaseline(undefined, undefined, NONE_LEFT)).toEqual({ baseline: 'unknown', newSincePrevious: undefined });
+  expect(startBaseline([D('a')], ok([D('a'), D('b')]), NONE_LEFT)).toEqual({ baseline: [D('a')], newSincePrevious: 1 });
+  expect(startBaseline([D('a')], ok([D('a')]), NONE_LEFT)).toEqual({ baseline: [D('a')], newSincePrevious: 0 });
+  expect(startBaseline('unknown', ok([D('a')]), NONE_LEFT)).toEqual({ baseline: 'unknown', newSincePrevious: 1 });
+  expect(startBaseline([D('a')], { kind: 'timeout' }, NONE_LEFT)).toEqual({ baseline: [D('a')], newSincePrevious: undefined });
 });
 
-test('revealCommand shows the clone selected in its parent, never the clone contents', () => {
-  expect(revealCommand('win32', 'D:\src\repo')).toEqual(['explorer.exe', ['/select,D:\src\repo']]);
-  expect(revealCommand('darwin', '/Users/u/repo')).toEqual(['open', ['-R', '/Users/u/repo']]);
-  expect(revealCommand('linux', '/home/u/repo')).toEqual(['xdg-open', ['/home/u']]);
+// Grok review of PR #105.
+test('a folder that cannot be listed makes the scan incomplete, not clean', async () => {
+  const root = await clone();
+  const { dir } = await cipherTree(root);
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  vi.mocked(fsp.readdir).mockImplementation(((p: string, o: never) =>
+    String(p).endsWith(dir) ? Promise.reject(Object.assign(new Error('denied'), { code: 'EACCES' })) : actual.readdir(p, o)) as never);
+  try {
+    expect((await scan(root)).kind).toBe('incomplete');
+  } finally {
+    vi.mocked(fsp.readdir).mockImplementation(actual.readdir as never);
+  }
+});
+
+test('a foreign file read that runs past the deadline reports timeout', async () => {
+  const root = await clone();
+  await writeFile(join(root, 'big.bin'), Buffer.alloc(1024 * 1024, 1));
+  // Clock reads: start, the root folder, the entry, then one per chunk read; the second chunk is past the deadline.
+  let calls = 0;
+  const now = () => (calls++ < 4 ? 0 : 10_000);
+  expect((await scanClone(root, { deadlineMs: 1_000, now })).kind).toBe('timeout');
+});
+
+test('startBaseline does not trust a fresh scan when a leftover container was there or may still be', () => {
+  expect(startBaseline(undefined, ok([D('a')]), { removed: 1, gone: true })).toEqual({ baseline: 'unknown', newSincePrevious: undefined });
+  expect(startBaseline(undefined, ok([D('a')]), { removed: 0, gone: false })).toEqual({ baseline: 'unknown', newSincePrevious: undefined });
+  expect(startBaseline([D('a')], ok([D('a'), D('b')]), { removed: 1, gone: false })).toEqual({ baseline: [D('a')], newSincePrevious: 1 });
+});
+
+test('the foreign-entries prompt offers no file manager: Explorer can render a planted desktop.ini', () => {
+  expect(BUTTONS.cloneForeignEntries).toEqual({ copyPath: '경로 복사', open: '그래도 열기' });
 });

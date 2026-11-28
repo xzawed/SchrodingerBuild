@@ -753,14 +753,15 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       if (await cloneInUse(ctx, name)) return false;
       // A record still here is a session that never reached the end check: keep its baseline (startBaseline).
       const previousBaseline = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)))?.cloneBaseline;
-      await removeCloneContainers(cloneId);
+      const leftover = await removeCloneContainers(cloneId);
+      if (leftover.removed > 0 || !leftover.gone) ctx.log(`leftover containers: ${leftover.removed} removed, gone=${leftover.gone}`);
       let base: CloneScan | undefined;
       try {
         base = await scanClone(root, { deadlineMs: CLONE_SCAN_START_TIMEOUT_MS });
       } catch (err) {
         ctx.log(`clone baseline scan failed: ${safeErrorName(err)}`);
       }
-      const start = startBaseline(previousBaseline, base);
+      const start = startBaseline(previousBaseline, base, leftover);
       cloneBaseline = Array.isArray(start.baseline) && start.baseline.length > MAX_CLONE_BASELINE ? 'unknown' : start.baseline;
       ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}${previousBaseline !== undefined ? ' (kept from an unfinished session)' : ''}`);
       if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) warnForeign(ctx, start.newSincePrevious);

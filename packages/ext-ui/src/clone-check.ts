@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readdir, readlink, stat } from 'node:fs/promises';
-import { join, posix } from 'node:path';
+import { join } from 'node:path';
 
 /** Lowercase RFC 4648 base32 of IV (16 bytes) + at least one name byte: 28 characters or more (`docs/crypto.md`). */
 export const ENCRYPTED_NAME = /^[a-z2-7]{28,255}$/;
@@ -19,28 +19,44 @@ const TEMP_PREFIX = '.sbtmp-';
 /** Foreign files larger than this are recorded by size only; the threats here are small text files. */
 const MAX_HASHED_BYTES = 16 * 1024 * 1024;
 
-/** `foreign` is sorted SHA-256 hex, one per foreign entry: never a name, so it can go into the state. */
-export type CloneScan = { kind: 'ok'; foreign: string[] } | { kind: 'timeout' };
+/**
+ * `foreign` is sorted SHA-256 hex, one per foreign entry: never a name, so it can go into the state. `incomplete`:
+ * a folder below the root could not be listed, so what is under it is unknown.
+ */
+export type CloneScan = { kind: 'ok'; foreign: string[] } | { kind: 'timeout' } | { kind: 'incomplete' };
+
+/** Thrown inside a file read when the scan's deadline passes. */
+class PastDeadline extends Error {}
 
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
-function fileHash(path: string): Promise<string> {
+/** The deadline is checked per chunk, so one slow file cannot hold the scan past it. */
+function fileHash(path: string, pastDeadline: () => boolean): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = createHash('sha256');
-    createReadStream(path)
-      .on('data', (chunk) => hash.update(chunk))
+    const stream = createReadStream(path);
+    stream
+      .on('data', (chunk) => {
+        if (pastDeadline()) {
+          stream.destroy();
+          reject(new PastDeadline());
+          return;
+        }
+        hash.update(chunk);
+      })
       .on('error', reject)
       .on('end', () => resolve(hash.digest('hex')));
   });
 }
 
-async function contentHash(path: string, kind: 'file' | 'link' | 'dir' | 'other'): Promise<string> {
+async function contentHash(path: string, kind: 'file' | 'link' | 'dir' | 'other', pastDeadline: () => boolean): Promise<string> {
   try {
     if (kind === 'link') return sha256(await readlink(path));
     if (kind !== 'file') return '';
     const size = (await stat(path)).size;
-    return size > MAX_HASHED_BYTES ? `size:${size}` : await fileHash(path);
-  } catch {
+    return size > MAX_HASHED_BYTES ? `size:${size}` : await fileHash(path, pastDeadline);
+  } catch (err) {
+    if (err instanceof PastDeadline) throw err;
     // Gone or unreadable between the listing and the read: still foreign, recorded without content.
     return 'unreadable';
   }
@@ -48,11 +64,13 @@ async function contentHash(path: string, kind: 'file' | 'link' | 'dir' | 'other'
 
 /**
  * Walks the clone without following links. Every folder is entered, so a change inside a foreign folder that was
- * already there (a host-made `.vscode`) is seen. Throws only when the clone root itself cannot be listed.
+ * already there (a host-made `.vscode`) is seen. A folder below the root that cannot be listed makes the scan
+ * `incomplete`: its contents could hide anything. Throws only when the clone root itself cannot be listed.
  */
 export async function scanClone(root: string, opts: { deadlineMs: number; now?: () => number }): Promise<CloneScan> {
   const now = opts.now ?? Date.now;
   const deadline = now() + opts.deadlineMs;
+  const pastDeadline = () => now() > deadline;
   const found = new Set<string>();
   const stack: Array<{ abs: string; rel: string; foreignDir: boolean }> = [{ abs: root, rel: '', foreignDir: false }];
   while (stack.length > 0) {
@@ -63,7 +81,9 @@ export async function scanClone(root: string, opts: { deadlineMs: number; now?: 
       entries = await readdir(dir.abs, { withFileTypes: true });
     } catch (err) {
       if (dir.rel === '') throw err;
-      continue;
+      // Gone since it was listed: nothing under it to hide. Anything else (no permission) leaves it unknown.
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') continue;
+      return { kind: 'incomplete' };
     }
     for (const entry of entries) {
       if (now() > deadline) return { kind: 'timeout' };
@@ -73,7 +93,16 @@ export async function scanClone(root: string, opts: { deadlineMs: number; now?: 
       const kind = entry.isDirectory() ? 'dir' : entry.isFile() ? 'file' : entry.isSymbolicLink() ? 'link' : 'other';
       const nameOk = ENCRYPTED_NAME.test(entry.name) || (kind === 'file' && entry.name.startsWith(TEMP_PREFIX));
       const foreign = dir.foreignDir || (kind !== 'dir' && kind !== 'file') || !nameOk;
-      if (foreign) found.add(sha256(`${kind}\0${rel}\0${await contentHash(abs, kind)}`));
+      if (foreign) {
+        let content: string;
+        try {
+          content = await contentHash(abs, kind, pastDeadline);
+        } catch (err) {
+          if (err instanceof PastDeadline) return { kind: 'timeout' };
+          throw err;
+        }
+        found.add(sha256(`${kind}\0${rel}\0${content}`));
+      }
       if (kind === 'dir') stack.push({ abs, rel, foreignDir: foreign });
     }
   }
@@ -84,27 +113,22 @@ export async function scanClone(root: string, opts: { deadlineMs: number; now?: 
  * The baseline when editing starts. A previous record still holding a baseline means that session never reached
  * the end check (editor crash): its container may have written into the clone. That baseline is kept, so what the
  * old container wrote stays new, and `newSincePrevious` says how much there is now (undefined when unknown).
+ * Without one, a fresh scan is trusted only when no container of this clone was left and none can be still running
+ * (`leftover`): otherwise the scan may already hold what such a container wrote, and the baseline is unknown.
  */
 export function startBaseline(
   previous: readonly string[] | 'unknown' | undefined,
   scan: CloneScan | undefined,
+  leftover: { removed: number; gone: boolean },
 ): { baseline: string[] | 'unknown'; newSincePrevious: number | undefined } {
-  if (previous === undefined) return { baseline: scan?.kind === 'ok' ? scan.foreign : 'unknown', newSincePrevious: undefined };
+  if (previous === undefined) {
+    const trusted = scan?.kind === 'ok' && leftover.removed === 0 && leftover.gone;
+    return { baseline: trusted ? scan.foreign : 'unknown', newSincePrevious: undefined };
+  }
   return {
     baseline: previous === 'unknown' ? 'unknown' : [...previous],
     newSincePrevious: scan?.kind === 'ok' ? newForeignCount(previous, scan.foreign) : undefined,
   };
-}
-
-/**
- * The host file manager showing the clone selected in its parent folder. Opening the clone itself would let the
- * shell render files the container may have planted (shortcuts, `.scf`, `desktop.ini`), which can reach remote
- * servers (NTLM) or run shell handlers.
- */
-export function revealCommand(platform: string, path: string): [string, string[]] {
-  if (platform === 'win32') return ['explorer.exe', [`/select,${path}`]];
-  if (platform === 'darwin') return ['open', ['-R', path]];
-  return ['xdg-open', [posix.dirname(path)]];
 }
 
 /** Foreign entries not in the baseline. An unknown baseline (none taken, or too large) counts every one. */

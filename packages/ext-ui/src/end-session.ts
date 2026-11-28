@@ -1,8 +1,7 @@
 import type { ServerClient } from '@sbuild/edit-client';
 import { WS, type SaveDraftsResult, type UntitledDraft } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
-import { execFile } from 'node:child_process';
-import { revealCommand, scanClone, type CloneScan } from './clone-check.js';
+import { scanClone, type CloneScan } from './clone-check.js';
 import { containerGone, removeContainer } from './docker.js';
 import {
   END_CLONE_SCAN_TIMEOUT_MS,
@@ -209,10 +208,11 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   // M3-B design 5.12: only a container confirmed gone can no longer write into the clone.
   if (removed) removed = (await containerGone(name).catch(() => undefined)) === true;
 
-  // 7. State
+  // 7. State. The record, with the clone baseline, stays until a window is about to open: if the editor dies during
+  // the scan or the prompt below, the next start still compares against it (M3-B design 5.12).
   await ctx.ext.globalState.update(noticeKey(record.clonePath), reason);
-  await ctx.ext.globalState.update(activeKey(name), undefined);
   await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
+  const forget = () => ctx.ext.globalState.update(activeKey(name), undefined);
 
   // 8. Back to the ciphertext view; the local window shows the notice (9). M3-B design 5.12: only a clone with
   // no new foreign entries reopens, and only after the container is confirmed gone.
@@ -228,6 +228,7 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   const decision = reopenDecision({ removed, scan, baseline: record.cloneBaseline ?? 'unknown' });
   ctx.log(`clone reopen: ${decision.action}${decision.action === 'ask' ? ` (${decision.count ?? 'unknown'} new)` : ''}`);
   if (decision.action === 'open') {
+    await forget();
     await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(record.clonePath), { forceNewWindow: false });
     return;
   }
@@ -239,22 +240,26 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
       { modal: true },
     );
   } else {
-    const { reveal, open } = BUTTONS.cloneForeignEntries;
+    // No file manager: Explorer showing the clone, or even its parent, can render a planted desktop.ini (the
+    // container can mark the clone folder read-only through the bind mount), which reaches remote servers (NTLM).
+    const { copyPath, open } = BUTTONS.cloneForeignEntries;
     const count = decision.count === undefined ? '몇 개' : `${decision.count}개`;
     const choice = await ctx.prompts.message(
       'cloneForeignEntries',
       'warn',
-      `SchrodingerBuild: 편집 중에 저장소 폴더에 암호문이 아닌 항목이 ${count} 새로 생기거나 바뀌었습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있습니다. 확인하기 전에는 이 폴더를 편집기로 열지 마세요. 파일 탐색기로 그 폴더 안을 열 때도 조심하세요(바로가기·desktop.ini 같은 파일은 원격 서버에 연결할 수 있습니다).`,
+      `SchrodingerBuild: 편집 중에 저장소 폴더에 암호문이 아닌 항목이 ${count} 새로 생기거나 바뀌었습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있습니다. 확인하기 전에는 이 폴더를 편집기로 열지 마세요. 파일 탐색기로 이 폴더나 이 폴더가 든 폴더를 열지 말고(바로가기·desktop.ini 같은 파일은 원격 서버에 연결할 수 있습니다), 경로를 복사해 명령줄에서 확인하세요.`,
       { modal: true },
-      reveal,
+      copyPath,
       open,
     );
     if (choice === open) {
+      await forget();
       await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(record.clonePath), { forceNewWindow: false });
       return;
     }
-    if (choice === reveal) revealOnHost(ctx, record.clonePath);
+    if (choice === copyPath) await Promise.resolve(vscode.env.clipboard.writeText(record.clonePath)).catch(() => ctx.log('copying the clone path failed'));
   }
+  await forget();
   // Never stay in a remote window whose container is gone, and never fall through to opening the clone.
   try {
     await vscode.commands.executeCommand('vscode.newWindow', { reuseWindow: true, remoteAuthority: null });
@@ -263,11 +268,3 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   }
 }
 
-/** The clone selected in its parent folder (`revealCommand`); the UI extension runs on the host. The path is never logged. */
-function revealOnHost(ctx: UiContext, path: string): void {
-  const [cmd, args] = revealCommand(process.platform, path);
-  execFile(cmd, args, { windowsHide: true }, (err) => {
-    // explorer.exe exits 1 even when it opened the folder.
-    if (err !== null && process.platform !== 'win32') ctx.log(`revealing the clone failed: ${safeErrorName(err)}`);
-  });
-}
