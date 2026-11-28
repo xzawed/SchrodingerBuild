@@ -1,7 +1,7 @@
 import { PassThrough } from 'node:stream';
 import { ServerClient, type EndReason, type MonitorClock } from '@sbuild/edit-client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { CLI_END_CLASSIFIER, CliSession, monitorSession, terminalPrompter, type Prompter } from '../src/session.js';
+import { CLI_END_CLASSIFIER, CliSession, monitorSession, PromptCancelled, terminalPrompter, type Prompter } from '../src/session.js';
 import { SESSION_CHECK_MS, UNREACHABLE_MS } from '../src/timing.js';
 
 const T0 = Date.parse('2026-11-28T12:00:00.000Z');
@@ -302,5 +302,76 @@ describe('terminalPrompter', () => {
     expect(shown).toContain('Password: ');
     expect(shown).not.toContain('pass word');
     await expect(prompter.line('More: ')).rejects.toThrow();
+  });
+
+  test('aborting a TTY question or secret puts the terminal back and an already-aborted one never takes it', async () => {
+    const tty = () => {
+      const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: vi.fn() });
+      input.setRawMode.mockImplementation((mode: boolean) => {
+        input.isRaw = mode;
+        return input;
+      });
+      return input;
+    };
+    const email = tty();
+    const prompter = terminalPrompter(email as unknown as NodeJS.ReadStream, new PassThrough() as unknown as NodeJS.WriteStream);
+    const emailAbort = new AbortController();
+    const emailQuestion = prompter.line('Email: ', emailAbort.signal);
+    expect(email.isRaw).toBe(true);
+    emailAbort.abort(new PromptCancelled());
+    await expect(emailQuestion).rejects.toBeInstanceOf(PromptCancelled);
+    expect(email.setRawMode.mock.calls).toEqual([[true], [false]]);
+    expect(email.isRaw).toBe(false);
+
+    const secretInput = tty();
+    const secrets = terminalPrompter(secretInput as unknown as NodeJS.ReadStream, new PassThrough() as unknown as NodeJS.WriteStream);
+    const secretAbort = new AbortController();
+    const secretQuestion = secrets.secret('Password: ', secretAbort.signal);
+    expect(secretInput.isRaw).toBe(true);
+    secretAbort.abort(new PromptCancelled());
+    await expect(secretQuestion).rejects.toBeInstanceOf(PromptCancelled);
+    expect(secretInput.isRaw).toBe(false);
+
+    const idle = tty();
+    const idlePrompter = terminalPrompter(idle as unknown as NodeJS.ReadStream, new PassThrough() as unknown as NodeJS.WriteStream);
+    await expect(idlePrompter.line('Email: ', AbortSignal.abort(new PromptCancelled()))).rejects.toBeInstanceOf(PromptCancelled);
+    await expect(idlePrompter.secret('Password: ', AbortSignal.abort(new PromptCancelled()))).rejects.toBeInstanceOf(PromptCancelled);
+    expect(idle.setRawMode).not.toHaveBeenCalled();
+  });
+
+  test('aborting a piped question rejects it and pauses stdin', async () => {
+    const input = new PassThrough();
+    const prompter = terminalPrompter(input as unknown as NodeJS.ReadStream, new PassThrough() as unknown as NodeJS.WriteStream);
+    const ac = new AbortController();
+    const pending = prompter.line('Email: ', ac.signal);
+    expect(input.isPaused()).toBe(false);
+    ac.abort(new PromptCancelled());
+    await expect(pending).rejects.toBeInstanceOf(PromptCancelled);
+    expect(input.isPaused()).toBe(true);
+  });
+
+  test('login aborted during the email question restores raw mode and does not call the server', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: vi.fn() });
+    input.setRawMode.mockImplementation((mode: boolean) => {
+      input.isRaw = mode;
+      return input;
+    });
+    const output = new PassThrough();
+    const prompter = terminalPrompter(input as unknown as NodeJS.ReadStream, output as unknown as NodeJS.WriteStream);
+    const calls: string[] = [];
+    const client = new ServerClient('https://sbuild.example.test', {
+      fetch: async (url) => {
+        calls.push(String(url));
+        return new Response(null, { status: 500 });
+      },
+      client: 'cli',
+    });
+    const ac = new AbortController();
+    const pending = CliSession.login(client, prompter, () => T0, ac.signal);
+    expect(input.isRaw).toBe(true);
+    ac.abort(new PromptCancelled());
+    await expect(pending).rejects.toBeInstanceOf(PromptCancelled);
+    expect(input.isRaw).toBe(false);
+    expect(calls).toEqual([]);
   });
 });
