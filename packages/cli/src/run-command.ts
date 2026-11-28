@@ -3,7 +3,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { BUNDLE_HEADER_LENGTH, parseBundleHeader } from '@sbuild/crypto';
 import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { UsageError } from './args.js';
-import { assertBinds, failure, redeemedKeys } from './build-command.js';
+import { assertBinds, failure, loginForJob, redeemedKeys } from './build-command.js';
 import { sweep } from './cleanup.js';
 import { appRunArgs, DEFAULT_PORT_BIND, helperRunArgs, type GuardMount } from './docker-args.js';
 import { encodeFrame, isBundleName, isRunManifest, type RunManifest } from './helper/frame.js';
@@ -100,7 +100,7 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
     job = new Job(deps, header.projectId);
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, header.projectId, job.ids.createdAtSec));
-    session = await CliSession.login(client, deps.prompter, () => deps.clock.now(), job.signal);
+    session = await loginForJob(client, deps, job);
   } catch (err) {
     return failure(err, deps);
   }

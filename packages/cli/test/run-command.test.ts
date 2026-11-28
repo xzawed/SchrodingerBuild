@@ -300,6 +300,20 @@ describe('sbuild run', () => {
     expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
   });
 
+  test('Ctrl+C at a login question on a piped stdin exits 130 at once', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    let asked = false;
+    h.deps.prompter = { line: () => ((asked = true), new Promise<string>(() => {})), secret: () => new Promise<string>(() => {}) };
+    const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
+    await vi.waitFor(() => expect(asked).toBe(true));
+
+    h.interrupt();
+
+    expect(await result).toBe(EXIT.INTERRUPTED);
+    expect(h.server.calls).toEqual([]);
+  });
+
   test('Ctrl+C before the login questions exits 130 without asking them', async () => {
     const { root, keys } = await makeClone(tempDir);
     const h = await harness(keys, tempDir);

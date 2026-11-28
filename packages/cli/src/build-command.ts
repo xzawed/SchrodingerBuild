@@ -51,6 +51,17 @@ export async function assertBinds(dirs: string[], guard: GuardMount): Promise<vo
   if (guard.kind === 'bind') await assertBindSource(guard.source, 'file');
 }
 
+/**
+ * The login of a job. The first Ctrl+C ends a question (`CliSession.login` races each against the
+ * job's signal) but lets a request in flight finish, so the session it made is logged out again. The
+ * second ends the request too: a session the server may have made then stays until it expires.
+ */
+export function loginForJob(client: ServerClient, deps: CommandDeps, job: Job): Promise<CliSession> {
+  const loggingIn = CliSession.login(client, deps.prompter, () => deps.clock.now(), job.signal);
+  loggingIn.catch(() => undefined);
+  return Promise.race([loggingIn, job.forced.then(() => Promise.reject(new Cancelled('interrupt')))]);
+}
+
 /** Exit code of an error: a command line or a target name the user can fix is a usage error. */
 export function failure(err: unknown, deps: CommandDeps): number {
   if (err instanceof Cancelled) return err.why === 'interrupt' ? EXIT.INTERRUPTED : EXIT.SESSION_ENDED;
@@ -83,7 +94,7 @@ export async function buildCommand(p: { cwd: string; target?: string; outDir: st
     job = new Job(deps, clone.projectId);
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
-    session = await CliSession.login(client, deps.prompter, () => deps.clock.now(), job.signal);
+    session = await loginForJob(client, deps, job);
   } catch (err) {
     return failure(err, deps);
   }

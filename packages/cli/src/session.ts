@@ -10,6 +10,7 @@ import {
   type ServerClient,
   type SessionStatus,
 } from '@sbuild/edit-client';
+import { until } from './job.js';
 import { SESSION_CHECK_MS, UNREACHABLE_MS } from './timing.js';
 
 export interface Prompter {
@@ -52,15 +53,20 @@ export class CliSession {
   }
 
   /**
-   * Asks the three questions and logs in. `signal` is checked after each answer: a job cancelled
-   * meanwhile (its output closed while a question was written) sends no login, so no OTP is spent.
+   * Asks the three questions and logs in. Each question ends as soon as `signal` aborts (Ctrl+C, or
+   * the job's output closed): readline catches Ctrl+C only on a terminal, and with a piped stdin the
+   * question would wait for a line that never comes. A cancelled job sends no login, so no OTP is
+   * spent. The request itself is not cut short here, so a session the server made can be logged out.
    */
   static async login(client: ServerClient, prompter: Prompter, now: () => number = Date.now, signal?: AbortSignal): Promise<CliSession> {
-    const email = (await prompter.line('Email: ')).trim();
-    signal?.throwIfAborted();
-    const password = await prompter.secret('Password: ');
-    signal?.throwIfAborted();
-    const otp = (await prompter.line('OTP code: ')).trim();
+    const ask = <T>(question: Promise<T>): Promise<T> => {
+      if (signal === undefined) return question;
+      question.catch(() => undefined);
+      return until(question, signal);
+    };
+    const email = (await ask(prompter.line('Email: '))).trim();
+    const password = await ask(prompter.secret('Password: '));
+    const otp = (await ask(prompter.line('OTP code: '))).trim();
     signal?.throwIfAborted();
     return new CliSession(client, await client.login(email, password, otp), now);
   }

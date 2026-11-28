@@ -218,6 +218,44 @@ describe('sbuild build', () => {
     expect(h.docker.calls.filter((c) => c.startsWith('spawn') || c.startsWith('volume create'))).toEqual([]);
   });
 
+  test('Ctrl+C at a login question on a piped stdin (no readline Ctrl+C) exits 130 at once', async () => {
+    const { h, run } = await setup();
+    let asked = false;
+    h.deps.prompter = {
+      // A pipe that never sends a line: only the process-level SIGINT can end the question.
+      line: () => ((asked = true), new Promise<string>(() => {})),
+      secret: () => new Promise<string>(() => {}),
+    };
+    const result = run();
+    await vi.waitFor(() => expect(asked).toBe(true));
+
+    h.interrupt();
+
+    expect(await result).toBe(EXIT.INTERRUPTED);
+    expect(h.server.calls).toEqual([]);
+  });
+
+  test('a second Ctrl+C while the login request hangs exits at once; the first lets it finish', async () => {
+    const { h, run } = await setup();
+    const client = h.deps.client;
+    let requested = false;
+    h.deps.client = (server) => {
+      const c = client(server);
+      c.login = () => ((requested = true), new Promise<never>(() => {}));
+      return c;
+    };
+    let settled = false;
+    const result = run().finally(() => (settled = true));
+    await vi.waitFor(() => expect(requested).toBe(true));
+
+    h.interrupt();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(settled).toBe(false);
+    h.interrupt();
+
+    expect(await result).toBe(EXIT.INTERRUPTED);
+  });
+
   test('a volume docker refuses to create is reported and not removed', async () => {
     const { h, run } = await setup();
     h.docker.volumeCreateFails = true;
