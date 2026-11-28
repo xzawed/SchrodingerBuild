@@ -20,6 +20,7 @@ import {
   containersExtensionId,
   customImageVerdict,
   dockerRunFailureLog,
+  dotGitAliases,
   dotGitKind,
   editorKind,
   hostDataDirs,
@@ -747,6 +748,9 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
         }
       }
       if (caches.length > 0) ctx.log(`dev caches: ${caches.length}`);
+      // D6 on a case-insensitive host: the other names of .git get the same read-only mount (fixed names, no plaintext).
+      const gitAliases = await dotGitAliases(root);
+      ctx.log(`.git aliases mounted read-only: ${gitAliases.length}`);
       const args = runArgs({
         name,
         image: runImage,
@@ -760,6 +764,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
         workspaceBytes: projectConfig?.dev?.memoryBytes,
         caches,
         proxy,
+        dotGitAliases: gitAliases,
       });
       progress.report({ message: '컨테이너 시작' });
       // Again: another window may have started this clone while this one logged in.

@@ -15,8 +15,10 @@ import * as vscode from 'vscode';
 import {
   containerCheckVerdict,
   containerNameFromAuthority,
-  GIT_COPY_CLEANUP_SCRIPT,
+  HOST_FORWARD_CLEANUP_SCRIPT,
+  HOST_FORWARD_RECLEAN_MS,
   SETUP_ALIVE_SCRIPT,
+  hostForwardCleanupCount,
   ignoredMaxBytesSetting,
   localPortHostVerdict,
   listExtensionsScript,
@@ -345,16 +347,30 @@ export class ContainerWindow {
     );
   }
 
+  /** Removes what the container extension forwarded or copied from the host; logs only the count (M3-B 5.9). */
+  private async cleanHostForwarding(when: string): Promise<void> {
+    const r = await execScript(this.name, HOST_FORWARD_CLEANUP_SCRIPT).catch(() => undefined);
+    const removed = r !== undefined && r.code === 0 ? hostForwardCleanupCount(r.stdout) : undefined;
+    this.ctx.log(removed === undefined ? `host forwarding cleanup (${when}) failed` : `host forwarding cleanup (${when}): removed ${removed}`);
+  }
+
   private async run(): Promise<void> {
     const { ctx, name, record } = this;
 
     // 1. Start state at the trust boundary
     if ((await containerRunning(name)) !== true) return this.end('container_gone');
-    // M3-B design 5.9: the attach may have copied the host git config (the e-mail address) before this window ran.
-    // First and awaited, on every attach: the setup below can wait minutes on trust dialogs or reload the window.
+    // M3-B design 5.9: the attach may have copied the host git config (the e-mail address) and forwarded host agents
+    // before this window ran. First and awaited, on every attach: the setup below can wait minutes on trust dialogs or
+    // reload the window. Again shortly after, since an extension can set its forwarding up late (final review).
     // `docker exec` from the host, so it needs nothing in the container.
-    const cleanup = await execScript(name, GIT_COPY_CLEANUP_SCRIPT).catch(() => undefined);
-    ctx.log(cleanup === undefined ? 'git config copy cleanup failed' : `git config copy cleanup exited ${cleanup.code}`);
+    await this.cleanHostForwarding('attach');
+    for (const ms of HOST_FORWARD_RECLEAN_MS) {
+      this.timers.push(
+        setTimeout(() => {
+          if (this.ending === undefined) void this.cleanHostForwarding(`+${ms / 1000}s`);
+        }, ms),
+      );
+    }
     // M3-B design 5.10: a setting changed while the window was closed, or during the session, ends it.
     if (this.portHostExposed()) return this.end('port_exposed');
     this.portHostWatch = vscode.workspace.onDidChangeConfiguration((e) => {

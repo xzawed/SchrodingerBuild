@@ -4,6 +4,7 @@ import {
   END_CLEANUP_BUDGET_MS,
   END_CLONE_SCAN_TIMEOUT_MS,
   reopenDecision,
+  dropsSessionRecord,
   END_CLOSE_TIMEOUT_MS,
   END_DRAFTS_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
@@ -99,6 +100,14 @@ describe('reopenDecision', () => {
     expect(reopenDecision({ removed: true, scan: ok([D('a'), D('b'), D('c')]), baseline: [D('a')] })).toEqual({ action: 'ask', count: 2 });
     expect(reopenDecision({ removed: true, scan: ok([]), baseline: 'unknown' })).toEqual({ action: 'open' });
     expect(reopenDecision({ removed: true, scan: ok([D('a')]), baseline: 'unknown' })).toEqual({ action: 'ask', count: 1 });
+  });
+
+  // Final review: the 'stay' path dropped the session record, so opening the clone later ran no check at all.
+  it('only an unconfirmed removal keeps the session record, so the window that opens the clone checks it', () => {
+    expect(dropsSessionRecord({ action: 'stay' })).toBe(false);
+    expect(dropsSessionRecord({ action: 'open' })).toBe(true);
+    expect(dropsSessionRecord({ action: 'ask', count: 1 })).toBe(true);
+    expect(dropsSessionRecord({ action: 'ask', count: undefined })).toBe(true);
   });
 
   it('the clone scan is outside the cleanup budget', () => {
