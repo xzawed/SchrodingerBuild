@@ -99,6 +99,9 @@ class Queue {
   #pieces: Buffer[] = [];
   length = 0;
 
+  /** `wipe`: the queue holds plaintext, so every copy it drops is zeroed first. */
+  constructor(readonly wipe: boolean) {}
+
   push(data: Uint8Array): void {
     if (data.length === 0) return;
     this.#pieces.push(Buffer.from(data)); // a copy: the caller may reuse its buffer
@@ -106,15 +109,18 @@ class Queue {
   }
 
   take(n: number): Buffer {
-    const all = this.#pieces.length === 1 ? this.#pieces[0]! : Buffer.concat(this.#pieces, this.length);
+    const pieces = this.#pieces;
+    const all = pieces.length === 1 ? pieces[0]! : Buffer.concat(pieces, this.length);
+    // The joined copy holds the bytes now; the pieces would otherwise wait for the GC with them.
+    if (this.wipe && pieces.length > 1) for (const piece of pieces) piece.fill(0);
     const rest = all.subarray(n);
     this.#pieces = rest.length > 0 ? [rest] : [];
     this.length = rest.length;
     return all.subarray(0, n);
   }
 
-  clear(wipe: boolean): void {
-    if (wipe) for (const piece of this.#pieces) piece.fill(0);
+  clear(): void {
+    if (this.wipe) for (const piece of this.#pieces) piece.fill(0);
     this.#pieces = [];
     this.length = 0;
   }
@@ -127,7 +133,7 @@ class Queue {
 export class BundleSealer {
   readonly header: Buffer;
   #key: Buffer | undefined;
-  readonly #queue = new Queue();
+  readonly #queue = new Queue(true);
   #index = 0;
   #sawPlaintext = false;
 
@@ -178,7 +184,7 @@ export class BundleSealer {
   #finish(): void {
     if (this.#key !== undefined) zeroize(this.#key);
     this.#key = undefined;
-    this.#queue.clear(true);
+    this.#queue.clear();
   }
 }
 
@@ -192,7 +198,8 @@ export class BundleOpener {
   #headerBytes: Buffer | undefined;
   #header: BundleHeader | undefined;
   #key: Buffer | undefined;
-  readonly #queue = new Queue();
+  // Ciphertext: nothing to wipe.
+  readonly #queue = new Queue(false);
   #index = 0;
   #finished = false;
 
@@ -267,6 +274,6 @@ export class BundleOpener {
     this.#finished = true;
     if (this.#key !== undefined) zeroize(this.#key);
     this.#key = undefined;
-    this.#queue.clear(false);
+    this.#queue.clear();
   }
 }

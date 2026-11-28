@@ -234,6 +234,23 @@ test('the bundle key is zeroized after final(), after end() and on every failure
   expect(zeroized.some((b) => b.equals(key))).toBe(false);
 });
 
+test('the sealer zeroes the plaintext pieces it joins into a chunk, not only the chunk', () => {
+  // The queue joins its pieces with a total length; the cipher's own joins pass none.
+  const concat = vi.spyOn(Buffer, 'concat');
+  try {
+    const s = new BundleSealer({ artifactKey: generateKey(), header: headerFor() });
+    s.update(Buffer.alloc(CHUNK, 1));
+    s.update(Buffer.alloc(10, 2));
+    const joined = concat.mock.calls.filter((call) => call[1] !== undefined).flatMap((call) => [...call[0]]);
+    s.final();
+
+    expect(joined).toHaveLength(2);
+    for (const piece of joined) expect(Buffer.from(piece).every((b) => b === 0)).toBe(true);
+  } finally {
+    concat.mockRestore();
+  }
+});
+
 test('a sealer and an opener refuse to be used after they finish', () => {
   const key = generateKey();
   const s = new BundleSealer({ artifactKey: key, header: headerFor() });
