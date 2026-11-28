@@ -1,0 +1,266 @@
+import { createHash } from 'node:crypto';
+import { describe, expect, test } from 'vitest';
+import {
+  appRunArgs,
+  buildRunArgs,
+  cacheVolumeName,
+  DEFAULT_PORT_BIND,
+  envImageBuildArgs,
+  helperRunArgs,
+  tmpfsVolumeCreateArgs,
+  type GuardMount,
+  type JobIds,
+} from '../src/docker-args.js';
+import { GUARD_DEADLINE_S, GUARD_GRACE_S } from '../src/timing.js';
+
+const ids: JobIds = { job: '0123456789ab', projectId: '0f6a1c2e-1111-4222-8333-444455556666', createdAtSec: 1_795_000_000 };
+const guard: GuardMount = { kind: 'bind', source: 'C:\\Users\\dev\\sbuild\\dist\\guard\\sbuild-guard-linux-amd64' };
+const HELPER_IMAGE = 'sbuild-helper:0.1.0-abcdef012345';
+const BUILD_IMAGE = 'sbuild-env-0f6a1c2e:aaaaaaaaaaaa';
+const APP_IMAGE = 'sbuild-env-0f6a1c2e:bbbbbbbbbbbb';
+
+/** The value after each occurrence of `flag`. */
+const values = (args: string[], flag: string) => args.flatMap((a, i) => (a === flag ? [args[i + 1]!] : []));
+
+function helper(mode: 'build' | 'unseal', extra: Partial<Parameters<typeof helperRunArgs>[0]> = {}) {
+  return helperRunArgs(
+    mode === 'build'
+      ? { ids, mode, image: HELPER_IMAGE, volume: 'sbuild-build-0123456789ab', cipherDir: 'D:\\clone', sealedDir: 'D:\\clone-sbuild-out', ...extra }
+      : { ids, mode, image: HELPER_IMAGE, volume: 'sbuild-run-0123456789ab', bundleDir: 'D:\\out', ...extra },
+  );
+}
+
+function build(extra: Partial<Parameters<typeof buildRunArgs>[0]> = {}) {
+  return buildRunArgs({
+    ids,
+    image: BUILD_IMAGE,
+    volume: 'sbuild-build-0123456789ab',
+    workdir: '/work/src/services/api',
+    caches: [{ volume: cacheVolumeName(ids.projectId, '/cache/cargo'), path: '/cache/cargo' }],
+    writable: ['/var/cache/x'],
+    network: true,
+    guard,
+    command: ['cargo', 'build', '--release'],
+    ...extra,
+  });
+}
+
+function app(extra: Partial<Parameters<typeof appRunArgs>[0]> = {}) {
+  return appRunArgs({
+    ids,
+    image: APP_IMAGE,
+    volume: 'sbuild-run-0123456789ab',
+    ports: [{ host: 8080, container: 8080, bind: DEFAULT_PORT_BIND }],
+    env: { RUST_LOG: 'info' },
+    writable: ['/data'],
+    networks: [],
+    dataVolumes: [],
+    guard,
+    command: ['./target/release/api'],
+    ...extra,
+  });
+}
+
+describe('docker arguments', () => {
+  test('every kind carries the fixed flags of design 5.8', () => {
+    for (const args of [helper('build'), helper('unseal'), build(), app()]) {
+      expect(args[0]).toBe('run');
+      for (const flag of ['--rm', '-i', '--read-only']) expect(args).toContain(flag);
+      expect(values(args, '--security-opt')).toEqual(['no-new-privileges']);
+      expect(values(args, '--log-driver')).toEqual(['none']);
+      expect(values(args, '--cap-drop')).toEqual(['ALL']);
+    }
+    for (const args of [helper('build'), helper('unseal')]) {
+      expect(values(args, '--tmpfs')).toEqual(['/tmp']);
+      expect(args).not.toContain('--init');
+      expect(args).not.toContain('--entrypoint');
+      expect(args.at(-1)).toBe(HELPER_IMAGE);
+    }
+    // Docker mounts a tmpfs noexec unless told otherwise; builds run tools from /tmp and /root.
+    expect(values(build(), '--tmpfs')).toEqual(['/tmp:exec', '/root:exec', '/var/cache/x:exec']);
+    expect(values(app(), '--tmpfs')).toEqual(['/tmp:exec', '/root:exec', '/data:exec']);
+    for (const args of [build(), app()]) expect(args).toContain('--init');
+  });
+
+  test('no docker option outside the design set appears, so nothing widens the container', () => {
+    const allowed = new Set([
+      '--rm', '-i', '--read-only', '--security-opt', '--log-driver', '--cap-drop', '--cap-add', '--network', '--tmpfs',
+      '--name', '--label', '--mount', '--init', '--workdir', '--entrypoint', '--publish', '--env',
+    ]);
+    const cases: [string[], string][] = [
+      [helper('build'), HELPER_IMAGE],
+      [helper('unseal'), HELPER_IMAGE],
+      [build(), BUILD_IMAGE],
+      [app({ networks: ['backend'], dataVolumes: [{ source: 'pgdata', target: '/var/lib/data' }] }), APP_IMAGE],
+    ];
+    for (const [args, image] of cases) {
+      const options = args.slice(1, args.indexOf(image)).filter((a, i, all) => a.startsWith('-') && !(all[i - 1] ?? '').startsWith('--'));
+      for (const option of options) expect(allowed, option).toContain(option);
+    }
+  });
+
+  test('the app cannot join the host network or none', () => {
+    for (const network of ['host', 'none', 'HOST']) expect(() => app({ networks: [network] }), network).toThrow(TypeError);
+  });
+
+  test('only the helper adds DAC_OVERRIDE and only the helper has network none', () => {
+    expect(values(helper('build'), '--cap-add')).toEqual(['DAC_OVERRIDE']);
+    expect(values(helper('unseal'), '--cap-add')).toEqual(['DAC_OVERRIDE']);
+    expect(values(helper('build'), '--network')).toEqual(['none']);
+    expect(values(helper('unseal'), '--network')).toEqual(['none']);
+    for (const args of [build(), app()]) {
+      expect(values(args, '--cap-add')).toEqual([]);
+      expect(values(args, '--network')).toEqual([]);
+    }
+    expect(values(build({ network: false }), '--network')).toEqual(['none']);
+    expect(values(app({ networks: ['backend', 'db-net'] }), '--network')).toEqual(['backend', 'db-net']);
+  });
+
+  test('build and app run under --init with the guard as entrypoint and the command after --', () => {
+    const guardArgs = ['-deadline', `${GUARD_DEADLINE_S}s`, '-grace', `${GUARD_GRACE_S}s`, '--'];
+    const b = build();
+    expect(values(b, '--entrypoint')).toEqual(['/.sbuild/sbuild-guard']);
+    expect(b.slice(b.indexOf(BUILD_IMAGE))).toEqual([BUILD_IMAGE, ...guardArgs, 'cargo', 'build', '--release']);
+    expect(values(b, '--workdir')).toEqual(['/work/src/services/api']);
+    expect(values(b, '--mount')).toContain(`type=bind,source=${guard.source},target=/.sbuild/sbuild-guard,readonly`);
+    const a = app({ command: ['./api', '--', '--flag'] });
+    expect(values(a, '--entrypoint')).toEqual(['/.sbuild/sbuild-guard']);
+    expect(a.slice(a.indexOf(APP_IMAGE))).toEqual([APP_IMAGE, ...guardArgs, './api', '--', '--flag']);
+    expect(values(a, '--workdir')).toEqual(['/app']);
+    const fromVolume = build({ guard: { kind: 'volume', source: 'sbuild-guard-0123456789ab' } });
+    expect(values(fromVolume, '--mount')).toContain('type=volume,source=sbuild-guard-0123456789ab,target=/.sbuild,readonly');
+  });
+
+  test('the app volume is read-only and ports bind 127.0.0.1 by default', () => {
+    expect(DEFAULT_PORT_BIND).toBe('127.0.0.1');
+    const a = app();
+    expect(values(a, '--mount')).toContain('type=volume,source=sbuild-run-0123456789ab,target=/app,readonly');
+    expect(values(a, '--publish')).toEqual(['127.0.0.1:8080:8080']);
+    expect(values(a, '--env')).toEqual(['RUST_LOG=info']);
+    expect(values(build(), '--mount')).toContain('type=volume,source=sbuild-build-0123456789ab,target=/work');
+    expect(values(app({ ports: [{ host: 9000, container: 80, bind: '::1' }] }), '--publish')).toEqual(['[::1]:9000:80']);
+    expect(values(app({ ports: [{ host: 9000, container: 80, bind: '0.0.0.0' }] }), '--publish')).toEqual(['0.0.0.0:9000:80']);
+    expect(values(app({ dataVolumes: [{ source: 'pgdata', target: '/var/lib/data' }] }), '--mount')).toContain(
+      'type=volume,source=pgdata,target=/var/lib/data',
+    );
+  });
+
+  test('binds use --mount type=bind and the bundle is mounted as its folder', () => {
+    for (const args of [helper('build'), helper('unseal'), build(), app()]) {
+      expect(args).not.toContain('-v');
+      expect(args).not.toContain('--volume');
+    }
+    expect(values(helper('build'), '--mount')).toEqual([
+      'type=volume,source=sbuild-build-0123456789ab,target=/work',
+      'type=bind,source=D:\\clone,target=/cipher,readonly',
+      'type=bind,source=D:\\clone-sbuild-out,target=/sealed',
+    ]);
+    expect(values(helper('unseal'), '--mount')).toEqual([
+      'type=volume,source=sbuild-run-0123456789ab,target=/app',
+      'type=bind,source=D:\\out,target=/bundle,readonly',
+    ]);
+    // A comma or quote in a host path is quoted as CSV, so it cannot start another mount option.
+    const odd = helper('unseal', { bundleDir: 'D:\\a,type=bind,source=C:\\' });
+    expect(values(odd, '--mount')[1]).toBe('type=bind,"source=D:\\a,type=bind,source=C:\\",target=/bundle,readonly');
+    const quoted = helper('build', { sealedDir: '/home/dev/out "x"' });
+    expect(values(quoted, '--mount')[2]).toBe('type=bind,"source=/home/dev/out ""x""",target=/sealed');
+  });
+
+  test('names and labels come only from JobIds', () => {
+    const marker = 'zzmarkerzz';
+    const all = [
+      build({ command: [marker], writable: [`/${marker}`], caches: [{ volume: cacheVolumeName(ids.projectId, `/${marker}`), path: `/${marker}/c` }] }),
+      app({ command: [marker], env: { M: marker }, writable: [`/${marker}`], networks: [marker], dataVolumes: [{ source: marker, target: `/${marker}/d` }] }),
+      helper('build'),
+      helper('unseal'),
+      tmpfsVolumeCreateArgs('sbuild-build-0123456789ab', ids, 'build', 2 ** 31),
+    ];
+    for (const args of all) {
+      for (const v of [...values(args, '--name'), ...values(args, '--label')]) expect(v).not.toContain(marker);
+    }
+    const labels = (kind: string) => ['io.sbuild=1', `io.sbuild.project=${ids.projectId}`, `io.sbuild.kind=${kind}`, 'io.sbuild.job=0123456789ab'];
+    expect(values(helper('build'), '--name')).toEqual(['sbuild-helper-0123456789ab']);
+    expect(values(build(), '--name')).toEqual(['sbuild-build-0123456789ab']);
+    expect(values(app(), '--name')).toEqual(['sbuild-app-0123456789ab']);
+    expect(values(helper('build'), '--label')).toEqual(labels('build'));
+    expect(values(helper('unseal'), '--label')).toEqual(labels('run'));
+    expect(values(build(), '--label')).toEqual(labels('build'));
+    expect(values(app(), '--label')).toEqual(labels('run'));
+  });
+
+  test('a tmpfs volume carries its size, mode, labels and creation time', () => {
+    expect(tmpfsVolumeCreateArgs('sbuild-run-0123456789ab', ids, 'run', 4 * 2 ** 30)).toEqual([
+      'volume',
+      'create',
+      '--driver',
+      'local',
+      '--opt',
+      'type=tmpfs',
+      '--opt',
+      'device=tmpfs',
+      '--opt',
+      `o=size=${4 * 2 ** 30},mode=0755`,
+      '--label',
+      'io.sbuild=1',
+      '--label',
+      `io.sbuild.project=${ids.projectId}`,
+      '--label',
+      'io.sbuild.kind=run',
+      '--label',
+      'io.sbuild.job=0123456789ab',
+      '--label',
+      `io.sbuild.created=${ids.createdAtSec}`,
+      'sbuild-run-0123456789ab',
+    ]);
+  });
+
+  test('a cache volume is named by the project and a hash of its path, and labelled when docker creates it', () => {
+    const hash = createHash('sha256').update('/cache/cargo').digest('hex').slice(0, 12);
+    expect(cacheVolumeName(ids.projectId, '/cache/cargo')).toBe(`sbuild-cache-0f6a1c2e-${hash}`);
+    expect(cacheVolumeName(ids.projectId, '/cache/go')).not.toBe(cacheVolumeName(ids.projectId, '/cache/cargo'));
+    expect(cacheVolumeName('7a6b5c4d-2222-4333-8444-555566667777', '/cache/cargo')).not.toBe(cacheVolumeName(ids.projectId, '/cache/cargo'));
+    const cache = values(build(), '--mount').find((m) => m.includes('target=/cache/cargo'));
+    expect(cache).toBe(
+      `type=volume,source=sbuild-cache-0f6a1c2e-${hash},target=/cache/cargo,` +
+        `volume-label=io.sbuild=1,volume-label=io.sbuild.project=${ids.projectId},volume-label=io.sbuild.kind=cache`,
+    );
+  });
+
+  test('the env image builds from stdin with the project label', () => {
+    expect(envImageBuildArgs(BUILD_IMAGE, ids.projectId)).toEqual([
+      'build',
+      '-t',
+      BUILD_IMAGE,
+      '--label',
+      'io.sbuild=1',
+      '--label',
+      `io.sbuild.project=${ids.projectId}`,
+      '-',
+    ]);
+  });
+
+  test('arguments that break a rule are refused before docker sees them', () => {
+    const bad: (() => unknown)[] = [
+      () => build({ command: [] }),
+      () => build({ command: ['a\u0000b'] }),
+      () => build({ writable: ['/work/x'] }),
+      () => build({ writable: ['/a', '/a'] }),
+      () => build({ caches: [{ volume: 'sbuild-cache-x', path: '/app/c' }] }),
+      () => build({ workdir: '/elsewhere' }),
+      () => build({ image: '-v' }),
+      () => app({ dataVolumes: [{ source: 'pgdata', target: '/app/data' }] }),
+      () => app({ dataVolumes: [{ source: 'bad name', target: '/data2' }] }),
+      () => app({ ports: [{ host: 0, container: 80, bind: '127.0.0.1' }] }),
+      () => app({ ports: [{ host: 80, container: 80, bind: '127.0.0.1:9' }] }),
+      () => app({ env: { SBUILD_X: '1' } }),
+      () => app({ networks: ['bad name'] }),
+      () => helper('build', { ids: { ...ids, job: 'XYZ' } }),
+      () => helper('build', { cipherDir: undefined }),
+      () => helper('unseal', { bundleDir: '' }),
+      () => tmpfsVolumeCreateArgs('other-name', ids, 'build', 1024),
+      () => tmpfsVolumeCreateArgs('sbuild-build-0123456789ab', ids, 'build', 1.5),
+      () => cacheVolumeName(ids.projectId, 'relative'),
+    ];
+    for (const call of bad) expect(call).toThrow(TypeError);
+  });
+});

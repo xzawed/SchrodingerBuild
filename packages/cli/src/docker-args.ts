@@ -1,0 +1,280 @@
+import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
+import { HELPER_PATHS } from './helper/paths.js';
+import { isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS } from './rules.js';
+import { GUARD_DEADLINE_S, GUARD_GRACE_S } from './timing.js';
+
+// The only place container arguments are made (design 5.8), as M2's runArgs is for the editor.
+// Names and labels come from JobIds alone: no target name, path or value reaches them (L14).
+// Keys never pass through here; they go to the helper's stdin.
+
+export interface JobIds {
+  /** 12 lowercase hex. */
+  job: string;
+  projectId: string;
+  createdAtSec: number;
+}
+
+/** The guard binary: a host file bound read-only, or a volume that holds it. */
+export type GuardMount = { kind: 'bind'; source: string } | { kind: 'volume'; source: string };
+
+export const DEFAULT_PORT_BIND = '127.0.0.1';
+const GUARD_DIR = '/.sbuild';
+export const GUARD_PATH = `${GUARD_DIR}/sbuild-guard`;
+const WORK_SRC = `${HELPER_PATHS.work}/src`;
+
+const JOB = /^[0-9a-f]{12}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// Docker volume and network names.
+const DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
+// The flags every container gets: removed on exit, read-only root, no privilege gain, no log files
+// (a compile error quotes source lines), no capabilities.
+const COMMON = ['--rm', '-i', '--read-only', '--security-opt', 'no-new-privileges', '--log-driver', 'none', '--cap-drop', 'ALL'];
+
+const invalid = (what: string) => new TypeError(`invalid ${what}`);
+
+function checkIds(ids: JobIds): void {
+  if (!JOB.test(ids.job) || !UUID.test(ids.projectId) || !Number.isSafeInteger(ids.createdAtSec) || ids.createdAtSec < 0) {
+    throw invalid('job ids');
+  }
+}
+
+function checkImage(image: string): void {
+  if (typeof image !== 'string' || image === '' || image.startsWith('-') || /\s/.test(image)) throw invalid('image');
+}
+
+function checkName(name: string, what: string): void {
+  if (typeof name !== 'string' || !DOCKER_NAME.test(name)) throw invalid(what);
+}
+
+function checkHostPath(path: string | undefined, what: string): asserts path is string {
+  if (typeof path !== 'string' || path === '' || path.includes('\0')) throw invalid(what);
+}
+
+function checkCommand(command: string[]): void {
+  if (!Array.isArray(command) || command.length === 0 || command.length > LIMITS.commandArgs || !command.every(isCommandArg)) {
+    throw invalid('command');
+  }
+}
+
+/** Mount targets must be valid and distinct: docker refuses a repeated mount point. */
+function checkTargets(targets: string[], what: string): void {
+  if (!targets.every(isMountPath) || new Set(targets).size !== targets.length) throw invalid(what);
+}
+
+/** Docker reads a `--mount` value as one CSV record, so a field with a comma or a quote is quoted. */
+function mountSpec(fields: [string, string?][]): string {
+  return fields
+    .map(([key, value]) => (value === undefined ? key : `${key}=${value}`))
+    .map((field) => (/[",\r\n]/.test(field) ? `"${field.replaceAll('"', '""')}"` : field))
+    .join(',');
+}
+
+function labels(ids: JobIds, kind: 'build' | 'run'): string[] {
+  return ['io.sbuild=1', `io.sbuild.project=${ids.projectId}`, `io.sbuild.kind=${kind}`, `io.sbuild.job=${ids.job}`].flatMap((l) => [
+    '--label',
+    l,
+  ]);
+}
+
+// Docker mounts a tmpfs noexec by default (measured); builds run tools from /tmp and /root.
+function tmpfs(paths: string[]): string[] {
+  return paths.flatMap((path) => ['--tmpfs', `${path}:exec`]);
+}
+
+function guardMount(guard: GuardMount): string[] {
+  if (guard.kind === 'bind') {
+    checkHostPath(guard.source, 'guard');
+    return ['--mount', mountSpec([['type', 'bind'], ['source', guard.source], ['target', GUARD_PATH], ['readonly']])];
+  }
+  checkName(guard.source, 'guard');
+  return ['--mount', mountSpec([['type', 'volume'], ['source', guard.source], ['target', GUARD_DIR], ['readonly']])];
+}
+
+/** The guard is the entrypoint under --init; the command runs as its child after `--`. */
+function guarded(image: string, command: string[]): string[] {
+  return ['--entrypoint', GUARD_PATH, image, '-deadline', `${GUARD_DEADLINE_S}s`, '-grace', `${GUARD_GRACE_S}s`, '--', ...command];
+}
+
+export function tmpfsVolumeCreateArgs(name: string, ids: JobIds, kind: 'build' | 'run', bytes: number): string[] {
+  checkIds(ids);
+  if (!name.startsWith('sbuild-')) throw invalid('volume');
+  checkName(name, 'volume');
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) throw invalid('size');
+  return [
+    'volume',
+    'create',
+    '--driver',
+    'local',
+    '--opt',
+    'type=tmpfs',
+    '--opt',
+    'device=tmpfs',
+    '--opt',
+    `o=size=${bytes},mode=0755`,
+    ...labels(ids, kind),
+    '--label',
+    `io.sbuild.created=${ids.createdAtSec}`,
+    name,
+  ];
+}
+
+/** sbuild-cache-<project 8>-<sha256(path) 12>: the next build of the project at the same path reuses it. */
+export function cacheVolumeName(projectId: string, path: string): string {
+  if (!UUID.test(projectId) || !isMountPath(path)) throw invalid('cache');
+  return `sbuild-cache-${projectId.slice(0, 8)}-${createHash('sha256').update(path).digest('hex').slice(0, 12)}`;
+}
+
+export function helperRunArgs(p: {
+  ids: JobIds;
+  mode: 'build' | 'unseal';
+  image: string;
+  volume: string;
+  cipherDir?: string;
+  sealedDir?: string;
+  bundleDir?: string;
+}): string[] {
+  checkIds(p.ids);
+  checkImage(p.image);
+  checkName(p.volume, 'volume');
+  const mounts: string[] = [];
+  if (p.mode === 'build') {
+    checkHostPath(p.cipherDir, 'cipherDir');
+    checkHostPath(p.sealedDir, 'sealedDir');
+    mounts.push(
+      mountSpec([['type', 'volume'], ['source', p.volume], ['target', HELPER_PATHS.work]]),
+      mountSpec([['type', 'bind'], ['source', p.cipherDir], ['target', HELPER_PATHS.cipher], ['readonly']]),
+      mountSpec([['type', 'bind'], ['source', p.sealedDir], ['target', HELPER_PATHS.sealed]]),
+    );
+  } else {
+    checkHostPath(p.bundleDir, 'bundleDir');
+    // The bundle's folder, not the file: Docker Desktop turns a missing file source into a folder (S4).
+    mounts.push(
+      mountSpec([['type', 'volume'], ['source', p.volume], ['target', HELPER_PATHS.app]]),
+      mountSpec([['type', 'bind'], ['source', p.bundleDir], ['target', HELPER_PATHS.bundleDir], ['readonly']]),
+    );
+  }
+  return [
+    'run',
+    ...COMMON,
+    '--cap-add',
+    'DAC_OVERRIDE',
+    '--network',
+    'none',
+    '--tmpfs',
+    '/tmp',
+    '--name',
+    `sbuild-helper-${p.ids.job}`,
+    ...labels(p.ids, p.mode === 'build' ? 'build' : 'run'),
+    ...mounts.flatMap((m) => ['--mount', m]),
+    p.image,
+  ];
+}
+
+export function buildRunArgs(p: {
+  ids: JobIds;
+  image: string;
+  volume: string;
+  workdir: string;
+  caches: { volume: string; path: string }[];
+  writable: string[];
+  network: boolean;
+  guard: GuardMount;
+  command: string[];
+}): string[] {
+  checkIds(p.ids);
+  checkImage(p.image);
+  checkName(p.volume, 'volume');
+  checkCommand(p.command);
+  if ((p.workdir !== WORK_SRC && !p.workdir.startsWith(`${WORK_SRC}/`)) || p.workdir.split('/').some((s) => s === '..' || s === '.')) {
+    throw invalid('workdir');
+  }
+  for (const cache of p.caches) checkName(cache.volume, 'cache');
+  checkTargets([...p.writable, ...p.caches.map((c) => c.path)], 'mounts');
+  const caches = p.caches.flatMap((c) => [
+    '--mount',
+    mountSpec([
+      ['type', 'volume'],
+      ['source', c.volume],
+      ['target', c.path],
+      // Docker creates a cache volume on first use; these labels make it this project's.
+      ['volume-label', 'io.sbuild=1'],
+      ['volume-label', `io.sbuild.project=${p.ids.projectId}`],
+      ['volume-label', 'io.sbuild.kind=cache'],
+    ]),
+  ]);
+  return [
+    'run',
+    ...COMMON,
+    ...(p.network ? [] : ['--network', 'none']),
+    '--init',
+    '--name',
+    `sbuild-build-${p.ids.job}`,
+    ...labels(p.ids, 'build'),
+    '--mount',
+    mountSpec([['type', 'volume'], ['source', p.volume], ['target', HELPER_PATHS.work]]),
+    ...tmpfs(['/tmp', '/root', ...p.writable]),
+    ...caches,
+    ...guardMount(p.guard),
+    '--workdir',
+    p.workdir,
+    ...guarded(p.image, p.command),
+  ];
+}
+
+export function appRunArgs(p: {
+  ids: JobIds;
+  image: string;
+  volume: string;
+  ports: { host: number; container: number; bind: string }[];
+  env: Record<string, string>;
+  writable: string[];
+  networks: string[];
+  dataVolumes: { source: string; target: string }[];
+  guard: GuardMount;
+  command: string[];
+}): string[] {
+  checkIds(p.ids);
+  checkImage(p.image);
+  checkName(p.volume, 'volume');
+  checkCommand(p.command);
+  for (const port of p.ports) {
+    if (!isPort(port.host) || !isPort(port.container) || isIP(port.bind) === 0) throw invalid('port');
+  }
+  const env = Object.entries(p.env);
+  if (!env.every(([k, v]) => isEnvKey(k) && isEnvValue(v))) throw invalid('env');
+  for (const network of p.networks) {
+    checkName(network, 'network');
+    // host would share the machine's network and bypass the 127.0.0.1 ports; none has no network at all.
+    if (['host', 'none'].includes(network.toLowerCase())) throw invalid('network');
+  }
+  for (const v of p.dataVolumes) checkName(v.source, 'data volume');
+  checkTargets([...p.writable, ...p.dataVolumes.map((v) => v.target)], 'mounts');
+  return [
+    'run',
+    ...COMMON,
+    ...p.networks.flatMap((n) => ['--network', n]),
+    '--init',
+    '--name',
+    `sbuild-app-${p.ids.job}`,
+    ...labels(p.ids, 'run'),
+    '--mount',
+    mountSpec([['type', 'volume'], ['source', p.volume], ['target', HELPER_PATHS.app], ['readonly']]),
+    ...tmpfs(['/tmp', '/root', ...p.writable]),
+    ...p.dataVolumes.flatMap((v) => ['--mount', mountSpec([['type', 'volume'], ['source', v.source], ['target', v.target]])]),
+    ...p.ports.flatMap((x) => ['--publish', `${isIP(x.bind) === 6 ? `[${x.bind}]` : x.bind}:${x.host}:${x.container}`]),
+    ...env.flatMap(([k, v]) => ['--env', `${k}=${v}`]),
+    ...guardMount(p.guard),
+    '--workdir',
+    HELPER_PATHS.app,
+    ...guarded(p.image, p.command),
+  ];
+}
+
+/** `docker build -`: the Dockerfile on stdin and no context, so COPY and ADD of local files fail. */
+export function envImageBuildArgs(tag: string, projectId: string): string[] {
+  checkImage(tag);
+  if (!UUID.test(projectId)) throw invalid('project');
+  return ['build', '-t', tag, '--label', 'io.sbuild=1', '--label', `io.sbuild.project=${projectId}`, '-'];
+}

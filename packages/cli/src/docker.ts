@@ -1,0 +1,95 @@
+import { spawn } from 'node:child_process';
+import { stat } from 'node:fs/promises';
+import { constants } from 'node:os';
+
+export interface DockerProcess {
+  stdin: NodeJS.WritableStream;
+  stdout: NodeJS.ReadableStream;
+  exit: Promise<number>;
+}
+
+/** The docker client as the commands use it; tests pass a fake. */
+export interface DockerPort {
+  /** Runs to the end. stdout and stderr are captured; nothing reaches the screen. */
+  run(args: string[], input?: string | Buffer): Promise<{ code: number; stdout: string; stderr: string }>;
+  /** A long-running docker client: stdin and stdout are pipes, stderr goes to the screen. */
+  spawn(args: string[]): DockerProcess;
+}
+
+const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
+
+/** The docker client could not be started at all (not installed, not on PATH). */
+export class DockerUnavailableError extends Error {
+  constructor() {
+    super('the docker command could not be started');
+    this.name = 'DockerUnavailableError';
+  }
+}
+
+/** The exit code, or 128 + the signal number as a shell reports a killed process. */
+function exitCode(child: ReturnType<typeof spawn>): Promise<number> {
+  return new Promise((resolve, reject) => {
+    child.once('error', () => reject(new DockerUnavailableError()));
+    child.once('close', (code, signal) => {
+      if (code !== null) resolve(code);
+      else resolve(128 + (signal !== null ? (constants.signals[signal] ?? 0) : 0));
+    });
+  });
+}
+
+/** Up to MAX_CAPTURE_BYTES of one stream; each stream has its own budget. */
+function capture(stream: NodeJS.ReadableStream): () => string {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  stream.on('data', (chunk: Buffer) => {
+    size += chunk.length;
+    if (size <= MAX_CAPTURE_BYTES) chunks.push(chunk);
+  });
+  return () => Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * A docker client run with no shell in between (arguments are never parsed by a shell). spawn, not
+ * execFile: execFile buffers a long-running container's output and kills it past maxBuffer.
+ */
+export function createDockerPort(bin: string): DockerPort {
+  return {
+    async run(args, input) {
+      const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const exit = exitCode(child);
+      const stdout = capture(child.stdout);
+      const stderr = capture(child.stderr);
+      child.stdin.on('error', () => undefined);
+      child.stdin.end(input);
+      const code = await exit;
+      return { code, stdout: stdout(), stderr: stderr() };
+    },
+
+    spawn(args) {
+      const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+      const exit = exitCode(child);
+      // A closed pipe surfaces as the process's exit, not as an unhandled stream error.
+      child.stdin.on('error', () => undefined);
+      return { stdin: child.stdin, stdout: child.stdout, exit };
+    },
+  };
+}
+
+export const systemDocker: DockerPort = createDockerPort('docker');
+
+export class BindSourceError extends Error {
+  constructor(readonly code: 'MISSING' | 'WRONG_KIND') {
+    super(code === 'MISSING' ? 'a bind mount source does not exist' : 'a bind mount source is the wrong kind');
+    this.name = 'BindSourceError';
+  }
+}
+
+/**
+ * Checks a bind source right before docker run. Docker Desktop does not fail on a missing source:
+ * it creates an empty folder on the host and mounts that (spike S4).
+ */
+export async function assertBindSource(path: string, kind: 'dir' | 'file'): Promise<void> {
+  const st = await stat(path).catch(() => undefined);
+  if (st === undefined) throw new BindSourceError('MISSING');
+  if (kind === 'dir' ? !st.isDirectory() : !st.isFile()) throw new BindSourceError('WRONG_KIND');
+}
