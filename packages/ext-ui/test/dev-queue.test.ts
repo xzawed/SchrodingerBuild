@@ -8,6 +8,7 @@ import {
   buttonLabel,
   channelCanary,
   fixtureFiles,
+  forwardedPort,
   parseDfSize,
   countHostFiles,
   countStateFamilies,
@@ -853,4 +854,14 @@ describe('M3-B queue templates', () => {
       expect(q.steps.length).toBeGreaterThan(0);
     });
   }
+});
+
+// Grok review of PR #106: a forwarded URI without a port must not fall back to 80.
+describe('forwardedPort (Task 9)', () => {
+  it('reads an explicit port only', () => {
+    expect(forwardedPort('http://127.0.0.1:9000/')).toBe(9000);
+    expect(forwardedPort('http://localhost:8765')).toBe(8765);
+    expect(forwardedPort('http://127.0.0.1/')).toBeUndefined();
+    expect(forwardedPort('not a url')).toBeUndefined();
+  });
 });

@@ -86,7 +86,7 @@
       "argv": [
         "sh",
         "-c",
-        "! grep -rqsF -f - / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev"
+        "grep -rqsF -f - / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev; s=$?; [ $s -eq 1 ] && exit 0; [ $s -eq 0 ] && exit 1; exit 3"
       ],
       "expectExit": 0,
       "stdin": "gitEmail",

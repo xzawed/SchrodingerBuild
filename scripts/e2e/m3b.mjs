@@ -18,6 +18,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, readdir, rm } from 'node:fs/promises';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -216,7 +217,10 @@ async function launch(o) {
     markerGit: join(WORK, 'b11-git-marker').replaceAll('\\', '/'),
     markerTask: join(WORK, 'b11-task-marker').replaceAll('\\', '/'),
   });
-  JSON.parse(queue);
+  // A port a portCheck step uses must be free on this PC, or the check could reach another program (Grok review).
+  for (const port of JSON.parse(queue).steps.filter((s) => s.step === 'portCheck').map((s) => s.port)) {
+    if (await portInUse(port)) fail(`port ${port} is in use on this PC; portCheck would not reach the container`);
+  }
   await mkdir(WORK, { recursive: true });
   const queueFile = join(WORK, `${p.name}-queue.json`);
   const log = join(WORK, `${p.name}.jsonl`);
@@ -242,6 +246,19 @@ async function launch(o) {
   }
   summarize(readLog(log));
   fail('the queue did not finish in time');
+}
+
+function portInUse(port) {
+  return new Promise((resolveUse) => {
+    const socket = connect({ host: '127.0.0.1', port });
+    const done = (used) => {
+      socket.destroy();
+      resolveUse(used);
+    };
+    socket.setTimeout(2_000, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
 }
 
 async function cloneIdOf(o) {
@@ -313,7 +330,7 @@ async function watchContainer(o) {
 /** Editor processes whose command line holds this profile's user data folder. Command lines are never printed. */
 async function editorProcesses(ud) {
   const script =
-    "Get-CimInstance Win32_Process -Filter \"Name='Cursor.exe' OR Name='Code.exe'\" | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; ppid = $_.ParentProcessId; cmd = $_.CommandLine } } | ConvertTo-Json -Compress";
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter \"Name='Cursor.exe' OR Name='Code.exe'\" | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; ppid = $_.ParentProcessId; cmd = $_.CommandLine } } | ConvertTo-Json -Compress";
   const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   if (stdout.trim() === '') return [];
   const parsed = JSON.parse(stdout);
@@ -341,7 +358,7 @@ async function windowCheck(o) {
   const ids = procs.map((x) => x.pid).join(',');
   const { stdout } = await run(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', `Get-Process -Id ${ids} -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -ne '' } | ForEach-Object { $_.MainWindowTitle } | ConvertTo-Json -Compress`],
+    ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-Process -Id ${ids} -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -ne '' } | ForEach-Object { $_.MainWindowTitle } | ConvertTo-Json -Compress`],
     { windowsHide: true },
   );
   const titles = stdout.trim() === '' ? [] : [JSON.parse(stdout)].flat();

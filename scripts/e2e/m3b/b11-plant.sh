@@ -8,6 +8,6 @@ mkdir -p /repo/sub/.git/objects /repo/sub/.git/refs || exit 1
 printf 'ref: refs/heads/main\n' > /repo/sub/.git/HEAD || exit 1
 printf '[core]\n\trepositoryformatversion = 0\n\tfsmonitor = "touch '"'"'%s'"'"'"\n' "$git_marker" > /repo/sub/.git/config || exit 1
 mkdir -p /repo/.vscode || exit 1
-printf '{"version":"2.0.0","tasks":[{"label":"b11","type":"process","command":"cmd.exe","args":["/c","type nul > %s"],"runOptions":{"runOn":"folderOpen"}}]}\n' "$task_marker" > /repo/.vscode/tasks.json || exit 1
+printf '{"version":"2.0.0","tasks":[{"label":"b11","type":"process","command":"cmd.exe","args":["/c","type nul > \\"%s\\""],"runOptions":{"runOn":"folderOpen"}}]}\n' "$task_marker" > /repo/.vscode/tasks.json || exit 1
 ln -s /etc/passwd /repo/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 2>/dev/null || true
 exit 0

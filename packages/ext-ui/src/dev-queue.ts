@@ -482,6 +482,18 @@ export function fixtureFiles(lang: FixtureLang, dir: string, canaryTest: string,
   return out;
 }
 
+/** The local port of a forwarded URI (`asExternalUri`); none when the URI names no port (never a default 80). */
+export function forwardedPort(uri: string): number | undefined {
+  let port: string;
+  try {
+    port = new URL(uri).port;
+  } catch {
+    return undefined;
+  }
+  const n = Number(port);
+  return port !== '' && Number.isInteger(n) && n > 0 && n < 65_536 ? n : undefined;
+}
+
 /** The size column of `df -B1 --output=size <path>`: a header line, then the number. */
 export function parseDfSize(stdout: string): number | undefined {
   const lines = stdout

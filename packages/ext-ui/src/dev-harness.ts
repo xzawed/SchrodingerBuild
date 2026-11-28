@@ -45,6 +45,7 @@ import {
   buttonLabel,
   channelCanary,
   fixtureFiles,
+  forwardedPort,
   parseDfSize,
   countHostFiles,
   countStateFamilies,
@@ -1257,8 +1258,11 @@ class Harness {
     const ok = await withTimeout(vscode.debug.startDebugging(folder, config), Math.max(1_000, deadline - Date.now()));
     if (!ok) return { error: 'NotStarted' };
     while (Date.now() < deadline) {
+      // A frame means stopped; a focused thread may still be running (Grok review of PR #106).
       const item = vscode.debug.activeStackItem;
-      if (item !== undefined && started.some((s) => s.id === item.session.id)) return { session: item.session, threadId: item.threadId };
+      if (item instanceof vscode.DebugStackFrame && started.some((s) => s.id === item.session.id)) {
+        return { session: item.session, threadId: item.threadId };
+      }
       await sleep(250);
     }
     return { error: 'NoStop' };
@@ -1282,9 +1286,11 @@ class Harness {
       const atBreakpoint = first.line === step.line && (first.path ?? '').endsWith(`/${step.file}`);
       const after = await stepOnce(stop.session, stop.threadId, first.line, deadline);
       const value = after === undefined ? { found: false, matches: false } : await variableEquals(stop.session, after.id, step.variable, step.expect);
-      keep = step.keepStopped === true;
+      const ok = atBreakpoint && after !== undefined && value.matches;
+      // Only a debuggee stopped where the step says stays stopped; anything else is cleaned up.
+      keep = step.keepStopped === true && ok;
       return {
-        ok: atBreakpoint && after !== undefined && value.matches,
+        ok,
         stopped: true,
         atBreakpoint,
         stoppedLine: first.line,
@@ -1321,6 +1327,8 @@ class Harness {
     const deadline = Date.now() + step.timeoutMs;
     const started: vscode.DebugSession[] = [];
     const sub = vscode.debug.onDidStartDebugSession((s) => started.push(s));
+    const ended = new Set<string>();
+    const subEnd = vscode.debug.onDidTerminateDebugSession((s) => ended.add(s.id));
     vscode.debug.addBreakpoints([
       new vscode.SourceBreakpoint(at(step.line), true, `"${value}" != ""`),
       new vscode.SourceBreakpoint(at(step.line + 1), true, undefined, undefined, value),
@@ -1331,16 +1339,18 @@ class Harness {
       if ('error' in stop) return { ok: false, error: stop.error, breakpoints: 3, elapsedMs: msSince(t0) };
       const watchAdded = await commandRan('debug.addToWatchExpressions', { variable: { evaluateName: value } });
       const frame = await topFrame(stop.session, stop.threadId).catch(() => undefined);
-      // An adapter error (the canary is not a defined name) still means the input reached the adapter.
+      // An adapter error (the canary is not a defined name) still means the input reached the adapter; a gone session
+      // or a timeout does not.
       const evaluated = await withTimeout(stop.session.customRequest('evaluate', { expression: value, frameId: frame?.id, context: 'repl' }), 10_000).then(
-        () => true,
-        (err: unknown) => !(err instanceof Error && err.message === 'timed out'),
+        () => !ended.has(stop.session.id),
+        (err: unknown) => !(err instanceof Error && err.message === 'timed out') && !ended.has(stop.session.id),
       );
       return { ok: watchAdded && evaluated, stopped: true, breakpoints: 3, watchAdded, evaluated, elapsedMs: msSince(t0) };
     } catch (err) {
       return { ok: false, error: errorName(err), elapsedMs: msSince(t0) };
     } finally {
       sub.dispose();
+      subEnd.dispose();
       await Promise.resolve(vscode.debug.stopDebugging()).catch(() => undefined);
     }
   }
@@ -1395,8 +1405,8 @@ class Harness {
       const external = await withTimeout(vscode.env.asExternalUri(vscode.Uri.parse(`http://localhost:${port}/`)), Math.max(1_000, deadline - Date.now())).catch(
         () => undefined,
       );
-      const parsed = external === undefined ? NaN : Number(new URL(external.toString(true)).port || '80');
-      if (Number.isInteger(parsed) && parsed > 0) {
+      const parsed = external === undefined ? undefined : forwardedPort(external.toString(true));
+      if (parsed !== undefined) {
         localPort = parsed;
         localhost = await reach(localPort, deadline);
       }
