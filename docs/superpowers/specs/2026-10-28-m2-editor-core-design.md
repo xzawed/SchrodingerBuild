@@ -497,6 +497,7 @@ M2의 결정 몇 가지가 [1단계 전체 설계](2026-10-26-schrodinger-build-
 
 - 바꾼 이미지가 `ENTRYPOINT`·`CMD`·`USER`를 바꿔도 감시 프로세스가 돈다. 두 실행 파일이 없으면 `docker run`이 실패한다(안전한 쪽). 실측 N9(e)에서 `ENTRYPOINT ["sleep", "infinity"]` 이미지도 `tini -- /usr/local/bin/sbuild-watch`로 돌았다.
 - 바꾼 이미지는 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`(`go`|`python`)이 있어야 하고, `Config.Volumes`가 비어 있어야 하며(익명 볼륨에 평문이 쓰일 수 있다), `Config.Env`에 `SBUILD_`로 시작하는 항목이 없어야 한다. 검사한 이미지는 태그가 아니라 이미지 ID(`sha256:…`)로 실행한다(검사와 실행 사이의 태그 바꿔치기 방지).
+  - **[M3-B 구현]** 언어 라벨은 `rust`도 받는다. M3-B는 Rust 기본 개발 이미지를 더했다(`docs/superpowers/specs/2026-11-28-m3b-dev-loop-design.md` 5.3).
 - **위협 모델:** `schrodinger.yml`을 커밋할 수 있는 사람은 이미 DEK를 가진 멤버다. 이 조건은 실수로 감시 프로세스가 꺼지거나 시한이 바뀌는 것만 막는다. 이미지 작성자가 `sbuild-watch`나 `tini` 파일 자체를 바꾼 이미지는 막지 못한다. 바꾼 이미지는 구성원이 고르는 신뢰 입력이다. 라벨도 누구나 붙일 수 있으므로 라벨만으로 감시 프로세스를 보장하지 않는다.
 
 ---

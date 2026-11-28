@@ -43,7 +43,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 1. 보호된 저장소인지 확인한다(`.git/config`의 프로젝트 ID 또는 저장소의 암호문).
 2. 서버 주소가 없으면 묻는다. 클론 ID를 만들어 `.git/config`에 적는다. 클론 경로와 임시본·보관소 폴더 경로를 로그인 전에 검사한다(아래 "Docker Desktop 요구 사항").
 3. 이 클론의 편집 세션 토큰이 서버에서 아직 유효하면 그대로 쓴다. 아니면 이메일, 비밀번호, OTP를 받아 로그인하고 편집 세션을 발급받는다. 로그인 토큰은 발급에만 쓰고 바로 폐기한다.
-4. 저장소 루트의 `schrodinger.yml`(암호문)이 있으면 메모리에서 복호화해 개발 이미지를 정한다. 순서는 `schrodinger.yml` → `.git/config`의 개발 이미지 → 고르게 하기(`go`, `python`)다. 아래 "`schrodinger.yml`".
+4. 저장소 루트의 `schrodinger.yml`(암호문)이 있으면 메모리에서 복호화해 개발 이미지를 정한다. 순서는 `schrodinger.yml` → `.git/config`의 개발 이미지 → 고르게 하기(`go`, `python`, `rust`)다. 아래 "`schrodinger.yml`".
 5. 개발 이미지가 없으면 확장에 든 Dockerfile로 만든다(출력 창에 진행이 나온다, 아래 "기본 개발 이미지"). 바꾼 이미지는 받아서 검사한다. 임시본·보관소 폴더를 만들고 컨테이너를 띄운 뒤 편집기 설정(아래 "컨테이너 안 편집기 설정")을 쓴다.
 6. 창을 컨테이너 연결 창으로 바꾼다. 컨테이너 창이 키를 다시 받아 작업 공간 확장에 넘기고, 작업 공간 확장이 `/repo`의 암호문을 `/workspace`에 복호화한다. 그다음 보관한 무시 파일과 임시본을 되살린다.
 
@@ -184,11 +184,17 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 
 ## `schrodinger.yml`
 
-저장소 루트의 `schrodinger.yml`(저장소에는 다른 파일처럼 암호문으로 있다)로 개발 이미지와 보관 제외 목록을 바꾼다. 편집 시작 때 읽으므로 바꾼 값은 다음 편집 시작부터 적용된다.
+저장소 루트의 `schrodinger.yml`(저장소에는 다른 파일처럼 암호문으로 있다)로 개발 이미지, 개발 컨테이너 설정, 보관 제외 목록을 바꾼다. 편집 시작 때 읽으므로 바꾼 값은 다음 편집 시작부터 적용된다.
 
 ```yaml
-# 개발 이미지: go, python, 또는 바꾼 이미지(아래 "바꾼 개발 이미지")
-devImage: python
+# 개발 이미지: go, python, rust, 또는 바꾼 이미지(아래 "바꾼 개발 이미지")
+devImage: rust
+
+dev:
+  memory: 4g        # /workspace tmpfs 크기. 64m–64g, 기본 2g
+  caches:           # 받은 의존성 캐시. 디스크 볼륨에 남는다
+    - cargo-registry
+    - cargo-git
 
 ignoredVault:
   exclude:
@@ -198,14 +204,17 @@ ignoredVault:
 
 | 키 | 값 |
 |---|---|
-| `devImage` | 문자열. `go`, `python`은 기본 이미지. 그 밖에는 Docker 이미지 참조(255자 이하, `-`로 시작할 수 없음, 소문자 저장소 이름, 태그나 `@sha256:` 다이제스트 가능) |
+| `devImage` | 문자열. `go`, `python`, `rust`는 기본 이미지. 그 밖에는 Docker 이미지 참조(255자 이하, `-`로 시작할 수 없음, 소문자 저장소 이름, 태그나 `@sha256:` 다이제스트 가능). `rust`는 M3-B부터 기본 이미지다. 전에는 이미지 참조로 읽혔지만, 그 이미지에는 개발 이미지 라벨이 없어 시작하지 못했다 |
+| `dev.memory` | `/workspace` tmpfs 크기. `<수><k\|m\|g>`(대소문자 무관, 1024배), 64 MiB 이상 64 GiB 이하. 없으면 2 GiB다. `/root`(2 GiB)와 `/tmp`(1 GiB)는 바꾸지 않는다 |
+| `dev.caches` | 받은 의존성 캐시의 이름 목록. `go-modules`(`/root/go/pkg/mod`), `pip`(`/root/.cache/pip`), `cargo-registry`(`/root/.cargo/registry`), `cargo-git`(`/root/.cargo/git`)만 쓴다. 경로는 받지 않는다. 중복은 오류다 |
 | `ignoredVault.exclude` | 문자열 목록, 최대 100개. 앞뒤 공백과 끝의 `/`는 뗀다. `/`로 시작, 역슬래시, `..`·빈 조각, 255자 초과는 오류 |
 | `targets` | 편집기는 읽지 않는다. `sbuild` CLI가 읽는다(`docs/cli.md`) |
 
 - 파일은 64KiB 이하여야 한다. YAML 별칭(`*`)과 중복 키는 오류다.
 - 틀린 파일이면 "schrodinger.yml이 올바르지 않아(<항목>) 기본 설정으로 시작합니다"를 띄우고 기본 설정으로 시작한다. 복호화하지 못하면 "읽지 못해" 안내를 띄우고 기본 설정으로 시작한다.
 - 그 파일의 키 버전을 물을 때 답이 400·404·410이면 키를 못 받은 것으로 보고, 읽지 못한 경우와 같이 기본 설정으로 계속한다. 그 요청의 다른 오류나 현재 키를 받지 못하면 편집 시작을 멈춘다(`packages/ext-ui/src/local-window.ts`의 `readHostProjectConfig`).
-- 모르는 키는 무시하고 개수만 알린다.
+- `dev` 절이 틀리면(모르는 키, 틀린 크기, 모르는 캐시 이름, 중복) "schrodinger.yml의 dev 절이 올바르지 않아(<항목>) dev 설정 없이 시작합니다"를 띄운다. `dev`만 버리고 `devImage`와 `ignoredVault`는 그대로 쓴다. `dev` 아래의 모르는 키는 오타가 조용히 기본값이 되지 않도록 오류로 본다.
+- 맨 위의 모르는 키는 무시하고 개수만 알린다.
 - 이 파일의 값은 UI 확장 로그에 남지 않는다.
 
 ## 기본 개발 이미지
@@ -230,9 +239,9 @@ FROM sbuild-dev-go:0.2.0
 # 팀에 필요한 도구를 더한다
 ```
 
-- 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`(`go` 또는 `python`)이 있어야 한다. 기본 이미지를 `FROM`으로 쓰면 상속된다. 언어 확장은 이 라벨로 고른다.
+- 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`(`go`, `python`, `rust`)이 있어야 한다. 기본 이미지를 `FROM`으로 쓰면 상속된다. 언어 확장은 이 라벨로 고른다.
 - 거부하는 경우(`customImageRejected`, 컨테이너를 띄우지 않는다):
-  - 라벨이 없거나 언어가 `go`·`python`이 아님
+  - 라벨이 없거나 언어가 `go`·`python`·`rust`가 아님
   - `VOLUME`을 선언함(익명 볼륨에 평문이 쓰일 수 있다)
   - `SBUILD_`로 시작하는 환경변수를 선언함(감시 시한을 바꾸지 못하게)
   - 이미지 정보를 읽지 못함
@@ -332,7 +341,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | 볼륨 | 내용 |
 |---|---|
 | `sbuild-<kind>-bin` | 에디터 서버 실행 파일(Cursor 서버 또는 VS Code 서버). 에디터 버전마다 하나 |
-| `sbuild-<kind>-ext` | 컨테이너 쪽 확장 설치본: `sbuild-workspace`, 언어 확장(`golang.go`, `detachhead.basedpyright`). 이전 버전은 `.obsolete` 표시와 함께 남을 수 있다 |
+| `sbuild-<kind>-ext` | 컨테이너 쪽 확장 설치본: `sbuild-workspace`, 언어 확장(`golang.go`, `detachhead.basedpyright`, `rust-lang.rust-analyzer`). 이전 버전은 `.obsolete` 표시와 함께 남을 수 있다 |
 
 설계 4.2는 소스에서 파생되지 않는 것만 볼륨에 캐시하도록 한다. 두 볼륨의 내용은 에디터 배포판과 확장 배포판에서 온 파일이고, 저장소 내용이나 이름으로 만들어지지 않는다. 에디터 서버의 데이터 폴더(로그, 상태, 설정)는 볼륨이 아니라 `/root` tmpfs에 있다. M8 실측에서 두 볼륨(468 MB, 34 MB)의 토큰·키 검색은 0건이었다.
 

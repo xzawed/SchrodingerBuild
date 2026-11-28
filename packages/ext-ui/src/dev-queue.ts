@@ -1,6 +1,6 @@
 // Dev harness step queue: parsing, validation and scripted prompt answers. Dev build only; no vscode.
 import { createHash } from 'node:crypto';
-import type { PingResult } from '@sbuild/ext-protocol';
+import { type BuiltinDevImage, type PingResult, isBuiltinDevImage } from '@sbuild/ext-protocol';
 import { isEndSessionReason } from './notices.js';
 import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId, type MessageId } from './prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from './state-keys.js';
@@ -82,7 +82,7 @@ export type Step = Common &
   (
     | { step: 'login'; account: string; server?: string; expectError?: string }
     | { step: 'connect'; server: string; projectId: string }
-    | { step: 'startEditing'; account?: string; devImage?: 'go' | 'python'; server?: string; switchTimeoutMs?: number }
+    | { step: 'startEditing'; account?: string; devImage?: BuiltinDevImage; server?: string; switchTimeoutMs?: number }
     | { step: 'stopEditing'; switchTimeoutMs?: number }
     | { step: 'closeWindow'; switchTimeoutMs?: number }
     | { step: 'wait'; ms: number }
@@ -249,7 +249,7 @@ function position(o: Obj, k: string, at: string): Position | undefined {
 
 const isUrlish = (v: string) => v.length > 0 && v.length <= 2048;
 const isUuidish = (v: string) => /^[0-9A-Fa-f-]{36}$/.test(v);
-const isDevImage = (v: string): v is 'go' | 'python' => v === 'go' || v === 'python';
+const isDevImage = (v: string): v is BuiltinDevImage => isBuiltinDevImage(v);
 
 /** Button prompt choice ids plus `dismiss` (as if the notification were closed). */
 export function isChoice(id: ButtonPromptId, choice: string): boolean {
@@ -445,7 +445,7 @@ function parseStep(v: unknown, at: string): Step {
         ...common,
         step: 'startEditing',
         account: optStr(v, 'account', at, (x) => SAFE_NAME.test(x)),
-        devImage: optStr(v, 'devImage', at, isDevImage) as 'go' | 'python' | undefined,
+        devImage: optStr(v, 'devImage', at, isDevImage) as BuiltinDevImage | undefined,
         server: optStr(v, 'server', at, isUrlish),
         switchTimeoutMs: switchTimeoutMs(),
       });
