@@ -15,13 +15,12 @@ import * as vscode from 'vscode';
 import {
   containerCheckVerdict,
   containerNameFromAuthority,
-  extensionInListing,
+  SETUP_ALIVE_SCRIPT,
   ignoredMaxBytesSetting,
-  languageExtensionId,
   listExtensionsScript,
-  type DevImage,
 } from './container.js';
-import { containerLang, containerRunning, execArgs, execScript } from './docker.js';
+import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
+import { bundleNotice, bundleToInstall, installOutcome, languageBundle, type BundleItem } from './extension-bundles.js';
 import { UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
@@ -61,9 +60,14 @@ const COMMAND_WAIT_MS = 30_000;
 const COMMAND_PROBE_MS = 10_000;
 const MAX_INSTALL_ATTEMPTS = 2;
 const CONTAINER_CHECK_MS = 10_000;
-const VSIX_INSTALL_TIMEOUT_MS = 60_000;
-/** installExtension by ID never settles when the editor server cannot reach the gallery. */
-const LANGUAGE_INSTALL_TIMEOUT_MS = 120_000;
+/**
+ * Cursor asks "Do you trust the publisher?" before installing from a publisher not yet trusted, and the install
+ * waits for the answer (M3-B spike S1, S6). The workspace extension is installed before pings start, so the
+ * setup refreshes the alive file itself while it waits (SETUP_ALIVE_SCRIPT, M3-B design 5.5).
+ */
+const VSIX_INSTALL_TIMEOUT_MS = 300_000;
+/** Per bundle item. installExtension by ID never settles when the editor server cannot reach the gallery; it also waits on the trust dialog. */
+const LANGUAGE_INSTALL_TIMEOUT_MS = 600_000;
 /** The server CLI by ID needs the gallery too; it runs beside the session and must not linger. */
 const LANGUAGE_CLI_TIMEOUT_MS = 90_000;
 const LIST_TIMEOUT_MS = 15_000;
@@ -439,7 +443,13 @@ export class ContainerWindow {
     const vsix = join(ctx.resourcesDir, 'sbuild-workspace.vsix');
     try {
       if (this.record.kind === 'cursor') {
-        await this.installWithCommand(vsix);
+        void ctx.prompts.message(
+          'workspaceExtensionNotice',
+          'info',
+          'SchrodingerBuild: 작업 공간 확장을 컨테이너에 설치합니다. 편집기가 게시자를 신뢰할지 물으면 답해 주세요.',
+          undefined,
+        );
+        await this.withSetupAlive(() => this.installWithCommand(vsix));
         if (await this.workspaceExtensionReady()) {
           await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
           return true;
@@ -476,33 +486,73 @@ export class ContainerWindow {
       this.ctx.log('the container has no language label; skipping the language extension');
       return;
     }
+    const arch = await imageArchitecture(this.name).catch(() => undefined);
+    const { items, skipped } = languageBundle(devImage, this.record.kind, arch);
+    if (skipped.length > 0) {
+      this.ctx.log(`language bundle: ${skipped.length} extension(s) not for this architecture`);
+      void this.ctx.prompts.message(
+        'rustAnalyzerUnsupportedArch',
+        'warn',
+        'SchrodingerBuild: 이 컨테이너의 아키텍처에는 Cursor용 rust-analyzer가 없어 설치하지 않습니다. 디버거(CodeLLDB)만 설치합니다.',
+        undefined,
+      );
+    }
     const listing = await execScript(this.name, listExtensionsScript(this.record.kind), undefined, LIST_TIMEOUT_MS);
-    if (listing.code === 0 && extensionInListing(listing.stdout, languageExtensionId(devImage))) return;
+    const missing = bundleToInstall(listing, items);
     if (this.ending !== undefined) return;
-    this.ctx.log('the language extension is not in the container; installing it');
-    if (this.record.kind === 'cursor') this.installLanguageInBackground(devImage);
-    else await this.installLanguageWithServerCli(devImage);
+    if (missing === 'listingFailed') {
+      this.ctx.log(`listing the container's extensions failed (${listing.code}); installing nothing`);
+      this.languageExtensionFailed();
+      return;
+    }
+    if (missing.length === 0) return;
+    this.ctx.log(`language bundle: installing ${missing.length} extension(s)`);
+    void this.ctx.prompts.message('languageBundleNotice', 'info', bundleNotice(missing, this.record.kind), undefined);
+    if (this.record.kind === 'cursor') this.installBundleInBackground(missing);
+    else await this.installBundleWithServerCli(missing);
   }
 
   /**
-   * Not awaited by the setup: by ID the command needs the gallery and may never settle. A settle after
-   * the session ended (or after a reload dropped this window) does nothing.
+   * Not awaited by the setup: by ID the command needs the gallery, and Cursor waits for the trust dialog.
+   * One item at a time, so one dialog at a time. A settle after the session ended does nothing.
    */
-  private installLanguageInBackground(devImage: DevImage): void {
-    const startedAt = performance.now();
-    timeout(
-      vscode.commands.executeCommand('workbench.extensions.installExtension', languageExtensionId(devImage)),
-      LANGUAGE_INSTALL_TIMEOUT_MS,
-    ).then(
-      () => {
-        if (this.ending === undefined) this.ctx.log(`language extension installed in ${elapsedMs(startedAt)} ms`);
-      },
-      (err: unknown) => {
+  private installBundleInBackground(items: BundleItem[]): void {
+    void (async () => {
+      for (const item of items) {
         if (this.ending !== undefined) return;
-        this.ctx.log(`installing the language extension failed after ${elapsedMs(startedAt)} ms: ${errorName(err)}`);
-        this.languageExtensionFailed();
-      },
-    );
+        const target = item.from === 'vsix' ? vscode.Uri.file(join(this.ctx.resourcesDir, item.resource)) : item.id;
+        const startedAt = performance.now();
+        try {
+          await timeout(vscode.commands.executeCommand('workbench.extensions.installExtension', target), LANGUAGE_INSTALL_TIMEOUT_MS);
+          if (this.ending === undefined) this.ctx.log(`language extension installed in ${elapsedMs(startedAt)} ms`);
+        } catch (err) {
+          if (this.ending !== undefined) return;
+          this.ctx.log(`installing a language extension failed after ${elapsedMs(startedAt)} ms: ${errorName(err)}`);
+          const outcome = installOutcome(err);
+          if (outcome === 'declined') this.languageExtensionDeclined(item.id);
+          else this.languageExtensionFailed();
+          if (outcome === 'timeout') return;
+        }
+      }
+    })();
+  }
+
+  /** While `install` runs, refreshes the alive file every ping interval: pings need the workspace extension. */
+  private async withSetupAlive<T>(install: () => Promise<T>): Promise<T> {
+    // Never once the session is ending: if removing the container fails, the watch must still end it in time.
+    const touch = () => {
+      if (this.ending === undefined) void execScript(this.name, SETUP_ALIVE_SCRIPT).catch(() => undefined);
+    };
+    touch();
+    const timer = setInterval(touch, PING_MS);
+    this.timers.push(timer);
+    try {
+      return await install();
+    } finally {
+      clearInterval(timer);
+      const at = this.timers.indexOf(timer);
+      if (at >= 0) this.timers.splice(at, 1);
+    }
   }
 
   private async installWithServerCli(vsix: string): Promise<void> {
@@ -515,7 +565,8 @@ export class ContainerWindow {
     if (installed.code !== 0) throw new InstallError('installing the workspace extension failed');
   }
 
-  private async installLanguageWithServerCli(devImage: DevImage): Promise<void> {
+  /** VS Code: the editor server CLI, item by item. It asks no trust question; the notice was shown. */
+  private async installBundleWithServerCli(items: BundleItem[]): Promise<void> {
     const found = (await execScript(this.name, FIND_VSCODE_SERVER)).stdout.trim();
     if (this.ending !== undefined) return;
     if (!VSCODE_CLI_DIR.test(found)) {
@@ -523,19 +574,30 @@ export class ContainerWindow {
       this.languageExtensionFailed();
       return;
     }
-    // docker exec's timeout only stops the client; `timeout` also stops the CLI inside the container.
-    const lang = await execArgs(
-      this.name,
-      ['timeout', String(LANGUAGE_CLI_TIMEOUT_MS / 1000 - 5), `${found}/bin/code-server`, '--install-extension', languageExtensionId(devImage)],
-      LANGUAGE_CLI_TIMEOUT_MS,
-    );
-    if (this.ending !== undefined) return;
-    if (lang.code === 0) {
-      this.ctx.log('language extension installed');
-    } else {
-      this.ctx.log(`installing the language extension exited ${lang.code}`);
-      this.languageExtensionFailed();
+    let failed = 0;
+    for (const item of items) {
+      // The VS Code bundle holds gallery items only; a VSIX item here is a bundle-table mistake.
+      if (item.from !== 'gallery' || this.ending !== undefined) continue;
+      // docker exec's timeout only stops the client; `timeout` also stops the CLI inside the container.
+      const r = await execArgs(
+        this.name,
+        ['timeout', String(LANGUAGE_CLI_TIMEOUT_MS / 1000 - 5), `${found}/bin/code-server`, '--install-extension', item.id],
+        LANGUAGE_CLI_TIMEOUT_MS,
+      );
+      if (r.code !== 0) failed++;
     }
+    if (this.ending !== undefined) return;
+    this.ctx.log(`language bundle: ${items.length - failed} installed, ${failed} failed`);
+    if (failed > 0) this.languageExtensionFailed();
+  }
+
+  private languageExtensionDeclined(id: string): void {
+    void this.ctx.prompts.message(
+      'languageExtensionDeclined',
+      'warn',
+      `SchrodingerBuild: ${id}를 설치하지 않아 그 언어의 디버그·언어 기능 없이 편집을 계속합니다.`,
+      undefined,
+    );
   }
 
   private languageExtensionFailed(): void {

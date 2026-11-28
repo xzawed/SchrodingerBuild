@@ -148,6 +148,16 @@ export async function ensureDevCacheVolume(projectId: string, name: DevCacheName
   return after === 'failed' ? 'failed' : devCacheVolumeAfterCreate(after, projectId);
 }
 
+/** The architecture of a running container's image (`amd64`, `arm64`, …); undefined when docker cannot tell. */
+export async function imageArchitecture(container: string): Promise<string | undefined> {
+  const image = await docker(['inspect', '--format', '{{.Image}}', checkName(container)], { timeoutMs: QUICK_TIMEOUT_MS });
+  const id = image.stdout.trim();
+  if (image.code !== 0 || !/^sha256:[0-9a-f]{64}$/.test(id)) return undefined;
+  const arch = await docker(['image', 'inspect', '--format', '{{.Architecture}}', id], { timeoutMs: QUICK_TIMEOUT_MS });
+  const value = arch.stdout.trim();
+  return arch.code === 0 && /^[a-z0-9]+$/.test(value) ? value : undefined;
+}
+
 /** Removes every container (running or not) left behind by this clone. */
 export async function removeCloneContainers(cloneId: string): Promise<void> {
   const r = await docker(['ps', '-aq', '--filter', `label=io.sbuild.clone=${cloneId}`], { timeoutMs: QUICK_TIMEOUT_MS });

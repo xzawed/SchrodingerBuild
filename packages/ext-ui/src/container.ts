@@ -1,6 +1,7 @@
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, posix, win32 } from 'node:path';
 import {
+  ALIVE_FILE,
   DEFAULT_IGNORED_MAX_BYTES,
   DRAFTS_ROOT,
   IGNORED_ROOT,
@@ -206,6 +207,13 @@ export const WATCH_ENTRYPOINT = '/usr/bin/tini';
 export const WATCH_COMMAND = ['--', '/usr/local/bin/sbuild-watch'] as const;
 /** sbuild-watch stops the container once the alive file is this old (or, without one, the container). */
 export const ALIVE_TIMEOUT_SEC = 290;
+
+/**
+ * Fixed `sh -c` script: refreshes the watch's alive file while the workspace extension install waits on the
+ * editor's publisher-trust dialog. Pings need that extension, and the watch counts from container start
+ * (M3-B design 5.5). Runs only while that install waits, so it stops when the editor dies.
+ */
+export const SETUP_ALIVE_SCRIPT = `touch ${ALIVE_FILE}`;
 
 // M3-B design 5.8: a proxy for dev image builds and the dev container, where container DNS cannot resolve
 // registries. The value is never a secret: user info, a path, a query and a fragment are all refused.
@@ -468,6 +476,10 @@ export function machineSettings(): Record<string, unknown> {
     'go.toolsManagement.autoUpdate': false,
     // The default (fromEnvironment) asks ms-python.python for the interpreter and fails activation without it.
     'basedpyright.importStrategy': 'useBundled',
+    // ms-python.debugpy pulls in ms-python.python and, in Cursor, anysphere.cursorpyright; only basedpyright
+    // serves Python (M3-B design 5.2, keys read from those extensions in the Task 5 check).
+    'python.languageServer': 'None',
+    'cursorpyright.disableLanguageServices': true,
     // The editor would keep terminal scrollback and command history on the host (M3-B spike S6, design 5.11).
     'terminal.integrated.enablePersistentSessions': false,
     'terminal.integrated.persistentSessionReviveProcess': 'never',
@@ -481,13 +493,4 @@ export function machineSettingsScript(k: EditorKind): string {
   return `mkdir -p ${dir} && cat > ${dir}/settings.json`;
 }
 
-export function languageExtensionId(lang: DevImage): string {
-  switch (lang) {
-    case 'go':
-      return 'golang.go';
-    case 'python':
-      return 'detachhead.basedpyright';
-    case 'rust':
-      return 'rust-lang.rust-analyzer';
-  }
-}
+

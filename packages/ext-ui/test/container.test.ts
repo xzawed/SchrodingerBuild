@@ -24,9 +24,9 @@ import {
   hostDataDirs,
   ignoredMaxBytesSetting,
   imageTag,
-  languageExtensionId,
   listExtensionsScript,
   machineSettings,
+  SETUP_ALIVE_SCRIPT,
   containerProxySetting,
   devImageBuildArgs,
   proxyEnvArgs,
@@ -434,6 +434,8 @@ test('machineSettings has the three autosave values from design 7', () => {
     'go.toolsManagement.checkForUpdates': 'off',
     'go.toolsManagement.autoUpdate': false,
     'basedpyright.importStrategy': 'useBundled',
+    'python.languageServer': 'None',
+    'cursorpyright.disableLanguageServices': true,
     'terminal.integrated.enablePersistentSessions': false,
     'terminal.integrated.persistentSessionReviveProcess': 'never',
     'terminal.integrated.shellIntegration.history': 0,
@@ -469,11 +471,6 @@ test('parseLabels accepts lang rust', () => {
   expect(customImageVerdict(rust)).toBe('ok');
 });
 
-test('languageExtensionId maps each built-in language', () => {
-  expect(languageExtensionId('go')).toBe('golang.go');
-  expect(languageExtensionId('python')).toBe('detachhead.basedpyright');
-  expect(languageExtensionId('rust')).toBe('rust-lang.rust-analyzer');
-});
 
 // M3-B Task 3: .git read-only, /workspace size, dev caches, terminal settings (design 5.6, 5.7, 5.11).
 const base = () => ({ name: 'n', image: 'sbuild-dev-rust:0.2.0', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'cursor' as const });
@@ -606,4 +603,15 @@ test('devImageBuildArgs adds the four proxy build args', () => {
     '-t', 'sbuild-dev-rust:0.2.0', '-f', dockerfile, '/r/images',
   ]);
   expect(devImageBuildArgs('sbuild-dev-go:0.2.0', '/r/images', 'go')).toEqual(['build', '-t', 'sbuild-dev-go:0.2.0', '-f', join('/r/images', 'dev-go', 'Dockerfile'), '/r/images']);
+});
+
+// M3-B Task 5: liveness while the workspace extension install waits on a trust dialog.
+test('the setup alive script only touches the alive file', () => {
+  expect(SETUP_ALIVE_SCRIPT).toBe('touch /run/sbuild/alive');
+});
+
+test('machineSettings turns the pulled-along Python language servers off', () => {
+  const s = machineSettings();
+  expect(s['python.languageServer']).toBe('None');
+  expect(s['cursorpyright.disableLanguageServices']).toBe(true);
 });
