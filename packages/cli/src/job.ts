@@ -17,6 +17,19 @@ export interface CommandDeps {
   stderr: NodeJS.WritableStream;
   guardMount(): Promise<GuardMount>;
   helperImage(): Promise<string>;
+  /** Whether stdout or stderr failed before the job existed (main.ts: `watchOutput`). */
+  outputFailed?(): boolean;
+}
+
+/**
+ * Keeps a failing stdout or stderr (EPIPE: its reader went away, `2>&1 | true`) from killing the CLI
+ * before a Job listens, and remembers it. Node's stdio streams stay undestroyed after the error, so a
+ * Job made later could not tell from the stream itself. Returns whether one has failed.
+ */
+export function watchOutput(streams: NodeJS.WritableStream[]): () => boolean {
+  let failed = false;
+  for (const stream of streams) stream.on('error', () => (failed = true));
+  return () => failed;
 }
 
 export const EXIT = { OK: 0, FAILED: 1, USAGE: 2, SESSION_ENDED: 3, INTERRUPTED: 130 } as const;
@@ -165,8 +178,8 @@ export class Job {
     // can be shown. Without a listener the EPIPE would kill the CLI with its session still open and
     // its emptied volume left for a later sweep. The listeners stay, so a late EPIPE never crashes it.
     for (const stream of [deps.stdout, deps.stderr]) stream.on('error', () => this.#onOutputClosed());
-    // A pipe that closed before the job (main.ts keeps that from crashing the CLI) stops it at once.
-    if ([deps.stdout, deps.stderr].some((s) => (s as { destroyed?: boolean }).destroyed === true)) this.#onOutputClosed();
+    // An output that failed before the job (main.ts kept it from crashing the CLI) stops it at once.
+    if (deps.outputFailed?.() === true) this.#onOutputClosed();
   }
 
   get signal(): AbortSignal {

@@ -1,9 +1,9 @@
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { PassThrough } from 'node:stream';
 import { deriveArtifactKey } from '@sbuild/crypto';
 import { describe, expect, test, vi } from 'vitest';
 import { buildCommand, EXIT } from '../src/build-command.js';
+import { watchOutput } from '../src/job.js';
 import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
 import { PromptCancelled } from '../src/session.js';
 import { answers, BUILD_DOCKERFILE, countingPrompter, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE } from './command-fixtures.js';
@@ -210,9 +210,11 @@ describe('sbuild build', () => {
     const { h, run } = await setup();
     const { prompter, asked } = countingPrompter();
     h.deps.prompter = prompter;
-    // main.ts keeps a closed pipe from crashing the CLI before a Job exists.
-    h.deps.stderr.on('error', () => undefined);
-    (h.deps.stderr as PassThrough).destroy(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    // What main.ts's watchOutput saw before the Job existed. Node's stdio streams stay undestroyed
+    // after an EPIPE, so the Job cannot tell from the stream itself.
+    const failed = watchOutput([h.deps.stdout, h.deps.stderr]);
+    h.deps.stderr.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    h.deps.outputFailed = failed;
 
     expect(await run()).toBe(EXIT.INTERRUPTED);
 

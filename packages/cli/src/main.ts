@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { ServerClient, type MonitorClock } from '@sbuild/edit-client';
 import { parseArgs, parseEnvFile, USAGE, UsageError } from './args.js';
 import { buildCommand, EXIT, type CommandDeps } from './build-command.js';
+import { watchOutput } from './job.js';
 import { systemDocker } from './docker.js';
 import { ensureHelperImage, guardMountFor } from './images.js';
 import { describeError } from './messages.js';
@@ -18,8 +19,8 @@ declare const __SBUILD_VERSION__: string;
 const distDir = dirname(fileURLToPath(import.meta.url));
 
 // A closed pipe (`2>&1 | true`) must never kill the CLI with an unhandled EPIPE, also before a Job
-// exists (the helper-image notice, an error text). A Job turns it into a stop as on Ctrl+C (job.ts).
-for (const stream of [process.stdout, process.stderr]) stream.on('error', () => undefined);
+// exists (the helper-image notice, an error text). A Job made later stops at once (job.ts).
+const outputFailed = watchOutput([process.stdout, process.stderr]);
 
 const systemClock: MonitorClock = {
   now: () => Date.now(),
@@ -53,6 +54,7 @@ function realDeps(): CommandDeps {
     stderr: process.stderr,
     guardMount: () => guardMountFor(systemDocker, join(distDir, 'guard')),
     helperImage: () => ensureHelperImage(systemDocker, join(distDir, 'helper'), __SBUILD_VERSION__, process.stderr),
+    outputFailed,
   };
 }
 
