@@ -27,6 +27,7 @@ import {
   listExtensionsScript,
   machineSettings,
   GIT_COPY_CLEANUP_SCRIPT,
+  localPortHostVerdict,
   SETUP_ALIVE_SCRIPT,
   containerProxySetting,
   devImageBuildArgs,
@@ -629,4 +630,11 @@ test('machineSettings stops the container extension copying git config or forwar
 // Grok review of PR #103: a host whose git config is ~/.config/git/config gets it copied to the XDG path.
 test('the git copy cleanup is a fixed script that removes only the copied files', () => {
   expect(GIT_COPY_CLEANUP_SCRIPT).toBe('rm -f /root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts');
+});
+
+// M3-B Task 7: forwarded ports must stay on loopback (design 5.10).
+test('localPortHostVerdict allows only the localhost default', () => {
+  expect(localPortHostVerdict(undefined)).toBe('ok');
+  expect(localPortHostVerdict('localhost')).toBe('ok');
+  for (const v of ['allInterfaces', '', 'LOCALHOST', 42, null]) expect(localPortHostVerdict(v), String(v)).toBe('exposed');
 });

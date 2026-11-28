@@ -16,6 +16,7 @@ import {
   chooseDevImage,
   containerName,
   containerProxySetting,
+  localPortHostVerdict,
   containersExtensionId,
   customImageVerdict,
   dockerRunFailureLog,
@@ -532,6 +533,12 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
   if (vscode.extensions.getExtension(containersExt) === undefined) {
     ctx.log(`container extension ${containersExt} is not installed or not enabled`);
     void error(ctx, 'containersExtensionMissing', `컨테이너 연결 확장(${containersExt})이 설치되어 있지 않거나 꺼져 있습니다. 설치하거나 켠 뒤 다시 시도하세요.`);
+    return;
+  }
+  // M3-B design 5.10: forwarded ports must stay on the host's loopback.
+  if (localPortHostVerdict(vscode.workspace.getConfiguration('remote').get('localPortHost')) === 'exposed') {
+    ctx.log('remote.localPortHost is not localhost; not starting');
+    void error(ctx, 'localPortHostExposed', '편집기 설정 remote.localPortHost가 localhost가 아니면 전달한 포트가 LAN에 열립니다. localhost로 바꾼 뒤 다시 시도하세요.');
     return;
   }
 

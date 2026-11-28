@@ -1,6 +1,13 @@
 import { ApiError, NetworkError } from '@sbuild/edit-client';
 
-export type EndSessionReason = 'stopped' | 'expired' | 'revoked' | 'unreachable' | 'container_gone' | 'workspace_lost';
+export type EndSessionReason =
+  | 'stopped'
+  | 'expired'
+  | 'revoked'
+  | 'unreachable'
+  | 'container_gone'
+  | 'workspace_lost'
+  | 'port_exposed';
 
 export const END_REASONS: readonly EndSessionReason[] = [
   'stopped',
@@ -9,6 +16,7 @@ export const END_REASONS: readonly EndSessionReason[] = [
   'unreachable',
   'container_gone',
   'workspace_lost',
+  'port_exposed',
 ];
 
 export function isEndSessionReason(value: unknown): value is EndSessionReason {
@@ -30,6 +38,8 @@ export function endNotice(reason: EndSessionReason): string {
       return '개발 컨테이너가 사라져 편집을 끝냈습니다. 다시 편집을 시작하세요.';
     case 'workspace_lost':
       return '컨테이너 쪽 동기화가 멈춰 편집을 끝냈습니다. 다시 편집을 시작하세요.';
+    case 'port_exposed':
+      return '편집기 설정 remote.localPortHost가 localhost가 아니게 바뀌어 편집 세션을 끝냈습니다. 전달한 포트가 LAN에 열리지 않도록 localhost로 되돌린 뒤 다시 시작하세요.';
   }
 }
 
