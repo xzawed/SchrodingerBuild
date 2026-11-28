@@ -1,0 +1,83 @@
+import { describe, expect, test } from 'vitest';
+import { parseArgs, UsageError } from '../src/args.js';
+
+describe('parseArgs', () => {
+  test('reads --version and build with its options', () => {
+    expect(parseArgs(['--version'])).toEqual({ kind: 'version' });
+    expect(parseArgs(['build'])).toEqual({ kind: 'build', target: undefined, outDir: '', rebuildEnv: false });
+    expect(parseArgs(['build', 'api', '--out', 'D:\\x', '--rebuild-env'])).toEqual({ kind: 'build', target: 'api', outDir: 'D:\\x', rebuildEnv: true });
+    expect(parseArgs(['build', '--out=../o'])).toMatchObject({ outDir: '../o' });
+  });
+
+  test('reads run with ports, env, networks, volumes, the server and arguments after --', () => {
+    expect(
+      parseArgs([
+        'run',
+        'b.sbx',
+        '-p',
+        '9000:80',
+        '-p',
+        '0.0.0.0:9001:81',
+        '-p',
+        '[::1]:9002:82',
+        '-e',
+        'A=1',
+        '-e',
+        'B=x=y',
+        '--env-file',
+        'app.env',
+        '--network',
+        'net',
+        '-v',
+        'data:/data',
+        '--server',
+        'https://s.example.test',
+        '--rebuild-env',
+        '--',
+        'x',
+        '--y',
+      ]),
+    ).toEqual({
+      kind: 'run',
+      bundlePath: 'b.sbx',
+      server: 'https://s.example.test',
+      publish: [
+        { host: 9000, container: 80, bind: '127.0.0.1' },
+        { host: 9001, container: 81, bind: '0.0.0.0' },
+        { host: 9002, container: 82, bind: '::1' },
+      ],
+      env: { A: '1', B: 'x=y' },
+      envFiles: ['app.env'],
+      networks: ['net'],
+      dataVolumes: [{ source: 'data', target: '/data' }],
+      args: ['x', '--y'],
+      rebuildEnv: true,
+    });
+  });
+
+  test('refuses what it cannot read', () => {
+    for (const argv of [
+      [],
+      ['launch'],
+      ['build', '--nope'],
+      ['build', 'a', 'b'],
+      ['build', '--out'],
+      ['run'],
+      ['run', 'b.sbx', '-p', 'x'],
+      ['run', 'b.sbx', '-p', '1.2.3:80:81'],
+      ['run', 'b.sbx', '-p', '70000:80'],
+      ['run', 'b.sbx', '-e', 'NOEQUALS'],
+      ['run', 'b.sbx', '-e', 'SBUILD_X=1'],
+      ['run', 'b.sbx', '-v', 'data'],
+      ['run', 'b.sbx', '-v', 'data:/app/x'],
+      ['build', '--out', '--rebuild-env'],
+      ['run', 'b.sbx', '-e', '--', 'FOO=1'],
+      ['run', 'b.sbx', '--', ''],
+      ['run', 'b.sbx', '-v', 'one:/data', '-v', 'two:/data'],
+      ['run', 'b.sbx', ...Array.from({ length: 17 }, (_, i) => ['-p', `${9000 + i}:80`]).flat()],
+      ['--version', 'extra'],
+    ]) {
+      expect(() => parseArgs(argv), argv.join(' ')).toThrow(UsageError);
+    }
+  });
+});

@@ -1,0 +1,93 @@
+import { ApiError, InvalidServerUrlError, NetworkError, type EndReason } from '@sbuild/edit-client';
+import { UsageError } from './args.js';
+import { TargetsConfigError } from './config-error.js';
+import { BindSourceError, DockerUnavailableError } from './docker.js';
+import { HelperError, type HelperErrorCode } from './helper/errors.js';
+import { ImageError } from './images.js';
+import { AppNotStarted, DockerFailed } from './job.js';
+import { PromptCancelled } from './session.js';
+import { RepoError } from './repo.js';
+import { TargetSelectError } from './targets.js';
+
+// What the CLI says on screen (design 5.10): fixed text, counts, codes, the paths and target names the
+// user gave, the bundle path. Never a source file name, a config value, a key, a token or an email.
+// Errors are rendered from their codes, never from their messages (AGENTS.md).
+
+const REPO: Record<RepoError['code'], string> = {
+  NOT_A_CLONE: '현재 폴더가 git 클론 안에 있지 않습니다',
+  NO_PROJECT: '클론의 git config에 올바른 sbuild.projectId가 없습니다. 편집기에서 한 번 연 클론인지 확인하세요',
+  NO_SERVER: '클론의 git config에 sbuild.server가 없습니다',
+  GIT_FAILED: 'git이 클론을 읽지 못했습니다',
+  FILE_MISSING: '설정이 가리키는 파일이 클론에 없습니다',
+  FILE_UNREADABLE: '클론의 파일을 복호화하지 못했습니다',
+};
+
+const HELPER: Record<HelperErrorCode, string> = {
+  BAD_FRAME: '도우미가 키 틀을 거부했습니다',
+  BAD_COMMAND: '도우미가 명령을 거부했습니다',
+  PING_TIMEOUT: '도우미가 CLI의 신호를 받지 못해 멈췄습니다',
+  ABORTED: '도우미가 중단했습니다',
+  DECRYPT_FAILED: '클론의 파일을 복호화하지 못했습니다',
+  SOURCE_CHANGED: '소스를 푸는 동안 클론의 파일이 바뀌었습니다. 다시 실행하세요',
+  NO_MATCH: 'artifacts 패턴에 맞는 파일이 없습니다',
+  NOT_REGULAR: '결과물에 심볼릭 링크나 특수 파일이 있습니다',
+  BAD_NAME: '결과물 경로가 NFC가 아닙니다',
+  ARTIFACT_CHANGED: '봉인하는 동안 결과물이 바뀌었습니다',
+  MANIFEST_INVALID: '결과물 목록이 상한을 넘었습니다(파일 100000개, 목록 1 MiB)',
+  WRITE_FAILED: '출력 폴더에 봉인 파일을 쓰지 못했습니다',
+  BAD_BUNDLE: '봉인 파일이 아니거나 일반 파일이 아닙니다',
+  WRONG_PROJECT: '다른 프로젝트의 봉인 파일입니다',
+  UNKNOWN_KEY: '봉인 파일의 키 판을 받지 못했습니다',
+  TAMPERED: '봉인 파일이 손상되었거나 변조되었습니다',
+  BAD_PAYLOAD: '봉인 파일의 목록이 올바르지 않습니다',
+  UNSEAL_FAILED: '봉인 파일을 풀어 쓰지 못했습니다',
+  INTERNAL: '도우미에서 예상하지 못한 오류가 났습니다',
+};
+
+const IMAGE: Record<ImageError['code'], string> = {
+  GUARD_MISSING: '감시 바이너리가 없습니다. `pnpm --filter @sbuild/cli run build:guard`로 만드세요(Go가 필요합니다)',
+  GUARD_ARCH: 'Docker의 아키텍처를 지원하지 않습니다(amd64, arm64만)',
+  HELPER_BUILD: '도우미 이미지를 만들지 못했습니다',
+  ENV_BUILD: '환경 이미지를 만들지 못했습니다. 위의 docker build 출력을 보세요',
+};
+
+const ENDS: Record<EndReason, string> = { revoked: '폐기', expired: '만료', unreachable: '서버 연락 두절' };
+
+export function sessionEnded(reason: EndReason): string {
+  return `로그인 세션이 끝나 작업을 멈춥니다(${ENDS[reason]}).`;
+}
+
+function configError(err: TargetsConfigError): string {
+  const what = err.problem === 'missing' ? '이 없습니다' : err.problem === 'unknown key' ? '은 알 수 없는 키입니다' : '이 올바르지 않습니다';
+  return `schrodinger.yml: ${err.item} 항목${what}`;
+}
+
+/** A helper `error` event: its code and, for two codes, a count or an index. */
+export function helperFailed(code: string, detail: { failed?: number; pattern?: number }): string {
+  const text = HELPER[code as HelperErrorCode] ?? `도우미 오류(${code})`;
+  if (code === 'DECRYPT_FAILED' && detail.failed !== undefined) return `${text}: ${detail.failed}개`;
+  if (code === 'NO_MATCH' && detail.pattern !== undefined) return `${text}: artifacts[${detail.pattern}]`;
+  return text;
+}
+
+export function describeError(err: unknown): string {
+  if (err instanceof UsageError) return err.message;
+  if (err instanceof TargetsConfigError) return configError(err);
+  if (err instanceof TargetSelectError) {
+    return `${err.kind === 'required' ? '대상이 여럿이라 이름이 필요합니다' : '그런 대상이 없습니다'}: ${err.names.join(', ')}`;
+  }
+  if (err instanceof RepoError) return REPO[err.code];
+  if (err instanceof BindSourceError) return err.code === 'MISSING' ? '컨테이너에 붙일 경로가 없습니다' : '컨테이너에 붙일 경로의 종류가 맞지 않습니다';
+  if (err instanceof ImageError) return IMAGE[err.code];
+  if (err instanceof HelperError) return helperFailed(err.code, err.detail);
+  if (err instanceof DockerUnavailableError) return 'docker 명령을 실행하지 못했습니다. Docker가 설치되어 있고 실행 중인지 확인하세요';
+  if (err instanceof DockerFailed) return 'docker가 tmpfs 볼륨을 만들지 못했습니다';
+  if (err instanceof AppNotStarted) return '앱 컨테이너가 60초 안에 시작하지 않았습니다. 볼륨을 넘기지 않고 멈춥니다';
+  if (err instanceof PromptCancelled) return '중단했습니다';
+  // docker-args refuses a value only after the command line and the bundle were checked: a fixed text.
+  if (err instanceof TypeError && /^invalid [a-z ]+$/.test(err.message)) return '컨테이너 인자가 규칙에 맞지 않습니다';
+  if (err instanceof InvalidServerUrlError) return '서버 주소가 올바르지 않습니다';
+  if (err instanceof NetworkError) return '서버에 연결하지 못했습니다';
+  if (err instanceof ApiError) return `서버가 요청을 거부했습니다(${err.code})`;
+  return `예상하지 못한 오류입니다(${err instanceof Error ? err.name : typeof err})`;
+}

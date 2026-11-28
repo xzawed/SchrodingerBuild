@@ -1,10 +1,110 @@
+import { readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ServerClient, type MonitorClock } from '@sbuild/edit-client';
+import { parseArgs, parseEnvEntry, USAGE, UsageError } from './args.js';
+import { buildCommand, EXIT, type CommandDeps } from './build-command.js';
+import { systemDocker } from './docker.js';
+import { ensureHelperImage, guardMountFor } from './images.js';
+import { describeError } from './messages.js';
+import { runCommand } from './run-command.js';
+import { terminalPrompter } from './session.js';
+import { SERVER_REQUEST_TIMEOUT_MS } from './timing.js';
+
 // Set by esbuild.mjs from package.json.
 declare const __SBUILD_VERSION__: string;
 
-const args = process.argv.slice(2);
-if (args.length === 1 && args[0] === '--version') {
-  process.stdout.write(`${__SBUILD_VERSION__}\n`);
-} else {
-  process.stderr.write('usage: sbuild --version\n');
-  process.exitCode = 2;
+// dist/sbuild.mjs sits next to dist/helper and dist/guard.
+const distDir = dirname(fileURLToPath(import.meta.url));
+
+const systemClock: MonitorClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => {
+    const t = setTimeout(fn, ms);
+    return () => clearTimeout(t);
+  },
+};
+
+/** KEY=VALUE lines; blank lines and lines starting with # are skipped. */
+async function readEnvFiles(paths: string[]): Promise<Record<string, string>> {
+  const env: Record<string, string> = {};
+  for (const path of paths) {
+    const text = await readFile(path, 'utf8').catch(() => {
+      throw new UsageError(`환경 변수 파일을 읽지 못했습니다: ${path}`);
+    });
+    for (const line of text.split(/\r?\n/)) {
+      if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
+      const [k, v] = parseEnvEntry(line, path);
+      env[k] = v;
+    }
+  }
+  return env;
 }
+
+function realDeps(): CommandDeps {
+  return {
+    docker: systemDocker,
+    client: (server) => new ServerClient(server, { client: 'cli', timeoutMs: SERVER_REQUEST_TIMEOUT_MS }),
+    // Prompts go to stderr, so stdout carries only the build's and the app's output and the bundle path.
+    prompter: terminalPrompter(process.stdin, process.stderr),
+    clock: systemClock,
+    interrupts: { on: (cb) => process.on('SIGINT', cb) },
+    stdout: process.stdout,
+    stderr: process.stderr,
+    guardMount: () => guardMountFor(systemDocker, join(distDir, 'guard')),
+    helperImage: () => ensureHelperImage(systemDocker, join(distDir, 'helper'), __SBUILD_VERSION__),
+  };
+}
+
+async function main(argv: string[]): Promise<number> {
+  let command;
+  try {
+    command = parseArgs(argv);
+  } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
+    process.stderr.write(`sbuild: ${err.message}\n${USAGE}\n`);
+    return EXIT.USAGE;
+  }
+  if (command.kind === 'version') {
+    process.stdout.write(`${__SBUILD_VERSION__}\n`);
+    return EXIT.OK;
+  }
+  const deps = realDeps();
+  if (command.kind === 'build') {
+    return buildCommand({ cwd: process.cwd(), target: command.target, outDir: command.outDir, rebuildEnv: command.rebuildEnv }, deps);
+  }
+  let env: Record<string, string>;
+  try {
+    env = { ...(await readEnvFiles(command.envFiles)), ...command.env };
+  } catch (err) {
+    process.stderr.write(`sbuild: ${describeError(err)}\n`);
+    return EXIT.USAGE;
+  }
+  return runCommand(
+    {
+      bundlePath: resolve(command.bundlePath),
+      cwd: process.cwd(),
+      server: command.server,
+      publish: command.publish,
+      env,
+      networks: command.networks,
+      dataVolumes: command.dataVolumes,
+      args: command.args,
+      rebuildEnv: command.rebuildEnv,
+    },
+    deps,
+  );
+}
+
+/** Exits once stdout has drained: process.exit would drop a bundle path still queued for a pipe. */
+function exit(code: number): void {
+  const done = () => process.exit(code);
+  process.stdout.write('', done);
+  setTimeout(done, 2_000).unref();
+}
+
+main(process.argv.slice(2)).then(exit, (err: unknown) => {
+  // Only the error's name: a message or a stack can carry a path (AGENTS.md).
+  process.stderr.write(`sbuild: ${describeError(err)}\n`);
+  exit(EXIT.FAILED);
+});

@@ -1,0 +1,242 @@
+import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { deriveArtifactKey } from '@sbuild/crypto';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { EXIT } from '../src/build-command.js';
+import { InputReader } from '../src/helper/frame.js';
+import { runCommand } from '../src/run-command.js';
+import { sealTo } from '../src/helper/seal.js';
+import { RUN_DOCKERFILE, SERVER, harness, makeClone } from './command-fixtures.js';
+import { IMAGE_ID, OTHER_PROJECT, OUTPUT_NAME, PROJECT, listFiles, newKeys, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
+
+// Counts every BundleOpener, so a test can tell that the CLI never opened the bundle body itself.
+const opened = vi.hoisted(() => ({ count: 0 }));
+vi.mock('@sbuild/crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@sbuild/crypto')>();
+  class CountingOpener extends actual.BundleOpener {
+    constructor(p: ConstructorParameters<typeof actual.BundleOpener>[0]) {
+      super(p);
+      opened.count++;
+    }
+  }
+  return { ...actual, BundleOpener: CountingOpener };
+});
+
+const tempDir = useTempDirs();
+const RUN = { dockerfile: RUN_DOCKERFILE, command: ['./out/app', '--serve'], ports: [8080], env: { MODE: 'test' }, writable: [] };
+
+/** A bundle as `sbuild build` makes it, sealed with the active key of `keys`. */
+async function bundleFor(keys: Keys, projectId = PROJECT): Promise<string> {
+  const root = await tempDir();
+  const dir = await tempDir();
+  await writeFiles(root, { 'out/app': 'compiled app', 'out/conf.toml': 'x = 1' });
+  await sealTo({
+    root,
+    patterns: ['out'],
+    outDir: dir,
+    outputName: OUTPUT_NAME,
+    artifactKey: deriveArtifactKey(keys.deks.get(2)!),
+    header: { projectId, dekVersion: 2, bundleId: randomBytes(16) },
+    manifest: { v: 1, target: 'api', createdAt: '2026-11-28T12:00:00.000Z', source: { commit: '', dirty: false, buildImage: IMAGE_ID }, run: RUN },
+  });
+  return join(dir, OUTPUT_NAME);
+}
+
+const runParams = (bundlePath: string, cwd: string, extra: Partial<Parameters<typeof runCommand>[0]> = {}) => ({
+  bundlePath,
+  cwd,
+  publish: [],
+  env: {},
+  networks: [],
+  dataVolumes: [],
+  args: [],
+  rebuildEnv: false,
+  ...extra,
+});
+
+const helperText = (h: Awaited<ReturnType<typeof harness>>) => h.docker.helperInput.map((c) => c.toString('latin1')).join('');
+
+afterEach(() => {
+  delete process.env.SBUILD_SERVER;
+});
+
+describe('sbuild run', () => {
+  test('runs in the design order and builds the run image from the ready event', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    let appFiles: string[] = [];
+    h.docker.onApp = async (ctx) => {
+      // The helper is released only once the app holds the volume.
+      await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+      appFiles = await listFiles(ctx.mounts['/app']!);
+      return 7;
+    };
+
+    const code = await runCommand(runParams(await bundleFor(keys), root, { args: ['--port', '9'] }), h.deps);
+
+    expect(code).toBe(7);
+    expect(h.docker.calls).toEqual([
+      'volume ls',
+      'volume create sbuild-run',
+      'spawn helper',
+      'build env',
+      'spawn app',
+      'inspect running',
+      'helper release',
+      'volume rm sbuild-run',
+    ]);
+    expect(h.server.calls).toEqual(['POST /auth/login', `POST /projects/${PROJECT}/build-tokens`, 'POST /build-tokens/redeem', 'POST /auth/logout']);
+    expect(h.docker.envBuilds).toEqual([RUN_DOCKERFILE]);
+    expect(appFiles).toEqual(['out/app', 'out/conf.toml']);
+    const app = h.docker.containers.get('app')!;
+    expect(app.command).toEqual(['./out/app', '--port', '9']);
+    expect(app.args).toContain('127.0.0.1:8080:8080');
+    expect(app.args).toContain('MODE=test');
+    expect(h.server.handedOut.every((b) => b.every((x) => x === 0))).toBe(true);
+  });
+
+  test('never decrypts the bundle body itself', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    // A helper that only answers, so every BundleOpener counted would be the CLI's.
+    h.docker.helperOverride = async (stdin, stdout) => {
+      const reader = new InputReader();
+      for await (const chunk of stdin as AsyncIterable<Buffer>) {
+        for (const e of reader.push(chunk)) {
+          if (e.kind === 'frame') stdout.write(`${JSON.stringify({ event: 'ready', files: 2, bytes: 17, run: RUN })}\n`);
+          else if (e.line === 'release') return 0;
+        }
+      }
+      return 1;
+    };
+    h.docker.onApp = async () => {
+      await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+    const bundlePath = await bundleFor(keys);
+    opened.count = 0;
+
+    expect(await runCommand(runParams(bundlePath, root), h.deps)).toBe(0);
+
+    expect(opened.count).toBe(0);
+  });
+
+  test("uses the clone's server only for the same project", async () => {
+    const keys = newKeys([1, 2]);
+    const same = await makeClone(tempDir, { keys });
+    const other = await makeClone(tempDir, { keys, projectId: OTHER_PROJECT, server: 'https://other.example.test' });
+    const bundlePath = await bundleFor(keys);
+    const servers = async (cwd: string, extra: Partial<Parameters<typeof runCommand>[0]> = {}) => {
+      const h = await harness(keys, tempDir);
+      const used: string[] = [];
+      const client = h.deps.client;
+      h.deps.client = (server) => {
+        used.push(server);
+        return client(server);
+      };
+      h.docker.onApp = async () => {
+        await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+        return 0;
+      };
+      const code = await runCommand(runParams(bundlePath, cwd, extra), h.deps);
+      return { code, used, calls: h.server.calls };
+    };
+
+    expect(await servers(same.root)).toMatchObject({ code: 0, used: [SERVER] });
+    // Another project's clone must not decide where the keys for this bundle come from.
+    expect(await servers(other.root)).toMatchObject({ code: EXIT.USAGE, used: [], calls: [] });
+    expect(await servers(other.root, { server: 'https://given.example.test' })).toMatchObject({ used: ['https://given.example.test'] });
+    process.env.SBUILD_SERVER = 'https://env.example.test';
+    expect(await servers(other.root)).toMatchObject({ used: ['https://env.example.test'] });
+  });
+
+  test('the helper is released only after docker reports the app container running', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.runningAfterInspects = 3;
+    h.docker.onApp = async () => {
+      await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(0);
+
+    const order = h.docker.calls.filter((c) => c === 'inspect running' || c === 'helper release');
+    expect(order[0]).toBe('inspect running');
+    expect(order).toContain('helper release');
+  });
+
+  test('an app that never shows as running is not released, and the job fails and cleans up', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.neverRunning = true;
+    const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
+    await vi.waitFor(() => expect(h.docker.calls).toContain('spawn app'));
+
+    // The wait for the app is measured on the job's clock.
+    h.clock.t += 61_000;
+
+    expect(await result).toBe(EXIT.FAILED);
+    expect(helperText(h)).not.toContain('release\n');
+    expect(h.docker.calls).toContain('volume rm sbuild-run');
+  });
+
+  test('arguments that docker would refuse are refused before login', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const bundlePath = await bundleFor(keys);
+    for (const extra of [
+      { args: [''] },
+      { args: ['a\u0000b'] },
+      { dataVolumes: [{ source: 'one', target: '/data' }, { source: 'two', target: '/data' }] },
+      { publish: Array.from({ length: 17 }, (_, i) => ({ host: 9000 + i, container: 80 + i, bind: '127.0.0.1' })) },
+      { env: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`V${i}`, 'x'])) },
+    ]) {
+      const h = await harness(keys, tempDir);
+      expect(await runCommand(runParams(bundlePath, root, extra), h.deps), JSON.stringify(extra).slice(0, 60)).toBe(EXIT.USAGE);
+      expect(h.server.calls).toEqual([]);
+    }
+  });
+
+  test('an interrupt stops the app and removes the volume', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
+    await vi.waitFor(() => expect(h.docker.calls).toContain('spawn app'));
+    await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+
+    h.interrupt();
+
+    expect(await result).toBe(EXIT.INTERRUPTED);
+    expect(h.docker.containers.get('app')!.lines).toContain('stop');
+    expect(h.docker.calls).toContain('stop sbuild-app');
+    expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-run');
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+
+  test('a data volume onto /app or /work is refused before login', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const bundlePath = await bundleFor(keys);
+    for (const target of ['/app', '/app/data', '/work/x']) {
+      const h = await harness(keys, tempDir);
+
+      const code = await runCommand(runParams(bundlePath, root, { dataVolumes: [{ source: 'pgdata', target }] }), h.deps);
+
+      expect(code, target).toBe(EXIT.USAGE);
+      expect(h.server.calls, target).toEqual([]);
+      expect(h.docker.calls, target).toEqual([]);
+    }
+  });
+
+  test('a file that is not a bundle is refused before login', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    const notBundle = join(await tempDir(), 'x.sbx');
+    await writeFiles(join(notBundle, '..'), { 'x.sbx': 'SCHR not a bundle at all' });
+
+    expect(await runCommand(runParams(notBundle, root), h.deps)).toBe(EXIT.USAGE);
+
+    expect(h.server.calls).toEqual([]);
+    expect((await readFile(notBundle, 'utf8')).startsWith('SCHR')).toBe(true);
+  });
+});

@@ -1,0 +1,206 @@
+import { randomBytes } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
+import { UsageError } from './args.js';
+import { sweep } from './cleanup.js';
+import { buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
+import { assertBindSource } from './docker.js';
+import { encodeFrame } from './helper/frame.js';
+import { ensureEnvImage } from './images.js';
+import { Cancelled, EXIT, Job, type CommandDeps } from './job.js';
+import { describeError, sessionEnded } from './messages.js';
+import { cloneHead, findClone, readEncryptedFile } from './repo.js';
+import { CliSession, monitorSession, PromptCancelled } from './session.js';
+import { parseTargets, selectTarget, TargetSelectError } from './targets.js';
+import { GUARD_DEADLINE_S } from './timing.js';
+
+export { EXIT, type CommandDeps } from './job.js';
+
+interface BuildContext {
+  root: string;
+  projectId: string;
+  outDir: string;
+  guard: GuardMount;
+  helperImage: string;
+  client: ServerClient;
+}
+
+/** Every key buffer of a redeem reply, of either purpose. */
+export function redeemedKeys(r: Awaited<ReturnType<ServerClient['redeemBuildToken']>>): Buffer[] {
+  return r.purpose === 'build' ? [r.nameKey, ...r.keys.map((k) => k.key)] : r.artifactKeys.map((k) => k.key);
+}
+
+/** How long the helper may take to exit after `sealed`. */
+const HELPER_SETTLE_MS = 5_000;
+
+/** <UTC YYYYMMDDTHHMMSSZ>-<8 hex>.sbx: no ':' that Windows refuses, nothing from the source or the target (A5). */
+export function bundleFileName(nowMs: number): string {
+  const stamp = new Date(nowMs).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  return `${stamp}-${randomBytes(4).toString('hex')}.sbx`;
+}
+
+function isInside(path: string, root: string): boolean {
+  const rel = relative(root, path);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/** Docker Desktop binds a missing source as a new empty folder (S4), so each one is checked first. */
+export async function assertBinds(dirs: string[], guard: GuardMount): Promise<void> {
+  for (const dir of dirs) await assertBindSource(dir, 'dir');
+  if (guard.kind === 'bind') await assertBindSource(guard.source, 'file');
+}
+
+/** Exit code of an error: a command line or a target name the user can fix is a usage error. */
+export function failure(err: unknown, deps: CommandDeps): number {
+  if (err instanceof Cancelled) return err.why === 'interrupt' ? EXIT.INTERRUPTED : EXIT.SESSION_ENDED;
+  if (err instanceof PromptCancelled) {
+    deps.stderr.write('\n중단했습니다.\n');
+    return EXIT.INTERRUPTED;
+  }
+  deps.stderr.write(`sbuild: ${describeError(err)}\n`);
+  return err instanceof UsageError || err instanceof TargetSelectError ? EXIT.USAGE : EXIT.FAILED;
+}
+
+/**
+ * `sbuild build [<target>]` in the order of design 5.6. Everything that can fail without the user's
+ * OTP is checked before login. Keys stay in memory until the frame is written, then they are zeroed.
+ */
+export async function buildCommand(p: { cwd: string; target?: string; outDir: string; rebuildEnv: boolean }, deps: CommandDeps): Promise<number> {
+  let job: Job;
+  let session: CliSession;
+  let ctx: BuildContext;
+  try {
+    const clone = await findClone(p.cwd);
+    const outDir = resolve(p.cwd, p.outDir === '' ? `${clone.root}-sbuild-out` : p.outDir);
+    // In the clone, the host watcher would see a file that is not ciphertext, and it could be committed.
+    if (isInside(outDir, clone.root)) throw new UsageError('출력 폴더는 클론 밖이어야 합니다');
+    await mkdir(outDir, { recursive: true });
+    const guard = await deps.guardMount();
+    await assertBinds([clone.root, outDir], guard);
+    const client = deps.client(clone.server);
+    ctx = { root: clone.root, projectId: clone.projectId, outDir, guard, helperImage: await deps.helperImage(), client };
+    job = new Job(deps, clone.projectId);
+    await sweep(deps.docker, clone.projectId, job.ids.createdAtSec);
+    session = await CliSession.login(client, deps.prompter, () => deps.clock.now());
+  } catch (err) {
+    return failure(err, deps);
+  }
+  let monitor: SessionMonitor<SessionStatus> | undefined;
+  let forced = false;
+  try {
+    monitor = monitorSession(
+      session,
+      (reason) => {
+        deps.stderr.write(`${sessionEnded(reason)}\n`);
+        job.cancel('session', reason);
+      },
+      deps.clock,
+    );
+    const done = runBuild(p, deps, job, session, ctx);
+    done.catch(() => undefined);
+    return await Promise.race([
+      done.catch((err: unknown) => failure(err, deps)),
+      job.forced.then(() => {
+        forced = true;
+        return EXIT.INTERRUPTED;
+      }),
+    ]);
+  } finally {
+    monitor?.stop();
+    // A second Ctrl+C means now: the token dies with this process anyway.
+    if (forced) void session.logout();
+    else await session.logout();
+  }
+}
+
+async function runBuild(
+  p: { target?: string; rebuildEnv: boolean },
+  deps: CommandDeps,
+  job: Job,
+  session: CliSession,
+  ctx: BuildContext,
+): Promise<number> {
+  const keyBuffers: Buffer[] = [];
+  try {
+    const issued = await job.until(ctx.client.issueBuildToken(session.accessToken, ctx.projectId, 'build'));
+    const redeemed = await job.until(ctx.client.redeemBuildToken(issued.token));
+    // Every key the reply carried is zeroed in finally, whatever the purpose turned out to be.
+    keyBuffers.push(...redeemedKeys(redeemed));
+    if (redeemed.purpose !== 'build') throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
+    const getKey = (projectId: string, version: number) =>
+      projectId === ctx.projectId ? redeemed.keys.find((k) => k.version === version)?.key : undefined;
+
+    // The configuration is read in memory only (design 5.1: the CLI's only plaintext).
+    const config = (await readEncryptedFile(ctx.root, redeemed.nameKey, 'schrodinger.yml', getKey)).toString('utf8');
+    const target = selectTarget(parseTargets(config), p.target);
+    const inDir = (rel: string) => (target.dir === '' ? rel : `${target.dir}/${rel}`);
+    const buildDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, inDir(target.build.dockerfile), getKey)).toString('utf8');
+    const runDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, inDir(target.run.dockerfile), getKey)).toString('utf8');
+    const source = await cloneHead(ctx.root);
+    deps.stderr.write(`빌드 대상: ${target.name}\n`);
+
+    const volume = await job.createVolume('build', target.build.memoryBytes);
+    await assertBinds([ctx.root, ctx.outDir], ctx.guard);
+    const helper = job.spawn(
+      'helper',
+      helperRunArgs({ ids: job.ids, mode: 'build', image: ctx.helperImage, volume, cipherDir: ctx.root, sealedDir: ctx.outDir }),
+    );
+    const active = redeemed.keys.find((k) => k.status === 'active');
+    if (active === undefined) throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
+    const frame = encodeFrame({
+      mode: 'build',
+      projectId: ctx.projectId,
+      activeVersion: active.version,
+      pingDeadlineSec: GUARD_DEADLINE_S,
+      deks: redeemed.keys.map((k) => ({ version: k.version, key: k.key })),
+      nameKey: redeemed.nameKey,
+      seal: {
+        target: target.name,
+        dir: target.dir,
+        artifacts: target.build.artifacts,
+        run: { dockerfile: runDockerfile, command: target.run.command, ports: target.run.ports, env: target.run.env, writable: target.run.writable },
+        source,
+        outputName: bundleFileName(deps.clock.now()),
+      },
+    });
+    await job.until(job.writeFrame(helper, frame, keyBuffers));
+    job.startPings();
+
+    // The helper unpacks while the environment image builds.
+    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, p.rebuildEnv, deps.stderr));
+    const ready = await job.helperEvent('ready');
+    const skipped = Number(ready.skipped ?? 0);
+    deps.stderr.write(`소스를 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);
+
+    await assertBinds([], ctx.guard);
+    const build = job.spawn(
+      'build',
+      buildRunArgs({
+        ids: job.ids,
+        image: imageId,
+        volume,
+        workdir: target.dir === '' ? '/work/src' : `/work/src/${target.dir}`,
+        caches: target.build.caches.map((path) => ({ volume: cacheVolumeName(ctx.projectId, path), path })),
+        writable: target.build.writable,
+        network: target.build.network,
+        guard: ctx.guard,
+        command: target.build.command,
+      }),
+    );
+    const code = await job.until(build.code);
+    if (code !== 0) {
+      job.send('helper', 'abort');
+      deps.stderr.write(`빌드가 실패했습니다(종료 코드 ${code}).\n`);
+      return code;
+    }
+    job.send('helper', `seal ${imageId}`);
+    const sealed = await job.helperEvent('sealed');
+    await job.settle('helper', HELPER_SETTLE_MS);
+    deps.stdout.write(`봉인 파일: ${join(ctx.outDir, String(sealed.file))} (파일 ${sealed.files}개, ${sealed.bytes}바이트)\n`);
+    return EXIT.OK;
+  } finally {
+    for (const k of keyBuffers) k.fill(0);
+    await job.cleanup();
+  }
+}

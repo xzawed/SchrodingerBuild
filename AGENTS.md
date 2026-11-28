@@ -19,6 +19,7 @@
 | 운영 절차, 수용된 평문 위치 | `docs/operations/` (평문 위치는 `plaintext-locations.md`) |
 | 작업 계획과 계획마다의 Global Constraints | `docs/superpowers/plans/` |
 | 실측(e2e) 보고서와 하네스 | `docs/superpowers/reports/`, `scripts/e2e/README.md` |
+| CLI 사용법, `targets`, 세션·정리, 종료 코드 | `docs/cli.md` |
 
 ## 명령
 
@@ -50,6 +51,8 @@ pnpm test
 패키지 배치와 한 줄 역할은 README "Repository layout"에 있다. 판단 로직은 에디터 API를 쓰지 않는 패키지에 둔다. `/repo`(암호문)와 `/workspace`(평문) 사이의 동기화와 임시본, 무시 파일 보관소, 가져오기, 재암호화는 `sync`(`SyncEngine`)에, 서버 호출과 상태 확인 루프는 `edit-client`(`SessionMonitor`)에, 두 확장 사이의 명령 형식은 `ext-protocol`에 있다. 확장 둘은 이것들을 에디터에 잇는다. `spikes/`는 버린 프로토타입이라 작업 공간과 시험 대상이 아니다.
 
 **서버**(`packages/server`): `src/main.ts` → `createDeps`(`src/deps.ts`: 마이그레이션 → 마스터 키·봉인된 비밀이 루트 키로 풀리는지 확인 → 서비스 생성) → `buildApp`(`src/http/app.ts`) → `src/http/routes/*`. 하나라도 실패하면 기동하지 않는다. 서비스는 생성자 주입을 받고, 도메인 오류는 `src/http/errors.ts`가 HTTP 상태와 `{"error":"CODE"}`로 바꾼다. `edit-client`와의 계약은 `packages/server/test/edit-client-contract.test.ts`가 실제 서버로 시험한다.
+
+**CLI**(`packages/cli`, M3-A): `src/main.ts` → `args.ts` → `build-command.ts`·`run-command.ts` → `job.ts`(컨테이너, 신호, 중단, 정리). 컨테이너 인자는 `docker-args.ts`에서만 만든다. 도우미는 `src/helper/`(컨테이너 안에서 돈다, 진입점 `entry.ts`)이고 감시는 `guard/`(Go)다. 명령 시험은 Docker 없이 돈다. `test/fake-docker.ts`가 도우미를 프로세스 안에서 진짜로 돌린다. 실제 Docker 시험은 `SBUILD_DOCKER_TESTS=1`일 때만 돈다(CI `cli-docker` 잡).
 
 **편집 흐름**(상세는 M2 설계 3·4장과 `docs/extension.md`):
 

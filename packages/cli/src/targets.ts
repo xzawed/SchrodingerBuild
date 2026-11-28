@@ -34,8 +34,12 @@ export interface Target {
 
 /** No target was named while there are several, or the named one does not exist. */
 export class TargetSelectError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(
+    readonly kind: 'required' | 'unknown',
+    /** The targets the file has, which are safe to show. */
+    readonly names: string[],
+  ) {
+    super(`${kind === 'required' ? 'target name required' : 'unknown target'} (${names.join(', ')})`);
     this.name = 'TargetSelectError';
   }
 }
@@ -83,14 +87,14 @@ export function parseTargets(text: string): Map<string, Target> {
 
 export function selectTarget(targets: Map<string, Target>, name: string | undefined): Target {
   // Target names passed TARGET_NAME, so they are safe to show. The name asked for is not shown.
-  const names = [...targets.keys()].join(', ');
+  const names = [...targets.keys()];
   if (name === undefined) {
     const [only, ...more] = targets.values();
     if (only !== undefined && more.length === 0) return only;
-    throw new TargetSelectError(`target name required (${names})`);
+    throw new TargetSelectError('required', names);
   }
   const target = targets.get(name);
-  if (target === undefined) throw new TargetSelectError(`unknown target (${names})`);
+  if (target === undefined) throw new TargetSelectError('unknown', names);
   return target;
 }
 
