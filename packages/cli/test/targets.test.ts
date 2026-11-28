@@ -125,6 +125,15 @@ describe('parseTargets', () => {
     expect(configError(withApi((t) => (t.dir = ''))).item).toBe('targets.api.dir');
   });
 
+  test("'./' and '././' mean the root too, while '/' and '..' are still refused", () => {
+    for (const root of ['./', './/', './.', '././']) {
+      expect(parseTargets(withApi((t) => (t.dir = root))).get('api')!.dir, root).toBe('');
+    }
+    for (const bad of ['/', '..', './..', '//']) {
+      expect(configError(withApi((t) => (t.dir = bad))).item, bad).toBe('targets.api.dir');
+    }
+  });
+
   test('unknown keys anywhere in targets are errors naming the key path', () => {
     const cases: [edit: Parameters<typeof withApi>[0], item: string][] = [
       [(t) => (t.build.netwrok = false), 'targets.api.build.netwrok'],
