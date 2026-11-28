@@ -17,6 +17,10 @@ declare const __SBUILD_VERSION__: string;
 // dist/sbuild.mjs sits next to dist/helper and dist/guard.
 const distDir = dirname(fileURLToPath(import.meta.url));
 
+// A closed pipe (`2>&1 | true`) must never kill the CLI with an unhandled EPIPE, also before a Job
+// exists (the helper-image notice, an error text). A Job turns it into a stop as on Ctrl+C (job.ts).
+for (const stream of [process.stdout, process.stderr]) stream.on('error', () => undefined);
+
 const systemClock: MonitorClock = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => {

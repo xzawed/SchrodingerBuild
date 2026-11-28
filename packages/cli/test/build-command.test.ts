@@ -1,5 +1,6 @@
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { PassThrough } from 'node:stream';
 import { deriveArtifactKey } from '@sbuild/crypto';
 import { describe, expect, test, vi } from 'vitest';
 import { buildCommand, EXIT } from '../src/build-command.js';
@@ -203,6 +204,21 @@ describe('sbuild build', () => {
     h.deps.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
 
     expect(h.err()).not.toContain('출력을 받는 쪽이 닫혀');
+  });
+
+  test('an output pipe that closed before the job (2>&1 | true during the helper build) ends it at once', async () => {
+    const { h, run } = await setup();
+    const { prompter, asked } = countingPrompter();
+    h.deps.prompter = prompter;
+    // main.ts keeps a closed pipe from crashing the CLI before a Job exists.
+    h.deps.stderr.on('error', () => undefined);
+    (h.deps.stderr as PassThrough).destroy(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+
+    expect(await run()).toBe(EXIT.INTERRUPTED);
+
+    expect(asked()).toBe(0);
+    expect(h.server.calls).toEqual([]);
+    expect(h.docker.calls.filter((c) => c.startsWith('spawn') || c.startsWith('volume create'))).toEqual([]);
   });
 
   test('Ctrl+C before the login questions exits 130 without asking them', async () => {

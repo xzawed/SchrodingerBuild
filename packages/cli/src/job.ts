@@ -165,6 +165,8 @@ export class Job {
     // can be shown. Without a listener the EPIPE would kill the CLI with its session still open and
     // its emptied volume left for a later sweep. The listeners stay, so a late EPIPE never crashes it.
     for (const stream of [deps.stdout, deps.stderr]) stream.on('error', () => this.#onOutputClosed());
+    // A pipe that closed before the job (main.ts keeps that from crashing the CLI) stops it at once.
+    if ([deps.stdout, deps.stderr].some((s) => (s as { destroyed?: boolean }).destroyed === true)) this.#onOutputClosed();
   }
 
   get signal(): AbortSignal {
