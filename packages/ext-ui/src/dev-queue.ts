@@ -520,6 +520,26 @@ export function boundPortCount(json: string | undefined): number | undefined {
   return Object.values(v).filter((b) => Array.isArray(b) && b.length > 0).length;
 }
 
+/** VS Code's `TestResultState` in a stored run record: passed, and failed or errored. */
+const TEST_PASSED = 3;
+const TEST_FAILED: readonly unknown[] = [4, 6];
+
+/**
+ * The counts of a stored test run record (`testResults/<id>.json`): its items and their own outcomes. Only counts
+ * leave the harness, since the record holds test names and failure messages (D5). Undefined when it is not a record.
+ */
+export function testResultCounts(record: unknown): { items: number; passed: number; failed: number } | undefined {
+  if (!isObj(record) || !Array.isArray(record.items)) return undefined;
+  let passed = 0;
+  let failed = 0;
+  for (const item of record.items) {
+    if (!isObj(item)) return undefined;
+    if (item.ownComputedState === TEST_PASSED) passed += 1;
+    else if (TEST_FAILED.includes(item.ownComputedState)) failed += 1;
+  }
+  return { items: record.items.length, passed, failed };
+}
+
 /** A launch configuration by name and a 1-based source line in the workspace. */
 function debugTarget(v: Obj, at: string): { config: string; file: string; line: number; timeoutMs: number } {
   return {

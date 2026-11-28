@@ -61,6 +61,7 @@ import {
   stepAnswers,
   summarizePing,
   summarizeRepoVersions,
+  testResultCounts,
   totpStepKey,
   treeDigest,
   type Account,
@@ -1227,13 +1228,15 @@ class Harness {
   /**
    * Opens the Testing view first: some test controllers (Go, rust-analyzer) resolve their tests only when it is shown.
    * `testResultFiles` counts the run records the editor added to this workspace's storage (`testResults/`, M3-B S6).
+   * `testing.runAll` runs only the tests the editor has found, so the step passes only when a new record holds a test
+   * (M3-B Task 10: the first Rust and Go runs wrote records with no items). Only counts are read out of the records.
    */
   private async runTests(discoverMs: number, timeoutMs: number): Promise<Result> {
     this.containerUri('.');
     const storage = this.ctx.ext.storageUri;
     const resultsDir = storage === undefined ? undefined : join(dirname(storage.fsPath), 'testResults');
-    const count = async () => (resultsDir === undefined ? 0 : (await readdir(resultsDir).catch(() => [])).length);
-    const before = await count();
+    const list = async (): Promise<string[]> => (resultsDir === undefined ? [] : await readdir(resultsDir).catch(() => []));
+    const before = new Set(await list());
     await commandRan('workbench.view.testing.focus');
     void Promise.resolve(vscode.commands.executeCommand('testing.refreshTests')).catch(() => undefined);
     await sleep(discoverMs);
@@ -1241,8 +1244,27 @@ class Harness {
     try {
       await withTimeout(vscode.commands.executeCommand('testing.runAll'), timeoutMs);
       const elapsedMs = msSince(t0);
-      await sleep(3_000);
-      return { ok: true, elapsedMs, testResultFiles: (await count()) - before };
+      // The editor writes the record shortly after the run ends.
+      const until = Date.now() + 15_000;
+      let added = (await list()).filter((f) => !before.has(f));
+      while (!added.some((f) => f.endsWith('.json')) && Date.now() < until) {
+        await sleep(1_000);
+        added = (await list()).filter((f) => !before.has(f));
+      }
+      let testItems = 0;
+      let testsPassed = 0;
+      let testsFailed = 0;
+      let unreadableRecords = 0;
+      for (const f of added.filter((name) => name.endsWith('.json'))) {
+        const counts = resultsDir === undefined ? undefined : testResultCounts(await readFile(join(resultsDir, f), 'utf8').then(JSON.parse).catch(() => undefined));
+        if (counts === undefined) unreadableRecords += 1;
+        else {
+          testItems += counts.items;
+          testsPassed += counts.passed;
+          testsFailed += counts.failed;
+        }
+      }
+      return { ok: testItems > 0, elapsedMs, testResultFiles: added.length, testItems, testsPassed, testsFailed, unreadableRecords };
     } catch (err) {
       return { ok: false, error: errorName(err), elapsedMs: msSince(t0) };
     }

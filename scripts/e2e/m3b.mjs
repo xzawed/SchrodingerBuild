@@ -430,7 +430,28 @@ async function cleanup(o) {
   }
 }
 
-const COMMANDS = { prepare, clone, launch, 'watch-container': watchContainer, 'kill-editor': killEditor, 'close-editor': closeEditor, window: windowCheck, cleanup };
+/** Installs the current dev VSIX into a prepared profile again, after a harness change (the editor must be closed). */
+async function installDev(o) {
+  const p = profile(o.profile);
+  const meta = readMeta(p);
+  if ((await editorProcesses(p.ud)).length > 0) fail(`the editor of ${p.name} is running; close it first`);
+  if (!existsSync(VSIX)) fail('no dev VSIX; run pnpm --filter sbuild-ui package:dev');
+  const code = await cli(EDITORS[meta.editor], p, ['--install-extension', VSIX, '--force']);
+  say(`install sbuild-ui-dev.vsix into ${p.name}: exit ${code}`);
+  if (code !== 0) fail('extension install failed');
+}
+
+const COMMANDS = {
+  prepare,
+  'install-dev': installDev,
+  clone,
+  launch,
+  'watch-container': watchContainer,
+  'kill-editor': killEditor,
+  'close-editor': closeEditor,
+  window: windowCheck,
+  cleanup,
+};
 const [command, ...rest] = process.argv.slice(2);
 if (!(command in COMMANDS)) fail(`command: ${Object.keys(COMMANDS).join(', ')}`);
 const { values } = parseArgs({
@@ -448,6 +469,7 @@ const { values } = parseArgs({
     out: { type: 'string' },
     'max-min': { type: 'string' },
     'timeout-min': { type: 'string' },
+    'start-min': { type: 'string' },
     'since-min': { type: 'string' },
     a11y: { type: 'boolean' },
     'no-wait': { type: 'boolean' },

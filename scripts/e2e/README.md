@@ -279,6 +279,7 @@ node scripts/e2e/m3b.mjs cleanup --profile c1 --clone-name rust1
 | 명령 | 하는 일 |
 |---|---|
 | `prepare` | 격리 프로필 `%TEMP%\sbuild-e2e\profiles\<이름>-ud`·`-ext`를 만든다. `User/settings.json`에 `update.mode: none`과, 주어지면 `sbuild.containerProxy`·`remote.localPortHost`를 넣는다. Cursor면 전역 `state.vscdb`에 `cursor.glassDefaultOnLogin.handledAtMs`를 넣는다. 새 프로필에는 DB가 없으므로 Cursor의 표(`ItemTable`)를 만든다. `storage.json`이 있으면 창마다 `uiState.glassMode`를 `false`로 한다. 그다음 개발 VSIX와 컨테이너 확장(`anysphere.remote-containers` 또는 `ms-vscode-remote.remote-containers`)을 CLI로 설치한다 |
+| `install-dev` | 준비한 프로필에 지금의 개발 VSIX를 다시 설치한다. 하네스를 고친 뒤 쓴다. 그 프로필의 편집기가 떠 있으면 하지 않는다 |
 | `clone` | `%TEMP%\sbuild-e2e\m3b\clones\<이름>`에 빈 git 저장소를 만든다. 큐의 `connect`와 `sbuild.importCode`가 그곳을 보호 클론으로 만든다 |
 | `launch` | 큐 템플릿을 채워 `%TEMP%\sbuild-e2e\m3b\<프로필>-queue.json`에 쓰고 `SBUILD_DEV_SCRIPT`·`SBUILD_DEV_LOG`(`<프로필>.jsonl`)를 두고 띄운다. `queueDone`을 기다려 단계 수, 실패한 단계(번호와 이름), 뜬 알림 id를 찍는다. 그 프로필의 편집기가 떠 있으면 띄우지 않는다(새 실행이 옛 환경변수의 인스턴스로 넘어간다). Cursor면 띄우기 전마다 `prepare`처럼 glass 전환을 막는다. 프로필이 로그인된 뒤 Cursor가 "로그인 시 glass 기본"을 다시 적용해, 세션 몇 초 만에 편집 창을 Agents 창으로 바꾼 적이 있다(두 번째 Go 세션). `--start-min`(기본 10) 안에 하네스 기록이 하나도 없으면 실패한다. `--a11y`는 `--force-renderer-accessibility`로 띄운다. 게시자 신뢰 대화 상자(B9)를 UI 자동화로 답할 때 쓴다. `--no-wait`는 기다리지 않는다 |
 | `watch-container` | 1초마다 `io.sbuild.clone` 라벨로 거른 `docker ps -a`를 보고, 컨테이너가 사라지면 그때까지의 시간을 적는다(B5). 세 번에 한 번 `docker stats --no-stream`의 메모리 사용량을 적어 가장 큰 값을 남긴다(B7) |
@@ -306,7 +307,7 @@ canary 값은 지금처럼 `SecretStorage`에서 읽고 큐 필드로 넘기지 
 | `canaryFixture {lang, dir}` | `dir`에 이름과 실패 문구가 `canaryTest`인 실패하는 시험을, 작업 공간 루트에 `canaryTerminal`을 base64로 담은 `terminal-canary.b64`를 쓴다. 파일 바이트에는 터미널 canary가 없다 | `files` |
 | `terminalCanary {cwd?}` | 터미널을 만들어 `echo <canaryTerminal>`과 `base64 -d terminal-canary.b64`를 보낸다 | `ok` |
 | `runTask {label, timeoutMs, detach?}` | 작업 공간 작업을 이름으로 돌리고 프로세스가 끝나기를(`detach`면 시작을) 기다린다 | `exitCode`, `started` |
-| `runTests {discoverMs, timeoutMs}` | 시험 목록을 새로 고치고 `discoverMs` 뒤 `testing.runAll`. 결과는 편집기 안에만 있다(읽는 안정 API가 없다) | `elapsedMs` |
+| `runTests {discoverMs, timeoutMs}` | 시험 화면을 열고 목록을 새로 고친 뒤 `discoverMs` 뒤 `testing.runAll`. 편집기가 찾은 시험만 돌므로, 그 앞에 `openFile`로 시험 파일을 연다(Go와 rust-analyzer는 연 파일의 시험을 찾는다). 편집기가 작업 공간 저장소 `testResults/`에 새로 쓴 기록에 시험이 하나 이상 있어야 통과한다. 기록에는 시험 이름과 실패 문구가 들어 있어서 개수만 읽는다 | `elapsedMs`, `testResultFiles`, `testItems`, `testsPassed`, `testsFailed`, `unreadableRecords` |
 | `debugRun {config, file, line, variable, expect, timeoutMs, keepStopped?}` | `file:line`(1부터)에 중단점을 걸고 `launch.json`의 구성 이름으로 시작한다. 그 줄에서 멈추고, 한 번 건너뛰어 다른 줄로 가고, 그때 `variable`이 `expect`인지 메모리에서 비교한다 | `atBreakpoint`, `stoppedLine`, `lineAfterStep`, `variableFound`, `valueMatches` |
 | `debugInputs {config, file, line, timeoutMs}` | `canaryDebug`를 조건식, 로그포인트, 함수 중단점, 조사식(`debug.addToWatchExpressions`), 디버그 콘솔 평가(DAP `evaluate`, `context: repl`)에 넣는다. 중단점과 조사식은 남긴다 | `watchAdded`, `evaluated` |
 | `containerCheck {label, argv, stdin?, expectExit, timeoutMs?}` | 호스트에서 `docker exec -i <이 창의 컨테이너> …argv`. `stdin`(`canary`, `canaryTerminal`, `canaryTest`, `canaryDebug`, `gitEmail`)은 한 줄에 값 하나로 표준 입력에만 쓴다. `gitEmail`은 호스트의 `git config --global user.email`이다. 출력은 버린다 | `label`, `exitCode` |

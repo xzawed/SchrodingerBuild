@@ -156,10 +156,16 @@
       "timeoutMs": 1000000
     },
     {
+      "step": "openFile",
+      "window": "container",
+      "path": "tests/test_canary.py"
+    },
+    {
       "step": "runTests",
       "window": "container",
       "discoverMs": 120000,
-      "timeoutMs": 1800000
+      "timeoutMs": 1800000,
+      "continueOnFail": true
     },
     {
       "step": "debugRun",
