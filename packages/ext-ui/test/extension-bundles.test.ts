@@ -55,7 +55,10 @@ test('bundleNotice names pulled-along extensions', () => {
   // VS Code installs through the editor server CLI, which asks nothing.
   expect(bundleNotice(languageBundle('go', 'code', 'amd64').items, 'code')).not.toContain('신뢰');
   expect(pulledAlong('ms-python.debugpy', 'cursor')).toEqual(['ms-python.python', 'anysphere.cursorpyright']);
-  expect(pulledAlong('ms-python.debugpy', 'code')).toEqual(['ms-python.python']);
+  // M3-B Task 10 (B10): VS Code's ms-python.python brings its extension pack, Pylance and the environments extension.
+  expect(pulledAlong('ms-python.debugpy', 'code')).toEqual(['ms-python.python', 'ms-python.vscode-pylance', 'ms-python.vscode-python-envs']);
+  const code = bundleNotice(languageBundle('python', 'code', 'amd64').items, 'code');
+  for (const id of ['ms-python.vscode-pylance', 'ms-python.vscode-python-envs']) expect(code).toContain(id);
   expect(pulledAlong('golang.go', 'cursor')).toEqual([]);
 });
 

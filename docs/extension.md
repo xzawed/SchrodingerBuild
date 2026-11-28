@@ -398,7 +398,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | Python | `detachhead.basedpyright`, `ms-python.debugpy` | 같음 |
 | Rust | rust-analyzer 고정 VSIX(linux-x64), `vadimcn.vscode-lldb`(CodeLLDB) | `rust-lang.rust-analyzer`, `vadimcn.vscode-lldb` |
 
-- **설치 전 안내:** 설치할 확장과 함께 설치되는 확장의 이름, 이 확장들이 평문 코드를 읽는다는 것을 한 번 알린다(`languageBundleNotice`). Cursor에서 `ms-python.debugpy`는 `ms-python.python`과 `anysphere.cursorpyright`를 함께 설치한다. 그 둘의 언어 서버는 컨테이너 편집기 설정으로 끈다(위 "컨테이너 안 편집기 설정").
+- **설치 전 안내:** 설치할 확장과 함께 설치되는 확장의 이름, 이 확장들이 평문 코드를 읽는다는 것을 한 번 알린다(`languageBundleNotice`). Cursor에서 `ms-python.debugpy`는 `ms-python.python`과 `anysphere.cursorpyright`를 함께 설치한다. VS Code에서는 `ms-python.python`과 그 확장 묶음의 `ms-python.vscode-pylance`, `ms-python.vscode-python-envs`가 함께 설치된다(M3-B 실측 B10). 이 언어 서버들은 컨테이너 편집기 설정으로 끈다(위 "컨테이너 안 편집기 설정"). Pylance는 이것으로 돌지 않았고, Cursor의 cursorpyright는 돈다.
 - **Cursor의 게시자 신뢰:** Cursor는 아직 신뢰하지 않은 게시자의 확장을 설치할 때 "Do you trust the publisher?"를 묻고, 설치 명령은 그 답을 기다린다. 묻는지는 게시자와 프로필에 따라 다르다(Task 5 확인: `detachhead`, `golang`은 물었고 `ms-python`, `vadimcn`은 묻지 않았다. M3-B 실측에서는 새 프로필에서 `vadimcn`도 물었다). 설치는 배경에서 항목마다 하나씩 하고, 항목마다 최대 10분 기다린다. 편집은 막지 않는다.
 - **거절:** 사용자가 취소하면 설치 명령이 `Canceled` 오류로 끝난다. 그때는 "…를 설치하지 않아 그 언어의 디버그·언어 기능 없이 편집을 계속합니다"를 띄운다(`languageExtensionDeclined`). 다른 실패는 기존 "언어 확장을 설치하지 못했습니다"다.
 - **작업 공간 확장:** `sbuild-workspace` VSIX도 Cursor에서 같은 대화 상자를 기다릴 수 있다. 설치 전에 알리고(`workspaceExtensionNotice`) 최대 5분 기다린다. 핑은 이 확장이 준비된 뒤에야 시작하고, 감시 프로세스는 생존 파일이 없으면 컨테이너 시작부터 290초를 센다. 그래서 기다리는 동안 UI 확장이 30초마다 컨테이너의 생존 파일을 직접 갱신한다(고정 스크립트 `touch /run/sbuild/alive`). 편집기가 죽으면 이 갱신도 멈춘다.
