@@ -283,6 +283,7 @@ node scripts/e2e/m3b.mjs cleanup --profile c1 --clone-name rust1
 | `launch` | 큐 템플릿을 채워 `%TEMP%\sbuild-e2e\m3b\<프로필>-queue.json`에 쓰고 `SBUILD_DEV_SCRIPT`·`SBUILD_DEV_LOG`(`<프로필>.jsonl`)를 두고 띄운다. `queueDone`을 기다려 단계 수, 실패한 단계(번호와 이름), 뜬 알림 id를 찍는다. 그 프로필의 편집기가 떠 있으면 띄우지 않는다(새 실행이 옛 환경변수의 인스턴스로 넘어간다). `--a11y`는 `--force-renderer-accessibility`로 띄운다. 게시자 신뢰 대화 상자(B9)를 UI 자동화로 답할 때 쓴다. `--no-wait`는 기다리지 않는다 |
 | `watch-container` | 1초마다 `io.sbuild.clone` 라벨로 거른 `docker ps -a`를 보고, 컨테이너가 사라지면 그때까지의 시간을 적는다(B5). 세 번에 한 번 `docker stats --no-stream`의 메모리 사용량을 적어 가장 큰 값을 남긴다(B7) |
 | `kill-editor` | 명령줄에 그 프로필의 `--user-data-dir`가 든 편집기 프로세스 트리를 끝낸다(B5 (다)) |
+| `close-editor` | 그 프로필 편집기의 창에 닫기(WM_CLOSE, 제목 표시줄 X와 같다)를 보낸다. 편집기가 상태를 디스크에 쓰고 끝나게 한다. B3 검색 전에 쓴다. 60초 안에 끝나지 않으면 남은 프로세스를 끝낸다 |
 | `window` | 그 프로필 편집기의 창을 분류한다: 클론이 열렸는지, 컨테이너 창인지, 제목의 해시. 제목은 찍지 않는다. 컨테이너 창 제목에는 열린 파일의 평문 이름이 있다(B11) |
 | `cleanup` | 편집기를 끝내고 프로필 폴더를 지운다. 지우지 못한 파일 수를 알린다. `--clone-name`이면 그 클론도 지운다 |
 
@@ -292,8 +293,8 @@ node scripts/e2e/m3b.mjs cleanup --profile c1 --clone-name rust1
 |---|---|
 | `queue-rust.json`, `queue-go.json`, `queue-python.json` | 첫 세션에서 예제(`fixtures/m3b/<언어>`)를 가져오고, 둘째 세션(이제 `schrodinger.yml`의 `devImage`와 `dev` 절이 적용된다)에서 B1·B4·B6·B7·B8, B3의 canary 넣기, B11의 `.git` 쓰기 실패를 잰다. Python은 B1의 언어 서버 확인과 B2, Rust는 rust-analyzer의 출처(Cursor는 고정 VSIX, VS Code는 마켓, B10)를 더한다. 같은 큐를 VS Code 프로필로 돌리면 B10이다 |
 | `queue-scan.json` | B3. 측정 큐가 끝나고 편집기를 닫은 뒤 같은 프로필로 다시 띄워, 프로필·`%APPDATA%`·`%LOCALAPPDATA%`·`%TEMP%`(측정 시작 뒤 바뀐 파일)·클론·`sbuild-<kind>-ext`·`-bin` 볼륨에서 네 canary를 찾는다 |
-| `queue-b5.json` | B5. 디버그 대상을 중단점에 세우고 서버 작업을 돌린 뒤 핑하지 않고 기다린다. 표시(`mark b5-ready`) 뒤에 드라이버 쪽에서 세션 폐기(`onprem.mjs admin`), 서버 정지(`docker compose -p sbuild-e2e stop server`), `kill-editor` 중 하나를 하고 `watch-container`로 잰다 |
-| `queue-b11.json` | B11. 동기화와 재암호화(그 전에 `onprem.mjs admin remove-member dev2`로 키를 바꾼다)를 다시 돌리고, 컨테이너에서 클론에 하위 `.git`(fsmonitor), `.vscode/tasks.json`(폴더를 열 때 도는 작업), 암호화된 이름 모양의 심볼릭 링크를 만든 뒤 세션을 끝낸다. 판정: `window`가 클론이 열리지 않았다고 하고, 로그에 `cloneForeignEntries` 알림이 있고, `%TEMP%\sbuild-e2e\m3b\b11-*-marker`가 없다 |
+| `queue-b5.json` | B5. Python 큐로 가져온 클론에서 돌린다(`m3b-serve`·`m3b-py`가 그 예제에 있다). 디버그 대상을 중단점에 세우고 서버 작업을 돌린 뒤 핑하지 않고 기다린다. 표시(`mark b5-ready`) 뒤에 드라이버 쪽에서 세션 폐기(`onprem.mjs admin`), 서버 정지(`docker compose -p sbuild-e2e stop server`), `kill-editor` 중 하나를 하고 `watch-container`로 잰다 |
+| `queue-b11.json` | B11. 가져오기는 언어별 큐의 첫 세션이 바뀐 마운트에서 다시 돌린 것으로 본다. 동기화와 재암호화(그 전에 `onprem.mjs admin remove-member dev2`로 키를 바꾼다)를 다시 돌리고, 컨테이너에서 클론에 하위 `.git`(fsmonitor), `.vscode/tasks.json`(폴더를 열 때 도는 작업), 암호화된 이름 모양의 심볼릭 링크를 만든 뒤 세션을 끝낸다. 판정: `window`가 클론이 열리지 않았다고 하고, 로그에 `cloneForeignEntries` 알림이 있고, `%TEMP%\sbuild-e2e\m3b\b11-*-marker`가 없다 |
 | `queue-refuse.json` | B2·B8의 거부. `--local-port-host allInterfaces`로 준비한 프로필에서는 `localPortHostExposed`, 사용자 정보가 든 `--proxy`로 준비한 프로필에서는 `containerProxyInvalid`가 `launch`의 알림 목록에 있어야 한다 |
 
 ### M3-B 단계

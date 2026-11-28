@@ -8,6 +8,7 @@
 //   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--no-wait] [--timeout-min <n>] [--since-min <n>]
 //   node scripts/e2e/m3b.mjs watch-container (--clone-id <id> | --clone <path>) --out <file> [--max-min <n>]
 //   node scripts/e2e/m3b.mjs kill-editor --profile <name>
+//   node scripts/e2e/m3b.mjs close-editor --profile <name>          WM_CLOSE, so the editor flushes its state (B3)
 //   node scripts/e2e/m3b.mjs window --profile <name> [--clone <path>]
 //   node scripts/e2e/m3b.mjs cleanup --profile <name> [--clone-name <name>]
 //
@@ -348,6 +349,25 @@ async function killEditor(o) {
   return roots.length;
 }
 
+/** Closes the profile's editor like its title bar X (WM_CLOSE), so it writes its state out; kills what is left after 60 s. */
+async function closeEditor(o) {
+  const p = profile(o.profile);
+  const procs = await editorProcesses(p.ud);
+  if (procs.length === 0) {
+    say(`no editor of ${p.name} is running`);
+    return;
+  }
+  const ids = procs.map((x) => x.pid).join(',');
+  await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Get-Process -Id ${ids} -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { [void]$_.CloseMainWindow() }`], {
+    windowsHide: true,
+  }).catch(() => undefined);
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline && (await editorProcesses(p.ud)).length > 0) await sleep(2_000);
+  const left = (await editorProcesses(p.ud)).length;
+  if (left > 0) await killEditor(o);
+  say(`closed the editor of ${p.name}${left > 0 ? ` (killed ${left} process(es) left after 60 s)` : ''}`);
+}
+
 async function windowCheck(o) {
   const p = profile(o.profile);
   const procs = await editorProcesses(p.ud);
@@ -403,7 +423,7 @@ async function cleanup(o) {
   }
 }
 
-const COMMANDS = { prepare, clone, launch, 'watch-container': watchContainer, 'kill-editor': killEditor, window: windowCheck, cleanup };
+const COMMANDS = { prepare, clone, launch, 'watch-container': watchContainer, 'kill-editor': killEditor, 'close-editor': closeEditor, window: windowCheck, cleanup };
 const [command, ...rest] = process.argv.slice(2);
 if (!(command in COMMANDS)) fail(`command: ${Object.keys(COMMANDS).join(', ')}`);
 const { values } = parseArgs({
