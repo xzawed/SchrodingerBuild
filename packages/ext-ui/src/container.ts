@@ -236,6 +236,15 @@ export function devCacheVolumeVerdict(labels: Record<string, string> | undefined
     : 'foreign';
 }
 
+/**
+ * After `docker volume create`: it also returns 0 when a volume of that name already exists (created by someone
+ * else after our inspect), and then keeps that volume's labels. Only labels read back afterwards count.
+ */
+export function devCacheVolumeAfterCreate(labels: Record<string, string> | undefined, projectId: string): 'ok' | 'foreign' | 'failed' {
+  const verdict = devCacheVolumeVerdict(labels, projectId);
+  return verdict === 'create' ? 'failed' : verdict;
+}
+
 export type DotGitKind = 'dir' | 'file';
 
 /** The message names only the code: the clone path is not logged. */

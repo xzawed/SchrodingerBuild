@@ -31,6 +31,7 @@ import {
   UnsupportedDotGitError,
   devCacheTarget,
   devCacheVolume,
+  devCacheVolumeAfterCreate,
   devCacheVolumeVerdict,
   dotGitKind,
   parseImageFacts,
@@ -536,4 +537,13 @@ test('machineSettings turns terminal persistence and history off', () => {
   expect(s['terminal.integrated.enablePersistentSessions']).toBe(false);
   expect(s['terminal.integrated.persistentSessionReviveProcess']).toBe('never');
   expect(s['terminal.integrated.shellIntegration.history']).toBe(0);
+});
+
+// Grok review of PR #100: `docker volume create` returns 0 for a name that already exists and keeps that volume's labels.
+test('devCacheVolumeAfterCreate trusts only the labels read back after creating', () => {
+  const ours = { 'io.sbuild': '1', 'io.sbuild.project': PROJECT, 'io.sbuild.kind': 'devcache' };
+  expect(devCacheVolumeAfterCreate(ours, PROJECT)).toBe('ok');
+  expect(devCacheVolumeAfterCreate({}, PROJECT)).toBe('foreign');
+  expect(devCacheVolumeAfterCreate({ ...ours, 'io.sbuild.project': 'other' }, PROJECT)).toBe('foreign');
+  expect(devCacheVolumeAfterCreate(undefined, PROJECT)).toBe('failed');
 });

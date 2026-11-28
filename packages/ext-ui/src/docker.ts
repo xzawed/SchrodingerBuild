@@ -4,6 +4,7 @@ import { ALIVE_FILE, isImageRef, type DevCacheName } from '@sbuild/ext-protocol'
 import {
   DEV_IMAGE_LABEL,
   devCacheVolume,
+  devCacheVolumeAfterCreate,
   devCacheVolumeVerdict,
   parseImageFacts,
   parseLabels,
@@ -114,27 +115,31 @@ export async function buildDevImage(tag: string, imagesDir: string, lang: DevIma
  * A dependency cache volume (M3-B design 5.6) with the sbuild labels. A volume of that name made by anything else is
  * never mounted: it could hold anything.
  */
-export async function ensureDevCacheVolume(projectId: string, name: DevCacheName): Promise<'ok' | 'foreign' | 'failed'> {
-  const volume = devCacheVolume(projectId, name);
+/** The volume's labels; undefined when it does not exist, 'failed' when docker or its output failed. */
+async function volumeLabels(volume: string): Promise<Record<string, string> | undefined | 'failed'> {
   const inspect = await docker(['volume', 'inspect', '--format', '{{json .Labels}}', volume], { timeoutMs: QUICK_TIMEOUT_MS });
-  let labels: Record<string, string> | undefined;
-  if (inspect.code === 0) {
-    try {
-      const parsed: unknown = JSON.parse(inspect.stdout.trim() || 'null');
-      labels = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, string>) : {};
-    } catch {
-      return 'failed';
-    }
-  } else if (!/no such volume/i.test(inspect.stderr)) {
+  if (inspect.code !== 0) return /no such volume/i.test(inspect.stderr) ? undefined : 'failed';
+  try {
+    const parsed: unknown = JSON.parse(inspect.stdout.trim() || 'null');
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, string>) : {};
+  } catch {
     return 'failed';
   }
+}
+
+export async function ensureDevCacheVolume(projectId: string, name: DevCacheName): Promise<'ok' | 'foreign' | 'failed'> {
+  const volume = devCacheVolume(projectId, name);
+  const labels = await volumeLabels(volume);
+  if (labels === 'failed') return 'failed';
   const verdict = devCacheVolumeVerdict(labels, projectId);
   if (verdict !== 'create') return verdict;
   const created = await docker(
     ['volume', 'create', '--label', 'io.sbuild=1', '--label', `io.sbuild.project=${projectId}`, '--label', 'io.sbuild.kind=devcache', volume],
     { timeoutMs: QUICK_TIMEOUT_MS },
   );
-  return created.code === 0 ? 'ok' : 'failed';
+  if (created.code !== 0) return 'failed';
+  const after = await volumeLabels(volume);
+  return after === 'failed' ? 'failed' : devCacheVolumeAfterCreate(after, projectId);
 }
 
 /** Removes every container (running or not) left behind by this clone. */
