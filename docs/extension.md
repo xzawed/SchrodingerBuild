@@ -54,6 +54,15 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 - 세션이 끝날 때 저장하지 않은 편집기의 내용은 암호화된 임시본으로 남고, 다음 편집 시작 때 파일로 되살아난다(아래 "임시본").
 - `.gitignore` 대상의 작은 파일(예: `.env`)은 암호화된 보관소에 바로 반영되고, 다음 편집 시작 때 되살아난다(아래 "무시 파일 보관소").
 
+## 실행·시험·디버그
+
+컨테이너 창에서 편집기의 디버그, 작업(실행), 시험 화면을 그대로 쓴다(M3-B). 언어 확장과 디버거는 연결할 때 설치한다(아래 "언어 확장과 게시자 신뢰"). 실측은 [M3-B 보고서](superpowers/reports/2026-11-28-m3b-e2e.md)다.
+
+- **구성은 사용자가 저장소에 둔다.** 디버그 구성(`.vscode/launch.json`)과 작업(`.vscode/tasks.json`)을 `sbuild`가 만들거나 고치지 않는다. 다른 파일처럼 암호문으로 저장소에 들어간다. 예: Rust는 CodeLLDB(`"type": "lldb"`, `cargo` 빌드), Go는 `"type": "go"`(이미지의 `dlv`), Python은 `"type": "debugpy"`. 실측에 쓴 예제는 `scripts/e2e/fixtures/m3b/`에 있다.
+- **빌드 산출물은 `.gitignore`에 둔다.** 동기화는 파일 모드(실행 비트)를 옮기지 않는다. 무시하지 않은 산출물(Rust의 `target/` 등)은 저장소로 동기화됐다가 다음 세션에 실행 비트 없이 되살아난다. 그러면 빌드 도구가 그 파일을 실행하지 못한다(실측: `cargo`가 Permission denied로 101). 산출물이 저장소를 키우는 것도 막는다.
+- **시험 화면:** "모두 실행"(`testing.runAll`)은 편집기가 이미 찾은 시험만 돌린다. Go(`golang.go`)와 rust-analyzer는 연 파일의 시험을 찾는다. 시험이 보이지 않으면 시험 파일을 연다.
+- **이 PC에 남는 것(설계 D5):** 편집기는 시험 실행 기록(시험 이름, 실패 문구)을 작업 공간 저장소의 `testResults/`에, 중단점의 조건식·로그포인트, 함수 중단점, 조사식을 작업 공간 상태 DB에 남긴다. 편집기 자체 기록이라 수용된 위치다(`docs/operations/plaintext-locations.md`). 터미널의 스크롤백과 명령 기록은 남기지 않게 끈다(아래 "컨테이너 안 편집기 설정"). 디버그 콘솔에 친 입력의 기록은 재지 않았다(하네스는 디버그 어댑터로 넣는다).
+
 ## 포트
 
 컨테이너에서 띄운 서버의 포트는 편집기가 호스트로 전달한다(자동 전달 또는 "Ports" 화면). 컨테이너에는 호스트 포트를 열지 않는다(`runArgs`). 전달된 포트는 호스트의 루프백(`127.0.0.1`, `::1`)에만 열린다(M3-B 스파이크 S2). 그래서 이 PC의 다른 프로세스는 접속할 수 있지만 LAN에서는 접속할 수 없다.
@@ -296,6 +305,7 @@ FROM sbuild-dev-go:0.2.0
 - 클론 폴더를 링크(junction 등)를 거친 경로로 열었고, 고른 원본 폴더의 실제 경로가 그 열린 클론 경로를 포함하는 드문 경우에는 경로 알림 대신 "명령을 실행하지 못했습니다" 알림이 뜬다. 컨테이너는 뜨지 않는다.
 - 서버가 파기했다고 답한 키 버전(`410`과 `KEY_DESTROYED`)의 임시본·보관소 레코드는 다음 편집 시작 때 지운다. 그 외의 실패(없는 버전, 다른 오류)와, 크기 상한을 넘는 레코드, 보관소를 끈 경우는 남긴다.
 - 같은 에디터에서 한 컨테이너에 창 둘을 붙였다가 하나를 닫으면, 남은 창의 다음 핑(최대 30초)까지 그 컨테이너에 붙은 창이 없다고 본다. 그 사이 로컬 창에서 정리, 편집 시작, 편집 종료를 하면 남은 창의 컨테이너가 지워질 수 있다. 한 컨테이너에는 창 하나만 연다.
+- 동기화는 파일 모드를 옮기지 않는다. 실행 비트는 저장소에 남지 않아, 되살아난 파일에는 실행 비트가 없다. 빌드 산출물은 `.gitignore`에 두고, 실행할 스크립트는 `sh script.sh`처럼 부른다(위 "실행·시험·디버그", M3-B 실측).
 - 호스트에서 `schrodinger.yml`을 읽을 때 `lstat`으로 일반 파일인지 본 뒤 연다. Windows에는 `O_NOFOLLOW`가 없어, 그 사이에 심볼릭 링크로 바뀌는 경우는 막지 못한다.
 
 ## 충돌 사본 (`.sbuild-conflict-`)
@@ -362,7 +372,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 - `files.autoSave: "afterDelay"`, `files.autoSaveDelay: 1000`, `workbench.localHistory.enabled: false`: 저장하지 않은 내용과 로컬 기록이 호스트에 평문으로 남지 않게 한다(설계 7장).
 - `go.toolsManagement.checkForUpdates: "off"`, `go.toolsManagement.autoUpdate: false`: 이미지의 gopls를 그대로 쓴다.
 - `basedpyright.importStrategy: "useBundled"`: 기본값은 `ms-python.python`에 인터프리터를 묻고, 그 확장이 없으면 활성화에 실패한다.
-- `python.languageServer: "None"`, `cursorpyright.disableLanguageServices: true`: `ms-python.debugpy`가 함께 설치하는 `ms-python.python`과 (Cursor의) `anysphere.cursorpyright`의 언어 서버를 끈다. Python 언어 서버는 basedpyright 하나만 돈다(아래 "언어 확장과 게시자 신뢰").
+- `python.languageServer: "None"`, `cursorpyright.disableLanguageServices: true`: `ms-python.debugpy`가 함께 설치하는 `ms-python.python`과 (Cursor의) `anysphere.cursorpyright`의 언어 서버를 끈다(아래 "언어 확장과 게시자 신뢰"). `ms-python.python`의 언어 서버는 이것으로 돌지 않는다. `anysphere.cursorpyright`(1.0.13, Cursor 3.29.9)는 서버 프로세스가 그대로 돌고, 자동 완성·정의·참조만 꺼진다. 서버를 멈추는 설정은 없다. 그래서 Cursor의 Python 컨테이너에서는 basedpyright와 cursorpyright 두 언어 서버가 돈다. cursorpyright는 메모리를 약 163 MiB 더 쓰고, 확장 호스트와 로컬 소켓으로만 주고받는다(TCP 연결 없음). 진단(문제 목록)은 둘 다 낼 수 있다(M3-B 실측 B1).
 - `dev.containers.copyGitConfig: false`, `dev.containers.enableSSHAgentForwarding: false`: 컨테이너 확장이 연결할 때마다 호스트의 git 설정(이메일 포함)을 컨테이너 `/root`에 복사하고 호스트의 SSH 에이전트를 넘기지 않게 한다(M3-B 설계 5.9). 이메일은 컨테이너 파일로 넘기지 않는 값이고, SSH 에이전트가 넘어가면 컨테이너 안 코드가 사용자 키로 서명할 수 있다. 두 설정은 window 범위라 Machine 설정으로 닿는다. 그래도 복사된 것이 있으면 컨테이너 창이 연결 직후, 다른 준비보다 먼저 `/root/.gitconfig`, `/root/.config/git/config`, `/root/.ssh/known_hosts`를 지운다.
 - `terminal.integrated.enablePersistentSessions: false`, `terminal.integrated.persistentSessionReviveProcess: "never"`, `terminal.integrated.shellIntegration.history: 0`: 에디터가 터미널 스크롤백과 명령 기록을 이 PC에 남기지 않게 한다. 켜 두면 출력과 친 명령이 작업 공간·전역 상태 DB에 남았다(M3-B 스파이크 S6).
 
@@ -389,7 +399,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | Rust | rust-analyzer 고정 VSIX(linux-x64), `vadimcn.vscode-lldb`(CodeLLDB) | `rust-lang.rust-analyzer`, `vadimcn.vscode-lldb` |
 
 - **설치 전 안내:** 설치할 확장과 함께 설치되는 확장의 이름, 이 확장들이 평문 코드를 읽는다는 것을 한 번 알린다(`languageBundleNotice`). Cursor에서 `ms-python.debugpy`는 `ms-python.python`과 `anysphere.cursorpyright`를 함께 설치한다. 그 둘의 언어 서버는 컨테이너 편집기 설정으로 끈다(위 "컨테이너 안 편집기 설정").
-- **Cursor의 게시자 신뢰:** Cursor는 아직 신뢰하지 않은 게시자의 확장을 설치할 때 "Do you trust the publisher?"를 묻고, 설치 명령은 그 답을 기다린다. 묻는지는 게시자마다 다르다(Task 5 확인: `detachhead`, `golang`은 물었고 `ms-python`, `vadimcn`은 묻지 않았다). 설치는 배경에서 항목마다 하나씩 하고, 항목마다 최대 10분 기다린다. 편집은 막지 않는다.
+- **Cursor의 게시자 신뢰:** Cursor는 아직 신뢰하지 않은 게시자의 확장을 설치할 때 "Do you trust the publisher?"를 묻고, 설치 명령은 그 답을 기다린다. 묻는지는 게시자와 프로필에 따라 다르다(Task 5 확인: `detachhead`, `golang`은 물었고 `ms-python`, `vadimcn`은 묻지 않았다. M3-B 실측에서는 새 프로필에서 `vadimcn`도 물었다). 설치는 배경에서 항목마다 하나씩 하고, 항목마다 최대 10분 기다린다. 편집은 막지 않는다.
 - **거절:** 사용자가 취소하면 설치 명령이 `Canceled` 오류로 끝난다. 그때는 "…를 설치하지 않아 그 언어의 디버그·언어 기능 없이 편집을 계속합니다"를 띄운다(`languageExtensionDeclined`). 다른 실패는 기존 "언어 확장을 설치하지 못했습니다"다.
 - **작업 공간 확장:** `sbuild-workspace` VSIX도 Cursor에서 같은 대화 상자를 기다릴 수 있다. 설치 전에 알리고(`workspaceExtensionNotice`) 최대 5분 기다린다. 핑은 이 확장이 준비된 뒤에야 시작하고, 감시 프로세스는 생존 파일이 없으면 컨테이너 시작부터 290초를 센다. 그래서 기다리는 동안 UI 확장이 30초마다 컨테이너의 생존 파일을 직접 갱신한다(고정 스크립트 `touch /run/sbuild/alive`). 편집기가 죽으면 이 갱신도 멈춘다.
 - **rust-analyzer(Cursor):** 0.4.3115부터 VS Code 엔진 `^1.144`를 요구해 Cursor(3.29.9 = 1.128)의 마켓에서 설치되지 않는다. 그래서 `engines.vscode`가 맞는 마지막 판 0.4.3114의 linux-x64 VSIX를 `sbuild-ui`에 넣는다(`packages/ext-ui/pinned-resources.json`, 크기와 SHA-256으로 고정). 이미지가 amd64가 아니면 설치하지 않고 알린다(`rustAnalyzerUnsupportedArch`). CodeLLDB만 설치한다.

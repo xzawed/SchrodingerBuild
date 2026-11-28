@@ -13,6 +13,8 @@
 | `%APPDATA%\Cursor\logs\<세션>\window<N>\exthost\anysphere.cursor-always-local\Filesync.log` | 파일 이름 | Cursor 파일 동기화(색인) | 코드베이스 색인 |
 | `%APPDATA%\Code\User\workspaceStorage\<hash>\state.vscdb` | 파일 이름, 검색어. 스파이크 절차에서는 0건 | VS Code 자체 | 에디터 자체 기록 |
 | Cursor 서버로의 전송(AI, 색인) | 내용, 이름 | Cursor | AI, 색인 업로드. 네트워크 내용은 실측하지 않음 |
+| `%APPDATA%\Cursor\User\workspaceStorage\<hash>\state.vscdb` — `debug.breakpoint`, `debug.functionbreakpoint`, `debug.watchexpressions` | 중단점의 조건식과 로그포인트 문구, 함수 중단점 이름, 조사식 | Cursor 자체(디버그) | 에디터 자체 기록(M3-B D5). 실측 B3: 디버그 canary가 이 세 키에서만 나왔다(Rust·Go). 디버그 콘솔 입력은 0건(하네스가 어댑터로 넣는다) |
+| `%APPDATA%\Cursor\User\workspaceStorage\<hash>\testResults\<id>.json` | 시험 이름, 실패 문구 | Cursor 자체(시험 화면의 실행 기록) | 에디터 자체 기록(M3-B D5). 실측 B3: 시험 canary가 여기서만 나왔다 |
 | 내용이 있는 제목 없는 편집기를 연 채 강제 종료한 `Backups` | 그 편집기의 내용 | 에디터 hot exit | 요청자가 남은 위험으로 수용(2026-11-04). M2-B2 실측 N7c에서 Cursor 1건. `files.hotExit`는 애플리케이션 범위라 컨테이너 설정으로 끌 수 없다 |
 
 M2-B4 F5(Cursor)에서 위 작업 공간 `state.vscdb`는 정상 종료 뒤에만 나왔다. 강제 종료 직후에는 에디터가 상태를 아직 쓰지 않아 0건이었다. VS Code는 M2-B4에서 다시 재지 못했다(메모리 부족, 보고서 "VS Code").
