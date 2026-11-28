@@ -374,4 +374,60 @@ describe('SessionMonitor', () => {
     await m.clock.advance(1);
     expect(m.ends).toEqual([{ reason: 'unreachable', code: undefined, at: 301_000 }]);
   });
+
+  test('a custom classifier ends the session as revoked on INVALID_TOKEN', async () => {
+    const clock = new FakeClock();
+    let fail: Error | undefined;
+    const live = { expiresAt: '2026-11-28T08:00:00.000Z', expiresInSec: 86_400 };
+    const monitor = new SessionMonitor<{ expiresAt: string; expiresInSec: number }>({
+      heartbeat: async () => {
+        if (fail !== undefined) throw fail;
+        return live;
+      },
+      clock,
+      classify: (code) => (code === 'INVALID_TOKEN' ? 'revoked' : undefined),
+    });
+    const ends: { reason: EndReason; code?: string }[] = [];
+    monitor.onEnd((reason, code) => ends.push({ reason, code }));
+    monitor.start(live);
+
+    // A code the custom classifier does not know is a failed heartbeat, not an end.
+    fail = new ApiError('me', 401, 'EDIT_SESSION_REVOKED');
+    await clock.advance(30_000);
+    expect(ends).toEqual([]);
+    // Only an ApiError's code is the server's; a Node error's code (ECONNRESET, ...) is not classified.
+    fail = Object.assign(new Error('x'), { code: 'INVALID_TOKEN' });
+    await clock.advance(30_000);
+    expect(ends).toEqual([]);
+    fail = new ApiError('me', 401, 'INVALID_TOKEN');
+    await clock.advance(30_000);
+
+    expect(ends).toEqual([{ reason: 'revoked', code: 'INVALID_TOKEN' }]);
+  });
+
+  test("a custom classifier's expired ends once and leaves no timer behind", async () => {
+    const clock = new FakeClock();
+    let fail = false;
+    const live = { expiresAt: '2026-11-28T08:00:00.000Z', expiresInSec: 40 };
+    const monitor = new SessionMonitor<{ expiresAt: string; expiresInSec: number }>({
+      heartbeat: async () => {
+        if (fail) throw new ApiError('me', 401, 'TOKEN_EXPIRED');
+        return live;
+      },
+      clock,
+      classify: (code) => (code === 'TOKEN_EXPIRED' ? 'expired' : undefined),
+    });
+    const ends: { reason: EndReason; code?: string }[] = [];
+    monitor.onEnd((reason, code) => ends.push({ reason, code }));
+    monitor.start(live);
+    fail = true;
+
+    // The heartbeat at 30 s comes before the local deadline at 40 s.
+    await clock.advance(30_000);
+
+    expect(ends).toEqual([{ reason: 'expired', code: 'TOKEN_EXPIRED' }]);
+    expect(clock.pending).toBe(0);
+    await clock.advance(600_000);
+    expect(ends).toHaveLength(1);
+  });
 });
