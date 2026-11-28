@@ -207,11 +207,15 @@ async function launch(o) {
   if (typeof o.queue !== 'string' || !existsSync(resolve(o.queue))) fail('--queue: a template file');
   const clonePath = resolve(o.clone);
   const accounts = existsSync(ACCOUNTS_FILE) ? JSON.parse(readFileSync(ACCOUNTS_FILE, 'utf8')) : {};
-  const queue = render(readFileSync(resolve(o.queue), 'utf8'), {
+  const template = readFileSync(resolve(o.queue), 'utf8');
+  const projectId = typeof accounts.projectId === 'string' && UUID.test(accounts.projectId) ? accounts.projectId : undefined;
+  // Cursor Bugbot on PR #106: a placeholder made the harness refuse the queue, which then looked like "did not start".
+  if (projectId === undefined && template.includes('{{projectId}}')) fail('no project ID in accounts.json; run node scripts/e2e/onprem.mjs up first');
+  const queue = render(template, {
     clone: clonePath,
     repo: ROOT,
     work: WORK,
-    projectId: typeof accounts.projectId === 'string' && UUID.test(accounts.projectId) ? accounts.projectId : 'no-project',
+    projectId: projectId ?? 'no-project',
     startMs: Date.now(),
     // B3: only files changed since the measurement started (--since-min before this launch, default 4 h).
     sinceMs: Date.now() - Number(o['since-min'] ?? 240) * 60_000,
