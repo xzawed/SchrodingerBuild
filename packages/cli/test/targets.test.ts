@@ -275,6 +275,10 @@ describe('parseTargets', () => {
       [(t) => (t.run.writable = ['/root']), 'targets.api.run.writable[0]'],
       [(t) => (t.build.caches = ['/cache/x', '/cache/x']), 'targets.api.build.caches[1]'],
       [(t) => ((t.build.caches = ['/cache/x']), (t.build.writable = ['/cache/x'])), 'targets.api.build.writable[0]'],
+      // The guard's folder: docker would refuse a second mount at the guard's own target.
+      [(t) => (t.build.caches = ['/.sbuild']), 'targets.api.build.caches[0]'],
+      [(t) => (t.build.writable = ['/.sbuild/sbuild-guard']), 'targets.api.build.writable[0]'],
+      [(t) => (t.run.writable = ['/.sbuild/x']), 'targets.api.run.writable[0]'],
     ];
     for (const [edit, item] of cases) {
       expect(configError(withApi(edit)).item, item).toBe(item);

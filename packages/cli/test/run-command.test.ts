@@ -278,10 +278,10 @@ describe('sbuild run', () => {
     expect(h.docker.calls).toEqual(['volume ls']);
   });
 
-  test('a data volume onto /app or /work is refused before login', async () => {
+  test('a data volume onto /app, /work or the guard folder /.sbuild is refused before login', async () => {
     const { root, keys } = await makeClone(tempDir);
     const bundlePath = await bundleFor(keys);
-    for (const target of ['/app', '/app/data', '/work/x']) {
+    for (const target of ['/app', '/app/data', '/work/x', '/.sbuild', '/.sbuild/sbuild-guard']) {
       const h = await harness(keys, tempDir);
 
       const code = await runCommand(runParams(bundlePath, root, { dataVolumes: [{ source: 'pgdata', target }] }), h.deps);

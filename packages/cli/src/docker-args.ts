@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { HELPER_PATHS } from './helper/paths.js';
-import { isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS } from './rules.js';
+import { GUARD_DIR, isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS } from './rules.js';
 import { GUARD_DEADLINE_S, GUARD_GRACE_S } from './timing.js';
 
 // The only place container arguments are made (design 5.8), as M2's runArgs is for the editor.
@@ -19,7 +19,7 @@ export interface JobIds {
 export type GuardMount = { kind: 'bind'; source: string } | { kind: 'volume'; source: string };
 
 export const DEFAULT_PORT_BIND = '127.0.0.1';
-const GUARD_DIR = '/.sbuild';
+// rules.ts owns GUARD_DIR, so isMountPath keeps every other mount off the guard's target.
 export const GUARD_PATH = `${GUARD_DIR}/sbuild-guard`;
 const WORK_SRC = `${HELPER_PATHS.work}/src`;
 
