@@ -17,7 +17,7 @@ const REPO_ROOT = path.resolve(IMAGES_DIR, '..');
 // Fixed part of the dev container run arguments, shared with the extension's runArgs.
 // The /repo bind mount and the editor volumes are added by runArgs, not here.
 const RUN_FLAGS = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'ext-ui', 'src', 'run-flags.json'), 'utf8'));
-const LANGS = ['go', 'python'];
+const LANGS = ['go', 'python', 'rust'];
 const imageTag = (lang) => `sbuild-dev-${lang}:test`;
 
 const WATCH_TIMEOUT_SEC = '8';
@@ -331,12 +331,30 @@ function checkTools(lang, id) {
   if (lang === 'go') {
     run(['gopls', 'version'], /v0\.18\.1\b/);
     run(['go', 'version'], /^go version go1\.24/m);
-  } else {
+    run(['dlv', 'version'], /^Version: 1\.25\.2\b/m);
+  } else if (lang === 'python') {
     run(['python3', '--version'], /^Python 3\.12/m);
     run(['git', '--version'], /^git version/m);
+  } else if (lang === 'rust') {
+    // The editor reads PATH from a login shell, and Debian's /etc/profile resets root's PATH (M3-B spike S1).
+    run(['bash', '-lc', 'command -v cargo'], /^\/usr\/local\/cargo\/bin\/cargo$/m);
+    run(['cargo', '--version'], /^cargo 1\.88\./m);
+    run(['rustup', 'component', 'list', '--installed'], /^rust-src\b/m);
+    run(['tini', '--version'], /^tini version/m);
+  } else {
+    throw new Error(`no tool check for ${lang}`);
   }
   run(['ps', '-e'], /PID/);
   record(lang, '4 tools', pass, outputs.join('; '));
+}
+
+/** Proxy build args must not stay in the image: Docker keeps predefined proxy args out of `Config.Env`. */
+function checkNoProxyEnv(lang) {
+  const r = docker(['image', 'inspect', '--format', '{{json .Config.Env}}', imageTag(lang)]);
+  if (r.code !== 0) return record(lang, '8 no build proxy in env', false, oneLine(r.err));
+  const env = JSON.parse(r.out) ?? [];
+  const proxies = env.filter((e) => /^(https?_proxy)=/i.test(e)).length;
+  record(lang, '8 no build proxy in env', proxies === 0, `proxy entries in Config.Env: ${proxies}`);
 }
 
 async function checkWatchStops(lang) {
@@ -388,7 +406,7 @@ async function checkExecChildren(lang) {
 }
 
 async function testImage(lang, built) {
-  const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container'];
+  const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env'];
   if (!built.ok) {
     for (const item of items) record(lang, item, false, `image not built: ${built.detail}`);
     return;
@@ -401,6 +419,7 @@ async function testImage(lang, built) {
     }
   };
   await guard(items[0], () => checkLabels(lang))();
+  await guard(items[7], () => checkNoProxyEnv(lang))();
   let id;
   try {
     id = runContainer(lang);

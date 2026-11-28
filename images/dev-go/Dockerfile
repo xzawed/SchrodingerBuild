@@ -1,8 +1,11 @@
-FROM golang:1.24-bookworm
+FROM golang:1.24-bookworm@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tini procps \
  && rm -rf /var/lib/apt/lists/*
 RUN GOFLAGS= go install golang.org/x/tools/gopls@v0.18.1 \
+ && rm -rf /root/.cache /go/pkg/mod
+# Delve for the Go extension's debugger. 1.25.x is the last line that builds with Go 1.24 (M3-B spike S1).
+RUN GOFLAGS= GOBIN=/usr/local/bin go install github.com/go-delve/delve/cmd/dlv@v1.25.2 \
  && rm -rf /root/.cache /go/pkg/mod
 COPY common/sbuild-watch /usr/local/bin/sbuild-watch
 RUN chmod 0755 /usr/local/bin/sbuild-watch && mkdir -p /run/sbuild /repo /workspace
