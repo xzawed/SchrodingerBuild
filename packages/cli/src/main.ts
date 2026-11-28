@@ -48,7 +48,7 @@ function realDeps(): CommandDeps {
     stdout: process.stdout,
     stderr: process.stderr,
     guardMount: () => guardMountFor(systemDocker, join(distDir, 'guard')),
-    helperImage: () => ensureHelperImage(systemDocker, join(distDir, 'helper'), __SBUILD_VERSION__),
+    helperImage: () => ensureHelperImage(systemDocker, join(distDir, 'helper'), __SBUILD_VERSION__, process.stderr),
   };
 }
 

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { chmod, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { PassThrough } from 'node:stream';
+import { describe, expect, test, vi } from 'vitest';
 import { DockerUnavailableError, type DockerPort } from '../src/docker.js';
-import { ensureHelperImage, envImageTag, guardBinary, guardMountFor, helperImageTag } from '../src/images.js';
+import { ensureEnvImage, ensureHelperImage, envImageTag, guardBinary, guardMountFor, helperImageTag } from '../src/images.js';
 import { useTempDirs } from './helper-fixtures.js';
 
 const tempDir = useTempDirs();
@@ -47,6 +48,57 @@ describe('images', () => {
 
     const builds = calls.filter((a) => a[0] === 'build');
     expect(builds).toEqual([['build', '-t', tag, '--label', 'io.sbuild=1', dir]]);
+  });
+
+  test('ensureHelperImage says on screen that it builds, and nothing once the image is there', async () => {
+    const dir = await helperDir();
+    let present = false;
+    const docker: DockerPort = {
+      async run(args) {
+        if (args[0] === 'image') return present ? { code: 0, stdout: 'sha256:x\n', stderr: '' } : { code: 1, stdout: '', stderr: '' };
+        present = true;
+        return { code: 0, stdout: '', stderr: '' };
+      },
+      spawn() {
+        throw new Error('no');
+      },
+    };
+    const screen = new PassThrough();
+    let shown = '';
+    screen.on('data', (d: Buffer) => (shown += d.toString()));
+
+    await ensureHelperImage(docker, dir, '0.1.0', screen);
+    expect(shown).toBe('도우미 이미지를 만듭니다(이 CLI 판에서 한 번).\n');
+    await ensureHelperImage(docker, dir, '0.1.0', screen);
+    expect(shown).toBe('도우미 이미지를 만듭니다(이 CLI 판에서 한 번).\n');
+  });
+
+  test("ensureEnvImage shows docker build's output while the build still runs", async () => {
+    let finish!: () => void;
+    const finished = new Promise<void>((r) => (finish = r));
+    let built = false;
+    const docker: DockerPort = {
+      async run(args, _input, screen) {
+        if (args[0] === 'image') return built ? { code: 0, stdout: 'sha256:abc\n', stderr: '' } : { code: 1, stdout: '', stderr: '' };
+        screen?.write('#1 [1/2] FROM docker.io/library/alpine\n');
+        await finished;
+        built = true;
+        return { code: 0, stdout: '', stderr: '#1 [1/2] FROM docker.io/library/alpine\n' };
+      },
+      spawn() {
+        throw new Error('no');
+      },
+    };
+    const screen = new PassThrough();
+    let shown = '';
+    screen.on('data', (d: Buffer) => (shown += d.toString()));
+
+    const id = ensureEnvImage(docker, PROJECT, 'FROM alpine\n', false, screen);
+    await vi.waitFor(() => expect(shown).toContain('#1 [1/2] FROM'));
+    finish();
+
+    expect(await id).toBe('sha256:abc');
+    expect(shown).toBe('환경 이미지를 만듭니다. 베이스 이미지를 처음 받을 때는 몇 분 걸릴 수 있습니다.\n#1 [1/2] FROM docker.io/library/alpine\n');
   });
 
   test('the env image tag is the project and a hash of its Dockerfile', () => {

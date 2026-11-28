@@ -33,10 +33,14 @@ export async function imageId(docker: DockerPort, tag: string): Promise<string |
   return r.code === 0 && r.stdout.trim() !== '' ? r.stdout.trim() : undefined;
 }
 
-/** Builds the helper image from dist/helper when its tag is missing; returns the tag. */
-export async function ensureHelperImage(docker: DockerPort, helperDir: string, version: string): Promise<string> {
+/**
+ * Builds the helper image from dist/helper when its tag is missing; returns the tag. The first build
+ * pulls the helper's base image, so `screen` is told why the CLI is quiet for a while.
+ */
+export async function ensureHelperImage(docker: DockerPort, helperDir: string, version: string, screen?: NodeJS.WritableStream): Promise<string> {
   const tag = await helperImageTag(helperDir, version);
   if ((await imageId(docker, tag)) === undefined) {
+    screen?.write('도우미 이미지를 만듭니다(이 CLI 판에서 한 번).\n');
     const r = await docker.run(['build', '-t', tag, '--label', 'io.sbuild=1', helperDir]);
     if (r.code !== 0) throw new ImageError('HELPER_BUILD');
   }
@@ -50,8 +54,9 @@ export function envImageTag(projectId: string, dockerfile: string): string {
 
 /**
  * The build or run environment image for `dockerfile`, built from stdin with no context when its
- * tag is missing or `rebuild` asks. Returns the image ID. docker build's output goes to `screen`
- * (design 5.10: it may quote the Dockerfile, which is allowed on screen and nowhere else).
+ * tag is missing or `rebuild` asks. Returns the image ID. docker build's output goes to `screen` as
+ * it arrives (design 5.10: it may quote the Dockerfile, which is allowed on screen and nowhere else),
+ * so pulling a base image for the first time shows its progress.
  */
 export async function ensureEnvImage(
   docker: DockerPort,
@@ -63,9 +68,8 @@ export async function ensureEnvImage(
   const tag = envImageTag(projectId, dockerfile);
   const existing = rebuild ? undefined : await imageId(docker, tag);
   if (existing !== undefined) return existing;
-  const r = await docker.run(envImageBuildArgs(tag, projectId), dockerfile);
-  if (r.stdout !== '') screen.write(r.stdout);
-  if (r.stderr !== '') screen.write(r.stderr);
+  screen.write('환경 이미지를 만듭니다. 베이스 이미지를 처음 받을 때는 몇 분 걸릴 수 있습니다.\n');
+  const r = await docker.run(envImageBuildArgs(tag, projectId), dockerfile, screen);
   if (r.code !== 0) throw new ImageError('ENV_BUILD');
   const id = await imageId(docker, tag);
   if (id === undefined) throw new ImageError('ENV_BUILD');
