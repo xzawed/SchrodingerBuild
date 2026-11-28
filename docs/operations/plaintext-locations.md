@@ -21,6 +21,14 @@ M2-B4 F5(Cursor)에서 위 작업 공간 `state.vscdb`는 정상 종료 뒤에�
 
 `%APPDATA%\{Cursor,Code}\Backups\<hash>\vscode-remote\-<id>`의 hot exit 백업. 저장한 파일의 편집은 자동 저장으로 막는다. 확장은 사용자가 자동 저장을 끄거나 지연을 늘리면 경고한다. 제목 없는 편집기는 위 표의 수용된 남은 위험이다.
 
+### 편집기 컨테이너에 복사되던 호스트 git 설정 (M3-B)
+
+Cursor의 컨테이너 확장은 연결할 때마다 호스트의 git 설정(이메일 주소 포함)을 컨테이너의 `/root/.gitconfig`에, SSH known_hosts를 `/root/.ssh/known_hosts`에 복사했다(M3-B 스파이크 S5). 이메일 주소는 컨테이너 파일로 넘기지 않는 값이다(AGENTS.md).
+
+- 컨테이너 Machine 설정 `dev.containers.copyGitConfig: false`로 복사를 끈다. 호스트 SSH 에이전트 전달도 `dev.containers.enableSSHAgentForwarding: false`로 끈다.
+- 그래도 남은 것은 컨테이너 창이 연결 직후 지운다(`packages/ext-ui/src/container.ts`의 `GIT_COPY_CLEANUP_SCRIPT`).
+- 남지 않는지는 M3-B 실측 B6에서 잰다.
+
 ## M2-B4 판정
 
 M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨테이너 안 연결이다. M2-B4 F5의 절차로 다시 봤다. 절차는 열기, 편집, 저장, 전역 검색, 빠른 열기, 강제 종료와 정상 종료다.

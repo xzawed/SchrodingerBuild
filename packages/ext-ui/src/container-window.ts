@@ -15,6 +15,7 @@ import * as vscode from 'vscode';
 import {
   containerCheckVerdict,
   containerNameFromAuthority,
+  GIT_COPY_CLEANUP_SCRIPT,
   SETUP_ALIVE_SCRIPT,
   ignoredMaxBytesSetting,
   listExtensionsScript,
@@ -357,6 +358,10 @@ export class ContainerWindow {
     // 3. Workspace extension
     if (!(await this.ensureWorkspaceExtension()) || this.ending !== undefined) return;
     void this.ensureLanguageExtension().catch(() => ctx.log('checking the language extension failed'));
+    // M3-B design 5.9: the attach may have copied the host git config; it is rewritten on every attach.
+    void execScript(this.name, GIT_COPY_CLEANUP_SCRIPT)
+      .then((r) => ctx.log(`git config copy cleanup exited ${r.code}`))
+      .catch(() => ctx.log('git config copy cleanup failed'));
 
     // 4. Keys
     if (!(await this.sendInitialKeys()) || this.ending !== undefined) return;
