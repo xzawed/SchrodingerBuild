@@ -270,6 +270,14 @@ export function devImageBuildArgs(tag: string, imagesDir: string, lang: DevImage
   return ['build', ...args, '-t', tag, '-f', join(imagesDir, `dev-${lang}`, 'Dockerfile'), imagesDir];
 }
 
+/**
+ * M3-B design 5.10: the editor forwards container ports to the host. With `remote.localPortHost` other than the
+ * default `localhost`, they open on every interface (the LAN), so editing does not start or the session ends.
+ */
+export function localPortHostVerdict(value: unknown): 'ok' | 'exposed' {
+  return value === undefined || value === 'localhost' ? 'ok' : 'exposed';
+}
+
 /** `/workspace` tmpfs size when `dev.memory` is absent; `run-flags.json` holds the same value (2g). */
 export const DEFAULT_WORKSPACE_BYTES = 2 * 1024 ** 3;
 

@@ -18,6 +18,7 @@ import {
   GIT_COPY_CLEANUP_SCRIPT,
   SETUP_ALIVE_SCRIPT,
   ignoredMaxBytesSetting,
+  localPortHostVerdict,
   listExtensionsScript,
 } from './container.js';
 import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
@@ -164,6 +165,7 @@ export class ContainerWindow {
   private startInFlight = false;
   private watcher: { dispose(): void } | undefined;
   private untitledWatch: vscode.Disposable | undefined;
+  private portHostWatch: vscode.Disposable | undefined;
   private untitledWarned = false;
   private untitledClosedNotified = false;
   /** Untitled URIs whose close is in flight, so a burst of tab events closes each once. */
@@ -254,6 +256,10 @@ export class ContainerWindow {
     return this.ending;
   }
 
+  private portHostExposed(): boolean {
+    return localPortHostVerdict(vscode.workspace.getConfiguration('remote').get('localPortHost')) === 'exposed';
+  }
+
   private stopLoops(): void {
     this.monitor?.stop();
     for (const t of this.timers.splice(0)) clearInterval(t);
@@ -263,6 +269,8 @@ export class ContainerWindow {
     this.watcher = undefined;
     this.untitledWatch?.dispose();
     this.untitledWatch = undefined;
+    this.portHostWatch?.dispose();
+    this.portHostWatch = undefined;
   }
 
   /**
@@ -347,6 +355,14 @@ export class ContainerWindow {
     // `docker exec` from the host, so it needs nothing in the container.
     const cleanup = await execScript(name, GIT_COPY_CLEANUP_SCRIPT).catch(() => undefined);
     ctx.log(cleanup === undefined ? 'git config copy cleanup failed' : `git config copy cleanup exited ${cleanup.code}`);
+    // M3-B design 5.10: a setting changed while the window was closed, or during the session, ends it.
+    if (this.portHostExposed()) return this.end('port_exposed');
+    this.portHostWatch = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('remote.localPortHost') && this.portHostExposed() && this.ending === undefined) {
+        ctx.log('remote.localPortHost changed to a non-loopback value; ending the session');
+        void this.end('port_exposed');
+      }
+    });
     // From here on, also while the setup below waits on the editor.
     this.startContainerCheck();
     this.watchUntitled();

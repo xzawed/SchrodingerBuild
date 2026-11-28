@@ -33,7 +33,8 @@ describe('cleanup time limits', () => {
 describe('writesDrafts', () => {
   it('writes drafts unless the workspace extension is gone or untrusted', () => {
     const writes = END_REASONS.filter(writesDrafts);
-    expect(writes).toEqual(['stopped', 'expired', 'revoked', 'unreachable']);
+    expect(writes).toEqual(['stopped', 'expired', 'revoked', 'unreachable', 'port_exposed']);
+    expect(writesDrafts('port_exposed')).toBe(true);
     expect(writesDrafts('container_gone')).toBe(false);
     expect(writesDrafts('workspace_lost')).toBe(false);
   });
