@@ -38,14 +38,33 @@ export type Condition =
   /** This notification id was shown in this extension host since the harness started. */
   | { kind: 'messageShown'; id: MessageId };
 
-/** `canary`: the SecretStorage canary. `session`: this container window's edit session token and its keys. `importSource`: the queue's import folder path, both slash forms. */
-export type ScanValue = 'canary' | 'session' | 'importSource';
+/**
+ * `canary`: the SecretStorage canary. `canaryTerminal`, `canaryTest`, `canaryDebug`: the per-channel canaries derived
+ * from it (`channelCanary`). `session`: this container window's edit session token and its keys. `importSource`: the
+ * queue's import folder path, both slash forms.
+ */
+export const SCAN_VALUES = ['canary', 'canaryTerminal', 'canaryTest', 'canaryDebug', 'session', 'importSource'] as const;
+export type ScanValue = (typeof SCAN_VALUES)[number];
+/** Values `containerCheck` may write to the command's standard input. `gitEmail` is the host's global git e-mail. */
+export const CHECK_STDIN = ['canary', 'canaryTerminal', 'canaryTest', 'canaryDebug', 'gitEmail'] as const;
+export type CheckStdin = (typeof CHECK_STDIN)[number];
+export type CanaryChannel = 'terminal' | 'test' | 'debug';
+export const FIXTURE_LANGS = ['go', 'python', 'rust'] as const;
+export type FixtureLang = (typeof FIXTURE_LANGS)[number];
+
+/**
+ * M3-B design 7: a different canary per channel, so a hit tells which channel it came from without reading the key.
+ * An identifier in every fixture language: `c` + the channel's first letter + `_` + 32 hex digits.
+ */
+export function channelCanary(content: string, channel: CanaryChannel): string {
+  return `c${channel[0]}_${createHash('sha256').update(`${content}\0${channel}`).digest('hex').slice(0, 32)}`;
+}
 
 /** Commands the harness may run. Anything else stays a `waitFor` registration check. */
 export const DEV_COMMAND_IDS = ['sbuild.rekey', 'sbuild.importCode'] as const;
 export type DevCommandId = (typeof DEV_COMMAND_IDS)[number];
 /** Canary file name suffixes, so that a language server picks the file up. */
-export const CANARY_SUFFIXES = ['.go', '.py', '.txt'] as const;
+export const CANARY_SUFFIXES = ['.go', '.py', '.rs', '.txt'] as const;
 export type CanarySuffix = (typeof CANARY_SUFFIXES)[number];
 export const TREE_ROOTS = ['importSource', 'workspace'] as const;
 export type TreeRoot = (typeof TREE_ROOTS)[number];
@@ -148,6 +167,33 @@ export type Step = Common &
      */
     | { step: 'treeDigest'; root: TreeRoot; exclude?: string[] }
     | { step: 'secretScan'; values: ScanValue[]; targets: ScanTarget[]; timeoutMs?: number }
+    /**
+     * Writes a failing test whose name and failure text are `canaryTest` under `dir`, and `terminal-canary.b64` at the
+     * workspace root: `canaryTerminal` in base64, so only a decoding command's output holds the terminal canary.
+     */
+    | { step: 'canaryFixture'; lang: FixtureLang; dir: string }
+    /** A new terminal that echoes `canaryTerminal` and decodes `terminal-canary.b64`. */
+    | { step: 'terminalCanary'; cwd?: string }
+    /** Runs a workspace task by label and waits for its process to end (`detach`: to start). */
+    | { step: 'runTask'; label: string; timeoutMs: number; detach?: true }
+    /** `testing.runAll` after `discoverMs`. */
+    | { step: 'runTests'; discoverMs: number; timeoutMs: number }
+    /**
+     * A breakpoint at `file:line` (1-based), then the launch configuration by name. Stops there, steps once, and
+     * compares `variable` with `expect` in memory. Results: booleans and line numbers. `keepStopped` leaves it stopped.
+     */
+    | { step: 'debugRun'; config: string; file: string; line: number; variable: string; expect: string; timeoutMs: number; keepStopped?: true }
+    /** `canaryDebug` as a breakpoint condition, a logpoint, a function breakpoint, a watch and a debug console input. */
+    | { step: 'debugInputs'; config: string; file: string; line: number; timeoutMs: number }
+    /**
+     * `docker exec -i <this window's container> ...argv` from the host. The value goes to standard input only; the
+     * output is discarded and only the exit code is compared.
+     */
+    | { step: 'containerCheck'; label: string; argv: string[]; stdin?: CheckStdin; expectExit: number; timeoutMs?: number }
+    /** From the host: 127.0.0.1 connects, every non-loopback IPv4 does not, and docker publishes no port. */
+    | { step: 'portCheck'; port: number; timeoutMs: number }
+    /** `df -B1 --output=size /workspace` in this window's container equals `expect`. */
+    | { step: 'workspaceBytes'; expect: number }
     | { step: 'probe' }
     | { step: 'stateCheck' }
     | { step: 'waitFor'; condition: Condition; timeoutMs: number; pollMs?: number }
@@ -391,7 +437,7 @@ function scanTarget(v: unknown, at: string): ScanTarget {
 
 function scanStep(v: Obj, at: string): { values: ScanValue[]; targets: ScanTarget[]; timeoutMs?: number } {
   const values = v.values;
-  if (!Array.isArray(values) || values.length === 0 || !values.every((x) => x === 'canary' || x === 'session' || x === 'importSource')) {
+  if (!Array.isArray(values) || values.length === 0 || !values.every((x) => typeof x === 'string' && oneOf(SCAN_VALUES)(x))) {
     throw new QueueError(`${at}.values`);
   }
   const targets = v.targets;
@@ -407,6 +453,66 @@ const COMMON = ['step', 'answers', 'continueOnFail', 'window'] as const;
 function relList(v: unknown, at: string): string[] {
   if (!Array.isArray(v) || v.length > 1_000 || !v.every(isSafeRelPath)) throw new QueueError(at);
   return [...v];
+}
+
+const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+/** `canaryFixture`'s file at the workspace root: `canaryTerminal` in base64, so only a decoding command prints it. */
+export const TERMINAL_CANARY_FILE = 'terminal-canary.b64';
+
+/** The files `canaryFixture` writes, by workspace-relative path. The test fails with `canaryTest` as its text. */
+export function fixtureFiles(lang: FixtureLang, dir: string, canaryTest: string, canaryTerminal: string): Array<{ path: string; content: string }> {
+  const out = [{ path: TERMINAL_CANARY_FILE, content: `${Buffer.from(`${canaryTerminal}\n`, 'utf8').toString('base64')}\n` }];
+  if (lang === 'go') {
+    out.push(
+      { path: `${dir}/canary.go`, content: 'package canary\n' },
+      {
+        path: `${dir}/canary_test.go`,
+        content: `package canary\n\nimport "testing"\n\nfunc Test_${canaryTest}(t *testing.T) {\n\tt.Fatal("${canaryTest}")\n}\n`,
+      },
+    );
+  } else if (lang === 'python') {
+    out.push({ path: `${dir}/test_canary.py`, content: `def test_${canaryTest}():\n    assert False, "${canaryTest}"\n` });
+  } else {
+    out.push({ path: `${dir}/canary.rs`, content: `#[test]\nfn ${canaryTest}() {\n    panic!("${canaryTest}");\n}\n` });
+  }
+  return out;
+}
+
+/** The size column of `df -B1 --output=size <path>`: a header line, then the number. */
+export function parseDfSize(stdout: string): number | undefined {
+  const lines = stdout
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l !== '');
+  const size = lines[1];
+  if (lines.length !== 2 || size === undefined || !/^[0-9]{1,16}$/.test(size)) return undefined;
+  const n = Number(size);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
+/** Ports with a host binding in a `docker inspect` port map (`{{json ...}}`); exposed-only ports (`null`) do not count. */
+export function boundPortCount(json: string | undefined): number | undefined {
+  if (json === undefined) return undefined;
+  let v: unknown;
+  try {
+    v = JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+  if (v === null) return 0;
+  if (!isObj(v)) return undefined;
+  return Object.values(v).filter((b) => Array.isArray(b) && b.length > 0).length;
+}
+
+/** A launch configuration by name and a 1-based source line in the workspace. */
+function debugTarget(v: Obj, at: string): { config: string; file: string; line: number; timeoutMs: number } {
+  return {
+    config: str(v, 'config', at, (x) => SAFE_NAME.test(x)),
+    file: str(v, 'file', at, isSafeRelPath),
+    line: int(v, 'line', at, 1, 1_000_000),
+    timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
+  };
 }
 
 function parseStep(v: unknown, at: string): Step {
@@ -543,6 +649,70 @@ function parseStep(v: unknown, at: string): Step {
     case 'secretScan':
       keys('values', 'targets', 'timeoutMs');
       return { ...common, step: 'secretScan', ...scanStep(v, at) };
+    case 'canaryFixture':
+      keys('lang', 'dir');
+      return {
+        ...common,
+        step: 'canaryFixture',
+        lang: str(v, 'lang', at, oneOf(FIXTURE_LANGS)) as FixtureLang,
+        dir: str(v, 'dir', at, isSafeRelPath),
+      };
+    case 'terminalCanary':
+      keys('cwd');
+      return drop({ ...common, step: 'terminalCanary', cwd: optStr(v, 'cwd', at, isSafeRelPath) });
+    case 'runTask':
+      keys('label', 'timeoutMs', 'detach');
+      return drop({
+        ...common,
+        step: 'runTask',
+        label: str(v, 'label', at, (x) => SAFE_NAME.test(x)),
+        timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
+        detach: optTrue(v, 'detach', at),
+      });
+    case 'runTests':
+      keys('discoverMs', 'timeoutMs');
+      return { ...common, step: 'runTests', discoverMs: int(v, 'discoverMs', at, 0, MAX_MS), timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS) };
+    case 'debugRun':
+      keys('config', 'file', 'line', 'variable', 'expect', 'timeoutMs', 'keepStopped');
+      return drop({
+        ...common,
+        step: 'debugRun',
+        ...debugTarget(v, at),
+        variable: str(v, 'variable', at, (x) => IDENTIFIER.test(x)),
+        expect: str(v, 'expect', at, (x) => x.length > 0 && x.length <= 200),
+        keepStopped: optTrue(v, 'keepStopped', at),
+      });
+    case 'debugInputs':
+      keys('config', 'file', 'line', 'timeoutMs');
+      return { ...common, step: 'debugInputs', ...debugTarget(v, at) };
+    case 'containerCheck': {
+      keys('label', 'argv', 'stdin', 'expectExit', 'timeoutMs');
+      const label = str(v, 'label', at, (x) => SAFE_NAME.test(x));
+      const argv = v.argv;
+      if (
+        !Array.isArray(argv) ||
+        argv.length === 0 ||
+        argv.length > 64 ||
+        !argv.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 8192 && !a.includes('\0'))
+      ) {
+        throw new QueueError(`${at}.argv`);
+      }
+      return drop({
+        ...common,
+        step: 'containerCheck',
+        label,
+        argv: [...(argv as string[])],
+        stdin: optStr(v, 'stdin', at, oneOf(CHECK_STDIN)) as CheckStdin | undefined,
+        expectExit: int(v, 'expectExit', at, 0, 255),
+        timeoutMs: optInt(v, 'timeoutMs', at, 1_000, MAX_MS),
+      });
+    }
+    case 'portCheck':
+      keys('port', 'timeoutMs');
+      return { ...common, step: 'portCheck', port: int(v, 'port', at, 1, 65_535), timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS) };
+    case 'workspaceBytes':
+      keys('expect');
+      return { ...common, step: 'workspaceBytes', expect: int(v, 'expect', at, 1, Number.MAX_SAFE_INTEGER) };
     case 'command':
       keys('id');
       return { ...common, step: 'command', id: str(v, 'id', at, (x) => (DEV_COMMAND_IDS as readonly string[]).includes(x)) as DevCommandId };

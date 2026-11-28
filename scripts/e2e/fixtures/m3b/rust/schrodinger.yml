@@ -1,0 +1,3 @@
+devImage: rust
+dev:
+  caches: [cargo-registry, cargo-git]

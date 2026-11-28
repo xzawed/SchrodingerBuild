@@ -5,9 +5,10 @@
 // keys, canary values, e-mail addresses, passwords or OTPs. secretScan may add skipped counts and redacted
 // relative hit locations (the canary name is already replaced there).
 import { spawn } from 'node:child_process';
+import { connect } from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFile, lstat, open, readFile, readdir } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { HEADER_LENGTH, TAG_LENGTH, encryptPath, isEncrypted, parseHeader, zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
@@ -18,6 +19,7 @@ import { untitledDrafts } from './end-session.js';
 import { formatLogLine } from './dev-log.js';
 import {
   bytesNeedles,
+  hitTotal,
   scanCommand,
   scanGit,
   scanPath,
@@ -25,6 +27,7 @@ import {
   tokenNeedles,
   uniqueNeedles,
   wipeNeedles,
+  zeroHits,
   type NameNeedle,
   type Needle,
   type ScanPathOptions,
@@ -37,7 +40,12 @@ import {
   PENDING_KEY,
   PROGRESS_KEY,
   QueueError,
+  TERMINAL_CANARY_FILE,
+  boundPortCount,
   buttonLabel,
+  channelCanary,
+  fixtureFiles,
+  parseDfSize,
   countHostFiles,
   countStateFamilies,
   excludedBy,
@@ -55,11 +63,14 @@ import {
   totpStepKey,
   treeDigest,
   type Account,
+  type CanaryChannel,
   type CanarySuffix,
+  type CheckStdin,
   type Condition,
   type CopyKind,
   type DevCommandId,
   type DevEndReason,
+  type FixtureLang,
   type HostDataDir,
   type PathScanOptions,
   type Queue,
@@ -85,6 +96,11 @@ const DEFAULT_SCAN_TIMEOUT_MS = 15 * 60_000;
 const SCAN_OLDER_KEY_VERSIONS = 5;
 const MAX_HIT_LOCATIONS = 50;
 const SAFE_VERSION = /^[0-9A-Za-z.+-]{1,64}$/;
+const CHECK_TIMEOUT_MS = 60_000;
+/** How long `portCheck` waits for the editor's own port forwarding before asking for it (`asExternalUri`). */
+const AUTO_FORWARD_WAIT_MS = 30_000;
+const CHANNEL_VALUES = ['canaryTerminal', 'canaryTest', 'canaryDebug'] as const;
+const CHANNEL_OF: Record<(typeof CHANNEL_VALUES)[number], CanaryChannel> = { canaryTerminal: 'terminal', canaryTest: 'test', canaryDebug: 'debug' };
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 type Result = { ok: boolean } & Record<string, unknown>;
@@ -192,6 +208,125 @@ async function withTimeout<T>(p: Thenable<T>, ms: number): Promise<T> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+const msSince = (t0: number) => Math.round(performance.now() - t0);
+
+/** Runs argv with `input` on standard input; output is discarded. Null on timeout or when it could not start. */
+function exitCodeOf(argv: readonly string[], input: Buffer | undefined, timeoutMs: number): Promise<number | null> {
+  return new Promise((resolve) => {
+    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    const timer = setTimeout(() => {
+      child.kill();
+      resolve(null);
+    }, timeoutMs);
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve(null);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+    child.stdin.on('error', () => undefined);
+    child.stdin.end(input);
+  });
+}
+
+/** Standard output (up to 64 KiB) and exit code; standard error is discarded. */
+function captureOutput(argv: readonly string[], timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const timer = setTimeout(() => {
+      child.kill();
+      resolve({ code: null, stdout: '' });
+    }, timeoutMs);
+    child.stdout.on('data', (c: Buffer) => {
+      if (size < 65_536) {
+        chunks.push(c);
+        size += c.length;
+      }
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve({ code: null, stdout: '' });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout: Buffer.concat(chunks).toString('utf8') });
+    });
+  });
+}
+
+function canConnect(host: string, port: number, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port });
+    const done = (ok: boolean) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
+/** This PC's non-loopback IPv4 addresses (LAN, VPN, virtual adapters). */
+function lanIPv4(): string[] {
+  return Object.values(networkInterfaces())
+    .flatMap((list) => list ?? [])
+    .filter((i) => i.family === 'IPv4' && !i.internal)
+    .map((i) => i.address);
+}
+
+async function commandRan(id: string, ...args: unknown[]): Promise<boolean> {
+  try {
+    await withTimeout(vscode.commands.executeCommand(id, ...args), 10_000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface TopFrame {
+  id: number;
+  line: number;
+  path?: string;
+}
+
+async function topFrame(session: vscode.DebugSession, threadId: number): Promise<TopFrame | undefined> {
+  const r = (await session.customRequest('stackTrace', { threadId, startFrame: 0, levels: 1 })) as {
+    stackFrames?: Array<{ id: number; line: number; source?: { path?: string } }>;
+  };
+  const f = r.stackFrames?.[0];
+  return f === undefined ? undefined : { id: f.id, line: f.line, path: f.source?.path };
+}
+
+/** One `next`, then the top frame once it is on another line. */
+async function stepOnce(session: vscode.DebugSession, threadId: number, fromLine: number, deadline: number): Promise<TopFrame | undefined> {
+  await session.customRequest('next', { threadId });
+  while (Date.now() < deadline) {
+    await sleep(250);
+    const f = await topFrame(session, threadId).catch(() => undefined);
+    if (f !== undefined && f.line !== fromLine) return f;
+  }
+  return undefined;
+}
+
+/** Compared in memory; the value itself never leaves this function. */
+async function variableEquals(session: vscode.DebugSession, frameId: number, name: string, expect: string): Promise<{ found: boolean; matches: boolean }> {
+  const scopes = (await session.customRequest('scopes', { frameId })) as { scopes?: Array<{ variablesReference: number; expensive?: boolean }> };
+  for (const scope of scopes.scopes ?? []) {
+    if (scope.expensive === true || scope.variablesReference <= 0) continue;
+    const vars = (await session.customRequest('variables', { variablesReference: scope.variablesReference })) as {
+      variables?: Array<{ name?: string; value?: string }>;
+    };
+    const v = vars.variables?.find((x) => x.name === name);
+    if (v !== undefined) return { found: true, matches: v.value === expect };
+  }
+  return { found: false, matches: false };
 }
 
 function kindText(kind: vscode.ExtensionKind | undefined): string {
@@ -559,6 +694,24 @@ class Harness {
         return this.treeDigestStep(step.root, step.exclude ?? []);
       case 'secretScan':
         return this.secretScan(step);
+      case 'canaryFixture':
+        return this.canaryFixture(step.lang, step.dir);
+      case 'terminalCanary':
+        return this.terminalCanary(step.cwd);
+      case 'runTask':
+        return this.runTask(step);
+      case 'runTests':
+        return this.runTests(step.discoverMs, step.timeoutMs);
+      case 'debugRun':
+        return this.debugRun(step);
+      case 'debugInputs':
+        return this.debugInputs(step);
+      case 'containerCheck':
+        return this.containerCheck(step);
+      case 'portCheck':
+        return this.portCheck(step.port, step.timeoutMs);
+      case 'workspaceBytes':
+        return this.workspaceBytes(step.expect);
       case 'probe':
         return this.probe();
       case 'stateCheck':
@@ -739,6 +892,16 @@ class Harness {
     return typeof canary?.name === 'string' && typeof canary.content === 'string' ? { name: canary.name, content: canary.content } : undefined;
   }
 
+  private async ensureCanary(): Promise<{ canary: Canary; reused: boolean }> {
+    let canary = await this.storedCanary();
+    const reused = canary !== undefined;
+    if (canary === undefined) {
+      canary = { name: randomBytes(24).toString('hex'), content: randomBytes(24).toString('hex') };
+      await this.ctx.ext.secrets.store(CANARY_SECRET_KEY, JSON.stringify(canary));
+    }
+    return { canary, reused };
+  }
+
   private async requireCanary(): Promise<Canary> {
     const canary = await this.storedCanary();
     if (canary === undefined) throw named('NoCanary');
@@ -748,12 +911,7 @@ class Harness {
   /** One canary per run: a stored canary is reused, so a final `secretScan` finds every earlier measurement's copy. */
   private async canaryWrite(dir: string | undefined, suffix: CanarySuffix | undefined): Promise<Result> {
     this.containerUri('.');
-    let canary = await this.storedCanary();
-    const reused = canary !== undefined;
-    if (canary === undefined) {
-      canary = { name: randomBytes(24).toString('hex'), content: randomBytes(24).toString('hex') };
-      await this.ctx.ext.secrets.store(CANARY_SECRET_KEY, JSON.stringify(canary));
-    }
+    const { canary, reused } = await this.ensureCanary();
     if (dir !== undefined) await vscode.workspace.fs.createDirectory(this.containerUri(dir));
     await vscode.workspace.fs.writeFile(this.canaryUri(canary, dir, suffix), Buffer.from(canary.content, 'utf8'));
     return { ok: true, reused };
@@ -925,6 +1083,18 @@ class Harness {
       names = [{ category: 'canary', text: canary.name }];
       summary.canary = true;
     }
+    for (const value of CHANNEL_VALUES) {
+      if (!values.includes(value)) continue;
+      const canary = await this.storedCanary();
+      if (canary === undefined) {
+        wipeNeedles(needles);
+        return { error: 'NoCanary' };
+      }
+      const text = channelCanary(canary.content, CHANNEL_OF[value]);
+      needles.push(...textNeedles(value, text));
+      names = [...(names ?? []), { category: value, text }];
+      summary[value] = true;
+    }
     if (values.includes('importSource')) {
       const source = this.queue.importSource;
       if (source === undefined) {
@@ -983,7 +1153,7 @@ class Harness {
         else if (t.kind === 'git') r = await scanGit(t.path, needles, timeoutMs);
         else if (t.kind === 'profile') r = await scanPath(join(userDataDir, ...t.dir.split('/')), needles, toScanPathOptions(t.options, names));
         else if (container === undefined && t.argv.some((a) => a.includes('{container}'))) {
-          r = { bytes: 0, error: 'NoContainer', hits: { canary: 0, token: 0, key: 0, importSource: 0 } };
+          r = { bytes: 0, error: 'NoContainer', hits: zeroHits() };
         } else {
           const argv = t.argv.map((a) => a.split('{container}').join(container ?? ''));
           r = await scanCommand(argv, needles, { cwd: t.cwd, timeoutMs });
@@ -993,9 +1163,270 @@ class Harness {
     } finally {
       wipeNeedles(needles);
     }
-    const totalHits = targets.reduce((n, t) => n + t.hits.canary + t.hits.token + t.hits.key + t.hits.importSource, 0);
+    const totalHits = targets.reduce((n, t) => n + hitTotal(t.hits), 0);
     const failedTargets = targets.filter((t) => t.error !== undefined).length;
     return { ok: totalHits === 0 && failedTargets === 0, needles: needles.length, ...summary, totalHits, failedTargets, targets };
+  }
+
+  // M3-B design 7: fixtures, terminal, tasks, tests, the debugger and host-side checks. Results hold booleans, counts
+  // and line numbers; canaries go only into files, terminals, breakpoints and standard input.
+
+  private async canaryFixture(lang: FixtureLang, dir: string): Promise<Result> {
+    this.containerUri('.');
+    const { canary } = await this.ensureCanary();
+    const files = fixtureFiles(lang, dir, channelCanary(canary.content, 'test'), channelCanary(canary.content, 'terminal'));
+    await vscode.workspace.fs.createDirectory(this.containerUri(dir));
+    for (const f of files) await vscode.workspace.fs.writeFile(this.containerUri(f.path), Buffer.from(f.content, 'utf8'));
+    return { ok: true, files: files.length };
+  }
+
+  /** The typed command holds `canaryTerminal`, and so does its output (echo, then the decoded file). */
+  private async terminalCanary(cwd: string | undefined): Promise<Result> {
+    const root = this.containerUri('.');
+    const { canary } = await this.ensureCanary();
+    const terminal = vscode.window.createTerminal({ name: 'sbuild-dev', cwd: cwd === undefined ? root : this.containerUri(cwd) });
+    terminal.show(true);
+    const pid = await withTimeout(terminal.processId, 30_000).catch(() => undefined);
+    if (pid === undefined) return { ok: false, error: 'NoTerminalProcess' };
+    terminal.sendText(`echo ${channelCanary(canary.content, 'terminal')}; base64 -d '${root.path}/${TERMINAL_CANARY_FILE}'`, true);
+    await sleep(3_000);
+    return { ok: true };
+  }
+
+  private async runTask(step: Extract<Step, { step: 'runTask' }>): Promise<Result> {
+    this.containerUri('.');
+    const t0 = performance.now();
+    const task = (await vscode.tasks.fetchTasks()).find((t) => t.name === step.label && t.source === 'Workspace');
+    if (task === undefined) return { ok: false, error: 'NoTask' };
+    const same = (e: { execution: vscode.TaskExecution }) => e.execution.task.name === step.label && e.execution.task.source === 'Workspace';
+    const disposables: vscode.Disposable[] = [];
+    const outcome = new Promise<{ started: boolean; exitCode?: number }>((resolve) => {
+      disposables.push(
+        vscode.tasks.onDidStartTaskProcess((e) => {
+          if (same(e) && step.detach === true) resolve({ started: true });
+        }),
+        vscode.tasks.onDidEndTaskProcess((e) => {
+          if (same(e)) resolve({ started: true, exitCode: e.exitCode });
+        }),
+      );
+    });
+    try {
+      await vscode.tasks.executeTask(task);
+      const r = await withTimeout(outcome, step.timeoutMs);
+      if (step.detach === true) return { ok: r.started, started: r.started, elapsedMs: msSince(t0) };
+      return { ok: r.exitCode === 0, exitCode: r.exitCode ?? null, elapsedMs: msSince(t0) };
+    } catch (err) {
+      return { ok: false, error: errorName(err), elapsedMs: msSince(t0) };
+    } finally {
+      for (const d of disposables) d.dispose();
+    }
+  }
+
+  /** `testing.runAll` returns when the run ends; results stay in the editor (no stable API reads them). */
+  private async runTests(discoverMs: number, timeoutMs: number): Promise<Result> {
+    this.containerUri('.');
+    void Promise.resolve(vscode.commands.executeCommand('testing.refreshTests')).catch(() => undefined);
+    await sleep(discoverMs);
+    const t0 = performance.now();
+    try {
+      await withTimeout(vscode.commands.executeCommand('testing.runAll'), timeoutMs);
+      return { ok: true, elapsedMs: msSince(t0) };
+    } catch (err) {
+      return { ok: false, error: errorName(err), elapsedMs: msSince(t0) };
+    }
+  }
+
+  private containerFolder(): vscode.WorkspaceFolder {
+    this.containerUri('.');
+    const folder = this.folder();
+    if (folder === undefined) throw named('NotInContainerWindow');
+    return folder;
+  }
+
+  /**
+   * Starts a launch configuration and waits until one of the sessions it started is stopped. The debug focus
+   * (`activeStackItem`) is read instead of a debug adapter tracker: trackers only see adapters in this extension host,
+   * and the language debuggers run in the container's.
+   */
+  private async startAndWaitStop(
+    folder: vscode.WorkspaceFolder,
+    config: string,
+    deadline: number,
+    started: readonly vscode.DebugSession[],
+  ): Promise<{ session: vscode.DebugSession; threadId: number } | { error: string }> {
+    const ok = await withTimeout(vscode.debug.startDebugging(folder, config), Math.max(1_000, deadline - Date.now()));
+    if (!ok) return { error: 'NotStarted' };
+    while (Date.now() < deadline) {
+      const item = vscode.debug.activeStackItem;
+      if (item !== undefined && started.some((s) => s.id === item.session.id)) return { session: item.session, threadId: item.threadId };
+      await sleep(250);
+    }
+    return { error: 'NoStop' };
+  }
+
+  /** B1: stops at `file:line`, steps once to another line, then `variable` equals `expect` (compared in memory). */
+  private async debugRun(step: Extract<Step, { step: 'debugRun' }>): Promise<Result> {
+    const folder = this.containerFolder();
+    const t0 = performance.now();
+    const deadline = Date.now() + step.timeoutMs;
+    const bp = new vscode.SourceBreakpoint(new vscode.Location(this.containerUri(step.file), new vscode.Position(step.line - 1, 0)));
+    const started: vscode.DebugSession[] = [];
+    const sub = vscode.debug.onDidStartDebugSession((s) => started.push(s));
+    let keep = false;
+    vscode.debug.addBreakpoints([bp]);
+    try {
+      const stop = await this.startAndWaitStop(folder, step.config, deadline, started);
+      if ('error' in stop) return { ok: false, error: stop.error, elapsedMs: msSince(t0) };
+      const first = await topFrame(stop.session, stop.threadId);
+      if (first === undefined) return { ok: false, stopped: true, error: 'NoFrame', elapsedMs: msSince(t0) };
+      const atBreakpoint = first.line === step.line && (first.path ?? '').endsWith(`/${step.file}`);
+      const after = await stepOnce(stop.session, stop.threadId, first.line, deadline);
+      const value = after === undefined ? { found: false, matches: false } : await variableEquals(stop.session, after.id, step.variable, step.expect);
+      keep = step.keepStopped === true;
+      return {
+        ok: atBreakpoint && after !== undefined && value.matches,
+        stopped: true,
+        atBreakpoint,
+        stoppedLine: first.line,
+        lineAfterStep: after?.line ?? null,
+        variableFound: value.found,
+        valueMatches: value.matches,
+        keptStopped: keep,
+        elapsedMs: msSince(t0),
+      };
+    } catch (err) {
+      return { ok: false, error: errorName(err), elapsedMs: msSince(t0) };
+    } finally {
+      sub.dispose();
+      if (!keep) {
+        vscode.debug.removeBreakpoints([bp]);
+        await Promise.resolve(vscode.debug.stopDebugging()).catch(() => undefined);
+      }
+    }
+  }
+
+  /**
+   * B3: `canaryDebug` as a breakpoint condition, a logpoint, a function breakpoint, a watch expression and a debug
+   * console evaluation (DAP `evaluate`, context `repl`). The breakpoints and the watch stay: the editor keeps them in
+   * its own records (D5), which the scan looks at. Typing into the console widget is not used: if focus were in a
+   * source editor instead, the canary would land in a workspace file and its backup.
+   */
+  private async debugInputs(step: Extract<Step, { step: 'debugInputs' }>): Promise<Result> {
+    const folder = this.containerFolder();
+    const { canary } = await this.ensureCanary();
+    const value = channelCanary(canary.content, 'debug');
+    const uri = this.containerUri(step.file);
+    const at = (line: number) => new vscode.Location(uri, new vscode.Position(line - 1, 0));
+    const t0 = performance.now();
+    const deadline = Date.now() + step.timeoutMs;
+    const started: vscode.DebugSession[] = [];
+    const sub = vscode.debug.onDidStartDebugSession((s) => started.push(s));
+    vscode.debug.addBreakpoints([
+      new vscode.SourceBreakpoint(at(step.line), true, `"${value}" != ""`),
+      new vscode.SourceBreakpoint(at(step.line + 1), true, undefined, undefined, value),
+      new vscode.FunctionBreakpoint(value),
+    ]);
+    try {
+      const stop = await this.startAndWaitStop(folder, step.config, deadline, started);
+      if ('error' in stop) return { ok: false, error: stop.error, breakpoints: 3, elapsedMs: msSince(t0) };
+      const watchAdded = await commandRan('debug.addToWatchExpressions', { variable: { evaluateName: value } });
+      const frame = await topFrame(stop.session, stop.threadId).catch(() => undefined);
+      // An adapter error (the canary is not a defined name) still means the input reached the adapter.
+      const evaluated = await withTimeout(stop.session.customRequest('evaluate', { expression: value, frameId: frame?.id, context: 'repl' }), 10_000).then(
+        () => true,
+        (err: unknown) => !(err instanceof Error && err.message === 'timed out'),
+      );
+      return { ok: watchAdded && evaluated, stopped: true, breakpoints: 3, watchAdded, evaluated, elapsedMs: msSince(t0) };
+    } catch (err) {
+      return { ok: false, error: errorName(err), elapsedMs: msSince(t0) };
+    } finally {
+      sub.dispose();
+      await Promise.resolve(vscode.debug.stopDebugging()).catch(() => undefined);
+    }
+  }
+
+  /** The value goes to standard input only. Output is discarded; the exit code is the verdict. */
+  private async containerCheck(step: Extract<Step, { step: 'containerCheck' }>): Promise<Result> {
+    const name = this.containerName();
+    if (name === undefined) return { ok: false, label: step.label, error: 'NoContainer' };
+    const input = step.stdin === undefined ? undefined : await this.stdinBytes(step.stdin);
+    if (step.stdin !== undefined && input === undefined) return { ok: false, label: step.label, error: 'NoValue' };
+    const t0 = performance.now();
+    try {
+      const exitCode = await exitCodeOf(['docker', 'exec', '-i', name, ...step.argv], input, step.timeoutMs ?? CHECK_TIMEOUT_MS);
+      return { ok: exitCode === step.expectExit, label: step.label, exitCode, elapsedMs: msSince(t0) };
+    } finally {
+      input?.fill(0);
+    }
+  }
+
+  /** One value per line, so `grep -F -f -` reads each as a fixed pattern. */
+  private async stdinBytes(kind: CheckStdin): Promise<Buffer | undefined> {
+    if (kind === 'gitEmail') {
+      const r = await captureOutput(['git', 'config', '--global', 'user.email'], 10_000);
+      const email = r.code === 0 ? r.stdout.trim() : '';
+      return email === '' ? undefined : Buffer.from(`${email}\n`, 'utf8');
+    }
+    const canary = await this.storedCanary();
+    if (canary === undefined) return undefined;
+    if (kind === 'canary') return Buffer.from(`${canary.name}\n${canary.content}\n`, 'utf8');
+    return Buffer.from(`${channelCanary(canary.content, CHANNEL_OF[kind])}\n`, 'utf8');
+  }
+
+  /**
+   * B2, from the host: the forwarded port answers on 127.0.0.1 and on no other IPv4 address of this PC, and docker
+   * publishes nothing. The editor's own forwarding is waited for first; `asExternalUri` asks for one after that.
+   */
+  private async portCheck(port: number, timeoutMs: number): Promise<Result> {
+    const name = this.containerName();
+    if (name === undefined) return { ok: false, error: 'NoContainer' };
+    const deadline = Date.now() + timeoutMs;
+    const reach = async (p: number, until: number) => {
+      while (Date.now() < until) {
+        if (await canConnect('127.0.0.1', p, 2_000)) return true;
+        await sleep(1_000);
+      }
+      return false;
+    };
+    let localPort = port;
+    let localhost = await reach(port, Math.min(deadline, Date.now() + AUTO_FORWARD_WAIT_MS));
+    const autoForwarded = localhost;
+    if (!localhost) {
+      const external = await withTimeout(vscode.env.asExternalUri(vscode.Uri.parse(`http://localhost:${port}/`)), Math.max(1_000, deadline - Date.now())).catch(
+        () => undefined,
+      );
+      const parsed = external === undefined ? NaN : Number(new URL(external.toString(true)).port || '80');
+      if (Number.isInteger(parsed) && parsed > 0) {
+        localPort = parsed;
+        localhost = await reach(localPort, deadline);
+      }
+    }
+    const lan = lanIPv4();
+    let lanReachable = 0;
+    for (const address of lan) if (await canConnect(address, localPort, 2_000)) lanReachable += 1;
+    const r = await captureOutput(['docker', 'inspect', '--format', '{{json .HostConfig.PortBindings}}\n{{json .NetworkSettings.Ports}}', name], 20_000);
+    const [hostConfig, network] = r.code === 0 ? r.stdout.trim().split('\n') : [];
+    const hostBindings = boundPortCount(hostConfig);
+    const publishedPorts = boundPortCount(network);
+    return {
+      ok: localhost && lanReachable === 0 && hostBindings === 0 && publishedPorts === 0,
+      localhost,
+      autoForwarded,
+      samePort: localPort === port,
+      lanAddresses: lan.length,
+      lanReachable,
+      hostBindings: hostBindings ?? null,
+      publishedPorts: publishedPorts ?? null,
+    };
+  }
+
+  /** B7: the size of the `/workspace` tmpfs as the container sees it. */
+  private async workspaceBytes(expect: number): Promise<Result> {
+    const name = this.containerName();
+    if (name === undefined) return { ok: false, error: 'NoContainer' };
+    const r = await captureOutput(['docker', 'exec', name, 'df', '-B1', '--output=size', '/workspace'], 20_000);
+    const bytes = r.code === 0 ? parseDfSize(r.stdout) : undefined;
+    return { ok: bytes === expect, bytes: bytes ?? null };
   }
 
   private async probe(): Promise<Result> {

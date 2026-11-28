@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "m3b-rust",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--bin=m3b-rust-fixture"],
+        "filter": {
+          "name": "m3b-rust-fixture",
+          "kind": "bin"
+        }
+      },
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}
