@@ -197,6 +197,10 @@ async function launch(o) {
   const meta = readMeta(p);
   const editor = EDITORS[meta.editor];
   if ((await editorProcesses(p.ud)).length > 0) fail(`the editor of ${p.name} is running; a new launch would join it with the old environment`);
+  // Cursor applies "glass default on login" again after the profile signs in, and its Agents window then replaces the
+  // editor window a few seconds into the session (second Go session, 2026-11-28). Mark it handled before every launch;
+  // the editor is not running, so it does not overwrite the files on exit.
+  if (meta.editor === 'cursor') say(`glass switch blocked (storage windows changed: ${await noGlass(p.ud)})`);
   if (typeof o.clone !== 'string' || !existsSync(join(resolve(o.clone), '.git'))) fail('--clone must be a git repository');
   if (typeof o.queue !== 'string' || !existsSync(resolve(o.queue))) fail('--queue: a template file');
   const clonePath = resolve(o.clone);
@@ -237,12 +241,15 @@ async function launch(o) {
   say(`launched ${meta.editor} for ${p.name}; log ${log}`);
   if (o['no-wait'] === true) return;
   const deadline = Date.now() + Number(o['timeout-min'] ?? 60) * 60_000;
+  // The harness logs its activation seconds after the window opens; none means the window never reached the clone.
+  const startDeadline = Date.now() + Number(o['start-min'] ?? 10) * 60_000;
   while (Date.now() < deadline) {
     const entries = readLog(log);
     if (entries.some((e) => e.type === 'queueDone')) {
       summarize(entries);
       return;
     }
+    if (entries.length === 0 && Date.now() > startDeadline) fail('the harness did not start; check the window with `window`');
     await sleep(5_000);
   }
   summarize(readLog(log));

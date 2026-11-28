@@ -204,6 +204,16 @@
       "timeoutMs": 120000
     },
     {
+      "step": "mark",
+      "window": "container",
+      "label": "b2-browser"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 180000
+    },
+    {
       "step": "containerCheck",
       "window": "container",
       "label": "b4-cache-scan",
