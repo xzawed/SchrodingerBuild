@@ -1,0 +1,4 @@
+devImage: go
+dev:
+  memory: 3g
+  caches: [go-modules]

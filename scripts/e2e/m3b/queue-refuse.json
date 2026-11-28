@@ -1,0 +1,13 @@
+{
+  "runId": "m3b-refuse-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "continueOnFail": true
+    }
+  ]
+}

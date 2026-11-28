@@ -7,14 +7,14 @@ import { createReadStream } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { basename, join, relative, sep } from 'node:path';
 
-export type NeedleCategory = 'canary' | 'token' | 'key' | 'importSource';
+export type NeedleCategory = 'canary' | 'canaryTerminal' | 'canaryTest' | 'canaryDebug' | 'token' | 'key' | 'importSource';
 export interface Needle {
   category: NeedleCategory;
   bytes: Buffer;
 }
 export type Hits = Record<NeedleCategory, number>;
 
-const zeroHits = (): Hits => ({ canary: 0, token: 0, key: 0, importSource: 0 });
+export const zeroHits = (): Hits => ({ canary: 0, canaryTerminal: 0, canaryTest: 0, canaryDebug: 0, token: 0, key: 0, importSource: 0 });
 
 function textForms(text: string): Buffer[] {
   return [Buffer.from(text, 'utf8'), Buffer.from(text, 'utf16le')];
@@ -153,8 +153,8 @@ async function scanFile(file: string, needles: readonly Needle[]): Promise<Strea
 
 const LOCATION_CHAR = /[A-Za-z0-9._ ()@+-]/;
 
-function hitTotal(hits: Hits): number {
-  return hits.canary + hits.token + hits.key + hits.importSource;
+export function hitTotal(hits: Hits): number {
+  return Object.values(hits).reduce((n, v) => n + v, 0);
 }
 
 function relPosix(root: string, p: string): string {

@@ -1,0 +1,91 @@
+{
+  "runId": "m3b-b11-{{startMs}}",
+  "defaults": {
+    "rekeyConfirm": "proceed"
+  },
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "b11/sync.txt",
+      "content": "b11 sync check\n"
+    },
+    {
+      "step": "hashWorkspace",
+      "window": "container",
+      "paths": [
+        "b11/sync.txt"
+      ]
+    },
+    {
+      "step": "command",
+      "window": "container",
+      "id": "sbuild.rekey",
+      "continueOnFail": true
+    },
+    {
+      "step": "repoVersions",
+      "window": "container"
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b11-git-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "touch /repo/.git/sbuild-probe"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b11-plant",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:b11-plant.sh}}",
+        "sh",
+        "{{markerGit}}",
+        "{{markerTask}}"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b11-symlink-made",
+      "argv": [
+        "test",
+        "-L",
+        "/repo/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "mark",
+      "label": "b11-after-end"
+    }
+  ]
+}
