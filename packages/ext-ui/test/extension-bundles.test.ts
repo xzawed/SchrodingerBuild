@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { bundleNotice, installDeclined, languageBundle, missingItems, pulledAlong } from '../src/extension-bundles.js';
+import { bundleNotice, bundleToInstall, installDeclined, installOutcome, languageBundle, missingItems, pulledAlong } from '../src/extension-bundles.js';
 
 // M3-B design 5.2 and 5.5.
 
@@ -67,4 +67,21 @@ test('installDeclined is the cancellation the trust dialog causes, nothing else'
   expect(installDeclined(Object.assign(new Error('timeout'), { name: 'TimeoutError' }))).toBe(false);
   expect(installDeclined('Canceled')).toBe(false);
   expect(installDeclined(undefined)).toBe(false);
+});
+
+// Grok review of PR #102.
+test('bundleToInstall installs nothing when the listing failed: reinstalling by ID asks for trust again (S6)', () => {
+  const items = languageBundle('go', 'cursor', 'amd64').items;
+  expect(bundleToInstall({ code: 1, stdout: '' }, items)).toBe('listingFailed');
+  expect(bundleToInstall({ code: -1, stdout: 'golang.go-0.58.0' }, items)).toBe('listingFailed');
+  expect(bundleToInstall({ code: 0, stdout: 'extensions.json\n' }, items)).toEqual(items);
+  expect(bundleToInstall({ code: 0, stdout: 'golang.go-0.58.0\n' }, items)).toEqual([]);
+});
+
+test('installOutcome stops the loop after a timeout: the timed-out install may still show its dialog', () => {
+  const named = (name: string) => Object.assign(new Error('x'), { name });
+  expect(installOutcome(named('Canceled'))).toBe('declined');
+  expect(installOutcome(named('TimeoutError'))).toBe('timeout');
+  expect(installOutcome(named('Error'))).toBe('failed');
+  expect(installOutcome('text')).toBe('failed');
 });

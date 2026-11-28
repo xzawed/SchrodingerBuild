@@ -20,7 +20,7 @@ import {
   listExtensionsScript,
 } from './container.js';
 import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
-import { bundleNotice, installDeclined, languageBundle, missingItems, type BundleItem } from './extension-bundles.js';
+import { bundleNotice, bundleToInstall, installOutcome, languageBundle, type BundleItem } from './extension-bundles.js';
 import { UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
@@ -497,10 +497,15 @@ export class ContainerWindow {
         undefined,
       );
     }
-    // A failed listing installs everything: the install skips what is already there.
     const listing = await execScript(this.name, listExtensionsScript(this.record.kind), undefined, LIST_TIMEOUT_MS);
-    const missing = listing.code === 0 ? missingItems(listing.stdout, items) : items;
-    if (missing.length === 0 || this.ending !== undefined) return;
+    const missing = bundleToInstall(listing, items);
+    if (this.ending !== undefined) return;
+    if (missing === 'listingFailed') {
+      this.ctx.log(`listing the container's extensions failed (${listing.code}); installing nothing`);
+      this.languageExtensionFailed();
+      return;
+    }
+    if (missing.length === 0) return;
     this.ctx.log(`language bundle: installing ${missing.length} extension(s)`);
     void this.ctx.prompts.message('languageBundleNotice', 'info', bundleNotice(missing, this.record.kind), undefined);
     if (this.record.kind === 'cursor') this.installBundleInBackground(missing);
@@ -523,8 +528,10 @@ export class ContainerWindow {
         } catch (err) {
           if (this.ending !== undefined) return;
           this.ctx.log(`installing a language extension failed after ${elapsedMs(startedAt)} ms: ${errorName(err)}`);
-          if (installDeclined(err)) this.languageExtensionDeclined(item.id);
+          const outcome = installOutcome(err);
+          if (outcome === 'declined') this.languageExtensionDeclined(item.id);
           else this.languageExtensionFailed();
+          if (outcome === 'timeout') return;
         }
       }
     })();
@@ -532,13 +539,19 @@ export class ContainerWindow {
 
   /** While `install` runs, refreshes the alive file every ping interval: pings need the workspace extension. */
   private async withSetupAlive<T>(install: () => Promise<T>): Promise<T> {
-    const touch = () => void execScript(this.name, SETUP_ALIVE_SCRIPT).catch(() => undefined);
+    // Never once the session is ending: if removing the container fails, the watch must still end it in time.
+    const touch = () => {
+      if (this.ending === undefined) void execScript(this.name, SETUP_ALIVE_SCRIPT).catch(() => undefined);
+    };
     touch();
     const timer = setInterval(touch, PING_MS);
+    this.timers.push(timer);
     try {
       return await install();
     } finally {
       clearInterval(timer);
+      const at = this.timers.indexOf(timer);
+      if (at >= 0) this.timers.splice(at, 1);
     }
   }
 

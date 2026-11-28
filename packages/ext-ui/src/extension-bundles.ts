@@ -53,6 +53,23 @@ export function installDeclined(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'Canceled';
 }
 
+/**
+ * What to install. A failed listing installs nothing: reinstalling an extension that is already there by ID makes
+ * Cursor ask for trust again (spike S6, design 5.5).
+ */
+export function bundleToInstall(listing: { code: number; stdout: string }, items: BundleItem[]): BundleItem[] | 'listingFailed' {
+  return listing.code === 0 ? missingItems(listing.stdout, items) : 'listingFailed';
+}
+
+/**
+ * After a failed install. A timeout does not cancel the editor's install, which may still be waiting on its trust
+ * dialog, so the loop stops there: one dialog at a time. A decline only covers that item's publisher.
+ */
+export function installOutcome(err: unknown): 'declined' | 'timeout' | 'failed' {
+  if (installDeclined(err)) return 'declined';
+  return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'TimeoutError' ? 'timeout' : 'failed';
+}
+
 /** One notice before the install: what gets installed, that it reads plaintext, and (Cursor) the trust question. */
 export function bundleNotice(missing: BundleItem[], editor: EditorKind): string {
   const ids = missing.map((item) => item.id);
