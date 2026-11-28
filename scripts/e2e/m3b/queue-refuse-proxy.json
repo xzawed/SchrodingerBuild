@@ -23,7 +23,7 @@
       "argv": [
         "sh",
         "-c",
-        "! env | grep -qiE \"^(http|https|all)_proxy=\""
+        "! env | grep -qiE \"^(http|https|all|no)_proxy=\""
       ],
       "expectExit": 0
     },

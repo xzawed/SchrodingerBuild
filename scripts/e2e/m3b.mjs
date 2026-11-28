@@ -182,6 +182,7 @@ function readLog(file) {
 }
 
 /** Step names, indices and ok only; prompt ids (no values). */
+/** Prints the run and returns what the exit code needs: the failed steps (continueOnFail ones too) and the prompts. */
 function summarize(entries) {
   const steps = entries.filter((e) => e.type === 'step' && e.phase !== 'resumed');
   const failed = steps.filter((e) => e.ok === false).map((e) => `${e.index}:${e.step}`);
@@ -190,6 +191,7 @@ function summarize(entries) {
   say(`steps ${steps.length}, failed ${failed.length}${failed.length > 0 ? ` (${failed.join(', ')})` : ''}`);
   say(`prompts: ${prompts.join(', ') || 'none'}`);
   if (done !== undefined) say(`queueDone ok=${done.ok} failedAt=${done.failedAt ?? '-'} window=${done.window}`);
+  return { failed, prompts };
 }
 
 async function launch(o) {
@@ -246,7 +248,15 @@ async function launch(o) {
   while (Date.now() < deadline) {
     const entries = readLog(log);
     if (entries.some((e) => e.type === 'queueDone')) {
-      summarize(entries);
+      const { failed, prompts } = summarize(entries);
+      // A notice the run must show (a refusal: B2, B8); a queue alone cannot see one shown in the other window.
+      const missing = (o['expect-prompt'] ?? []).filter((id) => !prompts.includes(id));
+      if (missing.length > 0) fail(`expected prompt(s) not shown: ${missing.join(', ')}`);
+      // A failed step fails the launch, also with continueOnFail, so a script cannot mistake it for a pass (Grok review).
+      if (failed.length > 0 && o['allow-failed'] !== true) {
+        console.error(`m3b: ${failed.length} step(s) failed`);
+        process.exit(3);
+      }
       return;
     }
     if (entries.length === 0 && Date.now() > startDeadline) fail('the harness did not start; check the window with `window`');
@@ -470,6 +480,8 @@ const { values } = parseArgs({
     'max-min': { type: 'string' },
     'timeout-min': { type: 'string' },
     'start-min': { type: 'string' },
+    'expect-prompt': { type: 'string', multiple: true },
+    'allow-failed': { type: 'boolean' },
     'since-min': { type: 'string' },
     a11y: { type: 'boolean' },
     'no-wait': { type: 'boolean' },

@@ -525,10 +525,11 @@ const TEST_PASSED = 3;
 const TEST_FAILED: readonly unknown[] = [4, 6];
 
 /**
- * The counts of a stored test run record (`testResults/<id>.json`): its items and their own outcomes. Only counts
- * leave the harness, since the record holds test names and failure messages (D5). Undefined when it is not a record.
+ * The counts of a stored test run record (`testResults/<id>.json`): its items, their own outcomes, and whether the
+ * editor finished the run (`completedAt`). Only counts leave the harness, since the record holds test names and
+ * failure messages (D5). Undefined when it is not a record.
  */
-export function testResultCounts(record: unknown): { items: number; passed: number; failed: number } | undefined {
+export function testResultCounts(record: unknown): { items: number; passed: number; failed: number; completed: boolean } | undefined {
   if (!isObj(record) || !Array.isArray(record.items)) return undefined;
   let passed = 0;
   let failed = 0;
@@ -537,7 +538,7 @@ export function testResultCounts(record: unknown): { items: number; passed: numb
     if (item.ownComputedState === TEST_PASSED) passed += 1;
     else if (TEST_FAILED.includes(item.ownComputedState)) failed += 1;
   }
-  return { items: record.items.length, passed, failed };
+  return { items: record.items.length, passed, failed, completed: typeof record.completedAt === 'number' };
 }
 
 /** A launch configuration by name and a 1-based source line in the workspace. */
