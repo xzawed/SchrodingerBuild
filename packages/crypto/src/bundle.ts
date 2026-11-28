@@ -168,12 +168,16 @@ export class BundleSealer {
   }
 
   #seal(key: Buffer, plaintext: Buffer, last: boolean): Buffer {
-    const cipher = createCipheriv('aes-256-gcm', key, chunkNonce(this.#index, last));
-    cipher.setAAD(this.header);
-    const sealed = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
-    plaintext.fill(0);
-    this.#index += 1;
-    return sealed;
+    try {
+      const cipher = createCipheriv('aes-256-gcm', key, chunkNonce(this.#index, last));
+      cipher.setAAD(this.header);
+      const sealed = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
+      this.#index += 1;
+      return sealed;
+    } finally {
+      // Also when sealing throws: the queue no longer holds these bytes, so nothing else zeroes them.
+      plaintext.fill(0);
+    }
   }
 
   #liveKey(): Buffer {

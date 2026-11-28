@@ -251,6 +251,26 @@ test('the sealer zeroes the plaintext pieces it joins into a chunk, not only the
   }
 });
 
+test('a chunk whose sealing throws is zeroed all the same', () => {
+  const s = new BundleSealer({ artifactKey: generateKey(), header: headerFor() });
+  const from = vi.spyOn(Buffer, 'from');
+  // One piece cut once: the cipher's join is the first Buffer.concat on this path.
+  const concat = vi.spyOn(Buffer, 'concat').mockImplementationOnce(() => {
+    throw new RangeError('Array buffer allocation failed');
+  });
+  try {
+    expect(() => s.update(Buffer.alloc(CHUNK + 10, 3))).toThrow(RangeError);
+    // The queue's own copy of the input: the chunk was cut from it.
+    const copy = from.mock.results.map((r) => r.value as unknown).find((b): b is Buffer => Buffer.isBuffer(b) && b.length === CHUNK + 10);
+
+    expect(copy).toBeDefined();
+    expect(copy!.every((b) => b === 0)).toBe(true);
+  } finally {
+    from.mockRestore();
+    concat.mockRestore();
+  }
+});
+
 test('a sealer and an opener refuse to be used after they finish', () => {
   const key = generateKey();
   const s = new BundleSealer({ artifactKey: key, header: headerFor() });
