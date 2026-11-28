@@ -29,6 +29,7 @@ const HELPER: Record<HelperErrorCode, string> = {
   ABORTED: '도우미가 중단했습니다',
   DECRYPT_FAILED: '클론의 파일을 복호화하지 못했습니다',
   SOURCE_CHANGED: '소스를 푸는 동안 클론의 파일이 바뀌었습니다. 다시 실행하세요',
+  NO_SPACE: '소스가 빌드 볼륨에 들어가지 않습니다. schrodinger.yml에서 대상의 build.memory를 늘리세요',
   NO_MATCH: 'artifacts 패턴에 맞는 파일이 없습니다',
   NOT_REGULAR: '결과물에 심볼릭 링크나 특수 파일이 있습니다',
   BAD_NAME: '결과물 경로가 NFC가 아닙니다',
