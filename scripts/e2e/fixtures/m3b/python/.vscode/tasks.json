@@ -13,7 +13,7 @@
     {
       "label": "m3b-serve",
       "type": "shell",
-      "command": "python3 -m http.server 8765 --bind 127.0.0.1",
+      "command": "mkdir -p /tmp/m3b-serve && python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/m3b-serve",
       "options": {
         "cwd": "${workspaceFolder}"
       },

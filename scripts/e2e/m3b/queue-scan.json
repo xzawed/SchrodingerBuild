@@ -71,7 +71,8 @@
               ".vmdk"
             ],
             "skipDirs": [
-              "Docker"
+              "Docker",
+              "Temp"
             ]
           }
         },

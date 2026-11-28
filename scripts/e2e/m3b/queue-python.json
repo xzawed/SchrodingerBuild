@@ -140,6 +140,22 @@
       "timeoutMs": 600000
     },
     {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b9-bundle-installed",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "detachhead.basedpyright",
+        "ms-python.debugpy",
+        "ms-python.python"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
       "step": "runTests",
       "window": "container",
       "discoverMs": 120000,
