@@ -28,6 +28,8 @@ import {
   machineSettings,
   HOST_FORWARD_CLEANUP_SCRIPT,
   hostForwardCleanupCount,
+  hostForwardCheck,
+  HOST_FORWARD_MAX_FAILURES,
   DOT_GIT_ALIAS_CANDIDATES,
   dotGitAliases,
   isDotGitAlias,
@@ -718,6 +720,17 @@ test('hostForwardCleanupCount reads the removed and left counts the cleanup prin
   expect(hostForwardCleanupCount('3\n')).toBeUndefined();
   expect(hostForwardCleanupCount('x 0\n')).toBeUndefined();
   expect(hostForwardCleanupCount('1 0\n2 0\n')).toBeUndefined();
+});
+
+// Cursor Security Agent on PR #109: container code could keep the periodic cleanup failing (kill it, time it out)
+// while a late forwarding stays usable. A few failures in a row end the session; one transient failure does not.
+test('hostForwardCheck ends the session on anything left, or on repeated failures', () => {
+  expect(hostForwardCheck(0, 'clean')).toEqual({ failures: 0, end: false });
+  expect(hostForwardCheck(2, 'clean')).toEqual({ failures: 0, end: false });
+  expect(hostForwardCheck(0, 'left')).toEqual({ failures: 0, end: true });
+  expect(hostForwardCheck(0, 'failed')).toEqual({ failures: 1, end: false });
+  expect(hostForwardCheck(HOST_FORWARD_MAX_FAILURES - 1, 'failed')).toEqual({ failures: HOST_FORWARD_MAX_FAILURES, end: true });
+  expect(HOST_FORWARD_MAX_FAILURES).toBe(3);
 });
 
 test('machineSettings also turns the GPG agent forwarding off', () => {

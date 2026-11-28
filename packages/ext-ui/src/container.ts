@@ -243,6 +243,21 @@ export const HOST_FORWARD_CLEANUP_SCRIPT = [
   'echo "$n $left"',
 ].join('\n');
 
+/** Periodic cleanups in a row that could not run before the session ends (10 s apart: 30 s). */
+export const HOST_FORWARD_MAX_FAILURES = 3;
+
+/**
+ * One periodic cleanup's verdict for the session. Anything left ends it; so do repeated failures, since container
+ * code could keep the cleanup failing while a late forwarding stays usable (Cursor Security Agent on PR #109).
+ * A single failure is retried on the next check.
+ */
+export function hostForwardCheck(failures: number, result: 'clean' | 'left' | 'failed'): { failures: number; end: boolean } {
+  if (result === 'left') return { failures: 0, end: true };
+  if (result === 'clean') return { failures: 0, end: false };
+  const next = failures + 1;
+  return { failures: next, end: next >= HOST_FORWARD_MAX_FAILURES };
+}
+
 /** What `HOST_FORWARD_CLEANUP_SCRIPT` prints; undefined for anything else. */
 export function hostForwardCleanupCount(stdout: string): { removed: number; left: number } | undefined {
   const m = /^(\d{1,6}) (\d{1,6})\n?$/.exec(stdout);
