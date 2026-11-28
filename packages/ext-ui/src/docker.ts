@@ -158,11 +158,33 @@ export async function imageArchitecture(container: string): Promise<string | und
   return arch.code === 0 && /^[a-z0-9]+$/.test(value) ? value : undefined;
 }
 
+/** True when no container (running or not) has exactly this name; undefined when docker itself failed. */
+export async function containerGone(name: string): Promise<boolean | undefined> {
+  const r = await docker(['ps', '-a', '-q', '--filter', `name=^/${checkName(name)}$`], { timeoutMs: QUICK_TIMEOUT_MS });
+  if (r.code !== 0) return undefined;
+  return r.stdout.trim() === '';
+}
+
 /** Removes every container (running or not) left behind by this clone. */
-export async function removeCloneContainers(cloneId: string): Promise<void> {
-  const r = await docker(['ps', '-aq', '--filter', `label=io.sbuild.clone=${cloneId}`], { timeoutMs: QUICK_TIMEOUT_MS });
+/**
+ * How many there were, and whether none is left afterwards (false also when docker failed): the host clone check
+ * trusts a fresh baseline only when no container of this clone was there to write into it (M3-B design 5.12).
+ */
+export async function removeCloneContainers(cloneId: string): Promise<{ removed: number; gone: boolean }> {
+  const list = () => docker(['ps', '-aq', '--filter', `label=io.sbuild.clone=${cloneId}`], { timeoutMs: QUICK_TIMEOUT_MS });
+  const r = await list();
+  if (r.code !== 0) return { removed: 0, gone: false };
   const ids = r.stdout.split(/\s+/).filter(Boolean);
-  if (ids.length > 0) await docker(['rm', '-f', ...ids], { timeoutMs: QUICK_TIMEOUT_MS });
+  if (ids.length === 0) return { removed: 0, gone: true };
+  await docker(['rm', '-f', ...ids], { timeoutMs: QUICK_TIMEOUT_MS });
+  const after = await list();
+  return { removed: ids.length, gone: after.code === 0 && after.stdout.trim() === '' };
+}
+
+/** Containers (running or not) of this clone; undefined when docker failed. */
+export async function cloneContainerCount(cloneId: string): Promise<number | undefined> {
+  const r = await docker(['ps', '-aq', '--filter', `label=io.sbuild.clone=${cloneId}`], { timeoutMs: QUICK_TIMEOUT_MS });
+  return r.code === 0 ? r.stdout.split(/\s+/).filter(Boolean).length : undefined;
 }
 
 /** Running sbuild container with exactly this name; undefined when docker itself failed. */

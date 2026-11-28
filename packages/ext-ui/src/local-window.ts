@@ -68,11 +68,18 @@ import {
   detachedKey,
   detectNoticeKey,
   installAttemptsKey,
+  MAX_CLONE_BASELINE,
+  cloneTrustFor,
+  cloneTrustKey,
+  parseCloneTrust,
+  type CloneTrust,
   normalizeClonePath,
   noticeKey,
   parseActiveRecord,
   type ActiveRecord,
 } from './state-keys.js';
+import { keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from './clone-check.js';
+import { CLONE_SCAN_START_TIMEOUT_MS } from './end-rules.js';
 import { leftoverVerdict } from './leftover.js';
 import { statusText } from './status.js';
 
@@ -171,10 +178,12 @@ const IN_USE = '이 클론은 다른 창에서 편집 중입니다.';
 
 async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<void> {
   const { reconnect, cleanup } = BUTTONS.leftoverContainer;
-  for (const { name } of activeRecords(ctx, root)) {
+  for (const { name, record } of activeRecords(ctx, root)) {
     const running = await containerRunning(name).catch(() => undefined);
     if (running === undefined) continue;
     if (!running) {
+      // The session ended without the end flow (editor crash): the clone was opened without the reopen check.
+      await warnForeignAfterCrash(ctx, record);
       await forgetContainer(ctx, name);
       continue;
     }
@@ -195,8 +204,43 @@ async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<vo
   }
 }
 
+/** M3-B design 5.12, L7: only a warning, since this window already opened the clone. Counts, never names. */
+async function warnForeignAfterCrash(ctx: UiContext, record: ActiveRecord): Promise<void> {
+  if (record.cloneBaseline === undefined) return;
+  let count: number | undefined;
+  try {
+    const scan = await scanClone(record.clonePath, { deadlineMs: CLONE_SCAN_START_TIMEOUT_MS });
+    count = scan.kind === 'ok' ? newForeignCount(record.cloneBaseline, scan.foreign) : undefined;
+  } catch (err) {
+    ctx.log(`clone scan after an abnormal end failed: ${safeErrorName(err)}`);
+  }
+  if (count === 0) return;
+  warnForeign(ctx, count);
+}
+
+function warnForeign(ctx: UiContext, count: number | undefined): void {
+  ctx.log(`clone after an unfinished session: ${count ?? 'unknown'} new foreign entries`);
+  void warn(
+    ctx,
+    'cloneForeignEntriesAfterCrash',
+    `지난 편집 세션이 정상적으로 끝나지 않았고, 그 뒤 저장소 폴더에 암호문이 아닌 항목이 ${count === undefined ? '몇 개' : `${count}개`} 새로 생기거나 바뀌어 있습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있으니 확인하세요. 파일 탐색기로 그 폴더 안을 열 때도 조심하세요.`,
+  );
+}
+
+function warnForeignAtStart(ctx: UiContext, count: number): void {
+  ctx.log(`clone at start: ${count} new foreign entries since the last check`);
+  void warn(
+    ctx,
+    'cloneForeignEntriesAtStart',
+    `저장소 폴더에 마지막 확인 뒤 암호문이 아닌 항목이 ${count}개 새로 생기거나 바뀌어 있습니다. 지난 세션의 컨테이너 안에서 돈 코드가 만든 것일 수 있으니 확인하세요. 이 세션이 끝날 때 다시 묻습니다.`,
+  );
+}
+
 async function cleanupContainer(ctx: UiContext, name: string): Promise<void> {
   if (await removeContainer(name)) {
+    // That container's session never reached the end check: compare before its baseline is dropped.
+    const record = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)));
+    if (record !== undefined) await warnForeignAfterCrash(ctx, record);
     await forgetContainer(ctx, name);
     void info(ctx, 'cleanupDone', '남은 컨테이너를 정리했습니다.');
   } else {
@@ -630,6 +674,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
   const proxy = proxySetting.kind === 'ok' ? proxySetting.url : undefined;
 
   // 8. Docker
+  // M3-B design 5.12: foreign entries in the clone before the container runs, as hashes (never names).
+  let cloneBaseline: string[] | 'unknown' = 'unknown';
   const started = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: `${PREFIX}개발 컨테이너 준비` },
     async (progress) => {
@@ -718,7 +764,24 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       progress.report({ message: '컨테이너 시작' });
       // Again: another window may have started this clone while this one logged in.
       if (await cloneInUse(ctx, name)) return false;
-      await removeCloneContainers(cloneId);
+      // The clone's lasting record: a session that never reached its end check, or whose check was dismissed, left it
+      // untrusted, and its baseline is kept (keptBaseline).
+      const stored = cloneTrustFor(parseCloneTrust(ctx.ext.globalState.get(cloneTrustKey(cloneId))), root);
+      const leftover = await removeCloneContainers(cloneId);
+      if (leftover.removed > 0 || !leftover.gone) ctx.log(`leftover containers: ${leftover.removed} removed, gone=${leftover.gone}`);
+      let base: CloneScan | undefined;
+      try {
+        base = await scanClone(root, { deadlineMs: CLONE_SCAN_START_TIMEOUT_MS });
+      } catch (err) {
+        ctx.log(`clone baseline scan failed: ${safeErrorName(err)}`);
+      }
+      const kept = keptBaseline(stored, leftover, base);
+      const start = startBaseline(kept, base, leftover);
+      cloneBaseline = Array.isArray(start.baseline) && start.baseline.length > MAX_CLONE_BASELINE ? 'unknown' : start.baseline;
+      // Untrusted until this session's end check passes: a crash leaves it so for the next start.
+      await ctx.ext.globalState.update(cloneTrustKey(cloneId), { baseline: cloneBaseline, trusted: false, clonePath: root } satisfies CloneTrust);
+      ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}${kept !== undefined ? ' (kept)' : ''}`);
+      if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) warnForeignAtStart(ctx, start.newSincePrevious);
       const run = await runContainer(args);
       if (run.code !== 0) {
         ctx.log(
@@ -747,6 +810,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
     kind,
     server,
     ...(opts.importPath !== undefined ? { importPending: true as const } : {}),
+    cloneBaseline,
   };
   await ctx.ext.globalState.update(activeKey(name), record);
   await ctx.ext.globalState.update(installAttemptsKey(name), undefined);

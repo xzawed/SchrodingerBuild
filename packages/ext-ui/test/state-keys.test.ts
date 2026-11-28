@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { parseActiveRecord } from '../src/state-keys.js';
+import { cloneTrustFor, cloneTrustKey, parseActiveRecord, parseCloneTrust } from '../src/state-keys.js';
 
 const RECORD = {
   projectId: '0123abcd-4567-89ab-cdef-0123456789ab',
@@ -22,4 +22,36 @@ test('parseActiveRecord rejects a record without its fields', () => {
   expect(parseActiveRecord({ ...RECORD, kind: 'vim' })).toBeUndefined();
   expect(parseActiveRecord({ ...RECORD, projectId: 'x' })).toBeUndefined();
   expect(parseActiveRecord(null)).toBeUndefined();
+});
+
+// M3-B Task 8: the clone baseline is SHA-256 hex only, never a name.
+test('cloneBaseline round trips; malformed or oversized values read as unknown', () => {
+  const hex = (c: string) => c.repeat(64);
+  expect(parseActiveRecord({ ...RECORD, cloneBaseline: [hex('a'), hex('b')] })).toEqual({ ...RECORD, cloneBaseline: [hex('a'), hex('b')] });
+  expect(parseActiveRecord({ ...RECORD, cloneBaseline: 'unknown' })).toEqual({ ...RECORD, cloneBaseline: 'unknown' });
+  expect(parseActiveRecord({ ...RECORD, cloneBaseline: [] })).toEqual({ ...RECORD, cloneBaseline: [] });
+  for (const bad of [['.vscode/tasks.json'], [hex('A')], 'x', 42, [hex('a'), 7], Array.from({ length: 1001 }, () => hex('a'))]) {
+    expect(parseActiveRecord({ ...RECORD, cloneBaseline: bad })).toEqual({ ...RECORD, cloneBaseline: 'unknown' });
+  }
+  expect(parseActiveRecord(RECORD)).toEqual(RECORD);
+});
+
+// The per-clone trust record (M3-B design 5.12): absent means no history; anything malformed reads as not trusted.
+test('cloneTrust round trips and fails closed', () => {
+  const hex = (c: string) => c.repeat(64);
+  expect(cloneTrustKey('0b1c2d3e-0000-4000-8000-000000000000')).toBe('sbuild.cloneTrust/0b1c2d3e-0000-4000-8000-000000000000');
+  expect(parseCloneTrust(undefined)).toBeUndefined();
+  expect(parseCloneTrust({ baseline: [hex('a')], trusted: true, clonePath: 'c:/src/a' })).toEqual({ baseline: [hex('a')], trusted: true, clonePath: 'c:/src/a' });
+  expect(parseCloneTrust({ baseline: 'unknown', trusted: false, clonePath: 'c:/src/a' })).toEqual({ baseline: 'unknown', trusted: false, clonePath: 'c:/src/a' });
+  const bads = [null, 'x', { baseline: [hex('a')], clonePath: 'c:/a' }, { baseline: [hex('a')], trusted: 'yes', clonePath: 'c:/a' }, { baseline: ['short'], trusted: true, clonePath: 'c:/a' }, { baseline: [hex('a')], trusted: true }];
+  for (const bad of bads) expect(parseCloneTrust(bad)).toEqual({ baseline: 'unknown', trusted: false, clonePath: '' });
+});
+
+// Grok review of the PR #105 trust fix: a folder copied with .git shares the clone ID, so the record names its folder.
+test('cloneTrustFor trusts a record only for the folder that wrote it', () => {
+  const hex = (c: string) => c.repeat(64);
+  const rec = { baseline: [hex('a')], trusted: true, clonePath: 'C:\\src\\A' };
+  expect(cloneTrustFor(undefined, 'C:/src/a')).toBeUndefined();
+  expect(cloneTrustFor(rec, 'c:/src/a/')).toEqual(rec);
+  expect(cloneTrustFor(rec, 'C:/src/b')).toEqual({ baseline: 'unknown', trusted: false, clonePath: 'C:/src/b' });
 });

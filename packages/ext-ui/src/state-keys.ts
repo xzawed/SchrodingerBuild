@@ -25,6 +25,47 @@ export interface ActiveRecord {
   server: string;
   /** The container has an import source at /import; the container window imports it once. */
   importPending?: true;
+  /** M3-B design 5.12: foreign entries in the clone when editing started (SHA-256 hex only, never a name). */
+  cloneBaseline?: string[] | 'unknown';
+}
+
+/** Above this many foreign entries the baseline is not kept: every foreign entry then counts as new. */
+export const MAX_CLONE_BASELINE = 1000;
+const DIGEST = /^[0-9a-f]{64}$/;
+
+function parseCloneBaseline(value: unknown): string[] | 'unknown' {
+  if (Array.isArray(value) && value.length <= MAX_CLONE_BASELINE && value.every((d) => typeof d === 'string' && DIGEST.test(d))) {
+    return value as string[];
+  }
+  return 'unknown';
+}
+
+/** M3-B design 5.12: the clone's baseline across sessions, and whether the clone was found clean since it was set. */
+export const cloneTrustKey = (cloneId: string) => `sbuild.cloneTrust/${cloneId}`;
+export interface CloneTrust {
+  baseline: string[] | 'unknown';
+  trusted: boolean;
+  /** The folder that wrote it: a copy made with `.git` shares the clone ID (see `cloneTrustFor`). */
+  clonePath: string;
+}
+
+/** Absent means no history. Anything malformed reads as not trusted, with an unknown baseline (fail closed). */
+export function parseCloneTrust(value: unknown): CloneTrust | undefined {
+  if (value === undefined) return undefined;
+  const untrusted: CloneTrust = { baseline: 'unknown', trusted: false, clonePath: '' };
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return untrusted;
+  const v = value as { baseline?: unknown; trusted?: unknown; clonePath?: unknown };
+  if (typeof v.trusted !== 'boolean' || typeof v.clonePath !== 'string') return untrusted;
+  const baseline = parseCloneBaseline(v.baseline);
+  if (baseline === 'unknown' && v.baseline !== 'unknown') return untrusted;
+  return { baseline, trusted: v.trusted, clonePath: v.clonePath };
+}
+
+/** The record as it applies to this folder: one another folder with the same clone ID wrote is not trusted here. */
+export function cloneTrustFor(stored: CloneTrust | undefined, clonePath: string): CloneTrust | undefined {
+  if (stored === undefined) return undefined;
+  if (normalizeClonePath(stored.clonePath) !== normalizeClonePath(clonePath)) return { baseline: 'unknown', trusted: false, clonePath };
+  return stored;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -43,5 +84,6 @@ export function parseActiveRecord(value: unknown): ActiveRecord | undefined {
     kind: v.kind,
     server: v.server,
     ...(v.importPending === true ? { importPending: true as const } : {}),
+    ...(v.cloneBaseline !== undefined ? { cloneBaseline: parseCloneBaseline(v.cloneBaseline) } : {}),
   };
 }

@@ -52,6 +52,10 @@ export const MESSAGE_IDS = [
   'rustAnalyzerUnsupportedArch',
   'workspaceExtensionNotice',
   'localPortHostExposed',
+  'cloneForeignEntries',
+  'cloneNotReopened',
+  'cloneForeignEntriesAfterCrash',
+  'cloneForeignEntriesAtStart',
   'projectConfigUnreadable',
   'projectConfigUnknownKeys',
   'dockerUnavailable',
@@ -102,6 +106,7 @@ export const BUTTONS = {
   rekeyConfirm: { proceed: '진행' },
   importConfirm: { import: '가져오기' },
   importNotConnected: { connect: '연결' },
+  cloneForeignEntries: { copyPath: '경로 복사', open: '그래도 열기' },
 } as const satisfies Partial<Record<MessageId, Record<string, string>>>;
 export type ButtonPromptId = keyof typeof BUTTONS;
 

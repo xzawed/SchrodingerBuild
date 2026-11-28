@@ -1,4 +1,5 @@
 // Time limits and decisions of ending a session. No vscode, so the tests can load it.
+import { newForeignCount, type CloneScan } from './clone-check.js';
 import type { EndSessionReason } from './notices.js';
 
 export const END_SAVE_TIMEOUT_MS = 2_000;
@@ -17,6 +18,31 @@ export const END_CLEANUP_BUDGET_MS =
   WS_STOP_TIMEOUT_MS +
   END_CLOSE_TIMEOUT_MS +
   Math.max(END_REMOVE_TIMEOUT_MS, END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS);
+
+/**
+ * M3-B design 5.12: the host clone is scanned after the container is gone and before it is opened again. Not part
+ * of END_CLEANUP_BUDGET_MS, which bounds the time until the plaintext is gone; this only decides the reopen.
+ */
+export const END_CLONE_SCAN_TIMEOUT_MS = 10_000;
+/** The baseline scan when editing starts, before the container runs. */
+export const CLONE_SCAN_START_TIMEOUT_MS = 30_000;
+
+export type ReopenDecision = { action: 'open' } | { action: 'ask'; count: number | undefined } | { action: 'stay' };
+
+/**
+ * `removed` is false when the container's removal was not confirmed: it could still write into the clone after a
+ * scan, so the clone is neither scanned nor opened. A scan that timed out or could not run is not clean.
+ */
+export function reopenDecision(p: {
+  removed: boolean;
+  scan: CloneScan | undefined;
+  baseline: readonly string[] | 'unknown';
+}): ReopenDecision {
+  if (!p.removed) return { action: 'stay' };
+  if (p.scan === undefined || p.scan.kind !== 'ok') return { action: 'ask', count: undefined };
+  const count = newForeignCount(p.baseline, p.scan.foreign);
+  return count === 0 ? { action: 'open' } : { action: 'ask', count };
+}
 
 /** container_gone and workspace_lost: the workspace extension is gone or cannot be trusted to answer. */
 export function writesDrafts(reason: EndSessionReason): boolean {

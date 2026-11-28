@@ -610,6 +610,8 @@ export const BUILTIN_DEFAULTS: Readonly<Record<ButtonPromptId, string>> = {
   rekeyConfirm: 'dismiss',
   importConfirm: 'dismiss',
   importNotConnected: 'dismiss',
+  // Never reopen a clone with new foreign entries unless a step says so (M3-B design 5.12).
+  cloneForeignEntries: 'dismiss',
 };
 
 /** Step fields that double as prompt answers, then the step's own `answers`. */

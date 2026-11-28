@@ -1,0 +1,211 @@
+import * as fsp from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test, vi } from 'vitest';
+import { encryptName } from '@sbuild/crypto';
+import { ENCRYPTED_NAME, endTrust, keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from '../src/clone-check.js';
+import { BUTTONS } from '../src/prompt-ids.js';
+
+// Only `readdir` is replaced, and only by the test that makes one folder unlistable.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readdir: vi.fn(actual.readdir) };
+});
+
+// M3-B design 5.12: entries in the host clone that the engine never writes.
+
+const KEY = Buffer.alloc(32, 7);
+const dirs: string[] = [];
+afterEach(async () => {
+  for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
+});
+
+async function clone(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'sbuild-clone-check-'));
+  dirs.push(root);
+  return root;
+}
+
+const foreign = (scan: CloneScan): string[] => {
+  if (scan.kind !== 'ok') throw new Error('scan timed out');
+  return scan.foreign;
+};
+
+/** A ciphertext-looking tree: two folder levels and files, all with encrypted names, plus an engine temp file. */
+async function cipherTree(root: string): Promise<{ dir: string; sub: string }> {
+  const dir = encryptName(KEY, '', 'src');
+  const sub = encryptName(KEY, 'src', 'pkg');
+  await mkdir(join(root, dir, sub), { recursive: true });
+  await writeFile(join(root, encryptName(KEY, '', 'README.md')), 'ciphertext');
+  await writeFile(join(root, dir, encryptName(KEY, 'src', 'main.go')), 'ciphertext');
+  await writeFile(join(root, dir, sub, encryptName(KEY, 'src/pkg', 'lib.go')), 'ciphertext');
+  await writeFile(join(root, dir, '.sbtmp-0123'), 'ciphertext being written');
+  return { dir, sub };
+}
+
+const scan = (root: string) => scanClone(root, { deadlineMs: 30_000 });
+
+test('encrypted names and .sbtmp- files are not foreign', async () => {
+  const root = await clone();
+  await cipherTree(root);
+  expect(foreign(await scan(root))).toEqual([]);
+});
+
+test('ENCRYPTED_NAME matches every encryptName output', () => {
+  for (const bytes of [1, 2, 3, 70, 143]) {
+    expect(ENCRYPTED_NAME.test(encryptName(KEY, '', 'a'.repeat(bytes))), String(bytes)).toBe(true);
+  }
+  for (const name of ['.git', '.vscode', 'tasks.json', 'README.md', 'A'.repeat(40)]) expect(ENCRYPTED_NAME.test(name), name).toBe(false);
+});
+
+test('a 27-character base32 name is foreign', async () => {
+  const root = await clone();
+  expect(ENCRYPTED_NAME.test('a'.repeat(27))).toBe(false);
+  await writeFile(join(root, 'a'.repeat(27)), 'x');
+  expect(foreign(await scan(root))).toHaveLength(1);
+});
+
+test('the root .git folder and the root .git file are skipped but a .git below the root is foreign', async () => {
+  const folder = await clone();
+  await mkdir(join(folder, '.git'));
+  await writeFile(join(folder, '.git', 'config'), '[core]\n\tfsmonitor = evil\n');
+  expect(foreign(await scan(folder))).toEqual([]);
+
+  const worktree = await clone();
+  await writeFile(join(worktree, '.git'), 'gitdir: /elsewhere\n');
+  expect(foreign(await scan(worktree))).toEqual([]);
+
+  const nestedDir = await clone();
+  const { dir } = await cipherTree(nestedDir);
+  await mkdir(join(nestedDir, dir, '.git'));
+  await writeFile(join(nestedDir, dir, '.git', 'config'), '[core]\n\tfsmonitor = evil\n');
+  expect(foreign(await scan(nestedDir))).toHaveLength(2);
+
+  const nestedFile = await clone();
+  const t = await cipherTree(nestedFile);
+  await writeFile(join(nestedFile, t.dir, '.git'), 'gitdir: /drafts/evil\n');
+  expect(foreign(await scan(nestedFile))).toHaveLength(1);
+});
+
+test('.vscode/tasks.json added after the baseline is a new entry', async () => {
+  const root = await clone();
+  await cipherTree(root);
+  const baseline = foreign(await scan(root));
+  await mkdir(join(root, '.vscode'));
+  await writeFile(join(root, '.vscode', 'tasks.json'), '{"tasks":[{"runOptions":{"runOn":"folderOpen"}}]}');
+  expect(newForeignCount(baseline, foreign(await scan(root)))).toBe(2);
+});
+
+test('a changed foreign file is new, an unchanged one is not', async () => {
+  const root = await clone();
+  await mkdir(join(root, '.vscode'));
+  await writeFile(join(root, '.vscode', 'settings.json'), '{}');
+  const baseline = foreign(await scan(root));
+  expect(newForeignCount(baseline, foreign(await scan(root)))).toBe(0);
+  await writeFile(join(root, '.vscode', 'settings.json'), '{"git.path":"x"}');
+  expect(newForeignCount(baseline, foreign(await scan(root)))).toBe(1);
+  expect(newForeignCount('unknown', foreign(await scan(root)))).toBe(2);
+});
+
+test.skipIf(process.platform === 'win32')('a symlink with an encrypted-looking name is foreign', async () => {
+  const root = await clone();
+  await cipherTree(root);
+  await symlink('/tmp', join(root, encryptName(KEY, '', 'link')));
+  expect(foreign(await scan(root))).toHaveLength(1);
+});
+
+test('a scan past its deadline reports timeout', async () => {
+  const root = await clone();
+  await cipherTree(root);
+  let calls = 0;
+  const now = () => (calls++ === 0 ? 0 : 1_000_000);
+  expect(await scanClone(root, { deadlineMs: 10, now })).toEqual({ kind: 'timeout' });
+});
+
+test('the digests carry no plaintext name', async () => {
+  const root = await clone();
+  await mkdir(join(root, '.vscode'));
+  await writeFile(join(root, '.vscode', 'tasks.json'), 'x');
+  for (const d of foreign(await scan(root))) expect(d).toMatch(/^[0-9a-f]{64}$/);
+});
+
+// Security review of Task 8: a leftover container's writes must not be laundered into a fresh baseline.
+const D = (c: string) => c.repeat(64);
+const ok = (list: string[]) => ({ kind: 'ok' as const, foreign: list });
+const NONE_LEFT = { removed: 0, gone: true };
+
+test('startBaseline keeps the previous baseline of a session that did not end through the check', () => {
+  expect(startBaseline(undefined, ok([D('a')]), NONE_LEFT)).toEqual({ baseline: [D('a')], newSincePrevious: undefined });
+  expect(startBaseline(undefined, { kind: 'timeout' }, NONE_LEFT)).toEqual({ baseline: 'unknown', newSincePrevious: undefined });
+  expect(startBaseline(undefined, undefined, NONE_LEFT)).toEqual({ baseline: 'unknown', newSincePrevious: undefined });
+  expect(startBaseline([D('a')], ok([D('a'), D('b')]), NONE_LEFT)).toEqual({ baseline: [D('a')], newSincePrevious: 1 });
+  expect(startBaseline([D('a')], ok([D('a')]), NONE_LEFT)).toEqual({ baseline: [D('a')], newSincePrevious: 0 });
+  expect(startBaseline('unknown', ok([D('a')]), NONE_LEFT)).toEqual({ baseline: 'unknown', newSincePrevious: 1 });
+  expect(startBaseline([D('a')], { kind: 'timeout' }, NONE_LEFT)).toEqual({ baseline: [D('a')], newSincePrevious: undefined });
+});
+
+// Grok review of PR #105.
+test('a folder that cannot be listed makes the scan incomplete, not clean', async () => {
+  const root = await clone();
+  const { dir } = await cipherTree(root);
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  vi.mocked(fsp.readdir).mockImplementation(((p: string, o: never) =>
+    String(p).endsWith(dir) ? Promise.reject(Object.assign(new Error('denied'), { code: 'EACCES' })) : actual.readdir(p, o)) as never);
+  try {
+    expect((await scan(root)).kind).toBe('incomplete');
+  } finally {
+    vi.mocked(fsp.readdir).mockImplementation(actual.readdir as never);
+  }
+});
+
+test('a foreign file read that runs past the deadline reports timeout', async () => {
+  const root = await clone();
+  await writeFile(join(root, 'big.bin'), Buffer.alloc(1024 * 1024, 1));
+  // Clock reads: start, the root folder, the entry, then one per chunk read; the second chunk is past the deadline.
+  let calls = 0;
+  const now = () => (calls++ < 4 ? 0 : 10_000);
+  expect((await scanClone(root, { deadlineMs: 1_000, now })).kind).toBe('timeout');
+});
+
+test('startBaseline does not trust a fresh scan when a leftover container was there or may still be', () => {
+  expect(startBaseline(undefined, ok([D('a')]), { removed: 1, gone: true })).toEqual({ baseline: 'unknown', newSincePrevious: undefined });
+  expect(startBaseline(undefined, ok([D('a')]), { removed: 0, gone: false })).toEqual({ baseline: 'unknown', newSincePrevious: undefined });
+  expect(startBaseline([D('a')], ok([D('a'), D('b')]), { removed: 1, gone: false })).toEqual({ baseline: [D('a')], newSincePrevious: 1 });
+});
+
+test('the foreign-entries prompt offers no file manager: Explorer can render a planted desktop.ini', () => {
+  expect(BUTTONS.cloneForeignEntries).toEqual({ copyPath: '경로 복사', open: '그래도 열기' });
+});
+
+// Cursor Bugbot and Security Review of PR #105: the baseline must outlive the session record, or a crash (the record is
+// forgotten once the container is gone) or a dismissed warning lets the next start absorb what the container wrote.
+test('keptBaseline keeps the stored baseline unless the clone was trusted, no container was left and the scan is complete', () => {
+  const trusted = { baseline: [D('a')], trusted: true, clonePath: 'c:/a' };
+  const untrusted = { baseline: [D('a')], trusted: false, clonePath: 'c:/a' };
+  const scan = ok([D('a')]);
+  expect(keptBaseline(undefined, NONE_LEFT, scan)).toBeUndefined();
+  expect(keptBaseline(trusted, NONE_LEFT, scan)).toBeUndefined();
+  expect(keptBaseline(trusted, { removed: 1, gone: true }, scan)).toEqual([D('a')]);
+  expect(keptBaseline(trusted, { removed: 0, gone: false }, scan)).toEqual([D('a')]);
+  expect(keptBaseline(untrusted, NONE_LEFT, scan)).toEqual([D('a')]);
+  expect(keptBaseline({ baseline: 'unknown', trusted: false, clonePath: 'c:/a' }, NONE_LEFT, scan)).toBe('unknown');
+  // Grok review: a failed fresh scan keeps the stored baseline instead of replacing it with 'unknown'.
+  expect(keptBaseline(trusted, NONE_LEFT, { kind: 'timeout' })).toEqual([D('a')]);
+  expect(keptBaseline(trusted, NONE_LEFT, undefined)).toEqual([D('a')]);
+});
+
+test('endTrust trusts the clone only after a clean check or an explicit open with a complete scan', () => {
+  const prev = [D('a')];
+  const now = ok([D('a'), D('b')]);
+  const P = 'c:/a';
+  expect(endTrust(prev, 'open', ok([D('a')]), P)).toEqual({ baseline: [D('a')], trusted: true, clonePath: P });
+  expect(endTrust(prev, 'accepted', now, P)).toEqual({ baseline: [D('a'), D('b')], trusted: true, clonePath: P });
+  expect(endTrust(prev, 'accepted', { kind: 'timeout' }, P)).toEqual({ baseline: prev, trusted: false, clonePath: P });
+  expect(endTrust(prev, 'accepted', undefined, P)).toEqual({ baseline: prev, trusted: false, clonePath: P });
+  expect(endTrust(prev, 'flagged', now, P)).toEqual({ baseline: prev, trusted: false, clonePath: P });
+  expect(endTrust('unknown', 'stay', undefined, P)).toEqual({ baseline: 'unknown', trusted: false, clonePath: P });
+  // Grok review: a scan too large to keep cannot become a trusted baseline (the next start would trust a fresh scan).
+  const many = ok(Array.from({ length: 1001 }, (_, i) => i.toString(16).padStart(64, '0')));
+  expect(endTrust(prev, 'accepted', many, P)).toEqual({ baseline: prev, trusted: false, clonePath: P });
+});

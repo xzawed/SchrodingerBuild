@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CLONE_SCAN_START_TIMEOUT_MS,
   END_CLEANUP_BUDGET_MS,
+  END_CLONE_SCAN_TIMEOUT_MS,
+  reopenDecision,
   END_CLOSE_TIMEOUT_MS,
   END_DRAFTS_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
@@ -72,5 +75,35 @@ describe('untitled notification ids', () => {
     expect((MESSAGE_IDS as readonly string[]).includes('untitledClosed')).toBe(true);
     expect((MESSAGE_IDS as readonly string[]).includes('untitledBackup')).toBe(true);
     expect(Object.hasOwn(BUTTONS, 'untitledModal')).toBe(false);
+  });
+});
+
+// M3-B Task 8: the host clone check at the end of a session (design 5.12).
+describe('reopenDecision', () => {
+  const ok = (foreign: string[]) => ({ kind: 'ok' as const, foreign });
+  const D = (c: string) => c.repeat(64);
+
+  it('an unconfirmed removal does not scan or reopen', () => {
+    expect(reopenDecision({ removed: false, scan: undefined, baseline: [] })).toEqual({ action: 'stay' });
+    expect(reopenDecision({ removed: false, scan: ok([]), baseline: [] })).toEqual({ action: 'stay' });
+  });
+
+  it('treats a timeout as not clean', () => {
+    expect(reopenDecision({ removed: true, scan: { kind: 'timeout' }, baseline: [] })).toEqual({ action: 'ask', count: undefined });
+    // A scan that could not run at all is not clean either.
+    expect(reopenDecision({ removed: true, scan: undefined, baseline: [] })).toEqual({ action: 'ask', count: undefined });
+  });
+
+  it('counts new foreign entries', () => {
+    expect(reopenDecision({ removed: true, scan: ok([D('a')]), baseline: [D('a')] })).toEqual({ action: 'open' });
+    expect(reopenDecision({ removed: true, scan: ok([D('a'), D('b'), D('c')]), baseline: [D('a')] })).toEqual({ action: 'ask', count: 2 });
+    expect(reopenDecision({ removed: true, scan: ok([]), baseline: 'unknown' })).toEqual({ action: 'open' });
+    expect(reopenDecision({ removed: true, scan: ok([D('a')]), baseline: 'unknown' })).toEqual({ action: 'ask', count: 1 });
+  });
+
+  it('the clone scan is outside the cleanup budget', () => {
+    expect(END_CLONE_SCAN_TIMEOUT_MS).toBe(10_000);
+    expect(CLONE_SCAN_START_TIMEOUT_MS).toBe(30_000);
+    expect(END_CLEANUP_BUDGET_MS).toBe(28_000);
   });
 });
