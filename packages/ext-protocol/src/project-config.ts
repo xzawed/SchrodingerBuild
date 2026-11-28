@@ -7,13 +7,37 @@ const MAX_IMAGE_REF_LENGTH = 255;
 const MAX_EXCLUDES = 100;
 const MAX_EXCLUDE_LENGTH = 255;
 
-export type DevImageSpec = { kind: 'builtin'; lang: 'go' | 'python' } | { kind: 'image'; ref: string };
+export const BUILTIN_DEV_IMAGES = ['go', 'python', 'rust'] as const;
+export type BuiltinDevImage = (typeof BUILTIN_DEV_IMAGES)[number];
+
+export function isBuiltinDevImage(value: unknown): value is BuiltinDevImage {
+  return (BUILTIN_DEV_IMAGES as readonly unknown[]).includes(value);
+}
+
+export type DevImageSpec = { kind: 'builtin'; lang: BuiltinDevImage } | { kind: 'image'; ref: string };
+
+/** Dependency cache names (M3-B design 5.6, D7). The editor maps each to a fixed path; paths are never read. */
+export const DEV_CACHE_NAMES = ['go-modules', 'pip', 'cargo-registry', 'cargo-git'] as const;
+export type DevCacheName = (typeof DEV_CACHE_NAMES)[number];
+
+export interface DevConfig {
+  /** `/workspace` tmpfs size; absent means the default. */
+  memoryBytes?: number;
+  caches: DevCacheName[];
+}
+
+/** A `dev` error names the field only; it drops `dev`, never the rest of the file. */
+export type DevConfigField = 'dev' | 'dev.memory' | 'dev.caches';
 
 export interface ProjectConfig {
   devImage?: DevImageSpec;
   ignoredExclude: string[];
   /** Keys this version does not know, counted only: their names are project content. */
   unknownKeys: number;
+  /** Present only when the `dev` section is valid. */
+  dev?: DevConfig;
+  /** Present only when the `dev` section is invalid; the rest of the file still applies. */
+  devError?: DevConfigField;
 }
 
 export type ProjectConfigField = 'yaml' | 'root' | 'devImage' | 'ignoredVault' | 'ignoredVault.exclude' | 'size';
@@ -39,7 +63,7 @@ const isMapping = (value: unknown): value is Record<string, unknown> =>
 
 function parseDevImage(value: unknown): DevImageSpec {
   if (typeof value !== 'string') throw new ProjectConfigError('devImage');
-  if (value === 'go' || value === 'python') return { kind: 'builtin', lang: value };
+  if (isBuiltinDevImage(value)) return { kind: 'builtin', lang: value };
   if (value.length > MAX_IMAGE_REF_LENGTH || !isImageRef(value)) throw new ProjectConfigError('devImage');
   return { kind: 'image', ref: value };
 }
@@ -61,6 +85,41 @@ function parseExclude(value: unknown): string[] {
     }
     return entry;
   });
+}
+
+// Same rule as the CLI's build.memory (packages/cli/src/targets.ts). Not shared: the editor parser does not depend on the CLI.
+const MEMORY = /^([0-9]+)([kmg])$/i;
+const MEMORY_UNIT = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 } as const;
+const MEMORY_MIN = 64 * MEMORY_UNIT.m;
+const MEMORY_MAX = 64 * MEMORY_UNIT.g;
+const DEV_KEYS = new Set(['memory', 'caches']);
+
+const absent = (value: unknown) => value === undefined || value === null;
+
+/** Never throws: an invalid section is reported in `devError` so `devImage` and `ignoredVault` still apply. */
+function parseDevSection(value: unknown): { dev?: DevConfig; devError?: DevConfigField } {
+  if (absent(value)) return {};
+  if (!isMapping(value)) return { devError: 'dev' };
+  // An unknown key here is an error, like targets in the CLI: a typo must not quietly become the default.
+  if (Object.keys(value).some((key) => !DEV_KEYS.has(key))) return { devError: 'dev' };
+  let memoryBytes: number | undefined;
+  if (!absent(value.memory)) {
+    const match = typeof value.memory === 'string' ? MEMORY.exec(value.memory) : null;
+    const bytes = match ? Number(match[1]) * MEMORY_UNIT[match[2]!.toLowerCase() as keyof typeof MEMORY_UNIT] : NaN;
+    if (!(bytes >= MEMORY_MIN && bytes <= MEMORY_MAX)) return { devError: 'dev.memory' };
+    memoryBytes = bytes;
+  }
+  const caches: DevCacheName[] = [];
+  if (!absent(value.caches)) {
+    if (!Array.isArray(value.caches)) return { devError: 'dev.caches' };
+    for (const item of value.caches) {
+      if (!(DEV_CACHE_NAMES as readonly unknown[]).includes(item) || caches.includes(item as DevCacheName)) {
+        return { devError: 'dev.caches' };
+      }
+      caches.push(item as DevCacheName);
+    }
+  }
+  return { dev: { ...(memoryBytes !== undefined ? { memoryBytes } : {}), caches } };
 }
 
 /**
@@ -90,6 +149,10 @@ export function parseProjectConfig(text: string): ProjectConfig {
     if (key === 'targets') continue;
     if (key === 'devImage') {
       config.devImage = parseDevImage(value);
+    } else if (key === 'dev') {
+      const { dev, devError } = parseDevSection(value);
+      if (dev !== undefined) config.dev = dev;
+      if (devError !== undefined) config.devError = devError;
     } else if (key === 'ignoredVault') {
       if (!isMapping(value)) throw new ProjectConfigError('ignoredVault');
       for (const [subKey, subValue] of Object.entries(value)) {

@@ -148,3 +148,58 @@ test('loadConfigDocument applies the file rules', () => {
   expect(documentField('- go\n- python\n')).toBe('root');
   expect(documentField('just a string\n')).toBe('root');
 });
+
+// M3-B: devImage rust and the dev section (design 5.6, D4·D7).
+
+const BASE = 'devImage: rust\nignoredVault:\n  exclude: [build]\n';
+
+test('devImage rust is the built-in image, not an image reference', () => {
+  expect(parseProjectConfig('devImage: rust\n').devImage).toEqual({ kind: 'builtin', lang: 'rust' });
+});
+
+test('dev parses memory and cache names', () => {
+  const config = parseProjectConfig('dev:\n  memory: 4g\n  caches: [cargo-registry, cargo-git]\n');
+  expect(config.dev).toEqual({ memoryBytes: 4294967296, caches: ['cargo-registry', 'cargo-git'] });
+  expect(config.devError).toBeUndefined();
+  expect(config.unknownKeys).toBe(0);
+});
+
+test('memory follows the CLI rule', () => {
+  const bytes = (v: string) => parseProjectConfig(`dev:\n  memory: ${v}\n`).dev?.memoryBytes;
+  expect(bytes('4G')).toBe(4294967296);
+  expect(bytes('64m')).toBe(67108864);
+  expect(bytes('64g')).toBe(68719476736);
+  for (const v of ['63m', '65g', '4096', '"4 g"', '4gb']) {
+    const config = parseProjectConfig(`dev:\n  memory: ${v}\n`);
+    expect(config.devError, v).toBe('dev.memory');
+    expect(config.dev, v).toBeUndefined();
+  }
+});
+
+test('a bad dev section is reported and keeps devImage and ignoredVault', () => {
+  const cases: Array<[string, string]> = [
+    ['dev:\n  caches: cargo-registry\n', 'dev.caches'],
+    ['dev:\n  caches: [cargo-registry, cargo-registry]\n', 'dev.caches'],
+    ['dev:\n  caches: [npm]\n', 'dev.caches'],
+    ['dev:\n  caches: [/root/.cargo/registry]\n', 'dev.caches'],
+    ['dev:\n  memory: 63m\n', 'dev.memory'],
+    ['dev:\n  memroy: 4g\n', 'dev'],
+    ['dev: [1]\n', 'dev'],
+  ];
+  for (const [dev, field] of cases) {
+    const config = parseProjectConfig(BASE + dev);
+    expect(config.devImage, dev).toEqual({ kind: 'builtin', lang: 'rust' });
+    expect(config.ignoredExclude, dev).toEqual(['build']);
+    expect(config.dev, dev).toBeUndefined();
+    expect(config.devError, dev).toBe(field);
+  }
+});
+
+test('an empty dev section and null values are absent', () => {
+  const empty = parseProjectConfig('dev:\n');
+  expect(empty.dev).toBeUndefined();
+  expect(empty.devError).toBeUndefined();
+  const nulls = parseProjectConfig('dev:\n  memory: null\n  caches: []\n');
+  expect(nulls.dev).toEqual({ caches: [] });
+  expect(nulls.devError).toBeUndefined();
+});

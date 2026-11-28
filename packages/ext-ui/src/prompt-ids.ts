@@ -41,6 +41,7 @@ export const MESSAGE_IDS = [
   'unsupportedRepoPath',
   'unsupportedDataPath',
   'projectConfigInvalid',
+  'projectConfigDevInvalid',
   'projectConfigUnreadable',
   'projectConfigUnknownKeys',
   'dockerUnavailable',

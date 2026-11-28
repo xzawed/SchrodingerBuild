@@ -3,6 +3,7 @@ import { open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { HEADER_LENGTH, TAG_LENGTH, isEncrypted, parseHeader } from '@sbuild/crypto';
+import { isBuiltinDevImage } from '@sbuild/ext-protocol';
 import type { DevImage } from './container.js';
 
 const run = promisify(execFile);
@@ -73,7 +74,7 @@ export async function readSbuildConfig(root: string): Promise<SbuildConfig> {
     const value = values.get(`sbuild.${key}`.toLowerCase());
     if (value === undefined) continue;
     if (key === 'devImage') {
-      if (value === 'go' || value === 'python') c.devImage = value;
+      if (isBuiltinDevImage(value)) c.devImage = value;
     } else {
       c[key] = value;
     }

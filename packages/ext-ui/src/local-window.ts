@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
-import type { ProjectConfig } from '@sbuild/ext-protocol';
+import { type ProjectConfig, isBuiltinDevImage } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import {
   ImportPathError,
@@ -371,6 +371,11 @@ async function readHostProjectConfig(
         if (read.config.unknownKeys > 0) {
           void warn(ctx, 'projectConfigUnknownKeys', `schrodinger.yml에 이 버전이 모르는 키가 ${read.config.unknownKeys}개 있어 무시합니다.`);
         }
+        // Only the dev section is dropped; devImage and ignoredVault still apply (M3-B design 5.6).
+        if (read.config.devError !== undefined) {
+          ctx.log(`schrodinger.yml: dev invalid (${read.config.devError})`);
+          void warn(ctx, 'projectConfigDevInvalid', `schrodinger.yml의 dev 절이 올바르지 않아(${read.config.devError}) dev 설정 없이 시작합니다.`);
+        }
         return read.config;
     }
   } catch (err) {
@@ -393,10 +398,12 @@ async function pickDevImage(ctx: UiContext): Promise<DevImage | undefined> {
     [
       { label: 'go', description: 'Go 1.24 + gopls' },
       { label: 'python', description: 'Python 3.12' },
+      { label: 'rust', description: 'Rust 1.88 + rust-src' },
     ],
     { title: 'SchrodingerBuild 개발 이미지', ignoreFocusOut: true },
   );
-  return picked?.label === 'go' || picked?.label === 'python' ? picked.label : undefined;
+  const label = picked?.label;
+  return isBuiltinDevImage(label) ? label : undefined;
 }
 
 async function writeConfig(ctx: UiContext, root: string, c: SbuildConfig): Promise<boolean> {

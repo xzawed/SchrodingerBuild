@@ -24,9 +24,11 @@ import {
   hostDataDirs,
   ignoredMaxBytesSetting,
   imageTag,
+  languageExtensionId,
   listExtensionsScript,
   machineSettings,
   parseImageFacts,
+  parseLabels,
   resolveImportSource,
   runArgs,
   serverDir,
@@ -342,7 +344,7 @@ test('customImageVerdict rejects missing labels, volumes, SBUILD_ env, a non-sha
   const rejected = (json: string) => expect(customImageVerdict(parseImageFacts(json))).toBe('rejected');
   rejected(inspected({ Labels: null }));
   rejected(inspected({ Labels: { 'io.sbuild.dev-image': '0', 'io.sbuild.lang': 'go' } }));
-  rejected(inspected({ Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'rust' } }));
+  rejected(inspected({ Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'java' } }));
   rejected(inspected({ Labels: { 'io.sbuild.dev-image': '1' } }));
   rejected(inspected({ Volumes: { '/data': {} } }));
   rejected(inspected({ Env: ['PATH=/usr/bin', 'SBUILD_ALIVE_TIMEOUT_SEC=999'] }));
@@ -394,6 +396,7 @@ test('editorKind and serverDir', () => {
   expect(serverDir('code')).toBe('/root/.vscode-server');
   expect(imageTag('go', '0.1.0')).toBe('sbuild-dev-go:0.1.0');
   expect(imageTag('python', '0.1.0')).toBe('sbuild-dev-python:0.1.0');
+  expect(imageTag('rust', '0.2.0')).toBe('sbuild-dev-rust:0.2.0');
 });
 
 test('containersExtensionId maps each editor to its attached-container extension', () => {
@@ -443,4 +446,17 @@ test('extensionInListing skips folders the server marked obsolete', () => {
   expect(extensionInListing(out('{"golang.go-0.58.0-universal":true}'), 'golang.go')).toBe(false);
   expect(extensionInListing(out('{"other.ext-1.0.0":true}'), 'golang.go')).toBe(true);
   expect(extensionInListing(out('not json'), 'golang.go')).toBe(true);
+});
+
+// M3-B Task 2: the rust dev image.
+test('parseLabels accepts lang rust', () => {
+  expect(parseLabels({ Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'rust' } })).toEqual({ dev: true, lang: 'rust' });
+  const rust = parseImageFacts(inspected({ Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'rust' } }));
+  expect(customImageVerdict(rust)).toBe('ok');
+});
+
+test('languageExtensionId maps each built-in language', () => {
+  expect(languageExtensionId('go')).toBe('golang.go');
+  expect(languageExtensionId('python')).toBe('detachhead.basedpyright');
+  expect(languageExtensionId('rust')).toBe('rust-lang.rust-analyzer');
 });

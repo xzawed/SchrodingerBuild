@@ -248,7 +248,8 @@ describe('parseQueue', () => {
     expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { detectNotice: 'maybe' } }] }))).toBe(
       'steps.0.answers.detectNotice',
     );
-    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { devImage: 'rust' } }] }))).toBe('steps.0.answers.devImage');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { devImage: 'java' } }] }))).toBe('steps.0.answers.devImage');
+    expect(parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { devImage: 'rust' } }] }).steps[0]).toEqual({ step: 'probe', answers: { devImage: 'rust' } });
     expect(at(() => parseQueue({ runId: 'x', defaults: { server: 'https://a' }, steps: [] }))).toBe('defaults.server');
     const q = parseQueue({
       runId: 'x',
@@ -700,5 +701,12 @@ describe('M2-B4 harness steps', () => {
     expect(one({ step: 'waitFor', condition: { kind: 'messageShown', id: 'noSuchMessage' }, timeoutMs: 1 })).toBe('steps.0.condition.id');
     expect(one({ step: 'waitFor', condition: { kind: 'messageShown' }, timeoutMs: 1 })).toBe('steps.0.condition.id');
     expect(MESSAGE_IDS).toContain('importDone');
+  });
+});
+
+describe('M3-B dev images in the queue', () => {
+  it('startEditing takes devImage rust and still rejects an unknown language', () => {
+    expect(parseQueue({ runId: 'x', steps: [{ step: 'startEditing', devImage: 'rust' }] }).steps[0]).toEqual({ step: 'startEditing', devImage: 'rust' });
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'startEditing', devImage: 'java' }] }))).toBe('steps.0.devImage');
   });
 });

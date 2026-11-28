@@ -170,12 +170,19 @@ export const DEFAULT_IGNORED_MAX_BYTES = 1_048_576;
 export const MAX_IGNORED_MAX_BYTES = 100 * 1024 * 1024;
 
 export {
+  BUILTIN_DEV_IMAGES,
+  type BuiltinDevImage,
+  DEV_CACHE_NAMES,
+  type DevCacheName,
+  type DevConfig,
+  type DevConfigField,
   type DevImageSpec,
   MAX_PROJECT_CONFIG_BYTES,
   PROJECT_CONFIG_FILE,
   type ProjectConfig,
   ProjectConfigError,
   type ProjectConfigField,
+  isBuiltinDevImage,
   isImageRef,
   loadConfigDocument,
   parseProjectConfig,

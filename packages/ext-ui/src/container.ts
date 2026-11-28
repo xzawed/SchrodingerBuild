@@ -8,14 +8,16 @@ import {
   MAX_IGNORED_MAX_BYTES,
   REPO_ROOT,
   WORKSPACE_ROOT,
+  isBuiltinDevImage,
   isImageRef,
+  type BuiltinDevImage,
   type DevImageSpec,
 } from '@sbuild/ext-protocol';
 import { isCloneId, isProjectId } from './repo.js';
 import runFlags from './run-flags.json';
 
 export type EditorKind = 'cursor' | 'code';
-export type DevImage = 'go' | 'python';
+export type DevImage = BuiltinDevImage;
 
 export const ATTACHED_CONTAINER = 'attached-container';
 export const DEV_IMAGE_LABEL = 'io.sbuild.dev-image';
@@ -293,7 +295,7 @@ export function parseLabels(config: Record<string, unknown>): { dev: boolean; la
   const labels = config.Labels ?? {};
   if (!isObject(labels)) return undefined;
   const lang = labels[LANG_LABEL];
-  return { dev: labels[DEV_IMAGE_LABEL] === '1', lang: lang === 'go' || lang === 'python' ? lang : undefined };
+  return { dev: labels[DEV_IMAGE_LABEL] === '1', lang: isBuiltinDevImage(lang) ? lang : undefined };
 }
 
 /** `docker image inspect --format '{{json .}}'`: only `Id`, `Config.Labels`, `Config.Volumes` and `Config.Env`. Malformed → undefined. */
@@ -350,5 +352,12 @@ export function machineSettingsScript(k: EditorKind): string {
 }
 
 export function languageExtensionId(lang: DevImage): string {
-  return lang === 'go' ? 'golang.go' : 'detachhead.basedpyright';
+  switch (lang) {
+    case 'go':
+      return 'golang.go';
+    case 'python':
+      return 'detachhead.basedpyright';
+    case 'rust':
+      return 'rust-lang.rust-analyzer';
+  }
 }
