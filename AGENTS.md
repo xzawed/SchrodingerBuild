@@ -57,7 +57,7 @@ pnpm test
 **편집 흐름**(상세는 M2 설계 3·4장과 `docs/extension.md`):
 
 1. 로컬 창(호스트 클론, 암호문)에서 편집 시작 → 비밀번호 + OTP 로그인 → 편집 세션 발급. 로그인 토큰은 발급에만 쓰고 버린다.
-2. `sbuild-ui`가 `runArgs`(`packages/ext-ui/src/container.ts`, 고정 인자는 `run-flags.json`)로 컨테이너를 띄운다. 루트는 읽기 전용이고 평문은 tmpfs에만 있다. 호스트와는 암호문 바인드 마운트(`/repo`, `/drafts`, `/ignored`)로만 오간다.
+2. `sbuild-ui`가 `runArgs`(`packages/ext-ui/src/container.ts`, 고정 인자는 `run-flags.json`)로 컨테이너를 띄운다. 루트는 읽기 전용이고 평문은 tmpfs에만 있다. 호스트와는 암호문 바인드 마운트(`/repo`, `/drafts`, `/ignored`)로만 오간다. `/repo/.git`은 읽기 전용이다(M3-B D6).
 3. 창이 컨테이너 연결 창으로 바뀐다. `sbuild-ui`는 `extensionKind`가 `ui`라 그 창에서도 호스트에서 돌고, `sbuild-workspace`(`workspace`)는 컨테이너에서 돈다. UI가 `WS.*` 명령을 `vscode.commands.executeCommand`로 부르고, 키도 그 인자로 메모리에서 넘어간다.
 4. `WS.start`를 받은 엔진이 `/repo`를 `/workspace`에 복호화해 풀고, 이후 양쪽 변경을 엔진의 직렬 작업 큐에서 반영한다. 저장소 쓰기는 원자적이다(`.sbtmp-` 임시 파일 → 이름 바꾸기). 컨테이너 안 `fs.watch`는 호스트 변경을 받지 못하므로 `sbuild-ui`가 호스트 저장소를 감시해 `WS.repoChanged`로 알린다.
 5. `SessionMonitor`가 서버 상태 확인으로 만료·폐기·연락 두절을 판정한다. `WS.ping`이 생존 파일을 갱신한다. 핑이 끊기면 `sbuild-workspace`는 키를 지우고 동기화를 멈추고(`PING_DEADLINE_MS`), PID 1의 `images/common/sbuild-watch`는 컨테이너를 끝낸다(`SBUILD_ALIVE_TIMEOUT_SEC`, `runArgs`가 고정).
