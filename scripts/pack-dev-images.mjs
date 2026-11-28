@@ -13,7 +13,11 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const LANGS = ['go', 'python'];
+const LANGS = ['go', 'python', 'rust'];
+// Same as images/test-images.mjs: SBUILD_BUILD_PROXY reaches RUN steps through Docker's predefined proxy build args,
+// which are not stored in the image.
+const proxy = process.env.SBUILD_BUILD_PROXY;
+const proxyArgs = proxy ? ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'].flatMap((name) => ['--build-arg', `${name}=${proxy}`]) : [];
 
 function fail(message) {
   console.error(`pack-dev-images: ${message}`);
@@ -46,7 +50,7 @@ const images = join(root, 'images');
 
 for (const lang of LANGS) {
   const tag = `sbuild-dev-${lang}:${version}`;
-  docker(['build', '-t', tag, '-f', join(images, `dev-${lang}`, 'Dockerfile'), images]);
+  docker(['build', ...proxyArgs, '-t', tag, '-f', join(images, `dev-${lang}`, 'Dockerfile'), images]);
   const devLabel = docker(['image', 'inspect', '--format', '{{index .Config.Labels "io.sbuild.dev-image"}}', tag], { capture: true });
   const langLabel = docker(['image', 'inspect', '--format', '{{index .Config.Labels "io.sbuild.lang"}}', tag], { capture: true });
   if (devLabel !== '1' || langLabel !== lang) fail(`${tag} is missing the dev image label`);
