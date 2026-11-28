@@ -241,7 +241,7 @@ FROM sbuild-dev-go:0.2.0
 
 - 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`(`go`, `python`, `rust`)이 있어야 한다. 기본 이미지를 `FROM`으로 쓰면 상속된다. 언어 확장은 이 라벨로 고른다.
 - 거부하는 경우(`customImageRejected`, 컨테이너를 띄우지 않는다):
-  - 라벨이 없거나 언어가 `go`·`python`이 아님
+  - 라벨이 없거나 언어가 `go`·`python`·`rust`가 아님
   - `VOLUME`을 선언함(익명 볼륨에 평문이 쓰일 수 있다)
   - `SBUILD_`로 시작하는 환경변수를 선언함(감시 시한을 바꾸지 못하게)
   - 이미지 정보를 읽지 못함
@@ -341,7 +341,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | 볼륨 | 내용 |
 |---|---|
 | `sbuild-<kind>-bin` | 에디터 서버 실행 파일(Cursor 서버 또는 VS Code 서버). 에디터 버전마다 하나 |
-| `sbuild-<kind>-ext` | 컨테이너 쪽 확장 설치본: `sbuild-workspace`, 언어 확장(`golang.go`, `detachhead.basedpyright`). 이전 버전은 `.obsolete` 표시와 함께 남을 수 있다 |
+| `sbuild-<kind>-ext` | 컨테이너 쪽 확장 설치본: `sbuild-workspace`, 언어 확장(`golang.go`, `detachhead.basedpyright`, `rust-lang.rust-analyzer`). 이전 버전은 `.obsolete` 표시와 함께 남을 수 있다 |
 
 설계 4.2는 소스에서 파생되지 않는 것만 볼륨에 캐시하도록 한다. 두 볼륨의 내용은 에디터 배포판과 확장 배포판에서 온 파일이고, 저장소 내용이나 이름으로 만들어지지 않는다. 에디터 서버의 데이터 폴더(로그, 상태, 설정)는 볼륨이 아니라 `/root` tmpfs에 있다. M8 실측에서 두 볼륨(468 MB, 34 MB)의 토큰·키 검색은 0건이었다.
 

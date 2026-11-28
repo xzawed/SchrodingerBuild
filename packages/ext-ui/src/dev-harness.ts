@@ -77,7 +77,7 @@ import { activeKey, parseActiveRecord } from './state-keys.js';
 import { base32Decode, hotp, planTotpStep } from './totp.js';
 
 const SBUILD_COMMANDS = ['sbuild.connect', 'sbuild.startEditing', 'sbuild.stopEditing', 'sbuild.logout', 'sbuild.rekey', 'sbuild.importCode'];
-const LANGUAGE_EXTENSIONS = ['golang.go', 'detachhead.basedpyright'];
+const LANGUAGE_EXTENSIONS = ['golang.go', 'detachhead.basedpyright', 'rust-lang.rust-analyzer'];
 const DEFAULT_SWITCH_TIMEOUT_MS = 60_000;
 const WS_CALL_TIMEOUT_MS = 20_000;
 const DEFAULT_SCAN_TIMEOUT_MS = 15 * 60_000;

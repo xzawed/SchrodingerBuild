@@ -169,7 +169,8 @@ test('memory follows the CLI rule', () => {
   expect(bytes('4G')).toBe(4294967296);
   expect(bytes('64m')).toBe(67108864);
   expect(bytes('64g')).toBe(68719476736);
-  for (const v of ['63m', '65g', '4096', '"4 g"', '4gb']) {
+  expect(bytes('65536k')).toBe(67108864);
+  for (const v of ['63m', '65g', '64k', '4096', '"4 g"', '4gb']) {
     const config = parseProjectConfig(`dev:\n  memory: ${v}\n`);
     expect(config.devError, v).toBe('dev.memory');
     expect(config.dev, v).toBeUndefined();
