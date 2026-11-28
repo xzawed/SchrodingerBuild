@@ -74,7 +74,7 @@ import {
   parseActiveRecord,
   type ActiveRecord,
 } from './state-keys.js';
-import { newForeignCount, scanClone } from './clone-check.js';
+import { newForeignCount, scanClone, startBaseline, type CloneScan } from './clone-check.js';
 import { CLONE_SCAN_START_TIMEOUT_MS } from './end-rules.js';
 import { leftoverVerdict } from './leftover.js';
 import { statusText } from './status.js';
@@ -211,16 +211,23 @@ async function warnForeignAfterCrash(ctx: UiContext, record: ActiveRecord): Prom
     ctx.log(`clone scan after an abnormal end failed: ${safeErrorName(err)}`);
   }
   if (count === 0) return;
-  ctx.log(`clone after an abnormal end: ${count ?? 'unknown'} new foreign entries`);
+  warnForeign(ctx, count);
+}
+
+function warnForeign(ctx: UiContext, count: number | undefined): void {
+  ctx.log(`clone after an unfinished session: ${count ?? 'unknown'} new foreign entries`);
   void warn(
     ctx,
     'cloneForeignEntriesAfterCrash',
-    `지난 편집 세션이 정상적으로 끝나지 않았고, 그 뒤 저장소 폴더에 암호문이 아닌 항목이 ${count === undefined ? '몇 개' : `${count}개`} 새로 생기거나 바뀌어 있습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있으니 확인하세요.`,
+    `지난 편집 세션이 정상적으로 끝나지 않았고, 그 뒤 저장소 폴더에 암호문이 아닌 항목이 ${count === undefined ? '몇 개' : `${count}개`} 새로 생기거나 바뀌어 있습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있으니 확인하세요. 파일 탐색기로 그 폴더 안을 열 때도 조심하세요.`,
   );
 }
 
 async function cleanupContainer(ctx: UiContext, name: string): Promise<void> {
   if (await removeContainer(name)) {
+    // That container's session never reached the end check: compare before its baseline is dropped.
+    const record = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)));
+    if (record !== undefined) await warnForeignAfterCrash(ctx, record);
     await forgetContainer(ctx, name);
     void info(ctx, 'cleanupDone', '남은 컨테이너를 정리했습니다.');
   } else {
@@ -744,14 +751,19 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       progress.report({ message: '컨테이너 시작' });
       // Again: another window may have started this clone while this one logged in.
       if (await cloneInUse(ctx, name)) return false;
+      // A record still here is a session that never reached the end check: keep its baseline (startBaseline).
+      const previousBaseline = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)))?.cloneBaseline;
       await removeCloneContainers(cloneId);
+      let base: CloneScan | undefined;
       try {
-        const base = await scanClone(root, { deadlineMs: CLONE_SCAN_START_TIMEOUT_MS });
-        cloneBaseline = base.kind === 'ok' && base.foreign.length <= MAX_CLONE_BASELINE ? base.foreign : 'unknown';
+        base = await scanClone(root, { deadlineMs: CLONE_SCAN_START_TIMEOUT_MS });
       } catch (err) {
         ctx.log(`clone baseline scan failed: ${safeErrorName(err)}`);
       }
-      ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}`);
+      const start = startBaseline(previousBaseline, base);
+      cloneBaseline = Array.isArray(start.baseline) && start.baseline.length > MAX_CLONE_BASELINE ? 'unknown' : start.baseline;
+      ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}${previousBaseline !== undefined ? ' (kept from an unfinished session)' : ''}`);
+      if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) warnForeign(ctx, start.newSincePrevious);
       const run = await runContainer(args);
       if (run.code !== 0) {
         ctx.log(

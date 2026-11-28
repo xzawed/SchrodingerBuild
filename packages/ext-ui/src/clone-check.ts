@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readdir, readlink, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 
 /** Lowercase RFC 4648 base32 of IV (16 bytes) + at least one name byte: 28 characters or more (`docs/crypto.md`). */
 export const ENCRYPTED_NAME = /^[a-z2-7]{28,255}$/;
@@ -78,6 +78,33 @@ export async function scanClone(root: string, opts: { deadlineMs: number; now?: 
     }
   }
   return { kind: 'ok', foreign: [...found].sort() };
+}
+
+/**
+ * The baseline when editing starts. A previous record still holding a baseline means that session never reached
+ * the end check (editor crash): its container may have written into the clone. That baseline is kept, so what the
+ * old container wrote stays new, and `newSincePrevious` says how much there is now (undefined when unknown).
+ */
+export function startBaseline(
+  previous: readonly string[] | 'unknown' | undefined,
+  scan: CloneScan | undefined,
+): { baseline: string[] | 'unknown'; newSincePrevious: number | undefined } {
+  if (previous === undefined) return { baseline: scan?.kind === 'ok' ? scan.foreign : 'unknown', newSincePrevious: undefined };
+  return {
+    baseline: previous === 'unknown' ? 'unknown' : [...previous],
+    newSincePrevious: scan?.kind === 'ok' ? newForeignCount(previous, scan.foreign) : undefined,
+  };
+}
+
+/**
+ * The host file manager showing the clone selected in its parent folder. Opening the clone itself would let the
+ * shell render files the container may have planted (shortcuts, `.scf`, `desktop.ini`), which can reach remote
+ * servers (NTLM) or run shell handlers.
+ */
+export function revealCommand(platform: string, path: string): [string, string[]] {
+  if (platform === 'win32') return ['explorer.exe', [`/select,${path}`]];
+  if (platform === 'darwin') return ['open', ['-R', path]];
+  return ['xdg-open', [posix.dirname(path)]];
 }
 
 /** Foreign entries not in the baseline. An unknown baseline (none taken, or too large) counts every one. */

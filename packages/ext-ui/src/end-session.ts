@@ -2,7 +2,7 @@ import type { ServerClient } from '@sbuild/edit-client';
 import { WS, type SaveDraftsResult, type UntitledDraft } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { execFile } from 'node:child_process';
-import { scanClone, type CloneScan } from './clone-check.js';
+import { revealCommand, scanClone, type CloneScan } from './clone-check.js';
 import { containerGone, removeContainer } from './docker.js';
 import {
   END_CLONE_SCAN_TIMEOUT_MS,
@@ -244,7 +244,7 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
     const choice = await ctx.prompts.message(
       'cloneForeignEntries',
       'warn',
-      `SchrodingerBuild: 편집 중에 저장소 폴더에 암호문이 아닌 항목이 ${count} 새로 생기거나 바뀌었습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있습니다. 확인하기 전에는 이 폴더를 편집기로 열지 마세요.`,
+      `SchrodingerBuild: 편집 중에 저장소 폴더에 암호문이 아닌 항목이 ${count} 새로 생기거나 바뀌었습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있습니다. 확인하기 전에는 이 폴더를 편집기로 열지 마세요. 파일 탐색기로 그 폴더 안을 열 때도 조심하세요(바로가기·desktop.ini 같은 파일은 원격 서버에 연결할 수 있습니다).`,
       { modal: true },
       reveal,
       open,
@@ -263,10 +263,9 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   }
 }
 
-/** The host's file manager on the clone; the UI extension runs on the host. The path is an argument, never logged. */
+/** The clone selected in its parent folder (`revealCommand`); the UI extension runs on the host. The path is never logged. */
 function revealOnHost(ctx: UiContext, path: string): void {
-  const [cmd, args] =
-    process.platform === 'win32' ? ['explorer.exe', [path]] : process.platform === 'darwin' ? ['open', [path]] : ['xdg-open', [path]];
+  const [cmd, args] = revealCommand(process.platform, path);
   execFile(cmd, args, { windowsHide: true }, (err) => {
     // explorer.exe exits 1 even when it opened the folder.
     if (err !== null && process.platform !== 'win32') ctx.log(`revealing the clone failed: ${safeErrorName(err)}`);

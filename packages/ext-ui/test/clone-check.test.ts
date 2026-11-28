@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { encryptName } from '@sbuild/crypto';
-import { ENCRYPTED_NAME, newForeignCount, scanClone, type CloneScan } from '../src/clone-check.js';
+import { ENCRYPTED_NAME, newForeignCount, revealCommand, scanClone, startBaseline, type CloneScan } from '../src/clone-check.js';
 
 // M3-B design 5.12: entries in the host clone that the engine never writes.
 
@@ -120,4 +120,23 @@ test('the digests carry no plaintext name', async () => {
   await mkdir(join(root, '.vscode'));
   await writeFile(join(root, '.vscode', 'tasks.json'), 'x');
   for (const d of foreign(await scan(root))) expect(d).toMatch(/^[0-9a-f]{64}$/);
+});
+
+// Security review of Task 8: a leftover container's writes must not be laundered into a fresh baseline.
+test('startBaseline keeps the previous baseline of a session that did not end through the check', () => {
+  const D = (c: string) => c.repeat(64);
+  const ok = (foreign: string[]) => ({ kind: 'ok' as const, foreign });
+  expect(startBaseline(undefined, ok([D('a')]))).toEqual({ baseline: [D('a')], newSincePrevious: undefined });
+  expect(startBaseline(undefined, { kind: 'timeout' })).toEqual({ baseline: 'unknown', newSincePrevious: undefined });
+  expect(startBaseline(undefined, undefined)).toEqual({ baseline: 'unknown', newSincePrevious: undefined });
+  expect(startBaseline([D('a')], ok([D('a'), D('b')]))).toEqual({ baseline: [D('a')], newSincePrevious: 1 });
+  expect(startBaseline([D('a')], ok([D('a')]))).toEqual({ baseline: [D('a')], newSincePrevious: 0 });
+  expect(startBaseline('unknown', ok([D('a')]))).toEqual({ baseline: 'unknown', newSincePrevious: 1 });
+  expect(startBaseline([D('a')], { kind: 'timeout' })).toEqual({ baseline: [D('a')], newSincePrevious: undefined });
+});
+
+test('revealCommand shows the clone selected in its parent, never the clone contents', () => {
+  expect(revealCommand('win32', 'D:\src\repo')).toEqual(['explorer.exe', ['/select,D:\src\repo']]);
+  expect(revealCommand('darwin', '/Users/u/repo')).toEqual(['open', ['-R', '/Users/u/repo']]);
+  expect(revealCommand('linux', '/home/u/repo')).toEqual(['xdg-open', ['/home/u']]);
 });
