@@ -215,6 +215,12 @@ export const ALIVE_TIMEOUT_SEC = 290;
  */
 export const SETUP_ALIVE_SCRIPT = `touch ${ALIVE_FILE}`;
 
+/**
+ * Fixed `sh -c` script run after every attach: removes what the container extension may still have copied
+ * from the host (git config with the e-mail address, SSH known hosts) if the settings above were not honored.
+ */
+export const GIT_COPY_CLEANUP_SCRIPT = 'rm -f /root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts';
+
 // M3-B design 5.8: a proxy for dev image builds and the dev container, where container DNS cannot resolve
 // registries. The value is never a secret: user info, a path, a query and a fragment are all refused.
 const PROXY_NAMES = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'] as const;
@@ -480,6 +486,11 @@ export function machineSettings(): Record<string, unknown> {
     // serves Python (M3-B design 5.2, keys read from those extensions in the Task 5 check).
     'python.languageServer': 'None',
     'cursorpyright.disableLanguageServices': true,
+    // The container extension copies the host git config (with the e-mail address) into /root on every attach,
+    // and forwards the host SSH agent, which would let code in the container sign with the user's keys
+    // (M3-B spike S5, design 5.9). Both settings are window-scoped, so Machine settings reach them.
+    'dev.containers.copyGitConfig': false,
+    'dev.containers.enableSSHAgentForwarding': false,
     // The editor would keep terminal scrollback and command history on the host (M3-B spike S6, design 5.11).
     'terminal.integrated.enablePersistentSessions': false,
     'terminal.integrated.persistentSessionReviveProcess': 'never',

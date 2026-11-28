@@ -26,6 +26,7 @@ import {
   imageTag,
   listExtensionsScript,
   machineSettings,
+  GIT_COPY_CLEANUP_SCRIPT,
   SETUP_ALIVE_SCRIPT,
   containerProxySetting,
   devImageBuildArgs,
@@ -436,6 +437,8 @@ test('machineSettings has the three autosave values from design 7', () => {
     'basedpyright.importStrategy': 'useBundled',
     'python.languageServer': 'None',
     'cursorpyright.disableLanguageServices': true,
+    'dev.containers.copyGitConfig': false,
+    'dev.containers.enableSSHAgentForwarding': false,
     'terminal.integrated.enablePersistentSessions': false,
     'terminal.integrated.persistentSessionReviveProcess': 'never',
     'terminal.integrated.shellIntegration.history': 0,
@@ -614,4 +617,16 @@ test('machineSettings turns the pulled-along Python language servers off', () =>
   const s = machineSettings();
   expect(s['python.languageServer']).toBe('None');
   expect(s['cursorpyright.disableLanguageServices']).toBe(true);
+});
+
+// M3-B Task 6: the editor's git config copy (design 5.9).
+test('machineSettings stops the container extension copying git config or forwarding the SSH agent', () => {
+  const s = machineSettings();
+  expect(s['dev.containers.copyGitConfig']).toBe(false);
+  expect(s['dev.containers.enableSSHAgentForwarding']).toBe(false);
+});
+
+// Grok review of PR #103: a host whose git config is ~/.config/git/config gets it copied to the XDG path.
+test('the git copy cleanup is a fixed script that removes only the copied files', () => {
+  expect(GIT_COPY_CLEANUP_SCRIPT).toBe('rm -f /root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts');
 });

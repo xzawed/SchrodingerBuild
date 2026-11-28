@@ -15,6 +15,7 @@ import * as vscode from 'vscode';
 import {
   containerCheckVerdict,
   containerNameFromAuthority,
+  GIT_COPY_CLEANUP_SCRIPT,
   SETUP_ALIVE_SCRIPT,
   ignoredMaxBytesSetting,
   listExtensionsScript,
@@ -341,6 +342,11 @@ export class ContainerWindow {
 
     // 1. Start state at the trust boundary
     if ((await containerRunning(name)) !== true) return this.end('container_gone');
+    // M3-B design 5.9: the attach may have copied the host git config (the e-mail address) before this window ran.
+    // First and awaited, on every attach: the setup below can wait minutes on trust dialogs or reload the window.
+    // `docker exec` from the host, so it needs nothing in the container.
+    const cleanup = await execScript(name, GIT_COPY_CLEANUP_SCRIPT).catch(() => undefined);
+    ctx.log(cleanup === undefined ? 'git config copy cleanup failed' : `git config copy cleanup exited ${cleanup.code}`);
     // From here on, also while the setup below waits on the editor.
     this.startContainerCheck();
     this.watchUntitled();

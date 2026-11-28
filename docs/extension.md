@@ -339,6 +339,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 - `go.toolsManagement.checkForUpdates: "off"`, `go.toolsManagement.autoUpdate: false`: 이미지의 gopls를 그대로 쓴다.
 - `basedpyright.importStrategy: "useBundled"`: 기본값은 `ms-python.python`에 인터프리터를 묻고, 그 확장이 없으면 활성화에 실패한다.
 - `python.languageServer: "None"`, `cursorpyright.disableLanguageServices: true`: `ms-python.debugpy`가 함께 설치하는 `ms-python.python`과 (Cursor의) `anysphere.cursorpyright`의 언어 서버를 끈다. Python 언어 서버는 basedpyright 하나만 돈다(아래 "언어 확장과 게시자 신뢰").
+- `dev.containers.copyGitConfig: false`, `dev.containers.enableSSHAgentForwarding: false`: 컨테이너 확장이 연결할 때마다 호스트의 git 설정(이메일 포함)을 컨테이너 `/root`에 복사하고 호스트의 SSH 에이전트를 넘기지 않게 한다(M3-B 설계 5.9). 이메일은 컨테이너 파일로 넘기지 않는 값이고, SSH 에이전트가 넘어가면 컨테이너 안 코드가 사용자 키로 서명할 수 있다. 두 설정은 window 범위라 Machine 설정으로 닿는다. 그래도 복사된 것이 있으면 컨테이너 창이 연결 직후, 다른 준비보다 먼저 `/root/.gitconfig`, `/root/.config/git/config`, `/root/.ssh/known_hosts`를 지운다.
 - `terminal.integrated.enablePersistentSessions: false`, `terminal.integrated.persistentSessionReviveProcess: "never"`, `terminal.integrated.shellIntegration.history: 0`: 에디터가 터미널 스크롤백과 명령 기록을 이 PC에 남기지 않게 한다. 켜 두면 출력과 친 명령이 작업 공간·전역 상태 DB에 남았다(M3-B 스파이크 S6).
 
 ## 캐시 볼륨에 남는 것
