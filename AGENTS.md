@@ -35,7 +35,7 @@ pnpm test
 - 시험 파일 하나, 이름 하나: `pnpm --filter @sbuild/crypto test test/names.test.ts -t "<시험 이름>"`.
 - 패키지를 뺄 때는 `pnpm --filter "./packages/*" --filter "!@sbuild/server" test`처럼 쓴다. `--filter "!X"`만 쓰면 루트 패키지도 골라지고, 루트의 `test`(`pnpm -r test`)가 모든 패키지를 다시 돌린다.
 - 서버 시험은 실제 PostgreSQL에 시험마다 임시 DB를 만들고 지운다. 접속 기본값은 `packages/server/test/helpers/db.ts`, 다른 인스턴스는 `TEST_DATABASE_URL`로 가리킨다. scrypt 시험이 시간 초과로 흔들리면 `pnpm --filter @sbuild/server exec vitest run --maxWorkers=4 --exclude test/lockout.test.ts`를 돌리고 `test/lockout.test.ts`는 따로 돌린다.
-- 심볼릭 링크 시험은 Windows에서 건너뛴다. `node scripts/test-linux.mjs`가 `@sbuild/sync`·`sbuild-workspace` 시험을 Linux 컨테이너에서 돌리고, 건너뛴 시험이 있으면 실패로 친다.
+- 심볼릭 링크와 파일 모드 시험은 Windows에서 건너뛴다. `node scripts/test-linux.mjs`가 `@sbuild/sync`·`sbuild-workspace`·`@sbuild/cli` 시험을 Linux 컨테이너에서 돌리고, 건너뛴 시험이 있으면 실패로 친다.
 - 감시(`packages/cli/guard`, Go 정적 바이너리)의 시험은 Linux에서만 돈다. CI가 돌리고, 로컬에서는 `golang` 컨테이너에서 `go test ./...`를 돌린다. 바이너리는 `pnpm --filter @sbuild/cli build:guard`(`scripts/build-guard.mjs`)가 `packages/cli/dist/guard/`에 만든다. CLI를 패키징하거나 감시를 고치려면 Go가 있어야 한다. 루트 `pnpm build`에는 들어 있지 않다.
 - CLI: `pnpm --filter @sbuild/cli build`가 `packages/cli/dist/sbuild.mjs` 하나로 묶는다(esbuild, ESM). 묶인 CommonJS 의존성(yaml)이 `require`를 부르므로 머리말에 `createRequire`가 있다(`packages/cli/esbuild.mjs`). 빼면 `Dynamic require of "process"`로 시작하자마자 죽는다.
 - 린터와 포매터는 없다. 검사는 타입 검사와 시험이다.

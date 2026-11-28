@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Runs the @sbuild/sync and sbuild-workspace Vitest suites in a Linux container (node:22-bookworm), so the tests
-// that skip on win32 (symbolic links) run from a Windows host too. The repository is mounted read-only at /src and
+// Runs the @sbuild/sync, sbuild-workspace and @sbuild/cli Vitest suites in a Linux container (node:22-bookworm), so
+// the tests that skip on win32 (symbolic links, file modes) run from a Windows host too. The repository is mounted read-only at /src and
 // copied to /w inside the container without node_modules, dist, resources, .git, .env, secrets, .worktrees,
 // .superpowers and .vscode-test; dependencies are installed there. Nothing is written to the host: the container is --rm and no named
 // volume is created.
@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const IMAGE = 'node:22-bookworm';
-const PACKAGES = ['@sbuild/sync', 'sbuild-workspace'];
+const PACKAGES = ['@sbuild/sync', 'sbuild-workspace', '@sbuild/cli'];
 const EXCLUDES = ['node_modules', 'dist', 'resources', '.git', '.env', 'secrets', '.worktrees', '.superpowers', '.vscode-test'];
 const PROXY_NAMES = ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'];
 const TAIL = 60;

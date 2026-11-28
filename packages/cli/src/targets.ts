@@ -2,6 +2,7 @@ import { normalizeRelPath } from '@sbuild/crypto';
 import { loadConfigDocument, ProjectConfigError } from '@sbuild/ext-protocol';
 import { TargetsConfigError } from './config-error.js';
 import { validateGlob } from './glob.js';
+import { isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS, TARGET_NAME } from './rules.js';
 
 export { TargetsConfigError } from './config-error.js';
 
@@ -39,20 +40,11 @@ export class TargetSelectError extends Error {
   }
 }
 
-// A leading hyphen would read as a CLI option.
-const TARGET_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
-// Mount paths become docker mount specs, where ',', ':' and '=' separate options.
-const MOUNT_SEGMENT = /^[A-Za-z0-9._+@-]+$/;
 const MEMORY = /^([0-9]+)([kmg])$/i;
 const UNIT = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 } as const;
 const MEMORY_MIN = 64 * UNIT.m;
 const MEMORY_MAX = 64 * UNIT.g;
 const MEMORY_DEFAULT = 2 * UNIT.g;
-// What every build or app container already mounts (design 5.8): the volumes, which also take
-// nothing below them, and the default tmpfs mounts.
-const VOLUMES = ['/work', '/app'];
-const DEFAULT_TMPFS = new Set(['/tmp', '/root']);
 
 const TARGET_KEYS = new Set(['dir', 'build', 'run']);
 const BUILD_KEYS = new Set(['dockerfile', 'command', 'artifacts', 'caches', 'writable', 'network', 'memory']);
@@ -181,18 +173,15 @@ function dir(value: unknown, at: string): string {
 
 function command(value: unknown, at: string): string[] {
   if (absent(value)) throw new TargetsConfigError(at, 'missing');
-  return list(value, at, 1, 256).map((arg, i) => {
-    // NUL cannot reach an argv; spawn would reject it with the value in the message.
-    if (typeof arg !== 'string' || arg.length === 0 || arg.length > 4096 || arg.includes('\0')) {
-      throw new TargetsConfigError(`${at}[${i}]`);
-    }
+  return list(value, at, 1, LIMITS.commandArgs).map((arg, i) => {
+    if (!isCommandArg(arg)) throw new TargetsConfigError(`${at}[${i}]`);
     return arg;
   });
 }
 
 function artifacts(value: unknown, at: string): string[] {
   if (absent(value)) throw new TargetsConfigError(at, 'missing');
-  return list(value, at, 1, 64).map((pattern, i) => {
+  return list(value, at, 1, LIMITS.artifacts).map((pattern, i) => {
     const item = `${at}[${i}]`;
     if (typeof pattern !== 'string') throw new TargetsConfigError(item);
     validateGlob(pattern, item);
@@ -203,20 +192,11 @@ function artifacts(value: unknown, at: string): string[] {
 
 function mountPaths(value: unknown, at: string, seen: Set<string>): string[] {
   if (absent(value)) return [];
-  return list(value, at, 0, 32).map((path, i) => {
-    if (typeof path !== 'string' || !isMountPath(path) || seen.has(path)) throw new TargetsConfigError(`${at}[${i}]`);
+  return list(value, at, 0, LIMITS.mounts).map((path, i) => {
+    if (!isMountPath(path) || seen.has(path)) throw new TargetsConfigError(`${at}[${i}]`);
     seen.add(path);
     return path;
   });
-}
-
-function isMountPath(path: string): boolean {
-  if (!path.startsWith('/')) return false;
-  // MOUNT_SEGMENT needs one character, so '/', '//' and a trailing '/' fail here.
-  const segments = path.slice(1).split('/');
-  if (!segments.every((s) => s !== '.' && s !== '..' && MOUNT_SEGMENT.test(s))) return false;
-  if (DEFAULT_TMPFS.has(path)) return false;
-  return !VOLUMES.some((v) => path === v || path.startsWith(`${v}/`));
 }
 
 function network(value: unknown, at: string): boolean {
@@ -236,10 +216,8 @@ function memory(value: unknown, at: string): number {
 function ports(value: unknown, at: string): number[] {
   if (absent(value)) return [];
   const seen = new Set<number>();
-  return list(value, at, 0, 16).map((port, i) => {
-    if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535 || seen.has(port)) {
-      throw new TargetsConfigError(`${at}[${i}]`);
-    }
+  return list(value, at, 0, LIMITS.ports).map((port, i) => {
+    if (!isPort(port) || seen.has(port)) throw new TargetsConfigError(`${at}[${i}]`);
     seen.add(port);
     return port;
   });
@@ -249,12 +227,9 @@ function env(value: unknown, at: string): Record<string, string> {
   if (absent(value)) return {};
   if (!isMapping(value)) throw new TargetsConfigError(at);
   const entries = Object.entries(value);
-  if (entries.length > 64) throw new TargetsConfigError(at);
+  if (entries.length > LIMITS.env) throw new TargetsConfigError(at);
   for (const [key, v] of entries) {
-    // SBUILD_ is the CLI's own namespace, as for M2's custom images.
-    if (!ENV_KEY.test(key) || key.startsWith('SBUILD_') || typeof v !== 'string' || v.includes('\0')) {
-      throw new TargetsConfigError(`${at}.${showKey(key)}`);
-    }
+    if (!isEnvKey(key) || !isEnvValue(v)) throw new TargetsConfigError(`${at}.${showKey(key)}`);
   }
   // fromEntries defines own properties, so a key such as __proto__ stays an entry.
   return Object.fromEntries(entries) as Record<string, string>;

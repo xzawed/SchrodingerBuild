@@ -96,7 +96,7 @@ pnpm test
 
 서버 테스트는 실제 PostgreSQL로 실행합니다. 테스트마다 임시 데이터베이스를 만들고 지웁니다. 패키지 하나만 실행하려면 `pnpm --filter <name> test`를 씁니다. `name`은 그 패키지 `package.json`의 `name`입니다(예: `@sbuild/sync`, `sbuild-ui`).
 
-`node scripts/test-linux.mjs`는 `@sbuild/sync`와 `sbuild-workspace` 테스트를 Linux 컨테이너(Docker)에서 실행합니다. Windows에서 건너뛰는 심볼릭 링크 테스트도 함께 실행합니다.
+`node scripts/test-linux.mjs`는 `@sbuild/sync`, `sbuild-workspace`, `@sbuild/cli` 테스트를 Linux 컨테이너(Docker)에서 실행합니다. Windows에서 건너뛰는 심볼릭 링크와 파일 모드 테스트도 함께 실행합니다.
 
 ### 로컬에서 서버 실행
 

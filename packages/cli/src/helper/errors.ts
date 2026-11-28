@@ -1,0 +1,58 @@
+/**
+ * Why the helper stopped. The CLI shows the code; nothing else leaves the helper, because a message
+ * or a path could carry a plaintext name.
+ */
+export type HelperErrorCode =
+  /** The key frame is malformed, truncated, too long or breaks a field rule. */
+  | 'BAD_FRAME'
+  /** An unknown command, or one that does not fit the mode or the phase. */
+  | 'BAD_COMMAND'
+  /** No frame, or no ping, within the deadline. */
+  | 'PING_TIMEOUT'
+  /** `abort`, or stdin ended. */
+  | 'ABORTED'
+  /** Files of the clone did not decrypt; `failed` counts them. */
+  | 'DECRYPT_FAILED'
+  /** An entry of the clone vanished or changed kind while the tree was read. */
+  | 'SOURCE_CHANGED'
+  /** An artifact pattern matched nothing; `pattern` is its index. */
+  | 'NO_MATCH'
+  /** A matched artifact is a symlink or a special file. */
+  | 'NOT_REGULAR'
+  /** A matched artifact's path is not in normal form (NFC), so it cannot be sealed as is. */
+  | 'BAD_NAME'
+  /** An artifact's size changed while it was sealed. */
+  | 'ARTIFACT_CHANGED'
+  /** The artifacts break a list rule: too many, or a list over 1 MiB. */
+  | 'MANIFEST_INVALID'
+  /** The bundle could not be written to the output folder. */
+  | 'WRITE_FAILED'
+  /** Not a sealed bundle, or not a regular file. */
+  | 'BAD_BUNDLE'
+  /** The bundle belongs to another project. */
+  | 'WRONG_PROJECT'
+  /** No artifact key for the bundle's key version. */
+  | 'UNKNOWN_KEY'
+  /** The bundle failed authentication. */
+  | 'TAMPERED'
+  /** An authenticated payload that breaks the list rules. */
+  | 'BAD_PAYLOAD'
+  /** Writing the unsealed files failed. */
+  | 'UNSEAL_FAILED'
+  | 'INTERNAL';
+
+/** Counts only: an index or a number of files. */
+export interface HelperErrorDetail {
+  pattern?: number;
+  failed?: number;
+}
+
+export class HelperError extends Error {
+  constructor(
+    readonly code: HelperErrorCode,
+    readonly detail: HelperErrorDetail = {},
+  ) {
+    super(code);
+    this.name = 'HelperError';
+  }
+}
