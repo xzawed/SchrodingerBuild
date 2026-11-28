@@ -196,6 +196,15 @@ describe('sbuild build', () => {
     expect(h.server.calls).toEqual([]);
   });
 
+  test('a stdout that closes once the build is done (sbuild build | true) changes nothing and says nothing', async () => {
+    const { h, run } = await setup();
+
+    expect(await run()).toBe(EXIT.OK);
+    h.deps.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+
+    expect(h.err()).not.toContain('출력을 받는 쪽이 닫혀');
+  });
+
   test('Ctrl+C before the login questions exits 130 without asking them', async () => {
     const { h, run } = await setup();
     const { prompter, asked } = countingPrompter();

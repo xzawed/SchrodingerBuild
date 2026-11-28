@@ -56,6 +56,8 @@ const runParams = (bundlePath: string, cwd: string, extra: Partial<Parameters<ty
 });
 
 const helperText = (h: Awaited<ReturnType<typeof harness>>) => h.docker.helperInput.map((c) => c.toString('latin1')).join('');
+/** What the second Ctrl+C says: it ends every docker stdin at once. */
+const FORCED = '감시와 도우미가 표준입력이 닫힌 것을 보고';
 
 afterEach(() => {
   delete process.env.SBUILD_SERVER;
@@ -229,7 +231,37 @@ describe('sbuild run', () => {
     expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
     // Once, and not as a second Ctrl+C that would skip the cleanup.
     expect(h.err().match(/출력을 받는 쪽이 닫혀/g)).toHaveLength(1);
-    expect(h.err()).not.toContain('바로 끝냅니다');
+    expect(h.err()).not.toContain(FORCED);
+  });
+
+  test('after a closed stdout the next Ctrl+C is the second press and exits at once', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.stopHangs = true;
+    h.docker.onApp = () => new Promise<number>(() => {});
+    const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
+    await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+
+    h.deps.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    h.interrupt();
+
+    expect(await result).toBe(EXIT.INTERRUPTED);
+    expect(h.err()).toContain(FORCED);
+    expect(h.docker.stdinEnded).toEqual(expect.arrayContaining(['app', 'helper']));
+  });
+
+  test('a stderr whose reader went away (2>&1 | head) stops the app the same way', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
+    await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+
+    h.deps.stderr.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+
+    expect(await result).toBe(EXIT.INTERRUPTED);
+    expect(h.docker.calls).toContain('stop sbuild-app');
+    expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-run');
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
   });
 
   test('Ctrl+C before the login questions exits 130 without asking them', async () => {
