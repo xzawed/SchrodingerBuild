@@ -52,6 +52,12 @@
     "configuration": {
       "title": "SchrodingerBuild",
       "properties": {
+        "sbuild.containerProxy": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "개발 이미지 빌드와 개발 컨테이너가 쓸 HTTP(S) 프록시. 예: http://http.docker.internal:3128. 호스트와 포트만 쓸 수 있습니다(사용자 정보·경로 불가). 컨테이너 안에서 이름을 풀지 못하는 네트워크에서 씁니다."
+        },
         "sbuild.ignoredMaxBytes": {
           "type": "integer",
           "default": 1048576,

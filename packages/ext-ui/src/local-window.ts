@@ -15,6 +15,7 @@ import {
   checkMountPaths,
   chooseDevImage,
   containerName,
+  containerProxySetting,
   containersExtensionId,
   customImageVerdict,
   dockerRunFailureLog,
@@ -613,6 +614,14 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
   }
   ctx.log(image.kind === 'builtin' ? `dev image: built-in ${image.lang}` : 'dev image: custom image');
 
+  // 5.8: a proxy for the image build and the container, where container DNS cannot resolve. Never logged.
+  const proxySetting = containerProxySetting(vscode.workspace.getConfiguration('sbuild').get('containerProxy'));
+  ctx.log(`container proxy: ${proxySetting.kind === 'ok' ? 'set' : proxySetting.kind}`);
+  if (proxySetting.kind === 'invalid') {
+    void warn(ctx, 'containerProxyInvalid', 'sbuild.containerProxy는 http(s)://호스트:포트 꼴만 쓸 수 있어 프록시 없이 시작합니다.');
+  }
+  const proxy = proxySetting.kind === 'ok' ? proxySetting.url : undefined;
+
   // 8. Docker
   const started = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: `${PREFIX}개발 컨테이너 준비` },
@@ -629,7 +638,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
           progress.report({ message: `이미지 ${tag} 만드는 중` });
           ctx.out.show(true);
           ctx.log(`building ${tag}`);
-          const built = await buildDevImage(tag, join(ctx.resourcesDir, 'images'), image.lang, (text) => ctx.out.append(text));
+          const built = await buildDevImage(tag, join(ctx.resourcesDir, 'images'), image.lang, (text) => ctx.out.append(text), proxy);
           if (!built) {
             void error(ctx, 'imageBuildFailed', '개발 이미지를 만들지 못했습니다. 출력 창을 확인하세요.');
             return false;
@@ -697,6 +706,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
         importPath: opts.importPath,
         workspaceBytes: projectConfig?.dev?.memoryBytes,
         caches,
+        proxy,
       });
       progress.report({ message: '컨테이너 시작' });
       // Again: another window may have started this clone while this one logged in.

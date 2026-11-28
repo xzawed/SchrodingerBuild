@@ -45,6 +45,7 @@ export const MESSAGE_IDS = [
   'dotGitUnsupported',
   'devCacheForeign',
   'devCacheFailed',
+  'containerProxyInvalid',
   'projectConfigUnreadable',
   'projectConfigUnknownKeys',
   'dockerUnavailable',

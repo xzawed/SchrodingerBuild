@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
-import { join } from 'node:path';
 import { ALIVE_FILE, isImageRef, type DevCacheName } from '@sbuild/ext-protocol';
 import {
   DEV_IMAGE_LABEL,
   devCacheVolume,
   devCacheVolumeAfterCreate,
+  devImageBuildArgs,
   devCacheVolumeVerdict,
   parseImageFacts,
   parseLabels,
@@ -105,9 +105,15 @@ export async function pullImage(ref: string): Promise<boolean> {
   return (await docker(['pull', '--quiet', checkImageRef(ref)], { timeoutMs: 600_000 })).code === 0;
 }
 
-/** `docker build -t <tag> -f <imagesDir>/dev-<lang>/Dockerfile <imagesDir>`. */
-export async function buildDevImage(tag: string, imagesDir: string, lang: DevImage, onOutput: (text: string) => void): Promise<boolean> {
-  const r = await docker(['build', '-t', tag, '-f', join(imagesDir, `dev-${lang}`, 'Dockerfile'), imagesDir], { onOutput });
+/** `docker build [proxy build args] -t <tag> -f <imagesDir>/dev-<lang>/Dockerfile <imagesDir>`. */
+export async function buildDevImage(
+  tag: string,
+  imagesDir: string,
+  lang: DevImage,
+  onOutput: (text: string) => void,
+  proxy?: string,
+): Promise<boolean> {
+  const r = await docker(devImageBuildArgs(tag, imagesDir, lang, proxy), { onOutput });
   return r.code === 0;
 }
 
