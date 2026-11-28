@@ -1,0 +1,48 @@
+{
+  "runId": "m3b-b5-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-serve",
+      "timeoutMs": 120000,
+      "detach": true
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-py",
+      "file": "main.py",
+      "line": 2,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 600000,
+      "keepStopped": true
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "b5-ready"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 1500000
+    }
+  ]
+}

@@ -1,0 +1,139 @@
+{
+  "runId": "m3b-scan-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "secretScan",
+      "window": "local",
+      "values": [
+        "canary",
+        "canaryTerminal",
+        "canaryTest",
+        "canaryDebug"
+      ],
+      "timeoutMs": 3600000,
+      "targets": [
+        {
+          "kind": "profile",
+          "label": "profile-logs",
+          "dir": "logs",
+          "options": {
+            "locations": true
+          }
+        },
+        {
+          "kind": "profile",
+          "label": "profile-global",
+          "dir": "User/globalStorage",
+          "options": {
+            "locations": true
+          }
+        },
+        {
+          "kind": "profile",
+          "label": "profile-workspace",
+          "dir": "User/workspaceStorage",
+          "options": {
+            "locations": true
+          }
+        },
+        {
+          "kind": "profile",
+          "label": "profile-backups",
+          "dir": "Backups",
+          "options": {
+            "locations": true
+          }
+        },
+        {
+          "kind": "path",
+          "label": "appdata",
+          "path": "{{appData}}",
+          "options": {
+            "modifiedSinceMs": "{{num:sinceMs}}",
+            "maxFileBytes": 268435456,
+            "locations": true,
+            "skipExtensions": [
+              ".vhdx"
+            ]
+          }
+        },
+        {
+          "kind": "path",
+          "label": "localappdata",
+          "path": "{{localAppData}}",
+          "options": {
+            "modifiedSinceMs": "{{num:sinceMs}}",
+            "maxFileBytes": 268435456,
+            "locations": true,
+            "skipExtensions": [
+              ".vhdx",
+              ".vmdk"
+            ],
+            "skipDirs": [
+              "Docker"
+            ]
+          }
+        },
+        {
+          "kind": "path",
+          "label": "temp",
+          "path": "{{temp}}",
+          "options": {
+            "modifiedSinceMs": "{{num:sinceMs}}",
+            "maxFileBytes": 268435456,
+            "locations": true,
+            "skipDirs": [
+              "sbuild-e2e/profiles"
+            ]
+          }
+        },
+        {
+          "kind": "git",
+          "label": "clone",
+          "path": "{{clone}}"
+        },
+        {
+          "kind": "command",
+          "label": "volume-ext",
+          "argv": [
+            "docker",
+            "run",
+            "--rm",
+            "--label",
+            "project=SchrodingerBuild",
+            "-v",
+            "sbuild-{{editorKind}}-ext:/v:ro",
+            "{{scanImage}}",
+            "tar",
+            "-C",
+            "/v",
+            "-cf",
+            "-",
+            "."
+          ]
+        },
+        {
+          "kind": "command",
+          "label": "volume-bin",
+          "argv": [
+            "docker",
+            "run",
+            "--rm",
+            "--label",
+            "project=SchrodingerBuild",
+            "-v",
+            "sbuild-{{editorKind}}-bin:/v:ro",
+            "{{scanImage}}",
+            "tar",
+            "-C",
+            "/v",
+            "-cf",
+            "-",
+            "."
+          ]
+        }
+      ]
+    }
+  ]
+}

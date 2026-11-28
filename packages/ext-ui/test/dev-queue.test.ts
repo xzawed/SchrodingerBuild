@@ -1,3 +1,5 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   BUILTIN_DEFAULTS,
@@ -815,4 +817,40 @@ describe('M3-B harness helpers (Task 9)', () => {
     expect(boundPortCount('[1]')).toBeUndefined();
     expect(boundPortCount(undefined)).toBeUndefined();
   });
+});
+
+describe('command step account (Task 9)', () => {
+  it('command takes an account for the login inside sbuild.importCode', () => {
+    expect(parseQueue({ runId: 'x', steps: [{ step: 'command', id: 'sbuild.importCode', account: 'dev1' }] }).steps[0]).toEqual({
+      step: 'command',
+      id: 'sbuild.importCode',
+      account: 'dev1',
+    });
+    expect(parseQueue({ runId: 'x', steps: [{ step: 'command', id: 'sbuild.rekey' }] }).steps[0]).toEqual({ step: 'command', id: 'sbuild.rekey' });
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'command', id: 'sbuild.importCode', account: 'a b' }] }))).toBe('steps.0.account');
+  });
+});
+
+// The M3-B measurement queues (scripts/e2e/m3b/queue-*.json) are templates the driver fills in. With stand-ins for
+// the placeholders, each one must pass the real parser, so a typo fails here and not in a measurement run.
+describe('M3-B queue templates', () => {
+  const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
+  const files = readdirSync(dir).filter((f) => /^queue-.*\.json$/.test(f));
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+
+  it('there are templates', () => {
+    expect(files.length).toBeGreaterThanOrEqual(6);
+  });
+  for (const f of files) {
+    it(`${f} parses`, () => {
+      const q = parseQueue(JSON.parse(fill(readFileSync(join(dir, f), 'utf8'))));
+      expect(q.steps.length).toBeGreaterThan(0);
+    });
+  }
 });

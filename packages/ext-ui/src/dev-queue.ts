@@ -155,8 +155,11 @@ export type Step = Common &
     | { step: 'repoVersion'; path: string }
     | { step: 'untitledCount' }
     | { step: 'cleanup' }
-    /** Runs a UI command and waits until it returns. Modal answers come from the step or the queue. */
-    | { step: 'command'; id: DevCommandId }
+    /**
+     * Runs a UI command and waits until it returns. Modal answers come from the step or the queue. `account` answers
+     * the login prompts inside it (`sbuild.importCode` logs in before it starts the container).
+     */
+    | { step: 'command'; id: DevCommandId; account?: string }
     /** Header versions of every non-ignored file in this window's host clone. Counts only; no paths. */
     | { step: 'repoVersions' }
     /** Opens a workspace file without editing it. */
@@ -714,8 +717,13 @@ function parseStep(v: unknown, at: string): Step {
       keys('expect');
       return { ...common, step: 'workspaceBytes', expect: int(v, 'expect', at, 1, Number.MAX_SAFE_INTEGER) };
     case 'command':
-      keys('id');
-      return { ...common, step: 'command', id: str(v, 'id', at, (x) => (DEV_COMMAND_IDS as readonly string[]).includes(x)) as DevCommandId };
+      keys('id', 'account');
+      return drop({
+        ...common,
+        step: 'command',
+        id: str(v, 'id', at, (x) => (DEV_COMMAND_IDS as readonly string[]).includes(x)) as DevCommandId,
+        account: optStr(v, 'account', at, (x) => SAFE_NAME.test(x)),
+      });
     case 'repoVersions':
       keys();
       return { ...common, step: 'repoVersions' };

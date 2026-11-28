@@ -685,7 +685,7 @@ class Harness {
       case 'cleanup':
         return this.cleanup();
       case 'command':
-        return this.runCommand(step.id);
+        return this.runCommand(step.id, step.account);
       case 'repoVersions':
         return this.repoVersions();
       case 'openFile':
@@ -1532,7 +1532,10 @@ class Harness {
     }
   }
 
-  private async runCommand(id: DevCommandId): Promise<Result> {
+  private async runCommand(id: DevCommandId, accountName: string | undefined): Promise<Result> {
+    if (accountName !== undefined && this.current !== undefined) {
+      this.current.account = { name: accountName, value: await this.loadAccount(accountName) };
+    }
     await vscode.commands.executeCommand(id);
     return { ok: !this.errorShown(), id };
   }
