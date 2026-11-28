@@ -164,7 +164,7 @@ dev:
   | 이름 | 붙는 곳 | 담기는 것 |
   |---|---|---|
   | `go-modules` | `/root/go/pkg/mod` | Go 모듈 캐시(`GOMODCACHE`, `images/dev-go`). 받은 모듈의 zip과 소스, VCS 저장소 |
-  | `pip` | `/root/.cache/pip` | pip의 내려받기 캐시와 휠 캐시(`PIP_CACHE_DIR`, `images/dev-python`) |
+  | `pip` | `/root/.cache/pip`(**[M3-B 최종 검토]** `/root/.cache/pip/http-v2`만, 아래) | pip의 내려받기 캐시와 휠 캐시(`PIP_CACHE_DIR`, `images/dev-python`) |
   | `cargo-registry` | `/root/.cargo/registry` | 레지스트리 색인, `.crate`, 풀어 둔 소스 |
   | `cargo-git` | `/root/.cargo/git` | git 의존성의 저장소와 체크아웃 |
 
@@ -212,7 +212,7 @@ dev:
 - **끌 수 없을 때:** 설정 키와 적용 범위(사용자 전역 설정을 바꿔야 하는지)는 구현에서 확인한다. 끌 수 없으면 컨테이너 창이 연결 직후 그 파일을 지운다(10장).
 - **[M3-B 최종 검토]** 설정만으로는 막지 못했다(실측). Cursor는 프로필의 첫 세션에서 Machine 설정을 늦게 읽어 git 설정을 복사하고 호스트의 Windows OpenSSH 에이전트를 넘겼다. VS Code의 Dev Containers는 이 키들이 `machine` 범위라 Machine 설정으로 닿지 않는다. GPG 에이전트를 넘기고, git 자격 증명 도우미와 호스트 통로(`REMOTE_CONTAINERS_IPC`)를 남겼다. 사용자 전역 설정은 바꾸지 않는다(위). 그래서 연결 직후의 정리를 넓혔다(`HOST_FORWARD_CLEANUP_SCRIPT`).
   - 대상: 복사된 설정, 넘겨진 에이전트 소켓(컨테이너 프로세스의 `SSH_AUTH_SOCK`·`REMOTE_CONTAINERS_IPC`가 가리키는 것까지), GPG 소켓, 도우미, Docker 자격 증명 설정.
-  - 세션 내내 10초마다 되풀이한다. 연결 직후 정리가 돌지 못했거나, 지운 뒤에도 남은 것이 있으면 세션을 끝낸다(새 종료 이유 `host_forwarding`, fail closed). 세션 중에는 정리가 연속 3번 돌지 못해도 끝낸다(Cursor 보안 에이전트 검토: 컨테이너 안 코드가 정리를 계속 실패하게 만들 수 있다).
+  - 세션 내내 10초마다 되풀이한다. 연결 직후에는 정리가 돌지 못하거나 지운 뒤에도 남은 것이 있으면 세션을 끝낸다(새 종료 이유 `host_forwarding`, fail closed). 10초 검사에서는 남은 것이 있으면 바로, 정리가 연속 3번(30초) 돌지 못하면 끝낸다(Cursor 보안 에이전트 검토: 컨테이너 안 코드가 정리를 계속 실패하게 만들 수 있다). 한 번의 일시 실패는 다음 검사가 다시 한다.
   - GPG 전달 설정(`dev.containers.enableGPGAgentForwarding`)도 끈다. 컨테이너 안에서 호스트의 키로 서명하거나 푸시하는 길은 없다. 확장이 설정을 마치고 첫 정리가 끝나기 전의 틈은 남는다. 그때는 아직 사용자 코드가 돌지 않는다.
 
 ### 5.10 포트
