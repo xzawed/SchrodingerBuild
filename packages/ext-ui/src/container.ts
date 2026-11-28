@@ -221,23 +221,26 @@ export const SETUP_ALIVE_SCRIPT = `touch ${ALIVE_FILE}`;
  * (with the e-mail address) and forwarded the host SSH agent on a profile's first session; VS Code forwarded the GPG
  * agent and left a git credential helper and its host channel (`REMOTE_CONTAINERS_IPC`). Unlinking a socket stops new
  * connections through it. The sockets the container's processes are told to use are found through their environment,
- * whatever their names. Prints only how many entries it removed.
+ * whatever their names; only those under /tmp, /root and /run are removed (never a workspace file). Prints how many
+ * entries it removed and how many are still there afterwards: anything left (a socket it could not remove, one
+ * outside those folders) ends the session (fail closed, security review).
  */
 export const HOST_FORWARD_CLEANUP_SCRIPT = [
   'n=0',
-  'rmv() { if [ -e "$1" ] || [ -L "$1" ]; then rm -f "$1" && n=$((n+1)); fi; }',
-  'for f in /root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts /root/.docker/config.json /root/.gnupg/S.gpg-agent /root/.gnupg/S.gpg-agent.* /tmp/cursor-remote-ssh-*.sock /tmp/vscode-ssh-auth-*.sock /tmp/vscode-remote-containers-*.js; do rmv "$f"; done',
-  "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do case \"$v\" in /tmp/*|/root/*|/run/*) if [ -S \"$v\" ] || [ -L \"$v\" ]; then rmv \"$v\"; fi;; esac; done; done",
-  'echo "$n"',
+  'left=0',
+  'files="/root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts /root/.docker/config.json /root/.gnupg/S.gpg-agent /root/.gnupg/S.gpg-agent.* /tmp/cursor-remote-ssh-*.sock /tmp/vscode-ssh-auth-*.sock /tmp/vscode-remote-containers-*.js"',
+  "socks() { for e in /proc/[0-9]*/environ; do tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-; done; }",
+  'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then rm -f "$f" && n=$((n+1)); fi; done',
+  'for v in $(socks); do case "$v" in /tmp/*|/root/*|/run/*) if [ -S "$v" ] || [ -L "$v" ]; then rm -f "$v" && n=$((n+1)); fi;; esac; done',
+  'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then left=$((left+1)); fi; done',
+  'for v in $(socks); do if [ -S "$v" ] || [ -L "$v" ]; then left=$((left+1)); fi; done',
+  'echo "$n $left"',
 ].join('\n');
 
-/** When the cleanup runs again after the attach, in case an extension sets its forwarding up late. */
-export const HOST_FORWARD_RECLEAN_MS: readonly number[] = [15_000, 60_000];
-
-/** The count `HOST_FORWARD_CLEANUP_SCRIPT` prints; undefined for anything else. */
-export function hostForwardCleanupCount(stdout: string): number | undefined {
-  const m = /^(\d{1,6})\n?$/.exec(stdout);
-  return m === null ? undefined : Number(m[1]);
+/** What `HOST_FORWARD_CLEANUP_SCRIPT` prints; undefined for anything else. */
+export function hostForwardCleanupCount(stdout: string): { removed: number; left: number } | undefined {
+  const m = /^(\d{1,6}) (\d{1,6})\n?$/.exec(stdout);
+  return m === null ? undefined : { removed: Number(m[1]), left: Number(m[2]) };
 }
 
 // M3-B design 5.8: a proxy for dev image builds and the dev container, where container DNS cannot resolve

@@ -703,16 +703,17 @@ test('the host forwarding cleanup removes the copied files and the forwarded age
   }
   // Wherever an extension put them: the sockets the container's processes are told to use.
   for (const name of ['SSH_AUTH_SOCK', 'REMOTE_CONTAINERS_IPC']) expect(HOST_FORWARD_CLEANUP_SCRIPT).toContain(name);
-  // It prints only a count.
-  expect(HOST_FORWARD_CLEANUP_SCRIPT.trimEnd().endsWith('echo "$n"')).toBe(true);
+  // It prints only counts: what it removed and what is still there afterwards (fail closed on the second).
+  expect(HOST_FORWARD_CLEANUP_SCRIPT.trimEnd().endsWith('echo "$n $left"')).toBe(true);
 });
 
-test('hostForwardCleanupCount reads the count the cleanup prints', () => {
-  expect(hostForwardCleanupCount('0\n')).toBe(0);
-  expect(hostForwardCleanupCount('3\n')).toBe(3);
+test('hostForwardCleanupCount reads the removed and left counts the cleanup prints', () => {
+  expect(hostForwardCleanupCount('0 0\n')).toEqual({ removed: 0, left: 0 });
+  expect(hostForwardCleanupCount('3 1\n')).toEqual({ removed: 3, left: 1 });
   expect(hostForwardCleanupCount('')).toBeUndefined();
-  expect(hostForwardCleanupCount('x\n')).toBeUndefined();
-  expect(hostForwardCleanupCount('1\n2\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('3\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('x 0\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('1 0\n2 0\n')).toBeUndefined();
 });
 
 test('machineSettings also turns the GPG agent forwarding off', () => {

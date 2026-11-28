@@ -16,7 +16,6 @@ import {
   containerCheckVerdict,
   containerNameFromAuthority,
   HOST_FORWARD_CLEANUP_SCRIPT,
-  HOST_FORWARD_RECLEAN_MS,
   SETUP_ALIVE_SCRIPT,
   hostForwardCleanupCount,
   ignoredMaxBytesSetting,
@@ -347,11 +346,19 @@ export class ContainerWindow {
     );
   }
 
-  /** Removes what the container extension forwarded or copied from the host; logs only the count (M3-B 5.9). */
-  private async cleanHostForwarding(when: string): Promise<void> {
+  /**
+   * Removes what the container extension forwarded or copied from the host (M3-B 5.9, final review). Logs only counts.
+   * 'left' when something is still there afterwards, 'failed' when the cleanup could not run or answer.
+   */
+  private async cleanHostForwarding(when: string): Promise<'clean' | 'left' | 'failed'> {
     const r = await execScript(this.name, HOST_FORWARD_CLEANUP_SCRIPT).catch(() => undefined);
-    const removed = r !== undefined && r.code === 0 ? hostForwardCleanupCount(r.stdout) : undefined;
-    this.ctx.log(removed === undefined ? `host forwarding cleanup (${when}) failed` : `host forwarding cleanup (${when}): removed ${removed}`);
+    const counts = r !== undefined && r.code === 0 ? hostForwardCleanupCount(r.stdout) : undefined;
+    if (counts === undefined) {
+      this.ctx.log(`host forwarding cleanup (${when}) failed`);
+      return 'failed';
+    }
+    this.ctx.log(`host forwarding cleanup (${when}): removed ${counts.removed}, left ${counts.left}`);
+    return counts.left === 0 ? 'clean' : 'left';
   }
 
   private async run(): Promise<void> {
@@ -363,14 +370,8 @@ export class ContainerWindow {
     // before this window ran. First and awaited, on every attach: the setup below can wait minutes on trust dialogs or
     // reload the window. Again shortly after, since an extension can set its forwarding up late (final review).
     // `docker exec` from the host, so it needs nothing in the container.
-    await this.cleanHostForwarding('attach');
-    for (const ms of HOST_FORWARD_RECLEAN_MS) {
-      this.timers.push(
-        setTimeout(() => {
-          if (this.ending === undefined) void this.cleanHostForwarding(`+${ms / 1000}s`);
-        }, ms),
-      );
-    }
+    // Fail closed: a cleanup that could not run, or that left a socket behind, ends the session before anything runs.
+    if ((await this.cleanHostForwarding('attach')) !== 'clean') return this.end('host_forwarding');
     // M3-B design 5.10: a setting changed while the window was closed, or during the session, ends it.
     if (this.portHostExposed()) return this.end('port_exposed');
     this.portHostWatch = vscode.workspace.onDidChangeConfiguration((e) => {
@@ -1052,9 +1053,16 @@ export class ContainerWindow {
     this.checkingContainer = true;
     try {
       const running = await containerRunning(this.name).catch(() => undefined);
-      if (this.ending !== undefined || containerCheckVerdict(running) !== 'gone') return;
-      this.ctx.log('the dev container is no longer running');
-      await this.end('container_gone');
+      if (this.ending !== undefined) return;
+      if (containerCheckVerdict(running) === 'gone') {
+        this.ctx.log('the dev container is no longer running');
+        await this.end('container_gone');
+        return;
+      }
+      if (running !== true) return;
+      // The whole session: an extension may set forwarding up again (a reload, a reconnect). A failed run is retried
+      // on the next check; one that leaves something behind ends the session.
+      if ((await this.cleanHostForwarding('check')) === 'left' && this.ending === undefined) await this.end('host_forwarding');
     } finally {
       this.checkingContainer = false;
     }
