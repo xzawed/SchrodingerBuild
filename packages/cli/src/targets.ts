@@ -1,0 +1,261 @@
+import { normalizeRelPath } from '@sbuild/crypto';
+import { loadConfigDocument, ProjectConfigError } from '@sbuild/ext-protocol';
+import { TargetsConfigError } from './config-error.js';
+import { validateGlob } from './glob.js';
+
+export { TargetsConfigError } from './config-error.js';
+
+export interface BuildSection {
+  dockerfile: string;
+  command: string[];
+  artifacts: string[];
+  caches: string[];
+  writable: string[];
+  network: boolean;
+  memoryBytes: number;
+}
+
+export interface RunSection {
+  dockerfile: string;
+  command: string[];
+  ports: number[];
+  env: Record<string, string>;
+  writable: string[];
+}
+
+export interface Target {
+  name: string;
+  /** '' is the repository root. */
+  dir: string;
+  build: BuildSection;
+  run: RunSection;
+}
+
+/** No target was named while there are several, or the named one does not exist. */
+export class TargetSelectError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TargetSelectError';
+  }
+}
+
+// A leading hyphen would read as a CLI option.
+const TARGET_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Mount paths become docker mount specs, where ',', ':' and '=' separate options.
+const MOUNT_SEGMENT = /^[A-Za-z0-9._+@-]+$/;
+const MEMORY = /^([0-9]+)([kmg])$/i;
+const UNIT = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 } as const;
+const MEMORY_MIN = 64 * UNIT.m;
+const MEMORY_MAX = 64 * UNIT.g;
+const MEMORY_DEFAULT = 2 * UNIT.g;
+// What every build or app container already mounts (design 5.8): the volumes, which also take
+// nothing below them, and the default tmpfs mounts.
+const VOLUMES = ['/work', '/app'];
+const DEFAULT_TMPFS = new Set(['/tmp', '/root']);
+
+const TARGET_KEYS = new Set(['dir', 'build', 'run']);
+const BUILD_KEYS = new Set(['dockerfile', 'command', 'artifacts', 'caches', 'writable', 'network', 'memory']);
+const RUN_KEYS = new Set(['dockerfile', 'command', 'ports', 'env', 'writable']);
+
+/**
+ * The strict check of `targets` in `schrodinger.yml` (design 5.2). Keys outside `targets` belong
+ * to the editor and are not looked at; an unknown key inside it is an error, so a typo cannot turn
+ * a setting off. Every error is a TargetsConfigError whose item is the key path.
+ */
+export function parseTargets(text: string): Map<string, Target> {
+  let root: Record<string, unknown>;
+  try {
+    root = loadConfigDocument(text);
+  } catch (err) {
+    if (err instanceof ProjectConfigError) throw new TargetsConfigError(err.field);
+    throw err;
+  }
+  const targets = root.targets;
+  if (absent(targets)) throw new TargetsConfigError('targets', 'missing');
+  if (!isMapping(targets) || Object.keys(targets).length === 0) throw new TargetsConfigError('targets');
+  const out = new Map<string, Target>();
+  for (const [name, value] of Object.entries(targets)) {
+    const at = `targets.${showKey(name)}`;
+    if (!TARGET_NAME.test(name)) throw new TargetsConfigError(at);
+    const target = mapping(value, at, TARGET_KEYS);
+    out.set(name, {
+      name,
+      dir: dir(target.dir, `${at}.dir`),
+      build: build(target.build, `${at}.build`),
+      run: run(target.run, `${at}.run`),
+    });
+  }
+  return out;
+}
+
+export function selectTarget(targets: Map<string, Target>, name: string | undefined): Target {
+  // Target names passed TARGET_NAME, so they are safe to show. The name asked for is not shown.
+  const names = [...targets.keys()].join(', ');
+  if (name === undefined) {
+    const [only, ...more] = targets.values();
+    if (only !== undefined && more.length === 0) return only;
+    throw new TargetSelectError(`target name required (${names})`);
+  }
+  const target = targets.get(name);
+  if (target === undefined) throw new TargetSelectError(`unknown target (${names})`);
+  return target;
+}
+
+function build(value: unknown, at: string): BuildSection {
+  const section = requiredMapping(value, at, BUILD_KEYS);
+  const mounts = new Set<string>();
+  return {
+    dockerfile: relPath(section.dockerfile, `${at}.dockerfile`),
+    command: command(section.command, `${at}.command`),
+    artifacts: artifacts(section.artifacts, `${at}.artifacts`),
+    caches: mountPaths(section.caches, `${at}.caches`, mounts),
+    writable: mountPaths(section.writable, `${at}.writable`, mounts),
+    network: network(section.network, `${at}.network`),
+    memoryBytes: memory(section.memory, `${at}.memory`),
+  };
+}
+
+function run(value: unknown, at: string): RunSection {
+  const section = requiredMapping(value, at, RUN_KEYS);
+  return {
+    dockerfile: relPath(section.dockerfile, `${at}.dockerfile`),
+    command: command(section.command, `${at}.command`),
+    ports: ports(section.ports, `${at}.ports`),
+    env: env(section.env, `${at}.env`),
+    writable: mountPaths(section.writable, `${at}.writable`, new Set()),
+  };
+}
+
+/** YAML `key:` with nothing after it reads as null; both mean "not given". */
+function absent(value: unknown): value is undefined | null {
+  return value === undefined || value === null;
+}
+
+function isMapping(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * A key as it may appear in an item: control and format characters (ESC, bidi overrides) and the
+ * line and paragraph separators replaced, at most 64 characters.
+ */
+function showKey(key: string): string {
+  const chars = Array.from(key.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?'));
+  return chars.length > 64 ? `${chars.slice(0, 64).join('')}…` : chars.join('');
+}
+
+function mapping(value: unknown, at: string, known: ReadonlySet<string>): Record<string, unknown> {
+  if (!isMapping(value)) throw new TargetsConfigError(at);
+  for (const key of Object.keys(value)) {
+    if (!known.has(key)) throw new TargetsConfigError(`${at}.${showKey(key)}`, 'unknown key');
+  }
+  return value;
+}
+
+function requiredMapping(value: unknown, at: string, known: ReadonlySet<string>): Record<string, unknown> {
+  if (absent(value)) throw new TargetsConfigError(at, 'missing');
+  return mapping(value, at, known);
+}
+
+function list(value: unknown, at: string, min: number, max: number): unknown[] {
+  if (!Array.isArray(value) || value.length < min || value.length > max) throw new TargetsConfigError(at);
+  return value;
+}
+
+function relPath(value: unknown, at: string): string {
+  if (absent(value)) throw new TargetsConfigError(at, 'missing');
+  if (typeof value !== 'string') throw new TargetsConfigError(at);
+  try {
+    return normalizeRelPath(value);
+  } catch {
+    // normalizeRelPath's message carries the path.
+    throw new TargetsConfigError(at);
+  }
+}
+
+/** normalizeRelPath rejects the empty path, so the root is handled here. */
+function dir(value: unknown, at: string): string {
+  return absent(value) || value === '.' ? '' : relPath(value, at);
+}
+
+function command(value: unknown, at: string): string[] {
+  if (absent(value)) throw new TargetsConfigError(at, 'missing');
+  return list(value, at, 1, 256).map((arg, i) => {
+    // NUL cannot reach an argv; spawn would reject it with the value in the message.
+    if (typeof arg !== 'string' || arg.length === 0 || arg.length > 4096 || arg.includes('\0')) {
+      throw new TargetsConfigError(`${at}[${i}]`);
+    }
+    return arg;
+  });
+}
+
+function artifacts(value: unknown, at: string): string[] {
+  if (absent(value)) throw new TargetsConfigError(at, 'missing');
+  return list(value, at, 1, 64).map((pattern, i) => {
+    const item = `${at}[${i}]`;
+    if (typeof pattern !== 'string') throw new TargetsConfigError(item);
+    validateGlob(pattern, item);
+    // After validateGlob this only applies NFC and the control-character rule, as for every path.
+    return relPath(pattern, item);
+  });
+}
+
+function mountPaths(value: unknown, at: string, seen: Set<string>): string[] {
+  if (absent(value)) return [];
+  return list(value, at, 0, 32).map((path, i) => {
+    if (typeof path !== 'string' || !isMountPath(path) || seen.has(path)) throw new TargetsConfigError(`${at}[${i}]`);
+    seen.add(path);
+    return path;
+  });
+}
+
+function isMountPath(path: string): boolean {
+  if (!path.startsWith('/')) return false;
+  // MOUNT_SEGMENT needs one character, so '/', '//' and a trailing '/' fail here.
+  const segments = path.slice(1).split('/');
+  if (!segments.every((s) => s !== '.' && s !== '..' && MOUNT_SEGMENT.test(s))) return false;
+  if (DEFAULT_TMPFS.has(path)) return false;
+  return !VOLUMES.some((v) => path === v || path.startsWith(`${v}/`));
+}
+
+function network(value: unknown, at: string): boolean {
+  if (absent(value)) return true;
+  if (typeof value !== 'boolean') throw new TargetsConfigError(at);
+  return value;
+}
+
+function memory(value: unknown, at: string): number {
+  if (absent(value)) return MEMORY_DEFAULT;
+  const match = typeof value === 'string' ? MEMORY.exec(value) : null;
+  const bytes = match ? Number(match[1]) * UNIT[match[2]!.toLowerCase() as keyof typeof UNIT] : NaN;
+  if (!(bytes >= MEMORY_MIN && bytes <= MEMORY_MAX)) throw new TargetsConfigError(at);
+  return bytes;
+}
+
+function ports(value: unknown, at: string): number[] {
+  if (absent(value)) return [];
+  const seen = new Set<number>();
+  return list(value, at, 0, 16).map((port, i) => {
+    if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535 || seen.has(port)) {
+      throw new TargetsConfigError(`${at}[${i}]`);
+    }
+    seen.add(port);
+    return port;
+  });
+}
+
+function env(value: unknown, at: string): Record<string, string> {
+  if (absent(value)) return {};
+  if (!isMapping(value)) throw new TargetsConfigError(at);
+  const entries = Object.entries(value);
+  if (entries.length > 64) throw new TargetsConfigError(at);
+  for (const [key, v] of entries) {
+    // SBUILD_ is the CLI's own namespace, as for M2's custom images.
+    if (!ENV_KEY.test(key) || key.startsWith('SBUILD_') || typeof v !== 'string' || v.includes('\0')) {
+      throw new TargetsConfigError(`${at}.${showKey(key)}`);
+    }
+  }
+  // fromEntries defines own properties, so a key such as __proto__ stays an entry.
+  return Object.fromEntries(entries) as Record<string, string>;
+}

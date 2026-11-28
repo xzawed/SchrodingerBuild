@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+    "paths": {
+      "@sbuild/crypto": ["../crypto/src/index.ts"],
+      "@sbuild/edit-client": ["../edit-client/src/index.ts"],
+      "@sbuild/ext-protocol": ["../ext-protocol/src/index.ts"]
+    }
+  },
+  "include": ["src", "test"]
+}
