@@ -1,6 +1,18 @@
 import { PassThrough } from 'node:stream';
 import { expect, test } from 'vitest';
-import { Job, type CommandDeps } from '../src/job.js';
+import { Job, watchOutput, type CommandDeps } from '../src/job.js';
+
+test('watchOutput keeps a stdout or stderr error from throwing and remembers it', () => {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const failed = watchOutput([stdout, stderr]);
+  expect(failed()).toBe(false);
+
+  // Without a listener, emitting 'error' throws: that is the crash on an unhandled EPIPE.
+  expect(() => stderr.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))).not.toThrow();
+
+  expect(failed()).toBe(true);
+});
 
 const PROJECT = '0f6a1c2e-1111-4222-8333-444455556666';
 

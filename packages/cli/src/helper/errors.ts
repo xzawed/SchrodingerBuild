@@ -15,6 +15,8 @@ export type HelperErrorCode =
   | 'DECRYPT_FAILED'
   /** An entry of the clone vanished or changed kind while the tree was read. */
   | 'SOURCE_CHANGED'
+  /** The build volume ran out of space or inodes: the source is bigger than the target's build.memory. */
+  | 'NO_SPACE'
   /** An artifact pattern matched nothing; `pattern` is its index. */
   | 'NO_MATCH'
   /** A matched artifact is a symlink or a special file. */

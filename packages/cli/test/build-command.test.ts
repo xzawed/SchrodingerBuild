@@ -3,9 +3,10 @@ import { join } from 'node:path';
 import { deriveArtifactKey } from '@sbuild/crypto';
 import { describe, expect, test, vi } from 'vitest';
 import { buildCommand, EXIT } from '../src/build-command.js';
+import { watchOutput } from '../src/job.js';
 import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
 import { PromptCancelled } from '../src/session.js';
-import { answers, BUILD_DOCKERFILE, harness, makeClone, RUN_DOCKERFILE } from './command-fixtures.js';
+import { answers, BUILD_DOCKERFILE, countingPrompter, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE } from './command-fixtures.js';
 import type { ContainerContext } from './fake-docker.js';
 import { PROJECT, openBundle, useTempDirs } from './helper-fixtures.js';
 
@@ -194,6 +195,83 @@ describe('sbuild build', () => {
 
     expect(h.err()).not.toContain('예상하지 못한');
     expect(h.server.calls).toEqual([]);
+  });
+
+  test('a stdout that closes once the build is done (sbuild build | true) changes nothing and says nothing', async () => {
+    const { h, run } = await setup();
+
+    expect(await run()).toBe(EXIT.OK);
+    h.deps.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+
+    expect(h.err()).not.toContain('출력을 받는 쪽이 닫혀');
+  });
+
+  test('an output pipe that closed before the job (2>&1 | true during the helper build) ends it at once', async () => {
+    const { h, run } = await setup();
+    const { prompter, asked } = countingPrompter();
+    h.deps.prompter = prompter;
+    // What main.ts's watchOutput saw before the Job existed. Node's stdio streams stay undestroyed
+    // after an EPIPE, so the Job cannot tell from the stream itself.
+    const failed = watchOutput([h.deps.stdout, h.deps.stderr]);
+    h.deps.stderr.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    h.deps.outputFailed = failed;
+
+    expect(await run()).toBe(EXIT.INTERRUPTED);
+
+    expect(asked()).toBe(0);
+    expect(h.server.calls).toEqual([]);
+    expect(h.docker.calls.filter((c) => c.startsWith('spawn') || c.startsWith('volume create'))).toEqual([]);
+  });
+
+  test('Ctrl+C before the login questions exits 130 without asking them', async () => {
+    const { h, run } = await setup();
+    const { prompter, asked } = countingPrompter();
+    h.deps.prompter = prompter;
+    interruptAtSweep(h);
+
+    expect(await run()).toBe(EXIT.INTERRUPTED);
+
+    expect(asked()).toBe(0);
+    expect(h.server.calls).toEqual([]);
+    expect(h.docker.calls.filter((c) => c.startsWith('spawn') || c.startsWith('volume create'))).toEqual([]);
+  });
+
+  test('Ctrl+C at a login question on a piped stdin (no readline Ctrl+C) exits 130 at once', async () => {
+    const { h, run } = await setup();
+    let asked = false;
+    h.deps.prompter = {
+      // A pipe that never sends a line: only the process-level SIGINT can end the question.
+      line: () => ((asked = true), new Promise<string>(() => {})),
+      secret: () => new Promise<string>(() => {}),
+    };
+    const result = run();
+    await vi.waitFor(() => expect(asked).toBe(true));
+
+    h.interrupt();
+
+    expect(await result).toBe(EXIT.INTERRUPTED);
+    expect(h.server.calls).toEqual([]);
+  });
+
+  test('a second Ctrl+C while the login request hangs exits at once; the first lets it finish', async () => {
+    const { h, run } = await setup();
+    const client = h.deps.client;
+    let requested = false;
+    h.deps.client = (server) => {
+      const c = client(server);
+      c.login = () => ((requested = true), new Promise<never>(() => {}));
+      return c;
+    };
+    let settled = false;
+    const result = run().finally(() => (settled = true));
+    await vi.waitFor(() => expect(requested).toBe(true));
+
+    h.interrupt();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(settled).toBe(false);
+    h.interrupt();
+
+    expect(await result).toBe(EXIT.INTERRUPTED);
   });
 
   test('a volume docker refuses to create is reported and not removed', async () => {

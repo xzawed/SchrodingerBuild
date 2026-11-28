@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { PassThrough } from 'node:stream';
+import { expect, test, vi } from 'vitest';
 import { assertBindSource, BindSourceError, createDockerPort, DockerUnavailableError } from '../src/docker.js';
 import { useTempDirs, win32 } from './helper-fixtures.js';
 
@@ -15,6 +16,24 @@ test('run captures stdout and stderr apart, passes its input and returns the exi
     code: 3,
     stdout: 'kept',
   });
+});
+
+test('run with a screen shows both streams as they arrive and still captures them', async () => {
+  const screen = new PassThrough();
+  let shown = '';
+  screen.on('data', (d: Buffer) => (shown += d.toString()));
+  // The child writes, then waits until the test creates `go`, so the output is seen before the exit.
+  const go = join(await tempDir(), 'go');
+  const script = 'const f = process.argv[1]; process.stdout.write("out\\n"); process.stderr.write("err\\n"); setInterval(() => require("fs").existsSync(f) && process.exit(0), 20); setTimeout(() => process.exit(1), 10000);';
+  let done = false;
+  const result = port.run(['-e', script, go], undefined, screen).finally(() => (done = true));
+
+  await vi.waitFor(() => expect(shown).toContain('err\n'));
+  expect(shown).toContain('out\n');
+  expect(done).toBe(false);
+  await writeFile(go, '');
+
+  expect(await result).toMatchObject({ code: 0, stdout: 'out\n', stderr: 'err\n' });
 });
 
 test.skipIf(win32)('a process killed by a signal exits 128 plus the signal number', async () => {

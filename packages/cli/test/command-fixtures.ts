@@ -101,6 +101,25 @@ export interface Harness {
   err: () => string;
 }
 
+/** Presses Ctrl+C while the start-up sweep lists volumes, the last step before the login questions. */
+export function interruptAtSweep(h: Harness): void {
+  const run = h.docker.run.bind(h.docker);
+  h.docker.run = async (args, input) => {
+    if (args[0] === 'volume' && args[1] === 'ls') h.interrupt();
+    return run(args, input);
+  };
+}
+
+/** A prompter that counts the questions it is asked. */
+export function countingPrompter(): { prompter: Prompter; asked: () => number } {
+  let asked = 0;
+  const answer = async () => {
+    asked++;
+    return 'x';
+  };
+  return { prompter: { line: answer, secret: answer }, asked: () => asked };
+}
+
 export async function harness(keys: Keys, tempDir: () => Promise<string>): Promise<Harness> {
   const clock = new FakeClock();
   const docker = new FakeDocker();

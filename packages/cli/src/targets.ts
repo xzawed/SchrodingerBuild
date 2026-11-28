@@ -170,9 +170,12 @@ function relPath(value: unknown, at: string): string {
   }
 }
 
-/** normalizeRelPath rejects the empty path, so the root is handled here. */
+/** The root: omitted, '.', or '.' with more '/' and '/.' after it ('./', '././'). */
+const ROOT_DIR = /^\.(\/+\.)*\/*$/;
+
+/** normalizeRelPath rejects the empty path these normalize to, so the root is handled here. */
 function dir(value: unknown, at: string): string {
-  return absent(value) || value === '.' ? '' : relPath(value, at);
+  return absent(value) || (typeof value === 'string' && ROOT_DIR.test(value)) ? '' : relPath(value, at);
 }
 
 function command(value: unknown, at: string): string[] {

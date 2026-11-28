@@ -17,6 +17,19 @@ export interface CommandDeps {
   stderr: NodeJS.WritableStream;
   guardMount(): Promise<GuardMount>;
   helperImage(): Promise<string>;
+  /** Whether stdout or stderr failed before the job existed (main.ts: `watchOutput`). */
+  outputFailed?(): boolean;
+}
+
+/**
+ * Keeps a failing stdout or stderr (EPIPE: its reader went away, `2>&1 | true`) from killing the CLI
+ * before a Job listens, and remembers it. Node's stdio streams stay undestroyed after the error, so a
+ * Job made later could not tell from the stream itself. Returns whether one has failed.
+ */
+export function watchOutput(streams: NodeJS.WritableStream[]): () => boolean {
+  let failed = false;
+  for (const stream of streams) stream.on('error', () => (failed = true));
+  return () => failed;
 }
 
 export const EXIT = { OK: 0, FAILED: 1, USAGE: 2, SESSION_ENDED: 3, INTERRUPTED: 130 } as const;
@@ -151,6 +164,9 @@ export class Job {
   #volume: string | undefined;
   #stopPings: (() => void) | undefined;
   #interrupts = 0;
+  #outputClosed = false;
+  /** Set when cleanup starts: the job's work is over, so a closed output has nothing left to stop. */
+  #finished = false;
   #force!: () => void;
 
   constructor(deps: CommandDeps, projectId: string) {
@@ -158,6 +174,12 @@ export class Job {
     this.ids = { job: randomBytes(6).toString('hex'), projectId, createdAtSec: Math.floor(deps.clock.now() / 1000) };
     this.forced = new Promise((r) => (this.#force = r));
     deps.interrupts.on(() => this.#interrupt());
+    // `sbuild run … | head`, or `2>&1 | head`: once a reader of the CLI's output is gone, nothing more
+    // can be shown. Without a listener the EPIPE would kill the CLI with its session still open and
+    // its emptied volume left for a later sweep. The listeners stay, so a late EPIPE never crashes it.
+    for (const stream of [deps.stdout, deps.stderr]) stream.on('error', () => this.#onOutputClosed());
+    // An output that failed before the job (main.ts kept it from crashing the CLI) stops it at once.
+    if (deps.outputFailed?.() === true) this.#onOutputClosed();
   }
 
   get signal(): AbortSignal {
@@ -199,8 +221,9 @@ export class Job {
     });
     child.code.catch(() => undefined);
     if (kind === 'helper') this.#events = new HelperEvents(proc.stdout, child.code);
-    // A build's or an app's output belongs on screen (design 5.10).
-    else proc.stdout.on('data', (d: Buffer) => this.#deps.stdout.write(d));
+    // A build's or an app's output belongs on screen (design 5.10). Still read once stdout is closed,
+    // so the container is never held up by a full pipe.
+    else proc.stdout.on('data', (d: Buffer) => this.#outputClosed || this.#deps.stdout.write(d));
     this.#children.set(kind, child);
     return child;
   }
@@ -248,6 +271,7 @@ export class Job {
    * docker refuses to remove one a container still uses.
    */
   async cleanup(): Promise<void> {
+    this.#finished = true;
     this.#stopPings?.();
     for (const child of this.#children.values()) this.#stop(child);
     await Promise.all([...this.#children.values()].map((c) => Promise.race([c.code.catch(() => undefined), sleep(CHILD_EXIT_WAIT_MS)])));
@@ -280,6 +304,20 @@ export class Job {
       await sleep(VOLUME_RM_DELAY_MS);
     }
     this.#deps.stderr.write('볼륨을 지우지 못했습니다. 다음 실행이 정리합니다.\n');
+  }
+
+  /**
+   * A reader of stdout or stderr went away. Stops as the first Ctrl+C does, once: the next Ctrl+C is
+   * the second press, and a later write error counts as nothing. The notice may itself land in the
+   * closed pipe; its error comes back here and is ignored.
+   */
+  #onOutputClosed(): void {
+    if (this.#outputClosed) return;
+    this.#outputClosed = true;
+    if (this.#finished || this.signal.aborted) return;
+    this.#interrupts = 1;
+    this.#deps.stderr.write('\n출력을 받는 쪽이 닫혀 멈춥니다. 정리하는 중입니다(Ctrl+C를 누르면 바로 끝냅니다).\n');
+    this.cancel('interrupt');
   }
 
   #interrupt(): void {

@@ -17,9 +17,12 @@ export const LIMITS = {
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Mount paths become docker mount specs, where ',', ':' and '=' separate options.
 const MOUNT_SEGMENT = /^[A-Za-z0-9._+@-]+$/;
-// What every build or app container already mounts (design 5.8): the volumes, which also take
-// nothing below them, and the default tmpfs mounts.
-const VOLUMES = ['/work', '/app'];
+/** Where docker-args mounts the guard: the binary at `<dir>/sbuild-guard`, or a volume at `<dir>`. */
+export const GUARD_DIR = '/.sbuild';
+// What every build or app container already mounts (design 5.8): the volumes and the guard's folder,
+// which also take nothing below them, and the default tmpfs mounts. Docker refuses a second mount
+// at a target it already has, so the container would never start.
+const VOLUMES = ['/work', '/app', GUARD_DIR];
 const DEFAULT_TMPFS = new Set(['/tmp', '/root']);
 
 /** 1–4096 characters and no NUL: an argv cannot carry one, and spawn's refusal would quote the value. */

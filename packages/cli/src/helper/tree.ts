@@ -70,6 +70,15 @@ export async function decryptTree(p: {
     return gone ? new TreeError('SOURCE_CHANGED', failed) : err;
   };
 
+  // A tmpfs that is full, in bytes or in inodes, refuses a write or a mkdir with ENOSPC.
+  const writing = async (write: () => Promise<void>): Promise<void> => {
+    try {
+      await write();
+    } catch (err) {
+      throw (err as NodeJS.ErrnoException | null)?.code === 'ENOSPC' ? new HelperError('NO_SPACE') : err;
+    }
+  };
+
   const decryptContent = (data: Buffer, rel: string): Buffer | undefined => {
     if (!isEncrypted(data)) return undefined;
     let header;
@@ -114,8 +123,10 @@ export async function decryptTree(p: {
       if (entry.isSymbolicLink()) {
         counts.skipped++;
       } else if (entry.isDirectory()) {
-        await mkdir(plainAbs);
-        await chmod(plainAbs, 0o755);
+        await writing(async () => {
+          await mkdir(plainAbs);
+          await chmod(plainAbs, 0o755);
+        });
         await walk(cipherAbs, plainAbs, rel);
       } else if (!entry.isFile()) {
         counts.skipped++;
@@ -133,8 +144,10 @@ export async function decryptTree(p: {
           continue;
         }
         try {
-          await writeFile(plainAbs, plaintext, { flag: 'wx', mode: 0o644 });
-          await chmod(plainAbs, 0o644);
+          await writing(async () => {
+            await writeFile(plainAbs, plaintext, { flag: 'wx', mode: 0o644 });
+            await chmod(plainAbs, 0o644);
+          });
           counts.files++;
           counts.bytes += plaintext.length;
         } finally {
@@ -144,8 +157,10 @@ export async function decryptTree(p: {
     }
   };
 
-  await mkdir(p.plainRoot, { recursive: true });
-  await chmod(p.plainRoot, 0o755);
+  await writing(async () => {
+    await mkdir(p.plainRoot, { recursive: true });
+    await chmod(p.plainRoot, 0o755);
+  });
   await walk(p.cipherRoot, p.plainRoot, '');
   if (failed > 0) throw new TreeError('DECRYPT_FAILED', failed);
   return counts;

@@ -78,7 +78,9 @@ export async function cloneHead(root: string): Promise<{ commit: string; dirty: 
   }
   let status: string;
   try {
-    status = await git(root, ['status', '--porcelain', '--untracked-files=normal']);
+    // A plain `git status` refreshes the index and rewrites it under index.lock, which can fail the
+    // editor's own git command running at the same moment.
+    status = await git(root, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal']);
   } catch {
     throw new RepoError('GIT_FAILED');
   }

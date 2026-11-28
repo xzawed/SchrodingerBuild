@@ -10,8 +10,11 @@ export interface DockerProcess {
 
 /** The docker client as the commands use it; tests pass a fake. */
 export interface DockerPort {
-  /** Runs to the end. stdout and stderr are captured; nothing reaches the screen. */
-  run(args: string[], input?: string | Buffer): Promise<{ code: number; stdout: string; stderr: string }>;
+  /**
+   * Runs to the end. stdout and stderr are captured. Nothing reaches the screen unless `screen` is
+   * given: it then gets both streams as they arrive, so a long docker build shows its progress.
+   */
+  run(args: string[], input?: string | Buffer, screen?: NodeJS.WritableStream): Promise<{ code: number; stdout: string; stderr: string }>;
   /** A long-running docker client: stdin and stdout are pipes, stderr goes to the screen. */
   spawn(args: string[]): DockerProcess;
 }
@@ -54,11 +57,15 @@ function capture(stream: NodeJS.ReadableStream): () => string {
  */
 export function createDockerPort(bin: string): DockerPort {
   return {
-    async run(args, input) {
+    async run(args, input, screen) {
       const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       const exit = exitCode(child);
       const stdout = capture(child.stdout);
       const stderr = capture(child.stderr);
+      if (screen !== undefined) {
+        child.stdout.on('data', (d: Buffer) => screen.write(d));
+        child.stderr.on('data', (d: Buffer) => screen.write(d));
+      }
       child.stdin.on('error', () => undefined);
       child.stdin.end(input);
       const code = await exit;

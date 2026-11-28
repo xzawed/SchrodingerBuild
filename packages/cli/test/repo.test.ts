@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, test } from 'vitest';
@@ -95,6 +95,20 @@ describe('cloneHead', () => {
     expect(await cloneHead(root)).toEqual({ commit: head, dirty: false });
     await writeFile(join(root, 'a.txt'), 'changed');
     expect(await cloneHead(root)).toEqual({ commit: head, dirty: true });
+  });
+
+  test('leaves the index alone, so it never holds index.lock while the editor runs git', async () => {
+    const root = await newClone();
+    await writeFile(join(root, 'a.txt'), 'a');
+    await git(root, 'add', 'a.txt');
+    await git(root, '-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-m', 'one');
+    // Same content, another mtime: the index's stat data is stale, so a plain `git status` refreshes and rewrites it.
+    await utimes(join(root, 'a.txt'), new Date('2001-01-01T00:00:00Z'), new Date('2001-01-01T00:00:00Z'));
+    const index = await readFile(join(root, '.git', 'index'));
+
+    expect(await cloneHead(root)).toMatchObject({ dirty: false });
+
+    expect((await readFile(join(root, '.git', 'index'))).equals(index)).toBe(true);
   });
 });
 
