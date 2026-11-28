@@ -317,8 +317,10 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 |---|---|
 | `--rm`, 이름 `sbuild-<하이픈을 뺀 클론 ID 앞 12자>`, 라벨 `io.sbuild`·`io.sbuild.project`·`io.sbuild.clone` | 멈추면 사라진다. 남은 컨테이너를 라벨과 이름으로 찾아 정리한다 |
 | `--read-only` 루트 | 평문이 컨테이너의 디스크 기반 영역(쓰기 레이어)에 쓰이지 않게 한다 |
-| tmpfs `/workspace`(2 GB), `/root`(2 GB), `/tmp`(1 GB), `/run/sbuild`(1 MB) | 평문 작업 공간, 홈·언어 서버 캐시·에디터 서버 데이터, 임시 파일, 생존 파일. 모두 메모리이고 컨테이너와 함께 사라진다 |
+| tmpfs `/workspace`(2 GB, `schrodinger.yml`의 `dev.memory`로 바꾼다), `/root`(2 GB), `/tmp`(1 GB), `/run/sbuild`(1 MB) | 평문 작업 공간, 홈·언어 서버 캐시·에디터 서버 데이터, 임시 파일, 생존 파일. 모두 메모리이고 컨테이너와 함께 사라진다 |
 | 저장소 바인드 마운트 `/repo` | 암호문만 오간다. 평문은 컨테이너 경계를 넘지 않는다 |
+| `/repo/.git` 읽기 전용 바인드 마운트 | 컨테이너 안에서 돈 코드(의존성의 빌드 스크립트 등)가 git 훅이나 설정을 심어 호스트의 git으로 실행되지 않게 한다(M3-B D6). `.git`이 폴더(클론)나 파일(git worktree)이 아니면 편집을 시작하지 않는다(`dotGitUnsupported`). 컨테이너 터미널의 git 쓰기 명령은 실패하므로 커밋은 호스트에서 한다 |
+| 의존성 캐시 볼륨 `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>` | `schrodinger.yml`의 `dev.caches`로 고른 것만 붙인다. 받은 의존성만 디스크에 둔다(M3-B D4·D7). 라벨이 `io.sbuild=1`, `io.sbuild.project`, `io.sbuild.kind=devcache`인 볼륨만 쓰고, 같은 이름의 다른 볼륨이 있으면 시작하지 않는다(`devCacheForeign`). 같은 프로젝트의 클론끼리 공유하고 자동으로 지우지 않는다 |
 | 임시본 `/drafts`, 무시 파일 보관소 `/ignored` 바인드 마운트 | 세션이 끝나도 남아야 하는 것을 암호문으로만 호스트에 둔다 |
 | 가져오기 원본 `/import` 바인드 마운트 | 가져올 때만 붙인다. 읽기 전용이다(`runArgs`의 `importPath`) |
 | `--entrypoint /usr/bin/tini`, 이미지 뒤 명령 `-- /usr/local/bin/sbuild-watch`, `--user 0:0`, `-e SBUILD_ALIVE_TIMEOUT_SEC=290` | 바꾼 이미지가 진입점, 명령, 사용자, 감시 시한을 바꿔도 감시 프로세스가 돈다. 환경변수는 비밀값이 아니다 |
@@ -335,6 +337,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 - `files.autoSave: "afterDelay"`, `files.autoSaveDelay: 1000`, `workbench.localHistory.enabled: false`: 저장하지 않은 내용과 로컬 기록이 호스트에 평문으로 남지 않게 한다(설계 7장).
 - `go.toolsManagement.checkForUpdates: "off"`, `go.toolsManagement.autoUpdate: false`: 이미지의 gopls를 그대로 쓴다.
 - `basedpyright.importStrategy: "useBundled"`: 기본값은 `ms-python.python`에 인터프리터를 묻고, 그 확장이 없으면 활성화에 실패한다.
+- `terminal.integrated.enablePersistentSessions: false`, `terminal.integrated.persistentSessionReviveProcess: "never"`, `terminal.integrated.shellIntegration.history: 0`: 에디터가 터미널 스크롤백과 명령 기록을 이 PC에 남기지 않게 한다. 켜 두면 출력과 친 명령이 작업 공간·전역 상태 DB에 남았다(M3-B 스파이크 S6).
 
 ## 캐시 볼륨에 남는 것
 
@@ -342,6 +345,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 |---|---|
 | `sbuild-<kind>-bin` | 에디터 서버 실행 파일(Cursor 서버 또는 VS Code 서버). 에디터 버전마다 하나 |
 | `sbuild-<kind>-ext` | 컨테이너 쪽 확장 설치본: `sbuild-workspace`, 언어 확장(`golang.go`, `detachhead.basedpyright`, `rust-lang.rust-analyzer`). 이전 버전은 `.obsolete` 표시와 함께 남을 수 있다 |
+| `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>` | `dev.caches`로 고른 받은 의존성(Go 모듈, pip 내려받기·휠, cargo 레지스트리·git 의존성). 비공개 의존성을 받으면 그것도 평문으로 남는다. 컴파일 캐시와 언어 서버 색인은 이름이 없어 둘 수 없다 |
 
 설계 4.2는 소스에서 파생되지 않는 것만 볼륨에 캐시하도록 한다. 두 볼륨의 내용은 에디터 배포판과 확장 배포판에서 온 파일이고, 저장소 내용이나 이름으로 만들어지지 않는다. 에디터 서버의 데이터 폴더(로그, 상태, 설정)는 볼륨이 아니라 `/root` tmpfs에 있다. M8 실측에서 두 볼륨(468 MB, 34 MB)의 토큰·키 검색은 0건이었다.
 

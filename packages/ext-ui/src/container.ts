@@ -11,6 +11,7 @@ import {
   isBuiltinDevImage,
   isImageRef,
   type BuiltinDevImage,
+  type DevCacheName,
   type DevImageSpec,
 } from '@sbuild/ext-protocol';
 import { isCloneId, isProjectId } from './repo.js';
@@ -205,6 +206,65 @@ export const WATCH_ENTRYPOINT = '/usr/bin/tini';
 export const WATCH_COMMAND = ['--', '/usr/local/bin/sbuild-watch'] as const;
 /** sbuild-watch stops the container once the alive file is this old (or, without one, the container). */
 export const ALIVE_TIMEOUT_SEC = 290;
+
+/** `/workspace` tmpfs size when `dev.memory` is absent; `run-flags.json` holds the same value (2g). */
+export const DEFAULT_WORKSPACE_BYTES = 2 * 1024 ** 3;
+
+// Dependency caches (M3-B design 5.6, D7): fixed names on fixed paths, so a compile cache or a language-server
+// index can never be put on a disk volume.
+const DEV_CACHE_TARGETS: Record<DevCacheName, string> = {
+  'go-modules': '/root/go/pkg/mod',
+  pip: '/root/.cache/pip',
+  'cargo-registry': '/root/.cargo/registry',
+  'cargo-git': '/root/.cargo/git',
+};
+
+export function devCacheTarget(name: DevCacheName): string {
+  return DEV_CACHE_TARGETS[name];
+}
+
+/** Shared by the clones of a project and never removed automatically. Holds no plaintext name. */
+export function devCacheVolume(projectId: string, name: DevCacheName): string {
+  return `sbuild-devcache-${projectId.slice(0, 8)}-${name}`;
+}
+
+/** `docker volume inspect` labels: absent volume → create; ours → ok; anything else → foreign (never mounted). */
+export function devCacheVolumeVerdict(labels: Record<string, string> | undefined, projectId: string): 'create' | 'ok' | 'foreign' {
+  if (labels === undefined) return 'create';
+  return labels['io.sbuild'] === '1' && labels['io.sbuild.project'] === projectId && labels['io.sbuild.kind'] === 'devcache'
+    ? 'ok'
+    : 'foreign';
+}
+
+/**
+ * After `docker volume create`: it also returns 0 when a volume of that name already exists (created by someone
+ * else after our inspect), and then keeps that volume's labels. Only labels read back afterwards count.
+ */
+export function devCacheVolumeAfterCreate(labels: Record<string, string> | undefined, projectId: string): 'ok' | 'foreign' | 'failed' {
+  const verdict = devCacheVolumeVerdict(labels, projectId);
+  return verdict === 'create' ? 'failed' : verdict;
+}
+
+export type DotGitKind = 'dir' | 'file';
+
+/** The message names only the code: the clone path is not logged. */
+export class UnsupportedDotGitError extends Error {
+  constructor(readonly code: 'missing' | 'other') {
+    super(`.git is ${code === 'missing' ? 'missing' : 'not a folder or a regular file'}`);
+    this.name = 'UnsupportedDotGitError';
+  }
+}
+
+/**
+ * D6: the container mounts the clone's .git read-only. A clone has a .git folder, a git worktree a .git file;
+ * anything else (a symlink, which `lstat` reports as neither) cannot be mounted safely.
+ */
+export function dotGitKind(st: { isDirectory(): boolean; isFile(): boolean } | undefined): DotGitKind {
+  if (st === undefined) throw new UnsupportedDotGitError('missing');
+  if (st.isDirectory()) return 'dir';
+  if (st.isFile()) return 'file';
+  throw new UnsupportedDotGitError('other');
+}
 const ALIVE_TIMEOUT_ENV = `SBUILD_ALIVE_TIMEOUT_SEC=${ALIVE_TIMEOUT_SEC}`;
 
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
@@ -224,6 +284,10 @@ export function runArgs(p: {
   kind: EditorKind;
   /** Plaintext source of an import, mounted read-only at /import. */
   importPath?: string;
+  /** `/workspace` tmpfs size from `dev.memory`; absent keeps `run-flags.json`. */
+  workspaceBytes?: number;
+  /** `dev.caches`: one disk volume per name, on its fixed path. */
+  caches?: readonly DevCacheName[];
 }): string[] {
   checkMountPaths(p);
   // The mounted path must be exactly the checked one.
@@ -231,11 +295,17 @@ export function runArgs(p: {
     throw new ImportPathError('unsupported');
   }
   if (!isImageRef(p.image) && !IMAGE_ID.test(p.image)) throw new TypeError('invalid image');
+  if (p.workspaceBytes !== undefined && !(Number.isSafeInteger(p.workspaceBytes) && p.workspaceBytes > 0)) {
+    throw new TypeError('invalid workspace size');
+  }
   const dir = serverDir(p.kind);
+  const flags = (runFlags as string[]).map((flag) =>
+    p.workspaceBytes !== undefined && flag.startsWith(`${WORKSPACE_ROOT}:`) ? `${WORKSPACE_ROOT}:exec,size=${p.workspaceBytes}` : flag,
+  );
   return [
     'run',
     '-d',
-    ...(runFlags as string[]),
+    ...flags,
     '--entrypoint',
     WATCH_ENTRYPOINT,
     '--user',
@@ -252,6 +322,9 @@ export function runArgs(p: {
     `io.sbuild.clone=${p.cloneId}`,
     '--mount',
     `type=bind,source=${p.repoPath},target=${REPO_ROOT}`,
+    // D6: code in the container must not plant git hooks or config that the host's git would run.
+    '--mount',
+    `type=bind,source=${join(p.repoPath, '.git')},target=${REPO_ROOT}/.git,readonly`,
     '--mount',
     `type=bind,source=${p.draftsPath},target=${DRAFTS_ROOT}`,
     '--mount',
@@ -261,6 +334,7 @@ export function runArgs(p: {
     `type=volume,source=sbuild-${p.kind}-bin,target=${dir}/bin`,
     '--mount',
     `type=volume,source=sbuild-${p.kind}-ext,target=${dir}/extensions`,
+    ...(p.caches ?? []).flatMap((name) => ['--mount', `type=volume,source=${devCacheVolume(p.projectId, name)},target=${devCacheTarget(name)}`]),
     p.image,
     ...WATCH_COMMAND,
   ];
@@ -342,6 +416,10 @@ export function machineSettings(): Record<string, unknown> {
     'go.toolsManagement.autoUpdate': false,
     // The default (fromEnvironment) asks ms-python.python for the interpreter and fails activation without it.
     'basedpyright.importStrategy': 'useBundled',
+    // The editor would keep terminal scrollback and command history on the host (M3-B spike S6, design 5.11).
+    'terminal.integrated.enablePersistentSessions': false,
+    'terminal.integrated.persistentSessionReviveProcess': 'never',
+    'terminal.integrated.shellIntegration.history': 0,
   };
 }
 

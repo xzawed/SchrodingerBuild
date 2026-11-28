@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { lstat, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { zeroize } from '@sbuild/crypto';
@@ -9,6 +9,7 @@ import * as vscode from 'vscode';
 import {
   ImportPathError,
   UnsupportedDataPathError,
+  UnsupportedDotGitError,
   UnsupportedRepoPathError,
   attachedContainerUri,
   checkMountPaths,
@@ -17,6 +18,7 @@ import {
   containersExtensionId,
   customImageVerdict,
   dockerRunFailureLog,
+  dotGitKind,
   editorKind,
   hostDataDirs,
   imageTag,
@@ -31,6 +33,7 @@ import {
   containerLiveness,
   containerRunning,
   dockerAvailable,
+  ensureDevCacheVolume,
   execScript,
   imageExists,
   imageFacts,
@@ -573,6 +576,17 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
     }
     throw err;
   }
+  // D6: the container mounts .git read-only, which needs a .git folder (clone) or file (git worktree).
+  try {
+    dotGitKind(await lstat(join(root, '.git')).catch(() => undefined));
+  } catch (err) {
+    if (err instanceof UnsupportedDotGitError) {
+      ctx.log(`.git check failed: ${err.code}`);
+      void error(ctx, 'dotGitUnsupported', '저장소의 .git이 폴더나 파일이 아니면(심볼릭 링크 등) 편집할 수 없습니다.');
+      return;
+    }
+    throw err;
+  }
 
   // 4. Written before the token: if a later step stops, the next start reuses this clone ID and its token.
   if (!(await writeConfig(ctx, root, { server, projectId, cloneId, devImage: config.devImage }))) return;
@@ -656,6 +670,21 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
         void error(ctx, 'dataDirFailed', '임시본·보관소 폴더를 만들지 못했습니다.');
         return false;
       }
+      const caches = projectConfig?.dev?.caches ?? [];
+      for (const cache of caches) {
+        const verdict = await ensureDevCacheVolume(projectId, cache);
+        if (verdict === 'foreign') {
+          ctx.log('a dev cache volume name is taken by a volume sbuild did not make');
+          void error(ctx, 'devCacheForeign', '의존성 캐시 볼륨 이름을 다른 것이 쓰고 있어 편집을 시작하지 않습니다.');
+          return false;
+        }
+        if (verdict === 'failed') {
+          ctx.log('creating a dev cache volume failed');
+          void error(ctx, 'devCacheFailed', '의존성 캐시 볼륨을 만들지 못했습니다.');
+          return false;
+        }
+      }
+      if (caches.length > 0) ctx.log(`dev caches: ${caches.length}`);
       const args = runArgs({
         name,
         image: runImage,
@@ -666,6 +695,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
         ignoredPath: data.ignored,
         kind,
         importPath: opts.importPath,
+        workspaceBytes: projectConfig?.dev?.memoryBytes,
+        caches,
       });
       progress.report({ message: '컨테이너 시작' });
       // Again: another window may have started this clone while this one logged in.

@@ -27,6 +27,13 @@ import {
   languageExtensionId,
   listExtensionsScript,
   machineSettings,
+  DEFAULT_WORKSPACE_BYTES,
+  UnsupportedDotGitError,
+  devCacheTarget,
+  devCacheVolume,
+  devCacheVolumeAfterCreate,
+  devCacheVolumeVerdict,
+  dotGitKind,
   parseImageFacts,
   parseLabels,
   resolveImportSource,
@@ -80,6 +87,7 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
     '--label', `io.sbuild.project=${PROJECT}`,
     '--label', `io.sbuild.clone=${CLONE}`,
     '--mount', `type=bind,source=${repoPath},target=/repo`,
+    '--mount', `type=bind,source=${join(repoPath, '.git')},target=/repo/.git,readonly`,
     '--mount', `type=bind,source=${DRAFTS},target=/drafts`,
     '--mount', `type=bind,source=${IGNORED},target=/ignored`,
     '--mount', 'type=volume,source=sbuild-cursor-bin,target=/root/.cursor-server/bin',
@@ -423,6 +431,9 @@ test('machineSettings has the three autosave values from design 7', () => {
     'go.toolsManagement.checkForUpdates': 'off',
     'go.toolsManagement.autoUpdate': false,
     'basedpyright.importStrategy': 'useBundled',
+    'terminal.integrated.enablePersistentSessions': false,
+    'terminal.integrated.persistentSessionReviveProcess': 'never',
+    'terminal.integrated.shellIntegration.history': 0,
   });
 });
 
@@ -459,4 +470,80 @@ test('languageExtensionId maps each built-in language', () => {
   expect(languageExtensionId('go')).toBe('golang.go');
   expect(languageExtensionId('python')).toBe('detachhead.basedpyright');
   expect(languageExtensionId('rust')).toBe('rust-lang.rust-analyzer');
+});
+
+// M3-B Task 3: .git read-only, /workspace size, dev caches, terminal settings (design 5.6, 5.7, 5.11).
+const base = () => ({ name: 'n', image: 'sbuild-dev-rust:0.2.0', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'cursor' as const });
+const mounts = (args: string[]) => args.flatMap((a, i) => (a === '--mount' ? [args[i + 1]!] : []));
+const tmpfs = (args: string[]) => args.flatMap((a, i) => (a === '--tmpfs' ? [args[i + 1]!] : []));
+
+test('runArgs mounts .git read-only after /repo', () => {
+  const m = mounts(runArgs(base()));
+  const repoAt = m.indexOf('type=bind,source=/home/u/r,target=/repo');
+  expect(repoAt).toBeGreaterThanOrEqual(0);
+  expect(m[repoAt + 1]).toBe(`type=bind,source=${join('/home/u/r', '.git')},target=/repo/.git,readonly`);
+});
+
+test('dotGitKind accepts a folder or a regular file and rejects anything else', () => {
+  const st = (dir: boolean, file: boolean) => ({ isDirectory: () => dir, isFile: () => file });
+  expect(dotGitKind(st(true, false))).toBe('dir');
+  expect(dotGitKind(st(false, true))).toBe('file');
+  expect(() => dotGitKind(st(false, false))).toThrow(UnsupportedDotGitError);
+  try {
+    dotGitKind(st(false, false));
+  } catch (err) {
+    expect((err as UnsupportedDotGitError).code).toBe('other');
+  }
+  try {
+    dotGitKind(undefined);
+    expect.unreachable();
+  } catch (err) {
+    expect(err).toBeInstanceOf(UnsupportedDotGitError);
+    expect((err as UnsupportedDotGitError).code).toBe('missing');
+  }
+});
+
+test('runArgs sizes /workspace from dev.memory', () => {
+  const sized = tmpfs(runArgs({ ...base(), workspaceBytes: 4294967296 })).filter((t) => t.startsWith('/workspace:'));
+  expect(sized).toEqual(['/workspace:exec,size=4294967296']);
+  const plain = tmpfs(runArgs(base())).filter((t) => t.startsWith('/workspace:'));
+  expect(plain).toEqual(['/workspace:exec,size=2g']);
+  expect(DEFAULT_WORKSPACE_BYTES).toBe(2 * 1024 ** 3);
+});
+
+test('runArgs mounts each dev cache volume at its fixed path', () => {
+  const m = mounts(runArgs({ ...base(), caches: ['cargo-registry', 'go-modules'] }));
+  const caches = m.filter((x) => x.includes('sbuild-devcache-'));
+  expect(caches).toEqual([
+    'type=volume,source=sbuild-devcache-0123abcd-cargo-registry,target=/root/.cargo/registry',
+    'type=volume,source=sbuild-devcache-0123abcd-go-modules,target=/root/go/pkg/mod',
+  ]);
+  expect(mounts(runArgs(base())).some((x) => x.includes('sbuild-devcache-'))).toBe(false);
+  expect(devCacheTarget('pip')).toBe('/root/.cache/pip');
+  expect(devCacheTarget('cargo-git')).toBe('/root/.cargo/git');
+  expect(devCacheVolume(PROJECT, 'pip')).toBe('sbuild-devcache-0123abcd-pip');
+});
+
+test('devCacheVolumeVerdict creates a missing volume, keeps ours and refuses a foreign one', () => {
+  expect(devCacheVolumeVerdict(undefined, PROJECT)).toBe('create');
+  expect(devCacheVolumeVerdict({ 'io.sbuild': '1', 'io.sbuild.project': PROJECT, 'io.sbuild.kind': 'devcache' }, PROJECT)).toBe('ok');
+  expect(devCacheVolumeVerdict({ 'io.sbuild': '1', 'io.sbuild.project': CLONE, 'io.sbuild.kind': 'devcache' }, PROJECT)).toBe('foreign');
+  expect(devCacheVolumeVerdict({ 'io.sbuild': '1', 'io.sbuild.project': PROJECT, 'io.sbuild.kind': 'cache' }, PROJECT)).toBe('foreign');
+  expect(devCacheVolumeVerdict({}, PROJECT)).toBe('foreign');
+});
+
+test('machineSettings turns terminal persistence and history off', () => {
+  const s = machineSettings();
+  expect(s['terminal.integrated.enablePersistentSessions']).toBe(false);
+  expect(s['terminal.integrated.persistentSessionReviveProcess']).toBe('never');
+  expect(s['terminal.integrated.shellIntegration.history']).toBe(0);
+});
+
+// Grok review of PR #100: `docker volume create` returns 0 for a name that already exists and keeps that volume's labels.
+test('devCacheVolumeAfterCreate trusts only the labels read back after creating', () => {
+  const ours = { 'io.sbuild': '1', 'io.sbuild.project': PROJECT, 'io.sbuild.kind': 'devcache' };
+  expect(devCacheVolumeAfterCreate(ours, PROJECT)).toBe('ok');
+  expect(devCacheVolumeAfterCreate({}, PROJECT)).toBe('foreign');
+  expect(devCacheVolumeAfterCreate({ ...ours, 'io.sbuild.project': 'other' }, PROJECT)).toBe('foreign');
+  expect(devCacheVolumeAfterCreate(undefined, PROJECT)).toBe('failed');
 });
