@@ -17,6 +17,7 @@ import {
   containerNameFromAuthority,
   HOST_FORWARD_CLEANUP_SCRIPT,
   SETUP_ALIVE_SCRIPT,
+  hostForwardCheck,
   hostForwardCleanupCount,
   ignoredMaxBytesSetting,
   localPortHostVerdict,
@@ -173,6 +174,8 @@ export class ContainerWindow {
   private readonly untitledClosing = new Set<string>();
   private readonly untitledSeen = new UntitledSeen();
   private ending: Promise<void> | undefined;
+  /** Periodic host forwarding cleanups in a row that could not run (`hostForwardCheck`). */
+  private hostForwardFailures = 0;
   private activeVersion = 0;
   private rotation: Promise<void> | undefined;
   private pinging = false;
@@ -1060,9 +1063,11 @@ export class ContainerWindow {
         return;
       }
       if (running !== true) return;
-      // The whole session: an extension may set forwarding up again (a reload, a reconnect). A failed run is retried
-      // on the next check; one that leaves something behind ends the session.
-      if ((await this.cleanHostForwarding('check')) === 'left' && this.ending === undefined) await this.end('host_forwarding');
+      // The whole session: an extension may set forwarding up again (a reload, a reconnect). Something left ends the
+      // session, and so do failures in a row (container code could keep the cleanup failing); one is retried.
+      const verdict = hostForwardCheck(this.hostForwardFailures, await this.cleanHostForwarding('check'));
+      this.hostForwardFailures = verdict.failures;
+      if (verdict.end && this.ending === undefined) await this.end('host_forwarding');
     } finally {
       this.checkingContainer = false;
     }
