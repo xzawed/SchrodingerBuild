@@ -296,6 +296,7 @@ node scripts/e2e/m3b.mjs cleanup --profile c1 --clone-name rust1
 | `queue-scan.json` | B3. 측정 큐가 끝나고 편집기를 닫은 뒤 같은 프로필로 다시 띄워, 프로필·`%APPDATA%`·`%LOCALAPPDATA%`·`%TEMP%`(측정 시작 뒤 바뀐 파일)·클론·`sbuild-<kind>-ext`·`-bin` 볼륨에서 네 canary를 찾는다 |
 | `queue-b5.json` | B5. Python 큐로 가져온 클론에서 돌린다(`m3b-serve`·`m3b-py`가 그 예제에 있다). 디버그 대상을 중단점에 세우고 서버 작업을 돌린 뒤 핑하지 않고 기다린다. 표시(`mark b5-ready`) 뒤에 드라이버 쪽에서 세션 폐기(`onprem.mjs admin`), 서버 정지(`docker compose -p sbuild-e2e stop server`), `kill-editor` 중 하나를 하고 `watch-container`로 잰다 |
 | `queue-b11.json` | B11. 가져오기는 언어별 큐의 첫 세션이 바뀐 마운트에서 다시 돌린 것으로 본다. 동기화와 재암호화(그 전에 `onprem.mjs admin remove-member dev2`로 키를 바꾼다)를 다시 돌리고, 컨테이너에서 클론에 하위 `.git`(fsmonitor), `.vscode/tasks.json`(폴더를 열 때 도는 작업), 암호화된 이름 모양의 심볼릭 링크를 만든 뒤 세션을 끝낸다. 판정: `window`가 클론이 열리지 않았다고 하고, 로그에 `cloneForeignEntries` 알림이 있고, `%TEMP%\sbuild-e2e\m3b\b11-*-marker`가 없다 |
+| `queue-b9-decline.json` | B9의 거절. 새 프로필과 새 클론에서 Python 예제를 가져온다. 컨테이너 확장 볼륨(`sbuild-cursor-ext`)은 모든 Cursor 프로필이 함께 쓰므로, basedpyright가 아직 그 볼륨에 없을 때(다른 Python 세션 전에) 돌린다. 있으면 설치하지 않아 묻지도 않는다. UI 자동화가 첫 대화 상자(`detachhead`, 묶음의 첫 항목)를 취소하고 다음은 신뢰한다(`-Actions cancel,trust`). `languageExtensionDeclined`가 뜨고, basedpyright는 없고 debugpy는 설치되고, 편집이 계속되어야 한다 |
 | `queue-refuse.json` | B2·B8의 거부. `--local-port-host allInterfaces`로 준비한 프로필에서는 `localPortHostExposed`, 사용자 정보가 든 `--proxy`로 준비한 프로필에서는 `containerProxyInvalid`가 `launch`의 알림 목록에 있어야 한다 |
 
 ### M3-B 단계
