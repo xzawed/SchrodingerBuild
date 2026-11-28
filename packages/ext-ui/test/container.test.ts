@@ -703,6 +703,10 @@ test('the host forwarding cleanup removes the copied files and the forwarded age
   }
   // Wherever an extension put them: the sockets the container's processes are told to use.
   for (const name of ['SSH_AUTH_SOCK', 'REMOTE_CONTAINERS_IPC']) expect(HOST_FORWARD_CLEANUP_SCRIPT).toContain(name);
+  // Grok review of PR #109: a socket path with a space must stay one word (read line by line, no temp file in /tmp).
+  expect(HOST_FORWARD_CLEANUP_SCRIPT).toContain('IFS= read -r v');
+  expect(HOST_FORWARD_CLEANUP_SCRIPT).toContain('rm -f -- "$v"');
+  expect(HOST_FORWARD_CLEANUP_SCRIPT).not.toContain('for v in $(socks)');
   // It prints only counts: what it removed and what is still there afterwards (fail closed on the second).
   expect(HOST_FORWARD_CLEANUP_SCRIPT.trimEnd().endsWith('echo "$n $left"')).toBe(true);
 });

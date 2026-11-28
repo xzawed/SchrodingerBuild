@@ -230,10 +230,16 @@ export const HOST_FORWARD_CLEANUP_SCRIPT = [
   'left=0',
   'files="/root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts /root/.docker/config.json /root/.gnupg/S.gpg-agent /root/.gnupg/S.gpg-agent.* /tmp/cursor-remote-ssh-*.sock /tmp/vscode-ssh-auth-*.sock /tmp/vscode-remote-containers-*.js"',
   "socks() { for e in /proc/[0-9]*/environ; do tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-; done; }",
-  'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then rm -f "$f" && n=$((n+1)); fi; done',
-  'for v in $(socks); do case "$v" in /tmp/*|/root/*|/run/*) if [ -S "$v" ] || [ -L "$v" ]; then rm -f "$v" && n=$((n+1)); fi;; esac; done',
+  'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then rm -f -- "$f" && n=$((n+1)); fi; done',
+  // One path per line, read as one word (a path may hold a space; Grok review). A here-document keeps the loop in
+  // this shell (so the counts survive) without a temp file in /tmp that container code could replace.
+  'while IFS= read -r v; do case "$v" in /tmp/*|/root/*|/run/*) if [ -S "$v" ] || [ -L "$v" ]; then rm -f -- "$v" && n=$((n+1)); fi;; esac; done <<SBUILD_SOCKS',
+  '$(socks)',
+  'SBUILD_SOCKS',
   'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then left=$((left+1)); fi; done',
-  'for v in $(socks); do if [ -S "$v" ] || [ -L "$v" ]; then left=$((left+1)); fi; done',
+  'while IFS= read -r v; do if [ -n "$v" ] && { [ -S "$v" ] || [ -L "$v" ]; }; then left=$((left+1)); fi; done <<SBUILD_SOCKS',
+  '$(socks)',
+  'SBUILD_SOCKS',
   'echo "$n $left"',
 ].join('\n');
 
