@@ -8,12 +8,6 @@
       "account": "dev1",
       "switchTimeoutMs": 1800000,
       "continueOnFail": true
-    },
-    {
-      "step": "stopEditing",
-      "window": "container",
-      "switchTimeoutMs": 300000,
-      "continueOnFail": true
     }
   ]
 }

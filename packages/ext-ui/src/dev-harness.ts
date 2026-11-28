@@ -1244,27 +1244,34 @@ class Harness {
     try {
       await withTimeout(vscode.commands.executeCommand('testing.runAll'), timeoutMs);
       const elapsedMs = msSince(t0);
-      // The editor writes the record shortly after the run ends.
+      // The editor writes the record shortly after the run ends. A record is read again until it parses and says the
+      // run completed, so a file read while being written does not count (Grok review).
+      const read = async (f: string) =>
+        resultsDir === undefined ? undefined : testResultCounts(await readFile(join(resultsDir, f), 'utf8').then(JSON.parse).catch(() => undefined));
       const until = Date.now() + 15_000;
-      let added = (await list()).filter((f) => !before.has(f));
-      while (!added.some((f) => f.endsWith('.json')) && Date.now() < until) {
-        await sleep(1_000);
+      let added: string[] = [];
+      let records: Array<ReturnType<typeof testResultCounts>> = [];
+      for (;;) {
         added = (await list()).filter((f) => !before.has(f));
+        records = await Promise.all(added.filter((f) => f.endsWith('.json')).map(read));
+        const settled = records.length > 0 && records.every((r) => r?.completed === true);
+        if (settled || Date.now() >= until) break;
+        await sleep(1_000);
       }
       let testItems = 0;
       let testsPassed = 0;
       let testsFailed = 0;
       let unreadableRecords = 0;
-      for (const f of added.filter((name) => name.endsWith('.json'))) {
-        const counts = resultsDir === undefined ? undefined : testResultCounts(await readFile(join(resultsDir, f), 'utf8').then(JSON.parse).catch(() => undefined));
-        if (counts === undefined) unreadableRecords += 1;
+      for (const counts of records) {
+        if (counts === undefined || !counts.completed) unreadableRecords += 1;
         else {
           testItems += counts.items;
           testsPassed += counts.passed;
           testsFailed += counts.failed;
         }
       }
-      return { ok: testItems > 0, elapsedMs, testResultFiles: added.length, testItems, testsPassed, testsFailed, unreadableRecords };
+      // A run passes only when a test reached an outcome; items alone can be parents or tests that never ran.
+      return { ok: testsPassed + testsFailed > 0, elapsedMs, testResultFiles: added.length, testItems, testsPassed, testsFailed, unreadableRecords };
     } catch (err) {
       return { ok: false, error: errorName(err), elapsedMs: msSince(t0) };
     }

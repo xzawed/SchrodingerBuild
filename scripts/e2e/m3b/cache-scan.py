@@ -1,7 +1,12 @@
 # M3-B B4: looks for the canaries (one per line on standard input) in dependency cache folders (arguments).
-# Raw bytes and names, then inside .crate/.tar.gz/.tgz (tarfile) and .zip/.whl (zipfile) archives.
+# Raw bytes and names, then inside archives, told apart by their first bytes rather than their names: pip's HTTP
+# cache keeps wheels without an extension. Zip (.whl, Go module zips), gzip-compressed tar (.crate, .tar.gz) and plain
+# gzip bodies (index responses) are opened, nested ones too.
 # Exit 0: none found. 1: found. 2: no pattern. 3: none found, but something could not be read or unpacked.
+# 4: a folder is missing. 5: the folders hold no file at all, so nothing was scanned (Cursor Bugbot on PR #106: an
+# empty or missing cache passed as clean).
 # Prints nothing: the harness discards the output and compares the exit code only.
+import gzip
 import io
 import os
 import sys
@@ -12,41 +17,55 @@ PATTERNS = [line.strip().encode() for line in sys.stdin.read().splitlines() if l
 if not PATTERNS:
     sys.exit(2)
 
+MAX_DEPTH = 3
+
 
 def has(data):
     return any(p in data for p in PATTERNS)
 
 
-def in_tar(data):
-    with tarfile.open(fileobj=io.BytesIO(data), mode='r:*') as archive:
-        for member in archive:
-            if has(member.name.encode()):
-                return True
-            if member.isfile():
-                f = archive.extractfile(member)
-                if f is not None and has(f.read()):
+def unpacked(data, depth):
+    """True when an archive in data holds a pattern. Raises when data looks like an archive but cannot be opened."""
+    if depth > MAX_DEPTH:
+        return False
+    if data[:4] == b'PK\x03\x04':
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for name in archive.namelist():
+                member = archive.read(name)
+                if has(name.encode()) or has(member) or unpacked(member, depth + 1):
                     return True
-    return False
-
-
-def in_zip(data):
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        for name in archive.namelist():
-            if has(name.encode()) or has(archive.read(name)):
-                return True
+        return False
+    if data[:2] == b'\x1f\x8b':
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
+                for member in archive:
+                    if has(member.name.encode()):
+                        return True
+                    if member.isfile():
+                        f = archive.extractfile(member)
+                        body = f.read() if f is not None else b''
+                        if has(body) or unpacked(body, depth + 1):
+                            return True
+            return False
+        except tarfile.TarError:
+            plain = gzip.decompress(data)
+            return has(plain) or unpacked(plain, depth + 1)
     return False
 
 
 found = False
 unreadable = False
+files = 0
 for root in sys.argv[1:]:
-    for folder, dirs, files in os.walk(root):
-        if any(has(n.encode()) for n in dirs + files):
+    if not os.path.isdir(root):
+        sys.exit(4)
+    for folder, dirs, names in os.walk(root):
+        if any(has(n.encode()) for n in dirs + names):
             found = True
-        for name in files:
-            path = os.path.join(folder, name)
+        for name in names:
+            files += 1
             try:
-                with open(path, 'rb') as f:
+                with open(os.path.join(folder, name), 'rb') as f:
                     data = f.read()
             except OSError:
                 unreadable = True
@@ -54,12 +73,13 @@ for root in sys.argv[1:]:
             if has(data):
                 found = True
                 continue
-            lower = name.lower()
             try:
-                if lower.endswith(('.crate', '.tar.gz', '.tgz')):
-                    found = in_tar(data) or found
-                elif lower.endswith(('.zip', '.whl')):
-                    found = in_zip(data) or found
+                if unpacked(data, 0):
+                    found = True
             except Exception:
                 unreadable = True
-sys.exit(1 if found else 3 if unreadable else 0)
+if found:
+    sys.exit(1)
+if files == 0:
+    sys.exit(5)
+sys.exit(3 if unreadable else 0)

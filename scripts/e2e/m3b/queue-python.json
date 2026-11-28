@@ -34,6 +34,29 @@
       "root": "workspace"
     },
     {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-gitconfig-first-session",
+      "argv": [
+        "sh",
+        "-c",
+        "test ! -e /root/.gitconfig && test ! -e /root/.config/git/config"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-host-forwarding-first-session",
+      "argv": [
+        "sh",
+        "-c",
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; ls /root/.gnupg/S.gpg-agent* /root/.docker/config.json >/dev/null 2>&1 && exit 2; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
       "step": "stopEditing",
       "window": "container",
       "switchTimeoutMs": 300000
@@ -71,6 +94,17 @@
     {
       "step": "containerCheck",
       "window": "container",
+      "label": "b11-git-alias-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "for d in .GIT .Git .gIt .giT .gIT .GiT .GIt GIT~1 git~1; do [ -e \"/repo/$d\" ] || continue; if touch \"/repo/$d/sbuild-probe\" 2>/dev/null; then rm -f \"/repo/$d/sbuild-probe\"; exit 0; fi; done; exit 1"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
       "label": "b6-no-gitconfig",
       "argv": [
         "sh",
@@ -91,6 +125,18 @@
       "expectExit": 0,
       "stdin": "gitEmail",
       "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-host-forwarding",
+      "argv": [
+        "sh",
+        "-c",
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; ls /root/.gnupg/S.gpg-agent* /root/.docker/config.json >/dev/null 2>&1 && exit 2; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; exit 0"
+      ],
+      "expectExit": 0,
       "continueOnFail": true
     },
     {
@@ -138,6 +184,31 @@
       ],
       "expectExit": 0,
       "timeoutMs": 600000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b4-pip-sdist-install",
+      "argv": [
+        "sh",
+        "-c",
+        "d=$(mktemp -d) && mkdir \"$d/m3b_py_fixture-0.1.0\" && cp -r /workspace/pyproject.toml /workspace/m3b_fixture \"$d/m3b_py_fixture-0.1.0/\" && tar -C \"$d\" -czf \"$d/m3b_py_fixture-0.1.0.tar.gz\" m3b_py_fixture-0.1.0 && pip install --user --root-user-action=ignore --no-deps --force-reinstall \"$d/m3b_py_fixture-0.1.0.tar.gz\""
+      ],
+      "expectExit": 0,
+      "timeoutMs": 900000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b4-pip-wheel-cached-off-volume",
+      "argv": [
+        "sh",
+        "-c",
+        "find /root/.cache/pip/wheels -name \"m3b_py_fixture-0.1.0-*.whl\" | grep -q . && ! find /root/.cache/pip/http-v2 -name \"*.whl\" | grep -q ."
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
     },
     {
       "step": "containerCheck",
@@ -194,7 +265,8 @@
         "-c",
         "for f in /proc/[0-9]*/cmdline; do tr '\\0' ' ' < \"$f\" 2>/dev/null; echo; done | grep -Ei 'pylance|pyright|jedi|pylsp' | grep -Eiv 'basedpyright|grep' | grep -q ."
       ],
-      "expectExit": 1
+      "expectExit": 1,
+      "continueOnFail": true
     },
     {
       "step": "runTask",
@@ -227,7 +299,7 @@
         "python3",
         "-c",
         "{{file:cache-scan.py}}",
-        "/root/.cache/pip"
+        "/root/.cache/pip/http-v2"
       ],
       "expectExit": 0,
       "stdin": "canary",
@@ -242,7 +314,7 @@
         "python3",
         "-c",
         "{{file:cache-scan.py}}",
-        "/root/.cache/pip"
+        "/root/.cache/pip/http-v2"
       ],
       "expectExit": 0,
       "stdin": "canaryTest",

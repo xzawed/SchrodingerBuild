@@ -824,9 +824,16 @@ describe('M3-B harness helpers (Task 9)', () => {
   // The Rust and Go runs wrote records with no items, and the step still passed.
   it('testResultCounts counts the items of a stored test run and their own outcomes', () => {
     const item = (state: unknown) => ({ item: { extId: 'x' }, tasks: [{ state }], ownComputedState: state, computedState: state });
-    expect(testResultCounts({ id: 'r', items: [] })).toEqual({ items: 0, passed: 0, failed: 0 });
+    expect(testResultCounts({ id: 'r', completedAt: 1, items: [] })).toEqual({ items: 0, passed: 0, failed: 0, completed: true });
     // TestResultState: 0 unset, 3 passed, 4 failed, 5 skipped, 6 errored.
-    expect(testResultCounts({ id: 'r', items: [item(3), item(4), item(6), item(0), item(5), item('3')] })).toEqual({ items: 6, passed: 1, failed: 2 });
+    expect(testResultCounts({ id: 'r', completedAt: 1, items: [item(3), item(4), item(6), item(0), item(5), item('3')] })).toEqual({
+      items: 6,
+      passed: 1,
+      failed: 2,
+      completed: true,
+    });
+    // Grok review: a record the editor has not finished (no completedAt) must not count as a finished run.
+    expect(testResultCounts({ id: 'r', items: [item(1), item(2)] })).toEqual({ items: 2, passed: 0, failed: 0, completed: false });
     expect(testResultCounts({ id: 'r' })).toBeUndefined();
     expect(testResultCounts({ items: 'x' })).toBeUndefined();
     expect(testResultCounts({ items: [null] })).toBeUndefined();

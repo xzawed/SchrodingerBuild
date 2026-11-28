@@ -216,10 +216,32 @@ export const ALIVE_TIMEOUT_SEC = 290;
 export const SETUP_ALIVE_SCRIPT = `touch ${ALIVE_FILE}`;
 
 /**
- * Fixed `sh -c` script run after every attach: removes what the container extension may still have copied
- * from the host (git config with the e-mail address, SSH known hosts) if the settings above were not honored.
+ * Fixed `sh -c` script run after every attach (and again shortly after): removes what the container extension set
+ * up from the host although the settings above say no. Measured in the M3-B final review: Cursor copied the git config
+ * (with the e-mail address) and forwarded the host SSH agent on a profile's first session; VS Code forwarded the GPG
+ * agent and left a git credential helper and its host channel (`REMOTE_CONTAINERS_IPC`). Unlinking a socket stops new
+ * connections through it. The sockets the container's processes are told to use are found through their environment,
+ * whatever their names; only those under /tmp, /root and /run are removed (never a workspace file). Prints how many
+ * entries it removed and how many are still there afterwards: anything left (a socket it could not remove, one
+ * outside those folders) ends the session (fail closed, security review).
  */
-export const GIT_COPY_CLEANUP_SCRIPT = 'rm -f /root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts';
+export const HOST_FORWARD_CLEANUP_SCRIPT = [
+  'n=0',
+  'left=0',
+  'files="/root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts /root/.docker/config.json /root/.gnupg/S.gpg-agent /root/.gnupg/S.gpg-agent.* /tmp/cursor-remote-ssh-*.sock /tmp/vscode-ssh-auth-*.sock /tmp/vscode-remote-containers-*.js"',
+  "socks() { for e in /proc/[0-9]*/environ; do tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-; done; }",
+  'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then rm -f "$f" && n=$((n+1)); fi; done',
+  'for v in $(socks); do case "$v" in /tmp/*|/root/*|/run/*) if [ -S "$v" ] || [ -L "$v" ]; then rm -f "$v" && n=$((n+1)); fi;; esac; done',
+  'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then left=$((left+1)); fi; done',
+  'for v in $(socks); do if [ -S "$v" ] || [ -L "$v" ]; then left=$((left+1)); fi; done',
+  'echo "$n $left"',
+].join('\n');
+
+/** What `HOST_FORWARD_CLEANUP_SCRIPT` prints; undefined for anything else. */
+export function hostForwardCleanupCount(stdout: string): { removed: number; left: number } | undefined {
+  const m = /^(\d{1,6}) (\d{1,6})\n?$/.exec(stdout);
+  return m === null ? undefined : { removed: Number(m[1]), left: Number(m[2]) };
+}
 
 // M3-B design 5.8: a proxy for dev image builds and the dev container, where container DNS cannot resolve
 // registries. The value is never a secret: user info, a path, a query and a fragment are all refused.
@@ -282,10 +304,11 @@ export function localPortHostVerdict(value: unknown): 'ok' | 'exposed' {
 export const DEFAULT_WORKSPACE_BYTES = 2 * 1024 ** 3;
 
 // Dependency caches (M3-B design 5.6, D7): fixed names on fixed paths, so a compile cache or a language-server
-// index can never be put on a disk volume.
+// index can never be put on a disk volume. For pip that is its HTTP cache only (pip 23.3+ `http-v2`): pip also keeps
+// wheels it builds from a versioned source archive in `wheels/`, which can be the project's own code (final review).
 const DEV_CACHE_TARGETS: Record<DevCacheName, string> = {
   'go-modules': '/root/go/pkg/mod',
-  pip: '/root/.cache/pip',
+  pip: '/root/.cache/pip/http-v2',
   'cargo-registry': '/root/.cargo/registry',
   'cargo-git': '/root/.cargo/git',
 };
@@ -338,6 +361,51 @@ export function dotGitKind(st: { isDirectory(): boolean; isFile(): boolean } | u
 }
 const ALIVE_TIMEOUT_ENV = `SBUILD_ALIVE_TIMEOUT_SEC=${ALIVE_TIMEOUT_SEC}`;
 
+/** Every upper/lower-case spelling of a name (its letters only). */
+function caseVariants(name: string): string[] {
+  let out = [''];
+  for (const ch of name) {
+    const forms = ch.toLowerCase() === ch.toUpperCase() ? [ch] : [ch.toLowerCase(), ch.toUpperCase()];
+    out = out.flatMap((prefix) => forms.map((f) => prefix + f));
+  }
+  return out;
+}
+
+/**
+ * Other names of the clone's `.git` on a case-insensitive host (Windows NTFS, macOS APFS): its case variants, and
+ * the Windows 8.3 short names `GIT~1`–`GIT~9` in every case (the host folds `git~1` onto `GIT~1`). In the container
+ * they reach the host `.git` through the writable `/repo` mount (M3-B final review, measured: writes and a config
+ * rewrite through `.GIT`, `.Git` and `GIT~1` succeeded), so each one the host resolves to `.git` gets the same
+ * read-only mount. A case-sensitive host resolves none of them.
+ */
+export const DOT_GIT_ALIAS_CANDIDATES: readonly string[] = [
+  ...caseVariants('.git').filter((n) => n !== '.git'),
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((n) => caseVariants(`git~${n}`)),
+];
+
+export function isDotGitAlias(name: string): boolean {
+  return DOT_GIT_ALIAS_CANDIDATES.includes(name);
+}
+
+/**
+ * The candidates the host resolves to the same entry as the clone's `.git` (same device and file ID). Where the file
+ * system reports file ID 0, identity cannot be told, and every candidate that exists counts: a read-only mount over
+ * some other entry is harmless, a missed alias is not.
+ */
+export async function dotGitAliases(
+  repoPath: string,
+  statOf: (path: string) => Promise<{ dev: bigint; ino: bigint }> = (path) => stat(path, { bigint: true }),
+): Promise<string[]> {
+  const real = await statOf(join(repoPath, '.git')).catch(() => undefined);
+  if (real === undefined) return [];
+  const aliases: string[] = [];
+  for (const name of DOT_GIT_ALIAS_CANDIDATES) {
+    const st = await statOf(join(repoPath, name)).catch(() => undefined);
+    if (st !== undefined && st.dev === real.dev && st.ino === real.ino) aliases.push(name);
+  }
+  return aliases;
+}
+
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 
 /**
@@ -361,8 +429,11 @@ export function runArgs(p: {
   caches?: readonly DevCacheName[];
   /** `sbuild.containerProxy` origin (5.8); never a secret. */
   proxy?: string;
+  /** Names the host resolves to the clone's `.git` (`dotGitAliases`); each is mounted read-only like `.git`. */
+  dotGitAliases?: readonly string[];
 }): string[] {
   checkMountPaths(p);
+  for (const alias of p.dotGitAliases ?? []) if (!isDotGitAlias(alias)) throw new TypeError('invalid .git alias');
   // The mounted path must be exactly the checked one.
   if (p.importPath !== undefined && checkImportSource({ source: p.importPath, repoPath: p.repoPath }) !== p.importPath) {
     throw new ImportPathError('unsupported');
@@ -399,6 +470,7 @@ export function runArgs(p: {
     // D6: code in the container must not plant git hooks or config that the host's git would run.
     '--mount',
     `type=bind,source=${join(p.repoPath, '.git')},target=${REPO_ROOT}/.git,readonly`,
+    ...(p.dotGitAliases ?? []).flatMap((alias) => ['--mount', `type=bind,source=${join(p.repoPath, '.git')},target=${REPO_ROOT}/${alias},readonly`]),
     '--mount',
     `type=bind,source=${p.draftsPath},target=${DRAFTS_ROOT}`,
     '--mount',
@@ -495,10 +567,12 @@ export function machineSettings(): Record<string, unknown> {
     'python.languageServer': 'None',
     'cursorpyright.disableLanguageServices': true,
     // The container extension copies the host git config (with the e-mail address) into /root on every attach,
-    // and forwards the host SSH agent, which would let code in the container sign with the user's keys
-    // (M3-B spike S5, design 5.9). Both settings are window-scoped, so Machine settings reach them.
+    // and forwards the host SSH and GPG agents, which would let code in the container sign with the user's keys
+    // (M3-B spike S5, design 5.9). Measured in the final review: on a profile's first session Cursor read these too
+    // late and did both anyway, so HOST_FORWARD_CLEANUP_SCRIPT is the control; these only narrow it.
     'dev.containers.copyGitConfig': false,
     'dev.containers.enableSSHAgentForwarding': false,
+    'dev.containers.enableGPGAgentForwarding': false,
     // The editor would keep terminal scrollback and command history on the host (M3-B spike S6, design 5.11).
     'terminal.integrated.enablePersistentSessions': false,
     'terminal.integrated.persistentSessionReviveProcess': 'never',

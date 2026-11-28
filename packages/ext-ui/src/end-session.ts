@@ -12,6 +12,7 @@ import {
   END_TOKEN_DELETE_TIMEOUT_MS,
   END_TOKEN_TIMEOUT_MS,
   WS_STOP_TIMEOUT_MS,
+  dropsSessionRecord,
   reopenDecision,
   writesDrafts,
 } from './end-rules.js';
@@ -270,7 +271,8 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
     await trust('flagged');
     if (choice === copyPath) await Promise.resolve(vscode.env.clipboard.writeText(record.clonePath)).catch(() => ctx.log('copying the clone path failed'));
   }
-  await forget();
+  // After an unconfirmed removal the record stays: the window that opens the clone then removes what is left and checks.
+  if (dropsSessionRecord(decision)) await forget();
   // Never stay in a remote window whose container is gone, and never fall through to opening the clone.
   try {
     await vscode.commands.executeCommand('vscode.newWindow', { reuseWindow: true, remoteAuthority: null });

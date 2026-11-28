@@ -44,6 +44,15 @@ export function reopenDecision(p: {
   return count === 0 ? { action: 'open' } : { action: 'ask', count };
 }
 
+/**
+ * Whether the end flow drops the session record. Not after an unconfirmed removal ('stay'): the clone was neither
+ * checked nor reopened, and the window that opens it later finds the record and runs the check that the activation
+ * does after an abnormal end (design 5.12 "검사를 거치지 않을 때", M3-B final review).
+ */
+export function dropsSessionRecord(decision: ReopenDecision): boolean {
+  return decision.action !== 'stay';
+}
+
 /** container_gone and workspace_lost: the workspace extension is gone or cannot be trusted to answer. */
 export function writesDrafts(reason: EndSessionReason): boolean {
   return reason !== 'container_gone' && reason !== 'workspace_lost';

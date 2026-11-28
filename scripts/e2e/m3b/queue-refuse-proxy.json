@@ -1,0 +1,36 @@
+{
+  "runId": "m3b-refuse-proxy-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b8-no-proxy-env",
+      "argv": [
+        "sh",
+        "-c",
+        "! env | grep -qiE \"^(http|https|all|no)_proxy=\""
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}

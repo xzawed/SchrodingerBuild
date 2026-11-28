@@ -26,7 +26,11 @@ import {
   imageTag,
   listExtensionsScript,
   machineSettings,
-  GIT_COPY_CLEANUP_SCRIPT,
+  HOST_FORWARD_CLEANUP_SCRIPT,
+  hostForwardCleanupCount,
+  DOT_GIT_ALIAS_CANDIDATES,
+  dotGitAliases,
+  isDotGitAlias,
   localPortHostVerdict,
   SETUP_ALIVE_SCRIPT,
   containerProxySetting,
@@ -120,6 +124,49 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
     expect(a).not.toMatch(/(^|[^A-Za-z0-9_-])[A-Za-z0-9_-]{43}([^A-Za-z0-9_-]|$)/);
     expect(a).not.toMatch(/(^|[^A-Za-z0-9+/])[A-Za-z0-9+/]{43}=([^A-Za-z0-9+/=]|$)/);
   }
+});
+
+// M3-B final review: on a case-insensitive host (NTFS, APFS) /repo/.GIT, /repo/.Git or the 8.3 name GIT~1 reached the
+// host .git through the writable /repo mount (measured: writes and a config rewrite succeeded).
+test('isDotGitAlias accepts the case variants of .git and of its 8.3 names, nothing else', () => {
+  for (const n of ['.GIT', '.Git', '.gIt', '.giT', '.gIT', '.GiT', '.GIt', 'GIT~1', 'git~1', 'Git~2', 'GIT~9']) expect(isDotGitAlias(n)).toBe(true);
+  // Grok review: the host folds git~1 onto GIT~1 too, and the number can go past 4.
+  for (const n of ['.git', 'git', '.git.', '.git ', '.gıt', 'GIT~10', 'GIT~0', 'GITX~1', '.GIT/x', '../.GIT', '']) expect(isDotGitAlias(n)).toBe(false);
+  expect(DOT_GIT_ALIAS_CANDIDATES).toHaveLength(7 + 9 * 8);
+});
+
+test('runArgs mounts every .git alias read-only, like .git itself', () => {
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'cursor' as const };
+  const args = runArgs({ ...base, dotGitAliases: ['.GIT', 'GIT~1'] });
+  const mounts = args.filter((a, i) => args[i - 1] === '--mount');
+  for (const target of ['/repo/.git', '/repo/.GIT', '/repo/GIT~1']) {
+    expect(mounts).toContain(`type=bind,source=${join('/home/u/r', '.git')},target=${target},readonly`);
+  }
+  expect(() => runArgs({ ...base, dotGitAliases: ['.github'] })).toThrow(TypeError);
+  expect(() => runArgs({ ...base, dotGitAliases: ['../x'] })).toThrow(TypeError);
+  // No aliases (a case-sensitive host): only the one .git mount.
+  expect(runArgs(base).filter((a) => a.includes(',target=/repo/') && a.endsWith(',readonly'))).toHaveLength(1);
+});
+
+test('dotGitAliases keeps only the candidates the host resolves to the same .git', async () => {
+  const id = { '.git': [1n, 7n], '.GIT': [1n, 7n], '.Git': [1n, 7n], 'GIT~1': [1n, 7n], 'GIT~2': [1n, 8n] } as Record<string, [bigint, bigint]>;
+  const statOf = async (p: string) => {
+    const key = p.replace(/^.*[\\/]/, '');
+    const hit = id[key];
+    if (hit === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    return { dev: hit[0], ino: hit[1] };
+  };
+  expect(await dotGitAliases('/home/u/r', statOf)).toEqual(['.Git', '.GIT', 'GIT~1']);
+  // A file ID of 0 (some file systems) proves nothing: every candidate that exists is mounted read-only then.
+  const zero = async (p: string) => {
+    const key = p.replace(/^.*[\\/]/, '');
+    if (key === '.git' || key === '.GIT' || key === 'GIT~2') return { dev: 1n, ino: 0n };
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  };
+  expect(await dotGitAliases('/home/u/r', zero)).toEqual(['.GIT', 'GIT~2']);
+  // A case-sensitive host resolves none of them; a missing .git gives none.
+  expect(await dotGitAliases('/home/u/r', async (p) => (p.endsWith('/.git') ? { dev: 1n, ino: 7n } : Promise.reject(new Error('ENOENT'))))).toEqual([]);
+  expect(await dotGitAliases('/home/u/r', async () => Promise.reject(new Error('ENOENT')))).toEqual([]);
 });
 
 test('runArgs rejects a repoPath with a comma or a double quote', () => {
@@ -440,6 +487,7 @@ test('machineSettings has the three autosave values from design 7', () => {
     'cursorpyright.disableLanguageServices': true,
     'dev.containers.copyGitConfig': false,
     'dev.containers.enableSSHAgentForwarding': false,
+    'dev.containers.enableGPGAgentForwarding': false,
     'terminal.integrated.enablePersistentSessions': false,
     'terminal.integrated.persistentSessionReviveProcess': 'never',
     'terminal.integrated.shellIntegration.history': 0,
@@ -523,9 +571,19 @@ test('runArgs mounts each dev cache volume at its fixed path', () => {
     'type=volume,source=sbuild-devcache-0123abcd-go-modules,target=/root/go/pkg/mod',
   ]);
   expect(mounts(runArgs(base())).some((x) => x.includes('sbuild-devcache-'))).toBe(false);
-  expect(devCacheTarget('pip')).toBe('/root/.cache/pip');
   expect(devCacheTarget('cargo-git')).toBe('/root/.cargo/git');
   expect(devCacheVolume(PROJECT, 'pip')).toBe('sbuild-devcache-0123abcd-pip');
+});
+
+// M3-B final review: pip keeps wheels it builds from a versioned source archive (tox, `pip install dist/x-1.0.tar.gz`)
+// in `wheels/` under its cache folder. Those are built from the project's own code, so only the HTTP cache (what was
+// downloaded) goes on the disk volume; `wheels/` stays in the tmpfs /root.
+test('the pip cache volume holds only pip HTTP cache, never its wheel cache', () => {
+  expect(devCacheTarget('pip')).toBe('/root/.cache/pip/http-v2');
+  for (const name of ['go-modules', 'pip', 'cargo-registry', 'cargo-git'] as const) {
+    const target = devCacheTarget(name);
+    expect('/root/.cache/pip/wheels'.startsWith(`${target}/`) || target === '/root/.cache/pip/wheels').toBe(false);
+  }
 });
 
 test('devCacheVolumeVerdict creates a missing volume, keeps ours and refuses a foreign one', () => {
@@ -628,8 +686,38 @@ test('machineSettings stops the container extension copying git config or forwar
 });
 
 // Grok review of PR #103: a host whose git config is ~/.config/git/config gets it copied to the XDG path.
-test('the git copy cleanup is a fixed script that removes only the copied files', () => {
-  expect(GIT_COPY_CLEANUP_SCRIPT).toBe('rm -f /root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts');
+// M3-B final review: Cursor copied the git config and forwarded the SSH agent although the Machine settings said no
+// (first session of a profile); VS Code forwarded the GPG agent and left a credential helper and REMOTE_CONTAINERS_IPC.
+test('the host forwarding cleanup removes the copied files and the forwarded agent and helper sockets', () => {
+  for (const path of [
+    '/root/.gitconfig',
+    '/root/.config/git/config',
+    '/root/.ssh/known_hosts',
+    '/root/.docker/config.json',
+    '/root/.gnupg/S.gpg-agent',
+    '/tmp/cursor-remote-ssh-',
+    '/tmp/vscode-ssh-auth-',
+    '/tmp/vscode-remote-containers-',
+  ]) {
+    expect(HOST_FORWARD_CLEANUP_SCRIPT).toContain(path);
+  }
+  // Wherever an extension put them: the sockets the container's processes are told to use.
+  for (const name of ['SSH_AUTH_SOCK', 'REMOTE_CONTAINERS_IPC']) expect(HOST_FORWARD_CLEANUP_SCRIPT).toContain(name);
+  // It prints only counts: what it removed and what is still there afterwards (fail closed on the second).
+  expect(HOST_FORWARD_CLEANUP_SCRIPT.trimEnd().endsWith('echo "$n $left"')).toBe(true);
+});
+
+test('hostForwardCleanupCount reads the removed and left counts the cleanup prints', () => {
+  expect(hostForwardCleanupCount('0 0\n')).toEqual({ removed: 0, left: 0 });
+  expect(hostForwardCleanupCount('3 1\n')).toEqual({ removed: 3, left: 1 });
+  expect(hostForwardCleanupCount('')).toBeUndefined();
+  expect(hostForwardCleanupCount('3\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('x 0\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('1 0\n2 0\n')).toBeUndefined();
+});
+
+test('machineSettings also turns the GPG agent forwarding off', () => {
+  expect(machineSettings()['dev.containers.enableGPGAgentForwarding']).toBe(false);
 });
 
 // M3-B Task 7: forwarded ports must stay on loopback (design 5.10).
