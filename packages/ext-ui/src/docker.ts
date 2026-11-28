@@ -158,6 +158,13 @@ export async function imageArchitecture(container: string): Promise<string | und
   return arch.code === 0 && /^[a-z0-9]+$/.test(value) ? value : undefined;
 }
 
+/** True when no container (running or not) has exactly this name; undefined when docker itself failed. */
+export async function containerGone(name: string): Promise<boolean | undefined> {
+  const r = await docker(['ps', '-a', '-q', '--filter', `name=^/${checkName(name)}$`], { timeoutMs: QUICK_TIMEOUT_MS });
+  if (r.code !== 0) return undefined;
+  return r.stdout.trim() === '';
+}
+
 /** Removes every container (running or not) left behind by this clone. */
 export async function removeCloneContainers(cloneId: string): Promise<void> {
   const r = await docker(['ps', '-aq', '--filter', `label=io.sbuild.clone=${cloneId}`], { timeoutMs: QUICK_TIMEOUT_MS });

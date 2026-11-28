@@ -1,8 +1,11 @@
 import type { ServerClient } from '@sbuild/edit-client';
 import { WS, type SaveDraftsResult, type UntitledDraft } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
-import { removeContainer } from './docker.js';
+import { execFile } from 'node:child_process';
+import { scanClone, type CloneScan } from './clone-check.js';
+import { containerGone, removeContainer } from './docker.js';
 import {
+  END_CLONE_SCAN_TIMEOUT_MS,
   END_CLOSE_TIMEOUT_MS,
   END_DRAFTS_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
@@ -10,10 +13,12 @@ import {
   END_TOKEN_DELETE_TIMEOUT_MS,
   END_TOKEN_TIMEOUT_MS,
   WS_STOP_TIMEOUT_MS,
+  reopenDecision,
   writesDrafts,
 } from './end-rules.js';
 import type { UiContext } from './extension.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
+import { BUTTONS } from './prompt-ids.js';
 import { activeKey, installAttemptsKey, noticeKey, type ActiveRecord } from './state-keys.js';
 
 const MAX_CLOSE_ROUNDS = 200;
@@ -187,22 +192,83 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   closing.aborted = true;
 
   // 6. Container and token side by side
+  let removed = false;
   await Promise.all([
     withTimeout(
       removeContainer(name, END_REMOVE_TIMEOUT_MS).catch(() => false),
       END_REMOVE_TIMEOUT_MS,
-    ).then((removed) => {
-      if (removed !== true) ctx.log(`docker rm -f ${name} failed`);
-    }),
+    ).then(
+      (ok) => {
+        removed = ok === true;
+        if (!removed) ctx.log(`docker rm -f ${name} failed`);
+      },
+      () => ctx.log(`docker rm -f ${name} timed out`),
+    ),
     endToken(ctx, target, reason),
   ]);
+  // M3-B design 5.12: only a container confirmed gone can no longer write into the clone.
+  if (removed) removed = (await containerGone(name).catch(() => undefined)) === true;
 
   // 7. State
   await ctx.ext.globalState.update(noticeKey(record.clonePath), reason);
   await ctx.ext.globalState.update(activeKey(name), undefined);
   await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
 
-  // 8. Back to the ciphertext view; the local window shows the notice (9).
+  // 8. Back to the ciphertext view; the local window shows the notice (9). M3-B design 5.12: only a clone with
+  // no new foreign entries reopens, and only after the container is confirmed gone.
   ctx.log(`session ended: ${reason} cleanup=${Math.round(performance.now() - startedAt)} ms`);
-  await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(record.clonePath), { forceNewWindow: false });
+  let scan: CloneScan | undefined;
+  if (removed) {
+    try {
+      scan = await scanClone(record.clonePath, { deadlineMs: END_CLONE_SCAN_TIMEOUT_MS });
+    } catch (err) {
+      ctx.log(`clone scan failed: ${safeErrorName(err)}`);
+    }
+  }
+  const decision = reopenDecision({ removed, scan, baseline: record.cloneBaseline ?? 'unknown' });
+  ctx.log(`clone reopen: ${decision.action}${decision.action === 'ask' ? ` (${decision.count ?? 'unknown'} new)` : ''}`);
+  if (decision.action === 'open') {
+    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(record.clonePath), { forceNewWindow: false });
+    return;
+  }
+  if (decision.action === 'stay') {
+    await ctx.prompts.message(
+      'cloneNotReopened',
+      'warn',
+      'SchrodingerBuild: 컨테이너가 지워졌는지 확인하지 못해 저장소 폴더를 다시 열지 않았습니다. Docker Desktop을 확인한 뒤 폴더를 여세요.',
+      { modal: true },
+    );
+  } else {
+    const { reveal, open } = BUTTONS.cloneForeignEntries;
+    const count = decision.count === undefined ? '몇 개' : `${decision.count}개`;
+    const choice = await ctx.prompts.message(
+      'cloneForeignEntries',
+      'warn',
+      `SchrodingerBuild: 편집 중에 저장소 폴더에 암호문이 아닌 항목이 ${count} 새로 생기거나 바뀌었습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있습니다. 확인하기 전에는 이 폴더를 편집기로 열지 마세요.`,
+      { modal: true },
+      reveal,
+      open,
+    );
+    if (choice === open) {
+      await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(record.clonePath), { forceNewWindow: false });
+      return;
+    }
+    if (choice === reveal) revealOnHost(ctx, record.clonePath);
+  }
+  // Never stay in a remote window whose container is gone, and never fall through to opening the clone.
+  try {
+    await vscode.commands.executeCommand('vscode.newWindow', { reuseWindow: true, remoteAuthority: null });
+  } catch (err) {
+    ctx.log(`opening an empty local window failed: ${safeErrorName(err)}`);
+  }
+}
+
+/** The host's file manager on the clone; the UI extension runs on the host. The path is an argument, never logged. */
+function revealOnHost(ctx: UiContext, path: string): void {
+  const [cmd, args] =
+    process.platform === 'win32' ? ['explorer.exe', [path]] : process.platform === 'darwin' ? ['open', [path]] : ['xdg-open', [path]];
+  execFile(cmd, args, { windowsHide: true }, (err) => {
+    // explorer.exe exits 1 even when it opened the folder.
+    if (err !== null && process.platform !== 'win32') ctx.log(`revealing the clone failed: ${safeErrorName(err)}`);
+  });
 }

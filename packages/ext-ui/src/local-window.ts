@@ -68,11 +68,14 @@ import {
   detachedKey,
   detectNoticeKey,
   installAttemptsKey,
+  MAX_CLONE_BASELINE,
   normalizeClonePath,
   noticeKey,
   parseActiveRecord,
   type ActiveRecord,
 } from './state-keys.js';
+import { newForeignCount, scanClone } from './clone-check.js';
+import { CLONE_SCAN_START_TIMEOUT_MS } from './end-rules.js';
 import { leftoverVerdict } from './leftover.js';
 import { statusText } from './status.js';
 
@@ -171,10 +174,12 @@ const IN_USE = '이 클론은 다른 창에서 편집 중입니다.';
 
 async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<void> {
   const { reconnect, cleanup } = BUTTONS.leftoverContainer;
-  for (const { name } of activeRecords(ctx, root)) {
+  for (const { name, record } of activeRecords(ctx, root)) {
     const running = await containerRunning(name).catch(() => undefined);
     if (running === undefined) continue;
     if (!running) {
+      // The session ended without the end flow (editor crash): the clone was opened without the reopen check.
+      await warnForeignAfterCrash(ctx, record);
       await forgetContainer(ctx, name);
       continue;
     }
@@ -193,6 +198,25 @@ async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<vo
       else await cleanupContainer(ctx, name);
     });
   }
+}
+
+/** M3-B design 5.12, L7: only a warning, since this window already opened the clone. Counts, never names. */
+async function warnForeignAfterCrash(ctx: UiContext, record: ActiveRecord): Promise<void> {
+  if (record.cloneBaseline === undefined) return;
+  let count: number | undefined;
+  try {
+    const scan = await scanClone(record.clonePath, { deadlineMs: CLONE_SCAN_START_TIMEOUT_MS });
+    count = scan.kind === 'ok' ? newForeignCount(record.cloneBaseline, scan.foreign) : undefined;
+  } catch (err) {
+    ctx.log(`clone scan after an abnormal end failed: ${safeErrorName(err)}`);
+  }
+  if (count === 0) return;
+  ctx.log(`clone after an abnormal end: ${count ?? 'unknown'} new foreign entries`);
+  void warn(
+    ctx,
+    'cloneForeignEntriesAfterCrash',
+    `지난 편집 세션이 정상적으로 끝나지 않았고, 그 뒤 저장소 폴더에 암호문이 아닌 항목이 ${count === undefined ? '몇 개' : `${count}개`} 새로 생기거나 바뀌어 있습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있으니 확인하세요.`,
+  );
 }
 
 async function cleanupContainer(ctx: UiContext, name: string): Promise<void> {
@@ -630,6 +654,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
   const proxy = proxySetting.kind === 'ok' ? proxySetting.url : undefined;
 
   // 8. Docker
+  // M3-B design 5.12: foreign entries in the clone before the container runs, as hashes (never names).
+  let cloneBaseline: string[] | 'unknown' = 'unknown';
   const started = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: `${PREFIX}개발 컨테이너 준비` },
     async (progress) => {
@@ -719,6 +745,13 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       // Again: another window may have started this clone while this one logged in.
       if (await cloneInUse(ctx, name)) return false;
       await removeCloneContainers(cloneId);
+      try {
+        const base = await scanClone(root, { deadlineMs: CLONE_SCAN_START_TIMEOUT_MS });
+        cloneBaseline = base.kind === 'ok' && base.foreign.length <= MAX_CLONE_BASELINE ? base.foreign : 'unknown';
+      } catch (err) {
+        ctx.log(`clone baseline scan failed: ${safeErrorName(err)}`);
+      }
+      ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}`);
       const run = await runContainer(args);
       if (run.code !== 0) {
         ctx.log(
@@ -747,6 +780,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
     kind,
     server,
     ...(opts.importPath !== undefined ? { importPending: true as const } : {}),
+    cloneBaseline,
   };
   await ctx.ext.globalState.update(activeKey(name), record);
   await ctx.ext.globalState.update(installAttemptsKey(name), undefined);

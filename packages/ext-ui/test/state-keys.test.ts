@@ -23,3 +23,15 @@ test('parseActiveRecord rejects a record without its fields', () => {
   expect(parseActiveRecord({ ...RECORD, projectId: 'x' })).toBeUndefined();
   expect(parseActiveRecord(null)).toBeUndefined();
 });
+
+// M3-B Task 8: the clone baseline is SHA-256 hex only, never a name.
+test('cloneBaseline round trips; malformed or oversized values read as unknown', () => {
+  const hex = (c: string) => c.repeat(64);
+  expect(parseActiveRecord({ ...RECORD, cloneBaseline: [hex('a'), hex('b')] })).toEqual({ ...RECORD, cloneBaseline: [hex('a'), hex('b')] });
+  expect(parseActiveRecord({ ...RECORD, cloneBaseline: 'unknown' })).toEqual({ ...RECORD, cloneBaseline: 'unknown' });
+  expect(parseActiveRecord({ ...RECORD, cloneBaseline: [] })).toEqual({ ...RECORD, cloneBaseline: [] });
+  for (const bad of [['.vscode/tasks.json'], [hex('A')], 'x', 42, [hex('a'), 7], Array.from({ length: 1001 }, () => hex('a'))]) {
+    expect(parseActiveRecord({ ...RECORD, cloneBaseline: bad })).toEqual({ ...RECORD, cloneBaseline: 'unknown' });
+  }
+  expect(parseActiveRecord(RECORD)).toEqual(RECORD);
+});
