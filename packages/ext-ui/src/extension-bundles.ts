@@ -33,10 +33,15 @@ export function languageBundle(lang: DevImage, editor: EditorKind, arch: string 
   }
 }
 
-/** Extensions the editor installs along with an item (M3-B spike S1 for Cursor). Named in the notice. */
+/**
+ * Extensions the editor installs along with an item, named in the notice: M3-B spike S1 for Cursor, Task 10 (B10) for
+ * VS Code, whose ms-python.python brings its extension pack.
+ */
 export function pulledAlong(id: string, editor: EditorKind): string[] {
   if (id !== 'ms-python.debugpy') return [];
-  return editor === 'cursor' ? ['ms-python.python', 'anysphere.cursorpyright'] : ['ms-python.python'];
+  return editor === 'cursor'
+    ? ['ms-python.python', 'anysphere.cursorpyright']
+    : ['ms-python.python', 'ms-python.vscode-pylance', 'ms-python.vscode-python-envs'];
 }
 
 /** Items not yet in the container's extensions folder (`listExtensionsScript` output). */
