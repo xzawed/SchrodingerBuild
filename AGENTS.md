@@ -77,6 +77,8 @@ pnpm test
 - 키 버퍼는 쓴 뒤 `zeroize`한다. 0으로 채운 키로는 암호화하지 않는다.
 - 엔진이 저장소에 쓰는 항목은 암호화된 이름의 일반 파일과 폴더, `.sbtmp-` 임시 파일뿐이다. 이를 바꾸면 세션 끝 클론 검사(`packages/ext-ui/src/clone-check.ts`)도 바꾼다. 그 검사가 그 밖의 항목을 컨테이너 안 코드가 쓴 것으로 본다.
 - 컨테이너 실행 인자는 `runArgs` 하나로만 만든다. `run-flags.json`은 `images/test-images.mjs`도 읽는다.
+- 대소문자를 가리지 않는 호스트에서는 `.git`의 다른 이름(`.GIT`, 8.3 이름 `GIT~1`)이 쓰기 가능한 `/repo`를 거쳐 호스트 `.git`에 닿는다. `.git` 마운트를 바꾸면 `dotGitAliases`의 마운트도 같이 바꾼다(`packages/ext-ui/src/container.ts`, M3-B 최종 검토에서 실측).
+- 컨테이너 확장은 Machine 설정과 상관없이 호스트의 git 설정을 복사하고 SSH·GPG 에이전트를 넘길 수 있다(Cursor는 프로필의 첫 세션). 막는 것은 연결 직후와 10초마다의 `HOST_FORWARD_CLEANUP_SCRIPT`이고, 남으면 세션을 끝낸다. 설정만 믿고 이 정리를 빼지 않는다.
 - 파일 형식 v1, `normalizeRelPath`, 이름 암호화 규칙은 바꾸지 않는다. 바꾸면 기존 저장소를 열 수 없다. 새 형식 버전을 더하고 기존 골든 벡터 시험이 그대로 통과해야 한다. 암호는 Node 내장 `crypto`만 쓴다.
 - 마이그레이션(`packages/server/src/db/migrations/`)은 고치지 않고 더 큰 번호의 파일을 더한다. 기동할 때 파일 이름 순서로 적용된다.
 - 동시성 제어는 트랜잭션 범위 advisory lock(`pg_advisory_xact_lock`)과 행 잠금만 쓴다. 트랜잭션 모드 풀러 뒤에서도 동작해야 하기 때문이다. 잠금 순서는 각 서비스의 `Lock order` 주석과 M1.1·M2-A 계획에 있고, 지금까지의 계획은 새 advisory lock 키를 금했다.
