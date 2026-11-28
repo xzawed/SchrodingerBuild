@@ -69,6 +69,7 @@ import {
   detectNoticeKey,
   installAttemptsKey,
   MAX_CLONE_BASELINE,
+  cloneTrustFor,
   cloneTrustKey,
   parseCloneTrust,
   type CloneTrust,
@@ -765,7 +766,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       if (await cloneInUse(ctx, name)) return false;
       // The clone's lasting record: a session that never reached its end check, or whose check was dismissed, left it
       // untrusted, and its baseline is kept (keptBaseline).
-      const stored = parseCloneTrust(ctx.ext.globalState.get(cloneTrustKey(cloneId)));
+      const stored = cloneTrustFor(parseCloneTrust(ctx.ext.globalState.get(cloneTrustKey(cloneId))), root);
       const leftover = await removeCloneContainers(cloneId);
       if (leftover.removed > 0 || !leftover.gone) ctx.log(`leftover containers: ${leftover.removed} removed, gone=${leftover.gone}`);
       let base: CloneScan | undefined;
@@ -774,11 +775,11 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       } catch (err) {
         ctx.log(`clone baseline scan failed: ${safeErrorName(err)}`);
       }
-      const kept = keptBaseline(stored, leftover);
+      const kept = keptBaseline(stored, leftover, base);
       const start = startBaseline(kept, base, leftover);
       cloneBaseline = Array.isArray(start.baseline) && start.baseline.length > MAX_CLONE_BASELINE ? 'unknown' : start.baseline;
       // Untrusted until this session's end check passes: a crash leaves it so for the next start.
-      await ctx.ext.globalState.update(cloneTrustKey(cloneId), { baseline: cloneBaseline, trusted: false } satisfies CloneTrust);
+      await ctx.ext.globalState.update(cloneTrustKey(cloneId), { baseline: cloneBaseline, trusted: false, clonePath: root } satisfies CloneTrust);
       ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}${kept !== undefined ? ' (kept)' : ''}`);
       if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) warnForeignAtStart(ctx, start.newSincePrevious);
       const run = await runContainer(args);

@@ -181,6 +181,12 @@ export async function removeCloneContainers(cloneId: string): Promise<{ removed:
   return { removed: ids.length, gone: after.code === 0 && after.stdout.trim() === '' };
 }
 
+/** Containers (running or not) of this clone; undefined when docker failed. */
+export async function cloneContainerCount(cloneId: string): Promise<number | undefined> {
+  const r = await docker(['ps', '-aq', '--filter', `label=io.sbuild.clone=${cloneId}`], { timeoutMs: QUICK_TIMEOUT_MS });
+  return r.code === 0 ? r.stdout.split(/\s+/).filter(Boolean).length : undefined;
+}
+
 /** Running sbuild container with exactly this name; undefined when docker itself failed. */
 export async function containerRunning(name: string): Promise<boolean | undefined> {
   const r = await docker(

@@ -138,9 +138,14 @@ export function startBaseline(
  * Otherwise the stored baseline stays, so what a crashed or flagged session's container wrote keeps counting as new:
  * the session record that also holds the baseline is forgotten once that container is gone.
  */
-export function keptBaseline(stored: CloneTrust | undefined, leftover: { removed: number; gone: boolean }): string[] | 'unknown' | undefined {
+export function keptBaseline(
+  stored: CloneTrust | undefined,
+  leftover: { removed: number; gone: boolean },
+  scan: CloneScan | undefined,
+): string[] | 'unknown' | undefined {
   if (stored === undefined) return undefined;
-  if (stored.trusted && leftover.removed === 0 && leftover.gone) return undefined;
+  // A fresh scan that did not complete would replace a precise baseline with 'unknown': keep the stored one.
+  if (stored.trusted && leftover.removed === 0 && leftover.gone && scan?.kind === 'ok') return undefined;
   return stored.baseline;
 }
 
@@ -148,11 +153,17 @@ export function keptBaseline(stored: CloneTrust | undefined, leftover: { removed
  * The clone's record after the end check. Trusted only after a clean check (`open`) or an explicit open anyway
  * (`accepted`) with a complete scan, which then becomes the baseline; otherwise this session's baseline stays.
  */
-export function endTrust(baseline: string[] | 'unknown', outcome: 'open' | 'accepted' | 'flagged' | 'stay', scan: CloneScan | undefined): CloneTrust {
-  if ((outcome === 'open' || outcome === 'accepted') && scan?.kind === 'ok') {
-    return { baseline: scan.foreign.length <= MAX_CLONE_BASELINE ? scan.foreign : 'unknown', trusted: true };
+export function endTrust(
+  baseline: string[] | 'unknown',
+  outcome: 'open' | 'accepted' | 'flagged' | 'stay',
+  scan: CloneScan | undefined,
+  clonePath: string,
+): CloneTrust {
+  // A scan too large to keep cannot be what is trusted: the next start would trust a fresh scan instead.
+  if ((outcome === 'open' || outcome === 'accepted') && scan?.kind === 'ok' && scan.foreign.length <= MAX_CLONE_BASELINE) {
+    return { baseline: scan.foreign, trusted: true, clonePath };
   }
-  return { baseline, trusted: false };
+  return { baseline, trusted: false, clonePath };
 }
 
 /** Foreign entries not in the baseline. An unknown baseline (none taken, or too large) counts every one. */

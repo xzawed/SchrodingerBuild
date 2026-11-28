@@ -2,7 +2,7 @@ import type { ServerClient } from '@sbuild/edit-client';
 import { WS, type SaveDraftsResult, type UntitledDraft } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { endTrust, scanClone, type CloneScan } from './clone-check.js';
-import { containerGone, removeContainer } from './docker.js';
+import { cloneContainerCount, containerGone, removeContainer } from './docker.js';
 import {
   END_CLONE_SCAN_TIMEOUT_MS,
   END_CLOSE_TIMEOUT_MS,
@@ -227,8 +227,12 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   }
   const decision = reopenDecision({ removed, scan, baseline: record.cloneBaseline ?? 'unknown' });
   // The clone's lasting record: trusted again only after a clean check or an explicit open (M3-B design 5.12).
-  const trust = (outcome: 'open' | 'accepted' | 'flagged' | 'stay') =>
-    ctx.ext.globalState.update(cloneTrustKey(record.cloneId), endTrust(record.cloneBaseline ?? 'unknown', outcome, scan));
+  const trust = async (outcome: 'open' | 'accepted' | 'flagged' | 'stay') => {
+    // Never trusted while any container of this clone exists: another window may have started one meanwhile.
+    const clear = outcome !== 'open' && outcome !== 'accepted' ? true : (await cloneContainerCount(record.cloneId).catch(() => undefined)) === 0;
+    const effective = clear ? outcome : 'flagged';
+    await ctx.ext.globalState.update(cloneTrustKey(record.cloneId), endTrust(record.cloneBaseline ?? 'unknown', effective, scan, record.clonePath));
+  };
   ctx.log(`clone reopen: ${decision.action}${decision.action === 'ask' ? ` (${decision.count ?? 'unknown'} new)` : ''}`);
   if (decision.action === 'open') {
     await trust('open');

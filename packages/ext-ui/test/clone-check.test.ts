@@ -180,24 +180,32 @@ test('the foreign-entries prompt offers no file manager: Explorer can render a p
 
 // Cursor Bugbot and Security Review of PR #105: the baseline must outlive the session record, or a crash (the record is
 // forgotten once the container is gone) or a dismissed warning lets the next start absorb what the container wrote.
-test('keptBaseline keeps the stored baseline unless the clone was trusted and no container was left', () => {
-  const trusted = { baseline: [D('a')], trusted: true };
-  const untrusted = { baseline: [D('a')], trusted: false };
-  expect(keptBaseline(undefined, NONE_LEFT)).toBeUndefined();
-  expect(keptBaseline(trusted, NONE_LEFT)).toBeUndefined();
-  expect(keptBaseline(trusted, { removed: 1, gone: true })).toEqual([D('a')]);
-  expect(keptBaseline(trusted, { removed: 0, gone: false })).toEqual([D('a')]);
-  expect(keptBaseline(untrusted, NONE_LEFT)).toEqual([D('a')]);
-  expect(keptBaseline({ baseline: 'unknown', trusted: false }, NONE_LEFT)).toBe('unknown');
+test('keptBaseline keeps the stored baseline unless the clone was trusted, no container was left and the scan is complete', () => {
+  const trusted = { baseline: [D('a')], trusted: true, clonePath: 'c:/a' };
+  const untrusted = { baseline: [D('a')], trusted: false, clonePath: 'c:/a' };
+  const scan = ok([D('a')]);
+  expect(keptBaseline(undefined, NONE_LEFT, scan)).toBeUndefined();
+  expect(keptBaseline(trusted, NONE_LEFT, scan)).toBeUndefined();
+  expect(keptBaseline(trusted, { removed: 1, gone: true }, scan)).toEqual([D('a')]);
+  expect(keptBaseline(trusted, { removed: 0, gone: false }, scan)).toEqual([D('a')]);
+  expect(keptBaseline(untrusted, NONE_LEFT, scan)).toEqual([D('a')]);
+  expect(keptBaseline({ baseline: 'unknown', trusted: false, clonePath: 'c:/a' }, NONE_LEFT, scan)).toBe('unknown');
+  // Grok review: a failed fresh scan keeps the stored baseline instead of replacing it with 'unknown'.
+  expect(keptBaseline(trusted, NONE_LEFT, { kind: 'timeout' })).toEqual([D('a')]);
+  expect(keptBaseline(trusted, NONE_LEFT, undefined)).toEqual([D('a')]);
 });
 
 test('endTrust trusts the clone only after a clean check or an explicit open with a complete scan', () => {
   const prev = [D('a')];
   const now = ok([D('a'), D('b')]);
-  expect(endTrust(prev, 'open', ok([D('a')]))).toEqual({ baseline: [D('a')], trusted: true });
-  expect(endTrust(prev, 'accepted', now)).toEqual({ baseline: [D('a'), D('b')], trusted: true });
-  expect(endTrust(prev, 'accepted', { kind: 'timeout' })).toEqual({ baseline: prev, trusted: false });
-  expect(endTrust(prev, 'accepted', undefined)).toEqual({ baseline: prev, trusted: false });
-  expect(endTrust(prev, 'flagged', now)).toEqual({ baseline: prev, trusted: false });
-  expect(endTrust('unknown', 'stay', undefined)).toEqual({ baseline: 'unknown', trusted: false });
+  const P = 'c:/a';
+  expect(endTrust(prev, 'open', ok([D('a')]), P)).toEqual({ baseline: [D('a')], trusted: true, clonePath: P });
+  expect(endTrust(prev, 'accepted', now, P)).toEqual({ baseline: [D('a'), D('b')], trusted: true, clonePath: P });
+  expect(endTrust(prev, 'accepted', { kind: 'timeout' }, P)).toEqual({ baseline: prev, trusted: false, clonePath: P });
+  expect(endTrust(prev, 'accepted', undefined, P)).toEqual({ baseline: prev, trusted: false, clonePath: P });
+  expect(endTrust(prev, 'flagged', now, P)).toEqual({ baseline: prev, trusted: false, clonePath: P });
+  expect(endTrust('unknown', 'stay', undefined, P)).toEqual({ baseline: 'unknown', trusted: false, clonePath: P });
+  // Grok review: a scan too large to keep cannot become a trusted baseline (the next start would trust a fresh scan).
+  const many = ok(Array.from({ length: 1001 }, (_, i) => i.toString(16).padStart(64, '0')));
+  expect(endTrust(prev, 'accepted', many, P)).toEqual({ baseline: prev, trusted: false, clonePath: P });
 });

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { cloneTrustKey, parseActiveRecord, parseCloneTrust } from '../src/state-keys.js';
+import { cloneTrustFor, cloneTrustKey, parseActiveRecord, parseCloneTrust } from '../src/state-keys.js';
 
 const RECORD = {
   projectId: '0123abcd-4567-89ab-cdef-0123456789ab',
@@ -41,9 +41,17 @@ test('cloneTrust round trips and fails closed', () => {
   const hex = (c: string) => c.repeat(64);
   expect(cloneTrustKey('0b1c2d3e-0000-4000-8000-000000000000')).toBe('sbuild.cloneTrust/0b1c2d3e-0000-4000-8000-000000000000');
   expect(parseCloneTrust(undefined)).toBeUndefined();
-  expect(parseCloneTrust({ baseline: [hex('a')], trusted: true })).toEqual({ baseline: [hex('a')], trusted: true });
-  expect(parseCloneTrust({ baseline: 'unknown', trusted: false })).toEqual({ baseline: 'unknown', trusted: false });
-  for (const bad of [null, 'x', { baseline: [hex('a')] }, { baseline: [hex('a')], trusted: 'yes' }, { baseline: ['short'], trusted: true }]) {
-    expect(parseCloneTrust(bad)).toEqual({ baseline: 'unknown', trusted: false });
-  }
+  expect(parseCloneTrust({ baseline: [hex('a')], trusted: true, clonePath: 'c:/src/a' })).toEqual({ baseline: [hex('a')], trusted: true, clonePath: 'c:/src/a' });
+  expect(parseCloneTrust({ baseline: 'unknown', trusted: false, clonePath: 'c:/src/a' })).toEqual({ baseline: 'unknown', trusted: false, clonePath: 'c:/src/a' });
+  const bads = [null, 'x', { baseline: [hex('a')], clonePath: 'c:/a' }, { baseline: [hex('a')], trusted: 'yes', clonePath: 'c:/a' }, { baseline: ['short'], trusted: true, clonePath: 'c:/a' }, { baseline: [hex('a')], trusted: true }];
+  for (const bad of bads) expect(parseCloneTrust(bad)).toEqual({ baseline: 'unknown', trusted: false, clonePath: '' });
+});
+
+// Grok review of the PR #105 trust fix: a folder copied with .git shares the clone ID, so the record names its folder.
+test('cloneTrustFor trusts a record only for the folder that wrote it', () => {
+  const hex = (c: string) => c.repeat(64);
+  const rec = { baseline: [hex('a')], trusted: true, clonePath: 'C:\\src\\A' };
+  expect(cloneTrustFor(undefined, 'C:/src/a')).toBeUndefined();
+  expect(cloneTrustFor(rec, 'c:/src/a/')).toEqual(rec);
+  expect(cloneTrustFor(rec, 'C:/src/b')).toEqual({ baseline: 'unknown', trusted: false, clonePath: 'C:/src/b' });
 });
