@@ -1224,14 +1224,25 @@ class Harness {
   }
 
   /** `testing.runAll` returns when the run ends; results stay in the editor (no stable API reads them). */
+  /**
+   * Opens the Testing view first: some test controllers (Go, rust-analyzer) resolve their tests only when it is shown.
+   * `testResultFiles` counts the run records the editor added to this workspace's storage (`testResults/`, M3-B S6).
+   */
   private async runTests(discoverMs: number, timeoutMs: number): Promise<Result> {
     this.containerUri('.');
+    const storage = this.ctx.ext.storageUri;
+    const resultsDir = storage === undefined ? undefined : join(dirname(storage.fsPath), 'testResults');
+    const count = async () => (resultsDir === undefined ? 0 : (await readdir(resultsDir).catch(() => [])).length);
+    const before = await count();
+    await commandRan('workbench.view.testing.focus');
     void Promise.resolve(vscode.commands.executeCommand('testing.refreshTests')).catch(() => undefined);
     await sleep(discoverMs);
     const t0 = performance.now();
     try {
       await withTimeout(vscode.commands.executeCommand('testing.runAll'), timeoutMs);
-      return { ok: true, elapsedMs: msSince(t0) };
+      const elapsedMs = msSince(t0);
+      await sleep(3_000);
+      return { ok: true, elapsedMs, testResultFiles: (await count()) - before };
     } catch (err) {
       return { ok: false, error: errorName(err), elapsedMs: msSince(t0) };
     }
