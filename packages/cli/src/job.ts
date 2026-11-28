@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import type { EndReason, MonitorClock, ServerClient } from '@sbuild/edit-client';
 import { tmpfsVolumeCreateArgs, type GuardMount, type JobIds } from './docker-args.js';
 import type { DockerPort, DockerProcess } from './docker.js';
@@ -95,8 +96,10 @@ class HelperEvents {
 
   constructor(stdout: NodeJS.ReadableStream, exit: Promise<number>) {
     let text = '';
+    // One decoder for the stream: a chunk may end inside a multi-byte character of the run section.
+    const decoder = new StringDecoder('utf8');
     stdout.on('data', (d: Buffer | string) => {
-      text += d.toString();
+      text += typeof d === 'string' ? d : decoder.write(d);
       for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n')) {
         const line = text.slice(0, i);
         text = text.slice(i + 1);

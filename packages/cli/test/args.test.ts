@@ -1,5 +1,42 @@
 import { describe, expect, test } from 'vitest';
-import { parseArgs, UsageError } from '../src/args.js';
+import { parseArgs, parseEnvEntry, parseEnvFile, UsageError } from '../src/args.js';
+
+// A value may be a secret: an error names where the entry was, never its text (AGENTS.md).
+const SECRET = 'sk-live-0123456789abcdef';
+
+function messageOf(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (err) {
+    expect(err).toBeInstanceOf(UsageError);
+    return (err as Error).message;
+  }
+  throw new Error('expected a UsageError');
+}
+
+describe('env entries', () => {
+  test('a malformed entry is reported by place and rule, never by its text', () => {
+    for (const entry of [SECRET, `=${SECRET}`, `${SECRET}==`, `BAD KEY=${SECRET}`, `1KEY=${SECRET}`]) {
+      const message = messageOf(() => parseEnvEntry(entry, '-e'));
+      expect(message, entry).toContain('-e');
+      expect(message, entry).not.toContain('sk-live');
+      expect(message, entry).not.toContain('0123456789');
+    }
+    // A reserved key is a name, not a value: saying it helps.
+    expect(messageOf(() => parseEnvEntry(`SBUILD_X=${SECRET}`, '-e'))).toContain('SBUILD_X');
+    expect(messageOf(() => parseEnvEntry(`SBUILD_X=${SECRET}`, '-e'))).not.toContain('sk-live');
+  });
+
+  test('an env file is KEY=VALUE lines, # and blank lines skipped, and an error names the file and line', () => {
+    expect(parseEnvFile('# comment\n\nA=1\r\nB=two=2\n', 'app.env')).toEqual({ A: '1', B: 'two=2' });
+
+    const message = messageOf(() => parseEnvFile(`A=1\nTOKEN ${SECRET}\n`, 'app.env'));
+
+    expect(message).toContain('app.env');
+    expect(message).toContain('2');
+    expect(message).not.toContain('sk-live');
+  });
+});
 
 describe('parseArgs', () => {
   test('reads --version and build with its options', () => {

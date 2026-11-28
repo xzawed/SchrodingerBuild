@@ -77,6 +77,8 @@ jobs:
           cache: false
       - run: corepack pnpm --filter @sbuild/cli run build:guard
       - run: corepack pnpm --filter @sbuild/cli build
+      # The packed guard binaries must keep their execute bit, or every container on Linux exits 126.
+      - run: node scripts/check-cli-pack.mjs
       - run: corepack pnpm --filter @sbuild/cli exec vitest run test/docker.integration.test.ts
         env:
           SBUILD_DOCKER_TESTS: '1'

@@ -17,7 +17,7 @@
 
 SchrodingerBuild는 언어에 관계없이 저장소의 모든 소스 파일을 암호화합니다. 저장소와 그 이력, 모든 클론에는 암호문만 있습니다. 개발자는 편집할 때 필요한 만큼만 복호화하고, 빌드는 1회용 토큰으로 잠깐 쓰고 버리는 컨테이너 안에서 복호화합니다. 유효한 키가 없으면 코드는 계속 암호문으로 남습니다.
 
-> **상태: 초기 개발 단계.** 지금 동작하는 것은 암호 라이브러리, 인증 서버, 에디터 확장입니다. 확장은 이 저장소에서 빌드합니다. GitHub 릴리스를 게시하면 VSIX가 올라갑니다. 명령줄 도구와 암호화된 빌드 컨테이너는 아직 없습니다. [로드맵](#로드맵)과 [에디터 확장 사용법](docs/extension.md)을 참고하세요.
+> **상태: 초기 개발 단계.** 지금 동작하는 것은 암호 라이브러리, 인증 서버, 에디터 확장, `sbuild` 명령(봉인 빌드와 보호된 실행)입니다. 확장과 명령은 이 저장소에서 빌드합니다. GitHub 릴리스를 게시하면 VSIX가 올라갑니다. [로드맵](#로드맵), [에디터 확장 사용법](docs/extension.md), [CLI 사용법](docs/cli.md)을 참고하세요.
 
 ## 목차
 
@@ -50,7 +50,9 @@ SchrodingerBuild는 언어에 관계없이 저장소의 모든 소스 파일을 
 | 인증·키 서버(TOTP 로그인, 프로젝트와 멤버, 키 교체, 계정 복구, 감사 로그) | 완료 |
 | Docker Compose로 직접 운영하는 배포 | 완료 |
 | 에디터 연동(Cursor 우선, VS Code 호환): 컨테이너에서 편집, 저장 시 암호화, 파일 이름 암호화 | 완료 |
-| 컨테이너 안에서 실행·테스트·디버그, 암호화된 빌드 | 계획 |
+| 명령줄의 봉인 빌드와 보호된 실행(`sbuild build`, `sbuild run`): 평문은 tmpfs 볼륨에만 두고, 빌드 결과물은 따로 된 키로 봉인 | 완료 |
+| 에디터의 컨테이너 안에서 실행·테스트·디버그 | 계획 |
+| 결과물만 풀고 소스는 풀 수 없는, 무인 실행용 배포 자격 증명 | 계획 |
 | 암호화된 파일의 Git 비교·병합을 읽을 수 있게 표시 | 계획 |
 | 지원 언어 추가(C#, Java, C/C++) | 계획 |
 
@@ -128,7 +130,8 @@ pnpm test
 
 - [전체 설계](docs/superpowers/specs/2026-10-26-schrodinger-build-design.md): 목표, 위협 모델, 키 계층, 파일 형식
 - [에디터 연동 설계](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md)와 [에디터 확장 사용법](docs/extension.md)
-- 끝까지 도는 실측 보고서: [M2-B1](docs/superpowers/reports/2026-11-02-m2b1-e2e.md), [M2-B2](docs/superpowers/reports/2026-11-04-m2b2-e2e.md), M2-B3([Windows·Cursor](docs/superpowers/reports/2026-11-05-m2b3-e2e.md), [Linux 에이전트](docs/superpowers/reports/2026-11-09-m2b3-e2e.md)), [M2-B4 최종 실측](docs/superpowers/reports/2026-11-10-m2b4-e2e.md), [M2 완료 판정](docs/superpowers/reports/2026-11-10-m2-completion.md)
+- [봉인 빌드와 실행 설계(M3-A)](docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md)와 [CLI 사용법](docs/cli.md)
+- 끝까지 도는 실측 보고서: [M2-B1](docs/superpowers/reports/2026-11-02-m2b1-e2e.md), [M2-B2](docs/superpowers/reports/2026-11-04-m2b2-e2e.md), M2-B3([Windows·Cursor](docs/superpowers/reports/2026-11-05-m2b3-e2e.md), [Linux 에이전트](docs/superpowers/reports/2026-11-09-m2b3-e2e.md)), [M2-B4 최종 실측](docs/superpowers/reports/2026-11-10-m2b4-e2e.md), [M2 완료 판정](docs/superpowers/reports/2026-11-10-m2-completion.md), [M3-A 봉인 빌드와 실행](docs/superpowers/reports/2026-11-28-m3a-e2e.md)
 - [서버 HTTP 레퍼런스](docs/server.md), [암호 라이브러리 레퍼런스](docs/crypto.md)
 - [운영 안내](docs/operations/)
 

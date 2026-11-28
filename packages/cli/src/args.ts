@@ -102,13 +102,33 @@ function parsePublish(value: string): { host: number; container: number; bind: s
   return { host, container, bind };
 }
 
-/** `KEY=VALUE` for -e and for each line of an env file. */
+/**
+ * `KEY=VALUE` for -e and for each line of an env file. An error names `where` and the rule, never the
+ * entry: a value may be a secret, and a malformed line may be a pasted one.
+ */
 export function parseEnvEntry(entry: string, where: string): [string, string] {
   const eq = entry.indexOf('=');
+  if (eq <= 0) throw new UsageError(`${where}: 환경 변수는 키=값이어야 합니다`);
   const key = entry.slice(0, eq);
   const value = entry.slice(eq + 1);
-  if (eq <= 0 || !isEnvKey(key) || !isEnvValue(value)) throw new UsageError(`${where}의 환경 변수가 올바르지 않습니다: ${key || entry}`);
+  if (!isEnvKey(key)) {
+    // A reserved key is a name written on purpose; any other bad key may be part of a secret.
+    if (/^SBUILD_[A-Za-z0-9_]*$/.test(key)) throw new UsageError(`${where}: SBUILD_로 시작하는 키는 쓸 수 없습니다: ${key}`);
+    throw new UsageError(`${where}: 환경 변수 키는 영문자, 숫자, _로 쓰고 숫자로 시작할 수 없습니다`);
+  }
+  if (!isEnvValue(value)) throw new UsageError(`${where}: ${key}의 값에 NUL이 있습니다`);
   return [key, value];
+}
+
+/** An env file's text: KEY=VALUE lines; blank lines and lines starting with # are skipped. */
+export function parseEnvFile(text: string, path: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  text.split(/\r?\n/).forEach((line, i) => {
+    if (line.trim() === '' || line.trimStart().startsWith('#')) return;
+    const [k, v] = parseEnvEntry(line, `${path}의 ${i + 1}번째 줄`);
+    env[k] = v;
+  });
+  return env;
 }
 
 function parseVolume(value: string): { source: string; target: string } {

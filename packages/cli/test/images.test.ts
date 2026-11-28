@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { chmod, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { DockerUnavailableError, type DockerPort } from '../src/docker.js';
@@ -54,9 +54,23 @@ describe('images', () => {
     expect(envImageTag(PROJECT, 'FROM alpine\n')).toBe(`sbuild-env-0f6a1c2e:${hash}`);
   });
 
+  // A Linux host bind-mounts the guard as the containers' entrypoint; Docker Desktop on Windows shows
+  // every host file as 0777, so there is nothing to check there.
+  test.skipIf(process.platform === 'win32')('on a POSIX host a guard that others cannot execute is refused with a fix', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'sbuild-guard-linux-amd64');
+    await writeFile(path, 'x');
+    await chmod(path, 0o644);
+
+    await expect(guardBinary(dir, 'x86_64')).rejects.toMatchObject({ code: 'GUARD_MODE' });
+
+    await chmod(path, 0o755);
+    expect(await guardBinary(dir, 'x86_64')).toBe(path);
+  });
+
   test('a docker that does not answer is DockerUnavailableError, not an unsupported architecture', async () => {
     const dir = await tempDir();
-    await writeFile(join(dir, 'sbuild-guard-linux-amd64'), 'x');
+    await writeFile(join(dir, 'sbuild-guard-linux-amd64'), 'x', { mode: 0o755 });
     const down: DockerPort = {
       async run() {
         return { code: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon' };
@@ -71,8 +85,8 @@ describe('images', () => {
 
   test('the guard binary follows the docker architecture, and a missing one says how to build it', async () => {
     const dir = await tempDir();
-    await writeFile(join(dir, 'sbuild-guard-linux-amd64'), 'x');
-    await writeFile(join(dir, 'sbuild-guard-linux-arm64'), 'x');
+    await writeFile(join(dir, 'sbuild-guard-linux-amd64'), 'x', { mode: 0o755 });
+    await writeFile(join(dir, 'sbuild-guard-linux-arm64'), 'x', { mode: 0o755 });
 
     expect(await guardBinary(dir, 'x86_64')).toBe(join(dir, 'sbuild-guard-linux-amd64'));
     expect(await guardBinary(dir, 'amd64')).toBe(join(dir, 'sbuild-guard-linux-amd64'));

@@ -32,6 +32,21 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 | 창 제목의 평문 파일 이름 | 화면에 보인다. `%APPDATA%` 검색(최근 항목·점프 목록 포함)에서 0건 | 화면 표시다(9장의 "에디터 화면"). 호스트에 남는 위치가 아니다 |
 | Cursor 컨테이너 안의 git 바깥 연결(M2-B2 관찰) | 편집 중 컨테이너의 `git` 프로세스 0 | M2-B2에서는 사용자 홈 `~\.cursor`의 플러그인 설정에서 온 것으로 보이는 `git fetch`가 있었다. 사용자 플러그인과 MCP는 격리 프로필도 읽고 컨테이너 안에서 돌 수 있다. 9장의 "다른 확장"(수용된 예외)에 든다. 운영자는 팀의 Cursor 플러그인 설정을 관리한다 |
 
+## M3-A 봉인 빌드와 실행: Docker 쪽에 남는 것
+
+`sbuild build`와 `sbuild run`(`docs/cli.md`)은 소스와 결과물의 평문을 tmpfs 볼륨에만 둔다. 마지막 컨테이너가 떼면 내용이 사라진다(설계 S1). 호스트 디스크에는 암호문 클론과 봉인 파일만 남는다. Docker 쪽에 남는 것은 아래와 같다. 실측은 [M3-A 보고서](../superpowers/reports/2026-11-28-m3a-e2e.md)다. 근거 열의 L은 M3-A 설계(`docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md`) 9장의 한계 번호다.
+
+| 위치 | 들어가는 것 | 근거 |
+|---|---|---|
+| 환경 이미지 `sbuild-env-<프로젝트 8자>:<Dockerfile 해시 12자>`의 설정과 기록(`docker image history`) | 빌드·실행 Dockerfile의 명령(`ENV` 등) | L4. Dockerfile에는 환경만 둔다 |
+| BuildKit 빌드 기록(`docker buildx history`, Docker Desktop의 Builds) | 출처(provenance) 첨부의 `runDetails.metadata.buildkit_metadata.source.infos[].data`에 Dockerfile 전문(base64). 라벨에 프로젝트 ID | L4. 지우려면 라벨로 골라 `docker buildx history rm <ref>`. `--all`은 다른 프로젝트의 기록도 지운다 |
+| 캐시 볼륨 `sbuild-cache-<프로젝트 8자>-<경로 해시 12자>` | 빌드가 내려받은 의존성 | L5. 컴파일 캐시를 두면 파생물이 남는다 |
+| 도는 동안의 빌드·앱 컨테이너 설정(`docker inspect`) | 대상의 명령과 작업 폴더(`/work/src/<dir>`), 봉인 파일의 `run.env`, `-e`·`--env-file`로 준 값 | 설계 5.6, L13. 컨테이너는 `--rm`이라 끝나면 함께 지워진다 |
+| CLI가 죽은 뒤 남은 볼륨 객체 | 이름과 라벨뿐이다. 내용은 마지막 컨테이너와 함께 사라졌다 | 다음 실행이 10분 지난 것을 지운다(`docs/cli.md` "정리") |
+
+- Docker 가상 머신의 스왑과 실행 중 메모리는 위협 모델 밖이다(L2).
+- 대상 이름, 소스 파일 이름, 표식은 컨테이너 이름·라벨·마운트와 봉인 파일 바이트에 없다(실측 R1·R4).
+
 ## 검색이 빠뜨리는 곳
 
 스파이크와 하네스가 같이 적용한다.
@@ -39,5 +54,7 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 - 압축 파일(zip, gz 등) 안은 검색하지 않는다.
 - LevelDB `.ldb`(snappy)와 Chromium 디스크 캐시의 압축된 항목은 풀지 않는다.
 - Docker 가상 머신 디스크(`*.vhdx`)는 검색하지 않는다. 이름 있는 볼륨은 따로 검색한다.
+- BuildKit 빌드 기록 안의 Dockerfile은 base64라서 바이트 검색에 걸리지 않는다. M3-A 실측은 환경 이미지(`docker save`)와 캐시 볼륨을 검색했다.
 - 빠른 모드(수정 시각 기준)는 측정 시작 2분 전 뒤에 바뀐 파일만 읽는다. M2-B4에서 `%APPDATA%`와 `%LOCALAPPDATA%`는 빠른 모드로 읽었다. 격리 프로필, `Backups` 사본, `~\.cursor`는 전체를 읽었다.
+- M3-A 하네스(`scripts/e2e/m3a.mjs`)는 `%TEMP%`와 `%LOCALAPPDATA%`를 표식을 만들기 직전 시각부터 바뀐 파일만 읽는다. 표식은 그 뒤에 생기므로, 수정 시각을 옛날로 되돌리며 쓰는 프로그램이 아니면 빠뜨리지 않는다. 다른 프로세스가 잠가 세 번 다시 읽어도 못 읽은 파일은 따로 세어 보고서에 적는다.
 - 에디터가 상태 DB를 쓰기 전에 강제 종료하면 그 상태는 디스크에 없다. 상태 DB 위치는 정상 종료 뒤에 따로 본다(M2-B4 F5).
