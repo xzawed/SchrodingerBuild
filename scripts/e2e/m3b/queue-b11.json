@@ -55,6 +55,17 @@
     {
       "step": "containerCheck",
       "window": "container",
+      "label": "b11-git-alias-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "for d in .GIT .Git .gIt .giT .gIT .GiT .GIt GIT~1 git~1; do [ -e \"/repo/$d\" ] || continue; if touch \"/repo/$d/sbuild-probe\" 2>/dev/null; then rm -f \"/repo/$d/sbuild-probe\"; exit 0; fi; done; exit 1"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
       "label": "b11-plant",
       "argv": [
         "sh",

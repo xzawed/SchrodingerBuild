@@ -25,9 +25,10 @@ M2-B4 F5(Cursor)에서 위 작업 공간 `state.vscdb`는 정상 종료 뒤에�
 
 Cursor의 컨테이너 확장은 연결할 때마다 호스트의 git 설정(이메일 주소 포함)을 컨테이너의 `/root/.gitconfig`에, SSH known_hosts를 `/root/.ssh/known_hosts`에 복사했다(M3-B 스파이크 S5). 호스트 설정이 `~/.config/git/config`이면 `/root/.config/git/config`로 복사된다. 이메일 주소는 컨테이너 파일로 넘기지 않는 값이다(AGENTS.md).
 
-- 컨테이너 Machine 설정 `dev.containers.copyGitConfig: false`로 복사를 끈다. 호스트 SSH 에이전트 전달도 `dev.containers.enableSSHAgentForwarding: false`로 끈다.
-- 그래도 남은 것은 컨테이너 창이 연결 직후, 다른 준비보다 먼저 지운다(`packages/ext-ui/src/container.ts`의 `GIT_COPY_CLEANUP_SCRIPT`).
-- 남지 않는지는 M3-B 실측 B6에서 잰다.
+- 컨테이너 Machine 설정 `dev.containers.copyGitConfig: false`로 복사를 끈다. 호스트 SSH·GPG 에이전트 전달도 `dev.containers.enableSSHAgentForwarding: false`, `dev.containers.enableGPGAgentForwarding: false`로 끈다.
+- 이 설정만으로는 막지 못한다(M3-B 최종 검토에서 실측). Cursor는 프로필의 첫 세션에서 설정을 늦게 읽어 git 설정을 복사하고 Windows OpenSSH 에이전트를 넘겼다. VS Code의 Dev Containers는 GPG 에이전트를 넘기고 git 자격 증명 도우미와 호스트 통로(`REMOTE_CONTAINERS_IPC`)를 남겼다.
+- 그래서 컨테이너 창이 연결 직후, 다른 준비보다 먼저, 그리고 세션 내내 10초마다 지운다(`packages/ext-ui/src/container.ts`의 `HOST_FORWARD_CLEANUP_SCRIPT`). 복사된 설정, 넘겨진 에이전트 소켓, 도우미, Docker 자격 증명 설정이 대상이다. 지우지 못하면 세션을 끝낸다(`host_forwarding`).
+- 남지 않는지는 실측 B6(`b6-no-gitconfig`, `b6-no-git-email`, `b6-no-host-forwarding`, 첫 세션 포함)에서 잰다.
 
 ## M2-B4 판정
 

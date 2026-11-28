@@ -15,8 +15,10 @@ import * as vscode from 'vscode';
 import {
   containerCheckVerdict,
   containerNameFromAuthority,
-  GIT_COPY_CLEANUP_SCRIPT,
+  HOST_FORWARD_CLEANUP_SCRIPT,
   SETUP_ALIVE_SCRIPT,
+  hostForwardCheck,
+  hostForwardCleanupCount,
   ignoredMaxBytesSetting,
   localPortHostVerdict,
   listExtensionsScript,
@@ -172,6 +174,8 @@ export class ContainerWindow {
   private readonly untitledClosing = new Set<string>();
   private readonly untitledSeen = new UntitledSeen();
   private ending: Promise<void> | undefined;
+  /** Periodic host forwarding cleanups in a row that could not run (`hostForwardCheck`). */
+  private hostForwardFailures = 0;
   private activeVersion = 0;
   private rotation: Promise<void> | undefined;
   private pinging = false;
@@ -345,16 +349,32 @@ export class ContainerWindow {
     );
   }
 
+  /**
+   * Removes what the container extension forwarded or copied from the host (M3-B 5.9, final review). Logs only counts.
+   * 'left' when something is still there afterwards, 'failed' when the cleanup could not run or answer.
+   */
+  private async cleanHostForwarding(when: string): Promise<'clean' | 'left' | 'failed'> {
+    const r = await execScript(this.name, HOST_FORWARD_CLEANUP_SCRIPT).catch(() => undefined);
+    const counts = r !== undefined && r.code === 0 ? hostForwardCleanupCount(r.stdout) : undefined;
+    if (counts === undefined) {
+      this.ctx.log(`host forwarding cleanup (${when}) failed`);
+      return 'failed';
+    }
+    this.ctx.log(`host forwarding cleanup (${when}): removed ${counts.removed}, left ${counts.left}`);
+    return counts.left === 0 ? 'clean' : 'left';
+  }
+
   private async run(): Promise<void> {
     const { ctx, name, record } = this;
 
     // 1. Start state at the trust boundary
     if ((await containerRunning(name)) !== true) return this.end('container_gone');
-    // M3-B design 5.9: the attach may have copied the host git config (the e-mail address) before this window ran.
-    // First and awaited, on every attach: the setup below can wait minutes on trust dialogs or reload the window.
+    // M3-B design 5.9: the attach may have copied the host git config (the e-mail address) and forwarded host agents
+    // before this window ran. First and awaited, on every attach: the setup below can wait minutes on trust dialogs or
+    // reload the window. Again shortly after, since an extension can set its forwarding up late (final review).
     // `docker exec` from the host, so it needs nothing in the container.
-    const cleanup = await execScript(name, GIT_COPY_CLEANUP_SCRIPT).catch(() => undefined);
-    ctx.log(cleanup === undefined ? 'git config copy cleanup failed' : `git config copy cleanup exited ${cleanup.code}`);
+    // Fail closed: a cleanup that could not run, or that left a socket behind, ends the session before anything runs.
+    if ((await this.cleanHostForwarding('attach')) !== 'clean') return this.end('host_forwarding');
     // M3-B design 5.10: a setting changed while the window was closed, or during the session, ends it.
     if (this.portHostExposed()) return this.end('port_exposed');
     this.portHostWatch = vscode.workspace.onDidChangeConfiguration((e) => {
@@ -1036,9 +1056,18 @@ export class ContainerWindow {
     this.checkingContainer = true;
     try {
       const running = await containerRunning(this.name).catch(() => undefined);
-      if (this.ending !== undefined || containerCheckVerdict(running) !== 'gone') return;
-      this.ctx.log('the dev container is no longer running');
-      await this.end('container_gone');
+      if (this.ending !== undefined) return;
+      if (containerCheckVerdict(running) === 'gone') {
+        this.ctx.log('the dev container is no longer running');
+        await this.end('container_gone');
+        return;
+      }
+      if (running !== true) return;
+      // The whole session: an extension may set forwarding up again (a reload, a reconnect). Something left ends the
+      // session, and so do failures in a row (container code could keep the cleanup failing); one is retried.
+      const verdict = hostForwardCheck(this.hostForwardFailures, await this.cleanHostForwarding('check'));
+      this.hostForwardFailures = verdict.failures;
+      if (verdict.end && this.ending === undefined) await this.end('host_forwarding');
     } finally {
       this.checkingContainer = false;
     }
