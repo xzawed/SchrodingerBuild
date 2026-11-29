@@ -107,6 +107,8 @@ async function noGlass(ud) {
   if (!existsSync(storage)) return 0;
   const state = JSON.parse(readFileSync(storage, 'utf8'));
   const windows = [state.windowsState?.lastActiveWindow, ...(state.windowsState?.openedWindows ?? [])];
+  // A window without uiState has no saved glass mode to clear, and the key above stops the login default; a uiState
+  // made up here would also hold no window bounds for Cursor to restore.
   let changed = 0;
   for (const w of windows) {
     if (w?.uiState !== undefined && typeof w.uiState === 'object') {
@@ -202,7 +204,11 @@ async function launch(o) {
   // Cursor applies "glass default on login" again after the profile signs in, and its Agents window then replaces the
   // editor window a few seconds into the session (second Go session, 2026-11-28). Mark it handled before every launch;
   // the editor is not running, so it does not overwrite the files on exit.
-  if (meta.editor === 'cursor') say(`glass switch blocked (storage windows changed: ${await noGlass(p.ud)})`);
+  if (meta.editor === 'cursor') {
+    say(`glass switch blocked (storage windows changed: ${await noGlass(p.ud)})`);
+    // One that started meanwhile read the files before the change and writes its own back on exit (Grok re-review).
+    if ((await editorProcesses(p.ud)).length > 0) fail(`an editor of ${p.name} started while the glass switch was blocked; close it and launch again`);
+  }
   if (typeof o.clone !== 'string' || !existsSync(join(resolve(o.clone), '.git'))) fail('--clone must be a git repository');
   if (typeof o.queue !== 'string' || !existsSync(resolve(o.queue))) fail('--queue: a template file');
   const clonePath = resolve(o.clone);
