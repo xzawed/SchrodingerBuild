@@ -278,7 +278,7 @@ node scripts/e2e/m3b.mjs cleanup --profile c1 --clone-name rust1
 
 | 명령 | 하는 일 |
 |---|---|
-| `prepare` | 격리 프로필 `%TEMP%\sbuild-e2e\profiles\<이름>-ud`·`-ext`를 만든다. `User/settings.json`에 `update.mode: none`과, 주어지면 `sbuild.containerProxy`·`remote.localPortHost`를 넣는다. Cursor면 전역 `state.vscdb`에 `cursor.glassDefaultOnLogin.handledAtMs`를 넣는다. 새 프로필에는 DB가 없으므로 Cursor의 표(`ItemTable`)를 만든다. `storage.json`이 있으면 창마다 `uiState.glassMode`를 `false`로 한다. 그다음 개발 VSIX와 컨테이너 확장(`anysphere.remote-containers` 또는 `ms-vscode-remote.remote-containers`)을 CLI로 설치한다 |
+| `prepare` | 격리 프로필 `%TEMP%\sbuild-e2e\profiles\<이름>-ud`·`-ext`를 만든다. `User/settings.json`에 `update.mode: none`, `workbench.welcomePage.experimentalOnboarding: false`와, 주어지면 `sbuild.containerProxy`·`remote.localPortHost`를 넣는다. Cursor면 전역 `state.vscdb`에 `cursor.glassDefaultOnLogin.handledAtMs`를 넣는다. 새 프로필에는 DB가 없으므로 Cursor의 표(`ItemTable`)를 만든다. `storage.json`이 있으면 창마다 `uiState.glassMode`를 `false`로 한다. 그다음 개발 VSIX와 컨테이너 확장(`anysphere.remote-containers` 또는 `ms-vscode-remote.remote-containers`)을 CLI로 설치한다 |
 | `install-dev` | 준비한 프로필에 지금의 개발 VSIX를 다시 설치한다. 하네스를 고친 뒤 쓴다. 그 프로필의 편집기가 떠 있으면 하지 않는다 |
 | `clone` | `%TEMP%\sbuild-e2e\m3b\clones\<이름>`에 빈 git 저장소를 만든다. 큐의 `connect`와 `sbuild.importCode`가 그곳을 보호 클론으로 만든다 |
 | `launch` | 큐 템플릿을 채워 `%TEMP%\sbuild-e2e\m3b\<프로필>-queue.json`에 쓰고 `SBUILD_DEV_SCRIPT`·`SBUILD_DEV_LOG`(`<프로필>.jsonl`)를 두고 띄운다. `queueDone`을 기다려 단계 수, 실패한 단계(번호와 이름), 뜬 알림 id를 찍는다. 그 프로필의 편집기가 떠 있으면 띄우지 않는다(새 실행이 옛 환경변수의 인스턴스로 넘어간다). Cursor면 띄우기 전마다 `prepare`처럼 glass 전환을 막고, 그 뒤 편집기 프로세스를 다시 본다. 그사이 뜬 편집기는 바꾸기 전 파일을 읽었고 끝날 때 자기 값을 다시 쓰므로 띄우지 않는다. `uiState`가 없는 창은 건드리지 않는다. 저장된 glass 상태가 없고, 로그인 때의 기본값은 상태 DB 키가 막는다. 프로필이 로그인된 뒤 Cursor가 "로그인 시 glass 기본"을 다시 적용해, 세션 몇 초 만에 편집 창을 Agents 창으로 바꾼 적이 있다(두 번째 Go 세션). `--start-min`(기본 10) 안에 하네스 기록이 하나도 없으면 실패한다. 큐가 `{{projectId}}`를 쓰는데 `accounts.json`에 프로젝트 ID가 없으면 띄우지 않는다. 실패한 단계가 있으면(`continueOnFail` 단계도) 종료 코드 3이다. 실패가 예상된 실행(거부, D5 위치가 나오는 검색)은 `--allow-failed`를 준다. `--expect-prompt <id>`(여러 번)는 그 알림이 실행 중 어느 창에서든 뜨지 않았으면 실패한다. `--a11y`는 `--force-renderer-accessibility`로 띄운다. 게시자 신뢰 대화 상자(B9)를 UI 자동화로 답할 때 쓴다. `--no-wait`는 기다리지 않는다 |
@@ -288,6 +288,9 @@ node scripts/e2e/m3b.mjs cleanup --profile c1 --clone-name rust1
 | `window` | 그 프로필 편집기의 창을 분류한다: 클론이 열렸는지, 컨테이너 창인지, 제목의 해시. 제목은 찍지 않는다. 컨테이너 창 제목에는 열린 파일의 평문 이름이 있다(B11). `--clone`(git 저장소)이 없으면 판정하지 않는다. 없이 부르면 클론이 열렸어도 늘 "안 열림"으로 나왔다(M3-B 보고서 편차 6) |
 | `b11-control` | B11의 대조. 같은 `b11-plant.sh`를 일회용 컨테이너가 바인드 마운트로 평범한 git 저장소에 심고, 그 폴더를 신뢰하는 새 VS Code 프로필로 연다(작업 공간 신뢰 끔, 자동 작업 켬). 셋이 모두 생겨야 종료 0이다: 폴더를 열 때 도는 작업의 표식, 편집기의 git이 하위 저장소에서 부른 fsmonitor 훅의 표식, 편집기 밖 `git status`가 부른 훅의 표식. Docker와 VS Code만 쓰고 서버는 쓰지 않는다. 격리 Cursor 프로필은 사용자 계정에 로그인되므로 VS Code로만 한다. 프로필과 폴더는 끝에 지운다 |
 | `cleanup` | 편집기를 끝내고 프로필 폴더를 지운다. 지우지 못한 파일 수를 알린다. `--clone-name`이면 그 클론도 지운다 |
+
+- VS Code 1.148은 새 프로필에 실험 온보딩 모달("Sign in to use GitHub Copilot")을 연다. 2026-11-29에는 이 모달이 뜬 채로 첫 컨테이너 연결이 9분 동안 끝나지 않았고, 끈 뒤에는 같은 큐가 이어졌다. 그래서 `prepare`가 끈다.
+- VS Code의 Dev Containers(0.481.0)는 연결마다 기본 WSL 배포판에서 셸을 띄운다(`dev.containers.forwardWSLServices`, `dev.containers.mountWaylandSocket`, 둘 다 기본 켬). 사용자가 꺼 둔 배포판도 다시 켜진다. 둘 다 사용자 범위 설정이라 `sbuild-ui`의 컨테이너 Machine 설정으로는 끌 수 없고, 넘어온 소켓은 호스트 전달 정리가 지운다. 측정은 편집기 기본값으로 하므로 끄지 않는다. 측정 뒤 메모리 회수가 그 배포판 때문에 `partial`이면 사용자에게 알린다.
 
 큐 템플릿(`scripts/e2e/m3b/`)은 JSON이고 이 PC의 경로를 담지 않는다. 문자열 안의 `{{clone}}`, `{{projectId}}`(`accounts.json`), `{{fixture:<언어>}}`, `{{appData}}`, `{{localAppData}}`, `{{temp}}`, `{{editorKind}}` 등은 `launch`가 채운다. 문자열 전체인 `"{{num:sinceMs}}"`는 수(측정 시작 시각, `--since-min` 전, 기본 240분)가 되고, `"{{file:<이름>}}"`는 그 폴더 파일의 글(컨테이너에서 돌릴 스크립트)이 된다. 템플릿마다 실제 파서를 통과하는지는 `dev-queue.test.ts`가 본다.
 

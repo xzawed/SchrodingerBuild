@@ -128,7 +128,9 @@ async function prepare(o) {
   if (!existsSync(VSIX)) fail('no dev VSIX; run pnpm --filter sbuild-ui package:dev');
   await mkdir(join(p.ud, 'User', 'globalStorage'), { recursive: true });
   await mkdir(p.ext, { recursive: true });
-  const settings = { 'update.mode': 'none' };
+  // VS Code 1.148 opens an experimental onboarding modal ("Sign in to use GitHub Copilot") in a new profile. With it
+  // the first container window did not resolve in 9 minutes; with it off the same queue went on (2026-11-29).
+  const settings = { 'update.mode': 'none', 'workbench.welcomePage.experimentalOnboarding': false };
   if (o.proxy !== undefined) settings['sbuild.containerProxy'] = o.proxy;
   if (o['local-port-host'] !== undefined) settings['remote.localPortHost'] = o['local-port-host'];
   writeFileSync(join(p.ud, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
