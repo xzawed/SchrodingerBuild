@@ -95,7 +95,7 @@ A에서 디버거는 컨테이너 안에서 실행 모드(launch)로 프로그�
 | Python | `detachhead.basedpyright` | `ms-python.debugpy` | 마켓 | 마켓 |
 | Rust | `rust-lang.rust-analyzer` | `vadimcn.vscode-lldb`(CodeLLDB) | rust-analyzer는 `sbuild-ui`에 넣은 linux-x64 VSIX, CodeLLDB는 마켓 | 마켓 |
 
-- **rust-analyzer는 Cursor용 VSIX를 고정해 넣는다.** 0.4.3115부터 VS Code `^1.144`를 요구해 Cursor 마켓에 없다(S1). 그래서 `engines.vscode`가 Cursor 엔진 이하인 마지막 판(스파이크 당시 0.4.3114, `^1.93`)의 linux-x64 VSIX를 `sbuild-ui`에 넣는다. 설치는 `sbuild-workspace`와 같은 VSIX 경로다.
+- **rust-analyzer는 Cursor용 VSIX를 고정해 넣는다.** 0.4.3115부터 VS Code `^1.144`를 요구해 Cursor 마켓에 없다(S1). 그래서 `engines.vscode`가 Cursor 엔진 이하인 마지막 판의 linux-x64 VSIX를 `sbuild-ui`에 넣는다. 스파이크와 M3-B 실측 때는 시험판 0.4.3114(`^1.93`)였고, 지금은 아래 후속 문단의 정식판 0.3.3113이다. 설치는 `sbuild-workspace`와 같은 VSIX 경로다.
   - **[M3-B 후속, 2026-11-29]** 고정판을 같은 엔진의 마지막 **정식판** 0.3.3113(2026-11-09, `^1.93.0`)으로 바꿨다. 0.4.x는 rust-analyzer의 시험판(nightly)이고, 0.4.3114의 `releaseTag`도 `nightly`다. 정식판 0.3.3121부터는 `^1.144`라 Cursor 엔진이 올라올 때까지 이 판에 머문다. 기준은 "엔진이 맞는 마지막 빌드"가 아니라 "엔진이 맞는 마지막 정식판"이다. 이미 rust-analyzer가 있는 확장 볼륨은 고정판을 바꿔도 그대로다(5.5의 ID 기준 설치). 재설치는 게시자 신뢰를 다시 묻고, 높은 판 위에 낮은 VSIX를 깔 때의 동작은 재지 않았다. 출시 전이라 옮길 사용자 볼륨도 없다. Grok의 의견을 받아 Claude가 정했다(요청자가 판단을 AI에 맡김).
   - 개발 이미지의 아키텍처가 amd64가 아니면 설치하지 않고 그렇다고 알린다. linux-arm64는 잴 곳이 없어 넣지 않는다(L8, 11장). VS Code는 마켓에서 받으므로 아키텍처를 가리지 않는다.
 - **CodeLLDB의 게시자 `vadimcn`은 검증되지 않은 게시자다.** 처음 설치할 때 Cursor가 게시자를 신뢰할지 묻는다(5.5). LLVM의 `lldb-dap`은 스파이크하지 않았다(11장).

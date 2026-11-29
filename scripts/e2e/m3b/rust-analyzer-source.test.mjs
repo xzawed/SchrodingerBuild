@@ -46,9 +46,10 @@ test('Cursor fails with another version, also beside the pinned one, unless that
   assert.equal(check([`.cursor-server/${RA}-${PIN}`, `.cursor-server/${RA}-0.4.3114`], { obsolete: { server: '.cursor-server', name: `${RA}-0.4.3114` } }), 0);
 });
 
+// Grok review of PR #112: a pin used as a pattern would let its dots match any character.
 test('the version is compared as text: no longer version and no wildcard dot', { skip }, () => {
   assert.equal(check([`.cursor-server/${RA}-0.3.31130`]), 1);
-  assert.equal(check([`.cursor-server/${RA}-${PIN}`], { pin: '0.3x3113' }), 1);
+  assert.equal(check([`.cursor-server/${RA}-0a3a3113`]), 1);
 });
 
 test('VS Code passes with a marketplace version and fails with the pinned one', { skip }, () => {
