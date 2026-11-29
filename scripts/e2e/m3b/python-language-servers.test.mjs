@@ -14,14 +14,14 @@ const CURSORPYRIGHT = '/root/.cursor-server/extensions/anysphere.cursorpyright-1
 const PYLANCE = '/root/.vscode-server/extensions/ms-python.vscode-pylance-2026.4.1/dist/server.bundle.js';
 const JEDI = '/root/.local/bin/jedi-language-server';
 
-const check = () => spawnSync('sh', ['-c', SCRIPT, 'sbuild-b1-scan'], { encoding: 'utf8' }).status;
+const check = (script) => spawnSync('sh', ['-c', script, 'sbuild-b1-scan'], { encoding: 'utf8' }).status;
 
 /** Runs the check while one stand-in process per path runs (a node that sleeps, with the path as its argument). */
-async function withServers(paths) {
+async function withServers(paths, script = SCRIPT) {
   const children = paths.map((p) => spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', p], { stdio: 'ignore' }));
   try {
     await Promise.all(children.map((c) => new Promise((resolve) => c.once('spawn', resolve))));
-    return check();
+    return check(script);
   } finally {
     for (const c of children) c.kill('SIGKILL');
   }
@@ -46,4 +46,9 @@ test('exit 1 when Pylance or jedi runs beside basedpyright', { skip }, async () 
 
 test('exit 1 when another server runs and basedpyright does not', { skip }, async () => {
   assert.equal(await withServers([CURSORPYRIGHT]), 1);
+});
+
+// The script text is the check's own command line, one argument over many lines; a comment line must not count.
+test('the check never counts its own text, whatever its comments name', { skip }, async () => {
+  assert.equal(await withServers([BASEDPYRIGHT], `# pylsp and jedi are other servers\n${SCRIPT}`), 0);
 });
