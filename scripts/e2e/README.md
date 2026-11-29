@@ -93,7 +93,7 @@ node scripts/e2e/onprem.mjs heartbeat <account>
 
 형식은 `packages/ext-ui/src/dev-queue.ts`의 `parseQueue`가 정한다. `{ "runId": "...", "defaults": {...}, "steps": [...] }`이고, 단계마다 `window`(`local`·`container`), `continueOnFail`, `answers`를 줄 수 있다.
 
-- 창을 바꾸는 단계(`startEditing`·`stopEditing`) 뒤에는 다음 창의 확장 호스트가 진행 위치(`globalState`의 `sbuild.dev/progress`)부터 이어 간다.
+- 창을 바꾸는 단계(`startEditing`·`stopEditing`) 뒤에는 다음 창의 확장 호스트가 진행 위치(`globalState`의 `sbuild.dev/progress`)부터 이어 간다. 창을 바꾼 단계(`sbuild.dev/pending`)보다 앞으로는 돌아가지 않는다(`resumeAt`). 2026-11-29 B11에서 클론 없이 뜬 창은 그 단계(10)는 읽고 진행 위치는 옛값(9)을 읽어, 오지 않을 컨테이너 창을 기다렸다.
 - `waitFor` `{ "kind": "wsEngineRunning" }`은 그 창에서 `WS.start`가 끝난 뒤에만 참이다. 초기 적재 중에는 기다린다.
 - `secretScan`:
 
