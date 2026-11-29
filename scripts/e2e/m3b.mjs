@@ -483,14 +483,16 @@ async function b11Control(o) {
   } catch (err) {
     failure = err instanceof Error ? err.message : String(err);
   } finally {
-    // Every way out removes the planted folder and the profile (Grok review of PR #111).
-    await cleanup({ profile: p.name });
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
-    say(`control folder: ${existsSync(dir) ? 'left' : 'removed'}`);
+    // Every way out removes the planted folder and the profile (Grok review of PR #111). A removal that fails is
+    // reported, never thrown, so the result still prints (Cursor Bugbot on PR #111).
+    await cleanup({ profile: p.name }).catch(() => say(`profile ${p.name}: cleanup failed; run cleanup --profile ${p.name}`));
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => undefined);
   }
+  const left = existsSync(dir);
+  say(left ? `control folder LEFT at ${dir}: it holds the planted hook and task; remove it without opening it` : 'control folder: removed');
   if (failure !== undefined) fail(failure);
-  console.log(JSON.stringify(result));
-  if (!(result.editorTask && result.editorGit && result.gitStatus)) process.exit(1);
+  console.log(JSON.stringify({ ...result, folderRemoved: !left }));
+  if (left || !(result.editorTask && result.editorGit && result.gitStatus)) process.exit(1);
 }
 
 async function countFiles(dir) {
