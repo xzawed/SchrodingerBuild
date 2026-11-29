@@ -285,7 +285,7 @@ node scripts/e2e/m3b.mjs cleanup --profile c1 --clone-name rust1
 | `watch-container` | 1초마다 `io.sbuild.clone` 라벨로 거른 `docker ps -a`를 보고, 컨테이너가 사라지면 그때까지의 시간을 적는다(B5). 세 번에 한 번 `docker stats --no-stream`의 메모리 사용량을 적어 가장 큰 값을 남긴다(B7) |
 | `kill-editor` | 명령줄에 그 프로필의 `--user-data-dir`가 든 편집기 프로세스 트리를 끝낸다(B5 (다)) |
 | `close-editor` | 그 프로필 편집기의 창에 닫기(WM_CLOSE, 제목 표시줄 X와 같다)를 보낸다. 편집기가 상태를 디스크에 쓰고 끝나게 한다. B3 검색 전에 쓴다. 60초 안에 끝나지 않으면 남은 프로세스를 끝낸다 |
-| `window` | 그 프로필 편집기의 창을 분류한다: 클론이 열렸는지, 컨테이너 창인지, 제목의 해시. 제목은 찍지 않는다. 컨테이너 창 제목에는 열린 파일의 평문 이름이 있다(B11) |
+| `window` | 그 프로필 편집기의 창을 분류한다: 클론이 열렸는지, 컨테이너 창인지, 제목의 해시. 제목은 찍지 않는다. 컨테이너 창 제목에는 열린 파일의 평문 이름이 있다(B11). `--clone`(git 저장소)이 없으면 판정하지 않는다. 없이 부르면 클론이 열렸어도 늘 "안 열림"으로 나왔다(M3-B 보고서 편차 6) |
 | `cleanup` | 편집기를 끝내고 프로필 폴더를 지운다. 지우지 못한 파일 수를 알린다. `--clone-name`이면 그 클론도 지운다 |
 
 큐 템플릿(`scripts/e2e/m3b/`)은 JSON이고 이 PC의 경로를 담지 않는다. 문자열 안의 `{{clone}}`, `{{projectId}}`(`accounts.json`), `{{fixture:<언어>}}`, `{{appData}}`, `{{localAppData}}`, `{{temp}}`, `{{editorKind}}` 등은 `launch`가 채운다. 문자열 전체인 `"{{num:sinceMs}}"`는 수(측정 시작 시각, `--since-min` 전, 기본 240분)가 되고, `"{{file:<이름>}}"`는 그 폴더 파일의 글(컨테이너에서 돌릴 스크립트)이 된다. 템플릿마다 실제 파서를 통과하는지는 `dev-queue.test.ts`가 본다.

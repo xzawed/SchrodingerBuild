@@ -9,7 +9,7 @@
 //   node scripts/e2e/m3b.mjs watch-container (--clone-id <id> | --clone <path>) --out <file> [--max-min <n>]
 //   node scripts/e2e/m3b.mjs kill-editor --profile <name>
 //   node scripts/e2e/m3b.mjs close-editor --profile <name>          WM_CLOSE, so the editor flushes its state (B3)
-//   node scripts/e2e/m3b.mjs window --profile <name> [--clone <path>]
+//   node scripts/e2e/m3b.mjs window --profile <name> --clone <path>
 //   node scripts/e2e/m3b.mjs cleanup --profile <name> [--clone-name <name>]
 //
 // node:sqlite (Cursor's glass switch, `prepare`) needs --experimental-sqlite before Node 22.13: the driver starts
@@ -263,7 +263,7 @@ async function launch(o) {
       }
       return;
     }
-    if (entries.length === 0 && Date.now() > startDeadline) fail('the harness did not start; check the window with `window`');
+    if (entries.length === 0 && Date.now() > startDeadline) fail('the harness did not start; check the window with `window --clone`');
     await sleep(5_000);
   }
   summarize(readLog(log));
@@ -391,6 +391,9 @@ async function closeEditor(o) {
 
 async function windowCheck(o) {
   const p = profile(o.profile);
+  // Without the clone every window read "clone not open", also when it was (M3-B report, deviation 6).
+  if (typeof o.clone !== 'string' || !existsSync(join(resolve(o.clone), '.git'))) fail('--clone: the git repository whose window to look for');
+  const cloneName = basename(resolve(o.clone));
   const procs = await editorProcesses(p.ud);
   if (procs.length === 0) {
     console.log(JSON.stringify({ windows: 0 }));
@@ -403,9 +406,8 @@ async function windowCheck(o) {
     { windowsHide: true },
   );
   const titles = stdout.trim() === '' ? [] : [JSON.parse(stdout)].flat();
-  const cloneName = typeof o.clone === 'string' ? basename(resolve(o.clone)) : undefined;
   const windows = titles.map((t) => ({
-    cloneOpen: cloneName !== undefined && t.includes(cloneName),
+    cloneOpen: t.includes(cloneName),
     container: /container|컨테이너/i.test(t),
     sha256: sha12(t),
   }));
