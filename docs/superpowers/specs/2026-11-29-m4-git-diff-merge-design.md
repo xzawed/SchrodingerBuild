@@ -105,7 +105,8 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 - 진행 중인 작업은 `MERGE_HEAD`, `REBASE_HEAD`(또는 `rebase-merge/`), `CHERRY_PICK_HEAD`가 있는지로 안다. 충돌 표시 형식은 호스트 git 설정 `merge.conflictStyle`을 읽어 함께 넘긴다(6.5).
 - 객체는 `git cat-file --batch`로 읽는다. 받는 것은 마지막 상태에 나온 **blob 객체 ID**뿐이다. `HEAD:경로` 같은 이름, 커밋, 트리는 받지 않는다. 커밋 객체에는 평문 커밋 메시지가 있다. 읽는 것은 암호문이다.
 - 호스트 git 명령은 저장소 설정이 프로그램을 부르는 길을 막고 부른다(예: `-c core.fsmonitor=false`). `git status`, `git cat-file`, `git add`가 따르는 설정 가운데 무엇을 어떻게 막을지는 스파이크 S5에서 정한다(**[설계자 판단]** M3-B 5.12의 위협과 같다). 컨테이너는 D6 때문에 `.git/config`를 바꿀 수 없지만, 클론 안에 심은 하위 저장소 등 다른 길이 있었다(M3-B B11).
-- 상태를 다시 읽는 때: 컨테이너 창이 열릴 때, 작업 트리가 바뀔 때(지금 `WS.repoChanged`를 보내는 감시), 그리고 `.git`의 `HEAD`, `index`, `MERGE_HEAD` 등이 바뀔 때. 지금 감시는 `.git` 아래 변화를 일부러 버린다(`repo-events.ts`). 그래서 `.git`은 따로 감시하고, 그 변화는 상태를 다시 읽는 데만 쓴다. 동기화 엔진에는 넘기지 않는다. 짧게 몰아서 한 번 읽는다.
+- 상태를 다시 읽는 때: 컨테이너 창이 열릴 때, 작업 트리가 바뀔 때(지금 `WS.repoChanged`를 보내는 감시), 그리고 `.git`의 `HEAD`, `index`, `MERGE_HEAD` 등이 바뀔 때. 지금 감시는 `.git` 아래 변화를 일부러 버린다(`repo-events.ts`). 그래서 git 디렉터리는 따로 감시하고, 그 변화는 상태를 다시 읽는 데만 쓴다. 동기화 엔진에는 넘기지 않는다. 짧게 몰아서 한 번 읽는다.
+- 감시할 곳은 `git rev-parse --absolute-git-dir`과 `--git-common-dir`로 찾는다. 클론이 git worktree면 `.git`은 가리키는 파일일 뿐이고, `HEAD`, `index`, `MERGE_HEAD`는 실제 gitdir(보통 클론 밖, `<주 저장소>/.git/worktrees/<이름>`)에, 브랜치 참조는 공통 디렉터리에 있다(Cursor Bugbot).
 - `sbuild-ui`는 상태에서 경로를 암호화된 그대로 다룬다. 로그와 알림에는 개수만 쓴다.
 
 ### 6.3 명령 (`ext-protocol`)
@@ -202,6 +203,7 @@ M3-B 하네스(`scripts/e2e/m3b.mjs`, 큐 단계)를 넓혀 잰다. 편집기는
 | E5 | 옛 판 | 키를 돌린 뒤 옛 판으로 암호화된 HEAD 객체를 비교한다. 판을 파기하면 "읽을 수 없음"으로 보인다 |
 | E6 | 호스트 보호 | `/repo/.git` 쓰기는 여전히 실패한다(M3-B B11과 같은 검사). 호스트 git 명령이 저장소 설정의 프로그램을 부르지 않는다(S5의 심은 설정으로) |
 | E7 | `sbuild-ui` 기록 | 로그와 상태에 평문 이름이 없다(canary 이름으로 검색) |
+| E8 | git worktree 클론 | 클론이 git worktree일 때도 E1·E2가 되고, 호스트에서 커밋하거나 병합을 시작하면(작업 트리는 그대로, 메타데이터만 바뀜) 목록이 다시 읽힌다 |
 
 ## 9. 바뀌는 문서 (구현과 같은 PR에서)
 
