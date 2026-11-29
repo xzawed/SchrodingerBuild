@@ -13,13 +13,15 @@ test('verifyPinned accepts the pinned size and hash only', () => {
   assert.throws(() => verifyPinned(bytes, { ...pin, size: pin.size + 1 }), /size/);
 });
 
-test('pinned-resources.json pins the spike-verified rust-analyzer VSIX', () => {
+// The last stable release whose engines.vscode (^1.93.0) Cursor 3.29.9 (VS Code 1.128) accepts. 0.3.3121 and every
+// 0.4.3115+ need ^1.144. Size and hash are the same on Open VSX and on the GitHub release 2026-11-09.
+test('pinned-resources.json pins the last stable rust-analyzer VSIX Cursor can install', () => {
   const pins = JSON.parse(readFileSync(new URL('../pinned-resources.json', import.meta.url), 'utf8'));
   const ra = pins['rust-analyzer-linux-x64.vsix'];
-  assert.equal(ra.version, '0.4.3114');
-  assert.equal(ra.size, 16952295);
-  assert.match(ra.sha256, /^[0-9a-f]{64}$/);
-  assert.equal(ra.sha256, '91c6a3129e2ca58fcdae815fe1a285af331befbf353ef0fd111d1f6fa13af3d1');
+  assert.match(ra.version, /^0\.3\.\d+$/, 'rust-analyzer releases stable builds as 0.3.x; 0.4.x are nightlies');
+  assert.equal(ra.version, '0.3.3113');
+  assert.equal(ra.size, 16947595);
+  assert.equal(ra.sha256, 'c61de3efb461118516d4c523713baffca1fbdf8255e43fbb1a6c3dd709dab895');
   assert.match(ra.url, /^https:\/\//);
 });
 

@@ -225,7 +225,9 @@
       "argv": [
         "sh",
         "-c",
-        "{{file:rust-analyzer-source.sh}}"
+        "{{file:rust-analyzer-source.sh}}",
+        "sh",
+        "{{rustAnalyzerPin}}"
       ],
       "expectExit": 0,
       "continueOnFail": true

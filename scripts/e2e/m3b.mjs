@@ -44,6 +44,7 @@ const ACCOUNTS_FILE = join(OUT_DIR, 'accounts.json');
 const VSIX = join(ROOT, 'packages', 'ext-ui', 'dist', 'sbuild-ui-dev.vsix');
 const TEMPLATES = join(ROOT, 'scripts', 'e2e', 'm3b');
 const FIXTURES = join(ROOT, 'scripts', 'e2e', 'fixtures', 'm3b');
+const PINS = join(ROOT, 'packages', 'ext-ui', 'pinned-resources.json');
 const EDITORS = {
   cursor: {
     exe: process.env.SBUILD_E2E_CURSOR ?? 'C:\\cursor\\Cursor.exe',
@@ -155,10 +156,17 @@ async function clone(o) {
 
 const jsonText = (value) => JSON.stringify(value).slice(1, -1);
 
+/** The version sbuild-ui pins for a bundled file (B10 checks Cursor's rust-analyzer against it). */
+function pinnedVersion(name) {
+  const version = JSON.parse(readFileSync(PINS, 'utf8'))[name]?.version;
+  if (typeof version !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) fail(`no pinned version for ${name} in ${PINS}`);
+  return version;
+}
+
 /**
  * Queue templates are JSON with no machine paths. Inside strings: `{{clone}}`, `{{repo}}`, `{{work}}`, `{{projectId}}`,
  * `{{appData}}`, `{{localAppData}}`, `{{temp}}`, `{{editorKind}}`, `{{scanImage}}`, `{{markerGit}}`, `{{markerTask}}`,
- * `{{startMs}}` and `{{fixture:<lang>}}`. A whole string `"{{num:<name>}}"` becomes that number, and `"{{file:<name>}}"`
+ * `{{rustAnalyzerPin}}`, `{{startMs}}` and `{{fixture:<lang>}}`. A whole string `"{{num:<name>}}"` becomes that number, and `"{{file:<name>}}"`
  * becomes the text of that file of scripts/e2e/m3b/ (a script for `containerCheck`).
  */
 function render(text, vars) {
@@ -236,6 +244,8 @@ async function launch(o) {
     // B11: files the planted fsmonitor hook and folder-open task would create on the host (forward slashes for sh and cmd).
     markerGit: join(WORK, 'b11-git-marker').replaceAll('\\', '/'),
     markerTask: join(WORK, 'b11-task-marker').replaceAll('\\', '/'),
+    // B10: Cursor's rust-analyzer must be the version sbuild-ui pins.
+    rustAnalyzerPin: pinnedVersion('rust-analyzer-linux-x64.vsix'),
   });
   // A port a portCheck step uses must be free on this PC, or the check could reach another program (Grok review).
   for (const port of JSON.parse(queue).steps.filter((s) => s.step === 'portCheck').map((s) => s.port)) {
