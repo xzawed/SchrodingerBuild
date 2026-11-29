@@ -9,7 +9,7 @@
 - 이미지 빌드에 프록시가 필요한 PC는 `SBUILD_BUILD_PROXY`를 설정한다(예: `http://http.docker.internal:3128`).
 - 개발 이미지(`sbuild-dev-go`, `sbuild-dev-python`)는 `images/` 스크립트로 미리 만든다.
 - 편집기 위치: M3-B 드라이버(`m3b.mjs`)의 기본값은 `C:\cursor\Cursor.exe`(CLI `C:\cursor\resources\app\bin\cursor.cmd`)와 `C:\Microsoft VS Code\Code.exe`(CLI `C:\Microsoft VS Code\bin\code.cmd`)다. 다른 곳에 깔았으면 `SBUILD_E2E_CURSOR`, `SBUILD_E2E_CURSOR_CLI`, `SBUILD_E2E_CODE`, `SBUILD_E2E_CODE_CLI`로 준다.
-- 컨테이너 안에서 이름 풀이가 막히는 PC(이 저장소를 만든 PC는 VPN의 DNS 때문에 그랬다)는 Docker Desktop의 프록시 `http://http.docker.internal:3128`을 이미지 빌드에는 `SBUILD_BUILD_PROXY`로, 격리 프로필에는 `m3b.mjs prepare --proxy`로 준다.
+- 컨테이너 안에서 이름 풀이가 막히는 PC는 프록시를 준다. 이미지 빌드에는 `SBUILD_BUILD_PROXY`로, 격리 프로필에는 `m3b.mjs prepare --proxy <URL>`로 준다. 이 저장소를 만든 PC는 VPN의 DNS 때문에 막혔다. 거기서는 Docker Desktop이 컨테이너에 주는 HTTP 프록시 `http://http.docker.internal:3128`로 풀렸다. 다른 PC에서는 그 주소에 프록시가 있는지 먼저 확인한다.
 
 ## 실행 순서
 

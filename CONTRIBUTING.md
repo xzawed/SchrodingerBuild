@@ -39,7 +39,7 @@ pnpm test
 - Server tests use a real PostgreSQL database. Each test creates and drops its own temporary database.
 - To test one package: `pnpm --filter @sbuild/crypto test` or `pnpm --filter @sbuild/server test`.
 - To run the server locally, see [Getting started](README.md#getting-started) in the README.
-- Optional: Go, for the tests of the guard (`packages/cli/guard`) and for packaging the CLI. End-to-end measurements also need Cursor and VS Code; see "준비" in [`scripts/e2e/README.md`](scripts/e2e/README.md).
+- Optional: Go, to build the guard (`packages/cli/guard`) when you package the CLI. The guard's tests run on Linux only: CI runs them, and locally you run `go test ./...` in a `golang` container. End-to-end measurements also need Cursor and VS Code; see "준비" in [`scripts/e2e/README.md`](scripts/e2e/README.md).
 - AI agents read `AGENTS.md`. Claude Code also reads `CLAUDE.md`, which holds its review and merge workflow, so the same workflow applies on any machine.
 
 ## Workflow
