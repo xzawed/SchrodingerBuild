@@ -10,6 +10,7 @@
 //   node scripts/e2e/m3b.mjs kill-editor --profile <name>
 //   node scripts/e2e/m3b.mjs close-editor --profile <name>          WM_CLOSE, so the editor flushes its state (B3)
 //   node scripts/e2e/m3b.mjs window --profile <name> --clone <path>
+//   node scripts/e2e/m3b.mjs b11-control [--timeout-min <n>]        Docker and VS Code; a plain folder, no server
 //   node scripts/e2e/m3b.mjs cleanup --profile <name> [--clone-name <name>]
 //
 // node:sqlite (Cursor's glass switch, `prepare`) needs --experimental-sqlite before Node 22.13: the driver starts
@@ -420,6 +421,55 @@ async function windowCheck(o) {
   console.log(JSON.stringify({ windows: windows.length, detail: windows }));
 }
 
+/**
+ * B11's control: the same plant (b11-plant.sh, written through a bind mount by a throwaway container) in a plain git
+ * repository, opened by VS Code in a new profile that trusts it, and then `git status` alone in the planted repository.
+ * When the markers appear here, "no marker" in B11 means nothing acted on the clone, not a plant that cannot fire.
+ * VS Code only: an isolated Cursor profile signs into the user's Cursor account.
+ */
+async function b11Control(o) {
+  const p = profile('b11-control');
+  const dir = join(WORK, 'b11-control');
+  const repo = join(dir, 'clone');
+  const markerGit = join(dir, 'git-marker');
+  const markerTask = join(dir, 'task-marker');
+  if ((await editorProcesses(p.ud)).length > 0) fail(`an editor of ${p.name} is running; run cleanup --profile ${p.name}`);
+  for (const d of [dir, p.ud, p.ext]) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  await mkdir(repo, { recursive: true });
+  await run('git', ['init', '-q', '-b', 'main', repo]);
+  const plant = readFileSync(join(TEMPLATES, 'b11-plant.sh'), 'utf8');
+  const slashes = (path) => path.replaceAll('\\', '/');
+  await run(
+    'docker',
+    ['run', '--rm', '--label', 'project=SchrodingerBuild', '--mount', `type=bind,source=${repo},target=/repo`, SCAN_IMAGE, 'sh', '-c', plant, 'sh', slashes(markerGit), slashes(markerTask)],
+    { windowsHide: true },
+  ).catch(() => fail('planting through a throwaway container failed (is Docker running?)'));
+  say('planted: nested .git with an fsmonitor hook, .vscode/tasks.json that runs on folder open');
+  // A user who trusts the folder: no trust prompt, automatic tasks on.
+  await mkdir(join(p.ud, 'User'), { recursive: true });
+  await mkdir(p.ext, { recursive: true });
+  const settings = { 'update.mode': 'none', 'security.workspace.trust.enabled': false, 'task.allowAutomaticTasks': 'on', 'telemetry.telemetryLevel': 'off', 'workbench.startupEditor': 'none' };
+  writeFileSync(join(p.ud, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
+  const child = spawn(EDITORS.code.exe, ['--user-data-dir', p.ud, '--extensions-dir', p.ext, repo], { detached: true, stdio: 'ignore' });
+  child.unref();
+  const result = { editorTask: false, editorGit: false, gitStatus: false };
+  const deadline = Date.now() + Number(o['timeout-min'] ?? 3) * 60_000;
+  while (Date.now() < deadline && !(result.editorTask && result.editorGit)) {
+    await sleep(2_000);
+    result.editorTask = existsSync(markerTask);
+    result.editorGit = existsSync(markerGit);
+  }
+  await closeEditor({ profile: p.name });
+  rmSync(markerGit, { force: true });
+  await run('git', ['-C', join(repo, 'sub'), 'status', '--porcelain'], { windowsHide: true }).catch(() => undefined);
+  result.gitStatus = existsSync(markerGit);
+  await cleanup({ profile: p.name });
+  await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  say(`control folder: ${(await countFiles(dir)) === 0 && !existsSync(dir) ? 'removed' : 'left'}`);
+  console.log(JSON.stringify(result));
+  if (!(result.editorTask && result.editorGit && result.gitStatus)) process.exit(1);
+}
+
 async function countFiles(dir) {
   let n = 0;
   let entries;
@@ -472,6 +522,7 @@ const COMMANDS = {
   'kill-editor': killEditor,
   'close-editor': closeEditor,
   window: windowCheck,
+  'b11-control': b11Control,
   cleanup,
 };
 const [command, ...rest] = process.argv.slice(2);
