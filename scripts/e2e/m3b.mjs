@@ -430,44 +430,55 @@ async function windowCheck(o) {
  * VS Code only: an isolated Cursor profile signs into the user's Cursor account.
  */
 async function b11Control(o) {
+  if (!existsSync(EDITORS.code.exe)) fail(`no VS Code at ${EDITORS.code.exe} (SBUILD_E2E_CODE)`);
   const p = profile('b11-control');
   const dir = join(WORK, 'b11-control');
   const repo = join(dir, 'clone');
   const markerGit = join(dir, 'git-marker');
   const markerTask = join(dir, 'task-marker');
   if ((await editorProcesses(p.ud)).length > 0) fail(`an editor of ${p.name} is running; run cleanup --profile ${p.name}`);
-  for (const d of [dir, p.ud, p.ext]) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
-  await mkdir(repo, { recursive: true });
-  await run('git', ['init', '-q', '-b', 'main', repo]);
-  const plant = readFileSync(join(TEMPLATES, 'b11-plant.sh'), 'utf8');
-  const slashes = (path) => path.replaceAll('\\', '/');
-  await run(
-    'docker',
-    ['run', '--rm', '--label', 'project=SchrodingerBuild', '--mount', `type=bind,source=${repo},target=/repo`, SCAN_IMAGE, 'sh', '-c', plant, 'sh', slashes(markerGit), slashes(markerTask)],
-    { windowsHide: true },
-  ).catch(() => fail('planting through a throwaway container failed (is Docker running?)'));
-  say('planted: nested .git with an fsmonitor hook, .vscode/tasks.json that runs on folder open');
-  // A user who trusts the folder: no trust prompt, automatic tasks on.
-  await mkdir(join(p.ud, 'User'), { recursive: true });
-  await mkdir(p.ext, { recursive: true });
-  const settings = { 'update.mode': 'none', 'security.workspace.trust.enabled': false, 'task.allowAutomaticTasks': 'on', 'telemetry.telemetryLevel': 'off', 'workbench.startupEditor': 'none' };
-  writeFileSync(join(p.ud, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
-  const child = spawn(EDITORS.code.exe, ['--user-data-dir', p.ud, '--extensions-dir', p.ext, repo], { detached: true, stdio: 'ignore' });
-  child.unref();
   const result = { editorTask: false, editorGit: false, gitStatus: false };
-  const deadline = Date.now() + Number(o['timeout-min'] ?? 3) * 60_000;
-  while (Date.now() < deadline && !(result.editorTask && result.editorGit)) {
-    await sleep(2_000);
-    result.editorTask = existsSync(markerTask);
-    result.editorGit = existsSync(markerGit);
+  let failure;
+  try {
+    for (const d of [dir, p.ud, p.ext]) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    await mkdir(repo, { recursive: true });
+    await run('git', ['init', '-q', '-b', 'main', repo]);
+    const plant = readFileSync(join(TEMPLATES, 'b11-plant.sh'), 'utf8');
+    const slashes = (path) => path.replaceAll('\\', '/');
+    const mount = `type=bind,source=${repo},target=/repo`;
+    await run('docker', ['run', '--rm', '--label', 'project=SchrodingerBuild', '--mount', mount, SCAN_IMAGE, 'sh', '-c', plant, 'sh', slashes(markerGit), slashes(markerTask)], {
+      windowsHide: true,
+    }).catch(() => {
+      throw new Error('planting through a throwaway container failed (is Docker running?)');
+    });
+    say('planted: nested .git with an fsmonitor hook, .vscode/tasks.json that runs on folder open');
+    // A user who trusts the folder: no trust prompt, automatic tasks on.
+    await mkdir(join(p.ud, 'User'), { recursive: true });
+    await mkdir(p.ext, { recursive: true });
+    const settings = { 'update.mode': 'none', 'security.workspace.trust.enabled': false, 'task.allowAutomaticTasks': 'on', 'telemetry.telemetryLevel': 'off', 'workbench.startupEditor': 'none' };
+    writeFileSync(join(p.ud, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
+    const child = spawn(EDITORS.code.exe, ['--user-data-dir', p.ud, '--extensions-dir', p.ext, repo], { detached: true, stdio: 'ignore' });
+    child.on('error', () => undefined); // an editor that did not start leaves no markers; the result says so
+    child.unref();
+    const deadline = Date.now() + Number(o['timeout-min'] ?? 3) * 60_000;
+    while (Date.now() < deadline && !(result.editorTask && result.editorGit)) {
+      await sleep(2_000);
+      result.editorTask = existsSync(markerTask);
+      result.editorGit = existsSync(markerGit);
+    }
+    await closeEditor({ profile: p.name });
+    rmSync(markerGit, { force: true });
+    await run('git', ['-C', join(repo, 'sub'), 'status', '--porcelain'], { windowsHide: true }).catch(() => undefined);
+    result.gitStatus = existsSync(markerGit);
+  } catch (err) {
+    failure = err instanceof Error ? err.message : String(err);
+  } finally {
+    // Every way out removes the planted folder and the profile (Grok review of PR #111).
+    await cleanup({ profile: p.name });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    say(`control folder: ${existsSync(dir) ? 'left' : 'removed'}`);
   }
-  await closeEditor({ profile: p.name });
-  rmSync(markerGit, { force: true });
-  await run('git', ['-C', join(repo, 'sub'), 'status', '--porcelain'], { windowsHide: true }).catch(() => undefined);
-  result.gitStatus = existsSync(markerGit);
-  await cleanup({ profile: p.name });
-  await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
-  say(`control folder: ${(await countFiles(dir)) === 0 && !existsSync(dir) ? 'removed' : 'left'}`);
+  if (failure !== undefined) fail(failure);
   console.log(JSON.stringify(result));
   if (!(result.editorTask && result.editorGit && result.gitStatus)) process.exit(1);
 }
