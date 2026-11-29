@@ -15,6 +15,16 @@ export const totpStepKey = (account: string) => `${DEV_PREFIX}totpStep/${account
 /** SecretStorage; the dev-build-only canary exception of the plan. */
 export const CANARY_SECRET_KEY = `${DEV_PREFIX}canary`;
 
+/**
+ * Where an activating harness goes on. Before a step that switches windows the harness writes the next index
+ * (`PROGRESS_KEY`) and then that step (`PENDING_KEY`). The window that came up without the clone after B11 read the
+ * second write and an older first one (2026-11-29), so the switching step bounds the start from below.
+ */
+export function resumeAt(progressNext: number | undefined, pendingIndex: number | undefined): number {
+  const next = progressNext ?? 0;
+  return pendingIndex === undefined ? next : Math.max(next, pendingIndex + 1);
+}
+
 // ---- queue -------------------------------------------------------------------------------------
 
 export type WindowKind = 'local' | 'container';

@@ -57,6 +57,7 @@ import {
   parseJsonText,
   parseQueue,
   pathHasPlainSegment,
+  resumeAt,
   stateFamilyOf,
   stepAnswers,
   summarizePing,
@@ -517,6 +518,7 @@ class Harness {
     }
 
     const pending = this.state.get<Pending>(PENDING_KEY);
+    const resumedFrom = pending?.runId === runId ? pending.index : undefined;
     if (pending?.runId === runId) {
       await this.state.update(PENDING_KEY, undefined);
       await this.log.write({
@@ -531,7 +533,7 @@ class Harness {
     }
 
     const progress = this.state.get<{ runId?: unknown; next?: unknown }>(PROGRESS_KEY);
-    const start = progress?.runId === runId && typeof progress.next === 'number' ? progress.next : 0;
+    const start = resumeAt(progress?.runId === runId && typeof progress.next === 'number' ? progress.next : undefined, resumedFrom);
     await this.log.write({ type: 'harness', runId, window: this.window, steps: steps.length, startAt: start });
 
     for (let i = start; i < steps.length; i++) {

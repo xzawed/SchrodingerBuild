@@ -9,7 +9,8 @@
 //   node scripts/e2e/m3b.mjs watch-container (--clone-id <id> | --clone <path>) --out <file> [--max-min <n>]
 //   node scripts/e2e/m3b.mjs kill-editor --profile <name>
 //   node scripts/e2e/m3b.mjs close-editor --profile <name>          WM_CLOSE, so the editor flushes its state (B3)
-//   node scripts/e2e/m3b.mjs window --profile <name> [--clone <path>]
+//   node scripts/e2e/m3b.mjs window --profile <name> --clone <path>
+//   node scripts/e2e/m3b.mjs b11-control [--timeout-min <n>]        Docker and VS Code; a plain folder, no server
 //   node scripts/e2e/m3b.mjs cleanup --profile <name> [--clone-name <name>]
 //
 // node:sqlite (Cursor's glass switch, `prepare`) needs --experimental-sqlite before Node 22.13: the driver starts
@@ -107,6 +108,8 @@ async function noGlass(ud) {
   if (!existsSync(storage)) return 0;
   const state = JSON.parse(readFileSync(storage, 'utf8'));
   const windows = [state.windowsState?.lastActiveWindow, ...(state.windowsState?.openedWindows ?? [])];
+  // A window without uiState has no saved glass mode to clear, and the key above stops the login default; a uiState
+  // made up here would also hold no window bounds for Cursor to restore.
   let changed = 0;
   for (const w of windows) {
     if (w?.uiState !== undefined && typeof w.uiState === 'object') {
@@ -125,7 +128,9 @@ async function prepare(o) {
   if (!existsSync(VSIX)) fail('no dev VSIX; run pnpm --filter sbuild-ui package:dev');
   await mkdir(join(p.ud, 'User', 'globalStorage'), { recursive: true });
   await mkdir(p.ext, { recursive: true });
-  const settings = { 'update.mode': 'none' };
+  // VS Code 1.148 opens an experimental onboarding modal ("Sign in to use GitHub Copilot") in a new profile. With it
+  // the first container window did not resolve in 9 minutes; with it off the same queue went on (2026-11-29).
+  const settings = { 'update.mode': 'none', 'workbench.welcomePage.experimentalOnboarding': false };
   if (o.proxy !== undefined) settings['sbuild.containerProxy'] = o.proxy;
   if (o['local-port-host'] !== undefined) settings['remote.localPortHost'] = o['local-port-host'];
   writeFileSync(join(p.ud, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
@@ -202,7 +207,11 @@ async function launch(o) {
   // Cursor applies "glass default on login" again after the profile signs in, and its Agents window then replaces the
   // editor window a few seconds into the session (second Go session, 2026-11-28). Mark it handled before every launch;
   // the editor is not running, so it does not overwrite the files on exit.
-  if (meta.editor === 'cursor') say(`glass switch blocked (storage windows changed: ${await noGlass(p.ud)})`);
+  if (meta.editor === 'cursor') {
+    say(`glass switch blocked (storage windows changed: ${await noGlass(p.ud)})`);
+    // One that started meanwhile read the files before the change and writes its own back on exit (Grok re-review).
+    if ((await editorProcesses(p.ud)).length > 0) fail(`an editor of ${p.name} started while the glass switch was blocked; close it and launch again`);
+  }
   if (typeof o.clone !== 'string' || !existsSync(join(resolve(o.clone), '.git'))) fail('--clone must be a git repository');
   if (typeof o.queue !== 'string' || !existsSync(resolve(o.queue))) fail('--queue: a template file');
   const clonePath = resolve(o.clone);
@@ -263,7 +272,7 @@ async function launch(o) {
       }
       return;
     }
-    if (entries.length === 0 && Date.now() > startDeadline) fail('the harness did not start; check the window with `window`');
+    if (entries.length === 0 && Date.now() > startDeadline) fail('the harness did not start; check the window with `window --clone`');
     await sleep(5_000);
   }
   summarize(readLog(log));
@@ -391,6 +400,9 @@ async function closeEditor(o) {
 
 async function windowCheck(o) {
   const p = profile(o.profile);
+  // Without the clone every window read "clone not open", also when it was (M3-B report, deviation 6).
+  if (typeof o.clone !== 'string' || !existsSync(join(resolve(o.clone), '.git'))) fail('--clone: the git repository whose window to look for');
+  const cloneName = basename(resolve(o.clone));
   const procs = await editorProcesses(p.ud);
   if (procs.length === 0) {
     console.log(JSON.stringify({ windows: 0 }));
@@ -403,13 +415,74 @@ async function windowCheck(o) {
     { windowsHide: true },
   );
   const titles = stdout.trim() === '' ? [] : [JSON.parse(stdout)].flat();
-  const cloneName = typeof o.clone === 'string' ? basename(resolve(o.clone)) : undefined;
   const windows = titles.map((t) => ({
-    cloneOpen: cloneName !== undefined && t.includes(cloneName),
+    cloneOpen: t.includes(cloneName),
     container: /container|컨테이너/i.test(t),
     sha256: sha12(t),
   }));
   console.log(JSON.stringify({ windows: windows.length, detail: windows }));
+}
+
+/**
+ * B11's control: the same plant (b11-plant.sh, written through a bind mount by a throwaway container) in a plain git
+ * repository, opened by VS Code in a new profile that trusts it, and then `git status` alone in the planted repository.
+ * When the markers appear here, "no marker" in B11 means nothing acted on the clone, not a plant that cannot fire.
+ * VS Code only: an isolated Cursor profile signs into the user's Cursor account.
+ */
+async function b11Control(o) {
+  if (!existsSync(EDITORS.code.exe)) fail(`no VS Code at ${EDITORS.code.exe} (SBUILD_E2E_CODE)`);
+  const p = profile('b11-control');
+  const dir = join(WORK, 'b11-control');
+  const repo = join(dir, 'clone');
+  const markerGit = join(dir, 'git-marker');
+  const markerTask = join(dir, 'task-marker');
+  if ((await editorProcesses(p.ud)).length > 0) fail(`an editor of ${p.name} is running; run cleanup --profile ${p.name}`);
+  const result = { editorTask: false, editorGit: false, gitStatus: false };
+  let failure;
+  try {
+    for (const d of [dir, p.ud, p.ext]) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    await mkdir(repo, { recursive: true });
+    await run('git', ['init', '-q', '-b', 'main', repo]);
+    const plant = readFileSync(join(TEMPLATES, 'b11-plant.sh'), 'utf8');
+    const slashes = (path) => path.replaceAll('\\', '/');
+    const mount = `type=bind,source=${repo},target=/repo`;
+    await run('docker', ['run', '--rm', '--label', 'project=SchrodingerBuild', '--mount', mount, SCAN_IMAGE, 'sh', '-c', plant, 'sh', slashes(markerGit), slashes(markerTask)], {
+      windowsHide: true,
+    }).catch(() => {
+      throw new Error('planting through a throwaway container failed (is Docker running?)');
+    });
+    say('planted: nested .git with an fsmonitor hook, .vscode/tasks.json that runs on folder open');
+    // A user who trusts the folder: no trust prompt, automatic tasks on.
+    await mkdir(join(p.ud, 'User'), { recursive: true });
+    await mkdir(p.ext, { recursive: true });
+    const settings = { 'update.mode': 'none', 'security.workspace.trust.enabled': false, 'task.allowAutomaticTasks': 'on', 'telemetry.telemetryLevel': 'off', 'workbench.startupEditor': 'none' };
+    writeFileSync(join(p.ud, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
+    const child = spawn(EDITORS.code.exe, ['--user-data-dir', p.ud, '--extensions-dir', p.ext, repo], { detached: true, stdio: 'ignore' });
+    child.on('error', () => undefined); // an editor that did not start leaves no markers; the result says so
+    child.unref();
+    const deadline = Date.now() + Number(o['timeout-min'] ?? 3) * 60_000;
+    while (Date.now() < deadline && !(result.editorTask && result.editorGit)) {
+      await sleep(2_000);
+      result.editorTask = existsSync(markerTask);
+      result.editorGit = existsSync(markerGit);
+    }
+    await closeEditor({ profile: p.name });
+    rmSync(markerGit, { force: true });
+    await run('git', ['-C', join(repo, 'sub'), 'status', '--porcelain'], { windowsHide: true }).catch(() => undefined);
+    result.gitStatus = existsSync(markerGit);
+  } catch (err) {
+    failure = err instanceof Error ? err.message : String(err);
+  } finally {
+    // Every way out removes the planted folder and the profile (Grok review of PR #111). A removal that fails is
+    // reported, never thrown, so the result still prints (Cursor Bugbot on PR #111).
+    await cleanup({ profile: p.name }).catch(() => say(`profile ${p.name}: cleanup failed; run cleanup --profile ${p.name}`));
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => undefined);
+  }
+  const left = existsSync(dir);
+  say(left ? `control folder LEFT at ${dir}: it holds the planted hook and task; remove it without opening it` : 'control folder: removed');
+  if (failure !== undefined) fail(failure);
+  console.log(JSON.stringify({ ...result, folderRemoved: !left }));
+  if (left || !(result.editorTask && result.editorGit && result.gitStatus)) process.exit(1);
 }
 
 async function countFiles(dir) {
@@ -464,6 +537,7 @@ const COMMANDS = {
   'kill-editor': killEditor,
   'close-editor': closeEditor,
   window: windowCheck,
+  'b11-control': b11Control,
   cleanup,
 };
 const [command, ...rest] = process.argv.slice(2);

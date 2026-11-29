@@ -21,6 +21,7 @@ import {
   parseJsonText,
   parseQueue,
   pathHasPlainSegment,
+  resumeAt,
   stepAnswers,
   summarizePing,
   summarizeRepoVersions,
@@ -876,6 +877,21 @@ describe('M3-B queue templates', () => {
       expect(q.steps.length).toBeGreaterThan(0);
     });
   }
+});
+
+// M3-B follow-up (2026-11-29): after B11's stopEditing, the window that came up without the clone read the step that
+// switched windows (10) but an older progress value (9), and waited for a container window that never came.
+describe('resumeAt', () => {
+  it('starts where the progress says when no step switched windows', () => {
+    expect(resumeAt(undefined, undefined)).toBe(0);
+    expect(resumeAt(5, undefined)).toBe(5);
+  });
+
+  it('never goes back to or before the step that switched windows', () => {
+    expect(resumeAt(11, 10)).toBe(11);
+    expect(resumeAt(9, 10)).toBe(11);
+    expect(resumeAt(undefined, 3)).toBe(4);
+  });
 });
 
 // Grok review of PR #106: a forwarded URI without a port must not fall back to 80.
