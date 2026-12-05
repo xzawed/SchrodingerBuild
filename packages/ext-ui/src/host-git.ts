@@ -1,0 +1,377 @@
+/*
+ * The host git of M4 (design 6.2, 6.3, spikes S4 and S5): status, blob reads and resolve marking in the session's
+ * host clone. The clone's work tree is written by code in the dev container, so every call is guarded:
+ *
+ * - `-c core.fsmonitor=false`: no fsmonitor hook or daemon.
+ * - `-c core.hooksPath=<empty host folder>`: no hooks (`post-index-change` on `add`). The folder is checked empty
+ *   before the first guarded call; it lives in the extension's global storage, which the container cannot write.
+ * - `--attr-source=<empty tree>`: a planted work-tree `.gitattributes` (filters, `text`, `working-tree-encoding`)
+ *   is ignored. `.git/info/attributes` and a global `core.attributesFile` still apply; the container cannot
+ *   write either (design 7.1).
+ * - `--literal-pathspecs` and `--` before paths.
+ * - Status: `--no-optional-locks` (no `index.lock`, so it does not get in the way of the user's git) and
+ *   `--ignore-submodules=all` (it does not run git inside a populated submodule, whose git directory may sit in the
+ *   work tree where the container can write).
+ * - An environment without variables that point git at another repository or add config, no terminal prompt and
+ *   no lazy fetch.
+ *
+ * Every call goes through `runGit` (`execFile`, no shell); only the bare `git --version` has no guard. Paths and
+ * object ids here are encrypted paths and git ids; they still never go into errors or logs.
+ */
+import { execFile } from 'node:child_process';
+import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  type GitStateArgs,
+  type GitUnavailableReason,
+  MAX_OBJECT_BYTES,
+  MAX_READ_OBJECTS,
+  isObjectId,
+  isRepoPath,
+  parseGitState,
+} from '@sbuild/ext-protocol';
+import { conflictStyleFrom, gitSupport, operationFrom, parsePorcelainV2, sameFolder } from './git-status.js';
+
+export interface GitContext {
+  /** The clone (`record.clonePath`), resolved. */
+  cwd: string;
+  /** Absolute git directory: `<clone>/.git`, or `<main>/.git/worktrees/<name>` for a git worktree. */
+  gitDir: string;
+  /** Absolute common directory (refs, objects): `<main>/.git` for a git worktree. */
+  commonDir: string;
+  objectFormat: 'sha1' | 'sha256';
+  /** The empty tree id of this repository's object format, for `--attr-source`. */
+  emptyTree: string;
+  /** Empty host folder for `core.hooksPath`. */
+  hooksDir: string;
+}
+
+const TIMEOUT_MS = 30_000;
+const STATUS_MAX_BUFFER = 64 * 1024 * 1024;
+const SMALL_MAX_BUFFER = 1024 * 1024;
+const STATUS_RETRY_MS = 1_000;
+/** Path characters per `add`/`ls-files` call, well under the Windows command line limit (32,767). */
+const PATH_CHARS_PER_CALL = 8_000;
+
+/** Variables that point git at another repository, index or object store, or add config that could lift the guard. */
+const CLEARED_ENV = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+  'GIT_TERMINAL_PROMPT',
+  'GIT_NO_LAZY_FETCH',
+]);
+const CONFIG_PAIR = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/;
+
+/** The process environment without `CLEARED_ENV` (any case: Windows names are case-insensitive), plus ours. */
+function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    const upper = key.toUpperCase();
+    if (CLEARED_ENV.has(upper) || CONFIG_PAIR.test(upper)) continue;
+    env[key] = value;
+  }
+  env.GIT_TERMINAL_PROMPT = '0';
+  // Partial clones: `cat-file` must not ask the remote for a missing object (git 2.44+; older git ignores it).
+  env.GIT_NO_LAZY_FETCH = '1';
+  return env;
+}
+
+export function guardArgs(ctx: Pick<GitContext, 'hooksDir' | 'emptyTree'>): string[] {
+  // The hooks path goes in as given: `-c` values are not unescaped (`\t`, `\b` stay, measured with 2.56).
+  return ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${ctx.hooksDir}`, `--attr-source=${ctx.emptyTree}`, '--literal-pathspecs'];
+}
+
+interface RunResult {
+  /** Exit code; `undefined` when git did not run to an exit (not found, timeout, output over `maxBuffer`). */
+  code: number | undefined;
+  stdout: Buffer;
+  notFound: boolean;
+}
+
+interface RunOptions {
+  input?: string;
+  maxBuffer?: number;
+}
+
+/** Before the empty tree is known only the two `-c` guards apply. */
+type GitTarget = Pick<GitContext, 'cwd' | 'hooksDir'> & { emptyTree?: string };
+
+function spawnGit(hooksDir: string, argv: string[], opts: RunOptions = {}): Promise<RunResult> {
+  return new Promise((done) => {
+    const child = execFile(
+      'git',
+      argv,
+      {
+        // The checked-empty hooks folder: on Windows the executable search looks in the working directory first.
+        cwd: hooksDir,
+        env: gitEnv(),
+        encoding: 'buffer',
+        windowsHide: true,
+        timeout: TIMEOUT_MS,
+        maxBuffer: opts.maxBuffer ?? SMALL_MAX_BUFFER,
+      },
+      (err, stdout) => {
+        if (err === null) {
+          done({ code: 0, stdout, notFound: false });
+          return;
+        }
+        const { code, killed } = err as { code?: unknown; killed?: boolean };
+        done({
+          code: typeof code === 'number' && killed !== true ? code : undefined,
+          stdout,
+          notFound: code === 'ENOENT',
+        });
+      },
+    );
+    // git may exit before reading its input (e.g. a lock error); that is reported by the exit code.
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(opts.input ?? '');
+  });
+}
+
+function runGit(ctx: GitTarget, args: string[], opts?: RunOptions): Promise<RunResult> {
+  const guard =
+    ctx.emptyTree === undefined
+      ? ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${ctx.hooksDir}`]
+      : guardArgs({ hooksDir: ctx.hooksDir, emptyTree: ctx.emptyTree });
+  return spawnGit(ctx.hooksDir, ['-C', ctx.cwd, ...guard, ...args], opts);
+}
+
+/** Groups paths so one command line stays short. */
+function chunks(paths: readonly string[]): string[][] {
+  const out: string[][] = [];
+  let current: string[] = [];
+  let chars = 0;
+  for (const path of paths) {
+    if (current.length > 0 && chars + path.length + 1 > PATH_CHARS_PER_CALL) {
+      out.push(current);
+      current = [];
+      chars = 0;
+    }
+    current.push(path);
+    chars += path.length + 1;
+  }
+  if (current.length > 0) out.push(current);
+  return out;
+}
+
+async function emptyHooksFolder(hooksDir: string): Promise<boolean> {
+  try {
+    await mkdir(hooksDir, { recursive: true });
+    const info = await lstat(hooksDir);
+    return info.isDirectory() && (await readdir(hooksDir)).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function openGitContext(clonePath: string, hooksDir: string): Promise<GitContext | { unavailable: GitUnavailableReason }> {
+  const hooks = resolve(hooksDir);
+  // Before the first guarded call: a hooks path with anything in it would run it.
+  if (!(await emptyHooksFolder(hooks))) return { unavailable: 'hooks-folder' };
+
+  const version = await spawnGit(hooks, ['--version']);
+  if (version.notFound) return { unavailable: 'no-git' };
+  if (version.code !== 0) return { unavailable: 'failed' };
+  const support = gitSupport(version.stdout.toString('utf8'));
+  if (support === 'too-old') return { unavailable: 'git-too-old' };
+  if (support === 'unknown') return { unavailable: 'failed' };
+
+  const cwd = resolve(clonePath);
+  const target: GitTarget = { cwd, hooksDir: hooks };
+  const rev = await runGit(target, ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--path-format=absolute', '--git-common-dir', '--show-object-format']);
+  if (rev.notFound) return { unavailable: 'no-git' };
+  if (rev.code === undefined) return { unavailable: 'failed' };
+  // Not in a work tree (no repository, a bare repository, inside `.git`, an untrusted owner).
+  if (rev.code !== 0) return { unavailable: 'not-a-repo' };
+  const lines = rev.stdout.toString('utf8').split('\n');
+  if (lines.length !== 5 || lines[4] !== '') return { unavailable: 'failed' };
+  const [top, gitDir, commonDir, format] = lines;
+  // The clone must be the top of its work tree, not a folder inside another repository. git resolves links in the
+  // top it reports, so a clone opened through a link compares by its real path too.
+  const real = await realpath(cwd).catch(() => cwd);
+  if (!sameFolder(top, cwd, process.platform) && !sameFolder(top, real, process.platform)) return { unavailable: 'not-a-repo' };
+  if (format !== 'sha1' && format !== 'sha256') return { unavailable: 'failed' };
+
+  const tree = await runGit(target, ['hash-object', '-t', 'tree', '--stdin']);
+  if (tree.code !== 0) return { unavailable: 'failed' };
+  const emptyTree = tree.stdout.toString('utf8').trim();
+  if (!isObjectId(emptyTree) || emptyTree.length !== (format === 'sha1' ? 40 : 64)) return { unavailable: 'failed' };
+
+  return { cwd, gitDir: resolve(gitDir), commonDir: resolve(commonDir), objectFormat: format, emptyTree, hooksDir: hooks };
+}
+
+async function readStateOnce(ctx: GitContext, seq: number): Promise<GitStateArgs | undefined> {
+  const status = await runGit(
+    ctx,
+    ['--no-optional-locks', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'],
+    { maxBuffer: STATUS_MAX_BUFFER },
+  );
+  if (status.code !== 0) return undefined;
+  let names: Set<string>;
+  try {
+    names = new Set(await readdir(ctx.gitDir));
+  } catch {
+    return undefined;
+  }
+  const style = await runGit(ctx, ['config', '--get', 'merge.conflictStyle']);
+  // Exit code 1: not set.
+  if (style.code !== 0 && style.code !== 1) return undefined;
+  const parsed = parsePorcelainV2(status.stdout);
+  const state: GitStateArgs = {
+    seq,
+    available: true,
+    operation: operationFrom(names),
+    conflictStyle: conflictStyleFrom(style.code === 0 ? style.stdout.toString('utf8') : undefined),
+    entries: parsed.entries,
+    truncated: parsed.truncated,
+  };
+  // What the container would reject is not sent.
+  return parseGitState(state) === undefined ? undefined : state;
+}
+
+export async function readGitState(ctx: GitContext, seq: number): Promise<GitStateArgs> {
+  const first = await readStateOnce(ctx, seq);
+  if (first !== undefined) return first;
+  await delay(STATUS_RETRY_MS);
+  return (await readStateOnce(ctx, seq)) ?? { seq, available: false, reason: 'failed' };
+}
+
+class GitOutputError extends Error {
+  constructor(what: string) {
+    super(`unexpected git ${what} output`);
+    this.name = 'GitOutputError';
+  }
+}
+
+/**
+ * Raw bytes of blobs by full object id. Trees, commits, tags and unknown ids are `missing`, blobs over `maxBytes`
+ * are `too-large`. Anything that is not a full lowercase id of this repository's format (a name like `HEAD:path`)
+ * never reaches git and is `missing`. Throws when git fails or its output does not frame exactly.
+ */
+export async function readBlobs(
+  ctx: GitContext,
+  ids: readonly string[],
+  maxBytes = MAX_OBJECT_BYTES,
+): Promise<Map<string, Buffer | 'too-large' | 'missing'>> {
+  const result = new Map<string, Buffer | 'too-large' | 'missing'>();
+  const idLength = ctx.objectFormat === 'sha1' ? 40 : 64;
+  const query: string[] = [];
+  for (const id of ids) {
+    if (result.has(id) || query.includes(id)) continue;
+    if (isObjectId(id) && id.length === idLength) query.push(id);
+    else result.set(id, 'missing');
+  }
+  for (let start = 0; start < query.length; start += MAX_READ_OBJECTS) {
+    await readBatch(ctx, query.slice(start, start + MAX_READ_OBJECTS), maxBytes, result);
+  }
+  return result;
+}
+
+async function readBatch(
+  ctx: GitContext,
+  ids: string[],
+  maxBytes: number,
+  result: Map<string, Buffer | 'too-large' | 'missing'>,
+): Promise<void> {
+  const check = await runGit(ctx, ['cat-file', '--batch-check'], { input: `${ids.join('\n')}\n` });
+  if (check.code !== 0) throw new GitOutputError('cat-file --batch-check');
+  const lines = check.stdout.toString('utf8').split('\n');
+  if (lines.length !== ids.length + 1 || lines[ids.length] !== '') throw new GitOutputError('cat-file --batch-check');
+  const wanted: Array<{ id: string; size: number }> = [];
+  ids.forEach((id, k) => {
+    const line = lines[k];
+    if (line === `${id} missing`) {
+      result.set(id, 'missing');
+      return;
+    }
+    const match = /^([0-9a-f]+) ([a-z]+) (\d+)$/.exec(line);
+    if (match === null || match[1] !== id) throw new GitOutputError('cat-file --batch-check');
+    const size = Number(match[3]);
+    if (match[2] !== 'blob') result.set(id, 'missing');
+    else if (size > maxBytes) result.set(id, 'too-large');
+    else wanted.push({ id, size });
+  });
+  if (wanted.length === 0) return;
+
+  const read = await runGit(ctx, ['cat-file', '--batch'], {
+    input: `${wanted.map((w) => w.id).join('\n')}\n`,
+    maxBuffer: MAX_READ_OBJECTS * (maxBytes + 1024),
+  });
+  if (read.code !== 0) throw new GitOutputError('cat-file --batch');
+  const out = read.stdout;
+  let pos = 0;
+  for (const { id, size } of wanted) {
+    // `<id> blob <size>` LF, then exactly <size> bytes and one LF; a `<id> missing` line has no body.
+    const newline = out.indexOf(0x0a, pos);
+    if (newline < 0) throw new GitOutputError('cat-file --batch');
+    const header = out.toString('latin1', pos, newline);
+    pos = newline + 1;
+    if (header === `${id} missing`) {
+      result.set(id, 'missing');
+      continue;
+    }
+    if (header !== `${id} blob ${size}` || pos + size >= out.length || out[pos + size] !== 0x0a) {
+      throw new GitOutputError('cat-file --batch');
+    }
+    // A copy, so one kept blob does not hold the whole output buffer.
+    result.set(id, Buffer.from(out.subarray(pos, pos + size)));
+    pos += size + 1;
+  }
+  if (pos !== out.length) throw new GitOutputError('cat-file --batch');
+}
+
+/** `git add -- <paths>`; `ok` only when every call exits 0 (a held `index.lock` fails it). */
+export async function addPaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean }> {
+  if (!paths.every(isRepoPath)) return { ok: false };
+  for (const chunk of chunks(paths)) {
+    const add = await runGit(ctx, ['add', '--', ...chunk]);
+    if (add.code !== 0) return { ok: false };
+  }
+  return { ok: true };
+}
+
+const LS_FILES_UNMERGED = /^[0-7]{6} [0-9a-f]+ [123]\t/;
+
+/**
+ * The given paths that still have conflict stages (`ls-files -u -z -- <paths>`). Only exact paths count: a folder
+ * matches the files under it as a pathspec, but is not itself conflicted. Throws when git fails.
+ */
+export async function stillUnmerged(ctx: GitContext, paths: readonly string[]): Promise<Set<string>> {
+  const wanted = new Set(paths.filter(isRepoPath));
+  const found = new Set<string>();
+  for (const chunk of chunks([...wanted])) {
+    const ls = await runGit(ctx, ['ls-files', '-u', '-z', '--', ...chunk], { maxBuffer: STATUS_MAX_BUFFER });
+    if (ls.code !== 0) throw new GitOutputError('ls-files');
+    const out = ls.stdout.toString('utf8');
+    if (out !== '' && !out.endsWith('\0')) throw new GitOutputError('ls-files');
+    for (const record of out.split('\0').slice(0, -1)) {
+      const match = LS_FILES_UNMERGED.exec(record);
+      if (match === null) throw new GitOutputError('ls-files');
+      const path = record.slice(match[0].length);
+      if (wanted.has(path)) found.add(path);
+    }
+  }
+  return found;
+}
+
+/** The object ids the container may read: HEAD ids of changed entries and the stages of conflicts. */
+export function allowedObjectIds(state: GitStateArgs): Set<string> {
+  const ids = new Set<string>();
+  if (!state.available) return ids;
+  for (const entry of state.entries) {
+    if (entry.kind === 'changed') {
+      if (entry.head !== undefined) ids.add(entry.head);
+    } else if (entry.kind === 'unmerged') {
+      for (const id of [entry.base, entry.ours, entry.theirs]) if (id !== undefined) ids.add(id);
+    }
+  }
+  return ids;
+}
