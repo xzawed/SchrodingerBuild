@@ -14,6 +14,7 @@ import {
   REPO_ROOT,
   WORKSPACE_ROOT,
   type AddKeysMeta,
+  type GitSummary,
   type ImportCodeResult,
   type KeyBytes,
   type PingResult,
@@ -40,6 +41,7 @@ import {
   scanRepoVersions,
   sha256hex,
 } from '@sbuild/sync';
+import { type GitHost, GitModel, emptyGitSummary } from './git-model.js';
 
 export interface Disposable {
   dispose(): void;
@@ -717,7 +719,18 @@ export interface ControllerDeps {
   rescanIntervalMs?: number;
   deadlineCheckMs?: number;
   stopDrainTimeoutMs?: number;
+  /** The UI extension's git commands; without it every object read and resolve fails. */
+  git?: GitHost;
+  /** Called when the session's git model changes, and once more when a stopped session drops it. */
+  onGitChange?(): void;
 }
+
+/** Answers like a UI extension that cannot help: reads fail, nothing is marked, no workspace file. */
+const NO_GIT_HOST: GitHost = {
+  readObjects: async () => ({ ok: false, reason: 'failed' }),
+  markResolved: async () => ({ ok: false, reason: 'failed' }),
+  readWorkspaceFile: async () => undefined,
+};
 
 /** Everything the commands do, without the editor API. */
 export class WorkspaceController {
@@ -726,6 +739,8 @@ export class WorkspaceController {
   private readySession: Session | undefined;
   /** The session's drafts store; undefined without a session or a drafts folder. */
   private drafts: DraftStore | undefined;
+  /** The session's git model; undefined without a session. */
+  private gitModel: GitModel | undefined;
   private deadline: PingDeadline | undefined;
   private timers: Array<ReturnType<typeof setInterval>> = [];
   private lastIssues = 0;
@@ -743,6 +758,21 @@ export class WorkspaceController {
 
   get active(): boolean {
     return this.session !== undefined;
+  }
+
+  /** The session's git model (Task 7 wires it to the editor); undefined without a session. */
+  get git(): GitModel | undefined {
+    return this.gitModel;
+  }
+
+  /** `WS.gitState`: false without a session, for a malformed state or an old `seq`. */
+  gitState(raw: unknown): boolean {
+    return this.gitModel?.apply(raw) ?? false;
+  }
+
+  /** `WS.gitSummary`: counts only. */
+  gitSummary(): GitSummary {
+    return this.gitModel?.summary() ?? emptyGitSummary();
   }
 
   /** The command's arguments as they arrived: `(meta, nameKey, ...keys)`. */
@@ -796,10 +826,13 @@ export class WorkspaceController {
       for (const { key } of args.keys) zeroize(key);
       throw new Error('no editing session');
     }
+    const git = this.gitModel;
     // The engine's KeyRing owns each buffer from here on (and zeroes duplicates).
     for (const { version, key } of args.keys) await session.engine.addKey(version, key);
     for (const version of args.unavailable) await session.engine.markUnavailable(version);
     if (args.activeVersion !== undefined) session.engine.setActive(args.activeVersion);
+    // Only the model of the session these keys were for; a stop meanwhile has cleared it.
+    if (git !== undefined && this.gitModel === git) git.keysChanged(args.destroyed);
   }
 
   repoChanged(raw: unknown): void {
@@ -884,6 +917,9 @@ export class WorkspaceController {
       session = new Session(engine, keys, reporter, disposables, this.deps.stopDrainTimeoutMs);
       this.session = session;
       this.lastIssues = 0;
+      const git = new GitModel(engine, this.deps.git ?? NO_GIT_HOST, () => this.deps.onGitChange?.());
+      this.gitModel = git;
+      git.keysChanged(args.destroyedVersions);
 
       const { files } = await engine.initialLoad();
 
@@ -988,6 +1024,10 @@ export class WorkspaceController {
     this.deadline = undefined;
     this.drafts = undefined;
     this.readySession = undefined;
+    // Before the engine stops: no new state or read reaches the model, and its decrypted texts go now.
+    const git = this.gitModel;
+    this.gitModel = undefined;
+    git?.clear();
     const session = this.session;
     if (session === undefined) return;
     this.session = undefined;

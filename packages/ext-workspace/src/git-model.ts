@@ -1,0 +1,754 @@
+/*
+ * The container side of M4: the host's git state with plaintext names, read-only views of git objects,
+ * the merge with conflict markers and "mark resolved". No editor API here; git-scm.ts (Task 7) wires it up.
+ *
+ * Plaintext paths and contents stay in this extension. The UI extension (GitHost) only ever receives git
+ * object ids and the encrypted paths from its own state. Errors from the engine or the host can carry
+ * plaintext paths in their messages, so every throw becomes a result code here and nothing is logged.
+ */
+import { posix } from 'node:path';
+import {
+  MAX_MARK_RESOLVED,
+  MAX_OBJECT_BYTES,
+  WORKSPACE_ROOT,
+  type ConflictStyle,
+  type GitEntry,
+  type GitOperation,
+  type GitSummary,
+  type GitUnavailableReason,
+  type MarkResolvedResult,
+  type ReadObjectsResult,
+  type UnmergedCode,
+  isObjectId,
+  parseGitState,
+} from '@sbuild/ext-protocol';
+import { type GitObjectRead, type MergeStyle, type SettleOutcome, isMergeableText, isSafeRecordPath, merge3 } from '@sbuild/sync';
+import type { EngineLike } from './session.js';
+
+/** What the model asks of the UI extension. Both commands carry object ids or encrypted paths only. */
+export interface GitHost {
+  readObjects(ids: string[]): Promise<ReadObjectsResult>;
+  markResolved(paths: string[]): Promise<MarkResolvedResult>;
+  readWorkspaceFile(plainRel: string): Promise<Buffer | undefined>;
+}
+
+export type GitModelEngine = Pick<EngineLike, 'readGitObject' | 'decryptRepoPath' | 'writeMergeResult' | 'settlePath'>;
+
+export type ItemGroup = 'conflicts' | 'changes' | 'untracked';
+export type ConflictActions = 'merge' | 'one-side' | 'resolve-only';
+
+export interface GitItem {
+  group: ItemGroup;
+  plainRel: string;
+  repoRel: string;
+  change?: 'modified' | 'added' | 'deleted';
+  code?: UnmergedCode;
+  head?: string;
+  base?: string;
+  ours?: string;
+  theirs?: string;
+  /** The stage git left in the work tree (S4, rename/rename): ours for UU, AA, UD and AU; theirs for DU and UA. */
+  worktreeSide?: 'ours' | 'theirs';
+  actions?: ConflictActions;
+}
+
+export type ObjectView =
+  | { kind: 'text'; text: string }
+  | { kind: 'waiting-keys'; version: number }
+  | { kind: 'unreadable'; reason: 'destroyed' | 'no-key' | 'path-or-damaged' | 'other-project' | 'not-encrypted' | 'unsupported' }
+  | { kind: 'not-compared'; reason: 'binary' | 'too-large' }
+  | { kind: 'gone' }
+  | { kind: 'failed' };
+
+/** `unsaved` comes from Task 7 (an open editor holds unsaved text); the model never returns it. */
+export type MergeAction =
+  | 'written'
+  | 'stale'
+  | 'edited'
+  | 'unsaved'
+  | 'binary'
+  | 'too-large'
+  | 'too-complex'
+  | 'waiting-keys'
+  | 'unreadable'
+  | 'not-applicable'
+  | 'failed';
+
+export type ResolveOutcome =
+  | { resolved: number; failed: number; refused: number; unsettled: number }
+  | { error: 'no-session' | 'busy' | 'failed' };
+
+/** Largest plaintext shown in a comparison. */
+export const MAX_COMPARE_BYTES = 5 * 1024 * 1024;
+/** Decrypted texts kept in memory, least recently used first out. */
+export const CACHE_MAX_ENTRIES = 32;
+export const CACHE_MAX_BYTES = 32 * 1024 * 1024;
+/** A UI command that has not answered by then counts as failed. */
+export const GIT_HOST_TIMEOUT_MS = 30_000;
+
+const HOST_FAILED = { ok: false, reason: 'failed' } as const;
+
+/** Runs a UI command; a throw, a rejection or no answer within the timeout reads as `{ ok: false, reason: 'failed' }`. */
+export function hostCall<T>(
+  run: () => PromiseLike<T>,
+  timeoutMs: number = GIT_HOST_TIMEOUT_MS,
+): Promise<T | typeof HOST_FAILED> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(HOST_FAILED), timeoutMs);
+    const done = (value: T | typeof HOST_FAILED) => {
+      clearTimeout(timer);
+      resolve(value);
+    };
+    try {
+      Promise.resolve(run()).then(done, () => done(HOST_FAILED));
+    } catch {
+      done(HOST_FAILED);
+    }
+  });
+}
+
+/** The absolute container path of a workspace file, or undefined unless `plainRel` stays under the workspace root. */
+export function workspaceFilePath(plainRel: string, root: string = WORKSPACE_ROOT): string | undefined {
+  if (!isSafeRecordPath(plainRel)) return undefined;
+  const abs = posix.join(root, plainRel);
+  return abs.startsWith(`${root}/`) && abs.slice(root.length + 1) === plainRel ? abs : undefined;
+}
+
+// ---- helpers -------------------------------------------------------------------------------
+
+const GROUP_ORDER: Record<ItemGroup, number> = { conflicts: 0, changes: 1, untracked: 2 };
+
+const ACTIONS: Record<UnmergedCode, ConflictActions> = {
+  UU: 'merge',
+  AA: 'merge',
+  DU: 'one-side',
+  UD: 'one-side',
+  AU: 'one-side',
+  UA: 'one-side',
+  DD: 'resolve-only',
+};
+
+const WORKTREE_SIDE: Record<UnmergedCode, 'ours' | 'theirs' | undefined> = {
+  UU: 'ours',
+  AA: 'ours',
+  UD: 'ours',
+  AU: 'ours',
+  DU: 'theirs',
+  UA: 'theirs',
+  DD: undefined,
+};
+
+const REJECTED: Record<
+  Extract<GitObjectRead, { kind: 'rejected' }>['code'],
+  Extract<ObjectView, { kind: 'unreadable' }>['reason']
+> = {
+  TAMPERED: 'path-or-damaged',
+  WRONG_PROJECT: 'other-project',
+  NOT_ENCRYPTED: 'not-encrypted',
+  UNSUPPORTED_VERSION: 'unsupported',
+};
+
+/** Longest base64 text that can decode to at most `MAX_OBJECT_BYTES`. */
+const MAX_BASE64_CHARS = Math.ceil(MAX_OBJECT_BYTES / 3) * 4;
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const own = (o: Record<string, unknown>, key: string): unknown => (Object.hasOwn(o, key) ? o[key] : undefined);
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+
+const cacheKey = (oid: string, plainRel: string) => `${oid}\u0000${plainRel}`;
+
+/** One object as the host answered it, before decryption. */
+type Fetched =
+  | { kind: 'data'; data: Buffer }
+  | { kind: 'unknown' }
+  | { kind: 'missing' }
+  | { kind: 'too-large' }
+  | { kind: 'failed' };
+
+/** Reads the host's answer for `ids`; undefined when the call failed as a whole. Never throws. */
+async function fetchObjects(host: GitHost, ids: readonly string[]): Promise<Map<string, Fetched> | undefined> {
+  let result: unknown;
+  try {
+    result = await host.readObjects([...ids]);
+  } catch {
+    return undefined;
+  }
+  try {
+    if (!isRecord(result) || own(result, 'ok') !== true) return undefined;
+    const objects = own(result, 'objects');
+    if (!Array.isArray(objects)) return undefined;
+    const out = new Map<string, Fetched>();
+    for (const id of ids) out.set(id, { kind: 'failed' });
+    const answered = new Set<string>();
+    for (const object of objects) {
+      if (!isRecord(object)) continue;
+      const id = own(object, 'id');
+      if (typeof id !== 'string' || !out.has(id) || answered.has(id)) continue;
+      answered.add(id);
+      const data = own(object, 'data');
+      const error = own(object, 'error');
+      if (typeof data === 'string') {
+        if (data.length > MAX_BASE64_CHARS) {
+          out.set(id, { kind: 'too-large' });
+          continue;
+        }
+        const bytes = Buffer.from(data, 'base64');
+        out.set(id, bytes.length > MAX_OBJECT_BYTES ? { kind: 'too-large' } : { kind: 'data', data: bytes });
+      } else if (error === 'unknown' || error === 'missing' || error === 'too-large') {
+        out.set(id, { kind: error });
+      }
+    }
+    return out;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The `<<<<<<<`/`>>>>>>>` marker at the start of a line (or right after a leading BOM), followed by a blank or the line end. */
+function findMarker(data: Buffer, marker: Buffer, from: number): number {
+  for (let i = data.indexOf(marker, from); i >= 0; i = data.indexOf(marker, i + 1)) {
+    const lineStart = i === 0 || data[i - 1] === 0x0a || (i === 3 && data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf);
+    const next = data[i + marker.length];
+    const ends = next === undefined || next === 0x20 || next === 0x09 || next === 0x0a || next === 0x0d;
+    if (lineStart && ends) return i;
+  }
+  return -1;
+}
+
+const OPEN_MARKER = Buffer.from('<<<<<<<');
+const CLOSE_MARKER = Buffer.from('>>>>>>>');
+
+interface CachedText {
+  text: string;
+  bytes: number;
+}
+
+type Counts = { resolved: number; failed: number; refused: number; unsettled: number };
+
+// ---- model ---------------------------------------------------------------------------------
+
+/** One editing session's view of the host's git state. */
+export class GitModel {
+  private seq: number | undefined;
+  private available = false;
+  private reason: GitUnavailableReason | undefined;
+  private operation: GitOperation = 'none';
+  private conflictStyle: ConflictStyle = 'merge';
+  private truncated = false;
+  private unreadable = 0;
+  private list: readonly GitItem[] = [];
+  private readonly byPlain = new Map<string, GitItem>();
+  /**
+   * Encrypted path -> plaintext path (undefined: does not decrypt or is forbidden) for the last listed state. Name
+   * decryption costs two HKDFs per segment, so a state of 10,000 entries would otherwise block for seconds each time.
+   */
+  private plainNames = new Map<string, string | undefined>();
+  private quickDiffServed = 0;
+
+  /** Decrypted texts by (object id, plaintext path): the AAD binds a blob to one path (L7). */
+  private readonly cache = new Map<string, CachedText>();
+  private cacheBytes = 0;
+  private readonly inflight = new Map<string, Promise<ObjectView>>();
+  /** (object id, plaintext path) of views that wait for a key; `keysChanged` tells the editor to ask again. */
+  private readonly waiting = new Set<string>();
+  private readonly destroyed = new Set<number>();
+  /** Bumped by `clear`, so reads still in flight neither cache nor answer for the old session. */
+  private generation = 0;
+  private resolving = false;
+
+  constructor(
+    private readonly engine: GitModelEngine,
+    private readonly host: GitHost,
+    private readonly onChange: () => void,
+  ) {}
+
+  /** `WS.gitState`. False for a malformed state or a `seq` not above the last one. */
+  apply(raw: unknown): boolean {
+    const state = parseGitState(raw);
+    if (state === undefined || (this.seq !== undefined && state.seq <= this.seq)) return false;
+    this.seq = state.seq;
+    if (!state.available) {
+      this.setState(false, state.reason, 'none', 'merge', false, 0, []);
+    } else {
+      const { items, unreadable } = this.decryptEntries(state.entries);
+      this.setState(true, undefined, state.operation, state.conflictStyle, state.truncated, unreadable, items);
+    }
+    this.prune();
+    this.notify();
+    return true;
+  }
+
+  items(): readonly GitItem[] {
+    return this.list;
+  }
+
+  itemFor(plainRel: string): GitItem | undefined {
+    return this.byPlain.get(plainRel);
+  }
+
+  status(): {
+    available: boolean;
+    reason?: GitUnavailableReason;
+    operation: GitOperation;
+    conflictStyle: ConflictStyle;
+    truncated: boolean;
+    unreadable: number;
+    seq: number;
+  } {
+    const base = {
+      available: this.available,
+      operation: this.operation,
+      conflictStyle: this.conflictStyle,
+      truncated: this.truncated,
+      unreadable: this.unreadable,
+      seq: this.seq ?? 0,
+    };
+    return this.reason === undefined ? base : { ...base, reason: this.reason };
+  }
+
+  /** The decrypted object `oid` as it stands at `plainRel`, which must be an item that names it. */
+  object(oid: string, plainRel: string): Promise<ObjectView> {
+    if (!this.names(oid, plainRel)) return Promise.resolve({ kind: 'gone' });
+    const key = cacheKey(oid, plainRel);
+    const hit = this.cache.get(key);
+    if (hit !== undefined) {
+      this.cache.delete(key);
+      this.cache.set(key, hit);
+      return Promise.resolve({ kind: 'text', text: hit.text });
+    }
+    const pending = this.inflight.get(key);
+    if (pending !== undefined) return pending;
+    const load = this.load(oid, plainRel, key);
+    this.inflight.set(key, load);
+    const forget = () => {
+      if (this.inflight.get(key) === load) this.inflight.delete(key);
+    };
+    load.then(forget, forget);
+    return load;
+  }
+
+  /** After `WS.addKeys` (and once at start): records destroyed versions and lets waiting views ask again. */
+  keysChanged(destroyed: readonly number[]): void {
+    let changed = false;
+    for (const version of destroyed) {
+      if (!this.destroyed.has(version)) {
+        this.destroyed.add(version);
+        changed = true;
+      }
+    }
+    if (this.waiting.size > 0) {
+      this.waiting.clear();
+      changed = true;
+    }
+    if (changed) this.notify();
+  }
+
+  /**
+   * Merges the conflict's stages with markers and has the engine write the result, but only while the repo file is
+   * still the worktree-side stage's ciphertext and the workspace file is what the engine last synced.
+   */
+  async mergeWithMarkers(plainRel: string): Promise<MergeAction> {
+    const item = this.byPlain.get(plainRel);
+    if (item === undefined || item.actions !== 'merge' || item.ours === undefined || item.theirs === undefined) {
+      return 'not-applicable';
+    }
+    const generation = this.generation;
+    const worktreeId = item.worktreeSide === 'theirs' ? item.theirs : item.ours;
+    const style: MergeStyle = this.conflictStyle === 'diff3' || this.conflictStyle === 'zdiff3' ? 'diff3' : 'merge';
+    try {
+      const order = [item.base, item.ours, item.theirs];
+      const ids = [...new Set(order.filter((id): id is string => id !== undefined))];
+      const fetched = await fetchObjects(this.host, ids);
+      if (fetched === undefined || generation !== this.generation) return 'failed';
+      const plain: Array<Buffer | undefined> = [];
+      for (const id of order) {
+        if (id === undefined) {
+          plain.push(undefined);
+          continue;
+        }
+        const side = this.decryptSide(fetched.get(id), plainRel);
+        if (!Buffer.isBuffer(side)) return side;
+        plain.push(side);
+      }
+      const [base, ours, theirs] = plain;
+      const merged = merge3(base === undefined ? { ours: ours!, theirs: theirs!, style } : { base, ours: ours!, theirs: theirs!, style });
+      if (merged.kind !== 'merged') return merged.kind;
+      const worktree = fetched.get(worktreeId);
+      if (worktree?.kind !== 'data' || generation !== this.generation) return 'failed';
+      const outcome = await this.engine.writeMergeResult({
+        plainRel,
+        repoRel: item.repoRel,
+        baseCipher: worktree.data,
+        text: merged.text,
+      });
+      return outcome === 'written' || outcome === 'stale' || outcome === 'edited' ? outcome : 'failed';
+    } catch {
+      return 'failed';
+    }
+  }
+
+  /** True when the workspace file has a `<<<<<<<` line and a later `>>>>>>>` line. */
+  async hasMarkers(plainRel: string): Promise<boolean> {
+    try {
+      const data = await this.host.readWorkspaceFile(plainRel);
+      if (!Buffer.isBuffer(data)) return false;
+      const open = findMarker(data, OPEN_MARKER, 0);
+      return open >= 0 && findMarker(data, CLOSE_MARKER, open + OPEN_MARKER.length) >= 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Brings each conflict's workspace file into the repo, then marks the settled ones resolved by encrypted path. */
+  resolve(plainRels: readonly string[]): Promise<ResolveOutcome> {
+    return this.exclusive(async () => {
+      const counts: Counts = { resolved: 0, failed: 0, refused: 0, unsettled: 0 };
+      const ready: string[] = [];
+      for (const plainRel of new Set(plainRels)) {
+        const item = this.byPlain.get(plainRel);
+        if (item?.group !== 'conflicts') {
+          counts.refused++;
+          continue;
+        }
+        const outcome = await this.settle({ plainRel, repoRel: item.repoRel });
+        if (outcome === 'file' || outcome === 'absent') ready.push(item.repoRel);
+        else if (outcome === 'unsettled') counts.unsettled++;
+        else counts.failed++;
+      }
+      return this.markBatches(ready, counts);
+    });
+  }
+
+  /** Deletes the workspace file inside the engine's job; once neither side has the file, marks the path resolved. */
+  deleteAndResolve(plainRel: string): Promise<ResolveOutcome> {
+    return this.exclusive(async () => {
+      const counts: Counts = { resolved: 0, failed: 0, refused: 0, unsettled: 0 };
+      const item = this.byPlain.get(plainRel);
+      if (item?.group !== 'conflicts') {
+        counts.refused++;
+        return counts;
+      }
+      const outcome = await this.settle({ plainRel, repoRel: item.repoRel, deleteWorkspace: true });
+      if (outcome === 'absent') return this.markBatches([item.repoRel], counts);
+      // 'file' after a delete: git wrote the file back meanwhile; staging it would keep what the user deleted.
+      if (outcome === 'failed') counts.failed++;
+      else counts.unsettled++;
+      return counts;
+    });
+  }
+
+  /** Counts only. */
+  summary(): GitSummary {
+    let conflicts = 0;
+    let changes = 0;
+    let untracked = 0;
+    for (const item of this.list) {
+      if (item.group === 'conflicts') conflicts++;
+      else if (item.group === 'changes') changes++;
+      else untracked++;
+    }
+    return {
+      seq: this.seq ?? 0,
+      available: this.available,
+      conflicts,
+      changes,
+      untracked,
+      unreadable: this.unreadable,
+      quickDiffServed: this.quickDiffServed,
+    };
+  }
+
+  noteQuickDiff(): void {
+    this.quickDiffServed++;
+  }
+
+  /** At `WS.stop`: drops the state, every decrypted text and every count, then tells the editor. */
+  clear(): void {
+    this.generation++;
+    this.seq = undefined;
+    this.setState(false, undefined, 'none', 'merge', false, 0, []);
+    this.plainNames = new Map();
+    this.cache.clear();
+    this.cacheBytes = 0;
+    this.inflight.clear();
+    this.waiting.clear();
+    this.destroyed.clear();
+    this.quickDiffServed = 0;
+    this.notify();
+  }
+
+  // ---- internals ---------------------------------------------------------------------------
+
+  private setState(
+    available: boolean,
+    reason: GitUnavailableReason | undefined,
+    operation: GitOperation,
+    conflictStyle: ConflictStyle,
+    truncated: boolean,
+    unreadable: number,
+    items: GitItem[],
+  ): void {
+    this.available = available;
+    this.reason = reason;
+    this.operation = operation;
+    this.conflictStyle = conflictStyle;
+    this.truncated = truncated;
+    this.unreadable = unreadable;
+    this.list = Object.freeze(items);
+    this.byPlain.clear();
+    for (const item of items) this.byPlain.set(item.plainRel, item);
+  }
+
+  /** Plaintext items, conflicts first. A name that does not decrypt, is forbidden or repeats a listed path is only counted. */
+  private decryptEntries(entries: readonly GitEntry[]): { items: GitItem[]; unreadable: number } {
+    const rank = (entry: GitEntry) => (entry.kind === 'unmerged' ? 0 : entry.kind === 'changed' ? 1 : 2);
+    const ordered = entries.map((entry, i) => ({ entry, i })).sort((a, b) => rank(a.entry) - rank(b.entry) || a.i - b.i);
+    const seen = new Set<string>();
+    const items: GitItem[] = [];
+    const names = new Map<string, string | undefined>();
+    let unreadable = 0;
+    for (const { entry } of ordered) {
+      const plainRel = this.plainName(entry.path, names);
+      if (plainRel === undefined || seen.has(plainRel)) {
+        unreadable++;
+        continue;
+      }
+      seen.add(plainRel);
+      items.push(Object.freeze(toItem(entry, plainRel)));
+    }
+    items.sort((a, b) => GROUP_ORDER[a.group] - GROUP_ORDER[b.group] || (a.plainRel < b.plainRel ? -1 : a.plainRel > b.plainRel ? 1 : 0));
+    this.plainNames = names;
+    return { items, unreadable };
+  }
+
+  /** The plaintext name of `repoRel`, from this state, the last one or the engine; noted in `names` unless the engine threw. */
+  private plainName(repoRel: string, names: Map<string, string | undefined>): string | undefined {
+    if (names.has(repoRel)) return names.get(repoRel);
+    if (this.plainNames.has(repoRel)) {
+      const known = this.plainNames.get(repoRel);
+      names.set(repoRel, known);
+      return known;
+    }
+    let plainRel: unknown;
+    try {
+      plainRel = this.engine.decryptRepoPath(repoRel);
+    } catch {
+      // Tried again with the next state.
+      return undefined;
+    }
+    const name = typeof plainRel === 'string' && plainRel !== '' ? plainRel : undefined;
+    names.set(repoRel, name);
+    return name;
+  }
+
+  /** Whether the current state lists `plainRel` with `oid` as one of its objects. */
+  private names(oid: string, plainRel: string): boolean {
+    if (!isObjectId(oid)) return false;
+    const item = this.byPlain.get(plainRel);
+    return item !== undefined && (item.head === oid || item.base === oid || item.ours === oid || item.theirs === oid);
+  }
+
+  /** Drops cached texts and waiting views the current state no longer names. */
+  private prune(): void {
+    const named = new Set<string>();
+    for (const item of this.list) {
+      for (const id of [item.head, item.base, item.ours, item.theirs]) if (id !== undefined) named.add(cacheKey(id, item.plainRel));
+    }
+    for (const [key, entry] of this.cache) {
+      if (!named.has(key)) {
+        this.cache.delete(key);
+        this.cacheBytes -= entry.bytes;
+      }
+    }
+    for (const key of this.waiting) if (!named.has(key)) this.waiting.delete(key);
+  }
+
+  private async load(oid: string, plainRel: string, key: string): Promise<ObjectView> {
+    try {
+      return await this.loadOnce(oid, plainRel, key);
+    } catch {
+      return { kind: 'failed' };
+    }
+  }
+
+  private async loadOnce(oid: string, plainRel: string, key: string): Promise<ObjectView> {
+    const generation = this.generation;
+    const fetched = await fetchObjects(this.host, [oid]);
+    if (generation !== this.generation) return { kind: 'failed' };
+    if (!this.names(oid, plainRel)) return { kind: 'gone' };
+    const object = fetched?.get(oid);
+    if (object === undefined || object.kind === 'failed') return { kind: 'failed' };
+    if (object.kind === 'unknown' || object.kind === 'missing') return { kind: 'gone' };
+    if (object.kind === 'too-large') return { kind: 'not-compared', reason: 'too-large' };
+    const read = this.decrypt(object.data, plainRel);
+    if (read === undefined) return { kind: 'failed' };
+    if (read.kind === 'missing-key') {
+      this.waiting.add(key);
+      return { kind: 'waiting-keys', version: read.version };
+    }
+    this.waiting.delete(key);
+    switch (read.kind) {
+      case 'unavailable':
+        return { kind: 'unreadable', reason: this.destroyed.has(read.version) ? 'destroyed' : 'no-key' };
+      case 'rejected':
+        return { kind: 'unreadable', reason: REJECTED[read.code] ?? 'path-or-damaged' };
+      case 'ok':
+        break;
+      default:
+        return { kind: 'failed' };
+    }
+    const plaintext = read.plaintext;
+    if (plaintext.length > MAX_COMPARE_BYTES) return { kind: 'not-compared', reason: 'too-large' };
+    if (!isMergeableText(plaintext)) return { kind: 'not-compared', reason: 'binary' };
+    const text = plaintext.toString('utf8');
+    this.remember(key, { text, bytes: plaintext.length });
+    return { kind: 'text', text };
+  }
+
+  private remember(key: string, entry: CachedText): void {
+    const old = this.cache.get(key);
+    if (old !== undefined) {
+      this.cache.delete(key);
+      this.cacheBytes -= old.bytes;
+    }
+    this.cache.set(key, entry);
+    this.cacheBytes += entry.bytes;
+    for (const [oldest, value] of this.cache) {
+      if (this.cache.size <= CACHE_MAX_ENTRIES && this.cacheBytes <= CACHE_MAX_BYTES) break;
+      this.cache.delete(oldest);
+      this.cacheBytes -= value.bytes;
+    }
+  }
+
+  /** `readGitObject`, with a throw read as undefined. */
+  private decrypt(data: Buffer, plainRel: string): GitObjectRead | undefined {
+    try {
+      return this.engine.readGitObject(data, plainRel);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** One merge side's plaintext, or the action that stops the merge. */
+  private decryptSide(fetched: Fetched | undefined, plainRel: string): Buffer | MergeAction {
+    switch (fetched?.kind) {
+      case 'data':
+        break;
+      case 'unknown':
+        // The host's last state no longer has this object: the list is about to be read again.
+        return 'stale';
+      case 'missing':
+        return 'unreadable';
+      case 'too-large':
+        return 'too-large';
+      default:
+        return 'failed';
+    }
+    const read = this.decrypt(fetched.data, plainRel);
+    switch (read?.kind) {
+      case 'ok':
+        return read.plaintext;
+      case 'missing-key':
+        return 'waiting-keys';
+      case 'unavailable':
+      case 'rejected':
+        return 'unreadable';
+      default:
+        return 'failed';
+    }
+  }
+
+  private async settle(p: { plainRel: string; repoRel: string; deleteWorkspace?: true }): Promise<SettleOutcome | 'failed'> {
+    try {
+      const outcome = await this.engine.settlePath(p);
+      return outcome === 'file' || outcome === 'absent' || outcome === 'unsettled' ? outcome : 'failed';
+    } catch {
+      return 'failed';
+    }
+  }
+
+  /** `markResolved` in batches the host accepts. A refused first batch is the outcome; a later one counts as failed. */
+  private async markBatches(repoRels: readonly string[], counts: Counts): Promise<ResolveOutcome> {
+    for (let start = 0; start < repoRels.length; start += MAX_MARK_RESOLVED) {
+      const batch = repoRels.slice(start, start + MAX_MARK_RESOLVED);
+      let result: unknown;
+      try {
+        result = await this.host.markResolved(batch);
+      } catch {
+        result = undefined;
+      }
+      const answer = readMarkResult(result);
+      if ('resolved' in answer) {
+        counts.resolved += answer.resolved;
+        counts.failed += answer.failed;
+        counts.refused += answer.refused;
+        continue;
+      }
+      if (start === 0) return answer;
+      counts.failed += repoRels.length - start;
+      break;
+    }
+    return counts;
+  }
+
+  private async exclusive(run: () => Promise<ResolveOutcome>): Promise<ResolveOutcome> {
+    if (this.resolving) return { error: 'busy' };
+    this.resolving = true;
+    try {
+      return await run();
+    } catch {
+      return { error: 'failed' };
+    } finally {
+      this.resolving = false;
+    }
+  }
+
+  private notify(): void {
+    try {
+      this.onChange();
+    } catch {
+      // A listener must not break the state update.
+    }
+  }
+}
+
+function toItem(entry: GitEntry, plainRel: string): GitItem {
+  switch (entry.kind) {
+    case 'changed':
+      return entry.head === undefined
+        ? { group: 'changes', plainRel, repoRel: entry.path, change: entry.change }
+        : { group: 'changes', plainRel, repoRel: entry.path, change: entry.change, head: entry.head };
+    case 'untracked':
+      return { group: 'untracked', plainRel, repoRel: entry.path };
+    case 'unmerged': {
+      const item: GitItem = { group: 'conflicts', plainRel, repoRel: entry.path, code: entry.code };
+      if (entry.base !== undefined) item.base = entry.base;
+      if (entry.ours !== undefined) item.ours = entry.ours;
+      if (entry.theirs !== undefined) item.theirs = entry.theirs;
+      const side = WORKTREE_SIDE[entry.code];
+      if (side !== undefined) item.worktreeSide = side;
+      item.actions = ACTIONS[entry.code];
+      return item;
+    }
+  }
+}
+
+/** The host's `MarkResolvedResult` as counts or one of the model's errors. */
+function readMarkResult(result: unknown): Counts | { error: 'no-session' | 'busy' | 'failed' } {
+  if (!isRecord(result)) return { error: 'failed' };
+  const ok = own(result, 'ok');
+  if (ok === true) {
+    const resolved = own(result, 'resolved');
+    const failed = own(result, 'failed');
+    const refused = own(result, 'refused');
+    if (isCount(resolved) && isCount(failed) && isCount(refused)) return { resolved, failed, refused, unsettled: 0 };
+    return { error: 'failed' };
+  }
+  const reason = own(result, 'reason');
+  return { error: reason === 'no-session' || reason === 'busy' ? reason : 'failed' };
+}
+
+/** `WS.gitSummary` without a session. */
+export function emptyGitSummary(): GitSummary {
+  return { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, unreadable: 0, quickDiffServed: 0 };
+}

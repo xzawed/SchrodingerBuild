@@ -266,6 +266,26 @@ test('undecryptable and forbidden names are counted, not listed', () => {
   expect(model.summary()).toMatchObject({ conflicts: 0, changes: 1, untracked: 0, unreadable: 5 });
 });
 
+test('a name from the last state is not decrypted again', () => {
+  const { model, engine } = setup();
+  model.apply(state(1, [changed('a.txt', 'modified', oid(1)), { kind: 'untracked', path: 'not-a-name' }]));
+  expect(engine.decryptRepoPath).toHaveBeenCalledTimes(2);
+  model.apply(state(2, [changed('a.txt', 'modified', oid(2)), { kind: 'untracked', path: 'not-a-name' }, untracked('b.txt')]));
+  expect(engine.decryptRepoPath.mock.calls.map((call) => call[0])).toEqual([enc('a.txt'), 'not-a-name', enc('b.txt')]);
+  expect(model.items().map((item) => item.plainRel)).toEqual(['a.txt', 'b.txt']);
+  expect(model.status().unreadable).toBe(1);
+
+  // A name left out of a state is decrypted afresh when it comes back; a throw is tried again.
+  engine.decryptRepoPath.mockImplementationOnce(() => {
+    throw new Error('EIO');
+  });
+  model.apply(state(3, [untracked('c.txt')]));
+  expect(model.status().unreadable).toBe(1);
+  model.apply(state(4, [changed('a.txt', 'modified', oid(2)), untracked('c.txt')]));
+  expect(engine.decryptRepoPath.mock.calls.slice(3).map((call) => call[0])).toEqual([enc('c.txt'), enc('a.txt'), enc('c.txt')]);
+  expect(model.items().map((item) => item.plainRel)).toEqual(['a.txt', 'c.txt']);
+});
+
 test('an older or malformed state is ignored', () => {
   const { model, onChange } = setup();
   expect(model.apply(state(5, [changed('a.txt', 'modified', oid(1))]))).toBe(true);
@@ -598,15 +618,17 @@ function uuSetup(base: string, ours: string, theirs: string, conflictStyle: Conf
 }
 
 test('mergeWithMarkers writes the merged text through the engine with the worktree-side cipher', async () => {
-  const { model, engine, host } = uuSetup('a\nb\nc\n', 'a\nB\nc\n', 'a\nb\nC\n');
+  // Changes that do not touch merge without markers.
+  const sides = { base: 'a\nb\nc\nd\ne\n', ours: 'a\nB\nc\nd\ne\n', theirs: 'a\nb\nc\nd\nE\n' };
+  const { model, engine, host } = uuSetup(sides.base, sides.ours, sides.theirs);
   expect(await model.mergeWithMarkers('src/m.txt')).toBe('written');
   expect(host.readObjects).toHaveBeenCalledTimes(1);
   expect([...host.readObjects.mock.calls[0][0]].sort()).toEqual([oid(1), oid(2), oid(3)]);
   expect(engine.readGitObject.mock.calls.map((call) => call[1])).toEqual(['src/m.txt', 'src/m.txt', 'src/m.txt']);
   const expected = merge3({
-    base: Buffer.from('a\nb\nc\n'),
-    ours: Buffer.from('a\nB\nc\n'),
-    theirs: Buffer.from('a\nb\nC\n'),
+    base: Buffer.from(sides.base),
+    ours: Buffer.from(sides.ours),
+    theirs: Buffer.from(sides.theirs),
     style: 'merge',
   });
   expect(expected.kind).toBe('merged');
@@ -614,9 +636,9 @@ test('mergeWithMarkers writes the merged text through the engine with the worktr
   const written = engine.writeMergeResult.mock.calls[0][0];
   expect(written.plainRel).toBe('src/m.txt');
   expect(written.repoRel).toBe(enc('src/m.txt'));
-  expect(written.baseCipher.equals(cipher('a\nB\nc\n'))).toBe(true);
+  expect(written.baseCipher.equals(cipher(sides.ours))).toBe(true);
   expect(written.text.equals((expected as { text: Buffer }).text)).toBe(true);
-  expect(written.text.toString()).toBe('a\nB\nC\n');
+  expect(written.text.toString()).toBe('a\nB\nc\nd\nE\n');
 
   // An overlapping change gets two-section markers in merge style.
   const clash = uuSetup('a\nb\nc\n', 'a\nX\nc\n', 'a\nY\nc\n');
