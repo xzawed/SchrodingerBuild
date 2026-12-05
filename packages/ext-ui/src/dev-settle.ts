@@ -12,7 +12,8 @@ export interface SettleOptions {
 
 /**
  * For reads of the global state right after a window-switching step. After a write the editor can echo an earlier
- * write back, and for up to about 220 ms the state reads as it was before (state-batch.ts). A single read right after
+ * write back, and the state reads as it was before: from within about 110 ms of the write until about 220 ms after it
+ * usually, past 700 ms in one run on VS Code 1.144.0 (race probe, state-batch.ts). A single read right after
  * `sbuild.stopEditing` returned judged a session that ended normally as not stopped (M4 e2e, VS Code 1.149.0, queue
  * 07). The harness also writes its progress after such a step; written in that time, the old state would be stored.
  */
