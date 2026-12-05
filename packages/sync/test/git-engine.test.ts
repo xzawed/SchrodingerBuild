@@ -242,6 +242,20 @@ test('writeMergeResult catches up with a repo change when the workspace is clean
   expect(issues).toEqual([]);
 });
 
+test('writeMergeResult refuses when the repo file it would catch up with does not decrypt', async () => {
+  const { pair, keys, repoRel, repoAbs, wsAbs, engine, issues } = await synced();
+  // Ciphertext bound to another path, written under this name as git would.
+  await fsp.writeFile(repoAbs, encryptAs('b.txt', 'theirs\n', activeDek(keys)));
+  const baseCipher = await fsp.readFile(repoAbs);
+
+  expect(await engine.writeMergeResult({ plainRel: 'a.txt', repoRel, baseCipher, text: MERGED })).toBe('stale');
+
+  expect(await readText(wsAbs)).toBe('base\n');
+  expect(await fsp.readFile(repoAbs)).toEqual(baseCipher);
+  expect(await conflictCopies(pair.ws)).toEqual([]);
+  expect(issues).toEqual([{ code: 'TAMPERED', repoRel }]);
+});
+
 test('writeMergeResult refuses when the workspace changed since the last sync', async () => {
   const { pair, keys, repoRel, repoAbs, wsAbs, engine } = await synced();
   await fsp.writeFile(wsAbs, 'mine\n');

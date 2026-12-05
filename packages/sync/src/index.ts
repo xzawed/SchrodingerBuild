@@ -50,8 +50,11 @@ export {
   importTree,
 } from './import.js';
 export {
+  type GitObjectRead,
   LongJobInterruptedError,
+  type MergeWriteOutcome,
   type RepoRekeyResult,
+  type SettleOutcome,
   SyncEngine,
   type SyncEngineOptions,
   type SyncIssue,

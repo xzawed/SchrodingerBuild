@@ -66,6 +66,10 @@ export type EngineLike = Pick<
   | 'rekeyRepo'
   | 'importFrom'
   | 'interruptLong'
+  | 'readGitObject'
+  | 'decryptRepoPath'
+  | 'writeMergeResult'
+  | 'settlePath'
 >;
 
 /** One deadline for the whole drain at stop: the final full rescan plus waiting for idle. Inside the UI's 8 s WS.stop limit. */

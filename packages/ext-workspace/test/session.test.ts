@@ -19,13 +19,16 @@ import {
 import {
   DEFAULT_VAULT_EXCLUDES,
   DraftStore,
+  type GitObjectRead,
   ImportTargetNotEmptyError,
   ImportTooLargeError,
   type ImportLimits,
   type ImportResult,
   KeyRing,
   LongJobInterruptedError,
+  type MergeWriteOutcome,
   type RepoRekeyResult,
+  type SettleOutcome,
   SyncEngine,
   type SyncEngineOptions,
   type VaultConfig,
@@ -134,6 +137,22 @@ function fakeEngine(log: string[] = [], name = 'e') {
     runExclusive: exclusiveMock(() => log.push(`exclusive:${name}`)),
     isIgnoredPath: vi.fn(async (_rel: string) => false),
     vaultSkipped: vi.fn(() => 0),
+    ...fakeGitMethods(),
+  };
+}
+
+/** The engine's git methods, refusing everything; the session does not call them. */
+function fakeGitMethods() {
+  return {
+    readGitObject: vi.fn((_data: Buffer, _plainRel: string): GitObjectRead => ({ kind: 'stopped' })),
+    decryptRepoPath: vi.fn((_repoRel: string): string | undefined => undefined),
+    writeMergeResult: vi.fn(
+      async (_p: { plainRel: string; repoRel: string; baseCipher: Buffer; text: Buffer }): Promise<MergeWriteOutcome> =>
+        'unsupported',
+    ),
+    settlePath: vi.fn(
+      async (_p: { plainRel: string; repoRel: string; deleteWorkspace?: boolean }): Promise<SettleOutcome> => 'unsettled',
+    ),
   };
 }
 
@@ -488,6 +507,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
     runExclusive: exclusiveMock(),
     isIgnoredPath: vi.fn(async () => false),
     vaultSkipped: vi.fn(() => 0),
+    ...fakeGitMethods(),
   };
   const watcher = { dispose: vi.fn() };
   const ctl = new WorkspaceController({
@@ -603,6 +623,7 @@ test('controller locks after the ping deadline: keys zeroed, warning shown, aliv
         runExclusive: <T>(fn: () => Promise<T>) => fn(),
         isIgnoredPath: async () => false,
         vaultSkipped: () => 0,
+        ...fakeGitMethods(),
       };
     },
     watchWorkspace: () => ({ dispose: () => {} }),
