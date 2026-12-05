@@ -156,43 +156,50 @@ async function twoBehind(): Promise<{ origin: string; clone: string }> {
   return repos;
 }
 
+/** `commitsBehindUpstream` run from a folder outside every clone that does not exist yet (it is created). */
+async function behind(root: string, env?: NodeJS.ProcessEnv): Promise<number | undefined> {
+  const dir = await mkdtemp(join(tmpdir(), 'sbuild-ui-run-'));
+  temps.push(dir);
+  return commitsBehindUpstream(root, { cwd: join(dir, 'git-empty-hooks'), env });
+}
+
 test('commitsBehindUpstream counts commits fetched but not merged, without the network', async () => {
   const { origin, clone } = await originAndClone();
-  expect(await commitsBehindUpstream(clone)).toBe(0);
+  expect(await behind(clone)).toBe(0);
 
   await writeFile(join(origin, 'b.txt'), 'b');
   commit(origin, 'b');
   await writeFile(join(origin, 'c.txt'), 'c');
   commit(origin, 'c');
-  expect(await commitsBehindUpstream(clone)).toBe(0);
+  expect(await behind(clone)).toBe(0);
   execFileSync('git', ['-C', clone, 'fetch', '-q']);
-  expect(await commitsBehindUpstream(clone)).toBe(2);
+  expect(await behind(clone)).toBe(2);
 
   // Local commits the upstream lacks do not count.
   await writeFile(join(clone, 'd.txt'), 'd');
   commit(clone, 'd');
-  expect(await commitsBehindUpstream(clone)).toBe(2);
+  expect(await behind(clone)).toBe(2);
 
-  expect(await commitsBehindUpstream(origin)).toBeUndefined();
-  expect(await commitsBehindUpstream(join(clone, 'missing'))).toBeUndefined();
+  expect(await behind(origin)).toBeUndefined();
+  expect(await behind(join(clone, 'missing'))).toBeUndefined();
 }, GIT_TIMEOUT_MS);
 
 test('commitsBehindUpstream is undefined for a deleted upstream, no upstream and a detached HEAD', async () => {
   const { clone } = await twoBehind();
-  expect(await commitsBehindUpstream(clone)).toBe(2);
+  expect(await behind(clone)).toBe(2);
 
   const upstream = execFileSync('git', ['-C', clone, 'rev-parse', '--symbolic-full-name', '@{upstream}'], { encoding: 'utf8' }).trim();
   expect(upstream).toMatch(/^refs\/remotes\/origin\//);
   execFileSync('git', ['-C', clone, 'update-ref', '-d', upstream]);
-  expect(await commitsBehindUpstream(clone)).toBeUndefined();
+  expect(await behind(clone)).toBeUndefined();
 
   execFileSync('git', ['-C', clone, 'fetch', '-q']);
-  expect(await commitsBehindUpstream(clone)).toBe(2);
+  expect(await behind(clone)).toBe(2);
   execFileSync('git', ['-C', clone, 'branch', '--unset-upstream']);
-  expect(await commitsBehindUpstream(clone)).toBeUndefined();
+  expect(await behind(clone)).toBeUndefined();
 
   execFileSync('git', ['-C', clone, 'checkout', '-q', '--detach']);
-  expect(await commitsBehindUpstream(clone)).toBeUndefined();
+  expect(await behind(clone)).toBeUndefined();
 }, GIT_TIMEOUT_MS);
 
 test('commitsBehindUpstream reads no work tree: a planted .gitattributes filter does not run', async () => {
@@ -224,12 +231,24 @@ test('commitsBehindUpstream reads no work tree: a planted .gitattributes filter 
   const old = new Date(2001, 0, 1);
   await utimes(join(clone, 'a.txt'), old, old);
 
-  expect(await commitsBehindUpstream(clone)).toBe(2);
+  expect(await behind(clone)).toBe(2);
   expect(await readdir(marks)).toEqual(['mark.cjs']);
 
   // Positive control: an unguarded status of the same clone runs the filter.
   execFileSync('git', ['-C', clone, 'status', '--porcelain=v1', '--untracked-files=no']);
   expect((await readdir(marks)).sort()).toEqual(['mark.cjs', 'marker-filter']);
+}, GIT_TIMEOUT_MS);
+
+test('commitsBehindUpstream ignores a relative GIT_DIR in the environment, which would resolve inside the clone', async () => {
+  const { origin, clone } = await twoBehind();
+  // Planted in the work tree, as code in the container could: a repository that is up to date with the origin.
+  execFileSync('git', ['clone', '-q', origin, join(clone, 'forged')]);
+  const env = { ...process.env, GIT_DIR: 'forged/.git' };
+
+  expect(await behind(clone, env)).toBe(2);
+  // Positive control: git with that environment as given counts the planted repository instead.
+  const forged = execFileSync('git', ['-C', clone, 'rev-list', '--count', 'HEAD..@{upstream}', '--'], { encoding: 'utf8', env });
+  expect(forged.trim()).toBe('0');
 }, GIT_TIMEOUT_MS);
 
 test('cloneIsEmpty: nothing but .git', async () => {
