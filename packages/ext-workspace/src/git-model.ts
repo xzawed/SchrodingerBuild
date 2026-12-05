@@ -60,7 +60,7 @@ export type ObjectView =
   | { kind: 'gone' }
   | { kind: 'failed' };
 
-/** `unsaved` comes from Task 7 (an open editor holds unsaved text); the model never returns it. */
+/** `unsaved`: an open editor holds unsaved text for the file (Task 7's check, or `mergeWithMarkers`'s `canWrite`). */
 export type MergeAction =
   | 'written'
   | 'stale'
@@ -346,8 +346,11 @@ export class GitModel {
   /**
    * Merges the conflict's stages with markers and has the engine write the result, but only while the repo file is
    * still the worktree-side stage's ciphertext and the workspace file is what the engine last synced.
+   *
+   * `canWrite` is asked once, after every host read and decryption and right before the write with no await between:
+   * false means the editor now holds unsaved text for the file (`unsaved`, nothing written); a throw reads as `failed`.
    */
-  async mergeWithMarkers(plainRel: string): Promise<MergeAction> {
+  async mergeWithMarkers(plainRel: string, canWrite?: () => boolean): Promise<MergeAction> {
     const item = this.byPlain.get(plainRel);
     if (item === undefined || item.actions !== 'merge' || item.ours === undefined || item.theirs === undefined) {
       return 'not-applicable';
@@ -375,6 +378,7 @@ export class GitModel {
       if (merged.kind !== 'merged') return merged.kind;
       const worktree = fetched.get(worktreeId);
       if (worktree?.kind !== 'data' || generation !== this.generation) return 'failed';
+      if (canWrite !== undefined && !canWrite()) return 'unsaved';
       const outcome = await this.engine.writeMergeResult({
         plainRel,
         repoRel: item.repoRel,

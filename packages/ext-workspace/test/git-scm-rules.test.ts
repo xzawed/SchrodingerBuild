@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import type { GitUnavailableReason, UnmergedCode } from '@sbuild/ext-protocol';
 import type { GitItem, MergeAction, ObjectView, ResolveOutcome } from '../src/git-model.js';
 import {
@@ -11,9 +11,12 @@ import {
   GIT_SCHEME,
   GitDocTable,
   MARK_BUTTON,
+  MULTIPLE_NOTICE,
   REOPEN_TEXT,
+  type ResolveFlow,
   StatusNotices,
   commandTarget,
+  runResolve,
   contextValueOf,
   deletePrompt,
   docParts,
@@ -126,6 +129,41 @@ test('GitDocTable answers only for URIs it made and re-fires only views that may
   expect(docs.stale(['k-text'], m1, names)).toEqual(['k-text']);
 });
 
+test('GitDocTable.changed refreshes every open document and starts over when the model changes or goes', () => {
+  const docs = new GitDocTable<object>(1);
+  const m1 = {};
+  const names = () => true;
+  expect(docs.changed([], m1, names)).toEqual([]);
+  docs.remember('a', { oid: oid(1), plainRel: 'a.txt' });
+  docs.noteServed('a', m1, true);
+  // 'b' pushes 'a' out of the table while its tab still shows a's plaintext.
+  docs.remember('b', { oid: oid(2), plainRel: 'b.txt' });
+  docs.noteServed('b', m1, true);
+  expect(docs.target('a')).toBeUndefined();
+  // Same model: stable views stay, and an unknown URI has nothing new to show.
+  expect(docs.changed(['a', 'b'], m1, names)).toEqual([]);
+  // Session over: every open sbuild-git document is asked again, known or not, and the table is emptied.
+  expect(docs.changed(['a', 'b', 'restored-tab'], undefined, names)).toEqual(['a', 'b', 'restored-tab']);
+  expect(docs.target('b')).toBeUndefined();
+  // Nothing new under no model; a new session's model asks every open document again.
+  expect(docs.changed(['a'], undefined, names)).toEqual([]);
+  docs.remember('c', { oid: oid(3), plainRel: 'c.txt' });
+  const m2 = {};
+  expect(docs.changed(['a', 'c'], m2, names)).toEqual(['a', 'c']);
+  expect(docs.target('c')).toBeUndefined();
+});
+
+test('GitDocTable.remember says when a URI is new, so a still-open tab can be asked to read it again', () => {
+  const docs = new GitDocTable<object>();
+  const m1 = {};
+  docs.changed([], m1, () => true);
+  expect(docs.remember('a', { oid: oid(1), plainRel: 'a.txt' })).toBe(true);
+  expect(docs.remember('a', { oid: oid(1), plainRel: 'a.txt' })).toBe(false);
+  // After the session ends the same URI, opened again from the list, is new again.
+  docs.changed(['a'], undefined, () => true);
+  expect(docs.remember('a', { oid: oid(1), plainRel: 'a.txt' })).toBe(true);
+});
+
 test('GitDocTable drops the oldest URIs past its limit', () => {
   const docs = new GitDocTable<object>(2);
   docs.remember('a', { plainRel: 'a' });
@@ -223,15 +261,23 @@ test('originalOf is HEAD for a modified change and ours for a conflict that has 
 
 test('commandTarget reads a resource state or a /workspace file URI, and { confirmed: true } second', () => {
   const uri = { scheme: 'file', path: '/workspace/dir/a#b?c%d.txt' };
-  expect(commandTarget([uri])).toEqual({ plainRel: 'dir/a#b?c%d.txt', confirmed: false });
-  expect(commandTarget([{ resourceUri: uri }])).toEqual({ plainRel: 'dir/a#b?c%d.txt', confirmed: false });
-  expect(commandTarget([uri, { confirmed: true }])).toEqual({ plainRel: 'dir/a#b?c%d.txt', confirmed: true });
-  // Multi-select passes more resource states; they are not a confirmation.
-  expect(commandTarget([{ resourceUri: uri }, { resourceUri: uri, confirmed: true }])).toEqual({
+  const other = { scheme: 'file', path: '/workspace/other.txt' };
+  expect(commandTarget([uri])).toEqual({ plainRel: 'dir/a#b?c%d.txt', confirmed: false, multiple: false });
+  expect(commandTarget([{ resourceUri: uri }])).toEqual({ plainRel: 'dir/a#b?c%d.txt', confirmed: false, multiple: false });
+  expect(commandTarget([uri, { confirmed: true }])).toEqual({ plainRel: 'dir/a#b?c%d.txt', confirmed: true, multiple: false });
+  // Multi-select passes every selected resource state: the first is used, the rest are no confirmation but are noted.
+  expect(commandTarget([{ resourceUri: uri }, { resourceUri: other, confirmed: true }])).toEqual({
     plainRel: 'dir/a#b?c%d.txt',
     confirmed: false,
+    multiple: true,
+  });
+  expect(commandTarget([{ resourceUri: uri }, { confirmed: true }, { resourceUri: other }])).toEqual({
+    plainRel: 'dir/a#b?c%d.txt',
+    confirmed: true,
+    multiple: true,
   });
   expect(commandTarget([uri, { confirmed: 'yes' }])?.confirmed).toBe(false);
+  expect(MULTIPLE_NOTICE).toBe('SchrodingerBuild: 여러 항목을 골랐습니다. 첫 항목만 처리했습니다.');
 
   expect(commandTarget([])).toBeUndefined();
   expect(commandTarget([undefined])).toBeUndefined();
@@ -284,6 +330,136 @@ test('resolveNotices reports unsettled and refused counts, and one line for an e
   for (const error of ['no-session', 'busy', 'failed'] as const) {
     expect(resolveNotices({ error })).toEqual(['SchrodingerBuild: 해결됨으로 표시하지 못했습니다. 잠시 뒤 다시 하세요.']);
   }
+});
+
+// ---- resolve flow ----------------------------------------------------------------------------
+
+const RESOLVED: ResolveOutcome = { resolved: 1, failed: 0, refused: 0, unsettled: 0 };
+const UNSAVED_LINE = 'SchrodingerBuild: p.txt에 저장하지 않은 내용이 있습니다. 저장한 뒤 다시 하세요.';
+
+/** A flow whose editor is dirty while `dirty` says so; every step is recorded in `calls`. */
+function fakeFlow(
+  opts: {
+    dirty?: () => boolean;
+    save?: () => Promise<boolean>;
+    confirm?: () => Promise<boolean>;
+    live?: () => boolean;
+    outcome?: ResolveOutcome;
+  } = {},
+) {
+  const calls: string[] = [];
+  const lines: string[] = [];
+  const run = vi.fn(async () => {
+    calls.push('run');
+    return opts.outcome ?? RESOLVED;
+  });
+  const flow: ResolveFlow = {
+    isDirty: () => opts.dirty?.() ?? false,
+    save: async () => {
+      calls.push('save');
+      return (opts.save ?? (async () => true))();
+    },
+    live: () => opts.live?.() ?? true,
+    run,
+    notify: (line) => lines.push(line),
+  };
+  if (opts.confirm !== undefined) {
+    const confirm = opts.confirm;
+    flow.confirm = async () => {
+      calls.push('confirm');
+      return confirm();
+    };
+  }
+  return { flow, run, calls, lines };
+}
+
+test('runResolve runs straight away for a clean editor and reports the outcome', async () => {
+  const clean = fakeFlow();
+  expect(await runResolve('p.txt', clean.flow)).toEqual(RESOLVED);
+  expect(clean.calls).toEqual(['run']);
+  expect(clean.lines).toEqual([]);
+
+  const partly = fakeFlow({ outcome: { resolved: 0, failed: 0, refused: 1, unsettled: 2 } });
+  await runResolve('p.txt', partly.flow);
+  expect(partly.lines).toEqual([
+    'SchrodingerBuild: 2개는 저장소에 아직 반영되지 않아 해결됨으로 표시하지 않았습니다.',
+    'SchrodingerBuild: 1개는 더 이상 충돌 항목이 아니어서 건너뛰었습니다.',
+  ]);
+  const failing = fakeFlow({ outcome: { error: 'busy' } });
+  expect(await runResolve('p.txt', failing.flow)).toEqual({ error: 'busy' });
+  expect(failing.lines).toEqual(['SchrodingerBuild: 해결됨으로 표시하지 못했습니다. 잠시 뒤 다시 하세요.']);
+});
+
+test('runResolve saves a dirty editor before the question and aborts when it cannot', async () => {
+  let dirty = true;
+  const saved = fakeFlow({
+    dirty: () => dirty,
+    save: async () => {
+      dirty = false;
+      return true;
+    },
+    confirm: async () => true,
+  });
+  expect(await runResolve('p.txt', saved.flow)).toEqual(RESOLVED);
+  // Saved first, so the marker check behind the question reads what the editor showed.
+  expect(saved.calls).toEqual(['save', 'confirm', 'run']);
+
+  for (const save of [async () => false, async () => Promise.reject(new Error('/workspace/p.txt')), async () => true]) {
+    // Refused, failed, or reported as saved while the editor stays dirty.
+    const stuck = fakeFlow({ dirty: () => true, save, confirm: async () => true });
+    expect(await runResolve('p.txt', stuck.flow)).toEqual({ error: 'failed' });
+    expect(stuck.calls).toEqual(['save']);
+    expect(stuck.run).not.toHaveBeenCalled();
+    expect(stuck.lines).toEqual([UNSAVED_LINE]);
+  }
+});
+
+test('runResolve aborts when the editor turns dirty again while the question is open', async () => {
+  let dirty = false;
+  const typed = fakeFlow({
+    dirty: () => dirty,
+    confirm: async () => {
+      dirty = true;
+      return true;
+    },
+  });
+  expect(await runResolve('p.txt', typed.flow)).toEqual({ error: 'failed' });
+  expect(typed.calls).toEqual(['confirm']);
+  expect(typed.lines).toEqual([UNSAVED_LINE]);
+
+  // Without a question ({ confirmed: true }) the check still follows the save.
+  // Dirty, saved clean, then dirty again before the run.
+  const dirtyChecks = [true, false, true];
+  const confirmed = fakeFlow({ dirty: () => dirtyChecks.shift() ?? true });
+  expect(await runResolve('p.txt', confirmed.flow)).toEqual({ error: 'failed' });
+  expect(confirmed.calls).toEqual(['save']);
+  expect(confirmed.run).not.toHaveBeenCalled();
+  expect(confirmed.lines).toEqual([UNSAVED_LINE]);
+});
+
+test('runResolve does nothing when the question is declined or the session changed', async () => {
+  for (const confirm of [async () => false, async () => Promise.reject(new Error('dialog'))]) {
+    const declined = fakeFlow({ confirm });
+    expect(await runResolve('p.txt', declined.flow)).toEqual({ resolved: 0, failed: 0, refused: 0, unsettled: 0 });
+    expect(declined.run).not.toHaveBeenCalled();
+    expect(declined.lines).toEqual([]);
+  }
+  let live = true;
+  const ended = fakeFlow({
+    live: () => live,
+    confirm: async () => {
+      live = false;
+      return true;
+    },
+  });
+  expect(await runResolve('p.txt', ended.flow)).toEqual({ error: 'failed' });
+  expect(ended.run).not.toHaveBeenCalled();
+  expect(ended.lines).toEqual([]);
+
+  const throwing = fakeFlow();
+  throwing.run.mockRejectedValueOnce(new Error('/workspace/p.txt'));
+  expect(await runResolve('p.txt', throwing.flow)).toEqual({ error: 'failed' });
+  expect(throwing.lines).toEqual(['SchrodingerBuild: 해결됨으로 표시하지 못했습니다. 잠시 뒤 다시 하세요.']);
 });
 
 test('the prompts carry the path and their buttons', () => {

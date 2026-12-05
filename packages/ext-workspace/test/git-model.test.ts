@@ -772,6 +772,43 @@ test('mergeWithMarkers passes the engine outcome through', async () => {
   expect(await model.mergeWithMarkers('src/m.txt')).toBe('failed');
 });
 
+test('mergeWithMarkers asks canWrite after the reads, right before the write, and writes nothing on no', async () => {
+  const { model, engine, host, blobs } = uuSetup('a\nb\nc\n', 'a\nX\nc\n', 'a\nY\nc\n');
+  // The editor turns dirty while the stages are read from the host: markers would land under unsaved text.
+  let dirty = false;
+  const canWrite = vi.fn(() => !dirty);
+  const gate = deferredRead(host, blobs);
+  const pending = model.mergeWithMarkers('src/m.txt', canWrite);
+  await vi.waitFor(() => expect(gate.release).toBeDefined());
+  expect(canWrite).not.toHaveBeenCalled();
+  dirty = true;
+  gate.release!();
+  expect(await pending).toBe('unsaved');
+  expect(canWrite).toHaveBeenCalledTimes(1);
+  expect(engine.writeMergeResult).not.toHaveBeenCalled();
+
+  // Still clean at the write: asked once, written.
+  dirty = false;
+  canWrite.mockClear();
+  expect(await model.mergeWithMarkers('src/m.txt', canWrite)).toBe('written');
+  expect(canWrite).toHaveBeenCalledTimes(1);
+  expect(engine.writeMergeResult).toHaveBeenCalledTimes(1);
+
+  // A guard that throws writes nothing either; its message is not passed on.
+  engine.writeMergeResult.mockClear();
+  const throwing = () => {
+    throw new Error('/workspace/src/m.txt');
+  };
+  expect(await model.mergeWithMarkers('src/m.txt', throwing)).toBe('failed');
+  expect(engine.writeMergeResult).not.toHaveBeenCalled();
+
+  // A merge that stops earlier (here the host no longer has a stage) never asks.
+  canWrite.mockClear();
+  blobs.delete(oid(3));
+  expect(await model.mergeWithMarkers('src/m.txt', canWrite)).toBe('stale');
+  expect(canWrite).not.toHaveBeenCalled();
+});
+
 test('mergeWithMarkers refuses binary, too large and too complex sides without writing', async () => {
   const cases: Array<[string, string]> = [
     ['a\0b\n', 'binary'],

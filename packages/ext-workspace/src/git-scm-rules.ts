@@ -108,17 +108,36 @@ export const MAX_DOC_TARGETS = 4096;
 export class GitDocTable<M> {
   private readonly targets = new Map<string, DocTarget>();
   private readonly served = new Map<string, { model: M | undefined; stable: boolean }>();
+  /** The model of the last `changed`. */
+  private model: M | undefined;
 
   constructor(private readonly max: number = MAX_DOC_TARGETS) {}
 
-  remember(key: string, target: DocTarget): void {
-    this.targets.delete(key);
+  /**
+   * The open keys to ask again after the model changed. When the session's model is replaced or gone, that is every
+   * open `sbuild-git` document, known or not (one pushed out of the table may still show plaintext), and the table
+   * starts over: those documents then read "reopen". Otherwise only the ones `stale` picks.
+   */
+  changed(open: Iterable<string>, model: M | undefined, names: (target: DocTarget) => boolean): string[] {
+    if (model !== this.model) {
+      this.model = model;
+      this.targets.clear();
+      this.served.clear();
+      return [...open];
+    }
+    return this.stale(open, model, names);
+  }
+
+  /** True when `key` was not in the table: a tab still open on that URI shows an old line until it is read again. */
+  remember(key: string, target: DocTarget): boolean {
+    const known = this.targets.delete(key);
     this.targets.set(key, target);
     for (const oldest of this.targets.keys()) {
       if (this.targets.size <= this.max) break;
       this.targets.delete(oldest);
       this.served.delete(oldest);
     }
+    return !known;
   }
 
   target(key: string): DocTarget | undefined {
@@ -210,18 +229,24 @@ function fileRel(uri: unknown): string | undefined {
   return rel === undefined || rel === '' ? undefined : rel;
 }
 
+const isResourceState = (v: unknown): boolean => isRecord(v) && 'resourceUri' in v;
+
 /**
  * The command's file and whether the caller confirmed: `(SourceControlResourceState | Uri, { confirmed: true }?)`.
- * A menu on several selected resources passes them all; only the first is used, and the others are no confirmation.
+ * A menu on several selected resources passes them all: only the first is used (`multiple`), and the others are no
+ * confirmation.
  */
-export function commandTarget(args: readonly unknown[]): { plainRel: string; confirmed: boolean } | undefined {
+export function commandTarget(args: readonly unknown[]): { plainRel: string; confirmed: boolean; multiple: boolean } | undefined {
   const first = args[0];
-  const plainRel = fileRel(isRecord(first) && 'resourceUri' in first ? first.resourceUri : first);
+  const plainRel = fileRel(isRecord(first) && isResourceState(first) ? first.resourceUri : first);
   if (plainRel === undefined) return undefined;
   const second = args[1];
-  const confirmed = isRecord(second) && !('resourceUri' in second) && second.confirmed === true;
-  return { plainRel, confirmed };
+  const confirmed = isRecord(second) && !isResourceState(second) && second.confirmed === true;
+  const multiple = args.slice(1).some(isResourceState);
+  return { plainRel, confirmed, multiple };
 }
+
+export const MULTIPLE_NOTICE = 'SchrodingerBuild: 여러 항목을 골랐습니다. 첫 항목만 처리했습니다.';
 
 // ---- notices ---------------------------------------------------------------------------------
 
@@ -280,6 +305,60 @@ export function markersPrompt(plainRel: string): string {
 
 export function deletePrompt(plainRel: string): string {
   return `SchrodingerBuild: ${plainRel}를 지우고 해결됨으로 표시할까요?`;
+}
+
+/** The editor steps of "mark resolved", "keep remaining" and "delete" for one conflict file. */
+export interface ResolveFlow {
+  /** Whether the file's open editor holds unsaved text. */
+  isDirty(): boolean;
+  /** Saves that editor; false or a throw when it could not. */
+  save(): PromiseLike<boolean>;
+  /** The question before acting, true for yes; absent when there is none to ask (`{ confirmed: true }`, no markers). */
+  confirm?(): PromiseLike<boolean>;
+  /** Whether the session's model is still the one the command started with. */
+  live(): boolean;
+  run(): Promise<ResolveOutcome>;
+  notify(line: string): void;
+}
+
+/**
+ * Saves a dirty editor first (so the marker check and the settled repo file see what the editor shows), asks, and
+ * checks once more that the editor is clean: text typed while the question was open is not on disk, and the file
+ * must not be marked resolved, or deleted and then written back by an auto-save, without it.
+ */
+export async function runResolve(plainRel: string, flow: ResolveFlow): Promise<ResolveOutcome> {
+  const unsaved = (): ResolveOutcome => {
+    flow.notify(mergeNotice('unsaved', plainRel)!);
+    return RESOLVE_NOT_RUN;
+  };
+  if (flow.isDirty()) {
+    let saved = false;
+    try {
+      saved = await flow.save();
+    } catch {
+      saved = false;
+    }
+    if (!saved || flow.isDirty()) return unsaved();
+  }
+  if (flow.confirm !== undefined) {
+    let yes = false;
+    try {
+      yes = await flow.confirm();
+    } catch {
+      yes = false;
+    }
+    if (!yes) return RESOLVE_CANCELLED;
+  }
+  if (flow.isDirty()) return unsaved();
+  if (!flow.live()) return RESOLVE_NOT_RUN;
+  let outcome: ResolveOutcome;
+  try {
+    outcome = await flow.run();
+  } catch {
+    outcome = RESOLVE_NOT_RUN;
+  }
+  for (const line of resolveNotices(outcome)) flow.notify(line);
+  return outcome;
 }
 
 export function openFailedNotice(plainRel: string): string {

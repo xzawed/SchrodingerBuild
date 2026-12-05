@@ -16,9 +16,9 @@ import {
   GIT_SCHEME,
   GitDocTable,
   MARK_BUTTON,
+  MULTIPLE_NOTICE,
   OPEN_TITLE,
   REOPEN_TEXT,
-  RESOLVE_CANCELLED,
   RESOLVE_NOT_RUN,
   SCM_ID,
   SCM_LABEL,
@@ -35,6 +35,7 @@ import {
   openPlan,
   originalOf,
   resolveNotices,
+  runResolve,
   sidesPlan,
   tooltipOf,
   viewText,
@@ -87,7 +88,13 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
   /** A `sbuild-git` URI for the object at `plainRel` (the empty document without `oid`), remembered for its content. */
   const docUri = (plainRel: string, oid?: string): vscode.Uri => {
     const uri = vscode.Uri.from(docParts(plainRel, oid));
-    docs.remember(uri.toString(), oid === undefined ? { plainRel } : { oid, plainRel });
+    const key = uri.toString();
+    const added = docs.remember(key, oid === undefined ? { plainRel } : { oid, plainRel });
+    // A tab still open on this URI (from an ended session, or restored after a reload) shows the "reopen" line, and
+    // the editor reuses that document instead of asking again: tell it to read the URI now that the table knows it.
+    if (added && vscode.workspace.textDocuments.some((doc) => doc.uri.scheme === GIT_SCHEME && doc.uri.toString() === key)) {
+      emitter.fire(uri);
+    }
     return uri;
   };
 
@@ -103,19 +110,21 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
     onDidChange: emitter.event,
     async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
       const key = uri.toString();
-      const target = docs.target(key);
-      if (target === undefined) return REOPEN_TEXT;
-      const oid = target.oid;
-      if (oid === undefined) return '';
       for (let attempt = 0; attempt < MAX_PROVIDE_ATTEMPTS; attempt++) {
+        // Looked up on every attempt: a replaced or ended session empties the table.
+        const target = docs.target(key);
+        if (target === undefined) return REOPEN_TEXT;
+        const oid = target.oid;
+        if (oid === undefined) return '';
         const m = model();
         if (m === undefined) {
           docs.noteServed(key, undefined, true);
           return REOPEN_TEXT;
         }
         const view = await readView(m, oid, target.plainRel);
-        // A view read for an ended or replaced session is not shown; the next model is asked instead.
-        if (model() !== m) continue;
+        // A view read for an ended or replaced session is not shown; the table and the model are asked again. (A key
+        // always names the same path and object, so only whether it is still in the table matters.)
+        if (model() !== m || docs.target(key) === undefined) continue;
         docs.noteServed(key, m, isStableView(view));
         return viewText(view);
       }
@@ -160,10 +169,28 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
     };
   };
 
-  const refresh = (): void => {
-    if (disposed) return;
+  // Each part of a refresh in its own try: a failure must neither break the model's state update nor skip the
+  // document refresh, which is what takes plaintext off the screen when a session ends.
+  const refreshDocuments = (m: GitModel | undefined): void => {
     try {
-      const m = model();
+      const open = new Map<string, vscode.Uri>();
+      for (const doc of vscode.workspace.textDocuments) if (doc.uri.scheme === GIT_SCHEME) open.set(doc.uri.toString(), doc.uri);
+      const names = (target: { oid?: string; plainRel: string }) =>
+        target.oid !== undefined && itemNames(m?.itemFor(target.plainRel), target.oid);
+      for (const key of docs.changed(open.keys(), m, names)) {
+        try {
+          emitter.fire(open.get(key)!);
+        } catch {
+          // The next document still gets its refresh.
+        }
+      }
+    } catch {
+      // Tried again at the next change.
+    }
+  };
+
+  const refreshGroups = (m: GitModel | undefined): void => {
+    try {
       const items = m?.items() ?? [];
       for (const { id, group } of groups) {
         const states: vscode.SourceControlResourceState[] = [];
@@ -174,15 +201,30 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
         }
         group.resourceStates = states;
       }
-      for (const line of notices.next(m, m?.status())) warn(line);
-      const open = new Map<string, vscode.Uri>();
-      for (const doc of vscode.workspace.textDocuments) if (doc.uri.scheme === GIT_SCHEME) open.set(doc.uri.toString(), doc.uri);
-      const names = (target: { oid?: string; plainRel: string }) =>
-        target.oid !== undefined && itemNames(m?.itemFor(target.plainRel), target.oid);
-      for (const key of docs.stale(open.keys(), m, names)) emitter.fire(open.get(key)!);
     } catch {
-      // A refresh must not break the model's state update; the next change tries again.
+      // Tried again at the next change.
     }
+  };
+
+  const refreshNotices = (m: GitModel | undefined): void => {
+    try {
+      for (const line of notices.next(m, m?.status())) warn(line);
+    } catch {
+      // Tried again at the next change.
+    }
+  };
+
+  const refresh = (): void => {
+    if (disposed) return;
+    let m: GitModel | undefined;
+    try {
+      m = model();
+    } catch {
+      m = undefined;
+    }
+    refreshDocuments(m);
+    refreshGroups(m);
+    refreshNotices(m);
   };
 
   // ---- commands ------------------------------------------------------------------------------
@@ -214,8 +256,36 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
     return outcome;
   };
 
-  const open = async (args: unknown[]): Promise<boolean> => {
+  /** The command's file. A menu on several selected resources acts on the first, and says so. */
+  const targetOf = (args: unknown[]) => {
     const target = commandTarget(args);
+    if (target?.multiple) warn(MULTIPLE_NOTICE);
+    return target;
+  };
+
+  const isDirty = (plainRel: string): boolean => openDocument(plainRel)?.isDirty ?? false;
+
+  /** A conflict's resolve behind `runResolve`: save, the question, a clean editor again, then `run`. */
+  const resolveConflict = (
+    m: GitModel,
+    plainRel: string,
+    confirm: (() => Promise<boolean>) | undefined,
+    run: () => Promise<ResolveOutcome>,
+  ): Promise<ResolveOutcome> =>
+    runResolve(plainRel, {
+      isDirty: () => isDirty(plainRel),
+      save: async () => {
+        const doc = openDocument(plainRel);
+        return doc === undefined ? true : doc.save();
+      },
+      confirm,
+      live: () => model() === m,
+      run,
+      notify: warn,
+    });
+
+  const open = async (args: unknown[]): Promise<boolean> => {
+    const target = targetOf(args);
     const m = model();
     const item = target === undefined ? undefined : m?.itemFor(target.plainRel);
     if (item === undefined) return false;
@@ -227,7 +297,7 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
   };
 
   const compareSides = async (args: unknown[]): Promise<boolean> => {
-    const target = commandTarget(args);
+    const target = targetOf(args);
     const m = model();
     const item = target === undefined ? undefined : m?.itemFor(target.plainRel);
     const plan = sidesPlan(item);
@@ -236,18 +306,20 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
   };
 
   const merge = async (args: unknown[]): Promise<MergeAction> => {
-    const target = commandTarget(args);
+    const target = targetOf(args);
     const m = model();
     if (target === undefined || m === undefined) return 'failed';
     const { plainRel } = target;
     if (m.itemFor(plainRel)?.actions !== 'merge') return 'not-applicable';
     let action: MergeAction;
-    if (openDocument(plainRel)?.isDirty) {
+    if (isDirty(plainRel)) {
       // The markers would land under unsaved text, and the next save would overwrite them.
       action = 'unsaved';
     } else {
       try {
-        action = await m.mergeWithMarkers(plainRel);
+        // Asked again by the model right before the write: the host reads can take seconds, and typing meanwhile
+        // leaves the disk (and so the engine's check) unchanged.
+        action = await m.mergeWithMarkers(plainRel, () => !isDirty(plainRel));
       } catch {
         action = 'failed';
       }
@@ -258,51 +330,41 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
     return action;
   };
 
+  // A path that is not a listed conflict goes to the model as it is: it counts it as refused, with nothing saved or asked.
+
   const markResolved = async (args: unknown[]): Promise<ResolveOutcome> => {
-    const target = commandTarget(args);
+    const target = targetOf(args);
     const m = model();
     if (target === undefined || m === undefined) return RESOLVE_NOT_RUN;
     const { plainRel, confirmed } = target;
-    if (m.itemFor(plainRel)?.group === 'conflicts') {
-      // Saved first, so the marker check and the resolve both see what the editor shows.
-      const doc = openDocument(plainRel);
-      if (doc?.isDirty) {
-        let saved = false;
-        try {
-          saved = await doc.save();
-        } catch {
-          saved = false;
-        }
-        if (!saved || doc.isDirty) {
-          warn(mergeNotice('unsaved', plainRel)!);
-          return RESOLVE_NOT_RUN;
-        }
-      }
-      if (!confirmed && (await m.hasMarkers(plainRel)) && (await ask(markersPrompt(plainRel), MARK_BUTTON)) !== MARK_BUTTON) {
-        return RESOLVE_CANCELLED;
-      }
-      if (model() !== m) return RESOLVE_NOT_RUN;
-    }
-    return finishResolve(await m.resolve([plainRel]));
+    const run = () => m.resolve([plainRel]);
+    if (m.itemFor(plainRel)?.group !== 'conflicts') return finishResolve(await run());
+    const confirm = confirmed
+      ? undefined
+      : async () => !(await m.hasMarkers(plainRel)) || (await ask(markersPrompt(plainRel), MARK_BUTTON)) === MARK_BUTTON;
+    return resolveConflict(m, plainRel, confirm, run);
   };
 
   const keepRemaining = async (args: unknown[]): Promise<ResolveOutcome> => {
-    const target = commandTarget(args);
+    const target = targetOf(args);
     const m = model();
     if (target === undefined || m === undefined) return RESOLVE_NOT_RUN;
-    return finishResolve(await m.resolve([target.plainRel]));
+    const { plainRel } = target;
+    const run = () => m.resolve([plainRel]);
+    if (m.itemFor(plainRel)?.group !== 'conflicts') return finishResolve(await run());
+    return resolveConflict(m, plainRel, undefined, run);
   };
 
   const deleteFile = async (args: unknown[]): Promise<ResolveOutcome> => {
-    const target = commandTarget(args);
+    const target = targetOf(args);
     const m = model();
     if (target === undefined || m === undefined) return RESOLVE_NOT_RUN;
     const { plainRel, confirmed } = target;
-    if (m.itemFor(plainRel)?.group === 'conflicts') {
-      if (!confirmed && (await ask(deletePrompt(plainRel), DELETE_BUTTON)) !== DELETE_BUTTON) return RESOLVE_CANCELLED;
-      if (model() !== m) return RESOLVE_NOT_RUN;
-    }
-    return finishResolve(await m.deleteAndResolve(plainRel));
+    const run = () => m.deleteAndResolve(plainRel);
+    if (m.itemFor(plainRel)?.group !== 'conflicts') return finishResolve(await run());
+    // Saved before the question too: a dirty editor of a deleted file would write it back on the next auto-save.
+    const confirm = confirmed ? undefined : async () => (await ask(deletePrompt(plainRel), DELETE_BUTTON)) === DELETE_BUTTON;
+    return resolveConflict(m, plainRel, confirm, run);
   };
 
   /** A command that never throws: a throw reads as `fallback`, without its message. */
