@@ -79,6 +79,7 @@ pnpm test
 - 충돌 표시 쓰기는 엔진 큐를 거친다(`writeMergeResult`). 큐 밖에서 작업 공간이나 저장소에 쓰면 동기화와 엇갈려, 사용자 편집을 덮거나 충돌 사본을 만든다. 경로 정착과 "지우기"도 같은 큐의 `settlePath`로 한다.
 - 컨테이너 실행 인자는 `runArgs` 하나로만 만든다. `run-flags.json`은 `images/test-images.mjs`도 읽는다.
 - 대소문자를 가리지 않는 호스트에서는 `.git`의 다른 이름(`.GIT`, 8.3 이름 `GIT~1`)이 쓰기 가능한 `/repo`를 거쳐 호스트 `.git`에 닿는다. `.git` 마운트를 바꾸면 `dotGitAliases`의 마운트도 같이 바꾼다(`packages/ext-ui/src/container.ts`, M3-B 최종 검토에서 실측).
+- M4의 호스트 git(상태, 객체, 해결 표시)은 `host-git.ts`로만 부른다. 막음과 `--no-optional-locks`(상태)를 빼지 않는다.
 - 컨테이너 확장은 Machine 설정과 상관없이 호스트의 git 설정을 복사하고 SSH·GPG 에이전트를 넘길 수 있다(Cursor는 프로필의 첫 세션). 막는 것은 연결 직후와 10초마다의 `HOST_FORWARD_CLEANUP_SCRIPT`이고, 남으면 세션을 끝낸다. 설정만 믿고 이 정리를 빼지 않는다.
 - 파일 형식 v1, `normalizeRelPath`, 이름 암호화 규칙은 바꾸지 않는다. 바꾸면 기존 저장소를 열 수 없다. 새 형식 버전을 더하고 기존 골든 벡터 시험이 그대로 통과해야 한다. 암호는 Node 내장 `crypto`만 쓴다.
 - git 객체 복호화의 AAD도 머리말과 평문 경로다(`readGitObject`). 같은 바이트도 다른 경로로는 풀리지 않는다(`TAMPERED`). 경로 없이 푸는 길을 만들지 않는다.
