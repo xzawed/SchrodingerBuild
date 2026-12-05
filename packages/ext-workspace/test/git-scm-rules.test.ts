@@ -66,6 +66,7 @@ test('viewText gives the text or the fixed line for each view', () => {
     [{ kind: 'unreadable', reason: 'other-project' }, '(SchrodingerBuild: 읽을 수 없음 — 다른 프로젝트)'],
     [{ kind: 'unreadable', reason: 'not-encrypted' }, '(SchrodingerBuild: 읽을 수 없음 — 암호화된 파일이 아니거나 모르는 형식)'],
     [{ kind: 'unreadable', reason: 'unsupported' }, '(SchrodingerBuild: 읽을 수 없음 — 암호화된 파일이 아니거나 모르는 형식)'],
+    [{ kind: 'unreadable', reason: 'missing' }, '(SchrodingerBuild: 읽을 수 없음 — 호스트 저장소에 이 git 객체가 없음)'],
     [{ kind: 'not-compared', reason: 'binary' }, '(SchrodingerBuild: 비교하지 않음 — 텍스트가 아니거나 5 MiB를 넘음)'],
     [{ kind: 'not-compared', reason: 'too-large' }, '(SchrodingerBuild: 비교하지 않음 — 텍스트가 아니거나 5 MiB를 넘음)'],
     [{ kind: 'gone' }, '(SchrodingerBuild: git 상태가 바뀌었습니다. 목록에서 다시 여세요)'],
@@ -80,6 +81,7 @@ test('only text, not-compared and final unreadable views are stable', () => {
   expect(isStableView({ kind: 'not-compared', reason: 'binary' })).toBe(true);
   expect(isStableView({ kind: 'unreadable', reason: 'destroyed' })).toBe(true);
   expect(isStableView({ kind: 'unreadable', reason: 'path-or-damaged' })).toBe(true);
+  expect(isStableView({ kind: 'unreadable', reason: 'missing' })).toBe(true);
   // A later WS.addKeys can turn "no key" into "destroyed"; the rest can change with the next state or a retry.
   expect(isStableView({ kind: 'unreadable', reason: 'no-key' })).toBe(false);
   expect(isStableView({ kind: 'waiting-keys', version: 2 })).toBe(false);

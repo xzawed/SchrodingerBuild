@@ -580,8 +580,13 @@ test('an id the host no longer knows is gone', async () => {
   model.apply(state(1, [changed('a.txt', 'modified', oid(1))]));
   // The fake host knows no blob: it answers unknown.
   expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'gone' });
+});
+
+test('a blob the host repository does not have is unreadable, not gone', async () => {
+  const { model, host } = setup();
+  model.apply(state(1, [changed('a.txt', 'modified', oid(1))]));
   host.readObjects.mockResolvedValueOnce({ ok: true, objects: [{ id: oid(1), error: 'missing' }] });
-  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'gone' });
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'unreadable', reason: 'missing' });
 });
 
 test('a new state drops cached objects it no longer names, and clear drops all', async () => {

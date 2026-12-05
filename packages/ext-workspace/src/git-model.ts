@@ -55,7 +55,7 @@ export interface GitItem {
 export type ObjectView =
   | { kind: 'text'; text: string }
   | { kind: 'waiting-keys'; version: number }
-  | { kind: 'unreadable'; reason: 'destroyed' | 'no-key' | 'path-or-damaged' | 'other-project' | 'not-encrypted' | 'unsupported' }
+  | { kind: 'unreadable'; reason: 'destroyed' | 'no-key' | 'path-or-damaged' | 'other-project' | 'not-encrypted' | 'unsupported' | 'missing' }
   | { kind: 'not-compared'; reason: 'binary' | 'too-large' }
   | { kind: 'gone' }
   | { kind: 'failed' };
@@ -590,7 +590,10 @@ export class GitModel {
     if (!this.names(oid, plainRel)) return { kind: 'gone' };
     const object = fetched?.get(oid);
     if (object === undefined || object.kind === 'failed') return { kind: 'failed' };
-    if (object.kind === 'unknown' || object.kind === 'missing') return { kind: 'gone' };
+    // unknown: the state moved on, so the list is re-read. missing: the host repository lacks an allowed blob (partial
+    // clone, pruned object); the list still names it, so reopening cannot help.
+    if (object.kind === 'unknown') return { kind: 'gone' };
+    if (object.kind === 'missing') return { kind: 'unreadable', reason: 'missing' };
     if (object.kind === 'too-large') return { kind: 'not-compared', reason: 'too-large' };
     const read = this.decrypt(object.data, plainRel);
     if (read === undefined) return { kind: 'failed' };
