@@ -289,7 +289,9 @@ describe('the worst shapes under the limits', () => {
       return { base: join(base), ours: join(ours), theirs: join(theirs) };
     },
     'two lines alternating for 50,000 lines': () => {
-      const base = Array.from({ length: MAX_MERGE_LINES - 200 }, (_, i) => (i % 2 ? 'b\n' : 'a\n'));
+      const base: string[] = Array.from({ length: MAX_MERGE_LINES - 200 }, (_, i) =>
+        i % 2 ? 'b\n' : 'a\n',
+      );
       const ours = base.filter((_, i) => i % 500 !== 7);
       const theirs = [...base];
       for (let k = 99; k >= 0; k--) theirs.splice(k * 500 + 250, 0, 'c\n');
