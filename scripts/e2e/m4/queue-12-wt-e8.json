@@ -1,0 +1,275 @@
+{
+  "runId": "m4-wt-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      },
+      "switchTimeoutMs": 1800000,
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "dir with space/a#b?.txt",
+      "content": "wt main\n",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "wt/base.txt",
+      "content": "wt base\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 1,
+        "conflicts": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "dir with space/a#b?.txt",
+      "side": "head",
+      "sha256": "a50e82e08e49ff09d8e7d76d0b5ef5617a53ff57a375fea41d27c52c1477cb38",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "openFile",
+      "path": "dir with space/a#b?.txt",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "quickDiffServed": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m4 e8 base"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "switch",
+        "-c",
+        "m4-side"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "wt/base.txt",
+      "content": "wt side\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-a",
+        "-m",
+        "m4 e8 side"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "switch",
+        "wt"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "wt/base.txt",
+        "sha256": "c51ce767833e2b80397dd54d9e9dd5753a697f26967c1daeb3323a885e2edace"
+      },
+      "timeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "wt/base.txt",
+      "content": "wt main\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-a",
+        "-m",
+        "m4 e8 main"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "merge",
+        "m4-side"
+      ],
+      "expectExit": 1,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 1,
+        "changes": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "wt/base.txt",
+        "sha256": "26fc56944225e4d97bcc262169fdda1ab1ba878734afab35ad8112cdc50d10e6"
+      },
+      "timeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "wt/base.txt",
+      "side": "ours",
+      "sha256": "26fc56944225e4d97bcc262169fdda1ab1ba878734afab35ad8112cdc50d10e6",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "wt/base.txt",
+      "side": "theirs",
+      "sha256": "3efd70d0b0190844cc0d0a7f36d65d84d94093c9c8593ac8b144d3c6ca34516e",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "merge",
+        "--abort"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}

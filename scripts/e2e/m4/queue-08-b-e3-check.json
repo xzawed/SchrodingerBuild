@@ -1,0 +1,72 @@
+{
+  "runId": "m4-b-check-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "account": "dev2",
+      "answers": {
+        "devImage": "python"
+      },
+      "switchTimeoutMs": 1800000,
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "pull",
+        "--no-rebase"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "src/main.txt",
+        "sha256": "62c991b35b14f967b8bc3e55d3ea1142774353273d7415997f4e69362facf836"
+      },
+      "timeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}

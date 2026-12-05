@@ -7,7 +7,7 @@
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFile, lstat, open, readFile, readdir } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, open, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { HEADER_LENGTH, TAG_LENGTH, encryptPath, isEncrypted, parseHeader, zeroize } from '@sbuild/crypto';
@@ -15,6 +15,7 @@ import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
 import { WS, WS_EXTENSION_ID, type PingResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs } from './container.js';
+import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { untitledDrafts } from './end-session.js';
 import { formatLogLine } from './dev-log.js';
 import {
@@ -38,13 +39,27 @@ import {
   DEV_PREFIX,
   DONE_KEY,
   PENDING_KEY,
+  PLANT_ATTRIBUTES,
+  PLANT_SIGNATURE,
   PROGRESS_KEY,
   QueueError,
   TERMINAL_CANARY_FILE,
   boundPortCount,
   buttonLabel,
   channelCanary,
+  countConflictMarkers,
   fixtureFiles,
+  gitActionResult,
+  gitBlobId,
+  cloneHooksFolder,
+  harnessGitEnv,
+  insideFolder,
+  markerCheckResult,
+  m4DerivedCanary,
+  parseCachedRaw,
+  plantCommands,
+  readGitSummary,
+  summaryMatches,
   forwardedPort,
   parseDfSize,
   countHostFiles,
@@ -74,7 +89,10 @@ import {
   type DevCommandId,
   type DevEndReason,
   type FixtureLang,
+  type GitSummaryCounts,
+  type GitSummaryExpect,
   type HostDataDir,
+  type M4Channel,
   type PathScanOptions,
   type Queue,
   type Step,
@@ -82,6 +100,7 @@ import {
   type WindowKind,
 } from './dev-queue.js';
 import type { UiContext } from './extension.js';
+import { openGitContext, runGit } from './host-git.js';
 import { localRoot } from './local-window.js';
 import type { EndSessionReason } from './notices.js';
 import { SECRET_INPUT_IDS, isButtonPrompt, type InputId, type MessageId, type PickFolderId, type PickId } from './prompt-ids.js';
@@ -105,6 +124,23 @@ const AUTO_FORWARD_WAIT_MS = 30_000;
 const CHANNEL_VALUES = ['canaryTerminal', 'canaryTest', 'canaryDebug'] as const;
 const CHANNEL_OF: Record<(typeof CHANNEL_VALUES)[number], CanaryChannel> = { canaryTerminal: 'terminal', canaryTest: 'test', canaryDebug: 'debug' };
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+/** M4: the workspace extension's virtual document scheme (git-scm-rules.ts `GIT_SCHEME`). */
+const GIT_SCHEME = 'sbuild-git';
+/** A `hostGit` step (a push or a pull to the local bare repository) may take this long. */
+const HOST_GIT_TIMEOUT_MS = 5 * 60_000;
+const GIT_POLL_MS = 1_000;
+/** `diff --cached --raw` of a whole clone, staged entries only. */
+const CACHED_RAW_MAX_BUFFER = 64 * 1024 * 1024;
+const MARKER_KINDS = ['fsmonitor', 'clean', 'post-index-change'] as const;
+const M4_CONTENT_CHANNELS = ['head', 'ours', 'theirs'] as const;
+
+/**
+ * Every git this harness starts gets `harnessGitEnv`: a launching shell's `GIT_DIR` and the like would otherwise send
+ * `git -C <clone>` to another repository (Grok review of PR #127). Other commands keep the process environment.
+ */
+function spawnEnv(argv: readonly string[]): { env?: NodeJS.ProcessEnv } {
+  return argv[0] === 'git' ? { env: harnessGitEnv(process.env) } : {};
+}
 
 type Result = { ok: boolean } & Record<string, unknown>;
 interface Canary {
@@ -147,7 +183,7 @@ function safeCloneFile(root: string, rel: string): string | undefined {
 /** NUL-separated `git ls-files`. stderr is discarded; a non-zero exit rejects. */
 function gitListedFiles(cwd: string): Promise<string[]> {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd });
+    const child = spawn('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd, env: harnessGitEnv(process.env) });
     const chunks: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => chunk.fill(0));
@@ -218,7 +254,7 @@ const msSince = (t0: number) => Math.round(performance.now() - t0);
 /** Runs argv with `input` on standard input; output is discarded. Null on timeout or when it could not start. */
 function exitCodeOf(argv: readonly string[], input: Buffer | undefined, timeoutMs: number): Promise<number | null> {
   return new Promise((resolve) => {
-    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], ...spawnEnv(argv) });
     const timer = setTimeout(() => {
       child.kill();
       resolve(null);
@@ -239,7 +275,7 @@ function exitCodeOf(argv: readonly string[], input: Buffer | undefined, timeoutM
 /** Standard output (up to 64 KiB) and exit code; standard error is discarded. */
 function captureOutput(argv: readonly string[], timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
   return new Promise((resolve) => {
-    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], ...spawnEnv(argv) });
     const chunks: Buffer[] = [];
     let size = 0;
     const timer = setTimeout(() => {
@@ -282,6 +318,52 @@ function lanIPv4(): string[] {
     .flatMap((list) => list ?? [])
     .filter((i) => i.family === 'IPv4' && !i.internal)
     .map((i) => i.address);
+}
+
+/** URI scheme for a log: the known ones, else `other` (a scheme is not a path, but keep the vocabulary closed). */
+function schemeLabel(uri: vscode.Uri): string {
+  return ['file', 'vscode-remote', 'sbuild-git', 'untitled', 'git'].includes(uri.scheme) ? uri.scheme : 'other';
+}
+
+function tabKind(input: unknown): string {
+  if (input instanceof vscode.TabInputTextDiff) return 'diff';
+  if (input instanceof vscode.TabInputText) return 'text';
+  if (input === undefined) return 'none';
+  return 'other';
+}
+
+/**
+ * Comparison tabs whose `side` (`head`, `ours`: left; `theirs`: right) is a `sbuild-git:` document, in every group.
+ * `key` is in memory only (it holds plaintext paths); `active` is the active tab of the active group.
+ */
+function gitDiffTabs(side: 'head' | 'ours' | 'theirs'): Array<{ key: string; side: vscode.Uri; active: boolean }> {
+  const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
+  const out: Array<{ key: string; side: vscode.Uri; active: boolean }> = [];
+  for (const group of vscode.window.tabGroups.all) {
+    for (const tab of group.tabs) {
+      const input = tab.input;
+      if (!(input instanceof vscode.TabInputTextDiff)) continue;
+      const uri = side === 'theirs' ? input.modified : input.original;
+      if (uri.scheme !== GIT_SCHEME) continue;
+      out.push({ key: `${input.original.toString()}\n${input.modified.toString()}`, side: uri, active: tab === activeTab });
+    }
+  }
+  return out;
+}
+
+/** What the tabs look like when a comparison was not found: kinds and URI schemes only. */
+function tabShapes(): Record<string, unknown> {
+  const tabs = vscode.window.tabGroups.all.flatMap((g) => g.tabs);
+  const active = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+  const diffs = tabs.map((t) => t.input).filter((i): i is vscode.TabInputTextDiff => i instanceof vscode.TabInputTextDiff);
+  return {
+    tabs: tabs.length,
+    activeTab: tabKind(active),
+    activeSchemes: active instanceof vscode.TabInputTextDiff ? [schemeLabel(active.original), schemeLabel(active.modified)] : active instanceof vscode.TabInputText ? [schemeLabel(active.uri)] : [],
+    diffTabs: diffs.length,
+    diffSchemes: diffs.map((d) => `${schemeLabel(d.original)}+${schemeLabel(d.modified)}`),
+    gitDocs: vscode.workspace.textDocuments.filter((d) => d.uri.scheme === GIT_SCHEME).length,
+  };
 }
 
 async function commandRan(id: string, ...args: unknown[]): Promise<boolean> {
@@ -382,6 +464,8 @@ class Harness {
     private readonly ctx: UiContext,
     private readonly queue: Queue,
     private readonly log: DevLog,
+    /** M4 E6: where the planted commands leave their markers (`<driver work folder>/m4-marker`). */
+    private readonly markerDir: string,
   ) {
     const remote = vscode.env.remoteName;
     this.window = remote === undefined ? 'local' : remote === ATTACHED_CONTAINER ? 'container' : 'other';
@@ -722,6 +806,24 @@ class Harness {
         return this.stateCheck();
       case 'waitFor':
         return this.waitFor(step.condition, step.timeoutMs, step.pollMs ?? 1000);
+      case 'hostGit':
+        return this.hostGit(step.args, step.expectExit ?? 0);
+      case 'gitSummary':
+        return this.gitSummary(step.expect, step.timeoutMs);
+      case 'gitOpen':
+        return this.gitOpen(step);
+      case 'gitAction':
+        return this.gitAction(step);
+      case 'acceptConflicts':
+        return this.acceptConflicts(step);
+      case 'writeCanaryLine':
+        return this.writeCanaryLine(step);
+      case 'plantHost':
+        return this.plantHost();
+      case 'unplantHost':
+        return this.unplantHost();
+      case 'markerCheck':
+        return this.markerCheck(step);
     }
   }
 
@@ -1111,6 +1213,23 @@ class Harness {
       if (back !== slash) needles.push(...textNeedles('importSource', back));
       summary.importSource = true;
     }
+    if (values.includes('m4Canary') || values.includes('m4CanaryName')) {
+      const seed = this.queue.m4Seed;
+      if (seed === undefined) {
+        wipeNeedles(needles);
+        return { error: 'NoM4Seed' };
+      }
+      if (values.includes('m4Canary')) {
+        for (const channel of M4_CONTENT_CHANNELS) needles.push(...textNeedles('m4Canary', m4DerivedCanary(seed, channel)));
+        summary.m4Canary = true;
+      }
+      if (values.includes('m4CanaryName')) {
+        const name = m4DerivedCanary(seed, 'name');
+        needles.push(...textNeedles('m4CanaryName', name));
+        names = [...(names ?? []), { category: 'm4CanaryName', text: name }];
+        summary.m4CanaryName = true;
+      }
+    }
     if (values.includes('session')) {
       const record = this.activeRecordHere();
       const token = record === undefined ? undefined : await this.ctx.tokens.get(record.projectId, record.cloneId);
@@ -1154,7 +1273,7 @@ class Harness {
         const t0 = performance.now();
         let r: TargetResult;
         if (t.kind === 'path') r = await scanPath(t.path, needles, toScanPathOptions(t.options, names));
-        else if (t.kind === 'git') r = await scanGit(t.path, needles, timeoutMs);
+        else if (t.kind === 'git') r = await scanGit(t.path, needles, timeoutMs, names);
         else if (t.kind === 'profile') r = await scanPath(join(userDataDir, ...t.dir.split('/')), needles, toScanPathOptions(t.options, names));
         else if (container === undefined && t.argv.some((a) => a.includes('{container}'))) {
           r = { bytes: 0, error: 'NoContainer', hits: zeroHits() };
@@ -1661,6 +1780,344 @@ class Harness {
     }
   }
 
+  // ---- M4 (design chapter 8) ----------------------------------------------------------------------
+
+  /** This window's host clone: the session's clone in a container window, the open folder in a local one. */
+  private cloneHere(): string | undefined {
+    if (this.window === 'container') return this.activeRecordHere()?.clonePath;
+    return this.window === 'local' ? localRoot() : undefined;
+  }
+
+  private m4Canary(channel: M4Channel): string {
+    const seed = this.queue.m4Seed;
+    if (seed === undefined) throw named('NoM4Seed');
+    return m4DerivedCanary(seed, channel);
+  }
+
+  /** A user's git in the clone, without the product's guard. Only the subcommand (a fixed list) and the exit code are logged. */
+  private async hostGit(args: readonly string[], expectExit: number): Promise<Result> {
+    const command = args[0];
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, command, error: 'NoClone' };
+    const t0 = performance.now();
+    const exitCode = await exitCodeOf(['git', '-C', clone, ...args], undefined, HOST_GIT_TIMEOUT_MS);
+    return { ok: exitCode === expectExit, command, exitCode, expectExit, elapsedMs: msSince(t0) };
+  }
+
+  private async gitSummary(expect: GitSummaryExpect, timeoutMs: number): Promise<Result> {
+    this.containerUri('.');
+    const t0 = performance.now();
+    let polls = 0;
+    let last: GitSummaryCounts | undefined;
+    for (;;) {
+      polls += 1;
+      const raw = await withTimeout(vscode.commands.executeCommand<unknown>(WS.gitSummary), WS_CALL_TIMEOUT_MS).catch(() => undefined);
+      const summary = readGitSummary(raw);
+      if (summary !== undefined) last = summary;
+      if (summary !== undefined && summaryMatches(summary, expect)) return { ok: true, matched: true, ...summary, polls, elapsedMs: msSince(t0) };
+      if (performance.now() - t0 >= timeoutMs) {
+        return { ok: false, matched: false, ...(last ?? {}), error: last === undefined ? 'NoSummary' : 'Timeout', polls, elapsedMs: msSince(t0) };
+      }
+      await sleep(GIT_POLL_MS);
+    }
+  }
+
+  /**
+   * Opens the comparison as the Source Control view does and checks its `sbuild-git:` side: the path, and the text
+   * read through this extension host. A document this host cannot get is `DocumentUnavailable`; the text and its hash
+   * are never logged.
+   */
+  private async gitOpen(step: Extract<Step, { step: 'gitOpen' }>): Promise<Result> {
+    const uri = this.containerUri(step.path);
+    const want = `/${step.path}`;
+    const side = step.side;
+    const t0 = performance.now();
+    const deadline = t0 + step.timeoutMs;
+    // A tab left open on this path by an earlier step would read as opened by this one.
+    await this.closeGitTabs(want);
+    const before = new Set(gitDiffTabs(side).map((t) => t.key));
+    let returned: unknown;
+    try {
+      returned = await withTimeout(vscode.commands.executeCommand<unknown>(side === 'head' ? 'sbuild.git.open' : 'sbuild.git.compareSides', uri), step.timeoutMs);
+    } catch {
+      return { ok: false, side, opened: false, error: performance.now() >= deadline ? 'Timeout' : 'CommandFailed', elapsedMs: msSince(t0) };
+    }
+    if (returned !== true) return { ok: false, side, opened: false, error: 'NotOpened', elapsedMs: msSince(t0) };
+    // The new comparison tab in any group: Cursor's container window had an empty active group while the diff
+    // opened in another one (measured 2026-12-06, `activeTab: none`).
+    let doc: vscode.Uri | undefined;
+    while (doc === undefined) {
+      const added = gitDiffTabs(side).filter((t) => !before.has(t.key));
+      doc = (added.find((t) => t.active) ?? added[0])?.side;
+      if (doc === undefined) {
+        if (performance.now() >= deadline) return { ok: false, side, opened: false, error: 'NoDiffTab', ...tabShapes(), elapsedMs: msSince(t0) };
+        await sleep(250);
+      }
+    }
+    const uriMatches = doc.path === want;
+    const content = await this.gitDocContent(doc, step.sha256, deadline);
+    const result: Result = { ok: false, side, opened: true, uriMatches, elapsedMs: msSince(t0) };
+    if (step.sha256 === undefined) {
+      result.contentReadable = content === 'Readable';
+      result.ok = uriMatches && content === 'Readable';
+    } else {
+      result.contentMatches = content === 'Matches';
+      result.ok = uriMatches && content === 'Matches';
+    }
+    if (content === 'Mismatch' || content === 'DocumentUnavailable') result.contentReason = content;
+    return result;
+  }
+
+  /**
+   * The text of a `sbuild-git:` document, polled until it hashes to `sha256` (the side may first show "getting the
+   * old key" and change) or the deadline. Without `sha256`, readable is enough.
+   */
+  private async gitDocContent(uri: vscode.Uri, sha256Hex: string | undefined, deadline: number): Promise<'Matches' | 'Readable' | 'Mismatch' | 'DocumentUnavailable'> {
+    let seen = false;
+    for (;;) {
+      const key = uri.toString();
+      let doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
+      // Bounded: a document no provider answers for must end as unavailable, not hold the step.
+      const left = Math.max(1_000, deadline - performance.now());
+      if (doc === undefined) doc = await withTimeout(vscode.workspace.openTextDocument(uri), left).catch(() => undefined);
+      if (doc !== undefined) {
+        seen = true;
+        if (sha256Hex === undefined) return 'Readable';
+        if (sha256(doc.getText()) === sha256Hex) return 'Matches';
+      }
+      if (performance.now() >= deadline) return seen ? 'Mismatch' : 'DocumentUnavailable';
+      await sleep(500);
+    }
+  }
+
+  /** Closes clean comparison tabs that show a `sbuild-git:` document of `path`. */
+  private async closeGitTabs(path: string): Promise<void> {
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        const input = tab.input;
+        if (!(input instanceof vscode.TabInputTextDiff) || tab.isDirty) continue;
+        if (![input.original, input.modified].some((u) => u.scheme === GIT_SCHEME && u.path === path)) continue;
+        await withTimeout(vscode.window.tabGroups.close(tab, true), 10_000).catch(() => false);
+      }
+    }
+  }
+
+  /** `sbuild.git.<action>` as confirmed; waits `timeoutMs`, not `commandRan`'s 10 s (a merge reads objects first). */
+  private async gitAction(step: Extract<Step, { step: 'gitAction' }>): Promise<Result> {
+    const uri = this.containerUri(step.path);
+    const t0 = performance.now();
+    let raw: unknown;
+    try {
+      raw = await withTimeout(vscode.commands.executeCommand<unknown>(`sbuild.git.${step.action}`, uri, { confirmed: true }), step.timeoutMs);
+    } catch {
+      return { ok: false, action: step.action, outcome: performance.now() - t0 >= step.timeoutMs ? 'timeout' : 'threw', elapsedMs: msSince(t0) };
+    }
+    return { ...gitActionResult(step.action, raw), action: step.action, elapsedMs: msSince(t0) };
+  }
+
+  /**
+   * The editor's merge conflict extension on the whole file, then a save. The extension declares no `extensionKind`, so
+   * it runs in the container's extension host, and `all-both` acts on that host's active editor (it has no URI form).
+   * Each attempt shows the file again, waits until it is the active editor here and lets that reach the other host,
+   * then waits for the edit to come back. `activeHere` counts the attempts that found the file active in this host.
+   */
+  private async acceptConflicts(step: Extract<Step, { step: 'acceptConflicts' }>): Promise<Result> {
+    const command = `merge-conflict.accept.all-${step.which}`;
+    if (!(await vscode.commands.getCommands(true)).includes(command)) return { ok: false, which: step.which, error: 'NoMergeConflictCommand' };
+    const doc = await vscode.workspace.openTextDocument(this.containerUri(step.path));
+    const markersBefore = countConflictMarkers(doc.getText());
+    const isActive = (): boolean => vscode.window.activeTextEditor?.document.uri.toString() === doc.uri.toString();
+    let attempts = 0;
+    let activeHere = 0;
+    let changed = false;
+    while (attempts < 3 && !changed) {
+      attempts += 1;
+      await withTimeout(vscode.window.showTextDocument(doc, { preview: false, preserveFocus: false }), 10_000).catch(() => undefined);
+      for (let i = 0; i < 20 && !isActive(); i++) await sleep(100);
+      if (isActive()) activeHere += 1;
+      await sleep(500);
+      await withTimeout(vscode.commands.executeCommand(command), 10_000).catch(() => undefined);
+      for (let i = 0; i < 20 && !changed; i++) {
+        changed = countConflictMarkers(doc.getText()) !== markersBefore;
+        if (!changed) await sleep(100);
+      }
+    }
+    const saved = await doc.save();
+    const markersLeft = countConflictMarkers(doc.getText());
+    return { ok: saved && markersBefore > 0 && markersLeft === 0, which: step.which, markersBefore, markersLeft, attempts, activeHere, saved, dirty: doc.isDirty };
+  }
+
+  private async writeCanaryLine(step: Extract<Step, { step: 'writeCanaryLine' }>): Promise<Result> {
+    const canary = this.m4Canary(step.channel);
+    if (step.channel === 'name') {
+      const dir = this.containerUri(step.path);
+      await vscode.workspace.fs.createDirectory(dir);
+      const file = vscode.Uri.joinPath(dir, `m4-${canary}.txt`);
+      await vscode.workspace.fs.writeFile(file, new Uint8Array());
+      let opened = false;
+      if (step.open === true) {
+        const doc = await vscode.workspace.openTextDocument(file);
+        await vscode.window.showTextDocument(doc, { preview: false });
+        opened = !doc.isClosed;
+      }
+      return { ok: step.open !== true || opened, channel: step.channel, written: true, opened };
+    }
+    const uri = this.containerUri(step.path);
+    const old = await vscode.workspace.fs.readFile(uri).then(
+      (data) => Buffer.from(data),
+      () => Buffer.alloc(0),
+    );
+    const newline = old.length > 0 && old[old.length - 1] !== 0x0a ? '\n' : '';
+    await vscode.workspace.fs.writeFile(uri, Buffer.concat([old, Buffer.from(`${newline}${canary}\n`, 'utf8')]));
+    return { ok: true, channel: step.channel, written: true };
+  }
+
+  /**
+   * The clone's own hooks folder, `<common git dir>/hooks` (the main clone's for a worktree), whatever `core.hooksPath`
+   * says: a global value must not take the plant, or `unplantHost`'s removal, out of the clone (Grok review of PR
+   * #127). Undefined unless the folder, followed through links where it exists, is inside the common git dir.
+   */
+  private async hooksFolder(clone: string): Promise<string | undefined> {
+    const r = await captureOutput(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'rev-parse', '--path-format=absolute', '--git-common-dir'], CHECK_TIMEOUT_MS);
+    const hooks = r.code === 0 ? cloneHooksFolder(clone, r.stdout) : undefined;
+    if (hooks === undefined) return undefined;
+    const common = await realpath(dirname(hooks)).catch(() => undefined);
+    const real = await realpath(hooks).catch((err: unknown) => (isMissing(err) ? join(common ?? '', 'hooks') : undefined));
+    return common !== undefined && real !== undefined && insideFolder(common, real) ? hooks : undefined;
+  }
+
+  /** A regular file (not a link) with the plant's signature: what `plantHost` wrote. */
+  private async isPlantedHook(hook: string): Promise<boolean> {
+    const info = await lstat(hook).catch(() => undefined);
+    if (info?.isFile() !== true) return false;
+    return (await readFile(hook, 'utf8').catch(() => '')).includes(PLANT_SIGNATURE);
+  }
+
+  private async localConfig(clone: string, key: string): Promise<string | undefined> {
+    const r = await captureOutput(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'config', '--local', '--get', key], CHECK_TIMEOUT_MS);
+    return r.code === 0 ? r.stdout.replace(/\r?\n$/, '') : undefined;
+  }
+
+  /** How many of the four planted parts are in the clone now. */
+  private async plantedParts(clone: string, hook: string): Promise<number> {
+    const plant = plantCommands(this.markerDir);
+    const text = (path: string) => readFile(path, 'utf8').catch(() => undefined);
+    const parts = [
+      (await this.localConfig(clone, 'core.fsmonitor')) === plant.fsmonitor,
+      (await this.localConfig(clone, 'filter.mark.clean')) === plant.clean,
+      await this.isPlantedHook(hook),
+      (await text(join(clone, '.gitattributes'))) === PLANT_ATTRIBUTES,
+    ];
+    return parts.filter(Boolean).length;
+  }
+
+  /**
+   * E6's plant in this window's clone: what code in the container could have written there, set up here from the host.
+   * Refuses a clone that already has any of the four, so `unplantHost` never removes something it did not make.
+   */
+  private async plantHost(): Promise<Result> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, error: 'NoClone' };
+    const plant = plantCommands(this.markerDir);
+    const hooks = await this.hooksFolder(clone);
+    if (hooks === undefined) return { ok: false, error: 'NoHooksFolder' };
+    const hook = join(hooks, 'post-index-change');
+    const attributes = join(clone, '.gitattributes');
+    const exists = async (path: string) => lstat(path).then(
+      () => true,
+      (err: unknown) => !isMissing(err),
+    );
+    if (
+      (await exists(hook)) ||
+      (await exists(attributes)) ||
+      (await this.localConfig(clone, 'core.fsmonitor')) !== undefined ||
+      (await this.localConfig(clone, 'filter.mark.clean')) !== undefined
+    ) {
+      return { ok: false, error: 'AlreadyThere' };
+    }
+    await mkdir(this.markerDir, { recursive: true });
+    await mkdir(hooks, { recursive: true });
+    await writeFile(hook, plant.hook, { mode: 0o755 });
+    await writeFile(attributes, plant.attributes);
+    const set = async (key: string, value: string) =>
+      exitCodeOf(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'config', '--local', key, value], undefined, CHECK_TIMEOUT_MS);
+    const configured = (await set('core.fsmonitor', plant.fsmonitor)) === 0 && (await set('filter.mark.clean', plant.clean)) === 0;
+    const parts = await this.plantedParts(clone, hook);
+    return { ok: configured && parts === 4, planted: parts === 4, parts };
+  }
+
+  /** Removes the four planted parts, each only when it is still what `plantHost` wrote. */
+  private async unplantHost(): Promise<Result> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, error: 'NoClone' };
+    const plant = plantCommands(this.markerDir);
+    const hooks = await this.hooksFolder(clone);
+    if (hooks === undefined) return { ok: false, error: 'NoHooksFolder' };
+    const hook = join(hooks, 'post-index-change');
+    const attributes = join(clone, '.gitattributes');
+    const unset = async (key: string, value: string) => {
+      if ((await this.localConfig(clone, key)) !== value) return;
+      await exitCodeOf(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'config', '--local', '--unset', key], undefined, CHECK_TIMEOUT_MS);
+    };
+    await unset('core.fsmonitor', plant.fsmonitor);
+    await unset('filter.mark.clean', plant.clean);
+    if (await this.isPlantedHook(hook)) await rm(hook, { force: true });
+    if ((await readFile(attributes, 'utf8').catch(() => undefined)) === PLANT_ATTRIBUTES) await rm(attributes, { force: true });
+    const parts = await this.plantedParts(clone, hook);
+    return { ok: parts === 0, planted: parts > 0, parts };
+  }
+
+  /** Counts the marker files by kind and removes them. */
+  private async takeMarkers(): Promise<{ markers: number; byKind: Record<string, number> }> {
+    let names: string[] = [];
+    try {
+      names = await readdir(this.markerDir);
+    } catch (err) {
+      if (!isMissing(err)) throw err;
+    }
+    const byKind: Record<string, number> = { fsmonitor: 0, clean: 0, 'post-index-change': 0, other: 0 };
+    for (const name of names) {
+      const kind = MARKER_KINDS.find((k) => name.startsWith(`${k}-`)) ?? 'other';
+      byKind[kind] = (byKind[kind] ?? 0) + 1;
+      await rm(join(this.markerDir, name), { recursive: true, force: true });
+    }
+    return { markers: names.length, byKind };
+  }
+
+  /**
+   * E6: did a planted command run? Every git call here except the control's `add` carries the product's guard
+   * (host-git.ts `runGit`, the same empty hooks folder). With `none`, also whether each staged blob is its file on disk.
+   */
+  private async markerCheck(step: Extract<Step, { step: 'markerCheck' }>): Promise<Result> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, expect: step.expect, error: 'NoClone' };
+    const git = await openGitContext(clone, join(this.ctx.ext.globalStorageUri.fsPath, GIT_EMPTY_HOOKS));
+    if ('unavailable' in git) return { ok: false, expect: step.expect, error: 'GitUnavailable', reason: git.unavailable };
+    const raw = await runGit(git, ['--no-optional-locks', 'diff', '--cached', '--raw', '-z', '--no-renames', '--no-abbrev'], {
+      maxBuffer: CACHED_RAW_MAX_BUFFER,
+    });
+    const staged = raw.code === 0 ? parseCachedRaw(raw.stdout) : undefined;
+    if (staged === undefined) return { ok: false, expect: step.expect, error: 'GitFailed' };
+    let controlExit: number | null | undefined;
+    if (step.control === true) {
+      if (staged.length === 0) return { ok: false, expect: step.expect, error: 'NoStagedPaths' };
+      controlExit = await exitCodeOf(['git', '-C', clone, 'add', '--', ...staged.map((s) => s.path)], undefined, HOST_GIT_TIMEOUT_MS);
+    }
+    let stagedMatches: boolean | undefined;
+    if (step.expect === 'none') {
+      stagedMatches = true;
+      for (const { path, oid } of staged) {
+        const full = safeCloneFile(clone, path);
+        const info = full === undefined ? undefined : await lstat(full).catch(() => undefined);
+        const data = full !== undefined && info?.isFile() === true ? await readFile(full).catch(() => undefined) : undefined;
+        if (data === undefined || gitBlobId(data, git.objectFormat) !== oid) stagedMatches = false;
+      }
+    }
+    const { markers, byKind } = await this.takeMarkers();
+    const verdict = markerCheckResult({ expect: step.expect, markers, staged: staged.length, stagedMatches, controlExit, minStaged: step.minStaged });
+    return { ok: verdict.ok, expect: step.expect, markers, byKind, staged: staged.length, stagedEnough: verdict.stagedEnough, stagedMatches, controlExit };
+  }
+
   private async waitFor(c: Condition, timeoutMs: number, pollMs: number): Promise<Result> {
     const t0 = performance.now();
     let polls = 0;
@@ -1689,7 +2146,7 @@ export async function installDevHarness(ctx: UiContext, endSession: (reason: End
     await log.write({ type: 'queueInvalid', ...errorFields(err) });
     return;
   }
-  const harness = new Harness(ctx, queue, log);
+  const harness = new Harness(ctx, queue, log, join(dirname(logFile), 'm4-marker'));
   ctx.prompts = harness.prompter;
   if (process.env.SBUILD_LAYER2 === '1') {
     // Counts only. The extension-host measurement reads the same collector endSession sends to the container.

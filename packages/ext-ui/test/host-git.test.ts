@@ -16,6 +16,7 @@ import {
   readGitState,
   scrubbedGitEnv,
   stillUnmerged,
+  withoutGitPointers,
 } from '../src/host-git.js';
 
 // These tests run the real git of the machine (CI: ubuntu-latest). Every test starts many git processes.
@@ -308,6 +309,32 @@ const SHAPES: Array<[string, (repo: string) => Promise<Shape>]> = [
     },
   ],
 ];
+
+// Grok review of PR #127 (H2): the dev harness shares this list, and a launching shell's GIT_DIR must not move a
+// `git -C <clone>` to another repository.
+test('withoutGitPointers drops repository pointers and config injection in any case, and keeps the rest', () => {
+  const env = {
+    PATH: '/bin',
+    GIT_DIR: '/elsewhere/.git',
+    git_work_tree: '/elsewhere',
+    GIT_INDEX_FILE: 'i',
+    GIT_OBJECT_DIRECTORY: 'o',
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: 'a',
+    Git_Common_Dir: 'c',
+    GIT_NAMESPACE: 'ns',
+    GIT_CEILING_DIRECTORIES: '/x',
+    GIT_CONFIG_PARAMETERS: "'core.hookspath'='/h'",
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'core.fsmonitor',
+    git_config_value_0: 'evil',
+    GIT_SSH_COMMAND: 'ssh -i k',
+    GIT_TERMINAL_PROMPT: '1',
+  };
+  expect(withoutGitPointers(env)).toEqual({ PATH: '/bin', GIT_SSH_COMMAND: 'ssh -i k', GIT_TERMINAL_PROMPT: '1' });
+  // Keys the caller sets itself go too, in any case, so Windows never gets two spellings of one variable.
+  expect(withoutGitPointers(env, ['GIT_TERMINAL_PROMPT', 'git_ssh_command'])).toEqual({ PATH: '/bin' });
+  expect(env.GIT_DIR).toBe('/elsewhere/.git');
+});
 
 test('guardArgs puts the hooks folder in verbatim and adds the attribute source and literal pathspecs', () => {
   expect(guardArgs({ hooksDir: 'C:\\x\\tbad\\bhooks', emptyTree: SHA1_EMPTY_TREE })).toEqual([
@@ -714,14 +741,18 @@ test('scrubbedGitEnv drops the repository and config variables in any case, adds
     GIT_INDEX_FILE: 'i',
     GIT_ALTERNATE_OBJECT_DIRECTORIES: 'a',
     GIT_COMMON_DIR: 'c',
+    // The list `withoutGitPointers` shares with the dev harness (Grok review of PR #127).
+    GIT_NAMESPACE: 'ns',
+    git_ceiling_directories: '/x',
     GIT_CONFIG_PARAMETERS: "'core.fsmonitor'='x'",
     GIT_CONFIG_COUNT: '1',
     GIT_CONFIG_KEY_0: 'core.fsmonitor',
     GIT_CONFIG_VALUE_0: 'x',
     GIT_TERMINAL_PROMPT: '1',
-    GIT_NO_LAZY_FETCH: '0',
+    git_no_lazy_fetch: '0',
   };
   const before = { ...base };
+  // One spelling each of ours: a lower-case copy in the base is dropped, not left beside it.
   expect(scrubbedGitEnv(base)).toEqual({ PATH: '/usr/bin', GIT_AUTHOR_NAME: 'kept', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' });
   expect(base).toEqual(before);
 });

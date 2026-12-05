@@ -1,6 +1,8 @@
 // Dev harness step queue: parsing, validation and scripted prompt answers. Dev build only; no vscode.
 import { createHash } from 'node:crypto';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { type BuiltinDevImage, type PingResult, isBuiltinDevImage } from '@sbuild/ext-protocol';
+import { withoutGitPointers } from './host-git.js';
 import { isEndSessionReason } from './notices.js';
 import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId, type MessageId } from './prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from './state-keys.js';
@@ -51,9 +53,10 @@ export type Condition =
 /**
  * `canary`: the SecretStorage canary. `canaryTerminal`, `canaryTest`, `canaryDebug`: the per-channel canaries derived
  * from it (`channelCanary`). `session`: this container window's edit session token and its keys. `importSource`: the
- * queue's import folder path, both slash forms.
+ * queue's import folder path, both slash forms. `m4Canary`: the `head`, `ours` and `theirs` canaries derived from the
+ * queue's `m4Seed` (content needles). `m4CanaryName`: the `name` canary (content and name needle, like `canary`'s name).
  */
-export const SCAN_VALUES = ['canary', 'canaryTerminal', 'canaryTest', 'canaryDebug', 'session', 'importSource'] as const;
+export const SCAN_VALUES = ['canary', 'canaryTerminal', 'canaryTest', 'canaryDebug', 'session', 'importSource', 'm4Canary', 'm4CanaryName'] as const;
 export type ScanValue = (typeof SCAN_VALUES)[number];
 /** Values `containerCheck` may write to the command's standard input. `gitEmail` is the host's global git e-mail. */
 export const CHECK_STDIN = ['canary', 'canaryTerminal', 'canaryTest', 'canaryDebug', 'gitEmail'] as const;
@@ -68,6 +71,233 @@ export type FixtureLang = (typeof FIXTURE_LANGS)[number];
  */
 export function channelCanary(content: string, channel: CanaryChannel): string {
   return `c${channel[0]}_${createHash('sha256').update(`${content}\0${channel}`).digest('hex').slice(0, 32)}`;
+}
+
+// ---- M4 (plan 2026-12-05 Task 8, design chapter 8) ---------------------------------------------
+
+/** First arguments `hostGit` takes: what a user does to the clone. Anything else (`gc`, `-c`, `--exec-path`) is refused. */
+export const HOST_GIT_COMMANDS = [
+  'add',
+  'commit',
+  'push',
+  'pull',
+  'fetch',
+  'merge',
+  'rebase',
+  'cherry-pick',
+  'checkout',
+  'switch',
+  'reset',
+  'rm',
+  'config',
+  'worktree',
+] as const;
+export type HostGitCommand = (typeof HOST_GIT_COMMANDS)[number];
+/** The counts of `WS.gitSummary` a `gitSummary` step can expect; `quickDiffServed` is a lower bound. */
+export const GIT_SUMMARY_FIELDS = ['conflicts', 'changes', 'untracked', 'unreadable', 'quickDiffServed'] as const;
+export type GitSummaryField = (typeof GIT_SUMMARY_FIELDS)[number];
+export type GitSummaryExpect = Partial<Record<GitSummaryField, number>>;
+/** `head`: `sbuild.git.open` (HEAD on the left). `ours`, `theirs`: `sbuild.git.compareSides` (ours left, theirs right). */
+export const GIT_OPEN_SIDES = ['head', 'ours', 'theirs'] as const;
+export type GitOpenSide = (typeof GIT_OPEN_SIDES)[number];
+/** `sbuild.git.<action>`, always with `{ confirmed: true }`. */
+export const GIT_ACTIONS = ['merge', 'markResolved', 'keepRemaining', 'deleteFile'] as const;
+export type GitAction = (typeof GIT_ACTIONS)[number];
+/** `merge-conflict.accept.all-<which>` of the editor's built-in merge conflict extension. */
+export const ACCEPT_WHICH = ['current', 'incoming', 'both'] as const;
+export type AcceptWhich = (typeof ACCEPT_WHICH)[number];
+/** `head`, `ours`, `theirs`: a line of file content. `name`: a file name. */
+export const M4_CHANNELS = ['head', 'ours', 'theirs', 'name'] as const;
+export type M4Channel = (typeof M4_CHANNELS)[number];
+export const MARKER_EXPECT = ['none', 'some'] as const;
+export type MarkerExpect = (typeof MARKER_EXPECT)[number];
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/**
+ * The canary of one channel: hex SHA-256 of `<seed>:<channel>`. Only the harness derives it, in memory; the rendered
+ * queue holds the seed, never a canary, so a scan of `%TEMP%` does not find one there. 64 characters, well over the
+ * 16-byte needle minimum.
+ */
+export function m4DerivedCanary(seed: string, channel: M4Channel): string {
+  return createHash('sha256').update(`${seed}:${channel}`).digest('hex');
+}
+
+/** git's blob id of `data`: the object header and the bytes, hashed with the repository's object format. */
+export function gitBlobId(data: Buffer, format: 'sha1' | 'sha256'): string {
+  return createHash(format).update(`blob ${data.length}\0`).update(data).digest('hex');
+}
+
+const RAW_RECORD = /^:[0-7]{6} [0-7]{6} (?:[0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) ([A-Z])[0-9]*$/;
+const STAGED_STATUS = new Set(['A', 'M', 'T']);
+
+/**
+ * The staged blobs in `git diff --cached --raw -z --no-renames --no-abbrev` output: added, modified and type-changed
+ * paths with their index object id. Deletions, unmerged paths and intent-to-add entries (no blob) are left out.
+ * Undefined when the output does not frame exactly or a path could leave the clone.
+ */
+export function parseCachedRaw(out: Buffer): Array<{ path: string; oid: string }> | undefined {
+  const text = out.toString('utf8');
+  if (text === '') return [];
+  if (!text.endsWith('\0')) return undefined;
+  const parts = text.slice(0, -1).split('\0');
+  if (parts.length % 2 !== 0) return undefined;
+  const staged: Array<{ path: string; oid: string }> = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const match = RAW_RECORD.exec(parts[i] ?? '');
+    const path = parts[i + 1];
+    if (match === null || !isSafeRelPath(path)) return undefined;
+    const [, oid, status] = match;
+    if (oid === undefined || status === undefined || !STAGED_STATUS.has(status) || /^0+$/.test(oid)) continue;
+    staged.push({ path, oid });
+  }
+  return staged;
+}
+
+const MARKER_LINE = /^(?:<{7}|\|{7}|>{7})(?: |\r?$)|^={7}\r?$/;
+
+/** Lines of `text` that are conflict marker lines (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>`). */
+export function countConflictMarkers(text: string): number {
+  return text.split('\n').filter((line) => MARKER_LINE.test(line)).length;
+}
+
+export type GitSummaryCounts = { available: boolean } & Record<GitSummaryField, number>;
+
+/** The counts of a `WS.gitSummary` answer; anything else in it is dropped. Undefined when it is not one. */
+export function readGitSummary(raw: unknown): GitSummaryCounts | undefined {
+  if (!isObj(raw) || typeof raw.available !== 'boolean') return undefined;
+  const out = { available: raw.available } as GitSummaryCounts;
+  for (const field of GIT_SUMMARY_FIELDS) {
+    const v = raw[field];
+    if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) return undefined;
+    out[field] = v;
+  }
+  return out;
+}
+
+/** Every expected count is met (`quickDiffServed` at least), on a state the container has: zeros before one do not match. */
+export function summaryMatches(summary: GitSummaryCounts, expect: GitSummaryExpect): boolean {
+  if (!summary.available) return false;
+  return GIT_SUMMARY_FIELDS.every((field) => {
+    const want = expect[field];
+    if (want === undefined) return true;
+    return field === 'quickDiffServed' ? summary[field] >= want : summary[field] === want;
+  });
+}
+
+/** `MergeAction` of the workspace extension (git-model.ts). */
+const MERGE_ACTIONS = [
+  'written',
+  'stale',
+  'edited',
+  'unsaved',
+  'binary',
+  'too-large',
+  'too-complex',
+  'waiting-keys',
+  'unreadable',
+  'not-applicable',
+  'failed',
+] as const;
+const RESOLVE_ERRORS = ['no-session', 'busy', 'failed'] as const;
+const RESOLVE_COUNTS = ['resolved', 'failed', 'refused', 'unsettled'] as const;
+export type ResolveCounts = Record<(typeof RESOLVE_COUNTS)[number], number>;
+export type GitActionOutcome = string | ResolveCounts | { error: string };
+
+/**
+ * What a `sbuild.git.*` command returned, as a loggable outcome: a `MergeAction`, the resolve counts or the resolve
+ * error code. Anything else is `invalid`. `ok` when the action was done: `written`, or one path resolved with nothing
+ * failed or left unsettled.
+ */
+export function gitActionResult(action: GitAction, raw: unknown): { ok: boolean; outcome: GitActionOutcome } {
+  if (action === 'merge') {
+    return typeof raw === 'string' && oneOf(MERGE_ACTIONS)(raw) ? { ok: raw === 'written', outcome: raw } : { ok: false, outcome: 'invalid' };
+  }
+  if (!isObj(raw)) return { ok: false, outcome: 'invalid' };
+  if (Object.hasOwn(raw, 'error')) {
+    const error = raw.error;
+    return typeof error === 'string' && oneOf(RESOLVE_ERRORS)(error) ? { ok: false, outcome: { error } } : { ok: false, outcome: 'invalid' };
+  }
+  const counts = {} as ResolveCounts;
+  for (const field of RESOLVE_COUNTS) {
+    const v = raw[field];
+    if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) return { ok: false, outcome: 'invalid' };
+    counts[field] = v;
+  }
+  return { ok: counts.resolved >= 1 && counts.failed === 0 && counts.unsettled === 0, outcome: counts };
+}
+
+/** First line after the shebang of the planted hook; `unplantHost` removes only a hook that has it. */
+export const PLANT_SIGNATURE = '# sbuild-dev M4 plant';
+/** The planted work-tree `.gitattributes`: every path through the `mark` filter. */
+export const PLANT_ATTRIBUTES = '* filter=mark\n';
+
+/**
+ * E6's plant (design 8): a `core.fsmonitor` command, a `filter.mark.clean` command and a `post-index-change` hook, each
+ * creating a new file in `markerDir` when git runs it. git runs all three through its shell (Git for Windows: MSYS sh),
+ * so the folder goes in with `/` separators and single quotes; a folder whose path holds a quote is refused.
+ */
+export function plantCommands(markerDir: string): { fsmonitor: string; clean: string; hook: string; attributes: string } {
+  if (markerDir.includes("'")) throw named('MarkerPathQuote');
+  const dir = markerDir.replaceAll('\\', '/');
+  const touch = (kind: string) => `mkdir -p '${dir}' && : > '${dir}/${kind}-'$$`;
+  return {
+    // git appends the hook's arguments ("$@"); `false` ignores them, and a failed query makes git scan the work tree.
+    fsmonitor: `${touch('fsmonitor')}; false`,
+    // Passes the content through: a control run's `git add` must stage what is on disk, since it gets committed.
+    clean: `${touch('clean')}; cat`,
+    hook: `#!/bin/sh\n${PLANT_SIGNATURE}\n${touch('post-index-change')}\nexit 0\n`,
+    attributes: PLANT_ATTRIBUTES,
+  };
+}
+
+/**
+ * The clone's own hooks folder: `<common git dir>/hooks`, from `git rev-parse --git-common-dir` output resolved against
+ * the clone (the common dir of a worktree is its main clone's). Not `--git-path hooks`, which follows `core.hooksPath`:
+ * a global value would take the plant out of the clone (Grok review of PR #127).
+ */
+export function cloneHooksFolder(clone: string, commonDirOutput: string): string | undefined {
+  const common = commonDirOutput.replace(/\r?\n$/, '');
+  return common === '' ? undefined : join(resolve(clone, common), 'hooks');
+}
+
+/** `child` is under `parent` (not `parent` itself), compared as resolved paths. */
+export function insideFolder(parent: string, child: string): boolean {
+  const rel = relative(resolve(parent), resolve(child));
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+const SCRIPTED_GIT_ENV = { GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no', GIT_TERMINAL_PROMPT: '0' } as const;
+
+/**
+ * The environment of every git the harness starts: without what could point it at another repository (host-git.ts's
+ * list, Grok review of PR #127), and with no editor or prompt waiting for a person (a merge or `rebase --continue`
+ * message is taken as it is). Nothing else changes: `hostGit` models the user's own git, so no guard is added.
+ */
+export function harnessGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...withoutGitPointers(env, Object.keys(SCRIPTED_GIT_ENV)), ...SCRIPTED_GIT_ENV };
+}
+
+/**
+ * `markerCheck`'s verdict. `none`: no marker and every staged blob is its file on disk. `some`: a marker, and the
+ * control's `add` (if any) ran to an exit. Either way at least `minStaged` paths must be staged when it is given, since
+ * `stagedMatches` also holds with nothing staged; `stagedEnough` is reported only then.
+ */
+export function markerCheckResult(r: {
+  expect: MarkerExpect;
+  markers: number;
+  staged: number;
+  stagedMatches: boolean | undefined;
+  controlExit: number | null | undefined;
+  minStaged?: number;
+}): { ok: boolean; stagedEnough?: boolean } {
+  const pass = r.expect === 'none' ? r.markers === 0 && r.stagedMatches === true : r.markers > 0 && r.controlExit !== null;
+  if (r.minStaged === undefined) return { ok: pass };
+  const stagedEnough = r.staged >= r.minStaged;
+  return { ok: pass && stagedEnough, stagedEnough };
+}
+
+function named(name: string): Error {
+  return Object.assign(new Error(name), { name });
 }
 
 /** Commands the harness may run. Anything else stays a `waitFor` registration check. */
@@ -210,6 +440,37 @@ export type Step = Common &
     | { step: 'probe' }
     | { step: 'stateCheck' }
     | { step: 'waitFor'; condition: Condition; timeoutMs: number; pollMs?: number }
+    // ---- M4 (design chapter 8) ----
+    /**
+     * `git -C <this window's host clone> ...args`, as a user runs it: without the product's guard. The first argument
+     * is one of `HOST_GIT_COMMANDS`. The output is discarded; only the exit code is compared (`expectExit`, default 0).
+     */
+    | { step: 'hostGit'; args: string[]; expectExit?: number }
+    /** Polls `WS.gitSummary` until every count in `expect` matches (`quickDiffServed`: at least). */
+    | { step: 'gitSummary'; expect: GitSummaryExpect; timeoutMs: number }
+    /**
+     * `head`: `sbuild.git.open`; `ours`, `theirs`: `sbuild.git.compareSides`. Checks that the diff tab's `sbuild-git:`
+     * side is `/<path>` and, with `sha256`, that its text hashes to it. Logs booleans and a fixed reason only.
+     */
+    | { step: 'gitOpen'; path: string; side: GitOpenSide; sha256?: string; timeoutMs: number }
+    /** `sbuild.git.<action>` with `{ confirmed: true }`; waits up to `timeoutMs` for it to return. */
+    | { step: 'gitAction'; action: GitAction; path: string; timeoutMs: number }
+    /** Opens the file, runs `merge-conflict.accept.all-<which>` and saves; logs the marker lines left. */
+    | { step: 'acceptConflicts'; path: string; which: AcceptWhich }
+    /**
+     * `head`, `ours`, `theirs`: appends that channel's canary as a line at the end of the workspace file `path`.
+     * `name`: creates the empty file `<path>/m4-<canary>.txt`; `open` also opens it (E4's positive control).
+     */
+    | { step: 'writeCanaryLine'; path: string; channel: M4Channel; open?: true }
+    /** Plants E6's fsmonitor, clean filter, `post-index-change` hook and work-tree `.gitattributes` in this window's clone. */
+    | { step: 'plantHost' }
+    /** Removes what `plantHost` planted, and only that. */
+    | { step: 'unplantHost' }
+    /**
+     * Counts the planted commands' marker files and removes them. `control` first runs an unguarded `git add` of the
+     * staged paths. With `none`, also whether every staged blob equals its file on disk.
+     */
+    | { step: 'markerCheck'; expect: MarkerExpect; control?: true; minStaged?: number }
   );
 export type StepName = Step['step'];
 
@@ -231,6 +492,8 @@ export interface Queue {
   defaults: Record<string, string>;
   /** Absolute host path of the plaintext import folder. Never logged. Default answer of the folder prompt. */
   importSource?: string;
+  /** 64 hex digits the M4 canaries are derived from (`m4DerivedCanary`). Never logged. */
+  m4Seed?: string;
   steps: Step[];
 }
 
@@ -794,9 +1057,85 @@ function parseStep(v: unknown, at: string): Step {
         timeoutMs: int(v, 'timeoutMs', at, 0, MAX_MS),
         pollMs: optInt(v, 'pollMs', at, 100, 60_000),
       });
+    case 'hostGit':
+      keys('args', 'expectExit');
+      return drop({ ...common, step: 'hostGit', args: hostGitArgs(v.args, `${at}.args`), expectExit: optInt(v, 'expectExit', at, 0, 255) });
+    case 'gitSummary':
+      keys('expect', 'timeoutMs');
+      return { ...common, step: 'gitSummary', expect: summaryExpect(v.expect, `${at}.expect`), timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS) };
+    case 'gitOpen':
+      keys('path', 'side', 'sha256', 'timeoutMs');
+      return drop({
+        ...common,
+        step: 'gitOpen',
+        path: str(v, 'path', at, isSafeRelPath),
+        side: str(v, 'side', at, oneOf(GIT_OPEN_SIDES)) as GitOpenSide,
+        sha256: optStr(v, 'sha256', at, (x) => SHA256_HEX.test(x)),
+        timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
+      });
+    case 'gitAction':
+      keys('action', 'path', 'timeoutMs');
+      return {
+        ...common,
+        step: 'gitAction',
+        action: str(v, 'action', at, oneOf(GIT_ACTIONS)) as GitAction,
+        path: str(v, 'path', at, isSafeRelPath),
+        timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
+      };
+    case 'acceptConflicts':
+      keys('path', 'which');
+      return { ...common, step: 'acceptConflicts', path: str(v, 'path', at, isSafeRelPath), which: str(v, 'which', at, oneOf(ACCEPT_WHICH)) as AcceptWhich };
+    case 'writeCanaryLine': {
+      keys('path', 'channel', 'open');
+      const path = str(v, 'path', at, isSafeRelPath);
+      const channel = str(v, 'channel', at, oneOf(M4_CHANNELS)) as M4Channel;
+      const open = optTrue(v, 'open', at);
+      if (open !== undefined && channel !== 'name') throw new QueueError(`${at}.open`);
+      return drop({ ...common, step: 'writeCanaryLine', path, channel, open });
+    }
+    case 'plantHost':
+    case 'unplantHost':
+      keys();
+      return { ...common, step: v.step };
+    case 'markerCheck':
+      keys('expect', 'control', 'minStaged');
+      return drop({
+        ...common,
+        step: 'markerCheck',
+        expect: str(v, 'expect', at, oneOf(MARKER_EXPECT)) as MarkerExpect,
+        control: optTrue(v, 'control', at),
+        minStaged: optInt(v, 'minStaged', at, 0, 1_000_000),
+      });
     default:
       throw new QueueError(`${at}.step`);
   }
+}
+
+const MAX_HOST_GIT_ARGS = 64;
+
+/** 1–64 arguments without NUL; the first is a subcommand of `HOST_GIT_COMMANDS` (no option before it). */
+function hostGitArgs(v: unknown, at: string): string[] {
+  if (
+    !Array.isArray(v) ||
+    v.length === 0 ||
+    v.length > MAX_HOST_GIT_ARGS ||
+    !v.every((a) => typeof a === 'string' && isArg(a)) ||
+    !(HOST_GIT_COMMANDS as readonly string[]).includes(v[0] as string)
+  ) {
+    throw new QueueError(at);
+  }
+  return [...(v as string[])];
+}
+
+function summaryExpect(v: unknown, at: string): GitSummaryExpect {
+  if (!isObj(v) || Object.keys(v).length === 0) throw new QueueError(at);
+  allowKeys(v, at, GIT_SUMMARY_FIELDS);
+  const out: GitSummaryExpect = {};
+  for (const field of GIT_SUMMARY_FIELDS) {
+    const n = optInt(v, field, at, 0, 1_000_000);
+    if (n !== undefined) out[field] = n;
+  }
+  return out;
 }
 
 /** JSON from a queue or accounts file; PowerShell 5.1 `-Encoding utf8` writes a leading BOM. */
@@ -806,15 +1145,17 @@ export function parseJsonText(text: string): unknown {
 
 export function parseQueue(raw: unknown): Queue {
   if (!isObj(raw)) throw new QueueError('root');
-  allowKeys(raw, 'root', ['runId', 'defaults', 'steps', 'importSource']);
+  allowKeys(raw, 'root', ['runId', 'defaults', 'steps', 'importSource', 'm4Seed']);
   const runId = str(raw, 'runId', 'root', (x) => SAFE_NAME.test(x));
   const defaults = answers(raw.defaults, 'defaults', true);
   const importSource = raw.importSource === undefined ? undefined : str(raw, 'importSource', 'root', isAbsPath);
+  const m4Seed = optStr(raw, 'm4Seed', 'root', (x) => SHA256_HEX.test(x));
   if (!Array.isArray(raw.steps) || raw.steps.length > 10_000) throw new QueueError('steps');
   return {
     runId,
     defaults,
     ...(importSource === undefined ? {} : { importSource }),
+    ...(m4Seed === undefined ? {} : { m4Seed }),
     steps: raw.steps.map((s, i) => parseStep(s, `steps.${i}`)),
   };
 }

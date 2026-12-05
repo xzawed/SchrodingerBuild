@@ -1,0 +1,311 @@
+{
+  "runId": "m4-a-e1-e2-{{startMs}}",
+  "importSource": "{{m4Fixture}}",
+  "m4Seed": "{{m4Seed}}",
+  "defaults": {
+    "importConfirm": "import"
+  },
+  "steps": [
+    {
+      "step": "connect",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}",
+      "window": "local"
+    },
+    {
+      "step": "command",
+      "id": "sbuild.importCode",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      },
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "dir with space/a#b?.txt",
+      "content": "special name\n",
+      "window": "container"
+    },
+    {
+      "step": "writeCanaryLine",
+      "path": "notes.txt",
+      "channel": "head",
+      "window": "container"
+    },
+    {
+      "step": "writeCanaryLine",
+      "path": "names",
+      "channel": "name",
+      "open": true,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "untracked": 7,
+        "changes": 0,
+        "conflicts": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m4 e1 base"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "push",
+        "-u",
+        "origin",
+        "main"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "e1-edit"
+    },
+    {
+      "step": "writeFile",
+      "path": "notes.txt",
+      "content": "notes\n",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "src/main.txt",
+      "content": "line 1\nline 2\nline 3\nline 4\nline 5 e1\n",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "%41.txt",
+      "content": "percent 41 e1\n",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "dir with space/a#b?.txt",
+      "content": "special name e1\n",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "logo.bin",
+      "content": "\u0000\u0001logo e1",
+      "window": "container"
+    },
+    {
+      "step": "deleteFile",
+      "path": "src/old.txt",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "src/new.txt",
+      "content": "new file\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 6,
+        "untracked": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "untracked.txt",
+      "content": "untracked\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 7,
+        "untracked": 1,
+        "conflicts": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "e1-open"
+    },
+    {
+      "step": "gitOpen",
+      "path": "dir with space/a#b?.txt",
+      "side": "head",
+      "sha256": "d50198b66990fbf08a7f1c07601445364a4c67d65795b00537b09856e54c9c97",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "%41.txt",
+      "side": "head",
+      "sha256": "e95f8ba6e5a06c1afbc84226ce857ecfd6629d18413587e5d3fffa140fd64f58",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "src/main.txt",
+      "side": "head",
+      "sha256": "52accd0d883d28202a89e2abc6e5be8ead2bcd1d583495b9753fb37e3e668943",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "src/old.txt",
+      "side": "head",
+      "sha256": "c3de8104ca64edea31dc31ea80ff55b40f46df73231a64adfbebfcd241f0b002",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "logo.bin",
+      "side": "head",
+      "sha256": "a1c1386cea718e7241350ffe6f94813a0f0fc0e94fd4fcaf3b7518dc09f3fcea",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "notes.txt",
+      "side": "head",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "e2-quick-diff"
+    },
+    {
+      "step": "openFile",
+      "path": "src/main.txt",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "quickDiffServed": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m4 e1 changes"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "push"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "secretScan",
+      "values": [
+        "m4Canary",
+        "m4CanaryName"
+      ],
+      "targets": [
+        {
+          "kind": "command",
+          "label": "a-inspect",
+          "argv": [
+            "docker",
+            "inspect",
+            "{container}"
+          ]
+        }
+      ],
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}
