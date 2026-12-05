@@ -81,18 +81,89 @@ test('a missing base merges against an empty base', () => {
   expect(same).toEqual({ kind: 'merged', text: ours, conflicts: 0 });
 });
 
+function counts(ls: string[]): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const l of ls) m.set(l, (m.get(l) ?? 0) + 1);
+  return m;
+}
+
 test('no change is lost', () => {
   for (const c of CASES) {
     const { base, ours, theirs } = load(c);
-    const out = new Set(lines(mergedText(merge3({ base, ours, theirs, style: 'diff3' }))));
-    const inBase = new Set(lines(base));
-    for (const l of [...lines(ours), ...lines(theirs)]) {
-      if (inBase.has(l)) continue;
-      // A last line without a newline gains one when it is inside a conflict.
-      const ok = out.has(l) || out.has(`${l}\n`) || out.has(`${l}\r\n`);
-      expect(ok, `${c}: ${JSON.stringify(l)} is missing`).toBe(true);
+    const [cb, co, ct] = [base, ours, theirs].map((b) => counts(lines(b))) as [
+      Map<string, number>,
+      Map<string, number>,
+      Map<string, number>,
+    ];
+    // The last line of a side may lack a newline; inside a conflict it gains one.
+    const lastNoEol = new Set(
+      [ours, theirs]
+        .map((b) => lines(b).at(-1))
+        .filter((l): l is string => l !== undefined && !l.endsWith('\n')),
+    );
+    for (const style of ['merge', 'diff3'] as const) {
+      const out = counts(lines(mergedText(merge3({ base, ours, theirs, style }))));
+      const have = (l: string) =>
+        (out.get(l) ?? 0) +
+        (lastNoEol.has(l) ? (out.get(`${l}\n`) ?? 0) + (out.get(`${l}\r\n`) ?? 0) : 0);
+      for (const l of new Set([...co.keys(), ...ct.keys()])) {
+        const need = cb.has(l)
+          ? Math.min(co.get(l) ?? 0, ct.get(l) ?? 0) // kept by both sides
+          : Math.max(co.get(l) ?? 0, ct.get(l) ?? 0); // added by a side
+        expect(have(l), `${c}/${style}: ${JSON.stringify(l)} lost`).toBeGreaterThanOrEqual(need);
+      }
     }
   }
+});
+
+describe('a leading UTF-8 BOM', () => {
+  const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+  const withBom = (s: string) => Buffer.concat([BOM, Buffer.from(s)]);
+
+  test('identical BOM-prefixed sides round-trip byte for byte', () => {
+    const x = withBom('a\n');
+    expect(merge3({ base: x, ours: x, theirs: Buffer.from(x), style: 'merge' })).toEqual({
+      kind: 'merged',
+      text: x,
+      conflicts: 0,
+    });
+  });
+
+  test('a one-sided edit keeps the BOM of that side', () => {
+    const base = withBom('a\nb\n');
+    const theirs = withBom('a\nB\n');
+    expect(merge3({ base, ours: Buffer.from(base), theirs, style: 'diff3' })).toEqual({
+      kind: 'merged',
+      text: theirs,
+      conflicts: 0,
+    });
+  });
+
+  test('a BOM-only buffer round-trips', () => {
+    expect(merge3({ base: BOM, ours: BOM, theirs: Buffer.from(BOM), style: 'merge' })).toEqual({
+      kind: 'merged',
+      text: BOM,
+      conflicts: 0,
+    });
+  });
+
+  test('marker line ends come from the first line of ours even with a BOM', () => {
+    const base = withBom('x\r\n');
+    const r = merge3({ base, ours: withBom('a\r\n'), theirs: withBom('b\r\n'), style: 'merge' });
+    const text = mergedText(r).toString('latin1');
+    expect(r.kind === 'merged' && r.conflicts).toBe(1);
+    expect(text.startsWith('<<<<<<< HEAD\r\n')).toBe(true);
+    expect(text).toContain('=======\r\n');
+    expect(text.endsWith('>>>>>>> incoming\r\n')).toBe(true);
+    expect(text.replace(/\r\n/g, '')).not.toContain('\n');
+    const lf = merge3({
+      base: withBom('x\n'),
+      ours: withBom('a\n'),
+      theirs: withBom('b\n'),
+      style: 'merge',
+    });
+    expect(mergedText(lf).toString('latin1')).not.toContain('\r');
+  });
 });
 
 test('the same input gives the same bytes', () => {
@@ -208,7 +279,11 @@ describe('rejected input', () => {
     );
     // Exactly 1 MiB is accepted.
     const exact = Buffer.alloc(MAX_MERGE_BYTES, 0x61);
-    expect(merge3({ base: exact, ours: exact, theirs: exact, style: 'merge' }).kind).toBe('merged');
+    expect(merge3({ base: exact, ours: exact, theirs: exact, style: 'merge' })).toEqual({
+      kind: 'merged',
+      text: exact,
+      conflicts: 0,
+    });
   });
 
   test('more than 50,000 lines is too-complex', () => {
@@ -224,9 +299,11 @@ describe('rejected input', () => {
       kind: 'too-complex',
     });
     const exact = Buffer.from('\n'.repeat(MAX_MERGE_LINES));
-    expect(merge3({ base: exact, ours: exact, theirs: exact, style: 'merge' }).kind).toBe(
-      'merged',
-    );
+    expect(merge3({ base: exact, ours: exact, theirs: exact, style: 'merge' })).toEqual({
+      kind: 'merged',
+      text: exact,
+      conflicts: 0,
+    });
     // A last line without a newline counts as a line.
     const noEol = Buffer.from(`${'\n'.repeat(MAX_MERGE_LINES)}x`);
     expect(merge3({ base: ok, ours: noEol, theirs: ok, style: 'merge' }).kind).toBe(
@@ -259,7 +336,7 @@ describe('the worst shapes under the limits', () => {
   }
   const join = (ls: string[]) => Buffer.from(ls.join(''));
 
-  const shapes: Record<string, () => { base: Buffer; ours: Buffer; theirs: Buffer }> = {
+  const shapes: Record<string, () => { base: Buffer; ours: Buffer; theirs: Buffer; marks: [string, string] }> = {
     'about 1 MiB of code, 200 edits on each side': () => {
       const base: string[] = [];
       let bytes = 0;
@@ -275,7 +352,8 @@ describe('the worst shapes under the limits', () => {
         ours[k * step] = `  // ours ${k}\n`;
         theirs[k * step + Math.floor(step / 2)] = `  // theirs ${k}\n`;
       }
-      return { base: join(base), ours: join(ours), theirs: join(theirs) };
+      const marks: [string, string] = ['  // ours 0\n', '  // theirs 0\n'];
+      return { base: join(base), ours: join(ours), theirs: join(theirs), marks };
     },
     '50,000 identical lines with insertions in different places': () => {
       const base = Array.from({ length: MAX_MERGE_LINES - 200 }, () => 'x\n');
@@ -286,7 +364,8 @@ describe('the worst shapes under the limits', () => {
         ours.splice(k * 400 + 10, 0, `ours ${k}\n`);
         theirs.splice(k * 400 + 300, 0, `theirs ${k}\n`);
       }
-      return { base: join(base), ours: join(ours), theirs: join(theirs) };
+      const marks: [string, string] = ['ours 0\n', 'theirs 0\n'];
+      return { base: join(base), ours: join(ours), theirs: join(theirs), marks };
     },
     'two lines alternating for 50,000 lines': () => {
       const base: string[] = Array.from({ length: MAX_MERGE_LINES - 200 }, (_, i) =>
@@ -295,7 +374,10 @@ describe('the worst shapes under the limits', () => {
       const ours = base.filter((_, i) => i % 500 !== 7);
       const theirs = [...base];
       for (let k = 99; k >= 0; k--) theirs.splice(k * 500 + 250, 0, 'c\n');
-      return { base: join(base), ours: join(ours), theirs: join(theirs) };
+      ours[100] = 'ours-marker\n';
+      theirs[3000] = 'theirs-marker\n';
+      const marks: [string, string] = ['ours-marker\n', 'theirs-marker\n'];
+      return { base: join(base), ours: join(ours), theirs: join(theirs), marks };
     },
     '50,000 different lines shuffled on both sides': () => {
       const n = MAX_MERGE_LINES;
@@ -309,13 +391,18 @@ describe('the worst shapes under the limits', () => {
         }
         return a;
       };
-      return { base: join(base), ours: join(shuffle(1)), theirs: join(shuffle(2)) };
+      const ours = shuffle(1);
+      const theirs = shuffle(2);
+      ours[0] = 'ours-marker\n';
+      theirs[0] = 'theirs-marker\n';
+      const marks: [string, string] = ['ours-marker\n', 'theirs-marker\n'];
+      return { base: join(base), ours: join(ours), theirs: join(theirs), marks };
     },
   };
 
   for (const [name, make] of Object.entries(shapes)) {
     test(name, () => {
-      const { base, ours, theirs } = make();
+      const { base, ours, theirs, marks } = make();
       expect(base.length).toBeLessThanOrEqual(MAX_MERGE_BYTES);
       expect(ours.length).toBeLessThanOrEqual(MAX_MERGE_BYTES);
       expect(theirs.length).toBeLessThanOrEqual(MAX_MERGE_BYTES);
@@ -324,6 +411,11 @@ describe('the worst shapes under the limits', () => {
       const ms = performance.now() - t0;
       console.log(`merge3 timing: ${name}: ${Math.round(ms)} ms (${r.kind})`);
       expect(r.kind).toBe('merged');
+      if (r.kind === 'merged') {
+        const text = r.text.toString();
+        expect(text.length).toBeGreaterThan(0);
+        for (const m of marks) expect(text, `missing ${JSON.stringify(m)}`).toContain(m);
+      }
       expect(ms).toBeLessThan(5000);
     });
   }

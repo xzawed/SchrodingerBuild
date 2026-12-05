@@ -18,7 +18,8 @@ export type Merge3Result =
 
 // The same window git uses to decide that a file is binary.
 const BINARY_WINDOW = 8000;
-const decoder = new TextDecoder('utf-8', { fatal: true });
+// ignoreBOM keeps a leading BOM as U+FEFF in the first line instead of dropping it.
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function decodeText(data: Buffer): string | undefined {
   const end = Math.min(data.length, BINARY_WINDOW);
