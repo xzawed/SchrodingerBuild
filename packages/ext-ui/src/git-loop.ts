@@ -29,6 +29,12 @@ export const GIT_QUIET_MS = 300;
 export const GIT_MAX_WAIT_MS = 2_000;
 /** A failed send is tried again this long after, once; after that only changes bring a new read. */
 export const GIT_RETRY_MS = 1_000;
+/**
+ * `readObjects` calls waiting for the one git read in flight. Each read can hold `MAX_READ_OBJECTS` blobs of up to
+ * `MAX_OBJECT_BYTES` and their base64, so host memory must not grow with the calls the container makes. A diff opens
+ * two documents at once, so calls wait rather than fail; past this many waiting, a call fails at once.
+ */
+export const MAX_QUEUED_READS = 8;
 
 export interface GitLoopDeps {
   open(): Promise<GitContext | { unavailable: GitUnavailableReason }>;
@@ -96,6 +102,10 @@ export class GitLoop {
   /** One timed retry per run of failed sends; a delivered state arms it again. */
   #retryArmed = true;
   #resolving = false;
+  /** A `readBlobs` is in flight; at most one at a time. */
+  #readingBlobs = false;
+  /** `readObjects` calls waiting for the git read, first in first out; each is told `true` (go) or `false` (disposed). */
+  readonly #blobQueue: Array<(go: boolean) => void> = [];
 
   constructor(deps: GitLoopDeps) {
     this.#deps = deps;
@@ -129,6 +139,24 @@ export class GitLoop {
     this.#retryTimer = undefined;
     this.#ctx = undefined;
     this.#last = undefined;
+    for (const wake of this.#blobQueue.splice(0)) wake(false);
+  }
+
+  /** Waits for the one git read slot. `undefined` when the queue is full, `false` when the loop was disposed. */
+  #takeBlobSlot(): Promise<boolean> | undefined {
+    if (!this.#readingBlobs) {
+      this.#readingBlobs = true;
+      return Promise.resolve(true);
+    }
+    if (this.#blobQueue.length >= MAX_QUEUED_READS) return undefined;
+    return new Promise<boolean>((wake) => this.#blobQueue.push(wake));
+  }
+
+  /** Hands the slot to the next waiting call, or frees it. */
+  #releaseBlobSlot(): void {
+    const next = this.#blobQueue.shift();
+    if (next !== undefined) next(true);
+    else this.#readingBlobs = false;
   }
 
   #fire(): void {
@@ -212,7 +240,10 @@ export class GitLoop {
     }
   }
 
-  /** `UI_GIT.readObjects`: base64 ciphertext of blob ids in the last state; any other id is `unknown`. */
+  /**
+   * `UI_GIT.readObjects`: base64 ciphertext of blob ids in the last state; any other id is `unknown`. One git read at
+   * a time; up to `MAX_QUEUED_READS` calls wait their turn in order, and a call past that fails without git.
+   */
   async readObjects(raw: unknown): Promise<ReadObjectsResult> {
     const last = this.#last;
     if (this.#disposed || last === undefined) return NO_SESSION;
@@ -221,20 +252,33 @@ export class GitLoop {
     const allowed = allowedObjectIds(last);
     // Filter before git: `readBlobs` reads any blob of the repository.
     const wanted = args.ids.filter((id) => allowed.has(id));
-    let blobs = new Map<string, Buffer | 'too-large' | 'missing'>();
-    if (wanted.length > 0) {
+    if (wanted.length === 0) return this.#answerObjects(args.ids, allowed, new Map());
+
+    const slot = this.#takeBlobSlot();
+    if (slot === undefined) return { ok: false, reason: 'failed' };
+    if (!(await slot)) return NO_SESSION;
+    try {
       const ctx = this.#ctx;
-      if (ctx === undefined) return { ok: false, reason: 'failed' };
+      if (this.#disposed || ctx === undefined) return NO_SESSION;
+      let blobs: Map<string, Buffer | 'too-large' | 'missing'>;
       try {
         blobs = await this.#deps.readBlobs(ctx, wanted);
       } catch (err) {
         this.#deps.log(`git readObjects: requested=${args.ids.length} served=0 failed: ${safeErrorName(err)}`);
         return { ok: false, reason: 'failed' };
       }
+      // The session ended while git read: no ciphertext goes out.
       if (this.#disposed) return NO_SESSION;
+      // Still holding the slot: the base64 copies count toward the one read in flight.
+      return this.#answerObjects(args.ids, allowed, blobs);
+    } finally {
+      this.#releaseBlobSlot();
     }
+  }
+
+  #answerObjects(ids: string[], allowed: ReadonlySet<string>, blobs: Map<string, Buffer | 'too-large' | 'missing'>): ReadObjectsResult {
     let served = 0;
-    const objects = args.ids.map((id) => {
+    const objects = ids.map((id) => {
       if (!allowed.has(id)) return { id, error: 'unknown' as const };
       const blob = blobs.get(id);
       if (blob === 'too-large') return { id, error: 'too-large' as const };
@@ -242,7 +286,7 @@ export class GitLoop {
       served++;
       return { id, data: blob.toString('base64') };
     });
-    this.#deps.log(`git readObjects: requested=${args.ids.length} served=${served}`);
+    this.#deps.log(`git readObjects: requested=${ids.length} served=${served}`);
     return { ok: true, objects };
   }
 

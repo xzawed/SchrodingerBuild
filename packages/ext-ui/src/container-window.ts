@@ -288,16 +288,21 @@ export class ContainerWindow {
   }
 
   private stopLoops(): void {
+    // First, so nothing below that throws leaves the container commands answering or the git directories watched.
+    const { gitLoop, gitWatch } = this;
+    this.gitLoop = undefined;
+    this.gitWatch = undefined;
+    try {
+      gitLoop?.dispose();
+    } finally {
+      gitWatch?.dispose();
+    }
     this.monitor?.stop();
     for (const t of this.timers.splice(0)) clearInterval(t);
     this.pingTimer = undefined;
     this.containerTimer = undefined;
     this.watcher?.dispose();
     this.watcher = undefined;
-    this.gitLoop?.dispose();
-    this.gitLoop = undefined;
-    this.gitWatch?.dispose();
-    this.gitWatch = undefined;
     this.untitledWatch?.dispose();
     this.untitledWatch = undefined;
     this.portHostWatch?.dispose();

@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { type GitStateArgs, type GitUnavailableReason, MAX_MARK_RESOLVED, MAX_READ_OBJECTS } from '@sbuild/ext-protocol';
 import type { GitContext } from '../src/host-git.js';
-import { GIT_MAX_WAIT_MS, GIT_QUIET_MS, GIT_RETRY_MS, GitLoop, type GitLoopDeps, resolvedNotice } from '../src/git-loop.js';
+import {
+  GIT_MAX_WAIT_MS,
+  GIT_QUIET_MS,
+  GIT_RETRY_MS,
+  GitLoop,
+  type GitLoopDeps,
+  MAX_QUEUED_READS,
+  resolvedNotice,
+} from '../src/git-loop.js';
 import { MESSAGE_IDS } from '../src/prompt-ids.js';
 import manifest from '../package.json';
 
@@ -146,6 +154,7 @@ test('the quiet, max-wait and retry times are the planned values', () => {
   expect(GIT_QUIET_MS).toBe(300);
   expect(GIT_MAX_WAIT_MS).toBe(2_000);
   expect(GIT_RETRY_MS).toBe(1_000);
+  expect(MAX_QUEUED_READS).toBe(8);
 });
 
 test('the first state is read and sent when the loop starts', async () => {
@@ -456,6 +465,139 @@ test('readObjects before the first state or after dispose answers no-session', a
   expect(await h.loop.markResolved({ paths: [A] })).toEqual({ ok: false, reason: 'no-session' });
   expect(h.readBlobsCalls).toHaveLength(1);
   expect(h.stillUnmergedCalls).toHaveLength(0);
+  expect(h.notices).toHaveLength(0);
+});
+
+/** readBlobs that waits on its own gate per call and tracks how many run at once. */
+function blockingBlobs() {
+  const gates: Array<Deferred<void>> = [];
+  const track = { active: 0, most: 0 };
+  const readBlobs = async (_ctx: GitContext, ids: readonly string[]) => {
+    track.active++;
+    track.most = Math.max(track.most, track.active);
+    const gate = deferred<void>();
+    gates.push(gate);
+    try {
+      await gate.promise;
+    } finally {
+      track.active--;
+    }
+    return new Map(ids.map((i) => [i, blob(i)] as const));
+  };
+  return { gates, track, readBlobs };
+}
+
+/** Records a promise's result once it settles, so a test can see whether it is still pending. */
+function watchResult<T>(p: Promise<T>): { value: T | undefined } {
+  const box: { value: T | undefined } = { value: undefined };
+  void p.then((v) => {
+    box.value = v;
+  });
+  return box;
+}
+
+test('concurrent readObjects calls are served one at a time, in order', async () => {
+  const blobs = blockingBlobs();
+  const h = harness({ readBlobs: blobs.readBlobs });
+  h.loop.start();
+  await settle();
+  // A diff view opens two documents at once.
+  const first = watchResult(h.loop.readObjects({ ids: [id('2')] }));
+  const second = watchResult(h.loop.readObjects({ ids: [id('3')] }));
+  await settle();
+  expect(h.readBlobsCalls).toEqual([[id('2')]]);
+  blobs.gates[0].resolve();
+  await settle();
+  expect(first.value).toEqual({ ok: true, objects: [{ id: id('2'), data: blob(id('2')).toString('base64') }] });
+  expect(h.readBlobsCalls).toEqual([[id('2')], [id('3')]]);
+  expect(second.value).toBeUndefined();
+  blobs.gates[1].resolve();
+  await settle();
+  expect(second.value).toEqual({ ok: true, objects: [{ id: id('3'), data: blob(id('3')).toString('base64') }] });
+  expect(blobs.track.most).toBe(1);
+  h.loop.dispose();
+});
+
+test('a readObjects call past the queue answers failed without starting git', async () => {
+  const blobs = blockingBlobs();
+  const h = harness({ readBlobs: blobs.readBlobs });
+  h.loop.start();
+  await settle();
+  const ids = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(id);
+  // One reads, MAX_QUEUED_READS wait.
+  const accepted = ids.slice(0, 1 + MAX_QUEUED_READS).map((i) => watchResult(h.loop.readObjects({ ids: [i] })));
+  await settle();
+  const over = watchResult(h.loop.readObjects({ ids: [id('1')] }));
+  await settle();
+  expect(over.value).toEqual({ ok: false, reason: 'failed' });
+  expect(h.readBlobsCalls).toHaveLength(1);
+  // The queue drains in order, one git read at a time.
+  for (let k = 0; k < accepted.length; k++) {
+    blobs.gates[k].resolve();
+    await settle();
+  }
+  expect(h.readBlobsCalls).toEqual(ids.slice(0, 1 + MAX_QUEUED_READS).map((i) => [i]));
+  for (const r of accepted) expect(r.value?.ok).toBe(true);
+  expect(blobs.track.most).toBe(1);
+  // Room again afterwards.
+  const later = watchResult(h.loop.readObjects({ ids: [id('9')] }));
+  await settle();
+  blobs.gates[blobs.gates.length - 1].resolve();
+  await settle();
+  expect(later.value?.ok).toBe(true);
+  h.loop.dispose();
+});
+
+test('dispose answers queued readObjects calls with no-session', async () => {
+  const blobs = blockingBlobs();
+  const h = harness({ readBlobs: blobs.readBlobs });
+  h.loop.start();
+  await settle();
+  const running = watchResult(h.loop.readObjects({ ids: [id('1')] }));
+  const queued = [id('2'), id('3')].map((i) => watchResult(h.loop.readObjects({ ids: [i] })));
+  await settle();
+  h.loop.dispose();
+  await settle();
+  for (const r of queued) expect(r.value).toEqual({ ok: false, reason: 'no-session' });
+  expect(h.readBlobsCalls).toHaveLength(1);
+  blobs.gates[0].resolve();
+  await settle();
+  expect(running.value).toEqual({ ok: false, reason: 'no-session' });
+  expect(h.readBlobsCalls).toHaveLength(1);
+});
+
+test('dispose while readBlobs runs answers no-session and hands out no ciphertext', async () => {
+  const blobs = blockingBlobs();
+  const h = harness({ readBlobs: blobs.readBlobs });
+  h.loop.start();
+  await settle();
+  const pending = h.loop.readObjects({ ids: [id('1'), id('2')] });
+  await settle();
+  expect(h.readBlobsCalls).toHaveLength(1);
+  h.loop.dispose();
+  blobs.gates[0].resolve();
+  const result = await pending;
+  expect(result).toEqual({ ok: false, reason: 'no-session' });
+  expect(JSON.stringify(result)).not.toContain(blob(id('1')).toString('base64'));
+});
+
+test('dispose while stillUnmerged runs stages nothing and answers no-session', async () => {
+  const gate = deferred<void>();
+  const h = harness({
+    stillUnmerged: async (_ctx, paths) => {
+      await gate.promise;
+      return new Set(paths);
+    },
+  });
+  h.loop.start();
+  await settle();
+  const pending = h.loop.markResolved({ paths: [A, B] });
+  await settle();
+  expect(h.stillUnmergedCalls).toEqual([[A, B]]);
+  h.loop.dispose();
+  gate.resolve();
+  expect(await pending).toEqual({ ok: false, reason: 'no-session' });
+  expect(h.addPathsCalls).toHaveLength(0);
   expect(h.notices).toHaveLength(0);
 });
 
