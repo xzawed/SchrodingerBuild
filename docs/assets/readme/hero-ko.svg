@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" role="img" aria-labelledby="title desc">
+<title id="title">SchrodingerBuild</title>
+<desc id="desc">SchrodingerBuild 배너: 암호화된 파일이 키를 거쳐 컨테이너 상자로 들어가고, 상자 안 메모리에서만 코드가 평문이다. 상자에서 고양이가 내다본다.</desc>
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1020"/><stop offset="1" stop-color="#161d33"/></linearGradient>
+  <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" fill="#ffffff" fill-opacity="0.05"/></pattern>
+  <pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#2a2414"/><line x1="0" y1="0" x2="0" y2="8" stroke="#8a6526" stroke-width="3"/></pattern>
+  <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#4ade80" stop-opacity="0.35"/><stop offset="1" stop-color="#4ade80" stop-opacity="0"/></radialGradient>
+  <linearGradient id="boxFront" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#28325a"/><stop offset="1" stop-color="#171e38"/></linearGradient>
+  <marker id="arrowG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4ade80"/></marker>
+  <marker id="arrowA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f2b34a"/></marker>
+  <marker id="arrowV" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b69cff"/></marker>
+</defs>
+<rect width="1280" height="360" rx="20" fill="url(#bg)"/>
+<rect width="1280" height="360" rx="20" fill="url(#dots)"/>
+<rect x="0.5" y="0.5" width="1279" height="359" rx="20" fill="none" stroke="#27324f"/>
+
+<text x="64" y="112" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="62" font-weight="700" fill="#e6edf3" letter-spacing="-0.5">Schrodinger<tspan fill="#4ade80">Build</tspan></text>
+<text x="66" y="160" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="21" fill="#9aa8c0">소스 코드는 Git, 백업, 모든 클론에서 암호문으로 남고,</text>
+<text x="66" y="191" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="21" fill="#9aa8c0">편집과 빌드는 잠깐 쓰고 버리는 컨테이너 안에서 복호화해 합니다.</text>
+<g><rect x="64" y="222" width="195" height="34" rx="17" fill="#f2b34a" fill-opacity="0.12" stroke="#f2b34a" stroke-opacity="0.55"/>
+  <text x="161" y="244" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="15" fill="#f2b34a">파일마다 AES-256-GCM</text></g>
+<g><rect x="270.99999999999994" y="222" width="164" height="34" rx="17" fill="#f2b34a" fill-opacity="0.12" stroke="#f2b34a" stroke-opacity="0.55"/>
+  <text x="353" y="244" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="15" fill="#f2b34a">파일 이름도 암호화</text></g>
+<g><rect x="64" y="264" width="219" height="34" rx="17" fill="#4ade80" fill-opacity="0.12" stroke="#4ade80" stroke-opacity="0.55"/>
+  <text x="174" y="286" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="15" fill="#4ade80">tmpfs 컨테이너에서 복호화</text></g>
+<g><rect x="295" y="264" width="187" height="34" rx="17" fill="#6cb6ff" fill-opacity="0.12" stroke="#6cb6ff" stroke-opacity="0.55"/>
+  <text x="388" y="286" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="15" fill="#6cb6ff">직접 운영하는 키 서버</text></g>
+<text x="66" y="334" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="15" fill="#5d6b88" letter-spacing="0.4">Cursor · VS Code · Go · Python · Rust · Docker · PostgreSQL</text>
+
+<!-- encrypted files -->
+<g transform="translate(842 96) rotate(-8)">
+  <rect width="168" height="128" rx="10" fill="#1a1a14" stroke="#8a6526" stroke-width="1.5"/>
+  <rect x="12" y="12" width="44" height="8" rx="4" fill="#f2b34a" fill-opacity="0.85"/>
+  <text x="12" y="42" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#f2b34a" fill-opacity="0.85">6uqagau3vclfiahk7</text>
+  <text x="12" y="61" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#f2b34a" fill-opacity="0.73">6zooorqvsh6wbkec5</text>
+  <text x="12" y="80" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#f2b34a" fill-opacity="0.61">53 43 48 52 01 26</text>
+</g>
+<g transform="translate(864 120) rotate(-2)">
+  <rect width="168" height="128" rx="10" fill="#1a1a14" stroke="#8a6526" stroke-width="1.5"/>
+  <rect x="12" y="12" width="44" height="8" rx="4" fill="#f2b34a" fill-opacity="0.85"/>
+  <text x="12" y="42" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#f2b34a" fill-opacity="0.85">mw7fhx6cut4y4zbef</text>
+  <text x="12" y="61" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#f2b34a" fill-opacity="0.73">lxwvvlkgkmiowa7gk</text>
+  <text x="12" y="80" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#f2b34a" fill-opacity="0.61">c2 f2 d4 b6 0d 00</text>
+</g>
+<g transform="translate(886 146) rotate(4)">
+  <rect width="168" height="128" rx="10" fill="#1a1a14" stroke="#8a6526" stroke-width="1.5"/>
+  <rect x="12" y="12" width="44" height="8" rx="4" fill="#f2b34a" fill-opacity="0.85"/>
+  <text x="12" y="42" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#f2b34a" fill-opacity="0.85">e6amtutwtl7i5254e</text>
+  <text x="12" y="61" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#f2b34a" fill-opacity="0.73">SCHR 01 26 56 21</text>
+  <text x="12" y="80" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#f2b34a" fill-opacity="0.61">c8 77 53 2a 34 57</text>
+</g>
+
+<!-- key arrow -->
+<path d="M 1058 224 C 1070 224, 1076 224, 1088 224" stroke="#b69cff" stroke-width="3" fill="none" stroke-dasharray="2 6" stroke-linecap="round" marker-end="url(#arrowV)"/>
+<g transform="translate(1058 196) scale(0.8)" fill="none" stroke="#b69cff" stroke-width="3.2" stroke-linecap="round">
+  <circle cx="0" cy="0" r="9"/><path d="M9 0 H30 M22 0 V7 M28 0 V6"/></g>
+
+<!-- box with a cat -->
+<ellipse cx="1170" cy="196" rx="110" ry="92" fill="url(#glow)"/>
+<polygon points="1096,176 1244,176 1262,126 1114,126" fill="#202948" stroke="#4a5784" stroke-width="2" stroke-linejoin="round"/>
+<g transform="translate(1170 170)">
+  <path d="M -38 6 L -34 -40 L -12 -24 Z" fill="#1b2238" stroke="#56628c" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M 38 6 L 34 -40 L 12 -24 Z" fill="#1b2238" stroke="#56628c" stroke-width="2" stroke-linejoin="round"/>
+  <ellipse cx="0" cy="2" rx="40" ry="34" fill="#1b2238" stroke="#56628c" stroke-width="2"/>
+  <ellipse cx="-15" cy="-2" rx="7" ry="9" fill="#4ade80"/><ellipse cx="15" cy="-2" rx="7" ry="9" fill="#4ade80"/>
+  <ellipse cx="-15" cy="-2" rx="1.8" ry="7" fill="#0b1020"/><ellipse cx="15" cy="-2" rx="1.8" ry="7" fill="#0b1020"/>
+</g>
+<rect x="1096" y="176" width="148" height="124" rx="8" fill="url(#boxFront)" stroke="#4a5784" stroke-width="2"/>
+<text x="1108" y="206" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="13" fill="#4ade80">func main() {</text>
+<text x="1108" y="226" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="13" fill="#4ade80" fill-opacity="0.85">  serve(":8080")</text>
+<text x="1108" y="246" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="13" fill="#4ade80">}</text>
+<text x="1170" y="284" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" fill="#9aa8c0">개발 컨테이너 · tmpfs</text>
+
+</svg>
