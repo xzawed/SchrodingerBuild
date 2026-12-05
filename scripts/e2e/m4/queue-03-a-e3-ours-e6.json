@@ -1,0 +1,277 @@
+{
+  "runId": "m4-a-ours-e6-{{startMs}}",
+  "m4Seed": "{{m4Seed}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      },
+      "switchTimeoutMs": 1800000,
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "src/main.txt",
+      "content": "line 1\nline 2 ours r1\nline 3\nline 4\nline 5 e1\n",
+      "window": "container"
+    },
+    {
+      "step": "writeCanaryLine",
+      "path": "notes.txt",
+      "channel": "ours",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 2,
+        "conflicts": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m4 e3 ours r1Ours"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "pull",
+        "--no-rebase"
+      ],
+      "expectExit": 1,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 2,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "plantHost",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 2,
+        "unreadable": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "markerCheck",
+      "expect": "none",
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "src/main.txt",
+      "side": "ours",
+      "sha256": "287ff415465b7727373728679a842fb722e8386cecb2ce7bfd4add3d035e0cb1",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "src/main.txt",
+      "side": "theirs",
+      "sha256": "eeec1c0cdd418559bb297a5d832ea9d5da58bd3bed0da4d3016e1d2007d43a16",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "notes.txt",
+      "side": "ours",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitAction",
+      "action": "merge",
+      "path": "src/main.txt",
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "gitAction",
+      "action": "merge",
+      "path": "notes.txt",
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "acceptConflicts",
+      "path": "src/main.txt",
+      "which": "both",
+      "window": "container"
+    },
+    {
+      "step": "acceptConflicts",
+      "path": "notes.txt",
+      "which": "both",
+      "window": "container"
+    },
+    {
+      "step": "gitAction",
+      "action": "markResolved",
+      "path": "src/main.txt",
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "gitAction",
+      "action": "markResolved",
+      "path": "notes.txt",
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "messageShown",
+        "id": "gitMarkResolved"
+      },
+      "timeoutMs": 60000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "markerCheck",
+      "expect": "none",
+      "window": "container"
+    },
+    {
+      "step": "markerCheck",
+      "expect": "some",
+      "control": true,
+      "window": "container"
+    },
+    {
+      "step": "unplantHost",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "--no-edit"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "push"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "containerCheck",
+      "label": "e6-git-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "touch /repo/.git/sbuild-probe"
+      ],
+      "expectExit": 1,
+      "window": "container"
+    },
+    {
+      "step": "secretScan",
+      "values": [
+        "m4Canary",
+        "m4CanaryName"
+      ],
+      "targets": [
+        {
+          "kind": "command",
+          "label": "a-inspect-e3",
+          "argv": [
+            "docker",
+            "inspect",
+            "{container}"
+          ]
+        }
+      ],
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}

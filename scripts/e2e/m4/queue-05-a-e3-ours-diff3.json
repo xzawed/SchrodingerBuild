@@ -1,0 +1,224 @@
+{
+  "runId": "m4-a-ours-diff3-{{startMs}}",
+  "m4Seed": "{{m4Seed}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      },
+      "switchTimeoutMs": 1800000,
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "config",
+        "merge.conflictStyle",
+        "diff3"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "src/main.txt",
+      "content": "line 1\nline 2 ours r1\nline 2 theirs r1\nline 3\nline 4 ours r2\nline 5 e1\n",
+      "window": "container"
+    },
+    {
+      "step": "writeCanaryLine",
+      "path": "notes.txt",
+      "channel": "ours",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 2,
+        "conflicts": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m4 e3 ours r2Ours"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "pull",
+        "--no-rebase"
+      ],
+      "expectExit": 1,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 2,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "src/main.txt",
+      "side": "ours",
+      "sha256": "86dea2c9416d926fa0e4225a0e5dd85ccd2af1912f3e4b71967103ef15918537",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "src/main.txt",
+      "side": "theirs",
+      "sha256": "e5fe0081269c92bda3c23ce7e46041a3ecef7eaa4368f6e32e8edf82a840564b",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "notes.txt",
+      "side": "ours",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitAction",
+      "action": "merge",
+      "path": "src/main.txt",
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "gitAction",
+      "action": "merge",
+      "path": "notes.txt",
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "acceptConflicts",
+      "path": "src/main.txt",
+      "which": "both",
+      "window": "container"
+    },
+    {
+      "step": "acceptConflicts",
+      "path": "notes.txt",
+      "which": "both",
+      "window": "container"
+    },
+    {
+      "step": "gitAction",
+      "action": "markResolved",
+      "path": "src/main.txt",
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "gitAction",
+      "action": "markResolved",
+      "path": "notes.txt",
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "messageShown",
+        "id": "gitMarkResolved"
+      },
+      "timeoutMs": 60000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "--no-edit"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "push"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "config",
+        "merge.conflictStyle",
+        "merge"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}

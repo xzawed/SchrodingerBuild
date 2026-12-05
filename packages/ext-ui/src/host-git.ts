@@ -147,7 +147,8 @@ function spawnGit(hooksDir: string, argv: string[], opts: RunOptions = {}): Prom
   });
 }
 
-function runGit(ctx: GitTarget, args: string[], opts?: RunOptions): Promise<RunResult> {
+/** Exported for the dev harness (E6 `markerCheck`), whose own git calls carry the same guard. */
+export function runGit(ctx: GitTarget, args: string[], opts?: RunOptions): Promise<RunResult> {
   const guard =
     ctx.emptyTree === undefined
       ? ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${ctx.hooksDir}`]

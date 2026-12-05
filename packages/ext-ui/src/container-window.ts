@@ -86,7 +86,7 @@ const HEARTBEAT_RETRY_MS = 5_000;
 /** The server's rekey lease lasts 30 minutes; renewed well before that while WS.rekey runs. */
 const REKEY_LEASE_RENEW_MS = 10 * 60_000;
 /** Empty folder for `core.hooksPath` in host git calls, under the extension's global storage (M4 design 6.2). */
-const GIT_EMPTY_HOOKS = 'git-empty-hooks';
+export const GIT_EMPTY_HOOKS = 'git-empty-hooks';
 const VSIX_IN_CONTAINER = '/tmp/sbuild-workspace.vsix';
 const VSCODE_CLI_DIR = /^\/root\/\.vscode-server\/bin\/[A-Za-z0-9._-]+$/;
 /** Fixed script: the first running VS Code server's install folder, from the process command lines. */

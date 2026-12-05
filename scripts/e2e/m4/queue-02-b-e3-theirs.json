@@ -1,0 +1,112 @@
+{
+  "runId": "m4-b-theirs-{{startMs}}",
+  "m4Seed": "{{m4Seed}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "connect",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}",
+      "window": "local"
+    },
+    {
+      "step": "startEditing",
+      "account": "dev2",
+      "answers": {
+        "devImage": "python"
+      },
+      "switchTimeoutMs": 1800000,
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "src/main.txt",
+      "content": "line 1\nline 2 theirs r1\nline 3\nline 4\nline 5 e1\n",
+      "window": "container"
+    },
+    {
+      "step": "writeCanaryLine",
+      "path": "notes.txt",
+      "channel": "theirs",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "%41.txt",
+      "content": "percent 41 e1\npercent 41 theirs r1\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 3,
+        "conflicts": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m4 e3 theirs r1Theirs"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "push"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}

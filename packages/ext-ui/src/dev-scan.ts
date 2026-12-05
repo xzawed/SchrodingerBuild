@@ -7,14 +7,33 @@ import { createReadStream } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { basename, join, relative, sep } from 'node:path';
 
-export type NeedleCategory = 'canary' | 'canaryTerminal' | 'canaryTest' | 'canaryDebug' | 'token' | 'key' | 'importSource';
+export type NeedleCategory =
+  | 'canary'
+  | 'canaryTerminal'
+  | 'canaryTest'
+  | 'canaryDebug'
+  | 'token'
+  | 'key'
+  | 'importSource'
+  | 'm4Canary'
+  | 'm4CanaryName';
 export interface Needle {
   category: NeedleCategory;
   bytes: Buffer;
 }
 export type Hits = Record<NeedleCategory, number>;
 
-export const zeroHits = (): Hits => ({ canary: 0, canaryTerminal: 0, canaryTest: 0, canaryDebug: 0, token: 0, key: 0, importSource: 0 });
+export const zeroHits = (): Hits => ({
+  canary: 0,
+  canaryTerminal: 0,
+  canaryTest: 0,
+  canaryDebug: 0,
+  token: 0,
+  key: 0,
+  importSource: 0,
+  m4Canary: 0,
+  m4CanaryName: 0,
+});
 
 function textForms(text: string): Buffer[] {
   return [Buffer.from(text, 'utf8'), Buffer.from(text, 'utf16le')];

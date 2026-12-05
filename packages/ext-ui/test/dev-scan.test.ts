@@ -128,7 +128,7 @@ test('names count a name-only hit', async () => {
   const r = await scanPath(dir, textNeedles('canary', canary), { names, maxLocations: 10 });
   expect(r.hits.canary).toBe(1);
   expect(r.locations).toEqual([
-    { path: 'pre<canary>post.txt', name: true, hits: { canary: 1, canaryTerminal: 0, canaryTest: 0, canaryDebug: 0, token: 0, key: 0, importSource: 0 } },
+    { path: 'pre<canary>post.txt', name: true, hits: { canary: 1, canaryTerminal: 0, canaryTest: 0, canaryDebug: 0, token: 0, key: 0, importSource: 0, m4Canary: 0, m4CanaryName: 0 } },
   ]);
   for (const loc of r.locations ?? []) expect(loc.path.includes(canary)).toBe(false);
 

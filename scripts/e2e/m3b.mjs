@@ -11,13 +11,16 @@
 //   node scripts/e2e/m3b.mjs close-editor --profile <name>          WM_CLOSE, so the editor flushes its state (B3)
 //   node scripts/e2e/m3b.mjs window --profile <name> --clone <path>
 //   node scripts/e2e/m3b.mjs b11-control [--timeout-min <n>]        Docker and VS Code; a plain folder, no server
-//   node scripts/e2e/m3b.mjs cleanup --profile <name> [--clone-name <name>]
+//   node scripts/e2e/m3b.mjs bare --name <name>                  M4: a bare repository, and the M4 seed on first use
+//   node scripts/e2e/m3b.mjs clone-from --name <name> --from <bare name>   M4: a clone whose origin is that bare repository
+//   node scripts/e2e/m3b.mjs worktree --clone-name <name> --name <name>    M4: a git worktree of an M4 clone
+//   node scripts/e2e/m3b.mjs cleanup [--profile <name>] [--clone-name <name>]   also every M4 worktree, clone, bare repository, marker and seed
 //
 // node:sqlite (Cursor's glass switch, `prepare`) needs --experimental-sqlite before Node 22.13: the driver starts
 // itself again with the flag. Output is counts, booleans, times and digests. Window titles are not printed: a
 // container window's title carries the open file's plaintext name.
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { connect } from 'node:net';
@@ -44,6 +47,17 @@ const ACCOUNTS_FILE = join(OUT_DIR, 'accounts.json');
 const VSIX = join(ROOT, 'packages', 'ext-ui', 'dist', 'sbuild-ui-dev.vsix');
 const TEMPLATES = join(ROOT, 'scripts', 'e2e', 'm3b');
 const FIXTURES = join(ROOT, 'scripts', 'e2e', 'fixtures', 'm3b');
+// M4 (plan docs/superpowers/plans/2026-12-05-m4-git-diff-merge.md Task 8): clones with a shared remote, and E6's markers.
+const CLONES = join(WORK, 'clones');
+const BARE = join(WORK, 'bare');
+const M4_FIXTURE = join(ROOT, 'scripts', 'e2e', 'fixtures', 'm4');
+/** 64 hex digits; the harness derives the M4 canaries from it. Every launch of one measurement renders the same one. */
+const M4_SEED = join(WORK, 'm4-seed');
+/** Where E6's planted commands leave files: the harness's log folder (WORK) + `m4-marker`. */
+const M4_MARKER = join(WORK, 'm4-marker');
+/** The clones and worktrees `clone-from` and `worktree` made, for `cleanup`. */
+const M4_REGISTRY = join(WORK, 'm4-clones.json');
+const SEED = /^[0-9a-f]{64}$/;
 const PINS = join(ROOT, 'packages', 'ext-ui', 'pinned-resources.json');
 const EDITORS = {
   cursor: {
@@ -154,6 +168,115 @@ async function clone(o) {
   console.log(dir);
 }
 
+// ---- M4 ----------------------------------------------------------------------------------------
+
+function m4Name(value, flag, what) {
+  if (typeof value !== 'string') fail(`${flag} <${what}>`);
+  if (!NAME.test(value)) fail(`${flag}: lowercase letters, digits and -`);
+  return value;
+}
+
+function readRegistry() {
+  if (!existsSync(M4_REGISTRY)) return { clones: [], worktrees: [] };
+  const raw = JSON.parse(readFileSync(M4_REGISTRY, 'utf8'));
+  return {
+    clones: (raw.clones ?? []).filter((n) => NAME.test(n)),
+    worktrees: (raw.worktrees ?? []).filter((w) => NAME.test(w?.name) && NAME.test(w?.of)),
+  };
+}
+
+function register(update) {
+  const reg = readRegistry();
+  update(reg);
+  writeFileSync(M4_REGISTRY, JSON.stringify(reg));
+}
+
+function readSeed() {
+  const seed = existsSync(M4_SEED) ? readFileSync(M4_SEED, 'utf8').trim() : '';
+  if (!SEED.test(seed)) fail('no M4 seed; run bare first');
+  return seed;
+}
+
+async function bare(o) {
+  const name = m4Name(o.name, '--name', 'name');
+  const dir = join(BARE, `${name}.git`);
+  if (existsSync(dir)) fail(`bare repository ${name} exists`);
+  await mkdir(BARE, { recursive: true });
+  await run('git', ['init', '--bare', '-q', '-b', 'main', dir]);
+  if (!existsSync(M4_SEED)) writeFileSync(M4_SEED, randomBytes(32).toString('hex'));
+  console.log(dir);
+}
+
+/**
+ * Local settings that keep the measurement off the requester's global git config: a fixed identity (no real name or
+ * e-mail in the commits), no signing, the default conflict style (E3's diff3 round sets its own), no rerere (a later
+ * round would replay an earlier resolution) and a pull that may merge.
+ */
+const CLONE_CONFIG = [
+  ['user.name', 'sbuild-e2e'],
+  ['user.email', 'sbuild-e2e@example.invalid'],
+  ['commit.gpgsign', 'false'],
+  ['merge.conflictStyle', 'merge'],
+  ['rerere.enabled', 'false'],
+  ['pull.ff', 'true'],
+];
+
+async function cloneFrom(o) {
+  const name = m4Name(o.name, '--name', 'name');
+  const from = m4Name(o.from, '--from', 'bare name');
+  const source = join(BARE, `${from}.git`);
+  if (!existsSync(join(source, 'HEAD'))) fail(`no bare repository ${from}; run bare first`);
+  const dir = join(CLONES, name);
+  if (existsSync(dir)) fail(`clone ${name} exists`);
+  await mkdir(CLONES, { recursive: true });
+  register((reg) => reg.clones.includes(name) || reg.clones.push(name));
+  await run('git', ['clone', '-q', source, dir], { windowsHide: true });
+  for (const [key, value] of CLONE_CONFIG) await run('git', ['-C', dir, 'config', '--local', key, value], { windowsHide: true });
+  // A clone of an empty repository: its first commit goes on main whatever init.defaultBranch says.
+  const born = await run('git', ['-C', dir, 'rev-parse', '--verify', '-q', 'HEAD'], { windowsHide: true }).then(
+    () => true,
+    () => false,
+  );
+  if (!born) await run('git', ['-C', dir, 'symbolic-ref', 'HEAD', 'refs/heads/main'], { windowsHide: true });
+  console.log(dir);
+}
+
+async function worktree(o) {
+  const of = m4Name(o['clone-name'], '--clone-name', 'clone name');
+  const name = m4Name(o.name, '--name', 'worktree name');
+  const main = join(CLONES, of);
+  if (!existsSync(join(main, '.git'))) fail(`no clone ${of}; run clone-from first`);
+  const dir = join(CLONES, name);
+  if (existsSync(dir)) fail(`${name} exists`);
+  register((reg) => reg.worktrees.some((w) => w.name === name) || reg.worktrees.push({ name, of }));
+  await run('git', ['-C', main, 'worktree', 'add', '-q', dir], { windowsHide: true });
+  console.log(dir);
+}
+
+const rmTree = (dir) => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => undefined);
+
+/** Every M4 worktree (through git first, so its clone forgets it), clone, bare repository, marker and the seed. */
+async function cleanupM4() {
+  const reg = readRegistry();
+  for (const w of reg.worktrees) {
+    const main = join(CLONES, w.of);
+    const dir = join(CLONES, w.name);
+    if (existsSync(join(main, '.git')) && existsSync(dir)) {
+      await run('git', ['-C', main, 'worktree', 'remove', '--force', '--force', dir], { windowsHide: true }).catch(() => undefined);
+    }
+    await rmTree(dir);
+  }
+  for (const name of reg.clones) await rmTree(join(CLONES, name));
+  for (const dir of [BARE, M4_MARKER]) await rmTree(dir);
+  rmSync(M4_SEED, { force: true });
+  const dirs = [...reg.worktrees.map((w) => join(CLONES, w.name)), ...reg.clones.map((n) => join(CLONES, n)), BARE, M4_MARKER];
+  let left = 0;
+  for (const dir of dirs) left += (await countFiles(dir)) + (existsSync(dir) ? 1 : 0);
+  if (left === 0) rmSync(M4_REGISTRY, { force: true });
+  say(`M4: ${reg.clones.length} clone(s), ${reg.worktrees.length} worktree(s); ${left} item(s) could not be removed`);
+  return left;
+}
+
 const jsonText = (value) => JSON.stringify(value).slice(1, -1);
 
 /** The version sbuild-ui pins for a bundled file (B10 checks Cursor's rust-analyzer against it). */
@@ -167,13 +290,18 @@ function pinnedVersion(name) {
  * Queue templates are JSON with no machine paths. Inside strings: `{{clone}}`, `{{repo}}`, `{{work}}`, `{{projectId}}`,
  * `{{appData}}`, `{{localAppData}}`, `{{temp}}`, `{{editorKind}}`, `{{scanImage}}`, `{{markerGit}}`, `{{markerTask}}`,
  * `{{rustAnalyzerPin}}`, `{{startMs}}` and `{{fixture:<lang>}}`. A whole string `"{{num:<name>}}"` becomes that number, and `"{{file:<name>}}"`
- * becomes the text of that file of scripts/e2e/m3b/ (a script for `containerCheck`).
+ * becomes the text of that file of scripts/e2e/m3b/ (a script for `containerCheck`). M4: `{{m4Fixture}}` (the M4
+ * example folder) and `{{m4Seed}}` (the seed `bare` made; a template that uses it needs one).
  */
 function render(text, vars) {
+  // Every placeholder must be one of the forms below; one the replacements skip would reach the harness as text.
+  for (const [whole] of text.matchAll(/\{\{[^{}]*\}\}/g)) {
+    if (!/^\{\{(?:file:[a-z0-9.-]+|num:[A-Za-z][A-Za-z0-9]*|[A-Za-z][A-Za-z0-9]*(?::[a-z]+)?)\}\}$/.test(whole)) fail(`unknown placeholder ${whole}`);
+  }
   return text
     .replace(/"\{\{file:([a-z0-9.-]+)\}\}"/g, (_, f) => JSON.stringify(readFileSync(join(TEMPLATES, f), 'utf8')))
-    .replace(/"\{\{num:([A-Za-z]+)\}\}"/g, (whole, key) => (typeof vars[key] === 'number' ? String(vars[key]) : fail(`not a number: ${whole}`)))
-    .replace(/\{\{([A-Za-z]+)(?::([a-z]+))?\}\}/g, (whole, key, arg) => {
+    .replace(/"\{\{num:([A-Za-z][A-Za-z0-9]*)\}\}"/g, (whole, key) => (typeof vars[key] === 'number' ? String(vars[key]) : fail(`not a number: ${whole}`)))
+    .replace(/\{\{([A-Za-z][A-Za-z0-9]*)(?::([a-z]+))?\}\}/g, (whole, key, arg) => {
       if (key === 'fixture') return jsonText(join(FIXTURES, arg));
       if (!(key in vars)) fail(`unknown placeholder ${whole}`);
       return typeof vars[key] === 'number' ? String(vars[key]) : jsonText(vars[key]);
@@ -246,7 +374,15 @@ async function launch(o) {
     markerTask: join(WORK, 'b11-task-marker').replaceAll('\\', '/'),
     // B10: Cursor's rust-analyzer must be the version sbuild-ui pins.
     rustAnalyzerPin: pinnedVersion('rust-analyzer-linux-x64.vsix'),
+    m4Fixture: M4_FIXTURE,
+    ...(template.includes('{{m4Seed}}') ? { m4Seed: readSeed() } : {}),
   });
+  // A template whose JSON the rendering broke (a value with a quote) fails here, not as `queueInvalid` in the editor.
+  try {
+    JSON.parse(queue);
+  } catch {
+    fail('the rendered queue is not JSON');
+  }
   // A port a portCheck step uses must be free on this PC, or the check could reach another program (Grok review).
   for (const port of JSON.parse(queue).steps.filter((s) => s.step === 'portCheck').map((s) => s.port)) {
     if (await portInUse(port)) fail(`port ${port} is in use on this PC; portCheck would not reach the container`);
@@ -270,6 +406,9 @@ async function launch(o) {
   const startDeadline = Date.now() + Number(o['start-min'] ?? 10) * 60_000;
   while (Date.now() < deadline) {
     const entries = readLog(log);
+    // The harness refused the queue and runs nothing: waiting for queueDone would last until the timeout.
+    const invalid = entries.find((e) => e.type === 'queueInvalid');
+    if (invalid !== undefined) fail(`the harness refused the queue (${invalid.error ?? '-'} at ${invalid.at ?? '-'}); the editor is still open`);
     if (entries.some((e) => e.type === 'queueDone')) {
       const { failed, prompts } = summarize(entries);
       // A notice the run must show (a refusal: B2, B8); a queue alone cannot see one shown in the other window.
@@ -485,7 +624,7 @@ async function b11Control(o) {
   } finally {
     // Every way out removes the planted folder and the profile (Grok review of PR #111). A removal that fails is
     // reported, never thrown, so the result still prints (Cursor Bugbot on PR #111).
-    await cleanup({ profile: p.name }).catch(() => say(`profile ${p.name}: cleanup failed; run cleanup --profile ${p.name}`));
+    await cleanupProfile({ profile: p.name }).catch(() => say(`profile ${p.name}: cleanup failed; run cleanup --profile ${p.name}`));
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => undefined);
   }
   const left = existsSync(dir);
@@ -507,7 +646,8 @@ async function countFiles(dir) {
   return n;
 }
 
-async function cleanup(o) {
+/** The profile's editor, folders and rendered queue. */
+async function cleanupProfile(o) {
   const p = profile(o.profile);
   if ((await editorProcesses(p.ud)).length > 0) {
     await killEditor(o);
@@ -518,6 +658,14 @@ async function cleanup(o) {
   if (left === 0) rmSync(p.meta, { force: true });
   for (const f of [`${p.name}-queue.json`]) rmSync(join(WORK, f), { force: true });
   say(`profile ${p.name}: ${left} file(s) could not be removed`);
+}
+
+/**
+ * `--profile`: that profile (an editor of it is stopped first). `--clone-name`: a clone made by `clone`. Always: what
+ * the M4 commands made. Without `--profile` no editor is looked for.
+ */
+async function cleanup(o) {
+  if (o.profile !== undefined) await cleanupProfile(o);
   const cloneName = o['clone-name'];
   if (typeof cloneName === 'string') {
     if (!NAME.test(cloneName)) fail('--clone-name: the name given to `clone`');
@@ -525,6 +673,7 @@ async function cleanup(o) {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => undefined);
     say(`clone ${cloneName}: ${await countFiles(dir)} file(s) could not be removed`);
   }
+  if ((await cleanupM4()) > 0) process.exitCode = 1;
 }
 
 /** Installs the current dev VSIX into a prepared profile again, after a harness change (the editor must be closed). */
@@ -548,6 +697,9 @@ const COMMANDS = {
   'close-editor': closeEditor,
   window: windowCheck,
   'b11-control': b11Control,
+  bare,
+  'clone-from': cloneFrom,
+  worktree,
   cleanup,
 };
 const [command, ...rest] = process.argv.slice(2);
@@ -564,6 +716,7 @@ const { values } = parseArgs({
     clone: { type: 'string' },
     'clone-id': { type: 'string' },
     'clone-name': { type: 'string' },
+    from: { type: 'string' },
     out: { type: 'string' },
     'max-min': { type: 'string' },
     'timeout-min': { type: 'string' },

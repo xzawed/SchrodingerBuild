@@ -1160,6 +1160,18 @@ describe('M4 queue templates', () => {
       expect(usesSeed && q.m4Seed === undefined, f).toBe(false);
     }
   });
+  // Measured 2026-12-06 (queue 11): `sbuild.git.open` returns false until the git model has its first status, and a
+  // new window has none. A `gitSummary` waits for it.
+  it('every gitOpen and gitAction in a new window comes after a gitSummary', () => {
+    for (const { f, q } of parsed()) {
+      let ready = false;
+      q.steps.forEach((s, i) => {
+        if (s.step === 'startEditing' || s.step === 'stopEditing' || (s.step === 'command' && s.id === 'sbuild.importCode')) ready = false;
+        if (s.step === 'gitSummary') ready = true;
+        if (s.step === 'gitOpen' || s.step === 'gitAction') expect(ready, `${f} step ${i}`).toBe(true);
+      });
+    }
+  });
 });
 
 // Grok review of PR #106: a forwarded URI without a port must not fall back to 80.

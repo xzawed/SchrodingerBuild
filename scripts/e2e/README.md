@@ -328,6 +328,70 @@ canary 값은 지금처럼 `SecretStorage`에서 읽고 큐 필드로 넘기지 
 - 디버그 콘솔 입력은 DAP로만 넣는다. 콘솔 입력 칸에 글자를 치는 방법은 쓰지 않는다. 초점이 소스 편집기에 있으면 canary가 작업 공간 파일과 그 백업에 들어가기 때문이다. 그래서 편집기의 콘솔 입력 기록은 재지 않는다.
 - 터미널 출력은 1.90 API로 읽을 수 없어 확인하지 않는다. 보낸 뒤 3초 기다린다.
 
+## M4 비교·병합 실측
+
+M4 설계(`docs/superpowers/specs/2026-11-29-m4-git-diff-merge-design.md`) 8장의 E1–E8을 잰다. 계획: `docs/superpowers/plans/2026-12-05-m4-git-diff-merge.md` Task 8(하네스)·Task 9(측정). 드라이버는 M3-B의 `m3b.mjs`이고, 편집기는 한 번에 하나만 띄운다. 큐는 창마다 하나다(`launch`는 큐 하나를 끝까지 돌리고, 큐 사이의 서버 조작과 드라이버 명령은 사람이 한다).
+
+```powershell
+node scripts/e2e/onprem.mjs up
+pnpm --filter sbuild-ui package:dev
+node scripts/e2e/m3b.mjs prepare --editor cursor --profile m4c
+node scripts/e2e/m3b.mjs bare --name m4                          # 처음이면 M4 씨앗(m4-seed)도 만든다
+node scripts/e2e/m3b.mjs clone-from --name a --from m4
+node scripts/e2e/m3b.mjs launch --profile m4c --queue scripts/e2e/m4/queue-01-a-e1-e2.json --clone "$env:TEMP\sbuild-e2e\m3b\clones\a"
+node scripts/e2e/m3b.mjs close-editor --profile m4c
+node scripts/e2e/m3b.mjs clone-from --name b --from m4          # 01의 push 뒤
+node scripts/e2e/m3b.mjs launch --profile m4c --queue scripts/e2e/m4/queue-02-b-e3-theirs.json --clone "$env:TEMP\sbuild-e2e\m3b\clones\b"
+# … 03–12. 창마다 close-editor
+node scripts/e2e/m3b.mjs cleanup --profile m4c                  # 프로필과 M4가 만든 것 모두
+```
+
+| 명령 | 하는 일 |
+|---|---|
+| `bare --name <n>` | `%TEMP%\sbuild-e2e\m3b\bare\<n>.git`에 `git init --bare -b main`. `m4-seed`가 없으면 32바이트 무작위 값(hex)을 쓴다. 같은 측정의 `launch`마다 같은 씨앗이 들어간다 |
+| `clone-from --name <n> --from <bare 이름>` | `clones\<n>`에 그 bare 저장소를 `git clone`한다. `origin`이 bare라 `hostGit push`·`pull`에 경로가 필요 없다. 클론의 로컬 설정에 고정 신원(`sbuild-e2e`, `sbuild-e2e@example.invalid`), 서명 끔, `merge.conflictStyle merge`, `rerere.enabled false`, `pull.ff true`를 둔다. 요청자의 전역 git 설정(실명, 서명, zdiff3, rerere, `pull.ff only`)이 결과를 바꾸지 않게 하려는 것이다. 빈 저장소를 받으면 `HEAD`를 `main`으로 둔다 |
+| `worktree --clone-name <n> --name <w>` | `clones\<n>`에서 `git worktree add clones\<w>`(가지 `<w>`가 생긴다) |
+| `cleanup [--profile <p>] [--clone-name <n>]` | `--profile`이 있으면 M3-B와 같다. 늘 M4 것도 지운다: 연결된 worktree를 `git worktree remove --force`로 먼저 걷고, `clone-from`·`worktree`가 만든 클론(`m4-clones.json`에 적힌 것), `bare\`, `m4-marker\`, `m4-seed`를 지운다. 지우지 못한 것이 있으면 종료 코드 1이다. `--profile` 없이 부르면 편집기를 찾지 않는다 |
+
+- 템플릿의 자리표시자에 `{{m4Fixture}}`(`scripts/e2e/fixtures/m4`, 가져오기 원본)와 `{{m4Seed}}`(씨앗이 없으면 `launch`가 멈춘다)를 더했다. 이름에 숫자가 든 자리표시자는 전에는 채워지지 않고 그대로 큐에 들어갔다. 이제 모르는 모양의 자리표시자는 `launch`가 거부하고, 하네스가 큐를 거부하면(`queueInvalid`) 시간 초과까지 기다리지 않고 바로 실패한다.
+- 계정: 클론 A는 dev1, 클론 B는 dev2(E3의 "다른 계정"). 프로필 하나로 창마다 로그인한다.
+- 예제(`fixtures/m4`)는 `src/main.txt`, `src/old.txt`(E1에서 지운다), `%41.txt`, `notes.txt`, 바이너리 `logo.bin`이다. `dir with space/a#b?.txt`는 Windows 파일 이름에 `?`를 쓸 수 없어 큐의 `writeFile`이 컨테이너에서 만든다. `*.bin`은 루트 `.gitattributes`에서 `binary`다.
+- 기대 해시는 템플릿에 적혀 있다. canary는 해시를 적는 파일에 넣지 않고 `notes.txt`(내용)와 `names/`(이름)에만 `writeCanaryLine`으로 쓴다. 합친 내용(E3 ③)의 해시는 편집기 merge-conflict 확장의 "둘 다 받기"가 현재 쪽 뒤에 들어오는 쪽을 붙인다고 보고 정했다. `pull --rebase`에서 현재(HEAD)는 upstream, 곧 클론 B 쪽이라 `ours`·`theirs`의 기대값과 합친 줄 순서가 다른 둘과 반대다.
+
+| 큐 | 창 | 재는 것 | 큐 앞에 할 것 |
+|---|---|---|---|
+| `queue-01-a-e1-e2` | A | 가져오기, `writeCanaryLine head`·`name`(이름 canary 파일을 연다: E4 양성 대조), 기준 커밋과 `push -u`. E1: 고침 5(`notes.txt`의 head 줄 지움 포함, 바이너리 1), 지움 1, 새 파일 1(`add -A`), 추적 안 함 1 → `changes 7, untracked 1`. E2: 특수 이름을 포함한 `gitOpen head`의 해시, 바이너리는 "비교하지 않음" 문구의 해시, 연 뒤 `quickDiffServed ≥ 1`. 커밋·push, `docker inspect` 검색 | `bare`, `clone-from a` |
+| `queue-02-b-e3-theirs` | B | `connect`, E3 ① 1회차(같은 줄, `notes.txt`의 `theirs` 줄, A가 건드리지 않는 `%41.txt`) 커밋·push | `clone-from b` |
+| `queue-03-a-e3-ours-e6` | A | E3 ② 1회차와 E6: 충돌 뒤 `plantHost` → `unreadable 1`로 다시 읽힘 확인 → `markerCheck none` → `compareSides` 해시 → 병합·둘 다 받기·해결됨 → `gitMarkResolved` 알림 → `markerCheck none` → `markerCheck some, control` → `unplantHost` → `commit --no-edit`·push. `/repo/.git` 쓰기 실패, `docker inspect` 검색 | |
+| `queue-04-b-e3-check-theirs-diff3` | B | E3 ③ 1회차(`fileSha256`), ① 2회차 | |
+| `queue-05-a-e3-ours-diff3` | A | `merge.conflictStyle diff3`로 ② 2회차, 끝에 `merge`로 되돌린다 | |
+| `queue-06-b-e3-check-theirs-rebase` | B | ③ 2회차, ① 3회차 | |
+| `queue-07-a-e3-ours-rebase` | A | `pull --rebase`로 ② 3회차, `rebase --continue` | |
+| `queue-08-b-e3-check` | B | ③ 3회차 | |
+| `queue-09-scan-e4-e7` | A(로컬 창만) | E4·E7: `m4Canary`·`m4CanaryName`을 프로필, `%APPDATA%`, `%LOCALAPPDATA%`, `%TEMP%`, 클론 A·B, bare, 확장 볼륨에서 찾는다. 이름 canary의 양성 대조 위치가 나오므로 `--allow-failed`로 띄운다 | `close-editor` 뒤 다시 `launch` |
+| `queue-10-a-e5-rekey` | A | E5: 재암호화 → 다시 시작 → 옛 판 HEAD 객체의 `gitOpen head` 해시 | `onprem.mjs admin rotate` |
+| `queue-11-a-e5-destroyed` | A | E5: "파기된 키 판" 문구의 해시, 재암호화 커밋·push | `onprem.mjs admin destroy <옛 판>` |
+| `queue-12-wt-e8` | wt | E8: worktree에서 E1·E2, 커밋 뒤 `changes 0`, 가지 둘을 만들어 `merge`로 충돌(암호화된 파일은 git에 바이너리라 작업 트리는 그대로) → `conflicts 1`, `merge --abort` | `worktree --clone-name a --name wt` |
+
+### M4 단계
+
+| 단계 | 하는 일 | 로그에 남는 것 |
+|---|---|---|
+| `hostGit {args, expectExit?}` | 호스트에서 `git -C <이 창의 클론> …args`. 사용자가 하는 git이라 막음을 걸지 않는다. 첫 인자는 `add`, `commit`, `push`, `pull`, `fetch`, `merge`, `rebase`, `cherry-pick`, `checkout`, `switch`, `reset`, `rm`, `config`, `worktree` 가운데 하나다(`gc`, `-c`, `--exec-path` 등은 거부). 환경에 `GIT_EDITOR=true`, `GIT_SEQUENCE_EDITOR=true`, `GIT_MERGE_AUTOEDIT=no`, `GIT_TERMINAL_PROMPT=0`을 두어 사람을 기다리지 않는다. 출력은 버리고, 5분 상한이다. 이 창의 클론은 컨테이너 창이면 세션의 클론, 로컬 창이면 연 폴더다 | `command`(첫 인자), `exitCode` |
+| `gitSummary {expect, timeoutMs}` | `WS.gitSummary`를 1초마다 불러 `expect`의 개수(`conflicts`, `changes`, `untracked`, `unreadable`은 같음, `quickDiffServed`는 하한)가 맞을 때까지 기다린다. 첫 상태가 오기 전의 0은 맞은 것으로 치지 않는다 | 개수, `matched` |
+| `gitOpen {path, side, sha256?, timeoutMs}` | `head`는 `sbuild.git.open`, `ours`·`theirs`는 `sbuild.git.compareSides`를 컨테이너 URI로 부른다. 같은 경로의 비교 탭이 열려 있으면 먼저 닫는다. 명령 뒤 새로 생긴 비교 탭을 모든 탭 그룹에서 찾는다(Cursor 컨테이너 창에서 활성 그룹에 탭이 없고 비교는 다른 그룹에 열린 적이 있다). 그 탭의 `sbuild-git:` 쪽(`head`·`ours`는 왼쪽, `theirs`는 오른쪽)의 경로가 `/<path>`인지, 그 문서의 글이 `sha256`인지 본다. 찾지 못하면 `NoDiffTab`과 탭의 종류·URI 스킴(경로 없음)을 남긴다. 글은 이 확장 호스트에서 `textDocuments` 또는 `openTextDocument`로 읽고, 옛 키를 받는 중일 수 있어 `timeoutMs`까지 다시 읽는다. 글과 해시는 남기지 않는다. `sha256`이 없으면 읽히는지만 본다(canary가 든 `notes.txt`) | `opened`, `uriMatches`, `contentMatches`(또는 `contentReadable`), 실패면 `contentReason`(`Mismatch`, `DocumentUnavailable`) |
+| `gitAction {action, path, timeoutMs}` | `sbuild.git.merge`·`markResolved`·`keepRemaining`·`deleteFile`을 `{ confirmed: true }`로 부르고 `timeoutMs`까지 기다린다. 병합은 `written`, 나머지는 `resolved ≥ 1`이고 `failed`·`unsettled`가 0이어야 통과다 | `outcome`(병합 결과 코드, 개수, 오류 코드, `timeout`, `invalid`) |
+| `acceptConflicts {path, which}` | 먼저 `merge-conflict.accept.all-<which>`(`current`, `incoming`, `both`)가 `getCommands(true)`에 있는지 보고, 없으면 `NoMergeConflictCommand`로 실패한다. merge-conflict 확장은 `extensionKind`가 없어 컨테이너의 확장 호스트에서 돌고, `all-both`는 URI를 받지 않고 그 호스트의 활성 편집기에 대해 돈다. 그래서 시도마다 파일을 다시 보이고, 이 호스트에서 활성이 될 때까지(최대 2초) 기다린 뒤 0.5초 두고 명령을 부르고, 고친 글이 돌아올 때까지(최대 2초) 본다(최대 세 번). 그다음 저장한다 | `markersBefore`, `markersLeft`, `attempts`, `activeHere`(파일이 이 호스트에서 활성이었던 시도 수), `saved` |
+| `writeCanaryLine {path, channel, open?}` | `head`·`ours`·`theirs`: 작업 공간 파일 끝에 그 채널의 파생 canary 한 줄을 붙인다. `name`: 빈 파일 `<path>/m4-<canary>.txt`를 만들고, `open: true`면 편집기로 연다(`name`에서만) | `written`, `opened` |
+| `plantHost {}` / `unplantHost {}` | 이 창의 클론에 E6의 설정 `core.fsmonitor`·`filter.mark.clean`, 훅 `post-index-change`, 작업 트리 `.gitattributes`(`* filter=mark`)를 심고 걷는다. 셋 다 실행되면 `<로그 폴더>\m4-marker\<종류>-<PID>`를 만드는 셸 명령이다. clean 필터는 내용을 그대로 넘긴다(`cat`). 넷 중 하나라도 이미 있으면 심지 않고, 걷을 때는 심은 내용 그대로인 것만 지운다 | `planted`, `parts` |
+| `markerCheck {expect, control?}` | 표식 수를 종류별로 센 뒤 지운다. 스테이징 목록(`diff --cached --raw`)과 저장소 열기는 `host-git.ts`의 막음(`runGit`, 같은 빈 훅 폴더)으로 한다. `control: true`면 세기 전에 막음 없이 `git add -- <스테이징한 경로>`를 한다(양성 대조). `none`은 표식 0이고 스테이징한 blob마다 디스크 파일과 같아야 통과다(스테이징한 것이 없으면 참이다. `staged`로 본다). `some`은 1 이상이면 통과다 | `markers`, `byKind`, `staged`, `stagedMatches`, `controlExit` |
+
+- 파생 canary: 큐의 `m4Seed`에서 `sha256(seed + ':' + channel)`의 hex(64자)다. 하네스 메모리에만 있다. 렌더한 큐 파일(`%TEMP%` 아래)에는 씨앗만 있어 E4의 `%TEMP%` 검색에 걸리지 않는다.
+- `secretScan`의 값 `m4Canary`(`head`·`ours`·`theirs`, 내용 바늘)와 `m4CanaryName`(`name`, 내용 바늘과 이름 바늘). 큐에 `m4Seed`가 없으면 `NoM4Seed`로 실패한다.
+- E6의 심기는 이 PC(git 2.56.0.windows.2)에서 편집기 없이 대조했다: 막은 `status`·`diff --cached`·`add`는 표식 0, 막지 않은 `add`는 내용이 바뀐 파일에서 fsmonitor 2(훅 버전 2, 1), clean 1, `post-index-change` 1, 바뀌지 않은 파일에서 fsmonitor 2, `post-index-change` 1이다. 전역 `core.hooksPath`가 있는 PC에서는 클론의 `.git/hooks`에 심은 훅이 돌지 않으므로 `byKind`로 확인한다.
+- 03이 `plantHost`와 `unplantHost` 사이에서 멈추면 심은 것이 클론 A에 남는다. 그 클론으로 `launch`하면 편집기의 로컬 창이 심은 클론을 연다. 설계상 제품은 낯선 항목이 남은 클론을 다시 열지 않는다(B11). 2026-12-06 측정에서 하네스가 45초 기다리기만 한 로컬 창에서 clean 표식 32개가 나왔다(fsmonitor·훅 0). 같은 상태의 컨테이너 창 15초는 0이었다. 제품의 로컬 창 코드는 작업 트리를 해시하는 git을 부르지 않으므로 편집기 자체의 git이다. 그래서 E6의 `markerCheck none`은 심기부터 걷기까지가 한 컨테이너 세션 안일 때만 판정에 쓴다. 멈췄으면 `unplantHost` 한 단계짜리 큐(로컬 창)로 걷고, `--profile` 없는 `cleanup`(M4 것만 지운다) 뒤 `bare`부터 다시 잰다. 03의 앞부분(병합 중인 클론)은 되돌릴 수 없기 때문이다.
+- 알려진 한계: worktree는 클론 A의 `.git/config`(`sbuild.projectId`, `sbuild.cloneId`)를 함께 쓴다. 그래서 E8은 `connect` 없이 시작하고, 컨테이너 이름이 클론 A와 같다(한 번에 한 창만 띄운다).
+
 ## 정리
 
 ```powershell
@@ -341,3 +405,4 @@ git status --short --ignored         # 남은 것이 없는지 확인
 - M2-B2: `Backups` 사본(`%TEMP%\sbuild-e2e` 아래라 위 명령으로 함께 지워진다), 측정용 이미지(`sbuild-e2e-*`), 측정이 만든 호스트 데이터 폴더 `%LOCALAPPDATA%\SchrodingerBuild\{drafts,ignored}\<측정 프로젝트 ID>`를 지운다. 데이터 폴더는 절대 경로로, 측정 프로젝트 ID 아래만 지운다.
 - `sbuild-<kind>-bin`·`sbuild-<kind>-ext` 볼륨은 실제 사용과 겹칠 수 있으므로 측정 정리에서 지우지 않는다.
 - M3-B: `m3b.mjs cleanup --profile <이름> --clone-name <이름>`으로 프로필과 클론을 지운다. 의존성 캐시 볼륨(`sbuild-devcache-<프로젝트 앞 8자>-<이름>`)은 측정 프로젝트의 것만 `docker volume rm`으로 지운다.
+- M4: 같은 `cleanup`이 worktree, M4 클론, bare 저장소, 표식, 씨앗도 지운다. 그래서 편집기를 바꿔 다시 잴 때는 `bare`부터 다시 한다.
