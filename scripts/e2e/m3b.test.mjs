@@ -134,3 +134,32 @@ test('clone-from and worktree refuse names and sources that are not there, and m
     rmSync(temp, { recursive: true, force: true });
   }
 });
+
+// M4 Task 9: Dev Containers 0.486.0 asks once per profile, in a modal, before it attaches to a container ("Attaching to
+// a container may execute arbitrary code."). Until a person answers, the first container window never opens, so a
+// new VS Code profile has to carry the answer.
+const DEV_VSIX = fileURLToPath(new URL('../../packages/ext-ui/dist/sbuild-ui-dev.vsix', import.meta.url));
+test(
+  'prepare for VS Code records the Dev Containers attach confirmation in the new profile',
+  { skip: process.platform !== 'win32' ? 'the driver runs the editor CLI through cmd.exe' : !existsSync(DEV_VSIX) && 'no dev VSIX' },
+  async () => {
+    const temp = mkdtempSync(join(tmpdir(), 'sbuild-m3b-test-'));
+    try {
+      const cli = join(temp, 'fake-code.cmd');
+      writeFileSync(cli, '@exit /b 0\r\n');
+      const r = driver(['prepare', '--editor', 'code', '--profile', 'm3b-test'], { ...tempEnv(temp), SBUILD_E2E_CODE_CLI: cli });
+      assert.equal(r.status, 0, r.stderr);
+      const { DatabaseSync } = await import('node:sqlite');
+      const db = new DatabaseSync(join(temp, 'sbuild-e2e', 'profiles', 'm3b-test-ud', 'User', 'globalStorage', 'state.vscdb'));
+      try {
+        const row = db.prepare('SELECT value FROM ItemTable WHERE key = ?').get('ms-vscode-remote.remote-containers');
+        assert.ok(row !== undefined, 'no Dev Containers state');
+        assert.equal(JSON.parse(String(row.value)).userConfirmedAttachToContainerRequiresTrust, true);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  },
+);

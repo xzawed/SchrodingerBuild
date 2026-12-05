@@ -13,6 +13,7 @@
 | `%APPDATA%\Cursor\logs\<세션>\window<N>\exthost\anysphere.cursor-always-local\Filesync.log` | 파일 이름 | Cursor 파일 동기화(색인) | 코드베이스 색인 |
 | `%APPDATA%\Code\User\workspaceStorage\<hash>\state.vscdb` | 파일 이름, 검색어. 스파이크 절차에서는 0건 | VS Code 자체 | 에디터 자체 기록 |
 | Cursor 서버로의 전송(AI, 색인) | 내용, 이름 | Cursor | AI, 색인 업로드. 네트워크 내용은 실측하지 않음 |
+| Cursor 충돌 CodeLens "Resolve with AI"를 눌렀을 때의 전송(M4) | 충돌 구역의 내용 | Cursor AI | Cursor의 AI 기능이다. 누르면 충돌 구역의 평문이 Cursor 서버로 갈 수 있다. AI 활용 허용 결정(1단계 설계 1.1) 범위로 받아들인다. M4 실측(2026-12-06)에서 Cursor 3.31.15 컨테이너 창의 충돌 파일에 붙는 것을 봤고, 누르지 않았다. 네트워크 내용은 실측하지 않음. VS Code 1.149.0의 충돌 CodeLens에는 AI 항목이 없었다 |
 | `%APPDATA%\Cursor\User\workspaceStorage\<hash>\state.vscdb` — `debug.breakpoint`, `debug.functionbreakpoint`, `debug.watchexpressions` | 중단점의 조건식과 로그포인트 문구, 함수 중단점 이름, 조사식 | Cursor 자체(디버그) | 에디터 자체 기록(M3-B D5). 실측 B3: 디버그 canary가 이 세 키에서만 나왔다(세 언어). 디버그 콘솔 입력은 0건(하네스가 어댑터로 넣는다) |
 | `%APPDATA%\Cursor\User\workspaceStorage\<hash>\testResults\<id>.json` | 시험 이름, 실패 문구 | Cursor 자체(시험 화면의 실행 기록) | 에디터 자체 기록(M3-B D5). 실측 B3: 시험 canary가 여기서만 나왔다 |
 | 내용이 있는 제목 없는 편집기를 연 채 강제 종료한 `Backups` | 그 편집기의 내용 | 에디터 hot exit | 요청자가 남은 위험으로 수용(2026-11-04). M2-B2 실측 N7c에서 Cursor 1건. `files.hotExit`는 애플리케이션 범위라 컨테이너 설정으로 끌 수 없다 |
@@ -66,6 +67,17 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 |---|---|---|
 | 의존성 캐시 볼륨 `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>`(`schrodinger.yml`의 `dev.caches`로 고른 것만) | 받은 의존성의 이름·판·내용(cargo 레지스트리·git, Go 모듈, pip의 HTTP 캐시). 비공개 의존성도 평문으로 남는다 | 요청자 결정 D7, 설계 L2. 실측 B4: 프로젝트 코드의 canary 0건. `pip`은 HTTP 캐시(`/root/.cache/pip/http-v2`)만 볼륨에 둔다. 버전이 붙은 소스 묶음을 설치하면 pip이 자기 휠을 만들어 캐시하는데, 그 `wheels/`는 tmpfs에 있다(M3-B 최종 검토에서 실측) |
 | 에디터 서버·확장 볼륨 `sbuild-<kind>-bin`, `sbuild-<kind>-ext` | 에디터 서버와 확장 배포판 | 실측 B3: canary 0건(Python 언어 서버 둘이 돈 뒤에도) |
+
+## M4 비교·병합: 디스크에 새로 생긴 평문 위치 없음
+
+변경 비교와 충돌 풀기의 평문은 컨테이너 메모리(가상 문서 캐시)와 `/workspace`(tmpfs)에 있다. 사용자가 연 비교 화면의 글은 편집기가 그리므로 호스트의 편집기 렌더러 메모리에도 있다. 둘 다 디스크가 아니고 M4 설계 6.8이 받아들인 곳이다. M4의 git 명령 셋(`WS.gitState`, `sbuild.ui.git.readObjects`, `sbuild.ui.git.markResolved`)의 인자와 돌려주는 값에는 평문 이름이나 내용이 없다. 경로는 암호화된 것만, 파일 내용은 암호문(base64)만 오간다. 실측은 [M4 보고서](../superpowers/reports/2026-12-06-m4-e2e.md)의 E4·E7이고, 디스크에 새로 생긴 평문 위치는 없었다.
+
+- canary는 둘이다. 내용 canary는 HEAD와 충돌 양쪽(`notes.txt`)에 넣고, 비교와 양쪽 비교로 가상 문서에 띄웠다. 이름 canary는 빈 파일의 이름에 넣고 그 파일을 편집기로 열었다(양성 대조).
+- 찾은 곳: 격리 프로필(로그, 전역 상태, 작업 공간 상태, `Backups`) 전체, `%APPDATA%`·`%LOCALAPPDATA%`·`%TEMP%`(측정 시작 뒤 바뀐 파일), 클론 둘(작업 트리와 `.git`)과 bare 저장소, 에디터 서버·확장 볼륨, 컨테이너 `docker inspect`.
+- 결과(Cursor 3.31.15, VS Code 1.149.0):
+  - 내용 canary는 모든 곳에서 0건이다. 가상 문서의 내용은 호스트에 남지 않았다. `Backups`에는 파일이 없었다. 검색이 열지 못한 파일은 `%APPDATA%` 2개, `%LOCALAPPDATA%` 18개, `%TEMP%` 2개다(두 편집기 같음). 그 안은 보지 못했다.
+  - 이름 canary는 위 표의 "에디터 자체 기록"인 작업 공간 상태 DB(`workspaceStorage/<hash>/state.vscdb`)에서만 나왔다(Cursor 6, VS Code 7. 지난 값의 페이지도 센다). 확장 로그와 전역 상태(E7)를 포함해 그 밖은 0건이다.
+- 이 측정이 가리지 못하는 것: 이름 canary 파일은 비교로 열지 않았다. 그래서 비교 탭의 `sbuild-git:` URI에 든 평문 경로가 상태 DB의 열린 편집기 목록에 남는지는 이 canary로 보지 못했다. 남더라도 위 표의 "열린 편집기 목록"과 같은 범주다(M4 설계 6.8). 스파이크 S6에서 Cursor는 이 가상 문서 탭을 기록하지 않았다.
 
 ## 검색이 빠뜨리는 곳
 

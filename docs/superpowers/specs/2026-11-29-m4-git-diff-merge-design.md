@@ -1,7 +1,7 @@
 # M4 암호화된 파일의 Git 비교·병합 설계
 
 - 작성: 2026-11-29
-- 상태: **요청자 승인(2026-11-29).** 1.1의 결정은 요청자가 권장안을 받아들인 것이다("권장안으로 수행해주시고", 2026-11-29). 구현자 점검, Grok 교차 검토, Cursor Bugbot 지적을 반영했다. 7장의 스파이크 S1–S6을 마쳤다(2026-12-05, 7.1). 구현 계획: `docs/superpowers/plans/2026-12-05-m4-git-diff-merge.md`.
+- 상태: **요청자 승인(2026-11-29).** 1.1의 결정은 요청자가 권장안을 받아들인 것이다("권장안으로 수행해주시고", 2026-11-29). 구현자 점검, Grok 교차 검토, Cursor Bugbot 지적을 반영했다. 7장의 스파이크 S1–S6을 마쳤다(2026-12-05, 7.1). 구현 계획: `docs/superpowers/plans/2026-12-05-m4-git-diff-merge.md`. **구현과 실측 완료(2026-12-06).** Task 1–8(PR #120–#128)을 병합했고, Task 9에서 E1–E8을 Cursor와 VS Code에서 쟀다(8장 끝의 `[M4 구현]`, `docs/superpowers/reports/2026-12-06-m4-e2e.md`).
 - 상위 문서: 1단계 설계(`2026-10-26-schrodinger-build-design.md`) 11장, M2 설계(`2026-10-28-m2-editor-core-design.md`) 2.2·12장의 M4, M3-B 설계(`2026-11-28-m3b-dev-loop-design.md`) D6과 5.12. M4 범위에서 이 문서와 다르면 이 문서가 우선한다. M2 12장의 "호스트 비교·병합 드라이버" 메모는 이 문서가 대신한다(5장).
 - 범위: 편집 세션 안에서, 커밋하지 않은 변경을 평문으로 비교하고, 호스트가 시작한 병합의 충돌을 평문으로 푼다.
 
@@ -109,6 +109,16 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 - 상태를 다시 읽는 때: 컨테이너 창이 열릴 때, 작업 트리가 바뀔 때(지금 `WS.repoChanged`를 보내는 감시), 그리고 `.git`의 `HEAD`, `index`, `MERGE_HEAD` 등이 바뀔 때. 지금 감시는 `.git` 아래 변화를 일부러 버린다(`repo-events.ts`). 그래서 git 디렉터리는 따로 감시하고, 그 변화는 상태를 다시 읽는 데만 쓴다. 동기화 엔진에는 넘기지 않는다. 짧게 몰아서 한 번 읽는다.
 - 감시할 곳은 `git rev-parse --absolute-git-dir`과 `--git-common-dir`로 찾는다. 클론이 git worktree면 `.git`은 가리키는 파일일 뿐이고, `HEAD`, `index`, `MERGE_HEAD`는 실제 gitdir(보통 클론 밖, `<주 저장소>/.git/worktrees/<이름>`)에, 브랜치 참조는 공통 디렉터리에 있다(Cursor Bugbot).
 - `sbuild-ui`는 상태에서 경로를 암호화된 그대로 다룬다. 로그와 알림에는 개수만 쓴다.
+- **[M4 구현]** Task 4·5(PR #123·#125, `host-git.ts`, `git-status.ts`, `git-loop.ts`). 사용자에게 보이는 동작은 `docs/extension.md` "호스트 git"에 있다.
+  - 상태는 `--no-optional-locks status --porcelain=v2 -z --untracked-files=all --no-renames --ignore-submodules=all`로 읽는다. 이름 바꿈은 L2대로 지운 파일과 새 파일로 보인다. 설정 때문에 `2` 레코드가 와도 같은 꼴(옛 경로 지움, 새 경로 더함)로 바꾼다.
+  - 진행 중 작업에 `revert`(`REVERT_HEAD`)와 `rebase-apply/`도 센다. 충돌 모양이 같다.
+  - 다시 읽기: 바뀜이 300 ms 없으면 읽고, 계속 몰려도 2초마다 한 번 읽는다. 컨테이너로 보내기가 실패하면 `GIT_RETRY_MS`(1초) 뒤 바뀐 것으로 치고, 다시 `GIT_QUIET_MS`(300 ms)를 기다려 상태를 새로 읽어 보낸다. 그것도 실패하면 다음 바뀜에서만 다시 읽는다. 보내기가 한 번 성공하면 이 재시도가 다시 걸린다.
+  - 항목은 1만 개까지 보낸다(`WS.gitState` 인자 크기 상한). 넘으면 충돌 항목을 먼저 넣고 자른 뒤 잘렸다고 표시한다. 상태 출력은 64 MiB까지 받고, 넘으면 그때까지의 온전한 항목만 쓴다.
+  - 빈 훅 폴더는 확장 전역 저장소(`globalStorageUri`)의 `git-empty-hooks`다. 호스트 위치라 컨테이너가 쓸 수 없다. 비어 있지 않으면 M4를 켜지 않는다. `-c core.hooksPath=<폴더>`에는 경로를 받은 그대로 넘긴다. git 2.56은 `C:\…\tbad\bhooks`의 `\t`·`\b`를 풀지 않고 그대로 썼다.
+  - 환경: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_CEILING_DIRECTORIES`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`·`GIT_CONFIG_KEY_*`·`GIT_CONFIG_VALUE_*`를 넘기지 않고, `GIT_TERMINAL_PROMPT=0`과 `GIT_NO_LAZY_FETCH=1`(부분 클론에서 `cat-file`이 원격을 부르지 않게, git 2.44부터)을 둔다. 모든 호출에 `--literal-pathspecs`를 넣고 경로 인자 앞에 `--`를 둔다.
+  - 클론이 작업 트리의 맨 위인지는 `rev-parse --show-toplevel`과 클론 경로(링크를 푼 실제 경로도)를 `path.resolve`로 같은 꼴로 바꿔 비교한다. Windows에서만 대소문자를 무시한다. Git for Windows는 `C:/…`처럼 `/`로 답한다(2.56). 다른 저장소 안의 폴더면 `not-a-repo`로 M4만 끈다.
+  - 사용자 git 설정의 `include.path`나 `includeIf`가 클론 작업 트리 안의 파일을 가리키면, 컨테이너가 그 파일로 `core.attributesFile`이나 필터를 정할 수 있다. 막지 못한다. 사용자 설정이 그렇지 않은 것을 전제로 하고 `docs/extension.md`에 적었다.
+  - 재암호화 확인 창이 upstream보다 뒤처진 커밋 수를 셀 때는 `git -C <클론> -c core.fsmonitor=false rev-list --count HEAD..@{upstream} --` 하나만 부른다. 작업 트리, 인덱스, `.gitattributes`를 읽지 않는다. 환경은 위와 같이 정리하고 클론 밖(`git-empty-hooks`)에서 돌린다(#128).
 
 ### 6.3 명령 (`ext-protocol`)
 
@@ -125,6 +135,12 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 - 컨테이너 쪽 다른 확장도 UI 명령을 부를 수 있다. 명령마다 부른 쪽을 가리는 장치는 없다(**[설계자 판단]** 받아들임, 10장 L5).
   - `readObjects`: 보통 클론이면 객체는 이미 읽기 전용 `/repo/.git`에서 읽을 수 있으므로 더 주는 것이 없다. git worktree면 컨테이너가 못 읽던 객체를 주게 되므로, blob 객체 ID만 받는다.
   - `markResolved`: 할 수 있는 일은 충돌 항목의 `git add`뿐이다. 그래도 개발자가 고르지 않은 해결을 확정할 수 있으므로 호출마다 컨테이너 창에 알린다. 호스트 `git add`도 저장소 설정의 프로그램(정리 필터, `core.fsmonitor` 등)을 부를 수 있으므로, 6.2의 막음을 똑같이 건다(S5).
+- **[M4 구현]** Task 1·5(PR #120·#125).
+  - 경로 검사(`isRepoPath`)는 제어 문자, `\`, 맨 앞의 `/`, 드라이브 접두사가 붙은 첫 조각, 빈 조각·`.`·`..`, `.git`과 그 다른 이름(`git~1`, 끝의 공백과 점)을 거부한다. 맨 앞의 `-`는 받는다. 부르는 쪽이 늘 `--`와 `--literal-pathspecs`를 넘기기 때문이다.
+  - `markResolved`는 경로가 **마지막으로 보낸** 상태의 충돌 항목일 때만 받는다. "마지막 상태"는 보내기가 끝나기 전에 정한다. 그다음 호스트에서 `git ls-files -u`로 아직 충돌 항목인지 다시 확인하고, 경로마다 lstat로 일반 파일이거나 없는 것(지운 파일)만 남긴다. 폴더, 심볼릭 링크, junction이거나 위 폴더가 링크면 git을 부르지 않고 실패로 센다. 남은 경로는 한 번의 `git add --pathspec-from-file=- --pathspec-file-nul`로 더하므로, 하나라도 실패하면 아무것도 더해지지 않는다.
+  - 확인과 `git add` 사이에 위 폴더가 링크로 바뀌는 경우는 막지 못한다. 2026-12-05에 git 2.56.0.windows.2와 Docker Desktop으로 재 보니, git은 심볼릭 링크 너머의 경로를 더하지 않았고("beyond a symbolic link"), 컨테이너가 바인드 마운트에 만든 링크는 호스트 git이 따라가지 않아 없는 경로로 봤다. 호스트 git이 따라가는 것은 호스트에서 만든 NTFS junction뿐이다(Git for Windows 2.56은 junction인 위 폴더를 거쳐 스테이징했다). 그래서 lstat 확인이 junction을 거절한다. Linux 컨테이너는 junction을 만들 수 없다.
+  - `readObjects`는 git 읽기를 한 번에 하나만 한다. 8개(`MAX_QUEUED_READS`)까지는 차례를 기다리고, 그보다 많으면 git을 부르지 않고 `failed`로 답한다. 비교 하나가 문서 둘을 함께 열기 때문에 바로 실패시키지 않는다. 객체마다 암호문 8 MiB이고, 넘으면 `too-large`다.
+  - 실패 로그는 오류 이름만 남긴다.
 
 ### 6.4 컨테이너: 변경 목록과 비교 (`sbuild-workspace`)
 
@@ -134,6 +150,13 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 - 항목을 누르면 `vscode.diff`로 HEAD 원본과 `/workspace`의 파일을 비교한다. 지운 파일은 빈 문서와, 새 파일은 작업 공간 파일만 연다.
 - 열린 편집기의 바뀐 줄 표시는 공급자의 `quickDiffProvider`가 같은 가상 문서를 돌려줘서 한다.
 - 크기 상한(예: 5 MiB)을 넘거나 텍스트가 아닌 내용은 비교하지 않고 그렇게 알린다(**[구현자 재량]** 값).
+- **[M4 구현]** Task 6·7(PR #124·#126, `git-model.ts`, `git-scm.ts`, `git-scm-rules.ts`). 문구와 동작은 `docs/extension.md` "컨테이너 창: 소스 제어와 비교"에 있다.
+  - 비교 상한은 평문 5 MiB다. 텍스트는 UTF-8로 읽히고(`TextDecoder`의 `fatal`) 앞 8000바이트에 NUL이 없는 것이다. git의 바이너리 판정과 같은 창이다.
+  - 푼 내용의 캐시 열쇠는 (객체 ID, 평문 경로)다. 32개, 32 MiB까지 두고 오래된 것부터 버린다. 새 상태에 없는 객체와, `WS.stop` 때 모두 버린다. 같은 blob이 경로가 바뀌어(`git mv`) 두 항목에 나오면 AAD의 경로로만 풀리므로(L7), 객체 ID만으로 찾으면 다른 경로의 평문을 돌려주게 된다.
+  - AAD 인증이 실패하면 "읽을 수 없음 — 경로가 다르거나 손상됨"이다. AEAD는 경로가 다른 것과 변조를 가리지 못한다.
+  - `sbuild-git:` 문서의 표는 4096개까지 두고 오래된 것부터 버리지만, 탭에 열려 있는 URI는 버리지 않는다. 세션이 끝나거나 새 세션이 시작되면 표를 비우고 열린 `sbuild-git:` 문서를 모두 다시 읽게 한다. 열려 있던 비교 탭의 평문은 "다시 열어야 합니다" 문구로 바뀐다.
+  - 평문 이름은 직전 상태에서 푼 것을 다시 쓴다. 이름 풀이는 경로 조각마다 HKDF 두 번이라, 1만 항목을 매번 새로 풀면 몇 초씩 걸린다. 처음 받은 상태는 그만큼 걸린다.
+  - 이름을 풀지 못한 git 항목의 개수는 그 개수가 바뀔 때만 알린다.
 
 ### 6.5 병합 충돌 풀기
 
@@ -156,6 +179,16 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
   - 시험 자료에서 `git merge`와 다른 곳은 시험에 적어 둔다. 실패로 보지 않는다.
 - **충돌 표시 형식:** 호스트 git의 `merge.conflictStyle`을 따른다. `diff3`나 `zdiff3`이면 base 구역(`|||||||`)을 넣고, 아니면 두 구역만 쓴다. 표시 뒤의 이름은 **[구현자 재량]**이다. 편집기의 충돌 화면은 두 형식을 모두 읽는다(S3에서 확인).
 - 직접 구현할지 MIT·BSD·Apache 계열의 작은 의존성을 쓸지는 **[구현자 재량]**이다. 의존성을 쓰면 작업 공간 번들에 들어가므로 라이선스와 크기를 계획에 적는다.
+- **[M4 구현]** Task 2·3·6·7(PR #122·#121·#124·#126).
+  - 3방향 병합은 `node-diff3` 4.0.0(MIT)의 `diff3Merge`로 구역을 나누고, 표시는 직접 쓴다(`packages/sync/src/merge3.ts`). git의 xdiff는 옮기지 않았다.
+  - 표시 뒤의 이름은 `<<<<<<< HEAD`, `||||||| base`, `>>>>>>> incoming`이다. 파일 인코딩과 상관없는 ASCII이고, rebase 중에도 단계 2를 `HEAD`라 부른다. 줄 끝(CRLF), 끝 줄바꿈, 맨 앞의 BOM을 지킨다.
+  - 상한은 쪽마다 1 MiB, 5만 줄이다. 병합은 확장 호스트에서 동기로 돌기 때문이다. 넘으면 합치지 않고 "양쪽 비교"로 직접 고치라고 알린다.
+  - 충돌 표시 쓰기는 엔진 큐의 `writeMergeResult`다. 저장소 파일이 그 충돌의 작업 트리 쪽 단계와 같고 작업 공간 파일이 마지막 동기화와 같을 때만 쓴다. 쓰기 바로 앞에서 편집기의 저장하지 않은 내용도 다시 본다(`canWrite`).
+  - 해결 셋("해결됨으로 표시", "남은 쪽 그대로 두기", "지우기")은 열린 편집기를 먼저 저장하고, 엔진 큐의 `settlePath`로 작업 공간 파일이 저장소에 다 쓰였는지(지우기면 양쪽에 없는지) 확인한 뒤에만 호스트를 부른다. 묻는 창이 떠 있는 동안 편집기가 다시 dirty가 되면 그만둔다. 컨테이너에서 저장소로 반영하지 못한 것은 `unsettled`로 세고 호스트를 부르지 않는다. `failed`는 호스트가 센 개수다. `git add`의 실패와, `git add` 앞에서 멈춘 것(아직 충돌인지 확인하는 `git ls-files -u`의 실패, git 맥락 없음, `addPaths`가 git을 부르기 전에 거절한 일반 파일이 아닌 경로: 폴더, 심볼릭 링크, junction)이다. 컨테이너에서 저장소로 반영하지 못한 것은 `unsettled`다.
+  - 받아들인 경쟁: `settlePath`가 저장소 파일을 확인한 뒤 엔진의 정방향 쓰기까지의 몇 ms 사이에 git이 같은 파일을 쓰면, 엔진은 평소대로 양쪽을 남긴다(`.sbuild-conflict-` 사본). 그 경로는 `unsettled`로 끝나 스테이징되지 않으므로 잃는 내용은 없다.
+  - 세션이 끝나면(`WS.stop`의 `clear()`) 진행 중이던 합치기와 해결 표시는 다음 단계로 가지 않는다(세대 번호).
+  - 이름 바꿈 충돌(한쪽은 `a→b`, 다른 쪽은 `a→c`)의 모양을 git 2.56으로 쟀다. `DD`는 base만, `AU`는 ours만, `UA`는 theirs만 단계가 있고, `AU`·`UA` 파일은 작업 트리에 있다. 그래서 `DD`는 "해결됨으로 표시"만, `AU`·`UA`는 `DU`·`UD`처럼 "남은 쪽 그대로 두기"와 "지우기"를 보인다.
+  - 여러 항목을 골라 메뉴를 부르면 첫 항목에만 하고 그렇다고 알린다. 둘째 인자 `{ confirmed: true }`는 묻는 창을 건너뛴다(e2e 하네스). 묻는 창의 지우기 단추는 "지우기"다.
 
 ### 6.6 키 판
 
@@ -163,6 +196,10 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 - 키를 받는 API는 세션마다 분당 10회다. 한 번에 여러 판이 필요하면 몰아서 요청하고, 기다리는 동안 그 항목은 "키를 받는 중"으로 보인다.
 - `410 KEY_DESTROYED`이면 그 항목은 "읽을 수 없음(파기된 키 판)"으로 보이고 비교하지 않는다. 400·404도 키가 없는 것으로 보지만 파기와 구별해 보인다(`keys.ts`와 같다).
 - 다른 프로젝트의 객체(머리말의 프로젝트 ID가 다름)는 "읽을 수 없음"이다.
+- **[M4 구현]** Task 3·6(PR #121·#124).
+  - git 객체의 판은 `readGitObject`가 엔진의 "없는 판" 목록에 더한다. 핑이 그 판 번호를 알리면 UI가 키를 받는다. 그래서 옛 판 객체를 처음 열면 다음 핑(`PING_MS` 30초)까지 "옛 키 판을 받는 중"이 보인다. 실측 E5에서 첫 파일은 28–29초 뒤 열렸고(Cursor 27.7초, VS Code 29.2초), 다음 파일은 1초 안이었다(0.75초, 0.37초). 시작 때 넘기는 파기 판은 `/repo` 파일에서 본 판뿐이다. 그래서 HEAD 객체에만 남은 판을 파기한 뒤에도 첫 `읽을 수 없음 — 파기된 키 판` 문구(`git-scm-rules.ts`)는 다음 핑 뒤에 보였다(Cursor 28.9초, VS Code 28.8초).
+  - 파기와 키 없음은 `AddKeysMeta.destroyed`로 가린다. 전에는 `unavailable`이 둘을 섞었다.
+  - 시작 때 이미 파기된 판(`WS.start`의 `destroyedVersions`)은 첫 적재 전에 엔진에 "받을 수 없음"으로 알린다. 그 판의 파일과 git 객체를 기다리지 않고 서버에도 묻지 않는다.
 
 ### 6.7 동기화 엔진과의 관계
 
@@ -180,6 +217,8 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 | 소스 제어 공급자의 메시지 입력 칸 | 감춘다. 그래도 칸에 쓴 글은 호스트 저장소에 남으므로 S6에서 잰다 |
 | 호스트 git의 임시 파일, 드라이버 출력, 터미널 | 생기지 않는다(접근 C). 호스트 git은 암호문만 다룬다 |
 | `sbuild-ui`의 로그·알림·상태 | 개수만 |
+
+- **[M4 구현]** 실측 E4·E7(Task 9, 2026-12-06): 내용 canary는 프로필 전체(`Backups` 포함), `%APPDATA%`·`%LOCALAPPDATA%`·`%TEMP%`, 클론 둘과 bare, 에디터 볼륨, `docker inspect`에서 0건이다. 검색이 열지 못한 파일은 `%APPDATA%` 2개, `%LOCALAPPDATA%` 18개, `%TEMP%` 2개다(두 편집기 같음). 그 안은 보지 못했다. 이름 canary는 작업 공간 상태 DB(`workspaceStorage/<hash>/state.vscdb`)에서만 나왔다. 그 파일을 편집기로 연 양성 대조다. `sbuild-ui` 로그와 전역 상태는 0건이다. 이름 canary 파일은 비교로 열지 않았으므로, 비교 탭의 가상 문서 URI가 상태 DB에 남는지는 이 측정으로 가리지 못했다(`docs/operations/plaintext-locations.md` "M4 비교·병합").
 
 ## 7. 스파이크 (계획 전에, 버리는 코드)
 
@@ -228,6 +267,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 - 내장 `vscode.merge-conflict`가 컨테이너의 확장 호스트에서 돈다(`extensionKind` workspace, 활성).
 - 일반 파일의 충돌 표시에는 2방향(`conflict2.txt`)과 diff3(`|||||||`, `conflict3.txt`) 모두 CodeLens가 붙었다: "Accept Current Change", "Accept Incoming Change", "Accept Both Changes", "Compare Changes". diff3 파일에서 `merge-conflict.accept.current`를 부르자 표시가 사라졌다.
 - **Cursor에만 "Resolve with AI" CodeLens가 더 붙는다.** 누르지는 않았다. AI 기능이므로 AI 허용 결정(1단계 1.1)의 범위로 보고, 무엇을 보내는지 확인해 `docs/extension.md`에 적는다(9장).
+- **[M4 구현]** 실측(2026-12-06)에서 Cursor 3.31.15 컨테이너 창의 실제 충돌 파일(`sbuild.git.merge`가 쓴 것)에도 "Resolve with AI"가 한 번 붙었다. 누르지 않았다. 무엇을 보내는지는 재지 않았다. 누르면 충돌 구역의 평문이 Cursor 서버로 갈 수 있다고 보고, AI 허용 결정의 범위로 받아들여 `docs/extension.md`와 `docs/operations/plaintext-locations.md`에 적었다. 같은 측정에서 VS Code 1.149.0의 같은 파일에는 내장 CodeLens 넷("Accept Current Change", "Accept Incoming Change", "Accept Both Changes", "Compare Changes")만 붙었다(Copilot에 로그인하지 않은 격리 프로필).
 
 **S4 호스트 git의 바이너리 충돌 → 모양을 고정함**
 
@@ -299,6 +339,10 @@ M3-B 하네스(`scripts/e2e/m3b.mjs`, 큐 단계)를 넓혀 잰다. 편집기는
 | E7 | `sbuild-ui` 기록 | 로그와 상태에 평문 이름이 없다(canary 이름으로 검색) |
 | E8 | git worktree 클론 | 클론이 git worktree일 때도 E1·E2가 되고, 호스트에서 커밋하거나 병합을 시작하면(작업 트리는 그대로, 메타데이터만 바뀜) 목록이 다시 읽힌다 |
 
+- **[M4 구현]** 실측(Task 9, 2026-12-06, `docs/superpowers/reports/2026-12-06-m4-e2e.md`): Cursor 3.31.15와 VS Code 1.149.0에서 E1–E8이 모두 기준대로 나왔다. E3는 병합, diff3, `pull --rebase` 세 회차를 쟀다. 기준 밖의 일은 둘이다.
+  - VS Code 1.120.0에서는 편집을 시작하지 못했다(12장). 그래서 1.149.0으로 쟀다.
+  - VS Code의 rebase 회차(큐 07)는 E3 단계를 모두 통과한 뒤, 마지막 정리 단계(`stopEditing`)에서 하네스의 기록 확인이 한 번 실패했다. 세션은 정상으로 끝났고(컨테이너 삭제, 클론 다시 열기, 끝 알림) 다음 큐들도 정상으로 시작했다. 원인은 확인하지 못했다(보고서 "편차").
+
 ## 9. 바뀌는 문서 (구현과 같은 PR에서)
 
 - `docs/extension.md`: "명령과 흐름"의 커밋 문단, 새 절 "변경 비교와 병합 충돌". Cursor에만 있는 충돌 CodeLens "Resolve with AI"가 무엇을 보내는지 확인해 적는다(7.1 S3).
@@ -316,6 +360,7 @@ M3-B 하네스(`scripts/e2e/m3b.mjs`, 큐 단계)를 넓혀 잰다. 편집기는
 - **L5 컨테이너가 부르는 UI 명령:** 컨테이너 창의 다른 확장도 `readObjects`와 `markResolved`를 부를 수 있다. 얻는 것은 마지막 상태의 blob 암호문이고, 할 수 있는 일은 충돌 항목의 `git add`뿐이다. `git add`는 호출마다 알리고, 저장소 설정의 프로그램을 막고 부른다(S5).
 - **L6 세션 필요:** 리뷰만 하려 해도 로그인과 컨테이너가 필요하다(D5).
 - **L7 호스트에서 옮긴 같은 암호문:** 호스트에서 `git mv`로 옮긴 파일은 옛 경로가 AAD에 묶여 있어 비교할 수 없다. "읽을 수 없음(경로가 다름)"으로 보인다. 동기화 엔진도 지금 이 파일을 읽지 못한다.
+- **[M4 구현]** 구현에서 더한 한계는 해당 절에 있다: 사용자 git 설정의 `include.path`·`includeIf`(6.2), 해결 표시의 확인과 `git add` 사이(6.3), `settlePath`와 git 쓰기의 경쟁(6.5), 옛 판 객체를 처음 열 때의 핑 대기(6.6).
 
 ## 11. 구현자 재량
 
@@ -324,6 +369,7 @@ M3-B 하네스(`scripts/e2e/m3b.mjs`, 큐 단계)를 넓혀 잰다. 편집기는
 - 상태를 다시 읽는 몰아치기 간격(6.2).
 - 가상 문서 캐시의 크기와 버리는 규칙(6.4).
 - 소스 제어 공급자의 아이콘과 문구. 사용자에게 보이는 문구는 한국어다.
+- **[M4 구현]** 정한 값은 계획의 "계획에서 정한 값" 표이고, 위 6.2–6.6의 `[M4 구현]` 문단에 옮겼다.
 
 ## 12. 후속
 
@@ -331,4 +377,5 @@ M3-B 하네스(`scripts/e2e/m3b.mjs`, 큐 단계)를 넓혀 잰다. 편집기는
 - 내용으로 이름 바꿈을 짝짓기.
 - 컨테이너 창의 스테이징과 커밋.
 - **편집 세션 중 호스트 커밋과 심은 `.gitattributes`(스파이크 S5에서 찾음, M4 밖):** 컨테이너 안 코드가 `/repo`에 평문 `.gitattributes`를 심으면, 세션 동안 사용자가 호스트에서 하는 `git add`가 암호문을 LFS 포인터로 바꾸거나 바이트를 고쳐 커밋할 수 있다. 세션 끝 클론 검사는 그 뒤에야 찾는다. 세션 중의 주기 검사, 또는 사용자 안내(`docs/extension.md`)를 검토한다.
+- **VS Code 1.120에서 편집을 시작하지 못함(M4 실측에서 찾음, M4 밖):** VS Code 1.120.0의 컨테이너 창에서 `WS.start`가 `TypeError: nameKey must be 32 bytes`로 실패해 세션이 바로 끝났다. 최상위 인자의 `Uint8Array`가 바이트로 오지 않은 것으로 보인다(M2-B1 실측의 Cursor 객체 인자와 같은 오류). 인자 형식은 M2(`09d2b03`)부터 같고, 앞선 실측은 VS Code 1.144–1.148, 이번 실측은 1.149.0에서 통과했다. 두 확장의 `engines.vscode`는 `^1.90.0`이다. 지원 하한을 올리거나 인자 전달을 고치는 것을 검토한다.
 - M5: C#, Java, C/C++.
