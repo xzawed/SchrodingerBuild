@@ -4,7 +4,8 @@ import type { EditorKind } from './container.js';
  * Oldest VS Code release that can edit. Up to 1.132.0 the extension host hands a command's byte argument to the handler
  * as the whole RPC message buffer instead of its own bytes (`extHostCommands`, `return obj.buffer.buffer`; the 1.132.1
  * security release copies the bytes instead), so `WS.start` cannot take the keys ("nameKey must be 32 bytes", M4 e2e on
- * 1.120.0). 1.144.0 is the oldest release the product was measured on end to end; the releases in between never were.
+ * 1.120.0). 1.144.0 is the oldest release the product was measured on end to end (M2-B1). Of the releases in between,
+ * only 1.132.1 was tried, for one import and stop (2026-12-06).
  */
 export const MIN_VSCODE_VERSION = '1.144.0';
 
