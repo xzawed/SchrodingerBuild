@@ -112,7 +112,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 - **[M4 구현]** Task 4·5(PR #123·#125, `host-git.ts`, `git-status.ts`, `git-loop.ts`). 사용자에게 보이는 동작은 `docs/extension.md` "호스트 git"에 있다.
   - 상태는 `--no-optional-locks status --porcelain=v2 -z --untracked-files=all --no-renames --ignore-submodules=all`로 읽는다. 이름 바꿈은 L2대로 지운 파일과 새 파일로 보인다. 설정 때문에 `2` 레코드가 와도 같은 꼴(옛 경로 지움, 새 경로 더함)로 바꾼다.
   - 진행 중 작업에 `revert`(`REVERT_HEAD`)와 `rebase-apply/`도 센다. 충돌 모양이 같다.
-  - 다시 읽기: 바뀜이 300 ms 없으면 읽고, 계속 몰려도 2초마다 한 번 읽는다. 컨테이너로 보내기가 실패하면 1초 뒤 한 번 더 보내고, 그 뒤로는 다음 바뀜에서만 다시 읽는다.
+  - 다시 읽기: 바뀜이 300 ms 없으면 읽고, 계속 몰려도 2초마다 한 번 읽는다. 컨테이너로 보내기가 실패하면 `GIT_RETRY_MS`(1초) 뒤 바뀐 것으로 치고, 다시 `GIT_QUIET_MS`(300 ms)를 기다려 상태를 새로 읽어 보낸다. 그것도 실패하면 다음 바뀜에서만 다시 읽는다. 보내기가 한 번 성공하면 이 재시도가 다시 걸린다.
   - 항목은 1만 개까지 보낸다(`WS.gitState` 인자 크기 상한). 넘으면 충돌 항목을 먼저 넣고 자른 뒤 잘렸다고 표시한다. 상태 출력은 64 MiB까지 받고, 넘으면 그때까지의 온전한 항목만 쓴다.
   - 빈 훅 폴더는 확장 전역 저장소(`globalStorageUri`)의 `git-empty-hooks`다. 호스트 위치라 컨테이너가 쓸 수 없다. 비어 있지 않으면 M4를 켜지 않는다. `-c core.hooksPath=<폴더>`에는 경로를 받은 그대로 넘긴다. git 2.56은 `C:\…\tbad\bhooks`의 `\t`·`\b`를 풀지 않고 그대로 썼다.
   - 환경: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_CEILING_DIRECTORIES`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`·`GIT_CONFIG_KEY_*`·`GIT_CONFIG_VALUE_*`를 넘기지 않고, `GIT_TERMINAL_PROMPT=0`과 `GIT_NO_LAZY_FETCH=1`(부분 클론에서 `cat-file`이 원격을 부르지 않게, git 2.44부터)을 둔다. 모든 호출에 `--literal-pathspecs`를 넣고 경로 인자 앞에 `--`를 둔다.
@@ -138,7 +138,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 - **[M4 구현]** Task 1·5(PR #120·#125).
   - 경로 검사(`isRepoPath`)는 제어 문자, `\`, 맨 앞의 `/`, 드라이브 접두사가 붙은 첫 조각, 빈 조각·`.`·`..`, `.git`과 그 다른 이름(`git~1`, 끝의 공백과 점)을 거부한다. 맨 앞의 `-`는 받는다. 부르는 쪽이 늘 `--`와 `--literal-pathspecs`를 넘기기 때문이다.
   - `markResolved`는 경로가 **마지막으로 보낸** 상태의 충돌 항목일 때만 받는다. "마지막 상태"는 보내기가 끝나기 전에 정한다. 그다음 호스트에서 `git ls-files -u`로 아직 충돌 항목인지 다시 확인하고, 경로마다 lstat로 일반 파일이거나 없는 것(지운 파일)만 남긴다. 폴더, 심볼릭 링크, junction이거나 위 폴더가 링크면 git을 부르지 않고 실패로 센다. 남은 경로는 한 번의 `git add --pathspec-from-file=- --pathspec-file-nul`로 더하므로, 하나라도 실패하면 아무것도 더해지지 않는다.
-  - 확인과 `git add` 사이에 위 폴더가 링크로 바뀌는 경우는 막지 못한다. 2026-12-05에 git 2.56.0.windows.2와 Docker Desktop으로 재 보니, git은 심볼릭 링크 너머의 경로를 더하지 않았고("beyond a symbolic link"), 컨테이너가 바인드 마운트에 만든 링크는 호스트 git이 따라가지 않아 없는 경로로 봤다.
+  - 확인과 `git add` 사이에 위 폴더가 링크로 바뀌는 경우는 막지 못한다. 2026-12-05에 git 2.56.0.windows.2와 Docker Desktop으로 재 보니, git은 심볼릭 링크 너머의 경로를 더하지 않았고("beyond a symbolic link"), 컨테이너가 바인드 마운트에 만든 링크는 호스트 git이 따라가지 않아 없는 경로로 봤다. 호스트 git이 따라가는 것은 호스트에서 만든 NTFS junction뿐이다(Git for Windows 2.56은 junction인 위 폴더를 거쳐 스테이징했다). 그래서 lstat 확인이 junction을 거절한다. Linux 컨테이너는 junction을 만들 수 없다.
   - `readObjects`는 git 읽기를 한 번에 하나만 한다. 8개(`MAX_QUEUED_READS`)까지는 차례를 기다리고, 그보다 많으면 git을 부르지 않고 `failed`로 답한다. 비교 하나가 문서 둘을 함께 열기 때문에 바로 실패시키지 않는다. 객체마다 암호문 8 MiB이고, 넘으면 `too-large`다.
   - 실패 로그는 오류 이름만 남긴다.
 
@@ -184,7 +184,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
   - 표시 뒤의 이름은 `<<<<<<< HEAD`, `||||||| base`, `>>>>>>> incoming`이다. 파일 인코딩과 상관없는 ASCII이고, rebase 중에도 단계 2를 `HEAD`라 부른다. 줄 끝(CRLF), 끝 줄바꿈, 맨 앞의 BOM을 지킨다.
   - 상한은 쪽마다 1 MiB, 5만 줄이다. 병합은 확장 호스트에서 동기로 돌기 때문이다. 넘으면 합치지 않고 "양쪽 비교"로 직접 고치라고 알린다.
   - 충돌 표시 쓰기는 엔진 큐의 `writeMergeResult`다. 저장소 파일이 그 충돌의 작업 트리 쪽 단계와 같고 작업 공간 파일이 마지막 동기화와 같을 때만 쓴다. 쓰기 바로 앞에서 편집기의 저장하지 않은 내용도 다시 본다(`canWrite`).
-  - 해결 셋("해결됨으로 표시", "남은 쪽 그대로 두기", "지우기")은 열린 편집기를 먼저 저장하고, 엔진 큐의 `settlePath`로 작업 공간 파일이 저장소에 다 쓰였는지(지우기면 양쪽에 없는지) 확인한 뒤에만 호스트를 부른다. 묻는 창이 떠 있는 동안 편집기가 다시 dirty가 되면 그만둔다. 컨테이너에서 저장소로 반영하지 못한 것은 `unsettled`로 세고 호스트를 부르지 않는다. `failed`는 호스트 `git add`의 실패에만 쓴다.
+  - 해결 셋("해결됨으로 표시", "남은 쪽 그대로 두기", "지우기")은 열린 편집기를 먼저 저장하고, 엔진 큐의 `settlePath`로 작업 공간 파일이 저장소에 다 쓰였는지(지우기면 양쪽에 없는지) 확인한 뒤에만 호스트를 부른다. 묻는 창이 떠 있는 동안 편집기가 다시 dirty가 되면 그만둔다. 컨테이너에서 저장소로 반영하지 못한 것은 `unsettled`로 세고 호스트를 부르지 않는다. `failed`는 호스트가 센 개수다. `git add`의 실패와, `git add` 앞에서 멈춘 것(아직 충돌인지 확인하는 `git ls-files -u`의 실패, git 맥락 없음, `addPaths`가 git을 부르기 전에 거절한 일반 파일이 아닌 경로: 폴더, 심볼릭 링크, junction)이다. 컨테이너에서 저장소로 반영하지 못한 것은 `unsettled`다.
   - 받아들인 경쟁: `settlePath`가 저장소 파일을 확인한 뒤 엔진의 정방향 쓰기까지의 몇 ms 사이에 git이 같은 파일을 쓰면, 엔진은 평소대로 양쪽을 남긴다(`.sbuild-conflict-` 사본). 그 경로는 `unsettled`로 끝나 스테이징되지 않으므로 잃는 내용은 없다.
   - 세션이 끝나면(`WS.stop`의 `clear()`) 진행 중이던 합치기와 해결 표시는 다음 단계로 가지 않는다(세대 번호).
   - 이름 바꿈 충돌(한쪽은 `a→b`, 다른 쪽은 `a→c`)의 모양을 git 2.56으로 쟀다. `DD`는 base만, `AU`는 ours만, `UA`는 theirs만 단계가 있고, `AU`·`UA` 파일은 작업 트리에 있다. 그래서 `DD`는 "해결됨으로 표시"만, `AU`·`UA`는 `DU`·`UD`처럼 "남은 쪽 그대로 두기"와 "지우기"를 보인다.
@@ -197,7 +197,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 - `410 KEY_DESTROYED`이면 그 항목은 "읽을 수 없음(파기된 키 판)"으로 보이고 비교하지 않는다. 400·404도 키가 없는 것으로 보지만 파기와 구별해 보인다(`keys.ts`와 같다).
 - 다른 프로젝트의 객체(머리말의 프로젝트 ID가 다름)는 "읽을 수 없음"이다.
 - **[M4 구현]** Task 3·6(PR #121·#124).
-  - git 객체의 판은 `readGitObject`가 엔진의 "없는 판" 목록에 더한다. 핑이 그 판 번호를 알리면 UI가 키를 받는다. 그래서 옛 판 객체를 처음 열면 다음 핑(`PING_MS` 30초)까지 "옛 키 판을 받는 중"이 보인다. 실측 E5에서 첫 파일은 28–29초 뒤 열렸고(Cursor 27.7초, VS Code 29.2초), 다음 파일은 1초 안이었다(0.75초, 0.37초). 시작 때 넘기는 파기 판은 `/repo` 파일에서 본 판뿐이다. 그래서 HEAD 객체에만 남은 판을 파기한 뒤에도 첫 "읽을 수 없음(파기된 키 판)"은 다음 핑 뒤에 보였다(Cursor 28.9초, VS Code 28.8초).
+  - git 객체의 판은 `readGitObject`가 엔진의 "없는 판" 목록에 더한다. 핑이 그 판 번호를 알리면 UI가 키를 받는다. 그래서 옛 판 객체를 처음 열면 다음 핑(`PING_MS` 30초)까지 "옛 키 판을 받는 중"이 보인다. 실측 E5에서 첫 파일은 28–29초 뒤 열렸고(Cursor 27.7초, VS Code 29.2초), 다음 파일은 1초 안이었다(0.75초, 0.37초). 시작 때 넘기는 파기 판은 `/repo` 파일에서 본 판뿐이다. 그래서 HEAD 객체에만 남은 판을 파기한 뒤에도 첫 `읽을 수 없음 — 파기된 키 판` 문구(`git-scm-rules.ts`)는 다음 핑 뒤에 보였다(Cursor 28.9초, VS Code 28.8초).
   - 파기와 키 없음은 `AddKeysMeta.destroyed`로 가린다. 전에는 `unavailable`이 둘을 섞었다.
   - 시작 때 이미 파기된 판(`WS.start`의 `destroyedVersions`)은 첫 적재 전에 엔진에 "받을 수 없음"으로 알린다. 그 판의 파일과 git 객체를 기다리지 않고 서버에도 묻지 않는다.
 
@@ -218,7 +218,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 | 호스트 git의 임시 파일, 드라이버 출력, 터미널 | 생기지 않는다(접근 C). 호스트 git은 암호문만 다룬다 |
 | `sbuild-ui`의 로그·알림·상태 | 개수만 |
 
-- **[M4 구현]** 실측 E4·E7(Task 9, 2026-12-06): 내용 canary는 프로필 전체(`Backups` 포함), `%APPDATA%`·`%LOCALAPPDATA%`·`%TEMP%`, 클론 둘과 bare, 에디터 볼륨, `docker inspect`에서 0건이다. 이름 canary는 작업 공간 상태 DB(`workspaceStorage/<hash>/state.vscdb`)에서만 나왔다. 그 파일을 편집기로 연 양성 대조다. `sbuild-ui` 로그와 전역 상태는 0건이다. 이름 canary 파일은 비교로 열지 않았으므로, 비교 탭의 가상 문서 URI가 상태 DB에 남는지는 이 측정으로 가리지 못했다(`docs/operations/plaintext-locations.md` "M4 비교·병합").
+- **[M4 구현]** 실측 E4·E7(Task 9, 2026-12-06): 내용 canary는 프로필 전체(`Backups` 포함), `%APPDATA%`·`%LOCALAPPDATA%`·`%TEMP%`, 클론 둘과 bare, 에디터 볼륨, `docker inspect`에서 0건이다. 검색이 열지 못한 파일은 `%APPDATA%` 2개, `%LOCALAPPDATA%` 18개, `%TEMP%` 2개다(두 편집기 같음). 그 안은 보지 못했다. 이름 canary는 작업 공간 상태 DB(`workspaceStorage/<hash>/state.vscdb`)에서만 나왔다. 그 파일을 편집기로 연 양성 대조다. `sbuild-ui` 로그와 전역 상태는 0건이다. 이름 canary 파일은 비교로 열지 않았으므로, 비교 탭의 가상 문서 URI가 상태 DB에 남는지는 이 측정으로 가리지 못했다(`docs/operations/plaintext-locations.md` "M4 비교·병합").
 
 ## 7. 스파이크 (계획 전에, 버리는 코드)
 
