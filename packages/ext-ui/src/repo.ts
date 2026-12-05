@@ -173,20 +173,18 @@ export async function cloneIsEmpty(root: string): Promise<boolean> {
   return (await readdir(root)).every(isGitEntry);
 }
 
-/** `## <branch>...<upstream> [ahead A, behind B]`: B, 0 without a behind count, undefined without an upstream. */
-export function parseBehind(statusFirstLine: string): number | undefined {
-  if (!statusFirstLine.startsWith('## ')) return undefined;
-  const branch = statusFirstLine.slice(3);
-  if (!branch.includes('...') || branch.endsWith('[gone]')) return undefined;
-  const behind = /\[(?:ahead \d+, )?behind (\d+)\]$/.exec(branch);
-  return behind === null ? 0 : Number(behind[1]);
-}
-
-/** Commits the upstream has that the branch lacks, as of the last fetch (no network); undefined if unknown. */
+/**
+ * Commits the upstream has that the branch lacks, as of the last fetch (no network); undefined without an upstream,
+ * for a gone upstream or a detached HEAD, and on any failure.
+ *
+ * Runs during a container session, whose code can write the clone's work tree (a `.gitattributes` there could pick
+ * a filter from the user's config, which `git status` would run). So this reads only refs and config: `rev-list`,
+ * and the trailing `--` keeps git from checking whether the range is also a work-tree file name.
+ */
 export async function commitsBehindUpstream(root: string): Promise<number | undefined> {
   try {
-    const out = await git(root, ['status', '-b', '--porcelain=v1', '--untracked-files=no']);
-    return parseBehind(out.split('\n', 1)[0]!.trimEnd());
+    const out = (await git(root, ['-c', 'core.fsmonitor=false', 'rev-list', '--count', 'HEAD..@{upstream}', '--'])).trim();
+    return /^\d+$/.test(out) ? Number(out) : undefined;
   } catch {
     return undefined;
   }

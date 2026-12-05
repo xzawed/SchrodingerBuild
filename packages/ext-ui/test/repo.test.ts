@@ -9,7 +9,6 @@ import {
   commitsBehindUpstream,
   detectProtectedRepo,
   gitExitCode,
-  parseBehind,
   readSbuildConfig,
   writeSbuildConfig,
 } from '../src/repo.js';
@@ -129,19 +128,6 @@ test('detect reads at most 200 files, breadth first', async () => {
   // Now 200 top-level files come first; the encrypted one would be the 201st.
   expect(await detectProtectedRepo(dir)).toBeUndefined();
 }, GIT_TIMEOUT_MS);
-
-test('parseBehind reads the behind count of the branch line; no upstream is undefined', () => {
-  expect(parseBehind('## master...origin/master [behind 3]')).toBe(3);
-  expect(parseBehind('## master...origin/master [ahead 1, behind 2]')).toBe(2);
-  expect(parseBehind('## master...origin/master [ahead 1]')).toBe(0);
-  expect(parseBehind('## master...origin/master')).toBe(0);
-  expect(parseBehind('## feat/x...origin/feat/x [behind 12]')).toBe(12);
-  expect(parseBehind('## master')).toBeUndefined();
-  expect(parseBehind('## HEAD (no branch)')).toBeUndefined();
-  expect(parseBehind('## master...origin/master [gone]')).toBeUndefined();
-  expect(parseBehind(' M a.txt')).toBeUndefined();
-  expect(parseBehind('')).toBeUndefined();
-});
 
 function commit(dir: string, message: string): void {
   execFileSync('git', ['-C', dir, 'add', '-A']);
