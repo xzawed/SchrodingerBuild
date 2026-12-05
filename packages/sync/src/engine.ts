@@ -82,6 +82,26 @@ export interface RepoRekeyResult {
   skipped: number;
 }
 
+/** A git object's bytes, decrypted in memory for one plaintext path (`readGitObject`). */
+export type GitObjectRead =
+  | { kind: 'ok'; plaintext: Buffer; version: number }
+  | { kind: 'missing-key'; version: number }
+  | { kind: 'unavailable'; version: number }
+  | { kind: 'rejected'; code: 'NOT_ENCRYPTED' | 'UNSUPPORTED_VERSION' | 'WRONG_PROJECT' | 'TAMPERED' }
+  | { kind: 'stopped' };
+
+/**
+ * `writeMergeResult`: `stale` when the repo file is not the given worktree-side stage or the engine has not synced
+ * it, `edited` when the workspace file changed since the last sync, `unsupported` when the paths do not belong together.
+ */
+export type MergeWriteOutcome = 'written' | 'stale' | 'edited' | 'unsupported';
+
+/**
+ * `settlePath`: `file` when the workspace file is the repo file's plaintext, `absent` when neither side has one,
+ * `unsettled` otherwise (a folder or link, or a repo change the engine has not caught up with).
+ */
+export type SettleOutcome = 'file' | 'absent' | 'unsettled';
+
 /** A long job (`rekeyRepo`, `importFrom`) ended or refused by `interruptLong()`. */
 export class LongJobInterruptedError extends Error {
   constructor() {
@@ -169,6 +189,8 @@ export class SyncEngine {
   private readonly ignoredDirs = new Set<string>();
   /** Key version → `w:<plainRel>` / `r:<repoRel>` waiting for that key. */
   private readonly pending = new Map<number, Set<string>>();
+  /** Key versions `readGitObject` found missing; dropped once the key arrives or the version is unavailable. */
+  private readonly wanted = new Set<number>();
   private readonly unavailable = new Set<number>();
 
   private readonly queue: Job[] = [];
@@ -363,12 +385,14 @@ export class SyncEngine {
   /** Waits for the queue to drain, except during a long job, which would hold up key delivery. */
   async addKey(version: number, key: Buffer): Promise<void> {
     this.keys.add(version, key);
+    this.wanted.delete(version);
     this.requeuePending(version);
     if (this.longRunning === 0) await this.idle();
   }
 
   async markUnavailable(version: number): Promise<void> {
     this.unavailable.add(version);
+    this.wanted.delete(version);
     this.requeuePending(version);
     if (this.longRunning === 0) await this.idle();
   }
@@ -377,11 +401,85 @@ export class SyncEngine {
     this.keys.setActive(version);
   }
 
+  /** Versions that queued paths or `readGitObject` wait for, ascending; unavailable versions are left out. */
   pendingVersions(): number[] {
-    return [...this.pending]
-      .filter(([version, items]) => items.size > 0 && !this.unavailable.has(version))
-      .map(([version]) => version)
-      .sort((a, b) => a - b);
+    const versions = new Set(this.wanted);
+    for (const [version, items] of this.pending) if (items.size > 0) versions.add(version);
+    return [...versions].filter((version) => !this.unavailable.has(version)).sort((a, b) => a - b);
+  }
+
+  // ---- git ---------------------------------------------------------------------------------
+
+  /**
+   * Decrypts a git object's bytes in memory for `plainRel`, with `readRepo`'s checks in its order: ciphertext,
+   * project, unavailable version, key ring, then the file's AEAD with the header and `plainRel` as the AAD.
+   * Synchronous: reads no file and does not wait for the queue. A missing key's version joins `pendingVersions()`.
+   */
+  readGitObject(data: Buffer, plainRel: string): GitObjectRead {
+    if (this.halted) return { kind: 'stopped' };
+    if (!isEncrypted(data)) return { kind: 'rejected', code: unreadableCode(data) };
+    const header = parseHeader(data);
+    if (header.projectId !== this.projectId) return { kind: 'rejected', code: 'WRONG_PROJECT' };
+    const version = header.dekVersion;
+    if (this.unavailable.has(version)) return { kind: 'unavailable', version };
+    const key = this.keys.get(version);
+    if (key === undefined) {
+      this.wanted.add(version);
+      return { kind: 'missing-key', version };
+    }
+    try {
+      // Without this, a zeroed key would fail as a DecryptionError and read as TAMPERED.
+      this.requireKey(key);
+      const { plaintext } = decryptFile({
+        data,
+        relPath: plainRel,
+        getKey: (projectId, v) => (projectId === this.projectId ? this.keys.get(v) : undefined),
+      });
+      return { kind: 'ok', plaintext, version };
+    } catch (err) {
+      if (err instanceof Stopped) return { kind: 'stopped' };
+      if (err instanceof DecryptionError) return { kind: 'rejected', code: 'TAMPERED' };
+      throw err;
+    }
+  }
+
+  /**
+   * The plaintext path of an encrypted repo path. `undefined` when it does not decrypt, when it names a `.git` path
+   * or an engine temp file, or once the engine has stopped (its name key may be zeroed); never throws for those.
+   */
+  decryptRepoPath(repoRel: string): string | undefined {
+    if (this.halted) return undefined;
+    let plainRel: string | undefined;
+    try {
+      plainRel = this.decryptRel(repoRel);
+    } catch (err) {
+      if (err instanceof Stopped) return undefined;
+      throw err;
+    }
+    return plainRel === undefined || neverSynced(plainRel) ? undefined : plainRel;
+  }
+
+  /**
+   * Inside the engine queue: writes a merge result (conflict markers included) to the workspace, then the repo.
+   * Only while the repo file is still `baseCipher`, the worktree-side stage the caller merged against, and the
+   * workspace file is what the engine last synced. Refuses instead of making a conflict copy; I/O errors are thrown.
+   */
+  writeMergeResult(p: {
+    plainRel: string;
+    repoRel: string;
+    baseCipher: Buffer;
+    text: Buffer;
+  }): Promise<MergeWriteOutcome> {
+    return this.runExclusive(() => this.mergeWrite(p.plainRel, p.repoRel, p.baseCipher, p.text));
+  }
+
+  /**
+   * Inside the engine queue: brings the repo to the workspace for one path (after "mark resolved" or "delete"),
+   * but only when the engine has caught up with the repo file; it never makes a conflict copy. `deleteWorkspace`
+   * deletes the workspace file in the same job, after that check. I/O errors are thrown.
+   */
+  settlePath(p: { plainRel: string; repoRel: string; deleteWorkspace?: boolean }): Promise<SettleOutcome> {
+    return this.runExclusive(() => this.settle(p.plainRel, p.repoRel, p.deleteWorkspace === true));
   }
 
   stopped(): boolean {
@@ -1230,6 +1328,153 @@ export class SyncEngine {
     const st = await this.lstat(this.wsAbs(missingPlain));
     this.check();
     if (st?.isDirectory()) await pruneEmptyDirs(this.fs, this.workspaceRoot, this.wsAbs(missingPlain));
+  }
+
+  // ---- git writes --------------------------------------------------------------------------
+  //
+  // Both refuse before they change anything instead of going through reverseSafe/forwardSafe: those turn a file
+  // changed on both sides into a conflict copy and report I/O failures instead of throwing.
+
+  /**
+   * `repoRel` is the encrypted name of `plainRel`, `plainRel` is canonical and a path the sync handles, and
+   * neither side has a symlinked folder on the way.
+   */
+  private async gitPathPair(plainRel: string, repoRel: string): Promise<boolean> {
+    if (neverSynced(plainRel) || this.encryptRel(plainRel, false) !== repoRel) return false;
+    // encryptPath normalizes (`./a`, `a//b`); the records are keyed by the canonical path only.
+    if (this.decryptRel(repoRel) !== plainRel) return false;
+    return (await this.insideWorkspace(plainRel)) && (await this.insideRepo(repoRel));
+  }
+
+  /** The bytes of a regular file; `undefined` when it is absent, a folder or a link. */
+  private async regularFile(abs: string): Promise<Buffer | undefined> {
+    const st = await this.lstat(abs);
+    this.check();
+    if (st === undefined || !st.isFile()) return undefined;
+    let data: Buffer;
+    try {
+      data = await this.fs.readFile(abs);
+    } catch (err) {
+      if (['ENOENT', 'ENOTDIR'].includes(errorCode(err) ?? '')) return undefined;
+      throw err;
+    }
+    this.check();
+    return data;
+  }
+
+  /** What the repo holds at `repoRel`, to compare two moments: nothing, a ciphertext by its nonce, or anything else. */
+  private async repoMark(repoRel: string): Promise<string> {
+    const st = await this.lstat(this.repoAbs(repoRel));
+    this.check();
+    if (st === undefined) return 'absent';
+    if (!st.isFile()) return 'other';
+    return `nonce:${(await this.nonceOf(repoRel)) ?? 'unreadable'}`;
+  }
+
+  private async mergeWrite(
+    plainRel: string,
+    repoRel: string,
+    baseCipher: Buffer,
+    text: Buffer,
+  ): Promise<MergeWriteOutcome> {
+    this.check();
+    if (!(await this.gitPathPair(plainRel, repoRel))) return 'unsupported';
+    const repoData = await this.regularFile(this.repoAbs(repoRel));
+    if (repoData === undefined || !repoData.equals(baseCipher) || !isEncrypted(baseCipher)) return 'stale';
+    const baseNonce = parseHeader(baseCipher).nonce.toString('hex');
+    let entry = this.state.get(plainRel);
+    // The engine has not synced this file yet.
+    if (entry === undefined || entry.repoRel !== repoRel) return 'stale';
+    const wsAbs = this.wsAbs(plainRel);
+    const wsData = await this.regularFile(wsAbs);
+    if (wsData === undefined || sha256hex(wsData) !== entry.plainHash) return 'edited';
+    if (entry.cipherNonce !== baseNonce) {
+      // Git wrote the repo file and the workspace is clean: catch up, then the records must match the stage.
+      // reverse keeps the records exact, so a later failed repo write leaves the text as an ordinary edit.
+      const conflicts = this.counters.conflicts;
+      await this.reverse(repoRel);
+      // A save that landed during the catch-up became a conflict copy; the path no longer holds what was checked.
+      if (this.counters.conflicts !== conflicts) return 'edited';
+      entry = this.state.get(plainRel);
+      if (entry === undefined || entry.repoRel !== repoRel || entry.cipherNonce !== baseNonce) return 'stale';
+      const caughtUp = await this.regularFile(wsAbs);
+      if (caughtUp === undefined || sha256hex(caughtUp) !== entry.plainHash) return 'stale';
+    }
+    // Checked again right before each write: git may have written the repo file, or a folder on the way may
+    // have become a symlink, since the checks above.
+    if ((await this.nonceOf(repoRel)) !== baseNonce) return 'stale';
+    if (!(await this.insideWorkspace(plainRel))) return 'unsupported';
+    // The workspace first: should the repo write fail, the text stays there as an ordinary edit.
+    await atomicWrite(this.fs, wsAbs, text);
+    this.check();
+    this.counters.workspaceWrites++;
+    this.noteChange(plainRel);
+    // Host git writes /repo outside the queue; a window of milliseconds between these checks and the rename
+    // remains. Should the repo move on here, the workspace text and the repo both changed since the last sync,
+    // and the next forward keeps the text as the engine's usual conflict copy.
+    if ((await this.nonceOf(repoRel)) !== baseNonce) return 'stale';
+    if (!(await this.insideRepo(repoRel))) return 'unsupported';
+    await this.writeRepo(plainRel, repoRel, text, sha256hex(text));
+    return 'written';
+  }
+
+  private async settle(plainRel: string, repoRel: string, deleteWorkspace: boolean): Promise<SettleOutcome> {
+    this.check();
+    if (!(await this.gitPathPair(plainRel, repoRel))) return 'unsettled';
+    const wsAbs = this.wsAbs(plainRel);
+    const repoAbs = this.repoAbs(repoRel);
+    const wsSt = await this.lstat(wsAbs);
+    const repoSt = await this.lstat(repoAbs);
+    this.check();
+    // A folder would be walked by forward or moved aside as a conflict copy; a link is not synced.
+    if ((wsSt !== undefined && !wsSt.isFile()) || (repoSt !== undefined && !repoSt.isFile())) return 'unsettled';
+    let checked = 'absent';
+    if (repoSt !== undefined) {
+      // Checked before the delete. A repo file the engine has not caught up with is left to the queue.
+      const entry = this.state.get(plainRel);
+      const nonce = await this.nonceOf(repoRel);
+      if (entry === undefined || entry.repoRel !== repoRel || nonce === undefined || entry.cipherNonce !== nonce) {
+        return 'unsettled';
+      }
+      checked = `nonce:${nonce}`;
+    }
+    let deleted = false;
+    if (deleteWorkspace && wsSt !== undefined) {
+      // Checked again right before the delete: git may have written the repo file, or a workspace folder on
+      // the way may have become a symlink, since the checks above.
+      if ((await this.repoMark(repoRel)) !== checked) return 'unsettled';
+      if (!(await this.insideWorkspace(plainRel))) return 'unsettled';
+      // In this job: deleted outside the queue, a reverse pass in between would write the repo file back.
+      await this.fs.unlink(wsAbs);
+      this.check();
+      this.counters.workspaceDeletes++;
+      this.noteChange(plainRel);
+      deleted = true;
+    }
+    const wsBefore = await this.regularFile(wsAbs);
+    // Without a delete, narrows the window only: git may still write in the milliseconds between this read and
+    // forward's. Then forward keeps both sides as usual (a conflict copy) and this ends `unsettled`, so the caller
+    // never stages the path. After this job's delete, forward always runs: it deletes the repo file, or, when git
+    // wrote it meanwhile, drops the record and queues the reverse that brings git's text back.
+    if (!deleted && (await this.repoMark(repoRel)) !== checked) return 'unsettled';
+    // Unless git wrote meanwhile, the repo side matches the records, so this writes the workspace file, deletes
+    // the repo one, or does nothing.
+    await this.forward(plainRel);
+    const wsAfter = await this.regularFile(wsAbs);
+    const wsNow = await this.lstat(wsAbs);
+    const repoNow = await this.lstat(repoAbs);
+    this.check();
+    if (wsNow === undefined && repoNow === undefined) return 'absent';
+    if (wsBefore === undefined || wsAfter === undefined || !wsAfter.equals(wsBefore)) return 'unsettled';
+    const entry = this.state.get(plainRel);
+    const nonce = await this.nonceOf(repoRel);
+    const settled =
+      entry !== undefined &&
+      entry.repoRel === repoRel &&
+      entry.plainHash === sha256hex(wsAfter) &&
+      nonce !== undefined &&
+      entry.cipherNonce === nonce;
+    return settled ? 'file' : 'unsettled';
   }
 
   // ---- rekey -------------------------------------------------------------------------------
