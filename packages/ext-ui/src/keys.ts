@@ -46,6 +46,15 @@ export function startDestroyedVersions(versions: Iterable<number>): number[] {
   return [...new Set(versions)].sort((a, b) => a - b).slice(0, MAX_DESTROYED_VERSIONS);
 }
 
+/**
+ * `AddKeysMeta.destroyed`: the versions of `unavailable` the server answered with 410 KEY_DESTROYED, so the
+ * workspace can tell a destroyed version from a missing one (M4 design 6.6). Always a subset of `unavailable`;
+ * distinct, ascending, at most `MAX_DESTROYED_VERSIONS`.
+ */
+export function addKeysDestroyed(unavailable: readonly number[], destroyed: ReadonlySet<number>): number[] {
+  return startDestroyedVersions(unavailable.filter((v) => destroyed.has(v)));
+}
+
 export const CURRENT_KEYS_TRIES = 3;
 const RETRY_BASE_MS = 2_000;
 const RETRY_AFTER_CAP_MS = 30_000;
