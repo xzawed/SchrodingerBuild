@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, unlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
@@ -167,6 +167,24 @@ function stages(repo: string): Map<string, { base?: string; ours?: string; their
 }
 
 const catBlob = (repo: string, id: string) => gitBytes(repo, ['cat-file', 'blob', id]);
+
+/** Every given path is a both-modified (`UU`) conflict after `git merge other`. Paths are used as given. */
+async function conflictsAt(repo: string, paths: readonly string[]): Promise<void> {
+  const side = async (text: string) => {
+    for (const path of paths) await writeAt(repo, path, cipher('content.txt', `${text} ${path}`));
+  };
+  await side('base');
+  commitAll(repo, 'base');
+  git(repo, ['switch', '-q', '-c', 'other']);
+  await side('theirs');
+  commitAll(repo, 'theirs');
+  git(repo, ['switch', '-q', 'main']);
+  await side('ours');
+  commitAll(repo, 'ours');
+  expect(gitMayFail(repo, ['merge', '-q', 'other'])).toBe(1);
+}
+
+const STATUS_ARGS = ['--no-optional-locks', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'];
 
 interface Shape {
   operation: 'merge' | 'rebase' | 'cherry-pick';
@@ -681,6 +699,189 @@ test(
     } finally {
       restore();
     }
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'addPaths refuses a conflicted path that is now a folder',
+  async () => {
+    const repo = await newRepo();
+    const path = enc('a.txt');
+    await conflictsAt(repo, [path]);
+    const ctx = await open(repo);
+    const target = join(repo, path);
+    await unlink(target);
+    await mkdir(target);
+    // A repository of its own, as code in the container could make: `git add` would record it as a gitlink.
+    git(target, ['init', '-q']);
+    await writeFile(join(target, 'x'), 'x');
+    commitAll(target, 'x');
+
+    expect(await addPaths(ctx, [path])).toEqual({ ok: false });
+    expect(await stillUnmerged(ctx, [path])).toEqual(new Set([path]));
+    // Positive control: plain git add takes the folder and records a gitlink.
+    git(repo, ['add', '--', path]);
+    expect(git(repo, ['ls-files', '-s', '--', path])).toMatch(/^160000 /);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'addPaths refuses a conflicted path that is now a symlink (skipped where Windows refuses to create one)',
+  async (context) => {
+    const repo = await newRepo();
+    const path = enc('a.txt');
+    await conflictsAt(repo, [path]);
+    const ctx = await open(repo);
+    const outside = join(await tempDir('sbuild-link-target-'), 'target');
+    await writeFile(outside, 'outside the clone');
+    const target = join(repo, path);
+    await unlink(target);
+    try {
+      await symlink(outside, target, 'file');
+    } catch (err) {
+      // Windows without Developer Mode or the privilege cannot create file symlinks; the junction test covers Windows.
+      if (process.platform === 'win32' && (err as NodeJS.ErrnoException).code === 'EPERM') {
+        context.skip('symlink creation refused (EPERM) on Windows');
+        return;
+      }
+      throw err;
+    }
+    expect(await addPaths(ctx, [path])).toEqual({ ok: false });
+    expect(await stillUnmerged(ctx, [path])).toEqual(new Set([path]));
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test.skipIf(process.platform !== 'win32')(
+  'addPaths refuses a conflicted path that is now a junction (Windows)',
+  async () => {
+    const repo = await newRepo();
+    const path = enc('a.txt');
+    await conflictsAt(repo, [path]);
+    const ctx = await open(repo);
+    const target = join(repo, path);
+    await unlink(target);
+    await symlink(await tempDir('sbuild-junction-target-'), target, 'junction');
+    expect(await addPaths(ctx, [path])).toEqual({ ok: false });
+    expect(await stillUnmerged(ctx, [path])).toEqual(new Set([path]));
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'addPaths refuses a path under a linked folder',
+  async () => {
+    const repo = await newRepo();
+    const path = enc('dir/a.txt');
+    await conflictsAt(repo, [path]);
+    const ctx = await open(repo);
+    const [folder, name] = path.split('/');
+    const outside = await tempDir('sbuild-linked-folder-');
+    await writeFile(join(outside, name), 'outside the clone');
+    await rm(join(repo, folder), { recursive: true });
+    // Junctions need no privilege on Windows; folder symlinks need none elsewhere.
+    await symlink(outside, join(repo, folder), process.platform === 'win32' ? 'junction' : 'dir');
+    expect(await addPaths(ctx, [path])).toEqual({ ok: false });
+    expect(await stillUnmerged(ctx, [path])).toEqual(new Set([path]));
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'a failed add stages nothing',
+  async () => {
+    const repo = await newRepo();
+    const resolved = enc('resolved.txt');
+    // Enough tracked paths between the two that they would not share one command line.
+    const filler = Array.from({ length: 250 }, (_, i) => enc(`filler/${i}.txt`));
+    for (const path of filler) await writeAt(repo, path, cipher('filler.txt', path));
+    await conflictsAt(repo, [resolved]);
+    await writeAt(repo, resolved, cipher('resolved.txt', 'resolved by the user'));
+    const ctx = await open(repo);
+    // Neither in the index nor on disk: `git add` stops with "did not match any files".
+    const unknown = enc('unknown.txt');
+
+    expect(await addPaths(ctx, [resolved, ...filler, unknown])).toEqual({ ok: false });
+    expect(await stillUnmerged(ctx, [resolved])).toEqual(new Set([resolved]));
+    expect(await addPaths(ctx, [resolved, ...filler])).toEqual({ ok: true });
+    expect(await stillUnmerged(ctx, [resolved])).toEqual(new Set());
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'literal pathspecs: a name like a glob or an option stages and reports only itself',
+  async () => {
+    const repo = await newRepo();
+    // `*` cannot be a file name on Windows; `[ab]` is a glob there too.
+    const special = ['[ab]', '-x', ...(process.platform === 'win32' ? [] : ['*'])];
+    const all = [...special, 'a', 'b', 'c'];
+    await conflictsAt(repo, all);
+    const ctx = await open(repo);
+    const remaining = new Set(all);
+    for (const name of special) {
+      expect(await stillUnmerged(ctx, [name])).toEqual(new Set([name]));
+      expect(await addPaths(ctx, [name])).toEqual({ ok: true });
+      remaining.delete(name);
+      expect(await stillUnmerged(ctx, all)).toEqual(remaining);
+      expect(new Set(stages(repo).keys())).toEqual(remaining);
+    }
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test.skipIf(process.platform !== 'win32')(
+  'git is not started from the clone folder (Windows)',
+  async () => {
+    const repo = await newRepo();
+    // If git were looked up in the clone, this would answer `--version` with node's version.
+    await copyFile(process.execPath, join(repo, 'git.exe'));
+    const ctx = await open(repo);
+    expect((await available(ctx)).entries).toEqual([{ kind: 'untracked', path: 'git.exe' }]);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'a status larger than the output cap keeps the conflicts and sets truncated',
+  async () => {
+    const repo = await newRepo();
+    const conflicts = [enc('m/one.txt'), enc('z/two.txt')];
+    await conflictsAt(repo, conflicts);
+    const untracked = Array.from({ length: 40 }, (_, i) => enc(`new/${i}.txt`));
+    for (const path of untracked) await writeAt(repo, path, cipher('new.txt', path));
+
+    // git's own order: tracked and unmerged records (by path) first, then every untracked record.
+    const full = gitBytes(repo, STATUS_ARGS);
+    const records: Array<{ kind: string; path: string; end: number }> = [];
+    for (let start = 0; start < full.length; ) {
+      const end = full.indexOf(0, start);
+      const text = full.toString('utf8', start, end);
+      records.push({ kind: text[0], path: text.slice(text.lastIndexOf(' ') + 1), end: end + 1 });
+      start = end + 1;
+    }
+    const firstUntracked = records.findIndex((r) => r.kind === '?');
+    expect(firstUntracked).toBe(conflicts.length);
+    expect(records.slice(firstUntracked).every((r) => r.kind === '?')).toBe(true);
+    expect(records.length).toBe(conflicts.length + untracked.length);
+
+    // The cap ends 5 bytes into the fourth untracked record.
+    const cap = records[firstUntracked + 2].end + 5;
+    const ctx = await open(repo);
+    const capped = await readGitState(ctx, 3, { statusMaxBytes: cap });
+    if (!capped.available) throw new Error(`state unavailable: ${capped.reason}`);
+    expect(parseGitState(capped)).toEqual(capped);
+    expect(capped.truncated).toBe(true);
+    expect(capped.entries.filter((e) => e.kind === 'unmerged').map((e) => e.path).sort()).toEqual([...conflicts].sort());
+    expect(capped.entries.filter((e) => e.kind === 'untracked')).toEqual(
+      records.slice(firstUntracked, firstUntracked + 3).map((r) => ({ kind: 'untracked', path: r.path })),
+    );
+
+    const whole = await available(ctx);
+    expect(whole.truncated).toBe(false);
+    expect(whole.entries.filter((e) => e.kind === 'untracked')).toHaveLength(untracked.length);
   },
   GIT_TIMEOUT_MS,
 );

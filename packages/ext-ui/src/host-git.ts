@@ -8,10 +8,14 @@
  * - `--attr-source=<empty tree>`: a planted work-tree `.gitattributes` (filters, `text`, `working-tree-encoding`)
  *   is ignored. `.git/info/attributes` and a global `core.attributesFile` still apply; the container cannot
  *   write either (design 7.1).
- * - `--literal-pathspecs` and `--` before paths.
+ * - `--literal-pathspecs`, and `--` before path arguments (`add` reads its paths NUL-separated from stdin).
  * - Status: `--no-optional-locks` (no `index.lock`, so it does not get in the way of the user's git) and
  *   `--ignore-submodules=all` (it does not run git inside a populated submodule, whose git directory may sit in the
- *   work tree where the container can write).
+ *   work tree where the container can write). Output past the cap keeps its complete records (conflicts and tracked
+ *   changes come before untracked files) and is marked truncated.
+ * - Resolve marking stages only regular files (or a deletion) under plain folders, in one `git add`: a folder (an
+ *   embedded repository would become a gitlink), a symlink or a junction is refused, and a failing `add` writes no
+ *   part of the index.
  * - An environment without variables that point git at another repository or add config, no terminal prompt and
  *   no lazy fetch.
  *
@@ -20,7 +24,7 @@
  */
 import { execFile } from 'node:child_process';
 import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   type GitStateArgs,
@@ -51,7 +55,7 @@ const TIMEOUT_MS = 30_000;
 const STATUS_MAX_BUFFER = 64 * 1024 * 1024;
 const SMALL_MAX_BUFFER = 1024 * 1024;
 const STATUS_RETRY_MS = 1_000;
-/** Path characters per `add`/`ls-files` call, well under the Windows command line limit (32,767). */
+/** Path characters per `ls-files` call, well under the Windows command line limit (32,767). */
 const PATH_CHARS_PER_CALL = 8_000;
 
 /** Variables that point git at another repository, index or object store, or add config that could lift the guard. */
@@ -91,8 +95,11 @@ export function guardArgs(ctx: Pick<GitContext, 'hooksDir' | 'emptyTree'>): stri
 interface RunResult {
   /** Exit code; `undefined` when git did not run to an exit (not found, timeout, output over `maxBuffer`). */
   code: number | undefined;
+  /** On `overflow`, the first `maxBuffer` bytes of the output. */
   stdout: Buffer;
   notFound: boolean;
+  /** git was stopped because stdout reached `maxBuffer`. */
+  overflow: boolean;
 }
 
 interface RunOptions {
@@ -104,22 +111,24 @@ interface RunOptions {
 type GitTarget = Pick<GitContext, 'cwd' | 'hooksDir'> & { emptyTree?: string };
 
 function spawnGit(hooksDir: string, argv: string[], opts: RunOptions = {}): Promise<RunResult> {
+  const maxBuffer = opts.maxBuffer ?? SMALL_MAX_BUFFER;
   return new Promise((done) => {
     const child = execFile(
       'git',
       argv,
       {
-        // The checked-empty hooks folder: on Windows the executable search looks in the working directory first.
+        // Never the clone: a working directory the container can write must not be where git is looked up or runs.
+        // (Measured: Node 24 / libuv 1.51 on Windows did not search it; this does not rely on that.)
         cwd: hooksDir,
         env: gitEnv(),
         encoding: 'buffer',
         windowsHide: true,
         timeout: TIMEOUT_MS,
-        maxBuffer: opts.maxBuffer ?? SMALL_MAX_BUFFER,
+        maxBuffer,
       },
       (err, stdout) => {
         if (err === null) {
-          done({ code: 0, stdout, notFound: false });
+          done({ code: 0, stdout, notFound: false, overflow: false });
           return;
         }
         const { code, killed } = err as { code?: unknown; killed?: boolean };
@@ -127,6 +136,8 @@ function spawnGit(hooksDir: string, argv: string[], opts: RunOptions = {}): Prom
           code: typeof code === 'number' && killed !== true ? code : undefined,
           stdout,
           notFound: code === 'ENOENT',
+          // Node stops the child and hands over stdout cut at exactly `maxBuffer` bytes.
+          overflow: code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' && stdout.length >= maxBuffer,
         });
       },
     );
@@ -208,13 +219,25 @@ export async function openGitContext(clonePath: string, hooksDir: string): Promi
   return { cwd, gitDir: resolve(gitDir), commonDir: resolve(commonDir), objectFormat: format, emptyTree, hooksDir: hooks };
 }
 
-async function readStateOnce(ctx: GitContext, seq: number): Promise<GitStateArgs | undefined> {
+export interface GitStateLimits {
+  /** Status output cap in bytes (default 64 MiB); tests use a small one. */
+  statusMaxBytes?: number;
+}
+
+async function readStateOnce(ctx: GitContext, seq: number, statusMaxBytes: number): Promise<GitStateArgs | undefined> {
   const status = await runGit(
     ctx,
     ['--no-optional-locks', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'],
-    { maxBuffer: STATUS_MAX_BUFFER },
+    { maxBuffer: statusMaxBytes },
   );
-  if (status.code !== 0) return undefined;
+  let output = status.stdout;
+  if (status.overflow) {
+    // Keep only complete (NUL-terminated) records. git prints conflicts and tracked changes before untracked
+    // files, so a huge untracked tree cannot push the conflicts out.
+    output = output.subarray(0, output.lastIndexOf(0) + 1);
+  } else if (status.code !== 0) {
+    return undefined;
+  }
   let names: Set<string>;
   try {
     names = new Set(await readdir(ctx.gitDir));
@@ -224,24 +247,25 @@ async function readStateOnce(ctx: GitContext, seq: number): Promise<GitStateArgs
   const style = await runGit(ctx, ['config', '--get', 'merge.conflictStyle']);
   // Exit code 1: not set.
   if (style.code !== 0 && style.code !== 1) return undefined;
-  const parsed = parsePorcelainV2(status.stdout);
+  const parsed = parsePorcelainV2(output);
   const state: GitStateArgs = {
     seq,
     available: true,
     operation: operationFrom(names),
     conflictStyle: conflictStyleFrom(style.code === 0 ? style.stdout.toString('utf8') : undefined),
     entries: parsed.entries,
-    truncated: parsed.truncated,
+    truncated: parsed.truncated || status.overflow,
   };
   // What the container would reject is not sent.
   return parseGitState(state) === undefined ? undefined : state;
 }
 
-export async function readGitState(ctx: GitContext, seq: number): Promise<GitStateArgs> {
-  const first = await readStateOnce(ctx, seq);
+export async function readGitState(ctx: GitContext, seq: number, limits: GitStateLimits = {}): Promise<GitStateArgs> {
+  const cap = limits.statusMaxBytes ?? STATUS_MAX_BUFFER;
+  const first = await readStateOnce(ctx, seq, cap);
   if (first !== undefined) return first;
   await delay(STATUS_RETRY_MS);
-  return (await readStateOnce(ctx, seq)) ?? { seq, available: false, reason: 'failed' };
+  return (await readStateOnce(ctx, seq, cap)) ?? { seq, available: false, reason: 'failed' };
 }
 
 class GitOutputError extends Error {
@@ -328,14 +352,46 @@ async function readBatch(
   if (pos !== out.length) throw new GitOutputError('cat-file --batch');
 }
 
-/** `git add -- <paths>`; `ok` only when every call exits 0 (a held `index.lock` fails it). */
-export async function addPaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean }> {
-  if (!paths.every(isRepoPath)) return { ok: false };
-  for (const chunk of chunks(paths)) {
-    const add = await runGit(ctx, ['add', '--', ...chunk]);
-    if (add.code !== 0) return { ok: false };
+/**
+ * Whether `<root>/<path>` is a regular file under plain folders, or does not exist (a deleted conflicted file is a
+ * valid resolution). A folder (`git add` would take an embedded repository as a gitlink), a symlink, a junction
+ * (Node reports it as a symlink on Windows) or a linked parent folder is not. git itself staged through a junction
+ * parent (Git for Windows 2.56, measured).
+ */
+async function regularFileOrAbsent(root: string, path: string): Promise<boolean> {
+  const parts = path.split('/');
+  let current = root;
+  for (let k = 0; k < parts.length; k++) {
+    current = join(current, parts[k]);
+    let info;
+    try {
+      info = await lstat(current);
+    } catch (err) {
+      return (err as { code?: unknown }).code === 'ENOENT';
+    }
+    if (info.isSymbolicLink()) return false;
+    const last = k === parts.length - 1;
+    if (last ? !info.isFile() : !info.isDirectory()) return false;
   }
-  return { ok: true };
+  return true;
+}
+
+/**
+ * Stages the paths in ONE `git add --pathspec-from-file=- --pathspec-file-nul` (paths on stdin, still literal):
+ * git writes the index once under its lock, so a failing add (a held `index.lock`, a path that matches nothing)
+ * stages none of them. Refused without running git when a path is not a regular file or absent (see
+ * `regularFileOrAbsent`). The check and the add are not atomic against a concurrent writer.
+ */
+export async function addPaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean }> {
+  if (paths.length === 0) return { ok: true };
+  if (!paths.every(isRepoPath)) return { ok: false };
+  for (const path of paths) {
+    if (!(await regularFileOrAbsent(ctx.cwd, path))) return { ok: false };
+  }
+  const add = await runGit(ctx, ['add', '--pathspec-from-file=-', '--pathspec-file-nul'], {
+    input: paths.map((path) => `${path}\0`).join(''),
+  });
+  return { ok: add.code === 0 };
 }
 
 const LS_FILES_UNMERGED = /^[0-7]{6} [0-9a-f]+ [123]\t/;

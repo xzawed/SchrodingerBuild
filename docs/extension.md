@@ -340,16 +340,17 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 변경 목록, 비교할 원본, 충돌 단계, 해결 표시는 `sbuild-ui`가 호스트 클론에서 git을 불러 얻는다(`packages/ext-ui/src/host-git.ts`). 컨테이너의 `/workspace`에는 `.git`이 없다.
 
 - 호스트 git이 2.41.0 이상이어야 한다. 전역 `--attr-source`가 2.41부터 있다. git이 없거나, 낮거나, 클론 폴더가 작업 트리의 맨 위가 아니면(다른 저장소 안의 폴더) 이 기능만 꺼진다. 편집과 동기화는 계속된다.
-- 모든 호출에 막음을 건다: `-c core.fsmonitor=false -c core.hooksPath=<빈 폴더> --attr-source=<빈 트리> --literal-pathspecs`, 경로 앞에는 `--`. 셸을 거치지 않는다.
+- 모든 호출에 막음을 건다: `-c core.fsmonitor=false -c core.hooksPath=<빈 폴더> --attr-source=<빈 트리> --literal-pathspecs`, 경로 인자 앞에는 `--`(`git add`는 경로를 표준 입력으로 받는다). 셸을 거치지 않는다.
   - 빈 폴더는 확장 전역 저장소의 `git-empty-hooks`다. 비어 있지 않으면 이 기능을 켜지 않는다.
   - 빈 트리 ID는 그 저장소에서 `git hash-object -t tree --stdin`(빈 입력)으로 구한다. SHA-1과 SHA-256 저장소의 값이 다르다.
   - 상태는 `--no-optional-locks`로 읽어 `index.lock`을 잡지 않는다. `--ignore-submodules=all`로 하위 모듈 안에서 git을 돌리지 않는다. 이름 바꿈은 지운 파일과 새 파일로 보인다(`--no-renames`).
   - 편집기 환경의 `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`·`GIT_CONFIG_KEY_*`·`GIT_CONFIG_VALUE_*`는 넘기지 않는다. `GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`을 둔다.
-- 그래서 컨테이너가 작업 트리에 심은 `.gitattributes`(필터, `text`, `working-tree-encoding`), 저장소 설정의 fsmonitor, 훅은 이 호출에서 돌지 않는다. 사용자가 `.git/info/attributes`나 전역 `core.attributesFile`에 둔 속성(필터 등)은 막지 못한다. 컨테이너가 쓸 수 없는 곳이라 받아들인다(M4 설계 7.1 S5).
+- 그래서 컨테이너가 작업 트리에 심은 `.gitattributes`(필터, `text`, `working-tree-encoding`), 저장소 설정의 fsmonitor, 훅은 이 호출에서 돌지 않는다. 사용자가 `.git/info/attributes`나 전역 `core.attributesFile`에 둔 속성(필터 등)은 막지 못한다. 컨테이너가 쓸 수 없는 곳이라 받아들인다(M4 설계 7.1 S5). 사용자 설정의 `include.path`나 `includeIf`가 클론 작업 트리 안의 파일을 가리키면 컨테이너가 그 파일로 `core.attributesFile`이나 필터를 정할 수 있는데, 이것도 막지 못한다.
 - 사용자가 호스트에서 직접 부르는 `git add`, `git commit`에는 이 막음이 없다(M4 설계 12장 후속).
-- 하위 모듈, 심볼릭 링크, 엔진 임시 파일(`.sbtmp-`) 항목은 목록에 넣지 않는다. 항목이 1만 개를 넘으면 충돌 항목을 먼저 넣고 나머지를 자른다.
+- 하위 모듈, 심볼릭 링크, 엔진 임시 파일(`.sbtmp-`) 항목은 목록에 넣지 않는다. 항목이 1만 개를 넘으면 충돌 항목을 먼저 넣고 나머지를 자른다. 상태 출력이 64 MiB를 넘으면 그때까지 받은 온전한 항목만 쓰고 잘린 것으로 표시한다. git은 충돌과 추적 중인 파일의 변경을 추적하지 않는 파일보다 먼저 내므로, 추적하지 않는 파일이 아주 많아도 충돌 항목은 남는다.
 - 객체는 마지막 상태에 나온 blob ID로만 읽는다(`cat-file --batch-check`로 종류와 크기를 본 뒤 `--batch`, 객체마다 8 MiB). `HEAD:경로` 같은 이름, 커밋, 트리는 읽지 않는다.
-- 해결 표시는 `git ls-files -u`로 아직 충돌 항목인지 다시 확인한 경로만 `git add -- <암호화된 경로>`한다. 사용자의 git이 `index.lock`을 잡고 있으면 실패하고, 상태 읽기는 그래도 된다.
+- 해결 표시는 `git ls-files -u`로 아직 충돌 항목인지 다시 확인한 경로만 한 번의 `git add`로 더한다(경로는 표준 입력으로 넘기고 그대로의 이름으로 읽는다). 하나라도 실패하면 아무것도 더해지지 않는다. 사용자의 git이 `index.lock`을 잡고 있으면 실패하고, 상태 읽기는 그래도 된다.
+- 그 경로가 일반 파일이거나 없을 때(지운 파일)만 더한다. 폴더(안에 저장소가 있으면 gitlink로 기록된다), 심볼릭 링크, junction이거나 그 위 폴더가 링크면 git을 부르지 않고 실패로 센다. 확인과 `git add` 사이에 바뀌는 경우는 막지 못한다.
 
 ## Docker Desktop 요구 사항
 
