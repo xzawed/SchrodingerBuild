@@ -1,11 +1,15 @@
 /*
  * Git comparison and merge command formats. Validators never throw: they return `undefined` for anything
- * that is not exactly the documented shape, copy what they accept and drop unknown fields. Paths here are
- * repo-relative plaintext paths and object ids are git object ids; neither is a secret, but plaintext paths
- * only travel from the container to the UI extension inside `GitStateArgs` for the Source Control view.
+ * that is not exactly the documented shape, read own fields only, copy what they accept and drop unknown
+ * fields.
+ *
+ * Direction and content: `GitStateArgs` goes host (UI extension) -> container (workspace extension) and
+ * carries ENCRYPTED repo-relative paths from host git. `ReadObjectsArgs` and `MarkResolvedArgs` go
+ * container -> host and carry git object ids and ENCRYPTED paths. Plaintext paths never cross this
+ * boundary; they exist only in the container.
  */
 
-/** Commands the UI extension (host) exposes to the workspace extension (container). */
+/** Commands the UI extension (host) exposes to the workspace extension (container); both carry encrypted paths and object ids only. */
 export const UI_GIT = {
   readObjects: 'sbuild.ui.git.readObjects', // (ReadObjectsArgs) => ReadObjectsResult
   markResolved: 'sbuild.ui.git.markResolved', // (MarkResolvedArgs) => MarkResolvedResult
@@ -62,6 +66,14 @@ export type MarkResolvedResult =
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const MAX_PATH_CHARS = 4096;
+const CONTROL = /[\u0000-\u001f\u007f]/;
+const DRIVE_PREFIX = /^[A-Za-z]:/;
+
+/** `.git` and its case-insensitive host aliases (`.GIT`, `.git.`, `.git `, 8.3 `GIT~1`); the set `dotGitAliases` in ext-ui covers. */
+function isDotGitAlias(part: string): boolean {
+  const name = part.replace(/[ .]+$/, '').toLowerCase();
+  return name === '.git' || name === 'git~1';
+}
 
 export function isObjectId(value: unknown): value is string {
   return typeof value === 'string' && OBJECT_ID.test(value) && !/^0+$/.test(value);
@@ -69,11 +81,16 @@ export function isObjectId(value: unknown): value is string {
 
 export function isRepoPath(value: unknown): value is string {
   if (typeof value !== 'string' || value.length < 1 || value.length > MAX_PATH_CHARS) return false;
-  if (value.includes('\0') || value.includes('\\') || value.startsWith('/')) return false;
-  return value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+  if (CONTROL.test(value) || value.includes('\\') || value.startsWith('/')) return false;
+  const parts = value.split('/');
+  if (DRIVE_PREFIX.test(parts[0])) return false;
+  // A leading '-' is allowed on purpose: callers always pass '--' and --literal-pathspecs.
+  return parts.every((part) => part !== '' && part !== '.' && part !== '..' && !isDotGitAlias(part));
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** Own data field only: inherited fields do not count. */
+const field = (o: Record<string, unknown>, key: string): unknown => (Object.hasOwn(o, key) ? o[key] : undefined);
+const isRecord =(v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isSeq = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const oneOf = <T extends string>(set: readonly T[], v: unknown): v is T => typeof v === 'string' && (set as readonly string[]).includes(v);
 
@@ -96,28 +113,31 @@ const STAGES: Record<UnmergedCode, readonly Stage[]> = {
 const ALL_STAGES: readonly Stage[] = ['base', 'ours', 'theirs'];
 
 function parseEntry(raw: unknown, ids: string[]): GitEntry | undefined {
-  if (!isRecord(raw) || !isRepoPath(raw.path)) return undefined;
-  const path = raw.path;
-  switch (raw.kind) {
+  if (!isRecord(raw)) return undefined;
+  const path = field(raw, 'path');
+  if (!isRepoPath(path)) return undefined;
+  switch (field(raw, 'kind')) {
     case 'untracked':
       return { kind: 'untracked', path };
     case 'changed': {
-      if (!oneOf(CHANGES, raw.change)) return undefined;
-      if (raw.change === 'added') {
-        if (raw.head !== undefined) return undefined;
+      const change = field(raw, 'change');
+      const head = field(raw, 'head');
+      if (!oneOf(CHANGES, change)) return undefined;
+      if (change === 'added') {
+        if (head !== undefined) return undefined;
         return { kind: 'changed', path, change: 'added' };
       }
-      if (!isObjectId(raw.head)) return undefined;
-      ids.push(raw.head);
-      return { kind: 'changed', path, change: raw.change, head: raw.head };
+      if (!isObjectId(head)) return undefined;
+      ids.push(head);
+      return { kind: 'changed', path, change, head };
     }
     case 'unmerged': {
-      if (typeof raw.code !== 'string' || !Object.hasOwn(STAGES, raw.code)) return undefined;
-      const code = raw.code as UnmergedCode;
-      const entry: GitEntry = { kind: 'unmerged', path, code };
+      const code = field(raw, 'code');
+      if (typeof code !== 'string' || !Object.hasOwn(STAGES, code)) return undefined;
+      const entry: GitEntry = { kind: 'unmerged', path, code: code as UnmergedCode };
       for (const stage of ALL_STAGES) {
-        const value = raw[stage];
-        if (STAGES[code].includes(stage)) {
+        const value = field(raw, stage);
+        if (STAGES[code as UnmergedCode].includes(stage)) {
           if (!isObjectId(value)) return undefined;
           ids.push(value);
           entry[stage] = value;
@@ -132,19 +152,27 @@ function parseEntry(raw: unknown, ids: string[]): GitEntry | undefined {
   }
 }
 
-export function parseGitState(raw: unknown): GitStateArgs | undefined {
-  if (!isRecord(raw) || !isSeq(raw.seq)) return undefined;
-  if (raw.available === false) {
-    if (!oneOf(REASONS, raw.reason)) return undefined;
-    return { seq: raw.seq, available: false, reason: raw.reason };
+function parseState(raw: unknown): GitStateArgs | undefined {
+  if (!isRecord(raw)) return undefined;
+  const seq = field(raw, 'seq');
+  if (!isSeq(seq)) return undefined;
+  const available = field(raw, 'available');
+  if (available === false) {
+    const reason = field(raw, 'reason');
+    if (!oneOf(REASONS, reason)) return undefined;
+    return { seq, available: false, reason };
   }
-  if (raw.available !== true) return undefined;
-  if (!oneOf(OPERATIONS, raw.operation) || !oneOf(STYLES, raw.conflictStyle) || typeof raw.truncated !== 'boolean') return undefined;
-  if (!Array.isArray(raw.entries) || raw.entries.length > MAX_GIT_ENTRIES) return undefined;
+  if (available !== true) return undefined;
+  const operation = field(raw, 'operation');
+  const conflictStyle = field(raw, 'conflictStyle');
+  const truncated = field(raw, 'truncated');
+  const list = field(raw, 'entries');
+  if (!oneOf(OPERATIONS, operation) || !oneOf(STYLES, conflictStyle) || typeof truncated !== 'boolean') return undefined;
+  if (!Array.isArray(list) || list.length > MAX_GIT_ENTRIES) return undefined;
   const ids: string[] = [];
   const seen = new Set<string>();
   const entries: GitEntry[] = [];
-  for (const item of raw.entries) {
+  for (const item of list) {
     const entry = parseEntry(item, ids);
     if (entry === undefined) return undefined;
     const key = `${entry.kind}\0${entry.path}`;
@@ -153,26 +181,32 @@ export function parseGitState(raw: unknown): GitStateArgs | undefined {
     entries.push(entry);
   }
   if (ids.some((id) => id.length !== ids[0].length)) return undefined;
-  return {
-    seq: raw.seq,
-    available: true,
-    operation: raw.operation,
-    conflictStyle: raw.conflictStyle,
-    entries,
-    truncated: raw.truncated,
-  };
+  return { seq, available: true, operation, conflictStyle, entries, truncated };
+}
+
+/** Never throws: a hostile getter or proxy yields `undefined`. */
+export function parseGitState(raw: unknown): GitStateArgs | undefined {
+  try {
+    return parseState(raw);
+  } catch {
+    return undefined;
+  }
 }
 
 function parseList(raw: unknown, key: string, max: number, ok: (v: unknown) => v is string): string[] | undefined {
-  if (!isRecord(raw)) return undefined;
-  const list = raw[key];
-  if (!Array.isArray(list) || list.length < 1 || list.length > max) return undefined;
-  const out = new Set<string>();
-  for (const item of list) {
-    if (!ok(item)) return undefined;
-    out.add(item);
+  try {
+    if (!isRecord(raw)) return undefined;
+    const list = field(raw, key);
+    if (!Array.isArray(list) || list.length < 1 || list.length > max) return undefined;
+    const out = new Set<string>();
+    for (const item of list) {
+      if (!ok(item)) return undefined;
+      out.add(item);
+    }
+    return [...out];
+  } catch {
+    return undefined;
   }
-  return [...out];
 }
 
 export function parseReadObjectsArgs(raw: unknown): ReadObjectsArgs | undefined {

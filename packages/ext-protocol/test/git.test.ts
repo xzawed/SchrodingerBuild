@@ -2,6 +2,7 @@ import { expect, test } from 'vitest';
 import {
   MAX_GIT_ENTRIES,
   MAX_MARK_RESOLVED,
+  MAX_OBJECT_BYTES,
   MAX_READ_OBJECTS,
   MIN_GIT_VERSION,
   UI_GIT,
@@ -26,6 +27,7 @@ test('constants carry the plan values', () => {
   expect([...MIN_GIT_VERSION]).toEqual([2, 41, 0]);
   expect(MAX_GIT_ENTRIES).toBe(10_000);
   expect(MAX_READ_OBJECTS).toBe(8);
+  expect(MAX_OBJECT_BYTES).toBe(8 * 1024 * 1024);
   expect(MAX_MARK_RESOLVED).toBe(100);
 });
 
@@ -63,6 +65,11 @@ test('parseGitState accepts every S4 conflict shape', () => {
   expect(parseGitState(state([{ kind: 'unmerged', path: 'x.ts', code: 'ZZ', base: a }]))).toBeUndefined();
 });
 
+test('a truncated state is accepted', () => {
+  const t = { ...state([{ kind: 'untracked', path: 'a' }]), truncated: true };
+  expect(parseGitState(t)).toEqual(t);
+});
+
 test('a valid available state round-trips as a copy and drops unknown fields', () => {
   const raw = {
     ...state([
@@ -89,9 +96,13 @@ test('a valid available state round-trips as a copy and drops unknown fields', (
 
 test('changed entries carry head unless added', () => {
   const h = sha1('1');
-  expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'modified', head: h }]))).toBeDefined();
-  expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'deleted', head: h }]))).toBeDefined();
-  expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'added' }]))).toBeDefined();
+  for (const entry of [
+    { kind: 'changed', path: 'a', change: 'modified', head: h },
+    { kind: 'changed', path: 'a', change: 'deleted', head: h },
+    { kind: 'changed', path: 'a', change: 'added' },
+  ]) {
+    expect(parseGitState(state([entry]))).toEqual(state([entry]));
+  }
   expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'modified' }]))).toBeUndefined();
   expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'deleted' }]))).toBeUndefined();
   expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'added', head: h }]))).toBeUndefined();
@@ -104,18 +115,24 @@ test('one state uses one object id length', () => {
     { kind: 'changed', path: 'b', change: 'modified', head: sha256('2') },
   ]);
   expect(parseGitState(mixed)).toBeUndefined();
-  expect(parseGitState(state([{ kind: 'changed', path: 'b', change: 'modified', head: sha256('2') }]))).toBeDefined();
+  const ok256 = state([{ kind: 'changed', path: 'b', change: 'modified', head: sha256('2') }]);
+  expect(parseGitState(ok256)).toEqual(ok256);
   const mixedUnmerged = state([{ kind: 'unmerged', path: 'a', code: 'UU', base: sha1('1'), ours: sha256('2'), theirs: sha1('3') }]);
   expect(parseGitState(mixedUnmerged)).toBeUndefined();
 });
 
 test('paths must be repo paths', () => {
-  for (const bad of ['', '/a', 'a//b', 'a/../b', 'a\\b', 'a\0b', './a', 'a/.', 'a/', '..']) {
+  for (const bad of ['', '/a', 'a//b', 'a/../b', 'a\\b', 'a\0b', './a', 'a/.', 'a/', '..',
+    'a\x01b', 'a\x1fb', 'a\x7fb', 'a\nb', 'C:/x', 'c:foo', 'Z:', '.GIT', '.git.', '.git ', 'GIT~1', 'git~1.', 'a/.Git/config', '.git/hooks', 'x/GIT~1 ']) {
     expect(parseGitState(state([{ kind: 'untracked', path: bad }])), JSON.stringify(bad)).toBeUndefined();
     expect(isRepoPath(bad), JSON.stringify(bad)).toBe(false);
   }
   expect(isRepoPath('a/b.c')).toBe(true);
   expect(isRepoPath('.gitignore')).toBe(true);
+  expect(isRepoPath('.github/x')).toBe(true);
+  expect(isRepoPath('x/C:/y')).toBe(true);
+  // Leading '-' is allowed: callers always pass '--' and --literal-pathspecs.
+  expect(isRepoPath('-rf')).toBe(true);
   expect(isRepoPath('x'.repeat(4096))).toBe(true);
   expect(isRepoPath('x'.repeat(4097))).toBe(false);
   expect(isRepoPath(5)).toBe(false);
@@ -123,7 +140,9 @@ test('paths must be repo paths', () => {
 
 test('entries past MAX_GIT_ENTRIES are rejected', () => {
   const make = (n: number) => Array.from({ length: n }, (_, i) => ({ kind: 'untracked', path: `f${i}` }));
-  expect(parseGitState(state(make(MAX_GIT_ENTRIES)))).toBeDefined();
+  const full = parseGitState(state(make(MAX_GIT_ENTRIES)));
+  expect(full).toEqual(state(make(MAX_GIT_ENTRIES)));
+  expect(full?.available && full.entries.length).toBe(MAX_GIT_ENTRIES);
   expect(parseGitState(state(make(MAX_GIT_ENTRIES + 1)))).toBeUndefined();
 });
 
@@ -147,14 +166,11 @@ test('the same path twice in one kind is rejected', () => {
     ),
   ).toBeUndefined();
   // git rm --cached reports a deletion and an untracked file for one path.
-  expect(
-    parseGitState(
-      state([
-        { kind: 'changed', path: 'a', change: 'deleted', head: h },
-        { kind: 'untracked', path: 'a' },
-      ]),
-    ),
-  ).toBeDefined();
+  const crossKind = state([
+    { kind: 'changed', path: 'a', change: 'deleted', head: h },
+    { kind: 'untracked', path: 'a' },
+  ]);
+  expect(parseGitState(crossKind)).toEqual(crossKind);
 });
 
 test('an unavailable state carries only its reason', () => {
@@ -170,6 +186,7 @@ test('an unavailable state carries only its reason', () => {
 test('isObjectId rejects the zero id, upper case and other lengths', () => {
   expect(isObjectId(sha1('a'))).toBe(true);
   expect(isObjectId(sha256('f'))).toBe(true);
+  expect(isObjectId('a'.repeat(40) + '\n')).toBe(false);
   expect(isObjectId('0'.repeat(40))).toBe(false);
   expect(isObjectId('0'.repeat(64))).toBe(false);
   expect(isObjectId(sha1('A'))).toBe(false);
@@ -201,4 +218,33 @@ test('parseReadObjectsArgs and parseMarkResolvedArgs enforce their limits', () =
   const input = { ids: [sha1('a')] };
   const out = parseReadObjectsArgs(input);
   expect(out?.ids).not.toBe(input.ids);
+});
+
+test('validators never throw and read only own fields', () => {
+  const boom = () => {
+    throw new Error('boom');
+  };
+  expect(parseGitState({ get seq() { return boom(); }, available: false, reason: 'failed' })).toBeUndefined();
+  expect(parseGitState({ seq: 1, available: false, get reason() { return boom(); } })).toBeUndefined();
+  expect(parseGitState(state([{ get path() { return boom(); }, kind: 'untracked' }]))).toBeUndefined();
+  const proxy = new Proxy({}, { get: boom, has: boom, getOwnPropertyDescriptor: boom, ownKeys: boom });
+  expect(parseGitState(proxy)).toBeUndefined();
+  expect(parseGitState(state([proxy]))).toBeUndefined();
+  expect(parseReadObjectsArgs({ get ids() { return boom(); } })).toBeUndefined();
+  expect(parseReadObjectsArgs(proxy)).toBeUndefined();
+  expect(parseReadObjectsArgs({ ids: new Proxy([], { get: boom }) })).toBeUndefined();
+  expect(parseMarkResolvedArgs({ get paths() { return boom(); } })).toBeUndefined();
+  expect(parseMarkResolvedArgs(proxy)).toBeUndefined();
+
+  // Inherited fields do not count.
+  expect(parseGitState(state([Object.create({ kind: 'untracked', path: 'a' })]))).toBeUndefined();
+  expect(parseGitState(Object.create({ seq: 1, available: false, reason: 'failed' }))).toBeUndefined();
+  expect(parseReadObjectsArgs(Object.create({ ids: [sha1('a')] }))).toBeUndefined();
+  expect(parseMarkResolvedArgs(Object.create({ paths: ['a'] }))).toBeUndefined();
+  const inheritedHead = Object.create({ head: sha1('1') });
+  Object.assign(inheritedHead, { kind: 'changed', path: 'a', change: 'added' });
+  // The inherited head is invisible, so this is a plain added entry; as a modified entry it lacks its head.
+  expect(parseGitState(state([inheritedHead]))).toEqual(state([{ kind: 'changed', path: 'a', change: 'added' }]));
+  inheritedHead.change = 'modified';
+  expect(parseGitState(state([inheritedHead]))).toBeUndefined();
 });

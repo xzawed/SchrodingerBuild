@@ -218,10 +218,15 @@ export function takeAddKeysArgs(args: readonly unknown[]): TakenAddKeys {
       throw new TypeError('unavailable must be a list of versions');
     }
     const destroyed = meta.destroyed ?? [];
-    if (!Array.isArray(destroyed) || !destroyed.every(isVersion) || !destroyed.every((v) => unavailable.includes(v))) {
-      throw new TypeError('destroyed must be a list of unavailable versions');
+    if (
+      !Array.isArray(destroyed) ||
+      destroyed.length > MAX_DESTROYED_VERSIONS ||
+      !destroyed.every(isVersion) ||
+      !destroyed.every((v) => unavailable.includes(v))
+    ) {
+      throw new TypeError(`destroyed must be a list of at most ${MAX_DESTROYED_VERSIONS} unavailable versions`);
     }
-    return { keys, activeVersion: meta.activeVersion, unavailable, destroyed };
+    return { keys, activeVersion: meta.activeVersion, unavailable, destroyed: [...destroyed] };
   } catch (err) {
     zeroTaken(...taken);
     throw err;
