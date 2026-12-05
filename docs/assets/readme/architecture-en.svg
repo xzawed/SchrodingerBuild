@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 790" width="1280" height="790" role="img" aria-labelledby="title desc">
 <title id="title">Architecture</title>
-<desc id="desc">Architecture: the key server and PostgreSQL hold wrapped keys; the developer PC runs sbuild-ui and the sbuild CLI next to a ciphertext host clone that syncs with a Git remote; Docker runs the dev container and the build and run containers, where plaintext exists only in tmpfs and keys arrive in memory.</desc>
+<desc id="desc">Architecture: the key server and PostgreSQL hold wrapped keys; the developer PC runs sbuild-ui and the sbuild CLI next to a host clone of encrypted files and plain Git metadata that syncs with a Git remote; Docker runs the dev container and the build and run containers, where plaintext exists only in tmpfs and keys arrive in memory.</desc>
 <defs>
   <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1020"/><stop offset="1" stop-color="#161d33"/></linearGradient>
   <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" fill="#ffffff" fill-opacity="0.05"/></pattern>
