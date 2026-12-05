@@ -30,7 +30,7 @@
 SchrodingerBuild encrypts every file in a repository, whatever the language, and encrypts the file and folder names too. In the repository, its history and every clone, file contents and names are ciphertext; Git's own metadata, such as commit messages, stays readable. Developers edit the code decrypted inside a disposable dev container, and builds decrypt it inside short-lived containers. Without a key from your own key server, the files in a copy of the repository are unreadable.
 
 > [!NOTE]
-> **Pre-release.** Working today: the cryptography library, the self-hosted key server, the editor extension for Cursor and VS Code (edit, run, test and debug inside a container), and the `sbuild` command (sealed builds and protected runs). You build the extension and the command from this repository; publishing a GitHub release uploads the VSIX. Readable Git diff and merge is in design. See the [roadmap](#roadmap).
+> **Pre-release.** Working today: the cryptography library, the self-hosted key server, the editor extension for Cursor and VS Code (edit, run, test and debug inside a container), and the `sbuild` command (sealed builds and protected runs). You build the extension and the command from this repository; publishing a GitHub release uploads the VSIX. Readable Git diff and merge has an implementation plan. See the [roadmap](#roadmap).
 
 ## Why
 
@@ -235,7 +235,7 @@ flowchart LR
 | Editor integration, Cursor first and VS Code compatible: edit in a container, encrypt on save, encrypted names, drafts, re-encryption, import of existing code | M2 | ✅ Done |
 | Sealed builds and protected runs (`sbuild build`, `sbuild run`) | M3-A | ✅ Done |
 | Run, test and debug inside the editor's container: Go, Python and Rust; forwarded ports on localhost only | M3-B | ✅ Done |
-| Readable Git diff and merge for encrypted files, shown only in the container window | M4 | 📐 In design: [design approved](docs/superpowers/specs/2026-11-29-m4-git-diff-merge-design.md), spikes next |
+| Readable Git diff and merge for encrypted files, shown only in the container window | M4 | 📐 Planned: [design approved](docs/superpowers/specs/2026-11-29-m4-git-diff-merge-design.md), spikes done, [implementation plan](docs/superpowers/plans/2026-12-05-m4-git-diff-merge.md) |
 | More languages: C#, Java, C/C++ | M5 | 🗓️ Not started |
 | Deploy credentials for unattended runs that can open build output but not source | — | 🗓️ Not started |
 
