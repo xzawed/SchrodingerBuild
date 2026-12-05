@@ -1,0 +1,16 @@
+const alpha = 1;
+const beta = 2;
+const gamma = 3;
+<<<<<<< HEAD
+const delta = 40;
+const epsilon = 5;
+||||||| base
+const delta = 4;
+const epsilon = 5;
+=======
+const delta = 4;
+const epsilon = 50;
+>>>>>>> incoming
+const zeta = 6;
+const eta = 7;
+const theta = 8;
