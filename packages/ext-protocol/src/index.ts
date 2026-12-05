@@ -13,6 +13,8 @@ export const WS = {
   saveDrafts: 'sbuild.ws.saveDrafts', // (SaveDraftsArgs) => SaveDraftsResult; called before stop
   rekey: 'sbuild.ws.rekey', // () => RekeyResult
   importCode: 'sbuild.ws.importCode', // () => ImportCodeResult
+  gitState: 'sbuild.ws.gitState', // (GitStateArgs) => void
+  gitSummary: 'sbuild.ws.gitSummary', // () => GitSummary
 } as const;
 
 export const WS_EXTENSION_ID = 'sbuild.sbuild-workspace';
@@ -137,6 +139,8 @@ export interface AddKeysMeta {
   activeVersion?: number;
   /** Versions the server answered with 404 or 410. */
   unavailable?: number[];
+  /** The subset of `unavailable` the server answered with 410 KEY_DESTROYED. */
+  destroyed?: number[];
 }
 
 export type AddKeysArgs = [meta: AddKeysMeta, ...keys: KeyBytes[]];
@@ -145,10 +149,12 @@ export function encodeAddKeysArgs(p: {
   keys: readonly VersionedKey[];
   activeVersion?: number;
   unavailable?: readonly number[];
+  destroyed?: readonly number[];
 }): AddKeysArgs {
   const meta: AddKeysMeta = { versions: p.keys.map((k) => k.version) };
   if (p.activeVersion !== undefined) meta.activeVersion = p.activeVersion;
   if (p.unavailable !== undefined) meta.unavailable = [...p.unavailable];
+  if (p.destroyed !== undefined) meta.destroyed = [...p.destroyed];
   return [meta, ...p.keys.map((k) => k.key)];
 }
 
@@ -187,3 +193,28 @@ export {
   loadConfigDocument,
   parseProjectConfig,
 } from './project-config.js';
+
+export {
+  MAX_GIT_ENTRIES,
+  MAX_MARK_RESOLVED,
+  MAX_OBJECT_BYTES,
+  MAX_READ_OBJECTS,
+  MIN_GIT_VERSION,
+  UI_GIT,
+  type ConflictStyle,
+  type GitEntry,
+  type GitOperation,
+  type GitStateArgs,
+  type GitSummary,
+  type GitUnavailableReason,
+  type MarkResolvedArgs,
+  type MarkResolvedResult,
+  type ReadObjectsArgs,
+  type ReadObjectsResult,
+  type UnmergedCode,
+  isObjectId,
+  isRepoPath,
+  parseGitState,
+  parseMarkResolvedArgs,
+  parseReadObjectsArgs,
+} from './git.js';

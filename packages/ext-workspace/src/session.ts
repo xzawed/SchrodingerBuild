@@ -199,6 +199,8 @@ interface TakenAddKeys {
   keys: Array<{ version: number; key: Buffer }>;
   activeVersion?: number;
   unavailable: number[];
+  /** Subset of `unavailable` the server reported destroyed. */
+  destroyed: number[];
 }
 
 /** `WS.addKeys(meta, ...keys)`. */
@@ -215,7 +217,11 @@ export function takeAddKeysArgs(args: readonly unknown[]): TakenAddKeys {
     if (!Array.isArray(unavailable) || !unavailable.every(isVersion)) {
       throw new TypeError('unavailable must be a list of versions');
     }
-    return { keys, activeVersion: meta.activeVersion, unavailable };
+    const destroyed = meta.destroyed ?? [];
+    if (!Array.isArray(destroyed) || !destroyed.every(isVersion) || !destroyed.every((v) => unavailable.includes(v))) {
+      throw new TypeError('destroyed must be a list of unavailable versions');
+    }
+    return { keys, activeVersion: meta.activeVersion, unavailable, destroyed };
   } catch (err) {
     zeroTaken(...taken);
     throw err;
