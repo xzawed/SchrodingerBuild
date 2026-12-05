@@ -3,7 +3,7 @@
   "displayName": "SchrodingerBuild (workspace)",
   "description": "SchrodingerBuild container-side sync between /repo and /workspace.",
   "publisher": "sbuild",
-  "version": "0.3.15",
+  "version": "0.3.16",
   "private": true,
   "license": "Apache-2.0",
   "engines": {
@@ -71,6 +71,30 @@
       {
         "command": "sbuild.ws.gitSummary",
         "title": "SchrodingerBuild (internal): git summary"
+      },
+      {
+        "command": "sbuild.git.open",
+        "title": "변경 열기"
+      },
+      {
+        "command": "sbuild.git.merge",
+        "title": "충돌 표시로 합치기"
+      },
+      {
+        "command": "sbuild.git.compareSides",
+        "title": "양쪽 비교"
+      },
+      {
+        "command": "sbuild.git.markResolved",
+        "title": "해결됨으로 표시"
+      },
+      {
+        "command": "sbuild.git.keepRemaining",
+        "title": "남은 쪽 그대로 두기"
+      },
+      {
+        "command": "sbuild.git.deleteFile",
+        "title": "지우기"
       }
     ],
     "menus": {
@@ -122,6 +146,62 @@
         {
           "command": "sbuild.ws.gitSummary",
           "when": "false"
+        },
+        {
+          "command": "sbuild.git.open",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.git.merge",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.git.compareSides",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.git.markResolved",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.git.keepRemaining",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.git.deleteFile",
+          "when": "false"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "sbuild.git.merge",
+          "when": "scmProvider == sbuild && scmResourceState == sbuild.conflict.merge",
+          "group": "1_conflict@1"
+        },
+        {
+          "command": "sbuild.git.compareSides",
+          "when": "scmProvider == sbuild && scmResourceState == sbuild.conflict.merge",
+          "group": "1_conflict@2"
+        },
+        {
+          "command": "sbuild.git.markResolved",
+          "when": "scmProvider == sbuild && scmResourceState == sbuild.conflict.merge",
+          "group": "1_conflict@3"
+        },
+        {
+          "command": "sbuild.git.keepRemaining",
+          "when": "scmProvider == sbuild && scmResourceState == sbuild.conflict.oneSide",
+          "group": "1_conflict@1"
+        },
+        {
+          "command": "sbuild.git.deleteFile",
+          "when": "scmProvider == sbuild && scmResourceState == sbuild.conflict.oneSide",
+          "group": "1_conflict@2"
+        },
+        {
+          "command": "sbuild.git.markResolved",
+          "when": "scmProvider == sbuild && scmResourceState == sbuild.conflict.other",
+          "group": "1_conflict@1"
         }
       ]
     }

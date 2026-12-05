@@ -1,0 +1,407 @@
+/*
+ * M4 in the editor: the "SchrodingerBuild" source control provider, read-only `sbuild-git:` documents, quick diff and
+ * the six `sbuild.git.*` commands. Editor wiring only: the decisions are in GitModel and git-scm-rules.ts.
+ *
+ * Plaintext paths appear in this extension's own (container) window: resource labels, tab titles and notices. They
+ * never go to a log, a return value for the UI extension or the host. Editor and model errors are swallowed here
+ * without their message, which can name a plaintext path.
+ */
+import { WORKSPACE_ROOT } from '@sbuild/ext-protocol';
+import * as vscode from 'vscode';
+import { type GitItem, type GitModel, type MergeAction, type ObjectView, type ResolveOutcome, workspaceFilePath } from './git-model.js';
+import {
+  DELETE_BUTTON,
+  GIT_COMMANDS,
+  GIT_GROUPS,
+  GIT_SCHEME,
+  GitDocTable,
+  MARK_BUTTON,
+  MULTIPLE_NOTICE,
+  OPEN_TITLE,
+  REOPEN_TEXT,
+  RESOLVE_NOT_RUN,
+  SCM_ID,
+  SCM_LABEL,
+  StatusNotices,
+  commandTarget,
+  contextValueOf,
+  deletePrompt,
+  docParts,
+  isStableView,
+  itemNames,
+  markersPrompt,
+  mergeNotice,
+  openFailedNotice,
+  openPlan,
+  originalOf,
+  resolveNotices,
+  runResolve,
+  sidesPlan,
+  tooltipOf,
+  viewText,
+} from './git-scm-rules.js';
+import { workspaceRel } from './session.js';
+
+export interface GitScm extends vscode.Disposable {
+  /** The model's list, status or views may have changed, or the model was replaced (`ControllerDeps.onGitChange`). */
+  changed(): void;
+}
+
+/** Reads of one document that may each see a newer model before one answers for the model it started with. */
+const MAX_PROVIDE_ATTEMPTS = 3;
+
+function warn(message: string): void {
+  vscode.window.showWarningMessage(message).then(undefined, () => {});
+}
+
+/** A modal question; undefined when dismissed or when the editor refuses to ask. */
+async function ask(message: string, button: string): Promise<string | undefined> {
+  try {
+    return await vscode.window.showWarningMessage(message, { modal: true }, button);
+  } catch {
+    return undefined;
+  }
+}
+
+function fileUri(plainRel: string): vscode.Uri | undefined {
+  const path = workspaceFilePath(plainRel);
+  return path === undefined ? undefined : vscode.Uri.file(path);
+}
+
+/** The open editor document of a workspace file, if any. */
+function openDocument(plainRel: string): vscode.TextDocument | undefined {
+  const path = workspaceFilePath(plainRel);
+  if (path === undefined) return undefined;
+  return vscode.workspace.textDocuments.find((doc) => doc.uri.scheme === 'file' && doc.uri.path === path);
+}
+
+/**
+ * Registers the provider, the document scheme and the commands. `model` is read on every use: it is replaced at each
+ * `WS.start` and undefined without a session, when the groups are empty and the commands do nothing.
+ */
+export function registerGitScm(model: () => GitModel | undefined): GitScm {
+  const docs = new GitDocTable<GitModel>();
+  const notices = new StatusNotices<GitModel>();
+  const emitter = new vscode.EventEmitter<vscode.Uri>();
+  let disposed = false;
+
+  /** The URI strings of the open `sbuild-git` documents. */
+  const openGitKeys = (): Set<string> => {
+    const keys = new Set<string>();
+    for (const doc of vscode.workspace.textDocuments) if (doc.uri.scheme === GIT_SCHEME) keys.add(doc.uri.toString());
+    return keys;
+  };
+
+  /** A `sbuild-git` URI for the object at `plainRel` (the empty document without `oid`), remembered for its content. */
+  const docUri = (plainRel: string, oid?: string): vscode.Uri => {
+    const uri = vscode.Uri.from(docParts(plainRel, oid));
+    const key = uri.toString();
+    const open = openGitKeys();
+    // Past its limit the table keeps every URI an open tab shows.
+    const added = docs.remember(key, oid === undefined ? { plainRel } : { oid, plainRel }, (k) => open.has(k));
+    // A tab still open on this URI (from an ended session, or restored after a reload) shows the "reopen" line, and
+    // the editor reuses that document instead of asking again: tell it to read the URI now that the table knows it.
+    if (added && open.has(key)) emitter.fire(uri);
+    return uri;
+  };
+
+  const readView = async (m: GitModel, oid: string, plainRel: string): Promise<ObjectView> => {
+    try {
+      return await m.object(oid, plainRel);
+    } catch {
+      return { kind: 'failed' };
+    }
+  };
+
+  const content: vscode.TextDocumentContentProvider = {
+    onDidChange: emitter.event,
+    async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
+      const key = uri.toString();
+      for (let attempt = 0; attempt < MAX_PROVIDE_ATTEMPTS; attempt++) {
+        // Looked up on every attempt: a replaced or ended session empties the table.
+        const target = docs.target(key);
+        if (target === undefined) return REOPEN_TEXT;
+        const oid = target.oid;
+        if (oid === undefined) return '';
+        const m = model();
+        if (m === undefined) {
+          docs.noteServed(key, undefined, true);
+          return REOPEN_TEXT;
+        }
+        const view = await readView(m, oid, target.plainRel);
+        // A view read for an ended or replaced session is not shown; the table and the model are asked again. (A key
+        // always names the same path and object, so only whether it is still in the table matters.)
+        if (model() !== m || docs.target(key) === undefined) continue;
+        docs.noteServed(key, m, isStableView(view));
+        return viewText(view);
+      }
+      return REOPEN_TEXT;
+    },
+  };
+
+  const sc = vscode.scm.createSourceControl(SCM_ID, SCM_LABEL, vscode.Uri.file(WORKSPACE_ROOT));
+  // Commits happen on the host. The box's text would be kept in the host's workspace state (S6): never set its value.
+  sc.inputBox.visible = false;
+  const groups = GIT_GROUPS.map(({ id, label }) => {
+    const group = sc.createResourceGroup(id, label);
+    group.hideWhenEmpty = true;
+    return { id, group };
+  });
+
+  sc.quickDiffProvider = {
+    provideOriginalResource(uri: vscode.Uri): vscode.Uri | undefined {
+      try {
+        const m = model();
+        if (m === undefined || uri.scheme !== 'file') return undefined;
+        const rel = workspaceRel(uri.path);
+        const item = rel === undefined || rel === '' ? undefined : m.itemFor(rel);
+        const oid = originalOf(item);
+        if (item === undefined || oid === undefined) return undefined;
+        m.noteQuickDiff();
+        return docUri(item.plainRel, oid);
+      } catch {
+        return undefined;
+      }
+    },
+  };
+
+  const toState = (item: GitItem): vscode.SourceControlResourceState | undefined => {
+    const uri = fileUri(item.plainRel);
+    if (uri === undefined) return undefined;
+    return {
+      resourceUri: uri,
+      contextValue: contextValueOf(item),
+      decorations: { tooltip: tooltipOf(item), strikeThrough: item.group === 'changes' && item.change === 'deleted' },
+      command: { command: GIT_COMMANDS.open, title: OPEN_TITLE, arguments: [uri] },
+    };
+  };
+
+  // Each part of a refresh in its own try: a failure must neither break the model's state update nor skip the
+  // document refresh, which is what takes plaintext off the screen when a session ends.
+  const refreshDocuments = (m: GitModel | undefined): void => {
+    try {
+      const open = new Map<string, vscode.Uri>();
+      for (const doc of vscode.workspace.textDocuments) if (doc.uri.scheme === GIT_SCHEME) open.set(doc.uri.toString(), doc.uri);
+      const names = (target: { oid?: string; plainRel: string }) =>
+        target.oid !== undefined && itemNames(m?.itemFor(target.plainRel), target.oid);
+      for (const key of docs.changed(open.keys(), m, names)) {
+        try {
+          emitter.fire(open.get(key)!);
+        } catch {
+          // The next document still gets its refresh.
+        }
+      }
+    } catch {
+      // Tried again at the next change.
+    }
+  };
+
+  const refreshGroups = (m: GitModel | undefined): void => {
+    try {
+      const items = m?.items() ?? [];
+      for (const { id, group } of groups) {
+        const states: vscode.SourceControlResourceState[] = [];
+        for (const item of items) {
+          if (item.group !== id) continue;
+          const state = toState(item);
+          if (state !== undefined) states.push(state);
+        }
+        group.resourceStates = states;
+      }
+    } catch {
+      // Tried again at the next change.
+    }
+  };
+
+  const refreshNotices = (m: GitModel | undefined): void => {
+    try {
+      for (const line of notices.next(m, m?.status())) warn(line);
+    } catch {
+      // Tried again at the next change.
+    }
+  };
+
+  const refresh = (): void => {
+    if (disposed) return;
+    let m: GitModel | undefined;
+    try {
+      m = model();
+    } catch {
+      m = undefined;
+    }
+    refreshDocuments(m);
+    refreshGroups(m);
+    refreshNotices(m);
+  };
+
+  // ---- commands ------------------------------------------------------------------------------
+
+  const showFile = async (plainRel: string): Promise<boolean> => {
+    const uri = fileUri(plainRel);
+    if (uri === undefined) return false;
+    try {
+      await vscode.commands.executeCommand('vscode.open', uri);
+      return true;
+    } catch {
+      warn(openFailedNotice(plainRel));
+      return false;
+    }
+  };
+
+  const showDiff = async (left: vscode.Uri, right: vscode.Uri, title: string, plainRel: string): Promise<boolean> => {
+    try {
+      await vscode.commands.executeCommand('vscode.diff', left, right, title);
+      return true;
+    } catch {
+      warn(openFailedNotice(plainRel));
+      return false;
+    }
+  };
+
+  const finishResolve = (outcome: ResolveOutcome): ResolveOutcome => {
+    for (const line of resolveNotices(outcome)) warn(line);
+    return outcome;
+  };
+
+  /** The command's file. A menu on several selected resources acts on the first, and says so. */
+  const targetOf = (args: unknown[]) => {
+    const target = commandTarget(args);
+    if (target?.multiple) warn(MULTIPLE_NOTICE);
+    return target;
+  };
+
+  const isDirty = (plainRel: string): boolean => openDocument(plainRel)?.isDirty ?? false;
+
+  /** A conflict's resolve behind `runResolve`: save, the question, a clean editor again, then `run`. */
+  const resolveConflict = (
+    m: GitModel,
+    plainRel: string,
+    confirm: (() => Promise<boolean>) | undefined,
+    run: () => Promise<ResolveOutcome>,
+  ): Promise<ResolveOutcome> =>
+    runResolve(plainRel, {
+      isDirty: () => isDirty(plainRel),
+      save: async () => {
+        const doc = openDocument(plainRel);
+        return doc === undefined ? true : doc.save();
+      },
+      confirm,
+      live: () => model() === m,
+      run,
+      notify: warn,
+    });
+
+  const open = async (args: unknown[]): Promise<boolean> => {
+    const target = targetOf(args);
+    const m = model();
+    const item = target === undefined ? undefined : m?.itemFor(target.plainRel);
+    if (item === undefined) return false;
+    const plan = openPlan(item);
+    if (plan.kind === 'file') return showFile(item.plainRel);
+    const right = plan.right === 'workspace' ? fileUri(item.plainRel) : docUri(item.plainRel);
+    if (right === undefined) return false;
+    return showDiff(docUri(item.plainRel, plan.left), right, plan.title, item.plainRel);
+  };
+
+  const compareSides = async (args: unknown[]): Promise<boolean> => {
+    const target = targetOf(args);
+    const m = model();
+    const item = target === undefined ? undefined : m?.itemFor(target.plainRel);
+    const plan = sidesPlan(item);
+    if (item === undefined || plan === undefined) return false;
+    return showDiff(docUri(item.plainRel, plan.left), docUri(item.plainRel, plan.right), plan.title, item.plainRel);
+  };
+
+  const merge = async (args: unknown[]): Promise<MergeAction> => {
+    const target = targetOf(args);
+    const m = model();
+    if (target === undefined || m === undefined) return 'failed';
+    const { plainRel } = target;
+    if (m.itemFor(plainRel)?.actions !== 'merge') return 'not-applicable';
+    let action: MergeAction;
+    if (isDirty(plainRel)) {
+      // The markers would land under unsaved text, and the next save would overwrite them.
+      action = 'unsaved';
+    } else {
+      try {
+        // Asked again by the model right before the write: the host reads can take seconds, and typing meanwhile
+        // leaves the disk (and so the engine's check) unchanged.
+        action = await m.mergeWithMarkers(plainRel, () => !isDirty(plainRel));
+      } catch {
+        action = 'failed';
+      }
+    }
+    const line = mergeNotice(action, plainRel);
+    if (line !== undefined) warn(line);
+    if (action === 'written' && model() === m) await showFile(plainRel);
+    return action;
+  };
+
+  // A path that is not a listed conflict goes to the model as it is: it counts it as refused, with nothing saved or asked.
+
+  const markResolved = async (args: unknown[]): Promise<ResolveOutcome> => {
+    const target = targetOf(args);
+    const m = model();
+    if (target === undefined || m === undefined) return RESOLVE_NOT_RUN;
+    const { plainRel, confirmed } = target;
+    const run = () => m.resolve([plainRel]);
+    if (m.itemFor(plainRel)?.group !== 'conflicts') return finishResolve(await run());
+    const confirm = confirmed
+      ? undefined
+      : async () => !(await m.hasMarkers(plainRel)) || (await ask(markersPrompt(plainRel), MARK_BUTTON)) === MARK_BUTTON;
+    return resolveConflict(m, plainRel, confirm, run);
+  };
+
+  const keepRemaining = async (args: unknown[]): Promise<ResolveOutcome> => {
+    const target = targetOf(args);
+    const m = model();
+    if (target === undefined || m === undefined) return RESOLVE_NOT_RUN;
+    const { plainRel } = target;
+    const run = () => m.resolve([plainRel]);
+    if (m.itemFor(plainRel)?.group !== 'conflicts') return finishResolve(await run());
+    return resolveConflict(m, plainRel, undefined, run);
+  };
+
+  const deleteFile = async (args: unknown[]): Promise<ResolveOutcome> => {
+    const target = targetOf(args);
+    const m = model();
+    if (target === undefined || m === undefined) return RESOLVE_NOT_RUN;
+    const { plainRel, confirmed } = target;
+    const run = () => m.deleteAndResolve(plainRel);
+    if (m.itemFor(plainRel)?.group !== 'conflicts') return finishResolve(await run());
+    // Saved before the question too: a dirty editor of a deleted file would write it back on the next auto-save.
+    const confirm = confirmed ? undefined : async () => (await ask(deletePrompt(plainRel), DELETE_BUTTON)) === DELETE_BUTTON;
+    return resolveConflict(m, plainRel, confirm, run);
+  };
+
+  /** A command that never throws: a throw reads as `fallback`, without its message. */
+  const command = <R>(id: string, run: (args: unknown[]) => Promise<R>, fallback: R): vscode.Disposable =>
+    vscode.commands.registerCommand(id, async (...args: unknown[]) => {
+      try {
+        return await run(args);
+      } catch {
+        return fallback;
+      }
+    });
+
+  const subscriptions = vscode.Disposable.from(
+    vscode.workspace.registerTextDocumentContentProvider(GIT_SCHEME, content),
+    command(GIT_COMMANDS.open, open, false),
+    command(GIT_COMMANDS.compareSides, compareSides, false),
+    command<MergeAction>(GIT_COMMANDS.merge, merge, 'failed'),
+    command<ResolveOutcome>(GIT_COMMANDS.markResolved, markResolved, RESOLVE_NOT_RUN),
+    command<ResolveOutcome>(GIT_COMMANDS.keepRemaining, keepRemaining, RESOLVE_NOT_RUN),
+    command<ResolveOutcome>(GIT_COMMANDS.deleteFile, deleteFile, RESOLVE_NOT_RUN),
+    ...groups.map(({ group }) => group),
+    sc,
+    emitter,
+  );
+
+  return {
+    changed: refresh,
+    dispose: () => {
+      disposed = true;
+      subscriptions.dispose();
+    },
+  };
+}
