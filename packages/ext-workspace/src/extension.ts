@@ -1,9 +1,20 @@
 import { existsSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
-import { ALIVE_FILE, PROJECT_CONFIG_FILE, WORKSPACE_ROOT, WS } from '@sbuild/ext-protocol';
+import {
+  ALIVE_FILE,
+  PROJECT_CONFIG_FILE,
+  UI_GIT,
+  WORKSPACE_ROOT,
+  WS,
+  type MarkResolvedArgs,
+  type MarkResolvedResult,
+  type ReadObjectsArgs,
+  type ReadObjectsResult,
+} from '@sbuild/ext-protocol';
 import { SyncEngine } from '@sbuild/sync';
 import * as vscode from 'vscode';
 import { registerLayer2 } from './dev-layer2.js';
+import { type GitHost, hostCall, workspaceFilePath } from './git-model.js';
 import {
   CleanHashes,
   type DocSnapshot,
@@ -106,6 +117,33 @@ function watchWorkspace(onChange: (plainRel: string) => void): vscode.Disposable
   );
 }
 
+/**
+ * The UI extension's git commands. They receive object ids and encrypted repo paths only; the workspace file is
+ * read here in the container. A command that has not answered in 30 s counts as failed.
+ */
+function gitHost(): GitHost {
+  return {
+    readObjects: (ids) => {
+      const args: ReadObjectsArgs = { ids };
+      return hostCall(() => vscode.commands.executeCommand<ReadObjectsResult>(UI_GIT.readObjects, args));
+    },
+    markResolved: (paths) => {
+      const args: MarkResolvedArgs = { paths };
+      return hostCall(() => vscode.commands.executeCommand<MarkResolvedResult>(UI_GIT.markResolved, args));
+    },
+    readWorkspaceFile: async (plainRel) => {
+      const path = workspaceFilePath(plainRel);
+      if (path === undefined) return undefined;
+      try {
+        return Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.file(path)));
+      } catch {
+        // The error names the plaintext path; absent or unreadable is all the caller needs.
+        return undefined;
+      }
+    },
+  };
+}
+
 let lastAutoSaveWarning = '';
 
 function checkAutoSave(): void {
@@ -128,6 +166,7 @@ export function activate(context: vscode.ExtensionContext): void {
     showWarning: warn,
     showInfo: inform,
     readProjectConfig: () => readProjectConfigFile(posix.join(WORKSPACE_ROOT, PROJECT_CONFIG_FILE)),
+    git: gitHost(),
   });
   controller = ctl;
   const version = String(context.extension.packageJSON.version);
@@ -181,6 +220,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(WS.stop, guarded(() => ctl.stop())),
     vscode.commands.registerCommand(WS.rekey, guarded(() => ctl.rekey())),
     vscode.commands.registerCommand(WS.importCode, guarded(() => ctl.importCode())),
+    vscode.commands.registerCommand(
+      WS.gitState,
+      guarded((args: unknown) => {
+        ctl.gitState(args);
+      }),
+    ),
+    vscode.commands.registerCommand(WS.gitSummary, guarded(() => ctl.gitSummary())),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!ctl.active) return;
       if (

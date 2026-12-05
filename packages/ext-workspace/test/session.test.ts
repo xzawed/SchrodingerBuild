@@ -62,6 +62,7 @@ import {
   touchAlive,
   workspaceRel,
 } from '../src/session.js';
+import type { GitHost } from '../src/git-model.js';
 
 vi.mock('@sbuild/crypto', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@sbuild/crypto')>();
@@ -119,7 +120,7 @@ function fakeEngine(log: string[] = [], name = 'e') {
     enqueueWorkspace: vi.fn(),
     enqueueRepo: vi.fn(),
     addKey: vi.fn(async () => {}),
-    markUnavailable: vi.fn(async () => {}),
+    markUnavailable: vi.fn(async (_version: number) => {}),
     setActive: vi.fn(),
     pendingVersions: vi.fn((): number[] => []),
     stopped: vi.fn(() => false),
@@ -182,6 +183,8 @@ interface FakeControllerOptions {
   readProjectConfig?: () => Promise<string | undefined>;
   /** Adjusts each fake engine as it is created. */
   setup?: (engine: ReturnType<typeof fakeEngine>) => void;
+  git?: GitHost;
+  onGitChange?: () => void;
 }
 
 /** A controller over fake engines that records every KeyRing it was given. */
@@ -220,6 +223,8 @@ async function fakeController(opts: FakeControllerOptions = {}) {
     importRoot: join(dir, 'import'),
     rootExists: opts.rootExists ?? (() => true),
     readProjectConfig: opts.readProjectConfig,
+    git: opts.git,
+    onGitChange: opts.onGitChange,
   });
   return {
     ctl,
@@ -1532,4 +1537,231 @@ test('importCode runs outside the serial chain: saveDrafts goes through meanwhil
   expect(await importing).toEqual({ ok: false, reason: 'failed' });
   expect(engines[0].interruptLong).toHaveBeenCalledTimes(1);
   expect(isZero(rings[0].get(1)!)).toBe(true);
+});
+
+// ---- git model -----------------------------------------------------------------------------
+
+/** Fake name encryption for the git state: each segment as 'e' + hex. */
+const gitEnc = (plainRel: string) =>
+  plainRel
+    .split('/')
+    .map((segment) => `e${Buffer.from(segment, 'utf8').toString('hex')}`)
+    .join('/');
+const gitDec = (repoRel: string): string | undefined =>
+  repoRel.split('/').every((part) => /^e(?:[0-9a-f]{2})+$/.test(part))
+    ? repoRel
+        .split('/')
+        .map((part) => Buffer.from(part.slice(1), 'hex').toString('utf8'))
+        .join('/')
+    : undefined;
+
+const HEAD_ID = 'ab'.repeat(20);
+const gitState = (seq: number) => ({
+  seq,
+  available: true,
+  operation: 'none',
+  conflictStyle: 'merge',
+  truncated: false,
+  entries: [{ kind: 'changed', path: gitEnc('secret/a.txt'), change: 'modified', head: HEAD_ID }],
+});
+const NO_GIT_SUMMARY = { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, unreadable: 0, quickDiffServed: 0 };
+
+function fakeGitHost(): GitHost {
+  return {
+    readObjects: vi.fn(async (ids: string[]) => ({
+      ok: true as const,
+      objects: ids.map((id) => ({ id, data: Buffer.from('cipher').toString('base64') })),
+    })),
+    markResolved: vi.fn(async (paths: string[]) => ({ ok: true as const, resolved: paths.length, failed: 0, refused: 0 })),
+    readWorkspaceFile: vi.fn(async () => undefined),
+  };
+}
+
+/** Engines that decrypt the fake names and open every object as `read` says. */
+const gitEngine =
+  (read: GitObjectRead = { kind: 'ok', plaintext: Buffer.from('head text'), version: 1 }) =>
+  (engine: ReturnType<typeof fakeEngine>) => {
+    engine.decryptRepoPath.mockImplementation(gitDec);
+    engine.readGitObject.mockImplementation(() => read);
+  };
+
+test('WS.gitState without a session is ignored', async () => {
+  const { ctl } = await fakeController({ setup: gitEngine(), git: fakeGitHost() });
+  expect(ctl.gitState(gitState(1))).toBe(false);
+  expect(ctl.git).toBeUndefined();
+  expect(ctl.gitSummary()).toEqual(NO_GIT_SUMMARY);
+
+  await ctl.start(startArgs());
+  expect(ctl.gitState(gitState(1))).toBe(true);
+  expect(ctl.gitSummary()).toEqual({ ...NO_GIT_SUMMARY, seq: 1, available: true, changes: 1 });
+  expect(onlyNumbers({ ...ctl.gitSummary(), available: 0 })).toBe(true);
+
+  await ctl.stop();
+  expect(ctl.gitState(gitState(2))).toBe(false);
+  expect(ctl.git).toBeUndefined();
+  expect(ctl.gitSummary()).toEqual(NO_GIT_SUMMARY);
+});
+
+test('stop clears the git model', async () => {
+  const seen: unknown[] = [];
+  const host = fakeGitHost();
+  const { ctl } = await fakeController({ setup: gitEngine(), git: host, onGitChange: () => seen.push(ctl.git) });
+  await ctl.start(startArgs());
+  expect(ctl.gitState(gitState(1))).toBe(true);
+  const model = ctl.git!;
+  expect(seen).toEqual([model]);
+  expect(await model.object(HEAD_ID, 'secret/a.txt')).toEqual({ kind: 'text', text: 'head text' });
+  model.noteQuickDiff();
+
+  await ctl.stop();
+  expect(ctl.git).toBeUndefined();
+  expect(model.items()).toEqual([]);
+  expect(model.summary()).toEqual(NO_GIT_SUMMARY);
+  // The last notice comes once the controller has let go of the model.
+  expect(seen.at(-1)).toBeUndefined();
+
+  // The next session has a model of its own, empty until its first state.
+  await ctl.start(startArgs(3));
+  expect(ctl.git).toBeDefined();
+  expect(ctl.git).not.toBe(model);
+  expect(ctl.git!.items()).toEqual([]);
+  expect(ctl.gitState(gitState(1))).toBe(true);
+  await ctl.stop();
+});
+
+test('addKeys passes destroyed versions to the git model', async () => {
+  const { ctl, engines } = await fakeController({ setup: gitEngine(), git: fakeGitHost() });
+  await ctl.start(startArgs());
+  const keysChanged = vi.spyOn(ctl.git!, 'keysChanged');
+  await ctl.addKeys(
+    encodeAddKeysArgs({ keys: [{ version: 2, key: new Uint8Array(32).fill(7) }], unavailable: [3, 4], destroyed: [3] }),
+  );
+  expect(keysChanged).toHaveBeenCalledTimes(1);
+  expect(keysChanged).toHaveBeenCalledWith([3]);
+  // Only after the engine holds the new keys and knows the unavailable versions.
+  const order = keysChanged.mock.invocationCallOrder[0];
+  expect(order).toBeGreaterThan(engines[0].addKey.mock.invocationCallOrder[0]);
+  expect(order).toBeGreaterThan(Math.max(...engines[0].markUnavailable.mock.invocationCallOrder));
+
+  await ctl.addKeys(encodeAddKeysArgs({ keys: [] }));
+  expect(keysChanged).toHaveBeenLastCalledWith([]);
+  await ctl.stop();
+});
+
+test('the git model starts with the destroyed versions of WS.start', async () => {
+  const { ctl } = await fakeController({ setup: gitEngine({ kind: 'unavailable', version: 3 }), git: fakeGitHost() });
+  await ctl.start(startArgs(1, PROJECT, DEFAULT_IGNORED_MAX_BYTES, [3]));
+  ctl.gitState(gitState(1));
+  expect(await ctl.git!.object(HEAD_ID, 'secret/a.txt')).toEqual({ kind: 'unreadable', reason: 'destroyed' });
+  await ctl.stop();
+
+  // Without it, the same version reads as a key the server did not give.
+  await ctl.start(startArgs(2));
+  ctl.gitState(gitState(1));
+  expect(await ctl.git!.object(HEAD_ID, 'secret/a.txt')).toEqual({ kind: 'unreadable', reason: 'no-key' });
+  await ctl.stop();
+});
+
+test('versions destroyed at start are marked unavailable first, so no git object waits for or asks for them', async () => {
+  // Like SyncEngine: a version it has not been told about is a missing key it then asks the server for.
+  const wanted = new Set<number>();
+  const { ctl, engines } = await fakeController({
+    git: fakeGitHost(),
+    setup: (engine) => {
+      const unavailable = new Set<number>();
+      engine.decryptRepoPath.mockImplementation(gitDec);
+      engine.markUnavailable.mockImplementation(async (version: number) => {
+        unavailable.add(version);
+        wanted.delete(version);
+      });
+      engine.readGitObject.mockImplementation((): GitObjectRead => {
+        if (unavailable.has(3)) return { kind: 'unavailable', version: 3 };
+        wanted.add(3);
+        return { kind: 'missing-key', version: 3 };
+      });
+      engine.pendingVersions.mockImplementation(() => [...wanted]);
+    },
+  });
+  await ctl.start(startArgs(1, PROJECT, DEFAULT_IGNORED_MAX_BYTES, [3]));
+  const engine = engines[0];
+  expect(engine.markUnavailable).toHaveBeenCalledWith(3);
+  // Before the initial load, so no file of that version waits for its key either.
+  expect(engine.markUnavailable.mock.invocationCallOrder[0]).toBeLessThan(engine.initialLoad.mock.invocationCallOrder[0]);
+
+  expect(ctl.gitState(gitState(1))).toBe(true);
+  expect(await ctl.git!.object(HEAD_ID, 'secret/a.txt')).toEqual({ kind: 'unreadable', reason: 'destroyed' });
+  expect(wanted.size).toBe(0);
+  expect((await ctl.ping()).pendingVersions).toEqual([]);
+  await ctl.stop();
+});
+
+test('real engine: a version destroyed at start is unavailable from the initial load on, for files and git objects', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sbuild-ctl-destroyed-'));
+  temps.push(root);
+  const repo = join(root, 'repo');
+  for (const dir of [join(repo, '.git'), join(root, 'ws1'), join(root, 'ws2'), join(root, 'ws3')]) {
+    await mkdir(dir, { recursive: true });
+  }
+  await writeFile(join(root, 'ws1', 'a.txt'), 'old text');
+  const blob: { data?: Buffer } = {};
+  const shown: string[] = [];
+  const host: GitHost = {
+    readObjects: async (ids) => ({ ok: true, objects: ids.map((id) => ({ id, data: blob.data!.toString('base64') })) }),
+    markResolved: async () => ({ ok: false, reason: 'failed' }),
+    readWorkspaceFile: async () => undefined,
+  };
+  const controller = (ws: string) =>
+    new WorkspaceController({
+      createEngine: (o) => new SyncEngine({ ...o, retryDelaysMs: [] }),
+      watchWorkspace: () => ({ dispose: () => {} }),
+      showWarning: (message) => shown.push(message),
+      showInfo: () => {},
+      aliveFile: join(root, 'alive'),
+      repoRoot: repo,
+      workspaceRoot: ws,
+      rootExists: () => false,
+      git: host,
+    });
+  const v2Start = (destroyedVersions: number[]) =>
+    encodeStartArgs({
+      projectId: PROJECT,
+      nameKey: new Uint8Array(32).fill(1),
+      activeVersion: 2,
+      keys: [{ version: 2, key: new Uint8Array(32).fill(3) }],
+      ignoredMaxBytes: 0,
+      destroyedVersions,
+    });
+
+  // Version 1 writes a.txt into the repo; its ciphertext stands in for the HEAD blob.
+  const first = controller(join(root, 'ws1'));
+  await first.start(startArgs(1, PROJECT, 0));
+  await first.stop();
+  const names = (await readdir(repo)).filter((name) => name !== '.git');
+  expect(names).toHaveLength(1);
+  blob.data = await readFile(join(repo, names[0]));
+
+  // Without destroyedVersions, version 1 is a key to ask the server for.
+  const asking = controller(join(root, 'ws2'));
+  expect((await asking.start(v2Start([]))).pendingVersions).toEqual([1]);
+  await asking.stop();
+
+  // Destroyed at start: nothing waits for it, the file is reported unavailable, and the git object reads as destroyed.
+  shown.length = 0;
+  const told = controller(join(root, 'ws3'));
+  expect((await told.start(v2Start([1]))).pendingVersions).toEqual([]);
+  expect(shown.some((message) => message.includes('키 버전을 주지 않아'))).toBe(true);
+  told.gitState({
+    seq: 1,
+    available: true,
+    operation: 'none',
+    conflictStyle: 'merge',
+    truncated: false,
+    entries: [{ kind: 'changed', path: names[0], change: 'modified', head: HEAD_ID }],
+  });
+  expect(told.git!.items().map((item) => item.plainRel)).toEqual(['a.txt']);
+  expect(await told.git!.object(HEAD_ID, 'a.txt')).toEqual({ kind: 'unreadable', reason: 'destroyed' });
+  expect((await told.ping()).pendingVersions).toEqual([]);
+  await told.stop();
+  // The repo file is left as it was.
+  expect((await readFile(join(repo, names[0]))).equals(blob.data)).toBe(true);
 });
