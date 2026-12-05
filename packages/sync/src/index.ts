@@ -57,3 +57,12 @@ export {
   type SyncIssue,
   type SyncIssueCode,
 } from './engine.js';
+export {
+  MAX_MERGE_BYTES,
+  MAX_MERGE_LINES,
+  MERGE_LABELS,
+  type Merge3Result,
+  type MergeStyle,
+  isMergeableText,
+  merge3,
+} from './merge3.js';

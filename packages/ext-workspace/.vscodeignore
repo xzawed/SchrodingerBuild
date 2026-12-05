@@ -1,3 +1,4 @@
 **
 !dist/extension.cjs
 !package.json
+!THIRD_PARTY_NOTICES.md

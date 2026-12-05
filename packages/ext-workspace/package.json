@@ -3,7 +3,7 @@
   "displayName": "SchrodingerBuild (workspace)",
   "description": "SchrodingerBuild container-side sync between /repo and /workspace.",
   "publisher": "sbuild",
-  "version": "0.3.12",
+  "version": "0.3.13",
   "private": true,
   "license": "Apache-2.0",
   "engines": {
