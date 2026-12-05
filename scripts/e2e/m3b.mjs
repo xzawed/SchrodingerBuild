@@ -75,6 +75,11 @@ const EDITORS = {
 const SCAN_IMAGE = 'python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64';
 /** M3-B spike S5/S6: with this key in the global state DB, a new Cursor profile does not switch to the Agents window. */
 const GLASS_KEY = 'cursor.glassDefaultOnLogin.handledAtMs';
+/**
+ * Dev Containers 0.486.0 asks once per profile, in a modal, before it attaches to a container, and keeps the answer in
+ * its global state under this key. A new profile carries the answer a person gives with "Got It" (M4 Task 9).
+ */
+const ATTACH_CONFIRMED = { extension: 'ms-vscode-remote.remote-containers', key: 'userConfirmedAttachToContainerRequiresTrust' };
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const run = promisify(execFile);
@@ -109,16 +114,20 @@ function cli(editor, p, args) {
   });
 }
 
-async function noGlass(ud) {
+/** Writes one row of the profile's global state DB, making the editor's table when the new profile has no DB yet. */
+async function putGlobalState(ud, key, value) {
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(join(ud, 'User', 'globalStorage', 'state.vscdb'));
   try {
-    // Cursor's own table, made only when the new profile has no DB yet.
     db.exec('CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)');
-    db.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run(GLASS_KEY, String(Date.now()));
+    db.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run(key, value);
   } finally {
     db.close();
   }
+}
+
+async function noGlass(ud) {
+  await putGlobalState(ud, GLASS_KEY, String(Date.now()));
   const storage = join(ud, 'User', 'globalStorage', 'storage.json');
   if (!existsSync(storage)) return 0;
   const state = JSON.parse(readFileSync(storage, 'utf8'));
@@ -150,6 +159,11 @@ async function prepare(o) {
   if (o['local-port-host'] !== undefined) settings['remote.localPortHost'] = o['local-port-host'];
   writeFileSync(join(p.ud, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
   if (o.editor === 'cursor') say(`glass switch blocked (storage windows changed: ${await noGlass(p.ud)})`);
+  if (o.editor === 'code') {
+    // An extension's global state is one JSON row under its id.
+    await putGlobalState(p.ud, ATTACH_CONFIRMED.extension, JSON.stringify({ [ATTACH_CONFIRMED.key]: true }));
+    say('Dev Containers attach warning answered for the profile');
+  }
   for (const [label, ext] of [['sbuild-ui-dev.vsix', VSIX], [editor.containers, editor.containers]]) {
     const code = await cli(editor, p, ['--install-extension', ext, '--force']);
     say(`install ${label}: exit ${code}`);
