@@ -1,0 +1,389 @@
+import { readFileSync } from 'node:fs';
+import { expect, test } from 'vitest';
+import type { GitUnavailableReason, UnmergedCode } from '@sbuild/ext-protocol';
+import type { GitItem, MergeAction, ObjectView, ResolveOutcome } from '../src/git-model.js';
+import {
+  DELETE_BUTTON,
+  EMPTY_QUERY,
+  GIT_COMMANDS,
+  GIT_GROUPS,
+  GIT_SCHEME,
+  GitDocTable,
+  MARK_BUTTON,
+  REOPEN_TEXT,
+  StatusNotices,
+  commandTarget,
+  contextValueOf,
+  deletePrompt,
+  docParts,
+  isStableView,
+  itemNames,
+  markersPrompt,
+  mergeNotice,
+  openPlan,
+  originalOf,
+  resolveNotices,
+  sidesPlan,
+  tooltipOf,
+  viewText,
+} from '../src/git-scm-rules.js';
+
+const oid = (n: number) => n.toString(16).padStart(40, '0');
+
+const changed = (plainRel: string, change: 'modified' | 'added' | 'deleted', head?: string): GitItem =>
+  head === undefined
+    ? { group: 'changes', plainRel, repoRel: `e/${plainRel}`, change }
+    : { group: 'changes', plainRel, repoRel: `e/${plainRel}`, change, head };
+
+const untracked = (plainRel: string): GitItem => ({ group: 'untracked', plainRel, repoRel: `e/${plainRel}` });
+
+const conflict = (plainRel: string, code: UnmergedCode, ids: { base?: string; ours?: string; theirs?: string }): GitItem => {
+  const actions = code === 'UU' || code === 'AA' ? 'merge' : code === 'DD' ? 'resolve-only' : 'one-side';
+  return { group: 'conflicts', plainRel, repoRel: `e/${plainRel}`, code, actions, ...ids };
+};
+
+// ---- documents -------------------------------------------------------------------------------
+
+test('docParts keeps the plaintext path as the raw URI path and the object id (or empty) as the query', () => {
+  const name = 'dir with space/a#b?c%d.txt';
+  expect(docParts(name, oid(1))).toEqual({ scheme: GIT_SCHEME, path: `/${name}`, query: oid(1) });
+  expect(docParts(name)).toEqual({ scheme: GIT_SCHEME, path: `/${name}`, query: EMPTY_QUERY });
+  expect(GIT_SCHEME).toBe('sbuild-git');
+  expect(EMPTY_QUERY).toBe('empty');
+});
+
+test('viewText gives the text or the fixed line for each view', () => {
+  const lines: Array<[ObjectView, string]> = [
+    [{ kind: 'text', text: 'plain\r\ntext' }, 'plain\r\ntext'],
+    [{ kind: 'waiting-keys', version: 3 }, '(SchrodingerBuild: 옛 키 판을 받는 중입니다)'],
+    [{ kind: 'unreadable', reason: 'destroyed' }, '(SchrodingerBuild: 읽을 수 없음 — 파기된 키 판)'],
+    [{ kind: 'unreadable', reason: 'no-key' }, '(SchrodingerBuild: 읽을 수 없음 — 서버가 이 키 판을 주지 않음)'],
+    [{ kind: 'unreadable', reason: 'path-or-damaged' }, '(SchrodingerBuild: 읽을 수 없음 — 경로가 다르거나 손상됨)'],
+    [{ kind: 'unreadable', reason: 'other-project' }, '(SchrodingerBuild: 읽을 수 없음 — 다른 프로젝트)'],
+    [{ kind: 'unreadable', reason: 'not-encrypted' }, '(SchrodingerBuild: 읽을 수 없음 — 암호화된 파일이 아니거나 모르는 형식)'],
+    [{ kind: 'unreadable', reason: 'unsupported' }, '(SchrodingerBuild: 읽을 수 없음 — 암호화된 파일이 아니거나 모르는 형식)'],
+    [{ kind: 'not-compared', reason: 'binary' }, '(SchrodingerBuild: 비교하지 않음 — 텍스트가 아니거나 5 MiB를 넘음)'],
+    [{ kind: 'not-compared', reason: 'too-large' }, '(SchrodingerBuild: 비교하지 않음 — 텍스트가 아니거나 5 MiB를 넘음)'],
+    [{ kind: 'gone' }, '(SchrodingerBuild: git 상태가 바뀌었습니다. 목록에서 다시 여세요)'],
+    [{ kind: 'failed' }, REOPEN_TEXT],
+  ];
+  for (const [view, line] of lines) expect(viewText(view)).toBe(line);
+  expect(REOPEN_TEXT).toBe('(SchrodingerBuild: 이 비교는 다시 열어야 합니다)');
+});
+
+test('only text, not-compared and final unreadable views are stable', () => {
+  expect(isStableView({ kind: 'text', text: '' })).toBe(true);
+  expect(isStableView({ kind: 'not-compared', reason: 'binary' })).toBe(true);
+  expect(isStableView({ kind: 'unreadable', reason: 'destroyed' })).toBe(true);
+  expect(isStableView({ kind: 'unreadable', reason: 'path-or-damaged' })).toBe(true);
+  // A later WS.addKeys can turn "no key" into "destroyed"; the rest can change with the next state or a retry.
+  expect(isStableView({ kind: 'unreadable', reason: 'no-key' })).toBe(false);
+  expect(isStableView({ kind: 'waiting-keys', version: 2 })).toBe(false);
+  expect(isStableView({ kind: 'gone' })).toBe(false);
+  expect(isStableView({ kind: 'failed' })).toBe(false);
+});
+
+test('itemNames matches any of the item stages and nothing for an absent item', () => {
+  const item = conflict('a.txt', 'UU', { base: oid(1), ours: oid(2), theirs: oid(3) });
+  expect(itemNames(item, oid(1))).toBe(true);
+  expect(itemNames(item, oid(3))).toBe(true);
+  expect(itemNames(item, oid(4))).toBe(false);
+  expect(itemNames(changed('b.txt', 'modified', oid(5)), oid(5))).toBe(true);
+  expect(itemNames(undefined, oid(5))).toBe(false);
+});
+
+test('GitDocTable answers only for URIs it made and re-fires only views that may have changed', () => {
+  const docs = new GitDocTable<object>();
+  const m1 = {};
+  const m2 = {};
+  docs.remember('k-text', { oid: oid(1), plainRel: 'a.txt' });
+  docs.remember('k-wait', { oid: oid(2), plainRel: 'b.txt' });
+  docs.remember('k-empty', { plainRel: 'c.txt' });
+  docs.remember('k-new', { oid: oid(3), plainRel: 'd.txt' });
+  expect(docs.target('k-text')).toEqual({ oid: oid(1), plainRel: 'a.txt' });
+  expect(docs.target('unknown')).toBeUndefined();
+
+  docs.noteServed('k-text', m1, true);
+  docs.noteServed('k-wait', m1, false);
+  docs.noteServed('unknown', m1, true);
+  const open = ['k-text', 'k-wait', 'k-empty', 'k-new', 'unknown'];
+  const named = new Set(['a.txt', 'b.txt', 'd.txt']);
+  const names = (t: { plainRel: string }) => named.has(t.plainRel);
+
+  // Same model: the stable text stays; the waiting view and the never-served one are asked again.
+  expect(docs.stale(open, m1, names)).toEqual(['k-wait', 'k-new']);
+  // The state no longer names the text's object: it turns into "gone".
+  named.delete('a.txt');
+  expect(docs.stale(open, m1, names)).toEqual(['k-text', 'k-wait', 'k-new']);
+  // Another session's model, or none after stop: every served object view goes.
+  named.add('a.txt');
+  expect(docs.stale(open, m2, names)).toEqual(['k-text', 'k-wait', 'k-new']);
+  expect(docs.stale(open, undefined, names)).toEqual(['k-text', 'k-wait', 'k-new']);
+  // Served under no model: the reopen line holds until a model comes.
+  docs.noteServed('k-text', undefined, true);
+  expect(docs.stale(['k-text'], undefined, names)).toEqual([]);
+  expect(docs.stale(['k-text'], m1, names)).toEqual(['k-text']);
+});
+
+test('GitDocTable drops the oldest URIs past its limit', () => {
+  const docs = new GitDocTable<object>(2);
+  docs.remember('a', { plainRel: 'a' });
+  docs.remember('b', { plainRel: 'b' });
+  docs.remember('a', { plainRel: 'a' });
+  docs.remember('c', { plainRel: 'c' });
+  expect(docs.target('b')).toBeUndefined();
+  expect(docs.target('a')).toEqual({ plainRel: 'a' });
+  expect(docs.target('c')).toEqual({ plainRel: 'c' });
+});
+
+// ---- resources -------------------------------------------------------------------------------
+
+test('contextValueOf follows the conflict code and the group', () => {
+  const ids = { base: oid(1), ours: oid(2), theirs: oid(3) };
+  const values: Array<[GitItem, string]> = [
+    [conflict('a', 'UU', ids), 'sbuild.conflict.merge'],
+    [conflict('a', 'AA', ids), 'sbuild.conflict.merge'],
+    [conflict('a', 'DU', ids), 'sbuild.conflict.oneSide'],
+    [conflict('a', 'UD', ids), 'sbuild.conflict.oneSide'],
+    [conflict('a', 'AU', ids), 'sbuild.conflict.oneSide'],
+    [conflict('a', 'UA', ids), 'sbuild.conflict.oneSide'],
+    [conflict('a', 'DD', ids), 'sbuild.conflict.other'],
+    [changed('a', 'modified', oid(1)), 'sbuild.change'],
+    [changed('a', 'added'), 'sbuild.change'],
+    [changed('a', 'deleted', oid(1)), 'sbuild.change'],
+    [untracked('a'), 'sbuild.untracked'],
+  ];
+  for (const [item, value] of values) expect(contextValueOf(item)).toBe(value);
+});
+
+test('tooltipOf names the change or the conflict code', () => {
+  expect(tooltipOf(changed('a', 'modified', oid(1)))).toBe('고침');
+  expect(tooltipOf(changed('a', 'added'))).toBe('새 파일');
+  expect(tooltipOf(changed('a', 'deleted', oid(1)))).toBe('지움');
+  expect(tooltipOf(untracked('a'))).toBe('추적하지 않음');
+  expect(tooltipOf(conflict('a', 'UD', { base: oid(1), ours: oid(2) }))).toBe('충돌(UD)');
+});
+
+test('the groups are conflicts, changes and untracked in that order', () => {
+  expect(GIT_GROUPS).toEqual([
+    { id: 'conflicts', label: '병합 충돌' },
+    { id: 'changes', label: '변경' },
+    { id: 'untracked', label: '추적하지 않음' },
+  ]);
+});
+
+test('openPlan diffs a modified or deleted file against HEAD and opens everything else as the file', () => {
+  expect(openPlan(changed('src/a b.ts', 'modified', oid(1)))).toEqual({
+    kind: 'diff',
+    left: oid(1),
+    right: 'workspace',
+    title: 'src/a b.ts (HEAD ↔ 작업 공간)',
+  });
+  expect(openPlan(changed('gone.ts', 'deleted', oid(2)))).toEqual({
+    kind: 'diff',
+    left: oid(2),
+    right: 'empty',
+    title: 'gone.ts (HEAD ↔ 작업 공간)',
+  });
+  // No HEAD object to compare with: the empty document stands in.
+  expect(openPlan(changed('odd.ts', 'modified'))).toEqual({ kind: 'diff', left: undefined, right: 'workspace', title: 'odd.ts (HEAD ↔ 작업 공간)' });
+  expect(openPlan(changed('new.ts', 'added'))).toEqual({ kind: 'file' });
+  expect(openPlan(untracked('tmp.log'))).toEqual({ kind: 'file' });
+  expect(openPlan(conflict('c.ts', 'UU', { base: oid(1), ours: oid(2), theirs: oid(3) }))).toEqual({ kind: 'file' });
+});
+
+test('sidesPlan compares ours with theirs under the rebase-neutral names', () => {
+  expect(sidesPlan(conflict('c.ts', 'UU', { base: oid(1), ours: oid(2), theirs: oid(3) }))).toEqual({
+    left: oid(2),
+    right: oid(3),
+    title: 'c.ts (현재(HEAD) ↔ 들어오는 변경)',
+  });
+  expect(sidesPlan(conflict('c.ts', 'DU', { base: oid(1), theirs: oid(3) }))).toEqual({
+    left: undefined,
+    right: oid(3),
+    title: 'c.ts (현재(HEAD) ↔ 들어오는 변경)',
+  });
+  expect(sidesPlan(conflict('c.ts', 'DD', { base: oid(1) }))).toBeUndefined();
+  expect(sidesPlan(changed('a.ts', 'modified', oid(1)))).toBeUndefined();
+  expect(sidesPlan(undefined)).toBeUndefined();
+});
+
+test('originalOf is HEAD for a modified change and ours for a conflict that has it', () => {
+  expect(originalOf(changed('a', 'modified', oid(1)))).toBe(oid(1));
+  expect(originalOf(changed('a', 'deleted', oid(1)))).toBeUndefined();
+  expect(originalOf(changed('a', 'added'))).toBeUndefined();
+  expect(originalOf(untracked('a'))).toBeUndefined();
+  expect(originalOf(conflict('a', 'UU', { base: oid(1), ours: oid(2), theirs: oid(3) }))).toBe(oid(2));
+  expect(originalOf(conflict('a', 'DU', { base: oid(1), theirs: oid(3) }))).toBeUndefined();
+  expect(originalOf(undefined)).toBeUndefined();
+});
+
+// ---- command arguments -----------------------------------------------------------------------
+
+test('commandTarget reads a resource state or a /workspace file URI, and { confirmed: true } second', () => {
+  const uri = { scheme: 'file', path: '/workspace/dir/a#b?c%d.txt' };
+  expect(commandTarget([uri])).toEqual({ plainRel: 'dir/a#b?c%d.txt', confirmed: false });
+  expect(commandTarget([{ resourceUri: uri }])).toEqual({ plainRel: 'dir/a#b?c%d.txt', confirmed: false });
+  expect(commandTarget([uri, { confirmed: true }])).toEqual({ plainRel: 'dir/a#b?c%d.txt', confirmed: true });
+  // Multi-select passes more resource states; they are not a confirmation.
+  expect(commandTarget([{ resourceUri: uri }, { resourceUri: uri, confirmed: true }])).toEqual({
+    plainRel: 'dir/a#b?c%d.txt',
+    confirmed: false,
+  });
+  expect(commandTarget([uri, { confirmed: 'yes' }])?.confirmed).toBe(false);
+
+  expect(commandTarget([])).toBeUndefined();
+  expect(commandTarget([undefined])).toBeUndefined();
+  expect(commandTarget(['/workspace/a.txt'])).toBeUndefined();
+  expect(commandTarget([{ scheme: 'sbuild-git', path: '/workspace/a.txt' }])).toBeUndefined();
+  expect(commandTarget([{ scheme: 'file', path: '/repo/a.txt' }])).toBeUndefined();
+  expect(commandTarget([{ scheme: 'file', path: '/workspace' }])).toBeUndefined();
+  expect(commandTarget([{ scheme: 'file', path: '/workspace/../etc/passwd' }])).toBeUndefined();
+  expect(commandTarget([{ resourceUri: 'file:///workspace/a.txt' }])).toBeUndefined();
+});
+
+// ---- notices ---------------------------------------------------------------------------------
+
+test('mergeNotice has a line for every refusal and none for written or not-applicable', () => {
+  const p = 'src/a b.ts';
+  const lines: Array<[MergeAction, string | undefined]> = [
+    ['written', undefined],
+    ['not-applicable', undefined],
+    ['stale', `SchrodingerBuild: ${p}의 저장소 파일이 병합 기준과 달라 충돌 표시를 쓰지 않았습니다. 목록이 다시 읽힌 뒤 다시 하세요.`],
+    [
+      'edited',
+      `SchrodingerBuild: ${p}는 작업 공간에서 바뀐 내용이 아직 저장소에 반영되지 않아 충돌 표시로 덮지 않았습니다. 잠시 뒤 다시 하세요.`,
+    ],
+    ['unsaved', `SchrodingerBuild: ${p}에 저장하지 않은 내용이 있습니다. 저장한 뒤 다시 하세요.`],
+    ['binary', `SchrodingerBuild: ${p}는 텍스트가 아니거나 너무 크거나 복잡해 자동으로 합치지 않습니다. '양쪽 비교'를 보고 직접 고치세요.`],
+    ['too-large', `SchrodingerBuild: ${p}는 텍스트가 아니거나 너무 크거나 복잡해 자동으로 합치지 않습니다. '양쪽 비교'를 보고 직접 고치세요.`],
+    ['too-complex', `SchrodingerBuild: ${p}는 텍스트가 아니거나 너무 크거나 복잡해 자동으로 합치지 않습니다. '양쪽 비교'를 보고 직접 고치세요.`],
+    ['waiting-keys', `SchrodingerBuild: ${p}의 옛 키 판을 받는 중입니다. 잠시 뒤 다시 하세요.`],
+    ['unreadable', `SchrodingerBuild: ${p}의 한쪽을 읽을 수 없어 합치지 않습니다.`],
+    ['failed', `SchrodingerBuild: ${p}를 충돌 표시로 합치지 못했습니다. 잠시 뒤 다시 하세요.`],
+  ];
+  for (const [action, line] of lines) expect(mergeNotice(action, p)).toBe(line);
+});
+
+test('resolveNotices reports unsettled and refused counts, and one line for an error', () => {
+  const counts = (c: Partial<{ resolved: number; failed: number; refused: number; unsettled: number }>): ResolveOutcome => ({
+    resolved: 0,
+    failed: 0,
+    refused: 0,
+    unsettled: 0,
+    ...c,
+  });
+  expect(resolveNotices(counts({ resolved: 1 }))).toEqual([]);
+  // Host-side failures are the UI extension's notice (gitMarkResolveFailed).
+  expect(resolveNotices(counts({ failed: 2 }))).toEqual([]);
+  expect(resolveNotices(counts({ unsettled: 2, refused: 1 }))).toEqual([
+    'SchrodingerBuild: 2개는 저장소에 아직 반영되지 않아 해결됨으로 표시하지 않았습니다.',
+    'SchrodingerBuild: 1개는 더 이상 충돌 항목이 아니어서 건너뛰었습니다.',
+  ]);
+  for (const error of ['no-session', 'busy', 'failed'] as const) {
+    expect(resolveNotices({ error })).toEqual(['SchrodingerBuild: 해결됨으로 표시하지 못했습니다. 잠시 뒤 다시 하세요.']);
+  }
+});
+
+test('the prompts carry the path and their buttons', () => {
+  expect(markersPrompt('a b.txt')).toBe('SchrodingerBuild: a b.txt에 충돌 표시가 남아 있습니다. 그래도 해결됨으로 표시할까요?');
+  expect(MARK_BUTTON).toBe('표시');
+  expect(deletePrompt('a b.txt')).toBe('SchrodingerBuild: a b.txt를 지우고 해결됨으로 표시할까요?');
+  expect(DELETE_BUTTON).toBe('지우기');
+});
+
+const status = (s: Partial<{ available: boolean; reason: GitUnavailableReason; truncated: boolean; unreadable: number }>) => ({
+  available: true,
+  truncated: false,
+  unreadable: 0,
+  ...s,
+});
+
+test('StatusNotices shows each unavailable reason once per session', () => {
+  const notices = new StatusNotices<object>();
+  const s1 = {};
+  const s2 = {};
+  // Before the first state: unavailable without a reason.
+  expect(notices.next(s1, status({ available: false }))).toEqual([]);
+  expect(notices.next(s1, status({ available: false, reason: 'git-too-old' }))).toEqual([
+    'SchrodingerBuild: 호스트 git이 2.41보다 낮아 평문 비교·병합을 쓰지 않습니다.',
+  ]);
+  expect(notices.next(s1, status({ available: false, reason: 'git-too-old' }))).toEqual([]);
+  expect(notices.next(s1, status({ available: false, reason: 'failed' }))).toEqual([
+    'SchrodingerBuild: 호스트 git 상태를 읽지 못했습니다. 저장소가 바뀌면 다시 읽습니다.',
+  ]);
+  expect(notices.next(s1, status({ available: false, reason: 'failed' }))).toEqual([]);
+  // No session: nothing, and the next session starts over.
+  expect(notices.next(undefined, undefined)).toEqual([]);
+  expect(notices.next(s2, status({ available: false, reason: 'failed' }))).toEqual([
+    'SchrodingerBuild: 호스트 git 상태를 읽지 못했습니다. 저장소가 바뀌면 다시 읽습니다.',
+  ]);
+  const lines: Array<[GitUnavailableReason, string]> = [
+    ['no-git', 'SchrodingerBuild: 호스트에서 git을 찾지 못해 평문 비교·병합을 쓰지 않습니다.'],
+    ['not-a-repo', 'SchrodingerBuild: 클론이 git 저장소의 맨 위가 아니라 평문 비교·병합을 쓰지 않습니다.'],
+    ['hooks-folder', 'SchrodingerBuild: 호스트의 빈 훅 폴더가 비어 있지 않아 평문 비교·병합을 쓰지 않습니다.'],
+  ];
+  for (const [reason, line] of lines) expect(notices.next(s2, status({ available: false, reason }))).toEqual([line]);
+});
+
+test('StatusNotices shows undecryptable names when the count changes and truncation when it starts', () => {
+  const notices = new StatusNotices<object>();
+  const s = {};
+  expect(notices.next(s, status({ unreadable: 2 }))).toEqual(['SchrodingerBuild: 이름을 풀지 못한 git 항목 2개는 목록에 넣지 않았습니다.']);
+  // The same count again (a re-read after a save, or a key change): no repeat.
+  expect(notices.next(s, status({ unreadable: 2 }))).toEqual([]);
+  expect(notices.next(s, status({ unreadable: 3 }))).toEqual(['SchrodingerBuild: 이름을 풀지 못한 git 항목 3개는 목록에 넣지 않았습니다.']);
+  expect(notices.next(s, status({ unreadable: 0 }))).toEqual([]);
+  expect(notices.next(s, status({ unreadable: 3 }))).toEqual(['SchrodingerBuild: 이름을 풀지 못한 git 항목 3개는 목록에 넣지 않았습니다.']);
+
+  expect(notices.next(s, status({ unreadable: 3, truncated: true }))).toEqual(['SchrodingerBuild: 바뀐 파일이 1만 개를 넘어 일부만 보입니다.']);
+  expect(notices.next(s, status({ unreadable: 3, truncated: true }))).toEqual([]);
+  expect(notices.next(s, status({ unreadable: 3 }))).toEqual([]);
+  expect(notices.next(s, status({ unreadable: 3, truncated: true }))).toEqual(['SchrodingerBuild: 바뀐 파일이 1만 개를 넘어 일부만 보입니다.']);
+});
+
+// ---- manifest --------------------------------------------------------------------------------
+
+interface Manifest {
+  version: string;
+  contributes: {
+    commands: Array<{ command: string; title: string }>;
+    menus: Record<string, Array<{ command: string; when: string }>>;
+  };
+}
+
+const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as Manifest;
+
+test('the six git commands are contributed with their titles and hidden from the palette', () => {
+  const titles: Record<string, string> = {
+    [GIT_COMMANDS.open]: '변경 열기',
+    [GIT_COMMANDS.merge]: '충돌 표시로 합치기',
+    [GIT_COMMANDS.compareSides]: '양쪽 비교',
+    [GIT_COMMANDS.markResolved]: '해결됨으로 표시',
+    [GIT_COMMANDS.keepRemaining]: '남은 쪽 그대로 두기',
+    [GIT_COMMANDS.deleteFile]: '지우기',
+  };
+  expect(Object.values(GIT_COMMANDS).sort()).toEqual(
+    ['sbuild.git.open', 'sbuild.git.merge', 'sbuild.git.compareSides', 'sbuild.git.markResolved', 'sbuild.git.keepRemaining', 'sbuild.git.deleteFile'].sort(),
+  );
+  for (const [command, title] of Object.entries(titles)) {
+    expect(manifest.contributes.commands.find((c) => c.command === command)?.title).toBe(title);
+  }
+  // Every contributed command, old and new, stays out of the command palette.
+  const hidden = new Map(manifest.contributes.menus.commandPalette.map((m) => [m.command, m.when]));
+  for (const { command } of manifest.contributes.commands) expect(hidden.get(command)).toBe('false');
+});
+
+test('the resource context menu offers each conflict kind its actions, only in this provider', () => {
+  const menu = manifest.contributes.menus['scm/resourceState/context'];
+  const offered = (state: string) =>
+    menu
+      .filter((m) => m.when === `scmProvider == sbuild && scmResourceState == ${state}`)
+      .map((m) => m.command)
+      .sort();
+  expect(offered('sbuild.conflict.merge')).toEqual([GIT_COMMANDS.merge, GIT_COMMANDS.compareSides, GIT_COMMANDS.markResolved].sort());
+  expect(offered('sbuild.conflict.oneSide')).toEqual([GIT_COMMANDS.keepRemaining, GIT_COMMANDS.deleteFile].sort());
+  expect(offered('sbuild.conflict.other')).toEqual([GIT_COMMANDS.markResolved]);
+  // Nothing else: no entry outside these three states, none for another provider.
+  expect(menu).toHaveLength(6);
+});
