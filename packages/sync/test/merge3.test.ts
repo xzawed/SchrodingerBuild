@@ -28,6 +28,14 @@ function lines(b: Buffer): string[] {
   return b.toString('utf8').split(/(?<=\n)/);
 }
 
+// Deep-comparing a 1 MiB Buffer with toEqual is slow (seconds); compare the bytes with equals().
+function expectRoundTrip(r: ReturnType<typeof merge3>, expected: Buffer): void {
+  expect(r.kind).toBe('merged');
+  if (r.kind !== 'merged') return;
+  expect(r.conflicts).toBe(0);
+  expect(r.text.equals(expected)).toBe(true);
+}
+
 function mergedText(r: ReturnType<typeof merge3>): Buffer {
   if (r.kind !== 'merged') throw new Error(`expected merged, got ${r.kind}`);
   return r.text;
@@ -279,11 +287,7 @@ describe('rejected input', () => {
     );
     // Exactly 1 MiB is accepted.
     const exact = Buffer.alloc(MAX_MERGE_BYTES, 0x61);
-    expect(merge3({ base: exact, ours: exact, theirs: exact, style: 'merge' })).toEqual({
-      kind: 'merged',
-      text: exact,
-      conflicts: 0,
-    });
+    expectRoundTrip(merge3({ base: exact, ours: exact, theirs: exact, style: 'merge' }), exact);
   });
 
   test('more than 50,000 lines is too-complex', () => {
@@ -299,11 +303,7 @@ describe('rejected input', () => {
       kind: 'too-complex',
     });
     const exact = Buffer.from('\n'.repeat(MAX_MERGE_LINES));
-    expect(merge3({ base: exact, ours: exact, theirs: exact, style: 'merge' })).toEqual({
-      kind: 'merged',
-      text: exact,
-      conflicts: 0,
-    });
+    expectRoundTrip(merge3({ base: exact, ours: exact, theirs: exact, style: 'merge' }), exact);
     // A last line without a newline counts as a line.
     const noEol = Buffer.from(`${'\n'.repeat(MAX_MERGE_LINES)}x`);
     expect(merge3({ base: ok, ours: noEol, theirs: ok, style: 'merge' }).kind).toBe(
