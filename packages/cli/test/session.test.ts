@@ -1,4 +1,4 @@
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { ServerClient, type EndReason, type MonitorClock } from '@sbuild/edit-client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CLI_END_CLASSIFIER, CliSession, monitorSession, PromptCancelled, terminalPrompter, type Prompter } from '../src/session.js';
@@ -348,6 +348,80 @@ describe('terminalPrompter', () => {
     ac.abort(new PromptCancelled());
     await expect(pending).rejects.toBeInstanceOf(PromptCancelled);
     expect(input.isPaused()).toBe(true);
+  });
+
+  test('Ctrl+D on an empty TTY question ends it instead of waiting forever, and the terminal goes back', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: vi.fn() });
+    input.setRawMode.mockImplementation((mode: boolean) => {
+      input.isRaw = mode;
+      return input;
+    });
+    const prompter = terminalPrompter(input as unknown as NodeJS.ReadStream, new PassThrough() as unknown as NodeJS.WriteStream);
+    const question = prompter.line('Email: ');
+    input.write('\u0004');
+    const outcome = await Promise.race([
+      question.then(
+        () => 'answered',
+        (err: Error) => err.message,
+      ),
+      new Promise((r) => setTimeout(() => r('still waiting'), 500)),
+    ]);
+    expect(outcome).toBe('input ended');
+    expect(input.setRawMode.mock.calls).toEqual([[true], [false]]);
+  });
+
+  test('an abort fired by the prompt write itself (a closed pipe) still puts the terminal back and sends no login', async () => {
+    for (const ask of ['line', 'secret'] as const) {
+      const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: vi.fn() });
+      input.setRawMode.mockImplementation((mode: boolean) => {
+        input.isRaw = mode;
+        return input;
+      });
+      const ac = new AbortController();
+      // The write that shows the prompt is what notices the closed pipe, before it returns.
+      const output = new Writable({
+        write(_chunk, _enc, done) {
+          if (!ac.signal.aborted) ac.abort(new PromptCancelled());
+          done();
+        },
+      });
+      const prompter = terminalPrompter(input as unknown as NodeJS.ReadStream, output as unknown as NodeJS.WriteStream);
+      const question = ask === 'line' ? prompter.line('Email: ', ac.signal) : prompter.secret('Password: ', ac.signal);
+      const outcome = await Promise.race([
+        question.then(
+          () => 'answered',
+          (err: unknown) => (err instanceof PromptCancelled ? 'cancelled' : String(err)),
+        ),
+        new Promise((r) => setTimeout(() => r('still waiting'), 500)),
+      ]);
+      expect(outcome, ask).toBe('cancelled');
+      expect(input.setRawMode.mock.calls, ask).toEqual([[true], [false]]);
+    }
+
+    const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: vi.fn() });
+    input.setRawMode.mockImplementation((mode: boolean) => {
+      input.isRaw = mode;
+      return input;
+    });
+    const ac = new AbortController();
+    const output = new Writable({
+      write(_chunk, _enc, done) {
+        if (!ac.signal.aborted) ac.abort(new PromptCancelled());
+        done();
+      },
+    });
+    const calls: string[] = [];
+    const client = new ServerClient('https://sbuild.example.test', {
+      fetch: async (url) => {
+        calls.push(String(url));
+        return new Response(null, { status: 500 });
+      },
+      client: 'cli',
+    });
+    const prompter = terminalPrompter(input as unknown as NodeJS.ReadStream, output as unknown as NodeJS.WriteStream);
+    await expect(CliSession.login(client, prompter, () => T0, ac.signal)).rejects.toBeInstanceOf(PromptCancelled);
+    expect(input.isRaw).toBe(false);
+    expect(calls).toEqual([]);
   });
 
   test('login aborted during the email question restores raw mode and does not call the server', async () => {

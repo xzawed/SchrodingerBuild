@@ -270,6 +270,9 @@ function ttyPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteStream): Prom
         const onAbort = () => stop(abortError(signal!));
         signal?.addEventListener('abort', onAbort);
         rl.once('SIGINT', () => stop(new PromptCancelled()));
+        // Ctrl+D on an empty line (or stdin ending) closes readline without calling the question back;
+        // without this the login would wait for an answer that never comes. Same error as secret().
+        rl.once('close', () => stop(new Error('input ended')));
         rl.question(prompt, (answer) => {
           if (settled) return;
           settled = true;
