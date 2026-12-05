@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { UI_GIT, type MarkResolvedResult, type ReadObjectsResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER } from './container.js';
 import { ContainerWindow } from './container-window.js';
@@ -28,6 +29,9 @@ export interface UiContext {
   /** Dev harness hook: ends this container window's session. Set only in the dev build. */
   devEndSession?: (reason: EndSessionReason) => Promise<void>;
 }
+
+const NO_GIT_SESSION = { ok: false, reason: 'no-session' } as const;
+const GIT_FAILED = { ok: false, reason: 'failed' } as const;
 
 /** Set in a container window: records when it closes (see deactivate). */
 let recordDetach: (() => Thenable<void>) | undefined;
@@ -99,6 +103,19 @@ export function activate(context: vscode.ExtensionContext): void {
       }),
     ),
     vscode.commands.registerCommand('sbuild.importCode', guard(async () => (local ? importCode(ctx) : notHere()))),
+    // Called by the workspace extension in the container (M4). Every window answers; only an editing container
+    // window has a session. They take object ids and encrypted paths, return base64 ciphertext and counts, and
+    // never throw or notify on bad input.
+    vscode.commands.registerCommand(
+      UI_GIT.readObjects,
+      (raw: unknown): Promise<ReadObjectsResult> =>
+        (containerWindow?.readGitObjects(raw) ?? Promise.resolve(NO_GIT_SESSION)).catch(() => GIT_FAILED),
+    ),
+    vscode.commands.registerCommand(
+      UI_GIT.markResolved,
+      (raw: unknown): Promise<MarkResolvedResult> =>
+        (containerWindow?.markGitResolved(raw) ?? Promise.resolve(NO_GIT_SESSION)).catch(() => GIT_FAILED),
+    ),
   );
 
   const begin = () => {
