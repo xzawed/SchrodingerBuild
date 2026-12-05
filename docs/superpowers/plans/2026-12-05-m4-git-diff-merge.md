@@ -434,6 +434,8 @@ git commit -m "feat(sync): M4 Task 2 3방향 텍스트 병합"
     - 동기화된 파일을 작업 공간에서 지운다.
     - 기대: `absent`. 저장소 파일도 없다.
   - `settlePath with deleteWorkspace deletes in the same job`: 동기화된 파일에 `deleteWorkspace: true` → `absent`. 작업 공간과 저장소 모두 없다.
+  - `settlePath refuses before it deletes`: 저장소 파일을 새 암호문으로 바꾸고 `deleteWorkspace: true`로 부른다. 기대: `unsettled`. 작업 공간 파일이 그대로 있다.
+  - `settlePath refuses a folder`: 저장소 쪽이 폴더면 `unsettled`이고 충돌 사본이 없다.
   - `settlePath reports unsettled when the repo changed since the last sync and makes no conflict copy`
     - 작업 공간 파일을 바꾸고, 저장소 파일도 새 암호문으로 바꾼다.
     - 기대: `unsettled`. 작업 공간은 바꾼 그대로이고 충돌 사본이 없다. 저장소 파일도 그대로다.
@@ -466,10 +468,11 @@ git commit -m "feat(sync): M4 Task 2 3방향 텍스트 병합"
        - 작업 공간을 먼저 쓰므로 저장소 쓰기가 실패해도 잃는 것이 없다. 작업 공간의 `text`가 보통 편집으로 남는다.
     - 다시 읽기와 원자적 이름 바꾸기 사이에 git이 쓰는 틈은 남는다. 밀리초 단위라 받아들이고, 보고서에 적는다.
   - `settlePath`: `runExclusive` 한 작업 안에서 차례로 한다. I/O 오류는 그대로 던진다.
-    1. `deleteWorkspace`면 작업 공간 파일을 지운다.
-    2. 저장소 파일이 있고, 기록이 없거나 기록의 `repoRel`·`cipherNonce`가 그 파일과 다르면 `unsettled`다. 엔진이 아직 따라잡지 못했으므로 여기서 반영하지 않는다. 보통 큐가 다루게 둔다.
-    3. 작업 공간 바이트를 읽어 둔 뒤 `this.forward(plainRel)`를 부른다. 이 경우 `forward`는 아무것도 안 하거나, 저장소에 쓰거나, 저장소 파일을 지운다(`forwardMissing`). 충돌은 생기지 않는다.
-    4. 판정한다.
+    1. 작업 공간 쪽이나 저장소 쪽이 일반 파일도 아니고 없지도 않으면(폴더, 링크) `unsettled`다. 폴더면 `forward`가 폴더를 걷거나 `kindConflict`로 사본을 만든다.
+    2. 저장소 파일이 있고, 기록이 없거나 기록의 `repoRel`·`cipherNonce`가 그 파일과 다르면 `unsettled`다. 엔진이 아직 따라잡지 못했으므로 여기서 반영하지 않는다. 보통 큐가 다루게 둔다. 이 확인은 지우기보다 먼저 한다. 거절할 때 작업 공간 파일은 그대로다.
+    3. `deleteWorkspace`면 이제 작업 공간 파일을 지운다.
+    4. 작업 공간 바이트(없으면 없음)를 읽어 둔 뒤 `this.forward(plainRel)`를 부른다. 이 경우 `forward`는 아무것도 안 하거나, 저장소에 쓰거나, 저장소 파일을 지운다(`forwardMissing`). 충돌은 생기지 않는다.
+    5. 판정한다.
        - 작업 공간과 저장소 모두 없으면 `absent`
        - 작업 공간 바이트가 읽어 둔 것과 같고, 기록의 `repoRel`·`plainHash`·`cipherNonce`가 그 바이트와 저장소 파일과 모두 맞으면 `file`
        - 그 밖은 `unsettled`
@@ -982,7 +985,7 @@ git commit -m "feat(ext-workspace): M4 Task 7 소스 제어 공급자와 sbuild-
 근거: 설계 8장.
 
 **Files:**
-- Modify: `packages/ext-ui/src/dev-queue.ts`(단계 다섯, 검사 값 `m4Canary`), `packages/ext-ui/src/dev-harness.ts`, `packages/ext-ui/src/dev-scan.ts`
+- Modify: `packages/ext-ui/src/dev-queue.ts`(단계 아홉, 검사 값 `m4Canary`·`m4CanaryName`, 큐 필드 `m4Seed`), `packages/ext-ui/src/dev-harness.ts`, `packages/ext-ui/src/dev-scan.ts`
 - Test: `packages/ext-ui/test/dev-queue.test.ts`(새 단계의 구문 분석과 새 템플릿이 파서를 통과하는지)
 - Modify: `scripts/e2e/m3b.mjs`
   - 기존 `clone --name`(빈 보호 클론의 `git init`)은 그대로 둔다. 이름은 모두 `NAME`(`[a-z0-9-]`)을 따른다.
@@ -990,13 +993,15 @@ git commit -m "feat(ext-workspace): M4 Task 7 소스 제어 공급자와 sbuild-
     - `bare --name <n>`: `<WORK>/bare/<n>.git`에 `git init --bare`
     - `clone-from --name <n> --from <bare 이름>`: `<WORK>/clones/<n>`에 `git clone`
     - `worktree --clone-name <n> --name <w>`: `<WORK>/clones/<n>`에서 `git worktree add <WORK>/clones/<w>`
-    - `plant-host --clone-name <n>`, `unplant-host --clone-name <n>`: E6의 저장소 설정(`core.fsmonitor`, `filter.mark.clean`), 훅(`post-index-change`), 작업 트리 `.gitattributes`를 심고 걷는다. 표식은 `<WORK>/m4-marker/`에 쓴다.
-    - `marker-check --clone-name <n> [--control]`: 표식 파일 수를 찍고 0이 아니면 실패한다. 표식을 지운 뒤 끝낸다. 스테이징한 blob마다 디스크 파일과 같은지도 본다. 드라이버의 git은 `host-git.ts`와 같은 막음을 건다. `--control`은 막음 없이 `git add -- <스테이징한 경로>`를 한 뒤 표식이 생겼는지 본다(양성 대조).
-  - `parseArgs`(`strict: true`)에 `from`, `clone-name`(있음), `control`을 더한다. 템플릿 자리표시자는 늘리지 않는다. `{{clone}}`은 지금처럼 `launch --clone`의 클론이다. `clone-from`으로 만든 클론은 `origin`이 bare라 `hostGit push`·`pull`에 경로가 필요 없다.
+  - `parseArgs`(`strict: true`)에 `from`을 더한다(`clone-name`은 있다).
+  - 자리표시자 `{{m4Seed}}`를 더한다. `launch`마다 같은 값이어야 하므로 `bare`가 처음 만들 때 32바이트 무작위 값을 `<WORK>/m4-seed`에 두고 읽는다. canary는 이 값이 아니라 하네스가 이 값에서 파생한 값이라, 렌더한 큐 파일(`%TEMP%` 아래)에서 검사에 걸리지 않는다.
+  - `{{clone}}`은 지금처럼 `launch --clone`의 클론이다. 클론 A·B 모두 `clone-from`으로 만든다. `origin`이 bare라 `hostGit push`·`pull`에 경로가 필요 없다.
+  - `cleanup`을 넓힌다: 연결된 worktree는 `git worktree remove --force`로 먼저 걷고, `<WORK>/bare/`, `<WORK>/m4-marker/`, `<WORK>/m4-seed`, M4 클론을 모두 지운다. 지금 `cleanup`은 프로필과 클론 하나만 지운다.
+- E6의 심기와 표식 검사는 드라이버 명령이 아니라 큐 단계다. `launch`는 큐 하나를 끝까지 돌리고, 외부 명령을 기다리는 단계가 없어 큐 사이에 끼울 수 없다.
 - Create: `scripts/e2e/m4/queue-*.json`, `scripts/e2e/fixtures/m4/`
   - 예제에는 `src/main.txt`, `dir with space/a#b?.txt`, `%41.txt`, 바이너리 `logo.bin`을 둔다.
   - 기대 해시는 템플릿에 적는다.
-  - 큐의 새 필드 `m4Canaries: string[]`: E4·E7에서 찾을 평문이다. 특수 문자 경로 이름, HEAD에만 있는 줄, 충돌 양쪽에만 있는 줄이다. 하네스는 메모리에만 두고 로그에는 찾은 개수만 남긴다.
+  - 기대 해시를 적는 파일(`src/main.txt` 등)에는 canary를 넣지 않는다. canary는 따로 `notes.txt`에 `writeCanaryLine`으로 쓴다. 해시가 무작위 값에 따라 바뀌지 않게 하려는 것이다.
 - Modify: `scripts/e2e/README.md` "M4 비교·병합 실측"
 
 **Interfaces:**
@@ -1009,13 +1014,19 @@ git commit -m "feat(ext-workspace): M4 Task 7 소스 제어 공급자와 sbuild-
 | `gitOpen {path, side, sha256, timeoutMs}` | `side: head`는 `sbuild.git.open`, `ours`·`theirs`는 `sbuild.git.compareSides`를 `/workspace/<path>` URI로 부른다. 열린 비교 탭의 `sbuild-git` 쪽 문서가 `/<path>`인지, 내용 SHA-256이 `sha256`인지 본다 | `opened`, `uriMatches`, `contentMatches` |
 | `gitAction {action, path, timeoutMs}` | `merge`, `markResolved`, `keepRemaining`, `deleteFile`을 `{ confirmed: true }`로 부른다. 10초짜리 `commandRan`을 쓰지 않고 `timeoutMs`까지 기다린다 | `outcome` |
 | `acceptConflicts {path, which}` | 파일을 열고 `merge-conflict.accept.all-current`·`all-incoming`·`all-both`를 부른 뒤 저장한다. 먼저 `vscode.commands.getCommands(true)`에 그 명령이 있는지 보고, 없으면 그 이유로 실패한다(이 PC에서 명령 이름을 확인하지 못했다) | `markersLeft` |
+| `writeCanaryLine {path, channel}` | 작업 공간 파일 끝에 `channel`(`head`, `ours`, `theirs`)의 파생 canary 한 줄을 붙인다. `channel: name`이면 이름에 파생 canary가 든 빈 파일 `<path>/m4-<canary>.txt`를 만든다 | `written` |
+| `plantHost {}` / `unplantHost {}` | 이 창의 클론에 E6의 저장소 설정(`core.fsmonitor`, `filter.mark.clean`), 훅(`post-index-change`), 작업 트리 `.gitattributes`를 심고 걷는다. 표식은 `<WORK>/m4-marker/`에 쓰는 명령이다 | `planted` |
+| `markerCheck {expect, control?}` | 표식 파일 수를 센 뒤 표식을 지운다. `control: true`면 세기 전에 막음 없이 `git add -- <스테이징한 경로>`를 한다(양성 대조). `expect: 'none'`은 0일 때, `'some'`은 1 이상일 때 통과다. `'none'`이면 스테이징한 blob마다 디스크 파일과 같은지도 본다. 이 단계의 다른 git은 `host-git.ts`와 같은 막음을 건다 | `markers`, `stagedMatches` |
 
-- 새 검사 값: `SCAN_VALUES`에 `m4Canary`를 더한다. 바늘은 큐의 `m4Canaries`이고, `textNeedles`로 UTF-8·UTF-16 꼴을 만든다(`importSource`와 같다).
+- 파생 canary: 큐의 `m4Seed`에서 `sha256(seed + ':' + channel)`의 hex(64자)를 만든다. 하네스 메모리에만 두고 로그에는 찾은 개수만 남긴다. 64자라 `uniqueNeedles`의 16바이트 하한을 넘는다.
+- 새 검사 값
+  - `m4Canary`: `head`·`ours`·`theirs` 파생 값의 내용 바늘(`textNeedles`). 받아들인 곳을 포함해 어디에도 새로 생기면 안 된다.
+  - `m4CanaryName`: `name` 파생 값의 이름 바늘(`NameNeedle`, 기존 `canary`의 `names`와 같다). 받아들인 곳(편집기 기록)에만 있어야 한다.
 
 - 평문 경로는 큐 템플릿과 예제에만 있다. 로그에는 불리언, 개수, 결과 코드만 남긴다(M3-B와 같다).
 
 - [ ] **Step 1: 실패하는 시험** (`dev-queue.test.ts`)
-  - 새 단계 다섯과 `m4Canary`, `m4Canaries`를 받는다.
+  - 새 단계 아홉과 `m4Canary`, `m4CanaryName`, `m4Seed`(64자 hex)를 받는다. `writeCanaryLine`의 `channel`과 `markerCheck`의 `expect`는 정한 값만 받는다.
   - `hostGit`의 허용 밖 하위 명령(`gc`, `-c`, `--exec-path`)을 거부한다.
   - `scripts/e2e/m4/`의 모든 템플릿이 파서를 통과한다.
 - [ ] **Step 2: 실패 확인**
@@ -1024,7 +1035,7 @@ git commit -m "feat(ext-workspace): M4 Task 7 소스 제어 공급자와 sbuild-
 - [ ] **Step 3: 구현**
   - 먼저 잰다: UI 확장 호스트(하네스)가 `vscode.workspace.openTextDocument`로 컨테이너 확장이 만든 `sbuild-git:` 문서의 내용을 읽을 수 있는지. 읽지 못하면 `gitOpen`의 `contentMatches`를 다시 설계하고 PR에 적는다. 이 값은 하네스에서만 메모리로 다룬다.
   - 단계와 드라이버 명령을 만든다.
-  - 큐 템플릿은 Task 9의 E1–E8 창 순서대로 만든다.
+  - 큐 템플릿은 Task 9의 E1–E8 창 순서대로 만든다. 창마다 큐 하나다.
 - [ ] **Step 4: 통과 확인**
   - 실행: `pnpm --filter sbuild-ui test`, `node --test scripts/e2e/m3b.test.mjs`, `pnpm --filter sbuild-ui package:dev`, `pnpm --filter sbuild-ui package`, `node scripts/check-dev-hooks.mjs`
   - 기대: PASS. 기본 번들에 개발 훅이 없다.
@@ -1048,19 +1059,20 @@ git commit -m "feat(e2e): M4 Task 8 비교·병합 실측 하네스"
 
 준비:
 - 서버: `onprem.mjs up`
-- 계정: dev1(클론 A), dev2(클론 B)
+- `m3b.mjs bare --name m4` → `clone-from --name a --from m4`. 클론 B는 E1의 push 뒤에 `clone-from --name b --from m4`로 만든다.
+- 계정: dev1(클론 A), dev2(클론 B, 설계 8장 E3 "다른 계정"). 프로필은 하나를 쓰고 창마다 로그인한다.
 - 편집기: Cursor와 VS Code를 각각 격리 프로필로, 한 번에 하나만 띄운다.
 
 | | 큐와 드라이버 | 통과 기준 |
 |---|---|---|
-| E1 | 클론 A에 예제를 가져와 커밋하고 bare로 push한다. 파일 셋을 고치고, 하나를 새로 만들고, 하나를 지우고, 하나를 추적하지 않게 둔다 | `gitSummary`가 개수대로 나온다. 특수 문자 이름을 포함해 `gitOpen head`의 `uriMatches`가 참이다 |
+| E1 | 클론 A에 예제를 가져오고 `writeCanaryLine`(`head`, `name`)을 한 뒤 커밋하고 push한다. `notes.txt`의 `head` 줄을 지우고, 파일 셋을 고치고, 하나를 새로 만들고, 하나를 지우고, 하나를 추적하지 않게 둔다 | `gitSummary`가 개수대로 나온다. 특수 문자 이름을 포함해 `gitOpen head`의 `uriMatches`가 참이다 |
 | E2 | E1의 고친 파일 | `gitOpen head`의 `contentMatches`가 참이다(HEAD 평문 해시). 파일을 연 뒤 `quickDiffServed`가 1 이상이다 |
-| E3 | 창을 차례로 띄운다(한 번에 하나). ① 클론 B(`clone-from`, dev2): 같은 줄을 바꿔 저장하고 `hostGit commit`·`push` → 닫기. ② 클론 A(dev1): 같은 줄을 다르게 바꿔 커밋하고 `hostGit pull`로 충돌을 낸다. `gitAction merge` → `acceptConflicts both` → `gitAction markResolved` → `hostGit commit --no-edit` → `push` → 닫기. ③ 클론 B: `hostGit pull` 뒤 `fileSha256` | ②에서 차례대로 `conflicts` 1, `written`, `markersLeft` 0, `resolved` 1, 커밋 0이고 `gitMarkResolve` 알림이 떴다. ③의 `fileSha256`이 합친 평문 해시다. 같은 흐름을 `merge.conflictStyle diff3`과 `pull --rebase`로 한 번씩 더 한다 |
-| E4 | E1–E3 뒤 편집기를 닫고(`close-editor`) 같은 프로필로 다시 띄워 `secretScan`(`m4Canary`)을 한다. 대상: 프로필, `%APPDATA%`, `%LOCALAPPDATA%`, `%TEMP%`(측정 시작 뒤 바뀐 파일), `Backups`, 클론의 작업 트리와 `.git`, `docker inspect`. 양성 대조로 실제 파일 하나를 연다 | `plaintext-locations.md`가 받아들인 곳 밖은 0건. 내용 canary는 받아들인 곳에도 새로 생기지 않는다. 양성 대조의 파일 이름은 상태 DB에 있다 |
+| E3 | 창을 차례로 띄운다(한 번에 하나). ① 클론 B(dev2): `src/main.txt`의 같은 줄을 바꾸고 `notes.txt`에 `writeCanaryLine theirs`를 한 뒤 `hostGit commit`·`push` → 닫기. ② 클론 A(dev1): 같은 줄을 다르게 바꾸고 `writeCanaryLine ours`를 한 뒤 커밋하고 `hostGit pull`로 충돌을 낸다. 두 파일에 `gitAction merge` → `acceptConflicts both` → `gitAction markResolved` → `hostGit commit --no-edit` → `push` → 닫기. ③ 클론 B: `hostGit pull` 뒤 `src/main.txt`의 `fileSha256` | ②에서 차례대로 `conflicts` 2, `written`, `markersLeft` 0, `resolved` 1씩, 커밋 0이고 `gitMarkResolved` 알림이 떴다. ③의 `fileSha256`이 합친 평문 해시다. 같은 흐름을 `merge.conflictStyle diff3`과 `pull --rebase`로 한 번씩 더 한다 |
+| E4 | E1–E3 뒤 편집기를 닫고(`close-editor`) 같은 프로필로 다시 띄워 `secretScan`(`m4Canary`, `m4CanaryName`)을 한다. 대상: 프로필, `%APPDATA%`, `%LOCALAPPDATA%`, `%TEMP%`(측정 시작 뒤 바뀐 파일), `Backups`, 클론의 작업 트리와 `.git`, `docker inspect`. 양성 대조: E1에서 이름 canary 파일을 편집기로 연다 | `m4Canary`는 모든 대상에서 0건(받아들인 곳 포함). `m4CanaryName`은 `plaintext-locations.md`가 받아들인 곳 밖에서 0건이고, 양성 대조로 상태 DB에서는 1건 이상이다 |
 | E5 | 커밋 뒤 `onprem.mjs admin rotate` → `sbuild.rekey` → 편집 종료 → 다시 시작(작업 트리에는 새 판만 남는다). 그 뒤 HEAD 쪽을 연다. 다음에 `admin destroy <옛 판>` → 다시 시작 → 연다 | 처음에는 `contentMatches`가 참이다(옛 판을 받아 비교). 파기 뒤에는 "파기된 키 판" 문구의 해시다 |
-| E6 | E3 ②의 충돌을 낸 뒤(그때까지의 git은 사용자의 git이라 막음이 없다) `plant-host`를 한다. `gitSummary`로 상태를 두 번 이상 다시 읽힌 뒤 `marker-check`(심은 것 때문에 생긴 표식을 0부터 센다). 이어서 `gitAction merge` → `acceptConflicts` → `gitAction markResolved` → `marker-check` → `marker-check --control` → `unplant-host` → `hostGit commit`. 컨테이너에서 `/repo/.git` 쓰기를 시도한다 | 두 `marker-check`가 표식 0건이고 스테이징한 바이트가 디스크와 같다. `--control`에서는 표식이 생긴다. `.git` 쓰기는 실패한다(M3-B B11과 같은 검사) |
-| E7 | E1–E3 뒤 `secretScan`(`m4Canary`): 프로필 `logs`, `User/globalStorage` | `sbuild-ui` 로그와 상태에 `m4Canaries`가 0건이다 |
-| E8 | `worktree --clone-name a --name wt`로 worktree를 만들고 `launch --clone <WORK>/clones/wt`로 그곳을 편집한다. E1·E2를 한 뒤 `hostGit commit`을 하고, 다른 브랜치를 `hostGit merge`로 합쳐 충돌을 낸다 | E1·E2가 통과한다. 커밋 뒤 `changes`가 0, 병합 시작 뒤 `conflicts`가 기대값이 된다(작업 트리 파일이 그대로인 경우 포함) |
+| E6 | E3 ②와 같은 창, 같은 큐 안에서 한다. 충돌을 낸 뒤(그때까지의 git은 사용자의 git이라 막음이 없다) `plantHost`를 한다. `.git/config`가 바뀌어 상태가 다시 읽힌 것을 `gitSummary`로 본 뒤 `markerCheck none`을 한다. 이어서 `gitAction merge` → `acceptConflicts` → `gitAction markResolved` → `markerCheck none` → `markerCheck some, control` → `unplantHost` → `hostGit commit`. 컨테이너에서 `/repo/.git` 쓰기를 시도한다 | 두 `markerCheck none`이 표식 0건이고 `stagedMatches`가 참이다. `control`에서는 표식이 생긴다. `.git` 쓰기는 실패한다(M3-B B11과 같은 검사) |
+| E7 | E1–E3 뒤 `secretScan`(`m4Canary`, `m4CanaryName`): 프로필 `logs`, `User/globalStorage` | `sbuild-ui` 로그와 상태에 둘 다 0건이다 |
+| E8 | `m3b.mjs worktree --clone-name a --name wt`로 worktree를 만들고 `launch --clone <WORK>/clones/wt`로 그곳을 편집한다. E1·E2를 한 뒤 `hostGit commit`을 하고, 다른 브랜치를 `hostGit merge`로 합쳐 충돌을 낸다 | E1·E2가 통과한다. 커밋 뒤 `changes`가 0, 병합 시작 뒤 `conflicts`가 기대값이 된다(작업 트리 파일이 그대로인 경우 포함) |
 
 - [ ] **Step 1: E1–E8을 Cursor로 잰다.** 기준을 못 넘으면 고친 PR을 먼저 병합하고 다시 잰다.
 - [ ] **Step 2: 같은 큐를 VS Code로 잰다.** E4의 양성 대조도 한다. 스파이크에서 VS Code는 재지 않았다(7.1).
@@ -1071,7 +1083,7 @@ git commit -m "feat(e2e): M4 Task 8 비교·병합 실측 하네스"
   - `plaintext-locations.md`, README 둘, 설계 `**[M4 구현]**`, AGENTS.md 남은 함정
   - 측정한 날 보고서를 push한다.
 - [ ] **Step 5: 정리**
-  - `m3b.mjs cleanup`, `onprem.mjs down`, `%TEMP%\sbuild-e2e`를 지운다.
+  - `m3b.mjs cleanup`(넓힌 것: worktree, bare, 표식, 씨앗, M4 클론), `onprem.mjs down`, `%TEMP%\sbuild-e2e`를 지운다.
   - 측정 프로젝트의 볼륨만 지운다.
   - 메모리를 회수하고, 돌고 있는 WSL 배포판이 있으면 요청자에게 알린다.
 - [ ] **Step 6: 커밋**
