@@ -375,6 +375,8 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
   - **지우기:** 열린 편집기를 먼저 저장하고(지운 파일의 dirty 편집기가 자동 저장으로 파일을 되살리지 않게), 묻고(단추 "지우기"), 엔진 큐 안에서 작업 공간 파일을 지운다. 작업 공간과 저장소 모두에 파일이 없을 때만 해결됨으로 표시한다.
   - 해결 셋 모두: 저장하지 못하면, 또는 묻는 창이 떠 있는 동안(`{ confirmed: true }`면 저장 직후) 편집기가 다시 dirty가 되면 아무것도 하지 않고 "저장하지 않은 내용이 있습니다"를 알린다. 디스크에 없는 글자를 두고 해결됨으로 표시하거나 지우지 않기 위해서다.
 - rebase 중에는 git의 ours와 theirs가 뒤바뀐다. 그래서 화면의 이름은 언제나 "현재(HEAD)"와 "들어오는 변경"이고, 충돌 표시 뒤의 이름도 `HEAD`와 `incoming`으로 고정이다.
+- 충돌 표시가 든 파일에서는 편집기 내장 merge-conflict 확장의 CodeLens("Accept Current Change", "Accept Incoming Change", "Accept Both Changes", "Compare Changes")로 고르고 저장한다. 그 확장은 컨테이너의 확장 호스트에서 돈다.
+  - **Cursor의 "Resolve with AI":** Cursor는 같은 자리에 "Resolve with AI" CodeLens를 더 붙인다. Cursor의 AI 기능이라, 누르면 충돌 구역의 평문이 Cursor 서버로 갈 수 있다. 1단계 설계 1.1의 AI 활용 허용 결정 범위로 받아들이고 막지 않는다(`docs/operations/plaintext-locations.md`). 실측(`docs/superpowers/reports/2026-12-06-m4-e2e.md`)에서는 Cursor 3.31.15 컨테이너 창의 충돌 파일에 붙는 것만 봤다. 누르지 않았고, 무엇을 보내는지(네트워크 내용)는 재지 않았다. 같은 측정에서 VS Code 1.149.0의 충돌 CodeLens는 위 넷뿐이었다(Copilot에 로그인하지 않은 격리 프로필).
 - 상한:
   - 비교: 평문 5 MiB, 텍스트만(UTF-8로 읽히고 앞 8000바이트에 NUL이 없음). 넘으면 비교하지 않는다고 보인다.
   - 합치기: 쪽마다 1 MiB, 5만 줄. 넘으면 합치지 않고 "양쪽 비교"를 보고 직접 고치라고 알린다.

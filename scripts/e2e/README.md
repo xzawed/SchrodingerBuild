@@ -391,6 +391,11 @@ node scripts/e2e/m3b.mjs cleanup --profile m4c                  # 프로필과 M
 - E6의 심기는 이 PC(git 2.56.0.windows.2)에서 편집기 없이 대조했다: 막은 `status`·`diff --cached`·`add`는 표식 0, 막지 않은 `add`는 내용이 바뀐 파일에서 fsmonitor 2(훅 버전 2, 1), clean 1, `post-index-change` 1, 바뀌지 않은 파일에서 fsmonitor 2, `post-index-change` 1이다. 훅은 클론 자신의 `hooks` 폴더에 심는다. 전역 `core.hooksPath`가 있는 PC에서는 git이 그 폴더를 보지 않으므로, 막지 않은 대조에서도 심은 훅이 돌지 않는다. 그때 대조의 표식은 필터와 fsmonitor에서만 나온다(`byKind`로 본다).
 - 03이 `plantHost`와 `unplantHost` 사이에서 멈추면 심은 것이 클론 A에 남는다. 그 클론으로 `launch`하면 편집기의 로컬 창이 심은 클론을 연다. 설계상 제품은 낯선 항목이 남은 클론을 다시 열지 않는다(B11). 2026-12-06 측정에서 하네스가 45초 기다리기만 한 로컬 창에서 clean 표식 32개가 나왔다(fsmonitor·훅 0). 같은 상태의 컨테이너 창 15초는 0이었다. 제품의 로컬 창 코드는 작업 트리를 해시하는 git을 부르지 않으므로 편집기 자체의 git이다. 그래서 E6의 `markerCheck none`은 심기부터 걷기까지가 한 컨테이너 세션 안일 때만 판정에 쓴다. 멈췄으면 `unplantHost` 한 단계짜리 큐(로컬 창)로 걷고, `--profile` 없는 `cleanup`(M4 것만 지운다) 뒤 `bare`부터 다시 잰다. 03의 앞부분(병합 중인 클론)은 되돌릴 수 없기 때문이다.
 - 알려진 한계: worktree는 클론 A의 `.git/config`(`sbuild.projectId`, `sbuild.cloneId`)를 함께 쓴다. 그래서 E8은 `connect` 없이 시작하고, 컨테이너 이름이 클론 A와 같다(한 번에 한 창만 띄운다).
+- 2026-12-06 측정(`docs/superpowers/reports/2026-12-06-m4-e2e.md`)에서 본 것:
+  - VS Code 1.120.0에서는 `WS.start`가 `nameKey must be 32 bytes`로 실패해 01의 컨테이너 창이 바로 닫혔다. VS Code는 앞선 실측이 통과한 1.144 이상으로 잰다. 이 측정은 1.149.0 압축본을 스크래치 폴더에 풀어 `SBUILD_E2E_CODE`·`SBUILD_E2E_CODE_CLI`로 가리켰다.
+  - 로그인하지 않은 격리 Cursor 프로필은 컨테이너 창에 AI 로그인 안내를 덮어 띄운다. 큐는 그 아래에서 그대로 돈다.
+  - `sbuild-workspace`의 오류 메시지는 `sbuild-ui` 로그에 남지 않는다(오류 이름만). 컨테이너 쪽 확장 호스트 로그(`/root/.vscode-server/data/logs/*/exthost1/remoteexthost.log`)에 메시지와 스택이 있다. 실패하면 세션이 끝나며 컨테이너가 곧 지워지므로, 실패 전부터 `docker exec`로 그 파일을 복사해 둔다.
+  - VS Code 1.149.0의 rebase 회차(07)에서 컨테이너 창 `stopEditing`이 한 번 `NotStopped`로 끝났다. 세션은 정상으로 끝났다. 확장 호스트 전역 상태의 되돌림 알림과 경쟁한 것으로 본다(보고서 편차 1). 다시 나오면 다음 로컬 창에서 편집 기록이 남았는지부터 본다.
 
 ## 정리
 
