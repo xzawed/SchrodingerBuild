@@ -105,7 +105,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 - 진행 중인 작업은 `MERGE_HEAD`, `REBASE_HEAD`(또는 `rebase-merge/`), `CHERRY_PICK_HEAD`가 있는지로 안다. 충돌 표시 형식은 호스트 git 설정 `merge.conflictStyle`을 읽어 함께 넘긴다(6.5).
 - 객체는 `git cat-file --batch`로 읽는다. 받는 것은 마지막 상태에 나온 **blob 객체 ID**뿐이다. `HEAD:경로` 같은 이름, 커밋, 트리는 받지 않는다. 커밋 객체에는 평문 커밋 메시지가 있다. 읽는 것은 암호문이다.
 - 호스트 git 명령은 저장소 설정이 프로그램을 부르는 길을 막고 부른다(예: `-c core.fsmonitor=false`). `git status`, `git cat-file`, `git add`가 따르는 설정 가운데 무엇을 어떻게 막을지는 스파이크 S5에서 정했다(아래, **[설계자 판단]** M3-B 5.12의 위협과 같다). 컨테이너는 D6 때문에 `.git/config`를 바꿀 수 없지만, 클론 안에 심은 하위 저장소 등 다른 길이 있었다(M3-B B11).
-  - **[스파이크 S5]** 막음은 `-c core.fsmonitor=false -c core.hooksPath=<빈 폴더> --attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904`(빈 트리)이고, `git status`에는 `--no-optional-locks`를 더한다. 이 셋으로 fsmonitor, 훅, 작업 트리에 심은 `.gitattributes`(필터, `text`, `working-tree-encoding`)가 모두 막혔다. 보호된 클론의 `.gitattributes`는 이름까지 암호화되므로, 작업 트리의 평문 `.gitattributes`를 무시해도 잃는 것이 없다. 전역 `--attr-source`는 git 2.41부터 있으므로(2.41.0 릴리스 노트), 호스트 git이 그보다 낮으면 M4 기능을 켜지 않는다. 동작은 2.56에서만 쟀다. 사용자가 `.git/info/attributes`나 전역 `core.attributesFile`에 둔 속성은 막지 못하지만, 컨테이너가 쓸 수 없는 곳이라 받아들인다(7.1).
+  - **[스파이크 S5]** 막음은 `-c core.fsmonitor=false -c core.hooksPath=<빈 폴더> --attr-source=<빈 트리>`이고, `git status`에는 `--no-optional-locks`를 더한다. 빈 트리 ID는 고정값으로 두지 않고 그 저장소에서 `git hash-object -t tree --stdin`(빈 입력)으로 구한다. 저장소의 객체 형식에 따라 SHA-1이면 `4b825dc6…`, SHA-256이면 `6ef19b41…`이다. SHA-1 값을 SHA-256 저장소에 주면 `fatal: bad --attr-source`(128)로 `status`와 `add`가 실패한다(Cursor Bugbot #117, git 2.56으로 실측). 이 셋으로 fsmonitor, 훅, 작업 트리에 심은 `.gitattributes`(필터, `text`, `working-tree-encoding`)가 모두 막혔다. 보호된 클론의 `.gitattributes`는 이름까지 암호화되므로, 작업 트리의 평문 `.gitattributes`를 무시해도 잃는 것이 없다. 전역 `--attr-source`는 git 2.41부터 있으므로(2.41.0 릴리스 노트), 호스트 git이 그보다 낮으면 M4 기능을 켜지 않는다. 동작은 2.56에서만 쟀다. 사용자가 `.git/info/attributes`나 전역 `core.attributesFile`에 둔 속성은 막지 못하지만, 컨테이너가 쓸 수 없는 곳이라 받아들인다(7.1).
 - 상태를 다시 읽는 때: 컨테이너 창이 열릴 때, 작업 트리가 바뀔 때(지금 `WS.repoChanged`를 보내는 감시), 그리고 `.git`의 `HEAD`, `index`, `MERGE_HEAD` 등이 바뀔 때. 지금 감시는 `.git` 아래 변화를 일부러 버린다(`repo-events.ts`). 그래서 git 디렉터리는 따로 감시하고, 그 변화는 상태를 다시 읽는 데만 쓴다. 동기화 엔진에는 넘기지 않는다. 짧게 몰아서 한 번 읽는다.
 - 감시할 곳은 `git rev-parse --absolute-git-dir`과 `--git-common-dir`로 찾는다. 클론이 git worktree면 `.git`은 가리키는 파일일 뿐이고, `HEAD`, `index`, `MERGE_HEAD`는 실제 gitdir(보통 클론 밖, `<주 저장소>/.git/worktrees/<이름>`)에, 브랜치 참조는 공통 디렉터리에 있다(Cursor Bugbot).
 - `sbuild-ui`는 상태에서 경로를 암호화된 그대로 다룬다. 로그와 알림에는 개수만 쓴다.
@@ -250,7 +250,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 
 **S5 호스트 git이 부르는 프로그램 → 막음을 정함**
 
-막음은 `-c core.fsmonitor=false -c core.hooksPath=<빈 폴더> --attr-source=<빈 트리>`이고, `status`에는 `--no-optional-locks`를 더한다. 바뀐 파일 하나가 있는 저장소에서 `status`, `cat-file --batch`, `git add`를 차례로 불렀다(git 2.56).
+막음은 `-c core.fsmonitor=false -c core.hooksPath=<빈 폴더> --attr-source=<빈 트리>`이고, `status`에는 `--no-optional-locks`를 더한다. 바뀐 파일 하나가 있는 저장소에서 `status`, `cat-file --batch`, `git add`를 차례로 불렀다(git 2.56, SHA-1 저장소). 빈 트리 ID는 저장소의 객체 형식을 따른다(6.2). SHA-256 저장소에서도 그 저장소의 빈 트리로 `status`와 `add`가 됐다.
 
 | 경로 | 막지 않으면 | 막으면 |
 |---|---|---|
