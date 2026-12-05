@@ -243,8 +243,8 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 | `cherry-pick` | `u UU`. 단계 2가 지금 브랜치, 단계 3이 고른 커밋 | 단계 2 | `CHERRY_PICK_HEAD`, `AUTO_MERGE` |
 
 - 여섯 경우 모두 `*.orig`나 `_BASE_` 같은 임시 파일이 생기지 않았다. `merge.conflictStyle`의 기본값은 비어 있다.
-- git은 내용을 바이너리로 본다. HEAD와 들어오는 쪽을 비교하면 `diff --numstat`는 줄 수 대신 `-`를, `git diff`는 "Binary files differ"를 냈다(다섯 경우). `rebase`는 HEAD가 옮겨 가는 대상이라 그 비교가 비었다.
-- 단계마다의 blob은 `cat-file --batch`로 읽혔다. 내용 충돌에서 암호화된 경로로 `git add`를 하면 충돌이 풀렸다(`u` → `1`).
+- git은 내용을 바이너리로 본다. HEAD와 들어오는 쪽을 비교하면(`git diff HEAD <들어오는 쪽>`) `--numstat`는 줄 수 대신 `-`를, 본문은 `Binary files a/… and b/… differ`를 냈다(다섯 경우). `rebase`는 HEAD가 옮겨 가는 대상이라 그 비교가 비었다. 내용 충돌에서 인자 없는 `git diff`는 "Binary files differ"를 냈다.
+- 단계마다의 blob은 여섯 경우 모두 `git cat-file blob`으로 읽혀 풀렸다. `cat-file --batch`로는 내용 충돌 한 건의 세 단계를 읽었다. 내용 충돌에서 암호화된 경로로 `git add`를 하면 충돌이 풀렸다(`u` → `1`).
 - **`index.lock`이 있으면:** `git status`는 `--no-optional-locks`가 있든 없든 됐고, `git add`는 128(`Unable to create … index.lock`)로 실패했다(6.3 `markResolved`).
 - **git worktree:** `.git`은 파일이다. `rev-parse --absolute-git-dir`은 `<주 저장소>/.git/worktrees/<이름>`이고 `index`도 거기 있으며, `--git-common-dir`은 `<주 저장소>/.git`이다(6.2).
 
