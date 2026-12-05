@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { zeroize } from '@sbuild/crypto';
-import { encodeAddKeysArgs, encodeStartArgs } from '@sbuild/ext-protocol';
+import { MAX_DESTROYED_VERSIONS, encodeAddKeysArgs, encodeStartArgs } from '@sbuild/ext-protocol';
 import { takeAddKeysArgs, takeStartArgs } from '../src/session.js';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
@@ -78,6 +78,7 @@ for (const [editor, marshal] of Object.entries(editors)) {
       keys: [],
       activeVersion: undefined,
       unavailable: [2],
+      destroyed: [],
     });
 
     for (const buf of [taken.nameKey, ...taken.keys.map((k) => k.key), ...added.keys.map((k) => k.key)]) zeroize(buf);
@@ -98,4 +99,39 @@ test('older formats are rejected: keys inside one object, and (in VS Code) keys 
   expect(() => takeStartArgs(inArray)).toThrow('every key argument must be key bytes');
   expect(isZero(inArray[1] as ArrayBuffer)).toBe(true);
   expect(() => takeAddKeysArgs(editors.vscode([{ versions: [2] }, [key]]))).toThrow('every key argument must be key bytes');
+});
+
+for (const [editor, marshal] of Object.entries(editors)) {
+  test(`${editor}: encodeAddKeysArgs carries destroyed versions`, () => {
+    const delivered = marshal(encodeAddKeysArgs({ keys: [], unavailable: [2, 5], destroyed: [5] }));
+    expect(delivered[0]).toEqual({ versions: [], unavailable: [2, 5], destroyed: [5] });
+    expect(takeAddKeysArgs(delivered).destroyed).toEqual([5]);
+    expect(takeAddKeysArgs(marshal(encodeAddKeysArgs({ keys: [] }))).destroyed).toEqual([]);
+  });
+}
+
+test('addKeys rejects destroyed versions that are not unavailable, and zeroes the keys', () => {
+  const tooMany = Array.from({ length: MAX_DESTROYED_VERSIONS + 1 }, (_, i) => i);
+  const metas: object[] = [
+    { versions: [1], unavailable: [2], destroyed: [3] },
+    { versions: [1], destroyed: [3] },
+    { versions: [1], unavailable: [2], destroyed: 'x' },
+    { versions: [1], unavailable: [2], destroyed: [-1] },
+    { versions: [1], unavailable: tooMany, destroyed: tooMany },
+  ];
+  for (const meta of metas) {
+    const delivered = editors.cursor([meta, new Uint8Array(randomBytes(32))]);
+    expect(() => takeAddKeysArgs(delivered)).toThrow('destroyed');
+    expect(isZero(delivered[1] as ArrayBuffer)).toBe(true);
+  }
+});
+
+test('addKeys returns its own copy of destroyed', () => {
+  const meta = { versions: [], unavailable: [2, 3], destroyed: [3] };
+  const taken = takeAddKeysArgs([meta]);
+  meta.destroyed.push(2);
+  expect(taken.destroyed).toEqual([3]);
+  expect(taken.destroyed).not.toBe(meta.destroyed);
+  const max = Array.from({ length: MAX_DESTROYED_VERSIONS }, (_, i) => i);
+  expect(takeAddKeysArgs([{ versions: [], unavailable: max, destroyed: max }]).destroyed).toHaveLength(MAX_DESTROYED_VERSIONS);
 });
