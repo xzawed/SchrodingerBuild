@@ -185,6 +185,53 @@ export function faultyFs(faults: Fault[] = []) {
   return { fs: fs as unknown as SyncFs, calls, held, release: () => release() };
 }
 
+/**
+ * nodeFs that runs one armed hook right after a call: the first call of `method` with a string argument `match`
+ * accepts. For `open`, the hook runs once the returned handle is closed, so a header read completes on the old bytes.
+ */
+export function hookedFs() {
+  let armed: { method: FsMethod; match: (path: string) => boolean; run: () => Promise<void> } | undefined;
+  let fired = false;
+  const take = (method: FsMethod, args: unknown[]) => {
+    const hook = armed;
+    if (hook === undefined || hook.method !== method) return undefined;
+    if (!args.some((a) => typeof a === 'string' && hook.match(a))) return undefined;
+    armed = undefined;
+    fired = true;
+    return hook.run;
+  };
+  const fs = {} as Record<FsMethod, (...args: unknown[]) => Promise<unknown>>;
+  for (const method of FS_METHODS) {
+    fs[method] = async (...args: unknown[]) => {
+      const result = await (nodeFs[method] as (...a: unknown[]) => Promise<unknown>)(...args);
+      const run = take(method, args);
+      if (run === undefined) return result;
+      if (method !== 'open') {
+        await run();
+        return result;
+      }
+      const handle = result as fsp.FileHandle;
+      return {
+        // readHead only reads and closes.
+        read: (buffer: Buffer, offset: number, length: number, position: number) =>
+          handle.read(buffer, offset, length, position),
+        close: async () => {
+          await handle.close();
+          await run();
+        },
+      };
+    };
+  }
+  return {
+    fs: fs as unknown as SyncFs,
+    after(method: FsMethod, match: (path: string) => boolean, run: () => Promise<void>): void {
+      armed = { method, match, run };
+      fired = false;
+    },
+    fired: () => fired,
+  };
+}
+
 export function startEngine(
   pair: Pair,
   keys: KeyRing,

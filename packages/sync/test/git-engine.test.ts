@@ -13,11 +13,13 @@ import {
   cleanupAll,
   decryptAt,
   faultyFs,
+  hookedFs,
   listTree,
   makeKeys,
   putCipher,
   readText,
   startEngine,
+  tmpDir,
   tmpPair,
 } from './helpers.js';
 
@@ -101,6 +103,23 @@ test('readGitObject marks unavailable versions', async () => {
 
   await engine.markUnavailable(7);
 
+  expect(engine.readGitObject(data, 'a.txt')).toEqual({ kind: 'unavailable', version: 7 });
+  expect(engine.pendingVersions()).toEqual([]);
+});
+
+test('readGitObject reports an unavailable version even with its key in the ring', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine } = startEngine(pair, keys);
+  const key7 = randomBytes(32);
+  const data = encryptAs('a.txt', 'seven\n', { version: 7, key: key7 });
+  await engine.addKey(7, Buffer.from(key7));
+  expect(engine.readGitObject(data, 'a.txt')).toEqual({ kind: 'ok', plaintext: Buffer.from('seven\n'), version: 7 });
+
+  await engine.markUnavailable(7);
+
+  // markUnavailable keeps the key; the unavailable check comes before the key ring.
+  expect(keys.get(7)).toEqual(key7);
   expect(engine.readGitObject(data, 'a.txt')).toEqual({ kind: 'unavailable', version: 7 });
   expect(engine.pendingVersions()).toEqual([]);
 });
@@ -320,7 +339,108 @@ test('writeMergeResult throws on an I/O failure and leaves the repo as it was', 
   expect(await fsp.readFile(repoAbs)).toEqual(baseCipher);
   expect((await listTree(pair.repo)).some((p) => basename(p).startsWith('.sbtmp-'))).toBe(false);
   expect(engine.stopped()).toBe(false);
+  // Written first, the merge text stays in the workspace as an ordinary edit.
+  expect(await fsp.readFile(join(pair.ws, 'a.txt'))).toEqual(MERGED);
 });
+
+test('writeMergeResult refuses without writing when the repo changes after the clean check', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, repoRel, repoAbs, wsAbs, engine } = await synced({ fs: hooks.fs });
+  const baseCipher = await fsp.readFile(repoAbs);
+  // The clean check reads the workspace file; git writes the repo file right after.
+  hooks.after('readFile', (p) => p === wsAbs, () => putCipher(pair.repo, keys, 'a.txt', 'theirs\n').then(() => {}));
+
+  expect(await engine.writeMergeResult({ plainRel: 'a.txt', repoRel, baseCipher, text: MERGED })).toBe('stale');
+
+  expect(hooks.fired()).toBe(true);
+  expect(await readText(wsAbs)).toBe('base\n');
+  expect(await conflictCopies(pair.ws)).toEqual([]);
+  // The engine then catches up with git's write as usual, without a conflict copy.
+  await engine.fullRescan();
+  expect(await readText(wsAbs)).toBe('theirs\n');
+  expect(await conflictCopies(pair.ws)).toEqual([]);
+  expect(engine.stats().conflicts).toBe(0);
+});
+
+test('writeMergeResult refuses when the workspace is saved during the catch-up', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, repoRel, repoAbs, wsAbs, engine } = await synced({ fs: hooks.fs });
+  await putCipher(pair.repo, keys, 'a.txt', 'theirs\n');
+  const baseCipher = await fsp.readFile(repoAbs);
+  // The catch-up's first look at the repo file (its header); the user saves right after.
+  hooks.after('open', (p) => p === repoAbs, () => fsp.writeFile(wsAbs, 'mine\n'));
+
+  expect(await engine.writeMergeResult({ plainRel: 'a.txt', repoRel, baseCipher, text: MERGED })).toBe('edited');
+
+  expect(hooks.fired()).toBe(true);
+  expect((await fsp.readFile(wsAbs)).equals(MERGED)).toBe(false);
+  expect(await fsp.readFile(repoAbs)).toEqual(baseCipher);
+  // The save itself survives in the engine's usual conflict copy.
+  const copies = await conflictCopies(pair.ws);
+  expect(copies).toHaveLength(1);
+  expect(await readText(join(pair.ws, copies[0]))).toBe('mine\n');
+  await engine.idle();
+});
+
+test.skipIf(process.platform === 'win32')(
+  'writeMergeResult never writes through a workspace folder swapped for a symlink',
+  async () => {
+    const hooks = hookedFs();
+    const pair = await tmpPair();
+    const keys = makeKeys();
+    const repoRel = await putCipher(pair.repo, keys, 'd/a.txt', 'base\n');
+    const { engine } = startEngine(pair, keys, { fs: hooks.fs });
+    await engine.initialLoad();
+    const outside = await tmpDir();
+    await fsp.writeFile(join(outside, 'a.txt'), 'base\n');
+    const wsAbs = join(pair.ws, 'd', 'a.txt');
+    const baseCipher = await fsp.readFile(join(pair.repo, repoRel));
+    hooks.after('readFile', (p) => p === wsAbs, async () => {
+      await fsp.rm(join(pair.ws, 'd'), { recursive: true });
+      await fsp.symlink(outside, join(pair.ws, 'd'));
+    });
+
+    expect(await engine.writeMergeResult({ plainRel: 'd/a.txt', repoRel, baseCipher, text: MERGED })).toBe(
+      'unsupported',
+    );
+
+    expect(hooks.fired()).toBe(true);
+    expect(await fsp.readdir(outside)).toEqual(['a.txt']);
+    expect(await readText(join(outside, 'a.txt'))).toBe('base\n');
+    expect(await fsp.readFile(join(pair.repo, repoRel))).toEqual(baseCipher);
+  },
+);
+
+test.skipIf(process.platform === 'win32')(
+  'writeMergeResult never writes through a repo folder swapped for a symlink',
+  async () => {
+    const hooks = hookedFs();
+    const pair = await tmpPair();
+    const keys = makeKeys();
+    const repoRel = await putCipher(pair.repo, keys, 'd/a.txt', 'base\n');
+    const [repoDir, repoName] = repoRel.split('/');
+    const { engine } = startEngine(pair, keys, { fs: hooks.fs });
+    await engine.initialLoad();
+    const outside = await tmpDir();
+    const baseCipher = await fsp.readFile(join(pair.repo, repoRel));
+    await fsp.writeFile(join(outside, repoName), baseCipher);
+    const wsAbs = join(pair.ws, 'd', 'a.txt');
+    // After the workspace write lands, the repo folder becomes a link to a copy holding the same ciphertext.
+    hooks.after('rename', (p) => p === wsAbs, async () => {
+      await fsp.rm(join(pair.repo, repoDir), { recursive: true });
+      await fsp.symlink(outside, join(pair.repo, repoDir));
+    });
+
+    expect(await engine.writeMergeResult({ plainRel: 'd/a.txt', repoRel, baseCipher, text: MERGED })).toBe(
+      'unsupported',
+    );
+
+    expect(hooks.fired()).toBe(true);
+    expect(await fsp.readdir(outside)).toEqual([repoName]);
+    expect(await fsp.readFile(join(outside, repoName))).toEqual(baseCipher);
+    expect(await fsp.readFile(wsAbs)).toEqual(MERGED);
+  },
+);
 
 // ---- settlePath ----------------------------------------------------------------------------
 
@@ -367,6 +487,62 @@ test('settlePath refuses before it deletes', async () => {
   expect(await readText(wsAbs)).toBe('base\n');
   expect(await fsp.readFile(repoAbs)).toEqual(repoBytes);
 });
+
+test('settlePath refuses before it deletes when the repo changes after its check', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, repoRel, repoAbs, wsAbs, engine } = await synced({ fs: hooks.fs });
+  // The check reads the repo file's header; git writes the file right after.
+  hooks.after('open', (p) => p === repoAbs, () => putCipher(pair.repo, keys, 'a.txt', 'theirs\n').then(() => {}));
+
+  expect(await engine.settlePath({ plainRel: 'a.txt', repoRel, deleteWorkspace: true })).toBe('unsettled');
+
+  expect(hooks.fired()).toBe(true);
+  expect(await readText(wsAbs)).toBe('base\n');
+  expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('theirs\n');
+  expect(await conflictCopies(pair.ws)).toEqual([]);
+  await engine.idle();
+  expect(await conflictCopies(pair.ws)).toEqual([]);
+});
+
+test('settlePath refuses before forward when the repo changes after its check', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, repoRel, repoAbs, wsAbs, engine } = await synced({ fs: hooks.fs });
+  await fsp.writeFile(wsAbs, 'resolved\n');
+  hooks.after('open', (p) => p === repoAbs, () => putCipher(pair.repo, keys, 'a.txt', 'theirs\n').then(() => {}));
+
+  expect(await engine.settlePath({ plainRel: 'a.txt', repoRel })).toBe('unsettled');
+
+  expect(hooks.fired()).toBe(true);
+  expect(await readText(wsAbs)).toBe('resolved\n');
+  expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('theirs\n');
+  expect(await conflictCopies(pair.ws)).toEqual([]);
+  expect(engine.stats().conflicts).toBe(0);
+});
+
+test.skipIf(process.platform === 'win32')(
+  'settlePath never deletes through a workspace folder swapped for a symlink',
+  async () => {
+    const hooks = hookedFs();
+    const pair = await tmpPair();
+    const keys = makeKeys();
+    const repoRel = await putCipher(pair.repo, keys, 'd/a.txt', 'base\n');
+    const repoAbs = join(pair.repo, repoRel);
+    const { engine } = startEngine(pair, keys, { fs: hooks.fs });
+    await engine.initialLoad();
+    const outside = await tmpDir();
+    await fsp.writeFile(join(outside, 'a.txt'), 'base\n');
+    hooks.after('open', (p) => p === repoAbs, async () => {
+      await fsp.rm(join(pair.ws, 'd'), { recursive: true });
+      await fsp.symlink(outside, join(pair.ws, 'd'));
+    });
+
+    expect(await engine.settlePath({ plainRel: 'd/a.txt', repoRel, deleteWorkspace: true })).toBe('unsettled');
+
+    expect(hooks.fired()).toBe(true);
+    expect(await readText(join(outside, 'a.txt'))).toBe('base\n');
+    expect((await decryptAt(pair.repo, keys, 'd/a.txt')).text).toBe('base\n');
+  },
+);
 
 test('settlePath refuses a folder', async () => {
   const { pair, keys, repoRel, repoAbs, wsAbs, engine } = await synced();
@@ -440,13 +616,13 @@ test('the write methods throw once the engine has stopped', async () => {
 test('pendingVersions keeps file items and wanted versions sorted', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();
-  await putCipher(pair.repo, keys, 'x.txt', 'nine\n', { version: 9, key: randomBytes(32) });
   const { engine } = startEngine(pair, keys);
-  await engine.initialLoad();
-  expect(engine.pendingVersions()).toEqual([9]);
-
+  // Wanted 7 first, then file items waiting for 9 and 3: neither insertion order is sorted.
   const data = encryptAs('y.txt', 'seven\n', { version: 7, key: randomBytes(32) });
   expect(engine.readGitObject(data, 'y.txt')).toEqual({ kind: 'missing-key', version: 7 });
+  await putCipher(pair.repo, keys, 'x.txt', 'nine\n', { version: 9, key: randomBytes(32) });
+  await putCipher(pair.repo, keys, 'z.txt', 'three\n', { version: 3, key: randomBytes(32) });
+  await engine.initialLoad();
 
-  expect(engine.pendingVersions()).toEqual([7, 9]);
+  expect(engine.pendingVersions()).toEqual([3, 7, 9]);
 });

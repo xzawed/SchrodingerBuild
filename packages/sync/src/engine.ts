@@ -1362,6 +1362,15 @@ export class SyncEngine {
     return data;
   }
 
+  /** What the repo holds at `repoRel`, to compare two moments: nothing, a ciphertext by its nonce, or anything else. */
+  private async repoMark(repoRel: string): Promise<string> {
+    const st = await this.lstat(this.repoAbs(repoRel));
+    this.check();
+    if (st === undefined) return 'absent';
+    if (!st.isFile()) return 'other';
+    return `nonce:${(await this.nonceOf(repoRel)) ?? 'unreadable'}`;
+  }
+
   private async mergeWrite(
     plainRel: string,
     repoRel: string,
@@ -1381,20 +1390,30 @@ export class SyncEngine {
     if (wsData === undefined || sha256hex(wsData) !== entry.plainHash) return 'edited';
     if (entry.cipherNonce !== baseNonce) {
       // Git wrote the repo file and the workspace is clean: catch up, then the records must match the stage.
+      // reverse keeps the records exact, so a later failed repo write leaves the text as an ordinary edit.
+      const conflicts = this.counters.conflicts;
       await this.reverse(repoRel);
+      // A save that landed during the catch-up became a conflict copy; the path no longer holds what was checked.
+      if (this.counters.conflicts !== conflicts) return 'edited';
       entry = this.state.get(plainRel);
       if (entry === undefined || entry.repoRel !== repoRel || entry.cipherNonce !== baseNonce) return 'stale';
       const caughtUp = await this.regularFile(wsAbs);
       if (caughtUp === undefined || sha256hex(caughtUp) !== entry.plainHash) return 'stale';
     }
+    // Checked again right before each write: git may have written the repo file, or a folder on the way may
+    // have become a symlink, since the checks above.
+    if ((await this.nonceOf(repoRel)) !== baseNonce) return 'stale';
+    if (!(await this.insideWorkspace(plainRel))) return 'unsupported';
     // The workspace first: should the repo write fail, the text stays there as an ordinary edit.
     await atomicWrite(this.fs, wsAbs, text);
     this.check();
     this.counters.workspaceWrites++;
     this.noteChange(plainRel);
-    // Host git writes /repo outside the queue; a window of milliseconds between this read and the rename remains.
-    // When the repo moved on, the next forward handles the workspace text like any edit.
+    // Host git writes /repo outside the queue; a window of milliseconds between these checks and the rename
+    // remains. Should the repo move on here, the workspace text and the repo both changed since the last sync,
+    // and the next forward keeps the text as the engine's usual conflict copy.
     if ((await this.nonceOf(repoRel)) !== baseNonce) return 'stale';
+    if (!(await this.insideRepo(repoRel))) return 'unsupported';
     await this.writeRepo(plainRel, repoRel, text, sha256hex(text));
     return 'written';
   }
@@ -1409,6 +1428,7 @@ export class SyncEngine {
     this.check();
     // A folder would be walked by forward or moved aside as a conflict copy; a link is not synced.
     if ((wsSt !== undefined && !wsSt.isFile()) || (repoSt !== undefined && !repoSt.isFile())) return 'unsettled';
+    let checked = 'absent';
     if (repoSt !== undefined) {
       // Checked before the delete. A repo file the engine has not caught up with is left to the queue.
       const entry = this.state.get(plainRel);
@@ -1416,8 +1436,13 @@ export class SyncEngine {
       if (entry === undefined || entry.repoRel !== repoRel || nonce === undefined || entry.cipherNonce !== nonce) {
         return 'unsettled';
       }
+      checked = `nonce:${nonce}`;
     }
     if (deleteWorkspace && wsSt !== undefined) {
+      // Checked again right before the delete: git may have written the repo file, or a workspace folder on
+      // the way may have become a symlink, since the checks above.
+      if ((await this.repoMark(repoRel)) !== checked) return 'unsettled';
+      if (!(await this.insideWorkspace(plainRel))) return 'unsettled';
       // In this job: deleted outside the queue, a reverse pass in between would write the repo file back.
       await this.fs.unlink(wsAbs);
       this.check();
@@ -1425,6 +1450,10 @@ export class SyncEngine {
       this.noteChange(plainRel);
     }
     const wsBefore = await this.regularFile(wsAbs);
+    // Narrows the window only: git may still write in the milliseconds between this read and forward's. Then
+    // forward keeps both sides as usual (a conflict copy, or the repo text back after a delete) and this ends
+    // `unsettled`, so the caller never stages the path.
+    if ((await this.repoMark(repoRel)) !== checked) return 'unsettled';
     // The repo side matches the records, so this writes the workspace file, deletes the repo one, or does nothing.
     await this.forward(plainRel);
     const wsAfter = await this.regularFile(wsAbs);
