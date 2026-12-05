@@ -27,7 +27,7 @@
   <a href="#documentation">Documentation</a>
 </p>
 
-SchrodingerBuild encrypts every file in a repository, whatever the language, and encrypts the file and folder names too. The repository, its history and every clone hold ciphertext. Developers edit the code decrypted inside a disposable dev container, and builds decrypt it inside short-lived containers. Without a key from your own key server, a copy of the repository is unreadable.
+SchrodingerBuild encrypts every file in a repository, whatever the language, and encrypts the file and folder names too. In the repository, its history and every clone, file contents and names are ciphertext; Git's own metadata, such as commit messages, stays readable. Developers edit the code decrypted inside a disposable dev container, and builds decrypt it inside short-lived containers. Without a key from your own key server, the files in a copy of the repository are unreadable.
 
 > [!NOTE]
 > **Pre-release.** Working today: the cryptography library, the self-hosted key server, the editor extension for Cursor and VS Code (edit, run, test and debug inside a container), and the `sbuild` command (sealed builds and protected runs). You build the extension and the command from this repository; publishing a GitHub release uploads the VSIX. Readable Git diff and merge is in design. See the [roadmap](#roadmap).
@@ -40,7 +40,7 @@ Source code leaks in ordinary ways. SchrodingerBuild makes the leaked copy usele
 |---|---|---|
 | A repository is copied or pushed to the wrong remote | The full source | Ciphertext with encrypted file names |
 | A backup or a file share is exposed | The full source | Ciphertext |
-| A laptop is lost or stolen | A working clone | Ciphertext. Decrypting needs your key server and a signed-in edit session (password + one-time code), which an admin can revoke |
+| A laptop is lost or stolen | A working clone | Ciphertext. Decrypting needs your key server and an edit session that has not expired (24 hours by default) or been revoked by an admin; a new session needs the password and a one-time code |
 | A member leaves the team | A working clone, kept forever | Access is revoked; new saves use a new data-key version the former member never received |
 
 ## Same repository, two views
@@ -59,16 +59,16 @@ Git, remotes and backups only ever see the left side. The right side exists whil
   <img src="docs/assets/readme/architecture-en.svg" width="100%" alt="Architecture. Top: the self-hosted key server with PostgreSQL holding wrapped keys, and the Git remote holding ciphertext. Developer PC: sbuild-ui and the sbuild CLI get keys from the key server; the host clone holds ciphertext and syncs with the Git remote. Docker: the dev container runs sbuild-workspace with keys in memory and plaintext in tmpfs, connected to the clone by a ciphertext /repo bind mount; the build and run containers use a no-network helper and a tmpfs volume, reading the clone read-only.">
 </p>
 
-- **The host clone only ever receives ciphertext.** The container sees the clone only through ciphertext bind mounts, and the clone's `.git` is read-only inside it. Edits are encrypted and written back atomically.
-- **Keys travel in memory.** The host extension passes keys to the container as command arguments. They never appear in container arguments, environment variables, labels or files, and they are zeroed when the session ends.
+- **The sync engine writes only ciphertext into the host clone.** Edits are encrypted and written back atomically. The clone reaches the container as a bind mount whose `.git` is read-only. If code in the container writes anything else into the clone, the end-of-session check catches it and the clone is not reopened.
+- **Keys travel in memory.** The host extension hands keys to the container as VS Code command arguments, never as Docker run arguments, environment variables, labels or files, and the container zeroes them when the session ends.
 - **The server holds keys, not code.** It hands keys only to authenticated members, records security-relevant actions in an audit log, and never returns the master key.
 
 | Component | Runs on | Holds |
 |---|---|---|
-| `sbuild-ui` | Host, inside the editor | The edit-session token in the OS secret store, and keys only while passing them on. Its logs, notifications and saved state carry counts, never plaintext names or contents |
+| `sbuild-ui` | Host, inside the editor | The edit-session token in the OS secret store. Keys in memory while it decrypts `schrodinger.yml` (to pick the dev image) and passes them to the container. Its logs, notifications and saved state carry counts, never plaintext names or contents |
 | `sbuild-workspace` | Dev container | The data key and name key in memory; plaintext only in tmpfs |
 | Key server | Your server | Keys wrapped in PostgreSQL. The root key comes from an environment variable or a Docker secret |
-| `sbuild` CLI | Host | Keys until it hands them to the helper. Decrypts only `schrodinger.yml` and the target's Dockerfiles, in memory. Leaves sealed `.sbx` files on disk |
+| `sbuild` CLI | Host | Keys until it hands them to the helper. Decrypts only `schrodinger.yml` and the target's Dockerfiles, in memory. Writes the sealed `.sbx`; Docker keeps the environment images (with the Dockerfile text) and any cache volumes of downloaded dependencies |
 | Helper and guard | Build and run containers | The helper unpacks and seals with no network. The guard stops the job when the CLI goes away |
 
 ### Editing a protected repository
@@ -83,26 +83,29 @@ sequenceDiagram
   participant Clone as Host clone
 
   Dev->>UI: Start editing in the local window
-  UI->>Srv: Log in with password and OTP
-  Srv-->>UI: Edit-session token, valid 24 h
+  UI->>Srv: Log in with password and OTP, unless a session token is still valid
+  Srv-->>UI: Edit-session token (24 h by default), data key, name key
+  UI->>UI: Decrypt schrodinger.yml in memory to pick the dev image
   UI->>WS: Start the dev container and switch the window
-  UI->>Srv: Fetch keys with the session token
+  UI->>Srv: The container window fetches the keys again
   Srv-->>UI: Active data key and name key
   UI->>WS: WS.start with the keys
   WS->>Clone: Read ciphertext from /repo
   WS->>WS: Decrypt into /workspace (tmpfs)
-  loop While you edit
+  par While you edit
     Dev->>WS: Edit and save
     WS->>Clone: Encrypt and write atomically
-    UI->>Srv: Heartbeat every 30 s
+  and Every 30 seconds
+    UI->>Srv: Heartbeat
     UI->>WS: Ping
   end
   Dev->>UI: End editing
-  UI->>WS: Save, keep drafts, WS.stop zeroes the keys
-  UI->>UI: Remove the container, check the clone, reopen it
+  UI->>WS: Save, write drafts, WS.stop zeroes the keys
+  UI->>UI: Remove the container and check the clone
+  UI->>UI: Reopen the clone only if the check is clean
 ```
 
-The login token is used only to issue the edit session and is then discarded. A session also ends on expiry, revocation, a lost connection to the server, or a vanished container. Unsaved editors survive as encrypted drafts and come back at the next start. If the editor itself crashes, a watchdog inside the container stops it. The exact rules and timings are in [docs/extension.md](docs/extension.md#세션이-끝나는-경우와-안내-문구).
+The login token is used only to issue the edit session and is then discarded. A session also ends on expiry, revocation, a lost connection to the server, or a vanished container. Unsaved editors are kept as encrypted drafts and come back at the next start, except when the container vanished or sync stopped. If the editor crashes, the watchdog inside the container ends the container about 290 seconds later. The exact rules and timings are in [docs/extension.md](docs/extension.md#세션이-끝나는-경우와-안내-문구).
 
 Commit and push from the local window or a host terminal as usual. Git sees ciphertext only.
 
@@ -131,7 +134,7 @@ sequenceDiagram
   Srv-->>CLI: Artifact keys only
   CLI->>H: Artifact key on stdin
   H->>H: Unseal into a tmpfs volume
-  CLI->>A: Start the app, ports on 127.0.0.1 only
+  CLI->>A: Start the app, ports on 127.0.0.1 unless -p says otherwise
   CLI->>CLI: When the app stops, delete the volume and log out
 ```
 
@@ -158,19 +161,19 @@ flowchart TD
   DEK -.->|derives| AK
   DEK -->|encrypts| F
   NK -->|encrypts| N
-  AK -->|seals| S
+  AK -->|"derives a seal key per file"| S
 ```
 
 | Event | What happens | Files rewritten? |
 |---|---|---|
 | Master key rotation (default every 7 days) | The server re-wraps every data key and name key | No |
-| Member removed or account deactivated | A new data-key version becomes active; the project is marked "re-encryption needed" | New saves use the new version at once. `Re-encrypt repository` rewrites the checkout |
-| Admin destroys an old data-key version | History encrypted with that version becomes permanently unreadable | No |
-| Root key replaced | The admin re-wraps master keys with the new root key | No |
+| Member removed or account deactivated | A new data-key version becomes active; the project is marked "re-encryption needed" | New saves use the new version at once. `SchrodingerBuild: 저장소 재암호화` (re-encrypt repository) rewrites the checkout |
+| Admin destroys an old data-key version | Every file encrypted with that version becomes permanently unreadable: in history, on other branches, and in any checkout not yet re-encrypted | No |
+| Root key replaced | The admin re-wraps master keys and reseals OTP secrets with the new root key | No |
 
 | Who asks | What the server returns |
 |---|---|
-| Editor (edit session) | Active data key, name key, and older data-key versions on request |
+| Editor (edit session) | Active data key, name key, and older versions that are not destroyed, on request |
 | `sbuild build` (build token) | Data-key versions and the name key |
 | `sbuild run` (run token) | Artifact keys only |
 
@@ -191,7 +194,7 @@ Each file name is encrypted segment by segment with the project name key (AES-25
 | Each file's size (plaintext + 53 bytes) | What is inside a sealed `.sbx` (file names, count, language) |
 | The clear header: format, project ID, data-key version, nonce | |
 | Git metadata: commit messages, authors, branch names | |
-| In a clone's `.git/config`: the server URL and project ID | |
+| In a clone's `.git/config`: the server URL, project ID, clone ID and dev image name | |
 
 ## Threat model
 
@@ -355,23 +358,23 @@ flowchart TB
 
 ```
 packages/
-  crypto/          @sbuild/crypto        encryption library: file format, key wrapping, paths, names, sealed bundles
-  server/          @sbuild/server        authentication and key server (Fastify, PostgreSQL)
-  sync/            @sbuild/sync          sync engine: ciphertext repository ↔ plaintext workspace
-  edit-client/     @sbuild/edit-client   edit-session HTTP client and session monitor
-  ext-protocol/    @sbuild/ext-protocol  commands shared by the two extensions
-  ext-ui/          sbuild-ui             host extension: login, container, window
-  ext-workspace/   sbuild-workspace      container extension: sync; packaged inside sbuild-ui
-  cli/             @sbuild/cli           sbuild command: sealed build and run; guard/ is the Go guard
-images/                                    dev container images (Go, Python, Rust) and the watchdog
-examples/                                  one project with Rust, Go and Python build targets
-docker/                                    server container image
-docs/                                      guides, designs, plans, measurement reports, operator guides
-scripts/                                   CI checks, the Linux test runner and the e2e harness
-docker-compose.yml                         self-hosted deployment (PostgreSQL + server)
-docker-compose.dev.yml                     PostgreSQL for development and tests
-.env.example                               every server setting, with defaults and notes
-spikes/                                    discarded prototypes; not part of the workspace or the tests
+  crypto/         @sbuild/crypto         file format, key wrapping, name encryption, sealing
+  server/         @sbuild/server         authentication and key server (Fastify, PostgreSQL)
+  sync/           @sbuild/sync           sync: ciphertext repository ↔ plaintext workspace
+  edit-client/    @sbuild/edit-client    edit-session HTTP client and session monitor
+  ext-protocol/   @sbuild/ext-protocol   commands shared by the two extensions
+  ext-ui/         sbuild-ui              host extension: login, container, window
+  ext-workspace/  sbuild-workspace       container extension: sync; packaged inside sbuild-ui
+  cli/            @sbuild/cli            sbuild: sealed build and run; guard/ holds the Go guard
+images/                                  dev images (Go, Python, Rust) and the watchdog
+examples/                                one project with Rust, Go and Python build targets
+docker/                                  server container image
+docs/                                    guides, designs, plans, e2e reports, operator guides
+scripts/                                 CI checks, the Linux test runner and the e2e harness
+docker-compose.yml                       self-hosted deployment (PostgreSQL + server)
+docker-compose.dev.yml                   PostgreSQL for development and tests
+.env.example                             every server setting, with defaults and notes
+spikes/                                  discarded prototypes, not built or tested
 ```
 
 ## Documentation

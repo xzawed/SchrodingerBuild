@@ -17,7 +17,7 @@
 
 <text x="64" y="112" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="62" font-weight="700" fill="#e6edf3" letter-spacing="-0.5">Schrodinger<tspan fill="#4ade80">Build</tspan></text>
 <text x="66" y="160" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="21" fill="#9aa8c0">Source code stays encrypted in Git, in backups and in every clone —</text>
-<text x="66" y="191" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="21" fill="#9aa8c0">it is decrypted only inside the container where you edit and build.</text>
+<text x="66" y="191" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="21" fill="#9aa8c0">you edit and build it decrypted inside disposable containers.</text>
 <g><rect x="64" y="222" width="201" height="34" rx="17" fill="#f2b34a" fill-opacity="0.12" stroke="#f2b34a" stroke-opacity="0.55"/>
   <text x="164" y="244" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#f2b34a">AES-256-GCM per file</text></g>
 <g><rect x="276.99999999999994" y="222" width="193" height="34" rx="17" fill="#f2b34a" fill-opacity="0.12" stroke="#f2b34a" stroke-opacity="0.55"/>

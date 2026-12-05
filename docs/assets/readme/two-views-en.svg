@@ -18,7 +18,7 @@
 <rect x="28" y="28" width="540" height="588" rx="16" fill="#0f1729" stroke="#f2b34a" stroke-opacity="0.55" stroke-width="1.5"/>
 <circle cx="58" cy="62" r="7" fill="#f2b34a"/>
 <text x="74" y="69" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="700" fill="#f2b34a">Host clone</text>
-<text x="52" y="98" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9aa8c0">What Git, the remote, backups and a lost laptop hold</text>
+<text x="52" y="98" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9aa8c0">What the clone, Git remotes and backups hold</text>
 <line x1="52" y1="114" x2="544" y2="114" stroke="#27324f"/>
 <text x="52" y="148" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#e6edf3" xml:space="preserve">my-service/</text>
 <text x="52" y="171" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#5d6b88" xml:space="preserve">├─ .git/</text>
@@ -60,7 +60,7 @@
 <text x="736" y="514" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="13.5" xml:space="preserve"><tspan fill="#b69cff"></tspan><tspan fill="#e6edf3">    http.ListenAndServe(</tspan><tspan fill="#f2b34a">&quot;:8080&quot;, nil)</tspan></text>
 <text x="736" y="535" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="13.5" xml:space="preserve"><tspan fill="#b69cff"></tspan><tspan fill="#e6edf3">}</tspan><tspan fill="#f2b34a"></tspan></text>
 <text x="736" y="576" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" fill="#4ade80">Saves go back to the clone as ciphertext.</text>
-<text x="736" y="598" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" fill="#4ade80">SchrodingerBuild writes no plaintext to the host disk.</text>
+<text x="736" y="598" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" fill="#4ade80">The container and its plaintext go away with the session.</text>
 
 <path d="M 578 252 H 702" stroke="#4ade80" stroke-width="2.5" marker-end="url(#arrowG)"/>
 <text x="640" y="240" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#4ade80">decrypt</text>

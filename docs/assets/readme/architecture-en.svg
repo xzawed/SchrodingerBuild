@@ -25,12 +25,12 @@
 <path d="M 590 51 A 105 9 0 0 1 800 51 V 125 A 105 9 0 0 1 590 125 Z" fill="#0f1729" stroke="#6cb6ff" stroke-width="1.6"/>
 <ellipse cx="695" cy="51" rx="105" ry="9" fill="#0f1729" stroke="#6cb6ff" stroke-width="1.6"/>
 <text x="695" y="92" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#e6edf3">PostgreSQL</text>
-<text x="695" y="112" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">wrapped keys only</text>
+<text x="695" y="112" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">accounts, audit log, wrapped keys</text>
 <!-- git remote -->
 <path d="M 900 49 A 170 9 0 0 1 1240 49 V 127 A 170 9 0 0 1 900 127 Z" fill="#17140c" stroke="#f2b34a" stroke-width="1.6"/>
 <ellipse cx="1070" cy="49" rx="170" ry="9" fill="#17140c" stroke="#f2b34a" stroke-width="1.6"/>
 <text x="1070" y="92" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#e6edf3">Git remote</text>
-<text x="1070" y="112" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">ciphertext only</text>
+<text x="1070" y="112" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">encrypted files, plain Git metadata</text>
 
 <!-- developer PC -->
 <rect x="24" y="196" width="1232" height="570" rx="18" fill="none" stroke="#5d6b88" stroke-width="1.5" stroke-dasharray="7 6"/>
@@ -59,7 +59,7 @@
 <rect x="88" y="570" width="328" height="66" rx="12" fill="#0c1a14" stroke="#4ade80" stroke-width="1.6"/>
 <text x="252" y="600" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="16" font-weight="700" fill="#e6edf3">/workspace</text>
 <text x="252" y="620" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">plaintext in tmpfs</text>
-<text x="252" y="674" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#f2b34a">/repo: ciphertext · .git read-only</text>
+<text x="252" y="674" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#f2b34a">/repo: sync writes ciphertext · .git read-only</text>
 <rect x="480" y="428" width="380" height="268" rx="14" fill="#0c1424" stroke="#23794a" stroke-width="1.6"/>
 <text x="498" y="452" text-anchor="start" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" font-weight="700" fill="#4ade80">Build and run containers</text>
 <rect x="504" y="466" width="332" height="66" rx="12" fill="#0f1729" stroke="#b69cff" stroke-width="1.6"/>
@@ -97,7 +97,7 @@
 <rect x="940" y="532" width="236" height="150" rx="12" fill="#0f1729" stroke="#27324f"/>
 <text x="960" y="558" text-anchor="start" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" fill="#9aa8c0">Legend</text>
 <line x1="960" y1="580" x2="996" y2="580" stroke="#f2b34a" stroke-width="3"/><text x="1006" y="585" text-anchor="start" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="400" fill="#e6edf3">ciphertext</text>
-<line x1="960" y1="606" x2="996" y2="606" stroke="#4ade80" stroke-width="3"/><text x="1006" y="611" text-anchor="start" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="400" fill="#e6edf3">plaintext (tmpfs only)</text>
+<line x1="960" y1="606" x2="996" y2="606" stroke="#4ade80" stroke-width="3"/><text x="1006" y="611" text-anchor="start" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="400" fill="#e6edf3">plaintext (tmpfs)</text>
 <line x1="960" y1="632" x2="996" y2="632" stroke="#b69cff" stroke-width="3"/><text x="1006" y="637" text-anchor="start" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="400" fill="#e6edf3">keys (memory only)</text>
 <line x1="960" y1="658" x2="996" y2="658" stroke="#6cb6ff" stroke-width="3"/><text x="1006" y="663" text-anchor="start" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="400" fill="#e6edf3">key service</text>
 
