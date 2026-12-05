@@ -3,6 +3,7 @@ import { ApiError, NetworkError } from '@sbuild/edit-client';
 import {
   CURRENT_KEYS_TRIES,
   KeyRequestGate,
+  addKeysDestroyed,
   MAX_REQUEST_VERSION,
   isDestroyedAnswer,
   isUnavailableAnswer,
@@ -40,6 +41,18 @@ test('startDestroyedVersions is distinct, ascending and within the protocol limi
   expect(startDestroyedVersions(new Set<number>())).toEqual([]);
   const many = Array.from({ length: MAX_DESTROYED_VERSIONS + 5 }, (_, i) => i + 1);
   expect(startDestroyedVersions(many)).toEqual(many.slice(0, MAX_DESTROYED_VERSIONS));
+});
+
+test('addKeysDestroyed names only the unavailable versions the server reported destroyed', () => {
+  // 4 is unavailable for another reason (400/404), 7 was destroyed but is not in this delivery.
+  expect(addKeysDestroyed([9, 4, 2, 9], new Set([2, 7, 9]))).toEqual([2, 9]);
+  expect(addKeysDestroyed([], new Set([1]))).toEqual([]);
+  expect(addKeysDestroyed([1, 2], new Set<number>())).toEqual([]);
+  const many = Array.from({ length: MAX_DESTROYED_VERSIONS + 5 }, (_, i) => i + 1);
+  const destroyed = addKeysDestroyed(many, new Set(many));
+  expect(destroyed).toHaveLength(MAX_DESTROYED_VERSIONS);
+  // Always a subset of unavailable: the workspace rejects anything else.
+  expect(destroyed.every((v) => many.includes(v))).toBe(true);
 });
 
 test('currentKeys retries only network errors, 5xx and 429, with growing waits, a bounded number of times', () => {
