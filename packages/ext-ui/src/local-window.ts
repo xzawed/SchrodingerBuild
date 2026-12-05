@@ -82,6 +82,7 @@ import {
 import { keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from './clone-check.js';
 import { CLONE_SCAN_START_TIMEOUT_MS } from './end-rules.js';
 import { leftoverVerdict } from './leftover.js';
+import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
 import { statusText } from './status.js';
 
 const PREFIX = 'SchrodingerBuild: ';
@@ -96,6 +97,19 @@ function warn(ctx: UiContext, id: MessageId, message: string, ...items: string[]
 
 function error(ctx: UiContext, id: MessageId, message: string, ...items: string[]): Thenable<string | undefined> {
   return ctx.prompts.message(id, 'error', PREFIX + message, undefined, ...items);
+}
+
+/**
+ * True (after telling the user) when this editor cannot pass the keys to the container (`editorVerdict`). Checked before
+ * any prompt, login or container: on such an editor the session would otherwise be issued and the container started,
+ * and only then would the workspace fail to start (M4 e2e, VS Code 1.120.0).
+ */
+function editorRefused(ctx: UiContext): boolean {
+  const verdict = editorVerdict(editorKind(vscode.env.uriScheme), vscode.version);
+  if (verdict.ok) return false;
+  ctx.log(`editor version ${verdict.shown ?? '(unparsed)'} is below ${MIN_VSCODE_VERSION}; not starting`);
+  void error(ctx, 'editorTooOld', editorTooOldNotice(verdict));
+  return true;
 }
 
 /** The single local folder this window has open, if any. */
@@ -500,6 +514,7 @@ async function importCodeOnce(ctx: UiContext): Promise<void> {
     void error(ctx, 'noLocalFolder', '저장소 폴더 하나를 연 로컬 창에서 실행하세요.');
     return;
   }
+  if (editorRefused(ctx)) return;
   let config: SbuildConfig;
   try {
     config = await readSbuildConfig(root);
@@ -572,7 +587,9 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
     void error(ctx, 'badProjectId', 'git 설정의 프로젝트 ID가 UUID 형식이 아닙니다. "보호된 프로젝트에 연결"로 다시 설정하세요.');
     return;
   }
-  // Without it the container window cannot open; check before any prompt, git config write or login.
+  // Without these the container window cannot open or cannot take the keys; check before any prompt, git config write
+  // or login.
+  if (editorRefused(ctx)) return;
   const kind = editorKind(vscode.env.uriScheme);
   const containersExt = containersExtensionId(kind);
   if (vscode.extensions.getExtension(containersExt) === undefined) {

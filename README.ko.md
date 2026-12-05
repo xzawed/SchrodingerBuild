@@ -255,6 +255,7 @@ flowchart LR
 | Node.js | 22.12 이상 | 모든 경우 |
 | pnpm | 10.32.1 (`corepack enable`이 고정된 버전을 씀) | 소스에서 빌드할 때 |
 | Docker | Windows와 macOS에서는 Docker Desktop | 개발 컨테이너, 빌드, 서버 시험 |
+| 편집기 | Cursor(3.27–3.31에서 실측) 또는 VS Code 1.144 이상. 더 낮은 VS Code에서는 편집 시작이 거부된다 | 편집할 때 |
 | 컨테이너 확장 | Cursor: `anysphere.remote-containers`, VS Code: `ms-vscode-remote.remote-containers` | 편집할 때 |
 | Go | 1.24 이상 | CLI의 감시 바이너리를 만들 때만 |
 

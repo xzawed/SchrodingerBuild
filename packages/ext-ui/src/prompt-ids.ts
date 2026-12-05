@@ -36,6 +36,7 @@ export const MESSAGE_IDS = [
   'loginFailed',
   'notProtected',
   'badProjectId',
+  'editorTooOld',
   'containersExtensionMissing',
   'gitConfigReadFailed',
   'cloneIdInUse',
