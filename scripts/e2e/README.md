@@ -96,6 +96,8 @@ node scripts/e2e/onprem.mjs heartbeat <account>
 형식은 `packages/ext-ui/src/dev-queue.ts`의 `parseQueue`가 정한다. `{ "runId": "...", "defaults": {...}, "steps": [...] }`이고, 단계마다 `window`(`local`·`container`), `continueOnFail`, `answers`를 줄 수 있다.
 
 - 창을 바꾸는 단계(`startEditing`·`stopEditing`·`endNow`)는 명령이 돌아온 뒤 세션 기록을 한 번 읽지 않고, 같은 값이 0.7초 이어질 때까지(최대 3초) 읽는다(`dev-settle.ts`). VS Code는 앞선 전역 상태 쓰기를 늦게 되돌려 알려, 지운 기록이 잠시 다시 보인다(`docs/extension.md` 개발자 메모). 그사이 하네스가 진행 위치를 쓰면 그 옛 값이 저장된다.
+  - 창을 바꾸는 중지(`stopEditing`·`endNow`)는 이어 받은 창이 저장된 상태로 다시 판정한다. 그 세션 기록이 0.7초 동안 없으면 통과, 아니면 `NotStopped`다(로그 `phase: resumed`, `m3b.mjs`가 실패로 센다). 끝내기 흐름의 "머묾"(컨테이너가 지워졌는지 확인하지 못함)은 기록을 남긴 채 창을 바꾸므로, 앞 창은 기다리는 중에 확장 호스트가 내려가 판정하지 못할 수 있다(Grok 검토).
+  - 창이 열릴 때도 하네스는 전역 상태 전체가 0.7초 동안 바뀌지 않을 때까지(최대 3초) 기다린 뒤 진행 기록을 읽고 쓴다(로그 `stateSettle`). 제품이 창을 열며 쓰는 값(끝 안내 지우기)의 늦은 알림 사이에 하네스가 쓰면 옛 값이 저장된다. VS Code 1.144.0의 후속 실측에서 마지막 `stopEditing`을 이어 받은 로컬 창이 지운 `pending`이 `done`과 함께 다시 저장됐다.
 - 창을 바꾸는 단계(`startEditing`·`stopEditing`) 뒤에는 다음 창의 확장 호스트가 진행 위치(`globalState`의 `sbuild.dev/progress`)부터 이어 간다. 창을 바꾼 단계(`sbuild.dev/pending`)보다 앞으로는 돌아가지 않는다(`resumeAt`). 2026-11-29 B11에서 클론 없이 뜬 창은 그 단계(10)는 읽고 진행 위치는 옛값(9)을 읽어, 오지 않을 컨테이너 창을 기다렸다.
 - `waitFor` `{ "kind": "wsEngineRunning" }`은 그 창에서 `WS.start`가 끝난 뒤에만 참이다. 초기 적재 중에는 기다린다.
 - `secretScan`:

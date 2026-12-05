@@ -19,6 +19,30 @@ export interface SettleOptions {
  */
 export const STATE_SETTLE: SettleOptions = { quietMs: 700, timeoutMs: 3000, stepMs: 25 };
 
+/**
+ * A condition for `holdsFor`: true when `read` returns what it returned at the previous call (the first call compares
+ * with the value at creation). Given the whole global state, it holds once no write and no echo changed it.
+ */
+export function unchanged(read: () => string): () => boolean {
+  let last = read();
+  return () => {
+    const now = read();
+    const same = now === last;
+    last = now;
+    return same;
+  };
+}
+
+/**
+ * The session a resumed stop ended, when the pending step names one: the window that resumes `stopEditing` or `endNow`
+ * checks that its record stays gone. The window that ran the step may not have judged it: its extension host can go
+ * away while it waits (the end flow's "stay" keeps the record and still replaces the window, Grok review of #132).
+ */
+export function stopToJudge(pending: { step?: unknown; container?: unknown }): string | undefined {
+  if (pending.step !== 'stopEditing' && pending.step !== 'endNow') return undefined;
+  return typeof pending.container === 'string' && pending.container.length > 0 ? pending.container : undefined;
+}
+
 /** Polls `holds` until it returned true for `quietMs` in a row (true), or `timeoutMs` passed (false). */
 export async function holdsFor(holds: () => boolean, o: SettleOptions): Promise<boolean> {
   const now = o.now ?? (() => performance.now());
