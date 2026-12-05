@@ -85,16 +85,23 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
   const emitter = new vscode.EventEmitter<vscode.Uri>();
   let disposed = false;
 
+  /** The URI strings of the open `sbuild-git` documents. */
+  const openGitKeys = (): Set<string> => {
+    const keys = new Set<string>();
+    for (const doc of vscode.workspace.textDocuments) if (doc.uri.scheme === GIT_SCHEME) keys.add(doc.uri.toString());
+    return keys;
+  };
+
   /** A `sbuild-git` URI for the object at `plainRel` (the empty document without `oid`), remembered for its content. */
   const docUri = (plainRel: string, oid?: string): vscode.Uri => {
     const uri = vscode.Uri.from(docParts(plainRel, oid));
     const key = uri.toString();
-    const added = docs.remember(key, oid === undefined ? { plainRel } : { oid, plainRel });
+    const open = openGitKeys();
+    // Past its limit the table keeps every URI an open tab shows.
+    const added = docs.remember(key, oid === undefined ? { plainRel } : { oid, plainRel }, (k) => open.has(k));
     // A tab still open on this URI (from an ended session, or restored after a reload) shows the "reopen" line, and
     // the editor reuses that document instead of asking again: tell it to read the URI now that the table knows it.
-    if (added && vscode.workspace.textDocuments.some((doc) => doc.uri.scheme === GIT_SCHEME && doc.uri.toString() === key)) {
-      emitter.fire(uri);
-    }
+    if (added && open.has(key)) emitter.fire(uri);
     return uri;
   };
 

@@ -74,6 +74,11 @@ export type MergeAction =
   | 'not-applicable'
   | 'failed';
 
+/**
+ * `unsettled`: not brought into the repo in the container (the engine refused, failed or answered something unknown),
+ * so not marked. `resolved`, `failed` and `refused` add the host's counts; `refused` also counts paths that are not
+ * listed conflicts. `failed` is therefore only ever a host-side failure, which the UI extension reports itself.
+ */
 export type ResolveOutcome =
   | { resolved: number; failed: number; refused: number; unsettled: number }
   | { error: 'no-session' | 'busy' | 'failed' };
@@ -418,8 +423,9 @@ export class GitModel {
         if (!live()) return { error: 'failed' };
         const outcome = await this.settle({ plainRel, repoRel: item.repoRel });
         if (outcome === 'file' || outcome === 'absent') ready.push(item.repoRel);
-        else if (outcome === 'unsettled') counts.unsettled++;
-        else counts.failed++;
+        // Not brought into the repo, whether refused or failed: not marked, and the container window says so.
+        // `failed` stays the host's count, which the UI extension reports for every call it gets.
+        else counts.unsettled++;
       }
       return this.markBatches(ready, counts, live);
     });
@@ -436,9 +442,9 @@ export class GitModel {
       }
       const outcome = await this.settle({ plainRel, repoRel: item.repoRel, deleteWorkspace: true });
       if (outcome === 'absent') return this.markBatches([item.repoRel], counts, live);
-      // 'file' after a delete: git wrote the file back meanwhile; staging it would keep what the user deleted.
-      if (outcome === 'failed') counts.failed++;
-      else counts.unsettled++;
+      // 'file' after a delete: git wrote the file back meanwhile; staging it would keep what the user deleted. A
+      // failed settle is not marked either; like `resolve`, only the host's count is `failed`.
+      counts.unsettled++;
       return counts;
     });
   }

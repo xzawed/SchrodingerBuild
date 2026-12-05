@@ -890,10 +890,14 @@ test('resolve settles each path before asking the host and skips unsettled ones'
   expect(await model.resolve(['A.txt', 'C.txt'])).toEqual({ resolved: 1, failed: 1, refused: 0, unsettled: 0 });
   expect(host.markResolved).toHaveBeenLastCalledWith([enc('A.txt'), enc('C.txt')]);
 
-  // A settle that throws counts as failed; nothing settled means the host is not asked.
+  // A settle that throws or answers something unknown did not bring the path into the repo: unsettled, like a refusal,
+  // so the container window says so. `failed` stays the host's count, which the UI extension reports itself. Nothing
+  // settled means the host is not asked.
   const calls = host.markResolved.mock.calls.length;
   engine.settlePath.mockRejectedValueOnce(new Error('EIO /workspace/B.txt'));
-  expect(await model.resolve(['B.txt'])).toEqual({ resolved: 0, failed: 1, refused: 0, unsettled: 0 });
+  expect(await model.resolve(['B.txt'])).toEqual({ resolved: 0, failed: 0, refused: 0, unsettled: 1 });
+  engine.settlePath.mockResolvedValueOnce('surprise' as SettleOutcome);
+  expect(await model.resolve(['B.txt'])).toEqual({ resolved: 0, failed: 0, refused: 0, unsettled: 1 });
   expect(await model.resolve(['B.txt'])).toEqual({ resolved: 0, failed: 0, refused: 0, unsettled: 1 });
   expect(host.markResolved).toHaveBeenCalledTimes(calls);
 });
@@ -1074,8 +1078,11 @@ test('deleteAndResolve deletes inside the engine job and resolves', async () => 
     engine.settlePath.mockResolvedValueOnce(outcome);
     expect(await model.deleteAndResolve('d.txt'), outcome).toEqual({ resolved: 0, failed: 0, refused: 0, unsettled: 1 });
   }
+  // A settle that throws or answers something unknown: unsettled too, never the host's `failed`.
   engine.settlePath.mockRejectedValueOnce(new Error('EBUSY /workspace/d.txt'));
-  expect(await model.deleteAndResolve('d.txt')).toEqual({ resolved: 0, failed: 1, refused: 0, unsettled: 0 });
+  expect(await model.deleteAndResolve('d.txt')).toEqual({ resolved: 0, failed: 0, refused: 0, unsettled: 1 });
+  engine.settlePath.mockResolvedValueOnce('surprise' as SettleOutcome);
+  expect(await model.deleteAndResolve('d.txt')).toEqual({ resolved: 0, failed: 0, refused: 0, unsettled: 1 });
   expect(host.markResolved).toHaveBeenCalledTimes(1);
 });
 
@@ -1186,9 +1193,9 @@ test('errors from the engine and the host never come back in what the model retu
     'failed',
     'failed',
     'failed',
-    { resolved: 0, failed: 1, refused: 0, unsettled: 0 },
+    { resolved: 0, failed: 0, refused: 0, unsettled: 1 },
     { error: 'failed' },
-    { resolved: 0, failed: 1, refused: 0, unsettled: 0 },
+    { resolved: 0, failed: 0, refused: 0, unsettled: 1 },
     { error: 'failed' },
     false,
   ]);

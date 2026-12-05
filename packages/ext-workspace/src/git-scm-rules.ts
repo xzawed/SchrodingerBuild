@@ -128,12 +128,19 @@ export class GitDocTable<M> {
     return this.stale(open, model, names);
   }
 
-  /** True when `key` was not in the table: a tab still open on that URI shows an old line until it is read again. */
-  remember(key: string, target: DocTarget): boolean {
+  /**
+   * True when `key` was not in the table: a tab still open on that URI shows an old line until it is read again.
+   *
+   * Past the limit the oldest URIs go, but never one `isOpen` (a tab shows it) nor `key` itself: the table is the only
+   * way back from a URI to its path, so a dropped open tab could only show the "reopen" line. When every other URI is
+   * open the table goes over its limit; the open tabs bound it.
+   */
+  remember(key: string, target: DocTarget, isOpen: (key: string) => boolean = () => false): boolean {
     const known = this.targets.delete(key);
     this.targets.set(key, target);
     for (const oldest of this.targets.keys()) {
       if (this.targets.size <= this.max) break;
+      if (oldest === key || isOpen(oldest)) continue;
       this.targets.delete(oldest);
       this.served.delete(oldest);
     }

@@ -164,6 +164,29 @@ test('GitDocTable.remember says when a URI is new, so a still-open tab can be as
   expect(docs.remember('a', { oid: oid(1), plainRel: 'a.txt' })).toBe(true);
 });
 
+test('GitDocTable never drops a URI that is open in a tab, and goes over its limit when all are open', () => {
+  const docs = new GitDocTable<object>(2);
+  const open = new Set<string>();
+  const isOpen = (key: string) => open.has(key);
+  docs.remember('a', { oid: oid(1), plainRel: 'a#1.txt' }, isOpen);
+  docs.remember('b', { oid: oid(2), plainRel: 'b.txt' }, isOpen);
+  open.add('a');
+  // Full, and the oldest is open: the next-oldest closed one goes. A URI is never parsed back, so a dropped open
+  // tab could only show the "reopen" line.
+  docs.remember('c', { oid: oid(3), plainRel: 'c.txt' }, isOpen);
+  expect(docs.target('a')).toEqual({ oid: oid(1), plainRel: 'a#1.txt' });
+  expect(docs.target('b')).toBeUndefined();
+  expect(docs.target('c')).toEqual({ oid: oid(3), plainRel: 'c.txt' });
+  // Every other key open: nothing goes, not even the one just added; the open tabs bound the table.
+  open.add('c');
+  docs.remember('d', { oid: oid(4), plainRel: 'd.txt' }, isOpen);
+  expect(['a', 'c', 'd'].map((key) => docs.target(key)?.plainRel)).toEqual(['a#1.txt', 'c.txt', 'd.txt']);
+  // Once tabs close, the next addition trims back to the limit, oldest closed first.
+  open.clear();
+  docs.remember('e', { oid: oid(5), plainRel: 'e.txt' }, isOpen);
+  expect(['a', 'c', 'd', 'e'].map((key) => docs.target(key) !== undefined)).toEqual([false, false, true, true]);
+});
+
 test('GitDocTable drops the oldest URIs past its limit', () => {
   const docs = new GitDocTable<object>(2);
   docs.remember('a', { plainRel: 'a' });
@@ -321,8 +344,13 @@ test('resolveNotices reports unsettled and refused counts, and one line for an e
     ...c,
   });
   expect(resolveNotices(counts({ resolved: 1 }))).toEqual([]);
-  // Host-side failures are the UI extension's notice (gitMarkResolveFailed).
+  // `failed` is only ever the host's count (GitModel counts a local settle failure as unsettled), and the UI
+  // extension reports every host call itself (gitMarkResolveFailed).
   expect(resolveNotices(counts({ failed: 2 }))).toEqual([]);
+  // A settle that failed in the container, with the host never called, still gets a line.
+  expect(resolveNotices(counts({ unsettled: 1 }))).toEqual([
+    'SchrodingerBuild: 1개는 저장소에 아직 반영되지 않아 해결됨으로 표시하지 않았습니다.',
+  ]);
   expect(resolveNotices(counts({ unsettled: 2, refused: 1 }))).toEqual([
     'SchrodingerBuild: 2개는 저장소에 아직 반영되지 않아 해결됨으로 표시하지 않았습니다.',
     'SchrodingerBuild: 1개는 더 이상 충돌 항목이 아니어서 건너뛰었습니다.',
