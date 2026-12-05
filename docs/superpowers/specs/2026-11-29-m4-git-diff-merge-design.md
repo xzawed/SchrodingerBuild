@@ -1,7 +1,7 @@
 # M4 암호화된 파일의 Git 비교·병합 설계
 
 - 작성: 2026-11-29
-- 상태: **요청자 승인(2026-11-29).** 1.1의 결정은 요청자가 권장안을 받아들인 것이다("권장안으로 수행해주시고", 2026-11-29). 구현자 점검, Grok 교차 검토, Cursor Bugbot 지적을 반영했다. 다음은 7장의 스파이크이고, 그 결과로 계획을 쓴다.
+- 상태: **요청자 승인(2026-11-29).** 1.1의 결정은 요청자가 권장안을 받아들인 것이다("권장안으로 수행해주시고", 2026-11-29). 구현자 점검, Grok 교차 검토, Cursor Bugbot 지적을 반영했다. 7장의 스파이크 S1–S6을 마쳤다(2026-12-05, 7.1). 다음은 계획이다.
 - 상위 문서: 1단계 설계(`2026-10-26-schrodinger-build-design.md`) 11장, M2 설계(`2026-10-28-m2-editor-core-design.md`) 2.2·12장의 M4, M3-B 설계(`2026-11-28-m3b-dev-loop-design.md`) D6과 5.12. M4 범위에서 이 문서와 다르면 이 문서가 우선한다. M2 12장의 "호스트 비교·병합 드라이버" 메모는 이 문서가 대신한다(5장).
 - 범위: 편집 세션 안에서, 커밋하지 않은 변경을 평문으로 비교하고, 호스트가 시작한 병합의 충돌을 평문으로 푼다.
 
@@ -105,6 +105,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 - 진행 중인 작업은 `MERGE_HEAD`, `REBASE_HEAD`(또는 `rebase-merge/`), `CHERRY_PICK_HEAD`가 있는지로 안다. 충돌 표시 형식은 호스트 git 설정 `merge.conflictStyle`을 읽어 함께 넘긴다(6.5).
 - 객체는 `git cat-file --batch`로 읽는다. 받는 것은 마지막 상태에 나온 **blob 객체 ID**뿐이다. `HEAD:경로` 같은 이름, 커밋, 트리는 받지 않는다. 커밋 객체에는 평문 커밋 메시지가 있다. 읽는 것은 암호문이다.
 - 호스트 git 명령은 저장소 설정이 프로그램을 부르는 길을 막고 부른다(예: `-c core.fsmonitor=false`). `git status`, `git cat-file`, `git add`가 따르는 설정 가운데 무엇을 어떻게 막을지는 스파이크 S5에서 정한다(**[설계자 판단]** M3-B 5.12의 위협과 같다). 컨테이너는 D6 때문에 `.git/config`를 바꿀 수 없지만, 클론 안에 심은 하위 저장소 등 다른 길이 있었다(M3-B B11).
+  - **[스파이크 S5]** 막음은 `-c core.fsmonitor=false -c core.hooksPath=<빈 폴더> --attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904`(빈 트리)이고, `git status`에는 `--no-optional-locks`를 더한다. 이 셋으로 fsmonitor, 훅, 작업 트리에 심은 `.gitattributes`(필터, `text`, `working-tree-encoding`)가 모두 막혔다. 보호된 클론의 `.gitattributes`는 이름까지 암호화되므로, 작업 트리의 평문 `.gitattributes`를 무시해도 잃는 것이 없다. `--attr-source`는 git 2.42부터라, 호스트 git이 그보다 낮으면 M4 기능을 켜지 않는다. 사용자가 `.git/info/attributes`에 둔 필터는 막지 못하지만 컨테이너가 쓸 수 없는 곳이라 받아들인다(7.1).
 - 상태를 다시 읽는 때: 컨테이너 창이 열릴 때, 작업 트리가 바뀔 때(지금 `WS.repoChanged`를 보내는 감시), 그리고 `.git`의 `HEAD`, `index`, `MERGE_HEAD` 등이 바뀔 때. 지금 감시는 `.git` 아래 변화를 일부러 버린다(`repo-events.ts`). 그래서 git 디렉터리는 따로 감시하고, 그 변화는 상태를 다시 읽는 데만 쓴다. 동기화 엔진에는 넘기지 않는다. 짧게 몰아서 한 번 읽는다.
 - 감시할 곳은 `git rev-parse --absolute-git-dir`과 `--git-common-dir`로 찾는다. 클론이 git worktree면 `.git`은 가리키는 파일일 뿐이고, `HEAD`, `index`, `MERGE_HEAD`는 실제 gitdir(보통 클론 밖, `<주 저장소>/.git/worktrees/<이름>`)에, 브랜치 참조는 공통 디렉터리에 있다(Cursor Bugbot).
 - `sbuild-ui`는 상태에서 경로를 암호화된 그대로 다룬다. 로그와 알림에는 개수만 쓴다.
@@ -116,7 +117,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 | 명령 | 방향 | 인자와 결과 |
 |---|---|---|
 | `WS.gitState` | UI → 컨테이너 | 상태 메타데이터만 보낸다: 진행 중인 작업, 항목마다 암호화된 경로·상태 글자·객체 ID들. 내용은 보내지 않는다 |
-| `sbuild.ui.git.readObjects` | 컨테이너 → UI | 마지막 상태에 나온 blob 객체 ID 목록을 받아 암호문을 돌려준다. 한 번에 보내는 수와 크기에 상한을 둔다 |
+| `sbuild.ui.git.readObjects` | 컨테이너 → UI | 마지막 상태에 나온 blob 객체 ID 목록을 받아 암호문을 객체마다 base64 문자열로 돌려준다(**[스파이크 S1]**). 한 번에 보내는 수와 크기에 상한을 둔다 |
 | `sbuild.ui.git.markResolved` | 컨테이너 → UI | 암호화된 경로 목록을 받아 호스트에서 `git add -- <경로>`를 한다. 경로 문자열이 마지막 상태의 충돌 항목과 같을 때만 한다. 결과는 개수다 |
 
 - 암호문 바이트를 돌려주는 방법(최상위 인자, 결과값, base64)은 스파이크 S1에서 정한다. 암호문은 비밀이 아니다. 키는 지금처럼 `WS.addKeys`의 최상위 인자로만 오간다.
@@ -128,7 +129,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 ### 6.4 컨테이너: 변경 목록과 비교 (`sbuild-workspace`)
 
 - `WS.gitState`를 받으면 암호화된 경로를 이름 키로 평문 경로로 푼다(`decryptPath`, 부모부터 차례로 푼다). 풀리지 않는 이름은 "읽을 수 없는 항목"으로 센다.
-- 소스 제어 공급자 "SchrodingerBuild"의 묶음은 셋이다: "병합 충돌", "변경", "추적하지 않음". 항목의 라벨은 평문 경로이고, 이 이름은 컨테이너 창에만 보인다. 커밋은 호스트에서 하므로 공급자의 메시지 입력 칸은 감춘다(`inputBox.visible = false`). 그 칸의 글은 호스트의 작업 공간 저장소에 남는다(S6).
+- 소스 제어 공급자 "SchrodingerBuild"의 묶음은 셋이다: "병합 충돌", "변경", "추적하지 않음". 항목의 라벨은 평문 경로이고, 이 이름은 컨테이너 창에만 보인다. 커밋은 호스트에서 하므로 공급자의 메시지 입력 칸은 감춘다(`inputBox.visible = false`). 그 칸의 글은 호스트의 작업 공간 저장소에 남는다(S6). **[스파이크 S6]** 감춘 칸에 코드가 넣은 값도 작업 공간 상태 DB에 남았다(두 편집기). 그래서 `inputBox.value`에는 아무것도 넣지 않는다.
 - HEAD 쪽 원본은 읽기 전용 가상 문서(`sbuild-git:`)다. URI는 `Uri.from`으로 만들고, 내용은 질의 부분에 넣은 객체 ID로 찾는다. 경로 문자열을 다시 구문 분석하지 않는다. 평문 경로에는 `#`, `?`, `%`가 들어갈 수 있어서다. 처음 열 때 `readObjects`로 암호문을 받아 메모리에서 푼다(`decryptFile`, AAD는 머리말과 그 평문 경로). 경로가 맞지 않아 인증이 실패하면(호스트에서 `git mv`로 옮긴 같은 암호문) "읽을 수 없음(경로가 다름)"으로 보인다. 푼 내용은 작은 메모리 캐시에만 둔다. 세션이 끝나거나(`WS.stop`) 상태가 바뀌면 버린다. 가상 문서는 저장할 수 없으므로 편집기의 핫 이그짓 백업(`Backups`)에 들어가지 않는다.
 - 항목을 누르면 `vscode.diff`로 HEAD 원본과 `/workspace`의 파일을 비교한다. 지운 파일은 빈 문서와, 새 파일은 작업 공간 파일만 연다.
 - 열린 편집기의 바뀐 줄 표시는 공급자의 `quickDiffProvider`가 같은 가상 문서를 돌려줘서 한다.
@@ -146,6 +147,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 
 - **충돌 표시 쓰기는 동기화 엔진의 직렬 작업 큐를 거친다(새 엔진 작업).** 엔진은 그 작업 안에서 저장소 파일이 병합의 기준(상태에 나온 작업 트리 쪽 객체)과 같은지, 엔진의 동기화 기록이 그 파일과 맞는지 확인한다. 둘 다 맞을 때만 작업 공간에 쓰고, 그 저장을 지금의 저장과 같이 반영한다. 맞지 않으면(git이 그사이 새 암호문을 썼거나, 개발자가 이미 고쳤으면) 쓰지 않고 다시 하라고 알린다. 큐 밖에서 작업 공간에 쓰면, git이 먼저 쓴 새 암호문 때문에 엔진이 그 쓰기를 `.sbuild-conflict-` 사본으로 옮길 수 있다(`fileConflict`). 그러면 원래 경로에는 해결 전 평문이 들어간다(Grok 교차 검토).
 - 한쪽이 지운 충돌(modify/delete)과 양쪽이 새로 만든 충돌(add/add)은 있는 단계만으로 위 동작을 고른다. 0으로 된 객체 ID는 읽지 않는다. 정확한 처리는 스파이크 S4의 실측으로 정한다.
+  - **[스파이크 S4]** 작업 트리에 남는 쪽은 상태 글자로 정해진다. `UU`(양쪽 고침)와 `AA`(양쪽 새로 만듦)는 단계 2, `DU`(우리가 지움)는 단계 3, `UD`(저쪽이 지움)는 단계 2다. `AA`는 단계 1이, `DU`는 단계 2가, `UD`는 단계 3이 0이다. 그래서 "충돌 표시로 합치기"의 기준(6.5의 엔진 확인)은 작업 트리 쪽 단계의 객체 ID로 잡는다. 한쪽이 지운 충돌은 합칠 텍스트가 한쪽뿐이라 "충돌 표시로 합치기" 대신 "남은 쪽 그대로 두기"와 "지우기"를 보인다.
 - `git rebase` 중에는 git의 ours와 theirs가 뒤바뀐다. 화면의 이름은 "현재(HEAD)"와 "들어오는 변경"으로 쓴다(VS Code git과 같다).
 - **병합 결과의 기준 [설계자 판단]:** git과 바이트까지 같을 필요는 없다. 같은 입력에서도 `git merge-file`과 `git merge`(ort)의 충돌 구역은 다르다(구현자 점검이 git 2.45.1로 확인). git의 xdiff를 옮기면 LGPL-2.1 코드가 Apache-2.0 번들에 들어온다. 그래서 다음을 시험으로 고정한다.
   - 어느 쪽의 변경도 사라지지 않는다. 바뀐 줄은 합쳐지거나 충돌 구역 안에 있다.
@@ -190,6 +192,89 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 | S5 | 호스트 git 명령을 부를 때 막아야 할 저장소 설정(`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `diff.external`, `core.pager` 등)과 그 방법 | 6.2 |
 | S6 | 비교 화면을 열고 닫은 뒤 편집기가 호스트에 남기는 것(작업 공간 상태 DB, `Backups`, `%TEMP%`). 감춘 메시지 입력 칸도 본다. canary로 본다 | 6.8 |
 
+### 7.1 스파이크 결과 (2026-12-05, 버리는 코드)
+
+- **환경:** Windows 11, Git for Windows 2.56.0(시스템 설정에 git-lfs 3.8.0의 `filter.lfs`), Cursor 3.31.15(VS Code 1.128.0), VS Code 1.120.0, Docker 29.9.3.
+- **방법:**
+  - S4·S5는 호스트 git으로 잰다. 내용은 `@sbuild/crypto`의 `encryptFile`·`encryptPath`로 만든 진짜 암호문이다.
+  - S1·S2·S3·S6은 작은 확장 한 쌍(호스트 쪽 `ui`, 컨테이너 쪽 `workspace`)을 격리 프로필에 넣고, 라벨을 붙인 평범한 컨테이너(`node:22-bookworm-slim`)에 붙인 컨테이너 창에서 잰다.
+  - 편집기는 하나씩 띄웠고, 측정 뒤 프로필과 컨테이너를 지웠다. 코드는 커밋하지 않았다.
+- **한계:** 편집기 스파이크의 컨테이너는 `runArgs`의 컨테이너(루트 읽기 전용, tmpfs, `/repo` 바인드)가 아니다. 그 차이에 걸리는 것은 8장 실측 E1–E8에서 잰다.
+
+**S1 바이트를 돌려주는 방법 → base64 문자열**
+
+| | Cursor 1.128 | VS Code 1.120 |
+|---|---|---|
+| UI 명령이 돌려준 `Uint8Array` | 컨테이너에는 숫자 키를 가진 평범한 객체로 도착. 1 MiB 1.8초, 5 MiB 10.3초 | 같음. 2.0초, 10.6초 |
+| 같은 바이트를 base64 문자열로 | 1 MiB 48 ms, 5 MiB 185 ms, 바이트 그대로 | 158 ms, 565 ms |
+| 객체 안의 `Uint8Array` | 평범한 객체 | 같음 |
+| 컨테이너 → UI로 보낸 `Uint8Array`(4바이트) | `ArrayBuffer` 4바이트 | `ArrayBuffer` 68바이트(보낸 것보다 큼, 직렬화 버퍼 전체) |
+
+- `readObjects`는 객체마다 base64 문자열을 돌려준다(6.3).
+- 컨테이너에서 UI로는 바이트를 보내지 않는다. `markResolved`는 암호화된 경로 문자열만 받는다. 바이트를 받게 되더라도 `ArrayBuffer`의 길이를 믿지 않는다.
+
+**S2 소스 제어와 비교 → 두 편집기 모두 됨**
+
+- 공급자의 묶음 셋, 감춘 입력 칸, `quickDiffProvider`가 됐다. 파일을 열면 원본 요청이 한 번 오고, 원본은 `sbuild-git:` 문서다.
+- `sbuild-git:` 가상 문서는 저장할 수 없는(dirty가 되지 않는) 문서로 열렸다.
+- `Uri.from`으로 만든 경로에 공백, `#`, `?`, `%`가 있어도 경로와 질의가 그대로 오갔다. 문서 공급자가 받은 경로도 같았다.
+- `vscode.diff`의 결과는 비교 탭(`TabInputTextDiff`)이다. 왼쪽이 가상 문서이고 오른쪽이 작업 공간 파일인 경우와 양쪽이 가상 문서인 경우 모두 됐다.
+
+**S3 충돌 화면 → 두 편집기 모두 됨**
+
+- 내장 `vscode.merge-conflict`가 컨테이너의 확장 호스트에서 돈다(`extensionKind` workspace, 활성).
+- 일반 파일의 충돌 표시에는 2방향과 diff3(`|||||||`) 모두 CodeLens가 붙었다: "Accept Current Change", "Accept Incoming Change", "Accept Both Changes", "Compare Changes". `merge-conflict.accept.current`로 표시가 사라졌다.
+- **Cursor는 "Resolve with AI"를 더한다.** 누르면 충돌 내용이 Cursor AI로 간다. AI 허용 결정(1단계 1.1)의 범위로 보고, `docs/extension.md`에 적는다.
+
+**S4 호스트 git의 바이너리 충돌 → 모양을 고정함**
+
+| 경우 | `git status --porcelain=v2` | 작업 트리 | 진행 표시 |
+|---|---|---|---|
+| 양쪽 고침(`merge`) | `u UU`, 단계 1·2·3 | 단계 2(ours) 암호문 | `MERGE_HEAD`, `AUTO_MERGE` |
+| 우리가 지움, 저쪽이 고침 | `u DU`, 단계 2가 0 | 저쪽 암호문 | `MERGE_HEAD` |
+| 우리가 고침, 저쪽이 지움 | `u UD`, 단계 3이 0 | 우리 암호문 | `MERGE_HEAD` |
+| 양쪽 새로 만듦 | `u AA`, 단계 1이 0 | 우리 암호문 | `MERGE_HEAD` |
+| `rebase` | `u UU`. 단계 2가 옮겨 가는 대상, 단계 3이 내 커밋 | 단계 2 | `REBASE_HEAD`, `rebase-merge/` |
+| `cherry-pick` | `u UU` | 단계 2 | `CHERRY_PICK_HEAD` |
+
+- 모든 경우에 git은 내용을 바이너리로 본다: `diff --numstat`는 줄 수 대신 `-`, `git diff`는 "Binary files differ". `*.orig`나 `_BASE_` 같은 임시 파일은 생기지 않았다. `merge.conflictStyle`의 기본값은 비어 있다.
+- 단계마다의 blob은 `cat-file --batch`로 읽혔다. 암호화된 경로로 `git add`를 하면 충돌이 풀렸다(`u` → `1`).
+- **`index.lock`이 있으면:** `git status`는 `--no-optional-locks`가 있든 없든 됐고, `git add`는 128(`Unable to create … index.lock`)로 실패했다. 그래서 `markResolved`는 잠금 실패를 개수와 함께 알리고 다시 하게 한다.
+- **git worktree:** `.git`은 파일이다. `rev-parse --absolute-git-dir`은 `<주 저장소>/.git/worktrees/<이름>`이고 `index`도 거기 있으며, `--git-common-dir`은 `<주 저장소>/.git`이다(6.2).
+
+**S5 호스트 git이 부르는 프로그램 → 막음을 정함**
+
+막음은 `-c core.fsmonitor=false -c core.hooksPath=<빈 폴더> --attr-source=<빈 트리>`이고, `status`에는 `--no-optional-locks`를 더한다. 바뀐 파일 하나가 있는 저장소에서 `status`, `cat-file --batch`, `git add`를 차례로 불렀다.
+
+| 경로 | 막지 않으면 | 막으면 |
+|---|---|---|
+| 사용자 설정 `core.fsmonitor` | `status`와 `add`가 프로그램을 부름 | 부르지 않음 |
+| 사용자 훅 `post-index-change` | `add`가 부름 | 부르지 않음 |
+| 사용자 `.git/info/attributes`의 필터 | `add`가 부름 | **부름**(`--attr-source`는 작업 트리의 `.gitattributes`만 바꾼다). 컨테이너가 쓸 수 없는 곳이라 받아들인다 |
+| 작업 트리에 심은 `.gitattributes`: `* filter=lfs`(시스템 설정의 git-lfs) | `add`가 암호문을 LFS 포인터로 바꿔 스테이징 | 그대로 스테이징 |
+| 심은 `.gitattributes`: 사용자 설정에 있는 필터 이름 | `add`가 그 프로그램을 부름 | 부르지 않음 |
+| 심은 `.gitattributes`: `* text eol=lf` | `add`가 암호문 바이트를 고쳐 스테이징(디스크와 다름) | 그대로 |
+| 심은 `.gitattributes`: `working-tree-encoding` | `add`가 실패 | 그대로 |
+| 심은 하위 저장소(자기 `core.fsmonitor`), 하위 폴더의 `.git` 파일 | 아무것도 부르지 않음 | 같음 |
+
+- `cat-file --batch`는 어느 경우에도 프로그램을 부르지 않았다. `status`는 필터를 부르지 않았다.
+- **M4 밖의 발견:** 같은 심은 `.gitattributes`는 편집 세션 동안 사용자가 호스트에서 직접 하는 `git add`와 커밋에도 걸린다. 그 커밋에 LFS 포인터나 바이트가 바뀐 암호문이 들어갈 수 있다. 세션 끝 클론 검사(M3-B 5.12)가 심은 파일을 찾지만 그때는 이미 커밋된 뒤다. 그래서 후속 작업으로 두고 요청자에게 알린다(12장).
+
+**S6 비교 화면이 호스트에 남기는 것 → 내용·경로 0건, 감춘 입력 칸의 값은 남음**
+
+- canary를 네 가지 넣었다:
+  - 가상 문서의 내용
+  - 가상 문서 URI의 평문 경로
+  - 소스 제어 항목의 이름
+  - 감춘 메시지 입력 칸에 코드가 넣은 값
+- 비교 탭을 연 채 편집기를 정상 종료(창 닫기)한 뒤 찾은 곳:
+  - 격리 프로필 전체
+  - `%APPDATA%`, `%LOCALAPPDATA%`, `~/.cursor`, `~/.vscode` 가운데 측정 시작 뒤 바뀐 파일
+- 결과는 두 편집기가 같았다:
+  - 내용, 경로, 항목 이름 canary는 0건이다. `Backups`에도 없었다.
+  - 입력 칸의 값은 작업 공간 상태 DB(`workspaceStorage/<hash>/state.vscdb`, VS Code는 그 `.backup`도)에 남았다. 그래서 `inputBox.value`에는 아무것도 넣지 않는다(6.4).
+- 실제 구현으로는 8장 E4에서 다시 잰다.
+
 ## 8. 실측 계획 (계획의 마지막 작업)
 
 M3-B 하네스(`scripts/e2e/m3b.mjs`, 큐 단계)를 넓혀 잰다. 편집기는 한 번에 하나만 띄운다. Cursor와 VS Code 둘 다 잰다. 언어 예제는 하나면 된다.
@@ -207,7 +292,7 @@ M3-B 하네스(`scripts/e2e/m3b.mjs`, 큐 단계)를 넓혀 잰다. 편집기는
 
 ## 9. 바뀌는 문서 (구현과 같은 PR에서)
 
-- `docs/extension.md`: "명령과 흐름"의 커밋 문단, 새 절 "변경 비교와 병합 충돌".
+- `docs/extension.md`: "명령과 흐름"의 커밋 문단, 새 절 "변경 비교와 병합 충돌". Cursor의 충돌 CodeLens "Resolve with AI"는 충돌 내용을 Cursor AI로 보낸다는 것(7.1 S3).
 - `docs/operations/plaintext-locations.md`: 비교 화면이 남기는 편집기 기록(E4 결과).
 - README와 README.ko의 로드맵 "Readable Git diff and merge for encrypted files": 끝나면 "Done".
 - 이 설계: 구현이 달라진 곳에 `**[M4 구현]**` 문단.
@@ -236,4 +321,5 @@ M3-B 하네스(`scripts/e2e/m3b.mjs`, 큐 단계)를 넓혀 잰다. 편집기는
 - 기록 보기(`git log -p`, blame)와 브랜치 사이 비교. 같은 접근 C로 객체를 더 읽으면 된다. 다만 같은 암호문이 경로만 옮겨 다닌 기록은 L7처럼 풀리지 않는다.
 - 내용으로 이름 바꿈을 짝짓기.
 - 컨테이너 창의 스테이징과 커밋.
+- **편집 세션 중 호스트 커밋과 심은 `.gitattributes`(스파이크 S5에서 찾음, M4 밖):** 컨테이너 안 코드가 `/repo`에 평문 `.gitattributes`를 심으면, 세션 동안 사용자가 호스트에서 하는 `git add`가 암호문을 LFS 포인터로 바꾸거나 바이트를 고쳐 커밋할 수 있다. 세션 끝 클론 검사는 그 뒤에야 찾는다. 세션 중의 주기 검사, 또는 사용자 안내(`docs/extension.md`)를 검토한다.
 - M5: C#, Java, C/C++.
