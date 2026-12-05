@@ -14,9 +14,9 @@ import { until } from './job.js';
 import { SESSION_CHECK_MS, UNREACHABLE_MS } from './timing.js';
 
 export interface Prompter {
-  line(prompt: string): Promise<string>;
+  line(prompt: string, signal?: AbortSignal): Promise<string>;
   /** Read without echo on a terminal; the answer is used once and kept nowhere. */
-  secret(prompt: string): Promise<string>;
+  secret(prompt: string, signal?: AbortSignal): Promise<string>;
 }
 
 /** Ctrl+C at a login question. */
@@ -55,8 +55,10 @@ export class CliSession {
   /**
    * Asks the three questions and logs in. Each question ends as soon as `signal` aborts (Ctrl+C, or
    * the job's output closed): readline catches Ctrl+C only on a terminal, and with a piped stdin the
-   * question would wait for a line that never comes. A cancelled job sends no login, so no OTP is
-   * spent. The request itself is not cut short here, so a session the server made can be logged out.
+   * question would wait for a line that never comes. The signal is passed into the prompter so a TTY
+   * question also leaves raw mode — `until` rejecting on its own would exit while the terminal was
+   * still raw (`sbuild build 2>&1 | head` during the prompt). A cancelled job sends no login, so no
+   * OTP is spent. The request itself is not cut short here, so a session the server made can be logged out.
    */
   static async login(client: ServerClient, prompter: Prompter, now: () => number = Date.now, signal?: AbortSignal): Promise<CliSession> {
     const ask = <T>(question: Promise<T>): Promise<T> => {
@@ -64,9 +66,9 @@ export class CliSession {
       question.catch(() => undefined);
       return until(question, signal);
     };
-    const email = (await ask(prompter.line('Email: '))).trim();
-    const password = await ask(prompter.secret('Password: '));
-    const otp = (await ask(prompter.line('OTP code: '))).trim();
+    const email = (await ask(prompter.line('Email: ', signal))).trim();
+    const password = await ask(prompter.secret('Password: ', signal));
+    const otp = (await ask(prompter.line('OTP code: ', signal))).trim();
     signal?.throwIfAborted();
     return new CliSession(client, await client.login(email, password, otp), now);
   }
@@ -156,9 +158,15 @@ export function monitorSession(s: CliSession, onEnd: (reason: EndReason) => void
   return monitor;
 }
 
+/** `signal.reason` when it is an Error; otherwise the same cancellation as Ctrl+C at a prompt. */
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new PromptCancelled();
+}
+
 /**
  * Asks on the terminal. A secret is read in raw mode with no echo. When stdin is not a terminal
  * (a pipe), each answer is the next line, so a script can feed email, password and OTP.
+ * An aborted `signal` ends the question and puts the terminal back the way it was.
  */
 export function terminalPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteStream): Prompter {
   return input.isTTY ? ttyPrompter(input, output) : pipePrompter(input, output);
@@ -201,16 +209,38 @@ function pipePrompter(input: NodeJS.ReadableStream, output: NodeJS.WritableStrea
     pump();
   });
   input.pause();
-  const next = (prompt: string) =>
+  const next = (prompt: string, signal?: AbortSignal) =>
     new Promise<string>((resolve, reject) => {
-      output.write(prompt);
-      waiting.push({
-        resolve: (line) => {
+      if (signal?.aborted) {
+        reject(abortError(signal));
+        return;
+      }
+      let settled = false;
+      const slot = {
+        resolve: (line: string) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
           output.write('\n');
           resolve(line);
         },
-        reject,
-      });
+        reject: (err: Error) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+      };
+      const onAbort = () => {
+        const i = waiting.indexOf(slot);
+        if (i >= 0) waiting.splice(i, 1);
+        input.pause();
+        slot.reject(abortError(signal!));
+      };
+      signal?.addEventListener('abort', onAbort);
+      output.write(prompt);
+      if (settled) return;
+      waiting.push(slot);
       input.resume();
       pump();
     });
@@ -219,26 +249,53 @@ function pipePrompter(input: NodeJS.ReadableStream, output: NodeJS.WritableStrea
 
 function ttyPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteStream): Prompter {
   return {
-    line: (prompt) =>
+    line: (prompt, signal) =>
       new Promise<string>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(abortError(signal));
+          return;
+        }
+        // Readline turns the TTY raw. Closing it is what puts the mode back; an abort that only
+        // rejects the caller (job.ts `until`) would process.exit and leave the shell raw.
         const rl = createInterface({ input, output, terminal: true });
-        rl.once('SIGINT', () => {
+        let settled = false;
+        const stop = (err?: Error) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
           rl.close();
-          reject(new PromptCancelled());
-        });
+          if (err) reject(err);
+          else reject(new PromptCancelled());
+        };
+        const onAbort = () => stop(abortError(signal!));
+        signal?.addEventListener('abort', onAbort);
+        rl.once('SIGINT', () => stop(new PromptCancelled()));
+        // Ctrl+D on an empty line (or stdin ending) closes readline without calling the question back;
+        // without this the login would wait for an answer that never comes. Same error as secret().
+        rl.once('close', () => stop(new Error('input ended')));
         rl.question(prompt, (answer) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
           rl.close();
           resolve(answer);
         });
       }),
-    secret: (prompt) =>
+    secret: (prompt, signal) =>
       new Promise<string>((resolve, reject) => {
-        output.write(prompt);
+        if (signal?.aborted) {
+          reject(abortError(signal));
+          return;
+        }
         const wasRaw = input.isRaw;
         // A multi-byte character can arrive split across two chunks.
         const decoder = new StringDecoder('utf8');
         let value = '';
+        let settled = false;
         const finish = (err?: Error) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
           input.removeListener('data', onData);
           input.setRawMode(wasRaw);
           input.pause();
@@ -246,19 +303,23 @@ function ttyPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteStream): Prom
           if (err) reject(err);
           else resolve(value);
         };
+        const onAbort = () => finish(abortError(signal!));
         const onData = (chunk: Buffer | string) => {
           const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
           for (const ch of text) {
             if (ch === '\r' || ch === '\n') return finish();
             if (ch === '\u0003') return finish(new PromptCancelled());
-            if (ch === '\u0004' && value === '') return finish(new Error('input ended'));
             if (ch === '\u007f' || ch === '\b') value = Array.from(value).slice(0, -1).join('');
+            else if (ch === '\u0004' && value === '') return finish(new Error('input ended'));
             else if (ch >= ' ') value += ch;
           }
         };
+        // Listen before the prompt is written: a closed pipe can abort from that write.
+        signal?.addEventListener('abort', onAbort);
         input.setRawMode(true);
         input.on('data', onData);
         input.resume();
+        output.write(prompt);
       }),
   };
 }
