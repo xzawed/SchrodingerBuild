@@ -2,9 +2,9 @@
 // Checks of the M3-B driver that run before it looks at an editor, Docker or the network.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -35,6 +35,78 @@ test('b11-control stops before planting anything when VS Code is not there', () 
     assert.equal(r.status, 1);
     assert.match(r.stderr, /no VS Code/);
     assert.deepEqual(readdirSync(temp), []);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+// M4 Task 8: the bare repository, the clones made from it and a worktree, and the wider cleanup. git only.
+const tempEnv = (temp) => ({ TEMP: temp, TMP: temp, TMPDIR: temp });
+const git = (args) => spawnSync('git', args, { encoding: 'utf8', timeout: 60_000 });
+
+test('bare, clone-from and worktree make the M4 clones, and cleanup removes every one of them', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'sbuild-m4-test-'));
+  const env = tempEnv(temp);
+  const work = join(temp, 'sbuild-e2e', 'm3b');
+  try {
+    let r = driver(['bare', '--name', 'm4'], env);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(existsSync(join(work, 'bare', 'm4.git', 'HEAD')));
+    const seed = readFileSync(join(work, 'm4-seed'), 'utf8');
+    assert.match(seed, /^[0-9a-f]{64}$/);
+    // Every launch of one measurement renders the same seed: a second bare keeps it.
+    assert.equal(driver(['bare', '--name', 'other'], env).status, 0);
+    assert.equal(readFileSync(join(work, 'm4-seed'), 'utf8'), seed);
+    assert.equal(driver(['bare', '--name', 'm4'], env).status, 1);
+
+    r = driver(['clone-from', '--name', 'a', '--from', 'm4'], env);
+    assert.equal(r.status, 0, r.stderr);
+    const a = join(work, 'clones', 'a');
+    // origin is the bare repository, so hostGit push and pull need no path.
+    assert.equal(resolve(git(['-C', a, 'config', 'remote.origin.url']).stdout.trim()), resolve(join(work, 'bare', 'm4.git')));
+    // A fixed identity of its own: commits do not take the requester's global name and e-mail.
+    assert.equal(git(['-C', a, 'config', '--local', 'user.email']).stdout.trim(), 'sbuild-e2e@example.invalid');
+    assert.equal(driver(['clone-from', '--name', 'a', '--from', 'm4'], env).status, 1);
+
+    writeFileSync(join(a, 'f.txt'), 'x\n');
+    assert.equal(git(['-C', a, 'add', 'f.txt']).status, 0);
+    assert.equal(git(['-C', a, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'x']).status, 0);
+    r = driver(['worktree', '--clone-name', 'a', '--name', 'wt'], env);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(existsSync(join(work, 'clones', 'wt', 'f.txt')));
+    assert.match(git(['-C', a, 'worktree', 'list', '--porcelain']).stdout, /clones[\\/]wt/);
+
+    mkdirSync(join(work, 'm4-marker'), { recursive: true });
+    writeFileSync(join(work, 'm4-marker', 'post-index-change-1'), '');
+    // Without --profile only the M4 part runs (no editor to look for).
+    r = driver(['cleanup'], env);
+    assert.equal(r.status, 0, r.stderr);
+    for (const left of ['bare', 'm4-marker', 'm4-seed', join('clones', 'a'), join('clones', 'wt')]) {
+      assert.equal(existsSync(join(work, left)), false, left);
+    }
+    // Nothing left to remove is not an error.
+    assert.equal(driver(['cleanup'], env).status, 0);
+  } finally {
+    rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test('clone-from and worktree refuse names and sources that are not there, and make nothing', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'sbuild-m4-test-'));
+  const env = tempEnv(temp);
+  try {
+    let r = driver(['clone-from', '--name', 'a', '--from', 'nope'], env);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /bare/);
+    r = driver(['clone-from', '--name', 'a'], env);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /--from/);
+    assert.equal(driver(['bare', '--name', 'Bad_Name'], env).status, 1);
+    assert.equal(driver(['clone-from', '--name', 'a', '--from', '../x'], env).status, 1);
+    r = driver(['worktree', '--clone-name', 'a', '--name', 'wt'], env);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /clone a/);
+    assert.equal(existsSync(join(temp, 'sbuild-e2e', 'm3b', 'clones')), false);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

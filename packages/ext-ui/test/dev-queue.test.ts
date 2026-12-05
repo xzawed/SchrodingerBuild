@@ -1,15 +1,23 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   BUILTIN_DEFAULTS,
+  HOST_GIT_COMMANDS,
   QueueError,
   boundPortCount,
   buttonLabel,
   channelCanary,
+  countConflictMarkers,
   fixtureFiles,
   forwardedPort,
+  gitActionResult,
+  gitBlobId,
+  m4DerivedCanary,
+  parseCachedRaw,
   parseDfSize,
+  plantCommands,
   countHostFiles,
   countStateFamilies,
   isChoice,
@@ -21,10 +29,12 @@ import {
   parseJsonText,
   parseQueue,
   pathHasPlainSegment,
+  readGitSummary,
   resumeAt,
   stepAnswers,
   summarizePing,
   summarizeRepoVersions,
+  summaryMatches,
   testResultCounts,
   treeDigest,
   excludedBy,
@@ -891,6 +901,264 @@ describe('resumeAt', () => {
     expect(resumeAt(11, 10)).toBe(11);
     expect(resumeAt(9, 10)).toBe(11);
     expect(resumeAt(undefined, 3)).toBe(4);
+  });
+});
+
+// M4 Task 8: the comparison and merge measurement steps (design chapter 8).
+describe('M4 harness steps (Task 8)', () => {
+  const one = (step: Record<string, unknown>) => parseQueue({ runId: 'x', steps: [step] }).steps[0];
+  const bad = (step: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [step] }));
+  const SHA = 'ab'.repeat(32);
+
+  it('parses the nine new steps', () => {
+    expect(one({ step: 'hostGit', window: 'container', args: ['commit', '-m', 'm4 e1 base'] })).toEqual({
+      step: 'hostGit',
+      window: 'container',
+      args: ['commit', '-m', 'm4 e1 base'],
+    });
+    expect(one({ step: 'hostGit', args: ['pull', '--no-rebase'], expectExit: 1 })).toEqual({ step: 'hostGit', args: ['pull', '--no-rebase'], expectExit: 1 });
+    expect(one({ step: 'gitSummary', expect: { conflicts: 2, changes: 0, untracked: 0, unreadable: 0, quickDiffServed: 1 }, timeoutMs: 60000 })).toEqual({
+      step: 'gitSummary',
+      expect: { conflicts: 2, changes: 0, untracked: 0, unreadable: 0, quickDiffServed: 1 },
+      timeoutMs: 60000,
+    });
+    expect(one({ step: 'gitSummary', expect: { quickDiffServed: 1 }, timeoutMs: 1000 })).toEqual({ step: 'gitSummary', expect: { quickDiffServed: 1 }, timeoutMs: 1000 });
+    expect(one({ step: 'gitOpen', path: 'dir with space/a#b?.txt', side: 'head', sha256: SHA, timeoutMs: 60000 })).toEqual({
+      step: 'gitOpen',
+      path: 'dir with space/a#b?.txt',
+      side: 'head',
+      sha256: SHA,
+      timeoutMs: 60000,
+    });
+    // Without sha256 only the tab is checked: a file holding a canary line has no fixed hash.
+    expect(one({ step: 'gitOpen', path: 'notes.txt', side: 'ours', timeoutMs: 60000 })).toEqual({ step: 'gitOpen', path: 'notes.txt', side: 'ours', timeoutMs: 60000 });
+    expect(one({ step: 'gitOpen', path: '%41.txt', side: 'theirs', timeoutMs: 1000 })).toMatchObject({ side: 'theirs' });
+    for (const action of ['merge', 'markResolved', 'keepRemaining', 'deleteFile']) {
+      expect(one({ step: 'gitAction', action, path: 'src/main.txt', timeoutMs: 120000 })).toEqual({ step: 'gitAction', action, path: 'src/main.txt', timeoutMs: 120000 });
+    }
+    for (const which of ['current', 'incoming', 'both']) {
+      expect(one({ step: 'acceptConflicts', path: 'src/main.txt', which })).toEqual({ step: 'acceptConflicts', path: 'src/main.txt', which });
+    }
+    for (const channel of ['head', 'ours', 'theirs', 'name']) {
+      expect(one({ step: 'writeCanaryLine', path: 'notes.txt', channel })).toEqual({ step: 'writeCanaryLine', path: 'notes.txt', channel });
+    }
+    expect(one({ step: 'writeCanaryLine', path: 'names', channel: 'name', open: true })).toEqual({ step: 'writeCanaryLine', path: 'names', channel: 'name', open: true });
+    expect(one({ step: 'plantHost', window: 'container' })).toEqual({ step: 'plantHost', window: 'container' });
+    expect(one({ step: 'unplantHost' })).toEqual({ step: 'unplantHost' });
+    expect(one({ step: 'markerCheck', expect: 'none' })).toEqual({ step: 'markerCheck', expect: 'none' });
+    expect(one({ step: 'markerCheck', expect: 'some', control: true })).toEqual({ step: 'markerCheck', expect: 'some', control: true });
+  });
+
+  it('takes a 64-digit lowercase hex m4Seed and the M4 scan values', () => {
+    const q = parseQueue({
+      runId: 'm4',
+      m4Seed: SHA,
+      steps: [{ step: 'secretScan', values: ['m4Canary', 'm4CanaryName'], targets: [{ kind: 'profile', label: 'logs', dir: 'logs' }] }],
+    });
+    expect(q.m4Seed).toBe(SHA);
+    expect(q.steps[0]).toMatchObject({ values: ['m4Canary', 'm4CanaryName'] });
+    expect(parseQueue({ runId: 'm4', steps: [] }).m4Seed).toBeUndefined();
+    for (const seed of ['ab'.repeat(31), 'AB'.repeat(32), 'g'.repeat(64), 'ab'.repeat(33), 5]) {
+      expect(at(() => parseQueue({ runId: 'x', m4Seed: seed, steps: [] }))).toBe('root.m4Seed');
+    }
+  });
+
+  it('writeCanaryLine and markerCheck take their fixed values only', () => {
+    expect(bad({ step: 'writeCanaryLine', path: 'notes.txt', channel: 'base' })).toBe('steps.0.channel');
+    expect(bad({ step: 'writeCanaryLine', path: 'notes.txt', channel: 'HEAD' })).toBe('steps.0.channel');
+    expect(bad({ step: 'writeCanaryLine', path: 'notes.txt' })).toBe('steps.0.channel');
+    expect(bad({ step: 'writeCanaryLine', path: '../x', channel: 'head' })).toBe('steps.0.path');
+    // Opening is for the name canary file (E4's positive control) only.
+    expect(bad({ step: 'writeCanaryLine', path: 'notes.txt', channel: 'head', open: true })).toBe('steps.0.open');
+    expect(bad({ step: 'writeCanaryLine', path: 'names', channel: 'name', open: false })).toBe('steps.0.open');
+    expect(bad({ step: 'writeCanaryLine', path: 'notes.txt', channel: 'head', value: 'secret' })).toBe('steps.0.value');
+    expect(bad({ step: 'markerCheck', expect: 'all' })).toBe('steps.0.expect');
+    expect(bad({ step: 'markerCheck' })).toBe('steps.0.expect');
+    expect(bad({ step: 'markerCheck', expect: 'none', control: false })).toBe('steps.0.control');
+    expect(bad({ step: 'markerCheck', expect: 'none', control: 'yes' })).toBe('steps.0.control');
+  });
+
+  it('hostGit refuses subcommands outside the list', () => {
+    expect(HOST_GIT_COMMANDS).toEqual(['add', 'commit', 'push', 'pull', 'fetch', 'merge', 'rebase', 'cherry-pick', 'checkout', 'switch', 'reset', 'rm', 'config', 'worktree']);
+    for (const first of HOST_GIT_COMMANDS) expect(one({ step: 'hostGit', args: [first] })).toEqual({ step: 'hostGit', args: [first] });
+    for (const first of ['gc', '-c', '--exec-path', '--exec-path=/tmp', '-C', 'COMMIT', 'Add', 'clone', 'daemon', 'submodule', 'filter-branch', '']) {
+      expect(bad({ step: 'hostGit', args: [first, 'x'] })).toBe('steps.0.args');
+    }
+    expect(bad({ step: 'hostGit', args: [] })).toBe('steps.0.args');
+    expect(bad({ step: 'hostGit', args: 'commit' })).toBe('steps.0.args');
+    expect(bad({ step: 'hostGit' })).toBe('steps.0.args');
+    expect(bad({ step: 'hostGit', args: ['commit', 'a\u0000b'] })).toBe('steps.0.args');
+    expect(bad({ step: 'hostGit', args: ['commit', 5] })).toBe('steps.0.args');
+    expect(bad({ step: 'hostGit', args: ['add', ...Array.from({ length: 64 }, () => 'x')] })).toBe('steps.0.args');
+    expect(bad({ step: 'hostGit', args: ['commit'], expectExit: 256 })).toBe('steps.0.expectExit');
+    expect(bad({ step: 'hostGit', args: ['commit'], cwd: 'C:\\x' })).toBe('steps.0.cwd');
+  });
+
+  it('rejects malformed git steps by field name', () => {
+    expect(bad({ step: 'gitSummary', expect: {}, timeoutMs: 1000 })).toBe('steps.0.expect');
+    expect(bad({ step: 'gitSummary', expect: { conflict: 1 }, timeoutMs: 1000 })).toBe('steps.0.expect.conflict');
+    expect(bad({ step: 'gitSummary', expect: { changes: -1 }, timeoutMs: 1000 })).toBe('steps.0.expect.changes');
+    expect(bad({ step: 'gitSummary', expect: { changes: 1.5 }, timeoutMs: 1000 })).toBe('steps.0.expect.changes');
+    expect(bad({ step: 'gitSummary', expect: [1], timeoutMs: 1000 })).toBe('steps.0.expect');
+    expect(bad({ step: 'gitSummary', expect: { changes: 1 } })).toBe('steps.0.timeoutMs');
+    expect(bad({ step: 'gitOpen', path: 'a', side: 'base', timeoutMs: 1000 })).toBe('steps.0.side');
+    expect(bad({ step: 'gitOpen', path: 'a', side: 'head', sha256: 'AB'.repeat(32), timeoutMs: 1000 })).toBe('steps.0.sha256');
+    expect(bad({ step: 'gitOpen', path: '/workspace/a', side: 'head', timeoutMs: 1000 })).toBe('steps.0.path');
+    expect(bad({ step: 'gitOpen', path: 'a', side: 'head', timeoutMs: 10 })).toBe('steps.0.timeoutMs');
+    expect(bad({ step: 'gitAction', action: 'commit', path: 'a', timeoutMs: 1000 })).toBe('steps.0.action');
+    expect(bad({ step: 'gitAction', action: 'merge', path: 'a', timeoutMs: 1000, confirmed: false })).toBe('steps.0.confirmed');
+    expect(bad({ step: 'gitAction', action: 'merge', path: 'a' })).toBe('steps.0.timeoutMs');
+    expect(bad({ step: 'acceptConflicts', path: 'a', which: 'theirs' })).toBe('steps.0.which');
+    expect(bad({ step: 'acceptConflicts', path: 'a' })).toBe('steps.0.which');
+    expect(bad({ step: 'plantHost', marker: 'C:\\x' })).toBe('steps.0.marker');
+    expect(bad({ step: 'unplantHost', path: 'a' })).toBe('steps.0.path');
+  });
+});
+
+describe('M4 harness helpers (Task 8)', () => {
+  const SEED = '0123456789abcdef'.repeat(4);
+
+  it('derives one 64-digit canary per channel from the seed, never the seed itself', () => {
+    const values = (['head', 'ours', 'theirs', 'name'] as const).map((c) => m4DerivedCanary(SEED, c));
+    expect(values[0]).toBe(createHash('sha256').update(`${SEED}:head`).digest('hex'));
+    expect(new Set(values).size).toBe(4);
+    for (const v of values) {
+      expect(v).toMatch(/^[0-9a-f]{64}$/);
+      expect(v).not.toBe(SEED);
+    }
+    expect(m4DerivedCanary('f'.repeat(64), 'head')).not.toBe(values[0]);
+  });
+
+  it('gitBlobId hashes like git hash-object for both object formats', () => {
+    // `printf 'hello\n' | git hash-object --stdin`, in a SHA-1 and in a SHA-256 repository (git 2.56).
+    expect(gitBlobId(Buffer.from('hello\n'), 'sha1')).toBe('ce013625030ba8dba906f756967f9e9ca394464a');
+    expect(gitBlobId(Buffer.from('hello\n'), 'sha256')).toBe('2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4');
+  });
+
+  it('parseCachedRaw keeps the staged blobs of added, modified and type-changed paths', () => {
+    const a = 'a'.repeat(40);
+    const b = 'b'.repeat(40);
+    const z = '0'.repeat(40);
+    const raw = Buffer.from(
+      [
+        `:100644 100644 ${a} ${b} M`,
+        'enc/one',
+        `:000000 100644 ${z} ${a} A`,
+        'two',
+        `:100644 000000 ${a} ${z} D`,
+        'gone',
+        `:000000 000000 ${z} ${z} U`,
+        'conflict',
+        `:120000 100644 ${a} ${b} T`,
+        'link',
+        `:000000 100644 ${z} ${z} A`,
+        'intent-to-add',
+        '',
+      ].join('\0'),
+    );
+    expect(parseCachedRaw(raw)).toEqual([
+      { path: 'enc/one', oid: b },
+      { path: 'two', oid: a },
+      { path: 'link', oid: b },
+    ]);
+    expect(parseCachedRaw(Buffer.alloc(0))).toEqual([]);
+    expect(parseCachedRaw(Buffer.from(`:100644 100644 ${a} ${b} M\0no-terminator`))).toBeUndefined();
+    expect(parseCachedRaw(Buffer.from('garbage\0path\0'))).toBeUndefined();
+    expect(parseCachedRaw(Buffer.from(`:100644 100644 ${a} ${b} M\0../escape\0`))).toBeUndefined();
+  });
+
+  it('countConflictMarkers counts marker lines of both conflict styles', () => {
+    expect(countConflictMarkers('a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> incoming\n')).toBe(3);
+    expect(countConflictMarkers('<<<<<<< HEAD\r\nb\r\n||||||| base\r\nx\r\n=======\r\nc\r\n>>>>>>> incoming')).toBe(4);
+    expect(countConflictMarkers('a\nb\n')).toBe(0);
+    // Not at the start of a line, or longer runs used as text, are not markers.
+    expect(countConflictMarkers('x <<<<<<< HEAD\n========\n')).toBe(0);
+  });
+
+  it('readGitSummary keeps counts only and summaryMatches needs an available state', () => {
+    const s = readGitSummary({ seq: 3, available: true, conflicts: 2, changes: 1, untracked: 0, unreadable: 0, quickDiffServed: 4, extra: 'x' });
+    expect(s).toEqual({ available: true, conflicts: 2, changes: 1, untracked: 0, unreadable: 0, quickDiffServed: 4 });
+    expect(readGitSummary({ available: true, conflicts: '2' })).toBeUndefined();
+    expect(readGitSummary(undefined)).toBeUndefined();
+    expect(summaryMatches(s!, { conflicts: 2, changes: 1 })).toBe(true);
+    expect(summaryMatches(s!, { conflicts: 1 })).toBe(false);
+    // quickDiffServed is a lower bound.
+    expect(summaryMatches(s!, { quickDiffServed: 1 })).toBe(true);
+    expect(summaryMatches(s!, { quickDiffServed: 5 })).toBe(false);
+    // Zero counts before the first state are not a match.
+    const before = readGitSummary({ seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, unreadable: 0, quickDiffServed: 0 })!;
+    expect(summaryMatches(before, { changes: 0 })).toBe(false);
+  });
+
+  it('gitActionResult passes only a well-formed outcome that did the action', () => {
+    expect(gitActionResult('merge', 'written')).toEqual({ ok: true, outcome: 'written' });
+    expect(gitActionResult('merge', 'stale')).toEqual({ ok: false, outcome: 'stale' });
+    expect(gitActionResult('merge', 'D:\\secret')).toEqual({ ok: false, outcome: 'invalid' });
+    expect(gitActionResult('merge', { resolved: 1 })).toEqual({ ok: false, outcome: 'invalid' });
+    const done = { resolved: 1, failed: 0, refused: 0, unsettled: 0 };
+    expect(gitActionResult('markResolved', done)).toEqual({ ok: true, outcome: done });
+    expect(gitActionResult('keepRemaining', { ...done, unsettled: 1, resolved: 0 })).toEqual({ ok: false, outcome: { ...done, unsettled: 1, resolved: 0 } });
+    expect(gitActionResult('deleteFile', { ...done, failed: 1 })).toEqual({ ok: false, outcome: { ...done, failed: 1 } });
+    expect(gitActionResult('markResolved', { error: 'busy' })).toEqual({ ok: false, outcome: { error: 'busy' } });
+    expect(gitActionResult('markResolved', { error: 'D:\\x' })).toEqual({ ok: false, outcome: 'invalid' });
+    expect(gitActionResult('markResolved', { resolved: 1, failed: 0, refused: 0, unsettled: 0, path: 'secret' })).toEqual({ ok: true, outcome: done });
+    expect(gitActionResult('markResolved', 'written')).toEqual({ ok: false, outcome: 'invalid' });
+  });
+
+  it('plantCommands writes markers under the marker folder and refuses a quote in its path', () => {
+    const p = plantCommands('C:\\Temp\\sbuild-e2e\\m3b\\m4-marker');
+    for (const text of [p.fsmonitor, p.clean, p.hook]) expect(text).toContain("'C:/Temp/sbuild-e2e/m3b/m4-marker/");
+    // The clean filter passes the content through: the planted filter must not change what a control commits.
+    expect(p.clean.trimEnd().endsWith('cat')).toBe(true);
+    expect(p.hook.startsWith('#!/bin/sh\n')).toBe(true);
+    expect(p.attributes).toBe('* filter=mark\n');
+    expect(() => plantCommands("C:\\it's\\m4-marker")).toThrow();
+  });
+});
+
+// M4 Task 8: the measurement queues (scripts/e2e/m4/queue-*.json), one per window in Task 9's E1–E8 order. Each must
+// pass the real parser with stand-ins for the driver's placeholders.
+describe('M4 queue templates', () => {
+  const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm4');
+  const files = existsSync(dir) ? readdirSync(dir).filter((f) => /^queue-.*\.json$/.test(f)).sort() : [];
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{m4Seed\}\}/g, 'ab'.repeat(32))
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|m4Fixture)\}\}/g, '/m4/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+  const parsed = () => files.map((f) => ({ f, q: parseQueue(JSON.parse(fill(readFileSync(join(dir, f), 'utf8')))) }));
+
+  it('there is one template per window, in the window order of E1–E8', () => {
+    expect(files).toEqual([
+      'queue-01-a-e1-e2.json',
+      'queue-02-b-e3-theirs.json',
+      'queue-03-a-e3-ours-e6.json',
+      'queue-04-b-e3-check-theirs-diff3.json',
+      'queue-05-a-e3-ours-diff3.json',
+      'queue-06-b-e3-check-theirs-rebase.json',
+      'queue-07-a-e3-ours-rebase.json',
+      'queue-08-b-e3-check.json',
+      'queue-09-scan-e4-e7.json',
+      'queue-10-a-e5-rekey.json',
+      'queue-11-a-e5-destroyed.json',
+      'queue-12-wt-e8.json',
+    ]);
+  });
+  for (const f of files) {
+    it(`${f} parses`, () => {
+      const q = parseQueue(JSON.parse(fill(readFileSync(join(dir, f), 'utf8'))));
+      expect(q.steps.length).toBeGreaterThan(0);
+    });
+  }
+  it('every queue that writes or scans an M4 canary carries the seed', () => {
+    for (const { f, q } of parsed()) {
+      const usesSeed = q.steps.some(
+        (s) => s.step === 'writeCanaryLine' || (s.step === 'secretScan' && s.values.some((v) => v === 'm4Canary' || v === 'm4CanaryName')),
+      );
+      expect(usesSeed && q.m4Seed === undefined, f).toBe(false);
+    }
   });
 });
 
