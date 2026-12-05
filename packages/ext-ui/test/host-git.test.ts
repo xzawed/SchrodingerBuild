@@ -14,6 +14,7 @@ import {
   openGitContext,
   readBlobs,
   readGitState,
+  scrubbedGitEnv,
   stillUnmerged,
   withoutGitPointers,
 } from '../src/host-git.js';
@@ -729,6 +730,32 @@ test(
   },
   GIT_TIMEOUT_MS,
 );
+
+test('scrubbedGitEnv drops the repository and config variables in any case, adds ours and leaves the base alone', () => {
+  const base: NodeJS.ProcessEnv = {
+    PATH: '/usr/bin',
+    GIT_AUTHOR_NAME: 'kept',
+    GIT_DIR: 'forged/.git',
+    git_object_directory: 'forged/.git/objects',
+    Git_Work_Tree: 'w',
+    GIT_INDEX_FILE: 'i',
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: 'a',
+    GIT_COMMON_DIR: 'c',
+    // The list `withoutGitPointers` shares with the dev harness (Grok review of PR #127).
+    GIT_NAMESPACE: 'ns',
+    git_ceiling_directories: '/x',
+    GIT_CONFIG_PARAMETERS: "'core.fsmonitor'='x'",
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'core.fsmonitor',
+    GIT_CONFIG_VALUE_0: 'x',
+    GIT_TERMINAL_PROMPT: '1',
+    git_no_lazy_fetch: '0',
+  };
+  const before = { ...base };
+  // One spelling each of ours: a lower-case copy in the base is dropped, not left beside it.
+  expect(scrubbedGitEnv(base)).toEqual({ PATH: '/usr/bin', GIT_AUTHOR_NAME: 'kept', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' });
+  expect(base).toEqual(before);
+});
 
 test(
   'addPaths refuses a conflicted path that is now a folder',

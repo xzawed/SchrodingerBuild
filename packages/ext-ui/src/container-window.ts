@@ -85,7 +85,10 @@ const HEARTBEAT_TRIES = 3;
 const HEARTBEAT_RETRY_MS = 5_000;
 /** The server's rekey lease lasts 30 minutes; renewed well before that while WS.rekey runs. */
 const REKEY_LEASE_RENEW_MS = 10 * 60_000;
-/** Empty folder for `core.hooksPath` in host git calls, under the extension's global storage (M4 design 6.2). */
+/**
+ * Empty folder for `core.hooksPath` in host git calls, under the extension's global storage (M4 design 6.2). Also
+ * the working directory of the rekey confirmation's git call (`commitsBehindUpstream`), which must not be the clone.
+ */
 export const GIT_EMPTY_HOOKS = 'git-empty-hooks';
 const VSIX_IN_CONTAINER = '/tmp/sbuild-workspace.vsix';
 const VSCODE_CLI_DIR = /^\/root\/\.vscode-server\/bin\/[A-Za-z0-9._-]+$/;
@@ -858,7 +861,7 @@ export class ContainerWindow {
 
   private async rekeyOnce(): Promise<void> {
     const { ctx } = this;
-    const behind = await commitsBehindUpstream(this.record.clonePath);
+    const behind = await commitsBehindUpstream(this.record.clonePath, { cwd: join(ctx.ext.globalStorageUri.fsPath, GIT_EMPTY_HOOKS) });
     const { proceed } = BUTTONS.rekeyConfirm;
     const choice = await ctx.prompts.message('rekeyConfirm', 'warn', rekeyConfirmText(this.rekeyRequired, behind), { modal: true }, proceed);
     if (choice !== proceed || this.ending !== undefined) return;

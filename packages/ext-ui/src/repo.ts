@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
-import { open, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, open, readdir } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { HEADER_LENGTH, TAG_LENGTH, isEncrypted, parseHeader } from '@sbuild/crypto';
 import { isBuiltinDevImage } from '@sbuild/ext-protocol';
 import type { DevImage } from './container.js';
+import { scrubbedGitEnv } from './host-git.js';
 
 const run = promisify(execFile);
 
@@ -173,20 +174,35 @@ export async function cloneIsEmpty(root: string): Promise<boolean> {
   return (await readdir(root)).every(isGitEntry);
 }
 
-/** `## <branch>...<upstream> [ahead A, behind B]`: B, 0 without a behind count, undefined without an upstream. */
-export function parseBehind(statusFirstLine: string): number | undefined {
-  if (!statusFirstLine.startsWith('## ')) return undefined;
-  const branch = statusFirstLine.slice(3);
-  if (!branch.includes('...') || branch.endsWith('[gone]')) return undefined;
-  const behind = /\[(?:ahead \d+, )?behind (\d+)\]$/.exec(branch);
-  return behind === null ? 0 : Number(behind[1]);
+export interface BehindOptions {
+  /** git's working directory: a host folder the container cannot write (the empty hooks folder), never the clone. Created if missing. */
+  cwd: string;
+  /** The environment to scrub and pass; the process environment by default. */
+  env?: NodeJS.ProcessEnv;
 }
 
-/** Commits the upstream has that the branch lacks, as of the last fetch (no network); undefined if unknown. */
-export async function commitsBehindUpstream(root: string): Promise<number | undefined> {
+/**
+ * Commits the upstream has that the branch lacks, as of the last fetch (no network); undefined without an upstream,
+ * for a gone upstream or a detached HEAD, and on any failure.
+ *
+ * Runs during a container session, whose code can write the clone's work tree. So the only git call is
+ * `git -C <clone> -c core.fsmonitor=false rev-list --count HEAD..@{upstream} --`: it reads refs, config and commit
+ * objects in `.git`, not the work tree, the index or `.gitattributes` (one planted there could pick a filter from the
+ * user's config, which `git status` would run). The trailing `--` keeps git from checking whether the range is also a
+ * work-tree file name. As in `host-git.ts`, git gets `scrubbedGitEnv` (no `GIT_DIR` or `GIT_OBJECT_DIRECTORY`, which
+ * a relative value would resolve inside the clone) and a working directory outside the clone. Not covered, as there:
+ * a user config `include.path` or `includeIf` that points at a file in the clone (docs/extension.md "호스트 git").
+ */
+export async function commitsBehindUpstream(root: string, opts: BehindOptions): Promise<number | undefined> {
   try {
-    const out = await git(root, ['status', '-b', '--porcelain=v1', '--untracked-files=no']);
-    return parseBehind(out.split('\n', 1)[0]!.trimEnd());
+    await mkdir(opts.cwd, { recursive: true });
+    const { stdout } = await run(
+      'git',
+      ['-C', resolve(root), '-c', 'core.fsmonitor=false', 'rev-list', '--count', 'HEAD..@{upstream}', '--'],
+      { cwd: opts.cwd, env: scrubbedGitEnv(opts.env), encoding: 'utf8', windowsHide: true },
+    );
+    const out = stdout.trim();
+    return /^\d+$/.test(out) ? Number(out) : undefined;
   } catch {
     return undefined;
   }

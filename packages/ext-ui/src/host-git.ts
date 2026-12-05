@@ -79,7 +79,8 @@ const CONFIG_PAIR = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/;
 /**
  * `env` without `GIT_POINTER_ENV` and the `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` pairs, and without `alsoRemove` (the
  * variables the caller sets itself), each in any case: Windows names are case-insensitive, and two spellings of one
- * variable would leave which one git sees to chance. Also used by the dev harness for its own git calls.
+ * variable would leave which one git sees to chance. Returns a new object; `env` is not changed. The dev harness uses
+ * it alone for the user's (unguarded) git; product calls use `scrubbedGitEnv`.
  */
 export function withoutGitPointers(env: NodeJS.ProcessEnv, alsoRemove: readonly string[] = []): NodeJS.ProcessEnv {
   const removed = new Set(alsoRemove.map((key) => key.toUpperCase()));
@@ -92,10 +93,13 @@ export function withoutGitPointers(env: NodeJS.ProcessEnv, alsoRemove: readonly 
   return out;
 }
 
-/** The process environment without repository pointers, plus ours. */
-function gitEnv(): NodeJS.ProcessEnv {
+/**
+ * `base` (the process environment by default) without repository pointers (`withoutGitPointers`), plus ours. Returns
+ * a new object; `base` is not changed. Used by `spawnGit` here and by `commitsBehindUpstream` in `repo.ts`.
+ */
+export function scrubbedGitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return {
-    ...withoutGitPointers(process.env, ['GIT_TERMINAL_PROMPT', 'GIT_NO_LAZY_FETCH']),
+    ...withoutGitPointers(base, ['GIT_TERMINAL_PROMPT', 'GIT_NO_LAZY_FETCH']),
     GIT_TERMINAL_PROMPT: '0',
     // Partial clones: `cat-file` must not ask the remote for a missing object (git 2.44+; older git ignores it).
     GIT_NO_LAZY_FETCH: '1',
@@ -135,7 +139,7 @@ function spawnGit(hooksDir: string, argv: string[], opts: RunOptions = {}): Prom
         // Never the clone: a working directory the container can write must not be where git is looked up or runs.
         // (Measured: Node 24 / libuv 1.51 on Windows did not search it; this does not rely on that.)
         cwd: hooksDir,
-        env: gitEnv(),
+        env: scrubbedGitEnv(),
         encoding: 'buffer',
         windowsHide: true,
         timeout: TIMEOUT_MS,
