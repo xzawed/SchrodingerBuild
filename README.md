@@ -1,7 +1,7 @@
 <p align="center"><b>English</b> · <a href="README.ko.md">한국어</a></p>
 
 <p align="center">
-  <img src="docs/assets/readme/hero-en.svg" width="100%" alt="SchrodingerBuild: source code stays encrypted in Git, in backups and in every clone, and is decrypted only inside the container where you edit and build.">
+  <img src="docs/assets/readme/hero-en.svg" width="100%" alt="SchrodingerBuild: source code stays encrypted in Git, in backups and in every clone, and you edit and build it decrypted inside disposable containers.">
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@ Source code leaks in ordinary ways. SchrodingerBuild makes the leaked copy usele
 ## Same repository, two views
 
 <p align="center">
-  <img src="docs/assets/readme/two-views-en.svg" width="100%" alt="Left: the host clone shows only base32-encrypted names and binary content that starts with the SCHR magic; git diff --stat reports binary changes. Right: the container window shows the same files with readable names and Go source.">
+  <img src="docs/assets/readme/two-views-en.svg" width="100%" alt="Left: the host clone shows base32-encrypted names and binary content that starts with the SCHR magic; git diff --stat reports binary changes. Right: the container window shows the same files with readable names and Go source.">
 </p>
 
 Git, remotes and backups only ever see the left side. The right side exists while an edit session is open, inside the container's memory file system (tmpfs). The names and the hex bytes in the picture are real output of `@sbuild/crypto`.
@@ -56,7 +56,7 @@ Git, remotes and backups only ever see the left side. The right side exists whil
 ### Architecture
 
 <p align="center">
-  <img src="docs/assets/readme/architecture-en.svg" width="100%" alt="Architecture. Top: the self-hosted key server with PostgreSQL holding wrapped keys, and the Git remote holding ciphertext. Developer PC: sbuild-ui and the sbuild CLI get keys from the key server; the host clone holds ciphertext and syncs with the Git remote. Docker: the dev container runs sbuild-workspace with keys in memory and plaintext in tmpfs, connected to the clone by a ciphertext /repo bind mount; the build and run containers use a no-network helper and a tmpfs volume, reading the clone read-only.">
+  <img src="docs/assets/readme/architecture-en.svg" width="100%" alt="Architecture. Top: the self-hosted key server with PostgreSQL holding wrapped keys, and the Git remote holding encrypted files. Developer PC: sbuild-ui and the sbuild CLI get keys from the key server; the host clone holds encrypted files and plain Git metadata and syncs with the Git remote. Docker: the dev container runs sbuild-workspace with keys in memory and plaintext in tmpfs, connected to the clone by a ciphertext /repo bind mount; the build and run containers use a no-network helper and a tmpfs volume, reading the clone read-only.">
 </p>
 
 - **The sync engine writes only ciphertext into the host clone.** Edits are encrypted and written back atomically. The clone reaches the container as a bind mount whose `.git` is read-only. If code in the container writes anything else into the clone, the end-of-session check catches it and the clone is not reopened.
@@ -105,9 +105,9 @@ sequenceDiagram
   UI->>UI: Reopen the clone only if the check is clean
 ```
 
-The login token is used only to issue the edit session and is then discarded. A session also ends on expiry, revocation, a lost connection to the server, or a vanished container. Unsaved editors are kept as encrypted drafts and come back at the next start, except when the container vanished or sync stopped. If the editor crashes, the watchdog inside the container ends the container about 290 seconds later. The exact rules and timings are in [docs/extension.md](docs/extension.md#세션이-끝나는-경우와-안내-문구).
+The login token is used only to issue the edit session and is then discarded. A session also ends on expiry, revocation, a lost connection to the server, or a vanished container. Unsaved editors are kept as encrypted drafts and come back at the next start, except when the container vanished or sync stopped. A forced quit or a power loss leaves no draft; the 1-second autosave is what remains. If the editor crashes, the watchdog inside the container ends the container about 290 seconds later. The exact rules and timings are in [docs/extension.md](docs/extension.md#세션이-끝나는-경우와-안내-문구).
 
-Commit and push from the local window or a host terminal as usual. Git sees ciphertext only.
+Commit and push from the local window or a host terminal as usual. Git stores file contents and names as ciphertext; commit messages stay as you write them.
 
 ### Sealed build and run
 
@@ -132,7 +132,7 @@ sequenceDiagram
   Note over CLI,A: sbuild run app.sbx
   CLI->>Srv: Log in, one-time run token
   Srv-->>CLI: Artifact keys only
-  CLI->>H: Artifact key on stdin
+  CLI->>H: Artifact keys on stdin
   H->>H: Unseal into a tmpfs volume
   CLI->>A: Start the app, ports on 127.0.0.1 unless -p says otherwise
   CLI->>CLI: When the app stops, delete the volume and log out
@@ -369,7 +369,7 @@ packages/
 images/                                  dev images (Go, Python, Rust) and the watchdog
 examples/                                one project with Rust, Go and Python build targets
 docker/                                  server container image
-docs/                                    guides, designs, plans, e2e reports, operator guides
+docs/                                    guides, designs, plans, measurement reports
 scripts/                                 CI checks, the Linux test runner and the e2e harness
 docker-compose.yml                       self-hosted deployment (PostgreSQL + server)
 docker-compose.dev.yml                   PostgreSQL for development and tests

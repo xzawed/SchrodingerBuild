@@ -44,7 +44,7 @@
 <path d="M 900 245 A 170 9 0 0 1 1240 245 V 331 A 170 9 0 0 1 900 331 Z" fill="#17140c" stroke="#f2b34a" stroke-width="1.6"/>
 <ellipse cx="1070" cy="245" rx="170" ry="9" fill="#17140c" stroke="#f2b34a" stroke-width="1.6"/>
 <text x="1070" y="292" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="16" font-weight="700" fill="#e6edf3">호스트 클론</text>
-<text x="1070" y="312" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">암호문 + 암호화된 이름</text>
+<text x="1070" y="312" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">암호화된 파일·이름, 평문 Git 메타데이터</text>
 
 <!-- docker -->
 <rect x="44" y="392" width="836" height="320" rx="16" fill="none" stroke="#6cb6ff" stroke-opacity="0.45" stroke-width="1.5" stroke-dasharray="4 5"/>
