@@ -430,6 +430,32 @@ test('destroyed versions read as destroyed, other unavailable versions as no-key
   expect(await model.object(oid(2), 'b.txt')).toEqual({ kind: 'unreadable', reason: 'destroyed' });
 });
 
+test('a missing key for a destroyed version reads as destroyed and does not wait', async () => {
+  const { model, engine, blobs, onChange } = setup();
+  blobs.set(oid(1), cipher('x'));
+  model.apply(state(1, [changed('a.txt', 'modified', oid(1))]));
+  model.keysChanged([3]);
+  onChange.mockClear();
+
+  // The engine has not been told yet (it would ask the server for the key): the model knows better.
+  engine.readGitObject.mockReturnValue({ kind: 'missing-key', version: 3 });
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'unreadable', reason: 'destroyed' });
+  model.keysChanged([]);
+  expect(onChange).not.toHaveBeenCalled();
+
+  // Another version still waits for its key.
+  engine.readGitObject.mockReturnValue({ kind: 'missing-key', version: 4 });
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'waiting-keys', version: 4 });
+
+  // A merge side of a destroyed version cannot be read; it does not wait either.
+  const merge = uuSetup('a\n', 'b\n', 'c\n');
+  merge.model.keysChanged([3]);
+  merge.engine.readGitObject.mockReturnValue({ kind: 'missing-key', version: 3 });
+  expect(await merge.model.mergeWithMarkers('src/m.txt')).toBe('unreadable');
+  merge.engine.readGitObject.mockReturnValue({ kind: 'missing-key', version: 4 });
+  expect(await merge.model.mergeWithMarkers('src/m.txt')).toBe('waiting-keys');
+});
+
 test('TAMPERED reads as path-or-damaged and WRONG_PROJECT as other-project', async () => {
   const { model, engine, blobs } = setup();
   blobs.set(oid(1), cipher('x'));
@@ -511,6 +537,42 @@ test('objects over 5 MiB or not text are not compared', async () => {
   });
   expect(await view('nul.bin')).toEqual({ kind: 'not-compared', reason: 'too-large' });
   expect(engine.readGitObject).toHaveBeenCalledTimes(engineCalls);
+});
+
+test('an answer longer than any 8 MiB object reaches neither the decoder nor the engine', async () => {
+  const maxChars = Math.ceil(MAX_OBJECT_BYTES / 3) * 4;
+  // The longest real answer for a refused size, MAX_OBJECT_BYTES + 1 bytes, is not over this length:
+  // the decoded size catches that one (previous test). This one is caught before decoding.
+  expect(Buffer.alloc(MAX_OBJECT_BYTES + 1).toString('base64').length).toBeLessThanOrEqual(maxChars);
+  // Base64 decoding skips whitespace: decoded, this would be a small object the engine opens.
+  const padded = cipher('x').toString('base64') + ' '.repeat(maxChars);
+  expect(Buffer.from(padded, 'base64').equals(cipher('x'))).toBe(true);
+
+  const { model, engine, host } = setup();
+  model.apply(state(1, [changed('a.txt', 'modified', oid(1))]));
+  host.readObjects.mockResolvedValueOnce({ ok: true, objects: [{ id: oid(1), data: padded }] });
+  const from = vi.spyOn(Buffer, 'from');
+  try {
+    expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'not-compared', reason: 'too-large' });
+    expect(from.mock.calls.some((call) => call[0] === padded)).toBe(false);
+  } finally {
+    from.mockRestore();
+  }
+  expect(engine.readGitObject).not.toHaveBeenCalled();
+
+  // The merge reads its sides the same way.
+  const merge = uuSetup('a\n', 'b\n', 'c\n');
+  merge.host.readObjects.mockResolvedValueOnce({
+    ok: true,
+    objects: [
+      { id: oid(1), data: padded },
+      { id: oid(2), data: cipher('b\n').toString('base64') },
+      { id: oid(3), data: cipher('c\n').toString('base64') },
+    ],
+  });
+  expect(await merge.model.mergeWithMarkers('src/m.txt')).toBe('too-large');
+  expect(merge.engine.readGitObject).not.toHaveBeenCalled();
+  expect(merge.engine.writeMergeResult).not.toHaveBeenCalled();
 });
 
 test('an id the host no longer knows is gone', async () => {
@@ -897,6 +959,70 @@ test('resolve runs one at a time, maps the host refusals and batches large calls
   });
 });
 
+test('clear stops a resolve in flight before it settles more or asks the host', async () => {
+  // Cleared while the second path settles: the first one is never marked.
+  const second = setup();
+  second.model.apply(state(1, [conflict('a.txt', 'UU', 1), conflict('b.txt', 'UU', 1)]));
+  const gate: { release?: () => void } = {};
+  second.engine.settlePath
+    .mockResolvedValueOnce('file')
+    .mockImplementationOnce(() => new Promise<SettleOutcome>((resolve) => (gate.release = () => resolve('file'))));
+  const resolving = second.model.resolve(['a.txt', 'b.txt']);
+  await vi.waitFor(() => expect(gate.release).toBeDefined());
+  second.model.clear();
+  gate.release!();
+  expect(await resolving).toEqual({ error: 'failed' });
+  expect(second.engine.settlePath).toHaveBeenCalledTimes(2);
+  expect(second.host.markResolved).not.toHaveBeenCalled();
+
+  // Cleared while the first path settles: the next path is not settled at all.
+  const first = setup();
+  first.model.apply(state(1, [conflict('a.txt', 'UU', 1), conflict('b.txt', 'UU', 1)]));
+  const firstGate: { release?: () => void } = {};
+  first.engine.settlePath.mockImplementationOnce(
+    () => new Promise<SettleOutcome>((resolve) => (firstGate.release = () => resolve('file'))),
+  );
+  const early = first.model.resolve(['a.txt', 'b.txt']);
+  await vi.waitFor(() => expect(firstGate.release).toBeDefined());
+  first.model.clear();
+  firstGate.release!();
+  expect(await early).toEqual({ error: 'failed' });
+  expect(first.engine.settlePath).toHaveBeenCalledTimes(1);
+  expect(first.host.markResolved).not.toHaveBeenCalled();
+
+  // Cleared while the host marks the first batch: the next batch is not sent.
+  const batches = setup();
+  const many = Array.from({ length: MAX_MARK_RESOLVED + 1 }, (_, i) => conflict(`m${i}.txt`, 'UU', 1));
+  batches.model.apply(state(1, many));
+  const markGate: { release?: () => void } = {};
+  batches.host.markResolved.mockImplementationOnce(
+    (paths: string[]) =>
+      new Promise<MarkResolvedResult>(
+        (resolve) => (markGate.release = () => resolve({ ok: true, resolved: paths.length, failed: 0, refused: 0 })),
+      ),
+  );
+  const batched = batches.model.resolve(many.map((_, i) => `m${i}.txt`));
+  await vi.waitFor(() => expect(markGate.release).toBeDefined());
+  batches.model.clear();
+  markGate.release!();
+  expect(await batched).toEqual({ error: 'failed' });
+  expect(batches.host.markResolved).toHaveBeenCalledTimes(1);
+
+  // deleteAndResolve likewise.
+  const deleting = setup();
+  deleting.model.apply(state(1, [conflict('d.txt', 'UD', 1)]));
+  const deleteGate: { release?: () => void } = {};
+  deleting.engine.settlePath.mockImplementationOnce(
+    () => new Promise<SettleOutcome>((resolve) => (deleteGate.release = () => resolve('absent'))),
+  );
+  const deleted = deleting.model.deleteAndResolve('d.txt');
+  await vi.waitFor(() => expect(deleteGate.release).toBeDefined());
+  deleting.model.clear();
+  deleteGate.release!();
+  expect(await deleted).toEqual({ error: 'failed' });
+  expect(deleting.host.markResolved).not.toHaveBeenCalled();
+});
+
 test('deleteAndResolve deletes inside the engine job and resolves', async () => {
   const { model, engine, host } = setup();
   model.apply(state(1, [conflict('d.txt', 'UD', 1)]));
@@ -967,6 +1093,72 @@ test('summary has numbers only', () => {
   model.apply({ seq: 8, available: false, reason: 'no-git' });
   expect(model.summary()).toEqual({ ...EMPTY_SUMMARY, seq: 8, quickDiffServed: 2 });
   expect(new GitModel(engine, host, () => {}).summary()).toEqual(EMPTY_SUMMARY);
+});
+
+test('errors from the engine and the host never come back in what the model returns', async () => {
+  // Engine and fs errors name plaintext paths; the model has no logger, so its results are all that could carry one.
+  const MESSAGE = 'ELEAK: open /workspace/leak/only-in-errors.txt';
+  const leak = () => new Error(MESSAGE);
+  const { model, engine, host, blobs, onChange } = setup();
+  for (const n of [1, 2, 3]) blobs.set(oid(n), cipher(`side ${n}\n`));
+  engine.decryptRepoPath.mockImplementation((repoRel: string) => {
+    if (repoRel === enc('boom.txt')) throw leak();
+    return dec(repoRel);
+  });
+  const results: unknown[] = [];
+  results.push(
+    model.apply(
+      state(1, [
+        conflict('m.txt', 'UU', 1),
+        conflict('d.txt', 'UD', 1),
+        changed('h.txt', 'modified', oid(1)),
+        changed('boom.txt', 'modified', oid(2)),
+      ]),
+    ),
+  );
+  host.readObjects.mockRejectedValueOnce(leak());
+  results.push(await model.object(oid(1), 'h.txt'));
+  engine.readGitObject.mockImplementationOnce(() => {
+    throw leak();
+  });
+  results.push(await model.object(oid(1), 'h.txt'));
+  host.readObjects.mockRejectedValueOnce(leak());
+  results.push(await model.mergeWithMarkers('m.txt'));
+  engine.readGitObject.mockImplementationOnce(() => {
+    throw leak();
+  });
+  results.push(await model.mergeWithMarkers('m.txt'));
+  engine.writeMergeResult.mockRejectedValueOnce(leak());
+  results.push(await model.mergeWithMarkers('m.txt'));
+  engine.settlePath.mockRejectedValueOnce(leak());
+  results.push(await model.resolve(['m.txt']));
+  host.markResolved.mockRejectedValueOnce(leak());
+  results.push(await model.resolve(['m.txt']));
+  engine.settlePath.mockRejectedValueOnce(leak());
+  results.push(await model.deleteAndResolve('d.txt'));
+  engine.settlePath.mockResolvedValueOnce('absent');
+  host.markResolved.mockRejectedValueOnce(leak());
+  results.push(await model.deleteAndResolve('d.txt'));
+  host.readWorkspaceFile.mockRejectedValueOnce(leak());
+  results.push(await model.hasMarkers('m.txt'));
+
+  expect(results).toEqual([
+    true,
+    { kind: 'failed' },
+    { kind: 'failed' },
+    'failed',
+    'failed',
+    'failed',
+    { resolved: 0, failed: 1, refused: 0, unsettled: 0 },
+    { error: 'failed' },
+    { resolved: 0, failed: 1, refused: 0, unsettled: 0 },
+    { error: 'failed' },
+    false,
+  ]);
+  const everything = JSON.stringify([results, model.summary(), model.status(), model.items()]);
+  expect(everything).not.toContain('ELEAK');
+  expect(everything).not.toContain('only-in-errors');
+  expect(onChange.mock.calls.every((call) => call.length === 0)).toBe(true);
 });
 
 test('a host call that takes over 30 s or throws reads as failed', async () => {

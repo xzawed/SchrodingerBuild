@@ -120,7 +120,7 @@ function fakeEngine(log: string[] = [], name = 'e') {
     enqueueWorkspace: vi.fn(),
     enqueueRepo: vi.fn(),
     addKey: vi.fn(async () => {}),
-    markUnavailable: vi.fn(async () => {}),
+    markUnavailable: vi.fn(async (_version: number) => {}),
     setActive: vi.fn(),
     pendingVersions: vi.fn((): number[] => []),
     stopped: vi.fn(() => false),
@@ -1660,4 +1660,108 @@ test('the git model starts with the destroyed versions of WS.start', async () =>
   ctl.gitState(gitState(1));
   expect(await ctl.git!.object(HEAD_ID, 'secret/a.txt')).toEqual({ kind: 'unreadable', reason: 'no-key' });
   await ctl.stop();
+});
+
+test('versions destroyed at start are marked unavailable first, so no git object waits for or asks for them', async () => {
+  // Like SyncEngine: a version it has not been told about is a missing key it then asks the server for.
+  const wanted = new Set<number>();
+  const { ctl, engines } = await fakeController({
+    git: fakeGitHost(),
+    setup: (engine) => {
+      const unavailable = new Set<number>();
+      engine.decryptRepoPath.mockImplementation(gitDec);
+      engine.markUnavailable.mockImplementation(async (version: number) => {
+        unavailable.add(version);
+        wanted.delete(version);
+      });
+      engine.readGitObject.mockImplementation((): GitObjectRead => {
+        if (unavailable.has(3)) return { kind: 'unavailable', version: 3 };
+        wanted.add(3);
+        return { kind: 'missing-key', version: 3 };
+      });
+      engine.pendingVersions.mockImplementation(() => [...wanted]);
+    },
+  });
+  await ctl.start(startArgs(1, PROJECT, DEFAULT_IGNORED_MAX_BYTES, [3]));
+  const engine = engines[0];
+  expect(engine.markUnavailable).toHaveBeenCalledWith(3);
+  // Before the initial load, so no file of that version waits for its key either.
+  expect(engine.markUnavailable.mock.invocationCallOrder[0]).toBeLessThan(engine.initialLoad.mock.invocationCallOrder[0]);
+
+  expect(ctl.gitState(gitState(1))).toBe(true);
+  expect(await ctl.git!.object(HEAD_ID, 'secret/a.txt')).toEqual({ kind: 'unreadable', reason: 'destroyed' });
+  expect(wanted.size).toBe(0);
+  expect((await ctl.ping()).pendingVersions).toEqual([]);
+  await ctl.stop();
+});
+
+test('real engine: a version destroyed at start is unavailable from the initial load on, for files and git objects', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sbuild-ctl-destroyed-'));
+  temps.push(root);
+  const repo = join(root, 'repo');
+  for (const dir of [join(repo, '.git'), join(root, 'ws1'), join(root, 'ws2'), join(root, 'ws3')]) {
+    await mkdir(dir, { recursive: true });
+  }
+  await writeFile(join(root, 'ws1', 'a.txt'), 'old text');
+  const blob: { data?: Buffer } = {};
+  const shown: string[] = [];
+  const host: GitHost = {
+    readObjects: async (ids) => ({ ok: true, objects: ids.map((id) => ({ id, data: blob.data!.toString('base64') })) }),
+    markResolved: async () => ({ ok: false, reason: 'failed' }),
+    readWorkspaceFile: async () => undefined,
+  };
+  const controller = (ws: string) =>
+    new WorkspaceController({
+      createEngine: (o) => new SyncEngine({ ...o, retryDelaysMs: [] }),
+      watchWorkspace: () => ({ dispose: () => {} }),
+      showWarning: (message) => shown.push(message),
+      showInfo: () => {},
+      aliveFile: join(root, 'alive'),
+      repoRoot: repo,
+      workspaceRoot: ws,
+      rootExists: () => false,
+      git: host,
+    });
+  const v2Start = (destroyedVersions: number[]) =>
+    encodeStartArgs({
+      projectId: PROJECT,
+      nameKey: new Uint8Array(32).fill(1),
+      activeVersion: 2,
+      keys: [{ version: 2, key: new Uint8Array(32).fill(3) }],
+      ignoredMaxBytes: 0,
+      destroyedVersions,
+    });
+
+  // Version 1 writes a.txt into the repo; its ciphertext stands in for the HEAD blob.
+  const first = controller(join(root, 'ws1'));
+  await first.start(startArgs(1, PROJECT, 0));
+  await first.stop();
+  const names = (await readdir(repo)).filter((name) => name !== '.git');
+  expect(names).toHaveLength(1);
+  blob.data = await readFile(join(repo, names[0]));
+
+  // Without destroyedVersions, version 1 is a key to ask the server for.
+  const asking = controller(join(root, 'ws2'));
+  expect((await asking.start(v2Start([]))).pendingVersions).toEqual([1]);
+  await asking.stop();
+
+  // Destroyed at start: nothing waits for it, the file is reported unavailable, and the git object reads as destroyed.
+  shown.length = 0;
+  const told = controller(join(root, 'ws3'));
+  expect((await told.start(v2Start([1]))).pendingVersions).toEqual([]);
+  expect(shown.some((message) => message.includes('키 버전을 주지 않아'))).toBe(true);
+  told.gitState({
+    seq: 1,
+    available: true,
+    operation: 'none',
+    conflictStyle: 'merge',
+    truncated: false,
+    entries: [{ kind: 'changed', path: names[0], change: 'modified', head: HEAD_ID }],
+  });
+  expect(told.git!.items().map((item) => item.plainRel)).toEqual(['a.txt']);
+  expect(await told.git!.object(HEAD_ID, 'a.txt')).toEqual({ kind: 'unreadable', reason: 'destroyed' });
+  expect((await told.ping()).pendingVersions).toEqual([]);
+  await told.stop();
+  // The repo file is left as it was.
+  expect((await readFile(join(repo, names[0]))).equals(blob.data)).toBe(true);
 });

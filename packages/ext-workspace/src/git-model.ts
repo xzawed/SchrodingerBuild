@@ -401,7 +401,7 @@ export class GitModel {
 
   /** Brings each conflict's workspace file into the repo, then marks the settled ones resolved by encrypted path. */
   resolve(plainRels: readonly string[]): Promise<ResolveOutcome> {
-    return this.exclusive(async () => {
+    return this.exclusive(async (live) => {
       const counts: Counts = { resolved: 0, failed: 0, refused: 0, unsettled: 0 };
       const ready: string[] = [];
       for (const plainRel of new Set(plainRels)) {
@@ -410,18 +410,20 @@ export class GitModel {
           counts.refused++;
           continue;
         }
+        // A stop meanwhile: neither settle more paths nor mark what was settled for the ended session.
+        if (!live()) return { error: 'failed' };
         const outcome = await this.settle({ plainRel, repoRel: item.repoRel });
         if (outcome === 'file' || outcome === 'absent') ready.push(item.repoRel);
         else if (outcome === 'unsettled') counts.unsettled++;
         else counts.failed++;
       }
-      return this.markBatches(ready, counts);
+      return this.markBatches(ready, counts, live);
     });
   }
 
   /** Deletes the workspace file inside the engine's job; once neither side has the file, marks the path resolved. */
   deleteAndResolve(plainRel: string): Promise<ResolveOutcome> {
-    return this.exclusive(async () => {
+    return this.exclusive(async (live) => {
       const counts: Counts = { resolved: 0, failed: 0, refused: 0, unsettled: 0 };
       const item = this.byPlain.get(plainRel);
       if (item?.group !== 'conflicts') {
@@ -429,7 +431,7 @@ export class GitModel {
         return counts;
       }
       const outcome = await this.settle({ plainRel, repoRel: item.repoRel, deleteWorkspace: true });
-      if (outcome === 'absent') return this.markBatches([item.repoRel], counts);
+      if (outcome === 'absent') return this.markBatches([item.repoRel], counts, live);
       // 'file' after a delete: git wrote the file back meanwhile; staging it would keep what the user deleted.
       if (outcome === 'failed') counts.failed++;
       else counts.unsettled++;
@@ -582,12 +584,14 @@ export class GitModel {
     if (object.kind === 'too-large') return { kind: 'not-compared', reason: 'too-large' };
     const read = this.decrypt(object.data, plainRel);
     if (read === undefined) return { kind: 'failed' };
-    if (read.kind === 'missing-key') {
+    // A destroyed version's key never comes: it does not wait, whether or not the engine has been told yet.
+    if (read.kind === 'missing-key' && !this.destroyed.has(read.version)) {
       this.waiting.add(key);
       return { kind: 'waiting-keys', version: read.version };
     }
     this.waiting.delete(key);
     switch (read.kind) {
+      case 'missing-key':
       case 'unavailable':
         return { kind: 'unreadable', reason: this.destroyed.has(read.version) ? 'destroyed' : 'no-key' };
       case 'rejected':
@@ -649,7 +653,7 @@ export class GitModel {
       case 'ok':
         return read.plaintext;
       case 'missing-key':
-        return 'waiting-keys';
+        return this.destroyed.has(read.version) ? 'unreadable' : 'waiting-keys';
       case 'unavailable':
       case 'rejected':
         return 'unreadable';
@@ -667,9 +671,13 @@ export class GitModel {
     }
   }
 
-  /** `markResolved` in batches the host accepts. A refused first batch is the outcome; a later one counts as failed. */
-  private async markBatches(repoRels: readonly string[], counts: Counts): Promise<ResolveOutcome> {
+  /**
+   * `markResolved` in batches the host accepts. A refused first batch is the outcome; a later one counts as failed.
+   * Once the session's model is cleared, no further batch is sent.
+   */
+  private async markBatches(repoRels: readonly string[], counts: Counts, live: () => boolean): Promise<ResolveOutcome> {
     for (let start = 0; start < repoRels.length; start += MAX_MARK_RESOLVED) {
+      if (!live()) return { error: 'failed' };
       const batch = repoRels.slice(start, start + MAX_MARK_RESOLVED);
       let result: unknown;
       try {
@@ -691,11 +699,13 @@ export class GitModel {
     return counts;
   }
 
-  private async exclusive(run: () => Promise<ResolveOutcome>): Promise<ResolveOutcome> {
+  /** One resolve at a time. `live()` turns false once `clear` has ended the session's model. */
+  private async exclusive(run: (live: () => boolean) => Promise<ResolveOutcome>): Promise<ResolveOutcome> {
     if (this.resolving) return { error: 'busy' };
     this.resolving = true;
+    const generation = this.generation;
     try {
-      return await run();
+      return await run(() => generation === this.generation);
     } catch {
       return { error: 'failed' };
     } finally {

@@ -917,6 +917,10 @@ export class WorkspaceController {
       session = new Session(engine, keys, reporter, disposables, this.deps.stopDrainTimeoutMs);
       this.session = session;
       this.lastIssues = 0;
+      // A destroyed key never comes. Told before the initial load, the engine reads files and git objects of
+      // these versions as unavailable instead of waiting for them, and so never asks the server for them.
+      // The same state the UI's WS.addKeys right after start reaches, which covers only versions in /repo.
+      for (const version of args.destroyedVersions) await engine.markUnavailable(version);
       const git = new GitModel(engine, this.deps.git ?? NO_GIT_HOST, () => this.deps.onGitChange?.());
       this.gitModel = git;
       git.keysChanged(args.destroyedVersions);
