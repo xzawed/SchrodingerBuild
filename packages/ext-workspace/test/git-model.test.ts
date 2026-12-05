@@ -1,0 +1,978 @@
+import { expect, test, vi } from 'vitest';
+import {
+  MAX_MARK_RESOLVED,
+  MAX_OBJECT_BYTES,
+  WORKSPACE_ROOT,
+  type ConflictStyle,
+  type GitEntry,
+  type GitSummary,
+  type MarkResolvedResult,
+  type ReadObjectsResult,
+  type UnmergedCode,
+  isObjectId,
+} from '@sbuild/ext-protocol';
+import {
+  type GitObjectRead,
+  MAX_MERGE_BYTES,
+  MAX_MERGE_LINES,
+  type MergeWriteOutcome,
+  type SettleOutcome,
+  merge3,
+} from '@sbuild/sync';
+import {
+  CACHE_MAX_BYTES,
+  CACHE_MAX_ENTRIES,
+  GIT_HOST_TIMEOUT_MS,
+  GitModel,
+  MAX_COMPARE_BYTES,
+  type ObjectView,
+  hostCall,
+  workspaceFilePath,
+} from '../src/git-model.js';
+
+// ---- fakes -----------------------------------------------------------------------------------
+
+/** A non-zero 40-hex object id. */
+const oid = (n: number) => n.toString(16).padStart(40, '0');
+
+/** Fake name encryption: each segment as 'e' + hex, so no plaintext name survives in it. */
+const enc = (plainRel: string) =>
+  plainRel
+    .split('/')
+    .map((segment) => `e${Buffer.from(segment, 'utf8').toString('hex')}`)
+    .join('/');
+
+function dec(repoRel: string): string | undefined {
+  const parts = repoRel.split('/');
+  if (!parts.every((part) => /^e(?:[0-9a-f]{2})+$/.test(part))) return undefined;
+  return parts.map((part) => Buffer.from(part.slice(1), 'hex').toString('utf8')).join('/');
+}
+
+/** Fake ciphertext: a prefix, then the plaintext. */
+const CIPHER = 'CIPHER:';
+const cipher = (text: string | Buffer) => Buffer.concat([Buffer.from(CIPHER), Buffer.from(text)]);
+
+const ok = (text: string | Buffer): GitObjectRead => ({ kind: 'ok', plaintext: Buffer.from(text), version: 1 });
+
+function fakeEngine() {
+  return {
+    readGitObject: vi.fn((data: Buffer, _plainRel: string): GitObjectRead =>
+      data.subarray(0, CIPHER.length).toString() === CIPHER ? ok(data.subarray(CIPHER.length)) : { kind: 'rejected', code: 'NOT_ENCRYPTED' },
+    ),
+    decryptRepoPath: vi.fn((repoRel: string): string | undefined => dec(repoRel)),
+    writeMergeResult: vi.fn(
+      async (_p: { plainRel: string; repoRel: string; baseCipher: Buffer; text: Buffer }): Promise<MergeWriteOutcome> => 'written',
+    ),
+    settlePath: vi.fn(async (_p: { plainRel: string; repoRel: string; deleteWorkspace?: boolean }): Promise<SettleOutcome> => 'file'),
+  };
+}
+
+function fakeHost(blobs: Map<string, Buffer>, files: Map<string, Buffer>) {
+  return {
+    readObjects: vi.fn(
+      async (ids: string[]): Promise<ReadObjectsResult> => ({
+        ok: true,
+        objects: ids.map((id) => {
+          const blob = blobs.get(id);
+          return blob === undefined ? { id, error: 'unknown' as const } : { id, data: blob.toString('base64') };
+        }),
+      }),
+    ),
+    markResolved: vi.fn(
+      async (paths: string[]): Promise<MarkResolvedResult> => ({ ok: true, resolved: paths.length, failed: 0, refused: 0 }),
+    ),
+    readWorkspaceFile: vi.fn(async (plainRel: string): Promise<Buffer | undefined> => files.get(plainRel)),
+  };
+}
+
+function setup() {
+  const engine = fakeEngine();
+  const blobs = new Map<string, Buffer>();
+  const files = new Map<string, Buffer>();
+  const host = fakeHost(blobs, files);
+  const onChange = vi.fn();
+  const model = new GitModel(engine, host, onChange);
+  return { engine, host, blobs, files, onChange, model };
+}
+
+function state(
+  seq: number,
+  entries: GitEntry[],
+  extra: { operation?: 'none' | 'merge' | 'rebase'; conflictStyle?: ConflictStyle; truncated?: boolean } = {},
+) {
+  return { seq, available: true, operation: 'none', conflictStyle: 'merge', truncated: false, entries, ...extra };
+}
+
+const changed = (plainRel: string, change: 'modified' | 'added' | 'deleted', head?: string): GitEntry =>
+  head === undefined ? { kind: 'changed', path: enc(plainRel), change } : { kind: 'changed', path: enc(plainRel), change, head };
+
+const untracked = (plainRel: string): GitEntry => ({ kind: 'untracked', path: enc(plainRel) });
+
+type Stage = 'base' | 'ours' | 'theirs';
+/** The stages git leaves for each code (Task 1, measured). */
+const STAGES: Record<UnmergedCode, readonly Stage[]> = {
+  UU: ['base', 'ours', 'theirs'],
+  AA: ['ours', 'theirs'],
+  DU: ['base', 'theirs'],
+  UD: ['base', 'ours'],
+  DD: ['base'],
+  AU: ['ours'],
+  UA: ['theirs'],
+};
+const CODES = Object.keys(STAGES) as UnmergedCode[];
+
+/** A conflict whose base, ours and theirs (where the code has them) are oid(n), oid(n + 1) and oid(n + 2). */
+function conflict(plainRel: string, code: UnmergedCode, n: number): GitEntry {
+  const entry: GitEntry = { kind: 'unmerged', path: enc(plainRel), code };
+  const ids: Record<Stage, string> = { base: oid(n), ours: oid(n + 1), theirs: oid(n + 2) };
+  for (const stage of STAGES[code]) entry[stage] = ids[stage];
+  return entry;
+}
+
+const EMPTY_SUMMARY: GitSummary = {
+  seq: 0,
+  available: false,
+  conflicts: 0,
+  changes: 0,
+  untracked: 0,
+  unreadable: 0,
+  quickDiffServed: 0,
+};
+
+/** A readObjects answer that waits for `release()`. */
+function deferredRead(host: ReturnType<typeof fakeHost>, blobs: Map<string, Buffer>) {
+  const gate: { release?: () => void } = {};
+  host.readObjects.mockImplementationOnce(async (ids: string[]) => {
+    await new Promise<void>((resolve) => (gate.release = resolve));
+    return { ok: true, objects: ids.map((id) => ({ id, data: blobs.get(id)!.toString('base64') })) };
+  });
+  return gate;
+}
+
+// ---- state -----------------------------------------------------------------------------------
+
+test('names are decrypted and grouped into conflicts, changes and untracked', () => {
+  const { model, onChange } = setup();
+  expect(model.status()).toEqual({
+    available: false,
+    operation: 'none',
+    conflictStyle: 'merge',
+    truncated: false,
+    unreadable: 0,
+    seq: 0,
+  });
+  expect(model.items()).toEqual([]);
+
+  const accepted = model.apply(
+    state(
+      1,
+      [
+        changed('src/a.txt', 'modified', oid(1)),
+        changed('new.txt', 'added'),
+        changed('old.txt', 'deleted', oid(2)),
+        untracked('notes/u.txt'),
+        conflict('dir/c.txt', 'UU', 3),
+      ],
+      { operation: 'merge', conflictStyle: 'diff3', truncated: true },
+    ),
+  );
+  expect(accepted).toBe(true);
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(model.itemFor('src/a.txt')).toEqual({
+    group: 'changes',
+    plainRel: 'src/a.txt',
+    repoRel: enc('src/a.txt'),
+    change: 'modified',
+    head: oid(1),
+  });
+  expect(model.itemFor('new.txt')).toEqual({ group: 'changes', plainRel: 'new.txt', repoRel: enc('new.txt'), change: 'added' });
+  expect(model.itemFor('old.txt')).toEqual({
+    group: 'changes',
+    plainRel: 'old.txt',
+    repoRel: enc('old.txt'),
+    change: 'deleted',
+    head: oid(2),
+  });
+  expect(model.itemFor('notes/u.txt')).toEqual({ group: 'untracked', plainRel: 'notes/u.txt', repoRel: enc('notes/u.txt') });
+  expect(model.itemFor('dir/c.txt')).toEqual({
+    group: 'conflicts',
+    plainRel: 'dir/c.txt',
+    repoRel: enc('dir/c.txt'),
+    code: 'UU',
+    base: oid(3),
+    ours: oid(4),
+    theirs: oid(5),
+    worktreeSide: 'ours',
+    actions: 'merge',
+  });
+  expect(model.items().map((item) => [item.group, item.plainRel])).toEqual([
+    ['conflicts', 'dir/c.txt'],
+    ['changes', 'new.txt'],
+    ['changes', 'old.txt'],
+    ['changes', 'src/a.txt'],
+    ['untracked', 'notes/u.txt'],
+  ]);
+  expect(model.itemFor('missing.txt')).toBeUndefined();
+  expect(model.itemFor(enc('src/a.txt'))).toBeUndefined();
+  expect(model.status()).toEqual({
+    available: true,
+    operation: 'merge',
+    conflictStyle: 'diff3',
+    truncated: true,
+    unreadable: 0,
+    seq: 1,
+  });
+
+  // An unavailable state empties the list and reports the defaults with its reason.
+  expect(model.apply({ seq: 2, available: false, reason: 'git-too-old' })).toBe(true);
+  expect(model.items()).toEqual([]);
+  expect(model.itemFor('src/a.txt')).toBeUndefined();
+  expect(model.status()).toEqual({
+    available: false,
+    reason: 'git-too-old',
+    operation: 'none',
+    conflictStyle: 'merge',
+    truncated: false,
+    unreadable: 0,
+    seq: 2,
+  });
+  expect(onChange).toHaveBeenCalledTimes(2);
+});
+
+test('undecryptable and forbidden names are counted, not listed', () => {
+  const { model, engine } = setup();
+  // The engine answers undefined for names that do not decrypt and for .git or engine temp paths.
+  engine.decryptRepoPath.mockImplementation((repoRel: string) => {
+    if (repoRel === enc('boom.txt')) throw new Error('EIO /repo/secret/boom.txt');
+    const plain = dec(repoRel);
+    if (plain === undefined || plain.split('/').includes('.git') || plain.includes('.sbtmp-')) return undefined;
+    return plain;
+  });
+  expect(
+    model.apply(
+      state(1, [
+        changed('kept.txt', 'modified', oid(1)),
+        { kind: 'untracked', path: 'not-a-name' },
+        untracked('dir/.sbtmp-123'),
+        conflict('sub/.git/config', 'UU', 2),
+        changed('boom.txt', 'modified', oid(5)),
+        // The same plaintext path twice (a hostile or broken state): listed once, the rest counted.
+        untracked('kept.txt'),
+      ]),
+    ),
+  ).toBe(true);
+  expect(model.items().map((item) => [item.group, item.plainRel])).toEqual([['changes', 'kept.txt']]);
+  expect(model.status().unreadable).toBe(5);
+  expect(model.summary()).toMatchObject({ conflicts: 0, changes: 1, untracked: 0, unreadable: 5 });
+});
+
+test('an older or malformed state is ignored', () => {
+  const { model, onChange } = setup();
+  expect(model.apply(state(5, [changed('a.txt', 'modified', oid(1))]))).toBe(true);
+  const bad: unknown[] = [
+    state(5, []),
+    state(4, []),
+    null,
+    'state',
+    { seq: 6 },
+    { ...state(6, []), seq: -1 },
+    { ...state(6, []), conflictStyle: 'fancy' },
+    state(6, [{ kind: 'changed', path: '../a', change: 'modified', head: oid(1) }]),
+    state(6, [{ kind: 'changed', path: enc('b.txt'), change: 'modified', head: 'HEAD:b.txt' }]),
+    { seq: 6, available: false, reason: 'nope' },
+  ];
+  for (const raw of bad) expect(model.apply(raw), JSON.stringify(raw)).toBe(false);
+  expect(model.items().map((item) => item.plainRel)).toEqual(['a.txt']);
+  expect(model.status().seq).toBe(5);
+  expect(onChange).toHaveBeenCalledTimes(1);
+
+  expect(model.apply(state(6, []))).toBe(true);
+  expect(model.items()).toEqual([]);
+});
+
+test('actions follow the conflict code', () => {
+  const { model } = setup();
+  model.apply(state(1, CODES.map((code, i) => conflict(`${code}.txt`, code, 10 * i + 1))));
+  expect(Object.fromEntries(CODES.map((code) => [code, model.itemFor(`${code}.txt`)?.actions]))).toEqual({
+    UU: 'merge',
+    AA: 'merge',
+    DU: 'one-side',
+    UD: 'one-side',
+    AU: 'one-side',
+    UA: 'one-side',
+    DD: 'resolve-only',
+  });
+  expect(model.items().every((item) => item.group === 'conflicts')).toBe(true);
+});
+
+test('the worktree-side stage is ours for UU, AA, UD and AU and theirs for DU and UA', () => {
+  const { model } = setup();
+  model.apply(state(1, CODES.map((code, i) => conflict(`${code}.txt`, code, 10 * i + 1))));
+  expect(Object.fromEntries(CODES.map((code) => [code, model.itemFor(`${code}.txt`)?.worktreeSide]))).toEqual({
+    UU: 'ours',
+    AA: 'ours',
+    UD: 'ours',
+    AU: 'ours',
+    DU: 'theirs',
+    UA: 'theirs',
+    DD: undefined,
+  });
+});
+
+// ---- objects ---------------------------------------------------------------------------------
+
+test("object decrypts with the item's plain path and caches it", async () => {
+  const { model, engine, host, blobs } = setup();
+  blobs.set(oid(1), cipher('head text\n'));
+  blobs.set(oid(2), cipher('other\n'));
+  model.apply(state(1, [changed('src/a.txt', 'modified', oid(1)), changed('b.txt', 'deleted', oid(2))]));
+
+  expect(await model.object(oid(1), 'src/a.txt')).toEqual({ kind: 'text', text: 'head text\n' });
+  expect(host.readObjects).toHaveBeenCalledWith([oid(1)]);
+  expect(engine.readGitObject).toHaveBeenCalledWith(cipher('head text\n'), 'src/a.txt');
+  expect(await model.object(oid(1), 'src/a.txt')).toEqual({ kind: 'text', text: 'head text\n' });
+  expect(host.readObjects).toHaveBeenCalledTimes(1);
+  expect(engine.readGitObject).toHaveBeenCalledTimes(1);
+
+  // Two opens at once share one read.
+  const both = await Promise.all([model.object(oid(2), 'b.txt'), model.object(oid(2), 'b.txt')]);
+  expect(both).toEqual([
+    { kind: 'text', text: 'other\n' },
+    { kind: 'text', text: 'other\n' },
+  ]);
+  expect(host.readObjects).toHaveBeenCalledTimes(2);
+
+  // An id the item does not name, or a path without an item, is gone without asking the host.
+  expect(await model.object(oid(2), 'src/a.txt')).toEqual({ kind: 'gone' });
+  expect(await model.object(oid(1), 'other.txt')).toEqual({ kind: 'gone' });
+  expect(await model.object('HEAD:src/a.txt', 'src/a.txt')).toEqual({ kind: 'gone' });
+  expect(host.readObjects).toHaveBeenCalledTimes(2);
+});
+
+test('the same object under another path is decrypted for that path', async () => {
+  const { model, engine, host, blobs } = setup();
+  blobs.set(oid(1), cipher('moved'));
+  // AEAD binds the plaintext path: the blob opens only for the path it was encrypted for.
+  engine.readGitObject.mockImplementation((_data: Buffer, plainRel: string) =>
+    plainRel === 'old/a.txt' ? ok('text of old/a.txt') : { kind: 'rejected', code: 'TAMPERED' },
+  );
+  model.apply(state(1, [changed('old/a.txt', 'deleted', oid(1)), changed('new/a.txt', 'modified', oid(1))]));
+
+  expect(await model.object(oid(1), 'old/a.txt')).toEqual({ kind: 'text', text: 'text of old/a.txt' });
+  expect(await model.object(oid(1), 'new/a.txt')).toEqual({ kind: 'unreadable', reason: 'path-or-damaged' });
+  expect(engine.readGitObject.mock.calls.map((call) => call[1])).toEqual(['old/a.txt', 'new/a.txt']);
+  expect(host.readObjects).toHaveBeenCalledTimes(2);
+
+  // Each path gets what its own decryption gave.
+  engine.readGitObject.mockImplementation((_data: Buffer, plainRel: string) => ok(`text of ${plainRel}`));
+  expect(await model.object(oid(1), 'new/a.txt')).toEqual({ kind: 'text', text: 'text of new/a.txt' });
+  expect(await model.object(oid(1), 'old/a.txt')).toEqual({ kind: 'text', text: 'text of old/a.txt' });
+  expect(engine.readGitObject.mock.calls.map((call) => call[1])).toEqual(['old/a.txt', 'new/a.txt', 'new/a.txt']);
+});
+
+test('object waits for a missing key and keysChanged retries it', async () => {
+  const { model, engine, blobs, onChange } = setup();
+  blobs.set(oid(1), cipher('old text'));
+  model.apply(state(1, [changed('a.txt', 'modified', oid(1))]));
+  onChange.mockClear();
+
+  engine.readGitObject.mockReturnValueOnce({ kind: 'missing-key', version: 3 });
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'waiting-keys', version: 3 });
+  expect(onChange).not.toHaveBeenCalled();
+
+  model.keysChanged([]);
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'text', text: 'old text' });
+
+  // Nothing waits any more: another key change says nothing.
+  model.keysChanged([]);
+  expect(onChange).toHaveBeenCalledTimes(1);
+});
+
+test('destroyed versions read as destroyed, other unavailable versions as no-key', async () => {
+  const { model, engine, blobs } = setup();
+  blobs.set(oid(1), cipher('x'));
+  blobs.set(oid(2), cipher('y'));
+  model.apply(state(1, [changed('a.txt', 'modified', oid(1)), changed('b.txt', 'modified', oid(2))]));
+  engine.readGitObject.mockImplementation((_data: Buffer, plainRel: string) => ({
+    kind: 'unavailable',
+    version: plainRel === 'a.txt' ? 3 : 4,
+  }));
+
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'unreadable', reason: 'no-key' });
+  model.keysChanged([3]);
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'unreadable', reason: 'destroyed' });
+  expect(await model.object(oid(2), 'b.txt')).toEqual({ kind: 'unreadable', reason: 'no-key' });
+
+  // Destroyed versions add up over calls.
+  model.keysChanged([4]);
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'unreadable', reason: 'destroyed' });
+  expect(await model.object(oid(2), 'b.txt')).toEqual({ kind: 'unreadable', reason: 'destroyed' });
+});
+
+test('TAMPERED reads as path-or-damaged and WRONG_PROJECT as other-project', async () => {
+  const { model, engine, blobs } = setup();
+  blobs.set(oid(1), cipher('x'));
+  model.apply(state(1, [changed('a.txt', 'modified', oid(1))]));
+  const cases: Array<[GitObjectRead, ObjectView]> = [
+    [{ kind: 'rejected', code: 'TAMPERED' }, { kind: 'unreadable', reason: 'path-or-damaged' }],
+    [{ kind: 'rejected', code: 'WRONG_PROJECT' }, { kind: 'unreadable', reason: 'other-project' }],
+    [{ kind: 'rejected', code: 'NOT_ENCRYPTED' }, { kind: 'unreadable', reason: 'not-encrypted' }],
+    [{ kind: 'rejected', code: 'UNSUPPORTED_VERSION' }, { kind: 'unreadable', reason: 'unsupported' }],
+    [{ kind: 'stopped' }, { kind: 'failed' }],
+  ];
+  for (const [read, view] of cases) {
+    engine.readGitObject.mockReturnValueOnce(read);
+    expect(await model.object(oid(1), 'a.txt'), JSON.stringify(read)).toEqual(view);
+  }
+  engine.readGitObject.mockImplementationOnce(() => {
+    throw new Error('EIO /workspace/a.txt');
+  });
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'failed' });
+
+  // None of those was cached.
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'text', text: 'x' });
+});
+
+test('a host that refuses, throws or leaves the id out reads as failed', async () => {
+  const { model, host, blobs } = setup();
+  blobs.set(oid(1), cipher('x'));
+  model.apply(state(1, [changed('a.txt', 'modified', oid(1))]));
+  for (const reason of ['no-session', 'bad-args', 'failed'] as const) {
+    host.readObjects.mockResolvedValueOnce({ ok: false, reason });
+    expect(await model.object(oid(1), 'a.txt'), reason).toEqual({ kind: 'failed' });
+  }
+  host.readObjects.mockRejectedValueOnce(new Error('command failed for /workspace/a.txt'));
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'failed' });
+  host.readObjects.mockResolvedValueOnce({ ok: true, objects: [] });
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'failed' });
+  host.readObjects.mockResolvedValueOnce({ ok: true, objects: [{ id: oid(1), data: 42 }] } as never);
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'failed' });
+  host.readObjects.mockResolvedValueOnce(undefined as never);
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'failed' });
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'text', text: 'x' });
+});
+
+test('objects over 5 MiB or not text are not compared', async () => {
+  expect(MAX_COMPARE_BYTES).toBe(5 * 1024 * 1024);
+  const { model, engine, host, blobs } = setup();
+  const contents: Record<string, Buffer> = {
+    'exact.txt': Buffer.alloc(MAX_COMPARE_BYTES, 'a'),
+    'big.txt': Buffer.alloc(MAX_COMPARE_BYTES + 1, 'a'),
+    'nul.bin': Buffer.from('a\0b'),
+    'bad.txt': Buffer.from([0x61, 0xff, 0x62]),
+    // isMergeableText looks for NUL in the first 8000 bytes only, as git does.
+    'late-nul.txt': Buffer.concat([Buffer.alloc(8000, 'a'), Buffer.from([0])]),
+  };
+  const names = Object.keys(contents);
+  names.forEach((name, i) => blobs.set(oid(i + 1), cipher(contents[name])));
+  model.apply(state(1, names.map((name, i) => changed(name, 'modified', oid(i + 1)))));
+  const view = (name: string) => model.object(oid(names.indexOf(name) + 1), name);
+
+  expect(await view('exact.txt')).toEqual({ kind: 'text', text: 'a'.repeat(MAX_COMPARE_BYTES) });
+  expect(await view('big.txt')).toEqual({ kind: 'not-compared', reason: 'too-large' });
+  expect(await view('nul.bin')).toEqual({ kind: 'not-compared', reason: 'binary' });
+  expect(await view('bad.txt')).toEqual({ kind: 'not-compared', reason: 'binary' });
+  expect((await view('late-nul.txt')).kind).toBe('text');
+
+  // Only text is cached.
+  const reads = host.readObjects.mock.calls.length;
+  await view('big.txt');
+  await view('exact.txt');
+  expect(host.readObjects).toHaveBeenCalledTimes(reads + 1);
+
+  // The host's too-large, and an answer over the object limit, are not compared either; the engine never sees them.
+  const engineCalls = engine.readGitObject.mock.calls.length;
+  host.readObjects.mockResolvedValueOnce({ ok: true, objects: [{ id: oid(3), error: 'too-large' }] });
+  expect(await view('nul.bin')).toEqual({ kind: 'not-compared', reason: 'too-large' });
+  host.readObjects.mockResolvedValueOnce({
+    ok: true,
+    objects: [{ id: oid(3), data: Buffer.alloc(MAX_OBJECT_BYTES + 1).toString('base64') }],
+  });
+  expect(await view('nul.bin')).toEqual({ kind: 'not-compared', reason: 'too-large' });
+  expect(engine.readGitObject).toHaveBeenCalledTimes(engineCalls);
+});
+
+test('an id the host no longer knows is gone', async () => {
+  const { model, host } = setup();
+  model.apply(state(1, [changed('a.txt', 'modified', oid(1))]));
+  // The fake host knows no blob: it answers unknown.
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'gone' });
+  host.readObjects.mockResolvedValueOnce({ ok: true, objects: [{ id: oid(1), error: 'missing' }] });
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'gone' });
+});
+
+test('a new state drops cached objects it no longer names, and clear drops all', async () => {
+  const { model, host, blobs, onChange } = setup();
+  for (const n of [1, 2, 3, 4]) blobs.set(oid(n), cipher(`blob ${n}`));
+  model.apply(state(1, [changed('a.txt', 'modified', oid(1)), changed('b.txt', 'modified', oid(2))]));
+  await model.object(oid(1), 'a.txt');
+  await model.object(oid(2), 'b.txt');
+  expect(host.readObjects).toHaveBeenCalledTimes(2);
+
+  // a.txt has another HEAD blob now; b.txt is unchanged and stays cached.
+  model.apply(state(2, [changed('a.txt', 'modified', oid(3)), changed('b.txt', 'modified', oid(2))]));
+  expect(await model.object(oid(2), 'b.txt')).toEqual({ kind: 'text', text: 'blob 2' });
+  expect(host.readObjects).toHaveBeenCalledTimes(2);
+  // Named again later, oid(1) at a.txt is read again: the cache dropped it.
+  model.apply(state(3, [changed('a.txt', 'modified', oid(1)), changed('b.txt', 'modified', oid(2))]));
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'text', text: 'blob 1' });
+  expect(host.readObjects).toHaveBeenCalledTimes(3);
+
+  // A read that a new state overtakes is gone and not cached.
+  model.apply(state(4, [changed('a.txt', 'modified', oid(1)), changed('b.txt', 'modified', oid(2)), changed('c.txt', 'modified', oid(4))]));
+  const overtaken = deferredRead(host, blobs);
+  const pending = model.object(oid(4), 'c.txt');
+  await vi.waitFor(() => expect(overtaken.release).toBeDefined());
+  model.apply(state(5, [changed('a.txt', 'modified', oid(1)), changed('b.txt', 'modified', oid(2))]));
+  overtaken.release!();
+  expect(await pending).toEqual({ kind: 'gone' });
+
+  // A read in flight at clear fails; clear empties the list, the counts and the cache and says so.
+  const cut = deferredRead(host, blobs);
+  model.apply(state(6, [changed('a.txt', 'modified', oid(1)), changed('b.txt', 'modified', oid(2)), changed('c.txt', 'modified', oid(4))]));
+  const inFlight = model.object(oid(4), 'c.txt');
+  await vi.waitFor(() => expect(cut.release).toBeDefined());
+  model.noteQuickDiff();
+  onChange.mockClear();
+  model.clear();
+  cut.release!();
+  expect(await inFlight).toEqual({ kind: 'failed' });
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(model.items()).toEqual([]);
+  expect(model.summary()).toEqual(EMPTY_SUMMARY);
+  expect(await model.object(oid(2), 'b.txt')).toEqual({ kind: 'gone' });
+  const reads = host.readObjects.mock.calls.length;
+  model.apply(state(7, [changed('b.txt', 'modified', oid(2)), changed('c.txt', 'modified', oid(4))]));
+  expect(await model.object(oid(2), 'b.txt')).toEqual({ kind: 'text', text: 'blob 2' });
+  expect(await model.object(oid(4), 'c.txt')).toEqual({ kind: 'text', text: 'blob 4' });
+  expect(host.readObjects).toHaveBeenCalledTimes(reads + 2);
+});
+
+test('the cache keeps at most 32 objects and 32 MiB', async () => {
+  expect(CACHE_MAX_ENTRIES).toBe(32);
+  expect(CACHE_MAX_BYTES).toBe(32 * 1024 * 1024);
+
+  const small = setup();
+  const entries = Array.from({ length: 33 }, (_, i) => {
+    small.blobs.set(oid(i + 1), cipher(`file ${i}`));
+    return changed(`f${i}.txt`, 'modified', oid(i + 1));
+  });
+  small.model.apply(state(1, entries));
+  for (let i = 0; i < 32; i++) await small.model.object(oid(i + 1), `f${i}.txt`);
+  expect(small.host.readObjects).toHaveBeenCalledTimes(32);
+  // The least recently used goes first: f0 was used again, so f1 makes room for f32.
+  await small.model.object(oid(1), 'f0.txt');
+  await small.model.object(oid(33), 'f32.txt');
+  expect(small.host.readObjects).toHaveBeenCalledTimes(33);
+  await small.model.object(oid(1), 'f0.txt');
+  expect(small.host.readObjects).toHaveBeenCalledTimes(33);
+  await small.model.object(oid(2), 'f1.txt');
+  expect(small.host.readObjects).toHaveBeenCalledTimes(34);
+
+  // Seven texts of 5 MiB do not fit in 32 MiB together: the oldest goes.
+  const big = setup();
+  const bigEntries = Array.from({ length: 7 }, (_, i) => {
+    big.blobs.set(oid(100 + i), cipher(Buffer.alloc(MAX_COMPARE_BYTES, 0x61 + i)));
+    return changed(`big${i}.txt`, 'modified', oid(100 + i));
+  });
+  big.model.apply(state(1, bigEntries));
+  for (let i = 0; i < 7; i++) expect((await big.model.object(oid(100 + i), `big${i}.txt`)).kind).toBe('text');
+  expect(big.host.readObjects).toHaveBeenCalledTimes(7);
+  await big.model.object(oid(101), 'big1.txt');
+  expect(big.host.readObjects).toHaveBeenCalledTimes(7);
+  await big.model.object(oid(100), 'big0.txt');
+  expect(big.host.readObjects).toHaveBeenCalledTimes(8);
+});
+
+// ---- merge -----------------------------------------------------------------------------------
+
+/** One UU conflict at `plainRel` with the given texts as oid(1..3). */
+function uuSetup(base: string, ours: string, theirs: string, conflictStyle: ConflictStyle = 'merge', plainRel = 'src/m.txt') {
+  const s = setup();
+  s.blobs.set(oid(1), cipher(base));
+  s.blobs.set(oid(2), cipher(ours));
+  s.blobs.set(oid(3), cipher(theirs));
+  s.model.apply(state(1, [conflict(plainRel, 'UU', 1)], { conflictStyle }));
+  return s;
+}
+
+test('mergeWithMarkers writes the merged text through the engine with the worktree-side cipher', async () => {
+  const { model, engine, host } = uuSetup('a\nb\nc\n', 'a\nB\nc\n', 'a\nb\nC\n');
+  expect(await model.mergeWithMarkers('src/m.txt')).toBe('written');
+  expect(host.readObjects).toHaveBeenCalledTimes(1);
+  expect([...host.readObjects.mock.calls[0][0]].sort()).toEqual([oid(1), oid(2), oid(3)]);
+  expect(engine.readGitObject.mock.calls.map((call) => call[1])).toEqual(['src/m.txt', 'src/m.txt', 'src/m.txt']);
+  const expected = merge3({
+    base: Buffer.from('a\nb\nc\n'),
+    ours: Buffer.from('a\nB\nc\n'),
+    theirs: Buffer.from('a\nb\nC\n'),
+    style: 'merge',
+  });
+  expect(expected.kind).toBe('merged');
+  expect(engine.writeMergeResult).toHaveBeenCalledTimes(1);
+  const written = engine.writeMergeResult.mock.calls[0][0];
+  expect(written.plainRel).toBe('src/m.txt');
+  expect(written.repoRel).toBe(enc('src/m.txt'));
+  expect(written.baseCipher.equals(cipher('a\nB\nc\n'))).toBe(true);
+  expect(written.text.equals((expected as { text: Buffer }).text)).toBe(true);
+  expect(written.text.toString()).toBe('a\nB\nC\n');
+
+  // An overlapping change gets two-section markers in merge style.
+  const clash = uuSetup('a\nb\nc\n', 'a\nX\nc\n', 'a\nY\nc\n');
+  expect(await clash.model.mergeWithMarkers('src/m.txt')).toBe('written');
+  expect(clash.engine.writeMergeResult.mock.calls[0][0].text.toString()).toBe(
+    'a\n<<<<<<< HEAD\nX\n=======\nY\n>>>>>>> incoming\nc\n',
+  );
+
+  // Codes without both sides, other groups and unknown paths are not merged with markers.
+  const other = setup();
+  other.model.apply(
+    state(1, [
+      ...(['DU', 'UD', 'AU', 'UA', 'DD'] as const).map((code, i) => conflict(`${code}.txt`, code, 10 * i + 1)),
+      changed('c.txt', 'modified', oid(100)),
+      untracked('u.txt'),
+    ]),
+  );
+  for (const plainRel of ['DU.txt', 'UD.txt', 'AU.txt', 'UA.txt', 'DD.txt', 'c.txt', 'u.txt', 'none.txt']) {
+    expect(await other.model.mergeWithMarkers(plainRel), plainRel).toBe('not-applicable');
+  }
+  expect(other.host.readObjects).not.toHaveBeenCalled();
+  expect(other.engine.writeMergeResult).not.toHaveBeenCalled();
+});
+
+test('mergeWithMarkers merges add/add from an empty base', async () => {
+  const { model, engine, host, blobs } = setup();
+  blobs.set(oid(2), cipher('same\nours\n'));
+  blobs.set(oid(3), cipher('same\ntheirs\n'));
+  model.apply(state(1, [conflict('n.txt', 'AA', 1)]));
+  expect(await model.mergeWithMarkers('n.txt')).toBe('written');
+  expect([...host.readObjects.mock.calls[0][0]].sort()).toEqual([oid(2), oid(3)]);
+  const written = engine.writeMergeResult.mock.calls[0][0];
+  expect(written.baseCipher.equals(cipher('same\nours\n'))).toBe(true);
+  const expected = merge3({ ours: Buffer.from('same\nours\n'), theirs: Buffer.from('same\ntheirs\n'), style: 'merge' });
+  expect(written.text.equals((expected as { text: Buffer }).text)).toBe(true);
+  expect(written.text.toString()).toContain('<<<<<<< HEAD\n');
+});
+
+test('mergeWithMarkers uses diff3 markers for diff3 and zdiff3 states', async () => {
+  const sides = { base: 'a\nb\nc\n', ours: 'a\nX\nc\n', theirs: 'a\nY\nc\n' };
+  for (const [style, withBase] of [
+    ['merge', false],
+    ['diff3', true],
+    ['zdiff3', true],
+  ] as const) {
+    const { model, engine } = uuSetup(sides.base, sides.ours, sides.theirs, style);
+    expect(await model.mergeWithMarkers('src/m.txt')).toBe('written');
+    const text = engine.writeMergeResult.mock.calls[0][0].text;
+    const expected = merge3({
+      base: Buffer.from(sides.base),
+      ours: Buffer.from(sides.ours),
+      theirs: Buffer.from(sides.theirs),
+      style: withBase ? 'diff3' : 'merge',
+    });
+    expect(text.equals((expected as { text: Buffer }).text), style).toBe(true);
+    expect(text.toString().includes('||||||| base\nb\n'), style).toBe(withBase);
+  }
+});
+
+test('mergeWithMarkers passes the engine outcome through', async () => {
+  const { model, engine } = uuSetup('a\n', 'b\n', 'c\n');
+  for (const outcome of ['stale', 'edited', 'written'] as const) {
+    engine.writeMergeResult.mockResolvedValueOnce(outcome);
+    expect(await model.mergeWithMarkers('src/m.txt')).toBe(outcome);
+  }
+  engine.writeMergeResult.mockResolvedValueOnce('unsupported');
+  expect(await model.mergeWithMarkers('src/m.txt')).toBe('failed');
+  engine.writeMergeResult.mockRejectedValueOnce(new Error('EACCES: /workspace/src/m.txt'));
+  expect(await model.mergeWithMarkers('src/m.txt')).toBe('failed');
+});
+
+test('mergeWithMarkers refuses binary, too large and too complex sides without writing', async () => {
+  const cases: Array<[string, string]> = [
+    ['a\0b\n', 'binary'],
+    ['a'.repeat(MAX_MERGE_BYTES + 1), 'too-large'],
+    ['x\n'.repeat(MAX_MERGE_LINES + 1), 'too-complex'],
+  ];
+  for (const [theirs, action] of cases) {
+    const { model, engine } = uuSetup('a\n', 'b\n', theirs);
+    expect(await model.mergeWithMarkers('src/m.txt')).toBe(action);
+    expect(engine.writeMergeResult).not.toHaveBeenCalled();
+  }
+});
+
+test('mergeWithMarkers stops at the first side that cannot be read', async () => {
+  const { model, engine, host } = uuSetup('a\n', 'b\n', 'c\n');
+  engine.readGitObject.mockReturnValueOnce({ kind: 'missing-key', version: 3 });
+  expect(await model.mergeWithMarkers('src/m.txt')).toBe('waiting-keys');
+  expect(engine.readGitObject).toHaveBeenCalledTimes(1);
+
+  const unreadable: GitObjectRead[] = [
+    { kind: 'rejected', code: 'TAMPERED' },
+    { kind: 'rejected', code: 'WRONG_PROJECT' },
+    { kind: 'unavailable', version: 2 },
+  ];
+  for (const read of unreadable) {
+    engine.readGitObject.mockClear();
+    engine.readGitObject.mockReturnValueOnce(ok('a\n')).mockReturnValueOnce(read);
+    expect(await model.mergeWithMarkers('src/m.txt'), JSON.stringify(read)).toBe('unreadable');
+    expect(engine.readGitObject).toHaveBeenCalledTimes(2);
+  }
+  engine.readGitObject.mockReturnValueOnce({ kind: 'stopped' });
+  expect(await model.mergeWithMarkers('src/m.txt')).toBe('failed');
+
+  // What the host says about one side: unknown means the state moved on, missing cannot be read.
+  const answer = (error: 'unknown' | 'missing' | 'too-large'): ReadObjectsResult => ({
+    ok: true,
+    objects: [
+      { id: oid(1), data: cipher('a\n').toString('base64') },
+      { id: oid(2), error },
+      { id: oid(3), data: cipher('c\n').toString('base64') },
+    ],
+  });
+  host.readObjects.mockResolvedValueOnce(answer('unknown'));
+  expect(await model.mergeWithMarkers('src/m.txt')).toBe('stale');
+  host.readObjects.mockResolvedValueOnce(answer('missing'));
+  expect(await model.mergeWithMarkers('src/m.txt')).toBe('unreadable');
+  host.readObjects.mockResolvedValueOnce(answer('too-large'));
+  expect(await model.mergeWithMarkers('src/m.txt')).toBe('too-large');
+  host.readObjects.mockResolvedValueOnce({ ok: false, reason: 'no-session' });
+  expect(await model.mergeWithMarkers('src/m.txt')).toBe('failed');
+  host.readObjects.mockRejectedValueOnce(new Error('/workspace/src/m.txt'));
+  expect(await model.mergeWithMarkers('src/m.txt')).toBe('failed');
+  expect(engine.writeMergeResult).not.toHaveBeenCalled();
+});
+
+// ---- resolve ---------------------------------------------------------------------------------
+
+test('resolve settles each path before asking the host and skips unsettled ones', async () => {
+  const { model, engine, host } = setup();
+  model.apply(state(1, [conflict('A.txt', 'UU', 1), conflict('B.txt', 'UU', 4), conflict('C.txt', 'DD', 7)]));
+  const log: string[] = [];
+  engine.settlePath.mockImplementation(async (p: { plainRel: string }) => {
+    log.push(`settle ${p.plainRel}`);
+    return p.plainRel === 'B.txt' ? 'unsettled' : p.plainRel === 'C.txt' ? 'absent' : 'file';
+  });
+  host.markResolved.mockImplementation(async (paths: string[]) => {
+    log.push(`mark ${paths.length}`);
+    return { ok: true, resolved: paths.length, failed: 0, refused: 0 };
+  });
+
+  expect(await model.resolve(['A.txt', 'B.txt'])).toEqual({ resolved: 1, failed: 0, refused: 0, unsettled: 1 });
+  expect(log).toEqual(['settle A.txt', 'settle B.txt', 'mark 1']);
+  expect(host.markResolved).toHaveBeenCalledWith([enc('A.txt')]);
+  expect(engine.settlePath).toHaveBeenCalledWith({ plainRel: 'A.txt', repoRel: enc('A.txt') });
+  expect(engine.settlePath).toHaveBeenCalledWith({ plainRel: 'B.txt', repoRel: enc('B.txt') });
+
+  // Absent on both sides (a deletion) is marked too; the host's own counts add up.
+  host.markResolved.mockResolvedValueOnce({ ok: true, resolved: 1, failed: 1, refused: 0 });
+  expect(await model.resolve(['A.txt', 'C.txt'])).toEqual({ resolved: 1, failed: 1, refused: 0, unsettled: 0 });
+  expect(host.markResolved).toHaveBeenLastCalledWith([enc('A.txt'), enc('C.txt')]);
+
+  // A settle that throws counts as failed; nothing settled means the host is not asked.
+  const calls = host.markResolved.mock.calls.length;
+  engine.settlePath.mockRejectedValueOnce(new Error('EIO /workspace/B.txt'));
+  expect(await model.resolve(['B.txt'])).toEqual({ resolved: 0, failed: 1, refused: 0, unsettled: 0 });
+  expect(await model.resolve(['B.txt'])).toEqual({ resolved: 0, failed: 0, refused: 0, unsettled: 1 });
+  expect(host.markResolved).toHaveBeenCalledTimes(calls);
+});
+
+test('resolve sends encrypted paths only', async () => {
+  const { model, engine, host, blobs } = setup();
+  const plain = ['secret/plan.txt', 'notes/2026 budget #1?.md', 'q%20r/zone.txt'];
+  for (const n of [1, 2, 3]) blobs.set(oid(n), cipher(`side ${n}\n`));
+  model.apply(
+    state(1, [
+      conflict(plain[0], 'UU', 1),
+      conflict(plain[1], 'UU', 1),
+      conflict(plain[2], 'AA', 1),
+      conflict('gone/x.txt', 'UD', 1),
+      changed('head/y.txt', 'modified', oid(1)),
+    ]),
+  );
+  engine.settlePath.mockImplementation(async (p: { deleteWorkspace?: boolean }) => (p.deleteWorkspace === true ? 'absent' : 'file'));
+
+  expect(await model.resolve(plain)).toEqual({ resolved: 3, failed: 0, refused: 0, unsettled: 0 });
+  expect(await model.deleteAndResolve('gone/x.txt')).toEqual({ resolved: 1, failed: 0, refused: 0, unsettled: 0 });
+  await model.mergeWithMarkers(plain[0]);
+  await model.object(oid(1), 'head/y.txt');
+
+  const repoRels = new Set(model.items().map((item) => item.repoRel));
+  const sentPaths = host.markResolved.mock.calls.flatMap((call) => call[0]);
+  expect(sentPaths).toHaveLength(4);
+  for (const path of sentPaths) expect(repoRels.has(path), path).toBe(true);
+  const sentIds = host.readObjects.mock.calls.flatMap((call) => call[0]);
+  expect(sentIds.length).toBeGreaterThan(0);
+  expect(sentIds.every((id) => isObjectId(id))).toBe(true);
+  const wire = JSON.stringify([host.markResolved.mock.calls, host.readObjects.mock.calls]);
+  for (const name of [...plain, 'gone/x.txt', 'head/y.txt']) {
+    for (const segment of name.split('/')) expect(wire, segment).not.toContain(segment);
+  }
+});
+
+test('resolve refuses items that are not conflicts', async () => {
+  const { model, engine, host } = setup();
+  model.apply(state(1, [changed('a.txt', 'modified', oid(1)), untracked('u.txt'), conflict('c.txt', 'UU', 2)]));
+  expect(await model.resolve(['a.txt', 'u.txt', 'none.txt'])).toEqual({ resolved: 0, failed: 0, refused: 3, unsettled: 0 });
+  expect(await model.deleteAndResolve('a.txt')).toEqual({ resolved: 0, failed: 0, refused: 1, unsettled: 0 });
+  expect(engine.settlePath).not.toHaveBeenCalled();
+  expect(host.markResolved).not.toHaveBeenCalled();
+
+  // The same path twice counts once.
+  expect(await model.resolve(['c.txt', 'c.txt', 'a.txt'])).toEqual({ resolved: 1, failed: 0, refused: 1, unsettled: 0 });
+  expect(engine.settlePath).toHaveBeenCalledTimes(1);
+  expect(host.markResolved).toHaveBeenCalledWith([enc('c.txt')]);
+});
+
+test('resolve runs one at a time, maps the host refusals and batches large calls', async () => {
+  const { model, engine, host } = setup();
+  model.apply(state(1, [conflict('c.txt', 'UU', 1)]));
+  const gate: { release?: () => void } = {};
+  engine.settlePath.mockImplementationOnce(
+    () => new Promise<SettleOutcome>((resolve) => (gate.release = () => resolve('file'))),
+  );
+  const first = model.resolve(['c.txt']);
+  await vi.waitFor(() => expect(gate.release).toBeDefined());
+  expect(await model.resolve(['c.txt'])).toEqual({ error: 'busy' });
+  expect(await model.deleteAndResolve('c.txt')).toEqual({ error: 'busy' });
+  gate.release!();
+  expect(await first).toEqual({ resolved: 1, failed: 0, refused: 0, unsettled: 0 });
+
+  const refusals = [
+    ['no-session', 'no-session'],
+    ['busy', 'busy'],
+    ['bad-args', 'failed'],
+    ['failed', 'failed'],
+  ] as const;
+  for (const [reason, error] of refusals) {
+    host.markResolved.mockResolvedValueOnce({ ok: false, reason });
+    expect(await model.resolve(['c.txt']), reason).toEqual({ error });
+  }
+  host.markResolved.mockRejectedValueOnce(new Error('git add failed for /workspace/c.txt'));
+  expect(await model.resolve(['c.txt'])).toEqual({ error: 'failed' });
+  host.markResolved.mockResolvedValueOnce({ ok: true, resolved: -1, failed: 0, refused: 0 });
+  expect(await model.resolve(['c.txt'])).toEqual({ error: 'failed' });
+  host.markResolved.mockResolvedValueOnce(undefined as never);
+  expect(await model.resolve(['c.txt'])).toEqual({ error: 'failed' });
+
+  // More paths than one host call takes go in batches.
+  const many = Array.from({ length: MAX_MARK_RESOLVED + 50 }, (_, i) => conflict(`m${i}.txt`, 'UU', 1));
+  model.apply(state(2, many));
+  host.markResolved.mockClear();
+  const result = await model.resolve(many.map((_, i) => `m${i}.txt`));
+  expect(result).toEqual({ resolved: MAX_MARK_RESOLVED + 50, failed: 0, refused: 0, unsettled: 0 });
+  expect(host.markResolved.mock.calls.map((call) => call[0].length)).toEqual([MAX_MARK_RESOLVED, 50]);
+  // A later batch the host refuses counts its paths as failed.
+  host.markResolved.mockClear();
+  host.markResolved
+    .mockResolvedValueOnce({ ok: true, resolved: MAX_MARK_RESOLVED, failed: 0, refused: 0 })
+    .mockResolvedValueOnce({ ok: false, reason: 'busy' });
+  expect(await model.resolve(many.map((_, i) => `m${i}.txt`))).toEqual({
+    resolved: MAX_MARK_RESOLVED,
+    failed: 50,
+    refused: 0,
+    unsettled: 0,
+  });
+});
+
+test('deleteAndResolve deletes inside the engine job and resolves', async () => {
+  const { model, engine, host } = setup();
+  model.apply(state(1, [conflict('d.txt', 'UD', 1)]));
+  engine.settlePath.mockResolvedValueOnce('absent');
+  expect(await model.deleteAndResolve('d.txt')).toEqual({ resolved: 1, failed: 0, refused: 0, unsettled: 0 });
+  expect(engine.settlePath).toHaveBeenCalledWith({ plainRel: 'd.txt', repoRel: enc('d.txt'), deleteWorkspace: true });
+  expect(host.markResolved).toHaveBeenCalledWith([enc('d.txt')]);
+  expect(engine.settlePath.mock.invocationCallOrder[0]).toBeLessThan(host.markResolved.mock.invocationCallOrder[0]);
+
+  // Still there afterwards (git wrote it back) or not caught up: not marked.
+  for (const outcome of ['file', 'unsettled'] as const) {
+    engine.settlePath.mockResolvedValueOnce(outcome);
+    expect(await model.deleteAndResolve('d.txt'), outcome).toEqual({ resolved: 0, failed: 0, refused: 0, unsettled: 1 });
+  }
+  engine.settlePath.mockRejectedValueOnce(new Error('EBUSY /workspace/d.txt'));
+  expect(await model.deleteAndResolve('d.txt')).toEqual({ resolved: 0, failed: 1, refused: 0, unsettled: 0 });
+  expect(host.markResolved).toHaveBeenCalledTimes(1);
+});
+
+// ---- markers, summary, host ------------------------------------------------------------------
+
+test('hasMarkers needs an opening and a closing marker', async () => {
+  const { model, files, host } = setup();
+  const cases: Array<[string, boolean]> = [
+    ['<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> incoming\n', true],
+    ['a\r\n<<<<<<< HEAD\r\nx\r\n=======\r\ny\r\n>>>>>>> incoming\r\n', true],
+    ['<<<<<<<\nx\n>>>>>>>', true],
+    ['<<<<<<<\tA\n>>>>>>>\tB\n', true],
+    ['﻿<<<<<<< HEAD\nx\n>>>>>>> incoming\n', true],
+    ['a\n=======\nb\n', false],
+    ['>>>>>>> incoming\n<<<<<<< HEAD\n', false],
+    ['<<<<<<< HEAD\nonly the opening\n', false],
+    ['<<<<<<<< x\n>>>>>>>> y\n', false],
+    ['<<<<<<<x\n>>>>>>>y\n', false],
+    [' <<<<<<< x\n >>>>>>> y\n', false],
+    ['<<<<<<< HEAD >>>>>>> incoming\n', false],
+  ];
+  for (const [text, expected] of cases) {
+    files.set('f.txt', Buffer.from(text, 'utf8'));
+    expect(await model.hasMarkers('f.txt'), JSON.stringify(text)).toBe(expected);
+  }
+  expect(host.readWorkspaceFile).toHaveBeenCalledWith('f.txt');
+  files.delete('f.txt');
+  expect(await model.hasMarkers('f.txt')).toBe(false);
+  host.readWorkspaceFile.mockRejectedValueOnce(new Error('EISDIR /workspace/f.txt'));
+  expect(await model.hasMarkers('f.txt')).toBe(false);
+});
+
+test('summary has numbers only', () => {
+  const { model, engine, host } = setup();
+  expect(model.summary()).toEqual(EMPTY_SUMMARY);
+  model.apply(
+    state(7, [
+      conflict('secret/c.txt', 'UU', 1),
+      changed('secret/a.txt', 'modified', oid(5)),
+      changed('secret/b.txt', 'added'),
+      untracked('secret/u.txt'),
+      { kind: 'untracked', path: 'undecryptable' },
+    ]),
+  );
+  model.noteQuickDiff();
+  model.noteQuickDiff();
+  const summary = model.summary();
+  expect(summary).toEqual({ seq: 7, available: true, conflicts: 1, changes: 2, untracked: 1, unreadable: 1, quickDiffServed: 2 });
+  expect(Object.values(summary).every((v) => typeof v === 'number' || typeof v === 'boolean')).toBe(true);
+  expect(JSON.stringify(summary)).not.toContain('secret');
+
+  model.apply({ seq: 8, available: false, reason: 'no-git' });
+  expect(model.summary()).toEqual({ ...EMPTY_SUMMARY, seq: 8, quickDiffServed: 2 });
+  expect(new GitModel(engine, host, () => {}).summary()).toEqual(EMPTY_SUMMARY);
+});
+
+test('a host call that takes over 30 s or throws reads as failed', async () => {
+  expect(GIT_HOST_TIMEOUT_MS).toBe(30_000);
+  vi.useFakeTimers();
+  try {
+    let settled = false;
+    const slow = hostCall(() => new Promise<{ ok: true }>(() => {}));
+    void slow.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(GIT_HOST_TIMEOUT_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await slow).toEqual({ ok: false, reason: 'failed' });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await hostCall(() => Promise.reject(new Error('/workspace/a.txt')))).toEqual({ ok: false, reason: 'failed' });
+  expect(
+    await hostCall(() => {
+      throw new Error('/workspace/a.txt');
+    }),
+  ).toEqual({ ok: false, reason: 'failed' });
+  expect(await hostCall(async () => ({ ok: true, resolved: 1 }))).toEqual({ ok: true, resolved: 1 });
+});
+
+test('workspace files are read only under the workspace root', () => {
+  expect(workspaceFilePath('a/b c#?%.txt')).toBe(`${WORKSPACE_ROOT}/a/b c#?%.txt`);
+  for (const bad of ['', '/etc/passwd', '../x', 'a/../../x', 'a//b', './a', 'a/./b', 'a\\b', '.git/config', 'x\0y']) {
+    expect(workspaceFilePath(bad), JSON.stringify(bad)).toBeUndefined();
+  }
+});
