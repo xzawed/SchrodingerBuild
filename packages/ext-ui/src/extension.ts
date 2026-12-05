@@ -28,6 +28,8 @@ export interface UiContext {
   onWorkspaceStarted?: () => void;
   /** Dev harness hook: ends this container window's session. Set only in the dev build. */
   devEndSession?: (reason: EndSessionReason) => Promise<void>;
+  /** Container window: the end flow is about to drop this window's session record. */
+  onRecordDropped?: () => void;
 }
 
 const NO_GIT_SESSION = { ok: false, reason: 'no-session' } as const;
@@ -59,6 +61,12 @@ export function activate(context: vscode.ExtensionContext): void {
     // A window attaching again (reload, reconnect) undoes its earlier close; it pings from now on.
     void ctx.ext.globalState.update(detachedKey(name), undefined);
     recordDetach = () => ctx.ext.globalState.update(detachedKey(name), Date.now());
+    // The session ended and its container is gone: no close time to record. The window closes right after the end
+    // flow's write, while the editor may still echo an older state back; a write then would store that state, with
+    // the dropped record in it (state-batch.ts).
+    ctx.onRecordDropped = () => {
+      recordDetach = undefined;
+    };
   }
 
   const notHere = () =>

@@ -18,6 +18,7 @@ import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostData
 import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { untitledDrafts } from './end-session.js';
 import { formatLogLine } from './dev-log.js';
+import { STATE_SETTLE, holdsFor } from './dev-settle.js';
 import {
   bytesNeedles,
   hitTotal,
@@ -696,6 +697,15 @@ class Harness {
     return this.window === 'container' && folder !== undefined ? containerNameFromAuthority(folder.uri.authority) : undefined;
   }
 
+  /**
+   * After the end flow: whether this window's session record stays gone (dev-settle.ts). A single read once judged a
+   * normally ended session not stopped (M4 e2e, VS Code 1.149.0), and the progress the harness writes next would
+   * have stored the record again.
+   */
+  private recordStaysGone(): Promise<boolean> {
+    return holdsFor(() => this.activeRecordHere() === undefined, STATE_SETTLE);
+  }
+
   private activeRecordHere() {
     const name = this.containerName();
     return name === undefined ? undefined : parseActiveRecord(this.state.get(activeKey(name)));
@@ -859,16 +869,17 @@ class Harness {
     const root = localRoot();
     const config = root === undefined ? undefined : await readSbuildConfig(root).catch(() => undefined);
     const name = config?.cloneId === undefined ? undefined : containerName(config.cloneId);
-    const recorded = name !== undefined && parseActiveRecord(this.state.get(activeKey(name))) !== undefined;
-    if (this.errorShown() || !recorded) return { ok: false, error: this.errorShown() ? 'ErrorShown' : 'NotStarted' };
-    return { ok: true };
+    if (this.errorShown()) return { ok: false, error: 'ErrorShown' };
+    // Read until it stays: an echo of the start flow's earlier write can hide the record for a moment (dev-settle.ts).
+    const recorded = () => name !== undefined && parseActiveRecord(this.state.get(activeKey(name))) !== undefined;
+    return (await holdsFor(recorded, STATE_SETTLE)) ? { ok: true } : { ok: false, error: 'NotStarted' };
   }
 
   private async stopEditing(): Promise<Result> {
     await vscode.commands.executeCommand('sbuild.stopEditing');
     if (this.window === 'container') {
-      // endSession drops the active record right before switching the window back.
-      return this.activeRecordHere() === undefined ? { ok: true } : { ok: false, error: 'NotStopped' };
+      // endSession drops the active record right before switching the window back. Read until it stays gone.
+      return (await this.recordStaysGone()) ? { ok: true } : { ok: false, error: 'NotStopped' };
     }
     return { ok: !this.errorShown() };
   }
@@ -1079,7 +1090,7 @@ class Harness {
     if (this.window !== 'container') return { ok: false, error: 'NotInContainerWindow' };
     if (this.ctx.devEndSession === undefined) return { ok: false, error: 'NoEndSession' };
     await this.ctx.devEndSession(reason);
-    return this.activeRecordHere() === undefined ? { ok: true, reason } : { ok: false, reason, error: 'NotStopped' };
+    return (await this.recordStaysGone()) ? { ok: true, reason } : { ok: false, reason, error: 'NotStopped' };
   }
 
   /** This clone's project and clone IDs: the active record in a container window, the git settings in a local one. */
