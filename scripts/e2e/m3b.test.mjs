@@ -42,7 +42,20 @@ test('b11-control stops before planting anything when VS Code is not there', () 
 
 // M4 Task 8: the bare repository, the clones made from it and a worktree, and the wider cleanup. git only.
 const tempEnv = (temp) => ({ TEMP: temp, TMP: temp, TMPDIR: temp });
-const git = (args) => spawnSync('git', args, { encoding: 'utf8', timeout: 60_000 });
+const git = (args, env) => spawnSync('git', args, { encoding: 'utf8', timeout: 60_000, ...(env === undefined ? {} : { env }) });
+const IDENTITY_ENV = /^(?:GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)|EMAIL|GIT_CONFIG_(?:PARAMETERS|COUNT|KEY_\d+|VALUE_\d+))$/i;
+
+/**
+ * git that finds no identity but the repository's own: an empty global config, no system config, none in the
+ * environment, and `user.useConfigOnly` so git does not make one up from the user and host names.
+ */
+function localIdentityOnly(temp) {
+  const empty = join(temp, 'empty-gitconfig');
+  writeFileSync(empty, '');
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: '1' };
+  for (const key of Object.keys(env)) if (IDENTITY_ENV.test(key)) delete env[key];
+  return (args) => git(['-c', 'user.useConfigOnly=true', ...args], env);
+}
 
 test('bare, clone-from and worktree make the M4 clones, and cleanup removes every one of them', () => {
   const temp = mkdtempSync(join(tmpdir(), 'sbuild-m4-test-'));
@@ -65,12 +78,22 @@ test('bare, clone-from and worktree make the M4 clones, and cleanup removes ever
     // origin is the bare repository, so hostGit push and pull need no path.
     assert.equal(resolve(git(['-C', a, 'config', 'remote.origin.url']).stdout.trim()), resolve(join(work, 'bare', 'm4.git')));
     // A fixed identity of its own: commits do not take the requester's global name and e-mail.
+    assert.equal(git(['-C', a, 'config', '--local', 'user.name']).stdout.trim(), 'sbuild-e2e');
     assert.equal(git(['-C', a, 'config', '--local', 'user.email']).stdout.trim(), 'sbuild-e2e@example.invalid');
     assert.equal(driver(['clone-from', '--name', 'a', '--from', 'm4'], env).status, 1);
 
+    // Bugbot on PR #127: the commit below sees no identity but the clone's, so it fails without either local value.
+    // Control: the same git in a repository without one refuses to commit (no identity from this PC leaks in).
+    const isolated = localIdentityOnly(temp);
+    const noIdentity = join(temp, 'no-identity');
+    assert.equal(git(['init', '-q', noIdentity]).status, 0);
+    assert.notEqual(isolated(['-C', noIdentity, 'commit', '--allow-empty', '-q', '-m', 'x']).status, 0);
     writeFileSync(join(a, 'f.txt'), 'x\n');
     assert.equal(git(['-C', a, 'add', 'f.txt']).status, 0);
-    assert.equal(git(['-C', a, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'x']).status, 0);
+    r = isolated(['-C', a, 'commit', '-q', '-m', 'x']);
+    assert.equal(r.status, 0, r.stderr);
+    const both = 'sbuild-e2e <sbuild-e2e@example.invalid>';
+    assert.equal(git(['-C', a, 'log', '-1', '--format=%an <%ae>|%cn <%ce>']).stdout.trim(), `${both}|${both}`);
     r = driver(['worktree', '--clone-name', 'a', '--name', 'wt'], env);
     assert.equal(r.status, 0, r.stderr);
     assert.ok(existsSync(join(work, 'clones', 'wt', 'f.txt')));
