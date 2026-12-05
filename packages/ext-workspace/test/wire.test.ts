@@ -78,6 +78,7 @@ for (const [editor, marshal] of Object.entries(editors)) {
       keys: [],
       activeVersion: undefined,
       unavailable: [2],
+      destroyed: [],
     });
 
     for (const buf of [taken.nameKey, ...taken.keys.map((k) => k.key), ...added.keys.map((k) => k.key)]) zeroize(buf);
@@ -98,4 +99,22 @@ test('older formats are rejected: keys inside one object, and (in VS Code) keys 
   expect(() => takeStartArgs(inArray)).toThrow('every key argument must be key bytes');
   expect(isZero(inArray[1] as ArrayBuffer)).toBe(true);
   expect(() => takeAddKeysArgs(editors.vscode([{ versions: [2] }, [key]]))).toThrow('every key argument must be key bytes');
+});
+
+for (const [editor, marshal] of Object.entries(editors)) {
+  test(`${editor}: encodeAddKeysArgs carries destroyed versions`, () => {
+    const delivered = marshal(encodeAddKeysArgs({ keys: [], unavailable: [2, 5], destroyed: [5] }));
+    expect(delivered[0]).toEqual({ versions: [], unavailable: [2, 5], destroyed: [5] });
+    expect(takeAddKeysArgs(delivered).destroyed).toEqual([5]);
+    expect(takeAddKeysArgs(marshal(encodeAddKeysArgs({ keys: [] }))).destroyed).toEqual([]);
+  });
+}
+
+test('addKeys rejects destroyed versions that are not unavailable', () => {
+  const key = new Uint8Array(randomBytes(32));
+  const send = (meta: object) => editors.cursor([meta, key]);
+  expect(() => takeAddKeysArgs(send({ versions: [1], unavailable: [2], destroyed: [3] }))).toThrow('destroyed');
+  expect(() => takeAddKeysArgs(send({ versions: [1], destroyed: [3] }))).toThrow('destroyed');
+  expect(() => takeAddKeysArgs(send({ versions: [1], unavailable: [2], destroyed: 'x' }))).toThrow('destroyed');
+  expect(() => takeAddKeysArgs(send({ versions: [1], unavailable: [2], destroyed: [-1] }))).toThrow('destroyed');
 });
