@@ -7,7 +7,9 @@ import {
   WS_EXTENSION_ID,
   encodeAddKeysArgs,
   encodeStartArgs,
+  type MarkResolvedResult,
   type PingResult,
+  type ReadObjectsResult,
   type RekeyResult,
   type StartResult,
 } from '@sbuild/ext-protocol';
@@ -28,8 +30,12 @@ import { bundleNotice, bundleToInstall, installOutcome, languageBundle, type Bun
 import { UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
+import { GitLoop, resolvedNotice, type ResolvedCounts } from './git-loop.js';
+import { watchGitDirs } from './git-watcher.js';
+import { addPaths, openGitContext, readBlobs, readGitState, stillUnmerged } from './host-git.js';
 import {
   KeyRequestGate,
+  addKeysDestroyed,
   isDestroyedAnswer,
   isRequestableVersion,
   isUnavailableAnswer,
@@ -79,6 +85,8 @@ const HEARTBEAT_TRIES = 3;
 const HEARTBEAT_RETRY_MS = 5_000;
 /** The server's rekey lease lasts 30 minutes; renewed well before that while WS.rekey runs. */
 const REKEY_LEASE_RENEW_MS = 10 * 60_000;
+/** Empty folder for `core.hooksPath` in host git calls, under the extension's global storage (M4 design 6.2). */
+const GIT_EMPTY_HOOKS = 'git-empty-hooks';
 const VSIX_IN_CONTAINER = '/tmp/sbuild-workspace.vsix';
 const VSCODE_CLI_DIR = /^\/root\/\.vscode-server\/bin\/[A-Za-z0-9._-]+$/;
 /** Fixed script: the first running VS Code server's install folder, from the process command lines. */
@@ -166,6 +174,9 @@ export class ContainerWindow {
   private checkingContainer = false;
   private startInFlight = false;
   private watcher: { dispose(): void } | undefined;
+  /** Host git state for the container (M4); set once the workspace sync started. */
+  private gitLoop: GitLoop | undefined;
+  private gitWatch: { dispose(): void } | undefined;
   private untitledWatch: vscode.Disposable | undefined;
   private portHostWatch: vscode.Disposable | undefined;
   private untitledWarned = false;
@@ -249,6 +260,18 @@ export class ContainerWindow {
     }
   }
 
+  /** `UI_GIT.readObjects` from the container: `no-session` until the git loop runs and once the session ends. */
+  readGitObjects(raw: unknown): Promise<ReadObjectsResult> {
+    if (this.gitLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
+    return this.gitLoop.readObjects(raw);
+  }
+
+  /** `UI_GIT.markResolved` from the container: `no-session` until the git loop runs and once the session ends. */
+  markGitResolved(raw: unknown): Promise<MarkResolvedResult> {
+    if (this.gitLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
+    return this.gitLoop.markResolved(raw);
+  }
+
   end(reason: EndSessionReason): Promise<void> {
     this.ending ??= endSession(
       this.ctx,
@@ -271,6 +294,10 @@ export class ContainerWindow {
     this.containerTimer = undefined;
     this.watcher?.dispose();
     this.watcher = undefined;
+    this.gitLoop?.dispose();
+    this.gitLoop = undefined;
+    this.gitWatch?.dispose();
+    this.gitWatch = undefined;
     this.untitledWatch?.dispose();
     this.untitledWatch = undefined;
     this.portHostWatch?.dispose();
@@ -692,8 +719,9 @@ export class ContainerWindow {
 
   private async sendKeys(keys: Key[], unavailable: number[], activeVersion?: number): Promise<void> {
     const sent = keys.map((k) => ({ version: k.version, key: wire(k.key) }));
+    const destroyed = addKeysDestroyed(unavailable, this.destroyed);
     try {
-      await vscode.commands.executeCommand(WS.addKeys, ...encodeAddKeysArgs({ keys: sent, unavailable, activeVersion }));
+      await vscode.commands.executeCommand(WS.addKeys, ...encodeAddKeysArgs({ keys: sent, unavailable, activeVersion, destroyed }));
     } finally {
       wipe(...sent.map((k) => k.key), ...keys.map((k) => k.key));
     }
@@ -785,7 +813,9 @@ export class ContainerWindow {
     }
     this.activeVersion = activeVersion;
     if (extra.unavailable.length > 0) {
-      await vscode.commands.executeCommand(WS.addKeys, ...encodeAddKeysArgs({ keys: [], unavailable: extra.unavailable }));
+      // Not through sendKeys: no key goes with it. Destroyed versions are told apart from missing ones here too.
+      const destroyed = addKeysDestroyed(extra.unavailable, this.destroyed);
+      await vscode.commands.executeCommand(WS.addKeys, ...encodeAddKeysArgs({ keys: [], unavailable: extra.unavailable, destroyed }));
     }
     this.workspaceReady = true;
     this.ctx.log('workspace sync started');
@@ -1017,8 +1047,11 @@ export class ContainerWindow {
   private startLoops(first: HeartbeatStatus, obtainedAt: number): void {
     const { ctx, record } = this;
 
+    // After sendInitialKeys: the workspace sync runs, so the container can take the git state.
+    this.startGitLoop();
     this.watcher = watchRepo(record.clonePath, (repoRels) => {
       void Promise.resolve(vscode.commands.executeCommand(WS.repoChanged, { repoRels })).catch(() => {});
+      this.gitLoop?.trigger();
     });
 
     this.startPingTimer();
@@ -1042,6 +1075,45 @@ export class ContainerWindow {
     this.timers.push(setInterval(() => this.refreshStatus(), STATUS_REFRESH_MS));
     this.refreshStatus();
     ctx.log('status checks, pings and the repo watcher are running');
+  }
+
+  /**
+   * M4: host git status for the container (`WS.gitState`), and the git directories watched for reads (design 6.2).
+   * Decisions live in `GitLoop`; this only wires it to host git, the command and the notification.
+   */
+  private startGitLoop(): void {
+    if (this.gitLoop !== undefined || this.ending !== undefined) return;
+    const { ctx, record } = this;
+    const hooksDir = join(ctx.ext.globalStorageUri.fsPath, GIT_EMPTY_HOOKS);
+    const loop: GitLoop = new GitLoop({
+      open: async () => {
+        const opened = await openGitContext(record.clonePath, hooksDir);
+        // Not once the loop was replaced or the session is ending: stopLoops would not see the watcher.
+        if (!('unavailable' in opened) && this.gitLoop === loop && this.ending === undefined) {
+          this.gitWatch?.dispose();
+          this.gitWatch = watchGitDirs(opened.gitDir, opened.commonDir, () => loop.trigger());
+        }
+        return opened;
+      },
+      readState: (git, seq) => readGitState(git, seq),
+      readBlobs: (git, ids) => readBlobs(git, ids),
+      stillUnmerged: (git, paths) => stillUnmerged(git, paths),
+      addPaths: (git, paths) => addPaths(git, paths),
+      send: async (state) => {
+        await timeout(vscode.commands.executeCommand(WS.gitState, state), PING_TIMEOUT_MS);
+      },
+      notifyResolved: (counts) => this.gitResolvedNotice(counts),
+      log: (line) => ctx.log(line),
+    });
+    this.gitLoop = loop;
+    loop.start();
+  }
+
+  /** One notification per `markResolved` call, also when every path was refused (M4 design L5). Counts only. */
+  private gitResolvedNotice(counts: ResolvedCounts): void {
+    // Also while ending: an add that already ran is still reported.
+    const { id, severity, text } = resolvedNotice(counts);
+    void this.ctx.prompts.message(id, severity, text, undefined);
   }
 
   /** Lives in `timers`, so stopLoops clears it; startLoops only adds timers and leaves it running. */

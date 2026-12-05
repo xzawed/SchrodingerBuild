@@ -47,8 +47,28 @@
       {
         "command": "sbuild.importCode",
         "title": "SchrodingerBuild: 기존 코드 가져오기"
+      },
+      {
+        "command": "sbuild.ui.git.readObjects",
+        "title": "SchrodingerBuild (internal): read git objects"
+      },
+      {
+        "command": "sbuild.ui.git.markResolved",
+        "title": "SchrodingerBuild (internal): mark conflicts resolved"
       }
     ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "sbuild.ui.git.readObjects",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ui.git.markResolved",
+          "when": "false"
+        }
+      ]
+    },
     "configuration": {
       "title": "SchrodingerBuild",
       "properties": {

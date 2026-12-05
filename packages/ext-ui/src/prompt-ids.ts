@@ -94,6 +94,8 @@ export const MESSAGE_IDS = [
   'importNotEmpty',
   'importTooLarge',
   'importFailed',
+  'gitMarkResolved',
+  'gitMarkResolveFailed',
 ] as const;
 export type MessageId = (typeof MESSAGE_IDS)[number];
 
