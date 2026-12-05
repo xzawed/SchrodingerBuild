@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -143,17 +143,35 @@ test('parseBehind reads the behind count of the branch line; no upstream is unde
   expect(parseBehind('')).toBeUndefined();
 });
 
-test('commitsBehindUpstream counts commits fetched but not merged, without the network', async () => {
+function commit(dir: string, message: string): void {
+  execFileSync('git', ['-C', dir, 'add', '-A']);
+  execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', message]);
+}
+
+/** An origin with `a.txt` and a clone of it; the clone's branch tracks the origin's. */
+async function originAndClone(): Promise<{ origin: string; clone: string }> {
   const origin = await gitRepo();
-  const commit = (dir: string, file: string) => {
-    execFileSync('git', ['-C', dir, 'add', '-A']);
-    execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', file]);
-  };
   await writeFile(join(origin, 'a.txt'), 'a');
   commit(origin, 'a');
   const clone = await mkdtemp(join(tmpdir(), 'sbuild-ui-clone-'));
   temps.push(clone);
   execFileSync('git', ['clone', '-q', origin, clone]);
+  return { origin, clone };
+}
+
+/** Two commits on the origin, fetched by the clone: the clone is 2 behind its upstream. */
+async function twoBehind(): Promise<{ origin: string; clone: string }> {
+  const repos = await originAndClone();
+  await writeFile(join(repos.origin, 'b.txt'), 'b');
+  commit(repos.origin, 'b');
+  await writeFile(join(repos.origin, 'c.txt'), 'c');
+  commit(repos.origin, 'c');
+  execFileSync('git', ['-C', repos.clone, 'fetch', '-q']);
+  return repos;
+}
+
+test('commitsBehindUpstream counts commits fetched but not merged, without the network', async () => {
+  const { origin, clone } = await originAndClone();
   expect(await commitsBehindUpstream(clone)).toBe(0);
 
   await writeFile(join(origin, 'b.txt'), 'b');
@@ -164,8 +182,68 @@ test('commitsBehindUpstream counts commits fetched but not merged, without the n
   execFileSync('git', ['-C', clone, 'fetch', '-q']);
   expect(await commitsBehindUpstream(clone)).toBe(2);
 
+  // Local commits the upstream lacks do not count.
+  await writeFile(join(clone, 'd.txt'), 'd');
+  commit(clone, 'd');
+  expect(await commitsBehindUpstream(clone)).toBe(2);
+
   expect(await commitsBehindUpstream(origin)).toBeUndefined();
   expect(await commitsBehindUpstream(join(clone, 'missing'))).toBeUndefined();
+}, GIT_TIMEOUT_MS);
+
+test('commitsBehindUpstream is undefined for a deleted upstream, no upstream and a detached HEAD', async () => {
+  const { clone } = await twoBehind();
+  expect(await commitsBehindUpstream(clone)).toBe(2);
+
+  const upstream = execFileSync('git', ['-C', clone, 'rev-parse', '--symbolic-full-name', '@{upstream}'], { encoding: 'utf8' }).trim();
+  expect(upstream).toMatch(/^refs\/remotes\/origin\//);
+  execFileSync('git', ['-C', clone, 'update-ref', '-d', upstream]);
+  expect(await commitsBehindUpstream(clone)).toBeUndefined();
+
+  execFileSync('git', ['-C', clone, 'fetch', '-q']);
+  expect(await commitsBehindUpstream(clone)).toBe(2);
+  execFileSync('git', ['-C', clone, 'branch', '--unset-upstream']);
+  expect(await commitsBehindUpstream(clone)).toBeUndefined();
+
+  execFileSync('git', ['-C', clone, 'checkout', '-q', '--detach']);
+  expect(await commitsBehindUpstream(clone)).toBeUndefined();
+}, GIT_TIMEOUT_MS);
+
+test('commitsBehindUpstream reads no work tree: a planted .gitattributes filter does not run', async () => {
+  const { clone } = await twoBehind();
+
+  // A filter that writes a marker file next to the script, outside the clone, and passes the content through.
+  const marks = await mkdtemp(join(tmpdir(), 'sbuild-ui-marks-'));
+  temps.push(marks);
+  const script = join(marks, 'mark.cjs');
+  await writeFile(
+    script,
+    [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "fs.writeFileSync(path.join(__dirname, 'marker-' + process.argv[2]), 'ran');",
+      'process.stdin.pipe(process.stdout);',
+      '',
+    ].join('\n'),
+  );
+  // git runs the filter through a shell; forward slashes and double quotes survive spaces and Windows paths.
+  const fwd = (p: string) => p.replace(/\\/g, '/');
+  // Stands in for a filter in the user's global config (e.g. `filter.lfs.clean`), which the container cannot write.
+  execFileSync('git', ['-C', clone, 'config', '--local', 'filter.mark.clean', `"${fwd(process.execPath)}" "${fwd(script)}" filter`]);
+  // Planted in the work tree, as code in the container could.
+  await writeFile(join(clone, '.gitattributes'), '* filter=mark\n');
+  // A file named like the revision range: git would stat it and refuse the argument as ambiguous.
+  await writeFile(join(clone, 'HEAD..@{upstream}'), 'x');
+  // Same content, new mtime: a stat check alone cannot tell it is clean, so `git status` would run the clean filter.
+  const old = new Date(2001, 0, 1);
+  await utimes(join(clone, 'a.txt'), old, old);
+
+  expect(await commitsBehindUpstream(clone)).toBe(2);
+  expect(await readdir(marks)).toEqual(['mark.cjs']);
+
+  // Positive control: an unguarded status of the same clone runs the filter.
+  execFileSync('git', ['-C', clone, 'status', '--porcelain=v1', '--untracked-files=no']);
+  expect((await readdir(marks)).sort()).toEqual(['mark.cjs', 'marker-filter']);
 }, GIT_TIMEOUT_MS);
 
 test('cloneIsEmpty: nothing but .git', async () => {
