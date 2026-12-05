@@ -634,7 +634,7 @@ git commit -m "feat(ext-ui): M4 Task 4 막음을 건 호스트 git 상태·객�
 - Modify: `packages/ext-ui/src/container-window.ts`
   - 작업 공간이 준비된 뒤 `GitLoop`를 만든다.
   - `watchRepo`의 묶음마다 `gitLoop.trigger()`를 부르고, `stopLoops`에서 버린다.
-  - `fetchVersions`가 모은 파기 판을 `sendKeys`의 `destroyed`로 넘긴다.
+  - `fetchVersions`가 모은 파기 판을 `WS.addKeys`를 보내는 두 곳 모두에서 `destroyed`로 넘긴다: `sendKeys`, 그리고 `sendInitialKeys` 끝에서 `unavailable`만 보내는 호출(지금 788행). 뒤의 것은 `sendKeys`를 거치지 않는다.
 - Modify: `packages/ext-ui/src/extension.ts`
   - `UI_GIT.readObjects`와 `UI_GIT.markResolved`를 모든 창에 등록한다.
   - 편집 중인 컨테이너 창이 아니면 `{ ok: false, reason: 'no-session' }`이다.
@@ -715,7 +715,7 @@ git commit -m "feat(ext-ui): M4 Task 4 막음을 건 호스트 git 상태·객�
   - 알림 문구. 호출마다 하나를 띄운다(L5).
     - `gitMarkResolved`(info, `failed`가 0): "SchrodingerBuild: 컨테이너 창의 요청으로 충돌 파일 {resolved}개를 해결됨으로 표시했습니다(호스트 git add). 더 이상 충돌이 아니어서 건너뛴 것 {refused}개. 병합 커밋은 호스트에서 하세요."
     - `gitMarkResolveFailed`(warn, `failed`가 1 이상): "SchrodingerBuild: 충돌 파일 {failed}개를 해결됨으로 표시하지 못했습니다(표시함 {resolved}개, 건너뜀 {refused}개). 호스트 git이 저장소를 쓰는 중이면 잠시 뒤 다시 하세요."
-  - 파기 판: `fetchVersions`가 이미 `this.destroyed`에 모은다. `sendKeys`가 `unavailable` 가운데 `this.destroyed`에 있는 판을 `destroyed`로 넘긴다.
+  - 파기 판: `fetchVersions`가 이미 `this.destroyed`에 모은다. 위의 두 `WS.addKeys` 호출이 `unavailable` 가운데 `this.destroyed`에 있는 판을 `destroyed`로 넘긴다. 시작할 때 찾은 파기 판은 `WS.start`의 `destroyedVersions`에도 이미 실린다(`fetchVersions`가 `WS.start`보다 먼저 돈다).
 - [ ] **Step 5: 통과 확인**
   - 실행: `pnpm --filter sbuild-ui test`, `pnpm typecheck`, `pnpm --filter sbuild-ui package`, `node scripts/check-dev-hooks.mjs`
   - 기대: PASS. 개발 훅이 없다.
@@ -734,7 +734,7 @@ git commit -m "feat(ext-ui): M4 Task 5 git 상태 루프와 컨테이너가 부�
 - Create: `packages/ext-workspace/src/git-model.ts`(`vscode` 없음)
 - Modify: `packages/ext-workspace/src/session.ts`
   - `WorkspaceController`에 `gitState(raw)`, `gitSummary()`, `git: GitModel | undefined`를 더한다.
-  - 세션마다 모델을 만들고, `stopSession`에서 `clear()`한다.
+  - 세션마다 모델을 만들고, `stopSession`에서 `clear()`한다. 만든 뒤 `WS.start`의 `destroyedVersions`로 `keysChanged`를 한 번 불러 파기 판을 채운다.
   - `addKeys`는 엔진에 키를 넘긴 뒤 `model.keysChanged(destroyed)`를 부른다.
   - `ControllerDeps.git?: GitHost`를 더한다.
 - Modify: `packages/ext-workspace/src/extension.ts`(`WS.gitState`, `WS.gitSummary` 등록. `GitHost`는 `executeCommand(UI_GIT.*)`와 `vscode.workspace.fs`로 만든다)
@@ -854,6 +854,7 @@ git commit -m "feat(ext-ui): M4 Task 5 git 상태 루프와 컨테이너가 부�
   - `WS.gitState without a session is ignored`
   - `stop clears the git model`
   - `addKeys passes destroyed versions to the git model`
+  - `the git model starts with the destroyed versions of WS.start`: `destroyedVersions: [3]`으로 시작한 세션에서 판 3의 `unavailable`은 `destroyed`로 보인다.
 - [ ] **Step 3: 실패 확인**
   - 실행: `pnpm --filter sbuild-workspace test`
   - 기대: 새 시험이 FAIL이다.
