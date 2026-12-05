@@ -1438,6 +1438,7 @@ export class SyncEngine {
       }
       checked = `nonce:${nonce}`;
     }
+    let deleted = false;
     if (deleteWorkspace && wsSt !== undefined) {
       // Checked again right before the delete: git may have written the repo file, or a workspace folder on
       // the way may have become a symlink, since the checks above.
@@ -1448,13 +1449,16 @@ export class SyncEngine {
       this.check();
       this.counters.workspaceDeletes++;
       this.noteChange(plainRel);
+      deleted = true;
     }
     const wsBefore = await this.regularFile(wsAbs);
-    // Narrows the window only: git may still write in the milliseconds between this read and forward's. Then
-    // forward keeps both sides as usual (a conflict copy, or the repo text back after a delete) and this ends
-    // `unsettled`, so the caller never stages the path.
-    if ((await this.repoMark(repoRel)) !== checked) return 'unsettled';
-    // The repo side matches the records, so this writes the workspace file, deletes the repo one, or does nothing.
+    // Without a delete, narrows the window only: git may still write in the milliseconds between this read and
+    // forward's. Then forward keeps both sides as usual (a conflict copy) and this ends `unsettled`, so the caller
+    // never stages the path. After this job's delete, forward always runs: it deletes the repo file, or, when git
+    // wrote it meanwhile, drops the record and queues the reverse that brings git's text back.
+    if (!deleted && (await this.repoMark(repoRel)) !== checked) return 'unsettled';
+    // Unless git wrote meanwhile, the repo side matches the records, so this writes the workspace file, deletes
+    // the repo one, or does nothing.
     await this.forward(plainRel);
     const wsAfter = await this.regularFile(wsAbs);
     const wsNow = await this.lstat(wsAbs);

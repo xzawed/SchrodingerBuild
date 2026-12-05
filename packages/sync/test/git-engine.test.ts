@@ -504,6 +504,28 @@ test('settlePath refuses before it deletes when the repo changes after its check
   expect(await conflictCopies(pair.ws)).toEqual([]);
 });
 
+test('settlePath hands a deleted path to forward even when the repo changes after the delete', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, repoRel, repoAbs, wsAbs, engine } = await synced({ fs: hooks.fs });
+  // Git writes the repo file right after this job deleted the workspace file.
+  hooks.after('unlink', (p) => p === wsAbs, () => putCipher(pair.repo, keys, 'a.txt', 'theirs\n').then(() => {}));
+
+  expect(await engine.settlePath({ plainRel: 'a.txt', repoRel, deleteWorkspace: true })).toBe('unsettled');
+
+  expect(hooks.fired()).toBe(true);
+  // forward dropped the record and queued the reverse, which brings git's text back.
+  await engine.idle();
+  expect(await readText(wsAbs)).toBe('theirs\n');
+  expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('theirs\n');
+  expect(recordOf(engine, 'a.txt')).toEqual({
+    repoRel,
+    plainHash: sha256hex(Buffer.from('theirs\n')),
+    cipherNonce: await readCipherNonce(nodeFs, repoAbs),
+  });
+  expect(await conflictCopies(pair.ws)).toEqual([]);
+  expect(engine.stats().conflicts).toBe(0);
+});
+
 test('settlePath refuses before forward when the repo changes after its check', async () => {
   const hooks = hookedFs();
   const { pair, keys, repoRel, repoAbs, wsAbs, engine } = await synced({ fs: hooks.fs });
