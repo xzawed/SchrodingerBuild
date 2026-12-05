@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import type { GitUnavailableReason, UnmergedCode } from '@sbuild/ext-protocol';
 import type { GitItem, MergeAction, ObjectView, ResolveOutcome } from '../src/git-model.js';
@@ -352,7 +353,7 @@ interface Manifest {
   };
 }
 
-const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as Manifest;
+const manifest = JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf8')) as Manifest;
 
 test('the six git commands are contributed with their titles and hidden from the palette', () => {
   const titles: Record<string, string> = {

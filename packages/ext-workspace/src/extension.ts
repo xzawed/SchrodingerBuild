@@ -15,6 +15,7 @@ import { SyncEngine } from '@sbuild/sync';
 import * as vscode from 'vscode';
 import { registerLayer2 } from './dev-layer2.js';
 import { type GitHost, hostCall, workspaceFilePath } from './git-model.js';
+import { registerGitScm } from './git-scm.js';
 import {
   CleanHashes,
   type DocSnapshot,
@@ -160,6 +161,8 @@ function checkAutoSave(): void {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  // Set once the source control exists; the model only changes after WS.start, which comes later.
+  let gitChanged = (): void => {};
   const ctl = new WorkspaceController({
     createEngine: (opts) => new SyncEngine(opts),
     watchWorkspace,
@@ -167,8 +170,11 @@ export function activate(context: vscode.ExtensionContext): void {
     showInfo: inform,
     readProjectConfig: () => readProjectConfigFile(posix.join(WORKSPACE_ROOT, PROJECT_CONFIG_FILE)),
     git: gitHost(),
+    onGitChange: () => gitChanged(),
   });
   controller = ctl;
+  const gitScm = registerGitScm(() => ctl.git);
+  gitChanged = () => gitScm.changed();
   const version = String(context.extension.packageJSON.version);
   const hashes = new CleanHashes();
 
@@ -183,6 +189,7 @@ export function activate(context: vscode.ExtensionContext): void {
     };
 
   context.subscriptions.push(
+    gitScm,
     trackCleanHashes(hashes),
     // Dev build only (Linux agent layer 2); esbuild drops dev-layer2.ts from the default build.
     ...(__SBUILD_DEV__ && process.env.SBUILD_LAYER2 === '1' ? [registerLayer2(hashes)] : []),
