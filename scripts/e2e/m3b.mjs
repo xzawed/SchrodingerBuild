@@ -1,0 +1,579 @@
+#!/usr/bin/env node
+// M3-B measurement driver (plan docs/superpowers/plans/2026-11-28-m3b-dev-loop.md Task 9, design 7): isolated editor
+// profiles, queue launches, and the checks a queue cannot make from inside the editor (B5 container removal times,
+// B7 peak memory, B11 whether the clone was reopened).
+//
+//   node scripts/e2e/m3b.mjs prepare --editor cursor|code --profile <name> [--proxy <url>] [--local-port-host <value>]
+//   node scripts/e2e/m3b.mjs clone --name <name>                 an empty git repository for a new protected clone
+//   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--no-wait] [--timeout-min <n>] [--since-min <n>]
+//   node scripts/e2e/m3b.mjs watch-container (--clone-id <id> | --clone <path>) --out <file> [--max-min <n>]
+//   node scripts/e2e/m3b.mjs kill-editor --profile <name>
+//   node scripts/e2e/m3b.mjs close-editor --profile <name>          WM_CLOSE, so the editor flushes its state (B3)
+//   node scripts/e2e/m3b.mjs window --profile <name> --clone <path>
+//   node scripts/e2e/m3b.mjs b11-control [--timeout-min <n>]        Docker and VS Code; a plain folder, no server
+//   node scripts/e2e/m3b.mjs cleanup --profile <name> [--clone-name <name>]
+//
+// node:sqlite (Cursor's glass switch, `prepare`) needs --experimental-sqlite before Node 22.13: the driver starts
+// itself again with the flag. Output is counts, booleans, times and digests. Window titles are not printed: a
+// container window's title carries the open file's plaintext name.
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readdir, rm } from 'node:fs/promises';
+import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs, promisify } from 'node:util';
+
+const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
+if (MAJOR < 22 || (MAJOR === 22 && MINOR < 5)) {
+  console.error('m3b: Node 22.5 or later is needed (node:sqlite)');
+  process.exit(1);
+}
+if (MAJOR === 22 && MINOR < 13 && !process.execArgv.includes('--experimental-sqlite')) {
+  const again = spawnSync(process.execPath, ['--experimental-sqlite', ...process.execArgv, ...process.argv.slice(1)], { stdio: 'inherit' });
+  process.exit(again.status ?? 1);
+}
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const OUT_DIR = join(tmpdir(), 'sbuild-e2e');
+const WORK = join(OUT_DIR, 'm3b');
+const PROFILES = join(OUT_DIR, 'profiles');
+const ACCOUNTS_FILE = join(OUT_DIR, 'accounts.json');
+const VSIX = join(ROOT, 'packages', 'ext-ui', 'dist', 'sbuild-ui-dev.vsix');
+const TEMPLATES = join(ROOT, 'scripts', 'e2e', 'm3b');
+const FIXTURES = join(ROOT, 'scripts', 'e2e', 'fixtures', 'm3b');
+const PINS = join(ROOT, 'packages', 'ext-ui', 'pinned-resources.json');
+const EDITORS = {
+  cursor: {
+    exe: process.env.SBUILD_E2E_CURSOR ?? 'C:\\cursor\\Cursor.exe',
+    cli: process.env.SBUILD_E2E_CURSOR_CLI ?? 'C:\\cursor\\resources\\app\\bin\\cursor.cmd',
+    containers: 'anysphere.remote-containers',
+  },
+  code: {
+    exe: process.env.SBUILD_E2E_CODE ?? 'C:\\Microsoft VS Code\\Code.exe',
+    cli: process.env.SBUILD_E2E_CODE_CLI ?? 'C:\\Microsoft VS Code\\bin\\code.cmd',
+    containers: 'ms-vscode-remote.remote-containers',
+  },
+};
+/** For reading sbuild volumes in the B3 scan: the python dev image's base, already pulled for the dev image. */
+const SCAN_IMAGE = 'python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64';
+/** M3-B spike S5/S6: with this key in the global state DB, a new Cursor profile does not switch to the Agents window. */
+const GLASS_KEY = 'cursor.glassDefaultOnLogin.handledAtMs';
+const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const run = promisify(execFile);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const say = (line) => console.log(`${new Date().toISOString()} ${line}`);
+const sha12 = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12);
+
+function fail(message) {
+  console.error(`m3b: ${message}`);
+  process.exit(1);
+}
+
+function profile(name) {
+  if (typeof name !== 'string' || !NAME.test(name)) fail('--profile: lowercase letters, digits and -');
+  return { name, ud: join(PROFILES, `${name}-ud`), ext: join(PROFILES, `${name}-ext`), meta: join(PROFILES, `${name}.json`) };
+}
+
+function readMeta(p) {
+  if (!existsSync(p.meta)) fail(`no profile ${p.name}; run prepare first`);
+  const meta = JSON.parse(readFileSync(p.meta, 'utf8'));
+  if (!(meta.editor in EDITORS)) fail(`profile ${p.name}: unknown editor`);
+  return meta;
+}
+
+/** A `.cmd` wrapper through cmd.exe, every argument quoted (none of ours holds a quote). */
+function cli(editor, p, args) {
+  const line = [editor.cli, '--user-data-dir', p.ud, '--extensions-dir', p.ext, ...args].map((a) => `"${a}"`).join(' ');
+  return new Promise((resolveExit) => {
+    const child = spawn('cmd.exe', ['/d', '/s', '/c', `"${line}"`], { windowsVerbatimArguments: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', () => resolveExit(-1));
+    child.on('close', (code) => resolveExit(code ?? -1));
+  });
+}
+
+async function noGlass(ud) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(ud, 'User', 'globalStorage', 'state.vscdb'));
+  try {
+    // Cursor's own table, made only when the new profile has no DB yet.
+    db.exec('CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)');
+    db.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run(GLASS_KEY, String(Date.now()));
+  } finally {
+    db.close();
+  }
+  const storage = join(ud, 'User', 'globalStorage', 'storage.json');
+  if (!existsSync(storage)) return 0;
+  const state = JSON.parse(readFileSync(storage, 'utf8'));
+  const windows = [state.windowsState?.lastActiveWindow, ...(state.windowsState?.openedWindows ?? [])];
+  // A window without uiState has no saved glass mode to clear, and the key above stops the login default; a uiState
+  // made up here would also hold no window bounds for Cursor to restore.
+  let changed = 0;
+  for (const w of windows) {
+    if (w?.uiState !== undefined && typeof w.uiState === 'object') {
+      w.uiState.glassMode = false;
+      changed += 1;
+    }
+  }
+  writeFileSync(storage, JSON.stringify(state));
+  return changed;
+}
+
+async function prepare(o) {
+  const editor = EDITORS[o.editor] ?? fail('--editor cursor|code');
+  const p = profile(o.profile);
+  if (existsSync(p.ud) || existsSync(p.ext) || existsSync(p.meta)) fail(`profile ${p.name} exists; run cleanup first`);
+  if (!existsSync(VSIX)) fail('no dev VSIX; run pnpm --filter sbuild-ui package:dev');
+  await mkdir(join(p.ud, 'User', 'globalStorage'), { recursive: true });
+  await mkdir(p.ext, { recursive: true });
+  // VS Code 1.148 opens an experimental onboarding modal ("Sign in to use GitHub Copilot") in a new profile. With it
+  // the first container window did not resolve in 9 minutes; with it off the same queue went on (2026-11-29).
+  const settings = { 'update.mode': 'none', 'workbench.welcomePage.experimentalOnboarding': false };
+  if (o.proxy !== undefined) settings['sbuild.containerProxy'] = o.proxy;
+  if (o['local-port-host'] !== undefined) settings['remote.localPortHost'] = o['local-port-host'];
+  writeFileSync(join(p.ud, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
+  if (o.editor === 'cursor') say(`glass switch blocked (storage windows changed: ${await noGlass(p.ud)})`);
+  for (const [label, ext] of [['sbuild-ui-dev.vsix', VSIX], [editor.containers, editor.containers]]) {
+    const code = await cli(editor, p, ['--install-extension', ext, '--force']);
+    say(`install ${label}: exit ${code}`);
+    if (code !== 0) fail('extension install failed');
+  }
+  writeFileSync(p.meta, JSON.stringify({ editor: o.editor, createdAt: new Date().toISOString(), proxy: o.proxy !== undefined, localPortHost: o['local-port-host'] ?? null }));
+  say(`profile ${p.name} ready (${o.editor})`);
+}
+
+async function clone(o) {
+  if (typeof o.name !== 'string' || !NAME.test(o.name)) fail('--name: lowercase letters, digits and -');
+  const dir = join(WORK, 'clones', o.name);
+  if (existsSync(dir)) fail(`clone ${o.name} exists`);
+  await mkdir(dir, { recursive: true });
+  await run('git', ['init', '-q', '-b', 'main', dir]);
+  console.log(dir);
+}
+
+const jsonText = (value) => JSON.stringify(value).slice(1, -1);
+
+/** The version sbuild-ui pins for a bundled file (B10 checks Cursor's rust-analyzer against it). */
+function pinnedVersion(name) {
+  const version = JSON.parse(readFileSync(PINS, 'utf8'))[name]?.version;
+  if (typeof version !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) fail(`no pinned version for ${name} in ${PINS}`);
+  return version;
+}
+
+/**
+ * Queue templates are JSON with no machine paths. Inside strings: `{{clone}}`, `{{repo}}`, `{{work}}`, `{{projectId}}`,
+ * `{{appData}}`, `{{localAppData}}`, `{{temp}}`, `{{editorKind}}`, `{{scanImage}}`, `{{markerGit}}`, `{{markerTask}}`,
+ * `{{rustAnalyzerPin}}`, `{{startMs}}` and `{{fixture:<lang>}}`. A whole string `"{{num:<name>}}"` becomes that number, and `"{{file:<name>}}"`
+ * becomes the text of that file of scripts/e2e/m3b/ (a script for `containerCheck`).
+ */
+function render(text, vars) {
+  return text
+    .replace(/"\{\{file:([a-z0-9.-]+)\}\}"/g, (_, f) => JSON.stringify(readFileSync(join(TEMPLATES, f), 'utf8')))
+    .replace(/"\{\{num:([A-Za-z]+)\}\}"/g, (whole, key) => (typeof vars[key] === 'number' ? String(vars[key]) : fail(`not a number: ${whole}`)))
+    .replace(/\{\{([A-Za-z]+)(?::([a-z]+))?\}\}/g, (whole, key, arg) => {
+      if (key === 'fixture') return jsonText(join(FIXTURES, arg));
+      if (!(key in vars)) fail(`unknown placeholder ${whole}`);
+      return typeof vars[key] === 'number' ? String(vars[key]) : jsonText(vars[key]);
+    });
+}
+
+function readLog(file) {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((l) => l.trim() !== '')
+    .flatMap((l) => {
+      try {
+        return [JSON.parse(l)];
+      } catch {
+        return [];
+      }
+    });
+}
+
+/** Step names, indices and ok only; prompt ids (no values). */
+/** Prints the run and returns what the exit code needs: the failed steps (continueOnFail ones too) and the prompts. */
+function summarize(entries) {
+  const steps = entries.filter((e) => e.type === 'step' && e.phase !== 'resumed');
+  const failed = steps.filter((e) => e.ok === false).map((e) => `${e.index}:${e.step}`);
+  const prompts = [...new Set(entries.filter((e) => e.type === 'prompt').map((e) => e.id))];
+  const done = entries.find((e) => e.type === 'queueDone');
+  say(`steps ${steps.length}, failed ${failed.length}${failed.length > 0 ? ` (${failed.join(', ')})` : ''}`);
+  say(`prompts: ${prompts.join(', ') || 'none'}`);
+  if (done !== undefined) say(`queueDone ok=${done.ok} failedAt=${done.failedAt ?? '-'} window=${done.window}`);
+  return { failed, prompts };
+}
+
+async function launch(o) {
+  const p = profile(o.profile);
+  const meta = readMeta(p);
+  const editor = EDITORS[meta.editor];
+  if ((await editorProcesses(p.ud)).length > 0) fail(`the editor of ${p.name} is running; a new launch would join it with the old environment`);
+  // Cursor applies "glass default on login" again after the profile signs in, and its Agents window then replaces the
+  // editor window a few seconds into the session (second Go session, 2026-11-28). Mark it handled before every launch;
+  // the editor is not running, so it does not overwrite the files on exit.
+  if (meta.editor === 'cursor') {
+    say(`glass switch blocked (storage windows changed: ${await noGlass(p.ud)})`);
+    // One that started meanwhile read the files before the change and writes its own back on exit (Grok re-review).
+    if ((await editorProcesses(p.ud)).length > 0) fail(`an editor of ${p.name} started while the glass switch was blocked; close it and launch again`);
+  }
+  if (typeof o.clone !== 'string' || !existsSync(join(resolve(o.clone), '.git'))) fail('--clone must be a git repository');
+  if (typeof o.queue !== 'string' || !existsSync(resolve(o.queue))) fail('--queue: a template file');
+  const clonePath = resolve(o.clone);
+  const accounts = existsSync(ACCOUNTS_FILE) ? JSON.parse(readFileSync(ACCOUNTS_FILE, 'utf8')) : {};
+  const template = readFileSync(resolve(o.queue), 'utf8');
+  const projectId = typeof accounts.projectId === 'string' && UUID.test(accounts.projectId) ? accounts.projectId : undefined;
+  // Cursor Bugbot on PR #106: a placeholder made the harness refuse the queue, which then looked like "did not start".
+  if (projectId === undefined && template.includes('{{projectId}}')) fail('no project ID in accounts.json; run node scripts/e2e/onprem.mjs up first');
+  const queue = render(template, {
+    clone: clonePath,
+    repo: ROOT,
+    work: WORK,
+    projectId: projectId ?? 'no-project',
+    startMs: Date.now(),
+    // B3: only files changed since the measurement started (--since-min before this launch, default 4 h).
+    sinceMs: Date.now() - Number(o['since-min'] ?? 240) * 60_000,
+    appData: process.env.APPDATA ?? fail('no APPDATA'),
+    localAppData: process.env.LOCALAPPDATA ?? fail('no LOCALAPPDATA'),
+    temp: tmpdir(),
+    editorKind: meta.editor,
+    scanImage: SCAN_IMAGE,
+    // B11: files the planted fsmonitor hook and folder-open task would create on the host (forward slashes for sh and cmd).
+    markerGit: join(WORK, 'b11-git-marker').replaceAll('\\', '/'),
+    markerTask: join(WORK, 'b11-task-marker').replaceAll('\\', '/'),
+    // B10: Cursor's rust-analyzer must be the version sbuild-ui pins.
+    rustAnalyzerPin: pinnedVersion('rust-analyzer-linux-x64.vsix'),
+  });
+  // A port a portCheck step uses must be free on this PC, or the check could reach another program (Grok review).
+  for (const port of JSON.parse(queue).steps.filter((s) => s.step === 'portCheck').map((s) => s.port)) {
+    if (await portInUse(port)) fail(`port ${port} is in use on this PC; portCheck would not reach the container`);
+  }
+  await mkdir(WORK, { recursive: true });
+  const queueFile = join(WORK, `${p.name}-queue.json`);
+  const log = join(WORK, `${p.name}.jsonl`);
+  writeFileSync(queueFile, queue);
+  rmSync(log, { force: true });
+  const args = ['--user-data-dir', p.ud, '--extensions-dir', p.ext, ...(o.a11y === true ? ['--force-renderer-accessibility'] : []), clonePath];
+  const child = spawn(editor.exe, args, {
+    detached: true,
+    stdio: 'ignore',
+    env: { ...process.env, SBUILD_DEV_SCRIPT: queueFile, SBUILD_DEV_LOG: log },
+  });
+  child.unref();
+  say(`launched ${meta.editor} for ${p.name}; log ${log}`);
+  if (o['no-wait'] === true) return;
+  const deadline = Date.now() + Number(o['timeout-min'] ?? 60) * 60_000;
+  // The harness logs its activation seconds after the window opens; none means the window never reached the clone.
+  const startDeadline = Date.now() + Number(o['start-min'] ?? 10) * 60_000;
+  while (Date.now() < deadline) {
+    const entries = readLog(log);
+    if (entries.some((e) => e.type === 'queueDone')) {
+      const { failed, prompts } = summarize(entries);
+      // A notice the run must show (a refusal: B2, B8); a queue alone cannot see one shown in the other window.
+      const missing = (o['expect-prompt'] ?? []).filter((id) => !prompts.includes(id));
+      if (missing.length > 0) fail(`expected prompt(s) not shown: ${missing.join(', ')}`);
+      // A failed step fails the launch, also with continueOnFail, so a script cannot mistake it for a pass (Grok review).
+      if (failed.length > 0 && o['allow-failed'] !== true) {
+        console.error(`m3b: ${failed.length} step(s) failed`);
+        process.exit(3);
+      }
+      return;
+    }
+    if (entries.length === 0 && Date.now() > startDeadline) fail('the harness did not start; check the window with `window --clone`');
+    await sleep(5_000);
+  }
+  summarize(readLog(log));
+  fail('the queue did not finish in time');
+}
+
+function portInUse(port) {
+  return new Promise((resolveUse) => {
+    const socket = connect({ host: '127.0.0.1', port });
+    const done = (used) => {
+      socket.destroy();
+      resolveUse(used);
+    };
+    socket.setTimeout(2_000, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
+async function cloneIdOf(o) {
+  if (typeof o['clone-id'] === 'string') {
+    if (!UUID.test(o['clone-id'])) fail('--clone-id must be a UUID');
+    return o['clone-id'].toLowerCase();
+  }
+  if (typeof o.clone !== 'string') fail('--clone-id or --clone');
+  const { stdout } = await run('git', ['-C', resolve(o.clone), 'config', '--local', 'sbuild.cloneId']).catch(() => ({ stdout: '' }));
+  const id = stdout.trim();
+  if (!UUID.test(id)) fail('the clone has no sbuild.cloneId yet');
+  return id.toLowerCase();
+}
+
+async function containerIds(cloneId) {
+  try {
+    const { stdout } = await run('docker', ['ps', '-aq', '--filter', `label=io.sbuild.clone=${cloneId}`], { windowsHide: true });
+    return stdout.split(/\s+/).filter(Boolean);
+  } catch {
+    return undefined;
+  }
+}
+
+const UNITS = { B: 1, KIB: 1024, MIB: 1024 ** 2, GIB: 1024 ** 3, TIB: 1024 ** 4, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 };
+
+/** The used side of `docker stats` MemUsage ("1.2GiB / 15GiB"), in bytes. */
+function memBytes(text) {
+  const m = /^\s*([0-9.]+)\s*([A-Za-z]+)/.exec(text);
+  const unit = m === null ? undefined : UNITS[m[2].toUpperCase()];
+  return unit === undefined ? 0 : Math.round(Number(m[1]) * unit);
+}
+
+async function watchContainer(o) {
+  const cloneId = await cloneIdOf(o);
+  if (typeof o.out !== 'string') fail('--out <file>');
+  const out = resolve(o.out);
+  const maxMs = Number(o['max-min'] ?? 30) * 60_000;
+  const start = Date.now();
+  const line = (entry) => appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+  line({ type: 'start', cloneId });
+  let seenAt;
+  let peak = 0;
+  for (let i = 0; Date.now() - start < maxMs; i++) {
+    const ids = await containerIds(cloneId);
+    if (ids === undefined) line({ type: 'dockerFailed' });
+    else if (ids.length > 0) {
+      seenAt ??= Date.now();
+      // Every third pass: `docker stats` takes about a second, and the removal time matters more.
+      if (i % 3 === 0) {
+        const { stdout } = await run('docker', ['stats', '--no-stream', '--format', '{{.MemUsage}}', ...ids], { windowsHide: true }).catch(() => ({ stdout: '' }));
+        const used = stdout.split('\n').reduce((n, l) => n + memBytes(l), 0);
+        if (used > peak) {
+          peak = used;
+          line({ type: 'peak', bytes: peak });
+        }
+      }
+    } else if (seenAt !== undefined) {
+      const gone = { type: 'gone', sinceStartMs: Date.now() - start, peakBytes: peak };
+      line(gone);
+      say(`container gone ${Math.round(gone.sinceStartMs / 1000)} s after the watch started; peak memory ${(peak / 1024 ** 3).toFixed(2)} GiB`);
+      return;
+    }
+    await sleep(1_000);
+  }
+  line({ type: 'timeout', seen: seenAt !== undefined, peakBytes: peak });
+  say(`no removal within ${maxMs / 60_000} min (container seen: ${seenAt !== undefined})`);
+}
+
+/** Editor processes whose command line holds this profile's user data folder. Command lines are never printed. */
+async function editorProcesses(ud) {
+  const script =
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter \"Name='Cursor.exe' OR Name='Code.exe'\" | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; ppid = $_.ParentProcessId; cmd = $_.CommandLine } } | ConvertTo-Json -Compress";
+  const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  if (stdout.trim() === '') return [];
+  const parsed = JSON.parse(stdout);
+  const list = Array.isArray(parsed) ? parsed : [parsed];
+  const needle = ud.toLowerCase();
+  return list.filter((x) => typeof x.cmd === 'string' && x.cmd.toLowerCase().includes(needle)).map((x) => ({ pid: x.pid, ppid: x.ppid }));
+}
+
+async function killEditor(o) {
+  const p = profile(o.profile);
+  const procs = await editorProcesses(p.ud);
+  const roots = procs.filter((x) => !procs.some((y) => y.pid === x.ppid));
+  for (const r of roots) await run('taskkill.exe', ['/PID', String(r.pid), '/T', '/F'], { windowsHide: true }).catch(() => undefined);
+  say(`killed ${roots.length} editor process tree(s) of ${p.name}`);
+  return roots.length;
+}
+
+/** Closes the profile's editor like its title bar X (WM_CLOSE), so it writes its state out; kills what is left after 60 s. */
+async function closeEditor(o) {
+  const p = profile(o.profile);
+  const procs = await editorProcesses(p.ud);
+  if (procs.length === 0) {
+    say(`no editor of ${p.name} is running`);
+    return;
+  }
+  const ids = procs.map((x) => x.pid).join(',');
+  await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Get-Process -Id ${ids} -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { [void]$_.CloseMainWindow() }`], {
+    windowsHide: true,
+  }).catch(() => undefined);
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline && (await editorProcesses(p.ud)).length > 0) await sleep(2_000);
+  const left = (await editorProcesses(p.ud)).length;
+  if (left > 0) await killEditor(o);
+  say(`closed the editor of ${p.name}${left > 0 ? ` (killed ${left} process(es) left after 60 s)` : ''}`);
+}
+
+async function windowCheck(o) {
+  const p = profile(o.profile);
+  // Without the clone every window read "clone not open", also when it was (M3-B report, deviation 6).
+  if (typeof o.clone !== 'string' || !existsSync(join(resolve(o.clone), '.git'))) fail('--clone: the git repository whose window to look for');
+  const cloneName = basename(resolve(o.clone));
+  const procs = await editorProcesses(p.ud);
+  if (procs.length === 0) {
+    console.log(JSON.stringify({ windows: 0 }));
+    return;
+  }
+  const ids = procs.map((x) => x.pid).join(',');
+  const { stdout } = await run(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-Process -Id ${ids} -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -ne '' } | ForEach-Object { $_.MainWindowTitle } | ConvertTo-Json -Compress`],
+    { windowsHide: true },
+  );
+  const titles = stdout.trim() === '' ? [] : [JSON.parse(stdout)].flat();
+  const windows = titles.map((t) => ({
+    cloneOpen: t.includes(cloneName),
+    container: /container|컨테이너/i.test(t),
+    sha256: sha12(t),
+  }));
+  console.log(JSON.stringify({ windows: windows.length, detail: windows }));
+}
+
+/**
+ * B11's control: the same plant (b11-plant.sh, written through a bind mount by a throwaway container) in a plain git
+ * repository, opened by VS Code in a new profile that trusts it, and then `git status` alone in the planted repository.
+ * When the markers appear here, "no marker" in B11 means nothing acted on the clone, not a plant that cannot fire.
+ * VS Code only: an isolated Cursor profile signs into the user's Cursor account.
+ */
+async function b11Control(o) {
+  if (!existsSync(EDITORS.code.exe)) fail(`no VS Code at ${EDITORS.code.exe} (SBUILD_E2E_CODE)`);
+  const p = profile('b11-control');
+  const dir = join(WORK, 'b11-control');
+  const repo = join(dir, 'clone');
+  const markerGit = join(dir, 'git-marker');
+  const markerTask = join(dir, 'task-marker');
+  if ((await editorProcesses(p.ud)).length > 0) fail(`an editor of ${p.name} is running; run cleanup --profile ${p.name}`);
+  const result = { editorTask: false, editorGit: false, gitStatus: false };
+  let failure;
+  try {
+    for (const d of [dir, p.ud, p.ext]) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    await mkdir(repo, { recursive: true });
+    await run('git', ['init', '-q', '-b', 'main', repo]);
+    const plant = readFileSync(join(TEMPLATES, 'b11-plant.sh'), 'utf8');
+    const slashes = (path) => path.replaceAll('\\', '/');
+    const mount = `type=bind,source=${repo},target=/repo`;
+    await run('docker', ['run', '--rm', '--label', 'project=SchrodingerBuild', '--mount', mount, SCAN_IMAGE, 'sh', '-c', plant, 'sh', slashes(markerGit), slashes(markerTask)], {
+      windowsHide: true,
+    }).catch(() => {
+      throw new Error('planting through a throwaway container failed (is Docker running?)');
+    });
+    say('planted: nested .git with an fsmonitor hook, .vscode/tasks.json that runs on folder open');
+    // A user who trusts the folder: no trust prompt, automatic tasks on.
+    await mkdir(join(p.ud, 'User'), { recursive: true });
+    await mkdir(p.ext, { recursive: true });
+    const settings = { 'update.mode': 'none', 'security.workspace.trust.enabled': false, 'task.allowAutomaticTasks': 'on', 'telemetry.telemetryLevel': 'off', 'workbench.startupEditor': 'none' };
+    writeFileSync(join(p.ud, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
+    const child = spawn(EDITORS.code.exe, ['--user-data-dir', p.ud, '--extensions-dir', p.ext, repo], { detached: true, stdio: 'ignore' });
+    child.on('error', () => undefined); // an editor that did not start leaves no markers; the result says so
+    child.unref();
+    const deadline = Date.now() + Number(o['timeout-min'] ?? 3) * 60_000;
+    while (Date.now() < deadline && !(result.editorTask && result.editorGit)) {
+      await sleep(2_000);
+      result.editorTask = existsSync(markerTask);
+      result.editorGit = existsSync(markerGit);
+    }
+    await closeEditor({ profile: p.name });
+    rmSync(markerGit, { force: true });
+    await run('git', ['-C', join(repo, 'sub'), 'status', '--porcelain'], { windowsHide: true }).catch(() => undefined);
+    result.gitStatus = existsSync(markerGit);
+  } catch (err) {
+    failure = err instanceof Error ? err.message : String(err);
+  } finally {
+    // Every way out removes the planted folder and the profile (Grok review of PR #111). A removal that fails is
+    // reported, never thrown, so the result still prints (Cursor Bugbot on PR #111).
+    await cleanup({ profile: p.name }).catch(() => say(`profile ${p.name}: cleanup failed; run cleanup --profile ${p.name}`));
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => undefined);
+  }
+  const left = existsSync(dir);
+  say(left ? `control folder LEFT at ${dir}: it holds the planted hook and task; remove it without opening it` : 'control folder: removed');
+  if (failure !== undefined) fail(failure);
+  console.log(JSON.stringify({ ...result, folderRemoved: !left }));
+  if (left || !(result.editorTask && result.editorGit && result.gitStatus)) process.exit(1);
+}
+
+async function countFiles(dir) {
+  let n = 0;
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const e of entries) n += e.isDirectory() ? await countFiles(join(dir, e.name)) : 1;
+  return n;
+}
+
+async function cleanup(o) {
+  const p = profile(o.profile);
+  if ((await editorProcesses(p.ud)).length > 0) {
+    await killEditor(o);
+    await sleep(3_000);
+  }
+  for (const d of [p.ud, p.ext]) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => undefined);
+  const left = (await countFiles(p.ud)) + (await countFiles(p.ext));
+  if (left === 0) rmSync(p.meta, { force: true });
+  for (const f of [`${p.name}-queue.json`]) rmSync(join(WORK, f), { force: true });
+  say(`profile ${p.name}: ${left} file(s) could not be removed`);
+  const cloneName = o['clone-name'];
+  if (typeof cloneName === 'string') {
+    if (!NAME.test(cloneName)) fail('--clone-name: the name given to `clone`');
+    const dir = join(WORK, 'clones', cloneName);
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => undefined);
+    say(`clone ${cloneName}: ${await countFiles(dir)} file(s) could not be removed`);
+  }
+}
+
+/** Installs the current dev VSIX into a prepared profile again, after a harness change (the editor must be closed). */
+async function installDev(o) {
+  const p = profile(o.profile);
+  const meta = readMeta(p);
+  if ((await editorProcesses(p.ud)).length > 0) fail(`the editor of ${p.name} is running; close it first`);
+  if (!existsSync(VSIX)) fail('no dev VSIX; run pnpm --filter sbuild-ui package:dev');
+  const code = await cli(EDITORS[meta.editor], p, ['--install-extension', VSIX, '--force']);
+  say(`install sbuild-ui-dev.vsix into ${p.name}: exit ${code}`);
+  if (code !== 0) fail('extension install failed');
+}
+
+const COMMANDS = {
+  prepare,
+  'install-dev': installDev,
+  clone,
+  launch,
+  'watch-container': watchContainer,
+  'kill-editor': killEditor,
+  'close-editor': closeEditor,
+  window: windowCheck,
+  'b11-control': b11Control,
+  cleanup,
+};
+const [command, ...rest] = process.argv.slice(2);
+if (!(command in COMMANDS)) fail(`command: ${Object.keys(COMMANDS).join(', ')}`);
+const { values } = parseArgs({
+  args: rest,
+  options: {
+    editor: { type: 'string' },
+    profile: { type: 'string' },
+    proxy: { type: 'string' },
+    'local-port-host': { type: 'string' },
+    name: { type: 'string' },
+    queue: { type: 'string' },
+    clone: { type: 'string' },
+    'clone-id': { type: 'string' },
+    'clone-name': { type: 'string' },
+    out: { type: 'string' },
+    'max-min': { type: 'string' },
+    'timeout-min': { type: 'string' },
+    'start-min': { type: 'string' },
+    'expect-prompt': { type: 'string', multiple: true },
+    'allow-failed': { type: 'boolean' },
+    'since-min': { type: 'string' },
+    a11y: { type: 'boolean' },
+    'no-wait': { type: 'boolean' },
+  },
+  strict: true,
+});
+await COMMANDS[command](values);

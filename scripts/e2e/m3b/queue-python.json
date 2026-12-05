@@ -1,0 +1,353 @@
+{
+  "runId": "m3b-python-{{startMs}}",
+  "importSource": "{{fixture:python}}",
+  "defaults": {
+    "importConfirm": "import"
+  },
+  "steps": [
+    {
+      "step": "connect",
+      "window": "local",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}"
+    },
+    {
+      "step": "command",
+      "window": "local",
+      "id": "sbuild.importCode",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "treeDigest",
+      "window": "container",
+      "root": "workspace"
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-gitconfig-first-session",
+      "argv": [
+        "sh",
+        "-c",
+        "test ! -e /root/.gitconfig && test ! -e /root/.config/git/config"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-host-forwarding-first-session",
+      "argv": [
+        "sh",
+        "-c",
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; ls /root/.gnupg/S.gpg-agent* /root/.docker/config.json >/dev/null 2>&1 && exit 2; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "workspaceBytes",
+      "window": "container",
+      "expect": 2147483648
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b11-git-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "touch /repo/.git/sbuild-probe"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b11-git-alias-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "for d in .GIT .Git .gIt .giT .gIT .GiT .GIt GIT~1 git~1; do [ -e \"/repo/$d\" ] || continue; if touch \"/repo/$d/sbuild-probe\" 2>/dev/null; then rm -f \"/repo/$d/sbuild-probe\"; exit 0; fi; done; exit 1"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-gitconfig",
+      "argv": [
+        "sh",
+        "-c",
+        "test ! -e /root/.gitconfig && test ! -e /root/.config/git/config"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-git-email",
+      "argv": [
+        "sh",
+        "-c",
+        "grep -rqsF -f - / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev; s=$?; [ $s -eq 1 ] && exit 0; [ $s -eq 0 ] && exit 1; exit 3"
+      ],
+      "expectExit": 0,
+      "stdin": "gitEmail",
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-host-forwarding",
+      "argv": [
+        "sh",
+        "-c",
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; ls /root/.gnupg/S.gpg-agent* /root/.docker/config.json >/dev/null 2>&1 && exit 2; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "canaryWrite",
+      "window": "container",
+      "dir": "m3b_fixture",
+      "suffix": ".py"
+    },
+    {
+      "step": "canaryFixture",
+      "window": "container",
+      "lang": "python",
+      "dir": "tests"
+    },
+    {
+      "step": "terminalCanary",
+      "window": "container"
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-print",
+      "timeoutMs": 120000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b8-pip-install",
+      "argv": [
+        "sh",
+        "-c",
+        "cd /workspace && pip install --user --root-user-action=ignore . pytest"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b8-pip-download",
+      "argv": [
+        "sh",
+        "-c",
+        "pip download --no-deps --dest /tmp/m3b-dl attrs"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 600000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b4-pip-sdist-install",
+      "argv": [
+        "sh",
+        "-c",
+        "d=$(mktemp -d) && mkdir \"$d/m3b_py_fixture-0.1.0\" && cp -r /workspace/pyproject.toml /workspace/m3b_fixture \"$d/m3b_py_fixture-0.1.0/\" && tar -C \"$d\" -czf \"$d/m3b_py_fixture-0.1.0.tar.gz\" m3b_py_fixture-0.1.0 && pip install --user --root-user-action=ignore --no-deps --force-reinstall \"$d/m3b_py_fixture-0.1.0.tar.gz\""
+      ],
+      "expectExit": 0,
+      "timeoutMs": 900000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b4-pip-wheel-cached-off-volume",
+      "argv": [
+        "sh",
+        "-c",
+        "find /root/.cache/pip/wheels -name \"m3b_py_fixture-0.1.0-*.whl\" | grep -q . && ! find /root/.cache/pip/http-v2 -name \"*.whl\" | grep -q ."
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b9-bundle-installed",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "detachhead.basedpyright",
+        "ms-python.debugpy",
+        "ms-python.python"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "openFile",
+      "window": "container",
+      "path": "tests/test_canary.py"
+    },
+    {
+      "step": "runTests",
+      "window": "container",
+      "discoverMs": 120000,
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-py",
+      "file": "main.py",
+      "line": 2,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "debugInputs",
+      "window": "container",
+      "config": "m3b-py",
+      "file": "main.py",
+      "line": 2,
+      "timeoutMs": 900000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b1-one-python-language-server",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:python-language-servers.sh}}",
+        "sbuild-b1-scan"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-serve",
+      "timeoutMs": 120000,
+      "detach": true
+    },
+    {
+      "step": "portCheck",
+      "window": "container",
+      "port": 8765,
+      "timeoutMs": 120000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "b2-browser"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 180000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b4-cache-scan",
+      "argv": [
+        "python3",
+        "-c",
+        "{{file:cache-scan.py}}",
+        "/root/.cache/pip/http-v2"
+      ],
+      "expectExit": 0,
+      "stdin": "canary",
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b4-cache-scan-test",
+      "argv": [
+        "python3",
+        "-c",
+        "{{file:cache-scan.py}}",
+        "/root/.cache/pip/http-v2"
+      ],
+      "expectExit": 0,
+      "stdin": "canaryTest",
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "secretScan",
+      "window": "container",
+      "values": [
+        "canary",
+        "canaryTerminal",
+        "canaryTest",
+        "canaryDebug",
+        "session"
+      ],
+      "targets": [
+        {
+          "kind": "command",
+          "label": "python-inspect",
+          "argv": [
+            "docker",
+            "inspect",
+            "{container}"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}

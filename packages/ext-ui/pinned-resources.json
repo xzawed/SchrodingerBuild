@@ -1,9 +1,9 @@
 {
   "rust-analyzer-linux-x64.vsix": {
-    "version": "0.4.3114",
-    "size": 16952295,
-    "sha256": "91c6a3129e2ca58fcdae815fe1a285af331befbf353ef0fd111d1f6fa13af3d1",
-    "url": "https://open-vsx.org/api/rust-lang/rust-analyzer/linux-x64/0.4.3114/file/rust-lang.rust-analyzer-0.4.3114@linux-x64.vsix",
+    "version": "0.3.3113",
+    "size": 16947595,
+    "sha256": "c61de3efb461118516d4c523713baffca1fbdf8255e43fbb1a6c3dd709dab895",
+    "url": "https://open-vsx.org/api/rust-lang/rust-analyzer/linux-x64/0.3.3113/file/rust-lang.rust-analyzer-0.3.3113@linux-x64.vsix",
     "env": "SBUILD_RUST_ANALYZER_VSIX"
   }
 }

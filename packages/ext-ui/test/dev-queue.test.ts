@@ -1,8 +1,15 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   BUILTIN_DEFAULTS,
   QueueError,
+  boundPortCount,
   buttonLabel,
+  channelCanary,
+  fixtureFiles,
+  forwardedPort,
+  parseDfSize,
   countHostFiles,
   countStateFamilies,
   isChoice,
@@ -14,9 +21,11 @@ import {
   parseJsonText,
   parseQueue,
   pathHasPlainSegment,
+  resumeAt,
   stepAnswers,
   summarizePing,
   summarizeRepoVersions,
+  testResultCounts,
   treeDigest,
   excludedBy,
 } from '../src/dev-queue.js';
@@ -708,5 +717,189 @@ describe('M3-B dev images in the queue', () => {
   it('startEditing takes devImage rust and still rejects an unknown language', () => {
     expect(parseQueue({ runId: 'x', steps: [{ step: 'startEditing', devImage: 'rust' }] }).steps[0]).toEqual({ step: 'startEditing', devImage: 'rust' });
     expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'startEditing', devImage: 'java' }] }))).toBe('steps.0.devImage');
+  });
+});
+
+describe('M3-B harness steps (Task 9)', () => {
+  const one = (step: Record<string, unknown>) => parseQueue({ runId: 'x', steps: [step] }).steps[0];
+  const bad = (step: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [step] }));
+
+  it('channelCanary is distinct per channel and stable per input', () => {
+    const c = 'a'.repeat(48);
+    const t = channelCanary(c, 'terminal');
+    expect(t).toBe(channelCanary(c, 'terminal'));
+    expect(new Set([t, channelCanary(c, 'test'), channelCanary(c, 'debug')]).size).toBe(3);
+    expect(t).toMatch(/^ct_[0-9a-f]{32}$/);
+    expect(channelCanary(c, 'test')).toMatch(/^ct_[0-9a-f]{32}$/);
+    expect(channelCanary(c, 'debug')).toMatch(/^cd_[0-9a-f]{32}$/);
+    expect(channelCanary('b'.repeat(48), 'terminal')).not.toBe(t);
+    expect(t).not.toContain(c);
+  });
+
+  it('canaryFixture accepts go, python and rust only', () => {
+    for (const lang of ['go', 'python', 'rust']) expect(one({ step: 'canaryFixture', lang, dir: 'proj' })).toEqual({ step: 'canaryFixture', lang, dir: 'proj' });
+    expect(bad({ step: 'canaryFixture', lang: 'java', dir: 'proj' })).toBe('steps.0.lang');
+    expect(bad({ step: 'canaryFixture', lang: 'go', dir: '../x' })).toBe('steps.0.dir');
+  });
+
+  it('containerCheck takes a fixed stdin value only and refuses bad argv', () => {
+    expect(one({ step: 'containerCheck', label: 'git-email', argv: ['sh', '-c', 'read -r e; true'], stdin: 'gitEmail', expectExit: 1 })).toEqual({
+      step: 'containerCheck',
+      label: 'git-email',
+      argv: ['sh', '-c', 'read -r e; true'],
+      stdin: 'gitEmail',
+      expectExit: 1,
+    });
+    for (const stdin of ['canary', 'canaryTerminal', 'canaryTest', 'canaryDebug']) expect(one({ step: 'containerCheck', label: 'x', argv: ['true'], stdin, expectExit: 0 })).toMatchObject({ stdin });
+    expect(bad({ step: 'containerCheck', label: 'x', argv: ['true'], stdin: 'password', expectExit: 0 })).toBe('steps.0.stdin');
+    expect(bad({ step: 'containerCheck', label: 'x', argv: [], expectExit: 0 })).toBe('steps.0.argv');
+    expect(bad({ step: 'containerCheck', label: 'x', argv: [''], expectExit: 0 })).toBe('steps.0.argv');
+    expect(bad({ step: 'containerCheck', label: 'x', argv: ['a\u0000b'], expectExit: 0 })).toBe('steps.0.argv');
+    expect(bad({ step: 'containerCheck', label: 'bad label!', argv: ['true'], expectExit: 0 })).toBe('steps.0.label');
+    expect(bad({ step: 'containerCheck', label: 'x', argv: ['true'], expectExit: 256 })).toBe('steps.0.expectExit');
+  });
+
+  it('debug, test, task, port and size steps validate their fields', () => {
+    expect(one({ step: 'debugRun', config: 'm3b-go', file: 'proj/main.go', line: 12, variable: 'answer', expect: '42', timeoutMs: 240000 })).toMatchObject({ step: 'debugRun', line: 12 });
+    expect(bad({ step: 'debugRun', config: 'm3b-go', file: 'proj/main.go', line: 0, variable: 'answer', expect: '42', timeoutMs: 240000 })).toBe('steps.0.line');
+    expect(bad({ step: 'debugRun', config: 'm3b-go', file: 'proj/main.go', line: 1, variable: 'a-b', expect: '42', timeoutMs: 240000 })).toBe('steps.0.variable');
+    expect(one({ step: 'debugInputs', config: 'm3b-py', file: 'proj/main.py', line: 3, timeoutMs: 240000 })).toMatchObject({ step: 'debugInputs' });
+    expect(one({ step: 'runTests', discoverMs: 15000, timeoutMs: 180000 })).toEqual({ step: 'runTests', discoverMs: 15000, timeoutMs: 180000 });
+    expect(one({ step: 'runTask', label: 'm3b-print', timeoutMs: 60000 })).toEqual({ step: 'runTask', label: 'm3b-print', timeoutMs: 60000 });
+    expect(one({ step: 'terminalCanary', cwd: 'proj' })).toEqual({ step: 'terminalCanary', cwd: 'proj' });
+    expect(one({ step: 'portCheck', port: 8765, timeoutMs: 60000 })).toEqual({ step: 'portCheck', port: 8765, timeoutMs: 60000 });
+    expect(bad({ step: 'portCheck', port: 70000, timeoutMs: 60000 })).toBe('steps.0.port');
+    expect(one({ step: 'workspaceBytes', expect: 3221225472 })).toEqual({ step: 'workspaceBytes', expect: 3221225472 });
+    expect(bad({ step: 'workspaceBytes', expect: 0 })).toBe('steps.0.expect');
+  });
+
+  it('secretScan takes the channel canaries and .rs canary files', () => {
+    const q = one({ step: 'secretScan', values: ['canaryTerminal', 'canaryTest', 'canaryDebug'], targets: [{ kind: 'profile', label: 'p', dir: 'logs' }] });
+    expect(q).toMatchObject({ values: ['canaryTerminal', 'canaryTest', 'canaryDebug'] });
+    expect(one({ step: 'canaryWrite', suffix: '.rs' })).toEqual({ step: 'canaryWrite', suffix: '.rs' });
+  });
+});
+
+describe('M3-B harness helpers (Task 9)', () => {
+  const test = 'ct_' + '1'.repeat(32);
+  const terminal = 'ct_' + '2'.repeat(32);
+
+  it('fixtureFiles names a failing test after canaryTest and hides canaryTerminal in base64', () => {
+    for (const [lang, dir, testFile] of [
+      ['go', 'canary', 'canary/canary_test.go'],
+      ['python', 'tests', 'tests/test_canary.py'],
+      ['rust', 'tests', 'tests/canary.rs'],
+    ] as const) {
+      const files = fixtureFiles(lang, dir, test, terminal);
+      const byPath = new Map(files.map((f) => [f.path, f.content]));
+      const t = byPath.get(testFile) ?? '';
+      // The test name and the failure text both carry the test canary.
+      expect(t.split(test).length - 1).toBeGreaterThanOrEqual(2);
+      expect(t).not.toContain(terminal);
+      const b64 = byPath.get('terminal-canary.b64') ?? '';
+      expect(Buffer.from(b64, 'base64').toString('utf8')).toBe(`${terminal}\n`);
+      for (const f of files) expect(f.content).not.toContain(terminal);
+    }
+    expect(fixtureFiles('go', 'canary', test, terminal).map((f) => f.path)).toContain('canary/canary.go');
+  });
+
+  it('parseDfSize reads the size column of df --output=size', () => {
+    expect(parseDfSize('     1B-blocks\n    3221225472\n')).toBe(3221225472);
+    expect(parseDfSize('1B-blocks\n')).toBeUndefined();
+    expect(parseDfSize('')).toBeUndefined();
+    expect(parseDfSize('1B-blocks\nabc\n')).toBeUndefined();
+  });
+
+  it('boundPortCount counts only ports with host bindings', () => {
+    expect(boundPortCount('{}')).toBe(0);
+    expect(boundPortCount('null')).toBe(0);
+    expect(boundPortCount('{"8080/tcp":null}')).toBe(0);
+    expect(boundPortCount('{"8080/tcp":[]}')).toBe(0);
+    expect(boundPortCount('{"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"8080"}],"9/udp":null}')).toBe(1);
+    expect(boundPortCount('not json')).toBeUndefined();
+    expect(boundPortCount('[1]')).toBeUndefined();
+    expect(boundPortCount(undefined)).toBeUndefined();
+  });
+
+  // M3-B Task 10: testing.runAll runs only the tests the editor has already found, so a run record can hold no test.
+  // The Rust and Go runs wrote records with no items, and the step still passed.
+  it('testResultCounts counts the items of a stored test run and their own outcomes', () => {
+    const item = (state: unknown) => ({ item: { extId: 'x' }, tasks: [{ state }], ownComputedState: state, computedState: state });
+    expect(testResultCounts({ id: 'r', completedAt: 1, items: [] })).toEqual({ items: 0, passed: 0, failed: 0, completed: true });
+    // TestResultState: 0 unset, 3 passed, 4 failed, 5 skipped, 6 errored.
+    expect(testResultCounts({ id: 'r', completedAt: 1, items: [item(3), item(4), item(6), item(0), item(5), item('3')] })).toEqual({
+      items: 6,
+      passed: 1,
+      failed: 2,
+      completed: true,
+    });
+    // Grok review: a record the editor has not finished (no completedAt) must not count as a finished run.
+    expect(testResultCounts({ id: 'r', items: [item(1), item(2)] })).toEqual({ items: 2, passed: 0, failed: 0, completed: false });
+    expect(testResultCounts({ id: 'r' })).toBeUndefined();
+    expect(testResultCounts({ items: 'x' })).toBeUndefined();
+    expect(testResultCounts({ items: [null] })).toBeUndefined();
+    expect(testResultCounts(null)).toBeUndefined();
+    expect(testResultCounts([])).toBeUndefined();
+  });
+});
+
+describe('command step account (Task 9)', () => {
+  it('command takes an account for the login inside sbuild.importCode', () => {
+    expect(parseQueue({ runId: 'x', steps: [{ step: 'command', id: 'sbuild.importCode', account: 'dev1' }] }).steps[0]).toEqual({
+      step: 'command',
+      id: 'sbuild.importCode',
+      account: 'dev1',
+    });
+    expect(parseQueue({ runId: 'x', steps: [{ step: 'command', id: 'sbuild.rekey' }] }).steps[0]).toEqual({ step: 'command', id: 'sbuild.rekey' });
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'command', id: 'sbuild.importCode', account: 'a b' }] }))).toBe('steps.0.account');
+  });
+});
+
+// The M3-B measurement queues (scripts/e2e/m3b/queue-*.json) are templates the driver fills in. With stand-ins for
+// the placeholders, each one must pass the real parser, so a typo fails here and not in a measurement run.
+describe('M3-B queue templates', () => {
+  const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
+  const files = readdirSync(dir).filter((f) => /^queue-.*\.json$/.test(f));
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+
+  it('there are templates', () => {
+    expect(files.length).toBeGreaterThanOrEqual(6);
+  });
+  for (const f of files) {
+    it(`${f} parses`, () => {
+      const q = parseQueue(JSON.parse(fill(readFileSync(join(dir, f), 'utf8'))));
+      expect(q.steps.length).toBeGreaterThan(0);
+    });
+  }
+});
+
+// M3-B follow-up (2026-11-29): after B11's stopEditing, the window that came up without the clone read the step that
+// switched windows (10) but an older progress value (9), and waited for a container window that never came.
+describe('resumeAt', () => {
+  it('starts where the progress says when no step switched windows', () => {
+    expect(resumeAt(undefined, undefined)).toBe(0);
+    expect(resumeAt(5, undefined)).toBe(5);
+  });
+
+  it('never goes back to or before the step that switched windows', () => {
+    expect(resumeAt(11, 10)).toBe(11);
+    expect(resumeAt(9, 10)).toBe(11);
+    expect(resumeAt(undefined, 3)).toBe(4);
+  });
+});
+
+// Grok review of PR #106: a forwarded URI without a port must not fall back to 80.
+describe('forwardedPort (Task 9)', () => {
+  it('reads an explicit port only', () => {
+    expect(forwardedPort('http://127.0.0.1:9000/')).toBe(9000);
+    expect(forwardedPort('http://localhost:8765')).toBe(8765);
+    expect(forwardedPort('http://127.0.0.1/')).toBeUndefined();
+    expect(forwardedPort('not a url')).toBeUndefined();
   });
 });

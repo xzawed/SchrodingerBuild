@@ -13,6 +13,8 @@
 | `%APPDATA%\Cursor\logs\<세션>\window<N>\exthost\anysphere.cursor-always-local\Filesync.log` | 파일 이름 | Cursor 파일 동기화(색인) | 코드베이스 색인 |
 | `%APPDATA%\Code\User\workspaceStorage\<hash>\state.vscdb` | 파일 이름, 검색어. 스파이크 절차에서는 0건 | VS Code 자체 | 에디터 자체 기록 |
 | Cursor 서버로의 전송(AI, 색인) | 내용, 이름 | Cursor | AI, 색인 업로드. 네트워크 내용은 실측하지 않음 |
+| `%APPDATA%\Cursor\User\workspaceStorage\<hash>\state.vscdb` — `debug.breakpoint`, `debug.functionbreakpoint`, `debug.watchexpressions` | 중단점의 조건식과 로그포인트 문구, 함수 중단점 이름, 조사식 | Cursor 자체(디버그) | 에디터 자체 기록(M3-B D5). 실측 B3: 디버그 canary가 이 세 키에서만 나왔다(세 언어). 디버그 콘솔 입력은 0건(하네스가 어댑터로 넣는다) |
+| `%APPDATA%\Cursor\User\workspaceStorage\<hash>\testResults\<id>.json` | 시험 이름, 실패 문구 | Cursor 자체(시험 화면의 실행 기록) | 에디터 자체 기록(M3-B D5). 실측 B3: 시험 canary가 여기서만 나왔다 |
 | 내용이 있는 제목 없는 편집기를 연 채 강제 종료한 `Backups` | 그 편집기의 내용 | 에디터 hot exit | 요청자가 남은 위험으로 수용(2026-11-04). M2-B2 실측 N7c에서 Cursor 1건. `files.hotExit`는 애플리케이션 범위라 컨테이너 설정으로 끌 수 없다 |
 
 M2-B4 F5(Cursor)에서 위 작업 공간 `state.vscdb`는 정상 종료 뒤에만 나왔다. 강제 종료 직후에는 에디터가 상태를 아직 쓰지 않아 0건이었다. VS Code는 M2-B4에서 다시 재지 못했다(메모리 부족, 보고서 "VS Code").
@@ -25,9 +27,10 @@ M2-B4 F5(Cursor)에서 위 작업 공간 `state.vscdb`는 정상 종료 뒤에�
 
 Cursor의 컨테이너 확장은 연결할 때마다 호스트의 git 설정(이메일 주소 포함)을 컨테이너의 `/root/.gitconfig`에, SSH known_hosts를 `/root/.ssh/known_hosts`에 복사했다(M3-B 스파이크 S5). 호스트 설정이 `~/.config/git/config`이면 `/root/.config/git/config`로 복사된다. 이메일 주소는 컨테이너 파일로 넘기지 않는 값이다(AGENTS.md).
 
-- 컨테이너 Machine 설정 `dev.containers.copyGitConfig: false`로 복사를 끈다. 호스트 SSH 에이전트 전달도 `dev.containers.enableSSHAgentForwarding: false`로 끈다.
-- 그래도 남은 것은 컨테이너 창이 연결 직후, 다른 준비보다 먼저 지운다(`packages/ext-ui/src/container.ts`의 `GIT_COPY_CLEANUP_SCRIPT`).
-- 남지 않는지는 M3-B 실측 B6에서 잰다.
+- 컨테이너 Machine 설정 `dev.containers.copyGitConfig: false`로 복사를 끈다. 호스트 SSH·GPG 에이전트 전달도 `dev.containers.enableSSHAgentForwarding: false`, `dev.containers.enableGPGAgentForwarding: false`로 끈다.
+- 이 설정만으로는 막지 못한다(M3-B 최종 검토에서 실측). Cursor는 프로필의 첫 세션에서 설정을 늦게 읽어 git 설정을 복사하고 Windows OpenSSH 에이전트를 넘겼다. VS Code의 Dev Containers는 GPG 에이전트를 넘기고 git 자격 증명 도우미와 호스트 통로(`REMOTE_CONTAINERS_IPC`)를 남겼다.
+- 그래서 컨테이너 창이 연결 직후, 다른 준비보다 먼저, 그리고 세션 내내 10초마다 지운다(`packages/ext-ui/src/container.ts`의 `HOST_FORWARD_CLEANUP_SCRIPT`). 복사된 설정, 넘겨진 에이전트 소켓, 도우미, Docker 자격 증명 설정이 대상이다. 연결 직후에는 정리가 돌지 못하거나 남은 것이 있으면, 10초 검사에서는 남은 것이 있거나 연속 3번 돌지 못하면 세션을 끝낸다(`host_forwarding`).
+- 남지 않는지는 실측 B6(`b6-no-gitconfig`, `b6-no-git-email`, `b6-no-host-forwarding`, 첫 세션 포함)에서 잰다.
 
 ## M2-B4 판정
 
@@ -55,6 +58,15 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 - Docker 가상 머신의 스왑과 실행 중 메모리는 위협 모델 밖이다(L2).
 - 대상 이름, 소스 파일 이름, 표식은 컨테이너 이름·라벨·마운트와 봉인 파일 바이트에 없다(실측 R1·R4).
 
+## M3-B 편집기 컨테이너: Docker 쪽에 남는 것
+
+컨테이너 안에서 실행·시험·디버그할 때 평문은 `/workspace`(tmpfs)와 컨테이너 메모리에만 있다. 컨테이너가 끝나면 사라진다. 이름 있는 볼륨에 남는 것은 아래와 같다. 실측은 [M3-B 보고서](../superpowers/reports/2026-11-28-m3b-e2e.md)의 B3·B4다.
+
+| 위치 | 들어가는 것 | 근거 |
+|---|---|---|
+| 의존성 캐시 볼륨 `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>`(`schrodinger.yml`의 `dev.caches`로 고른 것만) | 받은 의존성의 이름·판·내용(cargo 레지스트리·git, Go 모듈, pip의 HTTP 캐시). 비공개 의존성도 평문으로 남는다 | 요청자 결정 D7, 설계 L2. 실측 B4: 프로젝트 코드의 canary 0건. `pip`은 HTTP 캐시(`/root/.cache/pip/http-v2`)만 볼륨에 둔다. 버전이 붙은 소스 묶음을 설치하면 pip이 자기 휠을 만들어 캐시하는데, 그 `wheels/`는 tmpfs에 있다(M3-B 최종 검토에서 실측) |
+| 에디터 서버·확장 볼륨 `sbuild-<kind>-bin`, `sbuild-<kind>-ext` | 에디터 서버와 확장 배포판 | 실측 B3: canary 0건(Python 언어 서버 둘이 돈 뒤에도) |
+
 ## 검색이 빠뜨리는 곳
 
 스파이크와 하네스가 같이 적용한다.
@@ -66,3 +78,5 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 - 빠른 모드(수정 시각 기준)는 측정 시작 2분 전 뒤에 바뀐 파일만 읽는다. M2-B4에서 `%APPDATA%`와 `%LOCALAPPDATA%`는 빠른 모드로 읽었다. 격리 프로필, `Backups` 사본, `~\.cursor`는 전체를 읽었다.
 - M3-A 하네스(`scripts/e2e/m3a.mjs`)는 `%TEMP%`와 `%LOCALAPPDATA%`를 표식을 만들기 직전 시각부터 바뀐 파일만 읽는다. 표식은 그 뒤에 생기므로, 수정 시각을 옛날로 되돌리며 쓰는 프로그램이 아니면 빠뜨리지 않는다. 다른 프로세스가 잠가 세 번 다시 읽어도 못 읽은 파일은 따로 세어 보고서에 적는다.
 - 에디터가 상태 DB를 쓰기 전에 강제 종료하면 그 상태는 디스크에 없다. 상태 DB 위치는 정상 종료 뒤에 따로 본다(M2-B4 F5).
+- M3-B의 의존성 캐시 검색(`scripts/e2e/m3b/cache-scan.py`)은 압축을 이름이 아니라 앞머리 바이트로 알아본다. pip의 HTTP 캐시는 휠을 확장자 없이 둔다. 처음 실측 때는 이름으로만 풀어서, 앞머리로 알아보는 교차 검사를 따로 했다(M3-B 보고서 B4). 폴더가 없거나 파일이 하나도 없으면 깨끗하다고 하지 않는다.
+- SQLite 파일 바이트 검색은 지난 값을 남긴 페이지의 canary도 센다. 그래서 개수가 지금 값의 개수보다 클 수 있다(M3-B 보고서 B3).

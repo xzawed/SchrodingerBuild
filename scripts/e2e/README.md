@@ -8,6 +8,8 @@
 - 저장소 루트에 `.env`와 `secrets/`가 없어야 한다. `onprem.mjs`는 둘 중 하나라도 있으면 덮어쓰지 않고 멈춘다.
 - 이미지 빌드에 프록시가 필요한 PC는 `SBUILD_BUILD_PROXY`를 설정한다(예: `http://http.docker.internal:3128`).
 - 개발 이미지(`sbuild-dev-go`, `sbuild-dev-python`)는 `images/` 스크립트로 미리 만든다.
+- 편집기 위치: M3-B 드라이버(`m3b.mjs`)의 기본값은 `C:\cursor\Cursor.exe`(CLI `C:\cursor\resources\app\bin\cursor.cmd`)와 `C:\Microsoft VS Code\Code.exe`(CLI `C:\Microsoft VS Code\bin\code.cmd`)다. 다른 곳에 깔았으면 `SBUILD_E2E_CURSOR`, `SBUILD_E2E_CURSOR_CLI`, `SBUILD_E2E_CODE`, `SBUILD_E2E_CODE_CLI`로 준다.
+- 컨테이너 안에서 이름 풀이가 막히는 PC는 프록시를 준다. 이미지 빌드에는 `SBUILD_BUILD_PROXY`로, 격리 프로필에는 `m3b.mjs prepare --proxy <URL>`로 준다. 이 저장소를 만든 PC는 VPN의 DNS 때문에 막혔다. 거기서는 Docker Desktop이 컨테이너에 주는 HTTP 프록시 `http://http.docker.internal:3128`로 풀렸다. 다른 PC에서는 그 주소에 프록시가 있는지 먼저 확인한다.
 
 ## 실행 순서
 
@@ -93,7 +95,7 @@ node scripts/e2e/onprem.mjs heartbeat <account>
 
 형식은 `packages/ext-ui/src/dev-queue.ts`의 `parseQueue`가 정한다. `{ "runId": "...", "defaults": {...}, "steps": [...] }`이고, 단계마다 `window`(`local`·`container`), `continueOnFail`, `answers`를 줄 수 있다.
 
-- 창을 바꾸는 단계(`startEditing`·`stopEditing`) 뒤에는 다음 창의 확장 호스트가 진행 위치(`globalState`의 `sbuild.dev/progress`)부터 이어 간다.
+- 창을 바꾸는 단계(`startEditing`·`stopEditing`) 뒤에는 다음 창의 확장 호스트가 진행 위치(`globalState`의 `sbuild.dev/progress`)부터 이어 간다. 창을 바꾼 단계(`sbuild.dev/pending`)보다 앞으로는 돌아가지 않는다(`resumeAt`). 2026-11-29 B11에서 클론 없이 뜬 창은 그 단계(10)는 읽고 진행 위치는 옛값(9)을 읽어, 오지 않을 컨테이너 창을 기다렸다.
 - `waitFor` `{ "kind": "wsEngineRunning" }`은 그 창에서 `WS.start`가 끝난 뒤에만 참이다. 초기 적재 중에는 기다린다.
 - `secretScan`:
 
@@ -259,6 +261,73 @@ node scripts/e2e/m3a.mjs clean
 - `--hold`: R3 뒤에 앱을 다시 띄우고 `%TEMP%\sbuild-e2e\m3a\release` 파일이 생길 때까지 기다린다. 브라우저 확인(AntiGravity)은 이때 한다. 브라우저와 그 도구는 본 화면을 남기므로 R3 뒤에 한다. 하네스는 본문의 sha256만 남기고, 브라우저 쪽도 보이는 글자의 sha256을 내서 대조한다.
 - `clean`은 e2e 프로젝트 라벨의 컨테이너·볼륨·환경 이미지, 그 환경 이미지의 BuildKit 빌드 기록, `m3a` 작업 폴더를 지운다. 빌드 기록은 라벨로 골라 하나씩 지운다. `docker buildx history rm --all`은 다른 프로젝트의 기록도 지운다. 도우미 이미지(`sbuild-helper:*`, 프로젝트 라벨 없음)와 베이스 이미지는 남는다.
 
+## M3-B 개발 루프 실측 (`m3b.mjs`)
+
+M3-B 설계 7장(B1–B11)을 잰다. 계획: `docs/superpowers/plans/2026-11-28-m3b-dev-loop.md` Task 9·10. 편집기는 한 번에 하나만 띄운다. 큐가 볼 수 없는 것(컨테이너가 사라진 시각, 최대 메모리, 클론이 다시 열렸는지)은 드라이버가 판정한다.
+
+- Node 22.5 이상이 필요하다. 22.13 미만이면 드라이버가 `--experimental-sqlite`를 붙여 자신을 다시 띄운다(`node:sqlite`, Cursor의 glass 전환 막기). 실험 기능 경고(표준 오류)는 실패가 아니다.
+- 준비물은 위 "준비"와 같다. 서버와 계정은 `onprem.mjs up`, 개발 VSIX는 `pnpm --filter sbuild-ui package:dev`로 만든다.
+
+```powershell
+node scripts/e2e/m3b.mjs prepare --editor cursor --profile c1            # [--proxy <URL>] [--local-port-host <값>]
+node scripts/e2e/m3b.mjs clone --name rust1                              # 빈 git 저장소(새 보호 클론)
+node scripts/e2e/m3b.mjs launch --profile c1 --queue scripts/e2e/m3b/queue-rust.json --clone "$env:TEMP\sbuild-e2e\m3b\clones\rust1" --a11y
+node scripts/e2e/m3b.mjs watch-container --clone "$env:TEMP\sbuild-e2e\m3b\clones\rust1" --out "$env:TEMP\sbuild-e2e\m3b\watch.jsonl"
+node scripts/e2e/m3b.mjs kill-editor --profile c1
+node scripts/e2e/m3b.mjs window --profile c1 --clone "$env:TEMP\sbuild-e2e\m3b\clones\rust1"
+node scripts/e2e/m3b.mjs cleanup --profile c1 --clone-name rust1
+```
+
+| 명령 | 하는 일 |
+|---|---|
+| `prepare` | 격리 프로필 `%TEMP%\sbuild-e2e\profiles\<이름>-ud`·`-ext`를 만든다. `User/settings.json`에 `update.mode: none`, `workbench.welcomePage.experimentalOnboarding: false`와, 주어지면 `sbuild.containerProxy`·`remote.localPortHost`를 넣는다. Cursor면 전역 `state.vscdb`에 `cursor.glassDefaultOnLogin.handledAtMs`를 넣는다. 새 프로필에는 DB가 없으므로 Cursor의 표(`ItemTable`)를 만든다. `storage.json`이 있으면 창마다 `uiState.glassMode`를 `false`로 한다. 그다음 개발 VSIX와 컨테이너 확장(`anysphere.remote-containers` 또는 `ms-vscode-remote.remote-containers`)을 CLI로 설치한다 |
+| `install-dev` | 준비한 프로필에 지금의 개발 VSIX를 다시 설치한다. 하네스를 고친 뒤 쓴다. 그 프로필의 편집기가 떠 있으면 하지 않는다 |
+| `clone` | `%TEMP%\sbuild-e2e\m3b\clones\<이름>`에 빈 git 저장소를 만든다. 큐의 `connect`와 `sbuild.importCode`가 그곳을 보호 클론으로 만든다 |
+| `launch` | 큐 템플릿을 채워 `%TEMP%\sbuild-e2e\m3b\<프로필>-queue.json`에 쓰고 `SBUILD_DEV_SCRIPT`·`SBUILD_DEV_LOG`(`<프로필>.jsonl`)를 두고 띄운다. `queueDone`을 기다려 단계 수, 실패한 단계(번호와 이름), 뜬 알림 id를 찍는다. 그 프로필의 편집기가 떠 있으면 띄우지 않는다(새 실행이 옛 환경변수의 인스턴스로 넘어간다). Cursor면 띄우기 전마다 `prepare`처럼 glass 전환을 막고, 그 뒤 편집기 프로세스를 다시 본다. 그사이 뜬 편집기는 바꾸기 전 파일을 읽었고 끝날 때 자기 값을 다시 쓰므로 띄우지 않는다. `uiState`가 없는 창은 건드리지 않는다. 저장된 glass 상태가 없고, 로그인 때의 기본값은 상태 DB 키가 막는다. 프로필이 로그인된 뒤 Cursor가 "로그인 시 glass 기본"을 다시 적용해, 세션 몇 초 만에 편집 창을 Agents 창으로 바꾼 적이 있다(두 번째 Go 세션). `--start-min`(기본 10) 안에 하네스 기록이 하나도 없으면 실패한다. 큐가 `{{projectId}}`를 쓰는데 `accounts.json`에 프로젝트 ID가 없으면 띄우지 않는다. 실패한 단계가 있으면(`continueOnFail` 단계도) 종료 코드 3이다. 실패가 예상된 실행(거부, D5 위치가 나오는 검색)은 `--allow-failed`를 준다. `--expect-prompt <id>`(여러 번)는 그 알림이 실행 중 어느 창에서든 뜨지 않았으면 실패한다. `--a11y`는 `--force-renderer-accessibility`로 띄운다. 게시자 신뢰 대화 상자(B9)를 UI 자동화로 답할 때 쓴다. `--no-wait`는 기다리지 않는다 |
+| `watch-container` | 1초마다 `io.sbuild.clone` 라벨로 거른 `docker ps -a`를 보고, 컨테이너가 사라지면 그때까지의 시간을 적는다(B5). 세 번에 한 번 `docker stats --no-stream`의 메모리 사용량을 적어 가장 큰 값을 남긴다(B7) |
+| `kill-editor` | 명령줄에 그 프로필의 `--user-data-dir`가 든 편집기 프로세스 트리를 끝낸다(B5 (다)) |
+| `close-editor` | 그 프로필 편집기의 창에 닫기(WM_CLOSE, 제목 표시줄 X와 같다)를 보낸다. 편집기가 상태를 디스크에 쓰고 끝나게 한다. B3 검색 전에 쓴다. 60초 안에 끝나지 않으면 남은 프로세스를 끝낸다 |
+| `window` | 그 프로필 편집기의 창을 분류한다: 클론이 열렸는지, 컨테이너 창인지, 제목의 해시. 제목은 찍지 않는다. 컨테이너 창 제목에는 열린 파일의 평문 이름이 있다(B11). `--clone`(git 저장소)이 없으면 판정하지 않는다. 없이 부르면 클론이 열렸어도 늘 "안 열림"으로 나왔다(M3-B 보고서 편차 6) |
+| `b11-control` | B11의 대조. 같은 `b11-plant.sh`를 일회용 컨테이너가 바인드 마운트로 평범한 git 저장소에 심고, 그 폴더를 신뢰하는 새 VS Code 프로필로 연다(작업 공간 신뢰 끔, 자동 작업 켬). 셋이 모두 생겨야 종료 0이다: 폴더를 열 때 도는 작업의 표식, 편집기의 git이 하위 저장소에서 부른 fsmonitor 훅의 표식, 편집기 밖 `git status`가 부른 훅의 표식. Docker와 VS Code만 쓰고 서버는 쓰지 않는다. 격리 Cursor 프로필은 사용자 계정에 로그인되므로 VS Code로만 한다. 프로필과 폴더는 중간에 실패해도 지운다. 지우지 못하면 던지지 않고 그 위치를 알리고(`folderRemoved: false`) 종료 1이다. 열지 말고 지운다. VS Code가 없으면 아무것도 만들기 전에 멈춘다 |
+| `cleanup` | 편집기를 끝내고 프로필 폴더를 지운다. 지우지 못한 파일 수를 알린다. `--clone-name`이면 그 클론도 지운다 |
+
+- VS Code 1.148은 새 프로필에 실험 온보딩 모달("Sign in to use GitHub Copilot")을 연다. 2026-11-29에는 이 모달이 뜬 채로 첫 컨테이너 연결이 9분 동안 끝나지 않았고, 끈 뒤에는 같은 큐가 이어졌다. 그래서 `prepare`가 끈다.
+- VS Code의 Dev Containers(0.481.0)는 연결마다 기본 WSL 배포판에서 셸을 띄운다(`dev.containers.forwardWSLServices`, `dev.containers.mountWaylandSocket`, 둘 다 기본 켬). 사용자가 꺼 둔 배포판도 다시 켜진다. 둘 다 사용자 범위 설정이라 `sbuild-ui`의 컨테이너 Machine 설정으로는 끌 수 없고, 넘어온 소켓은 호스트 전달 정리가 지운다. 측정은 편집기 기본값으로 하므로 끄지 않는다. 측정 뒤 메모리 회수가 그 배포판 때문에 `partial`이면 사용자에게 알린다.
+
+큐 템플릿(`scripts/e2e/m3b/`)은 JSON이고 이 PC의 경로를 담지 않는다. 문자열 안의 `{{clone}}`, `{{projectId}}`(`accounts.json`), `{{fixture:<언어>}}`, `{{appData}}`, `{{localAppData}}`, `{{temp}}`, `{{editorKind}}`, `{{rustAnalyzerPin}}`(`packages/ext-ui/pinned-resources.json`의 판) 등은 `launch`가 채운다. 문자열 전체인 `"{{num:sinceMs}}"`는 수(측정 시작 시각, `--since-min` 전, 기본 240분)가 되고, `"{{file:<이름>}}"`는 그 폴더 파일의 글(컨테이너에서 돌릴 스크립트)이 된다. 템플릿마다 실제 파서를 통과하는지는 `dev-queue.test.ts`가 본다.
+
+| 큐 | 재는 것 |
+|---|---|
+| `queue-rust.json`, `queue-go.json`, `queue-python.json` | 첫 세션에서 예제(`fixtures/m3b/<언어>`)를 가져오고, 둘째 세션(이제 `schrodinger.yml`의 `devImage`와 `dev` 절이 적용된다)에서 B1·B4·B6·B7·B8, B3의 canary 넣기, B11의 `.git` 쓰기 실패를 잰다. Python은 B1의 언어 서버 확인(`python-language-servers.sh`: basedpyright의 서버가 보이고 다른 Python 언어 서버가 없으면 종료 0, 다른 서버가 돌면 1, basedpyright가 안 보이면 2. 아무것도 읽지 못한 검사는 통과하지 않는다. 시험은 `python-language-servers.test.mjs`, Linux CI)과 B2, Rust는 rust-analyzer의 출처(Cursor는 고정 VSIX, VS Code는 마켓, B10)를 더한다(`rust-analyzer-source.sh`: Cursor에는 고정판 폴더 하나만 있어야 하고, VS Code에는 고정판이 없어야 한다. 서버의 `.obsolete`에 적힌 폴더는 세지 않는다. 시험은 `rust-analyzer-source.test.mjs`, Linux CI). 확장 설치를 기다리는 `wait-extensions.sh`(B9)도 `.obsolete`에 적힌 폴더는 설치로 보지 않는다. 같은 큐를 VS Code 프로필로 돌리면 B10이다. 최종 검토 뒤 더한 것: `.git`의 다른 이름(대소문자, 8.3) 쓰기 실패(`b11-git-alias-readonly`), 호스트 전달이 남지 않음(`b6-no-host-forwarding`, 첫 세션에도. Cursor는 프로필의 첫 세션에서 전달한다), Python의 버전 붙은 소스 묶음 설치 뒤 자기 휠이 tmpfs의 `wheels/`에만 있음(`b4-pip-sdist-install`, `b4-pip-wheel-cached-off-volume`) |
+| `queue-scan.json` | B3. 측정 큐가 끝나고 편집기를 닫은 뒤 같은 프로필로 다시 띄워, 프로필·`%APPDATA%`·`%LOCALAPPDATA%`·`%TEMP%`(측정 시작 뒤 바뀐 파일)·클론·`sbuild-<kind>-ext`·`-bin` 볼륨에서 네 canary를 찾는다 |
+| `queue-b5.json` | B5. Python 큐로 가져온 클론에서 돌린다(`m3b-serve`·`m3b-py`가 그 예제에 있다). 디버그 대상을 중단점에 세우고 서버 작업을 돌린 뒤 핑하지 않고 기다린다. 표시(`mark b5-ready`) 뒤에 드라이버 쪽에서 세션 폐기(`onprem.mjs admin`), 서버 정지(`docker compose -p sbuild-e2e stop server`), `kill-editor` 중 하나를 하고 `watch-container`로 잰다 |
+| `queue-b11.json` | B11. 가져오기는 언어별 큐의 첫 세션이 바뀐 마운트에서 다시 돌린 것으로 본다. 동기화와 재암호화(그 전에 `onprem.mjs admin remove-member dev2`로 키를 바꾼다)를 다시 돌리고, 컨테이너에서 클론에 하위 `.git`(fsmonitor), `.vscode/tasks.json`(폴더를 열 때 도는 작업), 암호화된 이름 모양의 심볼릭 링크를 만든 뒤 세션을 끝낸다. 판정: `window --clone`이 클론이 열리지 않았다고 하고, 로그에 `cloneForeignEntries` 알림이 있고, `%TEMP%\sbuild-e2e\m3b\b11-*-marker`가 없다. 표식이 없다는 판정은 같은 심기가 열면 표식을 만든다는 대조(`b11-control`)와 함께 쓴다. 2026-11-28 측정 때 심은 작업은 `cmd.exe`에 따옴표 든 인자 하나를 넘기는 프로세스 작업이었다. 이 작업은 폴더를 열어도 표식을 쓰지 못했다(대조 실행이 찾음). 지금은 셸 작업이다 |
+| `queue-b9-decline.json` | B9의 거절. 새 프로필과 새 클론에서 Python 예제를 가져온다. 컨테이너 확장 볼륨(`sbuild-cursor-ext`)은 모든 Cursor 프로필이 함께 쓰므로, basedpyright가 아직 그 볼륨에 없을 때(다른 Python 세션 전에) 돌린다. 있으면 설치하지 않아 묻지도 않는다. UI 자동화가 첫 대화 상자(`detachhead`, 묶음의 첫 항목)를 취소하고 다음은 신뢰한다(`-Actions cancel,trust`). `languageExtensionDeclined`가 뜨고, basedpyright는 없고 debugpy는 설치되고, 편집이 계속되어야 한다 |
+| `queue-refuse.json` | B2·B8의 거부. `--local-port-host allInterfaces`로 준비한 프로필에서는 `localPortHostExposed`, 사용자 정보가 든 `--proxy`로 준비한 프로필에서는 `containerProxyInvalid`가 떠야 한다(`--allow-failed --expect-prompt <id>`로 띄운다). B2의 거부에서는 그 클론의 컨테이너가 없어야 한다(드라이버 밖에서 라벨로 거른 `docker ps`). 편집 시작 한 단계뿐이다(거부되면 로컬 창에 남으므로 컨테이너 창 단계는 끝없이 기다린다) |
+| `queue-refuse-proxy.json` | B8의 거부를 컨테이너 안에서 본다. 사용자 정보가 든 `--proxy`로 준비한 프로필에서 `containerProxyInvalid`가 뜨고 편집은 프록시 없이 시작한다(설계 5.8). 컨테이너에 프록시 환경 변수가 하나도 없어야 한다(`b8-no-proxy-env`, `NO_PROXY` 포함. `sbuild-ui`는 프록시가 있을 때만 `NO_PROXY`를 넣는다). `--expect-prompt containerProxyInvalid`로 띄운다 |
+
+### M3-B 단계
+
+canary 값은 지금처럼 `SecretStorage`에서 읽고 큐 필드로 넘기지 않는다. 채널마다 다른 canary(`channelCanary`: `c` + 채널 첫 글자 + `_` + 32자리 hex)를 써서, 같은 상태 DB 안에서도 어느 채널에서 나왔는지 가린다. 결과에는 불리언, 줄 번호, 개수, 종료 코드만 남는다.
+
+| 단계 | 하는 일 | 로그에 남는 것 |
+|---|---|---|
+| `canaryFixture {lang, dir}` | `dir`에 이름과 실패 문구가 `canaryTest`인 실패하는 시험을, 작업 공간 루트에 `canaryTerminal`을 base64로 담은 `terminal-canary.b64`를 쓴다. 파일 바이트에는 터미널 canary가 없다 | `files` |
+| `terminalCanary {cwd?}` | 터미널을 만들어 `echo <canaryTerminal>`과 `base64 -d terminal-canary.b64`를 보낸다 | `ok` |
+| `runTask {label, timeoutMs, detach?}` | 작업 공간 작업을 이름으로 돌리고 프로세스가 끝나기를(`detach`면 시작을) 기다린다 | `exitCode`, `started` |
+| `runTests {discoverMs, timeoutMs}` | 시험 화면을 열고 목록을 새로 고친 뒤 `discoverMs` 뒤 `testing.runAll`. 편집기가 찾은 시험만 돌므로, 그 앞에 `openFile`로 시험 파일을 연다(Go와 rust-analyzer는 연 파일의 시험을 찾는다). 편집기가 작업 공간 저장소 `testResults/`에 새로 쓴 기록을, 끝난 실행(`completedAt`)으로 읽힐 때까지 15초 동안 다시 읽는다. 결과가 난 시험(통과·실패)이 하나 이상 있어야 통과한다. 기록에는 시험 이름과 실패 문구가 들어 있어서 개수만 읽는다 | `elapsedMs`, `testResultFiles`, `testItems`, `testsPassed`, `testsFailed`, `unreadableRecords` |
+| `debugRun {config, file, line, variable, expect, timeoutMs, keepStopped?}` | `file:line`(1부터)에 중단점을 걸고 `launch.json`의 구성 이름으로 시작한다. 그 줄에서 멈추고, 한 번 건너뛰어 다른 줄로 가고, 그때 `variable`이 `expect`인지 메모리에서 비교한다 | `atBreakpoint`, `stoppedLine`, `lineAfterStep`, `variableFound`, `valueMatches` |
+| `debugInputs {config, file, line, timeoutMs}` | `canaryDebug`를 조건식, 로그포인트, 함수 중단점, 조사식(`debug.addToWatchExpressions`), 디버그 콘솔 평가(DAP `evaluate`, `context: repl`)에 넣는다. 중단점과 조사식은 남긴다 | `watchAdded`, `evaluated` |
+| `containerCheck {label, argv, stdin?, expectExit, timeoutMs?}` | 호스트에서 `docker exec -i <이 창의 컨테이너> …argv`. `stdin`(`canary`, `canaryTerminal`, `canaryTest`, `canaryDebug`, `gitEmail`)은 한 줄에 값 하나로 표준 입력에만 쓴다. `gitEmail`은 호스트의 `git config --global user.email`이다. 출력은 버린다 | `label`, `exitCode` |
+| `portCheck {port, timeoutMs}` | 호스트에서 편집기의 포트 전달을 기다리고(30초, 그 뒤 `asExternalUri`), `127.0.0.1`로는 접속되고 이 PC의 루프백이 아닌 IPv4 주소로는 안 되는지, `docker inspect`의 `HostConfig.PortBindings`·`NetworkSettings.Ports`에 바인딩이 없는지 본다 | `localhost`, `autoForwarded`, `lanAddresses`, `lanReachable`, `hostBindings`, `publishedPorts` |
+| `workspaceBytes {expect}` | `docker exec … df -B1 --output=size /workspace`가 `expect`인지 | `bytes` |
+| `command {id, account?}` | `account`는 명령 안의 로그인 입력에 답한다(`sbuild.importCode`는 컨테이너를 띄우기 전에 로그인한다) | `id` |
+
+- `secretScan`의 `values`에 `canaryTerminal`·`canaryTest`·`canaryDebug`를 넣을 수 있다. 건수는 값마다 따로 센다. canary 접미사에 `.rs`가 있다.
+- 디버그는 디버그 초점(`vscode.debug.activeStackItem`)과 DAP 요청(`stackTrace`, `next`, `scopes`, `variables`)으로 잰다. 디버그 어댑터 추적기는 같은 확장 호스트의 어댑터만 보는데, 언어 디버거는 컨테이너의 확장 호스트에서 돈다.
+- 디버그 콘솔 입력은 DAP로만 넣는다. 콘솔 입력 칸에 글자를 치는 방법은 쓰지 않는다. 초점이 소스 편집기에 있으면 canary가 작업 공간 파일과 그 백업에 들어가기 때문이다. 그래서 편집기의 콘솔 입력 기록은 재지 않는다.
+- 터미널 출력은 1.90 API로 읽을 수 없어 확인하지 않는다. 보낸 뒤 3초 기다린다.
+
 ## 정리
 
 ```powershell
@@ -271,3 +340,4 @@ git status --short --ignored         # 남은 것이 없는지 확인
 - 측정이 남긴 `sbuild-*` 컨테이너는 편집 종료로 사라진다. 남았으면 `docker rm -f <이름>`으로 지운다.
 - M2-B2: `Backups` 사본(`%TEMP%\sbuild-e2e` 아래라 위 명령으로 함께 지워진다), 측정용 이미지(`sbuild-e2e-*`), 측정이 만든 호스트 데이터 폴더 `%LOCALAPPDATA%\SchrodingerBuild\{drafts,ignored}\<측정 프로젝트 ID>`를 지운다. 데이터 폴더는 절대 경로로, 측정 프로젝트 ID 아래만 지운다.
 - `sbuild-<kind>-bin`·`sbuild-<kind>-ext` 볼륨은 실제 사용과 겹칠 수 있으므로 측정 정리에서 지우지 않는다.
+- M3-B: `m3b.mjs cleanup --profile <이름> --clone-name <이름>`으로 프로필과 클론을 지운다. 의존성 캐시 볼륨(`sbuild-devcache-<프로젝트 앞 8자>-<이름>`)은 측정 프로젝트의 것만 `docker volume rm`으로 지운다.

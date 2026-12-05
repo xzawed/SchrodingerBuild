@@ -95,12 +95,14 @@ A에서 디버거는 컨테이너 안에서 실행 모드(launch)로 프로그�
 | Python | `detachhead.basedpyright` | `ms-python.debugpy` | 마켓 | 마켓 |
 | Rust | `rust-lang.rust-analyzer` | `vadimcn.vscode-lldb`(CodeLLDB) | rust-analyzer는 `sbuild-ui`에 넣은 linux-x64 VSIX, CodeLLDB는 마켓 | 마켓 |
 
-- **rust-analyzer는 Cursor용 VSIX를 고정해 넣는다.** 0.4.3115부터 VS Code `^1.144`를 요구해 Cursor 마켓에 없다(S1). 그래서 `engines.vscode`가 Cursor 엔진 이하인 마지막 판(스파이크 당시 0.4.3114, `^1.93`)의 linux-x64 VSIX를 `sbuild-ui`에 넣는다. 설치는 `sbuild-workspace`와 같은 VSIX 경로다.
+- **rust-analyzer는 Cursor용 VSIX를 고정해 넣는다.** 0.4.3115부터 VS Code `^1.144`를 요구해 Cursor 마켓에 없다(S1). 그래서 `engines.vscode`가 Cursor 엔진 이하인 마지막 판의 linux-x64 VSIX를 `sbuild-ui`에 넣는다. 스파이크와 M3-B 실측 때는 시험판 0.4.3114(`^1.93`)였고, 지금은 아래 후속 문단의 정식판 0.3.3113이다. 설치는 `sbuild-workspace`와 같은 VSIX 경로다.
+  - **[M3-B 후속, 2026-11-29]** 고정판을 같은 엔진의 마지막 **정식판** 0.3.3113(2026-11-09, `^1.93.0`)으로 바꿨다. 0.4.x는 rust-analyzer의 시험판(nightly)이고, 0.4.3114의 `releaseTag`도 `nightly`다. 정식판 0.3.3121부터는 `^1.144`라 Cursor 엔진이 올라올 때까지 이 판에 머문다. 기준은 "엔진이 맞는 마지막 빌드"가 아니라 "엔진이 맞는 마지막 정식판"이다. 이미 rust-analyzer가 있는 확장 볼륨은 고정판을 바꿔도 그대로다(5.5의 ID 기준 설치). 재설치는 게시자 신뢰를 다시 묻고, 높은 판 위에 낮은 VSIX를 깔 때의 동작은 재지 않았다. 출시 전이라 옮길 사용자 볼륨도 없다. Grok의 의견을 받아 Claude가 정했다(요청자가 판단을 AI에 맡김).
   - 개발 이미지의 아키텍처가 amd64가 아니면 설치하지 않고 그렇다고 알린다. linux-arm64는 잴 곳이 없어 넣지 않는다(L8, 11장). VS Code는 마켓에서 받으므로 아키텍처를 가리지 않는다.
 - **CodeLLDB의 게시자 `vadimcn`은 검증되지 않은 게시자다.** 처음 설치할 때 Cursor가 게시자를 신뢰할지 묻는다(5.5). LLVM의 `lldb-dap`은 스파이크하지 않았다(11장).
 - **Python 확장이 딸려 오는 것:** Cursor에서 `ms-python.debugpy`를 설치하자 `ms-python.python`과 Cursor의 `anysphere.cursorpyright`도 설치됐다(S1).
   - 설치 전 안내(5.5)에 이 둘을 이름으로 적는다.
   - 언어 서버는 basedpyright 하나만 돌게 편집기 설정으로 나머지를 끈다. 실측에서 컨테이너에 다른 Python 언어 서버 프로세스가 없는지 본다(B1). 설정 키는 구현에서 확인한다(10장).
+  - **[M3-B 실측]** Cursor 3.29.9에서는 `anysphere.cursorpyright` 1.0.13의 서버가 `cursorpyright.disableLanguageServices`를 켜도 돈다. 서버를 멈추는 설정은 없고, 그 키는 자동 완성·정의·참조만 끈다. 10장의 대안대로 사실과 영향을 적었다(메모리 약 163 MiB, 로컬 소켓만, 이 PC와 볼륨에 남은 것 없음. M3-B 보고서 B1). VS Code에서는 `ms-python.python`이 확장 묶음(`ms-python.vscode-pylance`, `ms-python.vscode-python-envs`)을 함께 설치한다. Pylance의 서버는 `python.languageServer: "None"`으로 돌지 않았다(B10). 설치 전 안내의 목록(`pulledAlong`)을 그에 맞췄다.
 
 ### 5.3 Rust 개발 이미지
 
@@ -163,7 +165,7 @@ dev:
   | 이름 | 붙는 곳 | 담기는 것 |
   |---|---|---|
   | `go-modules` | `/root/go/pkg/mod` | Go 모듈 캐시(`GOMODCACHE`, `images/dev-go`). 받은 모듈의 zip과 소스, VCS 저장소 |
-  | `pip` | `/root/.cache/pip` | pip의 내려받기 캐시와 휠 캐시(`PIP_CACHE_DIR`, `images/dev-python`) |
+  | `pip` | `/root/.cache/pip`(**[M3-B 최종 검토]** `/root/.cache/pip/http-v2`만, 아래) | pip의 내려받기 캐시와 휠 캐시(`PIP_CACHE_DIR`, `images/dev-python`) |
   | `cargo-registry` | `/root/.cargo/registry` | 레지스트리 색인, `.crate`, 풀어 둔 소스 |
   | `cargo-git` | `/root/.cargo/git` | git 의존성의 저장소와 체크아웃 |
 
@@ -171,6 +173,7 @@ dev:
   - 바꾼 이미지에서도 같은 경로에 붙는다. 그 이미지가 다른 경로를 쓰면 캐시가 쓰이지 않을 뿐이다.
   - 비공개 의존성(사설 레지스트리, 비공개 모듈·저장소)도 받으면 여기에 평문으로 남는다(L2).
   - pip은 받은 소스 배포본으로 만든 휠도 캐시에 둔다. 실측 B4에서 자기 프로젝트를 `pip install .`·`pip install -e .`로 설치해 캐시에 남지 않는지 잰다. 남으면 `pip` 이름은 내놓지 않는다.
+  - **[M3-B 최종 검토]** `pip install .`은 휠을 캐시하지 않았다(B4). 하지만 pip은 버전이 붙은 소스 묶음(`dist/<이름>-<판>.tar.gz`, tox의 기본 설치)에서 만든 휠을 `wheels/`에 둔다. 그래서 `pip` 이름은 두되, 볼륨은 HTTP 캐시(`/root/.cache/pip/http-v2`, pip 23.3부터)에만 붙인다. `wheels/`는 tmpfs `/root`에 남는다. 받은 것만 디스크에 둔다는 D7과 맞는다.
 - **오류:** 모르는 이름, 중복, `dev` 아래의 모르는 키는 `dev`의 오류다. `dev` 아래의 모르는 키를 오류로 보는 것은 M3-A `targets`와 같다. 오타(`memroy`)가 조용히 기본값으로 바뀌지 않게 하려는 것이다. 맨 위의 모르는 키는 M2처럼 세어 경고만 한다.
 - **`dev`의 오류는 `dev`만 버린다.**
   - 지금은 어떤 오류든 파일 전체를 버린다. 로컬 창은 기본 설정으로 시작하고(`local-window.ts`), 작업 공간 쪽은 무시 파일 보관소의 제외 목록을 버린다(`ext-workspace` `configExcludes`). 그대로 두면 잘못된 `dev.memory` 하나가 올바른 `devImage`와 보관소 설정까지 버린다.
@@ -185,6 +188,7 @@ dev:
 - **`.git` 읽기 전용(D6):** `--mount type=bind,source=<클론>/.git,target=/repo/.git,readonly`.
   - `.git`은 폴더(일반 클론)이거나 파일(git worktree)이다. 심볼릭 링크이거나 없으면 편집을 시작하지 않는다.
   - 동기화, 보관소, 가져오기, 검사는 이미 `.git`을 건너뛰므로(`packages/sync`) 바뀌는 것이 없다. 실측에서 다시 잰다(B11).
+  - **[M3-B 최종 검토]** 대소문자를 가리지 않는 호스트(Windows NTFS, macOS APFS)에서는 `.git`의 다른 이름이 쓰기 가능한 `/repo`를 거쳐 같은 폴더에 닿았다. 실측에서 `/repo/.GIT`, `/repo/.Git`, 8.3 이름 `/repo/GIT~1`로 쓰기와 `config` 다시 쓰기가 됐다(Cursor, VS Code). 리눅스의 마운트 지점은 이름을 정확히 맞추기 때문이다. 그래서 호스트가 `.git`과 같은 파일(장치와 파일 ID)로 푸는 이름마다 같은 읽기 전용 마운트를 건다. 대소문자 변형 7개와 `GIT~1`–`GIT~9`의 모든 대소문자다(`dotGitAliases`). 점 없는 ı, 끝의 점·공백은 이 PC에서 풀리지 않았다. 대소문자를 가리는 호스트에서는 더하는 마운트가 없다.
 - `/workspace` tmpfs 크기: `dev.memory`가 있으면 그 값.
 - 의존성 캐시 볼륨: `dev.caches`마다 `--mount type=volume,…`.
 - 프록시 환경 변수: 5.8.
@@ -207,6 +211,10 @@ dev:
 - **문제:** Cursor의 컨테이너 확장은 연결할 때마다 호스트의 git 설정(이메일 포함)과 SSH known_hosts를 컨테이너의 `/root`에 쓴다(S5). M2부터 있던 동작이고, "이메일 주소를 컨테이너 파일로 넘기지 않는다" 규칙에 어긋난다.
 - **해결:** 컨테이너 확장의 설정으로 이 복사를 끈다. 커밋은 호스트에서 하므로(D6) 잃는 기능이 없다.
 - **끌 수 없을 때:** 설정 키와 적용 범위(사용자 전역 설정을 바꿔야 하는지)는 구현에서 확인한다. 끌 수 없으면 컨테이너 창이 연결 직후 그 파일을 지운다(10장).
+- **[M3-B 최종 검토]** 설정만으로는 막지 못했다(실측). Cursor는 프로필의 첫 세션에서 Machine 설정을 늦게 읽어 git 설정을 복사하고 호스트의 Windows OpenSSH 에이전트를 넘겼다. VS Code의 Dev Containers는 이 키들이 `machine` 범위라 Machine 설정으로 닿지 않는다. GPG 에이전트를 넘기고, git 자격 증명 도우미와 호스트 통로(`REMOTE_CONTAINERS_IPC`)를 남겼다. 사용자 전역 설정은 바꾸지 않는다(위). 그래서 연결 직후의 정리를 넓혔다(`HOST_FORWARD_CLEANUP_SCRIPT`).
+  - 대상: 복사된 설정, 넘겨진 에이전트 소켓(컨테이너 프로세스의 `SSH_AUTH_SOCK`·`REMOTE_CONTAINERS_IPC`가 가리키는 것까지), GPG 소켓, 도우미, Docker 자격 증명 설정.
+  - 세션 내내 10초마다 되풀이한다. 연결 직후에는 정리가 돌지 못하거나 지운 뒤에도 남은 것이 있으면 세션을 끝낸다(새 종료 이유 `host_forwarding`, fail closed). 10초 검사에서는 남은 것이 있으면 바로, 정리가 연속 3번(30초) 돌지 못하면 끝낸다(Cursor 보안 에이전트 검토: 컨테이너 안 코드가 정리를 계속 실패하게 만들 수 있다). 한 번의 일시 실패는 다음 검사가 다시 한다.
+  - GPG 전달 설정(`dev.containers.enableGPGAgentForwarding`)도 끈다. 컨테이너 안에서 호스트의 키로 서명하거나 푸시하는 길은 없다. 확장이 설정을 마치고 첫 정리가 끝나기 전의 틈은 남는다. 그때는 아직 사용자 코드가 돌지 않는다.
 
 ### 5.10 포트
 
@@ -269,6 +277,8 @@ dev:
 **[M3-B 구현]** Cursor 검토(Bugbot, 보안 검토)를 반영해 기준을 세션 기록과 따로 클론마다 남긴다(`sbuild.cloneTrust/<클론 ID>`). 세션 기록은 편집기가 죽은 뒤 컨테이너가 사라진 것을 확인하면 지워지고, 컨테이너는 `--rm`이라 남은 것으로도 잡히지 않는다. 그래서 세션 기록에만 두면 다음 시작이 그 컨테이너가 쓴 항목까지 새 기준에 넣는다. 안내를 닫고 끝낸 세션도 같다. 이제 기준은 끝 검사가 깨끗하거나 사용자가 그래도 열기를 고른 뒤에만 "믿음"이 되고, 다음 시작은 "믿음"이고 남은 컨테이너가 없을 때만 새로 찾은 결과를 기준으로 쓴다. Grok 검토로 더 막은 것: 기록에 그것을 쓴 폴더를 적어 같은 클론 ID의 다른 폴더(`.git`째 복사)에서는 믿지 않는다. 시작 검사가 끝까지 되지 않으면 이전 기준을 쓴다. "믿음"으로 바꾸기 직전에 그 클론의 컨테이너가 있거나 결과가 상한을 넘으면 바꾸지 않는다. 같은 클론을 두 창이 동시에 시작하는 경우의 경합은 남는다. M2의 사용 중 검사가 막는 경우이고, 그 위에 비정상 종료가 겹쳐야 한다.
 
 **검사를 거치지 않을 때:** 편집기가 비정상 종료하면 이 순서를 거치지 않는다. 그 뒤 사용자가 클론을 직접 열면 해석이 검사보다 먼저일 수 있다. 그때는 `sbuild-ui`가 켜질 때 같은 검사를 하고 알리기만 한다(L7). 근본 해결은 컨테이너가 클론에 직접 쓰지 않는 구조다(11장).
+
+**[M3-B 최종 검토]** 컨테이너 제거를 확인하지 못해 검사도 다시 열기도 하지 않은 세션(`stay`)은 세션 기록까지 지워서, 사용자가 나중에 클론을 열어도 이 검사가 돌지 않았다. 이제 그때는 기록을 남긴다. 클론을 연 창이 남은 컨테이너를 알리고, 사라졌거나 정리하면 검사한다. 루트 `.git` 안을 보지 않는다는 위 판단은, 다른 이름까지 읽기 전용으로 붙인 뒤(5.7)에야 성립한다.
 
 ## 6. 스파이크 결과 (2026-11-28, 버리는 코드)
 

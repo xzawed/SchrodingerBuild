@@ -1,0 +1,278 @@
+{
+  "runId": "m3b-go-{{startMs}}",
+  "importSource": "{{fixture:go}}",
+  "defaults": {
+    "importConfirm": "import"
+  },
+  "steps": [
+    {
+      "step": "connect",
+      "window": "local",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}"
+    },
+    {
+      "step": "command",
+      "window": "local",
+      "id": "sbuild.importCode",
+      "account": "dev1",
+      "answers": {
+        "devImage": "go"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "treeDigest",
+      "window": "container",
+      "root": "workspace"
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-gitconfig-first-session",
+      "argv": [
+        "sh",
+        "-c",
+        "test ! -e /root/.gitconfig && test ! -e /root/.config/git/config"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-host-forwarding-first-session",
+      "argv": [
+        "sh",
+        "-c",
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; ls /root/.gnupg/S.gpg-agent* /root/.docker/config.json >/dev/null 2>&1 && exit 2; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "workspaceBytes",
+      "window": "container",
+      "expect": 3221225472
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b11-git-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "touch /repo/.git/sbuild-probe"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b11-git-alias-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "for d in .GIT .Git .gIt .giT .gIT .GiT .GIt GIT~1 git~1; do [ -e \"/repo/$d\" ] || continue; if touch \"/repo/$d/sbuild-probe\" 2>/dev/null; then rm -f \"/repo/$d/sbuild-probe\"; exit 0; fi; done; exit 1"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-gitconfig",
+      "argv": [
+        "sh",
+        "-c",
+        "test ! -e /root/.gitconfig && test ! -e /root/.config/git/config"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-git-email",
+      "argv": [
+        "sh",
+        "-c",
+        "grep -rqsF -f - / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev; s=$?; [ $s -eq 1 ] && exit 0; [ $s -eq 0 ] && exit 1; exit 3"
+      ],
+      "expectExit": 0,
+      "stdin": "gitEmail",
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-host-forwarding",
+      "argv": [
+        "sh",
+        "-c",
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; ls /root/.gnupg/S.gpg-agent* /root/.docker/config.json >/dev/null 2>&1 && exit 2; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "canaryWrite",
+      "window": "container",
+      "dir": "canaryfile",
+      "suffix": ".go"
+    },
+    {
+      "step": "canaryFixture",
+      "window": "container",
+      "lang": "go",
+      "dir": "canary"
+    },
+    {
+      "step": "terminalCanary",
+      "window": "container"
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-print",
+      "timeoutMs": 120000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b8-go-mod-download",
+      "argv": [
+        "sh",
+        "-c",
+        "cd /workspace && go mod download"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b9-bundle-installed",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "golang.go"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "openFile",
+      "window": "container",
+      "path": "canary/canary_test.go"
+    },
+    {
+      "step": "runTests",
+      "window": "container",
+      "discoverMs": 120000,
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-go",
+      "file": "main.go",
+      "line": 15,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "debugInputs",
+      "window": "container",
+      "config": "m3b-go",
+      "file": "main.go",
+      "line": 15,
+      "timeoutMs": 900000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b4-cache-scan",
+      "argv": [
+        "python3",
+        "-c",
+        "{{file:cache-scan.py}}",
+        "/root/go/pkg/mod"
+      ],
+      "expectExit": 0,
+      "stdin": "canary",
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b4-cache-scan-test",
+      "argv": [
+        "python3",
+        "-c",
+        "{{file:cache-scan.py}}",
+        "/root/go/pkg/mod"
+      ],
+      "expectExit": 0,
+      "stdin": "canaryTest",
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "secretScan",
+      "window": "container",
+      "values": [
+        "canary",
+        "canaryTerminal",
+        "canaryTest",
+        "canaryDebug",
+        "session"
+      ],
+      "targets": [
+        {
+          "kind": "command",
+          "label": "go-inspect",
+          "argv": [
+            "docker",
+            "inspect",
+            "{container}"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}

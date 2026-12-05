@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 644" width="1280" height="644" role="img" aria-labelledby="title desc">
+<title id="title">Two views of the same repository</title>
+<desc id="desc">The same repository seen two ways. Left: the host clone with base32-encrypted file names and a hex dump starting with the SCHR magic. Right: the container window with readable names and Go source.</desc>
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1020"/><stop offset="1" stop-color="#161d33"/></linearGradient>
+  <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" fill="#ffffff" fill-opacity="0.05"/></pattern>
+  <pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#2a2414"/><line x1="0" y1="0" x2="0" y2="8" stroke="#8a6526" stroke-width="3"/></pattern>
+  <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#4ade80" stop-opacity="0.35"/><stop offset="1" stop-color="#4ade80" stop-opacity="0"/></radialGradient>
+  <linearGradient id="boxFront" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#28325a"/><stop offset="1" stop-color="#171e38"/></linearGradient>
+  <marker id="arrowG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4ade80"/></marker>
+  <marker id="arrowA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f2b34a"/></marker>
+  <marker id="arrowV" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b69cff"/></marker>
+</defs>
+<rect width="1280" height="644" rx="20" fill="url(#bg)"/>
+<rect width="1280" height="644" rx="20" fill="url(#dots)"/>
+<rect x="0.5" y="0.5" width="1279" height="643" rx="20" fill="none" stroke="#27324f"/>
+
+<rect x="28" y="28" width="540" height="588" rx="16" fill="#0f1729" stroke="#f2b34a" stroke-opacity="0.55" stroke-width="1.5"/>
+<circle cx="58" cy="62" r="7" fill="#f2b34a"/>
+<text x="74" y="69" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="700" fill="#f2b34a">Host clone</text>
+<text x="52" y="98" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9aa8c0">What the clone, Git remotes and backups hold</text>
+<line x1="52" y1="114" x2="544" y2="114" stroke="#27324f"/>
+<text x="52" y="148" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#e6edf3" xml:space="preserve">my-service/</text>
+<text x="52" y="171" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#5d6b88" xml:space="preserve">├─ .git/</text>
+<text x="52" y="194" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#f2b34a" xml:space="preserve">├─ 4mm54nishbtqhcl6x2sazlzjxokwdbq/</text>
+<text x="52" y="217" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#f2b34a" xml:space="preserve">│  ├─ e6amtutwtl7i5254eo2di2as6733zktgwplhm</text>
+<text x="52" y="240" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#f2b34a" xml:space="preserve">│  └─ mw7fhx6cut4y4zbefvuofqagyb6ohjnjsjeaiwx6syqa</text>
+<text x="52" y="263" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#f2b34a" xml:space="preserve">├─ 6uqagau3vclfiahk73uuyb6xem47bcejcthw4gtsna</text>
+<text x="52" y="286" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#f2b34a" xml:space="preserve">├─ 6zooorqvsh6wbkec54n4acy4yh5nk4vhau3ytvfxsc62psoldi</text>
+<text x="52" y="309" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#f2b34a" xml:space="preserve">└─ lxwvvlkgkmiowa7gkkdsywowgxdmidhuwmtq</text>
+<text x="52" y="404" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#9aa8c0">src/main.go on disk — 147 bytes (94 + 53)</text>
+<rect x="44" y="414" width="508" height="72" rx="8" fill="#15130c" stroke="#8a6526" stroke-opacity="0.6"/>
+<text x="52" y="430" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#f2b34a">53</tspan> <tspan fill="#f2b34a">43</tspan> <tspan fill="#f2b34a">48</tspan> <tspan fill="#f2b34a">52</tspan> <tspan fill="#c9a465">01</tspan> <tspan fill="#c9a465">26</tspan> <tspan fill="#c9a465">56</tspan> <tspan fill="#c9a465">21</tspan> <tspan fill="#c9a465">d9</tspan> <tspan fill="#c9a465">1e</tspan> <tspan fill="#c9a465">fa</tspan> <tspan fill="#c9a465">43</tspan> <tspan fill="#c9a465">49</tspan> <tspan fill="#c9a465">88</tspan> <tspan fill="#c9a465">e3</tspan> <tspan fill="#c9a465">1d</tspan>  <tspan fill="#f2b34a">SCHR.&amp;V!...CI...</tspan></text>
+<text x="52" y="451" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9a465">c2</tspan> <tspan fill="#c9a465">f2</tspan> <tspan fill="#c9a465">d4</tspan> <tspan fill="#c9a465">b6</tspan> <tspan fill="#c9a465">0d</tspan> <tspan fill="#c9a465">00</tspan> <tspan fill="#c9a465">00</tspan> <tspan fill="#c9a465">00</tspan> <tspan fill="#c9a465">03</tspan> <tspan fill="#c9a465">80</tspan> <tspan fill="#c9a465">18</tspan> <tspan fill="#c9a465">19</tspan> <tspan fill="#c9a465">41</tspan> <tspan fill="#c9a465">cf</tspan> <tspan fill="#c9a465">fe</tspan> <tspan fill="#c9a465">c8</tspan>  <tspan fill="#8a7a5a">............A...</tspan></text>
+<text x="52" y="472" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9a465">c8</tspan> <tspan fill="#c9a465">77</tspan> <tspan fill="#c9a465">53</tspan> <tspan fill="#c9a465">2a</tspan> <tspan fill="#c9a465">34</tspan> <tspan fill="#8a7a5a">57</tspan> <tspan fill="#8a7a5a">56</tspan> <tspan fill="#8a7a5a">62</tspan> <tspan fill="#8a7a5a">c3</tspan> <tspan fill="#8a7a5a">bd</tspan> <tspan fill="#8a7a5a">4d</tspan> <tspan fill="#8a7a5a">e8</tspan> <tspan fill="#8a7a5a">d2</tspan> <tspan fill="#8a7a5a">68</tspan> <tspan fill="#8a7a5a">49</tspan> <tspan fill="#8a7a5a">9e</tspan>  <tspan fill="#8a7a5a">.wS*4WVb..M..hI.</tspan></text>
+<rect x="44" y="500" width="508" height="52" rx="8" fill="#0a0e18" stroke="#27324f"/>
+<text x="56" y="520" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#9aa8c0" xml:space="preserve">$ git diff --stat</text>
+<text x="56" y="540" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#f2b34a" xml:space="preserve"> 4mm54nis…/e6amtutw… | Bin 147 -&gt; 151 bytes</text>
+<text x="52" y="576" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" fill="#f2b34a">No key: names and contents stay unreadable.</text>
+<text x="52" y="598" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" fill="#f2b34a">git diff only reports &quot;Binary files differ&quot;.</text>
+
+<rect x="712" y="28" width="540" height="588" rx="16" fill="#0f1729" stroke="#4ade80" stroke-opacity="0.55" stroke-width="1.5"/>
+<circle cx="742" cy="62" r="7" fill="#4ade80"/>
+<text x="758" y="69" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="700" fill="#4ade80">Container window</text>
+<text x="736" y="98" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#9aa8c0">Plaintext in tmpfs (memory) while the edit session lasts</text>
+<line x1="736" y1="114" x2="1228" y2="114" stroke="#27324f"/>
+<text x="736" y="148" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#e6edf3" xml:space="preserve">/workspace/</text>
+<text x="736" y="171" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#4ade80" xml:space="preserve">├─ .gitignore</text>
+<text x="736" y="194" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#4ade80" xml:space="preserve">├─ go.mod</text>
+<text x="736" y="217" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#4ade80" xml:space="preserve">├─ schrodinger.yml</text>
+<text x="736" y="240" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#4ade80" xml:space="preserve">└─ src/</text>
+<text x="736" y="263" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#4ade80" xml:space="preserve">   ├─ handlers.go</text>
+<text x="736" y="286" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="14" fill="#4ade80" xml:space="preserve">   └─ main.go</text>
+<text x="736" y="404" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#9aa8c0">src/main.go</text>
+<rect x="728" y="414" width="508" height="140" rx="8" fill="#0c1a14" stroke="#23794a" stroke-opacity="0.8"/>
+<text x="736" y="430" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="13.5" xml:space="preserve"><tspan fill="#b69cff">package</tspan><tspan fill="#e6edf3"> main</tspan><tspan fill="#f2b34a"></tspan></text>
+<text x="736" y="451" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="13.5" xml:space="preserve"><tspan fill="#b69cff"></tspan><tspan fill="#e6edf3"></tspan><tspan fill="#f2b34a"></tspan></text>
+<text x="736" y="472" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="13.5" xml:space="preserve"><tspan fill="#b69cff">func</tspan><tspan fill="#e6edf3"> main() {</tspan><tspan fill="#f2b34a"></tspan></text>
+<text x="736" y="493" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="13.5" xml:space="preserve"><tspan fill="#b69cff"></tspan><tspan fill="#e6edf3">    http.HandleFunc(</tspan><tspan fill="#f2b34a">&quot;/&quot;, hello)</tspan></text>
+<text x="736" y="514" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="13.5" xml:space="preserve"><tspan fill="#b69cff"></tspan><tspan fill="#e6edf3">    http.ListenAndServe(</tspan><tspan fill="#f2b34a">&quot;:8080&quot;, nil)</tspan></text>
+<text x="736" y="535" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="13.5" xml:space="preserve"><tspan fill="#b69cff"></tspan><tspan fill="#e6edf3">}</tspan><tspan fill="#f2b34a"></tspan></text>
+<text x="736" y="576" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" fill="#4ade80">Saves go back to the clone as ciphertext.</text>
+<text x="736" y="598" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" fill="#4ade80">The container and its plaintext go away with the session.</text>
+
+<path d="M 578 252 H 702" stroke="#4ade80" stroke-width="2.5" marker-end="url(#arrowG)"/>
+<text x="640" y="240" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#4ade80">decrypt</text>
+<g transform="translate(624 300) scale(0.8)" fill="none" stroke="#b69cff" stroke-width="3.2" stroke-linecap="round">
+  <circle cx="0" cy="0" r="9"/><path d="M9 0 H30 M22 0 V7 M28 0 V6"/></g>
+<text x="640" y="336" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#b69cff">keys live</text>
+<text x="640" y="352" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#b69cff">in memory only</text>
+<path d="M 702 392 H 578" stroke="#f2b34a" stroke-width="2.5" marker-end="url(#arrowA)"/>
+<text x="640" y="380" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#f2b34a">encrypt on save</text>
+
+</svg>

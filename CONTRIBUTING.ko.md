@@ -39,6 +39,8 @@ pnpm test
 - 서버 테스트는 실제 PostgreSQL을 씁니다. 테스트마다 임시 데이터베이스를 만들고 지웁니다.
 - 패키지 하나만 테스트하려면 `pnpm --filter @sbuild/crypto test`나 `pnpm --filter @sbuild/server test`를 씁니다.
 - 로컬에서 서버를 실행하는 방법은 README의 [시작하기](README.ko.md#시작하기)에 있습니다.
+- 선택: CLI를 패키징하려면 감시(`packages/cli/guard`)를 빌드할 Go가 필요합니다. 감시의 시험은 Linux에서만 돕니다. CI가 돌리고, 로컬에서는 `golang` 컨테이너에서 `go test ./...`를 돌립니다. 실측(e2e)에는 Cursor와 VS Code도 필요합니다. [`scripts/e2e/README.md`](scripts/e2e/README.md)의 "준비"를 보세요.
+- AI 에이전트는 `AGENTS.md`를 읽습니다. Claude Code는 `CLAUDE.md`도 읽습니다. 거기에 검토와 병합 방식이 있어서 어느 PC에서든 같은 방식으로 일합니다.
 
 ## 작업 절차
 

@@ -30,7 +30,7 @@ test('login error texts carry nothing but the code', () => {
 
 test('every end reason has its own text, following design 3.5', () => {
   expect([...END_REASONS].sort()).toEqual(
-    ['container_gone', 'expired', 'port_exposed', 'revoked', 'stopped', 'unreachable', 'workspace_lost'].sort(),
+    ['container_gone', 'expired', 'host_forwarding', 'port_exposed', 'revoked', 'stopped', 'unreachable', 'workspace_lost'].sort(),
   );
   const texts = END_REASONS.map(endNotice);
   for (const t of texts) expect(t.length).toBeGreaterThan(5);
@@ -63,6 +63,13 @@ test('failure summaries keep the error name and function names only', () => {
   weird.stack = 'x';
   expect(failureSummary(weird)).toBe('Error');
   expect(failureSummary(secret)).toBe('error');
+});
+
+// M3-B final review: a host agent or credential channel the cleanup could not remove ends the session (fail closed).
+test('host_forwarding ends the session with its own notice', () => {
+  expect(isEndSessionReason('host_forwarding')).toBe(true);
+  expect(endNotice('host_forwarding')).toContain('에이전트');
+  expect(endNotice('host_forwarding')).toContain('자격 증명');
 });
 
 test('port_exposed ends the session with its own notice (M3-B design 5.10)', () => {

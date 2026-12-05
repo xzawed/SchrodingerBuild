@@ -9,8 +9,10 @@ const RUST_ANALYZER = 'rust-lang.rust-analyzer';
 const CODELLDB = 'vadimcn.vscode-lldb';
 
 /**
- * Cursor's marketplace lags the VS Code engine: rust-analyzer from 0.4.3115 needs VS Code ^1.144, so Cursor gets
- * the last compatible release as a pinned linux-x64 VSIX. Other architectures get none (not measurable here).
+ * Cursor's marketplace lags the VS Code engine: rust-analyzer from 0.3.3121 (stable) and 0.4.3115 (nightly) needs
+ * VS Code ^1.144, so Cursor gets the last compatible stable release as a pinned linux-x64 VSIX (0.4.x builds are
+ * nightlies). Other architectures get none (not measurable here). Only missing IDs are installed, so a new pin does
+ * not replace a rust-analyzer already in a container extensions volume.
  */
 export function languageBundle(lang: DevImage, editor: EditorKind, arch: string | undefined): { items: BundleItem[]; skipped: string[] } {
   switch (lang) {
@@ -33,10 +35,15 @@ export function languageBundle(lang: DevImage, editor: EditorKind, arch: string 
   }
 }
 
-/** Extensions the editor installs along with an item (M3-B spike S1 for Cursor). Named in the notice. */
+/**
+ * Extensions the editor installs along with an item, named in the notice: M3-B spike S1 for Cursor, Task 10 (B10) for
+ * VS Code, whose ms-python.python brings its extension pack.
+ */
 export function pulledAlong(id: string, editor: EditorKind): string[] {
   if (id !== 'ms-python.debugpy') return [];
-  return editor === 'cursor' ? ['ms-python.python', 'anysphere.cursorpyright'] : ['ms-python.python'];
+  return editor === 'cursor'
+    ? ['ms-python.python', 'anysphere.cursorpyright']
+    : ['ms-python.python', 'ms-python.vscode-pylance', 'ms-python.vscode-python-envs'];
 }
 
 /** Items not yet in the container's extensions folder (`listExtensionsScript` output). */
