@@ -73,10 +73,13 @@ const CLEARED_ENV = new Set([
 ]);
 const CONFIG_PAIR = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/;
 
-/** The process environment without `CLEARED_ENV` (any case: Windows names are case-insensitive), plus ours. */
-function gitEnv(): NodeJS.ProcessEnv {
+/**
+ * `base` (the process environment by default) without `CLEARED_ENV` (any case: Windows names are case-insensitive),
+ * plus ours. Returns a new object; `base` is not changed. Also used by `commitsBehindUpstream` in `repo.ts`.
+ */
+export function scrubbedGitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(base)) {
     const upper = key.toUpperCase();
     if (CLEARED_ENV.has(upper) || CONFIG_PAIR.test(upper)) continue;
     env[key] = value;
@@ -120,7 +123,7 @@ function spawnGit(hooksDir: string, argv: string[], opts: RunOptions = {}): Prom
         // Never the clone: a working directory the container can write must not be where git is looked up or runs.
         // (Measured: Node 24 / libuv 1.51 on Windows did not search it; this does not rely on that.)
         cwd: hooksDir,
-        env: gitEnv(),
+        env: scrubbedGitEnv(),
         encoding: 'buffer',
         windowsHide: true,
         timeout: TIMEOUT_MS,
