@@ -57,6 +57,7 @@ const UNREADABLE_TEXT: Record<Extract<ObjectView, { kind: 'unreadable' }>['reaso
   'other-project': '(SchrodingerBuild: 읽을 수 없음 — 다른 프로젝트)',
   'not-encrypted': '(SchrodingerBuild: 읽을 수 없음 — 암호화된 파일이 아니거나 모르는 형식)',
   unsupported: '(SchrodingerBuild: 읽을 수 없음 — 암호화된 파일이 아니거나 모르는 형식)',
+  missing: '(SchrodingerBuild: 읽을 수 없음 — 호스트 저장소에 이 git 객체가 없음)',
 };
 
 /** The document's content: the plaintext, or one fixed line. */
