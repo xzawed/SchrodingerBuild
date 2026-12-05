@@ -58,33 +58,48 @@ const STATUS_RETRY_MS = 1_000;
 /** Path characters per `ls-files` call, well under the Windows command line limit (32,767). */
 const PATH_CHARS_PER_CALL = 8_000;
 
-/** Variables that point git at another repository, index or object store, or add config that could lift the guard. */
-const CLEARED_ENV = new Set([
+/**
+ * Variables that point git at another repository, index, object store or ref namespace, change where it looks for
+ * one, or add config that could lift the guard.
+ */
+const GIT_POINTER_ENV = new Set([
   'GIT_DIR',
   'GIT_WORK_TREE',
   'GIT_INDEX_FILE',
   'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
   'GIT_COMMON_DIR',
+  'GIT_NAMESPACE',
+  'GIT_CEILING_DIRECTORIES',
   'GIT_CONFIG_PARAMETERS',
   'GIT_CONFIG_COUNT',
-  'GIT_TERMINAL_PROMPT',
-  'GIT_NO_LAZY_FETCH',
 ]);
 const CONFIG_PAIR = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/;
 
-/** The process environment without `CLEARED_ENV` (any case: Windows names are case-insensitive), plus ours. */
-function gitEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
+/**
+ * `env` without `GIT_POINTER_ENV` and the `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` pairs, and without `alsoRemove` (the
+ * variables the caller sets itself), each in any case: Windows names are case-insensitive, and two spellings of one
+ * variable would leave which one git sees to chance. Also used by the dev harness for its own git calls.
+ */
+export function withoutGitPointers(env: NodeJS.ProcessEnv, alsoRemove: readonly string[] = []): NodeJS.ProcessEnv {
+  const removed = new Set(alsoRemove.map((key) => key.toUpperCase()));
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
     const upper = key.toUpperCase();
-    if (CLEARED_ENV.has(upper) || CONFIG_PAIR.test(upper)) continue;
-    env[key] = value;
+    if (GIT_POINTER_ENV.has(upper) || CONFIG_PAIR.test(upper) || removed.has(upper)) continue;
+    out[key] = value;
   }
-  env.GIT_TERMINAL_PROMPT = '0';
-  // Partial clones: `cat-file` must not ask the remote for a missing object (git 2.44+; older git ignores it).
-  env.GIT_NO_LAZY_FETCH = '1';
-  return env;
+  return out;
+}
+
+/** The process environment without repository pointers, plus ours. */
+function gitEnv(): NodeJS.ProcessEnv {
+  return {
+    ...withoutGitPointers(process.env, ['GIT_TERMINAL_PROMPT', 'GIT_NO_LAZY_FETCH']),
+    GIT_TERMINAL_PROMPT: '0',
+    // Partial clones: `cat-file` must not ask the remote for a missing object (git 2.44+; older git ignores it).
+    GIT_NO_LAZY_FETCH: '1',
+  };
 }
 
 export function guardArgs(ctx: Pick<GitContext, 'hooksDir' | 'emptyTree'>): string[] {

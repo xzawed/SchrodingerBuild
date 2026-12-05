@@ -1,6 +1,8 @@
 // Dev harness step queue: parsing, validation and scripted prompt answers. Dev build only; no vscode.
 import { createHash } from 'node:crypto';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { type BuiltinDevImage, type PingResult, isBuiltinDevImage } from '@sbuild/ext-protocol';
+import { withoutGitPointers } from './host-git.js';
 import { isEndSessionReason } from './notices.js';
 import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId, type MessageId } from './prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from './state-keys.js';
@@ -248,6 +250,52 @@ export function plantCommands(markerDir: string): { fsmonitor: string; clean: st
   };
 }
 
+/**
+ * The clone's own hooks folder: `<common git dir>/hooks`, from `git rev-parse --git-common-dir` output resolved against
+ * the clone (the common dir of a worktree is its main clone's). Not `--git-path hooks`, which follows `core.hooksPath`:
+ * a global value would take the plant out of the clone (Grok review of PR #127).
+ */
+export function cloneHooksFolder(clone: string, commonDirOutput: string): string | undefined {
+  const common = commonDirOutput.replace(/\r?\n$/, '');
+  return common === '' ? undefined : join(resolve(clone, common), 'hooks');
+}
+
+/** `child` is under `parent` (not `parent` itself), compared as resolved paths. */
+export function insideFolder(parent: string, child: string): boolean {
+  const rel = relative(resolve(parent), resolve(child));
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+const SCRIPTED_GIT_ENV = { GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no', GIT_TERMINAL_PROMPT: '0' } as const;
+
+/**
+ * The environment of every git the harness starts: without what could point it at another repository (host-git.ts's
+ * list, Grok review of PR #127), and with no editor or prompt waiting for a person (a merge or `rebase --continue`
+ * message is taken as it is). Nothing else changes: `hostGit` models the user's own git, so no guard is added.
+ */
+export function harnessGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...withoutGitPointers(env, Object.keys(SCRIPTED_GIT_ENV)), ...SCRIPTED_GIT_ENV };
+}
+
+/**
+ * `markerCheck`'s verdict. `none`: no marker and every staged blob is its file on disk. `some`: a marker, and the
+ * control's `add` (if any) ran to an exit. Either way at least `minStaged` paths must be staged when it is given, since
+ * `stagedMatches` also holds with nothing staged; `stagedEnough` is reported only then.
+ */
+export function markerCheckResult(r: {
+  expect: MarkerExpect;
+  markers: number;
+  staged: number;
+  stagedMatches: boolean | undefined;
+  controlExit: number | null | undefined;
+  minStaged?: number;
+}): { ok: boolean; stagedEnough?: boolean } {
+  const pass = r.expect === 'none' ? r.markers === 0 && r.stagedMatches === true : r.markers > 0 && r.controlExit !== null;
+  if (r.minStaged === undefined) return { ok: pass };
+  const stagedEnough = r.staged >= r.minStaged;
+  return { ok: pass && stagedEnough, stagedEnough };
+}
+
 function named(name: string): Error {
   return Object.assign(new Error(name), { name });
 }
@@ -422,7 +470,7 @@ export type Step = Common &
      * Counts the planted commands' marker files and removes them. `control` first runs an unguarded `git add` of the
      * staged paths. With `none`, also whether every staged blob equals its file on disk.
      */
-    | { step: 'markerCheck'; expect: MarkerExpect; control?: true }
+    | { step: 'markerCheck'; expect: MarkerExpect; control?: true; minStaged?: number }
   );
 export type StepName = Step['step'];
 
@@ -1050,12 +1098,13 @@ function parseStep(v: unknown, at: string): Step {
       keys();
       return { ...common, step: v.step };
     case 'markerCheck':
-      keys('expect', 'control');
+      keys('expect', 'control', 'minStaged');
       return drop({
         ...common,
         step: 'markerCheck',
         expect: str(v, 'expect', at, oneOf(MARKER_EXPECT)) as MarkerExpect,
         control: optTrue(v, 'control', at),
+        minStaged: optInt(v, 'minStaged', at, 0, 1_000_000),
       });
     default:
       throw new QueueError(`${at}.step`);

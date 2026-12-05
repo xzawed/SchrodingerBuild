@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { basename, join, relative, sep } from 'node:path';
+import { withoutGitPointers } from './host-git.js';
 
 export type NeedleCategory =
   | 'canary'
@@ -325,7 +326,11 @@ export async function scanPath(root: string, needles: readonly Needle[], opts?: 
 }
 
 /** stdout and stderr of a command, each searched as its own stream. */
-export function scanCommand(argv: readonly string[], needles: readonly Needle[], opts: { cwd?: string; timeoutMs: number }): Promise<TargetResult> {
+export function scanCommand(
+  argv: readonly string[],
+  needles: readonly Needle[],
+  opts: { cwd?: string; timeoutMs: number; env?: NodeJS.ProcessEnv },
+): Promise<TargetResult> {
   return new Promise((resolve) => {
     const out = new StreamScanner(needles);
     const err = new StreamScanner(needles);
@@ -341,7 +346,7 @@ export function scanCommand(argv: readonly string[], needles: readonly Needle[],
       addHits(hits, err.hits);
       resolve({ bytes: out.bytes + err.bytes, hits, ...extra });
     };
-    const child = spawn(argv[0], argv.slice(1), { cwd: opts.cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(argv[0], argv.slice(1), { cwd: opts.cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(opts.env === undefined ? {} : { env: opts.env }) });
     const timer = setTimeout(() => {
       child.kill();
       finish({ error: 'Timeout' });
@@ -357,11 +362,18 @@ export function scanCommand(argv: readonly string[], needles: readonly Needle[],
   });
 }
 
-/** A git repository: every file under it raw, plus the decompressed contents of every object. */
-export async function scanGit(repo: string, needles: readonly Needle[], timeoutMs: number): Promise<TargetResult> {
-  const files = await scanPath(repo, needles);
+/**
+ * A git repository: every file under it raw, plus the decompressed contents of every object. `names` are also looked
+ * for in file and folder names: a host work tree holds encrypted names only, so a plaintext name there, even of an
+ * empty untracked file, is a leak (Grok review of PR #127). git does not inherit a repository pointer (`GIT_DIR` …).
+ */
+export async function scanGit(repo: string, needles: readonly Needle[], timeoutMs: number, names?: readonly NameNeedle[]): Promise<TargetResult> {
+  const files = await scanPath(repo, needles, names === undefined ? undefined : { names });
   if (files.error !== undefined) return files;
-  const objects = await scanCommand(['git', '-C', repo, 'cat-file', '--batch-all-objects', '--batch'], needles, { timeoutMs });
+  const objects = await scanCommand(['git', '-C', repo, 'cat-file', '--batch-all-objects', '--batch'], needles, {
+    timeoutMs,
+    env: withoutGitPointers(process.env),
+  });
   const hits = zeroHits();
   addHits(hits, files.hits);
   addHits(hits, objects.hits);

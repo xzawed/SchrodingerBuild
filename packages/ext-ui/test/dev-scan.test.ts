@@ -213,3 +213,24 @@ test(
   },
   GIT_TIMEOUT_MS * 2,
 );
+
+// Grok review of PR #127 (H3): a host work tree holds encrypted names only, so a plaintext name canary there is a leak
+// even in an empty, untracked file or a folder name.
+test(
+  'scanGit finds a name needle in an untracked empty file name and a folder name',
+  async () => {
+    const dir = await tempDir();
+    const canary = randomBytes(32).toString('hex');
+    execFileSync('git', ['-C', dir, 'init', '-q']);
+    await mkdir(join(dir, 'names'));
+    await writeFile(join(dir, 'names', `m4-${canary}.txt`), '');
+    await mkdir(join(dir, `dir-${canary}`));
+    const names = [{ category: 'm4CanaryName' as const, text: canary }];
+    const without = await scanGit(dir, [], GIT_TIMEOUT_MS);
+    expect(without.hits.m4CanaryName).toBe(0);
+    const r = await scanGit(dir, [], GIT_TIMEOUT_MS, names);
+    expect(r.error).toBeUndefined();
+    expect(r.hits.m4CanaryName).toBe(2);
+  },
+  GIT_TIMEOUT_MS * 2,
+);

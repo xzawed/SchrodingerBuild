@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   BUILTIN_DEFAULTS,
@@ -15,6 +15,10 @@ import {
   gitActionResult,
   gitBlobId,
   m4DerivedCanary,
+  cloneHooksFolder,
+  harnessGitEnv,
+  insideFolder,
+  markerCheckResult,
   parseCachedRaw,
   parseDfSize,
   plantCommands,
@@ -947,6 +951,15 @@ describe('M4 harness steps (Task 8)', () => {
     expect(one({ step: 'unplantHost' })).toEqual({ step: 'unplantHost' });
     expect(one({ step: 'markerCheck', expect: 'none' })).toEqual({ step: 'markerCheck', expect: 'none' });
     expect(one({ step: 'markerCheck', expect: 'some', control: true })).toEqual({ step: 'markerCheck', expect: 'some', control: true });
+    expect(one({ step: 'markerCheck', expect: 'none', minStaged: 2 })).toEqual({ step: 'markerCheck', expect: 'none', minStaged: 2 });
+    expect(one({ step: 'markerCheck', expect: 'none', minStaged: 0 })).toEqual({ step: 'markerCheck', expect: 'none', minStaged: 0 });
+  });
+
+  // Grok review of PR #127 (H4): `stagedMatches` holds with nothing staged, so a check can require staged paths.
+  it('markerCheck minStaged is a non-negative integer', () => {
+    for (const minStaged of [-1, 1.5, '2', true, null, 1_000_001]) {
+      expect(bad({ step: 'markerCheck', expect: 'none', minStaged })).toBe('steps.0.minStaged');
+    }
   });
 
   it('takes a 64-digit lowercase hex m4Seed and the M4 scan values', () => {
@@ -1017,6 +1030,68 @@ describe('M4 harness steps (Task 8)', () => {
 
 describe('M4 harness helpers (Task 8)', () => {
   const SEED = '0123456789abcdef'.repeat(4);
+
+  // Grok review of PR #127 (H2): every git the harness starts drops what could point it at another repository; the
+  // user's own git (`hostGit`) is otherwise as it is, with nothing waiting for a person.
+  it('harnessGitEnv drops repository pointers and sets the scripted editor variables once', () => {
+    const env = harnessGitEnv({
+      PATH: '/bin',
+      GIT_DIR: '/elsewhere/.git',
+      Git_Work_Tree: '/elsewhere',
+      GIT_COMMON_DIR: 'c',
+      GIT_NAMESPACE: 'ns',
+      GIT_CEILING_DIRECTORIES: '/x',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'core.hooksPath',
+      GIT_CONFIG_VALUE_0: '/h',
+      GIT_CONFIG_PARAMETERS: "'a.b'='c'",
+      git_editor: 'vim',
+      GIT_SSH_COMMAND: 'ssh -i k',
+    });
+    expect(env).toEqual({
+      PATH: '/bin',
+      GIT_SSH_COMMAND: 'ssh -i k',
+      GIT_EDITOR: 'true',
+      GIT_SEQUENCE_EDITOR: 'true',
+      GIT_MERGE_AUTOEDIT: 'no',
+      GIT_TERMINAL_PROMPT: '0',
+    });
+  });
+
+  // Grok review of PR #127 (H1): `--git-path hooks` follows `core.hooksPath`, which a global config may point anywhere.
+  it('cloneHooksFolder is the common git dir’s own hooks folder, resolved against the clone', () => {
+    const clone = resolve('/work/clones/a');
+    expect(cloneHooksFolder(clone, '.git\n')).toBe(join(clone, '.git', 'hooks'));
+    const common = join(clone, '.git');
+    expect(cloneHooksFolder(resolve('/work/clones/wt'), `${common}\r\n`)).toBe(join(common, 'hooks'));
+    expect(cloneHooksFolder(clone, '')).toBeUndefined();
+    expect(cloneHooksFolder(clone, '\n')).toBeUndefined();
+  });
+
+  it('insideFolder holds for a path under the folder only', () => {
+    const git = resolve('/work/a/.git');
+    expect(insideFolder(git, join(git, 'hooks'))).toBe(true);
+    expect(insideFolder(git, join(git, 'hooks', 'post-index-change'))).toBe(true);
+    expect(insideFolder(git, git)).toBe(false);
+    expect(insideFolder(git, resolve('/work/a/.gitx/hooks'))).toBe(false);
+    expect(insideFolder(git, join(git, '..', 'hooks'))).toBe(false);
+    expect(insideFolder(git, resolve('/home/me/.githooks'))).toBe(false);
+  });
+
+  // Grok review of PR #127 (H4).
+  it('markerCheckResult: none needs no marker, matching blobs and at least minStaged staged paths', () => {
+    const none = { expect: 'none' as const, markers: 0, stagedMatches: true, controlExit: undefined };
+    expect(markerCheckResult({ ...none, staged: 0 })).toEqual({ ok: true });
+    expect(markerCheckResult({ ...none, staged: 0, minStaged: 2 })).toEqual({ ok: false, stagedEnough: false });
+    expect(markerCheckResult({ ...none, staged: 2, minStaged: 2 })).toEqual({ ok: true, stagedEnough: true });
+    expect(markerCheckResult({ ...none, staged: 3, minStaged: 2, markers: 1 })).toEqual({ ok: false, stagedEnough: true });
+    expect(markerCheckResult({ ...none, staged: 3, minStaged: 2, stagedMatches: false })).toEqual({ ok: false, stagedEnough: true });
+    const some = { expect: 'some' as const, stagedMatches: undefined, staged: 1 };
+    expect(markerCheckResult({ ...some, markers: 2, controlExit: 0 })).toEqual({ ok: true });
+    expect(markerCheckResult({ ...some, markers: 0, controlExit: 0 })).toEqual({ ok: false });
+    expect(markerCheckResult({ ...some, markers: 2, controlExit: null })).toEqual({ ok: false });
+    expect(markerCheckResult({ ...some, markers: 2, controlExit: undefined, minStaged: 2 })).toEqual({ ok: false, stagedEnough: false });
+  });
 
   it('derives one 64-digit canary per channel from the seed, never the seed itself', () => {
     const values = (['head', 'ours', 'theirs', 'name'] as const).map((c) => m4DerivedCanary(SEED, c));
@@ -1171,6 +1246,23 @@ describe('M4 queue templates', () => {
         if (s.step === 'gitOpen' || s.step === 'gitAction') expect(ready, `${f} step ${i}`).toBe(true);
       });
     }
+  });
+  // Grok review of PR #127 (H4): a `none` check after paths were marked resolved must see them staged.
+  it('a markerCheck none after markResolved requires at least the resolved paths staged', () => {
+    let checked = 0;
+    for (const { f, q } of parsed()) {
+      let resolved = 0;
+      q.steps.forEach((s, i) => {
+        if (s.step === 'gitAction' && s.action === 'markResolved') resolved += 1;
+        if (s.step !== 'markerCheck') return;
+        if (s.expect === 'none' && resolved > 0) {
+          expect(s.minStaged ?? 0, `${f} step ${i}`).toBeGreaterThanOrEqual(resolved);
+          checked += 1;
+        }
+        resolved = 0;
+      });
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 });
 

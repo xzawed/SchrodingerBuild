@@ -188,6 +188,7 @@
     {
       "step": "markerCheck",
       "expect": "none",
+      "minStaged": 2,
       "window": "container"
     },
     {

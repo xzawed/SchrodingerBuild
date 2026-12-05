@@ -7,7 +7,7 @@
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFile, lstat, mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, open, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { HEADER_LENGTH, TAG_LENGTH, encryptPath, isEncrypted, parseHeader, zeroize } from '@sbuild/crypto';
@@ -51,6 +51,10 @@ import {
   fixtureFiles,
   gitActionResult,
   gitBlobId,
+  cloneHooksFolder,
+  harnessGitEnv,
+  insideFolder,
+  markerCheckResult,
   m4DerivedCanary,
   parseCachedRaw,
   plantCommands,
@@ -131,11 +135,11 @@ const MARKER_KINDS = ['fsmonitor', 'clean', 'post-index-change'] as const;
 const M4_CONTENT_CHANNELS = ['head', 'ours', 'theirs'] as const;
 
 /**
- * The environment of a user's git in a script: no editor or prompt waits for a person (a merge or `rebase --continue`
- * message is taken as it is).
+ * Every git this harness starts gets `harnessGitEnv`: a launching shell's `GIT_DIR` and the like would otherwise send
+ * `git -C <clone>` to another repository (Grok review of PR #127). Other commands keep the process environment.
  */
-function hostGitEnv(): NodeJS.ProcessEnv {
-  return { ...process.env, GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no', GIT_TERMINAL_PROMPT: '0' };
+function spawnEnv(argv: readonly string[]): { env?: NodeJS.ProcessEnv } {
+  return argv[0] === 'git' ? { env: harnessGitEnv(process.env) } : {};
 }
 
 type Result = { ok: boolean } & Record<string, unknown>;
@@ -179,7 +183,7 @@ function safeCloneFile(root: string, rel: string): string | undefined {
 /** NUL-separated `git ls-files`. stderr is discarded; a non-zero exit rejects. */
 function gitListedFiles(cwd: string): Promise<string[]> {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd });
+    const child = spawn('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd, env: harnessGitEnv(process.env) });
     const chunks: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => chunk.fill(0));
@@ -248,9 +252,9 @@ async function withTimeout<T>(p: Thenable<T>, ms: number): Promise<T> {
 const msSince = (t0: number) => Math.round(performance.now() - t0);
 
 /** Runs argv with `input` on standard input; output is discarded. Null on timeout or when it could not start. */
-function exitCodeOf(argv: readonly string[], input: Buffer | undefined, timeoutMs: number, env?: NodeJS.ProcessEnv): Promise<number | null> {
+function exitCodeOf(argv: readonly string[], input: Buffer | undefined, timeoutMs: number): Promise<number | null> {
   return new Promise((resolve) => {
-    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], ...(env === undefined ? {} : { env }) });
+    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], ...spawnEnv(argv) });
     const timer = setTimeout(() => {
       child.kill();
       resolve(null);
@@ -271,7 +275,7 @@ function exitCodeOf(argv: readonly string[], input: Buffer | undefined, timeoutM
 /** Standard output (up to 64 KiB) and exit code; standard error is discarded. */
 function captureOutput(argv: readonly string[], timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
   return new Promise((resolve) => {
-    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], ...spawnEnv(argv) });
     const chunks: Buffer[] = [];
     let size = 0;
     const timer = setTimeout(() => {
@@ -1269,7 +1273,7 @@ class Harness {
         const t0 = performance.now();
         let r: TargetResult;
         if (t.kind === 'path') r = await scanPath(t.path, needles, toScanPathOptions(t.options, names));
-        else if (t.kind === 'git') r = await scanGit(t.path, needles, timeoutMs);
+        else if (t.kind === 'git') r = await scanGit(t.path, needles, timeoutMs, names);
         else if (t.kind === 'profile') r = await scanPath(join(userDataDir, ...t.dir.split('/')), needles, toScanPathOptions(t.options, names));
         else if (container === undefined && t.argv.some((a) => a.includes('{container}'))) {
           r = { bytes: 0, error: 'NoContainer', hits: zeroHits() };
@@ -1796,7 +1800,7 @@ class Harness {
     const clone = this.cloneHere();
     if (clone === undefined) return { ok: false, command, error: 'NoClone' };
     const t0 = performance.now();
-    const exitCode = await exitCodeOf(['git', '-C', clone, ...args], undefined, HOST_GIT_TIMEOUT_MS, hostGitEnv());
+    const exitCode = await exitCodeOf(['git', '-C', clone, ...args], undefined, HOST_GIT_TIMEOUT_MS);
     return { ok: exitCode === expectExit, command, exitCode, expectExit, elapsedMs: msSince(t0) };
   }
 
@@ -1968,11 +1972,25 @@ class Harness {
     return { ok: true, channel: step.channel, written: true };
   }
 
-  /** git's hooks folder of the clone (the common one for a worktree). */
+  /**
+   * The clone's own hooks folder, `<common git dir>/hooks` (the main clone's for a worktree), whatever `core.hooksPath`
+   * says: a global value must not take the plant, or `unplantHost`'s removal, out of the clone (Grok review of PR
+   * #127). Undefined unless the folder, followed through links where it exists, is inside the common git dir.
+   */
   private async hooksFolder(clone: string): Promise<string | undefined> {
-    const r = await captureOutput(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'rev-parse', '--path-format=absolute', '--git-path', 'hooks'], CHECK_TIMEOUT_MS);
-    const path = r.stdout.trim();
-    return r.code === 0 && path !== '' ? path : undefined;
+    const r = await captureOutput(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'rev-parse', '--path-format=absolute', '--git-common-dir'], CHECK_TIMEOUT_MS);
+    const hooks = r.code === 0 ? cloneHooksFolder(clone, r.stdout) : undefined;
+    if (hooks === undefined) return undefined;
+    const common = await realpath(dirname(hooks)).catch(() => undefined);
+    const real = await realpath(hooks).catch((err: unknown) => (isMissing(err) ? join(common ?? '', 'hooks') : undefined));
+    return common !== undefined && real !== undefined && insideFolder(common, real) ? hooks : undefined;
+  }
+
+  /** A regular file (not a link) with the plant's signature: what `plantHost` wrote. */
+  private async isPlantedHook(hook: string): Promise<boolean> {
+    const info = await lstat(hook).catch(() => undefined);
+    if (info?.isFile() !== true) return false;
+    return (await readFile(hook, 'utf8').catch(() => '')).includes(PLANT_SIGNATURE);
   }
 
   private async localConfig(clone: string, key: string): Promise<string | undefined> {
@@ -1987,7 +2005,7 @@ class Harness {
     const parts = [
       (await this.localConfig(clone, 'core.fsmonitor')) === plant.fsmonitor,
       (await this.localConfig(clone, 'filter.mark.clean')) === plant.clean,
-      (await text(hook))?.includes(PLANT_SIGNATURE) === true,
+      await this.isPlantedHook(hook),
       (await text(join(clone, '.gitattributes'))) === PLANT_ATTRIBUTES,
     ];
     return parts.filter(Boolean).length;
@@ -2002,7 +2020,7 @@ class Harness {
     if (clone === undefined) return { ok: false, error: 'NoClone' };
     const plant = plantCommands(this.markerDir);
     const hooks = await this.hooksFolder(clone);
-    if (hooks === undefined) return { ok: false, error: 'GitFailed' };
+    if (hooks === undefined) return { ok: false, error: 'NoHooksFolder' };
     const hook = join(hooks, 'post-index-change');
     const attributes = join(clone, '.gitattributes');
     const exists = async (path: string) => lstat(path).then(
@@ -2034,7 +2052,7 @@ class Harness {
     if (clone === undefined) return { ok: false, error: 'NoClone' };
     const plant = plantCommands(this.markerDir);
     const hooks = await this.hooksFolder(clone);
-    if (hooks === undefined) return { ok: false, error: 'GitFailed' };
+    if (hooks === undefined) return { ok: false, error: 'NoHooksFolder' };
     const hook = join(hooks, 'post-index-change');
     const attributes = join(clone, '.gitattributes');
     const unset = async (key: string, value: string) => {
@@ -2043,7 +2061,7 @@ class Harness {
     };
     await unset('core.fsmonitor', plant.fsmonitor);
     await unset('filter.mark.clean', plant.clean);
-    if ((await readFile(hook, 'utf8').catch(() => ''))?.includes(PLANT_SIGNATURE)) await rm(hook, { force: true });
+    if (await this.isPlantedHook(hook)) await rm(hook, { force: true });
     if ((await readFile(attributes, 'utf8').catch(() => undefined)) === PLANT_ATTRIBUTES) await rm(attributes, { force: true });
     const parts = await this.plantedParts(clone, hook);
     return { ok: parts === 0, planted: parts > 0, parts };
@@ -2083,7 +2101,7 @@ class Harness {
     let controlExit: number | null | undefined;
     if (step.control === true) {
       if (staged.length === 0) return { ok: false, expect: step.expect, error: 'NoStagedPaths' };
-      controlExit = await exitCodeOf(['git', '-C', clone, 'add', '--', ...staged.map((s) => s.path)], undefined, HOST_GIT_TIMEOUT_MS, hostGitEnv());
+      controlExit = await exitCodeOf(['git', '-C', clone, 'add', '--', ...staged.map((s) => s.path)], undefined, HOST_GIT_TIMEOUT_MS);
     }
     let stagedMatches: boolean | undefined;
     if (step.expect === 'none') {
@@ -2096,8 +2114,8 @@ class Harness {
       }
     }
     const { markers, byKind } = await this.takeMarkers();
-    const pass = step.expect === 'none' ? markers === 0 && stagedMatches === true : markers > 0 && controlExit !== null;
-    return { ok: pass, expect: step.expect, markers, byKind, staged: staged.length, stagedMatches, controlExit };
+    const verdict = markerCheckResult({ expect: step.expect, markers, staged: staged.length, stagedMatches, controlExit, minStaged: step.minStaged });
+    return { ok: verdict.ok, expect: step.expect, markers, byKind, staged: staged.length, stagedEnough: verdict.stagedEnough, stagedMatches, controlExit };
   }
 
   private async waitFor(c: Condition, timeoutMs: number, pollMs: number): Promise<Result> {
