@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { zeroize } from '@sbuild/crypto';
-import { encodeAddKeysArgs, encodeStartArgs } from '@sbuild/ext-protocol';
+import { MAX_DESTROYED_VERSIONS, encodeAddKeysArgs, encodeStartArgs } from '@sbuild/ext-protocol';
 import { takeAddKeysArgs, takeStartArgs } from '../src/session.js';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
@@ -110,11 +110,28 @@ for (const [editor, marshal] of Object.entries(editors)) {
   });
 }
 
-test('addKeys rejects destroyed versions that are not unavailable', () => {
-  const key = new Uint8Array(randomBytes(32));
-  const send = (meta: object) => editors.cursor([meta, key]);
-  expect(() => takeAddKeysArgs(send({ versions: [1], unavailable: [2], destroyed: [3] }))).toThrow('destroyed');
-  expect(() => takeAddKeysArgs(send({ versions: [1], destroyed: [3] }))).toThrow('destroyed');
-  expect(() => takeAddKeysArgs(send({ versions: [1], unavailable: [2], destroyed: 'x' }))).toThrow('destroyed');
-  expect(() => takeAddKeysArgs(send({ versions: [1], unavailable: [2], destroyed: [-1] }))).toThrow('destroyed');
+test('addKeys rejects destroyed versions that are not unavailable, and zeroes the keys', () => {
+  const tooMany = Array.from({ length: MAX_DESTROYED_VERSIONS + 1 }, (_, i) => i);
+  const metas: object[] = [
+    { versions: [1], unavailable: [2], destroyed: [3] },
+    { versions: [1], destroyed: [3] },
+    { versions: [1], unavailable: [2], destroyed: 'x' },
+    { versions: [1], unavailable: [2], destroyed: [-1] },
+    { versions: [1], unavailable: tooMany, destroyed: tooMany },
+  ];
+  for (const meta of metas) {
+    const delivered = editors.cursor([meta, new Uint8Array(randomBytes(32))]);
+    expect(() => takeAddKeysArgs(delivered)).toThrow('destroyed');
+    expect(isZero(delivered[1] as ArrayBuffer)).toBe(true);
+  }
+});
+
+test('addKeys returns its own copy of destroyed', () => {
+  const meta = { versions: [], unavailable: [2, 3], destroyed: [3] };
+  const taken = takeAddKeysArgs([meta]);
+  meta.destroyed.push(2);
+  expect(taken.destroyed).toEqual([3]);
+  expect(taken.destroyed).not.toBe(meta.destroyed);
+  const max = Array.from({ length: MAX_DESTROYED_VERSIONS }, (_, i) => i);
+  expect(takeAddKeysArgs([{ versions: [], unavailable: max, destroyed: max }]).destroyed).toHaveLength(MAX_DESTROYED_VERSIONS);
 });
