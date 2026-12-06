@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 790" width="1280" height="790" role="img" aria-labelledby="title desc">
 <title id="title">구성</title>
-<desc id="desc">구성: 키 서버와 PostgreSQL은 감싼 키를 가진다. 개발자 PC에서는 sbuild-ui와 sbuild CLI가 Git 원격 저장소와 오가는, 암호화된 파일과 평문 Git 메타데이터를 가진 호스트 클론 곁에서 돈다. Docker는 개발 컨테이너와 빌드·실행 컨테이너를 돌리고, 평문은 그 안의 tmpfs에만 있으며 키는 메모리로만 들어간다.</desc>
+<desc id="desc">구성: 키 서버와 PostgreSQL은 래핑한 키를 보관한다. 개발자 PC에서는 sbuild-ui와 sbuild CLI가 호스트 클론 옆에서 실행되고, 호스트 클론은 암호화된 파일과 평문 Git 메타데이터를 담아 Git 원격 저장소와 주고받는다. Docker는 개발 컨테이너와 빌드·실행 컨테이너를 실행하며, 평문은 그 안의 tmpfs에만 있고 키는 메모리로만 전달된다.</desc>
 <defs>
   <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1020"/><stop offset="1" stop-color="#161d33"/></linearGradient>
   <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" fill="#ffffff" fill-opacity="0.05"/></pattern>
@@ -25,7 +25,7 @@
 <path d="M 590 51 A 105 9 0 0 1 800 51 V 125 A 105 9 0 0 1 590 125 Z" fill="#0f1729" stroke="#6cb6ff" stroke-width="1.6"/>
 <ellipse cx="695" cy="51" rx="105" ry="9" fill="#0f1729" stroke="#6cb6ff" stroke-width="1.6"/>
 <text x="695" y="92" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="16" font-weight="700" fill="#e6edf3">PostgreSQL</text>
-<text x="695" y="112" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">계정, 감사 로그, 감싼 키</text>
+<text x="695" y="112" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">계정, 감사 로그, 래핑한 키</text>
 <!-- git remote -->
 <path d="M 900 49 A 170 9 0 0 1 1240 49 V 127 A 170 9 0 0 1 900 127 Z" fill="#17140c" stroke="#f2b34a" stroke-width="1.6"/>
 <ellipse cx="1070" cy="49" rx="170" ry="9" fill="#17140c" stroke="#f2b34a" stroke-width="1.6"/>
@@ -69,7 +69,7 @@
 <text x="670" y="600" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="16" font-weight="700" fill="#e6edf3">tmpfs 볼륨</text>
 <text x="670" y="620" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">평문 소스나 앱</text>
 <path d="M 670 534 V 566" fill="none" stroke="#4ade80" stroke-width="2.2" marker-end="url(#arrowG)" marker-start="url(#arrowG)"/>
-<text x="670" y="672" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">빌드·앱 컨테이너가 명령을 돌림. 키는 없음</text>
+<text x="670" y="672" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">빌드·앱 컨테이너가 명령을 실행. 키는 없음</text>
 <path d="M 252 534 V 566" fill="none" stroke="#4ade80" stroke-width="2.2" marker-end="url(#arrowG)" marker-start="url(#arrowG)"/>
 
 <!-- edges -->
@@ -77,7 +77,7 @@
 <text x="234" y="166" text-anchor="start" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#b69cff">비밀번호 + OTP</text>
 <text x="234" y="182" text-anchor="start" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#b69cff">편집 세션, 키</text>
 <path d="M 635 150 V 240" fill="none" stroke="#b69cff" stroke-width="2.2" marker-end="url(#arrowV)" marker-start="url(#arrowV)"/>
-<text x="647" y="166" text-anchor="start" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#b69cff">1회용 토큰</text>
+<text x="647" y="166" text-anchor="start" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#b69cff">일회용 토큰</text>
 <text x="647" y="182" text-anchor="start" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#b69cff">키</text>
 <path d="M 1070 138 V 232" fill="none" stroke="#f2b34a" stroke-width="2.2" marker-end="url(#arrowA)" marker-start="url(#arrowA)"/>
 <text x="1082" y="166" text-anchor="start" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#f2b34a">git push</text>
