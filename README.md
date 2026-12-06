@@ -255,6 +255,7 @@ flowchart LR
 | Node.js | 22.12 or later | Everything |
 | pnpm | 10.32.1 (`corepack enable` picks the pinned version) | Building from source |
 | Docker | Docker Desktop on Windows and macOS | Dev containers, builds, server tests |
+| Editor | Cursor (measured on 3.27–3.31) or VS Code 1.144 or later; the extensions install on VS Code 1.128 or later and refuse to start editing below 1.144 | Editing |
 | Container extension | Cursor: `anysphere.remote-containers`; VS Code: `ms-vscode-remote.remote-containers` | Editing |
 | Go | 1.24 or later | Only to build the CLI's guard binary |
 

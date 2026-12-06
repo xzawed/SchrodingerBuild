@@ -13,13 +13,15 @@ import {
   END_TOKEN_TIMEOUT_MS,
   WS_STOP_TIMEOUT_MS,
   dropsSessionRecord,
+  endStateWrites,
   reopenDecision,
   writesDrafts,
 } from './end-rules.js';
 import type { UiContext } from './extension.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
 import { BUTTONS } from './prompt-ids.js';
-import { activeKey, cloneTrustKey, installAttemptsKey, noticeKey, type ActiveRecord } from './state-keys.js';
+import { updateTogether } from './state-batch.js';
+import type { ActiveRecord, CloneTrust } from './state-keys.js';
 
 const MAX_CLOSE_ROUNDS = 200;
 
@@ -209,13 +211,7 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   // M3-B design 5.12: only a container confirmed gone can no longer write into the clone.
   if (removed) removed = (await containerGone(name).catch(() => undefined)) === true;
 
-  // 7. State. The record, with the clone baseline, stays until a window is about to open: if the editor dies during
-  // the scan or the prompt below, the next start still compares against it (M3-B design 5.12).
-  await ctx.ext.globalState.update(noticeKey(record.clonePath), reason);
-  await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
-  const forget = () => ctx.ext.globalState.update(activeKey(name), undefined);
-
-  // 8. Back to the ciphertext view; the local window shows the notice (9). M3-B design 5.12: only a clone with
+  // 7-8. Back to the ciphertext view; the local window shows the notice (9). M3-B design 5.12: only a clone with
   // no new foreign entries reopens, and only after the container is confirmed gone.
   ctx.log(`session ended: ${reason} cleanup=${Math.round(performance.now() - startedAt)} ms`);
   let scan: CloneScan | undefined;
@@ -228,21 +224,30 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   }
   const decision = reopenDecision({ removed, scan, baseline: record.cloneBaseline ?? 'unknown' });
   // The clone's lasting record: trusted again only after a clean check or an explicit open (M3-B design 5.12).
-  const trust = async (outcome: 'open' | 'accepted' | 'flagged' | 'stay') => {
+  const trust = async (outcome: 'open' | 'accepted' | 'flagged' | 'stay'): Promise<CloneTrust> => {
     // Never trusted while any container of this clone exists: another window may have started one meanwhile.
     const clear = outcome !== 'open' && outcome !== 'accepted' ? true : (await cloneContainerCount(record.cloneId).catch(() => undefined)) === 0;
-    const effective = clear ? outcome : 'flagged';
-    await ctx.ext.globalState.update(cloneTrustKey(record.cloneId), endTrust(record.cloneBaseline ?? 'unknown', effective, scan, record.clonePath));
+    return endTrust(record.cloneBaseline ?? 'unknown', clear ? outcome : 'flagged', scan, record.clonePath);
+  };
+  // The only global state write of the end flow, once the slow work and the prompt are done (endStateWrites). The
+  // record, with the clone baseline, stays until then: if the editor dies during the scan or the prompt, the next
+  // start still compares against it (M3-B design 5.12).
+  const writeState = async (clone: CloneTrust) => {
+    if (dropsSessionRecord(decision)) ctx.onRecordDropped?.();
+    await updateTogether(
+      ctx.ext.globalState,
+      endStateWrites({ reason, clonePath: record.clonePath, containerName: name, cloneId: record.cloneId, trust: clone, decision }),
+    );
   };
   ctx.log(`clone reopen: ${decision.action}${decision.action === 'ask' ? ` (${decision.count ?? 'unknown'} new)` : ''}`);
   if (decision.action === 'open') {
-    await trust('open');
-    await forget();
+    await writeState(await trust('open'));
     await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(record.clonePath), { forceNewWindow: false });
     return;
   }
   if (decision.action === 'stay') {
-    await trust('stay');
+    // The record stays: the window that opens the clone later removes what is left and checks.
+    await writeState(await trust('stay'));
     await ctx.prompts.message(
       'cloneNotReopened',
       'warn',
@@ -263,16 +268,13 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
       open,
     );
     if (choice === open) {
-      await trust('accepted');
-      await forget();
+      await writeState(await trust('accepted'));
       await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(record.clonePath), { forceNewWindow: false });
       return;
     }
-    await trust('flagged');
+    await writeState(await trust('flagged'));
     if (choice === copyPath) await Promise.resolve(vscode.env.clipboard.writeText(record.clonePath)).catch(() => ctx.log('copying the clone path failed'));
   }
-  // After an unconfirmed removal the record stays: the window that opens the clone then removes what is left and checks.
-  if (dropsSessionRecord(decision)) await forget();
   // Never stay in a remote window whose container is gone, and never fall through to opening the clone.
   try {
     await vscode.commands.executeCommand('vscode.newWindow', { reuseWindow: true, remoteAuthority: null });

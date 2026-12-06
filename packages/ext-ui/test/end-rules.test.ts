@@ -5,6 +5,7 @@ import {
   END_CLONE_SCAN_TIMEOUT_MS,
   reopenDecision,
   dropsSessionRecord,
+  endStateWrites,
   END_CLOSE_TIMEOUT_MS,
   END_DRAFTS_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
@@ -18,6 +19,7 @@ import {
 } from '../src/end-rules.js';
 import { END_REASONS } from '../src/notices.js';
 import { BUTTONS, MESSAGE_IDS } from '../src/prompt-ids.js';
+import { activeKey, cloneTrustKey, installAttemptsKey, noticeKey, type CloneTrust } from '../src/state-keys.js';
 
 describe('cleanup time limits', () => {
   it('fit in 30 s with the container removal and the token running side by side', () => {
@@ -108,6 +110,21 @@ describe('reopenDecision', () => {
     expect(dropsSessionRecord({ action: 'open' })).toBe(true);
     expect(dropsSessionRecord({ action: 'ask', count: 1 })).toBe(true);
     expect(dropsSessionRecord({ action: 'ask', count: undefined })).toBe(true);
+  });
+
+  // M4 e2e (VS Code 1.149.0, queue 07): written one after another, the echo of an earlier write brought the dropped
+  // record back, and a write in that time stored it again (race probe). The end flow writes everything at once.
+  it('the end flow changes its keys in one change, the record only when it is dropped', () => {
+    const trust: CloneTrust = { baseline: ['h1'], trusted: true, clonePath: 'C:\\w\\a' };
+    const p = { reason: 'stopped', clonePath: 'C:\\w\\a', containerName: 'sbuild-x', cloneId: 'c1', trust } as const;
+    const common = [
+      [noticeKey('C:\\w\\a'), 'stopped'],
+      [installAttemptsKey('sbuild-x'), undefined],
+      [cloneTrustKey('c1'), trust],
+    ];
+    expect(endStateWrites({ ...p, decision: { action: 'open' } })).toEqual([...common, [activeKey('sbuild-x'), undefined]]);
+    expect(endStateWrites({ ...p, decision: { action: 'ask', count: 2 } })).toEqual([...common, [activeKey('sbuild-x'), undefined]]);
+    expect(endStateWrites({ ...p, decision: { action: 'stay' } })).toEqual(common);
   });
 
   it('the clone scan is outside the cleanup budget', () => {

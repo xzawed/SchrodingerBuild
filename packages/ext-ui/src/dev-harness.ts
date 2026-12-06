@@ -18,6 +18,7 @@ import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostData
 import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { untitledDrafts } from './end-session.js';
 import { formatLogLine } from './dev-log.js';
+import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
 import {
   bytesNeedles,
   hitTotal,
@@ -152,6 +153,8 @@ interface Pending {
   index: number;
   step: string;
   startedAt: number;
+  /** The session a stop in a container window ends; the window that resumes the step judges it (stopToJudge). */
+  container?: string;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -576,6 +579,11 @@ class Harness {
     return this.ctx.ext.globalState;
   }
 
+  /** The whole global state, compared in memory only (session records and harness keys; never logged). */
+  private stateSnapshot(): string {
+    return JSON.stringify([...this.state.keys()].sort().map((key) => [key, this.state.get(key)]));
+  }
+
   private async setProgress(next: number): Promise<void> {
     await this.state.update(PROGRESS_KEY, { runId: this.queue.runId, next });
   }
@@ -595,6 +603,13 @@ class Harness {
   async run(): Promise<void> {
     const { runId, steps } = this.queue;
     await this.log.write({ type: 'activate', runId, window: this.window, trusted: vscode.workspace.isTrusted });
+    // The product writes the global state as a window opens (the end notice, the detach time), and the editor can echo
+    // an older state back for a few hundred ms after (state-batch.ts). A harness write then stores that older state:
+    // after a resumed stopEditing on VS Code 1.144.0 the cleared `pending` came back and was stored with `done`
+    // (follow-up e2e, 2026-12-06). Read and write only once the state stopped changing.
+    const settleStart = performance.now();
+    const quiet = await holdsFor(unchanged(() => this.stateSnapshot()), STATE_SETTLE);
+    await this.log.write({ type: 'stateSettle', window: this.window, quiet, waitedMs: Math.round(performance.now() - settleStart) });
     const done = this.state.get<{ runId?: unknown }>(DONE_KEY);
     if (done?.runId === runId) {
       await this.log.write({ type: 'alreadyDone', runId });
@@ -605,15 +620,25 @@ class Harness {
     const resumedFrom = pending?.runId === runId ? pending.index : undefined;
     if (pending?.runId === runId) {
       await this.state.update(PENDING_KEY, undefined);
+      // A stop is judged again here, from the stored state: the old window's extension host can go away while it waits
+      // for the record to stay gone (dev-settle.ts).
+      const container = stopToJudge(pending);
+      const stopped =
+        container === undefined || (await holdsFor(() => parseActiveRecord(this.state.get(activeKey(container))) === undefined, STATE_SETTLE));
       await this.log.write({
         type: 'step',
         index: pending.index,
         step: pending.step,
-        ok: true,
+        ok: stopped,
+        ...(stopped ? {} : { error: 'NotStopped' }),
         phase: 'resumed',
         window: this.window,
         elapsedMs: Date.now() - pending.startedAt,
       });
+      if (!stopped && steps[pending.index]?.continueOnFail !== true) {
+        await this.finish(false, pending.index);
+        return;
+      }
     }
 
     const progress = this.state.get<{ runId?: unknown; next?: unknown }>(PROGRESS_KEY);
@@ -631,7 +656,8 @@ class Harness {
       if (switching) {
         // Recorded before the window goes away, so the next activation does not run this step again.
         await this.setProgress(i + 1);
-        const p: Pending = { runId, index: i, step: step.step, startedAt };
+        const container = step.step === 'stopEditing' || step.step === 'endNow' ? this.containerName() : undefined;
+        const p: Pending = { runId, index: i, step: step.step, startedAt, ...(container !== undefined ? { container } : {}) };
         await this.state.update(PENDING_KEY, p);
       }
 
@@ -694,6 +720,18 @@ class Harness {
   private containerName(): string | undefined {
     const folder = this.folder();
     return this.window === 'container' && folder !== undefined ? containerNameFromAuthority(folder.uri.authority) : undefined;
+  }
+
+  /**
+   * After the end flow: whether this window's session record stays gone (dev-settle.ts). A single read once judged a
+   * normally ended session not stopped (M4 e2e, VS Code 1.149.0), and the progress the harness writes next would
+   * have stored the record again.
+   */
+  private async recordStaysGone(name: string | undefined): Promise<boolean> {
+    // The name is taken before the end flow runs: once it opens the clone or an empty window, this window's folder can be
+    // gone while this extension host still runs, and no name would read as no record (Cursor Bugbot).
+    if (name === undefined) return false;
+    return holdsFor(() => parseActiveRecord(this.state.get(activeKey(name))) === undefined, STATE_SETTLE);
   }
 
   private activeRecordHere() {
@@ -859,16 +897,18 @@ class Harness {
     const root = localRoot();
     const config = root === undefined ? undefined : await readSbuildConfig(root).catch(() => undefined);
     const name = config?.cloneId === undefined ? undefined : containerName(config.cloneId);
-    const recorded = name !== undefined && parseActiveRecord(this.state.get(activeKey(name))) !== undefined;
-    if (this.errorShown() || !recorded) return { ok: false, error: this.errorShown() ? 'ErrorShown' : 'NotStarted' };
-    return { ok: true };
+    if (this.errorShown()) return { ok: false, error: 'ErrorShown' };
+    // Read until it stays: an echo of the start flow's earlier write can hide the record for a moment (dev-settle.ts).
+    const recorded = () => name !== undefined && parseActiveRecord(this.state.get(activeKey(name))) !== undefined;
+    return (await holdsFor(recorded, STATE_SETTLE)) ? { ok: true } : { ok: false, error: 'NotStarted' };
   }
 
   private async stopEditing(): Promise<Result> {
+    const name = this.containerName();
     await vscode.commands.executeCommand('sbuild.stopEditing');
     if (this.window === 'container') {
-      // endSession drops the active record right before switching the window back.
-      return this.activeRecordHere() === undefined ? { ok: true } : { ok: false, error: 'NotStopped' };
+      // endSession drops the active record right before switching the window back. Read until it stays gone.
+      return (await this.recordStaysGone(name)) ? { ok: true } : { ok: false, error: 'NotStopped' };
     }
     return { ok: !this.errorShown() };
   }
@@ -1078,8 +1118,9 @@ class Harness {
   private async endNow(reason: DevEndReason): Promise<Result> {
     if (this.window !== 'container') return { ok: false, error: 'NotInContainerWindow' };
     if (this.ctx.devEndSession === undefined) return { ok: false, error: 'NoEndSession' };
+    const name = this.containerName();
     await this.ctx.devEndSession(reason);
-    return this.activeRecordHere() === undefined ? { ok: true, reason } : { ok: false, reason, error: 'NotStopped' };
+    return (await this.recordStaysGone(name)) ? { ok: true, reason } : { ok: false, reason, error: 'NotStopped' };
   }
 
   /** This clone's project and clone IDs: the active record in a container window, the git settings in a local one. */
