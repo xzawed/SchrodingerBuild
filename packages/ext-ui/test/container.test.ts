@@ -47,6 +47,7 @@ import {
   dotGitKind,
   parseImageFacts,
   parseLabels,
+  reloadCanceled,
   resolveImportSource,
   runArgs,
   serverDir,
@@ -471,6 +472,21 @@ test('containerCheckVerdict ends only on a definite "not running"', () => {
   expect(containerCheckVerdict(true)).toBe('alive');
   expect(containerCheckVerdict(false)).toBe('gone');
   expect(containerCheckVerdict(undefined)).toBe('unknown');
+});
+
+test('reloadCanceled is the cancellation the reload itself causes, nothing else', () => {
+  // Cursor 3.31.15 (follow-up e2e, 2026-12-06): the pending reload command rejected with `Canceled` while the reload
+  // tore this extension host down, and the setup took it for a failure and removed the container.
+  const canceled = new Error('Canceled');
+  canceled.name = 'Canceled';
+  expect(reloadCanceled(canceled)).toBe(true);
+  // A reload that failed for another reason still ends the session.
+  expect(reloadCanceled(new Error('Canceled'))).toBe(false);
+  expect(reloadCanceled(Object.assign(new Error('timeout'), { name: 'TimeoutError' }))).toBe(false);
+  expect(reloadCanceled('Canceled')).toBe(false);
+  expect(reloadCanceled({ message: 'Canceled' })).toBe(false);
+  expect(reloadCanceled(undefined)).toBe(false);
+  expect(reloadCanceled(null)).toBe(false);
 });
 
 test('machineSettings has the three autosave values from design 7', () => {

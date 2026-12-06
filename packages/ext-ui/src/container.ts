@@ -34,6 +34,16 @@ export function containersExtensionId(k: EditorKind): string {
   return k === 'cursor' ? 'anysphere.remote-containers' : 'ms-vscode-remote.remote-containers';
 }
 
+/**
+ * Whether the reload command's rejection is the reload itself: as the window reloads, the editor rejects the pending
+ * command with a cancellation error named `Canceled` while this extension host can still run for a moment (Cursor
+ * 3.31.15, follow-up e2e 2026-12-06). The next window checks everything again. Any other rejection is a failed reload.
+ */
+export function reloadCanceled(err: unknown): boolean {
+  // The error crosses from the workbench into the extension host, so only its name is checked, not its class.
+  return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'Canceled';
+}
+
 /** What one periodic container check means: only a definite "not running" ends the session. */
 export function containerCheckVerdict(running: boolean | undefined): 'alive' | 'gone' | 'unknown' {
   if (running === undefined) return 'unknown';

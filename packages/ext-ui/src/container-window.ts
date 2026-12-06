@@ -24,6 +24,7 @@ import {
   ignoredMaxBytesSetting,
   localPortHostVerdict,
   listExtensionsScript,
+  reloadCanceled,
 } from './container.js';
 import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
 import { bundleNotice, bundleToInstall, installOutcome, languageBundle, type BundleItem } from './extension-bundles.js';
@@ -541,7 +542,16 @@ export class ContainerWindow {
       ctx.log(`installing the workspace extension failed: ${why}`);
     }
     if (this.ending !== undefined) return false;
-    await vscode.commands.executeCommand('workbench.action.reloadWindow');
+    // Taken for a failed setup, the cancellation of this very command ended the session and removed the container the
+    // reloading window was attaching to; that window then waited on it for good (Cursor 3.31.15, follow-up e2e).
+    await vscode.commands.executeCommand('workbench.action.reloadWindow').then(undefined, (err: unknown) => {
+      if (!reloadCanceled(err)) throw err;
+      try {
+        ctx.log('window reload: this extension host is closing');
+      } catch {
+        // The output channel can already be closed ("Channel has been closed" from other extensions in that log).
+      }
+    });
     return false;
   }
 
