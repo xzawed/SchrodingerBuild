@@ -60,8 +60,8 @@ export function activate(context: vscode.ExtensionContext): void {
   if (containerWindow !== undefined) {
     const name = containerWindow.name;
     // A window attaching again (reload, reconnect) undoes its earlier close; it pings from now on. No write when no
-    // close is stored (a new session): the install count written next would otherwise follow a write whose late echo
-    // could undo it (state-batch.ts, follow-up e2e "후속").
+    // close is stored (a new session: startStateWrites cleared it), so an install count written next follows no write
+    // of this window whose late echo could undo it (state-batch.ts, follow-up e2e "후속").
     void updateTogether(ctx.ext.globalState, clearWrites(detachedKey(name), ctx.ext.globalState.get(detachedKey(name))));
     recordDetach = () => ctx.ext.globalState.update(detachedKey(name), Date.now());
     // The session ended and its container is gone: a close time would tell the leftover check nothing, so none is

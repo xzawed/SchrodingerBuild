@@ -1,4 +1,4 @@
-import { activeKey, installAttemptsKey, type ActiveRecord } from './state-keys.js';
+import { activeKey, detachedKey, installAttemptsKey, type ActiveRecord } from './state-keys.js';
 
 /**
  * Global state writes around the workspace extension install count. Each flow writes its keys as one change
@@ -16,12 +16,16 @@ export function storedInstallAttempts(value: unknown): number {
 }
 
 /**
- * The start flow's one write before it switches the window: the session record and, cleared, the install attempts of
- * the clone's container (the name is the clone's, so an earlier session's count would carry over).
+ * The start flow's one write before it switches the window: the session record and, cleared, the install attempts and
+ * the close time of the clone's container name (the name is the clone's, so an earlier session's would carry over).
+ * The start removed the clone's containers before, and a close before the new container started tells the leftover
+ * check nothing (`leftoverVerdict`). With both cleared, the new container window has nothing to clear at activation, so
+ * an install count it writes next follows no write of its own whose late echo could undo it.
  */
 export function startStateWrites(name: string, record: ActiveRecord): Writes {
   return [
     [activeKey(name), record],
     [installAttemptsKey(name), undefined],
+    [detachedKey(name), undefined],
   ];
 }
