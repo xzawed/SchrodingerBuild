@@ -7,7 +7,7 @@
   "private": true,
   "license": "Apache-2.0",
   "engines": {
-    "vscode": "^1.90.0"
+    "vscode": "^1.128.0"
   },
   "extensionKind": [
     "ui"
@@ -102,7 +102,7 @@
     "@sbuild/edit-client": "workspace:*",
     "@sbuild/ext-protocol": "workspace:*",
     "@types/node": "^22.20.5",
-    "@types/vscode": "1.90.0",
+    "@types/vscode": "1.125.0",
     "@vscode/test-electron": "2.5.2",
     "@vscode/vsce": "^4.1.0",
     "esbuild": "^0.28.2",
