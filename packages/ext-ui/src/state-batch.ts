@@ -17,3 +17,11 @@ export interface StateWriter {
 export async function updateTogether(state: StateWriter, entries: ReadonlyArray<readonly [key: string, value: unknown]>): Promise<void> {
   await Promise.all(entries.map(([key, value]) => state.update(key, value)));
 }
+
+/**
+ * Clears `key`, or no write when nothing is stored there (`stored` is its value now). A write that changes nothing still
+ * sends the whole object and has an echo, which a later write can race.
+ */
+export function clearWrites(key: string, stored: unknown): Array<readonly [string, unknown]> {
+  return stored === undefined ? [] : [[key, undefined]];
+}

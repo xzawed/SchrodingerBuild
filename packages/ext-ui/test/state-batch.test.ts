@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { updateTogether, type StateWriter } from '../src/state-batch.js';
+import { clearWrites, updateTogether, type StateWriter } from '../src/state-batch.js';
 
 /** A memento whose updates resolve only when released, recording what was asked when. */
 function fakeState() {
@@ -55,4 +55,11 @@ test('no entries is no write', async () => {
   const { state, calls } = fakeState();
   await updateTogether(state, []);
   expect(calls).toEqual([]);
+});
+
+test('clearing a key that holds nothing is no write', () => {
+  expect(clearWrites('a', undefined)).toEqual([]);
+  expect(clearWrites('a', 0)).toEqual([['a', undefined]]);
+  expect(clearWrites('a', null)).toEqual([['a', undefined]]);
+  expect(clearWrites('a', 1_700_000_000_000)).toEqual([['a', undefined]]);
 });
