@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import { chmod, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { describe, expect, test, vi } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { DockerUnavailableError, type DockerPort } from '../src/docker.js';
 import { ensureEnvImage, ensureHelperImage, envImageTag, guardBinary, guardMountFor, helperImageTag } from '../src/images.js';
-import { useTempDirs } from './helper-fixtures.js';
+import { until, useTempDirs } from './helper-fixtures.js';
 
 const tempDir = useTempDirs();
 const PROJECT = '0f6a1c2e-1111-4222-8333-444455556666';
@@ -94,7 +94,7 @@ describe('images', () => {
     screen.on('data', (d: Buffer) => (shown += d.toString()));
 
     const id = ensureEnvImage(docker, PROJECT, 'FROM alpine\n', false, screen);
-    await vi.waitFor(() => expect(shown).toContain('#1 [1/2] FROM'));
+    await until(() => expect(shown).toContain('#1 [1/2] FROM'));
     finish();
 
     expect(await id).toBe('sha256:abc');

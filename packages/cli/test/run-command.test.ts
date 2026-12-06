@@ -9,7 +9,7 @@ import { InputReader } from '../src/helper/frame.js';
 import { runCommand } from '../src/run-command.js';
 import { sealTo } from '../src/helper/seal.js';
 import { RUN_DOCKERFILE, SERVER, countingPrompter, harness, interruptAtSweep, makeClone } from './command-fixtures.js';
-import { IMAGE_ID, OTHER_PROJECT, OUTPUT_NAME, PROJECT, listFiles, newKeys, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
+import { IMAGE_ID, OTHER_PROJECT, OUTPUT_NAME, PROJECT, listFiles, newKeys, until, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
 
 // Counts every BundleOpener, so a test can tell that the CLI never opened the bundle body itself.
 const opened = vi.hoisted(() => ({ count: 0 }));
@@ -71,7 +71,7 @@ describe('sbuild run', () => {
     let appFiles: string[] = [];
     h.docker.onApp = async (ctx) => {
       // The helper is released only once the app holds the volume.
-      await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+      await until(() => expect(helperText(h)).toContain('release\n'));
       appFiles = await listFiles(ctx.mounts['/app']!);
       return 7;
     };
@@ -114,7 +114,7 @@ describe('sbuild run', () => {
       return 1;
     };
     h.docker.onApp = async () => {
-      await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+      await until(() => expect(helperText(h)).toContain('release\n'));
       return 0;
     };
     const bundlePath = await bundleFor(keys);
@@ -139,7 +139,7 @@ describe('sbuild run', () => {
         return client(server);
       };
       h.docker.onApp = async () => {
-        await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+        await until(() => expect(helperText(h)).toContain('release\n'));
         return 0;
       };
       const code = await runCommand(runParams(bundlePath, cwd, extra), h.deps);
@@ -159,7 +159,7 @@ describe('sbuild run', () => {
     const h = await harness(keys, tempDir);
     h.docker.runningAfterInspects = 3;
     h.docker.onApp = async () => {
-      await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+      await until(() => expect(helperText(h)).toContain('release\n'));
       return 0;
     };
 
@@ -175,7 +175,7 @@ describe('sbuild run', () => {
     const h = await harness(keys, tempDir);
     h.docker.neverRunning = true;
     const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
-    await vi.waitFor(() => expect(h.docker.calls).toContain('spawn app'));
+    await until(() => expect(h.docker.calls).toContain('spawn app'));
 
     // The wait for the app is measured on the job's clock.
     h.clock.t += 61_000;
@@ -205,8 +205,8 @@ describe('sbuild run', () => {
     const { root, keys } = await makeClone(tempDir);
     const h = await harness(keys, tempDir);
     const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
-    await vi.waitFor(() => expect(h.docker.calls).toContain('spawn app'));
-    await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+    await until(() => expect(h.docker.calls).toContain('spawn app'));
+    await until(() => expect(helperText(h)).toContain('release\n'));
 
     h.interrupt();
 
@@ -221,7 +221,7 @@ describe('sbuild run', () => {
     const { root, keys } = await makeClone(tempDir);
     const h = await harness(keys, tempDir);
     const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
-    await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+    await until(() => expect(helperText(h)).toContain('release\n'));
 
     h.deps.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
     h.deps.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
@@ -241,7 +241,7 @@ describe('sbuild run', () => {
     h.docker.stopHangs = true;
     h.docker.onApp = () => new Promise<number>(() => {});
     const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
-    await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+    await until(() => expect(helperText(h)).toContain('release\n'));
 
     h.deps.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
     h.interrupt();
@@ -255,7 +255,7 @@ describe('sbuild run', () => {
     const { root, keys } = await makeClone(tempDir);
     const h = await harness(keys, tempDir);
     const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
-    await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+    await until(() => expect(helperText(h)).toContain('release\n'));
 
     h.deps.stderr.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
 
@@ -290,7 +290,7 @@ describe('sbuild run', () => {
     // One stream for both, as with 2>&1: the notice about the closed pipe lands in that same pipe.
     h.deps.stderr = h.deps.stdout;
     const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
-    await vi.waitFor(() => expect(helperText(h)).toContain('release\n'));
+    await until(() => expect(helperText(h)).toContain('release\n'));
 
     (h.deps.stdout as PassThrough).destroy(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
 
@@ -306,7 +306,7 @@ describe('sbuild run', () => {
     let asked = false;
     h.deps.prompter = { line: () => ((asked = true), new Promise<string>(() => {})), secret: () => new Promise<string>(() => {}) };
     const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
-    await vi.waitFor(() => expect(asked).toBe(true));
+    await until(() => expect(asked).toBe(true));
 
     h.interrupt();
 
