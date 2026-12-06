@@ -61,9 +61,10 @@ export function activate(context: vscode.ExtensionContext): void {
     // A window attaching again (reload, reconnect) undoes its earlier close; it pings from now on.
     void ctx.ext.globalState.update(detachedKey(name), undefined);
     recordDetach = () => ctx.ext.globalState.update(detachedKey(name), Date.now());
-    // The session ended and its container is gone: no close time to record. The window closes right after the end
-    // flow's write, while the editor may still echo an older state back; a write then would store that state, with
-    // the dropped record in it (state-batch.ts).
+    // The session ended and its container is gone: a close time would tell the leftover check nothing, so none is
+    // written, and the end flow's write stays the last one. Where the removal was not confirmed (stay) the record and
+    // the container may remain, and the close time is still written: one more write after the end flow's single write
+    // did not store an older state in the measurements; a third write within the echo would (state-batch.ts).
     ctx.onRecordDropped = () => {
       recordDetach = undefined;
     };

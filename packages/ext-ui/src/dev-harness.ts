@@ -727,8 +727,11 @@ class Harness {
    * normally ended session not stopped (M4 e2e, VS Code 1.149.0), and the progress the harness writes next would
    * have stored the record again.
    */
-  private recordStaysGone(): Promise<boolean> {
-    return holdsFor(() => this.activeRecordHere() === undefined, STATE_SETTLE);
+  private async recordStaysGone(name: string | undefined): Promise<boolean> {
+    // The name is taken before the end flow runs: once it opens the clone or an empty window, this window's folder can be
+    // gone while this extension host still runs, and no name would read as no record (Cursor Bugbot).
+    if (name === undefined) return false;
+    return holdsFor(() => parseActiveRecord(this.state.get(activeKey(name))) === undefined, STATE_SETTLE);
   }
 
   private activeRecordHere() {
@@ -901,10 +904,11 @@ class Harness {
   }
 
   private async stopEditing(): Promise<Result> {
+    const name = this.containerName();
     await vscode.commands.executeCommand('sbuild.stopEditing');
     if (this.window === 'container') {
       // endSession drops the active record right before switching the window back. Read until it stays gone.
-      return (await this.recordStaysGone()) ? { ok: true } : { ok: false, error: 'NotStopped' };
+      return (await this.recordStaysGone(name)) ? { ok: true } : { ok: false, error: 'NotStopped' };
     }
     return { ok: !this.errorShown() };
   }
@@ -1114,8 +1118,9 @@ class Harness {
   private async endNow(reason: DevEndReason): Promise<Result> {
     if (this.window !== 'container') return { ok: false, error: 'NotInContainerWindow' };
     if (this.ctx.devEndSession === undefined) return { ok: false, error: 'NoEndSession' };
+    const name = this.containerName();
     await this.ctx.devEndSession(reason);
-    return (await this.recordStaysGone()) ? { ok: true, reason } : { ok: false, reason, error: 'NotStopped' };
+    return (await this.recordStaysGone(name)) ? { ok: true, reason } : { ok: false, reason, error: 'NotStopped' };
   }
 
   /** This clone's project and clone IDs: the active record in a container window, the git settings in a local one. */
