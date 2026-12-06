@@ -83,6 +83,7 @@ import { keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan
 import { CLONE_SCAN_START_TIMEOUT_MS } from './end-rules.js';
 import { leftoverVerdict } from './leftover.js';
 import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
+import { updateTogether } from './state-batch.js';
 import { statusText } from './status.js';
 
 const PREFIX = 'SchrodingerBuild: ';
@@ -153,9 +154,11 @@ function activeRecords(ctx: UiContext, clonePath: string): Array<{ name: string;
 }
 
 async function forgetContainer(ctx: UiContext, name: string): Promise<void> {
-  await ctx.ext.globalState.update(activeKey(name), undefined);
-  await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
-  await ctx.ext.globalState.update(detachedKey(name), undefined);
+  await updateTogether(ctx.ext.globalState, [
+    [activeKey(name), undefined],
+    [installAttemptsKey(name), undefined],
+    [detachedKey(name), undefined],
+  ]);
 }
 
 async function openContainerWindow(name: string): Promise<void> {

@@ -1,6 +1,7 @@
 // Time limits and decisions of ending a session. No vscode, so the tests can load it.
 import { newForeignCount, type CloneScan } from './clone-check.js';
 import type { EndSessionReason } from './notices.js';
+import { activeKey, cloneTrustKey, installAttemptsKey, noticeKey, type CloneTrust } from './state-keys.js';
 
 export const END_SAVE_TIMEOUT_MS = 2_000;
 export const END_DRAFTS_TIMEOUT_MS = 5_000;
@@ -51,6 +52,30 @@ export function reopenDecision(p: {
  */
 export function dropsSessionRecord(decision: ReopenDecision): boolean {
   return decision.action !== 'stay';
+}
+
+/**
+ * Every global state change of the end flow, written as one change (`updateTogether`) after the clone scan, the
+ * container count and the prompt: the notice for the clone's local window, the install attempts, the clone's trust
+ * and, unless the removal was not confirmed, the session record. Until then nothing is written, so the record and its
+ * baseline stay if the editor dies in between (M3-B design 5.12). Written in parts, the echo of an earlier part
+ * brought the dropped record back (M4 e2e, VS Code 1.149.0).
+ */
+export function endStateWrites(p: {
+  reason: EndSessionReason;
+  clonePath: string;
+  containerName: string;
+  cloneId: string;
+  trust: CloneTrust;
+  decision: ReopenDecision;
+}): Array<readonly [string, unknown]> {
+  const writes: Array<readonly [string, unknown]> = [
+    [noticeKey(p.clonePath), p.reason],
+    [installAttemptsKey(p.containerName), undefined],
+    [cloneTrustKey(p.cloneId), p.trust],
+  ];
+  if (dropsSessionRecord(p.decision)) writes.push([activeKey(p.containerName), undefined]);
+  return writes;
 }
 
 /** container_gone and workspace_lost: the workspace extension is gone or cannot be trusted to answer. */
