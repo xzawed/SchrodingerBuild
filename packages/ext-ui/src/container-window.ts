@@ -32,7 +32,7 @@ import { UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
 import { GitLoop, resolvedNotice, type ResolvedCounts } from './git-loop.js';
-import { MAX_INSTALL_ATTEMPTS, readyStateWrites, storedInstallAttempts } from './install-attempts.js';
+import { MAX_INSTALL_ATTEMPTS, storedInstallAttempts } from './install-attempts.js';
 import { watchGitDirs } from './git-watcher.js';
 import { addPaths, openGitContext, readBlobs, readGitState, stillUnmerged } from './host-git.js';
 import {
@@ -60,7 +60,7 @@ import {
 } from './rekey-rules.js';
 import { commitsBehindUpstream } from './repo.js';
 import { watchRepo } from './repo-watcher.js';
-import { updateTogether } from './state-batch.js';
+import { clearWrites, updateTogether } from './state-batch.js';
 import { activeKey, installAttemptsKey, parseActiveRecord, type ActiveRecord } from './state-keys.js';
 import { statusText } from './status.js';
 
@@ -556,10 +556,10 @@ export class ContainerWindow {
     return false;
   }
 
-  /** No write when nothing is stored: then the activation's close time is this window's only write so far. */
+  /** No write when nothing is stored: a normal start then writes nothing here (state-batch.ts). */
   private async clearInstallAttempts(): Promise<void> {
-    const { ctx, name } = this;
-    await updateTogether(ctx.ext.globalState, readyStateWrites(name, ctx.ext.globalState.get(installAttemptsKey(name))));
+    const key = installAttemptsKey(this.name);
+    await updateTogether(this.ctx.ext.globalState, clearWrites(key, this.ctx.ext.globalState.get(key)));
   }
 
   private async installWithCommand(vsix: string): Promise<void> {

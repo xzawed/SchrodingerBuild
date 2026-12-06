@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readyStateWrites, startStateWrites, storedInstallAttempts } from '../src/install-attempts.js';
+import { startStateWrites, storedInstallAttempts } from '../src/install-attempts.js';
 import { activeKey, installAttemptsKey, type ActiveRecord } from '../src/state-keys.js';
 
 const record: ActiveRecord = {
@@ -17,17 +17,6 @@ describe('startStateWrites', () => {
       [activeKey('sbuild-x'), record],
       [installAttemptsKey('sbuild-x'), undefined],
     ]);
-  });
-});
-
-describe('readyStateWrites', () => {
-  it('writes nothing when no attempt is stored', () => {
-    expect(readyStateWrites('sbuild-x', undefined)).toEqual([]);
-  });
-
-  it('clears a stored count, and anything else stored under the key', () => {
-    expect(readyStateWrites('sbuild-x', 1)).toEqual([[installAttemptsKey('sbuild-x'), undefined]]);
-    expect(readyStateWrites('sbuild-x', 'x')).toEqual([[installAttemptsKey('sbuild-x'), undefined]]);
   });
 });
 

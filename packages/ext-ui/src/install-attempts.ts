@@ -25,11 +25,3 @@ export function startStateWrites(name: string, record: ActiveRecord): Writes {
     [installAttemptsKey(name), undefined],
   ];
 }
-
-/**
- * Once the workspace extension answers with the bundled version: clears what is stored, and writes nothing when
- * nothing is. A normal start then writes only the activation's close time, and no write follows it closely.
- */
-export function readyStateWrites(name: string, stored: unknown): Writes {
-  return stored === undefined ? [] : [[installAttemptsKey(name), undefined]];
-}
