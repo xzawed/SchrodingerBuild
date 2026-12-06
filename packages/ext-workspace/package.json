@@ -7,7 +7,7 @@
   "private": true,
   "license": "Apache-2.0",
   "engines": {
-    "vscode": "^1.90.0"
+    "vscode": "^1.128.0"
   },
   "extensionKind": [
     "workspace"
@@ -218,7 +218,7 @@
     "@sbuild/ext-protocol": "workspace:*",
     "@sbuild/sync": "workspace:*",
     "@types/node": "^22.20.5",
-    "@types/vscode": "1.90.0",
+    "@types/vscode": "1.125.0",
     "@vscode/vsce": "^4.1.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
