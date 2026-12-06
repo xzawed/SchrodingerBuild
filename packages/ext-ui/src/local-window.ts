@@ -573,6 +573,9 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
     void error(ctx, 'noLocalFolder', '저장소 폴더 하나를 연 로컬 창에서 실행하세요.');
     return;
   }
+  // An editor too old to hand the keys over (editor-support.ts): refuse before any prompt, the connect offer below
+  // included, any git config write or login, as importCode does.
+  if (editorRefused(ctx)) return;
   const detected = await detectProtectedRepo(root);
   if (detected === undefined) {
     onChoice(
@@ -587,9 +590,6 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
     void error(ctx, 'badProjectId', 'git 설정의 프로젝트 ID가 UUID 형식이 아닙니다. "보호된 프로젝트에 연결"로 다시 설정하세요.');
     return;
   }
-  // Without these the container window cannot open or cannot take the keys; check before any prompt, git config write
-  // or login.
-  if (editorRefused(ctx)) return;
   const kind = editorKind(vscode.env.uriScheme);
   const containersExt = containersExtensionId(kind);
   if (vscode.extensions.getExtension(containersExt) === undefined) {
