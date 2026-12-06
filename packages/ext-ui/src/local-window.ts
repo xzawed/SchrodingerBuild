@@ -83,6 +83,7 @@ import { keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan
 import { CLONE_SCAN_START_TIMEOUT_MS } from './end-rules.js';
 import { leftoverVerdict } from './leftover.js';
 import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
+import { startStateWrites } from './install-attempts.js';
 import { updateTogether } from './state-batch.js';
 import { statusText } from './status.js';
 
@@ -827,7 +828,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
   );
   if (!started) return;
 
-  // 9. Record (no secrets) and switch the window
+  // 9. Record (no secrets), in one write with the install attempts cleared, and switch the window
   const record: ActiveRecord = {
     projectId,
     cloneId,
@@ -837,8 +838,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
     ...(opts.importPath !== undefined ? { importPending: true as const } : {}),
     cloneBaseline,
   };
-  await ctx.ext.globalState.update(activeKey(name), record);
-  await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
+  await updateTogether(ctx.ext.globalState, startStateWrites(name, record));
   ctx.log(`container ${name} started; switching the window`);
   await openContainerWindow(name);
 }

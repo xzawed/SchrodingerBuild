@@ -32,6 +32,7 @@ import { UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
 import { GitLoop, resolvedNotice, type ResolvedCounts } from './git-loop.js';
+import { MAX_INSTALL_ATTEMPTS, readyStateWrites, storedInstallAttempts } from './install-attempts.js';
 import { watchGitDirs } from './git-watcher.js';
 import { addPaths, openGitContext, readBlobs, readGitState, stillUnmerged } from './host-git.js';
 import {
@@ -59,6 +60,7 @@ import {
 } from './rekey-rules.js';
 import { commitsBehindUpstream } from './repo.js';
 import { watchRepo } from './repo-watcher.js';
+import { updateTogether } from './state-batch.js';
 import { activeKey, installAttemptsKey, parseActiveRecord, type ActiveRecord } from './state-keys.js';
 import { statusText } from './status.js';
 
@@ -69,7 +71,6 @@ const STATUS_REFRESH_MS = 15_000;
 const COMMAND_WAIT_MS = 30_000;
 /** Shorter wait when getExtension does not see the workspace extension at all (it may not see remote ones). */
 const COMMAND_PROBE_MS = 10_000;
-const MAX_INSTALL_ATTEMPTS = 2;
 const CONTAINER_CHECK_MS = 10_000;
 /**
  * Cursor asks "Do you trust the publisher?" before installing from a publisher not yet trusted, and the install
@@ -501,10 +502,10 @@ export class ContainerWindow {
   private async ensureWorkspaceExtension(): Promise<boolean> {
     const { ctx, name } = this;
     if (await this.workspaceExtensionReady()) {
-      await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
+      await this.clearInstallAttempts();
       return true;
     }
-    const attempts = Number(ctx.ext.globalState.get(installAttemptsKey(name)) ?? 0);
+    const attempts = storedInstallAttempts(ctx.ext.globalState.get(installAttemptsKey(name)));
     if (attempts >= MAX_INSTALL_ATTEMPTS) {
       void ctx.prompts.message(
         'workspaceInstallFailed',
@@ -529,7 +530,7 @@ export class ContainerWindow {
         );
         await this.withSetupAlive(() => this.installWithCommand(vsix));
         if (await this.workspaceExtensionReady()) {
-          await ctx.ext.globalState.update(installAttemptsKey(name), undefined);
+          await this.clearInstallAttempts();
           return true;
         }
       } else {
@@ -553,6 +554,12 @@ export class ContainerWindow {
       }
     });
     return false;
+  }
+
+  /** No write when nothing is stored: then the activation's close time is this window's only write so far. */
+  private async clearInstallAttempts(): Promise<void> {
+    const { ctx, name } = this;
+    await updateTogether(ctx.ext.globalState, readyStateWrites(name, ctx.ext.globalState.get(installAttemptsKey(name))));
   }
 
   private async installWithCommand(vsix: string): Promise<void> {
