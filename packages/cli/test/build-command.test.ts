@@ -1,14 +1,14 @@
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { deriveArtifactKey } from '@sbuild/crypto';
-import { describe, expect, test, vi } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { buildCommand, EXIT } from '../src/build-command.js';
 import { watchOutput } from '../src/job.js';
 import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
 import { PromptCancelled } from '../src/session.js';
 import { answers, BUILD_DOCKERFILE, countingPrompter, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE } from './command-fixtures.js';
 import type { ContainerContext } from './fake-docker.js';
-import { PROJECT, openBundle, useTempDirs } from './helper-fixtures.js';
+import { PROJECT, openBundle, until, useTempDirs } from './helper-fixtures.js';
 
 const tempDir = useTempDirs();
 const zero = (b: Uint8Array) => b.every((x) => x === 0);
@@ -78,7 +78,7 @@ describe('sbuild build', () => {
       return compile(ctx);
     };
     const result = run();
-    await vi.waitFor(() => expect(h.docker.calls).toContain('spawn build'));
+    await until(() => expect(h.docker.calls).toContain('spawn build'));
 
     await h.clock.advance(GUARD_PING_MS);
     await h.clock.advance(GUARD_PING_MS);
@@ -109,7 +109,7 @@ describe('sbuild build', () => {
       return 143;
     };
     const result = run();
-    await vi.waitFor(() => expect(h.docker.calls).toContain('spawn build'));
+    await until(() => expect(h.docker.calls).toContain('spawn build'));
 
     h.server.revoked = true;
     await h.clock.advance(SESSION_CHECK_MS);
@@ -145,7 +145,7 @@ describe('sbuild build', () => {
       const s = await setup();
       hold(s);
       const result = s.run();
-      await vi.waitFor(() => reached(s));
+      await until(() => reached(s));
 
       s.h.interrupt();
 
@@ -162,7 +162,7 @@ describe('sbuild build', () => {
     h.docker.stopHangs = true;
     h.docker.onBuild = () => new Promise<number>(() => {});
     const result = run();
-    await vi.waitFor(() => expect(h.docker.calls).toContain('spawn build'));
+    await until(() => expect(h.docker.calls).toContain('spawn build'));
 
     h.interrupt();
     h.interrupt();
@@ -245,7 +245,7 @@ describe('sbuild build', () => {
       secret: () => new Promise<string>(() => {}),
     };
     const result = run();
-    await vi.waitFor(() => expect(asked).toBe(true));
+    await until(() => expect(asked).toBe(true));
 
     h.interrupt();
 
@@ -264,7 +264,7 @@ describe('sbuild build', () => {
     };
     let settled = false;
     const result = run().finally(() => (settled = true));
-    await vi.waitFor(() => expect(requested).toBe(true));
+    await until(() => expect(requested).toBe(true));
 
     h.interrupt();
     await new Promise((r) => setTimeout(r, 50));
@@ -290,7 +290,7 @@ describe('sbuild build', () => {
     const { h, run } = await setup();
     h.docker.volumeCreateGate = new Promise(() => {});
     const result = run();
-    await vi.waitFor(() => expect(h.docker.calls).toContain('volume create sbuild-build'));
+    await until(() => expect(h.docker.calls).toContain('volume create sbuild-build'));
 
     h.interrupt();
 

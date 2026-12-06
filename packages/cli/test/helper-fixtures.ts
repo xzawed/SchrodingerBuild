@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BundleOpener, encryptFile, encryptPath } from '@sbuild/crypto';
-import { afterEach } from 'vitest';
+import { afterEach, vi } from 'vitest';
 import type { RunManifest } from '../src/helper/frame.js';
 import { PayloadReader, type Manifest, type PayloadEvent } from '../src/helper/payload.js';
 
@@ -22,6 +22,13 @@ export const RUN: RunManifest = {
 };
 
 const made: string[] = [];
+
+/**
+ * vi.waitFor with room for a command's real git calls (findClone, cloneHead), which take about 0.7 s together on
+ * Windows; vi.waitFor's default of 1 s made the command tests flaky there. A hang still fails well inside the test
+ * timeout (vitest.config.ts). Waits that measure a window keep their own timeout.
+ */
+export const until = <T>(assertion: () => T | Promise<T>): Promise<T> => vi.waitFor(assertion, { timeout: 10_000 });
 
 /** Temporary folders removed after each test of the file that calls this at module level. */
 export function useTempDirs(): () => Promise<string> {

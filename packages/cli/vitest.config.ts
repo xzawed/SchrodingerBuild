@@ -15,6 +15,8 @@ export default defineConfig({
   },
   test: {
     include: ['test/**/*.test.ts'],
+    // The command tests run real git (findClone, cloneHead), slower on Windows; the phase loops build several clones.
+    testTimeout: 30_000,
     exclude: dockerTests ? configDefaults.exclude : [...configDefaults.exclude, 'test/**/*.integration.test.ts'],
   },
 });
