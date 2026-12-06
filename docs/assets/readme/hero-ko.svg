@@ -16,8 +16,8 @@
 <rect x="0.5" y="0.5" width="1279" height="359" rx="20" fill="none" stroke="#27324f"/>
 
 <text x="64" y="112" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="62" font-weight="700" fill="#e6edf3" letter-spacing="-0.5">Schrodinger<tspan fill="#4ade80">Build</tspan></text>
-<text x="66" y="160" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="21" fill="#9aa8c0">소스 코드는 Git, 백업, 모든 클론에서 암호문으로 남고,</text>
-<text x="66" y="191" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="21" fill="#9aa8c0">편집과 빌드는 잠깐 쓰고 버리는 컨테이너 안에서 복호화해 합니다.</text>
+<text x="66" y="160" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="21" fill="#9aa8c0">소스 코드는 Git, 백업, 모든 클론에 암호문으로만 남고,</text>
+<text x="66" y="191" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="21" fill="#9aa8c0">복호화는 편집·빌드에 쓰는 일회용 컨테이너 안에서만 이루어집니다.</text>
 <g><rect x="64" y="222" width="195" height="34" rx="17" fill="#f2b34a" fill-opacity="0.12" stroke="#f2b34a" stroke-opacity="0.55"/>
   <text x="161" y="244" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="15" fill="#f2b34a">파일마다 AES-256-GCM</text></g>
 <g><rect x="270.99999999999994" y="222" width="164" height="34" rx="17" fill="#f2b34a" fill-opacity="0.12" stroke="#f2b34a" stroke-opacity="0.55"/>

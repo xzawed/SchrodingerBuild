@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" role="img" aria-labelledby="title desc">
 <title id="title">암호화된 파일의 형식 v1</title>
-<desc id="desc">암호화된 파일의 바이트 배치: 37바이트 머리말(SCHR 매직, 형식 1, 프로젝트 ID, DEK 판, nonce), 암호문, 16바이트 GCM 태그. 머리말과 상대 경로가 AAD다.</desc>
+<desc id="desc">암호화된 파일의 바이트 구조: 37바이트 헤더(SCHR 매직 바이트, 형식 1, 프로젝트 ID, DEK 버전, nonce), 암호문, 16바이트 GCM 태그. 헤더와 상대 경로를 AAD로 쓴다.</desc>
 <defs>
   <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1020"/><stop offset="1" stop-color="#161d33"/></linearGradient>
   <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" fill="#ffffff" fill-opacity="0.05"/></pattern>
@@ -16,7 +16,7 @@
 <rect x="0.5" y="0.5" width="1279" height="359" rx="20" fill="none" stroke="#27324f"/>
 
 <path d="M 40 96 V 84 H 820 V 96" fill="none" stroke="#9aa8c0" stroke-width="1.5"/>
-<text x="430" y="72" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="16" fill="#e6edf3">머리말 · 37바이트 · 키 없이 읽힘</text>
+<text x="430" y="72" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="16" fill="#e6edf3">헤더 · 37바이트 · 키 없이 읽힘</text>
 <g><rect x="40" y="112" width="120" height="76" fill="#3a2c10" stroke="#f2b34a" stroke-width="1.5"/>
   
   <text x="100" y="142" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="17" font-weight="700" fill="#e6edf3">SCHR</text>
@@ -25,7 +25,7 @@
 <g><rect x="160" y="112" width="90" height="76" fill="#2c2414" stroke="#8a6526" stroke-width="1.5"/>
   
   <text x="205" y="142" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="17" font-weight="700" fill="#e6edf3">1</text>
-  <text x="205" y="161" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" fill="#9aa8c0">형식 판</text>
+  <text x="205" y="161" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" fill="#9aa8c0">형식 버전</text>
   <text x="205" y="178" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#8a6526">1 B</text></g>
 <g><rect x="250" y="112" width="230" height="76" fill="#22263a" stroke="#6cb6ff" stroke-width="1.5"/>
   
@@ -34,7 +34,7 @@
   <text x="365" y="178" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#6cb6ff">16 B</text></g>
 <g><rect x="480" y="112" width="150" height="76" fill="#22263a" stroke="#b69cff" stroke-width="1.5"/>
   
-  <text x="555" y="142" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="17" font-weight="700" fill="#e6edf3">DEK 판</text>
+  <text x="555" y="142" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="17" font-weight="700" fill="#e6edf3">DEK 버전</text>
   <text x="555" y="161" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" fill="#9aa8c0">uint32 BE</text>
   <text x="555" y="178" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#b69cff">4 B</text></g>
 <g><rect x="630" y="112" width="190" height="76" fill="#22263a" stroke="#6cb6ff" stroke-width="1.5"/>
@@ -53,7 +53,7 @@
   <text x="1165" y="161" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" fill="#9aa8c0">전체를 인증</text>
   <text x="1165" y="178" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="12.5" fill="#4ade80">16 B</text></g>
 <rect x="40" y="236" width="200" height="44" rx="8" fill="#22263a" stroke="#6cb6ff" stroke-width="1.5"/>
-<text x="140" y="263" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="15" fill="#e6edf3">머리말 (37 B)</text>
+<text x="140" y="263" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="15" fill="#e6edf3">헤더 (37 B)</text>
 <text x="262" y="266" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="20" fill="#9aa8c0">‖</text>
 <rect x="284" y="236" width="380" height="44" rx="8" fill="none" stroke="#4ade80" stroke-width="1.5" stroke-dasharray="6 5"/>
 <text x="474" y="256" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="14.5" fill="#e6edf3">정규화한 상대 경로, 예: src/main.go</text>
