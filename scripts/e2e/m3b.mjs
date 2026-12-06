@@ -340,8 +340,9 @@ function readLog(file) {
 /** Prints the run and returns what the exit code needs: the failed steps (continueOnFail ones too) and the prompts. */
 function summarize(entries) {
   const steps = entries.filter((e) => e.type === 'step' && e.phase !== 'resumed');
-  // A stop the window that resumed it judged as failed logs its failure there (phase resumed).
-  const failed = entries.filter((e) => e.type === 'step' && e.ok === false).map((e) => `${e.index}:${e.step}`);
+  // A stop the window that resumed it judged as failed logs its failure there (phase resumed). The window that started
+  // the stop can log the same failure if it outlives its wait, so a step is listed once (Grok review).
+  const failed = [...new Set(entries.filter((e) => e.type === 'step' && e.ok === false).map((e) => `${e.index}:${e.step}`))];
   const prompts = [...new Set(entries.filter((e) => e.type === 'prompt').map((e) => e.id))];
   const done = entries.find((e) => e.type === 'queueDone');
   say(`steps ${steps.length}, failed ${failed.length}${failed.length > 0 ? ` (${failed.join(', ')})` : ''}`);
