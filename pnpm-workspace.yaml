@@ -3,6 +3,7 @@ packages:
 
 # @vscode/vsce (VSIX packaging only, a devDependency of both extensions) still asks for minimatch ^10,
 # which has GHSA-g3hv-75wg-m249 (fixed in 11.0.1). vsce calls only minimatch(), which 11 keeps.
-# Drop this once a vsce release depends on minimatch 11.
+# The floor is 11.0.10 because 11.0.6-11.0.9 have GHSA-3924-r96c-gp9w.
+# Drop this once a vsce release depends on a minimatch 11 without known advisories.
 overrides:
-  "@vscode/vsce>minimatch": "^11.0.1"
+  "@vscode/vsce>minimatch": "^11.0.10"
