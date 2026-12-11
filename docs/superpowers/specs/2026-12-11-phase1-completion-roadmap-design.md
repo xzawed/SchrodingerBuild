@@ -159,8 +159,8 @@ M5-A는 언어를 더하지 않는다. 네 언어를 더할 수 있는지 재고
   - C/C++: 디버거 선택(`lldb-dap`이면 기본 seccomp 때문에 실행 설정에 `target.disable-aslr false`가 있어야 함, CodeLLDB도 됨).
   - Java: 이미지의 Maven 판(3.8.7의 기본 컴파일러 플러그인이 `release`를 무시함), `mvn install`이 캐시에 자기 산출물을 넣는 것.
   - C#: 시험 화면용 확장(언어 확장에 Testing API가 없어 `nifty.nifty-dotnet`으로 잼), OmniSharp(첫 활성화 때 내려받음)와 Roslyn LS(메모리 큼) 중 무엇을 쓸지.
-- **최대 메모리:** Java 2.12 GiB, C# 2.09 GiB, Node.js 1.75 GiB, C/C++ 1.46 GiB.
-- **canary:** 의존성 캐시 후보 폴더(`~/.npm`, `~/.m2`, `~/.nuget/packages` 등)와 확장 볼륨에서 0건이었다.
+- **최대 메모리:** Java 2.12 GiB(언어·시험까지 돈 회차), C# 2.09 GiB, Node.js 1.75 GiB, C/C++ 1.46 GiB.
+- **canary:** 확장 볼륨과 의존성 캐시 후보 폴더(`~/.m2`, `~/.nuget`, `~/.cache` 등)에서 0건이었다. `~/.npm`은 편집기 없이 따로 확인해 0건이었다.
 
 ### 6.2 언어 목록을 하나로 모으기
 
