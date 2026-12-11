@@ -9,6 +9,16 @@
         "cwd": "${workspaceFolder}"
       },
       "problemMatcher": []
+    },
+    {
+      "label": "m3b-watch",
+      "type": "shell",
+      "command": "sh .vscode/m3b-watch.sh go go run ./cmd/serve",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "isBackground": true
     }
   ]
 }

@@ -345,6 +345,33 @@
       ]
     },
     {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-watch",
+      "timeoutMs": 180000,
+      "detach": true
+    },
+    {
+      "step": "portCheck",
+      "window": "container",
+      "port": 8766,
+      "timeoutMs": 180000,
+      "expectBody": "m3b-v1"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "m3b_marker.py",
+      "content": "MARKER = \"m3b-v2\"\n"
+    },
+    {
+      "step": "portCheck",
+      "window": "container",
+      "port": 8766,
+      "timeoutMs": 180000,
+      "expectBody": "m3b-v2"
+    },
+    {
       "step": "stopEditing",
       "window": "container",
       "switchTimeoutMs": 300000
