@@ -1,7 +1,7 @@
 # 1단계 완료 조건 조정과 남은 작업 로드맵 (SDD·WBS·TDD)
 
 - 작성: 2026-12-11
-- 상태: **초안.** 1.1의 요청자 결정을 받아 썼다. 구현자 점검과 Grok 교차 검토를 거친다. 요청자 승인 전에는 이 문서로 작업을 시작하지 않는다.
+- 상태: **요청자 승인 대기.** 1.1의 요청자 결정을 받아 썼다. 구현자 점검(설계만 보고 계획을 세울 수 있는지)과 Grok 교차 검토를 반영했다(PR #139). `[설계자 판단]` 표시는 그 점검에서 Claude가 정한 것이다. 요청자 승인 전에는 이 문서로 작업을 시작하지 않는다.
 - 상위 문서: 1단계 설계(`2026-10-26-schrodinger-build-design.md`) 2.1, 7.3, 10, 10.5, 11장. 이 문서가 그 10장(완료 조건)과 10.5장(내부 마일스톤)의 남은 부분을 대신한다. 각 마일스톤의 범위는 그 마일스톤의 설계가 정한다.
 - 범위: M4까지 병합한 뒤 남은 일 전체의 우선순위, 1단계 완료 조건, 작업 분해(WBS), 작업마다 먼저 쓸 실패 시험(TDD). 첫 묶음(M5-A)의 설계는 6장에 있다.
 
@@ -30,8 +30,8 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 - 열린 PR과 이슈가 없다. 병합하지 않은 원격 가지도 없다.
 - 판: `sbuild-ui` 0.2.0, `sbuild-workspace` 0.3.17, `@sbuild/cli` 0.1.0. 릴리스는 없다.
 - `master` 규칙은 삭제 금지, 강제 push 금지, PR 필수뿐이다. 필수 상태 검사가 없다(`gh api repos/.../rules/branches/master`로 확인). AGENTS.md는 병렬 PR이 작업 공간 확장 판을 같은 값으로 올리는 것을 병합 전에 막으려면 이 검사가 필요하다고 적는다.
-- 언어 목록이 일곱 곳에 따로 적혀 있다. 언어 하나를 더하려면 모두 고쳐야 한다(6.2).
-- 서버의 DB 연결은 `new pg.Pool({ connectionString })` 하나다(`packages/server/src/db/pool.ts`). TLS와 연결 수 설정이 따로 없다. 마이그레이션은 기동할 때 잠금 없이 돈다(`packages/server/src/db/migrate.ts`). 잠금은 트랜잭션 범위 advisory lock만 써서 트랜잭션 모드 풀러를 전제로 짰지만, 풀러 뒤에서 잰 적은 없다.
+- 언어 목록과 언어별 분기가 열 곳 넘게 따로 있다. 언어 하나를 더하려면 모두 고쳐야 하고, 하나라도 빠지면 조용히 Rust로 처리되거나 VSIX에 이미지가 빠진다(6.2).
+- 서버의 DB 연결은 `new pg.Pool({ connectionString })` 하나다(`packages/server/src/db/pool.ts`). TLS와 연결 수 설정이 따로 없다. 마이그레이션은 기동할 때 잠금 없이 돈다(`packages/server/src/db/migrate.ts`). 동시성 제어는 트랜잭션 범위 advisory lock(`pg_advisory_xact_lock`)과 행 잠금(`FOR UPDATE`)뿐이고 세션 범위 잠금이 없어, 트랜잭션 모드 풀러를 전제로 짰다. 풀러 뒤에서 잰 적은 없다.
 - 세션 중 컨테이너가 호스트 클론에 평문 `.gitattributes`를 심으면, 사용자가 호스트에서 직접 하는 `git add`가 그 속성을 따른다(M4 설계 7.1 S5, 12장). 확장의 git 호출은 막지만(`docs/extension.md` "호스트 git") 사용자의 호출은 막지 못하고, 세션 끝 클론 검사는 커밋 뒤에야 찾는다. 키 유출이 아니라 잘못된 암호문이 커밋되는 무결성 문제다.
 
 ## 3. 1단계 완료 조건 (상위 설계 10장을 대신함)
@@ -52,10 +52,10 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 | 10 | 구성원을 비활성화하면 그가 접근하던 프로젝트에 새 DEK 판이 생기고, 이후 저장은 새 판이다. 편집기 재암호화 뒤 클론 전체가 새 판이 되고 서버의 재암호화 필요 상태가 풀린다 | 충족 | M2 완료 판정 11번(B4 F7, B3 R1–R5), M3-B B11 | `sbuild rekey` 대신 편집기 재암호화다 |
 | 11 | 언어 표의 모든 언어가 (c) 시험 실행, 앱 실행(전달된 포트로 접속), 디버깅(중단점에서 멈추고 변수 확인)을 통과한다 | 부분 | 3.1 | 네 언어. Go·Rust의 포트 |
 | 12 | 편집기에서 저장한 변경이 컨테이너에 반영되어 실행 중인 앱이 바뀌고(핫 리로드), 그동안 호스트에 평문이 생기지 않는다 | 부분 | M3-B B3(호스트 평문 0건). 실행 중인 앱이 바뀌는 것은 잰 적이 없다 | 3.1 (d) |
-| 13 | 편집기 강제 종료, 서버의 세션 폐기, 서버 연락 두절 뒤 15분 안에 개발 세션 컨테이너와 볼륨이 사라진다. 봉인 빌드·실행도 같다 | 충족 | M3-B B5(19.5초, 259.3초, 279.1초), M3-A R5·R9 | 새 언어 이미지도 같은 `sbuild-watch`를 PID 1로 쓴다. 언어 마일스톤에서 한 번씩 본다 |
+| 13 | 편집기 강제 종료, 서버의 세션 폐기, 서버 연락 두절 뒤 15분 안에 개발 세션 컨테이너와 볼륨이 사라진다. 봉인 빌드·실행도 같다 | 충족 | M3-B B5(19.5초, 259.3초, 279.1초), M3-A R9(세션 폐기 28.7·29.3초, 연락 두절 약 269초) | 새 언어 이미지도 같은 고정 진입점(`tini` 아래 `sbuild-watch`, `docs/extension.md` "컨테이너 실행 조건")으로 돈다. 언어 마일스톤에서 한 번씩 본다 |
 | 14 | 기존 코드 가져오기로 만든 새 저장소의 Git 이력 어디에도 보호 대상 파일의 평문이 없다 | 충족 | M2 완료 판정 11번(B3 R4·R5), M2 설계 3.7 | `sbuild adopt` 대신 편집기 가져오기다 |
-| 15 | **(추가)** VS Code 1.144 미만에서는 로그인 전에 편집 시작을 거부한다. Cursor는 엔진 판(1.128)부터 받는다 | 충족 | `packages/ext-ui/src/editor-support.ts`(`MIN_VSCODE_VERSION`), M4 후속 실측 1절 | 없음 |
-| 16 | **(추가)** GitHub 릴리스 하나에 두 VSIX와 묶은 CLI가 함께 올라간다 | 미충족 | `release-vsix.yml`은 VSIX만 | 7장 WBS 9 |
+| 15 | **(추가)** VS Code 1.144 미만에서는 로그인 전에 편집 시작과 가져오기를 거부한다. Cursor는 판으로 거부하지 않는다. 두 확장의 설치 하한은 `engines.vscode`의 `^1.128.0`(Cursor 엔진 판)이다 | 충족 | `packages/ext-ui/src/editor-support.ts`(`MIN_VSCODE_VERSION`, `editorVerdict`), M4 후속 실측 1절 | 없음 |
+| 16 | **(추가)** GitHub 릴리스를 게시하면 그 릴리스에 `sbuild-ui.vsix`(작업 공간 확장 VSIX와 이미지 빌드 컨텍스트가 들어 있다)와 묶은 CLI가 함께 올라간다. 작업 공간 확장 VSIX를 따로 올리지 않는다(호스트에 잘못 설치하지 않게). 시험 릴리스로 확인한다 | 미충족 | `release-vsix.yml`은 `sbuild-ui.vsix`만 | 7장 WBS 9.1 |
 
 - 조건 3·13은 언어와 거의 무관하지만, 이미지가 언어마다 다르므로 언어 마일스톤의 실측에서 한 번씩 확인한다.
 - 조건 12의 "핫 리로드"는 설계 7.4("쓰기가 컨테이너 내부에서 일어나므로 컨테이너 안의 파일 감시가 정상 동작한다")를 재는 것이다. 판정 방법은 3.1 (d)에 있다.
@@ -64,7 +64,8 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 
 열의 뜻:
 
-- **(a) 편집:** 컨테이너 창에서 그 언어의 언어 서버가 돌고, 예제 파일에서 정의로 이동과 오류 표시가 된다(하네스 `languageCheck`). Cursor와 VS Code 둘 다다. Cursor에는 Open VSX에서 받거나 고정 VSIX(`pinned-resources.json`)로 넣을 수 있는 확장만 쓴다. Microsoft 전용 라이선스 확장(Pylance, C# Dev Kit, `ms-dotnettools.csharp`의 디버거, `ms-vscode.cpptools` 등)에 기대지 않는다(AGENTS.md).
+- **(a) 편집:** 컨테이너 창에서 그 언어의 언어 서버가 돌고, 예제 파일에서 정의로 이동과 오류 표시가 된다(하네스 `languageCheck`). Cursor와 VS Code 둘 다다. Cursor에는 Open VSX에서 받거나 고정 VSIX(`pinned-resources.json`)로 넣을 수 있는 확장만 쓴다. Microsoft 전용 라이선스 확장(Pylance, C# Dev Kit, `ms-dotnettools.csharp`과 그 디버거 `vsdbg`, `ms-vscode.cpptools` 등)에 기대지 않는다(AGENTS.md).
+  - **[설계자 판단]** 이 규칙은 VS Code에도 적용한다. 두 편집기에 같은 언어 서버와 디버거를 쓴다. 그래야 언어마다 묶음 하나를 한 번 재면 된다. Python에서 VS Code도 Pylance가 아니라 basedpyright로 도는 지금 방식과 같다(Pylance는 함께 설치될 뿐 쓰지 않는다). 같은 확장이 VS Code 마켓에 없으면 VS Code에도 고정 VSIX로 넣는다. 그래서 고정 VSIX는 편집기별로 둘 수 있어야 한다(6.2).
 - **(b) 봉인 빌드·실행:** `examples/`의 그 언어 대상이 `sbuild build`로 봉인되고 `sbuild run`으로 돌아 응답한다(M3-A R1–R5와 같은 측정).
 - **(c) 개발 루프:** 편집기의 시험 화면에서 시험이 돌고(`runTests`), 앱이 전달된 포트로 `127.0.0.1`에서만 접속되며(`portCheck`), 중단점에서 멈춰 변수를 읽는다(`debugRun`).
 - **(d) 핫 리로드:** 감시 실행 작업으로 앱을 띄운 채 편집기에서 소스를 고쳐 저장하면, 전달된 포트의 응답이 새 값으로 바뀐다. 감시 도구는 그 언어에서 흔히 쓰는 것이다(6.4).
@@ -122,7 +123,7 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 |---|---|---|
 | A | 공통 기반(M5-A) 하나, 그다음 언어마다 마일스톤 하나. 네 언어의 스파이크는 M5-A에서 한꺼번에 | **채택.** 위험을 먼저 알고, 언어끼리 서로 막지 않으며, 같은 수정을 네 번 하지 않는다 |
 | B | 네 언어를 한 마일스톤에 | 기각. 한 언어의 막힘이 전체를 멈추고, PR과 실측이 너무 커진다 |
-| C | 공통 기반 없이 언어마다 처음부터 끝까지 | 기각. 일곱 곳의 목록을 언어마다 고치고, 판 충돌이 네 번 난다 |
+| C | 공통 기반 없이 언어마다 처음부터 끝까지 | 기각. 열 곳 넘는 목록을 언어마다 고치고, 판 충돌이 네 번 난다 |
 | D | A와 같되 스파이크는 언어 마일스톤마다(C# 스파이크는 맨 끝) | 기각(Grok 원안). 가장 불확실한 것을 마지막에 안다 |
 
 ## 6. M5-A 설계 (공통 기반)
@@ -164,19 +165,30 @@ M5-A는 언어를 더하지 않는다. 네 언어를 더할 수 있는지 재고
 | `packages/ext-ui/src/dev-queue.ts` | `FIXTURE_LANGS` |
 | `images/test-images.mjs`, `scripts/pack-dev-images.mjs` | `LANGS`와 언어별 이미지 계약 검사 |
 | `scripts/e2e/m3a.mjs` | 기본 `--targets rust,go,python` |
+| `packages/ext-ui/scripts/copy-resources.mjs` | `IMAGE_DIRS`. 여기 없는 `images/dev-<id>`는 VSIX에 들어가지 않는다 |
+| `packages/ext-ui/src/dev-queue.ts` | `fixtureFiles`(Go·Python이 아니면 모두 Rust로 처리하는 `else`), `CANARY_SUFFIXES`(`.go`·`.py`·`.rs`·`.txt`) |
+| 시험 | "없는 언어"의 예로 `java`를 쓰는 곳: `packages/ext-ui/test/container.test.ts`(라벨 `io.sbuild.lang=java` 거부), `dev-queue.test.ts`(`startEditing`·`canaryFixture`의 `java` 거부), `repo.test.ts`(`sbuild.devImage java` 무시) |
+| 문서 | `docs/extension.md`의 이미지 표, `docs/operations/offline-mirror.md`의 이미지 이름, `examples/README.md` |
 
 바꿀 것:
 
-- **언어 목록의 원천을 하나로 한다.** 언어 ID, 그 언어의 캐시 이름이 원천에 있고, `BUILTIN_DEV_IMAGES`·`DEV_CACHE_NAMES`·`FIXTURE_LANGS`와 스크립트의 `LANGS`가 거기서 나온다. 스크립트(.mjs)도 읽어야 하므로 JSON으로 둔다. `run-flags.json`을 `images/test-images.mjs`가 읽는 것과 같은 방식이다. 파일의 자리와 이름은 구현자 재량이다.
-- **확장 쪽의 언어별 값은 언어마다 한 항목으로 모은다**: 고르기 설명, 캐시 이름 → 경로, 확장 묶음(편집기·아키텍처별), 함께 설치되는 확장, Machine 설정. 새 언어는 항목 하나를 더한다. `switch`의 빠진 경우는 타입 검사가 잡게 둔다.
-- **동작은 바꾸지 않는다.** 세 언어의 묶음, 설정, 캐시 경로, 고르기 순서와 문구가 지금과 같아야 한다. 시험이 이것을 고정한다.
-- **언어 목록에 있는데 이미지 폴더(`images/dev-<id>/Dockerfile`, `LABEL io.sbuild.lang=<id>`), 캐시 경로, 확장 묶음, 고르기 항목 중 하나라도 없으면 시험이 실패한다.** 언어를 반만 더한 PR이 통과하지 못하게 한다.
+- **언어 목록의 원천을 하나로 한다.** 언어 ID와 그 언어의 캐시 이름이 원천에 있고, `DEV_CACHE_NAMES`·`FIXTURE_LANGS`와 스크립트의 `LANGS`가 거기서 나온다. 스크립트(.mjs)도 읽어야 하므로 JSON으로 둔다. `run-flags.json`을 `images/test-images.mjs`가 읽는 것과 같은 방식이다. 파일의 자리와 이름은 구현자 재량이다.
+  - **[설계자 판단]** JSON을 import하면 타입이 `string[]`로 넓어져 타입 검사가 빠진 언어를 잡지 못한다. 그래서 타입이 필요한 TS 쪽 목록(`BUILTIN_DEV_IMAGES`의 리터럴 튜플)은 남기고, 그 목록이 JSON과 같은 순서·같은 값이라는 것을 시험으로 고정한다. 코드 생성 단계는 두지 않는다. 목록이 둘이지만 어긋나면 시험이 실패하므로 원천은 JSON 하나다.
+- **확장 쪽의 언어별 값은 언어마다 한 항목으로 모은다**: 고르기 설명, 캐시 이름 → 경로, 확장 묶음(편집기·아키텍처별, 고정 VSIX도 편집기별), 함께 설치되는 확장, 그 언어가 더하는 Machine 설정 키. 새 언어는 항목 하나를 더한다. 항목 표는 언어 ID의 리터럴 유니온을 키로 하는 `Record`로 두어, 빠진 언어는 타입 검사가 잡는다.
+- **[설계자 판단] Machine 설정은 지금처럼 모든 컨테이너에 한 벌이다.** 언어 항목은 자기 키를 내고, `machineSettings()`는 모든 언어의 키를 합쳐 쓴다. 언어별로 나누면 Go·Python 키가 다른 이미지(사용자 이미지 `devImage: <ref>` 포함)에서 빠져, 라벨만 Python인 사용자 이미지에 basedpyright 묶음이 들어가면서 `python.languageServer: None`이 없는 경우가 생긴다. 확장이 없는 컨테이너에서 그 키는 아무 일도 하지 않는다. 언어끼리 키가 겹치면 시험이 실패한다.
+- **언어별 분기는 빠진 경우를 타입 검사가 잡는 모양으로 바꾼다.** `fixtureFiles`의 `else`처럼 모르는 언어를 다른 언어로 처리하는 분기를 두지 않는다. 실측 예제의 canary 파일(확장자, 일부러 실패하는 시험의 모양)도 언어 항목에 둔다. `CANARY_SUFFIXES`는 그 항목에서 나온다.
+- **`copy-resources.mjs`의 `IMAGE_DIRS`도 원천에서 나온다.** 이미지 폴더가 VSIX에 빠지면 그 언어는 설치한 확장에서 이미지를 만들지 못한다.
+- **"없는 언어"의 예는 언어 목록에 들어갈 리 없는 이름으로 바꾼다**(예: `cobol`). 지금 `java`를 쓰는 시험 넷은 Java를 더하는 순간 거꾸로 실패한다. 2.3에서 함께 고친다.
+- **동작은 바꾸지 않는다.** 세 언어의 묶음, 합친 설정, 캐시 경로, 고르기 순서와 문구, 실측 예제 파일이 지금과 같아야 한다. 정리 전에 이것을 시험으로 먼저 고정한다.
+- **언어 목록에 있는데 이미지 폴더(`images/dev-<id>/Dockerfile`, `LABEL io.sbuild.lang=<id>`), 두 편집기의 확장 묶음, 고르기 항목, 그 언어가 선언한 캐시 이름마다의 경로 중 하나라도 없으면 시험이 실패한다.** 캐시는 없어도 된다(선언한 것에만 경로가 있어야 한다). 언어를 반만 더한 PR이 통과하지 못하게 한다.
+- **[설계자 판단] 언어는 "등록 PR" 하나로 목록에 들어간다.** 그 PR에 이미지, 목록 항목, 묶음, 캐시, 설정 키, 고르기 항목, 이미지 계약 검사가 함께 있다(7장 n.2). 예제와 실측 예제는 그 뒤 PR이다. 등록 PR이 병합되면 실측 전이라도 고르기 목록에 그 언어가 보인다. 릴리스는 아직 없으므로 사용자에게 나가지 않는다. 요청자가 첫 릴리스를 1단계 완료 판정(9.2) 전에 내기로 하면(10장), 그때 실측을 마치지 않은 언어는 릴리스 노트에 "실측 전"으로 적는다. "미리보기" 같은 숨김 상태는 두지 않는다.
 - `ext-protocol`을 바꾸므로 `sbuild-workspace` 판을 올린다(AGENTS.md).
 - 이미지 계약 검사(`test-images.mjs`의 언어별 `run` 줄)는 언어별 함수로 남긴다. 목록에 있는데 검사 함수가 없으면 실패한다.
+- **스크립트의 언어 목록과 언어별 검사는 부작용 없이 import할 수 있는 모듈로 뺀다.** 지금 `images/test-images.mjs`는 불러오자마자 이미지를 빌드하고, `scripts/pack-dev-images.mjs`는 `process.exit`을 부르며, 둘 다 `LANGS`를 내보내지 않는다. 그래서 그대로는 `node --test`로 시험할 수 없다. 실행 부분은 그 모듈을 불러 쓰는 얇은 진입점으로 남긴다.
 
 ### 6.3 하네스 보강
 
-- **응답 확인:** `portCheck`가 응답 본문의 기대값을 받을 수 있게 한다(지금은 접속만 본다). 기대값은 예제가 내는 표식이다. 평문 소스나 canary는 넣지 않는다. 결과에는 맞음·틀림과 시간만 남긴다.
+- **응답 확인:** `portCheck`는 지금 `127.0.0.1`로 접속되는지, 다른 IPv4 주소로는 안 되는지, Docker가 아무것도 게시하지 않았는지를 본다(`packages/ext-ui/src/dev-harness.ts`). 이 검사는 그대로 두고, 응답 본문의 기대값을 받을 수 있게 더한다. 기대값은 예제가 내는 표식이다. 평문 소스나 canary는 넣지 않는다. 응답 본문은 결과에 남기지 않고, 맞음·틀림과 시간만 더한다.
 - **핫 리로드 단계:** 감시 실행 작업을 돌린 채 소스 한 줄을 바꿔 저장하고(`writeFile`이나 편집기 편집), `portCheck`의 기대값이 새 값이 될 때까지 기다린다. 걸린 시간을 남긴다. 단계를 새로 둘지, 있는 단계(`runTask`, `writeFile`, `portCheck`)를 이어 붙일지는 구현자 재량이다.
 - **Go·Rust 예제에 서버 작업을 더한다.** 지금 포트를 잰 것은 Python의 `m3b-serve`뿐이다.
 
@@ -194,7 +206,7 @@ M5-A는 언어를 더하지 않는다. 네 언어를 더할 수 있는지 재고
 | C# | `dotnet watch`(SDK 내장) |
 | C/C++ | 셸 반복으로 CMake 빌드와 실행(S2에서 정함) |
 
-셸 반복은 파일 감시 이벤트가 아니라 주기적 확인일 수 있다. 그래서 적어도 한 언어(Node.js의 `node --watch`, inotify)는 이벤트 기반 감시로 잰다. 컨테이너 tmpfs에 편집기가 직접 쓰므로 이벤트는 언어와 무관하다(상위 설계 7.4).
+셸 반복은 파일 감시 이벤트가 아니라 주기적 확인일 수 있다. 그래서 적어도 한 언어는 이벤트 기반 감시로 잰다. M5-A는 언어를 더하지 않으므로, 그 측정은 M5-B1(Node.js의 `node --watch`, inotify)의 실측(7장 W3의 n.5)이 맡는다. 컨테이너 tmpfs에 편집기가 직접 쓰므로 이벤트는 언어와 무관하다(상위 설계 7.4). 조건 12는 그 측정이 끝나야 모든 언어에서 충족으로 본다.
 
 ### 6.5 보충 실측
 
@@ -220,9 +232,9 @@ M5-A는 언어를 더하지 않는다. 네 언어를 더할 수 있는지 재고
 | 2.1 | M5-A 구현 계획(`docs/superpowers/plans/`) | 문서뿐 | 1.1 |
 | 2.2 | 스파이크 S1–S4와 보고서. 이 문서 6.1과 3.2에 결과 반영 | 스파이크는 시험 없이 버린다(AGENTS.md "spikes/") | 2.1 |
 | 2.3 | 언어 목록 원천과 확장 쪽 언어 항목(6.2). `sbuild-workspace` 판 올림 | `packages/ext-ui/test/languages.test.ts`: 목록의 모든 언어에 이미지 폴더·라벨, 캐시 경로, 두 편집기의 묶음, 고르기 항목이 있다. 세 언어의 묶음·설정·캐시 경로·고르기 목록이 지금 값과 같다. 목록에만 있는 가짜 언어는 실패한다. `packages/ext-protocol/test/`의 같은 목록 시험 | 2.1 |
-| 2.4 | 스크립트가 같은 원천을 읽음(`test-images.mjs`, `pack-dev-images.mjs`, `m3a.mjs`의 기본 대상) | `scripts/*.test.mjs`(`node --test`, `packages/ext-ui/scripts/pinned.test.mjs`와 같은 방식): 스크립트의 언어 목록이 원천과 같고, 검사 함수가 없는 언어는 실패한다 | 2.3 |
+| 2.4 | 스크립트가 같은 원천을 읽음(`test-images.mjs`, `pack-dev-images.mjs`, `m3a.mjs`의 기본 대상, `copy-resources.mjs`의 `IMAGE_DIRS`). 언어 목록과 언어별 검사를 부작용 없는 모듈로 뺌(6.2) | 그 모듈의 `node --test` 시험(`packages/ext-ui/scripts/pinned.test.mjs`와 같은 방식): 원천의 모든 언어에 계약 검사 함수가 있고, 함수가 없는 언어는 실패한다. `IMAGE_DIRS`가 `common`과 원천의 모든 `dev-<id>`다. 새 시험 파일은 같은 PR에서 `ci.yml`의 `node --test` 줄에 더한다 | 2.3 |
 | 2.5 | 하네스: `portCheck`의 응답 기대값, 핫 리로드 단계(6.3) | `packages/ext-ui/test/dev-queue.test.ts`: 새 필드와 단계를 받고, 범위 밖 값과 canary 필드를 거부한다. 판정 논리는 `vscode` 없는 모듈에 두고 그 시험을 먼저 쓴다 | 2.1 |
-| 2.6 | Go·Rust 예제의 서버 작업, 세 언어의 감시 실행 작업(6.4), 큐 단계 | `dev-queue.test.ts`의 "모든 큐 템플릿이 파서를 통과한다" 시험에 새 단계가 들어간 큐가 걸린다 | 2.5 |
+| 2.6 | Go·Rust 예제의 서버 작업, 세 언어의 감시 실행 작업(6.4), 큐 단계 | `dev-queue.test.ts`의 `M3-B queue templates` 묶음(`<파일> parses`): 새 단계가 든 큐를 2.5의 파서가 받기 전에는 실패한다 | 2.5 |
 | 2.7 | 보충 실측과 보고서(6.5) | 실측. 3.1 표의 Go·Python·Rust (c)·(d) | 2.4, 2.6 |
 | 2.8 | M5 언어 설계(`docs/superpowers/specs/`): 2.2의 결과로 네 언어의 이미지, 묶음, 예제, 캐시, 실측 기준 | 문서뿐 | 2.2 |
 
@@ -233,13 +245,11 @@ M5-B1 Node.js, M5-B2 C/C++, M5-B3 Java, M5-B4 C#. 언어마다 같은 틀이다.
 | 번호(n=3–6) | 작업 | 첫 실패 시험 또는 근거 | 선행 |
 |---|---|---|---|
 | n.1 | 그 언어의 구현 계획 | 문서뿐 | 2.8 |
-| n.2 | 개발 이미지 `images/dev-<id>`, 언어 목록에 더함. `sbuild-ui`·`sbuild-workspace` 판 올림 | 2.3의 `languages.test.ts`가 새 언어 항목 없이 실패한다(목록에만 더한 상태). `images/test-images.mjs`의 그 언어 계약 검사(도구 판, 읽기 전용 루트, tmpfs, `sbuild-watch` PID 1)가 이미지 없이 실패한다 | n.1 |
-| n.3 | 확장 묶음과 Machine 설정, 필요하면 고정 VSIX(`pinned-resources.json`) | `packages/ext-ui/test/extension-bundles.test.ts`: Cursor와 VS Code에서 그 언어의 묶음, 아키텍처별 생략, 함께 설치되는 확장의 안내 문구. 고정 VSIX면 `scripts/pinned.test.mjs`의 해시·판 검사 | n.2 |
-| n.4 | 의존성 캐시(있으면) | `container.test.ts`: 캐시 이름 → 경로, 볼륨 이름. 경로가 컴파일 결과나 언어 서버 색인을 담지 않는다는 판단은 설계에 근거를 적는다 | n.2 |
-| n.5 | `examples/<id>`와 `examples/schrodinger.yml` 대상 | `packages/cli/test/`의 `targets` 파서 시험에 그 예제의 `schrodinger.yml`을 넣는다(엄격 검사 통과). 봉인 빌드·실행은 `cli-docker` 잡과 `m3a.mjs`로 잰다 | n.1 |
-| n.6 | 실측 예제(`scripts/e2e/fixtures/m3b/<id>`, `.vscode/launch.json`·`tasks.json`)와 큐 `queue-<id>.json` | `dev-queue.test.ts`의 템플릿 파서 시험 | n.3, n.5 |
-| n.7 | 실측과 보고서: (a)–(d), 조건 3·13, 평문 위치, 게시자 신뢰, 메모리 | 실측. 두 편집기 | n.6 |
-| n.8 | 문서: `docs/extension.md`, `examples/README.md`, README 로드맵, `docs/operations/plaintext-locations.md`(새 편집기 기록이 있으면) | 같은 PR(n.2–n.6)에서 고친다. n.8은 실측 뒤 남은 문서다 | n.7 |
+| n.2 | **등록 PR**(6.2): 개발 이미지 `images/dev-<id>`, 언어 목록 항목, 확장 묶음과 설정 키(필요하면 편집기별 고정 VSIX), 의존성 캐시(있으면), 고르기 항목, 이미지 계약 검사. `sbuild-ui`·`sbuild-workspace` 판 올림 | 먼저 언어 목록 JSON에만 새 ID를 더한다. 2.3의 `languages.test.ts`(이미지·묶음·고르기·캐시 경로 없음)와 2.4의 스크립트 시험(계약 검사 함수 없음)이 실패한다. 이어서 `extension-bundles.test.ts`에 그 언어의 두 편집기 묶음, 아키텍처별 생략, 함께 설치되는 확장의 안내 문구를, `container.test.ts`에 캐시 이름 → 경로를 기대값으로 쓴다. 고정 VSIX면 `packages/ext-ui/scripts/pinned.test.mjs`의 해시·판 검사. 이미지 계약(도구 판, 읽기 전용 루트, tmpfs, 고정 진입점으로 기동)은 `pnpm images:test` | n.1, 2.3, 2.4 |
+| n.3 | `examples/<id>`와 `examples/schrodinger.yml` 대상 | `packages/cli/test/`의 `targets` 파서 시험에 그 예제의 `schrodinger.yml` 조각을 넣는다(엄격 검사 통과). 봉인 빌드·실행은 `cli-docker` 잡과 `m3a.mjs`로 잰다 | n.1 |
+| n.4 | 실측 예제(`scripts/e2e/fixtures/m3b/<id>`, `.vscode/launch.json`·`tasks.json`, 감시 실행 작업)와 큐 `queue-<id>.json` | `dev-queue.test.ts`: 새 언어의 `canaryFixture`와 `fixtureFiles` 기대값(언어 항목의 canary 모양), `M3-B queue templates`의 `queue-<id>.json parses` | n.2, n.3 |
+| n.5 | 실측과 보고서: (a)–(d), 조건 3·13, 평문 위치, 게시자 신뢰, 메모리, 의존성 캐시의 canary. **M5-B1(Node.js)은 (d)를 이벤트 기반 감시(`node --watch`)로 잰다**(6.4) | 실측. 두 편집기 | n.4 |
+| n.6 | 실측 뒤 남은 문서: README 로드맵, `docs/operations/plaintext-locations.md`(새 편집기 기록이 있으면). `docs/extension.md`, `docs/operations/offline-mirror.md`, `examples/README.md`는 n.2–n.4의 각 PR에서 고친다 | 문서뿐 | n.5 |
 
 ### W7 M6 클라우드 배포 검증 (P1, 요청자: 계정)
 
@@ -261,9 +271,9 @@ M5-B1 Node.js, M5-B2 C/C++, M5-B3 Java, M5-B4 C#. 언어마다 같은 틀이다.
 
 | 번호 | 작업 | 첫 실패 시험 또는 근거 | 선행 |
 |---|---|---|---|
-| 9.1 | CLI 릴리스 워크플로: 릴리스를 게시하면 감시를 빌드하고 CLI를 묶어 `check-cli-pack` 뒤 릴리스에 올린다(조건 16) | `scripts/release-workflows.test.mjs`(`node --test`): 워크플로의 트리거가 `release: published`이고, 잡이 `build:guard`, `check-cli-pack`, CLI 묶음 업로드를 한다. 파일이 없으면 실패한다 | — |
-| 9.2 | 1단계 완료 판정 보고서: 3장의 조건 16개를 근거와 함께 판정 | 문서 | W1–W8 |
-| 9.3 | 첫 릴리스 게시 | 요청자가 정한 시점 | 9.1, 요청자 |
+| 9.1 | CLI 릴리스 워크플로: 릴리스를 게시하면 감시를 빌드하고 CLI를 묶어 `check-cli-pack` 뒤 그 릴리스에 올린다. 시험 릴리스(시험 저장소나 미리보기 릴리스)로 `sbuild-ui.vsix`와 CLI 묶음이 함께 올라가는지 확인한다(조건 16) | `scripts/release-workflows.test.mjs`(`node --test`): 두 워크플로의 트리거가 `release: published`이고, CLI 잡이 `build:guard`, `check-cli-pack`, CLI 묶음 업로드를 하며, 올리는 VSIX는 `sbuild-ui.vsix` 하나다(작업 공간 VSIX는 올리지 않는다). 워크플로 파일이 없으면 실패한다. 같은 PR에서 `ci.yml`의 `node --test` 줄에 더한다 | — |
+| 9.2 | 1단계 완료 판정 보고서: 3장의 조건 16개를 근거와 함께 판정. 조건 16은 9.1의 시험 릴리스로 판정한다 | 문서 | W1–W8, 9.1 |
+| 9.3 | 첫 릴리스 게시 | 요청자가 정한 시점. 9.2 뒤가 기본이고, 요청자가 먼저 내기로 하면 미충족 조건을 릴리스 노트에 적는다(10장) | 9.1, 요청자 |
 
 ### W10 1단계 이후 (P2·P3)
 
@@ -275,6 +285,7 @@ M5-B1 Node.js, M5-B2 C/C++, M5-B3 Java, M5-B4 C#. 언어마다 같은 틀이다.
 flowchart LR
   W11["1.1 완료 기준"] --> W21["2.1 M5-A 계획"]
   W12["1.2 필수 검사"] -.-> W3
+  W24 --> W3
   W21 --> W22["2.2 스파이크"]
   W21 --> W23["2.3 언어 목록"]
   W23 --> W24["2.4 스크립트"]
@@ -287,17 +298,21 @@ flowchart LR
   W3 --> W4["W4 C/C++"]
   W4 --> W5["W5 Java"]
   W5 --> W6["W6 C#"]
-  W71["7.1 클라우드 스파이크"] --> W7["7.2–7.4"]
+  W71["7.1 클라우드 스파이크"] -.->|필요하면| W72["7.2 서버 수정"]
+  W71 --> W73["7.3 운영 문서"]
+  W72 --> W74["7.4 실측"]
+  W73 --> W74
   W81["8.1 경고"] --> W82["8.2 실측"]
   W91["9.1 CLI 릴리스"] --> W92["9.2 완료 판정"]
   W6 --> W92
-  W7 --> W92
+  W74 --> W92
   W82 --> W92
   W27 --> W92
-  W92 --> W93["9.3 첫 릴리스"]
+  W91 --> W93["9.3 첫 릴리스"]
+  W92 -.->|기본| W93
 ```
 
-- 언어 마일스톤은 차례로 간다. 앞 언어의 실측에서 찾은 공통 결함을 다음 언어 전에 고치기 위해서다. 스파이크(2.2)로 막힘이 없다고 나온 언어끼리는, 앞 언어의 실측 전에 다음 언어의 이미지와 묶음 작업(n.2–n.5)을 시작해도 된다. 그때도 판 올림은 필수 상태 검사(1.2)가 걸러야 한다.
+- 언어 마일스톤은 차례로 간다. 앞 언어의 실측에서 찾은 공통 결함을 다음 언어 전에 고치기 위해서다. 스파이크(2.2)로 막힘이 없다고 나온 언어끼리는, 앞 언어의 실측 전에 다음 언어의 등록과 예제 작업(n.2–n.3)을 시작해도 된다. 그때도 판 올림은 필수 상태 검사(1.2)가 걸러야 한다.
 - W7, W8, 9.1은 언어 작업과 상관없이 언제든 시작한다.
 
 ## 8. 시험 전략 (TDD)
@@ -317,6 +332,7 @@ flowchart LR
 
 - **거부 경로를 함께 시험한다.** 언어 항목이 빠진 언어, 범위 밖 큐 값, canary가 든 큐 필드, 동시 기동한 마이그레이션처럼 실패해야 하는 경우를 성공 경로와 같은 PR에서 시험한다.
 - **동작을 바꾸지 않는 정리(2.3, 2.4)는 지금 값을 시험으로 먼저 고정한다.** 고정 시험이 정리 전에 통과하고, 정리 뒤에도 그대로 통과해야 한다. 이 경우의 "첫 실패 시험"은 새 불변식(빠진 항목이면 실패)이다.
+- **`node --test` 시험은 CI에 하나씩 적는다.** `pnpm test`는 패키지의 Vitest만 돌린다. 스크립트 시험은 `ci.yml`이 파일마다 `node --test`로 부른다. 새 스크립트 시험을 더하는 PR은 그 줄도 더한다. 그러지 않으면 시험이 실패해도 CI가 통과한다.
 - **PR 전에 돌리는 것:** `pnpm typecheck`, `pnpm build`, `pnpm test`(Windows에서는 `--workspace-concurrency=1`), 해당하면 `node scripts/test-linux.mjs`, `pnpm images:test`, VSIX 패키징과 `node scripts/check-dev-hooks.mjs`. 숫자를 PR 본문에 적는다.
 
 ## 9. 위험
