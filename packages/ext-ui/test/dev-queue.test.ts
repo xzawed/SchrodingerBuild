@@ -787,6 +787,17 @@ describe('M3-B harness steps (Task 9)', () => {
     expect(one({ step: 'terminalCanary', cwd: 'proj' })).toEqual({ step: 'terminalCanary', cwd: 'proj' });
     expect(one({ step: 'portCheck', port: 8765, timeoutMs: 60000 })).toEqual({ step: 'portCheck', port: 8765, timeoutMs: 60000 });
     expect(bad({ step: 'portCheck', port: 70000, timeoutMs: 60000 })).toBe('steps.0.port');
+    expect(one({ step: 'portCheck', port: 8766, timeoutMs: 60000, expectBody: 'm3b-v1' })).toEqual({
+      step: 'portCheck',
+      port: 8766,
+      timeoutMs: 60000,
+      expectBody: 'm3b-v1',
+    });
+    // Only a fixture marker: no canary shape, no free text (M5-A plan).
+    for (const expectBody of ['', 'm3b-', 'm3b-' + 'a'.repeat(17), 'M3B-V1', 'm3b_v1', 'ct_' + '0'.repeat(32), 'sbuild-canary-' + '0'.repeat(24), 1]) {
+      expect(bad({ step: 'portCheck', port: 8766, timeoutMs: 60000, expectBody })).toBe('steps.0.expectBody');
+    }
+    expect(bad({ step: 'portCheck', port: 8766, timeoutMs: 60000, body: 'm3b-v1' })).toBe('steps.0.body');
     expect(one({ step: 'workspaceBytes', expect: 3221225472 })).toEqual({ step: 'workspaceBytes', expect: 3221225472 });
     expect(bad({ step: 'workspaceBytes', expect: 0 })).toBe('steps.0.expect');
   });
