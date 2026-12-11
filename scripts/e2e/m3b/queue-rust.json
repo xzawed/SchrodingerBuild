@@ -287,6 +287,33 @@
       ]
     },
     {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-watch",
+      "timeoutMs": 180000,
+      "detach": true
+    },
+    {
+      "step": "portCheck",
+      "window": "container",
+      "port": 8768,
+      "timeoutMs": 180000,
+      "expectBody": "m3b-v1"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "src/bin/m3b-serve/marker.rs",
+      "content": "pub const MARKER: &str = \"m3b-v2\";\n"
+    },
+    {
+      "step": "portCheck",
+      "window": "container",
+      "port": 8768,
+      "timeoutMs": 180000,
+      "expectBody": "m3b-v2"
+    },
+    {
       "step": "stopEditing",
       "window": "container",
       "switchTimeoutMs": 300000

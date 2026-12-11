@@ -934,6 +934,62 @@ describe('M3-B queue templates', () => {
   }
 });
 
+// M5-A Task 5 (design 2.6, 6.4): each M3-B fixture runs a server under a watch task. After the last scan, the queue
+// starts it, sees v1 on the forwarded port, saves v2 into the marker file and sees v2.
+describe('M5-A hot reload fixtures', () => {
+  const e2e = join(__dirname, '..', '..', '..', 'scripts', 'e2e');
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+  const cases = [
+    { lang: 'go', port: 8767, marker: 'cmd/serve/marker.go' },
+    { lang: 'python', port: 8766, marker: 'm3b_marker.py' },
+    { lang: 'rust', port: 8768, marker: 'src/bin/m3b-serve/marker.rs' },
+  ] as const;
+
+  for (const { lang, port, marker } of cases) {
+    const fixture = join(e2e, 'fixtures', 'm3b', lang);
+
+    it(`${lang}: after the last secretScan the queue starts m3b-watch, checks v1, saves v2 and checks v2`, () => {
+      const { steps } = parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', `queue-${lang}.json`), 'utf8'))));
+      const names = steps.map((s) => s.step);
+      const lastScan = names.lastIndexOf('secretScan');
+      const lastStop = names.lastIndexOf('stopEditing');
+      const at = steps.findIndex((s) => s.step === 'runTask' && s.label === 'm3b-watch');
+      expect(at).toBeGreaterThan(lastScan);
+      expect(at + 3).toBeLessThan(lastStop);
+      expect(steps[at]).toMatchObject({ step: 'runTask', window: 'container', label: 'm3b-watch', detach: true });
+      expect(steps[at + 1]).toMatchObject({ step: 'portCheck', window: 'container', port, expectBody: 'm3b-v1' });
+      expect(steps[at + 2]).toMatchObject({ step: 'writeFile', window: 'container', path: marker });
+      expect(steps[at + 3]).toMatchObject({ step: 'portCheck', window: 'container', port, expectBody: 'm3b-v2' });
+      // v2 is the marker file with only the marker changed, so it builds the same way.
+      const written = steps[at + 2] as { content: string };
+      expect(written.content).toContain('m3b-v2');
+      expect(written.content).toBe(readFileSync(join(fixture, ...marker.split('/')), 'utf8').replace('m3b-v1', 'm3b-v2'));
+    });
+
+    it(`${lang}: the fixture has the background task m3b-watch, its script and a v1 marker file`, () => {
+      const tasks = JSON.parse(readFileSync(join(fixture, '.vscode', 'tasks.json'), 'utf8')) as {
+        tasks: { label: string; command: string; isBackground?: boolean }[];
+      };
+      const watch = tasks.tasks.find((t) => t.label === 'm3b-watch');
+      expect(watch?.isBackground).toBe(true);
+      expect(watch?.command.startsWith('sh .vscode/m3b-watch.sh ')).toBe(true);
+      expect(existsSync(join(fixture, '.vscode', 'm3b-watch.sh'))).toBe(true);
+      expect(readFileSync(join(fixture, ...marker.split('/')), 'utf8')).toContain('m3b-v1');
+    });
+  }
+
+  it('the three fixtures carry the same watch script', () => {
+    const [first, ...rest] = cases.map(({ lang }) => readFileSync(join(e2e, 'fixtures', 'm3b', lang, '.vscode', 'm3b-watch.sh'), 'utf8'));
+    for (const other of rest) expect(other).toBe(first);
+  });
+});
+
 // M3-B follow-up (2026-11-29): after B11's stopEditing, the window that came up without the clone read the step that
 // switched windows (10) but an older progress value (9), and waited for a container window that never came.
 describe('resumeAt', () => {

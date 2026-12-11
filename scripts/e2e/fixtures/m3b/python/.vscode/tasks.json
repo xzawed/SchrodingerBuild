@@ -19,6 +19,16 @@
       },
       "problemMatcher": [],
       "isBackground": true
+    },
+    {
+      "label": "m3b-watch",
+      "type": "shell",
+      "command": "sh .vscode/m3b-watch.sh py python3 m3b_app.py",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "isBackground": true
     }
   ]
 }
