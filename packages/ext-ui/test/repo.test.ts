@@ -63,7 +63,7 @@ test('write then read sbuild config through git config --local and set core.long
   execFileSync('git', ['-C', dir, 'config', '--local', 'sbuild.devImage', 'rust']);
   expect(await readSbuildConfig(dir)).toEqual({ server: 'https://sbuild.example', projectId: PROJECT, cloneId, devImage: 'rust' });
 
-  execFileSync('git', ['-C', dir, 'config', '--local', 'sbuild.devImage', 'java']);
+  execFileSync('git', ['-C', dir, 'config', '--local', 'sbuild.devImage', 'cobol']);
   execFileSync('git', ['-C', dir, 'config', '--local', 'sbuild.other.server', 'https://not-this.example']);
   expect(await readSbuildConfig(dir)).toEqual({ server: 'https://sbuild.example', projectId: PROJECT, cloneId });
 }, GIT_TIMEOUT_MS);

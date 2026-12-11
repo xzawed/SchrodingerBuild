@@ -1,0 +1,142 @@
+// One entry per built-in dev language (phase-1 roadmap design 6.2): the extension bundle, the dependency cache paths,
+// the Machine settings of the language's extensions and the picker text. No vscode: the tests load it.
+import { existsSync, readFileSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import { BUILTIN_DEV_IMAGES, type BuiltinDevImage, type DevCacheName } from '@sbuild/ext-protocol';
+// Type only: container.ts builds its cache table and Machine settings from LANGUAGES, so a value import would cycle.
+import type { EditorKind } from './container.js';
+
+export type BundleItem = { id: string; from: 'gallery' } | { id: string; from: 'vsix'; resource: string };
+
+export interface LanguageEntry {
+  /** The description next to the language in the dev image picker. */
+  pickerDescription: string;
+  /** Container path of each dependency cache the language owns in languages.json (M3-B design 5.6, D7). */
+  caches: Partial<Record<DevCacheName, string>>;
+  /** Every `settings` key starts with one of these: the namespaces of the language's own extensions. */
+  settingPrefixes: readonly string[];
+  /** Machine settings for the language's extensions. Every container gets the settings of all languages. */
+  settings: Record<string, unknown>;
+  /** The extensions to install in the container (M3-B design 5.2, 5.5). May be empty. */
+  bundle(editor: EditorKind, arch: string | undefined): { items: BundleItem[]; skipped: string[] };
+  /** Extensions the editor installs along with a bundle item, by item ID, named in the install notice. */
+  pulledAlong: Record<string, Record<EditorKind, string[]>>;
+}
+
+/** The pinned rust-analyzer VSIX for Cursor, in the extension's resources (`pinned-resources.json`). */
+export const RUST_ANALYZER_VSIX = 'rust-analyzer-linux-x64.vsix';
+const RUST_ANALYZER = 'rust-lang.rust-analyzer';
+const CODELLDB = 'vadimcn.vscode-lldb';
+
+export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
+  go: {
+    pickerDescription: 'Go 1.24 + gopls',
+    caches: { 'go-modules': '/root/go/pkg/mod' },
+    settingPrefixes: ['go.'],
+    settings: {
+      'go.toolsManagement.checkForUpdates': 'off',
+      'go.toolsManagement.autoUpdate': false,
+    },
+    bundle: () => ({ items: [{ id: 'golang.go', from: 'gallery' }], skipped: [] }),
+    pulledAlong: {},
+  },
+  python: {
+    pickerDescription: 'Python 3.12',
+    // pip's HTTP cache only (pip 23.3+ `http-v2`): pip also keeps wheels it builds from a versioned source archive in
+    // `wheels/`, which can be the project's own code (M3-B final review).
+    caches: { pip: '/root/.cache/pip/http-v2' },
+    settingPrefixes: ['basedpyright.', 'python.', 'cursorpyright.'],
+    settings: {
+      // The default (fromEnvironment) asks ms-python.python for the interpreter and fails activation without it.
+      'basedpyright.importStrategy': 'useBundled',
+      // ms-python.debugpy pulls in ms-python.python and, in Cursor, anysphere.cursorpyright; only basedpyright
+      // serves Python (M3-B design 5.2, keys read from those extensions in the Task 5 check).
+      'python.languageServer': 'None',
+      'cursorpyright.disableLanguageServices': true,
+    },
+    bundle: () => ({
+      items: [
+        { id: 'detachhead.basedpyright', from: 'gallery' },
+        { id: 'ms-python.debugpy', from: 'gallery' },
+      ],
+      skipped: [],
+    }),
+    // M3-B spike S1 for Cursor, Task 10 (B10) for VS Code, whose ms-python.python brings its extension pack.
+    pulledAlong: {
+      'ms-python.debugpy': {
+        cursor: ['ms-python.python', 'anysphere.cursorpyright'],
+        code: ['ms-python.python', 'ms-python.vscode-pylance', 'ms-python.vscode-python-envs'],
+      },
+    },
+  },
+  rust: {
+    pickerDescription: 'Rust 1.88 + rust-src',
+    caches: { 'cargo-registry': '/root/.cargo/registry', 'cargo-git': '/root/.cargo/git' },
+    settingPrefixes: [],
+    settings: {},
+    /**
+     * Cursor's marketplace lags the VS Code engine: rust-analyzer from 0.3.3121 (stable) and 0.4.3115 (nightly) needs
+     * VS Code ^1.144, so Cursor gets the last compatible stable release as a pinned linux-x64 VSIX (0.4.x builds are
+     * nightlies). Other architectures get none (not measurable here). Only missing IDs are installed, so a new pin
+     * does not replace a rust-analyzer already in a container extensions volume.
+     */
+    bundle: (editor, arch) => {
+      const codelldb: BundleItem = { id: CODELLDB, from: 'gallery' };
+      if (editor === 'code') return { items: [{ id: RUST_ANALYZER, from: 'gallery' }, codelldb], skipped: [] };
+      if (arch !== 'amd64') return { items: [codelldb], skipped: [RUST_ANALYZER] };
+      return { items: [{ id: RUST_ANALYZER, from: 'vsix', resource: RUST_ANALYZER_VSIX }, codelldb], skipped: [] };
+    },
+    pulledAlong: {},
+  },
+};
+
+/** Machine settings that are not a language's: every container gets these and the settings of all languages. */
+export const COMMON_MACHINE_SETTINGS: Readonly<Record<string, unknown>> = {
+  'files.autoSave': 'afterDelay',
+  'files.autoSaveDelay': 1000,
+  'workbench.localHistory.enabled': false,
+  // The container extension copies the host git config (with the e-mail address) into /root on every attach,
+  // and forwards the host SSH and GPG agents, which would let code in the container sign with the user's keys
+  // (M3-B spike S5, design 5.9). Measured in the final review: on a profile's first session Cursor read these too
+  // late and did both anyway, so HOST_FORWARD_CLEANUP_SCRIPT is the control; these only narrow it.
+  'dev.containers.copyGitConfig': false,
+  'dev.containers.enableSSHAgentForwarding': false,
+  'dev.containers.enableGPGAgentForwarding': false,
+  // The editor would keep terminal scrollback and command history on the host (M3-B spike S6, design 5.11).
+  'terminal.integrated.enablePersistentSessions': false,
+  'terminal.integrated.persistentSessionReviveProcess': 'never',
+  'terminal.integrated.shellIntegration.history': 0,
+};
+
+/** The dev image picker's items, in the order of the language list source. */
+export function devImagePickItems(): Array<{ label: BuiltinDevImage; description: string }> {
+  return BUILTIN_DEV_IMAGES.map((label) => ({ label, description: LANGUAGES[label].pickerDescription }));
+}
+
+/**
+ * What a language still lacks before it can be registered, in this order: `image` (no `images/dev-<id>/Dockerfile`),
+ * `label` (no `io.sbuild.lang=<id>` in it), `entry` (no entry; nothing further is checked), `picker` (blank
+ * description), `cache:<name>` (a cache languages.json gives the language has no absolute path), `setting:<key>` (a
+ * key outside the entry's prefixes). An empty bundle is allowed. Reads the repository; for tests.
+ */
+export function languageProblems(id: string, entry: LanguageEntry | undefined, repoRoot: string): string[] {
+  const problems: string[] = [];
+  const dockerfile = join(repoRoot, 'images', `dev-${id}`, 'Dockerfile');
+  const text = existsSync(dockerfile) ? readFileSync(dockerfile, 'utf8') : undefined;
+  if (text === undefined) problems.push('image');
+  if (text === undefined || !text.split(/\s+/).includes(`io.sbuild.lang=${id}`)) problems.push('label');
+  if (entry === undefined) return [...problems, 'entry'];
+  if (entry.pickerDescription.trim() === '') problems.push('picker');
+  const source = JSON.parse(readFileSync(join(repoRoot, 'packages', 'ext-protocol', 'src', 'languages.json'), 'utf8')) as Array<{
+    id: string;
+    caches: DevCacheName[];
+  }>;
+  for (const name of source.find((l) => l.id === id)?.caches ?? []) {
+    const path = entry.caches[name];
+    if (path === undefined || !posix.isAbsolute(path)) problems.push(`cache:${name}`);
+  }
+  for (const key of Object.keys(entry.settings)) {
+    if (!entry.settingPrefixes.some((prefix) => key.startsWith(prefix))) problems.push(`setting:${key}`);
+  }
+  return problems;
+}
