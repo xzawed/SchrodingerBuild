@@ -8,6 +8,7 @@ import {
   MIN_VSCODE_VERSION,
   editorRefusedNotice,
   editorVerdict,
+  forwardsHostCredentials,
 } from '../src/editor-support.js';
 
 const manifest = (pkg: string) =>
@@ -70,6 +71,13 @@ describe('editorVerdict', () => {
 
   test('Cursor is judged by engines.vscode, not by the engine version it reports', () => {
     for (const v of ['1.128.0', '1.105.1', '1.150.0', 'abc']) expect(editorVerdict('cursor', v)).toEqual({ ok: true });
+  });
+
+  test('a reattached container window ends the session only on an editor that forwards host credentials', () => {
+    // The container window skips the version floor (a reattach on 1.132.1+ can go on editing), not this check.
+    for (const v of ['1.149.0', '1.150.0-insider', '2.0.0']) expect(forwardsHostCredentials('code', v)).toBe(true);
+    for (const v of ['1.148.9', '1.144.0', '1.132.1', '1.120.0', 'abc']) expect(forwardsHostCredentials('code', v)).toBe(false);
+    expect(forwardsHostCredentials('cursor', '1.150.0')).toBe(false);
   });
 
   test('the labels are the bounds without their patch numbers', () => {

@@ -83,7 +83,7 @@ import { keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan
 import { CLONE_SCAN_START_TIMEOUT_MS } from './end-rules.js';
 import { devImagePickItems } from './languages.js';
 import { leftoverVerdict } from './leftover.js';
-import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
+import { HOST_FORWARDING_VSCODE_VERSION, MIN_VSCODE_VERSION, editorRefusedNotice, editorVerdict } from './editor-support.js';
 import { startStateWrites } from './install-attempts.js';
 import { updateTogether } from './state-batch.js';
 import { statusText } from './status.js';
@@ -103,15 +103,22 @@ function error(ctx: UiContext, id: MessageId, message: string, ...items: string[
 }
 
 /**
- * True (after telling the user) when this editor cannot pass the keys to the container (`editorVerdict`). Checked before
- * any prompt, login or container: on such an editor the session would otherwise be issued and the container started,
- * and only then would the workspace fail to start (M4 e2e, VS Code 1.120.0).
+ * True (after telling the user) when this editor cannot pass the keys to the container, or hands the host's credentials
+ * to it (`editorVerdict`). Checked before any prompt, login or container: on such an editor the session would otherwise
+ * be issued and the container started, and only then would the workspace fail to start (M4 e2e, VS Code 1.120.0) or
+ * container code reach the host's git credentials (M5-A e2e, VS Code 1.150.0).
  */
 function editorRefused(ctx: UiContext): boolean {
   const verdict = editorVerdict(editorKind(vscode.env.uriScheme), vscode.version);
   if (verdict.ok) return false;
-  ctx.log(`editor version ${verdict.shown ?? '(unparsed)'} is below ${MIN_VSCODE_VERSION}; not starting`);
-  void error(ctx, 'editorTooOld', editorTooOldNotice(verdict));
+  const shown = verdict.shown ?? '(unparsed)';
+  if (verdict.reason === 'hostForwarding') {
+    ctx.log(`editor version ${shown} is ${HOST_FORWARDING_VSCODE_VERSION} or later (agent host forwarding); not starting`);
+    void error(ctx, 'editorHostForwarding', editorRefusedNotice(verdict));
+  } else {
+    ctx.log(`editor version ${shown} is below ${MIN_VSCODE_VERSION}; not starting`);
+    void error(ctx, 'editorTooOld', editorRefusedNotice(verdict));
+  }
   return true;
 }
 
