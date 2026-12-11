@@ -27,6 +27,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { LANGS } from '../lib/languages.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT_DIR = join(tmpdir(), 'sbuild-e2e');
@@ -795,7 +796,7 @@ async function runCommand(rest) {
   const r9Paths = (flag('--r9') ?? '').split(',').filter(Boolean);
   for (const p of r9Paths) if (!(p in WORST) || p === 'expired') fail(`--r9 takes revoked, unreachable, cli-exit, cli-hang (expired: m3a.mjs r9)`);
   const crypto = await import(pathToFileURL(join(ROOT, 'packages', 'crypto', 'dist', 'index.js')).href);
-  const targets = (flag('--targets') ?? 'rust,go,python').split(',');
+  const targets = (flag('--targets') ?? LANGS.join(',')).split(',');
   const testbed = flag('--testbed') ?? 'xzawed/sbuild-m3-testbed';
   await mkdir(WORK, { recursive: true });
   const startedMs = Date.now();

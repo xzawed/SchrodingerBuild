@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { LANGS } from '../scripts/lib/languages.mjs';
+import { TOOL_CHECKS } from './image-checks.mjs';
 
 const TEST_LABEL = 'io.sbuild.test=1';
 const IMAGES_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -17,7 +19,6 @@ const REPO_ROOT = path.resolve(IMAGES_DIR, '..');
 // Fixed part of the dev container run arguments, shared with the extension's runArgs.
 // The /repo bind mount and the editor volumes are added by runArgs, not here.
 const RUN_FLAGS = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'ext-ui', 'src', 'run-flags.json'), 'utf8'));
-const LANGS = ['go', 'python', 'rust'];
 const imageTag = (lang) => `sbuild-dev-${lang}:test`;
 
 const WATCH_TIMEOUT_SEC = '8';
@@ -328,22 +329,9 @@ function checkTools(lang, id) {
     pass &&= ok;
     outputs.push(`${args.join(' ')} -> ${ok ? oneLine(text.split('\n')[0], 80) : `FAILED (exit ${r.code}) ${oneLine(text, 120)}`}`);
   };
-  if (lang === 'go') {
-    run(['gopls', 'version'], /v0\.18\.1\b/);
-    run(['go', 'version'], /^go version go1\.24/m);
-    run(['dlv', 'version'], /^Version: 1\.25\.2\b/m);
-  } else if (lang === 'python') {
-    run(['python3', '--version'], /^Python 3\.12/m);
-    run(['git', '--version'], /^git version/m);
-  } else if (lang === 'rust') {
-    // The editor reads PATH from a login shell, and Debian's /etc/profile resets root's PATH (M3-B spike S1).
-    run(['bash', '-lc', 'command -v cargo'], /^\/usr\/local\/cargo\/bin\/cargo$/m);
-    run(['cargo', '--version'], /^cargo 1\.88\./m);
-    run(['rustup', 'component', 'list', '--installed'], /^rust-src\b/m);
-    run(['tini', '--version'], /^tini version/m);
-  } else {
-    throw new Error(`no tool check for ${lang}`);
-  }
+  const checks = TOOL_CHECKS[lang];
+  if (!checks) throw new Error(`no tool check for ${lang}`);
+  for (const [args, expect] of checks) run(args, expect);
   run(['ps', '-e'], /PID/);
   record(lang, '4 tools', pass, outputs.join('; '));
 }

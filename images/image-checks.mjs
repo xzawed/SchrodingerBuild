@@ -1,0 +1,23 @@
+// Tool checks of the dev container contract (item 4 of test-images.mjs), one list per language.
+// Each check is `docker exec <container> ...args`; it passes on exit 0 with output matching the pattern.
+// image-checks.test.mjs requires one list per language in packages/ext-protocol/src/languages.json.
+
+/** @type {Record<string, Array<[string[], RegExp]>>} */
+export const TOOL_CHECKS = {
+  go: [
+    [['gopls', 'version'], /v0\.18\.1\b/],
+    [['go', 'version'], /^go version go1\.24/m],
+    [['dlv', 'version'], /^Version: 1\.25\.2\b/m],
+  ],
+  python: [
+    [['python3', '--version'], /^Python 3\.12/m],
+    [['git', '--version'], /^git version/m],
+  ],
+  rust: [
+    // The editor reads PATH from a login shell, and Debian's /etc/profile resets root's PATH (M3-B spike S1).
+    [['bash', '-lc', 'command -v cargo'], /^\/usr\/local\/cargo\/bin\/cargo$/m],
+    [['cargo', '--version'], /^cargo 1\.88\./m],
+    [['rustup', 'component', 'list', '--installed'], /^rust-src\b/m],
+    [['tini', '--version'], /^tini version/m],
+  ],
+};
