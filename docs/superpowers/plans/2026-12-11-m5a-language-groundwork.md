@@ -34,11 +34,15 @@
 | 언어 ID 형식 | `^[a-z][a-z0-9]*$`, 16자 이하 | 이미지 태그(`sbuild-dev-<id>`), 폴더(`images/dev-<id>`), 라벨 값에 그대로 쓴다. `c++`·`c#`처럼 기호가 든 이름은 쓰지 않는다(Task 7에서 `cpp`, `csharp`) |
 | "없는 언어"의 예 | `cobol` | 언어 목록에 들어갈 리 없는 이름. 지금 `java`를 쓰는 시험 다섯 곳을 바꾼다 |
 | 언어 설정 키의 접두사 | Go: `go.`. Python: `basedpyright.`, `python.`, `cursorpyright.`. Rust: 없음(지금 키 없음) | 지금 `machineSettings()`의 언어 키가 이 접두사 안에 있다 |
-| `expectBody` 형식 | 1–64자, `^[A-Za-z0-9._-]+$` | 표식만 받는다. 소스나 canary를 넣을 수 없게 문자를 좁힌다 |
+| `expectBody` 형식 | `^m3b-[a-z0-9]{1,16}$` | 실측 예제의 표식만 받는다. 하네스 canary(`c<채널>_<32자리 hex>`)와 M3-A식 canary(`sbuild-canary-…`)는 이 모양이 아니라 들어갈 수 없다 |
 | 응답 비교 | 본문을 4096바이트까지 읽어 UTF-8로 풀고, 앞뒤 공백을 뺀 값이 `expectBody`와 같으면 맞음. 요청마다 2초 상한, 1초 간격으로 다시 묻는다 | 본문은 결과에 남기지 않는다(`bodyMatched`, `bodyWaitMs`만) |
 | 감시 실행 포트 | Python 8766, Go 8767, Rust 8768(모두 컨테이너 안 `127.0.0.1`) | 기존 `m3b-serve`의 8765와 겹치지 않는다. `m3b.mjs`가 큐의 포트가 이 PC에서 비었는지 먼저 본다 |
 | 표식 | 처음 `m3b-v1`, 저장 뒤 `m3b-v2` | 표식은 소스 상수다. 파일을 요청마다 읽는 서버면 감시 없이도 바뀌므로, 다시 빌드·실행해야 바뀌게 한다 |
-| 감시 방식(세 언어) | 실측 예제의 셸 스크립트 `.vscode/m3b-watch.sh`가 1초마다 소스의 수정 시각을 보고, 바뀌면 앞 프로세스를 끝낸 뒤 다시 빌드·실행한다 | 제품 이미지에 측정용 패키지를 더하지 않는다(설계 6.4). 이벤트 기반 감시는 M5-B1(`node --watch`)이 잰다 |
+| 감시 방식(세 언어) | 실측 예제의 셸 스크립트 `.vscode/m3b-watch.sh`가 1초마다 소스의 수정 시각을 보고, 바뀌면 앞 프로세스 그룹을 끝낸 뒤 다시 빌드·실행한다. 자식은 `setsid`로 자기 프로세스 그룹에서 띄운다(`go run`·`cargo run`이 띄운 손자까지 끝내기 위해). 작업은 `sh .vscode/m3b-watch.sh …`로 부른다(Windows 클론에서 실행 비트가 없어도 되게) | 제품 이미지에 측정용 패키지를 더하지 않는다(설계 6.4). 이벤트 기반 감시는 M5-B1(`node --watch`)이 잰다 |
+| Rust 서버의 자리 | `src/bin/m3b-serve/main.rs`와 `src/bin/m3b-serve/marker.rs`(바이너리 이름 `m3b-serve`) | `src/bin/<이름>.rs`는 그 자체가 크레이트 루트라 `src/marker.rs`를 모듈로 찾지 못한다. 폴더형 바이너리는 `mod marker;`로 옆 파일을 쓴다 |
+| canary 모양의 자리(설계 6.2와 다름) | 하네스 쪽 `dev-queue.ts`의 `CANARY_FIXTURES: Record<FixtureLang, …>`. `CANARY_SUFFIXES`는 리터럴 튜플로 남기고, 언어 접미사 뒤의 `'.txt'`(코드가 아닌 `canaryWrite`용)까지 시험으로 고정한다 | 실측 예제의 canary는 하네스 코드라 제품 모듈(`languages.ts`)에 두지 않는다. Task 2 PR에서 설계 6.2에 `**[M5-A 구현]**` 문단을 단다 |
+| 이미지 계약 검사의 모양(설계 6.2와 다름) | 언어별 함수 대신 데이터 `TOOL_CHECKS: Record<언어, [명령, 정규식][]>` | 키가 원천의 언어와 같은지 시험하므로, 빠진 언어는 함수가 없을 때와 같이 실패한다. Task 3 PR에서 설계 6.2에 `**[M5-A 구현]**` 문단을 단다 |
+| 빈 확장 묶음 | 허용한다. 언어 항목이 있는지는 `Record` 타입과 `languageProblems`가 본다 | Node.js는 편집기에 들어 있는 TypeScript 기능과 `js-debug`만 쓸 수 있다(스파이크 S1). 그때 "묶음이 비면 실패"는 맞는 등록을 막는다 |
 | `m3a.mjs`의 기본 대상 순서 | 원천 순서(`go,python,rust`). 지금은 `rust,go,python` | 순서는 측정 결과에 영향이 없다. `--targets`로 바꿀 수 있다 |
 
 ## 실행과 협업
@@ -59,7 +63,7 @@
 AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제약:
 
 - **동작을 바꾸지 않는다(Task 2·3).** 세 언어의 묶음, 합친 Machine 설정, 캐시 경로, 고르기 순서와 문구, 실측 예제 파일이 지금과 같다. 지금 값을 시험으로 먼저 고정하고, 정리 뒤에도 그 시험이 그대로 통과해야 한다.
-- **판 올림:** Task 2는 `ext-protocol`의 `src`를 바꾸므로 `packages/ext-workspace/package.json`의 판을 올린다(0.3.17 → 0.3.18, 그때 `master`의 판에서 하나 올림). 이 계획은 이미지 내용(`images/dev-*`, `images/common`)을 바꾸지 않으므로 `sbuild-ui` 판은 올리지 않는다. `images/test-images.mjs`와 새 `images/image-checks.mjs`는 이미지에 들어가지 않는다(Dockerfile은 `common/sbuild-watch`만 복사한다).
+- **판 올림:** Task 2는 `ext-protocol`의 `src`를 바꾸므로 `packages/ext-workspace/package.json`의 판을 올린다(0.3.17 → 0.3.18, 그때 `master`의 판에서 하나 올림). 이 계획은 이미지 내용(`images/dev-*`, `images/common`)을 바꾸지 않으므로 `sbuild-ui` 판은 올리지 않는다. AGENTS.md는 "`images/`를 바꾸면" 올린다고 하지만, 그 이유는 같은 태그(`sbuild-dev-<언어>:<sbuild-ui 판>`)의 이미지를 다시 빌드하지 않기 때문이다. Task 3이 바꾸는 `images/test-images.mjs`와 새 `images/image-checks.mjs`는 이미지에 들어가지 않는다(Dockerfile은 `common/sbuild-watch`만 복사한다). 이 예외를 Task 3 PR 본문에 적는다.
 - **Microsoft 전용 확장에 기대지 않는다**(설계 3.1 (a), 두 편집기 모두). Cursor에는 Open VSX 또는 고정 VSIX만.
 - **하네스 결과에는 참·거짓, 개수, 시간, 종료 코드, 판 번호만 남긴다.** 응답 본문, 평문 경로, canary 값은 남기지 않는다. `expectBody`는 표식만 받는다.
 - **`node --test` 시험 파일을 더하면 같은 PR에서 `.github/workflows/ci.yml`에 그 줄을 더한다.** `pnpm test`는 패키지의 Vitest만 돌린다.
@@ -72,7 +76,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 1. **라벨이 언어 ID인 사용자 이미지:** `devImage: <ref>` 이미지의 `io.sbuild.lang` 라벨로 묶음을 고른다(`container.ts`의 이미지 판정). 라벨 `rust`는 받고 `cobol`은 받지 않아야 한다. Task 2 Step 1에 시험이 있다.
 2. **이름공간이 없는 설정 키:** 언어 항목이 `files.exclude` 같은 편집기 전역 키를 내면 모든 컨테이너에 걸린다. Task 2 Step 1의 접두사 시험이 막는다.
 3. **응답이 크거나, 비었거나, 바이너리이거나, 연결이 끊김:** `httpGetBody`는 4096바이트에서 자르고, 오류는 `undefined`로 보고 다시 묻는다. 결과에 본문이 없다. Task 4 Step 1에 시험이 있다.
-4. **감시 스크립트가 앞 프로세스를 끝내지 못해 포트가 이미 쓰임:** 저장 뒤 새 프로세스가 `EADDRINUSE`로 죽으면 옛 표식이 남는다. Task 5 Step 4가 실제 개발 이미지에서 두 번 바꿔 본다.
+4. **감시 스크립트가 앞 프로세스를 끝내지 못해 포트가 이미 쓰임:** `go run`·`cargo run`은 서버를 손자 프로세스로 띄운다. 그것이 남으면 새 프로세스가 `EADDRINUSE`로 죽고 옛 표식이 남는다. 프로세스 그룹(`setsid`)으로 끝내고, Task 5 Step 4가 실제 개발 이미지에서 두 번 바꿔 본다.
 5. **VSIX에서 빠진 이미지 폴더:** 원천에 있는데 `images/dev-<id>`가 없으면 `copy-resources.mjs`가 조용히 넘어가지 않아야 한다. Task 3 Step 1의 시험이 모든 폴더가 있는지 본다.
 
 ---
@@ -123,6 +127,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - Modify: `packages/ext-ui/src/dev-queue.ts`(`FIXTURE_LANGS`, `CANARY_SUFFIXES`, `fixtureFiles`)
 - Modify: `packages/ext-ui/test/container.test.ts`, `dev-queue.test.ts`, `repo.test.ts`(`java` → `cobol`)
 - Modify: `packages/ext-workspace/package.json`(판 하나 올림)
+- Modify: `docs/superpowers/specs/2026-12-11-phase1-completion-roadmap-design.md`(6.2의 `[M5-A 구현]` 문단)
 
 **Interfaces:**
 - Produces (`packages/ext-ui/src/languages.ts`):
@@ -130,12 +135,12 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `const LANGUAGES: Record<BuiltinDevImage, LanguageEntry>`
   - `const COMMON_MACHINE_SETTINGS: Record<string, unknown>`(지금 `machineSettings()`의 언어 밖 키)
   - `function devImagePickItems(): Array<{ label: BuiltinDevImage; description: string }>`(원천 순서)
-  - `function languageProblems(id: string, entry: LanguageEntry | undefined, repoRoot: string): string[]`(빠진 것의 이름 목록: `'image'`, `'label'`, `'bundle:cursor'`, `'bundle:code'`, `'picker'`, `'cache:<name>'`, `'setting:<key>'`)
+  - `function languageProblems(id: string, entry: LanguageEntry | undefined, repoRoot: string): string[]`(빠진 것의 이름 목록, 이 순서: `'image'`(Dockerfile 없음), `'label'`(`io.sbuild.lang=<id>` 없음), `'entry'`(항목 없음. 이때 아래는 보지 않는다), `'picker'`(설명이 비었음), `'cache:<name>'`(JSON의 그 언어 캐시에 절대 경로 없음), `'setting:<key>'`(접두사 밖 키))
   - `BundleItem`과 `RUST_ANALYZER_VSIX`는 이 파일로 옮기고 `extension-bundles.ts`가 다시 내보낸다(기존 import가 깨지지 않게).
 - Produces (`packages/ext-ui/src/dev-queue.ts`, 하네스 전용):
   - `const CANARY_FIXTURES: Record<FixtureLang, { suffix: Exclude<CanarySuffix, '.txt'>; files(dir: string, canaryTest: string): Array<{ path: string; content: string }> }>`. 실측 예제의 canary 모양은 하네스 코드라 제품 모듈(`languages.ts`)에 두지 않는다. `Record`라 빠진 언어는 타입 검사가 잡는다.
   - `CANARY_SUFFIXES`는 지금처럼 리터럴 튜플로 남긴다(큐 구문 분석의 `CanarySuffix` 타입).
-- Consumes: `BUILTIN_DEV_IMAGES`, `DEV_CACHE_NAMES`, `type DevCacheName`, `type BuiltinDevImage`(`@sbuild/ext-protocol`), `type EditorKind`(`container.ts`).
+- Consumes: `BUILTIN_DEV_IMAGES`, `DEV_CACHE_NAMES`, `type DevCacheName`, `type BuiltinDevImage`(`@sbuild/ext-protocol`), `type EditorKind`(`container.ts`, `import type`로. `container.ts`가 `languages.ts`를 값으로 불러 `machineSettings`를 만드므로 값 import는 순환이 된다).
 - 기존 함수의 시그니처는 바꾸지 않는다: `languageBundle(lang, editor, arch)`, `pulledAlong(id, editor)`, `devCacheTarget(name)`, `machineSettings()`, `fixtureFiles(lang, dir, canaryTest, canaryTerminal)`.
 
 - [ ] **Step 1: 실패하는 시험을 쓴다.**
@@ -155,7 +160,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
   `packages/ext-ui/test/languages.test.ts`:
   - `for (const id of BUILTIN_DEV_IMAGES) expect(languageProblems(id, LANGUAGES[id], REPO_ROOT)).toEqual([])`
-  - `expect(languageProblems('cobol', undefined, REPO_ROOT)).toEqual(['image', 'label', 'bundle:cursor', 'bundle:code', 'picker'])`
+  - `expect(languageProblems('cobol', undefined, REPO_ROOT)).toEqual(['image', 'label', 'entry'])`
   - 접두사: 가짜 항목에 `settings: { 'files.exclude': {} }`, `settingPrefixes: ['go.']`이면 `languageProblems`에 `'setting:files.exclude'`가 있다.
   - 키 겹침: 모든 언어의 `settings` 키와 `COMMON_MACHINE_SETTINGS` 키가 서로 겹치지 않는다.
   - 고르기 목록이 지금과 같다: `expect(devImagePickItems()).toEqual([{ label: 'go', description: 'Go 1.24 + gopls' }, { label: 'python', description: 'Python 3.12' }, { label: 'rust', description: 'Rust 1.88 + rust-src' }])`
@@ -173,7 +178,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `languages.ts`의 값은 지금 코드에서 그대로 옮긴다: 묶음(`extension-bundles.ts`), 함께 설치되는 확장(`pulledAlong`), 캐시 경로(`DEV_CACHE_TARGETS`), 언어 키(`machineSettings`의 `go.*`, `basedpyright.*`, `python.*`, `cursorpyright.*`), 고르기 설명(`local-window.ts`).
   - `dev-queue.ts`의 `CANARY_FIXTURES`는 `fixtureFiles`의 세 갈래를 그대로 옮긴다. `fixtureFiles`는 터미널 canary 파일을 먼저 넣고 `CANARY_FIXTURES[lang].files(dir, canaryTest)`를 붙인다. `else`로 다른 언어를 처리하지 않는다.
   - `FIXTURE_LANGS`는 `BUILTIN_DEV_IMAGES`다.
-  - `languageProblems`는 `images/dev-<id>/Dockerfile`이 있는지, 그 안에 `io.sbuild.lang=<id>` 라벨이 있는지, 두 편집기(`arch` `amd64`)의 `bundle().items`가 비지 않았는지, `devImagePickItems()`에 있는지, JSON의 그 언어 캐시마다 `caches`에 절대 경로가 있는지, 설정 키가 `settingPrefixes`로 시작하는지 본다.
+  - `languageProblems`는 Interfaces의 순서대로 본다. 묶음이 비었는지는 보지 않는다("계획에서 정한 값"의 빈 확장 묶음).
+  - 설계 6.2 끝에 `**[M5-A 구현]**` 문단을 단다: canary 모양은 하네스 쪽 `CANARY_FIXTURES`에 두었고 그 이유, 빈 확장 묶음을 허용한 이유.
 
 - [ ] **Step 4: 시험을 모두 돌린다.**
 
@@ -201,6 +207,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - Modify: `packages/ext-ui/scripts/copy-resources.mjs`(`IMAGE_DIRS`)
 - Modify: `scripts/e2e/m3a.mjs`(`--targets` 기본값)
 - Modify: `.github/workflows/ci.yml`(`node --test` 줄)
+- Modify: `docs/superpowers/specs/2026-12-11-phase1-completion-roadmap-design.md`(6.2의 `[M5-A 구현]` 문단)
 
 **Interfaces:**
 - Consumes: `packages/ext-protocol/src/languages.json`(Task 2).
@@ -218,7 +225,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   `images/image-checks.test.mjs`:
   - `Object.keys(TOOL_CHECKS)`가 `LANGS`와 같은 집합이다.
   - 언어마다 검사가 하나 이상이고, 각 검사는 `[string[], RegExp]`다.
-  - Go의 검사가 지금과 같다: `gopls version`(`/v0\.18\.1\b/`), `go version`(`/^go version go1\.24/m`), `dlv version`(`/^Version: 1\.25\.2\b/m`).
+  - 세 언어의 검사가 지금 `checkTools`(`images/test-images.mjs`)와 같다. 명령과 정규식의 `source`·`flags`를 그대로 비교한다. Go: `gopls version`, `go version`, `dlv version`. Python: `python3 --version`, `git --version`. Rust: `bash -lc 'command -v cargo'`, `cargo --version`, `rustup component list --installed`, `tini --version`.
 
 - [ ] **Step 2: 시험이 실패하는지 본다.**
 
@@ -229,6 +236,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `test-images.mjs`는 `LANGS`와 `TOOL_CHECKS`를 불러 쓴다. `checkTools`는 `TOOL_CHECKS[lang]`이 없으면 지금처럼 `no tool check for <lang>`으로 던진다. 마지막의 `ps -e` 검사와 기록 형식은 그대로다.
   - `pack-dev-images.mjs`와 `copy-resources.mjs`는 `scripts/lib/languages.mjs`에서 `LANGS`·`IMAGE_DIRS`를 받는다(상대 경로 import).
   - `m3a.mjs`의 `--targets` 기본값은 `LANGS.join(',')`이다.
+  - 설계 6.2 끝에 `**[M5-A 구현]**` 문단을 단다: 이미지 계약 검사를 함수 대신 데이터(`TOOL_CHECKS`)로 두었고, 키 시험이 같은 일을 한다.
 
 - [ ] **Step 4: 시험과 스크립트를 돌린다.**
 
@@ -262,23 +270,25 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
 **Interfaces:**
 - Produces:
-  - `dev-queue.ts`: 단계 형식 `{ step: 'portCheck'; port: number; timeoutMs: number; expectBody?: string }`. `expectBody`는 1–64자, `^[A-Za-z0-9._-]+$`.
+  - `dev-queue.ts`: 단계 형식 `{ step: 'portCheck'; port: number; timeoutMs: number; expectBody?: string }`. `expectBody`는 `^m3b-[a-z0-9]{1,16}$`.
   - `dev-port.ts`(`vscode` 없음):
     - `httpGetBody(host: string, port: number, timeoutMs: number, maxBytes?: number): Promise<string | undefined>`. `GET /`. 기본 `maxBytes`는 4096이다. 연결 실패, 시간 초과, 2xx가 아닌 응답은 `undefined`다.
     - `waitForBody(fetchBody: () => Promise<string | undefined>, expect: string, deadlineMs: number, deps: { now: () => number; sleep: (ms: number) => Promise<void>; intervalMs?: number }): Promise<{ matched: boolean; waitedMs: number }>`. 앞뒤 공백을 뺀 본문이 `expect`와 같으면 멈춘다. 기본 간격은 1000 ms다.
-- `portCheck`의 결과에 `expectBody`가 있을 때만 `bodyMatched: boolean`, `bodyWaitMs: number`를 더한다. `ok`는 지금 조건과 `bodyMatched`를 모두 만족해야 참이다. 지금의 바인딩 검사(`localhost`, `lanReachable`, `hostBindings`, `publishedPorts`)는 그대로 둔다.
+  - `dev-port.ts`: `portCheckOk(base: boolean, expectBody: string | undefined, bodyMatched: boolean | undefined): boolean`. `expectBody`가 없으면 `base` 그대로, 있으면 `base && bodyMatched === true`.
+- `portCheck`의 결과: `expectBody`가 없으면 지금과 똑같다(본문 필드 없음, `ok`도 지금 조건). 있으면 `bodyMatched: boolean`, `bodyWaitMs: number`를 더하고 `ok`는 `portCheckOk`로 정한다. 지금의 바인딩 검사(`localhost`, `lanReachable`, `hostBindings`, `publishedPorts`)는 그대로 둔다. 기존 `queue-python.json`의 8765 검사(`expectBody` 없음)가 지금처럼 판정되어야 한다.
 
 - [ ] **Step 1: 실패하는 시험을 쓴다.**
 
   `dev-queue.test.ts`:
-  - `{ step: 'portCheck', port: 8766, timeoutMs: 60000, expectBody: 'm3b-v1' }`를 그대로 받는다.
-  - `expectBody`가 `''`, 65자, `'a b'`, `'x/y'`, 숫자 `1`이면 `steps.0.expectBody`로 거부한다.
+  - `{ step: 'portCheck', port: 8766, timeoutMs: 60000, expectBody: 'm3b-v1' }`를 그대로 받는다(지금은 모르는 키라 거부되므로 실패한다).
+  - `expectBody`가 `''`, `'m3b-'`, `'m3b-' + 'a'.repeat(17)`, `'M3B-V1'`, `'m3b_v1'`, 하네스 canary 모양 `'ct_' + '0'.repeat(32)`, `'sbuild-canary-' + '0'.repeat(24)`, 숫자 `1`이면 `steps.0.expectBody`로 거부한다.
   - 모르는 키(`body`)는 지금처럼 거부한다.
 
   `dev-port.test.ts`(Vitest, `node:http`로 `127.0.0.1`의 실제 서버를 띄운다):
   - `httpGetBody`가 `'m3b-v1\n'`을 그대로 돌려준다.
   - 10 KiB 본문은 4096바이트로 잘린다(Review Focus 3).
   - 500 응답, 바로 끊는 소켓, 닫힌 포트는 `undefined`다.
+  - `portCheckOk`: `(true, undefined, undefined)` → 참, `(false, undefined, undefined)` → 거짓, `(true, 'm3b-v1', true)` → 참, `(true, 'm3b-v1', false)` → 거짓, `(false, 'm3b-v1', true)` → 거짓.
   - `waitForBody`: 가짜 `now`와 `sleep`으로, 본문이 `undefined` → `'m3b-v1'` → `'m3b-v2'`로 바뀔 때 `expect: 'm3b-v2'`는 세 번째에 `matched: true`다. 기한까지 오지 않으면 `matched: false`이고 `waitedMs`가 기한 이상이다.
 
 - [ ] **Step 2: 시험이 실패하는지 본다.**
@@ -308,38 +318,43 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - Create: `scripts/e2e/fixtures/m3b/{go,python,rust}/.vscode/m3b-watch.sh`(세 언어 같은 내용)
 - Create: Go `scripts/e2e/fixtures/m3b/go/cmd/serve/main.go`, `cmd/serve/marker.go`
 - Create: Python `scripts/e2e/fixtures/m3b/python/m3b_app.py`, `m3b_marker.py`
-- Create: Rust `scripts/e2e/fixtures/m3b/rust/src/bin/m3b-serve.rs`, `src/marker.rs`
+- Create: Rust `scripts/e2e/fixtures/m3b/rust/src/bin/m3b-serve/main.rs`, `src/bin/m3b-serve/marker.rs`
 - Modify: 세 언어의 `.vscode/tasks.json`(작업 `m3b-watch`)
 - Modify: `scripts/e2e/m3b/queue-go.json`, `queue-python.json`, `queue-rust.json`
 - Modify: `scripts/e2e/README.md`(큐 표)
+- Modify: `packages/ext-ui/test/dev-queue.test.ts`(핫 리로드 단계 시험)
 
 **Interfaces:**
 - Consumes: Task 4의 `portCheck.expectBody`.
 - Produces: 실측 예제마다 작업 `m3b-watch`(배경 작업, `isBackground: true`). 각 서버는 `127.0.0.1:<포트>`에서 `GET /`에 표식 상수를 한 줄로 답한다(포트와 표식은 "계획에서 정한 값").
 
-- [ ] **Step 1: 큐에 핫 리로드 단계를 더한다(실패하는 시험 역할).** 세 큐의 B 단계들 뒤, `stopEditing` 앞에 다음을 넣는다.
-  1. `runTask { label: 'm3b-watch', detach: true, timeoutMs: 180000 }`
-  2. `portCheck { port, expectBody: 'm3b-v1', timeoutMs: 180000 }`
-  3. `writeFile { path: <표식 파일>, content: <m3b-v2 판> }`
-  4. `portCheck { port, expectBody: 'm3b-v2', timeoutMs: 180000 }`
+- [ ] **Step 1: 실패하는 시험을 쓴다.** `dev-queue.test.ts`에 `describe('M5-A hot reload fixtures')`를 더한다. 언어마다(`go` 8767 `cmd/serve/marker.go`, `python` 8766 `m3b_marker.py`, `rust` 8768 `src/bin/m3b-serve/marker.rs`):
+  - `queue-<lang>.json`의 단계에 다음 네 개가 이 순서로 붙어 있고, 넷 다 `window: 'container'`다.
+    1. `runTask { label: 'm3b-watch', detach: true }`
+    2. `portCheck { port, expectBody: 'm3b-v1' }`
+    3. `writeFile { path: <표식 파일> }`, `content`에 `m3b-v2`가 들어 있음
+    4. `portCheck { port, expectBody: 'm3b-v2' }`
+  - 그 네 단계는 마지막 `secretScan` 뒤, 마지막 `stopEditing` 앞이다(큐마다 `stopEditing`이 앞에도 있다).
+  - `scripts/e2e/fixtures/m3b/<lang>/.vscode/tasks.json`에 라벨 `m3b-watch`인 작업이 있고 `isBackground: true`이며, 명령이 `sh .vscode/m3b-watch.sh`로 시작한다.
+  - 표식 파일과 `.vscode/m3b-watch.sh`가 있고, 표식 파일에 `m3b-v1`이 들어 있다.
 
-  표식 파일의 v2 내용은 그 언어의 상수 정의 한 줄짜리 파일이다(Go `package main` + `const marker = "m3b-v2"`, Python `MARKER = "m3b-v2"`, Rust `pub const MARKER: &str = "m3b-v2";`).
+- [ ] **Step 2: 시험이 실패하는지 본다.**
 
-- [ ] **Step 2: 큐 시험을 돌린다.**
+  Run: `pnpm --filter sbuild-ui test test/dev-queue.test.ts -t "M5-A hot reload fixtures"`
+  Expected: FAIL. 큐에 네 단계가 없고, 작업과 파일이 없다.
 
-  Run: `pnpm --filter sbuild-ui test test/dev-queue.test.ts -t "M3-B queue templates"`
-  Expected: Task 4가 병합되기 전이면 FAIL(`expectBody`를 모름). Task 4 위에서는 다음 단계의 작업 이름과 파일이 아직 없어도 파서 시험은 통과한다. 그러니 이 단계의 실제 확인은 Step 4다.
+  그다음 세 큐에 네 단계를 넣는다(`timeoutMs`는 셋 다 180000). 표식 파일의 v2 내용은 그 언어의 상수 정의다: Go `package main` + `const marker = "m3b-v2"`, Python `MARKER = "m3b-v2"`, Rust `pub const MARKER: &str = "m3b-v2";`.
 
 - [ ] **Step 3: 서버, 표식 파일, 감시 스크립트, 작업을 만든다.**
   - `m3b-watch.sh <확장자> <명령…>`은 POSIX `sh`다. 1초마다 `/workspace` 아래 그 확장자 파일의 수정 시각을 비교한다. 바뀌면 앞 프로세스 그룹을 끝내고, 끝날 때까지(최대 10초) 기다린 뒤 명령을 다시 띄운다. 처음에도 한 번 띄운다.
   - Go는 `go run ./cmd/serve`, Python은 `python3 m3b_app.py`, Rust는 `cargo run --bin m3b-serve`다. 서버는 표준 라이브러리만 쓴다(새 의존성 없음, Rust `Cargo.lock`이 바뀌지 않는다).
-  - 기존 예제의 동작(시험 개수, 디버그 대상 `m3b-rust-fixture`와 Go·Python의 디버그 줄, `m3b-serve`)은 바꾸지 않는다. 큐가 파일 수나 트리 해시를 기대값으로 두었으면 그 값을 새 파일에 맞춰 고친다.
+  - 기존 예제의 동작은 바꾸지 않는다: 시험 개수, 디버그 대상(Rust `launch.json`의 `--bin=m3b-rust-fixture`, Go의 루트 `main`), 디버그 줄, 기존 `m3b-serve`. Rust의 `cargo test`(시험 화면)는 모든 바이너리를 빌드하므로 `m3b-serve`가 컴파일되어야 한다. Python의 시험 수집은 `tests/`만 본다(`pyproject.toml`).
 
-- [ ] **Step 4: 실제 개발 이미지에서 감시를 확인한다(Review Focus 4).** 언어마다 `sbuild-dev-<id>:test` 이미지(`pnpm images:test`가 만든 것)를 `--label project=SchrodingerBuild`로 띄우고, 예제를 `/workspace`에 넣는다. 컨테이너 안에서 `m3b-watch`를 돌린 채 표식 파일을 v2로, 다시 v1로 두 번 바꾼다. 매번 `curl -s 127.0.0.1:<포트>/`(Python 이미지에는 `python3 -c` 한 줄)가 새 표식을 답해야 하고, `EADDRINUSE`가 없어야 한다. 끝나면 그 컨테이너를 라벨로 지운다.
+- [ ] **Step 4: 실제 개발 이미지에서 감시를 확인한다(Review Focus 4).** 언어마다 `sbuild-dev-<id>:test` 이미지(`pnpm images:test`가 만든 것)를 이름 `sbuild-m5a-<id>`, 라벨 `project=SchrodingerBuild`로 띄우고, 예제를 `/workspace`에 넣는다. 컨테이너 안에서 `m3b-watch`를 돌린 채 표식 파일을 v2로, 다시 v1로 두 번 바꾼다. 매번 `curl -s 127.0.0.1:<포트>/`(Python 이미지에는 `python3 -c` 한 줄)가 새 표식을 답해야 하고, `EADDRINUSE`가 없어야 한다. 끝나면 그 컨테이너를 이름(`sbuild-m5a-<id>`)으로 지운다.
 
 - [ ] **Step 5: 시험과 전체 검사.**
   - Run: `pnpm --filter sbuild-ui test`
-  - Expected: PASS(`queue-go.json parses`, `queue-python.json parses`, `queue-rust.json parses`).
+  - Expected: PASS(`M5-A hot reload fixtures`, `queue-go.json parses`, `queue-python.json parses`, `queue-rust.json parses`).
   - `scripts/e2e/README.md`의 큐 표에 핫 리로드 단계를 적는다.
 
 - [ ] **Step 6: 커밋하고 PR을 연다.** `feat(e2e): M5-A Task 5 세 언어의 서버·감시 실행 작업`.
