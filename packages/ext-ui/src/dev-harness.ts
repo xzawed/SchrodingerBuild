@@ -18,6 +18,7 @@ import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostData
 import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { untitledDrafts } from './end-session.js';
 import { formatLogLine } from './dev-log.js';
+import { httpGetBody, portCheckOk, waitForBody } from './dev-port.js';
 import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
 import {
   bytesNeedles,
@@ -835,7 +836,7 @@ class Harness {
       case 'containerCheck':
         return this.containerCheck(step);
       case 'portCheck':
-        return this.portCheck(step.port, step.timeoutMs);
+        return this.portCheck(step.port, step.timeoutMs, step.expectBody);
       case 'workspaceBytes':
         return this.workspaceBytes(step.expect);
       case 'probe':
@@ -1588,8 +1589,10 @@ class Harness {
   /**
    * B2, from the host: the forwarded port answers on 127.0.0.1 and on no other IPv4 address of this PC, and docker
    * publishes nothing. The editor's own forwarding is waited for first; `asExternalUri` asks for one after that.
+   * With `expectBody` (M5-A), `GET /` must then answer that marker within the deadline; only whether it did and how
+   * long it took are kept, never the body.
    */
-  private async portCheck(port: number, timeoutMs: number): Promise<Result> {
+  private async portCheck(port: number, timeoutMs: number, expectBody?: string): Promise<Result> {
     const name = this.containerName();
     if (name === undefined) return { ok: false, error: 'NoContainer' };
     const deadline = Date.now() + timeoutMs;
@@ -1613,6 +1616,15 @@ class Harness {
         localhost = await reach(localPort, deadline);
       }
     }
+    const body =
+      expectBody === undefined
+        ? undefined
+        : localhost
+          ? await waitForBody(() => httpGetBody('127.0.0.1', localPort, 2_000), expectBody, Math.max(0, deadline - Date.now()), {
+              now: () => Date.now(),
+              sleep,
+            })
+          : { matched: false, waitedMs: 0 };
     const lan = lanIPv4();
     let lanReachable = 0;
     for (const address of lan) if (await canConnect(address, localPort, 2_000)) lanReachable += 1;
@@ -1620,8 +1632,9 @@ class Harness {
     const [hostConfig, network] = r.code === 0 ? r.stdout.trim().split('\n') : [];
     const hostBindings = boundPortCount(hostConfig);
     const publishedPorts = boundPortCount(network);
+    const base = localhost && lanReachable === 0 && hostBindings === 0 && publishedPorts === 0;
     return {
-      ok: localhost && lanReachable === 0 && hostBindings === 0 && publishedPorts === 0,
+      ok: portCheckOk(base, expectBody, body?.matched),
       localhost,
       autoForwarded,
       samePort: localPort === port,
@@ -1629,6 +1642,7 @@ class Harness {
       lanReachable,
       hostBindings: hostBindings ?? null,
       publishedPorts: publishedPorts ?? null,
+      ...(body === undefined ? {} : { bodyMatched: body.matched, bodyWaitMs: body.waitedMs }),
     };
   }
 

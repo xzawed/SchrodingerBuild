@@ -434,7 +434,7 @@ export type Step = Common &
      */
     | { step: 'containerCheck'; label: string; argv: string[]; stdin?: CheckStdin; expectExit: number; timeoutMs?: number }
     /** From the host: 127.0.0.1 connects, every non-loopback IPv4 does not, and docker publishes no port. */
-    | { step: 'portCheck'; port: number; timeoutMs: number }
+    | { step: 'portCheck'; port: number; timeoutMs: number; expectBody?: string }
     /** `df -B1 --output=size /workspace` in this window's container equals `expect`. */
     | { step: 'workspaceBytes'; expect: number }
     | { step: 'probe' }
@@ -510,6 +510,8 @@ const COMMAND_ID = /^[A-Za-z0-9._-]{1,128}$/;
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const MAX_MS = 60 * 60_000;
 const MAX_CONTENT = 1_000_000;
+/** `portCheck`'s `expectBody`: a fixture marker only, so no canary or free text can be put there (M5-A plan). */
+const EXPECT_BODY = /^m3b-[a-z0-9]{1,16}$/;
 
 /** Workspace-relative path with `/` separators, no `.`/`..`/empty segments. */
 export function isSafeRelPath(p: unknown): p is string {
@@ -1016,9 +1018,17 @@ function parseStep(v: unknown, at: string): Step {
         timeoutMs: optInt(v, 'timeoutMs', at, 1_000, MAX_MS),
       });
     }
-    case 'portCheck':
-      keys('port', 'timeoutMs');
-      return { ...common, step: 'portCheck', port: int(v, 'port', at, 1, 65_535), timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS) };
+    case 'portCheck': {
+      keys('port', 'timeoutMs', 'expectBody');
+      const expectBody = optStr(v, 'expectBody', at, (s) => EXPECT_BODY.test(s));
+      return {
+        ...common,
+        step: 'portCheck',
+        port: int(v, 'port', at, 1, 65_535),
+        timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
+        ...(expectBody === undefined ? {} : { expectBody }),
+      };
+    }
     case 'workspaceBytes':
       keys('expect');
       return { ...common, step: 'workspaceBytes', expect: int(v, 'expect', at, 1, Number.MAX_SAFE_INTEGER) };
