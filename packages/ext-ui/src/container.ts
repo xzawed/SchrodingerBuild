@@ -9,12 +9,14 @@ import {
   MAX_IGNORED_MAX_BYTES,
   REPO_ROOT,
   WORKSPACE_ROOT,
+  BUILTIN_DEV_IMAGES,
   isBuiltinDevImage,
   isImageRef,
   type BuiltinDevImage,
   type DevCacheName,
   type DevImageSpec,
 } from '@sbuild/ext-protocol';
+import { COMMON_MACHINE_SETTINGS, LANGUAGES } from './languages.js';
 import { isCloneId, isProjectId } from './repo.js';
 import runFlags from './run-flags.json';
 
@@ -335,14 +337,9 @@ export function localPortHostVerdict(value: unknown): 'ok' | 'exposed' {
 export const DEFAULT_WORKSPACE_BYTES = 2 * 1024 ** 3;
 
 // Dependency caches (M3-B design 5.6, D7): fixed names on fixed paths, so a compile cache or a language-server
-// index can never be put on a disk volume. For pip that is its HTTP cache only (pip 23.3+ `http-v2`): pip also keeps
-// wheels it builds from a versioned source archive in `wheels/`, which can be the project's own code (final review).
-const DEV_CACHE_TARGETS: Record<DevCacheName, string> = {
-  'go-modules': '/root/go/pkg/mod',
-  pip: '/root/.cache/pip/http-v2',
-  'cargo-registry': '/root/.cargo/registry',
-  'cargo-git': '/root/.cargo/git',
-};
+// index can never be put on a disk volume. Each language entry in languages.ts holds the paths of its caches;
+// test/languages.test.ts pins every name to its path.
+const DEV_CACHE_TARGETS = Object.assign({}, ...BUILTIN_DEV_IMAGES.map((id) => LANGUAGES[id].caches)) as Record<DevCacheName, string>;
 
 export function devCacheTarget(name: DevCacheName): string {
   return DEV_CACHE_TARGETS[name];
@@ -584,31 +581,12 @@ export function ignoredMaxBytesSetting(value: unknown): number {
     : DEFAULT_IGNORED_MAX_BYTES;
 }
 
+/**
+ * One merged set for every container: the common settings and every language's (languages.ts). Language keys stay
+ * inside their extension's namespaces (`languageProblems`), so the merge cannot change another extension.
+ */
 export function machineSettings(): Record<string, unknown> {
-  return {
-    'files.autoSave': 'afterDelay',
-    'files.autoSaveDelay': 1000,
-    'workbench.localHistory.enabled': false,
-    'go.toolsManagement.checkForUpdates': 'off',
-    'go.toolsManagement.autoUpdate': false,
-    // The default (fromEnvironment) asks ms-python.python for the interpreter and fails activation without it.
-    'basedpyright.importStrategy': 'useBundled',
-    // ms-python.debugpy pulls in ms-python.python and, in Cursor, anysphere.cursorpyright; only basedpyright
-    // serves Python (M3-B design 5.2, keys read from those extensions in the Task 5 check).
-    'python.languageServer': 'None',
-    'cursorpyright.disableLanguageServices': true,
-    // The container extension copies the host git config (with the e-mail address) into /root on every attach,
-    // and forwards the host SSH and GPG agents, which would let code in the container sign with the user's keys
-    // (M3-B spike S5, design 5.9). Measured in the final review: on a profile's first session Cursor read these too
-    // late and did both anyway, so HOST_FORWARD_CLEANUP_SCRIPT is the control; these only narrow it.
-    'dev.containers.copyGitConfig': false,
-    'dev.containers.enableSSHAgentForwarding': false,
-    'dev.containers.enableGPGAgentForwarding': false,
-    // The editor would keep terminal scrollback and command history on the host (M3-B spike S6, design 5.11).
-    'terminal.integrated.enablePersistentSessions': false,
-    'terminal.integrated.persistentSessionReviveProcess': 'never',
-    'terminal.integrated.shellIntegration.history': 0,
-  };
+  return Object.assign({}, COMMON_MACHINE_SETTINGS, ...BUILTIN_DEV_IMAGES.map((id) => LANGUAGES[id].settings));
 }
 
 /** Fixed `sh -c` script that writes stdin to the editor server's Machine settings (tmpfs, outside /workspace). */

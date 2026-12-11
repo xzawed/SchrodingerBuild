@@ -2,8 +2,12 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_DEV_IMAGES } from '@sbuild/ext-protocol';
 import {
   BUILTIN_DEFAULTS,
+  CANARY_FIXTURES,
+  CANARY_SUFFIXES,
+  FIXTURE_LANGS,
   HOST_GIT_COMMANDS,
   QueueError,
   boundPortCount,
@@ -271,7 +275,7 @@ describe('parseQueue', () => {
     expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { detectNotice: 'maybe' } }] }))).toBe(
       'steps.0.answers.detectNotice',
     );
-    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { devImage: 'java' } }] }))).toBe('steps.0.answers.devImage');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { devImage: 'cobol' } }] }))).toBe('steps.0.answers.devImage');
     expect(parseQueue({ runId: 'x', steps: [{ step: 'probe', answers: { devImage: 'rust' } }] }).steps[0]).toEqual({ step: 'probe', answers: { devImage: 'rust' } });
     expect(at(() => parseQueue({ runId: 'x', defaults: { server: 'https://a' }, steps: [] }))).toBe('defaults.server');
     const q = parseQueue({
@@ -730,7 +734,7 @@ describe('M2-B4 harness steps', () => {
 describe('M3-B dev images in the queue', () => {
   it('startEditing takes devImage rust and still rejects an unknown language', () => {
     expect(parseQueue({ runId: 'x', steps: [{ step: 'startEditing', devImage: 'rust' }] }).steps[0]).toEqual({ step: 'startEditing', devImage: 'rust' });
-    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'startEditing', devImage: 'java' }] }))).toBe('steps.0.devImage');
+    expect(at(() => parseQueue({ runId: 'x', steps: [{ step: 'startEditing', devImage: 'cobol' }] }))).toBe('steps.0.devImage');
   });
 });
 
@@ -752,7 +756,7 @@ describe('M3-B harness steps (Task 9)', () => {
 
   it('canaryFixture accepts go, python and rust only', () => {
     for (const lang of ['go', 'python', 'rust']) expect(one({ step: 'canaryFixture', lang, dir: 'proj' })).toEqual({ step: 'canaryFixture', lang, dir: 'proj' });
-    expect(bad({ step: 'canaryFixture', lang: 'java', dir: 'proj' })).toBe('steps.0.lang');
+    expect(bad({ step: 'canaryFixture', lang: 'cobol', dir: 'proj' })).toBe('steps.0.lang');
     expect(bad({ step: 'canaryFixture', lang: 'go', dir: '../x' })).toBe('steps.0.dir');
   });
 
@@ -826,6 +830,32 @@ describe('M3-B harness helpers (Task 9)', () => {
       for (const f of files) expect(f.content).not.toContain(terminal);
     }
     expect(fixtureFiles('go', 'canary', test, terminal).map((f) => f.path)).toContain('canary/canary.go');
+  });
+
+  it('fixtureFiles writes the same files for each language (M5-A Task 2 keeps them)', () => {
+    const b64 = { path: 'terminal-canary.b64', content: `${Buffer.from(`${terminal}\n`, 'utf8').toString('base64')}\n` };
+    expect(fixtureFiles('go', 'canary', test, terminal)).toEqual([
+      b64,
+      { path: 'canary/canary.go', content: 'package canary\n' },
+      {
+        path: 'canary/canary_test.go',
+        content: `package canary\n\nimport "testing"\n\nfunc Test_${test}(t *testing.T) {\n\tt.Fatal("${test}")\n}\n`,
+      },
+    ]);
+    expect(fixtureFiles('python', 'tests', test, terminal)).toEqual([
+      b64,
+      { path: 'tests/test_canary.py', content: `def test_${test}():\n    assert False, "${test}"\n` },
+    ]);
+    expect(fixtureFiles('rust', 'tests', test, terminal)).toEqual([
+      b64,
+      { path: 'tests/canary.rs', content: `#[test]\nfn ${test}() {\n    panic!("${test}");\n}\n` },
+    ]);
+  });
+
+  it('CANARY_SUFFIXES are the fixture languages in source order, then .txt', () => {
+    expect(CANARY_SUFFIXES).toEqual(['.go', '.py', '.rs', '.txt']);
+    expect(CANARY_SUFFIXES).toEqual([...BUILTIN_DEV_IMAGES.map((id) => CANARY_FIXTURES[id].suffix), '.txt']);
+    expect(FIXTURE_LANGS).toEqual(BUILTIN_DEV_IMAGES);
   });
 
   it('parseDfSize reads the size column of df --output=size', () => {

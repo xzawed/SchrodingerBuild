@@ -187,6 +187,16 @@ M5-A는 언어를 더하지 않는다. 네 언어를 더할 수 있는지 재고
 - 이미지 계약 검사(`test-images.mjs`의 언어별 `run` 줄)는 언어별 함수로 남긴다. 목록에 있는데 검사 함수가 없으면 실패한다.
 - **스크립트의 언어 목록과 언어별 검사는 부작용 없이 import할 수 있는 모듈로 뺀다.** 지금 `images/test-images.mjs`는 불러오자마자 이미지를 빌드하고, `scripts/pack-dev-images.mjs`는 `process.exit`을 부르며, 둘 다 `LANGS`를 내보내지 않는다. 그래서 그대로는 `node --test`로 시험할 수 없다. 실행 부분은 그 모듈을 불러 쓰는 얇은 진입점으로 남긴다.
 
+**[M5-A 구현]** (Task 2)
+- **원천과 항목:**
+  - 원천은 `packages/ext-protocol/src/languages.json`(`[{ id, caches }]`)이다. `packages/ext-protocol/test/languages.test.ts`가 `BUILTIN_DEV_IMAGES`·`DEV_CACHE_NAMES`와 같음을 고정한다.
+  - 언어 항목은 `packages/ext-ui/src/languages.ts`의 `LANGUAGES`다. `languageBundle`, `pulledAlong`, `devCacheTarget`, `machineSettings`, 고르기 목록이 이 표를 읽는다.
+  - 빠진 것은 `languageProblems`가 이름으로 알린다. 이미지, 라벨, 항목, 고르기 설명, 캐시 경로, 접두사 밖 설정 키를 본다.
+- **canary 모양은 언어 항목이 아니라 하네스 쪽 `dev-queue.ts`의 `CANARY_FIXTURES`에 둔다.** 실측 예제의 canary는 개발 빌드에만 들어가는 하네스 코드다. 제품 모듈에 두면 기본 번들에 따라 들어간다.
+  - `CANARY_FIXTURES`도 언어 ID를 키로 하는 `Record`라, 빠진 언어는 타입 검사가 잡는다.
+  - `CANARY_SUFFIXES`는 큐 구문 분석의 리터럴 유니온 타입으로 남긴다. 시험이 그 값이 `CANARY_FIXTURES`의 접미사 뒤에 `.txt`를 붙인 것과 같음을 고정한다. `.txt`는 언어 접미사가 아니라, 코드가 아닌 `canaryWrite` 파일의 접미사다.
+- **확장 묶음이 비어도 등록을 막지 않는다**(위 "두 편집기의 확장 묶음"을 바꿈). Node.js는 편집기에 들어 있는 TypeScript 기능과 디버거만으로 될 수 있다(스파이크 S1). 그때 "묶음이 비면 실패"는 맞는 등록을 막는다. 항목이 있는지는 `Record` 타입과 `languageProblems`가 본다.
+
 ### 6.3 하네스 보강
 
 - **응답 확인:** `portCheck`는 지금 `127.0.0.1`로 접속되는지, 다른 IPv4 주소로는 안 되는지, Docker가 아무것도 게시하지 않았는지를 본다(`packages/ext-ui/src/dev-harness.ts`). 이 검사는 그대로 두고, 응답 본문의 기대값을 받을 수 있게 더한다. 기대값은 예제가 내는 표식이다. 평문 소스나 canary는 넣지 않는다. 응답 본문은 결과에 남기지 않고, 맞음·틀림과 시간만 더한다.
