@@ -343,10 +343,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   Run: `pnpm --filter sbuild-ui test test/dev-queue.test.ts -t "M5-A hot reload fixtures"`
   Expected: FAIL. 큐에 네 단계가 없고, 작업과 파일이 없다.
 
-  그다음 세 큐에 네 단계를 넣는다(`timeoutMs`는 셋 다 180000). 표식 파일의 v2 내용은 그 언어의 상수 정의다: Go `package main` + `const marker = "m3b-v2"`, Python `MARKER = "m3b-v2"`, Rust `pub const MARKER: &str = "m3b-v2";`.
+  그다음 세 큐에 네 단계를 넣는다. `runTask`와 두 `portCheck`의 `timeoutMs`는 180000이다. `writeFile`은 `path`와 `content`만 받는다(다른 키를 넣으면 `parses`가 실패한다). 표식 파일의 v2 내용은 그 언어의 상수 정의다: Go `package main` + `const marker = "m3b-v2"`, Python `MARKER = "m3b-v2"`, Rust `pub const MARKER: &str = "m3b-v2";`.
 
 - [ ] **Step 3: 서버, 표식 파일, 감시 스크립트, 작업을 만든다.**
-  - `m3b-watch.sh <확장자> <명령…>`은 POSIX `sh`다. 1초마다 `/workspace` 아래 그 확장자 파일의 수정 시각을 비교한다. 바뀌면 앞 프로세스 그룹을 끝내고, 끝날 때까지(최대 10초) 기다린 뒤 명령을 다시 띄운다. 처음에도 한 번 띄운다.
+  - `m3b-watch.sh <확장자> <명령…>`은 POSIX `sh`다. 1초마다 `/workspace` 아래 그 확장자 파일의 수정 시각을 비교한다. 바뀌면 앞 프로세스 그룹을 끝내고, 끝날 때까지(최대 10초) 기다린 뒤 명령을 다시 띄운다. 처음에도 한 번 띄운다. 명령은 `setsid`로 자기 프로세스 그룹에서 띄운다(`go run`·`cargo run`의 손자 프로세스까지 끝내기 위해).
   - Go는 `go run ./cmd/serve`, Python은 `python3 m3b_app.py`, Rust는 `cargo run --bin m3b-serve`다. 서버는 표준 라이브러리만 쓴다(새 의존성 없음, Rust `Cargo.lock`이 바뀌지 않는다).
   - 기존 예제의 동작은 바꾸지 않는다: 시험 개수, 디버그 대상(Rust `launch.json`의 `--bin=m3b-rust-fixture`, Go의 루트 `main`), 디버그 줄, 기존 `m3b-serve`. Rust의 `cargo test`(시험 화면)는 모든 바이너리를 빌드하므로 `m3b-serve`가 컴파일되어야 한다. Python의 시험 수집은 `tests/`만 본다(`pyproject.toml`).
 
