@@ -61,7 +61,7 @@ export function editorVerdict(kind: EditorKind, version: string): EditorVerdict 
 /**
  * True on an editor whose agent host forwards host credentials into the container (`HOST_FORWARDING_VSCODE_VERSION`).
  * The container window checks this on every attach: a reattach (a leftover container, a reloaded window) does not pass
- * the local window's check, and on such an editor the session ends (`host_forwarding`).
+ * the local window's check, and on such an editor the session ends (`editor_forwarding`).
  */
 export function forwardsHostCredentials(kind: EditorKind, version: string): boolean {
   const v = editorVerdict(kind, version);

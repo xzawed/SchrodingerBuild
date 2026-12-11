@@ -412,7 +412,7 @@ export class ContainerWindow {
     // cleanup below does not cover all of it. The local window refuses such an editor; a reattach skips that check.
     if (forwardsHostCredentials(editorKind(vscode.env.uriScheme), vscode.version)) {
       ctx.log(`editor version ${vscode.version} forwards host credentials (agent host); ending the session`);
-      return this.end('host_forwarding');
+      return this.end('editor_forwarding');
     }
     // M3-B design 5.9: the attach may have copied the host git config (the e-mail address) and forwarded host agents
     // before this window ran. First and awaited, on every attach: the setup below can wait minutes on trust dialogs or

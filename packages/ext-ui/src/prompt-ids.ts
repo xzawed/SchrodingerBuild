@@ -22,6 +22,7 @@ export const MESSAGE_IDS = [
   'endNotice.workspace_lost',
   'endNotice.port_exposed',
   'endNotice.host_forwarding',
+  'endNotice.editor_forwarding',
   'leftoverContainer',
   'containerInUse',
   'stopLiveConfirm',
