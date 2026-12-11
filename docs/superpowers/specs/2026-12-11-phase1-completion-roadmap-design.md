@@ -152,6 +152,16 @@ M5-A는 언어를 더하지 않는다. 네 언어를 더할 수 있는지 재고
 
 판정: 어느 언어든 Cursor에서 (a) 또는 (c)를 Microsoft 전용 확장 없이 할 수 없으면, 그 언어 마일스톤을 시작하기 전에 요청자에게 묻는다(9장).
 
+**[M5-A 스파이크]** (2026-12-12, `docs/superpowers/reports/2026-12-12-m5a-spikes.md`) 네 언어 모두 Cursor 3.31.15와 VS Code 1.150.0에서 (a)와 (c)의 시험·디버그가 Microsoft 전용 확장 없이 됐다. 판정에 걸리는 언어는 없다. 3.2의 선택은 바꾸지 않는다.
+- **언어 서버:** 모두 컨테이너 쪽 확장 호스트에서 돌았다(`tsserver`, `clangd`, jdt.ls, Roslyn LS·OmniSharp).
+- **고정 VSIX:** Cursor에는 필요 없다. VS Code에는 C#의 `muhammad-sammy.csharp`(linux-x64)만 필요하다(VS Code 마켓에 없음).
+- **언어 마일스톤이 정할 것:**
+  - C/C++: 디버거 선택(`lldb-dap`이면 기본 seccomp 때문에 실행 설정에 `target.disable-aslr false`가 있어야 함, CodeLLDB도 됨).
+  - Java: 이미지의 Maven 판(3.8.7의 기본 컴파일러 플러그인이 `release`를 무시함), `mvn install`이 캐시에 자기 산출물을 넣는 것.
+  - C#: 시험 화면용 확장(언어 확장에 Testing API가 없어 `nifty.nifty-dotnet`으로 잼), OmniSharp(첫 활성화 때 내려받음)와 Roslyn LS(메모리 큼) 중 무엇을 쓸지.
+- **최대 메모리:** Java 2.12 GiB, C# 2.09 GiB, Node.js 1.75 GiB, C/C++ 1.46 GiB.
+- **canary:** 의존성 캐시 후보 폴더(`~/.npm`, `~/.m2`, `~/.nuget/packages` 등)와 확장 볼륨에서 0건이었다.
+
 ### 6.2 언어 목록을 하나로 모으기
 
 지금 언어 목록이 있는 곳:
