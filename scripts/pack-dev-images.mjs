@@ -11,9 +11,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LANGS } from './lib/languages.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const LANGS = ['go', 'python', 'rust'];
 // Same as images/test-images.mjs: SBUILD_BUILD_PROXY reaches RUN steps through Docker's predefined proxy build args,
 // which are not stored in the image.
 const proxy = process.env.SBUILD_BUILD_PROXY;

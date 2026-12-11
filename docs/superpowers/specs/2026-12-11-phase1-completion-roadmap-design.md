@@ -207,6 +207,13 @@ M5-A는 언어를 더하지 않는다. 네 언어를 더할 수 있는지 재고
   - `CANARY_SUFFIXES`는 큐 구문 분석의 리터럴 유니온 타입으로 남긴다. 시험이 그 값이 `CANARY_FIXTURES`의 접미사 뒤에 `.txt`를 붙인 것과 같음을 고정한다. `.txt`는 언어 접미사가 아니라, 코드가 아닌 `canaryWrite` 파일의 접미사다.
 - **확장 묶음이 비어도 등록을 막지 않는다**(위 "두 편집기의 확장 묶음"을 바꿈). Node.js는 편집기에 들어 있는 TypeScript 기능과 디버거만으로 될 수 있다(스파이크 S1). 그때 "묶음이 비면 실패"는 맞는 등록을 막는다. 항목이 있는지는 `Record` 타입과 `languageProblems`가 본다.
 
+**[M5-A 구현]** (Task 3)
+- **스크립트의 언어 목록:** `scripts/lib/languages.mjs`가 원천 JSON을 읽어 `LANGUAGES`, `LANGS`, `IMAGE_DIRS`를 내보낸다. 불러올 때 JSON을 읽는 것 말고는 하지 않는다. `images/test-images.mjs`, `scripts/pack-dev-images.mjs`, `packages/ext-ui/scripts/copy-resources.mjs`, `scripts/e2e/m3a.mjs`(`--targets` 기본값)가 이것을 읽는다. `m3a.mjs`의 기본 순서는 `rust,go,python`에서 목록 순서(`go,python,rust`)로 바뀐다.
+- **이미지 계약 검사는 언어별 함수 대신 데이터로 둔다**(위 "언어별 함수로 남긴다"를 바꿈). `images/image-checks.mjs`의 `TOOL_CHECKS`가 언어마다 `[명령 인자, 정규식]` 목록이다. `checkTools`는 그 목록을 돌리고, 마지막 `ps -e` 검사와 기록 형식은 그대로다. 함수 대신 데이터라서 `node --test`로 불러 비교할 수 있다.
+  - `images/image-checks.test.mjs`가 `TOOL_CHECKS`의 키가 언어 목록과 같은 집합임을 고정한다. 목록에 있는데 검사가 없으면 이 시험이 실패한다. 세 언어의 검사는 옮기기 전과 같은 명령, 같은 정규식(`source`·`flags`)임도 고정한다.
+  - `scripts/lib/languages.test.mjs`는 `IMAGE_DIRS`의 폴더가 모두 있고 `dev-*` 폴더마다 `Dockerfile`이 있음을 본다.
+  - 두 시험은 CI의 `node --test` 줄로 돈다.
+
 ### 6.3 하네스 보강
 
 - **응답 확인:** `portCheck`는 지금 `127.0.0.1`로 접속되는지, 다른 IPv4 주소로는 안 되는지, Docker가 아무것도 게시하지 않았는지를 본다(`packages/ext-ui/src/dev-harness.ts`). 이 검사는 그대로 두고, 응답 본문의 기대값을 받을 수 있게 더한다. 기대값은 예제가 내는 표식이다. 평문 소스나 canary는 넣지 않는다. 응답 본문은 결과에 남기지 않고, 맞음·틀림과 시간만 더한다.

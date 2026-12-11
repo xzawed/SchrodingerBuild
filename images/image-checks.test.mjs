@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { LANGS } from '../scripts/lib/languages.mjs';
+import { TOOL_CHECKS } from './image-checks.mjs';
+
+const plain = (checks) => checks.map(([args, expect]) => [args, expect.source, expect.flags]);
+
+test('there is a tool check list for every language and for no other', () => {
+  assert.deepEqual(Object.keys(TOOL_CHECKS).sort(), [...LANGS].sort());
+});
+
+test('every language has at least one check, each a command and a pattern', () => {
+  for (const lang of LANGS) {
+    const checks = TOOL_CHECKS[lang];
+    assert.ok(Array.isArray(checks) && checks.length > 0, `${lang} has checks`);
+    for (const check of checks) {
+      assert.equal(check.length, 2, `${lang}: [args, pattern]`);
+      const [args, expect] = check;
+      assert.ok(Array.isArray(args) && args.length > 0 && args.every((a) => typeof a === 'string'), `${lang}: args are strings`);
+      assert.ok(expect instanceof RegExp, `${lang}: pattern is a RegExp`);
+    }
+  }
+});
+
+// The checks checkTools in test-images.mjs ran before they became data (M5-A Task 3).
+test('go checks are the ones checkTools ran', () => {
+  assert.deepEqual(plain(TOOL_CHECKS.go), [
+    [['gopls', 'version'], 'v0\\.18\\.1\\b', ''],
+    [['go', 'version'], '^go version go1\\.24', 'm'],
+    [['dlv', 'version'], '^Version: 1\\.25\\.2\\b', 'm'],
+  ]);
+});
+
+test('python checks are the ones checkTools ran', () => {
+  assert.deepEqual(plain(TOOL_CHECKS.python), [
+    [['python3', '--version'], '^Python 3\\.12', 'm'],
+    [['git', '--version'], '^git version', 'm'],
+  ]);
+});
+
+test('rust checks are the ones checkTools ran', () => {
+  assert.deepEqual(plain(TOOL_CHECKS.rust), [
+    [['bash', '-lc', 'command -v cargo'], '^\\/usr\\/local\\/cargo\\/bin\\/cargo$', 'm'],
+    [['cargo', '--version'], '^cargo 1\\.88\\.', 'm'],
+    [['rustup', 'component', 'list', '--installed'], '^rust-src\\b', 'm'],
+    [['tini', '--version'], '^tini version', 'm'],
+  ]);
+});
