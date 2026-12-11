@@ -21,6 +21,11 @@ describe('languageProblems', () => {
     expect(languageProblems('go', entry, REPO_ROOT)).toContain('setting:files.exclude');
   });
 
+  test('an empty bundle is allowed (design 6.2 [M5-A 구현])', () => {
+    const entry: LanguageEntry = { ...LANGUAGES.go, bundle: () => ({ items: [], skipped: [] }) };
+    expect(languageProblems('go', entry, REPO_ROOT)).toEqual([]);
+  });
+
   test('an empty picker description is named', () => {
     expect(languageProblems('go', { ...LANGUAGES.go, pickerDescription: ' ' }, REPO_ROOT)).toEqual(['picker']);
   });
