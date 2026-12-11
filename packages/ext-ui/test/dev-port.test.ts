@@ -28,6 +28,17 @@ describe('httpGetBody', () => {
     expect(await httpGetBody('127.0.0.1', port, 2_000)).toBe('x'.repeat(4096));
   });
 
+  test('cuts a body that arrives in several chunks at 4096 bytes, keeping the chunks in order', async () => {
+    const port = await serve((_req, res) => {
+      res.write('a'.repeat(3000));
+      setTimeout(() => {
+        res.write('b'.repeat(3000));
+        setTimeout(() => res.end('c'.repeat(3000)), 50);
+      }, 50);
+    });
+    expect(await httpGetBody('127.0.0.1', port, 2_000)).toBe('a'.repeat(3000) + 'b'.repeat(1096));
+  });
+
   test('a 500 answer, a dropped socket and a closed port give undefined', async () => {
     const failing = await serve((_req, res) => {
       res.statusCode = 500;
@@ -45,7 +56,9 @@ describe('httpGetBody', () => {
     const port = await serve(() => undefined);
     const started = Date.now();
     expect(await httpGetBody('127.0.0.1', port, 300)).toBeUndefined();
-    expect(Date.now() - started).toBeLessThan(2_000);
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(250);
+    expect(elapsed).toBeLessThan(2_000);
   });
 });
 
