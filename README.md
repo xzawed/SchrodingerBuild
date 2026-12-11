@@ -223,7 +223,8 @@ flowchart LR
   M2 --> M3A["✅ M3-A<br/>Sealed build<br/>and run"]
   M3A --> M3B["✅ M3-B<br/>Run, test, debug<br/>in the editor"]
   M3B --> M4["✅ M4<br/>Git diff<br/>and merge"]
-  M4 --> M5["🗓️ M5<br/>C#, Java,<br/>C/C++"]
+  M4 --> M5["🗓️ M5<br/>Node.js, C/C++,<br/>Java, C#"]
+  M1 -.-> M6["🗓️ M6<br/>Cloud deployment<br/>check"]
   M3A -.-> DC["🗓️ Deploy credentials<br/>unattended runs"]
 ```
 
@@ -236,7 +237,8 @@ flowchart LR
 | Sealed builds and protected runs (`sbuild build`, `sbuild run`) | M3-A | ✅ Done |
 | Run, test and debug inside the editor's container: Go, Python and Rust; forwarded ports on localhost only | M3-B | ✅ Done |
 | Readable Git diff and merge for encrypted files, shown only in the container window | M4 | ✅ Done |
-| More languages: C#, Java, C/C++ | M5 | 🗓️ Not started |
+| More languages: Node.js (TypeScript), C/C++, Java, C# | M5 | 🗓️ Not started |
+| The same server image on Railway + Supabase, checked end to end | M6 | 🗓️ Not started |
 | Deploy credentials for unattended runs that can open build output but not source | — | 🗓️ Not started |
 
 ## Getting started
