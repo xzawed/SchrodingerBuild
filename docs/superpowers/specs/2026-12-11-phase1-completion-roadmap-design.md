@@ -167,7 +167,7 @@ M5-A는 언어를 더하지 않는다. 네 언어를 더할 수 있는지 재고
 | `scripts/e2e/m3a.mjs` | 기본 `--targets rust,go,python` |
 | `packages/ext-ui/scripts/copy-resources.mjs` | `IMAGE_DIRS`. 여기 없는 `images/dev-<id>`는 VSIX에 들어가지 않는다 |
 | `packages/ext-ui/src/dev-queue.ts` | `fixtureFiles`(Go·Python이 아니면 모두 Rust로 처리하는 `else`), `CANARY_SUFFIXES`(`.go`·`.py`·`.rs`·`.txt`) |
-| 시험 | "없는 언어"의 예로 `java`를 쓰는 곳: `packages/ext-ui/test/container.test.ts`(라벨 `io.sbuild.lang=java` 거부), `dev-queue.test.ts`(`startEditing`·`canaryFixture`의 `java` 거부), `repo.test.ts`(`sbuild.devImage java` 무시) |
+| 시험 | "없는 언어"의 예로 `java`를 쓰는 곳: `packages/ext-ui/test/container.test.ts`(라벨 `io.sbuild.lang=java` 거부), `dev-queue.test.ts`(`startEditing`·`canaryFixture`·`probe`의 `answers.devImage`에서 `java` 거부), `repo.test.ts`(`sbuild.devImage java` 무시) |
 | 문서 | `docs/extension.md`의 이미지 표, `docs/operations/offline-mirror.md`의 이미지 이름, `examples/README.md` |
 
 바꿀 것:
@@ -175,10 +175,11 @@ M5-A는 언어를 더하지 않는다. 네 언어를 더할 수 있는지 재고
 - **언어 목록의 원천을 하나로 한다.** 언어 ID와 그 언어의 캐시 이름이 원천에 있고, `DEV_CACHE_NAMES`·`FIXTURE_LANGS`와 스크립트의 `LANGS`가 거기서 나온다. 스크립트(.mjs)도 읽어야 하므로 JSON으로 둔다. `run-flags.json`을 `images/test-images.mjs`가 읽는 것과 같은 방식이다. 파일의 자리와 이름은 구현자 재량이다.
   - **[설계자 판단]** JSON을 import하면 타입이 `string[]`로 넓어져 타입 검사가 빠진 언어를 잡지 못한다. 그래서 타입이 필요한 TS 쪽 목록(`BUILTIN_DEV_IMAGES`의 리터럴 튜플)은 남기고, 그 목록이 JSON과 같은 순서·같은 값이라는 것을 시험으로 고정한다. 코드 생성 단계는 두지 않는다. 목록이 둘이지만 어긋나면 시험이 실패하므로 원천은 JSON 하나다.
 - **확장 쪽의 언어별 값은 언어마다 한 항목으로 모은다**: 고르기 설명, 캐시 이름 → 경로, 확장 묶음(편집기·아키텍처별, 고정 VSIX도 편집기별), 함께 설치되는 확장, 그 언어가 더하는 Machine 설정 키. 새 언어는 항목 하나를 더한다. 항목 표는 언어 ID의 리터럴 유니온을 키로 하는 `Record`로 두어, 빠진 언어는 타입 검사가 잡는다.
-- **[설계자 판단] Machine 설정은 지금처럼 모든 컨테이너에 한 벌이다.** 언어 항목은 자기 키를 내고, `machineSettings()`는 모든 언어의 키를 합쳐 쓴다. 언어별로 나누면 Go·Python 키가 다른 이미지(사용자 이미지 `devImage: <ref>` 포함)에서 빠져, 라벨만 Python인 사용자 이미지에 basedpyright 묶음이 들어가면서 `python.languageServer: None`이 없는 경우가 생긴다. 확장이 없는 컨테이너에서 그 키는 아무 일도 하지 않는다. 언어끼리 키가 겹치면 시험이 실패한다.
+- **[설계자 판단] Machine 설정은 지금처럼 모든 컨테이너에 한 벌이다.** 언어 항목은 자기 키를 내고, `machineSettings()`는 모든 언어의 키를 합쳐 쓴다. 지금 `machineSettings()`는 언어를 받지 않고, 로컬 창이 컨테이너를 띄운 직후 쓴다(`local-window.ts`). 언어별로 나누는 것은 동작을 바꾸는 일이라 이 정리에서 하지 않는다. 확장이 없는 컨테이너에서 언어 확장의 키는 아무 일도 하지 않는다.
+  - 위험은 이름공간이 없는 키다. 언어 항목이 `files.exclude`나 `editor.tabSize` 같은 편집기 전역 키를 내면 모든 컨테이너에 걸린다. 그래서 언어 항목의 키는 그 언어 확장의 설정 접두사(예: `go.`, `basedpyright.`, `python.`, `cursorpyright.`)만 쓸 수 있고, 시험이 언어 항목마다 허용 접두사 밖의 키를 거부한다. 편집기 전역 키는 지금처럼 공통 부분에만 둔다. 언어끼리 키가 겹쳐도 시험이 실패한다.
 - **언어별 분기는 빠진 경우를 타입 검사가 잡는 모양으로 바꾼다.** `fixtureFiles`의 `else`처럼 모르는 언어를 다른 언어로 처리하는 분기를 두지 않는다. 실측 예제의 canary 파일(확장자, 일부러 실패하는 시험의 모양)도 언어 항목에 둔다. `CANARY_SUFFIXES`는 그 항목에서 나온다.
 - **`copy-resources.mjs`의 `IMAGE_DIRS`도 원천에서 나온다.** 이미지 폴더가 VSIX에 빠지면 그 언어는 설치한 확장에서 이미지를 만들지 못한다.
-- **"없는 언어"의 예는 언어 목록에 들어갈 리 없는 이름으로 바꾼다**(예: `cobol`). 지금 `java`를 쓰는 시험 넷은 Java를 더하는 순간 거꾸로 실패한다. 2.3에서 함께 고친다.
+- **"없는 언어"의 예는 언어 목록에 들어갈 리 없는 이름으로 바꾼다**(예: `cobol`). 지금 `java`를 쓰는 시험 다섯 곳은 Java를 더하는 순간 거꾸로 실패한다. 2.3에서 함께 고친다.
 - **동작은 바꾸지 않는다.** 세 언어의 묶음, 합친 설정, 캐시 경로, 고르기 순서와 문구, 실측 예제 파일이 지금과 같아야 한다. 정리 전에 이것을 시험으로 먼저 고정한다.
 - **언어 목록에 있는데 이미지 폴더(`images/dev-<id>/Dockerfile`, `LABEL io.sbuild.lang=<id>`), 두 편집기의 확장 묶음, 고르기 항목, 그 언어가 선언한 캐시 이름마다의 경로 중 하나라도 없으면 시험이 실패한다.** 캐시는 없어도 된다(선언한 것에만 경로가 있어야 한다). 언어를 반만 더한 PR이 통과하지 못하게 한다.
 - **[설계자 판단] 언어는 "등록 PR" 하나로 목록에 들어간다.** 그 PR에 이미지, 목록 항목, 묶음, 캐시, 설정 키, 고르기 항목, 이미지 계약 검사가 함께 있다(7장 n.2). 예제와 실측 예제는 그 뒤 PR이다. 등록 PR이 병합되면 실측 전이라도 고르기 목록에 그 언어가 보인다. 릴리스는 아직 없으므로 사용자에게 나가지 않는다. 요청자가 첫 릴리스를 1단계 완료 판정(9.2) 전에 내기로 하면(10장), 그때 실측을 마치지 않은 언어는 릴리스 노트에 "실측 전"으로 적는다. "미리보기" 같은 숨김 상태는 두지 않는다.
@@ -258,7 +259,7 @@ M5-B1 Node.js, M5-B2 C/C++, M5-B3 Java, M5-B4 C#. 언어마다 같은 틀이다.
 | 7.1 | 스파이크: 같은 서버 이미지를 Railway에 올리고 Supabase의 트랜잭션 풀러(6543)와 세션 풀러(5432)에 붙임. `sslmode`, `REQUIRE_HTTPS`, `TRUST_PROXY`. 마이그레이션 두 번, 로그인, 빌드·실행 토큰, 편집 세션 | 스파이크. 결과로 7.2가 필요한지 정한다 | 요청자의 계정 |
 | 7.2 | (필요하면) 서버 수정: DB 연결의 TLS·연결 수 설정, 마이그레이션 동시 기동 막기 | `packages/server/test/pool.test.ts`(설정 → 풀 옵션), `packages/server/test/migrate.test.ts`(두 서버가 동시에 기동해도 각 마이그레이션이 한 번만 적용된다, 실제 PostgreSQL). 위험 high: 요청자 허락 뒤 병합 | 7.1 |
 | 7.3 | 운영 문서 `docs/operations/`의 클라우드 배포 절차, `.env.example` | 문서뿐 | 7.1 |
-| 7.4 | 실측 보고서: 조건 8. 그 보고서의 절차로 편집 세션 하나와 봉인 빌드·실행 하나 | 실측 | 7.2 또는 7.3 |
+| 7.4 | 실측 보고서: 조건 8. 그 보고서의 절차로 편집 세션 하나와 봉인 빌드·실행 하나 | 실측 | 7.3, (했다면) 7.2 |
 
 ### W8 세션 중 낯선 파일 경고 (P1)
 
@@ -272,7 +273,7 @@ M5-B1 Node.js, M5-B2 C/C++, M5-B3 Java, M5-B4 C#. 언어마다 같은 틀이다.
 | 번호 | 작업 | 첫 실패 시험 또는 근거 | 선행 |
 |---|---|---|---|
 | 9.1 | CLI 릴리스 워크플로: 릴리스를 게시하면 감시를 빌드하고 CLI를 묶어 `check-cli-pack` 뒤 그 릴리스에 올린다. 시험 릴리스(시험 저장소나 미리보기 릴리스)로 `sbuild-ui.vsix`와 CLI 묶음이 함께 올라가는지 확인한다(조건 16) | `scripts/release-workflows.test.mjs`(`node --test`): 두 워크플로의 트리거가 `release: published`이고, CLI 잡이 `build:guard`, `check-cli-pack`, CLI 묶음 업로드를 하며, 올리는 VSIX는 `sbuild-ui.vsix` 하나다(작업 공간 VSIX는 올리지 않는다). 워크플로 파일이 없으면 실패한다. 같은 PR에서 `ci.yml`의 `node --test` 줄에 더한다 | — |
-| 9.2 | 1단계 완료 판정 보고서: 3장의 조건 16개를 근거와 함께 판정. 조건 16은 9.1의 시험 릴리스로 판정한다 | 문서 | W1–W8, 9.1 |
+| 9.2 | 1단계 완료 판정 보고서: 3장의 조건 16개를 근거와 함께 판정. 조건 16은 9.1의 시험 릴리스로 판정한다 | 문서 | 1.1, W2–W8, 9.1. 1.2(필수 상태 검사)는 완료 조건이 아니라 병렬 작업의 안전장치다 |
 | 9.3 | 첫 릴리스 게시 | 요청자가 정한 시점. 9.2 뒤가 기본이고, 요청자가 먼저 내기로 하면 미충족 조건을 릴리스 노트에 적는다(10장) | 9.1, 요청자 |
 
 ### W10 1단계 이후 (P2·P3)
