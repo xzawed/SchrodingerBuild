@@ -407,7 +407,7 @@ test('customImageVerdict rejects missing labels, volumes, SBUILD_ env, a non-sha
   const rejected = (json: string) => expect(customImageVerdict(parseImageFacts(json))).toBe('rejected');
   rejected(inspected({ Labels: null }));
   rejected(inspected({ Labels: { 'io.sbuild.dev-image': '0', 'io.sbuild.lang': 'go' } }));
-  rejected(inspected({ Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'java' } }));
+  rejected(inspected({ Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'cobol' } }));
   rejected(inspected({ Labels: { 'io.sbuild.dev-image': '1' } }));
   rejected(inspected({ Volumes: { '/data': {} } }));
   rejected(inspected({ Env: ['PATH=/usr/bin', 'SBUILD_ALIVE_TIMEOUT_SEC=999'] }));

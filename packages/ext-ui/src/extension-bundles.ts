@@ -1,49 +1,22 @@
 // Language extension bundles for the dev container (M3-B design 5.2, 5.5). No vscode: the tests load it.
+import { BUILTIN_DEV_IMAGES } from '@sbuild/ext-protocol';
 import { extensionInListing, type DevImage, type EditorKind } from './container.js';
+import { LANGUAGES, type BundleItem } from './languages.js';
 
-export type BundleItem = { id: string; from: 'gallery' } | { id: string; from: 'vsix'; resource: string };
+export { RUST_ANALYZER_VSIX, type BundleItem } from './languages.js';
 
-/** The pinned rust-analyzer VSIX for Cursor, in the extension's resources (`pinned-resources.json`). */
-export const RUST_ANALYZER_VSIX = 'rust-analyzer-linux-x64.vsix';
-const RUST_ANALYZER = 'rust-lang.rust-analyzer';
-const CODELLDB = 'vadimcn.vscode-lldb';
-
-/**
- * Cursor's marketplace lags the VS Code engine: rust-analyzer from 0.3.3121 (stable) and 0.4.3115 (nightly) needs
- * VS Code ^1.144, so Cursor gets the last compatible stable release as a pinned linux-x64 VSIX (0.4.x builds are
- * nightlies). Other architectures get none (not measurable here). Only missing IDs are installed, so a new pin does
- * not replace a rust-analyzer already in a container extensions volume.
- */
+/** The language's bundle for this editor and container architecture (the entry in languages.ts). */
 export function languageBundle(lang: DevImage, editor: EditorKind, arch: string | undefined): { items: BundleItem[]; skipped: string[] } {
-  switch (lang) {
-    case 'go':
-      return { items: [{ id: 'golang.go', from: 'gallery' }], skipped: [] };
-    case 'python':
-      return {
-        items: [
-          { id: 'detachhead.basedpyright', from: 'gallery' },
-          { id: 'ms-python.debugpy', from: 'gallery' },
-        ],
-        skipped: [],
-      };
-    case 'rust': {
-      const codelldb: BundleItem = { id: CODELLDB, from: 'gallery' };
-      if (editor === 'code') return { items: [{ id: RUST_ANALYZER, from: 'gallery' }, codelldb], skipped: [] };
-      if (arch !== 'amd64') return { items: [codelldb], skipped: [RUST_ANALYZER] };
-      return { items: [{ id: RUST_ANALYZER, from: 'vsix', resource: RUST_ANALYZER_VSIX }, codelldb], skipped: [] };
-    }
-  }
+  return LANGUAGES[lang].bundle(editor, arch);
 }
 
-/**
- * Extensions the editor installs along with an item, named in the notice: M3-B spike S1 for Cursor, Task 10 (B10) for
- * VS Code, whose ms-python.python brings its extension pack.
- */
+/** Extensions the editor installs along with an item, named in the notice (the entries in languages.ts). */
 export function pulledAlong(id: string, editor: EditorKind): string[] {
-  if (id !== 'ms-python.debugpy') return [];
-  return editor === 'cursor'
-    ? ['ms-python.python', 'anysphere.cursorpyright']
-    : ['ms-python.python', 'ms-python.vscode-pylance', 'ms-python.vscode-python-envs'];
+  for (const lang of BUILTIN_DEV_IMAGES) {
+    const along = LANGUAGES[lang].pulledAlong[id];
+    if (along !== undefined) return [...along[editor]];
+  }
+  return [];
 }
 
 /** Items not yet in the container's extensions folder (`listExtensionsScript` output). */

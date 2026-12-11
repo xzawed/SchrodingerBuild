@@ -1,7 +1,7 @@
 // Dev harness step queue: parsing, validation and scripted prompt answers. Dev build only; no vscode.
 import { createHash } from 'node:crypto';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { type BuiltinDevImage, type PingResult, isBuiltinDevImage } from '@sbuild/ext-protocol';
+import { BUILTIN_DEV_IMAGES, type BuiltinDevImage, type PingResult, isBuiltinDevImage } from '@sbuild/ext-protocol';
 import { withoutGitPointers } from './host-git.js';
 import { isEndSessionReason } from './notices.js';
 import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId, type MessageId } from './prompt-ids.js';
@@ -62,8 +62,8 @@ export type ScanValue = (typeof SCAN_VALUES)[number];
 export const CHECK_STDIN = ['canary', 'canaryTerminal', 'canaryTest', 'canaryDebug', 'gitEmail'] as const;
 export type CheckStdin = (typeof CHECK_STDIN)[number];
 export type CanaryChannel = 'terminal' | 'test' | 'debug';
-export const FIXTURE_LANGS = ['go', 'python', 'rust'] as const;
-export type FixtureLang = (typeof FIXTURE_LANGS)[number];
+export const FIXTURE_LANGS = BUILTIN_DEV_IMAGES;
+export type FixtureLang = BuiltinDevImage;
 
 /**
  * M3-B design 7: a different canary per channel, so a hit tells which channel it came from without reading the key.
@@ -303,7 +303,7 @@ function named(name: string): Error {
 /** Commands the harness may run. Anything else stays a `waitFor` registration check. */
 export const DEV_COMMAND_IDS = ['sbuild.rekey', 'sbuild.importCode'] as const;
 export type DevCommandId = (typeof DEV_COMMAND_IDS)[number];
-/** Canary file name suffixes, so that a language server picks the file up. */
+/** Canary file name suffixes, so that a language server picks the file up: each fixture language's (`CANARY_FIXTURES`), then `.txt`. */
 export const CANARY_SUFFIXES = ['.go', '.py', '.rs', '.txt'] as const;
 export type CanarySuffix = (typeof CANARY_SUFFIXES)[number];
 export const TREE_ROOTS = ['importSource', 'workspace'] as const;
@@ -736,23 +736,40 @@ const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 /** `canaryFixture`'s file at the workspace root: `canaryTerminal` in base64, so only a decoding command prints it. */
 export const TERMINAL_CANARY_FILE = 'terminal-canary.b64';
 
-/** The files `canaryFixture` writes, by workspace-relative path. The test fails with `canaryTest` as its text. */
-export function fixtureFiles(lang: FixtureLang, dir: string, canaryTest: string, canaryTerminal: string): Array<{ path: string; content: string }> {
-  const out = [{ path: TERMINAL_CANARY_FILE, content: `${Buffer.from(`${canaryTerminal}\n`, 'utf8').toString('base64')}\n` }];
-  if (lang === 'go') {
-    out.push(
+/**
+ * Each fixture language's canary test file (M3-B design 7), failing with `canaryTest` as its name and text, and the
+ * language's source suffix. Harness code, so it stays out of languages.ts; a missing language fails the type check.
+ */
+export const CANARY_FIXTURES: Record<
+  FixtureLang,
+  { suffix: Exclude<CanarySuffix, '.txt'>; files(dir: string, canaryTest: string): Array<{ path: string; content: string }> }
+> = {
+  go: {
+    suffix: '.go',
+    files: (dir, canaryTest) => [
       { path: `${dir}/canary.go`, content: 'package canary\n' },
       {
         path: `${dir}/canary_test.go`,
         content: `package canary\n\nimport "testing"\n\nfunc Test_${canaryTest}(t *testing.T) {\n\tt.Fatal("${canaryTest}")\n}\n`,
       },
-    );
-  } else if (lang === 'python') {
-    out.push({ path: `${dir}/test_canary.py`, content: `def test_${canaryTest}():\n    assert False, "${canaryTest}"\n` });
-  } else {
-    out.push({ path: `${dir}/canary.rs`, content: `#[test]\nfn ${canaryTest}() {\n    panic!("${canaryTest}");\n}\n` });
-  }
-  return out;
+    ],
+  },
+  python: {
+    suffix: '.py',
+    files: (dir, canaryTest) => [{ path: `${dir}/test_canary.py`, content: `def test_${canaryTest}():\n    assert False, "${canaryTest}"\n` }],
+  },
+  rust: {
+    suffix: '.rs',
+    files: (dir, canaryTest) => [{ path: `${dir}/canary.rs`, content: `#[test]\nfn ${canaryTest}() {\n    panic!("${canaryTest}");\n}\n` }],
+  },
+};
+
+/** The files `canaryFixture` writes, by workspace-relative path. The test fails with `canaryTest` as its text. */
+export function fixtureFiles(lang: FixtureLang, dir: string, canaryTest: string, canaryTerminal: string): Array<{ path: string; content: string }> {
+  return [
+    { path: TERMINAL_CANARY_FILE, content: `${Buffer.from(`${canaryTerminal}\n`, 'utf8').toString('base64')}\n` },
+    ...CANARY_FIXTURES[lang].files(dir, canaryTest),
+  ];
 }
 
 /** The local port of a forwarded URI (`asExternalUri`); none when the URI names no port (never a default 80). */

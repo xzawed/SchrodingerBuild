@@ -81,6 +81,7 @@ import {
 } from './state-keys.js';
 import { keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from './clone-check.js';
 import { CLONE_SCAN_START_TIMEOUT_MS } from './end-rules.js';
+import { devImagePickItems } from './languages.js';
 import { leftoverVerdict } from './leftover.js';
 import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
 import { startStateWrites } from './install-attempts.js';
@@ -463,11 +464,7 @@ async function readHostProjectConfig(
 async function pickDevImage(ctx: UiContext): Promise<DevImage | undefined> {
   const picked = await ctx.prompts.pick(
     'devImage',
-    [
-      { label: 'go', description: 'Go 1.24 + gopls' },
-      { label: 'python', description: 'Python 3.12' },
-      { label: 'rust', description: 'Rust 1.88 + rust-src' },
-    ],
+    devImagePickItems(),
     { title: 'SchrodingerBuild 개발 이미지', ignoreFocusOut: true },
   );
   const label = picked?.label;
