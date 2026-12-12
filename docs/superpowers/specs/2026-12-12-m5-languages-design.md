@@ -1,7 +1,7 @@
 # M5 언어 설계: Node.js, C/C++, Java, C# (M5-B1–B4)
 
 - 작성: 2026-12-12
-- 상태: **초안.** 구현자 점검, Grok 교차 검토, 요청자 승인 전이다(M5-A 계획 Task 7 Step 2·3). 승인 전에는 M5-B 계획을 쓰지 않는다.
+- 상태: **초안.** 구현자 점검과 Grok 교차 검토를 반영했다. 요청자 승인(9장 Q1–Q4) 전이다(M5-A 계획 Task 7 Step 3). 승인 전에는 M5-B 계획을 쓰지 않는다.
 - 상위 문서: 1단계 완료 설계(`2026-12-11-phase1-completion-roadmap-design.md`) 3장, 6장, 7장 W3–W6. 이미지, 묶음, 게시자 신뢰, `dev` 절, 캐시, Machine 설정, 실측 B1–B11의 틀은 M3-B 설계(`2026-11-28-m3b-dev-loop-design.md`) 5장·7장을 그대로 쓴다. 네 언어의 범위 안에서 이 문서와 다르면 이 문서가 우선한다.
 - 범위: 언어마다 개발 이미지, 확장 묶음, Machine 설정, 의존성 캐시, `examples/<id>`, 실측 예제, 권장 메모리, 실측 기준. 언어마다 계획(7장 n.1)은 이 문서를 근거로 따로 쓴다.
 
@@ -30,12 +30,12 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
 | 마일스톤 | ID | `languages.json` 항목 | 새 캐시 이름 | 고르기 설명 |
 |---|---|---|---|---|
-| M5-B1 | `node` | `{ "id": "node", "caches": ["npm"] }` | `npm` | `Node.js 26 + npm` |
+| M5-B1 | `node` | `{ "id": "node", "caches": [] }` | 없음(3.6) | `Node.js 26 + npm` |
 | M5-B2 | `cpp` | `{ "id": "cpp", "caches": [] }` | 없음 | `C/C++ (clang 19, CMake)` |
 | M5-B3 | `java` | `{ "id": "java", "caches": ["maven"] }` | `maven` | `Java 21 + Maven 3.9` |
 | M5-B4 | `csharp` | `{ "id": "csharp", "caches": ["nuget"] }` | `nuget` | `C# (.NET 10 SDK)` |
 
-- 네 언어를 다 더하면 `BUILTIN_DEV_IMAGES`는 `go, python, rust, node, cpp, java, csharp`, `DEV_CACHE_NAMES`는 `go-modules, pip, cargo-registry, cargo-git, npm, maven, nuget`이다. 리터럴 튜플이 JSON과 같은 순서임은 `packages/ext-protocol/test/languages.test.ts`가 고정한다([로드맵] 6.2 `[M5-A 구현]`).
+- 네 언어를 다 더하면 `BUILTIN_DEV_IMAGES`는 `go, python, rust, node, cpp, java, csharp`, `DEV_CACHE_NAMES`는 `go-modules, pip, cargo-registry, cargo-git, maven, nuget`이다. 리터럴 튜플이 JSON과 같은 순서임은 `packages/ext-protocol/test/languages.test.ts`가 고정한다([로드맵] 6.2 `[M5-A 구현]`).
 - `schrodinger.yml`에는 `devImage: node`, `cpp`, `java`, `csharp`로 쓴다. 볼륨 이름은 지금처럼 `sbuild-devcache-<프로젝트 8자>-<캐시 이름>`이다([M3-B] 5.6).
 
 ### 3.2 등록 PR(7장 n.2)에 함께 들어가는 것
@@ -45,7 +45,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - `images/dev-<id>/Dockerfile`(라벨 `io.sbuild.lang=<id>`), `images/image-checks.mjs`의 `TOOL_CHECKS[<id>]`.
 - `languages.json` 항목, `project-config.ts`의 두 튜플, `languages.ts`의 `LANGUAGES[<id>]`(고르기 설명, 캐시 경로, 접두사, 설정, 묶음, 함께 설치되는 확장).
 - **`dev-queue.ts`의 `CANARY_FIXTURES[<id>]`와 `CANARY_SUFFIXES`.** `Record<FixtureLang, …>`이라 목록에 ID를 더하면 타입 검사가 그 항목을 요구한다. 그래서 canary 모양은 7장 n.4(실측 예제)가 아니라 등록 PR에 들어간다. n.4 행의 "언어 항목의 canary 모양"은 [로드맵] 6.2 `[M5-A 구현]`으로 자리가 바뀐 것이다.
-- 시험의 기대값: `languages.test.ts`의 고르기 목록(지금 세 항목을 정확히 비교한다), `extension-bundles.test.ts`(두 편집기 묶음, 아키텍처별 생략, 안내 문구), `container.test.ts`(캐시 이름 → 경로), C#은 `pinned.test.mjs`.
+- 시험의 기대값: `languages.test.ts`의 고르기 목록(지금 세 항목을 정확히 비교한다), `extension-bundles.test.ts`(두 편집기 묶음, 아키텍처별 생략, 안내 문구), `languages.test.ts`의 `devCacheTarget keeps the cache paths`(캐시 이름 → 경로)와 `container.test.ts`(볼륨 마운트), C#은 `pinned.test.mjs`와 `packages/ext-ui/.vscodeignore`의 `!resources/csharp-linux-x64.vsix`(그 시험이 요구한다. 없으면 vsce가 파일을 뺀다).
 - 문서: `docs/extension.md`(이미지 표, `dev.caches` 목록, 묶음 표), `docs/operations/offline-mirror.md`(이미지 이름, C#은 고정 VSIX).
 - **판 올림(AGENTS.md):** `images/`를 바꾸므로 `packages/ext-ui/package.json`, `ext-protocol`의 `src`를 바꾸므로 `packages/ext-workspace/package.json`을 그때 `master`에서 하나씩 올린다(2026-12-12 `origin/master`: `sbuild-ui` 0.2.0, `sbuild-workspace` 0.3.18). M5-B2와 M5-B4는 `sync`(3.7)도 바꾼다. 같은 PR이면 올림은 한 번이다.
 - 언어끼리 등록 PR이 겹칠 수 있다([로드맵] 7.1). 같은 판으로 올린 두 PR을 막는 필수 상태 검사(WBS 1.2)가 켜졌는지는 각 언어 계획에서 확인한다.
@@ -81,9 +81,9 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 | `java` | `java.`, `redhat.` | `java.server.launchMode: "Standard"`, `java.configuration.updateBuildConfiguration: "automatic"`, `java.debug.settings.onBuildFailureProceed: true`, `redhat.telemetry.enabled: false` |
 | `csharp` | `dotnet.` | `dotnet.server.useOmnisharp: false` |
 
-- 키의 범위는 모두 `window`나 `machine-overridable`이다(각 확장의 `package.json`, [Open VSX 조회]). Machine 설정이 `window` 키에 닿는 것은 Python의 `python.languageServer`로 쟀다([M3-B] 5.2 `[M3-B 실측]`). Java의 키는 스파이크에서 사용자 설정에만 넣었으므로([스파이크] 134행), Machine 설정으로 같은 효과가 나는지 n.5에서 잰다.
+- 키의 범위는 모두 `window`나 `machine-overridable`이다(각 확장의 `package.json`, [Open VSX 조회]). Machine 설정이 `window` 키에 닿는 것은 Python의 `python.languageServer`로 쟀다([M3-B] 5.2 `[M3-B 실측]`). Java의 키는 스파이크에서 사용자 설정에만 넣었으므로([스파이크] 134행), Machine 설정으로 같은 효과가 나는지 n.5에서 잰다. 통과 조건: Machine 설정만으로 디버그 시작이 빌드 실패 모달에 붙잡히지 않는다(8장). 안 되면 같은 키를 예제와 실측 예제의 작업 공간 설정(`.vscode/settings.json`)에 두고, 사용자 안내를 `docs/extension.md`에 적는다.
 - 스파이크가 쓴 `java.help.firstView`, `java.help.showReleaseNotes`는 `redhat.java` 1.59.0의 `package.json`에 없다. 설치하지 않는 다른 확장의 키라 넣지 않는다. `clangd.checkUpdates`의 기본값은 이미 `false`다. 기본값이 바뀌어도 내려받지 않게 그대로 적는다.
-- **Cursor는 프로필의 첫 세션에서 Machine 설정을 늦게 읽는다**([M3-B] 5.9). 그래서 설정 전에도 안전한 기본값이 필요하다. C/C++는 이미지에 `lldb-dap`(판 없는 이름)을 PATH에 둔다. C#은 기본값(OmniSharp)이 첫 활성화 때 내려받으므로, 새 프로필 첫 세션에서 `.omnisharp/`가 생기지 않는지 잰다(8장).
+- **Cursor는 프로필의 첫 세션에서 Machine 설정을 늦게 읽는다**([M3-B] 5.9). 그래서 설정 전에도 안전한 기본값이 필요하다. C/C++는 이미지에 `lldb-dap`(판 없는 이름)을 PATH에 둔다. C#은 기본값(OmniSharp)이 첫 활성화 때 내려받으므로, 새 프로필 첫 세션에서 `.omnisharp/`가 생기지 않는지 잰다(8장). 생기면 `dotnet.server.useOmnisharp: false`를 실측 예제의 작업 공간 설정에도 두고 다시 잰다. 그래도 생기면 첫 세션의 내려받기를 보고서에 적고 요청자에게 알린다.
 
 ### 3.6 의존성 캐시
 
@@ -91,10 +91,10 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
 | 이름 | 붙는 곳 | 이미지 ENV | 평문이 들어가지 않는 근거 | B4에서 할 것 |
 |---|---|---|---|---|
-| `npm` | `/root/.npm/_cacache` | 기본값(`/root/.npm`) | 레지스트리·git에서 받은 묶음과 응답만 내용 주소로 담는다. 명령줄과 경로가 남는 `_logs/`, `npx`가 설치하는 `_npx/`는 볼륨 밖(tmpfs)이다. 스파이크: `~/.npm` 전체에서 canary 0, 자기 패키지 이름 0([스파이크] 90–92행) | `npm ci`. `npm pack`으로 만든 자기 묶음을 `npm install ./<묶음>`으로 설치 |
 | `maven` | `/root/.m2/repository/cached` | 분할 로컬 저장소를 켬(6장) | 분할하면 받은 것은 `cached/`, `mvn install`한 자기 산출물은 `installed/`로 간다. 분할이 꺼진 Maven(jdt.ls 포함)은 저장소 뿌리의 `<groupId 경로>/`에 쓰므로 역시 볼륨에 닿지 않는다(groupId의 첫 마디가 `cached`인 프로젝트만 예외라 문서에 적는다). 볼륨에 쓰는 것은 분할된 받기뿐이다 | `mvn install`. `installed/` 아래 자기 산출물이 있는지(헛통과 방지) |
 | `nuget` | `/root/.local/share/NuGet/http-cache` | `NUGET_HTTP_CACHE_PATH`(이 경로), `NUGET_PACKAGES=/root/.nuget/packages` | HTTP 공급원의 응답만 담는다. 전역 패키지 폴더(`~/.nuget/packages`)는 로컬 폴더 공급원의 자기 패키지(`dotnet pack` 결과)도 풀어 두므로 볼륨을 붙이지 않는다 | 로컬 폴더 공급원에 자기 패키지를 두고 다른 프로젝트가 복원 |
 
+- **[설계자 판단] Node.js는 캐시 이름을 두지 않는다.** npm의 `_cacache`는 받은 묶음과 자기 묶음을 같은 내용 주소 트리에 둔다. 2026-12-12에 기반 이미지(4장의 다이제스트, npm 11.21.3, 네트워크 없음)에서 쟀다: `npm pack`이 자기 묶음을 `_cacache/content-v2`에 넣었고, `npm install ./<묶음>` 뒤에도 남았다(canary가 든 파일 1개). 받은 것만 닿는 하위 경로가 없으므로 pip의 규칙([M3-B] 5.6, 자기 코드가 들어가면 그 이름을 내놓지 않는다)대로 뺀다. `~/.npm`은 tmpfs `/root`에 남아 세션마다 다시 받는다. 스파이크의 canary 0([스파이크] 90–92행)은 의존성 `npm install`만 잰 것이다(구현자 점검, Grok 검토).
 - C/C++는 패키지 관리자를 쓰지 않으므로([로드맵] 3.2) 캐시가 없다. CMake `FetchContent`는 빌드 폴더(작업 공간)에 받는다.
 - **`nuget`은 효과를 재고 내놓는다.** HTTP 캐시에 `.nupkg`가 들어 다음 세션의 복원이 다시 받지 않는지는 재지 않았다. M5-B4 실측에서 효과가 없으면 `nuget` 이름을 목록에서 뺀다. 전역 패키지 폴더로 옮기지 않는다.
 - **`maven`의 분할 설정**(`aether.enhancedLocalRepository.split`, 접두사 `cached`·`installed`)은 Maven 3.9의 저장소 해석기 설정으로 알고 있다. 키 이름과 동작은 이 설계가 재지 않았다. 등록 PR이 이미지에서 확인하고, B4가 `installed/`와 `cached/`를 함께 봐서 판정한다.
@@ -102,7 +102,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
 ### 3.7 무시 파일 보관소의 기본 제외
 
-**[설계자 판단]** `DEFAULT_VAULT_EXCLUDES`(`packages/sync/src/vault.ts`)에 `.cache`(M5-B2), `bin`과 `obj`(M5-B4)를 더한다.
+**[설계자 판단, 요청자 확인 9장 Q4]** `DEFAULT_VAULT_EXCLUDES`(`packages/sync/src/vault.ts`)에 `.cache`(M5-B2), `bin`과 `obj`(M5-B4)를 더한다.
 
 - clangd의 배경 색인은 작업 공간의 `.cache/clangd/index`에 생긴다([스파이크] 113행). .NET은 `bin/`, `obj/`에 빌드 결과를 둔다. 둘 다 다시 만들 수 있는 파생물이다.
 - 이것들이 `.gitignore`에 있으면 보관소로 가서 한도(파일 1 MiB, 1만 개, 합 200 MB)를 쓰고 건너뜀 알림을 낸다. `target`, `build`, `node_modules`는 이미 제외 목록에 있다.
@@ -112,7 +112,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 ### 3.8 예제와 실측 예제
 
 - **`examples/<id>`:** `examples/go|python|rust`와 같은 모양이다. `build.Dockerfile`은 빈 컨텍스트로 만들어 도구 설치와 `ENV`만 둔다. 자리표시자 `__SBUILD_CANARY__`가 든 `canary.txt`를 두고, `GET /`는 `<id>:<표식>`(`text/plain`)이다. 대상 이름은 언어 ID다. 포트는 8081–8083 다음인 8084(`node`), 8085(`cpp`), 8086(`java`), 8087(`csharp`)이다.
-  - `m3a.mjs`의 `PORTS`는 `{ rust: 8081, go: 8082, python: 8083 }` 고정이고 `--targets` 기본값은 언어 목록이다. 그래서 등록 PR(n.2) 뒤 예제 PR(n.3) 전까지는 `m3a.mjs run`을 `--targets`로 돌린다. n.3이 `PORTS`에 항목을 더한다.
+  - `m3a.mjs`의 `PORTS`(`{ rust: 8081, go: 8082, python: 8083 }`)와 `ARTIFACT_NAMES`(봉인 묶음에서 찾는 이름)는 세 언어 고정이고, `--targets` 기본값은 언어 목록이다. 그래서 등록 PR(n.2) 뒤 예제 PR(n.3) 전까지는 `m3a.mjs run`을 `--targets`로 돌린다. n.3이 두 표에 항목을 더한다.
+  - R1은 4바이트 미만 이름을 찾지 않는다(`m3a.mjs`). 대상 이름 `cpp`는 검사되지 않으므로, 산출물 이름(`sbuild-example-cpp`)을 `ARTIFACT_NAMES`에 넣어 그 검사를 대신한다(Go의 `go`와 같은 한계).
 - **실측 예제 `scripts/e2e/fixtures/m3b/<id>`:** M3-B 예제와 같다. `schrodinger.yml`(`devImage`, `dev.caches`), 통과하는 시험 하나와 하네스가 쓰는 canary 시험, `answer`에 42를 넣는 디버그 대상, 작업 `m3b-print`, 표식 서버와 배경 작업 `m3b-watch`가 있다. 표식은 `m3b-v1` → `m3b-v2`다. 감시 포트는 8766–8768([계획]) 다음인 8769–8772다.
 - **canary 모양**(`CANARY_FIXTURES`, `<c>`는 하네스의 `canaryTest`):
 
@@ -120,12 +121,13 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 |---|---|---|---|
 | `node` | `.ts` | `<dir>/canary.test.ts` | Vitest `test('<c>', () => { throw new Error('<c>'); })` |
 | `cpp` | `.cpp` | `<dir>/canary_test.cpp` | GoogleTest `TEST(Canary, <c>) { FAIL() << "<c>"; }` |
-| `java` | `.java` | `<dir>/CanaryTest.java`, `dir`은 `src/test/java`(기본 패키지) | JUnit 5 `@Test void <c>() { fail("<c>"); }` |
+| `java` | `.java` | `<dir>/CanaryTest.java`, `dir`은 `src/test/java/m3b`(`package m3b;`, 다른 시험과 같은 패키지) | JUnit 5 `@Test void <c>() { fail("<c>"); }` |
 | `csharp` | `.cs` | `<dir>/Canary.cs`, `dir`은 시험 프로젝트 폴더 | xUnit `[Fact] public void <c>() => Assert.Fail("<c>");` |
 
   네 언어 뒤 `CANARY_SUFFIXES`는 `['.go', '.py', '.rs', '.ts', '.cpp', '.java', '.cs', '.txt']`다(시험이 `CANARY_FIXTURES`의 순서와 같음을 고정한다).
 - **큐 `queue-<id>.json`:** `queue-rust.json`(34단계, [M5-A 실측])과 같은 순서다. 다른 점:
   - `languageCheck`(정의로 이동, 오류 표시)를 넣는다. 3.1 (a)가 이 단계로 정의되는데 M3-B 큐에는 없다.
+  - 새 단계(`languageCheck`, C/C++의 `m3b-build` 작업 등)는 모두 `"window": "container"`를 단다. `window`가 없으면 하네스가 두 창에서 돌린다(`dev-harness.ts`).
   - 언어별 B8·B4·B9 단계는 8장의 표대로다.
   - 끝의 핫 리로드 네 단계(`runTask m3b-watch` → `portCheck v1` → `writeFile` → `portCheck v2`)는 Task 5와 같다. `dev-queue.test.ts`의 `M5-A hot reload fixtures`는 작업 명령이 `sh .vscode/m3b-watch.sh`로 시작하기를 요구한다. Node.js(`node --watch`)와 C#(`dotnet watch`)을 더할 때 언어별 감시 명령을 받게 그 시험을 넓힌다.
 
@@ -151,11 +153,11 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 | 언어 서버·디버거 | 편집기 내장 TypeScript(`tsserver`)와 `js-debug`(`pwa-node`). 설치 없음 | [스파이크] 85·87행 |
 | 묶음(두 편집기) | 마켓 `vitest.explorer`(스파이크·Open VSX 1.52.2, `^1.88.0`, MIT) | [스파이크] 85행, [Open VSX 조회] |
 | 고정 VSIX, 함께 설치 | 없음 | [스파이크] 170행 |
-| 캐시 | `npm` → `/root/.npm/_cacache` | 3.6 |
+| 캐시 | 없음 | 3.6 |
 | 감시 | `node --watch`(내장, 이벤트 기반) | [로드맵] 6.4. 컨테이너 안에서 0.43–0.44초 [스파이크] 88행 |
 | 게시자 신뢰(Cursor) | 1번 | [스파이크] 64행 |
 
-- **[설계자 판단] 기반은 slim이 아닌 bookworm 전체 이미지다.** 네이티브 모듈 빌드(node-gyp)에 필요한 `python3`, `make`, `g++`, git 의존성용 `git`이 들어 있다. 스파이크가 잰 이미지이기도 하다. B4 검사(`cache-scan.py`)도 이미지의 `python3`로 돌 수 있다. 같은 `buildpack-deps:bookworm` 계열인 Go 이미지에서 B4가 `python3`로 돌았지만([M5-A 실측] "기존 단계"), Node 이미지는 재지 않았으므로 등록 PR의 이미지 검사로 확인한다. 측정을 위해 더하는 패키지는 없다([로드맵] 6.4).
+- **[설계자 판단] 기반은 slim이 아닌 bookworm 전체 이미지다.** 네이티브 모듈 빌드(node-gyp)에 필요한 `python3`, `make`, `g++`, git 의존성용 `git`이 들어 있다. 스파이크가 잰 이미지이기도 하다. 캐시가 없어 B4는 돌지 않는다(3.6).
 - **[설계자 판단] 시험 도구는 Vitest 3과 `vitest.explorer`다**(스파이크가 쟀음). `vitest.explorer`는 `vitest.config.*`가 있어야 켜진다([스파이크] 86행). 예제와 실측 예제에 `vitest.config.ts`를 둔다.
 - `.ts`는 Node 26의 타입 제거로 바로 실행하고 중단점도 `.ts`에 건다([스파이크] 87행). 지울 수 있는 구문만 쓴다(`tsconfig.json`의 `erasableSyntaxOnly`, 가져오기에 `.ts` 확장자).
 - `npm install -g`는 읽기 전용 루트라 실패한다. 다른 이미지의 전역 설치와 같은 한계로 문서에 적는다.
@@ -174,8 +176,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
       command: [node, dist/server.js]
       ports: [8084]
   ```
-  개발 의존성은 `typescript` 하나다. `package-lock.json`을 커밋한다(Rust의 `Cargo.lock`과 같음). `node:26-alpine` 다이제스트는 [이미지 조회].
-- **실측 예제:** `package.json`(Vitest), `package-lock.json`, `vitest.config.ts`, `tsconfig.json`, `src/main.ts`(디버그 대상), `tests/main.test.ts`, `src/m3b-serve.ts`와 `src/m3b-marker.ts`(`export const MARKER = 'm3b-v1';`). 실행 설정은 `type: node`, `program: ${workspaceFolder}/src/main.ts`다. `m3b-watch`는 `node --watch src/m3b-serve.ts`(8769)다. `dev.caches: [npm]`.
+  봉인 빌드의 캐시(`/cache/npm`, M3-A `build.caches`)에는 `npm ci`가 받은 것만 남는다. 빌드 명령이 `npm pack`이나 로컬 묶음 설치를 하지 않기 때문이다(3.6의 개발 캐시와 다른 볼륨이다). 개발 의존성은 `typescript` 하나다. `package-lock.json`을 커밋한다(Rust의 `Cargo.lock`과 같음). `node:26-alpine` 다이제스트는 [이미지 조회].
+- **실측 예제:** `package.json`(Vitest), `package-lock.json`, `vitest.config.ts`, `tsconfig.json`, `src/main.ts`(디버그 대상), `tests/main.test.ts`, `src/m3b-serve.ts`와 `src/m3b-marker.ts`(`export const MARKER = 'm3b-v1';`). 실행 설정은 `type: node`, `program: ${workspaceFolder}/src/main.ts`다. `m3b-watch`는 `node --watch src/m3b-serve.ts`(8769)다. `dev.caches`는 두지 않는다.
 - 이 마일스톤의 (d)가 이벤트 기반 감시의 측정이다. 끝나야 완료 조건 12를 모든 언어에서 충족으로 본다([로드맵] 6.4, W3 n.5).
 
 ## 5. C/C++ (`cpp`, M5-B2)
@@ -192,7 +194,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 | 감시 | `m3b-watch.sh`(1초 수정 시각 비교) + `cmake --build` + 재시작 | [스파이크] 111행, [계획] |
 | 게시자 신뢰(Cursor) | 2번 | [스파이크] 66행 |
 
-- **[설계자 판단] 디버거는 LLVM `lldb-dap`이다. CodeLLDB가 아니다.**
+- **[설계자 판단, 요청자 확인 9장 Q2] 디버거는 LLVM `lldb-dap`이다. CodeLLDB가 아니다.**
   - **실행 중에 내려받지 않는다.** `lldb-dap` 확장은 이미지의 `lldb-dap-19`를 쓴다(`lldb-dap.executable-path`, [스파이크] 112행). CodeLLDB는 Open VSX에 플랫폼 공통(universal) VSIX만 있고([Open VSX 조회]), 처음 쓸 때 플랫폼 패키지를 받는다. [로드맵] 9장은 확장이 실행 중에 받는 도구를 이미지에 넣으라고 한다.
   - **CodeLLDB는 Cursor 첫 디버그가 멈춘 기록이 둘이다.** 스파이크에서 240초([스파이크] 110행), M5-A 실측 `c-rs1`에서 30분([M5-A 실측] 발견 2).
   - **도구 체인이 하나다.** clang, clangd, lldb가 모두 LLVM 19이고 게시자도 clangd와 같다.
@@ -207,7 +209,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - **[설계자 판단] 기반은 trixie다.** 다른 이미지는 bookworm이다. 스파이크가 trixie의 LLVM 19로 `lldb-dap`과 clangd를 쟀고, 도구 판을 이미지 하나에서 맞춘다.
 - **시험:** GoogleTest와 C++ TestMate다. TestMate는 빌드 폴더의 시험 실행 파일을 찾는다([스파이크] 101행). CMake가 `tests/*.cpp`를 `file(GLOB … CONFIGURE_DEPENDS)`로 모아야 하네스의 canary 시험이 빌드에 들어간다. 큐는 `languageCheck` 전(clangd가 `build/compile_commands.json`을 찾게)과 `canaryFixture` 뒤에 빌드 작업 `m3b-build`를 돌린다.
 - `.c`와 `.cpp`를 한 예제에 둔다([로드맵] 3.2). `languageCheck`와 `debugRun`을 각각 한 번씩 잰다([스파이크] 66–67행처럼).
-- **예제 `examples/cpp`:** 빌드·실행 모두 `debian:trixie-slim`(위 다이제스트)이고, 빌드 이미지는 `clang`, `cmake`, `ninja-build`를 넣는다. `command: [sh, -c, "cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out"]`, `artifacts: [out/sbuild-example-cpp]`, `network: false`, 실행 `[./out/sbuild-example-cpp]`, 포트 8085. 서버는 POSIX 소켓만 쓴다.
+- **예제 `examples/cpp`:** 빌드·실행 모두 `debian:trixie-slim`(위 다이제스트)이고, 빌드 이미지는 `clang`, `cmake`, `ninja-build`를 넣는다. `command: [sh, -c, "cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out"]`, `artifacts: [out/sbuild-example-cpp]`, `network: false`, 실행 `[./out/sbuild-example-cpp]`, 포트 8085. 서버는 POSIX 소켓만 쓴다. `network`는 빌드 명령의 컨테이너에만 걸린다(`build-command.ts`의 `buildRunArgs`). 빌드 이미지는 `docker build -`(빈 컨텍스트, 기본 네트워크)로 따로 만들어지므로 `build.Dockerfile`의 `apt-get`은 된다.
 - **실측 예제:** `CMakeLists.txt`(`CMAKE_EXPORT_COMPILE_COMMANDS`), `src/answer.c`, `src/main.cpp`, `tests/answer_test.cpp`, `src/m3b_serve.cpp`와 `src/m3b_marker.h`(`#define M3B_MARKER "m3b-v1"`). 실행 설정은 `type: lldb-dap`, `preLaunchTask: m3b-build`다. `m3b-watch`는 `sh .vscode/m3b-watch.sh h sh -c 'cmake --build build --target m3b-serve && exec build/m3b-serve'`(8770)다. 확장자 `h`라 빌드 폴더의 생성 파일(`CMakeCXXCompilerId.cpp` 등)이 재시작을 부르지 않는다. `.gitignore`에 `build/`, `.cache/`.
 
 ## 6. Java (`java`, M5-B3)
@@ -230,6 +232,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   - 공식 `maven:3.9.16-eclipse-temurin-21-noble`(= `3.9` 태그)의 JDK는 `jdk-21.0.12.1+1`로 Temurin 태그(`jdk-21.0.13.1+2`)보다 한 판 낮다([이미지 조회]). Maven만 복사하면 JDK는 Temurin 다이제스트를 따라 올리고 Maven 판은 따로 정한다. Maven 이미지의 진입점과 `MAVEN_CONFIG` 환경도 물려받지 않는다.
   - `maven:3-…`과 `3.10-…` 태그는 3.10.2를 가리킨다([이미지 조회]). 3.10의 바뀐 점은 이 설계에서 보지 않았다. 3.9에 두고, 올림은 따로 판단한다.
 - **[설계자 판단] `mvn install`은 분할 로컬 저장소로 막는다.** 스파이크가 넘긴 문제다([스파이크] 131행). 3.6의 표대로 볼륨을 `cached/`에만 붙인다. 분할을 켜는 방법(이미지의 `MAVEN_ARGS`, 전역 `settings.xml` 등)은 구현자 재량이다. 분할이 어디서 꺼져도 볼륨에는 자기 산출물이 들어가지 않는다. 그 경우 받은 것도 tmpfs에 남아 캐시 효과만 준다. jdt.ls가 `cached/`를 쓰게 할지도 구현자 재량이다.
+- **[설계자 판단] Maven과 jdt.ls에 컨테이너 프록시를 넘긴다.** `sbuild.containerProxy`는 `HTTP(S)_PROXY`·`NO_PROXY` 환경 변수만 둔다(`docs/extension.md`, `container.ts`). Maven은 이 변수를 읽지 않고 `settings.xml`의 `<proxies>`만 읽는다. jdt.ls의 내장 Maven도 기본 사용자 설정(`~/.m2/settings.xml`)을 읽는다고 본다. 프록시가 있어야 컨테이너가 받는 PC(실측 PC)에서는 B8과 (a)의 프로젝트 가져오기가 실패한다. 그래서 확장이 컨테이너를 띄운 뒤 `sbuild.containerProxy`가 있으면 `/root/.m2/settings.xml`에 `<proxies>`(http·https 하나씩, `nonProxyHosts`는 `localhost|127.0.0.1`)를 쓴다. 프록시 주소는 비밀이 아니다(사용자 정보, 경로, 질의를 거부한다, `container.ts`). 쓰는 길은 Machine 설정을 쓰는 길과 같게 한다(구현자 재량). jdt.ls가 이 파일을 읽는지는 n.5의 B8과 (a)로 잰다(구현자 점검).
 - **실행 설정에 `projectName`을 넣지 않는다.** jdt.ls가 붙인 이름과 달라 알림이 디버그 시작을 붙잡았다([스파이크] 13·127행). 예제와 문서에 적는다.
 - jdt.ls는 VSIX 안의 JRE 25로 돌고, 프로젝트 컴파일과 실행은 이미지의 JDK 21(`JAVA_HOME`)이다([스파이크] 124행). 확장이 JDK를 받지 않는다. Eclipse 메타데이터는 기본값(`java.import.generatesMetadataFilesAtProjectRoot: false`)대로 작업 공간 저장소(`/root`)에 생긴다.
 - **B4는 이 이미지 안에서 돌지 못할 수 있다.** `cache-scan.py`는 컨테이너의 `python3`로 돈다. Temurin과 .NET의 Ubuntu 기반에 `python3`가 있는지는 재지 않았다. 없으면 측정을 위해 넣지 않는다([로드맵] 6.4). 하네스가 캐시 볼륨을 읽기 전용으로 붙인 별도 컨테이너에서 같은 스크립트를 돌린다. `m3b.mjs`가 B3에서 sbuild 볼륨을 읽을 때 쓰는 `SCAN_IMAGE`와 같은 방법이다. C#도 같다.
@@ -267,7 +270,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   }
   ```
   SHA-256은 Open VSX의 `.sha256` 파일, 크기는 내려받기 주소의 `Content-Length`(HEAD)다. 둘 다 2026-12-12 조회값이다. 스파이크가 받은 VSIX의 SHA-256도 Open VSX 값과 같았다([스파이크] 150행). 패키징 때 `pinned.mjs`가 크기와 해시를 다시 확인한다.
-  - **[설계자 판단] VSIX를 `sbuild-ui`에 넣는다.** `sbuild-ui.vsix`가 약 82 MB 커진다(rust-analyzer는 16.9 MB, `pinned-resources.json`). 대신 오프라인 빌드(`SBUILD_CSHARP_VSIX`)와 해시 고정이 rust-analyzer와 같은 방법으로 된다. 처음 쓸 때 받는 방법은 프록시 환경과 공급망 검사를 하나 더 만든다.
+  - **[설계자 판단, 요청자 확인 9장 Q3] VSIX를 `sbuild-ui`에 넣는다.** `sbuild-ui.vsix`가 약 82 MB 커진다(rust-analyzer는 16.9 MB, `pinned-resources.json`). 대신 오프라인 빌드(`SBUILD_CSHARP_VSIX`)와 해시 고정이 rust-analyzer와 같은 방법으로 된다. 처음 쓸 때 받는 방법은 프록시 환경과 공급망 검사를 하나 더 만든다.
+- **아키텍처 생략 알림:** 지금 생략 알림은 하나(`rustAnalyzerUnsupportedArch`, `container-window.ts`)이고 문구가 rust-analyzer와 CodeLLDB를 말한다. C#을 생략할 때 같은 문구가 뜨지 않도록, M5-B4가 생략된 언어를 말하는 알림으로 나누거나 문구가 생략된 확장을 말하게 바꾼다(메시지 ID와 하네스 목록 포함).
 - **VS Code의 VSIX 설치 경로를 더한다**(3.4). 작업 공간 VSIX처럼(`installWithServerCli`) 컨테이너에 복사한 뒤 `code-server --install-extension <파일>`로 설치한다. 의존 확장(`vscode-dotnet-runtime`)을 서버 CLI가 마켓에서 받는지는 재지 않았다([스파이크] 150행은 다른 명령으로 설치했고 `Failed to fetch`로 끝났다). B10처럼 설치된 판이 고정 판인지 검사한다(`m3b.mjs`의 `rustAnalyzerPin`과 같은 틀).
 - **[설계자 판단] 시험 화면은 `nifty.nifty-dotnet`으로 한다.** 포크에는 Testing API 등록이 없어 시험 화면이 비었다([스파이크] 147행). 이 확장을 더하자 두 편집기에서 시험이 돌았다. 공급망 위험이 커서 요청자에게 확인을 받는다(9장 Q1). M5-B4 계획은 그 답 뒤에 쓴다.
 - `ms-dotnettools.vscode-dotnet-runtime`은 Microsoft가 게시했지만 MIT이고 Open VSX에 있다([Open VSX 조회]). AGENTS.md가 금하는 Microsoft 전용 라이선스 확장이 아니다. 이미지의 `dotnet`을 써서 런타임을 받지 않았다([스파이크] 141행). n.5에서 다시 본다.
@@ -289,10 +293,11 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 | (d) 핫 리로드 | 두 번째 `portCheck`의 `bodyMatched`가 참이다. `bodyWaitMs`를 적는다 | 3.8의 네 단계 |
 | 조건 3 | 편집기 자체 기록(D5) 밖에서 canary 0건. 터미널·작업 출력의 canary는 어디서도 0건 | `secretScan`, M3-B B3의 검색 대상 |
 | 조건 13 | 디버거가 멈춰 있고 감시 서버가 도는 중에 편집기 프로세스 트리를 죽이면 5분 안에 컨테이너가 사라진다. 새 이미지가 `pnpm images:test`의 5–7번(감시 종료, 자식 종료)을 통과한다 | B5 (다)와 같은 방법, 라벨로 거른 `docker ps` |
-| B4 캐시 | 3.6의 자기 패키지 시나리오 뒤 캐시 볼륨에서 canary 0. 캐시가 비어 헛통과하지 않는다(`cache-scan.py` 종료 코드 5가 아님). Java는 `installed/`에 자기 산출물이 있다 | `cache-scan.py`. `python3`가 없으면 6장의 별도 컨테이너 |
+| B4 캐시 | 3.6의 자기 패키지 시나리오 뒤 캐시 볼륨에서 canary 0. 캐시가 비어 헛통과하지 않는다(`cache-scan.py` 종료 코드 5가 아님). Java는 `installed/`에 자기 산출물이 있다. Node.js와 C/C++는 캐시가 없어 재지 않는다 | `cache-scan.py`. `python3`가 없으면 6장의 별도 컨테이너 |
 | B6, B11 | M3-B와 같다 | 기존 단계 |
 | B8 받기(프록시) | Node.js `npm ci`, Java `mvn -B -q test-compile`, C# `dotnet restore`가 종료 코드 0. C/C++는 받는 것이 없어 재지 않는다 | `containerCheck` |
 | B9 묶음 | 묶음과 함께 설치되는 확장이 모두 있다. Cursor의 신뢰 대화 상자 수를 적는다 | `wait-extensions.sh`, UI 자동화 |
+| Java 설정 | Machine 설정만으로(작업 공간 설정 없이) 디버그 시작이 빌드 실패 모달에 붙잡히지 않는다. 실패하면 3.5의 대안 | `debugRun` |
 | 받지 않음 | C#: 새 프로필 첫 세션에도 확장 폴더에 `.omnisharp/`가 없고 `vscode-dotnet-runtime`의 전역 저장소가 비었다. C/C++: 확장이 clangd·lldb 바이너리를 받지 않았다 | 확장 볼륨 검사 |
 | 메모리 | 최대 메모리, `/workspace`·`/root` 사용량을 적는다 | `docker stats`, `df` |
 | 다른 언어에 미치는 것 | Java·C# 확장이 쌓인 볼륨으로 Go 컨테이너를 열어도 jdt.ls·Roslyn LS가 돌지 않는다 | `containerCheck` |
@@ -301,6 +306,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - 판정: 한 편집기라도 표의 항목이 실패하면 그 언어 마일스톤은 끝나지 않는다. 발견 1처럼 언어와 상관없는 편집기 문제는 보고서에 적고 언어 칸의 판정에 넣지 않는다([로드맵] 3.1 `[M5-A 실측]`).
 
 ## 9. 요청자에게 묻는 것
+
+Q1–Q4의 답에 따라 해당 언어 계획(M5-B2: Q2·Q4, M5-B4: Q1·Q3·Q4)을 쓴다. 답이 기본값과 다르면 이 문서를 먼저 고친다.
 
 **Q1. C# 시험 화면 확장 `nifty.nifty-dotnet`을 받아들일지.** 이 설계의 기본값은 넣는 것이다(7장).
 
@@ -311,11 +318,20 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   - (나) 넣지 않는다. 그러면 C#의 3.1 (c) 시험 판정을 "시험 화면"에서 "코드 렌즈나 작업(`dotnet test`)으로 돈다"로 바꿔야 한다. 승인된 완료 조건을 바꾸는 일이다.
   - (다) M5-B4 계획까지 정하지 않고 다른 확장을 더 찾는다. Node.js–Java는 영향이 없다.
 
-질문은 아니지만 승인 때 함께 볼 것:
+**Q2. C/C++ 디버거를 `lldb-dap`으로 할지(5장).** 기본값은 `lldb-dap`이다. [로드맵] 3.2가 승인한 선택(CMake, clang)은 그대로지만, 그 이유 칸의 "Rust의 디버거(CodeLLDB)를 다시 쓸 수 있다"가 쓰이지 않으므로 묻는다.
 
-- C/C++ 디버거를 `lldb-dap`으로 정해 [로드맵] 3.2 이유 칸의 "CodeLLDB를 다시 쓸 수 있다"가 쓰이지 않는다(5장).
-- 무시 파일 보관소의 기본 제외에 `.cache`, `bin`, `obj`가 더해진다(3.7). 그 이름의 무시된 폴더는 세션을 넘어 남지 않는다.
-- `sbuild-ui.vsix`가 C# VSIX만큼(약 82 MB) 커진다(7장).
+- (가) `lldb-dap`(기본값): 이미지의 바이너리를 쓰고 실행 중에 받지 않는다. 기본 seccomp 때문에 ASLR 설정이 하나 필요하다.
+- (나) CodeLLDB: Rust와 같은 확장이다. 처음 쓸 때 플랫폼 패키지를 받고, Cursor 첫 디버그가 멈춘 기록이 둘이다.
+
+**Q3. C# 고정 VSIX를 `sbuild-ui`에 넣을지(7장).** 기본값은 넣는 것이다. `sbuild-ui.vsix`가 약 82 MB 커진다(지금 약 17 MB).
+
+- (가) 넣는다(기본값): 오프라인 빌드와 해시 고정이 rust-analyzer와 같다.
+- (나) 처음 쓸 때 받는다: 확장 크기는 그대로지만 받기 경로, 해시 확인, 프록시 처리를 새로 만든다.
+
+**Q4. 무시 파일 보관소의 기본 제외에 `.cache`, `bin`, `obj`를 더할지(3.7).** 기본값은 더하는 것이다. 제외 목록은 모든 언어에 걸리므로, 예를 들어 Go 프로젝트의 무시된 `bin/`도 세션을 넘어 남지 않게 된다.
+
+- (가) 더한다(기본값): 다시 만들 수 있는 색인과 빌드 결과가 보관소 한도를 쓰지 않는다.
+- (나) 더하지 않는다: 지금 동작 그대로. 이 폴더들이 `.gitignore`에 있으면 보관소 한도를 쓰고 건너뜀 알림이 뜰 수 있다.
 
 ## 10. 구현자 재량
 
