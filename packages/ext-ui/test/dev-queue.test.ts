@@ -1188,7 +1188,9 @@ describe('M5-B2 cpp queue', () => {
       { step: 'deleteFile', window: 'container', path: 'src/lang_check.c' },
       { step: 'writeFile', window: 'container', path: 'src/lang_check.cpp', content: LANG_CHECK },
       { step: 'languageCheck', window: 'container', path: 'src/lang_check.cpp', definition, diagnostics: true },
-      { step: 'containerCheck', window: 'container', label: 'a-clangd', argv: ['pgrep', '-x', 'clangd'], expectExit: 0 },
+      // clangd renames its main thread to clangd.main, which is the process name pgrep -x sees (M5-B2 measurement).
+      // Matching the command line also shows the clangd.path setting was used.
+      { step: 'containerCheck', window: 'container', label: 'a-clangd', argv: ['pgrep', '-f', '^/usr/bin/clangd( |$)'], expectExit: 0 },
       { step: 'containerCheck', window: 'container', label: 'a-clangd-index', argv: INDEX_CHECK, expectExit: 0, timeoutMs: 90000 },
       { step: 'deleteFile', window: 'container', path: 'src/lang_check.cpp' },
     ]);
