@@ -48,6 +48,15 @@ describe('variableEquals', () => {
     expect(s.read).toEqual(['Local', 'Module']);
   });
 
+  it('reads a cheap scope before an expensive one the adapter lists first', async () => {
+    const s = fakeSession([
+      { name: 'Shadow', variablesReference: 3, expensive: true, variables: [{ name: 'answer', value: '0' }] },
+      { name: 'Local', variablesReference: 1, variables: [{ name: 'answer', value: '42' }] },
+    ]);
+    expect(await variableEquals(s, 7, 'answer', '42')).toEqual({ found: true, matches: true });
+    expect(s.read).toEqual(['Local']);
+  });
+
   it('reports a wrong value as found but not matching', async () => {
     const s = fakeSession([{ name: 'Local', variablesReference: 1, variables: [{ name: 'answer', value: '41' }] }]);
     expect(await variableEquals(s, 7, 'answer', '42')).toEqual({ found: true, matches: false });
