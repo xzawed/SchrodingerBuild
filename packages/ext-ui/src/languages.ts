@@ -100,6 +100,31 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
     bundle: () => ({ items: [{ id: 'vitest.explorer', from: 'gallery' }], skipped: [] }),
     pulledAlong: {},
   },
+  cpp: {
+    pickerDescription: 'C/C++ (clang 19, CMake)',
+    // Build output and clangd's index are in the workspace and rebuilt each session: no cache volume (design 3.6).
+    caches: {},
+    settingPrefixes: ['clangd.', 'lldb-dap.'],
+    settings: {
+      // The image's tools, so neither extension downloads its own (M5 language design 3.5).
+      'clangd.path': '/usr/bin/clangd',
+      'clangd.checkUpdates': false,
+      'lldb-dap.executable-path': '/usr/bin/lldb-dap-19',
+      // The default seccomp profile refuses lldb's ASLR switch-off. lldb-dap 0.4.1 copies this into a launch config
+      // that has no initCommands; lldb-dap.disableASLR is left out so a pass is this key's (M5-B2 plan).
+      'lldb-dap.initCommands': ['settings set target.disable-aslr false'],
+    },
+    // Marketplace extensions only (clangd, the LLVM debugger, C++ TestMate), so the same on every architecture.
+    bundle: () => ({
+      items: [
+        { id: 'llvm-vs-code-extensions.vscode-clangd', from: 'gallery' },
+        { id: 'llvm-vs-code-extensions.lldb-dap', from: 'gallery' },
+        { id: 'matepek.vscode-catch2-test-adapter', from: 'gallery' },
+      ],
+      skipped: [],
+    }),
+    pulledAlong: {},
+  },
 };
 
 /** Machine settings that are not a language's: every container gets these and the settings of all languages. */

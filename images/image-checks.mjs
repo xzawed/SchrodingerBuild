@@ -27,4 +27,14 @@ export const TOOL_CHECKS = {
     [['bash', '-lc', 'command -v node'], /^\/usr\/local\/bin\/node$/m],
     [['tini', '--version'], /^tini version/m],
   ],
+  cpp: [
+    [['clang', '--version'], /clang version 19\./m],
+    [['clangd', '--version'], /clangd version 19\./m],
+    [['cmake', '--version'], /^cmake version 3\.31\./m],
+    [['ninja', '--version'], /^1\.\d+/m],
+    // The path the clangd.path setting names, and the link the lldb-dap extension finds on PATH.
+    [['bash', '-lc', 'command -v clangd'], /^\/usr\/bin\/clangd$/m],
+    [['bash', '-lc', 'command -v lldb-dap'], /^\/usr\/local\/bin\/lldb-dap$/m],
+    [['tini', '--version'], /^tini version/m],
+  ],
 };
