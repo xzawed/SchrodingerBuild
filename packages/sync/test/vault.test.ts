@@ -130,6 +130,14 @@ test('isVaultExcluded matches bare entries against any segment and path entries 
   expect(isVaultExcluded('x/data/raw', excludes)).toBe(false);
 });
 
+// M5 language design 3.7: clangd's background index (.cache/clangd/index) when .cache/ is ignored.
+test("the default excludes cover clangd's index", () => {
+  expect(isVaultExcluded('.cache/clangd/index/a.idx', DEFAULT_VAULT_EXCLUDES)).toBe(true);
+  expect(isVaultExcluded('src/.cache/x', DEFAULT_VAULT_EXCLUDES)).toBe(true);
+  expect(isVaultExcluded('cache/x', DEFAULT_VAULT_EXCLUDES)).toBe(false);
+  expect(isVaultExcluded('.cached/x', DEFAULT_VAULT_EXCLUDES)).toBe(false);
+});
+
 test('vaultFileName is a keyed 64-char hex name per path', () => {
   const keys = makeKeys();
   const name = vaultFileName(keys.nameKey, '.env');

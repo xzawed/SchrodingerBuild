@@ -304,7 +304,7 @@ function named(name: string): Error {
 export const DEV_COMMAND_IDS = ['sbuild.rekey', 'sbuild.importCode'] as const;
 export type DevCommandId = (typeof DEV_COMMAND_IDS)[number];
 /** Canary file name suffixes, so that a language server picks the file up: each fixture language's (`CANARY_FIXTURES`), then `.txt`. */
-export const CANARY_SUFFIXES = ['.go', '.py', '.rs', '.ts', '.txt'] as const;
+export const CANARY_SUFFIXES = ['.go', '.py', '.rs', '.ts', '.cpp', '.txt'] as const;
 export type CanarySuffix = (typeof CANARY_SUFFIXES)[number];
 export const TREE_ROOTS = ['importSource', 'workspace'] as const;
 export type TreeRoot = (typeof TREE_ROOTS)[number];
@@ -768,6 +768,12 @@ export const CANARY_FIXTURES: Record<
     suffix: '.ts',
     files: (dir, canaryTest) => [
       { path: `${dir}/canary.test.ts`, content: `import { test } from 'vitest';\n\ntest('${canaryTest}', () => {\n  throw new Error('${canaryTest}');\n});\n` },
+    ],
+  },
+  cpp: {
+    suffix: '.cpp',
+    files: (dir, canaryTest) => [
+      { path: `${dir}/canary_test.cpp`, content: `#include <gtest/gtest.h>\n\nTEST(Canary, ${canaryTest}) {\n  FAIL() << "${canaryTest}";\n}\n` },
     ],
   },
 };
