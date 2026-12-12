@@ -179,6 +179,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
       ports: [8084]
   ```
   봉인 빌드의 캐시(`/cache/npm`, M3-A `build.caches`)에는 `npm ci`가 받은 것만 남는다. 빌드 명령이 `npm pack`이나 로컬 묶음 설치를 하지 않기 때문이다(3.6의 개발 캐시와 다른 볼륨이다). 개발 의존성은 `typescript` 하나다. `package-lock.json`을 커밋한다(Rust의 `Cargo.lock`과 같음). `node:26-alpine` 다이제스트는 [이미지 조회].
+
+  **[M5-B1 구현]** 예제에는 `vitest.config.ts`를 두지 않는다. 위 판단("예제와 실측 예제에 둔다")과 다르다. 예제는 Go·Python·Rust 예제처럼 봉인 빌드와 실행만 보이고 시험이 없다. 두면 `tsc -p .`가 설치하지 않은 `vitest`를 가져오는 파일을 컴파일한다. `vitest.config.ts`는 시험 화면을 재는 실측 예제에만 있다. 또 개발 의존성은 `typescript` 7.0.2와 `@types/node` 26.6.12 둘이다. 서버가 `node:http`·`node:fs`와 `process`를 쓰므로 `tsc`는 Node 형 정의 없이 형 검사를 통과하지 못한다. TypeScript 6부터 `types`의 기본값이 빈 목록이라 `tsconfig.json`에 `"types": ["node"]`를 둔다. 판은 `node:26-alpine` 빌드 이미지 안의 `npm view`로 정했고(2026-12-12), 잠금 파일도 그 이미지에서 만들었다. TypeScript 7은 플랫폼별 네이티브 패키지(`@typescript/typescript-linux-x64` 등)를 선택 의존성으로 받는다. Alpine(musl)에서도 `linux-x64` 패키지로 빌드가 됐다.
 - **실측 예제:** `package.json`(Vitest), `package-lock.json`, `vitest.config.ts`, `tsconfig.json`, `src/main.ts`(디버그 대상), `tests/main.test.ts`, `src/m3b-serve.ts`와 `src/m3b-marker.ts`(`export const MARKER = 'm3b-v1';`). 실행 설정은 `type: node`, `program: ${workspaceFolder}/src/main.ts`다. `m3b-watch`는 `node --watch src/m3b-serve.ts`(8769)다. `dev.caches`는 두지 않는다.
 - 이 마일스톤의 (d)가 이벤트 기반 감시의 측정이다. 끝나야 완료 조건 12를 모든 언어에서 충족으로 본다([로드맵] 6.4, W3 n.5).
 

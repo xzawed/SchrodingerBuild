@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import { parseTargets, selectTarget, TargetSelectError, TargetsConfigError, type Target } from '../src/targets.js';
 
@@ -372,5 +375,30 @@ describe('selectTarget', () => {
     expect(unknown).toBeInstanceOf(TargetSelectError);
     expect(unknown.message).toContain('api, worker');
     expect(unknown.message).not.toContain('wrkr');
+  });
+});
+
+describe('examples/schrodinger.yml', () => {
+  const examples = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'examples');
+
+  test('the node target parses strictly', () => {
+    const targets = parseTargets(readFileSync(join(examples, 'schrodinger.yml'), 'utf8'));
+    expect(targets.get('node')).toMatchObject({
+      dir: 'node',
+      build: {
+        dockerfile: 'build.Dockerfile',
+        command: ['sh', '-c', 'npm ci && npx tsc -p . && cp canary.txt dist/'],
+        artifacts: ['dist'],
+        caches: ['/cache/npm'],
+        network: true,
+      },
+      run: { dockerfile: 'run.Dockerfile', command: ['node', 'dist/server.js'], ports: [8084] },
+    });
+  });
+
+  test('the node example ignores node_modules', () => {
+    // An unignored node_modules would sync thousands of files to the repository (M5-B1 plan, Review Focus 2).
+    const lines = readFileSync(join(examples, 'node', '.gitignore'), 'utf8').split(/\r?\n/);
+    expect(lines).toContain('node_modules/');
   });
 });

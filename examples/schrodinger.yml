@@ -34,3 +34,15 @@ targets:
       dockerfile: run.Dockerfile
       command: [python, -m, app]
       ports: [8083]
+  node:
+    dir: node
+    build:
+      dockerfile: build.Dockerfile
+      command: [sh, -c, "npm ci && npx tsc -p . && cp canary.txt dist/"]
+      artifacts: [dist]
+      caches: [/cache/npm]
+      network: true
+    run:
+      dockerfile: run.Dockerfile
+      command: [node, dist/server.js]
+      ports: [8084]

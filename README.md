@@ -138,7 +138,7 @@ sequenceDiagram
   CLI->>CLI: When the app stops, delete the volume and log out
 ```
 
-A run token returns **artifact keys only**. An artifact key opens sealed `.sbx` files and nothing else, so permission to run software is not permission to read its source. Targets live in `schrodinger.yml`; [examples/](examples/README.md) has one project with Rust, Go and Python targets.
+A run token returns **artifact keys only**. An artifact key opens sealed `.sbx` files and nothing else, so permission to run software is not permission to read its source. Targets live in `schrodinger.yml`; [examples/](examples/README.md) has one project with Rust, Go, Python and Node.js targets.
 
 ### Keys
 
@@ -370,7 +370,7 @@ packages/
   ext-workspace/  sbuild-workspace       container extension: sync; packaged inside sbuild-ui
   cli/            @sbuild/cli            sbuild: sealed build and run; guard/ holds the Go guard
 images/                                  dev images (Go, Python, Rust) and the watchdog
-examples/                                one project with Rust, Go and Python build targets
+examples/                                one project with Rust, Go, Python, Node.js build targets
 docker/                                  server container image
 docs/                                    guides, designs, plans, measurement reports
 scripts/                                 CI checks, the Linux test runner and the e2e harness
