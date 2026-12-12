@@ -261,6 +261,12 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - **예제 `examples/java`:** 빌드 `maven:3.9.16-eclipse-temurin-21-alpine@sha256:308cba8b638ed7e4658cea3f8399066219466211c805f6d5728c3c9c7614661b`, `command: [mvn, -B, -q, -Dmaven.repo.local=/cache/m2, package]`, `artifacts: [target/sbuild-example-java.jar]`, `caches: [/cache/m2]`, `network: true`. 실행 `eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70`, `[java, -jar, target/sbuild-example-java.jar]`, 포트 8086. 서버는 JDK의 `com.sun.net.httpserver`만 쓴다. `package`는 설치하지 않으므로 빌드 캐시에는 받은 것만 남는다(M3-A `build.caches` 규칙).
 - **실측 예제:** `pom.xml`(JUnit 5, 컴파일러 플러그인 판 고정), `src/main/java/m3b/App.java`(디버그 대상), `src/test/java/m3b/AppTest.java`, `src/main/java/m3b/serve/Serve.java`와 `Marker.java`. `m3b-watch`는 `sh .vscode/m3b-watch.sh java sh -c 'javac -d /tmp/m3b-serve src/main/java/m3b/serve/*.java && exec java -cp /tmp/m3b-serve m3b.serve.Serve'`(8771)다. 출력을 `/tmp`에 두어 jdt.ls의 `target/`과 엇갈리지 않는다. `dev.caches: [maven]`.
 
+  **[M5-B3 계획]** (`docs/superpowers/plans/2026-12-12-m5b3-java.md`. 2026-12-12에 기반 이미지에 Maven만 복사한 임시 이미지로 확인)
+  - **분할은 이미지의 `ENV MAVEN_ARGS=-Daether.enhancedLocalRepository.split=true`로 켠다.** `mvn install` 뒤 저장소 뿌리에는 `cached/`와 `installed/`만 생겼고 자기 jar는 `installed/` 아래였다. 변수가 없으면 뿌리에 groupId 폴더들이 생겼다. jdt.ls의 내장 Maven은 이 변수를 읽지 않으므로 분할하지 않는다. jdt.ls가 받는 것은 저장소 뿌리(tmpfs)에 남아 볼륨에 닿지 않는다.
+  - **Maven 프록시 파일은 Machine 설정과 같은 길(`execScript`)로 Machine 설정 바로 뒤에 쓴다.** 언어와 상관없이 프록시가 있을 때만 쓴다. 쓰지 못하면 경고만 띄우고 편집을 계속한다. 이 파일이 없어도 받기가 실패할 뿐 평문이 나가지 않기 때문이다. Maven은 `<proxies>`를 따랐고 `HTTP(S)_PROXY`는 읽지 않았다. `<protocol>`은 저장소 스킴을 고를 뿐이라, Maven은 프록시와 평문 HTTP로 말한다. 그래서 `https://` 프록시로는 Maven이 받지 못한다(문서에 적는다).
+  - **B4는 하네스가 호스트에서 돌리는 새 단계(`hostCheck`)로 한다.** 이미지에 `python3`가 없었다. 단계는 `docker`만 부르고 종료 코드만 남긴다. 큐는 캐시 볼륨을 `{{devCacheVolume:maven}}`으로 적는다.
+  - **B4의 canary는 `src/main/resources/m3b`에 쓴다.** 자원 파일이라 `mvn install`이 만든 jar에 그대로 들어간다. 그래서 자기 산출물이 볼륨에 들어가면 B4가 잡는다. 소스 폴더 밖에 쓰면 산출물에 canary가 없어 B4가 헛통과한다.
+
 ## 7. C# (`csharp`, M5-B4)
 
 | 항목 | 정한 값 | 근거 |
