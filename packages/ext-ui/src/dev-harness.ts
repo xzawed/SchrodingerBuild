@@ -17,6 +17,7 @@ import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs } from './container.js';
 import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { untitledDrafts } from './end-session.js';
+import { variableEquals } from './dev-debug.js';
 import { formatLogLine } from './dev-log.js';
 import { httpGetBody, portCheckOk, waitForBody } from './dev-port.js';
 import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
@@ -402,20 +403,6 @@ async function stepOnce(session: vscode.DebugSession, threadId: number, fromLine
     if (f !== undefined && f.line !== fromLine) return f;
   }
   return undefined;
-}
-
-/** Compared in memory; the value itself never leaves this function. */
-async function variableEquals(session: vscode.DebugSession, frameId: number, name: string, expect: string): Promise<{ found: boolean; matches: boolean }> {
-  const scopes = (await session.customRequest('scopes', { frameId })) as { scopes?: Array<{ variablesReference: number; expensive?: boolean }> };
-  for (const scope of scopes.scopes ?? []) {
-    if (scope.expensive === true || scope.variablesReference <= 0) continue;
-    const vars = (await session.customRequest('variables', { variablesReference: scope.variablesReference })) as {
-      variables?: Array<{ name?: string; value?: string }>;
-    };
-    const v = vars.variables?.find((x) => x.name === name);
-    if (v !== undefined) return { found: true, matches: v.value === expect };
-  }
-  return { found: false, matches: false };
 }
 
 function kindText(kind: vscode.ExtensionKind | undefined): string {
