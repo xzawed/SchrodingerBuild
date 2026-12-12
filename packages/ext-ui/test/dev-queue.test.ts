@@ -944,6 +944,7 @@ describe('B6 host forwarding checks', () => {
         const queue = JSON.parse(readFileSync(join(dir, `queue-${lang}.json`), 'utf8')) as { steps: { label?: string; argv?: string[] }[] };
         const step = queue.steps.find((s) => s.label === label);
         const script = step?.argv?.[2] ?? '';
+        expect(script).toContain('[ -S "$v" ] && exit 1;');
         expect(script).toContain('for p in /root/.gnupg/S.* /root/.docker/config.json; do if [ -e "$p" ] || [ -L "$p" ]; then exit 2; fi; done;');
         expect(script).toContain('for p in /tmp/vscode-ah-*; do if [ -e "$p" ] || [ -L "$p" ]; then exit 4; fi; done;');
         expect(script.indexOf('exit 4')).toBeGreaterThan(script.indexOf('exit 3'));

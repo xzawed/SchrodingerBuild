@@ -245,8 +245,10 @@ export const HOST_FORWARD_CLEANUP_SCRIPT = [
   'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then rm -f -- "$f" && n=$((n+1)); fi; done',
   // VS Code 1.149.0+'s agent host: git.sock and ssh-agent.sock in /tmp/vscode-ah-fwd-*, links to forwarded sockets in
   // other /tmp/vscode-ah-* folders, and the GPG agent in GnuPG's socket folder (agent host forwarding plan). The same
-  // globs as images/common/sbuild-watch, the credential folders and GnuPG sockets first; rm's errors would name the path.
-  'for p in /tmp/vscode-ah-fwd-* /root/.gnupg/S.*; do if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
+  // globs as images/common/sbuild-watch: GnuPG's sockets first and without -r (a folder in a linked /root/.gnupg's
+  // target stays, and is counted below), then the credential folders, then the rest. rm's errors would name the path.
+  'for p in /root/.gnupg/S.*; do if [ -e "$p" ] || [ -L "$p" ]; then rm -f -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
+  'for p in /tmp/vscode-ah-fwd-*; do if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
   'for p in /tmp/vscode-ah-*; do if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
   // One path per line, read as one word (a path may hold a space; Grok review). A here-document keeps the loop in
   // this shell (so the counts survive) without a temp file in /tmp that container code could replace.
@@ -261,7 +263,10 @@ export const HOST_FORWARD_CLEANUP_SCRIPT = [
   'echo "$n $left"',
 ].join('\n');
 
-/** Periodic cleanups in a row that could not run before the session ends (10 s apart: 30 s). */
+/**
+ * Periodic cleanups in a row that could not run before the session ends (10 s apart: 30 s). One that does not answer
+ * fails at `execScript`'s 60 s, so container code slowing the cleanup (a large folder to remove) ends it in about 3 min.
+ */
 export const HOST_FORWARD_MAX_FAILURES = 3;
 
 /**
