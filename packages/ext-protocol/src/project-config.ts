@@ -9,7 +9,7 @@ const MAX_EXCLUDE_LENGTH = 255;
 
 // The language list source is languages.json (phase-1 roadmap design 6.2): scripts read it, and
 // test/languages.test.ts holds these literal tuples equal to it so the types stay unions.
-export const BUILTIN_DEV_IMAGES = ['go', 'python', 'rust', 'node'] as const;
+export const BUILTIN_DEV_IMAGES = ['go', 'python', 'rust', 'node', 'cpp'] as const;
 export type BuiltinDevImage = (typeof BUILTIN_DEV_IMAGES)[number];
 
 export function isBuiltinDevImage(value: unknown): value is BuiltinDevImage {

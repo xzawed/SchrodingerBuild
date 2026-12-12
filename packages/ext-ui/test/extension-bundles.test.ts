@@ -33,6 +33,25 @@ test("languageBundle lists each editor's extensions", () => {
   const node = { items: [{ id: 'vitest.explorer', from: 'gallery' }], skipped: [] };
   expect(languageBundle('node', 'cursor', 'amd64')).toEqual(node);
   expect(languageBundle('node', 'code', 'amd64')).toEqual(node);
+  expect(languageBundle('cpp', 'cursor', 'amd64')).toEqual(CPP_BUNDLE);
+  expect(languageBundle('cpp', 'code', 'amd64')).toEqual(CPP_BUNDLE);
+});
+
+const CPP_BUNDLE = {
+  items: [
+    { id: 'llvm-vs-code-extensions.vscode-clangd', from: 'gallery' },
+    { id: 'llvm-vs-code-extensions.lldb-dap', from: 'gallery' },
+    { id: 'matepek.vscode-catch2-test-adapter', from: 'gallery' },
+  ],
+  skipped: [],
+};
+
+test('C/C++ gets the same bundle on any architecture', () => {
+  // All three are marketplace extensions: nothing to skip, unlike Rust's pinned VSIX (M5-B2 plan, Review Focus 4).
+  for (const arch of ['arm64', undefined]) {
+    expect(languageBundle('cpp', 'cursor', arch)).toEqual(CPP_BUNDLE);
+    expect(languageBundle('cpp', 'code', arch)).toEqual(CPP_BUNDLE);
+  }
 });
 
 test('Node.js gets the same bundle on any architecture', () => {

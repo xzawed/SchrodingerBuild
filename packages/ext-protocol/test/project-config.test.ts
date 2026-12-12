@@ -163,6 +163,11 @@ test('devImage node is the built-in image, not an image reference', () => {
   expect(parseProjectConfig('devImage: node:26\n').devImage).toEqual({ kind: 'image', ref: 'node:26' });
 });
 
+// M5-B2: likewise `cpp`, a valid image reference until it is a built-in language.
+test('devImage cpp is the built-in image, not an image reference', () => {
+  expect(parseProjectConfig('devImage: cpp\n').devImage).toEqual({ kind: 'builtin', lang: 'cpp' });
+});
+
 test('dev parses memory and cache names', () => {
   const config = parseProjectConfig('dev:\n  memory: 4g\n  caches: [cargo-registry, cargo-git]\n');
   expect(config.dev).toEqual({ memoryBytes: 4294967296, caches: ['cargo-registry', 'cargo-git'] });
