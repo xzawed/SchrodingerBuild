@@ -69,6 +69,8 @@ describe('docker arguments', () => {
       expect(values(args, '--security-opt')).toEqual(['no-new-privileges']);
       expect(values(args, '--log-driver')).toEqual(['none']);
       expect(values(args, '--cap-drop')).toEqual(['ALL']);
+      // WSL pipes core dumps to the host and ignores a limit of 0 for a pipe; 1 makes the kernel drop them (M5-B2 e2e).
+      expect(values(args, '--ulimit')).toEqual(['core=1']);
     }
     for (const args of [helper('build'), helper('unseal')]) {
       expect(values(args, '--tmpfs')).toEqual(['/tmp']);
@@ -84,7 +86,7 @@ describe('docker arguments', () => {
 
   test('no docker option outside the design set appears, so nothing widens the container', () => {
     const allowed = new Set([
-      '--rm', '-i', '--read-only', '--security-opt', '--log-driver', '--cap-drop', '--cap-add', '--network', '--tmpfs',
+      '--rm', '-i', '--read-only', '--security-opt', '--log-driver', '--cap-drop', '--ulimit', '--cap-add', '--network', '--tmpfs',
       '--name', '--label', '--mount', '--init', '--workdir', '--entrypoint', '--publish', '--env',
     ]);
     const cases: [string[], string][] = [
