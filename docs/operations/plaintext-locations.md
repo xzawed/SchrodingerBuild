@@ -36,6 +36,18 @@ Cursor의 컨테이너 확장은 연결할 때마다 호스트의 git 설정(이
 - 남지 않는지는 실측 B6(`b6-no-gitconfig`, `b6-no-git-email`, `b6-no-host-forwarding`, 첫 세션 포함)에서 잰다.
 - **VS Code 1.149.0 이상(M5-A 실측 "발견 1").** 에이전트 호스트가 설정과 상관없이 `/tmp/vscode-ah-fwd-*`에 인증 없는 git 자격 증명 통로(`git.sock`)와 SSH 에이전트 소켓을 연다. M5-A 실측 때의 정리는 `git.sock`을 지우지 못했다. 이제 컨테이너의 감시 프로세스(`images/common/sbuild-watch`)가 0.2초마다, 위 정리가 10초마다 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다. 생긴 뒤 지워지기 전에 맺은 연결은 남는다(`docs/extension.md` "컨테이너 안 편집기 설정"). 에이전트 호스트 전달 막기 실측(`docs/superpowers/reports/2026-12-12-agent-host-forwarding-e2e.md`)을 거쳐 그 판의 편집 거부를 걷었다(`docs/extension.md` "편집기 버전").
 
+### 컨테이너 프로세스의 충돌 덤프 (WSL, M5-B2)
+
+WSL은 VM의 `kernel.core_pattern`을 `|/wsl-capture-crash %t %E %p %s`로 둔다. 이 VM은 Docker Desktop의 컨테이너도 돌린다. 그래서 컨테이너 안 프로세스(언어 서버, 디버거, 사용자의 앱, 편집기 서버, 봉인 빌드의 컴파일러, CLI 도우미)가 비정상 종료하면 그 메모리 전체가 `%TEMP%\wsl-crashes\wsl-crash-<시각>-<PID>-<실행 파일 경로>-<신호>.dmp`로 남는다. 메모리에는 평문 소스, 디버그 값, 도우미의 키가 있을 수 있다. 파일 이름에도 실행 파일의 컨테이너 안 경로가 든다. 수용된 위치가 아니라 막아야 하는 결함이다.
+
+- M5-B2 실측에서 `lldb-dap` 19가 디버그가 끝날 때 자주 비정상 종료해 덤프 9개(각 약 113 MB)가 생겼다. 그 가운데 하나에서 디버그 canary가 42건 나왔다([M5-B2 보고서](../superpowers/reports/2026-12-13-m5b2-e2e.md) 발견 7).
+- 컨테이너의 기본 한도(`ulimit -c` 0)로는 막지 못한다. 커널은 파이프로 보내는 덤프에 한도 0을 쓰지 않는다. 한도가 정확히 1이면 덤프를 버린다(재귀 충돌을 막는 장치). 파일로 쓰는 `core_pattern`(일반 Linux)에서도 1은 최소 크기보다 작아 덤프가 생기지 않는다.
+- 그래서 모든 컨테이너를 `--ulimit core=1`(soft와 hard 모두 1)로 띄운다. 개발 컨테이너는 `run-flags.json`, 봉인 빌드·실행의 도우미·빌드·앱 컨테이너는 `packages/cli/src/docker-args.ts`의 `COMMON`이다. `docker exec`로 뜬 편집기 서버와 언어 서버도 이 한도를 받는다. 컨테이너에 `CAP_SYS_RESOURCE`가 없어 안의 프로세스가 한도를 1보다 올릴 수 없다.
+- 검사: `images/test-images.mjs` 11번(PID 1과 `docker exec` 셸의 한도, SIGABRT 뒤 덤프 없음, WSL이면 `%TEMP%\wsl-crashes`에 새 파일 없음), CLI의 실제 Docker 시험(빌드·앱 컨테이너의 한도), 실측 B3의 `wsl-crashes` 대상(측정 시작 뒤 새 파일이 하나라도 있으면 실패).
+- **열린 한계:** 안의 프로세스는 권한 없이 자기 soft 한도를 0으로 내릴 수 있다. 그러면 그 프로세스와 자식의 덤프는 다시 호스트로 간다. `setrlimit(RLIMIT_CORE, 0)`은 흔히 "덤프를 끄는" 호출이라 일부러가 아니어도 생길 수 있다. 막으려면 `RLIMIT_CORE`를 바꾸는 `setrlimit`·`prlimit64`를 거부하는 seccomp 프로필이 있어야 한다. 후속 작업이다.
+- **사용자가 고를 수 있는 것:** `%USERPROFILE%\.wslconfig`의 `[wsl2]`에 `maxCrashDumpCount=-1`을 두고 `wsl --shutdown`하면 WSL이 덤프를 모으지 않는다(WSL 이슈 #12147. 0은 끄지 않는다). WSL VM 전체(Docker Desktop과 다른 배포판)에 걸리는 사용자 설정이라 제품이 바꾸지 않는다.
+- 이 고침 전의 판으로 컨테이너를 쓴 PC에는 덤프가 남아 있을 수 있다. 소스와 키가 들었을 수 있으므로, 업그레이드한 뒤 `%TEMP%\wsl-crashes`에서 그 전에 생긴 `wsl-crash-*.dmp`를 지운다.
+
 ## M2-B4 판정
 
 M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨테이너 안 연결이다. M2-B4 F5의 절차로 다시 봤다. 절차는 열기, 편집, 저장, 전역 검색, 빠른 열기, 강제 종료와 정상 종료다.
@@ -93,5 +105,6 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 - 빠른 모드(수정 시각 기준)는 측정 시작 2분 전 뒤에 바뀐 파일만 읽는다. M2-B4에서 `%APPDATA%`와 `%LOCALAPPDATA%`는 빠른 모드로 읽었다. 격리 프로필, `Backups` 사본, `~\.cursor`는 전체를 읽었다.
 - M3-A 하네스(`scripts/e2e/m3a.mjs`)는 `%TEMP%`와 `%LOCALAPPDATA%`를 표식을 만들기 직전 시각부터 바뀐 파일만 읽는다. 표식은 그 뒤에 생기므로, 수정 시각을 옛날로 되돌리며 쓰는 프로그램이 아니면 빠뜨리지 않는다. 다른 프로세스가 잠가 세 번 다시 읽어도 못 읽은 파일은 따로 세어 보고서에 적는다.
 - 에디터가 상태 DB를 쓰기 전에 강제 종료하면 그 상태는 디스크에 없다. 상태 DB 위치는 정상 종료 뒤에 따로 본다(M2-B4 F5).
+- canary가 0건이어도 평문이 없다는 뜻은 아니다. 충돌 덤프는 그때 프로세스가 canary를 들고 있지 않았으면 걸리지 않는다(M5-B2 `c-cpp4`). `maxFileBytes`보다 큰 파일은 읽지 않는다(B3의 `%TEMP%`는 256 MiB). 그래서 B3는 `%TEMP%\wsl-crashes`를 따로 보고, 새 파일이 있으면 내용과 상관없이 실패로 친다. M3-B B3, M3-A R3, M5-B1의 조건 3 판정은 canary 검색만 했으므로 덤프가 없었다는 것까지 보이지는 않는다.
 - M3-B의 의존성 캐시 검색(`scripts/e2e/m3b/cache-scan.py`)은 압축을 이름이 아니라 앞머리 바이트로 알아본다. pip의 HTTP 캐시는 휠을 확장자 없이 둔다. 처음 실측 때는 이름으로만 풀어서, 앞머리로 알아보는 교차 검사를 따로 했다(M3-B 보고서 B4). 폴더가 없거나 파일이 하나도 없으면 깨끗하다고 하지 않는다.
 - SQLite 파일 바이트 검색은 지난 값을 남긴 페이지의 canary도 센다. 그래서 개수가 지금 값의 개수보다 클 수 있다(M3-B 보고서 B3).
