@@ -110,9 +110,12 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
       'clangd.path': '/usr/bin/clangd',
       'clangd.checkUpdates': false,
       'lldb-dap.executable-path': '/usr/bin/lldb-dap-19',
-      // The default seccomp profile refuses lldb's ASLR switch-off. lldb-dap 0.4.1 copies this into a launch config
-      // that has no initCommands; lldb-dap.disableASLR is left out so a pass is this key's (M5-B2 plan).
+      // The default seccomp profile refuses lldb's ASLR switch-off. lldb-dap 19 turns it off unless both the target
+      // setting and the launch argument say not to (llvm-project#94338, fixed after 19); either one alone still fails
+      // with "personality set failed" (M5-B2 measurement). The extension (0.4.1) copies each key into a launch config
+      // that does not set it.
       'lldb-dap.initCommands': ['settings set target.disable-aslr false'],
+      'lldb-dap.disableASLR': false,
     },
     // Marketplace extensions only (clangd, the LLVM debugger, C++ TestMate), so the same on every architecture.
     bundle: () => ({

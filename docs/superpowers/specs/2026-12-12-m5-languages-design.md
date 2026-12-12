@@ -79,7 +79,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 | 언어 | 접두사 | 키 |
 |---|---|---|
 | `node` | 없음 | 없음(편집기 내장 기능만 씀, [스파이크] 94행) |
-| `cpp` | `clangd.`, `lldb-dap.` | `clangd.path: "/usr/bin/clangd"`, `clangd.checkUpdates: false`, `lldb-dap.executable-path: "/usr/bin/lldb-dap-19"`, ASLR 키 하나(5장) |
+| `cpp` | `clangd.`, `lldb-dap.` | `clangd.path: "/usr/bin/clangd"`, `clangd.checkUpdates: false`, `lldb-dap.executable-path: "/usr/bin/lldb-dap-19"`, ASLR 키 둘(5장) |
 | `java` | `java.`, `redhat.` | `java.server.launchMode: "Standard"`, `java.configuration.updateBuildConfiguration: "automatic"`, `java.debug.settings.onBuildFailureProceed: true`, `redhat.telemetry.enabled: false` |
 | `csharp` | `dotnet.` | `dotnet.server.useOmnisharp: false` |
 
@@ -211,9 +211,9 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   - **실행 중에 내려받지 않는다.** `lldb-dap` 확장은 이미지의 `lldb-dap-19`를 쓴다(`lldb-dap.executable-path`, [스파이크] 112행). CodeLLDB는 Open VSX에 플랫폼 공통(universal) VSIX만 있고([Open VSX 조회]), 처음 쓸 때 플랫폼 패키지를 받는다. [로드맵] 9장은 확장이 실행 중에 받는 도구를 이미지에 넣으라고 한다.
   - **CodeLLDB는 Cursor 첫 디버그가 멈춘 기록이 둘이다.** 스파이크에서 240초([스파이크] 110행), M5-A 실측 `c-rs1`에서 30분([M5-A 실측] 발견 2).
   - **도구 체인이 하나다.** clang, clangd, lldb가 모두 LLVM 19이고 게시자도 clangd와 같다.
-  - 비용: 기본 seccomp가 lldb의 ASLR 끄기를 막아 설정이 하나 더 필요하다(아래). `lldb-dap`의 정식판은 0.4.1(2025-12-18)이고, 그 뒤 항목은 모두 시험판(최신 0.7.20261211)이다([Open VSX 조회], [스파이크] 100행).
+  - 비용: 기본 seccomp가 lldb의 ASLR 끄기를 막아 설정이 더 필요하다(아래. M5-B2 실측으로 둘). `lldb-dap`의 정식판은 0.4.1(2025-12-18)이고, 그 뒤 항목은 모두 시험판(최신 0.7.20261211)이다([Open VSX 조회], [스파이크] 100행).
   - [로드맵] 3.2의 선택(CMake, clang)은 그대로다. 그 이유 칸의 "Rust의 디버거(CodeLLDB)를 다시 쓸 수 있다"는 이 판단으로 쓰이지 않는다. Rust의 디버거는 바꾸지 않는다(`lldb-dap`으로의 전환은 [로드맵] 4장 P2 그대로).
-- **ASLR:** 컨테이너 권한이나 seccomp 완화는 더하지 않는다([M3-B] 2.3). 스파이크는 실행 설정의 `initCommands: ["settings set target.disable-aslr false"]`로 됐고, 실행 설정의 `disableASLR: false`로는 되지 않았다([스파이크] 104–107행). 확장 0.4.1에는 실행 설정의 기본값을 주는 설정 `lldb-dap.initCommands`와 `lldb-dap.disableASLR`이 있다([Open VSX 조회], `package.json`). M5-B2는 이 순서로 재서, ASLR 줄이 없는 `launch.json`이 중단점에서 멈추게 하는 첫 방법을 Machine 설정에 넣는다.
+- **ASLR:** 컨테이너 권한이나 seccomp 완화는 더하지 않는다([M3-B] 2.3). 스파이크는 실행 설정의 `initCommands: ["settings set target.disable-aslr false"]`로 됐고, 실행 설정의 `disableASLR: false`로는 되지 않았다([스파이크] 104–107행). 된 회차의 실행 설정에는 둘이 함께 있었다(아래 `[M5-B2 실측]`). 확장 0.4.1에는 실행 설정의 기본값을 주는 설정 `lldb-dap.initCommands`와 `lldb-dap.disableASLR`이 있다([Open VSX 조회], `package.json`). M5-B2는 이 순서로 재서, ASLR 줄이 없는 `launch.json`이 중단점에서 멈추게 하는 첫 방법을 Machine 설정에 넣는다.
   1. `lldb-dap.initCommands: ["settings set target.disable-aslr false"]`
   2. `lldb-dap.disableASLR: false`
   3. 둘 다 안 되면 예제와 실측 예제의 `launch.json`에 `initCommands`를 두고, 사용자가 같은 줄을 넣어야 한다고 `docs/extension.md`에 적는다.
@@ -226,6 +226,12 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   - **실측 예제의 `launch.json`에는 `initCommands`와 `disableASLR`를 두지 않는다.** 실행 설정의 키(빈 배열 포함)가 Machine 설정을 덮기 때문이다.
   - **첫 세션에서도 잰다.** Cursor는 프로필의 첫 세션에서 Machine 설정을 늦게 읽었다(M3-B 설계 5.9). 그래서 실측 큐의 첫 세션에서도 디버그를 한 번 잰다. 첫 세션에서 실패하고 두 번째 세션에서만 통과하면 3번으로 간다.
   - **확장 셋의 활성화 조건에는 `workspaceContains:`가 없다**(clangd `onLanguage:*`, `lldb-dap` `onDebug`, C++ TestMate `onStartupFinished`. Open VSX `package.json`, 2026-12-12). 그래서 4장 `[M5-B1 실측]`의 늦은 활성화와 상관없다.
+
+  **[M5-B2 실측]** 1번 하나로는 디버그가 시작하지 않았다. 1번과 2번을 함께 둔다(`docs/superpowers/reports/2026-12-13-m5b2-e2e.md`).
+  - **큐:** Cursor 회차 둘(`c-cpp1`, `c-cpp2`)의 디버그가 첫 세션과 두 번째 세션 모두 `NotStarted`였다. `c-cpp2`의 확장 기록에는 두 세션 모두 Machine 설정의 `initCommands`가 실행 설정에 들어가 있었다. 첫 세션에서도 설정이 늦지 않았다.
+  - **원인:** 같은 컨테이너에서 `lldb-dap-19`(19.1.7)에 확장과 같은 DAP 요청을 직접 보냈다. 실행 요청에 `initCommands`만 있을 때, `disableASLR: false`만 있을 때, 둘 다 없을 때는 모두 `personality set failed: Operation not permitted`로 실패했다. 둘이 함께 있을 때만 중단점에서 멈췄다. lldb 19의 알려진 결함이다(llvm-project#94338). 고침(#129753)은 2025-03-05에 병합되어 19.1.7에는 없다. 같은 컨테이너의 lldb 명령줄(`lldb-19 -b`)은 lldb 설정 하나로 됐다. 명령줄에는 DAP의 `disableASLR`이 없기 때문이다.
+  - **스파이크:** 2회차부터 실행 설정에 `disableASLR: false`가 있었고, 5회차에 `initCommands`를 더하자 됐다([스파이크] 104–107행). 그때 된 것도 둘이 함께 있어서였다.
+  - **판단:** 위의 "2번은 건너뛴다"와 "ASLR 키는 1번 하나만"은 통과가 어느 키 덕인지 가리려던 것이다. DAP 요청으로 둘 다 필요함을 가렸으므로 함께 둔다. `lldb-dap.disableASLR`의 확장 기본값은 `true`라서 `false`는 실행 설정으로 복사된다(위 2번 판단). 3번(`launch.json`의 `initCommands`)은 1번과 같은 모양이라 되지 않는다. 사용자의 `launch.json`에는 ASLR 줄이 필요 없다. 자기 `initCommands`나 `disableASLR`을 두면 그 키가 Machine 설정을 덮으므로, `docs/extension.md`가 같은 값을 넣으라고 안내한다. 디버거(9장 Q2 `lldb-dap`)와 컨테이너 권한은 그대로다.
 - **[설계자 판단] 기반은 trixie다.** 다른 이미지는 bookworm이다. 스파이크가 trixie의 LLVM 19로 `lldb-dap`과 clangd를 쟀고, 도구 판을 이미지 하나에서 맞춘다.
 - **시험:** GoogleTest와 C++ TestMate다. TestMate는 빌드 폴더의 시험 실행 파일을 찾는다([스파이크] 101행). CMake가 `tests/*.cpp`를 `file(GLOB … CONFIGURE_DEPENDS)`로 모아야 하네스의 canary 시험이 빌드에 들어간다. 큐는 `languageCheck` 전(clangd가 `build/compile_commands.json`을 찾게)과 `canaryFixture` 뒤에 빌드 작업 `m3b-build`를 돌린다.
 - `.c`와 `.cpp`를 한 예제에 둔다([로드맵] 3.2). `languageCheck`와 `debugRun`을 각각 한 번씩 잰다([스파이크] 66–67행처럼).
@@ -350,7 +356,7 @@ Q1–Q4의 답에 따라 해당 언어 계획(M5-B2: Q2·Q4, M5-B4: Q1·Q3·Q4)�
 
 **Q2. C/C++ 디버거를 `lldb-dap`으로 할지(5장).** 기본값은 `lldb-dap`이다. [로드맵] 3.2가 승인한 선택(CMake, clang)은 그대로지만, 그 이유 칸의 "Rust의 디버거(CodeLLDB)를 다시 쓸 수 있다"가 쓰이지 않으므로 묻는다.
 
-- (가) `lldb-dap`(기본값): 이미지의 바이너리를 쓰고 실행 중에 받지 않는다. 기본 seccomp 때문에 ASLR 설정이 하나 필요하다.
+- (가) `lldb-dap`(기본값): 이미지의 바이너리를 쓰고 실행 중에 받지 않는다. 기본 seccomp 때문에 ASLR 설정이 필요하다(M5-B2 실측으로 Machine 설정 둘, 5장).
 - (나) CodeLLDB: Rust와 같은 확장이다. 처음 쓸 때 플랫폼 패키지를 받고, Cursor 첫 디버그가 멈춘 기록이 둘이다.
 
 **Q3. C# 고정 VSIX를 `sbuild-ui`에 넣을지(7장).** 기본값은 넣는 것이다. `sbuild-ui.vsix`가 약 82 MB 커진다(지금 약 17 MB).
@@ -368,7 +374,7 @@ Q1–Q4의 답에 따라 해당 언어 계획(M5-B2: Q2·Q4, M5-B4: Q1·Q3·Q4)�
 - 고르기 설명 문구, `TOOL_CHECKS`의 정확한 정규식(주·부 판을 고정하는 범위 안에서).
 - `apt` 패키지 이름(판 붙은 이름이나 기본 이름). C/C++ 이미지의 `git`, `ca-certificates`(`FetchContent`용).
 - Maven 분할 저장소를 켜는 방법과, jdt.ls가 `cached/`를 쓰게 할지(6장).
-- `lldb-dap`의 ASLR 처리 방식. 5장의 측정 순서 안에서 고른다.
+- `lldb-dap`의 ASLR 처리 방식. 5장의 측정 순서 안에서 고른다. M5-B2 실측에서 1번과 2번을 함께 두기로 정했다(5장 `[M5-B2 실측]`).
 - 묶음 안의 설치 순서(의존 확장을 먼저). 비 amd64 VS Code에서 C# 묶음을 어떻게 줄일지(포크만 생략하거나 `nifty`도 생략).
 - VS Code VSIX 설치의 컨테이너 안 임시 경로와 시간 상한.
 - 예제와 실측 예제의 코드: 서버 구현(표준 라이브러리 또는 ASP.NET 최소 API), canary를 넣는 방법(`#embed`, 내장 리소스 등), 시험 프레임워크의 판, 디버그 줄.

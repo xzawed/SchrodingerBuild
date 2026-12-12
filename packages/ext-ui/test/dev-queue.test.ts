@@ -1225,7 +1225,7 @@ describe('M5-B2 cpp queue', () => {
     expect(launch.version).toBe('0.2.0');
     const config = launch.configurations.find((c) => c.name === 'm3b-cpp');
     expect(config).toMatchObject({ type: 'lldb-dap', request: 'launch', program: '${workspaceFolder}/build/m3b-main', preLaunchTask: 'm3b-build' });
-    // Any value here, even an empty list, would override lldb-dap.initCommands from the Machine settings.
+    // A value here would override the Machine settings: initCommands (even an empty list) or disableASLR.
     expect(config).not.toHaveProperty('initCommands');
     expect(config).not.toHaveProperty('disableASLR');
   });
