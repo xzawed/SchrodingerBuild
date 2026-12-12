@@ -31,7 +31,7 @@ pnpm build
 pnpm test
 ```
 
-- CI(`.github/workflows/ci.yml`)는 push와 PR마다 감시(`packages/cli/guard`)의 Go 시험과 빌드, `typecheck`, `build`, `test`(PostgreSQL 서비스), VSIX 패키징 뒤 `check-ws-version`·`check-dev-hooks`·`ws-bump` 시험, `scripts/test-linux.mjs`, 서버 이미지 빌드, `cli-docker` 잡(감시를 만들고 `scripts/check-cli-pack.mjs`로 묶은 CLI의 실행 비트를 본 뒤 실제 Docker로 CLI 통합 시험)을 돌린다. PR에서는 `scripts/check-ws-bump.mjs`도 돌린다. master push에서는 직전 master(`HEAD^1`)와 다시 비교해, 병렬 PR이 같은 버전으로 올린 경우를 병합 뒤에 알린다. 병합 전에 막으려면 master에 필수·최신 상태 검사(저장소 설정)가 필요하다. GitHub 릴리스를 게시하면 `release-vsix.yml`이 VSIX를 만들어 올린다.
+- CI(`.github/workflows/ci.yml`)는 push와 PR마다 감시(`packages/cli/guard`)의 Go 시험과 빌드, `typecheck`, `build`, `test`(PostgreSQL 서비스), VSIX 패키징 뒤 `check-ws-version`·`check-dev-hooks`·`ws-bump` 시험, `scripts/test-linux.mjs`, 서버 이미지 빌드, `cli-docker` 잡(감시를 만들고 `scripts/check-cli-pack.mjs`로 묶은 CLI의 실행 비트를 본 뒤 실제 Docker로 CLI 통합 시험)을 돌린다. PR에서는 `scripts/check-ws-bump.mjs`도 돌린다. master push에서는 직전 master(`HEAD^1`)와 다시 비교해, 병렬 PR이 같은 버전으로 올린 경우를 병합 뒤에 알린다. 2026-12-12부터 master 규칙(ruleset `PRIMARY`)에 `test`, `server-image`, `cli-docker`, `linux-suite`가 필수·최신 상태 검사로 걸려 있다. 다른 PR이 먼저 병합되면 `master`를 받고 CI가 다시 통과해야 병합된다. 그래서 같은 버전으로 올린 두 번째 PR은 병합 전에 `check-ws-bump`에 걸린다. GitHub 릴리스를 게시하면 `release-vsix.yml`이 VSIX를 만들어 올린다.
 - `--filter`에는 `package.json`의 `name`을 쓴다. 확장 둘은 범위 없이 `sbuild-ui`(`packages/ext-ui`), `sbuild-workspace`(`packages/ext-workspace`)라서 `--filter @sbuild/ext-ui`는 아무것도 고르지 않는다.
 - 시험 파일 하나, 이름 하나: `pnpm --filter @sbuild/crypto test test/names.test.ts -t "<시험 이름>"`.
 - 패키지를 뺄 때는 `pnpm --filter "./packages/*" --filter "!@sbuild/server" test`처럼 쓴다. `--filter "!X"`만 쓰면 루트 패키지도 골라지고, 루트의 `test`(`pnpm -r test`)가 모든 패키지를 다시 돌린다.
