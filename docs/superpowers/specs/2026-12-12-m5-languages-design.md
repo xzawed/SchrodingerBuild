@@ -148,6 +148,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
   **[M5-B1 실측]** Node.js의 컨테이너 최대 메모리는 Cursor 1.50–1.53 GiB, VS Code 1.29–1.44 GiB였다. 스파이크 값보다 높지 않다. `npm ci` 뒤 `/workspace`는 28.1 MiB(그 가운데 `node_modules` 25.7 MiB), `/root`는 14.2 MiB였다(VS Code에서 잼). 그래서 `dev.memory` 기본 2g와 Docker 권장 2 GiB 이상을 그대로 두고, 실측 예제의 `schrodinger.yml`에도 `memory`를 두지 않는다(`docs/superpowers/reports/2026-12-12-m5b1-e2e.md`, `docs/extension.md` "Docker Desktop 요구 사항").
 
+  **[M5-B2 실측]** C/C++의 컨테이너 최대 메모리(언어 서버·시험·디버그까지 돈 두 번째 세션)는 Cursor 1.21–1.37 GiB, VS Code 1.26–1.27 GiB였다. 두 번째 세션의 디버그 전에 큐가 멈춰 정리 전까지 더 떠 있던 Cursor 두 회차는 1.41, 1.54 GiB였다. Cursor는 스파이크 값(1.46 GiB)과 비슷하고, VS Code는 스파이크 값(0.92 GiB)보다 높다. 모두 2 GiB 안이다. 빌드·시험·색인 뒤 `/workspace`는 약 1.6 MB, `/root`는 약 171 MB였다(Cursor, 두 번째 세션 끝). VS Code의 새 세션(빌드 하나 뒤)에서 `/root`는 약 7 MB였다. 그래서 `dev.memory` 기본 2g와 Docker 권장 2 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b2-e2e.md`).
+
 ## 4. Node.js (`node`, M5-B1)
 
 | 항목 | 정한 값 | 근거 |
@@ -192,6 +194,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - 이 마일스톤의 (d)가 이벤트 기반 감시의 측정이다. 끝나야 완료 조건 12를 모든 언어에서 충족으로 본다([로드맵] 6.4, W3 n.5).
 
   **[M5-B1 실측]** 이벤트 기반 감시를 두 편집기에서 쟀다(저장 뒤 0.6–3.8초). 위 문장은 이 측정이 조건 12의 전제라는 뜻이다. 이것만으로 조건 12가 충족되지는 않는다. C/C++·Java(`m3b-watch.sh`)와 C#(`dotnet watch`)의 (d)가 각 마일스톤에서 통과할 때까지 조건 12는 "부분"이다([로드맵] 6.4 `[M5-B1 실측]`, `docs/superpowers/reports/2026-12-12-m5b1-e2e.md`).
+
+  **[M5-B2 실측]** C/C++의 (d)는 두 편집기에서 통과했다(저장 뒤 1.5–3.6초, `docs/superpowers/reports/2026-12-13-m5b2-e2e.md`). 남은 것은 Java와 C#이다.
 
 ## 5. C/C++ (`cpp`, M5-B2)
 
@@ -325,7 +329,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 | (c) 포트 | `localhost` 참, `lanReachable` 0, `hostBindings` 0, `publishedPorts` 0 | `portCheck` |
 | (c) 디버그 | 정한 줄에서 멈추고, 한 단계 뒤 줄이 바뀌고, `answer`가 42다. C/C++는 `.c`와 `.cpp` 각각 | `debugRun` |
 | (d) 핫 리로드 | 두 번째 `portCheck`의 `bodyMatched`가 참이다. `bodyWaitMs`를 적는다 | 3.8의 네 단계 |
-| 조건 3 | 편집기 자체 기록(D5) 밖에서 canary 0건. 터미널·작업 출력의 canary는 어디서도 0건 | `secretScan`, M3-B B3의 검색 대상 |
+| 조건 3 | 편집기 자체 기록(D5) 밖에서 canary 0건. 터미널·작업 출력의 canary는 어디서도 0건. **[M5-B2 실측]** 측정 시작 뒤 `%TEMP%\wsl-crashes`에 새 파일 0개(canary가 없는 덤프도 컨테이너 메모리다) | `secretScan`, M3-B B3의 검색 대상(`queue-scan.json`의 `wsl-crashes` 대상 포함) |
 | 조건 13 | 디버거가 멈춰 있고 감시 서버가 도는 중에 편집기 프로세스 트리를 죽이면 5분 안에 컨테이너가 사라진다. 새 이미지가 `pnpm images:test`의 5–7번(감시 종료, 자식 종료)을 통과한다 | B5 (다)와 같은 방법, 라벨로 거른 `docker ps` |
 | B4 캐시 | 3.6의 자기 패키지 시나리오 뒤 캐시 볼륨에서 canary 0. 캐시가 비어 헛통과하지 않는다(`cache-scan.py` 종료 코드 5가 아님). Java는 `installed/`에 자기 산출물이 있다. Node.js와 C/C++는 캐시가 없어 재지 않는다 | `cache-scan.py`. `python3`가 없으면 6장의 별도 컨테이너 |
 | B6, B11 | M3-B와 같다. B6는 에이전트 호스트 전달 경로(`/tmp/vscode-ah-*`, 종료 코드 4)도 본다([에이전트 호스트 실측]) | 기존 단계 |
