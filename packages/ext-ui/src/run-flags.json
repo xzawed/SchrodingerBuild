@@ -1,6 +1,8 @@
 [
   "--rm",
   "--read-only",
+  "--ulimit",
+  "core=1",
   "--tmpfs",
   "/workspace:exec,size=2g",
   "--tmpfs",

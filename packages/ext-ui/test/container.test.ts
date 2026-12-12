@@ -87,6 +87,7 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
   expect(args).toEqual([
     'run', '-d',
     '--rm', '--read-only',
+    '--ulimit', 'core=1',
     '--tmpfs', '/workspace:exec,size=2g',
     '--tmpfs', '/root:exec,size=2g',
     '--tmpfs', '/tmp:exec,size=1g',
@@ -127,6 +128,17 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
     expect(a).not.toMatch(/(^|[^A-Za-z0-9_-])[A-Za-z0-9_-]{43}([^A-Za-z0-9_-]|$)/);
     expect(a).not.toMatch(/(^|[^A-Za-z0-9+/])[A-Za-z0-9+/]{43}=([^A-Za-z0-9+/=]|$)/);
   }
+});
+
+// M5-B2 e2e: WSL pipes every core dump in its VM, containers included, to %TEMP%\wsl-crashes on the host, and the kernel
+// ignores RLIMIT_CORE 0 for a pipe. A limit of exactly 1 makes the kernel drop the dump (measured: 0 and the default
+// dumped, 1 did not).
+test('runArgs sets the core size limit to 1 so a crashing process leaves no dump on the host', () => {
+  const args = runArgs({ name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' });
+  const at = args.flatMap((a, i) => (a === '--ulimit' ? [i] : []));
+  expect(at).toHaveLength(1);
+  expect(args[at[0]! + 1]).toBe('core=1');
+  expect(at[0]!).toBeLessThan(args.indexOf('i'));
 });
 
 // M3-B final review: on a case-insensitive host (NTFS, APFS) /repo/.GIT, /repo/.Git or the 8.3 name GIT~1 reached the
