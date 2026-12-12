@@ -256,7 +256,9 @@ M5-A는 언어를 더하지 않는다. 네 언어를 더할 수 있는지 재고
 | 1.1 | 이 문서. 상위 설계 7.3·10·10.5장에 이 문서를 가리키는 표시. README·README.ko 로드맵 | 문서뿐 | — |
 | 1.2 | `master` 필수·최신 상태 검사(CI 잡 이름) | 설정. 켠 뒤 같은 판을 올린 두 시험 PR 중 뒤의 것이 막히는지 본다 | 요청자 허락 |
 
-**[결과 2026-12-12]** 요청자의 허락으로 1.2를 켰다. master 규칙(ruleset `PRIMARY`)에 GitHub Actions의 `test`, `server-image`, `cli-docker`, `linux-suite`를 필수·최신 상태 검사로 더했다. 처음 걸린 PR #149에서 검사가 도는 동안 `BLOCKED`, 모두 통과한 뒤 `CLEAN`이었다. 그래서 잡 이름이 맞게 읽힌다. 같은 판을 올린 두 시험 PR은 따로 만들지 않았다. 앞의 것을 `master`에 병합해야 하기 때문이다. 대신 M5-B1 Task 1(판 올림)과 Task 2가 나란히 갈 때, 뒤의 PR이 `master`를 받기 전에는 막히는지 본다.
+**[결과 2026-12-12]** 요청자의 허락으로 1.2를 켰다. master 규칙(ruleset `PRIMARY`)에 GitHub Actions의 `test`, `server-image`, `cli-docker`, `linux-suite`를 필수·최신 상태 검사로 더했다. 처음 걸린 PR #149에서 검사가 도는 동안 `BLOCKED`, 모두 통과한 뒤 `CLEAN`이었다. 이것은 잡 이름이 맞게 읽혀 검사가 요구된다는 것까지만 보인다. "최신"(`strict_required_status_checks_policy: true`)은 규칙 API(`rules/branches/master`)로 확인했다.
+
+같은 판을 올린 두 시험 PR은 만들지 않았다. 앞의 것을 `master`에 병합해야 하기 때문이다. 그래서 1.2의 판정은 둘로 나뉜다. 하나는 뒤의 PR이 `master`를 받기 전에는 막히는지다. 이것은 M5-B1 Task 1과 Task 2가 나란히 갈 때 본다. 다른 하나는 `master`를 받은 뒤 같은 판이 `check-ws-bump`에 걸리는지다. 이것은 실제 PR로 재지 않았다. 근거는 그 검사의 시험(`scripts/lib/ws-bump.test.mjs`)과 merge-base 판과 비교하는 코드(`scripts/check-ws-bump.mjs`)뿐이다.
 
 ### W2 M5-A 공통 기반 (P0)
 
