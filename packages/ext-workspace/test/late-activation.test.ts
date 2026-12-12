@@ -1,17 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { activationEventsOf, extensionsToActivate, isGlobPattern, type ExtensionView } from '../src/late-activation.js';
+import { activateLate, activationEventsOf, isGlobPattern, type ExtensionView, type LateActivationDeps } from '../src/late-activation.js';
 
 const SELF = 'sbuild.sbuild-workspace';
-
-/** `exists` over a fixed set of patterns, recording each call. */
-function existsOver(present: readonly string[]): ((p: string) => Promise<boolean>) & { calls: string[] } {
-  const calls: string[] = [];
-  const fn = async (p: string) => {
-    calls.push(p);
-    return present.includes(p);
-  };
-  return Object.assign(fn, { calls });
-}
 
 const VITEST: ExtensionView = {
   id: 'vitest.explorer',
@@ -19,50 +9,135 @@ const VITEST: ExtensionView = {
   activationEvents: ['workspaceContains:**/*{vite,vitest}*.config*.{ts,js,mjs,cjs,cts,mts}', 'workspaceContains:node_modules/.bin/vitest'],
 };
 
-describe('extensionsToActivate', () => {
+/** Deps over a fixed set of existing patterns, recording every check and activation. */
+function deps(extensions: ExtensionView[], present: readonly string[], over: Partial<LateActivationDeps> = {}) {
+  const checked: string[] = [];
+  const activated: string[] = [];
+  const d: LateActivationDeps = {
+    extensions,
+    selfId: SELF,
+    exists: async (p) => {
+      checked.push(p);
+      return present.includes(p);
+    },
+    activate: async (id) => {
+      activated.push(id);
+    },
+    running: () => true,
+    ...over,
+  };
+  return { d, checked, activated };
+}
+
+describe('activateLate', () => {
   it('activates an inactive extension whose workspaceContains pattern now exists', async () => {
     // vitest.explorer declares only workspaceContains; the extension host checked it while /workspace was still empty.
-    const exists = existsOver(['**/*{vite,vitest}*.config*.{ts,js,mjs,cjs,cts,mts}']);
-    expect(await extensionsToActivate([VITEST], SELF, exists)).toEqual(['vitest.explorer']);
+    const { d, activated } = deps([VITEST], ['**/*{vite,vitest}*.config*.{ts,js,mjs,cjs,cts,mts}']);
+    expect(await activateLate(d)).toEqual(['vitest.explorer']);
+    expect(activated).toEqual(['vitest.explorer']);
   });
 
   it('activates on a later pattern when the first does not exist, and stops checking at the first that does', async () => {
     const three: ExtensionView = { ...VITEST, activationEvents: ['workspaceContains:a', 'workspaceContains:b', 'workspaceContains:c'] };
-    const exists = existsOver(['b', 'c']);
-    expect(await extensionsToActivate([three], SELF, exists)).toEqual(['vitest.explorer']);
-    expect(exists.calls).toEqual(['a', 'b']);
+    const { d, checked, activated } = deps([three], ['b', 'c']);
+    await activateLate(d);
+    expect(checked).toEqual(['a', 'b']);
+    expect(activated).toEqual(['vitest.explorer']);
   });
 
   it('leaves an extension alone when none of its patterns exist', async () => {
-    expect(await extensionsToActivate([VITEST], SELF, existsOver([]))).toEqual([]);
+    const { d, activated } = deps([VITEST], []);
+    expect(await activateLate(d)).toEqual([]);
+    expect(activated).toEqual([]);
   });
 
   it('skips active extensions, this extension, and extensions without workspaceContains, without checking their patterns', async () => {
-    const exists = existsOver(['x']);
-    const exts: ExtensionView[] = [
-      { id: 'already.active', isActive: true, activationEvents: ['workspaceContains:x'] },
-      { id: 'Sbuild.Sbuild-Workspace', isActive: false, activationEvents: ['workspaceContains:x'] },
-      { id: 'on.language', isActive: false, activationEvents: ['onLanguage:typescript', 'workspaceContains:'] },
-    ];
-    expect(await extensionsToActivate(exts, SELF, exists)).toEqual([]);
-    expect(exists.calls).toEqual([]);
+    const { d, checked, activated } = deps(
+      [
+        { id: 'already.active', isActive: true, activationEvents: ['workspaceContains:x'] },
+        { id: 'Sbuild.Sbuild-Workspace', isActive: false, activationEvents: ['workspaceContains:x'] },
+        { id: 'on.language', isActive: false, activationEvents: ['onLanguage:typescript', 'workspaceContains:'] },
+      ],
+      ['x'],
+    );
+    expect(await activateLate(d)).toEqual([]);
+    expect(checked).toEqual([]);
+    expect(activated).toEqual([]);
   });
 
-  it('checks a pattern shared by several extensions once and keeps their order', async () => {
-    const exists = existsOver(['package.json']);
-    const exts: ExtensionView[] = [
-      { id: 'b.second', isActive: false, activationEvents: ['workspaceContains:package.json'] },
-      { id: 'a.first', isActive: false, activationEvents: ['workspaceContains:package.json'] },
-    ];
-    expect(await extensionsToActivate(exts, SELF, exists)).toEqual(['b.second', 'a.first']);
-    expect(exists.calls).toEqual(['package.json']);
+  it('checks a pattern shared by several extensions once and activates them in order', async () => {
+    const { d, checked, activated } = deps(
+      [
+        { id: 'b.second', isActive: false, activationEvents: ['workspaceContains:package.json'] },
+        { id: 'a.first', isActive: false, activationEvents: ['workspaceContains:package.json'] },
+      ],
+      ['package.json'],
+    );
+    await activateLate(d);
+    expect(checked).toEqual(['package.json']);
+    expect(activated).toEqual(['b.second', 'a.first']);
   });
 
-  it('treats a pattern whose check throws as absent', async () => {
-    const exists = async () => {
-      throw new Error('search failed');
-    };
-    expect(await extensionsToActivate([VITEST], SELF, exists)).toEqual([]);
+  it('treats a check that rejects or throws synchronously as absent', async () => {
+    const rejecting = deps([VITEST], [], {
+      exists: async () => {
+        throw new Error('search failed');
+      },
+    });
+    expect(await activateLate(rejecting.d)).toEqual([]);
+    const throwing = deps([VITEST], [], {
+      exists: () => {
+        throw new Error('search failed');
+      },
+    });
+    expect(await activateLate(throwing.d)).toEqual([]);
+  });
+
+  it('goes on to the next extension when an activation fails', async () => {
+    const two: ExtensionView[] = [
+      { id: 'fails.first', isActive: false, activationEvents: ['workspaceContains:x'] },
+      { id: 'then.second', isActive: false, activationEvents: ['workspaceContains:x'] },
+    ];
+    const attempted: string[] = [];
+    const { d } = deps(two, ['x'], {
+      activate: async (id) => {
+        attempted.push(id);
+        if (id === 'fails.first') throw new Error('activation failed');
+      },
+    });
+    expect(await activateLate(d)).toEqual(['fails.first', 'then.second']);
+    expect(attempted).toEqual(['fails.first', 'then.second']);
+  });
+
+  it('stops when the session ends: no further checks or activations', async () => {
+    let live = true;
+    const two: ExtensionView[] = [
+      { id: 'first.ext', isActive: false, activationEvents: ['workspaceContains:x'] },
+      { id: 'second.ext', isActive: false, activationEvents: ['workspaceContains:y'] },
+    ];
+    const { d, checked, activated } = deps(two, ['x', 'y'], {
+      running: () => live,
+      activate: async (id) => {
+        activated.push(id);
+        live = false; // WS.stop or the ping deadline arrives while the first extension starts
+      },
+    });
+    expect(await activateLate(d)).toEqual(['first.ext']);
+    expect(checked).toEqual(['x']);
+    expect(activated).toEqual(['first.ext']);
+  });
+
+  it('does not activate when the session ended during the check', async () => {
+    let live = true;
+    const { d, activated } = deps([VITEST], [], {
+      running: () => live,
+      exists: async () => {
+        live = false;
+        return true;
+      },
+    });
+    expect(await activateLate(d)).toEqual([]);
+    expect(activated).toEqual([]);
   });
 });
 
@@ -79,10 +154,12 @@ describe('activationEventsOf', () => {
 });
 
 describe('isGlobPattern', () => {
-  it('tells a glob from a path relative to the folder', () => {
+  it('is a glob only with * or ?, as in the remote extension host', () => {
     expect(isGlobPattern('**/*{vite,vitest}*.config*.{ts,js}')).toBe(true);
     expect(isGlobPattern('src/?.ts')).toBe(true);
-    expect(isGlobPattern('[ab].json')).toBe(true);
+    // The host checks these as literal paths, so a file named a.json or vitest.config.ts does not start the extension.
+    expect(isGlobPattern('[ab].json')).toBe(false);
+    expect(isGlobPattern('vitest.config.{ts,js}')).toBe(false);
     expect(isGlobPattern('node_modules/.bin/vitest')).toBe(false);
     expect(isGlobPattern('Cargo.toml')).toBe(false);
   });

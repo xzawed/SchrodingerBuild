@@ -15,7 +15,7 @@ import { SyncEngine } from '@sbuild/sync';
 import * as vscode from 'vscode';
 import { registerLayer2 } from './dev-layer2.js';
 import { type GitHost, hostCall, workspaceFilePath } from './git-model.js';
-import { GLOB_EXCLUDE, activationEventsOf, extensionsToActivate, isGlobPattern } from './late-activation.js';
+import { GLOB_EXCLUDE, GLOB_TIMEOUT_MS, activateLate, activationEventsOf, isGlobPattern } from './late-activation.js';
 import { registerGitScm } from './git-scm.js';
 import {
   CleanHashes,
@@ -163,25 +163,39 @@ function checkAutoSave(): void {
 
 /**
  * Starts the extensions whose workspaceContains event the extension host checked while /workspace was still empty
- * (late-activation.ts). Runs after WS.start or import has filled the folder. Nothing is shown or returned: an extension
- * that fails to start reports it itself.
+ * (late-activation.ts). Runs after WS.start or import has filled the folder, until `running` turns false. Nothing is
+ * shown or returned: an extension that fails to start reports it itself.
  */
-async function activateLateExtensions(selfId: string): Promise<void> {
+async function activateLateExtensions(selfId: string, running: () => boolean): Promise<void> {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (folder === undefined) return;
   const exists = async (pattern: string): Promise<boolean> => {
-    if (isGlobPattern(pattern)) return (await vscode.workspace.findFiles(new vscode.RelativePattern(folder, pattern), GLOB_EXCLUDE, 1)).length > 0;
+    if (!isGlobPattern(pattern)) {
+      try {
+        await vscode.workspace.fs.stat(vscode.Uri.joinPath(folder.uri, pattern));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const cancel = new vscode.CancellationTokenSource();
+    const timer = setTimeout(() => cancel.cancel(), GLOB_TIMEOUT_MS);
     try {
-      await vscode.workspace.fs.stat(vscode.Uri.joinPath(folder.uri, pattern));
-      return true;
-    } catch {
-      return false;
+      return (await vscode.workspace.findFiles(new vscode.RelativePattern(folder, pattern), GLOB_EXCLUDE, 1, cancel.token)).length > 0;
+    } finally {
+      clearTimeout(timer);
+      cancel.dispose();
     }
   };
-  const views = vscode.extensions.all.map((e) => ({ id: e.id, isActive: e.isActive, activationEvents: activationEventsOf(e.packageJSON) }));
-  for (const id of await extensionsToActivate(views, selfId, exists)) {
-    await Promise.resolve(vscode.extensions.getExtension(id)?.activate()).catch(() => undefined);
-  }
+  await activateLate({
+    extensions: vscode.extensions.all.map((e) => ({ id: e.id, isActive: e.isActive, activationEvents: activationEventsOf(e.packageJSON) })),
+    selfId,
+    exists,
+    running,
+    activate: async (id) => {
+      await vscode.extensions.getExtension(id)?.activate();
+    },
+  });
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -200,6 +214,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const gitScm = registerGitScm(() => ctl.git);
   gitChanged = () => gitScm.changed();
   const version = String(context.extension.packageJSON.version);
+  const sessionRunning = (): boolean => ctl.active && !ctl.locked;
   const hashes = new CleanHashes();
 
   const guarded =
@@ -228,7 +243,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const result = await ctl.start(args);
         lastAutoSaveWarning = '';
         checkAutoSave();
-        void activateLateExtensions(context.extension.id).catch(() => undefined);
+        void activateLateExtensions(context.extension.id, sessionRunning).catch(() => undefined);
         return result;
       }, true),
     ),
@@ -255,7 +270,7 @@ export function activate(context: vscode.ExtensionContext): void {
       WS.importCode,
       guarded(async () => {
         const result = await ctl.importCode();
-        if (result.ok) void activateLateExtensions(context.extension.id).catch(() => undefined);
+        if (result.ok) void activateLateExtensions(context.extension.id, sessionRunning).catch(() => undefined);
         return result;
       }),
     ),
