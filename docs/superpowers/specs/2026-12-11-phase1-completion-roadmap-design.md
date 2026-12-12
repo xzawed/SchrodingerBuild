@@ -54,7 +54,7 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 | 12 | 편집기에서 저장한 변경이 컨테이너에 반영되어 실행 중인 앱이 바뀌고(핫 리로드), 그동안 호스트에 평문이 생기지 않는다 | 부분 | M3-B B3(호스트 평문 0건). 실행 중인 앱이 바뀌는 것은 M5-A 실측(Go·Python·Rust, `docs/superpowers/reports/2026-12-12-m5a-e2e.md`) | 네 언어의 3.1 (d) |
 | 13 | 편집기 강제 종료, 서버의 세션 폐기, 서버 연락 두절 뒤 15분 안에 개발 세션 컨테이너와 볼륨이 사라진다. 봉인 빌드·실행도 같다 | 충족 | M3-B B5(19.5초, 259.3초, 279.1초), M3-A R9(세션 폐기 28.7·29.3초, 연락 두절 약 269초) | 새 언어 이미지도 같은 고정 진입점(`tini` 아래 `sbuild-watch`, `docs/extension.md` "컨테이너 실행 조건")으로 돈다. 언어 마일스톤에서 한 번씩 본다 |
 | 14 | 기존 코드 가져오기로 만든 새 저장소의 Git 이력 어디에도 보호 대상 파일의 평문이 없다 | 충족 | M2 완료 판정 11번(B3 R4·R5), M2 설계 3.7 | `sbuild adopt` 대신 편집기 가져오기다 |
-| 15 | **(추가)** VS Code 1.144 미만에서는 로그인 전에 편집 시작과 가져오기를 거부한다. Cursor는 판으로 거부하지 않는다. 두 확장의 설치 하한은 `engines.vscode`의 `^1.128.0`(Cursor 엔진 판)이다 | 충족 | `packages/ext-ui/src/editor-support.ts`(`MIN_VSCODE_VERSION`, `editorVerdict`), M4 후속 실측 1절 | 없음 |
+| 15 | **(추가)** VS Code 1.144 미만에서는 로그인 전에 편집 시작과 가져오기를 거부한다. Cursor는 판으로 거부하지 않는다. 두 확장의 설치 하한은 `engines.vscode`의 `^1.128.0`(Cursor 엔진 판)이다 | 충족 | `packages/ext-ui/src/editor-support.ts`(`MIN_VSCODE_VERSION`, `editorVerdict`), M4 후속 실측 1절 | 임시로 VS Code 1.149 이상도 거부한다(`HOST_FORWARDING_VSCODE_VERSION`, M5-A 실측 발견 1). 감시기와 넓힌 정리로 고친 뒤 푼다 |
 | 16 | **(추가)** GitHub 릴리스를 게시하면 그 릴리스에 `sbuild-ui.vsix`(작업 공간 확장 VSIX와 이미지 빌드 컨텍스트가 들어 있다)와 묶은 CLI가 함께 올라간다. 작업 공간 확장 VSIX를 따로 올리지 않는다(호스트에 잘못 설치하지 않게). 시험 릴리스로 확인한다 | 미충족 | `release-vsix.yml`은 `sbuild-ui.vsix`만 | 7장 WBS 9.1 |
 
 - 조건 3·13은 언어와 거의 무관하지만, 이미지가 언어마다 다르므로 언어 마일스톤의 실측에서 한 번씩 확인한다.

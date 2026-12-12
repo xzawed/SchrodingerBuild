@@ -120,5 +120,5 @@ pnpm test
 - e2e 에디터는 격리 프로필(`--user-data-dir`, `--extensions-dir`)로만 띄운다. 사용자 프로필을 건드리지 않는다.
   - 편집기가 컨테이너에 처음 붙을 때 Git for Windows의 GnuPG(`gpg-agent`, `keyboxd`)가 뜰 수 있다. 이것이 격리 프로필의 확장 호스트 로그를 잡고 있으면 `m3b.mjs cleanup`이 EBUSY로 멈춘다(M4 실측, Cursor). 측정 전에 없던 프로세스면 `gpgconf --kill all`로 끄고, 전부터 돌던 것이면 끄지 말고 요청자에게 알린다.
   - 설정과 훅을 심은 클론(M4 E6의 `plantHost`)을 로컬 창으로 열면 편집기 자체의 git이 심은 필터를 부른다. 심기부터 걷기까지는 한 컨테이너 세션 안에서 하고, 멈췄으면 `scripts/e2e/README.md` "M4 비교·병합 실측"대로 걷는다.
-  - VS Code는 제품이 받는 하한(1.144, `packages/ext-ui/src/editor-support.ts`) 이상으로 잰다(M4는 1.149.0). 1.128–1.143에서는 편집 시작이 `editorTooOld`로 멈추고, 1.128 미만에는 확장이 설치되지 않는다(`engines.vscode`). M4 실측의 1.120에서는 `WS.start`가 `nameKey must be 32 bytes`로 실패했다. Dev Containers 0.486.0의 연결 경고 모달은 `m3b.mjs prepare`가 프로필에 답을 넣어 막는다.
+  - VS Code는 제품이 받는 하한(1.144, `packages/ext-ui/src/editor-support.ts`) 이상으로 잰다(M4는 1.149.0). 지금은 1.149 이상도 편집 시작이 `editorHostForwarding`으로 멈춘다(M5-A 실측 발견 1, 고칠 때까지의 임시 한계). 그동안 VS Code 실측은 1.144–1.148로 한다. 1.128–1.143에서는 편집 시작이 `editorTooOld`로 멈추고, 1.128 미만에는 확장이 설치되지 않는다(`engines.vscode`). M4 실측의 1.120에서는 `WS.start`가 `nameKey must be 32 bytes`로 실패했다. Dev Containers 0.486.0의 연결 경고 모달은 `m3b.mjs prepare`가 프로필에 답을 넣어 막는다.
 - 호스트 클론의 파일 이름은 암호화돼 있다. 평문 경로로 쓴 git pathspec은 맞지 않는다.

@@ -39,10 +39,16 @@ describe('cleanup time limits', () => {
 describe('writesDrafts', () => {
   it('writes drafts unless the workspace extension is gone or untrusted', () => {
     const writes = END_REASONS.filter(writesDrafts);
-    expect(writes).toEqual(['stopped', 'expired', 'revoked', 'unreachable', 'port_exposed', 'host_forwarding']);
+    expect(writes).toEqual(['stopped', 'expired', 'revoked', 'unreachable', 'port_exposed', 'host_forwarding', 'editor_forwarding']);
     expect(writesDrafts('port_exposed')).toBe(true);
     expect(writesDrafts('container_gone')).toBe(false);
     expect(writesDrafts('workspace_lost')).toBe(false);
+  });
+});
+
+describe('end notices', () => {
+  it('every end reason has a message id the e2e harness knows', () => {
+    for (const r of END_REASONS) expect(MESSAGE_IDS as readonly string[]).toContain(`endNotice.${r}`);
   });
 });
 

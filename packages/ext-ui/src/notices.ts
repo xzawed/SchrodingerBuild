@@ -8,7 +8,8 @@ export type EndSessionReason =
   | 'container_gone'
   | 'workspace_lost'
   | 'port_exposed'
-  | 'host_forwarding';
+  | 'host_forwarding'
+  | 'editor_forwarding';
 
 export const END_REASONS: readonly EndSessionReason[] = [
   'stopped',
@@ -19,6 +20,7 @@ export const END_REASONS: readonly EndSessionReason[] = [
   'workspace_lost',
   'port_exposed',
   'host_forwarding',
+  'editor_forwarding',
 ];
 
 export function isEndSessionReason(value: unknown): value is EndSessionReason {
@@ -44,6 +46,8 @@ export function endNotice(reason: EndSessionReason): string {
       return '편집기 설정 remote.localPortHost가 localhost가 아니게 바뀌어 편집 세션을 끝냈습니다. 전달한 포트가 LAN에 열리지 않도록 localhost로 되돌린 뒤 다시 시작하세요.';
     case 'host_forwarding':
       return '컨테이너 확장이 이 PC의 에이전트나 자격 증명 통로를 컨테이너에 넘겼는데 지우지 못해 편집을 끝냈습니다. 컨테이너 안 코드가 그것으로 이 PC의 키를 쓸 수 있습니다. 다시 편집을 시작하세요.';
+    case 'editor_forwarding':
+      return '이 VS Code 판(1.149 이상)에서는 편집할 수 없어 세션을 끝냈습니다. 이 버전부터 VS Code가 개발 컨테이너에 이 PC의 git 자격 증명과 SSH 에이전트를 넘기는데, 이 확장이 아직 그것을 막지 못합니다. Cursor나 VS Code 1.148 이하에서 편집하세요.';
   }
 }
 

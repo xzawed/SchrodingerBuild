@@ -30,7 +30,17 @@ test('login error texts carry nothing but the code', () => {
 
 test('every end reason has its own text, following design 3.5', () => {
   expect([...END_REASONS].sort()).toEqual(
-    ['container_gone', 'expired', 'host_forwarding', 'port_exposed', 'revoked', 'stopped', 'unreachable', 'workspace_lost'].sort(),
+    [
+      'container_gone',
+      'editor_forwarding',
+      'expired',
+      'host_forwarding',
+      'port_exposed',
+      'revoked',
+      'stopped',
+      'unreachable',
+      'workspace_lost',
+    ].sort(),
   );
   const texts = END_REASONS.map(endNotice);
   for (const t of texts) expect(t.length).toBeGreaterThan(5);
@@ -70,6 +80,15 @@ test('host_forwarding ends the session with its own notice', () => {
   expect(isEndSessionReason('host_forwarding')).toBe(true);
   expect(endNotice('host_forwarding')).toContain('에이전트');
   expect(endNotice('host_forwarding')).toContain('자격 증명');
+});
+
+// Grok review of PR #147: a reattached window on an editor the local window refuses (VS Code 1.149.0 and later)
+// ends with the refusal's advice. Starting again on the same editor is refused, so "start again" would mislead.
+test('editor_forwarding ends the session and points to an editor that can edit', () => {
+  expect(isEndSessionReason('editor_forwarding')).toBe(true);
+  expect(endNotice('editor_forwarding')).toContain('git 자격 증명과 SSH 에이전트');
+  expect(endNotice('editor_forwarding')).toContain('Cursor나 VS Code 1.148 이하에서 편집하세요.');
+  expect(endNotice('editor_forwarding')).not.toContain('다시 편집을 시작하세요');
 });
 
 test('port_exposed ends the session with its own notice (M3-B design 5.10)', () => {

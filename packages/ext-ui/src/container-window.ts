@@ -17,6 +17,7 @@ import * as vscode from 'vscode';
 import {
   containerCheckVerdict,
   containerNameFromAuthority,
+  editorKind,
   HOST_FORWARD_CLEANUP_SCRIPT,
   SETUP_ALIVE_SCRIPT,
   hostForwardCheck,
@@ -27,6 +28,7 @@ import {
   reloadCanceled,
 } from './container.js';
 import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
+import { forwardsHostCredentials } from './editor-support.js';
 import { bundleNotice, bundleToInstall, installOutcome, languageBundle, type BundleItem } from './extension-bundles.js';
 import { UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
@@ -406,6 +408,12 @@ export class ContainerWindow {
 
     // 1. Start state at the trust boundary
     if ((await containerRunning(name)) !== true) return this.end('container_gone');
+    // M5-A e2e finding 1: from VS Code 1.149.0 the agent host forwards host credentials into the container and the
+    // cleanup below does not cover all of it. The local window refuses such an editor; a reattach skips that check.
+    if (forwardsHostCredentials(editorKind(vscode.env.uriScheme), vscode.version)) {
+      ctx.log(`editor version ${vscode.version} forwards host credentials (agent host); ending the session`);
+      return this.end('editor_forwarding');
+    }
     // M3-B design 5.9: the attach may have copied the host git config (the e-mail address) and forwarded host agents
     // before this window ran. First and awaited, on every attach: the setup below can wait minutes on trust dialogs or
     // reload the window. Again shortly after, since an extension can set its forwarding up late (final review).
