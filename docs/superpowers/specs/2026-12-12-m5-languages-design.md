@@ -162,6 +162,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
 - **[설계자 판단] 기반은 slim이 아닌 bookworm 전체 이미지다.** 네이티브 모듈 빌드(node-gyp)에 필요한 `python3`, `make`, `g++`, git 의존성용 `git`이 들어 있다. 스파이크가 잰 이미지이기도 하다. 캐시가 없어 B4는 돌지 않는다(3.6).
 - **[설계자 판단] 시험 도구는 Vitest 3과 `vitest.explorer`다**(스파이크가 쟀음). `vitest.explorer`는 `vitest.config.*`가 있어야 켜진다([스파이크] 86행). 예제와 실측 예제에 `vitest.config.ts`를 둔다.
+
+  **[M5-B1 실측]** `vitest.config.*`만으로는 두 번째 세션부터 켜지지 않았다. 확장 호스트는 `workspaceContains:`를 시작할 때만 보는데, 그때 `/workspace`는 아직 비어 있다(`WS.start`가 그 뒤에 푼다). 확장 볼륨에 처음 설치하는 세션에서만 설치 순간에 조건을 다시 봐서 켜졌다(VS Code v-node2·v-node3의 `runTests` 0건, v-node4에서 원인 확인). `sbuild-workspace` 0.3.20이 `WS.start`와 가져오기 뒤 이 조건을 다시 보고 켠다(PR #159, `docs/extension.md` "실행·시험·디버그"). 새 세션은 `node_modules`가 비어 있으므로 `npm ci` 뒤 시험 화면을 새로 고쳐야 한다. `vitest.explorer`의 새로 고침이 설정과 Vitest를 다시 찾는다.
 - `.ts`는 Node 26의 타입 제거로 바로 실행하고 중단점도 `.ts`에 건다([스파이크] 87행). 지울 수 있는 구문만 쓴다(`tsconfig.json`의 `erasableSyntaxOnly`, 가져오기에 `.ts` 확장자).
 - `npm install -g`는 읽기 전용 루트라 실패한다. 다른 이미지의 전역 설치와 같은 한계로 문서에 적는다.
 - **예제 `examples/node`:**
