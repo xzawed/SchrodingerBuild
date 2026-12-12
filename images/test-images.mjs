@@ -426,6 +426,16 @@ const FORWARD_CHECK = [
   'echo "$n $k $g"',
 ].join('\n');
 
+// Then GnuPG's folder becomes a link to the workspace (Grok review of PR #151): the socket names are removed through
+// it, but nothing recursively: a folder named S.* in the link's target stays (the editor's cleanup counts it).
+const LINKED_GNUPG_PLANT = [
+  'mkdir -p /workspace/g/S.dir && : > /workspace/g/S.dir/x && : > /workspace/g/S.sock && : > /workspace/g/pubring.kbx',
+  'rm -rf /root/.gnupg && ln -s /workspace/g /root/.gnupg && echo 0',
+].join('\n');
+// Prints: S.dir's file kept (1/0), S.sock removed (1/0), pubring.kbx kept (1/0).
+const LINKED_GNUPG_CHECK =
+  'a=0; b=0; c=0; [ -e /workspace/g/S.dir/x ] && a=1; [ -e /workspace/g/S.sock ] || b=1; [ -e /workspace/g/pubring.kbx ] && c=1; echo "$a$b$c"';
+
 async function checkWatchRemovesForwarding(lang) {
   const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: '120' });
   try {
@@ -439,7 +449,12 @@ async function checkWatchRemovesForwarding(lang) {
     const log = `${logs.out}\n${logs.err}`;
     const logClean = !/vscode-ah|gnupg|S\./.test(log);
     const removedLine = /^sbuild-watch: removed \d+ forwarding path\(s\)$/m.test(log);
+    const linkPlant = docker(['exec', id, 'sh', '-c', LINKED_GNUPG_PLANT]);
+    await sleep(1500);
+    const linked = docker(['exec', id, 'sh', '-c', LINKED_GNUPG_CHECK]);
     const pass =
+      linkPlant.out === '0' &&
+      linked.out === '111' &&
       plant.code === 0 &&
       plant.out === '0' &&
       busy.code === 0 &&
@@ -454,15 +469,28 @@ async function checkWatchRemovesForwarding(lang) {
       lang,
       '9 watch removes forwarding paths',
       pass,
-      `plant failures ${plant.out || plant.code}; after 3s left ${left}, kept ${kept}/5; gpgconf ${gpg === 'none' ? 'no gpgconf' : gpg}; running ${running}; log without paths ${logClean}, removed line ${removedLine}`,
+      `plant failures ${plant.out || plant.code}; after 3s left ${left}, kept ${kept}/5; gpgconf ${gpg === 'none' ? 'no gpgconf' : gpg}; running ${running}; log without paths ${logClean}, removed line ${removedLine}; linked GnuPG folder (folder kept, socket removed, keyring kept) ${linked.out || linked.code}`,
     );
   } finally {
     removeContainer(id);
   }
 }
 
+// Item 10 (Grok review of PR #150): liveness is checked on the watch's first round, as the 5 s loop did before.
+// With a 0 s timeout and no alive file the container ends at once; a first check after 25 rounds takes about 5 s.
+async function checkWatchChecksAtStart(lang) {
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: '0' });
+  const sec = await waitGone(id, performance.now(), 20);
+  record(
+    lang,
+    '10 watch checks liveness at start',
+    sec !== null && sec <= 3,
+    `timeout=0s, no alive file: ${sec === null ? 'still present after 20s' : `gone after ${sec.toFixed(1)}s`} (limit 3s, 1s polling)`,
+  );
+}
+
 async function testImage(lang, built) {
-  const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env', '9 watch removes forwarding paths'];
+  const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env', '9 watch removes forwarding paths', '10 watch checks liveness at start'];
   if (!built.ok) {
     for (const item of items) record(lang, item, false, `image not built: ${built.detail}`);
     return;
@@ -491,6 +519,7 @@ async function testImage(lang, built) {
   await guard(items[5], () => checkWatchKeepsRunning(lang))();
   await guard(items[6], () => checkExecChildren(lang))();
   await guard(items[8], () => checkWatchRemovesForwarding(lang))();
+  await guard(items[9], () => checkWatchChecksAtStart(lang))();
 }
 
 // ---------------------------------------------------------------------------

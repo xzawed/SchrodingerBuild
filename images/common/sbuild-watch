@@ -7,23 +7,28 @@ set -eu
 timeout="${SBUILD_ALIVE_TIMEOUT_SEC:-290}"
 alive=/run/sbuild/alive
 start=$(date +%s)
-round=0
+# 24 so the first round checks liveness, as the 5 s loop did before.
+round=24
 removed=0
 
-# A failed removal (an entry re-created while its folder was removed) is retried next round; what stays is counted by
-# the editor's 10 s cleanup, which ends the session. rm's errors are dropped: they would name the path.
+# drop <rm flags> <path>. A failed removal (an entry re-created while its folder was removed) is retried next round;
+# what stays is counted by the editor's 10 s cleanup, which ends the session. rm's errors are dropped: they would
+# name the path.
 drop() {
-  [ -e "$1" ] || [ -L "$1" ] || return 0
-  if rm -rf -- "$1" 2>/dev/null; then removed=$((removed + 1)); fi
+  [ -e "$2" ] || [ -L "$2" ] || return 0
+  if rm "$1" -- "$2" 2>/dev/null; then removed=$((removed + 1)); fi
 }
 
 while :; do
   removed=0
-  # The credential folders and GnuPG sockets first, so a large folder of another name cannot delay them.
-  for p in /tmp/vscode-ah-fwd-* /root/.gnupg/S.*; do drop "$p"; done
-  for p in /tmp/vscode-ah-*; do drop "$p"; done
+  # GnuPG's sockets first and never recursively: if container code made /root/.gnupg a link, a folder in its target
+  # is not removed (it stays, and the 10 s cleanup counts it).
+  for p in /root/.gnupg/S.*; do drop -f "$p"; done
+  # Then the credential folders, so a large folder of another name cannot delay them.
+  for p in /tmp/vscode-ah-fwd-*; do drop -rf "$p"; done
+  for p in /tmp/vscode-ah-*; do drop -rf "$p"; done
   if [ "$removed" -gt 0 ]; then echo "sbuild-watch: removed $removed forwarding path(s)" >&2; fi
-  # Liveness every 25th round (5 s), as before.
+  # Liveness every 25th round (5 s).
   round=$((round + 1))
   if [ "$round" -ge 25 ]; then
     round=0
