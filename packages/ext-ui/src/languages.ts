@@ -88,6 +88,18 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
     },
     pulledAlong: {},
   },
+  node: {
+    pickerDescription: 'Node.js 26 + npm',
+    // npm's _cacache keeps downloaded and the project's own packages in one content-addressed tree, so no cache
+    // volume (M5 language design 3.6).
+    caches: {},
+    // The editor's built-in TypeScript server and JavaScript debugger serve the language: no settings.
+    settingPrefixes: [],
+    settings: {},
+    // The Testing view only. A marketplace extension, so the same on every architecture.
+    bundle: () => ({ items: [{ id: 'vitest.explorer', from: 'gallery' }], skipped: [] }),
+    pulledAlong: {},
+  },
 };
 
 /** Machine settings that are not a language's: every container gets these and the settings of all languages. */

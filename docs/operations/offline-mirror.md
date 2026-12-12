@@ -1,6 +1,6 @@
 # 오프라인에서 개발 이미지 받기
 
-설계 4.1. 인터넷이 있는 PC에서는 확장이 Dockerfile로 `sbuild-dev-go:<sbuild-ui 버전>`, `sbuild-dev-python:<sbuild-ui 버전>`, `sbuild-dev-rust:<sbuild-ui 버전>`을 만든다. 인터넷이 없는 PC에는 그 빌드가 끝난 이미지를 옮긴다. 태그가 이미 있으면 확장은 다시 빌드하지 않는다.
+설계 4.1. 인터넷이 있는 PC에서는 확장이 Dockerfile로 `sbuild-dev-go:<sbuild-ui 버전>`, `sbuild-dev-python:<sbuild-ui 버전>`, `sbuild-dev-rust:<sbuild-ui 버전>`, `sbuild-dev-node:<sbuild-ui 버전>`을 만든다. 인터넷이 없는 PC에는 그 빌드가 끝난 이미지를 옮긴다. 태그가 이미 있으면 확장은 다시 빌드하지 않는다.
 
 ## 이미지를 만드는 쪽
 
@@ -10,23 +10,25 @@
 node scripts/pack-dev-images.mjs /path/outside/the/repo
 ```
 
-스크립트는 확장이 쓰는 것과 같은 명령으로 세 이미지를 만든다. 빌드할 PC의 컨테이너가 이름을 풀지 못하면(예: Docker Desktop과 VPN DNS) 환경 변수 `SBUILD_BUILD_PROXY`에 프록시 주소를 준다. 스크립트가 그 값을 `HTTP_PROXY` 등 네 `--build-arg`로 넘긴다. Docker는 이 미리 정의된 인자를 이미지에 남기지 않는다.
+스크립트는 확장이 쓰는 것과 같은 명령으로 네 이미지를 만든다. 빌드할 PC의 컨테이너가 이름을 풀지 못하면(예: Docker Desktop과 VPN DNS) 환경 변수 `SBUILD_BUILD_PROXY`에 프록시 주소를 준다. 스크립트가 그 값을 `HTTP_PROXY` 등 네 `--build-arg`로 넘긴다. Docker는 이 미리 정의된 인자를 이미지에 남기지 않는다.
 
 ```text
 docker build -t sbuild-dev-<lang>:<sbuild-ui 버전> -f images/dev-<lang>/Dockerfile images
 ```
 
-`<lang>`은 `go`, `python`, `rust`다. 만든 뒤 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`이 그 언어인지 확인하고, 이미지를 다음 파일로 저장한다.
+`<lang>`은 `go`, `python`, `rust`, `node`다. 만든 뒤 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`이 그 언어인지 확인하고, 이미지를 다음 파일로 저장한다.
 
 - `sbuild-dev-go-<버전>.tar`
 - `sbuild-dev-python-<버전>.tar`
 - `sbuild-dev-rust-<버전>.tar`
+- `sbuild-dev-node-<버전>.tar`
 
 Dockerfile은 `FROM` 다음에도 패키지를 설치한다. 그래서 옮기는 파일은 빌드가 끝난 이미지다.
 
 - Go: `apt-get`으로 `tini`, `procps`. `go install`로 `gopls` v0.18.1과 `dlv` v1.25.2
 - Python: `apt-get`으로 `tini`, `procps`, `git`
 - Rust: `apt-get`으로 `tini`, `procps`. `rustup component add rust-src`
+- Node.js: `apt-get`으로 `tini`, `procps`
 
 기반 이미지는 멀티 아키텍처 인덱스 다이제스트로 고정한다. 오프라인 미러에 옮길 때도 이 다이제스트를 쓴다.
 
@@ -35,6 +37,7 @@ Dockerfile은 `FROM` 다음에도 패키지를 설치한다. 그래서 옮기는
 | `images/dev-go/Dockerfile` | `golang:1.24-bookworm@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac` |
 | `images/dev-python/Dockerfile` | `python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64` |
 | `images/dev-rust/Dockerfile` | `rust:1.88-bookworm@sha256:af306cfa71d987911a781c37b59d7d67d934f49684058f96cf72079c3626bfe0` |
+| `images/dev-node/Dockerfile` | `node:26-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255` |
 
 ## 이미지를 받는 쪽
 
@@ -42,6 +45,7 @@ Dockerfile은 `FROM` 다음에도 패키지를 설치한다. 그래서 옮기는
 docker load -i sbuild-dev-go-<버전>.tar
 docker load -i sbuild-dev-python-<버전>.tar
 docker load -i sbuild-dev-rust-<버전>.tar
+docker load -i sbuild-dev-node-<버전>.tar
 ```
 
 `docker image inspect sbuild-dev-go:<버전>`의 라벨 `io.sbuild.dev-image`가 `1`이면 확장이 그 태그를 쓴다.

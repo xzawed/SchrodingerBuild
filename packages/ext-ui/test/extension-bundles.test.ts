@@ -30,6 +30,18 @@ test("languageBundle lists each editor's extensions", () => {
     ],
     skipped: [],
   });
+  const node = { items: [{ id: 'vitest.explorer', from: 'gallery' }], skipped: [] };
+  expect(languageBundle('node', 'cursor', 'amd64')).toEqual(node);
+  expect(languageBundle('node', 'code', 'amd64')).toEqual(node);
+});
+
+test('Node.js gets the same bundle on any architecture', () => {
+  // vitest.explorer is a marketplace extension, not a pinned VSIX: nothing to skip (M5-B1 plan, Review Focus 5).
+  const node = { items: [{ id: 'vitest.explorer', from: 'gallery' }], skipped: [] };
+  for (const arch of ['arm64', undefined]) {
+    expect(languageBundle('node', 'cursor', arch)).toEqual(node);
+    expect(languageBundle('node', 'code', arch)).toEqual(node);
+  }
 });
 
 test('Cursor skips the rust-analyzer VSIX on other architectures', () => {
@@ -60,6 +72,8 @@ test('bundleNotice names pulled-along extensions', () => {
   const code = bundleNotice(languageBundle('python', 'code', 'amd64').items, 'code');
   for (const id of ['ms-python.vscode-pylance', 'ms-python.vscode-python-envs']) expect(code).toContain(id);
   expect(pulledAlong('golang.go', 'cursor')).toEqual([]);
+  expect(pulledAlong('vitest.explorer', 'cursor')).toEqual([]);
+  expect(pulledAlong('vitest.explorer', 'code')).toEqual([]);
 });
 
 test('installDeclined is the cancellation the trust dialog causes, nothing else', () => {

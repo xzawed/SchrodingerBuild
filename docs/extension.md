@@ -48,7 +48,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 1. 보호된 저장소인지 확인한다(`.git/config`의 프로젝트 ID 또는 저장소의 암호문).
 2. 서버 주소가 없으면 묻는다. 클론 ID를 만들어 `.git/config`에 적는다. 클론 경로와 임시본·보관소 폴더 경로를 로그인 전에 검사한다(아래 "Docker Desktop 요구 사항").
 3. 이 클론의 편집 세션 토큰이 서버에서 아직 유효하면 그대로 쓴다. 아니면 이메일, 비밀번호, OTP를 받아 로그인하고 편집 세션을 발급받는다. 로그인 토큰은 발급에만 쓰고 바로 폐기한다.
-4. 저장소 루트의 `schrodinger.yml`(암호문)이 있으면 메모리에서 복호화해 개발 이미지를 정한다. 순서는 `schrodinger.yml` → `.git/config`의 개발 이미지 → 고르게 하기(`go`, `python`, `rust`)다. 아래 "`schrodinger.yml`".
+4. 저장소 루트의 `schrodinger.yml`(암호문)이 있으면 메모리에서 복호화해 개발 이미지를 정한다. 순서는 `schrodinger.yml` → `.git/config`의 개발 이미지 → 고르게 하기(`go`, `python`, `rust`, `node`)다. 아래 "`schrodinger.yml`".
 5. 개발 이미지가 없으면 확장에 든 Dockerfile로 만든다(출력 창에 진행이 나온다, 아래 "기본 개발 이미지"). 바꾼 이미지는 받아서 검사한다. 임시본·보관소 폴더를 만들고 컨테이너를 띄운 뒤 편집기 설정(아래 "컨테이너 안 편집기 설정")을 쓴다.
 6. 창을 컨테이너 연결 창으로 바꾼다. 컨테이너 창이 키를 다시 받아 작업 공간 확장에 넘기고, 작업 공간 확장이 `/repo`의 암호문을 `/workspace`에 복호화한다. 그다음 보관한 무시 파일과 임시본을 되살린다.
 
@@ -80,7 +80,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 
 - **구성은 사용자가 저장소에 둔다.** 디버그 구성(`.vscode/launch.json`)과 작업(`.vscode/tasks.json`)을 `sbuild`가 만들거나 고치지 않는다. 다른 파일처럼 암호문으로 저장소에 들어간다. 예: Rust는 CodeLLDB(`"type": "lldb"`, `cargo` 빌드), Go는 `"type": "go"`(이미지의 `dlv`), Python은 `"type": "debugpy"`. 실측에 쓴 예제는 `scripts/e2e/fixtures/m3b/`에 있다.
 - **빌드 산출물은 `.gitignore`에 둔다.** 동기화는 파일 모드(실행 비트)를 옮기지 않는다. 무시하지 않은 산출물(Rust의 `target/` 등)은 저장소로 동기화됐다가 다음 세션에 실행 비트 없이 되살아난다. 그러면 빌드 도구가 그 파일을 실행하지 못한다(실측: `cargo`가 Permission denied로 101). 산출물이 저장소를 키우는 것도 막는다.
-- **시험 화면:** "모두 실행"(`testing.runAll`)은 편집기가 이미 찾은 시험만 돌린다. Go(`golang.go`)와 rust-analyzer는 연 파일의 시험을 찾는다. 시험이 보이지 않으면 시험 파일을 연다.
+- **시험 화면:** "모두 실행"(`testing.runAll`)은 편집기가 이미 찾은 시험만 돌린다. Go(`golang.go`)와 rust-analyzer는 연 파일의 시험을 찾는다. 시험이 보이지 않으면 시험 파일을 연다. Node.js의 `vitest.explorer`는 작업 공간에 `vitest.config.*`가 있어야 켜지고, 프로젝트의 `node_modules`에 있는 Vitest로 시험을 돌린다. 새 세션의 `node_modules`는 비어 있으므로(tmpfs) 터미널에서 `npm ci`를 먼저 돌린다.
 - **이 PC에 남는 것(설계 D5):** 편집기는 시험 실행 기록(시험 이름, 실패 문구)을 작업 공간 저장소의 `testResults/`에, 중단점의 조건식·로그포인트, 함수 중단점, 조사식을 작업 공간 상태 DB에 남긴다. 편집기 자체 기록이라 수용된 위치다(`docs/operations/plaintext-locations.md`). 터미널의 스크롤백과 명령 기록은 남기지 않게 끈다(아래 "컨테이너 안 편집기 설정"). 디버그 콘솔에 친 입력의 기록은 재지 않았다(하네스는 디버그 어댑터로 넣는다).
 
 ## 포트
@@ -235,13 +235,14 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 - 규칙을 다시 읽고 작업 공간 전체를 반영하는 일은 마지막 `.gitignore` 변경으로부터 2초 뒤에 한 번 한다. 2초 안에 여러 번 고쳐도 그 전체 반영은 한 번이다.
 - 다시 읽기가 실패하면 낡은 표시를 지우지 않는다. 재시도할 오류 코드와 간격은 `packages/sync/src/fs-util.ts`(`isRetryable`)와 `packages/sync/src/engine.ts`(`DEFAULT_RETRY_DELAYS_MS`)에 있다. 그 밖은 바로 실패다. 실패하면 컨테이너 창에 그 세션에서 한 번 `SchrodingerBuild: .gitignore: 읽거나 쓰지 못했습니다. 다시 시도해도 실패했습니다.`가 뜬다. 다음 다른 경로의 반영과 예약된 2초 뒤 전체 반영이 다시 읽는다. 성공하기 전에는 마지막으로 성공한 규칙을 쓴다.
 - 이미 저장소에 있는 파일은 나중에 규칙을 더해도 지워지지 않고, 이후 저장도 저장소에 반영된다. 같은 규칙에 맞는 새 파일은 저장소로 가지 않는다(작은 파일은 위 "무시 파일 보관소"). 호스트 git은 암호화된 `.gitignore`를 읽지 못하므로, 이미 쓰인 파일은 추적되지 않은 파일로 보이고 `git add -A`로 커밋될 수 있다. 저장소에 두지 않을 파일은 처음 반영되기 전에 규칙을 둔다(M2-B4 실측 F4).
+- Node.js 프로젝트는 `.gitignore`에 `node_modules/`를 둔다. 무시하지 않은 `node_modules`는 수천 개 파일이 저장소로 동기화된다(암호문). 무시하면 보관소의 기본 제외 목록(`node_modules`)에도 걸려 보관되지 않고, 세션마다 `npm ci`로 다시 받는다.
 
 ## `schrodinger.yml`
 
 저장소 루트의 `schrodinger.yml`(저장소에는 다른 파일처럼 암호문으로 있다)로 개발 이미지, 개발 컨테이너 설정, 보관 제외 목록을 바꾼다. 편집 시작 때 읽으므로 바꾼 값은 다음 편집 시작부터 적용된다.
 
 ```yaml
-# 개발 이미지: go, python, rust, 또는 바꾼 이미지(아래 "바꾼 개발 이미지")
+# 개발 이미지: go, python, rust, node, 또는 바꾼 이미지(아래 "바꾼 개발 이미지")
 devImage: rust
 
 dev:
@@ -258,7 +259,7 @@ ignoredVault:
 
 | 키 | 값 |
 |---|---|
-| `devImage` | 문자열. `go`, `python`, `rust`는 기본 이미지. 그 밖에는 Docker 이미지 참조(255자 이하, `-`로 시작할 수 없음, 소문자 저장소 이름, 태그나 `@sha256:` 다이제스트 가능). `rust`는 M3-B부터 기본 이미지다. 전에는 이미지 참조로 읽혔지만, 그 이미지에는 개발 이미지 라벨이 없어 시작하지 못했다 |
+| `devImage` | 문자열. `go`, `python`, `rust`, `node`는 기본 이미지. 그 밖에는 Docker 이미지 참조(255자 이하, `-`로 시작할 수 없음, 소문자 저장소 이름, 태그나 `@sha256:` 다이제스트 가능). `rust`는 M3-B부터 기본 이미지다. 전에는 이미지 참조로 읽혔지만, 그 이미지에는 개발 이미지 라벨이 없어 시작하지 못했다. `node`도 M5-B1부터 기본 이미지다(전에는 Docker Hub의 `node` 이미지 참조로 읽혀 같은 이유로 시작하지 못했다) |
 | `dev.memory` | `/workspace` tmpfs 크기. `<수><k\|m\|g>`(대소문자 무관, 1024배), 64 MiB 이상 64 GiB 이하. 없으면 2 GiB다. `/root`(2 GiB)와 `/tmp`(1 GiB)는 바꾸지 않는다 |
 | `dev.caches` | 받은 의존성 캐시의 이름 목록. `go-modules`(`/root/go/pkg/mod`), `pip`(`/root/.cache/pip`), `cargo-registry`(`/root/.cargo/registry`), `cargo-git`(`/root/.cargo/git`)만 쓴다. 경로는 받지 않는다. 중복은 오류다 |
 | `ignoredVault.exclude` | 문자열 목록, 최대 100개. 앞뒤 공백과 끝의 `/`는 뗀다. `/`로 시작, 역슬래시, `..`·빈 조각, 255자 초과는 오류 |
@@ -280,8 +281,9 @@ ignoredVault:
 | `go` | `golang:1.24-bookworm` | `gopls` 0.18.1, 디버거 `dlv` 1.25.2(Go 1.24에서 빌드되는 마지막 줄) |
 | `python` | `python:3.12-slim-bookworm` | `git` |
 | `rust` | `rust:1.88-bookworm` | `rust-src`(rust-analyzer가 쓴다). `cargo`는 로그인 셸에서도 찾도록 `/etc/profile.d`에 경로를 둔다 |
+| `node` | `node:26-bookworm` | Node 26, npm 11. TypeScript 언어 서버와 디버거는 편집기 내장이다. 네이티브 모듈 빌드(node-gyp)용 `python3`·`make`·`g++`와 `git`이 있는 전체 이미지다. npm 판 확인은 끈다(`NPM_CONFIG_UPDATE_NOTIFIER=false`) |
 
-셋 모두 `tini`, `procps`, 감시 프로세스 `sbuild-watch`가 있다. 실행 중에 쓰는 곳은 모두 tmpfs다. Rust의 툴체인(`RUSTUP_HOME=/usr/local/rustup`)은 읽기 전용 이미지에 있고, `CARGO_HOME=/root/.cargo`와 `target/`은 tmpfs에 생긴다.
+넷 모두 `tini`, `procps`, 감시 프로세스 `sbuild-watch`가 있다. 실행 중에 쓰는 곳은 모두 tmpfs다. Rust의 툴체인(`RUSTUP_HOME=/usr/local/rustup`)은 읽기 전용 이미지에 있고, `CARGO_HOME=/root/.cargo`와 `target/`은 tmpfs에 생긴다. Node.js의 npm 캐시(`/root/.npm`)와 `node_modules`도 tmpfs에 생긴다.
 
 ## 바꾼 개발 이미지
 
@@ -295,9 +297,9 @@ FROM sbuild-dev-go:0.2.1
 
 - 감시 프로세스는 바탕 이미지의 것이다. `sbuild-ui` 0.2.1부터 감시 프로세스가 VS Code 에이전트 호스트의 전달 경로를 지운다(아래 "컨테이너 안 편집기 설정"). 0.2.0 이하를 바탕으로 만든 이미지는 다시 만들어야 그 감시가 들어간다. 다시 만들지 않으면 그 경로가 생긴 뒤 바로 지워지지 않는다.
 
-- 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`(`go`, `python`, `rust`)이 있어야 한다. 기본 이미지를 `FROM`으로 쓰면 상속된다. 언어 확장은 이 라벨로 고른다.
+- 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`(`go`, `python`, `rust`, `node`)이 있어야 한다. 기본 이미지를 `FROM`으로 쓰면 상속된다. 언어 확장은 이 라벨로 고른다.
 - 거부하는 경우(`customImageRejected`, 컨테이너를 띄우지 않는다):
-  - 라벨이 없거나 언어가 `go`·`python`·`rust`가 아님
+  - 라벨이 없거나 언어가 `go`·`python`·`rust`·`node`가 아님
   - `VOLUME`을 선언함(익명 볼륨에 평문이 쓰일 수 있다)
   - `SBUILD_`로 시작하는 환경변수를 선언함(감시 시한을 바꾸지 못하게)
   - 이미지 정보를 읽지 못함
@@ -329,6 +331,7 @@ FROM sbuild-dev-go:0.2.1
 - 서버가 파기했다고 답한 키 버전(`410`과 `KEY_DESTROYED`)의 임시본·보관소 레코드는 다음 편집 시작 때 지운다. 그 외의 실패(없는 버전, 다른 오류)와, 크기 상한을 넘는 레코드, 보관소를 끈 경우는 남긴다.
 - 같은 에디터에서 한 컨테이너에 창 둘을 붙였다가 하나를 닫으면, 남은 창의 다음 핑(최대 30초)까지 그 컨테이너에 붙은 창이 없다고 본다. 그 사이 로컬 창에서 정리, 편집 시작, 편집 종료를 하면 남은 창의 컨테이너가 지워질 수 있다. 한 컨테이너에는 창 하나만 연다.
 - 동기화는 파일 모드를 옮기지 않는다. 실행 비트는 저장소에 남지 않아, 되살아난 파일에는 실행 비트가 없다. 빌드 산출물은 `.gitignore`에 두고, 실행할 스크립트는 `sh script.sh`처럼 부른다(위 "실행·시험·디버그", M3-B 실측).
+- 개발 컨테이너의 루트는 읽기 전용이라 `npm install -g`는 실패한다(다른 언어 이미지의 전역 설치와 같다). 도구는 프로젝트의 개발 의존성으로 넣고 `npx`나 `npm run`으로 부른다.
 - 호스트에서 `schrodinger.yml`을 읽을 때 `lstat`으로 일반 파일인지 본 뒤 연다. Windows에는 `O_NOFOLLOW`가 없어, 그 사이에 심볼릭 링크로 바뀌는 경우는 막지 못한다.
 
 ## 충돌 사본 (`.sbuild-conflict-`)
@@ -506,6 +509,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | Go | `golang.go`(디버거는 이미지의 `dlv`) | 같음 |
 | Python | `detachhead.basedpyright`, `ms-python.debugpy` | 같음 |
 | Rust | rust-analyzer 고정 VSIX(linux-x64), `vadimcn.vscode-lldb`(CodeLLDB) | `rust-lang.rust-analyzer`, `vadimcn.vscode-lldb` |
+| Node.js | `vitest.explorer`(시험 화면. TypeScript 언어 서버와 디버거는 편집기 내장) | 같음 |
 
 - **설치 전 안내:** 설치할 확장과 함께 설치되는 확장의 이름, 이 확장들이 평문 코드를 읽는다는 것을 한 번 알린다(`languageBundleNotice`). Cursor에서 `ms-python.debugpy`는 `ms-python.python`과 `anysphere.cursorpyright`를 함께 설치한다. VS Code에서는 `ms-python.python`과 그 확장 묶음의 `ms-python.vscode-pylance`, `ms-python.vscode-python-envs`가 함께 설치된다(M3-B 실측 B10). 이 언어 서버들은 컨테이너 편집기 설정으로 끈다(위 "컨테이너 안 편집기 설정"). Pylance는 이것으로 돌지 않았고, Cursor의 cursorpyright는 돈다.
 - **Cursor의 게시자 신뢰:** Cursor는 아직 신뢰하지 않은 게시자의 확장을 설치할 때 "Do you trust the publisher?"를 묻고, 설치 명령은 그 답을 기다린다. 묻는지는 게시자와 프로필에 따라 다르다(Task 5 확인: `detachhead`, `golang`은 물었고 `ms-python`, `vadimcn`은 묻지 않았다. M3-B 실측에서는 새 프로필에서 `vadimcn`도 물었다). 설치는 배경에서 항목마다 하나씩 하고, 항목마다 최대 10분 기다린다. 편집은 막지 않는다.
@@ -518,7 +522,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 
 ## 개발 이미지
 
-- `sbuild-dev-go:<sbuild-ui 버전>`(Go 1.24 + gopls + dlv 1.25.2), `sbuild-dev-python:<sbuild-ui 버전>`(Python 3.12), `sbuild-dev-rust:<sbuild-ui 버전>`(Rust 1.88 + rust-src). 확장에 든 Dockerfile로 처음 쓸 때 PC에서 만든다. 라벨 `io.sbuild.dev-image`가 없으면 쓰지 않는다. 베이스와 도구는 위 "기본 개발 이미지".
+- `sbuild-dev-go:<sbuild-ui 버전>`(Go 1.24 + gopls + dlv 1.25.2), `sbuild-dev-python:<sbuild-ui 버전>`(Python 3.12), `sbuild-dev-rust:<sbuild-ui 버전>`(Rust 1.88 + rust-src), `sbuild-dev-node:<sbuild-ui 버전>`(Node.js 26 + npm 11). 확장에 든 Dockerfile로 처음 쓸 때 PC에서 만든다. 라벨 `io.sbuild.dev-image`가 없으면 쓰지 않는다. 베이스와 도구는 위 "기본 개발 이미지".
 - 언어 확장은 컨테이너에 처음 연결할 때 설치한다(아래 "언어 확장과 게시자 신뢰"). 컨테이너가 확장 마켓에 닿지 못하면 "언어 확장을 설치하지 못했습니다" 경고가 뜨고, 편집과 동기화는 계속된다.
 - `sbuild-workspace`는 마켓플레이스 확장이 아니다. UI 확장이 들어 있는 VSIX를 컨테이너에 설치한다. Dev Containers의 `imageConfigs/<이미지>.json`은 마켓플레이스 ID를 설치하므로 이 경로를 쓰지 않는다. 그 자동 설치가 되는지는 실측하지 않았다.
 - 오프라인 PC는 연결된 PC에서 `node scripts/pack-dev-images.mjs`로 저장한 이미지를 `docker load`한다. 태그가 있으면 확장은 다시 빌드하지 않는다. 절차는 `docs/operations/offline-mirror.md`.

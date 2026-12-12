@@ -1,5 +1,6 @@
 [
   { "id": "go", "caches": ["go-modules"] },
   { "id": "python", "caches": ["pip"] },
-  { "id": "rust", "caches": ["cargo-registry", "cargo-git"] }
+  { "id": "rust", "caches": ["cargo-registry", "cargo-git"] },
+  { "id": "node", "caches": [] }
 ]

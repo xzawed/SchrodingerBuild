@@ -754,8 +754,8 @@ describe('M3-B harness steps (Task 9)', () => {
     expect(t).not.toContain(c);
   });
 
-  it('canaryFixture accepts go, python and rust only', () => {
-    for (const lang of ['go', 'python', 'rust']) expect(one({ step: 'canaryFixture', lang, dir: 'proj' })).toEqual({ step: 'canaryFixture', lang, dir: 'proj' });
+  it('canaryFixture accepts the built-in languages only', () => {
+    for (const lang of ['go', 'python', 'rust', 'node']) expect(one({ step: 'canaryFixture', lang, dir: 'proj' })).toEqual({ step: 'canaryFixture', lang, dir: 'proj' });
     expect(bad({ step: 'canaryFixture', lang: 'cobol', dir: 'proj' })).toBe('steps.0.lang');
     expect(bad({ step: 'canaryFixture', lang: 'go', dir: '../x' })).toBe('steps.0.dir');
   });
@@ -852,8 +852,15 @@ describe('M3-B harness helpers (Task 9)', () => {
     ]);
   });
 
+  it('the node canary is a failing Vitest test', () => {
+    expect(fixtureFiles('node', 'tests', 'cX', 't')[1]).toEqual({
+      path: 'tests/canary.test.ts',
+      content: "import { test } from 'vitest';\n\ntest('cX', () => {\n  throw new Error('cX');\n});\n",
+    });
+  });
+
   it('CANARY_SUFFIXES are the fixture languages in source order, then .txt', () => {
-    expect(CANARY_SUFFIXES).toEqual(['.go', '.py', '.rs', '.txt']);
+    expect(CANARY_SUFFIXES).toEqual(['.go', '.py', '.rs', '.ts', '.txt']);
     expect(CANARY_SUFFIXES).toEqual([...BUILTIN_DEV_IMAGES.map((id) => CANARY_FIXTURES[id].suffix), '.txt']);
     expect(FIXTURE_LANGS).toEqual(BUILTIN_DEV_IMAGES);
   });
