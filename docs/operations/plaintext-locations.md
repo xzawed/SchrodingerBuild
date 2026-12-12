@@ -40,10 +40,10 @@ Cursor의 컨테이너 확장은 연결할 때마다 호스트의 git 설정(이
 
 WSL은 VM의 `kernel.core_pattern`을 `|/wsl-capture-crash %t %E %p %s`로 둔다. 이 VM은 Docker Desktop의 컨테이너도 돌린다. 그래서 컨테이너 안 프로세스(언어 서버, 디버거, 사용자의 앱, 편집기 서버, 봉인 빌드의 컴파일러, CLI 도우미)가 비정상 종료하면 그 메모리 전체가 `%TEMP%\wsl-crashes\wsl-crash-<시각>-<PID>-<실행 파일 경로>-<신호>.dmp`로 남는다. 메모리에는 평문 소스, 디버그 값, 도우미의 키가 있을 수 있다. 파일 이름에도 실행 파일의 컨테이너 안 경로가 든다. 수용된 위치가 아니라 막아야 하는 결함이다.
 
-- M5-B2 실측에서 `lldb-dap` 19가 디버그가 끝날 때 자주 비정상 종료해 덤프 9개(각 약 113 MB)가 생겼다. 그 가운데 하나에서 디버그 canary가 42건 나왔다([M5-B2 보고서](../superpowers/reports/2026-12-13-m5b2-e2e.md) 발견 7).
+- M5-B2 실측에서 `lldb-dap` 19가 디버그가 끝날 때 자주 비정상 종료해 덤프 9개(M5-A 스파이크 포함, 각 112–116 MB)가 생겼다. 그 가운데 하나에서 디버그 canary가 42건 나왔다([M5-B2 보고서](../superpowers/reports/2026-12-13-m5b2-e2e.md) 발견 7).
 - 컨테이너의 기본 한도(`ulimit -c` 0)로는 막지 못한다. 커널은 파이프로 보내는 덤프에 한도 0을 쓰지 않는다. 한도가 정확히 1이면 덤프를 버린다(재귀 충돌을 막는 장치). 파일로 쓰는 `core_pattern`(일반 Linux)에서도 1은 최소 크기보다 작아 덤프가 생기지 않는다.
 - 그래서 모든 컨테이너를 `--ulimit core=1`(soft와 hard 모두 1)로 띄운다. 개발 컨테이너는 `run-flags.json`, 봉인 빌드·실행의 도우미·빌드·앱 컨테이너는 `packages/cli/src/docker-args.ts`의 `COMMON`이다. `docker exec`로 뜬 편집기 서버와 언어 서버도 이 한도를 받는다. 컨테이너에 `CAP_SYS_RESOURCE`가 없어 안의 프로세스가 한도를 1보다 올릴 수 없다.
-- 검사: `images/test-images.mjs` 11번(PID 1과 `docker exec` 셸의 한도, SIGABRT 뒤 덤프 없음, WSL이면 `%TEMP%\wsl-crashes`에 새 파일 없음), CLI의 실제 Docker 시험(빌드·앱 컨테이너의 한도), 실측 B3의 `wsl-crashes` 대상(측정 시작 뒤 새 파일이 하나라도 있으면 실패).
+- 검사: `images/test-images.mjs` 11번(PID 1과 `docker exec` 셸의 한도, SIGABRT 뒤 덤프 없음, WSL이면 `%TEMP%\wsl-crashes`에 새 파일 없음), CLI의 실제 Docker 시험(빌드·앱 컨테이너의 한도), 실측 B3의 `wsl-crashes` 대상(측정 시작 뒤 새 파일이 하나라도 있으면 실패. 읽지 못한 파일도 센다).
 - **열린 한계:** 안의 프로세스는 권한 없이 자기 soft 한도를 0으로 내릴 수 있다. 그러면 그 프로세스와 자식의 덤프는 다시 호스트로 간다. `setrlimit(RLIMIT_CORE, 0)`은 흔히 "덤프를 끄는" 호출이라 일부러가 아니어도 생길 수 있다. 막으려면 `RLIMIT_CORE`를 바꾸는 `setrlimit`·`prlimit64`를 거부하는 seccomp 프로필이 있어야 한다. 후속 작업이다.
 - **사용자가 고를 수 있는 것:** `%USERPROFILE%\.wslconfig`의 `[wsl2]`에 `maxCrashDumpCount=-1`을 두고 `wsl --shutdown`하면 WSL이 덤프를 모으지 않는다(WSL 이슈 #12147. 0은 끄지 않는다). WSL VM 전체(Docker Desktop과 다른 배포판)에 걸리는 사용자 설정이라 제품이 바꾸지 않는다.
 - 이 고침 전의 판으로 컨테이너를 쓴 PC에는 덤프가 남아 있을 수 있다. 소스와 키가 들었을 수 있으므로, 업그레이드한 뒤 `%TEMP%\wsl-crashes`에서 그 전에 생긴 `wsl-crash-*.dmp`를 지운다.

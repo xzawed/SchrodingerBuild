@@ -92,6 +92,11 @@ test('scanVerdict fails on hits, on target errors and on more new files than max
   expect(scanVerdict([{ hits: zero, files: 0, maxFiles: 0 }, { hits: zero, files: 2, maxFiles: 2 }]).ok).toBe(true);
   expect(scanVerdict([{ hits: zero, files: 0, error: 'NotFound', maxFiles: 0 }])).toEqual({ ok: true, totalHits: 0, failedTargets: 0, overFileTargets: 0 });
   expect(scanVerdict([{ hits: zero, files: 0, error: 'Timeout', maxFiles: 0 }])).toMatchObject({ ok: false, failedTargets: 1 });
+  // A dump another process holds open is unreadable, not read: under a cap it still counts as a new file.
+  expect(scanVerdict([{ hits: zero, files: 0, unreadable: 1, maxFiles: 0 }])).toEqual({ ok: false, totalHits: 0, failedTargets: 0, overFileTargets: 1 });
+  expect(scanVerdict([{ hits: zero, files: 1, unreadable: 1, maxFiles: 1 }])).toMatchObject({ ok: false, overFileTargets: 1 });
+  // Without a cap, an unreadable file stays what it was before caps: counted, not a failure.
+  expect(scanVerdict([{ hits: zero, files: 0, unreadable: 1 }]).ok).toBe(true);
 
   // With modifiedSinceMs, files counts only what changed since; an old dump is skipped, a new one counts.
   const dir = await tempDir();

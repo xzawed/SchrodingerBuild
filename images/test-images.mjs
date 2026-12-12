@@ -346,8 +346,10 @@ async function checkNoCoreDumps(lang, id) {
   const pattern = docker(['exec', id, 'cat', '/proc/sys/kernel/core_pattern']).out.trim();
   const wsl = process.platform === 'win32' && pattern.startsWith('|/wsl-capture-crash');
   const dumpDir = path.join(os.tmpdir(), 'wsl-crashes');
-  const count = () => (fs.existsSync(dumpDir) ? fs.readdirSync(dumpDir).length : 0);
-  const before = wsl ? count() : 0;
+  // Names, not a count: WSL keeps a fixed number of dumps (maxCrashDumpCount), so in a full folder a new dump
+  // replaces the oldest and the count stays the same.
+  const names = () => (fs.existsSync(dumpDir) ? fs.readdirSync(dumpDir) : []);
+  const before = new Set(wsl ? names() : []);
   const script = [
     'for p in 1 self; do echo "limit $p $(grep "^Max core file size" /proc/$p/limits | tr -s " " | cut -d" " -f5,6)"; done',
     'bash -c "kill -ABRT \\$\\$"; echo "abort exit=$?"',
@@ -359,11 +361,11 @@ async function checkNoCoreDumps(lang, id) {
   const dumped = /core dumped/.test(text);
   // WSL writes the dump a moment after the process dies (measured: under 3 s).
   if (wsl) await sleep(3_000);
-  const added = wsl ? count() - before : 0;
+  const added = wsl ? names().filter((n) => !before.has(n)).length : 0;
   record(
     lang,
     '11 no core dumps',
-    limits === 2 && aborted && !dumped && added <= 0,
+    limits === 2 && aborted && !dumped && added === 0,
     `core limit 1/1 on ${limits}/2 (PID 1, exec), abort ${aborted ? 'exit 134' : 'NOT seen'}, core dumped ${dumped}, ${wsl ? `new files in %TEMP%\\wsl-crashes ${added}` : 'core_pattern not WSL, host folder not checked'}`,
   );
 }

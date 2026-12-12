@@ -177,11 +177,15 @@ export function hitTotal(hits: Hits): number {
   return Object.values(hits).reduce((n, v) => n + v, 0);
 }
 
-/** What a `secretScan` verdict reads from one target. `maxFiles` caps the files read there (after mtime skipping). */
+/**
+ * What a `secretScan` verdict reads from one target. `maxFiles` caps the entries found there after mtime skipping:
+ * the files read plus those that could not be read (a dump another process holds open is still a new file).
+ */
 export interface ScanOutcome {
   hits: Hits;
   error?: string;
   files?: number;
+  unreadable?: number;
   maxFiles?: number;
 }
 
@@ -193,7 +197,7 @@ export interface ScanOutcome {
 export function scanVerdict(targets: readonly ScanOutcome[]): { ok: boolean; totalHits: number; failedTargets: number; overFileTargets: number } {
   const totalHits = targets.reduce((n, t) => n + hitTotal(t.hits), 0);
   const failedTargets = targets.filter((t) => t.error !== undefined && !(t.maxFiles !== undefined && t.error === 'NotFound')).length;
-  const overFileTargets = targets.filter((t) => t.maxFiles !== undefined && (t.files ?? 0) > t.maxFiles).length;
+  const overFileTargets = targets.filter((t) => t.maxFiles !== undefined && (t.files ?? 0) + (t.unreadable ?? 0) > t.maxFiles).length;
   return { ok: totalHits === 0 && failedTargets === 0 && overFileTargets === 0, totalHits, failedTargets, overFileTargets };
 }
 
