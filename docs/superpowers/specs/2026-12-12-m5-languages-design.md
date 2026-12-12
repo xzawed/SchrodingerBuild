@@ -146,6 +146,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - **[설계자 판단] `dev.memory`는 네 언어 모두 기본 2g다.** `dev.memory`는 `/workspace` tmpfs 크기라 위의 최대 메모리와 다른 양이다. 스파이크 샘플은 2g 안에 들었고, 작업 공간 크기는 재지 않았다([스파이크] 175행). 크기를 가르는 것(`node_modules`, `target/`, `bin/obj`, `build/`)은 프로젝트에 달렸다. n.5에서 `/workspace`와 `/root` 사용량을 적고, 실측 예제가 넘으면 그 예제의 `schrodinger.yml`에만 적는다(Go 실측 예제의 `memory: 3g`와 같음).
 - Docker 권장은 스파이크 제안(Java·C# 2.5 GiB 이상, [스파이크] 175행)을 따른다. Rust는 스파이크 1.94 GiB([M3-B] 6장 S4)에 비해 실측이 3.01 GiB(M3-B 실측 B7)였다. 스파이크 값은 실측보다 낮을 수 있으므로 문서의 숫자는 n.5의 측정으로 정한다.
 
+  **[M5-B1 실측]** Node.js의 컨테이너 최대 메모리는 Cursor 1.50–1.53 GiB, VS Code 1.29–1.44 GiB였다. 스파이크 값보다 높지 않다. `npm ci` 뒤 `/workspace`는 28.1 MiB(그 가운데 `node_modules` 25.7 MiB), `/root`는 14.2 MiB였다. 그래서 `dev.memory` 기본 2g와 Docker 권장 2 GiB 이상을 그대로 두고, 실측 예제의 `schrodinger.yml`에도 `memory`를 두지 않는다(`docs/superpowers/reports/2026-12-12-m5b1-e2e.md`, `docs/extension.md` "Docker Desktop 요구 사항").
+
 ## 4. Node.js (`node`, M5-B1)
 
 | 항목 | 정한 값 | 근거 |

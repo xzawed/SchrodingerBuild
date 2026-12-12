@@ -237,7 +237,7 @@ flowchart LR
 | Sealed builds and protected runs (`sbuild build`, `sbuild run`) | M3-A | ✅ Done |
 | Run, test and debug inside the editor's container: Go, Python and Rust; forwarded ports on localhost only | M3-B | ✅ Done |
 | Readable Git diff and merge for encrypted files, shown only in the container window | M4 | ✅ Done |
-| More languages: Node.js (TypeScript), C/C++, Java, C# | M5 | 🗓️ Not started |
+| More languages: Node.js (TypeScript), C/C++, Java, C# | M5 | 🚧 In progress: Node.js (TypeScript) done |
 | The same server image on Railway + Supabase, checked end to end | M6 | 🗓️ Not started |
 | Deploy credentials for unattended runs that can open build output but not source | — | 🗓️ Not started |
 
