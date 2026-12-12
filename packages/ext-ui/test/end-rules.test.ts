@@ -39,7 +39,7 @@ describe('cleanup time limits', () => {
 describe('writesDrafts', () => {
   it('writes drafts unless the workspace extension is gone or untrusted', () => {
     const writes = END_REASONS.filter(writesDrafts);
-    expect(writes).toEqual(['stopped', 'expired', 'revoked', 'unreachable', 'port_exposed', 'host_forwarding', 'editor_forwarding']);
+    expect(writes).toEqual(['stopped', 'expired', 'revoked', 'unreachable', 'port_exposed', 'host_forwarding']);
     expect(writesDrafts('port_exposed')).toBe(true);
     expect(writesDrafts('container_gone')).toBe(false);
     expect(writesDrafts('workspace_lost')).toBe(false);
@@ -49,6 +49,11 @@ describe('writesDrafts', () => {
 describe('end notices', () => {
   it('every end reason has a message id the e2e harness knows', () => {
     for (const r of END_REASONS) expect(MESSAGE_IDS as readonly string[]).toContain(`endNotice.${r}`);
+  });
+
+  it('the refusal of VS Code 1.149.0 and later is gone (agent host forwarding plan, Task 3)', () => {
+    expect(MESSAGE_IDS as readonly string[]).not.toContain('editorHostForwarding');
+    expect(MESSAGE_IDS as readonly string[]).not.toContain('endNotice.editor_forwarding');
   });
 });
 

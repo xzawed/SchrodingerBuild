@@ -32,7 +32,7 @@ Cursor의 컨테이너 확장은 연결할 때마다 호스트의 git 설정(이
 - 이 설정만으로는 막지 못한다(M3-B 최종 검토에서 실측). Cursor는 프로필의 첫 세션에서 설정을 늦게 읽어 git 설정을 복사하고 Windows OpenSSH 에이전트를 넘겼다. VS Code의 Dev Containers는 GPG 에이전트를 넘기고 git 자격 증명 도우미와 호스트 통로(`REMOTE_CONTAINERS_IPC`)를 남겼다.
 - 그래서 컨테이너 창이 연결 직후, 다른 준비보다 먼저, 그리고 세션 내내 10초마다 지운다(`packages/ext-ui/src/container.ts`의 `HOST_FORWARD_CLEANUP_SCRIPT`). 복사된 설정, 넘겨진 에이전트 소켓, 도우미, Docker 자격 증명 설정이 대상이다. 연결 직후에는 정리가 돌지 못하거나 남은 것이 있으면, 10초 검사에서는 남은 것이 있거나 연속 3번 돌지 못하면 세션을 끝낸다(`host_forwarding`).
 - 남지 않는지는 실측 B6(`b6-no-gitconfig`, `b6-no-git-email`, `b6-no-host-forwarding`, 첫 세션 포함)에서 잰다.
-- **VS Code 1.149.0 이상(M5-A 실측 "발견 1").** 에이전트 호스트가 설정과 상관없이 `/tmp/vscode-ah-fwd-*`에 인증 없는 git 자격 증명 통로(`git.sock`)와 SSH 에이전트 소켓을 연다. M5-A 실측 때의 정리는 `git.sock`을 지우지 못했다. 이제 컨테이너의 감시 프로세스(`images/common/sbuild-watch`)가 0.2초마다, 위 정리가 10초마다 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다. 생긴 뒤 지워지기 전에 맺은 연결은 남는다(`docs/extension.md` "컨테이너 안 편집기 설정"). 실측이 통과할 때까지는 그 판에서 편집을 시작하지 않고, 남은 컨테이너에 다시 붙으면 세션을 끝낸다(`docs/extension.md` "편집기 버전").
+- **VS Code 1.149.0 이상(M5-A 실측 "발견 1").** 에이전트 호스트가 설정과 상관없이 `/tmp/vscode-ah-fwd-*`에 인증 없는 git 자격 증명 통로(`git.sock`)와 SSH 에이전트 소켓을 연다. M5-A 실측 때의 정리는 `git.sock`을 지우지 못했다. 이제 컨테이너의 감시 프로세스(`images/common/sbuild-watch`)가 0.2초마다, 위 정리가 10초마다 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다. 생긴 뒤 지워지기 전에 맺은 연결은 남는다(`docs/extension.md` "컨테이너 안 편집기 설정"). 에이전트 호스트 전달 막기 실측(`docs/superpowers/reports/2026-12-12-agent-host-forwarding-e2e.md`)을 거쳐 그 판의 편집 거부를 걷었다(`docs/extension.md` "편집기 버전").
 
 ## M2-B4 판정
 
