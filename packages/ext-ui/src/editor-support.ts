@@ -16,9 +16,10 @@ export const MIN_VSCODE_LABEL = '1.144';
  * First VS Code release whose agent host forwards the client's credentials into an attached container
  * (`agentHostClientForwarding.ts`, turned on for every `dev-container` and `attached-container` window with no setting).
  * It opens `/tmp/vscode-ah-fwd-*`: `git.sock`, an unauthenticated git credential endpoint the host answers with
- * `git credential fill`, and `ssh-agent.sock`. `HOST_FORWARD_CLEANUP_SCRIPT` does not remove `git.sock`, so container
+ * `git credential fill`, and `ssh-agent.sock`. The cleanup of that measurement did not remove `git.sock`, so container
  * code could read the host's stored git credentials (M5-A e2e finding 1, on 1.150.0; 1.148.0 has none of this code).
- * Refused until the container cleanup covers it (requester decision 2026-12-12).
+ * `images/common/sbuild-watch` and `HOST_FORWARD_CLEANUP_SCRIPT` now remove it (agent host forwarding plan, Tasks 1-2);
+ * refused until that plan's measurement passes (Task 3, requester decision 2026-12-12).
  */
 export const HOST_FORWARDING_VSCODE_VERSION = '1.149.0';
 
