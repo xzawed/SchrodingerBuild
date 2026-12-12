@@ -228,7 +228,7 @@ node scripts/e2e/onprem.mjs down
 
 ## M3-A 봉인 빌드와 실행 (`m3a.mjs`)
 
-계획: `docs/superpowers/plans/2026-11-27-m3a-sealed-build-run.md` Task 10. 에디터는 띄우지 않는다. `examples/`의 네 대상(`rust`, `go`, `python`, `node`)을 `sbuild build`로 봉인하고 `sbuild run`으로 실행한다.
+계획: `docs/superpowers/plans/2026-11-27-m3a-sealed-build-run.md` Task 10. 에디터는 띄우지 않는다. `examples/`의 다섯 대상(`rust`, `go`, `python`, `node`, `cpp`)을 `sbuild build`로 봉인하고 `sbuild run`으로 실행한다.
 
 ```powershell
 node scripts/e2e/onprem.mjs up

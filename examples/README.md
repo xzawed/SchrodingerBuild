@@ -1,13 +1,14 @@
 # sbuild 예제
 
-`examples/`는 대상이 넷인 프로젝트 하나다. `sbuild build <대상>`은 보호된 클론을 tmpfs(`/work/src`)에 풀고, 그 대상의 `build.Dockerfile`로 만든 이미지에서 빌드 명령을 돌린다. 이 이미지는 빈 컨텍스트로 만들어지므로 Dockerfile에는 도구 설치와 `ENV`만 둔다. `artifacts`에 맞는 파일만 봉인된다. `sbuild run`은 그 파일을 `<dir>` 기준의 같은 배치로 `/app`에 풀고, `run.Dockerfile` 이미지에서 `run.command`를 작업 폴더 `/app`으로 실행한다.
+`examples/`는 대상이 다섯인 프로젝트 하나다. `sbuild build <대상>`은 보호된 클론을 tmpfs(`/work/src`)에 풀고, 그 대상의 `build.Dockerfile`로 만든 이미지에서 빌드 명령을 돌린다. 이 이미지는 빈 컨텍스트로 만들어지므로 Dockerfile에는 도구 설치와 `ENV`만 둔다. `artifacts`에 맞는 파일만 봉인된다. `sbuild run`은 그 파일을 `<dir>` 기준의 같은 배치로 `/app`에 풀고, `run.Dockerfile` 이미지에서 `run.command`를 작업 폴더 `/app`으로 실행한다.
 
-네 대상이 보여주는 것:
+다섯 대상이 보여주는 것:
 
 - `rust` — crates.io 의존성 하나(`itoa`)를 받는 바이너리다. `cargo build --release --locked`로 잠금 파일을 확인하고, 받은 크레이트는 캐시 볼륨 `/cache/cargo`(`CARGO_HOME`)에 남는다. `GET /`는 8081.
 - `go` — 네트워크 없이 빌드하는 정적 바이너리다. 모듈 캐시는 `/cache/gomod`다. `GET /`는 8082.
 - `python` — `pip install --target`으로 `six==1.17.0`을 받고 앱을 `out/`에 복사한다. 실행 이미지의 `PYTHONPATH`가 `/app/out/deps`와 `/app/out`이라 `python -m app`이 봉인된 패키지를 찾는다. `GET /`는 8083.
 - `node` — TypeScript 서버다. `npm ci`로 잠금 파일대로 개발 의존성(`typescript`, `@types/node`)을 받고 `tsc`로 `dist/`에 컴파일한다. 봉인되는 것은 `dist/`뿐이라 실행 이미지에는 `node_modules`가 없다(서버는 `node:` 내장 모듈만 쓴다). 받은 묶음은 캐시 볼륨 `/cache/npm`(`npm_config_cache`)에 남는다. `.gitignore`에 `node_modules/`와 `dist/`를 둔다. `GET /`는 8084.
+- `cpp` — C와 C++를 한 실행 파일로 묶는 CMake(Ninja) 프로젝트다. 네트워크 없이 빌드하고, 봉인되는 것은 `out/sbuild-example-cpp` 하나다. 응답의 표식은 CMake가 구성할 때 `canary.txt`를 읽어 컴파일 정의로 넣는다. 서버는 POSIX 소켓만 쓰고, 실행 이미지는 기반 이미지 그대로다(C++ 런타임이 들어 있다). `.gitignore`에 `out/`, `build/`, `.cache/`(clangd 색인)를 둔다. `GET /`는 8085.
 
 응답 본문은 `<언어>:<표식>`인 `text/plain`이다.
 
@@ -22,10 +23,11 @@ sbuild build rust
 sbuild build go
 sbuild build python
 sbuild build node
+sbuild build cpp
 sbuild run <출력 폴더>/<시각>-<8 hex>.sbx
 ```
 
-대상이 넷이라 `sbuild build`에 이름을 붙여야 한다. 포트는 `127.0.0.1`에만 열린다.
+대상이 다섯이라 `sbuild build`에 이름을 붙여야 한다. 포트는 `127.0.0.1`에만 열린다.
 
 ## 표식
 

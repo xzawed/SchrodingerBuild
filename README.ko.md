@@ -138,7 +138,7 @@ sequenceDiagram
   CLI->>CLI: 앱이 끝나면 볼륨 삭제, 로그아웃
 ```
 
-실행 토큰으로는 **결과물 키만** 받습니다. 결과물 키로는 봉인 파일(`.sbx`)만 열 수 있으므로, 소프트웨어를 실행할 권한이 있다고 해서 그 소스까지 읽을 수 있는 것은 아닙니다. 빌드 대상은 `schrodinger.yml`에 정의합니다. [examples/](examples/README.md)에 Rust, Go, Python, Node.js 빌드 대상을 갖춘 예제 프로젝트가 있습니다.
+실행 토큰으로는 **결과물 키만** 받습니다. 결과물 키로는 봉인 파일(`.sbx`)만 열 수 있으므로, 소프트웨어를 실행할 권한이 있다고 해서 그 소스까지 읽을 수 있는 것은 아닙니다. 빌드 대상은 `schrodinger.yml`에 정의합니다. [examples/](examples/README.md)에 Rust, Go, Python, Node.js, C/C++ 빌드 대상을 갖춘 예제 프로젝트가 있습니다.
 
 ### 키
 
@@ -370,7 +370,7 @@ packages/
   ext-workspace/  sbuild-workspace       컨테이너 확장: 동기화. sbuild-ui에 포함
   cli/            @sbuild/cli            sbuild: 봉인 빌드와 실행. guard/는 Go로 만든 감시 프로세스
 images/                                  개발 이미지(Go, Python, Rust, Node.js)와 감시 프로세스
-examples/                                Rust, Go, Python, Node.js 빌드 대상을 갖춘 예제 프로젝트
+examples/                                Rust, Go, Python, Node.js, C/C++ 빌드 대상을 갖춘 예제 프로젝트
 docker/                                  서버 컨테이너 이미지
 docs/                                    사용 안내, 설계, 계획, 실제 환경 검증 보고서
 scripts/                                 CI 검사, Linux 테스트 실행기, e2e 하네스

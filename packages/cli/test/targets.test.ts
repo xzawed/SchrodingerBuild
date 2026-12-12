@@ -403,4 +403,29 @@ describe('examples/schrodinger.yml', () => {
     expect(lines).toContain('node_modules/');
     expect(lines).toContain('dist/');
   });
+
+  test('the cpp target parses strictly', () => {
+    // No caches in the file: the parser fills an empty list.
+    const targets = parseTargets(readFileSync(join(examples, 'schrodinger.yml'), 'utf8'));
+    expect(targets.get('cpp')).toMatchObject({
+      dir: 'cpp',
+      build: {
+        dockerfile: 'build.Dockerfile',
+        command: ['sh', '-c', 'cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out'],
+        artifacts: ['out/sbuild-example-cpp'],
+        caches: [],
+        network: false,
+      },
+      run: { dockerfile: 'run.Dockerfile', command: ['./out/sbuild-example-cpp'], ports: [8085] },
+    });
+  });
+
+  test('the cpp example ignores its build output and the clangd index', () => {
+    // Unignored, a local build or clangd's index would sync hundreds of files to the repository (M5-B2 plan,
+    // Review Focus 3).
+    const lines = readFileSync(join(examples, 'cpp', '.gitignore'), 'utf8').split(/\r?\n/);
+    expect(lines).toContain('out/');
+    expect(lines).toContain('build/');
+    expect(lines).toContain('.cache/');
+  });
 });

@@ -46,3 +46,14 @@ targets:
       dockerfile: run.Dockerfile
       command: [node, dist/server.js]
       ports: [8084]
+  cpp:
+    dir: cpp
+    build:
+      dockerfile: build.Dockerfile
+      command: [sh, -c, "cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out"]
+      artifacts: [out/sbuild-example-cpp]
+      network: false
+    run:
+      dockerfile: run.Dockerfile
+      command: [./out/sbuild-example-cpp]
+      ports: [8085]
