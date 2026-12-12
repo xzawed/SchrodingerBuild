@@ -232,6 +232,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - **예제 `examples/cpp`:** 빌드·실행 모두 `debian:trixie-slim`(위 다이제스트)이고, 빌드 이미지는 `clang`, `cmake`, `ninja-build`를 넣는다. `command: [sh, -c, "cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out"]`, `artifacts: [out/sbuild-example-cpp]`, `network: false`, 실행 `[./out/sbuild-example-cpp]`, 포트 8085. 서버는 POSIX 소켓만 쓴다. `network`는 빌드 명령의 컨테이너에만 걸린다(`build-command.ts`의 `buildRunArgs`). 빌드 이미지는 `docker build -`(빈 컨텍스트, 기본 네트워크)로 따로 만들어지므로 `build.Dockerfile`의 `apt-get`은 된다.
 - **실측 예제:** `CMakeLists.txt`(`CMAKE_EXPORT_COMPILE_COMMANDS`), `src/answer.c`, `src/main.cpp`, `tests/answer_test.cpp`, `src/m3b_serve.cpp`와 `src/m3b_marker.h`(`#define M3B_MARKER "m3b-v1"`). 실행 설정은 `type: lldb-dap`, `preLaunchTask: m3b-build`다. `m3b-watch`는 `sh .vscode/m3b-watch.sh h sh -c 'cmake --build build --target m3b-serve && exec build/m3b-serve'`(8770)다. 확장자 `h`라 빌드 폴더의 생성 파일(`CMakeCXXCompilerId.cpp` 등)이 재시작을 부르지 않는다. `.gitignore`에 `build/`, `.cache/`.
 
+  **[M5-B2 구현]** 실측 예제에 `src/answer.h`를 더했다. `int compute(void);`를 `extern "C"`로 감싼 헤더다. C 파일(`answer.c`)이 정의하고, C++ 파일(`main.cpp`)과 시험(`tests/answer_test.cpp`)이 같은 함수를 부른다. 그래서 디버그 대상은 실행 파일 하나(`m3b-main`, `main.cpp`와 `answer.c`)이고 실행 설정도 하나(`m3b-cpp`)다. 큐는 같은 설정으로 중단점 파일만 바꿔 `.cpp`(`int answer = compute();`)와 `.c`(`compute()` 안의 `int answer = 6 * 7;`)를 차례로 잰다. (a)의 검사 파일 `src/lang_check.c`와 `src/lang_check.cpp`도 이 헤더를 가져와, 정의로 이동이 다른 파일의 `compute`로 가는지 본다. CMake가 `src/`를 GLOB하지 않으므로 두 파일은 빌드에 들어가지 않는다(계획 "계획에서 정한 값").
+
 ## 6. Java (`java`, M5-B3)
 
 | 항목 | 정한 값 | 근거 |
