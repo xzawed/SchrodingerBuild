@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "m3b-node",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/src/main.ts"
+    }
+  ]
+}

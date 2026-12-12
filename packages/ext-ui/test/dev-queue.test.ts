@@ -945,7 +945,7 @@ describe('M3-B queue templates', () => {
 // trips when every path exists, so each path is tested on its own in a glob loop.
 describe('B6 host forwarding checks', () => {
   const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
-  for (const lang of ['go', 'python', 'rust']) {
+  for (const lang of ['go', 'python', 'rust', 'node']) {
     for (const label of ['b6-no-host-forwarding-first-session', 'b6-no-host-forwarding']) {
       it(`${lang}: ${label} checks the agent host paths and each path on its own`, () => {
         const queue = JSON.parse(readFileSync(join(dir, `queue-${lang}.json`), 'utf8')) as { steps: { label?: string; argv?: string[] }[] };
@@ -972,13 +972,17 @@ describe('M5-A hot reload fixtures', () => {
       .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
       .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
       .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+  // `watch`: the task command's prefix for the languages that watch with the shared script, and the whole command
+  // for those with their own event-based watch (M5 language design 3.8, M5-B1 plan).
+  const SHELL_WATCH = 'sh .vscode/m3b-watch.sh ';
   const cases = [
-    { lang: 'go', port: 8767, marker: 'cmd/serve/marker.go' },
-    { lang: 'python', port: 8766, marker: 'm3b_marker.py' },
-    { lang: 'rust', port: 8768, marker: 'src/bin/m3b-serve/marker.rs' },
+    { lang: 'go', port: 8767, marker: 'cmd/serve/marker.go', watch: SHELL_WATCH },
+    { lang: 'python', port: 8766, marker: 'm3b_marker.py', watch: SHELL_WATCH },
+    { lang: 'rust', port: 8768, marker: 'src/bin/m3b-serve/marker.rs', watch: SHELL_WATCH },
+    { lang: 'node', port: 8769, marker: 'src/m3b-marker.ts', watch: 'node --watch src/m3b-serve.ts' },
   ] as const;
 
-  for (const { lang, port, marker } of cases) {
+  for (const { lang, port, marker, watch: watchCommand } of cases) {
     const fixture = join(e2e, 'fixtures', 'm3b', lang);
 
     it(`${lang}: after the last secretScan the queue starts m3b-watch, checks v1, saves v2 and checks v2`, () => {
@@ -999,21 +1003,109 @@ describe('M5-A hot reload fixtures', () => {
       expect(written.content).toBe(readFileSync(join(fixture, ...marker.split('/')), 'utf8').replace('m3b-v1', 'm3b-v2'));
     });
 
-    it(`${lang}: the fixture has the background task m3b-watch, its script and a v1 marker file`, () => {
+    it(`${lang}: the fixture has the background task m3b-watch, its watch and a v1 marker file`, () => {
       const tasks = JSON.parse(readFileSync(join(fixture, '.vscode', 'tasks.json'), 'utf8')) as {
         tasks: { label: string; command: string; isBackground?: boolean }[];
       };
       const watch = tasks.tasks.find((t) => t.label === 'm3b-watch');
       expect(watch?.isBackground).toBe(true);
-      expect(watch?.command.startsWith('sh .vscode/m3b-watch.sh ')).toBe(true);
-      expect(existsSync(join(fixture, '.vscode', 'm3b-watch.sh'))).toBe(true);
+      if (watchCommand === SHELL_WATCH) {
+        expect(watch?.command.startsWith(SHELL_WATCH)).toBe(true);
+        expect(existsSync(join(fixture, '.vscode', 'm3b-watch.sh'))).toBe(true);
+      } else {
+        expect(watch?.command).toBe(watchCommand);
+      }
       expect(readFileSync(join(fixture, ...marker.split('/')), 'utf8')).toContain('m3b-v1');
     });
   }
 
-  it('the three fixtures carry the same watch script', () => {
-    const [first, ...rest] = cases.map(({ lang }) => readFileSync(join(e2e, 'fixtures', 'm3b', lang, '.vscode', 'm3b-watch.sh'), 'utf8'));
+  it('the shell-watch fixtures carry the same watch script', () => {
+    const shell = cases.filter(({ watch }) => watch === SHELL_WATCH);
+    expect(shell.length).toBeGreaterThanOrEqual(2);
+    const [first, ...rest] = shell.map(({ lang }) => readFileSync(join(e2e, 'fixtures', 'm3b', lang, '.vscode', 'm3b-watch.sh'), 'utf8'));
     for (const other of rest) expect(other).toBe(first);
+  });
+});
+
+// M5-B1 plan Task 3: the Node.js measurement queue and fixture ("계획에서 정한 값", Review Focus 1 and 2).
+describe('M5-B1 node queue', () => {
+  const e2e = join(__dirname, '..', '..', '..', 'scripts', 'e2e');
+  const fixture = join(e2e, 'fixtures', 'm3b', 'node');
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+  // The raw template: `{{file:…}}` arguments stay as written.
+  type RawStep = { step: string; window?: string; label?: string; argv?: string[]; [key: string]: unknown };
+  const raw = (name: string) => (JSON.parse(readFileSync(join(e2e, 'm3b', name), 'utf8')) as { steps: RawStep[] }).steps;
+  const steps = raw('queue-node.json');
+  const parsed = () => parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', 'queue-node.json'), 'utf8')))).steps;
+  const LANG_CHECK = "import { compute } from './compute.ts';\nexport const broken: number = 'not a number';\nexport const used = compute();\n";
+
+  it('npm ci runs before the tests, and the tests before the debugger', () => {
+    const npmCi = steps.findIndex((s) => s.label === 'b8-npm-ci');
+    const tests = steps.findIndex((s) => s.step === 'runTests');
+    const debug = steps.findIndex((s) => s.step === 'debugRun');
+    expect(npmCi).toBeGreaterThanOrEqual(0);
+    expect(steps[npmCi]).toMatchObject({ step: 'containerCheck', window: 'container', argv: ['bash', '-lc', 'cd /workspace && npm ci'], expectExit: 0, timeoutMs: 1800000 });
+    expect(npmCi).toBeLessThan(tests);
+    expect(tests).toBeLessThan(debug);
+  });
+
+  it('(a) writes a file with a type error, checks it in the language server, sees tsserver and deletes the file, after the bundle', () => {
+    const write = steps.findIndex((s) => s.step === 'writeFile' && s.path === 'src/lang-check.ts');
+    const bundle = steps.findIndex((s) => s.label === 'b9-bundle-installed');
+    expect(write).toBeGreaterThan(bundle);
+    expect(steps[write]).toEqual({ step: 'writeFile', window: 'container', path: 'src/lang-check.ts', content: LANG_CHECK });
+    expect(steps[write + 1]).toEqual({ step: 'languageCheck', window: 'container', path: 'src/lang-check.ts', definition: { line: 2, character: 20 }, diagnostics: true });
+    expect(steps[write + 2]).toEqual({ step: 'containerCheck', window: 'container', label: 'a-tsserver', argv: ['pgrep', '-f', '[t]sserver'], expectExit: 0 });
+    expect(steps[write + 3]).toEqual({ step: 'deleteFile', window: 'container', path: 'src/lang-check.ts' });
+    // definition.character points at the first letter of `compute` on line 2 (0-based).
+    expect(LANG_CHECK.split('\n')[2].indexOf('compute')).toBe(20);
+  });
+
+  it('the debugger stops on the line that sets answer, and the next line uses it', () => {
+    const debug = parsed().find((s) => s.step === 'debugRun');
+    const inputs = parsed().find((s) => s.step === 'debugInputs');
+    expect(debug).toMatchObject({ config: 'm3b-node', file: 'src/main.ts', variable: 'answer', expect: '42' });
+    expect((debug as { timeoutMs?: number }).timeoutMs).toBeGreaterThan(0);
+    expect(inputs).toMatchObject({ config: 'm3b-node', file: 'src/main.ts', line: (debug as { line: number }).line });
+    const lines = readFileSync(join(fixture, 'src', 'main.ts'), 'utf8').split(/\r?\n/);
+    const line = (debug as { line: number }).line;
+    expect(lines[line - 1]).toMatch(/^\s*const answer = compute\(\);/);
+    expect(lines[line]).toContain('answer');
+  });
+
+  it('the fixture launches main.ts with the built-in Node.js debugger', () => {
+    const launch = JSON.parse(readFileSync(join(fixture, '.vscode', 'launch.json'), 'utf8')) as { version: string; configurations: Record<string, unknown>[] };
+    expect(launch.version).toBe('0.2.0');
+    expect(launch.configurations).toContainEqual(expect.objectContaining({ name: 'm3b-node', type: 'node', request: 'launch' }));
+  });
+
+  it('the bundle check waits for vitest.explorer', () => {
+    expect(steps.find((s) => s.label === 'b9-bundle-installed')?.argv).toEqual(['sh', '-c', '{{file:wait-extensions.sh}}', 'sh', 'vitest.explorer']);
+  });
+
+  it('the B5 queue starts editing, runs the watch server, stops in the debugger and waits', () => {
+    const b5 = raw('queue-b5-node.json');
+    const q = parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', 'queue-b5-node.json'), 'utf8'))));
+    expect(q.steps.length).toBe(b5.length);
+    const debugLine = (parsed().find((s) => s.step === 'debugRun') as { line: number }).line;
+    expect(b5).toEqual([
+      { step: 'startEditing', window: 'local', account: 'dev1', switchTimeoutMs: 1800000 },
+      { step: 'waitFor', window: 'container', condition: { kind: 'wsEngineRunning' }, timeoutMs: 900000 },
+      { step: 'runTask', window: 'container', label: 'm3b-watch', timeoutMs: 180000, detach: true },
+      { step: 'debugRun', window: 'container', config: 'm3b-node', file: 'src/main.ts', line: debugLine, variable: 'answer', expect: '42', timeoutMs: 600000, keepStopped: true },
+      { step: 'mark', window: 'container', label: 'b5-ready' },
+      { step: 'wait', window: 'container', ms: 1500000 },
+    ]);
+  });
+
+  it('the fixture ignores node_modules', () => {
+    expect(readFileSync(join(fixture, '.gitignore'), 'utf8').split(/\r?\n/)).toContain('node_modules/');
   });
 });
 

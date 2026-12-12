@@ -180,6 +180,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   ```
   봉인 빌드의 캐시(`/cache/npm`, M3-A `build.caches`)에는 `npm ci`가 받은 것만 남는다. 빌드 명령이 `npm pack`이나 로컬 묶음 설치를 하지 않기 때문이다(3.6의 개발 캐시와 다른 볼륨이다). 개발 의존성은 `typescript` 하나다. `package-lock.json`을 커밋한다(Rust의 `Cargo.lock`과 같음). `node:26-alpine` 다이제스트는 [이미지 조회].
 - **실측 예제:** `package.json`(Vitest), `package-lock.json`, `vitest.config.ts`, `tsconfig.json`, `src/main.ts`(디버그 대상), `tests/main.test.ts`, `src/m3b-serve.ts`와 `src/m3b-marker.ts`(`export const MARKER = 'm3b-v1';`). 실행 설정은 `type: node`, `program: ${workspaceFolder}/src/main.ts`다. `m3b-watch`는 `node --watch src/m3b-serve.ts`(8769)다. `dev.caches`는 두지 않는다.
+
+  **[M5-B1 구현]** 실측 예제에 `src/compute.ts`(`compute()`가 `6 * 7`을 돌려줌)를 더했다. `src/main.ts`는 `compute()`를 `answer`에 넣고 다음 줄에서 찍고, 시험(`tests/main.test.ts`)은 `compute()`만 가져온다. 시험이 `main.ts`를 가져오면 그 최상위 출력이 시험 중에 돌기 때문이다. 또 개발 의존성에 Vitest와 함께 `@types/node`(26.6.12)를 두고 `tsconfig.json`에 `"types": ["node"]`를 둔다. `src/m3b-serve.ts`가 `node:http`를 쓰므로, 없으면 편집기가 그 파일에 오류를 띄운다. 예제(`examples/node`)와 같은 이유다. (a)의 오류 표시 검사는 `src/lang-check.ts`의 진단만 세므로 이 선택과 상관없다.
 - 이 마일스톤의 (d)가 이벤트 기반 감시의 측정이다. 끝나야 완료 조건 12를 모든 언어에서 충족으로 본다([로드맵] 6.4, W3 n.5).
 
 ## 5. C/C++ (`cpp`, M5-B2)
