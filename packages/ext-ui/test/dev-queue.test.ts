@@ -934,6 +934,25 @@ describe('M3-B queue templates', () => {
   }
 });
 
+// Agent host forwarding plan, Task 2: B6 also fails on VS Code's agent host paths (exit 4). `ls a b && exit` only
+// trips when every path exists, so each path is tested on its own in a glob loop.
+describe('B6 host forwarding checks', () => {
+  const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
+  for (const lang of ['go', 'python', 'rust']) {
+    for (const label of ['b6-no-host-forwarding-first-session', 'b6-no-host-forwarding']) {
+      it(`${lang}: ${label} checks the agent host paths and each path on its own`, () => {
+        const queue = JSON.parse(readFileSync(join(dir, `queue-${lang}.json`), 'utf8')) as { steps: { label?: string; argv?: string[] }[] };
+        const step = queue.steps.find((s) => s.label === label);
+        const script = step?.argv?.[2] ?? '';
+        expect(script).toContain('for p in /root/.gnupg/S.* /root/.docker/config.json; do if [ -e "$p" ] || [ -L "$p" ]; then exit 2; fi; done;');
+        expect(script).toContain('for p in /tmp/vscode-ah-*; do if [ -e "$p" ] || [ -L "$p" ]; then exit 4; fi; done;');
+        expect(script.indexOf('exit 4')).toBeGreaterThan(script.indexOf('exit 3'));
+        expect(script).not.toMatch(/\bls\b[^;]*&& exit/);
+      });
+    }
+  }
+});
+
 // M5-A Task 5 (design 2.6, 6.4): each M3-B fixture runs a server under a watch task. After the last scan, the queue
 // starts it, sees v1 on the forwarded port, saves v2 into the marker file and sees v2.
 describe('M5-A hot reload fixtures', () => {
