@@ -17,6 +17,12 @@
       "timeoutMs": 900000
     },
     {
+      "step": "writeFile",
+      "window": "container",
+      "path": "src/m3b_marker.h",
+      "content": "#pragma once\n#define M3B_MARKER \"m3b-v1\"\n"
+    },
+    {
       "step": "runTask",
       "window": "container",
       "label": "m3b-build",

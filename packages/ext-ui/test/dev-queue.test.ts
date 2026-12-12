@@ -1188,7 +1188,9 @@ describe('M5-B2 cpp queue', () => {
       { step: 'deleteFile', window: 'container', path: 'src/lang_check.c' },
       { step: 'writeFile', window: 'container', path: 'src/lang_check.cpp', content: LANG_CHECK },
       { step: 'languageCheck', window: 'container', path: 'src/lang_check.cpp', definition, diagnostics: true },
-      { step: 'containerCheck', window: 'container', label: 'a-clangd', argv: ['pgrep', '-x', 'clangd'], expectExit: 0 },
+      // clangd renames its main thread to clangd.main, which is the process name pgrep -x sees (M5-B2 measurement).
+      // Matching the command line also shows the clangd.path setting was used.
+      { step: 'containerCheck', window: 'container', label: 'a-clangd', argv: ['pgrep', '-f', '^/usr/bin/clangd( |$)'], expectExit: 0 },
       { step: 'containerCheck', window: 'container', label: 'a-clangd-index', argv: INDEX_CHECK, expectExit: 0, timeoutMs: 90000 },
       { step: 'deleteFile', window: 'container', path: 'src/lang_check.cpp' },
     ]);
@@ -1266,13 +1268,18 @@ describe('M5-B2 cpp queue', () => {
     expect(steps.filter(frame)).toEqual(raw('queue-node.json').filter(frame).map(asCpp));
   });
 
-  it('the B5 queue builds, runs the watch server and sees it before it stops in the debugger', () => {
+  // The full queue leaves the clone at m3b-v2 (it saves v2 for the watch check), so B5 puts the fixture's v1 back
+  // before it builds rather than depend on how far that run got (M5-B2 measurement).
+  it('the B5 queue puts the v1 marker back, builds, runs the watch server and sees it before it stops in the debugger', () => {
     const b5 = raw('queue-b5-cpp.json');
     const q = parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', 'queue-b5-cpp.json'), 'utf8'))));
     expect(q.steps.length).toBe(b5.length);
+    const v1 = readFileSync(join(fixture, 'src', 'm3b_marker.h'), 'utf8');
+    expect(v1).toContain('m3b-v1');
     expect(b5).toEqual([
       { step: 'startEditing', window: 'local', account: 'dev1', switchTimeoutMs: 1800000 },
       { step: 'waitFor', window: 'container', condition: { kind: 'wsEngineRunning' }, timeoutMs: 900000 },
+      { step: 'writeFile', window: 'container', path: 'src/m3b_marker.h', content: v1 },
       { step: 'runTask', window: 'container', label: 'm3b-build', timeoutMs: 600000 },
       { step: 'runTask', window: 'container', label: 'm3b-watch', timeoutMs: 180000, detach: true },
       { step: 'portCheck', window: 'container', port: 8770, timeoutMs: 180000, expectBody: 'm3b-v1' },
