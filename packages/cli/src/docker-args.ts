@@ -29,8 +29,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 
 // The flags every container gets: removed on exit, read-only root, no privilege gain, no log files
-// (a compile error quotes source lines), no capabilities.
-const COMMON = ['--rm', '-i', '--read-only', '--security-opt', 'no-new-privileges', '--log-driver', 'none', '--cap-drop', 'ALL'];
+// (a compile error quotes source lines), no capabilities, and no core dumps. WSL pipes a crashing process's memory
+// to %TEMP%\wsl-crashes on the host and the kernel ignores a core limit of 0 for a pipe; a limit of exactly 1 makes
+// it drop the dump (M5-B2 e2e). Without CAP_SYS_RESOURCE nothing in the container can raise it again.
+const COMMON = [
+  '--rm', '-i', '--read-only', '--security-opt', 'no-new-privileges', '--log-driver', 'none', '--cap-drop', 'ALL',
+  '--ulimit', 'core=1',
+];
 
 const invalid = (what: string) => new TypeError(`invalid ${what}`);
 

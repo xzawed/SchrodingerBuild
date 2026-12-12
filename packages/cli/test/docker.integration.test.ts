@@ -28,7 +28,7 @@ const CONFIG = `targets:
   app:
     build:
       dockerfile: build.Dockerfile
-      command: [sh, -c, "mkdir -p out && cp marker.txt out/x.txt && printf '#!/bin/sh\\\\ncat /app/out/x.txt\\\\n' > out/run.sh && chmod 755 out/run.sh"]
+      command: [sh, -c, "mkdir -p out && cp marker.txt out/x.txt && grep Max.core /proc/self/limits | sed s/^/build:/ > out/limits.txt && printf '#!/bin/sh\\\\ncat /app/out/x.txt /app/out/limits.txt\\\\ngrep Max.core /proc/self/limits\\\\n' > out/run.sh && chmod 755 out/run.sh"]
       artifacts: [out]
       network: false
     run:
@@ -100,6 +100,9 @@ describe.skipIf(!enabled)('sbuild build and run on docker', () => {
 
       // The executable bit survived the seal: run.sh ran and printed the marker.
       expect(out).toContain(marker);
+      // Build and app containers ran with core size limit 1, so a crash leaves no dump on the host (WSL, M5-B2 e2e).
+      expect(out).toMatch(/^build:Max core file size\s+1\s+1\s+bytes\s*$/m);
+      expect(out).toMatch(/^Max core file size\s+1\s+1\s+bytes\s*$/m);
       expect(await docker('ps', '-a', '-q', '--filter', `label=io.sbuild.project=${projectId}`)).toBe('');
       expect(await docker('volume', 'ls', '-q', '--filter', `label=io.sbuild.project=${projectId}`)).toBe('');
     },

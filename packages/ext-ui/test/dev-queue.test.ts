@@ -214,6 +214,7 @@ describe('parseQueue', () => {
       maxFileBytes: 1024,
       skipDirs: ['cache', 'a/b'],
       locations: true as const,
+      maxFiles: 0,
     };
     const q = parseQueue({
       runId: 'scan-opts',
@@ -255,6 +256,9 @@ describe('parseQueue', () => {
     expect(path({ skipDirs: ['a\\b'] })).toBe('steps.0.targets.0.options.skipDirs');
     expect(path({ skipDirs: 'cache' })).toBe('steps.0.targets.0.options.skipDirs');
     expect(path({ skipDirs: Array.from({ length: 65 }, (_, i) => `d${i}`) })).toBe('steps.0.targets.0.options.skipDirs');
+    expect(path({ maxFiles: -1 })).toBe('steps.0.targets.0.options.maxFiles');
+    expect(path({ maxFiles: 0.5 })).toBe('steps.0.targets.0.options.maxFiles');
+    expect(path({ maxFiles: '0' })).toBe('steps.0.targets.0.options.maxFiles');
     expect(path({ locations: false })).toBe('steps.0.targets.0.options.locations');
     expect(path({ locations: 'true' })).toBe('steps.0.targets.0.options.locations');
     expect(path({ extra: 1 })).toBe('steps.0.targets.0.options.extra');
@@ -948,6 +952,22 @@ describe('M3-B queue templates', () => {
   }
 });
 
+// M5-B2 e2e: WSL wrote container crash dumps to %TEMP%\wsl-crashes; one held a canary, others did not. B3 fails on any
+// file there since the measurement start, of any size, canary or not.
+describe('B3 crash dump check', () => {
+  it('queue-scan.json caps new files in %TEMP%\\wsl-crashes at 0 without a size skip', () => {
+    const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
+    const queue = JSON.parse(readFileSync(join(dir, 'queue-scan.json'), 'utf8')) as { steps: { targets?: Record<string, unknown>[] }[] };
+    const target = queue.steps[0]?.targets?.find((t) => t.label === 'wsl-crashes');
+    expect(target).toEqual({
+      kind: 'path',
+      label: 'wsl-crashes',
+      path: '{{temp}}/wsl-crashes',
+      options: { modifiedSinceMs: '{{num:sinceMs}}', maxFiles: 0 },
+    });
+  });
+});
+
 // Agent host forwarding plan, Task 2: B6 also fails on VS Code's agent host paths (exit 4). `ls a b && exit` only
 // trips when every path exists, so each path is tested on its own in a glob loop.
 describe('B6 host forwarding checks', () => {
@@ -1176,6 +1196,22 @@ describe('M5-B2 cpp queue', () => {
     const tests = steps.findIndex((s) => s.step === 'runTests');
     expect(build).toBeLessThan(tests);
     expect(steps[tests]).toEqual({ step: 'runTests', window: 'container', discoverMs: 120000, timeoutMs: 1800000, continueOnFail: true });
+  });
+
+  it('after the second build, waits out clangd 19 keeping "no compilation database" for 30 s before the first languageCheck', () => {
+    // clangd caches a missing compile_commands.json for 30 s (RevalidateMissingAfter). A lookup from the session start
+    // that fell before the build kept the next file's lookup from finding it, and with no later lookup inside the
+    // 60 s of a-clangd-index the background index never started (M5-B2 c-cpp5, c-cpp6; measured with clangd alone).
+    const build = after(firstStop, (s) => s.step === 'runTask' && s.label === 'm3b-build');
+    expect(steps[build + 1]).toEqual({
+      step: 'containerCheck',
+      window: 'container',
+      label: 'clangd-cdb-wait',
+      argv: ['sh', '-c', 'test -f /workspace/build/compile_commands.json && sleep 31'],
+      expectExit: 0,
+      timeoutMs: 60000,
+    });
+    expect(steps[build + 2]).toMatchObject({ step: 'writeFile', path: 'src/lang_check.c' });
   });
 
   it('(a) checks a .c and a .cpp file after the bundle, the .cpp one also with clangd and its index', () => {

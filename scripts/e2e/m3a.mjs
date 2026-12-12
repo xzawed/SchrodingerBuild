@@ -277,6 +277,34 @@ async function projectTmpfsVolumes(projectId) {
 
 const projectClean = async (projectId) => (await projectContainers(projectId)).length === 0 && (await projectTmpfsVolumes(projectId)).length === 0;
 
+/** Feeds chunks of line-per-id output (`docker events --format {{.Actor.ID}}`) and calls onId once per whole line. */
+export function eventIds(onId) {
+  let rest = '';
+  return (chunk) => {
+    rest += chunk;
+    for (let at = rest.indexOf('\n'); at >= 0; at = rest.indexOf('\n')) {
+      const id = rest.slice(0, at).trim();
+      rest = rest.slice(at + 1);
+      if (id !== '') onId(id);
+    }
+  };
+}
+
+/**
+ * Calls onId for each of the project's containers as docker reports it starting and dying. A build
+ * shorter than one poll (M5-B2: the cpp build lives under a second) is still looked at; containers run
+ * with --rm, so after they die nothing is left to look at. Returns a function that stops listening.
+ */
+function containerEvents(projectId, onId) {
+  const child = spawn('docker', ['events', '--format', '{{.Actor.ID}}', '--filter', 'type=container', '--filter', 'event=start', '--filter', 'event=die', ...byProject(projectId)], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+  });
+  child.on('error', () => undefined);
+  child.stdout.on('data', eventIds(onId));
+  return () => child.kill();
+}
+
 async function waitFor(check, timeoutMs, stepMs = 200) {
   const t0 = Date.now();
   for (;;) {
@@ -298,7 +326,9 @@ function portFree(port) {
 /**
  * S3: a read-only container's `docker diff` holds only the folders Docker made for its mounts and its
  * working folder (design 5.6: /work/src/<dir>, made empty in the writable layer under the volume).
- * Allowed are those and their parents, and what Docker itself puts in every container.
+ * Allowed are those and their parents, and what Docker itself puts in every container. Docker's
+ * --init lands at /sbin/docker-init, or at /usr/sbin/docker-init where /sbin links to /usr/sbin
+ * (merged /usr: debian:trixie-slim, M5-B2 cpp.R4-app).
  */
 function diffAllowed(inspect) {
   const points = [
@@ -306,6 +336,7 @@ function diffAllowed(inspect) {
     ...Object.keys(inspect.HostConfig?.Tmpfs ?? {}),
     ...(inspect.Config?.WorkingDir ? [inspect.Config.WorkingDir] : []),
     '/sbin/docker-init',
+    '/usr/sbin/docker-init',
     '/etc/hosts',
     '/etc/hostname',
     '/etc/resolv.conf',
@@ -318,6 +349,12 @@ function diffAllowed(inspect) {
   return allowed;
 }
 
+/** How many `docker diff` lines (`A /path`, `C /path`, `D /path`) are outside diffAllowed. */
+export function unexpectedDiff(inspect, diff) {
+  const allowed = diffAllowed(inspect);
+  return diff.filter((e) => !allowed.has(e.replace(/^[ACD] /, ''))).length;
+}
+
 /**
  * One look at a running container for R4; undefined if it has gone. Counts and booleans only: a diff
  * entry or a mount path can be a plaintext name, so none goes to the results.
@@ -327,13 +364,12 @@ async function lookAt(id, target) {
   if (inspect === undefined) return undefined;
   const diff = await docker('diff', id).then(lines, () => undefined);
   if (diff === undefined) return undefined;
-  const allowed = diffAllowed(inspect);
   return {
     kind: inspect.Name.replace(/^\/?sbuild-([a-z]+)-[0-9a-f]{12}$/, '$1'),
     readOnly: inspect.HostConfig?.ReadonlyRootfs === true,
     log: inspect.HostConfig?.LogConfig?.Type ?? 'unknown',
     entries: diff.length,
-    extra: diff.filter((e) => !allowed.has(e.replace(/^[ACD] /, ''))).length,
+    extra: unexpectedDiff(inspect, diff),
     targetInMeta: target.length >= 4 && containerMeta(inspect).includes(target),
     looks: 1,
   };
@@ -492,22 +528,35 @@ const killHard = (pid) => run('powershell.exe', ['-NoProfile', '-Command', `Stop
 async function measureTarget(target, ctx) {
   const { accounts, clone, canary, projectId, outDir } = ctx;
   const t0 = Date.now();
-  // Build. dev1 logs in; the run below logs in as dev2, so neither waits for a fresh OTP step.
-  const build = startCli(['build', target, '--out', outDir], clone, accounts.dev1, 'dev1');
   // R4 while the build runs: the helper and the build container are looked at on every poll, so a
-  // write to the root after the first look still shows.
+  // write to the root after the first look still shows, and when docker says one starts or dies, so a
+  // container shorter than a poll is seen too. Each look merges synchronously after its own await. Events
+  // give the full id and `docker ps -q` the short one, so looks are kept under the short id.
   const looks = new Map();
-  const watching = (async () => {
-    for (let done = false; !done; ) {
-      done = await Promise.race([build.exit.then(() => true), sleep(300).then(() => false)]);
-      for (const id of await running(projectId, 'sbuild-')) {
-        const look = await lookAt(id, target);
-        if (look !== undefined) looks.set(id, looks.has(id) ? mergeLooks(looks.get(id), look) : look);
+  const lookOnce = async (id) => {
+    const look = await lookAt(id, target).catch(() => undefined);
+    const key = id.slice(0, 12);
+    if (look !== undefined) looks.set(key, looks.has(key) ? mergeLooks(looks.get(key), look) : look);
+  };
+  const eventLooks = [];
+  const stopEvents = containerEvents(projectId, (id) => eventLooks.push(lookOnce(id)));
+  let build;
+  let buildCode;
+  try {
+    // Build. dev1 logs in; the run below logs in as dev2, so neither waits for a fresh OTP step.
+    build = startCli(['build', target, '--out', outDir], clone, accounts.dev1, 'dev1');
+    const watching = (async () => {
+      for (let done = false; !done; ) {
+        done = await Promise.race([build.exit.then(() => true), sleep(300).then(() => false)]);
+        for (const id of await running(projectId, 'sbuild-')) await lookOnce(id);
       }
-    }
-  })();
-  const buildCode = await build.exit;
-  await watching;
+    })();
+    buildCode = await build.exit;
+    await watching;
+  } finally {
+    stopEvents();
+  }
+  await Promise.all(eventLooks);
   const seen = [...looks.values()];
   const kinds = new Set(seen.map((l) => l.kind));
   record({

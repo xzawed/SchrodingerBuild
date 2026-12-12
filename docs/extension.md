@@ -463,6 +463,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 |---|---|
 | `--rm`, 이름 `sbuild-<하이픈을 뺀 클론 ID 앞 12자>`, 라벨 `io.sbuild`·`io.sbuild.project`·`io.sbuild.clone` | 멈추면 사라진다. 남은 컨테이너를 라벨과 이름으로 찾아 정리한다 |
 | `--read-only` 루트 | 평문이 컨테이너의 디스크 기반 영역(쓰기 레이어)에 쓰이지 않게 한다 |
+| `--ulimit core=1` | 컨테이너 안 프로세스가 비정상 종료해도 그 메모리(평문 소스, 디버그 값)가 코어 덤프로 호스트에 남지 않게 한다. WSL은 VM 안의 모든 코어 덤프를 Windows의 `%TEMP%\wsl-crashes`로 보낸다. 커널은 이 파이프 덤프에 한도 0을 적용하지 않고, 정확히 1이면 덤프를 버린다(M5-B2 실측). 컨테이너에 `CAP_SYS_RESOURCE`가 없어 안에서 한도를 올릴 수 없다. 한계는 `docs/operations/plaintext-locations.md` |
 | tmpfs `/workspace`(2 GB, `schrodinger.yml`의 `dev.memory`로 바꾼다), `/root`(2 GB), `/tmp`(1 GB), `/run/sbuild`(1 MB) | 평문 작업 공간, 홈·언어 서버 캐시·에디터 서버 데이터, 임시 파일, 생존 파일. 모두 메모리이고 컨테이너와 함께 사라진다 |
 | 저장소 바인드 마운트 `/repo` | 암호문만 오간다. 평문은 컨테이너 경계를 넘지 않는다 |
 | `/repo/.git` 읽기 전용 바인드 마운트 | 컨테이너 안에서 돈 코드(의존성의 빌드 스크립트 등)가 git 훅이나 설정을 심어 호스트의 git으로 실행되지 않게 한다(M3-B D6). `.git`이 폴더(클론)나 파일(git worktree)이 아니면 편집을 시작하지 않는다(`dotGitUnsupported`). 컨테이너 터미널의 git 쓰기 명령은 실패하므로 커밋은 호스트에서 한다 |
