@@ -1257,6 +1257,15 @@ describe('M5-B2 cpp queue', () => {
     expect(steps.filter((s) => /^b(8|4|10)-/.test(s.label ?? '')).map((s) => s.label)).toEqual([]);
   });
 
+  it('keeps the Node.js queue frame: sessions, tree digest, workspace size, B6, B11, terminal, m3b-print and secretScan', () => {
+    const FRAME = ['connect', 'waitFor', 'startEditing', 'stopEditing', 'treeDigest', 'workspaceBytes', 'terminalCanary', 'secretScan'];
+    const frame = (s: RawStep) => FRAME.includes(s.step) || /^b(6|11)-/.test(s.label ?? '') || s.label === 'm3b-print';
+    // Only the secretScan target's label names the language.
+    const asCpp = (s: RawStep) =>
+      s.step === 'secretScan' ? { ...s, targets: (s.targets as { label: string }[]).map((t) => ({ ...t, label: 'cpp-inspect' })) } : s;
+    expect(steps.filter(frame)).toEqual(raw('queue-node.json').filter(frame).map(asCpp));
+  });
+
   it('the B5 queue builds, runs the watch server and sees it before it stops in the debugger', () => {
     const b5 = raw('queue-b5-cpp.json');
     const q = parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', 'queue-b5-cpp.json'), 'utf8'))));
