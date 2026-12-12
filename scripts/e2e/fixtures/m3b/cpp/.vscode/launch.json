@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "m3b-cpp",
+      "type": "lldb-dap",
+      "request": "launch",
+      "program": "${workspaceFolder}/build/m3b-main",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "m3b-build"
+    }
+  ]
+}

@@ -952,7 +952,7 @@ describe('M3-B queue templates', () => {
 // trips when every path exists, so each path is tested on its own in a glob loop.
 describe('B6 host forwarding checks', () => {
   const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
-  for (const lang of ['go', 'python', 'rust', 'node']) {
+  for (const lang of ['go', 'python', 'rust', 'node', 'cpp']) {
     for (const label of ['b6-no-host-forwarding-first-session', 'b6-no-host-forwarding']) {
       it(`${lang}: ${label} checks the agent host paths and each path on its own`, () => {
         const queue = JSON.parse(readFileSync(join(dir, `queue-${lang}.json`), 'utf8')) as { steps: { label?: string; argv?: string[] }[] };
@@ -987,6 +987,7 @@ describe('M5-A hot reload fixtures', () => {
     { lang: 'python', port: 8766, marker: 'm3b_marker.py', watch: SHELL_WATCH },
     { lang: 'rust', port: 8768, marker: 'src/bin/m3b-serve/marker.rs', watch: SHELL_WATCH },
     { lang: 'node', port: 8769, marker: 'src/m3b-marker.ts', watch: 'node --watch src/m3b-serve.ts' },
+    { lang: 'cpp', port: 8770, marker: 'src/m3b_marker.h', watch: SHELL_WATCH },
   ] as const;
 
   for (const { lang, port, marker, watch: watchCommand } of cases) {
@@ -1117,6 +1118,165 @@ describe('M5-B1 node queue', () => {
 
   it('the fixture ignores node_modules', () => {
     expect(readFileSync(join(fixture, '.gitignore'), 'utf8').split(/\r?\n/)).toContain('node_modules/');
+  });
+});
+
+// M5-B2 plan Task 3: the C/C++ measurement queue and fixture ("계획에서 정한 값", Review Focus 2, 3 and 5).
+describe('M5-B2 cpp queue', () => {
+  const e2e = join(__dirname, '..', '..', '..', 'scripts', 'e2e');
+  const fixture = join(e2e, 'fixtures', 'm3b', 'cpp');
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+  // The raw template: `{{file:…}}` arguments stay as written.
+  type RawStep = { step: string; window?: string; label?: string; path?: string; file?: string; line?: number; argv?: string[]; [key: string]: unknown };
+  const raw = (name: string) => (JSON.parse(readFileSync(join(e2e, 'm3b', name), 'utf8')) as { steps: RawStep[] }).steps;
+  const steps = raw('queue-cpp.json');
+  const firstStop = steps.findIndex((s) => s.step === 'stopEditing');
+  const after = (i: number, test: (s: RawStep) => boolean) => steps.findIndex((s, j) => j > i && test(s));
+  const LANG_CHECK = '#include "answer.h"\nint broken = not_declared;\nint used(void) { return compute(); }\n';
+  // The plan's "검사 명령", verbatim.
+  const INDEX_CHECK = ['sh', '-c', String.raw`for i in $(seq 60); do find /workspace/.cache/clangd/index -name '*.idx' 2>/dev/null | grep -q . && exit 0; sleep 1; done; exit 1`];
+  const NO_DOWNLOAD = [
+    'sh',
+    '-c',
+    String.raw`for d in /root/.cursor-server /root/.vscode-server; do [ -d "$d" ] || continue; find "$d" -path '*llvm-vs-code-extensions*' -type f -perm -u+x \( -name 'clangd*' -o -name 'lldb*' \) | grep -q . && exit 1; done; exit 0`,
+  ];
+  const secondDebugs = () => steps.filter((s, i) => i > firstStop && s.step === 'debugRun');
+
+  it('parses, imports with the cpp image and writes a .cpp canary', () => {
+    const parsed = parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', 'queue-cpp.json'), 'utf8')))).steps;
+    expect(parsed.length).toBe(steps.length);
+    expect(steps.find((s) => s.step === 'command' && s.id === 'sbuild.importCode')?.answers).toEqual({ devImage: 'cpp' });
+    expect(steps.find((s) => s.step === 'canaryWrite')).toEqual({ step: 'canaryWrite', window: 'container', dir: 'canary', suffix: '.cpp' });
+    expect(steps.find((s) => s.step === 'canaryFixture')).toEqual({ step: 'canaryFixture', window: 'container', lang: 'cpp', dir: 'tests' });
+  });
+
+  it('the first session waits for lldb-dap, builds and debugs main.cpp right after the B6 checks', () => {
+    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
+    expect(b6).toBeGreaterThan(0);
+    expect(firstStop).toBe(b6 + 4);
+    const mainLine = secondDebugs()[0]?.line;
+    expect(steps.slice(b6 + 1, b6 + 4)).toEqual([
+      { step: 'containerCheck', window: 'container', label: 'b9-first-session-lldb-dap', argv: ['sh', '-c', '{{file:wait-extensions.sh}}', 'sh', 'llvm-vs-code-extensions.lldb-dap'], expectExit: 0, timeoutMs: 1000000 },
+      { step: 'runTask', window: 'container', label: 'm3b-build', timeoutMs: 600000 },
+      { step: 'debugRun', window: 'container', config: 'm3b-cpp', file: 'src/main.cpp', line: mainLine, variable: 'answer', expect: '42', timeoutMs: 1800000, continueOnFail: true },
+    ]);
+  });
+
+  it('after the first stop, one build runs after canaryFixture and before the first languageCheck and runTests', () => {
+    const build = after(firstStop, (s) => s.step === 'runTask' && s.label === 'm3b-build');
+    expect(steps[build]).toEqual({ step: 'runTask', window: 'container', label: 'm3b-build', timeoutMs: 600000 });
+    expect(build).toBeGreaterThan(steps.findIndex((s) => s.step === 'canaryFixture'));
+    expect(build).toBeLessThan(steps.findIndex((s) => s.step === 'languageCheck'));
+    const tests = steps.findIndex((s) => s.step === 'runTests');
+    expect(build).toBeLessThan(tests);
+    expect(steps[tests]).toEqual({ step: 'runTests', window: 'container', discoverMs: 120000, timeoutMs: 1800000, continueOnFail: true });
+  });
+
+  it('(a) checks a .c and a .cpp file after the bundle, the .cpp one also with clangd and its index', () => {
+    const write = steps.findIndex((s) => s.step === 'writeFile' && s.path === 'src/lang_check.c');
+    expect(write).toBeGreaterThan(steps.findIndex((s) => s.label === 'b9-bundle-installed'));
+    const definition = { line: 2, character: 24 };
+    expect(steps.slice(write, write + 8)).toEqual([
+      { step: 'writeFile', window: 'container', path: 'src/lang_check.c', content: LANG_CHECK },
+      { step: 'languageCheck', window: 'container', path: 'src/lang_check.c', definition, diagnostics: true },
+      { step: 'deleteFile', window: 'container', path: 'src/lang_check.c' },
+      { step: 'writeFile', window: 'container', path: 'src/lang_check.cpp', content: LANG_CHECK },
+      { step: 'languageCheck', window: 'container', path: 'src/lang_check.cpp', definition, diagnostics: true },
+      { step: 'containerCheck', window: 'container', label: 'a-clangd', argv: ['pgrep', '-x', 'clangd'], expectExit: 0 },
+      { step: 'containerCheck', window: 'container', label: 'a-clangd-index', argv: INDEX_CHECK, expectExit: 0, timeoutMs: 90000 },
+      { step: 'deleteFile', window: 'container', path: 'src/lang_check.cpp' },
+    ]);
+    // definition.character points at the first letter of `compute` on line 2 (0-based).
+    expect(LANG_CHECK.split('\n')[2].indexOf('compute')).toBe(24);
+    // The test file opens after (a) and before the tests run.
+    const open = steps.findIndex((s) => s.step === 'openFile');
+    expect(steps[open]).toEqual({ step: 'openFile', window: 'container', path: 'tests/canary_test.cpp' });
+    expect(open).toBeGreaterThan(write + 7);
+    expect(open).toBeLessThan(steps.findIndex((s) => s.step === 'runTests'));
+  });
+
+  it('the second session debugs main.cpp, then answer.c, on the lines that set answer', () => {
+    const debugs = secondDebugs();
+    expect(debugs.map((d) => d.file)).toEqual(['src/main.cpp', 'src/answer.c']);
+    // The same ceiling as the other language queues: the first debug in a fresh profile can be slow (M5-A finding 2).
+    const rustDebug = raw('queue-rust.json').find((s) => s.step === 'debugRun');
+    const setsAnswer: Record<string, RegExp> = { 'src/main.cpp': /^\s*int answer = compute\(\);/, 'src/answer.c': /^\s*int answer = 6 \* 7;/ };
+    for (const d of debugs) {
+      expect(d).toMatchObject({ window: 'container', config: 'm3b-cpp', variable: 'answer', expect: '42', timeoutMs: rustDebug?.timeoutMs });
+      const lines = readFileSync(join(fixture, ...String(d.file).split('/')), 'utf8').split(/\r?\n/);
+      const line = d.line as number;
+      expect(lines[line - 1]).toMatch(setsAnswer[String(d.file)]);
+      expect(lines[line]).toContain('answer');
+    }
+    const inputs = steps.find((s) => s.step === 'debugInputs');
+    expect(inputs).toMatchObject({ window: 'container', config: 'm3b-cpp', file: 'src/main.cpp', line: debugs[0].line });
+  });
+
+  it('the fixture launches build/m3b-main with lldb-dap after m3b-build, and leaves ASLR to the Machine setting', () => {
+    const launch = JSON.parse(readFileSync(join(fixture, '.vscode', 'launch.json'), 'utf8')) as { version: string; configurations: Record<string, unknown>[] };
+    expect(launch.version).toBe('0.2.0');
+    const config = launch.configurations.find((c) => c.name === 'm3b-cpp');
+    expect(config).toMatchObject({ type: 'lldb-dap', request: 'launch', program: '${workspaceFolder}/build/m3b-main', preLaunchTask: 'm3b-build' });
+    // Any value here, even an empty list, would override lldb-dap.initCommands from the Machine settings.
+    expect(config).not.toHaveProperty('initCommands');
+    expect(config).not.toHaveProperty('disableASLR');
+  });
+
+  it('the fixture builds with Debug and watches the marker header', () => {
+    const { tasks } = JSON.parse(readFileSync(join(fixture, '.vscode', 'tasks.json'), 'utf8')) as { tasks: { label: string; command: string }[] };
+    expect(tasks.find((t) => t.label === 'm3b-build')?.command).toBe('cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug && cmake --build build');
+    expect(tasks.find((t) => t.label === 'm3b-watch')?.command).toBe("sh .vscode/m3b-watch.sh h sh -c 'cmake --build build --target m3b-serve && exec build/m3b-serve'");
+  });
+
+  it('the bundle check waits for the three extensions', () => {
+    expect(steps.find((s) => s.label === 'b9-bundle-installed')?.argv).toEqual([
+      'sh',
+      '-c',
+      '{{file:wait-extensions.sh}}',
+      'sh',
+      'llvm-vs-code-extensions.vscode-clangd',
+      'llvm-vs-code-extensions.lldb-dap',
+      'matepek.vscode-catch2-test-adapter',
+    ]);
+  });
+
+  it('checks that no clangd or lldb was downloaded, after the last debugRun and before secretScan', () => {
+    const at = steps.findIndex((s) => s.label === 'c-no-download');
+    expect(steps[at]).toEqual({ step: 'containerCheck', window: 'container', label: 'c-no-download', argv: NO_DOWNLOAD, expectExit: 0 });
+    expect(at).toBeGreaterThan(steps.map((s) => s.step).lastIndexOf('debugRun'));
+    expect(at).toBeLessThan(steps.findIndex((s) => s.step === 'secretScan'));
+  });
+
+  it('has no B8, B4 or B10 steps', () => {
+    expect(steps.filter((s) => /^b(8|4|10)-/.test(s.label ?? '')).map((s) => s.label)).toEqual([]);
+  });
+
+  it('the B5 queue builds, runs the watch server and sees it before it stops in the debugger', () => {
+    const b5 = raw('queue-b5-cpp.json');
+    const q = parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', 'queue-b5-cpp.json'), 'utf8'))));
+    expect(q.steps.length).toBe(b5.length);
+    expect(b5).toEqual([
+      { step: 'startEditing', window: 'local', account: 'dev1', switchTimeoutMs: 1800000 },
+      { step: 'waitFor', window: 'container', condition: { kind: 'wsEngineRunning' }, timeoutMs: 900000 },
+      { step: 'runTask', window: 'container', label: 'm3b-build', timeoutMs: 600000 },
+      { step: 'runTask', window: 'container', label: 'm3b-watch', timeoutMs: 180000, detach: true },
+      { step: 'portCheck', window: 'container', port: 8770, timeoutMs: 180000, expectBody: 'm3b-v1' },
+      { step: 'debugRun', window: 'container', config: 'm3b-cpp', file: 'src/main.cpp', line: secondDebugs()[0]?.line, variable: 'answer', expect: '42', timeoutMs: 600000, keepStopped: true },
+      { step: 'mark', window: 'container', label: 'b5-ready' },
+      { step: 'wait', window: 'container', ms: 1500000 },
+    ]);
+  });
+
+  it('the fixture ignores its build folder and the clangd index', () => {
+    const lines = readFileSync(join(fixture, '.gitignore'), 'utf8').split(/\r?\n/);
+    expect(lines).toContain('build/');
+    expect(lines).toContain('.cache/');
   });
 });
 
