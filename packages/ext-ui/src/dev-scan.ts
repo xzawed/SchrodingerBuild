@@ -177,6 +177,26 @@ export function hitTotal(hits: Hits): number {
   return Object.values(hits).reduce((n, v) => n + v, 0);
 }
 
+/** What a `secretScan` verdict reads from one target. `maxFiles` caps the files read there (after mtime skipping). */
+export interface ScanOutcome {
+  hits: Hits;
+  error?: string;
+  files?: number;
+  maxFiles?: number;
+}
+
+/**
+ * A step passes with no hits, no failed target and no capped target over its cap. A capped folder that does not exist
+ * holds no files: M5-B2 e2e caps `%TEMP%\wsl-crashes` at 0 new files, since a crash dump there is container memory
+ * whether or not a canary was in it, and WSL creates the folder only at its first dump.
+ */
+export function scanVerdict(targets: readonly ScanOutcome[]): { ok: boolean; totalHits: number; failedTargets: number; overFileTargets: number } {
+  const totalHits = targets.reduce((n, t) => n + hitTotal(t.hits), 0);
+  const failedTargets = targets.filter((t) => t.error !== undefined && !(t.maxFiles !== undefined && t.error === 'NotFound')).length;
+  const overFileTargets = targets.filter((t) => t.maxFiles !== undefined && (t.files ?? 0) > t.maxFiles).length;
+  return { ok: totalHits === 0 && failedTargets === 0 && overFileTargets === 0, totalHits, failedTargets, overFileTargets };
+}
+
 function relPosix(root: string, p: string): string {
   if (p === root) return '';
   return relative(root, p).split(sep).join('/');
