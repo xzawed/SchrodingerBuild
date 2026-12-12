@@ -148,7 +148,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
   **[M5-B1 실측]** Node.js의 컨테이너 최대 메모리는 Cursor 1.50–1.53 GiB, VS Code 1.29–1.44 GiB였다. 스파이크 값보다 높지 않다. `npm ci` 뒤 `/workspace`는 28.1 MiB(그 가운데 `node_modules` 25.7 MiB), `/root`는 14.2 MiB였다(VS Code에서 잼). 그래서 `dev.memory` 기본 2g와 Docker 권장 2 GiB 이상을 그대로 두고, 실측 예제의 `schrodinger.yml`에도 `memory`를 두지 않는다(`docs/superpowers/reports/2026-12-12-m5b1-e2e.md`, `docs/extension.md` "Docker Desktop 요구 사항").
 
-  **[M5-B2 실측]** C/C++의 컨테이너 최대 메모리(언어 서버·시험·디버그까지 돈 두 번째 세션)는 Cursor 1.21–1.37 GiB, VS Code 1.26–1.27 GiB였다. 큐가 멈춘 뒤에도 정리 전까지 떠 있던 Cursor 두 회차는 1.41, 1.54 GiB였다(clangd 색인이 끝까지 돌았다). 스파이크 값(Cursor 1.46, VS Code 0.92 GiB)과 비슷하고 2 GiB 안이다. 빌드·시험·색인 뒤 `/workspace`는 약 1.6 MB, `/root`는 약 171 MB였다(Cursor, 두 번째 세션 끝). VS Code의 새 세션(빌드 하나 뒤)에서 `/root`는 약 7 MB였다. 그래서 `dev.memory` 기본 2g와 Docker 권장 2 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b2-e2e.md`).
+  **[M5-B2 실측]** C/C++의 컨테이너 최대 메모리(언어 서버·시험·디버그까지 돈 두 번째 세션)는 Cursor 1.21–1.37 GiB, VS Code 1.26–1.27 GiB였다. 두 번째 세션의 디버그 전에 큐가 멈춰 정리 전까지 더 떠 있던 Cursor 두 회차는 1.41, 1.54 GiB였다. Cursor는 스파이크 값(1.46 GiB)과 비슷하고, VS Code는 스파이크 값(0.92 GiB)보다 높다. 모두 2 GiB 안이다. 빌드·시험·색인 뒤 `/workspace`는 약 1.6 MB, `/root`는 약 171 MB였다(Cursor, 두 번째 세션 끝). VS Code의 새 세션(빌드 하나 뒤)에서 `/root`는 약 7 MB였다. 그래서 `dev.memory` 기본 2g와 Docker 권장 2 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b2-e2e.md`).
 
 ## 4. Node.js (`node`, M5-B1)
 
