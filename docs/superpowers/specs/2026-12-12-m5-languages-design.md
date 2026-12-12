@@ -16,6 +16,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - **[로드맵]** `docs/superpowers/specs/2026-12-11-phase1-completion-roadmap-design.md`: 3.1(언어 표), 3.2(요청자가 승인한 기본 선택), 6.1 `[M5-A 스파이크]`, 6.2 `[M5-A 구현]`, 6.4(감시 실행), 7장 W3–W6, 9장(위험).
 - **[스파이크]** `docs/superpowers/reports/2026-12-12-m5a-spikes.md`. Cursor 3.31.15, VS Code 1.150.0.
 - **[M5-A 실측]** `docs/superpowers/reports/2026-12-12-m5a-e2e.md`. 발견 1(VS Code 에이전트 호스트), 발견 2(CodeLLDB 첫 디버그).
+- **[에이전트 호스트 실측]** `docs/superpowers/reports/2026-12-12-agent-host-forwarding-e2e.md`. 발견 1을 고친 뒤(PR #150–#152) VS Code 1.150.0과 Cursor로 잰 것.
 - **[M3-B]** M3-B 설계 5.3(Rust 이미지와 로그인 셸 PATH), 5.5(설치와 신뢰), 5.6(`dev` 절, pip `http-v2`), 5.9(Machine 설정을 늦게 읽음), 7장(B1–B11).
 - **[계획]** `docs/superpowers/plans/2026-12-11-m5a-language-groundwork.md` "계획에서 정한 값"(언어 ID 형식, 포트, 표식, 감시 스크립트).
 - **[이미지 조회]** `docker buildx imagetools inspect <이미지>`, 2026-12-12. 내려받지 않고 목록(index) 다이제스트와 linux/amd64 설정(`Env`, `Labels`, `Volumes`)만 읽었다.
@@ -47,7 +48,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - **`dev-queue.ts`의 `CANARY_FIXTURES[<id>]`와 `CANARY_SUFFIXES`.** `Record<FixtureLang, …>`이라 목록에 ID를 더하면 타입 검사가 그 항목을 요구한다. 그래서 canary 모양은 7장 n.4(실측 예제)가 아니라 등록 PR에 들어간다. n.4 행의 "언어 항목의 canary 모양"은 [로드맵] 6.2 `[M5-A 구현]`으로 자리가 바뀐 것이다.
 - 시험의 기대값: `languages.test.ts`의 고르기 목록(지금 세 항목을 정확히 비교한다), `extension-bundles.test.ts`(두 편집기 묶음, 아키텍처별 생략, 안내 문구), `languages.test.ts`의 `devCacheTarget keeps the cache paths`(캐시 이름 → 경로)와 `container.test.ts`(볼륨 마운트), C#은 `pinned.test.mjs`와 `packages/ext-ui/.vscodeignore`의 `!resources/csharp-linux-x64.vsix`(그 시험이 요구한다. 없으면 vsce가 파일을 뺀다).
 - 문서: `docs/extension.md`(이미지 표, `dev.caches` 목록, 묶음 표), `docs/operations/offline-mirror.md`(이미지 이름, C#은 고정 VSIX).
-- **판 올림(AGENTS.md):** `images/`를 바꾸므로 `packages/ext-ui/package.json`, `ext-protocol`의 `src`를 바꾸므로 `packages/ext-workspace/package.json`을 그때 `master`에서 하나씩 올린다(2026-12-12 `origin/master`: `sbuild-ui` 0.2.0, `sbuild-workspace` 0.3.18). M5-B2와 M5-B4는 `sync`(3.7)도 바꾼다. 같은 PR이면 올림은 한 번이다.
+- **판 올림(AGENTS.md):** `images/`를 바꾸므로 `packages/ext-ui/package.json`, `ext-protocol`의 `src`를 바꾸므로 `packages/ext-workspace/package.json`을 그때 `master`에서 하나씩 올린다(2026-12-12 `origin/master` `f0f5b71`: `sbuild-ui` 0.2.1, `sbuild-workspace` 0.3.18). M5-B2와 M5-B4는 `sync`(3.7)도 바꾼다. 같은 PR이면 올림은 한 번이다.
 - 언어끼리 등록 PR이 겹칠 수 있다([로드맵] 7.1). 같은 판으로 올린 두 PR을 막는 필수 상태 검사(WBS 1.2)가 켜졌는지는 각 언어 계획에서 확인한다.
 
 ### 3.3 개발 이미지
@@ -55,6 +56,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 틀은 `images/dev-go`·`dev-rust`와 같다. 기반은 `<태그>@sha256:<목록 다이제스트>`로 고정하고, `apt`로 `tini`·`procps`를 넣고, `common/sbuild-watch`를 복사하고, `/run/sbuild /repo /workspace`를 만들고, `HOME=/root`, 라벨 `io.sbuild.dev-image=1`·`io.sbuild.lang=<id>`, `WORKDIR /workspace`, 진입점 `tini -- sbuild-watch`다.
 
 - 네 기반 모두 `Volumes`를 선언하지 않는다([이미지 조회]). `SBUILD_`로 시작하는 환경 변수도 없다.
+- `sbuild-watch`는 0.2초마다 에이전트 호스트 전달 경로(`/tmp/vscode-ah-*`, `/root/.gnupg/S.*`)를 지운다(PR #150). 소수 초 `sleep`과 `stat -c`가 필요하다. 네 기반은 Debian·Ubuntu라 GNU coreutils다. 새 이미지도 `pnpm images:test` 1–10번을 모두 통과해야 한다. 9번은 이미지에 `gpgconf`가 있으면 그 소켓이 `/root/.gnupg/S.` 아래인지도 본다.
 - 기반 이미지의 진입점(`docker-entrypoint.sh`, `/__cacert_entrypoint.sh` 등)은 고정 진입점이 덮는다.
 - `apt` 패키지는 판을 고정하지 않는다. 이미지는 사용자의 PC에서 VSIX의 빌드 컨텍스트로 처음 만든다(`local-window.ts`). 그래서 `TOOL_CHECKS`가 주·부 판을 정규식으로 고정한다(Go·Rust와 같음).
 - **로그인 셸 PATH:** 편집기는 로그인 셸로 환경을 읽고, Debian의 `/etc/profile`은 root의 PATH를 기본값으로 덮는다([M3-B] 5.3). 그래서 네 언어 모두 `TOOL_CHECKS`에 `bash -lc 'command -v <도구>'`를 넣는다.
@@ -281,7 +283,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
 ## 8. 실측 기준 (n.5)
 
-편집기는 Cursor(그때의 최신, 스파이크는 3.31.15)와 VS Code다. VS Code는 에이전트 호스트 문제를 고칠 때까지 1.144–1.148로 잰다(AGENTS.md "환경", [M5-A 실측] 발견 1). 스파이크의 VS Code 값은 1.150.0과 스파이크 하네스의 설치 명령으로 잰 것이다. 제품 경로(서버 CLI 설치)로 다시 잰다. 편집기는 한 번에 하나만 띄운다.
+편집기는 Cursor(그때의 최신, 스파이크는 3.31.15)와 VS Code다. VS Code는 제품이 받는 하한(1.144) 이상으로 잰다(AGENTS.md "환경"). 에이전트 호스트 문제([M5-A 실측] 발견 1)는 고쳤고 편집 막음도 풀었다([에이전트 호스트 실측]). 스파이크의 VS Code 값은 1.150.0과 스파이크 하네스의 설치 명령으로 잰 것이다. 제품 경로(서버 CLI 설치)로 다시 잰다. 편집기는 한 번에 하나만 띄운다.
 
 | 항목 | 통과 기준 | 방법 |
 |---|---|---|
@@ -294,7 +296,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 | 조건 3 | 편집기 자체 기록(D5) 밖에서 canary 0건. 터미널·작업 출력의 canary는 어디서도 0건 | `secretScan`, M3-B B3의 검색 대상 |
 | 조건 13 | 디버거가 멈춰 있고 감시 서버가 도는 중에 편집기 프로세스 트리를 죽이면 5분 안에 컨테이너가 사라진다. 새 이미지가 `pnpm images:test`의 5–7번(감시 종료, 자식 종료)을 통과한다 | B5 (다)와 같은 방법, 라벨로 거른 `docker ps` |
 | B4 캐시 | 3.6의 자기 패키지 시나리오 뒤 캐시 볼륨에서 canary 0. 캐시가 비어 헛통과하지 않는다(`cache-scan.py` 종료 코드 5가 아님). Java는 `installed/`에 자기 산출물이 있다. Node.js와 C/C++는 캐시가 없어 재지 않는다 | `cache-scan.py`. `python3`가 없으면 6장의 별도 컨테이너 |
-| B6, B11 | M3-B와 같다 | 기존 단계 |
+| B6, B11 | M3-B와 같다. B6는 에이전트 호스트 전달 경로(`/tmp/vscode-ah-*`, 종료 코드 4)도 본다([에이전트 호스트 실측]) | 기존 단계 |
 | B8 받기(프록시) | Node.js `npm ci`, Java `mvn -B -q test-compile`, C# `dotnet restore`가 종료 코드 0. C/C++는 받는 것이 없어 재지 않는다 | `containerCheck` |
 | B9 묶음 | 묶음과 함께 설치되는 확장이 모두 있다. Cursor의 신뢰 대화 상자 수를 적는다 | `wait-extensions.sh`, UI 자동화 |
 | Java 설정 | Machine 설정만으로(작업 공간 설정 없이) 디버그 시작이 빌드 실패 모달에 붙잡히지 않는다. 실패하면 3.5의 대안 | `debugRun` |
