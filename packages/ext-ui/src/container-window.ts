@@ -27,7 +27,7 @@ import {
   reloadCanceled,
 } from './container.js';
 import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
-import { bundleNotice, bundleToInstall, installOutcome, languageBundle, type BundleItem } from './extension-bundles.js';
+import { bundleNotice, bundleToInstall, declinedNotice, installOutcome, languageBundle, type BundleItem } from './extension-bundles.js';
 import { UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
@@ -689,7 +689,7 @@ export class ContainerWindow {
     void this.ctx.prompts.message(
       'languageExtensionDeclined',
       'warn',
-      `SchrodingerBuild: ${id}를 설치하지 않아 그 언어의 디버그·언어 기능 없이 편집을 계속합니다.`,
+      declinedNotice(id),
       undefined,
     );
   }
