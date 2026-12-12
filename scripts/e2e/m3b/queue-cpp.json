@@ -257,8 +257,8 @@
       "label": "a-clangd",
       "argv": [
         "pgrep",
-        "-x",
-        "clangd"
+        "-f",
+        "^/usr/bin/clangd( |$)"
       ],
       "expectExit": 0
     },
