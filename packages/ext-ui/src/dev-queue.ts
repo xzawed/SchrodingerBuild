@@ -317,6 +317,8 @@ export interface PathScanOptions {
   maxFileBytes?: number;
   skipDirs?: string[];
   locations?: true;
+  /** The step fails when more files than this were read here; a missing folder then counts as none (`scanVerdict`). */
+  maxFiles?: number;
 }
 
 /**
@@ -665,9 +667,10 @@ function limitedStrings(v: unknown, at: string, max: number, test: (s: string) =
 function pathScanOptions(v: unknown, at: string): PathScanOptions | undefined {
   if (v === undefined) return undefined;
   if (!isObj(v)) throw new QueueError(at);
-  allowKeys(v, at, ['modifiedSinceMs', 'skipExtensions', 'maxFileBytes', 'skipDirs', 'locations']);
+  allowKeys(v, at, ['modifiedSinceMs', 'skipExtensions', 'maxFileBytes', 'skipDirs', 'locations', 'maxFiles']);
   const modifiedSinceMs = optInt(v, 'modifiedSinceMs', at, 0, MAX_SAFE_INT);
   const maxFileBytes = optInt(v, 'maxFileBytes', at, 1, MAX_SAFE_INT);
+  const maxFiles = optInt(v, 'maxFiles', at, 0, MAX_SAFE_INT);
   const locations = optTrue(v, 'locations', at);
   const skipExtensions = v.skipExtensions === undefined ? undefined : limitedStrings(v.skipExtensions, `${at}.skipExtensions`, 32, (s) => SCAN_EXT.test(s));
   const skipDirs = v.skipDirs === undefined ? undefined : limitedStrings(v.skipDirs, `${at}.skipDirs`, 64, isSafeRelPath);
@@ -677,6 +680,7 @@ function pathScanOptions(v: unknown, at: string): PathScanOptions | undefined {
   if (maxFileBytes !== undefined) options.maxFileBytes = maxFileBytes;
   if (skipDirs !== undefined) options.skipDirs = skipDirs;
   if (locations !== undefined) options.locations = locations;
+  if (maxFiles !== undefined) options.maxFiles = maxFiles;
   return Object.keys(options).length === 0 ? undefined : options;
 }
 
