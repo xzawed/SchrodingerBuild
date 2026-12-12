@@ -54,7 +54,19 @@ test('devImagePickItems keeps the picker labels and order', () => {
     { label: 'python', description: 'Python 3.12' },
     { label: 'rust', description: 'Rust 1.88 + rust-src' },
     { label: 'node', description: 'Node.js 26 + npm' },
+    { label: 'cpp', description: 'C/C++ (clang 19, CMake)' },
   ]);
+});
+
+test('C/C++ settings point the extensions at the image tools and open ASLR', () => {
+  // M5-B2 plan Review Focus 1: exactly these four, and ASLR through initCommands only (M5 language design 5).
+  expect(LANGUAGES.cpp.settings).toEqual({
+    'clangd.path': '/usr/bin/clangd',
+    'clangd.checkUpdates': false,
+    'lldb-dap.executable-path': '/usr/bin/lldb-dap-19',
+    'lldb-dap.initCommands': ['settings set target.disable-aslr false'],
+  });
+  expect('lldb-dap.disableASLR' in LANGUAGES.cpp.settings).toBe(false);
 });
 
 test('devCacheTarget keeps the cache paths', () => {

@@ -503,6 +503,10 @@ test('machineSettings has the three autosave values from design 7', () => {
     'basedpyright.importStrategy': 'useBundled',
     'python.languageServer': 'None',
     'cursorpyright.disableLanguageServices': true,
+    'clangd.path': '/usr/bin/clangd',
+    'clangd.checkUpdates': false,
+    'lldb-dap.executable-path': '/usr/bin/lldb-dap-19',
+    'lldb-dap.initCommands': ['settings set target.disable-aslr false'],
     'dev.containers.copyGitConfig': false,
     'dev.containers.enableSSHAgentForwarding': false,
     'dev.containers.enableGPGAgentForwarding': false,
@@ -694,6 +698,15 @@ test('machineSettings turns the pulled-along Python language servers off', () =>
   const s = machineSettings();
   expect(s['python.languageServer']).toBe('None');
   expect(s['cursorpyright.disableLanguageServices']).toBe(true);
+});
+
+// M5-B2: the image's clangd and lldb-dap, and ASLR left on for the default seccomp profile (M5 language design 5).
+test('machineSettings carries the C/C++ keys', () => {
+  const s = machineSettings();
+  expect(s['clangd.path']).toBe('/usr/bin/clangd');
+  expect(s['clangd.checkUpdates']).toBe(false);
+  expect(s['lldb-dap.executable-path']).toBe('/usr/bin/lldb-dap-19');
+  expect(s['lldb-dap.initCommands']).toEqual(['settings set target.disable-aslr false']);
 });
 
 // M3-B Task 6: the editor's git config copy (design 5.9).

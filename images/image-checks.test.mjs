@@ -56,3 +56,16 @@ test("node checks are the design's", () => {
     [['tini', '--version'], '^tini version', 'm'],
   ]);
 });
+
+// M5 language design 3.3 and the M5-B2 plan's Global Constraints.
+test("cpp checks are the design's", () => {
+  assert.deepEqual(plain(TOOL_CHECKS.cpp), [
+    [['clang', '--version'], 'clang version 19\\.', 'm'],
+    [['clangd', '--version'], 'clangd version 19\\.', 'm'],
+    [['cmake', '--version'], '^cmake version 3\\.31\\.', 'm'],
+    [['ninja', '--version'], '^1\\.\\d+', 'm'],
+    [['bash', '-lc', 'command -v clangd'], '^\\/usr\\/bin\\/clangd$', 'm'],
+    [['bash', '-lc', 'command -v lldb-dap'], '^\\/usr\\/local\\/bin\\/lldb-dap$', 'm'],
+    [['tini', '--version'], '^tini version', 'm'],
+  ]);
+});
