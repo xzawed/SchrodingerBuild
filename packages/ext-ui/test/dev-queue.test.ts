@@ -1071,7 +1071,9 @@ describe('M5-B1 node queue', () => {
     const debug = parsed().find((s) => s.step === 'debugRun');
     const inputs = parsed().find((s) => s.step === 'debugInputs');
     expect(debug).toMatchObject({ config: 'm3b-node', file: 'src/main.ts', variable: 'answer', expect: '42' });
-    expect((debug as { timeoutMs?: number }).timeoutMs).toBeGreaterThan(0);
+    // The same ceiling as the other language queues: the first debug in a fresh profile can be slow (M5-A finding 2).
+    const rustDebug = raw('queue-rust.json').find((s) => s.step === 'debugRun');
+    expect((debug as { timeoutMs?: number }).timeoutMs).toBe(rustDebug?.timeoutMs);
     expect(inputs).toMatchObject({ config: 'm3b-node', file: 'src/main.ts', line: (debug as { line: number }).line });
     const lines = readFileSync(join(fixture, 'src', 'main.ts'), 'utf8').split(/\r?\n/);
     const line = (debug as { line: number }).line;
@@ -1082,7 +1084,9 @@ describe('M5-B1 node queue', () => {
   it('the fixture launches main.ts with the built-in Node.js debugger', () => {
     const launch = JSON.parse(readFileSync(join(fixture, '.vscode', 'launch.json'), 'utf8')) as { version: string; configurations: Record<string, unknown>[] };
     expect(launch.version).toBe('0.2.0');
-    expect(launch.configurations).toContainEqual(expect.objectContaining({ name: 'm3b-node', type: 'node', request: 'launch' }));
+    expect(launch.configurations).toContainEqual(
+      expect.objectContaining({ name: 'm3b-node', type: 'node', request: 'launch', program: '${workspaceFolder}/src/main.ts' }),
+    );
   });
 
   it('the bundle check waits for vitest.explorer', () => {
