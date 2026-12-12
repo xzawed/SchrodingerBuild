@@ -157,6 +157,12 @@ test('devImage rust is the built-in image, not an image reference', () => {
   expect(parseProjectConfig('devImage: rust\n').devImage).toEqual({ kind: 'builtin', lang: 'rust' });
 });
 
+// M5-B1: `node` used to be read as the Docker Hub image reference, which has no dev image label.
+test('devImage node is the built-in image, not an image reference', () => {
+  expect(parseProjectConfig('devImage: node\n').devImage).toEqual({ kind: 'builtin', lang: 'node' });
+  expect(parseProjectConfig('devImage: node:26\n').devImage).toEqual({ kind: 'image', ref: 'node:26' });
+});
+
 test('dev parses memory and cache names', () => {
   const config = parseProjectConfig('dev:\n  memory: 4g\n  caches: [cargo-registry, cargo-git]\n');
   expect(config.dev).toEqual({ memoryBytes: 4294967296, caches: ['cargo-registry', 'cargo-git'] });

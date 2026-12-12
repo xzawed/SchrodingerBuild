@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { bundleNotice, bundleToInstall, installDeclined, installOutcome, languageBundle, missingItems, pulledAlong } from '../src/extension-bundles.js';
+import { bundleNotice, bundleToInstall, declinedNotice, installDeclined, installOutcome, languageBundle, missingItems, pulledAlong } from '../src/extension-bundles.js';
 
 // M3-B design 5.2 and 5.5.
 
@@ -30,6 +30,18 @@ test("languageBundle lists each editor's extensions", () => {
     ],
     skipped: [],
   });
+  const node = { items: [{ id: 'vitest.explorer', from: 'gallery' }], skipped: [] };
+  expect(languageBundle('node', 'cursor', 'amd64')).toEqual(node);
+  expect(languageBundle('node', 'code', 'amd64')).toEqual(node);
+});
+
+test('Node.js gets the same bundle on any architecture', () => {
+  // vitest.explorer is a marketplace extension, not a pinned VSIX: nothing to skip (M5-B1 plan, Review Focus 5).
+  const node = { items: [{ id: 'vitest.explorer', from: 'gallery' }], skipped: [] };
+  for (const arch of ['arm64', undefined]) {
+    expect(languageBundle('node', 'cursor', arch)).toEqual(node);
+    expect(languageBundle('node', 'code', arch)).toEqual(node);
+  }
 });
 
 test('Cursor skips the rust-analyzer VSIX on other architectures', () => {
@@ -60,6 +72,19 @@ test('bundleNotice names pulled-along extensions', () => {
   const code = bundleNotice(languageBundle('python', 'code', 'amd64').items, 'code');
   for (const id of ['ms-python.vscode-pylance', 'ms-python.vscode-python-envs']) expect(code).toContain(id);
   expect(pulledAlong('golang.go', 'cursor')).toEqual([]);
+  expect(pulledAlong('vitest.explorer', 'cursor')).toEqual([]);
+  expect(pulledAlong('vitest.explorer', 'code')).toEqual([]);
+});
+
+test('the install and decline notices do not promise a debugger or a language server', () => {
+  // Node.js installs only the Testing view; TypeScript and the debugger are built into the editor (M5-B1 review).
+  const notice = bundleNotice(languageBundle('node', 'cursor', 'amd64').items, 'cursor');
+  expect(notice).toContain('vitest.explorer');
+  expect(notice).toContain('평문 코드를 읽습니다');
+  expect(notice).not.toMatch(/디버거|언어 서버/);
+  expect(declinedNotice('vitest.explorer')).toBe(
+    'SchrodingerBuild: vitest.explorer를 설치하지 않아 그 확장의 기능(디버그, 언어 기능, 시험 화면 등) 없이 편집을 계속합니다.',
+  );
 });
 
 test('installDeclined is the cancellation the trust dialog causes, nothing else', () => {

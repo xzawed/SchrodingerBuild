@@ -20,4 +20,11 @@ export const TOOL_CHECKS = {
     [['rustup', 'component', 'list', '--installed'], /^rust-src\b/m],
     [['tini', '--version'], /^tini version/m],
   ],
+  node: [
+    [['node', '--version'], /^v26\./m],
+    [['npm', '--version'], /^11\./m],
+    // /usr/local/bin is inside the PATH that Debian's /etc/profile sets for root.
+    [['bash', '-lc', 'command -v node'], /^\/usr\/local\/bin\/node$/m],
+    [['tini', '--version'], /^tini version/m],
+  ],
 };
