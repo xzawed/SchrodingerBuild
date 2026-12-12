@@ -228,7 +228,7 @@ node scripts/e2e/onprem.mjs down
 
 ## M3-A 봉인 빌드와 실행 (`m3a.mjs`)
 
-계획: `docs/superpowers/plans/2026-11-27-m3a-sealed-build-run.md` Task 10. 에디터는 띄우지 않는다. `examples/`의 네 대상(`rust`, `go`, `python`, `node`)을 `sbuild build`로 봉인하고 `sbuild run`으로 실행한다.
+계획: `docs/superpowers/plans/2026-11-27-m3a-sealed-build-run.md` Task 10. 에디터는 띄우지 않는다. `examples/`의 다섯 대상(`rust`, `go`, `python`, `node`, `cpp`)을 `sbuild build`로 봉인하고 `sbuild run`으로 실행한다.
 
 ```powershell
 node scripts/e2e/onprem.mjs up
@@ -247,7 +247,7 @@ node scripts/e2e/m3a.mjs clean
 
 | 항목 | 하네스가 보는 것 |
 |---|---|
-| R1 | 봉인 파일 바이트에 표식, 그 대상의 소스·결과물 파일 이름, 대상 이름이 없다. 4바이트 미만(`go`)은 우연히 맞을 수 있어 보지 않는다 |
+| R1 | 봉인 파일 바이트에 표식, 그 대상의 소스·결과물 파일 이름, 대상 이름이 없다. 4바이트 미만(`go`, `cpp`)은 우연히 맞을 수 있어 보지 않는다 |
 | R2 | `http://127.0.0.1:<포트>/`가 `<언어>:<표식>`이다 |
 | R3 | 클론, 출력 폴더, `%TEMP%`·`%LOCALAPPDATA%`에 표식이 없다. 뒤의 둘은 측정 시작 뒤 바뀐 파일만 읽고, `%LOCALAPPDATA%\Docker`와 `.vhdx`는 뺀다 |
 | R4 | 빌드 중의 도우미·빌드 컨테이너와 실행 중의 앱 컨테이너: 로그 드라이버가 `none`이고, `docker diff`가 마운트 지점과 Docker 자신의 파일(`/sbin/docker-init`, `/etc/hosts` 등)뿐이다. 앱 컨테이너의 이름·라벨·마운트·네트워크에 대상 이름이 없다. 환경 이미지의 `docker save`와 캐시 볼륨 파일에 표식이 없다 |
