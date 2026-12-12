@@ -530,25 +530,32 @@ async function measureTarget(target, ctx) {
   const t0 = Date.now();
   // R4 while the build runs: the helper and the build container are looked at on every poll, so a
   // write to the root after the first look still shows, and when docker says one starts or dies, so a
-  // container shorter than a poll is seen too. Each look merges synchronously after its own await.
+  // container shorter than a poll is seen too. Each look merges synchronously after its own await. Events
+  // give the full id and `docker ps -q` the short one, so looks are kept under the short id.
   const looks = new Map();
   const lookOnce = async (id) => {
-    const look = await lookAt(id, target);
-    if (look !== undefined) looks.set(id, looks.has(id) ? mergeLooks(looks.get(id), look) : look);
+    const look = await lookAt(id, target).catch(() => undefined);
+    const key = id.slice(0, 12);
+    if (look !== undefined) looks.set(key, looks.has(key) ? mergeLooks(looks.get(key), look) : look);
   };
   const eventLooks = [];
   const stopEvents = containerEvents(projectId, (id) => eventLooks.push(lookOnce(id)));
-  // Build. dev1 logs in; the run below logs in as dev2, so neither waits for a fresh OTP step.
-  const build = startCli(['build', target, '--out', outDir], clone, accounts.dev1, 'dev1');
-  const watching = (async () => {
-    for (let done = false; !done; ) {
-      done = await Promise.race([build.exit.then(() => true), sleep(300).then(() => false)]);
-      for (const id of await running(projectId, 'sbuild-')) await lookOnce(id);
-    }
-  })();
-  const buildCode = await build.exit;
-  await watching;
-  stopEvents();
+  let build;
+  let buildCode;
+  try {
+    // Build. dev1 logs in; the run below logs in as dev2, so neither waits for a fresh OTP step.
+    build = startCli(['build', target, '--out', outDir], clone, accounts.dev1, 'dev1');
+    const watching = (async () => {
+      for (let done = false; !done; ) {
+        done = await Promise.race([build.exit.then(() => true), sleep(300).then(() => false)]);
+        for (const id of await running(projectId, 'sbuild-')) await lookOnce(id);
+      }
+    })();
+    buildCode = await build.exit;
+    await watching;
+  } finally {
+    stopEvents();
+  }
   await Promise.all(eventLooks);
   const seen = [...looks.values()];
   const kinds = new Set(seen.map((l) => l.kind));
