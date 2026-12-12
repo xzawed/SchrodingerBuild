@@ -396,9 +396,11 @@ describe('examples/schrodinger.yml', () => {
     });
   });
 
-  test('the node example ignores node_modules', () => {
-    // An unignored node_modules would sync thousands of files to the repository (M5-B1 plan, Review Focus 2).
+  test('the node example ignores node_modules and its build output', () => {
+    // An unignored node_modules would sync thousands of files to the repository (M5-B1 plan, Review Focus 2),
+    // and a local tsc run would sync dist/.
     const lines = readFileSync(join(examples, 'node', '.gitignore'), 'utf8').split(/\r?\n/);
     expect(lines).toContain('node_modules/');
+    expect(lines).toContain('dist/');
   });
 });

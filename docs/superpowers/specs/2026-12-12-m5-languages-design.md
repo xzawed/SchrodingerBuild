@@ -115,6 +115,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
 - **`examples/<id>`:** `examples/go|python|rust`와 같은 모양이다. `build.Dockerfile`은 빈 컨텍스트로 만들어 도구 설치와 `ENV`만 둔다. 자리표시자 `__SBUILD_CANARY__`가 든 `canary.txt`를 두고, `GET /`는 `<id>:<표식>`(`text/plain`)이다. 대상 이름은 언어 ID다. 포트는 8081–8083 다음인 8084(`node`), 8085(`cpp`), 8086(`java`), 8087(`csharp`)이다.
   - `m3a.mjs`의 `PORTS`(`{ rust: 8081, go: 8082, python: 8083 }`)와 `ARTIFACT_NAMES`(봉인 묶음에서 찾는 이름)는 세 언어 고정이고, `--targets` 기본값은 언어 목록이다. 그래서 등록 PR(n.2) 뒤 예제 PR(n.3) 전까지는 `m3a.mjs run`을 `--targets`로 돌린다. n.3이 두 표에 항목을 더한다.
+  - **[M5-B1 구현]** n.3(`examples/node`, PR #155)이 `PORTS.node = 8084`와 `ARTIFACT_NAMES.node = ['server.js']`를 더했다. 위 두 표는 이제 네 언어다. 다음 언어의 n.3은 자기 항목만 더한다.
   - R1은 4바이트 미만 이름을 찾지 않는다(`m3a.mjs`). 대상 이름 `cpp`는 검사되지 않으므로, 산출물 이름(`sbuild-example-cpp`)을 `ARTIFACT_NAMES`에 넣어 그 검사를 대신한다(Go의 `go`와 같은 한계).
 - **실측 예제 `scripts/e2e/fixtures/m3b/<id>`:** M3-B 예제와 같다. `schrodinger.yml`(`devImage`, `dev.caches`), 통과하는 시험 하나와 하네스가 쓰는 canary 시험, `answer`에 42를 넣는 디버그 대상, 작업 `m3b-print`, 표식 서버와 배경 작업 `m3b-watch`가 있다. 표식은 `m3b-v1` → `m3b-v2`다. 감시 포트는 8766–8768([계획]) 다음인 8769–8772다.
 - **canary 모양**(`CANARY_FIXTURES`, `<c>`는 하네스의 `canaryTest`):
