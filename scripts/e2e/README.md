@@ -250,7 +250,7 @@ node scripts/e2e/m3a.mjs clean
 | R1 | 봉인 파일 바이트에 표식, 그 대상의 소스·결과물 파일 이름, 대상 이름이 없다. 4바이트 미만(`go`, `cpp`)은 우연히 맞을 수 있어 보지 않는다 |
 | R2 | `http://127.0.0.1:<포트>/`가 `<언어>:<표식>`이다 |
 | R3 | 클론, 출력 폴더, `%TEMP%`·`%LOCALAPPDATA%`에 표식이 없다. 뒤의 둘은 측정 시작 뒤 바뀐 파일만 읽고, `%LOCALAPPDATA%\Docker`와 `.vhdx`는 뺀다 |
-| R4 | 빌드 중의 도우미·빌드 컨테이너와 실행 중의 앱 컨테이너: 로그 드라이버가 `none`이고, `docker diff`가 마운트 지점과 Docker 자신의 파일(`/sbin/docker-init`, `/etc/hosts` 등)뿐이다. 앱 컨테이너의 이름·라벨·마운트·네트워크에 대상 이름이 없다. 환경 이미지의 `docker save`와 캐시 볼륨 파일에 표식이 없다 |
+| R4 | 빌드 중의 도우미·빌드 컨테이너와 실행 중의 앱 컨테이너: 로그 드라이버가 `none`이고, `docker diff`가 마운트 지점과 Docker 자신의 파일(`/sbin/docker-init`, `/etc/hosts` 등)뿐이다. `/sbin`이 `/usr/sbin`의 링크인 이미지(merged `/usr`, `debian:trixie-slim`)에서는 Docker의 init이 `/usr/sbin/docker-init`에 놓인다. 빌드 중에는 폴링과 함께 `docker events`의 시작·끝 알림마다 본다. 한 번의 폴링보다 짧은 빌드 컨테이너(M5-B2의 cpp)도 보게 하려는 것이다. 앱 컨테이너의 이름·라벨·마운트·네트워크에 대상 이름이 없다. 환경 이미지의 `docker save`와 캐시 볼륨 파일에 표식이 없다 |
 | R5 | 정상 종료(앱 컨테이너 `docker stop`), 빌드 실패, Ctrl+C 뒤에 이 프로젝트 라벨의 컨테이너와 tmpfs 볼륨이 없다 |
 | R6 | 실행 토큰 교환 응답의 키가 `artifactKeys, projectId, purpose`이고, 결과물 키로 저장소 파일을 열면 `TAMPERED`다 |
 | R7 | 세션 폐기 전에 받은 실행 토큰을 폐기 뒤에 교환하면 401이다 |
