@@ -215,6 +215,18 @@
       "timeoutMs": 600000
     },
     {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "clangd-cdb-wait",
+      "argv": [
+        "sh",
+        "-c",
+        "test -f /workspace/build/compile_commands.json && sleep 31"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 60000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "src/lang_check.c",
