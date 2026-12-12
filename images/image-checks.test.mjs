@@ -46,3 +46,13 @@ test('rust checks are the ones checkTools ran', () => {
     [['tini', '--version'], '^tini version', 'm'],
   ]);
 });
+
+// M5 language design 4.
+test("node checks are the design's", () => {
+  assert.deepEqual(plain(TOOL_CHECKS.node), [
+    [['node', '--version'], '^v26\\.', 'm'],
+    [['npm', '--version'], '^11\\.', 'm'],
+    [['bash', '-lc', 'command -v node'], '^\\/usr\\/local\\/bin\\/node$', 'm'],
+    [['tini', '--version'], '^tini version', 'm'],
+  ]);
+});
