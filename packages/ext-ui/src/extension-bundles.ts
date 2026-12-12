@@ -56,5 +56,11 @@ export function bundleNotice(missing: BundleItem[], editor: EditorKind): string 
   const along = missing.flatMap((item) => pulledAlong(item.id, editor));
   const names = along.length > 0 ? `${ids.join(', ')}(함께 설치됨: ${along.join(', ')})` : ids.join(', ');
   const trust = editor === 'cursor' ? ' 편집기가 게시자를 신뢰할지 물으면 답해 주세요.' : '';
-  return `SchrodingerBuild: 이 언어의 디버거·언어 서버 확장을 컨테이너에 설치합니다: ${names}. 이 확장들은 평문 코드를 읽습니다.${trust}`;
+  // Not "debugger and language server": Node.js installs only its Testing view extension (M5-B1).
+  return `SchrodingerBuild: 이 언어의 확장을 컨테이너에 설치합니다: ${names}. 이 확장들은 평문 코드를 읽습니다.${trust}`;
+}
+
+/** The notice after the user declines an install in the trust dialog (Cursor): editing goes on without that extension. */
+export function declinedNotice(id: string): string {
+  return `SchrodingerBuild: ${id}를 설치하지 않아 그 확장의 기능(디버그, 언어 기능, 시험 화면 등) 없이 편집을 계속합니다.`;
 }
