@@ -115,6 +115,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
 - **`examples/<id>`:** `examples/go|python|rust`와 같은 모양이다. `build.Dockerfile`은 빈 컨텍스트로 만들어 도구 설치와 `ENV`만 둔다. 자리표시자 `__SBUILD_CANARY__`가 든 `canary.txt`를 두고, `GET /`는 `<id>:<표식>`(`text/plain`)이다. 대상 이름은 언어 ID다. 포트는 8081–8083 다음인 8084(`node`), 8085(`cpp`), 8086(`java`), 8087(`csharp`)이다.
   - `m3a.mjs`의 `PORTS`(`{ rust: 8081, go: 8082, python: 8083 }`)와 `ARTIFACT_NAMES`(봉인 묶음에서 찾는 이름)는 세 언어 고정이고, `--targets` 기본값은 언어 목록이다. 그래서 등록 PR(n.2) 뒤 예제 PR(n.3) 전까지는 `m3a.mjs run`을 `--targets`로 돌린다. n.3이 두 표에 항목을 더한다.
+  - **[M5-B1 구현]** n.3(`examples/node`, PR #155)이 `PORTS.node = 8084`와 `ARTIFACT_NAMES.node = ['server.js']`를 더했다. 위 두 표는 이제 네 언어다. 다음 언어의 n.3은 자기 항목만 더한다.
   - R1은 4바이트 미만 이름을 찾지 않는다(`m3a.mjs`). 대상 이름 `cpp`는 검사되지 않으므로, 산출물 이름(`sbuild-example-cpp`)을 `ARTIFACT_NAMES`에 넣어 그 검사를 대신한다(Go의 `go`와 같은 한계).
 - **실측 예제 `scripts/e2e/fixtures/m3b/<id>`:** M3-B 예제와 같다. `schrodinger.yml`(`devImage`, `dev.caches`), 통과하는 시험 하나와 하네스가 쓰는 canary 시험, `answer`에 42를 넣는 디버그 대상, 작업 `m3b-print`, 표식 서버와 배경 작업 `m3b-watch`가 있다. 표식은 `m3b-v1` → `m3b-v2`다. 감시 포트는 8766–8768([계획]) 다음인 8769–8772다.
 - **canary 모양**(`CANARY_FIXTURES`, `<c>`는 하네스의 `canaryTest`):
@@ -179,6 +180,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
       ports: [8084]
   ```
   봉인 빌드의 캐시(`/cache/npm`, M3-A `build.caches`)에는 `npm ci`가 받은 것만 남는다. 빌드 명령이 `npm pack`이나 로컬 묶음 설치를 하지 않기 때문이다(3.6의 개발 캐시와 다른 볼륨이다). 개발 의존성은 `typescript` 하나다. `package-lock.json`을 커밋한다(Rust의 `Cargo.lock`과 같음). `node:26-alpine` 다이제스트는 [이미지 조회].
+
+  **[M5-B1 구현]** 예제에는 `vitest.config.ts`를 두지 않는다. 위 판단("예제와 실측 예제에 둔다")과 다르다. 예제는 Go·Python·Rust 예제처럼 봉인 빌드와 실행만 보이고 시험이 없다. 두면 `tsc -p .`가 설치하지 않은 `vitest`를 가져오는 파일을 컴파일한다. `vitest.config.ts`는 시험 화면을 재는 실측 예제에만 있다. 또 개발 의존성은 `typescript` 7.0.2와 `@types/node` 26.6.12 둘이다. 서버가 `node:http`·`node:fs`와 `process`를 쓰므로 `tsc`는 Node 형 정의 없이 형 검사를 통과하지 못한다. TypeScript 6부터 `types`의 기본값이 빈 목록이라 `tsconfig.json`에 `"types": ["node"]`를 둔다. 판은 `node:26-alpine` 빌드 이미지 안의 `npm view`로 정했고(2026-12-12), 잠금 파일도 그 이미지에서 만들었다. TypeScript 7은 플랫폼별 네이티브 패키지(`@typescript/typescript-linux-x64` 등)를 선택 의존성으로 받는다. Alpine(musl)에서도 `linux-x64` 패키지로 빌드가 됐다.
 - **실측 예제:** `package.json`(Vitest), `package-lock.json`, `vitest.config.ts`, `tsconfig.json`, `src/main.ts`(디버그 대상), `tests/main.test.ts`, `src/m3b-serve.ts`와 `src/m3b-marker.ts`(`export const MARKER = 'm3b-v1';`). 실행 설정은 `type: node`, `program: ${workspaceFolder}/src/main.ts`다. `m3b-watch`는 `node --watch src/m3b-serve.ts`(8769)다. `dev.caches`는 두지 않는다.
 - 이 마일스톤의 (d)가 이벤트 기반 감시의 측정이다. 끝나야 완료 조건 12를 모든 언어에서 충족으로 본다([로드맵] 6.4, W3 n.5).
 
