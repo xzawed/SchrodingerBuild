@@ -507,6 +507,7 @@ test('machineSettings has the three autosave values from design 7', () => {
     'clangd.checkUpdates': false,
     'lldb-dap.executable-path': '/usr/bin/lldb-dap-19',
     'lldb-dap.initCommands': ['settings set target.disable-aslr false'],
+    'lldb-dap.disableASLR': false,
     'dev.containers.copyGitConfig': false,
     'dev.containers.enableSSHAgentForwarding': false,
     'dev.containers.enableGPGAgentForwarding': false,
@@ -707,6 +708,7 @@ test('machineSettings carries the C/C++ keys', () => {
   expect(s['clangd.checkUpdates']).toBe(false);
   expect(s['lldb-dap.executable-path']).toBe('/usr/bin/lldb-dap-19');
   expect(s['lldb-dap.initCommands']).toEqual(['settings set target.disable-aslr false']);
+  expect(s['lldb-dap.disableASLR']).toBe(false);
 });
 
 // M3-B Task 6: the editor's git config copy (design 5.9).

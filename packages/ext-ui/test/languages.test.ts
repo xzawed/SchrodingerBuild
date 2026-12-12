@@ -59,14 +59,14 @@ test('devImagePickItems keeps the picker labels and order', () => {
 });
 
 test('C/C++ settings point the extensions at the image tools and open ASLR', () => {
-  // M5-B2 plan Review Focus 1: exactly these four, and ASLR through initCommands only (M5 language design 5).
+  // M5-B2 measurement: lldb-dap 19 launches only when the launch request has both ASLR keys (M5 language design 5).
   expect(LANGUAGES.cpp.settings).toEqual({
     'clangd.path': '/usr/bin/clangd',
     'clangd.checkUpdates': false,
     'lldb-dap.executable-path': '/usr/bin/lldb-dap-19',
     'lldb-dap.initCommands': ['settings set target.disable-aslr false'],
+    'lldb-dap.disableASLR': false,
   });
-  expect('lldb-dap.disableASLR' in LANGUAGES.cpp.settings).toBe(false);
 });
 
 test('devCacheTarget keeps the cache paths', () => {

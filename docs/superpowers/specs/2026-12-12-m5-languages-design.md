@@ -79,7 +79,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 | 언어 | 접두사 | 키 |
 |---|---|---|
 | `node` | 없음 | 없음(편집기 내장 기능만 씀, [스파이크] 94행) |
-| `cpp` | `clangd.`, `lldb-dap.` | `clangd.path: "/usr/bin/clangd"`, `clangd.checkUpdates: false`, `lldb-dap.executable-path: "/usr/bin/lldb-dap-19"`, ASLR 키 하나(5장) |
+| `cpp` | `clangd.`, `lldb-dap.` | `clangd.path: "/usr/bin/clangd"`, `clangd.checkUpdates: false`, `lldb-dap.executable-path: "/usr/bin/lldb-dap-19"`, ASLR 키 둘(5장) |
 | `java` | `java.`, `redhat.` | `java.server.launchMode: "Standard"`, `java.configuration.updateBuildConfiguration: "automatic"`, `java.debug.settings.onBuildFailureProceed: true`, `redhat.telemetry.enabled: false` |
 | `csharp` | `dotnet.` | `dotnet.server.useOmnisharp: false` |
 
@@ -226,6 +226,12 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   - **실측 예제의 `launch.json`에는 `initCommands`와 `disableASLR`를 두지 않는다.** 실행 설정의 키(빈 배열 포함)가 Machine 설정을 덮기 때문이다.
   - **첫 세션에서도 잰다.** Cursor는 프로필의 첫 세션에서 Machine 설정을 늦게 읽었다(M3-B 설계 5.9). 그래서 실측 큐의 첫 세션에서도 디버그를 한 번 잰다. 첫 세션에서 실패하고 두 번째 세션에서만 통과하면 3번으로 간다.
   - **확장 셋의 활성화 조건에는 `workspaceContains:`가 없다**(clangd `onLanguage:*`, `lldb-dap` `onDebug`, C++ TestMate `onStartupFinished`. Open VSX `package.json`, 2026-12-12). 그래서 4장 `[M5-B1 실측]`의 늦은 활성화와 상관없다.
+
+  **[M5-B2 실측]** 1번 하나로는 디버그가 시작하지 않았다. 1번과 2번을 함께 둔다(`docs/superpowers/reports/2026-12-13-m5b2-e2e.md`).
+  - **큐:** Cursor 회차 둘(`c-cpp1`, `c-cpp2`)의 디버그가 첫 세션과 두 번째 세션 모두 `NotStarted`였다. `c-cpp2`의 확장 기록에는 두 세션 모두 Machine 설정의 `initCommands`가 실행 설정에 들어가 있었다. 첫 세션에서도 설정이 늦지 않았다.
+  - **원인:** 같은 컨테이너에서 `lldb-dap-19`(19.1.7)에 확장과 같은 DAP 요청을 직접 보냈다. 실행 요청에 `initCommands`만 있을 때, `disableASLR: false`만 있을 때, 둘 다 없을 때는 모두 `personality set failed: Operation not permitted`로 실패했다. 둘이 함께 있을 때만 중단점에서 멈췄다. lldb 19의 알려진 결함이다(llvm-project#94338). 고침(#129753)은 2025-03-05에 병합되어 19.1.7에는 없다. 같은 컨테이너의 lldb 명령줄(`lldb-19 -b`)은 lldb 설정 하나로 됐다. 명령줄에는 DAP의 `disableASLR`이 없기 때문이다.
+  - **스파이크:** 2회차부터 실행 설정에 `disableASLR: false`가 있었고, 5회차에 `initCommands`를 더하자 됐다([스파이크] 104–107행). 그때 된 것도 둘이 함께 있어서였다.
+  - **판단:** 위의 "ASLR 키는 1번 하나만"은 통과가 어느 키 덕인지 가리려던 것이다. DAP 요청으로 둘 다 필요함을 가렸으므로 함께 둔다. `lldb-dap.disableASLR`의 확장 기본값은 `true`라서 `false`는 실행 설정으로 복사된다(위 2번 판단). 3번(`launch.json`의 `initCommands`)은 1번과 같은 모양이라 되지 않는다. 사용자의 `launch.json`에는 ASLR 줄이 필요 없다. 자기 `initCommands`나 `disableASLR`을 두면 그 키가 Machine 설정을 덮으므로, `docs/extension.md`가 같은 값을 넣으라고 안내한다. 디버거(9장 Q2 `lldb-dap`)와 컨테이너 권한은 그대로다.
 - **[설계자 판단] 기반은 trixie다.** 다른 이미지는 bookworm이다. 스파이크가 trixie의 LLVM 19로 `lldb-dap`과 clangd를 쟀고, 도구 판을 이미지 하나에서 맞춘다.
 - **시험:** GoogleTest와 C++ TestMate다. TestMate는 빌드 폴더의 시험 실행 파일을 찾는다([스파이크] 101행). CMake가 `tests/*.cpp`를 `file(GLOB … CONFIGURE_DEPENDS)`로 모아야 하네스의 canary 시험이 빌드에 들어간다. 큐는 `languageCheck` 전(clangd가 `build/compile_commands.json`을 찾게)과 `canaryFixture` 뒤에 빌드 작업 `m3b-build`를 돌린다.
 - `.c`와 `.cpp`를 한 예제에 둔다([로드맵] 3.2). `languageCheck`와 `debugRun`을 각각 한 번씩 잰다([스파이크] 66–67행처럼).
