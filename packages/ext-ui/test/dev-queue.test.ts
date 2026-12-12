@@ -1178,6 +1178,22 @@ describe('M5-B2 cpp queue', () => {
     expect(steps[tests]).toEqual({ step: 'runTests', window: 'container', discoverMs: 120000, timeoutMs: 1800000, continueOnFail: true });
   });
 
+  it('after the second build, waits out clangd 19 keeping "no compilation database" for 30 s before the first languageCheck', () => {
+    // clangd caches a missing compile_commands.json for 30 s (RevalidateMissingAfter). A lookup from the session start
+    // that fell before the build kept the next file's lookup from finding it, and with no later lookup inside the
+    // 60 s of a-clangd-index the background index never started (M5-B2 c-cpp5, c-cpp6; measured with clangd alone).
+    const build = after(firstStop, (s) => s.step === 'runTask' && s.label === 'm3b-build');
+    expect(steps[build + 1]).toEqual({
+      step: 'containerCheck',
+      window: 'container',
+      label: 'clangd-cdb-wait',
+      argv: ['sh', '-c', 'test -f /workspace/build/compile_commands.json && sleep 31'],
+      expectExit: 0,
+      timeoutMs: 60000,
+    });
+    expect(steps[build + 2]).toMatchObject({ step: 'writeFile', path: 'src/lang_check.c' });
+  });
+
   it('(a) checks a .c and a .cpp file after the bundle, the .cpp one also with clangd and its index', () => {
     const write = steps.findIndex((s) => s.step === 'writeFile' && s.path === 'src/lang_check.c');
     expect(write).toBeGreaterThan(steps.findIndex((s) => s.label === 'b9-bundle-installed'));
