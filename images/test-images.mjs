@@ -393,8 +393,76 @@ async function checkExecChildren(lang) {
   record(lang, '7 exec children die with the container', pass, `exec -d sleep 1000 running: ${sleepSeen}; container ${goneDetail(sec)}`);
 }
 
+// Item 9 (agent host forwarding plan, Task 1): VS Code 1.149.0+ opens host credential sockets in /tmp/vscode-ah-fwd-*
+// and the GPG agent in GnuPG's socket folder. The watch removes /tmp/vscode-ah-* and /root/.gnupg/S.* as they appear.
+// Each planted entry is built in a staging folder outside both globs and moved in with one rename, so a watch that
+// removes things mid-plant cannot break the setup (the symlink cases must arrive whole).
+const FORWARD_PLANT = [
+  'f=0',
+  'st=/tmp/sbuild-stage; gst=/root/sbuild-stage',
+  'mkdir -p "$st" "$gst" /workspace /root/.gnupg',
+  ': > /workspace/keep; : > /tmp/vscode-ipc-t.sock; : > /tmp/vscode-git-t.sock; : > /tmp/other; : > /root/.gnupg/pubring.kbx',
+  'mkdir "$st/vscode-ah-fwd-t" && : > "$st/vscode-ah-fwd-t/git.sock" || f=$((f+1))',
+  'mkdir "$st/vscode-ah-a b" || f=$((f+1))',
+  'mkdir "$st/$(printf \'vscode-ah-n\\nx\')" || f=$((f+1))',
+  'ln -s /workspace "$st/vscode-ah-link" || f=$((f+1))',
+  'mkdir "$st/vscode-ah-in" && ln -s /workspace/keep "$st/vscode-ah-in/l" || f=$((f+1))',
+  ': > "$gst/S.keyboxd" && : > "$gst/S.gpg-agent" || f=$((f+1))',
+  'for p in "$st"/vscode-ah-*; do mv -- "$p" /tmp/ || f=$((f+1)); done',
+  'for p in "$gst"/S.*; do mv -- "$p" /root/.gnupg/ || f=$((f+1)); done',
+  'echo "$f"',
+].join('\n');
+
+// Keeps re-creating entries inside one matched folder for about 2 s (a removal racing the writer).
+const FORWARD_BUSY =
+  'end=$(( $(date +%s) + 2 )); i=0; while [ "$(date +%s)" -lt "$end" ]; do i=$((i+1)); mkdir -p "/tmp/vscode-ah-busy/d$i" 2>/dev/null && : > "/tmp/vscode-ah-busy/d$i/f" 2>/dev/null; done';
+
+// Prints: matched entries left, kept entries present (of 5), gpgconf verdict (none | ok | outside).
+const FORWARD_CHECK = [
+  'n=0; for p in /tmp/vscode-ah-* /root/.gnupg/S.*; do if [ -e "$p" ] || [ -L "$p" ]; then n=$((n+1)); fi; done',
+  'k=0; for p in /workspace/keep /tmp/vscode-ipc-t.sock /tmp/vscode-git-t.sock /tmp/other /root/.gnupg/pubring.kbx; do if [ -e "$p" ]; then k=$((k+1)); fi; done',
+  'g=none',
+  'if command -v gpgconf >/dev/null 2>&1; then g=ok; for d in agent-socket keyboxd-socket; do v=$(gpgconf --list-dirs "$d" 2>/dev/null); [ -z "$v" ] && continue; case "$v" in /root/.gnupg/S.*) ;; *) g=outside;; esac; done; fi',
+  'echo "$n $k $g"',
+].join('\n');
+
+async function checkWatchRemovesForwarding(lang) {
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: '120' });
+  try {
+    const plant = docker(['exec', id, 'sh', '-c', FORWARD_PLANT]);
+    const busy = docker(['exec', '-d', id, 'sh', '-c', FORWARD_BUSY]);
+    await sleep(3000);
+    const check = docker(['exec', id, 'sh', '-c', FORWARD_CHECK]);
+    const [left, kept, gpg] = check.out.split(/\s+/);
+    const running = isRunning(id);
+    const logs = docker(['logs', id]);
+    const log = `${logs.out}\n${logs.err}`;
+    const logClean = !/vscode-ah|gnupg|S\./.test(log);
+    const removedLine = /^sbuild-watch: removed \d+ forwarding path\(s\)$/m.test(log);
+    const pass =
+      plant.code === 0 &&
+      plant.out === '0' &&
+      busy.code === 0 &&
+      check.code === 0 &&
+      left === '0' &&
+      kept === '5' &&
+      (gpg === 'ok' || gpg === 'none') &&
+      running &&
+      logClean &&
+      removedLine;
+    record(
+      lang,
+      '9 watch removes forwarding paths',
+      pass,
+      `plant failures ${plant.out || plant.code}; after 3s left ${left}, kept ${kept}/5; gpgconf ${gpg === 'none' ? 'no gpgconf' : gpg}; running ${running}; log without paths ${logClean}, removed line ${removedLine}`,
+    );
+  } finally {
+    removeContainer(id);
+  }
+}
+
 async function testImage(lang, built) {
-  const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env'];
+  const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env', '9 watch removes forwarding paths'];
   if (!built.ok) {
     for (const item of items) record(lang, item, false, `image not built: ${built.detail}`);
     return;
@@ -422,6 +490,7 @@ async function testImage(lang, built) {
   await guard(items[4], () => checkWatchStops(lang))();
   await guard(items[5], () => checkWatchKeepsRunning(lang))();
   await guard(items[6], () => checkExecChildren(lang))();
+  await guard(items[8], () => checkWatchRemovesForwarding(lang))();
 }
 
 // ---------------------------------------------------------------------------
