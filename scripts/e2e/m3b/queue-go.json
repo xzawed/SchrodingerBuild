@@ -51,7 +51,7 @@
       "argv": [
         "sh",
         "-c",
-        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; ls /root/.gnupg/S.gpg-agent* /root/.docker/config.json >/dev/null 2>&1 && exit 2; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; exit 0"
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; for p in /root/.gnupg/S.* /root/.docker/config.json; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 2; fi; done; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; for p in /tmp/vscode-ah-*; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 4; fi; done; exit 0"
       ],
       "expectExit": 0,
       "continueOnFail": true
@@ -134,7 +134,7 @@
       "argv": [
         "sh",
         "-c",
-        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; ls /root/.gnupg/S.gpg-agent* /root/.docker/config.json >/dev/null 2>&1 && exit 2; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; exit 0"
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; for p in /root/.gnupg/S.* /root/.docker/config.json; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 2; fi; done; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; for p in /tmp/vscode-ah-*; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 4; fi; done; exit 0"
       ],
       "expectExit": 0,
       "continueOnFail": true

@@ -729,6 +729,29 @@ test('the host forwarding cleanup removes the copied files and the forwarded age
   expect(HOST_FORWARD_CLEANUP_SCRIPT.trimEnd().endsWith('echo "$n $left"')).toBe(true);
 });
 
+// Agent host forwarding plan, Task 2: VS Code 1.149.0+ opens git.sock and ssh-agent.sock in /tmp/vscode-ah-fwd-* and
+// the GPG agent in GnuPG's socket folder. The cleanup removes the same two globs as sbuild-watch and counts what stays.
+test('the host forwarding cleanup removes and counts the agent host paths', () => {
+  const lines = HOST_FORWARD_CLEANUP_SCRIPT.split('\n');
+  const gnupg = lines.findIndex((l) => l.startsWith('for p in /root/.gnupg/S.*;'));
+  const fwd = lines.findIndex((l) => l.startsWith('for p in /tmp/vscode-ah-fwd-*;'));
+  const rest = lines.findIndex((l) => l.startsWith('for p in /tmp/vscode-ah-*;'));
+  const countLeft = lines.findIndex((l) => l.startsWith('for p in /tmp/vscode-ah-* /root/.gnupg/S.*;'));
+  expect(gnupg).toBeGreaterThan(-1);
+  // GnuPG's sockets, then the credential folders, then any other agent host path (a large folder cannot delay them).
+  expect(fwd).toBeGreaterThan(gnupg);
+  expect(rest).toBeGreaterThan(fwd);
+  for (const at of [gnupg, fwd, rest]) expect(lines[at]).toContain('if [ -e "$p" ] || [ -L "$p" ]; then');
+  // GnuPG's sockets without -r: a linked /root/.gnupg must not lose a folder in its target (Grok review of PR #151).
+  expect(lines[gnupg]).toContain('rm -f -- "$p" 2>/dev/null && n=$((n+1))');
+  // rm -r for the folders; its errors would name the path.
+  for (const at of [fwd, rest]) expect(lines[at]).toContain('rm -rf -- "$p" 2>/dev/null && n=$((n+1))');
+  // What is still there afterwards is counted with the same globs, one entry per name (no multi-path ls).
+  expect(countLeft).toBeGreaterThan(rest);
+  expect(lines[countLeft]).toContain('if [ -e "$p" ] || [ -L "$p" ]; then left=$((left+1)); fi');
+  expect(HOST_FORWARD_CLEANUP_SCRIPT).not.toMatch(/\bls\b/);
+});
+
 test('hostForwardCleanupCount reads the removed and left counts the cleanup prints', () => {
   expect(hostForwardCleanupCount('0 0\n')).toEqual({ removed: 0, left: 0 });
   expect(hostForwardCleanupCount('3 1\n')).toEqual({ removed: 3, left: 1 });
