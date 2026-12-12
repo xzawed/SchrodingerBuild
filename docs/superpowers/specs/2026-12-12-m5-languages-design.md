@@ -146,6 +146,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - **[설계자 판단] `dev.memory`는 네 언어 모두 기본 2g다.** `dev.memory`는 `/workspace` tmpfs 크기라 위의 최대 메모리와 다른 양이다. 스파이크 샘플은 2g 안에 들었고, 작업 공간 크기는 재지 않았다([스파이크] 175행). 크기를 가르는 것(`node_modules`, `target/`, `bin/obj`, `build/`)은 프로젝트에 달렸다. n.5에서 `/workspace`와 `/root` 사용량을 적고, 실측 예제가 넘으면 그 예제의 `schrodinger.yml`에만 적는다(Go 실측 예제의 `memory: 3g`와 같음).
 - Docker 권장은 스파이크 제안(Java·C# 2.5 GiB 이상, [스파이크] 175행)을 따른다. Rust는 스파이크 1.94 GiB([M3-B] 6장 S4)에 비해 실측이 3.01 GiB(M3-B 실측 B7)였다. 스파이크 값은 실측보다 낮을 수 있으므로 문서의 숫자는 n.5의 측정으로 정한다.
 
+  **[M5-B1 실측]** Node.js의 컨테이너 최대 메모리는 Cursor 1.50–1.53 GiB, VS Code 1.29–1.44 GiB였다. 스파이크 값보다 높지 않다. `npm ci` 뒤 `/workspace`는 28.1 MiB(그 가운데 `node_modules` 25.7 MiB), `/root`는 14.2 MiB였다(VS Code에서 잼). 그래서 `dev.memory` 기본 2g와 Docker 권장 2 GiB 이상을 그대로 두고, 실측 예제의 `schrodinger.yml`에도 `memory`를 두지 않는다(`docs/superpowers/reports/2026-12-12-m5b1-e2e.md`, `docs/extension.md` "Docker Desktop 요구 사항").
+
 ## 4. Node.js (`node`, M5-B1)
 
 | 항목 | 정한 값 | 근거 |
@@ -188,6 +190,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
   **[M5-B1 구현]** 실측 예제에 `src/compute.ts`(`compute()`가 `6 * 7`을 돌려줌)를 더했다. `src/main.ts`는 `compute()`를 `answer`에 넣고 다음 줄에서 찍고, 시험(`tests/main.test.ts`)은 `compute()`만 가져온다. 시험이 `main.ts`를 가져오면 그 최상위 출력이 시험 중에 돌기 때문이다. 또 개발 의존성에 Vitest와 함께 `@types/node`(26.6.12)를 두고 `tsconfig.json`에 `"types": ["node"]`를 둔다. `src/m3b-serve.ts`가 `node:http`를 쓰므로, 없으면 편집기가 그 파일에 오류를 띄운다. 예제(`examples/node`)와 같은 이유다. (a)의 오류 표시 검사는 `src/lang-check.ts`의 진단만 세므로 이 선택과 상관없다.
 - 이 마일스톤의 (d)가 이벤트 기반 감시의 측정이다. 끝나야 완료 조건 12를 모든 언어에서 충족으로 본다([로드맵] 6.4, W3 n.5).
+
+  **[M5-B1 실측]** 이벤트 기반 감시를 두 편집기에서 쟀다(저장 뒤 0.6–3.8초). 위 문장은 이 측정이 조건 12의 전제라는 뜻이다. 이것만으로 조건 12가 충족되지는 않는다. C/C++·Java(`m3b-watch.sh`)와 C#(`dotnet watch`)의 (d)가 각 마일스톤에서 통과할 때까지 조건 12는 "부분"이다([로드맵] 6.4 `[M5-B1 실측]`, `docs/superpowers/reports/2026-12-12-m5b1-e2e.md`).
 
 ## 5. C/C++ (`cpp`, M5-B2)
 

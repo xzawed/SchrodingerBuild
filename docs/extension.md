@@ -440,6 +440,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 ## Docker Desktop 요구 사항
 
 - Windows의 Docker Desktop(실측은 WSL2 백엔드). 확장은 `docker` 명령으로 컨테이너를 다루므로 PATH에 있어야 한다.
+- 메모리: Docker에는 개발 컨테이너 하나가 쓸 만큼을 남긴다. 언어 서버, 시험, 디버그까지 돈 컨테이너의 최대 메모리는 Node.js가 Cursor 1.53 GiB, VS Code 1.44 GiB였다(M5-B1 실측). 그래서 Node.js에는 2 GiB 이상을 남긴다. Rust는 3.01 GiB였다(M3-B 실측 B7). 다른 언어의 권장은 M5 설계 3.9다.
 - 클론 폴더가 Docker 파일 공유로 컨테이너의 `/repo`에 바인드 마운트된다. 클론 경로에 쉼표, 큰따옴표, 제어 문자가 있으면 편집할 수 없다.
 - 임시본·보관소 폴더(`%LOCALAPPDATA%\SchrodingerBuild\{drafts,ignored}\<프로젝트 ID>\<클론 ID>`)도 `/drafts`, `/ignored`에 바인드 마운트된다. `LOCALAPPDATA` 경로에 같은 문자가 있으면 편집할 수 없다. `LOCALAPPDATA`가 없거나 절대 경로가 아니면 `~/.local/share` 아래를 쓴다.
 - 긴 경로: 암호화된 이름은 평문보다 길다. 확장은 클론의 `core.longpaths=true`를 설정한다. 다른 PC에서 클론할 때는 `git clone -c core.longpaths=true`를 쓴다(실측: 평문 274자 경로가 호스트에서 761자).

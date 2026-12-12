@@ -237,7 +237,7 @@ flowchart LR
 | 봉인 빌드와 보호된 실행(`sbuild build`, `sbuild run`) | M3-A | ✅ 완료 |
 | 에디터 컨테이너 안에서 실행·테스트·디버그(Go, Python, Rust). 포워딩한 포트는 이 PC에서만 접속 가능 | M3-B | ✅ 완료 |
 | 암호화된 파일의 Git 비교·병합 내용을 컨테이너 창에서만 평문으로 표시 | M4 | ✅ 완료 |
-| 지원 언어 추가: Node.js(TypeScript), C/C++, Java, C# | M5 | 🗓️ 예정 |
+| 지원 언어 추가: Node.js(TypeScript), C/C++, Java, C# | M5 | 🚧 진행 중: Node.js(TypeScript) 완료 |
 | 같은 서버 이미지를 Railway + Supabase에서 처음부터 끝까지 확인 | M6 | 🗓️ 예정 |
 | 결과물만 열 수 있고 소스는 열 수 없는 무인 실행용 배포 자격 증명 | — | 🗓️ 예정 |
 
