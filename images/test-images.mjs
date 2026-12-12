@@ -336,6 +336,40 @@ function checkTools(lang, id) {
   record(lang, '4 tools', pass, outputs.join('; '));
 }
 
+/**
+ * WSL pipes every core dump in its VM to %TEMP%\wsl-crashes on the host and the kernel ignores a core limit of 0 for a
+ * pipe; run-flags.json sets it to 1, which makes the kernel drop the dump (M5-B2 e2e). PID 1 and an exec'd shell carry
+ * soft and hard limit 1, and a shell killed by SIGABRT is not reported as having dumped core. Under WSL's pipe the host
+ * folder must not gain a file either; elsewhere that half is skipped.
+ */
+async function checkNoCoreDumps(lang, id) {
+  const pattern = docker(['exec', id, 'cat', '/proc/sys/kernel/core_pattern']).out.trim();
+  const wsl = process.platform === 'win32' && pattern.startsWith('|/wsl-capture-crash');
+  const dumpDir = path.join(os.tmpdir(), 'wsl-crashes');
+  // Names, not a count: WSL keeps a fixed number of dumps (maxCrashDumpCount), so in a full folder a new dump
+  // replaces the oldest and the count stays the same.
+  const names = () => (fs.existsSync(dumpDir) ? fs.readdirSync(dumpDir) : []);
+  const before = new Set(wsl ? names() : []);
+  const script = [
+    'for p in 1 self; do echo "limit $p $(grep "^Max core file size" /proc/$p/limits | tr -s " " | cut -d" " -f5,6)"; done',
+    'bash -c "kill -ABRT \\$\\$"; echo "abort exit=$?"',
+  ].join('; ');
+  const r = docker(['exec', id, 'bash', '-c', script]);
+  const text = `${r.out}\n${r.err}`;
+  const limits = (text.match(/^limit (?:1|self) 1 1$/gm) ?? []).length;
+  const aborted = /^abort exit=134$/m.test(text);
+  const dumped = /core dumped/.test(text);
+  // WSL writes the dump a moment after the process dies (measured: under 3 s).
+  if (wsl) await sleep(3_000);
+  const added = wsl ? names().filter((n) => !before.has(n)).length : 0;
+  record(
+    lang,
+    '11 no core dumps',
+    limits === 2 && aborted && !dumped && added === 0,
+    `core limit 1/1 on ${limits}/2 (PID 1, exec), abort ${aborted ? 'exit 134' : 'NOT seen'}, core dumped ${dumped}, ${wsl ? `new files in %TEMP%\\wsl-crashes ${added}` : 'core_pattern not WSL, host folder not checked'}`,
+  );
+}
+
 /** Proxy build args must not stay in the image: Docker keeps predefined proxy args out of `Config.Env`. */
 function checkNoProxyEnv(lang) {
   const r = docker(['image', 'inspect', '--format', '{{json .Config.Env}}', imageTag(lang)]);
@@ -490,7 +524,7 @@ async function checkWatchChecksAtStart(lang) {
 }
 
 async function testImage(lang, built) {
-  const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env', '9 watch removes forwarding paths', '10 watch checks liveness at start'];
+  const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env', '9 watch removes forwarding paths', '10 watch checks liveness at start', '11 no core dumps'];
   if (!built.ok) {
     for (const item of items) record(lang, item, false, `image not built: ${built.detail}`);
     return;
@@ -510,8 +544,9 @@ async function testImage(lang, built) {
     await guard(items[1], () => checkReadOnly(lang, id))();
     await guard(items[2], () => checkTmpfs(lang, id))();
     await guard(items[3], () => checkTools(lang, id))();
+    await guard(items[10], () => checkNoCoreDumps(lang, id))();
   } catch (e) {
-    for (const item of items.slice(1, 4)) record(lang, item, false, `error: ${oneLine(e.message)}`);
+    for (const item of [...items.slice(1, 4), items[10]]) record(lang, item, false, `error: ${oneLine(e.message)}`);
   } finally {
     if (id) removeContainer(id);
   }

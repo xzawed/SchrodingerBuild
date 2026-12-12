@@ -214,6 +214,7 @@ describe('parseQueue', () => {
       maxFileBytes: 1024,
       skipDirs: ['cache', 'a/b'],
       locations: true as const,
+      maxFiles: 0,
     };
     const q = parseQueue({
       runId: 'scan-opts',
@@ -255,6 +256,9 @@ describe('parseQueue', () => {
     expect(path({ skipDirs: ['a\\b'] })).toBe('steps.0.targets.0.options.skipDirs');
     expect(path({ skipDirs: 'cache' })).toBe('steps.0.targets.0.options.skipDirs');
     expect(path({ skipDirs: Array.from({ length: 65 }, (_, i) => `d${i}`) })).toBe('steps.0.targets.0.options.skipDirs');
+    expect(path({ maxFiles: -1 })).toBe('steps.0.targets.0.options.maxFiles');
+    expect(path({ maxFiles: 0.5 })).toBe('steps.0.targets.0.options.maxFiles');
+    expect(path({ maxFiles: '0' })).toBe('steps.0.targets.0.options.maxFiles');
     expect(path({ locations: false })).toBe('steps.0.targets.0.options.locations');
     expect(path({ locations: 'true' })).toBe('steps.0.targets.0.options.locations');
     expect(path({ extra: 1 })).toBe('steps.0.targets.0.options.extra');
@@ -946,6 +950,22 @@ describe('M3-B queue templates', () => {
       expect(q.steps.length).toBeGreaterThan(0);
     });
   }
+});
+
+// M5-B2 e2e: WSL wrote container crash dumps to %TEMP%\wsl-crashes; one held a canary, others did not. B3 fails on any
+// file there since the measurement start, of any size, canary or not.
+describe('B3 crash dump check', () => {
+  it('queue-scan.json caps new files in %TEMP%\\wsl-crashes at 0 without a size skip', () => {
+    const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
+    const queue = JSON.parse(readFileSync(join(dir, 'queue-scan.json'), 'utf8')) as { steps: { targets?: Record<string, unknown>[] }[] };
+    const target = queue.steps[0]?.targets?.find((t) => t.label === 'wsl-crashes');
+    expect(target).toEqual({
+      kind: 'path',
+      label: 'wsl-crashes',
+      path: '{{temp}}/wsl-crashes',
+      options: { modifiedSinceMs: '{{num:sinceMs}}', maxFiles: 0 },
+    });
+  });
 });
 
 // Agent host forwarding plan, Task 2: B6 also fails on VS Code's agent host paths (exit 4). `ls a b && exit` only

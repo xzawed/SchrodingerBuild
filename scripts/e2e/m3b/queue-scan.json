@@ -90,6 +90,15 @@
           }
         },
         {
+          "kind": "path",
+          "label": "wsl-crashes",
+          "path": "{{temp}}/wsl-crashes",
+          "options": {
+            "modifiedSinceMs": "{{num:sinceMs}}",
+            "maxFiles": 0
+          }
+        },
+        {
           "kind": "git",
           "label": "clone",
           "path": "{{clone}}"

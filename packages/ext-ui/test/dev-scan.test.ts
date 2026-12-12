@@ -10,6 +10,7 @@ import {
   scanCommand,
   scanGit,
   scanPath,
+  scanVerdict,
   textNeedles,
   tokenNeedles,
   uniqueNeedles,
@@ -78,6 +79,33 @@ test('scanPath walks folders and finds UTF-16LE text; a missing path is an error
   const r = await scanPath(dir, needles);
   expect(r).toMatchObject({ files: 2, unreadable: 0, hits: { canary: 1, token: 0, key: 0 } });
   expect((await scanPath(join(dir, 'missing'), needles)).error).toBe('NotFound');
+});
+
+// M5-B2 e2e: a crash dump in %TEMP%\wsl-crashes is plaintext memory whether or not a canary was in it at the time.
+test('scanVerdict fails on hits, on target errors and on more new files than maxFiles; a missing capped folder holds none', async () => {
+  const zero = { canary: 0, canaryTerminal: 0, canaryTest: 0, canaryDebug: 0, token: 0, key: 0, importSource: 0, m4Canary: 0, m4CanaryName: 0 };
+  const clean = { hits: zero, files: 3 };
+  expect(scanVerdict([clean])).toEqual({ ok: true, totalHits: 0, failedTargets: 0, overFileTargets: 0 });
+  expect(scanVerdict([clean, { hits: { ...zero, canaryDebug: 2 }, files: 1 }])).toEqual({ ok: false, totalHits: 2, failedTargets: 0, overFileTargets: 0 });
+  expect(scanVerdict([{ hits: zero, error: 'NotFound' }])).toMatchObject({ ok: false, failedTargets: 1 });
+  expect(scanVerdict([{ hits: zero, files: 1, maxFiles: 0 }])).toEqual({ ok: false, totalHits: 0, failedTargets: 0, overFileTargets: 1 });
+  expect(scanVerdict([{ hits: zero, files: 0, maxFiles: 0 }, { hits: zero, files: 2, maxFiles: 2 }]).ok).toBe(true);
+  expect(scanVerdict([{ hits: zero, files: 0, error: 'NotFound', maxFiles: 0 }])).toEqual({ ok: true, totalHits: 0, failedTargets: 0, overFileTargets: 0 });
+  expect(scanVerdict([{ hits: zero, files: 0, error: 'Timeout', maxFiles: 0 }])).toMatchObject({ ok: false, failedTargets: 1 });
+  // A dump another process holds open is unreadable, not read: under a cap it still counts as a new file.
+  expect(scanVerdict([{ hits: zero, files: 0, unreadable: 1, maxFiles: 0 }])).toEqual({ ok: false, totalHits: 0, failedTargets: 0, overFileTargets: 1 });
+  expect(scanVerdict([{ hits: zero, files: 1, unreadable: 1, maxFiles: 1 }])).toMatchObject({ ok: false, overFileTargets: 1 });
+  // Without a cap, an unreadable file stays what it was before caps: counted, not a failure.
+  expect(scanVerdict([{ hits: zero, files: 0, unreadable: 1 }]).ok).toBe(true);
+
+  // With modifiedSinceMs, files counts only what changed since; an old dump is skipped, a new one counts.
+  const dir = await tempDir();
+  await writeFile(join(dir, 'old.dmp'), 'x');
+  await writeFile(join(dir, 'new.dmp'), 'x');
+  const past = new Date('2019-01-01T00:00:00.000Z');
+  await utimes(join(dir, 'old.dmp'), past, past);
+  const r = await scanPath(dir, textNeedles('canary', randomBytes(24).toString('hex')), { modifiedSinceMs: past.getTime() + 86_400_000 });
+  expect(scanVerdict([{ ...r, maxFiles: 0 }])).toMatchObject({ ok: false, overFileTargets: 1 });
 });
 
 test('modifiedSinceMs skips older files but walks old folders', async () => {

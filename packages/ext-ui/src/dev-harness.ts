@@ -23,10 +23,10 @@ import { httpGetBody, portCheckOk, waitForBody } from './dev-port.js';
 import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
 import {
   bytesNeedles,
-  hitTotal,
   scanCommand,
   scanGit,
   scanPath,
+  scanVerdict,
   textNeedles,
   tokenNeedles,
   uniqueNeedles,
@@ -1310,14 +1310,14 @@ class Harness {
           const argv = t.argv.map((a) => a.split('{container}').join(container ?? ''));
           r = await scanCommand(argv, needles, { cwd: t.cwd, timeoutMs });
         }
-        targets.push({ label: t.label, ...r, elapsedMs: Math.round(performance.now() - t0) });
+        const maxFiles = t.kind === 'path' || t.kind === 'profile' ? t.options?.maxFiles : undefined;
+        targets.push({ label: t.label, ...r, ...(maxFiles === undefined ? {} : { maxFiles }), elapsedMs: Math.round(performance.now() - t0) });
       }
     } finally {
       wipeNeedles(needles);
     }
-    const totalHits = targets.reduce((n, t) => n + hitTotal(t.hits), 0);
-    const failedTargets = targets.filter((t) => t.error !== undefined).length;
-    return { ok: totalHits === 0 && failedTargets === 0, needles: needles.length, ...summary, totalHits, failedTargets, targets };
+    const verdict = scanVerdict(targets);
+    return { ...verdict, needles: needles.length, ...summary, targets };
   }
 
   // M3-B design 7: fixtures, terminal, tasks, tests, the debugger and host-side checks. Results hold booleans, counts
