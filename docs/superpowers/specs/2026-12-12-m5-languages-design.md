@@ -219,6 +219,13 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   3. 둘 다 안 되면 예제와 실측 예제의 `launch.json`에 `initCommands`를 두고, 사용자가 같은 줄을 넣어야 한다고 `docs/extension.md`에 적는다.
 
   사용자가 자기 `initCommands`를 쓰면 Machine 설정의 기본값을 덮는다. 이것도 문서에 적는다.
+
+  **[M5-B2 계획]** (`docs/superpowers/plans/2026-12-12-m5b2-cpp.md`)
+  - **2번은 건너뛴다.** `lldb-dap` 0.4.1의 `resolveDebugConfiguration`(VSIX의 `out/extension.js`, 2026-12-12에 읽음)은 디버그를 시작할 때 `lldb-dap.*` 설정을 읽는다. 기본값과 다른 값만, 실행 설정에 같은 키가 없을 때 실행 설정으로 복사한다. 그래서 2번은 실행 설정의 `disableASLR: false`와 같다. 스파이크에서 그 모양은 시작하지 않았다. 1번이 안 되면 3번으로 간다.
+  - **ASLR 키는 1번 하나만 둔다.** 둘을 함께 두면 통과가 어느 키 덕인지 알 수 없다.
+  - **실측 예제의 `launch.json`에는 `initCommands`와 `disableASLR`를 두지 않는다.** 실행 설정의 키(빈 배열 포함)가 Machine 설정을 덮기 때문이다.
+  - **첫 세션에서도 잰다.** Cursor는 프로필의 첫 세션에서 Machine 설정을 늦게 읽었다(M3-B 설계 5.9). 그래서 실측 큐의 첫 세션에서도 디버그를 한 번 잰다. 첫 세션에서 실패하고 두 번째 세션에서만 통과하면 3번으로 간다.
+  - **확장 셋의 활성화 조건에는 `workspaceContains:`가 없다**(clangd `onLanguage:*`, `lldb-dap` `onDebug`, C++ TestMate `onStartupFinished`. Open VSX `package.json`, 2026-12-12). 그래서 4장 `[M5-B1 실측]`의 늦은 활성화와 상관없다.
 - **[설계자 판단] 기반은 trixie다.** 다른 이미지는 bookworm이다. 스파이크가 trixie의 LLVM 19로 `lldb-dap`과 clangd를 쟀고, 도구 판을 이미지 하나에서 맞춘다.
 - **시험:** GoogleTest와 C++ TestMate다. TestMate는 빌드 폴더의 시험 실행 파일을 찾는다([스파이크] 101행). CMake가 `tests/*.cpp`를 `file(GLOB … CONFIGURE_DEPENDS)`로 모아야 하네스의 canary 시험이 빌드에 들어간다. 큐는 `languageCheck` 전(clangd가 `build/compile_commands.json`을 찾게)과 `canaryFixture` 뒤에 빌드 작업 `m3b-build`를 돌린다.
 - `.c`와 `.cpp`를 한 예제에 둔다([로드맵] 3.2). `languageCheck`와 `debugRun`을 각각 한 번씩 잰다([스파이크] 66–67행처럼).
