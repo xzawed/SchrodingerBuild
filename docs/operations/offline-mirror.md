@@ -1,6 +1,6 @@
 # 오프라인에서 개발 이미지 받기
 
-설계 4.1. 인터넷이 있는 PC에서는 확장이 Dockerfile로 `sbuild-dev-go:<sbuild-ui 버전>`, `sbuild-dev-python:<sbuild-ui 버전>`, `sbuild-dev-rust:<sbuild-ui 버전>`, `sbuild-dev-node:<sbuild-ui 버전>`, `sbuild-dev-cpp:<sbuild-ui 버전>`을 만든다. 인터넷이 없는 PC에는 그 빌드가 끝난 이미지를 옮긴다. 태그가 이미 있으면 확장은 다시 빌드하지 않는다.
+설계 4.1. 인터넷이 있는 PC에서는 확장이 Dockerfile로 `sbuild-dev-go:<sbuild-ui 버전>`, `sbuild-dev-python:<sbuild-ui 버전>`, `sbuild-dev-rust:<sbuild-ui 버전>`, `sbuild-dev-node:<sbuild-ui 버전>`, `sbuild-dev-cpp:<sbuild-ui 버전>`, `sbuild-dev-java:<sbuild-ui 버전>`을 만든다. 인터넷이 없는 PC에는 그 빌드가 끝난 이미지를 옮긴다. 태그가 이미 있으면 확장은 다시 빌드하지 않는다.
 
 ## 이미지를 만드는 쪽
 
@@ -10,19 +10,20 @@
 node scripts/pack-dev-images.mjs /path/outside/the/repo
 ```
 
-스크립트는 확장이 쓰는 것과 같은 명령으로 다섯 이미지를 만든다. 빌드할 PC의 컨테이너가 이름을 풀지 못하면(예: Docker Desktop과 VPN DNS) 환경 변수 `SBUILD_BUILD_PROXY`에 프록시 주소를 준다. 스크립트가 그 값을 `HTTP_PROXY` 등 네 `--build-arg`로 넘긴다. Docker는 이 미리 정의된 인자를 이미지에 남기지 않는다.
+스크립트는 확장이 쓰는 것과 같은 명령으로 여섯 이미지를 만든다. 빌드할 PC의 컨테이너가 이름을 풀지 못하면(예: Docker Desktop과 VPN DNS) 환경 변수 `SBUILD_BUILD_PROXY`에 프록시 주소를 준다. 스크립트가 그 값을 `HTTP_PROXY` 등 네 `--build-arg`로 넘긴다. Docker는 이 미리 정의된 인자를 이미지에 남기지 않는다.
 
 ```text
 docker build -t sbuild-dev-<lang>:<sbuild-ui 버전> -f images/dev-<lang>/Dockerfile images
 ```
 
-`<lang>`은 `go`, `python`, `rust`, `node`, `cpp`다. 만든 뒤 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`이 그 언어인지 확인하고, 이미지를 다음 파일로 저장한다.
+`<lang>`은 `go`, `python`, `rust`, `node`, `cpp`, `java`다. 만든 뒤 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`이 그 언어인지 확인하고, 이미지를 다음 파일로 저장한다.
 
 - `sbuild-dev-go-<버전>.tar`
 - `sbuild-dev-python-<버전>.tar`
 - `sbuild-dev-rust-<버전>.tar`
 - `sbuild-dev-node-<버전>.tar`
 - `sbuild-dev-cpp-<버전>.tar`
+- `sbuild-dev-java-<버전>.tar`
 
 Dockerfile은 `FROM` 다음에도 패키지를 설치한다. 그래서 옮기는 파일은 빌드가 끝난 이미지다.
 
@@ -31,6 +32,7 @@ Dockerfile은 `FROM` 다음에도 패키지를 설치한다. 그래서 옮기는
 - Rust: `apt-get`으로 `tini`, `procps`. `rustup component add rust-src`
 - Node.js: `apt-get`으로 `tini`, `procps`
 - C/C++: `apt-get`으로 `clang`, `clangd`, `lldb`, `cmake`, `ninja-build`, `libgtest-dev`, `git`, `ca-certificates`, `tini`, `procps`(trixie의 LLVM 19). `/usr/local/bin/lldb-dap` 링크
+- Java: `apt-get`으로 `tini`, `procps`. Maven 이미지에서 `/usr/share/maven`을 복사(`COPY --from`)하고 `/usr/bin/mvn` 링크
 
 기반 이미지는 멀티 아키텍처 인덱스 다이제스트로 고정한다. 오프라인 미러에 옮길 때도 이 다이제스트를 쓴다.
 
@@ -41,6 +43,7 @@ Dockerfile은 `FROM` 다음에도 패키지를 설치한다. 그래서 옮기는
 | `images/dev-rust/Dockerfile` | `rust:1.88-bookworm@sha256:af306cfa71d987911a781c37b59d7d67d934f49684058f96cf72079c3626bfe0` |
 | `images/dev-node/Dockerfile` | `node:26-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255` |
 | `images/dev-cpp/Dockerfile` | `debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0` |
+| `images/dev-java/Dockerfile` | `eclipse-temurin:21-jdk-noble@sha256:43151467884a80872f6b3683c08969a8d07188ce3d0c357da52bb7e931c350c1`. `COPY --from`은 `maven:3.9.16-eclipse-temurin-21-noble@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320` |
 
 ## 이미지를 받는 쪽
 
@@ -50,6 +53,7 @@ docker load -i sbuild-dev-python-<버전>.tar
 docker load -i sbuild-dev-rust-<버전>.tar
 docker load -i sbuild-dev-node-<버전>.tar
 docker load -i sbuild-dev-cpp-<버전>.tar
+docker load -i sbuild-dev-java-<버전>.tar
 ```
 
 `docker image inspect sbuild-dev-go:<버전>`의 라벨 `io.sbuild.dev-image`가 `1`이면 확장이 그 태그를 쓴다.
@@ -57,6 +61,8 @@ docker load -i sbuild-dev-cpp-<버전>.tar
 ## 언어 확장
 
 언어별 확장 묶음(`docs/extension.md` "언어 확장과 게시자 신뢰")은 컨테이너가 확장 마켓에 닿을 때 설치된다. 닿지 못하면 확장은 경고만 하고 편집과 동기화는 계속된다.
+
+Java 이미지는 Maven과 JDK만 담는다. 프로젝트의 의존성과 Maven 플러그인은 편집 중에 Maven Central에서 받는다(jdt.ls의 프로젝트 가져오기, `mvn` 명령). 인터넷이 없는 PC에서는 프로젝트의 `pom.xml`(`<repositories>`, `<pluginRepositories>`)이 사내 Maven 저장소를 가리켜야 받는다. 컨테이너의 `~/.m2`는 tmpfs라 세션마다 사라지므로 거기에 둔 설정은 남지 않는다. 오프라인 받기는 재지 않았다.
 
 Cursor용 rust-analyzer는 마켓이 아니라 `sbuild-ui` VSIX 안의 고정 VSIX다(`packages/ext-ui/pinned-resources.json`). `sbuild-ui`를 패키징할 때 `packages/ext-ui/scripts/copy-resources.mjs`가 그 파일을 Open VSX에서 받아 크기와 SHA-256을 확인한다. 인터넷이 없는 PC에서 패키징하려면 같은 파일을 옮겨 두고 환경 변수 `SBUILD_RUST_ANALYZER_VSIX`로 경로를 준다. 해시가 다르면 패키징이 멈춘다.
 
