@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "m3b-java",
+      "type": "java",
+      "request": "launch",
+      "mainClass": "m3b.App"
+    }
+  ]
+}

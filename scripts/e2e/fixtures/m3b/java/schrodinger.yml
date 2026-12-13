@@ -1,0 +1,3 @@
+devImage: java
+dev:
+  caches: [maven]

@@ -1,0 +1,428 @@
+{
+  "runId": "m3b-java-{{startMs}}",
+  "importSource": "{{fixture:java}}",
+  "defaults": {
+    "importConfirm": "import"
+  },
+  "steps": [
+    {
+      "step": "connect",
+      "window": "local",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}"
+    },
+    {
+      "step": "command",
+      "window": "local",
+      "id": "sbuild.importCode",
+      "account": "dev1",
+      "answers": {
+        "devImage": "java"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "treeDigest",
+      "window": "container",
+      "root": "workspace"
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-gitconfig-first-session",
+      "argv": [
+        "sh",
+        "-c",
+        "test ! -e /root/.gitconfig && test ! -e /root/.config/git/config"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-host-forwarding-first-session",
+      "argv": [
+        "sh",
+        "-c",
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; for p in /root/.gnupg/S.* /root/.docker/config.json; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 2; fi; done; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; for p in /tmp/vscode-ah-*; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 4; fi; done; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b9-first-session-java",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "redhat.java",
+        "vscjava.vscode-java-debug",
+        "vscjava.vscode-java-test"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-java",
+      "file": "src/main/java/m3b/App.java",
+      "line": 9,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "workspaceBytes",
+      "window": "container",
+      "expect": 2147483648
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b11-git-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "touch /repo/.git/sbuild-probe"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b11-git-alias-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "for d in .GIT .Git .gIt .giT .gIT .GiT .GIt GIT~1 git~1; do [ -e \"/repo/$d\" ] || continue; if touch \"/repo/$d/sbuild-probe\" 2>/dev/null; then rm -f \"/repo/$d/sbuild-probe\"; exit 0; fi; done; exit 1"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-gitconfig",
+      "argv": [
+        "sh",
+        "-c",
+        "test ! -e /root/.gitconfig && test ! -e /root/.config/git/config"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-git-email",
+      "argv": [
+        "sh",
+        "-c",
+        "grep -rqsF -f - / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev; s=$?; [ $s -eq 1 ] && exit 0; [ $s -eq 0 ] && exit 1; exit 3"
+      ],
+      "expectExit": 0,
+      "stdin": "gitEmail",
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-host-forwarding",
+      "argv": [
+        "sh",
+        "-c",
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; for p in /root/.gnupg/S.* /root/.docker/config.json; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 2; fi; done; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; for p in /tmp/vscode-ah-*; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 4; fi; done; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "canaryWrite",
+      "window": "container",
+      "dir": "src/main/resources/m3b",
+      "suffix": ".txt"
+    },
+    {
+      "step": "canaryFixture",
+      "window": "container",
+      "lang": "java",
+      "dir": "src/test/java/m3b"
+    },
+    {
+      "step": "terminalCanary",
+      "window": "container"
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-print",
+      "timeoutMs": 120000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b8-mvn-test-compile",
+      "argv": [
+        "bash",
+        "-lc",
+        "cd /workspace && mvn -B -q test-compile"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b9-bundle-installed",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "redhat.java",
+        "vscjava.vscode-java-debug",
+        "vscjava.vscode-java-test"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "src/main/java/m3b/LangCheck.java",
+      "content": "package m3b;\n\nclass LangCheck {\n  int broken = \"not a number\";\n  int used() { return App.compute(); }\n}\n"
+    },
+    {
+      "step": "languageCheck",
+      "window": "container",
+      "path": "src/main/java/m3b/LangCheck.java",
+      "definition": {
+        "line": 4,
+        "character": 26
+      },
+      "diagnostics": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "a-jdtls",
+      "argv": [
+        "pgrep",
+        "-f",
+        "[o]rg.eclipse.equinox.launcher"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-java",
+      "file": "src/main/java/m3b/App.java",
+      "line": 9,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "deleteFile",
+      "window": "container",
+      "path": "src/main/java/m3b/LangCheck.java"
+    },
+    {
+      "step": "openFile",
+      "window": "container",
+      "path": "src/test/java/m3b/CanaryTest.java"
+    },
+    {
+      "step": "runTests",
+      "window": "container",
+      "discoverMs": 120000,
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-java",
+      "file": "src/main/java/m3b/App.java",
+      "line": 9,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "debugInputs",
+      "window": "container",
+      "config": "m3b-java",
+      "file": "src/main/java/m3b/App.java",
+      "line": 9,
+      "timeoutMs": 900000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b4-mvn-install",
+      "argv": [
+        "bash",
+        "-lc",
+        "cd /workspace && mvn -B -q install -DskipTests"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b4-installed-on-tmpfs",
+      "argv": [
+        "sh",
+        "-c",
+        "find /root/.m2/repository/installed -name 'm3b-java-fixture-0.1.0.jar' | grep -q . && ! find /root/.m2/repository/cached -path '*/m3b/m3b-java-fixture/*' | grep -q ."
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "hostCheck",
+      "window": "container",
+      "label": "b4-cache-scan",
+      "argv": [
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--label",
+        "project=SchrodingerBuild",
+        "--ulimit",
+        "core=1",
+        "--network",
+        "none",
+        "-v",
+        "{{devCacheVolume:maven}}:/v:ro",
+        "{{scanImage}}",
+        "python3",
+        "-c",
+        "{{file:cache-scan.py}}",
+        "/v"
+      ],
+      "stdin": "canary",
+      "expectExit": 0,
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "hostCheck",
+      "window": "container",
+      "label": "b4-cache-scan-test",
+      "argv": [
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--label",
+        "project=SchrodingerBuild",
+        "--ulimit",
+        "core=1",
+        "--network",
+        "none",
+        "-v",
+        "{{devCacheVolume:maven}}:/v:ro",
+        "{{scanImage}}",
+        "python3",
+        "-c",
+        "{{file:cache-scan.py}}",
+        "/v"
+      ],
+      "stdin": "canaryTest",
+      "expectExit": 0,
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "secretScan",
+      "window": "container",
+      "values": [
+        "canary",
+        "canaryTerminal",
+        "canaryTest",
+        "canaryDebug",
+        "session"
+      ],
+      "targets": [
+        {
+          "kind": "command",
+          "label": "java-inspect",
+          "argv": [
+            "docker",
+            "inspect",
+            "{container}"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-watch",
+      "timeoutMs": 180000,
+      "detach": true
+    },
+    {
+      "step": "portCheck",
+      "window": "container",
+      "port": 8771,
+      "timeoutMs": 180000,
+      "expectBody": "m3b-v1"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "src/main/java/m3b/serve/Marker.java",
+      "content": "package m3b.serve;\n\nfinal class Marker {\n  static final String MARKER = \"m3b-v2\";\n\n  private Marker() {}\n}\n"
+    },
+    {
+      "step": "portCheck",
+      "window": "container",
+      "port": 8771,
+      "timeoutMs": 180000,
+      "expectBody": "m3b-v2"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}

@@ -248,6 +248,18 @@
       "continueOnFail": true
     },
     {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "a-no-jdtls",
+      "argv": [
+        "sh",
+        "-c",
+        "! pgrep -f '[o]rg.eclipse.equinox.launcher'"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
       "step": "secretScan",
       "window": "container",
       "values": [
