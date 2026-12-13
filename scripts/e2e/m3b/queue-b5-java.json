@@ -23,6 +23,17 @@
       "content": "package m3b.serve;\n\nfinal class Marker {\n  static final String MARKER = \"m3b-v1\";\n\n  private Marker() {}\n}\n"
     },
     {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b5-no-lang-check",
+      "argv": [
+        "rm",
+        "-f",
+        "/workspace/src/main/java/m3b/LangCheck.java"
+      ],
+      "expectExit": 0
+    },
+    {
       "step": "runTask",
       "window": "container",
       "label": "m3b-watch",

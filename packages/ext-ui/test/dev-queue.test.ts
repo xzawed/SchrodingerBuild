@@ -1485,6 +1485,8 @@ describe('M5-B3 java queue', () => {
     }
     expect(debugs[0].line).toBe(debugs[1].line);
     expect(debugs[1]).not.toHaveProperty('continueOnFail');
+    // Stopped at the breakpoint through B4, the debuggee would hold the session while mvn install runs (Grok review).
+    expect(debugs[1]).not.toHaveProperty('keepStopped');
     expect(steps.indexOf(debugs[1])).toBeGreaterThan(steps.findIndex((s) => s.step === 'runTests'));
     const lines = readFileSync(join(fixture, ...APP.split('/')), 'utf8').split(/\r?\n/);
     const line = debugs[1].line as number;
@@ -1544,8 +1546,11 @@ describe('M5-B3 java queue', () => {
   });
 
   // The full queue leaves the clone at m3b-v2 (it saves v2 for the watch check), so B5 puts the fixture's v1 back first
-  // (M5-B2 measurement). The watch compiles on its own, so there is no build step.
-  it('the B5 queue puts the v1 marker back, runs the watch server and sees it before it stops in the debugger', () => {
+  // (M5-B2 measurement). A full queue that stopped inside (a) also left LangCheck.java with its build error, which would
+  // put the debug start behind the build failure modal if the Machine setting did not hold (Grok review). rm -f exits 0
+  // whether or not the file is there; deleteFile fails on a missing file. The watch compiles on its own, so there is
+  // no build step.
+  it('the B5 queue puts the v1 marker back, drops a leftover LangCheck.java, runs the watch server and sees it before it stops in the debugger', () => {
     const b5 = raw('queue-b5-java.json');
     const q = parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', 'queue-b5-java.json'), 'utf8'))));
     expect(q.steps.length).toBe(b5.length);
@@ -1553,6 +1558,7 @@ describe('M5-B3 java queue', () => {
       { step: 'startEditing', window: 'local', account: 'dev1', switchTimeoutMs: 1800000 },
       { step: 'waitFor', window: 'container', condition: { kind: 'wsEngineRunning' }, timeoutMs: 900000 },
       { step: 'writeFile', window: 'container', path: MARKER, content: readFileSync(join(fixture, ...MARKER.split('/')), 'utf8') },
+      { step: 'containerCheck', window: 'container', label: 'b5-no-lang-check', argv: ['rm', '-f', `/workspace/${LANG_FILE}`], expectExit: 0 },
       { step: 'runTask', window: 'container', label: 'm3b-watch', timeoutMs: 180000, detach: true },
       { step: 'portCheck', window: 'container', port: 8771, timeoutMs: 180000, expectBody: 'm3b-v1' },
       { step: 'debugRun', window: 'container', config: 'm3b-java', file: APP, line: debugLine(), variable: 'answer', expect: '42', timeoutMs: 600000, keepStopped: true },
