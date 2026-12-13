@@ -12,7 +12,7 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 - 조건 4·11번은 Java·Go·Node.js 예시를 요구한다. 실제로 잰 것은 Go·Python·Rust이고(`examples/`), Java는 M5로 미뤘으며, Node.js는 어느 마일스톤에도 없다. (이 문서를 쓴 때의 이야기다. M5-B1–B4가 Node.js, C/C++, Java, C#을 더했다. 2장 `[2026-12-13 갱신]`.)
 - 상위 설계 8장의 `sbuild encrypt`·`adopt`·`rekey`는 만들지 않았다. 저장할 때의 암호화, 편집기의 가져오기와 재암호화가 그 일을 한다. CLI에는 `build`, `run`, `--version`만 있다(`packages/cli/src/args.ts`).
 - 조건 8번(Railway + Supabase)은 실측 기록이 없고, README 로드맵에도 빠져 있다.
-- GitHub 릴리스는 아직 한 번도 게시하지 않았다. 릴리스 워크플로는 VSIX만 올린다(`.github/workflows/release-vsix.yml`).
+- GitHub 릴리스는 아직 한 번도 게시하지 않았다. 릴리스 워크플로는 VSIX만 올린다(`.github/workflows/release-vsix.yml`). (이 문서를 쓴 때의 이야기다. 9.1(#190)이 CLI 워크플로를 더했다. 2026-12-13에 지울 시험 미리보기 릴리스를 한 번 게시하고 지웠다. 사용자용 릴리스는 아직 없다. 10.1 게시 조건 1 `[W9.1 실측]`.)
 
 이 문서는 완료 조건을 실제 구조에 맞춰 다시 쓰고, 남은 일을 우선순위와 작업 단위로 나눈다.
 
@@ -430,7 +430,7 @@ flowchart LR
   - 지원 범위(게시 조건 5).
 - **게시:** 게시 조건 1–5가 모두 충족되면 Claude가 요청자에게 알리고, 요청자의 답을 받은 뒤 게시한다. 게시한 릴리스는 사람들이 받아 갈 수 있어 되돌리기 어렵기 때문이다.
 - **주된 위험:** 미리보기 릴리스를 완성품으로 여기는 것이다. 미리보기 표시와 9.2 보고서 링크로 줄인다. 기다리는 비용은 작다. 지금 사용자는 요청자뿐이고, 그 사용자는 `master`에서 같은 것을 이미 쓸 수 있다.
-- **9.1이 고칠 것(Grok 의견, `d89b4d7`에서 확인):** `release-vsix.yml`은 미리보기를 포함한 모든 `published`에서 돌고 `sbuild-ui.vsix`만 올린다. CLI를 묶지 않으므로 감시 빌드(`build:guard`)와 `check-cli-pack`도 없다. 감시의 실행 비트가 빠진 CLI 묶음으로는 Linux 호스트의 빌드·실행 컨테이너가 모두 126으로 끝난다(`scripts/check-cli-pack.mjs` 머리 주석). README와 `docs/extension.md`의 릴리스 설명에는 CLI 파일이 없다.
+- **9.1이 고칠 것(Grok 의견, `d89b4d7`에서 확인. #190에서 고쳤다. 아래는 그때의 빈틈이다):** `release-vsix.yml`은 미리보기를 포함한 모든 `published`에서 돌고 `sbuild-ui.vsix`만 올린다. CLI를 묶지 않으므로 감시 빌드(`build:guard`)와 `check-cli-pack`도 없다. 감시의 실행 비트가 빠진 CLI 묶음으로는 Linux 호스트의 빌드·실행 컨테이너가 모두 126으로 끝난다(`scripts/check-cli-pack.mjs` 머리 주석). README와 `docs/extension.md`의 릴리스 설명에는 CLI 파일이 없다.
 
 ## 11. 구현자 재량
 

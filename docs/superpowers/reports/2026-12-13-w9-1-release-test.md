@@ -51,7 +51,7 @@ W9.1 계획(`docs/superpowers/plans/2026-12-13-w9-1-release-cli.md`) Task 2(로�
 | ② | 릴리스의 파일이 정확히 `sbuild-ui.vsix`와 `sbuild-cli-<판>.tgz` 둘 | 참. 2개, 둘 다 `uploaded` |
 | ③ | 받은 tarball로 `node scripts/check-cli-pack.mjs <파일>` | 종료 0, `ok` 3줄(`sbuild.mjs`, 감시 두 개 모두 0755) |
 | ④ | 일회용 컨테이너(`node:22-slim`, `--label project=SchrodingerBuild`, `--ulimit core=1`, `--rm`, 받은 폴더를 `/x`에 읽기 전용)에서 `npm install -g /x/sbuild-cli-0.1.0.tgz`, `sbuild --version`, 감시 모드 | `npm` 종료 0. `sbuild --version`은 `0.1.0`(종료 0)으로 `packages/cli/package.json`의 판과 같다. 감시 `linux-amd64`·`linux-arm64` 모두 `755` |
-| ⑤ | 받은 VSIX 안의 `extension/resources/sbuild-workspace.vsix`와 `extension/resources/images/` | 참. 각 1개, 8개 항목. 개발 훅 이름 0개 |
+| ⑤ | 받은 VSIX 안의 `extension/resources/sbuild-workspace.vsix`와 `extension/resources/images/` | 참. `sbuild-workspace.vsix` 1개, `images/` 아래 항목 8개. 개발 훅 이름 0개 |
 
 ## 측정 중의 실수
 
@@ -68,5 +68,5 @@ W9.1 계획(`docs/superpowers/plans/2026-12-13-w9-1-release-cli.md`) Task 2(로�
 - `gh release delete release-test-20261213-1 --cleanup-tag --yes`로 지웠다. 그 뒤 `gh release list`에 시험 릴리스 0개, `git ls-remote --tags origin release-test-20261213-1` 0줄이다.
 - 받은 두 파일과 그 폴더를 지웠다.
 - 일회용 컨테이너는 `--rm`이라 남은 것이 0개다.
-- ④에 쓰려고 받은 `node:22-slim` 이미지는 지웠다. 측정 전에는 이 PC에 없던 이미지다. 받은 뒤 태그 없는 옛 판이 남지 않은 것으로 확인했다.
+- ④에 쓰려고 받은 `node:22-slim` 이미지는 지웠다(`docker rmi`). 측정 전에는 이 PC에 없었다. 받은 뒤 태그 없는 옛 `node` 이미지가 생기지 않았으므로, 그 전에 다른 판이 있던 것도 아니다.
 - 게시하면 GitHub가 저장소 구독자에게 릴리스 알림을 보낼 수 있다. 본문에 시험용이라고 적은 것은 그 때문이다.
