@@ -676,7 +676,7 @@ export class ContainerWindow {
         copy: async (step) => {
           const bytes = await readFile(join(this.ctx.resourcesDir, step.resource)).catch(() => undefined);
           if (bytes === undefined) return false;
-          return (await execScript(name, `cat > ${step.copyTo}`, bytes, LANGUAGE_VSIX_COPY_TIMEOUT_MS)).code === 0;
+          return (await execScript(name, step.copyScript, bytes, LANGUAGE_VSIX_COPY_TIMEOUT_MS)).code === 0;
         },
         // docker exec's timeout only stops the client; `timeout` in the argv also stops the CLI inside the container.
         install: async (step) => (await execArgs(name, step.argv, LANGUAGE_CLI_TIMEOUT_MS)).code === 0,

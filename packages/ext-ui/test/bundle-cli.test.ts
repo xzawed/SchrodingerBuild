@@ -21,6 +21,8 @@ test('a VSIX item is copied to /tmp then installed from the file with --force', 
       id: 'muhammad-sammy.csharp',
       resource: 'csharp-linux-x64.vsix',
       copyTo: '/tmp/sbuild-lang.vsix',
+      // timeout stops cat inside the container before docker exec's 120 s limit gives up on it (Grok review).
+      copyScript: 'timeout 115 cat > /tmp/sbuild-lang.vsix',
       argv: ['timeout', '85', `${DIR}/bin/code-server`, '--install-extension', '/tmp/sbuild-lang.vsix', '--force'],
     },
   ]);
@@ -36,8 +38,8 @@ test('keeps the bundle order', () => {
   ]);
 });
 
-/** Runs the steps against made-up results; records what ran. */
-async function run(steps: CliStep[], results: { copy?: Record<string, boolean>; install?: Record<string, boolean> }, endAfter?: string) {
+/** Runs the steps against made-up results; records what ran. The session ends right after the call `endOn`. */
+async function run(steps: CliStep[], results: { copy?: Record<string, boolean>; install?: Record<string, boolean> }, endOn?: string) {
   const calls: string[] = [];
   let ended = false;
   const counts = await runServerCliSteps(
@@ -45,11 +47,12 @@ async function run(steps: CliStep[], results: { copy?: Record<string, boolean>; 
     {
       copy: async (step) => {
         calls.push(`copy ${step.id}`);
+        if (calls.at(-1) === endOn) ended = true;
         return results.copy?.[step.id] ?? true;
       },
       install: async (step) => {
         calls.push(`install ${step.id}`);
-        if (step.id === endAfter) ended = true;
+        if (calls.at(-1) === endOn) ended = true;
         return results.install?.[step.id] ?? true;
       },
       remove: async (step) => {
@@ -89,11 +92,16 @@ test('all installed counts every step', async () => {
 });
 
 test('stops once the session ends, and still removes the copied file', async () => {
-  const ended = await run(STEPS, {}, 'muhammad-sammy.csharp');
+  const ended = await run(STEPS, {}, 'install muhammad-sammy.csharp');
   expect(ended.calls).toEqual([
     'install ms-dotnettools.vscode-dotnet-runtime',
     'copy muhammad-sammy.csharp',
     'install muhammad-sammy.csharp',
     'remove muhammad-sammy.csharp',
   ]);
+});
+
+test('a session that ends during the copy skips that install and still removes the file', async () => {
+  const ended = await run(STEPS, {}, 'copy muhammad-sammy.csharp');
+  expect(ended.calls).toEqual(['install ms-dotnettools.vscode-dotnet-runtime', 'copy muhammad-sammy.csharp', 'remove muhammad-sammy.csharp']);
 });
