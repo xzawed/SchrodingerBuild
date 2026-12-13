@@ -760,7 +760,7 @@ describe('M3-B harness steps (Task 9)', () => {
   });
 
   it('canaryFixture accepts the built-in languages only', () => {
-    for (const lang of ['go', 'python', 'rust', 'node', 'cpp', 'java']) expect(one({ step: 'canaryFixture', lang, dir: 'proj' })).toEqual({ step: 'canaryFixture', lang, dir: 'proj' });
+    for (const lang of ['go', 'python', 'rust', 'node', 'cpp', 'java', 'csharp']) expect(one({ step: 'canaryFixture', lang, dir: 'proj' })).toEqual({ step: 'canaryFixture', lang, dir: 'proj' });
     expect(bad({ step: 'canaryFixture', lang: 'cobol', dir: 'proj' })).toBe('steps.0.lang');
     expect(bad({ step: 'canaryFixture', lang: 'go', dir: '../x' })).toBe('steps.0.dir');
   });
@@ -916,8 +916,16 @@ describe('M3-B harness helpers (Task 9)', () => {
     });
   });
 
+  it('the csharp canary is a failing xUnit test in namespace M3b.Tests', () => {
+    // M5 language design 3.8: `Fact` and `Assert` come from the test project's `<Using Include="Xunit" />`.
+    expect(fixtureFiles('csharp', 'test', 'cX', 't')[1]).toEqual({
+      path: 'test/Canary.cs',
+      content: 'namespace M3b.Tests;\n\npublic class Canary\n{\n    [Fact]\n    public void cX() => Assert.Fail("cX");\n}\n',
+    });
+  });
+
   it('CANARY_SUFFIXES are the fixture languages in source order, then .txt', () => {
-    expect(CANARY_SUFFIXES).toEqual(['.go', '.py', '.rs', '.ts', '.cpp', '.java', '.txt']);
+    expect(CANARY_SUFFIXES).toEqual(['.go', '.py', '.rs', '.ts', '.cpp', '.java', '.cs', '.txt']);
     expect(CANARY_SUFFIXES).toEqual([...BUILTIN_DEV_IMAGES.map((id) => CANARY_FIXTURES[id].suffix), '.txt']);
     expect(FIXTURE_LANGS).toEqual(BUILTIN_DEV_IMAGES);
   });

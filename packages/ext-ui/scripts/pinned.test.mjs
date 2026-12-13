@@ -25,6 +25,19 @@ test('pinned-resources.json pins the last stable rust-analyzer VSIX Cursor can i
   assert.match(ra.url, /^https:\/\//);
 });
 
+// M5 language design 7: the C# fork for VS Code, which its marketplace does not carry. Size from the download's
+// Content-Length, hash from Open VSX's .sha256 (2026-12-12); the M5-B4 plan's image check 4 got the same bytes.
+test('pinned-resources.json pins the C# fork VSIX for VS Code', () => {
+  const pins = JSON.parse(readFileSync(new URL('../pinned-resources.json', import.meta.url), 'utf8'));
+  assert.deepEqual(pins['csharp-linux-x64.vsix'], {
+    version: '11.10.5-ga83ff0cc93',
+    size: 82044996,
+    sha256: '18a4d1596add3361f2805f49ec3cf503cbda8c1c32a68cacfa1d26f4ebd637da',
+    url: 'https://open-vsx.org/api/muhammad-sammy/csharp/linux-x64/11.10.5-ga83ff0cc93/file/muhammad-sammy.csharp-11.10.5-ga83ff0cc93@linux-x64.vsix',
+    env: 'SBUILD_CSHARP_VSIX',
+  });
+});
+
 test('every pinned resource is allowed into the VSIX by .vscodeignore', () => {
   const pins = JSON.parse(readFileSync(new URL('../pinned-resources.json', import.meta.url), 'utf8'));
   const ignore = readFileSync(new URL('../.vscodeignore', import.meta.url), 'utf8').split(/\r?\n/);

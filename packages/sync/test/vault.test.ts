@@ -138,6 +138,17 @@ test("the default excludes cover clangd's index", () => {
   expect(isVaultExcluded('.cached/x', DEFAULT_VAULT_EXCLUDES)).toBe(false);
 });
 
+// M5 language design 3.7 (requester decision Q4): .NET's build output and restore state, derived and rebuilt each
+// session. Any ignored bin/ (Go's build output, say) is no longer kept either.
+test('the default excludes cover .NET bin and obj', () => {
+  expect(DEFAULT_VAULT_EXCLUDES).toContain('bin');
+  expect(DEFAULT_VAULT_EXCLUDES).toContain('obj');
+  expect(isVaultExcluded('app/bin/Debug/x.dll', DEFAULT_VAULT_EXCLUDES)).toBe(true);
+  expect(isVaultExcluded('obj/project.assets.json', DEFAULT_VAULT_EXCLUDES)).toBe(true);
+  expect(isVaultExcluded('binder/x', DEFAULT_VAULT_EXCLUDES)).toBe(false);
+  expect(isVaultExcluded('object.cs', DEFAULT_VAULT_EXCLUDES)).toBe(false);
+});
+
 test('vaultFileName is a keyed 64-char hex name per path', () => {
   const keys = makeKeys();
   const name = vaultFileName(keys.nameKey, '.env');

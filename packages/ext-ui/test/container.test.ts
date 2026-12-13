@@ -524,6 +524,7 @@ test('machineSettings has the three autosave values from design 7', () => {
     'java.configuration.updateBuildConfiguration': 'automatic',
     'java.debug.settings.onBuildFailureProceed': true,
     'redhat.telemetry.enabled': false,
+    'dotnet.server.useOmnisharp': false,
     'dev.containers.copyGitConfig': false,
     'dev.containers.enableSSHAgentForwarding': false,
     'dev.containers.enableGPGAgentForwarding': false,
@@ -621,12 +622,21 @@ test("the maven cache mounts on the split repository's cached folder", () => {
   expect(caches).toEqual(['type=volume,source=sbuild-devcache-0123abcd-maven,target=/root/.m2/repository/cached']);
 });
 
+// M5-B4: NuGet's HTTP cache holds only what was downloaded; the global packages folder (/root/.nuget/packages) also
+// holds packages restored from a local folder source, which can be the project's own, so it stays on tmpfs (M5
+// language design 3.6, M5-B4 plan image check 3).
+test('the nuget cache mounts on the HTTP cache only', () => {
+  const caches = mounts(runArgs({ ...base(), caches: ['nuget'] })).filter((x) => x.includes('sbuild-devcache-'));
+  expect(caches).toEqual(['type=volume,source=sbuild-devcache-0123abcd-nuget,target=/root/.local/share/NuGet/http-cache']);
+  expect(mounts(runArgs({ ...base(), caches: ['nuget'] })).some((x) => x.includes('target=/root/.nuget'))).toBe(false);
+});
+
 // M3-B final review: pip keeps wheels it builds from a versioned source archive (tox, `pip install dist/x-1.0.tar.gz`)
 // in `wheels/` under its cache folder. Those are built from the project's own code, so only the HTTP cache (what was
 // downloaded) goes on the disk volume; `wheels/` stays in the tmpfs /root.
 test('the pip cache volume holds only pip HTTP cache, never its wheel cache', () => {
   expect(devCacheTarget('pip')).toBe('/root/.cache/pip/http-v2');
-  for (const name of ['go-modules', 'pip', 'cargo-registry', 'cargo-git', 'maven'] as const) {
+  for (const name of ['go-modules', 'pip', 'cargo-registry', 'cargo-git', 'maven', 'nuget'] as const) {
     const target = devCacheTarget(name);
     expect('/root/.cache/pip/wheels'.startsWith(`${target}/`) || target === '/root/.cache/pip/wheels').toBe(false);
   }
@@ -741,6 +751,11 @@ test('machineSettings carries the Java keys', () => {
   expect(s['java.configuration.updateBuildConfiguration']).toBe('automatic');
   expect(s['java.debug.settings.onBuildFailureProceed']).toBe(true);
   expect(s['redhat.telemetry.enabled']).toBe(false);
+});
+
+// M5-B4: the C# fork's language server is Roslyn LS from its VSIX, not OmniSharp (M5 language design 3.5, 7).
+test('machineSettings turns OmniSharp off for C#', () => {
+  expect(machineSettings()['dotnet.server.useOmnisharp']).toBe(false);
 });
 
 // M3-B Task 6: the editor's git config copy (design 5.9).

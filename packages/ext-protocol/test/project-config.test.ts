@@ -176,6 +176,14 @@ test('devImage java is the built-in image, not an image reference', () => {
   expect(config.devError).toBeUndefined();
 });
 
+// M5-B4: `csharp` likewise, and its NuGet cache name.
+test('devImage csharp is the built-in image, not an image reference', () => {
+  expect(parseProjectConfig('devImage: csharp\n').devImage).toEqual({ kind: 'builtin', lang: 'csharp' });
+  const config = parseProjectConfig('devImage: csharp\ndev:\n  caches: [nuget]\n');
+  expect(config.dev).toEqual({ caches: ['nuget'] });
+  expect(config.devError).toBeUndefined();
+});
+
 test('dev parses memory and cache names', () => {
   const config = parseProjectConfig('dev:\n  memory: 4g\n  caches: [cargo-registry, cargo-git]\n');
   expect(config.dev).toEqual({ memoryBytes: 4294967296, caches: ['cargo-registry', 'cargo-git'] });

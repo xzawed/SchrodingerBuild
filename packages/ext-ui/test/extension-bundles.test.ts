@@ -57,6 +57,37 @@ test('Java gets the same bundle on any architecture', () => {
   }
 });
 
+const CSHARP_RUNTIME = 'ms-dotnettools.vscode-dotnet-runtime';
+
+test('C# gets the fork from the marketplace in Cursor and as a pinned VSIX in VS Code', () => {
+  // Open VSX has the fork for Cursor on every architecture. The VS Code marketplace does not have it, so VS Code
+  // installs the pinned linux-x64 VSIX after its dependency, the .NET runtime extension, from the marketplace (the
+  // server CLI's handling of a VSIX's dependencies was not measured; M5-B4 plan).
+  const cursor = {
+    items: [
+      { id: 'muhammad-sammy.csharp', from: 'gallery' },
+      { id: 'nifty.nifty-dotnet', from: 'gallery' },
+    ],
+    skipped: [],
+  };
+  for (const arch of ['amd64', 'arm64', undefined]) expect(languageBundle('csharp', 'cursor', arch)).toEqual(cursor);
+  expect(languageBundle('csharp', 'code', 'amd64')).toEqual({
+    items: [
+      { id: CSHARP_RUNTIME, from: 'gallery' },
+      { id: 'muhammad-sammy.csharp', from: 'vsix', resource: 'csharp-linux-x64.vsix' },
+      { id: 'nifty.nifty-dotnet', from: 'gallery' },
+    ],
+    skipped: [],
+  });
+  // No VSIX for other architectures: the runtime extension is of no use without the fork, so it goes too.
+  for (const arch of ['arm64', undefined]) {
+    expect(languageBundle('csharp', 'code', arch)).toEqual({ items: [{ id: 'nifty.nifty-dotnet', from: 'gallery' }], skipped: ['muhammad-sammy.csharp'] });
+  }
+  // The fork depends on the runtime extension: Cursor's marketplace install brings it, VS Code installs it as an item.
+  expect(pulledAlong('muhammad-sammy.csharp', 'cursor')).toEqual([CSHARP_RUNTIME]);
+  expect(pulledAlong('muhammad-sammy.csharp', 'code')).toEqual([]);
+});
+
 const CPP_BUNDLE = {
   items: [
     { id: 'llvm-vs-code-extensions.vscode-clangd', from: 'gallery' },
