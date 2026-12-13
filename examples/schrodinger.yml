@@ -57,3 +57,15 @@ targets:
       dockerfile: run.Dockerfile
       command: [./out/sbuild-example-cpp]
       ports: [8085]
+  java:
+    dir: java
+    build:
+      dockerfile: build.Dockerfile
+      command: [mvn, -B, -q, -Dmaven.repo.local=/cache/m2, package]
+      artifacts: [target/sbuild-example-java.jar]
+      caches: [/cache/m2]
+      network: true
+    run:
+      dockerfile: run.Dockerfile
+      command: [java, -jar, target/sbuild-example-java.jar]
+      ports: [8086]
