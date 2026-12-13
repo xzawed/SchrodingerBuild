@@ -336,6 +336,14 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - **예제 `examples/csharp`:** 빌드 `mcr.microsoft.com/dotnet/sdk:10.0-alpine@sha256:044eb0d119adb0b9f8a2a9ad039742d61aa70ff17a8e9d67648464250da0193e`(ENV `DOTNET_CLI_TELEMETRY_OPTOUT=1`), `command: [dotnet, publish, -c, Release, -o, out]`, `artifacts: [out]`, `network: false`(패키지 참조 없음, 프레임워크 의존 배포). 실행 `mcr.microsoft.com/dotnet/aspnet:10.0-alpine@sha256:9dd98219c969bce690111b002347724bbcb903c4604ec3bd09b452ed640b816a`, `[dotnet, out/SbuildExample.dll]`, 포트 8087. 받는 것이 없어 Go처럼 네트워크 없이 빌드하는 경우다. 복원이 네트워크를 찾아 실패하면 `network: true`와 `/cache/nuget`으로 바꾼다(n.3에서 잼).
 - **실측 예제:** 솔루션 하나에 앱 프로젝트, xUnit 시험 프로젝트, 서버 프로젝트 `serve/`(`Program.cs`, `Marker.cs`)를 둔다. 실행 설정은 `type: coreclr`(VSIX의 netcoredbg)다. `m3b-watch`는 `dotnet watch --project serve run`(8772)이다. 작업 환경에 `DOTNET_WATCH_RESTART_ON_RUDE_EDIT=1`을 둔다. `dev.caches: [nuget]`. `.gitignore`에 `bin/`, `obj/`.
 
+**[M5-B4 계획]** (`docs/superpowers/plans/2026-12-13-m5b4-csharp.md` "계획에서 정한 값"과 "이미지 확인". 기반 이미지와 고정 VSIX로 2026-12-13에 잼)
+- **프록시 파일은 쓰지 않는다.** NuGet은 확장이 넘기는 `HTTP(S)_PROXY`로 받았다. Maven의 `settings.xml` 같은 작업이 없다. `https://` 프록시는 재지 않았다.
+- **`nuget` 캐시:** 로컬 폴더 공급원의 자기 패키지는 HTTP 캐시에 닿지 않았다. 전역 패키지 폴더를 지운 뒤 네트워크 없이 다시 복원해도 HTTP 캐시로 성공했다. 다음 세션의 효과는 n.5가 잰다(3.6). B4의 canary는 내장 리소스로 넣는다. 문자열 상수는 DLL에 UTF-16으로 들어가 바이트 검색으로 찾지 못한다.
+- **VS Code 묶음:** amd64는 의존 확장 `ms-dotnettools.vscode-dotnet-runtime`(마켓)을 먼저, 그다음 고정 VSIX, `nifty.nifty-dotnet` 순서다. 서버 CLI가 VSIX의 의존 확장을 받는지 재지 않았기 때문이다. 그 밖의 아키텍처에서는 포크와 런타임 확장을 빼고 `nifty`만 둔다. VSIX는 `/tmp/sbuild-lang.vsix`로 복사(상한 120초)한 뒤 설치한다(상한 90초).
+- **생략 알림은 언어마다 둔다.** 언어 항목의 `skipNotice`(ID와 문구)를 띄운다. C#은 `csharpUnsupportedArch`다.
+- **이미지:** `python3`, `gpgconf`, `tini`가 기반에 없고 `git`은 있다. `dotnet`은 로그인 셸에서도 `/usr/bin/dotnet`이다. `TOOL_CHECKS`는 `dotnet --version`(`^10\.0\.\d+$`), 로그인 셸의 경로, 원격 분석 끔, HTTP 캐시 경로, `tini --version`이다.
+- **실측 예제:** xUnit 2.9.3(SDK 10.0.405의 템플릿 판). 표식은 메서드 본문(`Marker.Value()`)이다. 네트워크 없는 `dotnet watch`에서 본문을 바꾸자 1.3초 뒤 새 응답이 나왔다. Roslyn LS 검사는 `pgrep -f '[M]icrosoft.CodeAnalysis.LanguageServer'`다.
+
 ## 8. 실측 기준 (n.5)
 
 편집기는 Cursor(그때의 최신, 스파이크는 3.31.15)와 VS Code다. VS Code는 제품이 받는 하한(1.144) 이상으로 잰다(AGENTS.md "환경"). 에이전트 호스트 문제([M5-A 실측] 발견 1)는 고쳤고 편집 막음도 풀었다([에이전트 호스트 실측]). 스파이크의 VS Code 값은 1.150.0과 스파이크 하네스의 설치 명령으로 잰 것이다. 제품 경로(서버 CLI 설치)로 다시 잰다. 편집기는 한 번에 하나만 띄운다.
