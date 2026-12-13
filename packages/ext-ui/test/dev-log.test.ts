@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { REDACTED, formatLogLine, redactRecord } from '../src/dev-log.js';
+import { INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS } from '../src/prompt-ids.js';
+
+// W8 e2e: a 32-character notice id was logged as [redacted] (token-shaped), so `launch --expect-prompt` could not
+// see it although the notice was shown. Every prompt id must reach the log as itself.
+describe('prompt ids in the dev log', () => {
+  it.each([...INPUT_IDS, ...PICK_IDS, ...PICK_FOLDER_IDS, ...MESSAGE_IDS])('%s is logged as itself', (id) => {
+    expect(redactRecord({ type: 'prompt', id })).toEqual({ type: 'prompt', id });
+  });
+});
 
 const HASH = 'a'.repeat(64);
 
