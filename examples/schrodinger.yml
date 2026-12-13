@@ -69,3 +69,14 @@ targets:
       dockerfile: run.Dockerfile
       command: [java, -jar, target/sbuild-example-java.jar]
       ports: [8086]
+  csharp:
+    dir: csharp
+    build:
+      dockerfile: build.Dockerfile
+      command: [dotnet, publish, -c, Release, -o, out]
+      artifacts: [out]
+      network: false
+    run:
+      dockerfile: run.Dockerfile
+      command: [dotnet, out/SbuildExample.dll]
+      ports: [8087]

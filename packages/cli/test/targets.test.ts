@@ -450,4 +450,28 @@ describe('examples/schrodinger.yml', () => {
     const lines = readFileSync(join(examples, 'java', '.gitignore'), 'utf8').split(/\r?\n/);
     expect(lines).toContain('target/');
   });
+
+  test('the csharp target parses strictly', () => {
+    // No package references, so the restore needs no network and no cache (M5-B4 plan).
+    const targets = parseTargets(readFileSync(join(examples, 'schrodinger.yml'), 'utf8'));
+    expect(targets.get('csharp')).toMatchObject({
+      dir: 'csharp',
+      build: {
+        dockerfile: 'build.Dockerfile',
+        command: ['dotnet', 'publish', '-c', 'Release', '-o', 'out'],
+        artifacts: ['out'],
+        caches: [],
+        network: false,
+      },
+      run: { dockerfile: 'run.Dockerfile', command: ['dotnet', 'out/SbuildExample.dll'], ports: [8087] },
+    });
+  });
+
+  test('the csharp example ignores bin, obj and out', () => {
+    // The C# extension and dotnet build write bin/ and obj/; unignored, they would sync to the repository (M5-B4 plan).
+    const lines = readFileSync(join(examples, 'csharp', '.gitignore'), 'utf8').split(/\r?\n/);
+    expect(lines).toContain('bin/');
+    expect(lines).toContain('obj/');
+    expect(lines).toContain('out/');
+  });
 });
