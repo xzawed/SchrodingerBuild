@@ -168,6 +168,14 @@ test('devImage cpp is the built-in image, not an image reference', () => {
   expect(parseProjectConfig('devImage: cpp\n').devImage).toEqual({ kind: 'builtin', lang: 'cpp' });
 });
 
+// M5-B3: `java` likewise, and its Maven cache name.
+test('devImage java is the built-in image, not an image reference', () => {
+  expect(parseProjectConfig('devImage: java\n').devImage).toEqual({ kind: 'builtin', lang: 'java' });
+  const config = parseProjectConfig('devImage: java\ndev:\n  caches: [maven]\n');
+  expect(config.dev).toEqual({ caches: ['maven'] });
+  expect(config.devError).toBeUndefined();
+});
+
 test('dev parses memory and cache names', () => {
   const config = parseProjectConfig('dev:\n  memory: 4g\n  caches: [cargo-registry, cargo-git]\n');
   expect(config.dev).toEqual({ memoryBytes: 4294967296, caches: ['cargo-registry', 'cargo-git'] });

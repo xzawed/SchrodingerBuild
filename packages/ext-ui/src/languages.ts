@@ -128,6 +128,31 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
     }),
     pulledAlong: {},
   },
+  java: {
+    pickerDescription: 'Java 21 + Maven 3.9',
+    // The image turns on Maven's split local repository: downloads go to cached/, the project's own `mvn install`
+    // output to installed/ (tmpfs). Only cached/ is on the volume (M5 language design 3.6).
+    caches: { maven: '/root/.m2/repository/cached' },
+    settingPrefixes: ['java.', 'redhat.'],
+    settings: {
+      // The standard jdt.ls at once, Maven changes applied, debug past build errors elsewhere, no telemetry
+      // (M5 language design 3.5).
+      'java.server.launchMode': 'Standard',
+      'java.configuration.updateBuildConfiguration': 'automatic',
+      'java.debug.settings.onBuildFailureProceed': true,
+      'redhat.telemetry.enabled': false,
+    },
+    // Marketplace extensions only; the test extension's two dependencies are the other two items.
+    bundle: () => ({
+      items: [
+        { id: 'redhat.java', from: 'gallery' },
+        { id: 'vscjava.vscode-java-debug', from: 'gallery' },
+        { id: 'vscjava.vscode-java-test', from: 'gallery' },
+      ],
+      skipped: [],
+    }),
+    pulledAlong: {},
+  },
 };
 
 /** Machine settings that are not a language's: every container gets these and the settings of all languages. */

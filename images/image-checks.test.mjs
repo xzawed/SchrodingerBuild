@@ -69,3 +69,15 @@ test("cpp checks are the design's", () => {
     [['tini', '--version'], '^tini version', 'm'],
   ]);
 });
+
+// M5 language design 3.3 and the M5-B3 plan's Global Constraints.
+test("java checks are the design's", () => {
+  assert.deepEqual(plain(TOOL_CHECKS.java), [
+    [['java', '--version'], '^openjdk 21\\.', 'm'],
+    [['mvn', '--version'], '^Apache Maven 3\\.9\\.16 ', 'm'],
+    [['bash', '-lc', 'command -v java'], '^\\/opt\\/java\\/openjdk\\/bin\\/java$', 'm'],
+    [['bash', '-lc', 'command -v mvn'], '^\\/usr\\/bin\\/mvn$', 'm'],
+    [['sh', '-c', 'printf "%s\\n" "$MAVEN_ARGS"'], '^-Daether\\.enhancedLocalRepository\\.split=true$', 'm'],
+    [['tini', '--version'], '^tini version', 'm'],
+  ]);
+});

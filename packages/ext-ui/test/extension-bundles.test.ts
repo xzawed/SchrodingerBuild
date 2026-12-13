@@ -35,6 +35,26 @@ test("languageBundle lists each editor's extensions", () => {
   expect(languageBundle('node', 'code', 'amd64')).toEqual(node);
   expect(languageBundle('cpp', 'cursor', 'amd64')).toEqual(CPP_BUNDLE);
   expect(languageBundle('cpp', 'code', 'amd64')).toEqual(CPP_BUNDLE);
+  expect(languageBundle('java', 'cursor', 'amd64')).toEqual(JAVA_BUNDLE);
+  expect(languageBundle('java', 'code', 'amd64')).toEqual(JAVA_BUNDLE);
+});
+
+const JAVA_BUNDLE = {
+  items: [
+    { id: 'redhat.java', from: 'gallery' },
+    { id: 'vscjava.vscode-java-debug', from: 'gallery' },
+    { id: 'vscjava.vscode-java-test', from: 'gallery' },
+  ],
+  skipped: [],
+};
+
+test('Java gets the same bundle on any architecture', () => {
+  // All three are marketplace extensions (Open VSX for Cursor), and the test extension's two dependencies are the
+  // other two items, so nothing is pulled along (M5-B3 plan Global Constraints).
+  for (const arch of ['arm64', undefined]) {
+    expect(languageBundle('java', 'cursor', arch)).toEqual(JAVA_BUNDLE);
+    expect(languageBundle('java', 'code', arch)).toEqual(JAVA_BUNDLE);
+  }
 });
 
 const CPP_BUNDLE = {
