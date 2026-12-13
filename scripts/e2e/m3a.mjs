@@ -202,6 +202,14 @@ async function git(cwd, ...args) {
   return (await run('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true })).stdout.trim();
 }
 
+/** A commit that holds fewer files than were written. Its message has counts only, so `main` prints it. */
+export class ShortCommitError extends Error {
+  constructor(committed, expected) {
+    super(`committed ${committed} of ${expected} files`);
+    this.name = 'ShortCommitError';
+  }
+}
+
 /**
  * Commits everything in `repo` on a new `branch` and checks that the commit holds all `expected` files.
  * Encrypted names are longer than plaintext ones: on Windows, without core.longpaths, `git add -A` skips a folder
@@ -214,7 +222,7 @@ export async function commitRepo(repo, branch, expected) {
   await git(repo, 'add', '-A');
   await git(repo, '-c', 'user.name=sbuild e2e', '-c', 'user.email=e2e@users.noreply.github.com', 'commit', '-q', '-m', 'm3a e2e ciphertext');
   const committed = (await git(repo, 'ls-files')).split('\n').filter(Boolean).length;
-  if (committed !== expected) throw new Error(`committed ${committed} of ${expected} files`);
+  if (committed !== expected) throw new ShortCommitError(committed, expected);
 }
 
 /** D7: the ciphertext goes to a private GitHub repository, and the measurement uses a fresh clone of it. */
@@ -936,5 +944,5 @@ async function main() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch((err) => fail(err instanceof Error ? `${err.name}` : String(err)));
+  main().catch((err) => fail(err instanceof ShortCommitError ? err.message : err instanceof Error ? `${err.name}` : String(err)));
 }
