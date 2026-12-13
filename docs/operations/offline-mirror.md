@@ -62,7 +62,7 @@ docker load -i sbuild-dev-java-<버전>.tar
 
 언어별 확장 묶음(`docs/extension.md` "언어 확장과 게시자 신뢰")은 컨테이너가 확장 마켓에 닿을 때 설치된다. 닿지 못하면 확장은 경고만 하고 편집과 동기화는 계속된다.
 
-Java 이미지는 Maven과 JDK만 담는다. 프로젝트의 의존성과 Maven 플러그인은 편집 중에 Maven Central에서 받는다(jdt.ls의 프로젝트 가져오기, `mvn` 명령). 인터넷이 없는 PC에서는 프로젝트의 `pom.xml`(`<repositories>`, `<pluginRepositories>`)이 사내 Maven 저장소를 가리켜야 받는다. 컨테이너의 `~/.m2`는 tmpfs라 세션마다 사라지므로 거기에 둔 설정은 남지 않는다. 오프라인 받기는 재지 않았다.
+Java 이미지는 Maven과 JDK만 담는다. 프로젝트의 의존성과 Maven 플러그인은 편집 중에 Maven Central에서 받는다. jdt.ls가 프로젝트를 가져올 때 받는 것은 로컬 저장소 뿌리(`/root/.m2/repository`, tmpfs)에 남아 세션마다 다시 받는다. `mvn` 명령이 받는 것은 `dev.caches: [maven]`이면 캐시 볼륨(`cached/`)에 남는다(`docs/extension.md` "컨테이너 실행 조건과 이유"). 인터넷이 없는 PC에서는 프로젝트의 `pom.xml`(`<repositories>`, `<pluginRepositories>`)이 사내 Maven 저장소를 가리켜야 받는다. 사용자 설정 파일 `/root/.m2/settings.xml`은 tmpfs라 세션마다 사라지므로 거기에 둔 미러 설정은 남지 않는다. 오프라인 받기는 재지 않았다.
 
 Cursor용 rust-analyzer는 마켓이 아니라 `sbuild-ui` VSIX 안의 고정 VSIX다(`packages/ext-ui/pinned-resources.json`). `sbuild-ui`를 패키징할 때 `packages/ext-ui/scripts/copy-resources.mjs`가 그 파일을 Open VSX에서 받아 크기와 SHA-256을 확인한다. 인터넷이 없는 PC에서 패키징하려면 같은 파일을 옮겨 두고 환경 변수 `SBUILD_RUST_ANALYZER_VSIX`로 경로를 준다. 해시가 다르면 패키징이 멈춘다.
 
