@@ -172,8 +172,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   **[보안 갱신, 2026-12-13]** 실측 예제의 Vitest를 3.2.7에서 4.1.12로 올렸다.
   - **까닭:** GitHub Dependabot 경고 #4–#8의 권고 넷이 3.2.7과 그 의존성에 걸렸다. `@vitest/mocker`의 GHSA-82fw-gwwq-j7x9와 GHSA-qxg6-89mg-rqv8, `tinypool` 1.1.1의 GHSA-5gmw-xhrv-c9v3와 GHSA-85c8-ppgw-ccpr이다. Vitest 3 계열에는 수정판이 없다.
     - `@vitest/mocker`의 둘은 Vite 개발 서버 소켓의 `interceptorPlugin`이 전제다. 이 예제는 Node 시험만 돌리므로 그 전제가 없다.
-    - `tinypool`의 둘은 프로토타입 오염이 이미 있을 때 워커에서 코드를 실행한다. 이 잠금에는 오염원이 없다. 그러나 `tinypool`은 시험을 돌릴 때 로드되고, 그 컨테이너에는 평문 작업 공간이 있다.
-  - **고른 판:** 4.1.12는 네 권고를 모두 닫고 `tinypool`에 기대지 않는다(`npm audit` 0건). 5.x가 아닌 4.1을 고른 까닭은 두 가지다. `vitest.explorer` 1.52.2의 README가 판을 들어 적은 것은 4.1까지다. 그리고 5.x로 잰 기록이 없다.
+    - `tinypool`의 둘은 프로토타입 오염이 이미 있을 때 워커에서 코드를 실행한다. 3.2.7의 잠금에는 오염원이 없었다. 그러나 3.2.7에서는 `tinypool`이 시험을 돌릴 때 로드됐고, 그 컨테이너에는 평문 작업 공간이 있다.
+  - **고른 판:** 4.1.12는 네 권고를 모두 닫고 `tinypool`에 기대지 않는다(`npm audit` 0건). `vitest.explorer` 1.52.2의 README는 Vitest 1.4 이상을 요구하고, 4.1 이상과 5의 기능도 적는다. 5.x가 아닌 4.1을 고른 까닭은 두 가지다. 네 권고를 닫는 가장 작은 판 이동이다. 그리고 두 편집기에서 잰 판이 4.1.12다(5.1.2는 편집기 밖 `vitest run`만 재 봤다).
   - **판과 잠금 파일:** node 개발 이미지 안에서 정했다(`npm install --package-lock-only`, 실측 예제 README).
   - **크기 변화:** Vite가 7에서 8로 올라 Rolldown과 Lightning CSS의 네이티브 패키지가 들어왔다. 그래서 `npm ci` 뒤 `node_modules`는 25.7 MiB에서 43.2 MiB가 됐다. 이 폴더는 `/workspace` tmpfs의 무시 파일이라 저장소로 가지 않는다.
   - 두 편집기에서 `queue-node.json`을 다시 잰 결과는 M5-B1 보고서의 "Vitest 4.1.12 재실측"에 있다.
