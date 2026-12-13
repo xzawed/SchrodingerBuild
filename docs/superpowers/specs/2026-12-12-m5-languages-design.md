@@ -150,6 +150,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
   **[M5-B2 실측]** C/C++의 컨테이너 최대 메모리(언어 서버·시험·디버그까지 돈 두 번째 세션)는 Cursor 1.21–1.37 GiB, VS Code 1.26–1.27 GiB였다. 두 번째 세션의 디버그 전에 큐가 멈춰 정리 전까지 더 떠 있던 Cursor 두 회차는 1.41, 1.54 GiB였다. Cursor는 스파이크 값(1.46 GiB)과 비슷하고, VS Code는 스파이크 값(0.92 GiB)보다 높다. 모두 2 GiB 안이다. 빌드·시험·색인 뒤 `/workspace`는 약 1.6 MB, `/root`는 약 171 MB였다(Cursor, 두 번째 세션 끝). VS Code의 새 세션(빌드 하나 뒤)에서 `/root`는 약 7 MB였다. 그래서 `dev.memory` 기본 2g와 Docker 권장 2 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b2-e2e.md`).
 
+  **[M5-B3 실측]** Java의 컨테이너 최대 메모리(언어 서버·시험·디버그·`mvn install`까지 돈 두 번째 세션)는 Cursor 2.23 GiB, VS Code 2.14 GiB였다. 첫 세션은 1.69, 1.59 GiB, B5(감시 서버와 멈춘 디버그)는 2.15, 1.99 GiB였다. 스파이크 값(Cursor 1.74–2.12, VS Code 1.71 GiB)보다 0.1–0.4 GiB 높고, Docker 권장 2.5 GiB 이상 안이다. `/workspace`는 `mvn install` 뒤에도 100 KiB였고, `/root`는 130–212 MiB였다(편집기 서버, jdt.ls의 작업 공간 저장소와 받은 의존성). 그래서 `dev.memory` 기본 2g와 Docker 권장 2.5 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b3-e2e.md`).
+
 ## 4. Node.js (`node`, M5-B1)
 
 | 항목 | 정한 값 | 근거 |
@@ -295,6 +297,13 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
     - 볼륨은 B8(`mvn -B -q test-compile`)이 받은 의존성으로 찬다.
   - **일회용 컨테이너에도 `--ulimit core=1`을 붙인다.** 계획의 `argv`에는 없던 것이다. 그 컨테이너의 메모리에는 표준 입력으로 받은 canary가 있으므로, 모든 컨테이너를 이 한도로 띄우는 규칙(AGENTS.md)을 따른다.
   - **B5 큐는 표식을 v1로 다시 쓴 뒤 남은 `LangCheck.java`를 `rm -f`로 지운다**(`b5-no-lang-check`). 계획의 B5 큐에는 없던 단계다. 전체 큐가 (a)에서 멈추면 빌드 오류가 든 그 파일이 클론에 남는다. 그러면 Machine 설정이 먹지 않을 때 B5의 디버그 시작이 빌드 실패 모달에 붙잡힌다(Grok 검토). 표식을 다시 쓰는 것과 같은 이유로, 전체 큐가 어디까지 갔는지에 기대지 않는다. `deleteFile`은 파일이 없으면 실패하므로 쓰지 않는다.
+
+  **[M5-B3 실측]** (`docs/superpowers/reports/2026-12-13-m5b3-e2e.md`. Cursor 3.31.15, VS Code 1.150.0, `master` `637f5d0`)
+  - **Java 설정은 Machine 설정만으로 된다.** 컴파일 오류가 든 파일이 있는 동안의 디버그가 두 편집기에서 빌드 실패 모달 없이 시작했다. 프로필의 첫 세션 디버그도 두 편집기에서 됐다. 3.5의 대안(작업 공간 `.vscode/settings.json`)은 쓰지 않는다.
+  - **분할과 B4:** `mvn -B -q install -DskipTests` 뒤 실측 예제의 jar는 `installed/`(tmpfs)에만 있었고 `cached/`에는 없었다. 캐시 볼륨(B8이 받은 의존성으로 참)에서 canary(자원 파일)와 시험 canary는 두 편집기 모두 0건이었다. 빈 볼륨(종료 5)도 아니었다.
+  - **받기:** `mvn -B -q test-compile`(B8)은 확장이 쓴 `/root/.m2/settings.xml`의 프록시로 받았다(종료 0, 3.3–6.7초). 이 PC의 컨테이너는 프록시 없이 이름을 풀지 못한다. 편집기의 시험 화면이 JUnit 시험 7개를 찾아 돌렸으므로, jdt.ls의 내장 Maven도 그 파일의 프록시로 받았다고 본다(내장 Maven의 로그로 직접 재지는 않았다).
+  - **묶음:** 두 편집기 모두 `redhat.java` 1.59.0, `vscode-java-debug` 0.60.0, `vscode-java-test` 0.47.0이 설치됐다. Cursor의 게시자 신뢰 대화 상자는 2번이었다.
+  - **다른 언어에 미치는 것:** Java 확장이 쌓인 같은 프로필로 Go 큐를 돌렸다. 두 편집기 모두 Go 컨테이너에 jdt.ls가 뜨지 않았다.
 
 ## 7. C# (`csharp`, M5-B4)
 
