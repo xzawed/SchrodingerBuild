@@ -68,6 +68,9 @@ test('refuses an unknown placeholder', () => {
   assert.throws(() => render('"{{nope}}"', {}, ctx), /unknown placeholder \{\{nope\}\}/);
   assert.throws(() => render('"{{file:../x}}"', {}, ctx), /unknown placeholder/);
   assert.throws(() => render('"{{a b}}"', {}, ctx), /unknown placeholder/);
+  // A plain value takes no argument; the old render ignored one (Grok review of PR #176).
+  assert.throws(() => render('"{{clone:abc}}"', { clone: 'x' }, ctx), /unknown placeholder \{\{clone:abc\}\}/);
+  assert.throws(() => render('"{{fixture}}"', {}, ctx), /unknown placeholder \{\{fixture\}\}/);
 });
 
 // dev-queue.test.ts fills the templates with a regular expression, so it never goes through the real render.

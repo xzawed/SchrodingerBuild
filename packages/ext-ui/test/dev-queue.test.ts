@@ -8,6 +8,7 @@ import {
   CANARY_FIXTURES,
   CANARY_SUFFIXES,
   FIXTURE_LANGS,
+  HOST_CHECK_TIMEOUT_MS,
   HOST_GIT_COMMANDS,
   QueueError,
   boundPortCount,
@@ -810,6 +811,11 @@ describe('M3-B harness steps (Task 9)', () => {
     for (const stdin of ['canaryTerminal', 'canaryDebug', 'gitEmail', 'password']) expect(bad({ step: 'hostCheck', label: 'x', argv: ['docker'], stdin, expectExit: 0 })).toBe('steps.0.stdin');
     expect(bad({ step: 'hostCheck', label: 'x', argv: ['docker'], expectExit: 0, cwd: '/' })).toBe('steps.0.cwd');
     expect(bad({ step: 'hostCheck', label: 'bad label!', argv: ['docker'], expectExit: 0 })).toBe('steps.0.label');
+  });
+
+  // The plan's B4 harness row: timeoutMs is optional with a default of 600000 (a `docker run` may pull its image first).
+  it('hostCheck waits 600 seconds when the step names no timeout', () => {
+    expect(HOST_CHECK_TIMEOUT_MS).toBe(600_000);
   });
 
   it('debug, test, task, port and size steps validate their fields', () => {

@@ -64,6 +64,8 @@ export type CheckStdin = (typeof CHECK_STDIN)[number];
 /** Values `hostCheck` may write to standard input: the canaries that go into files (M5-B3: the cache volume search). */
 export const HOST_CHECK_STDIN = ['canary', 'canaryTest'] as const;
 export type HostCheckStdin = (typeof HOST_CHECK_STDIN)[number];
+/** `hostCheck` without `timeoutMs` (M5-B3 plan, B4 harness): a `docker run` may pull its image first. */
+export const HOST_CHECK_TIMEOUT_MS = 600_000;
 export type CanaryChannel = 'terminal' | 'test' | 'debug';
 export const FIXTURE_LANGS = BUILTIN_DEV_IMAGES;
 export type FixtureLang = BuiltinDevImage;

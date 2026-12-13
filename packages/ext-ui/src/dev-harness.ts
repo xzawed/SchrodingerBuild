@@ -56,6 +56,7 @@ import {
   gitBlobId,
   cloneHooksFolder,
   harnessGitEnv,
+  HOST_CHECK_TIMEOUT_MS,
   insideFolder,
   markerCheckResult,
   m4DerivedCanary,
@@ -1570,7 +1571,7 @@ class Harness {
     const input = step.stdin === undefined ? undefined : await this.stdinBytes(step.stdin);
     if (step.stdin !== undefined && input === undefined) return { ok: false, error: 'NoValue' };
     try {
-      const exitCode = await exitCodeOf(step.argv, input, step.timeoutMs ?? CHECK_TIMEOUT_MS);
+      const exitCode = await exitCodeOf(step.argv, input, step.timeoutMs ?? HOST_CHECK_TIMEOUT_MS);
       return { ok: exitCode === step.expectExit, exitCode };
     } finally {
       input?.fill(0);
