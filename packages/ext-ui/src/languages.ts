@@ -27,6 +27,11 @@ export interface LanguageEntry {
 export const RUST_ANALYZER_VSIX = 'rust-analyzer-linux-x64.vsix';
 const RUST_ANALYZER = 'rust-lang.rust-analyzer';
 const CODELLDB = 'vadimcn.vscode-lldb';
+/** The pinned C# fork VSIX for VS Code, in the extension's resources (`pinned-resources.json`). */
+export const CSHARP_VSIX = 'csharp-linux-x64.vsix';
+const CSHARP = 'muhammad-sammy.csharp';
+const DOTNET_RUNTIME = 'ms-dotnettools.vscode-dotnet-runtime';
+const DOTNET_TEST = 'nifty.nifty-dotnet';
 
 export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
   go: {
@@ -152,6 +157,29 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
       skipped: [],
     }),
     pulledAlong: {},
+  },
+  csharp: {
+    pickerDescription: 'C# (.NET 10 SDK)',
+    // NuGet's HTTP cache only: the global packages folder (/root/.nuget/packages) also gets packages restored from a
+    // local folder source, which can be the project's own, so it stays on tmpfs (M5 language design 3.6).
+    caches: { nuget: '/root/.local/share/NuGet/http-cache' },
+    settingPrefixes: ['dotnet.'],
+    // Roslyn LS from the VSIX: OmniSharp, the fork's default, is downloaded on first activation (M5 language design 7).
+    settings: { 'dotnet.server.useOmnisharp': false },
+    /**
+     * The fork (Roslyn LS, netcoredbg) and the Testing view. Open VSX has the fork for Cursor; the VS Code marketplace
+     * does not, so VS Code gets the pinned linux-x64 VSIX, after the .NET runtime extension it depends on (whether the
+     * server CLI fetches a VSIX's dependencies was not measured). Other architectures get no fork in VS Code, and no
+     * runtime extension, which is of no use without it (M5 language design 7, M5-B4 plan).
+     */
+    bundle: (editor, arch) => {
+      const test: BundleItem = { id: DOTNET_TEST, from: 'gallery' };
+      if (editor === 'cursor') return { items: [{ id: CSHARP, from: 'gallery' }, test], skipped: [] };
+      if (arch !== 'amd64') return { items: [test], skipped: [CSHARP] };
+      return { items: [{ id: DOTNET_RUNTIME, from: 'gallery' }, { id: CSHARP, from: 'vsix', resource: CSHARP_VSIX }, test], skipped: [] };
+    },
+    // Cursor's marketplace install of the fork brings its dependency; VS Code installs it as a bundle item.
+    pulledAlong: { [CSHARP]: { cursor: [DOTNET_RUNTIME], code: [] } },
   },
 };
 

@@ -56,6 +56,7 @@ test('devImagePickItems keeps the picker labels and order', () => {
     { label: 'node', description: 'Node.js 26 + npm' },
     { label: 'cpp', description: 'C/C++ (clang 19, CMake)' },
     { label: 'java', description: 'Java 21 + Maven 3.9' },
+    { label: 'csharp', description: 'C# (.NET 10 SDK)' },
   ]);
 });
 
@@ -80,6 +81,11 @@ test("Java settings are the design's four", () => {
   });
 });
 
+test("C# settings are the design's one", () => {
+  // M5 language design 3.5 and 7: Roslyn LS from the VSIX, not OmniSharp, which the fork downloads on first use.
+  expect(LANGUAGES.csharp.settings).toEqual({ 'dotnet.server.useOmnisharp': false });
+});
+
 test('no two languages share a setting prefix', () => {
   // languageProblems checks each key against its own language's prefixes; a prefix that starts with another
   // language's would let one language's key pass as the other's.
@@ -97,4 +103,5 @@ test('devCacheTarget keeps the cache paths', () => {
   expect(devCacheTarget('cargo-registry')).toBe('/root/.cargo/registry');
   expect(devCacheTarget('cargo-git')).toBe('/root/.cargo/git');
   expect(devCacheTarget('maven')).toBe('/root/.m2/repository/cached');
+  expect(devCacheTarget('nuget')).toBe('/root/.local/share/NuGet/http-cache');
 });

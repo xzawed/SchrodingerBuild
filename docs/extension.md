@@ -48,7 +48,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 1. 보호된 저장소인지 확인한다(`.git/config`의 프로젝트 ID 또는 저장소의 암호문).
 2. 서버 주소가 없으면 묻는다. 클론 ID를 만들어 `.git/config`에 적는다. 클론 경로와 임시본·보관소 폴더 경로를 로그인 전에 검사한다(아래 "Docker Desktop 요구 사항").
 3. 이 클론의 편집 세션 토큰이 서버에서 아직 유효하면 그대로 쓴다. 아니면 이메일, 비밀번호, OTP를 받아 로그인하고 편집 세션을 발급받는다. 로그인 토큰은 발급에만 쓰고 바로 폐기한다.
-4. 저장소 루트의 `schrodinger.yml`(암호문)이 있으면 메모리에서 복호화해 개발 이미지를 정한다. 순서는 `schrodinger.yml` → `.git/config`의 개발 이미지 → 고르게 하기(`go`, `python`, `rust`, `node`, `cpp`, `java`)다. 아래 "`schrodinger.yml`".
+4. 저장소 루트의 `schrodinger.yml`(암호문)이 있으면 메모리에서 복호화해 개발 이미지를 정한다. 순서는 `schrodinger.yml` → `.git/config`의 개발 이미지 → 고르게 하기(`go`, `python`, `rust`, `node`, `cpp`, `java`, `csharp`)다. 아래 "`schrodinger.yml`".
 5. 개발 이미지가 없으면 확장에 든 Dockerfile로 만든다(출력 창에 진행이 나온다, 아래 "기본 개발 이미지"). 바꾼 이미지는 받아서 검사한다. 임시본·보관소 폴더를 만들고 컨테이너를 띄운 뒤 편집기 설정(아래 "컨테이너 안 편집기 설정")을 쓴다.
 6. 창을 컨테이너 연결 창으로 바꾼다. 컨테이너 창이 키를 다시 받아 작업 공간 확장에 넘기고, 작업 공간 확장이 `/repo`의 암호문을 `/workspace`에 복호화한다. 그다음 보관한 무시 파일과 임시본을 되살린다.
 
@@ -78,13 +78,16 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 
 컨테이너 창에서 편집기의 디버그, 작업(실행), 시험 화면을 그대로 쓴다(M3-B). 언어 확장과 디버거는 연결할 때 설치한다(아래 "언어 확장과 게시자 신뢰"). 실측은 [M3-B 보고서](superpowers/reports/2026-11-28-m3b-e2e.md)다.
 
-- **구성은 사용자가 저장소에 둔다.** 디버그 구성(`.vscode/launch.json`)과 작업(`.vscode/tasks.json`)을 `sbuild`가 만들거나 고치지 않는다. 다른 파일처럼 암호문으로 저장소에 들어간다. 예: Rust는 CodeLLDB(`"type": "lldb"`, `cargo` 빌드), Go는 `"type": "go"`(이미지의 `dlv`), Python은 `"type": "debugpy"`, C/C++는 `"type": "lldb-dap"`(이미지의 `lldb-dap-19`), Java는 `"type": "java"`(`vscjava.vscode-java-debug`). 실측에 쓴 예제는 `scripts/e2e/fixtures/m3b/`에 있다.
+- **구성은 사용자가 저장소에 둔다.** 디버그 구성(`.vscode/launch.json`)과 작업(`.vscode/tasks.json`)을 `sbuild`가 만들거나 고치지 않는다. 다른 파일처럼 암호문으로 저장소에 들어간다. 예: Rust는 CodeLLDB(`"type": "lldb"`, `cargo` 빌드), Go는 `"type": "go"`(이미지의 `dlv`), Python은 `"type": "debugpy"`, C/C++는 `"type": "lldb-dap"`(이미지의 `lldb-dap-19`), Java는 `"type": "java"`(`vscjava.vscode-java-debug`), C#은 `"type": "coreclr"`(C# 확장 VSIX의 netcoredbg). 실측에 쓴 예제는 `scripts/e2e/fixtures/m3b/`에 있다.
 - **빌드 산출물은 `.gitignore`에 둔다.** 동기화는 파일 모드(실행 비트)를 옮기지 않는다. 무시하지 않은 산출물(Rust의 `target/` 등)은 저장소로 동기화됐다가 다음 세션에 실행 비트 없이 되살아난다. 그러면 빌드 도구가 그 파일을 실행하지 못한다(실측: `cargo`가 Permission denied로 101). 산출물이 저장소를 키우는 것도 막는다.
 - **시험 화면:** "모두 실행"(`testing.runAll`)은 편집기가 이미 찾은 시험만 돌린다. Go(`golang.go`)와 rust-analyzer는 연 파일의 시험을 찾는다. 시험이 보이지 않으면 시험 파일을 연다. Node.js의 `vitest.explorer`는 작업 공간에 `vitest.config.*`가 있어야 켜지고, 프로젝트의 `node_modules`에 있는 Vitest로 시험을 돌린다. 새 세션의 `node_modules`는 비어 있으므로(tmpfs) 터미널에서 `npm ci`를 먼저 돌리고, 시험 화면의 새로 고침(Refresh Tests)을 누른다. 그 전에는 `vitest.explorer`가 "Vitest not found" 경고를 띄운다. 이 확장은 `node_modules`가 바뀐 것을 스스로 알아채지 않는다. C/C++의 C++ TestMate(`matepek.vscode-catch2-test-adapter`)는 빌드 폴더의 시험 실행 파일(기본으로 `build/`나 `out/` 아래, 이름에 `test`·`Test`·`TEST`가 든 실행 파일)을 찾는다. 빌드한 뒤 시험 화면을 새로 고친다.
 - **C/C++ 디버그와 ASLR:** 기본 seccomp 프로필은 lldb가 ASLR을 끄는 것을 막는다. 그러면 디버그가 시작하지 않는다. 컨테이너 권한은 넓히지 않고, Machine 설정 둘로 ASLR을 켠 채 디버그한다: `lldb-dap.initCommands: ["settings set target.disable-aslr false"]`와 `lldb-dap.disableASLR: false`(M5 설계 5장, 아래 "컨테이너 안 편집기 설정"). 이미지의 `lldb-dap` 19는 lldb 설정과 실행 요청의 `disableASLR`이 모두 "끄지 않음"일 때만 ASLR을 켠 채 실행한다. 하나만 있으면 `personality set failed`로 시작하지 않는다(M5-B2 실측). `lldb-dap` 확장은 실행 설정에 같은 키가 없을 때만 각 값을 쓴다. 그래서 `launch.json`에 자기 `initCommands`를 두면(예: pretty printer) 그 목록에 `"settings set target.disable-aslr false"`를 함께 넣고, `disableASLR`을 두면 `false`로 둔다. 빈 `initCommands` 목록도 Machine 설정의 값을 덮는다.
 - **C/C++ 언어 서버:** clangd는 빌드 폴더의 `compile_commands.json`을 찾아야 프로젝트의 포함 경로와 플래그를 쓴다. CMake는 `CMAKE_EXPORT_COMPILE_COMMANDS`를 켜고 `build/`에 구성한다. 없으면 clangd가 기본 플래그로 추측한다. 배경 색인은 작업 공간의 `.cache/clangd/index`에 생긴다.
 - **Java 실행 설정:** `launch.json`의 Java 구성에 `projectName`을 넣지 않는다. 그 이름이 jdt.ls가 프로젝트에 붙인 이름과 다르면 디버그 시작이 알림에 붙잡힌다(M5-A 스파이크). `mainClass`만 둔다. 디버그 시작은 다른 파일에 빌드 오류가 있어도 계속한다(Machine 설정 `java.debug.settings.onBuildFailureProceed`, 아래 "컨테이너 안 편집기 설정").
 - **Java의 `target/`:** jdt.ls와 Maven이 컴파일 결과를 작업 공간의 `target/`에 쓴다. `.gitignore`에 `target/`을 둔다(아래 "`.gitignore`"). 무시된 `target/`은 보관소의 기본 제외라 세션을 넘어 남지 않는다.
+- **C# 실행 설정:** `"type": "coreclr"`이고 디버거는 C# 확장 VSIX에 든 netcoredbg다. `program`에 빌드된 DLL(예: `${workspaceFolder}/app/bin/Debug/net10.0/App.dll`)을 두고, `preLaunchTask`에 `dotnet build` 작업을 둔다. 빌드가 실패하면 디버그가 시작하지 않는다. 언어 서버는 VSIX에 든 Roslyn LS다(Machine 설정 `dotnet.server.useOmnisharp: false`, 아래 "컨테이너 안 편집기 설정").
+- **C#의 감시 실행과 포트:** 기본 이미지에 `DOTNET_USE_POLLING_FILE_WATCHER=true`가 있어 `dotnet watch`가 폴링으로 파일 변경을 본다. `ASPNETCORE_HTTP_PORTS=8080`도 기본으로 있으므로, 다른 포트를 쓰는 서버는 주소를 코드나 실행 인자로 정한다.
+- **C#의 `bin/`·`obj/`:** 빌드와 복원이 작업 공간의 `bin/`과 `obj/`에 쓴다. `.gitignore`에 둘을 둔다(아래 "`.gitignore`"). 무시된 `bin/`과 `obj/`는 보관소의 기본 제외라 세션을 넘어 남지 않는다.
 - **C/C++의 `.gitignore`:** `build/`와 `.cache/`를 둔다(아래 "`.gitignore`"). 무시된 `build/`와 clangd 색인은 보관소의 기본 제외라 세션을 넘어 남지 않는다. 새 세션에서는 빌드를 다시 한다. 디버그 구성의 `preLaunchTask`에 빌드 작업을 두면 디버그를 시작할 때 빌드된다.
 - **작업 공간을 푼 뒤 켜는 확장:** 편집기는 확장의 `workspaceContains:` 활성화 조건을 확장 호스트가 시작할 때만 본다. 그때 `/workspace`는 아직 비어 있다(`WS.start`가 그 뒤에 푼다). 그래서 작업 공간 확장이 `WS.start`와 가져오기가 끝난 뒤 그 조건을 다시 보고, 맞는 확장 가운데 아직 켜지지 않은 것을 켠다(`packages/ext-workspace/src/late-activation.ts`). 판정은 편집기(원격 확장 호스트)와 같다. `*`나 `?`가 든 조건은 찾고 7초가 지나면 없는 것으로 보며, 나머지는 폴더 아래의 경로로 본다. 찾을 때는 기본 `search.exclude`의 `node_modules`와 `bower_components`를 뺀다. 편집기 자신의 판정과 달리 무시 파일(`.gitignore`)과 사용자의 `search.exclude`는 보지 못한다(공개 API가 없다). 그래서 무시된 파일만 조건에 맞아도 확장이 켜질 수 있다. 세션이 끝나거나 잠기면 남은 판정과 켜기를 멈춘다. 이것이 없을 때는 확장 볼륨에 이미 있는 `vitest.explorer`(조건이 `workspaceContains:`뿐)가 설치한 세션 다음부터 켜지지 않아 시험 화면이 비었다(M5-B1 실측, PR #159).
 - **이 PC에 남는 것(설계 D5):** 편집기는 시험 실행 기록(시험 이름, 실패 문구)을 작업 공간 저장소의 `testResults/`에, 중단점의 조건식·로그포인트, 함수 중단점, 조사식을 작업 공간 상태 DB에 남긴다. 편집기 자체 기록이라 수용된 위치다(`docs/operations/plaintext-locations.md`). 터미널의 스크롤백과 명령 기록은 남기지 않게 끈다(아래 "컨테이너 안 편집기 설정"). 디버그 콘솔에 친 입력의 기록은 재지 않았다(하네스는 디버그 어댑터로 넣는다).
@@ -222,7 +225,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 - 위치: `%LOCALAPPDATA%\SchrodingerBuild\ignored\<프로젝트 ID>\<클론 ID>\`. 파일 이름은 경로를 이름용 키로 만든 HMAC이고, 경로와 내용은 암호문 안에만 있다.
 - 대상: 무시 대상이고 저장소에 추적되지 않는 파일 중 `sbuild.ignoredMaxBytes`(기본 1MiB) 이하인 것. 파일을 저장하거나 지우면 바로 반영되고, 120초마다 전체를 다시 맞춘다.
 - 보관하지 않는 것:
-  - 제외 목록 폴더 안의 파일. 기본 목록은 `.venv`, `venv`, `__pycache__`, `node_modules`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, `.tox`, `build`, `dist`, `out`, `target`, `.cache`(clangd 색인 등, M5-B2부터)다. `schrodinger.yml`로 더할 수 있다.
+  - 제외 목록 폴더 안의 파일. 기본 목록은 `.venv`, `venv`, `__pycache__`, `node_modules`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, `.tox`, `build`, `dist`, `out`, `target`, `.cache`(clangd 색인 등, M5-B2부터), `bin`, `obj`(.NET 빌드 결과와 복원 상태, M5-B4부터)다. M5-B4부터는 다른 언어의 무시된 `bin/`(예: Go 빌드 결과)도 보관하지 않아 세션을 넘어 남지 않는다. `schrodinger.yml`로 더할 수 있다.
   - 크기 기준을 넘는 파일. 세션마다 한 번 경고한다. 세션이 끝나면 사라진다.
   - 1만 개 또는 합계 200MiB를 넘게 하는 파일. 세션마다 한 번 경고한다.
 - 다음 편집 시작 때 되살린다. 단, 작업 공간에 같은 경로가 이미 있거나(저장소의 추적 파일), 그 경로가 지금은 무시 대상이 아니거나, 키를 받지 못했으면 되살리지 않고 남긴다. 되살린 파일이 저장소로 올라가지 않게 하기 위해서다. 남긴 개수를 알린다.
@@ -244,13 +247,14 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 - Node.js 프로젝트는 `.gitignore`에 `node_modules/`를 둔다. 무시하지 않은 `node_modules`는 수천 개 파일이 저장소로 동기화된다(암호문). 무시하면 보관소의 기본 제외 목록(`node_modules`)에도 걸려 보관되지 않고, 세션마다 `npm ci`로 다시 받는다.
 - C/C++ 프로젝트는 `.gitignore`에 `build/`와 `.cache/`를 둔다. 무시하지 않으면 빌드 결과와 clangd 색인(파일 수백 개)이 저장소로 동기화된다(암호문). 보관소의 기본 제외(`build`, `.cache`)는 무시된 파일에만 걸린다.
 - Java 프로젝트는 `.gitignore`에 `target/`을 둔다. 무시하지 않으면 jdt.ls와 Maven의 컴파일 결과가 저장소로 동기화된다(암호문). 보관소의 기본 제외(`target`)는 무시된 파일에만 걸린다.
+- C# 프로젝트는 `.gitignore`에 `bin/`과 `obj/`를 둔다. 무시하지 않으면 빌드 결과와 복원 상태가 저장소로 동기화된다(암호문). 보관소의 기본 제외(`bin`, `obj`)는 무시된 파일에만 걸린다.
 
 ## `schrodinger.yml`
 
 저장소 루트의 `schrodinger.yml`(저장소에는 다른 파일처럼 암호문으로 있다)로 개발 이미지, 개발 컨테이너 설정, 보관 제외 목록을 바꾼다. 편집 시작 때 읽으므로 바꾼 값은 다음 편집 시작부터 적용된다.
 
 ```yaml
-# 개발 이미지: go, python, rust, node, cpp, java, 또는 바꾼 이미지(아래 "바꾼 개발 이미지")
+# 개발 이미지: go, python, rust, node, cpp, java, csharp, 또는 바꾼 이미지(아래 "바꾼 개발 이미지")
 devImage: rust
 
 dev:
@@ -267,9 +271,9 @@ ignoredVault:
 
 | 키 | 값 |
 |---|---|
-| `devImage` | 문자열. `go`, `python`, `rust`, `node`, `cpp`, `java`는 기본 이미지. 그 밖에는 Docker 이미지 참조(255자 이하, `-`로 시작할 수 없음, 소문자 저장소 이름, 태그나 `@sha256:` 다이제스트 가능). `rust`는 M3-B부터 기본 이미지다. 전에는 이미지 참조로 읽혔지만, 그 이미지에는 개발 이미지 라벨이 없어 시작하지 못했다. `node`도 M5-B1부터 기본 이미지다(전에는 Docker Hub의 `node` 이미지 참조로 읽혀 같은 이유로 시작하지 못했다). `cpp`는 M5-B2부터, `java`는 M5-B3부터 기본 이미지다 |
+| `devImage` | 문자열. `go`, `python`, `rust`, `node`, `cpp`, `java`, `csharp`는 기본 이미지. 그 밖에는 Docker 이미지 참조(255자 이하, `-`로 시작할 수 없음, 소문자 저장소 이름, 태그나 `@sha256:` 다이제스트 가능). `rust`는 M3-B부터 기본 이미지다. 전에는 이미지 참조로 읽혔지만, 그 이미지에는 개발 이미지 라벨이 없어 시작하지 못했다. `node`도 M5-B1부터 기본 이미지다(전에는 Docker Hub의 `node` 이미지 참조로 읽혀 같은 이유로 시작하지 못했다). `cpp`는 M5-B2부터, `java`는 M5-B3부터, `csharp`는 M5-B4부터 기본 이미지다 |
 | `dev.memory` | `/workspace` tmpfs 크기. `<수><k\|m\|g>`(대소문자 무관, 1024배), 64 MiB 이상 64 GiB 이하. 없으면 2 GiB다. `/root`(2 GiB)와 `/tmp`(1 GiB)는 바꾸지 않는다 |
-| `dev.caches` | 받은 의존성 캐시의 이름 목록. `go-modules`(`/root/go/pkg/mod`), `pip`(`/root/.cache/pip`), `cargo-registry`(`/root/.cargo/registry`), `cargo-git`(`/root/.cargo/git`), `maven`(`/root/.m2/repository/cached`)만 쓴다. 경로는 받지 않는다. 중복은 오류다. `maven`이 받은 것만 담는 이유와 한계는 아래 "컨테이너 실행 조건과 이유"의 의존성 캐시 볼륨 |
+| `dev.caches` | 받은 의존성 캐시의 이름 목록. `go-modules`(`/root/go/pkg/mod`), `pip`(`/root/.cache/pip`), `cargo-registry`(`/root/.cargo/registry`), `cargo-git`(`/root/.cargo/git`), `maven`(`/root/.m2/repository/cached`), `nuget`(`/root/.local/share/NuGet/http-cache`)만 쓴다. 경로는 받지 않는다. 중복은 오류다. `maven`과 `nuget`이 받은 것만 담는 이유와 한계는 아래 "컨테이너 실행 조건과 이유"의 의존성 캐시 볼륨 |
 | `ignoredVault.exclude` | 문자열 목록, 최대 100개. 앞뒤 공백과 끝의 `/`는 뗀다. `/`로 시작, 역슬래시, `..`·빈 조각, 255자 초과는 오류 |
 | `targets` | 편집기는 읽지 않는다. `sbuild` CLI가 읽는다(`docs/cli.md`) |
 
@@ -292,8 +296,9 @@ ignoredVault:
 | `node` | `node:26-bookworm` | Node 26, npm 11. TypeScript 언어 서버와 디버거는 편집기 내장이다. 네이티브 모듈 빌드(node-gyp)용 `python3`·`make`·`g++`와 `git`이 있는 전체 이미지다. npm 판 확인은 끈다(`NPM_CONFIG_UPDATE_NOTIFIER=false`) |
 | `cpp` | `debian:trixie-slim` | LLVM 19의 `clang`, `clangd`, `lldb`(디버그 어댑터 `lldb-dap-19`, `/usr/local/bin/lldb-dap` 링크), CMake 3.31, Ninja, GoogleTest(`libgtest-dev`), `git`. 다른 이미지와 달리 trixie다. clang, clangd, lldb를 한 도구 체인(LLVM 19)으로 맞추기 위해서다 |
 | `java` | `eclipse-temurin:21-jdk-noble` | Temurin JDK 21, Maven 3.9.16(`maven:3.9.16-eclipse-temurin-21-noble`의 `/usr/share/maven`만 복사, `/usr/bin/mvn` 링크). 분할 로컬 저장소를 켠다(`MAVEN_ARGS=-Daether.enhancedLocalRepository.split=true`). `java`는 로그인 셸에서도 찾도록 `/etc/profile.d`에 경로를 둔다. jdt.ls는 확장에 든 자기 JRE로 돈다 |
+| `csharp` | `mcr.microsoft.com/dotnet/sdk:10.0`(Ubuntu 24.04) | .NET SDK 10.0(`dotnet`은 `/usr/bin/dotnet`), `git`. 원격 분석을 끈다(`DOTNET_CLI_TELEMETRY_OPTOUT=1`). NuGet의 HTTP 캐시(`NUGET_HTTP_CACHE_PATH`)와 전역 패키지 폴더(`NUGET_PACKAGES`)를 기본값 그대로 적어 둔다. 베이스의 `DOTNET_USE_POLLING_FILE_WATCHER=true`와 `ASPNETCORE_HTTP_PORTS=8080`은 그대로다. Roslyn LS와 netcoredbg는 C# 확장에 들어 있다 |
 
-여섯 모두 `tini`, `procps`, 감시 프로세스 `sbuild-watch`가 있다. 실행 중에 쓰는 곳은 모두 tmpfs다. Rust의 툴체인(`RUSTUP_HOME=/usr/local/rustup`)은 읽기 전용 이미지에 있고, `CARGO_HOME=/root/.cargo`와 `target/`은 tmpfs에 생긴다. Node.js의 npm 캐시(`/root/.npm`)와 `node_modules`도 tmpfs에 생긴다. C/C++의 `build/`와 clangd 색인(`.cache/clangd/index`)은 작업 공간(tmpfs)에 생긴다. Java의 `target/`은 작업 공간에, Maven 로컬 저장소(`/root/.m2/repository`)와 jdt.ls의 작업 공간 데이터는 `/root`에 생긴다.
+일곱 모두 `tini`, `procps`, 감시 프로세스 `sbuild-watch`가 있다. 실행 중에 쓰는 곳은 모두 tmpfs다. Rust의 툴체인(`RUSTUP_HOME=/usr/local/rustup`)은 읽기 전용 이미지에 있고, `CARGO_HOME=/root/.cargo`와 `target/`은 tmpfs에 생긴다. Node.js의 npm 캐시(`/root/.npm`)와 `node_modules`도 tmpfs에 생긴다. C/C++의 `build/`와 clangd 색인(`.cache/clangd/index`)은 작업 공간(tmpfs)에 생긴다. Java의 `target/`은 작업 공간에, Maven 로컬 저장소(`/root/.m2/repository`)와 jdt.ls의 작업 공간 데이터는 `/root`에 생긴다. C#의 `bin/`·`obj/`는 작업 공간에, NuGet 전역 패키지 폴더(`/root/.nuget/packages`)는 `/root`에 생긴다.
 
 ## 바꾼 개발 이미지
 
@@ -307,9 +312,9 @@ FROM sbuild-dev-go:0.2.1
 
 - 감시 프로세스는 바탕 이미지의 것이다. `sbuild-ui` 0.2.1부터 감시 프로세스가 VS Code 에이전트 호스트의 전달 경로를 지운다(아래 "컨테이너 안 편집기 설정"). 0.2.0 이하를 바탕으로 만든 이미지는 다시 만들어야 그 감시가 들어간다. 다시 만들지 않으면 그 경로가 생긴 뒤 바로 지워지지 않는다.
 
-- 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`(`go`, `python`, `rust`, `node`, `cpp`, `java`)이 있어야 한다. 기본 이미지를 `FROM`으로 쓰면 상속된다. 언어 확장은 이 라벨로 고른다.
+- 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`(`go`, `python`, `rust`, `node`, `cpp`, `java`, `csharp`)이 있어야 한다. 기본 이미지를 `FROM`으로 쓰면 상속된다. 언어 확장은 이 라벨로 고른다.
 - 거부하는 경우(`customImageRejected`, 컨테이너를 띄우지 않는다):
-  - 라벨이 없거나 언어가 `go`·`python`·`rust`·`node`·`cpp`·`java`가 아님
+  - 라벨이 없거나 언어가 `go`·`python`·`rust`·`node`·`cpp`·`java`·`csharp`가 아님
   - `VOLUME`을 선언함(익명 볼륨에 평문이 쓰일 수 있다)
   - `SBUILD_`로 시작하는 환경변수를 선언함(감시 시한을 바꾸지 못하게)
   - 이미지 정보를 읽지 못함
@@ -472,7 +477,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | 저장소 바인드 마운트 `/repo` | 암호문만 오간다. 평문은 컨테이너 경계를 넘지 않는다 |
 | `/repo/.git` 읽기 전용 바인드 마운트 | 컨테이너 안에서 돈 코드(의존성의 빌드 스크립트 등)가 git 훅이나 설정을 심어 호스트의 git으로 실행되지 않게 한다(M3-B D6). `.git`이 폴더(클론)나 파일(git worktree)이 아니면 편집을 시작하지 않는다(`dotGitUnsupported`). 컨테이너 터미널의 git 쓰기 명령은 실패하므로 커밋은 호스트에서 한다 |
 | `.git`의 다른 이름도 같은 읽기 전용 마운트 | 대소문자를 가리지 않는 호스트(Windows, macOS)에서는 `/repo/.GIT`, `/repo/.Git` 같은 대소문자 변형과 Windows 8.3 이름(`GIT~1`)이 쓰기 가능한 `/repo`를 거쳐 호스트 `.git`에 닿는다(M3-B 최종 검토에서 실측: 쓰기와 `config` 다시 쓰기가 됐다). 호스트가 `.git`과 같은 파일로 푸는 이름(대소문자 변형 7개, `GIT~1`–`GIT~9`의 모든 대소문자)마다 같은 마운트를 건다(`dotGitAliases`, 장치와 파일 ID로 확인). 대소문자를 가리는 호스트에서는 더하지 않는다 |
-| 의존성 캐시 볼륨 `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>` | `schrodinger.yml`의 `dev.caches`로 고른 것만 붙인다. 받은 의존성만 디스크에 둔다(M3-B D4·D7). `pip`은 HTTP 캐시(`/root/.cache/pip/http-v2`)에만 붙인다. pip이 버전이 붙은 소스 묶음에서 만든 휠(자기 프로젝트 코드일 수 있다)은 `wheels/`에 두는데, 그곳은 tmpfs `/root`에 남는다(M3-B 최종 검토). `maven`은 분할 로컬 저장소의 `cached/`(`/root/.m2/repository/cached`)에만 붙인다. 개발 이미지가 분할을 켜 두어(`MAVEN_ARGS`), 받은 것은 `cached/`로, `mvn install`한 자기 산출물은 `installed/`(tmpfs)로 간다(M5 설계 3.6). 분할이 꺼지면(사용자가 `MAVEN_ARGS`를 바꾸거나, Maven 3.9 미만을 받는 Maven Wrapper(`mvnw`)를 쓰거나, jdt.ls의 내장 Maven이 받을 때) Maven은 저장소 뿌리의 `<groupId 경로>/`에 쓴다. 자기 산출물도 받은 것도 tmpfs에 남아 캐시 효과만 사라지고 볼륨에는 닿지 않는다. 예외는 groupId의 첫 마디가 `cached`인 프로젝트다(`cached.example:app`처럼). 그 산출물은 볼륨에 들어가므로 그런 groupId를 쓰지 않는다. 라벨이 `io.sbuild=1`, `io.sbuild.project`, `io.sbuild.kind=devcache`인 볼륨만 쓰고, 같은 이름의 다른 볼륨이 있으면 시작하지 않는다(`devCacheForeign`). 같은 프로젝트의 클론끼리 공유하고 자동으로 지우지 않는다 |
+| 의존성 캐시 볼륨 `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>` | `schrodinger.yml`의 `dev.caches`로 고른 것만 붙인다. 받은 의존성만 디스크에 둔다(M3-B D4·D7). `pip`은 HTTP 캐시(`/root/.cache/pip/http-v2`)에만 붙인다. pip이 버전이 붙은 소스 묶음에서 만든 휠(자기 프로젝트 코드일 수 있다)은 `wheels/`에 두는데, 그곳은 tmpfs `/root`에 남는다(M3-B 최종 검토). `maven`은 분할 로컬 저장소의 `cached/`(`/root/.m2/repository/cached`)에만 붙인다. 개발 이미지가 분할을 켜 두어(`MAVEN_ARGS`), 받은 것은 `cached/`로, `mvn install`한 자기 산출물은 `installed/`(tmpfs)로 간다(M5 설계 3.6). 분할이 꺼지면(사용자가 `MAVEN_ARGS`를 바꾸거나, Maven 3.9 미만을 받는 Maven Wrapper(`mvnw`)를 쓰거나, jdt.ls의 내장 Maven이 받을 때) Maven은 저장소 뿌리의 `<groupId 경로>/`에 쓴다. 자기 산출물도 받은 것도 tmpfs에 남아 캐시 효과만 사라지고 볼륨에는 닿지 않는다. 예외는 groupId의 첫 마디가 `cached`인 프로젝트다(`cached.example:app`처럼). 그 산출물은 볼륨에 들어가므로 그런 groupId를 쓰지 않는다. `nuget`은 NuGet의 HTTP 캐시(`/root/.local/share/NuGet/http-cache`)에만 붙인다. 복원한 패키지가 모두 풀리는 전역 패키지 폴더(`/root/.nuget/packages`)는 tmpfs `/root`에 남는다. 로컬 폴더 공급원(`nuget.config`의 폴더 경로)에서 복원한 자기 패키지는 HTTP 캐시에 닿지 않는다(M5-B4 계획의 이미지 확인 3). 사내 HTTP 공급원(NuGet 서버)에 둔 자기 패키지는 받은 것이라 HTTP 캐시(볼륨)에 들어간다. 라벨이 `io.sbuild=1`, `io.sbuild.project`, `io.sbuild.kind=devcache`인 볼륨만 쓰고, 같은 이름의 다른 볼륨이 있으면 시작하지 않는다(`devCacheForeign`). 같은 프로젝트의 클론끼리 공유하고 자동으로 지우지 않는다 |
 | 임시본 `/drafts`, 무시 파일 보관소 `/ignored` 바인드 마운트 | 세션이 끝나도 남아야 하는 것을 암호문으로만 호스트에 둔다 |
 | 가져오기 원본 `/import` 바인드 마운트 | 가져올 때만 붙인다. 읽기 전용이다(`runArgs`의 `importPath`) |
 | `--entrypoint /usr/bin/tini`, 이미지 뒤 명령 `-- /usr/local/bin/sbuild-watch`, `--user 0:0`, `-e SBUILD_ALIVE_TIMEOUT_SEC=290` | 바꾼 이미지가 진입점, 명령, 사용자, 감시 시한을 바꿔도 감시 프로세스가 돈다. 환경변수는 비밀값이 아니다 |
@@ -492,6 +497,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 - `python.languageServer: "None"`, `cursorpyright.disableLanguageServices: true`: `ms-python.debugpy`가 함께 설치하는 `ms-python.python`과 (Cursor의) `anysphere.cursorpyright`의 언어 서버를 끈다(아래 "언어 확장과 게시자 신뢰"). `ms-python.python`의 언어 서버는 이것으로 돌지 않는다. `anysphere.cursorpyright`(1.0.13, Cursor 3.29.9)는 서버 프로세스가 그대로 돌고, 자동 완성·정의·참조만 꺼진다. 서버를 멈추는 설정은 없다. 그래서 Cursor의 Python 컨테이너에서는 basedpyright와 cursorpyright 두 언어 서버가 돈다. cursorpyright는 메모리를 약 163 MiB 더 쓰고, 확장 호스트와 로컬 소켓으로만 주고받는다(TCP 연결 없음). 진단(문제 목록)은 둘 다 낼 수 있다(M3-B 실측 B1).
 - `clangd.path: "/usr/bin/clangd"`, `clangd.checkUpdates: false`, `lldb-dap.executable-path: "/usr/bin/lldb-dap-19"`: C/C++ 확장이 이미지의 clangd와 `lldb-dap`을 쓰고, 실행 중에 자기 판을 내려받지 않게 한다(M5 설계 3.5).
 - `java.server.launchMode: "Standard"`, `java.configuration.updateBuildConfiguration: "automatic"`, `java.debug.settings.onBuildFailureProceed: true`, `redhat.telemetry.enabled: false`: jdt.ls를 처음부터 표준 모드로 띄우고, `pom.xml`을 고치면 묻지 않고 프로젝트 설정에 반영하고, 다른 파일의 빌드 오류가 디버그 시작을 붙잡지 않게 하고, Red Hat 원격 분석을 보내지 않는다(M5 설계 3.5). 이 키들이 Machine 설정으로 닿는지는 M5-B3 실측에서 잰다.
+- `dotnet.server.useOmnisharp: false`: C# 확장(`muhammad-sammy.csharp`)이 VSIX에 든 Roslyn LS를 쓰게 한다. 기본값인 OmniSharp는 처음 켜질 때 확장 폴더에 내려받는다(M5 설계 7장). 이 키가 Machine 설정으로 닿는지는 M5-B4 실측에서 잰다.
 - `lldb-dap.initCommands: ["settings set target.disable-aslr false"]`, `lldb-dap.disableASLR: false`: 디버그할 때 ASLR을 끄지 않게 한다. 기본 seccomp 프로필이 그 끄기를 막아 디버그가 시작하지 않기 때문이다(위 "실행·시험·디버그"). `lldb-dap` 19는 둘이 함께 있어야 한다(llvm-project#94338, M5-B2 실측). 실행 설정에 같은 키가 있으면 Machine 설정의 그 키는 쓰이지 않는다.
 - `dev.containers.copyGitConfig: false`, `dev.containers.enableSSHAgentForwarding: false`, `dev.containers.enableGPGAgentForwarding: false`: 컨테이너 확장이 호스트의 git 설정(이메일 포함)을 컨테이너 `/root`에 복사하고 호스트의 SSH·GPG 에이전트를 넘기지 않게 한다(M3-B 설계 5.9). 이메일은 컨테이너 파일로 넘기지 않는 값이고, 에이전트가 넘어가면 컨테이너 안 코드가 사용자 키로 서명하거나 접속할 수 있다.
   - **이 설정만으로는 막지 못한다(M3-B 최종 검토에서 실측).** Cursor는 프로필의 첫 세션에서 이 설정을 늦게 읽어 git 설정을 복사하고 호스트 SSH 에이전트(Windows OpenSSH)를 넘겼다. VS Code의 Dev Containers는 이 키들이 `machine` 범위라 Machine 설정으로 닿지 않는다. GPG 에이전트를 넘기고, git 자격 증명 도우미와 호스트 통로(`REMOTE_CONTAINERS_IPC`)를 남겼다.
@@ -508,8 +514,8 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | 볼륨 | 내용 |
 |---|---|
 | `sbuild-<kind>-bin` | 에디터 서버 실행 파일(Cursor 서버 또는 VS Code 서버). 에디터 버전마다 하나 |
-| `sbuild-<kind>-ext` | 컨테이너 쪽 확장 설치본: `sbuild-workspace`, 언어별 확장 묶음(아래 "언어 확장과 게시자 신뢰")과 함께 설치된 확장. 이전 버전은 `.obsolete` 표시와 함께 남을 수 있다. 편집기마다 하나이고 언어끼리 함께 쓰므로, 여러 언어를 쓰면 묶음이 한 볼륨에 쌓인다(Java 확장 폴더는 약 192 MB, M5-A 스파이크) |
-| `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>` | `dev.caches`로 고른 받은 의존성(Go 모듈, pip 내려받기·휠, cargo 레지스트리·git 의존성, Maven이 받은 묶음). 비공개 의존성을 받으면 그것도 평문으로 남는다. 컴파일 캐시와 언어 서버 색인은 이름이 없어 둘 수 없다 |
+| `sbuild-<kind>-ext` | 컨테이너 쪽 확장 설치본: `sbuild-workspace`, 언어별 확장 묶음(아래 "언어 확장과 게시자 신뢰")과 함께 설치된 확장. 이전 버전은 `.obsolete` 표시와 함께 남을 수 있다. 편집기마다 하나이고 언어끼리 함께 쓰므로, 여러 언어를 쓰면 묶음이 한 볼륨에 쌓인다(Java 확장 폴더는 약 192 MB, Roslyn LS가 든 C# 확장 폴더는 약 189 MB, M5-A 스파이크. 두 언어를 쓰면 둘 다 한 볼륨에 남는다) |
+| `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>` | `dev.caches`로 고른 받은 의존성(Go 모듈, pip 내려받기·휠, cargo 레지스트리·git 의존성, Maven이 받은 묶음, NuGet의 HTTP 캐시). 비공개 의존성을 받으면 그것도 평문으로 남는다. 컴파일 캐시와 언어 서버 색인은 이름이 없어 둘 수 없다 |
 
 설계 4.2는 소스에서 파생되지 않는 것만 볼륨에 캐시하도록 한다. 두 볼륨의 내용은 에디터 배포판과 확장 배포판에서 온 파일이고, 저장소 내용이나 이름으로 만들어지지 않는다. 에디터 서버의 데이터 폴더(로그, 상태, 설정)는 볼륨이 아니라 `/root` tmpfs에 있다. M8 실측에서 두 볼륨(468 MB, 34 MB)의 토큰·키 검색은 0건이었다.
 
@@ -527,6 +533,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | Node.js | `vitest.explorer`(시험 화면. TypeScript 언어 서버와 디버거는 편집기 내장) | 같음 |
 | C/C++ | `llvm-vs-code-extensions.vscode-clangd`, `llvm-vs-code-extensions.lldb-dap`(디버거는 이미지의 `lldb-dap-19`), `matepek.vscode-catch2-test-adapter`(C++ TestMate, 시험 화면). M5-A 스파이크에서 Cursor가 신뢰를 두 번 물었다 | 같음 |
 | Java | `redhat.java`(jdt.ls), `vscjava.vscode-java-debug`, `vscjava.vscode-java-test`(시험 화면). 셋 다 마켓 확장이고, `vscode-java-test`가 의존하는 둘이 앞의 두 항목이라 함께 설치되는 확장이 없다. 게시자가 둘(`redhat`, `vscjava`)이라 M5-A 스파이크에서 Cursor가 신뢰를 두 번 물었다. Extension Pack for Java(`vscjava.vscode-java-pack`)는 쓰지 않는다 | 같음 |
+| C# | `muhammad-sammy.csharp`(Open VSX의 C# 확장 포크. Roslyn LS와 디버거 netcoredbg가 들어 있다), `nifty.nifty-dotnet`(.NET Test Explorer, 시험 화면). 포크가 의존하는 `ms-dotnettools.vscode-dotnet-runtime`(MIT)이 함께 설치된다. M5-A 스파이크에서 Cursor가 신뢰를 1–2번 물었다 | amd64: `ms-dotnettools.vscode-dotnet-runtime`(마켓), 포크의 고정 VSIX(linux-x64, VS Code 마켓에 포크가 없다), `nifty.nifty-dotnet` 순서. 그 밖의 아키텍처: 포크와 런타임 확장 없이 `nifty.nifty-dotnet`만. 고정 VSIX는 서버 CLI의 VSIX 설치(M5-B4 Task 2)부터 설치된다 |
 
 - **설치 전 안내:** 설치할 확장과 함께 설치되는 확장의 이름, 이 확장들이 평문 코드를 읽는다는 것을 한 번 알린다(`languageBundleNotice`). Cursor에서 `ms-python.debugpy`는 `ms-python.python`과 `anysphere.cursorpyright`를 함께 설치한다. VS Code에서는 `ms-python.python`과 그 확장 묶음의 `ms-python.vscode-pylance`, `ms-python.vscode-python-envs`가 함께 설치된다(M3-B 실측 B10). 이 언어 서버들은 컨테이너 편집기 설정으로 끈다(위 "컨테이너 안 편집기 설정"). Pylance는 이것으로 돌지 않았고, Cursor의 cursorpyright는 돈다.
 - **Cursor의 게시자 신뢰:** Cursor는 아직 신뢰하지 않은 게시자의 확장을 설치할 때 "Do you trust the publisher?"를 묻고, 설치 명령은 그 답을 기다린다. 묻는지는 게시자와 프로필에 따라 다르다(Task 5 확인: `detachhead`, `golang`은 물었고 `ms-python`, `vadimcn`은 묻지 않았다. M3-B 실측에서는 새 프로필에서 `vadimcn`도 물었다). 설치는 배경에서 항목마다 하나씩 하고, 항목마다 최대 10분 기다린다. 편집은 막지 않는다.
@@ -534,12 +541,13 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 - **작업 공간 확장:** `sbuild-workspace` VSIX도 Cursor에서 같은 대화 상자를 기다릴 수 있다. 설치 전에 알리고(`workspaceExtensionNotice`) 최대 5분 기다린다. 핑은 이 확장이 준비된 뒤에야 시작하고, 감시 프로세스는 생존 파일이 없으면 컨테이너 시작부터 290초를 센다. 그래서 기다리는 동안 UI 확장이 30초마다 컨테이너의 생존 파일을 직접 갱신한다(고정 스크립트 `touch /run/sbuild/alive`). 편집기가 죽으면 이 갱신도 멈춘다.
 - **rust-analyzer(Cursor):** 정식판 0.3.3121과 시험판(nightly) 0.4.3115부터 VS Code 엔진 `^1.144`를 요구해 Cursor(3.29.9 = 1.128)의 마켓에서 설치되지 않는다. 그래서 `engines.vscode`(`^1.93.0`)가 맞는 마지막 정식판 0.3.3113(2026-11-09)의 linux-x64 VSIX를 `sbuild-ui`에 넣는다(`packages/ext-ui/pinned-resources.json`, 크기와 SHA-256으로 고정). rust-analyzer는 정식판을 0.3.x, 시험판을 0.4.x로 낸다. 이미지가 amd64가 아니면 설치하지 않고 알린다(`rustAnalyzerUnsupportedArch`). CodeLLDB만 설치한다.
   - 묶음은 컨테이너 확장 볼륨에 없는 확장만 설치한다. 그래서 고정판을 바꿔도 이미 rust-analyzer가 있는 볼륨에는 닿지 않는다. 이미 설치된 확장을 다시 설치하면 Cursor가 게시자 신뢰를 또 묻기 때문이다(설계 5.5).
-- **판 고정:** Cursor의 설치 명령은 `id@판`을 받지 못한다(Task 5 확인: 마켓이 503을 돌려준다). 그래서 마켓 확장은 설치할 때의 최신 판이다. rust-analyzer만 VSIX 판으로 고정된다.
+- **C# 포크(VS Code):** VS Code 마켓에는 `muhammad-sammy.csharp`가 없다. 그래서 Open VSX의 linux-x64 VSIX 11.10.5-ga83ff0cc93을 `sbuild-ui`에 넣는다(`pinned-resources.json`, 약 82 MB, 크기와 SHA-256으로 고정). Microsoft의 C# 확장(`ms-dotnettools.csharp`)과 C# Dev Kit은 쓰지 않는다(Microsoft 전용 라이선스). 의존 확장 `ms-dotnettools.vscode-dotnet-runtime`은 Microsoft가 게시했지만 MIT이고 Open VSX에도 있다. 서버 CLI가 VSIX의 의존 확장을 받는지 재지 않았으므로 VS Code는 그 확장을 먼저 마켓 항목으로 설치한다. 이미지가 amd64가 아니면 포크와 런타임 확장을 설치하지 않는다.
+- **판 고정:** Cursor의 설치 명령은 `id@판`을 받지 못한다(Task 5 확인: 마켓이 503을 돌려준다). 그래서 마켓 확장은 설치할 때의 최신 판이다. Cursor의 rust-analyzer와 VS Code의 C# 포크만 VSIX 판으로 고정된다.
 - **VS Code:** 편집기 서버 CLI로 항목마다 설치한다. 이 경로는 신뢰를 묻지 않으므로 안내만 한다.
 
 ## 개발 이미지
 
-- `sbuild-dev-go:<sbuild-ui 버전>`(Go 1.24 + gopls + dlv 1.25.2), `sbuild-dev-python:<sbuild-ui 버전>`(Python 3.12), `sbuild-dev-rust:<sbuild-ui 버전>`(Rust 1.88 + rust-src), `sbuild-dev-node:<sbuild-ui 버전>`(Node.js 26 + npm 11), `sbuild-dev-cpp:<sbuild-ui 버전>`(clang 19 + CMake), `sbuild-dev-java:<sbuild-ui 버전>`(Temurin 21 + Maven 3.9.16). 확장에 든 Dockerfile로 처음 쓸 때 PC에서 만든다. 라벨 `io.sbuild.dev-image`가 없으면 쓰지 않는다. 베이스와 도구는 위 "기본 개발 이미지".
+- `sbuild-dev-go:<sbuild-ui 버전>`(Go 1.24 + gopls + dlv 1.25.2), `sbuild-dev-python:<sbuild-ui 버전>`(Python 3.12), `sbuild-dev-rust:<sbuild-ui 버전>`(Rust 1.88 + rust-src), `sbuild-dev-node:<sbuild-ui 버전>`(Node.js 26 + npm 11), `sbuild-dev-cpp:<sbuild-ui 버전>`(clang 19 + CMake), `sbuild-dev-java:<sbuild-ui 버전>`(Temurin 21 + Maven 3.9.16), `sbuild-dev-csharp:<sbuild-ui 버전>`(.NET 10 SDK). 확장에 든 Dockerfile로 처음 쓸 때 PC에서 만든다. 라벨 `io.sbuild.dev-image`가 없으면 쓰지 않는다. 베이스와 도구는 위 "기본 개발 이미지".
 - 언어 확장은 컨테이너에 처음 연결할 때 설치한다(아래 "언어 확장과 게시자 신뢰"). 컨테이너가 확장 마켓에 닿지 못하면 "언어 확장을 설치하지 못했습니다" 경고가 뜨고, 편집과 동기화는 계속된다.
 - `sbuild-workspace`는 마켓플레이스 확장이 아니다. UI 확장이 들어 있는 VSIX를 컨테이너에 설치한다. Dev Containers의 `imageConfigs/<이미지>.json`은 마켓플레이스 ID를 설치하므로 이 경로를 쓰지 않는다. 그 자동 설치가 되는지는 실측하지 않았다.
 - 오프라인 PC는 연결된 PC에서 `node scripts/pack-dev-images.mjs`로 저장한 이미지를 `docker load`한다. 태그가 있으면 확장은 다시 빌드하지 않는다. 절차는 `docs/operations/offline-mirror.md`.

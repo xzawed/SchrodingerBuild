@@ -81,3 +81,14 @@ test("java checks are the design's", () => {
     [['tini', '--version'], '^tini version', 'm'],
   ]);
 });
+
+// M5 language design 3.3 and 7, and the M5-B4 plan's Global Constraints.
+test("csharp checks are the plan's", () => {
+  assert.deepEqual(plain(TOOL_CHECKS.csharp), [
+    [['dotnet', '--version'], '^10\\.0\\.\\d+$', 'm'],
+    [['bash', '-lc', 'command -v dotnet'], '^\\/usr\\/bin\\/dotnet$', 'm'],
+    [['sh', '-c', 'printf "%s\\n" "$DOTNET_CLI_TELEMETRY_OPTOUT"'], '^1$', 'm'],
+    [['sh', '-c', 'printf "%s\\n" "$NUGET_HTTP_CACHE_PATH"'], '^\\/root\\/\\.local\\/share\\/NuGet\\/http-cache$', 'm'],
+    [['tini', '--version'], '^tini version', 'm'],
+  ]);
+});
