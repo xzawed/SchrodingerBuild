@@ -18,7 +18,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
   - 남은 컨테이너에 다시 연결하거나 컨테이너 창을 다시 불러올 때는 판을 보지 않는다. 새 로그인이나 새 컨테이너 없이 이미 떠 있는 컨테이너에 키를 다시 보내는 길이고, 1.132.1 이상이면 이어서 편집할 수 있기 때문이다. 1.132.0 이하에서는 그 길에서도 키를 받지 못해 `workspace_lost`로 끝나고 컨테이너가 지워진다.
   - 확장의 설치 조건(`engines.vscode`)은 `^1.128.0`이다. Cursor는 자기 판이 아니라 VS Code 엔진 판을 알리고(3.27.22, 3.29.9, 3.31.15 모두 1.128.0), 이보다 높은 조건은 Cursor에 설치되지 않는다. 그래서 VS Code 1.128–1.143에는 설치되지만 편집은 시작하지 않는다. 엔진 판이 1.128.0보다 낮은 Cursor에는 설치되지 않는다.
   - Cursor는 판으로 거르지 않는다. 실측한 3.27.22, 3.29.9, 3.31.15 모두 바이트를 복사해 넘긴다.
-- GitHub 릴리스를 게시하면 릴리스 워크플로가 `sbuild-ui.vsix`를 그 릴리스에 올린다. 릴리스가 없으면 저장소에서 빌드한다.
+- GitHub 릴리스를 게시하면 릴리스 워크플로가 `sbuild-ui.vsix`를 그 릴리스에 올린다(묶은 CLI도 같은 릴리스에 올라간다, `docs/cli.md`). 릴리스가 없으면 저장소에서 빌드한다.
 
   ```sh
   pnpm --filter sbuild-ui package       # packages/ext-ui/dist/sbuild-ui.vsix
@@ -553,7 +553,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 - `sbuild-workspace`는 마켓플레이스 확장이 아니다. UI 확장이 들어 있는 VSIX를 컨테이너에 설치한다. Dev Containers의 `imageConfigs/<이미지>.json`은 마켓플레이스 ID를 설치하므로 이 경로를 쓰지 않는다. 그 자동 설치가 되는지는 실측하지 않았다.
 - 오프라인 PC는 연결된 PC에서 `node scripts/pack-dev-images.mjs`로 저장한 이미지를 `docker load`한다. 태그가 있으면 확장은 다시 빌드하지 않는다. 절차는 `docs/operations/offline-mirror.md`.
 - `schrodinger.yml`로 다른 이미지를 쓸 수 있다(위 "바꾼 개발 이미지"). 언어 확장은 컨테이너의 `io.sbuild.lang` 라벨로 고른다.
-- GitHub 릴리스의 `sbuild-ui.vsix`가 사용자가 설치하는 파일이다. 릴리스 워크플로가 그 파일을 올리고, 번들에 적힌 작업 공간 확장 버전이 `sbuild-workspace` 패키지 버전과 같은지 확인한다.
+- GitHub 릴리스의 `sbuild-ui.vsix`가 사용자가 설치하는 파일이다. 릴리스 워크플로가 그 파일을 올리고, 번들에 적힌 작업 공간 확장 버전이 `sbuild-workspace` 패키지 버전과 같은지 확인한다. 작업 공간 확장 VSIX는 릴리스에 따로 올리지 않는다(호스트에 잘못 설치하지 않게). 같은 릴리스에 묶은 CLI(`sbuild-cli-<버전>.tgz`, `docs/cli.md` "설치")도 올라간다.
 
 ## 개발자 메모
 
