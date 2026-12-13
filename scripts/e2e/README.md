@@ -241,6 +241,7 @@ node scripts/e2e/m3a.mjs clean
 
 - 표식은 실행마다 무작위로 만들고 하네스 메모리에만 둔다. `examples/` 사본의 `__SBUILD_CANARY__`를 메모리에서 바꾸고 바로 암호화하므로 디스크에는 암호문만 닿는다. 키는 `dev1`의 `build` 토큰 교환으로 받는다.
 - 암호문 저장소는 비공개 저장소(`--testbed`, 기본 `xzawed/sbuild-m3-testbed`)의 `run-<시각>` 가지에 올리고, 새로 클론해 `sbuild.server`·`sbuild.projectId`를 적는다. 저장소가 없으면 `gh repo create --private`로 만든다.
+- 그 저장소와 클론은 `core.longpaths=true`로 만들고, 커밋에 쓴 파일이 모두 들었는지 센다. 모자라면 설정 단계에서 멈춘다. 암호화된 이름은 평문보다 길어, Java 예제의 `Server.java`는 상대 경로만 250자다. 이 설정 없이는 Windows에서 `git add -A`가 경로 한도(260자)를 넘는 폴더를 경고만 남기고 빠뜨렸다. 그래서 클래스 없는 jar가 봉인됐다(M5-B3 실측).
 - 하네스 사본의 `schrodinger.yml`에만 대상 둘이 더 있다(R5·R9). `broken`은 `exit 7`로 빌드가 실패한다. 7은 CLI 자신의 종료 코드와 겹치지 않는다. `slow`는 `sleep 900`이다.
 - CLI는 하네스의 자식 프로세스이고 로그인 세 줄을 표준입력으로 받는다. OTP는 CLI가 묻는 순간 만든다. 빌드는 `dev1`, 실행은 `dev2`로 해서 OTP 단계를 기다리는 일을 줄인다. 로그인은 한 번에 하나씩 한다.
 - 결과는 `%TEMP%\sbuild-e2e\m3a.jsonl`에 개수, 참·거짓, 코드, 해시, 시간으로만 남는다.
