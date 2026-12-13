@@ -287,6 +287,15 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   - **B4는 하네스가 호스트에서 돌리는 새 단계(`hostCheck`)로 한다.** 이미지에 `python3`가 없었다. 단계는 `docker`만 부르고 종료 코드만 남긴다. 큐는 캐시 볼륨을 `{{devCacheVolume:maven}}`으로 적는다.
   - **B4의 canary는 `src/main/resources/m3b`에 쓴다.** 자원 파일이라 `mvn install`이 만든 jar에 그대로 들어간다. 그래서 자기 산출물이 볼륨에 들어가면 B4가 잡는다. 소스 폴더 밖에 쓰면 산출물에 canary가 없어 B4가 헛통과한다.
 
+  **[M5-B3 구현]** (실측 예제와 큐, `scripts/e2e/m3b/queue-java.json`)
+  - **Java 설정 검사의 자리:** (a)가 형 오류가 든 `LangCheck.java`를 쓰고 검사한 뒤, 그 파일이 남은 동안 `App.java`를 한 번 디버그한다(`continueOnFail`). 그다음 파일을 지운다. 빌드 오류가 없으면 빌드 실패 모달이 설정과 상관없이 뜨지 않으므로, 오류가 있을 때 재야 헛통과가 아니다. 첫 세션에도 B6 검사 뒤에 세 확장의 설치를 기다렸다가 한 번 디버그한다. Cursor가 프로필의 첫 세션에서 Machine 설정을 늦게 읽는 경우를 보려는 것이다.
+  - **B4의 자리:** 마지막 `debugInputs` 뒤, `secretScan` 앞이다.
+    - `mvn -B -q install -DskipTests` 뒤 실측 예제의 jar(`m3b:m3b-java-fixture:0.1.0`)가 `installed/`에 있고 `cached/`에는 없는지 본다.
+    - 그다음 `hostCheck` 둘이 캐시 볼륨을 읽기 전용으로 붙인 일회용 컨테이너에서 `cache-scan.py`로 canary(자원 파일)와 시험 canary를 찾는다. 찾지 못해야 통과(종료 0)이고, 빈 볼륨(종료 5)은 실패다.
+    - 볼륨은 B8(`mvn -B -q test-compile`)이 받은 의존성으로 찬다.
+  - **일회용 컨테이너에도 `--ulimit core=1`을 붙인다.** 계획의 `argv`에는 없던 것이다. 그 컨테이너의 메모리에는 표준 입력으로 받은 canary가 있으므로, 모든 컨테이너를 이 한도로 띄우는 규칙(AGENTS.md)을 따른다.
+  - **B5 큐는 표식을 v1로 다시 쓴 뒤 남은 `LangCheck.java`를 `rm -f`로 지운다**(`b5-no-lang-check`). 계획의 B5 큐에는 없던 단계다. 전체 큐가 (a)에서 멈추면 빌드 오류가 든 그 파일이 클론에 남는다. 그러면 Machine 설정이 먹지 않을 때 B5의 디버그 시작이 빌드 실패 모달에 붙잡힌다(Grok 검토). 표식을 다시 쓰는 것과 같은 이유로, 전체 큐가 어디까지 갔는지에 기대지 않는다. `deleteFile`은 파일이 없으면 실패하므로 쓰지 않는다.
+
 ## 7. C# (`csharp`, M5-B4)
 
 | 항목 | 정한 값 | 근거 |

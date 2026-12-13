@@ -1018,7 +1018,7 @@ describe('B3 crash dump check', () => {
 // trips when every path exists, so each path is tested on its own in a glob loop.
 describe('B6 host forwarding checks', () => {
   const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
-  for (const lang of ['go', 'python', 'rust', 'node', 'cpp']) {
+  for (const lang of ['go', 'python', 'rust', 'node', 'cpp', 'java']) {
     for (const label of ['b6-no-host-forwarding-first-session', 'b6-no-host-forwarding']) {
       it(`${lang}: ${label} checks the agent host paths and each path on its own`, () => {
         const queue = JSON.parse(readFileSync(join(dir, `queue-${lang}.json`), 'utf8')) as { steps: { label?: string; argv?: string[] }[] };
@@ -1054,6 +1054,7 @@ describe('M5-A hot reload fixtures', () => {
     { lang: 'rust', port: 8768, marker: 'src/bin/m3b-serve/marker.rs', watch: SHELL_WATCH },
     { lang: 'node', port: 8769, marker: 'src/m3b-marker.ts', watch: 'node --watch src/m3b-serve.ts' },
     { lang: 'cpp', port: 8770, marker: 'src/m3b_marker.h', watch: SHELL_WATCH },
+    { lang: 'java', port: 8771, marker: 'src/main/java/m3b/serve/Marker.java', watch: SHELL_WATCH },
   ] as const;
 
   for (const { lang, port, marker, watch: watchCommand } of cases) {
@@ -1375,6 +1376,217 @@ describe('M5-B2 cpp queue', () => {
     const lines = readFileSync(join(fixture, '.gitignore'), 'utf8').split(/\r?\n/);
     expect(lines).toContain('build/');
     expect(lines).toContain('.cache/');
+  });
+});
+
+// M5-B3 plan Task 5: the Java measurement queue and fixture ("계획에서 정한 값", Review Focus 2 and 3).
+describe('M5-B3 java queue', () => {
+  const e2e = join(__dirname, '..', '..', '..', 'scripts', 'e2e');
+  const fixture = join(e2e, 'fixtures', 'm3b', 'java');
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+  // The raw template: `{{file:…}}` arguments stay as written.
+  type RawStep = { step: string; window?: string; label?: string; path?: string; file?: string; line?: number; argv?: string[]; [key: string]: unknown };
+  const raw = (name: string) => (JSON.parse(readFileSync(join(e2e, 'm3b', name), 'utf8')) as { steps: RawStep[] }).steps;
+  const steps = raw('queue-java.json');
+  const firstStop = steps.findIndex((s) => s.step === 'stopEditing');
+  const secondDebugs = () => steps.filter((s, i) => i > firstStop && s.step === 'debugRun');
+  const APP = 'src/main/java/m3b/App.java';
+  const LANG_FILE = 'src/main/java/m3b/LangCheck.java';
+  const LANG_CHECK = 'package m3b;\n\nclass LangCheck {\n  int broken = "not a number";\n  int used() { return App.compute(); }\n}\n';
+  const MARKER = 'src/main/java/m3b/serve/Marker.java';
+  const MARKER_V1 = 'package m3b.serve;\n\nfinal class Marker {\n  static final String MARKER = "m3b-v1";\n\n  private Marker() {}\n}\n';
+  const BUNDLE = ['sh', '-c', '{{file:wait-extensions.sh}}', 'sh', 'redhat.java', 'vscjava.vscode-java-debug', 'vscjava.vscode-java-test'];
+  // The general debugRun of the second session: the one after the tests.
+  const debugLine = () => secondDebugs()[1]?.line;
+
+  it('parses, imports with the java image, writes a .txt canary into the resources and the canary test into the test sources', () => {
+    const parsed = parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', 'queue-java.json'), 'utf8')))).steps;
+    expect(parsed.length).toBe(steps.length);
+    expect(steps.find((s) => s.step === 'command' && s.id === 'sbuild.importCode')?.answers).toEqual({ devImage: 'java' });
+    expect(steps.find((s) => s.step === 'canaryWrite')).toEqual({ step: 'canaryWrite', window: 'container', dir: 'src/main/resources/m3b', suffix: '.txt' });
+    expect(steps.find((s) => s.step === 'canaryFixture')).toEqual({ step: 'canaryFixture', window: 'container', lang: 'java', dir: 'src/test/java/m3b' });
+  });
+
+  it('keeps the Node.js queue frame: sessions, tree digest, workspace size, B6, B11, terminal, m3b-print and secretScan', () => {
+    const FRAME = ['connect', 'waitFor', 'startEditing', 'stopEditing', 'treeDigest', 'workspaceBytes', 'terminalCanary', 'secretScan'];
+    const frame = (s: RawStep) => FRAME.includes(s.step) || /^b(6|11)-/.test(s.label ?? '') || s.label === 'm3b-print';
+    // Only the secretScan target's label names the language.
+    const asJava = (s: RawStep) =>
+      s.step === 'secretScan' ? { ...s, targets: (s.targets as { label: string }[]).map((t) => ({ ...t, label: 'java-inspect' })) } : s;
+    expect(steps.filter(frame)).toEqual(raw('queue-node.json').filter(frame).map(asJava));
+  });
+
+  it('the first session waits for the three extensions and debugs App.java right after the B6 checks', () => {
+    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
+    expect(b6).toBeGreaterThan(0);
+    expect(firstStop).toBe(b6 + 3);
+    expect(debugLine()).toBeGreaterThan(0);
+    expect(steps.slice(b6 + 1, b6 + 3)).toEqual([
+      { step: 'containerCheck', window: 'container', label: 'b9-first-session-java', argv: BUNDLE, expectExit: 0, timeoutMs: 1000000 },
+      { step: 'debugRun', window: 'container', config: 'm3b-java', file: APP, line: debugLine(), variable: 'answer', expect: '42', timeoutMs: 1800000, continueOnFail: true },
+    ]);
+  });
+
+  it('test-compile runs after m3b-print and before the bundle check and the tests', () => {
+    const b8 = steps.findIndex((s) => s.label === 'b8-mvn-test-compile');
+    expect(steps[b8]).toEqual({
+      step: 'containerCheck',
+      window: 'container',
+      label: 'b8-mvn-test-compile',
+      argv: ['bash', '-lc', 'cd /workspace && mvn -B -q test-compile'],
+      expectExit: 0,
+      timeoutMs: 1800000,
+    });
+    expect(b8).toBeGreaterThan(steps.findIndex((s) => s.label === 'm3b-print'));
+    expect(b8).toBeLessThan(steps.findIndex((s) => s.label === 'b9-bundle-installed'));
+    expect(b8).toBeLessThan(steps.findIndex((s) => s.step === 'runTests'));
+  });
+
+  it('the bundle check waits for the three extensions', () => {
+    expect(steps.find((s) => s.label === 'b9-bundle-installed')?.argv).toEqual(BUNDLE);
+  });
+
+  it('(a) checks LangCheck.java and jdt.ls, and debugs while its build error is still there, after the bundle', () => {
+    const write = steps.findIndex((s) => s.step === 'writeFile' && s.path === LANG_FILE);
+    expect(write).toBeGreaterThan(steps.findIndex((s) => s.label === 'b9-bundle-installed'));
+    expect(steps.slice(write, write + 5)).toEqual([
+      { step: 'writeFile', window: 'container', path: LANG_FILE, content: LANG_CHECK },
+      { step: 'languageCheck', window: 'container', path: LANG_FILE, definition: { line: 4, character: 26 }, diagnostics: true },
+      { step: 'containerCheck', window: 'container', label: 'a-jdtls', argv: ['pgrep', '-f', '[o]rg.eclipse.equinox.launcher'], expectExit: 0 },
+      // Review Focus 2: with no build error the modal never shows whatever the setting, so this debug runs while
+      // LangCheck.java still fails to compile.
+      { step: 'debugRun', window: 'container', config: 'm3b-java', file: APP, line: debugLine(), variable: 'answer', expect: '42', timeoutMs: 1800000, continueOnFail: true },
+      { step: 'deleteFile', window: 'container', path: LANG_FILE },
+    ]);
+    // definition.character points at the first letter of `compute` on line 4 (0-based).
+    expect(LANG_CHECK.split('\n')[4].indexOf('compute')).toBe(26);
+    // The canary test opens after (a) and before the tests run.
+    const open = steps.findIndex((s) => s.step === 'openFile');
+    expect(steps[open]).toEqual({ step: 'openFile', window: 'container', path: 'src/test/java/m3b/CanaryTest.java' });
+    expect(open).toBeGreaterThan(write + 4);
+    const tests = steps.findIndex((s) => s.step === 'runTests');
+    expect(open).toBeLessThan(tests);
+    expect(steps[tests]).toEqual({ step: 'runTests', window: 'container', discoverMs: 120000, timeoutMs: 1800000, continueOnFail: true });
+  });
+
+  it('the second session debugs App.java twice, on the line that sets answer, the second time after the tests', () => {
+    const debugs = secondDebugs();
+    expect(debugs.length).toBe(2);
+    // The same ceiling as the other language queues: the first debug in a fresh profile can be slow (M5-A finding 2).
+    const rustDebug = raw('queue-rust.json').find((s) => s.step === 'debugRun');
+    for (const d of debugs) {
+      expect(d).toMatchObject({ window: 'container', config: 'm3b-java', file: APP, variable: 'answer', expect: '42', timeoutMs: rustDebug?.timeoutMs });
+    }
+    expect(debugs[0].line).toBe(debugs[1].line);
+    expect(debugs[1]).not.toHaveProperty('continueOnFail');
+    // Stopped at the breakpoint through B4, the debuggee would hold the session while mvn install runs (Grok review).
+    expect(debugs[1]).not.toHaveProperty('keepStopped');
+    expect(steps.indexOf(debugs[1])).toBeGreaterThan(steps.findIndex((s) => s.step === 'runTests'));
+    const lines = readFileSync(join(fixture, ...APP.split('/')), 'utf8').split(/\r?\n/);
+    const line = debugs[1].line as number;
+    expect(lines[line - 1]).toMatch(/^\s*int answer = compute\(\);/);
+    expect(lines[line]).toContain('answer');
+    const inputs = steps.find((s) => s.step === 'debugInputs');
+    expect(inputs).toMatchObject({ window: 'container', config: 'm3b-java', file: APP, line });
+  });
+
+  it('the fixture launches m3b.App with the Java debugger and no projectName', () => {
+    const launch = JSON.parse(readFileSync(join(fixture, '.vscode', 'launch.json'), 'utf8')) as { version: string; configurations: Record<string, unknown>[] };
+    expect(launch.version).toBe('0.2.0');
+    const config = launch.configurations.find((c) => c.name === 'm3b-java');
+    expect(config).toMatchObject({ type: 'java', request: 'launch', mainClass: 'm3b.App' });
+    // A name other than the one jdt.ls gives the project held the debug start on a notification (spike).
+    expect(config).not.toHaveProperty('projectName');
+  });
+
+  it('the fixture watches the serve package with javac into /tmp', () => {
+    const { tasks } = JSON.parse(readFileSync(join(fixture, '.vscode', 'tasks.json'), 'utf8')) as { tasks: { label: string; command: string }[] };
+    expect(tasks.find((t) => t.label === 'm3b-watch')?.command).toBe(
+      "sh .vscode/m3b-watch.sh java sh -c 'javac -d /tmp/m3b-serve src/main/java/m3b/serve/*.java && exec java -cp /tmp/m3b-serve m3b.serve.Serve'",
+    );
+    expect(readFileSync(join(fixture, ...MARKER.split('/')), 'utf8')).toBe(MARKER_V1);
+  });
+
+  it('B4 installs, sees its own jar only under installed/, and scans the cache volume from a container of its own', () => {
+    const lastInputs = steps.map((s) => s.step).lastIndexOf('debugInputs');
+    const scan = steps.findIndex((s) => s.step === 'secretScan');
+    // AGENTS.md: every container runs with --ulimit core=1, so a crash leaves no dump with the canaries on the host.
+    const hostArgv = [
+      'docker', 'run', '--rm', '-i', '--label', 'project=SchrodingerBuild', '--ulimit', 'core=1', '--network', 'none',
+      '-v', '{{devCacheVolume:maven}}:/v:ro', '{{scanImage}}', 'python3', '-c', '{{file:cache-scan.py}}', '/v',
+    ];
+    expect(steps.slice(lastInputs + 1, scan)).toEqual([
+      { step: 'containerCheck', window: 'container', label: 'b4-mvn-install', argv: ['bash', '-lc', 'cd /workspace && mvn -B -q install -DskipTests'], expectExit: 0, timeoutMs: 1800000, continueOnFail: true },
+      {
+        step: 'containerCheck',
+        window: 'container',
+        label: 'b4-installed-on-tmpfs',
+        argv: ['sh', '-c', "find /root/.m2/repository/installed -name 'm3b-java-fixture-0.1.0.jar' | grep -q . && ! find /root/.m2/repository/cached -path '*/m3b/m3b-java-fixture/*' | grep -q ."],
+        expectExit: 0,
+        continueOnFail: true,
+      },
+      { step: 'hostCheck', window: 'container', label: 'b4-cache-scan', argv: hostArgv, stdin: 'canary', expectExit: 0, timeoutMs: 1800000, continueOnFail: true },
+      { step: 'hostCheck', window: 'container', label: 'b4-cache-scan-test', argv: hostArgv, stdin: 'canaryTest', expectExit: 0, timeoutMs: 1800000, continueOnFail: true },
+    ]);
+  });
+
+  it('the fixture coordinates are the ones B4 looks for', () => {
+    const pom = readFileSync(join(fixture, 'pom.xml'), 'utf8');
+    expect(pom).toMatch(/<groupId>m3b<\/groupId>\s*<artifactId>m3b-java-fixture<\/artifactId>\s*<version>0\.1\.0<\/version>\s*<packaging>jar<\/packaging>/);
+  });
+
+  it('has no B10 steps', () => {
+    expect(steps.filter((s) => /^b10-/.test(s.label ?? '')).map((s) => s.label)).toEqual([]);
+  });
+
+  // The full queue leaves the clone at m3b-v2 (it saves v2 for the watch check), so B5 puts the fixture's v1 back first
+  // (M5-B2 measurement). A full queue that stopped inside (a) also left LangCheck.java with its build error, which would
+  // put the debug start behind the build failure modal if the Machine setting did not hold (Grok review). rm -f exits 0
+  // whether or not the file is there; deleteFile fails on a missing file. The watch compiles on its own, so there is
+  // no build step.
+  it('the B5 queue puts the v1 marker back, drops a leftover LangCheck.java, runs the watch server and sees it before it stops in the debugger', () => {
+    const b5 = raw('queue-b5-java.json');
+    const q = parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', 'queue-b5-java.json'), 'utf8'))));
+    expect(q.steps.length).toBe(b5.length);
+    expect(b5).toEqual([
+      { step: 'startEditing', window: 'local', account: 'dev1', switchTimeoutMs: 1800000 },
+      { step: 'waitFor', window: 'container', condition: { kind: 'wsEngineRunning' }, timeoutMs: 900000 },
+      { step: 'writeFile', window: 'container', path: MARKER, content: readFileSync(join(fixture, ...MARKER.split('/')), 'utf8') },
+      { step: 'containerCheck', window: 'container', label: 'b5-no-lang-check', argv: ['rm', '-f', `/workspace/${LANG_FILE}`], expectExit: 0 },
+      { step: 'runTask', window: 'container', label: 'm3b-watch', timeoutMs: 180000, detach: true },
+      { step: 'portCheck', window: 'container', port: 8771, timeoutMs: 180000, expectBody: 'm3b-v1' },
+      { step: 'debugRun', window: 'container', config: 'm3b-java', file: APP, line: debugLine(), variable: 'answer', expect: '42', timeoutMs: 600000, keepStopped: true },
+      { step: 'mark', window: 'container', label: 'b5-ready' },
+      { step: 'wait', window: 'container', ms: 1500000 },
+    ]);
+  });
+
+  it('the fixture uses the java image with the maven cache and ignores target/', () => {
+    const yml = readFileSync(join(fixture, 'schrodinger.yml'), 'utf8').split(/\r?\n/);
+    expect(yml).toContain('devImage: java');
+    expect(yml).toContain('  caches: [maven]');
+    expect(readFileSync(join(fixture, '.gitignore'), 'utf8').split(/\r?\n/)).toContain('target/');
+  });
+
+  // Design 8: languages share the extension volume, so a Go run after the Java one checks that jdt.ls stayed out.
+  it('the Go queue checks no jdt.ls runs, right before its last secretScan', () => {
+    const go = raw('queue-go.json');
+    const scan = go.map((s) => s.step).lastIndexOf('secretScan');
+    expect(scan).toBeGreaterThan(go.findIndex((s) => s.step === 'stopEditing'));
+    expect(go[scan - 1]).toEqual({
+      step: 'containerCheck',
+      window: 'container',
+      label: 'a-no-jdtls',
+      argv: ['sh', '-c', "! pgrep -f '[o]rg.eclipse.equinox.launcher'"],
+      expectExit: 0,
+      continueOnFail: true,
+    });
   });
 });
 
