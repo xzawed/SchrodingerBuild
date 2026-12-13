@@ -1686,7 +1686,7 @@ describe('M5-B4 csharp queue', () => {
     });
     expect(print).toBeLessThan(b8);
     expect(b8 + 1).toBe(b9);
-    expect(steps[b9].argv).toEqual(BUNDLE);
+    expect(steps[b9]).toEqual({ step: 'containerCheck', window: 'container', label: 'b9-bundle-installed', argv: BUNDLE, expectExit: 0, timeoutMs: 1000000 });
     // (a) right after the bundle check; the file goes before the debug, which a build error would stop.
     expect(steps.slice(b9 + 1, b9 + 5)).toEqual([
       { step: 'writeFile', window: 'container', path: LANG_FILE, content: LANG_CHECK },
