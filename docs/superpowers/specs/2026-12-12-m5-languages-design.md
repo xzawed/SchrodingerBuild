@@ -341,6 +341,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - **`nuget` 캐시:** 로컬 폴더 공급원의 자기 패키지는 HTTP 캐시에 닿지 않았다. 전역 패키지 폴더를 지운 뒤 네트워크 없이 다시 복원해도 HTTP 캐시로 성공했다. 다음 세션의 효과는 n.5가 잰다(3.6). B4의 canary는 내장 리소스로 넣는다. 문자열 상수는 DLL에 UTF-16으로 들어가 바이트 검색으로 찾지 못한다.
 - **VS Code 묶음:** amd64는 의존 확장 `ms-dotnettools.vscode-dotnet-runtime`(마켓)을 먼저, 그다음 고정 VSIX, `nifty.nifty-dotnet` 순서다. 서버 CLI가 VSIX의 의존 확장을 받는지 재지 않았기 때문이다. 그 밖의 아키텍처에서는 포크와 런타임 확장을 빼고 `nifty`만 둔다. VSIX는 `/tmp/sbuild-lang.vsix`로 복사(상한 120초)한 뒤 설치한다(상한 90초).
 - **생략 알림은 언어마다 둔다.** 언어 항목의 `skipNotice`(ID와 문구)를 띄운다. C#은 `csharpUnsupportedArch`다.
+- **B8과 B4의 프로젝트:** B8은 시험 프로젝트만 복원한다(`dotnet restore test`). 자기 패키지를 쓰는 프로젝트(`use`)는 솔루션에 넣지 않는다. B4가 그 패키지를 만든 뒤에만 복원되기 때문이다.
 - **이미지:** `python3`, `gpgconf`, `tini`가 기반에 없고 `git`은 있다. `dotnet`은 로그인 셸에서도 `/usr/bin/dotnet`이다. `TOOL_CHECKS`는 `dotnet --version`(`^10\.0\.\d+$`), 로그인 셸의 경로, 원격 분석 끔, HTTP 캐시 경로, `tini --version`이다.
 - **실측 예제:** xUnit 2.9.3(SDK 10.0.405의 템플릿 판). 표식은 메서드 본문(`Marker.Value()`)이다. 네트워크 없는 `dotnet watch`에서 본문을 바꾸자 1.3초 뒤 새 응답이 나왔다. Roslyn LS 검사는 `pgrep -f '[M]icrosoft.CodeAnalysis.LanguageServer'`다.
 
