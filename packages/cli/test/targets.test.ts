@@ -428,4 +428,26 @@ describe('examples/schrodinger.yml', () => {
     expect(lines).toContain('build/');
     expect(lines).toContain('.cache/');
   });
+
+  test('the java target parses strictly', () => {
+    // `package` installs nothing, so the cache keeps only what Maven downloaded (M5 language design 6).
+    const targets = parseTargets(readFileSync(join(examples, 'schrodinger.yml'), 'utf8'));
+    expect(targets.get('java')).toMatchObject({
+      dir: 'java',
+      build: {
+        dockerfile: 'build.Dockerfile',
+        command: ['mvn', '-B', '-q', '-Dmaven.repo.local=/cache/m2', 'package'],
+        artifacts: ['target/sbuild-example-java.jar'],
+        caches: ['/cache/m2'],
+        network: true,
+      },
+      run: { dockerfile: 'run.Dockerfile', command: ['java', '-jar', 'target/sbuild-example-java.jar'], ports: [8086] },
+    });
+  });
+
+  test('the java example ignores target', () => {
+    // jdt.ls and Maven compile into target/; unignored, it would sync to the repository (M5-B3 plan).
+    const lines = readFileSync(join(examples, 'java', '.gitignore'), 'utf8').split(/\r?\n/);
+    expect(lines).toContain('target/');
+  });
 });
