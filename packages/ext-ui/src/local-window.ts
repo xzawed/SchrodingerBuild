@@ -49,6 +49,7 @@ import {
 import type { UiContext } from './extension.js';
 import { OneAtATime, onChoice } from './flow-gate.js';
 import { isRequestableVersion, isUnavailableAnswer } from './keys.js';
+import { MAVEN_SETTINGS_SCRIPT, mavenProxySettings } from './maven-settings.js';
 import { endNotice, isEndSessionReason, loginErrorNotice, safeErrorName } from './notices.js';
 import { readProjectConfigFile } from './project-config-host.js';
 import { BUTTONS, type MessageId } from './prompt-ids.js';
@@ -819,6 +820,15 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
         await removeContainer(name);
         void error(ctx, 'machineSettingsFailed', '개발 컨테이너에 편집기 설정을 쓰지 못했습니다.');
         return false;
+      }
+      if (proxy !== undefined) {
+        // M5 language design 6: Maven ignores HTTP(S)_PROXY. Without this file downloads fail but nothing leaks, so
+        // a failure only warns (the M5-B3 plan), unlike the Machine settings above.
+        const maven = await execScript(name, MAVEN_SETTINGS_SCRIPT, mavenProxySettings(proxy)).catch(() => undefined);
+        if (maven?.code !== 0) {
+          ctx.log(`writing Maven proxy settings ${maven === undefined ? 'failed to run' : `exited ${maven.code}`}`);
+          void warn(ctx, 'mavenProxySettingsFailed', '개발 컨테이너에 Maven 프록시 설정을 쓰지 못했습니다. Maven 받기가 프록시를 쓰지 않습니다.');
+        }
       }
       return true;
     },

@@ -68,6 +68,7 @@ export const MESSAGE_IDS = [
   'dataDirFailed',
   'dockerRunFailed',
   'machineSettingsFailed',
+  'mavenProxySettingsFailed',
   'noSessionToLogout',
   'loggedOut',
   'notEditing',
