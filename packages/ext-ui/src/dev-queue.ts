@@ -61,6 +61,11 @@ export type ScanValue = (typeof SCAN_VALUES)[number];
 /** Values `containerCheck` may write to the command's standard input. `gitEmail` is the host's global git e-mail. */
 export const CHECK_STDIN = ['canary', 'canaryTerminal', 'canaryTest', 'canaryDebug', 'gitEmail'] as const;
 export type CheckStdin = (typeof CHECK_STDIN)[number];
+/** Values `hostCheck` may write to standard input: the canaries that go into files (M5-B3: the cache volume search). */
+export const HOST_CHECK_STDIN = ['canary', 'canaryTest'] as const;
+export type HostCheckStdin = (typeof HOST_CHECK_STDIN)[number];
+/** `hostCheck` without `timeoutMs` (M5-B3 plan, B4 harness): a `docker run` may pull its image first. */
+export const HOST_CHECK_TIMEOUT_MS = 600_000;
 export type CanaryChannel = 'terminal' | 'test' | 'debug';
 export const FIXTURE_LANGS = BUILTIN_DEV_IMAGES;
 export type FixtureLang = BuiltinDevImage;
@@ -435,6 +440,11 @@ export type Step = Common &
      * output is discarded and only the exit code is compared.
      */
     | { step: 'containerCheck'; label: string; argv: string[]; stdin?: CheckStdin; expectExit: number; timeoutMs?: number }
+    /**
+     * `docker ...argv` on the host, for what only the outside of the container can see (M5-B3: the Maven cache volume).
+     * The value goes to standard input only; the output is discarded and only the exit code is compared.
+     */
+    | { step: 'hostCheck'; label: string; argv: string[]; stdin?: HostCheckStdin; expectExit: number; timeoutMs?: number }
     /** From the host: 127.0.0.1 connects, every non-loopback IPv4 does not, and docker publishes no port. */
     | { step: 'portCheck'; port: number; timeoutMs: number; expectBody?: string }
     /** `df -B1 --output=size /workspace` in this window's container equals `expect`. */
@@ -871,6 +881,19 @@ function debugTarget(v: Obj, at: string): { config: string; file: string; line: 
   };
 }
 
+/** A command line for `containerCheck` and `hostCheck`: 1–64 non-empty strings of at most 8192 characters, no NUL. */
+function checkArgv(argv: unknown, at: string): string[] {
+  if (
+    !Array.isArray(argv) ||
+    argv.length === 0 ||
+    argv.length > 64 ||
+    !argv.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 8192 && !a.includes('\0'))
+  ) {
+    throw new QueueError(`${at}.argv`);
+  }
+  return [...(argv as string[])];
+}
+
 function parseStep(v: unknown, at: string): Step {
   if (!isObj(v)) throw new QueueError(at);
   const common: Common = {};
@@ -1044,21 +1067,28 @@ function parseStep(v: unknown, at: string): Step {
     case 'containerCheck': {
       keys('label', 'argv', 'stdin', 'expectExit', 'timeoutMs');
       const label = str(v, 'label', at, (x) => SAFE_NAME.test(x));
-      const argv = v.argv;
-      if (
-        !Array.isArray(argv) ||
-        argv.length === 0 ||
-        argv.length > 64 ||
-        !argv.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 8192 && !a.includes('\0'))
-      ) {
-        throw new QueueError(`${at}.argv`);
-      }
       return drop({
         ...common,
         step: 'containerCheck',
         label,
-        argv: [...(argv as string[])],
+        argv: checkArgv(v.argv, at),
         stdin: optStr(v, 'stdin', at, oneOf(CHECK_STDIN)) as CheckStdin | undefined,
+        expectExit: int(v, 'expectExit', at, 0, 255),
+        timeoutMs: optInt(v, 'timeoutMs', at, 1_000, MAX_MS),
+      });
+    }
+    case 'hostCheck': {
+      keys('label', 'argv', 'stdin', 'expectExit', 'timeoutMs');
+      const label = str(v, 'label', at, (x) => SAFE_NAME.test(x));
+      const argv = checkArgv(v.argv, at);
+      // A queue file runs no other host program: the checks look at Docker objects (volumes) only.
+      if (argv[0] !== 'docker') throw new QueueError(`${at}.argv`);
+      return drop({
+        ...common,
+        step: 'hostCheck',
+        label,
+        argv,
+        stdin: optStr(v, 'stdin', at, oneOf(HOST_CHECK_STDIN)) as HostCheckStdin | undefined,
         expectExit: int(v, 'expectExit', at, 0, 255),
         timeoutMs: optInt(v, 'timeoutMs', at, 1_000, MAX_MS),
       });

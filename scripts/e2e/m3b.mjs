@@ -28,6 +28,8 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { LANGUAGES } from '../lib/languages.mjs';
+import { render } from './m3b-render.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
 if (MAJOR < 22 || (MAJOR === 22 && MINOR < 5)) {
@@ -291,8 +293,6 @@ async function cleanupM4() {
   return left;
 }
 
-const jsonText = (value) => JSON.stringify(value).slice(1, -1);
-
 /** The version sbuild-ui pins for a bundled file (B10 checks Cursor's rust-analyzer against it). */
 function pinnedVersion(name) {
   const version = JSON.parse(readFileSync(PINS, 'utf8'))[name]?.version;
@@ -300,26 +300,13 @@ function pinnedVersion(name) {
   return version;
 }
 
-/**
- * Queue templates are JSON with no machine paths. Inside strings: `{{clone}}`, `{{repo}}`, `{{work}}`, `{{projectId}}`,
- * `{{appData}}`, `{{localAppData}}`, `{{temp}}`, `{{editorKind}}`, `{{scanImage}}`, `{{markerGit}}`, `{{markerTask}}`,
- * `{{rustAnalyzerPin}}`, `{{startMs}}` and `{{fixture:<lang>}}`. A whole string `"{{num:<name>}}"` becomes that number, and `"{{file:<name>}}"`
- * becomes the text of that file of scripts/e2e/m3b/ (a script for `containerCheck`). M4: `{{m4Fixture}}` (the M4
- * example folder) and `{{m4Seed}}` (the seed `bare` made; a template that uses it needs one).
- */
-function render(text, vars) {
-  // Every placeholder must be one of the forms below; one the replacements skip would reach the harness as text.
-  for (const [whole] of text.matchAll(/\{\{[^{}]*\}\}/g)) {
-    if (!/^\{\{(?:file:[a-z0-9.-]+|num:[A-Za-z][A-Za-z0-9]*|[A-Za-z][A-Za-z0-9]*(?::[a-z]+)?)\}\}$/.test(whole)) fail(`unknown placeholder ${whole}`);
+/** Queue templates and their placeholders: m3b-render.mjs. The dev cache names are every `caches` of languages.json. */
+function renderQueue(text, vars) {
+  try {
+    return render(text, vars, { templates: TEMPLATES, fixtures: FIXTURES, cacheNames: LANGUAGES.flatMap((l) => l.caches) });
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : String(err));
   }
-  return text
-    .replace(/"\{\{file:([a-z0-9.-]+)\}\}"/g, (_, f) => JSON.stringify(readFileSync(join(TEMPLATES, f), 'utf8')))
-    .replace(/"\{\{num:([A-Za-z][A-Za-z0-9]*)\}\}"/g, (whole, key) => (typeof vars[key] === 'number' ? String(vars[key]) : fail(`not a number: ${whole}`)))
-    .replace(/\{\{([A-Za-z][A-Za-z0-9]*)(?::([a-z]+))?\}\}/g, (whole, key, arg) => {
-      if (key === 'fixture') return jsonText(join(FIXTURES, arg));
-      if (!(key in vars)) fail(`unknown placeholder ${whole}`);
-      return typeof vars[key] === 'number' ? String(vars[key]) : jsonText(vars[key]);
-    });
 }
 
 function readLog(file) {
@@ -372,7 +359,7 @@ async function launch(o) {
   const projectId = typeof accounts.projectId === 'string' && UUID.test(accounts.projectId) ? accounts.projectId : undefined;
   // Cursor Bugbot on PR #106: a placeholder made the harness refuse the queue, which then looked like "did not start".
   if (projectId === undefined && template.includes('{{projectId}}')) fail('no project ID in accounts.json; run node scripts/e2e/onprem.mjs up first');
-  const queue = render(template, {
+  const queue = renderQueue(template, {
     clone: clonePath,
     repo: ROOT,
     work: WORK,

@@ -1,0 +1,87 @@
+// node --test scripts/e2e/m3b-render.test.mjs
+// The queue template renderer of the M3-B driver (M5-B3 Task 4). No editor, Docker or network.
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { render } from './m3b-render.mjs';
+
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const TEMPLATES = join(ROOT, 'scripts', 'e2e', 'm3b');
+const FIXTURES = join(ROOT, 'scripts', 'e2e', 'fixtures', 'm3b');
+const M4 = join(ROOT, 'scripts', 'e2e', 'm4');
+const CACHE_NAMES = JSON.parse(readFileSync(join(ROOT, 'packages', 'ext-protocol', 'src', 'languages.json'), 'utf8')).flatMap((l) => l.caches);
+const ctx = { templates: TEMPLATES, fixtures: FIXTURES, cacheNames: CACHE_NAMES };
+const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
+
+// The keys m3b.mjs launch passes, with stand-in values.
+const launchVars = (template) => ({
+  clone: 'C:\\clones\\x',
+  repo: 'C:\\repo',
+  work: 'C:\\work',
+  projectId: PROJECT,
+  startMs: 1_000,
+  sinceMs: 500,
+  appData: 'C:\\AppData\\Roaming',
+  localAppData: 'C:\\AppData\\Local',
+  temp: 'C:\\Temp',
+  editorKind: 'cursor',
+  scanImage: 'python:3.12-slim-bookworm@sha256:00',
+  markerGit: 'C:/work/b11-git-marker',
+  markerTask: 'C:/work/b11-task-marker',
+  rustAnalyzerPin: '0.3.0',
+  m4Fixture: 'C:\\repo\\scripts\\e2e\\fixtures\\m4',
+  ...(template.includes('{{m4Seed}}') ? { m4Seed: 'C:\\work\\seed' } : {}),
+});
+
+test('fills the dev cache volume', () => {
+  assert.equal(render('"{{devCacheVolume:maven}}"', { projectId: PROJECT }, ctx), '"sbuild-devcache-0123abcd-maven"');
+  assert.equal(render('"{{devCacheVolume:cargo-registry}}"', { projectId: PROJECT }, ctx), '"sbuild-devcache-0123abcd-cargo-registry"');
+});
+
+test('refuses a cache name languages.json does not list', () => {
+  assert.throws(() => render('"{{devCacheVolume:nope}}"', { projectId: PROJECT }, ctx), /devCacheVolume:nope/);
+});
+
+test('refuses a dev cache volume without a project', () => {
+  assert.throws(() => render('"{{devCacheVolume:maven}}"', { projectId: 'no-project' }, ctx), /project/);
+});
+
+// The behaviour render had in m3b.mjs, pinned before the move.
+test('reads a whole-string file placeholder from the templates folder', () => {
+  const out = JSON.parse(render('{"s":"{{file:wait-extensions.sh}}"}', {}, ctx));
+  assert.equal(out.s, readFileSync(join(TEMPLATES, 'wait-extensions.sh'), 'utf8'));
+});
+
+test('turns a whole-string num placeholder into a number and refuses one that is not', () => {
+  assert.deepEqual(JSON.parse(render('{"n":"{{num:sinceMs}}"}', { sinceMs: 42 }, ctx)), { n: 42 });
+  assert.throws(() => render('{"n":"{{num:clone}}"}', { clone: 'x' }, ctx), /not a number/);
+});
+
+test('fills a fixture path and plain values as JSON string text', () => {
+  const out = JSON.parse(render('{"f":"{{fixture:node}}","c":"{{clone}}","t":"at {{startMs}}"}', { clone: 'C:\\a "b"', startMs: 7 }, ctx));
+  assert.deepEqual(out, { f: join(FIXTURES, 'node'), c: 'C:\\a "b"', t: 'at 7' });
+});
+
+test('refuses an unknown placeholder', () => {
+  assert.throws(() => render('"{{nope}}"', {}, ctx), /unknown placeholder \{\{nope\}\}/);
+  assert.throws(() => render('"{{file:../x}}"', {}, ctx), /unknown placeholder/);
+  assert.throws(() => render('"{{a b}}"', {}, ctx), /unknown placeholder/);
+  // A plain value takes no argument; the old render ignored one (Grok review of PR #176).
+  assert.throws(() => render('"{{clone:abc}}"', { clone: 'x' }, ctx), /unknown placeholder \{\{clone:abc\}\}/);
+  assert.throws(() => render('"{{fixture}}"', {}, ctx), /unknown placeholder \{\{fixture\}\}/);
+});
+
+// dev-queue.test.ts fills the templates with a regular expression, so it never goes through the real render.
+test('renders every queue template', () => {
+  const files = [
+    ...readdirSync(TEMPLATES).filter((f) => /^queue-.*\.json$/.test(f)).map((f) => join(TEMPLATES, f)),
+    ...readdirSync(M4).filter((f) => /^queue-.*\.json$/.test(f)).map((f) => join(M4, f)),
+  ];
+  assert.ok(files.length > 20);
+  for (const file of files) {
+    const template = readFileSync(file, 'utf8');
+    assert.doesNotThrow(() => JSON.parse(render(template, launchVars(template), ctx)), file);
+  }
+});

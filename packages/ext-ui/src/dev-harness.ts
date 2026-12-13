@@ -56,6 +56,7 @@ import {
   gitBlobId,
   cloneHooksFolder,
   harnessGitEnv,
+  HOST_CHECK_TIMEOUT_MS,
   insideFolder,
   markerCheckResult,
   m4DerivedCanary,
@@ -822,6 +823,8 @@ class Harness {
         return this.debugInputs(step);
       case 'containerCheck':
         return this.containerCheck(step);
+      case 'hostCheck':
+        return this.hostCheck(step);
       case 'portCheck':
         return this.portCheck(step.port, step.timeoutMs, step.expectBody);
       case 'workspaceBytes':
@@ -1555,6 +1558,21 @@ class Harness {
     try {
       const exitCode = await exitCodeOf(['docker', 'exec', '-i', name, ...step.argv], input, step.timeoutMs ?? CHECK_TIMEOUT_MS);
       return { ok: exitCode === step.expectExit, label: step.label, exitCode, elapsedMs: msSince(t0) };
+    } finally {
+      input?.fill(0);
+    }
+  }
+
+  /**
+   * M5-B3: `docker …` on the host, for what only the outside of the container sees (the Maven cache volume). The value
+   * goes to standard input only; output is discarded, a timeout ends the process. The result is ok and the exit code.
+   */
+  private async hostCheck(step: Extract<Step, { step: 'hostCheck' }>): Promise<Result> {
+    const input = step.stdin === undefined ? undefined : await this.stdinBytes(step.stdin);
+    if (step.stdin !== undefined && input === undefined) return { ok: false, error: 'NoValue' };
+    try {
+      const exitCode = await exitCodeOf(step.argv, input, step.timeoutMs ?? HOST_CHECK_TIMEOUT_MS);
+      return { ok: exitCode === step.expectExit, exitCode };
     } finally {
       input?.fill(0);
     }

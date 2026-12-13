@@ -8,6 +8,7 @@ import {
   CANARY_FIXTURES,
   CANARY_SUFFIXES,
   FIXTURE_LANGS,
+  HOST_CHECK_TIMEOUT_MS,
   HOST_GIT_COMMANDS,
   QueueError,
   boundPortCount,
@@ -779,6 +780,42 @@ describe('M3-B harness steps (Task 9)', () => {
     expect(bad({ step: 'containerCheck', label: 'x', argv: ['a\u0000b'], expectExit: 0 })).toBe('steps.0.argv');
     expect(bad({ step: 'containerCheck', label: 'bad label!', argv: ['true'], expectExit: 0 })).toBe('steps.0.label');
     expect(bad({ step: 'containerCheck', label: 'x', argv: ['true'], expectExit: 256 })).toBe('steps.0.expectExit');
+  });
+
+  // M5-B3 Task 4: a docker command run on the host (the Maven cache volume is seen from outside the container).
+  it('hostCheck runs docker only and takes the canary values containerCheck takes for files', () => {
+    const argv = ['docker', 'run', '--rm', '-v', 'sbuild-devcache-0123abcd-maven:/v:ro', 'img', 'sh', '-c', 'true'];
+    expect(one({ step: 'hostCheck', label: 'maven-volume', argv, stdin: 'canary', expectExit: 1, timeoutMs: 120000 })).toEqual({
+      step: 'hostCheck',
+      label: 'maven-volume',
+      argv,
+      stdin: 'canary',
+      expectExit: 1,
+      timeoutMs: 120000,
+    });
+    expect(one({ step: 'hostCheck', label: 'x', argv: ['docker', 'version'], stdin: 'canaryTest', expectExit: 0 })).toMatchObject({ stdin: 'canaryTest' });
+    expect(one({ step: 'hostCheck', window: 'container', continueOnFail: true, label: 'x', argv: ['docker', 'a'.repeat(8192)], expectExit: 0 })).toEqual({
+      step: 'hostCheck',
+      window: 'container',
+      continueOnFail: true,
+      label: 'x',
+      argv: ['docker', 'a'.repeat(8192)],
+      expectExit: 0,
+    });
+    expect(bad({ step: 'hostCheck', label: 'x', argv: ['sh', '-c', 'true'], expectExit: 0 })).toBe('steps.0.argv');
+    expect(bad({ step: 'hostCheck', label: 'x', argv: ['docker.exe', 'version'], expectExit: 0 })).toBe('steps.0.argv');
+    expect(bad({ step: 'hostCheck', label: 'x', argv: [], expectExit: 0 })).toBe('steps.0.argv');
+    expect(bad({ step: 'hostCheck', label: 'x', argv: ['docker', ...Array.from({ length: 64 }, () => 'a')], expectExit: 0 })).toBe('steps.0.argv');
+    expect(bad({ step: 'hostCheck', label: 'x', argv: ['docker', 'a'.repeat(8193)], expectExit: 0 })).toBe('steps.0.argv');
+    expect(bad({ step: 'hostCheck', label: 'x', argv: ['docker', 'a\u0000b'], expectExit: 0 })).toBe('steps.0.argv');
+    for (const stdin of ['canaryTerminal', 'canaryDebug', 'gitEmail', 'password']) expect(bad({ step: 'hostCheck', label: 'x', argv: ['docker'], stdin, expectExit: 0 })).toBe('steps.0.stdin');
+    expect(bad({ step: 'hostCheck', label: 'x', argv: ['docker'], expectExit: 0, cwd: '/' })).toBe('steps.0.cwd');
+    expect(bad({ step: 'hostCheck', label: 'bad label!', argv: ['docker'], expectExit: 0 })).toBe('steps.0.label');
+  });
+
+  // The plan's B4 harness row: timeoutMs is optional with a default of 600000 (a `docker run` may pull its image first).
+  it('hostCheck waits 600 seconds when the step names no timeout', () => {
+    expect(HOST_CHECK_TIMEOUT_MS).toBe(600_000);
   });
 
   it('debug, test, task, port and size steps validate their fields', () => {
