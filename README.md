@@ -369,7 +369,7 @@ packages/
   ext-ui/         sbuild-ui              host extension: login, container, window
   ext-workspace/  sbuild-workspace       container extension: sync; packaged inside sbuild-ui
   cli/            @sbuild/cli            sbuild: sealed build and run; guard/ holds the Go guard
-images/                                  dev images (Go, Python, Rust, Node.js, C/C++) and the watchdog
+images/                                  dev images (Go, Python, Rust, Node.js, C/C++, Java) and the watchdog
 examples/                                one project with Rust, Go, Python, Node.js, C/C++, Java build targets
 docker/                                  server container image
 docs/                                    guides, designs, plans, measurement reports

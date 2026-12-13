@@ -37,4 +37,13 @@ export const TOOL_CHECKS = {
     [['bash', '-lc', 'command -v lldb-dap'], /^\/usr\/local\/bin\/lldb-dap$/m],
     [['tini', '--version'], /^tini version/m],
   ],
+  java: [
+    [['java', '--version'], /^openjdk 21\./m],
+    [['mvn', '--version'], /^Apache Maven 3\.9\.16 /m],
+    [['bash', '-lc', 'command -v java'], /^\/opt\/java\/openjdk\/bin\/java$/m],
+    [['bash', '-lc', 'command -v mvn'], /^\/usr\/bin\/mvn$/m],
+    // The split local repository: without it `mvn install` puts the project's own artifacts in the cache volume.
+    [['sh', '-c', 'printf "%s\\n" "$MAVEN_ARGS"'], /^-Daether\.enhancedLocalRepository\.split=true$/m],
+    [['tini', '--version'], /^tini version/m],
+  ],
 };

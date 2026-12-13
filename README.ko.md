@@ -369,7 +369,7 @@ packages/
   ext-ui/         sbuild-ui              호스트 확장: 로그인, 컨테이너·창 관리
   ext-workspace/  sbuild-workspace       컨테이너 확장: 동기화. sbuild-ui에 포함
   cli/            @sbuild/cli            sbuild: 봉인 빌드와 실행. guard/는 Go로 만든 감시 프로세스
-images/                                  개발 이미지(Go, Python, Rust, Node.js, C/C++)와 감시 프로세스
+images/                                  개발 이미지(Go, Python, Rust, Node.js, C/C++, Java)와 감시 프로세스
 examples/                                Rust, Go, Python, Node.js, C/C++, Java 빌드 대상을 갖춘 예제 프로젝트
 docker/                                  서버 컨테이너 이미지
 docs/                                    사용 안내, 설계, 계획, 실제 환경 검증 보고서
