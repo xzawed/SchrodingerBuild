@@ -55,6 +55,7 @@ test('devImagePickItems keeps the picker labels and order', () => {
     { label: 'rust', description: 'Rust 1.88 + rust-src' },
     { label: 'node', description: 'Node.js 26 + npm' },
     { label: 'cpp', description: 'C/C++ (clang 19, CMake)' },
+    { label: 'java', description: 'Java 21 + Maven 3.9' },
   ]);
 });
 
@@ -69,9 +70,31 @@ test('C/C++ settings point the extensions at the image tools and open ASLR', () 
   });
 });
 
+test("Java settings are the design's four", () => {
+  // M5 language design 3.5: the standard jdt.ls at once, Maven changes applied, debug past build errors, no telemetry.
+  expect(LANGUAGES.java.settings).toEqual({
+    'java.server.launchMode': 'Standard',
+    'java.configuration.updateBuildConfiguration': 'automatic',
+    'java.debug.settings.onBuildFailureProceed': true,
+    'redhat.telemetry.enabled': false,
+  });
+});
+
+test('no two languages share a setting prefix', () => {
+  // languageProblems checks each key against its own language's prefixes; a prefix that starts with another
+  // language's would let one language's key pass as the other's.
+  const owned = BUILTIN_DEV_IMAGES.flatMap((id) => LANGUAGES[id].settingPrefixes.map((prefix) => ({ id, prefix })));
+  for (const a of owned) {
+    for (const b of owned) {
+      if (a.id !== b.id) expect(a.prefix.startsWith(b.prefix), `${a.id} ${a.prefix} / ${b.id} ${b.prefix}`).toBe(false);
+    }
+  }
+});
+
 test('devCacheTarget keeps the cache paths', () => {
   expect(devCacheTarget('go-modules')).toBe('/root/go/pkg/mod');
   expect(devCacheTarget('pip')).toBe('/root/.cache/pip/http-v2');
   expect(devCacheTarget('cargo-registry')).toBe('/root/.cargo/registry');
   expect(devCacheTarget('cargo-git')).toBe('/root/.cargo/git');
+  expect(devCacheTarget('maven')).toBe('/root/.m2/repository/cached');
 });
