@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="app/App.csproj" />
+  <Project Path="lib/Lib.csproj" />
+  <Project Path="serve/Serve.csproj" />
+  <Project Path="test/Test.csproj" />
+</Solution>

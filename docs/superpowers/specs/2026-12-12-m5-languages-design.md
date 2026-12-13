@@ -356,6 +356,12 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - **이미지:** `python3`, `gpgconf`, `tini`가 기반에 없고 `git`은 있다. `dotnet`은 로그인 셸에서도 `/usr/bin/dotnet`이다. `TOOL_CHECKS`는 `dotnet --version`(`^10\.0\.\d+$`), 로그인 셸의 경로, 원격 분석 끔, HTTP 캐시 경로, `tini --version`이다.
 - **실측 예제:** xUnit 2.9.3(SDK 10.0.405의 템플릿 판). 표식은 메서드 본문(`Marker.Value()`)이다. 네트워크 없는 `dotnet watch`에서 본문을 바꾸자 1.3초 뒤 새 응답이 나왔다. Roslyn LS 검사는 `pgrep -f '[M]icrosoft.CodeAnalysis.LanguageServer'`다.
 
+**[M5-B4 구현]** (실측 예제와 큐, `scripts/e2e/m3b/queue-csharp.json`)
+- **B4 시나리오:** 마지막 `debugInputs` 뒤, B10 앞이다. `canaryWrite`가 `lib/m3b`에 canary 파일을 쓴다. `lib`(패키지 ID `M3b.Lib`)는 그 폴더를 내장 리소스로 넣는다. `dotnet pack lib`가 `/tmp/m3b-feed`에 0.1.0을 만들고 `dotnet restore use`가 그것을 복원한다. 자기 패키지가 전역 패키지 폴더(`/root/.nuget/packages`, tmpfs)에만 있고 HTTP 캐시(볼륨)에는 없는지 본 뒤, Java와 같은 `hostCheck` 둘이 `nuget` 볼륨에서 두 canary를 찾는다.
+- **`use/nuget.config`에 공급원 대응을 더했다.** 계획의 두 공급원(`/tmp/m3b-feed`, nuget.org)은 그대로 두고 `M3b.*`를 로컬 공급원에만 대응시켰다. 대응이 없으면 복원이 nuget.org에도 같은 ID를 묻는다. 그러면 남이 올린 같은 이름의 패키지를 받을 수 있고, 그 조회가 HTTP 캐시에 자기 패키지 이름을 남길 수 있다.
+- **받지 않음 검사의 자리:** `c-no-omnisharp`는 첫 세션의 `debugRun` 뒤와 두 번째 세션의 `secretScan` 바로 앞이다. 두 서버 폴더의 C# 확장(.obsolete 제외) 아래 `.omnisharp`가 없고, 두 서버의 `globalStorage/ms-dotnettools.vscode-dotnet-runtime` 아래에 파일이 없어야 한다.
+- **컨테이너 확인(2026-12-13, 기반 이미지로 만든 일회용 개발 이미지):** `dotnet new xunit`의 판은 계획과 같았다(`coverlet.collector`만 뺐다). `dotnet restore test`는 종료 0이었다. `dotnet test test`는 통과 1, canary 시험을 넣으면 실패 1이었다. `LangCheck.cs`는 CS0029를 냈다. B4의 두 명령은 종료 0이었다. canary 바이트는 복원된 `Lib.dll`에 있었고, HTTP 캐시 파일 33개에는 없었다. `dotnet watch`는 5초에 v1을, 표식을 바꾼 지 1.5초에 v2를 답했다.
+
 ## 8. 실측 기준 (n.5)
 
 편집기는 Cursor(그때의 최신, 스파이크는 3.31.15)와 VS Code다. VS Code는 제품이 받는 하한(1.144) 이상으로 잰다(AGENTS.md "환경"). 에이전트 호스트 문제([M5-A 실측] 발견 1)는 고쳤고 편집 막음도 풀었다([에이전트 호스트 실측]). 스파이크의 VS Code 값은 1.150.0과 스파이크 하네스의 설치 명령으로 잰 것이다. 제품 경로(서버 CLI 설치)로 다시 잰다. 편집기는 한 번에 하나만 띄운다.
