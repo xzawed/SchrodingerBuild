@@ -275,7 +275,7 @@ pnpm --filter @sbuild/cli run pack:cli
 npm install -g packages/cli/dist/sbuild-cli-<버전>.tgz
 ```
 
-게시된 GitHub 릴리스에는 같은 두 파일 `sbuild-ui.vsix`와 `sbuild-cli-<버전>.tgz`가 올라 있습니다. 릴리스가 있으면 두 파일을 받아, 받은 파일로 위의 두 설치 명령을 실행해도 됩니다.
+GitHub 릴리스를 게시하면 같은 두 파일 `sbuild-ui.vsix`와 `sbuild-cli-<버전>.tgz`가 그 릴리스에 올라갑니다. 릴리스가 생긴 뒤에는 두 파일을 받아, 받은 파일로 위의 두 설치 명령을 실행해도 됩니다.
 
 설치가 끝나면 보호된 저장소의 클론을 열고 다음 순서로 진행합니다.
 

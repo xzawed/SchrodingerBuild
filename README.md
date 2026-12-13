@@ -275,7 +275,7 @@ pnpm --filter @sbuild/cli run pack:cli
 npm install -g packages/cli/dist/sbuild-cli-<version>.tgz
 ```
 
-A published GitHub release carries the same two files, `sbuild-ui.vsix` and `sbuild-cli-<version>.tgz`; with one, download them and run the two install commands on the downloaded files instead.
+Publishing a GitHub release uploads the same two files, `sbuild-ui.vsix` and `sbuild-cli-<version>.tgz`, to it. Once a release exists, you can download them and run the two install commands on the downloaded files instead.
 
 Then, in a clone of a protected repository:
 

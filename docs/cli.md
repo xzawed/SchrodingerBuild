@@ -11,7 +11,7 @@ npm install -g packages/cli/dist/sbuild-cli-<버전>.tgz
 sbuild --version
 ```
 
-- GitHub 릴리스를 게시하면 릴리스 워크플로(`.github/workflows/release-cli.yml`)가 같은 순서로 감시를 빌드하고 CLI를 묶은 뒤, 감시의 실행 비트를 그 tarball에서 확인하고(`scripts/check-cli-pack.mjs`) `sbuild-cli-<버전>.tgz`를 그 릴리스에 올린다. 릴리스가 있으면 그 파일을 받아 `npm install -g ./sbuild-cli-<버전>.tgz`로 설치해도 된다. 그때는 Go가 필요 없다.
+- GitHub 릴리스를 게시하면 릴리스 워크플로(`.github/workflows/release-cli.yml`)가 감시를 빌드하고(`build:guard`) CLI를 번들한 뒤(`build`) `pnpm pack`으로 묶고, 감시의 실행 비트를 그 tarball에서 확인하고(`scripts/check-cli-pack.mjs`) `sbuild-cli-<버전>.tgz`를 그 릴리스에 올린다. 릴리스가 있으면 그 파일을 받아 `npm install -g ./sbuild-cli-<버전>.tgz`로 설치해도 된다. 그때는 Go가 필요 없다.
 
 - 필요한 것: Node(최소 버전은 `packages/cli/package.json`의 `engines`), Docker. Docker Desktop이나 Linux의 rootful Docker Engine이다.
 - `--network`를 여러 번 주려면 Docker 25(API 1.44) 이상이어야 한다. 더 낮은 엔진은 그 실행을 오류로 거부한다.
