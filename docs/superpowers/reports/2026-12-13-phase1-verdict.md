@@ -40,7 +40,7 @@ W9.2·9.3 계획(`docs/superpowers/plans/2026-12-13-w9-2-3-verdict-release.md`)�
 | 6 | 계정을 비활성화하면 15분 안에 편집과 봉인 빌드·실행이 막힌다 | 충족 | 아래 두 번째 목록 |
 | 7 | 마스터키를 갱신해도 기존 암호 파일이 재암호화 없이 열린다 | 충족 | `packages/server/test/key-service.test.ts` "getProjectKey returns same bytes before and after rotateMasterKey" |
 | 8 | 같은 서버 이미지가 Railway + Supabase와 `docker compose` 양쪽에서 동작한다 **[결정]** | **미충족** | 아래 "조건 8" |
-| 9 | 암호 라이브러리·서버 API·토큰 논리에 단위·통합 시험이 있고, 서버 시험은 실제 PostgreSQL을 쓴다 | 충족 | 패키지별 Vitest(`packages/*/test`), `.github/workflows/ci.yml`의 `test` 잡(`postgres:17` 서비스, `TEST_DATABASE_URL`), 판정한 커밋의 CI 통과(#191 병합 전 필수 검사) |
+| 9 | 암호 라이브러리·서버 API·토큰 논리에 단위·통합 시험이 있고, 서버 시험은 실제 PostgreSQL을 쓴다 | 충족 | 패키지별 Vitest(`packages/*/test`), `.github/workflows/ci.yml`의 `test` 잡(`postgres:17` 서비스, `TEST_DATABASE_URL`), 판정한 커밋의 `master` CI 통과(`test`, `server-image`, `cli-docker`, `linux-suite` 모두 성공) |
 | 10 | 구성원을 비활성화하면 새 DEK 판이 생기고, 편집기 재암호화 뒤 클론 전체가 새 판이 되며 재암호화 필요 상태가 풀린다 | 충족 | 아래 세 번째 목록 |
 | 11 | 언어 표의 모든 언어가 (c) 시험 실행, 앱 실행(전달된 포트), 디버깅을 통과한다 | 충족 | 아래 첫 번째 목록 |
 | 12 | 저장한 변경이 컨테이너에 반영되어 실행 중인 앱이 바뀌고(핫 리로드), 그동안 호스트에 평문이 없다 | 충족 | 아래 네 번째 목록 |
@@ -51,10 +51,20 @@ W9.2·9.3 계획(`docs/superpowers/plans/2026-12-13-w9-2-3-verdict-release.md`)�
 
 **조건 4와 11.** 로드맵 3.1 표의 (a)·(b)·(c) 열에서 일곱 언어가 모두 충족이다.
 
-- Go·Python·Rust:
-  - (a)는 `2026-11-28-m3b-e2e.md` "B1, B6, B7, B8: 언어마다 (Cursor)"다.
-  - (b)는 `2026-11-28-m3a-e2e.md` "대상마다 (R1, R2, R4, R5 정상 종료, R8)"다.
-  - (c)의 포트는 `2026-12-12-m5a-e2e.md` "(c) 포트와 (d) 핫 리로드"다.
+- Go·Python·Rust의 (a):
+  - Go·Python: M2 완료 판정 4번(자동완성, 정의로 이동, 오류 표시. 통과, B4 F2, B1 M4).
+  - Python의 Cursor 창에서는 `anysphere.cursorpyright`의 서버가 함께 돈다. `2026-11-28-m3b-e2e.md` "B1: Python의 둘째 언어 서버"의 판정은 "기준 미달"이었다. 설정으로 언어 기능을 끈 상태로 받아들였다(로드맵 3.1 표 아래, M3-B 설계 5.2). VS Code에서는 다른 Python 언어 서버가 돌지 않았다(같은 보고서 "후속: 미룬 작은 문제 (2026-11-29)").
+  - Rust: rust-analyzer가 컨테이너에서 설치되어 색인을 마쳤다. 근거는 `2026-11-28-m3b-e2e.md`의 세 곳이다.
+    - "B1, B6, B7, B8: 언어마다 (Cursor)"의 B7·B9 줄.
+    - "B10: VS Code".
+    - "Cursor용 rust-analyzer 정식판 (#112)".
+  - Rust의 정의로 이동과 오류 표시는 따로 재지 않았다. 그 하네스 단계(`languageCheck`)가 Rust 큐(`scripts/e2e/m3b/queue-rust.json`)에 없다. 로드맵 3.1은 처음 판부터 위 근거로 Rust (a)를 충족으로 적었고, 이 판정도 그대로 둔다(아래 "조건 4의 참고").
+- Go·Python·Rust의 (b): `2026-11-28-m3a-e2e.md` "대상마다 (R1, R2, R4, R5 정상 종료, R8)".
+- Go·Python·Rust의 (c):
+  - 시험과 디버그(Cursor): `2026-11-28-m3b-e2e.md` "B1, B6, B7, B8: 언어마다 (Cursor)"의 시험 줄과 B1 줄.
+  - 시험과 디버그(VS Code): 같은 보고서 "B10: VS Code".
+  - 다시 잰 것: `2026-12-12-m5a-e2e.md` "기존 단계".
+  - 포트: Python은 `2026-11-28-m3b-e2e.md` "B2: 포트"다. Go·Rust는 `2026-12-12-m5a-e2e.md` "(c) 포트와 (d) 핫 리로드"다.
 - Node.js, C/C++, Java, C#: 각 보고서 "설계 8장 판정" 표의 (a)·(b)·(c) 줄이 모두 통과다. (b)는 편집기와 무관하다.
   - Node.js: `2026-12-12-m5b1-e2e.md`
   - C/C++: `2026-12-13-m5b2-e2e.md`
@@ -67,7 +77,11 @@ W9.2·9.3 계획(`docs/superpowers/plans/2026-12-13-w9-2-3-verdict-release.md`)�
 - 시험:
   - `packages/server/test/http-admin.test.ts` "after disable: old access token 401, refresh 401, build token redeem 401"
   - `packages/server/test/http-edit-sessions.test.ts` "heartbeat after disable returns EDIT_SESSION_USER_DISABLED"
-- 비활성화는 세션 판(`session_epoch`)도 올린다(`build-token-service.test.ts` "a real disable, which also bumps the epoch, is still reported as user_disabled"). 그래서 세션 폐기와 같은 길로 끊긴다. 그 길의 시간:
+- 비활성화는 세션 폐기와 같은 길로 끊긴다.
+  - 서버의 비활성화(`packages/server/src/users/user-service.ts`)는 프로젝트 키를 바꾼 뒤 `revokeAllSessions`를 부른다.
+  - `revokeAllSessions`(`packages/server/src/auth/auth-service.ts`)는 세션 판(`session_epoch`)을 올린다.
+  - 편집 쪽 `SessionMonitor`(`packages/edit-client/src/session-monitor.ts`)는 `EDIT_SESSION_USER_DISABLED`를 폐기와 같은 끝(`revoked`)으로 본다.
+- 그 길의 시간:
   - `2026-11-28-m3b-e2e.md` "B5: 15분 규칙": 편집, 세션 폐기 19.5초.
   - `2026-11-28-m3a-e2e.md` "R9: 평문 볼륨을 붙든 컨테이너가 모두 없어지기까지": 봉인 빌드·실행, 세션 폐기 28.7초·29.3초.
   - 같은 보고서 "전체 (R3–R7)"의 R7: 폐기 뒤 실행 토큰 교환 401 `BUILD_TOKEN_INVALID`.
@@ -83,9 +97,7 @@ W9.2·9.3 계획(`docs/superpowers/plans/2026-12-13-w9-2-3-verdict-release.md`)�
 - 핫 리로드:
   - Go·Python·Rust는 `2026-12-12-m5a-e2e.md` "(c) 포트와 (d) 핫 리로드"다.
   - Node.js, C/C++, Java, C#은 각 M5-B 보고서 "설계 8장 판정"의 (d) 줄이다.
-- 호스트 평문 0건:
-  - Go·Python·Rust는 `2026-11-28-m3b-e2e.md` "B3: 평문 위치"다.
-  - Node.js, C/C++, Java, C#은 각 M5-B 보고서 "평문 검색 (조건 3)"이다.
+- 호스트 평문: 아래 "조건 3"과 같은 측정이다. 파일 내용과 터미널의 canary는 어디서도 0건이다. 걸린 곳은 편집기 자체 기록뿐이다.
 
 **조건 13.** 아래 시간은 모두 15분 안이다.
 
@@ -106,8 +118,14 @@ W9.2·9.3 계획(`docs/superpowers/plans/2026-12-13-w9-2-3-verdict-release.md`)�
 
 **근거:**
 
-- Go·Python·Rust: `2026-11-28-m3b-e2e.md` "B3: 평문 위치". 봉인 빌드·실행은 `2026-11-28-m3a-e2e.md` "전체 (R3–R7)"의 R3이다(클론, 출력 폴더, `%TEMP%`, `%LOCALAPPDATA%` 모두 0건).
-- Node.js, C/C++, Java, C#: 각 M5-B 보고서 "평문 검색 (조건 3)"과 "설계 8장 판정"의 조건 3 줄. 모두 통과다. C/C++는 덤프 길을 막은 뒤 다시 잰 값이다.
+- 편집:
+  - Go·Python·Rust: `2026-11-28-m3b-e2e.md` "B3: 평문 위치"(통과).
+  - Node.js, C/C++, Java, C#: 각 M5-B 보고서 "평문 검색 (조건 3)"과 "설계 8장 판정"의 조건 3 줄. 모두 통과다. C/C++는 덤프 길을 막은 뒤 다시 잰 값이다.
+- 봉인 빌드·실행: `2026-11-28-m3a-e2e.md` "전체 (R3–R7)"의 R3. 클론, 출력 폴더, `%TEMP%`, `%LOCALAPPDATA%` 모두 0건이다.
+- 편집 측정의 "통과"는 다음과 같은 뜻이다.
+  - 파일 내용 canary와 터미널 canary는 어디서도 0건이다.
+  - 걸린 곳은 프로필의 작업 공간 저장소 아래 편집기 자체 기록(상위 설계 D5)뿐이다. 디버그 입력(중단점 조건, 조사식)과 시험 기록이다.
+  - 그 기록은 수용된 평문 위치로 `docs/operations/plaintext-locations.md`에 있다.
 
 **충돌 덤프:** 개수까지 본 것은 M5-B2부터다.
 
@@ -136,6 +154,13 @@ W9.2·9.3 계획(`docs/superpowers/plans/2026-12-13-w9-2-3-verdict-release.md`)�
 **남은 것:** W7(로드맵 7장 WBS 7.1–7.4). 요청자의 계정이 생긴 뒤 시작한다.
 
 **영향:** 조건 8은 요청자의 [결정]이라 빼지 않는다. 그래서 1단계는 완료가 아니다. 첫 릴리스는 미리보기로 낸다. 조건 8이 충족되면 그다음 릴리스를 일반 릴리스로 낸다(10.1 "종류").
+
+## 조건 4의 참고
+
+- Rust (a)의 정의로 이동과 오류 표시는 하네스로 재지 않았다(위 "조건 4와 11"). 판정을 바꾸지 않는 까닭은 둘이다.
+  - 로드맵 3.1은 처음 판(2026-12-11)부터 rust-analyzer가 돌고 색인한 것을 근거로 충족이라 적었다. 요청자는 그 로드맵의 완료 조건을 승인했다(로드맵 1장 Q2).
+  - 정의로 이동과 오류 표시는 편집기와 언어 서버 사이의 일이고, 이 제품은 그 사이에 끼어들지 않는다.
+- 다음에 Rust 이미지나 묶음을 바꾸는 실측에서 Rust 큐에 `languageCheck`를 넣는다.
 
 ## 첫 릴리스와의 관계
 
