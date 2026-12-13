@@ -9,7 +9,7 @@ const MAX_EXCLUDE_LENGTH = 255;
 
 // The language list source is languages.json (phase-1 roadmap design 6.2): scripts read it, and
 // test/languages.test.ts holds these literal tuples equal to it so the types stay unions.
-export const BUILTIN_DEV_IMAGES = ['go', 'python', 'rust', 'node', 'cpp', 'java'] as const;
+export const BUILTIN_DEV_IMAGES = ['go', 'python', 'rust', 'node', 'cpp', 'java', 'csharp'] as const;
 export type BuiltinDevImage = (typeof BUILTIN_DEV_IMAGES)[number];
 
 export function isBuiltinDevImage(value: unknown): value is BuiltinDevImage {
@@ -19,7 +19,7 @@ export function isBuiltinDevImage(value: unknown): value is BuiltinDevImage {
 export type DevImageSpec = { kind: 'builtin'; lang: BuiltinDevImage } | { kind: 'image'; ref: string };
 
 /** Dependency cache names (M3-B design 5.6, D7). The editor maps each to a fixed path; paths are never read. */
-export const DEV_CACHE_NAMES = ['go-modules', 'pip', 'cargo-registry', 'cargo-git', 'maven'] as const;
+export const DEV_CACHE_NAMES = ['go-modules', 'pip', 'cargo-registry', 'cargo-git', 'maven', 'nuget'] as const;
 export type DevCacheName = (typeof DEV_CACHE_NAMES)[number];
 
 export interface DevConfig {

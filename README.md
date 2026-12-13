@@ -138,7 +138,7 @@ sequenceDiagram
   CLI->>CLI: When the app stops, delete the volume and log out
 ```
 
-A run token returns **artifact keys only**. An artifact key opens sealed `.sbx` files and nothing else, so permission to run software is not permission to read its source. Targets live in `schrodinger.yml`; [examples/](examples/README.md) has one project with Rust, Go, Python, Node.js, C/C++ and Java targets.
+A run token returns **artifact keys only**. An artifact key opens sealed `.sbx` files and nothing else, so permission to run software is not permission to read its source. Targets live in `schrodinger.yml`; [examples/](examples/README.md) has one project with Rust, Go, Python, Node.js, C/C++, Java and C# targets.
 
 ### Keys
 
@@ -223,7 +223,7 @@ flowchart LR
   M2 --> M3A["✅ M3-A<br/>Sealed build<br/>and run"]
   M3A --> M3B["✅ M3-B<br/>Run, test, debug<br/>in the editor"]
   M3B --> M4["✅ M4<br/>Git diff<br/>and merge"]
-  M4 --> M5["🗓️ M5<br/>Node.js, C/C++,<br/>Java, C#"]
+  M4 --> M5["✅ M5<br/>Node.js, C/C++,<br/>Java, C#"]
   M1 -.-> M6["🗓️ M6<br/>Cloud deployment<br/>check"]
   M3A -.-> DC["🗓️ Deploy credentials<br/>unattended runs"]
 ```
@@ -237,7 +237,7 @@ flowchart LR
 | Sealed builds and protected runs (`sbuild build`, `sbuild run`) | M3-A | ✅ Done |
 | Run, test and debug inside the editor's container: Go, Python and Rust; forwarded ports on localhost only | M3-B | ✅ Done |
 | Readable Git diff and merge for encrypted files, shown only in the container window | M4 | ✅ Done |
-| More languages: Node.js (TypeScript), C/C++, Java, C# | M5 | 🚧 In progress: Node.js (TypeScript) and C/C++ done |
+| More languages: Node.js (TypeScript), C/C++, Java, C# | M5 | ✅ Done |
 | The same server image on Railway + Supabase, checked end to end | M6 | 🗓️ Not started |
 | Deploy credentials for unattended runs that can open build output but not source | — | 🗓️ Not started |
 
@@ -369,8 +369,8 @@ packages/
   ext-ui/         sbuild-ui              host extension: login, container, window
   ext-workspace/  sbuild-workspace       container extension: sync; packaged inside sbuild-ui
   cli/            @sbuild/cli            sbuild: sealed build and run; guard/ holds the Go guard
-images/                                  dev images (Go, Python, Rust, Node.js, C/C++, Java) and the watchdog
-examples/                                one project with Rust, Go, Python, Node.js, C/C++, Java build targets
+images/                                  dev images (Go, Python, Rust, Node.js, C/C++, Java, C#) and the watchdog
+examples/                                one project with Rust, Go, Python, Node.js, C/C++, Java, C# build targets
 docker/                                  server container image
 docs/                                    guides, designs, plans, measurement reports
 scripts/                                 CI checks, the Linux test runner and the e2e harness

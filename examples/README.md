@@ -1,8 +1,8 @@
 # sbuild 예제
 
-`examples/`는 대상이 여섯인 프로젝트 하나다. `sbuild build <대상>`은 보호된 클론을 tmpfs(`/work/src`)에 풀고, 그 대상의 `build.Dockerfile`로 만든 이미지에서 빌드 명령을 돌린다. 이 이미지는 빈 컨텍스트로 만들어지므로 Dockerfile에는 도구 설치와 `ENV`만 둔다. `artifacts`에 맞는 파일만 봉인된다. `sbuild run`은 그 파일을 `<dir>` 기준의 같은 배치로 `/app`에 풀고, `run.Dockerfile` 이미지에서 `run.command`를 작업 폴더 `/app`으로 실행한다.
+`examples/`는 대상이 일곱인 프로젝트 하나다. `sbuild build <대상>`은 보호된 클론을 tmpfs(`/work/src`)에 풀고, 그 대상의 `build.Dockerfile`로 만든 이미지에서 빌드 명령을 돌린다. 이 이미지는 빈 컨텍스트로 만들어지므로 Dockerfile에는 도구 설치와 `ENV`만 둔다. `artifacts`에 맞는 파일만 봉인된다. `sbuild run`은 그 파일을 `<dir>` 기준의 같은 배치로 `/app`에 풀고, `run.Dockerfile` 이미지에서 `run.command`를 작업 폴더 `/app`으로 실행한다.
 
-여섯 대상이 보여주는 것:
+일곱 대상이 보여주는 것:
 
 - `rust` — crates.io 의존성 하나(`itoa`)를 받는 바이너리다. `cargo build --release --locked`로 잠금 파일을 확인하고, 받은 크레이트는 캐시 볼륨 `/cache/cargo`(`CARGO_HOME`)에 남는다. `GET /`는 8081.
 - `go` — 네트워크 없이 빌드하는 정적 바이너리다. 모듈 캐시는 `/cache/gomod`다. `GET /`는 8082.
@@ -10,6 +10,7 @@
 - `node` — TypeScript 서버다. `npm ci`로 잠금 파일대로 개발 의존성(`typescript`, `@types/node`)을 받고 `tsc`로 `dist/`에 컴파일한다. 봉인되는 것은 `dist/`뿐이라 실행 이미지에는 `node_modules`가 없다(서버는 `node:` 내장 모듈만 쓴다). 받은 묶음은 캐시 볼륨 `/cache/npm`(`npm_config_cache`)에 남는다. `.gitignore`에 `node_modules/`와 `dist/`를 둔다. `GET /`는 8084.
 - `cpp` — C와 C++를 한 실행 파일로 묶는 CMake(Ninja) 프로젝트다. 네트워크 없이 빌드하고, 봉인되는 것은 `out/sbuild-example-cpp` 하나다. 응답의 표식은 CMake가 구성할 때 `canary.txt`를 읽어 컴파일 정의로 넣는다. 서버는 POSIX 소켓만 쓰고, 실행 이미지는 기반 이미지 그대로다(C++ 런타임이 들어 있다). `.gitignore`에 `out/`, `build/`, `.cache/`(clangd 색인)를 둔다. `GET /`는 8085.
 - `java` — Maven(`package`)으로 jar 하나를 만드는 Java 21 서버다. 서버는 JDK의 `com.sun.net.httpserver`만 쓰므로 의존성이 없고, Maven이 받는 것은 빌드 플러그인뿐이다. 받은 것은 캐시 볼륨 `/cache/m2`(`-Dmaven.repo.local`)에 남는다. `package`는 설치하지 않으므로 그 캐시에 이 프로젝트의 jar가 들어가지 않는다. 봉인되는 것은 `target/sbuild-example-java.jar` 하나이고, 실행 이미지는 JRE다(`java -jar`). 응답의 표식은 jar에 든 `canary.txt`(`src/main/resources`)를 읽는다. `.gitignore`에 `target/`을 둔다. `GET /`는 8086.
+- `csharp` — `dotnet publish`(Release)로 `out/`에 내보내는 .NET 10 서버다. 서버는 런타임의 `HttpListener`만 쓰고 패키지 참조가 없어, 복원이 아무것도 받지 않으므로 네트워크 없이 빌드한다. 봉인되는 것은 `out/` 폴더이고, 실행 이미지는 ASP.NET Core 런타임 이미지다(`dotnet out/SbuildExample.dll`). 응답의 표식은 빌드가 프로그램 옆에 내보내는 `canary.txt`를 읽는다. 요청 하나가 실패해도 서버는 멈추지 않는다(본문 길이 없는 `POST`는 `HttpListener`가 411로 답한다). `.gitignore`에 `bin/`, `obj/`, `out/`을 둔다. `GET /`는 8087.
 
 응답 본문은 `<언어>:<표식>`인 `text/plain`이다.
 
@@ -26,10 +27,11 @@ sbuild build python
 sbuild build node
 sbuild build cpp
 sbuild build java
+sbuild build csharp
 sbuild run <출력 폴더>/<시각>-<8 hex>.sbx
 ```
 
-대상이 여섯이라 `sbuild build`에 이름을 붙여야 한다. 포트는 `127.0.0.1`에만 열린다.
+대상이 일곱이라 `sbuild build`에 이름을 붙여야 한다. 포트는 `127.0.0.1`에만 열린다.
 
 ## 표식
 

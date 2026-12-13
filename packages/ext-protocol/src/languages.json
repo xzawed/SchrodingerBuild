@@ -4,5 +4,6 @@
   { "id": "rust", "caches": ["cargo-registry", "cargo-git"] },
   { "id": "node", "caches": [] },
   { "id": "cpp", "caches": [] },
-  { "id": "java", "caches": ["maven"] }
+  { "id": "java", "caches": ["maven"] },
+  { "id": "csharp", "caches": ["nuget"] }
 ]

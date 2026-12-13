@@ -760,7 +760,7 @@ describe('M3-B harness steps (Task 9)', () => {
   });
 
   it('canaryFixture accepts the built-in languages only', () => {
-    for (const lang of ['go', 'python', 'rust', 'node', 'cpp', 'java']) expect(one({ step: 'canaryFixture', lang, dir: 'proj' })).toEqual({ step: 'canaryFixture', lang, dir: 'proj' });
+    for (const lang of ['go', 'python', 'rust', 'node', 'cpp', 'java', 'csharp']) expect(one({ step: 'canaryFixture', lang, dir: 'proj' })).toEqual({ step: 'canaryFixture', lang, dir: 'proj' });
     expect(bad({ step: 'canaryFixture', lang: 'cobol', dir: 'proj' })).toBe('steps.0.lang');
     expect(bad({ step: 'canaryFixture', lang: 'go', dir: '../x' })).toBe('steps.0.dir');
   });
@@ -916,8 +916,16 @@ describe('M3-B harness helpers (Task 9)', () => {
     });
   });
 
+  it('the csharp canary is a failing xUnit test in namespace M3b.Tests', () => {
+    // M5 language design 3.8: `Fact` and `Assert` come from the test project's `<Using Include="Xunit" />`.
+    expect(fixtureFiles('csharp', 'test', 'cX', 't')[1]).toEqual({
+      path: 'test/Canary.cs',
+      content: 'namespace M3b.Tests;\n\npublic class Canary\n{\n    [Fact]\n    public void cX() => Assert.Fail("cX");\n}\n',
+    });
+  });
+
   it('CANARY_SUFFIXES are the fixture languages in source order, then .txt', () => {
-    expect(CANARY_SUFFIXES).toEqual(['.go', '.py', '.rs', '.ts', '.cpp', '.java', '.txt']);
+    expect(CANARY_SUFFIXES).toEqual(['.go', '.py', '.rs', '.ts', '.cpp', '.java', '.cs', '.txt']);
     expect(CANARY_SUFFIXES).toEqual([...BUILTIN_DEV_IMAGES.map((id) => CANARY_FIXTURES[id].suffix), '.txt']);
     expect(FIXTURE_LANGS).toEqual(BUILTIN_DEV_IMAGES);
   });
@@ -1018,7 +1026,7 @@ describe('B3 crash dump check', () => {
 // trips when every path exists, so each path is tested on its own in a glob loop.
 describe('B6 host forwarding checks', () => {
   const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
-  for (const lang of ['go', 'python', 'rust', 'node', 'cpp', 'java']) {
+  for (const lang of ['go', 'python', 'rust', 'node', 'cpp', 'java', 'csharp']) {
     for (const label of ['b6-no-host-forwarding-first-session', 'b6-no-host-forwarding']) {
       it(`${lang}: ${label} checks the agent host paths and each path on its own`, () => {
         const queue = JSON.parse(readFileSync(join(dir, `queue-${lang}.json`), 'utf8')) as { steps: { label?: string; argv?: string[] }[] };
@@ -1055,6 +1063,7 @@ describe('M5-A hot reload fixtures', () => {
     { lang: 'node', port: 8769, marker: 'src/m3b-marker.ts', watch: 'node --watch src/m3b-serve.ts' },
     { lang: 'cpp', port: 8770, marker: 'src/m3b_marker.h', watch: SHELL_WATCH },
     { lang: 'java', port: 8771, marker: 'src/main/java/m3b/serve/Marker.java', watch: SHELL_WATCH },
+    { lang: 'csharp', port: 8772, marker: 'serve/Marker.cs', watch: 'dotnet watch --project serve run' },
   ] as const;
 
   for (const { lang, port, marker, watch: watchCommand } of cases) {
@@ -1093,6 +1102,14 @@ describe('M5-A hot reload fixtures', () => {
       expect(readFileSync(join(fixture, ...marker.split('/')), 'utf8')).toContain('m3b-v1');
     });
   }
+
+  // M5-B4: a change dotnet watch cannot apply in place restarts the server instead of asking in the terminal.
+  it('the csharp watch restarts on rude edits', () => {
+    const { tasks } = JSON.parse(readFileSync(join(e2e, 'fixtures', 'm3b', 'csharp', '.vscode', 'tasks.json'), 'utf8')) as {
+      tasks: { label: string; options?: { env?: Record<string, string> } }[];
+    };
+    expect(tasks.find((t) => t.label === 'm3b-watch')?.options?.env?.DOTNET_WATCH_RESTART_ON_RUDE_EDIT).toBe('1');
+  });
 
   it('the shell-watch fixtures carry the same watch script', () => {
     const shell = cases.filter(({ watch }) => watch === SHELL_WATCH);
@@ -1575,15 +1592,257 @@ describe('M5-B3 java queue', () => {
   });
 
   // Design 8: languages share the extension volume, so a Go run after the Java one checks that jdt.ls stayed out.
-  it('the Go queue checks no jdt.ls runs, right before its last secretScan', () => {
+  // M5-B4 put a-no-roslyn between it and the last secretScan.
+  it('the Go queue checks no jdt.ls runs, right before a-no-roslyn and its last secretScan', () => {
     const go = raw('queue-go.json');
     const scan = go.map((s) => s.step).lastIndexOf('secretScan');
     expect(scan).toBeGreaterThan(go.findIndex((s) => s.step === 'stopEditing'));
-    expect(go[scan - 1]).toEqual({
+    expect(go[scan - 2]).toEqual({
       step: 'containerCheck',
       window: 'container',
       label: 'a-no-jdtls',
       argv: ['sh', '-c', "! pgrep -f '[o]rg.eclipse.equinox.launcher'"],
+      expectExit: 0,
+      continueOnFail: true,
+    });
+  });
+});
+
+// M5-B4 plan Task 4: the C# measurement queue and fixture ("계획에서 정한 값").
+describe('M5-B4 csharp queue', () => {
+  const e2e = join(__dirname, '..', '..', '..', 'scripts', 'e2e');
+  const fixture = join(e2e, 'fixtures', 'm3b', 'csharp');
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+  type RawStep = { step: string; window?: string; label?: string; path?: string; argv?: string[]; [key: string]: unknown };
+  const raw = (name: string) => (JSON.parse(readFileSync(join(e2e, 'm3b', name), 'utf8')) as { steps: RawStep[] }).steps;
+  const read = (rel: string) => readFileSync(join(fixture, ...rel.split('/')), 'utf8');
+  const steps = raw('queue-csharp.json');
+  const firstStop = steps.findIndex((s) => s.step === 'stopEditing');
+  const lastScan = steps.map((s) => s.step).lastIndexOf('secretScan');
+  const APP = 'app/Program.cs';
+  const LANG_FILE = 'app/LangCheck.cs';
+  const LANG_CHECK = 'namespace M3b;\n\nclass LangCheck\n{\n    int broken = "not a number";\n    int Used() => App.Compute();\n}\n';
+  const MARKER = 'serve/Marker.cs';
+  const MARKER_V1 = 'namespace M3b.Serve;\n\nstatic class Marker\n{\n    public static string Value() => "m3b-v1";\n}\n';
+  const BUNDLE = ['sh', '-c', '{{file:wait-extensions.sh}}', 'sh', 'muhammad-sammy.csharp', 'nifty.nifty-dotnet', 'ms-dotnettools.vscode-dotnet-runtime'];
+  const DEBUG = { step: 'debugRun', window: 'container', config: 'm3b-csharp', file: APP, line: 9, variable: 'answer', expect: '42', timeoutMs: 1800000 };
+  // Design 8 "받지 않음": no OmniSharp under a live C# extension folder and no .NET the runtime extension fetched.
+  const NO_OMNISHARP: RawStep = {
+    step: 'containerCheck',
+    window: 'container',
+    label: 'c-no-omnisharp',
+    argv: [
+      'sh',
+      '-c',
+      'for d in /root/.cursor-server/extensions/muhammad-sammy.csharp-* /root/.vscode-server/extensions/muhammad-sammy.csharp-*; do [ -d "$d" ] || continue; grep -qsF "\\"${d##*/}\\"" "${d%/*}/.obsolete" && continue; [ -e "$d/.omnisharp" ] && exit 1; done; for g in /root/.cursor-server/data/User/globalStorage/ms-dotnettools.vscode-dotnet-runtime /root/.vscode-server/data/User/globalStorage/ms-dotnettools.vscode-dotnet-runtime; do find "$g" -type f 2>/dev/null | grep -q . && exit 2; done; exit 0',
+    ],
+    expectExit: 0,
+    continueOnFail: true,
+  };
+
+  it('parses, imports with the csharp image, writes a .txt canary into the library and the canary test into the test project', () => {
+    const parsed = parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', 'queue-csharp.json'), 'utf8')))).steps;
+    expect(parsed.length).toBe(steps.length);
+    expect(steps.find((s) => s.step === 'command' && s.id === 'sbuild.importCode')?.answers).toEqual({ devImage: 'csharp' });
+    expect(steps.find((s) => s.step === 'canaryWrite')).toEqual({ step: 'canaryWrite', window: 'container', dir: 'lib/m3b', suffix: '.txt' });
+    expect(steps.find((s) => s.step === 'canaryFixture')).toEqual({ step: 'canaryFixture', window: 'container', lang: 'csharp', dir: 'test' });
+  });
+
+  it('keeps the Node.js queue frame: sessions, tree digest, workspace size, B6, B11, terminal, m3b-print and secretScan', () => {
+    const FRAME = ['connect', 'waitFor', 'startEditing', 'stopEditing', 'treeDigest', 'workspaceBytes', 'terminalCanary', 'secretScan'];
+    const frame = (s: RawStep) => FRAME.includes(s.step) || /^b(6|11)-/.test(s.label ?? '') || s.label === 'm3b-print';
+    const asCsharp = (s: RawStep) =>
+      s.step === 'secretScan' ? { ...s, targets: (s.targets as { label: string }[]).map((t) => ({ ...t, label: 'csharp-inspect' })) } : s;
+    expect(steps.filter(frame)).toEqual(raw('queue-node.json').filter(frame).map(asCsharp));
+  });
+
+  it('the csharp queue checks the language server, the first session and no download', () => {
+    // First session: the bundle, a debug of Program.cs, then no download (OmniSharp would come with the first C# file).
+    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
+    expect(b6).toBeGreaterThan(0);
+    expect(firstStop).toBe(b6 + 4);
+    expect(steps.slice(b6 + 1, b6 + 4)).toEqual([
+      { step: 'containerCheck', window: 'container', label: 'b9-first-session-csharp', argv: BUNDLE, expectExit: 0, timeoutMs: 1000000 },
+      { ...DEBUG, continueOnFail: true },
+      NO_OMNISHARP,
+    ]);
+    // Second session: B8 restores the tests (and app) after m3b-print, before the bundle check and the tests.
+    const print = steps.findIndex((s) => s.label === 'm3b-print');
+    const b8 = steps.findIndex((s) => s.label === 'b8-dotnet-restore');
+    const b9 = steps.findIndex((s) => s.label === 'b9-bundle-installed');
+    expect(steps[b8]).toEqual({
+      step: 'containerCheck',
+      window: 'container',
+      label: 'b8-dotnet-restore',
+      argv: ['bash', '-lc', 'cd /workspace && dotnet restore test'],
+      expectExit: 0,
+      timeoutMs: 1800000,
+    });
+    expect(print).toBeLessThan(b8);
+    expect(b8 + 1).toBe(b9);
+    expect(steps[b9]).toEqual({ step: 'containerCheck', window: 'container', label: 'b9-bundle-installed', argv: BUNDLE, expectExit: 0, timeoutMs: 1000000 });
+    // (a) right after the bundle check; the file goes before the debug, which a build error would stop.
+    expect(steps.slice(b9 + 1, b9 + 5)).toEqual([
+      { step: 'writeFile', window: 'container', path: LANG_FILE, content: LANG_CHECK },
+      { step: 'languageCheck', window: 'container', path: LANG_FILE, definition: { line: 5, character: 22 }, diagnostics: true },
+      { step: 'containerCheck', window: 'container', label: 'a-roslyn', argv: ['pgrep', '-f', '[M]icrosoft.CodeAnalysis.LanguageServer'], expectExit: 0 },
+      { step: 'deleteFile', window: 'container', path: LANG_FILE },
+    ]);
+    // definition.character points at the first letter of `Compute` on line 5 (0-based).
+    expect(LANG_CHECK.split('\n')[5].indexOf('Compute')).toBe(22);
+    // The second no-download check: at the end of the second session, right before its secretScan.
+    expect(steps[lastScan - 1]).toEqual(NO_OMNISHARP);
+  });
+
+  it('the second session opens the canary test, runs the tests, then debugs Program.cs once and its inputs', () => {
+    const open = steps.findIndex((s) => s.step === 'openFile');
+    expect(open).toBe(steps.findIndex((s) => s.label === 'b9-bundle-installed') + 5);
+    expect(steps.slice(open, open + 4)).toEqual([
+      { step: 'openFile', window: 'container', path: 'test/Canary.cs' },
+      { step: 'runTests', window: 'container', discoverMs: 120000, timeoutMs: 1800000, continueOnFail: true },
+      DEBUG,
+      { step: 'debugInputs', window: 'container', config: 'm3b-csharp', file: APP, line: 9, timeoutMs: 900000 },
+    ]);
+    expect(steps.filter((s, i) => i > firstStop && s.step === 'debugRun').length).toBe(1);
+    const lines = read(APP).split(/\r?\n/);
+    expect(lines[8]).toMatch(/^\s*int answer = Compute\(\);/);
+    expect(lines[9]).toContain('answer');
+  });
+
+  it("the csharp queue's B4 packs the own package, then scans the nuget volume twice", () => {
+    const inputs = steps.findIndex((s) => s.step === 'debugInputs');
+    // The same host scans as the Java queue, on the nuget volume; --ulimit core=1 included (AGENTS.md).
+    const javaScans = raw('queue-java.json').filter((s) => s.step === 'hostCheck');
+    const hostArgv = javaScans[0].argv?.map((a) => a.replace('{{devCacheVolume:maven}}', '{{devCacheVolume:nuget}}'));
+    expect(hostArgv).toContain('{{devCacheVolume:nuget}}:/v:ro');
+    expect(hostArgv).toContain('core=1');
+    expect(javaScans[1].argv).toEqual(javaScans[0].argv);
+    expect(steps.slice(inputs + 1, inputs + 5)).toEqual([
+      {
+        step: 'containerCheck',
+        window: 'container',
+        label: 'b4-pack-restore',
+        argv: ['bash', '-lc', 'cd /workspace && dotnet pack lib -c Release -o /tmp/m3b-feed -p:PackageVersion=0.1.0 && dotnet restore use'],
+        expectExit: 0,
+        timeoutMs: 1800000,
+        continueOnFail: true,
+      },
+      {
+        step: 'containerCheck',
+        window: 'container',
+        label: 'b4-own-package-on-tmpfs',
+        argv: ['sh', '-c', "[ -d /root/.nuget/packages/m3b.lib/0.1.0 ] && ! find /root/.local/share/NuGet/http-cache -iname '*m3b.lib*' | grep -q ."],
+        expectExit: 0,
+        continueOnFail: true,
+      },
+      { step: 'hostCheck', window: 'container', label: 'b4-cache-scan', argv: hostArgv, stdin: 'canary', expectExit: 0, timeoutMs: 1800000, continueOnFail: true },
+      { step: 'hostCheck', window: 'container', label: 'b4-cache-scan-test', argv: hostArgv, stdin: 'canaryTest', expectExit: 0, timeoutMs: 1800000, continueOnFail: true },
+    ]);
+    // B10 follows B4, then the no-download check and the scan.
+    expect(steps[inputs + 5]).toEqual({
+      step: 'containerCheck',
+      window: 'container',
+      label: 'b10-csharp-source',
+      argv: ['sh', '-c', '{{file:csharp-source.sh}}', 'sh', '{{csharpPin}}'],
+      expectExit: 0,
+      continueOnFail: true,
+    });
+    expect(inputs + 6).toBe(lastScan - 1);
+  });
+
+  it('the fixture packs M3b.Lib with the canary folder as embedded resources and restores it from the local feed only', () => {
+    // A string constant would sit in the DLL as UTF-16, which the byte scan of cache-scan.py does not find.
+    const lib = read('lib/Lib.csproj');
+    expect(lib).toContain('<PackageId>M3b.Lib</PackageId>');
+    expect(lib).toContain('<EmbeddedResource Include="m3b/*.txt" />');
+    expect(existsSync(join(fixture, 'lib', 'm3b', '.gitkeep'))).toBe(true);
+    expect(read('use/Use.csproj')).toContain('<PackageReference Include="M3b.Lib" Version="0.1.0" />');
+    const config = read('use/nuget.config');
+    expect(config).toContain('<add key="m3b-feed" value="/tmp/m3b-feed" />');
+    expect(config).toContain('<add key="nuget.org" value="https://api.nuget.org/v3/index.json" />');
+    // Source mapping: M3b.* comes only from the local feed, so nuget.org is never asked for it (no lookalike package,
+    // nothing about it in the HTTP cache).
+    expect(config).toMatch(/<packageSource key="m3b-feed">\s*<package pattern="M3b\.\*" \/>\s*<\/packageSource>/);
+  });
+
+  it('the fixture solution leaves out use, which restores only after B4 packs its package', () => {
+    const slnx = read('M3b.slnx');
+    for (const p of ['app/App.csproj', 'test/Test.csproj', 'serve/Serve.csproj', 'lib/Lib.csproj']) expect(slnx).toContain(`<Project Path="${p}" />`);
+    expect(slnx).not.toContain('use/');
+  });
+
+  it('the fixture test project is the SDK template without coverlet, and references app', () => {
+    const test = read('test/Test.csproj');
+    expect(test).toContain('<PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />');
+    expect(test).toContain('<PackageReference Include="xunit" Version="2.9.3" />');
+    expect(test).toContain('<PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />');
+    expect(test).toContain('<Using Include="Xunit" />');
+    expect(test).toContain('<ProjectReference Include="../app/App.csproj" />');
+    expect(test).not.toContain('coverlet');
+  });
+
+  it('the fixture launches app/bin/Debug/net10.0/App.dll with coreclr after building app', () => {
+    const launch = JSON.parse(read('.vscode/launch.json')) as { version: string; configurations: Record<string, unknown>[] };
+    expect(launch.version).toBe('0.2.0');
+    expect(launch.configurations).toEqual([
+      {
+        name: 'm3b-csharp',
+        type: 'coreclr',
+        request: 'launch',
+        program: '${workspaceFolder}/app/bin/Debug/net10.0/App.dll',
+        cwd: '${workspaceFolder}',
+        preLaunchTask: 'm3b-build-app',
+        console: 'internalConsole',
+      },
+    ]);
+    const { tasks } = JSON.parse(read('.vscode/tasks.json')) as { tasks: { label: string; command: string }[] };
+    expect(tasks.find((t) => t.label === 'm3b-build-app')?.command).toBe('dotnet build app');
+    expect(read(MARKER)).toBe(MARKER_V1);
+  });
+
+  it('the fixture uses the csharp image with the nuget cache and ignores bin/ and obj/', () => {
+    const yml = read('schrodinger.yml').split(/\r?\n/);
+    expect(yml).toContain('devImage: csharp');
+    expect(yml).toContain('  caches: [nuget]');
+    const ignore = read('.gitignore').split(/\r?\n/);
+    expect(ignore).toContain('bin/');
+    expect(ignore).toContain('obj/');
+  });
+
+  // The full queue leaves the clone at m3b-v2 and may leave LangCheck.cs, whose build error would stop the debug's
+  // preLaunchTask (M5-B3 B5 queue). rm -f exits 0 whether or not the file is there.
+  it('the csharp B5 queue restores the v1 marker and removes the check file before watching', () => {
+    const b5 = raw('queue-b5-csharp.json');
+    const q = parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', 'queue-b5-csharp.json'), 'utf8'))));
+    expect(q.steps.length).toBe(b5.length);
+    expect(b5).toEqual([
+      { step: 'startEditing', window: 'local', account: 'dev1', switchTimeoutMs: 1800000 },
+      { step: 'waitFor', window: 'container', condition: { kind: 'wsEngineRunning' }, timeoutMs: 900000 },
+      { step: 'writeFile', window: 'container', path: MARKER, content: MARKER_V1 },
+      { step: 'containerCheck', window: 'container', label: 'b5-no-lang-check', argv: ['rm', '-f', `/workspace/${LANG_FILE}`], expectExit: 0 },
+      { step: 'runTask', window: 'container', label: 'm3b-watch', timeoutMs: 180000, detach: true },
+      { step: 'portCheck', window: 'container', port: 8772, timeoutMs: 180000, expectBody: 'm3b-v1' },
+      { ...DEBUG, timeoutMs: 600000, keepStopped: true },
+      { step: 'mark', window: 'container', label: 'b5-ready' },
+      { step: 'wait', window: 'container', ms: 1500000 },
+    ]);
+  });
+
+  // Design 8: languages share the extension volume, so a Go run after the C# one checks that Roslyn stayed out.
+  it('queue-go has a-no-roslyn in the container window', () => {
+    const go = raw('queue-go.json');
+    const scan = go.map((s) => s.step).lastIndexOf('secretScan');
+    expect(go[scan - 1]).toEqual({
+      step: 'containerCheck',
+      window: 'container',
+      label: 'a-no-roslyn',
+      argv: ['sh', '-c', "! pgrep -f '[M]icrosoft.CodeAnalysis.LanguageServer'"],
       expectExit: 0,
       continueOnFail: true,
     });

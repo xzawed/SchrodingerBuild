@@ -5,6 +5,7 @@ import { join, posix } from 'node:path';
 import { BUILTIN_DEV_IMAGES, type BuiltinDevImage, type DevCacheName } from '@sbuild/ext-protocol';
 // Type only: container.ts builds its cache table and Machine settings from LANGUAGES, so a value import would cycle.
 import type { EditorKind } from './container.js';
+import type { MessageId } from './prompt-ids.js';
 
 export type BundleItem = { id: string; from: 'gallery' } | { id: string; from: 'vsix'; resource: string };
 
@@ -21,12 +22,19 @@ export interface LanguageEntry {
   bundle(editor: EditorKind, arch: string | undefined): { items: BundleItem[]; skipped: string[] };
   /** Extensions the editor installs along with a bundle item, by item ID, named in the install notice. */
   pulledAlong: Record<string, Record<EditorKind, string[]>>;
+  /** The warning shown when `bundle` skips an extension for the architecture. Required when it can (a test checks). */
+  skipNotice?: { id: MessageId; text: string };
 }
 
 /** The pinned rust-analyzer VSIX for Cursor, in the extension's resources (`pinned-resources.json`). */
 export const RUST_ANALYZER_VSIX = 'rust-analyzer-linux-x64.vsix';
 const RUST_ANALYZER = 'rust-lang.rust-analyzer';
 const CODELLDB = 'vadimcn.vscode-lldb';
+/** The pinned C# fork VSIX for VS Code, in the extension's resources (`pinned-resources.json`). */
+export const CSHARP_VSIX = 'csharp-linux-x64.vsix';
+const CSHARP = 'muhammad-sammy.csharp';
+const DOTNET_RUNTIME = 'ms-dotnettools.vscode-dotnet-runtime';
+const DOTNET_TEST = 'nifty.nifty-dotnet';
 
 export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
   go: {
@@ -87,6 +95,10 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
       return { items: [{ id: RUST_ANALYZER, from: 'vsix', resource: RUST_ANALYZER_VSIX }, codelldb], skipped: [] };
     },
     pulledAlong: {},
+    skipNotice: {
+      id: 'rustAnalyzerUnsupportedArch',
+      text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 Cursor용 rust-analyzer가 없어 설치하지 않습니다. 디버거(CodeLLDB)만 설치합니다.',
+    },
   },
   node: {
     pickerDescription: 'Node.js 26 + npm',
@@ -152,6 +164,33 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
       skipped: [],
     }),
     pulledAlong: {},
+  },
+  csharp: {
+    pickerDescription: 'C# (.NET 10 SDK)',
+    // NuGet's HTTP cache only: the global packages folder (/root/.nuget/packages) also gets packages restored from a
+    // local folder source, which can be the project's own, so it stays on tmpfs (M5 language design 3.6).
+    caches: { nuget: '/root/.local/share/NuGet/http-cache' },
+    settingPrefixes: ['dotnet.'],
+    // Roslyn LS from the VSIX: OmniSharp, the fork's default, is downloaded on first activation (M5 language design 7).
+    settings: { 'dotnet.server.useOmnisharp': false },
+    /**
+     * The fork (Roslyn LS, netcoredbg) and the Testing view. Open VSX has the fork for Cursor; the VS Code marketplace
+     * does not, so VS Code gets the pinned linux-x64 VSIX, after the .NET runtime extension it depends on (whether the
+     * server CLI fetches a VSIX's dependencies was not measured). Other architectures get no fork in VS Code, and no
+     * runtime extension, which is of no use without it (M5 language design 7, M5-B4 plan).
+     */
+    bundle: (editor, arch) => {
+      const test: BundleItem = { id: DOTNET_TEST, from: 'gallery' };
+      if (editor === 'cursor') return { items: [{ id: CSHARP, from: 'gallery' }, test], skipped: [] };
+      if (arch !== 'amd64') return { items: [test], skipped: [CSHARP] };
+      return { items: [{ id: DOTNET_RUNTIME, from: 'gallery' }, { id: CSHARP, from: 'vsix', resource: CSHARP_VSIX }, test], skipped: [] };
+    },
+    // Cursor's marketplace install of the fork brings its dependency; VS Code installs it as a bundle item.
+    pulledAlong: { [CSHARP]: { cursor: [DOTNET_RUNTIME], code: [] } },
+    skipNotice: {
+      id: 'csharpUnsupportedArch',
+      text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 VS Code용 C# 확장이 없어 설치하지 않습니다. 시험 화면(.NET Test Explorer)만 설치합니다.',
+    },
   },
 };
 

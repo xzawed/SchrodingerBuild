@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // M3-A measurement (plan docs/superpowers/plans/2026-11-27-m3a-sealed-build-run.md Task 10): the
-// examples/ project (targets rust, go, python, node, cpp, java) sealed by `sbuild build` and run by `sbuild run` against
+// examples/ project (targets rust, go, python, node, cpp, java, csharp) sealed by `sbuild build` and run by `sbuild run` against
 // the on-prem stack of onprem.mjs.
 //
 // One process does all of it, so the canary lives only in this process's memory: the copy of
@@ -10,7 +10,7 @@
 //
 //   node scripts/e2e/onprem.mjs up                       first: server, admin, dev1, dev2, a project
 //   pnpm build && pnpm --filter @sbuild/cli run build:guard
-//   node scripts/e2e/m3a.mjs run [--targets rust,go,python,node,cpp,java] [--r9 <path>,...] [--hold] [--testbed <owner/name>]
+//   node scripts/e2e/m3a.mjs run [--targets rust,go,python,node,cpp,java,csharp] [--r9 <path>,...] [--hold] [--testbed <owner/name>]
 //   node scripts/e2e/m3a.mjs r9 --paths expired --refresh-ttl <s>   after onprem.mjs env REFRESH_TOKEN_TTL_SEC=<s>
 //   node scripts/e2e/m3a.mjs clean                      the e2e project's containers, volumes, env images, work folder
 //
@@ -41,9 +41,9 @@ const BASE = 'http://127.0.0.1:8080';
 const CLI = join(ROOT, 'packages', 'cli', 'dist', 'sbuild.mjs');
 const EXAMPLES = join(ROOT, 'examples');
 const PLACEHOLDER = '__SBUILD_CANARY__';
-const PORTS = { rust: 8081, go: 8082, python: 8083, node: 8084, cpp: 8085, java: 8086 };
+const PORTS = { rust: 8081, go: 8082, python: 8083, node: 8084, cpp: 8085, java: 8086, csharp: 8087 };
 /** File names inside each target's bundle (R1 looks for them in its bytes). */
-const ARTIFACT_NAMES = { rust: ['sbuild-example-rust'], go: ['server'], python: ['__main__.py', 'six.py'], node: ['server.js'], cpp: ['sbuild-example-cpp'], java: ['sbuild-example-java.jar'] };
+const ARTIFACT_NAMES = { rust: ['sbuild-example-rust'], go: ['server'], python: ['__main__.py', 'six.py'], node: ['server.js'], cpp: ['sbuild-example-cpp'], java: ['sbuild-example-java.jar'], csharp: ['SbuildExample.dll'] };
 const run = promisify(execFile);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (line) => console.log(`${new Date().toISOString()} ${line}`);
@@ -202,19 +202,40 @@ async function git(cwd, ...args) {
   return (await run('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true })).stdout.trim();
 }
 
-/** D7: the ciphertext goes to a private GitHub repository, and the measurement uses a fresh clone of it. */
-async function publishAndClone(repo, testbed, projectId) {
-  const branch = `run-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '')}`;
+/** A commit that holds fewer files than were written. Its message has counts only, so `main` prints it. */
+export class ShortCommitError extends Error {
+  constructor(committed, expected) {
+    super(`committed ${committed} of ${expected} files`);
+    this.name = 'ShortCommitError';
+  }
+}
+
+/**
+ * Commits everything in `repo` on a new `branch` and checks that the commit holds all `expected` files.
+ * Encrypted names are longer than plaintext ones: on Windows, without core.longpaths, `git add -A` skips a folder
+ * past 260 characters with only a warning (M5-B3: java/src/main/java/sbuild/example/Server.java, 250 characters
+ * encrypted, left the Java example without its class). The extension sets the same option on its clones.
+ */
+export async function commitRepo(repo, branch, expected) {
   await git(repo, 'init', '-q', '-b', branch);
+  await git(repo, 'config', '--local', 'core.longpaths', 'true');
   await git(repo, 'add', '-A');
   await git(repo, '-c', 'user.name=sbuild e2e', '-c', 'user.email=e2e@users.noreply.github.com', 'commit', '-q', '-m', 'm3a e2e ciphertext');
+  const committed = (await git(repo, 'ls-files')).split('\n').filter(Boolean).length;
+  if (committed !== expected) throw new ShortCommitError(committed, expected);
+}
+
+/** D7: the ciphertext goes to a private GitHub repository, and the measurement uses a fresh clone of it. */
+async function publishAndClone(repo, testbed, projectId, expected) {
+  const branch = `run-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '')}`;
+  await commitRepo(repo, branch, expected);
   const exists = await run('gh', ['repo', 'view', testbed, '--json', 'name'], { windowsHide: true }).then(() => true, () => false);
   if (!exists) await run('gh', ['repo', 'create', testbed, '--private', '--description', 'SchrodingerBuild M3-A e2e: ciphertext only'], { windowsHide: true });
   await git(repo, 'remote', 'add', 'origin', `https://github.com/${testbed}.git`);
   await git(repo, 'push', '-q', 'origin', branch);
   const clone = join(WORK, 'clone');
   await rm(clone, { recursive: true, force: true });
-  await run('git', ['clone', '-q', '--branch', branch, `https://github.com/${testbed}.git`, clone], { windowsHide: true });
+  await run('git', ['clone', '-q', '-c', 'core.longpaths=true', '--branch', branch, `https://github.com/${testbed}.git`, clone], { windowsHide: true });
   await git(clone, 'config', '--local', 'sbuild.server', BASE);
   await git(clone, 'config', '--local', 'sbuild.projectId', projectId);
   return { clone, branch };
@@ -854,7 +875,7 @@ async function runCommand(rest) {
   const keys = await projectKeys(accounts);
   try {
     const files = await writeProtectedRepo(crypto, keys, accounts.projectId, canary, join(WORK, 'repo'));
-    const { clone, branch } = await publishAndClone(join(WORK, 'repo'), testbed, accounts.projectId);
+    const { clone, branch } = await publishAndClone(join(WORK, 'repo'), testbed, accounts.projectId, files.length);
     record({ id: 'setup', note: `${files.length} files encrypted, pushed to ${testbed} branch ${branch}, cloned` });
     const outDir = join(WORK, 'out');
     await mkdir(outDir, { recursive: true });
@@ -923,5 +944,5 @@ async function main() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch((err) => fail(err instanceof Error ? `${err.name}` : String(err)));
+  main().catch((err) => fail(err instanceof ShortCommitError ? err.message : err instanceof Error ? `${err.name}` : String(err)));
 }

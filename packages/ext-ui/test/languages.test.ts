@@ -56,6 +56,7 @@ test('devImagePickItems keeps the picker labels and order', () => {
     { label: 'node', description: 'Node.js 26 + npm' },
     { label: 'cpp', description: 'C/C++ (clang 19, CMake)' },
     { label: 'java', description: 'Java 21 + Maven 3.9' },
+    { label: 'csharp', description: 'C# (.NET 10 SDK)' },
   ]);
 });
 
@@ -80,6 +81,11 @@ test("Java settings are the design's four", () => {
   });
 });
 
+test("C# settings are the design's one", () => {
+  // M5 language design 3.5 and 7: Roslyn LS from the VSIX, not OmniSharp, which the fork downloads on first use.
+  expect(LANGUAGES.csharp.settings).toEqual({ 'dotnet.server.useOmnisharp': false });
+});
+
 test('no two languages share a setting prefix', () => {
   // languageProblems checks each key against its own language's prefixes; a prefix that starts with another
   // language's would let one language's key pass as the other's.
@@ -97,4 +103,31 @@ test('devCacheTarget keeps the cache paths', () => {
   expect(devCacheTarget('cargo-registry')).toBe('/root/.cargo/registry');
   expect(devCacheTarget('cargo-git')).toBe('/root/.cargo/git');
   expect(devCacheTarget('maven')).toBe('/root/.m2/repository/cached');
+  expect(devCacheTarget('nuget')).toBe('/root/.local/share/NuGet/http-cache');
+});
+
+// M5-B4 Task 2 (M5 language design 7, "아키텍처 생략 알림"): the notice names the extension the language skipped.
+test('every language that can skip an extension has a skip notice', () => {
+  for (const id of BUILTIN_DEV_IMAGES) {
+    for (const editor of ['cursor', 'code'] as const) {
+      for (const arch of ['amd64', 'arm64', undefined]) {
+        if (LANGUAGES[id].bundle(editor, arch).skipped.length > 0) expect(LANGUAGES[id].skipNotice, `${id} ${editor} ${arch}`).toBeDefined();
+      }
+    }
+  }
+});
+
+test('the Rust skip notice keeps its ID and text', () => {
+  expect(LANGUAGES.rust.skipNotice).toEqual({
+    id: 'rustAnalyzerUnsupportedArch',
+    text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 Cursor용 rust-analyzer가 없어 설치하지 않습니다. 디버거(CodeLLDB)만 설치합니다.',
+  });
+});
+
+test('the C# skip notice names the C# extension, not rust-analyzer', () => {
+  expect(LANGUAGES.csharp.skipNotice).toEqual({
+    id: 'csharpUnsupportedArch',
+    text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 VS Code용 C# 확장이 없어 설치하지 않습니다. 시험 화면(.NET Test Explorer)만 설치합니다.',
+  });
+  expect(LANGUAGES.csharp.skipNotice?.text).not.toContain('rust-analyzer');
 });

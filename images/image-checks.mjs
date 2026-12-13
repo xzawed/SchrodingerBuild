@@ -46,4 +46,12 @@ export const TOOL_CHECKS = {
     [['sh', '-c', 'printf "%s\\n" "$MAVEN_ARGS"'], /^-Daether\.enhancedLocalRepository\.split=true$/m],
     [['tini', '--version'], /^tini version/m],
   ],
+  csharp: [
+    [['dotnet', '--version'], /^10\.0\.\d+$/m],
+    [['bash', '-lc', 'command -v dotnet'], /^\/usr\/bin\/dotnet$/m],
+    [['sh', '-c', 'printf "%s\\n" "$DOTNET_CLI_TELEMETRY_OPTOUT"'], /^1$/m],
+    // The cache volume's mount point: NuGet must keep its HTTP cache there, not at a changed default.
+    [['sh', '-c', 'printf "%s\\n" "$NUGET_HTTP_CACHE_PATH"'], /^\/root\/\.local\/share\/NuGet\/http-cache$/m],
+    [['tini', '--version'], /^tini version/m],
+  ],
 };

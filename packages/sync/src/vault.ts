@@ -32,6 +32,9 @@ export const DEFAULT_VAULT_EXCLUDES: readonly string[] = [
   // clangd's background index (.cache/clangd/index) and other tools' .cache folders: derived, rebuilt each session
   // (M5 language design 3.7).
   '.cache',
+  // .NET's build output and restore state (M5 language design 3.7, requester decision Q4).
+  'bin',
+  'obj',
 ];
 export const DEFAULT_VAULT_MAX_BYTES = 1_048_576;
 export const DEFAULT_VAULT_MAX_FILES = 10_000;

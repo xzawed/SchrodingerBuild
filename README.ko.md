@@ -138,7 +138,7 @@ sequenceDiagram
   CLI->>CLI: 앱이 끝나면 볼륨 삭제, 로그아웃
 ```
 
-실행 토큰으로는 **결과물 키만** 받습니다. 결과물 키로는 봉인 파일(`.sbx`)만 열 수 있으므로, 소프트웨어를 실행할 권한이 있다고 해서 그 소스까지 읽을 수 있는 것은 아닙니다. 빌드 대상은 `schrodinger.yml`에 정의합니다. [examples/](examples/README.md)에 Rust, Go, Python, Node.js, C/C++, Java 빌드 대상을 갖춘 예제 프로젝트가 있습니다.
+실행 토큰으로는 **결과물 키만** 받습니다. 결과물 키로는 봉인 파일(`.sbx`)만 열 수 있으므로, 소프트웨어를 실행할 권한이 있다고 해서 그 소스까지 읽을 수 있는 것은 아닙니다. 빌드 대상은 `schrodinger.yml`에 정의합니다. [examples/](examples/README.md)에 Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트가 있습니다.
 
 ### 키
 
@@ -223,7 +223,7 @@ flowchart LR
   M2 --> M3A["✅ M3-A<br/>봉인 빌드와<br/>실행"]
   M3A --> M3B["✅ M3-B<br/>편집기에서 실행,<br/>테스트, 디버그"]
   M3B --> M4["✅ M4<br/>Git 비교와<br/>병합"]
-  M4 --> M5["🗓️ M5<br/>Node.js, C/C++,<br/>Java, C#"]
+  M4 --> M5["✅ M5<br/>Node.js, C/C++,<br/>Java, C#"]
   M1 -.-> M6["🗓️ M6<br/>클라우드 배포<br/>검증"]
   M3A -.-> DC["🗓️ 배포 자격 증명<br/>무인 실행"]
 ```
@@ -237,7 +237,7 @@ flowchart LR
 | 봉인 빌드와 보호된 실행(`sbuild build`, `sbuild run`) | M3-A | ✅ 완료 |
 | 에디터 컨테이너 안에서 실행·테스트·디버그(Go, Python, Rust). 포워딩한 포트는 이 PC에서만 접속 가능 | M3-B | ✅ 완료 |
 | 암호화된 파일의 Git 비교·병합 내용을 컨테이너 창에서만 평문으로 표시 | M4 | ✅ 완료 |
-| 지원 언어 추가: Node.js(TypeScript), C/C++, Java, C# | M5 | 🚧 진행 중: Node.js(TypeScript), C/C++ 완료 |
+| 지원 언어 추가: Node.js(TypeScript), C/C++, Java, C# | M5 | ✅ 완료 |
 | 같은 서버 이미지를 Railway + Supabase에서 처음부터 끝까지 확인 | M6 | 🗓️ 예정 |
 | 결과물만 열 수 있고 소스는 열 수 없는 무인 실행용 배포 자격 증명 | — | 🗓️ 예정 |
 
@@ -369,8 +369,8 @@ packages/
   ext-ui/         sbuild-ui              호스트 확장: 로그인, 컨테이너·창 관리
   ext-workspace/  sbuild-workspace       컨테이너 확장: 동기화. sbuild-ui에 포함
   cli/            @sbuild/cli            sbuild: 봉인 빌드와 실행. guard/는 Go로 만든 감시 프로세스
-images/                                  개발 이미지(Go, Python, Rust, Node.js, C/C++, Java)와 감시 프로세스
-examples/                                Rust, Go, Python, Node.js, C/C++, Java 빌드 대상을 갖춘 예제 프로젝트
+images/                                  개발 이미지(Go, Python, Rust, Node.js, C/C++, Java, C#)와 감시 프로세스
+examples/                                Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트
 docker/                                  서버 컨테이너 이미지
 docs/                                    사용 안내, 설계, 계획, 실제 환경 검증 보고서
 scripts/                                 CI 검사, Linux 테스트 실행기, e2e 하네스

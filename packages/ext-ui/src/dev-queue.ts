@@ -309,7 +309,7 @@ function named(name: string): Error {
 export const DEV_COMMAND_IDS = ['sbuild.rekey', 'sbuild.importCode'] as const;
 export type DevCommandId = (typeof DEV_COMMAND_IDS)[number];
 /** Canary file name suffixes, so that a language server picks the file up: each fixture language's (`CANARY_FIXTURES`), then `.txt`. */
-export const CANARY_SUFFIXES = ['.go', '.py', '.rs', '.ts', '.cpp', '.java', '.txt'] as const;
+export const CANARY_SUFFIXES = ['.go', '.py', '.rs', '.ts', '.cpp', '.java', '.cs', '.txt'] as const;
 export type CanarySuffix = (typeof CANARY_SUFFIXES)[number];
 export const TREE_ROOTS = ['importSource', 'workspace'] as const;
 export type TreeRoot = (typeof TREE_ROOTS)[number];
@@ -799,6 +799,16 @@ export const CANARY_FIXTURES: Record<
         content:
           `package m3b;\n\nimport static org.junit.jupiter.api.Assertions.fail;\n\nimport org.junit.jupiter.api.Test;\n\n` +
           `class CanaryTest {\n  @Test\n  void ${canaryTest}() {\n    fail("${canaryTest}");\n  }\n}\n`,
+      },
+    ],
+  },
+  csharp: {
+    suffix: '.cs',
+    // `dir` is the test project's folder, whose `<Using Include="Xunit" />` brings `Fact` and `Assert`.
+    files: (dir, canaryTest) => [
+      {
+        path: `${dir}/Canary.cs`,
+        content: `namespace M3b.Tests;\n\npublic class Canary\n{\n    [Fact]\n    public void ${canaryTest}() => Assert.Fail("${canaryTest}");\n}\n`,
       },
     ],
   },
