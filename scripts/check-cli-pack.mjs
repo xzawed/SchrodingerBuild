@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// Packs @sbuild/cli the way `pack:cli` does and checks the tarball: the guard binaries must keep their
-// execute bit. A Linux host bind-mounts them into the build and app containers as the entrypoint, so a
-// 0644 guard makes every container exit 126 (Docker Desktop on Windows shows files as 0777 and hides it).
+// Checks a packed @sbuild/cli tarball: the guard binaries must keep their execute bit. A Linux host bind-mounts
+// them into the build and app containers as the entrypoint, so a 0644 guard makes every container exit 126
+// (Docker Desktop on Windows shows files as 0777 and hides it).
+// With no argument it packs the CLI the way `pack:cli` does, into a temporary folder (CI `cli-docker`). With one
+// argument it checks that tarball instead, so the release workflow checks the file it uploads (roadmap 9.1).
 // Run after `pnpm --filter @sbuild/cli run build:guard` and `pnpm --filter @sbuild/cli build`.
 import { execSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -31,12 +33,23 @@ function tarModes(tar) {
   return modes;
 }
 
-const out = mkdtempSync(join(tmpdir(), 'sbuild-cli-pack-'));
+const args = process.argv.slice(2);
+if (args.length > 1) {
+  // A shell glob that matched two tarballs: which one would be uploaded is unclear.
+  console.error('usage: check-cli-pack.mjs [tarball]');
+  process.exit(2);
+}
+
+const out = args.length === 0 ? mkdtempSync(join(tmpdir(), 'sbuild-cli-pack-')) : undefined;
 try {
-  execSync(`pnpm pack --pack-destination "${out}"`, { cwd: CLI, stdio: ['ignore', 'ignore', 'inherit'] });
-  const [tgz] = readdirSync(out).filter((f) => f.endsWith('.tgz'));
-  if (tgz === undefined) throw new Error('pnpm pack wrote no tarball');
-  const modes = tarModes(gunzipSync(readFileSync(join(out, tgz))));
+  let tarball = args[0];
+  if (out !== undefined) {
+    execSync(`pnpm pack --pack-destination "${out}"`, { cwd: CLI, stdio: ['ignore', 'ignore', 'inherit'] });
+    const [tgz] = readdirSync(out).filter((f) => f.endsWith('.tgz'));
+    if (tgz === undefined) throw new Error('pnpm pack wrote no tarball');
+    tarball = join(out, tgz);
+  }
+  const modes = tarModes(gunzipSync(readFileSync(tarball)));
   let failed = false;
   for (const name of EXECUTABLE) {
     const mode = modes.get(name);
@@ -49,5 +62,5 @@ try {
     process.exitCode = 1;
   }
 } finally {
-  rmSync(out, { recursive: true, force: true });
+  if (out !== undefined) rmSync(out, { recursive: true, force: true });
 }

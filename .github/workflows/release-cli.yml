@@ -1,0 +1,36 @@
+name: Release CLI
+
+# Roadmap 9.1, condition 16: a published release (pre-releases included) gets the packed `sbuild` CLI next to the
+# sbuild-ui.vsix that release-vsix.yml uploads. The tarball is uploaded only after check-cli-pack has seen the guard
+# binaries keep their execute bit in that very file. The workspace extension's VSIX is never uploaded on its own.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: corepack pnpm install --frozen-lockfile
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/cli/guard/go.mod
+          cache: false
+      - run: corepack pnpm --filter @sbuild/cli run build:guard
+      - run: corepack pnpm --filter @sbuild/cli build
+      - run: corepack pnpm pack --pack-destination dist
+        working-directory: packages/cli
+      - run: node scripts/check-cli-pack.mjs packages/cli/dist/sbuild-cli-*.tgz
+      - name: upload the CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" packages/cli/dist/sbuild-cli-*.tgz --clobber

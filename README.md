@@ -30,7 +30,7 @@
 SchrodingerBuild encrypts every file in a repository, whatever the language, and encrypts the file and folder names too. In the repository, its history and every clone, file contents and names are ciphertext; Git's own metadata, such as commit messages, stays readable. Developers edit the code decrypted inside a disposable dev container, and builds decrypt it inside short-lived containers. Without a key from your own key server, the files in a copy of the repository are unreadable.
 
 > [!NOTE]
-> **Pre-release.** Working today: the cryptography library, the self-hosted key server, the editor extension for Cursor and VS Code (edit, run, test and debug inside a container; readable Git diff and merge in the container window), and the `sbuild` command (sealed builds and protected runs). You build the extension and the command from this repository; publishing a GitHub release uploads the VSIX. See the [roadmap](#roadmap).
+> **Pre-release.** Working today: the cryptography library, the self-hosted key server, the editor extension for Cursor and VS Code (edit, run, test and debug inside a container; readable Git diff and merge in the container window), and the `sbuild` command (sealed builds and protected runs). You build the extension and the command from this repository; publishing a GitHub release uploads the VSIX and the packed CLI. See the [roadmap](#roadmap).
 
 ## Why
 
@@ -274,6 +274,8 @@ cursor --install-extension packages/ext-ui/dist/sbuild-ui.vsix    # VS Code: cod
 pnpm --filter @sbuild/cli run pack:cli
 npm install -g packages/cli/dist/sbuild-cli-<version>.tgz
 ```
+
+Publishing a GitHub release uploads the same two files, `sbuild-ui.vsix` and `sbuild-cli-<version>.tgz`, to it. Once a release exists, you can download them and run the two install commands on the downloaded files instead.
 
 Then, in a clone of a protected repository:
 
