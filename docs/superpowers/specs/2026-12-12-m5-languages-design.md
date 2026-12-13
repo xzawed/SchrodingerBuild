@@ -150,7 +150,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
   **[M5-B2 실측]** C/C++의 컨테이너 최대 메모리(언어 서버·시험·디버그까지 돈 두 번째 세션)는 Cursor 1.21–1.37 GiB, VS Code 1.26–1.27 GiB였다. 두 번째 세션의 디버그 전에 큐가 멈춰 정리 전까지 더 떠 있던 Cursor 두 회차는 1.41, 1.54 GiB였다. Cursor는 스파이크 값(1.46 GiB)과 비슷하고, VS Code는 스파이크 값(0.92 GiB)보다 높다. 모두 2 GiB 안이다. 빌드·시험·색인 뒤 `/workspace`는 약 1.6 MB, `/root`는 약 171 MB였다(Cursor, 두 번째 세션 끝). VS Code의 새 세션(빌드 하나 뒤)에서 `/root`는 약 7 MB였다. 그래서 `dev.memory` 기본 2g와 Docker 권장 2 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b2-e2e.md`).
 
-  **[M5-B3 실측]** Java의 컨테이너 최대 메모리(언어 서버·시험·디버그·`mvn install`까지 돈 두 번째 세션)는 Cursor 2.23 GiB, VS Code 2.14 GiB였다. 첫 세션은 1.69, 1.59 GiB, B5(감시 서버와 멈춘 디버그)는 2.15, 1.99 GiB였다. 스파이크 값(Cursor 1.74–2.12, VS Code 1.71 GiB)보다 0.1–0.4 GiB 높고, Docker 권장 2.5 GiB 이상 안이다. `/workspace`는 `mvn install` 뒤에도 100 KiB였고, `/root`는 130–212 MiB였다(편집기 서버, jdt.ls의 작업 공간 저장소와 받은 의존성). 그래서 `dev.memory` 기본 2g와 Docker 권장 2.5 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b3-e2e.md`).
+  **[M5-B3 실측]** Java의 컨테이너 최대 메모리(언어 서버·시험·디버그·`mvn install`까지 돈 두 번째 세션)는 Cursor 2.23 GiB, VS Code 2.14 GiB였다. 첫 세션은 1.69, 1.59 GiB, B5(감시 서버와 멈춘 디버그)는 2.15, 1.99 GiB였다. 스파이크의 최고값(Cursor 2.12, VS Code 1.71 GiB)보다 0.11, 0.43 GiB 높고, Docker 권장 2.5 GiB 이상 안이다. `/workspace`는 `mvn install` 뒤에도 100 KiB였고, `/root`는 130–212 MiB였다(편집기 서버, jdt.ls의 작업 공간 저장소와 받은 의존성). 그래서 `dev.memory` 기본 2g와 Docker 권장 2.5 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b3-e2e.md`).
 
 ## 4. Node.js (`node`, M5-B1)
 
@@ -208,6 +208,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   **[M5-B1 실측]** 이벤트 기반 감시를 두 편집기에서 쟀다(저장 뒤 0.6–3.8초). 위 문장은 이 측정이 조건 12의 전제라는 뜻이다. 이것만으로 조건 12가 충족되지는 않는다. C/C++·Java(`m3b-watch.sh`)와 C#(`dotnet watch`)의 (d)가 각 마일스톤에서 통과할 때까지 조건 12는 "부분"이다([로드맵] 6.4 `[M5-B1 실측]`, `docs/superpowers/reports/2026-12-12-m5b1-e2e.md`).
 
   **[M5-B2 실측]** C/C++의 (d)는 두 편집기에서 통과했다(저장 뒤 1.5–3.6초, `docs/superpowers/reports/2026-12-13-m5b2-e2e.md`). 남은 것은 Java와 C#이다.
+
+  **[M5-B3 실측]** Java의 (d)는 두 편집기에서 통과했다(저장 뒤 1.5–1.7초, `docs/superpowers/reports/2026-12-13-m5b3-e2e.md`). 남은 것은 C#이다.
 
 ## 5. C/C++ (`cpp`, M5-B2)
 
