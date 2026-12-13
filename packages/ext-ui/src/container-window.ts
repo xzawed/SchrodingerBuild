@@ -28,6 +28,7 @@ import {
 } from './container.js';
 import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps } from './bundle-cli.js';
 import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
+import { scanClone } from './clone-check.js';
 import { bundleNotice, bundleToInstall, declinedNotice, installOutcome, languageBundle, type BundleItem } from './extension-bundles.js';
 import { LANGUAGES } from './languages.js';
 import { UntitledSeen, untitledAction } from './end-rules.js';
@@ -61,6 +62,7 @@ import {
   rekeyVerdict,
 } from './rekey-rules.js';
 import { commitsBehindUpstream } from './repo.js';
+import { SESSION_SCAN_TIMEOUT_MS, SessionScan, sessionScanNotice } from './session-scan.js';
 import { watchRepo } from './repo-watcher.js';
 import { clearWrites, updateTogether } from './state-batch.js';
 import { activeKey, installAttemptsKey, parseActiveRecord, type ActiveRecord } from './state-keys.js';
@@ -176,6 +178,8 @@ export class ContainerWindow {
   private timers: Array<ReturnType<typeof setInterval>> = [];
   private pingTimer: ReturnType<typeof setInterval> | undefined;
   private containerTimer: ReturnType<typeof setInterval> | undefined;
+  /** W8: the clone scanned for new foreign entries while the session is open. */
+  private sessionScan: SessionScan | undefined;
   private checkingContainer = false;
   private startInFlight = false;
   private watcher: { dispose(): void } | undefined;
@@ -302,6 +306,8 @@ export class ContainerWindow {
     } finally {
       gitWatch?.dispose();
     }
+    this.sessionScan?.stop();
+    this.sessionScan = undefined;
     this.monitor?.stop();
     for (const t of this.timers.splice(0)) clearInterval(t);
     this.pingTimer = undefined;
@@ -422,6 +428,7 @@ export class ContainerWindow {
     });
     // From here on, also while the setup below waits on the editor.
     this.startContainerCheck();
+    this.startSessionScan();
     this.watchUntitled();
     this.token = await ctx.tokens.get(record.projectId, record.cloneId);
     if (this.token === undefined) return this.end('stopped');
@@ -1152,6 +1159,25 @@ export class ContainerWindow {
     if (this.containerTimer !== undefined || this.ending !== undefined) return;
     this.containerTimer = setInterval(() => void this.checkContainer(), CONTAINER_CHECK_MS);
     this.timers.push(this.containerTimer);
+  }
+
+  /**
+   * W8 (roadmap 8.1): the end check's scanner and baseline on an interval, so a plaintext `.gitattributes` planted
+   * through /repo is reported before the user commits on the host. Counts only; stopLoops stops it.
+   */
+  private startSessionScan(): void {
+    if (this.sessionScan !== undefined || this.ending !== undefined) return;
+    const { ctx, record } = this;
+    this.sessionScan = new SessionScan({
+      scan: () => scanClone(record.clonePath, { deadlineMs: SESSION_SCAN_TIMEOUT_MS }),
+      baseline: record.cloneBaseline ?? 'unknown',
+      notify: (count) => {
+        const { id, severity, text } = sessionScanNotice(count);
+        void ctx.prompts.message(id, severity, text, undefined);
+      },
+      log: (line) => ctx.log(line),
+    });
+    this.sessionScan.start();
   }
 
   private async checkContainer(): Promise<void> {

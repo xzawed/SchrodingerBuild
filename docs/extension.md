@@ -192,6 +192,12 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 - 기준이 없는데 이 클론의 컨테이너가 남아 있었거나, 다 지워졌는지 확인하지 못하면 기준을 "모름"으로 둔다. 그 세션 끝에는 개수를 모르는 채로 안내를 띄운다.
 - 기준은 클론마다 세션이 끝나도 남는다(`globalState`의 `sbuild.cloneTrust/<클론 ID>`, 해시만). 세션을 시작할 때 "믿지 않음"으로 바꾸고, 끝 검사가 깨끗하거나 사용자가 `그래도 열기`를 고르면 그때의 검사 결과를 기준으로 "믿음"이 된다. 시작할 때 새로 찾은 결과를 기준으로 쓰는 것은 "믿음"이고, 남은 컨테이너가 없고, 그 검사가 끝까지 됐을 때뿐이다. 기록은 그것을 쓴 폴더를 함께 적어, `.git`째 복사해 같은 클론 ID를 가진 다른 폴더에서는 믿지 않는다. 끝에서 "믿음"으로 바꾸기 직전에 그 클론의 컨테이너가 하나라도 있거나 검사 결과가 상한을 넘으면 바꾸지 않는다. 그 밖에는 이전 기준을 이어 써서, 편집기가 죽었거나 안내를 닫은 세션의 컨테이너가 쓴 항목은 다음 세션에도 새 항목으로 센다. 시작할 때 그런 항목이 있으면 개수를 알린다(`cloneForeignEntriesAtStart`).
 - 세션 기록(기준 포함)은 검사와 안내가 끝나 창을 바꾸기 직전에 지운다. 그 사이 편집기가 죽어도 다음 시작이 비교할 수 있다. 컨테이너 제거를 확인하지 못한 경우는 지우지 않는다(위).
+- **세션 중 검사(W8):** 세션이 열린 동안에도 컨테이너 창이 뜬 때부터 30초마다 같은 검사를 같은 기준으로 한다(`packages/ext-ui/src/session-scan.ts`). 기준에 없던 항목이 생기거나 바뀌면 컨테이너 창에 "편집 중에 저장소 폴더에 암호문이 아닌 항목이 N개 새로 생기거나 바뀌었습니다… 세션이 끝날 때까지 호스트에서 이 저장소로 git add나 git commit을 하지 마세요…"를 띄운다(`cloneForeignEntriesDuringSession`, 모달 아님). 개수만 알린다. 컨테이너가 심은 평문 `.gitattributes`가 세션 중 사용자의 호스트 `git add`에 걸리는 것을 커밋 전에 알리려는 것이다(아래 "호스트 git", M4 설계 12장).
+  - 이미 알린 항목은 다시 알리지 않는다. 같은 파일도 내용이 바뀌면 새 항목이다. 컨테이너 창을 다시 불러오면 같은 항목을 한 번 더 알린다.
+  - 읽지 못하는 폴더가 있으면 개수를 모르는 채로 세션에 한 번 알린다. 검사가 10초를 넘기거나 클론 루트를 읽지 못하면 알리지 않고 출력 창에 한 줄만 남긴다. 그래서 10초 안에 다 걷지 못하는 큰 클론에서는 세션 중 경고가 뜨지 않는다. 세션 끝 검사는 어느 경우든 그대로 한다.
+  - 심은 뒤 알림까지 길면 30초와 검사 시간이 걸린다. 그 사이의 호스트 커밋은 막지 못한다.
+  - 기준이 세션 끝 검사와 같으므로, 지난 세션이 비정상으로 끝나 시작할 때 이미 알린 항목(`cloneForeignEntriesAtStart`, `cloneForeignEntriesAfterCrash`)을 첫 세션 중 검사가 한 번 더 셀 수 있다.
+  - 세션 중 검사는 기준과 신뢰 기록을 바꾸지 않는다. 세션이 끝나기 시작하면 멈추고, 그때 돌던 검사의 결과는 버린다.
 
 ## 임시본 (`.sbuild-draft-`)
 
@@ -445,7 +451,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
   - 상태는 `--no-optional-locks`로 읽어 `index.lock`을 잡지 않는다. `--ignore-submodules=all`로 하위 모듈 안에서 git을 돌리지 않는다. 이름 바꿈은 지운 파일과 새 파일로 보인다(`--no-renames`).
   - 편집기 환경의 `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_CEILING_DIRECTORIES`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`·`GIT_CONFIG_KEY_*`·`GIT_CONFIG_VALUE_*`는 넘기지 않는다. `GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`을 둔다.
 - 그래서 컨테이너가 작업 트리에 심은 `.gitattributes`(필터, `text`, `working-tree-encoding`), 저장소 설정의 fsmonitor, 훅은 이 호출에서 돌지 않는다. 사용자가 `.git/info/attributes`나 전역 `core.attributesFile`에 둔 속성(필터 등)은 막지 못한다. 컨테이너가 쓸 수 없는 곳이라 받아들인다(M4 설계 7.1 S5). 사용자 설정의 `include.path`나 `includeIf`가 클론 작업 트리 안의 파일을 가리키면 컨테이너가 그 파일로 `core.attributesFile`이나 필터를 정할 수 있는데, 이것도 막지 못한다.
-- 사용자가 호스트에서 직접 부르는 `git add`, `git commit`에는 이 막음이 없다(M4 설계 12장 후속). 재암호화 확인 창이 upstream보다 뒤처진 커밋 수를 셀 때는 `git -C <클론> -c core.fsmonitor=false rev-list --count HEAD..@{upstream} --` 하나만 부른다. `.git`의 ref, 설정, 커밋 객체만 읽고 작업 트리, 인덱스, `.gitattributes`는 읽지 않는다. 환경 변수는 위와 같이 정리하고, 클론 밖 폴더(`git-empty-hooks`)에서 돌린다. 위의 `include.path`·`includeIf` 한계는 이 호출에도 그대로다.
+- 사용자가 호스트에서 직접 부르는 `git add`, `git commit`에는 이 막음이 없다(M4 설계 12장 후속). 대신 세션 중 클론 검사가 심은 `.gitattributes` 같은 낯선 항목을 30초마다 찾아 개수를 알린다(위 "호스트 클론 검사"의 "세션 중 검사"). 알리기만 하고 사용자의 git은 막지 않는다. 재암호화 확인 창이 upstream보다 뒤처진 커밋 수를 셀 때는 `git -C <클론> -c core.fsmonitor=false rev-list --count HEAD..@{upstream} --` 하나만 부른다. `.git`의 ref, 설정, 커밋 객체만 읽고 작업 트리, 인덱스, `.gitattributes`는 읽지 않는다. 환경 변수는 위와 같이 정리하고, 클론 밖 폴더(`git-empty-hooks`)에서 돌린다. 위의 `include.path`·`includeIf` 한계는 이 호출에도 그대로다.
 - 하위 모듈, 심볼릭 링크, 엔진 임시 파일(`.sbtmp-`) 항목은 목록에 넣지 않는다. 항목이 1만 개를 넘으면 충돌 항목을 먼저 넣고 나머지를 자른다. 상태 출력이 64 MiB를 넘으면 그때까지 받은 온전한 항목만 쓰고 잘린 것으로 표시한다. git은 충돌과 추적 중인 파일의 변경을 추적하지 않는 파일보다 먼저 내므로, 추적하지 않는 파일이 아주 많아도 충돌 항목은 남는다.
 - 객체는 마지막 상태에 나온 blob ID로만 읽는다(`cat-file --batch-check`로 종류와 크기를 본 뒤 `--batch`, 객체마다 8 MiB). `HEAD:경로` 같은 이름, 커밋, 트리는 읽지 않는다.
 - 해결 표시는 `git ls-files -u`로 아직 충돌 항목인지 다시 확인한 경로만 한 번의 `git add`로 더한다(경로는 표준 입력으로 넘기고 그대로의 이름으로 읽는다). 하나라도 실패하면 아무것도 더해지지 않는다. 사용자의 git이 `index.lock`을 잡고 있으면 실패하고, 상태 읽기는 그래도 된다.
