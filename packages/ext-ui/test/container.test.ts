@@ -520,6 +520,10 @@ test('machineSettings has the three autosave values from design 7', () => {
     'lldb-dap.executable-path': '/usr/bin/lldb-dap-19',
     'lldb-dap.initCommands': ['settings set target.disable-aslr false'],
     'lldb-dap.disableASLR': false,
+    'java.server.launchMode': 'Standard',
+    'java.configuration.updateBuildConfiguration': 'automatic',
+    'java.debug.settings.onBuildFailureProceed': true,
+    'redhat.telemetry.enabled': false,
     'dev.containers.copyGitConfig': false,
     'dev.containers.enableSSHAgentForwarding': false,
     'dev.containers.enableGPGAgentForwarding': false,
@@ -610,12 +614,19 @@ test('runArgs mounts each dev cache volume at its fixed path', () => {
   expect(devCacheVolume(PROJECT, 'pip')).toBe('sbuild-devcache-0123abcd-pip');
 });
 
+// M5-B3: Maven's split local repository keeps downloads in cached/ and the project's own installs in installed/, so
+// only cached/ goes on the disk volume (M5 language design 3.6).
+test("the maven cache mounts on the split repository's cached folder", () => {
+  const caches = mounts(runArgs({ ...base(), caches: ['maven'] })).filter((x) => x.includes('sbuild-devcache-'));
+  expect(caches).toEqual(['type=volume,source=sbuild-devcache-0123abcd-maven,target=/root/.m2/repository/cached']);
+});
+
 // M3-B final review: pip keeps wheels it builds from a versioned source archive (tox, `pip install dist/x-1.0.tar.gz`)
 // in `wheels/` under its cache folder. Those are built from the project's own code, so only the HTTP cache (what was
 // downloaded) goes on the disk volume; `wheels/` stays in the tmpfs /root.
 test('the pip cache volume holds only pip HTTP cache, never its wheel cache', () => {
   expect(devCacheTarget('pip')).toBe('/root/.cache/pip/http-v2');
-  for (const name of ['go-modules', 'pip', 'cargo-registry', 'cargo-git'] as const) {
+  for (const name of ['go-modules', 'pip', 'cargo-registry', 'cargo-git', 'maven'] as const) {
     const target = devCacheTarget(name);
     expect('/root/.cache/pip/wheels'.startsWith(`${target}/`) || target === '/root/.cache/pip/wheels').toBe(false);
   }
@@ -721,6 +732,15 @@ test('machineSettings carries the C/C++ keys', () => {
   expect(s['lldb-dap.executable-path']).toBe('/usr/bin/lldb-dap-19');
   expect(s['lldb-dap.initCommands']).toEqual(['settings set target.disable-aslr false']);
   expect(s['lldb-dap.disableASLR']).toBe(false);
+});
+
+// M5-B3: the Java extensions' four keys (M5 language design 3.5).
+test('machineSettings carries the Java keys', () => {
+  const s = machineSettings();
+  expect(s['java.server.launchMode']).toBe('Standard');
+  expect(s['java.configuration.updateBuildConfiguration']).toBe('automatic');
+  expect(s['java.debug.settings.onBuildFailureProceed']).toBe(true);
+  expect(s['redhat.telemetry.enabled']).toBe(false);
 });
 
 // M3-B Task 6: the editor's git config copy (design 5.9).
