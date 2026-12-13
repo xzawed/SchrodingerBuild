@@ -13,13 +13,13 @@ export const SESSION_SCAN_TIMEOUT_MS = 10_000;
 
 /** Counts only: never a path, a name or a digest. */
 export function sessionScanNotice(count: number | undefined): {
-  id: 'cloneForeignEntriesDuringSession';
+  id: 'cloneForeignEntriesMidSession';
   severity: 'warn';
   text: string;
 } {
   const n = count === undefined ? '몇 개' : `${count}개`;
   return {
-    id: 'cloneForeignEntriesDuringSession',
+    id: 'cloneForeignEntriesMidSession',
     severity: 'warn',
     text: `SchrodingerBuild: 편집 중에 저장소 폴더에 암호문이 아닌 항목이 ${n} 새로 생기거나 바뀌었습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있습니다. 세션이 끝날 때까지 호스트에서 이 저장소로 git add나 git commit을 하지 마세요. 세션이 끝날 때 다시 묻습니다.`,
   };

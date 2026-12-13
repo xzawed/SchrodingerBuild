@@ -59,7 +59,8 @@ export const MESSAGE_IDS = [
   'cloneNotReopened',
   'cloneForeignEntriesAfterCrash',
   'cloneForeignEntriesAtStart',
-  'cloneForeignEntriesDuringSession',
+  // Under 32 characters: the dev harness log treats longer ids as tokens and redacts them (dev-log.ts).
+  'cloneForeignEntriesMidSession',
   'projectConfigUnreadable',
   'projectConfigUnknownKeys',
   'dockerUnavailable',
