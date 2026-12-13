@@ -100,7 +100,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - C/C++는 패키지 관리자를 쓰지 않으므로([로드맵] 3.2) 캐시가 없다. CMake `FetchContent`는 빌드 폴더(작업 공간)에 받는다.
 - **`nuget`은 효과를 재고 내놓는다.** HTTP 캐시에 `.nupkg`가 들어 다음 세션의 복원이 다시 받지 않는지는 재지 않았다. M5-B4 실측에서 효과가 없으면 `nuget` 이름을 목록에서 뺀다. 전역 패키지 폴더로 옮기지 않는다.
 
-  **[M5-B4 실측]** 효과가 있다. 같은 프로필의 다음 세션(새 컨테이너)에서 네트워크를 막고 빈 전역 패키지 폴더로 실측 예제의 `dotnet restore test`를 돌리자 HTTP 캐시만으로 성공했다(두 편집기 모두 캐시 적중 29, 네트워크 요청 0, 패키지 13, 1.7–2.2초). 그래서 `nuget`을 목록에 둔다. 앞 세션이 받은 지 약 10분 뒤에 잰 것이다. NuGet이 30분 뒤 다시 묻는 응답이 있어, 그보다 오래된 캐시로 네트워크 없이 복원되는지는 재지 않았다(`docs/superpowers/reports/2026-12-13-m5b4-e2e.md` "`nuget` 캐시").
+  **[M5-B4 실측]** 효과가 있다. 같은 프로필의 다음 세션(새 컨테이너)에서 네트워크를 막고 빈 전역 패키지 폴더로 실측 예제의 `dotnet restore test`를 돌리자 HTTP 캐시만으로 성공했다(두 편집기 모두 캐시 적중 29, 네트워크 요청 0, 패키지 13, 1.7–2.2초). 그래서 `nuget`을 목록에 둔다. 앞 세션이 받은 지 약 10분 뒤에 잰 것이다. NuGet 문서는 HTTP 캐시의 응답을 30분 동안 다시 묻지 않고 쓴다고 하므로(재지 않음), 그보다 오래된 캐시로 네트워크 없이 복원되는지는 재지 않았다(`docs/superpowers/reports/2026-12-13-m5b4-e2e.md` "`nuget` 캐시").
 - **`maven`의 분할 설정**(`aether.enhancedLocalRepository.split`, 접두사 `cached`·`installed`)은 Maven 3.9의 저장소 해석기 설정으로 알고 있다. 키 이름과 동작은 이 설계가 재지 않았다. 등록 PR이 이미지에서 확인하고, B4가 `installed/`와 `cached/`를 함께 봐서 판정한다.
 - **`/root`(2 GiB, 고정)의 압박:** 볼륨 밖의 것은 모두 `/root` tmpfs에 남는다. C#의 전역 패키지 폴더는 캐시를 켜도 늘 `/root`다. Java도 `maven`을 켜지 않으면 `~/.m2` 전체가 `/root`다. jdt.ls의 작업 공간 데이터도 여기에 생긴다([스파이크] 162행). n.5에서 실측 예제의 `/root` 사용량을 적는다. 대표 프로젝트가 2 GiB에 가까우면 후속 설계로 넘긴다(`/root` 크기는 M3-B가 고정했다).
 
@@ -154,7 +154,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 
   **[M5-B3 실측]** Java의 컨테이너 최대 메모리(언어 서버·시험·디버그·`mvn install`까지 돈 두 번째 세션)는 Cursor 2.23 GiB, VS Code 2.14 GiB였다. 첫 세션은 1.69, 1.59 GiB, B5(감시 서버와 멈춘 디버그)는 2.15, 1.99 GiB였다. 스파이크의 최고값(Cursor 2.12, VS Code 1.71 GiB)보다 0.11, 0.43 GiB 높고, Docker 권장 2.5 GiB 이상 안이다. `/workspace`는 `mvn install` 뒤에도 100 KiB였고, `/root`는 130–212 MiB였다(편집기 서버, jdt.ls의 작업 공간 저장소와 받은 의존성). 그래서 `dev.memory` 기본 2g와 Docker 권장 2.5 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b3-e2e.md`).
 
-  **[M5-B4 실측]** C#의 컨테이너 최대 메모리는 B5 세션(Roslyn LS, `dotnet watch`, 멈춘 디버그)에서 Cursor 1.71 GiB, VS Code 2.00 GiB였다. 언어 서버·시험·디버그·`dotnet pack`·핫 리로드까지 돈 두 번째 세션은 1.44, 1.88 GiB, 첫 세션은 1.53, 1.37 GiB였다. 스파이크 값(Cursor 2.09, VS Code 1.56 GiB)과 비교해 Cursor는 낮고 VS Code는 0.44 GiB 높으며, Docker 권장 2.5 GiB 이상 안이다. `/workspace`는 복원·시험·`dotnet pack` 뒤 6.4 MiB, `/root`는 69–215 MiB였다(VS Code가 큼, 내용은 나눠 재지 않음). 그래서 `dev.memory` 기본 2g와 Docker 권장 2.5 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b4-e2e.md`).
+  **[M5-B4 실측]** C#의 컨테이너 최대 메모리는 B5 세션(Roslyn LS, `dotnet watch`, 멈춘 디버그)에서 Cursor 1.71 GiB, VS Code 2.00 GiB였다. 언어 서버·시험·디버그·`dotnet pack`·핫 리로드까지 돈 두 번째 세션은 1.44, 1.88 GiB, 첫 세션은 1.53, 1.37 GiB였다. 스파이크 값(Cursor 2.09, VS Code 1.56 GiB)과 비교해 Cursor는 낮고 VS Code는 0.44 GiB 높으며, Docker 권장 2.5 GiB 이상 안이다. `/workspace`는 복원·시험·`dotnet pack` 뒤 6.4 MiB(VS Code 두 번째 세션. Cursor의 전체 큐는 `df` 표본이 없다), `/root`는 Cursor B5 69.2 MiB, VS Code 214.8 MiB였다(무엇이 차지했는지는 나눠 재지 않음). 그래서 `dev.memory` 기본 2g와 Docker 권장 2.5 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b4-e2e.md`).
 
 ## 4. Node.js (`node`, M5-B1)
 
