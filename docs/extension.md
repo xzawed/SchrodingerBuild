@@ -533,7 +533,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | Node.js | `vitest.explorer`(시험 화면. TypeScript 언어 서버와 디버거는 편집기 내장) | 같음 |
 | C/C++ | `llvm-vs-code-extensions.vscode-clangd`, `llvm-vs-code-extensions.lldb-dap`(디버거는 이미지의 `lldb-dap-19`), `matepek.vscode-catch2-test-adapter`(C++ TestMate, 시험 화면). M5-A 스파이크에서 Cursor가 신뢰를 두 번 물었다 | 같음 |
 | Java | `redhat.java`(jdt.ls), `vscjava.vscode-java-debug`, `vscjava.vscode-java-test`(시험 화면). 셋 다 마켓 확장이고, `vscode-java-test`가 의존하는 둘이 앞의 두 항목이라 함께 설치되는 확장이 없다. 게시자가 둘(`redhat`, `vscjava`)이라 M5-A 스파이크에서 Cursor가 신뢰를 두 번 물었다. Extension Pack for Java(`vscjava.vscode-java-pack`)는 쓰지 않는다 | 같음 |
-| C# | `muhammad-sammy.csharp`(Open VSX의 C# 확장 포크. Roslyn LS와 디버거 netcoredbg가 들어 있다), `nifty.nifty-dotnet`(.NET Test Explorer, 시험 화면). 포크가 의존하는 `ms-dotnettools.vscode-dotnet-runtime`(MIT)이 함께 설치된다. M5-A 스파이크에서 Cursor가 신뢰를 1–2번 물었다 | amd64: `ms-dotnettools.vscode-dotnet-runtime`(마켓), 포크의 고정 VSIX(linux-x64, VS Code 마켓에 포크가 없다), `nifty.nifty-dotnet` 순서. 그 밖의 아키텍처: 포크와 런타임 확장 없이 `nifty.nifty-dotnet`만. 고정 VSIX는 서버 CLI의 VSIX 설치(M5-B4 Task 2)부터 설치된다 |
+| C# | `muhammad-sammy.csharp`(Open VSX의 C# 확장 포크. Roslyn LS와 디버거 netcoredbg가 들어 있다), `nifty.nifty-dotnet`(.NET Test Explorer, 시험 화면). 포크가 의존하는 `ms-dotnettools.vscode-dotnet-runtime`(MIT)이 함께 설치된다. M5-A 스파이크에서 Cursor가 신뢰를 1–2번 물었다 | amd64: `ms-dotnettools.vscode-dotnet-runtime`(마켓), 포크의 고정 VSIX(linux-x64, VS Code 마켓에 포크가 없다), `nifty.nifty-dotnet` 순서. 그 밖의 아키텍처: 포크와 런타임 확장 없이 `nifty.nifty-dotnet`만. |
 
 - **설치 전 안내:** 설치할 확장과 함께 설치되는 확장의 이름, 이 확장들이 평문 코드를 읽는다는 것을 한 번 알린다(`languageBundleNotice`). Cursor에서 `ms-python.debugpy`는 `ms-python.python`과 `anysphere.cursorpyright`를 함께 설치한다. VS Code에서는 `ms-python.python`과 그 확장 묶음의 `ms-python.vscode-pylance`, `ms-python.vscode-python-envs`가 함께 설치된다(M3-B 실측 B10). 이 언어 서버들은 컨테이너 편집기 설정으로 끈다(위 "컨테이너 안 편집기 설정"). Pylance는 이것으로 돌지 않았고, Cursor의 cursorpyright는 돈다.
 - **Cursor의 게시자 신뢰:** Cursor는 아직 신뢰하지 않은 게시자의 확장을 설치할 때 "Do you trust the publisher?"를 묻고, 설치 명령은 그 답을 기다린다. 묻는지는 게시자와 프로필에 따라 다르다(Task 5 확인: `detachhead`, `golang`은 물었고 `ms-python`, `vadimcn`은 묻지 않았다. M3-B 실측에서는 새 프로필에서 `vadimcn`도 물었다). 설치는 배경에서 항목마다 하나씩 하고, 항목마다 최대 10분 기다린다. 편집은 막지 않는다.
@@ -543,7 +543,8 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
   - 묶음은 컨테이너 확장 볼륨에 없는 확장만 설치한다. 그래서 고정판을 바꿔도 이미 rust-analyzer가 있는 볼륨에는 닿지 않는다. 이미 설치된 확장을 다시 설치하면 Cursor가 게시자 신뢰를 또 묻기 때문이다(설계 5.5).
 - **C# 포크(VS Code):** VS Code 마켓에는 `muhammad-sammy.csharp`가 없다. 그래서 Open VSX의 linux-x64 VSIX 11.10.5-ga83ff0cc93을 `sbuild-ui`에 넣는다(`pinned-resources.json`, 약 82 MB, 크기와 SHA-256으로 고정). Microsoft의 C# 확장(`ms-dotnettools.csharp`)과 C# Dev Kit은 쓰지 않는다(Microsoft 전용 라이선스). 의존 확장 `ms-dotnettools.vscode-dotnet-runtime`은 Microsoft가 게시했지만 MIT이고 Open VSX에도 있다. 서버 CLI가 VSIX의 의존 확장을 받는지 재지 않았으므로 VS Code는 그 확장을 먼저 마켓 항목으로 설치한다. 이미지가 amd64가 아니면 포크와 런타임 확장을 설치하지 않는다.
 - **판 고정:** Cursor의 설치 명령은 `id@판`을 받지 못한다(Task 5 확인: 마켓이 503을 돌려준다). 그래서 마켓 확장은 설치할 때의 최신 판이다. Cursor의 rust-analyzer와 VS Code의 C# 포크만 VSIX 판으로 고정된다.
-- **VS Code:** 편집기 서버 CLI로 항목마다 설치한다. 이 경로는 신뢰를 묻지 않으므로 안내만 한다.
+- **VS Code:** 편집기 서버 CLI(`code-server --install-extension`)로 항목마다 하나씩 설치한다. 항목마다 85초(`timeout`)다. 이 경로는 신뢰를 묻지 않으므로 안내만 한다. VSIX 항목(C# 포크)은 `sbuild-ui`에 든 파일을 컨테이너의 `/tmp/sbuild-lang.vsix`로 복사한 뒤(상한 120초) 그 파일로 설치하고(`--force`), 성공하든 실패하든 그 파일을 지운다(`packages/ext-ui/src/bundle-cli.ts`). 복사나 설치가 실패한 항목은 실패 하나로 세고 다음 항목을 계속 설치한다. 하나라도 실패하면 "언어 확장을 설치하지 못했습니다"를 띄운다.
+- **아키텍처 생략 알림:** 묶음이 아키텍처 때문에 확장을 빼면 그 언어의 알림을 한 번 띄운다. Rust(Cursor, amd64가 아님)는 `rustAnalyzerUnsupportedArch`, C#(VS Code, amd64가 아님)은 `csharpUnsupportedArch`("이 컨테이너의 아키텍처에는 VS Code용 C# 확장이 없어 설치하지 않습니다. 시험 화면(.NET Test Explorer)만 설치합니다.")다. 문구는 언어 항목(`packages/ext-ui/src/languages.ts`의 `skipNotice`)에 있다.
 
 ## 개발 이미지
 

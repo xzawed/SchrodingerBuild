@@ -1,0 +1,99 @@
+import { expect, test } from 'vitest';
+import { LANG_VSIX_IN_CONTAINER, runServerCliSteps, serverCliSteps, type CliStep } from '../src/bundle-cli.js';
+import { languageBundle } from '../src/extension-bundles.js';
+
+// M5-B4 Task 2: VS Code installs a language bundle with the editor server CLI, VSIX items from a file it copies into
+// the container first (M5 language design 3.4, 7).
+
+const DIR = '/root/.vscode-server/bin/abc123';
+
+test('a gallery item installs by ID under timeout', () => {
+  expect(serverCliSteps([{ id: 'nifty.nifty-dotnet', from: 'gallery' }], DIR)).toEqual([
+    { kind: 'gallery', id: 'nifty.nifty-dotnet', argv: ['timeout', '85', `${DIR}/bin/code-server`, '--install-extension', 'nifty.nifty-dotnet'] },
+  ]);
+});
+
+test('a VSIX item is copied to /tmp then installed from the file with --force', () => {
+  expect(LANG_VSIX_IN_CONTAINER).toBe('/tmp/sbuild-lang.vsix');
+  expect(serverCliSteps([{ id: 'muhammad-sammy.csharp', from: 'vsix', resource: 'csharp-linux-x64.vsix' }], DIR)).toEqual([
+    {
+      kind: 'vsix',
+      id: 'muhammad-sammy.csharp',
+      resource: 'csharp-linux-x64.vsix',
+      copyTo: '/tmp/sbuild-lang.vsix',
+      argv: ['timeout', '85', `${DIR}/bin/code-server`, '--install-extension', '/tmp/sbuild-lang.vsix', '--force'],
+    },
+  ]);
+});
+
+test('keeps the bundle order', () => {
+  // The .NET runtime extension first: the fork depends on it (M5-B4 plan).
+  const steps = serverCliSteps(languageBundle('csharp', 'code', 'amd64').items, DIR);
+  expect(steps.map((s) => [s.kind, s.id])).toEqual([
+    ['gallery', 'ms-dotnettools.vscode-dotnet-runtime'],
+    ['vsix', 'muhammad-sammy.csharp'],
+    ['gallery', 'nifty.nifty-dotnet'],
+  ]);
+});
+
+/** Runs the steps against made-up results; records what ran. */
+async function run(steps: CliStep[], results: { copy?: Record<string, boolean>; install?: Record<string, boolean> }, endAfter?: string) {
+  const calls: string[] = [];
+  let ended = false;
+  const counts = await runServerCliSteps(
+    steps,
+    {
+      copy: async (step) => {
+        calls.push(`copy ${step.id}`);
+        return results.copy?.[step.id] ?? true;
+      },
+      install: async (step) => {
+        calls.push(`install ${step.id}`);
+        if (step.id === endAfter) ended = true;
+        return results.install?.[step.id] ?? true;
+      },
+      remove: async (step) => {
+        calls.push(`remove ${step.id}`);
+      },
+    },
+    () => ended,
+  );
+  return { counts, calls };
+}
+
+const STEPS = serverCliSteps(languageBundle('csharp', 'code', 'amd64').items, DIR);
+
+test('a failed copy or install counts one failure and moves on', async () => {
+  // Review Focus 2: an 82 MB copy that fails skips that install, removes the partial file and goes on to the next item.
+  const copyFailed = await run(STEPS, { copy: { 'muhammad-sammy.csharp': false } });
+  expect(copyFailed.counts).toEqual({ installed: 2, failed: 1 });
+  expect(copyFailed.calls).toEqual([
+    'install ms-dotnettools.vscode-dotnet-runtime',
+    'copy muhammad-sammy.csharp',
+    'remove muhammad-sammy.csharp',
+    'install nifty.nifty-dotnet',
+  ]);
+  const installFailed = await run(STEPS, { install: { 'muhammad-sammy.csharp': false, 'nifty.nifty-dotnet': false } });
+  expect(installFailed.counts).toEqual({ installed: 1, failed: 2 });
+  expect(installFailed.calls).toEqual([
+    'install ms-dotnettools.vscode-dotnet-runtime',
+    'copy muhammad-sammy.csharp',
+    'install muhammad-sammy.csharp',
+    'remove muhammad-sammy.csharp',
+    'install nifty.nifty-dotnet',
+  ]);
+});
+
+test('all installed counts every step', async () => {
+  expect((await run(STEPS, {})).counts).toEqual({ installed: 3, failed: 0 });
+});
+
+test('stops once the session ends, and still removes the copied file', async () => {
+  const ended = await run(STEPS, {}, 'muhammad-sammy.csharp');
+  expect(ended.calls).toEqual([
+    'install ms-dotnettools.vscode-dotnet-runtime',
+    'copy muhammad-sammy.csharp',
+    'install muhammad-sammy.csharp',
+    'remove muhammad-sammy.csharp',
+  ]);
+});

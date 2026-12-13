@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { render } from './m3b-render.mjs';
+import { pinnedVersion, render } from './m3b-render.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const TEMPLATES = join(ROOT, 'scripts', 'e2e', 'm3b');
@@ -31,6 +31,7 @@ const launchVars = (template) => ({
   markerGit: 'C:/work/b11-git-marker',
   markerTask: 'C:/work/b11-task-marker',
   rustAnalyzerPin: '0.3.0',
+  csharpPin: '11.10.5-gabc',
   m4Fixture: 'C:\\repo\\scripts\\e2e\\fixtures\\m4',
   ...(template.includes('{{m4Seed}}') ? { m4Seed: 'C:\\work\\seed' } : {}),
 });
@@ -84,4 +85,19 @@ test('renders every queue template', () => {
     const template = readFileSync(file, 'utf8');
     assert.doesNotThrow(() => JSON.parse(render(template, launchVars(template), ctx)), file);
   }
+});
+
+// M5-B4 Task 2: B10's pins come from pinned-resources.json. The C# fork's version has a suffix after the patch number.
+test('pinnedVersion reads both B10 pins', () => {
+  const pins = JSON.parse(readFileSync(join(ROOT, 'packages', 'ext-ui', 'pinned-resources.json'), 'utf8'));
+  assert.equal(pinnedVersion(pins, 'rust-analyzer-linux-x64.vsix'), '0.3.3113');
+  assert.equal(pinnedVersion(pins, 'csharp-linux-x64.vsix'), '11.10.5-ga83ff0cc93');
+  assert.equal(render('"{{csharpPin}}"', { csharpPin: pinnedVersion(pins, 'csharp-linux-x64.vsix') }, ctx), '"11.10.5-ga83ff0cc93"');
+});
+
+test('pinnedVersion refuses a missing entry and a version that is not plain text for sh', () => {
+  for (const version of ['1.2', '1.2.3 x', '1.2.3-$(x)', '1.2.3-', '1.2.3-a*', 3]) {
+    assert.throws(() => pinnedVersion({ 'x.vsix': { version } }, 'x.vsix'), /x\.vsix/);
+  }
+  assert.throws(() => pinnedVersion({}, 'x.vsix'), /x\.vsix/);
 });
