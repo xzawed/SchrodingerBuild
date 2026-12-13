@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // M3-A measurement (plan docs/superpowers/plans/2026-11-27-m3a-sealed-build-run.md Task 10): the
-// examples/ project (targets rust, go, python, node, cpp) sealed by `sbuild build` and run by `sbuild run` against
+// examples/ project (targets rust, go, python, node, cpp, java) sealed by `sbuild build` and run by `sbuild run` against
 // the on-prem stack of onprem.mjs.
 //
 // One process does all of it, so the canary lives only in this process's memory: the copy of
@@ -10,7 +10,7 @@
 //
 //   node scripts/e2e/onprem.mjs up                       first: server, admin, dev1, dev2, a project
 //   pnpm build && pnpm --filter @sbuild/cli run build:guard
-//   node scripts/e2e/m3a.mjs run [--targets rust,go,python,node,cpp] [--r9 <path>,...] [--hold] [--testbed <owner/name>]
+//   node scripts/e2e/m3a.mjs run [--targets rust,go,python,node,cpp,java] [--r9 <path>,...] [--hold] [--testbed <owner/name>]
 //   node scripts/e2e/m3a.mjs r9 --paths expired --refresh-ttl <s>   after onprem.mjs env REFRESH_TOKEN_TTL_SEC=<s>
 //   node scripts/e2e/m3a.mjs clean                      the e2e project's containers, volumes, env images, work folder
 //
@@ -41,9 +41,9 @@ const BASE = 'http://127.0.0.1:8080';
 const CLI = join(ROOT, 'packages', 'cli', 'dist', 'sbuild.mjs');
 const EXAMPLES = join(ROOT, 'examples');
 const PLACEHOLDER = '__SBUILD_CANARY__';
-const PORTS = { rust: 8081, go: 8082, python: 8083, node: 8084, cpp: 8085 };
+const PORTS = { rust: 8081, go: 8082, python: 8083, node: 8084, cpp: 8085, java: 8086 };
 /** File names inside each target's bundle (R1 looks for them in its bytes). */
-const ARTIFACT_NAMES = { rust: ['sbuild-example-rust'], go: ['server'], python: ['__main__.py', 'six.py'], node: ['server.js'], cpp: ['sbuild-example-cpp'] };
+const ARTIFACT_NAMES = { rust: ['sbuild-example-rust'], go: ['server'], python: ['__main__.py', 'six.py'], node: ['server.js'], cpp: ['sbuild-example-cpp'], java: ['sbuild-example-java.jar'] };
 const run = promisify(execFile);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (line) => console.log(`${new Date().toISOString()} ${line}`);
