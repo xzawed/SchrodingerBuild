@@ -86,7 +86,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 - **Java 실행 설정:** `launch.json`의 Java 구성에 `projectName`을 넣지 않는다. 그 이름이 jdt.ls가 프로젝트에 붙인 이름과 다르면 디버그 시작이 알림에 붙잡힌다(M5-A 스파이크). `mainClass`만 둔다. 디버그 시작은 다른 파일에 빌드 오류가 있어도 계속한다(Machine 설정 `java.debug.settings.onBuildFailureProceed`, 아래 "컨테이너 안 편집기 설정").
 - **Java의 `target/`:** jdt.ls와 Maven이 컴파일 결과를 작업 공간의 `target/`에 쓴다. `.gitignore`에 `target/`을 둔다(아래 "`.gitignore`"). 무시된 `target/`은 보관소의 기본 제외라 세션을 넘어 남지 않는다.
 - **C# 실행 설정:** `"type": "coreclr"`이고 디버거는 C# 확장 VSIX에 든 netcoredbg다. `program`에 빌드된 DLL(예: `${workspaceFolder}/app/bin/Debug/net10.0/App.dll`)을 두고, `preLaunchTask`에 `dotnet build` 작업을 둔다. 빌드가 실패하면 디버그가 시작하지 않는다. 언어 서버는 VSIX에 든 Roslyn LS다(Machine 설정 `dotnet.server.useOmnisharp: false`, 아래 "컨테이너 안 편집기 설정").
-- **C#의 감시 실행과 포트:** 기본 이미지에 `DOTNET_USE_POLLING_FILE_WATCHER=true`가 있어 `dotnet watch`가 폴링으로 파일 변경을 본다. `ASPNETCORE_HTTP_PORTS=8080`도 기본으로 있으므로, 다른 포트를 쓰는 서버는 주소를 코드나 실행 설정에서 정한다.
+- **C#의 감시 실행과 포트:** 기본 이미지에 `DOTNET_USE_POLLING_FILE_WATCHER=true`가 있어 `dotnet watch`가 폴링으로 파일 변경을 본다. `ASPNETCORE_HTTP_PORTS=8080`도 기본으로 있으므로, 다른 포트를 쓰는 서버는 주소를 코드나 실행 인자로 정한다.
 - **C#의 `bin/`·`obj/`:** 빌드와 복원이 작업 공간의 `bin/`과 `obj/`에 쓴다. `.gitignore`에 둘을 둔다(아래 "`.gitignore`"). 무시된 `bin/`과 `obj/`는 보관소의 기본 제외라 세션을 넘어 남지 않는다.
 - **C/C++의 `.gitignore`:** `build/`와 `.cache/`를 둔다(아래 "`.gitignore`"). 무시된 `build/`와 clangd 색인은 보관소의 기본 제외라 세션을 넘어 남지 않는다. 새 세션에서는 빌드를 다시 한다. 디버그 구성의 `preLaunchTask`에 빌드 작업을 두면 디버그를 시작할 때 빌드된다.
 - **작업 공간을 푼 뒤 켜는 확장:** 편집기는 확장의 `workspaceContains:` 활성화 조건을 확장 호스트가 시작할 때만 본다. 그때 `/workspace`는 아직 비어 있다(`WS.start`가 그 뒤에 푼다). 그래서 작업 공간 확장이 `WS.start`와 가져오기가 끝난 뒤 그 조건을 다시 보고, 맞는 확장 가운데 아직 켜지지 않은 것을 켠다(`packages/ext-workspace/src/late-activation.ts`). 판정은 편집기(원격 확장 호스트)와 같다. `*`나 `?`가 든 조건은 찾고 7초가 지나면 없는 것으로 보며, 나머지는 폴더 아래의 경로로 본다. 찾을 때는 기본 `search.exclude`의 `node_modules`와 `bower_components`를 뺀다. 편집기 자신의 판정과 달리 무시 파일(`.gitignore`)과 사용자의 `search.exclude`는 보지 못한다(공개 API가 없다). 그래서 무시된 파일만 조건에 맞아도 확장이 켜질 수 있다. 세션이 끝나거나 잠기면 남은 판정과 켜기를 멈춘다. 이것이 없을 때는 확장 볼륨에 이미 있는 `vitest.explorer`(조건이 `workspaceContains:`뿐)가 설치한 세션 다음부터 켜지지 않아 시험 화면이 비었다(M5-B1 실측, PR #159).
@@ -515,7 +515,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 |---|---|
 | `sbuild-<kind>-bin` | 에디터 서버 실행 파일(Cursor 서버 또는 VS Code 서버). 에디터 버전마다 하나 |
 | `sbuild-<kind>-ext` | 컨테이너 쪽 확장 설치본: `sbuild-workspace`, 언어별 확장 묶음(아래 "언어 확장과 게시자 신뢰")과 함께 설치된 확장. 이전 버전은 `.obsolete` 표시와 함께 남을 수 있다. 편집기마다 하나이고 언어끼리 함께 쓰므로, 여러 언어를 쓰면 묶음이 한 볼륨에 쌓인다(Java 확장 폴더는 약 192 MB, Roslyn LS가 든 C# 확장 폴더는 약 189 MB, M5-A 스파이크. 두 언어를 쓰면 둘 다 한 볼륨에 남는다) |
-| `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>` | `dev.caches`로 고른 받은 의존성(Go 모듈, pip 내려받기·휠, cargo 레지스트리·git 의존성, Maven이 받은 묶음, NuGet이 받은 패키지). 비공개 의존성을 받으면 그것도 평문으로 남는다. 컴파일 캐시와 언어 서버 색인은 이름이 없어 둘 수 없다 |
+| `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>` | `dev.caches`로 고른 받은 의존성(Go 모듈, pip 내려받기·휠, cargo 레지스트리·git 의존성, Maven이 받은 묶음, NuGet의 HTTP 캐시). 비공개 의존성을 받으면 그것도 평문으로 남는다. 컴파일 캐시와 언어 서버 색인은 이름이 없어 둘 수 없다 |
 
 설계 4.2는 소스에서 파생되지 않는 것만 볼륨에 캐시하도록 한다. 두 볼륨의 내용은 에디터 배포판과 확장 배포판에서 온 파일이고, 저장소 내용이나 이름으로 만들어지지 않는다. 에디터 서버의 데이터 폴더(로그, 상태, 설정)는 볼륨이 아니라 `/root` tmpfs에 있다. M8 실측에서 두 볼륨(468 MB, 34 MB)의 토큰·키 검색은 0건이었다.
 
