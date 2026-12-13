@@ -105,3 +105,29 @@ test('devCacheTarget keeps the cache paths', () => {
   expect(devCacheTarget('maven')).toBe('/root/.m2/repository/cached');
   expect(devCacheTarget('nuget')).toBe('/root/.local/share/NuGet/http-cache');
 });
+
+// M5-B4 Task 2 (M5 language design 7, "아키텍처 생략 알림"): the notice names the extension the language skipped.
+test('every language that can skip an extension has a skip notice', () => {
+  for (const id of BUILTIN_DEV_IMAGES) {
+    for (const editor of ['cursor', 'code'] as const) {
+      for (const arch of ['amd64', 'arm64', undefined]) {
+        if (LANGUAGES[id].bundle(editor, arch).skipped.length > 0) expect(LANGUAGES[id].skipNotice, `${id} ${editor} ${arch}`).toBeDefined();
+      }
+    }
+  }
+});
+
+test('the Rust skip notice keeps its ID and text', () => {
+  expect(LANGUAGES.rust.skipNotice).toEqual({
+    id: 'rustAnalyzerUnsupportedArch',
+    text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 Cursor용 rust-analyzer가 없어 설치하지 않습니다. 디버거(CodeLLDB)만 설치합니다.',
+  });
+});
+
+test('the C# skip notice names the C# extension, not rust-analyzer', () => {
+  expect(LANGUAGES.csharp.skipNotice).toEqual({
+    id: 'csharpUnsupportedArch',
+    text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 VS Code용 C# 확장이 없어 설치하지 않습니다. 시험 화면(.NET Test Explorer)만 설치합니다.',
+  });
+  expect(LANGUAGES.csharp.skipNotice?.text).not.toContain('rust-analyzer');
+});
