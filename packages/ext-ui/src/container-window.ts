@@ -26,8 +26,10 @@ import {
   listExtensionsScript,
   reloadCanceled,
 } from './container.js';
+import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps } from './bundle-cli.js';
 import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
 import { bundleNotice, bundleToInstall, declinedNotice, installOutcome, languageBundle, type BundleItem } from './extension-bundles.js';
+import { LANGUAGES } from './languages.js';
 import { UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
@@ -80,8 +82,6 @@ const CONTAINER_CHECK_MS = 10_000;
 const VSIX_INSTALL_TIMEOUT_MS = 300_000;
 /** Per bundle item. installExtension by ID never settles when the editor server cannot reach the gallery; it also waits on the trust dialog. */
 const LANGUAGE_INSTALL_TIMEOUT_MS = 600_000;
-/** The server CLI by ID needs the gallery too; it runs beside the session and must not linger. */
-const LANGUAGE_CLI_TIMEOUT_MS = 90_000;
 const LIST_TIMEOUT_MS = 15_000;
 const HEARTBEAT_TRIES = 3;
 const HEARTBEAT_RETRY_MS = 5_000;
@@ -584,12 +584,9 @@ export class ContainerWindow {
     const { items, skipped } = languageBundle(devImage, this.record.kind, arch);
     if (skipped.length > 0) {
       this.ctx.log(`language bundle: ${skipped.length} extension(s) not for this architecture`);
-      void this.ctx.prompts.message(
-        'rustAnalyzerUnsupportedArch',
-        'warn',
-        'SchrodingerBuild: 이 컨테이너의 아키텍처에는 Cursor용 rust-analyzer가 없어 설치하지 않습니다. 디버거(CodeLLDB)만 설치합니다.',
-        undefined,
-      );
+      // The language's own notice (M5 language design 7): one language's text must not show for another's skip.
+      const notice = LANGUAGES[devImage].skipNotice;
+      if (notice !== undefined) void this.ctx.prompts.message(notice.id, 'warn', notice.text, undefined);
     }
     const listing = await execScript(this.name, listExtensionsScript(this.record.kind), undefined, LIST_TIMEOUT_MS);
     const missing = bundleToInstall(listing, items);
@@ -659,29 +656,38 @@ export class ContainerWindow {
     if (installed.code !== 0) throw new InstallError('installing the workspace extension failed');
   }
 
-  /** VS Code: the editor server CLI, item by item. It asks no trust question; the notice was shown. */
+  /**
+   * VS Code: the editor server CLI, item by item (`bundle-cli.ts`). A VSIX item (the C# fork) is copied from the
+   * extension's resources into the container first, like the workspace extension. It asks no trust question; the
+   * notice was shown.
+   */
   private async installBundleWithServerCli(items: BundleItem[]): Promise<void> {
-    const found = (await execScript(this.name, FIND_VSCODE_SERVER)).stdout.trim();
+    const { name } = this;
+    const found = (await execScript(name, FIND_VSCODE_SERVER)).stdout.trim();
     if (this.ending !== undefined) return;
     if (!VSCODE_CLI_DIR.test(found)) {
       this.ctx.log('VS Code server not found for the language extension');
       this.languageExtensionFailed();
       return;
     }
-    let failed = 0;
-    for (const item of items) {
-      // The VS Code bundle holds gallery items only; a VSIX item here is a bundle-table mistake.
-      if (item.from !== 'gallery' || this.ending !== undefined) continue;
-      // docker exec's timeout only stops the client; `timeout` also stops the CLI inside the container.
-      const r = await execArgs(
-        this.name,
-        ['timeout', String(LANGUAGE_CLI_TIMEOUT_MS / 1000 - 5), `${found}/bin/code-server`, '--install-extension', item.id],
-        LANGUAGE_CLI_TIMEOUT_MS,
-      );
-      if (r.code !== 0) failed++;
-    }
+    const { installed, failed } = await runServerCliSteps(
+      serverCliSteps(items, found),
+      {
+        copy: async (step) => {
+          const bytes = await readFile(join(this.ctx.resourcesDir, step.resource)).catch(() => undefined);
+          if (bytes === undefined) return false;
+          return (await execScript(name, step.copyScript, bytes, LANGUAGE_VSIX_COPY_TIMEOUT_MS)).code === 0;
+        },
+        // docker exec's timeout only stops the client; `timeout` in the argv also stops the CLI inside the container.
+        install: async (step) => (await execArgs(name, step.argv, LANGUAGE_CLI_TIMEOUT_MS)).code === 0,
+        remove: async (step) => {
+          await execArgs(name, ['rm', '-f', step.copyTo], LIST_TIMEOUT_MS);
+        },
+      },
+      () => this.ending !== undefined,
+    );
     if (this.ending !== undefined) return;
-    this.ctx.log(`language bundle: ${items.length - failed} installed, ${failed} failed`);
+    this.ctx.log(`language bundle: ${installed} installed, ${failed} failed`);
     if (failed > 0) this.languageExtensionFailed();
   }
 

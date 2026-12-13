@@ -52,6 +52,7 @@ export const MESSAGE_IDS = [
   'languageBundleNotice',
   'languageExtensionDeclined',
   'rustAnalyzerUnsupportedArch',
+  'csharpUnsupportedArch',
   'workspaceExtensionNotice',
   'localPortHostExposed',
   'cloneForeignEntries',

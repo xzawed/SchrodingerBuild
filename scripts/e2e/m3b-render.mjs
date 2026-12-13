@@ -8,9 +8,25 @@ export const jsonText = (value) => JSON.stringify(value).slice(1, -1);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
+ * The version sbuild-ui pins for a bundled file (`pinned-resources.json`), for the B10 checks: `<major>.<minor>.<patch>`
+ * with an optional `-<letters and digits>` (the C# fork's `11.10.5-ga83ff0cc93`). Nothing else, so the value is plain
+ * text inside the check scripts' quoted patterns. Throws naming the file otherwise.
+ *
+ * @param {Record<string, { version?: unknown }>} pins
+ * @param {string} name
+ */
+export function pinnedVersion(pins, name) {
+  const version = pins[name]?.version;
+  if (typeof version !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+)?$/.test(version)) {
+    throw new Error(`no pinned version for ${name}`);
+  }
+  return version;
+}
+
+/**
  * Queue templates are JSON with no machine paths. Inside strings: `{{clone}}`, `{{repo}}`, `{{work}}`, `{{projectId}}`,
  * `{{appData}}`, `{{localAppData}}`, `{{temp}}`, `{{editorKind}}`, `{{scanImage}}`, `{{markerGit}}`, `{{markerTask}}`,
- * `{{rustAnalyzerPin}}`, `{{startMs}}`, `{{fixture:<lang>}}` and `{{devCacheVolume:<cache>}}` (the volume sbuild-ui
+ * `{{rustAnalyzerPin}}`, `{{csharpPin}}`, `{{startMs}}`, `{{fixture:<lang>}}` and `{{devCacheVolume:<cache>}}` (the volume sbuild-ui
  * mounts for that cache of the project: `sbuild-devcache-<first 8 of the project ID>-<cache>`). A whole string
  * `"{{num:<name>}}"` becomes that number, and `"{{file:<name>}}"` becomes the text of that file of `ctx.templates` (a
  * script for `containerCheck`). M4: `{{m4Fixture}}` (the M4 example folder) and `{{m4Seed}}` (the seed `bare` made; a

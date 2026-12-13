@@ -122,6 +122,16 @@ test('Cursor skips the rust-analyzer VSIX on other architectures', () => {
   expect(languageBundle('rust', 'code', 'arm64').skipped).toEqual([]);
 });
 
+// M5-B4 Review Focus 3: the C# fork already in the shared extensions volume is not installed again, also as a VSIX.
+test('a VSIX item already in the listing is not installed again', () => {
+  const items = languageBundle('csharp', 'code', 'amd64').items;
+  const listing = { code: 0, stdout: ['extensions.json', 'muhammad-sammy.csharp-11.10.5-ga83ff0cc93-linux-x64', ''].join('\n') };
+  expect(bundleToInstall(listing, items)).toEqual([
+    { id: 'ms-dotnettools.vscode-dotnet-runtime', from: 'gallery' },
+    { id: 'nifty.nifty-dotnet', from: 'gallery' },
+  ]);
+});
+
 test('missingItems uses the extension listing', () => {
   const items = languageBundle('go', 'cursor', 'amd64').items;
   expect(missingItems(['extensions.json', 'golang.go-0.58.0'].join('\n'), items)).toEqual([]);

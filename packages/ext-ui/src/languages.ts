@@ -5,6 +5,7 @@ import { join, posix } from 'node:path';
 import { BUILTIN_DEV_IMAGES, type BuiltinDevImage, type DevCacheName } from '@sbuild/ext-protocol';
 // Type only: container.ts builds its cache table and Machine settings from LANGUAGES, so a value import would cycle.
 import type { EditorKind } from './container.js';
+import type { MessageId } from './prompt-ids.js';
 
 export type BundleItem = { id: string; from: 'gallery' } | { id: string; from: 'vsix'; resource: string };
 
@@ -21,6 +22,8 @@ export interface LanguageEntry {
   bundle(editor: EditorKind, arch: string | undefined): { items: BundleItem[]; skipped: string[] };
   /** Extensions the editor installs along with a bundle item, by item ID, named in the install notice. */
   pulledAlong: Record<string, Record<EditorKind, string[]>>;
+  /** The warning shown when `bundle` skips an extension for the architecture. Required when it can (a test checks). */
+  skipNotice?: { id: MessageId; text: string };
 }
 
 /** The pinned rust-analyzer VSIX for Cursor, in the extension's resources (`pinned-resources.json`). */
@@ -92,6 +95,10 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
       return { items: [{ id: RUST_ANALYZER, from: 'vsix', resource: RUST_ANALYZER_VSIX }, codelldb], skipped: [] };
     },
     pulledAlong: {},
+    skipNotice: {
+      id: 'rustAnalyzerUnsupportedArch',
+      text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 Cursor용 rust-analyzer가 없어 설치하지 않습니다. 디버거(CodeLLDB)만 설치합니다.',
+    },
   },
   node: {
     pickerDescription: 'Node.js 26 + npm',
@@ -180,6 +187,10 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
     },
     // Cursor's marketplace install of the fork brings its dependency; VS Code installs it as a bundle item.
     pulledAlong: { [CSHARP]: { cursor: [DOTNET_RUNTIME], code: [] } },
+    skipNotice: {
+      id: 'csharpUnsupportedArch',
+      text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 VS Code용 C# 확장이 없어 설치하지 않습니다. 시험 화면(.NET Test Explorer)만 설치합니다.',
+    },
   },
 };
 

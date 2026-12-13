@@ -29,7 +29,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { LANGUAGES } from '../lib/languages.mjs';
-import { render } from './m3b-render.mjs';
+import { pinnedVersion, render } from './m3b-render.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
 if (MAJOR < 22 || (MAJOR === 22 && MINOR < 5)) {
@@ -293,11 +293,13 @@ async function cleanupM4() {
   return left;
 }
 
-/** The version sbuild-ui pins for a bundled file (B10 checks Cursor's rust-analyzer against it). */
-function pinnedVersion(name) {
-  const version = JSON.parse(readFileSync(PINS, 'utf8'))[name]?.version;
-  if (typeof version !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) fail(`no pinned version for ${name} in ${PINS}`);
-  return version;
+/** The version sbuild-ui pins for a bundled file (B10 checks rust-analyzer and the C# fork against it). */
+function pinned(name) {
+  try {
+    return pinnedVersion(JSON.parse(readFileSync(PINS, 'utf8')), name);
+  } catch (err) {
+    return fail(`${err instanceof Error ? err.message : String(err)} in ${PINS}`);
+  }
 }
 
 /** Queue templates and their placeholders: m3b-render.mjs. The dev cache names are every `caches` of languages.json. */
@@ -375,8 +377,9 @@ async function launch(o) {
     // B11: files the planted fsmonitor hook and folder-open task would create on the host (forward slashes for sh and cmd).
     markerGit: join(WORK, 'b11-git-marker').replaceAll('\\', '/'),
     markerTask: join(WORK, 'b11-task-marker').replaceAll('\\', '/'),
-    // B10: Cursor's rust-analyzer must be the version sbuild-ui pins.
-    rustAnalyzerPin: pinnedVersion('rust-analyzer-linux-x64.vsix'),
+    // B10: Cursor's rust-analyzer and VS Code's C# fork must be the versions sbuild-ui pins.
+    rustAnalyzerPin: pinned('rust-analyzer-linux-x64.vsix'),
+    csharpPin: pinned('csharp-linux-x64.vsix'),
     m4Fixture: M4_FIXTURE,
     ...(template.includes('{{m4Seed}}') ? { m4Seed: readSeed() } : {}),
   });
