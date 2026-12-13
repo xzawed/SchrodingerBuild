@@ -28,14 +28,14 @@
 | 무엇 | 정한 것 | 근거 |
 |---|---|---|
 | 워크플로 | 새 파일 `release-cli.yml`(이름 `Release CLI`, 잡 `cli`). `release-vsix.yml`에 잡을 더하지 않는다 | 로드맵 9.1의 시험이 "두 워크플로"를 본다. 한쪽이 실패해도 다른 쪽 파일은 올라가고, 다시 돌릴 때도 따로 돈다 |
-| 트리거와 권한 | `on: release: types: [published]`, `permissions: contents: write`, `timeout-minutes: 15` | `release-vsix.yml`과 같다. 미리보기 릴리스(pre-release)도 `published`다(10.1 "종류") |
+| 트리거와 권한 | `on: release: types: [published]`, `permissions: contents: write`, 잡 `cli`의 `runs-on: ubuntu-latest`, `timeout-minutes: 15` | `release-vsix.yml`과 같다. 미리보기 릴리스(pre-release)도 `published`다(10.1 "종류") |
 | 단계 | ① `actions/checkout@v4` ② `actions/setup-node@v4`(22) ③ `corepack enable` ④ `corepack pnpm install --frozen-lockfile` ⑤ `actions/setup-go@v5`(`go-version-file: packages/cli/guard/go.mod`, `cache: false`) ⑥ `corepack pnpm --filter @sbuild/cli run build:guard` ⑦ `corepack pnpm --filter @sbuild/cli build` ⑧ `corepack pnpm pack --pack-destination dist`(`working-directory: packages/cli`) ⑨ `node scripts/check-cli-pack.mjs packages/cli/dist/sbuild-cli-*.tgz` ⑩ `gh release upload "${{ github.event.release.tag_name }}" packages/cli/dist/sbuild-cli-*.tgz --clobber`(`GH_TOKEN: ${{ github.token }}`) | CI `cli-docker`와 같은 빌드 순서다. `pack:cli`를 부르지 않고 단계를 펼쳐서 시험이 `build:guard`를 볼 수 있게 한다. `go.sum`이 없어 `cache: true`면 setup-go가 실패한다(PR #179). 액션 판은 저장소가 쓰는 태그 그대로다 |
 | 올리는 CLI 파일 | `pnpm pack`이 만든 이름 그대로 `sbuild-cli-<@sbuild/cli 판>.tgz` | `docs/cli.md` "설치"의 `npm install -g …/sbuild-cli-<버전>.tgz`와 같은 파일이다. 태그와 판을 맞추는 검사는 9.3의 일이다(10.1 "판과 태그") |
 | `check-cli-pack`의 인자 | 경로 하나를 받으면 그 tarball을 검사한다. 인자가 둘 이상이면 종료 2(`usage: check-cli-pack.mjs [tarball]`). 인자가 없으면 지금처럼 임시 폴더에 묶어 검사한다(CI `cli-docker`) | 올리는 파일 자체를 검사한다. 글롭이 두 파일에 맞으면 멈춘다 |
 | 워크플로 시험의 파서 | `createRequire(new URL('../packages/ext-protocol/package.json', import.meta.url))('yaml')` | 글자 비교보다 단계 순서와 키를 정확히 본다. 루트에는 YAML 파서가 없다 |
 | 시험 릴리스의 자리 | **이 저장소의 지울 미리보기 릴리스.** 태그 `release-test-<YYYYMMDD>-<n>`, 대상 `master`의 그때 머리, `--prerelease`, 제목 `release workflow test`. 확인 뒤 `gh release delete <태그> --cleanup-tag --yes`로 릴리스와 태그를 지운다 | 로드맵 10.1 게시 조건 1이 "시험 저장소나 지울 미리보기 릴리스"를 허용한다. 시험 저장소는 소스를 다른 저장소로 복사해야 하고, 지우려면 지금 토큰에 없는 `delete_repo` 권한이 든다. 이 저장소는 비공개라 시험판이 보이는 사람은 저장소 사용자뿐이다 |
 | 시험 릴리스 판단 | Claude가 정한다. 요청자가 릴리스 판단을 Claude와 Grok에게 맡겼다(10.1 `[요청자 위임 2026-12-12]`). 게시와 삭제의 시각을 보고서와 그 턴의 보고에 적는다 | 첫 릴리스(9.3)는 10.1대로 요청자에게 알리고 답을 받은 뒤 게시한다. 시험판은 확인 뒤 바로 지우므로 받아 갈 사람이 없다 |
-| 시험 릴리스 확인 | ① 두 워크플로 실행이 성공 ② 릴리스의 파일이 정확히 `sbuild-ui.vsix`와 `sbuild-cli-<판>.tgz` 둘 ③ 받은 tarball로 `node scripts/check-cli-pack.mjs <파일>` 통과 ④ 일회용 컨테이너(`node:22-slim`, `--label project=SchrodingerBuild`, `--ulimit core=1`, `--rm`)에서 `npm install -g`한 뒤 `sbuild --version`이 판을 내고 두 감시 바이너리의 모드가 `755` ⑤ 받은 VSIX 안에 작업 공간 확장 VSIX와 이미지 빌드 컨텍스트(`images/`)가 있음 | 조건 16의 문장(두 파일, 작업 공간 VSIX를 따로 올리지 않음)과 `check-cli-pack` 머리 주석(실행 비트가 빠지면 Linux에서 126) |
+| 시험 릴리스 확인 | ① 두 워크플로 실행이 성공 ② 릴리스의 파일이 정확히 `sbuild-ui.vsix`와 `sbuild-cli-<판>.tgz` 둘 ③ 받은 tarball로 `node scripts/check-cli-pack.mjs <파일>` 통과 ④ 일회용 컨테이너(`node:22-slim`, `--label project=SchrodingerBuild`, `--ulimit core=1`, `--rm`, 받은 폴더를 `/x`에 읽기 전용으로 붙임)에서 `npm install -g /x/sbuild-cli-<판>.tgz`한 뒤 `sbuild --version`이 `@sbuild/cli`의 판을 내고(번들에 박힌 판, `packages/cli/src/main.ts`) 두 감시 바이너리의 모드가 `755` ⑤ 받은 VSIX 안에 `extension/resources/sbuild-workspace.vsix`와 `extension/resources/images/`가 있음 | 조건 16의 문장(두 파일, 작업 공간 VSIX를 따로 올리지 않음)과 `check-cli-pack` 머리 주석(실행 비트가 빠지면 Linux에서 126) |
 | 브랜치 | `feat/w9-1-t<N>-<slug>`. 제목 예: `feat(scripts): W9.1 Task 1 CLI 릴리스 워크플로` | AGENTS.md "작업 방식" |
 
 ## 로드맵 갱신
@@ -44,6 +44,8 @@
 
 | 곳 | 고치는 것 |
 |---|---|
+| 1장 Node.js 문장 | 이 문서를 쓴 때의 이야기라는 것과 M5-B1–B4가 네 언어를 더했다는 것 |
+| 4장 "순서의 근거" | 필수 상태 검사를 켰다는 것(2026-12-12), 클라우드를 미룬다는 것 |
 | 2장 "지금" 끝 | `**[2026-12-13 갱신]**` 문단: 필수 상태 검사를 켰다(W1 1.2). 네 언어 마일스톤(M5-B1–B4)의 실측이 끝났다(조건 4·11·12 충족). 판은 `sbuild-ui` 0.2.5, `sbuild-workspace` 0.3.23, `@sbuild/cli` 0.1.0이고 릴리스는 아직 없다. W7은 요청자 결정으로 미뤘다. 남은 것은 W8, W9다 |
 | 4장 W7 줄 "요청자가 정할 것" | `[2026-12-13]` 요청자가 Railway·Supabase를 아직 도입하지 않고 로컬(온프레미스) 서버 구현을 먼저 하기로 했다 |
 | 4장 W9 줄 "요청자가 정할 것" | "첫 릴리스의 시점"을 지우고 위임됐다고 적는다(10.1) |
@@ -102,10 +104,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 로드맵에서 옮긴 
 - [ ] **Step 1: 실패하는 시험을 쓴다.**
   - `scripts/release-workflows.test.mjs`(`node:test`, `node:assert/strict`). 두 파일을 읽어 `yaml`로 푼다(없으면 읽기에서 실패한다).
     - `both release workflows run on published releases only`: 두 파일의 `on`이 `{ release: { types: ['published'] } }`와 같다.
-    - `the CLI workflow can write release assets`: `release-cli.yml`의 `permissions`가 `{ contents: 'write' }`, 잡이 `cli` 하나, `timeout-minutes`가 30 이하의 수.
+    - `the CLI workflow can write release assets`: `release-cli.yml`의 `name`이 `Release CLI`(Task 2가 이 이름으로 실행을 찾는다), `permissions`가 `{ contents: 'write' }`, 잡이 `cli` 하나이고 그 `runs-on`이 `ubuntu-latest`, `timeout-minutes`가 30 이하의 수.
     - `the CLI job builds the guard, packs, checks the tarball it uploads, then uploads it`: `cli` 잡의 단계에서 다음이 이 순서로 있다(인덱스가 커진다): `uses`가 `actions/setup-go@`로 시작하고 `with`가 `{ 'go-version-file': 'packages/cli/guard/go.mod', cache: false }` → `run`에 `--filter @sbuild/cli run build:guard` → `run`에 `--filter @sbuild/cli build` → `working-directory: packages/cli`이고 `run`에 `pnpm pack --pack-destination dist` → `run`이 `node scripts/check-cli-pack.mjs packages/cli/dist/sbuild-cli-*.tgz` → `run`이 `gh release upload "${{ github.event.release.tag_name }}" packages/cli/dist/sbuild-cli-*.tgz --clobber`이고 `env.GH_TOKEN`이 `${{ github.token }}`.
-    - `the only VSIX on a release is sbuild-ui.vsix`: 두 파일의 모든 단계에서 `gh release upload`가 든 `run`을 모은다. 올리는 경로(태그 다음 낱말들, `--clobber` 제외)가 모두 합쳐 `packages/ext-ui/dist/sbuild-ui.vsix`와 `packages/cli/dist/sbuild-cli-*.tgz` 둘이다. 어느 줄에도 `sbuild-workspace`가 없다. 두 줄 모두 `--clobber`가 있다.
-  - `scripts/check-cli-pack.test.mjs`: 시험 안에서 ustar tarball을 만든다(512바이트 머리말: 이름, 8진 모드, 크기, 형식 `0`, `ustar`, 체크섬. 끝에 빈 블록 둘. `gzipSync`). 임시 폴더에 쓰고 `spawnSync(process.execPath, ['scripts/check-cli-pack.mjs', file])`.
+    - `the only VSIX on a release is sbuild-ui.vsix`: 두 파일의 모든 단계에서 `gh release upload`가 든 `run`을 모은다. 올리는 경로는 셸 낱말로 나눈 것이다: 큰따옴표로 묶은 태그 인자(`"${{ github.event.release.tag_name }}"`, 안에 빈칸이 있다)를 한 낱말로 먼저 떼고, 나머지를 빈칸으로 나눠 `--`로 시작하는 것을 뺀다. 그 경로가 모두 합쳐 `packages/ext-ui/dist/sbuild-ui.vsix`와 `packages/cli/dist/sbuild-cli-*.tgz` 둘이다. 어느 줄에도 `sbuild-workspace`가 없다. 두 줄 모두 `--clobber`가 있다.
+  - `scripts/check-cli-pack.test.mjs`: 시험 안에서 ustar tarball을 만든다(512바이트 머리말: 이름, 8진 모드, 크기, 형식 `0`, `ustar`, 체크섬. 내용은 512바이트 단위로 채운다. `tarModes`가 그만큼씩 건너뛰기 때문이다. 끝에 빈 블록 둘. `gzipSync`). 임시 폴더에 쓰고 `spawnSync(process.execPath, ['scripts/check-cli-pack.mjs', file])`.
     - `a tarball with executable guards passes`: `package/dist/sbuild.mjs`, `package/dist/guard/sbuild-guard-linux-amd64`, `package/dist/guard/sbuild-guard-linux-arm64` 모두 `0o755` → 종료 0, 출력에 `ok  ` 줄 셋.
     - `a guard without the execute bit fails`: arm64만 `0o644` → 종료 1, 출력에 `FAIL package/dist/guard/sbuild-guard-linux-arm64 0644`.
     - `a missing guard fails`: arm64 없음 → 종료 1, `missing`.
