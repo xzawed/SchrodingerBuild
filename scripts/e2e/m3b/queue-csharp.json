@@ -1,0 +1,455 @@
+{
+  "runId": "m3b-csharp-{{startMs}}",
+  "importSource": "{{fixture:csharp}}",
+  "defaults": {
+    "importConfirm": "import"
+  },
+  "steps": [
+    {
+      "step": "connect",
+      "window": "local",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}"
+    },
+    {
+      "step": "command",
+      "window": "local",
+      "id": "sbuild.importCode",
+      "account": "dev1",
+      "answers": {
+        "devImage": "csharp"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "treeDigest",
+      "window": "container",
+      "root": "workspace"
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-gitconfig-first-session",
+      "argv": [
+        "sh",
+        "-c",
+        "test ! -e /root/.gitconfig && test ! -e /root/.config/git/config"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-host-forwarding-first-session",
+      "argv": [
+        "sh",
+        "-c",
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; for p in /root/.gnupg/S.* /root/.docker/config.json; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 2; fi; done; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; for p in /tmp/vscode-ah-*; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 4; fi; done; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b9-first-session-csharp",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "muhammad-sammy.csharp",
+        "nifty.nifty-dotnet",
+        "ms-dotnettools.vscode-dotnet-runtime"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-csharp",
+      "file": "app/Program.cs",
+      "line": 9,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "c-no-omnisharp",
+      "argv": [
+        "sh",
+        "-c",
+        "for d in /root/.cursor-server/extensions/muhammad-sammy.csharp-* /root/.vscode-server/extensions/muhammad-sammy.csharp-*; do [ -d \"$d\" ] || continue; grep -qsF \"\\\"${d##*/}\\\"\" \"${d%/*}/.obsolete\" && continue; [ -e \"$d/.omnisharp\" ] && exit 1; done; for g in /root/.cursor-server/data/User/globalStorage/ms-dotnettools.vscode-dotnet-runtime /root/.vscode-server/data/User/globalStorage/ms-dotnettools.vscode-dotnet-runtime; do find \"$g\" -type f 2>/dev/null | grep -q . && exit 2; done; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "workspaceBytes",
+      "window": "container",
+      "expect": 2147483648
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b11-git-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "touch /repo/.git/sbuild-probe"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b11-git-alias-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "for d in .GIT .Git .gIt .giT .gIT .GiT .GIt GIT~1 git~1; do [ -e \"/repo/$d\" ] || continue; if touch \"/repo/$d/sbuild-probe\" 2>/dev/null; then rm -f \"/repo/$d/sbuild-probe\"; exit 0; fi; done; exit 1"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-gitconfig",
+      "argv": [
+        "sh",
+        "-c",
+        "test ! -e /root/.gitconfig && test ! -e /root/.config/git/config"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-git-email",
+      "argv": [
+        "sh",
+        "-c",
+        "grep -rqsF -f - / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev; s=$?; [ $s -eq 1 ] && exit 0; [ $s -eq 0 ] && exit 1; exit 3"
+      ],
+      "expectExit": 0,
+      "stdin": "gitEmail",
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-host-forwarding",
+      "argv": [
+        "sh",
+        "-c",
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; for p in /root/.gnupg/S.* /root/.docker/config.json; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 2; fi; done; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; for p in /tmp/vscode-ah-*; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 4; fi; done; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "canaryWrite",
+      "window": "container",
+      "dir": "lib/m3b",
+      "suffix": ".txt"
+    },
+    {
+      "step": "canaryFixture",
+      "window": "container",
+      "lang": "csharp",
+      "dir": "test"
+    },
+    {
+      "step": "terminalCanary",
+      "window": "container"
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-print",
+      "timeoutMs": 120000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b8-dotnet-restore",
+      "argv": [
+        "bash",
+        "-lc",
+        "cd /workspace && dotnet restore test"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b9-bundle-installed",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "muhammad-sammy.csharp",
+        "nifty.nifty-dotnet",
+        "ms-dotnettools.vscode-dotnet-runtime"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "app/LangCheck.cs",
+      "content": "namespace M3b;\n\nclass LangCheck\n{\n    int broken = \"not a number\";\n    int Used() => App.Compute();\n}\n"
+    },
+    {
+      "step": "languageCheck",
+      "window": "container",
+      "path": "app/LangCheck.cs",
+      "definition": {
+        "line": 5,
+        "character": 22
+      },
+      "diagnostics": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "a-roslyn",
+      "argv": [
+        "pgrep",
+        "-f",
+        "[M]icrosoft.CodeAnalysis.LanguageServer"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "deleteFile",
+      "window": "container",
+      "path": "app/LangCheck.cs"
+    },
+    {
+      "step": "openFile",
+      "window": "container",
+      "path": "test/Canary.cs"
+    },
+    {
+      "step": "runTests",
+      "window": "container",
+      "discoverMs": 120000,
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-csharp",
+      "file": "app/Program.cs",
+      "line": 9,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "debugInputs",
+      "window": "container",
+      "config": "m3b-csharp",
+      "file": "app/Program.cs",
+      "line": 9,
+      "timeoutMs": 900000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b4-pack-restore",
+      "argv": [
+        "bash",
+        "-lc",
+        "cd /workspace && dotnet pack lib -c Release -o /tmp/m3b-feed -p:PackageVersion=0.1.0 && dotnet restore use"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b4-own-package-on-tmpfs",
+      "argv": [
+        "sh",
+        "-c",
+        "[ -d /root/.nuget/packages/m3b.lib/0.1.0 ] && ! find /root/.local/share/NuGet/http-cache -iname '*m3b.lib*' | grep -q ."
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "hostCheck",
+      "window": "container",
+      "label": "b4-cache-scan",
+      "argv": [
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--label",
+        "project=SchrodingerBuild",
+        "--ulimit",
+        "core=1",
+        "--network",
+        "none",
+        "-v",
+        "{{devCacheVolume:nuget}}:/v:ro",
+        "{{scanImage}}",
+        "python3",
+        "-c",
+        "{{file:cache-scan.py}}",
+        "/v"
+      ],
+      "stdin": "canary",
+      "expectExit": 0,
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "hostCheck",
+      "window": "container",
+      "label": "b4-cache-scan-test",
+      "argv": [
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--label",
+        "project=SchrodingerBuild",
+        "--ulimit",
+        "core=1",
+        "--network",
+        "none",
+        "-v",
+        "{{devCacheVolume:nuget}}:/v:ro",
+        "{{scanImage}}",
+        "python3",
+        "-c",
+        "{{file:cache-scan.py}}",
+        "/v"
+      ],
+      "stdin": "canaryTest",
+      "expectExit": 0,
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b10-csharp-source",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:csharp-source.sh}}",
+        "sh",
+        "{{csharpPin}}"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "c-no-omnisharp",
+      "argv": [
+        "sh",
+        "-c",
+        "for d in /root/.cursor-server/extensions/muhammad-sammy.csharp-* /root/.vscode-server/extensions/muhammad-sammy.csharp-*; do [ -d \"$d\" ] || continue; grep -qsF \"\\\"${d##*/}\\\"\" \"${d%/*}/.obsolete\" && continue; [ -e \"$d/.omnisharp\" ] && exit 1; done; for g in /root/.cursor-server/data/User/globalStorage/ms-dotnettools.vscode-dotnet-runtime /root/.vscode-server/data/User/globalStorage/ms-dotnettools.vscode-dotnet-runtime; do find \"$g\" -type f 2>/dev/null | grep -q . && exit 2; done; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "secretScan",
+      "window": "container",
+      "values": [
+        "canary",
+        "canaryTerminal",
+        "canaryTest",
+        "canaryDebug",
+        "session"
+      ],
+      "targets": [
+        {
+          "kind": "command",
+          "label": "csharp-inspect",
+          "argv": [
+            "docker",
+            "inspect",
+            "{container}"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-watch",
+      "timeoutMs": 180000,
+      "detach": true
+    },
+    {
+      "step": "portCheck",
+      "window": "container",
+      "port": 8772,
+      "timeoutMs": 180000,
+      "expectBody": "m3b-v1"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "serve/Marker.cs",
+      "content": "namespace M3b.Serve;\n\nstatic class Marker\n{\n    public static string Value() => \"m3b-v2\";\n}\n"
+    },
+    {
+      "step": "portCheck",
+      "window": "container",
+      "port": 8772,
+      "timeoutMs": 180000,
+      "expectBody": "m3b-v2"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}

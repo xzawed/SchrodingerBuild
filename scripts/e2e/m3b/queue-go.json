@@ -260,6 +260,18 @@
       "continueOnFail": true
     },
     {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "a-no-roslyn",
+      "argv": [
+        "sh",
+        "-c",
+        "! pgrep -f '[M]icrosoft.CodeAnalysis.LanguageServer'"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
       "step": "secretScan",
       "window": "container",
       "values": [

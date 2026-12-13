@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>M3b.Lib</PackageId>
+  </PropertyGroup>
+
+  <!-- B4 writes its canary file into m3b/. Embedded, its bytes go into the DLL as they are; a string constant would be UTF-16. -->
+  <ItemGroup>
+    <EmbeddedResource Include="m3b/*.txt" />
+  </ItemGroup>
+
+</Project>

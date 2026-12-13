@@ -1,0 +1,72 @@
+{
+  "runId": "m3b-b5-csharp-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "serve/Marker.cs",
+      "content": "namespace M3b.Serve;\n\nstatic class Marker\n{\n    public static string Value() => \"m3b-v1\";\n}\n"
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b5-no-lang-check",
+      "argv": [
+        "rm",
+        "-f",
+        "/workspace/app/LangCheck.cs"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-watch",
+      "timeoutMs": 180000,
+      "detach": true
+    },
+    {
+      "step": "portCheck",
+      "window": "container",
+      "port": 8772,
+      "timeoutMs": 180000,
+      "expectBody": "m3b-v1"
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-csharp",
+      "file": "app/Program.cs",
+      "line": 9,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 600000,
+      "keepStopped": true
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "b5-ready"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 1500000
+    }
+  ]
+}

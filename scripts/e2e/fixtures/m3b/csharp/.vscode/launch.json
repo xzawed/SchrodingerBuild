@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "m3b-csharp",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/app/bin/Debug/net10.0/App.dll",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "m3b-build-app",
+      "console": "internalConsole"
+    }
+  ]
+}
