@@ -202,19 +202,32 @@ async function git(cwd, ...args) {
   return (await run('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true })).stdout.trim();
 }
 
-/** D7: the ciphertext goes to a private GitHub repository, and the measurement uses a fresh clone of it. */
-async function publishAndClone(repo, testbed, projectId) {
-  const branch = `run-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '')}`;
+/**
+ * Commits everything in `repo` on a new `branch` and checks that the commit holds all `expected` files.
+ * Encrypted names are longer than plaintext ones: on Windows, without core.longpaths, `git add -A` skips a folder
+ * past 260 characters with only a warning (M5-B3: java/src/main/java/sbuild/example/Server.java, 250 characters
+ * encrypted, left the Java example without its class). The extension sets the same option on its clones.
+ */
+export async function commitRepo(repo, branch, expected) {
   await git(repo, 'init', '-q', '-b', branch);
+  await git(repo, 'config', '--local', 'core.longpaths', 'true');
   await git(repo, 'add', '-A');
   await git(repo, '-c', 'user.name=sbuild e2e', '-c', 'user.email=e2e@users.noreply.github.com', 'commit', '-q', '-m', 'm3a e2e ciphertext');
+  const committed = (await git(repo, 'ls-files')).split('\n').filter(Boolean).length;
+  if (committed !== expected) throw new Error(`committed ${committed} of ${expected} files`);
+}
+
+/** D7: the ciphertext goes to a private GitHub repository, and the measurement uses a fresh clone of it. */
+async function publishAndClone(repo, testbed, projectId, expected) {
+  const branch = `run-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '')}`;
+  await commitRepo(repo, branch, expected);
   const exists = await run('gh', ['repo', 'view', testbed, '--json', 'name'], { windowsHide: true }).then(() => true, () => false);
   if (!exists) await run('gh', ['repo', 'create', testbed, '--private', '--description', 'SchrodingerBuild M3-A e2e: ciphertext only'], { windowsHide: true });
   await git(repo, 'remote', 'add', 'origin', `https://github.com/${testbed}.git`);
   await git(repo, 'push', '-q', 'origin', branch);
   const clone = join(WORK, 'clone');
   await rm(clone, { recursive: true, force: true });
-  await run('git', ['clone', '-q', '--branch', branch, `https://github.com/${testbed}.git`, clone], { windowsHide: true });
+  await run('git', ['clone', '-q', '-c', 'core.longpaths=true', '--branch', branch, `https://github.com/${testbed}.git`, clone], { windowsHide: true });
   await git(clone, 'config', '--local', 'sbuild.server', BASE);
   await git(clone, 'config', '--local', 'sbuild.projectId', projectId);
   return { clone, branch };
@@ -854,7 +867,7 @@ async function runCommand(rest) {
   const keys = await projectKeys(accounts);
   try {
     const files = await writeProtectedRepo(crypto, keys, accounts.projectId, canary, join(WORK, 'repo'));
-    const { clone, branch } = await publishAndClone(join(WORK, 'repo'), testbed, accounts.projectId);
+    const { clone, branch } = await publishAndClone(join(WORK, 'repo'), testbed, accounts.projectId, files.length);
     record({ id: 'setup', note: `${files.length} files encrypted, pushed to ${testbed} branch ${branch}, cloned` });
     const outDir = join(WORK, 'out');
     await mkdir(outDir, { recursive: true });
