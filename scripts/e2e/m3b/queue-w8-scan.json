@@ -22,7 +22,7 @@
     {
       "step": "waitFor",
       "window": "container",
-      "condition": { "kind": "messageShown", "id": "cloneForeignEntriesDuringSession" },
+      "condition": { "kind": "messageShown", "id": "cloneForeignEntriesMidSession" },
       "timeoutMs": 120000
     },
     { "step": "mark", "window": "container", "label": "w8-warned" },
