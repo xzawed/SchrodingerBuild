@@ -42,17 +42,17 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 |---|---|---|---|---|
 | 1 | 가져오기나 저장 뒤 보호 대상 파일은 모두 v1 매직으로 시작하고, 클론에서 평문 문자열이 나오지 않는다 | 충족 | M2 완료 판정 1번(B4 F1, B1 M1) | 새 언어도 같은 엔진이다. 언어 마일스톤의 가져오기 단계에서 다시 본다 |
 | 2 | 컨테이너 창에서 열기, 편집, 저장, 다시 열기가 되고, 클론에는 암호문만 남는다 | 충족 | M2 완료 판정 2번(B4 F1, B1 M2) | 같음 |
-| 3 | 편집과 봉인 빌드·실행 중에 호스트의 프로젝트 폴더와 임시 폴더에 평문 소스가 생기지 않는다 | 언어별 | M3-B B3, M3-A R3, M5-B1 실측(Node.js, `docs/superpowers/reports/2026-12-12-m5b1-e2e.md`), M5-B2 실측(C/C++, `docs/superpowers/reports/2026-12-13-m5b2-e2e.md`. 컨테이너 프로세스의 충돌 덤프가 WSL을 거쳐 `%TEMP%\wsl-crashes`에 남던 것을 `--ulimit core=1`로 막은 뒤 다시 쟀다, PR #169), M5-B3 실측(Java, `docs/superpowers/reports/2026-12-13-m5b3-e2e.md`. 측정 뒤 `wsl-crashes` 새 파일 0개) | 새 언어마다 같은 canary 검색과 충돌 덤프 검사(측정 뒤 `wsl-crashes`의 새 파일 0개)를 한다. 안의 프로세스가 soft 한도를 0으로 내리는 경우는 열린 한계다(`docs/operations/plaintext-locations.md`) |
-| 4 | 언어 표(3.1)의 모든 언어가 (a) 편집과 (b) 봉인 빌드·실행을 통과한다 | 부분 | 3.1 | C# |
+| 3 | 편집과 봉인 빌드·실행 중에 호스트의 프로젝트 폴더와 임시 폴더에 평문 소스가 생기지 않는다 | 언어별 | M3-B B3, M3-A R3, M5-B1 실측(Node.js, `docs/superpowers/reports/2026-12-12-m5b1-e2e.md`), M5-B2 실측(C/C++, `docs/superpowers/reports/2026-12-13-m5b2-e2e.md`. 컨테이너 프로세스의 충돌 덤프가 WSL을 거쳐 `%TEMP%\wsl-crashes`에 남던 것을 `--ulimit core=1`로 막은 뒤 다시 쟀다, PR #169), M5-B3 실측(Java, `docs/superpowers/reports/2026-12-13-m5b3-e2e.md`. 측정 뒤 `wsl-crashes` 새 파일 0개), M5-B4 실측(C#, `docs/superpowers/reports/2026-12-13-m5b4-e2e.md`. 측정 뒤 `wsl-crashes` 새 파일 0개) | 새 언어마다 같은 canary 검색과 충돌 덤프 검사(측정 뒤 `wsl-crashes`의 새 파일 0개)를 한다. 안의 프로세스가 soft 한도를 0으로 내리는 경우는 열린 한계다(`docs/operations/plaintext-locations.md`) |
+| 4 | 언어 표(3.1)의 모든 언어가 (a) 편집과 (b) 봉인 빌드·실행을 통과한다 | 충족 | 3.1(C#은 M5-B4 실측, `docs/superpowers/reports/2026-12-13-m5b4-e2e.md`) | 없음 |
 | 5 | 빌드·실행 토큰은 한 번만 교환되고, 재사용과 만료 뒤 사용은 거부된다 | 충족 | `packages/server/test/build-token-service.test.ts` "build token redeems once", "redeem after 300s returns EXPIRED" | 없음 |
 | 6 | 계정을 비활성화하면 15분 안에 그 사용자의 편집과 봉인 빌드·실행이 막힌다 | 충족 | M3-B B5(세션 폐기 19.5초), M3-A R9(세션 폐기 28.7·29.3초), R7(폐기 뒤 실행 토큰 교환 401), M2 완료 판정 7번 | 없음 |
 | 7 | 마스터키를 갱신해도 기존 암호 파일이 재암호화 없이 열린다 | 충족 | `packages/server/test/key-service.test.ts` "getProjectKey returns same bytes before and after rotateMasterKey" | 없음 |
 | 8 | 같은 서버 이미지가 Railway + Supabase와 `docker compose`(온프레미스) 양쪽에서 동작한다 **[결정]** | 미충족 | compose만 실측(각 e2e 보고서의 `onprem.mjs`) | M6(4장, 7장 WBS 7) |
 | 9 | 암호 라이브러리, 서버 API, 토큰 논리에 단위·통합 시험이 있고, 서버 시험은 실제 PostgreSQL을 쓴다 | 충족 | 패키지별 Vitest, CI | 계속 통과 |
 | 10 | 구성원을 비활성화하면 그가 접근하던 프로젝트에 새 DEK 판이 생기고, 이후 저장은 새 판이다. 편집기 재암호화 뒤 클론 전체가 새 판이 되고 서버의 재암호화 필요 상태가 풀린다 | 충족 | M2 완료 판정 11번(B4 F7, B3 R1–R5), M3-B B11 | `sbuild rekey` 대신 편집기 재암호화다 |
-| 11 | 언어 표의 모든 언어가 (c) 시험 실행, 앱 실행(전달된 포트로 접속), 디버깅(중단점에서 멈추고 변수 확인)을 통과한다 | 부분 | 3.1(Go·Rust 포트는 M5-A 실측, Node.js는 M5-B1 실측, C/C++는 M5-B2 실측, Java는 M5-B3 실측) | C# |
-| 12 | 편집기에서 저장한 변경이 컨테이너에 반영되어 실행 중인 앱이 바뀌고(핫 리로드), 그동안 호스트에 평문이 생기지 않는다 | 부분 | M3-B B3(호스트 평문 0건). 실행 중인 앱이 바뀌는 것은 M5-A 실측(Go·Python·Rust, `docs/superpowers/reports/2026-12-12-m5a-e2e.md`). 이벤트 기반 감시(`node --watch`)는 M5-B1 실측(Node.js, `docs/superpowers/reports/2026-12-12-m5b1-e2e.md`). 셸 반복 감시(`m3b-watch.sh`)는 M5-B2 실측(C/C++, `docs/superpowers/reports/2026-12-13-m5b2-e2e.md`)과 M5-B3 실측(Java, `docs/superpowers/reports/2026-12-13-m5b3-e2e.md`) | C#의 3.1 (d) |
-| 13 | 편집기 강제 종료, 서버의 세션 폐기, 서버 연락 두절 뒤 15분 안에 개발 세션 컨테이너와 볼륨이 사라진다. 봉인 빌드·실행도 같다 | 충족 | M3-B B5(19.5초, 259.3초, 279.1초), M3-A R9(세션 폐기 28.7·29.3초, 연락 두절 약 269초), M5-B1 실측 B5(Node.js, 편집기 강제 종료 두 편집기 모두 278초), M5-B2 실측 B5(C/C++, 두 편집기 모두 288.5초), M5-B3 실측 B5(Java, Cursor 263.6초, VS Code 280.2초) | 새 언어 이미지도 같은 고정 진입점(`tini` 아래 `sbuild-watch`, `docs/extension.md` "컨테이너 실행 조건")으로 돈다. 언어 마일스톤에서 한 번씩 본다 |
+| 11 | 언어 표의 모든 언어가 (c) 시험 실행, 앱 실행(전달된 포트로 접속), 디버깅(중단점에서 멈추고 변수 확인)을 통과한다 | 충족 | 3.1(Go·Rust 포트는 M5-A 실측, Node.js는 M5-B1 실측, C/C++는 M5-B2 실측, Java는 M5-B3 실측, C#은 M5-B4 실측) | 없음 |
+| 12 | 편집기에서 저장한 변경이 컨테이너에 반영되어 실행 중인 앱이 바뀌고(핫 리로드), 그동안 호스트에 평문이 생기지 않는다 | 충족 | M3-B B3(호스트 평문 0건). 실행 중인 앱이 바뀌는 것은 M5-A 실측(Go·Python·Rust, `docs/superpowers/reports/2026-12-12-m5a-e2e.md`). 이벤트 기반 감시(`node --watch`)는 M5-B1 실측(Node.js, `docs/superpowers/reports/2026-12-12-m5b1-e2e.md`). 셸 반복 감시(`m3b-watch.sh`)는 M5-B2 실측(C/C++, `docs/superpowers/reports/2026-12-13-m5b2-e2e.md`)과 M5-B3 실측(Java, `docs/superpowers/reports/2026-12-13-m5b3-e2e.md`). SDK 내장 감시(`dotnet watch`)는 M5-B4 실측(C#, `docs/superpowers/reports/2026-12-13-m5b4-e2e.md`) | 없음 |
+| 13 | 편집기 강제 종료, 서버의 세션 폐기, 서버 연락 두절 뒤 15분 안에 개발 세션 컨테이너와 볼륨이 사라진다. 봉인 빌드·실행도 같다 | 충족 | M3-B B5(19.5초, 259.3초, 279.1초), M3-A R9(세션 폐기 28.7·29.3초, 연락 두절 약 269초), M5-B1 실측 B5(Node.js, 편집기 강제 종료 두 편집기 모두 278초), M5-B2 실측 B5(C/C++, 두 편집기 모두 288.5초), M5-B3 실측 B5(Java, Cursor 263.6초, VS Code 280.2초), M5-B4 실측 B5(C#, Cursor 277.1초, VS Code 277.0초) | 새 언어 이미지도 같은 고정 진입점(`tini` 아래 `sbuild-watch`, `docs/extension.md` "컨테이너 실행 조건")으로 돈다. 언어 마일스톤에서 한 번씩 본다 |
 | 14 | 기존 코드 가져오기로 만든 새 저장소의 Git 이력 어디에도 보호 대상 파일의 평문이 없다 | 충족 | M2 완료 판정 11번(B3 R4·R5), M2 설계 3.7 | `sbuild adopt` 대신 편집기 가져오기다 |
 | 15 | **(추가)** VS Code 1.144 미만에서는 로그인 전에 편집 시작과 가져오기를 거부한다. Cursor는 판으로 거부하지 않는다. 두 확장의 설치 하한은 `engines.vscode`의 `^1.128.0`(Cursor 엔진 판)이다 | 충족 | `packages/ext-ui/src/editor-support.ts`(`MIN_VSCODE_VERSION`, `editorVerdict`), M4 후속 실측 1절 | 없음. VS Code 1.149 이상을 임시로 거부했던 것(M5-A 실측 발견 1)은 에이전트 호스트 전달 막기 실측을 거쳐 걷었다 |
 | 16 | **(추가)** GitHub 릴리스를 게시하면 그 릴리스에 `sbuild-ui.vsix`(작업 공간 확장 VSIX와 이미지 빌드 컨텍스트가 들어 있다)와 묶은 CLI가 함께 올라간다. 작업 공간 확장 VSIX를 따로 올리지 않는다(호스트에 잘못 설치하지 않게). 시험 릴리스로 확인한다 | 미충족 | `release-vsix.yml`은 `sbuild-ui.vsix`만 | 7장 WBS 9.1 |
@@ -79,7 +79,7 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 | Node.js | 충족(M5-B1) | 충족(M5-B1) | 충족(M5-B1) | 충족(M5-B1, `node --watch`) | 충족 |
 | C/C++ | 충족(M5-B2) | 충족(M5-B2) | 충족(M5-B2) | 충족(M5-B2, 셸 반복 감시) | 충족 |
 | Java | 충족(M5-B3) | 충족(M5-B3) | 충족(M5-B3) | 충족(M5-B3, 셸 반복 감시) | 충족 |
-| C# | 미충족 | 미충족 | 미충족 | 미충족 | 충족 |
+| C# | 충족(M5-B4) | 충족(M5-B4) | 충족(M5-B4) | 충족(M5-B4, `dotnet watch`) | 충족 |
 
 - Python은 Cursor에서 `anysphere.cursorpyright`가 함께 설치된다. 설정으로 언어 기능을 끈 상태를 M3-B에서 받아들였다(M3-B 설계 5.2). 그대로 둔다.
 - **[M5-A 실측]** M5-A 표시는 `docs/superpowers/reports/2026-12-12-m5a-e2e.md`(Cursor 3.31.15, VS Code 1.150.0)다. 같은 실측에서 VS Code 1.150.0이 컨테이너에 붙은 창이면 설정과 상관없이 호스트의 git 자격 증명과 SSH 에이전트를 넘기고, 제품의 정리(`HOST_FORWARD_CLEANUP_SCRIPT`)가 git 자격 증명 통로를 지우지 못하는 것을 찾았다(보고서 "발견 1"). 언어와 상관없는 편집기 문제라 이 표의 칸에는 넣지 않았다. 요청자 결정(2026-12-12)대로 그 판의 편집 시작을 먼저 막았다가(PR #147), 컨테이너 안 감시기와 넓힌 정리를 넣고(PR #150, #151) 실측(`docs/superpowers/reports/2026-12-12-agent-host-forwarding-e2e.md`)을 거쳐 걷었다(PR #152). 0.2초 안팎의 틈은 남는다.
@@ -164,6 +164,7 @@ M5-A는 언어를 더하지 않는다. 네 언어를 더할 수 있는지 재고
   - Java: 이미지의 Maven 판(3.8.7의 기본 컴파일러 플러그인이 `release`를 무시함), `mvn install`이 캐시에 자기 산출물을 넣는 것.
     **[M5-B3 실측]** Temurin 기반에 Maven 3.9.16만 복사하고, 분할 로컬 저장소(`MAVEN_ARGS=-Daether.enhancedLocalRepository.split=true`)로 캐시 볼륨에는 받은 것만 둔다. 두 편집기에서 `mvn install` 뒤 자기 jar는 `installed/`(tmpfs)에만 있었고, 캐시 볼륨에서 canary는 0건이었다(M5 설계 6장 `[M5-B3 실측]`, `docs/superpowers/reports/2026-12-13-m5b3-e2e.md`).
   - C#: 시험 화면용 확장(언어 확장에 Testing API가 없어 `nifty.nifty-dotnet`으로 잼), OmniSharp(첫 활성화 때 내려받음)와 Roslyn LS(메모리 큼) 중 무엇을 쓸지.
+    **[M5-B4 실측]** 언어 서버는 Roslyn LS, 시험 화면은 `nifty.nifty-dotnet`이다(요청자 결정 2026-12-12, M5 설계 9장 Q1). 두 편집기에서 시험 항목 6, 통과 1, 실패 1(canary)이었다. 새 프로필의 첫 세션부터 확장 폴더에 `.omnisharp`가 없었다. 컨테이너 최대 메모리는 Cursor 1.71 GiB, VS Code 2.00 GiB로 Docker 권장 2.5 GiB 안이다(M5 설계 7장 `[M5-B4 실측]`, `docs/superpowers/reports/2026-12-13-m5b4-e2e.md`).
 - **최대 메모리:** Java 2.12 GiB(언어·시험까지 돈 회차), C# 2.09 GiB, Node.js 1.75 GiB, C/C++ 1.46 GiB.
 - **canary:** 확장 볼륨과 의존성 캐시 후보 폴더(`~/.m2`, `~/.nuget`, `~/.cache` 등)에서 0건이었다. `~/.npm`은 편집기 없이 따로 확인해 0건이었다.
 
@@ -246,6 +247,8 @@ M5-A는 언어를 더하지 않는다. 네 언어를 더할 수 있는지 재고
 **[M5-B2 실측]** C/C++는 셸 반복 감시(`m3b-watch.sh`, 1초마다 수정 시각을 비교해 다시 빌드하고 재시작)로 쟀다. 두 편집기에서 저장 뒤 1.5–3.6초 안에 실행 중인 앱의 응답이 바뀌었다(`docs/superpowers/reports/2026-12-13-m5b2-e2e.md`). 조건 12는 Java·C#의 3.1 (d)가 남아 "부분"이다.
 
 **[M5-B3 실측]** Java도 셸 반복 감시(`m3b-watch.sh`가 `javac`로 다시 컴파일하고 재시작)로 쟀다. 두 편집기에서 저장 뒤 1.5–1.7초 안에 실행 중인 앱의 응답이 바뀌었다(`docs/superpowers/reports/2026-12-13-m5b3-e2e.md`). Maven 플러그인은 쓰지 않는다. 조건 12는 C#의 3.1 (d)가 남아 "부분"이다.
+
+**[M5-B4 실측]** C#은 SDK 내장 감시(`dotnet watch`, `DOTNET_WATCH_RESTART_ON_RUDE_EDIT=1`)로 쟀다. 두 편집기에서 저장 뒤 1.5–1.7초 안에 실행 중인 앱의 응답이 바뀌었다(`docs/superpowers/reports/2026-12-13-m5b4-e2e.md`). 일곱 언어의 3.1 (d)가 모두 통과해 조건 12는 "충족"이다.
 
 ### 6.5 보충 실측
 

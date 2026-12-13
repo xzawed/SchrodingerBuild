@@ -99,6 +99,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - **[설계자 판단] Node.js는 캐시 이름을 두지 않는다.** npm의 `_cacache`는 받은 묶음과 자기 묶음을 같은 내용 주소 트리에 둔다. 2026-12-12에 기반 이미지(4장의 다이제스트, npm 11.21.3, 네트워크 없음)에서 쟀다: `npm pack`이 자기 묶음을 `_cacache/content-v2`에 넣었고, `npm install ./<묶음>` 뒤에도 남았다(canary가 든 파일 1개). 받은 것만 닿는 하위 경로가 없으므로 pip의 규칙([M3-B] 5.6, 자기 코드가 들어가면 그 이름을 내놓지 않는다)대로 뺀다. `~/.npm`은 tmpfs `/root`에 남아 세션마다 다시 받는다. 스파이크의 canary 0([스파이크] 90–92행)은 의존성 `npm install`만 잰 것이다(구현자 점검, Grok 검토).
 - C/C++는 패키지 관리자를 쓰지 않으므로([로드맵] 3.2) 캐시가 없다. CMake `FetchContent`는 빌드 폴더(작업 공간)에 받는다.
 - **`nuget`은 효과를 재고 내놓는다.** HTTP 캐시에 `.nupkg`가 들어 다음 세션의 복원이 다시 받지 않는지는 재지 않았다. M5-B4 실측에서 효과가 없으면 `nuget` 이름을 목록에서 뺀다. 전역 패키지 폴더로 옮기지 않는다.
+
+  **[M5-B4 실측]** 효과가 있다. 같은 프로필의 다음 세션(새 컨테이너)에서 네트워크를 막고 빈 전역 패키지 폴더로 실측 예제의 `dotnet restore test`를 돌리자 HTTP 캐시만으로 성공했다(두 편집기 모두 캐시 적중 29, 네트워크 요청 0, 패키지 13, 1.7–2.2초). 그래서 `nuget`을 목록에 둔다. 앞 세션이 받은 지 약 10분 뒤에 잰 것이다. NuGet 문서는 HTTP 캐시의 응답을 30분 동안 다시 묻지 않고 쓴다고 하므로(재지 않음), 그보다 오래된 캐시로 네트워크 없이 복원되는지는 재지 않았다(`docs/superpowers/reports/2026-12-13-m5b4-e2e.md` "`nuget` 캐시").
 - **`maven`의 분할 설정**(`aether.enhancedLocalRepository.split`, 접두사 `cached`·`installed`)은 Maven 3.9의 저장소 해석기 설정으로 알고 있다. 키 이름과 동작은 이 설계가 재지 않았다. 등록 PR이 이미지에서 확인하고, B4가 `installed/`와 `cached/`를 함께 봐서 판정한다.
 - **`/root`(2 GiB, 고정)의 압박:** 볼륨 밖의 것은 모두 `/root` tmpfs에 남는다. C#의 전역 패키지 폴더는 캐시를 켜도 늘 `/root`다. Java도 `maven`을 켜지 않으면 `~/.m2` 전체가 `/root`다. jdt.ls의 작업 공간 데이터도 여기에 생긴다([스파이크] 162행). n.5에서 실측 예제의 `/root` 사용량을 적는다. 대표 프로젝트가 2 GiB에 가까우면 후속 설계로 넘긴다(`/root` 크기는 M3-B가 고정했다).
 
@@ -151,6 +153,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   **[M5-B2 실측]** C/C++의 컨테이너 최대 메모리(언어 서버·시험·디버그까지 돈 두 번째 세션)는 Cursor 1.21–1.37 GiB, VS Code 1.26–1.27 GiB였다. 두 번째 세션의 디버그 전에 큐가 멈춰 정리 전까지 더 떠 있던 Cursor 두 회차는 1.41, 1.54 GiB였다. Cursor는 스파이크 값(1.46 GiB)과 비슷하고, VS Code는 스파이크 값(0.92 GiB)보다 높다. 모두 2 GiB 안이다. 빌드·시험·색인 뒤 `/workspace`는 약 1.6 MB, `/root`는 약 171 MB였다(Cursor, 두 번째 세션 끝). VS Code의 새 세션(빌드 하나 뒤)에서 `/root`는 약 7 MB였다. 그래서 `dev.memory` 기본 2g와 Docker 권장 2 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b2-e2e.md`).
 
   **[M5-B3 실측]** Java의 컨테이너 최대 메모리(언어 서버·시험·디버그·`mvn install`까지 돈 두 번째 세션)는 Cursor 2.23 GiB, VS Code 2.14 GiB였다. 첫 세션은 1.69, 1.59 GiB, B5(감시 서버와 멈춘 디버그)는 2.15, 1.99 GiB였다. 스파이크의 최고값(Cursor 2.12, VS Code 1.71 GiB)보다 0.11, 0.43 GiB 높고, Docker 권장 2.5 GiB 이상 안이다. `/workspace`는 `mvn install` 뒤에도 100 KiB였고, `/root`는 130–212 MiB였다(편집기 서버, jdt.ls의 작업 공간 저장소와 받은 의존성). 그래서 `dev.memory` 기본 2g와 Docker 권장 2.5 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b3-e2e.md`).
+
+  **[M5-B4 실측]** C#의 컨테이너 최대 메모리는 B5 세션(Roslyn LS, `dotnet watch`, 멈춘 디버그)에서 Cursor 1.71 GiB, VS Code 2.00 GiB였다. 언어 서버·시험·디버그·`dotnet pack`·핫 리로드까지 돈 두 번째 세션은 1.44, 1.88 GiB, 첫 세션은 1.53, 1.37 GiB였다. 스파이크 값(Cursor 2.09, VS Code 1.56 GiB)과 비교해 Cursor는 낮고 VS Code는 0.44 GiB 높으며, Docker 권장 2.5 GiB 이상 안이다. `/workspace`는 복원·시험·`dotnet pack` 뒤 6.4 MiB(VS Code 두 번째 세션. Cursor의 전체 큐는 `df` 표본이 없다), `/root`는 Cursor B5 69.2 MiB, VS Code 214.8 MiB였다(무엇이 차지했는지는 나눠 재지 않음). 그래서 `dev.memory` 기본 2g와 Docker 권장 2.5 GiB 이상을 그대로 둔다(`docs/superpowers/reports/2026-12-13-m5b4-e2e.md`).
 
 ## 4. Node.js (`node`, M5-B1)
 
@@ -210,6 +214,8 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   **[M5-B2 실측]** C/C++의 (d)는 두 편집기에서 통과했다(저장 뒤 1.5–3.6초, `docs/superpowers/reports/2026-12-13-m5b2-e2e.md`). 남은 것은 Java와 C#이다.
 
   **[M5-B3 실측]** Java의 (d)는 두 편집기에서 통과했다(저장 뒤 1.5–1.7초, `docs/superpowers/reports/2026-12-13-m5b3-e2e.md`). 남은 것은 C#이다.
+
+  **[M5-B4 실측]** C#의 (d)(`dotnet watch`)는 두 편집기에서 통과했다(저장 뒤 1.5–1.7초, `docs/superpowers/reports/2026-12-13-m5b4-e2e.md`). 네 언어의 (d)가 모두 통과해 조건 12는 충족이다([로드맵] 6.4 `[M5-B4 실측]`).
 
 ## 5. C/C++ (`cpp`, M5-B2)
 
@@ -361,6 +367,15 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - **`use/nuget.config`에 공급원 대응을 더했다.** 계획의 두 공급원(`/tmp/m3b-feed`, nuget.org)은 그대로 두고 `M3b.*`를 로컬 공급원에만 대응시켰다. 대응이 없으면 복원이 nuget.org에도 같은 ID를 묻는다. 그러면 남이 올린 같은 이름의 패키지를 받을 수 있고, 그 조회가 HTTP 캐시에 자기 패키지 이름을 남길 수 있다.
 - **받지 않음 검사의 자리:** `c-no-omnisharp`는 첫 세션의 `debugRun` 뒤와 두 번째 세션의 `secretScan` 바로 앞이다. 두 서버 폴더의 C# 확장(.obsolete 제외) 아래 `.omnisharp`가 없고, 두 서버의 `globalStorage/ms-dotnettools.vscode-dotnet-runtime` 아래에 파일이 없어야 한다.
 - **컨테이너 확인(2026-12-13, 기반 이미지로 만든 일회용 개발 이미지):** `dotnet new xunit`의 판은 계획과 같았다(`coverlet.collector`만 뺐다). `dotnet restore test`는 종료 0이었다. `dotnet test test`는 통과 1, canary 시험을 넣으면 실패 1이었다. `LangCheck.cs`는 CS0029를 냈다. B4의 두 명령은 종료 0이었다. canary 바이트는 복원된 `Lib.dll`에 있었고, HTTP 캐시 파일 33개에는 없었다. `dotnet watch`는 5초에 v1을, 표식을 바꾼 지 1.5초에 v2를 답했다.
+
+**[M5-B4 실측]** (`docs/superpowers/reports/2026-12-13-m5b4-e2e.md`. Cursor 3.31.15, VS Code 1.150.0, `master` `930e59b`)
+- **설계 8장의 모든 항목을 두 편집기에서 통과했다.** 정의 1·오류 1과 Roslyn LS 프로세스, 시험 항목 6·통과 1·실패 1, `app/Program.cs` 9 → 10과 `answer` 42(첫 세션과 두 번째 세션), 핫 리로드 1.5–1.7초, B5 277.1·277.0초, `m3a` R1–R8 18개다.
+- **묶음:** 두 편집기 모두 `muhammad-sammy.csharp` 11.10.5-ga83ff0cc93, `nifty.nifty-dotnet` 0.1.3, `ms-dotnettools.vscode-dotnet-runtime` 3.2.0이 설치됐다. VS Code에서는 고정 VSIX를 서버 CLI로 설치하는 경로가 돌았고, 설치된 판이 고정판이었다(B10). Cursor의 게시자 신뢰 대화 상자는 2번이었다.
+- **받지 않음:** 새 프로필의 첫 세션부터 두 서버 폴더의 C# 확장 아래에 `.omnisharp`가 없었고, `vscode-dotnet-runtime`의 전역 저장소가 비어 있었다. `dotnet.server.useOmnisharp: false`가 첫 활성화부터 먹었다.
+- **받기와 B4:** `dotnet restore test`(B8)는 확장이 넘긴 프록시로 받았다(종료 0, 1.4–1.6초). `dotnet pack lib`와 `dotnet restore use` 뒤 자기 패키지는 전역 패키지 폴더(tmpfs)에만 있었고, `nuget` 볼륨에서 canary 둘은 0건이었다. 빈 볼륨(종료 5)도 아니었다.
+- **`nuget`:** 다음 세션의 복원이 네트워크 없이 HTTP 캐시로 됐다(3.6 `[M5-B4 실측]`). 목록에 둔다.
+- **다른 언어에 미치는 것:** C#·Java 확장이 쌓인 같은 프로필로 Go 큐를 돌렸다. 두 편집기 모두 Go 컨테이너에 Roslyn LS가 뜨지 않았다.
+- **예제:** `dotnet publish`가 네트워크 없이 끝났다. `network: true`로 바꾸지 않는다.
 
 ## 8. 실측 기준 (n.5)
 
