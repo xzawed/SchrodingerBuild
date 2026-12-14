@@ -379,9 +379,9 @@ test('repoMountUnsafe is a known message id', () => {
 });
 
 // M7 Task 9: `docker container inspect --format '{{json .Mounts}}'` entries, as Docker writes them.
-const inspectedMount = (destination: string, rw: unknown, type = 'bind') => ({
+const inspectedMount = (destination: string, rw: unknown, type = 'bind', source = `/run/desktop/mnt/host/c/data${destination}`) => ({
   Type: type,
-  Source: '/run/desktop/mnt/host/c/x',
+  Source: source,
   Destination: destination,
   Mode: '',
   RW: rw,
@@ -433,9 +433,34 @@ test('mountVerdict wants every mount at or under /repo read-only, read the way t
   expect(mountVerdict(mountsJson(...ok, inspectedMount('/repo/sub/../.git/', true)))).toBe('repo-writable');
   expect(mountVerdict(mountsJson(...ok, inspectedMount('/repo/', true)))).toBe('unreadable');
   expect(mountVerdict(mountsJson(inspectedMount('/repo/.', false), inspectedMount('/outbox/', true)))).toBe('ok');
-  // Not a target Docker makes, or a second /outbox: not what runArgs made.
+  // Not a target Docker makes, the root, or a second /outbox: not what runArgs made.
   expect(mountVerdict(mountsJson(...ok, inspectedMount('repo/x', true)))).toBe('unreadable');
+  for (const root of ['/', '//', '/repo/..']) expect(mountVerdict(mountsJson(...ok, inspectedMount(root, false)))).toBe('unreadable');
   expect(mountVerdict(mountsJson(...ok, inspectedMount('/outbox', true)))).toBe('unreadable');
+});
+
+test('mountVerdict wants no writable mount elsewhere whose source is the clone, inside it or holds it', () => {
+  const clone = '/run/desktop/mnt/host/c/Users/u/work/app';
+  const repo = inspectedMount('/repo', false, 'bind', clone);
+  const outbox = inspectedMount('/outbox', true);
+  for (const source of [clone, `${clone}/`, `${clone}/src`, '/run/desktop/mnt/host/c/Users/u/work', '/']) {
+    expect(mountVerdict(mountsJson(repo, outbox, inspectedMount('/drafts', true, 'bind', source)))).toBe('repo-writable');
+  }
+  // Case is not trusted: the clone's host (Windows, macOS) does not tell /APP from /app.
+  expect(mountVerdict(mountsJson(repo, outbox, inspectedMount('/drafts', true, 'bind', `${clone.toUpperCase()}/src`)))).toBe('repo-writable');
+  // Docker Desktop on Windows writes the host path as given (measured 2026-12-15).
+  const winRepo = inspectedMount('/repo', false, 'bind', 'C:\\Users\\u\\work\\app');
+  const winData = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\drafts\\p\\c';
+  expect(mountVerdict(mountsJson(winRepo, outbox, inspectedMount('/drafts', true, 'bind', 'c:\\users\\u\\work\\APP\\src')))).toBe('repo-writable');
+  expect(mountVerdict(mountsJson(winRepo, outbox, inspectedMount('/drafts', true, 'bind', winData)))).toBe('ok');
+  // Read-only, a sibling with a longer name, or no source (tmpfs): fine.
+  for (const other of [
+    inspectedMount('/src', false, 'bind', clone),
+    inspectedMount('/drafts', true, 'bind', `${clone}-drafts`),
+    inspectedMount('/workspace', true, 'tmpfs', ''),
+  ]) {
+    expect(mountVerdict(mountsJson(repo, outbox, other))).toBe('ok');
+  }
 });
 
 // runArgs checks the import source with the host's own path rules.
