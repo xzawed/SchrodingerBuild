@@ -269,9 +269,12 @@ export function readOnlyRepoFs(repoRoot: string): SyncFs {
  */
 export class ScriptedWriter implements RepoWriter {
   readonly writes: RepoWrite[] = [];
+  /** The writes of each `apply` call, in order. */
+  readonly calls: RepoWrite[][] = [];
   aborts = 0;
   private readonly direct: RepoWriter;
   private readonly scripted: Array<RepoWriteResult | 'real'> = [];
+  private readonly scriptedFor = new Map<string, Array<RepoWriteResult | 'real'>>();
   private holding = false;
   private aborted = false;
   private readonly waiting: Array<() => void> = [];
@@ -288,12 +291,24 @@ export class ScriptedWriter implements RepoWriter {
     this.scripted.push(...results);
   }
 
+  /** Results for the next writes to `repoRel`, before the ones from `next`. */
+  nextFor(repoRel: string, ...results: Array<RepoWriteResult | 'real'>): void {
+    this.scriptedFor.set(repoRel, [...(this.scriptedFor.get(repoRel) ?? []), ...results]);
+  }
+
   hold(): void {
     this.holding = true;
   }
 
+  /** Ends `hold()`: the waiting call goes on, and later calls do not wait. */
+  release(): void {
+    this.holding = false;
+    for (const resolve of this.waiting.splice(0)) resolve();
+  }
+
   async apply(writes: readonly RepoWrite[]): Promise<RepoWriteResult[]> {
     this.writes.push(...writes);
+    this.calls.push([...writes]);
     if (this.holding && !this.aborted) {
       this.notifyHeld?.();
       await new Promise<void>((resolve) => this.waiting.push(resolve));
@@ -301,7 +316,7 @@ export class ScriptedWriter implements RepoWriter {
     if (this.aborted) return writes.map(() => ({ kind: 'no-session' }));
     const results: RepoWriteResult[] = [];
     for (const w of writes) {
-      const scripted = this.scripted.shift();
+      const scripted = this.scriptedFor.get(w.repoRel)?.shift() ?? this.scripted.shift();
       results.push(scripted === undefined || scripted === 'real' ? (await this.direct.apply([w]))[0] : scripted);
     }
     return results;
