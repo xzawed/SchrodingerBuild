@@ -7,7 +7,8 @@ import { createDeps, type AppDeps } from './deps.js';
 import { EnvKeyProvider } from './keys/key-provider.js';
 import { EmailTakenError } from './users/user-service.js';
 
-const USAGE = 'usage: node dist/bootstrap.js create-admin --email <email> --password <password>';
+// The `=` form is the one that takes any value: parseArgs refuses a separate value that starts with "-".
+const USAGE = 'usage: node dist/bootstrap.js create-admin --email=<email> --password=<password>';
 
 const email = z.string().trim().max(320).pipe(z.email());
 
@@ -24,7 +25,11 @@ function parse(argv: string[]): Parsed {
       allowPositionals: true,
       strict: true,
     }));
-  } catch {
+  } catch (err) {
+    // Only the error code is read: parseArgs messages can quote the arguments.
+    if ((err as { code?: unknown }).code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE') {
+      return { ok: false, reason: 'an option value is missing or starts with "-"; write it as --<option>=<value>' };
+    }
     return { ok: false, reason: 'invalid arguments' };
   }
   if (positionals.length !== 1 || positionals[0] !== 'create-admin') {

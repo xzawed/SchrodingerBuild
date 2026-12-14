@@ -317,8 +317,10 @@ The server does not read `.env` by itself; pass it with Node's `--env-file`.
 4. In another terminal, create the first administrator:
 
    ```sh
-   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email admin@example.com --password "<at least 12 characters>"
+   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password="<at least 12 characters>"
    ```
+
+   Join each value to its option with `=`. A password that starts with `-` is accepted only in this form.
 
 5. Check the server: `curl http://localhost:8080/healthz` returns `{"ok":true}`.
 
