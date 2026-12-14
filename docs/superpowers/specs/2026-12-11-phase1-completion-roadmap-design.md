@@ -45,6 +45,7 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 - 판은 `sbuild-ui` 0.2.5, `sbuild-workspace` 0.3.23, `@sbuild/cli` 0.1.0이다. 릴리스는 아직 없다.
 - W7은 요청자 결정으로 미뤘다(10장).
 - 남은 일은 W8(세션 중 낯선 파일 경고)과 W9(릴리스)다. **[W8 실측]** W8은 끝났다(위 2장 항목과 10.1 게시 조건 3).
+- **[W9.2]** 9.1도 끝났다(#190, #193). 9.2는 `docs/superpowers/reports/2026-12-13-phase1-verdict.md`로 판정했다. 충족 15, 미충족 1(조건 8)이고, 1단계는 완료가 아니다. 사용자용 릴리스는 아직 없다. 남은 일은 9.3(첫 릴리스)과 W7이다.
 
 ## 3. 1단계 완료 조건 (상위 설계 10장을 대신함)
 
@@ -54,7 +55,7 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 |---|---|---|---|---|
 | 1 | 가져오기나 저장 뒤 보호 대상 파일은 모두 v1 매직으로 시작하고, 클론에서 평문 문자열이 나오지 않는다 | 충족 | M2 완료 판정 1번(B4 F1, B1 M1) | 새 언어도 같은 엔진이다. 언어 마일스톤의 가져오기 단계에서 다시 본다 |
 | 2 | 컨테이너 창에서 열기, 편집, 저장, 다시 열기가 되고, 클론에는 암호문만 남는다 | 충족 | M2 완료 판정 2번(B4 F1, B1 M2) | 같음 |
-| 3 | 편집과 봉인 빌드·실행 중에 호스트의 프로젝트 폴더와 임시 폴더에 평문 소스가 생기지 않는다 | 언어별 | M3-B B3, M3-A R3, M5-B1 실측(Node.js, `docs/superpowers/reports/2026-12-12-m5b1-e2e.md`), M5-B2 실측(C/C++, `docs/superpowers/reports/2026-12-13-m5b2-e2e.md`. 컨테이너 프로세스의 충돌 덤프가 WSL을 거쳐 `%TEMP%\wsl-crashes`에 남던 것을 `--ulimit core=1`로 막은 뒤 다시 쟀다, PR #169), M5-B3 실측(Java, `docs/superpowers/reports/2026-12-13-m5b3-e2e.md`. 측정 뒤 `wsl-crashes` 새 파일 0개), M5-B4 실측(C#, `docs/superpowers/reports/2026-12-13-m5b4-e2e.md`. 측정 뒤 `wsl-crashes` 새 파일 0개) | 새 언어마다 같은 canary 검색과 충돌 덤프 검사(측정 뒤 `wsl-crashes`의 새 파일 0개)를 한다. 안의 프로세스가 soft 한도를 0으로 내리는 경우는 열린 한계다(`docs/operations/plaintext-locations.md`) |
+| 3 | 편집과 봉인 빌드·실행 중에 호스트의 프로젝트 폴더와 임시 폴더에 평문 소스가 생기지 않는다 | 충족 | **[W9.2]** 1단계 판정(`docs/superpowers/reports/2026-12-13-phase1-verdict.md` "조건 3"). 일곱 언어가 모두 통과했다. M3-B B3, M3-A R3, M5-B1 실측(Node.js, `docs/superpowers/reports/2026-12-12-m5b1-e2e.md`), M5-B2 실측(C/C++, `docs/superpowers/reports/2026-12-13-m5b2-e2e.md`. 컨테이너 프로세스의 충돌 덤프가 WSL을 거쳐 `%TEMP%\wsl-crashes`에 남던 것을 `--ulimit core=1`로 막은 뒤 다시 쟀다, PR #169), M5-B3 실측(Java, `docs/superpowers/reports/2026-12-13-m5b3-e2e.md`. 측정 뒤 `wsl-crashes` 새 파일 0개), M5-B4 실측(C#, `docs/superpowers/reports/2026-12-13-m5b4-e2e.md`. 측정 뒤 `wsl-crashes` 새 파일 0개) | 새 언어마다 같은 canary 검색과 충돌 덤프 검사(측정 뒤 `wsl-crashes`의 새 파일 0개)를 한다. 안의 프로세스가 soft 한도를 0으로 내리는 경우는 열린 한계다(`docs/operations/plaintext-locations.md`) |
 | 4 | 언어 표(3.1)의 모든 언어가 (a) 편집과 (b) 봉인 빌드·실행을 통과한다 | 충족 | 3.1(C#은 M5-B4 실측, `docs/superpowers/reports/2026-12-13-m5b4-e2e.md`) | 없음 |
 | 5 | 빌드·실행 토큰은 한 번만 교환되고, 재사용과 만료 뒤 사용은 거부된다 | 충족 | `packages/server/test/build-token-service.test.ts` "build token redeems once", "redeem after 300s returns EXPIRED" | 없음 |
 | 6 | 계정을 비활성화하면 15분 안에 그 사용자의 편집과 봉인 빌드·실행이 막힌다 | 충족 | M3-B B5(세션 폐기 19.5초), M3-A R9(세션 폐기 28.7·29.3초), R7(폐기 뒤 실행 토큰 교환 401), M2 완료 판정 7번 | 없음 |
@@ -85,15 +86,16 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 
 | 언어 | (a) 편집 | (b) 봉인 빌드·실행 | (c) 개발 루프 | (d) 핫 리로드 | (e) Git |
 |---|---|---|---|---|---|
-| Go | 충족(M2 B1 M4, M3-B B1·B10) | 충족(M3-A) | 충족(시험·디버그 M3-B B1·B10, 포트 M5-A) | 충족(M5-A) | 충족 |
-| Python | 충족(M2 B1 M4, M3-B 후속 B1) | 충족(M3-A) | 충족(M3-B B1·B2·B10) | 충족(M5-A) | 충족 |
-| Rust | 충족(M3-B B1·B10, 후속 #112) | 충족(M3-A) | 충족(시험·디버그 M3-B B1·B10, 포트 M5-A) | 충족(M5-A) | 충족 |
+| Go | 충족(M2 B1 M4, M3-B B1·B10, 두 편집기의 `languageCheck`는 W9.2 실측) | 충족(M3-A) | 충족(시험·디버그 M3-B B1·B10, 포트 M5-A) | 충족(M5-A) | 충족 |
+| Python | 충족(M2 B1 M4, M3-B 후속 B1, 두 편집기의 `languageCheck`는 W9.2 실측) | 충족(M3-A) | 충족(M3-B B1·B2·B10) | 충족(M5-A) | 충족 |
+| Rust | 충족(M3-B B1·B10, 후속 #112, 두 편집기의 `languageCheck`는 W9.2 실측) | 충족(M3-A) | 충족(시험·디버그 M3-B B1·B10, 포트 M5-A) | 충족(M5-A) | 충족 |
 | Node.js | 충족(M5-B1) | 충족(M5-B1) | 충족(M5-B1) | 충족(M5-B1, `node --watch`) | 충족 |
 | C/C++ | 충족(M5-B2) | 충족(M5-B2) | 충족(M5-B2) | 충족(M5-B2, 셸 반복 감시) | 충족 |
 | Java | 충족(M5-B3) | 충족(M5-B3) | 충족(M5-B3) | 충족(M5-B3, 셸 반복 감시) | 충족 |
 | C# | 충족(M5-B4) | 충족(M5-B4) | 충족(M5-B4) | 충족(M5-B4, `dotnet watch`) | 충족 |
 
 - Python은 Cursor에서 `anysphere.cursorpyright`가 함께 설치된다. 설정으로 언어 기능을 끈 상태를 M3-B에서 받아들였다(M3-B 설계 5.2). 그대로 둔다.
+- **[W9.2 실측]** Go·Python·Rust의 (a)는 9.2 판정 중에 하네스 `languageCheck`로 잰 적이 없음을 찾아 다시 쟀다. Go·Python의 VS Code와 Rust의 두 편집기가 그런 칸이었다. Go·Python의 Cursor는 M2에서 쟀지만 그 뒤 묶음이 바뀌어 함께 쟀다. 2026-12-13–14에 Cursor와 VS Code 여섯 회차가 모두 통과했다(`docs/superpowers/reports/2026-12-14-w9-2-lang-check-e2e.md`, #196).
 - **[M5-A 실측]** M5-A 표시는 `docs/superpowers/reports/2026-12-12-m5a-e2e.md`(Cursor 3.31.15, VS Code 1.150.0)다. 같은 실측에서 VS Code 1.150.0이 컨테이너에 붙은 창이면 설정과 상관없이 호스트의 git 자격 증명과 SSH 에이전트를 넘기고, 제품의 정리(`HOST_FORWARD_CLEANUP_SCRIPT`)가 git 자격 증명 통로를 지우지 못하는 것을 찾았다(보고서 "발견 1"). 언어와 상관없는 편집기 문제라 이 표의 칸에는 넣지 않았다. 요청자 결정(2026-12-12)대로 그 판의 편집 시작을 먼저 막았다가(PR #147), 컨테이너 안 감시기와 넓힌 정리를 넣고(PR #150, #151) 실측(`docs/superpowers/reports/2026-12-12-agent-host-forwarding-e2e.md`)을 거쳐 걷었다(PR #152). 0.2초 안팎의 틈은 남는다.
 
 ### 3.2 새 언어의 기본 선택
@@ -425,6 +427,7 @@ flowchart LR
   3. W8(8.1, 8.2)이 끝났다. 세션 중 낯선 파일 경고가 없으면, 심은 `.gitattributes`를 세션이 끝나야 찾는다.
      **[W8 실측]** 충족. 8.1은 #189에서 구현했고, 알림 ID는 #192에서 고쳤다. 8.2는 2026-12-13 Cursor와 VS Code 실측이다. 두 편집기 모두 심은 뒤 23.5–27.5초에 알림이 떴고, 세션 끝에 클론이 다시 열렸다(`docs/superpowers/reports/2026-12-13-w8-e2e.md`).
   4. 9.2 보고서가 조건 16개를 모두 판정했다. W7이 끝나지 않았으면 조건 8을 "미충족"으로 판정하고, 1단계를 완료라고 쓰지 않는다.
+     **[W9.2]** 충족. 조건 16개를 판정했다. 충족 15, 미충족 1(조건 8)이고, 1단계는 완료가 아니다(`docs/superpowers/reports/2026-12-13-phase1-verdict.md`).
   5. 그 커밋의 `SECURITY.md`와 `SECURITY.ko.md`가 지원 범위를 적는다. 가장 최근 릴리스와 `master`를 지원한다. 보안 수정은 `master`에 넣고 다음 릴리스로 낸다. 지난 릴리스에는 따로 고쳐 내지 않는다. 지금 두 파일은 "릴리스가 없고 `master`만 지원한다"이다.
 - **종류:** 조건 8이 미충족이면 GitHub **미리보기 릴리스(pre-release)**로 낸다. 일반 릴리스는 GitHub의 "Latest"가 되어 완성품으로 읽힌다. 조건 8이 충족되면 그다음 릴리스를 일반 릴리스로 낸다. 3장의 조건 16개가 게시 전에 모두 충족되면 처음부터 일반 릴리스다(9.2 뒤의 기본과 같다).
 - **판과 태그:** 태그는 `v<sbuild-ui 판>`이다. 언어 등록마다 `sbuild-ui`와 `sbuild-workspace`의 판이 오르므로, 판은 게시하는 커밋의 것이다. 태그와 판을 맞추는 검사는 없다(`check-ws-version`은 VSIX 안의 작업 공간 확장 판만 본다). 그래서 릴리스 노트에 세 판을 적는다: `sbuild-ui`(태그), `sbuild-workspace`, `@sbuild/cli`.
