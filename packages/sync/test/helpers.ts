@@ -264,14 +264,14 @@ export function readOnlyRepoFs(repoRoot: string): SyncFs {
 
 /**
  * A repo writer for engine tests. By default it writes for real (`directRepoWriter` on nodeFs). `next(...)` sets the
- * results of the next writes, which are then not made. `hold()` makes later `apply` calls wait until `abort()`, which
- * ends them, and every later call, with `no-session`.
+ * results of the next writes, which are then not made (`'real'` makes that one write for real). `hold()` makes later
+ * `apply` calls wait until `abort()`, which ends them, and every later call, with `no-session`.
  */
 export class ScriptedWriter implements RepoWriter {
   readonly writes: RepoWrite[] = [];
   aborts = 0;
   private readonly direct: RepoWriter;
-  private readonly scripted: RepoWriteResult[] = [];
+  private readonly scripted: Array<RepoWriteResult | 'real'> = [];
   private holding = false;
   private aborted = false;
   private readonly waiting: Array<() => void> = [];
@@ -284,7 +284,7 @@ export class ScriptedWriter implements RepoWriter {
     this.held = new Promise((resolve) => (this.notifyHeld = resolve));
   }
 
-  next(...results: RepoWriteResult[]): void {
+  next(...results: Array<RepoWriteResult | 'real'>): void {
     this.scripted.push(...results);
   }
 
@@ -302,7 +302,7 @@ export class ScriptedWriter implements RepoWriter {
     const results: RepoWriteResult[] = [];
     for (const w of writes) {
       const scripted = this.scripted.shift();
-      results.push(scripted ?? (await this.direct.apply([w]))[0]);
+      results.push(scripted === undefined || scripted === 'real' ? (await this.direct.apply([w]))[0] : scripted);
     }
     return results;
   }
