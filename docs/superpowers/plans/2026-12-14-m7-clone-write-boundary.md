@@ -38,7 +38,7 @@
 | 명령 시간 상한 | `REPO_APPLY_TIMEOUT_MS = 30_000` | M4 `GIT_HOST_TIMEOUT_MS`와 같다(설계 5.5) |
 | 보이기 기다림 | 상한 `VISIBLE_WAIT_MS = 250`, 간격 `VISIBLE_POLL_MS = 25` | S2에서 호스트 변경이 컨테이너에 보이기까지 p99 5.1 ms 이하였고, 편집기 안에서 하나씩 부른 반영 2,500건은 모두 답을 받은 뒤 첫 읽기에서 보였다. Task 1의 규칙(p99의 두 배, 최소 250 ms)대로다(보고서 S2) |
 | 확인되지 않은 쓰기 | 기억 `UNCONFIRMED_TTL_MS = 30_000`, 다시 읽기 `UNCONFIRMED_RECHECK_MS = 250` | 기억은 명령 상한(30초)과 같게 둬, 답하지 않은 명령이 늦게 반영돼도 기억이 남아 있게 한다. 다시 읽기는 보이기 기다림과 같게 둔다(보고서 S2) |
-| 호스트 이름 바꾸기 다시 시도 | `EPERM`·`EBUSY`·`EACCES`에 `[25, 75, 200]` ms. 다 실패하면 `failed` | S2: 컨테이너가 대상을 계속 읽는 동안 첫 시도의 6.5–44%가 `EPERM`이었고 모두 125 ms 안에 풀렸다. 컨테이너가 대상을 열어 둔 동안은 2초를 다시 해도 풀리지 않았다. 그래서 짧게 다시 하고 엔진의 다시 시도(100·400·1600 ms)에 맡긴다(설계 5.4, 8장, 보고서 S2) |
+| 호스트 이름 바꾸기 다시 시도 | `EPERM`·`EBUSY`·`EACCES`에 `[25, 75, 200]` ms. 다 실패하면 `failed` | S2: 컨테이너가 대상을 계속 읽는 동안 첫 시도의 6.5–44%가 `EPERM`이었고 모두 125 ms 안에 풀렸다. 컨테이너가 대상을 열어 둔 동안은 2초를 다시 해도 풀리지 않았다. 그래서 짧게 다시 하고 엔진의 다시 시도(100·400·1600 ms)에 맡긴다. 컨테이너에서 `/repo`의 파일을 여는 것은 엔진뿐이고 읽을 때만 잠깐 연다(설계 5.4, 8장, 보고서 S2) |
 | 끝내기의 기다림 | 처리 중인 반영을 기다리는 `END_REPO_APPLY_WAIT_MS = 2_000`, 정리 상한 `END_HOST_CLEANUP_TIMEOUT_MS = 5_000`. 둘 다 `END_CLEANUP_BUDGET_MS` 합계에 넣는다 | 호스트 처리는 로컬 파일 입출력이다(설계 5.6). 합계는 시험이 고정한다(`end-rules.ts`) |
 | 항목 ID | `randomBytes(16).toString('hex')` | 설계 5.2 |
 | 호스트 복사 | 버퍼 1 MiB, 임시 파일을 닫기 전에 `datasync` | 설계 9장 재량 |
@@ -49,7 +49,7 @@
 | 끝내기 때의 호스트 호출 | `engine.dispose()`가 `halt()` 바로 뒤 `repoWriter.abort?.()`를 부른다. `HostRepoWriter.abort()`는 처리 중인 호출을 기다리지 않고 그 쓰기와 뒤의 쓰기를 모두 `no-session`으로 끝낸다. `Session.stop`은 지금처럼 남은 동기화 상한(6초) 뒤 `dispose()`를 부르므로 고치지 않는다. 상한 안에 닿지 못한 쓰기를 잃는 것은 지금의 한계와 같다 | `dispose()`는 돌던 작업을 기다린다(`await this.pump`). 30초짜리 호출이 키 지우기를 늦추지 않게 한다(Grok 계획 검토). `WS.stop`을 호출이 끝날 때까지 붙잡는 방법은 UI의 기다림(8초)을 넘긴다. 호스트가 그 호출을 늦게 반영해도 클론에는 확인을 통과한 암호문만 들어간다 |
 | 폴더 만들기 | `forwardDir`은 저장소에 폴더가 없을 때만 `mkdir`을 보낸다 | 지금은 걷기마다 `mkdir -p`를 부른다. 그대로 두면 2분마다의 전체 재검사가 폴더 수만큼 명령을 보낸다 |
 | 빈 폴더 정리 | `forwardMissing`은 지운 파일마다가 아니라, 지운 파일의 부모 폴더마다 한 번 `prune`을 보낸다(깊은 폴더부터) | 결과는 지금과 같고 명령 수가 준다 |
-| 묶음(Task 5) | **한다.** 엔진의 묶음 상한은 `REPO_BATCH_OPS = 64`, `REPO_BATCH_BYTES = 32 MiB`다 | S1: 편집기 명령 왕복이 두 편집기 모두 중앙값 48 ms였다(연산 수와 상관없음). S6: 하나씩 부르면 직접 쓰기의 4.1–4.5배, 16·64·256개씩 묶으면 1.84·1.72·1.70배였다. 64개와 256개의 차이는 작고, 64개 한 번은 호스트에서 0.4–0.6초라 끝내기의 남은 동기화(6초) 안에 여러 번 끝난다. 바이트 상한은 호스트 복사 155 MB/s에서 0.2초 남짓이다(보고서 S1, S6) |
+| 묶음(Task 5) | **한다.** 엔진의 묶음 상한은 `REPO_BATCH_OPS = 64`, `REPO_BATCH_BYTES = 32 MiB`다 | S1: 편집기 명령 왕복이 두 편집기 모두 중앙값 48 ms였다(연산 수와 상관없음). S6: 하나씩 부르면 직접 쓰기의 4.1–4.5배, 16·64·256개씩 묶으면 1.84·1.72·1.70배였다. 64개와 256개의 차이는 작다. 64개 한 번은 보낼 곳 쓰기 약 0.45초와 명령 0.4–0.6초로 약 1초라, 끝내기의 남은 동기화(6초) 안에 다섯 번 남짓 끝난다(256개 한 번은 약 4초). 바이트 상한은 보낼 곳 쓰기 124 MB/s와 호스트 복사 155 MB/s에서 0.5초 남짓이다(보고서 S1, S6) |
 | `sbuild-ui`의 Linux 실행 | `scripts/test-linux.mjs`에 넣지 않는다 | 그 스크립트는 건너뛴 시험을 실패로 친다. M7의 정션 시험은 Windows에서만 돈다. 심볼릭 링크 시험은 CI `test` 잡(`ubuntu-latest`)이 돌린다 |
 | 저장소의 `.sbtmp-` 이름 | 엔진은 이미 건너뛴다. `reverse`와 `forward`가 `neverSynced`(마지막 조각이 `.sbtmp-`로 시작)로 판단 전에 돌아간다(`engine.ts`). 더 바꾸지 않는다 | 설계 5.8 마지막 항목의 확인 |
 | 반영하지 못한 변경 | `no-session`은 `stats().repoUnapplied`로 센다. 보고(`onIssue`)하지 않는다 | 설계 5.6. 세션이 끝나는 중이라 작업 공간은 곧 사라진다 |
@@ -494,7 +494,7 @@ Task 1 Step 6에서 하나씩 부른 호스트 반영이 직접 쓰기의 4.1–
 - `apply`는 예외를 던지지 않는다. 검사기가 `undefined`면 `{ invalid: true }`다. 호출은 한 번에 하나씩, 받은 순서대로 처리한다. 한 호출 안의 연산도 순서대로 하나씩 하고, 앞 연산이 `ok`가 아니어도 뒤 연산을 그대로 한다(설계 5.3). 연산마다 먼저 `isWellFormedOp`를 보고, 아니면 그 연산만 `rejected`다.
 - **`close(waitMs)`:** 곧바로 새 호출을 받지 않는다(연산마다 `no-session`). 처리 중인 호출을 `waitMs`까지 기다린 뒤 "정리 시작"을 표시한다. 그 뒤에 이름을 바꾸려는 연산은 바꾸지 않고 자기 임시 파일을 지운 뒤 `no-session`이다.
 - **조상 확인:** 클론 루트 아래부터 대상의 부모까지, 있는 조각은 모두 `lstat`으로 진짜 폴더여야 한다. 아니면 `changed`다. 루트 자체는 보지 않는다.
-- **`put`:** 설계 5.4의 1–8 그대로다. 1의 `lstat`이 오류를 내면(`EACCES` 포함) `failed`다. 컨테이너가 보낼 곳에 만든 심볼릭 링크와 FIFO는 Windows 호스트에서 `lstat`·`open` 모두 `EACCES`다(보고서 S4). 7의 "정리 시작" 확인은 이름 바꾸기 바로 앞이다. 이름 바꾸기가 `EPERM`·`EBUSY`·`EACCES`이면 `renameRetryMs`대로 다시 하고, 다 실패하면 `failed`다. 어느 단계에서 끝나든 남은 임시 파일과 보낼 곳 항목을 지운다.
+- **`put`:** 설계 5.4의 1–8 그대로다. 1의 `lstat`이 일반 파일이 아니거나(링크, 폴더, 그 밖) 오류를 내면(`EACCES` 포함) 열지 않고 `failed`다. 컨테이너가 보낼 곳에 만든 링크는 Windows 호스트에서 대개 `lstat`·`open`이 `EACCES`이고, 가끔 Windows 심볼릭 링크로 보여 `open`이 대상을 따라간다(보고서 S4). 그래서 1(`lstat`)과 2(연 핸들이 같은 파일 ID)가 둘 다 필요하다. 7의 "정리 시작" 확인은 이름 바꾸기 바로 앞이다. 이름 바꾸기가 `EPERM`·`EBUSY`·`EACCES`이면 `renameRetryMs`대로 다시 하고, 다 실패하면 `failed`다. 어느 단계에서 끝나든 남은 임시 파일과 보낼 곳 항목을 지운다.
 - **`remove`, `mkdir`, `prune`:** 설계 5.4 그대로다. `prune`은 클론 루트에서 멈춘다.
 - **로그:** 결과가 모두 `ok`가 아닌 호출마다 `repo apply: ok=<n> changed=<n> rejected=<n> failed=<n> no-session=<n>` 한 줄, `invalid`이면 `repo apply: invalid arguments` 한 줄이다.
 - **`cleanupHostSide`:** 보낼 곳의 모든 항목을 링크를 따라가지 않고 지운다. `readdir`의 `Dirent`가 폴더이고 `lstat`도 링크 아닌 폴더이면 안을 걸어 지운 뒤 `rmdir`한다. 그 밖은 `unlink`하고, `EPERM`이면 `rmdir`한다(컨테이너가 만든 폴더 링크는 `unlink`가 `EPERM`이고 `rmdir`이 링크만 지운다). `fs.rm`은 쓰지 않는다(먼저 `lstat`해 `EACCES`로 실패한다. 보고서 S4). 클론을 링크를 따라가지 않고 걸어(루트 `.git`은 건너뜀) `.sbtmp-`로 시작하는 일반 파일만 지운다. 직접 부르지 않고 `cleanupIfGone`을 거친다.
@@ -504,7 +504,7 @@ Task 1 Step 6에서 하나씩 부른 호스트 반영이 직접 쓰기의 4.1–
 클론은 임시 폴더, 암호문은 `@sbuild/crypto`의 `encryptFile`과 `encryptPath`로 만든다(같은 프로젝트 ID와 다른 프로젝트 ID). 결과에 경로나 이름이 없는 것은 모든 시험에서 `JSON.stringify(result)`에 클론 경로·항목 ID·이름이 없음으로 본다.
 - `put copies a valid entry into the clone and deletes the outbox entry`
 - `put answers changed when the target differs from expect, or is a folder or a link`
-- `an outbox entry that is a link, a folder or a fifo fails and the clone is untouched`(링크·FIFO는 `skipIf(win32)`)
+- `an outbox entry that is a link, a folder or a fifo fails without being opened and the clone is untouched`(`fs` 주입으로 `open`이 불리지 않음을 본다. 정션은 `runIf(win32)`. 심볼릭 링크는 만들 권한이 없는 Windows에서 건너뛴다. FIFO는 `skipIf(win32)`)
 - `an outbox entry replaced between lstat and open fails`(`fs` 주입으로 `fstat` 불일치)
 - `a bad magic, version, project id or a short entry fails and no temp file is created in the clone`
 - `an entry changed during the copy fails`(`fs` 주입으로 복사 뒤 머리말이 달라짐)
