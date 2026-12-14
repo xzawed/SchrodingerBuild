@@ -210,11 +210,13 @@ test('an outbox entry that is a link, a folder or a fifo fails without being ope
   expect(result).toEqual({ results: entries.map(() => ({ kind: 'failed' })) });
   for (const entry of entries) expect(opened.some((p) => p.endsWith(entry))).toBe(false);
   expect(await tree(w.clone)).toEqual([]);
-  // What the links point at is not removed through them; the folder entry itself is emptied and removed.
+  // What the links point at is not removed through them. A folder entry is not walked while the container runs: it
+  // could become a link during the walk. The cleanup does it once no container of the clone exists.
   expect(existsSync(join(w.outbox, real))).toBe(true);
   expect(existsSync(join(w.outbox, kept, 'inside'))).toBe(true);
-  expect(existsSync(join(w.outbox, folder))).toBe(false);
-  expect((await readdir(w.outbox)).sort()).toEqual([kept, real].sort());
+  expect(existsSync(join(w.outbox, folder, 'nested', 'deep'))).toBe(true);
+  await cleanupHostSide({ clonePath: w.clone, outboxPath: w.outbox });
+  expect(await readdir(w.outbox)).toEqual([]);
 });
 
 test('an outbox entry replaced between lstat and open fails', async () => {

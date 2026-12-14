@@ -407,8 +407,9 @@ function matches(target: Target, expect: RepoExpect): boolean {
 
 /**
  * Removes one outbox entry without following it. `unlink` first; a folder link made by the container answers EPERM
- * (Windows) and `rmdir` removes the link only (M7 spike S4). A real folder that is not empty is emptied the same way
- * first. Never `fs.rm`: it `lstat`s first and fails with EACCES.
+ * (Windows) and `rmdir` removes the link only (M7 spike S4). Never `fs.rm`: it `lstat`s first and fails with EACCES.
+ * A folder that is not empty stays: walking it while the container runs, the container could swap it for a link
+ * between the check and the walk. `cleanupHostSide` empties it once no container of the clone exists.
  */
 async function removeEntry(fs: RepoApplyFs, abs: string): Promise<boolean> {
   try {
@@ -419,14 +420,6 @@ async function removeEntry(fs: RepoApplyFs, abs: string): Promise<boolean> {
     if (!['EPERM', 'EISDIR'].includes(errorCode(err) ?? '')) return false;
   }
   try {
-    await fs.rmdir(abs);
-    return true;
-  } catch (err) {
-    if (!['ENOTEMPTY', 'EEXIST'].includes(errorCode(err) ?? '')) return false;
-  }
-  try {
-    if (!(await isRealFolder(fs, abs, { isDirectory: () => true }))) return false;
-    await emptyFolder(fs, abs);
     await fs.rmdir(abs);
     return true;
   } catch {
