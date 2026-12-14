@@ -232,6 +232,25 @@ test('an outbox entry replaced between lstat and open fails', async () => {
   expect(await readdir(w.outbox)).toEqual([]);
 });
 
+test.skipIf(WIN)('an outbox entry swapped for a fifo between lstat and open fails without blocking', async () => {
+  let entryPath = '';
+  const w = await world({
+    fs: hookedFs(async (method, args) => {
+      if (method === 'open' && args[0] === entryPath) {
+        await fsp.unlink(entryPath);
+        execFileSync('mkfifo', [entryPath]);
+      }
+    }),
+  });
+  const op = await putOp(w, enc('a'), cipher('a'));
+  entryPath = join(w.outbox, (op as { entry: string }).entry);
+
+  // A blocking open would wait for a writer that never comes: the test would time out.
+  expect(await w.applier.apply({ ops: [op] })).toEqual({ results: [{ kind: 'failed' }] });
+  expect(await tree(w.clone)).toEqual([]);
+  expect(await readdir(w.outbox)).toEqual([]);
+});
+
 test('a bad magic, version, project id or a short entry fails and no temp file is created in the clone', async () => {
   const created: string[] = [];
   const w = await world({ fs: hookedFs((method, args) => void (method === 'open' && args[1] === 'wx' && created.push(String(args[0])))) });
@@ -527,7 +546,7 @@ test('a failure at each put step leaves no temp file and no outbox entry', async
     { name: 'make temp', fail: (m, a) => m === 'open' && a[1] === 'wx' },
     { name: 'write temp', fail: () => false, handle: 'write' },
     { name: 'flush temp', fail: () => false, handle: 'datasync' },
-    { name: 'reopen temp', fail: (m, a) => m === 'open' && isTempPath(a[0]) && a[1] === 'r' },
+    { name: 'reopen temp', fail: (m, a) => m === 'open' && isTempPath(a[0]) && a[1] !== 'wx' },
     { name: 'rename', fail: (m, a) => m === 'rename' && isTempPath(a[0]) },
   ];
   for (const step of steps) {

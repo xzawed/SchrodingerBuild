@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { Dirent } from 'node:fs';
+import { type Dirent, constants } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { FORMAT_VERSION, HEADER_LENGTH, MAGIC, TAG_LENGTH, parseHeader } from '@sbuild/crypto';
@@ -54,6 +54,13 @@ const COPY_BUFFER_BYTES = 1024 * 1024;
 /** M7 spike S2: a rename over a file the container was reading failed with EPERM and cleared within 125 ms. */
 export const RENAME_RETRY_MS: readonly number[] = [25, 75, 200];
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const posixFlag = (name: 'O_NONBLOCK' | 'O_NOFOLLOW'): number => (constants as Record<string, number | undefined>)[name] ?? 0;
+/**
+ * Reading what the container may have swapped since the `lstat`: a FIFO opens without waiting for a writer (a blocking
+ * open would hold a libuv thread of the extension host for good), and a final symlink is refused. Both are POSIX only;
+ * on Windows the handle's file ID check catches the swap.
+ */
+const READ_FLAGS = constants.O_RDONLY | posixFlag('O_NONBLOCK') | posixFlag('O_NOFOLLOW');
 
 const errorCode = (err: unknown): string | undefined => {
   const code = (err as { code?: unknown } | null)?.code;
@@ -203,7 +210,7 @@ export class RepoApplier {
   }
 
   private async headerNonce(abs: string): Promise<string | undefined> {
-    const handle = await this.fs.open(abs, 'r');
+    const handle = await this.fs.open(abs, READ_FLAGS);
     try {
       const head = Buffer.alloc(MIN_ENTRY_BYTES);
       const { bytesRead } = await handle.read(head, 0, head.length, 0);
@@ -268,7 +275,7 @@ export class RepoApplier {
       }
       if (!st.isFile()) throw new Answer({ kind: 'failed' });
       // 2. The opened handle is the file looked at in 1.
-      source = await this.fs.open(entryAbs, 'r');
+      source = await this.fs.open(entryAbs, READ_FLAGS);
       const opened = await source.stat({ bigint: true });
       if (!opened.isFile() || opened.dev !== st.dev || opened.ino !== st.ino) throw new Answer({ kind: 'failed' });
       // 3. Before anything is made in the clone.
@@ -282,7 +289,7 @@ export class RepoApplier {
       temp = join(dirname(targetAbs), `${TEMP_PREFIX}${randomBytes(8).toString('hex')}`);
       const copied = await this.copy(source, temp, size);
       // 5. The container may have changed the entry in place during the copy.
-      const check = await this.fs.open(temp, 'r');
+      const check = await this.fs.open(temp, READ_FLAGS);
       let tempHead: Buffer;
       let tempSize: number;
       try {
