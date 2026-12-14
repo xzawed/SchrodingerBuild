@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import * as fsp from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { encryptPath, parseHeader } from '@sbuild/crypto';
 import type { SyncEngine, SyncEngineOptions } from '../src/engine.js';
+import type { SyncFs } from '../src/fs-util.js';
 import type { KeyRing } from '../src/keyring.js';
 import type { RepoWrite } from '../src/repo-writer.js';
 import {
@@ -17,6 +18,7 @@ import {
   putPlain,
   readOnlyRepoFs,
   startEngine,
+  tmpDir,
   tmpPair,
 } from './helpers.js';
 
@@ -190,4 +192,73 @@ test('a rekey sends its rewrites in batches and counts each result when it arriv
   const version = async (i: number) => parseHeader(await fsp.readFile(join(pair.repo, rel(i)))).dekVersion;
   expect(await Promise.all([0, 1, 2, 3, 4].map(version))).toEqual([2, 1, 1, 2, 2]);
   expect(recordOf(engine, 'r0.txt')?.cipherNonce).toBe(nonceOfPut(putsTo(writer, rel(0))[0]));
+});
+
+test('an import sends its writes in batches although its copy raises a workspace event per entry', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const source = await tmpDir();
+  await putPlain(source, '.gitignore', 'build/\n');
+  for (let i = 0; i < 200; i++) await putPlain(source, `d${i % 4}/f${i}.txt`, `${i}\n`);
+  // The editor's file watcher: an event for each folder the import makes and each file it copies into the workspace
+  // (its rename into place), delivered while the copy still runs. Those jobs wait behind the import in the engine
+  // queue (M7 R5).
+  let watched: SyncEngine | undefined;
+  const raised = new Set<string>();
+  const raise = (abs: string) => {
+    const rel = relative(pair.ws, abs);
+    if (rel === '' || rel.startsWith('..')) return;
+    raised.add(rel);
+    setImmediate(() => watched?.enqueueWorkspace(rel.split(sep).join('/')));
+  };
+  const base = readOnlyRepoFs(pair.repo);
+  const fs: SyncFs = {
+    ...base,
+    mkdir: (async (path: string, options?: { recursive?: boolean }) => {
+      const made = await base.mkdir(path, options);
+      if (made !== undefined) raise(path);
+      return made;
+    }) as SyncFs['mkdir'],
+    rename: (async (from: string, to: string) => {
+      await base.rename(from, to);
+      raise(to);
+    }) as SyncFs['rename'],
+  };
+  const { engine, writer, issues } = batchedEngine(pair, keys, { fs });
+  watched = engine;
+  await engine.initialLoad();
+
+  expect(await engine.importFrom(source)).toMatchObject({ files: 201, skipped: 0 });
+
+  expect(raised.size).toBe(205);
+  // The .gitignore alone (a rules change is never batched), then four folders and 200 files, 64 at a time. Sent one by
+  // one, the 200 puts would be 200 calls (4.1-4.5 times the direct write in spike S6). The watcher's jobs find their
+  // records up to date and send nothing. `repoWrites` counts files only.
+  expect(sizes(writer)).toEqual([1, 64, 64, 64, 12]);
+  expect(writer.writes.filter((w) => w.op === 'mkdir')).toHaveLength(4);
+  expect(engine.stats().repoWrites).toBe(201);
+  expect(await listTree(pair.repo)).toHaveLength(201);
+  expect((await decryptAt(pair.repo, keys, 'd3/f199.txt')).text).toBe('199\n');
+  expect(issues).toEqual([]);
+}, 60_000);
+
+test('an import ends only once the writes its rescan requeued are retried or reported', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const source = await tmpDir();
+  for (const rel of ['a.txt', 'b.txt', 'c.txt']) await putPlain(source, rel, `${rel}\n`);
+  const { engine, writer, issues } = batchedEngine(pair, keys);
+  await engine.initialLoad();
+  const [a, b] = ['a.txt', 'b.txt'].map((rel) => encryptPath(keys.nameKey, rel));
+  // a fails in the batch and lands on its requeued write; b fails in the batch and on all four tries after it.
+  writer.nextFor(a, { kind: 'failed' });
+  writer.nextFor(b, ...Array.from({ length: 5 }, () => ({ kind: 'failed' as const })));
+
+  expect(await engine.importFrom(source)).toMatchObject({ files: 3, skipped: 0 });
+
+  // No idle() here: importCode counts the issues as soon as importFrom resolves.
+  expect(sizes(writer)).toEqual([3, 1, 1, 1, 1, 1]);
+  expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('a.txt\n');
+  expect(putsTo(writer, b)).toHaveLength(5);
+  expect(issues).toEqual([{ code: 'IO_ERROR', plainRel: 'b.txt' }]);
 });
