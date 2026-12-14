@@ -1,4 +1,4 @@
-/** Commands the workspace extension (in the container) exposes to the UI extension (on the host). */
+/** (ws-bump measurement A) Commands the workspace extension (in the container) exposes to the UI extension (on the host). */
 export const WS = {
   // () => string (package.json version). The UI reinstalls the workspace extension only when this differs
   // from the bundled version. Any change to the bundled code (these commands, ext-workspace, sync, crypto,
