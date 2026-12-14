@@ -7,7 +7,7 @@ import { encryptFile, encryptPath, parseHeader } from '@sbuild/crypto';
 import type { SyncEngine, SyncEngineOptions, SyncIssue } from '../src/engine.js';
 import { isRetryable, nodeFs } from '../src/fs-util.js';
 import { KeyRing } from '../src/keyring.js';
-import { type RepoWrite, directRepoWriter } from '../src/repo-writer.js';
+import { type RepoWrite, type RepoWriter, directRepoWriter } from '../src/repo-writer.js';
 import {
   PROJECT_ID,
   type Pair,
@@ -110,6 +110,28 @@ test('prune returns the levels removed, ok with 0 for a missing folder, changed 
   expect(await fsp.readdir(join(dir, 'k'))).toEqual(['keep']);
 });
 
+test('the direct writer answers changed under a linked folder and touches nothing outside', async () => {
+  const dir = await tmpDir();
+  const outside = await tmpDir();
+  const writer = directRepoWriter(nodeFs, dir);
+  const kept = cipher('kept');
+  await fsp.writeFile(join(outside, 'b'), kept);
+  await fsp.mkdir(join(outside, 'f'));
+  // A junction needs no admin rights on Windows; elsewhere the type is a folder symlink.
+  await fsp.symlink(outside, join(dir, 'l'), process.platform === 'win32' ? 'junction' : 'dir');
+
+  expect(
+    await writer.apply([
+      { op: 'put', repoRel: 'l/a', data: cipher('a'), expect: { kind: 'absent' } },
+      { op: 'remove', repoRel: 'l/b', nonce: nonceOf(kept) },
+      { op: 'mkdir', repoRel: 'l/e' },
+      { op: 'prune', repoRel: 'l/f' },
+    ]),
+  ).toEqual(Array(4).fill({ kind: 'changed' }));
+  expect((await fsp.readdir(outside)).sort()).toEqual(['b', 'f']);
+  expect((await fsp.lstat(join(dir, 'l'))).isSymbolicLink()).toBe(true);
+});
+
 test('EROFS is not retryable', () => {
   expect(isRetryable({ code: 'EROFS' })).toBe(false);
 });
@@ -170,6 +192,13 @@ async function scenario(pair: Pair, keys: KeyRing, overrides: Partial<SyncEngine
   engine.setActive(2);
   await engine.rekeyRepo();
 
+  // The git loop's two entry points write the repo as well.
+  const keepRel = encryptPath(keys.nameKey, 'keep.txt');
+  const baseCipher = await fsp.readFile(join(pair.repo, ...keepRel.split('/')));
+  expect(await engine.writeMergeResult({ plainRel: 'keep.txt', repoRel: keepRel, baseCipher, text: Buffer.from('merged\n') })).toBe('written');
+  const settleRel = encryptPath(keys.nameKey, 'new/sub/n.txt');
+  expect(await engine.settlePath({ plainRel: 'new/sub/n.txt', repoRel: settleRel, deleteWorkspace: true })).toBe('absent');
+
   await fsp.writeFile(join(pair.repo, '.sbtmp-stale'), 'x');
   await engine.fullRescan();
   return { engine, issues };
@@ -197,6 +226,8 @@ test('the engine writes the repo only through the writer', async () => {
   expect(ws).toEqual(await listTree(direct.ws));
   expect(ws).toContain('k/x.txt');
   expect(ws.some((rel) => rel.includes('conflict'))).toBe(true);
+  expect(ws).not.toContain('new/sub/n.txt');
+  expect((await decryptAt(pair.repo, keys, 'keep.txt')).text).toBe('merged\n');
   expect(await listTree(pair.repo)).toEqual(await listTree(direct.repo));
   expect(await listTree(pair.repo)).toHaveLength(ws.length);
   for (const rel of ws) expect(await decryptAt(pair.repo, keys, rel)).toEqual(await decryptAt(direct.repo, directKeys, rel));
@@ -444,6 +475,36 @@ test('forwardDir sends mkdir only for a folder the repo does not have', async ()
   await engine.fullRescan();
   expect(writer.writes).toEqual([{ op: 'mkdir', repoRel: encryptPath(keys.nameKey, 'dir/empty') }]);
   expect((await fsp.lstat(join(pair.repo, encryptPath(keys.nameKey, 'dir/empty')))).isDirectory()).toBe(true);
+  expect(issues).toEqual([]);
+});
+
+test('a remove that fails still prunes the folders the removes before it emptied', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putCipher(pair.repo, keys, 'd/a/1.txt', '1\n');
+  await putCipher(pair.repo, keys, 'd/b/2.txt', '2\n');
+  const writer = new ScriptedWriter(pair.repo);
+  let removes = 0;
+  // The second remove fails once; the retry no longer sees the file the first one removed.
+  const failing: RepoWriter = {
+    apply: async (writes) => (writes[0]?.op === 'remove' && ++removes === 2 ? [{ kind: 'failed' }] : writer.apply(writes)),
+    removeTemps: () => writer.removeTemps(),
+  };
+  const { engine, issues } = startEngine(pair, keys, {
+    fs: readOnlyRepoFs(pair.repo),
+    repoWriter: failing,
+    retryDelaysMs: [0, 0, 0],
+    now: () => FIXED,
+  });
+  await engine.initialLoad();
+
+  await fsp.rm(join(pair.ws, 'd'), { recursive: true });
+  engine.enqueueWorkspace('d');
+  await engine.idle();
+
+  expect(removes).toBe(3);
+  expect(await fsp.readdir(pair.repo)).toEqual(['.git']);
+  expect(engine.stats().repoDeletes).toBe(2);
   expect(issues).toEqual([]);
 });
 

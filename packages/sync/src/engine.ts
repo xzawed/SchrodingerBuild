@@ -1222,32 +1222,37 @@ export class SyncEngine {
     let touched = false;
     // Emptied folders are pruned once each at the end, deepest first, not once per removed file.
     const parents = new Set<string>();
-    for (const [key, entry] of [...this.state]) {
-      if (!isAtOrUnder(key, plainRel)) continue;
-      touched = true;
-      if (!(await this.insideRepo(entry.repoRel))) continue;
-      const nonce = await this.nonceOf(entry.repoRel);
-      if (nonce === entry.cipherNonce) {
-        const removed = await this.writeRepoOne({ op: 'remove', repoRel: entry.repoRel, nonce });
-        if (removed === 'ok') {
-          this.state.delete(key);
-          this.counters.repoDeletes++;
-          parents.add(parentRel(entry.repoRel));
-          this.noteChange(key);
-        } else if (removed === 'changed') {
-          // Written since the check above: bring its content back.
-          this.state.delete(key);
+    try {
+      for (const [key, entry] of [...this.state]) {
+        if (!isAtOrUnder(key, plainRel)) continue;
+        touched = true;
+        if (!(await this.insideRepo(entry.repoRel))) continue;
+        const nonce = await this.nonceOf(entry.repoRel);
+        if (nonce === entry.cipherNonce) {
+          const removed = await this.writeRepoOne({ op: 'remove', repoRel: entry.repoRel, nonce });
+          if (removed === 'ok') {
+            this.state.delete(key);
+            this.counters.repoDeletes++;
+            parents.add(parentRel(entry.repoRel));
+            this.noteChange(key);
+          } else if (removed === 'changed') {
+            // Written since the check above: bring its content back.
+            this.state.delete(key);
+            this.enqueueRepo(entry.repoRel);
+          }
+          continue;
+        }
+        this.state.delete(key);
+        if (nonce !== undefined) {
+          // The repo changed since the last sync (e.g. git pull): bring its content back.
           this.enqueueRepo(entry.repoRel);
         }
-        continue;
       }
-      this.state.delete(key);
-      if (nonce !== undefined) {
-        // The repo changed since the last sync (e.g. git pull): bring its content back.
-        this.enqueueRepo(entry.repoRel);
-      }
+    } finally {
+      // Also when a later remove throws: the retry no longer sees the files already removed, so their folders are
+      // pruned now or stay behind. Not once the engine stops.
+      if (!this.halted) for (const parent of [...parents].sort(deepestFirst)) await this.pruneRepo(parent);
     }
-    for (const parent of [...parents].sort(deepestFirst)) await this.pruneRepo(parent);
     if (touched) return;
     const repoRel = this.encryptRel(plainRel, false);
     if (repoRel === undefined) return;
