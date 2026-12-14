@@ -203,6 +203,28 @@ test('interruptLong during importFrom ends it without the rescan, leaving the co
   expect(await listTree(pair.repo)).toEqual([]);
 });
 
+test('interruptLong while the last file is copied still ends the import without the rescan', async () => {
+  const { pair, source } = await setup({ 'a.txt': 'a', 'b.txt': 'b' });
+  const keys = makeKeys();
+  const ffs = faultyFs([{ method: 'rename', match: (p) => p === join(pair.ws, 'b.txt'), times: 1, hold: true }]);
+  const { engine } = startEngine(pair, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+
+  const outcome = engine.importFrom(source).then(
+    () => 'resolved',
+    (err: unknown) => err,
+  );
+  await ffs.held;
+  engine.interruptLong();
+  ffs.release();
+
+  // The copy has no entry left to stop at; the rescan does not start either.
+  expect(await outcome).toBeInstanceOf(LongJobInterruptedError);
+  await engine.idle();
+  expect(await listTree(pair.ws)).toEqual(['a.txt', 'b.txt']);
+  expect(await listTree(pair.repo)).toEqual([]);
+});
+
 test.each([
   ['the source root', ''],
   ['a subfolder with its own .gitignore', 'pkg'],
