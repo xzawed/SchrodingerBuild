@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { BUILTIN_DEV_IMAGES } from '@sbuild/ext-protocol';
 import {
   BUILTIN_DEFAULTS,
+  JUNCTION_NAME,
+  repoApplyVerdict,
   CANARY_FIXTURES,
   CANARY_SUFFIXES,
   FIXTURE_LANGS,
@@ -2269,5 +2271,70 @@ describe('forwardedPort (Task 9)', () => {
     expect(forwardedPort('http://localhost:8765')).toBe(8765);
     expect(forwardedPort('http://127.0.0.1/')).toBeUndefined();
     expect(forwardedPort('not a url')).toBeUndefined();
+  });
+});
+
+// M7 Task 10: R3 calls the host's repo apply command directly and plants a junction in the clone from the host.
+describe('M7 harness steps (Task 10)', () => {
+  const one = (step: Record<string, unknown>) => parseQueue({ runId: 'x', steps: [step] }).steps[0];
+  const bad = (step: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [step] }));
+  const NAME = 'a'.repeat(28);
+
+  it('repoApply takes a label, raw ops and the result kinds or invalid', () => {
+    const ops = [
+      { op: 'mkdir', path: 'NOT-BASE32' },
+      { op: 'mkdir', path: NAME },
+    ];
+    expect(one({ step: 'repoApply', window: 'container', label: 'r3-names', ops, expect: ['rejected', 'ok'] })).toEqual({
+      step: 'repoApply',
+      window: 'container',
+      label: 'r3-names',
+      ops,
+      expect: ['rejected', 'ok'],
+    });
+    // Ops are passed as written: a shape the command refuses is the point of `invalid`.
+    expect(one({ step: 'repoApply', label: 'r3-shape', ops: [{ op: 'explode' }], expect: 'invalid' })).toMatchObject({ expect: 'invalid' });
+    for (const kind of ['ok', 'changed', 'rejected', 'failed', 'no-session']) {
+      expect(one({ step: 'repoApply', label: 'k', ops: [{ op: 'prune', path: NAME }], expect: [kind] })).toMatchObject({ expect: [kind] });
+    }
+  });
+
+  it('repoApply refuses an expect that does not fit its ops, and ops that are not a short list of objects', () => {
+    const ops = [{ op: 'prune', path: NAME }];
+    expect(bad({ step: 'repoApply', label: 'k', ops, expect: ['ok', 'ok'] })).toBe('steps.0.expect');
+    expect(bad({ step: 'repoApply', label: 'k', ops, expect: [] })).toBe('steps.0.expect');
+    expect(bad({ step: 'repoApply', label: 'k', ops, expect: ['unconfirmed'] })).toBe('steps.0.expect');
+    expect(bad({ step: 'repoApply', label: 'k', ops, expect: 'ok' })).toBe('steps.0.expect');
+    expect(bad({ step: 'repoApply', label: 'k', ops })).toBe('steps.0.expect');
+    for (const wrong of [[], {}, 'x', [1], [null], [[]], Array.from({ length: 301 }, () => ({ op: 'prune', path: NAME }))]) {
+      expect(bad({ step: 'repoApply', label: 'k', ops: wrong, expect: 'invalid' })).toBe('steps.0.ops');
+    }
+    expect(bad({ step: 'repoApply', label: '../k', ops, expect: ['ok'] })).toBe('steps.0.label');
+    expect(bad({ step: 'repoApply', label: 'k', ops, expect: ['ok'], args: {} })).toBe('steps.0.args');
+  });
+
+  it('hostFiles counts the outbox too', () => {
+    expect(one({ step: 'hostFiles', dir: 'outbox' })).toEqual({ step: 'hostFiles', dir: 'outbox' });
+    expect(bad({ step: 'hostFiles', dir: 'repo' })).toBe('steps.0.dir');
+  });
+
+  it('plantJunction and unplantJunction take no fields; the junction name has the encrypted-name form', () => {
+    expect(one({ step: 'plantJunction', window: 'container' })).toEqual({ step: 'plantJunction', window: 'container' });
+    expect(one({ step: 'unplantJunction' })).toEqual({ step: 'unplantJunction' });
+    expect(bad({ step: 'plantJunction', target: 'C:\\x' })).toBe('steps.0.target');
+    expect(JUNCTION_NAME).toMatch(/^[a-z2-7]{28,255}$/);
+  });
+
+  it('repoApplyVerdict compares the kinds only', () => {
+    expect(repoApplyVerdict({ results: [{ kind: 'rejected' }, { kind: 'ok' }] }, 2, ['rejected', 'ok'])).toEqual({ ok: true, got: ['rejected', 'ok'] });
+    expect(repoApplyVerdict({ results: [{ kind: 'ok', levels: 1 }] }, 1, ['ok'])).toEqual({ ok: true, got: ['ok'] });
+    expect(repoApplyVerdict({ results: [{ kind: 'changed' }] }, 1, ['ok'])).toEqual({ ok: false, got: ['changed'] });
+    expect(repoApplyVerdict({ invalid: true }, 1, 'invalid')).toEqual({ ok: true, got: 'invalid' });
+    expect(repoApplyVerdict({ invalid: true }, 1, ['ok'])).toEqual({ ok: false, got: 'invalid' });
+    expect(repoApplyVerdict({ results: [{ kind: 'ok' }] }, 1, 'invalid')).toEqual({ ok: false, got: ['ok'] });
+    // A wrong count or shape is neither.
+    for (const answer of [{ results: [] }, { results: [{ kind: 'ok' }, { kind: 'ok' }] }, { results: [{ kind: 'odd' }] }, undefined, 'x']) {
+      expect(repoApplyVerdict(answer, 1, ['ok'])).toEqual({ ok: false, got: 'malformed' });
+    }
   });
 });

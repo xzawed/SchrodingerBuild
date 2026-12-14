@@ -7,12 +7,12 @@
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFile, lstat, mkdir, open, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, open, readFile, readdir, realpath, rm, rmdir, symlink, unlink, writeFile } from 'node:fs/promises';
 import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { HEADER_LENGTH, TAG_LENGTH, encryptPath, isEncrypted, parseHeader, zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
-import { WS, WS_EXTENSION_ID, type PingResult } from '@sbuild/ext-protocol';
+import { UI_REPO, WS, WS_EXTENSION_ID, type PingResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs } from './container.js';
 import { GIT_EMPTY_HOOKS } from './container-window.js';
@@ -99,6 +99,8 @@ import {
   type M4Channel,
   type PathScanOptions,
   type Queue,
+  JUNCTION_NAME,
+  repoApplyVerdict,
   type Step,
   type TreeEntry,
   type WindowKind,
@@ -853,6 +855,12 @@ class Harness {
         return this.unplantHost();
       case 'markerCheck':
         return this.markerCheck(step);
+      case 'repoApply':
+        return this.repoApply(step);
+      case 'plantJunction':
+        return this.plantJunction();
+      case 'unplantJunction':
+        return this.unplantJunction();
     }
   }
 
@@ -2125,6 +2133,77 @@ class Harness {
     if ((await readFile(attributes, 'utf8').catch(() => undefined)) === PLANT_ATTRIBUTES) await rm(attributes, { force: true });
     const parts = await this.plantedParts(clone, hook);
     return { ok: parts === 0, planted: parts > 0, parts };
+  }
+
+  // ---- M7 (Task 10) ----
+
+  /** R3: the host's repo apply command with ops as written. Logs the result kinds only. */
+  private async repoApply(step: Extract<Step, { step: 'repoApply' }>): Promise<Result> {
+    let answer: unknown;
+    try {
+      answer = await vscode.commands.executeCommand(UI_REPO.apply, { ops: step.ops });
+    } catch (err) {
+      return { ok: false, label: step.label, error: errorName(err) };
+    }
+    const verdict = repoApplyVerdict(answer, step.ops.length, step.expect);
+    return { ok: verdict.ok, label: step.label, got: verdict.got };
+  }
+
+  /** Outside every clone, beside the marker folder: survives the window changes between plant and unplant. */
+  private get junctionOutside(): string {
+    return join(dirname(this.markerDir), 'm7-outside');
+  }
+
+  private get junctionHashFile(): string {
+    return join(dirname(this.markerDir), 'm7-outside.sha256');
+  }
+
+  /** SHA-256 over the outside folder's entries (name and bytes, sorted by name). */
+  private async outsideHash(): Promise<string> {
+    const hash = createHash('sha256');
+    for (const name of (await readdir(this.junctionOutside)).sort()) {
+      hash.update(`${name}\0`);
+      hash.update(await readFile(join(this.junctionOutside, name)));
+      hash.update('\0');
+    }
+    return hash.digest('hex');
+  }
+
+  /**
+   * R3: a junction (a folder symlink off Windows) named `JUNCTION_NAME` in this window's clone, to a folder outside it
+   * that holds a file and a `.sbtmp-` file. A host write or cleanup that followed it would change that folder.
+   */
+  private async plantJunction(): Promise<Result> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, error: 'NoClone' };
+    const link = join(clone, JUNCTION_NAME);
+    const there = async (path: string) => lstat(path).then(
+      () => true,
+      (err: unknown) => !isMissing(err),
+    );
+    if ((await there(link)) || (await there(this.junctionOutside))) return { ok: false, error: 'AlreadyThere' };
+    await mkdir(this.junctionOutside, { recursive: true });
+    await writeFile(join(this.junctionOutside, 'keep.txt'), randomBytes(32).toString('hex'));
+    await writeFile(join(this.junctionOutside, '.sbtmp-bait'), randomBytes(32).toString('hex'));
+    await symlink(this.junctionOutside, link, process.platform === 'win32' ? 'junction' : 'dir');
+    await writeFile(this.junctionHashFile, await this.outsideHash());
+    const planted = (await lstat(link)).isSymbolicLink();
+    return { ok: planted, planted };
+  }
+
+  /** Whether the outside folder is as planted; then removes the link (never what it points at) and that folder. */
+  private async unplantJunction(): Promise<Result> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, error: 'NoClone' };
+    const link = join(clone, JUNCTION_NAME);
+    const recorded = await readFile(this.junctionHashFile, 'utf8').catch(() => undefined);
+    const now = await this.outsideHash().catch(() => undefined);
+    const unchanged = recorded !== undefined && now === recorded;
+    const st = await lstat(link).catch(() => undefined);
+    if (st?.isSymbolicLink()) await (process.platform === 'win32' ? rmdir(link) : unlink(link));
+    await rm(this.junctionOutside, { recursive: true, force: true });
+    await rm(this.junctionHashFile, { force: true });
+    return { ok: unchanged && st?.isSymbolicLink() === true, unchanged, wasLink: st?.isSymbolicLink() === true };
   }
 
   /** Counts the marker files by kind and removes them. */

@@ -1,7 +1,7 @@
 // Dev harness step queue: parsing, validation and scripted prompt answers. Dev build only; no vscode.
 import { createHash } from 'node:crypto';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { BUILTIN_DEV_IMAGES, type BuiltinDevImage, type PingResult, isBuiltinDevImage } from '@sbuild/ext-protocol';
+import { BUILTIN_DEV_IMAGES, type BuiltinDevImage, type PingResult, isBuiltinDevImage, parseRepoApplyResult } from '@sbuild/ext-protocol';
 import { withoutGitPointers } from './host-git.js';
 import { isEndSessionReason } from './notices.js';
 import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId, type MessageId } from './prompt-ids.js';
@@ -483,14 +483,50 @@ export type Step = Common &
      * staged paths. With `none`, also whether every staged blob equals its file on disk.
      */
     | { step: 'markerCheck'; expect: MarkerExpect; control?: true; minStaged?: number }
+    // ---- M7 (Task 10) ----
+    /**
+     * Calls `sbuild.ui.repo.apply` with `{ ops }` as written (a wrong shape is allowed, to see `invalid`) and compares
+     * the answer's result kinds with `expect`. Logs the kinds only.
+     */
+    | { step: 'repoApply'; label: string; ops: unknown[]; expect: RepoApplyKind[] | 'invalid' }
+    /**
+     * Makes `JUNCTION_NAME` in this window's clone, a junction (a folder symlink off Windows) to a folder outside the
+     * clone holding a file and a `.sbtmp-` file, and remembers that folder's hash.
+     */
+    | { step: 'plantJunction' }
+    /** Whether the outside folder still has that hash; then removes the junction and the folder. */
+    | { step: 'unplantJunction' }
   );
 export type StepName = Step['step'];
+
+// ---- M7 (Task 10) ----
+
+export const REPO_APPLY_KINDS = ['ok', 'changed', 'rejected', 'failed', 'no-session'] as const;
+export type RepoApplyKind = (typeof REPO_APPLY_KINDS)[number];
+/** More than `MAX_REPO_OPS` (256), so a queue can also send a call the command refuses for its size. */
+const MAX_APPLY_OPS = 300;
+/** `plantJunction`'s name in the clone: the encrypted-name form (32 base32 letters), so the host's path checks reach it. */
+export const JUNCTION_NAME = 'j'.repeat(32);
+
+/** The answer's result kinds (`invalid`, or `malformed` for any other shape) and whether they are `expect`. */
+export function repoApplyVerdict(
+  answer: unknown,
+  opsCount: number,
+  expect: readonly RepoApplyKind[] | 'invalid',
+): { ok: boolean; got: string[] | 'invalid' | 'malformed' } {
+  const parsed = parseRepoApplyResult(answer, opsCount);
+  if (parsed === undefined) return { ok: false, got: 'malformed' };
+  if ('invalid' in parsed) return { ok: expect === 'invalid', got: 'invalid' };
+  const got = parsed.results.map((r) => r.kind);
+  return { ok: expect !== 'invalid' && got.length === expect.length && got.every((k, i) => k === expect[i]), got };
+}
 
 export const COPY_KINDS = ['conflict', 'draft'] as const;
 export type CopyKind = (typeof COPY_KINDS)[number];
 export const DEV_END_REASONS = ['expired', 'revoked', 'unreachable'] as const;
 export type DevEndReason = (typeof DEV_END_REASONS)[number];
-export const HOST_DATA_DIRS = ['drafts', 'ignored'] as const;
+/** M7 Task 10 (R4): `outbox` too, to see that a crashed session's entries were removed. */
+export const HOST_DATA_DIRS = ['drafts', 'ignored', 'outbox'] as const;
 export type HostDataDir = (typeof HOST_DATA_DIRS)[number];
 
 const oneOf =
@@ -1190,8 +1226,26 @@ function parseStep(v: unknown, at: string): Step {
     }
     case 'plantHost':
     case 'unplantHost':
+    case 'plantJunction':
+    case 'unplantJunction':
       keys();
       return { ...common, step: v.step };
+    case 'repoApply': {
+      keys('label', 'ops', 'expect');
+      const label = str(v, 'label', at, (x) => SAFE_NAME.test(x));
+      const ops = v.ops;
+      if (!Array.isArray(ops) || ops.length === 0 || ops.length > MAX_APPLY_OPS || !ops.every(isObj)) throw new QueueError(`${at}.ops`);
+      let expect: RepoApplyKind[] | 'invalid';
+      if (v.expect === 'invalid') expect = 'invalid';
+      else if (
+        Array.isArray(v.expect) &&
+        v.expect.length === ops.length &&
+        v.expect.every((k) => (REPO_APPLY_KINDS as readonly unknown[]).includes(k))
+      ) {
+        expect = [...(v.expect as RepoApplyKind[])];
+      } else throw new QueueError(`${at}.expect`);
+      return { ...common, step: 'repoApply', label, ops: structuredClone(ops), expect };
+    }
     case 'markerCheck':
       keys('expect', 'control', 'minStaged');
       return drop({
