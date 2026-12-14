@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import * as fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { decryptFile, encryptFile, encryptPath } from '@sbuild/crypto';
 import { SyncEngine, type SyncEngineOptions, type SyncIssue } from '../src/engine.js';
 import { nodeFs, type SyncFs } from '../src/fs-util.js';
+import { type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from '../src/repo-writer.js';
 import { KeyRing } from '../src/keyring.js';
 
 export const PROJECT_ID = '0f6a1c2e-1111-4222-8333-444455556666';
@@ -230,6 +231,91 @@ export function hookedFs() {
     },
     fired: () => fired,
   };
+}
+
+const erofs = (method: string) => Object.assign(new Error(`EROFS: read-only file system (${method})`), { code: 'EROFS' });
+
+/** nodeFs whose changes under `repoRoot` fail with EROFS, as with the read-only `/repo` mount (M7). */
+export function readOnlyRepoFs(repoRoot: string): SyncFs {
+  const under = (p: unknown) => {
+    if (typeof p !== 'string') return false;
+    const rel = relative(repoRoot, p);
+    return rel === '' || (!rel.startsWith('..') && !rel.startsWith(sep) && !/^[A-Za-z]:/.test(rel));
+  };
+  const deny = <K extends 'writeFile' | 'rename' | 'unlink' | 'mkdir' | 'rmdir'>(method: K): SyncFs[K] =>
+    (async (...args: unknown[]) => {
+      if (args.slice(0, method === 'rename' ? 2 : 1).some(under)) throw erofs(method);
+      return (nodeFs[method] as (...a: unknown[]) => Promise<unknown>)(...args);
+    }) as SyncFs[K];
+  return {
+    ...nodeFs,
+    writeFile: deny('writeFile'),
+    rename: deny('rename'),
+    unlink: deny('unlink'),
+    mkdir: deny('mkdir'),
+    rmdir: deny('rmdir'),
+    open: (async (path: string, flags?: string | number, mode?: number) => {
+      const writing = flags !== undefined && flags !== 'r' && flags !== 'rs';
+      if (writing && under(path)) throw erofs('open');
+      return nodeFs.open(path, flags, mode);
+    }) as SyncFs['open'],
+  };
+}
+
+/**
+ * A repo writer for engine tests. By default it writes for real (`directRepoWriter` on nodeFs). `next(...)` sets the
+ * results of the next writes, which are then not made. `hold()` makes later `apply` calls wait until `abort()`, which
+ * ends them, and every later call, with `no-session`.
+ */
+export class ScriptedWriter implements RepoWriter {
+  readonly writes: RepoWrite[] = [];
+  aborts = 0;
+  private readonly direct: RepoWriter;
+  private readonly scripted: RepoWriteResult[] = [];
+  private holding = false;
+  private aborted = false;
+  private readonly waiting: Array<() => void> = [];
+  private notifyHeld: (() => void) | undefined;
+  /** Resolves once an `apply` waits on `hold()`. */
+  held: Promise<void>;
+
+  constructor(repoRoot: string) {
+    this.direct = directRepoWriter(nodeFs, repoRoot);
+    this.held = new Promise((resolve) => (this.notifyHeld = resolve));
+  }
+
+  next(...results: RepoWriteResult[]): void {
+    this.scripted.push(...results);
+  }
+
+  hold(): void {
+    this.holding = true;
+  }
+
+  async apply(writes: readonly RepoWrite[]): Promise<RepoWriteResult[]> {
+    this.writes.push(...writes);
+    if (this.holding && !this.aborted) {
+      this.notifyHeld?.();
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+    }
+    if (this.aborted) return writes.map(() => ({ kind: 'no-session' }));
+    const results: RepoWriteResult[] = [];
+    for (const w of writes) {
+      const scripted = this.scripted.shift();
+      results.push(scripted ?? (await this.direct.apply([w]))[0]);
+    }
+    return results;
+  }
+
+  removeTemps(): Promise<number> {
+    return this.direct.removeTemps();
+  }
+
+  abort(): void {
+    this.aborts++;
+    this.aborted = true;
+    for (const resolve of this.waiting.splice(0)) resolve();
+  }
 }
 
 export function startEngine(

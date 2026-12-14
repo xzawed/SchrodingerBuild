@@ -348,6 +348,15 @@ test('a repo file in a newer format asks for an extension update and never names
   expect(shown[0]).not.toContain('secret.go');
 });
 
+test('a refused repo write says the clone was not written and names only the encrypted path', () => {
+  const shown: string[] = [];
+  new IssueReporter((message) => shown.push(message)).report({ code: 'REPO_WRITE_REJECTED', repoRel: 'enc/x', plainRel: 'secret.go' });
+
+  expect(shown).toEqual([
+    'SchrodingerBuild: 저장소 파일 enc/x: 저장소 반영이 거부되어 이 변경을 클론에 쓰지 못했습니다. 작업 공간 파일은 그대로 둡니다.',
+  ]);
+});
+
 test('autoSaveProblems lists the settings that do not match', () => {
   expect(
     autoSaveProblems({ autoSave: 'afterDelay', autoSaveDelay: 1000, localHistoryEnabled: false }),

@@ -27,6 +27,7 @@ import {
 import { IgnoreRules } from './ignore-rules.js';
 import { type ImportLimits, type ImportResult, importTree } from './import.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
+import { type RepoExpect, type RepoWrite, type RepoWriter, directRepoWriter } from './repo-writer.js';
 import { IgnoredVault, type VaultConfig, type VaultRestore } from './vault.js';
 
 export type SyncIssueCode =
@@ -41,7 +42,9 @@ export type SyncIssueCode =
   | 'CONFLICT'
   | 'IO_ERROR'
   | 'KEYS_DISPOSED'
-  | 'KEY_VERSION_UNAVAILABLE';
+  | 'KEY_VERSION_UNAVAILABLE'
+  /** The host refused a repo write (M7): the workspace file stays as it is. */
+  | 'REPO_WRITE_REJECTED';
 
 export interface SyncIssue {
   code: SyncIssueCode;
@@ -58,6 +61,8 @@ export interface SyncEngineOptions {
   keys: KeyRing;
   onIssue(issue: SyncIssue): void;
   fs?: SyncFs;
+  /** Every repo change goes through it. Default: a direct writer on the engine's guarded `fs`. */
+  repoWriter?: RepoWriter;
   retryDelaysMs?: number[];
   now?: () => Date;
 }
@@ -112,6 +117,8 @@ export class LongJobInterruptedError extends Error {
 
 type RekeyOutcome =
   | { kind: 'rewritten' | 'current' | 'newer' | 'changed' | 'skipped' }
+  /** The writer refused the write (already reported) or the session is ending: counted as failed. */
+  | { kind: 'refused' }
   | { kind: 'unavailable' | 'missing-key'; version: number }
   | { kind: 'failed'; code: UnreadableCode | 'WRONG_PROJECT' | 'TAMPERED' | 'MALFORMED_NAME' };
 
@@ -131,7 +138,7 @@ type RepoContent = { plaintext: Buffer; nonce: string };
 
 type RepoRead =
   | ({ kind: 'ok' } & RepoContent)
-  | { kind: 'unavailable' }
+  | { kind: 'unavailable'; nonce: string }
   | { kind: 'missing-key'; version: number }
   | { kind: 'rejected'; code: UnreadableCode | 'WRONG_PROJECT' | 'TAMPERED' };
 
@@ -155,6 +162,12 @@ const MUTATING_METHODS = ['writeFile', 'rename', 'unlink', 'mkdir', 'rmdir'] as 
 /** Unwinds the current job once the engine is disposed or its keys are gone. */
 class Stopped extends Error {}
 
+/** A repo write the writer answered `failed` (or could not confirm): retryable, so `retry` runs the path again. */
+const repoWriteFailed = () => Object.assign(new Error('the repo write did not complete'), { code: 'EAGAIN' });
+
+/** Deepest folder first, so pruning a child never races its parent's. */
+const deepestFirst = (a: string, b: string) => b.split('/').length - a.split('/').length || (a < b ? -1 : a > b ? 1 : 0);
+
 const stoppedError = () => new Error('the sync engine has stopped');
 
 const joinRel = (dir: string, name: string) => (dir === '' ? name : `${dir}/${name}`);
@@ -162,6 +175,7 @@ const isUnder = (path: string, dir: string) => dir === '' || path.startsWith(`${
 const isAtOrUnder = (path: string, dir: string) => path === dir || isUnder(path, dir);
 const childOf = (path: string, dir: string) => (dir === '' ? path : path.slice(dir.length + 1)).split('/')[0];
 const lastSegment = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+const parentRel = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
 
 function neverSynced(rel: string): boolean {
   return rel.split('/').includes('.git') || lastSegment(rel).startsWith(TEMP_PREFIX);
@@ -178,6 +192,7 @@ export class SyncEngine {
   private readonly keys: KeyRing;
   private readonly onIssue: (issue: SyncIssue) => void;
   private readonly fs: SyncFs;
+  private readonly repoWriter: RepoWriter;
   private readonly retryDelaysMs: number[];
   private readonly now: () => Date;
   private readonly rules: IgnoreRules;
@@ -220,6 +235,8 @@ export class SyncEngine {
     repoDeletes: 0,
     workspaceDeletes: 0,
     conflicts: 0,
+    /** Repo writes the writer answered `no-session` (the session was ending); not reported. */
+    repoUnapplied: 0,
   };
 
   constructor(opts: SyncEngineOptions) {
@@ -229,6 +246,7 @@ export class SyncEngine {
     this.keys = opts.keys;
     this.onIssue = opts.onIssue;
     this.fs = this.guard(opts.fs ?? nodeFs);
+    this.repoWriter = opts.repoWriter ?? directRepoWriter(this.fs, this.repoRoot);
     this.retryDelaysMs = opts.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
     this.now = opts.now ?? (() => new Date());
     this.rules = new IgnoreRules(opts.workspaceRoot);
@@ -497,6 +515,7 @@ export class SyncEngine {
     repoDeletes: number;
     workspaceDeletes: number;
     conflicts: number;
+    repoUnapplied: number;
   } {
     return { ...this.counters };
   }
@@ -504,6 +523,8 @@ export class SyncEngine {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.halt();
+    // A host write in flight answers `no-session` now instead of holding the key wipe for its timeout.
+    this.repoWriter.abort?.();
     await this.pump;
     this.flushIdle();
   }
@@ -650,7 +671,7 @@ export class SyncEngine {
 
   private async removeTemps(): Promise<void> {
     await this.attempt({ code: 'IO_ERROR', repoRel: '' }, async () => {
-      await removeStaleTemps(this.fs, this.repoRoot);
+      await this.repoWriter.removeTemps();
     });
     await this.attempt({ code: 'IO_ERROR', plainRel: '' }, async () => {
       await removeStaleTemps(this.fs, this.workspaceRoot);
@@ -894,7 +915,7 @@ export class SyncEngine {
     if (!isEncrypted(data)) return { kind: 'rejected', code: unreadableCode(data) };
     const header = parseHeader(data);
     if (header.projectId !== this.projectId) return { kind: 'rejected', code: 'WRONG_PROJECT' };
-    if (this.unavailable.has(header.dekVersion)) return { kind: 'unavailable' };
+    if (this.unavailable.has(header.dekVersion)) return { kind: 'unavailable', nonce: header.nonce.toString('hex') };
     const key = this.keys.get(header.dekVersion);
     if (key === undefined) return { kind: 'missing-key', version: header.dekVersion };
     this.requireKey(key);
@@ -911,17 +932,58 @@ export class SyncEngine {
     }
   }
 
-  private async writeRepo(plainRel: string, repoRel: string, plaintext: Buffer, plainHash: string): Promise<void> {
+  /**
+   * The one way the engine changes the repo (M7 design 5.2, 5.6). `ok`: the caller updates its records. `changed`:
+   * the target is not what the caller saw and nothing was written. `skipped`: refused (reported here) or the session
+   * is ending (counted here); the caller leaves its records as they are. A failed write throws a retryable error, so
+   * `retry` runs the whole path again with a fresh read.
+   */
+  private async writeRepoOne(w: RepoWrite): Promise<'ok' | 'changed' | 'skipped'> {
+    const results = await this.repoWriter.apply([w]);
+    const result = results.length === 1 ? results[0] : { kind: 'failed' as const };
+    // Counted before the check: while the engine stops, check() throws.
+    if (result.kind === 'no-session') this.counters.repoUnapplied++;
+    this.check();
+    switch (result.kind) {
+      case 'ok':
+        return 'ok';
+      case 'changed':
+        return 'changed';
+      case 'rejected':
+        this.report({ code: 'REPO_WRITE_REJECTED', repoRel: w.repoRel });
+        return 'skipped';
+      case 'no-session':
+        return 'skipped';
+      default:
+        // `failed`; `unconfirmed` and `unanswered` too until M7 Task 4 remembers them.
+        throw repoWriteFailed();
+    }
+  }
+
+  /** On `changed` the repo moved on since the read: the reverse pass reads it again. */
+  private async writeRepo(
+    plainRel: string,
+    repoRel: string,
+    plaintext: Buffer,
+    plainHash: string,
+    expect: RepoExpect,
+  ): Promise<'ok' | 'changed' | 'skipped'> {
     const { version, key } = this.keys.active;
     this.requireKey(key);
     const data = encryptFile({ key, projectId: this.projectId, dekVersion: version, relPath: plainRel, plaintext });
-    const abs = this.repoAbs(repoRel);
-    await this.fs.mkdir(dirname(abs), { recursive: true });
-    this.check();
-    await atomicWrite(this.fs, abs, data);
+    const outcome = await this.writeRepoOne({ op: 'put', repoRel, data, expect });
+    if (outcome === 'changed') this.enqueueRepo(repoRel);
+    if (outcome !== 'ok') return outcome;
     this.state.set(plainRel, { repoRel, plainHash, cipherNonce: parseHeader(data).nonce.toString('hex') });
     this.counters.repoWrites++;
     this.noteChange(plainRel);
+    return 'ok';
+  }
+
+  private async pruneRepo(repoRel: string): Promise<void> {
+    if (repoRel === '') return;
+    // `changed` (no longer a folder) and `skipped` leave nothing to do here.
+    await this.writeRepoOne({ op: 'prune', repoRel });
   }
 
   private async writeWorkspace(plainRel: string, repoRel: string, content: RepoContent): Promise<void> {
@@ -1071,8 +1133,9 @@ export class SyncEngine {
           return;
         case 'unavailable':
           // Nobody can decrypt the repo copy any more; keep the edit (the old ciphertext stays in git history).
-          await this.writeRepo(plainRel, repoRel, data, hash);
-          this.report({ code: 'KEY_VERSION_UNAVAILABLE', repoRel });
+          if ((await this.writeRepo(plainRel, repoRel, data, hash, { kind: 'nonce', nonce: repo.nonce })) === 'ok') {
+            this.report({ code: 'KEY_VERSION_UNAVAILABLE', repoRel });
+          }
           return;
         case 'ok':
           if (sha256hex(repo.plaintext) === hash) {
@@ -1082,7 +1145,7 @@ export class SyncEngine {
           return this.fileConflict(plainRel, repoRel, data, repo);
       }
     }
-    await this.writeRepo(plainRel, repoRel, data, hash);
+    await this.writeRepo(plainRel, repoRel, data, hash, nonce === undefined ? { kind: 'absent' } : { kind: 'nonce', nonce });
   }
 
   private async forwardDir(plainRel: string): Promise<void> {
@@ -1090,8 +1153,7 @@ export class SyncEngine {
       const repoRel = this.encryptRel(plainRel, true);
       if (repoRel === undefined) return;
       if (!(await this.insideRepo(repoRel))) return;
-      const repoAbs = this.repoAbs(repoRel);
-      const st = await this.lstat(repoAbs);
+      const st = await this.lstat(this.repoAbs(repoRel));
       this.check();
       if (st !== undefined && !st.isDirectory()) {
         if (!st.isFile()) {
@@ -1101,12 +1163,10 @@ export class SyncEngine {
         this.dropPendingItems(`w:${plainRel}`);
         const entry = this.state.get(plainRel);
         const nonce = await this.nonceOf(repoRel);
+        // The workspace replaced a synced, unchanged file with a folder; or one nobody can decrypt any more.
+        let removal: { nonce: string; unavailable: boolean };
         if (entry !== undefined && nonce !== undefined && nonce === entry.cipherNonce) {
-          // The workspace replaced a synced, unchanged file with a folder.
-          await this.fs.unlink(repoAbs);
-          this.check();
-          this.state.delete(plainRel);
-          this.counters.repoDeletes++;
+          removal = { nonce, unavailable: false };
         } else {
           const repo = await this.readRepo(repoRel, plainRel);
           switch (repo.kind) {
@@ -1117,17 +1177,29 @@ export class SyncEngine {
               this.report({ code: repo.code, repoRel });
               return;
             case 'unavailable':
-              await this.fs.unlink(repoAbs);
-              this.check();
-              this.report({ code: 'KEY_VERSION_UNAVAILABLE', repoRel });
+              removal = { nonce: repo.nonce, unavailable: true };
               break;
             case 'ok':
               return this.kindConflict(plainRel, repoRel, { dir: false, ...repo });
           }
         }
+        const removed = await this.writeRepoOne({ op: 'remove', repoRel, nonce: removal.nonce });
+        if (removed === 'changed') this.enqueueRepo(repoRel);
+        // Not removed: the folder is not made either.
+        if (removed !== 'ok') return;
+        if (removal.unavailable) {
+          this.report({ code: 'KEY_VERSION_UNAVAILABLE', repoRel });
+        } else {
+          this.state.delete(plainRel);
+          this.counters.repoDeletes++;
+        }
       }
-      await this.fs.mkdir(repoAbs, { recursive: true });
-      this.check();
+      // Only for a folder the repo does not have: a full rescan must not send one write per folder.
+      if (st === undefined || !st.isDirectory()) {
+        const made = await this.writeRepoOne({ op: 'mkdir', repoRel });
+        if (made === 'changed') this.enqueueRepo(repoRel);
+        if (made !== 'ok') return;
+      }
     }
     const names = await this.fs.readdir(this.wsAbs(plainRel));
     this.check();
@@ -1148,35 +1220,51 @@ export class SyncEngine {
   private async forwardMissing(plainRel: string): Promise<void> {
     this.dropPendingUnder('w:', plainRel);
     let touched = false;
-    for (const [key, entry] of [...this.state]) {
-      if (!isAtOrUnder(key, plainRel)) continue;
-      touched = true;
-      if (!(await this.insideRepo(entry.repoRel))) continue;
-      const repoAbs = this.repoAbs(entry.repoRel);
-      const nonce = await this.nonceOf(entry.repoRel);
-      if (nonce === entry.cipherNonce) {
-        await this.fs.unlink(repoAbs);
-        this.check();
+    // Emptied folders are pruned once each at the end, deepest first, not once per removed file.
+    const parents = new Set<string>();
+    try {
+      for (const [key, entry] of [...this.state]) {
+        if (!isAtOrUnder(key, plainRel)) continue;
+        touched = true;
+        if (!(await this.insideRepo(entry.repoRel))) continue;
+        const nonce = await this.nonceOf(entry.repoRel);
+        if (nonce === entry.cipherNonce) {
+          const removed = await this.writeRepoOne({ op: 'remove', repoRel: entry.repoRel, nonce });
+          if (removed === 'ok') {
+            this.state.delete(key);
+            this.counters.repoDeletes++;
+            parents.add(parentRel(entry.repoRel));
+            this.noteChange(key);
+          } else if (removed === 'changed') {
+            // Written since the check above: bring its content back.
+            this.state.delete(key);
+            this.enqueueRepo(entry.repoRel);
+          }
+          continue;
+        }
         this.state.delete(key);
-        this.counters.repoDeletes++;
-        await pruneEmptyDirs(this.fs, this.repoRoot, dirname(repoAbs));
-        this.check();
-        this.noteChange(key);
-        continue;
+        if (nonce !== undefined) {
+          // The repo changed since the last sync (e.g. git pull): bring its content back.
+          this.enqueueRepo(entry.repoRel);
+        }
       }
-      this.state.delete(key);
-      if (nonce !== undefined) {
-        // The repo changed since the last sync (e.g. git pull): bring its content back.
-        this.enqueueRepo(entry.repoRel);
+    } catch (err) {
+      // A later remove threw: the retry no longer sees the files already removed, so their folders are pruned now or
+      // stay behind. Best effort: the remove's error is the one the retry acts on. Not once the engine stops.
+      for (const parent of [...parents].sort(deepestFirst)) {
+        if (this.halted) break;
+        await this.pruneRepo(parent).catch(() => undefined);
       }
+      throw err;
     }
+    for (const parent of [...parents].sort(deepestFirst)) await this.pruneRepo(parent);
     if (touched) return;
     const repoRel = this.encryptRel(plainRel, false);
     if (repoRel === undefined) return;
     if (!(await this.insideRepo(repoRel))) return;
     const st = await this.lstat(this.repoAbs(repoRel));
     this.check();
-    if (st?.isDirectory()) await pruneEmptyDirs(this.fs, this.repoRoot, this.repoAbs(repoRel));
+    if (st?.isDirectory()) await this.pruneRepo(repoRel);
   }
 
   // ---- repo → workspace --------------------------------------------------------------------
@@ -1414,8 +1502,9 @@ export class SyncEngine {
     // and the next forward keeps the text as the engine's usual conflict copy.
     if ((await this.nonceOf(repoRel)) !== baseNonce) return 'stale';
     if (!(await this.insideRepo(repoRel))) return 'unsupported';
-    await this.writeRepo(plainRel, repoRel, text, sha256hex(text));
-    return 'written';
+    const written = await this.writeRepo(plainRel, repoRel, text, sha256hex(text), { kind: 'nonce', nonce: baseNonce });
+    // Not written: the workspace holds the text as an ordinary edit; the caller does not mark the path resolved.
+    return written === 'ok' ? 'written' : 'stale';
   }
 
   private async settle(plainRel: string, repoRel: string, deleteWorkspace: boolean): Promise<SettleOutcome> {
@@ -1540,6 +1629,9 @@ export class SyncEngine {
           case 'skipped':
             result[outcome.kind]++;
             break;
+          case 'refused':
+            result.failed++;
+            break;
           case 'unavailable':
             result.unavailable++;
             unavailable.add(outcome.version);
@@ -1607,9 +1699,11 @@ export class SyncEngine {
     this.requireKey(key);
     const next = encryptFile({ key, projectId: this.projectId, dekVersion: version, relPath: plainRel, plaintext });
     const oldNonce = header.nonce.toString('hex');
-    // Host git changes /repo outside the queue; a short window between this check and the rename remains.
+    // A cheap early answer; the writer checks the nonce again right before the rename.
     if ((await this.nonceOf(repoRel)) !== oldNonce) return { kind: 'changed' };
-    await atomicWrite(this.fs, abs, next);
+    const written = await this.writeRepoOne({ op: 'put', repoRel, data: next, expect: { kind: 'nonce', nonce: oldNonce } });
+    if (written === 'changed') return { kind: 'changed' };
+    if (written === 'skipped') return { kind: 'refused' };
     const entry = this.state.get(plainRel);
     if (entry !== undefined && entry.repoRel === repoRel && entry.cipherNonce === oldNonce) {
       this.state.set(plainRel, { ...entry, cipherNonce: parseHeader(next).nonce.toString('hex') });
