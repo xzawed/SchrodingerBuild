@@ -6,12 +6,13 @@ SchrodingerBuild exists to protect source code, so we take security reports seri
 
 ## Supported versions
 
-SchrodingerBuild is pre-release. There are no published releases yet, and security fixes are applied to the latest `master` branch only.
+SchrodingerBuild is pre-release. We support the latest `master` branch and, when GitHub releases exist, the most recent release (including pre-releases). Security fixes go into `master` and ship in the next release; we do not publish separate fixes for older releases.
 
 | Version | Supported |
 |---|---|
 | `master` (latest) | Yes |
-| Older commits and forks | No |
+| Most recent GitHub release (including pre-releases) | Yes |
+| Older releases, older commits and forks | No |
 
 ## Reporting a vulnerability
 
