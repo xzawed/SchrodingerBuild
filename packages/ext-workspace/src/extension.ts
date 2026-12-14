@@ -2,8 +2,11 @@ import { existsSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
 import {
   ALIVE_FILE,
+  OUTBOX_ROOT,
   PROJECT_CONFIG_FILE,
+  REPO_ROOT,
   UI_GIT,
+  UI_REPO,
   WORKSPACE_ROOT,
   WS,
   type MarkResolvedArgs,
@@ -15,6 +18,7 @@ import { SyncEngine } from '@sbuild/sync';
 import * as vscode from 'vscode';
 import { registerLayer2 } from './dev-layer2.js';
 import { type GitHost, hostCall, workspaceFilePath } from './git-model.js';
+import { HostRepoWriter, REPO_APPLY_TIMEOUT_MS, callHost } from './host-repo-writer.js';
 import { GLOB_EXCLUDE, GLOB_TIMEOUT_MS, activateLate, activationEventsOf, isGlobPattern } from './late-activation.js';
 import { registerGitScm } from './git-scm.js';
 import {
@@ -203,6 +207,13 @@ export function activate(context: vscode.ExtensionContext): void {
   let gitChanged = (): void => {};
   const ctl = new WorkspaceController({
     createEngine: (opts) => new SyncEngine(opts),
+    // M7: /repo is read-only here; the UI extension applies the engine's writes to the clone.
+    createRepoWriter: () =>
+      new HostRepoWriter({
+        outboxRoot: OUTBOX_ROOT,
+        repoRoot: REPO_ROOT,
+        call: (args) => callHost(() => vscode.commands.executeCommand(UI_REPO.apply, args), REPO_APPLY_TIMEOUT_MS),
+      }),
     watchWorkspace,
     showWarning: warn,
     showInfo: inform,

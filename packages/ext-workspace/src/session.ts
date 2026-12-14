@@ -10,6 +10,7 @@ import {
   MAX_DESTROYED_VERSIONS,
   MAX_IGNORED_MAX_BYTES,
   MAX_PROJECT_CONFIG_BYTES,
+  OUTBOX_ROOT,
   PING_DEADLINE_MS,
   REPO_ROOT,
   WORKSPACE_ROOT,
@@ -33,6 +34,7 @@ import {
   KeyRing,
   type DraftInput,
   type DraftRestore,
+  type RepoWriter,
   type SyncEngine,
   type SyncEngineOptions,
   type SyncIssue,
@@ -42,6 +44,7 @@ import {
   sha256hex,
 } from '@sbuild/sync';
 import { type GitHost, GitModel, emptyGitSummary } from './git-model.js';
+import { NO_OUTBOX_MESSAGE, REPO_BATCH_BYTES, REPO_BATCH_OPS } from './host-repo-writer.js';
 
 export interface Disposable {
   dispose(): void;
@@ -721,10 +724,23 @@ export interface ControllerDeps {
   rescanIntervalMs?: number;
   deadlineCheckMs?: number;
   stopDrainTimeoutMs?: number;
+  /**
+   * M7: the engine writes the repo through the host (`HostRepoWriter`). With it a session needs the outbox folder and
+   * does not start without one; without it the engine writes `/repo` itself.
+   */
+  createRepoWriter?(): RepoWriter;
+  outboxRoot?: string;
   /** The UI extension's git commands; without it every object read and resolve fails. */
   git?: GitHost;
   /** Called when the session's git model changes, and once more when a stopped session drops it. */
   onGitChange?(): void;
+}
+
+export class NoOutboxError extends Error {
+  constructor() {
+    super('no outbox folder');
+    this.name = 'NoOutboxError';
+  }
 }
 
 /** Answers like a UI extension that cannot help: reads fail, nothing is marked, no workspace file. */
@@ -909,12 +925,23 @@ export class WorkspaceController {
     const rootExists = (path: string) => (this.deps.rootExists ?? existsSync)(path);
     let session: Session | undefined;
     try {
+      let repoWriter: RepoWriter | undefined;
+      if (this.deps.createRepoWriter !== undefined) {
+        // An older UI extension's container has no outbox: its /repo is writable and nothing would apply the writes.
+        if (!rootExists(this.deps.outboxRoot ?? OUTBOX_ROOT)) {
+          this.deps.showWarning(NO_OUTBOX_MESSAGE);
+          throw new NoOutboxError();
+        }
+        repoWriter = this.deps.createRepoWriter();
+      }
       const engine = this.deps.createEngine({
         repoRoot: this.deps.repoRoot ?? REPO_ROOT,
         workspaceRoot,
         projectId,
         keys,
         onIssue: (issue) => reporter.report(issue),
+        // A full rescan and a rekey send their writes in batches (M7 Task 5).
+        ...(repoWriter === undefined ? {} : { repoWriter, batch: { maxOps: REPO_BATCH_OPS, maxBytes: REPO_BATCH_BYTES } }),
       });
       session = new Session(engine, keys, reporter, disposables, this.deps.stopDrainTimeoutMs);
       this.session = session;
