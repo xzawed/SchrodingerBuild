@@ -1,7 +1,7 @@
 # M7 클론 쓰기 경계 설계: 컨테이너가 호스트 클론에 직접 쓰지 않는다
 
 - 작성: 2026-12-14
-- 상태: **구현(실측 전).** 승인 2026-12-14, 요청자가 승인했다(10장). 계획의 Task 1–9를 구현했고, 실측(7.2)은 Task 10이다. 구현 계획: `docs/superpowers/plans/2026-12-14-m7-clone-write-boundary.md`. 구현자 점검(설계만 읽고 계획을 세울 사람의 질문 셋)과 Grok 교차 검토 세 번(첫 검토 MUST 4·SHOULD 5, 재검토 MUST 1·SHOULD 3, 셋째 MUST 1)을 반영했다.
+- 상태: **구현, 실측에서 멈춤.** 승인 2026-12-14, 요청자가 승인했다(10장). 계획의 Task 1–9를 구현했다. 실측(7.2, Task 10) 가운데 R5(가져오기)가 기준 2배를 넘어(2.15배) 5.12대로 멈추고 요청자에게 물었다(`docs/superpowers/reports/2026-12-15-m7-e2e.md`). 구현 계획: `docs/superpowers/plans/2026-12-14-m7-clone-write-boundary.md`. 구현자 점검(설계만 읽고 계획을 세울 사람의 질문 셋)과 Grok 교차 검토 세 번(첫 검토 MUST 4·SHOULD 5, 재검토 MUST 1·SHOULD 3, 셋째 MUST 1)을 반영했다.
 - 상위 문서: 로드맵(`2026-12-11-phase1-completion-roadmap-design.md`) 7장 W10 순서 1. M3-B 설계(`2026-11-28-m3b-dev-loop-design.md`) 11장 첫 항목, 5.7(`.git`의 다른 이름), 5.12(호스트 클론 검사), 9장 L7. M4 설계(`2026-11-29-m4-git-diff-merge-design.md`) 12장(심은 `.gitattributes`). 편집 구조는 M2 설계(`2026-10-28-m2-editor-core-design.md`)를 따른다. 이 범위 안에서 이 문서와 다르면 이 문서가 우선한다.
 - 범위: 개발 컨테이너의 `/repo` 마운트, 동기화 엔진의 저장소 쓰기, 호스트가 대신 쓰는 경로, 그에 딸린 정리와 문서. CLI(`sbuild build`·`run`)는 범위 밖이다. 이미 암호문을 읽기 전용으로 붙인다(`packages/cli/src/docker-args.ts`).
 
