@@ -5,7 +5,7 @@
 **Goal:** 컨테이너 안의 프로세스가 코어 덤프 한도(`RLIMIT_CORE`)를 바꾸지 못하게 하는 seccomp 프로필을 모든 컨테이너에 건다. 대상은 개발 컨테이너와 CLI의 도우미·빌드·앱 컨테이너다. 지금은 프로세스가 자기 soft 한도를 0으로 내릴 수 있고, 그 뒤 비정상 종료하면 메모리 전체가 WSL을 거쳐 호스트의 `%TEMP%\wsl-crashes`로 간다. 이 열린 한계(`docs/operations/plaintext-locations.md` "컨테이너 프로세스의 충돌 덤프")를 닫는다.
 
 **Architecture:**
-- 프로필은 Docker 기본 프로필의 사본에서 만든다. 사본은 Docker Engine 29.10.1이 vendoring한 `moby/profiles/seccomp` v0.3.0의 `default.json`이고, 고치지 않고 둔다. 바꾸는 것은 `setrlimit`·`prlimit64`의 무조건 허용을 조건부 허용 셋으로 바꾸는 것뿐이다. 나머지 규칙은 기본 프로필과 같다.
+- 프로필은 Docker 기본 프로필의 사본에서 만든다. 사본은 Docker Engine 29.10.1이 vendoring한 `moby/profiles/seccomp` v0.3.0의 `default.json`이고, 고치지 않고 둔다. 바꾸는 것은 `setrlimit`·`prlimit64`의 무조건 허용을 조건부 허용 규칙으로 바꾸는 것뿐이다. 나머지 규칙은 기본 프로필과 같다.
 - 만드는 함수는 `scripts/lib/seccomp.mjs` 하나다. 이 함수로 파일을 쓰는 곳은 셋이다.
   - 확장의 `copy-resources.mjs`가 `resources/seccomp.json`을 쓴다.
   - CLI의 `esbuild.mjs`가 `dist/seccomp.json`을 쓴다.
@@ -32,7 +32,7 @@
 
 Docker Desktop(엔진 29.10.1, WSL2)의 `sbuild-dev-python:0.2.5`에서 `--read-only --ulimit core=1`로 쟀다. 프로필은 셋이었다.
 - 기본: Docker 기본 프로필.
-- 거부: 아래 "계획에서 정한 값"의 조건부 허용 셋.
+- 거부: 처음 계획의 조건부 허용 셋(`setrlimit`는 `arg0 != 4`, `prlimit64`는 `arg1 != 4`이거나 `arg2 == 0`). 아래 "절단 우회" 뒤에 지금의 규칙으로 바꿨다.
 - 가장: 거부 프로필에 `errnoRet: 0` 규칙을 더해, 바꾸려는 호출이 성공한 것처럼 보이게 하려던 것.
 
 | 확인 | 기본 | 거부 | 가장 |
@@ -49,12 +49,19 @@ Docker Desktop(엔진 29.10.1, WSL2)의 `sbuild-dev-python:0.2.5`에서 `--read-
 - 시험으로 생긴 덤프(bash의 메모리뿐) 1개는 바로 지웠다.
 - 거부 프로필에 엔진이 모르는 이름 둘을 넣어 봤다. 하나는 허용 항목에, 하나는 따로 둔 `SCMP_ACT_ERRNO` 항목에 넣었다. 컨테이너는 그대로 떴고, 바꾸기 거부도 그대로였다. 엔진 29.10.1은 모르는 이름을 건너뛴다. 더 오래된 엔진은 재지 않았다.
 - `ulimit -H -c 0`은 기본 프로필에서도 `Invalid argument`였다. soft 1이 새 hard 0보다 커서 커널이 거부한다. 그래서 프로필의 효과를 보는 검사로 쓰지 않는다.
+- **절단 우회(Cursor Security Agent 지적 뒤, 같은 날):** 같은 컨테이너에서 원시 호출로 쟀다.
+  - 커널은 `resource`를 `unsigned int`로 받아 하위 32비트만 쓴다. seccomp는 64비트 인자 전체를 비교한다.
+  - 그래서 `resource = (1<<32)|4`로 부르면 `!= 4` 규칙을 지난다. `setrlimit`와 `prlimit64` 모두 한도를 0으로 내렸다. 처음 계획의 규칙은 열린 한계를 닫지 못한다.
+  - 지금의 규칙(비트마다 `SCMP_CMP_MASKED_EQ`, "계획에서 정한 값")에서는 둘 다 `EPERM`이었다.
+  - 상위 비트 넷(0, `1<<32`, `1<<40`, `1<<63`)과 하위 값 0–15를 짝지어 두 호출로 모두 128번 불렀다. 지금 값으로 다시 쓰는 호출이라 아무것도 바꾸지 않는다. 하위 32비트가 4인 호출만 거부됐고, 나머지는 성공했다.
+  - 한 항목에 같은 인자의 조건 둘(상위 32비트가 0, 그리고 `!= 4`)을 건 규칙도 재 봤다. 4를 바꾸는 호출까지 모두 허용했다. 원인은 따지지 않았다. 그래서 항목마다 인자 조건은 하나만 둔다.
+  - 일곱 개발 이미지 모두 `perl`이 있다. `images:test` 11번이 이 원시 호출을 `perl`의 `syscall`로 부른다.
 
 ## 계획에서 정한 값
 
 | 무엇 | 정한 것 | 근거 |
 |---|---|---|
-| 막는 호출 | `RLIMIT_CORE`(4)를 바꾸는 호출만 막는다. `setrlimit`는 `arg0 != 4`일 때만 허용한다. `prlimit64`는 `arg1 != 4`이거나 `arg2 == 0`(새 한도 없음, 곧 읽기)일 때만 허용한다. 규칙 셋은 모두 `SCMP_ACT_ALLOW`이고, 맞는 규칙이 없으면 기본 동작(`SCMP_ACT_ERRNO`, `defaultErrnoRet` 1 = `EPERM`)이다 | 열린 한계 문단이 정한 방법이다. 조건부 허용은 Docker 기본 프로필이 `personality`·`clone`에 쓰는 방식과 같다. 한도 읽기와 다른 자원(예: Go·JVM이 올리는 `RLIMIT_NOFILE`)은 그대로다. `RLIMIT_CORE`는 x86_64와 arm64 모두 4다(asm-generic) |
+| 막는 호출 | `RLIMIT_CORE`(4)를 바꾸는 호출만 막는다. `setrlimit`는 `arg0`의 하위 32비트가 4가 아닐 때만 허용한다. `prlimit64`는 `arg1`의 하위 32비트가 4가 아니거나 `arg2 == 0`(새 한도 없음, 곧 읽기)일 때만 허용한다. <br>"하위 32비트가 4가 아니다"는 "비트 0–31 가운데 하나가 4의 그 비트와 다르다"와 같다. 그래서 비트마다 `SCMP_CMP_MASKED_EQ` 허용 항목을 하나씩 둔다. 비트 `b`(값 `2^b`)의 조건은 `value` = `2^b`이고, `valueTwo`는 `b`가 2면 0, 아니면 `2^b`다. 이름마다 32개, 읽기 1개로 모두 65개 항목이다. 항목마다 인자 조건은 하나다. <br>모두 `SCMP_ACT_ALLOW`이고, 맞는 항목이 없으면 기본 동작(`SCMP_ACT_ERRNO`, `defaultErrnoRet` 1 = `EPERM`)이다 | 열린 한계 문단이 정한 방법이다. 조건부 허용은 Docker 기본 프로필이 `personality`·`clone`에 쓰는 방식과 같다(`clone`도 `MASKED_EQ`다). 한도 읽기와 다른 자원(예: Go·JVM이 올리는 `RLIMIT_NOFILE`)은 그대로다. `RLIMIT_CORE`는 x86_64와 arm64 모두 4다(asm-generic) <br>`!= 4`(`SCMP_CMP_NE`)는 64비트 전체를 비교하므로 상위 32비트를 채운 값이 지나간다(스파이크 "절단 우회"). 막는 항목(`SCMP_ACT_ERRNO`)을 따로 두는 길은 쓰지 않는다. 같은 호출에 허용 항목과 거부 항목이 함께 맞으면 어느 쪽이 이기는지를 libseccomp의 규칙 병합에 기대게 된다. 허용 항목만으로 닫히고, 그 꼴을 실측했다. `arg2 == 0`은 64비트 전체 비교가 맞다. 커널도 포인터 전체를 본다 |
 | 막을 때 돌려주는 값 | `EPERM`. 성공처럼 돌려주지 않는다 | 스파이크에서 `errnoRet: 0`은 효과가 없었다. 한도 1은 이미 "덤프 없음"이라, 덤프를 끄려고 0으로 내리던 프로그램이 바라는 결과는 그대로다. 실패를 치명적으로 보는 프로그램은 Review Focus 1 |
 | 원천 | `scripts/lib/seccomp/moby-default.json`은 사본이고 고치지 않는다. 출처는 `moby/moby`의 `docker-v29.10.1` 태그, `vendor/github.com/moby/profiles/seccomp/default.json`(`vendor/modules.txt`: `github.com/moby/profiles/seccomp v0.3.0`)이다. sha256 `6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de3053f6`을 시험이 고정한다 | Docker의 기본 프로필은 엔진에 들어 있어 API로 받을 수 없다. 사용자 프로필은 기본 프로필에 더해지지 않고 그것을 대신한다. 그래서 전체 사본이 있어야 한다. PID 1(`sbuild-watch`)이 필터를 더 거는 방법도 쓸 수 없다. `docker exec`로 뜬 프로세스는 PID 1의 필터를 받지 않는다(Grok 검토). 갱신은 파일과 해시를 같은 PR에서 바꾸는 일이다(운영 문서에 절차) |
 | 엔진 판과 어긋남 | 엔진 판으로 막지 않는다. 판을 확인하지 않고, 어긋남의 두 방향을 운영 문서에 적는다(Review Focus 2) | Grok은 고정한 판이 아니면 시작을 거부하자고 했다. 받아들이지 않는다. Docker Desktop은 스스로 갱신되므로, 갱신할 때마다 모든 세션이 시작하지 못하게 된다. 엔진이 모르는 이름은 건너뛴다(스파이크). 그래서 오래된 엔진에서 시작이 실패할 것으로 보지 않는다 |
@@ -86,6 +93,13 @@ High 1, Medium 6, Low 1이었다. 코드와 실측으로 확인한 뒤 아래처
   - i386·x32 호출과 arm64 컨테이너는 실측하지 않는다. 규칙의 `RLIMIT_CORE` 값 4는 `archMap`의 모든 아키텍처에서 같다.
   - 하네스가 직접 띄우는 측정용 컨테이너(`m3a.mjs`, `m3b.mjs`)는 제품 컨테이너가 아니라 이 계획 밖이다.
 
+## Cursor Security Agent 검토 (2026-12-14, 계획 PR #201)
+
+Severity HIGH 1건이었다. 계획의 `!= 4` 규칙은 상위 32비트를 채운 `resource`로 지나갈 수 있다는 지적이다. 커널은 하위 32비트만 쓴다. 지적대로 재현했고(스파이크 "절단 우회"), 아래처럼 반영했다.
+- "막는 호출"을 비트마다의 `MASKED_EQ` 규칙으로 바꿨다.
+- Task 1의 판정기는 64비트(`BigInt`)로 `MASKED_EQ`를 계산한다. 시험에 상위 비트를 채운 값을 더했다.
+- Task 2의 `images:test` 11번이 상위 비트를 채운 원시 호출(`setrlimit`, `prlimit64`)도 거부되는지 본다.
+
 ## 실행과 협업
 
 - **Claude:** 작업마다 구현한다(TDD). Task 4 실측도 Claude가 한다. 판단은 Grok의 의견을 먼저 받는다(CLAUDE.md).
@@ -110,7 +124,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
 
 1. **바꾸기가 거부되면 멈추는 프로그램:** 사용자는 컨테이너 안의 도구가 그대로 돌기를 기대한다.
    - GnuPG의 `disable_core_dumps`는 `EPERM`을 받으면 `log_fatal`로 끝난다. 제품은 컨테이너 안에서 gpg를 쓰지 않고, 호스트 GPG 전달은 지운다(`HOST_FORWARD_CLEANUP_SCRIPT`).
-   - 그 밖에 이런 프로그램이 일곱 언어의 언어 서버, 디버거, 시험 도구에 있는지는 Task 4의 14회차로 본다.
+   - 그 밖에 이런 프로그램이 일곱 언어의 언어 서버, 디버거, 시험 도구에 있는지는 Task 4의 11회차로 본다.
    - 확인된 것은 Task 2가 `docs/extension.md`에, 덤프를 끄려는 프로그램이 실패를 볼 수 있다는 것은 `docs/cli.md`에(Task 3) 적는다.
 2. **Docker 엔진 판과 사본이 어긋남:** 사용자는 Docker를 올려도 그대로 돌기를 기대한다. 어긋남은 두 방향이다.
    - 엔진이 더 새것: 새 기본 프로필이 허용한 호출은 이 프로필에서 `EPERM`이다. 새 기본 프로필이 새로 막은 호출은 이 프로필에서 그대로 허용된다. 그래도 29.10.1의 기본 프로필보다 넓어지지는 않는다.
@@ -144,20 +158,26 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
     - `defaultAction`이 `SCMP_ACT_ERRNO`가 아니다.
     - `setrlimit`나 `prlimit64`가 어디에도 없다.
     - 둘 중 하나가 `args`·`includes`·`excludes`가 없는 `SCMP_ACT_ALLOW` 항목 하나 밖에도 있다.
-  - 만드는 방법: 그 항목의 `names`에서 두 이름을 빼고, 그 항목 바로 뒤에 규칙 셋을 넣는다("계획에서 정한 값"의 "막는 호출"). 인자 조건은 `{ index, value, op }`이다.
+  - 만드는 방법: 그 항목의 `names`에서 두 이름을 빼고, 그 항목 바로 뒤에 규칙 65개를 넣는다("계획에서 정한 값"의 "막는 호출"). 순서는 `setrlimit` 32개(비트 0–31), `prlimit64` 32개, 읽기 1개다.
+    - 비트 규칙의 인자 조건: `{ index, value: 2 ** b, valueTwo: b === 2 ? 0 : 2 ** b, op: 'SCMP_CMP_MASKED_EQ' }`. `index`는 `setrlimit`가 0, `prlimit64`가 1이다.
+    - 읽기 규칙의 인자 조건: `{ index: 2, value: 0, op: 'SCMP_CMP_EQ' }`.
+    - 값은 모두 `2^31` 이하라 JSON 숫자로 정확하다.
   - `sbuildSeccompJson(): string`. 사본을 읽고 sha256이 `UPSTREAM.sha256`과 다르면 던진다. `JSON.stringify(coreLockedProfile(upstream), null, 2) + '\n'`을 돌려준다.
   - Task 2·3이 `SECCOMP_FILE`과 `sbuildSeccompJson`을 쓴다.
 
 - [ ] **Step 1: 실패하는 시험을 쓴다.** `scripts/lib/seccomp.test.mjs`(`node:test`, `node:assert/strict`).
-  - 시험 안에 작은 판정기 `allows(profile, name, args)`를 둔다. `includes`·`excludes`가 없는 `SCMP_ACT_ALLOW` 항목 가운데, `names`에 그 이름이 있고 모든 인자 조건(`SCMP_CMP_EQ`, `SCMP_CMP_NE`)이 맞는 것이 있으면 참이다.
+  - 시험 안에 작은 판정기 `allows(profile, name, args)`를 둔다. `includes`·`excludes`가 없는 `SCMP_ACT_ALLOW` 항목 가운데, `names`에 그 이름이 있고 모든 인자 조건이 맞는 것이 있으면 참이다. 인자와 비교는 64비트 `BigInt`로 한다. `SCMP_CMP_EQ`·`SCMP_CMP_NE`는 값 전체를, `SCMP_CMP_MASKED_EQ`는 `(arg & value) === valueTwo`를 본다. 모르는 `op`가 있으면 던진다.
   - `the upstream copy is the pinned file`: 사본의 sha256이 `UPSTREAM.sha256`.
   - `RLIMIT_CORE cannot be changed`:
     - `allows(p, 'setrlimit', [4])` 거짓, `allows(p, 'setrlimit', [7])` 참.
+    - 상위 비트를 채운 4도 거짓이다: `(1n << 32n) | 4n`, `(1n << 63n) | 4n`, `0xffffffff00000004n`. `setrlimit`의 `arg0`와 `prlimit64`의 `arg1` 모두 본다(`prlimit64`는 `[0, v, 1]`).
+    - 하위 값 0–63 가운데 4가 아닌 것은 모두 참이고, `(1n << 32n) | 7n`도 참이다.
     - `allows(p, 'prlimit64', [0, 4, 1])` 거짓, `allows(p, 'prlimit64', [0, 4, 0])` 참(읽기).
     - `allows(p, 'prlimit64', [123, 4, 1])` 거짓(다른 프로세스), `allows(p, 'prlimit64', [0, 7, 1])` 참.
     - `allows(p, 'getrlimit', [4])` 참.
+  - `each added rule has one argument condition`: 더한 65개 항목마다 `args`의 길이가 1이다(스파이크: 같은 인자에 조건 둘을 건 항목은 모두 허용했다).
   - `nothing else differs from the upstream profile`:
-    - 결과에서 새 규칙 셋을 뺀 `syscalls`가 사본의 `syscalls`(첫 허용 항목에서 두 이름만 뺀 것)와 깊게 같다.
+    - 결과에서 더한 규칙 65개를 뺀 `syscalls`가 사본의 `syscalls`(첫 허용 항목에서 두 이름만 뺀 것)와 깊게 같다.
     - `defaultAction`, `defaultErrnoRet`, `archMap`이 같다.
     - 사본에서 허용되던 다른 이름 하나(예: `read`)가 여전히 허용된다.
   - `an upstream that changed shape is refused`: 다음 각각에서 `coreLockedProfile`이 `/seccomp upstream changed/`로 던진다.
@@ -241,6 +261,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
   - 11번 스크립트에 아래를 더한다. 결과 줄에는 참·거짓과 개수만 쓴다.
     - `ulimit -S -c 0`이 0이 아닌 코드로 끝나고, 출력에 `Operation not permitted`가 있다(`refuse soft`). `EPERM`을 요구하는 까닭이 있다. 기본 프로필에서도 실패하는 다른 오류(예: `ulimit -H -c 0`의 `Invalid argument`)로 통과하지 않게 하려는 것이다.
     - `prlimit --pid 1 --core=0:1`도 같다(`refuse prlimit`, 다른 프로세스의 한도, `prlimit64`). `prlimit`이 없는 이미지는 실패로 친다. 일곱 이미지 모두 util-linux가 있는지 이 검사가 확인한다.
+    - 상위 32비트를 채운 원시 호출도 거부된다(`refuse high`, Cursor Security Agent 검토). `perl`의 `syscall`로 `setrlimit((1<<32)|4, {0, 1})`과 `prlimit64(0, (1<<32)|4, {0, 1}, NULL)`을 부르고, 둘 다 -1과 `EPERM`이어야 한다. 호출 번호는 `uname -m`으로 고른다(x86_64: 160·302, aarch64: 164·261). 다른 아키텍처나 `perl`이 없는 이미지는 실패로 친다.
     - `ulimit -S -n 256`이 0으로 끝난다(다른 자원).
     - 위를 한 뒤에도 PID 1과 셸의 한도가 1 1이다.
     - `bash -c "ulimit -S -c 0 2>/dev/null; kill -ABRT \$\$"`가 134로 끝나고, `core dumped`가 없고, WSL이면 `%TEMP%\wsl-crashes`에 새 파일이 없다.
