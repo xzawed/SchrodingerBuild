@@ -394,9 +394,9 @@ for (const shown of [0, 1] as const) {
     r.engine.enqueueWorkspace('a.txt');
     await r.settle();
 
-    // The first put after the three is the one adopting decides. Not the last: the engine's recheck timer may read
-    // a.txt while putPlain is still writing it and send that content first; the next put then expects that put's
-    // nonce (seen in CI, about 1 run in 50 under load).
+    // The first put after the three is the one adopting decides. Not the last: the workspace job the adoption queues
+    // may read a.txt while putPlain is still writing it (truncate, then write) and send that content first; the next
+    // put then expects that put's nonce (seen in CI, about 1 run in 50 under load).
     const next = puts(r.sent)[3];
     expect(next.expect).toEqual({ kind: 'nonce', nonce: nonceOf(sent[shown].data) });
     expect((await decryptAt(r.pair.repo, r.keys, 'a.txt')).text).toBe('v2\n');
