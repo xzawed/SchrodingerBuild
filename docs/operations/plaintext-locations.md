@@ -56,7 +56,7 @@ WSL은 VM의 `kernel.core_pattern`을 `|/wsl-capture-crash %t %E %p %s`로 둔�
   - 엔진이 더 오래된 것: 엔진은 모르는 호출 이름을 건너뛴다(29.10.1에서 잼).
   - 갱신 절차: 새 엔진 태그의 `vendor/github.com/moby/profiles/seccomp/default.json`으로 사본을 바꾸고, 같은 PR에서 `scripts/lib/seccomp.mjs`의 `UPSTREAM`(태그, 모듈 판, sha256)을 바꾼다. 사본의 모양이 생성기가 기대한 것과 다르면 생성기가 멈춘다. 그 뒤 `pnpm images:test`와 편집기 실측을 다시 한다.
 - **사용자가 고를 수 있는 것:** `%USERPROFILE%\.wslconfig`의 `[wsl2]`에 `maxCrashDumpCount=-1`을 두고 `wsl --shutdown`하면 WSL이 덤프를 모으지 않는다(WSL 이슈 #12147. 0은 끄지 않는다). WSL VM 전체(Docker Desktop과 다른 배포판)에 걸리는 사용자 설정이라 제품이 바꾸지 않는다.
-- 이 고침은 릴리스 `v0.2.6`부터 들어 있다. 이 고침 전의 판으로 컨테이너를 쓴 PC에는 덤프가 남아 있을 수 있다. 소스와 키가 들었을 수 있으므로, 업그레이드한 뒤 `%TEMP%\wsl-crashes`에서 그 전에 생긴 `wsl-crash-*.dmp`를 지운다.
+- **릴리스:** `--ulimit core=1`은 첫 릴리스 `v0.2.5`부터, 한도 바꾸기 막음(seccomp)은 `v0.2.6`부터 들어 있다. `v0.2.6` 전의 판으로 컨테이너를 쓴 PC에는 덤프가 남아 있을 수 있다. 소스와 키가 들었을 수 있으므로, 업그레이드한 뒤 `%TEMP%\wsl-crashes`에서 그 전에 생긴 `wsl-crash-*.dmp`를 지운다.
 
 ## M2-B4 판정
 
