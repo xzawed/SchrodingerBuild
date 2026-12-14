@@ -182,11 +182,15 @@ describe('runBootstrap', () => {
     const code = await runBootstrap(argv, deps, out);
 
     expect(code).toBe(2);
-    expect(lines[0]).toBe(`error: ${reason}`);
-    expect(lines.at(-1)).toBe('usage: node dist/bootstrap.js create-admin --email=<email> --password=<password>');
+    expect(lines).toEqual([
+      `error: ${reason}`,
+      'usage: node dist/bootstrap.js create-admin --email=<email> --password=<password>',
+    ]);
     const printed = lines.join('\n');
     expect(printed).not.toContain(PASSWORD);
     expect(printed).not.toContain('x'.repeat(MIN_PASSWORD_LENGTH - 1));
+    expect(printed).not.toContain('a@example.com');
+    expect(printed).not.toContain('not-an-email');
     expect(await userCount()).toBe(0);
   });
 });

@@ -60,4 +60,4 @@ OTP 실패는 비밀번호를 맞힌 뒤에만 세고 5번에 잠기며(`LOCK_TO
 docker compose exec server node packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password="<12자 이상>"
 ```
 
-값은 옵션 뒤에 `=`로 붙여 쓴다. `-`로 시작하는 비밀번호는 이 형태로만 받는다. 값을 따로 쓰면 `an option value is missing or starts with "-"`로 거부한다.
+값은 옵션 뒤에 `=`로 붙여 쓴다. `-`로 시작하는 비밀번호는 이 형태로만 받는다. 그런 값을 따로 쓰거나 값을 빠뜨리면 `an option value is missing or starts with "-"`로 거부한다.
