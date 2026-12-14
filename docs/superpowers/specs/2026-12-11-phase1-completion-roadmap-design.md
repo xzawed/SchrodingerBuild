@@ -95,7 +95,7 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 | C# | 충족(M5-B4) | 충족(M5-B4) | 충족(M5-B4) | 충족(M5-B4, `dotnet watch`) | 충족 |
 
 - Python은 Cursor에서 `anysphere.cursorpyright`가 함께 설치된다. 설정으로 언어 기능을 끈 상태를 M3-B에서 받아들였다(M3-B 설계 5.2). 그대로 둔다.
-- **[W9.2 실측]** Go·Python·Rust의 (a)는 9.2 판정 중에 하네스 `languageCheck`로 잰 적이 없음을 찾아 다시 쟀다. Go·Python의 VS Code와 Rust의 두 편집기가 그런 칸이었다. 2026-12-13–14에 Cursor와 VS Code 여섯 회차가 모두 통과했다(`docs/superpowers/reports/2026-12-14-w9-2-lang-check-e2e.md`, #196).
+- **[W9.2 실측]** Go·Python·Rust의 (a)는 9.2 판정 중에 하네스 `languageCheck`로 잰 적이 없음을 찾아 다시 쟀다. Go·Python의 VS Code와 Rust의 두 편집기가 그런 칸이었다. Go·Python의 Cursor는 M2에서 쟀지만 그 뒤 묶음이 바뀌어 함께 쟀다. 2026-12-13–14에 Cursor와 VS Code 여섯 회차가 모두 통과했다(`docs/superpowers/reports/2026-12-14-w9-2-lang-check-e2e.md`, #196).
 - **[M5-A 실측]** M5-A 표시는 `docs/superpowers/reports/2026-12-12-m5a-e2e.md`(Cursor 3.31.15, VS Code 1.150.0)다. 같은 실측에서 VS Code 1.150.0이 컨테이너에 붙은 창이면 설정과 상관없이 호스트의 git 자격 증명과 SSH 에이전트를 넘기고, 제품의 정리(`HOST_FORWARD_CLEANUP_SCRIPT`)가 git 자격 증명 통로를 지우지 못하는 것을 찾았다(보고서 "발견 1"). 언어와 상관없는 편집기 문제라 이 표의 칸에는 넣지 않았다. 요청자 결정(2026-12-12)대로 그 판의 편집 시작을 먼저 막았다가(PR #147), 컨테이너 안 감시기와 넓힌 정리를 넣고(PR #150, #151) 실측(`docs/superpowers/reports/2026-12-12-agent-host-forwarding-e2e.md`)을 거쳐 걷었다(PR #152). 0.2초 안팎의 틈은 남는다.
 
 ### 3.2 새 언어의 기본 선택
