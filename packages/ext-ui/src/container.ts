@@ -267,16 +267,15 @@ export async function resolveImportSource(p: { source: string; repoPath: string;
   return real;
 }
 
-/**
- * A custom image's stderr carries its name, and with an import source it can carry the bind source path. Docker's error
- * for a seccomp profile it cannot open names the profile path, which holds the user name: that path is replaced.
- */
 export type MountVerdict = 'ok' | 'repo-writable' | 'no-outbox' | 'unreadable';
 
 /**
  * Checks the started container's mounts (`docker container inspect --format '{{json .Mounts}}'`), M7 Task 9: `ok` only
- * when exactly one mount is at `/repo` with `RW` exactly false and one is at `/outbox`. No `/repo`, two of them or
- * output that is not that shape is `unreadable`. Only the verdict is logged.
+ * when exactly one mount is at `/repo`, every mount at or under it (`.git` and its other names) has `RW` exactly false,
+ * no other mount that is not read-only has a source that is the clone's, inside it or holds it (case ignored: the
+ * clone's host does not tell case apart), and exactly one is at `/outbox`. Docker stores a cleaned target; one it did
+ * not clean is read the way the kernel resolves it. No `/repo`, two of them, a second `/outbox`, a target that is not
+ * absolute or is the root, or output that is not that shape is `unreadable`. Only the verdict is logged.
  */
 export function mountVerdict(json: string): MountVerdict {
   let parsed: unknown;
@@ -286,23 +285,46 @@ export function mountVerdict(json: string): MountVerdict {
     return 'unreadable';
   }
   if (!Array.isArray(parsed)) return 'unreadable';
-  const at = (destination: string) => {
-    const found: Array<Record<string, unknown>> = [];
-    for (const m of parsed as unknown[]) {
-      if (m === null || typeof m !== 'object' || Array.isArray(m)) return undefined;
-      const d = Object.hasOwn(m, 'Destination') ? (m as Record<string, unknown>).Destination : undefined;
-      if (typeof d !== 'string') return undefined;
-      if (d === destination) found.push(m as Record<string, unknown>);
+  const mounts: Array<{ dest: string; mount: Record<string, unknown> }> = [];
+  for (const m of parsed as unknown[]) {
+    if (m === null || typeof m !== 'object' || Array.isArray(m)) return 'unreadable';
+    const d = Object.hasOwn(m, 'Destination') ? (m as Record<string, unknown>).Destination : undefined;
+    if (typeof d !== 'string' || !d.startsWith('/')) return 'unreadable';
+    const clean = posix.normalize(d);
+    mounts.push({ dest: clean.length > 1 && clean.endsWith('/') ? clean.slice(0, -1) : clean, mount: m as Record<string, unknown> });
+  }
+  const repo = mounts.filter((m) => m.dest === REPO_ROOT);
+  const outbox = mounts.filter((m) => m.dest === OUTBOX_ROOT);
+  if (repo.length !== 1 || outbox.length > 1 || mounts.some((m) => m.dest === '/')) return 'unreadable';
+  const readOnly = (mount: Record<string, unknown>) => Object.hasOwn(mount, 'RW') && mount.RW === false;
+  const clone = mounts.filter((m) => m.dest === REPO_ROOT || m.dest.startsWith(`${REPO_ROOT}/`));
+  if (clone.some(({ mount }) => !readOnly(mount))) return 'repo-writable';
+  const repoSource = mountSource(repo[0].mount);
+  if (repoSource !== undefined) {
+    const within = (a: string, b: string) => a === b || a.startsWith(`${b}/`);
+    for (const { mount } of mounts) {
+      const source = mountSource(mount);
+      if (readOnly(mount) || source === undefined) continue;
+      if (within(source, repoSource) || within(repoSource, source)) return 'repo-writable';
     }
-    return found;
-  };
-  const repo = at(REPO_ROOT);
-  const outbox = at(OUTBOX_ROOT);
-  if (repo === undefined || outbox === undefined || repo.length !== 1) return 'unreadable';
-  if (!Object.hasOwn(repo[0], 'RW') || repo[0].RW !== false) return 'repo-writable';
+  }
   return outbox.length === 0 ? 'no-outbox' : 'ok';
 }
 
+/**
+ * A mount's `Source` for comparing places on the host: `/` separators, lower case, no trailing slash, so the root is
+ * `''` and holds every absolute path. None (tmpfs) is undefined.
+ */
+function mountSource(mount: Record<string, unknown>): string | undefined {
+  const source = Object.hasOwn(mount, 'Source') ? mount.Source : undefined;
+  if (typeof source !== 'string' || source === '') return undefined;
+  return source.replaceAll('\\', '/').toLowerCase().replace(/\/+$/, '');
+}
+
+/**
+ * A custom image's stderr carries its name, and with an import source it can carry the bind source path. Docker's error
+ * for a seccomp profile it cannot open names the profile path, which holds the user name: that path is replaced.
+ */
 export function dockerRunFailureLog(p: { code: number; stderr: string; custom: boolean; importing: boolean; seccompProfile?: string }): string {
   if (p.custom || p.importing) return `docker run exited ${p.code}`;
   const stderr = p.seccompProfile ? p.stderr.split(p.seccompProfile).join('<seccomp profile>') : p.stderr;
