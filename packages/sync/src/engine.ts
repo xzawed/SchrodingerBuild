@@ -27,7 +27,7 @@ import {
 import { IgnoreRules } from './ignore-rules.js';
 import { type ImportLimits, type ImportResult, importTree } from './import.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
-import { type RepoExpect, type RepoWrite, type RepoWriter, directRepoWriter } from './repo-writer.js';
+import { type RepoExpect, type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from './repo-writer.js';
 import { IgnoredVault, type VaultConfig, type VaultRestore } from './vault.js';
 
 export type SyncIssueCode =
@@ -71,6 +71,11 @@ export interface SyncEngineOptions {
   unconfirmedRecheckMs?: number;
   /** Monotonic milliseconds for that memory. Default `performance.now`. */
   clock?: () => number;
+  /**
+   * Batches the repo writes of a full rescan and a rekey (M7 design 5.7): `put` and `mkdir`, at most `maxOps` writes
+   * and `maxBytes` of `put` data per writer call. `maxOps` must not exceed the host's `MAX_REPO_OPS`. Default: none.
+   */
+  batch?: { maxOps: number; maxBytes: number };
 }
 
 /** As long as the host call timeout, so a call that did not answer and lands late is still recognised. */
@@ -131,7 +136,7 @@ type RekeyOutcome =
   /** The writer refused the write (already reported) or the session is ending: counted as failed. */
   | { kind: 'refused' }
   | { kind: 'unavailable' | 'missing-key'; version: number }
-  | { kind: 'failed'; code: UnreadableCode | 'WRONG_PROJECT' | 'TAMPERED' | 'MALFORMED_NAME' };
+  | { kind: 'failed'; code: UnreadableCode | 'WRONG_PROJECT' | 'TAMPERED' | 'MALFORMED_NAME' | 'IO_ERROR' };
 
 /** The last state in which both sides agreed, per plaintext path. Never persisted. */
 interface Entry {
@@ -155,6 +160,16 @@ interface MarkRecord {
   plainRel: string;
   plainHash?: string;
   nonce?: string;
+}
+
+/** What became of a write: `failed` also for `unanswered` (remembered first). */
+type WriteOutcome = 'ok' | 'changed' | 'skipped' | 'failed';
+
+/** A batched write and what its caller does once the result arrives (records, counters, requeue). */
+interface BatchItem {
+  w: RepoWrite;
+  record?: MarkRecord;
+  settle(outcome: WriteOutcome): void;
 }
 
 /**
@@ -236,6 +251,11 @@ export class SyncEngine {
   private readonly unconfirmed = new Map<string, Unconfirmed>();
   /** `w:<plainRel>` / `r:<repoRel>` deferred while a write is unconfirmed; `halt()` clears them. */
   private readonly rechecks = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly batchLimits: { maxOps: number; maxBytes: number } | undefined;
+  /** On while a full rescan or a rekey runs with `batch` (see `batched`). */
+  private batching = false;
+  private readonly batchItems: BatchItem[] = [];
+  private batchBytes = 0;
 
   private readonly state = new Map<string, Entry>();
   /** Conflict copies, synced regardless of ignore rules (with everything under them). */
@@ -293,6 +313,13 @@ export class SyncEngine {
     this.unconfirmedTtlMs = opts.unconfirmedTtlMs ?? UNCONFIRMED_TTL_MS;
     this.unconfirmedRecheckMs = opts.unconfirmedRecheckMs ?? UNCONFIRMED_RECHECK_MS;
     this.clock = opts.clock ?? (() => performance.now());
+    if (opts.batch !== undefined) {
+      const { maxOps, maxBytes } = opts.batch;
+      if (!Number.isInteger(maxOps) || maxOps < 1 || !Number.isInteger(maxBytes) || maxBytes < 1) {
+        throw new RangeError('batch limits must be positive integers');
+      }
+      this.batchLimits = { maxOps, maxBytes };
+    }
   }
 
   async initialLoad(): Promise<{ files: number }> {
@@ -324,19 +351,22 @@ export class SyncEngine {
 
   async fullRescan(): Promise<void> {
     await this.runJob('!rescan', async () => {
-      this.bulk = true;
-      try {
-        await this.removeTemps();
-        await this.reverseSafe('');
-        await this.reloadRulesSafe();
-        await this.forwardSafe('');
-      } finally {
-        this.bulk = false;
-      }
-      if (this.rulesDirty) {
-        await this.reloadRulesSafe();
-        await this.forwardSafe('');
-      }
+      await this.batched(async () => {
+        this.bulk = true;
+        try {
+          await this.removeTemps();
+          await this.reverseSafe('');
+          await this.reloadRulesSafe();
+          await this.forwardSafe('');
+        } finally {
+          this.bulk = false;
+        }
+        // A .gitignore is never batched, so rulesDirty is already set here.
+        if (this.rulesDirty) {
+          await this.reloadRulesSafe();
+          await this.forwardSafe('');
+        }
+      });
       const vault = this.vault;
       if (vault !== undefined) await this.attempt({ code: 'IO_ERROR', plainRel: '' }, () => vault.prune());
     });
@@ -614,6 +644,8 @@ export class SyncEngine {
     this.gitignoreTimer = undefined;
     for (const timer of this.rechecks.values()) clearTimeout(timer);
     this.rechecks.clear();
+    this.batchItems.length = 0;
+    this.batchBytes = 0;
     for (const wake of [...this.wakers]) wake();
   }
 
@@ -989,11 +1021,20 @@ export class SyncEngine {
    * `retry` runs the whole path again with a fresh read.
    */
   private async writeRepoOne(w: RepoWrite, record?: MarkRecord): Promise<'ok' | 'changed' | 'skipped'> {
+    // After the batched writes made before it: the host applies writes in the order the engine made them.
+    await this.flushBatch();
     const results = await this.repoWriter.apply([w]);
     const result = results.length === 1 ? results[0] : { kind: 'failed' as const };
     // Counted before the check: while the engine stops, check() throws.
     if (result.kind === 'no-session') this.counters.repoUnapplied++;
     this.check();
+    const outcome = this.writeOutcome(w, record, result);
+    if (outcome === 'failed') throw repoWriteFailed();
+    return outcome;
+  }
+
+  /** One write's result: its marks forgotten or remembered (M7 design 5.5), a refusal reported. */
+  private writeOutcome(w: RepoWrite, record: MarkRecord | undefined, result: RepoWriteResult): WriteOutcome {
     switch (result.kind) {
       case 'ok':
         for (const [repoRel] of this.marksOf(w, result.levels)) this.unconfirmed.delete(repoRel);
@@ -1003,9 +1044,9 @@ export class SyncEngine {
         this.remember(w, record, true, result.levels);
         return 'ok';
       case 'unanswered':
-        // The host may still apply it: remembered, then retried like a failure.
+        // The host may still apply it: remembered, then handled like a failure.
         this.remember(w, record, false);
-        throw repoWriteFailed();
+        return 'failed';
       case 'changed':
         return 'changed';
       case 'rejected':
@@ -1014,8 +1055,68 @@ export class SyncEngine {
       case 'no-session':
         return 'skipped';
       default:
-        throw repoWriteFailed();
+        return 'failed';
     }
+  }
+
+  /**
+   * Runs `fn` with batching on (when the engine has `batch`; M7 design 5.7) and sends what is left at its end. A batched
+   * write's `settle` runs when its result arrives; until then no record or counter changes for it.
+   */
+  private async batched<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.batchLimits === undefined || this.batching) return fn();
+    this.batching = true;
+    try {
+      const value = await fn();
+      await this.flushBatch();
+      return value;
+    } finally {
+      this.batching = false;
+      // Left only when `fn` or the last send threw (the engine stopped, a long job was interrupted): never sent, and
+      // no record changed for them.
+      this.batchItems.length = 0;
+      this.batchBytes = 0;
+    }
+  }
+
+  /** Only while `batching`. Sent once the batch reaches a limit, a path in it is read again, or another write goes. */
+  private async writeRepoLater(w: RepoWrite, record: MarkRecord | undefined, settle: (outcome: WriteOutcome) => void): Promise<void> {
+    const limits = this.batchLimits;
+    if (limits === undefined) throw new Error('not batching');
+    this.batchItems.push({ w, record, settle });
+    if (w.op === 'put') this.batchBytes += w.data.length;
+    if (this.batchItems.length >= limits.maxOps || this.batchBytes >= limits.maxBytes) await this.flushBatch();
+  }
+
+  /** Sends the batch in one writer call; each write's `settle` runs with its own result, in order. */
+  private async flushBatch(): Promise<void> {
+    if (this.batchItems.length === 0) return;
+    const items = this.batchItems.splice(0);
+    this.batchBytes = 0;
+    let results: RepoWriteResult[];
+    try {
+      results = await this.repoWriter.apply(items.map((item) => item.w));
+    } catch {
+      // A filesystem error of the direct writer: which writes landed is unknown, so each path is looked at again.
+      results = [];
+    }
+    if (results.length !== items.length) results = items.map(() => ({ kind: 'failed' }));
+    for (const result of results) if (result.kind === 'no-session') this.counters.repoUnapplied++;
+    this.check();
+    // Every item is settled: the writes were sent and are out of the batch, so one that throws must not drop the rest.
+    let failure: { err: unknown } | undefined;
+    items.forEach((item, i) => {
+      try {
+        item.settle(this.writeOutcome(item.w, item.record, results[i]));
+      } catch (err) {
+        failure ??= { err };
+      }
+    });
+    if (failure !== undefined) throw failure.err;
+  }
+
+  private batchHas(repoRel: string, under: boolean): boolean {
+    return this.batchItems.some((item) => (under ? isAtOrUnder(item.w.repoRel, repoRel) : item.w.repoRel === repoRel));
   }
 
   /** The marks a write leaves: `[repoRel, before, after]`. A prune's are the folders it removed, from its start up. */
@@ -1063,6 +1164,8 @@ export class SyncEngine {
    * for: what the repo shows is the engine's own write.
    */
   private async unconfirmedAt(repoRel: string): Promise<'clear' | 'stale' | 'echo'> {
+    // The path is about to be read again: a batched write to it goes first.
+    if (this.batchHas(repoRel, false)) await this.flushBatch();
     const memory = this.unconfirmed.get(repoRel);
     if (memory === undefined) return 'clear';
     if (this.clock() >= memory.until) {
@@ -1101,6 +1204,7 @@ export class SyncEngine {
 
   /** `stale` if the path or anything under it is. */
   private async unconfirmedUnder(repoRel: string): Promise<'clear' | 'stale'> {
+    if (this.batchHas(repoRel, true)) await this.flushBatch();
     let stale = false;
     for (const key of [...this.unconfirmed.keys()]) {
       if (isAtOrUnder(key, repoRel) && (await this.unconfirmedAt(key)) === 'stale') stale = true;
@@ -1122,25 +1226,42 @@ export class SyncEngine {
     this.rechecks.set(item, timer);
   }
 
-  /** On `changed` the repo moved on since the read: the reverse pass reads it again. */
+  /**
+   * On `changed` the repo moved on since the read: the reverse pass reads it again. `later`: batched, and settled when
+   * its result arrives (a failed one requeues the path); `onOk` runs then.
+   */
   private async writeRepo(
     plainRel: string,
     repoRel: string,
     plaintext: Buffer,
     plainHash: string,
     expect: RepoExpect,
-  ): Promise<'ok' | 'changed' | 'skipped'> {
+    onOk?: () => void,
+  ): Promise<'ok' | 'changed' | 'skipped' | 'later'> {
     const { version, key } = this.keys.active;
     this.requireKey(key);
     const data = encryptFile({ key, projectId: this.projectId, dekVersion: version, relPath: plainRel, plaintext });
     const nonce = parseHeader(data).nonce.toString('hex');
-    const outcome = await this.writeRepoOne({ op: 'put', repoRel, data, expect }, { plainRel, plainHash, nonce });
-    if (outcome === 'changed') this.enqueueRepo(repoRel);
-    if (outcome !== 'ok') return outcome;
-    this.state.set(plainRel, { repoRel, plainHash, cipherNonce: nonce });
-    this.counters.repoWrites++;
-    this.noteChange(plainRel);
-    return 'ok';
+    const w: RepoWrite = { op: 'put', repoRel, data, expect };
+    const record: MarkRecord = { plainRel, plainHash, nonce };
+    const settle = (outcome: WriteOutcome): void => {
+      if (outcome === 'changed') this.enqueueRepo(repoRel);
+      // Only a batched write gets here failed: its path's job is over, so the path goes back in the queue.
+      if (outcome === 'failed') this.enqueueWorkspace(plainRel);
+      if (outcome !== 'ok') return;
+      this.state.set(plainRel, { repoRel, plainHash, cipherNonce: nonce });
+      this.counters.repoWrites++;
+      this.noteChange(plainRel);
+      onOk?.();
+    };
+    // A .gitignore goes at once: the rescan reads the rules again as soon as it is written.
+    if (this.batching && lastSegment(plainRel) !== GITIGNORE) {
+      await this.writeRepoLater(w, record, settle);
+      return 'later';
+    }
+    const outcome = await this.writeRepoOne(w, record);
+    settle(outcome);
+    return outcome;
   }
 
   private async pruneRepo(repoRel: string): Promise<void> {
@@ -1305,9 +1426,9 @@ export class SyncEngine {
           return;
         case 'unavailable':
           // Nobody can decrypt the repo copy any more; keep the edit (the old ciphertext stays in git history).
-          if ((await this.writeRepo(plainRel, repoRel, data, hash, { kind: 'nonce', nonce: repo.nonce })) === 'ok') {
-            this.report({ code: 'KEY_VERSION_UNAVAILABLE', repoRel });
-          }
+          await this.writeRepo(plainRel, repoRel, data, hash, { kind: 'nonce', nonce: repo.nonce }, () =>
+            this.report({ code: 'KEY_VERSION_UNAVAILABLE', repoRel }),
+          );
           return;
         case 'ok':
           if (sha256hex(repo.plaintext) === hash) {
@@ -1376,9 +1497,17 @@ export class SyncEngine {
       // Only for a folder the repo does not have: a full rescan must not send one write per folder.
       if (st === undefined || !st.isDirectory()) {
         // The record makes a late echo queue the folder, so a workspace delete meanwhile still prunes it.
-        const made = await this.writeRepoOne({ op: 'mkdir', repoRel }, { plainRel });
-        if (made === 'changed') this.enqueueRepo(repoRel);
-        if (made !== 'ok') return;
+        if (this.batching) {
+          // The children's puts make the folder too. One that did not land is looked at again.
+          await this.writeRepoLater({ op: 'mkdir', repoRel }, { plainRel }, (made) => {
+            if (made === 'changed') this.enqueueRepo(repoRel);
+            if (made === 'failed') this.enqueueWorkspace(plainRel);
+          });
+        } else {
+          const made = await this.writeRepoOne({ op: 'mkdir', repoRel }, { plainRel });
+          if (made === 'changed') this.enqueueRepo(repoRel);
+          if (made !== 'ok') return;
+        }
       }
     }
     return this.forwardChildren(plainRel);
@@ -1853,40 +1982,46 @@ export class SyncEngine {
           result.skipped++;
           continue;
         }
-        const done = await this.retry(() => this.rekeyFile(repoRel, version, key), checkLong);
+        const done = await this.retry(
+          () => this.rekeyFile(repoRel, version, key, (late) => count(repoRel, late)),
+          checkLong,
+        );
         if (!done.ok) {
           result.failed++;
           this.report({ code: 'IO_ERROR', repoRel });
           continue;
         }
-        const outcome = done.value;
-        switch (outcome.kind) {
-          case 'rewritten':
-          case 'current':
-          case 'newer':
-          case 'changed':
-          case 'skipped':
-            result[outcome.kind]++;
-            break;
-          case 'refused':
-            result.failed++;
-            break;
-          case 'unavailable':
-            result.unavailable++;
-            unavailable.add(outcome.version);
-            break;
-          case 'missing-key':
-            result.failed++;
-            missing.add(outcome.version);
-            break;
-          case 'failed':
-            result.failed++;
-            this.report({ code: outcome.code, repoRel });
-            break;
-        }
+        // Undefined: batched, counted when its result arrives.
+        if (done.value !== undefined) count(repoRel, done.value);
       }
     };
-    await walk('');
+    const count = (repoRel: string, outcome: RekeyOutcome): void => {
+      switch (outcome.kind) {
+        case 'rewritten':
+        case 'current':
+        case 'newer':
+        case 'changed':
+        case 'skipped':
+          result[outcome.kind]++;
+          break;
+        case 'refused':
+          result.failed++;
+          break;
+        case 'unavailable':
+          result.unavailable++;
+          unavailable.add(outcome.version);
+          break;
+        case 'missing-key':
+          result.failed++;
+          missing.add(outcome.version);
+          break;
+        case 'failed':
+          result.failed++;
+          this.report({ code: outcome.code, repoRel });
+          break;
+      }
+    };
+    await this.batched(() => walk(''));
     result.unavailableVersions = [...unavailable].sort((a, b) => a - b);
     result.missingVersions = [...missing].sort((a, b) => a - b);
     return result;
@@ -1901,7 +2036,13 @@ export class SyncEngine {
     return 'file';
   }
 
-  private async rekeyFile(repoRel: string, version: number, key: Buffer): Promise<RekeyOutcome> {
+  /** `undefined` when the rewrite is batched: `late` gets its outcome when the result arrives. */
+  private async rekeyFile(
+    repoRel: string,
+    version: number,
+    key: Buffer,
+    late: (outcome: RekeyOutcome) => void,
+  ): Promise<RekeyOutcome | undefined> {
     if ((await this.unconfirmedAt(repoRel)) === 'stale') return { kind: 'changed' };
     const abs = this.repoAbs(repoRel);
     let data: Buffer;
@@ -1944,17 +2085,24 @@ export class SyncEngine {
     const nextNonce = parseHeader(next).nonce.toString('hex');
     const before = this.state.get(plainRel);
     const synced = before !== undefined && before.repoRel === repoRel && before.cipherNonce === oldNonce;
-    const written = await this.writeRepoOne(
-      { op: 'put', repoRel, data: next, expect: { kind: 'nonce', nonce: oldNonce } },
-      synced ? { plainRel, plainHash: before.plainHash, nonce: nextNonce } : undefined,
-    );
-    if (written === 'changed') return { kind: 'changed' };
-    if (written === 'skipped') return { kind: 'refused' };
-    const entry = this.state.get(plainRel);
-    if (entry !== undefined && entry.repoRel === repoRel && entry.cipherNonce === oldNonce) {
-      this.state.set(plainRel, { ...entry, cipherNonce: nextNonce });
+    const w: RepoWrite = { op: 'put', repoRel, data: next, expect: { kind: 'nonce', nonce: oldNonce } };
+    const record = synced ? { plainRel, plainHash: before.plainHash, nonce: nextNonce } : undefined;
+    const settle = (written: WriteOutcome): RekeyOutcome => {
+      if (written === 'changed') return { kind: 'changed' };
+      if (written === 'skipped') return { kind: 'refused' };
+      // Only a batched rewrite gets here failed; the file keeps its old version and the next rekey takes it.
+      if (written === 'failed') return { kind: 'failed', code: 'IO_ERROR' };
+      const entry = this.state.get(plainRel);
+      if (entry !== undefined && entry.repoRel === repoRel && entry.cipherNonce === oldNonce) {
+        this.state.set(plainRel, { ...entry, cipherNonce: nextNonce });
+      }
+      this.counters.repoWrites++;
+      return { kind: 'rewritten' };
+    };
+    if (this.batching) {
+      await this.writeRepoLater(w, record, (written) => late(settle(written)));
+      return undefined;
     }
-    this.counters.repoWrites++;
-    return { kind: 'rewritten' };
+    return settle(await this.writeRepoOne(w, record));
   }
 }
