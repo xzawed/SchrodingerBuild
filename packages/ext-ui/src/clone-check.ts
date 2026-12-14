@@ -1,9 +1,10 @@
 // Host clone check (M3-B design 5.12). No vscode: the tests load it.
 //
-// The dev container mounts the host clone read-write so the engine can write ciphertext, so code running in the
-// container can write any file there too. The engine only ever writes regular files and folders with encrypted
-// names (and `.sbtmp-` temp files). Anything else — a nested `.git`, `.vscode/tasks.json`, a symlink — is foreign,
-// and the host's git or editor might act on it when the clone is opened again. `.git` at the root is mounted
+// Since M7 the dev container mounts the host clone read-only, and only the host's repo apply (`repo-apply.ts`)
+// writes it: regular files and folders with encrypted names (and `.sbtmp-` temp files). Anything else — a nested
+// `.git`, `.vscode/tasks.json`, a symlink — is foreign, and the host's git or editor might act on it when the clone
+// is opened again. This check backs that boundary up (a mount made writable again, a bad name let through) and
+// also reports what appeared on the host during the session (M7 design 5.9). `.git` at the root is mounted
 // read-only in the container (D6) and is skipped here.
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';

@@ -70,6 +70,7 @@ export const MESSAGE_IDS = [
   'customImageRejected',
   'dataDirFailed',
   'dataDirOverlap',
+  'repoMountUnsafe',
   'dockerRunFailed',
   'machineSettingsFailed',
   'mavenProxySettingsFailed',

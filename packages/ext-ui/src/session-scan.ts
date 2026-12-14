@@ -1,7 +1,8 @@
 // Clone check during the session (roadmap W8, M4 design 12). No vscode: the tests load it.
 //
-// Code in the container can plant a plaintext `.gitattributes` in the host clone through the writable /repo mount,
-// and a `git add` the user runs on the host during the session follows it. The end check (M3-B design 5.12) finds
+// Before M7, code in the container could plant a plaintext `.gitattributes` in the host clone through the writable /repo
+// mount, and a `git add` the user runs on the host during the session follows it. Since M7 /repo is read-only (M7 design
+// 5.9) and this scan is the backstop for a broken boundary. The end check (M3-B design 5.12) finds
 // such an entry only after that commit. This runs the same scanner against the same baseline on an interval and warns
 // with a count. It never writes the baseline or the clone's trust record, and the end check still runs as before.
 import { newForeignCount, type CloneScan } from './clone-check.js';
@@ -21,7 +22,7 @@ export function sessionScanNotice(count: number | undefined): {
   return {
     id: 'cloneForeignEntriesMidSession',
     severity: 'warn',
-    text: `SchrodingerBuild: 편집 중에 저장소 폴더에 암호문이 아닌 항목이 ${n} 새로 생기거나 바뀌었습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있습니다. 세션이 끝날 때까지 호스트에서 이 저장소로 git add나 git commit을 하지 마세요. 세션이 끝날 때 다시 묻습니다.`,
+    text: `SchrodingerBuild: 편집 중에 저장소 폴더에 암호문이 아닌 항목이 ${n} 새로 생기거나 바뀌었습니다. 편집 세션 중에 생긴 것입니다. 직접 만든 것이 아니면 확인하세요. 세션이 끝날 때까지 호스트에서 이 저장소로 git add나 git commit을 하지 마세요. 세션이 끝날 때 다시 묻습니다.`,
   };
 }
 

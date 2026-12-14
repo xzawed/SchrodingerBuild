@@ -59,7 +59,7 @@
 <rect x="88" y="570" width="328" height="66" rx="12" fill="#0c1a14" stroke="#4ade80" stroke-width="1.6"/>
 <text x="252" y="600" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="16" font-weight="700" fill="#e6edf3">/workspace</text>
 <text x="252" y="620" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#9aa8c0">tmpfs의 평문</text>
-<text x="252" y="674" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#f2b34a">/repo: 동기화는 암호문만 씀 · .git 읽기 전용</text>
+<text x="252" y="674" text-anchor="middle" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="12.5" font-weight="400" fill="#f2b34a">/repo: 읽기 전용 · 암호문은 sbuild-ui가 씀</text>
 <rect x="480" y="428" width="380" height="268" rx="14" fill="#0c1424" stroke="#23794a" stroke-width="1.6"/>
 <text x="498" y="452" text-anchor="start" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif" font-size="14.5" font-weight="700" fill="#4ade80">빌드·실행 컨테이너</text>
 <rect x="504" y="466" width="332" height="66" rx="12" fill="#0f1729" stroke="#b69cff" stroke-width="1.6"/>

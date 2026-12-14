@@ -28,6 +28,7 @@ import {
   imageTag,
   listExtensionsScript,
   machineSettings,
+  mountVerdict,
   HOST_FORWARD_CLEANUP_SCRIPT,
   hostForwardCleanupCount,
   hostForwardCheck,
@@ -108,7 +109,7 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
     '--label', 'io.sbuild=1',
     '--label', `io.sbuild.project=${PROJECT}`,
     '--label', `io.sbuild.clone=${CLONE}`,
-    '--mount', `type=bind,source=${repoPath},target=/repo`,
+    '--mount', `type=bind,source=${repoPath},target=/repo,readonly`,
     '--mount', `type=bind,source=${join(repoPath, '.git')},target=/repo/.git,readonly`,
     '--mount', `type=bind,source=${DRAFTS},target=/drafts`,
     '--mount', `type=bind,source=${IGNORED},target=/ignored`,
@@ -371,6 +372,95 @@ test('the UI repo apply command is contributed and hidden from the command palet
 
 test('dataDirOverlap is a known message id', () => {
   expect(MESSAGE_IDS as readonly string[]).toContain('dataDirOverlap');
+});
+
+test('repoMountUnsafe is a known message id', () => {
+  expect(MESSAGE_IDS as readonly string[]).toContain('repoMountUnsafe');
+});
+
+// M7 Task 9: `docker container inspect --format '{{json .Mounts}}'` entries, as Docker writes them.
+const inspectedMount = (destination: string, rw: unknown, type = 'bind', source = `/run/desktop/mnt/host/c/data${destination}`) => ({
+  Type: type,
+  Source: source,
+  Destination: destination,
+  Mode: '',
+  RW: rw,
+  Propagation: 'rprivate',
+});
+const mountsJson = (...entries: unknown[]) => `${JSON.stringify(entries)}\n`;
+
+test('mountVerdict is ok only for a read-only /repo with /outbox present', () => {
+  expect(
+    mountVerdict(
+      mountsJson(
+        inspectedMount('/repo', false),
+        inspectedMount('/repo/.git', false),
+        inspectedMount('/drafts', true),
+        inspectedMount('/outbox', true),
+        inspectedMount('/root/.cursor-server/bin', true, 'volume'),
+      ),
+    ),
+  ).toBe('ok');
+});
+
+test('mountVerdict reads a writable /repo, a missing /outbox and unparsable output as not ok', () => {
+  expect(mountVerdict(mountsJson(inspectedMount('/repo', true), inspectedMount('/outbox', true)))).toBe('repo-writable');
+  // RW must be exactly false.
+  for (const rw of [undefined, 'false', 0, null]) {
+    expect(mountVerdict(mountsJson(inspectedMount('/repo', rw), inspectedMount('/outbox', true)))).toBe('repo-writable');
+  }
+  expect(mountVerdict(mountsJson(inspectedMount('/repo', false), inspectedMount('/repo/.git', false)))).toBe('no-outbox');
+  // No /repo, or two of them: not what runArgs made.
+  expect(mountVerdict(mountsJson(inspectedMount('/outbox', true)))).toBe('unreadable');
+  expect(mountVerdict(mountsJson(inspectedMount('/repo', false), inspectedMount('/repo', true), inspectedMount('/outbox', true)))).toBe(
+    'unreadable',
+  );
+  for (const text of ['', 'not json', 'null', '{}', '[1]', '[null]', '[{"Destination":5,"RW":false}]']) {
+    expect(mountVerdict(text)).toBe('unreadable');
+  }
+});
+
+test('mountVerdict wants every mount at or under /repo read-only, read the way the kernel resolves its target', () => {
+  const ok = [inspectedMount('/repo', false), inspectedMount('/outbox', true)];
+  // A writable mount over the clone's .git (or one of its other names) is a writable part of the clone.
+  for (const child of ['/repo/.git', '/repo/.GIT', '/repo/GIT~1', '/repo/sub']) {
+    expect(mountVerdict(mountsJson(...ok, inspectedMount(child, true)))).toBe('repo-writable');
+    expect(mountVerdict(mountsJson(...ok, inspectedMount(child, undefined)))).toBe('repo-writable');
+  }
+  expect(mountVerdict(mountsJson(...ok, inspectedMount('/repository', true)))).toBe('ok');
+  // Docker stores a cleaned target; one it did not clean is read as the same folder.
+  expect(mountVerdict(mountsJson(inspectedMount('//repo', true), inspectedMount('/outbox', true)))).toBe('repo-writable');
+  expect(mountVerdict(mountsJson(...ok, inspectedMount('/repo/sub/../.git/', true)))).toBe('repo-writable');
+  expect(mountVerdict(mountsJson(...ok, inspectedMount('/repo/', true)))).toBe('unreadable');
+  expect(mountVerdict(mountsJson(inspectedMount('/repo/.', false), inspectedMount('/outbox/', true)))).toBe('ok');
+  // Not a target Docker makes, the root, or a second /outbox: not what runArgs made.
+  expect(mountVerdict(mountsJson(...ok, inspectedMount('repo/x', true)))).toBe('unreadable');
+  for (const root of ['/', '//', '/repo/..']) expect(mountVerdict(mountsJson(...ok, inspectedMount(root, false)))).toBe('unreadable');
+  expect(mountVerdict(mountsJson(...ok, inspectedMount('/outbox', true)))).toBe('unreadable');
+});
+
+test('mountVerdict wants no writable mount elsewhere whose source is the clone, inside it or holds it', () => {
+  const clone = '/run/desktop/mnt/host/c/Users/u/work/app';
+  const repo = inspectedMount('/repo', false, 'bind', clone);
+  const outbox = inspectedMount('/outbox', true);
+  for (const source of [clone, `${clone}/`, `${clone}/src`, '/run/desktop/mnt/host/c/Users/u/work', '/']) {
+    expect(mountVerdict(mountsJson(repo, outbox, inspectedMount('/drafts', true, 'bind', source)))).toBe('repo-writable');
+  }
+  // Case is not trusted: the clone's host (Windows, macOS) does not tell /APP from /app.
+  expect(mountVerdict(mountsJson(repo, outbox, inspectedMount('/drafts', true, 'bind', `${clone.toUpperCase()}/src`)))).toBe('repo-writable');
+  // Docker Desktop on Windows writes the host path as given (measured 2026-12-15).
+  const winRepo = inspectedMount('/repo', false, 'bind', 'C:\\Users\\u\\work\\app');
+  const winData = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\drafts\\p\\c';
+  expect(mountVerdict(mountsJson(winRepo, outbox, inspectedMount('/drafts', true, 'bind', 'c:\\users\\u\\work\\APP\\src')))).toBe('repo-writable');
+  expect(mountVerdict(mountsJson(winRepo, outbox, inspectedMount('/drafts', true, 'bind', winData)))).toBe('ok');
+  // Read-only, a sibling with a longer name, or no source (tmpfs): fine.
+  for (const other of [
+    inspectedMount('/src', false, 'bind', clone),
+    inspectedMount('/drafts', true, 'bind', `${clone}-drafts`),
+    inspectedMount('/workspace', true, 'tmpfs', ''),
+  ]) {
+    expect(mountVerdict(mountsJson(repo, outbox, other))).toBe('ok');
+  }
 });
 
 // runArgs checks the import source with the host's own path rules.
@@ -763,9 +853,22 @@ const tmpfs = (args: string[]) => args.flatMap((a, i) => (a === '--tmpfs' ? [arg
 
 test('runArgs mounts .git read-only after /repo', () => {
   const m = mounts(runArgs(base()));
-  const repoAt = m.indexOf('type=bind,source=/home/u/r,target=/repo');
+  const repoAt = m.indexOf('type=bind,source=/home/u/r,target=/repo,readonly');
   expect(repoAt).toBeGreaterThanOrEqual(0);
   expect(m[repoAt + 1]).toBe(`type=bind,source=${join('/home/u/r', '.git')},target=/repo/.git,readonly`);
+});
+
+test('runArgs mounts /repo read-only and keeps .git and its aliases read-only', () => {
+  const m = mounts(runArgs({ ...base(), dotGitAliases: ['.GIT', 'GIT~1'] }));
+  const onRepo = m.filter((x) => /,target=\/repo(\/|,|$)/.test(x));
+  expect(onRepo).toEqual([
+    'type=bind,source=/home/u/r,target=/repo,readonly',
+    `type=bind,source=${join('/home/u/r', '.git')},target=/repo/.git,readonly`,
+    `type=bind,source=${join('/home/u/r', '.git')},target=/repo/.GIT,readonly`,
+    `type=bind,source=${join('/home/u/r', '.git')},target=/repo/GIT~1,readonly`,
+  ]);
+  // The outbox is the container's only way to hand writes to the host: it stays writable.
+  expect(m).toContain(`type=bind,source=${OUTBOX},target=/outbox`);
 });
 
 test('dotGitKind accepts a folder or a regular file and rejects anything else', () => {

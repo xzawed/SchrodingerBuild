@@ -100,6 +100,12 @@ export async function containerLang(name: string): Promise<DevImage | undefined>
   }
 }
 
+/** The container's mounts as `docker container inspect` writes them (`mountVerdict`); undefined when docker failed. */
+export async function containerMounts(name: string): Promise<string | undefined> {
+  const r = await docker(['container', 'inspect', '--format', '{{json .Mounts}}', checkName(name)], { timeoutMs: QUICK_TIMEOUT_MS });
+  return r.code === 0 ? r.stdout.trim() : undefined;
+}
+
 /** The output names the image, so it is dropped; only success counts. */
 export async function pullImage(ref: string): Promise<boolean> {
   return (await docker(['pull', '--quiet', checkImageRef(ref)], { timeoutMs: 600_000 })).code === 0;

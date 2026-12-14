@@ -30,6 +30,7 @@ import {
   imageTag,
   machineSettings,
   machineSettingsScript,
+  mountVerdict,
   resolveDataDirsApart,
   resolveImportSource,
   runArgs,
@@ -40,6 +41,7 @@ import {
   buildDevImage,
   cloneContainerCount,
   containerLiveness,
+  containerMounts,
   containerRunning,
   dockerAvailable,
   ensureDevCacheVolume,
@@ -277,7 +279,7 @@ function warnForeign(ctx: UiContext, count: number | undefined): void {
   void warn(
     ctx,
     'cloneForeignEntriesAfterCrash',
-    `지난 편집 세션이 정상적으로 끝나지 않았고, 그 뒤 저장소 폴더에 암호문이 아닌 항목이 ${count === undefined ? '몇 개' : `${count}개`} 새로 생기거나 바뀌어 있습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있으니 확인하세요. 파일 탐색기로 그 폴더 안을 열 때도 조심하세요.`,
+    `지난 편집 세션이 정상적으로 끝나지 않았고, 그 뒤 저장소 폴더에 암호문이 아닌 항목이 ${count === undefined ? '몇 개' : `${count}개`} 새로 생기거나 바뀌어 있습니다. 직접 만든 것이 아니면 확인하세요. 파일 탐색기로 그 폴더 안을 열 때도 조심하세요.`,
   );
 }
 
@@ -296,7 +298,7 @@ function warnForeignAtStart(ctx: UiContext, count: number): void {
   void warn(
     ctx,
     'cloneForeignEntriesAtStart',
-    `저장소 폴더에 마지막 확인 뒤 암호문이 아닌 항목이 ${count}개 새로 생기거나 바뀌어 있습니다. 지난 세션의 컨테이너 안에서 돈 코드가 만든 것일 수 있으니 확인하세요. 이 세션이 끝날 때 다시 묻습니다.`,
+    `저장소 폴더에 마지막 확인 뒤 암호문이 아닌 항목이 ${count}개 새로 생기거나 바뀌어 있습니다. 직접 만든 것이 아니면 확인하세요. 이 세션이 끝날 때 다시 묻습니다.`,
   );
 }
 
@@ -908,6 +910,14 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
           }),
         );
         void error(ctx, 'dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
+        return false;
+      }
+      // M7 Task 9: before anything runs in it, the container must have the clone read-only and the outbox.
+      const mounts = mountVerdict((await containerMounts(name)) ?? '');
+      if (mounts !== 'ok') {
+        ctx.log(`container mounts: ${mounts}`);
+        await removeContainer(name);
+        void error(ctx, 'repoMountUnsafe', '개발 컨테이너의 저장소 마운트가 읽기 전용이 아니어서 편집을 시작하지 않습니다.');
         return false;
       }
       const settings = await execScript(name, machineSettingsScript(kind), JSON.stringify(machineSettings(), null, 2));
