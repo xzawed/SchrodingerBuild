@@ -65,7 +65,18 @@ export interface SyncEngineOptions {
   repoWriter?: RepoWriter;
   retryDelaysMs?: number[];
   now?: () => Date;
+  /** How long a write the repo does not show yet is remembered (M7 design 5.5). Default `UNCONFIRMED_TTL_MS`. */
+  unconfirmedTtlMs?: number;
+  /** When a path deferred for such a write is looked at again. Default `UNCONFIRMED_RECHECK_MS`. */
+  unconfirmedRecheckMs?: number;
+  /** Monotonic milliseconds for that memory. Default `performance.now`. */
+  clock?: () => number;
 }
+
+/** As long as the host call timeout, so a call that did not answer and lands late is still recognised. */
+export const UNCONFIRMED_TTL_MS = 30_000;
+/** M7 spike S2: host writes showed in the container within 5.1 ms (p99). */
+export const UNCONFIRMED_RECHECK_MS = 250;
 
 export interface RepoRekeyResult {
   /** The active version the files were rewritten with (`keys.active.version` when the rekey started). */
@@ -136,6 +147,27 @@ interface Job {
 
 type RepoContent = { plaintext: Buffer; nonce: string };
 
+/** What the repo shows at a path: `absent`, `dir`, `nonce:<hex>`, `nonce:unreadable` or `other`. */
+type RepoMark = string;
+
+/** The record a remembered write brings once the repo shows it: a file's hash and nonce, or none (`plainHash` unset). */
+interface MarkRecord {
+  plainRel: string;
+  plainHash?: string;
+  nonce?: string;
+}
+
+/**
+ * A write the host took (`unconfirmed`) or that did not answer (`unanswered`) and the repo does not show yet
+ * (M7 design 5.5). `afters` keeps every mark sent since `before`, in order: a retried write makes a new nonce and the
+ * host applies at most one of them.
+ */
+interface Unconfirmed {
+  before: RepoMark;
+  afters: Array<{ mark: RepoMark; record?: MarkRecord; recorded: boolean }>;
+  until: number;
+}
+
 type RepoRead =
   | ({ kind: 'ok' } & RepoContent)
   | { kind: 'unavailable'; nonce: string }
@@ -176,6 +208,7 @@ const isAtOrUnder = (path: string, dir: string) => path === dir || isUnder(path,
 const childOf = (path: string, dir: string) => (dir === '' ? path : path.slice(dir.length + 1)).split('/')[0];
 const lastSegment = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const parentRel = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
+const nonceMark = (nonce: string): RepoMark => `nonce:${nonce}`;
 
 function neverSynced(rel: string): boolean {
   return rel.split('/').includes('.git') || lastSegment(rel).startsWith(TEMP_PREFIX);
@@ -196,6 +229,13 @@ export class SyncEngine {
   private readonly retryDelaysMs: number[];
   private readonly now: () => Date;
   private readonly rules: IgnoreRules;
+  private readonly unconfirmedTtlMs: number;
+  private readonly unconfirmedRecheckMs: number;
+  private readonly clock: () => number;
+  /** Keyed by repoRel. */
+  private readonly unconfirmed = new Map<string, Unconfirmed>();
+  /** `w:<plainRel>` / `r:<repoRel>` deferred while a write is unconfirmed; `halt()` clears them. */
+  private readonly rechecks = new Map<string, ReturnType<typeof setTimeout>>();
 
   private readonly state = new Map<string, Entry>();
   /** Conflict copies, synced regardless of ignore rules (with everything under them). */
@@ -250,6 +290,9 @@ export class SyncEngine {
     this.retryDelaysMs = opts.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
     this.now = opts.now ?? (() => new Date());
     this.rules = new IgnoreRules(opts.workspaceRoot);
+    this.unconfirmedTtlMs = opts.unconfirmedTtlMs ?? UNCONFIRMED_TTL_MS;
+    this.unconfirmedRecheckMs = opts.unconfirmedRecheckMs ?? UNCONFIRMED_RECHECK_MS;
+    this.clock = opts.clock ?? (() => performance.now());
   }
 
   async initialLoad(): Promise<{ files: number }> {
@@ -569,6 +612,8 @@ export class SyncEngine {
     this.queued.clear();
     clearTimeout(this.gitignoreTimer);
     this.gitignoreTimer = undefined;
+    for (const timer of this.rechecks.values()) clearTimeout(timer);
+    this.rechecks.clear();
     for (const wake of [...this.wakers]) wake();
   }
 
@@ -938,7 +983,7 @@ export class SyncEngine {
    * is ending (counted here); the caller leaves its records as they are. A failed write throws a retryable error, so
    * `retry` runs the whole path again with a fresh read.
    */
-  private async writeRepoOne(w: RepoWrite): Promise<'ok' | 'changed' | 'skipped'> {
+  private async writeRepoOne(w: RepoWrite, record?: MarkRecord): Promise<'ok' | 'changed' | 'skipped'> {
     const results = await this.repoWriter.apply([w]);
     const result = results.length === 1 ? results[0] : { kind: 'failed' as const };
     // Counted before the check: while the engine stops, check() throws.
@@ -946,7 +991,16 @@ export class SyncEngine {
     this.check();
     switch (result.kind) {
       case 'ok':
+        for (const [repoRel] of this.marksOf(w, result.levels)) this.unconfirmed.delete(repoRel);
         return 'ok';
+      case 'unconfirmed':
+        // Applied by the host but not visible yet: the caller records it as written.
+        this.remember(w, record, true, result.levels);
+        return 'ok';
+      case 'unanswered':
+        // The host may still apply it: remembered, then retried like a failure.
+        this.remember(w, record, false);
+        throw repoWriteFailed();
       case 'changed':
         return 'changed';
       case 'rejected':
@@ -955,9 +1009,108 @@ export class SyncEngine {
       case 'no-session':
         return 'skipped';
       default:
-        // `failed`; `unconfirmed` and `unanswered` too until M7 Task 4 remembers them.
         throw repoWriteFailed();
     }
+  }
+
+  /** The marks a write leaves: `[repoRel, before, after]`. A prune's are the folders it removed, from its start up. */
+  private marksOf(w: RepoWrite, levels?: number): Array<[string, RepoMark, RepoMark]> {
+    switch (w.op) {
+      case 'put':
+        return [
+          [w.repoRel, w.expect.kind === 'absent' ? 'absent' : nonceMark(w.expect.nonce), nonceMark(parseHeader(w.data).nonce.toString('hex'))],
+        ];
+      case 'remove':
+        return [[w.repoRel, nonceMark(w.nonce), 'absent']];
+      case 'mkdir':
+        return [[w.repoRel, 'absent', 'dir']];
+      case 'prune': {
+        const out: Array<[string, RepoMark, RepoMark]> = [];
+        let dir = w.repoRel;
+        for (let i = 0; i < (levels ?? 0) && dir !== ''; i++, dir = parentRel(dir)) out.push([dir, 'dir', 'absent']);
+        return out;
+      }
+    }
+  }
+
+  /** `recorded`: the caller updates its records as if the write showed (`unconfirmed`); not for `unanswered`. */
+  private remember(w: RepoWrite, record: MarkRecord | undefined, recorded: boolean, levels?: number): void {
+    const until = this.clock() + this.unconfirmedTtlMs;
+    for (const [repoRel, before, after] of this.marksOf(w, levels)) {
+      const entry = this.unconfirmed.get(repoRel) ?? { before, afters: [], until };
+      entry.afters.push({ mark: after, record, recorded });
+      entry.until = until;
+      this.unconfirmed.set(repoRel, entry);
+    }
+  }
+
+  /**
+   * `stale` while the repo still shows what was there before a remembered write (M7 design 5.5). When it shows one
+   * of the remembered marks, that write is adopted: its record is set (unless a later remembered write was already
+   * recorded), the workspace path is queued, and the marks up to it are dropped.
+   */
+  private async unconfirmedAt(repoRel: string): Promise<'clear' | 'stale'> {
+    const memory = this.unconfirmed.get(repoRel);
+    if (memory === undefined) return 'clear';
+    if (this.clock() >= memory.until) {
+      this.unconfirmed.delete(repoRel);
+      return 'clear';
+    }
+    const mark = await this.repoMark(repoRel);
+    let index = -1;
+    for (let i = memory.afters.length - 1; i >= 0; i--) {
+      if (memory.afters[i].mark === mark) {
+        index = i;
+        break;
+      }
+    }
+    if (index >= 0) {
+      const adopted = memory.afters[index];
+      const later = memory.afters.slice(index + 1);
+      const record = adopted.record;
+      if (record !== undefined) {
+        if (!later.some((a) => a.recorded && a.record?.plainRel === record.plainRel)) {
+          if (record.plainHash !== undefined && record.nonce !== undefined) {
+            this.state.set(record.plainRel, { repoRel, plainHash: record.plainHash, cipherNonce: record.nonce });
+          } else {
+            this.state.delete(record.plainRel);
+          }
+        }
+        // Edited since? That edit goes out with the adopted nonce as expect.
+        this.enqueueWorkspace(record.plainRel);
+      }
+      memory.before = mark;
+      memory.afters = later;
+      if (later.length > 0) return 'stale';
+      this.unconfirmed.delete(repoRel);
+      return 'clear';
+    }
+    if (mark === memory.before) return 'stale';
+    // Someone else changed it: judged as before.
+    this.unconfirmed.delete(repoRel);
+    return 'clear';
+  }
+
+  /** `stale` if the path or anything under it is. */
+  private async unconfirmedUnder(repoRel: string): Promise<'clear' | 'stale'> {
+    let stale = false;
+    for (const key of [...this.unconfirmed.keys()]) {
+      if (isAtOrUnder(key, repoRel) && (await this.unconfirmedAt(key)) === 'stale') stale = true;
+    }
+    return stale ? 'stale' : 'clear';
+  }
+
+  /** Looks at a deferred path again later. Dropped on halt: what is lost then is a workspace about to go away. */
+  private recheckLater(item: string): void {
+    if (this.halted || this.rechecks.has(item)) return;
+    const timer = setTimeout(() => {
+      this.rechecks.delete(item);
+      const rel = item.slice(2);
+      if (item.startsWith('w:')) this.enqueueWorkspace(rel);
+      else this.enqueueRepo(rel);
+    }, this.unconfirmedRecheckMs);
+    timer.unref?.();
+    this.rechecks.set(item, timer);
   }
 
   /** On `changed` the repo moved on since the read: the reverse pass reads it again. */
@@ -971,10 +1124,11 @@ export class SyncEngine {
     const { version, key } = this.keys.active;
     this.requireKey(key);
     const data = encryptFile({ key, projectId: this.projectId, dekVersion: version, relPath: plainRel, plaintext });
-    const outcome = await this.writeRepoOne({ op: 'put', repoRel, data, expect });
+    const nonce = parseHeader(data).nonce.toString('hex');
+    const outcome = await this.writeRepoOne({ op: 'put', repoRel, data, expect }, { plainRel, plainHash, nonce });
     if (outcome === 'changed') this.enqueueRepo(repoRel);
     if (outcome !== 'ok') return outcome;
-    this.state.set(plainRel, { repoRel, plainHash, cipherNonce: parseHeader(data).nonce.toString('hex') });
+    this.state.set(plainRel, { repoRel, plainHash, cipherNonce: nonce });
     this.counters.repoWrites++;
     this.noteChange(plainRel);
     return 'ok';
@@ -1103,12 +1257,21 @@ export class SyncEngine {
     const data = await this.fs.readFile(this.wsAbs(plainRel));
     this.check();
     const hash = sha256hex(data);
-    const entry = this.state.get(plainRel);
-    if (entry?.plainHash === hash) return;
+    if (this.state.get(plainRel)?.plainHash === hash) return;
     const repoRel = this.encryptRel(plainRel, true);
     if (repoRel === undefined) return;
     if (!(await this.insideRepo(repoRel))) return;
     this.dropPendingItems(`w:${plainRel}`);
+    const stale = (await this.unconfirmedAt(repoRel)) === 'stale';
+    // Read after the check: adopting a remembered write sets the record.
+    const entry = this.state.get(plainRel);
+    if (entry?.plainHash === hash) return;
+    if (stale) {
+      // The repo does not show the engine's last write yet: the record stands for it, and the writer's expect check
+      // decides (M7 design 5.5). Never deferred, so the end-of-session sync still sends it.
+      await this.writeRepo(plainRel, repoRel, data, hash, entry === undefined ? { kind: 'absent' } : { kind: 'nonce', nonce: entry.cipherNonce });
+      return;
+    }
     const nonce = await this.nonceOf(repoRel);
     if (nonce === undefined) {
       const st = await this.lstat(this.repoAbs(repoRel));
@@ -1153,6 +1316,10 @@ export class SyncEngine {
       const repoRel = this.encryptRel(plainRel, true);
       if (repoRel === undefined) return;
       if (!(await this.insideRepo(repoRel))) return;
+      if ((await this.unconfirmedAt(repoRel)) === 'stale') {
+        if (!(await this.forwardDirUnconfirmed(plainRel, repoRel))) return;
+        return this.forwardChildren(plainRel);
+      }
       const st = await this.lstat(this.repoAbs(repoRel));
       this.check();
       if (st !== undefined && !st.isDirectory()) {
@@ -1183,7 +1350,10 @@ export class SyncEngine {
               return this.kindConflict(plainRel, repoRel, { dir: false, ...repo });
           }
         }
-        const removed = await this.writeRepoOne({ op: 'remove', repoRel, nonce: removal.nonce });
+        const removed = await this.writeRepoOne(
+          { op: 'remove', repoRel, nonce: removal.nonce },
+          removal.unavailable ? undefined : { plainRel },
+        );
         if (removed === 'changed') this.enqueueRepo(repoRel);
         // Not removed: the folder is not made either.
         if (removed !== 'ok') return;
@@ -1201,6 +1371,28 @@ export class SyncEngine {
         if (made !== 'ok') return;
       }
     }
+    return this.forwardChildren(plainRel);
+  }
+
+  /**
+   * forwardDir while a write at the folder's path is unconfirmed: the repo is not read. A recorded file there is
+   * removed with the recorded nonce as expect; the folder is made only after that (M7 design 5.5).
+   */
+  private async forwardDirUnconfirmed(plainRel: string, repoRel: string): Promise<boolean> {
+    const entry = this.state.get(plainRel);
+    if (entry !== undefined) {
+      const removed = await this.writeRepoOne({ op: 'remove', repoRel, nonce: entry.cipherNonce }, { plainRel });
+      if (removed === 'changed') this.enqueueRepo(repoRel);
+      if (removed !== 'ok') return false;
+      this.state.delete(plainRel);
+      this.counters.repoDeletes++;
+    }
+    const made = await this.writeRepoOne({ op: 'mkdir', repoRel });
+    if (made === 'changed') this.enqueueRepo(repoRel);
+    return made === 'ok';
+  }
+
+  private async forwardChildren(plainRel: string): Promise<void> {
     const names = await this.fs.readdir(this.wsAbs(plainRel));
     this.check();
     // A .gitignore written here since the rules were last read (even during this walk) applies to
@@ -1226,25 +1418,30 @@ export class SyncEngine {
       if (!isAtOrUnder(key, plainRel)) continue;
       touched = true;
       if (!(await this.insideRepo(entry.repoRel))) continue;
-      const nonce = await this.nonceOf(entry.repoRel);
-      if (nonce === entry.cipherNonce) {
-        const removed = await this.writeRepoOne({ op: 'remove', repoRel: entry.repoRel, nonce });
+      const stale = (await this.unconfirmedAt(entry.repoRel)) === 'stale';
+      // Adopting a remembered write may have changed or dropped the record.
+      const current = this.state.get(key);
+      if (current === undefined) continue;
+      // While a write is unconfirmed the record stands for the repo (M7 design 5.5).
+      const nonce = stale ? current.cipherNonce : await this.nonceOf(current.repoRel);
+      if (nonce === current.cipherNonce) {
+        const removed = await this.writeRepoOne({ op: 'remove', repoRel: current.repoRel, nonce }, { plainRel: key });
         if (removed === 'ok') {
           this.state.delete(key);
           this.counters.repoDeletes++;
-          parents.add(parentRel(entry.repoRel));
+          parents.add(parentRel(current.repoRel));
           this.noteChange(key);
         } else if (removed === 'changed') {
           // Written since the check above: bring its content back.
           this.state.delete(key);
-          this.enqueueRepo(entry.repoRel);
+          this.enqueueRepo(current.repoRel);
         }
         continue;
       }
       this.state.delete(key);
       if (nonce !== undefined) {
         // The repo changed since the last sync (e.g. git pull): bring its content back.
-        this.enqueueRepo(entry.repoRel);
+        this.enqueueRepo(current.repoRel);
       }
     }
     for (const parent of [...parents].sort(deepestFirst)) await this.pruneRepo(parent);
@@ -1252,6 +1449,11 @@ export class SyncEngine {
     const repoRel = this.encryptRel(plainRel, false);
     if (repoRel === undefined) return;
     if (!(await this.insideRepo(repoRel))) return;
+    if ((await this.unconfirmedUnder(repoRel)) === 'stale') {
+      // An unconfirmed mkdir does not show yet: look again once it does.
+      this.recheckLater(`w:${plainRel}`);
+      return;
+    }
     const st = await this.lstat(this.repoAbs(repoRel));
     this.check();
     if (st?.isDirectory()) await this.pruneRepo(repoRel);
@@ -1264,6 +1466,11 @@ export class SyncEngine {
     if (repoRel === '') return this.reverseDir('', '');
     if (neverSynced(repoRel)) return;
     if (!(await this.insideRepo(repoRel))) return;
+    if ((await this.unconfirmedAt(repoRel)) === 'stale') {
+      // The repo still shows what was there before the engine's own write: not a change to bring over.
+      this.recheckLater(`r:${repoRel}`);
+      return;
+    }
     const st = await this.lstat(this.repoAbs(repoRel));
     this.check();
     if (st === undefined) return this.reverseMissing(repoRel);
@@ -1378,6 +1585,12 @@ export class SyncEngine {
     for (const [plainRel, entry] of [...this.state]) {
       if (!isAtOrUnder(entry.repoRel, repoRel)) continue;
       touched = true;
+      if ((await this.unconfirmedAt(entry.repoRel)) === 'stale') {
+        this.recheckLater(`r:${repoRel}`);
+        continue;
+      }
+      // Adopting a remembered write may have dropped the record.
+      if (!this.state.has(plainRel)) continue;
       if (!(await this.insideWorkspace(plainRel))) continue;
       const wsAbs = this.wsAbs(plainRel);
       const st = await this.lstat(wsAbs);
@@ -1403,6 +1616,10 @@ export class SyncEngine {
     }
     if (touched || missingPlain === undefined || neverSynced(missingPlain)) return;
     if (!(await this.insideWorkspace(missingPlain))) return;
+    if ((await this.unconfirmedUnder(repoRel)) === 'stale') {
+      this.recheckLater(`r:${repoRel}`);
+      return;
+    }
     const st = await this.lstat(this.wsAbs(missingPlain));
     this.check();
     if (st?.isDirectory()) await pruneEmptyDirs(this.fs, this.workspaceRoot, this.wsAbs(missingPlain));
@@ -1445,6 +1662,7 @@ export class SyncEngine {
     const st = await this.lstat(this.repoAbs(repoRel));
     this.check();
     if (st === undefined) return 'absent';
+    if (st.isDirectory()) return 'dir';
     if (!st.isFile()) return 'other';
     return `nonce:${(await this.nonceOf(repoRel)) ?? 'unreadable'}`;
   }
@@ -1457,6 +1675,8 @@ export class SyncEngine {
   ): Promise<MergeWriteOutcome> {
     this.check();
     if (!(await this.gitPathPair(plainRel, repoRel))) return 'unsupported';
+    // Before the repo is read or caught up with: it does not show the engine's last write yet.
+    if ((await this.unconfirmedAt(repoRel)) === 'stale') return 'stale';
     const repoData = await this.regularFile(this.repoAbs(repoRel));
     if (repoData === undefined || !repoData.equals(baseCipher) || !isEncrypted(baseCipher)) return 'stale';
     const baseNonce = parseHeader(baseCipher).nonce.toString('hex');
@@ -1500,6 +1720,7 @@ export class SyncEngine {
   private async settle(plainRel: string, repoRel: string, deleteWorkspace: boolean): Promise<SettleOutcome> {
     this.check();
     if (!(await this.gitPathPair(plainRel, repoRel))) return 'unsettled';
+    if ((await this.unconfirmedUnder(repoRel)) === 'stale') return 'unsettled';
     const wsAbs = this.wsAbs(plainRel);
     const repoAbs = this.repoAbs(repoRel);
     const wsSt = await this.lstat(wsAbs);
@@ -1653,6 +1874,7 @@ export class SyncEngine {
   }
 
   private async rekeyFile(repoRel: string, version: number, key: Buffer): Promise<RekeyOutcome> {
+    if ((await this.unconfirmedAt(repoRel)) === 'stale') return { kind: 'changed' };
     const abs = this.repoAbs(repoRel);
     let data: Buffer;
     try {
@@ -1691,12 +1913,18 @@ export class SyncEngine {
     const oldNonce = header.nonce.toString('hex');
     // A cheap early answer; the writer checks the nonce again right before the rename.
     if ((await this.nonceOf(repoRel)) !== oldNonce) return { kind: 'changed' };
-    const written = await this.writeRepoOne({ op: 'put', repoRel, data: next, expect: { kind: 'nonce', nonce: oldNonce } });
+    const nextNonce = parseHeader(next).nonce.toString('hex');
+    const before = this.state.get(plainRel);
+    const synced = before !== undefined && before.repoRel === repoRel && before.cipherNonce === oldNonce;
+    const written = await this.writeRepoOne(
+      { op: 'put', repoRel, data: next, expect: { kind: 'nonce', nonce: oldNonce } },
+      synced ? { plainRel, plainHash: before.plainHash, nonce: nextNonce } : undefined,
+    );
     if (written === 'changed') return { kind: 'changed' };
     if (written === 'skipped') return { kind: 'refused' };
     const entry = this.state.get(plainRel);
     if (entry !== undefined && entry.repoRel === repoRel && entry.cipherNonce === oldNonce) {
-      this.state.set(plainRel, { ...entry, cipherNonce: parseHeader(next).nonce.toString('hex') });
+      this.state.set(plainRel, { ...entry, cipherNonce: nextNonce });
     }
     this.counters.repoWrites++;
     return { kind: 'rewritten' };

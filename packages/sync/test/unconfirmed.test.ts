@@ -1,0 +1,499 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import * as fsp from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { encryptPath, parseHeader } from '@sbuild/crypto';
+import { UNCONFIRMED_RECHECK_MS, UNCONFIRMED_TTL_MS, type SyncEngineOptions } from '../src/engine.js';
+import { nodeFs } from '../src/fs-util.js';
+import type { KeyRing } from '../src/keyring.js';
+import { type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from '../src/repo-writer.js';
+import {
+  type Pair,
+  ScriptedWriter,
+  cleanupAll,
+  decryptAt,
+  listTree,
+  makeKeys,
+  putCipher,
+  putPlain,
+  readOnlyRepoFs,
+  readText,
+  startEngine,
+  tmpPair,
+} from './helpers.js';
+
+afterEach(cleanupAll);
+
+const FIXED = new Date('2026-12-14T00:00:00Z');
+const RECHECK_MS = 5;
+type Put = Extract<RepoWrite, { op: 'put' }>;
+const nonceOf = (data: Buffer) => parseHeader(data).nonce.toString('hex');
+const puts = (writes: RepoWrite[]) => writes.filter((w): w is Put => w.op === 'put');
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+interface Rig {
+  pair: Pair;
+  keys: KeyRing;
+  engine: ReturnType<typeof startEngine>['engine'];
+  issues: ReturnType<typeof startEngine>['issues'];
+  writer: ScriptedWriter;
+  /** The writes the engine sent, in order (also those a custom writer answered). */
+  sent: RepoWrite[];
+  /** Makes a write for real, as the host would. */
+  land(w: RepoWrite): Promise<void>;
+  /** Moves the engine's clock. */
+  advance(ms: number): void;
+  /** Lets queued work and rechecks run. */
+  settle(): Promise<void>;
+  rel(plainRel: string): string;
+}
+
+/**
+ * An engine on a read-only repo fs. `script` may answer a write itself (return a result) or let the scripted writer
+ * answer it (return `undefined`); it sees each write in order with its index.
+ */
+async function rig(
+  setup: (pair: Pair, keys: KeyRing) => Promise<void> = async () => undefined,
+  script?: (w: RepoWrite, index: number, r: Rig) => Promise<RepoWriteResult | undefined>,
+  overrides: Partial<SyncEngineOptions> = {},
+): Promise<Rig> {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await setup(pair, keys);
+  const writer = new ScriptedWriter(pair.repo);
+  const direct = directRepoWriter(nodeFs, pair.repo);
+  const sent: RepoWrite[] = [];
+  let now = 1_000;
+  let r!: Rig;
+  const repoWriter: RepoWriter = {
+    async apply(writes) {
+      const out: RepoWriteResult[] = [];
+      for (const w of writes) {
+        sent.push(w);
+        const own = script === undefined ? undefined : await script(w, sent.length - 1, r);
+        out.push(own ?? (await writer.apply([w]))[0]);
+      }
+      return out;
+    },
+    removeTemps: () => writer.removeTemps(),
+  };
+  const { engine, issues } = startEngine(pair, keys, {
+    fs: readOnlyRepoFs(pair.repo),
+    repoWriter,
+    retryDelaysMs: [0, 0, 0],
+    now: () => FIXED,
+    clock: () => now,
+    unconfirmedRecheckMs: RECHECK_MS,
+    ...overrides,
+  });
+  r = {
+    pair,
+    keys,
+    engine,
+    issues,
+    writer,
+    sent,
+    land: async (w) => {
+      // The engine's rechecks read the file meanwhile; Windows refuses a rename over an open file (M7 spike S2), and
+      // the host applier retries the same way.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          expect(await direct.apply([w])).toEqual([expect.objectContaining({ kind: 'ok' })]);
+          return;
+        } catch (err) {
+          if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes((err as { code?: string }).code ?? '')) throw err;
+          await pause(10);
+        }
+      }
+    },
+    advance: (ms) => {
+      now += ms;
+    },
+    settle: async () => {
+      await engine.idle();
+      await pause(RECHECK_MS * 6);
+      await engine.idle();
+    },
+    rel: (plainRel) => encryptPath(keys.nameKey, plainRel),
+  };
+  await engine.initialLoad();
+  return r;
+}
+
+/** A repo holding `a.txt` = `old\n`, loaded into the workspace. */
+const withOld = (plainRel = 'a.txt') => async (pair: Pair, keys: KeyRing) => {
+  await putCipher(pair.repo, keys, plainRel, 'old\n');
+};
+
+async function edit(r: Rig, plainRel: string, text: string): Promise<void> {
+  await putPlain(r.pair.ws, plainRel, text);
+  r.engine.enqueueWorkspace(plainRel);
+  await r.engine.idle();
+}
+
+const settled = (r: Rig, plainRel = 'a.txt') => r.engine.settlePath({ plainRel, repoRel: r.rel(plainRel) });
+
+test('the defaults follow the plan', () => {
+  expect(UNCONFIRMED_TTL_MS).toBe(30_000);
+  expect(UNCONFIRMED_RECHECK_MS).toBe(250);
+});
+
+test('an unconfirmed put moves the record to the new nonce', async () => {
+  const r = await rig();
+  r.writer.next({ kind: 'unconfirmed' });
+  await edit(r, 'a.txt', 'a\n');
+
+  expect(r.engine.stats().repoWrites).toBe(1);
+  expect(await listTree(r.pair.repo)).toEqual([]);
+  expect(await settled(r)).toBe('unsettled');
+
+  // Already recorded: the same content is not sent again.
+  r.engine.enqueueWorkspace('a.txt');
+  await r.settle();
+  expect(r.sent).toHaveLength(1);
+
+  await r.land(r.sent[0]);
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.settle();
+  expect(r.sent).toHaveLength(1);
+  expect(await settled(r)).toBe('file');
+  expect(r.issues).toEqual([]);
+});
+
+test('an echo that still reads the old nonce does not overwrite the workspace', async () => {
+  const r = await rig(withOld());
+  r.writer.next({ kind: 'unconfirmed' });
+  await edit(r, 'a.txt', 'new\n');
+
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.settle();
+  expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('new\n');
+
+  await r.land(r.sent[0]);
+  await r.settle();
+  expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('new\n');
+  expect(await settled(r)).toBe('file');
+  expect(r.engine.stats().conflicts).toBe(0);
+  expect(r.issues).toEqual([]);
+});
+
+test('a save while the old nonce still shows is written with the recorded nonce as expect and makes no conflict copy', async () => {
+  const r = await rig(withOld());
+  r.writer.next({ kind: 'unconfirmed' }, { kind: 'unconfirmed' });
+  await edit(r, 'a.txt', 'v1\n');
+  await edit(r, 'a.txt', 'v2\n');
+
+  const [first, second] = puts(r.sent);
+  expect(second.expect).toEqual({ kind: 'nonce', nonce: nonceOf(first.data) });
+  expect(r.engine.stats().conflicts).toBe(0);
+  expect(await listTree(r.pair.ws)).toEqual(['a.txt']);
+  expect(r.issues).toEqual([]);
+});
+
+test('a file turned into a folder while its put is unconfirmed sends remove with the recorded nonce, then mkdir', async () => {
+  const r = await rig(withOld('k'));
+  r.writer.next({ kind: 'unconfirmed' }, { kind: 'ok' }, { kind: 'ok' }, { kind: 'ok' });
+  await edit(r, 'k', 'v1\n');
+  await fsp.unlink(join(r.pair.ws, 'k'));
+  await putPlain(r.pair.ws, 'k/x.txt', 'x\n');
+  r.engine.enqueueWorkspace('k');
+  await r.engine.idle();
+
+  const first = r.sent[0] as Put;
+  expect(r.sent.map((w) => w.op)).toEqual(['put', 'remove', 'mkdir', 'put']);
+  expect(r.sent[1]).toEqual({ op: 'remove', repoRel: r.rel('k'), nonce: nonceOf(first.data) });
+  expect(r.sent[2]).toEqual({ op: 'mkdir', repoRel: r.rel('k') });
+  expect(r.sent[3]).toMatchObject({ op: 'put', repoRel: r.rel('k/x.txt') });
+  expect(r.engine.stats().repoDeletes).toBe(1);
+});
+
+test('a file turned into a folder whose remove answers changed sends no mkdir', async () => {
+  const r = await rig(withOld('k'));
+  r.writer.next({ kind: 'unconfirmed' }, { kind: 'changed' });
+  await edit(r, 'k', 'v1\n');
+  await fsp.unlink(join(r.pair.ws, 'k'));
+  await putPlain(r.pair.ws, 'k/x.txt', 'x\n');
+  r.engine.enqueueWorkspace('k');
+  await r.engine.idle();
+
+  expect(r.sent.map((w) => w.op)).toEqual(['put', 'remove']);
+  expect(r.engine.stats().repoDeletes).toBe(0);
+});
+
+test('a workspace delete while an unconfirmed put shows the old nonce removes the file with the recorded nonce', async () => {
+  const r = await rig(withOld());
+  r.writer.next({ kind: 'unconfirmed' }, { kind: 'ok' });
+  await edit(r, 'a.txt', 'v1\n');
+  await fsp.unlink(join(r.pair.ws, 'a.txt'));
+  r.engine.enqueueWorkspace('a.txt');
+  await r.settle();
+
+  expect(r.sent[1]).toEqual({ op: 'remove', repoRel: r.rel('a.txt'), nonce: nonceOf((r.sent[0] as Put).data) });
+  expect(r.engine.stats().repoDeletes).toBe(1);
+  // The record is gone: the old file still in the repo is not brought back as an edit of a synced file.
+  expect(existsSync(join(r.pair.ws, 'a.txt'))).toBe(false);
+});
+
+test('an unconfirmed new file that is not visible yet is not deleted from the workspace', async () => {
+  const r = await rig();
+  r.writer.next({ kind: 'unconfirmed' });
+  await edit(r, 'd/a.txt', 'a\n');
+
+  // An echo for the folder: the repo has no `d` yet, so the reverse pass looks at the records under it.
+  r.engine.enqueueRepo(r.rel('d'));
+  await r.settle();
+  expect(await readText(join(r.pair.ws, 'd', 'a.txt'))).toBe('a\n');
+
+  await r.land(r.sent[0]);
+  r.engine.enqueueRepo(r.rel('d'));
+  await r.settle();
+  expect(await readText(join(r.pair.ws, 'd', 'a.txt'))).toBe('a\n');
+  expect(await settled(r, 'd/a.txt')).toBe('file');
+  expect(r.issues).toEqual([]);
+});
+
+test('an unconfirmed new folder that is not visible yet is not pruned from the workspace', async () => {
+  const r = await rig();
+  r.writer.next({ kind: 'unconfirmed' });
+  await fsp.mkdir(join(r.pair.ws, 'e'));
+  r.engine.enqueueWorkspace('e');
+  await r.engine.idle();
+  expect(r.sent).toEqual([{ op: 'mkdir', repoRel: r.rel('e') }]);
+
+  r.engine.enqueueRepo(r.rel('e'));
+  await r.settle();
+  expect(existsSync(join(r.pair.ws, 'e'))).toBe(true);
+
+  await r.land(r.sent[0]);
+  r.engine.enqueueRepo(r.rel('e'));
+  await r.settle();
+  expect(existsSync(join(r.pair.ws, 'e'))).toBe(true);
+});
+
+test('an unconfirmed prune does not recreate the workspace folder', async () => {
+  const r = await rig(withOld('e/a.txt'));
+  r.writer.next('real', { kind: 'unconfirmed', levels: 1 });
+  await fsp.rm(join(r.pair.ws, 'e'), { recursive: true });
+  r.engine.enqueueWorkspace('e');
+  await r.engine.idle();
+  expect(r.sent.map((w) => w.op)).toEqual(['remove', 'prune']);
+  expect(existsSync(join(r.pair.repo, r.rel('e')))).toBe(true);
+
+  r.engine.enqueueRepo(r.rel('e'));
+  await r.settle();
+  expect(existsSync(join(r.pair.ws, 'e'))).toBe(false);
+
+  await r.land(r.sent[1]);
+  r.engine.enqueueRepo(r.rel('e'));
+  await r.settle();
+  expect(existsSync(join(r.pair.ws, 'e'))).toBe(false);
+});
+
+test('a prune with levels 0 leaves no memory', async () => {
+  const r = await rig(withOld('e/a.txt'));
+  r.writer.next('real', { kind: 'unconfirmed', levels: 0 });
+  await fsp.rm(join(r.pair.ws, 'e'), { recursive: true });
+  r.engine.enqueueWorkspace('e');
+  await r.engine.idle();
+
+  // The folder still in the repo is judged as before: it comes back to the workspace.
+  r.engine.enqueueRepo(r.rel('e'));
+  await r.engine.idle();
+  expect(existsSync(join(r.pair.ws, 'e'))).toBe(true);
+});
+
+test('settlePath is unsettled while a write is unconfirmed', async () => {
+  const r = await rig(withOld());
+  r.writer.next({ kind: 'unconfirmed' });
+  await edit(r, 'a.txt', 'new\n');
+
+  expect(await settled(r)).toBe('unsettled');
+  await r.land(r.sent[0]);
+  expect(await settled(r)).toBe('file');
+});
+
+test('writeMergeResult is stale while a write is unconfirmed, before it reads or catches up with the repo', async () => {
+  const r = await rig(withOld());
+  const base = await fsp.readFile(join(r.pair.repo, r.rel('a.txt')));
+  r.writer.next({ kind: 'unconfirmed' });
+  await edit(r, 'a.txt', 'new\n');
+
+  const outcome = await r.engine.writeMergeResult({
+    plainRel: 'a.txt',
+    repoRel: r.rel('a.txt'),
+    baseCipher: base,
+    text: Buffer.from('<<<<<<< merged\n'),
+  });
+
+  expect(outcome).toBe('stale');
+  expect(r.sent).toHaveLength(1);
+  expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('new\n');
+  expect(r.engine.stats().workspaceWrites).toBe(1);
+});
+
+test('rekey counts changed while a write is unconfirmed', async () => {
+  const r = await rig(withOld());
+  r.writer.next({ kind: 'unconfirmed' });
+  await edit(r, 'a.txt', 'new\n');
+  await r.engine.addKey(2, randomBytes(32));
+  r.engine.setActive(2);
+
+  expect(await r.engine.rekeyRepo()).toMatchObject({ rewritten: 0, changed: 1, failed: 0 });
+  expect(r.sent).toHaveLength(1);
+});
+
+test('an unanswered put that shows later is adopted without a conflict copy', async () => {
+  // The first put does not answer; the host applies it late, right before the retry reaches it. Meanwhile the
+  // workspace changes again.
+  const r = await rig(withOld(), async (w, index, rig) => {
+    if (index === 0) return { kind: 'unanswered' };
+    if (index === 1) {
+      await rig.land(rig.sent[0]);
+      await putPlain(rig.pair.ws, 'a.txt', 'v2\n');
+    }
+    return undefined;
+  });
+  const old = nonceOf(await fsp.readFile(join(r.pair.repo, r.rel('a.txt'))));
+  await edit(r, 'a.txt', 'v1\n');
+  await r.settle();
+  r.engine.enqueueWorkspace('a.txt');
+  await r.settle();
+
+  const sent = puts(r.sent);
+  const first = nonceOf(sent[0].data);
+  // The retry expected the recorded (old) nonce and found the late write.
+  expect(sent[1].expect).toEqual({ kind: 'nonce', nonce: old });
+  // The later change went out with the adopted nonce as expect.
+  expect(sent.at(-1)!.expect).toEqual({ kind: 'nonce', nonce: first });
+  expect((await decryptAt(r.pair.repo, r.keys, 'a.txt')).text).toBe('v2\n');
+  expect(r.engine.stats().conflicts).toBe(0);
+  expect(await listTree(r.pair.ws)).toEqual(['a.txt']);
+  expect(r.issues).toEqual([]);
+});
+
+for (const shown of [0, 1] as const) {
+  test(`two unanswered puts in a row: whichever nonce shows is adopted without a conflict copy (${shown === 0 ? 'the first' : 'the second'})`, async () => {
+    const r = await rig(withOld());
+    r.writer.next({ kind: 'unanswered' }, { kind: 'unanswered' }, { kind: 'changed' });
+    await edit(r, 'a.txt', 'v1\n');
+    const sent = puts(r.sent);
+    expect(sent).toHaveLength(3);
+
+    await r.land(sent[shown]);
+    await putPlain(r.pair.ws, 'a.txt', 'v2\n');
+    r.engine.enqueueRepo(r.rel('a.txt'));
+    r.engine.enqueueWorkspace('a.txt');
+    await r.settle();
+
+    const last = puts(r.sent).at(-1)!;
+    expect(last.expect).toEqual({ kind: 'nonce', nonce: nonceOf(sent[shown].data) });
+    expect((await decryptAt(r.pair.repo, r.keys, 'a.txt')).text).toBe('v2\n');
+    expect(r.engine.stats().conflicts).toBe(0);
+    expect(await listTree(r.pair.ws)).toEqual(['a.txt']);
+  });
+}
+
+test('adopting an earlier mark keeps the marks sent after it', async () => {
+  const r = await rig(withOld());
+  r.writer.next({ kind: 'unconfirmed' }, { kind: 'unconfirmed' });
+  await edit(r, 'a.txt', 'v1\n');
+  await edit(r, 'a.txt', 'v2\n');
+  const [first, second] = puts(r.sent);
+
+  await r.land(first);
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.settle();
+  // The record stays at the second nonce and the path is still waiting for it.
+  expect(await settled(r)).toBe('unsettled');
+  expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('v2\n');
+
+  await r.land(second);
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.settle();
+  expect(await settled(r)).toBe('file');
+  expect(r.sent).toHaveLength(2);
+  expect(r.engine.stats().conflicts).toBe(0);
+});
+
+test('the retry of an unanswered put reaches the writer within the same fullRescan', async () => {
+  const r = await rig(withOld());
+  const old = nonceOf(await fsp.readFile(join(r.pair.repo, r.rel('a.txt'))));
+  await putPlain(r.pair.ws, 'a.txt', 'new\n');
+  r.writer.next({ kind: 'unanswered' });
+
+  await r.engine.fullRescan();
+
+  const sent = puts(r.sent);
+  expect(sent).toHaveLength(2);
+  expect(sent[1].expect).toEqual({ kind: 'nonce', nonce: old });
+  expect((await decryptAt(r.pair.repo, r.keys, 'a.txt')).text).toBe('new\n');
+});
+
+test('adopting a write queues the workspace path', async () => {
+  const r = await rig();
+  r.writer.next({ kind: 'unconfirmed' });
+  await edit(r, 'a.txt', 'v1\n');
+  // Changed again, with its watcher event lost.
+  await putPlain(r.pair.ws, 'a.txt', 'v2\n');
+
+  await r.land(r.sent[0]);
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.settle();
+
+  expect(puts(r.sent)).toHaveLength(2);
+  expect((await decryptAt(r.pair.repo, r.keys, 'a.txt')).text).toBe('v2\n');
+});
+
+test('an ok result drops an older memory at the same path', async () => {
+  const r = await rig(withOld());
+  r.writer.next({ kind: 'unconfirmed' }, { kind: 'ok' });
+  await edit(r, 'a.txt', 'v1\n');
+  await edit(r, 'a.txt', 'v2\n');
+
+  // Nothing was written: the repo still shows the old file, and without a memory it is taken as before.
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.engine.idle();
+  expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('old\n');
+});
+
+test('no memory is kept for ok results', async () => {
+  const r = await rig(withOld());
+  const old = await fsp.readFile(join(r.pair.repo, r.rel('a.txt')));
+  await edit(r, 'a.txt', 'new\n');
+  expect(r.sent).toHaveLength(1);
+
+  // Git puts the old file back: taken at once, no wait for a memory.
+  await fsp.writeFile(join(r.pair.repo, r.rel('a.txt')), old);
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.engine.idle();
+  expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('old\n');
+});
+
+test('after the memory expires an old nonce that keeps showing is taken from the repo as before', async () => {
+  const r = await rig(withOld());
+  r.writer.next({ kind: 'unconfirmed' });
+  await edit(r, 'a.txt', 'new\n');
+
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.settle();
+  expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('new\n');
+
+  r.advance(UNCONFIRMED_TTL_MS + 1);
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.settle();
+  expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('old\n');
+});
+
+test('a third nonce clears the memory and is judged as before', async () => {
+  const r = await rig(withOld());
+  r.writer.next({ kind: 'unconfirmed' });
+  await edit(r, 'a.txt', 'new\n');
+
+  await putCipher(r.pair.repo, r.keys, 'a.txt', 'theirs\n');
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.engine.idle();
+
+  expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('theirs\n');
+  expect(r.engine.stats().conflicts).toBe(0);
+});

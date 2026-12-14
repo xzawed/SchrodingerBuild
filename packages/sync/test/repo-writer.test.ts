@@ -349,22 +349,6 @@ test('no-session counts repoUnapplied and does not retry', async () => {
   expect(issues).toEqual([]);
 });
 
-test('unconfirmed and unanswered are retried as failed (until Task 4 remembers them)', async () => {
-  const pair = await tmpPair();
-  const keys = makeKeys();
-  const { engine, writer, issues } = scriptedEngine(pair, keys);
-  await engine.initialLoad();
-  await putPlain(pair.ws, 'a.txt', 'a\n');
-  writer.next({ kind: 'unconfirmed' }, { kind: 'unanswered' });
-
-  engine.enqueueWorkspace('a.txt');
-  await engine.idle();
-
-  expect(puts(writer.writes)).toHaveLength(3);
-  expect(engine.stats().repoWrites).toBe(1);
-  expect(issues).toEqual([]);
-});
-
 async function oldVersionRepo(): Promise<{ pair: Pair; keys: KeyRing; repoRel: string; oldNonce: string }> {
   const pair = await tmpPair();
   const keys = makeKeys();

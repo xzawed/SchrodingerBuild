@@ -64,6 +64,8 @@ export {
   type SettleOutcome,
   SyncEngine,
   type SyncEngineOptions,
+  UNCONFIRMED_RECHECK_MS,
+  UNCONFIRMED_TTL_MS,
   type SyncIssue,
   type SyncIssueCode,
 } from './engine.js';
