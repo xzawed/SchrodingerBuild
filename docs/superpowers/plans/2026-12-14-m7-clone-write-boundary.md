@@ -497,7 +497,7 @@ Task 1 Step 6에서 하나씩 부른 호스트 반영이 직접 쓰기의 4.1–
 - **`put`:** 설계 5.4의 1–8 그대로다. 1의 `lstat`이 일반 파일이 아니거나(링크, 폴더, 그 밖) 오류를 내면(`EACCES` 포함) 열지 않고 `failed`다. 컨테이너가 보낼 곳에 만든 링크는 Windows 호스트에서 대개 `lstat`·`open`이 `EACCES`이고, 가끔 Windows 심볼릭 링크로 보여 `open`이 대상을 따라간다(보고서 S4). 그래서 1(`lstat`)과 2(연 핸들이 같은 파일 ID)가 둘 다 필요하다. 7의 "정리 시작" 확인은 이름 바꾸기 바로 앞이다. 이름 바꾸기가 `EPERM`·`EBUSY`·`EACCES`이면 `renameRetryMs`대로 다시 하고, 다 실패하면 `failed`다. 어느 단계에서 끝나든 남은 임시 파일과 보낼 곳 항목을 지운다.
 - **`remove`, `mkdir`, `prune`:** 설계 5.4 그대로다. `prune`은 클론 루트에서 멈춘다.
 - **로그:** 결과가 모두 `ok`가 아닌 호출마다 `repo apply: ok=<n> changed=<n> rejected=<n> failed=<n> no-session=<n>` 한 줄, `invalid`이면 `repo apply: invalid arguments` 한 줄이다.
-- **`cleanupHostSide`:** 보낼 곳의 모든 항목을 링크를 따라가지 않고 지운다. `readdir`의 `Dirent`가 폴더이고 `lstat`도 링크 아닌 폴더이면 안을 걸어 지운 뒤 `rmdir`한다. 그 밖은 `unlink`하고, `EPERM`이면 `rmdir`한다(컨테이너가 만든 폴더 링크는 `unlink`가 `EPERM`이고 `rmdir`이 링크만 지운다). `fs.rm`은 쓰지 않는다(먼저 `lstat`해 `EACCES`로 실패한다. 보고서 S4). 클론을 링크를 따라가지 않고 걸어(루트 `.git`은 건너뜀) `.sbtmp-`로 시작하는 일반 파일만 지운다. 직접 부르지 않고 `cleanupIfGone`을 거친다.
+- **`cleanupHostSide`:** 보낼 곳의 모든 항목을 링크를 따라가지 않고 지운다. `readdir`의 `Dirent`가 폴더이고 `lstat`도 링크 아닌 폴더이면 안을 걸어 지운 뒤 `rmdir`한다. 그 밖은 `unlink`하고, `EPERM`이면 `rmdir`한다(컨테이너가 만든 폴더 링크는 `unlink`가 `EPERM`이고 `rmdir`이 링크만 지운다). `fs.rm`은 쓰지 않는다(링크가 `EACCES`로 보이는 대부분의 회차에서 먼저 `lstat`해 실패했다. 보고서 S4). 클론을 링크를 따라가지 않고 걸어(루트 `.git`은 건너뜀) `.sbtmp-`로 시작하는 일반 파일만 지운다. 직접 부르지 않고 `cleanupIfGone`을 거친다.
 
 - [ ] **Step 1: 실패하는 시험을 쓴다** (`test/repo-apply.test.ts`)
 
