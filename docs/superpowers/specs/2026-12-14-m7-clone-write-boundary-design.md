@@ -1,7 +1,7 @@
 # M7 클론 쓰기 경계 설계: 컨테이너가 호스트 클론에 직접 쓰지 않는다
 
 - 작성: 2026-12-14
-- 상태: **승인됨(2026-12-14).** 요청자가 승인했다(10장). 구현 계획: `docs/superpowers/plans/2026-12-14-m7-clone-write-boundary.md`. 구현자 점검(설계만 읽고 계획을 세울 사람의 질문 셋)과 Grok 교차 검토 세 번(첫 검토 MUST 4·SHOULD 5, 재검토 MUST 1·SHOULD 3, 셋째 MUST 1)을 반영했다.
+- 상태: **구현(실측 전).** 승인 2026-12-14, 요청자가 승인했다(10장). 계획의 Task 1–9를 구현했고, 실측(7.2)은 Task 10이다. 구현 계획: `docs/superpowers/plans/2026-12-14-m7-clone-write-boundary.md`. 구현자 점검(설계만 읽고 계획을 세울 사람의 질문 셋)과 Grok 교차 검토 세 번(첫 검토 MUST 4·SHOULD 5, 재검토 MUST 1·SHOULD 3, 셋째 MUST 1)을 반영했다.
 - 상위 문서: 로드맵(`2026-12-11-phase1-completion-roadmap-design.md`) 7장 W10 순서 1. M3-B 설계(`2026-11-28-m3b-dev-loop-design.md`) 11장 첫 항목, 5.7(`.git`의 다른 이름), 5.12(호스트 클론 검사), 9장 L7. M4 설계(`2026-11-29-m4-git-diff-merge-design.md`) 12장(심은 `.gitattributes`). 편집 구조는 M2 설계(`2026-10-28-m2-editor-core-design.md`)를 따른다. 이 범위 안에서 이 문서와 다르면 이 문서가 우선한다.
 - 범위: 개발 컨테이너의 `/repo` 마운트, 동기화 엔진의 저장소 쓰기, 호스트가 대신 쓰는 경로, 그에 딸린 정리와 문서. CLI(`sbuild build`·`run`)는 범위 밖이다. 이미 암호문을 읽기 전용으로 붙인다(`packages/cli/src/docker-args.ts`).
 
@@ -155,6 +155,15 @@ M7은 쓰기 자체를 막는다. 컨테이너는 클론을 읽기만 하고, �
   - 묶음(5.7)은 묶음 안의 연산을 모두 확인한 뒤 돌려준다.
   - 늦게 보이는 일이 잦아 R5 기준을 넘기거나 저장 반영이 눈에 띄게 늦으면 5.12대로 멈춘다.
 - 호스트 감시는 호스트가 쓴 파일도 보고 `WS.repoChanged`를 보낸다. 엔진은 nonce가 같아 아무것도 하지 않는다(지금과 같다). 보낼 곳은 감시하지 않는다.
+
+**[M7 구현]** 계획(`docs/superpowers/plans/2026-12-14-m7-clone-write-boundary.md` "계획에서 정한 값")에서 정한 값이다.
+
+- 명령: 한 번에 연산 `MAX_REPO_OPS = 256`개, 시간 상한 `REPO_APPLY_TIMEOUT_MS = 30_000`(S1의 256개 왕복 p95 52–56 ms). 호스트는 한 세션의 명령을 받은 순서대로 하나씩 처리한다.
+- 보이기 기다림: 한 호출당 `VISIBLE_WAIT_MS = 250`, `VISIBLE_POLL_MS = 25`마다 본다(S2의 p99 5.1 ms). 확인되지 않은 쓰기는 `UNCONFIRMED_TTL_MS = 30_000` 동안 기억하고 `UNCONFIRMED_RECHECK_MS = 250`마다 다시 읽는다.
+- 호스트의 이름 바꾸기는 `EPERM`·`EBUSY`·`EACCES`에 25·75·200 ms 뒤 다시 하고, 다 실패하면 `failed`다(S2). 복사는 1 MiB 버퍼로 하고 임시 파일을 닫기 전에 `datasync`한다. 보낼 곳 항목은 `open(…, 'wx')`로 쓰고 닫기만 한다(S6).
+- 묶음(5.7): 전체 재검사와 재암호화만 `REPO_BATCH_OPS = 64`, `REPO_BATCH_BYTES = 32 MiB`로 묶는다(S6).
+- 끝내기(5.6): 처리 중인 반영을 2초 기다리고(합계 30초 안), 정리는 5초 상한으로 클론 검사처럼 합계 밖이다(아래 `[M7 Task 7 구현]`).
+- 마운트(5.1): 컨테이너를 띄운 직후 `docker container inspect`의 마운트에서 `/repo`가 `RW: false`이고 `/outbox`가 있는지 보고, 아니면 지우고 멈춘다(`repoMountUnsafe`).
 
 ### 5.6 실패, 재시도, 세션 끝
 

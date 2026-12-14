@@ -377,6 +377,7 @@ M3-B 하네스(`scripts/e2e/m3b.mjs`, 큐 단계)를 넓혀 잰다. 편집기는
 - 내용으로 이름 바꿈을 짝짓기.
 - 컨테이너 창의 스테이징과 커밋.
 - **편집 세션 중 호스트 커밋과 심은 `.gitattributes`(스파이크 S5에서 찾음, M4 밖):** 컨테이너 안 코드가 `/repo`에 평문 `.gitattributes`를 심으면, 세션 동안 사용자가 호스트에서 하는 `git add`가 암호문을 LFS 포인터로 바꾸거나 바이트를 고쳐 커밋할 수 있다. 세션 끝 클론 검사는 그 뒤에야 찾는다. 세션 중의 주기 검사, 또는 사용자 안내(`docs/extension.md`)를 검토한다.
+  - **[M7 구현]** M7부터 `/repo`가 읽기 전용이라 컨테이너 안 코드는 `.gitattributes`를 클론에 심을 수 없다. 반영 명령은 암호화된 이름만 받고, 평문 이름인 `.gitattributes`는 `rejected`다. 아래 세션 중 검사는 뒷받침으로 남는다(M7 설계 5.9).
   - **[W8 실측]** 세션 중 주기 검사를 더했다(로드맵 W8, `packages/ext-ui/src/session-scan.ts`). 30초마다 같은 `scanClone`과 기준으로 보고, 낯선 항목의 개수만 알린다(`cloneForeignEntriesMidSession`). 사용자의 호스트 git은 막지 않는다. 2026-12-13에 두 편집기로 실측했다(`docs/superpowers/reports/2026-12-13-w8-e2e.md`).
 - **VS Code 1.120에서 편집을 시작하지 못함(M4 실측에서 찾음, M4 밖):** VS Code 1.120.0의 컨테이너 창에서 `WS.start`가 `TypeError: nameKey must be 32 bytes`로 실패해 세션이 바로 끝났다. 최상위 인자의 `Uint8Array`가 바이트로 오지 않은 것으로 보인다(M2-B1 실측의 Cursor 객체 인자와 같은 오류). 인자 형식은 M2(`09d2b03`)부터 같고, 앞선 실측은 VS Code 1.144–1.148, 이번 실측은 1.149.0에서 통과했다. 두 확장의 `engines.vscode`는 `^1.90.0`이다. 지원 하한을 올리거나 인자 전달을 고치는 것을 검토한다.
   - **[후속 처리]** 원인은 VS Code 1.132.0까지의 확장 호스트가 명령의 최상위 바이트 인자를 메시지 버퍼 전체(`ArrayBuffer`)로 넘긴 것이다(`extHostCommands`의 `return obj.buffer.buffer`). 1.132.1 보안 릴리스가 복사로 고쳤다. 지원 하한을 올렸다: `sbuild-ui`가 VS Code 1.144(실측한 가장 낮은 판) 미만에서 로그인 전에 편집 시작을 거부하고(`editorTooOld`), 두 확장의 `engines.vscode`는 Cursor 엔진 판에 맞춰 `^1.128.0`이다. 인자 형식은 바꾸지 않았다. 받는 쪽에서 고칠 수 없기 때문이다(첫 키를 지울 때 버퍼 전체가 0이 된다). 문서: `docs/extension.md` "편집기 버전".

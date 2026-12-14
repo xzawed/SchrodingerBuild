@@ -57,9 +57,9 @@ pnpm test
 **편집 흐름**(상세는 M2 설계 3·4장과 `docs/extension.md`):
 
 1. 로컬 창(호스트 클론, 암호문)에서 편집 시작 → 비밀번호 + OTP 로그인 → 편집 세션 발급. 로그인 토큰은 발급에만 쓰고 버린다.
-2. `sbuild-ui`가 `runArgs`(`packages/ext-ui/src/container.ts`, 고정 인자는 `run-flags.json`)로 컨테이너를 띄운다. 루트는 읽기 전용이고 평문은 tmpfs에만 있다. 호스트와는 암호문 바인드 마운트(`/repo`, `/drafts`, `/ignored`)로만 오간다. `/repo/.git`은 읽기 전용이다(M3-B D6).
+2. `sbuild-ui`가 `runArgs`(`packages/ext-ui/src/container.ts`, 고정 인자는 `run-flags.json`)로 컨테이너를 띄운다. 루트는 읽기 전용이고 평문은 tmpfs에만 있다. 호스트와는 암호문 바인드 마운트(`/repo`, `/drafts`, `/ignored`, `/outbox`)로만 오간다. `/repo`는 `.git`까지 읽기 전용이다(M7, M3-B D6). 띄운 뒤 `docker container inspect`로 그 마운트를 확인하고, 아니면 지우고 멈춘다(`mountVerdict`).
 3. 창이 컨테이너 연결 창으로 바뀐다. `sbuild-ui`는 `extensionKind`가 `ui`라 그 창에서도 호스트에서 돌고, `sbuild-workspace`(`workspace`)는 컨테이너에서 돈다. UI가 `WS.*` 명령을 `vscode.commands.executeCommand`로 부르고, 키도 그 인자로 메모리에서 넘어간다.
-4. `WS.start`를 받은 엔진이 `/repo`를 `/workspace`에 복호화해 풀고, 이후 양쪽 변경을 엔진의 직렬 작업 큐에서 반영한다. 저장소 쓰기는 원자적이다(`.sbtmp-` 임시 파일 → 이름 바꾸기). 컨테이너 안 `fs.watch`는 호스트 변경을 받지 못하므로 `sbuild-ui`가 호스트 저장소를 감시해 `WS.repoChanged`로 알린다.
+4. `WS.start`를 받은 엔진이 `/repo`를 `/workspace`에 복호화해 풀고, 이후 양쪽 변경을 엔진의 직렬 작업 큐에서 반영한다. 저장소 쓰기는 호스트가 한다. 엔진이 암호문을 `/outbox`에 두고 `sbuild.ui.repo.apply`로 부탁하면, `sbuild-ui`(`packages/ext-ui/src/repo-apply.ts`)가 확인한 뒤 원자적으로 쓴다(`.sbtmp-` 임시 파일 → 이름 바꾸기). 엔진은 `/repo`에 보인 뒤에만 쓰기가 끝난 것으로 본다(M7). 컨테이너 안 `fs.watch`는 호스트 변경을 받지 못하므로 `sbuild-ui`가 호스트 저장소를 감시해 `WS.repoChanged`로 알린다.
 5. `SessionMonitor`가 서버 상태 확인으로 만료·폐기·연락 두절을 판정한다. `WS.ping`이 생존 파일을 갱신한다. 핑이 끊기면 `sbuild-workspace`는 키를 지우고 동기화를 멈추고(`PING_DEADLINE_MS`), PID 1의 `images/common/sbuild-watch`는 컨테이너를 끝낸다(`SBUILD_ALIVE_TIMEOUT_SEC`, `runArgs`가 고정).
 6. 세션이 끝나면 `end-session.ts`가 저장 → 임시본 → `WS.stop`(키 삭제) → 편집기 닫기 → 컨테이너 삭제·토큰 처리 순서로 정리한다. 기다리는 단계마다 시간 상한이 있다(`end-rules.ts`, 합계를 시험으로 고정). 그다음 컨테이너가 지워진 것을 확인하면 호스트 클론을 검사하고(`clone-check.ts`), 깨끗할 때만 클론을 다시 연다(M3-B 설계 5.12).
 
@@ -77,7 +77,7 @@ pnpm test
 - 도우미 이미지 태그는 `sbuild-helper:<CLI 버전>-<dist/helper 내용 해시 12자>`라서, 도우미 코드를 바꿔도 CLI 버전을 올리지 않아도 된다. 감시는 CLI 패키지의 `dist/guard`를 그대로 붙이므로 태그가 없고, 패키지에서 실행 비트를 지켜야 한다(`publishConfig.executableFiles`, `scripts/check-cli-pack.mjs`). 설계 5.11.
 - `images/`를 바꾸면 `packages/ext-ui/package.json`의 버전을 올린다. 기본 이미지 태그가 `sbuild-dev-<언어>:<sbuild-ui 버전>`이고, 같은 태그가 있으면 다시 빌드하지 않는다(`local-window.ts`).
 - 키 버퍼는 쓴 뒤 `zeroize`한다. 0으로 채운 키로는 암호화하지 않는다.
-- 엔진이 저장소에 쓰는 항목은 암호화된 이름의 일반 파일과 폴더, `.sbtmp-` 임시 파일뿐이다. 이를 바꾸면 세션 끝 클론 검사(`packages/ext-ui/src/clone-check.ts`)도 바꾼다. 그 검사가 그 밖의 항목을 컨테이너 안 코드가 쓴 것으로 본다.
+- 클론에 쓰는 곳은 `packages/ext-ui/src/repo-apply.ts`뿐이다(M7). 쓰는 항목은 암호화된 이름의 일반 파일과 폴더, `.sbtmp-` 임시 파일이다. 받는 형식(`isEncryptedName`)을 바꾸면 세션 끝 클론 검사(`packages/ext-ui/src/clone-check.ts`)도 바꾼다. 그 검사가 그 밖의 항목을 세션 중에 생긴 낯선 항목으로 본다. `runArgs`의 `/repo` 마운트에서 `readonly`를 빼지 않는다.
 - 충돌 표시 쓰기는 엔진 큐를 거친다(`writeMergeResult`). 큐 밖에서 작업 공간이나 저장소에 쓰면 동기화와 엇갈려, 사용자 편집을 덮거나 충돌 사본을 만든다. 경로 정착과 "지우기"도 같은 큐의 `settlePath`로 한다.
 - 컨테이너 실행 인자는 `runArgs` 하나로만 만든다. `run-flags.json`은 `images/test-images.mjs`도 읽는다.
 - 모든 컨테이너는 `--ulimit core=1`로 띄운다(개발 컨테이너는 `run-flags.json`, CLI는 `docker-args.ts`의 `common`). WSL은 VM 안의 코어 덤프를 호스트의 `%TEMP%\wsl-crashes`로 보내고, 커널은 이 파이프 덤프에 한도 0을 적용하지 않는다. 빼거나 0으로 바꾸지 않는다(M5-B2 실측, `docs/operations/plaintext-locations.md`). 컨테이너 안에서 그 한도를 바꾸지 못하게 하는 seccomp 프로필(`scripts/lib/seccomp.mjs`)도 빼지 않는다. 개발 컨테이너는 `runArgs`가, CLI는 `common`이 붙인다.

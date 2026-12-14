@@ -59,7 +59,7 @@ Git, remotes and backups only ever see the left side. The right side exists whil
   <img src="docs/assets/readme/architecture-en.svg" width="100%" alt="Architecture. Top: the self-hosted key server with PostgreSQL holding wrapped keys, and the Git remote holding encrypted files. Developer PC: sbuild-ui and the sbuild CLI get keys from the key server; the host clone holds encrypted files and plain Git metadata and syncs with the Git remote. Docker: the dev container runs sbuild-workspace with keys in memory and plaintext in tmpfs, connected to the clone by a ciphertext /repo bind mount; the build and run containers use a no-network helper and a tmpfs volume, reading the clone read-only.">
 </p>
 
-- **The sync engine writes only ciphertext into the host clone.** Edits are encrypted and written back atomically. The clone reaches the container as a bind mount whose `.git` is read-only. If code in the container writes anything else into the clone, the end-of-session check catches it and the clone is not reopened.
+- **Only ciphertext reaches the host clone.** The clone reaches the container as a read-only bind mount. The sync engine encrypts each edit and hands it to sbuild-ui on the host, which checks the file format and the encrypted name and writes it atomically. Code in the container cannot write into the clone. As a backstop, the end-of-session check looks for anything else that appeared in the clone, and such a clone is not reopened.
 - **Keys travel in memory.** The host extension hands keys to the container as VS Code command arguments, never as Docker run arguments, environment variables, labels or files, and the container zeroes them when the session ends.
 - **The server holds keys, not code.** It hands keys only to authenticated members, records security-relevant actions in an audit log, and never returns the master key.
 
@@ -94,7 +94,8 @@ sequenceDiagram
   WS->>WS: Decrypt into /workspace (tmpfs)
   par While you edit
     Dev->>WS: Edit and save
-    WS->>Clone: Encrypt and write atomically
+    WS->>UI: Encrypt and ask the host to apply
+    UI->>Clone: Check and write atomically
   and Every 30 seconds
     UI->>Srv: Heartbeat
     UI->>WS: Ping

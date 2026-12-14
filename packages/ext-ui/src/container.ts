@@ -232,6 +232,38 @@ export async function resolveImportSource(p: { source: string; repoPath: string;
  * A custom image's stderr carries its name, and with an import source it can carry the bind source path. Docker's error
  * for a seccomp profile it cannot open names the profile path, which holds the user name: that path is replaced.
  */
+export type MountVerdict = 'ok' | 'repo-writable' | 'no-outbox' | 'unreadable';
+
+/**
+ * Checks the started container's mounts (`docker container inspect --format '{{json .Mounts}}'`), M7 Task 9: `ok` only
+ * when exactly one mount is at `/repo` with `RW` exactly false and one is at `/outbox`. No `/repo`, two of them or
+ * output that is not that shape is `unreadable`. Only the verdict is logged.
+ */
+export function mountVerdict(json: string): MountVerdict {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return 'unreadable';
+  }
+  if (!Array.isArray(parsed)) return 'unreadable';
+  const at = (destination: string) => {
+    const found: Array<Record<string, unknown>> = [];
+    for (const m of parsed as unknown[]) {
+      if (m === null || typeof m !== 'object' || Array.isArray(m)) return undefined;
+      const d = Object.hasOwn(m, 'Destination') ? (m as Record<string, unknown>).Destination : undefined;
+      if (typeof d !== 'string') return undefined;
+      if (d === destination) found.push(m as Record<string, unknown>);
+    }
+    return found;
+  };
+  const repo = at(REPO_ROOT);
+  const outbox = at(OUTBOX_ROOT);
+  if (repo === undefined || outbox === undefined || repo.length !== 1) return 'unreadable';
+  if (!Object.hasOwn(repo[0], 'RW') || repo[0].RW !== false) return 'repo-writable';
+  return outbox.length === 0 ? 'no-outbox' : 'ok';
+}
+
 export function dockerRunFailureLog(p: { code: number; stderr: string; custom: boolean; importing: boolean; seccompProfile?: string }): string {
   if (p.custom || p.importing) return `docker run exited ${p.code}`;
   const stderr = p.seccompProfile ? p.stderr.split(p.seccompProfile).join('<seccomp profile>') : p.stderr;
@@ -574,9 +606,11 @@ export function runArgs(p: {
     `io.sbuild.project=${p.projectId}`,
     '--label',
     `io.sbuild.clone=${p.cloneId}`,
+    // M7: the container never writes the clone; the engine hands its writes to the host through /outbox.
     '--mount',
-    `type=bind,source=${p.repoPath},target=${REPO_ROOT}`,
+    `type=bind,source=${p.repoPath},target=${REPO_ROOT},readonly`,
     // D6: code in the container must not plant git hooks or config that the host's git would run.
+    // Kept even with /repo read-only, so neither depends on the other.
     '--mount',
     `type=bind,source=${join(p.repoPath, '.git')},target=${REPO_ROOT}/.git,readonly`,
     ...(p.dotGitAliases ?? []).flatMap((alias) => ['--mount', `type=bind,source=${join(p.repoPath, '.git')},target=${REPO_ROOT}/${alias},readonly`]),

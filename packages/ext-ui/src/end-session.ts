@@ -296,7 +296,7 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
     const choice = await ctx.prompts.message(
       'cloneForeignEntries',
       'warn',
-      `SchrodingerBuild: 편집 중에 저장소 폴더에 암호문이 아닌 항목이 ${count} 새로 생기거나 바뀌었습니다. 컨테이너 안에서 돈 코드가 만든 것일 수 있습니다. 확인하기 전에는 이 폴더를 편집기로 열지 마세요. 파일 탐색기로 이 폴더나 이 폴더가 든 폴더를 열지 말고(바로가기·desktop.ini 같은 파일은 원격 서버에 연결할 수 있습니다), 경로를 복사해 명령줄에서 확인하세요.`,
+      `SchrodingerBuild: 편집 중에 저장소 폴더에 암호문이 아닌 항목이 ${count} 새로 생기거나 바뀌었습니다. 편집 세션 중에 생긴 것입니다. 직접 만든 것이 아니면 확인하세요. 확인하기 전에는 이 폴더를 편집기로 열지 마세요. 파일 탐색기로 이 폴더나 이 폴더가 든 폴더를 열지 말고(바로가기·desktop.ini 같은 파일은 원격 서버에 연결할 수 있습니다), 경로를 복사해 명령줄에서 확인하세요.`,
       { modal: true },
       copyPath,
       open,
