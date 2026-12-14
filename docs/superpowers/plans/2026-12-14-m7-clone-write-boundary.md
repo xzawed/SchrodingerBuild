@@ -365,8 +365,8 @@ Expected: PASS. 기존 엔진 시험은 고치지 않고 통과한다(설계 6�
 type RepoMark = string;
 interface Unconfirmed {
   before: RepoMark;
-  /** Every mark the engine sent for this path since `before`, each with the record it brings once it shows. */
-  afters: Map<RepoMark, { plainRel?: string; plainHash?: string }>;
+  /** Every mark the engine sent for this path since `before`, in the order sent, each with the record it brings once it shows. */
+  afters: Array<{ mark: RepoMark; plainRel?: string; plainHash?: string }>;
   until: number;
 }
 private readonly unconfirmed = new Map<string /* repoRel */, Unconfirmed>();
@@ -380,7 +380,11 @@ private readonly unconfirmed = new Map<string /* repoRel */, Unconfirmed>();
   - `ok`는 그 경로(`prune`이면 지운 폴더들)의 기억을 지운다.
 - **보는 함수:** `private async unconfirmedAt(repoRel): Promise<'clear' | 'stale'>`
   - 기억이 없거나 기한이 지났으면 지우고 `clear`다.
-  - 지금 표시(`repoMark`, 폴더는 `dir`)가 `afters`의 하나이면 엔진이 쓴 것이다. 그 표시의 기록으로 맞추고(`plainHash`가 있으면 그 nonce와 해시로 두고, `plainRel`만 있으면 기록을 지운다), 기억을 지우고, `plainRel`이 있으면 `enqueueWorkspace(plainRel)`를 한 뒤 `clear`다. 그사이 작업 공간이 더 바뀌었으면 그 바뀜이 새 nonce를 기대로 다시 앞으로 간다(설계 5.5).
+  - 지금 표시(`repoMark`, 폴더는 `dir`)가 `afters`의 하나(M)이면 엔진이 쓴 것이다.
+    - 기록을 M의 것으로 맞춘다(`plainHash`가 있으면 그 nonce와 해시, `plainRel`만 있으면 기록을 지움). 단 기록이 이미 M보다 뒤에 보낸 표시이면(`unconfirmed`로 앞서 맞춘 경우) 그대로 둔다.
+    - `afters`에서 M과 그보다 먼저 보낸 것을 지우고 `before`를 M으로 둔다. 그 뒤에 보낸 쓰기가 호스트에 이미 반영됐을 수 있기 때문이다(Grok 계획 재검토).
+    - `plainRel`이 있으면 `enqueueWorkspace(plainRel)`를 한다. 그사이 작업 공간이 더 바뀌었으면 그 바뀜이 기록의 nonce를 기대로 다시 앞으로 간다(설계 5.5).
+    - `afters`가 비면 기억을 지우고 `clear`, 남았으면 `stale`이다.
   - `before`이면 `stale`이다. 보이는 저장소가 아직 옛 것이다.
   - 그 밖이면(다른 쪽이 바꿈) 기억을 지우고 `clear`다.
   - `unconfirmedUnder(repoRel)`는 그 경로와 그 아래 기억마다 `unconfirmedAt`을 돌려 하나라도 `stale`이면 `stale`이다.
@@ -415,7 +419,8 @@ private readonly unconfirmed = new Map<string /* repoRel */, Unconfirmed>();
 - `writeMergeResult is stale while a write is unconfirmed, before it reads or catches up with the repo`
 - `rekey counts changed while a write is unconfirmed`
 - `an unanswered put that shows later is adopted without a conflict copy`(Review Focus 4): 다시 시도가 호스트에 가서 `changed`를 받고, 새 nonce가 보이면 기록이 그것으로 맞춰진다. 그사이 작업 공간이 더 바뀌었으면 그 바뀜이 새 nonce를 기대로 다시 `put`된다. 충돌 사본 0.
-- `two unanswered puts in a row: whichever nonce shows is adopted without a conflict copy`: `next({ kind: 'unanswered' }, { kind: 'unanswered' }, { kind: 'changed' })`. 시험이 첫 `put`의 쓰기를 한 뒤 작업 공간을 더 바꾼다. 첫 nonce가 보이면 그 기록이 맞춰지고 바뀐 내용이 첫 nonce를 기대로 `put`된다. 충돌 사본 0
+- `two unanswered puts in a row: whichever nonce shows is adopted without a conflict copy`: `next({ kind: 'unanswered' }, { kind: 'unanswered' }, { kind: 'changed' })`. 두 가지로 돌린다. (가) 시험이 첫 `put`의 쓰기를 한다. (나) 둘째 `put`의 쓰기를 한다. 그 뒤 작업 공간을 더 바꾼다. 보인 nonce의 기록(그 `put`의 해시)이 맞춰지고, 바뀐 내용이 그 nonce를 기대로 `put`된다. 충돌 사본 0
+- `adopting an earlier mark keeps the marks sent after it`: 첫 `put`은 `unconfirmed`, 둘째 `put`(첫 nonce를 기대로)도 `unconfirmed`. 첫 nonce가 먼저 보이면 기록이 첫 nonce로 맞춰지되 기억에 둘째가 남고, 둘째가 보이면 둘째로 맞춰진다. 충돌 사본 0
 - `the retry of an unanswered put reaches the writer within the same fullRescan`: `fullRescan()`이 끝났을 때 `writes`에 그 경로의 `put`이 둘이다(미룬 타이머에 기대지 않는다. Grok 계획 검토 MUST)
 - `adopting a write queues the workspace path`
 - `an ok result drops an older memory at the same path`
