@@ -88,6 +88,13 @@
     { "step": "mark", "window": "container", "label": "r3-start" },
     { "step": "plantJunction", "window": "container" },
     {
+      "step": "waitFor",
+      "window": "container",
+      "condition": { "kind": "messageShown", "id": "cloneForeignEntriesMidSession" },
+      "timeoutMs": 120000
+    },
+    { "step": "mark", "window": "container", "label": "r3-junction-warned" },
+    {
       "step": "containerCheck",
       "window": "container",
       "label": "r3-outbox-entries",
