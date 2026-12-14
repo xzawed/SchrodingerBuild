@@ -28,6 +28,7 @@ import {
   LongJobInterruptedError,
   type MergeWriteOutcome,
   type RepoRekeyResult,
+  type RepoWriter,
   type SettleOutcome,
   SyncEngine,
   type SyncEngineOptions,
@@ -63,6 +64,7 @@ import {
   workspaceRel,
 } from '../src/session.js';
 import type { GitHost } from '../src/git-model.js';
+import { NO_OUTBOX_MESSAGE, REPO_BATCH_BYTES, REPO_BATCH_OPS } from '../src/host-repo-writer.js';
 
 vi.mock('@sbuild/crypto', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@sbuild/crypto')>();
@@ -185,6 +187,7 @@ interface FakeControllerOptions {
   setup?: (engine: ReturnType<typeof fakeEngine>) => void;
   git?: GitHost;
   onGitChange?: () => void;
+  createRepoWriter?: () => RepoWriter;
 }
 
 /** A controller over fake engines that records every KeyRing it was given. */
@@ -225,6 +228,8 @@ async function fakeController(opts: FakeControllerOptions = {}) {
     readProjectConfig: opts.readProjectConfig,
     git: opts.git,
     onGitChange: opts.onGitChange,
+    outboxRoot: join(dir, 'outbox'),
+    ...(opts.createRepoWriter === undefined ? {} : { createRepoWriter: opts.createRepoWriter }),
   });
   return {
     ctl,
@@ -970,6 +975,49 @@ test('a missing /ignored or /drafts turns that feature off with one warning and 
   });
   expect(await readdir(noDrafts.drafts)).toEqual([]);
   await noDrafts.ctl.stop();
+});
+
+test('a session with a repo writer does not start without the outbox folder', async () => {
+  const writer: RepoWriter = { apply: async () => [], removeTemps: async () => 0 };
+  const createRepoWriter = vi.fn(() => writer);
+  const c = await fakeController({ createRepoWriter, rootExists: (p) => !p.endsWith('outbox') });
+  const args = startArgs();
+  const dispose = vi.spyOn(KeyRing.prototype, 'dispose');
+
+  await expect(c.ctl.start(args)).rejects.toThrow();
+  // The ring made from the arguments is zeroed too, though no engine got it.
+  expect(dispose).toHaveBeenCalledTimes(1);
+  dispose.mockRestore();
+
+  expect(c.shown).toEqual([NO_OUTBOX_MESSAGE]);
+  expect(c.createEngine).not.toHaveBeenCalled();
+  expect(createRepoWriter).not.toHaveBeenCalled();
+  expect(c.ctl.active).toBe(false);
+  // The keys it was given are zeroed.
+  expect(isZero(args[1]) && isZero(args[2])).toBe(true);
+});
+
+test('a session with a repo writer hands it and the batch limits to the engine', async () => {
+  const writer: RepoWriter = { apply: async () => [], removeTemps: async () => 0 };
+  const c = await fakeController({ createRepoWriter: () => writer });
+  await c.ctl.start(startArgs());
+  const opts = c.createEngine.mock.calls[0][0];
+  expect(opts.repoWriter).toBe(writer);
+  expect(opts.batch).toEqual({ maxOps: REPO_BATCH_OPS, maxBytes: REPO_BATCH_BYTES });
+  expect(c.shown).toEqual([]);
+  await c.ctl.stop();
+});
+
+test('a session without a repo writer starts as before', async () => {
+  const asked: string[] = [];
+  const c = await fakeController({ rootExists: (p) => (asked.push(p), true) });
+  await c.ctl.start(startArgs());
+  const opts = c.createEngine.mock.calls[0][0];
+  expect(opts.repoWriter).toBeUndefined();
+  expect(opts.batch).toBeUndefined();
+  expect(asked.some((p) => p.endsWith('outbox'))).toBe(false);
+  expect(c.ctl.active).toBe(true);
+  await c.ctl.stop();
 });
 
 test('ping reports ignoredSkipped from the engine, 0 without a session', async () => {
