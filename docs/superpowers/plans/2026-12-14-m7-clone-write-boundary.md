@@ -420,7 +420,7 @@ private readonly unconfirmed = new Map<string /* repoRel */, Unconfirmed>();
 - `rekey counts changed while a write is unconfirmed`
 - `an unanswered put that shows later is adopted without a conflict copy`(Review Focus 4): 다시 시도가 호스트에 가서 `changed`를 받고, 새 nonce가 보이면 기록이 그것으로 맞춰진다. 그사이 작업 공간이 더 바뀌었으면 그 바뀜이 새 nonce를 기대로 다시 `put`된다. 충돌 사본 0.
 - `two unanswered puts in a row: whichever nonce shows is adopted without a conflict copy`: `next({ kind: 'unanswered' }, { kind: 'unanswered' }, { kind: 'changed' })`. 두 가지로 돌린다. (가) 시험이 첫 `put`의 쓰기를 한다. (나) 둘째 `put`의 쓰기를 한다. 그 뒤 작업 공간을 더 바꾼다. 보인 nonce의 기록(그 `put`의 해시)이 맞춰지고, 바뀐 내용이 그 nonce를 기대로 `put`된다. 충돌 사본 0
-- `adopting an earlier mark keeps the marks sent after it`: 첫 `put`은 `unconfirmed`, 둘째 `put`(첫 nonce를 기대로)도 `unconfirmed`. 첫 nonce가 먼저 보이면 기록이 첫 nonce로 맞춰지되 기억에 둘째가 남고, 둘째가 보이면 둘째로 맞춰진다. 충돌 사본 0
+- `adopting an earlier mark keeps the marks sent after it`: 첫 `put`은 `unconfirmed`, 둘째 `put`(첫 nonce를 기대로)도 `unconfirmed`. 기록은 둘째 nonce다. 첫 nonce가 먼저 보이면 기록은 둘째 그대로이고 기억에 둘째가 남으며 그 경로는 `stale`이다. 둘째가 보이면 기억이 없어지고 기록은 둘째 그대로다. 충돌 사본 0
 - `the retry of an unanswered put reaches the writer within the same fullRescan`: `fullRescan()`이 끝났을 때 `writes`에 그 경로의 `put`이 둘이다(미룬 타이머에 기대지 않는다. Grok 계획 검토 MUST)
 - `adopting a write queues the workspace path`
 - `an ok result drops an older memory at the same path`
