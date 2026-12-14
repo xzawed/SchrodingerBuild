@@ -166,6 +166,8 @@ export interface RepoChangedArgs {
 export const REPO_ROOT = '/repo';
 export const WORKSPACE_ROOT = '/workspace';
 export const DRAFTS_ROOT = '/drafts';
+/** Where the engine writes ciphertext for the host to apply to the clone (M7); the only writable host mount besides drafts and ignored. */
+export const OUTBOX_ROOT = '/outbox';
 export const IGNORED_ROOT = '/ignored';
 /** The plaintext source of an import, mounted read-only. */
 export const IMPORT_ROOT = '/import';
@@ -218,3 +220,20 @@ export {
   parseMarkResolvedArgs,
   parseReadObjectsArgs,
 } from './git.js';
+
+export {
+  MAX_REPO_OPS,
+  UI_REPO,
+  type RepoApplyArgs,
+  type RepoApplyResult,
+  type RepoExpect,
+  type RepoOp,
+  type RepoOpResult,
+  isEncryptedName,
+  isEncryptedRepoPath,
+  isEntryId,
+  isNonceHex,
+  isWellFormedOp,
+  parseRepoApplyArgs,
+  parseRepoApplyResult,
+} from './repo.js';
