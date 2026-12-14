@@ -1414,35 +1414,45 @@ export class SyncEngine {
     let touched = false;
     // Emptied folders are pruned once each at the end, deepest first, not once per removed file.
     const parents = new Set<string>();
-    for (const [key, entry] of [...this.state]) {
-      if (!isAtOrUnder(key, plainRel)) continue;
-      touched = true;
-      if (!(await this.insideRepo(entry.repoRel))) continue;
-      const stale = (await this.unconfirmedAt(entry.repoRel)) === 'stale';
-      // Adopting a remembered write may have changed or dropped the record.
-      const current = this.state.get(key);
-      if (current === undefined) continue;
-      // While a write is unconfirmed the record stands for the repo (M7 design 5.5).
-      const nonce = stale ? current.cipherNonce : await this.nonceOf(current.repoRel);
-      if (nonce === current.cipherNonce) {
-        const removed = await this.writeRepoOne({ op: 'remove', repoRel: current.repoRel, nonce }, { plainRel: key });
-        if (removed === 'ok') {
-          this.state.delete(key);
-          this.counters.repoDeletes++;
-          parents.add(parentRel(current.repoRel));
-          this.noteChange(key);
-        } else if (removed === 'changed') {
-          // Written since the check above: bring its content back.
-          this.state.delete(key);
+    try {
+      for (const [key, entry] of [...this.state]) {
+        if (!isAtOrUnder(key, plainRel)) continue;
+        touched = true;
+        if (!(await this.insideRepo(entry.repoRel))) continue;
+        const stale = (await this.unconfirmedAt(entry.repoRel)) === 'stale';
+        // Adopting a remembered write may have changed or dropped the record.
+        const current = this.state.get(key);
+        if (current === undefined) continue;
+        // While a write is unconfirmed the record stands for the repo (M7 design 5.5).
+        const nonce = stale ? current.cipherNonce : await this.nonceOf(current.repoRel);
+        if (nonce === current.cipherNonce) {
+          const removed = await this.writeRepoOne({ op: 'remove', repoRel: current.repoRel, nonce }, { plainRel: key });
+          if (removed === 'ok') {
+            this.state.delete(key);
+            this.counters.repoDeletes++;
+            parents.add(parentRel(current.repoRel));
+            this.noteChange(key);
+          } else if (removed === 'changed') {
+            // Written since the check above: bring its content back.
+            this.state.delete(key);
+            this.enqueueRepo(current.repoRel);
+          }
+          continue;
+        }
+        this.state.delete(key);
+        if (nonce !== undefined) {
+          // The repo changed since the last sync (e.g. git pull): bring its content back.
           this.enqueueRepo(current.repoRel);
         }
-        continue;
       }
-      this.state.delete(key);
-      if (nonce !== undefined) {
-        // The repo changed since the last sync (e.g. git pull): bring its content back.
-        this.enqueueRepo(current.repoRel);
+    } catch (err) {
+      // A later remove threw: the retry no longer sees the files already removed, so their folders are pruned now or
+      // stay behind. Best effort: the remove's error is the one the retry acts on. Not once the engine stops.
+      for (const parent of [...parents].sort(deepestFirst)) {
+        if (this.halted) break;
+        await this.pruneRepo(parent).catch(() => undefined);
       }
+      throw err;
     }
     for (const parent of [...parents].sort(deepestFirst)) await this.pruneRepo(parent);
     if (touched) return;

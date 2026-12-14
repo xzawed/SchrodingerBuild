@@ -1,5 +1,13 @@
 import { dirname, join } from 'node:path';
-import { type SyncFs, atomicWrite, errorCode, pruneEmptyDirs, readCipherNonce, removeStaleTemps } from './fs-util.js';
+import {
+  type SyncFs,
+  atomicWrite,
+  errorCode,
+  hasSymlinkAncestor,
+  pruneEmptyDirs,
+  readCipherNonce,
+  removeStaleTemps,
+} from './fs-util.js';
 
 /*
  * Every change the engine makes to the repo goes through a `RepoWriter` (M7 design 5.2). The direct writer below
@@ -58,10 +66,14 @@ function matches(state: TargetState, expect: RepoExpect): boolean {
   return state.kind === 'file' && state.nonce === expect.nonce;
 }
 
-/** Writes `repoRoot` with `fs` (the engine passes its guarded fs). */
+/**
+ * Writes `repoRoot` with `fs` (the engine passes its guarded fs). Like the host applier it answers `changed` when a
+ * folder above the path is a link, so nothing is written through one even if the engine's own check missed it.
+ */
 export function directRepoWriter(fs: SyncFs, repoRoot: string): RepoWriter {
   const abs = (repoRel: string) => join(repoRoot, ...repoRel.split('/'));
   const one = async (w: RepoWrite): Promise<RepoWriteResult> => {
+    if (await hasSymlinkAncestor(fs, repoRoot, w.repoRel)) return { kind: 'changed' };
     const target = abs(w.repoRel);
     switch (w.op) {
       case 'put': {
