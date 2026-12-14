@@ -127,7 +127,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
 - **컨테이너 실행 인자는 지금 자리에서만 만든다.** 개발 컨테이너는 `runArgs`(`packages/ext-ui/src/container.ts`), CLI는 `packages/cli/src/docker-args.ts`다.
 - **원천 사본(`moby-default.json`)은 손으로 고치지 않는다.** 바꾸는 것은 `scripts/lib/seccomp.mjs`의 함수만이다.
 - **판단 로직과 시험의 모양은 기존을 따른다.** 사용자에게 보이는 문구는 한국어, 코드·식별자·주석은 영어다.
-- **PR 전에:** `pnpm typecheck`, `pnpm build`, `pnpm test --workspace-concurrency=1`, 바꾼 `node --test` 파일. Task 2는 VSIX 패키징 뒤 `node scripts/check-dev-hooks.mjs`와 `pnpm images:test`를 돌린다. Task 3은 `build:guard`·`build` 뒤 `node scripts/check-cli-pack.mjs`와 실제 Docker 시험을 돌린다. 숫자를 PR 본문에 적는다.
+- **PR 전에:** `pnpm typecheck`, `pnpm build`, `pnpm -r --workspace-concurrency=1 test`(`pnpm test --workspace-concurrency=1`은 플래그를 vitest로 넘겨 실패한다), 바꾼 `node --test` 파일. Task 2는 VSIX 패키징 뒤 `node scripts/check-dev-hooks.mjs`와 `pnpm images:test`를 돌린다. Task 3은 `build:guard`·`build` 뒤 `node scripts/check-cli-pack.mjs`와 실제 Docker 시험을 돌린다. 숫자를 PR 본문에 적는다.
 
 ## Review Focus
 
@@ -289,7 +289,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
   - `AGENTS.md` 82행에 한 문장을 더한다: "seccomp 프로필(`scripts/lib/seccomp.mjs`)도 빼지 않는다. 개발 컨테이너는 `runArgs`가 붙인다."
 
 - [ ] **Step 7: 전체 검사를 돌린다.**
-  - Run: `pnpm typecheck && pnpm build && pnpm test --workspace-concurrency=1`. 이어서 `node --test scripts/lib/seccomp.test.mjs packages/ext-ui/scripts/pinned.test.mjs`.
+  - Run: `pnpm typecheck && pnpm build && pnpm -r --workspace-concurrency=1 test`. 이어서 `node --test scripts/lib/seccomp.test.mjs packages/ext-ui/scripts/pinned.test.mjs`.
   - Run: `pnpm --filter sbuild-ui package && node scripts/check-dev-hooks.mjs && node scripts/check-vsix-resources.mjs`.
   - Run: `pnpm images:test`. Expected: 일곱 언어 모두 11번을 포함해 통과.
   - 숫자를 PR 본문에 적는다.
@@ -350,7 +350,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
   - `AGENTS.md` 82행의 CLI 자리를 `common`으로 고친다.
 
 - [ ] **Step 6: 전체 검사를 돌린다.**
-  - Run: `pnpm typecheck && pnpm build && pnpm test --workspace-concurrency=1`.
+  - Run: `pnpm typecheck && pnpm build && pnpm -r --workspace-concurrency=1 test`.
   - Run: `pnpm --filter @sbuild/cli run build:guard && pnpm --filter @sbuild/cli build && node scripts/check-cli-pack.mjs`.
   - Run: `node scripts/test-linux.mjs`. CLI 시험이 Linux에서도 돈다.
   - Run: `SBUILD_DOCKER_TESTS=1 pnpm --filter @sbuild/cli test test/docker.integration.test.ts`. Windows(WSL)에서 돌린 뒤 `%TEMP%\wsl-crashes` 새 파일 0개를 확인한다.

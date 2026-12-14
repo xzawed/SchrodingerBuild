@@ -21,6 +21,7 @@ import {
   customImageVerdict,
   dockerRunFailureLog,
   dotGitAliases,
+  SECCOMP_RESOURCE,
   dotGitKind,
   editorKind,
   hostDataDirs,
@@ -770,6 +771,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       // D6 on a case-insensitive host: the other names of .git get the same read-only mount (fixed names, no plaintext).
       const gitAliases = await dotGitAliases(root);
       ctx.log(`.git aliases mounted read-only: ${gitAliases.length}`);
+      // Not logged: the path holds the user name.
+      const seccompProfile = join(ctx.resourcesDir, SECCOMP_RESOURCE);
       const args = runArgs({
         name,
         image: runImage,
@@ -784,6 +787,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
         caches,
         proxy,
         dotGitAliases: gitAliases,
+        seccompProfile,
       });
       progress.report({ message: '컨테이너 시작' });
       // Again: another window may have started this clone while this one logged in.
@@ -809,7 +813,13 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       const run = await runContainer(args);
       if (run.code !== 0) {
         ctx.log(
-          dockerRunFailureLog({ code: run.code, stderr: run.stderr, custom: image.kind !== 'builtin', importing: opts.importPath !== undefined }),
+          dockerRunFailureLog({
+            code: run.code,
+            stderr: run.stderr,
+            custom: image.kind !== 'builtin',
+            importing: opts.importPath !== undefined,
+            seccompProfile,
+          }),
         );
         void error(ctx, 'dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
         return false;

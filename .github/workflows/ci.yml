@@ -55,7 +55,8 @@ jobs:
       - run: corepack pnpm --filter sbuild-ui run package
       - run: node scripts/check-ws-version.mjs
       - run: node scripts/check-dev-hooks.mjs
-      - run: node --test scripts/lib/ws-bump.test.mjs scripts/lib/seccomp.test.mjs scripts/release-workflows.test.mjs scripts/check-cli-pack.test.mjs
+      - run: node scripts/check-vsix-resources.mjs
+      - run: node --test scripts/lib/ws-bump.test.mjs scripts/lib/seccomp.test.mjs scripts/release-workflows.test.mjs scripts/check-cli-pack.test.mjs scripts/check-vsix-resources.test.mjs
       - run: node --test packages/ext-ui/scripts/pinned.test.mjs
       - run: node --test scripts/lib/languages.test.mjs images/image-checks.test.mjs
       - run: node --test scripts/e2e/m3a.test.mjs scripts/e2e/m3b.test.mjs scripts/e2e/m3b-render.test.mjs scripts/e2e/m3b/python-language-servers.test.mjs scripts/e2e/m3b/rust-analyzer-source.test.mjs scripts/e2e/m3b/csharp-source.test.mjs

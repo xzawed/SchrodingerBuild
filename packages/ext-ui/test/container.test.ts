@@ -52,13 +52,15 @@ import {
   runArgs,
   serverDir,
 } from '../src/container.js';
+import runFlags from '../src/run-flags.json';
 import manifest from '../package.json';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const CLONE = '01234567-89ab-4cde-8f01-23456789abcd';
 const DRAFTS = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\drafts\\p\\c';
 const IGNORED = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\ignored\\p\\c';
-const DATA = { draftsPath: DRAFTS, ignoredPath: IGNORED };
+const SECCOMP = 'C:\\ext\\resources\\seccomp.json';
+const DATA = { draftsPath: DRAFTS, ignoredPath: IGNORED, seccompProfile: SECCOMP };
 
 test('attachedContainerUri hex-encodes {"containerName":"/name"} and round-trips through containerNameFromAuthority', () => {
   const name = 'sbuild-0123456789ab';
@@ -92,6 +94,7 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
     '--tmpfs', '/root:exec,size=2g',
     '--tmpfs', '/tmp:exec,size=1g',
     '--tmpfs', '/run/sbuild:size=1m',
+    '--security-opt', `seccomp=${SECCOMP}`,
     '--entrypoint', '/usr/bin/tini',
     '--user', '0:0',
     '-e', 'SBUILD_ALIVE_TIMEOUT_SEC=290',
@@ -133,6 +136,31 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
 // M5-B2 e2e: WSL pipes every core dump in its VM, containers included, to %TEMP%\wsl-crashes on the host, and the kernel
 // ignores RLIMIT_CORE 0 for a pipe. A limit of exactly 1 makes the kernel drop the dump (measured: 0 and the default
 // dumped, 1 did not).
+// Seccomp plan Task 2: a process could lower its soft limit to 0 and send its dump to the host after all; the profile
+// refuses any change of RLIMIT_CORE (docs/operations/plaintext-locations.md).
+test('runArgs puts the seccomp profile right after the fixed flags', () => {
+  const args = runArgs({ name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' });
+  const n = (runFlags as string[]).length;
+  expect(args.slice(0, 2)).toEqual(['run', '-d']);
+  expect(args.slice(2, 2 + n)).toEqual(runFlags);
+  expect(args.slice(2 + n, 4 + n)).toEqual(['--security-opt', `seccomp=${SECCOMP}`]);
+  expect(args.filter((a) => a === '--security-opt')).toHaveLength(1);
+});
+
+test('runArgs keeps a profile path with spaces and Hangul as one argument', () => {
+  const profile = 'C:\\Users\\홍 길동\\.cursor\\extensions\\x\\resources\\seccomp.json';
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' as const };
+  expect(runArgs({ ...base, seccompProfile: profile }).filter((a) => a.includes('seccomp.json'))).toEqual([`seccomp=${profile}`]);
+  expect(runArgs({ ...base, seccompProfile: '/home/u/.cursor/x/seccomp.json' })).toContain('seccomp=/home/u/.cursor/x/seccomp.json');
+});
+
+test('runArgs refuses a relative, unconfined or NUL seccomp path', () => {
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' as const };
+  for (const bad of ['seccomp.json', 'unconfined', '', 'C:\\a\0b\\seccomp.json']) {
+    expect(() => runArgs({ ...base, seccompProfile: bad })).toThrow(new TypeError('invalid seccomp profile'));
+  }
+});
+
 test('runArgs sets the core size limit to 1 so a crashing process leaves no dump on the host', () => {
   const args = runArgs({ name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' });
   const at = args.flatMap((a, i) => (a === '--ulimit' ? [i] : []));
@@ -194,7 +222,7 @@ test('runArgs rejects a repoPath with a comma or a double quote', () => {
 });
 
 test('runArgs rejects a data folder with a comma, a double quote or a line break', () => {
-  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: 'D:\\r', kind: 'cursor' as const };
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: 'D:\\r', kind: 'cursor' as const, seccompProfile: SECCOMP };
   for (const bad of ['C:\\a,b\\d', 'C:\\a"b\\d', 'C:\\a\nb\\d']) {
     expect(() => runArgs({ ...base, draftsPath: bad, ignoredPath: IGNORED })).toThrow(UnsupportedDataPathError);
     expect(() => runArgs({ ...base, draftsPath: DRAFTS, ignoredPath: bad })).toThrow(UnsupportedDataPathError);
@@ -336,6 +364,17 @@ test('checkImportSource (POSIX): absolute only, dot segments resolved', () => {
   expect(code('/home/u/./new/sub')).toBe('overlap');
   expect(code('/home')).toBe('overlap');
   expect(code('/')).toBe('overlap');
+});
+
+// Seccomp plan Task 2: Docker's error for a profile it cannot open names the path, and the path holds the user name.
+test('a docker run failure log hides the seccomp profile path', () => {
+  const profile = 'C:\\Users\\홍 길동\\x\\seccomp.json';
+  const stderr = `docker: opening seccomp profile (${profile}) failed: open ${profile}: The system cannot find the file specified.`;
+  const line = dockerRunFailureLog({ code: 125, stderr, custom: false, importing: false, seccompProfile: profile });
+  expect(line).not.toContain(profile);
+  expect(line).not.toContain('홍 길동');
+  expect(line).toContain('<seccomp profile>');
+  expect(line.startsWith('docker run exited 125: ')).toBe(true);
 });
 
 test('dockerRunFailureLog keeps stderr only for a built-in image without an import source', () => {
