@@ -56,7 +56,7 @@ M1부터 M4까지 병합했다. 그런데 1단계 완료 조건(상위 설계 10
 |---|---|---|---|---|
 | 1 | 가져오기나 저장 뒤 보호 대상 파일은 모두 v1 매직으로 시작하고, 클론에서 평문 문자열이 나오지 않는다 | 충족 | M2 완료 판정 1번(B4 F1, B1 M1) | 새 언어도 같은 엔진이다. 언어 마일스톤의 가져오기 단계에서 다시 본다 |
 | 2 | 컨테이너 창에서 열기, 편집, 저장, 다시 열기가 되고, 클론에는 암호문만 남는다 | 충족 | M2 완료 판정 2번(B4 F1, B1 M2) | 같음 |
-| 3 | 편집과 봉인 빌드·실행 중에 호스트의 프로젝트 폴더와 임시 폴더에 평문 소스가 생기지 않는다 | 충족 | **[W9.2]** 1단계 판정(`docs/superpowers/reports/2026-12-13-phase1-verdict.md` "조건 3"). 일곱 언어가 모두 통과했다. M3-B B3, M3-A R3, M5-B1 실측(Node.js, `docs/superpowers/reports/2026-12-12-m5b1-e2e.md`), M5-B2 실측(C/C++, `docs/superpowers/reports/2026-12-13-m5b2-e2e.md`. 컨테이너 프로세스의 충돌 덤프가 WSL을 거쳐 `%TEMP%\wsl-crashes`에 남던 것을 `--ulimit core=1`로 막은 뒤 다시 쟀다, PR #169), M5-B3 실측(Java, `docs/superpowers/reports/2026-12-13-m5b3-e2e.md`. 측정 뒤 `wsl-crashes` 새 파일 0개), M5-B4 실측(C#, `docs/superpowers/reports/2026-12-13-m5b4-e2e.md`. 측정 뒤 `wsl-crashes` 새 파일 0개) | 새 언어마다 같은 canary 검색과 충돌 덤프 검사(측정 뒤 `wsl-crashes`의 새 파일 0개)를 한다. 안의 프로세스가 soft 한도를 0으로 내리는 경우는 열린 한계다(`docs/operations/plaintext-locations.md`) |
+| 3 | 편집과 봉인 빌드·실행 중에 호스트의 프로젝트 폴더와 임시 폴더에 평문 소스가 생기지 않는다 | 충족 | **[W9.2]** 1단계 판정(`docs/superpowers/reports/2026-12-13-phase1-verdict.md` "조건 3"). 일곱 언어가 모두 통과했다. M3-B B3, M3-A R3, M5-B1 실측(Node.js, `docs/superpowers/reports/2026-12-12-m5b1-e2e.md`), M5-B2 실측(C/C++, `docs/superpowers/reports/2026-12-13-m5b2-e2e.md`. 컨테이너 프로세스의 충돌 덤프가 WSL을 거쳐 `%TEMP%\wsl-crashes`에 남던 것을 `--ulimit core=1`로 막은 뒤 다시 쟀다, PR #169), M5-B3 실측(Java, `docs/superpowers/reports/2026-12-13-m5b3-e2e.md`. 측정 뒤 `wsl-crashes` 새 파일 0개), M5-B4 실측(C#, `docs/superpowers/reports/2026-12-13-m5b4-e2e.md`. 측정 뒤 `wsl-crashes` 새 파일 0개) | 새 언어마다 같은 canary 검색과 충돌 덤프 검사(측정 뒤 `wsl-crashes`의 새 파일 0개)를 한다. 안의 프로세스가 soft 한도를 0으로 내리는 길은 seccomp 프로필로 닫았다(#203–#206, 릴리스 `v0.2.6`, `docs/operations/plaintext-locations.md`) |
 | 4 | 언어 표(3.1)의 모든 언어가 (a) 편집과 (b) 봉인 빌드·실행을 통과한다 | 충족 | 3.1(C#은 M5-B4 실측, `docs/superpowers/reports/2026-12-13-m5b4-e2e.md`) | 없음 |
 | 5 | 빌드·실행 토큰은 한 번만 교환되고, 재사용과 만료 뒤 사용은 거부된다 | 충족 | `packages/server/test/build-token-service.test.ts` "build token redeems once", "redeem after 300s returns EXPIRED" | 없음 |
 | 6 | 계정을 비활성화하면 15분 안에 그 사용자의 편집과 봉인 빌드·실행이 막힌다 | 충족 | M3-B B5(세션 폐기 19.5초), M3-A R9(세션 폐기 28.7·29.3초), R7(폐기 뒤 실행 토큰 교환 401), M2 완료 판정 7번 | 없음 |
@@ -459,6 +459,7 @@ flowchart LR
   - 조건 5다. 그 커밋의 `SECURITY.md`·`SECURITY.ko.md`가 지원 범위를 적는다.
   - 조건 1·3·4와 조건 2의 "네 언어 마일스톤"은 첫 릴리스를 위한 것이라 다시 보지 않는다.
   - 종류, 판과 태그, 노트, 알린 뒤 게시는 위와 같다. 태그 `v<sbuild-ui 판>`이 이미 있으면 먼저 판을 올린다.
+  - **[결과 2026-12-14]** `v0.2.6`(미리보기)을 커밋 `6cf266d`에서 08:48:37Z에 게시했다. seccomp 코어 한도 고정(#203–#206)을 배포 파일에 싣기 위해서다. 판은 #207에서 올렸다. 요청자의 답을 받은 뒤 게시했고, 두 워크플로가 성공했다. 보고서: `docs/superpowers/reports/2026-12-14-release-v0.2.6.md`.
 - **주된 위험:** 미리보기 릴리스를 완성품으로 여기는 것이다. 미리보기 표시와 9.2 보고서 링크로 줄인다. 기다리는 비용은 작다. 지금 사용자는 요청자뿐이고, 그 사용자는 `master`에서 같은 것을 이미 쓸 수 있다.
 - **9.1이 고칠 것(Grok 의견, `d89b4d7`에서 확인. #190에서 고쳤다. 아래는 그때의 빈틈이다):** `release-vsix.yml`은 미리보기를 포함한 모든 `published`에서 돌고 `sbuild-ui.vsix`만 올린다. CLI를 묶지 않으므로 감시 빌드(`build:guard`)와 `check-cli-pack`도 없다. 감시의 실행 비트가 빠진 CLI 묶음으로는 Linux 호스트의 빌드·실행 컨테이너가 모두 126으로 끝난다(`scripts/check-cli-pack.mjs` 머리 주석). README와 `docs/extension.md`의 릴리스 설명에는 CLI 파일이 없다.
 
