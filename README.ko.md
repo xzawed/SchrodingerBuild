@@ -317,8 +317,10 @@ pnpm test
 4. 다른 터미널에서 첫 관리자 계정을 만듭니다.
 
    ```sh
-   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email admin@example.com --password "<12자 이상>"
+   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password="<12자 이상>"
    ```
+
+   값은 옵션 뒤에 `=`로 붙여 씁니다. `-`로 시작하는 비밀번호는 이 형태로만 받습니다.
 
 5. `curl http://localhost:8080/healthz`가 `{"ok":true}`를 반환하면 서버가 정상적으로 실행 중입니다.
 

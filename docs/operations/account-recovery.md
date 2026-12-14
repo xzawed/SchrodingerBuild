@@ -57,5 +57,7 @@ OTP 실패는 비밀번호를 맞힌 뒤에만 세고 5번에 잠기며(`LOCK_TO
 첫 관리자는 링크를 줄 관리자가 없으므로 셸에서 만든다. 출력되는 `otpauth://` 주소는 그 자리에서 OTP 앱에 등록하고 저장하지 않는다.
 
 ```sh
-docker compose exec server node packages/server/dist/bootstrap.js create-admin --email admin@example.com --password "<12자 이상>"
+docker compose exec server node packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password="<12자 이상>"
 ```
+
+값은 옵션 뒤에 `=`로 붙여 쓴다. `-`로 시작하는 비밀번호는 이 형태로만 받는다. 값을 따로 쓰면 `an option value is missing or starts with "-"`로 거부한다.

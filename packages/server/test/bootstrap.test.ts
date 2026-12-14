@@ -9,6 +9,7 @@ import { testConfig } from './helpers/app.js';
 import { createTestDb } from './helpers/db.js';
 
 const PASSWORD = 'correct-horse-battery';
+const VALUE_REASON = 'an option value is missing or starts with "-"; write it as --<option>=<value>';
 
 describe('runBootstrap', () => {
   let drop: () => Promise<void>;
@@ -88,6 +89,16 @@ describe('runBootstrap', () => {
     expect(await userCount()).toBe(1);
   });
 
+  test('bootstrap accepts a password that starts with "-" written as --password=<value>', async () => {
+    const password = `-${PASSWORD}`;
+    const code = await runBootstrap(['create-admin', '--email=admin@example.com', `--password=${password}`], deps, out);
+
+    expect(code).toBe(0);
+    expect(lines.join('\n')).not.toContain(PASSWORD);
+    const { rows } = await deps.pool.query('SELECT password_hash FROM users WHERE email = $1', ['admin@example.com']);
+    expect(await verifyPassword(password, rows[0].password_hash)).toBe(true);
+  });
+
   test('bootstrap refuses when an admin exists', async () => {
     await deps.userService.create({ email: 'first@example.com', password: PASSWORD, role: 'admin' });
 
@@ -160,14 +171,19 @@ describe('runBootstrap', () => {
     {
       name: 'option without a value',
       argv: ['create-admin', '--email', 'a@example.com', '--password'],
-      reason: 'invalid arguments',
+      reason: VALUE_REASON,
+    },
+    {
+      name: 'password starting with "-" as a separate argument',
+      argv: ['create-admin', '--email', 'a@example.com', '--password', `-${PASSWORD}`],
+      reason: VALUE_REASON,
     },
   ])('bootstrap rejects $name', async ({ argv, reason }) => {
     const code = await runBootstrap(argv, deps, out);
 
     expect(code).toBe(2);
     expect(lines[0]).toBe(`error: ${reason}`);
-    expect(lines.at(-1)).toMatch(/^usage: /);
+    expect(lines.at(-1)).toBe('usage: node dist/bootstrap.js create-admin --email=<email> --password=<password>');
     const printed = lines.join('\n');
     expect(printed).not.toContain(PASSWORD);
     expect(printed).not.toContain('x'.repeat(MIN_PASSWORD_LENGTH - 1));
