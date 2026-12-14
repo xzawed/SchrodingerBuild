@@ -1248,11 +1248,16 @@ export class SyncEngine {
           this.enqueueRepo(entry.repoRel);
         }
       }
-    } finally {
-      // Also when a later remove throws: the retry no longer sees the files already removed, so their folders are
-      // pruned now or stay behind. Not once the engine stops.
-      if (!this.halted) for (const parent of [...parents].sort(deepestFirst)) await this.pruneRepo(parent);
+    } catch (err) {
+      // A later remove threw: the retry no longer sees the files already removed, so their folders are pruned now or
+      // stay behind. Best effort: the remove's error is the one the retry acts on. Not once the engine stops.
+      for (const parent of [...parents].sort(deepestFirst)) {
+        if (this.halted) break;
+        await this.pruneRepo(parent).catch(() => undefined);
+      }
+      throw err;
     }
+    for (const parent of [...parents].sort(deepestFirst)) await this.pruneRepo(parent);
     if (touched) return;
     const repoRel = this.encryptRel(plainRel, false);
     if (repoRel === undefined) return;

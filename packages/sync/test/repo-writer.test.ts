@@ -508,6 +508,40 @@ test('a remove that fails still prunes the folders the removes before it emptied
   expect(issues).toEqual([]);
 });
 
+test("a prune that throws after a failed remove does not replace the remove's error", async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  await putCipher(pair.repo, keys, 'd/a/1.txt', '1\n');
+  await putCipher(pair.repo, keys, 'd/b/2.txt', '2\n');
+  const writer = new ScriptedWriter(pair.repo);
+  let removes = 0;
+  let prunes = 0;
+  // The second remove fails (retryable); the prune after it throws an error the retry would not retry.
+  const failing: RepoWriter = {
+    apply: async (writes) => {
+      if (writes[0]?.op === 'remove' && ++removes === 2) return [{ kind: 'failed' }];
+      if (writes[0]?.op === 'prune' && ++prunes === 1) throw Object.assign(new Error('read-only'), { code: 'EROFS' });
+      return writer.apply(writes);
+    },
+    removeTemps: () => writer.removeTemps(),
+  };
+  const { engine, issues } = startEngine(pair, keys, {
+    fs: readOnlyRepoFs(pair.repo),
+    repoWriter: failing,
+    retryDelaysMs: [0, 0, 0],
+    now: () => FIXED,
+  });
+  await engine.initialLoad();
+
+  await fsp.rm(join(pair.ws, 'd'), { recursive: true });
+  engine.enqueueWorkspace('d');
+  await engine.idle();
+
+  expect(issues).toEqual([]);
+  expect(removes).toBe(3);
+  expect(engine.stats().repoDeletes).toBe(2);
+});
+
 test('deleting a folder of 200 files sends 200 removes and one prune per parent folder', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();
