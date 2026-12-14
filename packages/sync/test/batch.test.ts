@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import * as fsp from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { encryptPath, parseHeader } from '@sbuild/crypto';
 import type { SyncEngine, SyncEngineOptions } from '../src/engine.js';
+import type { SyncFs } from '../src/fs-util.js';
 import type { KeyRing } from '../src/keyring.js';
 import type { RepoWrite } from '../src/repo-writer.js';
 import {
@@ -17,6 +18,7 @@ import {
   putPlain,
   readOnlyRepoFs,
   startEngine,
+  tmpDir,
   tmpPair,
 } from './helpers.js';
 
@@ -191,3 +193,37 @@ test('a rekey sends its rewrites in batches and counts each result when it arriv
   expect(await Promise.all([0, 1, 2, 3, 4].map(version))).toEqual([2, 1, 1, 2, 2]);
   expect(recordOf(engine, 'r0.txt')?.cipherNonce).toBe(nonceOfPut(putsTo(writer, rel(0))[0]));
 });
+
+test('an import sends its writes in batches although its copy raises a workspace event per file', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const source = await tmpDir();
+  for (let i = 0; i < 200; i++) await putPlain(source, `d${i % 4}/f${i}.txt`, `${i}\n`);
+  // The editor's file watcher: an event for each file the import copies into the workspace (its rename into place),
+  // delivered while the copy still runs. Those jobs wait behind the import in the engine queue (M7 R5).
+  let watched: SyncEngine | undefined;
+  const base = readOnlyRepoFs(pair.repo);
+  const fs: SyncFs = {
+    ...base,
+    rename: (async (from: string, to: string) => {
+      await base.rename(from, to);
+      const rel = relative(pair.ws, to);
+      if (!rel.startsWith('..')) setImmediate(() => watched?.enqueueWorkspace(rel.split(sep).join('/')));
+    }) as SyncFs['rename'],
+  };
+  const { engine, writer, issues } = batchedEngine(pair, keys, { fs });
+  watched = engine;
+  await engine.initialLoad();
+
+  expect(await engine.importFrom(source)).toMatchObject({ files: 200, skipped: 0 });
+  await engine.idle();
+
+  // Four folders and 200 files, 64 at a time. Sent one by one, the 200 puts would be 200 calls (4.1-4.5 times the
+  // direct write in spike S6). `repoWrites` counts files only.
+  expect(sizes(writer)).toEqual([64, 64, 64, 12]);
+  expect(writer.writes.filter((w) => w.op === 'mkdir')).toHaveLength(4);
+  expect(engine.stats().repoWrites).toBe(200);
+  expect(await listTree(pair.repo)).toHaveLength(200);
+  expect((await decryptAt(pair.repo, keys, 'd3/f199.txt')).text).toBe('199\n');
+  expect(issues).toEqual([]);
+}, 60_000);

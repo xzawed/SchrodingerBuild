@@ -350,26 +350,29 @@ export class SyncEngine {
   }
 
   async fullRescan(): Promise<void> {
-    await this.runJob('!rescan', async () => {
-      await this.batched(async () => {
-        this.bulk = true;
-        try {
-          await this.removeTemps();
-          await this.reverseSafe('');
-          await this.reloadRulesSafe();
-          await this.forwardSafe('');
-        } finally {
-          this.bulk = false;
-        }
-        // A .gitignore is never batched, so rulesDirty is already set here.
-        if (this.rulesDirty) {
-          await this.reloadRulesSafe();
-          await this.forwardSafe('');
-        }
-      });
-      const vault = this.vault;
-      if (vault !== undefined) await this.attempt({ code: 'IO_ERROR', plainRel: '' }, () => vault.prune());
+    await this.runJob('!rescan', () => this.rescanAll());
+  }
+
+  /** The body of `fullRescan`, run inside a job already (it never waits for the queue). */
+  private async rescanAll(): Promise<void> {
+    await this.batched(async () => {
+      this.bulk = true;
+      try {
+        await this.removeTemps();
+        await this.reverseSafe('');
+        await this.reloadRulesSafe();
+        await this.forwardSafe('');
+      } finally {
+        this.bulk = false;
+      }
+      // A .gitignore is never batched, so rulesDirty is already set here.
+      if (this.rulesDirty) {
+        await this.reloadRulesSafe();
+        await this.forwardSafe('');
+      }
     });
+    const vault = this.vault;
+    if (vault !== undefined) await this.attempt({ code: 'IO_ERROR', plainRel: '' }, () => vault.prune());
   }
 
   /** Once, after initialLoad and before restoreVault. Until then the ignored-path hooks do nothing. */
@@ -413,17 +416,21 @@ export class SyncEngine {
    */
   importFrom(sourceRoot: string, limits?: ImportLimits): Promise<ImportResult> {
     return this.longJob(async () => {
-      const result = await this.runExclusive(() =>
-        importTree({
+      const result = await this.runExclusive(async () => {
+        const copied = await importTree({
           sourceRoot,
           workspaceRoot: this.workspaceRoot,
           repoRoot: this.repoRoot,
           fs: this.fs,
           check: () => this.checkLong(),
           limits,
-        }),
-      );
-      await this.fullRescan();
+        });
+        // In the same job, before the jobs the editor's file watcher queued for each copied file: run on their own,
+        // each would send its write alone instead of in the rescan's batches (M7 design 5.7, R5). They find their
+        // records up to date afterwards.
+        await this.rescanAll();
+        return copied;
+      });
       if (this.halted) throw stoppedError();
       return result;
     });
