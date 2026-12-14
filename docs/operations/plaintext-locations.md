@@ -47,7 +47,10 @@ WSL은 VM의 `kernel.core_pattern`을 `|/wsl-capture-crash %t %E %p %s`로 둔�
 - **한도 바꾸기 막음(seccomp):** 한도 1만으로는 안의 프로세스가 권한 없이 자기 soft 한도를 0으로 내릴 수 있었다. 그러면 그 프로세스와 자식의 덤프가 다시 호스트로 갔다. `setrlimit(RLIMIT_CORE, 0)`은 흔히 "덤프를 끄는" 호출이라 일부러가 아니어도 생길 수 있다.
   - 그래서 모든 컨테이너를 seccomp 프로필로 띄운다. `scripts/lib/seccomp.mjs`가 만들고, 확장은 `resources/seccomp.json`, CLI는 `dist/seccomp.json`으로 묶는다. Docker 기본 프로필에서 `RLIMIT_CORE`를 바꾸는 `setrlimit`·`prlimit64`만 `EPERM`으로 거부한다. 한도 읽기와 다른 자원은 그대로다.
   - 커널은 `resource`의 하위 32비트만 쓴다. 그래서 규칙도 하위 32비트로 비교한다. 상위 비트를 채운 값으로는 지나가지 못한다(seccomp 계획 PR #201의 Cursor Security Agent 검토, 실측).
-  - 편집기와 봉인 빌드·실행 실측은 seccomp 계획 Task 4다.
+  - 실측(2026-12-14, [seccomp 실측 보고서](../superpowers/reports/2026-12-14-seccomp-e2e.md)):
+    - 실제 편집 세션의 컨테이너에서 호스트가 `docker exec`로 부른 `ulimit -S -c 0`과 `-H -c 0`이 모두 `Operation not permitted`였다.
+    - 봉인 빌드·실행 일곱 대상과 편집기 11회차가 프로필을 붙인 컨테이너에서 이전 보고서와 같은 결과를 냈다.
+    - 측정 중 `lldb-dap` 19가 디버그 끝에 실제로 비정상 종료했다. 커널은 그 덤프를 버렸고(한도 1), `%TEMP%\wsl-crashes`의 새 파일은 0개였다.
 - **프로필과 Docker 엔진 판:** 사용자 프로필은 Docker 기본 프로필에 더해지지 않고 그것을 대신한다. 그래서 기본 프로필의 사본(`scripts/lib/seccomp/moby-default.json`, Docker Engine 29.10.1)에서 만든다. 엔진과 판이 어긋나는 방향은 둘이다.
   - 엔진이 더 새것: 새 기본 프로필이 새로 허용한 호출은 이 프로필에서 `EPERM`이다. 새로 막은 호출은 이 프로필에서 그대로 허용된다. 그래도 29.10.1의 기본 프로필보다 넓어지지는 않는다.
   - 엔진이 더 오래된 것: 엔진은 모르는 호출 이름을 건너뛴다(29.10.1에서 잼).
