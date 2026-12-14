@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { ServerClient, type MonitorClock } from '@sbuild/edit-client';
 import { parseArgs, parseEnvFile, USAGE, UsageError } from './args.js';
 import { buildCommand, EXIT, type CommandDeps } from './build-command.js';
+import { SECCOMP_FILE } from './docker-args.js';
 import { watchOutput } from './job.js';
 import { systemDocker } from './docker.js';
 import { ensureHelperImage, guardMountFor } from './images.js';
@@ -15,7 +16,7 @@ import { SERVER_REQUEST_TIMEOUT_MS } from './timing.js';
 // Set by esbuild.mjs from package.json.
 declare const __SBUILD_VERSION__: string;
 
-// dist/sbuild.mjs sits next to dist/helper and dist/guard.
+// dist/sbuild.mjs sits next to dist/helper, dist/guard and dist/seccomp.json.
 const distDir = dirname(fileURLToPath(import.meta.url));
 
 // A closed pipe (`2>&1 | true`) must never kill the CLI with an unhandled EPIPE, also before a Job
@@ -54,6 +55,7 @@ function realDeps(): CommandDeps {
     stderr: process.stderr,
     guardMount: () => guardMountFor(systemDocker, join(distDir, 'guard')),
     helperImage: () => ensureHelperImage(systemDocker, join(distDir, 'helper'), __SBUILD_VERSION__, process.stderr),
+    seccompProfile: () => join(distDir, SECCOMP_FILE),
     outputFailed,
   };
 }

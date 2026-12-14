@@ -23,6 +23,7 @@ interface BuildContext {
   outDir: string;
   guard: GuardMount;
   helperImage: string;
+  seccompProfile: string;
   client: ServerClient;
 }
 
@@ -90,7 +91,7 @@ export async function buildCommand(p: { cwd: string; target?: string; outDir: st
     const guard = await deps.guardMount();
     await assertBinds([clone.root, outDir], guard);
     const client = deps.client(clone.server);
-    ctx = { root: clone.root, projectId: clone.projectId, outDir, guard, helperImage: await deps.helperImage(), client };
+    ctx = { root: clone.root, projectId: clone.projectId, outDir, guard, helperImage: await deps.helperImage(), seccompProfile: deps.seccompProfile(), client };
     job = new Job(deps, clone.projectId);
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
@@ -156,7 +157,15 @@ async function runBuild(
     await assertBinds([ctx.root, ctx.outDir], ctx.guard);
     const helper = job.spawn(
       'helper',
-      helperRunArgs({ ids: job.ids, mode: 'build', image: ctx.helperImage, volume, cipherDir: ctx.root, sealedDir: ctx.outDir }),
+      helperRunArgs({
+        ids: job.ids,
+        mode: 'build',
+        image: ctx.helperImage,
+        volume,
+        cipherDir: ctx.root,
+        sealedDir: ctx.outDir,
+        seccompProfile: ctx.seccompProfile,
+      }),
     );
     const active = redeemed.keys.find((k) => k.status === 'active');
     if (active === undefined) throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
@@ -198,6 +207,7 @@ async function runBuild(
         network: target.build.network,
         guard: ctx.guard,
         command: target.build.command,
+        seccompProfile: ctx.seccompProfile,
       }),
     );
     const code = await job.until(build.code);

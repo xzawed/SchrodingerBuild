@@ -75,6 +75,8 @@ export class FakeDocker implements DockerPort {
   /** Every chunk the CLI wrote to a helper's stdin. */
   readonly helperInput: Buffer[] = [];
   readonly containers = new Map<string, ContainerContext>();
+  /** The `docker run` arguments of every spawned container, helpers included, by kind. */
+  readonly spawnArgs = new Map<string, string[]>();
   readonly #running = new Map<string, () => void>();
   onBuild: (ctx: ContainerContext) => Promise<number> = async () => 0;
   onApp: (ctx: ContainerContext) => Promise<number> = async (ctx) => {
@@ -154,6 +156,7 @@ export class FakeDocker implements DockerPort {
     const name = valueOf(args, '--name')!;
     const kind = name.replace(/-[0-9a-f]{12}$/, '').replace(/^sbuild-/, '');
     this.calls.push(`spawn ${kind}`);
+    this.spawnArgs.set(kind, [...args]);
     const stdin = new PassThrough();
     const stdout = new PassThrough();
     // Recorded when the CLI calls end(), not when 'end' is emitted on a later tick.

@@ -1,5 +1,6 @@
-import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { build } from 'esbuild';
+import { SECCOMP_FILE, sbuildSeccompJson } from '../../scripts/lib/seccomp.mjs';
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 
@@ -39,3 +40,7 @@ await build({
 });
 mkdirSync('dist/helper', { recursive: true });
 copyFileSync('helper/Dockerfile', 'dist/helper/Dockerfile');
+
+// The seccomp profile every container runs with (docker-args.ts SECCOMP_FILE). check-cli-pack.mjs checks that the
+// packed tarball carries it unchanged.
+writeFileSync(`dist/${SECCOMP_FILE}`, sbuildSeccompJson());

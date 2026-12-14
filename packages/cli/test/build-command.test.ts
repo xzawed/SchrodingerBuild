@@ -6,7 +6,7 @@ import { buildCommand, EXIT } from '../src/build-command.js';
 import { watchOutput } from '../src/job.js';
 import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
 import { PromptCancelled } from '../src/session.js';
-import { answers, BUILD_DOCKERFILE, countingPrompter, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE } from './command-fixtures.js';
+import { answers, BUILD_DOCKERFILE, countingPrompter, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE, SECCOMP_PROFILE } from './command-fixtures.js';
 import type { ContainerContext } from './fake-docker.js';
 import { PROJECT, openBundle, until, useTempDirs } from './helper-fixtures.js';
 
@@ -55,6 +55,13 @@ describe('sbuild build', () => {
     expect(build.command).toEqual(['sh', '-c', 'mkdir -p out && cp src/main.txt out/app']);
     expect(build.args).toContain('/work/src/services/api');
     expect(build.mounts['/cache/x']).toMatch(/^sbuild-cache-0f6a1c2e-[0-9a-f]{12}$/);
+  });
+
+  // Seccomp plan Task 3.
+  test('the helper and the build container both run with the seccomp profile', async () => {
+    const { h, run } = await setup();
+    expect(await run()).toBe(EXIT.OK);
+    for (const kind of ['helper', 'build']) expect(h.docker.spawnArgs.get(kind), kind).toContain(`seccomp=${SECCOMP_PROFILE}`);
   });
 
   test('zeroes the frame buffer and its key copies once the frame write completes', async () => {

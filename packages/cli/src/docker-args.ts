@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
+import { isAbsolute } from 'node:path';
 import { HELPER_PATHS } from './helper/paths.js';
 import { GUARD_DIR, isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS } from './rules.js';
 import { GUARD_DEADLINE_S, GUARD_GRACE_S } from './timing.js';
@@ -28,14 +29,24 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // Docker volume and network names.
 const DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 
+/**
+ * The seccomp profile's name in the CLI's dist folder. esbuild.mjs writes it from scripts/lib/seccomp.mjs: Docker's
+ * default profile, except that no process may change RLIMIT_CORE.
+ */
+export const SECCOMP_FILE = 'seccomp.json';
+
 // The flags every container gets: removed on exit, read-only root, no privilege gain, no log files
 // (a compile error quotes source lines), no capabilities, and no core dumps. WSL pipes a crashing process's memory
 // to %TEMP%\wsl-crashes on the host and the kernel ignores a core limit of 0 for a pipe; a limit of exactly 1 makes
-// it drop the dump (M5-B2 e2e). Without CAP_SYS_RESOURCE nothing in the container can raise it again.
-const COMMON = [
-  '--rm', '-i', '--read-only', '--security-opt', 'no-new-privileges', '--log-driver', 'none', '--cap-drop', 'ALL',
-  '--ulimit', 'core=1',
-];
+// it drop the dump (M5-B2 e2e). Without CAP_SYS_RESOURCE nothing in the container can raise it again, and the seccomp
+// profile keeps anything from lowering it to 0 (seccomp plan Task 3). Docker refuses to start a container whose
+// profile file it cannot open, so a missing profile never means an unfiltered container.
+function common(seccompProfile: string): string[] {
+  return [
+    '--rm', '-i', '--read-only', '--security-opt', 'no-new-privileges', '--security-opt', `seccomp=${seccompProfile}`,
+    '--log-driver', 'none', '--cap-drop', 'ALL', '--ulimit', 'core=1',
+  ];
+}
 
 const invalid = (what: string) => new TypeError(`invalid ${what}`);
 
@@ -55,6 +66,12 @@ function checkName(name: string, what: string): void {
 
 function checkHostPath(path: string | undefined, what: string): asserts path is string {
   if (typeof path !== 'string' || path === '' || path.includes('\0')) throw invalid(what);
+}
+
+/** Absolute only, so no value Docker reads as a keyword (`unconfined`) can get through. */
+function checkSeccompProfile(path: string): void {
+  checkHostPath(path, 'seccompProfile');
+  if (!isAbsolute(path)) throw invalid('seccompProfile');
 }
 
 function checkCommand(command: string[]): void {
@@ -139,9 +156,11 @@ export function helperRunArgs(p: {
   cipherDir?: string;
   sealedDir?: string;
   bundleDir?: string;
+  seccompProfile: string;
 }): string[] {
   checkIds(p.ids);
   checkImage(p.image);
+  checkSeccompProfile(p.seccompProfile);
   checkName(p.volume, 'volume');
   const mounts: string[] = [];
   if (p.mode === 'build') {
@@ -162,7 +181,7 @@ export function helperRunArgs(p: {
   }
   return [
     'run',
-    ...COMMON,
+    ...common(p.seccompProfile),
     '--cap-add',
     'DAC_OVERRIDE',
     '--network',
@@ -187,9 +206,11 @@ export function buildRunArgs(p: {
   network: boolean;
   guard: GuardMount;
   command: string[];
+  seccompProfile: string;
 }): string[] {
   checkIds(p.ids);
   checkImage(p.image);
+  checkSeccompProfile(p.seccompProfile);
   checkName(p.volume, 'volume');
   checkCommand(p.command);
   if ((p.workdir !== WORK_SRC && !p.workdir.startsWith(`${WORK_SRC}/`)) || p.workdir.split('/').some((s) => s === '..' || s === '.')) {
@@ -211,7 +232,7 @@ export function buildRunArgs(p: {
   ]);
   return [
     'run',
-    ...COMMON,
+    ...common(p.seccompProfile),
     ...(p.network ? [] : ['--network', 'none']),
     '--init',
     '--name',
@@ -239,9 +260,11 @@ export function appRunArgs(p: {
   dataVolumes: { source: string; target: string }[];
   guard: GuardMount;
   command: string[];
+  seccompProfile: string;
 }): string[] {
   checkIds(p.ids);
   checkImage(p.image);
+  checkSeccompProfile(p.seccompProfile);
   checkName(p.volume, 'volume');
   checkCommand(p.command);
   for (const port of p.ports) {
@@ -258,7 +281,7 @@ export function appRunArgs(p: {
   checkTargets([...p.writable, ...p.dataVolumes.map((v) => v.target)], 'mounts');
   return [
     'run',
-    ...COMMON,
+    ...common(p.seccompProfile),
     ...p.networks.flatMap((n) => ['--network', n]),
     '--init',
     '--name',
