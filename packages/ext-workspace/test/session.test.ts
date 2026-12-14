@@ -982,8 +982,12 @@ test('a session with a repo writer does not start without the outbox folder', as
   const createRepoWriter = vi.fn(() => writer);
   const c = await fakeController({ createRepoWriter, rootExists: (p) => !p.endsWith('outbox') });
   const args = startArgs();
+  const dispose = vi.spyOn(KeyRing.prototype, 'dispose');
 
   await expect(c.ctl.start(args)).rejects.toThrow();
+  // The ring made from the arguments is zeroed too, though no engine got it.
+  expect(dispose).toHaveBeenCalledTimes(1);
+  dispose.mockRestore();
 
   expect(c.shown).toEqual([NO_OUTBOX_MESSAGE]);
   expect(c.createEngine).not.toHaveBeenCalled();
