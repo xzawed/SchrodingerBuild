@@ -282,7 +282,8 @@ function dataDirOverlap(ctx: UiContext): void {
   void error(
     ctx,
     'dataDirOverlap',
-    '사용자 데이터 폴더(임시본·보관소·보낼 곳)가 클론 폴더와 겹쳐 편집할 수 없습니다. 클론을 사용자 데이터 폴더(LOCALAPPDATA) 밖으로 옮기세요.',
+    // M7 plan value table: the fixed text, no path in it.
+    '사용자 데이터 폴더(임시본·보관소·보낼 곳)와 클론 폴더가 겹쳐 편집을 시작하지 않습니다.',
   );
 }
 
