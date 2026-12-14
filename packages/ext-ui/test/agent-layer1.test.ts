@@ -379,7 +379,8 @@ test.skipIf(!enabled)(
       const targetWs = await mkdtemp(join(tmpdir(), 'sbuild-layer1-ws-'));
       const drafts = await mkdtemp(join(tmpdir(), 'sbuild-layer1-drafts-'));
       const ignored = await mkdtemp(join(tmpdir(), 'sbuild-layer1-ignored-'));
-      for (const dir of [source, targetRepo, targetWs, drafts, ignored]) cleanups.push(() => rm(dir, { recursive: true, force: true }));
+      const outbox = await mkdtemp(join(tmpdir(), 'sbuild-layer1-outbox-'));
+      for (const dir of [source, targetRepo, targetWs, drafts, ignored, outbox]) cleanups.push(() => rm(dir, { recursive: true, force: true }));
       await run('git', ['init', source]);
       await run('git', ['init', targetRepo]);
       await mkdir(join(source, 'sub'));
@@ -419,6 +420,7 @@ test.skipIf(!enabled)(
         repoPath: targetRepo,
         draftsPath: drafts,
         ignoredPath: ignored,
+        outboxPath: outbox,
         kind: 'code',
         importPath: source,
         seccompProfile,

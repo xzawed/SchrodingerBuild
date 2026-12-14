@@ -7,11 +7,13 @@ import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
 import { type ProjectConfig, isBuiltinDevImage } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import {
+  DataDirOverlapError,
   ImportPathError,
   UnsupportedDataPathError,
   UnsupportedDotGitError,
   UnsupportedRepoPathError,
   attachedContainerUri,
+  checkDataDirsApart,
   checkMountPaths,
   chooseDevImage,
   containerName,
@@ -28,12 +30,15 @@ import {
   imageTag,
   machineSettings,
   machineSettingsScript,
+  resolveDataDirsApart,
   resolveImportSource,
   runArgs,
+  sessionDataDirs,
   type DevImage,
 } from './container.js';
 import {
   buildDevImage,
+  cloneContainerCount,
   containerLiveness,
   containerRunning,
   dockerAvailable,
@@ -53,6 +58,7 @@ import { isRequestableVersion, isUnavailableAnswer } from './keys.js';
 import { MAVEN_SETTINGS_SCRIPT, mavenProxySettings } from './maven-settings.js';
 import { endNotice, isEndSessionReason, loginErrorNotice, safeErrorName } from './notices.js';
 import { readProjectConfigFile } from './project-config-host.js';
+import { cleanupIfGoneWithin } from './repo-apply.js';
 import { BUTTONS, type MessageId } from './prompt-ids.js';
 import {
   cloneIsEmpty,
@@ -82,7 +88,7 @@ import {
   type ActiveRecord,
 } from './state-keys.js';
 import { keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from './clone-check.js';
-import { CLONE_SCAN_START_TIMEOUT_MS } from './end-rules.js';
+import { CLONE_SCAN_START_TIMEOUT_MS, END_HOST_CLEANUP_TIMEOUT_MS } from './end-rules.js';
 import { devImagePickItems } from './languages.js';
 import { leftoverVerdict } from './leftover.js';
 import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
@@ -205,6 +211,7 @@ async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<vo
     if (running === undefined) continue;
     if (!running) {
       // The session ended without the end flow (editor crash): the clone was opened without the reopen check.
+      await hostCleanupAfterCrash(ctx, record);
       await warnForeignAfterCrash(ctx, record);
       await forgetContainer(ctx, name);
       continue;
@@ -223,6 +230,31 @@ async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<vo
       if (choice === reconnect) await openContainerWindow(name);
       else await cleanupContainer(ctx, name);
     });
+  }
+}
+
+/**
+ * M7 design 5.8: the outbox and the host's `.sbtmp-` files of a session that never reached the end flow, once no
+ * container of the clone exists. Counts only.
+ */
+async function hostCleanupAfterCrash(ctx: UiContext, record: ActiveRecord): Promise<void> {
+  try {
+    // The same limit as at the end (END_HOST_CLEANUP_TIMEOUT_MS): activation must not wait on a stuck folder read.
+    const result = await cleanupIfGoneWithin({
+      clonePath: record.clonePath,
+      outboxPath: sessionDataDirs(record).outbox,
+      containers: () => cloneContainerCount(record.cloneId),
+      timeoutMs: END_HOST_CLEANUP_TIMEOUT_MS,
+    });
+    ctx.log(
+      result === 'skipped'
+        ? 'host cleanup after an unfinished session skipped (a container of the clone exists)'
+        : result === 'timed-out'
+          ? 'host cleanup after an unfinished session timed out'
+          : `host cleanup after an unfinished session: outbox=${result.outbox} temps=${result.temps}`,
+    );
+  } catch (err) {
+    ctx.log(`host cleanup after an unfinished session failed: ${safeErrorName(err)}`);
   }
 }
 
@@ -249,6 +281,16 @@ function warnForeign(ctx: UiContext, count: number | undefined): void {
   );
 }
 
+function dataDirOverlap(ctx: UiContext): void {
+  ctx.log('a data folder overlaps the clone');
+  void error(
+    ctx,
+    'dataDirOverlap',
+    // M7 plan value table: the fixed text, no path in it.
+    '사용자 데이터 폴더(임시본·보관소·보낼 곳)와 클론 폴더가 겹쳐 편집을 시작하지 않습니다.',
+  );
+}
+
 function warnForeignAtStart(ctx: UiContext, count: number): void {
   ctx.log(`clone at start: ${count} new foreign entries since the last check`);
   void warn(
@@ -262,7 +304,10 @@ async function cleanupContainer(ctx: UiContext, name: string): Promise<void> {
   if (await removeContainer(name)) {
     // That container's session never reached the end check: compare before its baseline is dropped.
     const record = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)));
-    if (record !== undefined) await warnForeignAfterCrash(ctx, record);
+    if (record !== undefined) {
+      await hostCleanupAfterCrash(ctx, record);
+      await warnForeignAfterCrash(ctx, record);
+    }
     await forgetContainer(ctx, name);
     void info(ctx, 'cleanupDone', '남은 컨테이너를 정리했습니다.');
   } else {
@@ -636,8 +681,10 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
   if (await cloneInUse(ctx, name)) return;
   // 3. Mount paths, before any login
   const data = hostDataDirs({ projectId, cloneId, localAppData: process.env.LOCALAPPDATA, home: homedir() });
+  const dataDirs = [data.drafts, data.ignored, data.outbox];
   try {
-    checkMountPaths({ repoPath: root, draftsPath: data.drafts, ignoredPath: data.ignored });
+    checkMountPaths({ repoPath: root, draftsPath: data.drafts, ignoredPath: data.ignored, outboxPath: data.outbox });
+    checkDataDirsApart({ repoPath: root, dataDirs });
   } catch (err) {
     if (err instanceof UnsupportedRepoPathError) {
       void error(ctx, 'unsupportedRepoPath', '클론 경로에 쉼표, 따옴표 또는 제어 문자가 있으면 편집할 수 없습니다. 다른 폴더에 클론하세요.');
@@ -645,6 +692,10 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
     }
     if (err instanceof UnsupportedDataPathError) {
       void error(ctx, 'unsupportedDataPath', '사용자 데이터 폴더(LOCALAPPDATA) 경로에 쉼표, 따옴표 또는 제어 문자가 있어 편집할 수 없습니다.');
+      return;
+    }
+    if (err instanceof DataDirOverlapError) {
+      dataDirOverlap(ctx);
       return;
     }
     throw err;
@@ -746,11 +797,16 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
         runImage = facts.id;
       }
       try {
-        await mkdir(data.drafts, { recursive: true });
-        await mkdir(data.ignored, { recursive: true });
+        for (const dir of dataDirs) await mkdir(dir, { recursive: true });
+        // Again with links resolved: a link in the data folders' path could lead into the clone (M7 design 5.1).
+        await resolveDataDirsApart({ repoPath: root, dataDirs });
       } catch (err) {
+        if (err instanceof DataDirOverlapError) {
+          dataDirOverlap(ctx);
+          return false;
+        }
         ctx.log(`creating the data folders failed: ${safeErrorName(err)}`);
-        void error(ctx, 'dataDirFailed', '임시본·보관소 폴더를 만들지 못했습니다.');
+        void error(ctx, 'dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
         return false;
       }
       const caches = projectConfig?.dev?.caches ?? [];
@@ -781,6 +837,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
         repoPath: root,
         draftsPath: data.drafts,
         ignoredPath: data.ignored,
+        outboxPath: data.outbox,
         kind,
         importPath: opts.importPath,
         workspaceBytes: projectConfig?.dev?.memoryBytes,
@@ -797,6 +854,24 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       const stored = cloneTrustFor(parseCloneTrust(ctx.ext.globalState.get(cloneTrustKey(cloneId))), root);
       const leftover = await removeCloneContainers(cloneId);
       if (leftover.removed > 0 || !leftover.gone) ctx.log(`leftover containers: ${leftover.removed} removed, gone=${leftover.gone}`);
+      // M7 design 5.8: no unchecked bytes left in the outbox and no host temp file in the clone before this session.
+      try {
+        const cleaned = await cleanupIfGoneWithin({
+          clonePath: root,
+          outboxPath: data.outbox,
+          containers: () => cloneContainerCount(cloneId),
+          timeoutMs: END_HOST_CLEANUP_TIMEOUT_MS,
+        });
+        ctx.log(
+          cleaned === 'skipped'
+            ? 'host cleanup at start skipped (a container of the clone exists)'
+            : cleaned === 'timed-out'
+              ? 'host cleanup at start timed out'
+              : `host cleanup at start: outbox=${cleaned.outbox} temps=${cleaned.temps}`,
+        );
+      } catch (err) {
+        ctx.log(`host cleanup at start failed: ${safeErrorName(err)}`);
+      }
       let base: CloneScan | undefined;
       try {
         base = await scanClone(root, { deadlineMs: CLONE_SCAN_START_TIMEOUT_MS });
@@ -810,6 +885,17 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       await ctx.ext.globalState.update(cloneTrustKey(cloneId), { baseline: cloneBaseline, trusted: false, clonePath: root } satisfies CloneTrust);
       ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}${kept !== undefined ? ' (kept)' : ''}`);
       if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) warnForeignAtStart(ctx, start.newSincePrevious);
+      // Once more right before Docker resolves the paths: the clone scan above can take seconds.
+      try {
+        await resolveDataDirsApart({ repoPath: root, dataDirs });
+      } catch (err) {
+        if (err instanceof DataDirOverlapError) dataDirOverlap(ctx);
+        else {
+          ctx.log(`checking the data folders failed: ${safeErrorName(err)}`);
+          void error(ctx, 'dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
+        }
+        return false;
+      }
       const run = await runContainer(args);
       if (run.code !== 0) {
         ctx.log(

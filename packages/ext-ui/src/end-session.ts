@@ -2,11 +2,13 @@ import type { ServerClient } from '@sbuild/edit-client';
 import { WS, type SaveDraftsResult, type UntitledDraft } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { endTrust, scanClone, type CloneScan } from './clone-check.js';
+import { sessionDataDirs } from './container.js';
 import { cloneContainerCount, containerGone, removeContainer } from './docker.js';
 import {
   END_CLONE_SCAN_TIMEOUT_MS,
   END_CLOSE_TIMEOUT_MS,
   END_DRAFTS_TIMEOUT_MS,
+  END_HOST_CLEANUP_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
   END_SAVE_TIMEOUT_MS,
   END_TOKEN_DELETE_TIMEOUT_MS,
@@ -20,6 +22,7 @@ import {
 import type { UiContext } from './extension.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
 import { BUTTONS } from './prompt-ids.js';
+import { cleanupIfGoneWithin } from './repo-apply.js';
 import { updateTogether } from './state-batch.js';
 import type { ActiveRecord, CloneTrust } from './state-keys.js';
 
@@ -32,6 +35,8 @@ export interface EndTarget {
   token: string | undefined;
   /** Status checks, pings and the repo watcher. */
   stopLoops(): void;
+  /** M7 design 5.6: no new repo apply call; waits up to END_REPO_APPLY_WAIT_MS for the calls already taken. */
+  closeRepoApply(): Promise<void>;
 }
 
 function tabUri(tab: vscode.Tab): vscode.Uri | undefined {
@@ -141,6 +146,24 @@ async function endToken(ctx: UiContext, target: EndTarget, reason: EndSessionRea
   }
 }
 
+/** Counts only. */
+async function hostCleanup(ctx: UiContext, record: ActiveRecord): Promise<void> {
+  try {
+    // Stops walking at the limit, so it removes nothing once the next session may be using the outbox.
+    const result = await cleanupIfGoneWithin({
+      clonePath: record.clonePath,
+      outboxPath: sessionDataDirs(record).outbox,
+      containers: () => cloneContainerCount(record.cloneId),
+      timeoutMs: END_HOST_CLEANUP_TIMEOUT_MS,
+    });
+    if (result === 'timed-out') ctx.log('end: host cleanup timed out');
+    else if (result === 'skipped') ctx.log('end: host cleanup skipped (a container of the clone exists)');
+    else ctx.log(`end: host cleanup outbox=${result.outbox} temps=${result.temps}`);
+  } catch (err) {
+    ctx.log(`end: host cleanup failed: ${safeErrorName(err)}`);
+  }
+}
+
 export async function endSession(ctx: UiContext, target: EndTarget, reason: EndSessionReason): Promise<void> {
   const { name, record } = target;
   ctx.log(`ending the editing session: ${reason}`);
@@ -181,11 +204,20 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   // saveDrafts still running past its limit delays WS.stop in the workspace; this limit bounds both.
   if (reason !== 'container_gone') {
     try {
-      await withTimeout(vscode.commands.executeCommand(WS.stop), WS_STOP_TIMEOUT_MS);
+      const stopping = Promise.resolve(vscode.commands.executeCommand(WS.stop)).then(() => true);
+      ctx.log(`end: WS.stop ${(await withTimeout(stopping, WS_STOP_TIMEOUT_MS)) === undefined ? 'timed out' : 'done'}`);
     } catch {
       // The container is removed next anyway.
+      ctx.log('end: WS.stop failed');
     }
+  } else {
+    ctx.log('end: WS.stop skipped');
   }
+
+  // 4b. M7 design 5.6: the last sync of step 4 wrote through the host; from here no new write reaches the clone. The
+  // calls already taken get END_REPO_APPLY_WAIT_MS, then nothing more is renamed into the clone.
+  await target.closeRepoApply().catch(() => undefined);
+  ctx.log('end: repo apply closed');
 
   // 5. Remaining dirty editors (untitled included) are closed unsaved.
   // After the limit no revert or close runs, also from a round still awaiting the editor.
@@ -210,12 +242,15 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   ]);
   // M3-B design 5.12: only a container confirmed gone can no longer write into the clone.
   if (removed) removed = (await containerGone(name).catch(() => undefined)) === true;
+  ctx.log(`end: container removed=${removed}`);
 
   // 7-8. Back to the ciphertext view; the local window shows the notice (9). M3-B design 5.12: only a clone with
   // no new foreign entries reopens, and only after the container is confirmed gone.
   ctx.log(`session ended: ${reason} cleanup=${Math.round(performance.now() - startedAt)} ms`);
   let scan: CloneScan | undefined;
   if (removed) {
+    // M7 design 5.8: the outbox and the host's `.sbtmp-` files, before the scan; only with no container of the clone.
+    await hostCleanup(ctx, record);
     try {
       scan = await scanClone(record.clonePath, { deadlineMs: END_CLONE_SCAN_TIMEOUT_MS });
     } catch (err) {

@@ -70,6 +70,7 @@ pnpm test
 - 비밀값(편집 세션 토큰, DEK, 이름 키, 비밀번호, OTP 비밀, 링크 토큰, 이메일 주소)을 로그, 출력 채널, 알림, `globalState`, 감사 `detail`, 오류 응답에 넣지 않는다. 컨테이너의 인자, 환경 변수, 라벨, 파일로도 넘기지 않는다.
 - 평문 파일 이름과 내용을 호스트 디스크, `sbuild-ui`의 로그·알림·상태, `sbuild-workspace`가 UI로 돌려주는 값에 넣지 않는다. 돌려주는 값은 개수와 버전 번호뿐이다. 평문 경로가 든 경고는 `sbuild-workspace`가 자기 창에만 띄운다.
 - 컨테이너가 UI 명령(`sbuild.ui.git.*`)을 부르는 방향이 있다. 받는 것은 객체 ID와 암호화된 경로뿐이고, 돌려주는 것은 암호문(base64)과 개수다. 객체 ID는 마지막으로 보낸 git 상태에 있는 blob만, 경로는 그 상태의 충돌 항목이면서 호스트 git이 아직 충돌로 보는 것만 받는다. 판단은 `packages/ext-ui/src/git-loop.ts`에 있고, 로그에는 개수만 쓴다.
+- `sbuild.ui.repo.apply`(M7)가 받는 것은 암호화된 경로, 보낼 곳 항목 ID(32자 16진), 기대하는 nonce뿐이고, 돌려주는 것은 연산마다의 결과 종류와 `prune`이 지운 단계 수뿐이다. 클론에 넣는 것은 머리말(마법수, 판, 세션의 프로젝트 ID)과 대상 상태를 확인한 암호문뿐이고, 링크를 따르지 않는다. 판단은 `packages/ext-ui/src/repo-apply.ts`에 있고, 로그에는 결과별 개수만 쓴다.
 - 오류 객체를 통째로 찍지 않는다. pg 오류 객체는 `DATABASE_URL`을 담은 클라이언트 설정을 가리킨다. 기동 실패는 `이름: 메시지`다(`packages/server/src/main.ts`의 `errorSummary`). 요청 처리 중 5xx는 오류 이름, 코드, 스택을 남긴다(`packages/server/src/http/errors.ts`의 `logServerError`). 확장 로그는 고정 문구, 종료 코드, 오류 이름과 스택의 함수 이름까지다(`safeErrorName`, `failureSummary`). 메시지와 경로에 평문 이름이 들어갈 수 있기 때문이다.
 - 키는 명령 인자에 하나씩 최상위로 보낸다(`encodeStartArgs`, `encodeAddKeysArgs`). VS Code는 배열 안 바이트를 바이트로 넘기지 않고, 객체는 JSON으로 바뀐다(`packages/ext-protocol/src/index.ts` 주석).
 - 작업 공간 확장 번들에 들어가는 코드(ext-workspace·sync·crypto·ext-protocol의 `src`와 의존성)를 바꾸면 `packages/ext-workspace/package.json`의 버전을 올린다. `sbuild-ui`는 컨테이너에 설치된 버전이 번들한 버전과 다를 때만 다시 설치한다. CI가 PR마다 검사한다(`scripts/check-ws-bump.mjs`). 잠금 파일만 바꾸는 의존성 갱신은 검사가 잡지 못하므로 직접 올린다.

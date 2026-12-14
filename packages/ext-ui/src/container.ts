@@ -1,4 +1,5 @@
 import { realpath, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { isAbsolute, join, posix, win32 } from 'node:path';
 import {
   ALIVE_FILE,
@@ -7,6 +8,7 @@ import {
   IGNORED_ROOT,
   IMPORT_ROOT,
   MAX_IGNORED_MAX_BYTES,
+  OUTBOX_ROOT,
   REPO_ROOT,
   WORKSPACE_ROOT,
   BUILTIN_DEV_IMAGES,
@@ -128,9 +130,20 @@ export class UnsupportedDataPathError extends Error {
 const UNSAFE_MOUNT_SOURCE = /[,"\x00-\x1f]/;
 
 /** Called before login, and again by `runArgs`. */
-export function checkMountPaths(p: { repoPath: string; draftsPath: string; ignoredPath: string }): void {
+export function checkMountPaths(p: { repoPath: string; draftsPath: string; ignoredPath: string; outboxPath: string }): void {
   if (UNSAFE_MOUNT_SOURCE.test(p.repoPath)) throw new UnsupportedRepoPathError();
-  if (UNSAFE_MOUNT_SOURCE.test(p.draftsPath) || UNSAFE_MOUNT_SOURCE.test(p.ignoredPath)) throw new UnsupportedDataPathError();
+  if ([p.draftsPath, p.ignoredPath, p.outboxPath].some((dir) => UNSAFE_MOUNT_SOURCE.test(dir))) throw new UnsupportedDataPathError();
+}
+
+/**
+ * A data folder (drafts, ignored, outbox) is the clone, inside it or around it. The container writes those folders,
+ * so it would write into the clone past the host's checks (M7 design 5.1).
+ */
+export class DataDirOverlapError extends Error {
+  constructor() {
+    super('a data folder overlaps the clone');
+    this.name = 'DataDirOverlapError';
+  }
 }
 
 /** The message names only the code: the source is a plaintext path. */
@@ -173,10 +186,72 @@ export function checkImportSource(p: { source: string; repoPath: string; pathSty
     source = posix.resolve(p.source);
     repo = posix.resolve(p.repoPath);
   }
+  if (pathsOverlap(source, repo, style)) throw new ImportPathError('overlap');
+  return source;
+}
+
+/** One is the other, inside it or around it, case ignored; both already resolved in `style`. */
+function pathsOverlap(a: string, b: string, style: PathStyle): boolean {
   const sep = style === 'win32' ? '\\' : '/';
   const dir = (x: string) => (x.endsWith(sep) ? x : x + sep).toLowerCase();
-  if (dir(source).startsWith(dir(repo)) || dir(repo).startsWith(dir(source))) throw new ImportPathError('overlap');
-  return source;
+  return dir(a).startsWith(dir(b)) || dir(b).startsWith(dir(a));
+}
+
+/** Before login: the data folders as written, with `.`/`..` resolved, against the clone (`pathsOverlap`). */
+export function checkDataDirsApart(p: { repoPath: string; dataDirs: readonly string[]; pathStyle?: PathStyle }): void {
+  const style = p.pathStyle ?? hostPathStyle();
+  const resolve = style === 'win32' ? win32.resolve : posix.resolve;
+  const repo = resolve(p.repoPath);
+  if (p.dataDirs.some((dir) => pathsOverlap(resolve(dir), repo, style))) throw new DataDirOverlapError();
+}
+
+/**
+ * Once the data folders exist: `checkDataDirsApart` as written, then again with links (symlinks, junctions) resolved
+ * on both sides, like `resolveImportSource`. A path that does not resolve throws its own error.
+ */
+export async function resolveDataDirsApart(p: { repoPath: string; dataDirs: readonly string[]; pathStyle?: PathStyle }): Promise<void> {
+  checkDataDirsApart(p);
+  const [repo, ...dataDirs] = await Promise.all([realpath(p.repoPath), ...p.dataDirs.map((dir) => realpath(dir))]);
+  checkDataDirsApart({ repoPath: repo, dataDirs, pathStyle: p.pathStyle });
+  // `realpath` keeps `\\localhost\c$\…` and `\\?\C:\…` apart from `C:\…`: the folders' own IDs decide.
+  if (await dataDirsOverlapById({ repoPath: repo, dataDirs, pathStyle: p.pathStyle })) throw new DataDirOverlapError();
+}
+
+type StatOf = (path: string) => Promise<{ dev: bigint; ino: bigint }>;
+
+/**
+ * Whether a data folder is the clone, holds it or sits in it, judged by device and file ID (as `dotGitAliases`) along
+ * each one's path up to its root: catches two spellings of one folder that no string comparison sees. A folder that
+ * cannot be read, or a file ID of 0 (a file system without one), is skipped.
+ */
+export async function dataDirsOverlapById(p: {
+  repoPath: string;
+  dataDirs: readonly string[];
+  pathStyle?: PathStyle;
+  statOf?: StatOf;
+}): Promise<boolean> {
+  const statOf: StatOf = p.statOf ?? ((path) => stat(path, { bigint: true }));
+  const { dirname } = (p.pathStyle ?? hostPathStyle()) === 'win32' ? win32 : posix;
+  const idOf = async (path: string) => {
+    const st = await statOf(path).catch(() => undefined);
+    return st === undefined || st.ino === 0n ? undefined : `${st.dev}:${st.ino}`;
+  };
+  const upward = async (path: string) => {
+    const ids = new Set<string>();
+    for (let dir = path; ; dir = dirname(dir)) {
+      const id = await idOf(dir);
+      if (id !== undefined) ids.add(id);
+      if (dirname(dir) === dir) return ids;
+    }
+  };
+  const repoId = await idOf(p.repoPath);
+  const aboveRepo = await upward(p.repoPath);
+  for (const dir of p.dataDirs) {
+    const dirId = await idOf(dir);
+    if (dirId !== undefined && aboveRepo.has(dirId)) return true;
+    if (repoId !== undefined && (await upward(dir)).has(repoId)) return true;
+  }
+  return false;
 }
 
 /**
@@ -209,10 +284,14 @@ export function dockerRunFailureLog(p: { code: number; stderr: string; custom: b
  */
 export const SECCOMP_RESOURCE = 'seccomp.json';
 
-/** `<base>/SchrodingerBuild/{drafts,ignored}/<projectId>/<cloneId>`; base is an absolute LOCALAPPDATA, else `~/.local/share`. */
+/**
+ * `<base>/SchrodingerBuild/{drafts,ignored,outbox}/<projectId>/<cloneId>`; base is an absolute LOCALAPPDATA, else
+ * `~/.local/share`. The outbox takes the engine's ciphertext before the host applies it to the clone (M7 design 5.1).
+ */
 export function hostDataDirs(p: { projectId: string; cloneId: string; localAppData?: string; home: string }): {
   drafts: string;
   ignored: string;
+  outbox: string;
 } {
   if (!isProjectId(p.projectId) || !isCloneId(p.cloneId)) throw new TypeError('invalid project or clone ID');
   const root = p.localAppData && isAbsolute(p.localAppData) ? p.localAppData : join(p.home, '.local', 'share');
@@ -220,7 +299,13 @@ export function hostDataDirs(p: { projectId: string; cloneId: string; localAppDa
   return {
     drafts: join(base, 'drafts', p.projectId, p.cloneId),
     ignored: join(base, 'ignored', p.projectId, p.cloneId),
+    outbox: join(base, 'outbox', p.projectId, p.cloneId),
   };
+}
+
+/** `hostDataDirs` of this host (LOCALAPPDATA, home folder) for a session's IDs. */
+export function sessionDataDirs(ids: { projectId: string; cloneId: string }): { drafts: string; ignored: string; outbox: string } {
+  return hostDataDirs({ projectId: ids.projectId, cloneId: ids.cloneId, localAppData: process.env.LOCALAPPDATA, home: homedir() });
 }
 
 /**
@@ -471,6 +556,8 @@ export function runArgs(p: {
   repoPath: string;
   draftsPath: string;
   ignoredPath: string;
+  /** Writable: the engine writes ciphertext there and asks the host to apply it (M7). */
+  outboxPath: string;
   kind: EditorKind;
   /** Plaintext source of an import, mounted read-only at /import. */
   importPath?: string;
@@ -536,6 +623,8 @@ export function runArgs(p: {
     `type=bind,source=${p.draftsPath},target=${DRAFTS_ROOT}`,
     '--mount',
     `type=bind,source=${p.ignoredPath},target=${IGNORED_ROOT}`,
+    '--mount',
+    `type=bind,source=${p.outboxPath},target=${OUTBOX_ROOT}`,
     ...(p.importPath === undefined ? [] : ['--mount', `type=bind,source=${p.importPath},target=${IMPORT_ROOT},readonly`]),
     '--mount',
     `type=volume,source=sbuild-${p.kind}-bin,target=${dir}/bin`,
