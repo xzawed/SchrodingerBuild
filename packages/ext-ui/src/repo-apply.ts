@@ -438,11 +438,12 @@ async function isRealFolder(fs: RepoApplyFs, abs: string, dirent: { isDirectory(
   }
 }
 
-async function emptyFolder(fs: RepoApplyFs, dir: string): Promise<void> {
+async function emptyFolder(fs: RepoApplyFs, dir: string, signal?: AbortSignal): Promise<void> {
   for (const dirent of await fs.readdir(dir, { withFileTypes: true })) {
+    signal?.throwIfAborted();
     const abs = join(dir, dirent.name);
     if (await isRealFolder(fs, abs, dirent)) {
-      await emptyFolder(fs, abs);
+      await emptyFolder(fs, abs, signal);
       await fs.rmdir(abs).catch(() => undefined);
     } else {
       await removeEntry(fs, abs);
@@ -450,7 +451,7 @@ async function emptyFolder(fs: RepoApplyFs, dir: string): Promise<void> {
   }
 }
 
-async function removeCloneTemps(fs: RepoApplyFs, dir: string, root: boolean): Promise<number> {
+async function removeCloneTemps(fs: RepoApplyFs, dir: string, root: boolean, signal?: AbortSignal): Promise<number> {
   let removed = 0;
   let dirents;
   try {
@@ -460,10 +461,11 @@ async function removeCloneTemps(fs: RepoApplyFs, dir: string, root: boolean): Pr
     throw err;
   }
   for (const dirent of dirents) {
+    signal?.throwIfAborted();
     if (root && dirent.name === '.git') continue;
     const abs = join(dir, dirent.name);
     if (await isRealFolder(fs, abs, dirent)) {
-      removed += await removeCloneTemps(fs, abs, false);
+      removed += await removeCloneTemps(fs, abs, false, signal);
       continue;
     }
     if (!dirent.name.startsWith(TEMP_PREFIX)) continue;
@@ -487,8 +489,11 @@ export async function cleanupHostSide(p: {
   clonePath: string;
   outboxPath: string;
   fs?: RepoApplyFs;
+  /** Stops the walk before its next entry. */
+  signal?: AbortSignal;
 }): Promise<{ outbox: number; temps: number }> {
   const fs = p.fs ?? nodeFs;
+  const signal = p.signal;
   let outbox = 0;
   let dirents: Dirent[] = [];
   try {
@@ -497,15 +502,16 @@ export async function cleanupHostSide(p: {
     if (!isMissing(err)) throw err;
   }
   for (const dirent of dirents) {
+    signal?.throwIfAborted();
     const abs = join(p.outboxPath, dirent.name);
     if (await isRealFolder(fs, abs, dirent)) {
-      await emptyFolder(fs, abs);
+      await emptyFolder(fs, abs, signal);
       if (await fs.rmdir(abs).then(() => true, () => false)) outbox++;
     } else if (await removeEntry(fs, abs)) {
       outbox++;
     }
   }
-  return { outbox, temps: await removeCloneTemps(fs, p.clonePath, true) };
+  return { outbox, temps: await removeCloneTemps(fs, p.clonePath, true, signal) };
 }
 
 /** `cleanupHostSide` only when no container of the clone exists (`containers()` exactly 0); `skipped` otherwise. */
@@ -514,7 +520,39 @@ export async function cleanupIfGone(p: {
   outboxPath: string;
   containers(): Promise<number | undefined>;
   fs?: RepoApplyFs;
+  signal?: AbortSignal;
 }): Promise<{ outbox: number; temps: number } | 'skipped'> {
   if ((await p.containers()) !== 0) return 'skipped';
   return cleanupHostSide(p);
+}
+
+/**
+ * `cleanupIfGone` bounded by `timeoutMs`: then it answers `timed-out` and the walk stops at its next entry, so it
+ * removes nothing once a new session may be using the outbox. A folder read that never returns is left behind.
+ */
+export function cleanupIfGoneWithin(p: {
+  clonePath: string;
+  outboxPath: string;
+  containers(): Promise<number | undefined>;
+  fs?: RepoApplyFs;
+  timeoutMs: number;
+}): Promise<{ outbox: number; temps: number } | 'skipped' | 'timed-out'> {
+  const abort = new AbortController();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      abort.abort();
+      resolve('timed-out');
+    }, p.timeoutMs);
+    cleanupIfGone({ ...p, signal: abort.signal }).then(
+      (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        // After the timeout the answer is given; a later failure is only the stopped walk.
+        if (!abort.signal.aborted) reject(err);
+      },
+    );
+  });
 }

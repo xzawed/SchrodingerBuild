@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -51,6 +51,7 @@ import {
   parseImageFacts,
   parseLabels,
   reloadCanceled,
+  dataDirsOverlapById,
   resolveDataDirsApart,
   resolveImportSource,
   runArgs,
@@ -309,6 +310,52 @@ test.skipIf(process.platform === 'win32')('resolveDataDirsApart refuses an overl
       DataDirOverlapError,
     );
     await expect(resolveDataDirsApart({ repoPath: repo, dataDirs: [join(base, 'nothing')] })).rejects.toThrow();
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('dataDirsOverlapById finds a data folder that is the clone, holds it or sits in it under another spelling', async () => {
+  // `\\localhost\c$\…` and `C:\…` name one folder; only the file IDs say so.
+  const ids: Record<string, bigint> = {
+    'C:\\d': 1n,
+    'C:\\d\\outbox': 2n,
+    'C:\\d\\outbox\\c': 3n,
+    'C:\\d\\drafts': 4n,
+    '\\\\localhost\\c$\\d': 1n,
+    '\\\\localhost\\c$\\d\\outbox': 2n,
+    '\\\\localhost\\c$\\d\\outbox\\c': 3n,
+    '\\\\localhost\\c$\\d\\outbox\\c\\proj': 5n,
+    'C:\\zero': 0n,
+    'C:\\zero\\x': 0n,
+  };
+  const statOf = async (path: string) => {
+    const ino = ids[path];
+    if (ino === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    return { dev: 7n, ino };
+  };
+  const check = (repoPath: string, dataDir: string) => dataDirsOverlapById({ repoPath, dataDirs: [dataDir], pathStyle: 'win32', statOf });
+  // The clone inside the outbox, through the UNC spelling.
+  expect(await check('\\\\localhost\\c$\\d\\outbox\\c\\proj', 'C:\\d\\outbox\\c')).toBe(true);
+  // The outbox inside the clone, and the same folder.
+  expect(await check('\\\\localhost\\c$\\d', 'C:\\d\\outbox')).toBe(true);
+  expect(await check('\\\\localhost\\c$\\d\\outbox', 'C:\\d\\outbox')).toBe(true);
+  // Apart.
+  expect(await check('\\\\localhost\\c$\\d\\outbox\\c\\proj', 'C:\\d\\drafts')).toBe(false);
+  // A file ID of 0 says nothing.
+  expect(await check('C:\\zero\\x', 'C:\\zero')).toBe(false);
+});
+
+test.runIf(process.platform === 'win32')('resolveDataDirsApart refuses a clone reached through \\\\localhost inside a data folder', async (ctx) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'sbuild-ui-data-')));
+  try {
+    const data = join(base, 'outbox');
+    await mkdir(join(data, 'proj'), { recursive: true });
+    const unc = `\\\\localhost\\${base[0]!.toLowerCase()}$${join(data, 'proj').slice(2)}`;
+    if (!(await stat(unc).then(() => true, () => false))) ctx.skip();
+    await expect(resolveDataDirsApart({ repoPath: unc, dataDirs: [data] })).rejects.toBeInstanceOf(DataDirOverlapError);
+    await mkdir(join(base, 'drafts'));
+    await expect(resolveDataDirsApart({ repoPath: unc, dataDirs: [join(base, 'drafts')] })).resolves.toBeUndefined();
   } finally {
     await rm(base, { recursive: true, force: true });
   }

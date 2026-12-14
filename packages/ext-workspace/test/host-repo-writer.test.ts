@@ -244,10 +244,28 @@ test('an invalid answer maps every write to rejected and a malformed answer to f
     expect(await answering({ kind: 'answer', value }).apply(writes)).toEqual([{ kind: 'failed' }, { kind: 'failed' }]);
   }
   expect(await answering({ kind: 'error' }).apply(writes)).toEqual([{ kind: 'failed' }, { kind: 'failed' }]);
-  // Other kinds go through as they are.
+  // Other kinds go through as they are, each op its own.
   expect(
     await answering({ kind: 'answer', value: { results: [{ kind: 'changed' }, { kind: 'no-session' }] } }).apply(writes),
   ).toEqual([{ kind: 'changed' }, { kind: 'no-session' }]);
+  expect(await answering({ kind: 'answer', value: { results: [{ kind: 'rejected' }, { kind: 'failed' }] } }).apply(writes)).toEqual([
+    { kind: 'rejected' },
+    { kind: 'failed' },
+  ]);
+});
+
+test('the ok writes of one call share one visible wait', async () => {
+  const r = await rig({ visibleWaitMs: 120 });
+  r.host.mode = 'never';
+  const writes: RepoWrite[] = Array.from({ length: 8 }, (_, i) => ({ op: 'mkdir', repoRel: enc(`d${i}`) }));
+  const started = performance.now();
+
+  expect(await r.writer.apply(writes)).toEqual(writes.map(() => ({ kind: 'unconfirmed' })));
+
+  // Eight waits of their own would take 960 ms.
+  const took = performance.now() - started;
+  expect(took).toBeGreaterThanOrEqual(110);
+  expect(took).toBeLessThan(500);
 });
 
 test('more writes than MAX_REPO_OPS are sent in several calls', async () => {
