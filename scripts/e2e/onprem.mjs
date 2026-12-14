@@ -206,7 +206,8 @@ async function up() {
   try {
     boot = compose([
       'exec', '-T', 'server', 'node', 'packages/server/dist/bootstrap.js', 'create-admin',
-      '--email', 'admin@e2e.local', '--password', adminPassword,
+      // One argument each: a base64url password can start with '-', which parseArgs refuses as a separate value.
+      '--email=admin@e2e.local', `--password=${adminPassword}`,
     ]);
   } catch (err) {
     // The error message carries the command line, which has the password.
