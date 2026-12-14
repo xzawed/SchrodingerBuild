@@ -412,7 +412,8 @@ export class SyncEngine {
 
   /**
    * Inside the engine queue: `importTree` into this engine's workspace with its guarded fs and checks, then a
-   * full rescan writes the files to the repo. Interrupted, it throws without the rescan.
+   * full rescan writes the files to the repo. Interrupted, it throws without the rescan. Resolves once the queue
+   * is idle, so the writes the rescan requeued are done or reported.
    */
   importFrom(sourceRoot: string, limits?: ImportLimits): Promise<ImportResult> {
     return this.longJob(async () => {
@@ -425,12 +426,17 @@ export class SyncEngine {
           check: () => this.checkLong(),
           limits,
         });
-        // In the same job, before the jobs the editor's file watcher queued for each copied file: run on their own,
+        // An interrupt during the last file's write finds no later entry to stop at.
+        this.checkLong();
+        // In the same job, before the jobs the editor's file watcher queued for each copied entry: run on their own,
         // each would send its write alone instead of in the rescan's batches (M7 design 5.7, R5). They find their
         // records up to date afterwards.
         await this.rescanAll();
         return copied;
       });
+      // Outside the exclusive job (it must not wait for the queue): the watcher's jobs, and a write the rescan
+      // requeued after a failed or unanswered result.
+      await this.idle();
       if (this.halted) throw stoppedError();
       return result;
     });
