@@ -22,7 +22,7 @@ import {
 import type { UiContext } from './extension.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
 import { BUTTONS } from './prompt-ids.js';
-import { cleanupIfGone } from './repo-apply.js';
+import { cleanupIfGoneWithin } from './repo-apply.js';
 import { updateTogether } from './state-batch.js';
 import type { ActiveRecord, CloneTrust } from './state-keys.js';
 
@@ -149,15 +149,16 @@ async function endToken(ctx: UiContext, target: EndTarget, reason: EndSessionRea
 /** Counts only. */
 async function hostCleanup(ctx: UiContext, record: ActiveRecord): Promise<void> {
   try {
-    const cleaning = cleanupIfGone({
+    // Stops walking at the limit, so it removes nothing once the next session may be using the outbox.
+    const result = await cleanupIfGoneWithin({
       clonePath: record.clonePath,
       outboxPath: sessionDataDirs(record).outbox,
       containers: () => cloneContainerCount(record.cloneId),
+      timeoutMs: END_HOST_CLEANUP_TIMEOUT_MS,
     });
-    const done = await withTimeout(cleaning.then((result) => ({ result })), END_HOST_CLEANUP_TIMEOUT_MS);
-    if (done === undefined) ctx.log('end: host cleanup timed out');
-    else if (done.result === 'skipped') ctx.log('end: host cleanup skipped (a container of the clone exists)');
-    else ctx.log(`end: host cleanup outbox=${done.result.outbox} temps=${done.result.temps}`);
+    if (result === 'timed-out') ctx.log('end: host cleanup timed out');
+    else if (result === 'skipped') ctx.log('end: host cleanup skipped (a container of the clone exists)');
+    else ctx.log(`end: host cleanup outbox=${result.outbox} temps=${result.temps}`);
   } catch (err) {
     ctx.log(`end: host cleanup failed: ${safeErrorName(err)}`);
   }
