@@ -880,6 +880,11 @@ export class SyncEngine {
     }
     const repoRel = this.encryptRel(plainRel, false);
     if (repoRel === undefined) return false;
+    if ((await this.unconfirmedAt(repoRel)) === 'stale') {
+      // The repo does not show the engine's last write there yet: what that write leaves decides.
+      const last = this.unconfirmed.get(repoRel)?.afters.at(-1)?.mark;
+      return last !== undefined && last !== 'absent';
+    }
     const st = await this.lstat(this.repoAbs(repoRel));
     this.check();
     return st !== undefined;
@@ -1038,18 +1043,26 @@ export class SyncEngine {
     const until = this.clock() + this.unconfirmedTtlMs;
     for (const [repoRel, before, after] of this.marksOf(w, levels)) {
       const entry = this.unconfirmed.get(repoRel) ?? { before, afters: [], until };
-      entry.afters.push({ mark: after, record, recorded });
+      const last = entry.afters.at(-1);
+      if (last?.mark === after) {
+        // The same write again (a retried remove, prune or mkdir): one mark, which the repo shows once.
+        entry.afters[entry.afters.length - 1] = { mark: after, record: record ?? last.record, recorded: recorded || last.recorded };
+      } else {
+        entry.afters.push({ mark: after, record, recorded });
+      }
       entry.until = until;
       this.unconfirmed.set(repoRel, entry);
     }
   }
 
   /**
-   * `stale` while the repo still shows what was there before a remembered write (M7 design 5.5). When it shows one
-   * of the remembered marks, that write is adopted: its record is set (unless a later remembered write was already
-   * recorded), the workspace path is queued, and the marks up to it are dropped.
+   * `stale` while the repo still shows what was there before the remembered writes (M7 design 5.5), also when a later
+   * mark looks the same (a new file put and removed: nothing shows either way). When the repo shows a remembered mark,
+   * the earliest such write is adopted: its record is set (unless a later remembered write of the same path was already
+   * recorded), the workspace path is queued, and the marks up to it are dropped. `echo` when that left nothing to wait
+   * for: what the repo shows is the engine's own write.
    */
-  private async unconfirmedAt(repoRel: string): Promise<'clear' | 'stale'> {
+  private async unconfirmedAt(repoRel: string): Promise<'clear' | 'stale' | 'echo'> {
     const memory = this.unconfirmed.get(repoRel);
     if (memory === undefined) return 'clear';
     if (this.clock() >= memory.until) {
@@ -1057,13 +1070,9 @@ export class SyncEngine {
       return 'clear';
     }
     const mark = await this.repoMark(repoRel);
-    let index = -1;
-    for (let i = memory.afters.length - 1; i >= 0; i--) {
-      if (memory.afters[i].mark === mark) {
-        index = i;
-        break;
-      }
-    }
+    if (mark === memory.before) return 'stale';
+    // The earliest: a later write that looks the same may still be on its way (put, remove, put, remove).
+    const index = memory.afters.findIndex((after) => after.mark === mark);
     if (index >= 0) {
       const adopted = memory.afters[index];
       const later = memory.afters.slice(index + 1);
@@ -1083,9 +1092,8 @@ export class SyncEngine {
       memory.afters = later;
       if (later.length > 0) return 'stale';
       this.unconfirmed.delete(repoRel);
-      return 'clear';
+      return 'echo';
     }
-    if (mark === memory.before) return 'stale';
     // Someone else changed it: judged as before.
     this.unconfirmed.delete(repoRel);
     return 'clear';
@@ -1105,6 +1113,7 @@ export class SyncEngine {
     if (this.halted || this.rechecks.has(item)) return;
     const timer = setTimeout(() => {
       this.rechecks.delete(item);
+      if (this.halted) return;
       const rel = item.slice(2);
       if (item.startsWith('w:')) this.enqueueWorkspace(rel);
       else this.enqueueRepo(rel);
@@ -1366,7 +1375,8 @@ export class SyncEngine {
       }
       // Only for a folder the repo does not have: a full rescan must not send one write per folder.
       if (st === undefined || !st.isDirectory()) {
-        const made = await this.writeRepoOne({ op: 'mkdir', repoRel });
+        // The record makes a late echo queue the folder, so a workspace delete meanwhile still prunes it.
+        const made = await this.writeRepoOne({ op: 'mkdir', repoRel }, { plainRel });
         if (made === 'changed') this.enqueueRepo(repoRel);
         if (made !== 'ok') return;
       }
@@ -1387,7 +1397,7 @@ export class SyncEngine {
       this.state.delete(plainRel);
       this.counters.repoDeletes++;
     }
-    const made = await this.writeRepoOne({ op: 'mkdir', repoRel });
+    const made = await this.writeRepoOne({ op: 'mkdir', repoRel }, { plainRel });
     if (made === 'changed') this.enqueueRepo(repoRel);
     return made === 'ok';
   }
@@ -1476,7 +1486,8 @@ export class SyncEngine {
     if (repoRel === '') return this.reverseDir('', '');
     if (neverSynced(repoRel)) return;
     if (!(await this.insideRepo(repoRel))) return;
-    if ((await this.unconfirmedAt(repoRel)) === 'stale') {
+    const seen = await this.unconfirmedAt(repoRel);
+    if (seen === 'stale') {
       // The repo still shows what was there before the engine's own write: not a change to bring over.
       this.recheckLater(`r:${repoRel}`);
       return;
@@ -1496,6 +1507,13 @@ export class SyncEngine {
     // decryptPath accepts `.git` and `.sbtmp-` names, so the plaintext path needs the same rule.
     if (neverSynced(plainRel)) return;
     this.forgetIgnoredDirs(plainRel);
+    if (st.isDirectory() && seen === 'echo') {
+      // The engine's own mkdir, shown late. A folder has no record to tell the echo apart, so if the workspace deleted
+      // it meanwhile it is not made again: the forward the adoption queued prunes it.
+      const ws = await this.lstat(this.wsAbs(plainRel));
+      this.check();
+      if (ws === undefined) return;
+    }
     return st.isDirectory() ? this.reverseDir(repoRel, plainRel) : this.reverseFile(repoRel, plainRel);
   }
 

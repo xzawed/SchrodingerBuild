@@ -102,7 +102,7 @@ async function rig(
           expect(await direct.apply([w])).toEqual([expect.objectContaining({ kind: 'ok' })]);
           return;
         } catch (err) {
-          if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes((err as { code?: string }).code ?? '')) throw err;
+          if (attempt >= 100 || !['EPERM', 'EACCES', 'EBUSY'].includes((err as { code?: string }).code ?? '')) throw err;
           await pause(10);
         }
       }
@@ -176,6 +176,10 @@ test('an echo that still reads the old nonce does not overwrite the workspace', 
   expect(await settled(r)).toBe('file');
   expect(r.engine.stats().conflicts).toBe(0);
   expect(r.issues).toEqual([]);
+
+  // The record is the unconfirmed write's: the next save expects its nonce.
+  await edit(r, 'a.txt', 'newer\n');
+  expect(puts(r.sent).at(-1)!.expect).toEqual({ kind: 'nonce', nonce: nonceOf(puts(r.sent)[0].data) });
 });
 
 test('a save while the old nonce still shows is written with the recorded nonce as expect and makes no conflict copy', async () => {
@@ -218,6 +222,7 @@ test('a file turned into a folder whose remove answers changed sends no mkdir', 
   await r.engine.idle();
 
   expect(r.sent.map((w) => w.op)).toEqual(['put', 'remove']);
+  expect(r.sent[1]).toEqual({ op: 'remove', repoRel: r.rel('k'), nonce: nonceOf((r.sent[0] as Put).data) });
   expect(r.engine.stats().repoDeletes).toBe(0);
 });
 
@@ -251,6 +256,9 @@ test('an unconfirmed new file that is not visible yet is not deleted from the wo
   expect(await readText(join(r.pair.ws, 'd', 'a.txt'))).toBe('a\n');
   expect(await settled(r, 'd/a.txt')).toBe('file');
   expect(r.issues).toEqual([]);
+
+  await edit(r, 'd/a.txt', 'b\n');
+  expect(puts(r.sent).at(-1)!.expect).toEqual({ kind: 'nonce', nonce: nonceOf(puts(r.sent)[0].data) });
 });
 
 test('an unconfirmed new folder that is not visible yet is not pruned from the workspace', async () => {
@@ -496,4 +504,103 @@ test('a third nonce clears the memory and is judged as before', async () => {
 
   expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('theirs\n');
   expect(r.engine.stats().conflicts).toBe(0);
+});
+
+test('a new file written and removed before either shows is not brought back when the put shows', async () => {
+  const r = await rig();
+  r.writer.next({ kind: 'unconfirmed' }, { kind: 'unconfirmed' });
+  await edit(r, 'a.txt', 'a\n');
+  await fsp.unlink(join(r.pair.ws, 'a.txt'));
+  r.engine.enqueueWorkspace('a.txt');
+  await r.settle();
+  expect(r.sent.map((w) => w.op)).toEqual(['put', 'remove']);
+
+  // The repo shows nothing: that is what it showed before both writes, not the remove having shown.
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.settle();
+  await r.land(r.sent[0]);
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.settle();
+  expect(existsSync(join(r.pair.ws, 'a.txt'))).toBe(false);
+
+  await r.land(r.sent[1]);
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.settle();
+  expect(existsSync(join(r.pair.ws, 'a.txt'))).toBe(false);
+  expect(await listTree(r.pair.repo)).toEqual([]);
+  expect(r.engine.stats().conflicts).toBe(0);
+  expect(r.issues).toEqual([]);
+});
+
+test('of two remembered marks that look the same, the earlier one is adopted', async () => {
+  const r = await rig();
+  r.writer.next({ kind: 'unconfirmed' }, { kind: 'unconfirmed' }, { kind: 'unconfirmed' }, { kind: 'unconfirmed' });
+  const removeInWorkspace = async () => {
+    await fsp.unlink(join(r.pair.ws, 'a.txt'));
+    r.engine.enqueueWorkspace('a.txt');
+    await r.engine.idle();
+  };
+  // put, remove, put, remove: the file is absent after the second and after the fourth.
+  await edit(r, 'a.txt', 'a\n');
+  await removeInWorkspace();
+  await edit(r, 'a.txt', 'b\n');
+  await removeInWorkspace();
+  expect(r.sent.map((w) => w.op)).toEqual(['put', 'remove', 'put', 'remove']);
+
+  for (const [i, w] of r.sent.slice(0, 3).entries()) {
+    await r.land(w);
+    r.engine.enqueueRepo(r.rel('a.txt'));
+    await r.settle();
+    // After the first remove shows, the second put may still show: it is not brought into the workspace.
+    expect(existsSync(join(r.pair.ws, 'a.txt')), `after write ${i}`).toBe(false);
+  }
+  await r.land(r.sent[3]);
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.settle();
+  expect(existsSync(join(r.pair.ws, 'a.txt'))).toBe(false);
+  expect(await listTree(r.pair.repo)).toEqual([]);
+  expect(r.engine.stats().conflicts).toBe(0);
+  expect(r.issues).toEqual([]);
+});
+
+test('a folder made and deleted before its mkdir shows is not made again in the workspace', async () => {
+  // No recheck during the test: the repo watcher's event is what reads the folder first.
+  const r = await rig(undefined, undefined, { unconfirmedRecheckMs: 60_000 });
+  r.writer.next({ kind: 'unconfirmed' });
+  await fsp.mkdir(join(r.pair.ws, 'e'));
+  r.engine.enqueueWorkspace('e');
+  await r.engine.idle();
+  await fsp.rmdir(join(r.pair.ws, 'e'));
+  r.engine.enqueueWorkspace('e');
+  await r.engine.idle();
+
+  await r.land(r.sent[0]);
+  r.engine.enqueueRepo(r.rel('e'));
+  await r.engine.idle();
+
+  expect(existsSync(join(r.pair.ws, 'e'))).toBe(false);
+  expect(r.sent.map((w) => w.op)).toEqual(['mkdir', 'prune']);
+  expect(existsSync(join(r.pair.repo, r.rel('e')))).toBe(false);
+  expect(r.issues).toEqual([]);
+});
+
+test('an ignored tracked file removed and made again before the remove shows is not written back', async () => {
+  const r = await rig(async (pair, keys) => {
+    await putCipher(pair.repo, keys, '.gitignore', 'build/\n');
+    await putCipher(pair.repo, keys, 'build/x.txt', 'x\n');
+  });
+  expect(await readText(join(r.pair.ws, 'build', 'x.txt'))).toBe('x\n');
+  r.writer.next({ kind: 'unconfirmed' });
+  await fsp.unlink(join(r.pair.ws, 'build', 'x.txt'));
+  r.engine.enqueueWorkspace('build/x.txt');
+  await r.engine.idle();
+  // The remove, and the prune of its folder (not empty: the host answers ok, 0 levels).
+  expect(r.sent.map((w) => w.op)).toEqual(['remove', 'prune']);
+
+  // The repo still shows the file, but the remove was taken: the path is no longer tracked, so it stays ignored.
+  await putPlain(r.pair.ws, 'build/x.txt', 'again\n');
+  r.engine.enqueueWorkspace('build/x.txt');
+  await r.settle();
+  expect(r.sent.map((w) => w.op)).toEqual(['remove', 'prune']);
+  expect(r.issues).toEqual([]);
 });
