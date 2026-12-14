@@ -47,6 +47,8 @@ Docker Desktop(엔진 29.10.1, WSL2)의 `sbuild-dev-python:0.2.5`에서 `--read-
 - 거부 프로필은 그것을 막았다.
 - `errnoRet: 0`(가장)은 Docker가 받지 않았다. 결과가 거부와 같았다.
 - 시험으로 생긴 덤프(bash의 메모리뿐) 1개는 바로 지웠다.
+- 거부 프로필에 엔진이 모르는 이름 둘을 넣어 봤다. 하나는 허용 항목에, 하나는 따로 둔 `SCMP_ACT_ERRNO` 항목에 넣었다. 컨테이너는 그대로 떴고, 바꾸기 거부도 그대로였다. 엔진 29.10.1은 모르는 이름을 건너뛴다. 더 오래된 엔진은 재지 않았다.
+- `ulimit -H -c 0`은 기본 프로필에서도 `Invalid argument`였다. soft 1이 새 hard 0보다 커서 커널이 거부한다. 그래서 프로필의 효과를 보는 검사로 쓰지 않는다.
 
 ## 계획에서 정한 값
 
@@ -54,14 +56,35 @@ Docker Desktop(엔진 29.10.1, WSL2)의 `sbuild-dev-python:0.2.5`에서 `--read-
 |---|---|---|
 | 막는 호출 | `RLIMIT_CORE`(4)를 바꾸는 호출만 막는다. `setrlimit`는 `arg0 != 4`일 때만 허용한다. `prlimit64`는 `arg1 != 4`이거나 `arg2 == 0`(새 한도 없음, 곧 읽기)일 때만 허용한다. 규칙 셋은 모두 `SCMP_ACT_ALLOW`이고, 맞는 규칙이 없으면 기본 동작(`SCMP_ACT_ERRNO`, `defaultErrnoRet` 1 = `EPERM`)이다 | 열린 한계 문단이 정한 방법이다. 조건부 허용은 Docker 기본 프로필이 `personality`·`clone`에 쓰는 방식과 같다. 한도 읽기와 다른 자원(예: Go·JVM이 올리는 `RLIMIT_NOFILE`)은 그대로다. `RLIMIT_CORE`는 x86_64와 arm64 모두 4다(asm-generic) |
 | 막을 때 돌려주는 값 | `EPERM`. 성공처럼 돌려주지 않는다 | 스파이크에서 `errnoRet: 0`은 효과가 없었다. 한도 1은 이미 "덤프 없음"이라, 덤프를 끄려고 0으로 내리던 프로그램이 바라는 결과는 그대로다. 실패를 치명적으로 보는 프로그램은 Review Focus 1 |
-| 원천 | `scripts/lib/seccomp/moby-default.json`은 사본이고 고치지 않는다. 출처는 `moby/moby`의 `docker-v29.10.1` 태그, `vendor/github.com/moby/profiles/seccomp/default.json`(`vendor/modules.txt`: `github.com/moby/profiles/seccomp v0.3.0`)이다. sha256 `6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de3053f6`을 시험이 고정한다 | Docker의 기본 프로필은 엔진에 들어 있어 API로 받을 수 없다. 사용자 프로필은 기본 프로필에 더해지지 않고 그것을 대신한다. 그래서 전체 사본이 있어야 한다. 갱신은 파일과 해시를 같은 PR에서 바꾸는 일이다(운영 문서에 절차) |
+| 원천 | `scripts/lib/seccomp/moby-default.json`은 사본이고 고치지 않는다. 출처는 `moby/moby`의 `docker-v29.10.1` 태그, `vendor/github.com/moby/profiles/seccomp/default.json`(`vendor/modules.txt`: `github.com/moby/profiles/seccomp v0.3.0`)이다. sha256 `6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de3053f6`을 시험이 고정한다 | Docker의 기본 프로필은 엔진에 들어 있어 API로 받을 수 없다. 사용자 프로필은 기본 프로필에 더해지지 않고 그것을 대신한다. 그래서 전체 사본이 있어야 한다. PID 1(`sbuild-watch`)이 필터를 더 거는 방법도 쓸 수 없다. `docker exec`로 뜬 프로세스는 PID 1의 필터를 받지 않는다(Grok 검토). 갱신은 파일과 해시를 같은 PR에서 바꾸는 일이다(운영 문서에 절차) |
+| 엔진 판과 어긋남 | 엔진 판으로 막지 않는다. 판을 확인하지 않고, 어긋남의 두 방향을 운영 문서에 적는다(Review Focus 2) | Grok은 고정한 판이 아니면 시작을 거부하자고 했다. 받아들이지 않는다. Docker Desktop은 스스로 갱신되므로, 갱신할 때마다 모든 세션이 시작하지 못하게 된다. 엔진이 모르는 이름은 건너뛴다(스파이크). 그래서 오래된 엔진에서 시작이 실패할 것으로 보지 않는다 |
 | 결과 파일 | 저장소에 넣지 않는다. 빌드가 만든다. 이름은 `seccomp.json`이고 확장은 `resources/seccomp.json`, CLI는 `dist/seccomp.json`이다. 둘 다 이미 git이 무시한다 | 원천이 하나이고 결과는 만든 것이라, 둘이 어긋날 수 없다 |
 | 인자 자리 | 개발 컨테이너는 `run-flags.json`의 고정 인자 바로 뒤에 `--security-opt`와 `seccomp=<경로>`를 둔다. CLI는 `COMMON`의 `no-new-privileges` 바로 뒤에 둔다. `run-flags.json`에는 넣지 않는다 | 경로는 설치 위치라 고정 파일에 쓸 수 없다. `test-images.mjs`는 `run-flags.json` 뒤에 같은 두 인자를 붙인다 |
-| 경로 검사 | 확장의 `runArgs`는 절대 경로이고 NUL이 없을 때만 받는다. CLI는 `checkHostPath`(빈 값, NUL 거부)를 쓴다. 파일이 있는지는 미리 보지 않는다 | Docker CLI가 파일을 열지 못하면 시작하지 않는다(fail closed). 빠지는 길은 묶음뿐이므로 묶음 쪽에서 막는다. VSIX는 `.vscodeignore` 시험(Task 2), CLI는 `check-cli-pack`(Task 3)이 막는다 |
+| 경로 검사 | 확장의 `runArgs`와 CLI 셋 모두, 절대 경로이고 NUL이 없을 때만 받는다. 그래서 `unconfined`(Docker가 "필터 없음"으로 읽는 값)는 들어갈 수 없다. 파일이 있는지는 미리 보지 않는다 | Docker CLI가 파일을 열지 못하면 시작하지 않는다(fail closed). 빠지는 길은 묶음뿐이므로 묶음 쪽에서 막는다. VSIX는 `check-vsix-resources`(Task 2), CLI는 `check-cli-pack`(Task 3)이 막는다 |
+| VSIX 검사 | 새 스크립트 `scripts/check-vsix-resources.mjs [vsix]`. VSIX(zip)의 중앙 디렉터리를 읽어 다음을 본다. CI와 `release-vsix.yml`이 패키징 바로 뒤에 돌린다 <br>- `extension/resources/seccomp.json`이 있다. <br>- 풀어낸 내용이 `sbuildSeccompJson()`과 같다. | `.vscodeignore` 줄만 보는 시험은 파일이 실제로 묶음에 들어갔는지 보지 못한다(Grok 검토). 사용자가 받는 파일은 릴리스 워크플로가 만든 VSIX다 |
 | 판 올림 | 없다. `images/`와 작업 공간 번들을 바꾸지 않는다. 도우미 이미지 태그는 `dist/helper` 내용의 해시라 그대로다 | AGENTS.md "지켜야 할 규칙". 태그 `v0.2.5`가 이미 있으므로 다음 릴리스가 `sbuild-ui`와 `@sbuild/cli`의 판을 올린다(로드맵 10.1 "판과 태그") |
-| 로그 | 프로필 경로를 확장과 CLI의 로그에 쓰지 않는다 | 경로에 Windows 사용자 이름이 든다. 비밀값은 아니지만 남길 까닭이 없다 |
-| 실측 범위 | `images:test`는 일곱 언어 모두. CLI 실제 Docker 시험은 로컬(WSL)과 CI. `m3a.mjs run`은 기본 대상 모두. `m3b`는 언어마다 기존 큐(`queue-<id>.json`)를 Cursor와 VS Code에서 하나씩, 모두 14회차다 | 이 프로필은 편집기와 상관없이 컨테이너에 걸린다. 다만 컨테이너 안에서 도는 편집기 서버와 언어 확장은 편집기마다 다르다. 회귀를 보는 측정이라 M5와 같은 칸(언어 × 편집기)을 다시 돈다 |
+| 로그 | 프로필 경로를 확장과 CLI의 로그에 쓰지 않는다. 기본 이미지의 `docker run`이 실패하면 확장은 Docker의 stderr를 로그에 붙인다(`dockerRunFailureLog`). 그 stderr에서 프로필 경로를 `<seccomp profile>`로 바꾼다 | 경로에 Windows 사용자 이름이 든다. 비밀값은 아니지만 남길 까닭이 없다. 프로필을 열지 못한 Docker 오류는 경로를 담는다(Grok 검토). stderr 전체를 빼지 않는 까닭은 기본 이미지의 실패 원인을 남기려는 지금의 판단을 지키기 위해서다 |
+| 실측 범위 | `images:test`는 일곱 언어 모두. CLI 실제 Docker 시험은 로컬(WSL)과 CI. `m3a.mjs run`은 기본 대상 모두. `m3b`는 기존 큐(`queue-<id>.json`)로 모두 11회차다 <br>- Cursor: 일곱 언어 <br>- VS Code: C/C++, Java, C#, Python | 이 프로필은 편집기와 상관없이 컨테이너에 걸린다. 위험은 언어 서버나 디버거가 `EPERM`을 치명적으로 보는 것이다. 각 언어는 한 편집기에서 전체 큐(언어 기능, 시험, 디버그)를 돈다. 컨테이너 안 도구가 편집기마다 다른 언어는 VS Code에서도 돈다 <br>- C/C++: 묶음 <br>- Java: 디버그 짝 <br>- C#: 포크 VSIX <br>- Python: Cursor는 `cursorpyright`를 함께 돌린다 <br>Grok은 14회차가 많다고 봤다. Go·Rust·Node.js는 두 편집기의 컨테이너 안 도구가 같다. i386·x32 호출과 arm64 컨테이너는 재지 않는다(한계) |
 | 브랜치와 제목 | `feat/seccomp-t<N>-<slug>`. 제목 예: `feat(scripts): seccomp Task 1 코어 한도 프로필` | AGENTS.md "작업 방식" |
+
+## Grok 검토 (2026-12-14, 계획 PR #201)
+
+High 1, Medium 6, Low 1이었다. 코드와 실측으로 확인한 뒤 아래처럼 처리했다.
+
+- **반영한 것:**
+  - CLI Docker 시험의 표식을 stdout으로 낸다.
+  - 11번은 `EPERM`을 요구한다. `ulimit -H` 검사는 뺀다. `prlimit`이 없으면 실패로 친다.
+  - 빠진 연결 지점을 더한다: `CommandDeps`(`job.ts`), `command-fixtures.ts`, `agent-layer1.test.ts`.
+  - VSIX 안을 보는 `check-vsix-resources`를 더한다. `copy-resources.mjs`에서 프로필을 쓰는 순서를 정한다.
+  - 실패 로그의 stderr에서 프로필 경로를 가린다.
+  - CLI도 절대 경로를 요구해 `unconfined`를 막는다.
+  - 실측을 11회차로 줄인다.
+- **받아들이지 않은 것:**
+  - 엔진 판을 고정하자는 제안: "계획에서 정한 값"의 "엔진 판과 어긋남" 줄.
+  - 오래된 엔진에서 모르는 이름 때문에 시작이 실패한다는 주장: 29.10.1에서 재 보니 건너뛰었다(스파이크).
+- **한계로 적는 것:**
+  - i386·x32 호출과 arm64 컨테이너는 실측하지 않는다. 규칙의 `RLIMIT_CORE` 값 4는 `archMap`의 모든 아키텍처에서 같다.
+  - 하네스가 직접 띄우는 측정용 컨테이너(`m3a.mjs`, `m3b.mjs`)는 제품 컨테이너가 아니라 이 계획 밖이다.
 
 ## 실행과 협업
 
@@ -89,13 +112,17 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
    - GnuPG의 `disable_core_dumps`는 `EPERM`을 받으면 `log_fatal`로 끝난다. 제품은 컨테이너 안에서 gpg를 쓰지 않고, 호스트 GPG 전달은 지운다(`HOST_FORWARD_CLEANUP_SCRIPT`).
    - 그 밖에 이런 프로그램이 일곱 언어의 언어 서버, 디버거, 시험 도구에 있는지는 Task 4의 14회차로 본다.
    - 확인된 것은 Task 2가 `docs/extension.md`에, 덤프를 끄려는 프로그램이 실패를 볼 수 있다는 것은 `docs/cli.md`에(Task 3) 적는다.
-2. **Docker 엔진이 사본보다 새것:** 새 엔진의 기본 프로필이 시스템 호출을 더해도, 이 프로필로 띄운 컨테이너에서는 그 호출이 `EPERM`이다.
+2. **Docker 엔진 판과 사본이 어긋남:** 사용자는 Docker를 올려도 그대로 돌기를 기대한다. 어긋남은 두 방향이다.
+   - 엔진이 더 새것: 새 기본 프로필이 허용한 호출은 이 프로필에서 `EPERM`이다. 새 기본 프로필이 새로 막은 호출은 이 프로필에서 그대로 허용된다. 그래도 29.10.1의 기본 프로필보다 넓어지지는 않는다.
+   - 엔진이 더 오래된 것: 모르는 이름은 건너뛴다(스파이크, 29.10.1에서 잼).
    - Task 1의 시험이 사본의 해시를 고정해, 사본이 바뀌면 사람이 본다.
-   - Task 2가 `docs/operations/plaintext-locations.md`에 갱신 절차를 적는다. 새 엔진의 `default.json`으로 사본과 해시를 바꾸고, `images:test`와 실측을 다시 한다.
+   - Task 2가 `docs/operations/plaintext-locations.md`에 두 방향과 갱신 절차를 적는다. 절차는 새 엔진의 `default.json`으로 사본과 해시를 바꾸고, `images:test`와 실측을 다시 하는 것이다.
    - Task 4는 잰 엔진 판을 보고서에 적는다.
 3. **묶음에 프로필이 빠짐:** 사용자는 설치한 확장과 CLI가 바로 돌기를 기대한다. 빠지면 모든 시작이 Docker 오류로 끝난다.
-   - Task 2의 `pinned.test.mjs`에 `.vscodeignore`가 `!resources/seccomp.json`을 허용하는지 보는 시험을 더한다.
-   - Task 3의 `check-cli-pack`이 묶음에 `dist/seccomp.json`이 있고 원천에서 만든 내용과 같은지 본다.
+   - Task 2:
+     - `pinned.test.mjs`에 `.vscodeignore`가 `!resources/seccomp.json`을 허용하는지 보는 시험을 더한다.
+     - `check-vsix-resources`가 패키징한 VSIX 안의 파일과 내용을 본다(CI와 릴리스).
+   - Task 3: `check-cli-pack`이 묶음에 `dist/seccomp.json`이 있고 원천에서 만든 내용과 같은지 본다.
 4. **`docker exec`로 뜬 프로세스:** 편집기 서버와 언어 서버는 `docker exec`로 뜬다. 사용자는 그 프로세스에도 같은 보호를 기대한다. Task 2의 `images:test` 11번이 PID 1과 `docker exec` 셸 양쪽에서 바꾸기가 거부되고 한도가 1 1로 남는지 본다.
 5. **경로에 공백이나 한글:** 확장 설치 경로(`%USERPROFILE%\.cursor\extensions\…`)에 공백이나 한글 사용자 이름이 들 수 있다. 인자는 셸을 거치지 않으므로 그대로 한 인자다. Task 2의 시험이 공백과 한글이 든 경로가 `seccomp=<경로>` 한 인자로 나가는지 본다.
 
@@ -162,11 +189,18 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
   - `SECCOMP_RESOURCE = 'seccomp.json'`을 더한다.
   - `runArgs`의 인자에 `seccompProfile: string`을 더한다.
 - Modify: `packages/ext-ui/src/local-window.ts` 773행 `runArgs({…})`에 `seccompProfile: join(ctx.resourcesDir, SECCOMP_RESOURCE)`
-- Modify: `packages/ext-ui/scripts/copy-resources.mjs`(`resources/seccomp.json`을 `sbuildSeccompJson()`으로 쓴다)
+- Modify: `packages/ext-ui/src/container.ts`의 `dockerRunFailureLog`(인자 `seccompProfile?: string`. stderr의 그 경로를 `<seccomp profile>`로 바꾼다)와 `local-window.ts`의 그 호출
+- Modify: `packages/ext-ui/scripts/copy-resources.mjs`(`resources/seccomp.json`을 `sbuildSeccompJson()`으로 쓴다. `rmSync`와 `mkdirSync` 뒤에 쓴다)
 - Modify: `packages/ext-ui/.vscodeignore`(`!resources/seccomp.json`)
+- Create: `scripts/check-vsix-resources.mjs`, Test: `scripts/check-vsix-resources.test.mjs`
+- Modify: `.github/workflows/ci.yml`
+  - 58행 `node --test` 줄에 위 시험을 더한다.
+  - 56행 `check-dev-hooks` 뒤에 `node scripts/check-vsix-resources.mjs`를 더한다.
+- Modify: `.github/workflows/release-vsix.yml`(24행 `check-dev-hooks` 뒤에 같은 줄), `scripts/release-workflows.test.mjs`(그 단계가 업로드보다 앞에 있다)
 - Test: `packages/ext-ui/scripts/pinned.test.mjs`(새 시험), `packages/ext-ui/test/container.test.ts`
+- Modify: `packages/ext-ui/test/agent-layer1.test.ts` 410행 `runArgs`(opt-in 실제 Docker 시험. `sbuildSeccompJson()`을 임시 파일에 써서 그 경로를 준다)
 - Modify: `images/test-images.mjs`
-  - 모든 `docker run`에 같은 두 인자를 붙인다.
+  - `RUN_FLAGS`로 띄우는 모든 `docker run`에 같은 두 인자를 붙인다. `bindLocation`(1000행)은 제품 인자가 아닌 파일 시스템 시험이라 그대로다.
   - 11번 `checkNoCoreDumps`를 넓힌다.
 - Modify: `docs/extension.md`
   - 481행 표에 `--security-opt seccomp=…` 줄을 더한다.
@@ -184,21 +218,30 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
     - `runArgs keeps a profile path with spaces and Hangul as one argument`: `C:\\Users\\홍 길동\\.cursor\\extensions\\x\\resources\\seccomp.json` → 그 값으로 끝나는 인자가 정확히 하나다.
     - `runArgs refuses a relative or NUL seccomp path`: `'seccomp.json'`과 `'C:\\a\0b'` → `TypeError`.
     - 기존 `runArgs` 시험의 인자에 `seccompProfile`을 더한다. 인자 전체를 비교하는 기대값에는 두 인자를 넣는다.
+    - `a docker run failure log hides the seccomp profile path`: 아래 입력에서 결과에 그 경로가 없고 `<seccomp profile>`과 `exited 125`가 있다.
+      - `dockerRunFailureLog({ code: 125, stderr: 'docker: opening seccomp profile (C:\\Users\\홍 길동\\x\\seccomp.json) failed', custom: false, importing: false, seccompProfile: 'C:\\Users\\홍 길동\\x\\seccomp.json' })`
   - `pinned.test.mjs`의 `the seccomp profile is allowed into the VSIX by .vscodeignore`: `.vscodeignore`의 줄에 `!resources/seccomp.json`이 있다.
+  - `check-vsix-resources.test.mjs`: 시험이 `node:zlib`의 `deflateRawSync`·`crc32`로 작은 zip을 만든다. 중앙 디렉터리가 있는 deflate 항목이다.
+    - `a VSIX without the profile fails`: 실패한다.
+    - `a VSIX whose profile differs fails`: 실패한다.
+    - `a VSIX with the generated profile passes`: 통과한다.
+    - `a non-zip file fails`: 실패한다.
+    - 스크립트는 함수 `checkVsix(bytes: Buffer): { ok: boolean; reason?: string }`를 내보내고, 시험은 그 함수를 부른다. 명령으로 부르면 인자가 없을 때 `packages/ext-ui/dist/sbuild-ui.vsix`를 본다.
 
-- [ ] **Step 2: 돌려 실패를 본다.** Run: `pnpm --filter sbuild-ui test test/container.test.ts`, `node --test packages/ext-ui/scripts/pinned.test.mjs`. Expected: FAIL.
+- [ ] **Step 2: 돌려 실패를 본다.** Run: `pnpm --filter sbuild-ui test test/container.test.ts`, `node --test packages/ext-ui/scripts/pinned.test.mjs scripts/check-vsix-resources.test.mjs`. Expected: FAIL.
 
-- [ ] **Step 3: 구현한다.** Files 목록대로 한다. `runArgs`는 경로를 `path.win32.isAbsolute` 또는 `path.posix.isAbsolute`로 검사한다. 확장은 Windows·macOS·Linux 호스트에서 돈다. `local-window.ts`는 경로를 로그에 쓰지 않는다.
+- [ ] **Step 3: 구현한다.** Files 목록대로 한다.
+  - `runArgs`는 경로를 `path.win32.isAbsolute` 또는 `path.posix.isAbsolute`로 검사한다. 확장은 Windows·macOS·Linux 호스트에서 돈다.
+  - `local-window.ts`는 경로를 로그에 쓰지 않는다. `dockerRunFailureLog`를 부를 때 같은 경로를 `seccompProfile`로 넘긴다. 그 함수는 stderr의 모든 그 경로를 `split`/`join`으로 바꾼 뒤 지금처럼 붙인다.
 
 - [ ] **Step 4: 돌려 통과를 본다.** Step 2의 명령 → PASS.
 
 - [ ] **Step 5: `images:test`를 넓힌다.**
   - 프로필을 붙이는 곳: 처음에 `sbuildSeccompJson()`을 `os.tmpdir()`의 `sbuild-seccomp-<pid>.json`에 쓴다. `RUN_FLAGS`를 쓰는 모든 `docker run`에 `--security-opt`와 `seccomp=<그 파일>`을 붙인다. 끝에 파일을 지운다(실패해도).
   - 11번 스크립트에 아래를 더한다. 결과 줄에는 참·거짓과 개수만 쓴다.
-    - `ulimit -S -c 0`의 종료 코드가 0이 아니다(`refuse soft`).
-    - `ulimit -H -c 0`도 같다(`refuse hard`).
-    - `command -v prlimit`가 있으면 `prlimit --pid 1 --core=0:1`이 0이 아니다. 없으면 `prlimit n/a`로 적고 통과로 친다.
-    - `ulimit -S -n 256`의 종료 코드가 0이다(다른 자원).
+    - `ulimit -S -c 0`이 0이 아닌 코드로 끝나고, 출력에 `Operation not permitted`가 있다(`refuse soft`). `EPERM`을 요구하는 까닭이 있다. 기본 프로필에서도 실패하는 다른 오류(예: `ulimit -H -c 0`의 `Invalid argument`)로 통과하지 않게 하려는 것이다.
+    - `prlimit --pid 1 --core=0:1`도 같다(`refuse prlimit`, 다른 프로세스의 한도, `prlimit64`). `prlimit`이 없는 이미지는 실패로 친다. 일곱 이미지 모두 util-linux가 있는지 이 검사가 확인한다.
+    - `ulimit -S -n 256`이 0으로 끝난다(다른 자원).
     - 위를 한 뒤에도 PID 1과 셸의 한도가 1 1이다.
     - `bash -c "ulimit -S -c 0 2>/dev/null; kill -ABRT \$\$"`가 134로 끝나고, `core dumped`가 없고, WSL이면 `%TEMP%\wsl-crashes`에 새 파일이 없다.
 
@@ -216,7 +259,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
 
 - [ ] **Step 7: 전체 검사를 돌린다.**
   - Run: `pnpm typecheck && pnpm build && pnpm test --workspace-concurrency=1`. 이어서 `node --test scripts/lib/seccomp.test.mjs packages/ext-ui/scripts/pinned.test.mjs`.
-  - Run: `pnpm --filter sbuild-ui package && node scripts/check-dev-hooks.mjs`. 이어서 `tar -tf`나 zip 목록으로 VSIX에 `extension/resources/seccomp.json`이 있는지 본다.
+  - Run: `pnpm --filter sbuild-ui package && node scripts/check-dev-hooks.mjs && node scripts/check-vsix-resources.mjs`.
   - Run: `pnpm images:test`. Expected: 일곱 언어 모두 11번을 포함해 통과.
   - 숫자를 PR 본문에 적는다.
 
@@ -230,9 +273,9 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
 - Modify: `packages/cli/src/docker-args.ts`
   - `COMMON`을 `function common(seccompProfile: string): string[]`로 바꾼다.
   - `helperRunArgs`·`buildRunArgs`·`appRunArgs`의 인자에 `seccompProfile: string`을 더한다.
-- Modify: `packages/cli/src/build-command.ts`, `packages/cli/src/run-command.ts`
-  - 의존성(`deps`)에 `seccompProfile(): string`을 더한다.
-  - 맥락(`ctx`)에 `seccompProfile: string`을 더한다.
+- Modify: `packages/cli/src/job.ts` 10행 `CommandDeps`(`seccompProfile(): string`)
+- Modify: `packages/cli/src/build-command.ts`, `packages/cli/src/run-command.ts`(맥락 `ctx`에 `seccompProfile: string`을 싣고 세 함수에 넘긴다)
+- Modify: `packages/cli/test/command-fixtures.ts` 136행의 `deps`(`seccompProfile: () => <절대 경로>`)
 - Modify: `packages/cli/src/main.ts`(`seccompProfile: () => join(distDir, SECCOMP_FILE)`. CLI 쪽 상수 `SECCOMP_FILE = 'seccomp.json'`은 `docker-args.ts`에 둔다)
 - Modify: `packages/cli/esbuild.mjs`(`dist/seccomp.json`을 `sbuildSeccompJson()`으로 쓴다)
 - Modify: `packages/cli/package.json` `files`(`dist/seccomp.json`)
@@ -244,27 +287,29 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
 - Consumes: Task 1의 `SECCOMP_FILE`, `sbuildSeccompJson()`. 단 `src/`는 `scripts/`를 import하지 않는다. 이름은 CLI 쪽 상수로 따로 두고, 시험이 두 값이 같은지 본다.
 - Produces:
   - `helperRunArgs({ …, seccompProfile })`, `buildRunArgs({ …, seccompProfile })`, `appRunArgs({ …, seccompProfile })`. 셋 모두 `--security-opt` 값이 `['no-new-privileges', 'seccomp=<seccompProfile>']` 순서다.
-  - 빈 경로나 NUL이 든 경로는 `TypeError('invalid seccompProfile')`.
+  - 빈 경로, NUL이 든 경로, 절대 경로가 아닌 값(`unconfined` 포함)은 `TypeError('invalid seccompProfile')`. 절대 경로 검사는 `node:path`의 `isAbsolute`(CLI가 도는 호스트의 규칙)다.
 
 - [ ] **Step 1: 실패하는 시험을 쓴다.**
   - `docker-args.test.ts`:
     - 69행의 기대값을 `['no-new-privileges', 'seccomp=/opt/sbuild/dist/seccomp.json']`로 바꾼다(세 함수 모두).
     - 89행의 허용 옵션 집합은 그대로 둔다. `--security-opt`가 이미 들어 있다.
-    - `every container gets the seccomp profile`과 `an empty or NUL seccomp path is refused`를 더한다.
+    - `every container gets the seccomp profile`을 더한다.
+    - `an empty, NUL, relative or unconfined seccomp value is refused`를 더한다(`''`, `'/a\0b'`, `'seccomp.json'`, `'unconfined'`).
     - `SECCOMP_FILE`이 `scripts/lib/seccomp.mjs`의 값과 같다.
   - 명령 시험: 가짜 Docker로 `sbuild build`와 `sbuild run`을 돌린다. 그때 받은 모든 `run` 인자에 `seccomp=<deps가 준 경로>`가 있다.
   - `check-cli-pack.test.mjs`:
     - `dist/seccomp.json`이 없는 묶음은 실패한다.
     - 내용이 `sbuildSeccompJson()`과 다른 묶음도 실패한다.
-  - `docker.integration.test.ts`(`SBUILD_DOCKER_TESTS=1`):
-    - 31행 빌드 명령의 셸에 `(ulimit -c 0) 2>/dev/null && echo core:lowered > out/core.txt || echo core:refused > out/core.txt`를 더한다.
-    - 앱 쪽 `run.sh`에도 같은 줄을 더한다.
-    - 기대값은 둘 다 `core:refused`이고, 기존 `1 1` 검사는 그대로 둔다.
+  - `docker.integration.test.ts`(`SBUILD_DOCKER_TESTS=1`): 결과가 실제로 시험에 보이게 한다. CLI가 옮기는 것은 컨테이너의 stdout뿐이다(`job.ts`). 그래서 파일에만 쓴 표식은 시험에 보이지 않는다(Grok 검토).
+    - 빌드: 31행 빌드 명령이 `out/limits.txt`를 만든 뒤에 아래를 붙인다. `run.sh`가 그 파일을 stdout으로 내므로 앱 실행 출력에 나온다.
+      - `(ulimit -c 0) 2>/dev/null && echo build:core:lowered >> out/limits.txt || echo build:core:refused >> out/limits.txt`
+    - 앱: `run.sh`에 `(ulimit -c 0) 2>/dev/null && echo app:core:lowered || echo app:core:refused`를 더한다. 자리는 마지막 `grep` 앞이다.
+    - 기대값: 출력에 `build:core:refused`와 `app:core:refused`가 있고, `core:lowered`는 없다. 기존 `1 1` 검사는 그대로 둔다.
     - 시험은 `sbuildSeccompJson()`을 임시 파일에 쓰고 그 경로를 의존성으로 준다.
 
 - [ ] **Step 2: 돌려 실패를 본다.** Run: `pnpm --filter @sbuild/cli test`, `node --test scripts/check-cli-pack.test.mjs`. Expected: FAIL.
 
-- [ ] **Step 3: 구현한다.** Files 목록대로 한다. `checkHostPath(p.seccompProfile, 'seccompProfile')`를 쓴다.
+- [ ] **Step 3: 구현한다.** Files 목록대로 한다. `checkHostPath(p.seccompProfile, 'seccompProfile')` 뒤에 `isAbsolute` 검사를 더한 `checkSeccompProfile`을 쓴다.
 
 - [ ] **Step 4: 돌려 통과를 본다.** Step 2의 명령 → PASS.
 
@@ -306,8 +351,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 그 위에 아래를 �
 
 - [ ] **Step 3: 봉인 빌드·실행.** `node scripts/e2e/m3a.mjs run`(기본 대상 모두)을 돌린다. R1–R7 판정과 `wsl-crashes` 새 파일 수를 적는다.
 
-- [ ] **Step 4: 편집기 14회차.** `m3b.mjs prepare`/`clone`/`launch`로 돌리고, 회차마다 새 격리 프로필과 새 클론을 쓴다.
-  - 큐: `queue-<id>.json`을 일곱 언어 × Cursor·VS Code로 돈다.
+- [ ] **Step 4: 편집기 11회차.** `m3b.mjs prepare`/`clone`/`launch`로 돌리고, 회차마다 새 격리 프로필과 새 클론을 쓴다.
+  - 큐(`queue-<id>.json`):
+    - Cursor: 일곱 언어.
+    - VS Code: C/C++, Java, C#, Python("계획에서 정한 값"의 "실측 범위").
   - 판정: 각 회차의 단계 결과를 그 언어의 최근 보고서와 견준다(M5-B1–B4, M3-B, W9.2 언어 기능). 새로 실패한 단계가 없어야 한다. 받아들인 상태(예: Cursor·Python의 `b1-one-python-language-server`)는 그대로 적는다.
   - 양성 대조: 회차 하나에서 세션 중에 호스트에서 `docker exec <컨테이너> bash -c 'ulimit -S -c 0'`을 한 번 부른다. 거부되는지 본다. 결과에는 종료 코드만 적는다.
   - 새로 실패한 단계가 이 프로필 때문이면 멈추고 원인을 적는다. 고칠 길이 프로필을 넓히는 것뿐이면 요청자에게 묻는다.
