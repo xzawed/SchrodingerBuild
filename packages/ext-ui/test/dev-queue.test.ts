@@ -1008,10 +1008,19 @@ describe('M3-B queue templates', () => {
 
 // Phase-1 verdict (W9.2): condition 4 (a) is go-to-definition and error display in both editors for every language.
 // Go, Python and Rust were never measured with languageCheck. Each queue writes a file with an error, checks it, and
-// deletes it before the tests run, so the broken file cannot fail runTests or the debug build.
+// deletes it before the tests run. No test run and no debug run sees the broken file, except a debug run marked
+// continueOnFail on purpose (Java, M5-B3 "Java 설정": debugging must work while a compile error exists). That the file
+// really holds an error is measured, not tested here: languageCheck fails without an Error diagnostic.
 describe('language checks in the language queues', () => {
   const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
-  type QStep = { step: string; path?: string; definition?: unknown; diagnostics?: boolean };
+  type QStep = {
+    step: string;
+    path?: string;
+    content?: string;
+    definition?: { line: number; character: number };
+    diagnostics?: boolean;
+    continueOnFail?: boolean;
+  };
   for (const lang of ['go', 'python', 'rust', 'node', 'cpp', 'java', 'csharp']) {
     it(`queue-${lang}.json checks definition and errors on a file it writes and deletes before runTests`, () => {
       const steps = (JSON.parse(readFileSync(join(dir, `queue-${lang}.json`), 'utf8')) as { steps: QStep[] }).steps;
@@ -1019,7 +1028,6 @@ describe('language checks in the language queues', () => {
       const checks = steps.map((s, i) => ({ s, i })).filter(({ s }) => s.step === 'languageCheck');
       expect(checks.length).toBeGreaterThan(0);
       for (const { s, i } of checks) {
-        expect(s.definition).toBeDefined();
         expect(s.diagnostics).toBe(true);
         const written = steps.findIndex((t) => t.step === 'writeFile' && t.path === s.path);
         const deleted = steps.findIndex((t) => t.step === 'deleteFile' && t.path === s.path);
@@ -1027,6 +1035,12 @@ describe('language checks in the language queues', () => {
         expect(written).toBeLessThan(i);
         expect(deleted).toBeGreaterThan(i);
         expect(deleted).toBeLessThan(runTests);
+        // The definition position (0-based) falls on an identifier of the written content.
+        const line = (steps[written]?.content ?? '').split('\n')[s.definition?.line ?? -1] ?? '';
+        expect(line.charAt(s.definition?.character ?? -1)).toMatch(/[A-Za-z_]/);
+        const between = steps.slice(written + 1, deleted);
+        expect(between.filter((t) => t.step === 'runTests')).toEqual([]);
+        expect(between.filter((t) => t.step === 'debugRun' && t.continueOnFail !== true)).toEqual([]);
       }
     });
   }

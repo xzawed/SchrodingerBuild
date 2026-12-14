@@ -53,7 +53,7 @@ W9.2·9.3 계획(`docs/superpowers/plans/2026-12-13-w9-2-3-verdict-release.md`) 
   - Cursor 회차에는 게시자 신뢰 대화 상자에 답하는 UI 자동화(`uia-trust.ps1`)를 함께 띄웠다. 세 회차 모두 대화 상자가 없었다. 묶음이 이미 컨테이너 확장 볼륨에 있었다.
 - **큐:** `queue-go.json`, `queue-python.json`, `queue-rust.json`. 이 PR이 B9(`b9-bundle-installed`) 바로 뒤에 (a) 세 단계를 더했다.
   1. 형 오류가 든 파일을 쓴다(`writeFile`).
-  2. 정의로 이동과 오류 표시를 본다(`languageCheck`). 정의는 그 파일 안에서 예제의 함수를 부르는 자리다.
+  2. 정의로 이동과 오류 표시를 본다(`languageCheck`). 정의를 묻는 자리는 그 파일에서 함수를 부르는 곳이다. 불리는 함수는 아래 표의 "정의 대상"이다(Go·Python은 예제의 함수, Rust는 같은 파일의 함수).
   3. 시험 전에 그 파일을 지운다(`deleteFile`).
 
   | 언어 | 파일 | 오류 | 정의 대상 | 시도 상한 |
