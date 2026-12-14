@@ -56,7 +56,8 @@ targets:
   - 캐시를 이미지의 실행 파일이 든 폴더 위에 두지 않는다. 볼륨이 그 폴더를 가린다. 예를 들어 `rust` 이미지에서 `/usr/local/cargo`를 캐시로 두면 `cargo`가 사라진다.
 - **소스는 root 소유다.** 풀린 트리는 폴더가 `0755`, 파일이 `0644`이고 root 소유다. 새 캐시 볼륨도 이미지에 그 경로가 없으면 root 소유로 만들어진다. 컨테이너는 이미지의 `USER`로 돌고 권한(capability)이 없으므로, `USER`를 root가 아닌 사용자로 바꾼 빌드 이미지는 `/work/src`에 쓰지 못한다(`Permission denied`).
 - **앱의 `/app`은 읽기 전용이다.** 앱이 쓸 곳은 `/tmp`·`/root`, `run.writable`, `-v` 데이터 볼륨이다.
-- 컨테이너 인자 전체는 설계 5.8에 있다.
+- **코어 덤프 한도를 바꿀 수 없다.** 도우미·빌드·앱 컨테이너는 모두 코어 크기 한도 1(`--ulimit core=1`)과 CLI에 든 seccomp 프로필(`dist/seccomp.json`)로 뜬다. 프로필은 Docker 기본 프로필(Docker Engine 29.10.1)에서 그 한도를 바꾸는 호출(`setrlimit`·`prlimit64`)만 거부한다. 그래서 덤프를 끄려고 한도를 0으로 내리는 프로그램(`ulimit -c 0` 등)은 `Operation not permitted`를 본다. 한도 1이 이미 덤프를 남기지 않으므로, 그 실패를 무시해도 된다. 다른 자원의 한도는 그대로 바꿀 수 있다. `dist/seccomp.json`이 없으면 Docker가 컨테이너를 띄우지 않는다. 까닭은 `docs/operations/plaintext-locations.md` "컨테이너 프로세스의 충돌 덤프"다.
+- 컨테이너 인자 전체는 설계 5.8에 있다. 그 뒤에 더한 것은 위의 seccomp 프로필이다(`packages/cli/src/docker-args.ts`의 `common`).
 
 ## `sbuild build [<대상>] [--out <폴더>] [--rebuild-env]`
 

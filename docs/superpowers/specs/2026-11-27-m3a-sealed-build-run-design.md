@@ -429,6 +429,7 @@ targets:
 - **캐시 볼륨 이름**은 프로젝트와 경로의 해시로 정한다. 그래서 같은 프로젝트의 다음 빌드가 같은 볼륨을 다시 쓴다.
 - **감시 바이너리**는 읽기 전용으로 붙이고, CLI 버전과 같은 것을 쓴다. **[구현자 재량]** 붙이는 방법(호스트 파일 바인드, 또는 도우미 이미지에서 채운 볼륨)
 - **[M5-B2 실측]** 세 컨테이너 모두 `--ulimit core=1`을 더한다(`docker-args.ts`의 `COMMON`). WSL은 VM 안의 코어 덤프를 Windows의 `%TEMP%\wsl-crashes`로 보낸다. 커널은 이 파이프 덤프에 한도 0을 적용하지 않고, 정확히 1이면 버린다. 그래서 도우미(키), 빌드(평문 소스), 앱(결과물)이 비정상 종료해도 그 메모리가 호스트에 남지 않는다(`docs/operations/plaintext-locations.md` "컨테이너 프로세스의 충돌 덤프").
+- **[seccomp 계획 Task 3 구현]** 세 컨테이너 모두 `--security-opt seccomp=<CLI의 dist/seccomp.json>`도 더한다(`docker-args.ts`의 `common`, 전의 `COMMON`). 한도 1만으로는 안의 프로세스가 자기 soft 한도를 0으로 내려 덤프를 다시 호스트로 보낼 수 있었다. 프로필은 Docker 기본 프로필에서 `RLIMIT_CORE`를 바꾸는 호출만 거부한다(`scripts/lib/seccomp.mjs`, `docs/cli.md` "빌드·실행 컨테이너의 규칙").
 - **로그 드라이버가 `none`인 까닭:**
   - Docker의 기본 `json-file`은 컨테이너 출력을 Docker 디스크에 파일로 남긴다. 컴파일 오류와 스택 추적에는 소스 줄이 들어 있다. 1단계 7.2는 "로그 파일로 저장하지 않음"이다.
   - 붙어 있는(attach) 출력은 드라이버와 무관하게 화면에 나온다. 대신 `docker logs`로는 볼 수 없다.

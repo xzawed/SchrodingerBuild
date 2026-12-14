@@ -79,7 +79,7 @@ pnpm test
 - 엔진이 저장소에 쓰는 항목은 암호화된 이름의 일반 파일과 폴더, `.sbtmp-` 임시 파일뿐이다. 이를 바꾸면 세션 끝 클론 검사(`packages/ext-ui/src/clone-check.ts`)도 바꾼다. 그 검사가 그 밖의 항목을 컨테이너 안 코드가 쓴 것으로 본다.
 - 충돌 표시 쓰기는 엔진 큐를 거친다(`writeMergeResult`). 큐 밖에서 작업 공간이나 저장소에 쓰면 동기화와 엇갈려, 사용자 편집을 덮거나 충돌 사본을 만든다. 경로 정착과 "지우기"도 같은 큐의 `settlePath`로 한다.
 - 컨테이너 실행 인자는 `runArgs` 하나로만 만든다. `run-flags.json`은 `images/test-images.mjs`도 읽는다.
-- 모든 컨테이너는 `--ulimit core=1`로 띄운다(개발 컨테이너는 `run-flags.json`, CLI는 `docker-args.ts`의 `COMMON`). WSL은 VM 안의 코어 덤프를 호스트의 `%TEMP%\wsl-crashes`로 보내고, 커널은 이 파이프 덤프에 한도 0을 적용하지 않는다. 빼거나 0으로 바꾸지 않는다(M5-B2 실측, `docs/operations/plaintext-locations.md`). 컨테이너 안에서 그 한도를 바꾸지 못하게 하는 seccomp 프로필(`scripts/lib/seccomp.mjs`)도 빼지 않는다. 개발 컨테이너는 `runArgs`가 붙인다.
+- 모든 컨테이너는 `--ulimit core=1`로 띄운다(개발 컨테이너는 `run-flags.json`, CLI는 `docker-args.ts`의 `common`). WSL은 VM 안의 코어 덤프를 호스트의 `%TEMP%\wsl-crashes`로 보내고, 커널은 이 파이프 덤프에 한도 0을 적용하지 않는다. 빼거나 0으로 바꾸지 않는다(M5-B2 실측, `docs/operations/plaintext-locations.md`). 컨테이너 안에서 그 한도를 바꾸지 못하게 하는 seccomp 프로필(`scripts/lib/seccomp.mjs`)도 빼지 않는다. 개발 컨테이너는 `runArgs`가, CLI는 `common`이 붙인다.
 - 대소문자를 가리지 않는 호스트에서는 `.git`의 다른 이름(`.GIT`, 8.3 이름 `GIT~1`)이 쓰기 가능한 `/repo`를 거쳐 호스트 `.git`에 닿는다. `.git` 마운트를 바꾸면 `dotGitAliases`의 마운트도 같이 바꾼다(`packages/ext-ui/src/container.ts`, M3-B 최종 검토에서 실측).
 - M4의 호스트 git(상태, 객체, 해결 표시)은 `host-git.ts`로만 부른다. 막음과 `--no-optional-locks`(상태)를 빼지 않는다.
 - 컨테이너 확장은 Machine 설정과 상관없이 호스트의 git 설정을 복사하고 SSH·GPG 에이전트를 넘길 수 있다(Cursor는 프로필의 첫 세션). 막는 것은 연결 직후와 10초마다의 `HOST_FORWARD_CLEANUP_SCRIPT`이고, 남으면 세션을 끝낸다. 설정만 믿고 이 정리를 빼지 않는다.

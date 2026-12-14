@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, describe, expect, test } from 'vitest';
 import { buildCommand, EXIT, type CommandDeps } from '../src/build-command.js';
+import { SECCOMP_FILE } from '../src/docker-args.js';
 import { systemDocker } from '../src/docker.js';
 import { ensureHelperImage, guardBinary } from '../src/images.js';
 import { runCommand } from '../src/run-command.js';
@@ -15,7 +16,8 @@ import { FakeSbuildServer } from './fake-sbuild-server.js';
 import { newKeys, useTempDirs, writeCipherTree } from './helper-fixtures.js';
 
 // Real docker, a fake server. Runs only with SBUILD_DOCKER_TESTS=1, after
-// `pnpm --filter @sbuild/cli run build:guard` and `pnpm --filter @sbuild/cli build` (dist/helper, dist/guard).
+// `pnpm --filter @sbuild/cli run build:guard` and `pnpm --filter @sbuild/cli build` (dist/helper, dist/guard,
+// dist/seccomp.json).
 const enabled = process.env.SBUILD_DOCKER_TESTS === '1';
 const run = promisify(execFile);
 const tempDir = useTempDirs();
@@ -28,7 +30,7 @@ const CONFIG = `targets:
   app:
     build:
       dockerfile: build.Dockerfile
-      command: [sh, -c, "mkdir -p out && cp marker.txt out/x.txt && grep Max.core /proc/self/limits | sed s/^/build:/ > out/limits.txt && printf '#!/bin/sh\\\\ncat /app/out/x.txt /app/out/limits.txt\\\\ngrep Max.core /proc/self/limits\\\\n' > out/run.sh && chmod 755 out/run.sh"]
+      command: [sh, -c, "mkdir -p out && cp marker.txt out/x.txt && grep Max.core /proc/self/limits | sed s/^/build:/ > out/limits.txt && ( (ulimit -c 0) 2>/dev/null && echo build:core:lowered >> out/limits.txt || echo build:core:refused >> out/limits.txt) && printf '#!/bin/sh\\\\ncat /app/out/x.txt /app/out/limits.txt\\\\n(ulimit -c 0) 2>/dev/null && echo app:core:lowered || echo app:core:refused\\\\ngrep Max.core /proc/self/limits\\\\n' > out/run.sh && chmod 755 out/run.sh"]
       artifacts: [out]
       network: false
     run:
@@ -85,6 +87,8 @@ describe.skipIf(!enabled)('sbuild build and run on docker', () => {
         stderr: process.stderr,
         guardMount: async () => ({ kind: 'bind', source: guard }),
         helperImage: async () => (helperTag = await ensureHelperImage(systemDocker, join(dist, 'helper'), '0.0.0-test')),
+        // The file esbuild.mjs writes, as main.ts passes it.
+        seccompProfile: () => join(dist, SECCOMP_FILE),
       });
       // An output folder in the runner's own (user-owned) workspace: S4's Linux side.
       const outDir = join(await tempDir(), 'out');
@@ -103,6 +107,11 @@ describe.skipIf(!enabled)('sbuild build and run on docker', () => {
       // Build and app containers ran with core size limit 1, so a crash leaves no dump on the host (WSL, M5-B2 e2e).
       expect(out).toMatch(/^build:Max core file size\s+1\s+1\s+bytes\s*$/m);
       expect(out).toMatch(/^Max core file size\s+1\s+1\s+bytes\s*$/m);
+      // And nothing in them could lower it to 0 (seccomp plan Task 3; without the profile both print core:lowered).
+      // The CLI passes on a container's stdout only, so the build's line comes out through run.sh.
+      expect(out).toMatch(/^build:core:refused$/m);
+      expect(out).toMatch(/^app:core:refused$/m);
+      expect(out).not.toContain('core:lowered');
       expect(await docker('ps', '-a', '-q', '--filter', `label=io.sbuild.project=${projectId}`)).toBe('');
       expect(await docker('volume', 'ls', '-q', '--filter', `label=io.sbuild.project=${projectId}`)).toBe('');
     },

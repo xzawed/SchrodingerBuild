@@ -5,6 +5,7 @@ import {
   buildRunArgs,
   cacheVolumeName,
   DEFAULT_PORT_BIND,
+  SECCOMP_FILE,
   envImageBuildArgs,
   helperRunArgs,
   tmpfsVolumeCreateArgs,
@@ -12,12 +13,14 @@ import {
   type JobIds,
 } from '../src/docker-args.js';
 import { GUARD_DEADLINE_S, GUARD_GRACE_S } from '../src/timing.js';
+import { SECCOMP_FILE as GENERATED_FILE } from '../../../scripts/lib/seccomp.mjs';
 
 const ids: JobIds = { job: '0123456789ab', projectId: '0f6a1c2e-1111-4222-8333-444455556666', createdAtSec: 1_795_000_000 };
 const guard: GuardMount = { kind: 'bind', source: 'C:\\Users\\dev\\sbuild\\dist\\guard\\sbuild-guard-linux-amd64' };
 const HELPER_IMAGE = 'sbuild-helper:0.1.0-abcdef012345';
 const BUILD_IMAGE = 'sbuild-env-0f6a1c2e:aaaaaaaaaaaa';
 const APP_IMAGE = 'sbuild-env-0f6a1c2e:bbbbbbbbbbbb';
+const SECCOMP = '/opt/sbuild/dist/seccomp.json';
 
 /** The value after each occurrence of `flag`. */
 const values = (args: string[], flag: string) => args.flatMap((a, i) => (a === flag ? [args[i + 1]!] : []));
@@ -25,8 +28,8 @@ const values = (args: string[], flag: string) => args.flatMap((a, i) => (a === f
 function helper(mode: 'build' | 'unseal', extra: Partial<Parameters<typeof helperRunArgs>[0]> = {}) {
   return helperRunArgs(
     mode === 'build'
-      ? { ids, mode, image: HELPER_IMAGE, volume: 'sbuild-build-0123456789ab', cipherDir: 'D:\\clone', sealedDir: 'D:\\clone-sbuild-out', ...extra }
-      : { ids, mode, image: HELPER_IMAGE, volume: 'sbuild-run-0123456789ab', bundleDir: 'D:\\out', ...extra },
+      ? { ids, mode, image: HELPER_IMAGE, volume: 'sbuild-build-0123456789ab', cipherDir: 'D:\\clone', sealedDir: 'D:\\clone-sbuild-out', seccompProfile: SECCOMP, ...extra }
+      : { ids, mode, image: HELPER_IMAGE, volume: 'sbuild-run-0123456789ab', bundleDir: 'D:\\out', seccompProfile: SECCOMP, ...extra },
   );
 }
 
@@ -41,6 +44,7 @@ function build(extra: Partial<Parameters<typeof buildRunArgs>[0]> = {}) {
     network: true,
     guard,
     command: ['cargo', 'build', '--release'],
+    seccompProfile: SECCOMP,
     ...extra,
   });
 }
@@ -57,6 +61,7 @@ function app(extra: Partial<Parameters<typeof appRunArgs>[0]> = {}) {
     dataVolumes: [],
     guard,
     command: ['./target/release/api'],
+    seccompProfile: SECCOMP,
     ...extra,
   });
 }
@@ -66,7 +71,7 @@ describe('docker arguments', () => {
     for (const args of [helper('build'), helper('unseal'), build(), app()]) {
       expect(args[0]).toBe('run');
       for (const flag of ['--rm', '-i', '--read-only']) expect(args).toContain(flag);
-      expect(values(args, '--security-opt')).toEqual(['no-new-privileges']);
+      expect(values(args, '--security-opt')).toEqual(['no-new-privileges', `seccomp=${SECCOMP}`]);
       expect(values(args, '--log-driver')).toEqual(['none']);
       expect(values(args, '--cap-drop')).toEqual(['ALL']);
       // WSL pipes core dumps to the host and ignores a limit of 0 for a pipe; 1 makes the kernel drop them (M5-B2 e2e).
@@ -99,6 +104,27 @@ describe('docker arguments', () => {
       const options = args.slice(1, args.indexOf(image)).filter((a, i, all) => a.startsWith('-') && !(all[i - 1] ?? '').startsWith('--'));
       for (const option of options) expect(allowed, option).toContain(option);
     }
+  });
+
+  // Seccomp plan Task 3: a process could lower its soft core limit to 0 and its crash dump reached the host through WSL.
+  test('every container gets the seccomp profile right after no-new-privileges', () => {
+    for (const args of [helper('build'), helper('unseal'), build(), app()]) {
+      const at = args.indexOf('no-new-privileges');
+      expect(args.slice(at - 1, at + 3)).toEqual(['--security-opt', 'no-new-privileges', '--security-opt', `seccomp=${SECCOMP}`]);
+    }
+  });
+
+  test('an empty, NUL, relative or unconfined seccomp value is refused', () => {
+    for (const bad of ['', '/a\0b', 'seccomp.json', 'unconfined']) {
+      expect(() => helper('build', { seccompProfile: bad }), JSON.stringify(bad)).toThrow(new TypeError('invalid seccompProfile'));
+      expect(() => helper('unseal', { seccompProfile: bad })).toThrow(new TypeError('invalid seccompProfile'));
+      expect(() => build({ seccompProfile: bad })).toThrow(new TypeError('invalid seccompProfile'));
+      expect(() => app({ seccompProfile: bad })).toThrow(new TypeError('invalid seccompProfile'));
+    }
+  });
+
+  test('the profile file name is the one the generator writes', () => {
+    expect(SECCOMP_FILE).toBe(GENERATED_FILE);
   });
 
   test('the app cannot join the host network or none', () => {
