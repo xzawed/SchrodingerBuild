@@ -45,7 +45,7 @@
 | 보낼 곳 항목 쓰기 | `open(…, 'wx')` → `write` → `datasync` → `close` | 설계 5.2 "쓰고 플러시한 뒤" |
 | 형식 확인의 두 층 | 검사기(`parseRepoApplyArgs`)는 문서의 모양만 본다: `ops` 배열과 개수, 연산 종류, 필드의 타입과 길이, `expect`의 모양과 nonce 형식, 한 호출 안의 항목 ID 중복. 틀리면 `undefined`이고 호스트는 `{ invalid: true }`만 돌려준다. 경로가 암호화된 이름 형식인지와 항목 ID 형식은 연산마다 `isWellFormedOp`로 보고, 아니면 그 연산만 `rejected`다. 다른 연산은 그대로 한다 | 설계 5.3 "`rejected`: 경로 형식, 항목 ID 형식"과 "연산 하나의 실패가 묶음 전체를 실패로 만들지 않는다". 설계 6장의 "잘못된 경로·ID에 `undefined`"는 이 두 층으로 나눠 따른다(Grok 계획 검토) |
 | 호스트의 처리 순서 | 한 세션의 명령을 하나씩 받은 순서대로 처리한다(앞 명령이 끝나야 다음 명령을 시작한다) | 답하지 않은 명령과 그 다시 시도가 호스트에서 엇갈리지 않게 한다. 다시 시도는 앞 명령이 끝난 뒤 `changed`를 받는다 |
-| 확인되지 않은 쓰기에서 옛 상태가 보일 때 | 파일을 쓰고 지우는 앞방향(`forwardFile`, `forwardMissing`의 기록)은 미루지 않는다. 보이는 저장소 대신 엔진의 기록을 저장소 상태로 보고, 그것을 기대로 쓴다. 호스트의 기대 확인이 판정한다. `forwardDir`은 자기 폴더의 저장소 단계만 미루고 자식은 그대로 걷는다. 역방향(`reverse`, `reverseMissing`)과 폴더 정리, `settle`·`mergeWrite`·`rekeyFile`은 미루거나 거절한다 | 설계 5.5 "답하지 않은 경우: … 엔진은 지금처럼 다시 시도한다. 다시 시도가 `changed`를 받으면 다시 읽는다". 앞방향을 미루면 끝내기의 남은 동기화(6초)가 미룬 타이머를 기다리지 않아 저장을 잃는다(Grok 계획 검토 MUST). 역방향을 미뤄 잃는 것은 곧 사라질 작업 공간의 변경뿐이다 |
+| 확인되지 않은 쓰기에서 옛 상태가 보일 때 | 앞방향(`forwardFile`, `forwardDir`, `forwardMissing`의 기록)은 미루지 않는다. 보이는 저장소 대신 엔진의 기록을 저장소 상태로 보고, 그것을 기대로 쓴다. 호스트의 기대 확인이 판정한다. 역방향(`reverse`, `reverseMissing`)과 빈 폴더 정리, `settle`·`mergeWrite`·`rekeyFile`은 미루거나 거절한다 | 설계 5.5 "답하지 않은 경우: … 엔진은 지금처럼 다시 시도한다. 다시 시도가 `changed`를 받으면 다시 읽는다". 앞방향을 미루면 끝내기의 남은 동기화(6초)가 미룬 타이머를 기다리지 않아 저장을 잃는다(Grok 계획 검토 MUST). 역방향을 미뤄 잃는 것은 곧 사라질 작업 공간의 변경뿐이다 |
 | 끝내기 때의 호스트 호출 | `engine.dispose()`가 `halt()` 바로 뒤 `repoWriter.abort?.()`를 부른다. `HostRepoWriter.abort()`는 처리 중인 호출을 기다리지 않고 그 쓰기와 뒤의 쓰기를 모두 `no-session`으로 끝낸다. `Session.stop`은 지금처럼 남은 동기화 상한(6초) 뒤 `dispose()`를 부르므로 고치지 않는다. 상한 안에 닿지 못한 쓰기를 잃는 것은 지금의 한계와 같다 | `dispose()`는 돌던 작업을 기다린다(`await this.pump`). 30초짜리 호출이 키 지우기를 늦추지 않게 한다(Grok 계획 검토). `WS.stop`을 호출이 끝날 때까지 붙잡는 방법은 UI의 기다림(8초)을 넘긴다. 호스트가 그 호출을 늦게 반영해도 클론에는 확인을 통과한 암호문만 들어간다 |
 | 폴더 만들기 | `forwardDir`은 저장소에 폴더가 없을 때만 `mkdir`을 보낸다 | 지금은 걷기마다 `mkdir -p`를 부른다. 그대로 두면 2분마다의 전체 재검사가 폴더 수만큼 명령을 보낸다 |
 | 빈 폴더 정리 | `forwardMissing`은 지운 파일마다가 아니라, 지운 파일의 부모 폴더마다 한 번 `prune`을 보낸다(깊은 폴더부터) | 결과는 지금과 같고 명령 수가 준다 |
@@ -304,7 +304,7 @@ Expected: PASS
 - [ ] **Step 1: 시험 도구를 더한다** (`test/helpers.ts`)
 
 - `readOnlyRepoFs(repoRoot: string): SyncFs`: `nodeFs`를 감싸, 경로가 `repoRoot` 아래인 `writeFile`·`rename`·`unlink`·`mkdir`·`rmdir`과 쓰기 플래그의 `open`이 `code: 'EROFS'` 오류를 던진다.
-- `class ScriptedWriter implements RepoWriter`: 기본은 `directRepoWriter(nodeFs, repoRoot)`로 실제로 쓴다. `next(...results: RepoWriteResult[])`로 다음 쓰기들의 결과를 정하면 그 쓰기는 하지 않고 그 결과를 돌려준다. `writes: RepoWrite[]`에 받은 쓰기를 모두 남긴다.
+- `class ScriptedWriter implements RepoWriter`: 기본은 `directRepoWriter(nodeFs, repoRoot)`로 실제로 쓴다. `next(...results: RepoWriteResult[])`로 다음 쓰기들의 결과를 정하면 그 쓰기는 하지 않고 그 결과를 돌려준다. `writes: RepoWrite[]`에 받은 쓰기를 모두 남긴다. `hold()` 뒤의 `apply`는 끝나지 않고 기다리며, `abort()`가 그 `apply`를 쓰기마다 `no-session`으로 끝내고 뒤의 `apply`도 모두 `no-session`으로 돌려준다. `aborts`에 `abort` 호출 수를 센다.
 
 - [ ] **Step 2: 실패하는 시험을 쓴다** (`test/repo-writer.test.ts`)
 
@@ -323,7 +323,7 @@ Expected: PASS
 - `no-session counts repoUnapplied and does not retry`
 - `rekey passes the old nonce as expect and counts changed`
 - `a rejected rekey write reports REPO_WRITE_REJECTED and counts failed`
-- `dispose calls the writer's abort and does not wait for a write in flight`: `apply`가 끝나지 않는 `ScriptedWriter`에서 `dispose()`가 끝나고 `abort`가 한 번 불린다
+- `dispose calls the writer's abort and does not wait for a write in flight`: `hold()`한 `ScriptedWriter`에서 저장을 일으킨 뒤 `dispose()`가 끝나고 `aborts === 1`, `stats().repoUnapplied === 1`
 - `forwardDir sends mkdir only for a folder the repo does not have`: 폴더가 있는 저장소에서 `fullRescan()` 뒤 `writes`에 `mkdir`이 없다.
 - `deleting a folder of 200 files sends 200 removes and one prune per parent folder`(Review Focus 3)
 - `EROFS is not retryable`: `isRetryable({ code: 'EROFS' })`가 `false`.
@@ -335,7 +335,7 @@ Expected: FAIL(`repo-writer.js`가 없음)
 
 - [ ] **Step 4: 구현한다**
 
-`repo-writer.ts`에 형식과 `directRepoWriter`를 둔다. 대상 상태 읽기는 `readCipherNonce`와 `lstat`이다. 엔진에 `private async writeRepoOne(w: RepoWrite): Promise<'ok' | 'changed' | 'skipped'>`를 두고 위 표의 곳이 모두 그것을 부른다. 그 함수가 결과를 읽은 뒤 `this.check()`를 부른다. `ok`일 때의 상태·계수·`noteChange`는 지금 그 자리에서 하던 것을 그대로 옮긴다.
+`repo-writer.ts`에 형식과 `directRepoWriter`를 둔다. 대상 상태 읽기는 `readCipherNonce`와 `lstat`이다. 엔진에 `private async writeRepoOne(w: RepoWrite): Promise<'ok' | 'changed' | 'skipped'>`를 두고 위 표의 곳이 모두 그것을 부른다. 그 함수가 결과를 읽은 뒤 `this.check()`를 부른다. `no-session`은 `check()` 전에 센다(끝내기 중이면 `check()`가 `Stopped`를 던진다). `ok`일 때의 상태·계수·`noteChange`는 지금 그 자리에서 하던 것을 그대로 옮긴다.
 
 - [ ] **Step 5: 시험이 통과하는지 본다**
 
@@ -365,10 +365,8 @@ Expected: PASS. 기존 엔진 시험은 고치지 않고 통과한다(설계 6�
 type RepoMark = string;
 interface Unconfirmed {
   before: RepoMark;
-  after: RepoMark;
-  /** put/remove: the record the path takes once `after` shows; `plainHash` undefined means the record goes. */
-  plainRel?: string;
-  plainHash?: string;
+  /** Every mark the engine sent for this path since `before`, each with the record it brings once it shows. */
+  afters: Map<RepoMark, { plainRel?: string; plainHash?: string }>;
   until: number;
 }
 private readonly unconfirmed = new Map<string /* repoRel */, Unconfirmed>();
@@ -377,23 +375,24 @@ private readonly unconfirmed = new Map<string /* repoRel */, Unconfirmed>();
 - **생기는 때:**
   - `unconfirmed`(호스트는 반영, 아직 안 보임): `ok`처럼 상태와 계수를 바꾸고 기억한다.
   - `unanswered`(답 없음): 상태를 바꾸지 않고 기억한 뒤 `code: 'EAGAIN'` 오류를 던진다. 엔진의 `retry`가 그 경로를 다시 하고, 다시 하는 쓰기는 아래 "앞방향" 규칙대로 실제로 호스트에 간다(미루지 않는다).
-  - `put`은 `before`가 기대(`absent` 또는 `nonce:<기대>`), `after`가 `nonce:<새 nonce>`다. `remove`는 `nonce:<기대>` → `absent`, `mkdir`은 `absent` → `dir`이다. `prune`은 실제로 지운 폴더마다(시작 폴더부터 위로 `levels`개) `dir` → `absent`다. `levels`가 0이면 기억하지 않는다.
+  - `put`은 `before`가 기대(`absent` 또는 `nonce:<기대>`), 뒤 표시가 `nonce:<새 nonce>`다. `remove`는 `nonce:<기대>` → `absent`, `mkdir`은 `absent` → `dir`이다. `prune`은 실제로 지운 폴더마다(시작 폴더부터 위로 `levels`개) `dir` → `absent`다. `levels`가 0이면 기억하지 않는다.
+  - 같은 경로에 기억이 이미 있으면 `before`는 그대로 두고 `afters`에 더하고 기한을 늘린다. 답하지 않은 쓰기를 다시 시도할 때마다 새 nonce가 생기고(`encryptFile`), 호스트는 그중 하나만 반영한다. 어느 것이 반영될지 모르므로 모두 기억한다(Grok 계획 재검토 MUST).
   - `ok`는 그 경로(`prune`이면 지운 폴더들)의 기억을 지운다.
 - **보는 함수:** `private async unconfirmedAt(repoRel): Promise<'clear' | 'stale'>`
   - 기억이 없거나 기한이 지났으면 지우고 `clear`다.
-  - 지금 표시(`repoMark`, 폴더는 `dir`)가 `after`이면 엔진이 쓴 것이다. 기록을 맞추고(`plainHash`가 있으면 새 nonce와 그 해시로 두고, `plainRel`만 있으면 기록을 지운다), 기억을 지우고, `plainRel`이 있으면 `enqueueWorkspace(plainRel)`를 한 뒤 `clear`다. 그사이 작업 공간이 더 바뀌었으면 그 바뀜이 새 nonce를 기대로 다시 앞으로 간다(설계 5.5).
+  - 지금 표시(`repoMark`, 폴더는 `dir`)가 `afters`의 하나이면 엔진이 쓴 것이다. 그 표시의 기록으로 맞추고(`plainHash`가 있으면 그 nonce와 해시로 두고, `plainRel`만 있으면 기록을 지운다), 기억을 지우고, `plainRel`이 있으면 `enqueueWorkspace(plainRel)`를 한 뒤 `clear`다. 그사이 작업 공간이 더 바뀌었으면 그 바뀜이 새 nonce를 기대로 다시 앞으로 간다(설계 5.5).
   - `before`이면 `stale`이다. 보이는 저장소가 아직 옛 것이다.
   - 그 밖이면(다른 쪽이 바꿈) 기억을 지우고 `clear`다.
   - `unconfirmedUnder(repoRel)`는 그 경로와 그 아래 기억마다 `unconfirmedAt`을 돌려 하나라도 `stale`이면 `stale`이다.
 - **`stale`일 때 앞방향과 역방향이 다르다**(값 표 "확인되지 않은 쓰기에서 옛 상태가 보일 때"):
   - **앞방향은 미루지 않는다.** 보이는 저장소를 읽지 않고 엔진의 기록을 저장소 상태로 보고, 그것을 기대로 쓴다. 기록은 `unconfirmed`면 새 상태, `unanswered`면 옛 상태다. 어느 쪽이 맞는지는 호스트의 기대 확인이 판정하고, 틀리면 `changed` → 다시 읽기다.
-  - **역방향은 미룬다.** `private recheckLater(item: 'w:…' | 'r:…')`가 `unconfirmedRecheckMs` 뒤 `enqueueWorkspace`·`enqueueRepo`를 부른다. 타이머는 `unref`하고 `halt()`가 지운다. 끝내기 때 버려져도 잃는 것은 곧 사라질 작업 공간의 변경뿐이다.
+  - **역방향과 빈 폴더 정리는 미룬다.** `private recheckLater(item: 'w:…' | 'r:…')`가 `unconfirmedRecheckMs` 뒤 `enqueueWorkspace`·`enqueueRepo`를 부른다. 타이머는 `unref`하고 `halt()`가 지운다. 끝내기 때 버려져도 잃는 것은 곧 사라질 작업 공간의 변경과 git이 담지 않는 빈 폴더뿐이다.
 - **보는 곳**(설계 5.5 목록):
 
 | 곳 | 보는 것 | `stale`일 때 |
 |---|---|---|
 | `forwardFile` | 해시 비교(기록과 같으면 끝) 뒤, `repoRel`을 구한 직후 `unconfirmedAt(repoRel)` | 저장소를 읽지 않고 `writeRepo`. 기대는 기록이 있으면 `{ kind: 'nonce', nonce: entry.cipherNonce }`, 없으면 `absent` |
-| `forwardDir`(루트 밖) | `unconfirmedAt(repoRel)` | 그 폴더의 저장소 쪽 단계(파일 → 폴더의 `remove`, `mkdir`)만 건너뛰고 `recheckLater('w:'+plainRel)`. 자식 걷기는 그대로 한다(자식의 `put`이 부모 폴더를 만든다) |
+| `forwardDir`(루트 밖) | `unconfirmedAt(repoRel)` | 저장소를 읽지 않는다. 그 경로에 파일 기록이 있으면 기록의 nonce를 기대로 `remove`하고, `ok`일 때만 `mkdir`한다(`changed`면 Task 3 표대로). 기록이 없으면 `mkdir`한다(호스트에서 이미 있으면 `ok`). 자식 걷기는 지금처럼 한다 |
 | `forwardMissing` | 기록마다 `unconfirmedAt(entry.repoRel)`. 끝의 저장소 폴더 정리 전에 `unconfirmedUnder(repoRel)` | 기록은 저장소를 읽지 않고 기록의 nonce를 기대로 `remove`. 정리는 건너뛰고 `recheckLater('w:'+plainRel)` |
 | `reverse`(루트 밖) | `insideRepo` 뒤, `lstat` 전에 `unconfirmedAt(repoRel)`. `reverseFile`, `reverseDir`, `reverseMissing`, 사라진 이름이 모두 여기를 지난다 | `recheckLater('r:'+repoRel)` |
 | `reverseMissing` | 기록마다 `unconfirmedAt(entry.repoRel)`. 끝의 작업 공간 폴더 정리 전에 `unconfirmedUnder(repoRel)` | 그 기록·정리만 건너뛰고 `recheckLater('r:'+repoRel)` |
@@ -403,12 +402,12 @@ private readonly unconfirmed = new Map<string /* repoRel */, Unconfirmed>();
 
 - [ ] **Step 1: 실패하는 시험을 쓴다** (`test/unconfirmed.test.ts`)
 
-모두 `ScriptedWriter`다. "늦게 보임"은 `next({ kind: 'unconfirmed' })`로 쓰기를 하지 않은 채 결과만 주고, 시험이 나중에 같은 쓰기를 `directRepoWriter`로 한 뒤 다시 읽기를 기다리는 것이다. "답 없음 뒤 늦게 반영"은 `next({ kind: 'unanswered' })`로 결과만 주고 쓰기를 미뤄 두었다가, 다시 시도가 오기 전에 그 쓰기를 하는 것이다. 시간은 `clock` 옵션과 `vi.useFakeTimers()`로 움직인다.
+모두 `ScriptedWriter`다. 앞방향 시험은 엔진이 보내는 쓰기(`writes`의 연산과 기대)를 본다. 호스트의 판정은 Task 6이 시험한다. "늦게 보임"은 `next({ kind: 'unconfirmed' })`로 쓰기를 하지 않은 채 결과만 주고, 시험이 나중에 같은 쓰기를 `directRepoWriter`로 한 뒤 다시 읽기를 기다리는 것이다. "답 없음 뒤 늦게 반영"은 `next({ kind: 'unanswered' })`로 결과만 주고 쓰기를 미뤄 두었다가, 다시 시도가 오기 전에 그 쓰기를 하는 것이다. 시간은 `clock` 옵션과 `vi.useFakeTimers()`로 움직인다.
 - `an unconfirmed put moves the record to the new nonce`
 - `an echo that still reads the old nonce does not overwrite the workspace`(`reverseFile`)
 - `a save while the old nonce still shows is written with the recorded nonce as expect and makes no conflict copy`(`forwardFile`)
-- `a folder whose own write is unconfirmed still forwards its children`(`forwardDir`)
-- `a workspace delete while an unconfirmed put shows the old nonce removes the file with the recorded nonce`(`forwardMissing`)
+- `a file turned into a folder while its put is unconfirmed sends remove with the recorded nonce, then mkdir`(`forwardDir`): `next({ kind: 'unconfirmed' }, { kind: 'ok' }, { kind: 'ok' })`. `writes`의 `remove` 기대가 첫 `put`의 nonce이고, 그 뒤가 `mkdir`이며 자식 `put`이 이어진다. 이어서 `remove`를 `changed`로 정한 경우에는 `mkdir`이 없다
+- `a workspace delete while an unconfirmed put shows the old nonce removes the file with the recorded nonce`(`forwardMissing`): `next({ kind: 'unconfirmed' }, { kind: 'ok' })`. `writes[1]`이 `remove`이고 기대 nonce가 `writes[0]`의 nonce다. 기록이 없어지고 `repoDeletes === 1`
 - `an unconfirmed new file that is not visible yet is not deleted from the workspace`(`reverseMissing`)
 - `an unconfirmed new folder that is not visible yet is not pruned from the workspace`(`reverse` → `reverseMissing`의 폴더 정리)
 - `an unconfirmed prune does not recreate the workspace folder`(`reverseDir`)
@@ -416,6 +415,7 @@ private readonly unconfirmed = new Map<string /* repoRel */, Unconfirmed>();
 - `writeMergeResult is stale while a write is unconfirmed, before it reads or catches up with the repo`
 - `rekey counts changed while a write is unconfirmed`
 - `an unanswered put that shows later is adopted without a conflict copy`(Review Focus 4): 다시 시도가 호스트에 가서 `changed`를 받고, 새 nonce가 보이면 기록이 그것으로 맞춰진다. 그사이 작업 공간이 더 바뀌었으면 그 바뀜이 새 nonce를 기대로 다시 `put`된다. 충돌 사본 0.
+- `two unanswered puts in a row: whichever nonce shows is adopted without a conflict copy`: `next({ kind: 'unanswered' }, { kind: 'unanswered' }, { kind: 'changed' })`. 시험이 첫 `put`의 쓰기를 한 뒤 작업 공간을 더 바꾼다. 첫 nonce가 보이면 그 기록이 맞춰지고 바뀐 내용이 첫 nonce를 기대로 `put`된다. 충돌 사본 0
 - `the retry of an unanswered put reaches the writer within the same fullRescan`: `fullRescan()`이 끝났을 때 `writes`에 그 경로의 `put`이 둘이다(미룬 타이머에 기대지 않는다. Grok 계획 검토 MUST)
 - `adopting a write queues the workspace path`
 - `an ok result drops an older memory at the same path`
