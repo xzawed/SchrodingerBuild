@@ -11,6 +11,7 @@ import {
   type PingResult,
   type ReadObjectsResult,
   type RekeyResult,
+  type RepoApplyResult,
   type StartResult,
 } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
@@ -25,13 +26,14 @@ import {
   localPortHostVerdict,
   listExtensionsScript,
   reloadCanceled,
+  sessionDataDirs,
 } from './container.js';
 import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps } from './bundle-cli.js';
 import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
 import { scanClone } from './clone-check.js';
 import { bundleNotice, bundleToInstall, declinedNotice, installOutcome, languageBundle, type BundleItem } from './extension-bundles.js';
 import { LANGUAGES } from './languages.js';
-import { UntitledSeen, untitledAction } from './end-rules.js';
+import { END_REPO_APPLY_WAIT_MS, UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
 import { GitLoop, resolvedNotice, type ResolvedCounts } from './git-loop.js';
@@ -51,6 +53,7 @@ import {
 } from './keys.js';
 import { safeErrorName, type EndSessionReason } from './notices.js';
 import { PING_FAILURES_BEFORE_LOST, PING_MS, PING_TIMEOUT_MS, pingStep } from './ping.js';
+import { RepoApplier, noSessionResult } from './repo-apply.js';
 import { BUTTONS } from './prompt-ids.js';
 import {
   importDoneText,
@@ -185,6 +188,8 @@ export class ContainerWindow {
   private watcher: { dispose(): void } | undefined;
   /** Host git state for the container (M4); set once the workspace sync started. */
   private gitLoop: GitLoop | undefined;
+  /** M7: applies the engine's writes to the clone; set before `WS.start`, never once the session is ending. */
+  private repoApplier: RepoApplier | undefined;
   private gitWatch: { dispose(): void } | undefined;
   private untitledWatch: vscode.Disposable | undefined;
   private portHostWatch: vscode.Disposable | undefined;
@@ -281,10 +286,31 @@ export class ContainerWindow {
     return this.gitLoop.markResolved(raw);
   }
 
+  /**
+   * `UI_REPO.apply` from the container. Unlike the git commands it does not look at `ending`: the last sync of step 4
+   * (`WS.stop`) writes through it, and the end flow closes it after that step (M7 design 5.6). `no-session` before.
+   */
+  applyRepo(raw: unknown): Promise<RepoApplyResult> {
+    if (this.repoApplier === undefined) return Promise.resolve(noSessionResult(raw));
+    return this.repoApplier.apply(raw);
+  }
+
+  /** Ends the session's writing to the clone: no new call, and up to END_REPO_APPLY_WAIT_MS for the calls taken. */
+  private async closeRepoApply(): Promise<void> {
+    await this.repoApplier?.close(END_REPO_APPLY_WAIT_MS);
+  }
+
   end(reason: EndSessionReason): Promise<void> {
     this.ending ??= endSession(
       this.ctx,
-      { name: this.name, record: this.record, client: this.client, token: this.token, stopLoops: () => this.stopLoops() },
+      {
+        name: this.name,
+        record: this.record,
+        client: this.client,
+        token: this.token,
+        stopLoops: () => this.stopLoops(),
+        closeRepoApply: () => this.closeRepoApply(),
+      },
       reason,
     ).catch(() => {
       this.ctx.log('ending the session failed part way');
@@ -444,7 +470,13 @@ export class ContainerWindow {
     if (!(await this.ensureWorkspaceExtension()) || this.ending !== undefined) return;
     void this.ensureLanguageExtension().catch(() => ctx.log('checking the language extension failed'));
 
-    // 4. Keys
+    // 4. Keys. The repo applier first: the load inside WS.start writes to the clone through it (M7). Made only while the
+    // session is not ending, in the same turn as the check, so the end flow's close always finds it.
+    if (this.ending !== undefined) return;
+    this.repoApplier = new RepoApplier(
+      { clonePath: record.clonePath, projectId: record.projectId, outboxPath: sessionDataDirs(record).outbox },
+      { log: (line) => ctx.log(line) },
+    );
     if (!(await this.sendInitialKeys()) || this.ending !== undefined) return;
 
     // 5. Loops

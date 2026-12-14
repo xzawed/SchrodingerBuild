@@ -4,12 +4,14 @@ import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { DEFAULT_IGNORED_MAX_BYTES, MAX_IGNORED_MAX_BYTES } from '@sbuild/ext-protocol';
 import {
+  DataDirOverlapError,
   ImportPathError,
   UnsupportedDataPathError,
   UnsupportedRepoPathError,
   WATCH_COMMAND,
   WATCH_ENTRYPOINT,
   attachedContainerUri,
+  checkDataDirsApart,
   checkImportSource,
   checkMountPaths,
   chooseDevImage,
@@ -48,19 +50,22 @@ import {
   parseImageFacts,
   parseLabels,
   reloadCanceled,
+  resolveDataDirsApart,
   resolveImportSource,
   runArgs,
   serverDir,
 } from '../src/container.js';
 import runFlags from '../src/run-flags.json';
 import manifest from '../package.json';
+import { MESSAGE_IDS } from '../src/prompt-ids.js';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const CLONE = '01234567-89ab-4cde-8f01-23456789abcd';
 const DRAFTS = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\drafts\\p\\c';
 const IGNORED = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\ignored\\p\\c';
+const OUTBOX = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\outbox\\p\\c';
 const SECCOMP = 'C:\\ext\\resources\\seccomp.json';
-const DATA = { draftsPath: DRAFTS, ignoredPath: IGNORED, seccompProfile: SECCOMP };
+const DATA = { draftsPath: DRAFTS, ignoredPath: IGNORED, outboxPath: OUTBOX, seccompProfile: SECCOMP };
 
 test('attachedContainerUri hex-encodes {"containerName":"/name"} and round-trips through containerNameFromAuthority', () => {
   const name = 'sbuild-0123456789ab';
@@ -106,6 +111,7 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
     '--mount', `type=bind,source=${join(repoPath, '.git')},target=/repo/.git,readonly`,
     '--mount', `type=bind,source=${DRAFTS},target=/drafts`,
     '--mount', `type=bind,source=${IGNORED},target=/ignored`,
+    '--mount', `type=bind,source=${OUTBOX},target=/outbox`,
     '--mount', 'type=volume,source=sbuild-cursor-bin,target=/root/.cursor-server/bin',
     '--mount', 'type=volume,source=sbuild-cursor-ext,target=/root/.cursor-server/extensions',
     'sbuild-dev-go:0.1.0', '--', '/usr/local/bin/sbuild-watch',
@@ -224,9 +230,100 @@ test('runArgs rejects a repoPath with a comma or a double quote', () => {
 test('runArgs rejects a data folder with a comma, a double quote or a line break', () => {
   const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: 'D:\\r', kind: 'cursor' as const, seccompProfile: SECCOMP };
   for (const bad of ['C:\\a,b\\d', 'C:\\a"b\\d', 'C:\\a\nb\\d']) {
-    expect(() => runArgs({ ...base, draftsPath: bad, ignoredPath: IGNORED })).toThrow(UnsupportedDataPathError);
-    expect(() => runArgs({ ...base, draftsPath: DRAFTS, ignoredPath: bad })).toThrow(UnsupportedDataPathError);
+    expect(() => runArgs({ ...base, draftsPath: bad, ignoredPath: IGNORED, outboxPath: OUTBOX })).toThrow(UnsupportedDataPathError);
+    expect(() => runArgs({ ...base, draftsPath: DRAFTS, ignoredPath: bad, outboxPath: OUTBOX })).toThrow(UnsupportedDataPathError);
   }
+});
+
+test('runArgs mounts the outbox at /outbox and checks its path like the others', () => {
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: 'D:\\r', ...DATA, kind: 'cursor' as const };
+  const args = runArgs(base);
+  const mounts = args.filter((a, i) => args[i - 1] === '--mount');
+  // Writable (the engine writes ciphertext there), right after /ignored.
+  const at = mounts.indexOf(`type=bind,source=${OUTBOX},target=/outbox`);
+  expect(at).toBeGreaterThan(0);
+  expect(mounts[at - 1]).toBe(`type=bind,source=${IGNORED},target=/ignored`);
+  expect(mounts.filter((m) => m.includes('target=/outbox'))).toHaveLength(1);
+  for (const bad of ['C:\\a,b\\o', 'C:\\a"b\\o', 'C:\\a\nb\\o']) {
+    expect(() => runArgs({ ...base, outboxPath: bad })).toThrow(UnsupportedDataPathError);
+    expect(() => checkMountPaths({ repoPath: 'D:\\r', draftsPath: DRAFTS, ignoredPath: IGNORED, outboxPath: bad })).toThrow(UnsupportedDataPathError);
+  }
+});
+
+test('checkDataDirsApart refuses a data folder inside the clone, the clone inside a data folder, and a case-only difference', () => {
+  const apart = (repoPath: string, dataDirs: string[], pathStyle: 'win32' | 'posix') => {
+    try {
+      checkDataDirsApart({ repoPath, dataDirs, pathStyle });
+      return 'ok';
+    } catch (err) {
+      return err instanceof DataDirOverlapError ? 'overlap' : 'other';
+    }
+  };
+  expect(apart('D:\\Source\\r', [DRAFTS, IGNORED, OUTBOX], 'win32')).toBe('ok');
+  // A sibling whose name starts with the clone's name is apart.
+  expect(apart('D:\\Source\\r', ['D:\\Source\\r2\\outbox'], 'win32')).toBe('ok');
+  expect(apart('D:\\Source\\r', [DRAFTS, 'D:\\Source\\r\\x\\outbox'], 'win32')).toBe('overlap');
+  expect(apart('D:\\Source\\r', ['D:\\Source\\r'], 'win32')).toBe('overlap');
+  expect(apart('C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\outbox\\p\\c\\clone', [OUTBOX], 'win32')).toBe('overlap');
+  expect(apart('C:\\Users\\u\\AppData', [OUTBOX], 'win32')).toBe('overlap');
+  expect(apart('d:\\source\\R', ['D:\\Source\\r\\outbox'], 'win32')).toBe('overlap');
+  expect(apart('D:/Source/r/', ['D:\\Source\\x\\..\\r\\o'], 'win32')).toBe('overlap');
+  expect(apart('/home/u/r', ['/home/u/.local/share/SchrodingerBuild/outbox/p/c'], 'posix')).toBe('ok');
+  expect(apart('/home/u/r', ['/home/u/r/.local/outbox'], 'posix')).toBe('overlap');
+  expect(apart('/home/u/R', ['/home/u/r/outbox'], 'posix')).toBe('overlap');
+  expect(apart('/home/u/.local/share/SchrodingerBuild/drafts/p/c/r', ['/home/u/.local/share/SchrodingerBuild/drafts/p/c'], 'posix')).toBe('overlap');
+});
+
+test.runIf(process.platform === 'win32')('resolveDataDirsApart refuses an overlap through a junction', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'sbuild-ui-data-'));
+  try {
+    const repo = join(base, 'repo');
+    await mkdir(join(repo, 'inner'), { recursive: true });
+    await mkdir(join(base, 'data'));
+    await symlink(join(repo, 'inner'), join(base, 'data', 'outbox'), 'junction');
+    await expect(resolveDataDirsApart({ repoPath: repo, dataDirs: [join(base, 'data')] })).resolves.toBeUndefined();
+    await expect(resolveDataDirsApart({ repoPath: repo, dataDirs: [join(base, 'data', 'outbox')] })).rejects.toBeInstanceOf(DataDirOverlapError);
+    // A link to the clone itself is the same folder.
+    await symlink(repo, join(base, 'data', 'drafts'), 'junction');
+    await expect(resolveDataDirsApart({ repoPath: repo, dataDirs: [join(base, 'data', 'drafts')] })).rejects.toBeInstanceOf(DataDirOverlapError);
+    // A folder that does not resolve is not taken as apart.
+    await expect(resolveDataDirsApart({ repoPath: repo, dataDirs: [join(base, 'nothing')] })).rejects.toThrow();
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('resolveDataDirsApart refuses an overlap through a symlink', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'sbuild-ui-data-'));
+  try {
+    const repo = join(base, 'repo');
+    await mkdir(join(repo, 'inner'), { recursive: true });
+    await mkdir(join(base, 'data'));
+    await symlink(join(repo, 'inner'), join(base, 'data', 'outbox'));
+    await expect(resolveDataDirsApart({ repoPath: repo, dataDirs: [join(base, 'data')] })).resolves.toBeUndefined();
+    await expect(resolveDataDirsApart({ repoPath: repo, dataDirs: [join(base, 'data', 'outbox')] })).rejects.toBeInstanceOf(DataDirOverlapError);
+    // The clone reached through a link to a folder above it.
+    await symlink(base, join(base, 'data', 'up'));
+    await expect(resolveDataDirsApart({ repoPath: join(base, 'data', 'up', 'repo'), dataDirs: [join(repo, 'inner')] })).rejects.toBeInstanceOf(
+      DataDirOverlapError,
+    );
+    await expect(resolveDataDirsApart({ repoPath: repo, dataDirs: [join(base, 'nothing')] })).rejects.toThrow();
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('the UI repo apply command is contributed and hidden from the command palette', () => {
+  const contributes = manifest.contributes as {
+    commands: Array<{ command: string }>;
+    menus?: { commandPalette?: Array<{ command: string; when?: string }> };
+  };
+  expect(contributes.commands.map((c) => c.command)).toContain('sbuild.ui.repo.apply');
+  expect(contributes.menus?.commandPalette ?? []).toContainEqual({ command: 'sbuild.ui.repo.apply', when: 'false' });
+});
+
+test('dataDirOverlap is a known message id', () => {
+  expect(MESSAGE_IDS as readonly string[]).toContain('dataDirOverlap');
 });
 
 // runArgs checks the import source with the host's own path rules.
@@ -399,24 +496,33 @@ test('runArgs rejects an image that could read as a docker option', () => {
 test('checkMountPaths names the path that failed', () => {
   expect(() => checkMountPaths({ repoPath: 'D:\\r', ...DATA })).not.toThrow();
   expect(() => checkMountPaths({ repoPath: 'D:\\a,b', ...DATA })).toThrow(UnsupportedRepoPathError);
-  expect(() => checkMountPaths({ repoPath: 'D:\\r', draftsPath: 'C:\\a"b', ignoredPath: IGNORED })).toThrow(UnsupportedDataPathError);
-  expect(() => checkMountPaths({ repoPath: 'D:\\r', draftsPath: DRAFTS, ignoredPath: 'C:\\a\x01b' })).toThrow(UnsupportedDataPathError);
+  expect(() => checkMountPaths({ repoPath: 'D:\\r', ...DATA, draftsPath: 'C:\\a"b' })).toThrow(UnsupportedDataPathError);
+  expect(() => checkMountPaths({ repoPath: 'D:\\r', ...DATA, ignoredPath: 'C:\\a\x01b' })).toThrow(UnsupportedDataPathError);
+  expect(() => checkMountPaths({ repoPath: 'D:\\r', ...DATA, outboxPath: 'C:\\a\x01b' })).toThrow(UnsupportedDataPathError);
   // The repo path is checked first.
-  expect(() => checkMountPaths({ repoPath: 'D:\\a,b', draftsPath: 'C:\\a,b', ignoredPath: IGNORED })).toThrow(UnsupportedRepoPathError);
+  expect(() => checkMountPaths({ repoPath: 'D:\\a,b', ...DATA, draftsPath: 'C:\\a,b' })).toThrow(UnsupportedRepoPathError);
 });
 
-test('hostDataDirs is <LOCALAPPDATA or ~/.local/share>/SchrodingerBuild/{drafts,ignored}/<project>/<clone>', () => {
+test('hostDataDirs returns an outbox folder beside drafts and ignored', () => {
+  const dirs = hostDataDirs({ projectId: PROJECT, cloneId: CLONE, home: '/home/u' });
+  expect(Object.keys(dirs).sort()).toEqual(['drafts', 'ignored', 'outbox']);
+  expect(dirs.outbox).toBe(join(dirs.drafts, '..', '..', '..', 'outbox', PROJECT, CLONE));
+});
+
+test('hostDataDirs is <LOCALAPPDATA or ~/.local/share>/SchrodingerBuild/{drafts,ignored,outbox}/<project>/<clone>', () => {
   const local = 'C:\\Users\\u\\AppData\\Local';
   // path.isAbsolute is platform-specific, so a Windows LOCALAPPDATA is only absolute on win32.
   const root = process.platform === 'win32' ? local : join('C:\\Users\\u', '.local', 'share');
   expect(hostDataDirs({ projectId: PROJECT, cloneId: CLONE, localAppData: local, home: 'C:\\Users\\u' })).toEqual({
     drafts: join(root, 'SchrodingerBuild', 'drafts', PROJECT, CLONE),
     ignored: join(root, 'SchrodingerBuild', 'ignored', PROJECT, CLONE),
+    outbox: join(root, 'SchrodingerBuild', 'outbox', PROJECT, CLONE),
   });
   for (const localAppData of [undefined, '', 'AppData\\Local']) {
     expect(hostDataDirs({ projectId: PROJECT, cloneId: CLONE, localAppData, home: '/home/u' })).toEqual({
       drafts: join('/home/u', '.local', 'share', 'SchrodingerBuild', 'drafts', PROJECT, CLONE),
       ignored: join('/home/u', '.local', 'share', 'SchrodingerBuild', 'ignored', PROJECT, CLONE),
+      outbox: join('/home/u', '.local', 'share', 'SchrodingerBuild', 'outbox', PROJECT, CLONE),
     });
   }
   expect(() => hostDataDirs({ projectId: '..', cloneId: CLONE, localAppData: local, home: '/h' })).toThrow(TypeError);

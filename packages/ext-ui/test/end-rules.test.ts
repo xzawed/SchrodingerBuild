@@ -8,7 +8,9 @@ import {
   endStateWrites,
   END_CLOSE_TIMEOUT_MS,
   END_DRAFTS_TIMEOUT_MS,
+  END_HOST_CLEANUP_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
+  END_REPO_APPLY_WAIT_MS,
   END_SAVE_TIMEOUT_MS,
   END_TOKEN_DELETE_TIMEOUT_MS,
   END_TOKEN_TIMEOUT_MS,
@@ -23,16 +25,25 @@ import { activeKey, cloneTrustKey, installAttemptsKey, noticeKey, type CloneTrus
 
 describe('cleanup time limits', () => {
   it('fit in 30 s with the container removal and the token running side by side', () => {
-    expect(END_CLEANUP_BUDGET_MS).toBe(28_000);
+    expect(END_CLEANUP_BUDGET_MS).toBe(30_000);
     expect(END_CLEANUP_BUDGET_MS).toBeLessThanOrEqual(30_000);
     expect(END_CLEANUP_BUDGET_MS).toBe(
       END_SAVE_TIMEOUT_MS +
         END_DRAFTS_TIMEOUT_MS +
         WS_STOP_TIMEOUT_MS +
+        END_REPO_APPLY_WAIT_MS +
         END_CLOSE_TIMEOUT_MS +
         Math.max(END_REMOVE_TIMEOUT_MS, END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS),
     );
     expect(END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS).toBeLessThanOrEqual(END_REMOVE_TIMEOUT_MS);
+  });
+
+  it('the cleanup budget includes the repo apply wait; the host cleanup is outside it like the clone scan', () => {
+    // M7 design 5.6: the wait sits between WS.stop and the container removal, so the plaintext lives that much longer.
+    expect(END_REPO_APPLY_WAIT_MS).toBe(2_000);
+    // Design 5.8: it runs once the container is confirmed gone, when the plaintext is gone too (like the clone scan).
+    expect(END_HOST_CLEANUP_TIMEOUT_MS).toBe(5_000);
+    expect(END_CLEANUP_BUDGET_MS).toBe(28_000 + END_REPO_APPLY_WAIT_MS);
   });
 });
 
@@ -141,6 +152,6 @@ describe('reopenDecision', () => {
   it('the clone scan is outside the cleanup budget', () => {
     expect(END_CLONE_SCAN_TIMEOUT_MS).toBe(10_000);
     expect(CLONE_SCAN_START_TIMEOUT_MS).toBe(30_000);
-    expect(END_CLEANUP_BUDGET_MS).toBe(28_000);
+    expect(END_CLEANUP_BUDGET_MS).toBe(30_000);
   });
 });
