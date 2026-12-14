@@ -43,16 +43,17 @@
 | 항목 ID | `randomBytes(16).toString('hex')` | 설계 5.2 |
 | 호스트 복사 | 버퍼 1 MiB, 임시 파일을 닫기 전에 `datasync` | 설계 9장 재량 |
 | 보낼 곳 항목 쓰기 | `open(…, 'wx')` → `write` → `datasync` → `close` | 설계 5.2 "쓰고 플러시한 뒤" |
-| 이름 확인의 자리 | 검사기(`parseRepoApplyArgs`) 안에서 한다. 형식이 틀린 연산이 하나라도 있으면 명령 전체가 `{ invalid: true }`이고, 작업 공간 확장은 모든 연산을 `rejected`로 엔진에 준다. 그래서 호스트가 연산마다 돌려주는 값에는 `rejected`가 없다 | 설계 6장 "프로토콜: 잘못된 경로·ID·nonce에 `undefined`". 올바른 엔진은 형식이 틀린 연산을 만들지 않으므로(설계 5.3) 한 묶음이 통째로 거부돼도 잃는 것이 없다. 호스트는 반영 직전에 같은 함수로 다시 본다 |
+| 형식 확인의 두 층 | 검사기(`parseRepoApplyArgs`)는 문서의 모양만 본다: `ops` 배열과 개수, 연산 종류, 필드의 타입과 길이, `expect`의 모양과 nonce 형식, 한 호출 안의 항목 ID 중복. 틀리면 `undefined`이고 호스트는 `{ invalid: true }`만 돌려준다. 경로가 암호화된 이름 형식인지와 항목 ID 형식은 연산마다 `isWellFormedOp`로 보고, 아니면 그 연산만 `rejected`다. 다른 연산은 그대로 한다 | 설계 5.3 "`rejected`: 경로 형식, 항목 ID 형식"과 "연산 하나의 실패가 묶음 전체를 실패로 만들지 않는다". 설계 6장의 "잘못된 경로·ID에 `undefined`"는 이 두 층으로 나눠 따른다(Grok 계획 검토) |
 | 호스트의 처리 순서 | 한 세션의 명령을 하나씩 받은 순서대로 처리한다(앞 명령이 끝나야 다음 명령을 시작한다) | 답하지 않은 명령과 그 다시 시도가 호스트에서 엇갈리지 않게 한다. 다시 시도는 앞 명령이 끝난 뒤 `changed`를 받는다 |
-| 확인되지 않은 쓰기의 미룸 | 기억이 있는 경로에서 옛 상태가 보이면 미룬다. 답하지 않은 명령(상태가 옛 것)도 같다. 기억이 끝나면(`UNCONFIRMED_TTL_MS`) 지금처럼 판단해 다시 쓴다 | 설계 5.5 "옛 상태가 보이면 … 미뤄 다시 읽는다". 답하지 않은 명령은 30초를 넘긴 드문 경우라 느려도 안전한 쪽을 고른다 |
+| 확인되지 않은 쓰기에서 옛 상태가 보일 때 | 파일을 쓰고 지우는 앞방향(`forwardFile`, `forwardMissing`의 기록)은 미루지 않는다. 보이는 저장소 대신 엔진의 기록을 저장소 상태로 보고, 그것을 기대로 쓴다. 호스트의 기대 확인이 판정한다. `forwardDir`은 자기 폴더의 저장소 단계만 미루고 자식은 그대로 걷는다. 역방향(`reverse`, `reverseMissing`)과 폴더 정리, `settle`·`mergeWrite`·`rekeyFile`은 미루거나 거절한다 | 설계 5.5 "답하지 않은 경우: … 엔진은 지금처럼 다시 시도한다. 다시 시도가 `changed`를 받으면 다시 읽는다". 앞방향을 미루면 끝내기의 남은 동기화(6초)가 미룬 타이머를 기다리지 않아 저장을 잃는다(Grok 계획 검토 MUST). 역방향을 미뤄 잃는 것은 곧 사라질 작업 공간의 변경뿐이다 |
+| 끝내기 때의 호스트 호출 | `engine.dispose()`가 `halt()` 바로 뒤 `repoWriter.abort?.()`를 부른다. `HostRepoWriter.abort()`는 처리 중인 호출을 기다리지 않고 그 쓰기와 뒤의 쓰기를 모두 `no-session`으로 끝낸다. `Session.stop`은 지금처럼 남은 동기화 상한(6초) 뒤 `dispose()`를 부르므로 고치지 않는다. 상한 안에 닿지 못한 쓰기를 잃는 것은 지금의 한계와 같다 | `dispose()`는 돌던 작업을 기다린다(`await this.pump`). 30초짜리 호출이 키 지우기를 늦추지 않게 한다(Grok 계획 검토). `WS.stop`을 호출이 끝날 때까지 붙잡는 방법은 UI의 기다림(8초)을 넘긴다. 호스트가 그 호출을 늦게 반영해도 클론에는 확인을 통과한 암호문만 들어간다 |
 | 폴더 만들기 | `forwardDir`은 저장소에 폴더가 없을 때만 `mkdir`을 보낸다 | 지금은 걷기마다 `mkdir -p`를 부른다. 그대로 두면 2분마다의 전체 재검사가 폴더 수만큼 명령을 보낸다 |
 | 빈 폴더 정리 | `forwardMissing`은 지운 파일마다가 아니라, 지운 파일의 부모 폴더마다 한 번 `prune`을 보낸다(깊은 폴더부터) | 결과는 지금과 같고 명령 수가 준다 |
 | 묶음(Task 5) | Task 1의 처리량 예측에서 호스트 반영 500건이 직접 쓰기 500건의 2배를 넘으면 한다. 넘지 않으면 하지 않고 R5로 확인한다. R5가 기준을 넘으면 그때 Task 5를 한다 | 설계 5.7 "단건 왕복이 충분히 짧으면 묶음 없이 시작해도 된다" |
 | `sbuild-ui`의 Linux 실행 | `scripts/test-linux.mjs`에 넣지 않는다 | 그 스크립트는 건너뛴 시험을 실패로 친다. M7의 정션 시험은 Windows에서만 돈다. 심볼릭 링크 시험은 CI `test` 잡(`ubuntu-latest`)이 돌린다 |
 | 저장소의 `.sbtmp-` 이름 | 엔진은 이미 건너뛴다. `reverse`와 `forward`가 `neverSynced`(마지막 조각이 `.sbtmp-`로 시작)로 판단 전에 돌아간다(`engine.ts`). 더 바꾸지 않는다 | 설계 5.8 마지막 항목의 확인 |
 | 반영하지 못한 변경 | `no-session`은 `stats().repoUnapplied`로 센다. 보고(`onIssue`)하지 않는다 | 설계 5.6. 세션이 끝나는 중이라 작업 공간은 곧 사라진다 |
-| 거부 보고 코드 | `REPO_WRITE_REJECTED`. 작업 공간 확장의 문구는 "저장소 반영이 거부되어 이 변경을 클론에 쓰지 못했습니다. 작업 공간 파일은 그대로 둡니다." | 설계 5.6 |
+| 거부 보고 코드 | `REPO_WRITE_REJECTED`. 재암호화의 거부도 보고하고 결과의 `failed`로 센다. 작업 공간 확장의 문구는 "저장소 반영이 거부되어 이 변경을 클론에 쓰지 못했습니다. 작업 공간 파일은 그대로 둡니다." | 설계 5.6 |
 | 새 알림 | `dataDirOverlap`(error): "SchrodingerBuild: 사용자 데이터 폴더(임시본·보관소·보낼 곳)와 클론 폴더가 겹쳐 편집을 시작하지 않습니다." / `repoMountUnsafe`(error): "SchrodingerBuild: 개발 컨테이너의 저장소 마운트가 읽기 전용이 아니어서 편집을 시작하지 않습니다." / 작업 공간 확장: "SchrodingerBuild: 이 컨테이너에는 보낼 곳 폴더(/outbox)가 없어 편집을 시작하지 않습니다." | 경로를 넣지 않는다(설계 5.1) |
 | 판 | 작업 공간 번들에 드는 코드를 바꾸는 PR(Task 2, 3, 4, 5, 8)은 `packages/ext-workspace/package.json`의 패치 판을 올린다. `images/`는 바꾸지 않으므로 `sbuild-ui` 판은 올리지 않는다 | 설계 5.10, AGENTS.md |
 | 브랜치와 제목 | `feat/m7-t<N>-<slug>`. 예: `feat(sync): M7 Task 3 엔진 저장소 쓰기 경계` | AGENTS.md "작업 방식" |
@@ -143,7 +144,7 @@ M5-A 스파이크(`docs/superpowers/reports/2026-12-12-m5a-spikes.md` "조건")�
 
 - [ ] **Step 5: S4 보낼 곳의 링크**
 
-컨테이너가 `/outbox`에 심볼릭 링크(파일·폴더 대상), 다른 보낼 곳 파일로의 하드 링크, FIFO, 폴더를 만든다. 호스트 Node의 `lstat({ bigint: true })` 결과(`isFile`, `isSymbolicLink`, `isDirectory`, `ino`, `nlink`)와, 그 경로를 연 핸들의 `stat({ bigint: true })`가 같은 장치·파일 ID인지 적는다. 결정: Task 6의 put 1·2단계가 링크·FIFO·폴더를 모두 `failed`로 가르는지.
+컨테이너가 `/outbox`에 심볼릭 링크(파일·폴더 대상), 다른 보낼 곳 파일로의 하드 링크, FIFO, 폴더를 만든다. 호스트 Node의 `lstat({ bigint: true })` 결과(`isFile`, `isSymbolicLink`, `isDirectory`, `ino`, `nlink`)와, 그 경로를 연 핸들의 `stat({ bigint: true })`가 같은 장치·파일 ID인지 적는다. 결정: Task 6의 put 1·2단계가 심볼릭 링크(정션 포함)·FIFO·폴더를 모두 `failed`로 가르는지. 하드 링크는 일반 파일(`nlink > 1`)이라 거부하지 않고 복사한다(설계 5.4의 4가 이름 바꾸기를 하지 않는 까닭). 하드 링크가 호스트에서 일반 파일로 보이는지만 적는다.
 
 - [ ] **Step 6: 처리량 예측**
 
@@ -173,10 +174,11 @@ M5-A 스파이크(`docs/superpowers/reports/2026-12-12-m5a-spikes.md` "조건")�
   - `type RepoExpect = { kind: 'absent' } | { kind: 'nonce'; nonce: string }`
   - `type RepoOp = { op: 'put'; path: string; entry: string; expect: RepoExpect } | { op: 'remove'; path: string; expect: { kind: 'nonce'; nonce: string } } | { op: 'mkdir'; path: string } | { op: 'prune'; path: string }`
   - `interface RepoApplyArgs { ops: RepoOp[] }`
-  - `type RepoOpResult = { kind: 'ok'; levels?: number } | { kind: 'changed' } | { kind: 'failed' } | { kind: 'no-session' }`(`levels`는 `prune`의 `ok`에만, 0 이상의 정수)
+  - `type RepoOpResult = { kind: 'ok'; levels?: number } | { kind: 'changed' } | { kind: 'rejected' } | { kind: 'failed' } | { kind: 'no-session' }`(`levels`는 `prune`의 `ok`에만, 0 이상의 정수)
   - `type RepoApplyResult = { results: RepoOpResult[] } | { invalid: true }`
   - `isEncryptedName(v: unknown): v is string`, `isEncryptedRepoPath(v: unknown): v is string`, `isEntryId(v: unknown): v is string`, `isNonceHex(v: unknown): v is string`
-  - `parseRepoApplyArgs(raw: unknown): RepoApplyArgs | undefined`
+  - `parseRepoApplyArgs(raw: unknown): RepoApplyArgs | undefined`: 모양만 본다(값 표 "형식 확인의 두 층"). `path`는 1–4096자 문자열, `entry`는 1–64자 문자열이면 통과한다
+  - `isWellFormedOp(op: RepoOp): boolean`: `path`가 `isEncryptedRepoPath`이고, `put`이면 `entry`가 `isEntryId`
   - `parseRepoApplyResult(raw: unknown, count: number): RepoApplyResult | undefined`
 
 - [ ] **Step 1: 실패하는 시험을 쓴다** (`test/repo.test.ts`)
@@ -202,18 +204,27 @@ it('parseRepoApplyArgs copies the documented shape and drops unknown fields', ()
   const put = { op: 'put', path: name(28), entry: 'f'.repeat(32), expect: { kind: 'absent' }, extra: 1 };
   expect(parseRepoApplyArgs({ ops: [put], other: true })).toEqual({ ops: [{ op: 'put', path: name(28), entry: 'f'.repeat(32), expect: { kind: 'absent' } }] });
 });
-it('parseRepoApplyArgs rejects bad paths, ids, nonces, expects and counts', () => {
+it('parseRepoApplyArgs rejects a bad shape: count, kind, types, expect, nonce, shared entry', () => {
   const bad = [
     { ops: [] },
     { ops: Array(MAX_REPO_OPS + 1).fill({ op: 'mkdir', path: name(28) }) },
-    { ops: [{ op: 'put', path: '.git', entry: 'f'.repeat(32), expect: { kind: 'absent' } }] },
-    { ops: [{ op: 'put', path: name(28), entry: 'F'.repeat(32), expect: { kind: 'absent' } }] },
+    { ops: [{ op: 'put', path: 7, entry: 'f'.repeat(32), expect: { kind: 'absent' } }] },
+    { ops: [{ op: 'put', path: 'x'.repeat(4097), entry: 'f'.repeat(32), expect: { kind: 'absent' } }] },
     { ops: [{ op: 'put', path: name(28), entry: 'f'.repeat(32), expect: { kind: 'nonce', nonce: 'A'.repeat(24) } }] },
     { ops: [{ op: 'remove', path: name(28), expect: { kind: 'absent' } }] },
     { ops: [{ op: 'rename', path: name(28) }] },
     { ops: [{ op: 'put', path: name(28), entry: 'f'.repeat(32), expect: { kind: 'absent' } }, { op: 'put', path: name(29), entry: 'f'.repeat(32), expect: { kind: 'absent' } }] }, // shared entry
   ];
   for (const raw of bad) expect(parseRepoApplyArgs(raw)).toBeUndefined();
+});
+it('a bad path or entry id passes the shape check and fails isWellFormedOp', () => {
+  const parsed = parseRepoApplyArgs({ ops: [
+    { op: 'put', path: '.git', entry: 'f'.repeat(32), expect: { kind: 'absent' } },
+    { op: 'put', path: name(28), entry: 'F'.repeat(32), expect: { kind: 'absent' } },
+    { op: 'mkdir', path: `${name(28)}/../x` },
+    { op: 'prune', path: name(28) },
+  ] });
+  expect(parsed?.ops.map(isWellFormedOp)).toEqual([false, false, false, true]);
 });
 it('parseRepoApplyArgs never throws on hostile input', () => {
   const hostile = new Proxy({}, { get() { throw new Error('boom'); }, ownKeys() { throw new Error('boom'); } });
@@ -223,7 +234,9 @@ it('parseRepoApplyArgs never throws on hostile input', () => {
 it('parseRepoApplyResult checks the count and the kinds', () => {
   expect(parseRepoApplyResult({ results: [{ kind: 'ok' }, { kind: 'ok', levels: 2 }] }, 2)).toEqual({ results: [{ kind: 'ok' }, { kind: 'ok', levels: 2 }] });
   expect(parseRepoApplyResult({ results: [{ kind: 'ok' }] }, 2)).toBeUndefined();
-  expect(parseRepoApplyResult({ results: [{ kind: 'rejected' }] }, 1)).toBeUndefined();
+  expect(parseRepoApplyResult({ results: [{ kind: 'rejected' }] }, 1)).toEqual({ results: [{ kind: 'rejected' }] });
+  expect(parseRepoApplyResult({ results: [{ kind: 'unknown' }] }, 1)).toBeUndefined();
+  expect(parseRepoApplyResult({ results: [{ kind: 'changed', levels: 1 }] }, 1)).toBeUndefined();
   expect(parseRepoApplyResult({ invalid: true }, 3)).toEqual({ invalid: true });
 });
 ```
@@ -259,7 +272,7 @@ Expected: PASS
   - `type RepoExpect = { kind: 'absent' } | { kind: 'nonce'; nonce: string }`
   - `type RepoWrite = { op: 'put'; repoRel: string; data: Buffer; expect: RepoExpect } | { op: 'remove'; repoRel: string; nonce: string } | { op: 'mkdir'; repoRel: string } | { op: 'prune'; repoRel: string }`
   - `type RepoWriteResult = { kind: 'ok'; levels?: number } | { kind: 'unconfirmed'; levels?: number } | { kind: 'unanswered' } | { kind: 'changed' } | { kind: 'rejected' } | { kind: 'failed' } | { kind: 'no-session' }`(`unconfirmed`와 `unanswered`는 Task 4가 다룬다. 이 작업에서는 엔진이 받으면 `failed`처럼 다룬다)
-  - `interface RepoWriter { apply(writes: readonly RepoWrite[]): Promise<RepoWriteResult[]>; removeTemps(): Promise<number> }`. `apply`는 쓰기마다 결과 하나를 순서대로 돌려준다. 파일 시스템 오류는 지금처럼 던진다(엔진의 `retry`가 다룬다).
+  - `interface RepoWriter { apply(writes: readonly RepoWrite[]): Promise<RepoWriteResult[]>; removeTemps(): Promise<number>; abort?(): void }`. `apply`는 쓰기마다 결과 하나를 순서대로 돌려준다. 파일 시스템 오류는 지금처럼 던진다(엔진의 `retry`가 다룬다). `abort`는 `engine.dispose()`가 `halt()` 바로 뒤 부른다(값 표 "끝내기 때의 호스트 호출"). 직접 쓰기에는 없다.
   - `directRepoWriter(fs: SyncFs, repoRoot: string): RepoWriter`
   - `SyncEngineOptions.repoWriter?: RepoWriter`(없으면 엔진의 감싼 `fs`로 만든 `directRepoWriter`)
   - `SyncIssueCode`에 `'REPO_WRITE_REJECTED'`
@@ -286,7 +299,7 @@ Expected: PASS
 | `rekeyFile` | `put`, `expect: { kind: 'nonce', nonce: oldNonce }` | `{ kind: 'changed' }` |
 | `removeTemps` | 저장소 쪽은 `repoWriter.removeTemps()` | — |
 
-다른 결과: `failed`는 다시 시도할 수 있는 오류(`code: 'EAGAIN'`)를 던져 지금의 `retry`가 그 경로를 처음부터 다시 하게 한다. `rejected`는 `report({ code: 'REPO_WRITE_REJECTED', repoRel })`만 하고 그 경로를 건너뛴다(재암호화는 `failed`로 센다). `no-session`은 `repoUnapplied`를 하나 올리고 건너뛴다(재암호화는 보고 없이 `failed`로 센다). 결과 수가 쓰기 수와 다르면 모두 `failed`로 본다.
+다른 결과: `failed`는 다시 시도할 수 있는 오류(`code: 'EAGAIN'`)를 던져 지금의 `retry`가 그 경로를 처음부터 다시 하게 한다. `rejected`는 `report({ code: 'REPO_WRITE_REJECTED', repoRel })`만 하고 그 경로를 건너뛴다(재암호화도 보고하고 결과의 `failed`로 센다). `no-session`은 `repoUnapplied`를 하나 올리고 건너뛴다(재암호화는 보고 없이 `failed`로 센다). 결과 수가 쓰기 수와 다르면 모두 `failed`로 본다.
 
 - [ ] **Step 1: 시험 도구를 더한다** (`test/helpers.ts`)
 
@@ -309,6 +322,8 @@ Expected: PASS
 - `rejected reports REPO_WRITE_REJECTED once and does not retry`
 - `no-session counts repoUnapplied and does not retry`
 - `rekey passes the old nonce as expect and counts changed`
+- `a rejected rekey write reports REPO_WRITE_REJECTED and counts failed`
+- `dispose calls the writer's abort and does not wait for a write in flight`: `apply`가 끝나지 않는 `ScriptedWriter`에서 `dispose()`가 끝나고 `abort`가 한 번 불린다
 - `forwardDir sends mkdir only for a folder the repo does not have`: 폴더가 있는 저장소에서 `fullRescan()` 뒤 `writes`에 `mkdir`이 없다.
 - `deleting a folder of 200 files sends 200 removes and one prune per parent folder`(Review Focus 3)
 - `EROFS is not retryable`: `isRetryable({ code: 'EROFS' })`가 `false`.
@@ -361,42 +376,50 @@ private readonly unconfirmed = new Map<string /* repoRel */, Unconfirmed>();
 
 - **생기는 때:**
   - `unconfirmed`(호스트는 반영, 아직 안 보임): `ok`처럼 상태와 계수를 바꾸고 기억한다.
-  - `unanswered`(답 없음): 상태를 바꾸지 않고 기억한 뒤 `code: 'EAGAIN'` 오류를 던진다.
-  - `put`은 `before`가 기대(`absent` 또는 `nonce:<기대>`), `after`가 `nonce:<새 nonce>`다. `remove`는 `nonce:<기대>` → `absent`, `mkdir`은 `absent` → `dir`이다. `prune`은 시작 폴더와 그 위로 `levels - 1`개 폴더마다 `dir` → `absent`다.
-- **보는 함수:** `private async unconfirmedAt(repoRel): Promise<'clear' | 'defer'>`
+  - `unanswered`(답 없음): 상태를 바꾸지 않고 기억한 뒤 `code: 'EAGAIN'` 오류를 던진다. 엔진의 `retry`가 그 경로를 다시 하고, 다시 하는 쓰기는 아래 "앞방향" 규칙대로 실제로 호스트에 간다(미루지 않는다).
+  - `put`은 `before`가 기대(`absent` 또는 `nonce:<기대>`), `after`가 `nonce:<새 nonce>`다. `remove`는 `nonce:<기대>` → `absent`, `mkdir`은 `absent` → `dir`이다. `prune`은 실제로 지운 폴더마다(시작 폴더부터 위로 `levels`개) `dir` → `absent`다. `levels`가 0이면 기억하지 않는다.
+  - `ok`는 그 경로(`prune`이면 지운 폴더들)의 기억을 지운다.
+- **보는 함수:** `private async unconfirmedAt(repoRel): Promise<'clear' | 'stale'>`
   - 기억이 없거나 기한이 지났으면 지우고 `clear`다.
-  - 지금 표시(`repoMark`, 폴더는 `dir`)가 `after`이면 엔진이 쓴 것이다. 기록을 맞춘 뒤(`plainHash`가 있으면 새 nonce와 그 해시로 두고, 없으면 지운다) 기억을 지우고 `clear`다.
-  - `before`이면 `defer`다.
-  - 그 밖이면 기억을 지우고 `clear`다.
-  - `unconfirmedUnder(repoRel)`는 그 경로와 그 아래 기억마다 `unconfirmedAt`을 돌려 하나라도 `defer`이면 `defer`다.
-- **미룸:** `private recheckLater(item: 'w:…' | 'r:…')`가 `unconfirmedRecheckMs` 뒤 `enqueueWorkspace`·`enqueueRepo`를 부른다. 타이머는 `unref`하고 `halt()`가 지운다.
-- **보는 곳**(설계 5.5 목록). 각 곳은 `defer`이면 판단하지 않고 `recheckLater`를 부른 뒤 돌아간다.
+  - 지금 표시(`repoMark`, 폴더는 `dir`)가 `after`이면 엔진이 쓴 것이다. 기록을 맞추고(`plainHash`가 있으면 새 nonce와 그 해시로 두고, `plainRel`만 있으면 기록을 지운다), 기억을 지우고, `plainRel`이 있으면 `enqueueWorkspace(plainRel)`를 한 뒤 `clear`다. 그사이 작업 공간이 더 바뀌었으면 그 바뀜이 새 nonce를 기대로 다시 앞으로 간다(설계 5.5).
+  - `before`이면 `stale`이다. 보이는 저장소가 아직 옛 것이다.
+  - 그 밖이면(다른 쪽이 바꿈) 기억을 지우고 `clear`다.
+  - `unconfirmedUnder(repoRel)`는 그 경로와 그 아래 기억마다 `unconfirmedAt`을 돌려 하나라도 `stale`이면 `stale`이다.
+- **`stale`일 때 앞방향과 역방향이 다르다**(값 표 "확인되지 않은 쓰기에서 옛 상태가 보일 때"):
+  - **앞방향은 미루지 않는다.** 보이는 저장소를 읽지 않고 엔진의 기록을 저장소 상태로 보고, 그것을 기대로 쓴다. 기록은 `unconfirmed`면 새 상태, `unanswered`면 옛 상태다. 어느 쪽이 맞는지는 호스트의 기대 확인이 판정하고, 틀리면 `changed` → 다시 읽기다.
+  - **역방향은 미룬다.** `private recheckLater(item: 'w:…' | 'r:…')`가 `unconfirmedRecheckMs` 뒤 `enqueueWorkspace`·`enqueueRepo`를 부른다. 타이머는 `unref`하고 `halt()`가 지운다. 끝내기 때 버려져도 잃는 것은 곧 사라질 작업 공간의 변경뿐이다.
+- **보는 곳**(설계 5.5 목록):
 
-| 곳 | 보는 것 | `defer`일 때 |
+| 곳 | 보는 것 | `stale`일 때 |
 |---|---|---|
-| `forwardFile` | `repoRel`을 구한 직후 `unconfirmedAt(repoRel)` | `recheckLater('w:'+plainRel)` |
-| `forwardDir`(루트 밖) | `unconfirmedAt(repoRel)` | `recheckLater('w:'+plainRel)` |
-| `forwardMissing` | 기록마다 `unconfirmedAt(entry.repoRel)`. 끝의 저장소 폴더 정리 전에 `unconfirmedUnder(repoRel)` | 그 기록·정리만 건너뛰고 `recheckLater('w:'+key)` |
-| `reverse`(루트 밖) | `lstat` 전에 `unconfirmedAt(repoRel)`. `reverseFile`, `reverseDir`, `reverseMissing`, 사라진 이름이 모두 여기를 지난다 | `recheckLater('r:'+repoRel)` |
+| `forwardFile` | 해시 비교(기록과 같으면 끝) 뒤, `repoRel`을 구한 직후 `unconfirmedAt(repoRel)` | 저장소를 읽지 않고 `writeRepo`. 기대는 기록이 있으면 `{ kind: 'nonce', nonce: entry.cipherNonce }`, 없으면 `absent` |
+| `forwardDir`(루트 밖) | `unconfirmedAt(repoRel)` | 그 폴더의 저장소 쪽 단계(파일 → 폴더의 `remove`, `mkdir`)만 건너뛰고 `recheckLater('w:'+plainRel)`. 자식 걷기는 그대로 한다(자식의 `put`이 부모 폴더를 만든다) |
+| `forwardMissing` | 기록마다 `unconfirmedAt(entry.repoRel)`. 끝의 저장소 폴더 정리 전에 `unconfirmedUnder(repoRel)` | 기록은 저장소를 읽지 않고 기록의 nonce를 기대로 `remove`. 정리는 건너뛰고 `recheckLater('w:'+plainRel)` |
+| `reverse`(루트 밖) | `insideRepo` 뒤, `lstat` 전에 `unconfirmedAt(repoRel)`. `reverseFile`, `reverseDir`, `reverseMissing`, 사라진 이름이 모두 여기를 지난다 | `recheckLater('r:'+repoRel)` |
 | `reverseMissing` | 기록마다 `unconfirmedAt(entry.repoRel)`. 끝의 작업 공간 폴더 정리 전에 `unconfirmedUnder(repoRel)` | 그 기록·정리만 건너뛰고 `recheckLater('r:'+repoRel)` |
-| `settle` | `unconfirmedUnder(repoRel)` | `'unsettled'` |
-| `mergeWrite` | `unconfirmedAt(repoRel)` | `'stale'` |
+| `settle` | `gitPathPair` 바로 뒤 `unconfirmedUnder(repoRel)` | `'unsettled'` |
+| `mergeWrite` | `gitPathPair` 바로 뒤, 저장소 읽기(`regularFile`)와 따라잡기(`reverse`) 전에 `unconfirmedAt(repoRel)` | `'stale'` |
 | `rekeyFile` | 읽기 전에 `unconfirmedAt(repoRel)` | `{ kind: 'changed' }` |
 
 - [ ] **Step 1: 실패하는 시험을 쓴다** (`test/unconfirmed.test.ts`)
 
-모두 `ScriptedWriter`다. "늦게 보임"은 `next({ kind: 'unconfirmed' })`로 쓰기를 하지 않은 채 결과만 주고, 시험이 나중에 같은 쓰기를 `directRepoWriter`로 한 뒤 다시 읽기를 기다리는 것이다. 시간은 `clock` 옵션과 `vi.useFakeTimers()`로 움직인다.
+모두 `ScriptedWriter`다. "늦게 보임"은 `next({ kind: 'unconfirmed' })`로 쓰기를 하지 않은 채 결과만 주고, 시험이 나중에 같은 쓰기를 `directRepoWriter`로 한 뒤 다시 읽기를 기다리는 것이다. "답 없음 뒤 늦게 반영"은 `next({ kind: 'unanswered' })`로 결과만 주고 쓰기를 미뤄 두었다가, 다시 시도가 오기 전에 그 쓰기를 하는 것이다. 시간은 `clock` 옵션과 `vi.useFakeTimers()`로 움직인다.
 - `an unconfirmed put moves the record to the new nonce`
 - `an echo that still reads the old nonce does not overwrite the workspace`(`reverseFile`)
-- `a save while the old nonce still shows makes no conflict copy`(`forwardFile`)
+- `a save while the old nonce still shows is written with the recorded nonce as expect and makes no conflict copy`(`forwardFile`)
+- `a folder whose own write is unconfirmed still forwards its children`(`forwardDir`)
+- `a workspace delete while an unconfirmed put shows the old nonce removes the file with the recorded nonce`(`forwardMissing`)
 - `an unconfirmed new file that is not visible yet is not deleted from the workspace`(`reverseMissing`)
 - `an unconfirmed new folder that is not visible yet is not pruned from the workspace`(`reverse` → `reverseMissing`의 폴더 정리)
 - `an unconfirmed prune does not recreate the workspace folder`(`reverseDir`)
-- `a workspace delete while an unconfirmed put shows the old nonce does not restore the old content`(`forwardMissing`)
 - `settlePath is unsettled while a write is unconfirmed`
-- `writeMergeResult is stale while a write is unconfirmed`
+- `writeMergeResult is stale while a write is unconfirmed, before it reads or catches up with the repo`
 - `rekey counts changed while a write is unconfirmed`
-- `an unanswered put that shows later is adopted without a conflict copy`(Review Focus 4): 다시 시도가 `changed`를 받고 새 nonce를 읽으면 기록이 그것으로 맞춰지고, 그사이 작업 공간이 더 바뀌었으면 그 바뀜이 새 nonce를 기대로 다시 `put`된다. 충돌 사본 0.
+- `an unanswered put that shows later is adopted without a conflict copy`(Review Focus 4): 다시 시도가 호스트에 가서 `changed`를 받고, 새 nonce가 보이면 기록이 그것으로 맞춰진다. 그사이 작업 공간이 더 바뀌었으면 그 바뀜이 새 nonce를 기대로 다시 `put`된다. 충돌 사본 0.
+- `the retry of an unanswered put reaches the writer within the same fullRescan`: `fullRescan()`이 끝났을 때 `writes`에 그 경로의 `put`이 둘이다(미룬 타이머에 기대지 않는다. Grok 계획 검토 MUST)
+- `adopting a write queues the workspace path`
+- `an ok result drops an older memory at the same path`
+- `a prune with levels 0 leaves no memory`
 - `after the memory expires an old nonce that keeps showing is taken from the repo as before`
 - `a third nonce clears the memory and is judged as before`
 - `no memory is kept for ok results`
@@ -452,7 +475,7 @@ Task 1 Step 6에서 호스트 반영이 직접 쓰기의 2배를 넘었을 때, 
 - Create: `packages/ext-ui/src/repo-apply.ts`, `packages/ext-ui/test/repo-apply.test.ts`
 
 **Interfaces:**
-- Consumes: Task 2의 `parseRepoApplyArgs`, `isEncryptedRepoPath`, `RepoApplyResult`, `RepoOpResult`. `@sbuild/crypto`의 `parseHeader`, `HEADER_LENGTH`, `TAG_LENGTH`(형식만 읽는다)
+- Consumes: Task 2의 `parseRepoApplyArgs`, `isWellFormedOp`, `isEncryptedRepoPath`, `RepoApplyResult`, `RepoOpResult`. `@sbuild/crypto`의 `parseHeader`, `HEADER_LENGTH`, `TAG_LENGTH`(형식만 읽는다)
 - Produces(`packages/ext-ui/src/repo-apply.ts`, `vscode` 없음):
   - `interface RepoApplySession { clonePath: string; projectId: string; outboxPath: string }`
   - `interface RepoApplyFs`: 이 모듈이 쓰는 `node:fs/promises` 함수의 부분 집합(시험에서 `rename` 실패를 넣으려고). 기본 `node:fs/promises`
@@ -462,12 +485,12 @@ Task 1 Step 6에서 호스트 반영이 직접 쓰기의 2배를 넘었을 때, 
   - `cleanupIfGone(p: { clonePath: string; outboxPath: string; containers(): Promise<number | undefined> }): Promise<{ outbox: number; temps: number } | 'skipped'>`: `containers()`가 정확히 `0`일 때만 `cleanupHostSide`를 부른다. Task 7의 세 곳(시작, 끝, 비정상 종료 뒤)이 모두 이것을 `cloneContainerCount(cloneId)`로 부른다
 
 동작(설계 5.4, 5.6, 5.8):
-- `apply`는 예외를 던지지 않는다. 검사기가 `undefined`면 `{ invalid: true }`다. 호출은 한 번에 하나씩, 받은 순서대로 처리한다. 한 호출 안의 연산도 순서대로 하나씩 하고, 앞 연산이 `ok`가 아니어도 뒤 연산을 그대로 한다(설계 5.3).
+- `apply`는 예외를 던지지 않는다. 검사기가 `undefined`면 `{ invalid: true }`다. 호출은 한 번에 하나씩, 받은 순서대로 처리한다. 한 호출 안의 연산도 순서대로 하나씩 하고, 앞 연산이 `ok`가 아니어도 뒤 연산을 그대로 한다(설계 5.3). 연산마다 먼저 `isWellFormedOp`를 보고, 아니면 그 연산만 `rejected`다.
 - **`close(waitMs)`:** 곧바로 새 호출을 받지 않는다(연산마다 `no-session`). 처리 중인 호출을 `waitMs`까지 기다린 뒤 "정리 시작"을 표시한다. 그 뒤에 이름을 바꾸려는 연산은 바꾸지 않고 자기 임시 파일을 지운 뒤 `no-session`이다.
 - **조상 확인:** 클론 루트 아래부터 대상의 부모까지, 있는 조각은 모두 `lstat`으로 진짜 폴더여야 한다. 아니면 `changed`다. 루트 자체는 보지 않는다.
 - **`put`:** 설계 5.4의 1–8 그대로다. 7의 "정리 시작" 확인은 이름 바꾸기 바로 앞이다. 이름 바꾸기가 `EPERM`·`EBUSY`·`EACCES`이면 `renameRetryMs`대로 다시 하고, 다 실패하면 `failed`다. 어느 단계에서 끝나든 남은 임시 파일과 보낼 곳 항목을 지운다.
 - **`remove`, `mkdir`, `prune`:** 설계 5.4 그대로다. `prune`은 클론 루트에서 멈춘다.
-- **로그:** 결과가 모두 `ok`가 아닌 호출마다 `repo apply: ok=<n> changed=<n> failed=<n> no-session=<n>` 한 줄, `invalid`이면 `repo apply: invalid arguments` 한 줄이다.
+- **로그:** 결과가 모두 `ok`가 아닌 호출마다 `repo apply: ok=<n> changed=<n> rejected=<n> failed=<n> no-session=<n>` 한 줄, `invalid`이면 `repo apply: invalid arguments` 한 줄이다.
 - **`cleanupHostSide`:** 보낼 곳의 모든 항목을 링크를 따라가지 않고 지운다(링크는 링크만, 폴더는 안을 걸어 지운다). 클론을 링크를 따라가지 않고 걸어(루트 `.git`은 건너뜀) `.sbtmp-`로 시작하는 일반 파일만 지운다. 직접 부르지 않고 `cleanupIfGone`을 거친다.
 
 - [ ] **Step 1: 실패하는 시험을 쓴다** (`test/repo-apply.test.ts`)
@@ -486,6 +509,7 @@ Task 1 Step 6에서 호스트 반영이 직접 쓰기의 2배를 넘었을 때, 
 - `an op that is not ok does not stop the later ops in the same call`
 - `prune never removes the clone root`
 - `malformed arguments answer invalid and touch nothing`
+- `an op with a bad path or entry id answers rejected and the other ops in the call still run`
 - `results carry no path, name or entry id`
 - `calls are handled one at a time in order`
 - `after close new calls answer no-session and a call in progress still finishes`
@@ -548,6 +572,7 @@ Expected: PASS(Windows에서는 심볼릭 링크 시험이 건너뛰어지고 �
 - **컨테이너 창:** `run()`에서 `WS.start`를 부르기 전에 `RepoApplier`를 만든다(`record.clonePath`, `record.projectId`, `hostDataDirs(...).outbox`). `applyRepo`는 `ending`을 보지 않는다. 반영기가 없으면 `noSessionResult(raw)`다.
 - **`extension.ts`:** `UI_REPO.apply`를 등록한다. 컨테이너 창이 없으면 `noSessionResult(raw)`다. `package.json`에 명령과 `commandPalette`의 `"when": "false"`를 `sbuild.ui.git.*`처럼 더한다.
 - **끝내기(`endSession`):** 4단계(`WS.stop`, 또는 `container_gone`으로 건너뜀) 바로 뒤 `await target.closeRepoApply()`(`END_REPO_APPLY_WAIT_MS`). 6단계에서 컨테이너가 지워진 것을 확인했으면(`removed`) 클론 검사 전에 `withTimeout(cleanupIfGone(...), END_HOST_CLEANUP_TIMEOUT_MS)`. 결과는 개수만 로그에 쓴다.
+- **순서의 시험:** `end-session.ts`와 `container-window.ts`는 `vscode`를 가져와 시험에서 불러오지 못한다(AGENTS.md "시험"). 각 부품의 동작은 Task 6 시험이 고정한다(닫은 뒤 `no-session`, 처리 중인 호출은 끝남, 정리는 컨테이너 0개일 때만). 끝내기 안의 순서(4단계 동안 반영됨, 닫은 뒤 `no-session`, `removed` 뒤 `scanClone` 전 정리)는 Task 10 R2·R4가 확장 로그의 단계 줄 순서로 잰다.
 
 - [ ] **Step 1: 실패하는 시험을 쓴다** (`test/container.test.ts`, `test/end-rules.test.ts`)
 
@@ -605,11 +630,12 @@ Expected: PASS
 | `timeout` | 모두 `unanswered` |
 | `error`, 모양이 틀린 답(`parseRepoApplyResult`가 `undefined`) | 모두 `failed` |
 | `{ invalid: true }` | 모두 `rejected` |
-| `changed`, `failed`, `no-session` | 그대로 |
+| `changed`, `rejected`, `failed`, `no-session` | 그대로 |
 | `ok` | 보일 때까지 기다린다(아래) |
 
-  - **보일 때까지:** `put`은 `/repo`의 그 경로를 `readCipherNonce`로 읽어 쓴 버퍼의 nonce가 될 때까지, `remove`는 경로가 없어질 때까지, `mkdir`은 폴더가 보일 때까지, `prune`은 시작 폴더와 그 위 `levels - 1`개가 모두 없어질 때까지다. 한 호출의 `ok`들은 같은 기한(`visibleWaitMs`)을 나눠 쓴다. 기한 안에 보이면 `ok`, 아니면 `unconfirmed`다. `levels`는 그대로 넘긴다.
+  - **보일 때까지:** `put`은 `/repo`의 그 경로를 `readCipherNonce`로 읽어 쓴 버퍼의 nonce가 될 때까지, `remove`는 경로가 없어질 때까지, `mkdir`은 폴더가 보일 때까지, `prune`은 지운 폴더(시작 폴더부터 위로 `levels`개)가 모두 없어질 때까지다(`levels`가 0이면 기다리지 않는다). 한 호출의 `ok`들은 같은 기한(`visibleWaitMs`)을 나눠 쓴다. 기한 안에 보이면 `ok`, 아니면 `unconfirmed`다. `levels`는 그대로 넘긴다.
 - `removeTemps()`는 `0`이다(호스트가 한다, 설계 5.8).
+- `abort()`: 처리 중인 호출의 답을 기다리지 않고 그 호출의 쓰기를 모두 `no-session`으로 돌려준다. 그 뒤의 `apply`는 호스트를 부르지 않고 모두 `no-session`이다. 이미 쓴 보낼 곳 항목은 지우지 않는다(호스트가 반영 중일 수 있고, 끝의 정리가 지운다).
 - **`session.ts`:** `deps.createRepoWriter`가 있을 때만, 엔진을 만들기 전에 `rootExists(outboxRoot)`를 본다. 없으면 `NO_OUTBOX_MESSAGE`를 띄우고 시작을 실패시킨다. 있으면 `createEngine`에 `repoWriter: deps.createRepoWriter()`를 넘긴다. 엔진의 `batch`(Task 5를 했을 때)도 여기서 넘긴다.
 - **`extension.ts`:** `createRepoWriter: () => new HostRepoWriter({ outboxRoot: OUTBOX_ROOT, repoRoot: REPO_ROOT, call: (args) => callHost(() => vscode.commands.executeCommand(UI_REPO.apply, args), REPO_APPLY_TIMEOUT_MS) })`.
 
@@ -625,6 +651,7 @@ Expected: PASS
 - `more writes than MAX_REPO_OPS are sent in several calls`
 - `a failed outbox write removes the entries already written and throws`
 - `removeTemps does nothing`
+- `abort answers no-session to a call in flight and to later calls without calling the host`
 - `a session with a repo writer does not start without the outbox folder`(`session.test.ts`)
 - `a session without a repo writer starts as before`(`session.test.ts`)
 
@@ -705,7 +732,7 @@ Expected: PASS
 - Test: `packages/ext-ui/test/dev-queue.test.ts`, `scripts/e2e/m3b.test.mjs`
 
 **Interfaces:**
-- Produces: 큐 단계 `repoApply`(`window: 'container'`, `label`, `ops`, `expect: Array<'ok' | 'changed' | 'failed' | 'no-session'> | 'invalid'`). 하네스가 `sbuild.ui.repo.apply`를 그 인자로 부르고 결과의 종류만 비교한다. `ops`의 경로는 형식만 맞는 이름(예: `'a'.repeat(28)`), 항목 ID는 고정 16진수다. `m3b.mjs`의 호스트 쪽 준비 `plantJunction`(세션 전에 클론 안에 형식이 맞는 이름의 정션을 만들어 클론 밖 폴더를 가리키게 하고, 측정 뒤 그 폴더의 해시가 그대로인지 본다)
+- Produces: 큐 단계 `repoApply`(`window: 'container'`, `label`, `ops`, `expect: Array<'ok' | 'changed' | 'rejected' | 'failed' | 'no-session'> | 'invalid'`). 하네스가 `sbuild.ui.repo.apply`를 그 인자로 부르고 결과의 종류만 비교한다. `ops`의 경로는 형식만 맞는 이름(예: `'a'.repeat(28)`), 항목 ID는 고정 16진수다. `m3b.mjs`의 호스트 쪽 준비 `plantJunction`(세션 전에 클론 안에 형식이 맞는 이름의 정션을 만들어 클론 밖 폴더를 가리키게 하고, 측정 뒤 그 폴더의 해시가 그대로인지 본다)
 
 - [ ] **Step 1: 하네스를 넓힌다 (TDD)**
 
@@ -716,8 +743,8 @@ Expected: PASS
 | 실측 | 무엇을 보면 통과인가 |
 |---|---|
 | R1 | `containerCheck`로 `/repo`에 파일·`.vscode`·`.gitattributes`·하위 `.git` 만들기, 기존 암호문 바꾸기·지우기·이름 바꾸기, `/repo/.GIT/config`·`/repo/GIT~1/config` 쓰기가 모두 0이 아닌 종료 코드. 다른 이름 마운트를 뺀 일회용 컨테이너의 결과는 기록만 한다 |
-| R2 | Go 큐를 두 편집기로: 편집·저장·다시 열기, 호스트 `git pull` 반영, M4 병합 충돌 해결, 임시본, 충돌 사본, 재암호화, 가져오기. 끝내기 바로 앞의 저장이 클론에 있다(설계 5.6). 명령 상한(30초)에 걸린 횟수를 로그로 센다 |
-| R3 | `repoApply`로 보낼 곳의 링크(컨테이너가 만든 심볼릭 링크), 틀린 머리말, 다른 프로젝트 ID는 `failed`, 형식이 아닌 이름은 `invalid`. `plantJunction` 아래 경로의 `put`·`remove`·`mkdir`·`prune`은 `changed`이고 정션 밖 폴더의 해시가 그대로. 시작·끝 정리 뒤에도 그대로 |
+| R2 | Go 큐를 두 편집기로: 편집·저장·다시 열기, 호스트 `git pull` 반영, M4 병합 충돌 해결, 임시본, 충돌 사본, 재암호화, 가져오기. 끝내기 바로 앞의 저장이 클론에 있다(설계 5.6). 확장 로그에서 끝내기 단계 줄이 `WS.stop` → 반영 닫기 → 컨테이너 삭제 → 정리 → 클론 검사 순서다(Task 7). 명령 상한(30초)에 걸린 횟수를 로그로 센다 |
+| R3 | `repoApply`로 보낼 곳의 링크(컨테이너가 만든 심볼릭 링크), 틀린 머리말, 다른 프로젝트 ID는 `failed`, 형식이 아닌 이름은 `rejected`(같은 호출의 다른 연산은 `ok`), 모양이 틀린 인자는 `invalid`. `plantJunction` 아래 경로의 `put`·`remove`·`mkdir`·`prune`은 `changed`이고 정션 밖 폴더의 해시가 그대로. 시작·끝 정리 뒤에도 그대로 |
 | R4 | 반영 도중 편집기를 강제 종료한다. 클론에 반쯤 쓴 최종 파일이 없고, 다음 로컬 창이 보낼 곳과 `.sbtmp-`를 지우고, 클론 검사가 깨끗하다 |
 | R5 | 파일 5,000개·50 MiB 안팎의 같은 기준 트리로 가져오기와 재암호화 시간을 `master` 빌드와 새 빌드에서 잰다. 2배 이내. 넘으면 Task 5(안 했으면)를 하거나 설계 5.12대로 멈춘다 |
 | R6 | 호스트 경로가 260자를 넘는 깊은 폴더의 파일을 편집·저장하고, 호스트 `git status`가 그 변경을 본다 |
