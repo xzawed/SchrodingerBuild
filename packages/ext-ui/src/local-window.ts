@@ -58,7 +58,7 @@ import { isRequestableVersion, isUnavailableAnswer } from './keys.js';
 import { MAVEN_SETTINGS_SCRIPT, mavenProxySettings } from './maven-settings.js';
 import { endNotice, isEndSessionReason, loginErrorNotice, safeErrorName } from './notices.js';
 import { readProjectConfigFile } from './project-config-host.js';
-import { cleanupIfGone } from './repo-apply.js';
+import { cleanupIfGoneWithin } from './repo-apply.js';
 import { BUTTONS, type MessageId } from './prompt-ids.js';
 import {
   cloneIsEmpty,
@@ -88,7 +88,7 @@ import {
   type ActiveRecord,
 } from './state-keys.js';
 import { keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from './clone-check.js';
-import { CLONE_SCAN_START_TIMEOUT_MS } from './end-rules.js';
+import { CLONE_SCAN_START_TIMEOUT_MS, END_HOST_CLEANUP_TIMEOUT_MS } from './end-rules.js';
 import { devImagePickItems } from './languages.js';
 import { leftoverVerdict } from './leftover.js';
 import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
@@ -239,15 +239,19 @@ async function checkLeftoverContainers(ctx: UiContext, root: string): Promise<vo
  */
 async function hostCleanupAfterCrash(ctx: UiContext, record: ActiveRecord): Promise<void> {
   try {
-    const result = await cleanupIfGone({
+    // The same limit as at the end (END_HOST_CLEANUP_TIMEOUT_MS): activation must not wait on a stuck folder read.
+    const result = await cleanupIfGoneWithin({
       clonePath: record.clonePath,
       outboxPath: sessionDataDirs(record).outbox,
       containers: () => cloneContainerCount(record.cloneId),
+      timeoutMs: END_HOST_CLEANUP_TIMEOUT_MS,
     });
     ctx.log(
       result === 'skipped'
         ? 'host cleanup after an unfinished session skipped (a container of the clone exists)'
-        : `host cleanup after an unfinished session: outbox=${result.outbox} temps=${result.temps}`,
+        : result === 'timed-out'
+          ? 'host cleanup after an unfinished session timed out'
+          : `host cleanup after an unfinished session: outbox=${result.outbox} temps=${result.temps}`,
     );
   } catch (err) {
     ctx.log(`host cleanup after an unfinished session failed: ${safeErrorName(err)}`);
@@ -852,8 +856,19 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       if (leftover.removed > 0 || !leftover.gone) ctx.log(`leftover containers: ${leftover.removed} removed, gone=${leftover.gone}`);
       // M7 design 5.8: no unchecked bytes left in the outbox and no host temp file in the clone before this session.
       try {
-        const cleaned = await cleanupIfGone({ clonePath: root, outboxPath: data.outbox, containers: () => cloneContainerCount(cloneId) });
-        ctx.log(cleaned === 'skipped' ? 'host cleanup at start skipped (a container of the clone exists)' : `host cleanup at start: outbox=${cleaned.outbox} temps=${cleaned.temps}`);
+        const cleaned = await cleanupIfGoneWithin({
+          clonePath: root,
+          outboxPath: data.outbox,
+          containers: () => cloneContainerCount(cloneId),
+          timeoutMs: END_HOST_CLEANUP_TIMEOUT_MS,
+        });
+        ctx.log(
+          cleaned === 'skipped'
+            ? 'host cleanup at start skipped (a container of the clone exists)'
+            : cleaned === 'timed-out'
+              ? 'host cleanup at start timed out'
+              : `host cleanup at start: outbox=${cleaned.outbox} temps=${cleaned.temps}`,
+        );
       } catch (err) {
         ctx.log(`host cleanup at start failed: ${safeErrorName(err)}`);
       }
@@ -870,6 +885,17 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
       await ctx.ext.globalState.update(cloneTrustKey(cloneId), { baseline: cloneBaseline, trusted: false, clonePath: root } satisfies CloneTrust);
       ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}${kept !== undefined ? ' (kept)' : ''}`);
       if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) warnForeignAtStart(ctx, start.newSincePrevious);
+      // Once more right before Docker resolves the paths: the clone scan above can take seconds.
+      try {
+        await resolveDataDirsApart({ repoPath: root, dataDirs });
+      } catch (err) {
+        if (err instanceof DataDirOverlapError) dataDirOverlap(ctx);
+        else {
+          ctx.log(`checking the data folders failed: ${safeErrorName(err)}`);
+          void error(ctx, 'dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
+        }
+        return false;
+      }
       const run = await runContainer(args);
       if (run.code !== 0) {
         ctx.log(
