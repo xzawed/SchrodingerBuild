@@ -213,6 +213,45 @@ export async function resolveDataDirsApart(p: { repoPath: string; dataDirs: read
   checkDataDirsApart(p);
   const [repo, ...dataDirs] = await Promise.all([realpath(p.repoPath), ...p.dataDirs.map((dir) => realpath(dir))]);
   checkDataDirsApart({ repoPath: repo, dataDirs, pathStyle: p.pathStyle });
+  // `realpath` keeps `\\localhost\c$\…` and `\\?\C:\…` apart from `C:\…`: the folders' own IDs decide.
+  if (await dataDirsOverlapById({ repoPath: repo, dataDirs, pathStyle: p.pathStyle })) throw new DataDirOverlapError();
+}
+
+type StatOf = (path: string) => Promise<{ dev: bigint; ino: bigint }>;
+
+/**
+ * Whether a data folder is the clone, holds it or sits in it, judged by device and file ID (as `dotGitAliases`) along
+ * each one's path up to its root: catches two spellings of one folder that no string comparison sees. A folder that
+ * cannot be read, or a file ID of 0 (a file system without one), is skipped.
+ */
+export async function dataDirsOverlapById(p: {
+  repoPath: string;
+  dataDirs: readonly string[];
+  pathStyle?: PathStyle;
+  statOf?: StatOf;
+}): Promise<boolean> {
+  const statOf: StatOf = p.statOf ?? ((path) => stat(path, { bigint: true }));
+  const { dirname } = (p.pathStyle ?? hostPathStyle()) === 'win32' ? win32 : posix;
+  const idOf = async (path: string) => {
+    const st = await statOf(path).catch(() => undefined);
+    return st === undefined || st.ino === 0n ? undefined : `${st.dev}:${st.ino}`;
+  };
+  const upward = async (path: string) => {
+    const ids = new Set<string>();
+    for (let dir = path; ; dir = dirname(dir)) {
+      const id = await idOf(dir);
+      if (id !== undefined) ids.add(id);
+      if (dirname(dir) === dir) return ids;
+    }
+  };
+  const repoId = await idOf(p.repoPath);
+  const aboveRepo = await upward(p.repoPath);
+  for (const dir of p.dataDirs) {
+    const dirId = await idOf(dir);
+    if (dirId !== undefined && aboveRepo.has(dirId)) return true;
+    if (repoId !== undefined && (await upward(dir)).has(repoId)) return true;
+  }
+  return false;
 }
 
 /**

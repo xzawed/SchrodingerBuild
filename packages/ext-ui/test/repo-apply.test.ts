@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { encryptFile, encryptPath, parseHeader } from '@sbuild/crypto';
 import type { RepoExpect, RepoOp } from '@sbuild/ext-protocol';
-import { RepoApplier, type RepoApplyFs, cleanupHostSide, cleanupIfGone, noSessionResult } from '../src/repo-apply.js';
+import { RepoApplier, type RepoApplyFs, cleanupHostSide, cleanupIfGone, cleanupIfGoneWithin, noSessionResult } from '../src/repo-apply.js';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const OTHER_PROJECT = '9a8b7c6d-5555-4666-8777-888899990000';
@@ -744,6 +744,45 @@ test('cleanupHostSide follows no link in the outbox or the clone', async () => {
   expect(await cleanupHostSide({ clonePath: w.clone, outboxPath: w.outbox })).toEqual({ outbox: 1, temps: 0 });
   expect((await readdir(outside)).sort()).toEqual(['.sbtmp-outside', 'file']);
   expect(await readdir(w.outbox)).toEqual([]);
+});
+
+test('a cleanup that runs past its time answers timed-out and removes nothing more', async () => {
+  const slow: RepoApplyFs = {
+    ...fsp,
+    unlink: (async (path: Parameters<typeof fsp.unlink>[0]) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return fsp.unlink(path);
+    }) as typeof fsp.unlink,
+  } as RepoApplyFs;
+  const w = await world();
+  for (let i = 0; i < 6; i++) await stage(w, cipher(`e${i}`));
+  const started = performance.now();
+
+  const result = await cleanupIfGoneWithin({ clonePath: w.clone, outboxPath: w.outbox, containers: async () => 0, fs: slow, timeoutMs: 60 });
+
+  expect(result).toBe('timed-out');
+  expect(performance.now() - started).toBeLessThan(1_000);
+  const left = (await readdir(w.outbox)).length;
+  // The walk stops at its next entry: at most the unlink in flight lands after the answer.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect((await readdir(w.outbox)).length).toBeGreaterThanOrEqual(left - 1);
+  expect((await readdir(w.outbox)).length).toBeGreaterThanOrEqual(3);
+});
+
+test('a cleanup whose folder read never returns answers timed-out on time', async () => {
+  const stuck = { ...fsp, readdir: (() => new Promise(() => undefined)) as unknown as typeof fsp.readdir } as RepoApplyFs;
+  const w = await world();
+  const started = performance.now();
+  expect(await cleanupIfGoneWithin({ clonePath: w.clone, outboxPath: w.outbox, containers: async () => 0, fs: stuck, timeoutMs: 50 })).toBe(
+    'timed-out',
+  );
+  expect(performance.now() - started).toBeLessThan(1_000);
+  // Within its time it answers as cleanupIfGone does.
+  expect(await cleanupIfGoneWithin({ clonePath: w.clone, outboxPath: w.outbox, containers: async () => 1, timeoutMs: 5_000 })).toBe('skipped');
+  expect(await cleanupIfGoneWithin({ clonePath: w.clone, outboxPath: w.outbox, containers: async () => 0, timeoutMs: 5_000 })).toEqual({
+    outbox: 0,
+    temps: 0,
+  });
 });
 
 test('cleanupIfGone does nothing while a container of the clone exists or docker cannot say', async () => {
