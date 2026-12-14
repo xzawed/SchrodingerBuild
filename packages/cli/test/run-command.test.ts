@@ -8,7 +8,7 @@ import { EXIT } from '../src/build-command.js';
 import { InputReader } from '../src/helper/frame.js';
 import { runCommand } from '../src/run-command.js';
 import { sealTo } from '../src/helper/seal.js';
-import { RUN_DOCKERFILE, SERVER, countingPrompter, harness, interruptAtSweep, makeClone } from './command-fixtures.js';
+import { RUN_DOCKERFILE, SECCOMP_PROFILE, SERVER, countingPrompter, harness, interruptAtSweep, makeClone } from './command-fixtures.js';
 import { IMAGE_ID, OTHER_PROJECT, OUTPUT_NAME, PROJECT, listFiles, newKeys, until, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
 
 // Counts every BundleOpener, so a test can tell that the CLI never opened the bundle body itself.
@@ -65,6 +65,18 @@ afterEach(() => {
 });
 
 describe('sbuild run', () => {
+  // Seccomp plan Task 3.
+  test('the helper and the app container both run with the seccomp profile', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.onApp = async () => {
+      await until(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(0);
+    for (const kind of ['helper', 'app']) expect(h.docker.spawnArgs.get(kind), kind).toContain(`seccomp=${SECCOMP_PROFILE}`);
+  });
+
   test('runs in the design order and builds the run image from the ready event', async () => {
     const { root, keys } = await makeClone(tempDir);
     const h = await harness(keys, tempDir);

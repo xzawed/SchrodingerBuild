@@ -38,6 +38,7 @@ interface RunContext {
   projectId: string;
   guard: GuardMount;
   helperImage: string;
+  seccompProfile: string;
   client: ServerClient;
   /** The tmpfs size: the unsealed files must fit. */
   volumeBytes: number;
@@ -96,7 +97,7 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
     await assertBinds([dirname(bundlePath)], guard);
     const client = deps.client(server);
     const volumeBytes = Math.max(64 * MIB, 2 * header.size);
-    ctx = { bundlePath, projectId: header.projectId, guard, helperImage: await deps.helperImage(), client, volumeBytes };
+    ctx = { bundlePath, projectId: header.projectId, guard, helperImage: await deps.helperImage(), seccompProfile: deps.seccompProfile(), client, volumeBytes };
     job = new Job(deps, header.projectId);
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, header.projectId, job.ids.createdAtSec));
@@ -143,7 +144,14 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, session: CliSes
     await assertBinds([dirname(ctx.bundlePath)], ctx.guard);
     const helper = job.spawn(
       'helper',
-      helperRunArgs({ ids: job.ids, mode: 'unseal', image: ctx.helperImage, volume, bundleDir: dirname(ctx.bundlePath) }),
+      helperRunArgs({
+        ids: job.ids,
+        mode: 'unseal',
+        image: ctx.helperImage,
+        volume,
+        bundleDir: dirname(ctx.bundlePath),
+        seccompProfile: ctx.seccompProfile,
+      }),
     );
     const frame = encodeFrame({
       mode: 'unseal',
@@ -177,6 +185,7 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, session: CliSes
         guard: ctx.guard,
         // Arguments after -- replace the bundle's arguments; the program stays.
         command: p.args.length > 0 ? [run.command[0]!, ...p.args] : run.command,
+        seccompProfile: ctx.seccompProfile,
       }),
     );
     // The volume must always have a container: the helper lets go only once the app holds it (5.7).

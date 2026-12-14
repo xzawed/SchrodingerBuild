@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { sbuildSeccompJson } from './lib/seccomp.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./check-cli-pack.mjs', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'sbuild-check-cli-pack-test-'));
@@ -38,7 +39,7 @@ function entry(name, mode, content = '#!/bin/sh\n') {
 let n = 0;
 function tarball(entries) {
   const file = join(dir, `t${n++}.tgz`);
-  writeFileSync(file, gzipSync(Buffer.concat([...entries.map(([name, mode]) => entry(name, mode)), Buffer.alloc(1024)])));
+  writeFileSync(file, gzipSync(Buffer.concat([...entries.map(([name, mode, content]) => entry(name, mode, content)), Buffer.alloc(1024)])));
   return file;
 }
 
@@ -47,21 +48,35 @@ const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encodi
 const BIN = 'package/dist/sbuild.mjs';
 const AMD64 = 'package/dist/guard/sbuild-guard-linux-amd64';
 const ARM64 = 'package/dist/guard/sbuild-guard-linux-arm64';
+// Seccomp plan Task 3: every container of the CLI starts with this file; without it each one fails.
+const PROFILE = ['package/dist/seccomp.json', 0o644, sbuildSeccompJson()];
 
-test('a tarball with executable guards passes', () => {
-  const r = run(tarball([[BIN, 0o755], [AMD64, 0o755], [ARM64, 0o755]]));
+test('a tarball with executable guards and the generated profile passes', () => {
+  const r = run(tarball([[BIN, 0o755], [AMD64, 0o755], [ARM64, 0o755], PROFILE]));
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.stdout.split('\n').filter((l) => l.startsWith('ok  ')).length, 3);
+  assert.equal(r.stdout.split('\n').filter((l) => l.startsWith('ok  ')).length, 4);
+});
+
+test('a tarball without the seccomp profile fails', () => {
+  const r = run(tarball([[BIN, 0o755], [AMD64, 0o755], [ARM64, 0o755]]));
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^FAIL package\/dist\/seccomp\.json missing$/m);
+});
+
+test('a tarball whose seccomp profile differs from the generated one fails', () => {
+  const r = run(tarball([[BIN, 0o755], [AMD64, 0o755], [ARM64, 0o755], [PROFILE[0], 0o644, '{"defaultAction":"SCMP_ACT_ALLOW"}\n']]));
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^FAIL package\/dist\/seccomp\.json differs from the generated profile$/m);
 });
 
 test('a guard without the execute bit fails', () => {
-  const r = run(tarball([[BIN, 0o755], [AMD64, 0o755], [ARM64, 0o644]]));
+  const r = run(tarball([[BIN, 0o755], [AMD64, 0o755], [ARM64, 0o644], PROFILE]));
   assert.equal(r.status, 1);
   assert.match(r.stdout, /^FAIL package\/dist\/guard\/sbuild-guard-linux-arm64 0644$/m);
 });
 
 test('a missing guard fails', () => {
-  const r = run(tarball([[BIN, 0o755], [AMD64, 0o755]]));
+  const r = run(tarball([[BIN, 0o755], [AMD64, 0o755], PROFILE]));
   assert.equal(r.status, 1);
   assert.match(r.stdout, /^FAIL package\/dist\/guard\/sbuild-guard-linux-arm64 missing$/m);
 });

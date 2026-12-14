@@ -362,6 +362,7 @@ test.skipIf(!enabled)(
 
       const { cloneIsEmpty } = await import('../src/repo.js');
       const { containerName, runArgs } = await import('../src/container.js');
+      const { sbuildSeccompJson } = await import('../../../scripts/lib/seccomp.mjs');
       const busy = await mkdtemp(join(tmpdir(), 'sbuild-layer1-busy-'));
       cleanups.push(() => rm(busy, { recursive: true, force: true }));
       await run('git', ['init', busy]);
@@ -405,6 +406,9 @@ test.skipIf(!enabled)(
       );
       await run('docker', ['build', '-t', 'sbuild-layer1:local', imageDir], { timeout: 10 * 60 * 1000, inherit: true });
 
+      // The product's profile (seccomp plan Task 2), written where Docker can read it.
+      const seccompProfile = join(imageDir, 'seccomp.json');
+      await writeFile(seccompProfile, sbuildSeccompJson());
       const cloneId = randomUUID();
       const name = containerName(cloneId);
       const args = runArgs({
@@ -417,6 +421,7 @@ test.skipIf(!enabled)(
         ignoredPath: ignored,
         kind: 'code',
         importPath: source,
+        seccompProfile,
       });
       cleanups.push(async () => {
         await run('docker', ['rm', '-f', name]).catch(() => undefined);

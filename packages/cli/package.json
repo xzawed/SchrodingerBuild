@@ -10,7 +10,8 @@
   "files": [
     "dist/sbuild.mjs",
     "dist/helper",
-    "dist/guard"
+    "dist/guard",
+    "dist/seccomp.json"
   ],
   "publishConfig": {
     "executableFiles": [

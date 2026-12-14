@@ -17,6 +17,8 @@ export interface CommandDeps {
   stderr: NodeJS.WritableStream;
   guardMount(): Promise<GuardMount>;
   helperImage(): Promise<string>;
+  /** Absolute host path of the seccomp profile every container runs with (`SECCOMP_FILE` in dist). */
+  seccompProfile(): string;
   /** Whether stdout or stderr failed before the job existed (main.ts: `watchOutput`). */
   outputFailed?(): boolean;
 }

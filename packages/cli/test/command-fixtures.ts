@@ -12,6 +12,8 @@ import { PROJECT, newKeys, writeCipherTree, type Keys } from './helper-fixtures.
 
 const run = promisify(execFile);
 export const SERVER = 'https://sbuild.example.test';
+/** What `deps.seccompProfile()` gives in command tests; absolute on every host. */
+export const SECCOMP_PROFILE = '/opt/sbuild/dist/seccomp.json';
 
 export const CONFIG = `devImage: go
 targets:
@@ -143,6 +145,7 @@ export async function harness(keys: Keys, tempDir: () => Promise<string>): Promi
     stderr,
     guardMount: async () => ({ kind: 'bind', source: guard }),
     helperImage: async () => 'sbuild-helper:0.1.0-000000000000',
+    seccompProfile: () => SECCOMP_PROFILE,
   };
   return { deps, docker, server, clock, interrupt: () => onInterrupt.forEach((cb) => cb()), out: () => out, err: () => err };
 }
