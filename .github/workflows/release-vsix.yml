@@ -22,6 +22,7 @@ jobs:
       - run: corepack pnpm --filter sbuild-ui run package
       - run: node scripts/check-ws-version.mjs
       - run: node scripts/check-dev-hooks.mjs
+      - run: node scripts/check-vsix-resources.mjs
       - name: upload the VSIX
         env:
           GH_TOKEN: ${{ github.token }}

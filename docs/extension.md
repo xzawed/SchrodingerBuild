@@ -461,6 +461,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 
 - Windows의 Docker Desktop(실측은 WSL2 백엔드). 확장은 `docker` 명령으로 컨테이너를 다루므로 PATH에 있어야 한다.
 - 메모리: Docker에는 개발 컨테이너 하나가 쓸 만큼을 남긴다. 언어 서버, 시험, 디버그까지 돈 컨테이너의 최대 메모리는 Node.js가 Cursor 1.53 GiB, VS Code 1.44 GiB(M5-B1 실측), C/C++가 Cursor 1.37 GiB, VS Code 1.27 GiB였다(M5-B2 실측. 디버그 전에 큐가 멈춰 더 떠 있던 Cursor 회차는 1.54 GiB까지). 그래서 Node.js와 C/C++에는 2 GiB 이상을 남긴다. Java는 Cursor 2.23 GiB, VS Code 2.14 GiB였다(M5-B3 실측). 그래서 Java에는 2.5 GiB 이상을 남긴다. C#은 Cursor 1.71 GiB, VS Code 2.00 GiB였다(M5-B4 실측. 감시 서버와 멈춘 디버그가 함께 돈 세션). 그래서 C#에도 2.5 GiB 이상을 남긴다. Rust는 3.01 GiB였다(M3-B 실측 B7). 다른 언어의 권장은 M5 설계 3.9다.
+- 사용자 seccomp 프로필(`--security-opt seccomp=<파일>`)을 받는 Docker여야 한다. 프로필은 Docker Engine 29.10.1의 기본 프로필에서 만든 것이다. 엔진이 그보다 새것이면, 새 기본 프로필이 새로 허용한 호출은 이 프로필에서 `EPERM`일 수 있다(`docs/operations/plaintext-locations.md` "컨테이너 프로세스의 충돌 덤프").
 - 클론 폴더가 Docker 파일 공유로 컨테이너의 `/repo`에 바인드 마운트된다. 클론 경로에 쉼표, 큰따옴표, 제어 문자가 있으면 편집할 수 없다.
 - 임시본·보관소 폴더(`%LOCALAPPDATA%\SchrodingerBuild\{drafts,ignored}\<프로젝트 ID>\<클론 ID>`)도 `/drafts`, `/ignored`에 바인드 마운트된다. `LOCALAPPDATA` 경로에 같은 문자가 있으면 편집할 수 없다. `LOCALAPPDATA`가 없거나 절대 경로가 아니면 `~/.local/share` 아래를 쓴다.
 - 긴 경로: 암호화된 이름은 평문보다 길다. 확장은 클론의 `core.longpaths=true`를 설정한다. 다른 PC에서 클론할 때는 `git clone -c core.longpaths=true`를 쓴다(실측: 평문 274자 경로가 호스트에서 761자).
@@ -478,7 +479,8 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 |---|---|
 | `--rm`, 이름 `sbuild-<하이픈을 뺀 클론 ID 앞 12자>`, 라벨 `io.sbuild`·`io.sbuild.project`·`io.sbuild.clone` | 멈추면 사라진다. 남은 컨테이너를 라벨과 이름으로 찾아 정리한다 |
 | `--read-only` 루트 | 평문이 컨테이너의 디스크 기반 영역(쓰기 레이어)에 쓰이지 않게 한다 |
-| `--ulimit core=1` | 컨테이너 안 프로세스가 비정상 종료해도 그 메모리(평문 소스, 디버그 값)가 코어 덤프로 호스트에 남지 않게 한다. WSL은 VM 안의 모든 코어 덤프를 Windows의 `%TEMP%\wsl-crashes`로 보낸다. 커널은 이 파이프 덤프에 한도 0을 적용하지 않고, 정확히 1이면 덤프를 버린다(M5-B2 실측). 컨테이너에 `CAP_SYS_RESOURCE`가 없어 안에서 한도를 올릴 수 없다. 한계는 `docs/operations/plaintext-locations.md` |
+| `--ulimit core=1` | 컨테이너 안 프로세스가 비정상 종료해도 그 메모리(평문 소스, 디버그 값)가 코어 덤프로 호스트에 남지 않게 한다. WSL은 VM 안의 모든 코어 덤프를 Windows의 `%TEMP%\wsl-crashes`로 보낸다. 커널은 이 파이프 덤프에 한도 0을 적용하지 않고, 정확히 1이면 덤프를 버린다(M5-B2 실측). 컨테이너에 `CAP_SYS_RESOURCE`가 없어 안에서 한도를 올릴 수 없다. 내리는 것은 아래 seccomp 프로필이 막는다. 한계는 `docs/operations/plaintext-locations.md` |
+| `--security-opt seccomp=<확장의 resources/seccomp.json>` | Docker 기본 프로필(엔진 29.10.1)에서 코어 한도(`RLIMIT_CORE`)를 바꾸는 `setrlimit`·`prlimit64`만 `EPERM`으로 거부한다. 그래서 컨테이너 안 프로세스가 위의 한도 1을 0으로 내려 덤프를 호스트로 보낼 수 없다. `docker exec`로 뜬 편집기 서버와 언어 서버도 같은 필터를 받는다. 한도 읽기와 다른 자원은 그대로다. 덤프를 끄려고 한도를 바꾸는 프로그램은 `Operation not permitted`를 본다. 파일이 없으면 Docker가 컨테이너를 띄우지 않는다(`check-vsix-resources`가 VSIX에 파일이 있는지 본다). 경로에 사용자 이름이 들어 로그에 쓰지 않고, `docker run` 실패 로그에서도 `<seccomp profile>`로 가린다. 원천은 `scripts/lib/seccomp.mjs`, 갱신 절차는 `docs/operations/plaintext-locations.md` |
 | tmpfs `/workspace`(2 GB, `schrodinger.yml`의 `dev.memory`로 바꾼다), `/root`(2 GB), `/tmp`(1 GB), `/run/sbuild`(1 MB) | 평문 작업 공간, 홈·언어 서버 캐시·에디터 서버 데이터, 임시 파일, 생존 파일. 모두 메모리이고 컨테이너와 함께 사라진다 |
 | 저장소 바인드 마운트 `/repo` | 암호문만 오간다. 평문은 컨테이너 경계를 넘지 않는다 |
 | `/repo/.git` 읽기 전용 바인드 마운트 | 컨테이너 안에서 돈 코드(의존성의 빌드 스크립트 등)가 git 훅이나 설정을 심어 호스트의 git으로 실행되지 않게 한다(M3-B D6). `.git`이 폴더(클론)나 파일(git worktree)이 아니면 편집을 시작하지 않는다(`dotGitUnsupported`). 컨테이너 터미널의 git 쓰기 명령은 실패하므로 커밋은 호스트에서 한다 |

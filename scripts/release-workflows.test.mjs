@@ -63,6 +63,23 @@ test('the CLI job builds the guard, packs, checks the tarball it uploads, then u
   assert.equal(s[order[5]].env?.GH_TOKEN, '${{ github.token }}');
 });
 
+// Seccomp plan Task 2: without resources/seccomp.json every edit session fails to start.
+test('the VSIX job checks the packaged VSIX carries the seccomp profile before uploading it', () => {
+  const s = steps(vsix);
+  const find = (label, pred) => {
+    const i = s.findIndex(pred);
+    assert.ok(i >= 0, `missing step: ${label}`);
+    return i;
+  };
+  const order = [
+    find('package', (x) => x.run === 'corepack pnpm --filter sbuild-ui run package'),
+    find('check-dev-hooks', (x) => x.run === 'node scripts/check-dev-hooks.mjs'),
+    find('check-vsix-resources', (x) => x.run === 'node scripts/check-vsix-resources.mjs'),
+    find('upload', (x) => typeof x.run === 'string' && x.run.includes('gh release upload')),
+  ];
+  assert.deepEqual([...order].sort((a, b) => a - b), order, `step order ${order}`);
+});
+
 test('the only VSIX on a release is sbuild-ui.vsix', () => {
   const uploads = [...steps(vsix), ...steps(cli)].map((x) => x.run).filter((run) => typeof run === 'string' && run.includes('gh release upload'));
   assert.equal(uploads.length, 2);

@@ -38,6 +38,12 @@ test('pinned-resources.json pins the C# fork VSIX for VS Code', () => {
   });
 });
 
+// Seccomp plan Task 2: without the profile every session start fails (Docker cannot open it).
+test('the seccomp profile is allowed into the VSIX by .vscodeignore', () => {
+  const ignore = readFileSync(new URL('../.vscodeignore', import.meta.url), 'utf8').split(/\r?\n/);
+  assert.ok(ignore.includes('!resources/seccomp.json'), 'resources/seccomp.json is not in .vscodeignore');
+});
+
 test('every pinned resource is allowed into the VSIX by .vscodeignore', () => {
   const pins = JSON.parse(readFileSync(new URL('../pinned-resources.json', import.meta.url), 'utf8'));
   const ignore = readFileSync(new URL('../.vscodeignore', import.meta.url), 'utf8').split(/\r?\n/);

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { LANGS } from '../scripts/lib/languages.mjs';
+import { sbuildSeccompJson } from '../scripts/lib/seccomp.mjs';
 import { TOOL_CHECKS } from './image-checks.mjs';
 
 const TEST_LABEL = 'io.sbuild.test=1';
@@ -19,6 +20,8 @@ const REPO_ROOT = path.resolve(IMAGES_DIR, '..');
 // Fixed part of the dev container run arguments, shared with the extension's runArgs.
 // The /repo bind mount and the editor volumes are added by runArgs, not here.
 const RUN_FLAGS = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'ext-ui', 'src', 'run-flags.json'), 'utf8'));
+// runArgs puts the seccomp profile right after RUN_FLAGS (seccomp plan Task 2). Written for this run, removed at the end.
+const SECCOMP_PROFILE = path.join(os.tmpdir(), `sbuild-seccomp-${process.pid}.json`);
 const imageTag = (lang) => `sbuild-dev-${lang}:test`;
 
 const WATCH_TIMEOUT_SEC = '8';
@@ -256,7 +259,7 @@ function buildImage(lang) {
 }
 
 function runContainer(lang, env = {}) {
-  const args = ['run', '-d', ...RUN_FLAGS, '--label', TEST_LABEL];
+  const args = ['run', '-d', ...RUN_FLAGS, '--security-opt', `seccomp=${SECCOMP_PROFILE}`, '--label', TEST_LABEL];
   for (const [k, v] of Object.entries(env)) args.push('-e', `${k}=${v}`);
   args.push(imageTag(lang));
   const r = docker(args);
@@ -337,10 +340,29 @@ function checkTools(lang, id) {
 }
 
 /**
+ * setrlimit((1 << 32) | 4, {0, 1}) and prlimit64(0, (1 << 32) | 4, {0, 1}, NULL): the kernel reads the resource's low 32
+ * bits, RLIMIT_CORE, while seccomp sees the whole value (Cursor Security Agent, seccomp plan PR #201). The same process
+ * then reads its own core limit, which the shell's limit check later cannot see (Grok review). Prints
+ * "high setrlimit=<ret>/<errno> prlimit64=<ret>/<errno> core=<soft> <hard>"; refused is -1/1 (EPERM) and core=1 1.
+ */
+const HIGH_CORE_PERL = [
+  'my %nr = (x86_64 => [160, 302], aarch64 => [164, 261]);',
+  'my $arch = `uname -m`; chomp $arch;',
+  'my $n = $nr{$arch} or do { print "high arch $arch unknown\n"; exit 0 };',
+  'my $lim = pack("QQ", 0, 1); my $res = (1 << 32) | 4;',
+  '$! = 0; my $s = syscall($n->[0], $res, $lim); my $se = $! + 0;',
+  '$! = 0; my $p = syscall($n->[1], 0, $res, $lim, 0); my $pe = $! + 0;',
+  'open(my $f, "<", "/proc/self/limits") or die; my ($c) = grep { /^Max core file size/ } <$f>; my @w = split " ", $c;',
+  'print "high setrlimit=$s/$se prlimit64=$p/$pe core=$w[4] $w[5]\n";',
+].join(' ');
+
+/**
  * WSL pipes every core dump in its VM to %TEMP%\wsl-crashes on the host and the kernel ignores a core limit of 0 for a
- * pipe; run-flags.json sets it to 1, which makes the kernel drop the dump (M5-B2 e2e). PID 1 and an exec'd shell carry
- * soft and hard limit 1, and a shell killed by SIGABRT is not reported as having dumped core. Under WSL's pipe the host
- * folder must not gain a file either; elsewhere that half is skipped.
+ * pipe; run-flags.json sets it to 1, which makes the kernel drop the dump (M5-B2 e2e). The seccomp profile refuses any
+ * change of that limit with EPERM: lowering the soft limit, prlimit on PID 1, and the raw calls with high bits set in
+ * the resource. Another resource can still be changed. After the attempts PID 1 and an exec'd shell still carry soft
+ * and hard limit 1, and a shell that tried to lower its limit and was killed by SIGABRT is not reported as having
+ * dumped core. Under WSL's pipe the host folder must not gain a file either; elsewhere that half is skipped.
  */
 async function checkNoCoreDumps(lang, id) {
   const pattern = docker(['exec', id, 'cat', '/proc/sys/kernel/core_pattern']).out.trim();
@@ -351,11 +373,20 @@ async function checkNoCoreDumps(lang, id) {
   const names = () => (fs.existsSync(dumpDir) ? fs.readdirSync(dumpDir) : []);
   const before = new Set(wsl ? names() : []);
   const script = [
+    'out=$(ulimit -S -c 0 2>&1); echo "soft rc=$? $out"',
+    'if command -v prlimit >/dev/null; then out=$(prlimit --pid 1 --core=0:1 2>&1); echo "prlimit rc=$? $out"; else echo "prlimit missing"; fi',
+    'ulimit -S -n 256; echo "nofile rc=$?"',
+    'bash -c "ulimit -S -c 0 2>/dev/null; kill -ABRT \\$\\$"; echo "abort exit=$?"',
     'for p in 1 self; do echo "limit $p $(grep "^Max core file size" /proc/$p/limits | tr -s " " | cut -d" " -f5,6)"; done',
-    'bash -c "kill -ABRT \\$\\$"; echo "abort exit=$?"',
   ].join('; ');
   const r = docker(['exec', id, 'bash', '-c', script]);
   const text = `${r.out}\n${r.err}`;
+  // EPERM, not just a failure: `ulimit -H -c 0` fails with EINVAL even without the profile.
+  const refusedSoft = /^soft rc=[1-9]\d* .*Operation not permitted/m.test(text);
+  const refusedPrlimit = /^prlimit rc=[1-9]\d* .*Operation not permitted/m.test(text);
+  const otherResource = /^nofile rc=0$/m.test(text);
+  const high = docker(['exec', id, 'perl', '-e', HIGH_CORE_PERL]);
+  const refusedHigh = high.code === 0 && /^high setrlimit=-1\/1 prlimit64=-1\/1 core=1 1$/m.test(high.out);
   const limits = (text.match(/^limit (?:1|self) 1 1$/gm) ?? []).length;
   const aborted = /^abort exit=134$/m.test(text);
   const dumped = /core dumped/.test(text);
@@ -365,8 +396,9 @@ async function checkNoCoreDumps(lang, id) {
   record(
     lang,
     '11 no core dumps',
-    limits === 2 && aborted && !dumped && added === 0,
-    `core limit 1/1 on ${limits}/2 (PID 1, exec), abort ${aborted ? 'exit 134' : 'NOT seen'}, core dumped ${dumped}, ${wsl ? `new files in %TEMP%\\wsl-crashes ${added}` : 'core_pattern not WSL, host folder not checked'}`,
+    refusedSoft && refusedPrlimit && refusedHigh && otherResource && limits === 2 && aborted && !dumped && added === 0,
+    `refuse soft ${refusedSoft}, refuse prlimit ${refusedPrlimit}, refuse high ${refusedHigh}, other resource ${otherResource}, ` +
+      `core limit 1/1 on ${limits}/2 (PID 1, exec), abort ${aborted ? 'exit 134' : 'NOT seen'}, core dumped ${dumped}, ${wsl ? `new files in %TEMP%\\wsl-crashes ${added}` : 'core_pattern not WSL, host folder not checked'}`,
   );
 }
 
@@ -1084,12 +1116,14 @@ function cleanupContainers() {
 
 process.on('SIGINT', () => {
   cleanupContainers();
+  fs.rmSync(SECCOMP_PROFILE, { force: true });
   for (const dir of [...activeBindDirs]) removeBindDir(dir);
   removeCreatedBindBase();
   process.exit(130);
 });
 
 try {
+  fs.writeFileSync(SECCOMP_PROFILE, sbuildSeccompJson());
   const built = {};
   for (const lang of LANGS) built[lang] = buildImage(lang);
   for (const lang of LANGS) await testImage(lang, built[lang]);
@@ -1098,6 +1132,7 @@ try {
   record('harness', 'run', false, oneLine(e.stack ?? e.message, 1000));
 } finally {
   cleanupContainers();
+  fs.rmSync(SECCOMP_PROFILE, { force: true });
 }
 
 const failed = results.filter((r) => !r.pass);

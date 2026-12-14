@@ -192,10 +192,22 @@ export async function resolveImportSource(p: { source: string; repoPath: string;
   return real;
 }
 
-/** A custom image's stderr carries its name, and with an import source it can carry the bind source path. */
-export function dockerRunFailureLog(p: { code: number; stderr: string; custom: boolean; importing: boolean }): string {
-  return p.custom || p.importing ? `docker run exited ${p.code}` : `docker run exited ${p.code}: ${p.stderr.trim()}`;
+/**
+ * A custom image's stderr carries its name, and with an import source it can carry the bind source path. Docker's error
+ * for a seccomp profile it cannot open names the profile path, which holds the user name: that path is replaced.
+ */
+export function dockerRunFailureLog(p: { code: number; stderr: string; custom: boolean; importing: boolean; seccompProfile?: string }): string {
+  if (p.custom || p.importing) return `docker run exited ${p.code}`;
+  const stderr = p.seccompProfile ? p.stderr.split(p.seccompProfile).join('<seccomp profile>') : p.stderr;
+  return `docker run exited ${p.code}: ${stderr.trim()}`;
 }
+
+/**
+ * The seccomp profile in the extension's resources (copy-resources.mjs writes it from scripts/lib/seccomp.mjs): Docker's
+ * default profile, except that no process may change RLIMIT_CORE. Without it a process could lower its core limit from
+ * 1 to 0 and its crash dump would reach the host through WSL (docs/operations/plaintext-locations.md).
+ */
+export const SECCOMP_RESOURCE = 'seccomp.json';
 
 /** `<base>/SchrodingerBuild/{drafts,ignored}/<projectId>/<cloneId>`; base is an absolute LOCALAPPDATA, else `~/.local/share`. */
 export function hostDataDirs(p: { projectId: string; cloneId: string; localAppData?: string; home: string }): {
@@ -470,8 +482,16 @@ export function runArgs(p: {
   proxy?: string;
   /** Names the host resolves to the clone's `.git` (`dotGitAliases`); each is mounted read-only like `.git`. */
   dotGitAliases?: readonly string[];
+  /** Absolute host path of the seccomp profile (`SECCOMP_RESOURCE` in the extension's resources). */
+  seccompProfile: string;
 }): string[] {
   checkMountPaths(p);
+  // Absolute only, so no value Docker reads as a keyword (`unconfined`) can get through. Docker opens the file itself
+  // and refuses to start the container when it cannot, so a missing profile never means an unfiltered container.
+  const profile = p.seccompProfile;
+  if (typeof profile !== 'string' || profile.includes('\0') || !(win32.isAbsolute(profile) || posix.isAbsolute(profile))) {
+    throw new TypeError('invalid seccomp profile');
+  }
   for (const alias of p.dotGitAliases ?? []) if (!isDotGitAlias(alias)) throw new TypeError('invalid .git alias');
   // The mounted path must be exactly the checked one.
   if (p.importPath !== undefined && checkImportSource({ source: p.importPath, repoPath: p.repoPath }) !== p.importPath) {
@@ -489,6 +509,8 @@ export function runArgs(p: {
     'run',
     '-d',
     ...flags,
+    '--security-opt',
+    `seccomp=${profile}`,
     '--entrypoint',
     WATCH_ENTRYPOINT,
     '--user',

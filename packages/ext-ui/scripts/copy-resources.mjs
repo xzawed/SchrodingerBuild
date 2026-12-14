@@ -4,6 +4,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writ
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IMAGE_DIRS } from '../../../scripts/lib/languages.mjs';
+import { SECCOMP_FILE, sbuildSeccompJson } from '../../../scripts/lib/seccomp.mjs';
 import { pinnedBytes } from './pinned.mjs';
 
 const pkg = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -16,10 +17,13 @@ if (!existsSync(vsix)) throw new Error(`missing ${vsix}; run pnpm --filter sbuil
 rmSync(resources, { recursive: true, force: true });
 mkdirSync(join(resources, 'images'), { recursive: true });
 copyFileSync(vsix, join(resources, 'sbuild-workspace.vsix'));
+// After the rmSync above. The container's seccomp profile (container.ts SECCOMP_RESOURCE); check-vsix-resources.mjs
+// checks that the packaged VSIX carries it.
+writeFileSync(join(resources, SECCOMP_FILE), sbuildSeccompJson());
 for (const dir of IMAGE_DIRS) cpSync(join(images, dir), join(resources, 'images', dir), { recursive: true });
 // M3-B design 5.2: rust-analyzer for Cursor, pinned (Cursor's marketplace lags the VS Code engine).
 const pins = JSON.parse(readFileSync(join(pkg, 'pinned-resources.json'), 'utf8'));
 for (const [name, pin] of Object.entries(pins)) {
   writeFileSync(join(resources, name), await pinnedBytes(name, pin, join(pkg, '.cache')));
 }
-console.log(`copied sbuild-workspace.vsix, images/{${IMAGE_DIRS.join(',')}} and ${Object.keys(pins).join(', ')} to ${resources}`);
+console.log(`copied sbuild-workspace.vsix, ${SECCOMP_FILE}, images/{${IMAGE_DIRS.join(',')}} and ${Object.keys(pins).join(', ')} to ${resources}`);
