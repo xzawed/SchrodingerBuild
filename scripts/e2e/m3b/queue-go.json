@@ -188,6 +188,29 @@
       "timeoutMs": 1000000
     },
     {
+      "step": "writeFile",
+      "window": "container",
+      "path": "langcheck.go",
+      "content": "package main\n\nvar langCheckBroken int = \"not a number\"\nvar langCheckUsed = add(1, 2)\n"
+    },
+    {
+      "step": "languageCheck",
+      "window": "container",
+      "path": "langcheck.go",
+      "definition": {
+        "line": 3,
+        "character": 20
+      },
+      "diagnostics": true,
+      "tries": 24,
+      "intervalMs": 5000
+    },
+    {
+      "step": "deleteFile",
+      "window": "container",
+      "path": "langcheck.go"
+    },
+    {
       "step": "openFile",
       "window": "container",
       "path": "canary/canary_test.go"

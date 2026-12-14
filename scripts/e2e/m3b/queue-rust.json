@@ -189,6 +189,29 @@
       "timeoutMs": 1000000
     },
     {
+      "step": "writeFile",
+      "window": "container",
+      "path": "tests/lang_check.rs",
+      "content": "fn helper() -> i32 {\n    1\n}\n\n#[test]\nfn lang_check() {\n    let broken: i32 = \"not a number\";\n    let used = helper(1);\n    assert_eq!(used, broken);\n}\n"
+    },
+    {
+      "step": "languageCheck",
+      "window": "container",
+      "path": "tests/lang_check.rs",
+      "definition": {
+        "line": 7,
+        "character": 15
+      },
+      "diagnostics": true,
+      "tries": 60,
+      "intervalMs": 5000
+    },
+    {
+      "step": "deleteFile",
+      "window": "container",
+      "path": "tests/lang_check.rs"
+    },
+    {
       "step": "openFile",
       "window": "container",
       "path": "tests/canary.rs"

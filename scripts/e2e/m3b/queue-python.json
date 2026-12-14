@@ -227,6 +227,29 @@
       "timeoutMs": 1000000
     },
     {
+      "step": "writeFile",
+      "window": "container",
+      "path": "lang_check.py",
+      "content": "from m3b_fixture import add\n\nbroken: int = \"not a number\"\nused = add(1, 2)\n"
+    },
+    {
+      "step": "languageCheck",
+      "window": "container",
+      "path": "lang_check.py",
+      "definition": {
+        "line": 3,
+        "character": 7
+      },
+      "diagnostics": true,
+      "tries": 24,
+      "intervalMs": 5000
+    },
+    {
+      "step": "deleteFile",
+      "window": "container",
+      "path": "lang_check.py"
+    },
+    {
       "step": "openFile",
       "window": "container",
       "path": "tests/test_canary.py"
