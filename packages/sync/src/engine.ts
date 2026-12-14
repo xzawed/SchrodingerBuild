@@ -1103,7 +1103,16 @@ export class SyncEngine {
     if (results.length !== items.length) results = items.map(() => ({ kind: 'failed' }));
     for (const result of results) if (result.kind === 'no-session') this.counters.repoUnapplied++;
     this.check();
-    items.forEach((item, i) => item.settle(this.writeOutcome(item.w, item.record, results[i])));
+    // Every item is settled: the writes were sent and are out of the batch, so one that throws must not drop the rest.
+    let failure: { err: unknown } | undefined;
+    items.forEach((item, i) => {
+      try {
+        item.settle(this.writeOutcome(item.w, item.record, results[i]));
+      } catch (err) {
+        failure ??= { err };
+      }
+    });
+    if (failure !== undefined) throw failure.err;
   }
 
   private batchHas(repoRel: string, under: boolean): boolean {

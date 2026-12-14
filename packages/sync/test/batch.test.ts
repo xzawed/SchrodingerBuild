@@ -83,17 +83,20 @@ test('a batch is sent before a path in it is read again', async () => {
   const { engine, writer, issues } = batchedEngine(pair, keys);
   await engine.initialLoad();
   await putPlain(pair.ws, '.gitignore', 'build/\n');
-  await putPlain(pair.ws, 'a.txt', 'a\n');
+  for (const name of ['a.txt', 'b.txt', 'c.txt']) await putPlain(pair.ws, name, `${name}\n`);
 
   await engine.fullRescan();
 
   // The .gitignore goes alone (the rules change) and makes the rescan walk the workspace again. The second walk reads
-  // a.txt while its write still waits in the batch: the batch goes first, and a.txt is written once.
+  // a.txt while the three writes still wait in the batch: the batch goes first, as one call, and each file is written
+  // once. Unbatched, each write would be its own call; read without the batch sent, each would be written twice.
   const gitignore = encryptPath(keys.nameKey, '.gitignore');
-  const a = encryptPath(keys.nameKey, 'a.txt');
-  expect(writer.calls.map((call) => call.map((w) => w.repoRel))).toEqual([[gitignore], [a]]);
-  expect(recordOf(engine, 'a.txt')?.cipherNonce).toBe(nonceOfPut(putsTo(writer, a)[0]));
-  expect(engine.stats().repoWrites).toBe(2);
+  const files = ['a.txt', 'b.txt', 'c.txt'].map((name) => encryptPath(keys.nameKey, name));
+  expect(writer.calls.map((call) => call.map((w) => w.repoRel))).toEqual([[gitignore], files]);
+  for (const [i, name] of ['a.txt', 'b.txt', 'c.txt'].entries()) {
+    expect(recordOf(engine, name)?.cipherNonce).toBe(nonceOfPut(putsTo(writer, files[i])[0]));
+  }
+  expect(engine.stats().repoWrites).toBe(4);
   expect(issues).toEqual([]);
 });
 
