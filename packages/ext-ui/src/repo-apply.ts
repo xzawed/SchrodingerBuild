@@ -313,7 +313,7 @@ export class RepoApplier {
     } finally {
       // 8. Whatever happened: no temp file left behind, and the outbox entry is gone.
       await source?.close().catch(() => undefined);
-      if (temp !== undefined) await this.fs.unlink(temp).catch(() => undefined);
+      if (temp !== undefined) await this.removeTemp(temp);
       await removeEntry(this.fs, entryAbs);
     }
   }
@@ -344,6 +344,20 @@ export class RepoApplier {
         return;
       } catch (err) {
         if (!RENAME_RETRY_CODES.has(errorCode(err) ?? '') || attempt >= this.renameRetryMs.length) throw err;
+      }
+      await sleep(this.renameRetryMs[attempt]);
+    }
+  }
+
+  /** Retried like the rename: something reading the file (the container through /repo) makes Windows refuse it. */
+  private async removeTemp(temp: string): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.fs.unlink(temp);
+        return;
+      } catch (err) {
+        // Left for the cleanup at the session's end (design 5.8).
+        if (!RENAME_RETRY_CODES.has(errorCode(err) ?? '') || attempt >= this.renameRetryMs.length) return;
       }
       await sleep(this.renameRetryMs[attempt]);
     }
@@ -393,7 +407,8 @@ function matches(target: Target, expect: RepoExpect): boolean {
 
 /**
  * Removes one outbox entry without following it. `unlink` first; a folder link made by the container answers EPERM
- * (Windows) and `rmdir` removes the link only (M7 spike S4). Never `fs.rm`: it `lstat`s first and fails with EACCES.
+ * (Windows) and `rmdir` removes the link only (M7 spike S4). A real folder that is not empty is emptied the same way
+ * first. Never `fs.rm`: it `lstat`s first and fails with EACCES.
  */
 async function removeEntry(fs: RepoApplyFs, abs: string): Promise<boolean> {
   try {
@@ -404,6 +419,14 @@ async function removeEntry(fs: RepoApplyFs, abs: string): Promise<boolean> {
     if (!['EPERM', 'EISDIR'].includes(errorCode(err) ?? '')) return false;
   }
   try {
+    await fs.rmdir(abs);
+    return true;
+  } catch (err) {
+    if (!['ENOTEMPTY', 'EEXIST'].includes(errorCode(err) ?? '')) return false;
+  }
+  try {
+    if (!(await isRealFolder(fs, abs, { isDirectory: () => true }))) return false;
+    await emptyFolder(fs, abs);
     await fs.rmdir(abs);
     return true;
   } catch {

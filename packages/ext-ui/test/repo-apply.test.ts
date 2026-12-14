@@ -180,11 +180,16 @@ test('an outbox entry that is a link, a folder or a fifo fails without being ope
   const opened: string[] = [];
   const w = await world({ fs: hookedFs((method, args) => void (method === 'open' && opened.push(String(args[0])))) });
   const real = await stage(w, cipher('real'));
+  // Not an op: what the junction points at.
+  const kept = randomBytes(16).toString('hex');
+  await mkdir(join(w.outbox, kept));
+  await writeFile(join(w.outbox, kept, 'inside'), cipher('inside'));
   const folder = randomBytes(16).toString('hex');
-  await mkdir(join(w.outbox, folder));
+  await mkdir(join(w.outbox, folder, 'nested'), { recursive: true });
   await writeFile(join(w.outbox, folder, 'inside'), cipher('inside'));
+  await writeFile(join(w.outbox, folder, 'nested', 'deep'), cipher('deep'));
   const junction = randomBytes(16).toString('hex');
-  if (WIN) await symlink(join(w.outbox, folder), join(w.outbox, junction), 'junction');
+  if (WIN) await symlink(join(w.outbox, kept), join(w.outbox, junction), 'junction');
   const link = randomBytes(16).toString('hex');
   let linked = true;
   try {
@@ -205,9 +210,11 @@ test('an outbox entry that is a link, a folder or a fifo fails without being ope
   expect(result).toEqual({ results: entries.map(() => ({ kind: 'failed' })) });
   for (const entry of entries) expect(opened.some((p) => p.endsWith(entry))).toBe(false);
   expect(await tree(w.clone)).toEqual([]);
-  // What the links point at is not removed through them.
+  // What the links point at is not removed through them; the folder entry itself is emptied and removed.
   expect(existsSync(join(w.outbox, real))).toBe(true);
-  expect(existsSync(join(w.outbox, folder, 'inside'))).toBe(true);
+  expect(existsSync(join(w.outbox, kept, 'inside'))).toBe(true);
+  expect(existsSync(join(w.outbox, folder))).toBe(false);
+  expect((await readdir(w.outbox)).sort()).toEqual([kept, real].sort());
 });
 
 test('an outbox entry replaced between lstat and open fails', async () => {
@@ -515,7 +522,7 @@ test('after close new calls answer no-session and a call in progress still finis
   expect(noSessionResult({ ops: [] })).toEqual({ invalid: true });
 });
 
-test('a call still running when close stops waiting renames nothing and leaves no temp file', async () => {
+test('a put still copying when close stops waiting renames nothing and leaves no temp file', async () => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
   let notify!: () => void;
@@ -627,6 +634,54 @@ test('a rename that keeps failing answers failed and leaves no temp file', async
   expect(attempts).toBe(4);
   expect(await tree(w.clone)).toEqual([]);
   expect(await readdir(w.outbox)).toEqual([]);
+});
+
+test('a temp file whose unlink fails with EBUSY twice is retried and removed', async () => {
+  let unlinks = 0;
+  const w = await world({
+    renameRetryMs: [1, 1, 1],
+    fs: hookedFs((method, args) => {
+      // A rename that fails for good, so the put removes its temp file.
+      if (method === 'rename' && isTempPath(args[0])) throw fsError('EIO');
+      if (method === 'unlink' && isTempPath(args[0]) && ++unlinks <= 2) throw fsError('EBUSY');
+    }),
+  });
+
+  expect(await w.applier.apply({ ops: [await putOp(w, enc('a'), cipher('a'))] })).toEqual({ results: [{ kind: 'failed' }] });
+  expect(unlinks).toBe(3);
+  expect(await tree(w.clone)).toEqual([]);
+  expect(await readdir(w.outbox)).toEqual([]);
+});
+
+test('remove and prune of a link answer changed and leave the link and what it points at', async () => {
+  const w = await world();
+  const outside = await tempDir('sbuild-apply-outside-');
+  await mkdir(join(outside, 'dir'));
+  await writeFile(join(outside, 'dir', 'kept'), 'kept');
+  await writeFile(join(outside, 'file'), cipher('x'));
+  const data = await fsp.readFile(join(outside, 'file'));
+  // A junction needs no privilege on Windows; elsewhere the type is ignored.
+  await symlink(join(outside, 'dir'), at(w, enc('d')), 'junction');
+  const paths = [enc('d')];
+  try {
+    await symlink(join(outside, 'file'), at(w, enc('f')), 'file');
+    paths.push(enc('f'));
+  } catch (err) {
+    // Windows without Developer Mode or the privilege cannot create symlinks.
+    if (!WIN) throw err;
+  }
+
+  const result = await w.applier.apply({
+    ops: paths.flatMap((path) => [
+      { op: 'remove', path, expect: { kind: 'nonce', nonce: nonceOf(data) } } as RepoOp,
+      { op: 'prune', path } as RepoOp,
+    ]),
+  });
+
+  expect(result).toEqual({ results: paths.flatMap(() => [{ kind: 'changed' }, { kind: 'changed' }]) });
+  for (const path of paths) expect((await fsp.lstat(at(w, path))).isSymbolicLink()).toBe(true);
+  expect(existsSync(join(outside, 'dir', 'kept'))).toBe(true);
+  expect(existsSync(join(outside, 'file'))).toBe(true);
 });
 
 test('cleanupHostSide empties the outbox and removes only .sbtmp- regular files from the clone', async () => {
