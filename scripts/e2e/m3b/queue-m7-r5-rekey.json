@@ -1,0 +1,15 @@
+{
+  "runId": "m3b-m7-r5-rekey-{{startMs}}",
+  "defaults": { "rekeyConfirm": "proceed" },
+  "steps": [
+    { "step": "startEditing", "window": "local", "account": "dev1", "answers": { "devImage": "go" }, "switchTimeoutMs": 1800000 },
+    { "step": "waitFor", "window": "container", "condition": { "kind": "wsEngineRunning" }, "timeoutMs": 900000 },
+    { "step": "repoVersions", "window": "container" },
+    { "step": "mark", "window": "container", "label": "r5-rekey-start" },
+    { "step": "command", "window": "container", "id": "sbuild.rekey" },
+    { "step": "mark", "window": "container", "label": "r5-rekeyed" },
+    { "step": "repoVersions", "window": "container" },
+    { "step": "stopEditing", "window": "container", "switchTimeoutMs": 300000 },
+    { "step": "mark", "label": "r5-rekey-done" }
+  ]
+}
