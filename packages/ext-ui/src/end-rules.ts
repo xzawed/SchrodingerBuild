@@ -7,6 +7,11 @@ export const END_SAVE_TIMEOUT_MS = 2_000;
 export const END_DRAFTS_TIMEOUT_MS = 5_000;
 /** The workspace extension's STOP_DRAIN_TIMEOUT_MS (6 s) fits inside it. */
 export const WS_STOP_TIMEOUT_MS = 8_000;
+/**
+ * M7 design 5.6: after step 4, how long the calls the host already took may still apply to the clone. Past it the
+ * cleanup starts: no op starts and nothing is renamed into the clone.
+ */
+export const END_REPO_APPLY_WAIT_MS = 2_000;
 export const END_CLOSE_TIMEOUT_MS = 3_000;
 export const END_REMOVE_TIMEOUT_MS = 10_000;
 export const END_TOKEN_TIMEOUT_MS = 3_000;
@@ -17,6 +22,7 @@ export const END_CLEANUP_BUDGET_MS =
   END_SAVE_TIMEOUT_MS +
   END_DRAFTS_TIMEOUT_MS +
   WS_STOP_TIMEOUT_MS +
+  END_REPO_APPLY_WAIT_MS +
   END_CLOSE_TIMEOUT_MS +
   Math.max(END_REMOVE_TIMEOUT_MS, END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS);
 
@@ -25,6 +31,11 @@ export const END_CLEANUP_BUDGET_MS =
  * of END_CLEANUP_BUDGET_MS, which bounds the time until the plaintext is gone; this only decides the reopen.
  */
 export const END_CLONE_SCAN_TIMEOUT_MS = 10_000;
+/**
+ * M7 design 5.8: emptying the outbox and removing the host's `.sbtmp-` files once the container is confirmed gone,
+ * before the clone scan. Outside END_CLEANUP_BUDGET_MS like the scan: the plaintext is gone by then.
+ */
+export const END_HOST_CLEANUP_TIMEOUT_MS = 5_000;
 /** The baseline scan when editing starts, before the container runs. */
 export const CLONE_SCAN_START_TIMEOUT_MS = 30_000;
 

@@ -1,8 +1,9 @@
 import { join } from 'node:path';
-import { UI_GIT, type MarkResolvedResult, type ReadObjectsResult } from '@sbuild/ext-protocol';
+import { UI_GIT, UI_REPO, type MarkResolvedResult, type ReadObjectsResult, type RepoApplyResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER } from './container.js';
 import { ContainerWindow } from './container-window.js';
+import { noSessionResult } from './repo-apply.js';
 import { activateLocalWindow, connect, importCode, logoutLocal, startEditing, stopEditingLocal } from './local-window.js';
 import { failureSummary, type EndSessionReason } from './notices.js';
 import { vscodePrompter, type Prompter } from './prompts.js';
@@ -35,6 +36,11 @@ export interface UiContext {
 
 const NO_GIT_SESSION = { ok: false, reason: 'no-session' } as const;
 const GIT_FAILED = { ok: false, reason: 'failed' } as const;
+/** Never expected (the applier does not throw): every op `failed`, which the engine retries. */
+function repoApplyFailed(raw: unknown): RepoApplyResult {
+  const none = noSessionResult(raw);
+  return 'invalid' in none ? none : { results: none.results.map(() => ({ kind: 'failed' })) };
+}
 
 /** Set in a container window: records when it closes (see deactivate). */
 let recordDetach: (() => Thenable<void>) | undefined;
@@ -127,6 +133,13 @@ export function activate(context: vscode.ExtensionContext): void {
       UI_GIT.markResolved,
       (raw: unknown): Promise<MarkResolvedResult> =>
         (containerWindow?.markGitResolved(raw) ?? Promise.resolve(NO_GIT_SESSION)).catch(() => GIT_FAILED),
+    ),
+    // M7: the engine's writes to the clone. Takes encrypted paths, outbox entry IDs and nonces; returns result kinds
+    // and prune level counts (design 5.3, 5.4).
+    vscode.commands.registerCommand(
+      UI_REPO.apply,
+      (raw: unknown): Promise<RepoApplyResult> =>
+        (containerWindow?.applyRepo(raw) ?? Promise.resolve(noSessionResult(raw))).catch(() => repoApplyFailed(raw)),
     ),
   );
 
