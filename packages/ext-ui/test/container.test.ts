@@ -420,6 +420,24 @@ test('mountVerdict reads a writable /repo, a missing /outbox and unparsable outp
   }
 });
 
+test('mountVerdict wants every mount at or under /repo read-only, read the way the kernel resolves its target', () => {
+  const ok = [inspectedMount('/repo', false), inspectedMount('/outbox', true)];
+  // A writable mount over the clone's .git (or one of its other names) is a writable part of the clone.
+  for (const child of ['/repo/.git', '/repo/.GIT', '/repo/GIT~1', '/repo/sub']) {
+    expect(mountVerdict(mountsJson(...ok, inspectedMount(child, true)))).toBe('repo-writable');
+    expect(mountVerdict(mountsJson(...ok, inspectedMount(child, undefined)))).toBe('repo-writable');
+  }
+  expect(mountVerdict(mountsJson(...ok, inspectedMount('/repository', true)))).toBe('ok');
+  // Docker stores a cleaned target; one it did not clean is read as the same folder.
+  expect(mountVerdict(mountsJson(inspectedMount('//repo', true), inspectedMount('/outbox', true)))).toBe('repo-writable');
+  expect(mountVerdict(mountsJson(...ok, inspectedMount('/repo/sub/../.git/', true)))).toBe('repo-writable');
+  expect(mountVerdict(mountsJson(...ok, inspectedMount('/repo/', true)))).toBe('unreadable');
+  expect(mountVerdict(mountsJson(inspectedMount('/repo/.', false), inspectedMount('/outbox/', true)))).toBe('ok');
+  // Not a target Docker makes, or a second /outbox: not what runArgs made.
+  expect(mountVerdict(mountsJson(...ok, inspectedMount('repo/x', true)))).toBe('unreadable');
+  expect(mountVerdict(mountsJson(...ok, inspectedMount('/outbox', true)))).toBe('unreadable');
+});
+
 // runArgs checks the import source with the host's own path rules.
 const WIN = process.platform === 'win32';
 const HOST_REPO = WIN ? 'D:\\Source\\new-repo' : '/src/new-repo';

@@ -1,7 +1,8 @@
 // Clone check during the session (roadmap W8, M4 design 12). No vscode: the tests load it.
 //
-// Code in the container can plant a plaintext `.gitattributes` in the host clone through the writable /repo mount,
-// and a `git add` the user runs on the host during the session follows it. The end check (M3-B design 5.12) finds
+// Before M7, code in the container could plant a plaintext `.gitattributes` in the host clone through the writable /repo
+// mount, and a `git add` the user runs on the host during the session follows it. Since M7 /repo is read-only (M7 design
+// 5.9) and this scan is the backstop for a broken boundary. The end check (M3-B design 5.12) finds
 // such an entry only after that commit. This runs the same scanner against the same baseline on an interval and warns
 // with a count. It never writes the baseline or the clone's trust record, and the end check still runs as before.
 import { newForeignCount, type CloneScan } from './clone-check.js';
