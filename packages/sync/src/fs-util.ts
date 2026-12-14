@@ -75,17 +75,19 @@ function isInsideGit(root: string, dir: string): boolean {
   return rel.split(sep).includes('.git');
 }
 
-/** Removes `fromDir` and its ancestors while they are empty, stopping before `root`. */
-export async function pruneEmptyDirs(fs: SyncFs, root: string, fromDir: string): Promise<void> {
+/** Removes `fromDir` and its ancestors while they are empty, stopping before `root`. Returns how many it removed. */
+export async function pruneEmptyDirs(fs: SyncFs, root: string, fromDir: string): Promise<number> {
+  let removed = 0;
   let dir = fromDir;
   for (;;) {
     const rel = relative(root, dir);
-    if (rel === '' || rel.startsWith('..') || isInsideGit(root, dir)) return;
+    if (rel === '' || rel.startsWith('..') || isInsideGit(root, dir)) return removed;
     try {
       await fs.rmdir(dir);
+      removed++;
     } catch (err) {
       const code = errorCode(err);
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return removed;
     }
     dir = dirname(dir);
   }

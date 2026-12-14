@@ -304,6 +304,8 @@ function repoIssueMessage(code: SyncIssue['code'], repoRel: string): string {
       return `${where}: 일반 파일이나 폴더가 아니라 동기화하지 않았습니다.`;
     case 'IO_ERROR':
       return `${where}: 읽거나 쓰지 못했습니다. 다시 시도해도 실패했습니다.`;
+    case 'REPO_WRITE_REJECTED':
+      return `${where}: 저장소 반영이 거부되어 이 변경을 클론에 쓰지 못했습니다. 작업 공간 파일은 그대로 둡니다.`;
     default:
       return `${where}: 동기화하지 못했습니다(${code}).`;
   }

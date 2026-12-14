@@ -11,6 +11,13 @@ export {
   sha256hex,
 } from './fs-util.js';
 export { scanRepoVersions } from './scan.js';
+export {
+  type RepoExpect,
+  type RepoWrite,
+  type RepoWriteResult,
+  type RepoWriter,
+  directRepoWriter,
+} from './repo-writer.js';
 export { type CopyKind, copyStamp, draftCopyOriginal, freeCopyName } from './copy-name.js';
 export {
   RecordError,
