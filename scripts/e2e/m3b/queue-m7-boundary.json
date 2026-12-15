@@ -170,7 +170,7 @@
       "step": "containerCheck",
       "window": "container",
       "label": "r3-clone-unchanged",
-      "argv": ["sh", "-c", "for n in aaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbba cccccccccccccccccccccccccccca NOT-BASE32; do if [ -e \"/repo/$n\" ] || [ -L \"/repo/$n\" ]; then exit 1; fi; done; t=$(find /repo \\( -path /repo/.git -o -path /repo/jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj \\) -prune -o -name '.sbtmp-*' -print | wc -l); [ \"$t\" -eq 0 ] || exit 2; [ -z \"$(ls -A /outbox)\" ] || exit 4; exit 0"],
+      "argv": ["sh", "-c", "for n in aaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbba cccccccccccccccccccccccccccca NOT-BASE32; do if [ -e \"/repo/$n\" ] || [ -L \"/repo/$n\" ]; then exit 1; fi; done; f=$(find /repo \\( -path /repo/.git -o -path /repo/jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj \\) -prune -o -name '.sbtmp-*' -print) || exit 3; [ -z \"$f\" ] || exit 2; o=$(ls -A /outbox) || exit 5; [ -z \"$o\" ] || exit 4; exit 0"],
       "expectExit": 0
     },
     { "step": "mark", "window": "container", "label": "r3-applied" },
