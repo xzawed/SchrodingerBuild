@@ -44,6 +44,20 @@ test('rust checks are the ones checkTools ran', () => {
     [['cargo', '--version'], '^cargo 1\\.88\\.', 'm'],
     [['rustup', 'component', 'list', '--installed'], '^rust-src\\b', 'm'],
     [['tini', '--version'], '^tini version', 'm'],
+    // M8 design 5.1 and spike S2 (P2): the debug adapter entry script, LLVM 19, and the toolchain's display scripts.
+    [['bash', '-lc', 'command -v lldb-dap'], '^\\/usr\\/local\\/bin\\/lldb-dap$', 'm'],
+    [['lldb', '--version'], '^lldb version 19\\.', 'm'],
+    [
+      ['sh', '-c', 'test -f /usr/local/share/sbuild-rust-lldb/lldb_lookup.py && test -f /usr/local/share/sbuild-rust-lldb/lldb_commands && echo ok'],
+      '^ok$',
+      'm',
+    ],
+    // The first line exactly, so a CR the checker's trim() and a regex `$` would let through fails.
+    [
+      ['sh', '-c', `test -x /usr/local/bin/lldb-dap && awk 'NR == 1 { if ($0 == "#!/bin/sh") print "lf"; exit }' /usr/local/bin/lldb-dap`],
+      '^lf$',
+      'm',
+    ],
   ]);
 });
 

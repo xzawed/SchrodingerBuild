@@ -2,7 +2,15 @@ import { join } from 'node:path';
 import { BUILTIN_DEV_IMAGES } from '@sbuild/ext-protocol';
 import { describe, expect, test } from 'vitest';
 import { devCacheTarget } from '../src/container.js';
-import { COMMON_MACHINE_SETTINGS, LANGUAGES, devImagePickItems, languageProblems, type LanguageEntry } from '../src/languages.js';
+import {
+  COMMON_MACHINE_SETTINGS,
+  LANGUAGES,
+  LLDB_DAP_PATH,
+  RUST_ANALYZER_VSIX,
+  devImagePickItems,
+  languageProblems,
+  type LanguageEntry,
+} from '../src/languages.js';
 
 // Phase-1 roadmap design 6.2: one entry per language, and a check that names what a language still lacks.
 const REPO_ROOT = join(__dirname, '..', '..', '..');
@@ -65,7 +73,7 @@ test('C/C++ settings point the extensions at the image tools and open ASLR', () 
   expect(LANGUAGES.cpp.settings).toEqual({
     'clangd.path': '/usr/bin/clangd',
     'clangd.checkUpdates': false,
-    'lldb-dap.executable-path': '/usr/bin/lldb-dap-19',
+    'lldb-dap.executable-path': '/usr/local/bin/lldb-dap',
     'lldb-dap.initCommands': ['settings set target.disable-aslr false'],
     'lldb-dap.disableASLR': false,
   });
@@ -117,11 +125,43 @@ test('every language that can skip an extension has a skip notice', () => {
   }
 });
 
-test('the Rust skip notice keeps its ID and text', () => {
+test('the Rust skip notice keeps its ID and names lldb-dap', () => {
   expect(LANGUAGES.rust.skipNotice).toEqual({
     id: 'rustAnalyzerUnsupportedArch',
-    text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 Cursor용 rust-analyzer가 없어 설치하지 않습니다. 디버거(CodeLLDB)만 설치합니다.',
+    text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 Cursor용 rust-analyzer가 없어 설치하지 않습니다. 디버거(lldb-dap)만 설치합니다.',
   });
+  expect(LANGUAGES.rust.skipNotice?.text).not.toContain('CodeLLDB');
+});
+
+// M8 design 5.2, G1 and G6: the LLVM debugger on every editor and architecture, CodeLLDB on none.
+test('Rust bundles carry lldb-dap and never CodeLLDB', () => {
+  const lldbDap = { id: 'llvm-vs-code-extensions.lldb-dap', from: 'gallery' };
+  expect(LANGUAGES.rust.bundle('code', 'amd64')).toEqual({ items: [{ id: 'rust-lang.rust-analyzer', from: 'gallery' }, lldbDap], skipped: [] });
+  expect(LANGUAGES.rust.bundle('cursor', 'amd64')).toEqual({
+    items: [{ id: 'rust-lang.rust-analyzer', from: 'vsix', resource: RUST_ANALYZER_VSIX }, lldbDap],
+    skipped: [],
+  });
+  for (const arch of ['arm64', undefined]) {
+    expect(LANGUAGES.rust.bundle('cursor', arch)).toEqual({ items: [lldbDap], skipped: ['rust-lang.rust-analyzer'] });
+  }
+  for (const editor of ['cursor', 'code'] as const) {
+    for (const arch of ['amd64', 'arm64', undefined]) {
+      expect(LANGUAGES.rust.bundle(editor, arch).items.map((i) => i.id)).not.toContain('vadimcn.vscode-lldb');
+    }
+  }
+});
+
+// M8 design 5.3: the debug engine is the Rust entry's only setting; the lldb-dap keys stay with C/C++.
+test('Rust settings pick lldb-dap for rust-analyzer and own no lldb-dap key', () => {
+  expect(LANGUAGES.rust.settings).toEqual({ 'rust-analyzer.debug.engine': 'llvm-vs-code-extensions.lldb-dap' });
+  expect(LANGUAGES.rust.settingPrefixes).toEqual(['rust-analyzer.']);
+  expect(Object.keys(LANGUAGES.rust.settings).some((k) => k.startsWith('lldb-dap.'))).toBe(false);
+});
+
+// M8 spike S2 (P2): the extension reads this setting before PATH, so it names the path both images have.
+test('the C/C++ adapter path is LLDB_DAP_PATH', () => {
+  expect(LANGUAGES.cpp.settings['lldb-dap.executable-path']).toBe(LLDB_DAP_PATH);
+  expect(LLDB_DAP_PATH).toBe('/usr/local/bin/lldb-dap');
 });
 
 test('the C# skip notice names the C# extension, not rust-analyzer', () => {
