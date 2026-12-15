@@ -1,7 +1,7 @@
 # M8 Rust 디버거 설계: CodeLLDB 대신 `lldb-dap`
 
 - 작성: 2026-12-15
-- 상태: **승인 대기.** Grok의 읽기 전용 의견(접근, 설정 자리, 스파이크 순서, 바뀌는 파일)을 받아 Claude가 정했다. 구현자 점검(설계만 읽고 계획을 세울 사람의 질문 하나: 옛 바탕의 바꾼 Rust 이미지 → 5.10)과 Grok 설계 검토(MUST 1·SHOULD 3·NIT 3)를 반영했다.
+- 상태: **승인 대기.** Grok의 읽기 전용 의견(접근, 설정 자리, 스파이크 순서, 바뀌는 파일)을 받아 Claude가 정했다. 구현자 점검(설계만 읽고 계획을 세울 사람의 질문 하나: 옛 바탕의 바꾼 Rust 이미지 → 5.10)과 Grok 설계 검토 두 번(첫 검토 MUST 1·SHOULD 3·NIT 3, 재검토 SHOULD 2·NIT 1. 재검토는 5.10의 판단에도 동의했다)을 반영했다.
 - 상위 문서: 로드맵(`2026-12-11-phase1-completion-roadmap-design.md`) 7장 W10 순서 2. M3-B 설계(`2026-11-28-m3b-dev-loop-design.md`) 5.2(확장 묶음), 5.3(Rust 이미지), 5.4(디버그), 9장 L3, 11장 "LLVM `lldb-dap`을 CodeLLDB 대신 쓸 수 있는지". M5 언어 설계(`2026-12-12-m5-languages-design.md`) 5장의 C/C++ 디버거 판단(`lldb-dap`, ASLR 설정). 이 범위 안에서 이 문서와 다르면 이 문서가 우선한다.
 - 범위: Rust 개발 이미지, Rust 확장 묶음과 Machine 설정, 남은 CodeLLDB 안내, 예제와 실측 하네스, 문서. C/C++ 이미지와 CLI(`sbuild build`·`run`)는 바꾸지 않는다.
 
@@ -118,7 +118,8 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 - 이미지에 어댑터가 없으면(5.10) 이 알림 대신 5.10의 알림을 띄운다. 그때 CodeLLDB를 지우라고 하면 남은 디버그 수단까지 없앤다.
 - 문구(예): "SchrodingerBuild: 컨테이너 확장 볼륨에 CodeLLDB(vadimcn.vscode-lldb)가 남아 있습니다. 이제 Rust 디버그는 lldb-dap을 씁니다. `"type": "lldb"` 실행 설정은 CodeLLDB가 있는 동안만 동작하고, CodeLLDB는 처음 쓸 때 인터넷에서 실행 파일을 받습니다. 쓰지 않으면 확장 보기에서 제거하세요." 경로나 평문 이름은 없다.
 - **한 번:** 프로필마다 한 번이다. `globalState`는 편집기 프로필의 것이라, 같은 프로필의 다음 세션에는 띄우지 않고 새 프로필(격리된 실측 프로필 포함)에서는 다시 띄운다. 기록은 알림을 띄운 뒤에 쓰고, 알림은 기다리지 않는다(지금의 생략 알림처럼 `void`). 다른 언어의 컨테이너에서는 띄우지 않는다(볼륨을 함께 쓰므로 C/C++에서 일부러 쓰는 것일 수 있다).
-- 판단은 `vscode` 없는 모듈(`extension-bundles.ts`)에 두고 시험한다. 입력은 언어, 확장 목록, 어댑터 확인 결과(5.10), 이미 알렸는지다. 띄우는 것은 `container-window.ts`다.
+- **기록은 알림마다 따로다.** 이 알림과 5.10 알림은 서로 다른 `globalState` 기록을 쓴다. 하나를 쓰면 좋은 이미지에서 이 알림을 본 프로필이 나중에 옛 이미지를 열어도 5.10 알림을 못 보고, 그 반대도 같다.
+- 판단은 `vscode` 없는 모듈(`extension-bundles.ts`)에 두고 시험한다. 입력은 언어, 확장 목록(또는 읽기 실패), 어댑터 확인 결과(있음·없음·확인 실패, 5.10), 알림마다 이미 알렸는지다. 띄우는 것은 `container-window.ts`다.
 
 ### 5.5 Rust 값 표시
 
@@ -168,9 +169,10 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 
 옛 판의 `sbuild-dev-rust`(bookworm)를 바탕으로 만든 바꾼 이미지에는 `lldb-dap`이 없다. 라벨은 `rust`라서 M8 뒤에는 `lldb-dap` 확장과 설정(없는 `/usr/bin/lldb-dap-19`, `rust-analyzer.debug.engine`)을 받는다. 새 볼륨이면 Rust 디버그가 되지 않고, CodeLLDB가 남은 볼륨이면 `"type": "lldb"` 설정만 된다. 그 상태에서 5.4 알림을 따라 CodeLLDB를 지우면 디버그 수단이 모두 없어진다.
 
-- **감지하고 알린다 [설계자 판단].** Rust 컨테이너를 시작할 때 이미지에 어댑터(`/usr/bin/lldb-dap-19`, 실행 가능)가 있는지 한 번 본다(고정 스크립트, `execScript`). 없으면 알림을 띄운다: "SchrodingerBuild: 이 Rust 컨테이너 이미지에는 디버그 어댑터(lldb-dap)가 없어 Rust 디버그가 되지 않습니다. 바꾼 개발 이미지를 쓰면 지금 판의 sbuild-dev-rust를 바탕으로 다시 만드세요." 그 컨테이너에서는 5.4 알림을 띄우지 않는다. 기본 이미지에는 늘 있다(이미지 검사).
-  - 확인하지 못하면(명령 실패, 시간 초과) 어느 알림도 띄우지 않는다. 잘못된 안내보다 안내 없음이 낫다.
-  - 한 번: 5.4와 같은 규칙(프로필마다, 기록은 띄운 뒤). 다시 만든 이미지로 바꾸면 띄울 일이 없다.
+- **감지하고 알린다 [설계자 판단].** Rust 컨테이너를 시작할 때 이미지에 어댑터가 있는지 한 번 본다(고정 스크립트, `execScript`). 보는 파일은 공유 설정 `lldb-dap.executable-path`가 가리키는 경로다(지금 `/usr/bin/lldb-dap-19`, 실행 가능). 확장은 PATH의 `lldb-dap`을 먼저 찾지만, Machine 설정이 읽힌 뒤에는 그 설정이 쓰이므로 설정의 경로가 기준이다. 5.5 P2로 설정이 바뀌면 확인 경로도 같이 바뀐다(같은 상수를 쓴다). 없으면 알림을 띄운다: "SchrodingerBuild: 이 Rust 컨테이너 이미지에는 디버그 어댑터(lldb-dap)가 없어 Rust 디버그가 되지 않습니다. 바꾼 개발 이미지를 쓰면 지금 판의 sbuild-dev-rust를 바탕으로 다시 만드세요." 그 컨테이너에서는 5.4 알림을 띄우지 않는다. 기본 이미지에는 늘 있다(이미지 검사).
+  - 확인하지 못하면(명령 실패, 시간 초과) 어느 알림도 띄우지 않는다. 잘못된 안내보다 안내 없음이 낫다. 확장 목록을 읽지 못한 것은 5.4 알림만 막는다. 어댑터가 없다고 확인됐으면 5.10 알림은 띄운다.
+  - **시간 상한은 짧게 둔다.** `execScript`의 기본 상한은 60초다. 이 확인은 Rust 세션마다 돌고 같은 함수의 설치와 알림이 그것을 기다리므로, 확장 목록 읽기와 같은 짧은 상한(지금 15초)을 준다. 세션 시작은 이 함수를 기다리지 않는다(`container-window.ts`의 `void this.ensureLanguageExtension()`). 확인은 설치 여부를 바꾸지 않는다. 확장 목록 읽기와 한 번의 `docker exec`로 묶을지는 구현자 재량이다.
+  - 한 번: 5.4와 같은 규칙(프로필마다, 기록은 띄운 뒤)이고, 기록은 5.4와 따로다. 다시 만든 이미지로 바꾸면 띄울 일이 없다.
 - 그 컨테이너만 Machine 설정을 달리하지는 않는다. 모든 컨테이너가 같은 병합 설정을 받는 구조(`machineSettings`)를 바꾸지 않고, 알림이 다시 만들라고 안내한다.
 - 거부(`customImageRejected`)하지 않는다. 편집, 언어 서버, 시험은 되기 때문이다. CodeLLDB를 대신 설치하지도 않는다(G1).
 - 대안과 판단: 문서만 고치기(0.2.1의 감시 프로세스 문단과 같다)는 그때와 달리 되던 디버그가 조용히 깨지고 5.4 알림이 잘못 안내하므로 모자란다. 거부는 디버그 하나 때문에 편집을 막는다.
@@ -180,7 +182,7 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 계획의 작업마다 먼저 실패하는 시험을 쓴다.
 
 - **언어 항목** (`packages/ext-ui/test/languages.test.ts`): Rust 묶음이 세 경우(VS Code, Cursor amd64, Cursor arm64) 모두 `llvm-vs-code-extensions.lldb-dap`을 갖고 `vadimcn.vscode-lldb`를 갖지 않는다. Rust 설정이 `rust-analyzer.debug.engine` 하나이고 `lldb-dap.` 키가 없다. `machineSettings()`에 C/C++의 `lldb-dap.*`과 Rust의 키가 함께 있다. 생략 알림 문구에 CodeLLDB가 없다.
-- **묶음** (`extension-bundles.test.ts`): 기대값을 바꾼다(Cursor arm64는 `lldb-dap` 하나, rust-analyzer 뺌). 알림 판단(5.4, 5.10): Rust이고 어댑터가 있고 목록에 CodeLLDB가 있으면 CodeLLDB 알림, `.obsolete`에만 있으면 없음, 설치할 것이 없는 목록(이미 `lldb-dap`이 있음)에서도 같은 판단, 다른 언어면 없음, 목록 실패면 없음, 이미 알렸으면 없음. 어댑터가 없으면 어댑터 알림만 있고 CodeLLDB 알림은 없음, 어댑터 확인 실패면 둘 다 없음. 알림 문구에 경로가 없음.
+- **묶음** (`extension-bundles.test.ts`): 기대값을 바꾼다(Cursor arm64는 `lldb-dap` 하나, rust-analyzer 뺌). 알림 판단(5.4, 5.10): Rust이고 어댑터가 있고 목록에 CodeLLDB가 있으면 CodeLLDB 알림, `.obsolete`에만 있으면 없음, 설치할 것이 없는 목록(이미 `lldb-dap`이 있음)에서도 같은 판단, 다른 언어면 없음, 목록 실패면 CodeLLDB 알림 없음, 이미 알렸으면 없음. 어댑터가 없으면 어댑터 알림만 있고 CodeLLDB 알림은 없음, 목록을 읽지 못해도 어댑터가 없으면 어댑터 알림, 어댑터 확인 실패면 둘 다 없음. 두 알림의 기록이 따로임: CodeLLDB 알림을 이미 띄운 프로필도 어댑터 알림을 띄우고, 그 반대도 같다. 알림 문구에 경로가 없음.
 - **이미지 검사** (`images/image-checks.test.mjs`): Rust 목록에 5.1의 검사가 있다. 실제 검사는 `pnpm images:test`(이미지가 바뀌므로 이 마일스톤의 검사에 넣는다).
 - **큐** (`dev-queue.test.ts`): Rust 큐의 설치 기다림이 `lldb-dap`을 기다리고 CodeLLDB를 기다리지 않는다. 첫 `debugRun`의 상한은 그대로다(다른 언어 큐 시험이 따라 쓴다). 값 표시 단계의 모양.
 - **시험이 덮지 못하는 것:** 편집기 안의 디버그, 값 표시, 코드 렌즈, 신뢰 대화 상자는 스파이크와 실측으로 본다.
@@ -225,7 +227,7 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 ## 9. 구현자 재량
 
 - init 파일의 경로와 방법(S2), 스크립트 폴더 링크의 이름, `sourceMap` 대응을 init 파일에 둘지.
-- 알림 ID(32자 미만. 하네스 로그는 32자 이상인 ID를 가린다, `prompt-ids.ts`·`dev-log.ts`)와 문구의 세부, `globalState` 키 이름, 어댑터 확인 스크립트.
+- 알림 ID(32자 미만. 하네스 로그는 32자 이상인 ID를 가린다, `prompt-ids.ts`·`dev-log.ts`)와 문구의 세부, `globalState` 키 이름(알림마다 하나), 어댑터 확인 스크립트와 그것을 확장 목록 읽기와 묶을지.
 - 예제(`scripts/e2e/fixtures/m3b/rust/`)의 빌드 작업 이름, 값 표시용 변수(5.6의 실행 설정 모양과 구성 이름 `m3b-rust`는 정해져 있다).
 - R2에서 어댑터를 기록하는 방법(세션 종류 또는 프로세스).
 - 하네스에 코드 렌즈 디버그 단계를 더할지(R4).
