@@ -409,6 +409,7 @@ FROM sbuild-dev-go:0.2.1
 - 동기화는 파일 모드를 옮기지 않는다. 실행 비트는 저장소에 남지 않아, 되살아난 파일에는 실행 비트가 없다. 빌드 산출물은 `.gitignore`에 두고, 실행할 스크립트는 `sh script.sh`처럼 부른다(위 "실행·시험·디버그", M3-B 실측).
 - 개발 컨테이너의 루트는 읽기 전용이라 `npm install -g`는 실패한다(다른 언어 이미지의 전역 설치와 같다). 도구는 프로젝트의 개발 의존성으로 넣고 `npx`나 `npm run`으로 부른다.
 - 호스트에서 `schrodinger.yml`을 읽을 때 `lstat`으로 일반 파일인지 본 뒤 연다. Windows에는 `O_NOFOLLOW`가 없어, 그 사이에 심볼릭 링크로 바뀌는 경우는 막지 못한다.
+- 세션을 끝낼 때 열려 있던 편집기는 같은 클론의 다음 세션에서 다시 열린다(컨테이너 이름이 클론마다 같다). 그 편집기가 `/workspace`가 다 풀리기 전에 언어 확장을 깨우면, 확장은 작업 공간 설정(`.vscode/settings.json`)이 아직 없는 채로 시작할 수 있다. 시작할 때 한 번만 읽는 설정은 그 창에서 빠진다. 실측된 경우: VS Code 1.150의 rust-analyzer 0.3.3154는 작업 공간 설정의 `rust-analyzer.testExplorer`를 읽지 못해 시험 화면에 시험이 없었다. `sbuild-ui` 0.2.6에서도 같다. 세션을 끝내기 전에 그 언어의 편집기를 닫으면 다음 세션에서 시험을 찾았다. Cursor 3.31(rust-analyzer 0.3.3113)에서는 나오지 않았다([M8 실측](superpowers/reports/2026-12-16-m8-e2e.md) "발견").
 
 ## 충돌 사본 (`.sbuild-conflict-`)
 
@@ -515,7 +516,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 ## Docker Desktop 요구 사항
 
 - Windows의 Docker Desktop(실측은 WSL2 백엔드). 확장은 `docker` 명령으로 컨테이너를 다루므로 PATH에 있어야 한다.
-- 메모리: Docker에는 개발 컨테이너 하나가 쓸 만큼을 남긴다. 언어 서버, 시험, 디버그까지 돈 컨테이너의 최대 메모리는 Node.js가 Cursor 1.53 GiB, VS Code 1.44 GiB(M5-B1 실측), C/C++가 Cursor 1.37 GiB, VS Code 1.27 GiB였다(M5-B2 실측. 디버그 전에 큐가 멈춰 더 떠 있던 Cursor 회차는 1.54 GiB까지). 그래서 Node.js와 C/C++에는 2 GiB 이상을 남긴다. Java는 Cursor 2.23 GiB, VS Code 2.14 GiB였다(M5-B3 실측). 그래서 Java에는 2.5 GiB 이상을 남긴다. C#은 Cursor 1.71 GiB, VS Code 2.00 GiB였다(M5-B4 실측. 감시 서버와 멈춘 디버그가 함께 돈 세션). 그래서 C#에도 2.5 GiB 이상을 남긴다. Rust는 3.01 GiB였다(M3-B 실측 B7). 다른 언어의 권장은 M5 설계 3.9다.
+- 메모리: Docker에는 개발 컨테이너 하나가 쓸 만큼을 남긴다. 언어 서버, 시험, 디버그까지 돈 컨테이너의 최대 메모리는 Node.js가 Cursor 1.53 GiB, VS Code 1.44 GiB(M5-B1 실측), C/C++가 Cursor 1.37 GiB, VS Code 1.27 GiB였다(M5-B2 실측. 디버그 전에 큐가 멈춰 더 떠 있던 Cursor 회차는 1.54 GiB까지). 그래서 Node.js와 C/C++에는 2 GiB 이상을 남긴다. Java는 Cursor 2.23 GiB, VS Code 2.14 GiB였다(M5-B3 실측). 그래서 Java에는 2.5 GiB 이상을 남긴다. C#은 Cursor 1.71 GiB, VS Code 2.00 GiB였다(M5-B4 실측. 감시 서버와 멈춘 디버그가 함께 돈 세션). 그래서 C#에도 2.5 GiB 이상을 남긴다. Rust는 3.01 GiB였다(M3-B 실측 B7). M8(trixie 이미지, `lldb-dap`)에서는 Cursor 2.39 GiB, VS Code 2.82 GiB였다(첫 세션의 빌드와 디버그가 rust-analyzer의 첫 색인과 겹친 때, [M8 실측](superpowers/reports/2026-12-16-m8-e2e.md)). 그래서 Rust에는 3.5 GiB 이상을 남긴다. 다른 언어의 권장은 M5 설계 3.9다.
 - 사용자 seccomp 프로필(`--security-opt seccomp=<파일>`)을 받는 Docker여야 한다. 프로필은 Docker Engine 29.10.1의 기본 프로필에서 만든 것이다. 엔진이 그보다 새것이면, 새 기본 프로필이 새로 허용한 호출은 이 프로필에서 `EPERM`일 수 있다(`docs/operations/plaintext-locations.md` "컨테이너 프로세스의 충돌 덤프").
 - 클론 폴더가 Docker 파일 공유로 컨테이너의 `/repo`에 바인드 마운트된다. 클론 경로에 쉼표, 큰따옴표, 제어 문자가 있으면 편집할 수 없다.
 - 임시본·보관소·보낼 곳 폴더(`%LOCALAPPDATA%\SchrodingerBuild\{drafts,ignored,outbox}\<프로젝트 ID>\<클론 ID>`)도 `/drafts`, `/ignored`, `/outbox`에 바인드 마운트된다. `LOCALAPPDATA` 경로에 같은 문자가 있으면 편집할 수 없다. `LOCALAPPDATA`가 없거나 절대 경로가 아니면 `~/.local/share` 아래를 쓴다.

@@ -215,6 +215,12 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 - **R6 C/C++:** 5.5 P2로 공유 설정을 바꿨을 때만 `queue-cpp.json`의 디버그를 두 편집기에서 다시 잰다.
 - **R7 평문 위치와 메모리:** 표준 canary 검색, 캐시 볼륨 검색, 충돌 덤프 검사(`wsl-crashes` 새 파일 0개. `lldb-dap` 19는 디버그 끝에 비정상 종료할 수 있다). 컨테이너 최대 메모리와 이미지 크기를 적는다.
 
+**[M8 실측]** 결과는 `docs/superpowers/reports/2026-12-16-m8-e2e.md`에 있다. R1–R7이 두 편집기에서 통과했고(R5b는 VS Code), 5.8의 멈춤 조건에는 걸리지 않았다. 다른 점은 셋이다.
+
+- 실측 하네스에 `closeEditors` 단계를 더하고 Rust 큐의 첫 세션 끝에 두었다. 첫 세션 디버그(이 설계로 더한 것)가 연 편집기가 다음 세션에서 작업 공간이 풀리기 전에 다시 열리면, VS Code에서 rust-analyzer가 작업 공간 설정의 `rust-analyzer.testExplorer` 없이 시작해 시험을 찾지 못했다. M8 전 판(0.2.6)도 같아서 이 설계의 회귀가 아니다. 제품은 바꾸지 않고 `docs/extension.md`의 알려진 한계에 적었다.
+- `lldb-dap`(C/C++)과 `lldb-dap-19`(Rust)가 디버그 끝 무렵 한 번씩 비정상 종료했고, 커널이 덤프를 버렸다(R7의 예상대로). 디버그 결과에는 영향이 없었다.
+- 최대 메모리는 Cursor 2.39 GiB, VS Code 2.82 GiB였다(첫 세션). `docs/extension.md`의 Rust 권장을 3.5 GiB 이상으로 적었다.
+
 ## 8. 위험
 
 | 위험 | 영향 | 대응 |
