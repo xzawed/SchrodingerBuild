@@ -29,7 +29,14 @@ export interface LanguageEntry {
 /** The pinned rust-analyzer VSIX for Cursor, in the extension's resources (`pinned-resources.json`). */
 export const RUST_ANALYZER_VSIX = 'rust-analyzer-linux-x64.vsix';
 const RUST_ANALYZER = 'rust-lang.rust-analyzer';
-const CODELLDB = 'vadimcn.vscode-lldb';
+/** The LLVM debugger extension: C/C++ and, from M8, Rust. Its adapter is the image's, not a download. */
+const LLDB_DAP = 'llvm-vs-code-extensions.lldb-dap';
+/**
+ * The debug adapter both lldb-dap images have (M8 spike S2): a link to lldb-dap-19 in the C/C++ image, an entry
+ * script that loads the toolchain's Rust value display in the Rust image. The extension reads
+ * `lldb-dap.executable-path` before it searches PATH, so the setting has to name this path, not lldb-dap-19.
+ */
+export const LLDB_DAP_PATH = '/usr/local/bin/lldb-dap';
 /** The pinned C# fork VSIX for VS Code, in the extension's resources (`pinned-resources.json`). */
 export const CSHARP_VSIX = 'csharp-linux-x64.vsix';
 const CSHARP = 'muhammad-sammy.csharp';
@@ -80,24 +87,27 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
   rust: {
     pickerDescription: 'Rust 1.88 + rust-src',
     caches: { 'cargo-registry': '/root/.cargo/registry', 'cargo-git': '/root/.cargo/git' },
-    settingPrefixes: [],
-    settings: {},
+    settingPrefixes: ['rust-analyzer.'],
+    // The code lens Run/Debug uses lldb-dap even with CodeLLDB left in the shared extensions volume (M8 design 5.3).
+    // The lldb-dap keys themselves stay with C/C++: two entries cannot own one prefix.
+    settings: { 'rust-analyzer.debug.engine': LLDB_DAP },
     /**
      * Cursor's marketplace lags the VS Code engine: rust-analyzer from 0.3.3121 (stable) and 0.4.3115 (nightly) needs
      * VS Code ^1.144, so Cursor gets the last compatible stable release as a pinned linux-x64 VSIX (0.4.x builds are
      * nightlies). Other architectures get none (not measurable here). Only missing IDs are installed, so a new pin
-     * does not replace a rust-analyzer already in a container extensions volume.
+     * does not replace a rust-analyzer already in a container extensions volume. The debugger is the marketplace's
+     * universal lldb-dap on every editor and architecture (M8 design G1, G6).
      */
     bundle: (editor, arch) => {
-      const codelldb: BundleItem = { id: CODELLDB, from: 'gallery' };
-      if (editor === 'code') return { items: [{ id: RUST_ANALYZER, from: 'gallery' }, codelldb], skipped: [] };
-      if (arch !== 'amd64') return { items: [codelldb], skipped: [RUST_ANALYZER] };
-      return { items: [{ id: RUST_ANALYZER, from: 'vsix', resource: RUST_ANALYZER_VSIX }, codelldb], skipped: [] };
+      const lldbDap: BundleItem = { id: LLDB_DAP, from: 'gallery' };
+      if (editor === 'code') return { items: [{ id: RUST_ANALYZER, from: 'gallery' }, lldbDap], skipped: [] };
+      if (arch !== 'amd64') return { items: [lldbDap], skipped: [RUST_ANALYZER] };
+      return { items: [{ id: RUST_ANALYZER, from: 'vsix', resource: RUST_ANALYZER_VSIX }, lldbDap], skipped: [] };
     },
     pulledAlong: {},
     skipNotice: {
       id: 'rustAnalyzerUnsupportedArch',
-      text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 Cursor용 rust-analyzer가 없어 설치하지 않습니다. 디버거(CodeLLDB)만 설치합니다.',
+      text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 Cursor용 rust-analyzer가 없어 설치하지 않습니다. 디버거(lldb-dap)만 설치합니다.',
     },
   },
   node: {
@@ -121,7 +131,9 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
       // The image's tools, so neither extension downloads its own (M5 language design 3.5).
       'clangd.path': '/usr/bin/clangd',
       'clangd.checkUpdates': false,
-      'lldb-dap.executable-path': '/usr/bin/lldb-dap-19',
+      // Rust uses these too (M8): both images have LLDB_DAP_PATH, a link to lldb-dap-19 in the C/C++ image and an entry
+      // script that loads the Rust value display in the Rust image.
+      'lldb-dap.executable-path': LLDB_DAP_PATH,
       // The default seccomp profile refuses lldb's ASLR switch-off. lldb-dap 19 turns it off unless both the target
       // setting and the launch argument say not to (llvm-project#94338, fixed after 19); either one alone still fails
       // with "personality set failed" (M5-B2 measurement). The extension (0.4.1) copies each key into a launch config
@@ -133,7 +145,7 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
     bundle: () => ({
       items: [
         { id: 'llvm-vs-code-extensions.vscode-clangd', from: 'gallery' },
-        { id: 'llvm-vs-code-extensions.lldb-dap', from: 'gallery' },
+        { id: LLDB_DAP, from: 'gallery' },
         { id: 'matepek.vscode-catch2-test-adapter', from: 'gallery' },
       ],
       skipped: [],

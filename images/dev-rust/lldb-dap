@@ -1,0 +1,6 @@
+#!/bin/sh
+# Rust value display (M8 design 5.5 P2): the toolchain's LLDB scripts, loaded as the debugger is created.
+exec /usr/bin/lldb-dap-19 \
+  --pre-init-command 'command script import /usr/local/share/sbuild-rust-lldb/lldb_lookup.py' \
+  --pre-init-command 'command source -s 1 /usr/local/share/sbuild-rust-lldb/lldb_commands' \
+  "$@"
