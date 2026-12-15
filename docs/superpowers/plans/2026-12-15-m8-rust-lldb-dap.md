@@ -5,8 +5,8 @@
 **Goal:** Rust 디버그를 CodeLLDB(`vadimcn.vscode-lldb`) 대신 이미지의 `lldb-dap-19`로 한다. `sbuild-ui`는 CodeLLDB를 더는 설치하지 않고, 볼륨에 남은 것과 어댑터가 없는 이미지를 알린다.
 
 **Architecture:**
-- **이미지:** Rust 개발 이미지의 바탕을 `rust:1.88-trixie`로 옮기고 Debian의 `lldb`(LLVM 19)를 넣는다. C/C++ 이미지와 같은 `/usr/bin/lldb-dap-19`라서 C/C++ 항목의 공유 Machine 설정(`lldb-dap.*`)이 그대로 맞는다.
-- **값 표시:** 툴체인의 표시 스크립트(`lldb_lookup.py`, `lldb_commands`)를 Rust 이미지에서만 불러온다. 방법(init 파일 P1, 진입점 P2)은 Task 1의 스파이크 S2가 정한다.
+- **이미지:** Rust 개발 이미지의 바탕을 `rust:1.88-trixie`로 옮기고 Debian의 `lldb`(LLVM 19)를 넣는다. 어댑터는 C/C++ 이미지와 같은 `/usr/bin/lldb-dap-19`다. 공유 Machine 설정(`lldb-dap.*`)은 `lldb-dap.executable-path`만 두 이미지에 모두 있는 `/usr/local/bin/lldb-dap`으로 바꾼다(Task 1 S2: P2).
+- **값 표시:** 툴체인의 표시 스크립트(`lldb_lookup.py`, `lldb_commands`)를 Rust 이미지에서만 불러온다. Task 1의 스파이크 S2가 P2(진입점)로 정했다(`docs/superpowers/reports/2026-12-15-m8-spikes.md`).
 - **확장:** Rust 묶음의 디버거를 `llvm-vs-code-extensions.lldb-dap`으로 바꾸고, rust-analyzer의 디버그 엔진을 Machine 설정으로 고정한다.
 - **알림 둘:** 판단은 `extension-bundles.ts`(`vscode` 없음)에, 띄우기는 `container-window.ts`의 `ensureLanguageExtension`에 둔다.
 - **실측:** 실측 예제의 실행 설정을 `lldb-dap` 형식으로 바꾸고, 하네스에 값 표시(`debugValues`)와 코드 렌즈 디버그(`lensDebug`) 단계와 어댑터 종류 확인(`debugType`)을 더한다.
@@ -29,19 +29,19 @@
 
 | 무엇 | 정한 것 | 근거 |
 |---|---|---|
-| 바탕 이미지 | `rust:1.88-trixie@sha256:<S1>`. 다이제스트는 멀티 아키텍처 인덱스의 것이다(지금 bookworm 줄과 같은 종류). S1이 `docker buildx imagetools inspect rust:1.88-trixie`로 읽어 이 칸에 적는다 | 설계 5.1 |
-| apt 줄 | `tini procps lldb`. S1이 `--no-install-recommends lldb`로 `python3-lldb-19`가 함께 오는지 본다. 오지 않으면 `python3-lldb-19`를 더하고 이 칸에 적는다 | 값 표시 스크립트를 `command script import`하려면 lldb의 Python이 있어야 한다 |
-| 어댑터 경로 상수 | `packages/ext-ui/src/languages.ts`의 `export const LLDB_DAP_PATH = '/usr/bin/lldb-dap-19'`. C/C++ 설정의 `lldb-dap.executable-path`와 Task 3의 어댑터 확인이 이 상수를 쓴다. P2가 공유 설정을 바꾸면 이 상수만 바꾼다 | 설계 5.10 "같은 상수를 쓴다" |
+| 바탕 이미지 | `rust:1.88-trixie@sha256:f2a17efbe58b00470be6e73dbea79705a789ee20ee8de2dcdaf73c0c6091f1db`. 멀티 아키텍처 인덱스의 다이제스트다(지금 bookworm 줄과 같은 종류). Debian 13.0 | 설계 5.1, S1 |
+| apt 줄 | `tini procps lldb`. S1: `--no-install-recommends lldb`가 `python3-lldb-19`(1:19.1.7-3+b1)를 함께 설치한다. 따로 적지 않는다 | 값 표시 스크립트를 `command script import`하려면 lldb의 Python이 있어야 한다 |
+| 어댑터 경로 상수 | `packages/ext-ui/src/languages.ts`의 `export const LLDB_DAP_PATH = '/usr/local/bin/lldb-dap'`. C/C++ 설정의 `lldb-dap.executable-path`와 Task 3의 어댑터 확인이 이 상수를 쓴다. 이 경로는 C/C++ 이미지에서 `/usr/bin/lldb-dap-19`로의 링크, 새 Rust 이미지에서 진입점이고, 옛 Rust 이미지(bookworm)에는 없다 | 설계 5.10 "같은 상수를 쓴다". S2: `lldb-dap` 0.4.1은 실행 설정의 `debugAdapterExecutable` → 설정 `lldb-dap.executable-path` → PATH 순으로 어댑터를 찾는다 |
 | 표시 스크립트 폴더 | 이미지 빌드 때 `ln -s "$(rustc --print sysroot)/lib/rustlib/etc" /usr/local/share/sbuild-rust-lldb`. 불러오는 것은 `/usr/local/share/sbuild-rust-lldb/lldb_lookup.py`와 `/usr/local/share/sbuild-rust-lldb/lldb_commands`다 | 설계 5.1. 폴더 이름에 아키텍처가 들지 않는다 |
-| 값 표시 방법 | S2가 P1(init 파일 경로) 또는 P2(진입점)를 정해 이 칸에 적는다. P1이면 그 경로에 두 줄(`command script import /usr/local/share/sbuild-rust-lldb/lldb_lookup.py`, `command source -s 0 /usr/local/share/sbuild-rust-lldb/lldb_commands`)짜리 파일을 둔다. P2면 `/usr/local/bin/lldb-dap`을 링크 대신 `exec /usr/bin/lldb-dap-19 --pre-init-command '<첫 줄>' --pre-init-command '<둘째 줄>' "$@"` 셸 스크립트로 둔다(옵션 이름은 S2가 `lldb-dap-19 --help`로 확인한다) | 설계 5.5. `sourceMap` 대응은 init 파일에 두지 않는다. rust-analyzer 코드 렌즈가 스스로 주고, 직접 쓴 설정의 표준 라이브러리 단계 실행은 G3 밖이다 |
-| 값 표시 기대값 | 실측 예제 `show()`의 `text` = `"m3b-text"`, `slice` = `"m3b"`, `numbers`의 자식 `[1]` = `7`(큰따옴표 포함, DAP `variables`의 `value` 그대로). S2가 `lldb-dap`에서 읽은 문자열이 다르면(내용은 읽히지만 모양이 다름) S2의 값으로 이 칸을 고친다. 스크립트 없이 읽은 값(구조체 모양)과 같으면 안 된다 | 설계 G3, R3 |
+| 값 표시 방법 | **P2**(S2). 진입점 `images/dev-rust/lldb-dap`(새 파일, LF는 `images/.gitattributes`가 지킨다): `#!/bin/sh` 한 줄 뒤 `exec /usr/bin/lldb-dap-19 --pre-init-command 'command script import /usr/local/share/sbuild-rust-lldb/lldb_lookup.py' --pre-init-command 'command source -s 1 /usr/local/share/sbuild-rust-lldb/lldb_commands' "$@"`. 이미지에는 `COPY dev-rust/lldb-dap /usr/local/bin/lldb-dap`과 `RUN chmod 0755 /usr/local/bin/lldb-dap`으로 넣는다(`sbuild-watch`와 같은 방법). `-s 1`은 불러온 명령을 디버그 콘솔에 되풀이하지 않는다. 공유 `lldb-dap.executable-path`가 `LLDB_DAP_PATH`로 바뀌므로 Task 5가 C/C++를 다시 잰다(R6) | 설계 5.5. S2: `lldb-dap-19`가 여는 init 파일은 `/root/.lldbinit`과 `/root/.lldbinit-lldb-dap`뿐이고 실행 중 `/root`는 tmpfs다(P1 불가). `sourceMap` 대응은 두지 않는다. rust-analyzer는 `lldb-dap` 엔진에 `sourceMap`을 넘기지 않고(S3), 표준 라이브러리 단계 실행은 G3 밖이다 |
+| 값 표시 기대값 | 실측 예제 `show()`의 `text` = `"m3b-text"`, `slice` = `"m3b"`, `numbers`의 자식 `[1]` = `7`(큰따옴표 포함, DAP `variables`의 `value` 그대로). S2가 두 편집기에서 이 값을 읽었다(CodeLLDB와 같다). 스크립트 없이 읽은 `text`는 `alloc::string::String @ 0x…`다. `Option`(`maybe`)은 값에 주소가 들어 있어 비교하지 않는다 | 설계 G3, R3 |
 | 알림 ID | `rustCodelldbLeftover`(5.4, `info`), `rustDebugAdapterMissing`(5.10, `warn`). `prompt-ids.ts`의 `MESSAGE_IDS`에 더한다 | 32자 미만(하네스 로그 가림, `dev-log.ts`) |
 | 알림 기록 | `state-keys.ts`의 `noticeShownKey(id: RustDebugNotice) => \`sbuild.noticeShown/${id}\``. 값은 `true` | 설계 5.4 "기록은 알림마다 따로다" |
 | 어댑터 확인 | 스크립트 `if [ -x <LLDB_DAP_PATH> ]; then echo present; else echo absent; fi`를 `execScript(name, script, undefined, LIST_TIMEOUT_MS)`로 한 번. 종료 0이고 출력이 `present`면 있음, `absent`면 없음, 그 밖(종료 코드가 0이 아님, 시간 초과의 -1, 다른 출력)은 확인 실패다. 확장 목록 읽기와 묶지 않는다 | `docker exec`의 종료 1은 데몬 오류에도 나오므로 종료 코드만으로 없음을 판단하지 않는다. `listExtensionsScript`는 모든 언어가 쓰므로 바꾸지 않는다 |
 | 실측 예제 | `src/main.rs`의 `compute()` 뒤에 `show()`를 둔다(Task 4 Step 3의 줄 표). 실행 설정 `m3b-rust`: `type: lldb-dap`, `request: launch`, `program: ${workspaceFolder}/target/debug/m3b-rust-fixture`, `cwd: ${workspaceFolder}`, `preLaunchTask: m3b-build`. `initCommands`·`disableASLR`·`sourceMap`은 두지 않는다. 작업 `m3b-build`: 셸 작업 `cargo build --bin m3b-rust-fixture` | 설계 5.6. 실행 설정에 키가 있으면 Machine 설정을 덮는다(M5-B2 계획) |
 | R2 어댑터 기록 | `debugRun`과 새 두 단계에 `debugType`(선택, 문자열). 있으면 멈춘 세션의 `session.type`이 같아야 통과다. 결과에는 `sessionTypeMatches`(참·거짓)만 남긴다 | 설계 9장. 종류 문자열을 로그에 쓰지 않아도 판단된다 |
 | R3 단계 | 새 큐 단계 `debugValues` | 설계 9장 |
-| R4 단계 | 새 큐 단계 `lensDebug`. `vscode.executeCodeLensProvider`로 렌즈를 받아, 지정한 줄의 지정한 명령(`rust-analyzer.debugSingle`) 렌즈를 그 인자로 부른다 | 설계 9장 "하네스에 코드 렌즈 디버그 단계를 더할지": 더한다. S3의 버리는 확장도 같은 방법으로 잰다 |
+| R4 단계 | 새 큐 단계 `lensDebug`. 편집기의 렌즈 목록으로 고른다: 커서를 `lensLine`에 두고 `codelens.showLensesInCurrentLine`, `workbench.action.quickOpenSelectNext`를 `pick`번, `workbench.action.acceptSelectedQuickOpenItem`. rust-analyzer의 렌즈는 Run, Debug 순이라 `pick`은 `1`이다 | 설계 9장 "하네스에 코드 렌즈 디버그 단계를 더할지": 더한다. S3: UI 쪽 확장의 `vscode.executeCodeLensProvider`가 준 rust-analyzer 렌즈에는 두 편집기 모두 명령이 없었다(해석 100개는 60초 안에 답이 없음). 렌즈 목록으로 고르면 두 편집기에서 멈췄다 |
 | R5 측정 | 하네스 로그의 `{"type":"prompt","kind":"message","id":…}` 줄을 세션별로 센다. 큐 단계는 더하지 않는다 | 하네스가 모든 알림 ID를 이미 적는다(`dev-harness.ts`) |
 | R5b 이미지 | `sbuild-e2e-oldrust:m8`: `FROM sbuild-dev-rust:0.2.6`(bookworm, M8 전 판), 라벨 `project=SchrodingerBuild` | 설계 R5b. `sbuild-e2e-` 접두사와 라벨로 골라 지운다(CLAUDE.md) |
 | 판 올림 | Task 2가 `packages/ext-ui/package.json`을 **그때 `origin/master`의 판에서** 하나 올린다(계획을 쓴 때 0.2.6). `sbuild-workspace`와 CLI는 올리지 않는다 | 설계 5.7 |
@@ -64,10 +64,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - **디버그 때문에 확장이 실행 파일을 받지 않는다(G2, 반목표).** 컨테이너 권한과 seccomp 프로필, `--ulimit core=1`은 그대로다. ASLR은 C/C++의 Machine 설정 두 키(`lldb-dap.initCommands: ["settings set target.disable-aslr false"]`, `lldb-dap.disableASLR: false`)로만 연다.
 - **Rust 전용 명령은 C/C++ 세션에서 돌지 않는다(반목표).** 공유 `lldb-dap.initCommands`에 Rust 명령을 넣지 않는다. `sbuild-watch`에 언어 일을 넣지 않는다.
 - **Rust 항목은 `lldb-dap.` 키를 갖지 않는다(5.3).** Rust 항목의 설정은 `rust-analyzer.debug.engine: "llvm-vs-code-extensions.lldb-dap"` 하나, 접두사는 `rust-analyzer.` 하나다.
-- **C/C++의 이미지·설정 값·묶음은 바꾸지 않는다(G5).** P2로 공유 `lldb-dap.executable-path`를 바꿀 때만 예외이고, 그때 Task 5가 C/C++ 디버그를 다시 잰다(R6).
+- **C/C++의 이미지·설정 값·묶음은 바꾸지 않는다(G5).** P2로 공유 `lldb-dap.executable-path`를 바꾸는 것만 예외이고(Task 1 S2), 그래서 Task 5가 C/C++ 디버그를 다시 잰다(R6). C/C++ Dockerfile에서는 틀린 주석만 고친다(Task 2).
 - **사용자의 `launch.json`을 만들거나 고치지 않는다.** 문서로 옮기는 법만 안내한다.
 - **알림 문구에 경로나 평문 이름이 없다.** 알림은 기다리지 않는다(`void`). 기록은 띄운 뒤에 쓴다.
-- **이미지 검사(`TOOL_CHECKS.rust`)에 더한다:** `bash -lc 'command -v lldb-dap'` → `/^\/usr\/local\/bin\/lldb-dap$/m`, `lldb --version` → `/^lldb version 19\./m`, `test -f /usr/local/share/sbuild-rust-lldb/lldb_lookup.py && test -f /usr/local/share/sbuild-rust-lldb/lldb_commands && echo ok` → `/^ok$/m`.
+- **이미지 검사(`TOOL_CHECKS.rust`)에 더한다:** `bash -lc 'command -v lldb-dap'` → `/^\/usr\/local\/bin\/lldb-dap$/m`, `lldb --version` → `/^lldb version 19\./m`, `test -f /usr/local/share/sbuild-rust-lldb/lldb_lookup.py && test -f /usr/local/share/sbuild-rust-lldb/lldb_commands && echo ok` → `/^ok$/m`, `test -x /usr/local/bin/lldb-dap && head -n 1 /usr/local/bin/lldb-dap` → `/^#!\/bin\/sh$/m`(진입점의 실행 비트와 LF 줄 끝, Task 1 뒤 더함).
 - **하네스 결과에는 참·거짓, 개수, 시간, 종료 코드, 줄 번호만 남긴다.** 변수 값과 세션 종류 문자열은 메모리에서 비교만 한다.
 - **판단 로직은 `vscode`를 import하지 않는 모듈에 둔다.** 사용자에게 보이는 문구는 한국어, 코드·식별자·주석은 영어다.
 - **PR 전에:** `pnpm typecheck`, `pnpm build`, `pnpm -r --workspace-concurrency=1 test`, VSIX 패키징 뒤 `node scripts/check-dev-hooks.mjs`, 바꾼 스크립트의 `node --test`, `images/`를 바꾸면 `pnpm images:test`. 숫자를 PR 본문에 적는다.
@@ -77,7 +77,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 1. **볼륨에 CodeLLDB가 남은 사용자의 `"type": "lldb"` 실행 설정:** 사용자는 지금처럼 디버그된다고 기대하지만, CodeLLDB를 지우면 시작하지 않는다. Task 3의 알림이 그것을 말하고, Task 2의 문서가 옮기는 법을 보인다. Task 3의 시험이 알림 문구에 `"type": "lldb"`와 "제거"가 있는지 본다.
 2. **C/C++를 먼저 써서 설치할 것이 없는 볼륨:** `ensureLanguageExtension`이 빠진 확장이 없으면 바로 돌아가므로 알림이 빠지기 쉽다. Task 3의 시험이 "설치할 것이 없는 목록"에서도 같은 판단을 하는지 보고, Task 3 Step 4가 판단을 돌아가기 전에 둔다.
 3. **옛 바탕의 바꾼 Rust 이미지:** 사용자는 편집이 되니 디버그도 된다고 기대한다. Task 3이 어댑터를 확인하고 알린다. 확인 실패(Docker 오류, 시간 초과)를 없음으로 읽으면 좋은 이미지에서 잘못 안내하므로, Task 3의 시험이 종료 코드 1·-1·이상한 출력을 모두 확인 실패로 보는지 본다.
-4. **자기 `initCommands`를 둔 실행 설정:** 값 표시가 남아야 한다(설계 5.5 끝). S2가 편집기에서 잰다. P1·P2 모두 실행 설정의 `initCommands`와 따로 돈다는 것을 Task 1 보고서가 적는다.
+4. **자기 `initCommands`를 둔 실행 설정:** 값 표시가 남아야 한다(설계 5.5 끝). S2가 두 편집기에서 쟀다(남는다). 진입점의 `--pre-init-command`는 실행 설정의 `initCommands`보다 먼저, 따로 돈다.
 5. **실측이 CodeLLDB로 통과하는 것:** 예제가 옛 형식이면 남은 CodeLLDB로 디버그가 된다. Task 4의 시험이 실행 설정의 `type`이 `lldb-dap`이고 Rust 큐의 디버그 단계가 모두 `debugType: "lldb-dap"`을 갖는지 본다.
 
 ---
@@ -114,6 +114,8 @@ M5-A 스파이크(`docs/superpowers/reports/2026-12-12-m5a-spikes.md` "조건")�
 
 - [ ] **Step 4: S3 rust-analyzer 코드 렌즈**
 
+**[M8 스파이크]** 아래 `vscode.executeCodeLensProvider`로는 렌즈 명령을 받지 못해 편집기의 렌즈 목록으로 쟀다(보고서 S3, "계획에서 정한 값"의 R4 단계).
+
 두 편집기(Cursor의 고정 rust-analyzer 0.3.3113, VS Code 마켓 판)에서 Machine 설정에 `rust-analyzer.debug.engine: "llvm-vs-code-extensions.lldb-dap"`를 더한다. 볼륨에 CodeLLDB가 함께 있는 상태로, 버리는 확장이 `vscode.executeCodeLensProvider`로 `src/main.rs`의 렌즈를 받아 `rust-analyzer.debugSingle` 렌즈(`main`과 시험 `adds`)를 그 인자로 부른다. 세션 종류가 `lldb-dap`이고 중단점(22행, 53행)에 멈추는지, 렌즈가 놓인 줄(1부터)을 적는다. `sourceMap`(두 원소 배열의 배열)을 두 편집기의 `lldb-dap` 판이 받는지 적는다.
 
 멈춤: 어느 편집기에서든 코드 렌즈 디버그가 `lldb-dap`으로 멈추지 않으면 설계 5.8의 셋째 항목, Cursor가 마켓의 `lldb-dap`을 설치하지 못하면 넷째 항목이다.
@@ -127,7 +129,8 @@ M5-A 스파이크(`docs/superpowers/reports/2026-12-12-m5a-spikes.md` "조건")�
 ### Task 2: 이미지, 묶음, Machine 설정, 문서
 
 **Files:**
-- Modify: `images/dev-rust/Dockerfile`, `images/image-checks.mjs`(`TOOL_CHECKS.rust`)
+- Create: `images/dev-rust/lldb-dap`(진입점)
+- Modify: `images/dev-rust/Dockerfile`, `images/dev-cpp/Dockerfile`(주석만), `images/image-checks.mjs`(`TOOL_CHECKS.rust`)
 - Modify: `packages/ext-ui/src/languages.ts`(`LLDB_DAP_PATH`, Rust 항목, `skipNotice` 문구, C/C++ 설정이 상수를 씀)
 - Modify: `packages/ext-ui/package.json`(판)
 - Test: `packages/ext-ui/test/languages.test.ts`, `extension-bundles.test.ts`, `container.test.ts`, `images/image-checks.test.mjs`
@@ -147,13 +150,13 @@ M5-A 스파이크(`docs/superpowers/reports/2026-12-12-m5a-spikes.md` "조건")�
   - `('cursor', 'arm64')`와 `('cursor', undefined)` → `{ items: [{ id: 'llvm-vs-code-extensions.lldb-dap', from: 'gallery' }], skipped: ['rust-lang.rust-analyzer'] }`
   - 어느 경우에도 `items`에 `vadimcn.vscode-lldb`가 없다.
 - 새 시험 `Rust settings pick lldb-dap for rust-analyzer and own no lldb-dap key`: `LANGUAGES.rust.settings`가 `{ 'rust-analyzer.debug.engine': 'llvm-vs-code-extensions.lldb-dap' }`, `settingPrefixes`가 `['rust-analyzer.']`다. `Object.keys(LANGUAGES.rust.settings).some((k) => k.startsWith('lldb-dap.'))`은 거짓이다.
-- 새 시험 `the C/C++ adapter path is LLDB_DAP_PATH`: `LANGUAGES.cpp.settings['lldb-dap.executable-path'] === LLDB_DAP_PATH`이고 P1이면 `LLDB_DAP_PATH === '/usr/bin/lldb-dap-19'`다.
+- 새 시험 `the C/C++ adapter path is LLDB_DAP_PATH`: `LANGUAGES.cpp.settings['lldb-dap.executable-path'] === LLDB_DAP_PATH`이고 `LLDB_DAP_PATH === '/usr/local/bin/lldb-dap'`다(Task 1: P2).
 - `skipNotice` 시험: `LANGUAGES.rust.skipNotice?.text`가 `'SchrodingerBuild: 이 컨테이너의 아키텍처에는 Cursor용 rust-analyzer가 없어 설치하지 않습니다. 디버거(lldb-dap)만 설치합니다.'`이고 `CodeLLDB`를 담지 않는다.
 - 있는 시험 가운데 Rust의 CodeLLDB를 기대하는 것(`extension-bundles.test.ts`의 `languageBundle lists each editor's extensions`, 생략 알림 시험)을 위 값으로 바꾼다.
 
-`container.test.ts`: 있는 시험 `machineSettings has the three autosave values from design 7`의 전체 객체 비교(`toEqual`)에 `'rust-analyzer.debug.engine': 'llvm-vs-code-extensions.lldb-dap'`을 더한다. C/C++의 `lldb-dap.*` 세 키는 그 객체에 지금 값 그대로 남는다(Grok 검토: 이 비교를 고치지 않으면 Step 4가 통과하지 못한다).
+`container.test.ts`: 있는 시험 `machineSettings has the three autosave values from design 7`의 전체 객체 비교(`toEqual`)에 `'rust-analyzer.debug.engine': 'llvm-vs-code-extensions.lldb-dap'`을 더한다. C/C++의 `lldb-dap.*` 세 키 가운데 `lldb-dap.executable-path`는 `'/usr/local/bin/lldb-dap'`으로 바꾸고 나머지 둘은 지금 값 그대로다(Grok 검토: 이 비교를 고치지 않으면 Step 4가 통과하지 못한다).
 
-`images/image-checks.test.mjs`: `rust checks are the ones checkTools ran`의 기대 목록 끝에 Global Constraints의 세 검사를 `plain()` 모양으로 더한다.
+`images/image-checks.test.mjs`: `rust checks are the ones checkTools ran`의 기대 목록 끝에 Global Constraints의 네 검사를 `plain()` 모양으로 더한다.
 
 - [ ] **Step 2: 시험이 실패하는지 본다**
 
@@ -163,8 +166,10 @@ Expected: 새 시험과 바꾼 시험이 FAIL(CodeLLDB가 있음, 설정이 비�
 - [ ] **Step 3: 구현한다**
 
 - `languages.ts`: `LLDB_DAP_PATH`를 내보내고 C/C++ 설정이 그것을 쓴다. `CODELLDB` 상수를 지우고 `LLDB_DAP = 'llvm-vs-code-extensions.lldb-dap'`을 둔다(C/C++ 묶음도 이 상수를 쓴다). Rust 항목의 `bundle`·`settingPrefixes`·`settings`·`skipNotice`를 Step 1대로 바꾼다. C/C++ 설정의 주석에 "Rust uses these too (M8): the Rust image has the same adapter path"를 더한다. Rust `bundle`의 주석에서 CodeLLDB를 지운다.
-- `images/dev-rust/Dockerfile`: 바탕과 apt 줄은 "계획에서 정한 값"대로. C/C++ 이미지와 같은 링크(P1) 또는 진입점(P2) 줄과 그 주석, 표시 스크립트 폴더 링크(`RUN ln -s "$(rustc --print sysroot)/lib/rustlib/etc" /usr/local/share/sbuild-rust-lldb`), P1이면 init 파일. 나머지 줄은 그대로다.
-- `images/image-checks.mjs`: `TOOL_CHECKS.rust` 끝에 세 검사.
+- `images/dev-rust/lldb-dap`: "값 표시 방법"의 진입점 스크립트. 첫 줄 뒤에 영어 주석 한 줄(Rust 값 표시, 설계 5.5 P2)을 둔다.
+- `images/dev-rust/Dockerfile`: 바탕과 apt 줄은 "계획에서 정한 값"대로. 진입점의 `COPY`와 `chmod` 줄과 그 주석(확장이 `lldb-dap.executable-path`를 PATH보다 먼저 읽고, 그 설정이 이 경로를 가리킨다), 표시 스크립트 폴더 링크(`RUN ln -s "$(rustc --print sysroot)/lib/rustlib/etc" /usr/local/share/sbuild-rust-lldb`). 나머지 줄은 그대로다.
+- `images/dev-cpp/Dockerfile`: 링크 줄의 주석만 고친다("The lldb-dap extension finds this name on PATH before it reads lldb-dap.executable-path"는 틀렸다. 확장은 설정을 먼저 읽고, 그 설정이 이 경로를 가리키며, Rust 이미지의 같은 경로는 진입점이다). 동작은 그대로다.
+- `images/image-checks.mjs`: `TOOL_CHECKS.rust` 끝에 네 검사.
 - `packages/ext-ui/package.json`: 판을 하나 올린다.
 
 - [ ] **Step 4: 시험이 통과하는지 본다**
@@ -186,7 +191,7 @@ Expected: PASS
 - [ ] **Step 6: 이미지를 실제로 잰다**
 
 Run: `pnpm images:test`
-Expected: Rust를 포함한 모든 이미지가 1–11번 통과(11번은 코어 덤프 검사). 새 `TOOL_CHECKS.rust` 세 검사 통과. 만든 이미지 크기를 PR 본문에 적는다. 이 단계에서 만든 이미지는 `sbuild-` 태그이므로 PR 뒤에 지운다.
+Expected: Rust를 포함한 모든 이미지가 1–11번 통과(11번은 코어 덤프 검사). 새 `TOOL_CHECKS.rust` 네 검사 통과. 만든 이미지 크기를 PR 본문에 적는다. 이 단계에서 만든 이미지는 `sbuild-` 태그이므로 PR 뒤에 지운다.
 
 - [ ] **Step 7: 검사하고 커밋한다**
 
@@ -268,7 +273,7 @@ Expected: PASS
 - Consumes: Task 1의 값 표시 기대값과 렌즈 줄
 - Produces:
   - `dev-debug.ts`: `export async function valueEquals(session: DapSession, frameId: number, variable: string, child: string | undefined, expect: string): Promise<{ found: boolean; matches: boolean }>`. `variableEquals`는 `valueEquals(…, undefined, …)`가 된다.
-  - 큐 단계: `debugRun`에 `debugType?: string`. `{ step: 'debugValues'; config: string; file: string; line: number; values: Array<{ variable: string; child?: string; expect: string }>; debugType?: string; timeoutMs: number }`. `{ step: 'lensDebug'; file: string; lensLine: number; command: string; line: number; debugType?: string; timeoutMs: number }`.
+  - 큐 단계: `debugRun`에 `debugType?: string`. `{ step: 'debugValues'; config: string; file: string; line: number; values: Array<{ variable: string; child?: string; expect: string }>; debugType?: string; timeoutMs: number }`. `{ step: 'lensDebug'; file: string; lensLine: number; pick: number; line: number; debugType?: string; timeoutMs: number }`. `pick`은 그 줄 렌즈 목록에서 0부터 센 자리다.
 
 - [ ] **Step 1: 실패하는 시험을 쓴다**
 
@@ -279,12 +284,12 @@ Expected: PASS
 
 `dev-queue.test.ts`:
 - `debugValues parses`: 위 모양을 받는다. `values`가 비었거나 9개 이상, `variable`·`child`가 `IDENTIFIER`·`/^\[\d{1,4}\]$|^[A-Za-z_][A-Za-z0-9_]{0,63}$/`가 아니거나, `expect`가 비었거나 200자를 넘으면 `QueueError`.
-- `lensDebug parses`: 위 모양을 받는다. `command`는 `/^[A-Za-z][A-Za-z0-9.-]{0,99}$/`, `lensLine`·`line`은 1 이상. `debugType`은 `/^[a-z][a-z0-9-]{0,63}$/`(세 단계 공통).
+- `lensDebug parses`: 위 모양을 받는다. `pick`은 0–9의 정수, `lensLine`·`line`은 1 이상. `command` 키는 받지 않는다(`QueueError`). `debugType`은 `/^[a-z][a-z0-9-]{0,63}$/`(세 단계 공통).
 - `the Rust queue measures lldb-dap`: `queue-rust.json`을 읽어
   - `wait-extensions.sh`를 부르는 모든 단계의 인자에 `llvm-vs-code-extensions.lldb-dap`이 있고 `vadimcn.vscode-lldb`가 없다.
   - `debugRun`·`debugValues`·`lensDebug` 단계가 모두 `debugType: 'lldb-dap'`이다(Review Focus 5). 둘째 세션 첫 `debugRun`의 `timeoutMs`는 `1800000` 그대로다.
   - 첫 세션(`stopEditing` 전)에 `containerCheck` `b9-first-session-lldb-dap`, `runTask m3b-build`, `continueOnFail: true`인 `debugRun`이 이 순서로 있다.
-  - `debugValues` 하나(`file: 'src/main.rs'`, `line: 33`, 값 셋은 "계획에서 정한 값"), `lensDebug` 둘(`lensLine` 37→`line` 22, `lensLine` 52→`line` 53, `command: 'rust-analyzer.debugSingle'`)이 둘째 세션 `debugRun` 뒤, `debugInputs` 앞에 있다.
+  - `debugValues` 하나(`file: 'src/main.rs'`, `line: 33`, 값 셋은 "계획에서 정한 값"), `lensDebug` 둘(`lensLine` 37→`line` 22, `lensLine` 52→`line` 53, `pick: 1`)이 둘째 세션 `debugRun` 뒤, `debugInputs` 앞에 있다.
   - `secretScan` 바로 앞에 `r-no-download`가 있고 `argv`가 `queue-cpp.json`의 `c-no-download`와 같다.
 - `the Rust fixture launches through lldb-dap`: `fixtures/m3b/rust/.vscode/launch.json`의 `m3b-rust`가 "계획에서 정한 값"의 키만 갖는다(`initCommands`, `disableASLR`, `cargo`, `sourceMap` 없음). `tasks.json`에 `m3b-build`(`type: shell`, `command: 'cargo build --bin m3b-rust-fixture'`)가 있다.
 - `the old-image queues`: 두 큐가 구문 분석된다. `queue-m8-old-image-import.json`의 최상위 `importSource`는 `{{fixture:rust-old-image}}`다. `queue-m8-old-image.json`에는 `importSource`와 `sbuild.importCode`가 없고(가져오기 없이 `startEditing`), `writeFile` `schrodinger.yml`(내용 `devImage: rust\n`)이 첫 `stopEditing` 앞에 있다. 이 시험이 쓰는 자리표시자 채우기(`dev-queue.test.ts`의 `fill`)는 지금 `fixture:[a-z]+`만 받으므로 `fixture:[a-z0-9-]+`로 넓힌다(Grok 검토).
@@ -321,7 +326,7 @@ R5b 예제 `rust-old-image/`: `schrodinger.yml`은 `devImage: sbuild-e2e-oldrust
   - `startAndWaitStop`에서 멈춤을 기다리는 부분을 `waitStop(deadline, started)`로 뗀다.
   - `debugRun`: `debugType`이 있으면 `sessionTypeMatches = stop.session.type === step.debugType`를 `ok`에 더하고 결과에 남긴다.
   - `debugValues`: 중단점을 두고 `startAndWaitStop` → 첫 프레임이 `file:line`인지 → 값마다 `valueEquals`. 결과는 `stopped`, `atBreakpoint`, `found`·`matches` 배열(참·거짓), `sessionTypeMatches`, `elapsedMs`. 끝나면 중단점을 지우고 디버그를 멈춘다.
-  - `lensDebug`: 문서를 열고 마감까지 2초마다 `vscode.executeCodeLensProvider`(해석 개수 100)를 불러 `range.start.line === lensLine - 1`이고 `command.command === step.command`인 렌즈를 찾는다. 중단점을 두고, `debugRun`처럼 `onDidStartDebugSession` 구독을 **명령을 부르기 전에** 걸고(`waitStop`은 그 구독이 모은 세션의 프레임만 받는다), 그 렌즈의 명령을 인자 그대로 부른 뒤 `waitStop`. 구독은 `finally`에서 푼다. 결과는 `lensFound`, `stopped`, `atBreakpoint`, `sessionTypeMatches`, `elapsedMs`. 렌즈 인자(경로가 든 실행 정보)는 로그에 쓰지 않는다.
+  - `lensDebug`: 문서를 열어 보이고, 중단점을 두고, `debugRun`처럼 `onDidStartDebugSession` 구독을 **렌즈를 고르기 전에** 건다(`waitStop`은 그 구독이 모은 세션의 프레임만 받는다). 마감까지 되풀이한다: 커서를 `lensLine`의 첫 칸에 두고 보이게 한 뒤 `workbench.action.focusActiveEditorGroup`, 1초 뒤 `codelens.showLensesInCurrentLine`을 기다리지 않고 부르고(빠른 선택이 닫힐 때 끝나는 명령이다), 1.5초 뒤 `workbench.action.quickOpenSelectNext`를 `pick`번(사이 0.3초), `workbench.action.acceptSelectedQuickOpenItem`. 45초 안에 멈추지 않으면 `workbench.action.closeQuickOpen` 뒤 다시 한다(Task 1: Cursor의 시험 렌즈는 두 번째 시도에서 멈췄다). 구독은 `finally`에서 푼다. 결과는 `stopped`, `attempts`, `atBreakpoint`, `sessionTypeMatches`, `elapsedMs`. 렌즈 이름과 실행 정보는 로그에 쓰지 않는다.
 - `queue-rust.json`: Step 1의 "the Rust queue measures lldb-dap"대로. 첫 세션 셋은 B6 검사 뒤, 첫 `stopEditing` 앞이다: `b9-first-session-lldb-dap`(`wait-extensions.sh` `llvm-vs-code-extensions.lldb-dap`, `timeoutMs: 1000000`), `runTask m3b-build`(`timeoutMs: 1800000`), `debugRun m3b-rust` 22행 `answer`=`42`(`timeoutMs: 1800000`, `continueOnFail: true`). 둘째 세션 B9의 두 ID는 `rust-lang.rust-analyzer`, `llvm-vs-code-extensions.lldb-dap`이다. 새 단계의 `timeoutMs`는 `debugValues` 900000, `lensDebug` 둘 다 900000이다.
 - `queue-m8-old-image-import.json`: `queue-rust.json`과 같은 모양이다. 최상위 `importSource: "{{fixture:rust-old-image}}"`. `connect` → `command sbuild.importCode`(`account: "dev1"`, `answers: { "devImage": "rust" }`. 가져오는 첫 세션은 고르기로 기본 이미지를 쓰고, `schrodinger.yml`은 다음 시작부터 읽힌다(`scripts/e2e/README.md`, `container.ts`의 `chooseDevImage`)) → `waitFor wsEngineRunning` → `stopEditing`.
 - `queue-m8-old-image.json`: `connect` → `startEditing`(`switchTimeoutMs: 1800000`) → `waitFor wsEngineRunning` → `wait 60000` → `writeFile schrodinger.yml`(`devImage: rust\n`) → `stopEditing` → `startEditing` → `waitFor wsEngineRunning` → `wait 60000` → `stopEditing`.
@@ -365,7 +370,7 @@ Global Constraints "PR 전에"를 돌린다(`dev-harness.ts`가 바뀌므로 `pn
 | R4 | 같은 회차 | `lensDebug` 둘이 통과 |
 | R5 | VS Code 새 프로필로 `queue-cpp.json` 뒤 같은 프로필로 `queue-rust.json`(Step 1의 볼륨 조건) | 확장 로그에 Rust 세션의 `language bundle: installing` 줄이 없고(설치할 것이 없음), 하네스 로그의 `rustCodelldbLeftover`가 Rust 첫 세션에 한 번, Rust 둘째 세션과 모든 C/C++ 세션에 0번. R2–R4도 이 회차에서 통과 |
 | R5b | 한 편집기, 새 프로필 X로 `queue-m8-old-image-import.json`, 새 프로필 Y로 `queue-m8-old-image.json` | Y의 첫 세션: `rustDebugAdapterMissing` 한 번, `rustCodelldbLeftover` 없음. Y의 둘째 세션(기본 이미지): `rustCodelldbLeftover` 한 번(볼륨에 CodeLLDB가 있을 때), `rustDebugAdapterMissing` 없음 |
-| R6 | P2로 공유 설정을 바꿨을 때만: Cursor로 `queue-cpp.json` | 두 편집기에서 C/C++ 디버그가 통과(VS Code는 R5 회차) |
+| R6 | 공유 설정을 바꿨으므로(Task 1: P2) Cursor로 `queue-cpp.json` | 두 편집기에서 C/C++ 디버그가 통과(VS Code는 R5 회차) |
 | R7 | 모든 회차 | `secretScan`·`b4-cache-scan*` 통과, `wsl-crashes` 새 파일 0개. 컨테이너 최대 메모리와 이미지 크기 |
 
 멈춤: 설계 5.8의 항목이 나오면 요청자에게 묻는다.

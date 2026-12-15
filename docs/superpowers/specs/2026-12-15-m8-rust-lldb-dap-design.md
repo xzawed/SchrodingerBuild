@@ -195,6 +195,13 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 - **S2 값 표시:** `lldb-19 -b`에서 두 스크립트를 불러 `String`·`&str`·`Vec`·`Option`이 내용으로 보이는지 본다. `Vec`은 요약(`size=N`)만이 아니라 펼친 원소의 값까지 본다. 그다음 `lldb-dap-19`가 시작할 때 여는 init 파일 경로를 찾는다(`strace -e openat`, 새 tmpfs `/root`). P1이 안 되면 P2의 진입점을 시험한다(시작 전 명령 옵션이 `lldb-dap-19`에 있는지, 확장이 PATH와 설정 가운데 무엇을 먼저 쓰는지). 편집기(Cursor, VS Code)의 변수 화면에서 같은 네 형식을 확인하고, 실행 설정에 자기 `initCommands`(ASLR 줄 포함)를 둔 경우에도 표시가 남는지 본다(5.5).
 - **S3 rust-analyzer 코드 렌즈:** Cursor의 고정 rust-analyzer 0.3.3113과 VS Code 마켓 판에서 `rust-analyzer.debug.engine: "llvm-vs-code-extensions.lldb-dap"`을 받는지, 볼륨에 CodeLLDB가 함께 있을 때도 코드 렌즈의 Debug(`main`과 시험 하나)가 `lldb-dap`으로 멈추는지 본다. `sourceMap`(두 원소 배열의 배열)을 Open VSX의 `lldb-dap` 0.4.1과 VS Code 마켓 판이 받는지 본다.
 
+**[M8 스파이크]** 결과는 `docs/superpowers/reports/2026-12-15-m8-spikes.md`에 있다. 5.8의 멈춤 조건에는 걸리지 않았다.
+
+- S1: 바탕은 `rust:1.88-trixie@sha256:f2a17efbe58b00470be6e73dbea79705a789ee20ee8de2dcdaf73c0c6091f1db`(Debian 13.0, LLVM 19.1.7)다. `lldb`가 `python3-lldb-19`를 함께 설치한다. ASLR 설정 둘로 시작한다. 이미지는 약 0.55 GB 커진다.
+- S2: `lldb-dap-19`의 init 파일은 `/root` 아래 둘뿐이라 P1은 할 수 없다. P2로 정했다. 확장이 `lldb-dap.executable-path`를 PATH보다 먼저 읽으므로(5.5 P2의 조건) 공유 설정을 `/usr/local/bin/lldb-dap`으로 바꾸고 R6를 한다. 두 편집기에서 값이 CodeLLDB와 같았다. `Option`은 구조가 같고 요약 문자열만 다르다.
+- S3: 두 편집기에서 코드 렌즈 Debug가 `lldb-dap`으로 멈췄다. 5.5의 "rust-analyzer 코드 렌즈는 스스로 `sourceMap`을 준다"는 CodeLLDB에만 맞다. rust-analyzer(0.3.3113, 0.3.3154)는 `lldb-dap` 엔진에 `sourceMap`을 넘기지 않는다. G3 밖이므로 진입점에도 두지 않는다.
+- 실측의 렌즈 단계(R4)는 `vscode.executeCodeLensProvider`로 렌즈 명령을 받지 못해, 편집기의 렌즈 목록(`codelens.showLensesInCurrentLine`)으로 고른다.
+
 ### 7.2 실측 (마지막 작업, 보고서)
 
 두 편집기(Cursor, VS Code 1.144 이상)와 온프레미스 서버(`onprem.mjs`), 새 프로필과 새 클론으로 잰다. 기준은 `queue-rust.json`을 고친 큐다.
