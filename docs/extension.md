@@ -91,10 +91,46 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 
 컨테이너 창에서 편집기의 디버그, 작업(실행), 시험 화면을 그대로 쓴다(M3-B). 언어 확장과 디버거는 연결할 때 설치한다(아래 "언어 확장과 게시자 신뢰"). 실측은 [M3-B 보고서](superpowers/reports/2026-11-28-m3b-e2e.md)다.
 
-- **구성은 사용자가 저장소에 둔다.** 디버그 구성(`.vscode/launch.json`)과 작업(`.vscode/tasks.json`)을 `sbuild`가 만들거나 고치지 않는다. 다른 파일처럼 암호문으로 저장소에 들어간다. 예: Rust는 CodeLLDB(`"type": "lldb"`, `cargo` 빌드), Go는 `"type": "go"`(이미지의 `dlv`), Python은 `"type": "debugpy"`, C/C++는 `"type": "lldb-dap"`(이미지의 `lldb-dap-19`), Java는 `"type": "java"`(`vscjava.vscode-java-debug`), C#은 `"type": "coreclr"`(C# 확장 VSIX의 netcoredbg). 실측에 쓴 예제는 `scripts/e2e/fixtures/m3b/`에 있다.
+- **구성은 사용자가 저장소에 둔다.** 디버그 구성(`.vscode/launch.json`)과 작업(`.vscode/tasks.json`)을 `sbuild`가 만들거나 고치지 않는다. 다른 파일처럼 암호문으로 저장소에 들어간다. 예: Rust는 `"type": "lldb-dap"`(이미지의 `lldb-dap-19`, 아래 "Rust 디버그"), Go는 `"type": "go"`(이미지의 `dlv`), Python은 `"type": "debugpy"`, C/C++는 `"type": "lldb-dap"`(이미지의 `lldb-dap-19`), Java는 `"type": "java"`(`vscjava.vscode-java-debug`), C#은 `"type": "coreclr"`(C# 확장 VSIX의 netcoredbg). 실측에 쓴 예제는 `scripts/e2e/fixtures/m3b/`에 있다.
 - **빌드 산출물은 `.gitignore`에 둔다.** 동기화는 파일 모드(실행 비트)를 옮기지 않는다. 무시하지 않은 산출물(Rust의 `target/` 등)은 저장소로 동기화됐다가 다음 세션에 실행 비트 없이 되살아난다. 그러면 빌드 도구가 그 파일을 실행하지 못한다(실측: `cargo`가 Permission denied로 101). 산출물이 저장소를 키우는 것도 막는다.
 - **시험 화면:** "모두 실행"(`testing.runAll`)은 편집기가 이미 찾은 시험만 돌린다. Go(`golang.go`)와 rust-analyzer는 연 파일의 시험을 찾는다. 시험이 보이지 않으면 시험 파일을 연다. Node.js의 `vitest.explorer`는 작업 공간에 `vitest.config.*`가 있어야 켜지고, 프로젝트의 `node_modules`에 있는 Vitest로 시험을 돌린다. 새 세션의 `node_modules`는 비어 있으므로(tmpfs) 터미널에서 `npm ci`를 먼저 돌리고, 시험 화면의 새로 고침(Refresh Tests)을 누른다. 그 전에는 `vitest.explorer`가 "Vitest not found" 경고를 띄운다. 이 확장은 `node_modules`가 바뀐 것을 스스로 알아채지 않는다. C/C++의 C++ TestMate(`matepek.vscode-catch2-test-adapter`)는 빌드 폴더의 시험 실행 파일(기본으로 `build/`나 `out/` 아래, 이름에 `test`·`Test`·`TEST`가 든 실행 파일)을 찾는다. 빌드한 뒤 시험 화면을 새로 고친다.
 - **C/C++ 디버그와 ASLR:** 기본 seccomp 프로필은 lldb가 ASLR을 끄는 것을 막는다. 그러면 디버그가 시작하지 않는다. 컨테이너 권한은 넓히지 않고, Machine 설정 둘로 ASLR을 켠 채 디버그한다: `lldb-dap.initCommands: ["settings set target.disable-aslr false"]`와 `lldb-dap.disableASLR: false`(M5 설계 5장, 아래 "컨테이너 안 편집기 설정"). 이미지의 `lldb-dap` 19는 lldb 설정과 실행 요청의 `disableASLR`이 모두 "끄지 않음"일 때만 ASLR을 켠 채 실행한다. 하나만 있으면 `personality set failed`로 시작하지 않는다(M5-B2 실측). `lldb-dap` 확장은 실행 설정에 같은 키가 없을 때만 각 값을 쓴다. 그래서 `launch.json`에 자기 `initCommands`를 두면(예: pretty printer) 그 목록에 `"settings set target.disable-aslr false"`를 함께 넣고, `disableASLR`을 두면 `false`로 둔다. 빈 `initCommands` 목록도 Machine 설정의 값을 덮는다.
+- **Rust 디버그:** `sbuild-ui` 0.2.7부터 Rust의 디버거는 `lldb-dap` 확장과 이미지의 `lldb-dap-19`다(M8). CodeLLDB(`vadimcn.vscode-lldb`)는 설치하지 않는다.
+  - 실행 설정은 아래 모양으로 쓴다. 빌드는 셸 작업으로 쓴다. rust-analyzer의 `cargo` 작업 형식은 rust-analyzer가 있어야 하는데, Cursor의 amd64가 아닌 컨테이너에는 rust-analyzer가 없다.
+
+    ```jsonc
+    // .vscode/launch.json
+    {
+      "version": "0.2.0",
+      "configurations": [
+        {
+          "name": "debug <이름>",
+          "type": "lldb-dap",
+          "request": "launch",
+          "program": "${workspaceFolder}/target/debug/<이름>",
+          "cwd": "${workspaceFolder}",
+          "preLaunchTask": "cargo build <이름>"
+        }
+      ]
+    }
+    ```
+
+    ```jsonc
+    // .vscode/tasks.json
+    {
+      "version": "2.0.0",
+      "tasks": [
+        { "label": "cargo build <이름>", "type": "shell", "command": "cargo build --bin <이름>" }
+      ]
+    }
+    ```
+
+  - 실행 설정 없이 rust-analyzer 코드 렌즈의 Run·Debug(`main`과 시험 위)로도 디버그한다. 렌즈의 Debug가 쓰는 디버거는 Machine 설정 `rust-analyzer.debug.engine`이 정한다(아래 "컨테이너 안 편집기 설정").
+  - `"type": "lldb"`(CodeLLDB) 실행 설정은 이전 판이 설치한 CodeLLDB가 컨테이너 확장 볼륨에 남아 있는 동안만 동작한다. `"type": "lldb-dap"`으로 바꾸고 위처럼 `program`과 빌드 작업을 둔다. CodeLLDB의 `cargo` 키(빌드하고 실행 파일을 찾는다)는 `lldb-dap`에 없다.
+  - ASLR은 위 C/C++의 안내가 그대로 해당한다. 실행 설정에 자기 `initCommands`를 두면 그 목록에 `"settings set target.disable-aslr false"`를 함께 넣는다.
+  - 값 표시: 이미지의 `/usr/local/bin/lldb-dap`은 툴체인의 표시 스크립트(`lldb_lookup.py`, `lldb_commands`)를 디버거를 만들 때 불러온 뒤 `lldb-dap-19`를 실행하는 진입점이다. 그래서 `String`, `&str`, `Vec`이 내용으로 보이고, 실행 설정에 자기 `initCommands`를 둬도 남는다(M8 스파이크).
+  - **알려진 차이:** `Option` 같은 열거형은 두 디버거 모두 지금 변형(`Some`)과 그 값을 같은 구조로 보인다. 다만 `lldb-dap`은 줄의 요약이 형식 이름과 주소라서, CodeLLDB가 `value` 줄에 `{0:42}`로 보이던 값을 한 단계 더 펼쳐야 본다. 표시 스크립트가 아니라 디버그 어댑터의 차이라 이미지로 메우지 않는다([M8 스파이크 보고서](superpowers/reports/2026-12-15-m8-spikes.md) S2).
+  - 표준 라이브러리 소스의 경로 대응(`sourceMap`)은 rust-analyzer 코드 렌즈도 진입점도 주지 않는다(M8 스파이크 S3). 그래서 표준 라이브러리 안으로 들어가는 단계 실행은 이 판에서 맞추지 않았고, 재지도 않았다.
 - **C/C++ 언어 서버:** clangd는 빌드 폴더의 `compile_commands.json`을 찾아야 프로젝트의 포함 경로와 플래그를 쓴다. CMake는 `CMAKE_EXPORT_COMPILE_COMMANDS`를 켜고 `build/`에 구성한다. 없으면 clangd가 기본 플래그로 추측한다. 배경 색인은 작업 공간의 `.cache/clangd/index`에 생긴다.
 - **Java 실행 설정:** `launch.json`의 Java 구성에 `projectName`을 넣지 않는다. 그 이름이 jdt.ls가 프로젝트에 붙인 이름과 다르면 디버그 시작이 알림에 붙잡힌다(M5-A 스파이크). `mainClass`만 둔다. 디버그 시작은 다른 파일에 빌드 오류가 있어도 계속한다(Machine 설정 `java.debug.settings.onBuildFailureProceed`, 아래 "컨테이너 안 편집기 설정").
 - **Java의 `target/`:** jdt.ls와 Maven이 컴파일 결과를 작업 공간의 `target/`에 쓴다. `.gitignore`에 `target/`을 둔다(아래 "`.gitignore`"). 무시된 `target/`은 보관소의 기본 제외라 세션을 넘어 남지 않는다.
@@ -312,9 +348,9 @@ ignoredVault:
 |---|---|---|
 | `go` | `golang:1.24-bookworm` | `gopls` 0.18.1, 디버거 `dlv` 1.25.2(Go 1.24에서 빌드되는 마지막 줄) |
 | `python` | `python:3.12-slim-bookworm` | `git` |
-| `rust` | `rust:1.88-bookworm` | `rust-src`(rust-analyzer가 쓴다). `cargo`는 로그인 셸에서도 찾도록 `/etc/profile.d`에 경로를 둔다 |
+| `rust` | `rust:1.88-trixie` | `rust-src`(rust-analyzer가 쓴다). trixie의 LLVM 19 `lldb`(디버그 어댑터 `lldb-dap-19`)와 `/usr/local/bin/lldb-dap` 진입점(툴체인의 값 표시 스크립트를 불러온 뒤 `lldb-dap-19`를 실행한다. 스크립트 폴더는 `/usr/local/share/sbuild-rust-lldb` 링크). `cargo`는 로그인 셸에서도 찾도록 `/etc/profile.d`에 경로를 둔다. `sbuild-ui` 0.2.6까지는 bookworm이었다 |
 | `node` | `node:26-bookworm` | Node 26, npm 11. TypeScript 언어 서버와 디버거는 편집기 내장이다. 네이티브 모듈 빌드(node-gyp)용 `python3`·`make`·`g++`와 `git`이 있는 전체 이미지다. npm 판 확인은 끈다(`NPM_CONFIG_UPDATE_NOTIFIER=false`) |
-| `cpp` | `debian:trixie-slim` | LLVM 19의 `clang`, `clangd`, `lldb`(디버그 어댑터 `lldb-dap-19`, `/usr/local/bin/lldb-dap` 링크), CMake 3.31, Ninja, GoogleTest(`libgtest-dev`), `git`. 다른 이미지와 달리 trixie다. clang, clangd, lldb를 한 도구 체인(LLVM 19)으로 맞추기 위해서다 |
+| `cpp` | `debian:trixie-slim` | LLVM 19의 `clang`, `clangd`, `lldb`(디버그 어댑터 `lldb-dap-19`, `/usr/local/bin/lldb-dap` 링크), CMake 3.31, Ninja, GoogleTest(`libgtest-dev`), `git`. Rust와 함께 trixie다. clang, clangd, lldb를 한 도구 체인(LLVM 19)으로 맞추기 위해서다 |
 | `java` | `eclipse-temurin:21-jdk-noble` | Temurin JDK 21, Maven 3.9.16(`maven:3.9.16-eclipse-temurin-21-noble`의 `/usr/share/maven`만 복사, `/usr/bin/mvn` 링크). 분할 로컬 저장소를 켠다(`MAVEN_ARGS=-Daether.enhancedLocalRepository.split=true`). `java`는 로그인 셸에서도 찾도록 `/etc/profile.d`에 경로를 둔다. jdt.ls는 확장에 든 자기 JRE로 돈다 |
 | `csharp` | `mcr.microsoft.com/dotnet/sdk:10.0`(Ubuntu 24.04) | .NET SDK 10.0(`dotnet`은 `/usr/bin/dotnet`), `git`. 원격 분석을 끈다(`DOTNET_CLI_TELEMETRY_OPTOUT=1`). NuGet의 HTTP 캐시(`NUGET_HTTP_CACHE_PATH`)와 전역 패키지 폴더(`NUGET_PACKAGES`)를 기본값 그대로 적어 둔다. 베이스의 `DOTNET_USE_POLLING_FILE_WATCHER=true`와 `ASPNETCORE_HTTP_PORTS=8080`은 그대로다. Roslyn LS와 netcoredbg는 C# 확장에 들어 있다 |
 
@@ -331,6 +367,7 @@ FROM sbuild-dev-go:0.2.1
 ```
 
 - 감시 프로세스는 바탕 이미지의 것이다. `sbuild-ui` 0.2.1부터 감시 프로세스가 VS Code 에이전트 호스트의 전달 경로를 지운다(아래 "컨테이너 안 편집기 설정"). 0.2.0 이하를 바탕으로 만든 이미지는 다시 만들어야 그 감시가 들어간다. 다시 만들지 않으면 그 경로가 생긴 뒤 바로 지워지지 않는다.
+- `sbuild-ui` 0.2.7부터 Rust 디버그는 이미지의 `lldb-dap`을 쓴다(위 "Rust 디버그"). 0.2.6 이하의 `sbuild-dev-rust`를 바탕으로 만든 이미지에는 `/usr/local/bin/lldb-dap`이 없어 Rust 디버그가 되지 않는다. 지금 판의 `sbuild-dev-rust`를 바탕으로 다시 만든다. 바탕이 bookworm에서 trixie로 바뀌었으므로 더한 패키지의 판이 다를 수 있다.
 
 - 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`(`go`, `python`, `rust`, `node`, `cpp`, `java`, `csharp`)이 있어야 한다. 기본 이미지를 `FROM`으로 쓰면 상속된다. 언어 확장은 이 라벨로 고른다.
 - 거부하는 경우(`customImageRejected`, 컨테이너를 띄우지 않는다):
@@ -524,10 +561,12 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 - `go.toolsManagement.checkForUpdates: "off"`, `go.toolsManagement.autoUpdate: false`: 이미지의 gopls를 그대로 쓴다.
 - `basedpyright.importStrategy: "useBundled"`: 기본값은 `ms-python.python`에 인터프리터를 묻고, 그 확장이 없으면 활성화에 실패한다.
 - `python.languageServer: "None"`, `cursorpyright.disableLanguageServices: true`: `ms-python.debugpy`가 함께 설치하는 `ms-python.python`과 (Cursor의) `anysphere.cursorpyright`의 언어 서버를 끈다(아래 "언어 확장과 게시자 신뢰"). `ms-python.python`의 언어 서버는 이것으로 돌지 않는다. `anysphere.cursorpyright`(1.0.13, Cursor 3.29.9)는 서버 프로세스가 그대로 돌고, 자동 완성·정의·참조만 꺼진다. 서버를 멈추는 설정은 없다. 그래서 Cursor의 Python 컨테이너에서는 basedpyright와 cursorpyright 두 언어 서버가 돈다. cursorpyright는 메모리를 약 163 MiB 더 쓰고, 확장 호스트와 로컬 소켓으로만 주고받는다(TCP 연결 없음). 진단(문제 목록)은 둘 다 낼 수 있다(M3-B 실측 B1).
-- `clangd.path: "/usr/bin/clangd"`, `clangd.checkUpdates: false`, `lldb-dap.executable-path: "/usr/bin/lldb-dap-19"`: C/C++ 확장이 이미지의 clangd와 `lldb-dap`을 쓰고, 실행 중에 자기 판을 내려받지 않게 한다(M5 설계 3.5).
+- `clangd.path: "/usr/bin/clangd"`, `clangd.checkUpdates: false`: C/C++ 확장이 이미지의 clangd를 쓰고, 실행 중에 자기 판을 내려받지 않게 한다(M5 설계 3.5).
+- `lldb-dap.executable-path: "/usr/local/bin/lldb-dap"`: `lldb-dap` 확장(C/C++와 Rust)이 이미지의 디버그 어댑터를 쓰게 한다. C/C++ 이미지에서는 `lldb-dap-19`로의 링크이고, Rust 이미지에서는 값 표시 스크립트를 불러오는 진입점이다(M8). 확장은 이 설정을 PATH보다 먼저 읽고, 설정이 아직 읽히지 않았으면 PATH에서 같은 이름을 찾는다(M8 스파이크). `sbuild-ui` 0.2.6까지는 `/usr/bin/lldb-dap-19`였다.
+- `rust-analyzer.debug.engine: "llvm-vs-code-extensions.lldb-dap"`: rust-analyzer 코드 렌즈의 Debug가 `lldb-dap`으로 디버그하게 한다(M8). 기본값 `auto`가 고르는 순서는 rust-analyzer가 바꿀 수 있고, 이전 판이 설치한 CodeLLDB가 볼륨에 남아 있을 수 있다. 작업 공간 설정(`.vscode/settings.json`)의 같은 키가 Machine 설정보다 앞서므로, 다른 디버거를 쓰려면 거기서 바꾼다.
 - `java.server.launchMode: "Standard"`, `java.configuration.updateBuildConfiguration: "automatic"`, `java.debug.settings.onBuildFailureProceed: true`, `redhat.telemetry.enabled: false`: jdt.ls를 처음부터 표준 모드로 띄우고, `pom.xml`을 고치면 묻지 않고 프로젝트 설정에 반영하고, 다른 파일의 빌드 오류가 디버그 시작을 붙잡지 않게 하고, Red Hat 원격 분석을 보내지 않는다(M5 설계 3.5). 이 키들이 Machine 설정으로 닿는지는 M5-B3 실측에서 잰다.
 - `dotnet.server.useOmnisharp: false`: C# 확장(`muhammad-sammy.csharp`)이 VSIX에 든 Roslyn LS를 쓰게 한다. 기본값인 OmniSharp는 처음 켜질 때 확장 폴더에 내려받는다(M5 설계 7장). M5-B4 실측에서 이 키는 Machine 설정으로 닿았다. 두 편집기 모두 새 프로필의 첫 세션부터 확장 폴더에 `.omnisharp`가 없었고, 컨테이너에 Roslyn LS가 떴다.
-- `lldb-dap.initCommands: ["settings set target.disable-aslr false"]`, `lldb-dap.disableASLR: false`: 디버그할 때 ASLR을 끄지 않게 한다. 기본 seccomp 프로필이 그 끄기를 막아 디버그가 시작하지 않기 때문이다(위 "실행·시험·디버그"). `lldb-dap` 19는 둘이 함께 있어야 한다(llvm-project#94338, M5-B2 실측). 실행 설정에 같은 키가 있으면 Machine 설정의 그 키는 쓰이지 않는다.
+- `lldb-dap.initCommands: ["settings set target.disable-aslr false"]`, `lldb-dap.disableASLR: false`: C/C++와 Rust를 디버그할 때 ASLR을 끄지 않게 한다. 기본 seccomp 프로필이 그 끄기를 막아 디버그가 시작하지 않기 때문이다(위 "실행·시험·디버그"). `lldb-dap` 19는 둘이 함께 있어야 한다(llvm-project#94338, M5-B2 실측). 실행 설정에 같은 키가 있으면 Machine 설정의 그 키는 쓰이지 않는다.
 - `dev.containers.copyGitConfig: false`, `dev.containers.enableSSHAgentForwarding: false`, `dev.containers.enableGPGAgentForwarding: false`: 컨테이너 확장이 호스트의 git 설정(이메일 포함)을 컨테이너 `/root`에 복사하고 호스트의 SSH·GPG 에이전트를 넘기지 않게 한다(M3-B 설계 5.9). 이메일은 컨테이너 파일로 넘기지 않는 값이고, 에이전트가 넘어가면 컨테이너 안 코드가 사용자 키로 서명하거나 접속할 수 있다.
   - **이 설정만으로는 막지 못한다(M3-B 최종 검토에서 실측).** Cursor는 프로필의 첫 세션에서 이 설정을 늦게 읽어 git 설정을 복사하고 호스트 SSH 에이전트(Windows OpenSSH)를 넘겼다. VS Code의 Dev Containers는 이 키들이 `machine` 범위라 Machine 설정으로 닿지 않는다. GPG 에이전트를 넘기고, git 자격 증명 도우미와 호스트 통로(`REMOTE_CONTAINERS_IPC`)를 남겼다.
   - 그래서 컨테이너 창이 연결 직후, 다른 준비보다 먼저 정리하고, 세션 내내 10초마다(컨테이너 검사와 함께) 다시 정리한다(`HOST_FORWARD_CLEANUP_SCRIPT`). 지우는 것: `/root/.gitconfig`, `/root/.config/git/config`, `/root/.ssh/known_hosts`, `/root/.docker/config.json`, GnuPG 소켓 폴더의 소켓(`/root/.gnupg/S.*`), 넘겨진 SSH 소켓과 링크, Dev Containers의 도우미 스크립트, VS Code 에이전트 호스트 경로(`/tmp/vscode-ah-*`, 아래), 그리고 컨테이너 프로세스의 `SSH_AUTH_SOCK`·`REMOTE_CONTAINERS_IPC`가 가리키는 소켓(`/tmp`, `/root`, `/run` 아래만)이다. 소켓을 지우면 새 연결이 막힌다. 로그에는 지운 개수와 남은 개수만 남긴다.
@@ -558,7 +597,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 |---|---|---|
 | Go | `golang.go`(디버거는 이미지의 `dlv`) | 같음 |
 | Python | `detachhead.basedpyright`, `ms-python.debugpy` | 같음 |
-| Rust | rust-analyzer 고정 VSIX(linux-x64), `vadimcn.vscode-lldb`(CodeLLDB) | `rust-lang.rust-analyzer`, `vadimcn.vscode-lldb` |
+| Rust | rust-analyzer 고정 VSIX(linux-x64), `llvm-vs-code-extensions.lldb-dap`(디버거는 이미지의 `lldb-dap-19`. C/C++ 묶음과 같은 확장이라 볼륨에 있으면 건너뛴다). `sbuild-ui` 0.2.6까지는 CodeLLDB(`vadimcn.vscode-lldb`)였다 | `rust-lang.rust-analyzer`, `llvm-vs-code-extensions.lldb-dap` |
 | Node.js | `vitest.explorer`(시험 화면. TypeScript 언어 서버와 디버거는 편집기 내장) | 같음 |
 | C/C++ | `llvm-vs-code-extensions.vscode-clangd`, `llvm-vs-code-extensions.lldb-dap`(디버거는 이미지의 `lldb-dap-19`), `matepek.vscode-catch2-test-adapter`(C++ TestMate, 시험 화면). M5-A 스파이크에서 Cursor가 신뢰를 두 번 물었다 | 같음 |
 | Java | `redhat.java`(jdt.ls), `vscjava.vscode-java-debug`, `vscjava.vscode-java-test`(시험 화면). 셋 다 마켓 확장이고, `vscode-java-test`가 의존하는 둘이 앞의 두 항목이라 함께 설치되는 확장이 없다. 게시자가 둘(`redhat`, `vscjava`)이라 M5-A 스파이크에서 Cursor가 신뢰를 두 번 물었다. Extension Pack for Java(`vscjava.vscode-java-pack`)는 쓰지 않는다 | 같음 |
@@ -568,7 +607,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 - **Cursor의 게시자 신뢰:** Cursor는 아직 신뢰하지 않은 게시자의 확장을 설치할 때 "Do you trust the publisher?"를 묻고, 설치 명령은 그 답을 기다린다. 묻는지는 게시자와 프로필에 따라 다르다(Task 5 확인: `detachhead`, `golang`은 물었고 `ms-python`, `vadimcn`은 묻지 않았다. M3-B 실측에서는 새 프로필에서 `vadimcn`도 물었다). 설치는 배경에서 항목마다 하나씩 하고, 항목마다 최대 10분 기다린다. 편집은 막지 않는다.
 - **거절:** 사용자가 취소하면 설치 명령이 `Canceled` 오류로 끝난다. 그때는 "…를 설치하지 않아 그 확장의 기능(디버그, 언어 기능, 시험 화면 등) 없이 편집을 계속합니다"를 띄운다(`languageExtensionDeclined`). 다른 실패는 기존 "언어 확장을 설치하지 못했습니다"다.
 - **작업 공간 확장:** `sbuild-workspace` VSIX도 Cursor에서 같은 대화 상자를 기다릴 수 있다. 설치 전에 알리고(`workspaceExtensionNotice`) 최대 5분 기다린다. 핑은 이 확장이 준비된 뒤에야 시작하고, 감시 프로세스는 생존 파일이 없으면 컨테이너 시작부터 290초를 센다. 그래서 기다리는 동안 UI 확장이 30초마다 컨테이너의 생존 파일을 직접 갱신한다(고정 스크립트 `touch /run/sbuild/alive`). 편집기가 죽으면 이 갱신도 멈춘다.
-- **rust-analyzer(Cursor):** 정식판 0.3.3121과 시험판(nightly) 0.4.3115부터 VS Code 엔진 `^1.144`를 요구해 Cursor(3.29.9 = 1.128)의 마켓에서 설치되지 않는다. 그래서 `engines.vscode`(`^1.93.0`)가 맞는 마지막 정식판 0.3.3113(2026-11-09)의 linux-x64 VSIX를 `sbuild-ui`에 넣는다(`packages/ext-ui/pinned-resources.json`, 크기와 SHA-256으로 고정). rust-analyzer는 정식판을 0.3.x, 시험판을 0.4.x로 낸다. 이미지가 amd64가 아니면 설치하지 않고 알린다(`rustAnalyzerUnsupportedArch`). CodeLLDB만 설치한다.
+- **rust-analyzer(Cursor):** 정식판 0.3.3121과 시험판(nightly) 0.4.3115부터 VS Code 엔진 `^1.144`를 요구해 Cursor(3.29.9 = 1.128)의 마켓에서 설치되지 않는다. 그래서 `engines.vscode`(`^1.93.0`)가 맞는 마지막 정식판 0.3.3113(2026-11-09)의 linux-x64 VSIX를 `sbuild-ui`에 넣는다(`packages/ext-ui/pinned-resources.json`, 크기와 SHA-256으로 고정). rust-analyzer는 정식판을 0.3.x, 시험판을 0.4.x로 낸다. 이미지가 amd64가 아니면 설치하지 않고 알린다(`rustAnalyzerUnsupportedArch`). `lldb-dap`만 설치한다.
   - 묶음은 컨테이너 확장 볼륨에 없는 확장만 설치한다. 그래서 고정판을 바꿔도 이미 rust-analyzer가 있는 볼륨에는 닿지 않는다. 이미 설치된 확장을 다시 설치하면 Cursor가 게시자 신뢰를 또 묻기 때문이다(설계 5.5).
 - **C# 포크(VS Code):** VS Code 마켓에는 `muhammad-sammy.csharp`가 없다. 그래서 Open VSX의 linux-x64 VSIX 11.10.5-ga83ff0cc93을 `sbuild-ui`에 넣는다(`pinned-resources.json`, 약 82 MB, 크기와 SHA-256으로 고정). Microsoft의 C# 확장(`ms-dotnettools.csharp`)과 C# Dev Kit은 쓰지 않는다(Microsoft 전용 라이선스). 의존 확장 `ms-dotnettools.vscode-dotnet-runtime`은 Microsoft가 게시했지만 MIT이고 Open VSX에도 있다. 서버 CLI가 VSIX의 의존 확장을 받는지 재지 않았으므로 VS Code는 그 확장을 먼저 마켓 항목으로 설치한다. 이미지가 amd64가 아니면 포크와 런타임 확장을 설치하지 않는다.
 - **판 고정:** Cursor의 설치 명령은 `id@판`을 받지 못한다(Task 5 확인: 마켓이 503을 돌려준다). 그래서 마켓 확장은 설치할 때의 최신 판이다. Cursor의 rust-analyzer와 VS Code의 C# 포크만 VSIX 판으로 고정된다.
@@ -577,7 +616,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 
 ## 개발 이미지
 
-- `sbuild-dev-go:<sbuild-ui 버전>`(Go 1.24 + gopls + dlv 1.25.2), `sbuild-dev-python:<sbuild-ui 버전>`(Python 3.12), `sbuild-dev-rust:<sbuild-ui 버전>`(Rust 1.88 + rust-src), `sbuild-dev-node:<sbuild-ui 버전>`(Node.js 26 + npm 11), `sbuild-dev-cpp:<sbuild-ui 버전>`(clang 19 + CMake), `sbuild-dev-java:<sbuild-ui 버전>`(Temurin 21 + Maven 3.9.16), `sbuild-dev-csharp:<sbuild-ui 버전>`(.NET 10 SDK). 확장에 든 Dockerfile로 처음 쓸 때 PC에서 만든다. 라벨 `io.sbuild.dev-image`가 없으면 쓰지 않는다. 베이스와 도구는 위 "기본 개발 이미지".
+- `sbuild-dev-go:<sbuild-ui 버전>`(Go 1.24 + gopls + dlv 1.25.2), `sbuild-dev-python:<sbuild-ui 버전>`(Python 3.12), `sbuild-dev-rust:<sbuild-ui 버전>`(Rust 1.88 + rust-src + lldb 19), `sbuild-dev-node:<sbuild-ui 버전>`(Node.js 26 + npm 11), `sbuild-dev-cpp:<sbuild-ui 버전>`(clang 19 + CMake), `sbuild-dev-java:<sbuild-ui 버전>`(Temurin 21 + Maven 3.9.16), `sbuild-dev-csharp:<sbuild-ui 버전>`(.NET 10 SDK). 확장에 든 Dockerfile로 처음 쓸 때 PC에서 만든다. 라벨 `io.sbuild.dev-image`가 없으면 쓰지 않는다. 베이스와 도구는 위 "기본 개발 이미지".
 - 언어 확장은 컨테이너에 처음 연결할 때 설치한다(아래 "언어 확장과 게시자 신뢰"). 컨테이너가 확장 마켓에 닿지 못하면 "언어 확장을 설치하지 못했습니다" 경고가 뜨고, 편집과 동기화는 계속된다.
 - `sbuild-workspace`는 마켓플레이스 확장이 아니다. UI 확장이 들어 있는 VSIX를 컨테이너에 설치한다. Dev Containers의 `imageConfigs/<이미지>.json`은 마켓플레이스 ID를 설치하므로 이 경로를 쓰지 않는다. 그 자동 설치가 되는지는 실측하지 않았다.
 - 오프라인 PC는 연결된 PC에서 `node scripts/pack-dev-images.mjs`로 저장한 이미지를 `docker load`한다. 태그가 있으면 확장은 다시 빌드하지 않는다. 절차는 `docs/operations/offline-mirror.md`.

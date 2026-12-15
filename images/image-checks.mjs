@@ -19,6 +19,19 @@ export const TOOL_CHECKS = {
     [['cargo', '--version'], /^cargo 1\.88\./m],
     [['rustup', 'component', 'list', '--installed'], /^rust-src\b/m],
     [['tini', '--version'], /^tini version/m],
+    // M8 design 5.1 and spike S2 (P2): the debug adapter entry script, LLVM 19, and the toolchain's display scripts.
+    [['bash', '-lc', 'command -v lldb-dap'], /^\/usr\/local\/bin\/lldb-dap$/m],
+    [['lldb', '--version'], /^lldb version 19\./m],
+    [
+      ['sh', '-c', 'test -f /usr/local/share/sbuild-rust-lldb/lldb_lookup.py && test -f /usr/local/share/sbuild-rust-lldb/lldb_commands && echo ok'],
+      /^ok$/m,
+    ],
+    // The first line exactly: test-images.mjs trims the output and a regex `$` matches before a CR, so a CRLF entry
+    // script (`#!/bin/sh\r`, which the kernel cannot run) would pass a `head -n 1` check.
+    [
+      ['sh', '-c', `test -x /usr/local/bin/lldb-dap && awk 'NR == 1 { if ($0 == "#!/bin/sh") print "lf"; exit }' /usr/local/bin/lldb-dap`],
+      /^lf$/m,
+    ],
   ],
   node: [
     [['node', '--version'], /^v26\./m],
@@ -32,7 +45,7 @@ export const TOOL_CHECKS = {
     [['clangd', '--version'], /clangd version 19\./m],
     [['cmake', '--version'], /^cmake version 3\.31\./m],
     [['ninja', '--version'], /^1\.\d+/m],
-    // The path the clangd.path setting names, and the link the lldb-dap extension finds on PATH.
+    // The paths the clangd.path and lldb-dap.executable-path settings name.
     [['bash', '-lc', 'command -v clangd'], /^\/usr\/bin\/clangd$/m],
     [['bash', '-lc', 'command -v lldb-dap'], /^\/usr\/local\/bin\/lldb-dap$/m],
     [['tini', '--version'], /^tini version/m],

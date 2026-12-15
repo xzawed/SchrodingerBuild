@@ -19,14 +19,14 @@ test("languageBundle lists each editor's extensions", () => {
   expect(languageBundle('rust', 'cursor', 'amd64')).toEqual({
     items: [
       { id: 'rust-lang.rust-analyzer', from: 'vsix', resource: 'rust-analyzer-linux-x64.vsix' },
-      { id: 'vadimcn.vscode-lldb', from: 'gallery' },
+      { id: 'llvm-vs-code-extensions.lldb-dap', from: 'gallery' },
     ],
     skipped: [],
   });
   expect(languageBundle('rust', 'code', 'amd64')).toEqual({
     items: [
       { id: 'rust-lang.rust-analyzer', from: 'gallery' },
-      { id: 'vadimcn.vscode-lldb', from: 'gallery' },
+      { id: 'llvm-vs-code-extensions.lldb-dap', from: 'gallery' },
     ],
     skipped: [],
   });
@@ -116,7 +116,10 @@ test('Node.js gets the same bundle on any architecture', () => {
 
 test('Cursor skips the rust-analyzer VSIX on other architectures', () => {
   for (const arch of ['arm64', undefined]) {
-    expect(languageBundle('rust', 'cursor', arch)).toEqual({ items: [{ id: 'vadimcn.vscode-lldb', from: 'gallery' }], skipped: ['rust-lang.rust-analyzer'] });
+    expect(languageBundle('rust', 'cursor', arch)).toEqual({
+      items: [{ id: 'llvm-vs-code-extensions.lldb-dap', from: 'gallery' }],
+      skipped: ['rust-lang.rust-analyzer'],
+    });
   }
   // VS Code takes rust-analyzer from the marketplace for any architecture.
   expect(languageBundle('rust', 'code', 'arm64').skipped).toEqual([]);
@@ -137,7 +140,7 @@ test('missingItems uses the extension listing', () => {
   expect(missingItems(['extensions.json', 'golang.go-0.58.0'].join('\n'), items)).toEqual([]);
   expect(missingItems('extensions.json\n', items)).toEqual(items);
   const rust = languageBundle('rust', 'cursor', 'amd64').items;
-  expect(missingItems('rust-lang.rust-analyzer-0.4.3114-linux-x64\n', rust)).toEqual([{ id: 'vadimcn.vscode-lldb', from: 'gallery' }]);
+  expect(missingItems('rust-lang.rust-analyzer-0.4.3114-linux-x64\n', rust)).toEqual([{ id: 'llvm-vs-code-extensions.lldb-dap', from: 'gallery' }]);
 });
 
 test('bundleNotice names pulled-along extensions', () => {

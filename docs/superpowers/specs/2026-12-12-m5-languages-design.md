@@ -83,6 +83,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 | `java` | `java.`, `redhat.` | `java.server.launchMode: "Standard"`, `java.configuration.updateBuildConfiguration: "automatic"`, `java.debug.settings.onBuildFailureProceed: true`, `redhat.telemetry.enabled: false` |
 | `csharp` | `dotnet.` | `dotnet.server.useOmnisharp: false` |
 
+- **[M8 구현]** `cpp` 행의 `lldb-dap.executable-path`는 `sbuild-ui` 0.2.7부터 `/usr/local/bin/lldb-dap`이다. C/C++ 이미지에서는 같은 `lldb-dap-19`로의 링크다. Rust 이미지의 같은 경로는 값 표시 스크립트를 불러오는 진입점이고, 확장이 이 설정을 PATH보다 먼저 읽어 공유 설정을 바꿨다(M8 설계 5.5 P2, M8 스파이크 S2). Rust 항목에는 접두사 `rust-analyzer.`와 `rust-analyzer.debug.engine: "llvm-vs-code-extensions.lldb-dap"`을 더했다.
 - 키의 범위는 모두 `window`나 `machine-overridable`이다(각 확장의 `package.json`, [Open VSX 조회]). Machine 설정이 `window` 키에 닿는 것은 Python의 `python.languageServer`로 쟀다([M3-B] 5.2 `[M3-B 실측]`). Java의 키는 스파이크에서 사용자 설정에만 넣었으므로([스파이크] 134행), Machine 설정으로 같은 효과가 나는지 n.5에서 잰다. 통과 조건: Machine 설정만으로 디버그 시작이 빌드 실패 모달에 붙잡히지 않는다(8장). 안 되면 같은 키를 예제와 실측 예제의 작업 공간 설정(`.vscode/settings.json`)에 두고, 사용자 안내를 `docs/extension.md`에 적는다.
 - 스파이크가 쓴 `java.help.firstView`, `java.help.showReleaseNotes`는 `redhat.java` 1.59.0의 `package.json`에 없다. 설치하지 않는 다른 확장의 키라 넣지 않는다. `clangd.checkUpdates`의 기본값은 이미 `false`다. 기본값이 바뀌어도 내려받지 않게 그대로 적는다.
 - **Cursor는 프로필의 첫 세션에서 Machine 설정을 늦게 읽는다**([M3-B] 5.9). 그래서 설정 전에도 안전한 기본값이 필요하다. C/C++는 이미지에 `lldb-dap`(판 없는 이름)을 PATH에 둔다. C#은 기본값(OmniSharp)이 첫 활성화 때 내려받으므로, 새 프로필 첫 세션에서 `.omnisharp/`가 생기지 않는지 잰다(8장). 생기면 `dotnet.server.useOmnisharp: false`를 실측 예제의 작업 공간 설정에도 두고 다시 잰다. 그래도 생기면 첫 세션의 내려받기를 보고서에 적고 요청자에게 알린다.
@@ -237,6 +238,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   - **도구 체인이 하나다.** clang, clangd, lldb가 모두 LLVM 19이고 게시자도 clangd와 같다.
   - 비용: 기본 seccomp가 lldb의 ASLR 끄기를 막아 설정이 더 필요하다(아래. M5-B2 실측으로 둘). `lldb-dap`의 정식판은 0.4.1(2025-12-18)이고, 그 뒤 항목은 모두 시험판(최신 0.7.20261211)이다([Open VSX 조회], [스파이크] 100행).
   - [로드맵] 3.2의 선택(CMake, clang)은 그대로다. 그 이유 칸의 "Rust의 디버거(CodeLLDB)를 다시 쓸 수 있다"는 이 판단으로 쓰이지 않는다. Rust의 디버거는 바꾸지 않는다(`lldb-dap`으로의 전환은 [로드맵] 4장 P2 그대로).
+    - **[M8 구현]** 그 전환을 M8에서 했다(`docs/superpowers/specs/2026-12-15-m8-rust-lldb-dap-design.md`, `sbuild-ui` 0.2.7). Rust도 이미지의 `lldb-dap-19`를 쓰고, ASLR 키 둘을 C/C++와 함께 쓴다. 공유 설정이 바뀌었으므로 C/C++ 디버그는 M8 실측 R6에서 다시 잰다.
 - **ASLR:** 컨테이너 권한이나 seccomp 완화는 더하지 않는다([M3-B] 2.3). 스파이크는 실행 설정의 `initCommands: ["settings set target.disable-aslr false"]`로 됐고, 실행 설정의 `disableASLR: false`로는 되지 않았다([스파이크] 104–107행). 된 회차의 실행 설정에는 둘이 함께 있었다(아래 `[M5-B2 실측]`). 확장 0.4.1에는 실행 설정의 기본값을 주는 설정 `lldb-dap.initCommands`와 `lldb-dap.disableASLR`이 있다([Open VSX 조회], `package.json`). M5-B2는 이 순서로 재서, ASLR 줄이 없는 `launch.json`이 중단점에서 멈추게 하는 첫 방법을 Machine 설정에 넣는다.
   1. `lldb-dap.initCommands: ["settings set target.disable-aslr false"]`
   2. `lldb-dap.disableASLR: false`

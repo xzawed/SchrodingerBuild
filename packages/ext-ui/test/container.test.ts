@@ -797,9 +797,10 @@ test('machineSettings has the three autosave values from design 7', () => {
     'basedpyright.importStrategy': 'useBundled',
     'python.languageServer': 'None',
     'cursorpyright.disableLanguageServices': true,
+    'rust-analyzer.debug.engine': 'llvm-vs-code-extensions.lldb-dap',
     'clangd.path': '/usr/bin/clangd',
     'clangd.checkUpdates': false,
-    'lldb-dap.executable-path': '/usr/bin/lldb-dap-19',
+    'lldb-dap.executable-path': '/usr/local/bin/lldb-dap',
     'lldb-dap.initCommands': ['settings set target.disable-aslr false'],
     'lldb-dap.disableASLR': false,
     'java.server.launchMode': 'Standard',
@@ -1034,7 +1035,8 @@ test('machineSettings carries the C/C++ keys', () => {
   const s = machineSettings();
   expect(s['clangd.path']).toBe('/usr/bin/clangd');
   expect(s['clangd.checkUpdates']).toBe(false);
-  expect(s['lldb-dap.executable-path']).toBe('/usr/bin/lldb-dap-19');
+  // M8 spike S2: the path both images have (a link in C/C++, the Rust value display entry script in Rust).
+  expect(s['lldb-dap.executable-path']).toBe('/usr/local/bin/lldb-dap');
   expect(s['lldb-dap.initCommands']).toEqual(['settings set target.disable-aslr false']);
   expect(s['lldb-dap.disableASLR']).toBe(false);
 });
