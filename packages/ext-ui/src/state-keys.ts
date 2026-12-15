@@ -1,4 +1,5 @@
 // globalState keys. Values stored under them never hold secrets.
+import type { RustDebugNotice } from './extension-bundles.js';
 
 export function normalizeClonePath(clonePath: string): string {
   return clonePath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -12,6 +13,8 @@ export const installAttemptsKey = (containerName: string) => `sbuild.installAtte
 /** Epoch ms when this profile's container window on that container last closed. */
 export const detachedKey = (containerName: string) => `sbuild.detached/${containerName}`;
 export const detectNoticeKey = (clonePath: string) => `sbuild.detected/${normalizeClonePath(clonePath)}`;
+/** M8 design 5.4 and 5.10: `true` once that notice was shown in this profile. One record per notice. */
+export const noticeShownKey = (id: RustDebugNotice) => `sbuild.noticeShown/${id}`;
 
 /** SecretStorage key of the edit session token. */
 export const editSessionSecretKey = (projectId: string, cloneId: string) => `sbuild.editSession/${projectId}/${cloneId}`;

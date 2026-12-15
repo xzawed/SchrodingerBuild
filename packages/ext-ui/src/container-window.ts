@@ -27,11 +27,24 @@ import {
   listExtensionsScript,
   reloadCanceled,
   sessionDataDirs,
+  type DevImage,
 } from './container.js';
 import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps } from './bundle-cli.js';
 import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
 import { scanClone } from './clone-check.js';
-import { bundleNotice, bundleToInstall, declinedNotice, installOutcome, languageBundle, type BundleItem } from './extension-bundles.js';
+import {
+  RUST_DEBUG_NOTICE_TEXT,
+  adapterState,
+  bundleNotice,
+  bundleToInstall,
+  declinedNotice,
+  installOutcome,
+  languageBundle,
+  rustAdapterScript,
+  rustDebugNotice,
+  type BundleItem,
+  type RustDebugNotice,
+} from './extension-bundles.js';
 import { LANGUAGES } from './languages.js';
 import { END_REPO_APPLY_WAIT_MS, UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
@@ -67,8 +80,8 @@ import {
 import { commitsBehindUpstream } from './repo.js';
 import { SESSION_SCAN_TIMEOUT_MS, SessionScan, sessionScanNotice } from './session-scan.js';
 import { watchRepo } from './repo-watcher.js';
-import { clearWrites, updateTogether } from './state-batch.js';
-import { activeKey, installAttemptsKey, parseActiveRecord, type ActiveRecord } from './state-keys.js';
+import { clearWrites, quietDelayMs, updateTogether } from './state-batch.js';
+import { activeKey, installAttemptsKey, noticeShownKey, parseActiveRecord, type ActiveRecord } from './state-keys.js';
 import { statusText } from './status.js';
 
 /** Version of the bundled sbuild-workspace VSIX, set by esbuild.mjs. */
@@ -211,6 +224,11 @@ export class ContainerWindow {
   private rekeyRequired = false;
   private workspaceReady = false;
   private rekeying = false;
+  /** When this window last wrote the global state (state-batch.ts). `start` sets it: activation may have just written. */
+  private lastStateWriteAt = 0;
+  /** M8 Task 3: a Rust debug notice whose record goes with the import's record write, still to come. */
+  private noticeForImportWrite: RustDebugNotice | undefined;
+  private importRecordWritten = false;
   /** Versions the server answered with 410 KEY_DESTROYED, at the start and on pings. */
   private readonly destroyed = new Set<number>();
 
@@ -238,6 +256,8 @@ export class ContainerWindow {
   }
 
   async start(): Promise<void> {
+    // Activation clears this window's close time just before (extension.ts), when one is stored.
+    this.lastStateWriteAt = performance.now();
     this.ctx.log('container window activated');
     try {
       await this.run();
@@ -555,7 +575,7 @@ export class ContainerWindow {
       await this.end('workspace_lost');
       return false;
     }
-    await ctx.ext.globalState.update(installAttemptsKey(name), attempts + 1);
+    await this.writeState([[installAttemptsKey(name), attempts + 1]]);
     ctx.log(`installing the workspace extension (attempt ${attempts + 1})`);
 
     const vsix = join(ctx.resourcesDir, 'sbuild-workspace.vsix');
@@ -598,7 +618,18 @@ export class ContainerWindow {
   /** No write when nothing is stored: a normal start then writes nothing here (state-batch.ts). */
   private async clearInstallAttempts(): Promise<void> {
     const key = installAttemptsKey(this.name);
-    await updateTogether(this.ctx.ext.globalState, clearWrites(key, this.ctx.ext.globalState.get(key)));
+    await this.writeState(clearWrites(key, this.ctx.ext.globalState.get(key)));
+  }
+
+  /** One change (`updateTogether`), timed for `recordNotice`. No entries is no write. */
+  private async writeState(entries: ReadonlyArray<readonly [key: string, value: unknown]>): Promise<void> {
+    if (entries.length === 0) return;
+    this.lastStateWriteAt = performance.now();
+    try {
+      await updateTogether(this.ctx.ext.globalState, entries);
+    } finally {
+      this.lastStateWriteAt = performance.now();
+    }
   }
 
   private async installWithCommand(vsix: string): Promise<void> {
@@ -630,6 +661,9 @@ export class ContainerWindow {
     const listing = await execScript(this.name, listExtensionsScript(this.record.kind), undefined, LIST_TIMEOUT_MS);
     const missing = bundleToInstall(listing, items);
     if (this.ending !== undefined) return;
+    // M8 design 5.4: decided before the returns below, so a volume with nothing left to install still gets it.
+    await this.rustDebugNotices(devImage, listing);
+    if (this.ending !== undefined) return;
     if (missing === 'listingFailed') {
       this.ctx.log(`listing the container's extensions failed (${listing.code}); installing nothing`);
       this.languageExtensionFailed();
@@ -640,6 +674,46 @@ export class ContainerWindow {
     void this.ctx.prompts.message('languageBundleNotice', 'info', bundleNotice(missing, this.record.kind), undefined);
     if (this.record.kind === 'cursor') this.installBundleInBackground(missing);
     else await this.installBundleWithServerCli(missing);
+  }
+
+  /**
+   * M8 design 5.4 and 5.10, Rust only. The adapter check gets the listing's short limit: the installs wait on it.
+   * The record is written only when a notice shows (once per profile), and never once the end flow has begun: a
+   * write after it drops the session record can store the record again (state-batch.ts).
+   */
+  private async rustDebugNotices(devImage: DevImage, listing: { code: number; stdout: string }): Promise<void> {
+    if (devImage !== 'rust') return;
+    const check = await execScript(this.name, rustAdapterScript(), undefined, LIST_TIMEOUT_MS).catch(() => undefined);
+    const adapter = check === undefined ? 'unknown' : adapterState(check);
+    this.ctx.log(`rust debug adapter check: ${adapter}`);
+    const { globalState } = this.ctx.ext;
+    const shown = {
+      rustCodelldbLeftover: globalState.get(noticeShownKey('rustCodelldbLeftover')) === true,
+      rustDebugAdapterMissing: globalState.get(noticeShownKey('rustDebugAdapterMissing')) === true,
+    };
+    const id = rustDebugNotice({ lang: devImage, listing, adapter, shown });
+    if (id === undefined || this.ending !== undefined) return;
+    this.ctx.log(`rust debug notice: ${id}`);
+    void this.ctx.prompts.message(id, id === 'rustDebugAdapterMissing' ? 'warn' : 'info', RUST_DEBUG_NOTICE_TEXT[id], undefined);
+    await this.recordNotice(id);
+  }
+
+  /**
+   * The notice's record, never as the middle one of three writes within an echo, where the third would store the state
+   * from before it (state-batch.ts, Grok review of #228). With the import's record write when that is still to come;
+   * otherwise once this window's last write is past its echo. Not once the end flow has begun. A record that is never
+   * written (the session ended first) only shows the notice again next time.
+   */
+  private async recordNotice(id: RustDebugNotice): Promise<void> {
+    if (this.record.importPending === true && !this.importRecordWritten) {
+      this.noticeForImportWrite = id;
+      return;
+    }
+    for (let wait = quietDelayMs(performance.now(), this.lastStateWriteAt); wait > 0; wait = quietDelayMs(performance.now(), this.lastStateWriteAt)) {
+      await sleep(wait);
+    }
+    if (this.ending !== undefined) return;
+    await this.writeState([[noticeShownKey(id), true]]);
   }
 
   /**
@@ -1068,7 +1142,12 @@ export class ContainerWindow {
     const { ctx, name } = this;
     const record: ActiveRecord = { ...this.record };
     delete record.importPending;
-    await ctx.ext.globalState.update(activeKey(name), record);
+    // A Rust debug notice decided before this write goes with it: one write instead of two within an echo.
+    this.importRecordWritten = true;
+    const entries: Array<readonly [string, unknown]> = [[activeKey(name), record]];
+    if (this.noticeForImportWrite !== undefined) entries.push([noticeShownKey(this.noticeForImportWrite), true]);
+    this.noticeForImportWrite = undefined;
+    await this.writeState(entries);
     if (this.ending !== undefined) return;
 
     let answer: unknown;

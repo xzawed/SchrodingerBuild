@@ -1,4 +1,5 @@
 // Dev harness only; no vscode, so the tests can load it.
+import { STATE_ECHO_MS } from './state-batch.js';
 
 export interface SettleOptions {
   /** How long the condition must hold in a row. */
@@ -17,7 +18,7 @@ export interface SettleOptions {
  * `sbuild.stopEditing` returned judged a session that ended normally as not stopped (M4 e2e, VS Code 1.149.0, queue
  * 07). The harness also writes its progress after such a step; written in that time, the old state would be stored.
  */
-export const STATE_SETTLE: SettleOptions = { quietMs: 700, timeoutMs: 3000, stepMs: 25 };
+export const STATE_SETTLE: SettleOptions = { quietMs: STATE_ECHO_MS, timeoutMs: 3000, stepMs: 25 };
 
 /**
  * A condition for `holdsFor`: true when `read` returns what it returned at the previous call (the first call compares
