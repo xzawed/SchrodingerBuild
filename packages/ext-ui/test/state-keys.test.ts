@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { cloneTrustFor, cloneTrustKey, parseActiveRecord, parseCloneTrust } from '../src/state-keys.js';
+import { cloneTrustFor, cloneTrustKey, noticeShownKey, parseActiveRecord, parseCloneTrust } from '../src/state-keys.js';
 
 const RECORD = {
   projectId: '0123abcd-4567-89ab-cdef-0123456789ab',
@@ -54,4 +54,11 @@ test('cloneTrustFor trusts a record only for the folder that wrote it', () => {
   expect(cloneTrustFor(undefined, 'C:/src/a')).toBeUndefined();
   expect(cloneTrustFor(rec, 'c:/src/a/')).toEqual(rec);
   expect(cloneTrustFor(rec, 'C:/src/b')).toEqual({ baseline: 'unknown', trusted: false, clonePath: 'C:/src/b' });
+});
+
+// M8 design 5.4 and 5.10: each Rust debug notice has its own once-per-profile record.
+test('noticeShownKey keeps one record per notice', () => {
+  expect(noticeShownKey('rustCodelldbLeftover')).toBe('sbuild.noticeShown/rustCodelldbLeftover');
+  expect(noticeShownKey('rustDebugAdapterMissing')).toBe('sbuild.noticeShown/rustDebugAdapterMissing');
+  expect(noticeShownKey('rustCodelldbLeftover')).not.toBe(noticeShownKey('rustDebugAdapterMissing'));
 });
