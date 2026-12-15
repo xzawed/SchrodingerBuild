@@ -298,6 +298,7 @@ node scripts/e2e/m3b.mjs cleanup --profile c1 --clone-name rust1
 
 - VS Code 1.148은 새 프로필에 실험 온보딩 모달("Sign in to use GitHub Copilot")을 연다. 2026-11-29에는 이 모달이 뜬 채로 첫 컨테이너 연결이 9분 동안 끝나지 않았고, 끈 뒤에는 같은 큐가 이어졌다. 그래서 `prepare`가 끈다.
 - VS Code의 Dev Containers(0.481.0)는 연결마다 기본 WSL 배포판에서 셸을 띄운다(`dev.containers.forwardWSLServices`, `dev.containers.mountWaylandSocket`, 둘 다 기본 켬). 사용자가 꺼 둔 배포판도 다시 켜진다. 둘 다 사용자 범위 설정이라 `sbuild-ui`의 컨테이너 Machine 설정으로는 끌 수 없고, 넘어온 소켓은 호스트 전달 정리가 지운다. 측정은 편집기 기본값으로 하므로 끄지 않는다. 측정 뒤 메모리 회수가 그 배포판 때문에 `partial`이면 사용자에게 알린다.
+- 편집기는 프로필의 로그 세션 폴더(`<이름>-ud\logs\<시각>`)를 최근 10–11개만 남긴다(VS Code 1.150, Cursor 3.31.15. M7 실측). 한 프로필로 `launch`를 열 번 넘게 하면 앞 회차의 확장 로그(`*-SchrodingerBuild.log`)가 사라진다. 판정에 쓸 로그는 회차마다 옮겨 둔다.
 
 큐 템플릿(`scripts/e2e/m3b/`)은 JSON이고 이 PC의 경로를 담지 않는다. 문자열 안의 `{{clone}}`, `{{projectId}}`(`accounts.json`), `{{fixture:<언어>}}`, `{{appData}}`, `{{localAppData}}`, `{{temp}}`, `{{editorKind}}`, `{{rustAnalyzerPin}}`(`packages/ext-ui/pinned-resources.json`의 판) 등은 `launch`가 채운다. `{{devCacheVolume:<캐시>}}`는 그 프로젝트의 의존성 캐시 볼륨 이름(`sbuild-devcache-<프로젝트 ID 앞 8자>-<캐시>`)이 된다. 캐시 이름은 `packages/ext-protocol/src/languages.json`의 `caches`에 있어야 하고, `accounts.json`에 프로젝트 ID가 있어야 한다(M5-B3). 문자열 전체인 `"{{num:sinceMs}}"`는 수(측정 시작 시각, `--since-min` 전, 기본 240분)가 되고, `"{{file:<이름>}}"`는 그 폴더 파일의 글(컨테이너에서 돌릴 스크립트)이 된다. 템플릿마다 실제 파서를 통과하는지는 `dev-queue.test.ts`가 본다. 채우기는 `m3b-render.mjs`에 있고, 모든 큐 템플릿이 `launch`와 같은 키로 채워져 JSON으로 읽히는지는 `m3b-render.test.mjs`(CI)가 본다.
 
