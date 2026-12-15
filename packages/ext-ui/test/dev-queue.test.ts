@@ -2397,6 +2397,13 @@ describe('M8 lldb-dap measurement (Task 4)', () => {
     expect(bad({ ...LENS_STEP, config: 'm3b-rust' })).toBe('steps.0.config');
   });
 
+  it('closeEditors parses and takes no fields', () => {
+    expect(one({ step: 'closeEditors', window: 'container' })).toEqual({ step: 'closeEditors', window: 'container' });
+    expect(one({ step: 'closeEditors' })).toEqual({ step: 'closeEditors' });
+    expect(bad({ step: 'closeEditors', path: 'src/main.rs' })).toBe('steps.0.path');
+    expect(bad({ step: 'closeEditors', save: true })).toBe('steps.0.save');
+  });
+
   it('debugType has one form on the three debug steps', () => {
     for (const base of [RUN_STEP, VALUES_STEP, LENS_STEP]) {
       for (const debugType of ['lldb-dap', 'go', 'coreclr', 'a'.repeat(64)]) expect(one({ ...base, debugType })).toMatchObject({ debugType });
@@ -2457,11 +2464,14 @@ describe('M8 lldb-dap measurement (Task 4)', () => {
     const firstStop = steps.findIndex((s) => s.step === 'stopEditing');
     const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
     expect(b6).toBeGreaterThan(0);
-    expect(firstStop).toBe(b6 + 4);
+    expect(firstStop).toBe(b6 + 5);
     expect(steps.slice(b6 + 1, firstStop)).toEqual([
       { step: 'containerCheck', window: 'container', label: 'b9-first-session-lldb-dap', argv: ['sh', '-c', '{{file:wait-extensions.sh}}', 'sh', 'llvm-vs-code-extensions.lldb-dap'], expectExit: 0, timeoutMs: 1000000 },
       { step: 'runTask', window: 'container', label: 'm3b-build', timeoutMs: 1800000 },
       { ...RUN_STEP, window: 'container', debugType: 'lldb-dap', continueOnFail: true },
+      // M8 Task 5: an editor left open is restored in the next session before /workspace is filled, and rust-analyzer
+      // then starts without the workspace's testExplorer setting (VS Code). The second session measures tests as W9.2 did.
+      { step: 'closeEditors', window: 'container' },
     ]);
 
     const run = steps.findIndex((s, i) => i > firstStop && s.step === 'debugRun');
