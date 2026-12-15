@@ -25,3 +25,14 @@ export async function updateTogether(state: StateWriter, entries: ReadonlyArray<
 export function clearWrites(key: string, stored: unknown): Array<readonly [string, unknown]> {
   return stored === undefined ? [] : [[key, undefined]];
 }
+
+/**
+ * How long after a write its late echo can still arrive: about 220 ms usually, past 700 ms in one run on VS Code
+ * 1.144.0 (race probe above). The dev harness waits as long for a quiet state (`STATE_SETTLE`, dev-settle.ts).
+ */
+export const STATE_ECHO_MS = 700;
+
+/** Milliseconds until a write made now falls outside the echo of the window's last write, made at `lastWriteAt`. */
+export function quietDelayMs(now: number, lastWriteAt: number, quietMs = STATE_ECHO_MS): number {
+  return Math.max(0, lastWriteAt + quietMs - now);
+}

@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { clearWrites, updateTogether, type StateWriter } from '../src/state-batch.js';
+import { STATE_ECHO_MS, clearWrites, quietDelayMs, updateTogether, type StateWriter } from '../src/state-batch.js';
+import { STATE_SETTLE } from '../src/dev-settle.js';
 
 /** A memento whose updates resolve only when released, recording what was asked when. */
 function fakeState() {
@@ -62,4 +63,18 @@ test('clearing a key that holds nothing is no write', () => {
   expect(clearWrites('a', 0)).toEqual([['a', undefined]]);
   expect(clearWrites('a', null)).toEqual([['a', undefined]]);
   expect(clearWrites('a', 1_700_000_000_000)).toEqual([['a', undefined]]);
+});
+
+// M8 Task 3 (Grok review of #228): a write that must not be the middle of three writes within an echo waits until
+// this window's last write is past the echo bound.
+test('quietDelayMs waits out the echo of the last write, and no longer', () => {
+  expect(STATE_ECHO_MS).toBe(700);
+  expect(quietDelayMs(1000, 1000)).toBe(STATE_ECHO_MS);
+  expect(quietDelayMs(1500, 1000)).toBe(200);
+  expect(quietDelayMs(1700, 1000)).toBe(0);
+  expect(quietDelayMs(5000, 1000)).toBe(0);
+});
+
+test('the harness waits for the same echo bound', () => {
+  expect(STATE_SETTLE.quietMs).toBe(STATE_ECHO_MS);
 });
