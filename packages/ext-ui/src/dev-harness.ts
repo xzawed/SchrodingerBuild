@@ -423,6 +423,11 @@ async function waitStop(deadline: number, started: readonly vscode.DebugSession[
   return undefined;
 }
 
+/** `topFrame` within the step's deadline (at least a second), so an adapter that never answers cannot hold the step. */
+function topFrameBy(stop: Stopped, deadline: number): Promise<TopFrame | undefined> {
+  return withTimeout(topFrame(stop.session, stop.threadId), Math.max(1_000, deadline - Date.now()));
+}
+
 /** M8: with `debugType`, whether the stopped session is of that type. Only the boolean is logged. */
 function sessionType(session: vscode.DebugSession, debugType: string | undefined): { sessionTypeMatches?: boolean } {
   return debugType === undefined ? {} : { sessionTypeMatches: session.type === debugType };
@@ -1505,7 +1510,7 @@ class Harness {
     try {
       const stop = await this.startAndWaitStop(folder, step.config, deadline, started);
       if ('error' in stop) return { ok: false, error: stop.error, elapsedMs: msSince(t0) };
-      const first = await topFrame(stop.session, stop.threadId);
+      const first = await topFrameBy(stop, deadline);
       if (first === undefined) return { ok: false, stopped: true, error: 'NoFrame', elapsedMs: msSince(t0) };
       const atBreakpoint = atLine(first, step.file, step.line);
       const typed = sessionType(stop.session, step.debugType);
@@ -1549,7 +1554,7 @@ class Harness {
     try {
       const stop = await this.startAndWaitStop(folder, step.config, deadline, started);
       if ('error' in stop) return { ok: false, error: stop.error, elapsedMs: msSince(t0) };
-      const first = await topFrame(stop.session, stop.threadId);
+      const first = await topFrameBy(stop, deadline);
       if (first === undefined) return { ok: false, stopped: true, error: 'NoFrame', elapsedMs: msSince(t0) };
       const atBreakpoint = atLine(first, step.file, step.line);
       const typed = sessionType(stop.session, step.debugType);
@@ -1577,7 +1582,9 @@ class Harness {
    * host gets from `vscode.executeCodeLensProvider` had no command in either editor (spike S3). The list opens with its
    * first item selected, so `pick` 1 is the second (rust-analyzer: Run, then Debug). Lens titles are not read or logged.
    * An attempt that started no debug session within 45 seconds is picked again (in Cursor the test lens stopped on the
-   * second attempt, S3); once a session has started, the step only waits, so a slow build is not started twice.
+   * second attempt, S3). Once a session has started (a slow build of an earlier pick can start one in the middle of a
+   * later attempt), the step stops picking, closes the list and only waits; `sessionsStarted` shows a second one. Nothing
+   * is accepted after the deadline.
    */
   private async lensDebug(step: Extract<Step, { step: 'lensDebug' }>): Promise<Result> {
     this.containerFolder();
@@ -1589,14 +1596,16 @@ class Harness {
     let sub: vscode.Disposable | undefined;
     let attempts = 0;
     try {
-      const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preserveFocus: false });
+      const doc = await withTimeout(vscode.workspace.openTextDocument(uri), Math.max(1_000, deadline - Date.now()));
+      const editor = await withTimeout(vscode.window.showTextDocument(doc, { preserveFocus: false }), Math.max(1_000, deadline - Date.now()));
       // Before any pick: `waitStop` takes only the frames of sessions started from here on.
       sub = vscode.debug.onDidStartDebugSession((s) => started.push(s));
       vscode.debug.addBreakpoints([bp]);
       const at = new vscode.Position(step.lensLine - 1, 0);
+      const sessionStarted = () => started.length > 0;
       let stop: Stopped | undefined;
       while (stop === undefined && Date.now() < deadline) {
-        if (started.length > 0) {
+        if (sessionStarted()) {
           stop = await waitStop(deadline, started);
           break;
         }
@@ -1605,26 +1614,32 @@ class Harness {
         editor.revealRange(new vscode.Range(at, at), vscode.TextEditorRevealType.InCenter);
         await commandRan('workbench.action.focusActiveEditorGroup');
         await sleep(1_000);
+        if (sessionStarted()) continue;
         // It ends when the list closes, so it is not awaited.
         void Promise.resolve(vscode.commands.executeCommand('codelens.showLensesInCurrentLine')).catch(() => undefined);
         await sleep(1_500);
-        for (let i = 0; i < step.pick; i += 1) {
+        for (let i = 0; i < step.pick && !sessionStarted(); i += 1) {
           await withTimeout(vscode.commands.executeCommand('workbench.action.quickOpenSelectNext'), 5_000).catch(() => undefined);
           await sleep(300);
         }
+        if (sessionStarted() || Date.now() >= deadline) {
+          await commandRan('workbench.action.closeQuickOpen');
+          continue;
+        }
         await withTimeout(vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem'), 5_000).catch(() => undefined);
         stop = await waitStop(Math.min(deadline, Date.now() + 45_000), started);
-        if (stop === undefined && started.length === 0) await commandRan('workbench.action.closeQuickOpen');
+        if (stop === undefined && !sessionStarted()) await commandRan('workbench.action.closeQuickOpen');
       }
       if (stop === undefined) return { ok: false, stopped: false, attempts, sessionsStarted: started.length, error: 'NoStop', elapsedMs: msSince(t0) };
-      const first = await topFrame(stop.session, stop.threadId);
-      if (first === undefined) return { ok: false, stopped: true, attempts, error: 'NoFrame', elapsedMs: msSince(t0) };
+      const first = await topFrameBy(stop, deadline);
+      if (first === undefined) return { ok: false, stopped: true, attempts, sessionsStarted: started.length, error: 'NoFrame', elapsedMs: msSince(t0) };
       const atBreakpoint = atLine(first, step.file, step.line);
       const typed = sessionType(stop.session, step.debugType);
       return {
         ok: atBreakpoint && typed.sessionTypeMatches !== false,
         stopped: true,
         attempts,
+        sessionsStarted: started.length,
         atBreakpoint,
         stoppedLine: first.line,
         ...typed,

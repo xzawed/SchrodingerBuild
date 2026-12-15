@@ -2486,8 +2486,11 @@ describe('M8 lldb-dap measurement (Task 4)', () => {
       expect(q.steps.length).toBe(rawQueue(name).steps.length);
     }
     expect(importQueue.importSource).toBe('{{fixture:rust-old-image}}');
-    expect(importQueue.steps.map((s) => s.step)).toEqual(['connect', 'command', 'waitFor', 'stopEditing']);
+    expect(importQueue.steps.map((s) => s.step)).toEqual(['connect', 'command', 'waitFor', 'waitFor', 'stopEditing']);
     expect(importQueue.steps[1]).toMatchObject({ id: 'sbuild.importCode', account: 'dev1', answers: { devImage: 'rust' } });
+    // The import runs after WS.start and not once the session is ending (`runImport`): ending at wsEngineRunning could
+    // leave the clone without `schrodinger.yml`, and the next profile would open the default image (Grok review).
+    expect(importQueue.steps[3]).toMatchObject({ condition: { kind: 'messageShown', id: 'importDone' } });
 
     expect(oldQueue.importSource).toBeUndefined();
     expect(oldQueue.steps.some((s) => s.id === 'sbuild.importCode')).toBe(false);

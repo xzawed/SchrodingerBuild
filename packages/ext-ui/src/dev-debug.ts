@@ -23,8 +23,9 @@ async function variablesOf(session: DapSession, variablesReference: number): Pro
 
 /**
  * `variable`, or its child named `child` (`[1]` of a vector, a field), equals `expect`. Compared in memory; the value
- * itself never leaves this function. A variable without children (`variablesReference` 0) has no child to find, and no
- * request is sent for it.
+ * itself never leaves this function. The first scope that has `variable` decides, as the editor shows that one (a
+ * shadowed name further down is not read). A variable without children (`variablesReference` 0) has no child to
+ * find, and no request is sent for it.
  * Reads the cheap scopes first, then the expensive ones in the adapter's order: js-debug 1.140 (VS Code 1.150) marks an
  * ES module's scope expensive, and a top-level `const` of a `.ts` file run by Node lives there (M5-B1 e2e). The editor
  * shows that scope to the user on request, so its variables count.
