@@ -53,6 +53,8 @@ export const MESSAGE_IDS = [
   'languageExtensionDeclined',
   'rustAnalyzerUnsupportedArch',
   'csharpUnsupportedArch',
+  'rustCodelldbLeftover',
+  'rustDebugAdapterMissing',
   'workspaceExtensionNotice',
   'localPortHostExposed',
   'cloneForeignEntries',

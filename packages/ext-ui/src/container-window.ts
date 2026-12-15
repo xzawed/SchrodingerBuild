@@ -27,11 +27,23 @@ import {
   listExtensionsScript,
   reloadCanceled,
   sessionDataDirs,
+  type DevImage,
 } from './container.js';
 import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps } from './bundle-cli.js';
 import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
 import { scanClone } from './clone-check.js';
-import { bundleNotice, bundleToInstall, declinedNotice, installOutcome, languageBundle, type BundleItem } from './extension-bundles.js';
+import {
+  RUST_DEBUG_NOTICE_TEXT,
+  adapterState,
+  bundleNotice,
+  bundleToInstall,
+  declinedNotice,
+  installOutcome,
+  languageBundle,
+  rustAdapterScript,
+  rustDebugNotice,
+  type BundleItem,
+} from './extension-bundles.js';
 import { LANGUAGES } from './languages.js';
 import { END_REPO_APPLY_WAIT_MS, UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
@@ -68,7 +80,7 @@ import { commitsBehindUpstream } from './repo.js';
 import { SESSION_SCAN_TIMEOUT_MS, SessionScan, sessionScanNotice } from './session-scan.js';
 import { watchRepo } from './repo-watcher.js';
 import { clearWrites, updateTogether } from './state-batch.js';
-import { activeKey, installAttemptsKey, parseActiveRecord, type ActiveRecord } from './state-keys.js';
+import { activeKey, installAttemptsKey, noticeShownKey, parseActiveRecord, type ActiveRecord } from './state-keys.js';
 import { statusText } from './status.js';
 
 /** Version of the bundled sbuild-workspace VSIX, set by esbuild.mjs. */
@@ -630,6 +642,9 @@ export class ContainerWindow {
     const listing = await execScript(this.name, listExtensionsScript(this.record.kind), undefined, LIST_TIMEOUT_MS);
     const missing = bundleToInstall(listing, items);
     if (this.ending !== undefined) return;
+    // M8 design 5.4: decided before the returns below, so a volume with nothing left to install still gets it.
+    await this.rustDebugNotices(devImage, listing);
+    if (this.ending !== undefined) return;
     if (missing === 'listingFailed') {
       this.ctx.log(`listing the container's extensions failed (${listing.code}); installing nothing`);
       this.languageExtensionFailed();
@@ -640,6 +655,28 @@ export class ContainerWindow {
     void this.ctx.prompts.message('languageBundleNotice', 'info', bundleNotice(missing, this.record.kind), undefined);
     if (this.record.kind === 'cursor') this.installBundleInBackground(missing);
     else await this.installBundleWithServerCli(missing);
+  }
+
+  /**
+   * M8 design 5.4 and 5.10, Rust only. The adapter check gets the listing's short limit: the installs wait on it.
+   * The record is written only when a notice shows (once per profile), and never once the end flow has begun: a
+   * write after it drops the session record can store the record again (state-batch.ts).
+   */
+  private async rustDebugNotices(devImage: DevImage, listing: { code: number; stdout: string }): Promise<void> {
+    if (devImage !== 'rust') return;
+    const check = await execScript(this.name, rustAdapterScript(), undefined, LIST_TIMEOUT_MS).catch(() => undefined);
+    const adapter = check === undefined ? 'unknown' : adapterState(check);
+    this.ctx.log(`rust debug adapter check: ${adapter}`);
+    const { globalState } = this.ctx.ext;
+    const shown = {
+      rustCodelldbLeftover: globalState.get(noticeShownKey('rustCodelldbLeftover')) === true,
+      rustDebugAdapterMissing: globalState.get(noticeShownKey('rustDebugAdapterMissing')) === true,
+    };
+    const id = rustDebugNotice({ lang: devImage, listing, adapter, shown });
+    if (id === undefined || this.ending !== undefined) return;
+    this.ctx.log(`rust debug notice: ${id}`);
+    void this.ctx.prompts.message(id, id === 'rustDebugAdapterMissing' ? 'warn' : 'info', RUST_DEBUG_NOTICE_TEXT[id], undefined);
+    await globalState.update(noticeShownKey(id), true);
   }
 
   /**
