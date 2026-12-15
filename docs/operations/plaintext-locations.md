@@ -40,7 +40,7 @@ Cursor의 컨테이너 확장은 연결할 때마다 호스트의 git 설정(이
 
 WSL은 VM의 `kernel.core_pattern`을 `|/wsl-capture-crash %t %E %p %s`로 둔다. 이 VM은 Docker Desktop의 컨테이너도 돌린다. 그래서 컨테이너 안 프로세스(언어 서버, 디버거, 사용자의 앱, 편집기 서버, 봉인 빌드의 컴파일러, CLI 도우미)가 비정상 종료하면 그 메모리 전체가 `%TEMP%\wsl-crashes\wsl-crash-<시각>-<PID>-<실행 파일 경로>-<신호>.dmp`로 남는다. 메모리에는 평문 소스, 디버그 값, 도우미의 키가 있을 수 있다. 파일 이름에도 실행 파일의 컨테이너 안 경로가 든다. 수용된 위치가 아니라 막아야 하는 결함이다.
 
-- M5-B2 실측에서 `lldb-dap` 19가 디버그가 끝날 때 자주 비정상 종료해 덤프 9개(M5-A 스파이크 포함, 각 112–116 MB)가 생겼다. 그 가운데 하나에서 디버그 canary가 42건 나왔다([M5-B2 보고서](../superpowers/reports/2026-12-13-m5b2-e2e.md) 발견 7).
+- M5-B2 실측에서 `lldb-dap` 19(C/C++의 디버그 어댑터. `sbuild-ui` 0.2.7부터 Rust도 쓴다)가 디버그가 끝날 때 자주 비정상 종료해 덤프 9개(M5-A 스파이크 포함, 각 112–116 MB)가 생겼다. 그 가운데 하나에서 디버그 canary가 42건 나왔다([M5-B2 보고서](../superpowers/reports/2026-12-13-m5b2-e2e.md) 발견 7).
 - 컨테이너의 기본 한도(`ulimit -c` 0)로는 막지 못한다. 커널은 파이프로 보내는 덤프에 한도 0을 쓰지 않는다. 한도가 정확히 1이면 덤프를 버린다(재귀 충돌을 막는 장치). 파일로 쓰는 `core_pattern`(일반 Linux)에서도 1은 최소 크기보다 작아 덤프가 생기지 않는다.
 - 그래서 모든 컨테이너를 `--ulimit core=1`(soft와 hard 모두 1)로 띄운다. 개발 컨테이너는 `run-flags.json`, 봉인 빌드·실행의 도우미·빌드·앱 컨테이너는 `packages/cli/src/docker-args.ts`의 `common`이다. `docker exec`로 뜬 편집기 서버와 언어 서버도 이 한도를 받는다. 컨테이너에 `CAP_SYS_RESOURCE`가 없어 안의 프로세스가 한도를 1보다 올릴 수 없다.
 - 검사: `images/test-images.mjs` 11번(한도 바꾸기 거부: soft 한도 내리기, PID 1의 `prlimit`, 상위 비트를 채운 원시 호출. 다른 자원 바꾸기는 성공. 그 뒤 PID 1과 `docker exec` 셸의 한도, 한도를 내리려다 SIGABRT로 끝난 셸의 덤프 없음, WSL이면 `%TEMP%\wsl-crashes`에 새 파일 없음), CLI의 실제 Docker 시험(빌드·앱 컨테이너의 한도와 한도 내리기 거부), 실측 B3의 `wsl-crashes` 대상(측정 시작 뒤 새 파일이 하나라도 있으면 실패. 읽지 못한 파일도 센다).

@@ -30,7 +30,7 @@ Dockerfile은 `FROM` 다음에도 패키지를 설치한다. 그래서 옮기는
 
 - Go: `apt-get`으로 `tini`, `procps`. `go install`로 `gopls` v0.18.1과 `dlv` v1.25.2
 - Python: `apt-get`으로 `tini`, `procps`, `git`
-- Rust: `apt-get`으로 `tini`, `procps`. `rustup component add rust-src`
+- Rust: `apt-get`으로 `tini`, `procps`, `lldb`(trixie의 LLVM 19). `rustup component add rust-src`. 툴체인의 값 표시 스크립트 폴더(`<sysroot>/lib/rustlib/etc`)를 `/usr/local/share/sbuild-rust-lldb`로 링크하고, `/usr/local/bin/lldb-dap` 진입점(`images/dev-rust/lldb-dap`)을 복사
 - Node.js: `apt-get`으로 `tini`, `procps`
 - C/C++: `apt-get`으로 `clang`, `clangd`, `lldb`, `cmake`, `ninja-build`, `libgtest-dev`, `git`, `ca-certificates`, `tini`, `procps`(trixie의 LLVM 19). `/usr/local/bin/lldb-dap` 링크
 - Java: `apt-get`으로 `tini`, `procps`. Maven 이미지에서 `/usr/share/maven`을 복사(`COPY --from`)하고 `/usr/bin/mvn` 링크
@@ -42,7 +42,7 @@ Dockerfile은 `FROM` 다음에도 패키지를 설치한다. 그래서 옮기는
 |---|---|
 | `images/dev-go/Dockerfile` | `golang:1.24-bookworm@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac` |
 | `images/dev-python/Dockerfile` | `python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64` |
-| `images/dev-rust/Dockerfile` | `rust:1.88-bookworm@sha256:af306cfa71d987911a781c37b59d7d67d934f49684058f96cf72079c3626bfe0` |
+| `images/dev-rust/Dockerfile` | `rust:1.88-trixie@sha256:f2a17efbe58b00470be6e73dbea79705a789ee20ee8de2dcdaf73c0c6091f1db` |
 | `images/dev-node/Dockerfile` | `node:26-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255` |
 | `images/dev-cpp/Dockerfile` | `debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0` |
 | `images/dev-java/Dockerfile` | `eclipse-temurin:21-jdk-noble@sha256:43151467884a80872f6b3683c08969a8d07188ce3d0c357da52bb7e931c350c1`. `COPY --from`은 `maven:3.9.16-eclipse-temurin-21-noble@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320` |
@@ -67,6 +67,8 @@ docker load -i sbuild-dev-csharp-<버전>.tar
 언어별 확장 묶음(`docs/extension.md` "언어 확장과 게시자 신뢰")은 컨테이너가 확장 마켓에 닿을 때 설치된다. 닿지 못하면 확장은 경고만 하고 편집과 동기화는 계속된다.
 
 Java 이미지는 Maven과 JDK만 담는다. 프로젝트의 의존성과 Maven 플러그인은 편집 중에 Maven Central에서 받는다. jdt.ls가 프로젝트를 가져올 때 받는 것은 로컬 저장소 뿌리(`/root/.m2/repository`, tmpfs)에 남아 세션마다 다시 받는다. `mvn` 명령이 받는 것은 `dev.caches: [maven]`이면 캐시 볼륨(`cached/`)에 남는다(`docs/extension.md` "컨테이너 실행 조건과 이유"). 인터넷이 없는 PC에서는 프로젝트의 `pom.xml`(`<repositories>`, `<pluginRepositories>`)이 사내 Maven 저장소를 가리켜야 받는다. 사용자 설정 파일 `/root/.m2/settings.xml`은 tmpfs라 세션마다 사라지므로 거기에 둔 미러 설정은 남지 않는다. 오프라인 받기는 재지 않았다.
+
+Rust 디버그는 실행 중에 받는 것이 없다. 디버그 확장은 C/C++와 같은 마켓 확장 `llvm-vs-code-extensions.lldb-dap`이고, 디버그 어댑터(`lldb-dap-19`)와 값 표시 스크립트는 이미지에 들어 있다(M8). `sbuild-ui` 0.2.6까지 설치하던 CodeLLDB는 첫 디버그에서 자기 플랫폼 패키지를 인터넷에서 받았다.
 
 Cursor용 rust-analyzer는 마켓이 아니라 `sbuild-ui` VSIX 안의 고정 VSIX다(`packages/ext-ui/pinned-resources.json`). `sbuild-ui`를 패키징할 때 `packages/ext-ui/scripts/copy-resources.mjs`가 그 파일을 Open VSX에서 받아 크기와 SHA-256을 확인한다. 인터넷이 없는 PC에서 패키징하려면 같은 파일을 옮겨 두고 환경 변수 `SBUILD_RUST_ANALYZER_VSIX`로 경로를 준다. 해시가 다르면 패키징이 멈춘다.
 

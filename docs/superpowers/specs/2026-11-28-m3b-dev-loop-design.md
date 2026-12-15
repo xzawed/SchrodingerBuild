@@ -99,6 +99,7 @@ A에서 디버거는 컨테이너 안에서 실행 모드(launch)로 프로그�
   - **[M3-B 후속, 2026-11-29]** 고정판을 같은 엔진의 마지막 **정식판** 0.3.3113(2026-11-09, `^1.93.0`)으로 바꿨다. 0.4.x는 rust-analyzer의 시험판(nightly)이고, 0.4.3114의 `releaseTag`도 `nightly`다. 정식판 0.3.3121부터는 `^1.144`라 Cursor 엔진이 올라올 때까지 이 판에 머문다. 기준은 "엔진이 맞는 마지막 빌드"가 아니라 "엔진이 맞는 마지막 정식판"이다. 이미 rust-analyzer가 있는 확장 볼륨은 고정판을 바꿔도 그대로다(5.5의 ID 기준 설치). 재설치는 게시자 신뢰를 다시 묻고, 높은 판 위에 낮은 VSIX를 깔 때의 동작은 재지 않았다. 출시 전이라 옮길 사용자 볼륨도 없다. Grok의 의견을 받아 Claude가 정했다(요청자가 판단을 AI에 맡김).
   - 개발 이미지의 아키텍처가 amd64가 아니면 설치하지 않고 그렇다고 알린다. linux-arm64는 잴 곳이 없어 넣지 않는다(L8, 11장). VS Code는 마켓에서 받으므로 아키텍처를 가리지 않는다.
 - **CodeLLDB의 게시자 `vadimcn`은 검증되지 않은 게시자다.** 처음 설치할 때 Cursor가 게시자를 신뢰할지 묻는다(5.5). LLVM의 `lldb-dap`은 스파이크하지 않았다(11장).
+  - **[M8 구현]** `sbuild-ui` 0.2.7부터 Rust의 디버거는 CodeLLDB가 아니라 `llvm-vs-code-extensions.lldb-dap`(게시자 LLVM)과 이미지의 `lldb-dap-19`다. 두 편집기 모두 마켓에서 받고, C/C++ 묶음과 같은 확장이라 볼륨에 있으면 건너뛴다. 위 표의 Rust 디버거 칸과 이 문단은 0.2.6까지의 것이다. 볼륨에 남은 CodeLLDB는 지우지 않는다(`docs/superpowers/specs/2026-12-15-m8-rust-lldb-dap-design.md` 3장).
 - **Python 확장이 딸려 오는 것:** Cursor에서 `ms-python.debugpy`를 설치하자 `ms-python.python`과 Cursor의 `anysphere.cursorpyright`도 설치됐다(S1).
   - 설치 전 안내(5.5)에 이 둘을 이름으로 적는다.
   - 언어 서버는 basedpyright 하나만 돌게 편집기 설정으로 나머지를 끈다. 실측에서 컨테이너에 다른 Python 언어 서버 프로세스가 없는지 본다(B1). 설정 키는 구현에서 확인한다(10장).
@@ -109,6 +110,7 @@ A에서 디버거는 컨테이너 안에서 실행 모드(launch)로 프로그�
 `images/dev-go`와 같은 틀이다.
 
 - 베이스는 `rust:<판>-bookworm@sha256:…`이다(glibc). 편집기 서버와 CodeLLDB의 lldb가 glibc를 요구한다. `rust-src`, `tini`, `sbuild-watch`, 라벨 `io.sbuild.dev-image=1`, `io.sbuild.lang=rust`를 넣는다.
+  - **[M8 구현]** 베이스를 `rust:1.88-trixie@sha256:…`로 바꿨다(glibc는 그대로). trixie의 LLVM 19 `lldb`(`lldb-dap-19`)를 C/C++ 이미지와 같은 도구 체인으로 쓰기 위해서다. `/usr/local/bin/lldb-dap`은 툴체인의 값 표시 스크립트를 불러온 뒤 `lldb-dap-19`를 실행하는 진입점이다(M8 설계 5.1, 5.5).
 - 실행 중 쓰는 곳은 tmpfs다. 툴체인(`RUSTUP_HOME=/usr/local/rustup`)은 읽기 전용 이미지에 두고, `CARGO_HOME=/root/.cargo`, 빌드 산출물(`target/`)은 `/workspace`에 둔다. 단, D7 캐시(`cargo-registry`, `cargo-git`)를 고르면 그 경로는 디스크 볼륨이다.
 - **`/etc/profile.d`에 cargo 경로를 더한다.** 편집기는 로그인 셸로 사용자 환경을 읽는데, Debian의 `/etc/profile`이 root의 PATH를 기본값으로 덮어쓴다. 그러면 확장 호스트의 PATH에서 `/usr/local/cargo/bin`이 빠져 CodeLLDB가 `cargo`를 찾지 못한다(S1).
 - 바꾼 이미지 규칙(라벨, `VOLUME` 금지, `SBUILD_` 환경 변수 금지)의 언어 목록에 `rust`를 더한다.
@@ -116,6 +118,7 @@ A에서 디버거는 컨테이너 안에서 실행 모드(launch)로 프로그�
 ### 5.4 디버그
 
 - 디버거는 컨테이너 안에서 프로그램을 실행 모드로 띄운다. Go는 `golang.go`가 이미지의 `dlv`를 쓰고, Python은 `ms-python.debugpy`, Rust는 CodeLLDB가 `cargo build` 뒤 lldb로 띄운다.
+  - **[M8 구현]** Rust는 `lldb-dap` 확장이 이미지의 `/usr/local/bin/lldb-dap`으로 띄운다. 빌드는 실행 설정의 `preLaunchTask`(셸 작업 `cargo build`)나 rust-analyzer 코드 렌즈가 한다(`docs/extension.md` "Rust 디버그").
 - 컨테이너 인자는 디버그 때문에 바뀌지 않는다. 디버거가 자식 프로세스를 추적하는 데 권한을 더하지 않아도 됐다(S1).
 - `dlv`는 Go 1.24와 맞는 판으로 고정한다. 스파이크 당시 최신 1.27.x는 Go 1.25 이상을 요구해, 1.25.2를 썼다.
 - 디버그 구성은 사용자가 저장소의 `.vscode/launch.json`(암호문)에 둔다. 언어 확장의 기본 구성도 쓸 수 있다. `sbuild`는 디버그 구성을 제공하지 않는다.
@@ -390,6 +393,7 @@ M2 실측 하네스(`sbuild-ui` 개발 빌드의 단계 큐)를 넓힌다. Curso
 | L8 | Cursor에서 amd64가 아닌 컨테이너에는 rust-analyzer를 설치하지 않는다 | 잴 곳이 없다(11장). VS Code는 마켓에서 받는다 |
 
 - **[M7 구현]** L7: M7에서 `/repo`를 읽기 전용으로 붙이고, 띄운 뒤 그 마운트와 그 아래 마운트가 읽기 전용인지 확인한다. 클론에 쓰는 것은 호스트의 반영 명령(`sbuild.ui.repo.apply`)뿐이다(`docs/superpowers/specs/2026-12-14-m7-clone-write-boundary-design.md` 5.9). 세션 끝 검사와 켜질 때의 검사는 마운트가 다시 쓰기 가능해지는 경우처럼 그 경계가 깨졌을 때의 뒷받침으로만 남는다.
+- **[M8 구현]** L3: `sbuild-ui` 0.2.7부터 Rust 묶음에 CodeLLDB가 없다. 검증되지 않은 게시자의 확장을 새로 설치하지 않는다. 언어 서버와 디버거가 평문을 읽는 것은 그대로다. 이전 판이 설치한 CodeLLDB는 볼륨에 남을 수 있다(M8 설계 3장 반목표).
 
 ## 10. 구현자 재량
 
@@ -406,6 +410,7 @@ M2 실측 하네스(`sbuild-ui` 개발 빌드의 단계 큐)를 넓힌다. Curso
 - 컨테이너가 호스트 클론에 직접 쓰지 않는 구조. 엔진이 쓴 암호문을 호스트의 `sbuild-ui`가 이름을 확인한 뒤 클론으로 옮긴다. L7이 없어진다.
   - **[M7 구현]** M7에서 했다(`docs/superpowers/specs/2026-12-14-m7-clone-write-boundary-design.md`). `/repo`는 읽기 전용이고, 띄운 뒤 마운트를 확인한다. L7은 마운트가 다시 쓰기 가능해지는 경우의 뒷받침으로만 남는다.
 - LLVM `lldb-dap`을 CodeLLDB 대신 쓸 수 있는지. 검증된 게시자라 게시자 신뢰 문제가 줄어든다.
+  - **[M8 구현]** M8에서 바꿨다(`docs/superpowers/specs/2026-12-15-m8-rust-lldb-dap-design.md`, `sbuild-ui` 0.2.7). 스파이크는 `docs/superpowers/reports/2026-12-15-m8-spikes.md`다.
 - `sbuild test`처럼 편집기 없이 돌리는 시험 명령과 시험 리포트 꺼내기(2.2).
 - 대상의 빌드 Dockerfile로 편집기 컨테이너를 띄우기(4장 C).
 - linux-arm64 Docker(Apple Silicon 등)에서의 실측과 그용 rust-analyzer VSIX.
