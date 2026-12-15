@@ -22,7 +22,7 @@
     { "step": "writeFile", "window": "container", "path": "m7/c3.txt", "content": "m7-c-1\n" },
     { "step": "writeFile", "window": "container", "path": "m7/c4.txt", "content": "m7-c-1\n" },
     { "step": "wait", "window": "container", "ms": 3000 },
-    { "step": "repoVersion", "window": "container", "path": "m7/c3.txt" },
+    { "step": "repoVersion", "window": "container", "path": "m7/c4.txt" },
     { "step": "hostGit", "window": "container", "args": ["add", "-A"] },
     { "step": "hostGit", "window": "container", "args": ["commit", "-m", "m7 flows base"] },
     { "step": "mark", "window": "container", "label": "flows-base" },

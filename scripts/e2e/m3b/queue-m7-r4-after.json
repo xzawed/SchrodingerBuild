@@ -2,6 +2,7 @@
   "runId": "m3b-m7-r4-after-{{startMs}}",
   "steps": [
     { "step": "mark", "window": "local", "label": "r4-local-window" },
+    { "step": "waitFor", "window": "local", "condition": { "kind": "stateCount", "family": "active", "count": 0 }, "timeoutMs": 60000 },
     { "step": "hostFiles", "window": "local", "dir": "outbox" },
     { "step": "startEditing", "window": "local", "account": "dev1", "answers": { "devImage": "go" }, "switchTimeoutMs": 1800000 },
     { "step": "waitFor", "window": "container", "condition": { "kind": "wsEngineRunning" }, "timeoutMs": 900000 },
