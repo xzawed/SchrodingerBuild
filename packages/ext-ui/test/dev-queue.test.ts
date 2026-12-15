@@ -994,7 +994,7 @@ describe('M3-B queue templates', () => {
       .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
       .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
       .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
-      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z0-9-]+)\}\}/g, '/m3b/stand-in')
       .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
 
   it('there are templates', () => {
@@ -1093,7 +1093,7 @@ describe('M5-A hot reload fixtures', () => {
       .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
       .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
       .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
-      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z0-9-]+)\}\}/g, '/m3b/stand-in')
       .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
   // `watch`: the task command's prefix for the languages that watch with the shared script, and the whole command
   // for those with their own event-based watch (M5 language design 3.8, M5-B1 plan).
@@ -1170,7 +1170,7 @@ describe('M5-B1 node queue', () => {
       .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
       .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
       .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
-      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z0-9-]+)\}\}/g, '/m3b/stand-in')
       .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
   // The raw template: `{{file:…}}` arguments stay as written.
   type RawStep = { step: string; window?: string; label?: string; argv?: string[]; [key: string]: unknown };
@@ -1256,7 +1256,7 @@ describe('M5-B2 cpp queue', () => {
       .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
       .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
       .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
-      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z0-9-]+)\}\}/g, '/m3b/stand-in')
       .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
   // The raw template: `{{file:…}}` arguments stay as written.
   type RawStep = { step: string; window?: string; label?: string; path?: string; file?: string; line?: number; argv?: string[]; [key: string]: unknown };
@@ -1447,7 +1447,7 @@ describe('M5-B3 java queue', () => {
       .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
       .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
       .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
-      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z0-9-]+)\}\}/g, '/m3b/stand-in')
       .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
   // The raw template: `{{file:…}}` arguments stay as written.
   type RawStep = { step: string; window?: string; label?: string; path?: string; file?: string; line?: number; argv?: string[]; [key: string]: unknown };
@@ -1659,7 +1659,7 @@ describe('M5-B4 csharp queue', () => {
       .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
       .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
       .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
-      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z0-9-]+)\}\}/g, '/m3b/stand-in')
       .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
   type RawStep = { step: string; window?: string; label?: string; path?: string; argv?: string[]; [key: string]: unknown };
   const raw = (name: string) => (JSON.parse(readFileSync(join(e2e, 'm3b', name), 'utf8')) as { steps: RawStep[] }).steps;
@@ -2336,5 +2336,181 @@ describe('M7 harness steps (Task 10)', () => {
     for (const answer of [{ results: [] }, { results: [{ kind: 'ok' }, { kind: 'ok' }] }, { results: [{ kind: 'odd' }] }, undefined, 'x']) {
       expect(repoApplyVerdict(answer, 1, ['ok'])).toEqual({ ok: false, got: 'malformed' });
     }
+  });
+});
+
+// M8 Task 4 (design 5.6, 7.2): the Rust measurement runs on lldb-dap, never on a CodeLLDB left in the volume.
+describe('M8 lldb-dap measurement (Task 4)', () => {
+  const one = (step: Record<string, unknown>) => parseQueue({ runId: 'x', steps: [step] }).steps[0];
+  const bad = (step: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [step] }));
+  const e2e = join(__dirname, '..', '..', '..', 'scripts', 'e2e');
+  const fixture = join(e2e, 'fixtures', 'm3b', 'rust');
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{file:[a-z0-9.-]+\}\}"/g, JSON.stringify('true'))
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|fixture:[a-z0-9-]+)\}\}/g, '/m3b/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+  type RawStep = { step: string; window?: string; label?: string; argv?: string[]; id?: string; path?: string; content?: string; [key: string]: unknown };
+  type RawQueue = { runId: string; importSource?: string; steps: RawStep[] };
+  const rawQueue = (name: string) => JSON.parse(readFileSync(join(e2e, 'm3b', name), 'utf8')) as RawQueue;
+  const VALUES = [
+    { variable: 'text', expect: '"m3b-text"' },
+    { variable: 'slice', expect: '"m3b"' },
+    { variable: 'numbers', child: '[1]', expect: '7' },
+  ];
+  const VALUES_STEP = { step: 'debugValues', config: 'm3b-rust', file: 'src/main.rs', line: 33, values: VALUES, debugType: 'lldb-dap', timeoutMs: 900000 };
+  const LENS_STEP = { step: 'lensDebug', file: 'src/main.rs', lensLine: 37, pick: 1, line: 22, debugType: 'lldb-dap', timeoutMs: 900000 };
+  const RUN_STEP = { step: 'debugRun', config: 'm3b-rust', file: 'src/main.rs', line: 22, variable: 'answer', expect: '42', timeoutMs: 1800000 };
+
+  it('debugValues parses', () => {
+    expect(one(VALUES_STEP)).toEqual(VALUES_STEP);
+    const { debugType: _, ...noType } = VALUES_STEP;
+    expect(one(noType)).toEqual(noType);
+    expect(one({ ...VALUES_STEP, values: [{ variable: 'note', child: 'text_1', expect: 'x' }] })).toMatchObject({ values: [{ variable: 'note', child: 'text_1', expect: 'x' }] });
+    expect(bad({ ...VALUES_STEP, values: [] })).toBe('steps.0.values');
+    expect(bad({ ...VALUES_STEP, values: Array.from({ length: 9 }, () => VALUES[0]) })).toBe('steps.0.values');
+    expect(bad({ ...VALUES_STEP, values: 'text' })).toBe('steps.0.values');
+    expect(bad({ ...VALUES_STEP, values: ['text'] })).toBe('steps.0.values.0');
+    expect(bad({ ...VALUES_STEP, values: [{ variable: 'a-b', expect: '1' }] })).toBe('steps.0.values.0.variable');
+    for (const child of ['[12345]', '[x]', '[]', '1x', 'a.b', '']) {
+      expect(bad({ ...VALUES_STEP, values: [{ variable: 'v', child, expect: '1' }] })).toBe('steps.0.values.0.child');
+    }
+    expect(bad({ ...VALUES_STEP, values: [{ variable: 'v', expect: '' }] })).toBe('steps.0.values.0.expect');
+    expect(bad({ ...VALUES_STEP, values: [{ variable: 'v', expect: 'a'.repeat(201) }] })).toBe('steps.0.values.0.expect');
+    expect(bad({ ...VALUES_STEP, values: [{ variable: 'v', expect: '1', at: 2 }] })).toBe('steps.0.values.0.at');
+    expect(bad({ ...VALUES_STEP, line: 0 })).toBe('steps.0.line');
+    expect(bad({ ...VALUES_STEP, variable: 'text' })).toBe('steps.0.variable');
+  });
+
+  it('lensDebug parses', () => {
+    expect(one(LENS_STEP)).toEqual(LENS_STEP);
+    expect(one({ ...LENS_STEP, pick: 0 })).toMatchObject({ pick: 0 });
+    expect(one({ ...LENS_STEP, pick: 9 })).toMatchObject({ pick: 9 });
+    for (const pick of [-1, 10, 1.5, '1']) expect(bad({ ...LENS_STEP, pick })).toBe('steps.0.pick');
+    expect(bad({ ...LENS_STEP, lensLine: 0 })).toBe('steps.0.lensLine');
+    expect(bad({ ...LENS_STEP, line: 0 })).toBe('steps.0.line');
+    expect(bad({ ...LENS_STEP, file: '../main.rs' })).toBe('steps.0.file');
+    // The lens is picked from the editor's list; a command name is not taken (S3: the API lenses had none).
+    expect(bad({ ...LENS_STEP, command: 'rust-analyzer.debugSingle' })).toBe('steps.0.command');
+    expect(bad({ ...LENS_STEP, config: 'm3b-rust' })).toBe('steps.0.config');
+  });
+
+  it('debugType has one form on the three debug steps', () => {
+    for (const base of [RUN_STEP, VALUES_STEP, LENS_STEP]) {
+      for (const debugType of ['lldb-dap', 'go', 'coreclr', 'a'.repeat(64)]) expect(one({ ...base, debugType })).toMatchObject({ debugType });
+      for (const debugType of ['Lldb', 'lldb dap', '', '-x', '1x', 'a'.repeat(65), 7]) expect(bad({ ...base, debugType })).toBe('steps.0.debugType');
+    }
+  });
+
+  it('the Rust fixture launches through lldb-dap', () => {
+    const launch = JSON.parse(readFileSync(join(fixture, '.vscode', 'launch.json'), 'utf8')) as { version: string; configurations: Record<string, unknown>[] };
+    expect(launch.version).toBe('0.2.0');
+    // Only these keys: initCommands or disableASLR would override the Machine settings, cargo is CodeLLDB's, and
+    // rust-analyzer gives lldb-dap no sourceMap (spike S3).
+    expect(launch.configurations.find((c) => c.name === 'm3b-rust')).toEqual({
+      name: 'm3b-rust',
+      type: 'lldb-dap',
+      request: 'launch',
+      program: '${workspaceFolder}/target/debug/m3b-rust-fixture',
+      cwd: '${workspaceFolder}',
+      preLaunchTask: 'm3b-build',
+    });
+    const { tasks } = JSON.parse(readFileSync(join(fixture, '.vscode', 'tasks.json'), 'utf8')) as { tasks: Record<string, unknown>[] };
+    expect(tasks.find((t) => t.label === 'm3b-build')).toMatchObject({ type: 'shell', command: 'cargo build --bin m3b-rust-fixture' });
+  });
+
+  it('the Rust fixture has the lines the queue stops on', () => {
+    const lines = readFileSync(join(fixture, 'src', 'main.rs'), 'utf8').split(/\r?\n/);
+    const line = (n: number) => lines[n - 1]?.trim();
+    expect(line(22)).toBe('let answer = 42;');
+    expect(line(28)).toBe('fn show() -> usize {');
+    expect(line(33)).toBe('text.len() + slice.len() + numbers.len() + maybe.unwrap_or(0) as usize');
+    expect(line(37)).toBe('async fn main() {');
+    expect(line(52)).toBe('fn adds() {');
+    expect(line(53)).toBe('assert_eq!(add(2, 3), 5);');
+    expect(lines.slice(28, 32).map((l) => l.trim())).toEqual([
+      'let text = String::from("m3b-text");',
+      'let slice: &str = &text[..3];',
+      'let numbers = vec![6, 7];',
+      'let maybe = Some(42);',
+    ]);
+    expect(lines.join('\n')).toContain('println!("{} {}", add(compute(), i32::from(found)), show());');
+  });
+
+  it('the Rust queue measures lldb-dap', () => {
+    const steps = rawQueue('queue-rust.json').steps;
+    expect(parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', 'queue-rust.json'), 'utf8')))).steps.length).toBe(steps.length);
+    const waits = steps.filter((s) => (s.argv ?? []).includes('{{file:wait-extensions.sh}}'));
+    expect(waits.length).toBeGreaterThanOrEqual(2);
+    for (const w of waits) {
+      expect(w.argv).toContain('llvm-vs-code-extensions.lldb-dap');
+      expect(w.argv).not.toContain('vadimcn.vscode-lldb');
+    }
+    expect(steps.find((s) => s.label === 'b9-bundle-installed')?.argv).toEqual(['sh', '-c', '{{file:wait-extensions.sh}}', 'sh', 'rust-lang.rust-analyzer', 'llvm-vs-code-extensions.lldb-dap']);
+    // Review Focus 5: every debug step names lldb-dap, so a CodeLLDB left in the volume cannot pass for it.
+    const debugs = steps.filter((s) => ['debugRun', 'debugValues', 'lensDebug'].includes(s.step));
+    expect(debugs.length).toBe(5);
+    for (const d of debugs) expect(d.debugType).toBe('lldb-dap');
+
+    const firstStop = steps.findIndex((s) => s.step === 'stopEditing');
+    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
+    expect(b6).toBeGreaterThan(0);
+    expect(firstStop).toBe(b6 + 4);
+    expect(steps.slice(b6 + 1, firstStop)).toEqual([
+      { step: 'containerCheck', window: 'container', label: 'b9-first-session-lldb-dap', argv: ['sh', '-c', '{{file:wait-extensions.sh}}', 'sh', 'llvm-vs-code-extensions.lldb-dap'], expectExit: 0, timeoutMs: 1000000 },
+      { step: 'runTask', window: 'container', label: 'm3b-build', timeoutMs: 1800000 },
+      { ...RUN_STEP, window: 'container', debugType: 'lldb-dap', continueOnFail: true },
+    ]);
+
+    const run = steps.findIndex((s, i) => i > firstStop && s.step === 'debugRun');
+    expect(steps[run]).toEqual({ ...RUN_STEP, window: 'container', debugType: 'lldb-dap' });
+    expect(steps.slice(run + 1, run + 5)).toEqual([
+      { ...VALUES_STEP, window: 'container' },
+      { ...LENS_STEP, window: 'container' },
+      { ...LENS_STEP, window: 'container', lensLine: 52, line: 53 },
+      { step: 'debugInputs', window: 'container', config: 'm3b-rust', file: 'src/main.rs', line: 22, timeoutMs: 900000 },
+    ]);
+
+    const cppNoDownload = rawQueue('queue-cpp.json').steps.find((s) => s.label === 'c-no-download');
+    const scan = steps.findIndex((s) => s.step === 'secretScan');
+    expect(steps[scan - 1]).toEqual({ step: 'containerCheck', window: 'container', label: 'r-no-download', argv: cppNoDownload?.argv, expectExit: 0 });
+  });
+
+  it('the old-image queues', () => {
+    const importQueue = rawQueue('queue-m8-old-image-import.json');
+    const oldQueue = rawQueue('queue-m8-old-image.json');
+    for (const name of ['queue-m8-old-image-import.json', 'queue-m8-old-image.json']) {
+      const q = parseQueue(JSON.parse(fill(readFileSync(join(e2e, 'm3b', name), 'utf8'))));
+      expect(q.steps.length).toBe(rawQueue(name).steps.length);
+    }
+    expect(importQueue.importSource).toBe('{{fixture:rust-old-image}}');
+    expect(importQueue.steps.map((s) => s.step)).toEqual(['connect', 'command', 'waitFor', 'stopEditing']);
+    expect(importQueue.steps[1]).toMatchObject({ id: 'sbuild.importCode', account: 'dev1', answers: { devImage: 'rust' } });
+
+    expect(oldQueue.importSource).toBeUndefined();
+    expect(oldQueue.steps.some((s) => s.id === 'sbuild.importCode')).toBe(false);
+    expect(oldQueue.steps.map((s) => s.step)).toEqual([
+      'connect',
+      'startEditing',
+      'waitFor',
+      'wait',
+      'writeFile',
+      'stopEditing',
+      'startEditing',
+      'waitFor',
+      'wait',
+      'stopEditing',
+    ]);
+    const write = oldQueue.steps.findIndex((s) => s.step === 'writeFile');
+    expect(oldQueue.steps[write]).toMatchObject({ path: 'schrodinger.yml', content: 'devImage: rust\n' });
+    expect(write).toBeLessThan(oldQueue.steps.findIndex((s) => s.step === 'stopEditing'));
+
+    const old = join(e2e, 'fixtures', 'm3b', 'rust-old-image');
+    expect(readFileSync(join(old, 'schrodinger.yml'), 'utf8')).toBe('devImage: sbuild-e2e-oldrust:m8\n');
+    expect(readFileSync(join(old, 'src', 'main.rs'), 'utf8')).toBe('fn main() {}\n');
+    const cargo = readFileSync(join(old, 'Cargo.toml'), 'utf8');
+    for (const line of ['name = "m8-old-image"', 'version = "0.1.0"', 'edition = "2021"']) expect(cargo).toContain(line);
   });
 });
