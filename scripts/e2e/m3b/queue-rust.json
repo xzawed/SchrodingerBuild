@@ -89,6 +89,10 @@
       "continueOnFail": true
     },
     {
+      "step": "closeEditors",
+      "window": "container"
+    },
+    {
       "step": "stopEditing",
       "window": "container",
       "switchTimeoutMs": 300000

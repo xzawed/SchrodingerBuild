@@ -419,6 +419,11 @@ export type Step = Common &
     /** Opens a workspace file without editing it. */
     | { step: 'openFile'; path: string }
     /**
+     * Closes every editor tab of the container window, so the next session of the clone does not restore them
+     * (M8 Task 5). Refuses when a tab has unsaved changes, so no save prompt can stop the queue.
+     */
+    | { step: 'closeEditors' }
+    /**
      * SHA-256 of the sorted (relative path, size, sha256) list of regular files under `root`.
      * `importSource` is the queue's host folder. `workspace` is this container window.
      */
@@ -1232,6 +1237,9 @@ function parseStep(v: unknown, at: string): Step {
     case 'openFile':
       keys('path');
       return { ...common, step: 'openFile', path: str(v, 'path', at, isSafeRelPath) };
+    case 'closeEditors':
+      keys();
+      return { ...common, step: 'closeEditors' };
     case 'treeDigest': {
       keys('root', 'exclude');
       const root = str(v, 'root', at, (x) => (TREE_ROOTS as readonly string[]).includes(x)) as TreeRoot;

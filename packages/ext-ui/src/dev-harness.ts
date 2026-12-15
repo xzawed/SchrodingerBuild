@@ -843,6 +843,8 @@ class Harness {
         return this.repoVersions();
       case 'openFile':
         return this.openFile(step.path);
+      case 'closeEditors':
+        return this.closeEditors();
       case 'treeDigest':
         return this.treeDigestStep(step.root, step.exclude ?? []);
       case 'secretScan':
@@ -1950,6 +1952,15 @@ class Harness {
     const doc = await vscode.workspace.openTextDocument(this.containerUri(rel));
     await vscode.window.showTextDocument(doc, { preview: false });
     return { ok: true, open: !doc.isClosed, dirty: doc.isDirty };
+  }
+
+  private async closeEditors(): Promise<Result> {
+    this.containerUri('.');
+    const tabs = vscode.window.tabGroups.all.flatMap((g) => g.tabs);
+    if (tabs.some((t) => t.isDirty)) return { ok: false, error: 'DirtyEditors' };
+    const closed = await vscode.window.tabGroups.close(tabs);
+    const left = vscode.window.tabGroups.all.reduce((n, g) => n + g.tabs.length, 0);
+    return { ok: closed && left === 0, closed: tabs.length, left };
   }
 
   private async treeDigestStep(root: 'importSource' | 'workspace', exclude: readonly string[]): Promise<Result> {
