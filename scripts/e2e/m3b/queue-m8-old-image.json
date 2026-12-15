@@ -1,0 +1,15 @@
+{
+  "runId": "m3b-m8-old-image-{{startMs}}",
+  "steps": [
+    { "step": "connect", "window": "local", "server": "http://127.0.0.1:8080", "projectId": "{{projectId}}" },
+    { "step": "startEditing", "window": "local", "account": "dev1", "switchTimeoutMs": 1800000 },
+    { "step": "waitFor", "window": "container", "condition": { "kind": "wsEngineRunning" }, "timeoutMs": 900000 },
+    { "step": "wait", "window": "container", "ms": 60000 },
+    { "step": "writeFile", "window": "container", "path": "schrodinger.yml", "content": "devImage: rust\n" },
+    { "step": "stopEditing", "window": "container", "switchTimeoutMs": 300000 },
+    { "step": "startEditing", "window": "local", "account": "dev1", "switchTimeoutMs": 1800000 },
+    { "step": "waitFor", "window": "container", "condition": { "kind": "wsEngineRunning" }, "timeoutMs": 900000 },
+    { "step": "wait", "window": "container", "ms": 60000 },
+    { "step": "stopEditing", "window": "container", "switchTimeoutMs": 300000 }
+  ]
+}
