@@ -1,5 +1,5 @@
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-# trixie, not bookworm like the other images: its LLVM 19 gives clang, clangd and lldb-dap from one toolchain.
+# trixie (as is the Rust image), where Go, Python and Node.js use bookworm: its LLVM 19 gives clang, clangd and lldb-dap from one toolchain.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends clang clangd lldb cmake ninja-build libgtest-dev git ca-certificates tini procps \
  && rm -rf /var/lib/apt/lists/*

@@ -130,7 +130,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
   - ASLR은 위 C/C++의 안내가 그대로 해당한다. 실행 설정에 자기 `initCommands`를 두면 그 목록에 `"settings set target.disable-aslr false"`를 함께 넣는다.
   - 값 표시: 이미지의 `/usr/local/bin/lldb-dap`은 툴체인의 표시 스크립트(`lldb_lookup.py`, `lldb_commands`)를 디버거를 만들 때 불러온 뒤 `lldb-dap-19`를 실행하는 진입점이다. 그래서 `String`, `&str`, `Vec`이 내용으로 보이고, 실행 설정에 자기 `initCommands`를 둬도 남는다(M8 스파이크).
   - **알려진 차이:** `Option` 같은 열거형은 두 디버거 모두 지금 변형(`Some`)과 그 값을 같은 구조로 보인다. 다만 `lldb-dap`은 줄의 요약이 형식 이름과 주소라서, CodeLLDB가 `value` 줄에 `{0:42}`로 보이던 값을 한 단계 더 펼쳐야 본다. 표시 스크립트가 아니라 디버그 어댑터의 차이라 이미지로 메우지 않는다([M8 스파이크 보고서](superpowers/reports/2026-12-15-m8-spikes.md) S2).
-  - 표준 라이브러리 소스로 들어가는 단계 실행은 되지 않는다. rust-analyzer 코드 렌즈도 `lldb-dap`에는 `sourceMap`을 주지 않고, 진입점에도 그 대응이 없다.
+  - 표준 라이브러리 소스의 경로 대응(`sourceMap`)은 rust-analyzer 코드 렌즈도 진입점도 주지 않는다(M8 스파이크 S3). 그래서 표준 라이브러리 안으로 들어가는 단계 실행은 이 판에서 맞추지 않았고, 재지도 않았다.
 - **C/C++ 언어 서버:** clangd는 빌드 폴더의 `compile_commands.json`을 찾아야 프로젝트의 포함 경로와 플래그를 쓴다. CMake는 `CMAKE_EXPORT_COMPILE_COMMANDS`를 켜고 `build/`에 구성한다. 없으면 clangd가 기본 플래그로 추측한다. 배경 색인은 작업 공간의 `.cache/clangd/index`에 생긴다.
 - **Java 실행 설정:** `launch.json`의 Java 구성에 `projectName`을 넣지 않는다. 그 이름이 jdt.ls가 프로젝트에 붙인 이름과 다르면 디버그 시작이 알림에 붙잡힌다(M5-A 스파이크). `mainClass`만 둔다. 디버그 시작은 다른 파일에 빌드 오류가 있어도 계속한다(Machine 설정 `java.debug.settings.onBuildFailureProceed`, 아래 "컨테이너 안 편집기 설정").
 - **Java의 `target/`:** jdt.ls와 Maven이 컴파일 결과를 작업 공간의 `target/`에 쓴다. `.gitignore`에 `target/`을 둔다(아래 "`.gitignore`"). 무시된 `target/`은 보관소의 기본 제외라 세션을 넘어 남지 않는다.

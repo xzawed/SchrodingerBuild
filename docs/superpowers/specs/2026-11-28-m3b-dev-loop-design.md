@@ -110,7 +110,7 @@ A에서 디버거는 컨테이너 안에서 실행 모드(launch)로 프로그�
 `images/dev-go`와 같은 틀이다.
 
 - 베이스는 `rust:<판>-bookworm@sha256:…`이다(glibc). 편집기 서버와 CodeLLDB의 lldb가 glibc를 요구한다. `rust-src`, `tini`, `sbuild-watch`, 라벨 `io.sbuild.dev-image=1`, `io.sbuild.lang=rust`를 넣는다.
-  - **[M8 구현]** 베이스를 `rust:1.88-trixie@sha256:…`로 바꿨다(glibc는 그대로). trixie의 LLVM 19 `lldb`(`lldb-dap-19`)를 C/C++ 이미지와 같은 도구 체인으로 쓰기 위해서다. `/usr/local/bin/lldb-dap`은 툴체인의 값 표시 스크립트를 불러온 뒤 `lldb-dap-19`를 실행하는 진입점이다(M8 설계 5.1, 5.5).
+  - **[M8 구현]** 베이스를 `rust:1.88-trixie@sha256:…`로 바꿨다(glibc 2.36 → 2.41, C/C++ 이미지와 같다). trixie의 LLVM 19 `lldb`(`lldb-dap-19`)를 C/C++ 이미지와 같은 도구 체인으로 쓰기 위해서다. `/usr/local/bin/lldb-dap`은 툴체인의 값 표시 스크립트를 불러온 뒤 `lldb-dap-19`를 실행하는 진입점이다(M8 설계 5.1, 5.5).
 - 실행 중 쓰는 곳은 tmpfs다. 툴체인(`RUSTUP_HOME=/usr/local/rustup`)은 읽기 전용 이미지에 두고, `CARGO_HOME=/root/.cargo`, 빌드 산출물(`target/`)은 `/workspace`에 둔다. 단, D7 캐시(`cargo-registry`, `cargo-git`)를 고르면 그 경로는 디스크 볼륨이다.
 - **`/etc/profile.d`에 cargo 경로를 더한다.** 편집기는 로그인 셸로 사용자 환경을 읽는데, Debian의 `/etc/profile`이 root의 PATH를 기본값으로 덮어쓴다. 그러면 확장 호스트의 PATH에서 `/usr/local/cargo/bin`이 빠져 CodeLLDB가 `cargo`를 찾지 못한다(S1).
 - 바꾼 이미지 규칙(라벨, `VOLUME` 금지, `SBUILD_` 환경 변수 금지)의 언어 목록에 `rust`를 더한다.
