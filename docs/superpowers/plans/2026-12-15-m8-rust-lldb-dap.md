@@ -70,7 +70,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - **이미지 검사(`TOOL_CHECKS.rust`)에 더한다:** `bash -lc 'command -v lldb-dap'` → `/^\/usr\/local\/bin\/lldb-dap$/m`, `lldb --version` → `/^lldb version 19\./m`, `test -f /usr/local/share/sbuild-rust-lldb/lldb_lookup.py && test -f /usr/local/share/sbuild-rust-lldb/lldb_commands && echo ok` → `/^ok$/m`.
 - **하네스 결과에는 참·거짓, 개수, 시간, 종료 코드, 줄 번호만 남긴다.** 변수 값과 세션 종류 문자열은 메모리에서 비교만 한다.
 - **판단 로직은 `vscode`를 import하지 않는 모듈에 둔다.** 사용자에게 보이는 문구는 한국어, 코드·식별자·주석은 영어다.
-- **PR 전에:** `pnpm typecheck`, `pnpm build`, `pnpm test --workspace-concurrency=1`, VSIX 패키징 뒤 `node scripts/check-dev-hooks.mjs`, 바꾼 스크립트의 `node --test`, `images/`를 바꾸면 `pnpm images:test`. 숫자를 PR 본문에 적는다.
+- **PR 전에:** `pnpm typecheck`, `pnpm build`, `pnpm -r --workspace-concurrency=1 test`, VSIX 패키징 뒤 `node scripts/check-dev-hooks.mjs`, 바꾼 스크립트의 `node --test`, `images/`를 바꾸면 `pnpm images:test`. 숫자를 PR 본문에 적는다.
 
 ## Review Focus
 
@@ -151,7 +151,7 @@ M5-A 스파이크(`docs/superpowers/reports/2026-12-12-m5a-spikes.md` "조건")�
 - `skipNotice` 시험: `LANGUAGES.rust.skipNotice?.text`가 `'SchrodingerBuild: 이 컨테이너의 아키텍처에는 Cursor용 rust-analyzer가 없어 설치하지 않습니다. 디버거(lldb-dap)만 설치합니다.'`이고 `CodeLLDB`를 담지 않는다.
 - 있는 시험 가운데 Rust의 CodeLLDB를 기대하는 것(`extension-bundles.test.ts`의 `languageBundle lists each editor's extensions`, 생략 알림 시험)을 위 값으로 바꾼다.
 
-`container.test.ts`: 새 시험 `machineSettings carries the shared lldb-dap keys and the Rust engine`: `machineSettings()`에 C/C++의 `lldb-dap.*` 세 키가 지금 값 그대로, `rust-analyzer.debug.engine`이 `'llvm-vs-code-extensions.lldb-dap'`으로 있다.
+`container.test.ts`: 있는 시험 `machineSettings has the three autosave values from design 7`의 전체 객체 비교(`toEqual`)에 `'rust-analyzer.debug.engine': 'llvm-vs-code-extensions.lldb-dap'`을 더한다. C/C++의 `lldb-dap.*` 세 키는 그 객체에 지금 값 그대로 남는다(Grok 검토: 이 비교를 고치지 않으면 Step 4가 통과하지 못한다).
 
 `images/image-checks.test.mjs`: `rust checks are the ones checkTools ran`의 기대 목록 끝에 Global Constraints의 세 검사를 `plain()` 모양으로 더한다.
 
@@ -186,7 +186,7 @@ Expected: PASS
 - [ ] **Step 6: 이미지를 실제로 잰다**
 
 Run: `pnpm images:test`
-Expected: Rust를 포함한 모든 이미지가 1–10번 통과. 새 `TOOL_CHECKS.rust` 세 검사 통과. 만든 이미지 크기를 PR 본문에 적는다. 이 단계에서 만든 이미지는 `sbuild-` 태그이므로 PR 뒤에 지운다.
+Expected: Rust를 포함한 모든 이미지가 1–11번 통과(11번은 코어 덤프 검사). 새 `TOOL_CHECKS.rust` 세 검사 통과. 만든 이미지 크기를 PR 본문에 적는다. 이 단계에서 만든 이미지는 `sbuild-` 태그이므로 PR 뒤에 지운다.
 
 - [ ] **Step 7: 검사하고 커밋한다**
 
@@ -200,7 +200,7 @@ Global Constraints "PR 전에"를 모두 돌린다. 브랜치 `feat/m8-t2-image-
 - Modify: `packages/ext-ui/src/extension-bundles.ts`(판단, 문구, 확인 스크립트)
 - Modify: `packages/ext-ui/src/container-window.ts`(`ensureLanguageExtension`)
 - Modify: `packages/ext-ui/src/prompt-ids.ts`(`MESSAGE_IDS`), `packages/ext-ui/src/state-keys.ts`(`noticeShownKey`)
-- Test: `packages/ext-ui/test/extension-bundles.test.ts`, `packages/ext-ui/test/state-keys.test.ts`(없으면 `extension-bundles.test.ts`에)
+- Test: `packages/ext-ui/test/extension-bundles.test.ts`, `packages/ext-ui/test/state-keys.test.ts`
 - Modify: `docs/extension.md`(남은 CodeLLDB 알림과 어댑터 없음 알림 문단, 알림 표가 있으면 그 행)
 
 **Interfaces:**
@@ -216,7 +216,7 @@ Global Constraints "PR 전에"를 모두 돌린다. 브랜치 `feat/m8-t2-image-
 
 - [ ] **Step 1: 실패하는 시험을 쓴다** (`extension-bundles.test.ts`)
 
-목록 상수: `WITH = 'vadimcn.vscode-lldb-1.11.4\nllvm-vs-code-extensions.lldb-dap-0.4.1\n<구분자>\n'`(구분자는 `container.ts`의 `OBSOLETE_SEPARATOR`), `OBSOLETE_ONLY` = 같은 목록에 `.obsolete`가 `{"vadimcn.vscode-lldb-1.11.4":true}`, `WITHOUT` = `lldb-dap` 폴더만. `none = { rustCodelldbLeftover: false, rustDebugAdapterMissing: false }`.
+목록 상수: `WITH = 'vadimcn.vscode-lldb-1.11.4\nllvm-vs-code-extensions.lldb-dap-0.4.1\n<구분자>\n'`(구분자는 `container.ts`의 `OBSOLETE_SEPARATOR` 값 `--sbuild-obsolete--`. 내보내지 않는 상수라 시험은 글자로 쓴다), `OBSOLETE_ONLY` = 같은 목록에 `.obsolete`가 `{"vadimcn.vscode-lldb-1.11.4":true}`, `WITHOUT` = `lldb-dap` 폴더만. `none = { rustCodelldbLeftover: false, rustDebugAdapterMissing: false }`.
 
 - `rust with the adapter and CodeLLDB in the listing gets the CodeLLDB notice`: `rustDebugNotice({ lang: 'rust', listing: { code: 0, stdout: WITH }, adapter: 'present', shown: none })` → `'rustCodelldbLeftover'`.
 - `a CodeLLDB marked obsolete does not count`: `OBSOLETE_ONLY` → `undefined`.
@@ -229,12 +229,12 @@ Global Constraints "PR 전에"를 모두 돌린다. 브랜치 `feat/m8-t2-image-
 - `adapterState reads only a clean answer`: `{ code: 0, stdout: 'present\n' }` → `'present'`, `{ code: 0, stdout: 'absent\n' }` → `'absent'`, `{ code: 1, stdout: '' }`·`{ code: -1, stdout: '' }`·`{ code: 0, stdout: 'x' }` → `'unknown'`(Review Focus 3).
 - `rustAdapterScript checks LLDB_DAP_PATH`: 반환이 `` `if [ -x ${LLDB_DAP_PATH} ]; then echo present; else echo absent; fi` ``.
 - `the notice texts name no path`: 두 문구에 `/`가 없다. CodeLLDB 문구는 `vadimcn.vscode-lldb`, `"type": "lldb"`, `제거`를 담는다(Review Focus 1). 어댑터 문구는 `sbuild-dev-rust`와 `다시 만드세요`를 담는다.
-- `noticeShownKey` 시험: `noticeShownKey('rustCodelldbLeftover') === 'sbuild.noticeShown/rustCodelldbLeftover'`. 두 ID가 `MESSAGE_IDS`에 있고 32자 미만이다.
+- `state-keys.test.ts`의 새 시험 `noticeShownKey keeps one record per notice`: `noticeShownKey('rustCodelldbLeftover') === 'sbuild.noticeShown/rustCodelldbLeftover'`이고 두 ID의 키가 다르다. `extension-bundles.test.ts`에서 두 ID가 `MESSAGE_IDS`에 있고 32자 미만이다.
 
 - [ ] **Step 2: 시험이 실패하는지 본다**
 
-Run: `pnpm --filter sbuild-ui test test/extension-bundles.test.ts`
-Expected: FAIL(`rustDebugNotice`가 없음)
+Run: `pnpm --filter sbuild-ui test test/extension-bundles.test.ts test/state-keys.test.ts`
+Expected: FAIL(`rustDebugNotice`, `noticeShownKey`가 없음)
 
 - [ ] **Step 3: 판단을 구현한다** (`extension-bundles.ts`, `prompt-ids.ts`, `state-keys.ts`)
 
@@ -287,7 +287,7 @@ Expected: PASS
   - `debugValues` 하나(`file: 'src/main.rs'`, `line: 33`, 값 셋은 "계획에서 정한 값"), `lensDebug` 둘(`lensLine` 37→`line` 22, `lensLine` 52→`line` 53, `command: 'rust-analyzer.debugSingle'`)이 둘째 세션 `debugRun` 뒤, `debugInputs` 앞에 있다.
   - `secretScan` 바로 앞에 `r-no-download`가 있고 `argv`가 `queue-cpp.json`의 `c-no-download`와 같다.
 - `the Rust fixture launches through lldb-dap`: `fixtures/m3b/rust/.vscode/launch.json`의 `m3b-rust`가 "계획에서 정한 값"의 키만 갖는다(`initCommands`, `disableASLR`, `cargo`, `sourceMap` 없음). `tasks.json`에 `m3b-build`(`type: shell`, `command: 'cargo build --bin m3b-rust-fixture'`)가 있다.
-- `the old-image queues`: 두 큐가 구문 분석되고, `queue-m8-old-image.json`은 `startEditing`으로 시작하며 `writeFile` `schrodinger.yml`(내용 `devImage: rust\n`)을 첫 `stopEditing` 앞에 둔다.
+- `the old-image queues`: 두 큐가 구문 분석된다. `queue-m8-old-image-import.json`의 최상위 `importSource`는 `{{fixture:rust-old-image}}`다. `queue-m8-old-image.json`에는 `importSource`와 `sbuild.importCode`가 없고(가져오기 없이 `startEditing`), `writeFile` `schrodinger.yml`(내용 `devImage: rust\n`)이 첫 `stopEditing` 앞에 있다. 이 시험이 쓰는 자리표시자 채우기(`dev-queue.test.ts`의 `fill`)는 지금 `fixture:[a-z]+`만 받으므로 `fixture:[a-z0-9-]+`로 넓힌다(Grok 검토).
 
 - [ ] **Step 2: 시험이 실패하는지 본다**
 
@@ -296,7 +296,7 @@ Expected: FAIL
 
 - [ ] **Step 3: 예제를 바꾼다**
 
-`src/main.rs`의 26행(빈 줄) 뒤에 다음 여덟 줄(마지막은 빈 줄)을 넣고, `main`의 출력 줄을 `println!("{} {}", add(compute(), i32::from(found)), show());`로 바꾼다.
+`src/main.rs`의 26행(빈 줄) 뒤에 다음 아홉 줄(마지막은 빈 줄)을 넣고, `main`의 출력 줄을 `println!("{} {}", add(compute(), i32::from(found)), show());`로 바꾼다.
 
 ```rust
 /// The value display measurement (M8 R3) stops on the last line of this function.
@@ -321,9 +321,9 @@ R5b 예제 `rust-old-image/`: `schrodinger.yml`은 `devImage: sbuild-e2e-oldrust
   - `startAndWaitStop`에서 멈춤을 기다리는 부분을 `waitStop(deadline, started)`로 뗀다.
   - `debugRun`: `debugType`이 있으면 `sessionTypeMatches = stop.session.type === step.debugType`를 `ok`에 더하고 결과에 남긴다.
   - `debugValues`: 중단점을 두고 `startAndWaitStop` → 첫 프레임이 `file:line`인지 → 값마다 `valueEquals`. 결과는 `stopped`, `atBreakpoint`, `found`·`matches` 배열(참·거짓), `sessionTypeMatches`, `elapsedMs`. 끝나면 중단점을 지우고 디버그를 멈춘다.
-  - `lensDebug`: 문서를 열고 마감까지 2초마다 `vscode.executeCodeLensProvider`(해석 개수 100)를 불러 `range.start.line === lensLine - 1`이고 `command.command === step.command`인 렌즈를 찾는다. 중단점을 두고 그 렌즈의 명령을 인자 그대로 부른 뒤 `waitStop`. 결과는 `lensFound`, `stopped`, `atBreakpoint`, `sessionTypeMatches`, `elapsedMs`. 렌즈 인자(경로가 든 실행 정보)는 로그에 쓰지 않는다.
+  - `lensDebug`: 문서를 열고 마감까지 2초마다 `vscode.executeCodeLensProvider`(해석 개수 100)를 불러 `range.start.line === lensLine - 1`이고 `command.command === step.command`인 렌즈를 찾는다. 중단점을 두고, `debugRun`처럼 `onDidStartDebugSession` 구독을 **명령을 부르기 전에** 걸고(`waitStop`은 그 구독이 모은 세션의 프레임만 받는다), 그 렌즈의 명령을 인자 그대로 부른 뒤 `waitStop`. 구독은 `finally`에서 푼다. 결과는 `lensFound`, `stopped`, `atBreakpoint`, `sessionTypeMatches`, `elapsedMs`. 렌즈 인자(경로가 든 실행 정보)는 로그에 쓰지 않는다.
 - `queue-rust.json`: Step 1의 "the Rust queue measures lldb-dap"대로. 첫 세션 셋은 B6 검사 뒤, 첫 `stopEditing` 앞이다: `b9-first-session-lldb-dap`(`wait-extensions.sh` `llvm-vs-code-extensions.lldb-dap`, `timeoutMs: 1000000`), `runTask m3b-build`(`timeoutMs: 1800000`), `debugRun m3b-rust` 22행 `answer`=`42`(`timeoutMs: 1800000`, `continueOnFail: true`). 둘째 세션 B9의 두 ID는 `rust-lang.rust-analyzer`, `llvm-vs-code-extensions.lldb-dap`이다. 새 단계의 `timeoutMs`는 `debugValues` 900000, `lensDebug` 둘 다 900000이다.
-- `queue-m8-old-image-import.json`: `connect` → `command sbuild.importCode`(`importSource: {{fixture:rust-old-image}}`, `devImage: rust`) → `waitFor wsEngineRunning` → `stopEditing`.
+- `queue-m8-old-image-import.json`: `queue-rust.json`과 같은 모양이다. 최상위 `importSource: "{{fixture:rust-old-image}}"`. `connect` → `command sbuild.importCode`(`account: "dev1"`, `answers: { "devImage": "rust" }`. 가져오는 첫 세션은 고르기로 기본 이미지를 쓰고, `schrodinger.yml`은 다음 시작부터 읽힌다(`scripts/e2e/README.md`, `container.ts`의 `chooseDevImage`)) → `waitFor wsEngineRunning` → `stopEditing`.
 - `queue-m8-old-image.json`: `connect` → `startEditing`(`switchTimeoutMs: 1800000`) → `waitFor wsEngineRunning` → `wait 60000` → `writeFile schrodinger.yml`(`devImage: rust\n`) → `stopEditing` → `startEditing` → `waitFor wsEngineRunning` → `wait 60000` → `stopEditing`.
 - `scripts/e2e/README.md`: `queue-rust.json` 행의 디버그 설명(`lldb-dap`, 첫 세션 디버그, `debugValues`, `lensDebug`, `r-no-download`)과 R5b 두 큐 행, `sbuild-e2e-oldrust:m8`을 만들고 지우는 명령.
 
@@ -353,7 +353,7 @@ Global Constraints "PR 전에"를 돌린다(`dev-harness.ts`가 바뀌므로 `pn
 
 - [ ] **Step 1: 조건을 맞춘다**
 
-`master`에서 `pnpm --filter sbuild-ui package:dev`. `onprem.mjs up`. 측정 전 각 편집기 확장 볼륨(`sbuild-cursor-ext`, `sbuild-code-ext`)에 CodeLLDB가 있는지 적는다(R1). `%TEMP%\wsl-crashes`의 파일 목록을 적는다(R7). `sbuild-dev-rust:0.2.6`이 없으면 `v0.2.6` 태그의 `images/`로 만들고, `sbuild-e2e-oldrust:m8`을 만든다(README 명령).
+`master`에서 `pnpm --filter sbuild-ui package:dev`. `onprem.mjs up`. 측정 전 각 편집기 확장 볼륨(`sbuild-cursor-ext`, `sbuild-code-ext`)의 `rust-lang.rust-analyzer`, `llvm-vs-code-extensions.lldb-dap`, `vadimcn.vscode-lldb` 폴더와 `.obsolete`를 적는다(R1, R5). 계획을 쓴 2026-12-15에는 두 볼륨 모두 셋이 있었다. R5가 재는 "설치할 것이 없음"과 남은 CodeLLDB 알림은 VS Code 볼륨에 셋이 모두 있어야 성립한다. rust-analyzer나 `lldb-dap`이 없으면 버리는 프로필로 Rust 큐를 한 번 먼저 돌려 채운다. CodeLLDB가 없으면 `sbuild`가 설치하지 않으므로 그 편집기에서는 알림 항목을 잴 수 없다고 적고, CodeLLDB가 있는 편집기로 R5를 잰다. `%TEMP%\wsl-crashes`의 파일 목록을 적는다(R7). `sbuild-dev-rust:0.2.6`이 없으면 `v0.2.6` 태그의 `images/`로 만들고, `sbuild-e2e-oldrust:m8`을 만든다(README 명령).
 
 - [ ] **Step 2: 실측한다**
 
@@ -363,7 +363,7 @@ Global Constraints "PR 전에"를 돌린다(`dev-harness.ts`가 바뀌므로 `pn
 | R2 | 같은 회차 | 둘째 세션 `debugRun`이 22행에 멈추고 `answer`가 `42`, `sessionTypeMatches` 참. 첫 세션 디버그 결과를 적는다. `r-no-download` 종료 0 |
 | R3 | 같은 회차 | `debugValues`의 `matches`가 모두 참 |
 | R4 | 같은 회차 | `lensDebug` 둘이 통과 |
-| R5 | VS Code 새 프로필로 `queue-cpp.json` 뒤 같은 프로필로 `queue-rust.json` | 로그: C/C++ 세션들에 `rustCodelldbLeftover` 없음. Rust 첫 세션에 한 번(설치할 것이 lldb-dap 없이 끝나도), 둘째 세션에 없음. R2–R4도 이 회차에서 통과 |
+| R5 | VS Code 새 프로필로 `queue-cpp.json` 뒤 같은 프로필로 `queue-rust.json`(Step 1의 볼륨 조건) | 확장 로그에 Rust 세션의 `language bundle: installing` 줄이 없고(설치할 것이 없음), 하네스 로그의 `rustCodelldbLeftover`가 Rust 첫 세션에 한 번, Rust 둘째 세션과 모든 C/C++ 세션에 0번. R2–R4도 이 회차에서 통과 |
 | R5b | 한 편집기, 새 프로필 X로 `queue-m8-old-image-import.json`, 새 프로필 Y로 `queue-m8-old-image.json` | Y의 첫 세션: `rustDebugAdapterMissing` 한 번, `rustCodelldbLeftover` 없음. Y의 둘째 세션(기본 이미지): `rustCodelldbLeftover` 한 번(볼륨에 CodeLLDB가 있을 때), `rustDebugAdapterMissing` 없음 |
 | R6 | P2로 공유 설정을 바꿨을 때만: Cursor로 `queue-cpp.json` | 두 편집기에서 C/C++ 디버그가 통과(VS Code는 R5 회차) |
 | R7 | 모든 회차 | `secretScan`·`b4-cache-scan*` 통과, `wsl-crashes` 새 파일 0개. 컨테이너 최대 메모리와 이미지 크기 |
