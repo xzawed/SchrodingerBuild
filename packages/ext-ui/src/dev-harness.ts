@@ -17,7 +17,7 @@ import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs } from './container.js';
 import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { untitledDrafts } from './end-session.js';
-import { variableEquals } from './dev-debug.js';
+import { valueEquals, variableEquals } from './dev-debug.js';
 import { formatLogLine } from './dev-log.js';
 import { httpGetBody, portCheckOk, waitForBody } from './dev-port.js';
 import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
@@ -395,6 +395,37 @@ async function topFrame(session: vscode.DebugSession, threadId: number): Promise
   };
   const f = r.stackFrames?.[0];
   return f === undefined ? undefined : { id: f.id, line: f.line, path: f.source?.path };
+}
+
+/** The frame is at 1-based `line` of the workspace file `file`. */
+function atLine(frame: TopFrame, file: string, line: number): boolean {
+  return frame.line === line && (frame.path ?? '').endsWith(`/${file}`);
+}
+
+interface Stopped {
+  session: vscode.DebugSession;
+  threadId: number;
+}
+
+/**
+ * Waits until the debug focus (`activeStackItem`) is a frame of one of `started`. The focus is read instead of a debug
+ * adapter tracker: trackers only see adapters in this extension host, and the language debuggers run in the
+ * container's. A frame means stopped; a focused thread may still be running (Grok review of PR #106).
+ */
+async function waitStop(deadline: number, started: readonly vscode.DebugSession[]): Promise<Stopped | undefined> {
+  while (Date.now() < deadline) {
+    const item = vscode.debug.activeStackItem;
+    if (item instanceof vscode.DebugStackFrame && started.some((s) => s.id === item.session.id)) {
+      return { session: item.session, threadId: item.threadId };
+    }
+    await sleep(250);
+  }
+  return undefined;
+}
+
+/** M8: with `debugType`, whether the stopped session is of that type. Only the boolean is logged. */
+function sessionType(session: vscode.DebugSession, debugType: string | undefined): { sessionTypeMatches?: boolean } {
+  return debugType === undefined ? {} : { sessionTypeMatches: session.type === debugType };
 }
 
 /** One `next`, then the top frame once it is on another line. */
@@ -821,6 +852,10 @@ class Harness {
         return this.runTests(step.discoverMs, step.timeoutMs);
       case 'debugRun':
         return this.debugRun(step);
+      case 'debugValues':
+        return this.debugValues(step);
+      case 'lensDebug':
+        return this.lensDebug(step);
       case 'debugInputs':
         return this.debugInputs(step);
       case 'containerCheck':
@@ -1445,28 +1480,16 @@ class Harness {
     return folder;
   }
 
-  /**
-   * Starts a launch configuration and waits until one of the sessions it started is stopped. The debug focus
-   * (`activeStackItem`) is read instead of a debug adapter tracker: trackers only see adapters in this extension host,
-   * and the language debuggers run in the container's.
-   */
+  /** Starts a launch configuration and waits until one of the sessions it started is stopped (`waitStop`). */
   private async startAndWaitStop(
     folder: vscode.WorkspaceFolder,
     config: string,
     deadline: number,
     started: readonly vscode.DebugSession[],
-  ): Promise<{ session: vscode.DebugSession; threadId: number } | { error: string }> {
+  ): Promise<Stopped | { error: string }> {
     const ok = await withTimeout(vscode.debug.startDebugging(folder, config), Math.max(1_000, deadline - Date.now()));
     if (!ok) return { error: 'NotStarted' };
-    while (Date.now() < deadline) {
-      // A frame means stopped; a focused thread may still be running (Grok review of PR #106).
-      const item = vscode.debug.activeStackItem;
-      if (item instanceof vscode.DebugStackFrame && started.some((s) => s.id === item.session.id)) {
-        return { session: item.session, threadId: item.threadId };
-      }
-      await sleep(250);
-    }
-    return { error: 'NoStop' };
+    return (await waitStop(deadline, started)) ?? { error: 'NoStop' };
   }
 
   /** B1: stops at `file:line`, steps once to another line, then `variable` equals `expect` (compared in memory). */
@@ -1484,10 +1507,11 @@ class Harness {
       if ('error' in stop) return { ok: false, error: stop.error, elapsedMs: msSince(t0) };
       const first = await topFrame(stop.session, stop.threadId);
       if (first === undefined) return { ok: false, stopped: true, error: 'NoFrame', elapsedMs: msSince(t0) };
-      const atBreakpoint = first.line === step.line && (first.path ?? '').endsWith(`/${step.file}`);
+      const atBreakpoint = atLine(first, step.file, step.line);
+      const typed = sessionType(stop.session, step.debugType);
       const after = await stepOnce(stop.session, stop.threadId, first.line, deadline);
       const value = after === undefined ? { found: false, matches: false } : await variableEquals(stop.session, after.id, step.variable, step.expect);
-      const ok = atBreakpoint && after !== undefined && value.matches;
+      const ok = atBreakpoint && after !== undefined && value.matches && typed.sessionTypeMatches !== false;
       // Only a debuggee stopped where the step says stays stopped; anything else is cleaned up.
       keep = step.keepStopped === true && ok;
       return {
@@ -1498,6 +1522,7 @@ class Harness {
         lineAfterStep: after?.line ?? null,
         variableFound: value.found,
         valueMatches: value.matches,
+        ...typed,
         keptStopped: keep,
         elapsedMs: msSince(t0),
       };
@@ -1509,6 +1534,109 @@ class Harness {
         vscode.debug.removeBreakpoints([bp]);
         await Promise.resolve(vscode.debug.stopDebugging()).catch(() => undefined);
       }
+    }
+  }
+
+  /** M8 R3: stops at `file:line` and compares each value there, without stepping. Results: booleans per value. */
+  private async debugValues(step: Extract<Step, { step: 'debugValues' }>): Promise<Result> {
+    const folder = this.containerFolder();
+    const t0 = performance.now();
+    const deadline = Date.now() + step.timeoutMs;
+    const bp = new vscode.SourceBreakpoint(new vscode.Location(this.containerUri(step.file), new vscode.Position(step.line - 1, 0)));
+    const started: vscode.DebugSession[] = [];
+    const sub = vscode.debug.onDidStartDebugSession((s) => started.push(s));
+    vscode.debug.addBreakpoints([bp]);
+    try {
+      const stop = await this.startAndWaitStop(folder, step.config, deadline, started);
+      if ('error' in stop) return { ok: false, error: stop.error, elapsedMs: msSince(t0) };
+      const first = await topFrame(stop.session, stop.threadId);
+      if (first === undefined) return { ok: false, stopped: true, error: 'NoFrame', elapsedMs: msSince(t0) };
+      const atBreakpoint = atLine(first, step.file, step.line);
+      const typed = sessionType(stop.session, step.debugType);
+      const found: boolean[] = [];
+      const matches: boolean[] = [];
+      for (const v of step.values) {
+        const r = await withTimeout(valueEquals(stop.session, first.id, v.variable, v.child, v.expect), Math.max(1_000, deadline - Date.now()));
+        found.push(r.found);
+        matches.push(r.matches);
+      }
+      const ok = atBreakpoint && matches.every((m) => m) && typed.sessionTypeMatches !== false;
+      return { ok, stopped: true, atBreakpoint, stoppedLine: first.line, found, matches, ...typed, elapsedMs: msSince(t0) };
+    } catch (err) {
+      return { ok: false, error: errorName(err), elapsedMs: msSince(t0) };
+    } finally {
+      sub.dispose();
+      vscode.debug.removeBreakpoints([bp]);
+      await Promise.resolve(vscode.debug.stopDebugging()).catch(() => undefined);
+    }
+  }
+
+  /**
+   * M8 R4: debugging through a code lens, picked from the editor's own list for `lensLine`
+   * (`codelens.showLensesInCurrentLine`). The lens commands are not run directly: the rust-analyzer lenses this extension
+   * host gets from `vscode.executeCodeLensProvider` had no command in either editor (spike S3). The list opens with its
+   * first item selected, so `pick` 1 is the second (rust-analyzer: Run, then Debug). Lens titles are not read or logged.
+   * An attempt that started no debug session within 45 seconds is picked again (in Cursor the test lens stopped on the
+   * second attempt, S3); once a session has started, the step only waits, so a slow build is not started twice.
+   */
+  private async lensDebug(step: Extract<Step, { step: 'lensDebug' }>): Promise<Result> {
+    this.containerFolder();
+    const t0 = performance.now();
+    const deadline = Date.now() + step.timeoutMs;
+    const uri = this.containerUri(step.file);
+    const bp = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(step.line - 1, 0)));
+    const started: vscode.DebugSession[] = [];
+    let sub: vscode.Disposable | undefined;
+    let attempts = 0;
+    try {
+      const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preserveFocus: false });
+      // Before any pick: `waitStop` takes only the frames of sessions started from here on.
+      sub = vscode.debug.onDidStartDebugSession((s) => started.push(s));
+      vscode.debug.addBreakpoints([bp]);
+      const at = new vscode.Position(step.lensLine - 1, 0);
+      let stop: Stopped | undefined;
+      while (stop === undefined && Date.now() < deadline) {
+        if (started.length > 0) {
+          stop = await waitStop(deadline, started);
+          break;
+        }
+        attempts += 1;
+        editor.selection = new vscode.Selection(at, at);
+        editor.revealRange(new vscode.Range(at, at), vscode.TextEditorRevealType.InCenter);
+        await commandRan('workbench.action.focusActiveEditorGroup');
+        await sleep(1_000);
+        // It ends when the list closes, so it is not awaited.
+        void Promise.resolve(vscode.commands.executeCommand('codelens.showLensesInCurrentLine')).catch(() => undefined);
+        await sleep(1_500);
+        for (let i = 0; i < step.pick; i += 1) {
+          await withTimeout(vscode.commands.executeCommand('workbench.action.quickOpenSelectNext'), 5_000).catch(() => undefined);
+          await sleep(300);
+        }
+        await withTimeout(vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem'), 5_000).catch(() => undefined);
+        stop = await waitStop(Math.min(deadline, Date.now() + 45_000), started);
+        if (stop === undefined && started.length === 0) await commandRan('workbench.action.closeQuickOpen');
+      }
+      if (stop === undefined) return { ok: false, stopped: false, attempts, sessionsStarted: started.length, error: 'NoStop', elapsedMs: msSince(t0) };
+      const first = await topFrame(stop.session, stop.threadId);
+      if (first === undefined) return { ok: false, stopped: true, attempts, error: 'NoFrame', elapsedMs: msSince(t0) };
+      const atBreakpoint = atLine(first, step.file, step.line);
+      const typed = sessionType(stop.session, step.debugType);
+      return {
+        ok: atBreakpoint && typed.sessionTypeMatches !== false,
+        stopped: true,
+        attempts,
+        atBreakpoint,
+        stoppedLine: first.line,
+        ...typed,
+        elapsedMs: msSince(t0),
+      };
+    } catch (err) {
+      return { ok: false, attempts, error: errorName(err), elapsedMs: msSince(t0) };
+    } finally {
+      sub?.dispose();
+      vscode.debug.removeBreakpoints([bp]);
+      await Promise.resolve(vscode.debug.stopDebugging()).catch(() => undefined);
+      await commandRan('workbench.action.closeQuickOpen');
     }
   }
 

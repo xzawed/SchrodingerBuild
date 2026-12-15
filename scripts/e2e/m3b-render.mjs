@@ -26,8 +26,9 @@ export function pinnedVersion(pins, name) {
 /**
  * Queue templates are JSON with no machine paths. Inside strings: `{{clone}}`, `{{repo}}`, `{{work}}`, `{{projectId}}`,
  * `{{appData}}`, `{{localAppData}}`, `{{temp}}`, `{{editorKind}}`, `{{scanImage}}`, `{{markerGit}}`, `{{markerTask}}`,
- * `{{rustAnalyzerPin}}`, `{{csharpPin}}`, `{{startMs}}`, `{{fixture:<lang>}}` and `{{devCacheVolume:<cache>}}` (the volume sbuild-ui
- * mounts for that cache of the project: `sbuild-devcache-<first 8 of the project ID>-<cache>`). A whole string
+ * `{{rustAnalyzerPin}}`, `{{csharpPin}}`, `{{startMs}}`, `{{fixture:<name>}}` (a folder under the fixtures) and
+ * `{{devCacheVolume:<cache>}}` (the volume sbuild-ui mounts for that cache of the project:
+ * `sbuild-devcache-<first 8 of the project ID>-<cache>`). A whole string
  * `"{{num:<name>}}"` becomes that number, and `"{{file:<name>}}"` becomes the text of that file of `ctx.templates` (a
  * script for `containerCheck`). M4: `{{m4Fixture}}` (the M4 example folder) and `{{m4Seed}}` (the seed `bare` made; a
  * template that uses it needs one). Throws on anything else.

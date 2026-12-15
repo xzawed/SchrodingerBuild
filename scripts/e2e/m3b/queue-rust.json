@@ -57,6 +57,38 @@
       "continueOnFail": true
     },
     {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b9-first-session-lldb-dap",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "llvm-vs-code-extensions.lldb-dap"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-build",
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-rust",
+      "file": "src/main.rs",
+      "line": 22,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 1800000,
+      "debugType": "lldb-dap",
+      "continueOnFail": true
+    },
+    {
       "step": "stopEditing",
       "window": "container",
       "switchTimeoutMs": 300000
@@ -183,7 +215,7 @@
         "{{file:wait-extensions.sh}}",
         "sh",
         "rust-lang.rust-analyzer",
-        "vadimcn.vscode-lldb"
+        "llvm-vs-code-extensions.lldb-dap"
       ],
       "expectExit": 0,
       "timeoutMs": 1000000
@@ -231,7 +263,52 @@
       "line": 22,
       "variable": "answer",
       "expect": "42",
-      "timeoutMs": 1800000
+      "timeoutMs": 1800000,
+      "debugType": "lldb-dap"
+    },
+    {
+      "step": "debugValues",
+      "window": "container",
+      "config": "m3b-rust",
+      "file": "src/main.rs",
+      "line": 33,
+      "values": [
+        {
+          "variable": "text",
+          "expect": "\"m3b-text\""
+        },
+        {
+          "variable": "slice",
+          "expect": "\"m3b\""
+        },
+        {
+          "variable": "numbers",
+          "child": "[1]",
+          "expect": "7"
+        }
+      ],
+      "debugType": "lldb-dap",
+      "timeoutMs": 900000
+    },
+    {
+      "step": "lensDebug",
+      "window": "container",
+      "file": "src/main.rs",
+      "lensLine": 37,
+      "pick": 1,
+      "line": 22,
+      "debugType": "lldb-dap",
+      "timeoutMs": 900000
+    },
+    {
+      "step": "lensDebug",
+      "window": "container",
+      "file": "src/main.rs",
+      "lensLine": 52,
+      "pick": 1,
+      "line": 53,
+      "debugType": "lldb-dap",
+      "timeoutMs": 900000
     },
     {
       "step": "debugInputs",
@@ -286,6 +363,17 @@
       "stdin": "canaryTest",
       "timeoutMs": 1800000,
       "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r-no-download",
+      "argv": [
+        "sh",
+        "-c",
+        "for d in /root/.cursor-server /root/.vscode-server; do [ -d \"$d\" ] || continue; find \"$d\" -path '*llvm-vs-code-extensions*' -type f -perm -u+x \\( -name 'clangd*' -o -name 'lldb*' \\) | grep -q . && exit 1; done; exit 0"
+      ],
+      "expectExit": 0
     },
     {
       "step": "secretScan",

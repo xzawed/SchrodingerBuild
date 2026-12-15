@@ -11,6 +11,15 @@
       "problemMatcher": []
     },
     {
+      "label": "m3b-build",
+      "type": "shell",
+      "command": "cargo build --bin m3b-rust-fixture",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "m3b-watch",
       "type": "shell",
       "command": "sh .vscode/m3b-watch.sh rs cargo run --bin m3b-serve",

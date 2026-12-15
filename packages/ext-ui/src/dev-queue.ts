@@ -344,6 +344,13 @@ interface Common {
   window?: WindowKind;
 }
 
+/** One value `debugValues` compares: `variable`, or its child by name (`[1]`, a field). */
+export interface DebugValue {
+  variable: string;
+  child?: string;
+  expect: string;
+}
+
 export type Step = Common &
   (
     | { step: 'login'; account: string; server?: string; expectError?: string }
@@ -431,8 +438,27 @@ export type Step = Common &
     /**
      * A breakpoint at `file:line` (1-based), then the launch configuration by name. Stops there, steps once, and
      * compares `variable` with `expect` in memory. Results: booleans and line numbers. `keepStopped` leaves it stopped.
+     * `debugType` (here and in the next two): the stopped session must be of that type (M8: a CodeLLDB `lldb` session
+     * left in the extension volume must not pass for `lldb-dap`).
      */
-    | { step: 'debugRun'; config: string; file: string; line: number; variable: string; expect: string; timeoutMs: number; keepStopped?: true }
+    | {
+        step: 'debugRun';
+        config: string;
+        file: string;
+        line: number;
+        variable: string;
+        expect: string;
+        timeoutMs: number;
+        keepStopped?: true;
+        debugType?: string;
+      }
+    /** M8 R3: like `debugRun` without the step; where it stops, each value is compared in memory. Results: booleans. */
+    | { step: 'debugValues'; config: string; file: string; line: number; values: DebugValue[]; debugType?: string; timeoutMs: number }
+    /**
+     * M8 R4: a breakpoint at `file:line`, then the lens at `pick` (from 0) of the editor's lens list for `lensLine`
+     * (`codelens.showLensesInCurrentLine`), until it stops there. Lens titles are not logged.
+     */
+    | { step: 'lensDebug'; file: string; lensLine: number; pick: number; line: number; debugType?: string; timeoutMs: number }
     /** `canaryDebug` as a breakpoint condition, a logpoint, a function breakpoint, a watch and a debug console input. */
     | { step: 'debugInputs'; config: string; file: string; line: number; timeoutMs: number }
     /**
@@ -927,6 +953,29 @@ function debugTarget(v: Obj, at: string): { config: string; file: string; line: 
   };
 }
 
+/** A debug session type (`lldb-dap`, `go`, `coreclr`). */
+const DEBUG_TYPE = /^[a-z][a-z0-9-]{0,63}$/;
+/** A child in the debugger's variable tree: an index (`[1]`) or a field name. */
+const CHILD = /^\[\d{1,4}\]$|^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+function optDebugType(v: Obj, at: string): string | undefined {
+  return optStr(v, 'debugType', at, (x) => DEBUG_TYPE.test(x));
+}
+
+/** `debugValues`' list: 1–8 values. */
+function debugValueList(v: unknown, at: string): DebugValue[] {
+  if (!Array.isArray(v) || v.length === 0 || v.length > 8) throw new QueueError(at);
+  return v.map((x: unknown, i) => {
+    const a = `${at}.${i}`;
+    if (!isObj(x)) throw new QueueError(a);
+    allowKeys(x, a, ['variable', 'child', 'expect']);
+    const variable = str(x, 'variable', a, (s) => IDENTIFIER.test(s));
+    const child = optStr(x, 'child', a, (s) => CHILD.test(s));
+    const expect = str(x, 'expect', a, (s) => s.length > 0 && s.length <= 200);
+    return child === undefined ? { variable, expect } : { variable, child, expect };
+  });
+}
+
 /** A command line for `containerCheck` and `hostCheck`: 1–64 non-empty strings of at most 8192 characters, no NUL. */
 function checkArgv(argv: unknown, at: string): string[] {
   if (
@@ -1098,7 +1147,7 @@ function parseStep(v: unknown, at: string): Step {
       keys('discoverMs', 'timeoutMs');
       return { ...common, step: 'runTests', discoverMs: int(v, 'discoverMs', at, 0, MAX_MS), timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS) };
     case 'debugRun':
-      keys('config', 'file', 'line', 'variable', 'expect', 'timeoutMs', 'keepStopped');
+      keys('config', 'file', 'line', 'variable', 'expect', 'timeoutMs', 'keepStopped', 'debugType');
       return drop({
         ...common,
         step: 'debugRun',
@@ -1106,6 +1155,22 @@ function parseStep(v: unknown, at: string): Step {
         variable: str(v, 'variable', at, (x) => IDENTIFIER.test(x)),
         expect: str(v, 'expect', at, (x) => x.length > 0 && x.length <= 200),
         keepStopped: optTrue(v, 'keepStopped', at),
+        debugType: optDebugType(v, at),
+      });
+    case 'debugValues':
+      keys('config', 'file', 'line', 'values', 'debugType', 'timeoutMs');
+      return drop({ ...common, step: 'debugValues', ...debugTarget(v, at), values: debugValueList(v.values, `${at}.values`), debugType: optDebugType(v, at) });
+    case 'lensDebug':
+      keys('file', 'lensLine', 'pick', 'line', 'debugType', 'timeoutMs');
+      return drop({
+        ...common,
+        step: 'lensDebug',
+        file: str(v, 'file', at, isSafeRelPath),
+        lensLine: int(v, 'lensLine', at, 1, 1_000_000),
+        pick: int(v, 'pick', at, 0, 9),
+        line: int(v, 'line', at, 1, 1_000_000),
+        debugType: optDebugType(v, at),
+        timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
       });
     case 'debugInputs':
       keys('config', 'file', 'line', 'timeoutMs');

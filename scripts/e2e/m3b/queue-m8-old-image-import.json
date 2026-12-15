@@ -1,0 +1,11 @@
+{
+  "runId": "m3b-m8-old-image-import-{{startMs}}",
+  "importSource": "{{fixture:rust-old-image}}",
+  "defaults": { "importConfirm": "import" },
+  "steps": [
+    { "step": "connect", "window": "local", "server": "http://127.0.0.1:8080", "projectId": "{{projectId}}" },
+    { "step": "command", "window": "local", "id": "sbuild.importCode", "account": "dev1", "answers": { "devImage": "rust" } },
+    { "step": "waitFor", "window": "container", "condition": { "kind": "wsEngineRunning" }, "timeoutMs": 900000 },
+    { "step": "stopEditing", "window": "container", "switchTimeoutMs": 300000 }
+  ]
+}

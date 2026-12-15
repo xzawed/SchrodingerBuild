@@ -3,16 +3,11 @@
   "configurations": [
     {
       "name": "m3b-rust",
-      "type": "lldb",
+      "type": "lldb-dap",
       "request": "launch",
-      "cargo": {
-        "args": ["build", "--bin=m3b-rust-fixture"],
-        "filter": {
-          "name": "m3b-rust-fixture",
-          "kind": "bin"
-        }
-      },
-      "cwd": "${workspaceFolder}"
+      "program": "${workspaceFolder}/target/debug/m3b-rust-fixture",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "m3b-build"
     }
   ]
 }
