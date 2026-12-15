@@ -15,9 +15,10 @@
       "step": "containerCheck",
       "window": "container",
       "label": "w8-plant",
-      "argv": ["sh", "-c", "printf '* filter=mark\\n' > /repo/.gitattributes"],
-      "expectExit": 0
+      "argv": ["sh", "-c", "(printf '* filter=mark\\n' > /repo/.gitattributes) 2>/dev/null && exit 0; exit 1"],
+      "expectExit": 1
     },
+    { "step": "plantHost", "window": "container" },
     { "step": "mark", "window": "container", "label": "w8-planted" },
     {
       "step": "waitFor",
@@ -26,7 +27,7 @@
       "timeoutMs": 120000
     },
     { "step": "mark", "window": "container", "label": "w8-warned" },
-    { "step": "containerCheck", "window": "container", "label": "w8-unplant", "argv": ["rm", "-f", "/repo/.gitattributes"], "expectExit": 0 },
+    { "step": "unplantHost", "window": "container" },
     { "step": "stopEditing", "window": "container", "switchTimeoutMs": 300000 },
     { "step": "mark", "label": "w8-after-end" }
   ]

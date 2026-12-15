@@ -1,0 +1,288 @@
+{
+  "runId": "m3b-m7-longpath-{{startMs}}",
+  "importSource": "{{fixture:go}}",
+  "defaults": {
+    "importConfirm": "import"
+  },
+  "steps": [
+    {
+      "step": "connect",
+      "window": "local",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}"
+    },
+    {
+      "step": "command",
+      "window": "local",
+      "id": "sbuild.importCode",
+      "account": "dev1",
+      "answers": {
+        "devImage": "go"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "messageShown",
+        "id": "importDone"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "mark",
+      "label": "r6-imported"
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "config",
+        "user.name",
+        "sbuild-e2e"
+      ]
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "config",
+        "user.email",
+        "sbuild-e2e@example.invalid"
+      ]
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "config",
+        "commit.gpgsign",
+        "false"
+      ]
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "add",
+        "-A"
+      ]
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "commit",
+        "-m",
+        "r6 base"
+      ]
+    },
+    {
+      "step": "gitSummary",
+      "window": "container",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 60000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r6/seg0000001/seg0000002/seg0000003/seg0000004/seg0000005/seg0000006/deep.txt",
+      "content": "m7-deep-1\n"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r6x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/deep2.txt",
+      "content": "m7-deep2-1\n"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 3000
+    },
+    {
+      "step": "repoVersion",
+      "window": "container",
+      "path": "r6/seg0000001/seg0000002/seg0000003/seg0000004/seg0000005/seg0000006/deep.txt"
+    },
+    {
+      "step": "repoVersion",
+      "window": "container",
+      "path": "r6x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/deep2.txt"
+    },
+    {
+      "step": "gitSummary",
+      "window": "container",
+      "expect": {
+        "untracked": 2
+      },
+      "timeoutMs": 15000,
+      "continueOnFail": true
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "add",
+        "-A"
+      ]
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "commit",
+        "-m",
+        "r6 deep"
+      ]
+    },
+    {
+      "step": "gitSummary",
+      "window": "container",
+      "expect": {
+        "untracked": 0,
+        "changes": 0
+      },
+      "timeoutMs": 15000,
+      "continueOnFail": true
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r6/seg0000001/seg0000002/seg0000003/seg0000004/seg0000005/seg0000006/deep.txt",
+      "content": "m7-deep-2\n"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r6x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/deep2.txt",
+      "content": "m7-deep2-2\n"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 3000
+    },
+    {
+      "step": "gitSummary",
+      "window": "container",
+      "expect": {
+        "changes": 2,
+        "untracked": 0
+      },
+      "timeoutMs": 30000,
+      "continueOnFail": true
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "add",
+        "-A"
+      ]
+    },
+    {
+      "step": "hostGit",
+      "window": "container",
+      "args": [
+        "commit",
+        "-m",
+        "r6 deep edit"
+      ]
+    },
+    {
+      "step": "gitSummary",
+      "window": "container",
+      "expect": {
+        "untracked": 0,
+        "changes": 0
+      },
+      "timeoutMs": 15000,
+      "continueOnFail": true
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "mark",
+      "label": "r6-saved"
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "r6/seg0000001/seg0000002/seg0000003/seg0000004/seg0000005/seg0000006/deep.txt",
+        "sha256": "1b05c0b7f3dc07b32b681400e43699c4f4094d51ee271ff35d72dc0f92f2157a"
+      },
+      "timeoutMs": 10000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "r6x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/deep2.txt",
+        "sha256": "48fa8683d4eebe08a20a405ddb7eddd1c0eba5f05213a5f5805f30feb7f7b9d3"
+      },
+      "timeoutMs": 10000
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "mark",
+      "label": "r6-done"
+    }
+  ]
+}

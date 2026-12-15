@@ -1,0 +1,16 @@
+{
+  "runId": "m3b-m7-r5-import-{{startMs}}",
+  "importSource": "{{temp}}\\sbuild-e2e\\m7-r5-tree",
+  "defaults": { "importConfirm": "import" },
+  "steps": [
+    { "step": "connect", "window": "local", "server": "http://127.0.0.1:8080", "projectId": "{{projectId}}" },
+    { "step": "command", "window": "local", "id": "sbuild.importCode", "account": "dev1", "answers": { "devImage": "go" } },
+    { "step": "waitFor", "window": "container", "condition": { "kind": "wsEngineRunning" }, "timeoutMs": 900000 },
+    { "step": "mark", "window": "container", "label": "r5-engine" },
+    { "step": "waitFor", "window": "container", "condition": { "kind": "messageShown", "id": "importDone" }, "timeoutMs": 3600000, "pollMs": 250 },
+    { "step": "mark", "window": "container", "label": "r5-imported" },
+    { "step": "repoVersions", "window": "container" },
+    { "step": "stopEditing", "window": "container", "switchTimeoutMs": 300000 },
+    { "step": "mark", "label": "r5-import-done" }
+  ]
+}

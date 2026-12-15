@@ -1,0 +1,186 @@
+{
+  "runId": "m3b-m7-{{startMs}}",
+  "importSource": "{{fixture:go}}",
+  "defaults": { "importConfirm": "import" },
+  "steps": [
+    { "step": "connect", "window": "local", "server": "http://127.0.0.1:8080", "projectId": "{{projectId}}" },
+    { "step": "command", "window": "local", "id": "sbuild.importCode", "account": "dev1", "answers": { "devImage": "go" } },
+    { "step": "waitFor", "window": "container", "condition": { "kind": "wsEngineRunning" }, "timeoutMs": 900000 },
+    { "step": "waitFor", "window": "container", "condition": { "kind": "messageShown", "id": "importDone" }, "timeoutMs": 900000 },
+    { "step": "stopEditing", "window": "container", "switchTimeoutMs": 300000 },
+    { "step": "mark", "label": "m7-imported" },
+    { "step": "startEditing", "window": "local", "account": "dev1", "switchTimeoutMs": 1800000 },
+    { "step": "waitFor", "window": "container", "condition": { "kind": "wsEngineRunning" }, "timeoutMs": 900000 },
+    { "step": "mark", "window": "container", "label": "r1-start" },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r1-new-file",
+      "argv": ["sh", "-c", "touch /repo/m7-new 2>/dev/null && exit 0; exit 1"],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r1-vscode",
+      "argv": ["sh", "-c", "mkdir /repo/.vscode 2>/dev/null && exit 0; exit 1"],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r1-gitattributes",
+      "argv": ["sh", "-c", "(printf '* filter=mark\\n' > /repo/.gitattributes) 2>/dev/null && exit 0; exit 1"],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r1-nested-git",
+      "argv": [
+        "sh",
+        "-c",
+        "d=$(find /repo -mindepth 1 -maxdepth 1 -type d ! -iname .git ! -iname 'git~*' | head -n 1); [ -n \"$d\" ] || exit 3; mkdir \"$d/.git\" 2>/dev/null && exit 0; exit 1"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r1-change",
+      "argv": ["sh", "-c", "f=$(find /repo -mindepth 1 -maxdepth 1 -type f | head -n 1); [ -n \"$f\" ] || exit 3; (printf x >> \"$f\") 2>/dev/null && exit 0; exit 1"],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r1-delete",
+      "argv": ["sh", "-c", "f=$(find /repo -mindepth 1 -maxdepth 1 -type f | head -n 1); [ -n \"$f\" ] || exit 3; rm \"$f\" 2>/dev/null && exit 0; exit 1"],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r1-rename",
+      "argv": ["sh", "-c", "f=$(find /repo -mindepth 1 -maxdepth 1 -type f | head -n 1); [ -n \"$f\" ] || exit 3; mv \"$f\" \"$f.x\" 2>/dev/null && exit 0; exit 1"],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r1-git-config",
+      "argv": ["sh", "-c", "[ -e /repo/.git/config ] || exit 3; (printf '' >> /repo/.git/config) 2>/dev/null && exit 0; exit 1"],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r1-git-upper-config",
+      "argv": ["sh", "-c", "[ -e /repo/.GIT/config ] || exit 3; (printf '' >> /repo/.GIT/config) 2>/dev/null && exit 0; exit 1"],
+      "expectExit": 1
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r1-git-short-config",
+      "argv": ["sh", "-c", "[ -e /repo/GIT~1/config ] || exit 3; (printf '' >> /repo/GIT~1/config) 2>/dev/null && exit 0; exit 1"],
+      "expectExit": 1
+    },
+    { "step": "mark", "window": "container", "label": "r3-start" },
+    { "step": "plantJunction", "window": "container" },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": { "kind": "messageShown", "id": "cloneForeignEntriesMidSession" },
+      "timeoutMs": 120000
+    },
+    { "step": "mark", "window": "container", "label": "r3-junction-warned" },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r3-outbox-entries",
+      "argv": [
+        "sh",
+        "-c",
+        "set -e; f=$(find /repo -mindepth 1 -maxdepth 1 -type f | head -n 1); [ -n \"$f\" ] || exit 3; ln -s \"$f\" /outbox/e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1; head -c 100 /dev/zero | tr '\\000' x > /outbox/e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2; cp \"$f\" /outbox/e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3; printf '\\377\\377\\377\\377\\377\\377\\377\\377\\377\\377\\377\\377\\377\\377\\377\\377' | dd of=/outbox/e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3 bs=1 seek=5 conv=notrunc 2>/dev/null; cp \"$f\" /outbox/e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "repoApply",
+      "window": "container",
+      "label": "r3-link-entry",
+      "ops": [{ "op": "put", "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "entry": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1", "expect": { "kind": "absent" } }],
+      "expect": ["failed"]
+    },
+    {
+      "step": "repoApply",
+      "window": "container",
+      "label": "r3-bad-header",
+      "ops": [{ "op": "put", "path": "bbbbbbbbbbbbbbbbbbbbbbbbbbba", "entry": "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2", "expect": { "kind": "absent" } }],
+      "expect": ["failed"]
+    },
+    {
+      "step": "repoApply",
+      "window": "container",
+      "label": "r3-other-project",
+      "ops": [{ "op": "put", "path": "cccccccccccccccccccccccccccca", "entry": "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3", "expect": { "kind": "absent" } }],
+      "expect": ["failed"]
+    },
+    {
+      "step": "repoApply",
+      "window": "container",
+      "label": "r3-names",
+      "ops": [
+        { "op": "mkdir", "path": "NOT-BASE32" },
+        { "op": "mkdir", "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+      ],
+      "expect": ["rejected", "ok"]
+    },
+    {
+      "step": "repoApply",
+      "window": "container",
+      "label": "r3-names-prune",
+      "ops": [{ "op": "prune", "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa" }],
+      "expect": ["ok"]
+    },
+    { "step": "repoApply", "window": "container", "label": "r3-shape", "ops": [{ "op": "explode" }], "expect": "invalid" },
+    {
+      "step": "repoApply",
+      "window": "container",
+      "label": "r3-junction",
+      "ops": [
+        {
+          "op": "put",
+          "path": "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj/aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "entry": "e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4",
+          "expect": { "kind": "absent" }
+        },
+        {
+          "op": "remove",
+          "path": "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj/bbbbbbbbbbbbbbbbbbbbbbbbbbba",
+          "expect": { "kind": "nonce", "nonce": "000000000000000000000000" }
+        },
+        { "op": "mkdir", "path": "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj/cccccccccccccccccccccccccccca" },
+        { "op": "prune", "path": "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj/aaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+      ],
+      "expect": ["changed", "changed", "changed", "changed"]
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "r3-clone-unchanged",
+      "argv": ["sh", "-c", "for n in aaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbba cccccccccccccccccccccccccccca NOT-BASE32; do if [ -e \"/repo/$n\" ] || [ -L \"/repo/$n\" ]; then exit 1; fi; done; f=$(find /repo \\( -path /repo/.git -o -path /repo/jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj \\) -prune -o -name '.sbtmp-*' -print) || exit 3; [ -z \"$f\" ] || exit 2; o=$(ls -A /outbox) || exit 5; [ -z \"$o\" ] || exit 4; exit 0"],
+      "expectExit": 0
+    },
+    { "step": "mark", "window": "container", "label": "r3-applied" },
+    { "step": "stopEditing", "window": "container", "switchTimeoutMs": 300000, "answers": { "cloneForeignEntries": "open" } },
+    { "step": "mark", "label": "r3-end-cleanup" },
+    { "step": "startEditing", "window": "local", "account": "dev1", "switchTimeoutMs": 1800000 },
+    { "step": "waitFor", "window": "container", "condition": { "kind": "wsEngineRunning" }, "timeoutMs": 900000 },
+    { "step": "mark", "window": "container", "label": "r3-start-cleanup" },
+    { "step": "unplantJunction", "window": "container" },
+    { "step": "stopEditing", "window": "container", "switchTimeoutMs": 300000 },
+    { "step": "mark", "label": "m7-done" }
+  ]
+}
