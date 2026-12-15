@@ -3,7 +3,7 @@
 - 작성: 2026-12-15
 - 상태: **승인됨(2026-12-15).** 요청자가 승인했다(10장). 계획은 `docs/superpowers/plans/`에 따로 쓴다. Grok의 읽기 전용 의견(접근, 설정 자리, 스파이크 순서, 바뀌는 파일)을 받아 Claude가 정했다. 구현자 점검(설계만 읽고 계획을 세울 사람의 질문 하나: 옛 바탕의 바꾼 Rust 이미지 → 5.10)과 Grok 설계 검토 세 번(첫 검토 MUST 1·SHOULD 3·NIT 3, 재검토 SHOULD 2·NIT 1. 재검토는 5.10의 판단에도 동의했다. 셋째는 남은 지적 없음)을 반영했다.
 - 상위 문서: 로드맵(`2026-12-11-phase1-completion-roadmap-design.md`) 7장 W10 순서 2. M3-B 설계(`2026-11-28-m3b-dev-loop-design.md`) 5.2(확장 묶음), 5.3(Rust 이미지), 5.4(디버그), 9장 L3, 11장 "LLVM `lldb-dap`을 CodeLLDB 대신 쓸 수 있는지". M5 언어 설계(`2026-12-12-m5-languages-design.md`) 5장의 C/C++ 디버거 판단(`lldb-dap`, ASLR 설정). 이 범위 안에서 이 문서와 다르면 이 문서가 우선한다.
-- 범위: Rust 개발 이미지, Rust 확장 묶음과 Machine 설정, 남은 CodeLLDB 안내, 예제와 실측 하네스, 문서. C/C++ 이미지와 CLI(`sbuild build`·`run`)는 바꾸지 않는다.
+- 범위: Rust 개발 이미지, Rust 확장 묶음과 Machine 설정, 남은 CodeLLDB 안내, 예제와 실측 하네스, 문서. C/C++ 이미지와 CLI(`sbuild build`·`run`)는 바꾸지 않는다. **[M8 스파이크]** C/C++ Dockerfile은 틀린 주석만 고치고, 공유 설정 `lldb-dap.executable-path`는 바뀐다(5.5 P2, 7.1).
 
 ## 1. 목적
 
@@ -22,7 +22,7 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 - **확장 볼륨:** `sbuild-<편집기>-ext` 하나를 모든 클론과 언어가 함께 쓴다(`container.ts`의 `runArgs`). 묶음은 없는 ID만 설치하고, 지우지 않는다(`container-window.ts`의 `ensureLanguageExtension`, `extension-bundles.ts`의 `bundleToInstall`). 실측 정리도 이 볼륨을 지우지 않는다(`scripts/e2e/README.md`). 그래서 지금까지 Rust를 연 편집기의 볼륨에는 CodeLLDB가 있다.
 - **Machine 설정:** 모든 컨테이너가 모든 언어의 설정을 받는다(`container.ts`의 `machineSettings`). C/C++ 항목이 `lldb-dap.` 접두사를 갖고 세 키를 준다: `lldb-dap.executable-path: /usr/bin/lldb-dap-19`, `lldb-dap.initCommands: ["settings set target.disable-aslr false"]`, `lldb-dap.disableASLR: false`. 뒤의 둘은 컨테이너의 seccomp 프로필 아래에서 lldb가 ASLR을 끄려다 실패하는 것을 막는다(llvm-project#94338, `docs/extension.md` "C/C++ 디버그와 ASLR"). 두 언어의 접두사는 겹칠 수 없고(`languages.test.ts`), 키는 자기 언어의 접두사로 시작해야 하므로(`languageProblems`) 두 언어가 같은 키를 둘 수 없다.
 - **바꾼 개발 이미지:** 팀은 `FROM sbuild-dev-<언어>:<sbuild-ui 판>`으로 자기 이미지를 만들 수 있다(`docs/extension.md` "바꾼 개발 이미지"). 언어 확장과 설정은 이미지의 `io.sbuild.lang` 라벨로만 고르고, 이미지 안의 도구는 보지 않는다(`containerLang` → `languageBundle`). 지금 바꾼 Rust 이미지는 CodeLLDB가 자기 lldb를 받아 디버그된다.
-- **rust-analyzer의 디버그:** `rust-analyzer.debug.engine`의 기본값 `auto`는 `lldb-dap`, CodeLLDB, cpptools, Native Debug 가운데 먼저 있는 것을 쓴다. `lldb-dap`용으로 만드는 실행 설정에는 `type: lldb-dap`, `program`, `args`, `env`, `sourceMap`(두 원소 배열의 배열)이 있고 `initCommands`는 없다(rust-analyzer `editors/code/src/debug.ts`, 2026-12-15 `master` 확인). 그래서 Machine 설정의 ASLR 키가 그 설정에도 들어간다.
+- **rust-analyzer의 디버그:** `rust-analyzer.debug.engine`의 기본값 `auto`는 `lldb-dap`, CodeLLDB, cpptools, Native Debug 가운데 먼저 있는 것을 쓴다. `lldb-dap`용으로 만드는 실행 설정에는 `type: lldb-dap`, `program`, `args`, `env`, `sourceMap`(두 원소 배열의 배열)이 있고 `initCommands`는 없다(rust-analyzer `editors/code/src/debug.ts`, 2026-12-15 `master` 확인). 그래서 Machine 설정의 ASLR 키가 그 설정에도 들어간다. **[M8 스파이크]** 실제로 설치되는 판(Cursor 0.3.3113, VS Code 0.3.3154)의 `lldb-dap` 항목에는 `sourceMap`이 없다(7.1).
 - **Rust 값 표시:** CodeLLDB는 Rust 표준 형식(`String`, `Vec`, `Option` 등)을 읽기 좋게 보여 준다. `lldb-dap`에는 그런 것이 없다. Rust 툴체인에는 `rust-lldb`가 쓰는 표시 스크립트가 있다(`<sysroot>/lib/rustlib/etc/lldb_lookup.py`, `lldb_commands`). `lldb-dap` 19는 디버거를 만들 때 init 파일을 읽는다(`release/19.x`의 `lldb-dap.cpp`, `SBDebugger::Create(source_init_file=true)`). 그러나 `HOME=/root`는 실행 중 빈 tmpfs라 이미지의 `/root` 아래 파일은 가려진다. Debian 빌드가 전역 init 폴더를 읽는지는 모른다.
 - **실행 설정:** 예제(`scripts/e2e/fixtures/m3b/rust/.vscode/launch.json`)는 CodeLLDB의 `"type": "lldb"`와 `cargo` 필드로 빌드하고 띄운다. `lldb-dap`에는 cargo 연동이 없다. 빌드는 `preLaunchTask`, 실행 파일은 `program`으로 준다.
 - **실측 큐:** `scripts/e2e/m3b/queue-rust.json`이 둘째 세션에서 `debugRun`(`src/main.rs` 22행, `answer` = `42`, 30분 상한)을 한다. 그 상한을 Node.js·C/C++·Java 큐 시험이 따라 쓴다(`packages/ext-ui/test/dev-queue.test.ts`).
@@ -90,9 +90,9 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 ### 5.1 Rust 개발 이미지
 
 - 베이스: `rust:1.88-trixie@sha256:…`(다이제스트 고정. 값은 구현 때 정한다). 툴체인 1.88과 `rust-src`, `/etc/profile.d`의 cargo 경로(M3-B 5.3), `tini`, `procps`, 라벨은 그대로다. Debian의 로그인 셸이 root의 PATH를 덮는 것은 trixie도 같다.
-- `apt-get install --no-install-recommends lldb`(LLVM 19). C/C++ 이미지처럼 `/usr/local/bin/lldb-dap` → `/usr/bin/lldb-dap-19` 링크를 둔다. 확장이 PATH에서 이 이름을 찾고, Cursor는 프로필의 첫 세션에서 Machine 설정을 늦게 읽을 수 있다(`images/dev-cpp/Dockerfile` 주석, `queue-cpp.json` 첫 세션 디버그).
+- `apt-get install --no-install-recommends lldb`(LLVM 19). C/C++ 이미지처럼 `/usr/local/bin/lldb-dap` → `/usr/bin/lldb-dap-19` 링크를 둔다. 확장이 PATH에서 이 이름을 찾고, Cursor는 프로필의 첫 세션에서 Machine 설정을 늦게 읽을 수 있다(`images/dev-cpp/Dockerfile` 주석, `queue-cpp.json` 첫 세션 디버그). **[M8 스파이크]** 링크가 아니라 진입점 스크립트다(5.5 P2). 확장은 설정 `lldb-dap.executable-path`를 PATH보다 먼저 읽고, PATH는 설정이 없을 때(Cursor가 Machine 설정을 늦게 읽는 첫 세션 등)만 쓴다. 두 경우 모두 이 경로에 닿는다.
 - 값 표시(5.5)에 쓰는 파일은 이미지에 둔다. 툴체인의 스크립트 폴더는 이름에 아키텍처가 든다(`<sysroot>`는 `rustc --print sysroot`). 그래서 빌드할 때 아키텍처가 없는 고정 경로로 링크한다. 이 파일들은 `RUSTUP_HOME`(읽기 전용 이미지)에 있고 `rust-src`가 없어도 있다.
-- 이미지 검사(`images/image-checks.mjs`의 `rust` 목록)에 더한다: 로그인 셸의 `command -v lldb-dap`이 `/usr/local/bin/lldb-dap`, `lldb --version`이 19, 값 표시 파일이 있음.
+- 이미지 검사(`images/image-checks.mjs`의 `rust` 목록)에 더한다: 로그인 셸의 `command -v lldb-dap`이 `/usr/local/bin/lldb-dap`, `lldb --version`이 19, 값 표시 파일이 있음. **[M8 스파이크]** 진입점의 실행 비트와 LF 줄 끝도 본다(계획 Global Constraints, 넷).
 
 ### 5.2 확장 묶음
 
@@ -107,7 +107,7 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 
 ### 5.3 Machine 설정
 
-- `lldb-dap.*` 세 키는 C/C++ 항목에 그대로 둔다. 키의 주인은 확장(`llvm-vs-code-extensions.lldb-dap`)이고, 모든 컨테이너가 받으므로 Rust 컨테이너에도 들어간다. 이 이미지의 어댑터도 `/usr/bin/lldb-dap-19`라 값이 맞는다(5.1). 주석에 Rust도 쓴다고 적는다.
+- `lldb-dap.*` 세 키는 C/C++ 항목에 그대로 둔다. 키의 주인은 확장(`llvm-vs-code-extensions.lldb-dap`)이고, 모든 컨테이너가 받으므로 Rust 컨테이너에도 들어간다. 이 이미지의 어댑터도 `/usr/bin/lldb-dap-19`라 값이 맞는다(5.1). 주석에 Rust도 쓴다고 적는다. **[M8 스파이크]** P2로 `lldb-dap.executable-path`는 `/usr/local/bin/lldb-dap`이 된다(C/C++ 이미지에서는 `lldb-dap-19`로의 링크). 나머지 두 키는 그대로다.
 - Rust 항목에 접두사 `rust-analyzer.`와 설정 하나를 더한다: `rust-analyzer.debug.engine: "llvm-vs-code-extensions.lldb-dap"`. `auto`의 순서는 rust-analyzer가 바꿀 수 있고, 볼륨에 남은 CodeLLDB가 코드 렌즈를 가져가면 안 된다(G4). 사용자가 CodeLLDB를 원하면 작업 공간 설정으로 덮는다(작업 공간 설정이 Machine 설정보다 앞선다).
 - Rust 항목에는 `lldb-dap.` 키를 두지 않는다. 같은 키를 두 항목이 가지면 `machineSettings`의 병합 순서(언어 목록 순서)로 하나가 조용히 버려진다.
 
@@ -127,7 +127,7 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 - 방법은 스파이크 S2로 정한다.
   1. **P1:** `lldb-dap-19`가 시작할 때 읽는 init 파일 가운데 실행 중 tmpfs에 가려지지 않는 경로(전역 init 폴더 등)가 있으면, Rust 이미지에만 그 파일을 둔다. C/C++ 이미지와 공유 설정은 그대로다.
   2. **P2:** 그런 경로가 없으면, Rust 이미지의 `/usr/local/bin/lldb-dap`을 `lldb-dap-19`를 시작 전 명령과 함께 부르는 짧은 진입점으로 바꾼다. 확장이 PATH의 그 이름보다 `lldb-dap.executable-path`를 먼저 쓰면 공유 설정을 `/usr/local/bin/lldb-dap`으로 바꿔야 한다. 그때는 C/C++의 링크도 그 경로로 같이 동작하는지 C/C++ 디버그를 다시 잰다(G5, 7.2 R6).
-- 표준 라이브러리 소스로 들어가는 단계 실행(`sourceMap`)은 G3 밖이다. rust-analyzer 코드 렌즈는 스스로 `sourceMap`을 준다. 직접 쓴 실행 설정을 위해 init 파일에 같은 대응을 둘지는 S2의 결과로 구현자가 정한다(9장).
+- 표준 라이브러리 소스로 들어가는 단계 실행(`sourceMap`)은 G3 밖이다. rust-analyzer 코드 렌즈는 스스로 `sourceMap`을 준다. 직접 쓴 실행 설정을 위해 init 파일에 같은 대응을 둘지는 S2의 결과로 구현자가 정한다(9장). **[M8 스파이크]** 설치되는 rust-analyzer 판은 `lldb-dap`에 `sourceMap`을 주지 않는다. 진입점에도 두지 않는다(G3 밖, 7.1).
 - init 파일은 실행 설정의 `initCommands`와 따로 돈다. 그래서 사용자가 `launch.json`에 자기 `initCommands`를 두어도 값 표시는 남는다(ASLR 줄은 지금처럼 함께 써야 한다).
 
 ### 5.6 사용자의 실행 설정
@@ -169,7 +169,7 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 
 옛 판의 `sbuild-dev-rust`(bookworm)를 바탕으로 만든 바꾼 이미지에는 `lldb-dap`이 없다. 라벨은 `rust`라서 M8 뒤에는 `lldb-dap` 확장과 설정(없는 `/usr/bin/lldb-dap-19`, `rust-analyzer.debug.engine`)을 받는다. 새 볼륨이면 Rust 디버그가 되지 않고, CodeLLDB가 남은 볼륨이면 `"type": "lldb"` 설정만 된다. 그 상태에서 5.4 알림을 따라 CodeLLDB를 지우면 디버그 수단이 모두 없어진다.
 
-- **감지하고 알린다 [설계자 판단].** Rust 컨테이너를 시작할 때 이미지에 어댑터가 있는지 한 번 본다(고정 스크립트, `execScript`). 보는 파일은 공유 설정 `lldb-dap.executable-path`가 가리키는 경로다(지금 `/usr/bin/lldb-dap-19`, 실행 가능). 확장은 PATH의 `lldb-dap`을 먼저 찾지만, Machine 설정이 읽힌 뒤에는 그 설정이 쓰이므로 설정의 경로가 기준이다. 5.5 P2로 설정이 바뀌면 확인 경로도 같이 바뀐다(같은 상수를 쓴다). 없으면 알림을 띄운다: "SchrodingerBuild: 이 Rust 컨테이너 이미지에는 디버그 어댑터(lldb-dap)가 없어 Rust 디버그가 되지 않습니다. 바꾼 개발 이미지를 쓰면 지금 판의 sbuild-dev-rust를 바탕으로 다시 만드세요." 그 컨테이너에서는 5.4 알림을 띄우지 않는다. 기본 이미지에는 늘 있다(이미지 검사).
+- **감지하고 알린다 [설계자 판단].** Rust 컨테이너를 시작할 때 이미지에 어댑터가 있는지 한 번 본다(고정 스크립트, `execScript`). 보는 파일은 공유 설정 `lldb-dap.executable-path`가 가리키는 경로다(지금 `/usr/bin/lldb-dap-19`, 실행 가능). 확장은 PATH의 `lldb-dap`을 먼저 찾지만, Machine 설정이 읽힌 뒤에는 그 설정이 쓰이므로 설정의 경로가 기준이다. 5.5 P2로 설정이 바뀌면 확인 경로도 같이 바뀐다(같은 상수를 쓴다). **[M8 스파이크]** 확장은 설정을 PATH보다 먼저 읽는다. P2로 정해 확인 경로는 `/usr/local/bin/lldb-dap`이다. 없으면 알림을 띄운다: "SchrodingerBuild: 이 Rust 컨테이너 이미지에는 디버그 어댑터(lldb-dap)가 없어 Rust 디버그가 되지 않습니다. 바꾼 개발 이미지를 쓰면 지금 판의 sbuild-dev-rust를 바탕으로 다시 만드세요." 그 컨테이너에서는 5.4 알림을 띄우지 않는다. 기본 이미지에는 늘 있다(이미지 검사).
   - 확인하지 못하면(명령 실패, 시간 초과) 어느 알림도 띄우지 않는다. 잘못된 안내보다 안내 없음이 낫다. 확장 목록을 읽지 못한 것은 5.4 알림만 막는다. 어댑터가 없다고 확인됐으면 5.10 알림은 띄운다.
   - **시간 상한은 짧게 둔다.** `execScript`의 기본 상한은 60초다. 이 확인은 Rust 세션마다 돌고 같은 함수의 설치와 알림이 그것을 기다리므로, 확장 목록 읽기와 같은 짧은 상한(지금 15초)을 준다. 세션 시작은 이 함수를 기다리지 않는다(`container-window.ts`의 `void this.ensureLanguageExtension()`). 확인은 설치 여부를 바꾸지 않는다. 확장 목록 읽기와 한 번의 `docker exec`로 묶을지는 구현자 재량이다.
   - 한 번: 5.4와 같은 규칙(프로필마다, 기록은 띄운 뒤)이고, 기록은 5.4와 따로다. 다시 만든 이미지로 바꾸면 띄울 일이 없다.
@@ -194,6 +194,13 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 - **S1 이미지와 ASLR:** trixie 베이스로 이미지를 만들고 `lldb-dap-19`(LLVM 19), 로그인 셸의 `cargo` 경로, 예제의 `cargo build`를 확인한다. 제품의 실행 인자(seccomp 프로필, `--ulimit core=1`)로 띄운 컨테이너에서, `initCommands`가 없는 `lldb-dap` 실행 설정과 Machine 설정의 ASLR 키 둘로 예제가 22행에서 멈추고 `answer`가 `42`인지 본다. 이미지 크기(지금과 새것)를 적는다.
 - **S2 값 표시:** `lldb-19 -b`에서 두 스크립트를 불러 `String`·`&str`·`Vec`·`Option`이 내용으로 보이는지 본다. `Vec`은 요약(`size=N`)만이 아니라 펼친 원소의 값까지 본다. 그다음 `lldb-dap-19`가 시작할 때 여는 init 파일 경로를 찾는다(`strace -e openat`, 새 tmpfs `/root`). P1이 안 되면 P2의 진입점을 시험한다(시작 전 명령 옵션이 `lldb-dap-19`에 있는지, 확장이 PATH와 설정 가운데 무엇을 먼저 쓰는지). 편집기(Cursor, VS Code)의 변수 화면에서 같은 네 형식을 확인하고, 실행 설정에 자기 `initCommands`(ASLR 줄 포함)를 둔 경우에도 표시가 남는지 본다(5.5).
 - **S3 rust-analyzer 코드 렌즈:** Cursor의 고정 rust-analyzer 0.3.3113과 VS Code 마켓 판에서 `rust-analyzer.debug.engine: "llvm-vs-code-extensions.lldb-dap"`을 받는지, 볼륨에 CodeLLDB가 함께 있을 때도 코드 렌즈의 Debug(`main`과 시험 하나)가 `lldb-dap`으로 멈추는지 본다. `sourceMap`(두 원소 배열의 배열)을 Open VSX의 `lldb-dap` 0.4.1과 VS Code 마켓 판이 받는지 본다.
+
+**[M8 스파이크]** 결과는 `docs/superpowers/reports/2026-12-15-m8-spikes.md`에 있다. 5.8의 멈춤 조건에는 걸리지 않았다.
+
+- S1: 바탕은 `rust:1.88-trixie@sha256:f2a17efbe58b00470be6e73dbea79705a789ee20ee8de2dcdaf73c0c6091f1db`(Debian 13.0, LLVM 19.1.7)다. `lldb`가 `python3-lldb-19`를 함께 설치한다. ASLR 설정 둘로 시작한다. 이미지는 약 0.55 GB 커진다.
+- S2: `lldb-dap-19`의 init 파일은 `/root` 아래 둘뿐이라 P1은 할 수 없다. P2로 정했다. 확장이 `lldb-dap.executable-path`를 PATH보다 먼저 읽으므로(5.5 P2의 조건) 공유 설정을 `/usr/local/bin/lldb-dap`으로 바꾸고 R6를 한다. `String`, `&str`, `Vec`은 CodeLLDB와 같았다. `Option`은 지금 변형(`Some`)과 그 안의 42가 보이지만, CodeLLDB가 `value` 줄에 보이는 요약(`{0:42}`)이 없어 한 단계 더 펼쳐야 42가 보인다(알려진 차이, 문서에 적는다). 설계 5.8의 멈춤 조건(P1·P2 모두 안 됨)은 아니다.
+- S3: 두 편집기에서 코드 렌즈 Debug가 `lldb-dap`으로 멈췄다. 5.5의 "rust-analyzer 코드 렌즈는 스스로 `sourceMap`을 준다"는 CodeLLDB에만 맞다. rust-analyzer(0.3.3113, 0.3.3154)는 `lldb-dap` 엔진에 `sourceMap`을 넘기지 않는다. G3 밖이므로 진입점에도 두지 않는다.
+- 실측의 렌즈 단계(R4)는 `vscode.executeCodeLensProvider`로 렌즈 명령을 받지 못해, 편집기의 렌즈 목록(`codelens.showLensesInCurrentLine`)으로 고른다.
 
 ### 7.2 실측 (마지막 작업, 보고서)
 
@@ -231,6 +238,7 @@ C/C++는 이미 LLVM의 `lldb-dap`(`llvm-vs-code-extensions.lldb-dap`, 디버그
 - 예제(`scripts/e2e/fixtures/m3b/rust/`)의 빌드 작업 이름, 값 표시용 변수(5.6의 실행 설정 모양과 구성 이름 `m3b-rust`는 정해져 있다).
 - R2에서 어댑터를 기록하는 방법(세션 종류 또는 프로세스).
 - 하네스에 코드 렌즈 디버그 단계를 더할지(R4).
+- **[M8 스파이크]** 값 표시는 P2, `sourceMap` 대응은 두지 않는다, 렌즈 단계는 더한다(편집기의 렌즈 목록으로 고른다, 계획).
 - 작업 나누기와 순서(계획).
 
 ## 10. 요청자 결정
