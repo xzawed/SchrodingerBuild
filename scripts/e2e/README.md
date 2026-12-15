@@ -186,7 +186,7 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
 | `command {id}` | `sbuild.rekey` 또는 `sbuild.importCode`를 실행하고 끝날 때까지 기다린다. 모달 답은 단계의 `answers` 또는 큐 기본값 | `id`. 알림 id는 단계의 `messages` |
 | `repoVersions` | 컨테이너 창. 호스트 클론의 `git ls-files -z --cached --others --exclude-standard` 파일마다 헤더를 읽는다 | `files`, `byVersion`, `otherProject`, `unreadable`, `plainNames` |
 | `openFile {path}` | 작업 공간 파일을 편집하지 않고 연다 | `open`, `dirty` |
-| `closeEditors` | M8 Task 5. 컨테이너 창의 편집기 탭을 모두 닫는다. 저장하지 않은 탭이 있으면 닫지 않고 실패한다(저장 질문에 큐가 멈추지 않게). 열린 탭은 같은 클론의 다음 세션에서 다시 열린다 | `closed`, `left` |
+| `closeEditors` | M8 Task 5. 컨테이너 창의 편집기 탭을 모두 닫는다. 저장하지 않은 탭이 있으면 닫지 않고 실패한다(저장 질문에 큐가 멈추지 않게). 열린 탭은 같은 클론의 다음 세션에서 다시 열린다 | `closed`(닫으라고 한 탭 수), `left`(닫은 뒤 남은 탭 수) |
 | `treeDigest {root, exclude?}` | `root`는 `importSource`(호스트 폴더) 또는 `workspace`(컨테이너 `/workspace`). 일반 파일만, 심볼릭 링크는 따라가지 않는다. `exclude`와 그 아래는 뺀다. 상대 경로는 `/`와 NFC로 맞추고 UTF-8 바이트 순으로 정렬한 목록의 sha256 | `root`, `files`, `digest` |
 | 조건 `fileMatchesCanary {dir}` | `path`와 둘 중 하나만. `canaryWrite {dir}`가 만든 파일(이름은 `SecretStorage`의 canary 이름) | `condition`, `polls` |
 | 조건 `docMatchesDisk {path}` | 그 파일이 열려 있고 깨끗하며 버퍼 sha256이 디스크 sha256과 같다 | `condition`, `polls` |
