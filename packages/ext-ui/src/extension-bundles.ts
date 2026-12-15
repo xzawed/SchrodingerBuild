@@ -1,7 +1,7 @@
 // Language extension bundles for the dev container (M3-B design 5.2, 5.5). No vscode: the tests load it.
 import { BUILTIN_DEV_IMAGES } from '@sbuild/ext-protocol';
 import { extensionInListing, type DevImage, type EditorKind } from './container.js';
-import { LANGUAGES, type BundleItem } from './languages.js';
+import { LANGUAGES, LLDB_DAP_PATH, type BundleItem } from './languages.js';
 
 export { RUST_ANALYZER_VSIX, type BundleItem } from './languages.js';
 
@@ -64,3 +64,48 @@ export function bundleNotice(missing: BundleItem[], editor: EditorKind): string 
 export function declinedNotice(id: string): string {
   return `SchrodingerBuild: ${id}를 설치하지 않아 그 확장의 기능(디버그, 언어 기능, 시험 화면 등) 없이 편집을 계속합니다.`;
 }
+
+/** M8 design 5.4 and 5.10: the notices a Rust container can show about its debugger, each once per profile. */
+export type RustDebugNotice = 'rustCodelldbLeftover' | 'rustDebugAdapterMissing';
+/** Whether the image has the adapter that the shared `lldb-dap.executable-path` setting names. */
+export type AdapterState = 'present' | 'absent' | 'unknown';
+
+const CODELLDB = 'vadimcn.vscode-lldb';
+
+/** Fixed script for `execScript`. It checks the setting's path, not PATH: the extension reads the setting first (M8 spike S2). */
+export function rustAdapterScript(): string {
+  return `if [ -x ${LLDB_DAP_PATH} ]; then echo present; else echo absent; fi`;
+}
+
+/** Only exit 0 with one known word is an answer: `docker exec` also exits 1 when the daemon fails. */
+export function adapterState(result: { code: number; stdout: string }): AdapterState {
+  if (result.code !== 0) return 'unknown';
+  const answer = result.stdout.trim();
+  return answer === 'present' || answer === 'absent' ? answer : 'unknown';
+}
+
+/**
+ * Which notice to show, if any. An unknown adapter shows neither: no notice beats a wrong one. Without the adapter
+ * only its notice shows, since removing CodeLLDB there takes away the only debugger left. A failed listing blocks only
+ * the CodeLLDB notice. Other languages never show either: the volume is shared, and C/C++ may use CodeLLDB on purpose.
+ */
+export function rustDebugNotice(input: {
+  lang: DevImage;
+  listing: { code: number; stdout: string };
+  adapter: AdapterState;
+  shown: Record<RustDebugNotice, boolean>;
+}): RustDebugNotice | undefined {
+  const { lang, listing, adapter, shown } = input;
+  if (lang !== 'rust' || adapter === 'unknown') return undefined;
+  if (adapter === 'absent') return shown.rustDebugAdapterMissing ? undefined : 'rustDebugAdapterMissing';
+  if (listing.code !== 0 || shown.rustCodelldbLeftover) return undefined;
+  return extensionInListing(listing.stdout, CODELLDB) ? 'rustCodelldbLeftover' : undefined;
+}
+
+/** The design's texts. No path and no plaintext name. */
+export const RUST_DEBUG_NOTICE_TEXT: Record<RustDebugNotice, string> = {
+  rustCodelldbLeftover:
+    'SchrodingerBuild: 컨테이너 확장 볼륨에 CodeLLDB(vadimcn.vscode-lldb)가 남아 있습니다. 이제 Rust 디버그는 lldb-dap을 씁니다. "type": "lldb" 실행 설정은 CodeLLDB가 있는 동안만 동작하고, CodeLLDB는 처음 쓸 때 인터넷에서 실행 파일을 받습니다. 쓰지 않으면 확장 보기에서 제거하세요.',
+  rustDebugAdapterMissing:
+    'SchrodingerBuild: 이 Rust 컨테이너 이미지에는 디버그 어댑터(lldb-dap)가 없어 Rust 디버그가 되지 않습니다. 바꾼 개발 이미지를 쓰면 지금 판의 sbuild-dev-rust를 바탕으로 다시 만드세요.',
+};

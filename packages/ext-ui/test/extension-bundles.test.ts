@@ -1,5 +1,21 @@
 import { expect, test } from 'vitest';
-import { bundleNotice, bundleToInstall, declinedNotice, installDeclined, installOutcome, languageBundle, missingItems, pulledAlong } from '../src/extension-bundles.js';
+import {
+  RUST_DEBUG_NOTICE_TEXT,
+  adapterState,
+  bundleNotice,
+  bundleToInstall,
+  declinedNotice,
+  installDeclined,
+  installOutcome,
+  languageBundle,
+  missingItems,
+  pulledAlong,
+  rustAdapterScript,
+  rustDebugNotice,
+  type RustDebugNotice,
+} from '../src/extension-bundles.js';
+import { LLDB_DAP_PATH } from '../src/languages.js';
+import { MESSAGE_IDS } from '../src/prompt-ids.js';
 
 // M3-B design 5.2 and 5.5.
 
@@ -195,4 +211,95 @@ test('installOutcome stops the loop after a timeout: the timed-out install may s
   expect(installOutcome(named('TimeoutError'))).toBe('timeout');
   expect(installOutcome(named('Error'))).toBe('failed');
   expect(installOutcome('text')).toBe('failed');
+});
+
+// M8 design 5.4 and 5.10: the leftover-CodeLLDB notice and the missing-adapter notice of a Rust container.
+const SEP = '--sbuild-obsolete--';
+const WITH = `vadimcn.vscode-lldb-1.11.4\nllvm-vs-code-extensions.lldb-dap-0.4.1\n${SEP}\n`;
+const OBSOLETE_ONLY = `vadimcn.vscode-lldb-1.11.4\nllvm-vs-code-extensions.lldb-dap-0.4.1\n${SEP}\n{"vadimcn.vscode-lldb-1.11.4":true}\n`;
+const WITHOUT = `llvm-vs-code-extensions.lldb-dap-0.4.1\n${SEP}\n`;
+const none: Record<RustDebugNotice, boolean> = { rustCodelldbLeftover: false, rustDebugAdapterMissing: false };
+const ok = (stdout: string) => ({ code: 0, stdout });
+
+test('rust with the adapter and CodeLLDB in the listing gets the CodeLLDB notice', () => {
+  expect(rustDebugNotice({ lang: 'rust', listing: ok(WITH), adapter: 'present', shown: none })).toBe('rustCodelldbLeftover');
+  expect(rustDebugNotice({ lang: 'rust', listing: ok(WITHOUT), adapter: 'present', shown: none })).toBeUndefined();
+});
+
+test('a CodeLLDB marked obsolete does not count', () => {
+  expect(rustDebugNotice({ lang: 'rust', listing: ok(OBSOLETE_ONLY), adapter: 'present', shown: none })).toBeUndefined();
+});
+
+test('nothing to install still gets the notice', () => {
+  // lldb-dap came with C/C++ and rust-analyzer is there too: the bundle installs nothing, the notice is still decided.
+  const full = `rust-lang.rust-analyzer-0.3.3154-linux-x64\n${WITH}`;
+  for (const editor of ['code', 'cursor'] as const) {
+    expect(bundleToInstall(ok(full), languageBundle('rust', editor, 'amd64').items)).toEqual([]);
+  }
+  expect(rustDebugNotice({ lang: 'rust', listing: ok(full), adapter: 'present', shown: none })).toBe('rustCodelldbLeftover');
+});
+
+test('other languages never get either notice', () => {
+  for (const lang of ['go', 'python', 'node', 'cpp', 'java', 'csharp'] as const) {
+    expect(rustDebugNotice({ lang, listing: ok(WITH), adapter: 'absent', shown: none })).toBeUndefined();
+    expect(rustDebugNotice({ lang, listing: ok(WITH), adapter: 'present', shown: none })).toBeUndefined();
+  }
+});
+
+test('a failed listing blocks only the CodeLLDB notice', () => {
+  const failed = { code: 1, stdout: '' };
+  expect(rustDebugNotice({ lang: 'rust', listing: failed, adapter: 'present', shown: none })).toBeUndefined();
+  expect(rustDebugNotice({ lang: 'rust', listing: { code: -1, stdout: WITH }, adapter: 'present', shown: none })).toBeUndefined();
+  expect(rustDebugNotice({ lang: 'rust', listing: failed, adapter: 'absent', shown: none })).toBe('rustDebugAdapterMissing');
+});
+
+test('no adapter: the adapter notice and never the CodeLLDB one', () => {
+  // Removing CodeLLDB there would take away the only debugger left (design 5.10).
+  expect(rustDebugNotice({ lang: 'rust', listing: ok(WITH), adapter: 'absent', shown: none })).toBe('rustDebugAdapterMissing');
+  const adapterShown = { ...none, rustDebugAdapterMissing: true };
+  expect(rustDebugNotice({ lang: 'rust', listing: ok(WITH), adapter: 'absent', shown: adapterShown })).toBeUndefined();
+});
+
+test('an unknown adapter check shows nothing', () => {
+  expect(rustDebugNotice({ lang: 'rust', listing: ok(WITH), adapter: 'unknown', shown: none })).toBeUndefined();
+  expect(rustDebugNotice({ lang: 'rust', listing: ok(WITHOUT), adapter: 'unknown', shown: none })).toBeUndefined();
+});
+
+test('each notice keeps its own record', () => {
+  const leftoverShown = { rustCodelldbLeftover: true, rustDebugAdapterMissing: false };
+  const adapterShown = { rustCodelldbLeftover: false, rustDebugAdapterMissing: true };
+  expect(rustDebugNotice({ lang: 'rust', listing: ok(WITH), adapter: 'absent', shown: leftoverShown })).toBe('rustDebugAdapterMissing');
+  expect(rustDebugNotice({ lang: 'rust', listing: ok(WITH), adapter: 'present', shown: adapterShown })).toBe('rustCodelldbLeftover');
+  expect(rustDebugNotice({ lang: 'rust', listing: ok(WITH), adapter: 'present', shown: leftoverShown })).toBeUndefined();
+  expect(rustDebugNotice({ lang: 'rust', listing: ok(WITH), adapter: 'absent', shown: adapterShown })).toBeUndefined();
+});
+
+test('adapterState reads only a clean answer', () => {
+  expect(adapterState({ code: 0, stdout: 'present\n' })).toBe('present');
+  expect(adapterState({ code: 0, stdout: 'absent\n' })).toBe('absent');
+  expect(adapterState({ code: 1, stdout: '' })).toBe('unknown');
+  expect(adapterState({ code: -1, stdout: '' })).toBe('unknown');
+  expect(adapterState({ code: 0, stdout: 'x' })).toBe('unknown');
+  // `docker exec` exits 1 on a daemon error too: a non-zero exit is never read as "absent".
+  expect(adapterState({ code: 1, stdout: 'absent\n' })).toBe('unknown');
+  expect(adapterState({ code: 0, stdout: 'present\nabsent\n' })).toBe('unknown');
+});
+
+test('rustAdapterScript checks LLDB_DAP_PATH', () => {
+  expect(rustAdapterScript()).toBe(`if [ -x ${LLDB_DAP_PATH} ]; then echo present; else echo absent; fi`);
+});
+
+test('the notice texts name no path', () => {
+  for (const text of Object.values(RUST_DEBUG_NOTICE_TEXT)) expect(text).not.toContain('/');
+  const leftover = RUST_DEBUG_NOTICE_TEXT.rustCodelldbLeftover;
+  for (const part of ['vadimcn.vscode-lldb', '"type": "lldb"', '제거']) expect(leftover).toContain(part);
+  const missing = RUST_DEBUG_NOTICE_TEXT.rustDebugAdapterMissing;
+  for (const part of ['sbuild-dev-rust', '다시 만드세요']) expect(missing).toContain(part);
+});
+
+test('both notice ids are message ids the dev log keeps', () => {
+  for (const id of ['rustCodelldbLeftover', 'rustDebugAdapterMissing'] satisfies RustDebugNotice[]) {
+    expect(MESSAGE_IDS as readonly string[]).toContain(id);
+    expect(id.length).toBeLessThan(32);
+  }
 });
