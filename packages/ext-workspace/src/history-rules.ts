@@ -58,6 +58,27 @@ export function treeItemId(generation: number, kind: 'h' | 'c' | 'f' | 'm' | 'e'
   return `${generation}/${kind}/${safe}/${at}`;
 }
 
+/**
+ * Requests for a new view (a log or a comparison). A request is `live` until a newer one has been `shown`: then it is
+ * dropped, its error too, whether it was still loading, pairing or finishing later. A newer request that fails is
+ * never shown, so an older one still opens; one shown before a newer one finishes is replaced when that one shows.
+ */
+export function requestLine(): { ask(): { live(): boolean; shown(): void } } {
+  let asked = 0;
+  let shown = 0;
+  return {
+    ask: () => {
+      const ticket = ++asked;
+      return {
+        live: () => shown <= ticket,
+        shown: () => {
+          shown = Math.max(shown, ticket);
+        },
+      };
+    },
+  };
+}
+
 /** A command or a tree node from a list that has changed since (M10 design 5.4). */
 export const STALE_LIST_NOTICE = 'SchrodingerBuild: 목록이 바뀌었습니다. 다시 고르세요.';
 

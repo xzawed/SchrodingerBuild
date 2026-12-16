@@ -34,6 +34,7 @@ import {
   nextRev,
   pairedLoad,
   remapDelay,
+  requestLine,
   sharedLoad,
   shortId,
   shouldPair,
@@ -368,6 +369,35 @@ test('diff sides of an R file put the old path on the left', () => {
   });
   // An added file has no old blob: the empty document at its path.
   expect(historySides({ plainRel: 'n.txt', status: 'A', newId: B_NEW, newCommit: NEW }).left).toEqual({ plainRel: 'n.txt' });
+});
+
+test('a view request is dropped once a newer one has been shown, whatever order they finish in', () => {
+  const line = requestLine();
+  const older = line.ask();
+  const newer = line.ask();
+  // Both may still show while neither has.
+  expect(older.live()).toBe(true);
+  expect(newer.live()).toBe(true);
+  // The older one shown first does not stop the newer one (Bugbot on PR #250).
+  older.shown();
+  expect(newer.live()).toBe(true);
+  newer.shown();
+  expect(newer.live()).toBe(true);
+  // Once the newer one is shown, the older one, still pairing or finishing later, is dropped.
+  expect(older.live()).toBe(false);
+  // A newer request that fails is never shown: the older one still opens (Bugbot on PR #250).
+  const asked = line.ask();
+  const failed = line.ask();
+  expect(failed.live()).toBe(true);
+  expect(asked.live()).toBe(true);
+  asked.shown();
+  expect(newer.live()).toBe(false);
+  // Shown requests only go forward: an older one shown late does not bring back one before it.
+  older.shown();
+  expect(newer.live()).toBe(false);
+  expect(asked.live()).toBe(true);
+  // Each line counts on its own.
+  expect(requestLine().ask().live()).toBe(true);
 });
 
 test('a stale list revision is refused', () => {

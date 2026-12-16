@@ -43,6 +43,8 @@ import type { EngineLike } from './session.js';
 export const HISTORY_TABLE_MAX = 65_536;
 /** Rename pairing reads at most this many D and this many A files of one result (M10 design 5.7). */
 export const MAX_HISTORY_PAIR_SIDE = 128;
+/** At most this many pairing passes for a screen drawn once, each after a key change during the reads before it. */
+export const HISTORY_SETTLE_PASSES = 3;
 /** How long a screen waits for its pairs before it draws what has paired so far (M10 design 5.4). */
 export const HISTORY_PAIR_WAIT_MS = 1000;
 /** Decrypted names (encrypted path -> plaintext path); past this the oldest go. */
@@ -438,6 +440,21 @@ export class HistoryModel {
       done,
       partial: () => pairOf(true).catch(() => (stopped() ? undefined : failed)),
     };
+  }
+
+  /**
+   * `pairFiles` for a screen drawn once (the commit view, which is not updated later): a result that waited for keys
+   * is paired again at once when a key came during its reads, up to HISTORY_SETTLE_PASSES passes. Keys that come
+   * later are not waited for.
+   */
+  async pairFilesSettled(files: readonly HistoryFile[], unseen: number, cancelled: () => boolean): Promise<HistoryPairing | undefined> {
+    let result: HistoryPairing | undefined;
+    for (let pass = 0; pass < HISTORY_SETTLE_PASSES; pass++) {
+      const run = this.pairFiles(files, unseen, cancelled);
+      result = await run.done;
+      if (result === undefined || cancelled() || !result.waitingKeys || this.#keysGeneration <= run.since) break;
+    }
+    return cancelled() ? undefined : result;
   }
 
   /** The documents open in the editor: their texts stay cached past the caps. */

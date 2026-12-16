@@ -13,7 +13,7 @@ import { DecryptionError, decryptFile, encryptFile, generateKey, isEncrypted, pa
 import type { GitObjectRead } from '@sbuild/sync';
 import { CACHE_MAX_BYTES, CACHE_MAX_ENTRIES, GitModel } from '../src/git-model.js';
 import { FeatureCache } from '../src/pair-reads.js';
-import { HISTORY_NAMES_MAX, HISTORY_TABLE_MAX, MAX_HISTORY_PAIR_SIDE, type HistoryFile, HistoryModel, type HistoryHost } from '../src/history-model.js';
+import { HISTORY_NAMES_MAX, HISTORY_SETTLE_PASSES, HISTORY_TABLE_MAX, MAX_HISTORY_PAIR_SIDE, type HistoryFile, HistoryModel, type HistoryHost } from '../src/history-model.js';
 import { MAX_COMMIT_VIEW_FILES, commitViewRefusal } from '../src/history-rules.js';
 
 // ---- fakes -----------------------------------------------------------------------------------
@@ -868,6 +868,63 @@ test('an old version waiting for keys pairs identical content only, and all afte
   const again = await model.pairFiles(first.changes.files, first.changes.unseen, () => false).done;
   expect(brief(again?.files ?? [])).toEqual(['a.txt>b.txt:75', 's.txt>s2.txt:100']);
   expect(again?.waitingKeys).toBe(false);
+});
+
+test('a screen drawn once pairs again when a key came during the reads, at most HISTORY_SETTLE_PASSES times', async () => {
+  expect(HISTORY_SETTLE_PASSES).toBe(3);
+  /** A fresh model whose missing-key reads call `onMissing` (the key ring is `keys`); counts those reads. */
+  const fresh = async (onMissing: (keys: Set<number>, model: HistoryModel, nth: number) => void) => {
+    const keys = new Set([1]);
+    const { engine, fake, model } = setup(keys);
+    commitOf(fake, [
+      { path: 'a.txt', status: 'D', id: oid(1), text: textLines('a', 20), version: 2 },
+      { path: 'b.txt', status: 'A', id: oid(2), text: edited(15) },
+    ]);
+    const [changes] = (await model.changes([C1])) as Array<{ files: HistoryFile[]; unseen: number }>;
+    const real = engine.readGitObject.getMockImplementation()!;
+    const counted = { missing: 0 };
+    engine.readGitObject.mockImplementation((data: Buffer, plainRel: string) => {
+      const read = real(data, plainRel);
+      if (read.kind === 'missing-key') onMissing(keys, model, ++counted.missing);
+      return read;
+    });
+    return { changes, counted, model };
+  };
+  // The key comes right after the read that missed it: one pass still ends waiting for keys...
+  const keyAfterRead = (keys: Set<number>, model: HistoryModel) => {
+    keys.add(2);
+    model.keysChanged([]);
+  };
+  const one = await fresh(keyAfterRead);
+  const once = await one.model.pairFiles(one.changes.files, one.changes.unseen, () => false).done;
+  expect(once?.waitingKeys).toBe(true);
+  expect(brief(once?.files ?? [])).toEqual(['D a.txt', 'A b.txt']);
+  // ...and the settled pairing uses that key at once.
+  const two = await fresh(keyAfterRead);
+  const settled = await two.model.pairFilesSettled(two.changes.files, two.changes.unseen, () => false);
+  expect(brief(settled?.files ?? [])).toEqual(['a.txt>b.txt:75']);
+  expect(settled?.waitingKeys).toBe(false);
+  expect(two.counted.missing).toBe(1);
+
+  // A key that never comes, with a key change during every pass: it stops after HISTORY_SETTLE_PASSES passes.
+  const never = await fresh((_keys, model) => model.keysChanged([]));
+  const capped = await never.model.pairFilesSettled(never.changes.files, never.changes.unseen, () => false);
+  expect(capped?.waitingKeys).toBe(true);
+  expect(never.counted.missing).toBe(HISTORY_SETTLE_PASSES);
+
+  // No key change during the reads: one pass.
+  const quiet = await fresh(() => {});
+  expect((await quiet.model.pairFilesSettled(quiet.changes.files, quiet.changes.unseen, () => false))?.waitingKeys).toBe(true);
+  expect(quiet.counted.missing).toBe(1);
+
+  // Stopped during the first pass: no further pass, and no result.
+  let stop = false;
+  const stopping = await fresh((_keys, model) => {
+    stop = true;
+    model.keysChanged([]);
+  });
+  expect(await stopping.model.pairFilesSettled(stopping.changes.files, stopping.changes.unseen, () => stop)).toBeUndefined();
+  expect(stopping.counted.missing).toBe(1);
 });
 
 test('pairFiles reports the key generation from before its reads', async () => {
