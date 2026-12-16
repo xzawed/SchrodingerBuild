@@ -31,6 +31,7 @@ import {
   parseLogResult,
   parseRefsResult,
 } from '@sbuild/ext-protocol';
+import { HEADER_LENGTH, TAG_LENGTH } from '@sbuild/crypto';
 import { type GitObjectRead, isMergeableText } from '@sbuild/sync';
 import { CACHE_MAX_BYTES, CACHE_MAX_ENTRIES, type Fetched, MAX_COMPARE_BYTES, type ObjectView, REJECTED, fetchObjects } from './git-model.js';
 import type { EngineLike } from './session.js';
@@ -109,6 +110,14 @@ class Lru<V> {
   ) {}
   has(key: string): boolean {
     return this.#map.has(key);
+  }
+  /** Whether `key` is there; a use, so it becomes the newest. */
+  touch(key: string): boolean {
+    if (!this.#map.has(key)) return false;
+    const value = this.#map.get(key) as V;
+    this.#map.delete(key);
+    this.#map.set(key, value);
+    return true;
   }
   get(key: string): V | undefined {
     return this.#map.get(key);
@@ -236,7 +245,8 @@ export class HistoryModel {
   /** The decrypted blob `oid` at `plainRel`, which a history result must have paired with it. */
   object(oid: string, plainRel: string): Promise<ObjectView> {
     const key = pairKey(oid, plainRel);
-    if (!isObjectId(oid) || !this.#pairs.has(key)) return Promise.resolve({ kind: 'gone' });
+    // A read is a use of its pair. Once the read started, a pair pushed out meanwhile still answers: a result named it.
+    if (!isObjectId(oid) || !this.#pairs.touch(key)) return Promise.resolve({ kind: 'gone' });
     const hit = this.#cache.get(key);
     if (hit !== undefined) {
       this.#cache.delete(key);
@@ -254,20 +264,24 @@ export class HistoryModel {
     return load;
   }
 
-  /** Versions of one file for blame: plaintext bytes (no size or text check here), not cached. */
-  async versions(oids: readonly string[], plainRel: string): Promise<Map<string, VersionRead>> {
+  /**
+   * Versions of one file for blame: plaintext bytes (no text check here), not cached. `maxBytes`: a version whose
+   * plaintext would be longer is `too-large` without being decrypted, before its format and key are looked at (so a
+   * version blame cannot take asks for no key). The file format does not compress, so its plaintext is its ciphertext
+   * less the header and the tag (docs/crypto.md).
+   */
+  async versions(oids: readonly string[], plainRel: string, maxBytes = Number.POSITIVE_INFINITY): Promise<Map<string, VersionRead>> {
     const out = new Map<string, VersionRead>();
     const generation = this.#generation;
     const wanted = [...new Set(oids)].filter((oid) => {
-      const known = isObjectId(oid) && this.#pairs.has(pairKey(oid, plainRel));
+      const known = isObjectId(oid) && this.#pairs.touch(pairKey(oid, plainRel));
       if (!known) out.set(oid, { kind: 'gone' });
       return known;
     });
     const fetched = await Promise.all(wanted.map((oid) => this.#fetch(oid)));
     wanted.forEach((oid, k) => {
       if (generation !== this.#generation) out.set(oid, { kind: 'failed' });
-      else if (!this.#pairs.has(pairKey(oid, plainRel))) out.set(oid, { kind: 'gone' });
-      else out.set(oid, this.#decode(fetched[k], plainRel, pairKey(oid, plainRel)));
+      else out.set(oid, this.#decode(fetched[k], plainRel, pairKey(oid, plainRel), maxBytes));
     });
     return out;
   }
@@ -419,7 +433,6 @@ export class HistoryModel {
       const generation = this.#generation;
       const fetched = await this.#fetch(oid);
       if (generation !== this.#generation) return { kind: 'failed' };
-      if (!this.#pairs.has(key)) return { kind: 'gone' };
       const read = this.#decode(fetched, plainRel, key);
       if (read.kind !== 'text') return read;
       if (read.plaintext.length > MAX_COMPARE_BYTES) return { kind: 'not-compared', reason: 'too-large' };
@@ -433,12 +446,13 @@ export class HistoryModel {
   }
 
   /** M4's reading of a host answer (`git-model.ts`), except that `unknown` means the host forgot the issued id. */
-  #decode(object: Fetched | undefined, plainRel: string, key: string): VersionRead {
+  #decode(object: Fetched | undefined, plainRel: string, key: string, maxBytes = Number.POSITIVE_INFINITY): VersionRead {
     if (object === undefined || object.kind === 'failed') return { kind: 'failed' };
     // unknown: pushed out of the host's issued set; the view says to reopen from the list.
     if (object.kind === 'unknown') return { kind: 'gone' };
     if (object.kind === 'missing') return { kind: 'unreadable', reason: 'missing' };
     if (object.kind === 'too-large') return { kind: 'not-compared', reason: 'too-large' };
+    if (object.data.length - HEADER_LENGTH - TAG_LENGTH > maxBytes) return { kind: 'not-compared', reason: 'too-large' };
     const read = this.#decrypt(object.data, plainRel);
     if (read === undefined) return { kind: 'failed' };
     // A destroyed version's key never comes: it does not wait, whether or not the engine has been told yet.
