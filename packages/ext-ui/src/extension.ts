@@ -1,5 +1,16 @@
 import { join } from 'node:path';
-import { UI_GIT, UI_REPO, type MarkResolvedResult, type ReadObjectsResult, type RepoApplyResult } from '@sbuild/ext-protocol';
+import {
+  UI_GIT,
+  UI_GIT_HISTORY,
+  UI_REPO,
+  type ChangesResult,
+  type CompareResult,
+  type LogResult,
+  type MarkResolvedResult,
+  type ReadObjectsResult,
+  type RefsResult,
+  type RepoApplyResult,
+} from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER } from './container.js';
 import { ContainerWindow } from './container-window.js';
@@ -133,6 +144,26 @@ export function activate(context: vscode.ExtensionContext): void {
       UI_GIT.markResolved,
       (raw: unknown): Promise<MarkResolvedResult> =>
         (containerWindow?.markGitResolved(raw) ?? Promise.resolve(NO_GIT_SESSION)).catch(() => GIT_FAILED),
+    ),
+    // M9 history: take commit ids this session handed out and encrypted paths; return commit metadata, commit and
+    // blob ids, repo paths and counts (design 5.3).
+    vscode.commands.registerCommand(
+      UI_GIT_HISTORY.refs,
+      (raw: unknown): Promise<RefsResult> => (containerWindow?.historyRefs(raw) ?? Promise.resolve(NO_GIT_SESSION)).catch(() => GIT_FAILED),
+    ),
+    vscode.commands.registerCommand(
+      UI_GIT_HISTORY.log,
+      (raw: unknown): Promise<LogResult> => (containerWindow?.historyLog(raw) ?? Promise.resolve(NO_GIT_SESSION)).catch(() => GIT_FAILED),
+    ),
+    vscode.commands.registerCommand(
+      UI_GIT_HISTORY.changes,
+      (raw: unknown): Promise<ChangesResult> =>
+        (containerWindow?.historyChanges(raw) ?? Promise.resolve(NO_GIT_SESSION)).catch(() => GIT_FAILED),
+    ),
+    vscode.commands.registerCommand(
+      UI_GIT_HISTORY.compare,
+      (raw: unknown): Promise<CompareResult> =>
+        (containerWindow?.historyCompare(raw) ?? Promise.resolve(NO_GIT_SESSION)).catch(() => GIT_FAILED),
     ),
     // M7: the engine's writes to the clone. Takes encrypted paths, outbox entry IDs and nonces; returns result kinds
     // and prune level counts (design 5.3, 5.4).
