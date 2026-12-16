@@ -7,6 +7,7 @@ import {
   encryptFile,
   encryptPath,
   isEncrypted,
+  normalizeRelPath,
   parseHeader,
 } from '@sbuild/crypto';
 import { draftCopyOriginal, freeCopyName } from './copy-name.js';
@@ -227,6 +228,15 @@ const nonceMark = (nonce: string): RepoMark => `nonce:${nonce}`;
 
 function neverSynced(rel: string): boolean {
   return rel.split('/').includes('.git') || lastSegment(rel).startsWith(TEMP_PREFIX);
+}
+
+/** A path already in `normalizeRelPath` form: what `decryptPath` gives back, so nothing is rewritten before encrypting. */
+function isCanonicalRel(rel: string): boolean {
+  try {
+    return normalizeRelPath(rel) === rel;
+  } catch {
+    return false;
+  }
 }
 
 function trimRel(rel: string): string {
@@ -564,12 +574,14 @@ export class SyncEngine {
   }
 
   /**
-   * The encrypted repo path of a plaintext path: the inverse of `decryptRepoPath`. `undefined` for a path the engine
-   * would not sync (a `.git` path, an engine temp file) or would rewrite before encrypting (`\`, not NFC), a path
-   * `encryptPath` refuses, or once the engine has stopped (its name key may be zeroed); never throws for those.
+   * The encrypted repo path of a plaintext path: the inverse of `decryptRepoPath`. `undefined` for a path that is not
+   * in `normalizeRelPath` form (`\`, not NFC, an empty or `.` segment, a trailing `/`: `encryptPath` would rewrite it,
+   * so the checks below would see another path than the one encrypted), a path the engine would not sync (a `.git`
+   * path, an engine temp file), a path `encryptPath` refuses, or once the engine has stopped (its name key may be
+   * zeroed); never throws for those.
    */
   encryptRepoPath(plainRel: string): string | undefined {
-    if (this.halted || neverSynced(plainRel)) return undefined;
+    if (this.halted || !isCanonicalRel(plainRel) || neverSynced(plainRel)) return undefined;
     try {
       return this.encryptRel(plainRel, false);
     } catch (err) {

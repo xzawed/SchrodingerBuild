@@ -207,6 +207,10 @@ test('encryptRepoPath is the inverse of decryptRepoPath', async () => {
   for (const refused of ['cafe\u0301.txt', 'a\\b.txt', '.git/config', 'a/.git', 'a/.git/x', 'a/.sbtmp-1', '', '../x']) {
     expect(engine.encryptRepoPath(refused)).toBeUndefined();
   }
+  // Not in normalizeRelPath form: encryptPath would rewrite these, a temp name with a trailing `/` included.
+  for (const refused of ['dir/.sbtmp-x/', './dir/.sbtmp-x', 'a.txt/', './a.txt', 'a//b.txt', 'a/./b.txt', '/a.txt', '.']) {
+    expect(engine.encryptRepoPath(refused)).toBeUndefined();
+  }
 
   // The name key zeroed under a running engine: undefined, not a throw.
   keys.dispose();
