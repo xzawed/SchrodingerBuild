@@ -9,11 +9,14 @@
 import { WORKSPACE_ROOT } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { type GitItem, type GitModel, type MergeAction, type ObjectView, type ResolveOutcome, workspaceFilePath } from './git-model.js';
+import type { HistoryModel } from './history-model.js';
+import { historyDocText } from './history-rules.js';
 import {
   DELETE_BUTTON,
   GIT_COMMANDS,
   GIT_GROUPS,
   GIT_SCHEME,
+  type DocTarget,
   GitDocTable,
   MARK_BUTTON,
   MULTIPLE_NOTICE,
@@ -45,6 +48,12 @@ import { workspaceRel } from './session.js';
 export interface GitScm extends vscode.Disposable {
   /** The model's list, status or views may have changed, or the model was replaced (`ControllerDeps.onGitChange`). */
   changed(): void;
+  /** The history model's keys changed or it was cleared (`ControllerDeps.onHistoryChange`). */
+  historyChanged(): void;
+  /** A `sbuild-git` URI; with `commit`, a history document read through the history model (M9). */
+  docUri(plainRel: string, oid?: string, commit?: string): vscode.Uri;
+  /** What a `sbuild-git` URI this window made shows; undefined for any other. */
+  target(uri: vscode.Uri): DocTarget | undefined;
 }
 
 /** Reads of one document that may each see a newer model before one answers for the model it started with. */
@@ -77,9 +86,10 @@ function openDocument(plainRel: string): vscode.TextDocument | undefined {
 
 /**
  * Registers the provider, the document scheme and the commands. `model` is read on every use: it is replaced at each
- * `WS.start` and undefined without a session, when the groups are empty and the commands do nothing.
+ * `WS.start` and undefined without a session, when the groups are empty and the commands do nothing. `history` (M9)
+ * serves the history documents the same way.
  */
-export function registerGitScm(model: () => GitModel | undefined): GitScm {
+export function registerGitScm(model: () => GitModel | undefined, history: () => HistoryModel | undefined = () => undefined): GitScm {
   const docs = new GitDocTable<GitModel>();
   const notices = new StatusNotices<GitModel>();
   const emitter = new vscode.EventEmitter<vscode.Uri>();
@@ -92,24 +102,44 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
     return keys;
   };
 
-  /** A `sbuild-git` URI for the object at `plainRel` (the empty document without `oid`), remembered for its content. */
-  const docUri = (plainRel: string, oid?: string): vscode.Uri => {
-    const uri = vscode.Uri.from(docParts(plainRel, oid));
+  /**
+   * A `sbuild-git` URI for the object at `plainRel` (the empty document without `oid`), remembered for its content.
+   * With `commit`, a history document: its blob reads through the history model.
+   */
+  const docUri = (plainRel: string, oid?: string, commit?: string): vscode.Uri => {
+    const uri = vscode.Uri.from(docParts(plainRel, oid, commit));
     const key = uri.toString();
     const open = openGitKeys();
+    const target: DocTarget = oid === undefined ? { plainRel } : commit === undefined ? { oid, plainRel } : { oid, plainRel, commit };
     // Past its limit the table keeps every URI an open tab shows.
-    const added = docs.remember(key, oid === undefined ? { plainRel } : { oid, plainRel }, (k) => open.has(k));
+    const added = docs.remember(key, target, (k) => open.has(k));
     // A tab still open on this URI (from an ended session, or restored after a reload) shows the "reopen" line, and
     // the editor reuses that document instead of asking again: tell it to read the URI now that the table knows it.
     if (added && open.has(key)) emitter.fire(uri);
     return uri;
   };
 
-  const readView = async (m: GitModel, oid: string, plainRel: string): Promise<ObjectView> => {
+  const readView = async (m: GitModel | HistoryModel, oid: string, plainRel: string): Promise<ObjectView> => {
     try {
       return await m.object(oid, plainRel);
     } catch {
       return { kind: 'failed' };
+    }
+  };
+
+  /** The history model keeps the texts of open history documents past its cache caps. */
+  const syncOpen = (): void => {
+    try {
+      const h = history();
+      if (h === undefined) return;
+      const pairs: Array<{ oid: string; plainRel: string }> = [];
+      for (const key of openGitKeys()) {
+        const target = docs.target(key);
+        if (target?.commit !== undefined && target.oid !== undefined) pairs.push({ oid: target.oid, plainRel: target.plainRel });
+      }
+      h.setOpen(pairs);
+    } catch {
+      // Tried again at the next open or close.
     }
   };
 
@@ -127,6 +157,21 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
         if (m === undefined) {
           docs.noteServed(key, undefined, true);
           return REOPEN_TEXT;
+        }
+        if (target.commit !== undefined) {
+          // A history document: the history model's gate and cache (M9 design 5.5).
+          const h = history();
+          if (h === undefined) {
+            docs.noteServed(key, m, true);
+            return REOPEN_TEXT;
+          }
+          syncOpen();
+          const generation = h.generation();
+          const view = await readView(h, oid, target.plainRel);
+          if (model() !== m || history() !== h || docs.target(key) === undefined) continue;
+          const cleared = h.generation() !== generation;
+          docs.noteServed(key, m, !cleared && isStableView(view));
+          return historyDocText(view, cleared);
         }
         const view = await readView(m, oid, target.plainRel);
         // A view read for an ended or replaced session is not shown; the table and the model are asked again. (A key
@@ -182,8 +227,9 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
     try {
       const open = new Map<string, vscode.Uri>();
       for (const doc of vscode.workspace.textDocuments) if (doc.uri.scheme === GIT_SCHEME) open.set(doc.uri.toString(), doc.uri);
-      const names = (target: { oid?: string; plainRel: string }) =>
-        target.oid !== undefined && itemNames(m?.itemFor(target.plainRel), target.oid);
+      // A history document does not follow the state: only an unstable view (waiting for a key) is asked again.
+      const names = (target: DocTarget) =>
+        target.commit !== undefined || (target.oid !== undefined && itemNames(m?.itemFor(target.plainRel), target.oid));
       for (const key of docs.changed(open.keys(), m, names)) {
         try {
           emitter.fire(open.get(key)!);
@@ -386,6 +432,12 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
 
   const subscriptions = vscode.Disposable.from(
     vscode.workspace.registerTextDocumentContentProvider(GIT_SCHEME, content),
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      if (doc.uri.scheme === GIT_SCHEME) syncOpen();
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      if (doc.uri.scheme === GIT_SCHEME) syncOpen();
+    }),
     command(GIT_COMMANDS.open, open, false),
     command(GIT_COMMANDS.compareSides, compareSides, false),
     command<MergeAction>(GIT_COMMANDS.merge, merge, 'failed'),
@@ -399,6 +451,19 @@ export function registerGitScm(model: () => GitModel | undefined): GitScm {
 
   return {
     changed: refresh,
+    historyChanged: () => {
+      if (disposed) return;
+      syncOpen();
+      let m: GitModel | undefined;
+      try {
+        m = model();
+      } catch {
+        m = undefined;
+      }
+      refreshDocuments(m);
+    },
+    docUri,
+    target: (uri) => (uri.scheme === GIT_SCHEME ? docs.target(uri.toString()) : undefined),
     dispose: () => {
       disposed = true;
       subscriptions.dispose();

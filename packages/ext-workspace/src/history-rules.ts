@@ -220,6 +220,12 @@ export function changesNote(c: Pick<HistoryChanges, 'shallow' | 'unreadable' | '
   return parts.length === 0 ? undefined : parts.join(', ');
 }
 
+/** An editor buffer's lines, each with its own line end (`\r\n` stays in the line), as blame compares them. */
+export function bufferLines(text: string): string[] {
+  const lines = text.split(/(?<=\n)/);
+  return lines.length > 0 && lines[lines.length - 1] === '' ? lines.slice(0, -1) : lines;
+}
+
 /** Re-mapping the blame onto a changed buffer waits this long after the last edit. */
 export const REMAP_QUIET_MS = 300;
 

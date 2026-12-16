@@ -1,14 +1,19 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { type CommitInfo, HISTORY_BOUNDARY_REASONS } from '@sbuild/ext-protocol';
+import { type CommitInfo, HISTORY_BOUNDARY_REASONS, WS } from '@sbuild/ext-protocol';
 import type { BlameOwner } from '@sbuild/sync';
 import { GitDocTable, REOPEN_TEXT, docParts, viewText } from '../src/git-scm-rules.js';
 import type { HistoryError } from '../src/history-model.js';
 import {
+  HISTORY_COMMANDS,
   HISTORY_GONE_TEXT,
+  HISTORY_VIEW_ID,
   MAX_COMMIT_VIEW_FILES,
   REMAP_QUIET_MS,
   blameLabel,
   blameRuns,
+  bufferLines,
   bufferOwners,
   changesNote,
   commitLabel,
@@ -48,6 +53,19 @@ const commit = (id: string, extra: Partial<CommitInfo> = {}): CommitInfo => ({
 const owned = (c: string): BlameOwner => ({ kind: 'commit', commit: c });
 const boundary = (reason: (typeof HISTORY_BOUNDARY_REASONS)[number]): BlameOwner => ({ kind: 'boundary', reason });
 const UNCOMMITTED = { kind: 'uncommitted' } as const;
+
+test('the manifest contributes the view and every history command, internal ones hidden', () => {
+  const manifest = JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf8')) as {
+    contributes: { commands: Array<{ command: string }>; menus: { commandPalette: Array<{ command: string; when: string }> }; views: { scm: Array<{ id: string }> } };
+  };
+  const contributed = new Set(manifest.contributes.commands.map((c) => c.command));
+  const hidden = new Set(manifest.contributes.menus.commandPalette.filter((m) => m.when === 'false').map((m) => m.command));
+  for (const command of [...Object.values(HISTORY_COMMANDS), WS.historySummary]) expect(contributed.has(command), command).toBe(true);
+  const palette = [HISTORY_COMMANDS.show, HISTORY_COMMANDS.file, HISTORY_COMMANDS.compare, HISTORY_COMMANDS.blame];
+  for (const command of Object.values(HISTORY_COMMANDS)) expect(hidden.has(command), command).toBe(!palette.includes(command as never));
+  expect(hidden.has(WS.historySummary)).toBe(true);
+  expect(manifest.contributes.views.scm.map((v) => v.id)).toContain(HISTORY_VIEW_ID);
+});
 
 test('tree item ids carry no plaintext and do not repeat', () => {
   const ids = [
@@ -167,6 +185,13 @@ test('blameLabel reads uncommitted and each boundary reason in Korean', () => {
   const labels = HISTORY_BOUNDARY_REASONS.map((reason) => blameLabel(boundary(reason), commits));
   expect(new Set(labels).size).toBe(HISTORY_BOUNDARY_REASONS.length);
   for (const label of labels) expect(label).toMatch(/^경계 — [가-힣]/);
+});
+
+test('buffer lines keep their line ends', () => {
+  expect(bufferLines('a\nb\r\nc')).toEqual(['a\n', 'b\r\n', 'c']);
+  expect(bufferLines('a\n')).toEqual(['a\n']);
+  expect(bufferLines('')).toEqual([]);
+  expect(bufferLines('\n\n')).toEqual(['\n', '\n']);
 });
 
 test('remap waits for 300 ms of quiet', () => {

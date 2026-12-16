@@ -576,13 +576,17 @@ test('the six git commands are contributed with their titles and hidden from the
   for (const [command, title] of Object.entries(titles)) {
     expect(manifest.contributes.commands.find((c) => c.command === command)?.title).toBe(title);
   }
-  // Every contributed command, old and new, stays out of the command palette.
+  // Every contributed command stays out of the command palette, but the four history commands a user calls (M9 design 5.5).
   const hidden = new Map(manifest.contributes.menus.commandPalette.map((m) => [m.command, m.when]));
-  for (const { command } of manifest.contributes.commands) expect(hidden.get(command)).toBe('false');
+  const palette = new Set(['sbuild.history.show', 'sbuild.history.file', 'sbuild.history.compare', 'sbuild.history.blame']);
+  for (const { command } of manifest.contributes.commands) expect(hidden.get(command), command).toBe(palette.has(command) ? undefined : 'false');
 });
 
 test('the resource context menu offers each conflict kind its actions, only in this provider', () => {
-  const menu = manifest.contributes.menus['scm/resourceState/context'];
+  const entries = manifest.contributes.menus['scm/resourceState/context'];
+  // M9 adds the file's history for any resource of this provider.
+  expect(entries.filter((m) => !m.command.startsWith('sbuild.git.'))).toEqual([{ command: 'sbuild.history.file', when: 'scmProvider == sbuild', group: '2_history@1' }]);
+  const menu = entries.filter((m) => m.command.startsWith('sbuild.git.'));
   const offered = (state: string) =>
     menu
       .filter((m) => m.when === `scmProvider == sbuild && scmResourceState == ${state}`)
