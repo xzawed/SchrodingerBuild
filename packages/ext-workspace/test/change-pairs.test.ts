@@ -1,0 +1,171 @@
+import { expect, test, vi } from 'vitest';
+import type { GitObjectRead, RenamePair } from '@sbuild/sync';
+import {
+  MAX_PAIR_ADDED,
+  MAX_PAIR_DELETED,
+  changeCandidates,
+  compareItems,
+  startChangePairing,
+  withPairs,
+} from '../src/change-pairs.js';
+import type { GitItem } from '../src/git-model.js';
+import { FeatureCache, type FetchBatch, type WorkspaceFiles } from '../src/pair-reads.js';
+
+const oid = (n: number) => n.toString(16).padStart(40, '0');
+const CIPHER = 'CIPHER:';
+
+const deleted = (plainRel: string, head: string): GitItem => ({ group: 'changes', plainRel, repoRel: `e/${plainRel}`, change: 'deleted', head });
+const added = (plainRel: string): GitItem => ({ group: 'changes', plainRel, repoRel: `e/${plainRel}`, change: 'added' });
+const modified = (plainRel: string, head: string): GitItem => ({ group: 'changes', plainRel, repoRel: `e/${plainRel}`, change: 'modified', head });
+const untracked = (plainRel: string): GitItem => ({ group: 'untracked', plainRel, repoRel: `e/${plainRel}` });
+const conflict = (plainRel: string): GitItem => ({ group: 'conflicts', plainRel, repoRel: `e/${plainRel}`, code: 'UU', actions: 'merge' });
+
+test('candidates are deleted with a head and untracked or added files, in state order', () => {
+  const items = [
+    untracked('z.txt'),
+    deleted('b.txt', oid(2)),
+    modified('m.txt', oid(3)),
+    added('y.txt'),
+    deleted('a.txt', oid(1)),
+    { group: 'changes', plainRel: 'nohead.txt', repoRel: 'e/nohead.txt', change: 'deleted' } as GitItem,
+    conflict('c.txt'),
+  ];
+  const c = changeCandidates(items, 0);
+  expect(c?.deleted.map((i) => i.plainRel)).toEqual(['b.txt', 'a.txt']);
+  expect(c?.added.map((i) => i.plainRel)).toEqual(['z.txt', 'y.txt']);
+  expect(changeCandidates([deleted('a.txt', oid(1)), modified('m.txt', oid(3))], 0)).toBeUndefined();
+  expect(changeCandidates([untracked('z.txt')], 2)).toBeUndefined();
+});
+
+test('undecryptable deleted or untracked entries are unseen, modified ones are not', () => {
+  // The count comes from the model; the candidates only carry it.
+  const c = changeCandidates([deleted('a.txt', oid(1)), untracked('b.txt')], 3);
+  expect(c?.unseen).toBe(3);
+});
+
+test('withPairs replaces both items with one renamed change sorted like today', () => {
+  const items = [conflict('k.txt'), deleted('z/old.txt', oid(7)), modified('m.txt', oid(3)), untracked('a/new.txt'), untracked('q.txt')];
+  const pairs: RenamePair[] = [{ oldRel: 'z/old.txt', newRel: 'a/new.txt', percent: 87, stage: 3 }];
+  const out = withPairs(items, pairs);
+  expect(out.map((i) => `${i.group}:${i.plainRel}:${i.change ?? ''}`)).toEqual([
+    'conflicts:k.txt:',
+    'changes:a/new.txt:renamed',
+    'changes:m.txt:modified',
+    'untracked:q.txt:',
+  ]);
+  const renamed = out[1];
+  expect(renamed).toEqual({
+    group: 'changes',
+    plainRel: 'a/new.txt',
+    repoRel: 'e/a/new.txt',
+    change: 'renamed',
+    renamedFrom: { plainRel: 'z/old.txt', repoRel: 'e/z/old.txt', head: oid(7), percent: 87 },
+  });
+  // The renamed item does not carry the old blob as its own head.
+  expect(renamed?.head).toBeUndefined();
+  expect(withPairs(items, [])).toEqual([...items].sort(compareItems));
+});
+
+// ---- startChangePairing ----------------------------------------------------------------------
+
+function reads(blobTexts: Record<string, string>, files: Record<string, string>, engineRead?: (text: string) => GitObjectRead | undefined) {
+  const fetchCalls: string[][] = [];
+  const fetch: FetchBatch = async (ids) => {
+    fetchCalls.push([...ids]);
+    return new Map(ids.map((id) => [id, { kind: 'data' as const, data: Buffer.from(CIPHER + (blobTexts[id] ?? '')) }]));
+  };
+  const engine = {
+    readGitObject: vi.fn((data: Buffer, _plainRel: string): GitObjectRead => {
+      const text = data.subarray(CIPHER.length).toString();
+      return engineRead?.(text) ?? { kind: 'ok', plaintext: Buffer.from(text), version: 1 };
+    }),
+  };
+  const fileReads: string[] = [];
+  const ws: WorkspaceFiles = {
+    stat: async (rel) => (files[rel] === undefined ? undefined : { size: Buffer.byteLength(files[rel] as string), mtimeMs: 1 }),
+    read: async (rel) => {
+      fileReads.push(rel);
+      return files[rel] === undefined ? undefined : Buffer.from(files[rel] as string);
+    },
+  };
+  return { engine, fetch, files: ws, cache: new FeatureCache(), isDestroyed: () => false, fetchCalls, fileReads };
+}
+
+const lines = (tag: string, n: number) => Array.from({ length: n }, (_, i) => `${tag} line ${i}\n`).join('');
+
+test('a pairing run reads both sides and pairs them', async () => {
+  const r = reads({ [oid(1)]: lines('a', 20) }, { 'new.txt': lines('a', 20) });
+  const c = changeCandidates([deleted('old.txt', oid(1)), untracked('new.txt')], 0)!;
+  const result = await startChangePairing(c, r, () => false).done;
+  expect(result?.pairs).toEqual([{ oldRel: 'old.txt', newRel: 'new.txt', percent: 100, stage: 1 }]);
+  expect(r.engine.readGitObject).toHaveBeenCalledWith(expect.any(Buffer), 'old.txt');
+});
+
+test('reads past the caps are capped', async () => {
+  const blobTexts: Record<string, string> = {};
+  const files: Record<string, string> = {};
+  const items: GitItem[] = [];
+  for (let k = 1; k <= 5; k++) {
+    blobTexts[oid(k)] = lines(`f${k}`, 10);
+    files[`n${k}.txt`] = lines(`f${k}`, 10);
+    items.push(deleted(`o${k}.txt`, oid(k)), untracked(`n${k}.txt`));
+  }
+  const r = reads(blobTexts, files);
+  const c = changeCandidates(items, 0)!;
+  const result = await startChangePairing(c, r, () => false, { deleted: 3, added: 3 }).done;
+  expect(r.fetchCalls.flat()).toEqual([oid(1), oid(2), oid(3)]);
+  expect(r.fileReads).toEqual(['n1.txt', 'n2.txt', 'n3.txt']);
+  expect(result?.skipped).toBe('cap');
+  // One-to-one identical pairs among what was read.
+  expect(result?.pairs.map((p) => `${p.oldRel}>${p.newRel}`)).toEqual(['o1.txt>n1.txt', 'o2.txt>n2.txt', 'o3.txt>n3.txt']);
+  expect(MAX_PAIR_DELETED).toBe(256);
+  expect(MAX_PAIR_ADDED).toBe(1024);
+});
+
+test('excluded candidates leave the screen complete, waiting ones do not', async () => {
+  const r = reads({ [oid(1)]: lines('a', 20) }, { 'new.txt': `${lines('a', 15)}${lines('b', 5)}` });
+  const items = [deleted('old.txt', oid(1)), untracked('new.txt'), untracked('folder')];
+  const c = changeCandidates(items, 0)!;
+  const result = await startChangePairing(c, r, () => false).done;
+  // 'folder' is not a regular file: excluded, so the similarity pair still forms.
+  expect(result?.pairs.map((p) => p.stage)).toEqual([3]);
+  expect(result?.skipped).toBeUndefined();
+  const waiting = reads({ [oid(1)]: lines('a', 20), [oid(2)]: 'locked' }, { 'new.txt': `${lines('a', 15)}${lines('b', 5)}` }, (text) =>
+    text === 'locked' ? { kind: 'missing-key', version: 2 } : undefined,
+  );
+  const c2 = changeCandidates([...items, deleted('other.txt', oid(2))], 0)!;
+  const r2 = await startChangePairing(c2, waiting, () => false).done;
+  expect(r2?.pairs).toEqual([]);
+  expect(r2?.waitingKeys).toBe(true);
+});
+
+test('partial pairs what has been read so far', async () => {
+  const r = reads({ [oid(1)]: lines('a', 20), [oid(2)]: lines('b', 20) }, { 'a2.txt': lines('a', 20), 'b2.txt': `${lines('b', 15)}${lines('c', 5)}` });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const slowFiles: WorkspaceFiles = {
+    stat: r.files.stat,
+    read: async (rel) => {
+      if (rel === 'b2.txt') await gate;
+      return r.files.read(rel);
+    },
+  };
+  const c = changeCandidates([deleted('a.txt', oid(1)), deleted('b.txt', oid(2)), untracked('a2.txt'), untracked('b2.txt')], 0)!;
+  const run = startChangePairing(c, { ...r, files: slowFiles }, () => false);
+  await vi.waitFor(() => expect(r.fileReads).toContain('a2.txt'));
+  await vi.waitFor(() => expect(r.fetchCalls.length).toBe(1));
+  const partial = await run.partial();
+  expect(partial.pairs).toEqual([{ oldRel: 'a.txt', newRel: 'a2.txt', percent: 100, stage: 1 }]);
+  release();
+  const done = await run.done;
+  expect(done?.pairs.map((p) => `${p.oldRel}>${p.newRel}:${p.stage}`)).toEqual(['a.txt>a2.txt:1', 'b.txt>b2.txt:3']);
+});
+
+test('a cancelled run gives no result', async () => {
+  let stop = false;
+  const r = reads({ [oid(1)]: lines('a', 20) }, { 'new.txt': lines('a', 20) });
+  const c = changeCandidates([deleted('old.txt', oid(1)), untracked('new.txt')], 0)!;
+  const run = startChangePairing(c, r, () => stop);
+  stop = true;
+  expect(await run.done).toBeUndefined();
+});

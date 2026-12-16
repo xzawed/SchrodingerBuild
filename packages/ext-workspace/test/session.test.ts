@@ -1624,7 +1624,7 @@ const gitState = (seq: number) => ({
   truncated: false,
   entries: [{ kind: 'changed', path: gitEnc('secret/a.txt'), change: 'modified', head: HEAD_ID }],
 });
-const NO_GIT_SUMMARY = { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, unreadable: 0, quickDiffServed: 0 };
+const NO_GIT_SUMMARY = { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0 };
 
 function fakeGitHost(): GitHost {
   return {
@@ -1634,6 +1634,7 @@ function fakeGitHost(): GitHost {
     })),
     markResolved: vi.fn(async (paths: string[]) => ({ ok: true as const, resolved: paths.length, failed: 0, refused: 0 })),
     readWorkspaceFile: vi.fn(async () => undefined),
+    statWorkspaceFile: vi.fn(async () => undefined),
   };
 }
 
@@ -1687,6 +1688,42 @@ test('stop clears the git model', async () => {
   expect(ctl.git!.items()).toEqual([]);
   expect(ctl.gitState(gitState(1))).toBe(true);
   await ctl.stop();
+});
+
+test('stop clears the feature cache after both models', async () => {
+  const host = fakeGitHost();
+  const newText = Buffer.from('head text');
+  vi.mocked(host.statWorkspaceFile).mockImplementation(async () => ({ size: newText.length, mtimeMs: 1 }));
+  vi.mocked(host.readWorkspaceFile).mockImplementation(async () => newText);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  vi.mocked(host.readObjects).mockImplementationOnce(async (ids: string[]) => {
+    await gate;
+    return { ok: true as const, objects: ids.map((id) => ({ id, data: Buffer.from('cipher').toString('base64') })) };
+  });
+  const { ctl } = await fakeController({ setup: gitEngine(), git: host });
+  await ctl.start(startArgs());
+  const features = ctl.features!;
+  expect(features).toBeDefined();
+  const renamed = {
+    ...gitState(1),
+    entries: [
+      { kind: 'changed', path: gitEnc('secret/a.txt'), change: 'deleted', head: HEAD_ID },
+      { kind: 'untracked', path: gitEnc('secret/new.txt') },
+    ],
+  };
+  expect(ctl.gitState(renamed)).toBe(true);
+  // The pairing is in flight: the workspace side is read, the deleted blob waits for the host.
+  await vi.waitFor(() => expect(features.stats().entries).toBe(1));
+  expect(host.readObjects).toHaveBeenCalledTimes(1);
+
+  await ctl.stop();
+  expect(ctl.features).toBeUndefined();
+  expect(features.stats()).toEqual({ entries: 0, bytes: 0 });
+  // The host's late answer puts nothing back.
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(features.stats()).toEqual({ entries: 0, bytes: 0 });
 });
 
 test('the history model follows the session', async () => {
@@ -1795,6 +1832,7 @@ test('real engine: a version destroyed at start is unavailable from the initial 
     readObjects: async (ids) => ({ ok: true, objects: ids.map((id) => ({ id, data: blob.data!.toString('base64') })) }),
     markResolved: async () => ({ ok: false, reason: 'failed' }),
     readWorkspaceFile: async () => undefined,
+    statWorkspaceFile: async () => undefined,
   };
   const controller = (ws: string) =>
     new WorkspaceController({

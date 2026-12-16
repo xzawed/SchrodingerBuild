@@ -31,7 +31,6 @@ import {
   deletePrompt,
   docParts,
   isStableView,
-  itemNames,
   markersPrompt,
   mergeNotice,
   openFailedNotice,
@@ -54,6 +53,8 @@ export interface GitScm extends vscode.Disposable {
   docUri(plainRel: string, oid?: string, commit?: string): vscode.Uri;
   /** What a `sbuild-git` URI this window made shows; undefined for any other. */
   target(uri: vscode.Uri): DocTarget | undefined;
+  /** The old path of the rename pair whose new path is `plainRel` (M10); undefined when it is not one. */
+  renamedFrom(plainRel: string): string | undefined;
 }
 
 /** Reads of one document that may each see a newer model before one answers for the model it started with. */
@@ -200,10 +201,11 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
         if (m === undefined || uri.scheme !== 'file') return undefined;
         const rel = workspaceRel(uri.path);
         const item = rel === undefined || rel === '' ? undefined : m.itemFor(rel);
-        const oid = originalOf(item);
-        if (item === undefined || oid === undefined) return undefined;
+        // A renamed item's original is HEAD at its old path: only there does the model name that blob.
+        const original = originalOf(item);
+        if (original === undefined) return undefined;
         m.noteQuickDiff();
-        return docUri(item.plainRel, oid);
+        return docUri(original.plainRel, original.oid);
       } catch {
         return undefined;
       }
@@ -227,9 +229,11 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     try {
       const open = new Map<string, vscode.Uri>();
       for (const doc of vscode.workspace.textDocuments) if (doc.uri.scheme === GIT_SCHEME) open.set(doc.uri.toString(), doc.uri);
-      // A history document does not follow the state: only an unstable view (waiting for a key) is asked again.
+      // A history document does not follow the state: only an unstable view (waiting for a key) is asked again. A state
+      // document follows the model's own check, which names a renamed item's HEAD blob at its old path. Without a
+      // model (the session ended) nothing is named, so open documents turn to "reopen".
       const names = (target: DocTarget) =>
-        docSource(target) === 'history' || (target.oid !== undefined && itemNames(m?.itemFor(target.plainRel), target.oid));
+        docSource(target) === 'history' || (target.oid !== undefined && m?.names(target.oid, target.plainRel) === true);
       for (const key of docs.changed(open.keys(), m, names)) {
         try {
           emitter.fire(open.get(key)!);
@@ -346,7 +350,7 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     if (plan.kind === 'file') return showFile(item.plainRel);
     const right = plan.right === 'workspace' ? fileUri(item.plainRel) : docUri(item.plainRel);
     if (right === undefined) return false;
-    return showDiff(docUri(item.plainRel, plan.left), right, plan.title, item.plainRel);
+    return showDiff(docUri(plan.leftPath, plan.left), right, plan.title, item.plainRel);
   };
 
   const compareSides = async (args: unknown[]): Promise<boolean> => {
@@ -464,6 +468,14 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     },
     docUri,
     target: (uri) => (uri.scheme === GIT_SCHEME ? docs.target(uri.toString()) : undefined),
+    renamedFrom: (plainRel) => {
+      try {
+        const item = model()?.itemFor(plainRel);
+        return item?.change === 'renamed' ? item.renamedFrom?.plainRel : undefined;
+      } catch {
+        return undefined;
+      }
+    },
     dispose: () => {
       disposed = true;
       subscriptions.dispose();

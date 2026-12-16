@@ -22,7 +22,18 @@ import {
   isObjectId,
   parseGitState,
 } from '@sbuild/ext-protocol';
-import { type GitObjectRead, type MergeStyle, type SettleOutcome, isMergeableText, isSafeRecordPath, merge3 } from '@sbuild/sync';
+import {
+  type GitObjectRead,
+  type MergeStyle,
+  type PairResult,
+  type PairSkip,
+  type SettleOutcome,
+  isMergeableText,
+  isSafeRecordPath,
+  merge3,
+} from '@sbuild/sync';
+import { type ChangeCandidates, MAX_PAIR_ADDED, MAX_PAIR_DELETED, changeCandidates, compareItems, startChangePairing, withPairs } from './change-pairs.js';
+import { type FeatureCache, type FetchBatch, serialFetcher } from './pair-reads.js';
 import type { EngineLike } from './session.js';
 
 /** What the model asks of the UI extension. Both commands carry object ids or encrypted paths only. */
@@ -30,6 +41,8 @@ export interface GitHost {
   readObjects(ids: string[]): Promise<ReadObjectsResult>;
   markResolved(paths: string[]): Promise<MarkResolvedResult>;
   readWorkspaceFile(plainRel: string): Promise<Buffer | undefined>;
+  /** A regular workspace file's size and modification time; undefined for anything else (M10 pairing). */
+  statWorkspaceFile(plainRel: string): Promise<{ size: number; mtimeMs: number } | undefined>;
 }
 
 export type GitModelEngine = Pick<EngineLike, 'readGitObject' | 'decryptRepoPath' | 'writeMergeResult' | 'settlePath'>;
@@ -37,11 +50,21 @@ export type GitModelEngine = Pick<EngineLike, 'readGitObject' | 'decryptRepoPath
 export type ItemGroup = 'conflicts' | 'changes' | 'untracked';
 export type ConflictActions = 'merge' | 'one-side' | 'resolve-only';
 
+/** The deleted side of a rename pair (M10): its HEAD blob decrypts only at this old path. */
+export interface RenamedFrom {
+  readonly plainRel: string;
+  readonly repoRel: string;
+  readonly head: string;
+  readonly percent: number;
+}
+
 export interface GitItem {
   group: ItemGroup;
   plainRel: string;
   repoRel: string;
-  change?: 'modified' | 'added' | 'deleted';
+  change?: 'modified' | 'added' | 'deleted' | 'renamed';
+  /** For `renamed`: the deleted item it was paired with. The item has no `head` of its own. */
+  renamedFrom?: RenamedFrom;
   code?: UnmergedCode;
   head?: string;
   base?: string;
@@ -91,6 +114,9 @@ export const CACHE_MAX_BYTES = 32 * 1024 * 1024;
 /** A UI command that has not answered by then counts as failed. */
 export const GIT_HOST_TIMEOUT_MS = 30_000;
 
+/** How long a new state waits for its rename pairs before it shows what was paired so far (M10 Task 1, S2). */
+export const CHANGE_PAIR_WAIT_MS = 1000;
+
 const HOST_FAILED = { ok: false, reason: 'failed' } as const;
 
 /** Runs a UI command; a throw, a rejection or no answer within the timeout reads as `{ ok: false, reason: 'failed' }`. */
@@ -120,8 +146,6 @@ export function workspaceFilePath(plainRel: string, root: string = WORKSPACE_ROO
 }
 
 // ---- helpers -------------------------------------------------------------------------------
-
-const GROUP_ORDER: Record<ItemGroup, number> = { conflicts: 0, changes: 1, untracked: 2 };
 
 const ACTIONS: Record<UnmergedCode, ConflictActions> = {
   UU: 'merge',
@@ -236,9 +260,33 @@ type Counts = { resolved: number; failed: number; refused: number; unsettled: nu
 
 // ---- model ---------------------------------------------------------------------------------
 
+/** Everything of a state but its list, kept until the list is shown. */
+interface StateView {
+  seq: number;
+  available: boolean;
+  reason: GitUnavailableReason | undefined;
+  operation: GitOperation;
+  conflictStyle: ConflictStyle;
+  truncated: boolean;
+  unreadable: number;
+}
+
+/** A state whose pairs waited for a key: paired again when keys change. */
+interface PendingPairing {
+  view: StateView;
+  items: GitItem[];
+  candidates: ChangeCandidates;
+}
+
+/** The skip reasons a notice shows (design 5.2): waiting for a key is not one. */
+const shownSkip = (skip: PairSkip | undefined): 'cap' | 'unreadable' | undefined => (skip === 'waiting-keys' ? undefined : skip);
+
 /** One editing session's view of the host's git state. */
 export class GitModel {
+  /** The last state received. */
   private seq: number | undefined;
+  /** The state the list shows: a state with rename candidates shows once paired (M10 design 5.3). */
+  private shownSeq: number | undefined;
   private available = false;
   private reason: GitUnavailableReason | undefined;
   private operation: GitOperation = 'none';
@@ -247,6 +295,18 @@ export class GitModel {
   private unreadable = 0;
   private list: readonly GitItem[] = [];
   private readonly byPlain = new Map<string, GitItem>();
+  /** Renamed items by their old plaintext path: the HEAD blob decrypts there and only there. */
+  private readonly byOldPlain = new Map<string, GitItem>();
+  private pairSkipped: 'cap' | 'unreadable' | undefined;
+  /** Bumped by every `keysChanged`; a pairing notes it before it reads (plan, "대기 상한"). */
+  private keyGeneration = 0;
+  private repairOnKeys: PendingPairing | undefined;
+  /** The latest pairing, for `settled`. */
+  private running: Promise<void> | undefined;
+  /** The pairing reads' line to the host: one call at a time (design 5.3 "읽기"). */
+  private readonly pairFetch: FetchBatch;
+  private readonly waitMs: number;
+  private readonly pairLimits: { deleted: number; added: number };
   /**
    * Encrypted path -> plaintext path (undefined: does not decrypt or is forbidden) for the last listed state. Name
    * decryption costs two HKDFs per segment, so a state of 10,000 entries would otherwise block for seconds each time.
@@ -269,22 +329,53 @@ export class GitModel {
     private readonly engine: GitModelEngine,
     private readonly host: GitHost,
     private readonly onChange: () => void,
-  ) {}
+    private readonly features: FeatureCache,
+    options: { waitMs?: number; pairLimits?: { deleted: number; added: number } } = {},
+  ) {
+    this.pairFetch = serialFetcher(host);
+    this.waitMs = options.waitMs ?? CHANGE_PAIR_WAIT_MS;
+    this.pairLimits = options.pairLimits ?? { deleted: MAX_PAIR_DELETED, added: MAX_PAIR_ADDED };
+  }
 
-  /** `WS.gitState`. False for a malformed state or a `seq` not above the last one. */
+  /**
+   * `WS.gitState`. False for a malformed state or a `seq` not above the last one. A state with rename candidates
+   * shows once its pairs are known, or after `waitMs` with the pairs known so far; until then the last list stays.
+   */
   apply(raw: unknown): boolean {
     const state = parseGitState(raw);
     if (state === undefined || (this.seq !== undefined && state.seq <= this.seq)) return false;
     this.seq = state.seq;
+    this.repairOnKeys = undefined;
     if (!state.available) {
-      this.setState(false, state.reason, 'none', 'merge', false, 0, []);
-    } else {
-      const { items, unreadable } = this.decryptEntries(state.entries);
-      this.setState(true, undefined, state.operation, state.conflictStyle, state.truncated, unreadable, items);
+      const view: StateView = { seq: state.seq, available: false, reason: state.reason, operation: 'none', conflictStyle: 'merge', truncated: false, unreadable: 0 };
+      this.show(view, [], undefined);
+      return true;
     }
-    this.prune();
-    this.notify();
+    const { items, unreadable, stateOrder, unseen } = this.decryptEntries(state.entries);
+    const view: StateView = {
+      seq: state.seq,
+      available: true,
+      reason: undefined,
+      operation: state.operation,
+      conflictStyle: state.conflictStyle,
+      truncated: state.truncated,
+      unreadable,
+    };
+    // A truncated state has no pairs: its candidates are not all known.
+    const candidates = state.truncated ? undefined : changeCandidates(stateOrder, unseen);
+    if (candidates === undefined) this.show(view, items, undefined);
+    else this.startPairing(view, items, candidates);
     return true;
+  }
+
+  /** Resolves once the latest state's pairing, and any pairing it started again, has finished (tests). */
+  async settled(): Promise<void> {
+    for (;;) {
+      const running = this.running;
+      if (running === undefined) return;
+      await running;
+      if (this.running === running) return;
+    }
   }
 
   items(): readonly GitItem[] {
@@ -303,6 +394,7 @@ export class GitModel {
     truncated: boolean;
     unreadable: number;
     seq: number;
+    pairSkipped?: 'cap' | 'unreadable';
   } {
     const base = {
       available: this.available,
@@ -310,9 +402,10 @@ export class GitModel {
       conflictStyle: this.conflictStyle,
       truncated: this.truncated,
       unreadable: this.unreadable,
-      seq: this.seq ?? 0,
+      seq: this.shownSeq ?? 0,
     };
-    return this.reason === undefined ? base : { ...base, reason: this.reason };
+    const withReason = this.reason === undefined ? base : { ...base, reason: this.reason };
+    return this.pairSkipped === undefined ? withReason : { ...withReason, pairSkipped: this.pairSkipped };
   }
 
   /** The decrypted object `oid` as it stands at `plainRel`, which must be an item that names it. */
@@ -338,6 +431,7 @@ export class GitModel {
 
   /** After `WS.addKeys` (and once at start): records destroyed versions and lets waiting views ask again. */
   keysChanged(destroyed: readonly number[]): void {
+    this.keyGeneration++;
     let changed = false;
     for (const version of destroyed) {
       if (!this.destroyed.has(version)) {
@@ -350,6 +444,12 @@ export class GitModel {
       changed = true;
     }
     if (changed) this.notify();
+    // Pairing reads do not go through `object()`, so they are not in `waiting`: they ask again here.
+    const again = this.repairOnKeys;
+    if (again !== undefined && again.view.seq === this.seq) {
+      this.repairOnKeys = undefined;
+      this.startPairing(again.view, again.items, again.candidates);
+    }
   }
 
   /**
@@ -458,17 +558,21 @@ export class GitModel {
     let conflicts = 0;
     let changes = 0;
     let untracked = 0;
+    let renamed = 0;
     for (const item of this.list) {
       if (item.group === 'conflicts') conflicts++;
       else if (item.group === 'changes') changes++;
       else untracked++;
+      if (item.change === 'renamed') renamed++;
     }
+    // The shown list's state, not one still being paired.
     return {
-      seq: this.seq ?? 0,
+      seq: this.shownSeq ?? 0,
       available: this.available,
       conflicts,
       changes,
       untracked,
+      renamed,
       unreadable: this.unreadable,
       quickDiffServed: this.quickDiffServed,
     };
@@ -482,6 +586,10 @@ export class GitModel {
   clear(): void {
     this.generation++;
     this.seq = undefined;
+    this.shownSeq = undefined;
+    this.pairSkipped = undefined;
+    this.repairOnKeys = undefined;
+    this.running = undefined;
     this.setState(false, undefined, 'none', 'merge', false, 0, []);
     this.plainNames = new Map();
     this.cache.clear();
@@ -512,29 +620,91 @@ export class GitModel {
     this.unreadable = unreadable;
     this.list = Object.freeze(items);
     this.byPlain.clear();
-    for (const item of items) this.byPlain.set(item.plainRel, item);
+    this.byOldPlain.clear();
+    for (const item of items) {
+      this.byPlain.set(item.plainRel, item);
+      if (item.renamedFrom !== undefined) this.byOldPlain.set(item.renamedFrom.plainRel, item);
+    }
   }
 
-  /** Plaintext items, conflicts first. A name that does not decrypt, is forbidden or repeats a listed path is only counted. */
-  private decryptEntries(entries: readonly GitEntry[]): { items: GitItem[]; unreadable: number } {
+  private show(view: StateView, items: GitItem[], pairSkipped: 'cap' | 'unreadable' | undefined): void {
+    this.shownSeq = view.seq;
+    this.setState(view.available, view.reason, view.operation, view.conflictStyle, view.truncated, view.unreadable, items);
+    this.pairSkipped = pairSkipped;
+    this.prune();
+    this.notify();
+  }
+
+  /**
+   * Pairs a state's candidates and shows the state with them; a result for a state that is no longer the last one,
+   * or for a cleared session, is dropped. A result that waited for a key pairs again: at once if keys changed since
+   * the pairing began, else at the next `keysChanged`.
+   */
+  private startPairing(view: StateView, items: GitItem[], candidates: ChangeCandidates): void {
+    const generation = this.generation;
+    const keys = this.keyGeneration;
+    const live = () => generation === this.generation && this.seq === view.seq;
+    const run = startChangePairing(
+      candidates,
+      {
+        engine: this.engine,
+        fetch: this.pairFetch,
+        files: { stat: (rel) => this.host.statWorkspaceFile(rel), read: (rel) => this.host.readWorkspaceFile(rel) },
+        cache: this.features,
+        isDestroyed: (version) => this.destroyed.has(version),
+      },
+      () => !live(),
+      this.pairLimits,
+    );
+    const task = async (): Promise<void> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const waited = new Promise<'waited'>((resolve) => (timer = setTimeout(() => resolve('waited'), this.waitMs)));
+      const first: PairResult | undefined | 'waited' = await Promise.race([run.done, waited]);
+      clearTimeout(timer);
+      if (!live()) return;
+      if (first === 'waited') {
+        // Only one-to-one identical pairs, from what was read so far.
+        const partial = await run.partial();
+        if (!live()) return;
+        this.show(view, withPairs(items, partial.pairs), undefined);
+      }
+      const result = await run.done;
+      if (!live() || result === undefined) return;
+      this.show(view, withPairs(items, result.pairs), shownSkip(result.skipped));
+      if (result.waitingKeys) {
+        if (this.keyGeneration !== keys) this.startPairing(view, items, candidates);
+        else this.repairOnKeys = { view, items, candidates };
+      }
+    };
+    this.running = task().catch(() => {});
+  }
+
+  /**
+   * Plaintext items, conflicts first, and the same items in state order. A name that does not decrypt, is forbidden
+   * or repeats a listed path is only counted; `unseen` counts those that would have been rename candidates.
+   */
+  private decryptEntries(entries: readonly GitEntry[]): { items: GitItem[]; unreadable: number; stateOrder: GitItem[]; unseen: number } {
     const rank = (entry: GitEntry) => (entry.kind === 'unmerged' ? 0 : entry.kind === 'changed' ? 1 : 2);
     const ordered = entries.map((entry, i) => ({ entry, i })).sort((a, b) => rank(a.entry) - rank(b.entry) || a.i - b.i);
     const seen = new Set<string>();
     const items: GitItem[] = [];
     const names = new Map<string, string | undefined>();
     let unreadable = 0;
+    let unseen = 0;
     for (const { entry } of ordered) {
       const plainRel = this.plainName(entry.path, names);
       if (plainRel === undefined || seen.has(plainRel)) {
         unreadable++;
+        if (entry.kind === 'untracked' || (entry.kind === 'changed' && entry.change !== 'modified')) unseen++;
         continue;
       }
       seen.add(plainRel);
       items.push(Object.freeze(toItem(entry, plainRel)));
     }
-    items.sort((a, b) => GROUP_ORDER[a.group] - GROUP_ORDER[b.group] || (a.plainRel < b.plainRel ? -1 : a.plainRel > b.plainRel ? 1 : 0));
+    const stateOrder = [...items];
+    items.sort(compareItems);
     this.plainNames = names;
-    return { items, unreadable };
+    return { items, unreadable, stateOrder, unseen };
   }
 
   /** The plaintext name of `repoRel`, from this state, the last one or the engine; noted in `names` unless the engine threw. */
@@ -557,11 +727,15 @@ export class GitModel {
     return name;
   }
 
-  /** Whether the current state lists `plainRel` with `oid` as one of its objects. */
-  private names(oid: string, plainRel: string): boolean {
+  /**
+   * Whether the shown list names `oid` at `plainRel`: one of the item's own objects, or a renamed item's HEAD blob at
+   * its old path. A renamed item's new path does not name that blob, so it never decrypts there (design 5.3).
+   */
+  names(oid: string, plainRel: string): boolean {
     if (!isObjectId(oid)) return false;
     const item = this.byPlain.get(plainRel);
-    return item !== undefined && (item.head === oid || item.base === oid || item.ours === oid || item.theirs === oid);
+    if (item !== undefined && (item.head === oid || item.base === oid || item.ours === oid || item.theirs === oid)) return true;
+    return this.byOldPlain.get(plainRel)?.renamedFrom?.head === oid;
   }
 
   /** Drops cached texts and waiting views the current state no longer names. */
@@ -569,6 +743,7 @@ export class GitModel {
     const named = new Set<string>();
     for (const item of this.list) {
       for (const id of [item.head, item.base, item.ours, item.theirs]) if (id !== undefined) named.add(cacheKey(id, item.plainRel));
+      if (item.renamedFrom !== undefined) named.add(cacheKey(item.renamedFrom.head, item.renamedFrom.plainRel));
     }
     for (const [key, entry] of this.cache) {
       if (!named.has(key)) {
@@ -777,5 +952,5 @@ function readMarkResult(result: unknown): Counts | { error: 'no-session' | 'busy
 
 /** `WS.gitSummary` without a session. */
 export function emptyGitSummary(): GitSummary {
-  return { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, unreadable: 0, quickDiffServed: 0 };
+  return { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0 };
 }

@@ -46,6 +46,7 @@ import {
 import { type GitHost, GitModel, emptyGitSummary } from './git-model.js';
 import { type HistoryHost, HistoryModel } from './history-model.js';
 import { NO_OUTBOX_MESSAGE, REPO_BATCH_BYTES, REPO_BATCH_OPS } from './host-repo-writer.js';
+import { FeatureCache } from './pair-reads.js';
 
 export interface Disposable {
   dispose(): void;
@@ -754,6 +755,7 @@ const NO_GIT_HOST: GitHost = {
   readObjects: async () => ({ ok: false, reason: 'failed' }),
   markResolved: async () => ({ ok: false, reason: 'failed' }),
   readWorkspaceFile: async () => undefined,
+  statWorkspaceFile: async () => undefined,
 };
 
 /** Answers like a UI extension without history: every command and read fails. */
@@ -776,6 +778,8 @@ export class WorkspaceController {
   private gitModel: GitModel | undefined;
   /** The session's history model (M9); undefined without a session. */
   private historyModel: HistoryModel | undefined;
+  /** Rename-pairing features of this session (M10), shared by the change list and history. */
+  private featureCache: FeatureCache | undefined;
   private deadline: PingDeadline | undefined;
   private timers: Array<ReturnType<typeof setInterval>> = [];
   private lastIssues = 0;
@@ -803,6 +807,11 @@ export class WorkspaceController {
   /** The session's history model (M9 Task 9 wires it to the editor); undefined without a session. */
   get history(): HistoryModel | undefined {
     return this.historyModel;
+  }
+
+  /** The session's rename-pairing feature cache (M10); undefined without a session. */
+  get features(): FeatureCache | undefined {
+    return this.featureCache;
   }
 
   /** `WS.gitState`: false without a session, for a malformed state or an old `seq`. */
@@ -974,7 +983,9 @@ export class WorkspaceController {
       // these versions as unavailable instead of waiting for them, and so never asks the server for them.
       // The same state the UI's WS.addKeys right after start reaches, which covers only versions in /repo.
       for (const version of args.destroyedVersions) await engine.markUnavailable(version);
-      const git = new GitModel(engine, this.deps.git ?? NO_GIT_HOST, () => this.deps.onGitChange?.());
+      const features = new FeatureCache();
+      this.featureCache = features;
+      const git = new GitModel(engine, this.deps.git ?? NO_GIT_HOST, () => this.deps.onGitChange?.(), features);
       this.gitModel = git;
       git.keysChanged(args.destroyedVersions);
       const history = new HistoryModel(engine, this.deps.history ?? NO_HISTORY_HOST, () => this.deps.onHistoryChange?.());
@@ -1092,6 +1103,10 @@ export class WorkspaceController {
     const history = this.historyModel;
     this.historyModel = undefined;
     history?.clear();
+    // After both models: their pairings in flight are cut off first, so none puts features back.
+    const features = this.featureCache;
+    this.featureCache = undefined;
+    features?.clear();
     const session = this.session;
     if (session === undefined) return;
     this.session = undefined;

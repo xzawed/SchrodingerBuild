@@ -11,6 +11,7 @@ import {
 import { DecryptionError, decryptFile, encryptFile, generateKey, isEncrypted, parseHeader } from '@sbuild/crypto';
 import type { GitObjectRead } from '@sbuild/sync';
 import { CACHE_MAX_BYTES, CACHE_MAX_ENTRIES, GitModel } from '../src/git-model.js';
+import { FeatureCache } from '../src/pair-reads.js';
 import { HISTORY_NAMES_MAX, HISTORY_TABLE_MAX, HistoryModel, type HistoryHost } from '../src/history-model.js';
 
 // ---- fakes -----------------------------------------------------------------------------------
@@ -238,8 +239,9 @@ test('the history cache is separate from the state cache', async () => {
   // M4's model takes a new state on the same engine: the history cache is untouched.
   const gitModel = new GitModel(
     { ...engine, writeMergeResult: vi.fn(), settlePath: vi.fn() },
-    { readObjects: vi.fn(), markResolved: vi.fn(), readWorkspaceFile: vi.fn() },
+    { readObjects: vi.fn(), markResolved: vi.fn(), readWorkspaceFile: vi.fn(), statWorkspaceFile: vi.fn() },
     () => {},
+    new FeatureCache(),
   );
   const changed: GitEntry = { kind: 'changed', path: enc('x.txt'), change: 'modified', head: oid(9) };
   expect(gitModel.apply({ seq: 1, available: true, operation: 'none', conflictStyle: 'merge', truncated: false, entries: [changed] })).toBe(true);
