@@ -12,7 +12,7 @@ import {
   pairFeatures,
   pairRenames,
 } from '../src/rename-pairs.js';
-import { binary, line, lines, s1Cases, word } from './rename-pairs-cases.js';
+import { binary, line, lines, randomCases, s1Cases, word } from './rename-pairs-cases.js';
 
 const B = (parts: string[] | string): Buffer => Buffer.from(Array.isArray(parts) ? parts.join('') : parts);
 
@@ -328,7 +328,7 @@ describe('pairRenames', () => {
 });
 
 describe('S1 data matches git', () => {
-  for (const c of s1Cases()) {
+  for (const c of [...s1Cases(), ...randomCases()]) {
     test(c.name, async () => {
       const r = await pair(c.deleted, c.added);
       const want = c.differsFromGit ?? c.git;
