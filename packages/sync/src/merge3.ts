@@ -37,7 +37,7 @@ export function isMergeableText(data: Buffer): boolean {
 }
 
 /** Splits after each `\n`, keeping the line end. The last line may have none. */
-function splitLines(text: string): string[] {
+export function splitLines(text: string): string[] {
   const out: string[] = [];
   let start = 0;
   for (;;) {
