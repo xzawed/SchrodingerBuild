@@ -100,10 +100,13 @@ function toError(failure: HistoryFailure): HistoryError {
   return failure.reason === 'bad-args' ? FAILED : { error: failure.reason };
 }
 
-/** Least recently used first out. */
+/** Least recently used first out; a key `keep` names is passed over. */
 class Lru<V> {
   readonly #map = new Map<string, V>();
-  constructor(readonly max: number) {}
+  constructor(
+    readonly max: number,
+    private readonly keep: (key: string) => boolean = () => false,
+  ) {}
   has(key: string): boolean {
     return this.#map.has(key);
   }
@@ -113,9 +116,11 @@ class Lru<V> {
   set(key: string, value: V): void {
     this.#map.delete(key);
     this.#map.set(key, value);
-    if (this.#map.size > this.max) {
-      const oldest = this.#map.keys().next();
-      if (!oldest.done) this.#map.delete(oldest.value);
+    if (this.#map.size <= this.max) return;
+    for (const oldest of this.#map.keys()) {
+      if (this.keep(oldest)) continue;
+      this.#map.delete(oldest);
+      return;
     }
   }
   clear(): void {
@@ -134,7 +139,8 @@ interface CachedText {
 export class HistoryModel {
   /** Bumped by `clear`: answers and reads still in flight neither cache, register nor answer for the old session. */
   #generation = 0;
-  readonly #pairs = new Lru<true>(HISTORY_TABLE_MAX);
+  /** Open documents stay: their pair must still read after many newer results. */
+  readonly #pairs = new Lru<true>(HISTORY_TABLE_MAX, (key) => this.#open.has(key));
   readonly #names = new Lru<string | undefined>(HISTORY_NAMES_MAX);
   readonly #cache = new Map<string, CachedText>();
   #cacheBytes = 0;
@@ -285,18 +291,26 @@ export class HistoryModel {
     }
     this.#keysGeneration++;
     this.#wakeKeyWaiters();
-    if (changed) this.onChange();
+    if (changed) this.#notify();
   }
 
-  /** +1 at every `keysChanged`. Read it before a read; wait with `whenKeysChange` after, and no change is missed. */
+  /**
+   * +1 at every `keysChanged` and `clear`. Read it before a read; wait with `whenKeysChange` after, and no change is
+   * missed, the end of the session included.
+   */
   keysGeneration(): number {
     return this.#keysGeneration;
   }
 
-  /** Resolves once `keysGeneration()` is above `since` (at once if it already is), or when the model is cleared. */
+  /** Resolves once `keysGeneration()` is above `since` (at once if it already is). */
   whenKeysChange(since: number): Promise<void> {
     if (this.#keysGeneration > since) return Promise.resolve();
     return new Promise((wake) => this.#keyWaiters.push(wake));
+  }
+
+  /** +1 at every `clear`: a walk that started under another value belongs to an ended session. */
+  generation(): number {
+    return this.#generation;
   }
 
   /** Counts only. */
@@ -316,8 +330,18 @@ export class HistoryModel {
     this.#waiting.clear();
     this.#destroyed.clear();
     for (const { resolve } of this.#queue.splice(0)) resolve({ kind: 'failed' });
+    this.#keysGeneration++;
     this.#wakeKeyWaiters();
-    this.onChange();
+    this.#notify();
+  }
+
+  /** A listener must not break the model's own update (`clear` runs at the end of a session). */
+  #notify(): void {
+    try {
+      this.onChange();
+    } catch {
+      // The editor side logs nothing with paths; there is nothing to report here.
+    }
   }
 
   // ---- internals ---------------------------------------------------------------------------

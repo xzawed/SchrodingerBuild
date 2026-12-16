@@ -10,8 +10,8 @@ import {
 } from '@sbuild/ext-protocol';
 import { DecryptionError, decryptFile, encryptFile, generateKey, isEncrypted, parseHeader } from '@sbuild/crypto';
 import type { GitObjectRead } from '@sbuild/sync';
-import { CACHE_MAX_ENTRIES, GitModel } from '../src/git-model.js';
-import { HistoryModel, type HistoryHost } from '../src/history-model.js';
+import { CACHE_MAX_BYTES, CACHE_MAX_ENTRIES, GitModel } from '../src/git-model.js';
+import { HISTORY_NAMES_MAX, HISTORY_TABLE_MAX, HistoryModel, type HistoryHost } from '../src/history-model.js';
 
 // ---- fakes -----------------------------------------------------------------------------------
 
@@ -416,7 +416,9 @@ test('clear drops the table, caches and names, and a read in flight does not cac
   const lateChanges = model.changes([C1]);
   await Promise.resolve();
   onChange.mockClear();
+  const generation = model.generation();
   model.clear();
+  expect(model.generation()).toBe(generation + 1);
   expect(onChange).toHaveBeenCalled();
   release();
   releaseChanges();
@@ -460,16 +462,125 @@ test('concurrent reads go out in batches, one host call at a time', async () => 
   expect(host.readObjects.mock.calls.every(([batch]) => batch.length <= MAX_READ_OBJECTS)).toBe(true);
   expect(most).toBe(1);
 
-  // A batch the host refuses (busy) fails that batch's reads only; versions() uses the same line.
+  // A batch the host refuses fails that batch's reads only (readObjects has no busy: a full host queue is failed).
+  for (const reason of ['no-session', 'failed'] as const) {
+    model.clear();
+    await model.changes([C1]);
+    host.readObjects.mockClear();
+    let call = 0;
+    host.readObjects.mockImplementation(async (batch: string[]) => (call++ === 0 ? { ok: false, reason } : original(batch)));
+    const again = await Promise.all(ids.slice(0, 16).map((id, k) => model.object(id, `f${k}.txt`)));
+    expect(again.slice(0, MAX_READ_OBJECTS).every((v) => v.kind === 'failed'), reason).toBe(true);
+    expect(again.slice(MAX_READ_OBJECTS).every((v) => v.kind === 'text'), reason).toBe(true);
+    expect(host.readObjects).toHaveBeenCalledTimes(2);
+  }
+
+  // versions() takes the same line: read alongside object(), still one host call at a time, in shared batches.
   model.clear();
   await model.changes([C1]);
   host.readObjects.mockClear();
-  let call = 0;
-  host.readObjects.mockImplementation(async (batch: string[]) => (call++ === 0 ? { ok: false, reason: 'failed' } : original(batch)));
-  const again = await Promise.all(ids.slice(0, 16).map((id, k) => model.object(id, `f${k}.txt`)));
-  expect(again.slice(0, MAX_READ_OBJECTS).every((v) => v.kind === 'failed')).toBe(true);
-  expect(again.slice(MAX_READ_OBJECTS).every((v) => v.kind === 'text')).toBe(true);
-  const versions = await model.versions([ids[100]], 'f100.txt');
-  expect(versions.get(ids[100])).toEqual({ kind: 'text', plaintext: Buffer.from('text 100\n') });
-  expect(host.readObjects.mock.calls.length).toBe(3);
+  most = 0;
+  host.readObjects.mockImplementation(async (batch: string[]) => {
+    running++;
+    most = Math.max(most, running);
+    await new Promise((r) => setTimeout(r, 1));
+    running--;
+    return original(batch);
+  });
+  const [views2, versions] = await Promise.all([
+    Promise.all(ids.slice(0, 40).map((id, k) => model.object(id, `f${k}.txt`))),
+    Promise.all(ids.slice(100, 140).map((id, k) => model.versions([id], `f${100 + k}.txt`))),
+  ]);
+  expect(views2.every((v, k) => v.kind === 'text' && v.text === `text ${k}\n`)).toBe(true);
+  versions.forEach((read, k) => expect(read.get(ids[100 + k])).toEqual({ kind: 'text', plaintext: Buffer.from(`text ${100 + k}\n`) }));
+  expect(most).toBe(1);
+  expect(host.readObjects).toHaveBeenCalledTimes(80 / MAX_READ_OBJECTS);
+});
+
+test('root and shallow rows carry no parent', async () => {
+  const { fake, model } = setup();
+  fake.changes.set(C1, { shallow: false, entries: [{ path: enc('a.txt'), status: 'A', newId: oid(1) }], skipped: 0, truncated: false });
+  fake.changes.set(C2, { shallow: true, entries: [], skipped: 0, truncated: false });
+  expect(await model.changes([C1, C2])).toStrictEqual([
+    { commit: C1, shallow: false, files: [{ plainRel: 'a.txt', status: 'A', newId: oid(1), newCommit: C1 }], unreadable: 0, skipped: 0, truncated: false },
+    { commit: C2, shallow: true, files: [], unreadable: 0, skipped: 0, truncated: false },
+  ]);
+});
+
+test('the pair table and the name cache keep the newest, and open pairs stay', async () => {
+  const { fake, host, model } = setup();
+  // Answers of 10,000 entries (the protocol's cap per answer), each a new name and blob.
+  const total = HISTORY_TABLE_MAX + 4000;
+  const blob = (k: number) => oid(0x100000 + k);
+  for (let c = 0; c * 10_000 < total; c++) {
+    const commit = oid(0xe000 + c);
+    const count = Math.min(10_000, total - c * 10_000);
+    fake.changes.set(commit, {
+      shallow: false,
+      entries: Array.from({ length: count }, (_, k) => ({ path: enc(`f${c * 10_000 + k}`), status: 'A' as const, newId: blob(c * 10_000 + k) })),
+      skipped: 0,
+      truncated: false,
+    });
+    await model.changes([commit]);
+    // The first pair is an open document.
+    if (c === 0) model.setOpen([{ oid: blob(0), plainRel: 'f0' }]);
+  }
+  expect(model.stats()).toMatchObject({ pairs: HISTORY_TABLE_MAX, names: HISTORY_NAMES_MAX });
+  for (const k of [0, 1, total - 1]) fake.blobs.set(blob(k), cipher(`f${k}`, `text ${k}`));
+  expect(await model.object(blob(0), 'f0')).toEqual({ kind: 'text', text: 'text 0' });
+  expect(await model.object(blob(total - 1), `f${total - 1}`)).toEqual({ kind: 'text', text: `text ${total - 1}` });
+  // The oldest closed pair went: gone, without asking the host.
+  const calls = host.readObjects.mock.calls.length;
+  expect(await model.object(blob(1), 'f1')).toEqual({ kind: 'gone' });
+  expect(host.readObjects.mock.calls.length).toBe(calls);
+});
+
+test('the history text cache keeps its byte cap, and open pairs stay', async () => {
+  const { fake, model } = setup();
+  const size = 5_000_000;
+  const ids = Array.from({ length: 8 }, (_, k) => oid(0x200 + k));
+  fake.changes.set(C1, { shallow: false, entries: ids.map((id, k) => ({ path: enc(`b${k}.txt`), status: 'A' as const, newId: id })), skipped: 0, truncated: false });
+  ids.forEach((id, k) => fake.blobs.set(id, cipher(`b${k}.txt`, `${k}`.padEnd(size, 'x'))));
+  await model.changes([C1]);
+  for (let k = 0; k < ids.length; k++) expect(await model.object(ids[k], `b${k}.txt`)).toMatchObject({ kind: 'text' });
+  expect(model.stats().cached).toBe(Math.floor(CACHE_MAX_BYTES / size));
+  model.setOpen(ids.map((id, k) => ({ oid: id, plainRel: `b${k}.txt` })));
+  for (let k = 0; k < ids.length; k++) expect(await model.object(ids[k], `b${k}.txt`)).toMatchObject({ kind: 'text' });
+  expect(model.stats().cached).toBe(ids.length);
+});
+
+test('a clear ends reads and key waits, and a throwing listener does not stop it', async () => {
+  const { fake, host } = setup();
+  const engine = fakeEngine(new Set([1]));
+  const model = new HistoryModel(engine, host, () => {
+    throw new Error('listener');
+  });
+  const b = oid(1);
+  fake.changes.set(C1, { shallow: false, entries: [{ path: enc('a.txt'), status: 'A', newId: b }], skipped: 0, truncated: false });
+  fake.blobs.set(b, cipher('a.txt', 'v2\n', 2));
+  await model.changes([C1]);
+  // A key wait that starts after the clear, from a generation read before it, does not hang.
+  const since = model.keysGeneration();
+  expect((await model.versions([b], 'a.txt')).get(b)).toEqual({ kind: 'waiting-keys', version: 2 });
+  expect(() => model.clear()).not.toThrow();
+  expect(model.stats()).toEqual({ pairs: 0, names: 0, cached: 0 });
+  await model.whenKeysChange(since);
+  expect(() => model.keysChanged([2])).not.toThrow();
+
+  // versions() across a clear hands out nothing of the old session.
+  await model.changes([C1]);
+  engine.keys.add(2);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  host.readObjects.mockImplementationOnce(async (ids: string[]) => {
+    await gate;
+    return { ok: true, objects: ids.map((id) => ({ id, data: (fake.blobs.get(id) as Buffer).toString('base64') })) };
+  });
+  const pending = model.versions([b], 'a.txt');
+  await Promise.resolve();
+  model.clear();
+  release();
+  expect((await pending).get(b)).toEqual({ kind: 'failed' });
 });
