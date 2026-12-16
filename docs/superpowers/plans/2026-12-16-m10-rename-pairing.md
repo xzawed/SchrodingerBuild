@@ -467,8 +467,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | R11 | R1–R9 뒤 편집기를 닫았다 다시 띄워 `secretScan`(파일 내용, 옛 경로, 새 경로의 canary) | 받아들인 곳 밖에서 0건 |
 | R12 | `m3b.mjs worktree`의 클론 | R1과 R8이 통과 |
 
-- [ ] **Step 1: R1–R12를 Cursor로 잰다.** 기준을 못 넘으면 고친 PR을 먼저 병합하고 다시 잰다. 설계 5.9에 걸리면 멈추고 요청자에게 선택지를 들고 묻는다.
-- [ ] **Step 2: 같은 큐를 VS Code로 잰다.**
-- [ ] **Step 3: 보고서와 문서.** 보고서(환경, 항목마다 결과, 편차, 정리 결과), `plaintext-locations.md`, README 둘, 로드맵, 설계의 상태와 `**[M10 구현]**`. 측정한 날 보고서를 push한다.
-- [ ] **Step 4: 정리.** `m3b.mjs cleanup`, `onprem.mjs down`, `%TEMP%\sbuild-e2e`, 측정 프로젝트의 볼륨만. gpg 프로세스는 CLAUDE.md대로. 메모리를 회수하고, 돌고 있는 WSL 배포판이 있으면 요청자에게 알린다.
-- [ ] **Step 5: 커밋.** `docs(report): M10 이름 바꿈 짝짓기 실측 R1–R12`.
+- [x] **Step 1: R1–R12를 Cursor로 잰다.** 기준을 못 넘으면 고친 PR을 먼저 병합하고 다시 잰다. 설계 5.9에 걸리면 멈추고 요청자에게 선택지를 들고 묻는다.
+- [x] **Step 2: 같은 큐를 VS Code로 잰다.**
+- [x] **Step 3: 보고서와 문서.** 보고서(환경, 항목마다 결과, 편차, 정리 결과), `plaintext-locations.md`, README 둘, 로드맵, 설계의 상태와 `**[M10 구현]**`. 측정한 날 보고서를 push한다.
+- [x] **Step 4: 정리.** `m3b.mjs cleanup`, `onprem.mjs down`, `%TEMP%\sbuild-e2e`, 측정 프로젝트의 볼륨만. gpg 프로세스는 CLAUDE.md대로. 메모리를 회수하고, 돌고 있는 WSL 배포판이 있으면 요청자에게 알린다.
+- [x] **Step 5: 커밋.** `docs(report): M10 이름 바꿈 짝짓기 실측 R1–R12`.
+
+**[Task 7 구현]** 2026-12-17에 쟀다(`docs/superpowers/reports/2026-12-17-m10-e2e.md`). 첫 Cursor 회차가 R10의 다시 연 세션에서 첫 git 상태 전에 기록을 열어 멈췄고, #251에서 큐를 고친 뒤(`cf70338`) 두 편집기를 큐 01부터 쟀다. 서버는 회차마다 새로 띄웠고, R6의 알림은 `pairNotices`로 셌다.
