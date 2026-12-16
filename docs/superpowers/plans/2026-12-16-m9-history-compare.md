@@ -531,7 +531,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     readonly owners: readonly BlameOwner[];  // per line of the target version
     readonly lines: readonly string[];       // the target version, for mapBuffer
     readonly commits: ReadonlyMap<string, CommitInfo>;
-    readonly walkOrder: readonly string[];   // the walk's commits, newest first: blame ranks and hover links index it
+    readonly walkOrder: readonly string[];   // the walk's commits, newest first. Hover links index it; summary ranks
+                                             // count only the commits in it that own a line (a rekey commit has none)
     readonly canContinue: boolean;           // stopped at walk-limit
     readonly whole?: BlameBoundaryReason;    // the target version (HEAD's, for the workspace file) is unreadable: every line is this boundary, no walk
   }
