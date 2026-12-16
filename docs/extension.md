@@ -540,7 +540,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
   - 줄의 호버에 커밋의 전체 ID, 작성자, 날짜, 메시지와 "이 커밋의 변경 보기"(그 파일의 그 커밋 변경을 나란히 연다)가 있다.
   - 키 판을 받는 중이면 상태 표시줄에 "SchrodingerBuild: 옛 키 판을 받는 중입니다"가 잠깐 보이고, 키가 오면 이어 걷는다. 결과는 8개 대상까지 보관하고 세션이 끝나면 버린다.
 - 읽기의 실패는 알림 한 줄이다: 편집 세션 없음, 이번 세션에서 받은 커밋이 아님(기록을 다시 연다), 호스트 git이 바쁨, 이 파일의 기록은 볼 수 없음, 호스트 git을 쓸 수 없음(그 까닭), 그 밖의 실패.
-- 명령 `sbuild.history.openChange`, `openCommit`, `compareWorkspace`, `openVersion`, `more`, `blameMore`, `blameShowCommit`은 목록, 메뉴, 호버가 부르는 내부 명령이라 명령 팔레트에 보이지 않는다. 인자는 목록의 번호, 결과 번호, 보기의 세대와 목록의 판 번호(M10)뿐이고 평문이 없다. 트리 항목 ID에도 번호, 판 번호, 커밋 ID만 쓴다.
+- 명령 `sbuild.history.openChange`, `openCommit`, `compareWorkspace`, `openVersion`, `more`, `blameMore`, `blameShowCommit`은 목록, 메뉴, 호버가 부르는 내부 명령이라 명령 팔레트에 보이지 않는다. 인자는 목록의 번호와 결과 번호뿐이고 평문이 없다. 파일을 여는 명령(`openChange`, `compareWorkspace`, `openVersion`)의 인자에는 보기의 세대와 목록의 판 번호(M10)도 있다. 트리 항목 ID에는 보기의 세대, 번호, 판 번호, 커밋 ID만 쓴다.
 - e2e 하네스: `sbuild.history.show`는 첫 인자로 ref 이름(`HEAD`, 전체나 짧은 이름)을, `sbuild.history.compare`는 `{ a, b, mode: 'tips' | 'since-base' }`를 받아 고르는 창 없이 연다. 이름은 마지막으로 받은 ref 목록에서 찾고, 호스트에는 커밋 ID만 보낸다. 내부 명령 `sbuild.ws.historySummary`는 보기와 활성 편집기의 blame을 개수와 코드로만 돌려준다(커밋 수, 파일 수, 그 가운데 이름 바꿈 짝 수(`renamed`), 뺀 항목 수, 더 있음, 잘림, 공통 조상 수, blame의 줄 수, 커밋하지 않은 줄 수, 경계와 그 까닭, 키 기다림, 줄 묶음마다 [줄 수, 커밋의 차례]).
 
 ### 호스트 git
