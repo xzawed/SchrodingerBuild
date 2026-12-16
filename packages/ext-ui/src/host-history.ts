@@ -326,20 +326,28 @@ function cutUtf8(text: string, maxBytes: number): { text: string; cut: boolean }
 }
 
 /**
- * `Name <email> <epoch> <+hhmm>`, read as git's `split_ident_line` does: the email runs from the first `<` to the next
- * `>`, the date follows the last `>`. A date that does not read (or is not a safe integer) shows as the epoch at
- * `+0000`; no `<…>` is broken.
+ * git's `split_ident_line`: after the last `>`, optional spaces, unsigned digits, optional spaces, a sign and digits;
+ * anything after that is ignored. A sign before the time, or a missing time or zone, reads as no date.
+ */
+const IDENT_DATE = /^[ \t\r]*(\d+)[ \t\r]*([+-])(\d+)/;
+
+/**
+ * `Name <email> <epoch> <+hhmm>`, read as git reads an ident (`split_ident_line`): the name before the first `<`
+ * without trailing spaces, the email up to the next `>`, the date after the last `>`. A date git does not read, or a
+ * time that is not a safe integer, shows as the epoch at `+0000`; a zone is written as git prints it (`+01` is
+ * `+0001`), and one past four digits shows as `+0000`. No `<…>` is broken.
  */
 function parsePerson(value: string): GitPerson | undefined {
   const lt = value.indexOf('<');
   const gt = lt < 0 ? -1 : value.indexOf('>', lt + 1);
   if (gt < 0) return undefined;
-  const name = cutUtf8(value.slice(0, lt).trimEnd(), MAX_PERSON_CHARS).text;
+  const name = cutUtf8(value.slice(0, lt).replace(/[ \t\r]+$/, ''), MAX_PERSON_CHARS).text;
   const email = cutUtf8(value.slice(lt + 1, gt), MAX_PERSON_CHARS).text;
-  const date = /^ *(-?\d+) ([+-]\d{4})$/.exec(value.slice(value.lastIndexOf('>') + 1));
-  const time = date === null ? 0 : Number(date[1]);
+  const date = IDENT_DATE.exec(value.slice(value.lastIndexOf('>') + 1));
+  const time = date === null ? NaN : Number(date[1]);
   if (date === null || !Number.isSafeInteger(time)) return { name, email, time: 0, tz: '+0000' };
-  return { name, email, time, tz: date[2] };
+  const zone = Number(date[3]);
+  return { name, email, time, tz: zone <= 9999 ? `${date[2]}${String(zone).padStart(4, '0')}` : '+0000' };
 }
 
 /**
@@ -440,8 +448,9 @@ function toEntry(meta: RegExpExecArray, path: string): ChangeEntry | undefined {
  * `diff-tree -r --raw -z` output: with `--stdin`, a NUL-ended commit id per input line, then its rows; in the two-tree
  * form, rows only. Tokens alternate strictly (a row, then its path), so a path that looks like an id is still a path.
  * At most `maxEntries` entries in all (default `MAX_GIT_ENTRIES`); later ones are left out and their record is
- * `truncated`. `cut`: git stopped at the output cap, so only complete rows count and the last record is `truncated`.
- * Throws when the output does not frame. Pure.
+ * `truncated`. `cut`: git stopped at the output cap, so only complete rows count, and the result is `truncated`; so is
+ * the last record, unless git stopped inside the next commit's header (that record is whole; the records after it are
+ * missing). Throws when the output does not frame. Pure.
  */
 export function parseRawDiff(
   out: Buffer,
@@ -458,6 +467,7 @@ export function parseRawDiff(
   let current: RawDiffRecord | undefined;
   let total = 0;
   let truncated = false;
+  let pathCut = false;
   for (let k = 0; k < tokens.length; k++) {
     const token = tokens[k];
     if (!token.startsWith(':')) {
@@ -470,7 +480,10 @@ export function parseRawDiff(
     if (meta === null || meta[3].length !== idLength || meta[4].length !== idLength) throw new GitOutputError('diff-tree');
     if (k + 1 === tokens.length) {
       // A row whose path was cut off.
-      if (cut) break;
+      if (cut) {
+        pathCut = true;
+        break;
+      }
       throw new GitOutputError('diff-tree');
     }
     const path = tokens[++k];
@@ -491,7 +504,11 @@ export function parseRawDiff(
   }
   if (cut) {
     truncated = true;
-    if (current !== undefined) current.truncated = true;
+    // What git was writing when it stopped: a path or a row (the record lost rows), or the next commit's header (the
+    // record is whole). Right after a NUL it could be either.
+    const tail = out.subarray(data.length);
+    const inNextHeader = !pathCut && tail.length > 0 && tail[0] !== 0x3a;
+    if (current !== undefined && !inNextHeader) current.truncated = true;
   }
   return { records, truncated };
 }
@@ -554,7 +571,7 @@ export async function diffTwo(
   if (parsed.records.length > 1 || parsed.records.some((record) => record.commit !== undefined)) throw new GitOutputError('diff-tree');
   const record = parsed.records[0];
   if (record === undefined) return { entries: [], skipped: 0, truncated: parsed.truncated };
-  return { entries: record.entries, skipped: record.skipped, truncated: record.truncated };
+  return { entries: record.entries, skipped: record.skipped, truncated: record.truncated || parsed.truncated };
 }
 
 /**

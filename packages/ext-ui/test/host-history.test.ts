@@ -735,19 +735,49 @@ test('parseCommitObject reads headers until the first blank line', () => {
   expect(parseCommitObject(ID, obj(`tree ${T}\nauthor A <a@x> notadate\ncommitter A <a@x>\n\nm\n`))).toMatchObject({
     author: { name: 'A', email: 'a@x', time: 0, tz: '+0000' },
   });
-  // As git reads an ident: the email up to the first `>`, the date after the last one; a date before 1970.
-  expect(parseCommitObject(ID, obj(`tree ${T}\nauthor Jane <legal> Doe <jane@x> -5 +0100\ncommitter A <a@x> 1 +0000\n\nm\n`))).toMatchObject({
-    author: { name: 'Jane', email: 'legal', time: -5, tz: '+0100' },
-  });
-  // A time past the safe integers shows as the epoch.
-  expect(parseCommitObject(ID, obj(`tree ${T}\nauthor A <a@x> 99999999999999999999 +0100\ncommitter A <a@x> 1 +0000\n\nm\n`))).toMatchObject({
+  // A time past the safe integers shows as the epoch; a zone past four digits as +0000 (git would print it whole).
+  expect(parseCommitObject(ID, obj(`tree ${T}\nauthor A <a@x> 99999999999999999999 +0100\ncommitter A <a@x> 1 +12345\n\nm\n`))).toMatchObject({
     author: { time: 0, tz: '+0000' },
+    committer: { time: 1, tz: '+0000' },
   });
   // An empty name.
   expect(parseCommitObject(ID, obj(`tree ${T}\nauthor <a@x> 5 +0100\ncommitter <a@x> 5 +0100\n\nm\n`))).toMatchObject({
     author: { name: '', email: 'a@x', time: 5, tz: '+0100' },
   });
 });
+
+test(
+  'author and committer read as git log reads them',
+  async () => {
+    const repo = await newRepo();
+    const tree = git(repo, ['mktree'], { input: '' }).trim();
+    const idents = [
+      'Jane <legal> Doe <jane@x> 1700000000 +0100',
+      'Jane <legal> Doe <jane@x> -5 +0100',
+      'A <a@x> -5 +0100',
+      'A <a@x>   7  +0100',
+      'A <a@x> 7 +01',
+      'A <a@x> 7\t-0230',
+      'A <a@x> 7 +0100 trailing',
+      'A <a@x> 7',
+      'A <a@x> x7 +0100',
+      'A <a@x>',
+      'A B  \t<a@x> 1700000000 +0900',
+      'A <a>b@x> 7 +0100',
+    ];
+    const ids = idents.map((ident) =>
+      git(repo, ['hash-object', '-t', 'commit', '-w', '--literally', '--stdin'], { input: `tree ${tree}\nauthor ${ident}\ncommitter ${ident}\n\nm\n` }).trim(),
+    );
+    const read = await readCommits(await open(repo), ids);
+    for (const id of ids) {
+      const [name, email, time, date] = git(repo, ['log', '-1', '--format=%an%x00%ae%x00%at%x00%ad', '--date=raw', id]).trimEnd().split('\0');
+      const expected = time === '' ? { name, email, time: 0, tz: '+0000' } : { name, email, time: Number(time), tz: date.split(' ')[1] };
+      const commit = read.get(id);
+      expect(commit === 'missing' ? commit : commit?.author).toEqual(expected);
+    }
+  },
+  GIT_TIMEOUT_MS,
+);
 
 test('parseCommitObject refuses broken headers', () => {
   const broken = [
@@ -896,9 +926,9 @@ test('entries past MAX_GIT_ENTRIES are cut and marked', () => {
   tokens.push(C2, `:000000 100644 ${Z40} ${B1} A`, 'g');
   const parsed = parseRawDiff(raw(tokens), 40, { maxEntries: 2 });
   expect(parsed.truncated).toBe(true);
-  expect(parsed.records.map((r) => [r.commit, r.entries.length, r.truncated])).toEqual([
-    [C1, 2, true],
-    [C2, 0, true],
+  expect(parsed.records.map((r) => [r.commit, r.entries.map((e) => e.path), r.truncated])).toEqual([
+    [C1, ['f0', 'f1'], true],
+    [C2, [], true],
   ]);
   expect(parseRawDiff(raw(tokens), 40, { maxEntries: MAX_GIT_ENTRIES }).truncated).toBe(false);
 });
@@ -913,6 +943,28 @@ test('output cut short keeps complete records only', () => {
   });
   // Output that git did not cut must end on a NUL.
   expect(() => parseRawDiff(cut, 40)).toThrow();
+
+  // Cut inside the next commit's header: the record before it is whole.
+  const inHeader = full.subarray(0, full.indexOf(Buffer.from(C2)) + 5);
+  expect(parseRawDiff(inHeader, 40, { cut: true })).toEqual({
+    records: [
+      {
+        commit: C1,
+        entries: [
+          { path: 'a', status: 'A', newId: B1 },
+          { path: 'b', status: 'A', newId: B1 },
+        ],
+        skipped: 0,
+        truncated: false,
+      },
+    ],
+    truncated: true,
+  });
+  // Cut inside a row, or right after a NUL: more rows may have followed.
+  const inRow = full.subarray(0, full.indexOf(Buffer.from(':', 'latin1'), full.indexOf(Buffer.from('a\0')) ) + 7);
+  expect(parseRawDiff(inRow, 40, { cut: true }).records).toEqual([{ commit: C1, entries: [{ path: 'a', status: 'A', newId: B1 }], skipped: 0, truncated: true }]);
+  const atNul = full.subarray(0, full.indexOf(Buffer.from('b\0')) + 2);
+  expect(parseRawDiff(atNul, 40, { cut: true }).records[0].truncated).toBe(true);
 });
 
 test('parseRawDiff refuses output that does not frame', () => {
@@ -1061,6 +1113,7 @@ test(
     expect(changes.get(ids[0])).toEqual(full.get(ids[0]));
     const second = changes.get(ids[1]);
     expect(second?.truncated).toBe(true);
+    expect(second?.entries.length).toBeGreaterThan(0);
     expect(second?.entries.length).toBeLessThan(20);
     expect(second?.entries).toEqual(full.get(ids[1])?.entries.slice(0, second?.entries.length));
     expect(changes.get(ids[2])).toEqual({ entries: [], skipped: 0, truncated: true });
