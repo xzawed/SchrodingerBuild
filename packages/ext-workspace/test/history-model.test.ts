@@ -1,0 +1,469 @@
+import { expect, test, vi } from 'vitest';
+import {
+  type ChangesArgs,
+  type CommitChanges,
+  type CompareArgs,
+  type GitEntry,
+  type LogArgs,
+  MAX_READ_OBJECTS,
+  type ReadObjectsResult,
+} from '@sbuild/ext-protocol';
+import type { GitObjectRead } from '@sbuild/sync';
+import { CACHE_MAX_ENTRIES, GitModel } from '../src/git-model.js';
+import { HistoryModel, type HistoryHost } from '../src/history-model.js';
+
+// ---- fakes -----------------------------------------------------------------------------------
+
+const oid = (n: number) => n.toString(16).padStart(40, '0');
+const C1 = oid(0xc1);
+const C2 = oid(0xc2);
+const C3 = oid(0xc3);
+
+/** Fake name encryption: each segment as 'e' + hex, so no plaintext name survives in it. */
+const enc = (plainRel: string) =>
+  plainRel
+    .split('/')
+    .map((segment) => `e${Buffer.from(segment, 'utf8').toString('hex')}`)
+    .join('/');
+function dec(repoRel: string): string | undefined {
+  const parts = repoRel.split('/');
+  if (!parts.every((part) => /^e(?:[0-9a-f]{2})+$/.test(part))) return undefined;
+  return parts.map((part) => Buffer.from(part.slice(1), 'hex').toString('utf8')).join('/');
+}
+
+/**
+ * Fake ciphertext bound to its path like the real AAD: `CIPHER:<version>:<plainRel>\0<text>`. Read at another path
+ * it is TAMPERED; a version the fake has no key for is a missing key.
+ */
+const cipher = (plainRel: string, text: string | Buffer, version = 1) =>
+  Buffer.concat([Buffer.from(`CIPHER:${version}:${plainRel}\u0000`), Buffer.from(text)]);
+
+function fakeEngine(keys: Set<number> = new Set([1])) {
+  const missing = new Set<number>();
+  return {
+    missing,
+    keys,
+    readGitObject: vi.fn((data: Buffer, plainRel: string): GitObjectRead => {
+      const zero = data.indexOf(0);
+      const head = /^CIPHER:(\d+):(.*)$/s.exec(data.subarray(0, zero).toString('utf8'));
+      if (zero < 0 || head === null) return { kind: 'rejected', code: 'NOT_ENCRYPTED' };
+      const version = Number(head[1]);
+      if (head[2] !== plainRel) return { kind: 'rejected', code: 'TAMPERED' };
+      if (!keys.has(version)) {
+        missing.add(version);
+        return { kind: 'missing-key', version };
+      }
+      return { kind: 'ok', plaintext: data.subarray(zero + 1), version };
+    }),
+    decryptRepoPath: vi.fn((repoRel: string): string | undefined => dec(repoRel)),
+    encryptRepoPath: vi.fn((plainRel: string): string | undefined => (plainRel === '' || plainRel.includes('\\') ? undefined : enc(plainRel))),
+  };
+}
+
+const person = { name: 'A', email: 'a@x', time: 1, tz: '+0000' };
+const commitInfo = (id: string, parents: string[] = []) => ({
+  id,
+  parents,
+  author: person,
+  committer: person,
+  subject: 's',
+  body: '',
+  messageTruncated: false,
+});
+
+interface Fake {
+  blobs: Map<string, Buffer>;
+  /** What `changes` answers, per commit. */
+  changes: Map<string, Omit<CommitChanges, 'commit'>>;
+  compare?: unknown;
+  refs?: unknown;
+  log?: unknown;
+}
+
+function fakeHost(fake: Fake) {
+  const host = {
+    refs: vi.fn(async (): Promise<unknown> => fake.refs ?? { ok: true, refs: [{ name: 'refs/heads/main', kind: 'branch', commit: C1 }], truncated: false }),
+    log: vi.fn(async (_args: LogArgs): Promise<unknown> => fake.log ?? { ok: true, commits: [commitInfo(C1, [C2])], more: false }),
+    changes: vi.fn(
+      async (args: ChangesArgs): Promise<unknown> => ({
+        ok: true,
+        changes: args.commits.map((commit) => ({ commit, ...(fake.changes.get(commit) ?? { shallow: false, entries: [], skipped: 0, truncated: false }) })),
+      }),
+    ),
+    compare: vi.fn(async (_args: CompareArgs): Promise<unknown> => fake.compare ?? { ok: true, entries: [], skipped: 0, truncated: false }),
+    readObjects: vi.fn(
+      async (ids: string[]): Promise<ReadObjectsResult> => ({
+        ok: true,
+        objects: ids.map((id) => {
+          const blob = fake.blobs.get(id);
+          return blob === undefined ? { id, error: 'unknown' as const } : { id, data: blob.toString('base64') };
+        }),
+      }),
+    ),
+  } satisfies HistoryHost;
+  return host;
+}
+
+function setup(keys?: Set<number>) {
+  const engine = fakeEngine(keys);
+  const fake: Fake = { blobs: new Map(), changes: new Map() };
+  const host = fakeHost(fake);
+  const onChange = vi.fn();
+  const model = new HistoryModel(engine, host, onChange);
+  return { engine, fake, host, onChange, model };
+}
+
+/** Commit `commit` modifies `plainRel` from `oldId` to `newId`, against `parent`. */
+function modifies(fake: Fake, commit: string, parent: string, plainRel: string, oldId: string, newId: string) {
+  fake.changes.set(commit, { parent, shallow: false, entries: [{ path: enc(plainRel), status: 'M', oldId, newId }], skipped: 0, truncated: false });
+}
+
+// ---- tests -----------------------------------------------------------------------------------
+
+test('only (blob, path) pairs from history results decrypt', async () => {
+  const { engine, fake, host, model } = setup();
+  const [b1, b2, other] = [oid(1), oid(2), oid(3)];
+  modifies(fake, C1, C2, 'src/a.txt', b1, b2);
+  fake.blobs.set(b1, cipher('src/a.txt', 'old\n'));
+  fake.blobs.set(b2, cipher('src/a.txt', 'new\n'));
+  fake.blobs.set(other, cipher('src/a.txt', 'other\n'));
+
+  // Before any result names it: gone, and neither the host nor the engine is asked.
+  expect(await model.object(b2, 'src/a.txt')).toEqual({ kind: 'gone' });
+  expect(host.readObjects).not.toHaveBeenCalled();
+
+  const changes = await model.changes([C1]);
+  expect(changes).toEqual([
+    {
+      commit: C1,
+      parent: C2,
+      shallow: false,
+      files: [{ plainRel: 'src/a.txt', status: 'M', oldId: b1, newId: b2, oldCommit: C2, newCommit: C1 }],
+      unreadable: 0,
+      skipped: 0,
+      truncated: false,
+    },
+  ]);
+  expect(await model.object(b1, 'src/a.txt')).toEqual({ kind: 'text', text: 'old\n' });
+  expect(await model.object(b2, 'src/a.txt')).toEqual({ kind: 'text', text: 'new\n' });
+
+  // The same blob at another plaintext path, and a blob no result named: gone, without the engine.
+  const reads = engine.readGitObject.mock.calls.length;
+  const calls = host.readObjects.mock.calls.length;
+  expect(await model.object(b1, 'src/b.txt')).toEqual({ kind: 'gone' });
+  expect(await model.object(other, 'src/a.txt')).toEqual({ kind: 'gone' });
+  expect(await model.object('not-an-id', 'src/a.txt')).toEqual({ kind: 'gone' });
+  expect(engine.readGitObject.mock.calls.length).toBe(reads);
+  expect(host.readObjects.mock.calls.length).toBe(calls);
+});
+
+test('the same pair from two results is one table entry', async () => {
+  const { fake, model } = setup();
+  const [b1, b2] = [oid(1), oid(2)];
+  // C1 and C3 both end with b2 at a.txt (a revert in between).
+  modifies(fake, C1, C2, 'a.txt', b1, b2);
+  modifies(fake, C3, C1, 'a.txt', b2, b1);
+  await model.changes([C1, C3]);
+  expect(model.stats().pairs).toBe(2);
+  await model.compare(C2, C3, 'tips');
+  expect(model.stats().pairs).toBe(2);
+});
+
+test('undecryptable and forbidden history names are counted, not listed', async () => {
+  const { fake, model } = setup();
+  const b = oid(1);
+  fake.changes.set(C1, {
+    shallow: false,
+    entries: [
+      { path: enc('ok.txt'), status: 'A', newId: b },
+      // A plaintext name committed by mistake, a .git path, an engine temp file, a repeat of a listed path.
+      { path: 'plain-name.txt', status: 'A', newId: b },
+      { path: enc('.git/config'), status: 'A', newId: b },
+      { path: enc('dir/.sbtmp-123'), status: 'A', newId: b },
+      { path: enc('ok.txt'), status: 'D', oldId: b },
+    ],
+    skipped: 2,
+    truncated: false,
+  });
+  const [changes] = (await model.changes([C1])) as Array<{ files: unknown[]; unreadable: number; skipped: number }>;
+  expect(changes.files).toEqual([{ plainRel: 'ok.txt', status: 'A', newId: b, newCommit: C1 }]);
+  expect(changes.unreadable).toBe(4);
+  expect(changes.skipped).toBe(2);
+  // Only the listed pair decrypts.
+  expect(model.stats().pairs).toBe(1);
+});
+
+test('file history encrypts the plaintext path, and an unencryptable path is bad-path without a host call', async () => {
+  const { engine, host, model } = setup();
+  await model.refs();
+  expect(await model.log({ start: C1, plainRel: 'src/a.txt', skip: 50 })).toEqual({ commits: [commitInfo(C1, [C2])], more: false });
+  expect(host.log).toHaveBeenLastCalledWith({ start: C1, path: enc('src/a.txt'), skip: 50, count: 50, firstParent: false });
+  expect(await model.log({ start: C1, skip: 0, firstParent: true })).toMatchObject({ more: false });
+  expect(host.log).toHaveBeenLastCalledWith({ start: C1, skip: 0, count: 50, firstParent: true });
+  await model.changes([C1], 'src/a.txt');
+  expect(host.changes).toHaveBeenLastCalledWith({ commits: [C1], path: enc('src/a.txt') });
+
+  const calls = host.log.mock.calls.length + host.changes.mock.calls.length;
+  expect(await model.log({ start: C1, plainRel: 'a\\b', skip: 0 })).toEqual({ error: 'bad-path' });
+  expect(await model.changes([C1], '')).toEqual({ error: 'bad-path' });
+  engine.encryptRepoPath.mockImplementationOnce(() => {
+    throw new Error('src/a.txt');
+  });
+  expect(await model.log({ start: C1, plainRel: 'src/a.txt', skip: 0 })).toEqual({ error: 'bad-path' });
+  expect(host.log.mock.calls.length + host.changes.mock.calls.length).toBe(calls);
+});
+
+test('the history cache is separate from the state cache', async () => {
+  const { engine, fake, host, model } = setup();
+  const ids = Array.from({ length: CACHE_MAX_ENTRIES + 8 }, (_, k) => oid(0x100 + k));
+  fake.changes.set(C1, {
+    shallow: false,
+    entries: ids.map((id, k) => ({ path: enc(`f${k}.txt`), status: 'A' as const, newId: id })),
+    skipped: 0,
+    truncated: false,
+  });
+  ids.forEach((id, k) => fake.blobs.set(id, cipher(`f${k}.txt`, `text ${k}\n`)));
+  await model.changes([C1]);
+  // Every pair is open: none is dropped, though there are more than CACHE_MAX_ENTRIES.
+  model.setOpen(ids.map((id, k) => ({ oid: id, plainRel: `f${k}.txt` })));
+  for (let k = 0; k < ids.length; k++) expect(await model.object(ids[k], `f${k}.txt`)).toEqual({ kind: 'text', text: `text ${k}\n` });
+  const calls = host.readObjects.mock.calls.length;
+
+  // M4's model takes a new state on the same engine: the history cache is untouched.
+  const gitModel = new GitModel(
+    { ...engine, writeMergeResult: vi.fn(), settlePath: vi.fn() },
+    { readObjects: vi.fn(), markResolved: vi.fn(), readWorkspaceFile: vi.fn() },
+    () => {},
+  );
+  const changed: GitEntry = { kind: 'changed', path: enc('x.txt'), change: 'modified', head: oid(9) };
+  expect(gitModel.apply({ seq: 1, available: true, operation: 'none', conflictStyle: 'merge', truncated: false, entries: [changed] })).toBe(true);
+  for (let k = 0; k < ids.length; k++) expect(await model.object(ids[k], `f${k}.txt`)).toEqual({ kind: 'text', text: `text ${k}\n` });
+  expect(host.readObjects.mock.calls.length).toBe(calls);
+
+  // Closed again: the cache goes back to its cap, oldest first.
+  model.setOpen([]);
+  expect(await model.object(ids[0], 'f0.txt')).toEqual({ kind: 'text', text: 'text 0\n' });
+  expect(model.stats().cached).toBeLessThanOrEqual(CACHE_MAX_ENTRIES);
+});
+
+test('unknown from readObjects reads as gone with the history text', async () => {
+  const { fake, model } = setup();
+  const [b1, b2] = [oid(1), oid(2)];
+  modifies(fake, C1, C2, 'a.txt', b1, b2);
+  await model.changes([C1]);
+  // The host pushed b1 out of its issued set: `unknown`, shown as gone (the view's text: reopen from the list).
+  fake.blobs.set(b2, cipher('a.txt', 'x'));
+  expect(await model.object(b1, 'a.txt')).toEqual({ kind: 'gone' });
+  expect(await model.object(b2, 'a.txt')).toEqual({ kind: 'text', text: 'x' });
+  // The host repository lacks an issued blob: unreadable, not gone.
+  const missing = setup();
+  modifies(missing.fake, C1, C2, 'a.txt', b1, b2);
+  await missing.model.changes([C1]);
+  missing.host.readObjects.mockResolvedValueOnce({ ok: true, objects: [{ id: b1, error: 'missing' }] });
+  expect(await missing.model.object(b1, 'a.txt')).toEqual({ kind: 'unreadable', reason: 'missing' });
+});
+
+test('versions reports waiting keys and destroyed versions', async () => {
+  const { engine, fake, model } = setup(new Set([1]));
+  const ids = [oid(1), oid(2), oid(3), oid(4)];
+  // Four commits, each adding one version of a.txt (one commit lists a path once).
+  const commits = [C1, C2, C3, oid(0xc4)];
+  commits.forEach((commit, k) =>
+    fake.changes.set(commit, { shallow: false, entries: [{ path: enc('a.txt'), status: 'A', newId: ids[k] }], skipped: 0, truncated: false }),
+  );
+  fake.blobs.set(ids[0], cipher('a.txt', 'v1\n', 1));
+  fake.blobs.set(ids[1], cipher('a.txt', 'v2\n', 2));
+  fake.blobs.set(ids[2], cipher('a.txt', 'v3\n', 3));
+  fake.blobs.set(ids[3], cipher('b.txt', 'elsewhere\n', 1));
+  await model.changes(commits);
+
+  const generation = model.keysGeneration();
+  const first = await model.versions(ids, 'a.txt');
+  expect(first.get(ids[0])).toEqual({ kind: 'text', plaintext: Buffer.from('v1\n') });
+  expect(first.get(ids[1])).toEqual({ kind: 'waiting-keys', version: 2 });
+  expect(first.get(ids[2])).toEqual({ kind: 'waiting-keys', version: 3 });
+  expect(first.get(ids[3])).toEqual({ kind: 'unreadable', reason: 'path-or-damaged' });
+  // The engine's list of missing versions has them.
+  expect([...engine.missing].sort()).toEqual([2, 3]);
+
+  let woke = false;
+  const wait = model.whenKeysChange(generation).then(() => {
+    woke = true;
+  });
+  await Promise.resolve();
+  expect(woke).toBe(false);
+  // Version 2 arrives, version 3 is destroyed.
+  engine.keys.add(2);
+  model.keysChanged([3]);
+  await wait;
+  expect(model.keysGeneration()).toBe(generation + 1);
+  const second = await model.versions(ids.slice(0, 3), 'a.txt');
+  expect(second.get(ids[1])).toEqual({ kind: 'text', plaintext: Buffer.from('v2\n') });
+  expect(second.get(ids[2])).toEqual({ kind: 'unreadable', reason: 'destroyed' });
+});
+
+test('a key change between the read and the wait is not missed', async () => {
+  const { fake, model } = setup(new Set([1]));
+  const b = oid(1);
+  fake.changes.set(C1, { shallow: false, entries: [{ path: enc('a.txt'), status: 'A', newId: b }], skipped: 0, truncated: false });
+  fake.blobs.set(b, cipher('a.txt', 'v2\n', 2));
+  await model.changes([C1]);
+  const since = model.keysGeneration();
+  expect((await model.versions([b], 'a.txt')).get(b)).toEqual({ kind: 'waiting-keys', version: 2 });
+  // The key arrives before the caller starts waiting.
+  model.keysChanged([]);
+  let woke = false;
+  await model.whenKeysChange(since).then(() => {
+    woke = true;
+  });
+  expect(woke).toBe(true);
+});
+
+test('results with a different id length or a malformed shape are failed', async () => {
+  const { fake, host, model } = setup();
+  fake.refs = { ok: true, refs: [{ name: 'refs/heads/main', kind: 'branch', commit: C1 }, { name: 'refs/heads/x', kind: 'branch', commit: 'f'.repeat(64) }], truncated: false };
+  expect(await model.refs()).toEqual({ error: 'failed' });
+  fake.refs = { ok: true, refs: 'nope', truncated: false };
+  expect(await model.refs()).toEqual({ error: 'failed' });
+  fake.log = { ok: true, commits: [commitInfo(C1, ['f'.repeat(64)])], more: false };
+  expect(await model.log({ start: C1, skip: 0 })).toEqual({ error: 'failed' });
+  fake.compare = { ok: true, entries: [{ path: enc('a'), status: 'A', oldId: oid(1) }], skipped: 0, truncated: false };
+  expect(await model.compare(C1, C2, 'tips')).toEqual({ error: 'failed' });
+  host.changes.mockResolvedValueOnce({ ok: true, changes: [{ commit: C1, shallow: false, entries: [], skipped: 0 }] });
+  expect(await model.changes([C1])).toEqual({ error: 'failed' });
+  // An answer for another commit than asked is failed too.
+  host.changes.mockResolvedValueOnce({ ok: true, changes: [{ commit: C2, shallow: false, entries: [], skipped: 0, truncated: false }] });
+  expect(await model.changes([C1])).toEqual({ error: 'failed' });
+  host.changes.mockRejectedValueOnce(new Error('secret'));
+  expect(await model.changes([C1])).toEqual({ error: 'failed' });
+});
+
+test('host failures map to container errors', async () => {
+  const { fake, model } = setup();
+  for (const reason of ['no-session', 'unknown-commit', 'busy', 'failed'] as const) {
+    fake.refs = { ok: false, reason };
+    expect(await model.refs()).toEqual({ error: reason });
+  }
+  fake.refs = { ok: false, reason: 'bad-args' };
+  expect(await model.refs()).toEqual({ error: 'failed' });
+  fake.refs = { ok: false, reason: 'unavailable', why: 'partial-clone-old-git' };
+  expect(await model.refs()).toEqual({ error: 'unavailable', why: 'partial-clone-old-git' });
+  fake.refs = { ok: false, reason: 'unavailable', why: 'git-too-old' };
+  expect(await model.refs()).toEqual({ error: 'unavailable', why: 'git-too-old' });
+  fake.refs = { ok: false, reason: 'something-else' };
+  expect(await model.refs()).toEqual({ error: 'failed' });
+  fake.refs = { ok: true, head: { commit: C1, ref: 'refs/heads/main' }, refs: [{ name: 'refs/heads/main', kind: 'branch', commit: C1 }], truncated: true };
+  expect(await model.refs()).toEqual({ head: { commit: C1, ref: 'refs/heads/main' }, refs: [{ name: 'refs/heads/main', kind: 'branch', commit: C1 }], truncated: true });
+});
+
+test('compare files name the compared commits', async () => {
+  const { fake, model } = setup();
+  const [b1, b2] = [oid(1), oid(2)];
+  fake.compare = { ok: true, base: C3, bases: 'many', entries: [{ path: enc('a.txt'), status: 'M', oldId: b1, newId: b2 }], skipped: 1, truncated: true };
+  expect(await model.compare(C1, C2, 'since-base')).toEqual({
+    base: C3,
+    bases: 'many',
+    files: [{ plainRel: 'a.txt', status: 'M', oldId: b1, newId: b2, oldCommit: C3, newCommit: C2 }],
+    unreadable: 0,
+    skipped: 1,
+    truncated: true,
+  });
+  fake.compare = { ok: true, entries: [{ path: enc('a.txt'), status: 'D', oldId: b1 }], skipped: 0, truncated: false };
+  expect(await model.compare(C1, C2, 'tips')).toEqual({
+    files: [{ plainRel: 'a.txt', status: 'D', oldId: b1, oldCommit: C1 }],
+    unreadable: 0,
+    skipped: 0,
+    truncated: false,
+  });
+  fake.compare = { ok: true, bases: 'none', entries: [], skipped: 0, truncated: false };
+  expect(await model.compare(C1, C2, 'since-base')).toEqual({ bases: 'none', files: [], unreadable: 0, skipped: 0, truncated: false });
+});
+
+test('clear drops the table, caches and names, and a read in flight does not cache', async () => {
+  const { engine, fake, host, model, onChange } = setup();
+  const [b1, b2] = [oid(1), oid(2)];
+  modifies(fake, C1, C2, 'a.txt', b1, b2);
+  fake.blobs.set(b1, cipher('a.txt', 'old\n'));
+  fake.blobs.set(b2, cipher('a.txt', 'new\n'));
+  await model.changes([C1]);
+  expect(await model.object(b1, 'a.txt')).toMatchObject({ kind: 'text' });
+
+  // A read that is in flight when the session ends.
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  host.readObjects.mockImplementationOnce(async (ids: string[]) => {
+    await gate;
+    return { ok: true, objects: ids.map((id) => ({ id, data: (fake.blobs.get(id) as Buffer).toString('base64') })) };
+  });
+  const inFlight = model.object(b2, 'a.txt');
+  // And a changes answer that arrives after the end.
+  let releaseChanges!: () => void;
+  const changesGate = new Promise<void>((r) => {
+    releaseChanges = r;
+  });
+  host.changes.mockImplementationOnce(async (args: ChangesArgs) => {
+    await changesGate;
+    return { ok: true, changes: args.commits.map((commit) => ({ commit, parent: C2, shallow: false, entries: [{ path: enc('late.txt'), status: 'A', newId: oid(7) }], skipped: 0, truncated: false })) };
+  });
+  const lateChanges = model.changes([C1]);
+  await Promise.resolve();
+  onChange.mockClear();
+  model.clear();
+  expect(onChange).toHaveBeenCalled();
+  release();
+  releaseChanges();
+  expect(await inFlight).toEqual({ kind: 'failed' });
+  expect(await lateChanges).toEqual({ error: 'no-session' });
+  expect(model.stats()).toEqual({ pairs: 0, names: 0, cached: 0 });
+
+  // Nothing is left: the pair must come again from a new result, names are decrypted again.
+  const reads = engine.decryptRepoPath.mock.calls.length;
+  expect(await model.object(b1, 'a.txt')).toEqual({ kind: 'gone' });
+  await model.changes([C1]);
+  expect(engine.decryptRepoPath.mock.calls.length).toBeGreaterThan(reads);
+  expect(await model.object(b1, 'a.txt')).toEqual({ kind: 'text', text: 'old\n' });
+});
+
+test('concurrent reads go out in batches, one host call at a time', async () => {
+  const { fake, host, model } = setup();
+  const ids = Array.from({ length: 200 }, (_, k) => oid(0x1000 + k));
+  fake.changes.set(C1, {
+    shallow: false,
+    entries: ids.map((id, k) => ({ path: enc(`f${k}.txt`), status: 'A' as const, newId: id })),
+    skipped: 0,
+    truncated: false,
+  });
+  ids.forEach((id, k) => fake.blobs.set(id, cipher(`f${k}.txt`, `text ${k}\n`)));
+  await model.changes([C1]);
+
+  let running = 0;
+  let most = 0;
+  const original = host.readObjects.getMockImplementation() as (ids: string[]) => Promise<ReadObjectsResult>;
+  host.readObjects.mockImplementation(async (batch: string[]) => {
+    running++;
+    most = Math.max(most, running);
+    await new Promise((r) => setTimeout(r, 1));
+    running--;
+    return original(batch);
+  });
+  const views = await Promise.all(ids.map((id, k) => model.object(id, `f${k}.txt`)));
+  expect(views.every((v, k) => v.kind === 'text' && v.text === `text ${k}\n`)).toBe(true);
+  expect(host.readObjects).toHaveBeenCalledTimes(200 / MAX_READ_OBJECTS);
+  expect(host.readObjects.mock.calls.every(([batch]) => batch.length <= MAX_READ_OBJECTS)).toBe(true);
+  expect(most).toBe(1);
+
+  // A batch the host refuses (busy) fails that batch's reads only; versions() uses the same line.
+  model.clear();
+  await model.changes([C1]);
+  host.readObjects.mockClear();
+  let call = 0;
+  host.readObjects.mockImplementation(async (batch: string[]) => (call++ === 0 ? { ok: false, reason: 'failed' } : original(batch)));
+  const again = await Promise.all(ids.slice(0, 16).map((id, k) => model.object(id, `f${k}.txt`)));
+  expect(again.slice(0, MAX_READ_OBJECTS).every((v) => v.kind === 'failed')).toBe(true);
+  expect(again.slice(MAX_READ_OBJECTS).every((v) => v.kind === 'text')).toBe(true);
+  const versions = await model.versions([ids[100]], 'f100.txt');
+  expect(versions.get(ids[100])).toEqual({ kind: 'text', plaintext: Buffer.from('text 100\n') });
+  expect(host.readObjects.mock.calls.length).toBe(3);
+});
