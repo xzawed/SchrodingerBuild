@@ -48,6 +48,21 @@ function warn(message: string): void {
 
 const isError = (value: unknown): value is HistoryError => typeof value === 'object' && value !== null && 'error' in value;
 
+/**
+ * A command's URI argument, also as a resource state (`resourceUri`) or as plain URI fields (from another extension
+ * host, like M4's `commandTarget`).
+ */
+function uriArg(arg: unknown): vscode.Uri | undefined {
+  if (arg instanceof vscode.Uri) return arg;
+  if (typeof arg !== 'object' || arg === null) return undefined;
+  const record = arg as { resourceUri?: unknown; scheme?: unknown; path?: unknown };
+  if (record.resourceUri !== undefined) return uriArg(record.resourceUri);
+  if (typeof record.scheme !== 'string' || typeof record.path !== 'string') return undefined;
+  const parts = arg as { scheme: string; authority?: unknown; path: string; query?: unknown; fragment?: unknown };
+  const text = (v: unknown) => (typeof v === 'string' ? v : '');
+  return vscode.Uri.from({ scheme: parts.scheme, authority: text(parts.authority), path: parts.path, query: text(parts.query), fragment: text(parts.fragment) });
+}
+
 type Node =
   | { kind: 'h' }
   | { kind: 'c'; commit: number }
@@ -322,7 +337,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   const showFile = async (arg?: unknown): Promise<void> => {
     const m = current();
     if (m === undefined) return warn(historyErrorText(NO_SESSION));
-    const uri = arg instanceof vscode.Uri ? arg : (arg as { resourceUri?: vscode.Uri } | undefined)?.resourceUri ?? vscode.window.activeTextEditor?.document.uri;
+    const uri = uriArg(arg) ?? vscode.window.activeTextEditor?.document.uri;
     const plainRel = plainRelOf(uri);
     if (plainRel === undefined) return warn('SchrodingerBuild: 작업 공간의 파일에서 여세요.');
     const list = await loadRefs(m);
@@ -549,7 +564,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   };
 
   const toggleBlame = async (arg?: unknown): Promise<void> => {
-    const uri = arg instanceof vscode.Uri ? arg : vscode.window.activeTextEditor?.document.uri;
+    const uri = uriArg(arg) ?? vscode.window.activeTextEditor?.document.uri;
     if (uri === undefined) return;
     const key = uri.toString();
     const shown = blames.get(key);
