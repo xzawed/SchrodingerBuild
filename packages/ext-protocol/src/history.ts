@@ -31,6 +31,11 @@ export const MAX_SUBJECT_CHARS = 1024;
 export const MAX_BODY_CHARS = 16_384;
 export const MAX_PERSON_CHARS = 1024;
 export const MAX_REF_CHARS = 1024;
+/**
+ * Parents of one commit in a result. The host keeps the first `MAX_PARENTS` (only the first is ever compared; more
+ * than one marks a merge). Bounds what one log page adds to the host's issued commits (design 5.4, 5.8).
+ */
+export const MAX_PARENTS = 256;
 
 export type HistoryUnavailableReason = GitUnavailableReason | 'partial-clone-old-git';
 export type HistoryFailure =
@@ -156,10 +161,13 @@ export interface HistorySummary {
 
 /** Every leaf type of `T` (array elements and object fields, recursively). */
 type Leaves<T> = T extends readonly (infer E)[] ? Leaves<E> : T extends object ? { [K in keyof T]-?: Leaves<T[K]> }[keyof T] : T;
-type SummaryCode = HistorySummary['view'] | NonNullable<HistorySummary['bases']> | HistoryBoundaryReason;
+// Spelled out, not taken from HistorySummary's fields: widening one of them to `string` must fail the check below.
+type SummaryCode = 'none' | 'branch' | 'file' | 'compare' | 'one' | 'many' | HistoryBoundaryReason;
 type Assert<T extends true> = T;
 /** Compile-time check: no field of `HistorySummary` can carry free text. Fails to typecheck if one is added. */
 export type HistorySummaryLeavesAreCodes = Assert<[Leaves<HistorySummary>] extends [number | boolean | undefined | SummaryCode] ? true : false>;
+/** The check's value, so a test imports it: removing the check breaks the test as well as the typecheck. */
+export const HISTORY_SUMMARY_HAS_CODES_ONLY: HistorySummaryLeavesAreCodes = true;
 
 // ---- validation helpers
 
@@ -335,7 +343,7 @@ function parseCommit(raw: unknown, isId: (v: unknown) => v is string): CommitInf
   const subject = field(raw, 'subject');
   const body = field(raw, 'body');
   const messageTruncated = field(raw, 'messageTruncated');
-  if (!isId(id) || !Array.isArray(parentList) || author === undefined || committer === undefined) return undefined;
+  if (!isId(id) || !Array.isArray(parentList) || parentList.length > MAX_PARENTS || author === undefined || committer === undefined) return undefined;
   if (!isText(subject, MAX_SUBJECT_CHARS) || !isText(body, MAX_BODY_CHARS) || typeof messageTruncated !== 'boolean') return undefined;
   const parents: string[] = [];
   for (const parent of parentList) {

@@ -2,9 +2,11 @@ import { expect, test } from 'vitest';
 import {
   HISTORY_BOUNDARY_REASONS,
   HISTORY_PAGE,
+  HISTORY_SUMMARY_HAS_CODES_ONLY,
   MAX_BODY_CHARS,
   MAX_CHANGE_COMMITS,
   MAX_GIT_ENTRIES,
+  MAX_PARENTS,
   MAX_PERSON_CHARS,
   MAX_REFS,
   MAX_REF_CHARS,
@@ -59,7 +61,7 @@ test('constants carry the plan values', () => {
     compare: 'sbuild.ui.git.compare',
   });
   expect([HISTORY_PAGE, MAX_CHANGE_COMMITS, MAX_REFS, MAX_SKIP]).toEqual([50, 50, 5000, 1_000_000]);
-  expect([MAX_SUBJECT_CHARS, MAX_BODY_CHARS, MAX_PERSON_CHARS, MAX_REF_CHARS]).toEqual([1024, 16_384, 1024, 1024]);
+  expect([MAX_SUBJECT_CHARS, MAX_BODY_CHARS, MAX_PERSON_CHARS, MAX_REF_CHARS, MAX_PARENTS]).toEqual([1024, 16_384, 1024, 1024, 256]);
   expect([...HISTORY_BOUNDARY_REASONS]).toEqual([
     'destroyed', 'no-key', 'missing', 'not-text', 'too-large', 'path-or-damaged', 'walk-limit', 'shallow', 'not-regular', 'gap', 'failed',
   ]);
@@ -79,7 +81,7 @@ test('parseLogArgs accepts only encrypted paths and bounded numbers', () => {
 });
 
 test('commit arguments are full ids only', () => {
-  const bad = ['main', 'HEAD', 'abc1234', `${A}..${B}`, `${A}^`, 'HEAD~1', ':x', '@{1}', sha1('A'), sha1('0'), `-${'a'.repeat(39)}`, `${A} `, 7];
+  const bad = ['main', 'HEAD', 'abc1234', `${A}..${B}`, `${A}^`, 'HEAD~1', ':x', '@{1}', sha1('A'), sha1('0'), `-${'a'.repeat(39)}`, `${A} `, `${A}\n`, 7];
   for (const id of bad) {
     expect(parseLogArgs(logArgs({ start: id })), String(id)).toBeUndefined();
     expect(parseChangesArgs({ commits: [A, id] }), String(id)).toBeUndefined();
@@ -143,9 +145,13 @@ test('results are checked against caps', () => {
   const page = Array.from({ length: HISTORY_PAGE + 1 }, (_, i) => commit((i + 1).toString(16).padStart(40, '0')));
   expect(parseLogResult(log(page.slice(0, HISTORY_PAGE)))).toBeDefined();
   expect(parseLogResult(log(page))).toBeUndefined();
-  for (const tz of ['0900', '+09:00', '+900', '+09000', '']) expect(parseLogResult(log([commit(A, { author: person({ tz }) })])), tz).toBeUndefined();
+  for (const tz of ['0900', '+09:00', '+900', '+09000', '', '+0900\n']) expect(parseLogResult(log([commit(A, { author: person({ tz }) })])), tz).toBeUndefined();
   for (const time of [1.5, 2 ** 53, '1', Number.NaN]) expect(parseLogResult(log([commit(A, { author: person({ time }) })])), String(time)).toBeUndefined();
   expect(parseLogResult(log([commit(A, { author: person({ time: -1, tz: '-0230' }) })]))).toBeDefined();
+  const parents = Array.from({ length: MAX_PARENTS + 1 }, (_, i) => (i + 1).toString(16).padStart(40, '0'));
+  expect(parseLogResult(log([commit(A, { parents: parents.slice(0, MAX_PARENTS) })]))).toBeDefined();
+  expect(parseLogResult(log([commit(A, { parents })]))).toBeUndefined();
+  expect(parseLogResult(log([commit(A, { parents: [] })]))).toBeDefined();
 
   const many = (n: number) => Array.from({ length: n }, (_, i) => entry({ path: `${ENC1}/${ENC2}/${(i % 10) === 0 ? ENC1 : ENC2}` }));
   const half = MAX_GIT_ENTRIES / 2;
@@ -248,8 +254,10 @@ test('ids in one result share one length', () => {
 
 test('WS.historySummary is listed and the summary type has counts only', () => {
   expect(WS.historySummary).toBe('sbuild.ws.historySummary');
-  // The compile-time check is `HistorySummaryLeavesAreCodes` in src/history.ts (typecheck covers src). Here, a full
-  // summary's leaves are numbers, booleans or protocol codes.
+  // The compile-time check is `HistorySummaryLeavesAreCodes` in src/history.ts (typecheck covers src); this value is
+  // typed by it, so removing the check breaks this import. Here, a full summary's leaves are numbers, booleans or
+  // protocol codes.
+  expect(HISTORY_SUMMARY_HAS_CODES_ONLY).toBe(true);
   const summary: HistorySummary = {
     view: 'compare',
     commits: 1,
