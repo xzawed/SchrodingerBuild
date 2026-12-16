@@ -226,6 +226,7 @@ flowchart LR
   M3B --> M4["✅ M4<br/>Git diff<br/>and merge"]
   M4 --> M5["✅ M5<br/>Node.js, C/C++,<br/>Java, C#"]
   M4 --> M9["✅ M9<br/>Git history<br/>and blame"]
+  M9 --> M10["✅ M10<br/>Rename pairing<br/>by content"]
   M1 -.-> M6["🗓️ M6<br/>Cloud deployment<br/>check"]
   M3A -.-> DC["🗓️ Deploy credentials<br/>unattended runs"]
 ```
@@ -241,6 +242,7 @@ flowchart LR
 | Readable Git diff and merge for encrypted files, shown only in the container window | M4 | ✅ Done |
 | More languages: Node.js (TypeScript), C/C++, Java, C# | M5 | ✅ Done |
 | Readable Git history (file and commit history, blame, branch comparison), shown only in the container window | M9 | ✅ Done |
+| Rename pairing by content in the container window's change list and history | M10 | ✅ Done |
 | The same server image on Railway + Supabase, checked end to end | M6 | 🗓️ Not started |
 | Deploy credentials for unattended runs that can open build output but not source | — | 🗓️ Not started |
 
