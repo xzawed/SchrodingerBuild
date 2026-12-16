@@ -691,7 +691,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | | 큐와 드라이버 | 통과 기준(설계 7.2) |
 |---|---|---|
 | H1 | 예제를 가져와 `src/main.txt`를 세 커밋으로 바꾸고 `hostGit commit` | `history`(`sbuild.history.file`)의 `commits`가 3이고, `historyOpen`(`openChange`)의 양쪽이 그 커밋과 부모의 평문 해시다 |
-| H2 | 두 번째 브랜치에서 바꾸고 병합 커밋을 만든다 | `history`(`sbuild.history.show`)에서 커밋을 펼친 파일의 탭 제목과 내용이 평문이다(해시로). 병합 커밋의 `historyOpen` 옛 쪽이 첫 부모의 판이다. 예제를 가져온 커밋(파일 100개, 순번은 템플릿이 정한다)의 `historyOpenCommit`이 비교 100, `stateSides` 0이고 걸린 시간을 적는다(설계 7.2 H2의 `[M9 스파이크]`). `sbuild.history.file`로 `src/main.txt`의 기록을 연 뒤 그 파일을 처음 더한 커밋의 `historyOpenCommit`도 그 커밋의 모든 파일 수다(파일 기록에서도 하나가 아니다) |
+| H2 | 두 번째 브랜치에서 바꾸고 병합 커밋을 만든다 | `history`(`sbuild.history.show`)에서 커밋을 펼친 파일의 탭 제목과 내용이 평문이다(해시로). 병합 커밋의 `historyOpen` 옛 쪽이 첫 부모의 판이다. 예제를 가져온 커밋(파일 100개, 순번은 템플릿이 정한다)의 `historyOpenCommit`이 비교 100, `stateSides` 0이고 걸린 시간을 적는다(설계 7.2 H2의 `[M9 스파이크]`). `sbuild.history.file`로 `src/main.txt`의 기록을 연 뒤 가장 오래된 커밋(그 파일의 첫 판이 든, 예제를 가져온 커밋)의 `historyOpenCommit`도 비교 100, `stateSides` 0이다(파일 기록에서 그 커밋을 펼치면 1개만 보이지만 전체 보기는 커밋의 모든 변경이다) |
 | H3 | 두 브랜치 | `history`(`sbuild.history.compare`, `tips`와 `since-base`)의 `files`와 `bases`, 파일마다 `historyOpen`의 해시 |
 | H4 | `editUnsaved`로 저장하지 않은 편집 | `historyOpen`(`compareWorkspace`)의 양쪽 해시(작업 공간 쪽은 버퍼의 글) |
 | H5 | blame 예제 | `history`(`sbuild.history.blame`)의 `runs`가 같은 판의 평문 git 저장소에서 구한 `git blame --first-parent` 결과와 같다. 재암호화 커밋(H6의 `sbuild.rekey`)은 어느 묶음의 순위도 아니다. `editUnsaved`(`src/main-inserted.txt`)로 가운데에 한 줄을 넣으면 그 줄만 -1이고 나머지 묶음은 그대로다 |
