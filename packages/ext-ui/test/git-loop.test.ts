@@ -20,6 +20,7 @@ const CTX: GitContext = {
   objectFormat: 'sha1',
   emptyTree: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
   hooksDir: 'hooks',
+  version: [2, 56, 0],
 };
 
 const id = (c: string): string => c.repeat(40);
@@ -134,6 +135,7 @@ function harness(impl: Impl = {}): Harness {
     setTimeout,
     clearTimeout,
     now: () => Date.now(),
+    extraAllowed: impl.extraAllowed,
   };
   h.loop = new GitLoop(deps);
   return h;
@@ -411,6 +413,29 @@ test('readObjects serves only object ids of the last state', async () => {
       { id: id('4'), data: blob(id('4')).toString('base64') },
     ],
   });
+  h.loop.dispose();
+});
+
+test('readObjects serves state blobs and issued blobs only', async () => {
+  const issued = new Set([id('a'), id('b')]);
+  const h = harness({ extraAllowed: (objectId) => issued.has(objectId) });
+  h.loop.start();
+  await settle();
+  const r = await h.loop.readObjects({ ids: [id('1'), id('a'), id('c'), id('b')] });
+  expect(h.readBlobsCalls).toEqual([[id('1'), id('a'), id('b')]]);
+  expect(r).toEqual({
+    ok: true,
+    objects: [
+      { id: id('1'), data: blob(id('1')).toString('base64') },
+      { id: id('a'), data: blob(id('a')).toString('base64') },
+      { id: id('c'), error: 'unknown' },
+      { id: id('b'), data: blob(id('b')).toString('base64') },
+    ],
+  });
+  // The set is asked at each call: an id no longer issued is unknown, without git.
+  issued.clear();
+  expect(await h.loop.readObjects({ ids: [id('a')] })).toEqual({ ok: true, objects: [{ id: id('a'), error: 'unknown' }] });
+  expect(h.readBlobsCalls).toHaveLength(1);
   h.loop.dispose();
 });
 
