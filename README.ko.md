@@ -30,7 +30,7 @@
 SchrodingerBuild는 프로그래밍 언어와 상관없이 저장소의 모든 파일을 암호화합니다. 파일 내용은 물론 파일과 폴더 이름까지 암호화하므로, 저장소와 그 이력, 모든 클론에서 파일 내용과 이름은 암호문으로만 남습니다. 다만 커밋 메시지 같은 Git 메타데이터는 암호화하지 않습니다. 개발자는 일회용 개발 컨테이너 안에서 복호화된 코드를 편집하고, 빌드도 잠깐 띄웠다 지우는 컨테이너 안에서 복호화해 진행합니다. 직접 운영하는 키 서버에서 키를 받지 못하면, 저장소를 통째로 복사해 가도 파일을 읽을 수 없습니다.
 
 > [!NOTE]
-> **아직 정식 출시 전입니다.** 지금 쓸 수 있는 것은 암호화 라이브러리, 직접 운영하는 키 서버, Cursor·VS Code 에디터 확장(컨테이너 안에서 편집·실행·테스트·디버그, 컨테이너 창에서 평문으로 보는 Git 비교·병합), `sbuild` 명령(봉인 빌드와 보호된 실행)입니다. 확장과 명령은 이 저장소에서 직접 빌드합니다. GitHub 릴리스를 게시하면 VSIX 파일과 묶은 CLI가 릴리스에 함께 올라갑니다. GitHub 릴리스는 호스팅 배포(Railway + Supabase)에서 서버를 확인할 때까지 미리보기(pre-release)로 냅니다. 서버는 지금까지 `docker compose`에서만 실측했습니다([1단계 판정](docs/superpowers/reports/2026-12-13-phase1-verdict.md)). 자세한 내용은 [로드맵](#로드맵)을 참고하세요.
+> **아직 정식 출시 전입니다.** 지금 쓸 수 있는 것은 암호화 라이브러리, 직접 운영하는 키 서버, Cursor·VS Code 에디터 확장(컨테이너 안에서 편집·실행·테스트·디버그, 컨테이너 창에서 평문으로 보는 Git 비교·병합·기록·blame·브랜치 비교), `sbuild` 명령(봉인 빌드와 보호된 실행)입니다. 확장과 명령은 이 저장소에서 직접 빌드합니다. GitHub 릴리스를 게시하면 VSIX 파일과 묶은 CLI가 릴리스에 함께 올라갑니다. GitHub 릴리스는 호스팅 배포(Railway + Supabase)에서 서버를 확인할 때까지 미리보기(pre-release)로 냅니다. 서버는 지금까지 `docker compose`에서만 실측했습니다([1단계 판정](docs/superpowers/reports/2026-12-13-phase1-verdict.md)). 자세한 내용은 [로드맵](#로드맵)을 참고하세요.
 
 ## 왜 필요한가
 
@@ -225,6 +225,7 @@ flowchart LR
   M3A --> M3B["✅ M3-B<br/>편집기에서 실행,<br/>테스트, 디버그"]
   M3B --> M4["✅ M4<br/>Git 비교와<br/>병합"]
   M4 --> M5["✅ M5<br/>Node.js, C/C++,<br/>Java, C#"]
+  M4 --> M9["✅ M9<br/>Git 기록과<br/>blame"]
   M1 -.-> M6["🗓️ M6<br/>클라우드 배포<br/>검증"]
   M3A -.-> DC["🗓️ 배포 자격 증명<br/>무인 실행"]
 ```
@@ -239,6 +240,7 @@ flowchart LR
 | 에디터 컨테이너 안에서 실행·테스트·디버그(Go, Python, Rust). 포워딩한 포트는 이 PC에서만 접속 가능 | M3-B | ✅ 완료 |
 | 암호화된 파일의 Git 비교·병합 내용을 컨테이너 창에서만 평문으로 표시 | M4 | ✅ 완료 |
 | 지원 언어 추가: Node.js(TypeScript), C/C++, Java, C# | M5 | ✅ 완료 |
+| 암호화된 파일의 Git 기록(파일·커밋 기록, blame, 브랜치 비교)을 컨테이너 창에서만 평문으로 표시 | M9 | ✅ 완료 |
 | 같은 서버 이미지를 Railway + Supabase에서 처음부터 끝까지 확인 | M6 | 🗓️ 예정 |
 | 결과물만 열 수 있고 소스는 열 수 없는 무인 실행용 배포 자격 증명 | — | 🗓️ 예정 |
 
@@ -394,7 +396,7 @@ spikes/                                  폐기한 프로토타입. 빌드·테�
 | 서버 API는 어떻게 되나요? 오류 코드와 요청 한도는? | [docs/server.md](docs/server.md) |
 | 파일 형식과 이름 암호화는 정확히 어떻게 동작하나요? | [docs/crypto.md](docs/crypto.md) |
 | 서버는 어떻게 운영하나요? PC에 평문이 남을 수 있는 곳은? | [docs/operations/](docs/operations/), [plaintext-locations.md](docs/operations/plaintext-locations.md) |
-| 왜 이렇게 설계했나요? | [전체 설계](docs/superpowers/specs/2026-10-26-schrodinger-build-design.md), [에디터 설계(M2)](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md), [봉인 빌드와 실행(M3-A)](docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md), [개발 루프(M3-B)](docs/superpowers/specs/2026-11-28-m3b-dev-loop-design.md), [Git 비교·병합(M4)](docs/superpowers/specs/2026-11-29-m4-git-diff-merge-design.md) |
+| 왜 이렇게 설계했나요? | [전체 설계](docs/superpowers/specs/2026-10-26-schrodinger-build-design.md), [에디터 설계(M2)](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md), [봉인 빌드와 실행(M3-A)](docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md), [개발 루프(M3-B)](docs/superpowers/specs/2026-11-28-m3b-dev-loop-design.md), [Git 비교·병합(M4)](docs/superpowers/specs/2026-11-29-m4-git-diff-merge-design.md), [Git 기록(M9)](docs/superpowers/specs/2026-12-16-m9-history-compare-design.md) |
 | 어떻게 검증했나요? | [docs/superpowers/reports/](docs/superpowers/reports/)의 실제 환경 검증 보고서 |
 | 어떤 설정이 있나요? | [`.env.example`](.env.example) |
 
