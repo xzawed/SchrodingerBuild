@@ -73,6 +73,7 @@ export type EngineLike = Pick<
   | 'interruptLong'
   | 'readGitObject'
   | 'decryptRepoPath'
+  | 'encryptRepoPath'
   | 'writeMergeResult'
   | 'settlePath'
 >;

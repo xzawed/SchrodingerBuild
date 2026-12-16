@@ -6,6 +6,7 @@ import {
   PROJECT_CONFIG_FILE,
   REPO_ROOT,
   UI_GIT,
+  UI_GIT_HISTORY,
   UI_REPO,
   WORKSPACE_ROOT,
   WS,
@@ -18,6 +19,7 @@ import { SyncEngine } from '@sbuild/sync';
 import * as vscode from 'vscode';
 import { registerLayer2 } from './dev-layer2.js';
 import { type GitHost, hostCall, workspaceFilePath } from './git-model.js';
+import type { HistoryHost } from './history-model.js';
 import { HostRepoWriter, REPO_APPLY_TIMEOUT_MS, callHost } from './host-repo-writer.js';
 import { GLOB_EXCLUDE, GLOB_TIMEOUT_MS, activateLate, activationEventsOf, isGlobPattern } from './late-activation.js';
 import { registerGitScm } from './git-scm.js';
@@ -121,6 +123,23 @@ function watchWorkspace(onChange: (plainRel: string) => void): vscode.Disposable
     watcher.onDidDelete(forward),
     watcher,
   );
+}
+
+/**
+ * The UI extension's M9 history commands and M4's `readObjects`, for the history model. They receive commit ids the
+ * host issued, encrypted repo paths and blob ids only. A command that has not answered in 30 s counts as failed.
+ */
+export function historyHost(): HistoryHost {
+  return {
+    refs: () => hostCall(() => vscode.commands.executeCommand<unknown>(UI_GIT_HISTORY.refs)),
+    log: (args) => hostCall(() => vscode.commands.executeCommand<unknown>(UI_GIT_HISTORY.log, args)),
+    changes: (args) => hostCall(() => vscode.commands.executeCommand<unknown>(UI_GIT_HISTORY.changes, args)),
+    compare: (args) => hostCall(() => vscode.commands.executeCommand<unknown>(UI_GIT_HISTORY.compare, args)),
+    readObjects: (ids) => {
+      const args: ReadObjectsArgs = { ids };
+      return hostCall(() => vscode.commands.executeCommand<ReadObjectsResult>(UI_GIT.readObjects, args));
+    },
+  };
 }
 
 /**

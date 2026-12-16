@@ -143,7 +143,8 @@ const WORKTREE_SIDE: Record<UnmergedCode, 'ours' | 'theirs' | undefined> = {
   DD: undefined,
 };
 
-const REJECTED: Record<
+/** How a rejected git object reads in a view (shared with the history model). */
+export const REJECTED: Record<
   Extract<GitObjectRead, { kind: 'rejected' }>['code'],
   Extract<ObjectView, { kind: 'unreadable' }>['reason']
 > = {
@@ -163,7 +164,7 @@ const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isS
 const cacheKey = (oid: string, plainRel: string) => `${oid}\u0000${plainRel}`;
 
 /** One object as the host answered it, before decryption. */
-type Fetched =
+export type Fetched =
   | { kind: 'data'; data: Buffer }
   | { kind: 'unknown' }
   | { kind: 'missing' }
@@ -171,7 +172,10 @@ type Fetched =
   | { kind: 'failed' };
 
 /** Reads the host's answer for `ids`; undefined when the call failed as a whole. Never throws. */
-async function fetchObjects(host: GitHost, ids: readonly string[]): Promise<Map<string, Fetched> | undefined> {
+export async function fetchObjects(
+  host: { readObjects(ids: string[]): PromiseLike<unknown> },
+  ids: readonly string[],
+): Promise<Map<string, Fetched> | undefined> {
   let result: unknown;
   try {
     result = await host.readObjects([...ids]);
