@@ -44,6 +44,7 @@ import {
   sha256hex,
 } from '@sbuild/sync';
 import { type GitHost, GitModel, emptyGitSummary } from './git-model.js';
+import { type HistoryHost, HistoryModel } from './history-model.js';
 import { NO_OUTBOX_MESSAGE, REPO_BATCH_BYTES, REPO_BATCH_OPS } from './host-repo-writer.js';
 
 export interface Disposable {
@@ -735,6 +736,10 @@ export interface ControllerDeps {
   git?: GitHost;
   /** Called when the session's git model changes, and once more when a stopped session drops it. */
   onGitChange?(): void;
+  /** M9: the UI extension's history commands; without it every history read fails. */
+  history?: HistoryHost;
+  /** Called when the session's history model changes (keys, cleared), and once more when a stopped session drops it. */
+  onHistoryChange?(): void;
 }
 
 export class NoOutboxError extends Error {
@@ -751,6 +756,15 @@ const NO_GIT_HOST: GitHost = {
   readWorkspaceFile: async () => undefined,
 };
 
+/** Answers like a UI extension without history: every command and read fails. */
+const NO_HISTORY_HOST: HistoryHost = {
+  refs: async () => ({ ok: false, reason: 'failed' }),
+  log: async () => ({ ok: false, reason: 'failed' }),
+  changes: async () => ({ ok: false, reason: 'failed' }),
+  compare: async () => ({ ok: false, reason: 'failed' }),
+  readObjects: async () => ({ ok: false, reason: 'failed' }),
+};
+
 /** Everything the commands do, without the editor API. */
 export class WorkspaceController {
   private session: Session | undefined;
@@ -760,6 +774,8 @@ export class WorkspaceController {
   private drafts: DraftStore | undefined;
   /** The session's git model; undefined without a session. */
   private gitModel: GitModel | undefined;
+  /** The session's history model (M9); undefined without a session. */
+  private historyModel: HistoryModel | undefined;
   private deadline: PingDeadline | undefined;
   private timers: Array<ReturnType<typeof setInterval>> = [];
   private lastIssues = 0;
@@ -782,6 +798,11 @@ export class WorkspaceController {
   /** The session's git model (Task 7 wires it to the editor); undefined without a session. */
   get git(): GitModel | undefined {
     return this.gitModel;
+  }
+
+  /** The session's history model (M9 Task 9 wires it to the editor); undefined without a session. */
+  get history(): HistoryModel | undefined {
+    return this.historyModel;
   }
 
   /** `WS.gitState`: false without a session, for a malformed state or an old `seq`. */
@@ -846,12 +867,14 @@ export class WorkspaceController {
       throw new Error('no editing session');
     }
     const git = this.gitModel;
+    const history = this.historyModel;
     // The engine's KeyRing owns each buffer from here on (and zeroes duplicates).
     for (const { version, key } of args.keys) await session.engine.addKey(version, key);
     for (const version of args.unavailable) await session.engine.markUnavailable(version);
     if (args.activeVersion !== undefined) session.engine.setActive(args.activeVersion);
     // Only the model of the session these keys were for; a stop meanwhile has cleared it.
     if (git !== undefined && this.gitModel === git) git.keysChanged(args.destroyed);
+    if (history !== undefined && this.historyModel === history) history.keysChanged(args.destroyed);
   }
 
   repoChanged(raw: unknown): void {
@@ -954,6 +977,9 @@ export class WorkspaceController {
       const git = new GitModel(engine, this.deps.git ?? NO_GIT_HOST, () => this.deps.onGitChange?.());
       this.gitModel = git;
       git.keysChanged(args.destroyedVersions);
+      const history = new HistoryModel(engine, this.deps.history ?? NO_HISTORY_HOST, () => this.deps.onHistoryChange?.());
+      this.historyModel = history;
+      history.keysChanged(args.destroyedVersions);
 
       const { files } = await engine.initialLoad();
 
@@ -1062,6 +1088,10 @@ export class WorkspaceController {
     const git = this.gitModel;
     this.gitModel = undefined;
     git?.clear();
+    // The same for history: its table, names and texts go, and walks and reads in flight answer no-session.
+    const history = this.historyModel;
+    this.historyModel = undefined;
+    history?.clear();
     const session = this.session;
     if (session === undefined) return;
     this.session = undefined;

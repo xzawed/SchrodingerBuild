@@ -188,6 +188,7 @@ interface FakeControllerOptions {
   setup?: (engine: ReturnType<typeof fakeEngine>) => void;
   git?: GitHost;
   onGitChange?: () => void;
+  onHistoryChange?: () => void;
   createRepoWriter?: () => RepoWriter;
 }
 
@@ -229,6 +230,7 @@ async function fakeController(opts: FakeControllerOptions = {}) {
     readProjectConfig: opts.readProjectConfig,
     git: opts.git,
     onGitChange: opts.onGitChange,
+    onHistoryChange: opts.onHistoryChange,
     outboxRoot: join(dir, 'outbox'),
     ...(opts.createRepoWriter === undefined ? {} : { createRepoWriter: opts.createRepoWriter }),
   });
@@ -1684,6 +1686,32 @@ test('stop clears the git model', async () => {
   expect(ctl.git).not.toBe(model);
   expect(ctl.git!.items()).toEqual([]);
   expect(ctl.gitState(gitState(1))).toBe(true);
+  await ctl.stop();
+});
+
+test('the history model follows the session', async () => {
+  const seen: unknown[] = [];
+  const { ctl } = await fakeController({ setup: gitEngine(), onHistoryChange: () => seen.push(ctl.history) });
+  expect(ctl.history).toBeUndefined();
+  await ctl.start(startArgs());
+  const model = ctl.history!;
+  expect(model).toBeDefined();
+  // Without a history host every read fails, and nothing throws.
+  expect(await model.refs()).toEqual({ error: 'failed' });
+  const keysChanged = vi.spyOn(model, 'keysChanged');
+  await ctl.addKeys(encodeAddKeysArgs({ keys: [], unavailable: [3], destroyed: [3] }));
+  expect(keysChanged).toHaveBeenCalledWith([3]);
+
+  const generation = model.generation();
+  await ctl.stop();
+  expect(ctl.history).toBeUndefined();
+  expect(model.generation()).toBe(generation + 1);
+  // The last notice comes once the controller has let go of the model.
+  expect(seen.at(-1)).toBeUndefined();
+
+  await ctl.start(startArgs(3));
+  expect(ctl.history).toBeDefined();
+  expect(ctl.history).not.toBe(model);
   await ctl.stop();
 });
 
