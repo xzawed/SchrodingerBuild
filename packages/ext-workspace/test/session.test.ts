@@ -149,6 +149,7 @@ function fakeGitMethods() {
   return {
     readGitObject: vi.fn((_data: Buffer, _plainRel: string): GitObjectRead => ({ kind: 'stopped' })),
     decryptRepoPath: vi.fn((_repoRel: string): string | undefined => undefined),
+    encryptRepoPath: vi.fn((_plainRel: string): string | undefined => undefined),
     writeMergeResult: vi.fn(
       async (_p: { plainRel: string; repoRel: string; baseCipher: Buffer; text: Buffer }): Promise<MergeWriteOutcome> =>
         'unsupported',
