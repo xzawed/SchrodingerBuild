@@ -33,19 +33,19 @@
 | 무엇 | 정한 것 | 근거 |
 |---|---|---|
 | 모듈 | `packages/sync/src/rename-pairs.ts`(규칙), `packages/ext-workspace/src/pair-reads.ts`(읽기, 캐시), `packages/ext-workspace/src/change-pairs.ts`(변경 목록의 후보와 짝 적용) | 설계 9장 "모듈의 이름과 자리". `git-model.ts`(781줄)를 더 키우지 않는다 |
-| 줄 조각 | 조각은 `\n`을 포함해 끊고, `\n` 없이 64바이트가 차면 거기서 끊는다. 텍스트 파일에서 `\n` 바로 앞의 `\r`은 해시에도 바이트 수에도 넣지 않는다(git `diffcore-delta.c`의 `hash_chars`와 같은 꼴). 조각 해시는 32비트 FNV-1a. 표는 해시 오름차순의 `Uint32Array` 둘(해시, 그 해시의 바이트 합)이다. Task 1 S1이 git과 견주어 고친다 | 설계 5.2 "정확한 규칙은 S1이 정한다" |
-| 이름이 같은 단계 | 마지막 경로 조각이 남은 지운 쪽에서도, 남은 새 쪽에서도 하나뿐인 짝만 견주고, 50% 이상이면 짓는다. Task 1 S1이 git 2.56(같은 이름 유일, 75%·60% 편집, 이름이 다른 더 나은 후보)과 견주어 문턱과 조건을 고친다 | 설계 5.2 2단계 |
+| 줄 조각 | 조각은 `\n`을 포함해 끊고, `\n` 없이 64바이트가 차면 거기서 끊는다. 텍스트 파일에서 `\n` 바로 앞의 `\r`은 해시에도 바이트 수에도 넣지 않는다(git `diffcore-delta.c`의 `hash_chars`와 같은 꼴). 조각 해시는 32비트 FNV-1a. 표는 해시 오름차순의 `Uint32Array` 둘(해시, 그 해시의 바이트 합)이다. 만드는 동안 조각을 담는 배열은 파일 크기만큼 미리 잡지 않고 늘려 간다. 텍스트 판정(`isMergeableText`)과 조각 표는 `MAX_CHUNKED_BYTES` 이하에서만 한다 | 설계 5.2. **S1:** git 2.56과 공유한 짝의 점수가 모두 같았다(CRLF ↔ LF 94%, 64바이트 넘는 줄 64%, 50% 경계). **S2:** 크기만큼 미리 잡으면 5 MiB 특징마다 40 MB를 잡아 핑이 길어졌다 |
+| 이름이 같은 단계 | 마지막 경로 조각이 남은 지운 쪽에서도, 남은 새 쪽에서도 하나뿐인 짝만 견주고, `PAIR_BASENAME_MIN_PERCENT`(75%) 이상이면 짓는다(`100 × 공통 ≥ 75 × 큰 쪽 크기`). 못 미치면 짓지 않고 3단계에 남긴다(3단계에서 다른 후보와 점수로 겨룬다) | 설계 5.2 2단계. **S1:** git의 문턱 `minimum_score + (MAX_SCORE − minimum_score) / 2`(기본 75%)와 같다. 50%로 두면 이름이 같은 74%·60% 쌍이 이름이 다른 90% 후보를 이겨 git과 달랐다 |
 | 점수 | 공통 바이트 = 같은 해시마다 양쪽 바이트 합 가운데 작은 것의 합. 짝이 될 수 있음 = `2 × 공통 ≥ 큰 쪽 크기`(정수 비교). 견주기 전에 `2 × 작은 쪽 크기 < 큰 쪽 크기`면 셈하지 않는다. 보이는 값 `percent = floor(100 × 공통 / 큰 쪽 크기)`. 점수끼리의 순서는 `공통ᵃ × 크기ᵇ`과 `공통ᵇ × 크기ᵃ`의 곱 비교(5 MiB까지 2⁵³ 안) | 설계 5.2 "점수" |
 | 텍스트 판정 | `@sbuild/sync`의 `isMergeableText` | M4 비교와 같은 판정(설계 5.2) |
 | 건너뜀 까닭 | `PairSkip = 'cap' \| 'unreadable' \| 'waiting-keys'`. 여럿이면 `cap` > `unreadable` > `waiting-keys`(알림용). `cap`: 읽기 상한이나 3단계 상한. `unreadable`: 키 기다림이 아닌 읽지 못함이나 보지 못한 후보. `waiting-keys`는 알리지 않는다. 다시 짝지을지는 까닭과 따로 `PairResult.waitingKeys`(키를 기다린 후보가 하나라도 있음)로 정한다 | 설계 5.2 "건너뜀 알림", 5.5 |
 | 알림 문구 | `cap`: "SchrodingerBuild: 바뀐 파일이 많아 이름 바꿈을 일부만 찾았습니다." `unreadable`: "SchrodingerBuild: 읽지 못한 파일이 있어 이름 바꿈을 일부만 찾았습니다." 변경 목록은 까닭마다 세션에 한 번, 기록은 그 화면을 열 때 한 번 | 설계 5.3·5.4 "알림", 9장 문구 재량 |
 | 엔진의 읽기 결과 | `readGitObject`의 `ok`는 특징, `missing-key`는 파기된 판이면 `unreadable` 아니면 `waiting-keys`, `unavailable`·`rejected`는 `unreadable`, `stopped`는 `cancelled` | `engine.ts`의 `GitObjectRead` |
-| 다시 읽기 | 호출 전체의 실패와 응답 안의 `failed` 항목을 차례를 넘긴(`setImmediate`) 뒤 100, 400, 1600 ms를 두고 세 번까지 다시 읽는다. 세 번은 설계가 정한 상한이고 간격만 재량이다. 그래도 실패면 그 항목은 `unreadable` 읽지 못함이고 캐시에 넣지 않는다(변경 목록은 다음 상태, 기록은 그 화면을 다시 열 때 다시 읽는다) | 설계 5.3 "읽기" |
+| 다시 읽기 | 호출 전체의 실패와 응답 안의 `failed` 항목을 차례를 넘긴(`setImmediate`) 뒤 100, 400, 1600 ms를 두고 세 번까지 다시 읽는다. 세 번은 설계가 정한 상한이고 간격만 재량이다. 그래도 실패면 그 항목은 `unreadable` 읽지 못함이고 캐시에 넣지 않는다(변경 목록은 다음 상태, 기록은 그 화면을 다시 열 때 다시 읽는다) | 설계 5.3 "읽기". **S2:** `failed` 0이라 간격을 바꾸지 않았다 |
 | 특징 캐시 | 한 세션에 하나(`FeatureCache`), 변경 목록과 기록이 함께 쓴다. 8192개(지운 쪽 4096 + 새 쪽 4096에 해당), 추정 메모리 32 MiB. 열쇠: blob은 `b\0<blob>\0<평문 경로>`, 작업 공간 파일은 `w\0<평문 경로>\0<크기>\0<수정 시각 ms>`. 추정 메모리 = 128 + 8 × 조각 표 길이 | 설계 5.3 "특징 캐시", 5.7. 같은 HEAD blob을 두 화면이 한 번만 읽는다 |
 | 새 쪽 파일 상한 | 작업 공간 파일이 `MAX_OBJECT_BYTES - 53`바이트를 넘으면 읽지 않고 후보에서 뺀다(`excluded`). 읽을 수 있는 지운 쪽 blob의 평문은 그보다 클 수 없으므로 같은 평문 짝도 비슷함 짝도 될 수 없다. 화면을 온전하지 않게 만들지 않는다 | 설계 5.2 "후보에서 빼는 것"과 같은 까닭. 큰 로그 파일을 메모리에 읽지 않는다 |
-| 대기 상한 | 변경 목록 300 ms, 기록 화면 1000 ms(`CHANGE_PAIR_WAIT_MS`, `HISTORY_PAIR_WAIT_MS`) | 설계 5.3·5.4 예시 값 |
-| 계산 중 차례 넘기기 | 특징 하나를 만든 뒤, 그리고 비슷함 셈 64번마다 `setImmediate` | 설계 5.7 "계산" |
-| 상한 | 설계 5.7 그대로: 변경 목록 지운 쪽 256, 새 쪽 1024, 기록 지운 쪽 128·새 쪽 128, 3단계 4096, 조각 표 5 MiB. Task 1 S2·S3이 고친다 | 설계 5.7 |
+| 대기 상한 | 변경 목록 1000 ms, 기록 화면 1000 ms(`CHANGE_PAIR_WAIT_MS`, `HISTORY_PAIR_WAIT_MS`) | 설계 5.3·5.4 예시 값(변경 목록 300 ms). **S2:** `readObjects` 한 호출이 275–743 ms라, 300 ms이면 새 이름 바꿈마다 두 항목이 먼저 보인다 |
+| 계산 중 차례 넘기기 | 특징 하나를 만드는 동안 입력 1 MiB(`FEATURE_YIELD_BYTES`)마다, 특징 하나를 만든 뒤, 비슷함 셈 64번마다 `setImmediate`. 그래서 `pairFeatures`는 비동기다 | 설계 5.7 "계산". **S2:** 5 MiB 특징을 통째로 만들면 핑 왕복 최대 954–2396 ms, 1 MiB마다 넘기면 200–657 ms |
+| 상한 | 설계 5.7 그대로: 변경 목록 지운 쪽 256, 새 쪽 1024, 기록 지운 쪽 128·새 쪽 128, 3단계 4096, 조각 표 5 MiB | 설계 5.7. **S2:** 작은 blob 256개 읽기 8.3–10.0초, 그동안 비교 열기는 늘지 않았고 `failed` 0. **S3:** 4096번 셈 44–47 ms |
 | 짝 항목 | `GitItem.change = 'renamed'`, `GitItem.renamedFrom = { plainRel, repoRel, head, percent }`. `head`·`base`·`ours`·`theirs`는 없다 | 설계 5.3 "짝 항목", "옛 경로의 관문" |
 | 변경 목록 툴팁·탭 제목 | 툴팁 "이름 바꿈: <옛 경로> → <새 경로> (비슷함 N%)", 탭 제목 "<새 경로> (HEAD <옛 경로> ↔ 작업 공간)" | 설계 3.1 G1, 5.3 "열기" |
 | 기록 항목 | `HistoryFile.status = 'R'`, `oldPlainRel`, `percent`. 설명 "R ← <옛 경로>", 툴팁 "이름 바꿈: <옛 경로> → <새 경로> (비슷함 N%)", 비교 탭 제목 "<새 경로> (<짧은 ID 옛> <옛 경로> ↔ <짧은 ID 새>)" | 설계 5.4 "화면" |
@@ -83,7 +83,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
 ## Review Focus
 
-1. **저장을 빠르게 되풀이하는 동안:** 짝지은 파일을 고쳐 300 ms 안에 여러 번 저장하면 상태가 몰려 온다. 사람은 목록이 짝 ↔ 두 항목으로 깜박이지 않기를 기대한다.
+1. **저장을 빠르게 되풀이하는 동안:** 짝지은 파일을 고쳐 대기 상한(1초) 안에 여러 번 저장하면 상태가 몰려 온다. 사람은 목록이 짝 ↔ 두 항목으로 깜박이지 않기를 기대한다.
    - → Task 4 `rapid states keep the pair on every shown frame`
 2. **아주 큰 작업 공간 파일:** 추적하지 않는 수 GB 로그 파일이 있다. 사람은 짝짓기가 그것을 메모리에 읽지 않고 편집이 느려지지 않기를 기대한다.
    - → Task 3 `workspace files larger than any readable blob are not read`
@@ -121,13 +121,13 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 **Interfaces:**
 - Produces: 줄 조각 규칙과 이름이 같은 단계의 조건(Task 2), 읽기 상한과 다시 읽기 간격(Task 3), 3단계·특징 상한(Task 2·3), quick diff 원본 문서를 하네스가 볼 수 있는지(Task 6)
 
-- [ ] **Step 1: S1 척도와 단계.** scratchpad의 평문 git 저장소(git 2.56)에서 설계 7.1 S1의 경우마다 커밋 두 개를 만들고 `git diff -M --name-status -z <옛> <새>`를 적는다: 같은 내용, 50%·49% 편집(줄 단위로 맞춘 자료), 같은 이름 여럿, 이름이 유일한 75%·60% 편집과 이름이 다른 더 나은 후보, 폴더 이름 바꿈(빈 `__init__.py` 여럿 포함), 바이너리 1바이트 바뀜, CRLF ↔ LF, 빈 파일, 한 줄 파일, 64바이트를 넘는 줄. 같은 자료로 "계획에서 정한 값"의 규칙을 Node 스크립트로 돌려 짝과 `percent`를 견준다. 다른 곳은 규칙을 고칠지, 시험에 "git과 다름"으로 적을지 정한다. 편집기에서 이름을 바꾼 뒤 호스트 `git status`가 지움과 추적 안 함으로 보이는 것은 M9 실측 H7(`docs/superpowers/reports/2026-12-16-m9-e2e.md`)의 결과로 갈음한다.
-- [ ] **Step 2: S3 계산 비용(Node).** 상한 끝의 일을 잰다: 3단계 4096짝(텍스트 1000줄 파일 64 × 64), 5 MiB 파일 하나의 특징, 지운 쪽 256개·새 쪽 1024개(각 10 KiB)의 특징. 차례 넘기기 사이의 가장 긴 막힘(ms)과 전체 시간을 적는다. 막힘이 100 ms를 넘으면 컨테이너 창에서 `WS.ping` 왕복을 다시 잰다.
+- [x] **Step 1: S1 척도와 단계.** scratchpad의 평문 git 저장소(git 2.56)에서 설계 7.1 S1의 경우마다 커밋 두 개를 만들고 `git diff -M --name-status -z <옛> <새>`를 적는다: 같은 내용, 50%·49% 편집(줄 단위로 맞춘 자료), 같은 이름 여럿, 이름이 유일한 75%·60% 편집과 이름이 다른 더 나은 후보, 폴더 이름 바꿈(빈 `__init__.py` 여럿 포함), 바이너리 1바이트 바뀜, CRLF ↔ LF, 빈 파일, 한 줄 파일, 64바이트를 넘는 줄. 같은 자료로 "계획에서 정한 값"의 규칙을 Node 스크립트로 돌려 짝과 `percent`를 견준다. 다른 곳은 규칙을 고칠지, 시험에 "git과 다름"으로 적을지 정한다. 편집기에서 이름을 바꾼 뒤 호스트 `git status`가 지움과 추적 안 함으로 보이는 것은 M9 실측 H7(`docs/superpowers/reports/2026-12-16-m9-e2e.md`)의 결과로 갈음한다.
+- [x] **Step 2: S3 계산 비용(Node).** 상한 끝의 일을 잰다: 3단계 4096짝(텍스트 1000줄 파일 64 × 64), 5 MiB 파일 하나의 특징, 지운 쪽 256개·새 쪽 1024개(각 10 KiB)의 특징. 차례 넘기기 사이의 가장 긴 막힘(ms)과 전체 시간을 적는다. 막힘이 100 ms를 넘으면 컨테이너 창에서 `WS.ping` 왕복을 다시 잰다.
   - 멈춤(설계 5.9 둘째 항목): 왕복이 `PING_TIMEOUT_MS`(20초)에 닿는다.
-- [ ] **Step 3: S2 읽기 예산(편집기).** M4 실측 준비(`onprem.mjs up`, `m3b.mjs bare`·`clone-from`)로 작은 blob 300개와 1 MiB blob 4개가 든 HEAD를 만들고 모두 지운다. `sbuild-workspace`를 `build:dev`로 만들되 커밋하지 않는 `dev-layer2.ts` 명령 하나를 더해, 상태의 지운 blob을 `MAX_READ_OBJECTS`개씩 한 번에 한 호출로 8·64·256개 읽는다. 그동안 하네스 `gitOpen`으로 고친 파일 비교 하나를 열어 걸린 시간을 적고(짝짓기 읽기 없이 잰 값과 견준다), `failed` 응답을 센다. M9 기록 명령(`history`의 `sbuild.history.show`)이 같은 git 차례를 잡고 있을 때도 한 번 잰다. 같은 창에서, 이름을 바꾼 파일을 열었을 때 quick diff 원본 `sbuild-git:` 문서가 UI 쪽 `vscode.workspace.textDocuments`에 보이는지 본다(커밋하지 않는 하네스 명령으로).
+- [x] **Step 3: S2 읽기 예산(편집기).** M4 실측 준비(`onprem.mjs up`, `m3b.mjs bare`·`clone-from`)로 작은 blob 300개와 1 MiB blob 4개가 든 HEAD를 만들고 모두 지운다. `sbuild-workspace`를 `build:dev`로 만들되 커밋하지 않는 `dev-layer2.ts` 명령 하나를 더해, 상태의 지운 blob을 `MAX_READ_OBJECTS`개씩 한 번에 한 호출로 8·64·256개 읽는다. 그동안 하네스 `gitOpen`으로 고친 파일 비교 하나를 열어 걸린 시간을 적고(짝짓기 읽기 없이 잰 값과 견준다), `failed` 응답을 센다. M9 기록 명령(`history`의 `sbuild.history.show`)이 같은 git 차례를 잡고 있을 때도 한 번 잰다. 같은 창에서, 이름을 바꾼 파일을 열었을 때 quick diff 원본 `sbuild-git:` 문서가 UI 쪽 `vscode.workspace.textDocuments`에 보이는지 본다(커밋하지 않는 하네스 명령으로).
   - 멈춤(설계 5.9 첫 항목): 비교 열기가 2초 넘게 더 걸림, `failed`, 또는 50개 폴더(작은 blob) 짝짓기 읽기가 10초를 넘음.
-- [ ] **Step 4: 보고서와 값.** 보고서(조건, 결과, 멈춤 조건 판단, 정리)를 쓰고 "계획에서 정한 값"과 설계 7.1을 고친다. 편집기는 한 번에 하나, 격리 프로필로만 띄웠다가 `m3b.mjs cleanup`, `onprem.mjs down`으로 지운다.
-- [ ] **Step 5: 커밋과 PR.** `docs(report): M10 Task 1 스파이크 S1–S3`.
+- [x] **Step 4: 보고서와 값.** 보고서(조건, 결과, 멈춤 조건 판단, 정리)를 쓰고 "계획에서 정한 값"과 설계 7.1을 고친다. 편집기는 한 번에 하나, 격리 프로필로만 띄웠다가 `m3b.mjs cleanup`, `onprem.mjs down`으로 지운다.
+- [x] **Step 5: 커밋과 PR.** `docs(report): M10 Task 1 스파이크 S1–S3`.
 
 ### Task 2: 짝짓기 규칙 (`@sbuild/sync`)
 
@@ -143,6 +143,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
   ```ts
   export const PAIR_MIN_PERCENT = 50;
+  export const PAIR_BASENAME_MIN_PERCENT = 75; // stage 2 (git's min_basename_score)
+  export const FEATURE_YIELD_BYTES = 1024 * 1024;
   export const MAX_CHUNK_BYTES = 64;
   export const MAX_CHUNKED_BYTES = 5 * 1024 * 1024; // text above it: stage 1 only
   export const MAX_ALL_PAIRS = 4096;
@@ -153,7 +155,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     readonly chunks?: { readonly hashes: Uint32Array; readonly bytes: Uint32Array }; // ascending hashes; text ≤ MAX_CHUNKED_BYTES only
     readonly memory: number; // estimated bytes, for FeatureCache
   }
-  export function pairFeatures(plaintext: Buffer): PairFeatures;
+  export function pairFeatures(plaintext: Buffer, options?: { yieldNow?: () => Promise<void> }): Promise<PairFeatures>; // yields every FEATURE_YIELD_BYTES of input
   export function commonBytes(a: PairFeatures, b: PairFeatures): number | undefined; // undefined: no chunks or size ratio below half
   export interface PairSide { readonly plainRel: string; readonly features?: PairFeatures; readonly unread?: 'waiting-keys' | 'unreadable' } // exactly one of the two
   export interface PairInput {
@@ -175,7 +177,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `the threshold is 50%`: 공통 바이트가 큰 쪽 크기의 정확히 절반이면 짝(`percent === 50`), 1바이트 모자라면 짝 없음. 조각이 줄 단위로 맞게 만든 자료.
   - `a size below half of the other is not compared`: `commonBytes`가 `undefined`.
   - `chunks split at newline and at 64 bytes`: 줄바꿈 없는 200바이트 한 줄 파일과 그 앞 128바이트가 같은 파일의 `commonBytes`가 128. 64바이트를 넘는 줄이 든 파일도 같은 규칙.
-  - `CR before LF is not counted`: 같은 줄들의 CRLF 판과 LF 판의 `commonBytes`가 LF 판의 크기(Task 1 S1 결과에 맞춰 고친다).
+  - `CR before LF is not counted`: 같은 줄들의 CRLF 판과 LF 판의 `commonBytes`가 LF 판의 크기이고, 줄 50개(16바이트)이면 `percent === 94`(S1의 git 값).
   - `same score prefers same basename, then longer path suffix, then byte order`: 같은 내용 지운 쪽 `a/x/util.ts`, `b/y/util.ts`와 새 쪽 `c/y/util.ts` 하나 → `b/y/util.ts`와 짝. 이름이 다른 같은 점수 후보보다 이름이 같은 쪽.
   - `a folder rename pairs every file by suffix`: 빈 `__init__.py` 5개(`old/p1/__init__.py`…)와 `new/p1/__init__.py`…가 모두 같은 `p<k>`끼리 짝.
   - `input order does not change the result`: 같은 입력을 섞은 20가지 순서의 결과가 같다(시드 고정). 한 경로는 한 짝에만.
@@ -185,11 +187,11 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `unseen candidates make the screen incomplete`: `unseen: 1`이면 비슷함 짝 없음, `skipped === 'unreadable'`.
   - `the all-pairs cap keeps stage 1 and 2 pairs`: `maxAllPairs: 3`에서 남은 2 × 2 = 4 > 3이면 3단계를 건너뛰고 `skipped === 'cap'`, 1·2단계 짝은 그대로.
   - `capped input is skipped as cap`: `capped: true`면 1단계만, `skipped === 'cap'`.
-  - `the basename stage needs a unique name`: Task 1 S1이 정한 조건대로(유일하면 견주고, 둘 이상이면 3단계로 넘김).
-  - `pairing yields and can be cancelled`: `yieldNow`를 센 수가 특징 수와 셈 수에 맞고, `cancelled`가 참이 되면 `undefined`.
-  - `S1 data matches git`: Task 1 S1 자료(경로, 내용 생성 규칙, git의 짝)를 시험 표로 옮겨 같은 짝인지 본다. git과 다른 경우는 표에 `differsFromGit`로 적고 그 쪽 기대값을 단다.
+  - `the basename stage needs a unique name at 75%`: S1 자료 그대로. 양쪽에서 하나뿐인 이름의 75% 쌍은 이름이 다른 90% 후보가 있어도 짝(`stage === 2`). 74%·60%면 2단계에서 짓지 않고 3단계에서 90% 후보가 이긴다. 이름이 같은 60% 쌍뿐이면 3단계에서 짝(`stage === 3`). 그 이름이 지운 쪽이나 새 쪽에 둘이면 2단계를 하지 않는다.
+  - `pairing yields and can be cancelled`: `pairRenames`의 `yieldNow`를 센 수가 셈 수(64번마다)에 맞고, `cancelled`가 참이 되면 `undefined`. `pairFeatures`는 3 MiB + 1바이트 텍스트에서 `yieldNow`를 네 번 부르고, 그 결과는 차례를 넘기지 않은 결과와 같다.
+  - `S1 data matches git`: Task 1 보고서(`docs/superpowers/reports/2026-12-17-m10-spikes.md`) S1 표의 경우(경로, 내용 생성 규칙, git의 짝과 점수)를 시험 표로 옮겨 같은 짝과 `percent`인지 본다. git과 다른 두 경우(같은 내용 여럿의 경로 끝 고르기, 1바이트 다른 바이너리)는 표에 `differsFromGit`로 적고 이쪽 기대값을 단다.
 - [ ] **Step 2: 실패 확인.** `pnpm --filter @sbuild/sync test test/rename-pairs.test.ts` → FAIL(모듈 없음).
-- [ ] **Step 3: 구현.** "계획에서 정한 값"의 줄 조각, 점수, 단계, 고르기. 1단계는 해시가 같은 무리마다 후보 짝을 고르기 순서로 늘어놓고 탐욕으로 고른다. 온전하지 않으면 무리의 읽은 지운 쪽과 새 쪽이 각각 하나일 때만 짓는다. 2단계와 3단계는 `commonBytes`가 짝이 될 수 있는 것만 모아 (점수, 고르기 순서)로 정렬해 탐욕으로 고른다.
+- [ ] **Step 3: 구현.** "계획에서 정한 값"의 줄 조각, 점수, 단계, 고르기, 차례 넘기기. 1단계는 해시가 같은 무리마다 후보 짝을 고르기 순서로 늘어놓고 탐욕으로 고른다. 온전하지 않으면 무리의 읽은 지운 쪽과 새 쪽이 각각 하나일 때만 짓는다. 2단계는 양쪽에서 하나뿐인 이름의 쌍을 `PAIR_BASENAME_MIN_PERCENT`로 거른다. 3단계는 `commonBytes`가 짝이 될 수 있는 것만 모아 (점수, 고르기 순서)로 정렬해 탐욕으로 고른다.
 - [ ] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter @sbuild/sync test`, `pnpm typecheck` → PASS.
 - [ ] **Step 5: 커밋.** `feat(sync): M10 Task 2 이름 바꿈 짝짓기 규칙`.
 
@@ -202,7 +204,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - Modify: `packages/ext-workspace/package.json`(판)
 
 **Interfaces:**
-- Consumes: Task 2 `pairFeatures`, `PairFeatures`. `fetchObjects`, `Fetched`(`git-model.ts`), `MAX_READ_OBJECTS`, `MAX_OBJECT_BYTES`(`ext-protocol`), `EngineLike.readGitObject`.
+- Consumes: Task 2 `pairFeatures`(비동기, `yieldNow`로 `setImmediate`를 준다), `PairFeatures`. `fetchObjects`, `Fetched`(`git-model.ts`), `MAX_READ_OBJECTS`, `MAX_OBJECT_BYTES`(`ext-protocol`), `EngineLike.readGitObject`.
 - Produces:
 
   ```ts
@@ -273,7 +275,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   export interface RenamedFrom { readonly plainRel: string; readonly repoRel: string; readonly head: string; readonly percent: number }
   // GitItem: change?: 'modified' | 'added' | 'deleted' | 'renamed'; renamedFrom?: RenamedFrom
   export interface GitHost { /* + */ statWorkspaceFile(plainRel: string): Promise<{ size: number; mtimeMs: number } | undefined> }
-  export const CHANGE_PAIR_WAIT_MS = 300;
+  export const CHANGE_PAIR_WAIT_MS = 1000;
   // GitModel
   constructor(engine: GitModelEngine, host: GitHost, onChange: () => void, features: FeatureCache, options?: { waitMs?: number; pairLimits?: { deleted: number; added: number } });
   names(oid: string, plainRel: string): boolean; // now public: an item's own objects, or a renamed item's head at its old path
@@ -420,7 +422,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | `history` | `expect`에 `renamed`(`readHistorySummary`는 Task 5가 이미 읽는다) | 개수 |
 | `gitOpen` | 선택 `docPath`: 왼쪽 문서의 경로가 `/<docPath>`여야 한다(없으면 지금처럼 `path`) | `uriMatches`, `contentMatches` |
 | `historyOpen` | 선택 `oldPath`: 왼쪽이 `/<oldPath>`의 `sbuild-git` 문서여야 한다 | `opened`, `contentMatches`, `oldPathMatches` |
-| `gitQuickDiff {path, docPath, sha256, timeoutMs}`(새) | 작업 공간 파일 `path`를 편집기에 열고, `vscode.workspace.textDocuments`에 `/<docPath>`의 `sbuild-git` 문서가 생길 때까지 기다려 그 글의 SHA-256을 견준다. Task 1 S2에서 그 문서가 보이지 않았으면 이 단계를 만들지 않고, R1의 quick diff는 `quickDiffServed` 증가와 Task 4 규칙 시험으로 갈음한다(보고서에 적는다) | `opened`, `contentMatches` |
+| `gitQuickDiff {path, docPath, sha256, timeoutMs}`(새) | 작업 공간 파일 `path`를 편집기에 열고, `vscode.workspace.textDocuments`에 `/<docPath>`의 `sbuild-git` 문서가 생길 때까지 기다려 그 글의 SHA-256을 견준다. Task 1 S2에서 두 편집기 모두 고친 파일의 원본 문서가 0.5–0.8초 안에 보였다 | `opened`, `contentMatches` |
 | `writeFileBytes {path, base64}`(새) | 작업 공간에 바이트로 쓴다(바이너리 R4). 크기 상한 1 MiB | `bytes` |
 
 - 예제(`fixtures/m10/`): R1용 `docs/guide.md`(여러 줄), R2용 `src/engine.txt`(100줄, 큐가 60줄을 남긴 판과 30줄을 남긴 판을 `writeFile`로 쓴다), R3용 `src/small.txt`, R4용 `assets/logo.bin`(NUL이 든 4 KiB), R5용 `pkg/a/__init__.py`·`pkg/b/__init__.py`(빈 파일)와 `pkg/a/mod.py`·`pkg/b/mod.py`(내용 다름), R8용 커밋에서 바꿀 `lib/util.txt`. R6(b)의 65쌍은 큐가 `writeFile`로 만든다(이름 `r6b/n<k>.txt` → `r6b/m<k>.txt`, 줄 단위로 60–70%를 남김). 이름이 같은 66번째 쌍은 `r6b/a/same.txt` → `r6b/b/same.txt`이고 90%를 남긴다. 2단계가 그 쌍을 빼도 남은 수가 65 × 65라 3단계 상한을 넘는다. 기대 해시는 템플릿에 적는다. 기대 해시를 적는 파일에는 canary를 넣지 않는다(M4와 같다).
