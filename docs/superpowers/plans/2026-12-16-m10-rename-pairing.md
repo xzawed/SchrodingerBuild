@@ -421,7 +421,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | `gitSummary` | `expect`에 `renamed`(`GIT_SUMMARY_FIELDS`에 더한다) | 개수 |
 | `history` | `expect`에 `renamed`(`readHistorySummary`는 Task 5가 이미 읽는다) | 개수 |
 | `gitOpen` | 선택 `docPath`: 왼쪽 문서의 경로가 `/<docPath>`여야 한다(없으면 지금처럼 `path`) | `uriMatches`, `contentMatches` |
-| `historyOpen` | 선택 `oldPath`: 왼쪽이 `/<oldPath>`의 `sbuild-git` 문서여야 한다 | `opened`, `contentMatches`, `oldPathMatches` |
+| `historyOpen` | 선택 `oldPath`(`openChange`만): 왼쪽이 `/<oldPath>`의 `sbuild-git` 문서여야 한다 | `opened`, `contentMatches`, `oldPathMatches` |
 | `gitQuickDiff {path, docPath, sha256, timeoutMs}`(새) | 작업 공간 파일 `path`를 편집기에 열고, `vscode.workspace.textDocuments`에 `/<docPath>`의 `sbuild-git` 문서가 생길 때까지 기다려 그 글의 SHA-256을 견준다. Task 1 S2에서 두 편집기 모두 고친 파일의 원본 문서가 0.5–0.8초 안에 보였다 | `opened`, `contentMatches` |
 | `writeFileBytes {path, base64}`(새) | 작업 공간에 바이트로 쓴다(바이너리 R4). 크기 상한 1 MiB | `bytes`, `sha256`(쓴 바이트의 해시, 평문 아님) |
 

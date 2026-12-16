@@ -2826,14 +2826,14 @@ describe('M10 harness steps (Task 6)', () => {
     expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'head', sha256: SHA, unpairedOk: true, timeoutMs: 1000 })).toBe('steps.0.unpairedOk');
     expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'ours', docPath: 'b.txt', unpairedOk: true, timeoutMs: 1000 })).toBe('steps.0.unpairedOk');
     expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'head', docPath: 'b.txt', unpairedOk: 1, timeoutMs: 1000 })).toBe('steps.0.unpairedOk');
-    for (const command of ['openChange', 'compareWorkspace']) {
-      expect(one({ step: 'historyOpen', command, commit: 0, path: 'lib/helpers.txt', oldPath: 'lib/util.txt', expectSha256: [SHA, OTHER], timeoutMs: 1000 })).toMatchObject({
-        path: 'lib/helpers.txt',
-        oldPath: 'lib/util.txt',
-      });
-    }
+    expect(one({ step: 'historyOpen', command: 'openChange', commit: 0, path: 'lib/helpers.txt', oldPath: 'lib/util.txt', expectSha256: [SHA, OTHER], timeoutMs: 1000 })).toMatchObject({
+      path: 'lib/helpers.txt',
+      oldPath: 'lib/util.txt',
+    });
     // One document: no left side to name.
     expect(bad({ step: 'historyOpen', command: 'openVersion', commit: 0, file: 0, side: 'old', oldPath: 'a.txt', expectSha256: [SHA], timeoutMs: 1000 })).toBe('steps.0.oldPath');
+    // The workspace comparison's left side is the file's new version, never its old path (Bugbot on PR #251).
+    expect(bad({ step: 'historyOpen', command: 'compareWorkspace', commit: 0, path: 'lib/helpers.txt', oldPath: 'lib/util.txt', expectSha256: [SHA, OTHER], timeoutMs: 1000 })).toBe('steps.0.oldPath');
     expect(bad({ step: 'historyOpen', command: 'openChange', commit: 0, file: 0, oldPath: 'a\\b.txt', expectSha256: [SHA, OTHER], timeoutMs: 1000 })).toBe('steps.0.oldPath');
     // R9's first open only loads the list: no hashes, and then no left side to check either.
     expect(one({ step: 'historyOpen', command: 'openChange', commit: 5, file: 0, timeoutMs: 1000 })).toEqual({ step: 'historyOpen', command: 'openChange', commit: 5, file: 0, timeoutMs: 1000 });

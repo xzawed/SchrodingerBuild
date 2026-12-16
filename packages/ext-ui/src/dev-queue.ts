@@ -1645,8 +1645,9 @@ function parseStep(v: unknown, at: string): Step {
       const side = optStr(v, 'side', at, oneOf(HISTORY_OPEN_SIDES)) as HistoryOpenSide | undefined;
       if (side !== undefined && command !== 'openVersion') throw new QueueError(`${at}.side`);
       const oldPath = optStr(v, 'oldPath', at, isSafeRelPath);
-      // `openVersion` shows one document: there is no left side to name.
-      if (oldPath !== undefined && command === 'openVersion') throw new QueueError(`${at}.oldPath`);
+      // `openVersion` shows one document: there is no left side to name. `compareWorkspace`'s left side is the file's
+      // new version when it has one, so it is never the old path of a pair.
+      if (oldPath !== undefined && command !== 'openChange') throw new QueueError(`${at}.oldPath`);
       const hashes = v.expectSha256;
       const count = command === 'openVersion' ? 1 : 2;
       // M10: absent, the step only opens the tab; then there is no text to name a left side by either.
