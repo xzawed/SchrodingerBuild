@@ -414,8 +414,9 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   const openLog = async (m: HistoryModel, header: HistoryHeader, start: string, plainRel?: string): Promise<void> => {
     const latest = requests.ask();
     const page = await m.log(plainRel === undefined ? { start, skip: 0 } : { start, plainRel, skip: 0 });
-    if (isError(page)) return warn(historyErrorText(page));
+    // A dropped request says nothing, its error neither: the user is on the newer view.
     if (current() !== m || !latest()) return;
+    if (isError(page)) return warn(historyErrorText(page));
     generation++;
     show({
       generation,
@@ -533,8 +534,8 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     }
     const latest = requests.ask();
     const result = await m.compare(a.commit, b.commit, mode);
-    if (isError(result)) return warn(historyErrorText(result));
     if (current() !== m || !latest()) return;
+    if (isError(result)) return warn(historyErrorText(result));
     // Drawn with its pairs (M10 design 5.4): a log or comparison asked for meanwhile wins, whatever order they finish
     // in, and this comparison is dropped.
     let files = result.files;
