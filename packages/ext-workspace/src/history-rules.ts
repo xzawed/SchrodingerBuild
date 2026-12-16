@@ -59,15 +59,22 @@ export function treeItemId(generation: number, kind: 'h' | 'c' | 'f' | 'm' | 'e'
 }
 
 /**
- * Requests for a new view (a log or a comparison): `ask` returns whether that request is still the latest one asked.
- * The latest is shown whatever order they finish in; an older one still loading or pairing is dropped, its error too.
+ * Requests for a new view (a log or a comparison). A request is `live` until a newer one has been `shown`: then it is
+ * dropped, its error too, whether it was still loading, pairing or finishing later. A newer request that fails is
+ * never shown, so an older one still opens; one shown before a newer one finishes is replaced when that one shows.
  */
-export function requestLine(): { ask(): () => boolean } {
+export function requestLine(): { ask(): { live(): boolean; shown(): void } } {
   let asked = 0;
+  let shown = 0;
   return {
     ask: () => {
       const ticket = ++asked;
-      return () => asked === ticket;
+      return {
+        live: () => shown <= ticket,
+        shown: () => {
+          shown = Math.max(shown, ticket);
+        },
+      };
     },
   };
 }
