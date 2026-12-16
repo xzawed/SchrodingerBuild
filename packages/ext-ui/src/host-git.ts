@@ -16,8 +16,12 @@
  * - Resolve marking stages only regular files (or a deletion) under plain folders, in one `git add`: a folder (an
  *   embedded repository would become a gitlink), a symlink or a junction is refused, and a failing `add` writes no
  *   part of the index.
- * - An environment without variables that point git at another repository or add config, no terminal prompt and
- *   no lazy fetch.
+ * - An environment without variables that point git at another repository or add config, without pager, external
+ *   diff, trace, replace-ref and graft variables (any spelling), no terminal prompt and no lazy fetch (git 2.44+;
+ *   older git ignores `GIT_NO_LAZY_FETCH`). `GIT_GRAFT_FILE` names a file that does not exist in the empty hooks
+ *   folder, so a planted `info/grafts` changes no parents (M9 spike S1: `--no-replace-objects` does not turn grafts
+ *   off; a shallow clone's boundary stays).
+ * - Blob reads take `--no-replace-objects`: the bytes are those of the id that was checked.
  *
  * Every call goes through `runGit` (`execFile`, no shell); only the bare `git --version` has no guard. Paths and
  * object ids here are encrypted paths and git ids; they still never go into errors or logs.
@@ -35,7 +39,7 @@ import {
   isRepoPath,
   parseGitState,
 } from '@sbuild/ext-protocol';
-import { conflictStyleFrom, gitSupport, operationFrom, parsePorcelainV2, sameFolder } from './git-status.js';
+import { conflictStyleFrom, gitSupport, gitVersion, operationFrom, parsePorcelainV2, sameFolder } from './git-status.js';
 
 export interface GitContext {
   /** The clone (`record.clonePath`), resolved. */
@@ -49,6 +53,8 @@ export interface GitContext {
   emptyTree: string;
   /** Empty host folder for `core.hooksPath`. */
   hooksDir: string;
+  /** `git --version`: major, minor, patch. */
+  version: readonly [number, number, number];
 }
 
 const TIMEOUT_MS = 30_000;
@@ -94,12 +100,21 @@ export function withoutGitPointers(env: NodeJS.ProcessEnv, alsoRemove: readonly 
 }
 
 /**
- * `base` (the process environment by default) without repository pointers (`withoutGitPointers`), plus ours. Returns
+ * Variables that would page output, run an external diff, change diff options, move the replace-ref namespace or
+ * name a grafts file (design M9 5.2). `GIT_TRACE*` goes by prefix. `spawnGit` sets its own `GIT_GRAFT_FILE`.
+ */
+const NOT_FOR_GIT = ['GIT_PAGER', 'PAGER', 'GIT_EXTERNAL_DIFF', 'GIT_DIFF_OPTS', 'GIT_REPLACE_REF_BASE', 'GIT_GRAFT_FILE'];
+
+/**
+ * `base` (the process environment by default) without repository pointers (`withoutGitPointers`), the variables in
+ * `NOT_FOR_GIT` and those starting with `GIT_TRACE` (each in any case), plus ours. Returns
  * a new object; `base` is not changed. Used by `spawnGit` here and by `commitsBehindUpstream` in `repo.ts`.
  */
 export function scrubbedGitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = withoutGitPointers(base, ['GIT_TERMINAL_PROMPT', 'GIT_NO_LAZY_FETCH', ...NOT_FOR_GIT]);
+  for (const key of Object.keys(env)) if (key.toUpperCase().startsWith('GIT_TRACE')) delete env[key];
   return {
-    ...withoutGitPointers(base, ['GIT_TERMINAL_PROMPT', 'GIT_NO_LAZY_FETCH']),
+    ...env,
     GIT_TERMINAL_PROMPT: '0',
     // Partial clones: `cat-file` must not ask the remote for a missing object (git 2.44+; older git ignores it).
     GIT_NO_LAZY_FETCH: '1',
@@ -111,7 +126,7 @@ export function guardArgs(ctx: Pick<GitContext, 'hooksDir' | 'emptyTree'>): stri
   return ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${ctx.hooksDir}`, `--attr-source=${ctx.emptyTree}`, '--literal-pathspecs'];
 }
 
-interface RunResult {
+export interface RunResult {
   /** Exit code; `undefined` when git did not run to an exit (not found, timeout, output over `maxBuffer`). */
   code: number | undefined;
   /** On `overflow`, the first `maxBuffer` bytes of the output. */
@@ -121,7 +136,7 @@ interface RunResult {
   overflow: boolean;
 }
 
-interface RunOptions {
+export interface RunOptions {
   input?: string;
   maxBuffer?: number;
 }
@@ -139,7 +154,8 @@ function spawnGit(hooksDir: string, argv: string[], opts: RunOptions = {}): Prom
         // Never the clone: a working directory the container can write must not be where git is looked up or runs.
         // (Measured: Node 24 / libuv 1.51 on Windows did not search it; this does not rely on that.)
         cwd: hooksDir,
-        env: scrubbedGitEnv(),
+        // No grafts: the hooks folder is checked empty before the first guarded call, so this file does not exist.
+        env: { ...scrubbedGitEnv(), GIT_GRAFT_FILE: join(hooksDir, 'no-grafts') },
         encoding: 'buffer',
         windowsHide: true,
         timeout: TIMEOUT_MS,
@@ -211,9 +227,11 @@ export async function openGitContext(clonePath: string, hooksDir: string): Promi
   const version = await spawnGit(hooks, ['--version']);
   if (version.notFound) return { unavailable: 'no-git' };
   if (version.code !== 0) return { unavailable: 'failed' };
-  const support = gitSupport(version.stdout.toString('utf8'));
+  const versionText = version.stdout.toString('utf8');
+  const support = gitSupport(versionText);
   if (support === 'too-old') return { unavailable: 'git-too-old' };
-  if (support === 'unknown') return { unavailable: 'failed' };
+  const versionNumbers = gitVersion(versionText);
+  if (support === 'unknown' || versionNumbers === undefined) return { unavailable: 'failed' };
 
   const cwd = resolve(clonePath);
   const target: GitTarget = { cwd, hooksDir: hooks };
@@ -236,7 +254,7 @@ export async function openGitContext(clonePath: string, hooksDir: string): Promi
   const emptyTree = tree.stdout.toString('utf8').trim();
   if (!isObjectId(emptyTree) || emptyTree.length !== (format === 'sha1' ? 40 : 64)) return { unavailable: 'failed' };
 
-  return { cwd, gitDir: resolve(gitDir), commonDir: resolve(commonDir), objectFormat: format, emptyTree, hooksDir: hooks };
+  return { cwd, gitDir: resolve(gitDir), commonDir: resolve(commonDir), objectFormat: format, emptyTree, hooksDir: hooks, version: versionNumbers };
 }
 
 export interface GitStateLimits {
@@ -288,7 +306,7 @@ export async function readGitState(ctx: GitContext, seq: number, limits: GitStat
   return (await readStateOnce(ctx, seq, cap)) ?? { seq, available: false, reason: 'failed' };
 }
 
-class GitOutputError extends Error {
+export class GitOutputError extends Error {
   constructor(what: string) {
     super(`unexpected git ${what} output`);
     this.name = 'GitOutputError';
@@ -325,7 +343,7 @@ async function readBatch(
   maxBytes: number,
   result: Map<string, Buffer | 'too-large' | 'missing'>,
 ): Promise<void> {
-  const check = await runGit(ctx, ['cat-file', '--batch-check'], { input: `${ids.join('\n')}\n` });
+  const check = await runGit(ctx, ['--no-replace-objects', 'cat-file', '--batch-check'], { input: `${ids.join('\n')}\n` });
   if (check.code !== 0) throw new GitOutputError('cat-file --batch-check');
   const lines = check.stdout.toString('utf8').split('\n');
   if (lines.length !== ids.length + 1 || lines[ids.length] !== '') throw new GitOutputError('cat-file --batch-check');
@@ -345,7 +363,7 @@ async function readBatch(
   });
   if (wanted.length === 0) return;
 
-  const read = await runGit(ctx, ['cat-file', '--batch'], {
+  const read = await runGit(ctx, ['--no-replace-objects', 'cat-file', '--batch'], {
     input: `${wanted.map((w) => w.id).join('\n')}\n`,
     maxBuffer: MAX_READ_OBJECTS * (maxBytes + 1024),
   });

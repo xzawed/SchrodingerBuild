@@ -246,11 +246,17 @@ export function parsePorcelainV2(out: Buffer, maxEntries = MAX_GIT_ENTRIES): Par
   return { entries, skipped, truncated: total > maxEntries };
 }
 
+/** Major, minor and patch from `git --version` output (a missing patch is 0); `undefined` when it does not parse. */
+export function gitVersion(versionOutput: string): readonly [number, number, number] | undefined {
+  const match = /^git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(versionOutput.trim());
+  if (match === null) return undefined;
+  return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
+}
+
 /** `git --version` output against `MIN_GIT_VERSION` (global `--attr-source` needs 2.41). */
 export function gitSupport(versionOutput: string): 'ok' | 'too-old' | 'unknown' {
-  const match = /^git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(versionOutput.trim());
-  if (match === null) return 'unknown';
-  const version = [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
+  const version = gitVersion(versionOutput);
+  if (version === undefined) return 'unknown';
   for (let k = 0; k < MIN_GIT_VERSION.length; k++) {
     if (version[k] !== MIN_GIT_VERSION[k]) return version[k] > MIN_GIT_VERSION[k] ? 'ok' : 'too-old';
   }

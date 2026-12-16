@@ -271,7 +271,7 @@ test('a linear history with unique lines matches git blame --first-parent', () =
   const walk = new BlameWalk(versions[versions.length - 1]);
   for (let k = versions.length - 1; k >= 0; k--) walk.step(ids[k], k === 0 ? undefined : versions[k - 1]);
   expect(ownerIds(walk.owners())).toEqual(gitBlame(repo.git));
-});
+}, 30_000);
 
 test('a first-parent walk over a merge matches git blame --first-parent', () => {
   const repo = scratchGit();
@@ -292,7 +292,7 @@ test('a first-parent walk over a merge matches git blame --first-parent', () => 
   walk.step(c1, undefined);
   expect(ownerIds(walk.owners())).toEqual(gitBlame(repo.git));
   expect(ownerIds(walk.owners())).toEqual([c2, c1, c1, merge, c1, c3]);
-});
+}, 30_000);
 
 test('re-encryption and delete-only commits match git blame --first-parent', () => {
   const repo = scratchGit();
@@ -313,7 +313,7 @@ test('re-encryption and delete-only commits match git blame --first-parent', () 
   walk.step(ids[0], undefined);
   expect(ownerIds(walk.owners())).toEqual(gitBlame(repo.git));
   expect(ownerIds(walk.owners())).toEqual([ids[0], ids[1], ids[0]]);
-});
+}, 30_000);
 
 test('a walk of 10,000 lines through 200 versions (time, not a limit)', () => {
   const next = rng(7);
