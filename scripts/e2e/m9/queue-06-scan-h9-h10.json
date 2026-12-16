@@ -97,11 +97,6 @@
         },
         {
           "kind": "git",
-          "label": "clone-b",
-          "path": "{{work}}/clones/b"
-        },
-        {
-          "kind": "git",
           "label": "bare",
           "path": "{{work}}/bare/m9.git"
         },

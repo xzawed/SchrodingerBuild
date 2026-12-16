@@ -219,8 +219,8 @@
       "command": "sbuild.history.compare",
       "args": [
         {
-          "a": "wt",
-          "b": "wt-side",
+          "a": "refs/heads/wt",
+          "b": "refs/heads/wt-side",
           "mode": "since-base"
         }
       ],
@@ -249,8 +249,8 @@
       "command": "sbuild.history.compare",
       "args": [
         {
-          "a": "wt",
-          "b": "wt-side",
+          "a": "refs/heads/wt",
+          "b": "refs/heads/wt-side",
           "mode": "tips"
         }
       ],

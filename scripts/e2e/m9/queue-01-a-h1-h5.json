@@ -288,8 +288,8 @@
       "command": "sbuild.history.compare",
       "args": [
         {
-          "a": "main",
-          "b": "side",
+          "a": "refs/heads/main",
+          "b": "refs/heads/side",
           "mode": "tips"
         }
       ],
@@ -331,8 +331,8 @@
       "command": "sbuild.history.compare",
       "args": [
         {
-          "a": "main",
-          "b": "side",
+          "a": "refs/heads/main",
+          "b": "refs/heads/side",
           "mode": "since-base"
         }
       ],

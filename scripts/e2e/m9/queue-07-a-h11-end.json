@@ -155,6 +155,7 @@
         "9c355b9c08a16137a170a9285384c1817077be6222b85412a2bc69fd5f809590",
         "d848fbd5377861f11820c7dfc87b1c95704a0fd39847f88ad77219a034c5369c"
       ],
+      "keepOpen": true,
       "timeoutMs": 120000,
       "window": "container"
     },
@@ -179,6 +180,7 @@
     {
       "step": "historyEndWatch",
       "reopenSha256": "18c237ede80ae5b7c24bab901be71f53ac0e0f8ecfd129db5631442b89fd9580",
+      "expectOpen": 4,
       "timeoutMs": 600000,
       "window": "container"
     },

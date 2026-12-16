@@ -35,7 +35,7 @@
       "path": "old-name.txt",
       "expect": {
         "view": "file",
-        "commits": 3
+        "commits": 4
       },
       "timeoutMs": 180000,
       "window": "container"
@@ -73,11 +73,11 @@
     {
       "step": "historyOpen",
       "command": "openChange",
-      "commit": 3,
-      "file": 0,
+      "commit": 1,
+      "path": "new-name.txt",
       "expectSha256": [
-        "347c214ceb11beac1c6e7b9f0d45ea98031e5a926491fce6cb0262bd0a82c55d",
-        "715f795370ce822021e89134213410fbeb31c7aa68ab7372f760a87668ba8d62"
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "a8ffd257658a41ebf34e416d7685025e536141741f838d61f890a64dc62bcd10"
       ],
       "timeoutMs": 120000,
       "window": "container"
@@ -87,8 +87,8 @@
       "command": "sbuild.history.compare",
       "args": [
         {
-          "a": "main",
-          "b": "side",
+          "a": "refs/heads/main",
+          "b": "refs/heads/side",
           "mode": "since-base"
         }
       ],
@@ -105,8 +105,8 @@
       "command": "sbuild.history.compare",
       "args": [
         {
-          "a": "side",
-          "b": "main",
+          "a": "refs/heads/side",
+          "b": "refs/heads/main",
           "mode": "tips"
         }
       ],

@@ -690,8 +690,9 @@ export type Step = Common &
      * `sbuild.history.<command>` with `{ commit, file }` (`openVersion`: and the side); reads the new tab's documents
      * (the workspace side as the editor holds it) and compares their SHA-256 with `expectSha256` (old, new; one for
      * `openVersion`). A list of several files is in host git's order of the ENCRYPTED paths, which differs per
-     * project: there `path` finds the file by the tab's `sbuild-git:` path (in memory only). Logs `opened`,
-     * `contentMatches` and, with `path`, the index found.
+     * project: there `path` finds the file by the tab's `sbuild-git:` path (in memory only). Clean tabs that show a
+     * `sbuild-git:` document are closed first (unless `keepOpen`), so the command opens a new tab even for a pair an
+     * earlier step showed. Logs `opened`, `contentMatches` and, with `path`, the index found.
      */
     | {
         step: 'historyOpen';
@@ -702,6 +703,8 @@ export type Step = Common &
         path?: string;
         side?: HistoryOpenSide;
         expectSha256: string[];
+        /** Keep the tabs that show a `sbuild-git:` document open (H11's second comparison); by default they are closed first. */
+        keepOpen?: true;
         timeoutMs: number;
       }
     /**
@@ -715,9 +718,10 @@ export type Step = Common &
     /**
      * Before `stopEditing`: counts the open history documents (`h.` queries, each URI once), then listens in the
      * background until the window closes or `timeoutMs`: each one whose text becomes `reopenSha256` is logged as an
-     * event, and at the first, `WS.historySummary`'s view and whether it has a blame. The step itself ends at once.
+     * event, and at the first, `WS.historySummary`'s view and whether it has a blame. The step itself ends at once;
+     * with `expectOpen` it passes only when that many are open.
      */
-    | { step: 'historyEndWatch'; reopenSha256: string; timeoutMs: number }
+    | { step: 'historyEndWatch'; reopenSha256: string; expectOpen?: number; timeoutMs: number }
   );
 export type StepName = Step['step'];
 
@@ -1525,7 +1529,7 @@ function parseStep(v: unknown, at: string): Step {
       return drop({ ...common, step: 'history', command, path, args, expect: historyExpect(v.expect, `${at}.expect`), timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS) });
     }
     case 'historyOpen': {
-      keys('command', 'commit', 'file', 'path', 'side', 'expectSha256', 'timeoutMs');
+      keys('command', 'commit', 'file', 'path', 'side', 'expectSha256', 'keepOpen', 'timeoutMs');
       const command = str(v, 'command', at, oneOf(HISTORY_OPEN_COMMANDS)) as HistoryOpenCommand;
       const side = optStr(v, 'side', at, oneOf(HISTORY_OPEN_SIDES)) as HistoryOpenSide | undefined;
       if (side !== undefined && command !== 'openVersion') throw new QueueError(`${at}.side`);
@@ -1542,6 +1546,7 @@ function parseStep(v: unknown, at: string): Step {
         ...fileOrPath(v, at),
         side,
         expectSha256: [...(hashes as string[])],
+        keepOpen: optTrue(v, 'keepOpen', at),
         timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
       });
     }
@@ -1558,13 +1563,14 @@ function parseStep(v: unknown, at: string): Step {
       keys('channel');
       return { ...common, step: 'historyCanary', channel: str(v, 'channel', at, oneOf(HISTORY_CANARY_CHANNELS)) as HistoryCanaryChannel };
     case 'historyEndWatch':
-      keys('reopenSha256', 'timeoutMs');
-      return {
+      keys('reopenSha256', 'expectOpen', 'timeoutMs');
+      return drop({
         ...common,
         step: 'historyEndWatch',
         reopenSha256: str(v, 'reopenSha256', at, (x) => SHA256_HEX.test(x)),
+        expectOpen: optInt(v, 'expectOpen', at, 1, 1_000),
         timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
-      };
+      });
     case 'markerCheck':
       keys('expect', 'control', 'minStaged');
       return drop({

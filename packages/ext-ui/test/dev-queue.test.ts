@@ -2574,6 +2574,8 @@ describe('M9 harness steps (Task 10)', () => {
     expect(one({ step: 'historyOpenCommit', commit: 5, expectDiffs: 100, timeoutMs: 1000 })).toEqual({ step: 'historyOpenCommit', commit: 5, expectDiffs: 100, timeoutMs: 1000 });
     for (const channel of ['subject', 'email', 'ref']) expect(one({ step: 'historyCanary', channel })).toEqual({ step: 'historyCanary', channel });
     expect(one({ step: 'historyEndWatch', reopenSha256: SHA, timeoutMs: 1000 })).toEqual({ step: 'historyEndWatch', reopenSha256: SHA, timeoutMs: 1000 });
+    expect(one({ step: 'historyEndWatch', reopenSha256: SHA, expectOpen: 4, timeoutMs: 1000 })).toMatchObject({ expectOpen: 4 });
+    expect(one({ step: 'historyOpen', command: 'openChange', commit: 0, file: 1, expectSha256: [SHA, OTHER], keepOpen: true, timeoutMs: 1000 })).toMatchObject({ keepOpen: true });
     expect(one({ step: 'plantHistory' })).toEqual({ step: 'plantHistory' });
     expect(one({ step: 'unplantHistory' })).toEqual({ step: 'unplantHistory' });
   });
@@ -2628,6 +2630,8 @@ describe('M9 harness steps (Task 10)', () => {
     expect(bad({ ...base, command: 'openVersion', file: 0 })).toBe('steps.0.expectSha256');
     expect(bad({ ...base, command: 'openCommit', file: 0 })).toBe('steps.0.command');
     expect(bad({ step: 'historyOpenCommit', commit: 0, expectDiffs: 101, timeoutMs: 1000 })).toBe('steps.0.expectDiffs');
+    expect(bad({ ...base, file: 0, keepOpen: false })).toBe('steps.0.keepOpen');
+    expect(bad({ step: 'historyEndWatch', reopenSha256: SHA, expectOpen: 0, timeoutMs: 1000 })).toBe('steps.0.expectOpen');
   });
 
   it('historyCanary has the three git channels only; historyEndWatch needs a SHA-256', () => {
@@ -2754,6 +2758,19 @@ describe('M9 queue templates', () => {
     const written = q1.steps.filter((s) => s.step === 'writeFile').findIndex((s) => s.step === 'writeFile' && s.path === 'dir with space/a#b?.txt');
     expect(written).toBe(0);
     expect(count(fixture) + 1).toBe(100);
+  });
+  it('show and compare name refs in full (plan Task 9), or HEAD', () => {
+    for (const { f, q } of parsed()) {
+      for (const s of q.steps) {
+        if (s.step !== 'history' || s.args === undefined) continue;
+        const names = s.command === 'sbuild.history.show' ? (s.args as string[]) : [(s.args[0] as { a: string }).a, (s.args[0] as { b: string }).b];
+        for (const name of names) expect(name === 'HEAD' || name.startsWith('refs/heads/'), `${f} ${name}`).toBe(true);
+      }
+    }
+  });
+  it('H11 expects its four history documents open', () => {
+    const watch = parsed().flatMap(({ q }) => q.steps).find((s) => s.step === 'historyEndWatch');
+    expect(watch?.step === 'historyEndWatch' && watch.expectOpen).toBe(4);
   });
   it('every plantHistory is undone in the same window, before the session ends', () => {
     for (const { f, q } of parsed()) {

@@ -376,6 +376,14 @@ function multiDiffSides(input: unknown): Array<[vscode.Uri, vscode.Uri]> | undef
   return out;
 }
 
+/** Closes the clean tabs (text, comparison, multi-diff) that show a `sbuild-git:` document. */
+async function closeGitDocTabs(): Promise<void> {
+  for (const tab of allTabs()) {
+    if (tab.isDirty || !tabUris(tab.input).some((u) => u.scheme === GIT_SCHEME)) continue;
+    await withTimeout(vscode.window.tabGroups.close(tab, true), 10_000).catch(() => false);
+  }
+}
+
 /** Every document URI a tab shows. */
 function tabUris(input: unknown): vscode.Uri[] {
   if (input instanceof vscode.TabInputTextDiff) return [input.original, input.modified];
@@ -2517,6 +2525,8 @@ class Harness {
     let sides: vscode.Uri[] | undefined;
     let index: number | undefined;
     try {
+      // A pair an earlier step showed would be brought forward with no tab event (Grok review of PR #242).
+      if (step.keepOpen !== true) await closeGitDocTabs();
       if (step.path === undefined) {
         sides = (await this.openHistoryTab(step, step.file ?? 0, deadline))?.sides;
       } else {
@@ -2608,7 +2618,12 @@ class Harness {
       await sleep(250);
     }
     if (added.length === 0) return { ok: false, opened: false, error: 'NoTab', ...tabShapes(), elapsedMs: msSince(t0) };
-    const pairs = multiDiffSides(added[0].input) ?? [];
+    // The tab may list its comparisons after it opens.
+    let pairs = multiDiffSides(added[0].input) ?? [];
+    while (pairs.length === 0 && performance.now() < deadline) {
+      await sleep(250);
+      pairs = multiDiffSides(added[0].input) ?? [];
+    }
     const pending = new Set(pairs.flat());
     const unavailable = new Set<vscode.Uri>();
     while (pending.size > 0 && performance.now() < deadline) {
@@ -2693,7 +2708,7 @@ class Harness {
     });
     const timer = setTimeout(() => listener.dispose(), step.timeoutMs);
     this.ctx.ext.subscriptions.push(listener, { dispose: () => clearTimeout(timer) });
-    return { ok: watched.size > 0, open: watched.size };
+    return { ok: step.expectOpen === undefined ? watched.size > 0 : watched.size === step.expectOpen, open: watched.size, expectOpen: step.expectOpen };
   }
 
   /** H8: beside the marker folder, outside every clone (gpg.program is a path, run without a shell). */
