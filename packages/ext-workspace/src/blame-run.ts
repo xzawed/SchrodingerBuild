@@ -111,8 +111,8 @@ function reasonOf(read: Exclude<VersionRead, { kind: 'text' }>): BlameBoundaryRe
 
 /**
  * How many versions the walk's next read may hold: within its 200 versions, and within what is left of its 32 MiB at
- * the most a compared version holds (`MAX_MERGE_BYTES`). 0: the walk stops at the limit before reading more, so the
- * plaintext one walk decrypts stays within both (a version over 1 MiB is read once, to find it too large).
+ * the most a compared version holds (`MAX_MERGE_BYTES`). 0: the walk stops at the limit before reading more. The model
+ * does not decrypt a version over that cap (it is `too-large` from its size), so what one walk decrypts stays within both.
  */
 function readRoom(run: Pick<Run, 'versions' | 'bytes'>): number {
   return Math.max(0, Math.min(BLAME_MAX_VERSIONS - run.versions, Math.floor((BLAME_MAX_BYTES - run.bytes) / MAX_MERGE_BYTES)));
@@ -466,7 +466,8 @@ export class BlameRunner {
     const plainRel = state.target.plainRel;
     if (!run.reads.has(oid)) {
       run.since = this.model.keysGeneration();
-      run.reads = await this.model.versions(chain(), plainRel);
+      // A version over the per-version cap is not decrypted: it stops the walk as too-large either way.
+      run.reads = await this.model.versions(chain(), plainRel, MAX_MERGE_BYTES);
       if (this.#over(state, run)) return 'no-session';
     }
     let read = run.reads.get(oid) ?? FAILED_READ;
@@ -477,7 +478,7 @@ export class BlameRunner {
       if (this.#over(state, run)) return 'no-session';
       const waiting = [...run.reads].filter(([, version]) => version.kind === 'waiting-keys').map(([id]) => id);
       run.since = this.model.keysGeneration();
-      const again = await this.model.versions(waiting, plainRel);
+      const again = await this.model.versions(waiting, plainRel, MAX_MERGE_BYTES);
       if (this.#over(state, run)) return 'no-session';
       for (const [id, version] of again) run.reads.set(id, version);
       read = run.reads.get(oid) ?? FAILED_READ;
