@@ -241,7 +241,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   export function readFileFeatures(files: WorkspaceFiles, cache: FeatureCache, plainRels: readonly string[], cancelled: () => boolean): Promise<FeatureRead[]>;
   ```
 
-- [ ] **Step 1: 실패하는 시험.** 가짜 엔진(인자를 적고, 정해 둔 평문이나 `missing-key`를 돌려준다)과 가짜 호스트(호출을 적고 지연을 준다).
+- [x] **Step 1: 실패하는 시험.** 가짜 엔진(인자를 적고, 정해 둔 평문이나 `missing-key`를 돌려준다)과 가짜 호스트(호출을 적고 지연을 준다).
   - `blobs are read in the given order, MAX_READ_OBJECTS per call, one call at a time`: 20개를 주면 호출이 8·8·4개이고, 동시에 도는 호출은 하나, 호출에 든 ID 순서가 준 순서.
   - `readGitObject gets each blob with its own path`: 엔진이 받은 (데이터, 경로)가 준 짝과 같다.
   - `a failed call is retried after yielding and then succeeds`: 첫 두 호출이 실패(`{ ok: false, reason: 'failed' }`)하고 셋째가 성공하면 모두 `features`, `sleep`이 100·400으로 불림.
@@ -253,10 +253,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `workspace files larger than any readable blob are not read`: `stat` 크기가 `MAX_WORKSPACE_CANDIDATE_BYTES + 1`이면 `read`를 부르지 않고 `excluded`. 일반 파일이 아니면(`stat`이 `undefined`) `excluded`. `read`가 실패하면 `unreadable`.
   - `the cache drops the oldest past its caps`: 항목 수와 추정 메모리 각각의 상한.
   - `clear cancels a read in flight and caches nothing from it`: 호출 중에 `cancelled`가 참이 되면 남은 결과가 `cancelled`이고 캐시에 들지 않는다.
-- [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-workspace test test/pair-reads.test.ts` → FAIL.
-- [ ] **Step 3: 구현.** `readBlobFeatures`는 캐시에 없는 것만 `MAX_READ_OBJECTS`개씩 차례로 `fetch`하고, 한 호출을 마친 뒤 다음을 보낸다. 실패한 항목은 그 묶음 뒤에 "계획에서 정한 값"의 간격으로 다시 읽는다. `pairFeatures`에 `yieldNow`(`setImmediate`)를 넘겨 입력 1 MiB마다 차례를 넘기고, 특징 하나를 만든 뒤에도 넘긴다. 엔진의 평문 버퍼는 특징을 만든 뒤 들고 있지 않는다.
-- [ ] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter sbuild-workspace test`, `pnpm typecheck` → PASS.
-- [ ] **Step 5: 커밋.** `feat(ext-workspace): M10 Task 3 짝짓기 읽기와 특징 캐시`.
+- [x] **Step 2: 실패 확인.** `pnpm --filter sbuild-workspace test test/pair-reads.test.ts` → FAIL.
+- [x] **Step 3: 구현.** `readBlobFeatures`는 캐시에 없는 것만 `MAX_READ_OBJECTS`개씩 차례로 `fetch`하고, 한 호출을 마친 뒤 다음을 보낸다. 실패한 항목은 그 묶음 뒤에 "계획에서 정한 값"의 간격으로 다시 읽는다. `pairFeatures`에 `yieldNow`(`setImmediate`)를 넘겨 입력 1 MiB마다 차례를 넘기고, 특징 하나를 만든 뒤에도 넘긴다. 엔진의 평문 버퍼는 특징을 만든 뒤 들고 있지 않는다.
+- [x] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter sbuild-workspace test`, `pnpm typecheck` → PASS.
+- [x] **Step 5: 커밋.** `feat(ext-workspace): M10 Task 3 짝짓기 읽기와 특징 캐시`.
 
 ### Task 4: 변경 목록의 짝 (`sbuild-workspace`)
 
