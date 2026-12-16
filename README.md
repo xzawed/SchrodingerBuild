@@ -30,7 +30,7 @@
 SchrodingerBuild encrypts every file in a repository, whatever the language, and encrypts the file and folder names too. In the repository, its history and every clone, file contents and names are ciphertext; Git's own metadata, such as commit messages, stays readable. Developers edit the code decrypted inside a disposable dev container, and builds decrypt it inside short-lived containers. Without a key from your own key server, the files in a copy of the repository are unreadable.
 
 > [!NOTE]
-> **Pre-release.** Working today: the cryptography library, the self-hosted key server, the editor extension for Cursor and VS Code (edit, run, test and debug inside a container; readable Git diff and merge in the container window), and the `sbuild` command (sealed builds and protected runs). You build the extension and the command from this repository; publishing a GitHub release uploads the VSIX and the packed CLI. GitHub releases are marked as pre-releases until the server is verified on a hosted deployment (Railway + Supabase); so far it has been measured only with `docker compose` ([phase-1 verdict](docs/superpowers/reports/2026-12-13-phase1-verdict.md)). See the [roadmap](#roadmap).
+> **Pre-release.** Working today: the cryptography library, the self-hosted key server, the editor extension for Cursor and VS Code (edit, run, test and debug inside a container; readable Git diff, merge, history, blame and branch comparison in the container window), and the `sbuild` command (sealed builds and protected runs). You build the extension and the command from this repository; publishing a GitHub release uploads the VSIX and the packed CLI. GitHub releases are marked as pre-releases until the server is verified on a hosted deployment (Railway + Supabase); so far it has been measured only with `docker compose` ([phase-1 verdict](docs/superpowers/reports/2026-12-13-phase1-verdict.md)). See the [roadmap](#roadmap).
 
 ## Why
 
@@ -225,6 +225,7 @@ flowchart LR
   M3A --> M3B["✅ M3-B<br/>Run, test, debug<br/>in the editor"]
   M3B --> M4["✅ M4<br/>Git diff<br/>and merge"]
   M4 --> M5["✅ M5<br/>Node.js, C/C++,<br/>Java, C#"]
+  M4 --> M9["✅ M9<br/>Git history<br/>and blame"]
   M1 -.-> M6["🗓️ M6<br/>Cloud deployment<br/>check"]
   M3A -.-> DC["🗓️ Deploy credentials<br/>unattended runs"]
 ```
@@ -239,6 +240,7 @@ flowchart LR
 | Run, test and debug inside the editor's container: Go, Python and Rust; forwarded ports on localhost only | M3-B | ✅ Done |
 | Readable Git diff and merge for encrypted files, shown only in the container window | M4 | ✅ Done |
 | More languages: Node.js (TypeScript), C/C++, Java, C# | M5 | ✅ Done |
+| Readable Git history (file and commit history, blame, branch comparison), shown only in the container window | M9 | ✅ Done |
 | The same server image on Railway + Supabase, checked end to end | M6 | 🗓️ Not started |
 | Deploy credentials for unattended runs that can open build output but not source | — | 🗓️ Not started |
 
@@ -394,7 +396,7 @@ spikes/                                  discarded prototypes, not built or test
 | What does the server expose? Which error codes and limits apply? | [docs/server.md](docs/server.md) |
 | What exactly is the file format, and how are names encrypted? | [docs/crypto.md](docs/crypto.md) |
 | How do I operate the server? Where may plaintext remain on a PC? | [docs/operations/](docs/operations/), [plaintext-locations.md](docs/operations/plaintext-locations.md) |
-| Why is it designed this way? | [Overall design](docs/superpowers/specs/2026-10-26-schrodinger-build-design.md), [editor design (M2)](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md), [sealed build and run (M3-A)](docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md), [dev loop (M3-B)](docs/superpowers/specs/2026-11-28-m3b-dev-loop-design.md), [Git diff and merge (M4)](docs/superpowers/specs/2026-11-29-m4-git-diff-merge-design.md) |
+| Why is it designed this way? | [Overall design](docs/superpowers/specs/2026-10-26-schrodinger-build-design.md), [editor design (M2)](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md), [sealed build and run (M3-A)](docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md), [dev loop (M3-B)](docs/superpowers/specs/2026-11-28-m3b-dev-loop-design.md), [Git diff and merge (M4)](docs/superpowers/specs/2026-11-29-m4-git-diff-merge-design.md), [Git history (M9)](docs/superpowers/specs/2026-12-16-m9-history-compare-design.md) |
 | How was it verified? | End-to-end measurement reports in [docs/superpowers/reports/](docs/superpowers/reports/) |
 | Which settings exist? | [`.env.example`](.env.example) |
 
