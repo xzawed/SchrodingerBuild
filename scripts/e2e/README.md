@@ -502,6 +502,7 @@ node scripts/e2e/m3b.mjs cleanup --profile m10c
 - 알림은 컨테이너 쪽 확장이 띄워 하네스가 볼 수 없다. `WS.gitSummary`의 `pairNotices`(이번 세션에 띄운 이름 바꿈 알림 수, 까닭마다 한 번)로 센다. 그래서 R6 (a)와 (b)는 세션을 나눈다.
 - R6 (a)의 읽기 상한(지운 쪽 256)은 호스트 상태의 순서(**암호화된** 경로 순)로 앞의 것을 읽는다. 어느 파일이 짝이 될지는 프로젝트마다 다르므로, `gitOpen` 표본 셋은 `unpairedOk`다. 비교로 열린 표본은 옛 경로와 해시가 맞아야 하고, 작업 공간 파일로 열린 표본은 읽지 않은 쪽(짝 아님, `paired: false`)이다. 보고서에 몇 개가 짝이었는지 적는다. 드라이버는 `continueOnFail` 단계가 실패해도 종료 코드 3으로 끝내므로, M10 큐는 `continueOnFail`을 쓰지 않는다.
 - R10의 "열린 짝 비교가 다시 열기 문구로 바뀜"은 `historyEndWatch` 단계 뒤의 사건 기록(`changed`)이 `expectOpen`(2)에 닿아야 한다(M9 H11과 같다). 드라이버가 이것도 본다(`m3b-log.mjs`의 `endWatchShortfalls`). 닿지 않으면 그 단계를 실패로 세고 종료 코드 3이다.
+- 세션을 다시 연 뒤에는 기록·비교·quick diff 단계 앞에 `gitSummary`를 둔다. UI는 컨테이너에 첫 git 상태를 넘기기 전까지 기록 명령에 `no-session`으로 답하고 로그도 남기지 않는다(`GitLoop.withGit`). 첫 Cursor 측정(2026-12-16)에서 R10의 다시 연 직후 `history`가 이 경쟁에 져 180초 동안 보기가 없었다. 시험("a step that reads the container comes after a session start…")이 큐마다 이 순서를 본다.
 - R6의 "`sbuild-ui` 로그에 경로 없음"은 R11이 본다. R11의 이름 바꿈은 이름 canary가 든 파일을 옮기고, 05의 검색이 프로필 로그를 포함한다.
 
 | 큐 | 창 | 재는 것 | 큐 앞에 할 것 |

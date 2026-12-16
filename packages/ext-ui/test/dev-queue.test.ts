@@ -3093,13 +3093,19 @@ describe('M10 queue templates', () => {
     expect(watches).toHaveLength(1);
     expect(watches[0]).toMatchObject({ reopenSha256: sha(text as string), expectOpen: 2 });
   });
-  it('a step that reads the container comes after a session start', () => {
+  it('a step that reads the container comes after a session start, and a git or history read after its first git state', () => {
     for (const { f, q } of parsed()) {
       let started = false;
+      // The UI answers history commands no-session until it has handed the container its first git state
+      // (GitLoop.withGit); a gitSummary that matched waits for it. Cursor run 2026-12-16: a history step right after a
+      // reopen lost that race and showed no view.
+      let stated = false;
       q.steps.forEach((s, i) => {
         if (s.step === 'waitFor' && s.condition.kind === 'wsEngineRunning') started = true;
-        if (s.step === 'stopEditing') started = false;
+        if (s.step === 'stopEditing') started = stated = false;
         if (['history', 'historyOpen', 'historyOpenCommit', 'gitSummary', 'gitOpen', 'gitQuickDiff'].includes(s.step)) expect(started, `${f} step ${i}`).toBe(true);
+        if (['history', 'historyOpen', 'historyOpenCommit', 'gitOpen', 'gitQuickDiff'].includes(s.step)) expect(stated, `${f} step ${i} before a gitSummary`).toBe(true);
+        if (s.step === 'gitSummary') stated = true;
       });
     }
   });

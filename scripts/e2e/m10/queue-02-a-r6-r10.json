@@ -689,6 +689,17 @@
       "window": "container"
     },
     {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
       "step": "history",
       "command": "sbuild.history.show",
       "args": [
