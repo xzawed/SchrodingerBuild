@@ -21,11 +21,12 @@ import {
 
 // The code under test spawns git through `execFile`; the recorder wraps it to see every argument list, its stdin, its
 // options, and (for one test) to rewrite what git printed.
+const real = vi.hoisted(() => ({ execFile: undefined as unknown as typeof import('node:child_process').execFile }));
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
+  real.execFile = actual.execFile;
   return { ...actual, execFile: vi.fn(actual.execFile) };
 });
-const real = await vi.importActual<typeof import('node:child_process')>('node:child_process');
 
 // Real git (CI: ubuntu-latest); every test starts many git processes.
 const GIT_TIMEOUT_MS = 120_000;
