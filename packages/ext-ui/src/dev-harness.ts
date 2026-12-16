@@ -12,7 +12,7 @@ import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { HEADER_LENGTH, TAG_LENGTH, encryptPath, isEncrypted, parseHeader, zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
-import { UI_REPO, WS, WS_EXTENSION_ID, type PingResult } from '@sbuild/ext-protocol';
+import { type HistorySummary, UI_REPO, WS, WS_EXTENSION_ID, type PingResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs } from './container.js';
 import { GIT_EMPTY_HOOKS } from './container-window.js';
@@ -60,6 +60,13 @@ import {
   insideFolder,
   markerCheckResult,
   m4DerivedCanary,
+  m9DerivedCanary,
+  HISTORY_PATH_SEARCH,
+  HISTORY_PLANT_ATTRIBUTES,
+  HISTORY_PLANT_SIGNATURE,
+  historyPlant,
+  historyMatches,
+  readHistorySummary,
   parseCachedRaw,
   plantCommands,
   readGitSummary,
@@ -139,6 +146,12 @@ const GIT_POLL_MS = 1_000;
 const CACHED_RAW_MAX_BUFFER = 64 * 1024 * 1024;
 const MARKER_KINDS = ['fsmonitor', 'clean', 'post-index-change'] as const;
 const M4_CONTENT_CHANNELS = ['head', 'ours', 'theirs'] as const;
+/** M9: the scan values of the `historyCanary` channels. */
+const M9_SCAN_VALUES = [
+  ['m9CanarySubject', 'subject'],
+  ['m9CanaryEmail', 'email'],
+  ['m9CanaryRef', 'ref'],
+] as const;
 
 /**
  * Every git this harness starts gets `harnessGitEnv`: a launching shell's `GIT_DIR` and the like would otherwise send
@@ -333,9 +346,74 @@ function schemeLabel(uri: vscode.Uri): string {
   return ['file', 'vscode-remote', 'sbuild-git', 'untitled', 'git'].includes(uri.scheme) ? uri.scheme : 'other';
 }
 
+/** M9: the history command `historyOpenCommit` calls (ext-workspace `HISTORY_COMMANDS.openCommit`). */
+const HISTORY_OPEN_COMMIT = 'sbuild.history.openCommit';
+/** M9: how every product line of a `sbuild-git:` document starts (failure, reopen, key wait; ext-workspace `viewText`). */
+const PRODUCT_LINE = '(SchrodingerBuild:';
+/** M9: a history document's query, `h.<commit>.<blob>` (ext-workspace `historyQuery`). */
+const HISTORY_QUERY = /^h\.[0-9a-f]{40,64}\.[0-9a-f]{40,64}$/;
+/** M9: how long `historyOpen` with `path` waits for one index's tab before it takes the list as ended. */
+const PATH_SEARCH_WAIT_MS = 5_000;
+
+const isHistoryDoc = (uri: vscode.Uri): boolean => uri.scheme === GIT_SCHEME && HISTORY_QUERY.test(uri.query);
+
+function allTabs(): vscode.Tab[] {
+  return vscode.window.tabGroups.all.flatMap((g) => [...g.tabs]);
+}
+
+/**
+ * The (original, modified) pairs of a multi-diff tab. `TabInputTextMultiDiff` (`textDiffs`) is newer than the API
+ * types this package builds against (1.125), so it is read by shape.
+ */
+function multiDiffSides(input: unknown): Array<[vscode.Uri, vscode.Uri]> | undefined {
+  const diffs = (input as { textDiffs?: unknown } | undefined)?.textDiffs;
+  if (!Array.isArray(diffs)) return undefined;
+  const out: Array<[vscode.Uri, vscode.Uri]> = [];
+  for (const d of diffs) {
+    const { original, modified } = (d ?? {}) as { original?: unknown; modified?: unknown };
+    if (original instanceof vscode.Uri && modified instanceof vscode.Uri) out.push([original, modified]);
+  }
+  return out;
+}
+
+/** Every document URI a tab shows. */
+function tabUris(input: unknown): vscode.Uri[] {
+  if (input instanceof vscode.TabInputTextDiff) return [input.original, input.modified];
+  if (input instanceof vscode.TabInputText) return [input.uri];
+  return (multiDiffSides(input) ?? []).flat();
+}
+
+/**
+ * The sides of the tab a history command opened or brought forward, from the tab events during the call: the last
+ * opened tab of the kind with a `sbuild-git:` side, else the one of the changed tabs that is active (the command showed
+ * a tab that was already open). Undefined until there is one.
+ */
+function historyTabSides(events: ReadonlyArray<{ tab: vscode.Tab; opened: boolean }>, want: 'diff' | 'text'): { sides: vscode.Uri[]; opened?: vscode.Tab } | undefined {
+  const sidesOf = (tab: vscode.Tab): vscode.Uri[] | undefined => {
+    const input = tab.input;
+    const uris = want === 'diff' ? (input instanceof vscode.TabInputTextDiff ? [input.original, input.modified] : undefined) : input instanceof vscode.TabInputText ? [input.uri] : undefined;
+    return uris?.some((u) => u.scheme === GIT_SCHEME) ? uris : undefined;
+  };
+  const opened = events.filter((e) => e.opened && sidesOf(e.tab) !== undefined);
+  const last = opened[opened.length - 1]?.tab;
+  if (last !== undefined) return { sides: sidesOf(last) as vscode.Uri[], opened: last };
+  const active = events.find((e) => !e.opened && e.tab.isActive && sidesOf(e.tab) !== undefined);
+  return active === undefined ? undefined : { sides: sidesOf(active.tab) as vscode.Uri[] };
+}
+
+/** A history summary's log fields: counts and codes; `runs` itself only when short. */
+function historyLogFields(summary: HistorySummary | undefined): Record<string, unknown> {
+  if (summary === undefined) return {};
+  const { blame, ...counts } = summary;
+  if (blame === undefined) return counts;
+  const { runs, ...rest } = blame;
+  return { ...counts, blame: { ...rest, runCount: runs.length, ...(runs.length <= 40 ? { runs } : {}) } };
+}
+
 function tabKind(input: unknown): string {
   if (input instanceof vscode.TabInputTextDiff) return 'diff';
   if (input instanceof vscode.TabInputText) return 'text';
+  if (multiDiffSides(input) !== undefined) return 'multiDiff';
   if (input === undefined) return 'none';
   return 'other';
 }
@@ -903,6 +981,20 @@ class Harness {
         return this.plantJunction();
       case 'unplantJunction':
         return this.unplantJunction();
+      case 'history':
+        return this.history(step);
+      case 'historyOpen':
+        return this.historyOpen(step);
+      case 'historyOpenCommit':
+        return this.historyOpenCommit(step);
+      case 'historyCanary':
+        return this.historyCanary(step);
+      case 'historyEndWatch':
+        return this.historyEndWatch(step);
+      case 'plantHistory':
+        return this.plantHistory();
+      case 'unplantHistory':
+        return this.unplantHistory();
     }
   }
 
@@ -1310,6 +1402,21 @@ class Harness {
         needles.push(...textNeedles('m4CanaryName', name));
         names = [...(names ?? []), { category: 'm4CanaryName', text: name }];
         summary.m4CanaryName = true;
+      }
+    }
+    const m9Values = M9_SCAN_VALUES.filter(([value]) => values.includes(value));
+    if (m9Values.length > 0) {
+      const seed = this.queue.m4Seed;
+      if (seed === undefined) {
+        wipeNeedles(needles);
+        return { error: 'NoM4Seed' };
+      }
+      for (const [value, channel] of m9Values) {
+        const text = m9DerivedCanary(seed, channel);
+        needles.push(...textNeedles(value, text));
+        // A branch is also a file under `.git/refs` (and a log under `.git/logs/refs`).
+        if (channel === 'ref') names = [...(names ?? []), { category: value, text }];
+        summary[value] = true;
       }
     }
     if (values.includes('session')) {
@@ -2358,6 +2465,304 @@ class Harness {
     await rm(this.junctionOutside, { recursive: true, force: true });
     await rm(this.junctionHashFile, { force: true });
     return { ok: unchanged && st?.isSymbolicLink() === true, unchanged, wasLink: st?.isSymbolicLink() === true };
+  }
+
+  // ---- M9 (Task 10) ----------------------------------------------------------------------------
+
+  /**
+   * A container `sbuild.history.*` command, then `WS.historySummary` until it matches. The summary is numbers and codes
+   * only; `runs` is logged when short (they are counts and ranks).
+   */
+  private async history(step: Extract<Step, { step: 'history' }>): Promise<Result> {
+    const command = step.command;
+    const args: unknown[] = step.path === undefined ? [...(step.args ?? [])] : [this.containerUri(step.path)];
+    this.containerUri('.');
+    const t0 = performance.now();
+    try {
+      if (command === 'sbuild.history.blame' && step.path !== undefined) {
+        // The summary's blame is the active editor's.
+        const doc = await withTimeout(vscode.workspace.openTextDocument(args[0] as vscode.Uri), 10_000);
+        await withTimeout(vscode.window.showTextDocument(doc, { preview: false }), 10_000);
+      }
+      // Without a command, polling only.
+      if (command !== undefined) await withTimeout(vscode.commands.executeCommand<unknown>(command, ...args), step.timeoutMs);
+    } catch {
+      return { ok: false, command, matched: false, error: performance.now() - t0 >= step.timeoutMs ? 'Timeout' : 'CommandFailed', elapsedMs: msSince(t0) };
+    }
+    let polls = 0;
+    let last: HistorySummary | undefined;
+    for (;;) {
+      polls += 1;
+      const raw = await withTimeout(vscode.commands.executeCommand<unknown>(WS.historySummary), WS_CALL_TIMEOUT_MS).catch(() => undefined);
+      const summary = readHistorySummary(raw);
+      if (summary !== undefined) last = summary;
+      const matched = summary !== undefined && historyMatches(summary, step.expect);
+      if (matched || performance.now() - t0 >= step.timeoutMs) {
+        const error = matched ? undefined : last === undefined ? 'NoSummary' : 'Timeout';
+        return { ok: matched, command, matched, ...historyLogFields(last), error, polls, elapsedMs: msSince(t0) };
+      }
+      await sleep(GIT_POLL_MS);
+    }
+  }
+
+  /**
+   * `sbuild.history.<command>` with list indexes; the tab it opened or brought forward (any group), then each side read
+   * as M4 `gitOpen` reads its document, compared with the expected hash. Neither text nor hash is logged.
+   */
+  private async historyOpen(step: Extract<Step, { step: 'historyOpen' }>): Promise<Result> {
+    this.containerUri('.');
+    const command = step.command;
+    const t0 = performance.now();
+    const deadline = t0 + step.timeoutMs;
+    let sides: vscode.Uri[] | undefined;
+    let index: number | undefined;
+    try {
+      if (step.path === undefined) {
+        sides = (await this.openHistoryTab(step, step.file ?? 0, deadline))?.sides;
+      } else {
+        const want = `/${step.path}`;
+        for (let i = 0; i < HISTORY_PATH_SEARCH && sides === undefined && performance.now() < deadline; i++) {
+          // Past the list's end the command opens nothing: a short wait ends the search there.
+          const found = await this.openHistoryTab(step, i, Math.min(deadline, performance.now() + PATH_SEARCH_WAIT_MS));
+          if (found === undefined) break;
+          if (found.sides.some((u) => u.scheme === GIT_SCHEME && u.path === want)) {
+            sides = found.sides;
+            index = i;
+          } else if (found.opened !== undefined && !found.opened.isDirty) {
+            await withTimeout(vscode.window.tabGroups.close(found.opened, true), 10_000).catch(() => false);
+          }
+        }
+      }
+    } catch {
+      return { ok: false, command, opened: false, error: performance.now() >= deadline ? 'Timeout' : 'CommandFailed', elapsedMs: msSince(t0) };
+    }
+    if (sides === undefined) return { ok: false, command, opened: false, error: step.path === undefined ? 'NoTab' : 'NoSuchPath', ...tabShapes(), elapsedMs: msSince(t0) };
+    const contents: string[] = [];
+    for (let i = 0; i < sides.length; i++) contents.push(await this.gitDocContent(sides[i], step.expectSha256[i], deadline));
+    const contentMatches = contents.map((c) => c === 'Matches');
+    return {
+      ok: contentMatches.every(Boolean),
+      command,
+      opened: true,
+      schemes: sides.map(schemeLabel),
+      contentMatches,
+      contentReasons: contents.map((c) => (c === 'Matches' ? 'ok' : c)),
+      index,
+      elapsedMs: msSince(t0),
+    };
+  }
+
+  /**
+   * One history command on list index `file`, and the tab it opened or brought forward (`opened`: the tab when this
+   * call opened it). Undefined when no such tab came by `deadline`.
+   */
+  private async openHistoryTab(
+    step: Extract<Step, { step: 'historyOpen' }>,
+    file: number,
+    deadline: number,
+  ): Promise<{ sides: vscode.Uri[]; opened?: vscode.Tab } | undefined> {
+    const want = step.command === 'openVersion' ? 'text' : 'diff';
+    const events: Array<{ tab: vscode.Tab; opened: boolean }> = [];
+    const listener = vscode.window.tabGroups.onDidChangeTabs((e) => {
+      for (const tab of e.opened) events.push({ tab, opened: true });
+      for (const tab of e.changed) events.push({ tab, opened: false });
+    });
+    try {
+      const arg = { commit: step.commit, file };
+      const args = step.side === undefined ? [arg] : [arg, step.side];
+      await withTimeout(vscode.commands.executeCommand<unknown>(`sbuild.history.${step.command}`, ...args), Math.max(1_000, deadline - performance.now()));
+      for (;;) {
+        const found = historyTabSides(events, want);
+        if (found !== undefined || performance.now() >= deadline) return found;
+        await sleep(250);
+      }
+    } finally {
+      listener.dispose();
+    }
+  }
+
+  /**
+   * Closes the multi-diff tabs, opens a commit's whole change, and reads every side of the new tab: a side whose text
+   * still starts with a product line (`(SchrodingerBuild:` failure, reopen or key wait) at the deadline is a state side.
+   * `readMs` is from the command until every side read as content.
+   */
+  private async historyOpenCommit(step: Extract<Step, { step: 'historyOpenCommit' }>): Promise<Result> {
+    this.containerUri('.');
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        if (multiDiffSides(tab.input) !== undefined && !tab.isDirty) await withTimeout(vscode.window.tabGroups.close(tab, true), 10_000).catch(() => false);
+      }
+    }
+    const before = new Set(allTabs().filter((t) => multiDiffSides(t.input) !== undefined));
+    const t0 = performance.now();
+    const deadline = t0 + step.timeoutMs;
+    try {
+      await withTimeout(vscode.commands.executeCommand<unknown>(HISTORY_OPEN_COMMIT, { commit: step.commit }), step.timeoutMs);
+    } catch {
+      return { ok: false, opened: false, error: performance.now() >= deadline ? 'Timeout' : 'CommandFailed', elapsedMs: msSince(t0) };
+    }
+    let added: vscode.Tab[] = [];
+    for (;;) {
+      added = allTabs().filter((t) => !before.has(t) && multiDiffSides(t.input) !== undefined);
+      if (added.length > 0 || performance.now() >= deadline) break;
+      await sleep(250);
+    }
+    if (added.length === 0) return { ok: false, opened: false, error: 'NoTab', ...tabShapes(), elapsedMs: msSince(t0) };
+    const pairs = multiDiffSides(added[0].input) ?? [];
+    const pending = new Set(pairs.flat());
+    const unavailable = new Set<vscode.Uri>();
+    while (pending.size > 0 && performance.now() < deadline) {
+      const left = Math.max(1_000, deadline - performance.now());
+      await Promise.all(
+        [...pending].map(async (uri) => {
+          const text = await this.docText(uri, left);
+          if (text === undefined) unavailable.add(uri);
+          else unavailable.delete(uri);
+          if (text !== undefined && !text.startsWith(PRODUCT_LINE)) pending.delete(uri);
+        }),
+      );
+      if (pending.size > 0) await sleep(500);
+    }
+    const readMs = msSince(t0);
+    const stateSides = [...pending].filter((u) => !unavailable.has(u)).length;
+    const diffs = pairs.length;
+    return {
+      ok: added.length === 1 && diffs === step.expectDiffs && pending.size === 0,
+      opened: true,
+      tabs: added.length,
+      diffs,
+      expectDiffs: step.expectDiffs,
+      stateSides,
+      unavailableSides: [...pending].filter((u) => unavailable.has(u)).length,
+      readMs: pending.size === 0 ? readMs : undefined,
+      elapsedMs: readMs,
+    };
+  }
+
+  /** The text of a document this host has, else opened through it (bounded); undefined when it cannot get one. */
+  private async docText(uri: vscode.Uri, timeoutMs: number): Promise<string | undefined> {
+    const key = uri.toString();
+    const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
+    if (open !== undefined) return open.getText();
+    const doc = await withTimeout(vscode.workspace.openTextDocument(uri), timeoutMs).catch(() => undefined);
+    return doc?.getText();
+  }
+
+  /** The channel's canary into the host clone's git, from memory; the canary is never logged. */
+  private async historyCanary(step: Extract<Step, { step: 'historyCanary' }>): Promise<Result> {
+    const channel = step.channel;
+    const seed = this.queue.m4Seed;
+    if (seed === undefined) return { ok: false, channel, done: false, error: 'NoM4Seed' };
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, channel, done: false, error: 'NoClone' };
+    const canary = m9DerivedCanary(seed, channel);
+    const args =
+      channel === 'subject'
+        ? ['commit', '--allow-empty', '-m', canary]
+        : channel === 'email'
+          ? ['-c', `user.email=${canary}@canary.invalid`, 'commit', '--allow-empty', '-m', 'm9']
+          : ['branch', `m9-${canary}`, 'HEAD'];
+    const t0 = performance.now();
+    const exitCode = await exitCodeOf(['git', '-C', clone, ...args], undefined, HOST_GIT_TIMEOUT_MS);
+    return { ok: exitCode === 0, channel, done: exitCode === 0, exitCode, elapsedMs: msSince(t0) };
+  }
+
+  /**
+   * Counts the open history documents and listens, past this step, for each to become the reopen line. A window that
+   * closes takes the harness's memory, so every change is its own log record.
+   */
+  private async historyEndWatch(step: Extract<Step, { step: 'historyEndWatch' }>): Promise<Result> {
+    this.containerUri('.');
+    const watched = new Set<string>();
+    for (const tab of allTabs()) for (const uri of tabUris(tab.input)) if (isHistoryDoc(uri)) watched.add(uri.toString());
+    const changed = new Set<string>();
+    let first = true;
+    const listener = vscode.workspace.onDidChangeTextDocument((e) => {
+      const key = e.document.uri.toString();
+      if (!watched.has(key) || changed.has(key) || sha256(e.document.getText()) !== step.reopenSha256) return;
+      changed.add(key);
+      const record: Record<string, unknown> = { type: 'historyEndWatch', changed: changed.size, open: watched.size };
+      if (!first) {
+        void this.log.write(record);
+        return;
+      }
+      first = false;
+      void withTimeout(vscode.commands.executeCommand<unknown>(WS.historySummary), 5_000)
+        .then(readHistorySummary, () => undefined)
+        .then((summary) => this.log.write({ ...record, summary: summary !== undefined, view: summary?.view, blame: summary?.blame !== undefined }));
+    });
+    const timer = setTimeout(() => listener.dispose(), step.timeoutMs);
+    this.ctx.ext.subscriptions.push(listener, { dispose: () => clearTimeout(timer) });
+    return { ok: watched.size > 0, open: watched.size };
+  }
+
+  /** H8: beside the marker folder, outside every clone (gpg.program is a path, run without a shell). */
+  private get historyGpgScript(): string {
+    return join(dirname(this.markerDir), 'm9-gpg.sh');
+  }
+
+  /** The clone's hook and attributes files for the H8 plant, under the common git dir; undefined when it is not safe. */
+  private async historyPlantFiles(clone: string): Promise<{ hook: string; attributes: string } | undefined> {
+    const hooks = await this.hooksFolder(clone);
+    return hooks === undefined ? undefined : { hook: join(hooks, 'post-checkout'), attributes: join(dirname(hooks), 'info', 'attributes') };
+  }
+
+  /** How many of the H8 plant's parts (each config entry, the attributes, the hook) are in the clone now. */
+  private async historyPlantedParts(clone: string, files: { hook: string; attributes: string }): Promise<number> {
+    const plant = historyPlant(this.markerDir, this.historyGpgScript);
+    let parts = 0;
+    for (const [key, value] of plant.config) if ((await this.localConfig(clone, key)) === value) parts += 1;
+    if ((await readFile(files.attributes, 'utf8').catch(() => undefined)) === HISTORY_PLANT_ATTRIBUTES) parts += 1;
+    const hook = await lstat(files.hook).catch(() => undefined);
+    if (hook?.isFile() === true && (await readFile(files.hook, 'utf8').catch(() => '')).includes(HISTORY_PLANT_SIGNATURE)) parts += 1;
+    return parts;
+  }
+
+  private async plantHistory(): Promise<Result> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, error: 'NoClone' };
+    const files = await this.historyPlantFiles(clone);
+    if (files === undefined) return { ok: false, error: 'NoHooksFolder' };
+    const plant = historyPlant(this.markerDir, this.historyGpgScript);
+    const exists = (path: string) => lstat(path).then(
+      () => true,
+      (err: unknown) => !isMissing(err),
+    );
+    let there = (await exists(files.hook)) || (await exists(files.attributes));
+    for (const [key] of plant.config) there ||= (await this.localConfig(clone, key)) !== undefined;
+    if (there) return { ok: false, error: 'AlreadyThere' };
+    await mkdir(this.markerDir, { recursive: true });
+    await writeFile(this.historyGpgScript, plant.gpgScript, { mode: 0o755 });
+    await mkdir(dirname(files.hook), { recursive: true });
+    await writeFile(files.hook, plant.hook, { mode: 0o755 });
+    await mkdir(dirname(files.attributes), { recursive: true });
+    await writeFile(files.attributes, plant.attributes);
+    let configured = true;
+    for (const [key, value] of plant.config) {
+      configured &&= (await exitCodeOf(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'config', '--local', key, value], undefined, CHECK_TIMEOUT_MS)) === 0;
+    }
+    const parts = await this.historyPlantedParts(clone, files);
+    const all = plant.config.length + 2;
+    return { ok: configured && parts === all, planted: parts === all, parts };
+  }
+
+  /** Removes each H8 part that is still what `plantHistory` wrote, and the gpg script. */
+  private async unplantHistory(): Promise<Result> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, error: 'NoClone' };
+    const files = await this.historyPlantFiles(clone);
+    if (files === undefined) return { ok: false, error: 'NoHooksFolder' };
+    const plant = historyPlant(this.markerDir, this.historyGpgScript);
+    for (const [key, value] of plant.config) {
+      if ((await this.localConfig(clone, key)) !== value) continue;
+      await exitCodeOf(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'config', '--local', '--unset', key], undefined, CHECK_TIMEOUT_MS);
+    }
+    if ((await readFile(files.attributes, 'utf8').catch(() => undefined)) === HISTORY_PLANT_ATTRIBUTES) await rm(files.attributes, { force: true });
+    const hook = await lstat(files.hook).catch(() => undefined);
+    if (hook?.isFile() === true && (await readFile(files.hook, 'utf8').catch(() => '')).includes(HISTORY_PLANT_SIGNATURE)) await rm(files.hook, { force: true });
+    if ((await readFile(this.historyGpgScript, 'utf8').catch(() => '')).includes(HISTORY_PLANT_SIGNATURE)) await rm(this.historyGpgScript, { force: true });
+    const parts = await this.historyPlantedParts(clone, files);
+    return { ok: parts === 0, planted: parts > 0, parts };
   }
 
   /** Counts the marker files by kind and removes them. */

@@ -1,0 +1,274 @@
+{
+  "runId": "m9-wt-h12-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      },
+      "switchTimeoutMs": 1800000,
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "wt/h12.txt",
+      "content": "m9 wt v1\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "untracked": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m9 wt v1"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "writeFile",
+      "path": "wt/h12.txt",
+      "content": "m9 wt v2\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-a",
+        "-m",
+        "m9 wt v2"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "writeFile",
+      "path": "wt/h12.txt",
+      "content": "m9 wt v3\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-a",
+        "-m",
+        "m9 wt v3"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.file",
+      "path": "wt/h12.txt",
+      "expect": {
+        "view": "file",
+        "commits": 3
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 0,
+      "file": 0,
+      "expectSha256": [
+        "0309f94f62613d3c4519ea7f7e19739f3b5c2a31003f95dbd8c27304aa762fc4",
+        "782c9fae89c9c4c1987b7c54b3cc852a45bb3ee9a09c3534b039129dbe6b7e4d"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "switch",
+        "-c",
+        "wt-side"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "wt/side.txt",
+      "content": "m9 wt side\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "untracked": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m9 wt side"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "switch",
+        "wt"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.compare",
+      "args": [
+        {
+          "a": "wt",
+          "b": "wt-side",
+          "mode": "since-base"
+        }
+      ],
+      "expect": {
+        "view": "compare",
+        "files": 1,
+        "bases": "one"
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 0,
+      "file": 0,
+      "expectSha256": [
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "0935a1e3fc69efba23f6ac433baf11a73815f6b48fbcbbd6bc80a259304067cb"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.compare",
+      "args": [
+        {
+          "a": "wt",
+          "b": "wt-side",
+          "mode": "tips"
+        }
+      ],
+      "expect": {
+        "view": "compare",
+        "files": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}

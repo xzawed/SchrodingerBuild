@@ -22,6 +22,12 @@ import {
   gitActionResult,
   gitBlobId,
   m4DerivedCanary,
+  m9DerivedCanary,
+  HISTORY_CANARY_CHANNELS,
+  HISTORY_PLANT_SIGNATURE,
+  historyMatches,
+  historyPlant,
+  readHistorySummary,
   cloneHooksFolder,
   harnessGitEnv,
   insideFolder,
@@ -2525,5 +2531,249 @@ describe('M8 lldb-dap measurement (Task 4)', () => {
     expect(readFileSync(join(old, 'src', 'main.rs'), 'utf8')).toBe('fn main() {}\n');
     const cargo = readFileSync(join(old, 'Cargo.toml'), 'utf8');
     for (const line of ['name = "m8-old-image"', 'version = "0.1.0"', 'edition = "2021"']) expect(cargo).toContain(line);
+  });
+});
+
+// M9 Task 10: the history measurement steps (design 7.2, plan Task 10).
+describe('M9 harness steps (Task 10)', () => {
+  const one = (step: Record<string, unknown>) => parseQueue({ runId: 'x', steps: [step] }).steps[0];
+  const bad = (step: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [step] }));
+  const SHA = 'ab'.repeat(32);
+  const OTHER = 'cd'.repeat(32);
+
+  it('parses the five new steps and the two plant steps', () => {
+    expect(one({ step: 'history', command: 'sbuild.history.file', path: 'src/main.txt', expect: { view: 'file', commits: 3 }, timeoutMs: 1000, window: 'container' })).toEqual({
+      step: 'history',
+      command: 'sbuild.history.file',
+      path: 'src/main.txt',
+      expect: { view: 'file', commits: 3 },
+      timeoutMs: 1000,
+      window: 'container',
+    });
+    expect(one({ step: 'history', command: 'sbuild.history.show', args: ['HEAD'], expect: { more: false }, timeoutMs: 1000 })).toMatchObject({ args: ['HEAD'] });
+    expect(
+      one({ step: 'history', command: 'sbuild.history.compare', args: [{ a: 'main', b: 'side', mode: 'since-base' }], expect: { bases: 'one', files: 1 }, timeoutMs: 1000 }),
+    ).toMatchObject({ args: [{ a: 'main', b: 'side', mode: 'since-base' }], expect: { bases: 'one', files: 1 } });
+    expect(one({ step: 'history', expect: { blame: { uncommitted: 1, runs: [[2, 0], [1, -1], [3, -2]] } }, timeoutMs: 1000 })).toEqual({
+      step: 'history',
+      expect: { blame: { uncommitted: 1, runs: [[2, 0], [1, -1], [3, -2]] } },
+      timeoutMs: 1000,
+    });
+    expect(one({ step: 'historyOpen', command: 'openChange', commit: 2, file: 0, expectSha256: [SHA, OTHER], timeoutMs: 1000 })).toEqual({
+      step: 'historyOpen',
+      command: 'openChange',
+      commit: 2,
+      file: 0,
+      expectSha256: [SHA, OTHER],
+      timeoutMs: 1000,
+    });
+    expect(one({ step: 'historyOpen', command: 'compareWorkspace', commit: 0, path: 'dir with space/a#b?.txt', expectSha256: [SHA, OTHER], timeoutMs: 1000 })).toMatchObject({
+      path: 'dir with space/a#b?.txt',
+    });
+    expect(one({ step: 'historyOpen', command: 'openVersion', commit: 1, file: 3, side: 'old', expectSha256: [SHA], timeoutMs: 1000 })).toMatchObject({ side: 'old' });
+    expect(one({ step: 'historyOpenCommit', commit: 5, expectDiffs: 100, timeoutMs: 1000 })).toEqual({ step: 'historyOpenCommit', commit: 5, expectDiffs: 100, timeoutMs: 1000 });
+    for (const channel of ['subject', 'email', 'ref']) expect(one({ step: 'historyCanary', channel })).toEqual({ step: 'historyCanary', channel });
+    expect(one({ step: 'historyEndWatch', reopenSha256: SHA, timeoutMs: 1000 })).toEqual({ step: 'historyEndWatch', reopenSha256: SHA, timeoutMs: 1000 });
+    expect(one({ step: 'plantHistory' })).toEqual({ step: 'plantHistory' });
+    expect(one({ step: 'unplantHistory' })).toEqual({ step: 'unplantHistory' });
+  });
+
+  it('history calls only the sbuild.history commands a user calls, and more', () => {
+    for (const command of ['sbuild.git.open', 'sbuild.history.openCommit', 'sbuild.history.blameShowCommit', 'workbench.action.closeAllEditors', 'sbuild.ws.historySummary']) {
+      expect(bad({ step: 'history', command, expect: { commits: 1 }, timeoutMs: 1000 })).toBe('steps.0.command');
+    }
+    expect(one({ step: 'history', command: 'sbuild.history.more', expect: { commits: 51 }, timeoutMs: 1000 })).toMatchObject({ command: 'sbuild.history.more' });
+  });
+
+  it('file and blame take a path; show and compare take their one argument, so no QuickPick waits', () => {
+    expect(bad({ step: 'history', command: 'sbuild.history.file', expect: { commits: 1 }, timeoutMs: 1000 })).toBe('steps.0.path');
+    expect(bad({ step: 'history', command: 'sbuild.history.show', path: 'a.txt', args: ['HEAD'], expect: { commits: 1 }, timeoutMs: 1000 })).toBe('steps.0.path');
+    expect(bad({ step: 'history', path: 'a.txt', expect: { commits: 1 }, timeoutMs: 1000 })).toBe('steps.0.path');
+    expect(bad({ step: 'history', command: 'sbuild.history.show', expect: { commits: 1 }, timeoutMs: 1000 })).toBe('steps.0.args');
+    expect(bad({ step: 'history', command: 'sbuild.history.compare', expect: { commits: 1 }, timeoutMs: 1000 })).toBe('steps.0.args');
+    expect(bad({ step: 'history', command: 'sbuild.history.file', path: 'a.txt', args: ['HEAD'], expect: { commits: 1 }, timeoutMs: 1000 })).toBe('steps.0.args');
+    expect(bad({ step: 'history', command: 'sbuild.history.show', args: ['a..b'], expect: { commits: 1 }, timeoutMs: 1000 })).toBe('steps.0.args');
+    expect(bad({ step: 'history', command: 'sbuild.history.show', args: ['HEAD', 'main'], expect: { commits: 1 }, timeoutMs: 1000 })).toBe('steps.0.args');
+    const compare = (arg: unknown) => bad({ step: 'history', command: 'sbuild.history.compare', args: [arg], expect: { files: 1 }, timeoutMs: 1000 });
+    expect(compare({ a: 'main', b: 'side', mode: 'merge' })).toBe('steps.0.args.0.mode');
+    expect(compare({ a: 'main', b: 'side', mode: 'tips', extra: 1 })).toBe('steps.0.args.0.extra');
+    expect(compare({ a: '-x', b: 'side', mode: 'tips' })).toBe('steps.0.args.0.a');
+    expect(compare('main')).toBe('steps.0.args');
+  });
+
+  it('a history expect names only summary fields, with their types', () => {
+    const expectAt = (expect: unknown) => bad({ step: 'history', command: 'sbuild.history.more', expect, timeoutMs: 1000 });
+    expect(expectAt({})).toBe('steps.0.expect');
+    expect(expectAt({ title: 'x' })).toBe('steps.0.expect.title');
+    expect(expectAt({ view: 'graph' })).toBe('steps.0.expect.view');
+    expect(expectAt({ commits: -1 })).toBe('steps.0.expect.commits');
+    expect(expectAt({ more: 'no' })).toBe('steps.0.expect.more');
+    expect(expectAt({ bases: 'two' })).toBe('steps.0.expect.bases');
+    expect(expectAt({ blame: {} })).toBe('steps.0.expect.blame');
+    expect(expectAt({ blame: { boundaryReason: 'gone' } })).toBe('steps.0.expect.blame.boundaryReason');
+    expect(expectAt({ blame: { runs: [[0, 1]] } })).toBe('steps.0.expect.blame.runs');
+    expect(expectAt({ blame: { runs: [[1, -3]] } })).toBe('steps.0.expect.blame.runs');
+    expect(expectAt({ blame: { runs: [[1, 0, 2]] } })).toBe('steps.0.expect.blame.runs');
+    expect(expectAt({ blame: { waitingKeys: 1 } })).toBe('steps.0.expect.blame.waitingKeys');
+  });
+
+  it('historyOpen takes one of file or path, and as many hashes as the tab has sides', () => {
+    const base = { step: 'historyOpen', command: 'openChange', commit: 0, expectSha256: [SHA, OTHER], timeoutMs: 1000 };
+    expect(bad({ ...base })).toBe('steps.0.file');
+    expect(bad({ ...base, file: 0, path: 'a.txt' })).toBe('steps.0.file');
+    expect(bad({ ...base, path: '../a.txt' })).toBe('steps.0.path');
+    expect(bad({ ...base, file: 0, side: 'old' })).toBe('steps.0.side');
+    expect(bad({ ...base, file: 0, expectSha256: [SHA] })).toBe('steps.0.expectSha256');
+    expect(bad({ ...base, file: 0, expectSha256: [SHA, 'x'] })).toBe('steps.0.expectSha256');
+    expect(bad({ ...base, command: 'openVersion', file: 0 })).toBe('steps.0.expectSha256');
+    expect(bad({ ...base, command: 'openCommit', file: 0 })).toBe('steps.0.command');
+    expect(bad({ step: 'historyOpenCommit', commit: 0, expectDiffs: 101, timeoutMs: 1000 })).toBe('steps.0.expectDiffs');
+  });
+
+  it('historyCanary has the three git channels only; historyEndWatch needs a SHA-256', () => {
+    for (const channel of ['head', 'name', 'body', 'tag']) expect(bad({ step: 'historyCanary', channel })).toBe('steps.0.channel');
+    expect(bad({ step: 'historyCanary', channel: 'ref', value: 'x' })).toBe('steps.0.value');
+    expect(bad({ step: 'historyEndWatch', reopenSha256: 'x', timeoutMs: 1000 })).toBe('steps.0.reopenSha256');
+  });
+
+  it('secretScan takes the M9 canaries', () => {
+    const q = parseQueue({ runId: 'x', m4Seed: SHA, steps: [{ step: 'secretScan', values: ['m9CanarySubject', 'm9CanaryEmail', 'm9CanaryRef'], targets: [{ kind: 'profile', label: 'logs', dir: 'logs' }] }] });
+    expect(q.steps[0]).toMatchObject({ values: ['m9CanarySubject', 'm9CanaryEmail', 'm9CanaryRef'] });
+  });
+
+  it('the M9 canaries are per channel and differ from the M4 ones of the same seed', () => {
+    const seed = '12'.repeat(32);
+    const values = HISTORY_CANARY_CHANNELS.map((c) => m9DerivedCanary(seed, c));
+    expect(new Set(values).size).toBe(3);
+    for (const v of values) expect(v).toMatch(/^[0-9a-f]{64}$/);
+    expect(m9DerivedCanary(seed, 'subject')).toBe(createHash('sha256').update(`${seed}:subject`).digest('hex'));
+    expect(values).not.toContain(m4DerivedCanary(seed, 'head'));
+  });
+
+  it('a summary is read only in the protocol shape, and an expect matches the fields it names', () => {
+    const summary = { view: 'file', commits: 3, files: 1, unreadable: 0, more: false, truncated: false, blame: { lines: 3, uncommitted: 1, boundary: 0, waitingKeys: false, runs: [[2, 0], [1, -1]] } };
+    const read = readHistorySummary(summary);
+    expect(read).toEqual(summary);
+    expect(readHistorySummary({ ...summary, commits: '3' })).toBeUndefined();
+    expect(readHistorySummary({ ...summary, view: 'graph' })).toBeUndefined();
+    expect(readHistorySummary({ ...summary, bases: 'two' })).toBeUndefined();
+    expect(readHistorySummary({ ...summary, blame: { ...summary.blame, runs: [[1, 'a']] } })).toBeUndefined();
+    expect(readHistorySummary({ ...summary, blame: { ...summary.blame, boundaryReason: 'gone' } })).toBeUndefined();
+    expect(readHistorySummary(undefined)).toBeUndefined();
+    const s = read as NonNullable<typeof read>;
+    expect(historyMatches(s, { view: 'file', commits: 3 })).toBe(true);
+    expect(historyMatches(s, { commits: 4 })).toBe(false);
+    expect(historyMatches(s, { blame: { uncommitted: 1, runs: [[2, 0], [1, -1]] } })).toBe(true);
+    // `runs` is the whole list: a prefix is not a match.
+    expect(historyMatches(s, { blame: { runs: [[2, 0]] } })).toBe(false);
+    expect(historyMatches(s, { blame: { runs: [[2, 0], [1, -2]] } })).toBe(false);
+    expect(historyMatches({ ...s, blame: undefined }, { blame: { lines: 3 } })).toBe(false);
+    expect(historyMatches(s, { bases: 'one' })).toBe(false);
+  });
+
+  it('the H8 plant has each S1 setting, as shell commands that leave a marker, and refuses a quote in its paths', () => {
+    const p = historyPlant('C:\\work\\m4-marker', 'C:\\work\\m9-gpg.sh');
+    const keys = p.config.map(([k]) => k);
+    expect(keys).toEqual([
+      'gpg.program',
+      'log.showSignature',
+      'diff.external',
+      'diff.mk.textconv',
+      'diff.mk.command',
+      'core.pager',
+      'pager.rev-list',
+      'pager.diff-tree',
+      'pager.for-each-ref',
+      'pager.cat-file',
+      'pager.merge-base',
+      'color.ui',
+    ]);
+    expect(Object.fromEntries(p.config)['gpg.program']).toBe('C:/work/m9-gpg.sh');
+    expect(Object.fromEntries(p.config)['diff.external']).toContain("'C:/work/m4-marker/external-'$$");
+    expect(p.hook.startsWith(`#!/bin/sh\n${HISTORY_PLANT_SIGNATURE}\n`)).toBe(true);
+    expect(p.gpgScript).toContain('exit 1');
+    expect(p.attributes).toBe('* diff=mk\n');
+    expect(() => historyPlant("C:\\it's", 'C:\\g.sh')).toThrow();
+    expect(() => historyPlant('C:\\m', 'C:\\"g.sh')).toThrow();
+  });
+});
+
+// M9 Task 10: the measurement queues (scripts/e2e/m9/queue-*.json), one per window in Task 11's H1–H12 order.
+describe('M9 queue templates', () => {
+  const repo = join(__dirname, '..', '..', '..');
+  const dir = join(repo, 'scripts', 'e2e', 'm9');
+  const files = existsSync(dir) ? readdirSync(dir).filter((f) => /^queue-.*\.json$/.test(f)).sort() : [];
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{m4Seed\}\}/g, 'ab'.repeat(32))
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|m9Fixture)\}\}/g, '/m9/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+  const parsed = () => files.map((f) => ({ f, q: parseQueue(JSON.parse(fill(readFileSync(join(dir, f), 'utf8')))) }));
+  const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+  it('there is one template per window, in the window order of H1–H12', () => {
+    expect(files).toEqual([
+      'queue-01-a-h1-h5.json',
+      'queue-02-a-h6-rekey.json',
+      'queue-03-a-h6-destroyed-h7.json',
+      'queue-04-a-h7-moved-h8.json',
+      'queue-05-a-h9-canary.json',
+      'queue-06-scan-h9-h10.json',
+      'queue-07-a-h11-end.json',
+      'queue-08-wt-h12.json',
+    ]);
+  });
+  for (const f of files) {
+    it(`${f} parses`, () => {
+      expect(parseQueue(JSON.parse(fill(readFileSync(join(dir, f), 'utf8')))).steps.length).toBeGreaterThan(0);
+    });
+  }
+  it("every reopenSha256 is the SHA-256 of the workspace extension's REOPEN_TEXT", () => {
+    const rules = readFileSync(join(repo, 'packages', 'ext-workspace', 'src', 'git-scm-rules.ts'), 'utf8');
+    const text = /export const REOPEN_TEXT = '([^']*)';/.exec(rules)?.[1];
+    expect(text).toBeDefined();
+    const watches = parsed().flatMap(({ q }) => q.steps.filter((s) => s.step === 'historyEndWatch'));
+    expect(watches.length).toBeGreaterThan(0);
+    for (const w of watches) expect(w.step === 'historyEndWatch' && w.reopenSha256).toBe(sha(text as string));
+  });
+  it('every queue that writes or scans a canary carries the seed', () => {
+    for (const { f, q } of parsed()) {
+      const usesSeed = q.steps.some((s) => s.step === 'writeCanaryLine' || s.step === 'historyCanary' || (s.step === 'secretScan' && s.values.some((v) => v.startsWith('m4') || v.startsWith('m9'))));
+      expect(usesSeed && q.m4Seed === undefined, f).toBe(false);
+    }
+  });
+  it('the H5 inserted text is the fixture src/main-inserted.txt, and the import has 100 files', () => {
+    const fixture = join(repo, 'scripts', 'e2e', 'fixtures', 'm9');
+    const inserted = readFileSync(join(fixture, 'src', 'main-inserted.txt'), 'utf8');
+    const q1 = parsed()[0].q;
+    expect(q1.steps.some((s) => s.step === 'editUnsaved' && s.path === 'src/main.txt' && s.content === inserted)).toBe(true);
+    const count = (d: string): number => readdirSync(d, { withFileTypes: true }).reduce((n, e) => n + (e.isDirectory() ? count(join(d, e.name)) : 1), 0);
+    // The special name (`?`) cannot be a Windows file: the queue writes it before the import commit.
+    const written = q1.steps.filter((s) => s.step === 'writeFile').findIndex((s) => s.step === 'writeFile' && s.path === 'dir with space/a#b?.txt');
+    expect(written).toBe(0);
+    expect(count(fixture) + 1).toBe(100);
+  });
+  it('every plantHistory is undone in the same window, before the session ends', () => {
+    for (const { f, q } of parsed()) {
+      let planted = false;
+      for (const s of q.steps) {
+        if (s.step === 'plantHistory') planted = true;
+        if (s.step === 'unplantHistory') planted = false;
+        if (s.step === 'stopEditing') expect(planted, f).toBe(false);
+      }
+      expect(planted, f).toBe(false);
+    }
+  });
+  it('a history step that names a file comes after the import or a session start (the workspace has it)', () => {
+    for (const { f, q } of parsed()) {
+      let started = false;
+      q.steps.forEach((s, i) => {
+        if (s.step === 'waitFor' && s.condition.kind === 'wsEngineRunning') started = true;
+        if (s.step === 'stopEditing') started = false;
+        if (s.step === 'history' || s.step === 'historyOpen' || s.step === 'historyOpenCommit') expect(started, `${f} step ${i}`).toBe(true);
+      });
+    }
   });
 });

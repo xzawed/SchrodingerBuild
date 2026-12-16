@@ -1,0 +1,186 @@
+{
+  "runId": "m9-a-moved-h8-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      },
+      "switchTimeoutMs": 1800000,
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.file",
+      "path": "old-name.txt",
+      "expect": {
+        "view": "file",
+        "commits": 3
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openVersion",
+      "commit": 0,
+      "file": 0,
+      "side": "new",
+      "expectSha256": [
+        "70520be32bdc85a9ffb458389893c8f54b89f27f7beb486870fee19cdb02e8df"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "plantHistory",
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.show",
+      "args": [
+        "HEAD"
+      ],
+      "expect": {
+        "view": "branch",
+        "commits": 9,
+        "more": false
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 3,
+      "file": 0,
+      "expectSha256": [
+        "347c214ceb11beac1c6e7b9f0d45ea98031e5a926491fce6cb0262bd0a82c55d",
+        "715f795370ce822021e89134213410fbeb31c7aa68ab7372f760a87668ba8d62"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.compare",
+      "args": [
+        {
+          "a": "main",
+          "b": "side",
+          "mode": "since-base"
+        }
+      ],
+      "expect": {
+        "view": "compare",
+        "files": 0,
+        "bases": "one"
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.compare",
+      "args": [
+        {
+          "a": "side",
+          "b": "main",
+          "mode": "tips"
+        }
+      ],
+      "expect": {
+        "view": "compare"
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.blame",
+      "path": "src/main.txt",
+      "expect": {
+        "blame": {
+          "lines": 11
+        }
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "markerCheck",
+      "expect": "none",
+      "window": "container"
+    },
+    {
+      "step": "containerCheck",
+      "label": "h8-repo-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "touch /repo/m9-probe"
+      ],
+      "expectExit": 1,
+      "window": "container"
+    },
+    {
+      "step": "containerCheck",
+      "label": "h8-git-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "touch /repo/.git/m9-probe"
+      ],
+      "expectExit": 1,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "checkout",
+        "--",
+        "."
+      ],
+      "window": "container"
+    },
+    {
+      "step": "markerCheck",
+      "expect": "some",
+      "window": "container"
+    },
+    {
+      "step": "unplantHistory",
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}
