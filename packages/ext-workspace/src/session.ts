@@ -988,7 +988,7 @@ export class WorkspaceController {
       const git = new GitModel(engine, this.deps.git ?? NO_GIT_HOST, () => this.deps.onGitChange?.(), features);
       this.gitModel = git;
       git.keysChanged(args.destroyedVersions);
-      const history = new HistoryModel(engine, this.deps.history ?? NO_HISTORY_HOST, () => this.deps.onHistoryChange?.());
+      const history = new HistoryModel(engine, this.deps.history ?? NO_HISTORY_HOST, () => this.deps.onHistoryChange?.(), features);
       this.historyModel = history;
       history.keysChanged(args.destroyedVersions);
 

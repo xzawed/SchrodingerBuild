@@ -377,7 +377,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   ```
   - `pairFiles`의 후보는 `D`(옛 blob, 그 경로)와 `A`(새 blob, 그 경로)이고, 결과 순서로 각 `MAX_HISTORY_PAIR_SIDE`개까지 읽는다. 읽기는 모델의 `#pump`를 `FetchBatch`로 감싸 쓴다(따로 줄을 만들지 않는다). `R`은 `D`의 자리에 넣고 `A`를 뺀다. 기록 표의 짝은 지금처럼 blob마다 자기 경로다. `excluded`(호스트의 `too-large`)인 후보는 입력에서 뺀다.
 
-- [ ] **Step 1: 실패하는 시험.**
+- [x] **Step 1: 실패하는 시험.**
   - `history-model.test.ts`:
     - `a commit's delete and add with the same plaintext become one R file`: `{ plainRel: 'b.txt', status: 'R', oldPlainRel: 'a.txt', oldId, newId, percent: 100 }`, `renamed: 1`.
     - `R sides decrypt only at their own paths`: `object(oldId, 'a.txt')`와 `object(newId, 'b.txt')`는 글, `object(oldId, 'b.txt')`는 `gone`.
@@ -398,13 +398,13 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     - `the history summary counts renamed files`
   - `ext-protocol` `history.test.ts`: `HistorySummary`의 `renamed`가 개수(`HistorySummaryLeavesAreCodes` 그대로).
   - `dev-queue.test.ts`: `readHistorySummary`가 `renamed`를 읽고, 개수가 아니거나 없으면 거부.
-- [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-workspace test test/history-model.test.ts test/history-rules.test.ts`, `pnpm --filter @sbuild/ext-protocol test`, `pnpm --filter sbuild-ui test test/dev-queue.test.ts` → FAIL.
-- [ ] **Step 3: 구현.**
+- [x] **Step 2: 실패 확인.** `pnpm --filter sbuild-workspace test test/history-model.test.ts test/history-rules.test.ts`, `pnpm --filter @sbuild/ext-protocol test`, `pnpm --filter sbuild-ui test test/dev-queue.test.ts` → FAIL.
+- [x] **Step 3: 구현.**
   - `history-view.ts`: 커밋을 펼치거나(`loadChanges`) 비교를 열면 `pairFiles`를 시작해 `HISTORY_PAIR_WAIT_MS`까지 기다린 뒤, 짝지은 목록(넘으면 `partial()`)을 `v.changes`나 `v.compare`에 넣고 나서 그린다. 짝짓기 전의 목록을 캐시하지 않는다(다시 펼치면 짝 없는 목록이 나온다). `done`이 목록을 바꾸면 그 결과의 `rev`를 올리고 트리를 새로 고친다. 목록이 같으면 `rev`를 올리지 않는다. `waitingKeys`가 참이면 그 짝짓기의 `since`(읽기 전에 적은 `keysGeneration()`)로 `m.whenKeysChange(since)`를 기다린다. 그래야 짝짓기 도중에 온 키도 놓치지 않는다(`blame-run.ts`의 `#read`·`#waitForKeys`와 같은 길). 깨면 `pairFiles`를 다시 부르고(새 `since`), 그 목록을 `v.changes`나 `v.compare`에 넣고, 목록이 바뀌었으면 `rev`를 올려 다시 그린다. 결과가 여전히 `waitingKeys`이면 되풀이한다. 파일 노드(`Node`)와 클릭 명령 인자에 `rev`를 넣고, `fileArg`는 노드든 인자든 지난 `rev`를 `STALE_LIST_NOTICE`로 거부한다. `sides`의 왼쪽은 `oldPlainRel ?? plainRel`. `openCommit`은 짝짓기가 끝난 뒤의 목록으로 열고 100개 상한도 그 수로 센다. 건너뜀 알림은 그 화면을 열 때 한 번. 보기가 바뀌거나 세션이 끝나면 기다리던 다시 짝짓기는 버린다.
   - `session.ts`: Task 4의 세션 `FeatureCache`를 `HistoryModel`에 넘긴다.
   - 문서: `docs/extension.md` "기록 보기와 비교"에 R 항목(설계 5.10).
-- [ ] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter sbuild-workspace test`, `pnpm --filter sbuild-ui test`, `pnpm typecheck`, `pnpm --filter sbuild-workspace build` → PASS.
-- [ ] **Step 5: 커밋.** `feat(ext-workspace): M10 Task 5 기록의 이름 바꿈 짝`.
+- [x] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter sbuild-workspace test`, `pnpm --filter sbuild-ui test`, `pnpm typecheck`, `pnpm --filter sbuild-workspace build` → PASS.
+- [x] **Step 5: 커밋.** `feat(ext-workspace): M10 Task 5 기록의 이름 바꿈 짝`.
 
 ### Task 6: 실측 하네스
 

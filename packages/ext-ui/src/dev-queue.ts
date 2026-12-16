@@ -199,11 +199,11 @@ const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as nu
 /** `WS.historySummary`'s answer when it has the protocol's shape (numbers, booleans and codes only); else undefined. */
 export function readHistorySummary(raw: unknown): HistorySummary | undefined {
   if (!isObj(raw)) return undefined;
-  const { view, commits, files, unreadable, more, truncated, bases, blame } = raw;
+  const { view, commits, files, renamed, unreadable, more, truncated, bases, blame } = raw;
   if (!(HISTORY_VIEW_CODES as readonly unknown[]).includes(view)) return undefined;
-  if (!isCount(commits) || !isCount(files) || !isCount(unreadable) || typeof more !== 'boolean' || typeof truncated !== 'boolean') return undefined;
+  if (!isCount(commits) || !isCount(files) || !isCount(renamed) || !isCount(unreadable) || typeof more !== 'boolean' || typeof truncated !== 'boolean') return undefined;
   if (bases !== undefined && !(HISTORY_BASES as readonly unknown[]).includes(bases)) return undefined;
-  const out: HistorySummary = { view: view as HistorySummary['view'], commits, files, unreadable, more, truncated };
+  const out: HistorySummary = { view: view as HistorySummary['view'], commits, files, renamed, unreadable, more, truncated };
   if (bases !== undefined) out.bases = bases as NonNullable<HistorySummary['bases']>;
   if (blame !== undefined) {
     if (!isObj(blame)) return undefined;

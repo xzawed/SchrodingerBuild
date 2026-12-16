@@ -2655,10 +2655,16 @@ describe('M9 harness steps (Task 10)', () => {
   });
 
   it('a summary is read only in the protocol shape, and an expect matches the fields it names', () => {
-    const summary = { view: 'file', commits: 3, files: 1, unreadable: 0, more: false, truncated: false, blame: { lines: 3, uncommitted: 1, boundary: 0, waitingKeys: false, runs: [[2, 0], [1, -1]] } };
+    const summary = { view: 'file', commits: 3, files: 1, renamed: 1, unreadable: 0, more: false, truncated: false, blame: { lines: 3, uncommitted: 1, boundary: 0, waitingKeys: false, runs: [[2, 0], [1, -1]] } };
     const read = readHistorySummary(summary);
     expect(read).toEqual(summary);
     expect(readHistorySummary({ ...summary, commits: '3' })).toBeUndefined();
+    // The rename pair count (M10) is a count, and a summary without it is from another version.
+    const { renamed: _renamed, ...withoutRenamed } = summary;
+    expect(readHistorySummary(withoutRenamed)).toBeUndefined();
+    expect(readHistorySummary({ ...summary, renamed: '1' })).toBeUndefined();
+    expect(readHistorySummary({ ...summary, renamed: -1 })).toBeUndefined();
+    expect(readHistorySummary({ ...summary, renamed: 1.5 })).toBeUndefined();
     expect(readHistorySummary({ ...summary, view: 'graph' })).toBeUndefined();
     expect(readHistorySummary({ ...summary, bases: 'two' })).toBeUndefined();
     expect(readHistorySummary({ ...summary, blame: { ...summary.blame, runs: [[1, 'a']] } })).toBeUndefined();

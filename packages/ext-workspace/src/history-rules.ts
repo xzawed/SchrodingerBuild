@@ -11,7 +11,7 @@ import { type BlameOwner, mapBuffer } from '@sbuild/sync';
 import type { BlameResult } from './blame-run.js';
 import type { ObjectView } from './git-model.js';
 import { type DocTarget, REOPEN_TEXT, historyQuery, viewText } from './git-scm-rules.js';
-import type { HistoryChanges, HistoryError } from './history-model.js';
+import type { HistoryChanges, HistoryError, HistoryFile } from './history-model.js';
 
 export { historyQuery };
 
@@ -48,12 +48,92 @@ export function historyDocText(view: ObjectView, cleared: boolean): string {
 
 /**
  * `<generation>/<kind>/<commit id or cmp>/<index>`: no plaintext (the editor may keep expanded ids in workspace
- * state), and unique in the tree since the commit id scopes the index. The generation grows at every refill.
+ * state), and unique in the tree since the commit id scopes the index. The generation grows at every refill. A file's
+ * index is `<list revision>.<index>` (M10 design 5.4): a pair makes one line of two, so a new list moves the indexes.
  */
 /** `scope` is a commit id or `cmp`; anything else (a wrong caller) becomes `x`, so no text reaches the id. */
-export function treeItemId(generation: number, kind: 'h' | 'c' | 'f' | 'm' | 'e', scope: string, index: number): string {
+export function treeItemId(generation: number, kind: 'h' | 'c' | 'f' | 'm' | 'e', scope: string, index: number | string): string {
   const safe = scope === 'cmp' || isObjectId(scope) ? scope : 'x';
-  return `${generation}/${kind}/${safe}/${index}`;
+  const at = typeof index === 'number' || /^\d+\.\d+$/.test(index) ? index : 'x';
+  return `${generation}/${kind}/${safe}/${at}`;
+}
+
+/** A command or a tree node from a list that has changed since (M10 design 5.4). */
+export const STALE_LIST_NOTICE = 'SchrodingerBuild: 목록이 바뀌었습니다. 다시 고르세요.';
+
+/**
+ * Whether a node or command argument still names the list shown: its revision must be the current one. An argument
+ * without a revision (`{ commit, file }` from the e2e harness, which looks the file up in the list as it is) passes.
+ */
+export function isCurrentRev(given: unknown, current: number): boolean {
+  return given === undefined || (Number.isSafeInteger(given) && given === current);
+}
+
+/** The next revision of a result's list: up by one when the list changed in any way (a pair came, went or changed). */
+export function nextRev(shown: readonly HistoryFile[], next: readonly HistoryFile[], rev: number): number {
+  const line = (f: HistoryFile) => [f.status, f.plainRel, f.oldPlainRel ?? '', f.percent ?? -1, f.oldId ?? '', f.newId ?? ''].join('\u0000');
+  const same = shown.length === next.length && shown.every((f, k) => line(f) === line(next[k] as HistoryFile));
+  return same ? rev : rev + 1;
+}
+
+/**
+ * Whether a result's D and A files are paired (M10 design 5.4): not a truncated result, whose candidates are not all
+ * known, and not one filtered to a path (a file's history), which has no other side to pair with.
+ */
+export function shouldPair(result: { truncated: boolean; files: readonly HistoryFile[] }, pathFiltered: boolean): boolean {
+  if (result.truncated || pathFiltered) return false;
+  return result.files.some((f) => f.status === 'D') && result.files.some((f) => f.status === 'A');
+}
+
+/** A file line's description: its status, or `R ← <old path>` for a pair. */
+export function fileDescription(f: HistoryFile): string {
+  return f.status === 'R' && f.oldPlainRel !== undefined ? `R ← ${f.oldPlainRel}` : f.status;
+}
+
+/** A pair's tooltip; none for any other file. */
+export function fileTooltip(f: HistoryFile): string | undefined {
+  if (f.status !== 'R' || f.oldPlainRel === undefined) return undefined;
+  return `이름 바꿈: ${f.oldPlainRel} → ${f.plainRel} (비슷함 ${f.percent ?? 0}%)`;
+}
+
+/** One side of a file's comparison: the path the blob decrypts at, and the blob and commit when there is one. */
+export interface HistorySide {
+  plainRel: string;
+  oid?: string;
+  commit?: string;
+}
+
+/** A file's two documents: the left at the old path for a pair (its old blob decrypts only there), else both at `plainRel`. */
+export function historySides(f: HistoryFile): { left: HistorySide; right: HistorySide } {
+  const side = (plainRel: string, oid: string | undefined, commit: string | undefined): HistorySide =>
+    oid === undefined ? { plainRel } : { plainRel, oid, ...(commit === undefined ? {} : { commit }) };
+  return { left: side(f.oldPlainRel ?? f.plainRel, f.oldId, f.oldCommit), right: side(f.plainRel, f.newId, f.newCommit) };
+}
+
+/**
+ * Loads a result once per key and keeps only its paired form (M10 design 5.4): a second ask gets the pairs, never the
+ * list from before pairing. `pair` gives the list to keep and what to run once it is kept (later lists replace it
+ * through the map; running that before the first is kept would let the first overwrite them).
+ */
+export function pairedLoad<T, E>(
+  kept: Map<string, T>,
+  pending: Map<string, Promise<T | E | undefined>>,
+  key: string,
+  raw: () => Promise<T | E | undefined>,
+  pair: (raw: T) => Promise<{ shown: T; follow?: () => void } | undefined>,
+  isErr: (value: T | E) => value is E,
+): Promise<T | E | undefined> {
+  const hit = kept.get(key);
+  if (hit !== undefined) return Promise.resolve(hit);
+  return sharedLoad(pending, key, async () => {
+    const got = await raw();
+    if (got === undefined || isErr(got)) return got;
+    const paired = await pair(got);
+    if (paired === undefined) return undefined;
+    kept.set(key, paired.shown);
+    paired.follow?.();
+    return paired.shown;
+  });
 }
 
 export function shortId(id: string): string {
@@ -88,10 +168,11 @@ export function commitLabel(c: CommitInfo): { label: string; description: string
   return { label: `${shortId(c.id)} ${c.subject}`, description: `${c.author.name}, ${formatWhen(c.author)}${merge}`, tooltip };
 }
 
-/** `<path> (<old> ↔ <new>)`; a missing side reads `없음`. */
-export function diffTitle(plainRel: string, oldCommit?: string, newCommit?: string): string {
+/** `<path> (<old> ↔ <new>)`; a missing side reads `없음`. A pair names its old path: `<new> (<old> <old path> ↔ <new>)`. */
+export function diffTitle(plainRel: string, oldCommit?: string, newCommit?: string, oldPlainRel?: string): string {
   const side = (commit: string | undefined) => (commit === undefined ? '없음' : shortId(commit));
-  return `${plainRel} (${side(oldCommit)} ↔ ${side(newCommit)})`;
+  const left = oldPlainRel === undefined ? side(oldCommit) : `${side(oldCommit)} ${oldPlainRel}`;
+  return `${plainRel} (${left} ↔ ${side(newCommit)})`;
 }
 
 export const MAX_COMMIT_VIEW_FILES = 100;
@@ -264,16 +345,19 @@ export function bufferOwners(result: Pick<BlameResult, 'noFile' | 'whole' | 'own
 
 /** Counts, ranks and protocol codes only (`WS.historySummary`, AGENTS.md). */
 export function historySummary(
-  view: { kind: 'branch' | 'file' | 'compare'; commits: number; files: number; unreadable: number; more: boolean; truncated: boolean; bases?: 'none' | 'one' | 'many' } | undefined,
+  view:
+    | { kind: 'branch' | 'file' | 'compare'; commits: number; files: number; renamed: number; unreadable: number; more: boolean; truncated: boolean; bases?: 'none' | 'one' | 'many' }
+    | undefined,
   blame: { owners: readonly BufferOwner[]; walkOrder: readonly string[]; waitingKeys: boolean } | undefined,
 ): HistorySummary {
   const summary: HistorySummary =
     view === undefined
-      ? { view: 'none', commits: 0, files: 0, unreadable: 0, more: false, truncated: false }
+      ? { view: 'none', commits: 0, files: 0, renamed: 0, unreadable: 0, more: false, truncated: false }
       : {
           view: view.kind,
           commits: view.commits,
           files: view.files,
+          renamed: view.renamed,
           unreadable: view.unreadable,
           more: view.more,
           truncated: view.truncated,

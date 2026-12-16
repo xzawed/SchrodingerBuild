@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import {
+  type ChangeEntry,
   type ChangesArgs,
   type CommitChanges,
   type CompareArgs,
@@ -12,7 +13,8 @@ import { DecryptionError, decryptFile, encryptFile, generateKey, isEncrypted, pa
 import type { GitObjectRead } from '@sbuild/sync';
 import { CACHE_MAX_BYTES, CACHE_MAX_ENTRIES, GitModel } from '../src/git-model.js';
 import { FeatureCache } from '../src/pair-reads.js';
-import { HISTORY_NAMES_MAX, HISTORY_TABLE_MAX, HistoryModel, type HistoryHost } from '../src/history-model.js';
+import { HISTORY_NAMES_MAX, HISTORY_TABLE_MAX, MAX_HISTORY_PAIR_SIDE, type HistoryFile, HistoryModel, type HistoryHost } from '../src/history-model.js';
+import { MAX_COMMIT_VIEW_FILES, commitViewRefusal } from '../src/history-rules.js';
 
 // ---- fakes -----------------------------------------------------------------------------------
 
@@ -116,8 +118,9 @@ function setup(keys?: Set<number>) {
   const fake: Fake = { blobs: new Map(), changes: new Map() };
   const host = fakeHost(fake);
   const onChange = vi.fn();
-  const model = new HistoryModel(engine, host, onChange);
-  return { engine, fake, host, onChange, model };
+  const features = new FeatureCache();
+  const model = new HistoryModel(engine, host, onChange, features);
+  return { engine, fake, host, onChange, model, features };
 }
 
 /** Commit `commit` modifies `plainRel` from `oldId` to `newId`, against `parent`. */
@@ -147,6 +150,7 @@ test('only (blob, path) pairs from history results decrypt', async () => {
       shallow: false,
       files: [{ plainRel: 'src/a.txt', status: 'M', oldId: b1, newId: b2, oldCommit: C2, newCommit: C1 }],
       unreadable: 0,
+      unseen: 0,
       skipped: 0,
       truncated: false,
     },
@@ -405,6 +409,7 @@ test('compare files name the compared commits', async () => {
     bases: 'many',
     files: [{ plainRel: 'a.txt', status: 'M', oldId: b1, newId: b2, oldCommit: C3, newCommit: C2 }],
     unreadable: 0,
+    unseen: 0,
     skipped: 1,
     truncated: true,
   });
@@ -412,11 +417,12 @@ test('compare files name the compared commits', async () => {
   expect(await model.compare(C1, C2, 'tips')).toEqual({
     files: [{ plainRel: 'a.txt', status: 'D', oldId: b1, oldCommit: C1 }],
     unreadable: 0,
+    unseen: 0,
     skipped: 0,
     truncated: false,
   });
   fake.compare = { ok: true, bases: 'none', entries: [], skipped: 0, truncated: false };
-  expect(await model.compare(C1, C2, 'since-base')).toEqual({ bases: 'none', files: [], unreadable: 0, skipped: 0, truncated: false });
+  expect(await model.compare(C1, C2, 'since-base')).toEqual({ bases: 'none', files: [], unreadable: 0, unseen: 0, skipped: 0, truncated: false });
 });
 
 test('clear drops the table, caches and names, and a read in flight does not cache', async () => {
@@ -536,8 +542,8 @@ test('root and shallow rows carry no parent', async () => {
   fake.changes.set(C1, { shallow: false, entries: [{ path: enc('a.txt'), status: 'A', newId: oid(1) }], skipped: 0, truncated: false });
   fake.changes.set(C2, { shallow: true, entries: [], skipped: 0, truncated: false });
   expect(await model.changes([C1, C2])).toStrictEqual([
-    { commit: C1, shallow: false, files: [{ plainRel: 'a.txt', status: 'A', newId: oid(1), newCommit: C1 }], unreadable: 0, skipped: 0, truncated: false },
-    { commit: C2, shallow: true, files: [], unreadable: 0, skipped: 0, truncated: false },
+    { commit: C1, shallow: false, files: [{ plainRel: 'a.txt', status: 'A', newId: oid(1), newCommit: C1 }], unreadable: 0, unseen: 0, skipped: 0, truncated: false },
+    { commit: C2, shallow: true, files: [], unreadable: 0, unseen: 0, skipped: 0, truncated: false },
   ]);
 });
 
@@ -630,9 +636,14 @@ test('the history text cache keeps its byte cap, and open pairs stay', async () 
 test('a clear ends reads and key waits, and a throwing listener does not stop it', async () => {
   const { fake, host } = setup();
   const engine = fakeEngine(new Set([1]));
-  const model = new HistoryModel(engine, host, () => {
-    throw new Error('listener');
-  });
+  const model = new HistoryModel(
+    engine,
+    host,
+    () => {
+      throw new Error('listener');
+    },
+    new FeatureCache(),
+  );
   const b = oid(1);
   fake.changes.set(C1, { shallow: false, entries: [{ path: enc('a.txt'), status: 'A', newId: b }], skipped: 0, truncated: false });
   fake.blobs.set(b, cipher('a.txt', 'v2\n', 2));
@@ -661,4 +672,279 @@ test('a clear ends reads and key waits, and a throwing listener does not stop it
   model.clear();
   release();
   expect((await pending).get(b)).toEqual({ kind: 'failed' });
+});
+
+// ---- rename pairs (M10) ------------------------------------------------------------------------
+
+/** Lines of one length, so that kept lines are an exact share of the bytes. */
+const textLines = (tag: string, n: number, from = 0) => Array.from({ length: n }, (_, i) => `${tag} line ${String(from + i).padStart(3, '0')}\n`).join('');
+/** 20 lines of `a` with the last `20 - keep` replaced. */
+const edited = (keep: number) => textLines('a', keep) + textLines('x', 20 - keep, keep);
+
+interface Side {
+  path: string;
+  status: 'D' | 'A' | 'M';
+  id: string;
+  text: string;
+  version?: number;
+}
+
+/** Commit C1 against C2 with these entries, in this order; each blob encrypted at its own path. */
+function commitOf(fake: Fake, sides: Side[], extra: ChangeEntry[] = [], truncated = false) {
+  const entries = sides.map((s): ChangeEntry => {
+    fake.blobs.set(s.id, cipher(s.path, s.text, s.version ?? 1));
+    if (s.status === 'D') return { path: enc(s.path), status: 'D', oldId: s.id };
+    if (s.status === 'A') return { path: enc(s.path), status: 'A', newId: s.id };
+    return { path: enc(s.path), status: 'M', oldId: s.id, newId: s.id };
+  });
+  fake.changes.set(C1, { parent: C2, shallow: false, entries: [...entries, ...extra], skipped: 0, truncated });
+}
+
+async function pairedChanges(model: HistoryModel, limit?: number) {
+  const [changes] = (await model.changes([C1])) as Array<{ files: HistoryFile[]; unseen: number; truncated: boolean }>;
+  const run = model.pairFiles(changes.files, changes.unseen, () => false, limit);
+  return { changes, run, result: await run.done };
+}
+
+const brief = (files: readonly HistoryFile[]) =>
+  files.map((f) => (f.status === 'R' ? `${f.oldPlainRel}>${f.plainRel}:${f.percent}` : `${f.status} ${f.plainRel}`));
+
+test("a commit's delete and add with the same plaintext become one R file", async () => {
+  const { fake, model } = setup();
+  const [oldId, newId] = [oid(1), oid(2)];
+  commitOf(fake, [
+    { path: 'a.txt', status: 'D', id: oldId, text: textLines('a', 20) },
+    { path: 'm.txt', status: 'M', id: oid(3), text: 'm\n' },
+    { path: 'b.txt', status: 'A', id: newId, text: textLines('a', 20) },
+  ]);
+  const { result } = await pairedChanges(model);
+  expect(result?.renamed).toBe(1);
+  expect(result?.files).toEqual([
+    { plainRel: 'b.txt', status: 'R', oldPlainRel: 'a.txt', percent: 100, oldId, oldCommit: C2, newId, newCommit: C1 },
+    { plainRel: 'm.txt', status: 'M', oldId: oid(3), oldCommit: C2, newId: oid(3), newCommit: C1 },
+  ]);
+  expect(result?.waitingKeys).toBe(false);
+  expect(result?.skipped).toBeUndefined();
+});
+
+test('R sides decrypt only at their own paths', async () => {
+  const { fake, model } = setup();
+  const [oldId, newId] = [oid(1), oid(2)];
+  commitOf(fake, [
+    { path: 'a.txt', status: 'D', id: oldId, text: textLines('a', 20) },
+    { path: 'b.txt', status: 'A', id: newId, text: textLines('a', 20) },
+  ]);
+  await pairedChanges(model);
+  expect(await model.object(oldId, 'a.txt')).toEqual({ kind: 'text', text: textLines('a', 20) });
+  expect(await model.object(newId, 'b.txt')).toEqual({ kind: 'text', text: textLines('a', 20) });
+  expect(await model.object(oldId, 'b.txt')).toEqual({ kind: 'gone' });
+  expect(await model.object(newId, 'a.txt')).toEqual({ kind: 'gone' });
+});
+
+test("pairing reads call readGitObject with each blob's own path, in result order", async () => {
+  const { engine, fake, host, model } = setup();
+  // The host's order is by encrypted name; z.txt before b.txt here, the other way round by plaintext.
+  commitOf(fake, [
+    { path: 'z.txt', status: 'D', id: oid(9), text: textLines('z', 20) },
+    { path: 'b.txt', status: 'A', id: oid(2), text: textLines('b', 20) },
+    { path: 'a.txt', status: 'D', id: oid(1), text: textLines('a', 20) },
+    { path: 'y.txt', status: 'A', id: oid(8), text: textLines('z', 20) },
+  ]);
+  await model.changes([C1]);
+  host.readObjects.mockClear();
+  engine.readGitObject.mockClear();
+  const [changes] = (await model.changes([C1])) as Array<{ files: HistoryFile[]; unseen: number }>;
+  const result = await model.pairFiles(changes.files, changes.unseen, () => false).done;
+  expect(brief(result?.files ?? [])).toEqual(['z.txt>y.txt:100', 'A b.txt', 'D a.txt']);
+  expect(host.readObjects.mock.calls.map(([ids]) => ids)).toEqual([[oid(9), oid(2), oid(1), oid(8)]]);
+  const order = engine.readGitObject.mock.calls.map(([data, plainRel]) => `${[...fake.blobs].find(([, b]) => b.equals(data))?.[0]}@${plainRel}`);
+  expect(order).toEqual([`${oid(9)}@z.txt`, `${oid(2)}@b.txt`, `${oid(1)}@a.txt`, `${oid(8)}@y.txt`]);
+});
+
+test("pairing reads share the model's read line", async () => {
+  const { fake, host, model } = setup();
+  const sides: Side[] = [];
+  for (let k = 0; k < 10; k++) {
+    sides.push({ path: `old${k}.txt`, status: 'D', id: oid(0x100 + k), text: textLines(`o${k}`, 5) });
+    sides.push({ path: `new${k}.txt`, status: 'A', id: oid(0x200 + k), text: textLines(`n${k}`, 5) });
+  }
+  sides.push({ path: 'm.txt', status: 'M', id: oid(0x300), text: 'm\n' });
+  commitOf(fake, sides);
+  const [changes] = (await model.changes([C1])) as Array<{ files: HistoryFile[]; unseen: number }>;
+  let inflight = 0;
+  let most = 0;
+  const real = host.readObjects.getMockImplementation()!;
+  host.readObjects.mockImplementation(async (ids: string[]) => {
+    inflight++;
+    most = Math.max(most, inflight);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    inflight--;
+    return real(ids);
+  });
+  const run = model.pairFiles(changes.files, changes.unseen, () => false);
+  const user = model.object(oid(0x300), 'm.txt');
+  await Promise.all([run.done, user]);
+  expect(most).toBe(1);
+  expect(host.readObjects.mock.calls.every(([ids]) => ids.length <= MAX_READ_OBJECTS)).toBe(true);
+  expect(await user).toEqual({ kind: 'text', text: 'm\n' });
+});
+
+test('a path-filtered result has nothing to pair', async () => {
+  const { fake, host, model } = setup();
+  commitOf(fake, [
+    { path: 'a.txt', status: 'D', id: oid(1), text: textLines('a', 20) },
+    { path: 'b.txt', status: 'A', id: oid(2), text: textLines('a', 20) },
+  ]);
+  // A file's history asks for one path: the host answers that file's change only.
+  host.changes.mockImplementationOnce(async (args: ChangesArgs) => ({
+    ok: true,
+    changes: [{ commit: C1, parent: C2, shallow: false, entries: [{ path: args.path as string, status: 'D', oldId: oid(1) }], skipped: 0, truncated: false }],
+  }));
+  const [changes] = (await model.changes([C1], 'a.txt')) as Array<{ files: HistoryFile[]; unseen: number }>;
+  host.readObjects.mockClear();
+  const result = await model.pairFiles(changes.files, changes.unseen, () => false).done;
+  expect(brief(result?.files ?? [])).toEqual(['D a.txt']);
+  expect(host.readObjects).not.toHaveBeenCalled();
+});
+
+test('unseen D or A entries keep similarity pairs out', async () => {
+  const { fake, model } = setup();
+  commitOf(
+    fake,
+    [
+      { path: 'a.txt', status: 'D', id: oid(1), text: textLines('a', 20) },
+      { path: 'b.txt', status: 'A', id: oid(2), text: edited(15) },
+      { path: 's.txt', status: 'D', id: oid(3), text: textLines('s', 5) },
+      { path: 's2.txt', status: 'A', id: oid(4), text: textLines('s', 5) },
+    ],
+    [{ path: 'undecryptable', status: 'A', newId: oid(5) }],
+  );
+  const { changes, result } = await pairedChanges(model);
+  expect(changes.unseen).toBe(1);
+  expect(brief(result?.files ?? [])).toEqual(['D a.txt', 'A b.txt', 's.txt>s2.txt:100']);
+  expect(result?.skipped).toBe('unreadable');
+});
+
+test('reads past MAX_HISTORY_PAIR_SIDE are capped', async () => {
+  expect(MAX_HISTORY_PAIR_SIDE).toBe(128);
+  const { fake, host, model } = setup();
+  commitOf(fake, [
+    { path: 'a.txt', status: 'D', id: oid(1), text: textLines('a', 20) },
+    { path: 'b.txt', status: 'A', id: oid(2), text: edited(15) },
+    { path: 'c.txt', status: 'D', id: oid(3), text: textLines('c', 5) },
+    { path: 'c2.txt', status: 'A', id: oid(4), text: textLines('c', 5) },
+  ]);
+  await model.changes([C1]);
+  host.readObjects.mockClear();
+  const { result } = await pairedChanges(model, 1);
+  // Only the first of each side is read: a.txt and b.txt, which are only alike.
+  expect(host.readObjects.mock.calls.flatMap(([ids]) => ids)).toEqual([oid(1), oid(2)]);
+  expect(brief(result?.files ?? [])).toEqual(['D a.txt', 'A b.txt', 'D c.txt', 'A c2.txt']);
+  expect(result?.skipped).toBe('cap');
+  const all = await pairedChanges(model);
+  expect(brief(all.result?.files ?? [])).toEqual(['a.txt>b.txt:75', 'c.txt>c2.txt:100']);
+});
+
+test('an old version waiting for keys pairs identical content only, and all after keysChanged', async () => {
+  const keys = new Set([1]);
+  const { fake, model } = setup(keys);
+  commitOf(fake, [
+    { path: 'a.txt', status: 'D', id: oid(1), text: textLines('a', 20), version: 2 },
+    { path: 'b.txt', status: 'A', id: oid(2), text: edited(15) },
+    { path: 's.txt', status: 'D', id: oid(3), text: textLines('s', 5) },
+    { path: 's2.txt', status: 'A', id: oid(4), text: textLines('s', 5) },
+  ]);
+  const first = await pairedChanges(model);
+  expect(brief(first.result?.files ?? [])).toEqual(['D a.txt', 'A b.txt', 's.txt>s2.txt:100']);
+  expect(first.result?.waitingKeys).toBe(true);
+  // A wait for keys is not a reason to tell the user.
+  expect(first.result?.skipped).toBe('waiting-keys');
+  let woke = false;
+  const wake = model.whenKeysChange(first.run.since).then(() => (woke = true));
+  keys.add(2);
+  model.keysChanged([]);
+  await wake;
+  expect(woke).toBe(true);
+  const again = await model.pairFiles(first.changes.files, first.changes.unseen, () => false).done;
+  expect(brief(again?.files ?? [])).toEqual(['a.txt>b.txt:75', 's.txt>s2.txt:100']);
+  expect(again?.waitingKeys).toBe(false);
+});
+
+test('pairFiles reports the key generation from before its reads', async () => {
+  const { fake, host, model } = setup();
+  commitOf(fake, [
+    { path: 'a.txt', status: 'D', id: oid(1), text: textLines('a', 20) },
+    { path: 'b.txt', status: 'A', id: oid(2), text: textLines('a', 20) },
+  ]);
+  const [changes] = (await model.changes([C1])) as Array<{ files: HistoryFile[]; unseen: number }>;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const real = host.readObjects.getMockImplementation()!;
+  host.readObjects.mockImplementationOnce(async (ids: string[]) => {
+    await gate;
+    return real(ids);
+  });
+  const run = model.pairFiles(changes.files, changes.unseen, () => false);
+  await vi.waitFor(() => expect(host.readObjects).toHaveBeenCalled());
+  // A key arrives while the pairing reads: a wait from `since` does not miss it.
+  model.keysChanged([]);
+  release();
+  await run.done;
+  let woke = false;
+  await Promise.race([model.whenKeysChange(run.since).then(() => (woke = true)), new Promise((resolve) => setTimeout(resolve, 20))]);
+  expect(woke).toBe(true);
+});
+
+test('pairFiles decrypts only pairs a result named', async () => {
+  const { engine, fake, host, model } = setup();
+  fake.blobs.set(oid(1), cipher('a.txt', textLines('a', 20)));
+  fake.blobs.set(oid(2), cipher('b.txt', textLines('a', 20)));
+  // Files no result gave: nothing is read or decrypted, and the screen is incomplete.
+  const result = await model.pairFiles(
+    [
+      { plainRel: 'a.txt', status: 'D', oldId: oid(1) },
+      { plainRel: 'b.txt', status: 'A', newId: oid(2) },
+    ],
+    0,
+    () => false,
+  ).done;
+  expect(host.readObjects).not.toHaveBeenCalled();
+  expect(engine.readGitObject).not.toHaveBeenCalled();
+  expect(result?.renamed).toBe(0);
+  expect(result?.skipped).toBe('unreadable');
+});
+
+test('clear during pairing returns undefined and caches nothing', async () => {
+  const { fake, host, model, features } = setup();
+  commitOf(fake, [
+    { path: 'a.txt', status: 'D', id: oid(1), text: textLines('a', 20) },
+    { path: 'b.txt', status: 'A', id: oid(2), text: textLines('a', 20) },
+  ]);
+  const [changes] = (await model.changes([C1])) as Array<{ files: HistoryFile[]; unseen: number }>;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const real = host.readObjects.getMockImplementation()!;
+  host.readObjects.mockImplementationOnce(async (ids: string[]) => {
+    await gate;
+    return real(ids);
+  });
+  const run = model.pairFiles(changes.files, changes.unseen, () => false);
+  await vi.waitFor(() => expect(host.readObjects).toHaveBeenCalled());
+  model.clear();
+  release();
+  expect(await run.done).toBeUndefined();
+  expect(await run.partial()).toBeUndefined();
+  expect(features.stats()).toEqual({ entries: 0, bytes: 0 });
+});
+
+test('the commit view counts a pair as one file, from the paired list', async () => {
+  const { fake, model } = setup();
+  const sides: Side[] = Array.from({ length: MAX_COMMIT_VIEW_FILES - 1 }, (_, k): Side => ({ path: `m${k}.txt`, status: 'M', id: oid(0x400 + k), text: `m${k}\n` }));
+  sides.push({ path: 'a.txt', status: 'D', id: oid(1), text: textLines('a', 20) });
+  sides.push({ path: 'b.txt', status: 'A', id: oid(2), text: textLines('a', 20) });
+  commitOf(fake, sides);
+  const { changes, result } = await pairedChanges(model);
+  expect(commitViewRefusal(changes.files.length)).toBeDefined();
+  expect(result?.files.length).toBe(MAX_COMMIT_VIEW_FILES);
+  expect(commitViewRefusal(result?.files.length ?? 0)).toBeUndefined();
 });

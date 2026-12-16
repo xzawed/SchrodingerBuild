@@ -11,6 +11,8 @@
  *   the host lets only a few calls wait (M4 `MAX_QUEUED_READS`) and the editor asks for many documents at once.
  * - Errors from the engine or the host can carry plaintext paths in their messages, so every throw becomes a result
  *   code here and nothing is logged.
+ * - Rename pairs (M10 design 5.4): `pairFiles` pairs a result's D and A files by content. Each side is read through the
+ *   same line and decrypted at its own path, as the table has it; a pair is one R file, at the old file's place.
  */
 import {
   HISTORY_PAGE,
@@ -32,12 +34,17 @@ import {
   parseRefsResult,
 } from '@sbuild/ext-protocol';
 import { HEADER_LENGTH, TAG_LENGTH } from '@sbuild/crypto';
-import { type GitObjectRead, isMergeableText } from '@sbuild/sync';
+import { type GitObjectRead, type PairInput, type PairResult, type PairSide, type PairSkip, isMergeableText, pairRenames } from '@sbuild/sync';
 import { CACHE_MAX_BYTES, CACHE_MAX_ENTRIES, type Fetched, MAX_COMPARE_BYTES, type ObjectView, REJECTED, fetchObjects } from './git-model.js';
+import { type FeatureCache, type FeatureRead, type FetchBatch, readBlobFeatures } from './pair-reads.js';
 import type { EngineLike } from './session.js';
 
 /** (blob, plaintext path) pairs from history results; past this the oldest go. */
 export const HISTORY_TABLE_MAX = 65_536;
+/** Rename pairing reads at most this many D and this many A files of one result (M10 design 5.7). */
+export const MAX_HISTORY_PAIR_SIDE = 128;
+/** How long a screen waits for its pairs before it draws what has paired so far (M10 design 5.4). */
+export const HISTORY_PAIR_WAIT_MS = 1000;
 /** Decrypted names (encrypted path -> plaintext path); past this the oldest go. */
 export const HISTORY_NAMES_MAX = 65_536;
 
@@ -54,13 +61,20 @@ export type HistoryError =
   | { error: 'no-session' | 'unknown-commit' | 'busy' | 'failed' | 'bad-path' }
   | { error: 'unavailable'; why: HistoryUnavailableReason };
 
+/** The host's statuses, and R for a rename pair this container found (M10): not a protocol value. */
+export type HistoryFileStatus = ChangeStatus | 'R';
+
 /**
  * A changed file. `oldCommit`/`newCommit`: the commit each side's document belongs to (the compared parent and the
- * commit; A and B for tips; the merge base and B since the base), present with its blob id.
+ * commit; A and B for tips; the merge base and B since the base), present with its blob id. An R file is a pair:
+ * `plainRel` is the new path, `oldPlainRel` the old one, and each blob decrypts at its own.
  */
 export interface HistoryFile {
   plainRel: string;
-  status: ChangeStatus;
+  status: HistoryFileStatus;
+  oldPlainRel?: string;
+  /** R: how alike the two sides are, 0–100. */
+  percent?: number;
   oldId?: string;
   newId?: string;
   oldCommit?: string;
@@ -74,8 +88,28 @@ export interface HistoryChanges {
   files: HistoryFile[];
   /** Entries whose name does not decrypt, is forbidden (`.git`, engine temp files) or repeats a listed path. */
   unreadable: number;
+  /** The D and A entries among `unreadable`: rename candidates nobody can see (M10 design 5.2). */
+  unseen: number;
   skipped: number;
   truncated: boolean;
+}
+
+/** A result's files after pairing: R files at their old file's place, the added side gone. */
+export interface HistoryPairing {
+  readonly files: readonly HistoryFile[];
+  readonly renamed: number;
+  readonly skipped?: PairSkip;
+  readonly waitingKeys: boolean;
+}
+
+/**
+ * A pairing in progress. `since`: `keysGeneration()` from before any read, for `whenKeysChange` when the result waited
+ * for keys. `done` is undefined when cancelled or the session ended; `partial` pairs what has been read so far.
+ */
+export interface HistoryPairRun {
+  readonly since: number;
+  readonly done: Promise<HistoryPairing | undefined>;
+  partial(): Promise<HistoryPairing | undefined>;
 }
 
 /** A version for blame: the plaintext bytes, or why there are none. */
@@ -88,6 +122,31 @@ const FAILED = { error: 'failed' } as const;
 const BAD_PATH = { error: 'bad-path' } as const;
 
 const pairKey = (oid: string, plainRel: string) => `${oid}\u0000${plainRel}`;
+const yieldNow = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+/** `files` with each pair as one R file at its old file's place, and the added file left out. */
+function withPairs(files: readonly HistoryFile[], result: PairResult): HistoryPairing {
+  const byOld = new Map(result.pairs.map((pair) => [pair.oldRel, pair]));
+  const paired = new Set(result.pairs.map((pair) => pair.newRel));
+  const added = new Map(files.filter((f) => f.status === 'A').map((f) => [f.plainRel, f]));
+  const out: HistoryFile[] = [];
+  for (const f of files) {
+    const pair = f.status === 'D' ? byOld.get(f.plainRel) : undefined;
+    const to = pair === undefined ? undefined : added.get(pair.newRel);
+    if (pair !== undefined && to !== undefined) {
+      const r: HistoryFile = { plainRel: to.plainRel, status: 'R', oldPlainRel: f.plainRel, percent: pair.percent };
+      if (f.oldId !== undefined) r.oldId = f.oldId;
+      if (f.oldCommit !== undefined) r.oldCommit = f.oldCommit;
+      if (to.newId !== undefined) r.newId = to.newId;
+      if (to.newCommit !== undefined) r.newCommit = to.newCommit;
+      out.push(r);
+      continue;
+    }
+    if (f.status === 'A' && paired.has(f.plainRel)) continue;
+    out.push(f);
+  }
+  return { files: out, renamed: result.pairs.length, ...(result.skipped === undefined ? {} : { skipped: result.skipped }), waitingKeys: result.waitingKeys };
+}
 
 /** The engine never syncs these (sync's `neverSynced`); a history entry with such a name is only counted. */
 function isForbiddenName(plainRel: string): boolean {
@@ -168,6 +227,7 @@ export class HistoryModel {
     private readonly engine: HistoryModelEngine,
     private readonly host: HistoryHost,
     private readonly onChange: () => void,
+    private readonly features: FeatureCache,
   ) {}
 
   async refs(): Promise<{ head?: { commit: string; ref?: string }; refs: GitRef[]; truncated: boolean } | HistoryError> {
@@ -209,8 +269,8 @@ export class HistoryModel {
     if (!result.ok) return toError(result);
     if (result.changes.length !== asked.length || result.changes.some((change, k) => change.commit !== asked[k])) return FAILED;
     return result.changes.map((change) => {
-      const { files, unreadable } = this.#files(change.entries, change.parent, change.commit);
-      const base = { commit: change.commit, shallow: change.shallow, files, unreadable, skipped: change.skipped, truncated: change.truncated };
+      const { files, unreadable, unseen } = this.#files(change.entries, change.parent, change.commit);
+      const base = { commit: change.commit, shallow: change.shallow, files, unreadable, unseen, skipped: change.skipped, truncated: change.truncated };
       return change.parent === undefined ? base : { ...base, parent: change.parent };
     });
   }
@@ -221,7 +281,8 @@ export class HistoryModel {
     b: string,
     mode: CompareMode,
   ): Promise<
-    { base?: string; bases?: 'none' | 'one' | 'many'; files: HistoryFile[]; unreadable: number; skipped: number; truncated: boolean } | HistoryError
+    | { base?: string; bases?: 'none' | 'one' | 'many'; files: HistoryFile[]; unreadable: number; unseen: number; skipped: number; truncated: boolean }
+    | HistoryError
   > {
     const generation = this.#generation;
     const result = parseCompareResult(await this.#call(() => this.host.compare({ a, b, mode })));
@@ -231,12 +292,13 @@ export class HistoryModel {
     // The protocol checks base against bases; the answer must also be of the mode asked (tips: neither, since-base: bases).
     if ((mode === 'tips') !== (result.bases === undefined)) return FAILED;
     const oldCommit = mode === 'tips' ? a : result.base;
-    const { files, unreadable } = this.#files(result.entries, oldCommit, b);
+    const { files, unreadable, unseen } = this.#files(result.entries, oldCommit, b);
     return {
       ...(result.base === undefined ? {} : { base: result.base }),
       ...(result.bases === undefined ? {} : { bases: result.bases }),
       files,
       unreadable,
+      unseen,
       skipped: result.skipped,
       truncated: result.truncated,
     };
@@ -284,6 +346,97 @@ export class HistoryModel {
       else out.set(oid, this.#decode(fetched[k], plainRel, pairKey(oid, plainRel), maxBytes));
     });
     return out;
+  }
+
+  /**
+   * Pairs the D and A files of one result by content (M10 design 5.4), reading at most `limit` of each in the result's
+   * order through the model's read line. A blob is decrypted only at the path its result paired it with in the table;
+   * one the table no longer has is unread. A host `too-large` blob is not a candidate.
+   */
+  pairFiles(files: readonly HistoryFile[], unseen: number, cancelled: () => boolean, limit = MAX_HISTORY_PAIR_SIDE): HistoryPairRun {
+    const since = this.#keysGeneration;
+    const generation = this.#generation;
+    const stopped = () => generation !== this.#generation || cancelled();
+    const deletedAll = files.filter((f) => f.status === 'D');
+    const addedAll = files.filter((f) => f.status === 'A');
+    const deleted = deletedAll.slice(0, limit);
+    const added = addedAll.slice(0, limit);
+    const capped = deletedAll.length > deleted.length || addedAll.length > added.length;
+    if (deleted.length === 0 || added.length === 0) {
+      const none: HistoryPairing = { files, renamed: 0, waitingKeys: false };
+      return { since, done: Promise.resolve(stopped() ? undefined : none), partial: async () => (stopped() ? undefined : none) };
+    }
+    const reads = new Map<HistoryFile, FeatureRead>();
+    const blobOf = (f: HistoryFile) => (f.status === 'D' ? f.oldId : f.newId);
+    // The candidates in the result's order (never by plaintext name), each blob read once for all its paths.
+    const wanted = new Set([...deleted, ...added]);
+    const byBlob = new Map<string, HistoryFile[]>();
+    for (const f of files) {
+      if (!wanted.has(f)) continue;
+      const oid = blobOf(f);
+      // Only a pair a result put in the table decrypts.
+      if (oid === undefined || !this.#pairs.has(pairKey(oid, f.plainRel))) {
+        reads.set(f, { kind: 'unread', why: 'unreadable' });
+        continue;
+      }
+      const at = byBlob.get(oid);
+      if (at === undefined) byBlob.set(oid, [f]);
+      else at.push(f);
+    }
+    const fetch: FetchBatch = async (ids) => {
+      const got = await Promise.all(ids.map((id) => this.#fetch(id)));
+      return generation === this.#generation ? new Map(ids.map((id, k) => [id, got[k] as Fetched])) : undefined;
+    };
+    const read = async (): Promise<void> => {
+      const blobs = [...byBlob];
+      for (let start = 0; start < blobs.length; start += MAX_READ_OBJECTS) {
+        const part = blobs.slice(start, start + MAX_READ_OBJECTS).flatMap(([oid, fs]) => fs.map((f) => ({ oid, f })));
+        const out = await readBlobFeatures(
+          this.engine,
+          fetch,
+          this.features,
+          part.map(({ oid, f }) => ({ oid, plainRel: f.plainRel })),
+          stopped,
+          { isDestroyed: (version) => this.#destroyed.has(version) },
+        );
+        out.forEach((r, k) => reads.set((part[k] as { f: HistoryFile }).f, r));
+        if (stopped()) return;
+      }
+    };
+    const input = (): PairInput | undefined => {
+      const sides = (list: readonly HistoryFile[]): PairSide[] | undefined => {
+        const out: PairSide[] = [];
+        for (const f of list) {
+          const r = reads.get(f);
+          if (r === undefined) out.push({ plainRel: f.plainRel, unread: 'unreadable' });
+          else if (r.kind === 'features') out.push({ plainRel: f.plainRel, features: r.features });
+          else if (r.kind === 'unread') out.push({ plainRel: f.plainRel, unread: r.why });
+          else if (r.kind === 'cancelled') return undefined;
+          // excluded (host too-large): not a candidate, and not missing from the screen either.
+        }
+        return out;
+      };
+      const d = sides(deleted);
+      const a = sides(added);
+      return d === undefined || a === undefined ? undefined : { deleted: d, added: a, unseen, capped };
+    };
+    const failed: HistoryPairing = { files, renamed: 0, skipped: 'unreadable', waitingKeys: false };
+    const pairOf = async (): Promise<HistoryPairing | undefined> => {
+      const now = input();
+      if (now === undefined || stopped()) return undefined;
+      const result = await pairRenames(now, { yieldNow, cancelled: stopped });
+      return result === undefined || stopped() ? undefined : withPairs(files, result);
+    };
+    const done = (async () => {
+      await read();
+      return pairOf();
+    })().catch(() => (stopped() ? undefined : failed));
+    return {
+      since,
+      done,
+      // Not read yet counts as unread, so this never runs past stage 1 while reads remain.
+      partial: () => pairOf().catch(() => (stopped() ? undefined : failed)),
+    };
   }
 
   /** The documents open in the editor: their texts stay cached past the caps. */
@@ -382,15 +535,20 @@ export class HistoryModel {
     }
   }
 
-  /** Plaintext files of a result, registered in the table. Names that do not read or repeat are only counted. */
-  #files(entries: readonly ChangeEntry[], oldCommit: string | undefined, newCommit: string): { files: HistoryFile[]; unreadable: number } {
+  /**
+   * Plaintext files of a result, registered in the table. Names that do not read or repeat are only counted; `unseen`
+   * counts those that would have been rename candidates (D or A).
+   */
+  #files(entries: readonly ChangeEntry[], oldCommit: string | undefined, newCommit: string): { files: HistoryFile[]; unreadable: number; unseen: number } {
     const files: HistoryFile[] = [];
     const seen = new Set<string>();
     let unreadable = 0;
+    let unseen = 0;
     for (const entry of entries) {
       const plainRel = this.#plainName(entry.path);
       if (plainRel === undefined || seen.has(plainRel)) {
         unreadable++;
+        if (entry.status === 'D' || entry.status === 'A') unseen++;
         continue;
       }
       seen.add(plainRel);
@@ -407,7 +565,7 @@ export class HistoryModel {
       }
       files.push(file);
     }
-    return { files, unreadable };
+    return { files, unreadable, unseen };
   }
 
   /** The plaintext name of `repoRel`, remembered unless the engine threw (then tried again next time). */
