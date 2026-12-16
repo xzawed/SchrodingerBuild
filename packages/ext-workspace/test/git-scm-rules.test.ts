@@ -14,6 +14,7 @@ import {
   MULTIPLE_NOTICE,
   REOPEN_TEXT,
   type ResolveFlow,
+  PAIR_NOTICE,
   StatusNotices,
   commandTarget,
   runResolve,
@@ -21,7 +22,6 @@ import {
   deletePrompt,
   docParts,
   isStableView,
-  itemNames,
   markersPrompt,
   mergeNotice,
   openPlan,
@@ -87,15 +87,6 @@ test('only text, not-compared and final unreadable views are stable', () => {
   expect(isStableView({ kind: 'waiting-keys', version: 2 })).toBe(false);
   expect(isStableView({ kind: 'gone' })).toBe(false);
   expect(isStableView({ kind: 'failed' })).toBe(false);
-});
-
-test('itemNames matches any of the item stages and nothing for an absent item', () => {
-  const item = conflict('a.txt', 'UU', { base: oid(1), ours: oid(2), theirs: oid(3) });
-  expect(itemNames(item, oid(1))).toBe(true);
-  expect(itemNames(item, oid(3))).toBe(true);
-  expect(itemNames(item, oid(4))).toBe(false);
-  expect(itemNames(changed('b.txt', 'modified', oid(5)), oid(5))).toBe(true);
-  expect(itemNames(undefined, oid(5))).toBe(false);
 });
 
 test('GitDocTable answers only for URIs it made and re-fires only views that may have changed', () => {
@@ -240,17 +231,25 @@ test('openPlan diffs a modified or deleted file against HEAD and opens everythin
   expect(openPlan(changed('src/a b.ts', 'modified', oid(1)))).toEqual({
     kind: 'diff',
     left: oid(1),
+    leftPath: 'src/a b.ts',
     right: 'workspace',
     title: 'src/a b.ts (HEAD ↔ 작업 공간)',
   });
   expect(openPlan(changed('gone.ts', 'deleted', oid(2)))).toEqual({
     kind: 'diff',
     left: oid(2),
+    leftPath: 'gone.ts',
     right: 'empty',
     title: 'gone.ts (HEAD ↔ 작업 공간)',
   });
   // No HEAD object to compare with: the empty document stands in.
-  expect(openPlan(changed('odd.ts', 'modified'))).toEqual({ kind: 'diff', left: undefined, right: 'workspace', title: 'odd.ts (HEAD ↔ 작업 공간)' });
+  expect(openPlan(changed('odd.ts', 'modified'))).toEqual({
+    kind: 'diff',
+    left: undefined,
+    leftPath: 'odd.ts',
+    right: 'workspace',
+    title: 'odd.ts (HEAD ↔ 작업 공간)',
+  });
   expect(openPlan(changed('new.ts', 'added'))).toEqual({ kind: 'file' });
   expect(openPlan(untracked('tmp.log'))).toEqual({ kind: 'file' });
   expect(openPlan(conflict('c.ts', 'UU', { base: oid(1), ours: oid(2), theirs: oid(3) }))).toEqual({ kind: 'file' });
@@ -273,13 +272,32 @@ test('sidesPlan compares ours with theirs under the rebase-neutral names', () =>
 });
 
 test('originalOf is HEAD for a modified change and ours for a conflict that has it', () => {
-  expect(originalOf(changed('a', 'modified', oid(1)))).toBe(oid(1));
+  expect(originalOf(changed('a', 'modified', oid(1)))).toEqual({ oid: oid(1), plainRel: 'a' });
   expect(originalOf(changed('a', 'deleted', oid(1)))).toBeUndefined();
   expect(originalOf(changed('a', 'added'))).toBeUndefined();
   expect(originalOf(untracked('a'))).toBeUndefined();
-  expect(originalOf(conflict('a', 'UU', { base: oid(1), ours: oid(2), theirs: oid(3) }))).toBe(oid(2));
+  expect(originalOf(conflict('a', 'UU', { base: oid(1), ours: oid(2), theirs: oid(3) }))).toEqual({ oid: oid(2), plainRel: 'a' });
   expect(originalOf(conflict('a', 'DU', { base: oid(1), theirs: oid(3) }))).toBeUndefined();
   expect(originalOf(undefined)).toBeUndefined();
+});
+
+const renamed: GitItem = {
+  group: 'changes',
+  plainRel: 'b.txt',
+  repoRel: 'e/b.txt',
+  change: 'renamed',
+  renamedFrom: { plainRel: 'a.txt', repoRel: 'e/a.txt', head: oid(7), percent: 87 },
+};
+
+test('open plan, quick diff original and history target of a renamed item use the old path', () => {
+  expect(openPlan(renamed)).toEqual({ kind: 'diff', left: oid(7), leftPath: 'a.txt', right: 'workspace', title: 'b.txt (HEAD a.txt ↔ 작업 공간)' });
+  expect(originalOf(renamed)).toEqual({ oid: oid(7), plainRel: 'a.txt' });
+  expect(tooltipOf(renamed)).toBe('이름 바꿈: a.txt → b.txt (비슷함 87%)');
+  expect(contextValueOf(renamed)).toBe('sbuild.change');
+  // A modified file keeps its own path on both.
+  const plan = openPlan(changed('m.txt', 'modified', oid(1)));
+  expect(plan.kind === 'diff' && plan.leftPath).toBe('m.txt');
+  expect(originalOf(changed('m.txt', 'modified', oid(1)))?.plainRel).toBe('m.txt');
 });
 
 // ---- command arguments -----------------------------------------------------------------------
@@ -499,7 +517,7 @@ test('the prompts carry the path and their buttons', () => {
   expect(DELETE_BUTTON).toBe('지우기');
 });
 
-const status = (s: Partial<{ available: boolean; reason: GitUnavailableReason; truncated: boolean; unreadable: number }>) => ({
+const status = (s: Partial<{ available: boolean; reason: GitUnavailableReason; truncated: boolean; unreadable: number; pairSkipped: 'cap' | 'unreadable' }>) => ({
   available: true,
   truncated: false,
   unreadable: 0,
@@ -547,6 +565,23 @@ test('StatusNotices shows undecryptable names when the count changes and truncat
   expect(notices.next(s, status({ unreadable: 3, truncated: true }))).toEqual([]);
   expect(notices.next(s, status({ unreadable: 3 }))).toEqual([]);
   expect(notices.next(s, status({ unreadable: 3, truncated: true }))).toEqual(['SchrodingerBuild: 바뀐 파일이 1만 개를 넘어 일부만 보입니다.']);
+});
+
+test('the pair notice shows once per reason per session', () => {
+  expect(PAIR_NOTICE).toEqual({
+    cap: 'SchrodingerBuild: 바뀐 파일이 많아 이름 바꿈을 일부만 찾았습니다.',
+    unreadable: 'SchrodingerBuild: 읽지 못한 파일이 있어 이름 바꿈을 일부만 찾았습니다.',
+  });
+  const notices = new StatusNotices<object>();
+  const s = {};
+  expect(notices.next(s, status({ pairSkipped: 'cap' }))).toEqual([PAIR_NOTICE.cap]);
+  expect(notices.next(s, status({ pairSkipped: 'cap' }))).toEqual([]);
+  expect(notices.next(s, status({}))).toEqual([]);
+  expect(notices.next(s, status({ pairSkipped: 'cap' }))).toEqual([]);
+  expect(notices.next(s, status({ pairSkipped: 'unreadable' }))).toEqual([PAIR_NOTICE.unreadable]);
+  expect(notices.next(s, status({ pairSkipped: 'unreadable' }))).toEqual([]);
+  // A new session shows them again.
+  expect(notices.next({}, status({ pairSkipped: 'cap' }))).toEqual([PAIR_NOTICE.cap]);
 });
 
 // ---- manifest --------------------------------------------------------------------------------

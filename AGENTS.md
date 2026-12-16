@@ -87,6 +87,7 @@ pnpm test
 - 컨테이너 확장은 Machine 설정과 상관없이 호스트의 git 설정을 복사하고 SSH·GPG 에이전트를 넘길 수 있다(Cursor는 프로필의 첫 세션). 막는 것은 연결 직후와 10초마다의 `HOST_FORWARD_CLEANUP_SCRIPT`이고, 남으면 세션을 끝낸다. 설정만 믿고 이 정리를 빼지 않는다.
 - 파일 형식 v1, `normalizeRelPath`, 이름 암호화 규칙은 바꾸지 않는다. 바꾸면 기존 저장소를 열 수 없다. 새 형식 버전을 더하고 기존 골든 벡터 시험이 그대로 통과해야 한다. 암호는 Node 내장 `crypto`만 쓴다.
 - git 객체 복호화의 AAD도 머리말과 평문 경로다(`readGitObject`). 같은 바이트도 다른 경로로는 풀리지 않는다(`TAMPERED`). 경로 없이 푸는 길을 만들지 않는다.
+- 이름 바꿈 짝(M10)도 blob마다 그 트리의 자기 경로로만 푼다. 짝의 다른 경로로 풀어 보지 않는다. 짝짓기가 호스트에 보내는 읽기의 순서는 평문에 기대지 않는다(호스트 상태의 순서, `packages/ext-workspace/src/change-pairs.ts`).
 - 마이그레이션(`packages/server/src/db/migrations/`)은 고치지 않고 더 큰 번호의 파일을 더한다. 기동할 때 파일 이름 순서로 적용된다.
 - 동시성 제어는 트랜잭션 범위 advisory lock(`pg_advisory_xact_lock`)과 행 잠금만 쓴다. 트랜잭션 모드 풀러 뒤에서도 동작해야 하기 때문이다. 잠금 순서는 각 서비스의 `Lock order` 주석과 M1.1·M2-A 계획에 있고, 지금까지의 계획은 새 advisory lock 키를 금했다.
 - 라우트는 zod로 검증한 뒤에만 쿼리한다. 키를 담은 응답에는 `cache-control: no-store`를 붙인다. 거부된 요청도 감사 기록에 남기고 그 경로를 시험한다.

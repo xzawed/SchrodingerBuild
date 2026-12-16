@@ -107,11 +107,6 @@ export function isStableView(view: ObjectView): boolean {
   }
 }
 
-/** Whether `item` lists `oid` as one of its objects. */
-export function itemNames(item: GitItem | undefined, oid: string): boolean {
-  return item !== undefined && (item.head === oid || item.base === oid || item.ours === oid || item.theirs === oid);
-}
-
 /** Largest number of `sbuild-git` URIs remembered; the oldest go first. */
 export const MAX_DOC_TARGETS = 4096;
 
@@ -205,20 +200,39 @@ const CHANGE_TOOLTIP = { modified: '고침', added: '새 파일', deleted: '지�
 export function tooltipOf(item: GitItem): string {
   if (item.group === 'conflicts') return `충돌(${item.code ?? ''})`;
   if (item.group === 'untracked') return '추적하지 않음';
-  return CHANGE_TOOLTIP[item.change ?? 'modified'];
+  const from = item.renamedFrom;
+  if (item.change === 'renamed' && from !== undefined) return `이름 바꿈: ${from.plainRel} → ${item.plainRel} (비슷함 ${from.percent}%)`;
+  return CHANGE_TOOLTIP[item.change === 'added' || item.change === 'deleted' ? item.change : 'modified'];
 }
 
-/** A comparison: `left`/`right` are object ids, undefined for the empty document. */
+/**
+ * A comparison: `left`/`right` are object ids, undefined for the empty document. `leftPath` is the path the left
+ * object decrypts at: a renamed item's old path (M10), else the item's own.
+ */
 export type OpenPlan =
-  | { kind: 'diff'; left: string | undefined; right: 'workspace' | 'empty'; title: string }
+  | { kind: 'diff'; left: string | undefined; leftPath: string; right: 'workspace' | 'empty'; title: string }
   | { kind: 'file' };
 
-/** "Open": HEAD against the workspace file for a modified file, against nothing for a deleted one; else the file. */
+/**
+ * "Open": HEAD against the workspace file for a modified file, against nothing for a deleted one, HEAD at the old path
+ * against the workspace file for a renamed one; else the file.
+ */
 export function openPlan(item: GitItem): OpenPlan {
+  const from = item.renamedFrom;
+  if (item.group === 'changes' && item.change === 'renamed' && from !== undefined) {
+    return {
+      kind: 'diff',
+      left: from.head,
+      leftPath: from.plainRel,
+      right: 'workspace',
+      title: `${item.plainRel} (HEAD ${from.plainRel} ↔ 작업 공간)`,
+    };
+  }
   if (item.group === 'changes' && (item.change === 'modified' || item.change === 'deleted')) {
     return {
       kind: 'diff',
       left: item.head,
+      leftPath: item.plainRel,
       right: item.change === 'deleted' ? 'empty' : 'workspace',
       title: `${item.plainRel} (HEAD ↔ 작업 공간)`,
     };
@@ -232,10 +246,16 @@ export function sidesPlan(item: GitItem | undefined): { left: string | undefined
   return { left: item.ours, right: item.theirs, title: `${item.plainRel} (현재(HEAD) ↔ 들어오는 변경)` };
 }
 
-/** The quick diff original: HEAD for a modified file, ours for a conflict that has it. */
-export function originalOf(item: GitItem | undefined): string | undefined {
-  if (item?.group === 'changes') return item.change === 'modified' ? item.head : undefined;
-  if (item?.group === 'conflicts') return item.ours;
+/**
+ * The quick diff original and the path it decrypts at: HEAD for a modified file, HEAD at the old path for a renamed
+ * one (M10), ours for a conflict that has it.
+ */
+export function originalOf(item: GitItem | undefined): { oid: string; plainRel: string } | undefined {
+  if (item?.group === 'changes') {
+    if (item.change === 'renamed' && item.renamedFrom !== undefined) return { oid: item.renamedFrom.head, plainRel: item.renamedFrom.plainRel };
+    return item.change === 'modified' && item.head !== undefined ? { oid: item.head, plainRel: item.plainRel } : undefined;
+  }
+  if (item?.group === 'conflicts' && item.ours !== undefined) return { oid: item.ours, plainRel: item.plainRel };
   return undefined;
 }
 
@@ -396,11 +416,18 @@ const UNAVAILABLE_NOTICE: Record<GitUnavailableReason, string> = {
 
 export const TRUNCATED_NOTICE = 'SchrodingerBuild: 바뀐 파일이 1만 개를 넘어 일부만 보입니다.';
 
+/** Why rename pairs were looked for in part (M10 design 5.2). No path goes in. */
+export const PAIR_NOTICE: Record<'cap' | 'unreadable', string> = {
+  cap: 'SchrodingerBuild: 바뀐 파일이 많아 이름 바꿈을 일부만 찾았습니다.',
+  unreadable: 'SchrodingerBuild: 읽지 못한 파일이 있어 이름 바꿈을 일부만 찾았습니다.',
+};
+
 export interface StatusView {
   available: boolean;
   reason?: GitUnavailableReason;
   truncated: boolean;
   unreadable: number;
+  pairSkipped?: 'cap' | 'unreadable';
 }
 
 /**
@@ -413,6 +440,7 @@ export class StatusNotices<M> {
   private reasons = new Set<GitUnavailableReason>();
   private unreadable = 0;
   private truncated = false;
+  private pairReasons = new Set<'cap' | 'unreadable'>();
 
   next(model: M | undefined, status: StatusView | undefined): string[] {
     if (model === undefined || status === undefined) return [];
@@ -421,6 +449,7 @@ export class StatusNotices<M> {
       this.reasons = new Set();
       this.unreadable = 0;
       this.truncated = false;
+      this.pairReasons = new Set();
     }
     const out: string[] = [];
     if (!status.available) {
@@ -438,6 +467,12 @@ export class StatusNotices<M> {
     this.unreadable = status.unreadable;
     if (status.truncated && !this.truncated) out.push(TRUNCATED_NOTICE);
     this.truncated = status.truncated;
+    // Once per reason per session: pairing runs after every save.
+    const skip = status.pairSkipped;
+    if (skip !== undefined && !this.pairReasons.has(skip)) {
+      this.pairReasons.add(skip);
+      out.push(PAIR_NOTICE[skip]);
+    }
     return out;
   }
 }

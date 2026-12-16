@@ -29,6 +29,7 @@ import {
   hostCall,
   workspaceFilePath,
 } from '../src/git-model.js';
+import { FeatureCache, blobKey } from '../src/pair-reads.js';
 
 // ---- fakes -----------------------------------------------------------------------------------
 
@@ -82,17 +83,26 @@ function fakeHost(blobs: Map<string, Buffer>, files: Map<string, Buffer>) {
       async (paths: string[]): Promise<MarkResolvedResult> => ({ ok: true, resolved: paths.length, failed: 0, refused: 0 }),
     ),
     readWorkspaceFile: vi.fn(async (plainRel: string): Promise<Buffer | undefined> => files.get(plainRel)),
+    statWorkspaceFile: vi.fn(async (plainRel: string): Promise<{ size: number; mtimeMs: number } | undefined> => {
+      const file = files.get(plainRel);
+      return file === undefined ? undefined : { size: file.length, mtimeMs: mtimes.get(plainRel) ?? 1000 };
+    }),
   };
 }
 
-function setup() {
+/** Modification times for the fake host's stat; 1000 unless set. */
+const mtimes = new Map<string, number>();
+
+function setup(options: { waitMs?: number; pairLimits?: { deleted: number; added: number } } = {}) {
   const engine = fakeEngine();
   const blobs = new Map<string, Buffer>();
   const files = new Map<string, Buffer>();
   const host = fakeHost(blobs, files);
   const onChange = vi.fn();
-  const model = new GitModel(engine, host, onChange);
-  return { engine, host, blobs, files, onChange, model };
+  mtimes.clear();
+  const features = new FeatureCache();
+  const model = new GitModel(engine, host, onChange, features, options);
+  return { engine, host, blobs, files, onChange, model, features };
 }
 
 function state(
@@ -135,6 +145,7 @@ const EMPTY_SUMMARY: GitSummary = {
   conflicts: 0,
   changes: 0,
   untracked: 0,
+  renamed: 0,
   unreadable: 0,
   quickDiffServed: 0,
 };
@@ -1135,13 +1146,13 @@ test('summary has numbers only', () => {
   model.noteQuickDiff();
   model.noteQuickDiff();
   const summary = model.summary();
-  expect(summary).toEqual({ seq: 7, available: true, conflicts: 1, changes: 2, untracked: 1, unreadable: 1, quickDiffServed: 2 });
+  expect(summary).toEqual({ seq: 7, available: true, conflicts: 1, changes: 2, untracked: 1, renamed: 0, unreadable: 1, quickDiffServed: 2 });
   expect(Object.values(summary).every((v) => typeof v === 'number' || typeof v === 'boolean')).toBe(true);
   expect(JSON.stringify(summary)).not.toContain('secret');
 
   model.apply({ seq: 8, available: false, reason: 'no-git' });
   expect(model.summary()).toEqual({ ...EMPTY_SUMMARY, seq: 8, quickDiffServed: 2 });
-  expect(new GitModel(engine, host, () => {}).summary()).toEqual(EMPTY_SUMMARY);
+  expect(new GitModel(engine, host, () => {}, new FeatureCache()).summary()).toEqual(EMPTY_SUMMARY);
 });
 
 test('errors from the engine and the host never come back in what the model returns', async () => {
@@ -1238,4 +1249,384 @@ test('workspace files are read only under the workspace root', () => {
   for (const bad of ['', '/etc/passwd', '../x', 'a/../../x', 'a//b', './a', 'a/./b', 'a\\b', '.git/config', 'x\0y']) {
     expect(workspaceFilePath(bad), JSON.stringify(bad)).toBeUndefined();
   }
+});
+
+// ---- rename pairs (M10) ------------------------------------------------------------------------
+
+/** Lines of one length, so that kept lines are an exact share of the bytes. */
+const textLines = (tag: string, n: number, from = 0) => Array.from({ length: n }, (_, i) => `${tag} line ${String(from + i).padStart(3, '0')}\n`).join('');
+/** 20 lines of `a` with the last `20 - keep` lines replaced. */
+const edited = (keep: number) => textLines('a', keep) + textLines('x', 20 - keep, keep);
+const brief = (items: readonly { plainRel: string; change?: string; renamedFrom?: { plainRel: string; percent: number } }[]) =>
+  items.map((i) => (i.renamedFrom === undefined ? `${i.plainRel}${i.change === undefined ? '' : `:${i.change}`}` : `${i.renamedFrom.plainRel}>${i.plainRel}:${i.renamedFrom.percent}`));
+
+/** The deleted a.txt (oid 1) and the untracked b.txt with `bText`. */
+function renameSetup(bText = textLines('a', 20), options: Parameters<typeof setup>[0] = {}) {
+  const s = setup(options);
+  s.blobs.set(oid(1), cipher(textLines('a', 20)));
+  s.files.set('b.txt', Buffer.from(bText));
+  return s;
+}
+
+const renameState = (seq: number, extra: GitEntry[] = []) => state(seq, [changed('a.txt', 'deleted', oid(1)), untracked('b.txt'), ...extra]);
+
+test('an editor rename shows one renamed change', async () => {
+  const { model } = renameSetup();
+  expect(model.apply(renameState(1))).toBe(true);
+  await model.settled();
+  expect(model.items()).toEqual([
+    {
+      group: 'changes',
+      plainRel: 'b.txt',
+      repoRel: enc('b.txt'),
+      change: 'renamed',
+      renamedFrom: { plainRel: 'a.txt', repoRel: enc('a.txt'), head: oid(1), percent: 100 },
+    },
+  ]);
+  expect(model.summary()).toMatchObject({ seq: 1, available: true, changes: 1, untracked: 0, renamed: 1 });
+  expect(model.itemFor('b.txt')?.change).toBe('renamed');
+  expect(model.itemFor('a.txt')).toBeUndefined();
+});
+
+test('the old blob decrypts only at the old path', async () => {
+  const { model, engine } = renameSetup();
+  model.apply(renameState(1));
+  await model.settled();
+  expect(model.names(oid(1), 'a.txt')).toBe(true);
+  expect(model.names(oid(1), 'b.txt')).toBe(false);
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'text', text: textLines('a', 20) });
+  const calls = engine.readGitObject.mock.calls.length;
+  expect(await model.object(oid(1), 'b.txt')).toEqual({ kind: 'gone' });
+  expect(engine.readGitObject.mock.calls.length).toBe(calls);
+});
+
+test('prune keeps the old-path text', async () => {
+  const { model, host, files } = renameSetup();
+  model.apply(renameState(1));
+  await model.settled();
+  await model.object(oid(1), 'a.txt');
+  const reads = host.readObjects.mock.calls.length;
+  // Still a pair: the text stays.
+  model.apply(renameState(2));
+  await model.settled();
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'text', text: textLines('a', 20) });
+  // No longer a pair: the deleted item names the same blob at the same path, so the text stays too.
+  files.set('b.txt', Buffer.from(textLines('z', 20)));
+  mtimes.set('b.txt', 2000);
+  model.apply(renameState(3));
+  await model.settled();
+  expect(brief(model.items())).toEqual(['a.txt:deleted', 'b.txt']);
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'text', text: textLines('a', 20) });
+  expect(host.readObjects.mock.calls.length).toBe(reads);
+});
+
+test('pairing reads call readGitObject with each entry own path', async () => {
+  const { model, engine, blobs } = renameSetup();
+  blobs.set(oid(2), cipher(textLines('c', 20)));
+  model.apply(renameState(1, [changed('c.txt', 'deleted', oid(2))]));
+  await model.settled();
+  const seen = engine.readGitObject.mock.calls.map(([data, rel]) => `${data.toString()}@${rel}`).sort();
+  expect(seen).toEqual([`${CIPHER}${textLines('a', 20)}@a.txt`, `${CIPHER}${textLines('c', 20)}@c.txt`]);
+});
+
+test('pairing reads go in state order, not name order', async () => {
+  const { model, host, blobs, files } = setup();
+  blobs.set(oid(1), cipher(textLines('z', 20)));
+  blobs.set(oid(2), cipher(textLines('a', 20)));
+  files.set('n.txt', Buffer.from(textLines('q', 20)));
+  // The host listed z.txt before a.txt; by plaintext a.txt would come first.
+  model.apply(state(1, [changed('z.txt', 'deleted', oid(1)), changed('a.txt', 'deleted', oid(2)), untracked('n.txt')]));
+  await model.settled();
+  expect(host.readObjects.mock.calls.map(([ids]) => ids)).toEqual([[oid(1), oid(2)]]);
+});
+
+test('a similarity pair waits while another candidate is unread', async () => {
+  const { model, engine, blobs, files } = renameSetup(edited(15));
+  blobs.set(oid(2), cipher('locked\n'));
+  blobs.set(oid(3), cipher(textLines('s', 5)));
+  files.set('s2.txt', Buffer.from(textLines('s', 5)));
+  let keyHere = false;
+  const real = engine.readGitObject.getMockImplementation()!;
+  engine.readGitObject.mockImplementation((data: Buffer, rel: string) =>
+    !keyHere && data.toString().endsWith('locked\n') ? { kind: 'missing-key', version: 2 } : real(data, rel),
+  );
+  model.apply(renameState(1, [changed('o.txt', 'deleted', oid(2)), changed('s.txt', 'deleted', oid(3)), untracked('s2.txt')]));
+  await model.settled();
+  // Only the one-to-one identical pair; no notice for a wait.
+  expect(brief(model.items())).toEqual(['a.txt:deleted', 'o.txt:deleted', 's.txt>s2.txt:100', 'b.txt']);
+  expect(model.status().pairSkipped).toBeUndefined();
+  // No open view waits (`waiting` is empty), yet the key's arrival pairs again.
+  keyHere = true;
+  model.keysChanged([]);
+  await model.settled();
+  expect(brief(model.items())).toEqual(['a.txt>b.txt:75', 'o.txt:deleted', 's.txt>s2.txt:100']);
+});
+
+test('a key that arrives during the pairing read still pairs again', async () => {
+  const { model, engine, host, blobs } = renameSetup(edited(15));
+  blobs.set(oid(2), cipher('locked\n'));
+  let keyHere = false;
+  const real = engine.readGitObject.getMockImplementation()!;
+  engine.readGitObject.mockImplementation((data: Buffer, rel: string) =>
+    !keyHere && data.toString().endsWith('locked\n') ? { kind: 'missing-key', version: 2 } : real(data, rel),
+  );
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  host.readWorkspaceFile.mockImplementationOnce(async (plainRel: string) => {
+    await gate;
+    return Buffer.from(edited(15));
+  });
+  model.apply(renameState(1, [changed('o.txt', 'deleted', oid(2))]));
+  // The blob read asked for the key; the next ping brings it before the pairing ends.
+  await vi.waitFor(() => expect(engine.readGitObject).toHaveBeenCalledTimes(2));
+  keyHere = true;
+  model.keysChanged([]);
+  release();
+  await model.settled();
+  expect(brief(model.items())).toEqual(['a.txt>b.txt:75', 'o.txt:deleted']);
+});
+
+test('a folder rename past the read cap pairs only one-to-one content', async () => {
+  const same = setup({ pairLimits: { deleted: 2, added: 1024 } });
+  const entries: GitEntry[] = [];
+  for (let k = 1; k <= 3; k++) {
+    same.blobs.set(oid(k), cipher(textLines('x', 10)));
+    same.files.set(`new/f${k}.txt`, Buffer.from(textLines('x', 10)));
+    entries.push(changed(`old/f${k}.txt`, 'deleted', oid(k)), untracked(`new/f${k}.txt`));
+  }
+  same.model.apply(state(1, entries));
+  await same.model.settled();
+  expect(same.model.summary().renamed).toBe(0);
+  expect(same.model.status().pairSkipped).toBe('cap');
+
+  const distinct = setup({ pairLimits: { deleted: 2, added: 1024 } });
+  for (let k = 1; k <= 3; k++) {
+    distinct.blobs.set(oid(k), cipher(textLines(`x${k}`, 10)));
+    distinct.files.set(`new/f${k}.txt`, Buffer.from(textLines(`x${k}`, 10)));
+  }
+  distinct.model.apply(state(1, entries));
+  await distinct.model.settled();
+  expect(brief(distinct.model.items())).toEqual(['old/f1.txt>new/f1.txt:100', 'old/f2.txt>new/f2.txt:100', 'old/f3.txt:deleted', 'new/f3.txt']);
+  expect(distinct.model.status().pairSkipped).toBe('cap');
+});
+
+test('editing a pair below 50% unpairs it on the next state, and above 50% keeps it', async () => {
+  const { model, files } = renameSetup();
+  model.apply(renameState(1));
+  await model.settled();
+  files.set('b.txt', Buffer.from(edited(15)));
+  mtimes.set('b.txt', 2000);
+  model.apply(renameState(2));
+  await model.settled();
+  expect(brief(model.items())).toEqual(['a.txt>b.txt:75']);
+  files.set('b.txt', Buffer.from(edited(9)));
+  mtimes.set('b.txt', 3000);
+  model.apply(renameState(3));
+  await model.settled();
+  expect(brief(model.items())).toEqual(['a.txt:deleted', 'b.txt']);
+});
+
+test('states that arrive while a pairing still reads keep the pair on every shown frame', async () => {
+  const { model, host, files, onChange } = renameSetup(textLines('a', 20), { waitMs: 60_000 });
+  model.apply(renameState(1));
+  await model.settled();
+  const frames: string[][] = [];
+  onChange.mockImplementation(() => frames.push(brief(model.items())));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const real = host.readWorkspaceFile.getMockImplementation()!;
+  host.readWorkspaceFile.mockImplementation(async (plainRel: string) => {
+    await gate;
+    return real(plainRel);
+  });
+  // Each state comes while the one before it is still reading b.txt.
+  for (const [k, keep] of [18, 17, 16].entries()) {
+    files.set('b.txt', Buffer.from(edited(keep)));
+    mtimes.set('b.txt', 2000 + k);
+    model.apply(renameState(2 + k));
+    await vi.waitFor(() => expect(host.readWorkspaceFile).toHaveBeenCalledTimes(2 + k));
+    expect(brief(model.items())).toEqual(['a.txt>b.txt:100']);
+  }
+  expect(frames).toEqual([]);
+  release();
+  await model.settled();
+  // Only the last state shows, paired.
+  expect(frames).toEqual([['a.txt>b.txt:80']]);
+  expect(model.summary().seq).toBe(4);
+});
+
+test('rapid states keep the pair on every shown frame', async () => {
+  const { model, host, files, onChange } = renameSetup();
+  model.apply(renameState(1));
+  await model.settled();
+  const frames: string[][] = [];
+  onChange.mockImplementation(() => frames.push(brief(model.items())));
+  host.readWorkspaceFile.mockClear();
+  for (const [k, keep] of [18, 17, 16].entries()) {
+    files.set('b.txt', Buffer.from(edited(keep)));
+    mtimes.set('b.txt', 2000 + k);
+    model.apply(renameState(2 + k));
+    await model.settled();
+  }
+  expect(frames.length).toBeGreaterThan(0);
+  for (const frame of frames) expect(frame).toHaveLength(1);
+  expect(frames.at(-1)).toEqual(['a.txt>b.txt:80']);
+  // Only the edited file is read again; the deleted blob comes from the cache.
+  expect(host.readWorkspaceFile).toHaveBeenCalledTimes(3);
+  expect(host.readObjects).toHaveBeenCalledTimes(1);
+});
+
+test('a late result for an old seq is dropped', async () => {
+  const { model, host, blobs, onChange } = renameSetup();
+  const gate = deferredRead(host, blobs);
+  model.apply(renameState(1));
+  await vi.waitFor(() => expect(gate.release).toBeDefined());
+  // A newer state without candidates shows at once.
+  model.apply(state(2, [untracked('b.txt')]));
+  expect(brief(model.items())).toEqual(['b.txt']);
+  const frames: string[][] = [];
+  onChange.mockImplementation(() => frames.push(brief(model.items())));
+  gate.release?.();
+  await model.settled();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(brief(model.items())).toEqual(['b.txt']);
+  expect(frames.flat().some((f) => f.includes('>'))).toBe(false);
+  expect(model.summary().seq).toBe(2);
+});
+
+test('past the wait cap the state shows one-to-one identical pairs first', async () => {
+  const { model, host, blobs, files, onChange } = renameSetup(edited(15), { waitMs: 10 });
+  blobs.set(oid(3), cipher(textLines('s', 5)));
+  files.set('s2.txt', Buffer.from(textLines('s', 5)));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const real = host.readWorkspaceFile.getMockImplementation()!;
+  host.readWorkspaceFile.mockImplementation(async (plainRel: string) => {
+    if (plainRel === 'b.txt') await gate;
+    return real(plainRel);
+  });
+  // s2.txt comes before b.txt in the state, so it is read while b.txt waits.
+  model.apply(state(1, [changed('a.txt', 'deleted', oid(1)), changed('s.txt', 'deleted', oid(3)), untracked('s2.txt'), untracked('b.txt')]));
+  await vi.waitFor(() => expect(onChange).toHaveBeenCalled());
+  expect(brief(model.items())).toEqual(['a.txt:deleted', 's.txt>s2.txt:100', 'b.txt']);
+  expect(model.summary()).toMatchObject({ seq: 1, changes: 2, untracked: 1, renamed: 1 });
+  release();
+  await model.settled();
+  expect(brief(model.items())).toEqual(['a.txt>b.txt:75', 's.txt>s2.txt:100']);
+  expect(model.summary()).toMatchObject({ seq: 1, changes: 2, untracked: 0, renamed: 2 });
+});
+
+test('a pairing the engine stopped shows nothing and keeps the last list', async () => {
+  const { model, engine, blobs, files, onChange } = renameSetup();
+  model.apply(renameState(1));
+  await model.settled();
+  blobs.set(oid(2), cipher(textLines('c', 20)));
+  engine.readGitObject.mockReturnValue({ kind: 'stopped' });
+  files.set('b.txt', Buffer.from(edited(18)));
+  mtimes.set('b.txt', 2000);
+  // A blob the cache does not have yet, so the engine is asked.
+  model.apply(renameState(2, [changed('c.txt', 'deleted', oid(2))]));
+  onChange.mockClear();
+  await model.settled();
+  expect(onChange).not.toHaveBeenCalled();
+  expect(brief(model.items())).toEqual(['a.txt>b.txt:100']);
+  expect(model.summary().seq).toBe(1);
+});
+
+test('past the wait cap a pairing the engine stopped shows nothing', async () => {
+  const { model, engine, host, blobs, files, onChange } = renameSetup(textLines('a', 20), { waitMs: 10 });
+  model.apply(renameState(1));
+  await model.settled();
+  blobs.set(oid(2), cipher(textLines('c', 20)));
+  engine.readGitObject.mockReturnValue({ kind: 'stopped' });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const real = host.readWorkspaceFile.getMockImplementation()!;
+  host.readWorkspaceFile.mockImplementation(async (plainRel: string) => {
+    await gate;
+    return real(plainRel);
+  });
+  files.set('b.txt', Buffer.from(edited(18)));
+  mtimes.set('b.txt', 2000);
+  onChange.mockClear();
+  model.apply(renameState(2, [changed('c.txt', 'deleted', oid(2))]));
+  // The wait runs out while b.txt is still being read; the deleted side was cancelled by the engine.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(onChange).not.toHaveBeenCalled();
+  release();
+  await model.settled();
+  expect(onChange).not.toHaveBeenCalled();
+  expect(brief(model.items())).toEqual(['a.txt>b.txt:100']);
+});
+
+test('settled waits for the reads of a pairing cleared before its wait ran out', async () => {
+  const { model, host, blobs } = renameSetup(textLines('a', 20), { waitMs: 30 });
+  const gate = deferredRead(host, blobs);
+  model.apply(renameState(1));
+  while (gate.release === undefined) await new Promise((resolve) => setImmediate(resolve));
+  model.clear();
+  let settled = false;
+  void model.settled().then(() => (settled = true));
+  // Past the wait: the shown part of the pairing has given up, the host read has not.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  expect(settled).toBe(false);
+  gate.release();
+  await model.settled();
+  expect(settled).toBe(true);
+});
+
+test('a truncated state has no pairs', async () => {
+  const { model, host } = renameSetup();
+  model.apply(state(1, [changed('a.txt', 'deleted', oid(1)), untracked('b.txt')], { truncated: true }));
+  expect(brief(model.items())).toEqual(['a.txt:deleted', 'b.txt']);
+  await model.settled();
+  expect(host.readObjects).not.toHaveBeenCalled();
+  expect(host.readWorkspaceFile).not.toHaveBeenCalled();
+});
+
+test('the pair notice reason is reported, not for waiting keys', async () => {
+  // A deleted blob that does not decrypt: unreadable.
+  const bad = renameSetup(edited(15));
+  bad.blobs.set(oid(2), Buffer.from('not a cipher'));
+  bad.model.apply(renameState(1, [changed('o.txt', 'deleted', oid(2))]));
+  await bad.model.settled();
+  expect(bad.model.status().pairSkipped).toBe('unreadable');
+  expect(bad.model.summary().renamed).toBe(0);
+  // A candidate whose name does not decrypt: unreadable too.
+  const unseen = renameSetup(edited(15));
+  unseen.model.apply(renameState(1, [{ kind: 'untracked', path: 'undecryptable' }]));
+  await unseen.model.settled();
+  expect(unseen.model.status().pairSkipped).toBe('unreadable');
+  // Waiting for a key: no reason.
+  const waiting = renameSetup(edited(15));
+  waiting.engine.readGitObject.mockReturnValue({ kind: 'missing-key', version: 2 });
+  waiting.model.apply(renameState(1));
+  await waiting.model.settled();
+  expect(waiting.model.status().pairSkipped).toBeUndefined();
+  // Complete again: the reason goes.
+  bad.blobs.set(oid(2), cipher(textLines('o', 3)));
+  bad.model.apply(renameState(2, [changed('o.txt', 'deleted', oid(2))]));
+  await bad.model.settled();
+  expect(bad.model.status().pairSkipped).toBeUndefined();
+  expect(bad.model.summary().renamed).toBe(1);
+});
+
+test('clear during pairing shows nothing from the old session', async () => {
+  const { model, host, blobs, features, onChange } = renameSetup();
+  const gate = deferredRead(host, blobs);
+  model.apply(renameState(1));
+  await vi.waitFor(() => expect(gate.release).toBeDefined());
+  model.clear();
+  onChange.mockClear();
+  // `settled` still waits for the read that was in flight.
+  let settled = false;
+  void model.settled().then(() => (settled = true));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(settled).toBe(false);
+  gate.release?.();
+  await model.settled();
+  expect(settled).toBe(true);
+  expect(model.items()).toEqual([]);
+  expect(onChange).not.toHaveBeenCalled();
+  expect(features.get(blobKey(oid(1), 'a.txt'))).toBeUndefined();
 });

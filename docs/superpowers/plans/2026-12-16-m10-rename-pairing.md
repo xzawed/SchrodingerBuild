@@ -310,7 +310,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `changeCandidates`는 **호스트 상태 순서**의 항목을 받는다. `decryptEntries`가 지금 묶음과 평문 경로로 정렬하기 전의 순서(`ordered`)로 항목을 따로 돌려주고, 그것을 넘긴다. 평문 순으로 정렬한 `items()`로 후보를 만들면 읽는 순서가 평문을 따른다(설계 5.3). `deleted`는 `changed` `deleted`(HEAD blob이 있는 것), `added`는 `untracked`와 `changed` `added`다. `unseen`은 이름을 풀지 못했거나 평문 경로가 겹친 항목 가운데 `changed`의 `deleted`·`added`와 `untracked`의 수다(`decryptEntries`가 종류별로 센다). 상태가 `truncated`이면 부르지 않는다. `withPairs`는 보이는 목록을 지금의 정렬(`decryptEntries`의 비교 함수)로 다시 정렬한다.
   - `startChangePairing`은 지운 쪽을 앞에서 `limits.deleted`개, 새 쪽을 앞에서 `limits.added`개만 읽고, 넘으면 `capped: true`다. 읽기 결과가 `excluded`인 후보는 입력에서 뺀다(화면을 온전하지 않게 만들지 않는다). `partial()`은 그때까지 특징이 나온 후보로(나머지는 `unread`) 짓는다.
 
-- [ ] **Step 1: 실패하는 시험.** 가짜 엔진과 가짜 호스트는 M4 `git-model.test.ts`의 것을 넓힌다(작업 공간 파일은 메모리 표, `statWorkspaceFile`은 그 크기와 정해 둔 수정 시각).
+- [x] **Step 1: 실패하는 시험.** 가짜 엔진과 가짜 호스트는 M4 `git-model.test.ts`의 것을 넓힌다(작업 공간 파일은 메모리 표, `statWorkspaceFile`은 그 크기와 정해 둔 수정 시각).
   - `change-pairs.test.ts`:
     - `candidates are deleted with a head and untracked or added files, in state order`
     - `undecryptable deleted or untracked entries are unseen, modified ones are not`
@@ -337,8 +337,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     - `open plan, quick diff original and history target of a renamed item use the old path`: `openPlan`이 `{ left: head, leftPath: 'a.txt', right: 'workspace', title: 'b.txt (HEAD a.txt ↔ 작업 공간)' }`, `originalOf`가 `{ oid: head, plainRel: 'a.txt' }`, `tooltipOf`가 `이름 바꿈: a.txt → b.txt (비슷함 87%)`, `contextValueOf`가 `sbuild.change`. 고친 파일의 `openPlan.leftPath`와 `originalOf.plainRel`은 그 파일 경로(지금과 같음).
     - `the pair notice shows once per reason per session`
   - `history-rules.test.ts`: `a file history opened from a renamed path names both paths`(`headerLabel({ kind: 'file', plainRel: 'a.txt', renamedTo: 'b.txt' })`가 `파일 기록: a.txt (지금 b.txt)`).
-- [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-workspace test test/change-pairs.test.ts test/git-model.test.ts test/git-scm-rules.test.ts test/history-rules.test.ts test/session.test.ts` → FAIL.
-- [ ] **Step 3: 구현.**
+- [x] **Step 2: 실패 확인.** `pnpm --filter sbuild-workspace test test/change-pairs.test.ts test/git-model.test.ts test/git-scm-rules.test.ts test/history-rules.test.ts test/session.test.ts` → FAIL.
+- [x] **Step 3: 구현.**
   - `GitModel.apply`: 상태를 풀고 후보가 없으면 지금처럼 바로 보인다. 후보가 있으면 `startChangePairing`을 시작하고, `done`과 대기 상한 가운데 먼저 오는 것으로 목록을 한 번에 바꾼다(상한이 먼저면 `partial()`로 보이고 `done`에서 다시 바꾼다). 그동안은 앞 상태의 목록이 보인다. 결과를 쓸 때 그 상태의 `seq`가 마지막이 아니거나 세대가 바뀌었으면 버린다. 키 판의 변화는 세대 번호(`keysChanged`마다 1씩 오른다)로 센다. 짝짓기를 시작하기 **전에** 그 번호를 적는다. 결과의 `waitingKeys`가 참이면, 그동안 번호가 올랐으면 바로, 아니면 다음 `keysChanged`에서 그 상태로 다시 짝짓는다. 지금의 `waiting`·`destroyed`와는 상관없다(짝짓기는 `object()`를 거치지 않아 `waiting`에 들지 않는다). 다시 짝지은 결과도 `waitingKeys`이면 같은 규칙을 되풀이한다. 그 상태의 후보(상태 순서)를 들고 있다가 쓴다. 짝짓기 읽기가 빠진 키를 엔진에 알리고, 다음 핑이 그 키를 가져오는 것이 짝짓기가 끝나기 전일 수 있기 때문이다.
   - 관문: `names`는 짝이 아닌 항목에 지금 판정 그대로, 짝 항목에는 옛 경로 색인(`byOldPlain`)으로 `renamedFrom.head`만. `prune`은 (head, 옛 경로)를 남긴다.
   - `git-scm.ts`: quick diff는 `docUri(original.plainRel, original.oid)`, 열기는 `docUri(plan.leftPath, plan.left)`, `refreshDocuments`의 상태 쪽 판정은 `docSource(target) === 'history' || (target.oid !== undefined && m?.names(target.oid, target.plainRel) === true)`. `stopSession`이 모델을 먼저 떼므로 모델 없이 불려도 던지지 않아야, 열린 문서가 "다시 열어야 합니다"로 바뀐다. 쓰이지 않게 된 `itemNames`는 시험과 함께 지운다. `StatusNotices`에 `pairSkipped`를 넘긴다.
@@ -346,8 +346,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `session.ts`: `startSession`이 `FeatureCache` 하나를 만들어 `GitModel`에 넘긴다(Task 5가 `HistoryModel`에도 넘긴다). `stopSession`은 두 모델을 `clear()`해 진행 중인 짝짓기를 끊은 뒤 캐시를 비운다. `NO_GIT_HOST`에 `statWorkspaceFile: async () => undefined`.
   - `extension.ts`: `gitHost()`의 `statWorkspaceFile`은 `vscode.workspace.fs.stat`으로 `type`에 `File`이 있고 `SymbolicLink`가 없을 때만 `{ size, mtimeMs: mtime }`.
   - 문서: `docs/extension.md`의 "컨테이너 창: 소스 제어와 비교"(이름 바꿈 항목, 열기, quick diff, 메뉴, "이 파일의 기록", 상한과 알림)와 "호스트 git"의 `--no-renames` 줄(설계 5.10). `AGENTS.md` "지켜야 할 규칙"에 설계 5.10의 줄.
-- [ ] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter sbuild-workspace test`, `pnpm typecheck`, `pnpm --filter sbuild-workspace build` → PASS.
-- [ ] **Step 5: 커밋.** `feat(ext-workspace): M10 Task 4 변경 목록의 이름 바꿈 짝`.
+- [x] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter sbuild-workspace test`, `pnpm typecheck`, `pnpm --filter sbuild-workspace build` → PASS.
+- [x] **Step 5: 커밋.** `feat(ext-workspace): M10 Task 4 변경 목록의 이름 바꿈 짝`.
 
 ### Task 5: 기록의 짝 (`sbuild-workspace`)
 

@@ -188,7 +188,8 @@ export function historyErrorText(e: HistoryError): string {
 
 export type HistoryHeader =
   | { kind: 'branch'; ref?: string; commit: string }
-  | { kind: 'file'; plainRel: string }
+  /** `renamedTo`: opened from a rename pair's new path, which HEAD does not have (M10): the history is the old path's. */
+  | { kind: 'file'; plainRel: string; renamedTo?: string }
   | { kind: 'compare'; a: string; b: string; mode: CompareMode; bases?: 'none' | 'one' | 'many' };
 
 /** `refs/heads/main` -> `main`, `refs/remotes/origin/x` -> `origin/x`, `refs/tags/v1` -> `v1`. */
@@ -201,7 +202,7 @@ export function headerLabel(h: HistoryHeader): string {
     case 'branch':
       return `브랜치 기록: ${h.ref === undefined ? `${shortId(h.commit)}(분리된 HEAD)` : refLabel(h.ref)}`;
     case 'file':
-      return `파일 기록: ${h.plainRel}`;
+      return h.renamedTo === undefined ? `파일 기록: ${h.plainRel}` : `파일 기록: ${h.plainRel} (지금 ${h.renamedTo})`;
     default: {
       const base = `비교: ${h.a} ↔ ${h.b}`;
       if (h.mode === 'tips') return base;

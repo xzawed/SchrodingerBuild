@@ -167,6 +167,22 @@ function gitHost(): GitHost {
         return undefined;
       }
     },
+    statWorkspaceFile: async (plainRel) => {
+      const path = workspaceFilePath(plainRel);
+      if (path === undefined) return undefined;
+      let stat: vscode.FileStat;
+      try {
+        stat = await vscode.workspace.fs.stat(vscode.Uri.file(path));
+      } catch (error) {
+        // A file that is gone is no rename candidate; any other failure leaves the pairing screen incomplete. The
+        // error is not passed on: its message names the plaintext path.
+        if (error instanceof vscode.FileSystemError && error.code === 'FileNotFound') return undefined;
+        throw new Error('stat failed');
+      }
+      // Regular files only, not through a link.
+      const regular = (stat.type & vscode.FileType.File) !== 0 && (stat.type & vscode.FileType.SymbolicLink) === 0;
+      return regular ? { size: stat.size, mtimeMs: stat.mtime } : undefined;
+    },
   };
 }
 

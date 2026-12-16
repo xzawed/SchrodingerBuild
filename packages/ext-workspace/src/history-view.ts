@@ -361,6 +361,9 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     const list = await loadRefs(m);
     if (isError(list) || list === undefined) return warn(historyErrorText(isError(list) ? list : { error: 'failed' }));
     if (list.head === undefined) return warn('SchrodingerBuild: 커밋이 없어 기록이 없습니다.');
+    // The new path of a rename pair is not in HEAD: its history is the old path's (M10 design 5.3).
+    const old = scm.renamedFrom(plainRel);
+    if (old !== undefined) return openLog(m, { kind: 'file', plainRel: old, renamedTo: plainRel }, list.head.commit, old);
     await openLog(m, { kind: 'file', plainRel }, list.head.commit, plainRel);
   };
 

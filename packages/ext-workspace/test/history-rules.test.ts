@@ -149,6 +149,11 @@ test('a merge commit says it is compared with its first parent', () => {
   expect(tooltip).toContain('잘렸');
 });
 
+test('a file history opened from a renamed path names both paths', () => {
+  expect(headerLabel({ kind: 'file', plainRel: 'a.txt', renamedTo: 'b.txt' })).toBe('파일 기록: a.txt (지금 b.txt)');
+  expect(headerLabel({ kind: 'file', plainRel: 'a.txt' })).toBe('파일 기록: a.txt');
+});
+
 test('headerLabel says when one of many merge bases is used and when there is none', () => {
   expect(headerLabel({ kind: 'branch', ref: 'refs/heads/main', commit: C1 })).toBe('브랜치 기록: main');
   expect(headerLabel({ kind: 'branch', commit: C1 })).toContain(shortId(C1));
