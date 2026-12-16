@@ -133,7 +133,7 @@ M9는 M4의 접근 C를 커밋 기록으로 넓힌다. 호스트는 git과 암�
 
   | 명령 | 쓰임 |
   |---|---|
-  | `for-each-ref` | `HEAD`, `refs/heads/`, `refs/remotes/`, `refs/tags/`만. 태그는 커밋에 닿을 때까지 벗긴다(겹친 태그 포함). 가벼운 태그는 가리키는 ID 그대로다. 끝이 커밋이 아니면 뺀다. 고정 형식. 2026-12-16 git 2.56의 `%(*objectname)`은 태그를 가리키는 태그도 커밋까지 벗겼다. 하한 2.41은 S1에서 본다. **[M9 스파이크]** 2.41·2.43은 한 겹만 벗긴다. 남은 겹은 `cat-file --batch-check`의 `<ID>^{commit}`으로 벗긴다(7.1) |
+  | `for-each-ref` | `HEAD`, `refs/heads/`, `refs/remotes/`, `refs/tags/`만. 태그는 커밋에 닿을 때까지 벗긴다(겹친 태그 포함). 가벼운 태그는 가리키는 ID 그대로다. 끝이 커밋이 아니면 뺀다. 고정 형식. 2026-12-16 git 2.56의 `%(*objectname)`은 태그를 가리키는 태그도 커밋까지 벗겼다. 하한 2.41은 S1에서 본다. **[M9 스파이크]** 2.41·2.43은 한 겹만 벗긴다. 남은 겹은 `cat-file --batch-check=%(objectname) %(objecttype)`의 `<ID>^{commit}`으로 벗긴다(7.1) |
   | `rev-list` | 커밋 ID 목록. 파일 기록은 암호화된 경로로 거른다. 목록은 `git log`의 기본 고르기(기록 단순화, `--full-history` 없음), blame은 `--first-parent` |
   | `cat-file --batch` | 커밋 객체. 호스트에서 구문 분석한다(아래) |
   | `diff-tree` | 두 트리 꼴(위)로 커밋과 첫 부모(뿌리 커밋은 빈 트리), 또는 두 커밋 사이의 바뀐 항목. 한 쪽의 여러 커밋을 `--stdin` 하나로 묶을지는 구현자 재량이다. 묶어도 줄마다 옛 쪽을 직접 주고, 뿌리 커밋은 위처럼 `--root`와 커밋 ID만으로 두고, 얕은 경계 커밋은 넣지 않는다 |
@@ -306,8 +306,8 @@ M4처럼 컨테이너가 UI 명령을 부른다. 명령 이름과 나누는 방�
 **[M9 스파이크]** 2026-12-16에 쟀다(`docs/superpowers/reports/2026-12-16-m9-spikes.md`). 5.11의 멈춤 조건에 걸린 것은 없다고 판단했다. 정한 값은 계획의 "계획에서 정한 값"에 있다.
 
 - S1(git 2.41.0·2.43.0·2.56.0): 막음 아래에서 심은 설정의 프로그램이 하나도 돌지 않았고, 열두 명령의 출력이 심기 전과 같았다. 막음 없는 대조에서는 표지가 넷 생겼다. 기록 막음은 계획대로 정했다.
-  - `--no-replace-objects`는 대체 객체를 끄지만 이식 파일은 끄지 못했다. `GIT_GRAFT_FILE`을 빈 파일이나 없는 경로로 주면 세 판 모두 꺼졌고, 얕은 클론의 경계는 그대로였다. 그래서 `spawnGit`이 자기를 거치는 모든 호출(M4와 기록)에 `GIT_GRAFT_FILE=<빈 훅 폴더>/no-grafts`를 주고, 기록을 끄는 까닭 `grafts`는 두지 않는다. 사용자 환경의 `GIT_GRAFT_FILE`은 어느 철자든 뺀다. `spawnGit`을 거치지 않는 `commitsBehindUpstream`은 사용자의 git과 같은 수를 보여야 하므로 두지 않는다.
-  - 2.41·2.43의 `%(*objectname)`은 겹친 태그를 한 겹만 벗긴다. 남은 겹은 `cat-file --batch-check`에 `<ID>^{commit}` 줄을 주어 한 번에 벗기고, 트리를 가리키면 `missing`으로 뺀다.
+  - `--no-replace-objects`는 대체 객체를 끄지만 이식 파일은 끄지 못했다. `GIT_GRAFT_FILE`을 빈 파일이나 없는 경로로 주면 세 판 모두 꺼졌고, 얕은 클론의 경계는 그대로였다. 그래서 `spawnGit`이 자기를 거치는 모든 호출(M4와 기록)에 `GIT_GRAFT_FILE=<빈 훅 폴더>/no-grafts`를 주고, 기록을 끄는 까닭 `grafts`는 두지 않는다. 사용자 환경의 `GIT_GRAFT_FILE`은 어느 철자든 뺀다. `spawnGit`을 거치지 않는 `commitsBehindUpstream`에는 두지 않는다. 저장소의 `.git/info/grafts`를 따르는 상태 표시줄 개수이고, `.git`은 컨테이너가 쓸 수 없다(M7).
+  - 2.41·2.43의 `%(*objectname)`은 겹친 태그를 한 겹만 벗긴다. 남은 겹은 `cat-file --batch-check=%(objectname) %(objecttype)`에 `<ID>^{commit}` 줄을 주어 한 번에 벗기고, 트리를 가리키면 `missing`으로 뺀다. 이 벗기기는 2.41과 2.56에서 쟀다(2.43은 재지 않았다).
   - 부분 클론에서 없는 blob을 `cat-file --batch`로 읽으면 2.41·2.43은 `GIT_NO_LAZY_FETCH=1`이어도 원격을 불렀다(심은 `core.sshCommand`가 돌았다). 2.56은 `missing`이었다. 5.2가 미리 알고 기록을 끄기로 한 길이라 새 길이 아니다. `rev-list`와 `diff-tree --raw`는 원격을 부르지 않았다.
 - S2: `contributes.views.scm`의 트리 보기가 Cursor(VS Code 1.128 기반)와 VS Code 1.150의 컨테이너 창에 보였다. 펼친 뒤 창을 닫아도 프로필에 항목의 라벨과 `id`가 남지 않았다.
 - S3: `vscode.changes`가 두 편집기에서 여러 파일 비교 탭 하나로 열렸다. 커밋 전체 보기를 더한다. 파일 100개까지 열고, 편집기가 한꺼번에 청하는 문서는 컨테이너가 묶어 한 번에 한 `readObjects`로 읽는다(호스트의 기다리는 줄이 8개라서).
