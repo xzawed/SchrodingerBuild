@@ -155,6 +155,22 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
 
   // ---- tree ------------------------------------------------------------------------------------
 
+  /**
+   * A commit's files as its tree node shows them (only the file's own in a file's history), read once per view; a
+   * failure is not kept, so the next expand reads again. Undefined when the view changed during the read.
+   */
+  const loadChanges = async (v: View, info: CommitInfo): Promise<HistoryChanges | HistoryError | undefined> => {
+    const kept = v.changes.get(info.id);
+    if (kept !== undefined) return kept;
+    const m = current();
+    if (m === undefined || view !== v) return undefined;
+    const answer = await m.changes([info.id], v.plainRel);
+    if (view !== v) return undefined;
+    const changes = isError(answer) ? answer : (answer[0] ?? { error: 'failed' });
+    if (!isError(changes)) v.changes.set(info.id, changes);
+    return changes;
+  };
+
   const fileAt = (commit: number, file: number): { file: HistoryFile; commitInfo?: CommitInfo } | undefined => {
     if (view === undefined) return undefined;
     if (view.kind === 'compare') {
@@ -240,15 +256,8 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       if (node.kind !== 'c') return [];
       const info = v.commits[node.commit];
       if (info === undefined) return [];
-      let changes: HistoryChanges | HistoryError | undefined = v.changes.get(info.id);
-      if (changes === undefined) {
-        const m = current();
-        if (m === undefined || view !== v) return [];
-        const answer = await m.changes([info.id], v.plainRel);
-        if (view !== v) return [];
-        changes = isError(answer) ? answer : (answer[0] ?? { error: 'failed' });
-        if (!isError(changes)) v.changes.set(info.id, changes);
-      }
+      const changes = await loadChanges(v, info);
+      if (changes === undefined) return [];
       if (isError(changes)) return [{ kind: 'e', scope: info.id, index: 0, text: historyErrorText(changes) }];
       const out: Node[] = changes.files.map((_, file): Node => ({ kind: 'f', commit: node.commit, file }));
       const note = changesNote(changes);
@@ -420,10 +429,24 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     right: f.newId === undefined ? scm.docUri(f.plainRel) : scm.docUri(f.plainRel, f.newId, f.newCommit),
   });
 
-  const fileArg = (arg: unknown): HistoryFile | undefined => {
+  /**
+   * The file of `{ commit, file }` (list indexes). A commit whose node was never expanded has its files read here, so
+   * the command works without the tree (the e2e harness calls it so).
+   */
+  const fileArg = async (arg: unknown): Promise<HistoryFile | undefined> => {
     const a = arg as { commit?: unknown; file?: unknown } | undefined;
-    if (a === undefined || !Number.isSafeInteger(a.commit) || !Number.isSafeInteger(a.file)) return undefined;
-    return fileAt(a.commit as number, a.file as number)?.file;
+    const v = view;
+    if (v === undefined || a === undefined || !Number.isSafeInteger(a.commit) || !Number.isSafeInteger(a.file)) return undefined;
+    const info = v.kind === 'compare' ? undefined : v.commits[a.commit as number];
+    if (info !== undefined) {
+      const changes = await loadChanges(v, info);
+      if (changes === undefined) return undefined;
+      if (isError(changes)) {
+        warn(historyErrorText(changes));
+        return undefined;
+      }
+    }
+    return view === v ? fileAt(a.commit as number, a.file as number)?.file : undefined;
   };
 
   const openFileChange = async (f: HistoryFile): Promise<void> => {
@@ -432,7 +455,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   };
 
   const openChange = async (arg?: unknown): Promise<void> => {
-    const f = fileArg(arg);
+    const f = await fileArg(arg);
     if (f !== undefined) await openFileChange(f);
   };
 
@@ -442,7 +465,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   };
 
   const compareWorkspace = async (arg?: unknown): Promise<void> => {
-    const f = fileArg(arg);
+    const f = await fileArg(arg);
     if (f === undefined) return;
     const { left, right } = sides(f);
     const version = f.newId === undefined ? left : right;
@@ -453,7 +476,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   };
 
   const openVersion = async (arg?: unknown, side?: unknown): Promise<void> => {
-    const f = fileArg(arg);
+    const f = await fileArg(arg);
     if (f === undefined) return;
     const { left, right } = sides(f);
     const old = side === 'old' || f.newId === undefined;
