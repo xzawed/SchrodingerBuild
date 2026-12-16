@@ -7,6 +7,12 @@
  * carries ENCRYPTED repo-relative paths from host git. `ReadObjectsArgs` and `MarkResolvedArgs` go
  * container -> host and carry git object ids and ENCRYPTED paths. Plaintext paths never cross this
  * boundary; they exist only in the container.
+ *
+ * History commands (M9, `history.ts`) carry, container -> host, commit ids the host issued and ENCRYPTED paths;
+ * and host -> container, commit metadata (plaintext the developer wrote to git), commit and blob ids, repo paths
+ * from host git and counts. Result paths, here and in `GitStateArgs`, are checked with `isRepoPath`, not
+ * `isEncryptedRepoPath`: a plaintext name committed by mistake passes as one entry and the container counts it
+ * as unreadable, rather than failing the whole result.
  */
 
 /** Commands the UI extension (host) exposes to the workspace extension (container); both carry encrypted paths and object ids only. */

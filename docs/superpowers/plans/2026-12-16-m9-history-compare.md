@@ -63,7 +63,7 @@
 | 문서의 커밋 | 새 쪽은 그 커밋, 옛 쪽은 견준 부모. 두 끝 비교는 A와 B, 갈라진 뒤 비교는 공통 조상과 B | 설계 5.5·5.6. blame이 그 문서의 판에서 시작한다 |
 | 명령(컨테이너) | 팔레트: `sbuild.history.show` "SchrodingerBuild: 기록 보기", `sbuild.history.file` "SchrodingerBuild: 이 파일의 기록", `sbuild.history.compare` "SchrodingerBuild: 브랜치·커밋 비교", `sbuild.history.blame` "SchrodingerBuild: blame 보기/숨기기". 내부(`when: false`): `sbuild.history.openChange`, `sbuild.history.openCommit`, `sbuild.history.compareWorkspace`, `sbuild.history.openVersion`, `sbuild.history.more`, `sbuild.history.blameMore`, `sbuild.history.blameShowCommit` | 설계 5.5 |
 | 호버의 명령 링크 | `command:sbuild.history.blameShowCommit?<[결과 키, 커밋 순번]>`. 둘 다 정수다. 결과 키는 blame 결과 표의 키(`BlameResult.key`), 커밋 순번은 그 결과의 `walkOrder`(걷기의 커밋, 새것부터)에서의 자리다. `MarkdownString.isTrusted = { enabledCommands: ['sbuild.history.blameShowCommit'] }` | 명령 URI에 평문 경로를 넣지 않는다 |
-| 상한 | 설계 5.8 그대로(Task 1 S4·S5: 1만 줄 200판 걷기 0.37–0.47초, 상한 끝 5만 줄 약 2초, 판마다 최대 20 ms. 본문 100 KiB 커밋 50개와 항목 1만 개가 온전히 왔다). `ext-protocol`: `HISTORY_PAGE = 50`, `MAX_CHANGE_COMMITS = 50`, `MAX_REFS = 5000`, `MAX_SUBJECT_CHARS = 1024`, `MAX_BODY_CHARS = 16_384`, `MAX_PERSON_CHARS = 1024`, `MAX_REF_CHARS = 1024`, `MAX_SKIP = 1_000_000`, 항목은 M4의 `MAX_GIT_ENTRIES`. 호스트: `ISSUED_BLOBS_MAX = 65_536`, `ISSUED_COMMITS_MAX = 32_768`, 출력 64 MiB. 컨테이너: 기록 표 65,536짝, 이름 캐시 65,536개, 캐시 32개·32 MiB, blame 판마다 `MAX_MERGE_BYTES`·`MAX_MERGE_LINES`, 걷기마다 200판·32 MiB | 메시지는 호스트가 UTF-8 바이트로 자르고, 컨테이너는 문자 수로 검사한다(UTF-16 길이 ≤ UTF-8 바이트) |
+| 상한 | 설계 5.8 그대로(Task 1 S4·S5: 1만 줄 200판 걷기 0.37–0.47초, 상한 끝 5만 줄 약 2초, 판마다 최대 20 ms. 본문 100 KiB 커밋 50개와 항목 1만 개가 온전히 왔다). `ext-protocol`: `HISTORY_PAGE = 50`, `MAX_CHANGE_COMMITS = 50`, `MAX_REFS = 5000`, `MAX_SUBJECT_CHARS = 1024`, `MAX_BODY_CHARS = 16_384`, `MAX_PERSON_CHARS = 1024`, `MAX_REF_CHARS = 1024`, `MAX_PARENTS = 256`, `MAX_SKIP = 1_000_000`, 항목은 M4의 `MAX_GIT_ENTRIES`. 호스트: `ISSUED_BLOBS_MAX = 65_536`, `ISSUED_COMMITS_MAX = 32_768`, 출력 64 MiB. 컨테이너: 기록 표 65,536짝, 이름 캐시 65,536개, 캐시 32개·32 MiB, blame 판마다 `MAX_MERGE_BYTES`·`MAX_MERGE_LINES`, 걷기마다 200판·32 MiB | 메시지는 호스트가 UTF-8 바이트로 자르고, 컨테이너는 문자 수로 검사한다(UTF-16 길이 ≤ UTF-8 바이트) |
 | 판 올림 | 작업 공간 번들을 바꾸는 PR(Task 2, 6, 7, 8, 9)은 `packages/ext-workspace/package.json`의 패치 판을 **그때 `origin/master`의 판에서** 하나 올린다. `images/`는 바꾸지 않으므로 `sbuild-ui` 판은 올리지 않는다 | AGENTS.md |
 | 브랜치 | `feat/m9-t<N>-<slug>`. 제목 예: `feat(ext-ui): M9 Task 3 기록 막음과 커밋 읽기` | AGENTS.md "작업 방식" |
 
@@ -176,6 +176,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   } as const;
   export const HISTORY_PAGE = 50, MAX_CHANGE_COMMITS = 50, MAX_REFS = 5000, MAX_SKIP = 1_000_000;
   export const MAX_SUBJECT_CHARS = 1024, MAX_BODY_CHARS = 16_384, MAX_PERSON_CHARS = 1024, MAX_REF_CHARS = 1024;
+  // [M9 Task 2] Parents of one commit in a result; the host keeps the first MAX_PARENTS (Task 3). Without a bound one
+  // log page could push the host's issued commits (ISSUED_COMMITS_MAX) past design 5.4's assumption.
+  export const MAX_PARENTS = 256;
+  // [M9 Task 2] HISTORY_SUMMARY_HAS_CODES_ONLY: true, typed by the compile-time check HistorySummaryLeavesAreCodes.
 
   export type HistoryUnavailableReason = GitUnavailableReason | 'partial-clone-old-git';
   export type HistoryFailure =
@@ -291,6 +295,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `revList pages with skip and count and reports more`: 커밋 7개 저장소에서 `count: 3`이면 3, 3, 1개와 `more` true, true, false.
   - `file history selects like git log -- <path>`: 병합이 한쪽을 그대로 고른 저장소(이 계획을 쓸 때 잰 모양: `-X theirs` 병합)에서 `firstParent: false`면 `git log --format=%H -- <경로>`와 같고, `firstParent: true`면 `git log --first-parent --format=%H -- <경로>`와 같다.
   - `parseCommitObject reads headers until the first blank line`: 이어지는 `gpgsig` 줄은 버리고, `mergetag`도 버리고, `encoding ISO-8859-1`이어도 UTF-8로 읽고(읽히지 않는 바이트는 U+FFFD), 메시지 안의 NUL을 그대로 둔다. 머리줄이 깨졌으면 `undefined`.
+  - `parents past MAX_PARENTS are cut`: 부모가 `MAX_PARENTS + 1`개인 커밋 객체(`parseCommitObject`에 준 바이트)의 `parents`가 앞의 `MAX_PARENTS`개다.
   - `subject and body are cut at their caps on a UTF-8 boundary`: 제목 1 KiB, 본문 16 KiB를 넘으면 자르고 `messageTruncated: true`. 잘린 끝이 문자 가운데가 아니다.
   - `a partial clone below git 2.44 is unavailable`: `extensions.partialClone`이나 `remote.<이름>.promisor=true`가 있고 `ctx.version`이 2.44 미만이면 `partial-clone-old-git`. 2.44 이상이거나 부분 클론이 아니면 `ok`.
   - `a planted info/grafts changes no history`: 머리를 뿌리로 만드는 `.git/info/grafts`를 둔 저장소에서 `revList`와 `readCommits`의 부모가 이식 파일이 없을 때와 같다. 얕은 클론(깊이 2)의 `revList`는 2개 그대로다.
@@ -301,7 +306,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `readRefs`: `for-each-ref`("계획에서 정한 값"의 형식과 겹친 태그 벗기기) `refs/heads refs/remotes refs/tags`. `refs/remotes/<원격>/HEAD` 같은 심볼릭 ref도 끝이 커밋이면 넣는다. HEAD는 "계획에서 정한 값"의 두 명령.
   - `spawnGit`: `env`를 `{ ...scrubbedGitEnv(), GIT_GRAFT_FILE: join(hooksDir, 'no-grafts') }`로 한다. `scrubbedGitEnv`는 `GIT_GRAFT_FILE`을 `alsoRemove`에 넣어 어느 철자든 뺀다(그래서 `commitsBehindUpstream`은 사용자 환경의 이식 파일이 아니라 저장소의 `.git/info/grafts`를 읽는다. "계획에서 정한 값"의 "이식 파일").
   - `revList`: "계획에서 정한 값"의 인자. 출력은 줄마다 ID 하나다.
-  - `readCommits`: `cat-file --batch`(M4 `readBatch`처럼 크기로 틀을 맞춘다). 커밋이 아닌 객체와 없는 ID는 `missing`.
+  - `readCommits`: `cat-file --batch`(M4 `readBatch`처럼 크기로 틀을 맞춘다). 커밋이 아닌 객체와 없는 ID는 `missing`. 부모는 앞의 `MAX_PARENTS`개만 둔다(비교는 첫 부모만 쓰고, 둘 이상이면 병합이다).
 - [ ] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter sbuild-ui typecheck` → PASS.
 - [ ] **Step 5: 커밋.** `feat(ext-ui): M9 Task 3 기록 막음과 커밋 읽기`.
 
