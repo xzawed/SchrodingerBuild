@@ -96,7 +96,6 @@ export {
   type PairSkip,
   type RenamePair,
   commonBytes,
-  compareCodePoints,
   pairFeatures,
   pairRenames,
 } from './rename-pairs.js';

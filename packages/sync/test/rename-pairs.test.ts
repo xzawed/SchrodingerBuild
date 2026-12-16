@@ -12,7 +12,7 @@ import {
   pairFeatures,
   pairRenames,
 } from '../src/rename-pairs.js';
-import { binary, line, lines, s1Cases, word } from './rename-pairs-cases.js';
+import { binary, line, lines, randomCases, s1Cases, word } from './rename-pairs-cases.js';
 
 const B = (parts: string[] | string): Buffer => Buffer.from(Array.isArray(parts) ? parts.join('') : parts);
 
@@ -84,6 +84,11 @@ describe('pairFeatures and commonBytes', () => {
     const b = await pairFeatures(B([...lines('s', 6), ...lines('r', 7)]));
     expect(commonBytes(a, b)).toBeUndefined();
     expect(commonBytes(b, a)).toBeUndefined();
+    // Exactly half is compared, and can pair at 50%.
+    const half = B(lines('s', 8));
+    const twice = B([...lines('s', 8), ...lines('r', 8)]);
+    expect(commonBytes(await pairFeatures(half), await pairFeatures(twice))).toBe(128);
+    expect((await pair({ 'a.txt': half }, { 'b.txt': twice })).pairs).toEqual([{ oldRel: 'a.txt', newRel: 'b.txt', percent: 50, stage: 3 }]);
   });
 
   test('chunks split at newline and at 64 bytes', async () => {
@@ -91,6 +96,10 @@ describe('pairFeatures and commonBytes', () => {
     const a = await pairFeatures(B(long));
     const b = await pairFeatures(B(long.slice(0, 128) + word(72, 12)));
     expect(commonBytes(a, b)).toBe(128);
+    // The last chunk without a newline counts too.
+    expect(commonBytes(a, a)).toBe(200);
+    const short = await pairFeatures(B('no newline'));
+    expect(commonBytes(short, short)).toBe(10);
     // A line over 64 bytes followed by short lines: the same rule inside a file.
     const c = await pairFeatures(B([`${long}\n`, ...lines('q', 5)]));
     const d = await pairFeatures(B([`${long.slice(0, 64)}${word(137, 13)}\n`, ...lines('q', 5)]));
@@ -157,20 +166,24 @@ describe('pairRenames', () => {
       'c/two.txt': B(L.slice(10, 50)),
       'd/three.txt': B(L.slice(20, 60)),
       'e/__init__.py': Buffer.alloc(0),
+      'g/five.txt': B(lines('v', 20)),
     };
     const added: Record<string, Buffer> = {
       'x/one.txt': B(L.slice(0, 30)),
       'y/two.txt': B([...L.slice(10, 40), ...lines('w', 10)]),
       'z/four.txt': B([...L.slice(20, 50), ...lines('v', 10)]),
       'f/__init__.py': Buffer.alloc(0),
+      'h/five.txt': B([...lines('v', 18), ...lines('u', 2)]),
     };
     const ds = await sides(deleted);
     const as = await sides(added);
     const first = await pairRenames({ deleted: ds, added: as, unseen: 0, capped: false });
+    expect(first?.pairs.map((p) => p.stage)).toEqual([1, 1, 2, 2, 3]);
     const seen = new Set<string>();
     for (let seed = 1; seed <= 20; seed++) {
       const r = await pairRenames({ deleted: shuffled(ds, seed), added: shuffled(as, seed * 7), unseen: 0, capped: false });
-      expect(brief(r?.pairs ?? [])).toEqual(brief(first?.pairs ?? []));
+      // The same pairs in the same order, with the same stages.
+      expect(r).toEqual(first);
     }
     for (const p of first?.pairs ?? []) {
       expect(seen.has(p.oldRel) || seen.has(p.newRel)).toBe(false);
@@ -201,7 +214,10 @@ describe('pairRenames', () => {
         const a = ds.find((x) => x.plainRel === p.oldRel)?.features as PairFeatures;
         const b = as.find((x) => x.plainRel === p.newRel)?.features as PairFeatures;
         const big = Math.max(a.size, b.size);
-        if (p.stage !== 1) expect(2 * (commonBytes(a, b) as number)).toBeGreaterThanOrEqual(big);
+        if (p.stage === 1) continue;
+        const common = commonBytes(a, b) as number;
+        expect(2 * common).toBeGreaterThanOrEqual(big);
+        expect(p.percent).toBe(Math.floor((100 * common) / big));
       }
     }
   });
@@ -222,6 +238,10 @@ describe('pairRenames', () => {
     const unreadable = await pairRenames({ deleted: [...ds.slice(0, 2), { plainRel: 'a/bad.txt', unread: 'unreadable' }], added: as, unseen: 0, capped: false });
     expect(unreadable?.skipped).toBe('unreadable');
     expect(unreadable?.waitingKeys).toBe(false);
+    // Unreadable wins over waiting for a key as the reason; the wait still asks to pair again.
+    const both = await pairRenames({ deleted: [...ds, { plainRel: 'a/bad.txt', unread: 'unreadable' }], added: as, unseen: 0, capped: false });
+    expect(both?.skipped).toBe('unreadable');
+    expect(both?.waitingKeys).toBe(true);
   });
 
   test('duplicated content on an incomplete screen makes no pair', async () => {
@@ -236,8 +256,9 @@ describe('pairRenames', () => {
 
   test('unseen candidates make the screen incomplete', async () => {
     const L = lines('e', 40);
-    const r = await pair({ 'a.txt': B(L) }, { 'b.txt': B([...L.slice(0, 30), ...lines('f', 10)]) }, { unseen: 1 });
-    expect(r.pairs).toEqual([]);
+    const same = B(lines('q', 5));
+    const r = await pair({ 'a.txt': B(L), 'one.txt': same }, { 'b.txt': B([...L.slice(0, 30), ...lines('f', 10)]), 'two.txt': same }, { unseen: 1 });
+    expect(r.pairs).toEqual([{ oldRel: 'one.txt', newRel: 'two.txt', percent: 100, stage: 1 }]);
     expect(r.skipped).toBe('unreadable');
     expect(r.waitingKeys).toBe(false);
   });
@@ -300,6 +321,20 @@ describe('pairRenames', () => {
     expect(twice.pairs.map((p) => p.stage)).toEqual([3]);
   });
 
+  test('the basename stage looks at the names left after stage 1', async () => {
+    const X = B(lines('x', 20));
+    const Y = lines('y', 20);
+    // conf.txt is on both sides twice, but stage 1 takes one of each, so the rest is one on each side.
+    const r = await pair(
+      { 'a/conf.txt': X, 'b/conf.txt': B(Y) },
+      { 'c/conf.txt': X, 'd/conf.txt': B([...Y.slice(0, 16), ...lines('z', 4)]) },
+    );
+    expect(r.pairs).toEqual([
+      { oldRel: 'a/conf.txt', newRel: 'c/conf.txt', percent: 100, stage: 1 },
+      { oldRel: 'b/conf.txt', newRel: 'd/conf.txt', percent: 80, stage: 2 },
+    ]);
+  });
+
   test('pairing yields and can be cancelled', async () => {
     let yields = 0;
     const yieldNow = async () => {
@@ -328,7 +363,7 @@ describe('pairRenames', () => {
 });
 
 describe('S1 data matches git', () => {
-  for (const c of s1Cases()) {
+  for (const c of [...s1Cases(), ...randomCases()]) {
     test(c.name, async () => {
       const r = await pair(c.deleted, c.added);
       const want = c.differsFromGit ?? c.git;

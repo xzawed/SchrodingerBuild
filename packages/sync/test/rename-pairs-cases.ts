@@ -223,3 +223,85 @@ export function s1Cases(): S1Case[] {
   }
   return cases;
 }
+
+/**
+ * The S1 fuzz: 40 seeded cases of 1–3 deleted and 1–3 added files, all names different, each added file keeping a
+ * random share of one deleted file's lines. `RANDOM_GIT` holds git 2.56's pairs for them.
+ */
+export function randomCases(): S1Case[] {
+  const cases: S1Case[] = [];
+  for (let c = 0; c < 40; c++) {
+    let s = (1000 + c) >>> 0;
+    const rnd = (n: number): number => {
+      s = (Math.imul(s, 1103515245) + 12345) >>> 0;
+      return (s >>> 8) % n;
+    };
+    const deleted: Record<string, Buffer> = {};
+    const added: Record<string, Buffer> = {};
+    const sources: string[][] = [];
+    const nd = 1 + rnd(3);
+    const na = 1 + rnd(3);
+    for (let k = 0; k < nd; k++) {
+      const L = lines(`f${c}d${k}`, 10 + rnd(30));
+      sources.push(L);
+      deleted[`r${c}/d${k}.txt`] = B(L);
+    }
+    for (let k = 0; k < na; k++) {
+      const src = sources[rnd(nd)] as string[];
+      const keep = rnd(100);
+      const out = src.map((l, i) => (rnd(100) < keep ? l : line(`g${c}a${k}`, i)));
+      for (let extra = rnd(5); extra > 0; extra--) out.push(line(`h${c}a${k}`, extra));
+      added[`s${c}/a${k}.txt`] = B(out);
+    }
+    const git = (RANDOM_GIT[c] ?? []).map((p) => {
+      const [oldRel, newRel, percent] = p.split(' ');
+      return { oldRel: oldRel as string, newRel: newRel as string, percent: Number(percent) };
+    });
+    cases.push({ name: `random ${c}`, deleted, added, git });
+  }
+  return cases;
+}
+
+/** git 2.56 `diff -M` on `randomCases()`: `old new percent` per pair. */
+const RANDOM_GIT: string[][] = [
+  ['r0/d1.txt s0/a0.txt 73'], // 0
+  [], // 1
+  ['r2/d1.txt s2/a0.txt 75'], // 2
+  ['r3/d1.txt s3/a1.txt 65', 'r3/d0.txt s3/a2.txt 57'], // 3
+  ['r4/d0.txt s4/a0.txt 72'], // 4
+  ['r5/d0.txt s5/a0.txt 70', 'r5/d2.txt s5/a2.txt 55'], // 5
+  ['r6/d0.txt s6/a1.txt 80'], // 6
+  ['r7/d0.txt s7/a0.txt 89'], // 7
+  [], // 8
+  ['r9/d1.txt s9/a0.txt 85'], // 9
+  ['r10/d1.txt s10/a0.txt 75'], // 10
+  [], // 11
+  ['r12/d2.txt s12/a2.txt 77'], // 12
+  ['r13/d0.txt s13/a0.txt 55', 'r13/d1.txt s13/a1.txt 66'], // 13
+  ['r14/d0.txt s14/a2.txt 54'], // 14
+  [], // 15
+  ['r16/d0.txt s16/a1.txt 66'], // 16
+  [], // 17
+  ['r18/d0.txt s18/a1.txt 58'], // 18
+  [], // 19
+  ['r20/d0.txt s20/a0.txt 79', 'r20/d1.txt s20/a2.txt 91'], // 20
+  ['r21/d0.txt s21/a2.txt 68'], // 21
+  ['r22/d0.txt s22/a0.txt 88'], // 22
+  ['r23/d2.txt s23/a1.txt 51'], // 23
+  [], // 24
+  ['r25/d0.txt s25/a0.txt 76'], // 25
+  [], // 26
+  [], // 27
+  ['r28/d0.txt s28/a0.txt 82'], // 28
+  ['r29/d0.txt s29/a1.txt 80'], // 29
+  ['r30/d2.txt s30/a0.txt 75'], // 30
+  ['r31/d1.txt s31/a1.txt 79', 'r31/d0.txt s31/a2.txt 80'], // 31
+  ['r32/d0.txt s32/a1.txt 100'], // 32
+  ['r33/d0.txt s33/a1.txt 77'], // 33
+  [], // 34
+  ['r35/d1.txt s35/a1.txt 86'], // 35
+  ['r36/d0.txt s36/a0.txt 69'], // 36
+  ['r37/d2.txt s37/a2.txt 59'], // 37
+  ['r38/d2.txt s38/a0.txt 50'], // 38
+  [], // 39
+];

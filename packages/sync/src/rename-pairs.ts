@@ -190,7 +190,7 @@ interface Candidate {
   readonly base: string;
   readonly segments: readonly string[];
   /** Position in code point order (UTF-8 byte order) among its side. */
-  rank: number;
+  readonly rank: number;
 }
 
 interface Match {
@@ -306,18 +306,14 @@ export async function pairRenames(input: PairInput, options: PairOptions = {}): 
   return result(pairs, undefined);
 }
 
+/** The read sides in UTF-8 byte order of their paths, so that every stage walks them in the same order whatever the input order. */
 function candidates(sides: readonly PairSide[]): Candidate[] {
-  const out: Candidate[] = [];
-  for (const s of sides) {
-    if (s.features === undefined) continue;
+  const read = sides.filter((s): s is PairSide & { features: PairFeatures } => s.features !== undefined);
+  read.sort((a, b) => compareCodePoints(a.plainRel, b.plainRel));
+  return read.map((s, rank) => {
     const segments = s.plainRel.split('/');
-    out.push({ rel: s.plainRel, features: s.features, base: segments[segments.length - 1] as string, segments, rank: 0 });
-  }
-  const ordered = [...out].sort((a, b) => compareCodePoints(a.rel, b.rel));
-  ordered.forEach((c, i) => {
-    c.rank = i;
+    return { rel: s.plainRel, features: s.features, base: segments[segments.length - 1] as string, segments, rank };
   });
-  return out;
 }
 
 function byBase(list: readonly Candidate[]): Map<string, Candidate[]> {
@@ -347,7 +343,7 @@ function tieOrder(p: Match, q: Match): number {
 }
 
 /** UTF-8 byte order, which is code point order. Plain `<` compares UTF-16 units and puts U+10000.. before U+E000... */
-export function compareCodePoints(a: string, b: string): number {
+function compareCodePoints(a: string, b: string): number {
   const n = Math.min(a.length, b.length);
   for (let i = 0; i < n; i++) {
     const x = a.charCodeAt(i);
