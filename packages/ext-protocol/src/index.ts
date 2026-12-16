@@ -15,6 +15,7 @@ export const WS = {
   importCode: 'sbuild.ws.importCode', // () => ImportCodeResult
   gitState: 'sbuild.ws.gitState', // (GitStateArgs) => void
   gitSummary: 'sbuild.ws.gitSummary', // () => GitSummary
+  historySummary: 'sbuild.ws.historySummary', // () => HistorySummary
 } as const;
 
 export const WS_EXTENSION_ID = 'sbuild.sbuild-workspace';
@@ -220,6 +221,46 @@ export {
   parseMarkResolvedArgs,
   parseReadObjectsArgs,
 } from './git.js';
+
+export {
+  HISTORY_BOUNDARY_REASONS,
+  HISTORY_PAGE,
+  MAX_BODY_CHARS,
+  MAX_CHANGE_COMMITS,
+  MAX_PERSON_CHARS,
+  MAX_REFS,
+  MAX_REF_CHARS,
+  MAX_SKIP,
+  MAX_SUBJECT_CHARS,
+  UI_GIT_HISTORY,
+  type ChangeEntry,
+  type ChangeStatus,
+  type ChangesArgs,
+  type ChangesResult,
+  type CommitChanges,
+  type CommitInfo,
+  type CompareArgs,
+  type CompareMode,
+  type CompareResult,
+  type GitPerson,
+  type GitRef,
+  type HistoryBoundaryReason,
+  type HistoryFailure,
+  type HistorySummary,
+  type HistorySummaryLeavesAreCodes,
+  type HistoryUnavailableReason,
+  type LogArgs,
+  type LogResult,
+  type RefKind,
+  type RefsResult,
+  parseChangesArgs,
+  parseChangesResult,
+  parseCompareArgs,
+  parseCompareResult,
+  parseLogArgs,
+  parseLogResult,
+  parseRefsResult,
+} from './history.js';
 
 export {
   MAX_REPO_OPS,

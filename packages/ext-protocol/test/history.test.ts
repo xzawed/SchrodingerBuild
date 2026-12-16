@@ -97,7 +97,7 @@ test('parseChangesArgs takes 1 to MAX_CHANGE_COMMITS commits and drops duplicate
   expect(parseChangesArgs({ commits: [A], path: ENC_PATH })).toEqual({ commits: [A], path: ENC_PATH });
   expect(parseChangesArgs({ commits: [A], path: 'src/a.ts' })).toBeUndefined();
   expect(parseChangesArgs({ commits: [] })).toBeUndefined();
-  const ids = Array.from({ length: MAX_CHANGE_COMMITS + 1 }, (_, i) => i.toString(16).padStart(40, '1'));
+  const ids = Array.from({ length: MAX_CHANGE_COMMITS + 1 }, (_, i) => (i + 1).toString(16).padStart(40, '0'));
   expect(parseChangesArgs({ commits: ids.slice(0, MAX_CHANGE_COMMITS) })?.commits).toHaveLength(MAX_CHANGE_COMMITS);
   expect(parseChangesArgs({ commits: ids })).toBeUndefined();
   expect(parseChangesArgs({ commits: A })).toBeUndefined();
@@ -140,7 +140,7 @@ test('results are checked against caps', () => {
   expect(parseLogResult(log([commit(A, { author: person({ name: 'n'.repeat(MAX_PERSON_CHARS) }) })]))).toBeDefined();
   expect(parseLogResult(log([commit(A, { author: person({ name: 'n'.repeat(MAX_PERSON_CHARS + 1) }) })]))).toBeUndefined();
   expect(parseLogResult(log([commit(A, { committer: person({ email: 'e'.repeat(MAX_PERSON_CHARS + 1) }) })]))).toBeUndefined();
-  const page = Array.from({ length: HISTORY_PAGE + 1 }, (_, i) => commit(i.toString(16).padStart(40, '1')));
+  const page = Array.from({ length: HISTORY_PAGE + 1 }, (_, i) => commit((i + 1).toString(16).padStart(40, '0')));
   expect(parseLogResult(log(page.slice(0, HISTORY_PAGE)))).toBeDefined();
   expect(parseLogResult(log(page))).toBeUndefined();
   for (const tz of ['0900', '+09:00', '+900', '+09000', '']) expect(parseLogResult(log([commit(A, { author: person({ tz }) })])), tz).toBeUndefined();
@@ -151,7 +151,7 @@ test('results are checked against caps', () => {
   const half = MAX_GIT_ENTRIES / 2;
   expect(parseChangesResult(changes([change({ entries: many(half) }), change({ commit: C, entries: many(half) })]))).toBeDefined();
   expect(parseChangesResult(changes([change({ entries: many(half) }), change({ commit: C, entries: many(half + 1) })]))).toBeUndefined();
-  const list = Array.from({ length: MAX_CHANGE_COMMITS + 1 }, (_, i) => change({ commit: i.toString(16).padStart(40, '1') }));
+  const list = Array.from({ length: MAX_CHANGE_COMMITS + 1 }, (_, i) => change({ commit: (i + 1).toString(16).padStart(40, '0') }));
   expect(parseChangesResult(changes(list.slice(0, MAX_CHANGE_COMMITS)))).toBeDefined();
   expect(parseChangesResult(changes(list))).toBeUndefined();
   const compare = (n: number) => ({ ok: true, entries: many(n), skipped: 0, truncated: true });
