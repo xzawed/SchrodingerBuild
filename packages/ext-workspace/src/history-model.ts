@@ -219,6 +219,8 @@ export class HistoryModel {
     if (generation !== this.#generation) return NO_SESSION;
     if (result === undefined) return FAILED;
     if (!result.ok) return toError(result);
+    // The protocol checks base against bases; the answer must also be of the mode asked (tips: neither, since-base: bases).
+    if ((mode === 'tips') !== (result.bases === undefined)) return FAILED;
     const oldCommit = mode === 'tips' ? a : result.base;
     const { files, unreadable } = this.#files(result.entries, oldCommit, b);
     return {

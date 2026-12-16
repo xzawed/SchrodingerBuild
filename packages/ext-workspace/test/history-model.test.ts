@@ -362,6 +362,20 @@ test('host failures map to container errors', async () => {
   expect(await model.refs()).toEqual({ head: { commit: C1, ref: 'refs/heads/main' }, refs: [{ name: 'refs/heads/main', kind: 'branch', commit: C1 }], truncated: true });
 });
 
+test('a compare answer of the other mode is refused', async () => {
+  const { fake, model } = setup(new Set([1]));
+  // since-base asked, tips answered: the old side would name no commit.
+  fake.compare = { ok: true, entries: [{ path: enc('a.txt'), status: 'A', newId: oid(1) }], skipped: 0, truncated: false };
+  expect(await model.compare(C1, C2, 'since-base')).toEqual({ error: 'failed' });
+  // tips asked, since-base answered (with a base, or with none).
+  fake.compare = { ok: true, base: C3, bases: 'one', entries: [], skipped: 0, truncated: false };
+  expect(await model.compare(C1, C2, 'tips')).toEqual({ error: 'failed' });
+  fake.compare = { ok: true, bases: 'none', entries: [], skipped: 0, truncated: false };
+  expect(await model.compare(C1, C2, 'tips')).toEqual({ error: 'failed' });
+  // The matching shapes are taken.
+  expect(await model.compare(C1, C2, 'since-base')).toMatchObject({ bases: 'none', files: [] });
+});
+
 test('compare files name the compared commits', async () => {
   const { fake, model } = setup();
   const [b1, b2] = [oid(1), oid(2)];
