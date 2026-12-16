@@ -321,6 +321,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     - `pairing reads call readGitObject with each entry's own path`
     - `pairing reads go in state order, not name order`: 암호화된 경로 순서가 평문 이름 순서와 다른 상태에서, 호스트가 받은 ID 순서가 상태 순서.
     - `a similarity pair waits while another candidate is unread`: 엔진이 다른 지운 항목에 `missing-key`를 주는 동안 비슷함 쌍은 두 항목이고 한 쌍뿐인 같은 평문 쌍은 짝. 열린 보기가 없어도(`waiting`이 빔) 키가 온 뒤 `keysChanged([])`가 다시 짝지어 비슷함 쌍도 짝.
+    - `a key that arrives during the pairing read still pairs again`: 짝짓기 읽기가 진행 중일 때 `keysChanged([])`가 오고 그 결과가 `waitingKeys`이면, 다른 `keysChanged` 없이 다시 짝지어 비슷함 쌍도 짝.
     - `a folder rename past the read cap pairs only one-to-one content`: 지운 쪽 상한을 2로 낮추고 같은 내용 지운 파일 셋·새 파일 셋이면 짝 없음, 내용이 모두 다른 셋이면 읽은 둘만 짝. `status().pairSkipped === 'cap'`.
     - `editing a pair below 50% unpairs it on the next state, and above 50% keeps it`
     - `rapid states keep the pair on every shown frame`: 짝이 된 뒤 같은 파일을 고친(50% 이상) 상태 셋을 연달아 주면, `onChange`마다 본 목록이 모두 짝 한 항목이다. 바뀐 파일만 다시 읽는다(작업 공간 읽기 수 3).
@@ -336,7 +337,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `history-rules.test.ts`: `a file history opened from a renamed path names both paths`(`headerLabel({ kind: 'file', plainRel: 'a.txt', renamedTo: 'b.txt' })`가 `파일 기록: a.txt (지금 b.txt)`).
 - [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-workspace test test/change-pairs.test.ts test/git-model.test.ts test/git-scm-rules.test.ts test/history-rules.test.ts test/session.test.ts` → FAIL.
 - [ ] **Step 3: 구현.**
-  - `GitModel.apply`: 상태를 풀고 후보가 없으면 지금처럼 바로 보인다. 후보가 있으면 `startChangePairing`을 시작하고, `done`과 대기 상한 가운데 먼저 오는 것으로 목록을 한 번에 바꾼다(상한이 먼저면 `partial()`로 보이고 `done`에서 다시 바꾼다). 그동안은 앞 상태의 목록이 보인다. 결과를 쓸 때 그 상태의 `seq`가 마지막이 아니거나 세대가 바뀌었으면 버린다. 마지막 결과의 `waitingKeys`가 참이면, `keysChanged`는 지금의 `waiting`·`destroyed`와 상관없이 그 상태로 한 번 다시 짝짓는다(짝짓기는 `object()`를 거치지 않아 `waiting`에 들지 않는다). 그 상태의 후보(상태 순서)를 들고 있다가 쓴다.
+  - `GitModel.apply`: 상태를 풀고 후보가 없으면 지금처럼 바로 보인다. 후보가 있으면 `startChangePairing`을 시작하고, `done`과 대기 상한 가운데 먼저 오는 것으로 목록을 한 번에 바꾼다(상한이 먼저면 `partial()`로 보이고 `done`에서 다시 바꾼다). 그동안은 앞 상태의 목록이 보인다. 결과를 쓸 때 그 상태의 `seq`가 마지막이 아니거나 세대가 바뀌었으면 버린다. 키 판의 변화는 세대 번호(`keysChanged`마다 1씩 오른다)로 센다. 짝짓기를 시작하기 **전에** 그 번호를 적는다. 결과의 `waitingKeys`가 참이면, 그동안 번호가 올랐으면 바로, 아니면 다음 `keysChanged`에서 그 상태로 다시 짝짓는다. 지금의 `waiting`·`destroyed`와는 상관없다(짝짓기는 `object()`를 거치지 않아 `waiting`에 들지 않는다). 다시 짝지은 결과도 `waitingKeys`이면 같은 규칙을 되풀이한다. 그 상태의 후보(상태 순서)를 들고 있다가 쓴다. 짝짓기 읽기가 빠진 키를 엔진에 알리고, 다음 핑이 그 키를 가져오는 것이 짝짓기가 끝나기 전일 수 있기 때문이다.
   - 관문: `names`는 짝이 아닌 항목에 지금 판정 그대로, 짝 항목에는 옛 경로 색인(`byOldPlain`)으로 `renamedFrom.head`만. `prune`은 (head, 옛 경로)를 남긴다.
   - `git-scm.ts`: quick diff는 `docUri(original.plainRel, original.oid)`, 열기는 `docUri(plan.leftPath, plan.left)`, `refreshDocuments`의 상태 쪽 판정은 `docSource(target) === 'history' || (target.oid !== undefined && m?.names(target.oid, target.plainRel) === true)`. `stopSession`이 모델을 먼저 떼므로 모델 없이 불려도 던지지 않아야, 열린 문서가 "다시 열어야 합니다"로 바뀐다. 쓰이지 않게 된 `itemNames`는 시험과 함께 지운다. `StatusNotices`에 `pairSkipped`를 넘긴다.
   - `showFile`: 대상 경로에 `scm.renamedFrom`이 있으면 옛 경로의 기록을 `{ kind: 'file', plainRel: 옛, renamedTo: 새 }` 머리줄로 연다.
@@ -367,7 +368,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   export interface HistoryPairing { readonly files: readonly HistoryFile[]; readonly renamed: number; readonly skipped?: PairSkip; readonly waitingKeys: boolean }
   // HistoryModel
   constructor(engine: HistoryModelEngine, host: HistoryHost, onChange: () => void, features: FeatureCache);
-  pairFiles(files: readonly HistoryFile[], unseen: number, cancelled: () => boolean, limit?: number /* MAX_HISTORY_PAIR_SIDE */): { done: Promise<HistoryPairing | undefined>; partial(): Promise<HistoryPairing> };
+  pairFiles(files: readonly HistoryFile[], unseen: number, cancelled: () => boolean, limit?: number /* MAX_HISTORY_PAIR_SIDE */): { since: number; done: Promise<HistoryPairing | undefined>; partial(): Promise<HistoryPairing> }; // since: keysGeneration() taken before any read
   // ext-protocol history.ts: HistorySummary + renamed: number
   // history-rules.ts: historySummary(view + renamed, blame); treeItemId(generation, 'f', scope, `${rev}.${file}`)
   export const STALE_LIST_NOTICE = 'SchrodingerBuild: 목록이 바뀌었습니다. 다시 고르세요.';
@@ -384,6 +385,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     - `unseen D or A entries keep similarity pairs out`
     - `reads past MAX_HISTORY_PAIR_SIDE are capped`(옵션으로 상한을 낮춘다)
     - `an old version waiting for keys pairs identical content only, and all after keysChanged`(`waitingKeys` 참, 키가 온 뒤 같은 파일로 다시 부르면 비슷함 짝까지)
+    - `pairFiles reports the key generation from before its reads`: 읽기 도중 `keysChanged`가 오면 `whenKeysChange(run.since)`가 바로 풀린다.
     - `a second expand returns the paired list`(뷰 규칙으로 뺀 캐시 함수: 짝지은 목록만 남는다)
     - `clear during pairing returns undefined and caches nothing`
   - `history-rules.test.ts`:
@@ -396,7 +398,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `dev-queue.test.ts`: `readHistorySummary`가 `renamed`를 읽고, 개수가 아니거나 없으면 거부.
 - [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-workspace test test/history-model.test.ts test/history-rules.test.ts`, `pnpm --filter @sbuild/ext-protocol test`, `pnpm --filter sbuild-ui test test/dev-queue.test.ts` → FAIL.
 - [ ] **Step 3: 구현.**
-  - `history-view.ts`: 커밋을 펼치거나(`loadChanges`) 비교를 열면 `pairFiles`를 시작해 `HISTORY_PAIR_WAIT_MS`까지 기다린 뒤, 짝지은 목록(넘으면 `partial()`)을 `v.changes`나 `v.compare`에 넣고 나서 그린다. 짝짓기 전의 목록을 캐시하지 않는다(다시 펼치면 짝 없는 목록이 나온다). `done`이 목록을 바꾸면 그 결과의 `rev`를 올리고 트리를 새로 고친다. 목록이 같으면 `rev`를 올리지 않는다. `waitingKeys`가 참이면 그때의 `m.keysGeneration()`으로 `m.whenKeysChange(gen)`을 기다려 다시 짝짓는다(`blame-run.ts`와 같은 길). 파일 노드(`Node`)와 클릭 명령 인자에 `rev`를 넣고, `fileArg`는 노드든 인자든 지난 `rev`를 `STALE_LIST_NOTICE`로 거부한다. `sides`의 왼쪽은 `oldPlainRel ?? plainRel`. `openCommit`은 짝짓기가 끝난 뒤의 목록으로 열고 100개 상한도 그 수로 센다. 건너뜀 알림은 그 화면을 열 때 한 번. 보기가 바뀌거나 세션이 끝나면 기다리던 다시 짝짓기는 버린다.
+  - `history-view.ts`: 커밋을 펼치거나(`loadChanges`) 비교를 열면 `pairFiles`를 시작해 `HISTORY_PAIR_WAIT_MS`까지 기다린 뒤, 짝지은 목록(넘으면 `partial()`)을 `v.changes`나 `v.compare`에 넣고 나서 그린다. 짝짓기 전의 목록을 캐시하지 않는다(다시 펼치면 짝 없는 목록이 나온다). `done`이 목록을 바꾸면 그 결과의 `rev`를 올리고 트리를 새로 고친다. 목록이 같으면 `rev`를 올리지 않는다. `waitingKeys`가 참이면 그 짝짓기의 `since`(읽기 전에 적은 `keysGeneration()`)로 `m.whenKeysChange(since)`를 기다린다. 그래야 짝짓기 도중에 온 키도 놓치지 않는다(`blame-run.ts`의 `#read`·`#waitForKeys`와 같은 길). 깨면 `pairFiles`를 다시 부르고(새 `since`), 그 목록을 `v.changes`나 `v.compare`에 넣고, 목록이 바뀌었으면 `rev`를 올려 다시 그린다. 결과가 여전히 `waitingKeys`이면 되풀이한다. 파일 노드(`Node`)와 클릭 명령 인자에 `rev`를 넣고, `fileArg`는 노드든 인자든 지난 `rev`를 `STALE_LIST_NOTICE`로 거부한다. `sides`의 왼쪽은 `oldPlainRel ?? plainRel`. `openCommit`은 짝짓기가 끝난 뒤의 목록으로 열고 100개 상한도 그 수로 센다. 건너뜀 알림은 그 화면을 열 때 한 번. 보기가 바뀌거나 세션이 끝나면 기다리던 다시 짝짓기는 버린다.
   - `session.ts`: Task 4의 세션 `FeatureCache`를 `HistoryModel`에 넘긴다.
   - 문서: `docs/extension.md` "기록 보기와 비교"에 R 항목(설계 5.10).
 - [ ] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter sbuild-workspace test`, `pnpm --filter sbuild-ui test`, `pnpm typecheck`, `pnpm --filter sbuild-workspace build` → PASS.
@@ -421,7 +423,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | `gitQuickDiff {path, docPath, sha256, timeoutMs}`(새) | 작업 공간 파일 `path`를 편집기에 열고, `vscode.workspace.textDocuments`에 `/<docPath>`의 `sbuild-git` 문서가 생길 때까지 기다려 그 글의 SHA-256을 견준다. Task 1 S2에서 그 문서가 보이지 않았으면 이 단계를 만들지 않고, R1의 quick diff는 `quickDiffServed` 증가와 Task 4 규칙 시험으로 갈음한다(보고서에 적는다) | `opened`, `contentMatches` |
 | `writeFileBytes {path, base64}`(새) | 작업 공간에 바이트로 쓴다(바이너리 R4). 크기 상한 1 MiB | `bytes` |
 
-- 예제(`fixtures/m10/`): R1용 `docs/guide.md`(여러 줄), R2용 `src/engine.txt`(100줄, 큐가 60줄을 남긴 판과 30줄을 남긴 판을 `writeFile`로 쓴다), R3용 `src/small.txt`, R4용 `assets/logo.bin`(NUL이 든 4 KiB), R5용 `pkg/a/__init__.py`·`pkg/b/__init__.py`(빈 파일)와 `pkg/a/mod.py`·`pkg/b/mod.py`(내용 다름), R8용 커밋에서 바꿀 `lib/util.txt`. R6(b)의 65쌍은 큐가 `writeFile`로 만든다(이름 `r6b/n<k>.txt` → `r6b/m<k>.txt`, 줄 단위로 60–70%를 남김). 기대 해시는 템플릿에 적는다. 기대 해시를 적는 파일에는 canary를 넣지 않는다(M4와 같다).
+- 예제(`fixtures/m10/`): R1용 `docs/guide.md`(여러 줄), R2용 `src/engine.txt`(100줄, 큐가 60줄을 남긴 판과 30줄을 남긴 판을 `writeFile`로 쓴다), R3용 `src/small.txt`, R4용 `assets/logo.bin`(NUL이 든 4 KiB), R5용 `pkg/a/__init__.py`·`pkg/b/__init__.py`(빈 파일)와 `pkg/a/mod.py`·`pkg/b/mod.py`(내용 다름), R8용 커밋에서 바꿀 `lib/util.txt`. R6(b)의 65쌍은 큐가 `writeFile`로 만든다(이름 `r6b/n<k>.txt` → `r6b/m<k>.txt`, 줄 단위로 60–70%를 남김). 이름이 같은 66번째 쌍은 `r6b/a/same.txt` → `r6b/b/same.txt`이고 90%를 남긴다. 2단계가 그 쌍을 빼도 남은 수가 65 × 65라 3단계 상한을 넘는다. 기대 해시는 템플릿에 적는다. 기대 해시를 적는 파일에는 canary를 넣지 않는다(M4와 같다).
 - 이미 있는 큐: `scripts/e2e/m9/queue-03-a-h6-destroyed-h7.json`의 `renameFile`(`old-name.txt` → `new-name.txt`, 내용 그대로) 뒤 `gitSummary` 기대를 `changes: 1, untracked: 0, renamed: 1`로 고친다(짝이 된다). M4·M7 큐의 지움과 추가는 짝이 되지 않는 것을 확인했다: `queue-01-a-e1-e2.json`의 `src/old.txt`("old file\n")와 `src/new.txt`("new file\n")는 한 줄이 달라 공통 바이트 0이다. 나머지 큐도 지움과 새 파일이 한 상태에 함께 있는지 Step 1의 시험으로 훑는다.
 
 - [ ] **Step 1: 실패하는 시험** (`dev-queue.test.ts`): 바뀐 단계와 새 단계의 구문 분석(`docPath`·`oldPath`는 `isSafeRelPath`, `base64`는 1 MiB 이하), `gitSummary`·`history`의 `renamed` 기대와 맞춤 판정, `scripts/e2e/m10/`의 모든 템플릿이 파서를 통과.
@@ -447,7 +449,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | R3 | 처음부터 50% 미만, 또는 크기 절반 미만 | `renamed: 0`, 두 항목 |
 | R4 | `writeFileBytes`로 같은 바이트 / 1바이트 다름 | 같으면 짝, 다르면 두 항목 |
 | R5 | `renameFile`(`pkg` → `pkg2`, 폴더) | `renamed`가 파일 수(4)와 같고, `gitOpen`(`docPath`)으로 짝마다 옛 경로가 같은 폴더 이름의 파일 |
-| R6 | (a) 상한을 넘는 지운 파일(작은 파일 300개를 지우고 새 이름으로 같은 내용을 쓴다). (b) 이름이 모두 다르고 60–70% 고친 이름 바꿈 65쌍(남은 65 × 65 > 4096)에, 이름이 같은 고친 쌍 하나 | (a) `renamed`가 내용이 하나씩인 파일 수 이하이고 엉뚱한 짝이 없다(`gitOpen` 표본). (b) `renamed: 1`(이름이 같은 쌍만). 각각 알림 한 번(`notifications` 로그). `secretScan`으로 `sbuild-ui` 로그에 경로 0건 |
+| R6 | (a) 상한을 넘는 지운 파일(작은 파일 300개를 지우고 새 이름으로 같은 내용을 쓴다). (b) 이름이 모두 다르고 60–70% 고친 이름 바꿈 65쌍(1·2단계 뒤에도 65 × 65 = 4225 > 4096)에, 66번째로 이름이 같고 2단계 문턱(Task 1이 정한 값) 넘게 비슷한 쌍 하나 | (a) `renamed`가 내용이 하나씩인 파일 수 이하이고 엉뚱한 짝이 없다(`gitOpen` 표본). (b) `renamed: 1`(이름이 같은 쌍만). 각각 알림 한 번(`notifications` 로그). `secretScan`으로 `sbuild-ui` 로그에 경로 0건 |
 | R7 | `hostGit mv` | 새 경로가 짝으로 보이지 않고 지금처럼 다룬다(`renamed: 0`) |
 | R8 | 이름을 바꾸며 고친 커밋(`hostGit commit`) | `history`(`sbuild.history.show`)에서 그 커밋을 펼쳐 `renamed: 1`, `historyOpen`(`path`, `oldPath`)의 양쪽 해시. 그 커밋을 사이에 둔 `sbuild.history.compare`도 `renamed: 1`. `historyOpenCommit`의 비교 수에 짝이 하나로 든다. 50% 미만은 두 항목 |
 | R9 | `onprem.mjs admin rotate` → `sbuild.rekey` 뒤, 옛 판 커밋의 이름 바꿈 | 키가 온 뒤(다음 핑) `renamed: 1` |
