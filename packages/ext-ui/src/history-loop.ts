@@ -149,6 +149,7 @@ export class HistoryLoop {
     if (!this.#commits.has(args.start)) return UNKNOWN_COMMIT;
     return this.#run('log', async (ctx) => {
       const page = await this.#deps.revList(ctx, args);
+      this.#live();
       const read = await this.#deps.readCommits(ctx, page.ids);
       const list: CommitInfo[] = [];
       for (const id of page.ids) {
@@ -170,7 +171,8 @@ export class HistoryLoop {
 
   /**
    * `UI_GIT_HISTORY.changes`: each commit against its first parent, a root against the empty tree, in one `diff-tree`.
-   * A commit whose first parent is not in the repository (a shallow boundary) is answered `shallow` and never compared.
+   * A commit whose first parent is not in the repository (a shallow boundary) is answered `shallow`, without `parent`
+   * or entries, and never compared.
    */
   async changes(raw: unknown): Promise<ChangesResult> {
     if (this.#disposed) return NO_SESSION;
@@ -179,6 +181,7 @@ export class HistoryLoop {
     if (!args.commits.every((id) => this.#commits.has(id))) return UNKNOWN_COMMIT;
     return this.#run('changes', async (ctx) => {
       const read = await this.#deps.readCommits(ctx, args.commits);
+      this.#live();
       const parents = new Map<string, string | undefined>();
       for (const id of args.commits) {
         const commit = read.get(id);
@@ -188,6 +191,7 @@ export class HistoryLoop {
       }
       const firstParents = [...new Set([...parents.values()].filter((p): p is string => p !== undefined))];
       const present = firstParents.length === 0 ? new Set<string>() : await this.#deps.existing(ctx, firstParents);
+      this.#live();
       const pairs: Array<{ commit: string; parent?: string }> = [];
       for (const [commit, parent] of parents) {
         if (parent === undefined) pairs.push({ commit });
@@ -200,7 +204,8 @@ export class HistoryLoop {
         const diff = shallow ? undefined : diffs.get(commit);
         if (!shallow && diff === undefined) throw new Answer(FAILED);
         const base = { commit, shallow, entries: diff?.entries ?? [], skipped: diff?.skipped ?? 0, truncated: diff?.truncated ?? false };
-        return parent === undefined ? base : { ...base, parent };
+        // A shallow row names no parent (the protocol refuses one): only `shallow` says the parent is missing.
+        return parent === undefined || shallow ? base : { ...base, parent };
       });
       return () => {
         let entries = 0;
@@ -232,6 +237,7 @@ export class HistoryLoop {
         return () => this.#compared(diff);
       }
       const bases = await this.#deps.mergeBases(ctx, args.a, args.b);
+      this.#live();
       if (bases.length === 0) {
         return () => this.#compared({ entries: [], skipped: 0, truncated: false }, { bases: 'none' });
       }
@@ -242,6 +248,11 @@ export class HistoryLoop {
         return this.#compared(diff, { base, bases: bases.length === 1 ? 'one' : 'many' });
       };
     });
+  }
+
+  /** Between git calls of one command: once the session ended, no further git runs. */
+  #live(): void {
+    if (this.#disposed) throw new Answer(NO_SESSION);
   }
 
   #compared(

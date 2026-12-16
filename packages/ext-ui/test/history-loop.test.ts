@@ -7,6 +7,10 @@ import {
   type GitUnavailableReason,
   MAX_GIT_ENTRIES,
   UI_GIT_HISTORY,
+  parseChangesResult,
+  parseCompareResult,
+  parseLogResult,
+  parseRefsResult,
 } from '@sbuild/ext-protocol';
 import { GitLoop, type GitLoopDeps, MAX_QUEUED_READS } from '../src/git-loop.js';
 import type { GitContext } from '../src/host-git.js';
@@ -208,8 +212,10 @@ test('commit arguments must have been issued in this session', async () => {
   // The ref list issues its commits (HEAD's too).
   const refs = await h.history.refs(undefined);
   expect(refs).toMatchObject({ ok: true, refs: [{ commit: id('1') }, { commit: id('4') }] });
+  expect(parseRefsResult(refs)).toEqual(refs);
   const log = await h.history.log({ start: id('1'), skip: 0, count: 2, firstParent: false });
   expect(log).toMatchObject({ ok: true, commits: [{ id: id('1') }, { id: id('2') }], more: true });
+  expect(parseLogResult(log)).toEqual(log);
   expect(h.deps.revList).toHaveBeenLastCalledWith(CTX, { start: id('1'), skip: 0, count: 2, firstParent: false });
 
   // A returned commit's parent (3, never listed) is issued; so is the tag's commit.
@@ -247,11 +253,13 @@ test('blobs are issued only from returned entries', async () => {
     ok: true,
     changes: [{ commit: id('1'), parent: id('2'), shallow: false, entries: entriesOf(id('1')), skipped: 0, truncated: false }],
   });
+  expect(parseChangesResult(changes)).toEqual(changes);
   expect(h.deps.diffCommits).toHaveBeenLastCalledWith(CTX, [{ commit: id('1'), parent: id('2') }], PATH);
   expect([blobOf('1', 0), blobOf('1', 1)].map((b) => h.history.hasIssuedBlob(b))).toEqual([true, true]);
 
   const compare = await h.history.compare({ a: id('1'), b: id('4'), mode: 'tips' });
   expect(compare).toEqual({ ok: true, entries: [{ path: PATH, status: 'M', oldId: blobOf('1', 0), newId: blobOf('4', 1) }], skipped: 0, truncated: false });
+  expect(parseCompareResult(compare)).toEqual(compare);
   expect(h.deps.diffTwo).toHaveBeenLastCalledWith(CTX, id('1'), id('4'));
   expect(h.history.hasIssuedBlob(blobOf('4', 1))).toBe(true);
   // Commit ids are never blobs to read.
@@ -414,6 +422,35 @@ test('a result that arrives after dispose is no-session and issues nothing', asy
   g.history.dispose();
 });
 
+test('a command disposed between its git calls runs no further git', async () => {
+  const steps: Array<{ name: string; run: (h: ReturnType<typeof harness>) => Promise<unknown>; first: 'revList' | 'readCommits' | 'existing' | 'mergeBases'; later: Array<keyof HistoryDeps> }> = [
+    { name: 'log', run: (h) => h.history.log({ start: id('1'), skip: 0, count: 2, firstParent: false }), first: 'revList', later: ['readCommits'] },
+    { name: 'changes', run: (h) => h.history.changes({ commits: [id('1')] }), first: 'readCommits', later: ['existing', 'diffCommits'] },
+    { name: 'changes', run: (h) => h.history.changes({ commits: [id('1')] }), first: 'existing', later: ['diffCommits'] },
+    { name: 'compare', run: (h) => h.history.compare({ a: id('1'), b: id('4'), mode: 'since-base' }), first: 'mergeBases', later: ['diffTwo'] },
+  ];
+  for (const step of steps) {
+    const gate = deferred();
+    const h = await started(harness());
+    await h.history.refs(undefined);
+    const original = h.deps[step.first].getMockImplementation() as (...args: unknown[]) => Promise<unknown>;
+    (h.deps[step.first] as unknown as { mockImplementationOnce(f: (...args: unknown[]) => Promise<unknown>): void }).mockImplementationOnce(
+      async (...args: unknown[]) => {
+        await gate.promise;
+        return original(...args);
+      },
+    );
+    const pending = step.run(h);
+    await flush();
+    expect(h.deps[step.first]).toHaveBeenCalled();
+    h.history.dispose();
+    gate.resolve();
+    expect(await pending).toEqual({ ok: false, reason: 'no-session' });
+    for (const later of step.later) expect(h.deps[later as Exclude<keyof HistoryDeps, 'log'>], `${step.name}: ${String(later)}`).not.toHaveBeenCalled();
+    h.git.dispose();
+  }
+});
+
 test('a command after dispose is no-session without git', async () => {
   const h = await started(harness());
   await h.history.refs(undefined);
@@ -480,6 +517,9 @@ test('one unissued commit fails the whole request', async () => {
   await h.history.refs(undefined);
   const calls = h.gitCalls();
   expect(await h.history.changes({ commits: [id('1'), id('4'), id('5')] })).toEqual({ ok: false, reason: 'unknown-commit' });
+  // A refused id is not issued by being refused: asked again, alone, it is still unknown.
+  expect(await h.history.changes({ commits: [id('5')] })).toEqual({ ok: false, reason: 'unknown-commit' });
+  expect(await h.history.log({ start: id('5'), skip: 0, count: 1, firstParent: false })).toEqual({ ok: false, reason: 'unknown-commit' });
   expect(h.gitCalls()).toBe(calls);
   h.history.dispose();
   h.git.dispose();
@@ -503,13 +543,15 @@ test('shallow boundary commits are answered shallow and never sent to diffCommit
   expect(result).toEqual({
     ok: true,
     changes: [
-      { commit: id('7'), parent: id('8'), shallow: true, entries: [], skipped: 0, truncated: false },
+      // No parent in a shallow row: the protocol refuses one.
+      { commit: id('7'), shallow: true, entries: [], skipped: 0, truncated: false },
       // A merge is compared with its first parent.
       { commit: id('5'), parent: id('2'), shallow: false, entries: entriesOf(id('5')), skipped: 0, truncated: false },
       // A root has no parent and is not shallow.
       { commit: id('3'), shallow: false, entries: entriesOf(id('3')), skipped: 0, truncated: false },
     ],
   });
+  expect(parseChangesResult(result)).toEqual(result);
   expect(h.deps.existing).toHaveBeenCalledWith(CTX, [id('8'), id('2')]);
   expect(h.deps.diffCommits).toHaveBeenCalledTimes(1);
   expect(h.deps.diffCommits).toHaveBeenCalledWith(CTX, [{ commit: id('5'), parent: id('2') }, { commit: id('3') }], undefined);
@@ -519,6 +561,9 @@ test('shallow boundary commits are answered shallow and never sent to diffCommit
   expect(h.deps.diffCommits).toHaveBeenCalledTimes(1);
   // A commit the host cannot read (gone since it was issued) fails the request.
   h.deps.readCommits.mockResolvedValueOnce(new Map([[id('5'), 'missing']]));
+  expect(await h.history.changes({ commits: [id('5')] })).toEqual({ ok: false, reason: 'failed' });
+  // So does a compared commit that diffCommits did not answer.
+  h.deps.diffCommits.mockResolvedValueOnce(new Map());
   expect(await h.history.changes({ commits: [id('5')] })).toEqual({ ok: false, reason: 'failed' });
   h.history.dispose();
   h.git.dispose();
