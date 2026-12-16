@@ -28,6 +28,7 @@ import {
   historyQuery,
   historySummary,
   remapDelay,
+  sharedLoad,
   shortId,
   treeItemId,
 } from '../src/history-rules.js';
@@ -203,6 +204,34 @@ test('remap waits for 300 ms of quiet', () => {
   expect(remapDelay(1000, 1200)).toBe(100);
   expect(remapDelay(1000, 1300)).toBe(0);
   expect(remapDelay(1000, 5000)).toBe(0);
+});
+
+test('a read that runs is shared by key, and gone once it settles, failed or not', async () => {
+  const pending = new Map<string, Promise<string>>();
+  let started = 0;
+  let finish: (v: string) => void = () => {};
+  const start = () => {
+    started++;
+    return new Promise<string>((resolve) => {
+      finish = resolve;
+    });
+  };
+  const a = sharedLoad(pending, 'c1', start);
+  const b = sharedLoad(pending, 'c1', start);
+  expect(b).toBe(a);
+  expect(started).toBe(1);
+  const other = sharedLoad(pending, 'c2', () => Promise.resolve('other'));
+  expect(started).toBe(1);
+  finish('files');
+  expect(await a).toBe('files');
+  expect(await other).toBe('other');
+  expect(pending.size).toBe(0);
+  void sharedLoad(pending, 'c1', start);
+  expect(started).toBe(2);
+  const failed = sharedLoad(pending, 'c3', () => Promise.reject(new Error('busy')));
+  await expect(failed).rejects.toThrow('busy');
+  await Promise.resolve();
+  expect(pending.has('c3')).toBe(false);
 });
 
 test('a workspace file whose HEAD version is unreadable is all boundary, and a new file all uncommitted', () => {

@@ -235,6 +235,22 @@ export function remapDelay(lastEditAt: number, now: number): number {
   return Math.max(0, lastEditAt + REMAP_QUIET_MS - now);
 }
 
+/**
+ * One read per key at a time: a caller that comes while `key`'s read runs gets that read, so a tree expand and a
+ * command on the same commit see one answer (Cursor Bugbot on PR #241). The entry goes when the read settles.
+ */
+export function sharedLoad<K, T>(pending: Map<K, Promise<T>>, key: K, start: () => Promise<T>): Promise<T> {
+  const running = pending.get(key);
+  if (running !== undefined) return running;
+  const load = start();
+  pending.set(key, load);
+  const forget = (): void => {
+    if (pending.get(key) === load) pending.delete(key);
+  };
+  load.then(forget, forget);
+  return load;
+}
+
 /** The editor buffer's owners: all uncommitted for a new file, all one boundary when HEAD's version does not read. */
 export function bufferOwners(result: Pick<BlameResult, 'noFile' | 'whole' | 'owners' | 'lines'>, bufferLines: readonly string[]): BufferOwner[] {
   if (result.noFile) return bufferLines.map(() => ({ kind: 'uncommitted' as const }));

@@ -34,6 +34,7 @@ import {
   historySummary,
   refLabel,
   remapDelay,
+  sharedLoad,
   shortId,
   treeItemId,
 } from './history-rules.js';
@@ -87,7 +88,7 @@ interface View {
 
 interface Blame {
   readonly target: BlameTarget;
-  /** A workspace file: its buffer is mapped onto HEAD's version, and re-mapped after edits. */
+  /** A workspace file: its buffer is mapped onto HEAD's version. Both kinds are re-mapped when their text changes. */
   readonly workspace: boolean;
   result?: BlameResult;
   owners: BufferOwner[];
@@ -159,16 +160,24 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
    * A commit's files as its tree node shows them (only the file's own in a file's history), read once per view; a
    * failure is not kept, so the next expand reads again. Undefined when the view changed during the read.
    */
-  const loadChanges = async (v: View, info: CommitInfo): Promise<HistoryChanges | HistoryError | undefined> => {
+  const loading = new WeakMap<View, Map<string, Promise<HistoryChanges | HistoryError | undefined>>>();
+  const loadChanges = (v: View, info: CommitInfo): Promise<HistoryChanges | HistoryError | undefined> => {
     const kept = v.changes.get(info.id);
-    if (kept !== undefined) return kept;
-    const m = current();
-    if (m === undefined || view !== v) return undefined;
-    const answer = await m.changes([info.id], v.plainRel);
-    if (view !== v) return undefined;
-    const changes = isError(answer) ? answer : (answer[0] ?? { error: 'failed' });
-    if (!isError(changes)) v.changes.set(info.id, changes);
-    return changes;
+    if (kept !== undefined) return Promise.resolve(kept);
+    let pending = loading.get(v);
+    if (pending === undefined) {
+      pending = new Map();
+      loading.set(v, pending);
+    }
+    return sharedLoad(pending, info.id, async () => {
+      const m = current();
+      if (m === undefined || view !== v) return undefined;
+      const answer = await m.changes([info.id], v.plainRel);
+      if (view !== v) return undefined;
+      const changes = isError(answer) ? answer : (answer[0] ?? { error: 'failed' });
+      if (!isError(changes)) v.changes.set(info.id, changes);
+      return changes;
+    });
   };
 
   const fileAt = (commit: number, file: number): { file: HistoryFile; commitInfo?: CommitInfo } | undefined => {
@@ -652,7 +661,8 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   const onEdit = (e: vscode.TextDocumentChangeEvent): void => {
     const key = e.document.uri.toString();
     const blame = blames.get(key);
-    if (blame === undefined || !blame.workspace || e.contentChanges.length === 0) return;
+    // A history document changes too: from the key wait or a reopen line to the version (Cursor Bugbot on PR #241).
+    if (blame === undefined || e.contentChanges.length === 0) return;
     blame.lastEdit = Date.now();
     const schedule = (): void => {
       const wait = remapDelay(blame.lastEdit, Date.now());
@@ -683,9 +693,19 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     });
 
   const treeView = vscode.window.createTreeView(HISTORY_VIEW_ID, { treeDataProvider: provider, showCollapseAll: true });
+  // The tree keeps a node's children: a commit whose files failed to read is refreshed when it collapses, so the next
+  // expand reads again (Cursor Bugbot on PR #241).
+  const retryOnCollapse = treeView.onDidCollapseElement((e) => {
+    const node = e.element;
+    const v = view;
+    if (node.kind !== 'c' || v === undefined || v.kind === 'compare') return;
+    const info = v.commits[node.commit];
+    if (info !== undefined && !v.changes.has(info.id)) tree.fire(node);
+  });
 
   const subscriptions = vscode.Disposable.from(
     treeView,
+    retryOnCollapse,
     tree,
     labelType,
     hoverType,
