@@ -220,7 +220,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     'walk-limit', 'shallow', 'not-regular', 'gap', 'failed'] as const;
   export type HistoryBoundaryReason = (typeof HISTORY_BOUNDARY_REASONS)[number];
 
-  // WS.historySummary = 'sbuild.ws.historySummary': () => HistorySummary. Counts and codes only (AGENTS.md: what
+  // WS.historySummary = 'sbuild.ws.historySummary': () => HistorySummary. Numbers (counts, ranks), booleans and protocol codes only (AGENTS.md: what
   // sbuild-workspace returns to the UI). For the e2e harness, like WS.gitSummary.
   export interface HistorySummary {
     view: 'none' | 'branch' | 'file' | 'compare';
@@ -656,7 +656,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | `history {command, args?, expect, timeoutMs}` | 컨테이너의 `sbuild.history.*` 명령(Task 9의 인자)을 부른 뒤 `WS.historySummary`가 `expect`(같은 모양의 일부)와 같아질 때까지 부른다 | 개수, `matched` |
 | `historyOpen {command, commit, file, side?, expectSha256: [옛, 새], timeoutMs}` | `openChange`·`compareWorkspace`·`openVersion`을 색인으로 부르고, 열린 탭의 `sbuild-git`(와 작업 공간) 문서를 M4 `gitOpen`처럼 읽어 해시를 견준다 | `opened`, `contentMatches` |
 | `historyCanary {channel}` | 큐에 canary를 적지 않는다. 하네스가 메모리에서 만든 파생 canary(M4와 같은 `<seed>:<channel>`)로 호스트 클론에 git을 부른다. `subject`: `commit --allow-empty -m <canary>`. `email`: `-c user.email=<canary>@canary.invalid commit --allow-empty -m m9`. `ref`: `branch m9-<canary> HEAD`. 내용과 파일 이름의 canary는 M4 `writeCanaryLine`(`head`, `name`)을 그대로 쓴다 | 채널, `done` |
-| `historyEndWatch {reopenSha256, timeoutMs}` | 컨테이너 창에서 `stopEditing` 바로 앞에 둔다. 열린 `sbuild-git` 기록 탭(`h.` query) 수를 적고 문서 바뀜을 듣는다. 세션 끝 정리가 `WS.stop`(4단계)을 부른 뒤 편집기를 닫기(5단계) 전에 기록 문서의 글이 `reopenSha256`이 되면 센다. 처음 바뀐 때 `WS.historySummary`를 한 번 불러 `view`와 `blame`이 있는지를 적는다. 결과는 그때마다 로그의 사건 기록으로 남긴다(창이 바뀌면 하네스의 메모리가 사라진다). 편집기가 닫히거나 `timeoutMs`가 지나면 그친다 | 열린 수, 바뀐 수, 요약의 `view`와 blame 유무 |
+| `historyEndWatch {reopenSha256, timeoutMs}` | 컨테이너 창에서 `stopEditing` 바로 앞에 둔다. 열린 `sbuild-git` 기록 탭(`h.` query) 수를 적고 문서 바뀜을 듣는다. 세션 끝 정리가 `WS.stop`(4단계)을 부른 뒤 편집기를 닫기(5단계) 전에 기록 문서의 글이 `reopenSha256`이 되면 센다. 처음 바뀐 때 `WS.historySummary`를 한 번 불러 `view`와 `blame`이 있는지를 적는다. 결과는 그때마다 로그의 사건 기록으로 남긴다(창이 바뀌면 하네스의 메모리가 사라진다). 단계 자체는 듣기를 걸고 바로 끝난다(하네스는 단계를 하나씩 기다리므로, 붙잡고 있으면 다음 `stopEditing`이 돌지 못한다). 듣기는 뒤에서 이어지고, 편집기가 닫히거나 `timeoutMs`가 지나면 그친다 | 단계: 열린 수. 사건 기록: 바뀐 수, 요약의 `view`와 blame 유무 |
 
 - 예제(`fixtures/m9/`): blame용 `src/main.txt`(세 판, 판마다 줄을 한 꼴로만 나눌 수 있게 바꾼다. 기대 `runs`는 같은 세 판을 평문 git 저장소에 커밋해 `git blame --first-parent --porcelain`으로 구한 줄마다의 커밋을, 줄을 가진 커밋만 새것부터 센 순위로 바꾼 값), H5에서 `editUnsaved`로 넣을 `src/main-inserted.txt`(가운데에 한 줄을 더한 판), 특수 문자 이름 `dir with space/a#b?.txt`, 이름 바꿀 `old-name.txt`, 두 번째 브랜치에서 바꿀 `src/other.txt`. 기대 해시와 `runs`는 템플릿에 적는다. 기대 해시를 적는 파일에는 canary를 넣지 않는다(M4와 같다).
 
