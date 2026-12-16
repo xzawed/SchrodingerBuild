@@ -20,6 +20,7 @@ const CTX: GitContext = {
   objectFormat: 'sha1',
   emptyTree: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
   hooksDir: 'hooks',
+  version: [2, 56, 0],
 };
 
 const id = (c: string): string => c.repeat(40);

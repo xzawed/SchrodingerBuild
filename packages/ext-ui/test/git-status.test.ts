@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { parseGitState } from '@sbuild/ext-protocol';
-import { conflictStyleFrom, gitSupport, operationFrom, parsePorcelainV2, sameFolder } from '../src/git-status.js';
+import { conflictStyleFrom, gitSupport, gitVersion, operationFrom, parsePorcelainV2, sameFolder } from '../src/git-status.js';
 
 const Z = '0'.repeat(40);
 const id = (c: string) => c.repeat(40);
@@ -245,6 +245,14 @@ test('gitSupport rejects versions below 2.41 and unparsable output', () => {
   expect(gitSupport('git version 3.0.0')).toBe('ok');
   expect(gitSupport('hello')).toBe('unknown');
   expect(gitSupport('')).toBe('unknown');
+});
+
+test('gitVersion reads major, minor and patch', () => {
+  expect(gitVersion('git version 2.43.0\n')).toEqual([2, 43, 0]);
+  expect(gitVersion('git version 2.56.0.windows.2')).toEqual([2, 56, 0]);
+  expect(gitVersion('git version 2.39.3 (Apple Git-146)')).toEqual([2, 39, 3]);
+  expect(gitVersion('git version 2.44')).toEqual([2, 44, 0]);
+  expect(gitVersion('hello')).toBeUndefined();
 });
 
 test('sameFolder compares Windows paths by form and case', () => {
