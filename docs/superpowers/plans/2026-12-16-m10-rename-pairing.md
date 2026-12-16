@@ -171,7 +171,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   export function pairRenames(input: PairInput, options?: PairOptions): Promise<PairResult | undefined>; // undefined: cancelled
   ```
 
-- [ ] **Step 1: 실패하는 시험.** 자료는 시험 안에서 만든다. 경로는 평문 그대로 쓴다.
+- [x] **Step 1: 실패하는 시험.** 자료는 시험 안에서 만든다. 경로는 평문 그대로 쓴다.
   - `identical plaintext pairs at 100%`: 텍스트, 바이너리(NUL 포함), 빈 파일, `MAX_CHUNKED_BYTES + 1`바이트 텍스트가 각각 한 쌍이면 짝이고 `percent === 100`, `stage === 1`.
   - `binary and oversized text pair only when identical`: 1바이트 다른 바이너리 한 쌍, 1바이트 다른 `MAX_CHUNKED_BYTES + 1` 텍스트 한 쌍은 짝이 없다.
   - `the threshold is 50%`: 공통 바이트가 큰 쪽 크기의 정확히 절반이면 짝(`percent === 50`), 1바이트 모자라면 짝 없음. 조각이 줄 단위로 맞게 만든 자료.
@@ -190,10 +190,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `the basename stage needs a unique name at 75%`: S1 자료 그대로. 양쪽에서 하나뿐인 이름의 75% 쌍은 이름이 다른 90% 후보가 있어도 짝(`stage === 2`). 74%·60%면 2단계에서 짓지 않고 3단계에서 90% 후보가 이긴다. 이름이 같은 60% 쌍뿐이면 3단계에서 짝(`stage === 3`). 그 이름이 지운 쪽이나 새 쪽에 둘이면 2단계를 하지 않는다.
   - `pairing yields and can be cancelled`: `pairRenames`의 `yieldNow`를 센 수가 셈 수(64번마다)에 맞고, `cancelled`가 참이 되면 `undefined`. `pairFeatures`는 3 MiB + 1바이트 텍스트에서 `yieldNow`를 네 번 부르고, 그 결과는 차례를 넘기지 않은 결과와 같다.
   - `S1 data matches git`: Task 1 보고서(`docs/superpowers/reports/2026-12-17-m10-spikes.md`) S1 표의 경우(경로, 내용 생성 규칙, git의 짝과 점수)를 시험 표로 옮겨 같은 짝과 `percent`인지 본다. git과 다른 두 경우(같은 내용 여럿의 경로 끝 고르기, 1바이트 다른 바이너리)는 표에 `differsFromGit`로 적고 이쪽 기대값을 단다.
-- [ ] **Step 2: 실패 확인.** `pnpm --filter @sbuild/sync test test/rename-pairs.test.ts` → FAIL(모듈 없음).
-- [ ] **Step 3: 구현.** "계획에서 정한 값"의 줄 조각, 점수, 단계, 고르기, 차례 넘기기. 1단계는 해시가 같은 무리마다 후보 짝을 고르기 순서로 늘어놓고 탐욕으로 고른다. 온전하지 않으면 무리의 읽은 지운 쪽과 새 쪽이 각각 하나일 때만 짓는다. 2단계는 양쪽에서 하나뿐인 이름의 쌍을 `PAIR_BASENAME_MIN_PERCENT`로 거른다. 3단계는 `commonBytes`가 짝이 될 수 있는 것만 모아 (점수, 고르기 순서)로 정렬해 탐욕으로 고른다.
-- [ ] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter @sbuild/sync test`, `pnpm typecheck` → PASS.
-- [ ] **Step 5: 커밋.** `feat(sync): M10 Task 2 이름 바꿈 짝짓기 규칙`.
+- [x] **Step 2: 실패 확인.** `pnpm --filter @sbuild/sync test test/rename-pairs.test.ts` → FAIL(모듈 없음).
+- [x] **Step 3: 구현.** "계획에서 정한 값"의 줄 조각, 점수, 단계, 고르기, 차례 넘기기. 1단계는 해시가 같은 무리마다 후보 짝을 고르기 순서로 늘어놓고 탐욕으로 고른다. 온전하지 않으면 무리의 읽은 지운 쪽과 새 쪽이 각각 하나일 때만 짓는다. 2단계는 양쪽에서 하나뿐인 이름의 쌍을 `PAIR_BASENAME_MIN_PERCENT`로 거른다. 3단계는 `commonBytes`가 짝이 될 수 있는 것만 모아 (점수, 고르기 순서)로 정렬해 탐욕으로 고른다.
+- [x] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter @sbuild/sync test`, `pnpm typecheck` → PASS.
+- [x] **Step 5: 커밋.** `feat(sync): M10 Task 2 이름 바꿈 짝짓기 규칙`.
 
 ### Task 3: 짝짓기 읽기와 특징 캐시 (`sbuild-workspace`)
 

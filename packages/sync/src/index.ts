@@ -79,3 +79,23 @@ export {
   merge3,
 } from './merge3.js';
 export { type BlameBoundaryReason, type BlameOwner, BlameWalk, blameLines, mapBuffer, unchangedMap } from './blame.js';
+export {
+  type ChunkTable,
+  FEATURE_YIELD_BYTES,
+  type FeatureOptions,
+  MAX_ALL_PAIRS,
+  MAX_CHUNK_BYTES,
+  MAX_CHUNKED_BYTES,
+  PAIR_BASENAME_MIN_PERCENT,
+  PAIR_MIN_PERCENT,
+  type PairFeatures,
+  type PairInput,
+  type PairOptions,
+  type PairResult,
+  type PairSide,
+  type PairSkip,
+  type RenamePair,
+  commonBytes,
+  pairFeatures,
+  pairRenames,
+} from './rename-pairs.js';
