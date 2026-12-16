@@ -50,7 +50,7 @@
 | git 출력 상한 | 기록 명령은 `runGit`에 `maxBuffer: HISTORY_MAX_BUFFER`(64 MiB)를 준다(기본은 1 MiB). 넘으면(`overflow`) 온전한 레코드만 쓰고 `truncated` | 설계 5.8 |
 | 이름과 ref 이름의 상한 | 설계 5.8에 없는 값이다. 호스트가 이름·이메일을 `MAX_PERSON_CHARS` 바이트에서 UTF-8 경계로 자르고, `MAX_REF_CHARS` 바이트를 넘는 ref는 빼고 `truncated`로 표시한다. 컨테이너의 검증은 호스트가 보내지 않는 값만 거부한다 | Task 11이 설계 5.8에 `[M9 구현]`으로 적는다 |
 | 실패 이유의 대응 | 호스트의 `bad-args`는 컨테이너에서 `failed`다(컨테이너가 이미 검사한 인자이므로 판이 어긋났거나 결함이다). 나머지는 같은 이름이다. `busy`는 `withGit`의 기다리는 줄이 찬 때뿐이고, M4 `readObjects`가 그때 돌려주는 `failed`는 그대로 둔다 | 설계 5.3 |
-| `WS.historySummary`가 돌려주는 것 | 개수, 참·거짓, `ext-protocol`이 정한 코드(`view`, `bases`, 경계 까닭)뿐이다. AGENTS.md의 "돌려주는 값은 개수와 버전 번호뿐이다"를 Task 2가 "개수, 버전 번호, `ext-protocol`이 정한 코드뿐이다"로 고친다. 가져오기 결과(`reason`)가 이미 코드를 돌려준다 | AGENTS.md. 평문이 들어갈 자리가 없다 |
+| `WS.historySummary`가 돌려주는 것 | 숫자(개수, 순위), 참·거짓, `ext-protocol`이 정한 코드(`view`, `bases`, 경계 까닭)뿐이다. 순위는 blame 묶음의 커밋을 새것부터 센 번호다. AGENTS.md의 "돌려주는 값은 개수와 버전 번호뿐이다"를 Task 2가 "숫자(개수, 버전 번호, 순위)와 `ext-protocol`이 정한 코드뿐이다"로 고친다. 가져오기 결과(`reason`)가 이미 코드를 돌려준다 | AGENTS.md. 평문이 들어갈 자리가 없다 |
 | 날짜 | 작성자 시각을 그 커밋의 시간대로 `YYYY-MM-DD HH:mm (+0900)` | 커밋에 적힌 시간대를 쓰면 PC 시간대와 상관없다 |
 | 줄 비교 | `node-diff3`의 `diffIndices`. 줄은 끝의 `\n`까지 든 UTF-8 문자열 | 설계 9장. 이미 `@sbuild/sync`의 의존성(MIT)이라 번들 크기가 늘지 않는다 |
 | blame 다시 맞춤 간격 | 버퍼가 바뀐 뒤 300 ms 조용하면 | 설계 5.6 "수백 ms" |
@@ -226,7 +226,6 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     view: 'none' | 'branch' | 'file' | 'compare';
     commits: number; files: number; unreadable: number; more: boolean; truncated: boolean;
     bases?: 'none' | 'one' | 'many';
-    docs: { open: number; gone: number }; // open sbuild-git history documents, and how many read the gone text
     // The active editor's blame. runs: [line count, owner rank] per run of equal owners, top to bottom. The rank is
     // the owning commit's place among the commits that own a line, newest first (0); -1 uncommitted, -2 a boundary.
     // A commit that owns no line (re-encryption) has no rank, so a plain git blame of the same versions compares.
@@ -383,7 +382,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `the largest single result keeps every issued blob`: 항목 1만 개(옛·새 2만 ID)의 `changes` 뒤 그 2만 ID가 모두 `hasIssuedBlob`이다. 65,537번째 ID가 들어오면 가장 오래된 것 하나만 빠진다. 다시 내준 ID는 새것이 된다.
   - `history calls share the git slot with readObjects`: 기록 명령이 도는 동안의 `readObjects`는 기다렸다가 돈다. 기다리는 호출이 `MAX_QUEUED_READS`를 넘으면 `busy`.
   - `history is unavailable when git is, and when support says so`: M4가 꺼진 이유(`git-too-old` 등)와 `partial-clone-old-git`을 `unavailable`의 `why`로 돌려준다.
-  - `a result that arrives after dispose is no-session and issues nothing`
+  - `a result that arrives after dispose is no-session and issues nothing`, `a command after dispose is no-session without git`: 세션 끝 정리는 `stopLoops`를 맨 먼저 부른다(`end-session.ts` 1단계). 그 뒤의 명령은 git을 부르지 않는다.
   - `log lines carry counts only`: 로그 줄에 시험 자료의 경로, 커밋 ID, 제목, 이메일, ref 이름이 없다(`git history log: commits=3 more=true` 꼴).
   - `bad shapes are bad-args without git`
   - `one unissued commit fails the whole request`: `changes`의 커밋 가운데 하나라도 내주지 않은 것이면 git을 부르지 않고 `unknown-commit`이다.
@@ -598,7 +597,6 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   export function historySummary(
     view: { kind: 'branch' | 'file' | 'compare'; commits: number; files: number; unreadable: number; more: boolean; truncated: boolean; bases?: 'none' | 'one' | 'many' } | undefined,
     blame: { owners: ReadonlyArray<BlameOwner | { kind: 'uncommitted' }>; walkOrder: readonly string[]; waitingKeys: boolean } | undefined, // walkOrder: the walk's commits, newest first
-    docs: { open: number; gone: number },
   ): HistorySummary;
   // noFile: every buffer line uncommitted. whole: every buffer line that boundary. Otherwise mapBuffer.
   export function bufferOwners(result: Pick<BlameResult, 'noFile' | 'whole' | 'owners' | 'lines'>, bufferLines: readonly string[]): Array<BlameOwner | { kind: 'uncommitted' }>;
@@ -626,6 +624,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `a workspace file whose HEAD version is unreadable is all boundary, and a new file all uncommitted`(`bufferOwners`)
   - `M4 document queries still go to the state model`: `docParts`가 hex ID와 `empty` query는 M4 상태 모델로, `h.` query는 기록 모델로 나눈다.
   - `a gone history document reads HISTORY_GONE_TEXT and an M4 one keeps its text`
+  - `a history document after the session ends reads REOPEN_TEXT`: 기록 표를 비운 뒤의 기록 문서는 M4와 같은 `REOPEN_TEXT`다(설계 5.9).
   - `every HistoryError has Korean text without a path`
   - `historySummary counts a view and a blame without text`: `runs`가 같은 소유의 줄 묶음마다 [줄 수, 순위]이고, 순위는 줄을 가진 커밋만 새것부터 센다(줄이 없는 커밋은 건너뛴다). 커밋하지 않은 줄은 -1, 경계는 -2다.
 - [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-workspace test test/history-rules.test.ts` → FAIL.
@@ -653,12 +652,11 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | `history {command, args?, expect, timeoutMs}` | 컨테이너의 `sbuild.history.*` 명령(Task 9의 인자)을 부른 뒤 `WS.historySummary`가 `expect`(같은 모양의 일부)와 같아질 때까지 부른다 | 개수, `matched` |
 | `historyOpen {command, commit, file, side?, expectSha256: [옛, 새], timeoutMs}` | `openChange`·`compareWorkspace`·`openVersion`을 색인으로 부르고, 열린 탭의 `sbuild-git`(와 작업 공간) 문서를 M4 `gitOpen`처럼 읽어 해시를 견준다 | `opened`, `contentMatches` |
 | `historyCanary {channel}` | 큐에 canary를 적지 않는다. 하네스가 메모리에서 만든 파생 canary(M4와 같은 `<seed>:<channel>`)로 호스트 클론에 git을 부른다. `subject`: `commit --allow-empty -m <canary>`. `email`: `-c user.email=<canary>@canary.invalid commit --allow-empty -m m9`. `ref`: `branch m9-<canary> HEAD`. 내용과 파일 이름의 canary는 M4 `writeCanaryLine`(`head`, `name`)을 그대로 쓴다 | 채널, `done` |
-| `historyStop {expect, timeoutMs}` | 컨테이너 창에서 `WS.stop`을 바로 부르고(세션 끝 정리의 첫 단계와 같다. 같은 세션에서 다시 불려도 한 번만 돈다), `WS.historySummary`가 `expect`(`view: 'none'`, `blame` 없음, `docs.gone`이 `docs.open`과 같음)가 될 때까지 부른다. 다음 단계는 `stopEditing`이다. 핑이 먼저 세션을 끝내면 실패로 적는다 | 개수, `matched` |
-| `uiHistoryCall {command, expectReason}` | 이 창의 `sbuild.ui.git.<command>`(`refs`, `log`, `changes`, `compare`)를 고정 인자(`refs`는 없음, 나머지는 형식만 맞춘 0이 아닌 ID)로 불러 실패 이유를 견준다. 세션이 끝난 로컬 창에서 `no-session`을 본다 | `reason` |
+| `historyEndWatch {reopenSha256, timeoutMs}` | 컨테이너 창에서 `stopEditing` 바로 앞에 둔다. 열린 `sbuild-git` 기록 탭(`h.` query) 수를 적고 문서 바뀜을 듣는다. 세션 끝 정리가 `WS.stop`(4단계)을 부른 뒤 편집기를 닫기(5단계) 전에 기록 문서의 글이 `reopenSha256`이 되면 센다. 처음 바뀐 때 `WS.historySummary`를 한 번 불러 `view`와 `blame`이 있는지를 적는다. 결과는 그때마다 로그의 사건 기록으로 남긴다(창이 바뀌면 하네스의 메모리가 사라진다). 편집기가 닫히거나 `timeoutMs`가 지나면 그친다 | 열린 수, 바뀐 수, 요약의 `view`와 blame 유무 |
 
 - 예제(`fixtures/m9/`): blame용 `src/main.txt`(세 판, 판마다 줄을 한 꼴로만 나눌 수 있게 바꾼다. 기대 `runs`는 같은 세 판을 평문 git 저장소에 커밋해 `git blame --first-parent --porcelain`으로 구한 줄마다의 커밋을, 줄을 가진 커밋만 새것부터 센 순위로 바꾼 값), H5에서 `editUnsaved`로 넣을 `src/main-inserted.txt`(가운데에 한 줄을 더한 판), 특수 문자 이름 `dir with space/a#b?.txt`, 이름 바꿀 `old-name.txt`, 두 번째 브랜치에서 바꿀 `src/other.txt`. 기대 해시와 `runs`는 템플릿에 적는다. 기대 해시를 적는 파일에는 canary를 넣지 않는다(M4와 같다).
 
-- [ ] **Step 1: 실패하는 시험** (`dev-queue.test.ts`): 새 단계 다섯의 구문 분석, `history`의 `command`는 `sbuild.history.` 명령만, `historyCanary`의 `channel`은 `subject`·`email`·`ref`만, `uiHistoryCall`의 `command`는 넷 가운데 하나만, `scripts/e2e/m9/`의 모든 템플릿이 파서를 통과.
+- [ ] **Step 1: 실패하는 시험** (`dev-queue.test.ts`): 새 단계 넷의 구문 분석, `history`의 `command`는 `sbuild.history.` 명령만, `historyCanary`의 `channel`은 `subject`·`email`·`ref`만, `scripts/e2e/m9/`의 모든 템플릿이 파서를 통과, 템플릿의 `reopenSha256`이 `packages/ext-workspace/src/git-scm-rules.ts`의 `REOPEN_TEXT`(파일을 글로 읽어 꺼낸다)의 SHA-256과 같음.
 - [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-ui test test/dev-queue.test.ts` → FAIL.
 - [ ] **Step 3: 구현.** 큐 템플릿은 Task 11의 H1–H12 창 순서대로 만든다.
 - [ ] **Step 4: 통과 확인.** `pnpm --filter sbuild-ui test`, `node --test scripts/e2e/m3b.test.mjs`, `pnpm --filter sbuild-ui package:dev`, `pnpm --filter sbuild-ui package`, `node scripts/check-dev-hooks.mjs` → PASS.
@@ -686,7 +684,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | H8 | Task 1 S1의 심은 설정 | 표지 0건. 컨테이너의 `/repo` 쓰기는 실패 |
 | H9 | H1–H7 뒤 편집기를 닫았다 다시 띄워 `secretScan`(파일 내용, 평문 경로, 커밋 제목, 작성자 이메일, ref 이름의 canary. 뒤의 셋은 `historyCanary`) | 내용·경로는 받아들인 곳 밖에서 0건. 제목·이메일이 나온 곳을 적는다 |
 | H10 | `secretScan`: 프로필 `logs`, `User/globalStorage` | `sbuild-ui` 로그와 상태에 평문 경로, 제목, 이메일, ref 이름이 0건 |
-| H11 | 기록 탭과 blame을 연 채 `historyStop` → `stopEditing` → 로컬 창에서 `uiHistoryCall` | `historyStop`이 `docs.gone`이 `docs.open`과 같고 blame이 없음을 보고, `uiHistoryCall`이 `no-session`이다. 늦게 온 답이 쓰이지 않는 것은 Task 5·7·8 시험이 맡는다 |
+| H11 | 기록 탭 둘과 blame을 연 채 `historyEndWatch` → `stopEditing` | 로그의 사건 기록에서 바뀐 수가 열린 수(2)와 같고, 요약의 `view`가 `none`이고 blame이 없다. 늦게 온 명령과 답이 쓰이지 않는 것은 실측으로 만들 수 없어(세션 끝 정리가 `stopLoops`를 먼저 부르고, 컨테이너가 사라진 뒤에는 부를 쪽이 없다) Task 5·7·8 시험이 맡는다 |
 | H12 | `m3b.mjs worktree`의 클론 | H1과 H3이 통과 |
 
 - [ ] **Step 1: H1–H12를 Cursor로 잰다.** 기준을 못 넘으면 고친 PR을 먼저 병합하고 다시 잰다. 설계 5.11에 걸리면 멈추고 요청자에게 선택지를 들고 묻는다.
