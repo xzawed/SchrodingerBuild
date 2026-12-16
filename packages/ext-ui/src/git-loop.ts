@@ -4,8 +4,10 @@
  * container window wires it to git (`host-git.ts`), the command and the notification.
  *
  * Trust: the container runs untrusted code, and any extension in it can call the UI commands (L5). So:
- * - `readObjects` serves only blob ids of the last state handed to the container (`allowedObjectIds`), as base64
- *   ciphertext. Anything else is `unknown` and never reaches git.
+ * - `readObjects` serves only blob ids of the last state handed to the container (`allowedObjectIds`) and blob ids a
+ *   history result handed out (M9, `extraAllowed`), as base64 ciphertext. Anything else is `unknown` and never
+ *   reaches git.
+ * - History commands (M9, `history-loop.ts`) run their git through `withGit`, the one git slot `readObjects` uses.
  * - `markResolved` stages only encrypted paths that are conflicts in that state AND that git still lists as unmerged
  *   right before the add (`stillUnmerged`). Every counted call is notified.
  * - Log lines carry counts, sequence numbers, operation and reason codes, and error names only: never a path, an
@@ -45,6 +47,8 @@ export interface GitLoopDeps {
   send(state: GitStateArgs): Promise<void>;
   notifyResolved(counts: { resolved: number; failed: number; refused: number }): void;
   log(line: string): void;
+  /** Blob ids besides the last state's that `readObjects` serves: those a history result handed out (M9). */
+  extraAllowed?: (id: string) => boolean;
   setTimeout?: typeof setTimeout;
   clearTimeout?: typeof clearTimeout;
   now?: () => number;
@@ -241,15 +245,44 @@ export class GitLoop {
   }
 
   /**
-   * `UI_GIT.readObjects`: base64 ciphertext of blob ids in the last state; any other id is `unknown`. One git read at
-   * a time; up to `MAX_QUEUED_READS` calls wait their turn in order, and a call past that fails without git.
+   * Runs `run` in the one git slot `readObjects` uses (M9 history commands): up to `MAX_QUEUED_READS` calls wait their
+   * turn in order, and a call past that is `busy` without git. `no-session` before the first state was handed to the
+   * container and once the loop is disposed, also when that happens while `run` runs (its result is dropped).
+   * `unavailable` with M4's reason while git cannot be opened. Whatever `run` throws is thrown.
+   */
+  async withGit<T>(run: (ctx: GitContext) => Promise<T>): Promise<T | 'no-session' | 'busy' | { unavailable: GitUnavailableReason }> {
+    if (this.#disposed || this.#last === undefined) return 'no-session';
+    if (this.#final !== undefined) return { unavailable: this.#final };
+    const slot = this.#takeBlobSlot();
+    if (slot === undefined) return 'busy';
+    if (!(await slot)) return 'no-session';
+    try {
+      const last = this.#last;
+      if (this.#disposed || last === undefined) return 'no-session';
+      const ctx = this.#ctx;
+      // Not open (the last open failed and may pass): the reason the container was told.
+      if (ctx === undefined) return { unavailable: this.#final ?? (last.available ? 'failed' : last.reason) };
+      const value = await run(ctx);
+      return this.#disposed ? 'no-session' : value;
+    } finally {
+      this.#releaseBlobSlot();
+    }
+  }
+
+  /**
+   * `UI_GIT.readObjects`: base64 ciphertext of blob ids in the last state or handed out by a history result
+   * (`extraAllowed`); any other id is `unknown`. One git read at a time; up to `MAX_QUEUED_READS` calls wait their turn
+   * in order, and a call past that fails without git.
    */
   async readObjects(raw: unknown): Promise<ReadObjectsResult> {
     const last = this.#last;
     if (this.#disposed || last === undefined) return NO_SESSION;
     const args = parseReadObjectsArgs(raw);
     if (args === undefined) return BAD_ARGS;
-    const allowed = allowedObjectIds(last);
+    const inState = allowedObjectIds(last);
+    const extra = this.#deps.extraAllowed;
+    // Decided once per call: the answer below and the ids given to git agree.
+    const allowed = new Set(args.ids.filter((id) => inState.has(id) || extra?.(id) === true));
     // Filter before git: `readBlobs` reads any blob of the repository.
     const wanted = args.ids.filter((id) => allowed.has(id));
     if (wanted.length === 0) return this.#answerObjects(args.ids, allowed, new Map());

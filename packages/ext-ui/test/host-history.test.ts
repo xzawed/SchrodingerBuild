@@ -5,15 +5,19 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest';
-import { MAX_PARENTS, MAX_PERSON_CHARS, MAX_REFS, MAX_REF_CHARS, MAX_SUBJECT_CHARS, MAX_BODY_CHARS, parseRefsResult } from '@sbuild/ext-protocol';
+import { MAX_GIT_ENTRIES, MAX_PARENTS, MAX_PERSON_CHARS, MAX_REFS, MAX_REF_CHARS, MAX_SUBJECT_CHARS, MAX_BODY_CHARS, parseRefsResult } from '@sbuild/ext-protocol';
 import { gitSupport } from '../src/git-status.js';
 import { type GitContext, guardArgs, openGitContext } from '../src/host-git.js';
 import {
   HISTORY_MAX_BUFFER,
+  diffCommits,
+  diffTwo,
   existing,
   historyArgs,
   historySupport,
+  mergeBases,
   parseCommitObject,
+  parseRawDiff,
   readCommits,
   readRefs,
   revList,
@@ -809,3 +813,440 @@ test('subject and body are cut at their caps on a UTF-8 boundary', () => {
   expect(cut?.body).toBe('가'.repeat(5461));
   expect(Buffer.byteLength(cut?.body ?? '')).toBeLessThanOrEqual(MAX_BODY_CHARS);
 });
+
+// ---- Task 4: changed entries, two-commit comparison, merge bases
+
+const raw = (tokens: string[]): Buffer => Buffer.from(tokens.map((t) => `${t}\0`).join(''), 'utf8');
+const Z40 = '0'.repeat(40);
+const B1 = '1'.repeat(40);
+const B2 = '2'.repeat(40);
+const C1 = 'c'.repeat(40);
+const C2 = 'd'.repeat(40);
+
+test('parseRawDiff splits records by commit and maps statuses to entry ids', () => {
+  const out = raw([
+    C1,
+    `:000000 100644 ${Z40} ${B1} A`,
+    'added.txt',
+    `:100644 000000 ${B1} ${Z40} D`,
+    'dir/deleted.txt',
+    `:100644 100755 ${B1} ${B1} M`,
+    'mode-only.sh',
+    `:100644 100644 ${B1} ${B2} M`,
+    'changed.txt',
+    C2,
+  ]);
+  expect(parseRawDiff(out, 40)).toEqual({
+    records: [
+      {
+        commit: C1,
+        entries: [
+          { path: 'added.txt', status: 'A', newId: B1 },
+          { path: 'dir/deleted.txt', status: 'D', oldId: B1 },
+          { path: 'mode-only.sh', status: 'M', oldId: B1, newId: B1 },
+          { path: 'changed.txt', status: 'M', oldId: B1, newId: B2 },
+        ],
+        skipped: 0,
+        truncated: false,
+      },
+      { commit: C2, entries: [], skipped: 0, truncated: false },
+    ],
+    truncated: false,
+  });
+  // The two-tree form has no commit header.
+  expect(parseRawDiff(raw([`:100644 100644 ${B1} ${B2} M`, 'a.txt']), 40).records).toEqual([
+    { entries: [{ path: 'a.txt', status: 'M', oldId: B1, newId: B2 }], skipped: 0, truncated: false },
+  ]);
+  expect(parseRawDiff(Buffer.alloc(0), 40)).toEqual({ records: [], truncated: false });
+  // A path that looks like an id is still a path: tokens alternate.
+  expect(parseRawDiff(raw([C1, `:000000 100644 ${Z40} ${B1} A`, C2]), 40).records).toEqual([
+    { commit: C1, entries: [{ path: C2, status: 'A', newId: B1 }], skipped: 0, truncated: false },
+  ]);
+});
+
+test('submodule and symlink rows are counted, not passed', () => {
+  const out = raw([
+    C1,
+    `:000000 160000 ${Z40} ${B1} A`,
+    'sub',
+    `:000000 120000 ${Z40} ${B1} A`,
+    'link',
+    `:120000 120000 ${B1} ${B2} M`,
+    'link2',
+    `:160000 160000 ${B1} ${B2} M`,
+    'sub2',
+    `:120000 160000 ${B1} ${B2} T`,
+    'odd',
+    `:120000 100644 ${B1} ${B2} T`,
+    'now-file',
+    `:100755 120000 ${B1} ${B2} T`,
+    'now-link',
+  ]);
+  expect(parseRawDiff(out, 40).records).toEqual([
+    {
+      commit: C1,
+      entries: [
+        { path: 'now-file', status: 'T', newId: B2 },
+        { path: 'now-link', status: 'T', oldId: B1 },
+      ],
+      skipped: 5,
+      truncated: false,
+    },
+  ]);
+});
+
+test('paths that are not repo paths are counted', () => {
+  const out = raw([C1, `:000000 100644 ${Z40} ${B1} A`, '../up', `:000000 100644 ${Z40} ${B1} A`, 'a\\b', `:000000 100644 ${Z40} ${B1} A`, 'ok']);
+  expect(parseRawDiff(out, 40).records).toEqual([{ commit: C1, entries: [{ path: 'ok', status: 'A', newId: B1 }], skipped: 2, truncated: false }]);
+});
+
+test('mode-only changes are M with the same id, executable files are regular, an all-zero id reads as absent', () => {
+  const out = raw([
+    C1,
+    `:100644 100755 ${B1} ${B1} M`,
+    'x.sh',
+    `:000000 100755 ${Z40} ${B2} A`,
+    'run.sh',
+    // An M whose new side has no id cannot be passed.
+    `:100644 100644 ${B1} ${Z40} M`,
+    'broken',
+  ]);
+  expect(parseRawDiff(out, 40).records[0]).toEqual({
+    commit: C1,
+    entries: [
+      { path: 'x.sh', status: 'M', oldId: B1, newId: B1 },
+      { path: 'run.sh', status: 'A', newId: B2 },
+    ],
+    skipped: 1,
+    truncated: false,
+  });
+});
+
+test('entries past MAX_GIT_ENTRIES are cut and marked', () => {
+  const tokens = [C1];
+  for (let k = 0; k < 3; k++) tokens.push(`:000000 100644 ${Z40} ${B1} A`, `f${k}`);
+  tokens.push(C2, `:000000 100644 ${Z40} ${B1} A`, 'g');
+  const parsed = parseRawDiff(raw(tokens), 40, { maxEntries: 2 });
+  expect(parsed.truncated).toBe(true);
+  expect(parsed.records.map((r) => [r.commit, r.entries.map((e) => e.path), r.truncated])).toEqual([
+    [C1, ['f0', 'f1'], true],
+    [C2, [], true],
+  ]);
+  expect(parseRawDiff(raw(tokens), 40, { maxEntries: MAX_GIT_ENTRIES }).truncated).toBe(false);
+});
+
+test('output cut short keeps complete records only', () => {
+  const full = raw([C1, `:000000 100644 ${Z40} ${B1} A`, 'a', `:000000 100644 ${Z40} ${B1} A`, 'b', C2, `:000000 100644 ${Z40} ${B1} A`, 'c']);
+  // Cut inside the second entry's path: the first entry stays, the record is marked.
+  const cut = full.subarray(0, full.indexOf(Buffer.from(`b\0`)) + 1);
+  expect(parseRawDiff(cut, 40, { cut: true })).toEqual({
+    records: [{ commit: C1, entries: [{ path: 'a', status: 'A', newId: B1 }], skipped: 0, truncated: true }],
+    truncated: true,
+  });
+  // Output that git did not cut must end on a NUL.
+  expect(() => parseRawDiff(cut, 40)).toThrow();
+
+  // Cut inside the next commit's header: the record before it is whole.
+  const inHeader = full.subarray(0, full.indexOf(Buffer.from(C2)) + 5);
+  expect(parseRawDiff(inHeader, 40, { cut: true })).toEqual({
+    records: [
+      {
+        commit: C1,
+        entries: [
+          { path: 'a', status: 'A', newId: B1 },
+          { path: 'b', status: 'A', newId: B1 },
+        ],
+        skipped: 0,
+        truncated: false,
+      },
+    ],
+    truncated: true,
+  });
+  // Cut inside a row, or right after a NUL: more rows may have followed.
+  const inRow = full.subarray(0, full.indexOf(Buffer.from(':', 'latin1'), full.indexOf(Buffer.from('a\0')) ) + 7);
+  expect(parseRawDiff(inRow, 40, { cut: true }).records).toEqual([{ commit: C1, entries: [{ path: 'a', status: 'A', newId: B1 }], skipped: 0, truncated: true }]);
+  const atNul = full.subarray(0, full.indexOf(Buffer.from('b\0')) + 2);
+  expect(parseRawDiff(atNul, 40, { cut: true }).records[0].truncated).toBe(true);
+});
+
+test('parseRawDiff refuses output that does not frame', () => {
+  expect(() => parseRawDiff(raw(['not-an-id']), 40)).toThrow();
+  expect(() => parseRawDiff(raw([C1, `:000000 100644 ${Z40} ${B1} A`]), 40)).toThrow();
+  expect(() => parseRawDiff(raw([C1, ':garbage', 'p']), 40)).toThrow();
+  expect(() => parseRawDiff(raw(['c'.repeat(64)]), 40)).toThrow();
+});
+
+/** A repository whose history exercises diffCommits: root, a commit, an empty commit, a merge. */
+async function diffRepo(): Promise<{ repo: string; root: string; second: string; empty: string; merge: string; side: string; beforeMerge: string }> {
+  const repo = await newRepo();
+  await write(repo, 'a.txt', 'a\n');
+  await write(repo, 'dir/sub/b.txt', 'b\n');
+  const root = commit(repo, 'root');
+  await write(repo, 'a.txt', 'a2\n');
+  const second = commit(repo, 'second');
+  const empty = commit(repo, 'empty');
+  git(repo, ['checkout', '-q', '-b', 'side']);
+  await write(repo, 'side.txt', 's\n');
+  const side = commit(repo, 'side');
+  git(repo, ['checkout', '-q', 'main']);
+  await write(repo, 'main.txt', 'm\n');
+  const beforeMerge = commit(repo, 'main');
+  git(repo, ['merge', '-q', '--no-ff', '-m', 'merge', 'side']);
+  const merge = git(repo, ['rev-parse', 'HEAD']).trim();
+  return { repo, root, second, empty, merge, side, beforeMerge };
+}
+
+const blobOf = (repo: string, rev: string) => git(repo, ['rev-parse', rev]).trim();
+
+test(
+  'diffCommits compares a commit with its first parent and a root with the empty tree in one batch',
+  async () => {
+    const r = await diffRepo();
+    const ctx = await open(r.repo);
+    const calls = record();
+    const changes = await diffCommits(ctx, [
+      { commit: r.root },
+      { commit: r.second, parent: r.root },
+      { commit: r.empty, parent: r.second },
+      { commit: r.merge, parent: r.beforeMerge },
+    ]);
+    expect(calls.filter((call) => subcommand(ctx, call) === 'diff-tree')).toHaveLength(1);
+    expect(changes.get(r.root)).toEqual({
+      entries: [
+        { path: 'a.txt', status: 'A', newId: blobOf(r.repo, `${r.root}:a.txt`) },
+        { path: 'dir/sub/b.txt', status: 'A', newId: blobOf(r.repo, `${r.root}:dir/sub/b.txt`) },
+      ],
+      skipped: 0,
+      truncated: false,
+    });
+    expect(changes.get(r.second)).toEqual({
+      entries: [{ path: 'a.txt', status: 'M', oldId: blobOf(r.repo, `${r.root}:a.txt`), newId: blobOf(r.repo, `${r.second}:a.txt`) }],
+      skipped: 0,
+      truncated: false,
+    });
+    // A commit without changes still has its record (--always).
+    expect(changes.get(r.empty)).toEqual({ entries: [], skipped: 0, truncated: false });
+    // The merge against its first parent: what the side brought.
+    expect(changes.get(r.merge)).toEqual({
+      entries: [{ path: 'side.txt', status: 'A', newId: blobOf(r.repo, `${r.side}:side.txt`) }],
+      skipped: 0,
+      truncated: false,
+    });
+    const diffTree = calls.find((call) => subcommand(ctx, call) === 'diff-tree') as Call;
+    expect(diffTree.input).toBe(`${r.root}\n${r.second} ${r.root}\n${r.empty} ${r.second}\n${r.merge} ${r.beforeMerge}\n`);
+    const prefix = ['-C', ctx.cwd, ...guardArgs(ctx), ...historyArgs()];
+    expect(diffTree.args.slice(prefix.length)).toEqual([
+      'diff-tree',
+      '--stdin',
+      '-r',
+      '--raw',
+      '-z',
+      '--no-abbrev',
+      '--no-renames',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--root',
+      '--always',
+    ]);
+    expect(diffTree.maxBuffer).toBe(HISTORY_MAX_BUFFER);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'a path filter returns only that path and counts a non-regular change',
+  async () => {
+    const r = await diffRepo();
+    const ctx = await open(r.repo);
+    const changes = await diffCommits(ctx, [{ commit: r.root }, { commit: r.second, parent: r.root }], 'dir/sub/b.txt');
+    expect(changes.get(r.root)?.entries.map((e) => e.path)).toEqual(['dir/sub/b.txt']);
+    expect(changes.get(r.second)).toEqual({ entries: [], skipped: 0, truncated: false });
+
+    // The path becomes a symlink, then a submodule: changes at that path that are not regular files are counted.
+    const blob = blobOf(r.repo, `${r.root}:a.txt`);
+    git(r.repo, ['update-index', '--cacheinfo', `120000,${blob},a.txt`]);
+    git(r.repo, ['commit', '-q', '-m', 'link']);
+    const toLink = git(r.repo, ['rev-parse', 'HEAD']).trim();
+    git(r.repo, ['update-index', '--cacheinfo', `160000,${r.root},a.txt`]);
+    git(r.repo, ['commit', '-q', '-m', 'gitlink']);
+    const toGitlink = git(r.repo, ['rev-parse', 'HEAD']).trim();
+    const filtered = await diffCommits(ctx, [{ commit: toLink, parent: r.merge }, { commit: toGitlink, parent: toLink }], 'a.txt');
+    expect(filtered.get(toLink)).toEqual({ entries: [{ path: 'a.txt', status: 'T', oldId: blobOf(r.repo, `${r.merge}:a.txt`) }], skipped: 0, truncated: false });
+    expect(filtered.get(toGitlink)).toEqual({ entries: [], skipped: 1, truncated: false });
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'one changes response holds at most MAX_GIT_ENTRIES entries in total',
+  async () => {
+    const repo = await newRepo();
+    const ids: string[] = [];
+    for (let c = 0; c < 3; c++) {
+      for (let f = 0; f < 6; f++) await write(repo, `c${c}/f${f}.txt`, `${c}.${f}\n`);
+      ids.push(commit(repo, `c${c}`));
+    }
+    const ctx = await open(repo);
+    const pairs = [{ commit: ids[0] }, { commit: ids[1], parent: ids[0] }, { commit: ids[2], parent: ids[1] }];
+    const changes = await diffCommits(ctx, pairs, undefined, { maxEntries: 10 });
+    expect(pairs.map((p) => [changes.get(p.commit)?.entries.length, changes.get(p.commit)?.truncated])).toEqual([
+      [6, false],
+      [4, true],
+      [0, true],
+    ]);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'output over the cap keeps complete records',
+  async () => {
+    const repo = await newRepo();
+    const ids: string[] = [];
+    for (let c = 0; c < 3; c++) {
+      for (let f = 0; f < 20; f++) await write(repo, `c${c}/f${f}.txt`, `${c}.${f}\n`);
+      ids.push(commit(repo, `c${c}`));
+    }
+    const ctx = await open(repo);
+    const pairs = [{ commit: ids[0] }, { commit: ids[1], parent: ids[0] }, { commit: ids[2], parent: ids[1] }];
+    const full = await diffCommits(ctx, pairs);
+    // About one and a half commits' worth of output.
+    const changes = await diffCommits(ctx, pairs, undefined, { maxBuffer: 30 * 120 });
+    expect(changes.get(ids[0])).toEqual(full.get(ids[0]));
+    const second = changes.get(ids[1]);
+    expect(second?.truncated).toBe(true);
+    expect(second?.entries.length).toBeGreaterThan(0);
+    expect(second?.entries.length).toBeLessThan(20);
+    expect(second?.entries).toEqual(full.get(ids[1])?.entries.slice(0, second?.entries.length));
+    expect(changes.get(ids[2])).toEqual({ entries: [], skipped: 0, truncated: true });
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'a missing parent fails the batch',
+  async () => {
+    const source = await linear(4);
+    const shallow = join(await tempDir('sbuild-hist-shallow-'), 'clone');
+    execFileSync('git', ['clone', '-q', '--depth', '2', pathToFileURL(source.repo).href, shallow], { env: setupEnv() });
+    const ctx = await open(shallow);
+    await expect(diffCommits(ctx, [{ commit: source.ids[1], parent: source.ids[2] }])).rejects.toThrow();
+    await expect(diffCommits(ctx, [{ commit: source.ids[0], parent: source.ids[1] }])).resolves.toBeInstanceOf(Map);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'a commit whose parent is missing is a shallow boundary',
+  async () => {
+    const source = await linear(4);
+    const shallow = join(await tempDir('sbuild-hist-shallow-'), 'clone');
+    execFileSync('git', ['clone', '-q', '--depth', '2', pathToFileURL(source.repo).href, shallow], { env: setupEnv() });
+    const ctx = await open(shallow);
+    const boundary = (await readCommits(ctx, [source.ids[1]])).get(source.ids[1]);
+    expect(boundary).toMatchObject({ parents: [source.ids[2]] });
+    expect(await existing(ctx, [source.ids[2]])).toEqual(new Set());
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'diffTwo lists the difference of two tips',
+  async () => {
+    const r = await diffRepo();
+    const ctx = await open(r.repo);
+    const calls = record();
+    const result = await diffTwo(ctx, r.root, r.merge);
+    expect(result).toEqual({
+      entries: [
+        { path: 'a.txt', status: 'M', oldId: blobOf(r.repo, `${r.root}:a.txt`), newId: blobOf(r.repo, `${r.merge}:a.txt`) },
+        { path: 'main.txt', status: 'A', newId: blobOf(r.repo, `${r.merge}:main.txt`) },
+        { path: 'side.txt', status: 'A', newId: blobOf(r.repo, `${r.merge}:side.txt`) },
+      ],
+      skipped: 0,
+      truncated: false,
+    });
+    const prefix = ['-C', ctx.cwd, ...guardArgs(ctx), ...historyArgs()];
+    expect(calls[0].args.slice(prefix.length)).toEqual([
+      'diff-tree',
+      '-r',
+      '--raw',
+      '-z',
+      '--no-abbrev',
+      '--no-renames',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--end-of-options',
+      r.root,
+      r.merge,
+    ]);
+    expect(await diffTwo(ctx, r.second, r.empty)).toEqual({ entries: [], skipped: 0, truncated: false });
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'mergeBases has none, one or many',
+  async () => {
+    const repo = await newRepo();
+    await write(repo, 'base.txt', 'b\n');
+    const base = commit(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'x']);
+    await write(repo, 'x.txt', 'x\n');
+    const x1 = commit(repo, 'x1');
+    git(repo, ['checkout', '-q', '-b', 'y', base]);
+    await write(repo, 'y.txt', 'y\n');
+    const y1 = commit(repo, 'y1');
+    git(repo, ['checkout', '-q', 'x']);
+    git(repo, ['merge', '-q', '--no-ff', '-m', 'm1', 'y']);
+    const m1 = git(repo, ['rev-parse', 'HEAD']).trim();
+    git(repo, ['checkout', '-q', 'y']);
+    git(repo, ['merge', '-q', '--no-ff', '-m', 'm2', x1]);
+    const m2 = git(repo, ['rev-parse', 'HEAD']).trim();
+    git(repo, ['checkout', '-q', '--orphan', 'other']);
+    git(repo, ['rm', '-q', '-r', '--cached', '.']);
+    await write(repo, 'o.txt', 'o\n');
+    git(repo, ['add', 'o.txt']);
+    git(repo, ['commit', '-q', '-m', 'other root']);
+    const other = git(repo, ['rev-parse', 'HEAD']).trim();
+
+    const ctx = await open(repo);
+    expect(await mergeBases(ctx, x1, y1)).toEqual([base]);
+    expect((await mergeBases(ctx, m1, m2)).sort()).toEqual([x1, y1].sort());
+    expect(await mergeBases(ctx, base, other)).toEqual([]);
+    // A missing object is a failure, not "no base".
+    await expect(mergeBases(ctx, base, `${'0'.repeat(39)}1`)).rejects.toThrow();
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'planted programs do not run for diff-tree and merge-base',
+  async () => {
+    const r = await diffRepo();
+    const planted = await plant(r.repo);
+    const ctx = await open(r.repo);
+    const run = async () => ({
+      batch: await diffCommits(ctx, [{ commit: r.root }, { commit: r.second, parent: r.root }, { commit: r.merge, parent: r.beforeMerge }]),
+      path: await diffCommits(ctx, [{ commit: r.second, parent: r.root }], 'a.txt'),
+      two: await diffTwo(ctx, r.root, planted.signed),
+      bases: await mergeBases(ctx, r.side, r.beforeMerge),
+    });
+    const before = await run();
+    await writeFile(globalConfig, planted.config);
+    git(r.repo, ['config', '--local', 'include.path', globalConfig.replace(/\\/g, '/')]);
+    const restore = setEnv(planted.env);
+    let after;
+    try {
+      after = await run();
+    } finally {
+      restore();
+    }
+    expect(await readdir(planted.marks)).toEqual([]);
+    expect(after).toEqual(before);
+    // Positive control: unguarded `git log -p` runs the diff driver (or the external diff).
+    execFileSync('git', ['-C', r.repo, 'log', '-p', '-1', r.second], { env: setupEnv(), stdio: 'ignore' });
+    expect((await readdir(planted.marks)).length).toBeGreaterThan(0);
+  },
+  GIT_TIMEOUT_MS,
+);

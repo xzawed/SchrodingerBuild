@@ -7,9 +7,13 @@ import {
   WS_EXTENSION_ID,
   encodeAddKeysArgs,
   encodeStartArgs,
+  type ChangesResult,
+  type CompareResult,
+  type LogResult,
   type MarkResolvedResult,
   type PingResult,
   type ReadObjectsResult,
+  type RefsResult,
   type RekeyResult,
   type RepoApplyResult,
   type StartResult,
@@ -50,9 +54,11 @@ import { END_REPO_APPLY_WAIT_MS, UntitledSeen, untitledAction } from './end-rule
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
 import { GitLoop, resolvedNotice, type ResolvedCounts } from './git-loop.js';
+import { HistoryLoop } from './history-loop.js';
 import { MAX_INSTALL_ATTEMPTS, storedInstallAttempts } from './install-attempts.js';
 import { watchGitDirs } from './git-watcher.js';
 import { addPaths, openGitContext, readBlobs, readGitState, stillUnmerged } from './host-git.js';
+import { diffCommits, diffTwo, existing, historySupport, mergeBases, readCommits, readRefs, revList } from './host-history.js';
 import {
   KeyRequestGate,
   addKeysDestroyed,
@@ -204,6 +210,8 @@ export class ContainerWindow {
   /** M7: applies the engine's writes to the clone; set before `WS.start`, never once the session is ending. */
   private repoApplier: RepoApplier | undefined;
   private gitWatch: { dispose(): void } | undefined;
+  /** M9: the history commands; lives and ends with `gitLoop`. */
+  private historyLoop: HistoryLoop | undefined;
   private untitledWatch: vscode.Disposable | undefined;
   private portHostWatch: vscode.Disposable | undefined;
   private untitledWarned = false;
@@ -306,6 +314,27 @@ export class ContainerWindow {
     return this.gitLoop.markResolved(raw);
   }
 
+  /** M9 history commands from the container: `no-session` until the git loop runs and once the session ends. */
+  historyRefs(raw: unknown): Promise<RefsResult> {
+    if (this.historyLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
+    return this.historyLoop.refs(raw);
+  }
+
+  historyLog(raw: unknown): Promise<LogResult> {
+    if (this.historyLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
+    return this.historyLoop.log(raw);
+  }
+
+  historyChanges(raw: unknown): Promise<ChangesResult> {
+    if (this.historyLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
+    return this.historyLoop.changes(raw);
+  }
+
+  historyCompare(raw: unknown): Promise<CompareResult> {
+    if (this.historyLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
+    return this.historyLoop.compare(raw);
+  }
+
   /**
    * `UI_REPO.apply` from the container. Unlike the git commands it does not look at `ending`: the last sync of step 4
    * (`WS.stop`) writes through it, and the end flow closes it after that step (M7 design 5.6). `no-session` before.
@@ -344,10 +373,12 @@ export class ContainerWindow {
 
   private stopLoops(): void {
     // First, so nothing below that throws leaves the container commands answering or the git directories watched.
-    const { gitLoop, gitWatch } = this;
+    const { gitLoop, gitWatch, historyLoop } = this;
     this.gitLoop = undefined;
     this.gitWatch = undefined;
+    this.historyLoop = undefined;
     try {
+      historyLoop?.dispose();
       gitLoop?.dispose();
     } finally {
       gitWatch?.dispose();
@@ -1234,6 +1265,8 @@ export class ContainerWindow {
     if (this.gitLoop !== undefined || this.ending !== undefined) return;
     const { ctx, record } = this;
     const hooksDir = join(ctx.ext.globalStorageUri.fsPath, GIT_EMPTY_HOOKS);
+    // Set right below; readObjects asks it only once the loop has sent a state.
+    let history: HistoryLoop | undefined;
     const loop: GitLoop = new GitLoop({
       open: async () => {
         const opened = await openGitContext(record.clonePath, hooksDir);
@@ -1253,8 +1286,21 @@ export class ContainerWindow {
       },
       notifyResolved: (counts) => this.gitResolvedNotice(counts),
       log: (line) => ctx.log(line),
+      extraAllowed: (id) => history?.hasIssuedBlob(id) === true,
+    });
+    history = new HistoryLoop(loop, {
+      support: (git) => historySupport(git),
+      readRefs: (git) => readRefs(git),
+      revList: (git, page) => revList(git, page),
+      readCommits: (git, ids) => readCommits(git, ids),
+      existing: (git, ids) => existing(git, ids),
+      diffCommits: (git, pairs, path) => diffCommits(git, pairs, path),
+      diffTwo: (git, a, b) => diffTwo(git, a, b),
+      mergeBases: (git, a, b) => mergeBases(git, a, b),
+      log: (line) => ctx.log(line),
     });
     this.gitLoop = loop;
+    this.historyLoop = history;
     loop.start();
   }
 
