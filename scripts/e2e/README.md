@@ -500,14 +500,15 @@ node scripts/e2e/m3b.mjs cleanup --profile m10c
 - 큐가 쓰는 글과 기대 해시는 템플릿에 있다. 시험(`dev-queue.test.ts` "M10 queue templates")이 예제와 큐가 그 경로에 마지막으로 둔 글로 해시를 맞춰 보고, R6의 파일 수를 제품의 상한(`MAX_PAIR_DELETED`, `MAX_ALL_PAIRS`)과 견준다. 기대 짝은 만들 때 `pairRenames`로 확인했다: R2 60%(짝) → 30%(짝 아님), R3 40%, R8과 R12 70%, R6 (b)의 `same.txt` 90%(2단계).
 - 목록의 순번은 M9와 같다(커밋 시각 새것부터, 커밋 사이 `wait` 1.1초). 여러 파일 목록은 `historyOpen`에 `path`를 준다.
 - 알림은 컨테이너 쪽 확장이 띄워 하네스가 볼 수 없다. `WS.gitSummary`의 `pairNotices`(이번 세션에 띄운 이름 바꿈 알림 수, 까닭마다 한 번)로 센다. 그래서 R6 (a)와 (b)는 세션을 나눈다.
-- R6 (a)의 읽기 상한(지운 쪽 256)은 호스트 상태의 순서(**암호화된** 경로 순)로 앞의 것을 읽는다. 어느 파일이 짝이 될지는 프로젝트마다 다르므로, `gitOpen` 표본 셋은 `continueOnFail`이다. 열린 표본은 옛 경로와 해시가 맞아야 하고, 열리지 않은 표본은 읽지 않은 쪽(짝 아님)이다. 보고서에 몇 개가 짝이었는지 적는다.
+- R6 (a)의 읽기 상한(지운 쪽 256)은 호스트 상태의 순서(**암호화된** 경로 순)로 앞의 것을 읽는다. 어느 파일이 짝이 될지는 프로젝트마다 다르므로, `gitOpen` 표본 셋은 `unpairedOk`다. 비교로 열린 표본은 옛 경로와 해시가 맞아야 하고, 작업 공간 파일로 열린 표본은 읽지 않은 쪽(짝 아님, `paired: false`)이다. 보고서에 몇 개가 짝이었는지 적는다. 드라이버는 `continueOnFail` 단계가 실패해도 종료 코드 3으로 끝내므로, M10 큐는 `continueOnFail`을 쓰지 않는다.
+- R10의 "열린 짝 비교가 다시 열기 문구로 바뀜"은 `historyEndWatch` 단계 뒤의 사건 기록(`changed`)이 `expectOpen`(2)에 닿아야 한다(M9 H11과 같다). 드라이버가 이것도 본다(`m3b-log.mjs`의 `endWatchShortfalls`). 닿지 않으면 그 단계를 실패로 세고 종료 코드 3이다.
 - R6의 "`sbuild-ui` 로그에 경로 없음"은 R11이 본다. R11의 이름 바꿈은 이름 canary가 든 파일을 옮기고, 05의 검색이 프로필 로그를 포함한다.
 
 | 큐 | 창 | 재는 것 | 큐 앞에 할 것 |
 |---|---|---|---|
 | `queue-01-a-r1-r5-r8` | A | 가져오기, `docs/guide.md` 두 판. R1: 편집기 이름 바꿈 → `renamed 1`, quick diff 원본과 비교 왼쪽이 `docs/guide.md`의 HEAD, 새 경로의 파일 기록이 옛 경로의 2커밋. R2: 60% 판을 세 번 저장하는 동안 `holdMs` 8초씩 `renamed 1`, 30% 판에서 `renamed 0`·두 항목. R3 (a) 40%, (b) 크기 40%. R4 같은 바이트(짝)와 1바이트 다름. R5 `pkg` → `pkg2`: 짝 4, 빈 `__init__.py`의 옛 경로가 같은 폴더. R8: 가지 `m10-before-r8` 뒤 이름 바꿈·고침 커밋, 가지 기록에서 그 커밋 R 하나(양쪽 해시와 옛 경로), 커밋 전체 보기 비교 1, `m10 r2`(30%)는 두 항목, 두 가지 비교 `renamed 1` | `bare`, `clone-from a` |
 | `queue-02-a-r6-r10` | A | R6 (a): `r6a` → `r6a2`(300) → 바뀜 300, 짝 256, 추적 안 함 44, 알림 1, 상태가 바뀌어도 알림 1. 새 세션 R6 (b): 새 파일 66을 먼저 쓰고 `r6b`를 한 번에 지운다 → 바뀜 66, 짝 1(`same.txt`), 추적 안 함 65, 알림 1. R10: 짝 비교를 연 채 `historyEndWatch`(`expectOpen` 2) → `stopEditing`, 다음 세션에서 같은 커밋이 다시 `renamed 1`. R7의 바탕: `r7/a.txt`·`r7/b.txt` 커밋 뒤 `r7/b.txt`를 지운 커밋 | |
-| `queue-03-a-r7-r9` | A | R7: 호스트가 스테이징한 `git mv`에 `holdMs` 10초 동안 `renamed 0`, `reset --hard HEAD`로 되돌림. 재암호화 → 다시 시작 → 커밋(`m10 rekey`). R9: `m10 r8`(옛 키 판)을 펼친다. 첫 `historyOpen`(`file 0`, `continueOnFail`)은 목록을 읽게 할 뿐이다. 키가 오기 전의 첫 그림은 지움과 추가 둘일 수 있다. 그다음 `renamed 1`과 짝의 양쪽 해시 | 아래 "R7의 `git mv`", 그다음 `onprem.mjs admin rotate` |
+| `queue-03-a-r7-r9` | A | R7: 호스트가 스테이징한 `git mv`에 `holdMs` 10초 동안 `changes 2, untracked 0, renamed 0, unreadable 0`(호스트 상태는 `--no-renames`라 지움과 추가이고, 옮긴 암호문은 새 경로에서 풀리지 않는다), `reset --hard HEAD`로 되돌림. 재암호화 → 다시 시작 → 커밋(`m10 rekey`). R9: `m10 r8`(옛 키 판)을 펼친다. 첫 `historyOpen`(`file 0`, 해시 없음)은 목록을 읽게 할 뿐이다. 키가 오기 전의 첫 그림은 지움과 추가 둘일 수 있다. 그다음 `renamed 1`과 짝의 양쪽 해시 | 아래 "R7의 `git mv`", 그다음 `onprem.mjs admin rotate` |
 | `queue-04-a-r11-canary` | A | R11 준비: `r11a/content.txt`(내용 canary)와 `r11a/m4-<이름 canary>.txt`를 커밋한 뒤 `r11a` → `r11b`(짝 2), 비교를 열고, 커밋, 커밋 전체 보기(비교 2) | |
 | `queue-05-scan-r11` | A(로컬 창만) | R11: M9 06과 같은 대상(bare는 `m10.git`)에서 `m4Canary`·`m4CanaryName`. 나온 곳을 적는다 | `close-editor` 뒤 다시 `launch`(`--allow-failed`) |
 | `queue-06-wt-r12` | wt | R12: worktree에서 R1(`docs/manual.md` → `docs/manual-wt.md`, quick diff, 비교, 파일 기록 2: `m10 r1`과 `m10 rekey`)과 R8(`lib/helpers.txt` → `lib/helpers-wt.txt` 70% 커밋, R 하나) | `worktree --clone-name a --name wt` |
@@ -518,10 +519,10 @@ node scripts/e2e/m3b.mjs cleanup --profile m10c
 
 | 단계 | 하는 일 | 로그에 남는 것 |
 |---|---|---|
-| `gitSummary {…, holdMs?}` | `expect`에 `renamed`(목록의 짝 수)와 `pairNotices`(이번 세션에 띄운 이름 바꿈 알림 수)를 더했다. 둘 다 같아야 맞다. `holdMs`를 주면 맞은 뒤 그만큼 1초마다 더 읽고, 하나라도 맞지 않으면 그 답의 개수를 남기고 실패한다(`NotHeld`). 저장 사이에 짝이 풀렸다 다시 지어지는 것을 잡는다 | 개수, `matched`, `held`, `holdPolls` |
-| `gitOpen {…, docPath?}` | 비교 탭의 `sbuild-git:` 쪽 경로가 `/<docPath>`여야 한다(짝의 HEAD 쪽은 옛 경로다). 없으면 `path` | 그대로 |
+| `gitSummary {…, holdMs?, newer?}` | `expect`에 `renamed`(목록의 짝 수)와 `pairNotices`(이번 세션에 띄운 이름 바꿈 알림 수)를 더했다. 둘 다 같아야 맞다. `holdMs`를 주면 맞은 뒤 그만큼 곧바로부터 0.25초(`HOLD_POLL_MS`)마다 더 읽고, 읽힌 답이 하나라도 맞지 않으면 실패한다(`NotHeld`, 그 답의 개수를 남긴다). 그동안 읽힌 답이 없으면 `NoReadableHold`다. `newer`(`holdMs`와 함께만): 앞의 `gitSummary` 단계가 마지막으로 읽은 상태(`seq`)보다 새 상태의 답이 올 때까지도 지킨다. 개수가 바뀌지 않는 저장(R2) 뒤에 그 저장의 상태를 보지 않고 끝나지 않게 하려는 것이다. 단계의 `timeoutMs`까지 오지 않으면 `NoNewerStatus`다 | 개수(실패면 맞지 않은 답, 아니면 마지막 답), `matched`, `held`, `holdPolls`, `readable`, `newer` |
+| `gitOpen {…, docPath?, unpairedOk?}` | 비교 탭의 `sbuild-git:` 쪽 경로가 `/<docPath>`여야 한다(짝의 HEAD 쪽은 옛 경로다). 없으면 `path`. `unpairedOk`(`head`와 `docPath`가 있을 때만): 명령이 비교 대신 작업 공간 파일을 열면(짝이 되지 않은 새 파일) 통과로 치고 `paired: false`를 남긴다. 비교가 열리면 그대로 맞아야 한다 | 그대로, `paired`(`unpairedOk`일 때) |
 | `history {expect.renamed}` | `WS.historySummary`의 `renamed`(보기의 짝 수)를 견준다 | 요약의 개수 |
-| `historyOpen {…, oldPath?}` | `openChange`·`compareWorkspace`에서 비교의 왼쪽이 `/<oldPath>`의 `sbuild-git:` 문서여야 한다. `openVersion`에는 줄 수 없다 | `oldPathMatches` |
+| `historyOpen {…, oldPath?}` | `openChange`·`compareWorkspace`에서 비교의 왼쪽이 `/<oldPath>`의 `sbuild-git:` 문서여야 한다. `path`로 찾을 때는 오른쪽(새 경로)이 `path`인 항목을 찾는다. `openVersion`에는 줄 수 없다. `expectSha256`을 빼면 탭이 열리는지만 본다(R9의 첫 열기, 커밋의 목록을 읽게 한다). 그때는 `oldPath`도 줄 수 없다 | `oldPathMatches` |
 | `gitQuickDiff {path, docPath, sha256, timeoutMs}` | 작업 공간 파일을 편집기에 열고, 이 확장 호스트의 `textDocuments`에 `/<docPath>`의 `sbuild-git:` 문서(편집기의 quick diff 원본)가 생길 때까지 기다려 글의 해시를 견준다. 단계 앞에 그 문서가 이미 있으면 앞 비교가 연 것일 수 있어 `AlreadyOpen`으로 실패한다. 그래서 R1은 이 단계를 `gitOpen`보다 먼저 둔다 | `opened`, `contentMatches`, `appearedMs`(파일을 연 뒤 원본이 생기기까지) |
 | `writeFileBytes {path, base64}` | 정규 base64(채움 있음, 남는 비트 0)를 풀어 작업 공간 파일에 쓴다. 1 MiB까지 | `bytes`, `sha256` |
 

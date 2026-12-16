@@ -216,6 +216,7 @@
       },
       "timeoutMs": 180000,
       "holdMs": 8000,
+      "newer": true,
       "window": "container"
     },
     {
@@ -233,6 +234,7 @@
       },
       "timeoutMs": 180000,
       "holdMs": 8000,
+      "newer": true,
       "window": "container"
     },
     {
@@ -250,6 +252,7 @@
       },
       "timeoutMs": 180000,
       "holdMs": 8000,
+      "newer": true,
       "window": "container"
     },
     {

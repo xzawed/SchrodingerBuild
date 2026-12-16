@@ -77,8 +77,8 @@
       "side": "head",
       "docPath": "r6a/f-001.txt",
       "sha256": "7887653ec4a64f30a674e2a6c15f5fe4ce569b56c904edd014e160f7df47d205",
+      "unpairedOk": true,
       "timeoutMs": 20000,
-      "continueOnFail": true,
       "window": "container"
     },
     {
@@ -87,8 +87,8 @@
       "side": "head",
       "docPath": "r6a/f-150.txt",
       "sha256": "99c8fd5985c016c885f1d348249b87251b233e4355966eb4a6de6eb5946e85fe",
+      "unpairedOk": true,
       "timeoutMs": 20000,
-      "continueOnFail": true,
       "window": "container"
     },
     {
@@ -97,8 +97,8 @@
       "side": "head",
       "docPath": "r6a/f-300.txt",
       "sha256": "887f91d4c624d676571be3f71f3b1c0fc52fc2ad9f701f472b6f86f45b4343c4",
+      "unpairedOk": true,
       "timeoutMs": 20000,
-      "continueOnFail": true,
       "window": "container"
     },
     {

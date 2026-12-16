@@ -29,6 +29,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { LANGUAGES } from '../lib/languages.mjs';
+import { endWatchShortfalls } from './m3b-log.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
@@ -336,6 +337,8 @@ function summarize(entries) {
   // A stop the window that resumed it judged as failed logs its failure there (phase resumed). The window that started
   // the stop can log the same failure if it outlives its wait, so a step is listed once (Grok review).
   const failed = [...new Set(entries.filter((e) => e.type === 'step' && e.ok === false).map((e) => `${e.index}:${e.step}`))];
+  // An end watch passes when it counted the documents; they must also all turn to the reopen text later (M10 R10).
+  failed.push(...endWatchShortfalls(entries).filter((f) => !failed.includes(f)));
   const prompts = [...new Set(entries.filter((e) => e.type === 'prompt').map((e) => e.id))];
   const done = entries.find((e) => e.type === 'queueDone');
   say(`steps ${steps.length}, failed ${failed.length}${failed.length > 0 ? ` (${failed.join(', ')})` : ''}`);

@@ -423,10 +423,18 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | `gitOpen` | 선택 `docPath`: 왼쪽 문서의 경로가 `/<docPath>`여야 한다(없으면 지금처럼 `path`) | `uriMatches`, `contentMatches` |
 | `historyOpen` | 선택 `oldPath`: 왼쪽이 `/<oldPath>`의 `sbuild-git` 문서여야 한다 | `opened`, `contentMatches`, `oldPathMatches` |
 | `gitQuickDiff {path, docPath, sha256, timeoutMs}`(새) | 작업 공간 파일 `path`를 편집기에 열고, `vscode.workspace.textDocuments`에 `/<docPath>`의 `sbuild-git` 문서가 생길 때까지 기다려 그 글의 SHA-256을 견준다. Task 1 S2에서 두 편집기 모두 고친 파일의 원본 문서가 0.5–0.8초 안에 보였다 | `opened`, `contentMatches` |
-| `writeFileBytes {path, base64}`(새) | 작업 공간에 바이트로 쓴다(바이너리 R4). 크기 상한 1 MiB | `bytes` |
+| `writeFileBytes {path, base64}`(새) | 작업 공간에 바이트로 쓴다(바이너리 R4). 크기 상한 1 MiB | `bytes`, `sha256`(쓴 바이트의 해시, 평문 아님) |
 
 - 예제(`fixtures/m10/`): R1용 `docs/guide.md`(여러 줄), R2용 `src/engine.txt`(100줄, 큐가 60줄을 남긴 판과 30줄을 남긴 판을 `writeFile`로 쓴다), R3용 `src/small.txt`, R4용 `assets/logo.bin`(NUL이 든 4 KiB), R5용 `pkg/a/__init__.py`·`pkg/b/__init__.py`(빈 파일)와 `pkg/a/mod.py`·`pkg/b/mod.py`(내용 다름), R8용 커밋에서 바꿀 `lib/util.txt`. R6(b)의 65쌍은 큐가 `writeFile`로 만든다(이름 `r6b/n<k>.txt` → `r6b/m<k>.txt`, 줄 단위로 60–70%를 남김). 이름이 같은 66번째 쌍은 `r6b/a/same.txt` → `r6b/b/same.txt`이고 90%를 남긴다. 2단계가 그 쌍을 빼도 남은 수가 65 × 65라 3단계 상한을 넘는다. 기대 해시는 템플릿에 적는다. 기대 해시를 적는 파일에는 canary를 넣지 않는다(M4와 같다).
 - 이미 있는 큐: `scripts/e2e/m9/queue-03-a-h6-destroyed-h7.json`의 `renameFile`(`old-name.txt` → `new-name.txt`, 내용 그대로) 뒤 `gitSummary` 기대를 `changes: 1, untracked: 0, renamed: 1`로 고친다(짝이 된다). M4·M7 큐의 지움과 추가는 짝이 되지 않는 것을 확인했다: `queue-01-a-e1-e2.json`의 `src/old.txt`("old file\n")와 `src/new.txt`("new file\n")는 한 줄이 달라 공통 바이트 0이다. 나머지 큐도 지움과 새 파일이 한 상태에 함께 있는지 Step 1의 시험으로 훑는다.
+
+**[Task 6 구현]** 위 표와 다른 점(PR #251, 근거는 `scripts/e2e/README.md` "M10 이름 바꿈 실측"):
+- `WS.gitSummary`에 `pairNotices`(이번 세션에 띄운 이름 바꿈 알림 수)를 더했다(작업 공간 확장 0.3.39). 알림은 컨테이너 쪽 확장이 띄워 하네스가 볼 수 없다. 알림은 까닭마다 세션에 한 번이라, R6 (a)와 (b)는 세션을 나눴다.
+- `gitSummary`에 `holdMs`와 `newer`를 더했다. `holdMs`: 맞은 뒤 그만큼 0.25초마다 읽어 모두 맞아야 한다(R2의 "줄지 않음", R7). `newer`: 앞 단계가 읽은 것보다 새 상태를 본 뒤에 끝난다(개수가 바뀌지 않는 R2의 저장).
+- `gitOpen`에 `unpairedOk`: R6 (a)의 표본이 읽기 상한 밖이면 작업 공간 파일로 열리고 `paired: false`다. 상한 안의 지운 파일은 암호화된 경로 순이라 큐가 고를 수 없다.
+- `historyOpen`은 `expectSha256` 없이도 쓴다(R9의 첫 열기는 커밋의 목록을 읽게 할 뿐이다). `path`로 찾을 때 `oldPath`가 있으면 오른쪽이 `path`인 항목을 찾는다.
+- R6 (b)는 새 파일을 `r6c/m<k>.txt`와 `r6c/b/same.txt`에 먼저 쓰고 `r6b`를 한 번에 지운다(위 예제 설명의 `r6b/m<k>` 대신). 중간 상태의 짝이 끼지 않게 하려는 것이다.
+- 드라이버가 `historyEndWatch`의 사건 기록이 `expectOpen`에 닿았는지 본다(`scripts/e2e/m3b-log.mjs`, R10과 M9 H11). 닿지 않으면 종료 코드 3이다.
 
 - [x] **Step 1: 실패하는 시험** (`dev-queue.test.ts`): 바뀐 단계와 새 단계의 구문 분석(`docPath`·`oldPath`는 `isSafeRelPath`, `base64`는 1 MiB 이하), `gitSummary`·`history`의 `renamed` 기대와 맞춤 판정, `scripts/e2e/m10/`의 모든 템플릿이 파서를 통과.
 - [x] **Step 2: 실패 확인.** `pnpm --filter sbuild-ui test test/dev-queue.test.ts` → FAIL.

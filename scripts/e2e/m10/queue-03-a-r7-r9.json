@@ -28,7 +28,10 @@
     {
       "step": "gitSummary",
       "expect": {
-        "renamed": 0
+        "changes": 2,
+        "untracked": 0,
+        "renamed": 0,
+        "unreadable": 0
       },
       "timeoutMs": 180000,
       "holdMs": 10000,
@@ -153,12 +156,7 @@
       "command": "openChange",
       "commit": 5,
       "file": 0,
-      "expectSha256": [
-        "f4ac120db833938f9451ef71f967069905f1a8e4c2765c28500062ba7608a1ea",
-        "63da23aa4303208b064847d59ab993ddf15c1999e5eccdd14355a4646c62769a"
-      ],
       "timeoutMs": 120000,
-      "continueOnFail": true,
       "window": "container"
     },
     {

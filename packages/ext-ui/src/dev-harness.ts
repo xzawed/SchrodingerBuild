@@ -69,6 +69,10 @@ import {
   readHistorySummary,
   parseCachedRaw,
   plantCommands,
+  HOLD_POLL_MS,
+  holdPoll,
+  holdStart,
+  holdVerdict,
   readGitSummary,
   summaryMatches,
   forwardedPort,
@@ -466,6 +470,12 @@ function tabKind(input: unknown): string {
  * Comparison tabs whose `side` (`head`, `ours`: left; `theirs`: right) is a `sbuild-git:` document, in every group.
  * `key` is in memory only (it holds plaintext paths); `active` is the active tab of the active group.
  */
+/** M10: plain (not diff) tabs of `uri`, in every group. */
+function plainTabs(uri: vscode.Uri): number {
+  const key = uri.toString();
+  return allTabs().filter((t) => t.input instanceof vscode.TabInputText && t.input.uri.toString() === key).length;
+}
+
 function gitDiffTabs(side: 'head' | 'ours' | 'theirs'): Array<{ key: string; side: vscode.Uri; active: boolean }> {
   const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
   const out: Array<{ key: string; side: vscode.Uri; active: boolean }> = [];
@@ -611,6 +621,8 @@ class Harness {
   /** Every notification id shown in this extension host, for the `messageShown` condition (`messages` resets per step). */
   private readonly shown = new Set<MessageId>();
   private workspaceStarted = false;
+  /** M10: the status (`seq`) of the last summary a `gitSummary` step read in this window, for `newer`. */
+  private lastGitSeq: number | undefined;
 
   constructor(
     private readonly ctx: UiContext,
@@ -1009,7 +1021,7 @@ class Harness {
       case 'hostGit':
         return this.hostGit(step.args, step.expectExit ?? 0);
       case 'gitSummary':
-        return this.gitSummary(step.expect, step.timeoutMs, step.holdMs);
+        return this.gitSummary(step);
       case 'gitOpen':
         return this.gitOpen(step);
       case 'gitQuickDiff':
@@ -2184,30 +2196,40 @@ class Harness {
     return { ok: exitCode === expectExit, command, exitCode, expectExit, elapsedMs: msSince(t0) };
   }
 
-  private async gitSummary(expect: GitSummaryExpect, timeoutMs: number, holdMs?: number): Promise<Result> {
+  private async gitSummary(step: Extract<Step, { step: 'gitSummary' }>): Promise<Result> {
     this.containerUri('.');
+    const { expect, timeoutMs, holdMs } = step;
     const t0 = performance.now();
+    // M10 `newer`: the status before this step's write, as the last step read it.
+    const since = this.lastGitSeq;
     let polls = 0;
     let last: GitSummaryCounts | undefined;
-    const read = async () => readGitSummary(await withTimeout(vscode.commands.executeCommand<unknown>(WS.gitSummary), WS_CALL_TIMEOUT_MS).catch(() => undefined));
+    const read = async () => {
+      const summary = readGitSummary(await withTimeout(vscode.commands.executeCommand<unknown>(WS.gitSummary), WS_CALL_TIMEOUT_MS).catch(() => undefined));
+      if (summary?.seq !== undefined) this.lastGitSeq = summary.seq;
+      return summary;
+    };
     for (;;) {
       polls += 1;
       const summary = await read();
       if (summary !== undefined) last = summary;
       if (summary !== undefined && summaryMatches(summary, expect)) {
         if (holdMs === undefined) return { ok: true, matched: true, ...summary, polls, elapsedMs: msSince(t0) };
-        // M10: the counts must stay as expected for `holdMs` (an answer that cannot be read is skipped).
+        // M10: every readable answer for `holdMs` (and, with `newer`, until one of a newer status) must match.
         const held = performance.now();
+        let state = holdStart(summary, since);
         let holdPolls = 0;
-        while (performance.now() - held < holdMs) {
-          await sleep(GIT_POLL_MS);
-          const next = await read();
+        for (;;) {
+          const verdict = holdVerdict(state, { elapsedMs: msSince(held), holdMs, newer: step.newer === true, totalMs: msSince(t0), timeoutMs });
+          const counts = { ...(state.broken ?? state.last ?? summary), polls, holdPolls, readable: state.readable, newer: state.newer, elapsedMs: msSince(t0) };
+          if (verdict === 'held') return { ok: true, matched: true, held: true, ...counts };
+          if (verdict === 'broken') return { ok: false, matched: true, held: false, error: 'NotHeld', ...counts };
+          if (verdict === 'unread') return { ok: false, matched: true, held: false, error: 'NoReadableHold', ...counts };
+          if (verdict === 'stale') return { ok: false, matched: true, held: false, error: 'NoNewerStatus', ...counts };
           holdPolls += 1;
-          if (next !== undefined && !summaryMatches(next, expect)) {
-            return { ok: false, matched: true, held: false, ...next, error: 'NotHeld', polls, holdPolls, elapsedMs: msSince(t0) };
-          }
+          state = holdPoll(state, await read(), expect, since);
+          await sleep(HOLD_POLL_MS);
         }
-        return { ok: true, matched: true, held: true, ...summary, polls, holdPolls, elapsedMs: msSince(t0) };
       }
       if (performance.now() - t0 >= timeoutMs) {
         return { ok: false, matched: false, ...(last ?? {}), error: last === undefined ? 'NoSummary' : 'Timeout', polls, elapsedMs: msSince(t0) };
@@ -2231,6 +2253,8 @@ class Harness {
     // A tab left open on this path by an earlier step would read as opened by this one.
     await this.closeGitTabs(want);
     const before = new Set(gitDiffTabs(side).map((t) => t.key));
+    // A plain tab of the file already open would read as the command's.
+    const plainBefore = plainTabs(uri);
     let returned: unknown;
     try {
       returned = await withTimeout(vscode.commands.executeCommand<unknown>(side === 'head' ? 'sbuild.git.open' : 'sbuild.git.compareSides', uri), step.timeoutMs);
@@ -2245,13 +2269,15 @@ class Harness {
       const added = gitDiffTabs(side).filter((t) => !before.has(t.key));
       doc = (added.find((t) => t.active) ?? added[0])?.side;
       if (doc === undefined) {
+        // M10 `unpairedOk`: a file the list did not pair opens as the workspace file (R6 (a)'s samples past the cap).
+        if (step.unpairedOk === true && plainBefore === 0 && plainTabs(uri) > 0) return { ok: true, side, opened: true, paired: false, elapsedMs: msSince(t0) };
         if (performance.now() >= deadline) return { ok: false, side, opened: false, error: 'NoDiffTab', ...tabShapes(), elapsedMs: msSince(t0) };
         await sleep(250);
       }
     }
     const uriMatches = doc.path === want;
     const content = await this.gitDocContent(doc, step.sha256, deadline);
-    const result: Result = { ok: false, side, opened: true, uriMatches, elapsedMs: msSince(t0) };
+    const result: Result = { ok: false, side, opened: true, uriMatches, ...(step.unpairedOk === true ? { paired: true } : {}), elapsedMs: msSince(t0) };
     if (step.sha256 === undefined) {
       result.contentReadable = content === 'Readable';
       result.ok = uriMatches && content === 'Readable';
@@ -2622,11 +2648,13 @@ class Harness {
         sides = (await this.openHistoryTab(step, step.file ?? 0, deadline))?.sides;
       } else {
         const want = `/${step.path}`;
+        // M10: with `oldPath`, the file is the pair whose new side is `path`, not another entry with that path on its old side.
+        const isWanted = (u: vscode.Uri | undefined) => u?.scheme === GIT_SCHEME && u.path === want;
         for (let i = 0; i < HISTORY_PATH_SEARCH && sides === undefined && performance.now() < deadline; i++) {
           // Past the list's end the command opens nothing: a short wait ends the search there.
           const found = await this.openHistoryTab(step, i, Math.min(deadline, performance.now() + PATH_SEARCH_WAIT_MS));
           if (found === undefined) break;
-          if (found.sides.some((u) => u.scheme === GIT_SCHEME && u.path === want)) {
+          if (step.oldPath === undefined ? found.sides.some(isWanted) : isWanted(found.sides[1])) {
             sides = found.sides;
             index = i;
           } else if (found.opened !== undefined && !found.opened.isDirty) {
@@ -2641,6 +2669,8 @@ class Harness {
     // The product opens with the editor's preview default: a later open (H11's second comparison, blame's file) would
     // take a preview tab's place, so keep it as the user would by editing or double-clicking (Grok review of PR #242).
     const pin = await keepTab(sides);
+    // M10: without hashes the step only opens the tab (R9's first open loads the commit's list).
+    if (step.expectSha256 === undefined) return { ok: true, command, opened: true, schemes: sides.map(schemeLabel), index, pin, elapsedMs: msSince(t0) };
     const contents: string[] = [];
     for (let i = 0; i < sides.length; i++) contents.push(await this.gitDocContent(sides[i], step.expectSha256[i], deadline));
     const contentMatches = contents.map((c) => c === 'Matches');

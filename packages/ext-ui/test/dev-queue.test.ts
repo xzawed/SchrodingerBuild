@@ -48,6 +48,10 @@ import {
   parseQueue,
   pathHasPlainSegment,
   readGitSummary,
+  HOLD_POLL_MS,
+  holdPoll,
+  holdStart,
+  holdVerdict,
   resumeAt,
   stepAnswers,
   summarizePing,
@@ -2157,8 +2161,12 @@ describe('M4 harness helpers (Task 8)', () => {
 
   it('readGitSummary keeps counts only and summaryMatches needs an available state', () => {
     const s = readGitSummary({ seq: 3, available: true, conflicts: 2, changes: 1, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 4, pairNotices: 0, extra: 'x' });
-    expect(s).toEqual({ available: true, conflicts: 2, changes: 1, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 4, pairNotices: 0 });
+    expect(s).toEqual({ seq: 3, available: true, conflicts: 2, changes: 1, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 4, pairNotices: 0 });
     expect(readGitSummary({ available: true, conflicts: '2' })).toBeUndefined();
+    // M10: `seq` is kept when it is a count, and dropped (not the whole answer) otherwise.
+    const counts = { available: true, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0 };
+    expect(readGitSummary({ ...counts, seq: -1 })).toEqual(counts);
+    expect(readGitSummary({ ...counts, seq: '3' })).toEqual(counts);
     expect(readGitSummary(undefined)).toBeUndefined();
     expect(summaryMatches(s!, { conflicts: 2, changes: 1 })).toBe(true);
     expect(summaryMatches(s!, { conflicts: 1 })).toBe(false);
@@ -2725,6 +2733,10 @@ describe('M10 harness steps (Task 6)', () => {
     });
     expect(one({ step: 'gitSummary', expect: { renamed: 1 }, timeoutMs: 1000, holdMs: 8000 })).toEqual({ step: 'gitSummary', expect: { renamed: 1 }, timeoutMs: 1000, holdMs: 8000 });
     expect(bad({ step: 'gitSummary', expect: { renamed: 1 }, timeoutMs: 1000, holdMs: 10 })).toBe('steps.0.holdMs');
+    expect(one({ step: 'gitSummary', expect: { renamed: 1 }, timeoutMs: 1000, holdMs: 8000, newer: true })).toMatchObject({ holdMs: 8000, newer: true });
+    // `newer` lengthens a hold: alone it would be ignored.
+    expect(bad({ step: 'gitSummary', expect: { renamed: 1 }, timeoutMs: 1000, newer: true })).toBe('steps.0.newer');
+    expect(bad({ step: 'gitSummary', expect: { renamed: 1 }, timeoutMs: 1000, holdMs: 8000, newer: false })).toBe('steps.0.newer');
     expect(bad({ step: 'gitSummary', expect: { renamed: -1 }, timeoutMs: 1000 })).toBe('steps.0.expect.renamed');
     expect(bad({ step: 'gitSummary', expect: { pairNotices: 1.5 }, timeoutMs: 1000 })).toBe('steps.0.expect.pairNotices');
     expect(one({ step: 'history', expect: { view: 'compare', files: 1, renamed: 1 }, timeoutMs: 1000 })).toEqual({
@@ -2735,9 +2747,50 @@ describe('M10 harness steps (Task 6)', () => {
     expect(bad({ step: 'history', expect: { renamed: '1' }, timeoutMs: 1000 })).toBe('steps.0.expect.renamed');
   });
 
+  it('a hold watches every readable answer from at once, and needs one readable answer', () => {
+    expect(HOLD_POLL_MS).toBe(250);
+    const s = (seq: number, renamed: number) => readGitSummary({ ...counts, seq, renamed })!;
+    const want = { renamed: 1 };
+    const o = { holdMs: 8000, newer: false, totalMs: 0, timeoutMs: 180_000 };
+    // The match that starts the hold is not one of its readable answers.
+    let state = holdStart(s(5, 1), 5);
+    expect(holdVerdict(state, { ...o, elapsedMs: 8000 })).toBe('unread');
+    expect(holdVerdict(state, { ...o, elapsedMs: 100 })).toBe('holding');
+    // An answer that cannot be read counts for nothing; a readable one must match.
+    state = holdPoll(state, undefined, want, 5);
+    expect(state.readable).toBe(0);
+    state = holdPoll(state, s(5, 1), want, 5);
+    expect(holdVerdict(state, { ...o, elapsedMs: 8000 })).toBe('held');
+    const dropped = holdPoll(state, s(6, 0), want, 5);
+    expect(holdVerdict(dropped, { ...o, elapsedMs: 100 })).toBe('broken');
+    // The answer that broke the hold is kept for the log, also after a later one matches again.
+    expect(holdPoll(dropped, s(7, 1), want, 5).broken).toEqual(s(6, 0));
+    expect(dropped.last).toEqual(s(6, 0));
+  });
+
+  it('a newer hold lasts until an answer of a status after the last one an earlier step read', () => {
+    const s = (seq: number) => readGitSummary({ ...counts, seq })!;
+    const want = { renamed: 1 };
+    const o = { holdMs: 8000, newer: true, totalMs: 9000, timeoutMs: 180_000 };
+    // The match is of the status before the write (5): the hold goes on past holdMs.
+    let state = holdPoll(holdStart(s(5), 5), s(5), want, 5);
+    expect(holdVerdict(state, { ...o, elapsedMs: 8000 })).toBe('holding');
+    expect(holdVerdict(state, { ...o, elapsedMs: 9000, totalMs: 180_000 })).toBe('stale');
+    state = holdPoll(state, s(6), want, 5);
+    expect(state.newer).toBe(true);
+    expect(holdVerdict(state, { ...o, elapsedMs: 8000 })).toBe('held');
+    // Not before holdMs, even with the newer status in.
+    expect(holdVerdict(state, { ...o, elapsedMs: 7999 })).toBe('holding');
+    // A match already of a newer status counts; with no status read before, any status does.
+    expect(holdStart(s(6), 5).newer).toBe(true);
+    expect(holdStart(s(1), undefined).newer).toBe(true);
+    // An answer without a sequence is not newer.
+    expect(holdStart(readGitSummary({ ...counts, seq: undefined })!, 5).newer).toBe(false);
+  });
+
   it('a gitSummary answer needs renamed and pairNotices as counts, and both match exactly', () => {
     const s = readGitSummary(counts);
-    expect(s).toEqual({ available: true, conflicts: 0, changes: 1, untracked: 0, renamed: 1, unreadable: 0, quickDiffServed: 0, pairNotices: 1 });
+    expect(s).toEqual({ seq: 1, available: true, conflicts: 0, changes: 1, untracked: 0, renamed: 1, unreadable: 0, quickDiffServed: 0, pairNotices: 1 });
     for (const field of ['renamed', 'pairNotices']) {
       expect(readGitSummary({ ...counts, [field]: undefined }), field).toBeUndefined();
       expect(readGitSummary({ ...counts, [field]: -1 }), field).toBeUndefined();
@@ -2767,6 +2820,11 @@ describe('M10 harness steps (Task 6)', () => {
     });
     expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'head', docPath: '../a.txt', timeoutMs: 1000 })).toBe('steps.0.docPath');
     expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'head', docPath: '/a.txt', timeoutMs: 1000 })).toBe('steps.0.docPath');
+    // R6 (a)'s samples: one past the read cap opens as the workspace file. Only a pair sample (HEAD side, `docPath`).
+    expect(one({ step: 'gitOpen', path: 'r6a2/f-001.txt', side: 'head', docPath: 'r6a/f-001.txt', sha256: SHA, unpairedOk: true, timeoutMs: 1000 })).toMatchObject({ unpairedOk: true });
+    expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'head', sha256: SHA, unpairedOk: true, timeoutMs: 1000 })).toBe('steps.0.unpairedOk');
+    expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'ours', docPath: 'b.txt', unpairedOk: true, timeoutMs: 1000 })).toBe('steps.0.unpairedOk');
+    expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'head', docPath: 'b.txt', unpairedOk: 1, timeoutMs: 1000 })).toBe('steps.0.unpairedOk');
     for (const command of ['openChange', 'compareWorkspace']) {
       expect(one({ step: 'historyOpen', command, commit: 0, path: 'lib/helpers.txt', oldPath: 'lib/util.txt', expectSha256: [SHA, OTHER], timeoutMs: 1000 })).toMatchObject({
         path: 'lib/helpers.txt',
@@ -2776,6 +2834,10 @@ describe('M10 harness steps (Task 6)', () => {
     // One document: no left side to name.
     expect(bad({ step: 'historyOpen', command: 'openVersion', commit: 0, file: 0, side: 'old', oldPath: 'a.txt', expectSha256: [SHA], timeoutMs: 1000 })).toBe('steps.0.oldPath');
     expect(bad({ step: 'historyOpen', command: 'openChange', commit: 0, file: 0, oldPath: 'a\\b.txt', expectSha256: [SHA, OTHER], timeoutMs: 1000 })).toBe('steps.0.oldPath');
+    // R9's first open only loads the list: no hashes, and then no left side to check either.
+    expect(one({ step: 'historyOpen', command: 'openChange', commit: 5, file: 0, timeoutMs: 1000 })).toEqual({ step: 'historyOpen', command: 'openChange', commit: 5, file: 0, timeoutMs: 1000 });
+    expect(bad({ step: 'historyOpen', command: 'openChange', commit: 5, file: 0, oldPath: 'a.txt', timeoutMs: 1000 })).toBe('steps.0.expectSha256');
+    expect(bad({ step: 'historyOpen', command: 'openChange', commit: 5, file: 0, expectSha256: [SHA], timeoutMs: 1000 })).toBe('steps.0.expectSha256');
   });
 
   it('gitQuickDiff needs the file, the original document path, its hash and a time limit', () => {
@@ -3040,5 +3102,20 @@ describe('M10 queue templates', () => {
         if (['history', 'historyOpen', 'historyOpenCommit', 'gitSummary', 'gitOpen', 'gitQuickDiff'].includes(s.step)) expect(started, `${f} step ${i}`).toBe(true);
       });
     }
+  });
+
+  it('no M10 step leans on continueOnFail, which still fails the launch (m3b exit 3)', () => {
+    const q = Object.fromEntries(parsed().map(({ f, q }) => [f, q.steps]));
+    for (const [f, steps] of Object.entries(q)) for (const [i, st] of steps.entries()) expect((st as { continueOnFail?: true }).continueOnFail, `${f} ${i}`).toBeUndefined();
+    // R6 (a)'s samples may open as plain files (past the read cap); their diffs must still match.
+    const samples = q['queue-02-a-r6-r10.json'].filter((st) => st.step === 'gitOpen' && st.path.startsWith('r6a2/'));
+    expect(samples).toHaveLength(3);
+    for (const st of samples) expect(st).toMatchObject({ unpairedOk: true, sha256: expect.any(String) });
+    // R7: the staged move is a delete and an add (no renames in the host status), held unpaired.
+    const r7 = q['queue-03-a-r7-r9.json'].find((st) => st.step === 'gitSummary' && st.holdMs !== undefined);
+    expect(r7).toMatchObject({ expect: { changes: 2, untracked: 0, renamed: 0, unreadable: 0 }, holdMs: 10_000 });
+    // R2: each 60 % save is held until the status after it.
+    const r2 = q['queue-01-a-r1-r5-r8.json'].filter((st) => st.step === 'gitSummary' && st.newer === true);
+    expect(r2.map((st) => st.step === 'gitSummary' && st.expect)).toEqual([0, 1, 2].map(() => ({ changes: 1, untracked: 0, renamed: 1 })));
   });
 });

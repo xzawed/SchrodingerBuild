@@ -279,9 +279,10 @@ export function countConflictMarkers(text: string): number {
   return text.split('\n').filter((line) => MARKER_LINE.test(line)).length;
 }
 
-export type GitSummaryCounts = { available: boolean } & Record<GitSummaryField, number>;
+/** `seq`: the status the shown list is of (M10 `newer`), when the answer has one. */
+export type GitSummaryCounts = { available: boolean; seq?: number } & Record<GitSummaryField, number>;
 
-/** The counts of a `WS.gitSummary` answer; anything else in it is dropped. Undefined when it is not one. */
+/** The counts of a `WS.gitSummary` answer and its `seq`; anything else in it is dropped. Undefined when it is not one. */
 export function readGitSummary(raw: unknown): GitSummaryCounts | undefined {
   if (!isObj(raw) || typeof raw.available !== 'boolean') return undefined;
   const out = { available: raw.available } as GitSummaryCounts;
@@ -290,7 +291,55 @@ export function readGitSummary(raw: unknown): GitSummaryCounts | undefined {
     if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) return undefined;
     out[field] = v;
   }
+  if (typeof raw.seq === 'number' && Number.isSafeInteger(raw.seq) && raw.seq >= 0) out.seq = raw.seq;
   return out;
+}
+
+/** M10: how often a `gitSummary` hold reads the summary. */
+export const HOLD_POLL_MS = 250;
+
+/**
+ * M10: a `gitSummary` hold so far. `readable`: readable answers during the hold (not the match that started it);
+ * `newer`: an answer (the match included) was of a status newer than `since`; `broken`: the first readable answer
+ * that did not match; `last`: the last readable answer.
+ */
+export interface HoldState {
+  readonly readable: number;
+  readonly newer: boolean;
+  readonly broken?: GitSummaryCounts;
+  readonly last?: GitSummaryCounts;
+}
+
+/** Newer than `since`, the last status an earlier step read; with none read before, any status is. */
+function isNewer(summary: GitSummaryCounts, since: number | undefined): boolean {
+  return since === undefined || (summary.seq !== undefined && summary.seq > since);
+}
+
+/** The hold that a match starts. */
+export function holdStart(match: GitSummaryCounts, since: number | undefined): HoldState {
+  return { readable: 0, newer: isNewer(match, since), last: match };
+}
+
+/** One read of a hold: an answer that cannot be read counts for nothing; a readable one must match. */
+export function holdPoll(state: HoldState, poll: GitSummaryCounts | undefined, expect: GitSummaryExpect, since: number | undefined): HoldState {
+  if (poll === undefined || state.broken !== undefined) return state;
+  const next: HoldState = { readable: state.readable + 1, newer: state.newer || isNewer(poll, since), last: poll };
+  return summaryMatches(poll, expect) ? next : { ...next, broken: poll };
+}
+
+/**
+ * Where a hold is after `elapsedMs` of `holdMs` (`totalMs`: since the step began, against its `timeoutMs`): `broken`
+ * at once; `holding` until `holdMs` and, with `newer`, until an answer of a newer status; then `held`, or `unread`
+ * when no answer during the hold was readable. `stale`: with `newer`, `timeoutMs` passed without a newer status.
+ */
+export function holdVerdict(
+  state: HoldState,
+  o: { elapsedMs: number; holdMs: number; newer: boolean; totalMs: number; timeoutMs: number },
+): 'holding' | 'held' | 'broken' | 'unread' | 'stale' {
+  if (state.broken !== undefined) return 'broken';
+  if (o.elapsedMs < o.holdMs) return 'holding';
+  if (o.newer && !state.newer) return o.totalMs >= o.timeoutMs ? 'stale' : 'holding';
+  return state.readable > 0 ? 'held' : 'unread';
 }
 
 /** Every expected count is met (`quickDiffServed` at least), on a state the container has: zeros before one do not match. */
@@ -639,15 +688,18 @@ export type Step = Common &
     | { step: 'hostGit'; args: string[]; expectExit?: number }
     /**
      * Polls `WS.gitSummary` until every count in `expect` matches (`quickDiffServed`: at least). M10 `holdMs`: then
-     * keeps polling that long and fails at the first answer that does not match (a pair that drops between saves).
+     * polls every HOLD_POLL_MS for that long, from at once, and fails at the first readable answer that does not match
+     * (a pair that drops between saves) or when none was readable. `newer`: the hold also lasts until a readable answer
+     * of a status newer than the last one an earlier `gitSummary` step read (the state after this step's write).
      */
-    | { step: 'gitSummary'; expect: GitSummaryExpect; timeoutMs: number; holdMs?: number }
+    | { step: 'gitSummary'; expect: GitSummaryExpect; timeoutMs: number; holdMs?: number; newer?: true }
     /**
      * `head`: `sbuild.git.open`; `ours`, `theirs`: `sbuild.git.compareSides`. Checks that the diff tab's `sbuild-git:`
      * side is `/<docPath>` (M10: a renamed file's HEAD side is its old path; default `path`) and, with `sha256`, that
-     * its text hashes to it. Logs booleans and a fixed reason only.
+     * its text hashes to it. Logs booleans and a fixed reason only. M10 `unpairedOk` (with `docPath`): a file the list
+     * did not pair opens as the workspace file, which passes as `paired: false`; a diff must still match.
      */
-    | { step: 'gitOpen'; path: string; side: GitOpenSide; docPath?: string; sha256?: string; timeoutMs: number }
+    | { step: 'gitOpen'; path: string; side: GitOpenSide; docPath?: string; sha256?: string; unpairedOk?: true; timeoutMs: number }
     /** `sbuild.git.<action>` with `{ confirmed: true }`; waits up to `timeoutMs` for it to return. */
     | { step: 'gitAction'; action: GitAction; path: string; timeoutMs: number }
     /** Opens the file, runs `merge-conflict.accept.all-<which>` and saves; logs the marker lines left. */
@@ -711,7 +763,8 @@ export type Step = Common &
         file?: number;
         path?: string;
         side?: HistoryOpenSide;
-        expectSha256: string[];
+        /** M10: without it, the step only opens the tab (R9's first open, which loads the commit's list). */
+        expectSha256?: string[];
         /** Keep the tabs that show a `sbuild-git:` document open (H11's second comparison); by default they are closed first. */
         keepOpen?: true;
         /** M10: the comparison's left side must be the `sbuild-git:` document of this path (a pair's old path). */
@@ -1485,26 +1538,38 @@ function parseStep(v: unknown, at: string): Step {
     case 'hostGit':
       keys('args', 'expectExit');
       return drop({ ...common, step: 'hostGit', args: hostGitArgs(v.args, `${at}.args`), expectExit: optInt(v, 'expectExit', at, 0, 255) });
-    case 'gitSummary':
-      keys('expect', 'timeoutMs', 'holdMs');
+    case 'gitSummary': {
+      keys('expect', 'timeoutMs', 'holdMs', 'newer');
+      const holdMs = optInt(v, 'holdMs', at, 1_000, MAX_MS);
+      const newer = optTrue(v, 'newer', at);
+      // `newer` lengthens a hold; without one there is nothing to lengthen.
+      if (newer !== undefined && holdMs === undefined) throw new QueueError(`${at}.newer`);
       return drop({
         ...common,
         step: 'gitSummary',
         expect: summaryExpect(v.expect, `${at}.expect`),
         timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
-        holdMs: optInt(v, 'holdMs', at, 1_000, MAX_MS),
+        holdMs,
+        newer,
       });
-    case 'gitOpen':
-      keys('path', 'side', 'docPath', 'sha256', 'timeoutMs');
+    }
+    case 'gitOpen': {
+      keys('path', 'side', 'docPath', 'sha256', 'unpairedOk', 'timeoutMs');
+      const docPath = optStr(v, 'docPath', at, isSafeRelPath);
+      const unpairedOk = optTrue(v, 'unpairedOk', at);
+      // Only a pair sample may open as a plain file: its HEAD side would be `docPath`.
+      if (unpairedOk !== undefined && (docPath === undefined || v.side !== 'head')) throw new QueueError(`${at}.unpairedOk`);
       return drop({
         ...common,
         step: 'gitOpen',
         path: str(v, 'path', at, isSafeRelPath),
         side: str(v, 'side', at, oneOf(GIT_OPEN_SIDES)) as GitOpenSide,
-        docPath: optStr(v, 'docPath', at, isSafeRelPath),
+        docPath,
         sha256: optStr(v, 'sha256', at, (x) => SHA256_HEX.test(x)),
+        unpairedOk,
         timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
       });
+    }
     case 'gitQuickDiff':
       keys('path', 'docPath', 'sha256', 'timeoutMs');
       return {
@@ -1584,7 +1649,8 @@ function parseStep(v: unknown, at: string): Step {
       if (oldPath !== undefined && command === 'openVersion') throw new QueueError(`${at}.oldPath`);
       const hashes = v.expectSha256;
       const count = command === 'openVersion' ? 1 : 2;
-      if (!Array.isArray(hashes) || hashes.length !== count || !hashes.every((h) => typeof h === 'string' && SHA256_HEX.test(h))) {
+      // M10: absent, the step only opens the tab; then there is no text to name a left side by either.
+      if (hashes === undefined ? oldPath !== undefined : !Array.isArray(hashes) || hashes.length !== count || !hashes.every((h) => typeof h === 'string' && SHA256_HEX.test(h))) {
         throw new QueueError(`${at}.expectSha256`);
       }
       return drop({
@@ -1594,7 +1660,7 @@ function parseStep(v: unknown, at: string): Step {
         commit: int(v, 'commit', at, 0, 100_000),
         ...fileOrPath(v, at),
         side,
-        expectSha256: [...(hashes as string[])],
+        expectSha256: hashes === undefined ? undefined : [...(hashes as string[])],
         keepOpen: optTrue(v, 'keepOpen', at),
         oldPath,
         timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
