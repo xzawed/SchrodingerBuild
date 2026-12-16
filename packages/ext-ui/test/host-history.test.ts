@@ -896,9 +896,9 @@ test('entries past MAX_GIT_ENTRIES are cut and marked', () => {
   tokens.push(C2, `:000000 100644 ${Z40} ${B1} A`, 'g');
   const parsed = parseRawDiff(raw(tokens), 40, { maxEntries: 2 });
   expect(parsed.truncated).toBe(true);
-  expect(parsed.records.map((r) => [r.commit, r.entries.length, r.truncated])).toEqual([
-    [C1, 2, true],
-    [C2, 0, true],
+  expect(parsed.records.map((r) => [r.commit, r.entries.map((e) => e.path), r.truncated])).toEqual([
+    [C1, ['f0', 'f1'], true],
+    [C2, [], true],
   ]);
   expect(parseRawDiff(raw(tokens), 40, { maxEntries: MAX_GIT_ENTRIES }).truncated).toBe(false);
 });
@@ -913,6 +913,28 @@ test('output cut short keeps complete records only', () => {
   });
   // Output that git did not cut must end on a NUL.
   expect(() => parseRawDiff(cut, 40)).toThrow();
+
+  // Cut inside the next commit's header: the record before it is whole.
+  const inHeader = full.subarray(0, full.indexOf(Buffer.from(C2)) + 5);
+  expect(parseRawDiff(inHeader, 40, { cut: true })).toEqual({
+    records: [
+      {
+        commit: C1,
+        entries: [
+          { path: 'a', status: 'A', newId: B1 },
+          { path: 'b', status: 'A', newId: B1 },
+        ],
+        skipped: 0,
+        truncated: false,
+      },
+    ],
+    truncated: true,
+  });
+  // Cut inside a row, or right after a NUL: more rows may have followed.
+  const inRow = full.subarray(0, full.indexOf(Buffer.from(':', 'latin1'), full.indexOf(Buffer.from('a\0')) ) + 7);
+  expect(parseRawDiff(inRow, 40, { cut: true }).records).toEqual([{ commit: C1, entries: [{ path: 'a', status: 'A', newId: B1 }], skipped: 0, truncated: true }]);
+  const atNul = full.subarray(0, full.indexOf(Buffer.from('b\0')) + 2);
+  expect(parseRawDiff(atNul, 40, { cut: true }).records[0].truncated).toBe(true);
 });
 
 test('parseRawDiff refuses output that does not frame', () => {
@@ -1061,6 +1083,7 @@ test(
     expect(changes.get(ids[0])).toEqual(full.get(ids[0]));
     const second = changes.get(ids[1]);
     expect(second?.truncated).toBe(true);
+    expect(second?.entries.length).toBeGreaterThan(0);
     expect(second?.entries.length).toBeLessThan(20);
     expect(second?.entries).toEqual(full.get(ids[1])?.entries.slice(0, second?.entries.length));
     expect(changes.get(ids[2])).toEqual({ entries: [], skipped: 0, truncated: true });

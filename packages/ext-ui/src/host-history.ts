@@ -440,8 +440,9 @@ function toEntry(meta: RegExpExecArray, path: string): ChangeEntry | undefined {
  * `diff-tree -r --raw -z` output: with `--stdin`, a NUL-ended commit id per input line, then its rows; in the two-tree
  * form, rows only. Tokens alternate strictly (a row, then its path), so a path that looks like an id is still a path.
  * At most `maxEntries` entries in all (default `MAX_GIT_ENTRIES`); later ones are left out and their record is
- * `truncated`. `cut`: git stopped at the output cap, so only complete rows count and the last record is `truncated`.
- * Throws when the output does not frame. Pure.
+ * `truncated`. `cut`: git stopped at the output cap, so only complete rows count, and the result is `truncated`; so is
+ * the last record, unless git stopped inside the next commit's header (that record is whole; the records after it are
+ * missing). Throws when the output does not frame. Pure.
  */
 export function parseRawDiff(
   out: Buffer,
@@ -458,6 +459,7 @@ export function parseRawDiff(
   let current: RawDiffRecord | undefined;
   let total = 0;
   let truncated = false;
+  let pathCut = false;
   for (let k = 0; k < tokens.length; k++) {
     const token = tokens[k];
     if (!token.startsWith(':')) {
@@ -470,7 +472,10 @@ export function parseRawDiff(
     if (meta === null || meta[3].length !== idLength || meta[4].length !== idLength) throw new GitOutputError('diff-tree');
     if (k + 1 === tokens.length) {
       // A row whose path was cut off.
-      if (cut) break;
+      if (cut) {
+        pathCut = true;
+        break;
+      }
       throw new GitOutputError('diff-tree');
     }
     const path = tokens[++k];
@@ -491,7 +496,11 @@ export function parseRawDiff(
   }
   if (cut) {
     truncated = true;
-    if (current !== undefined) current.truncated = true;
+    // What git was writing when it stopped: a path or a row (the record lost rows), or the next commit's header (the
+    // record is whole). Right after a NUL it could be either.
+    const tail = out.subarray(data.length);
+    const inNextHeader = !pathCut && tail.length > 0 && tail[0] !== 0x3a;
+    if (current !== undefined && !inNextHeader) current.truncated = true;
   }
   return { records, truncated };
 }
@@ -554,7 +563,7 @@ export async function diffTwo(
   if (parsed.records.length > 1 || parsed.records.some((record) => record.commit !== undefined)) throw new GitOutputError('diff-tree');
   const record = parsed.records[0];
   if (record === undefined) return { entries: [], skipped: 0, truncated: parsed.truncated };
-  return { entries: record.entries, skipped: record.skipped, truncated: record.truncated };
+  return { entries: record.entries, skipped: record.skipped, truncated: record.truncated || parsed.truncated };
 }
 
 /**
