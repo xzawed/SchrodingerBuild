@@ -88,12 +88,30 @@ interface State {
 interface Run {
   readonly runnerGeneration: number;
   readonly cleared: Promise<void>;
-  readonly onWaiting: (() => void) | undefined;
+  /** True while the walk waits for keys, false once it reads again. */
+  readonly waiting: (on: boolean) => void;
   versions: number;
   bytes: number;
   reads: Map<string, VersionRead>;
   /** The keys generation read before the reads in `reads`. */
   since: number;
+}
+
+interface Inflight {
+  readonly walk: Promise<BlameResult | HistoryError>;
+  readonly modelGeneration: number;
+  /** Every caller's `onWaiting`: one that joins the walk is told as well. */
+  readonly listeners: Set<() => void>;
+  readonly waiting: boolean;
+}
+
+/** A caller's callback never breaks the walk. */
+function callQuietly(listener: () => void): void {
+  try {
+    listener();
+  } catch {
+    // The walk goes on.
+  }
 }
 
 /** Why a version that is not text stops the walk (M4's reasons folded into the protocol's). */
@@ -130,7 +148,7 @@ export class BlameRunner {
   /** Target -> result key, least recently asked first. */
   readonly #byTarget = new Map<string, number>();
   /** Walks going on, each with the model generation it started in: a new session does not join an old walk. */
-  readonly #inflight = new Map<string, { walk: Promise<BlameResult | HistoryError>; modelGeneration: number }>();
+  readonly #inflight = new Map<string, Inflight>();
 
   constructor(
     private readonly model: BlameModel,
@@ -141,6 +159,7 @@ export class BlameRunner {
   }
 
   /** The blame of `target`: the kept result, the walk already running for it, or a new walk. */
+  /** `onWaiting`: called while the walk waits for keys, also when this call joins a walk already going on. */
   run(target: BlameTarget, onWaiting?: () => void): Promise<BlameResult | HistoryError> {
     const id = targetKey(target);
     const kept = this.#kept(this.#byTarget.get(id));
@@ -149,7 +168,7 @@ export class BlameRunner {
       this.#byTarget.set(id, kept.key);
       return Promise.resolve(kept.result);
     }
-    const running = this.#running(id);
+    const running = this.#join(id, onWaiting);
     if (running !== undefined) return running;
     const state: State = {
       key: ++this.#nextKey,
@@ -166,7 +185,7 @@ export class BlameRunner {
       limited: false,
       failed: false,
     };
-    return this.#track(id, this.#go(state, id, onWaiting));
+    return this.#launch(id, onWaiting, (waiting) => this.#go(state, id, waiting));
   }
 
   /** Walks on from where the result `key` stopped at the limit; the same result when it did not. */
@@ -175,9 +194,9 @@ export class BlameRunner {
     if (state?.result === undefined) return Promise.resolve(FAILED);
     if (!state.limited) return Promise.resolve(state.result);
     const id = `continue\u0000${key}`;
-    const running = this.#running(id);
+    const running = this.#join(id, onWaiting);
     if (running !== undefined) return running;
-    return this.#track(id, this.#go(state, targetKey(state.target), onWaiting));
+    return this.#launch(id, onWaiting, (waiting) => this.#go(state, targetKey(state.target), waiting));
   }
 
   result(key: number): BlameResult | undefined {
@@ -202,37 +221,70 @@ export class BlameRunner {
     });
   }
 
-  /** The kept state for `key`; none once the model's session changed (all of them go then). */
+  /** The kept state for `key`; none once the model's session changed (the states of older generations go then). */
   #kept(key: number | undefined): State | undefined {
     if (key === undefined) return undefined;
     const state = this.#states.get(key);
     if (state !== undefined && state.modelGeneration !== this.model.generation()) {
-      this.#states.clear();
-      this.#byTarget.clear();
+      this.#dropStale();
       return undefined;
     }
     return state;
   }
 
-  #running(id: string): Promise<BlameResult | HistoryError> | undefined {
-    const running = this.#inflight.get(id);
-    return running?.modelGeneration === this.model.generation() ? running.walk : undefined;
+  /** Drops the states of an older model generation, and only those. */
+  #dropStale(): void {
+    const generation = this.model.generation();
+    for (const [id, key] of this.#byTarget) {
+      if (this.#states.get(key)?.modelGeneration !== generation) this.#byTarget.delete(id);
+    }
+    for (const [key, state] of this.#states) if (state.modelGeneration !== generation) this.#states.delete(key);
   }
 
-  #track(id: string, walk: Promise<BlameResult | HistoryError>): Promise<BlameResult | HistoryError> {
-    this.#inflight.set(id, { walk, modelGeneration: this.model.generation() });
+  /** The walk of this model generation going on for `id`, with `onWaiting` added to its listeners. */
+  #join(id: string, onWaiting: (() => void) | undefined): Promise<BlameResult | HistoryError> | undefined {
+    const running = this.#inflight.get(id);
+    if (running === undefined || running.modelGeneration !== this.model.generation()) return undefined;
+    if (onWaiting !== undefined) {
+      running.listeners.add(onWaiting);
+      if (running.waiting) callQuietly(onWaiting);
+    }
+    return running.walk;
+  }
+
+  #launch(
+    id: string,
+    onWaiting: (() => void) | undefined,
+    go: (waiting: (on: boolean) => void) => Promise<BlameResult | HistoryError>,
+  ): Promise<BlameResult | HistoryError> {
+    const listeners = new Set<() => void>();
+    if (onWaiting !== undefined) listeners.add(onWaiting);
+    const shared = { waiting: false };
+    const walk = go((on) => {
+      shared.waiting = on;
+      if (on) for (const listener of listeners) callQuietly(listener);
+    });
+    const entry: Inflight = {
+      walk,
+      modelGeneration: this.model.generation(),
+      listeners,
+      get waiting() {
+        return shared.waiting;
+      },
+    };
+    this.#inflight.set(id, entry);
     const forget = () => {
-      if (this.#inflight.get(id)?.walk === walk) this.#inflight.delete(id);
+      if (this.#inflight.get(id) === entry) this.#inflight.delete(id);
     };
     walk.then(forget, forget);
     return walk;
   }
 
-  async #go(state: State, id: string, onWaiting: (() => void) | undefined): Promise<BlameResult | HistoryError> {
+  async #go(state: State, id: string, waiting: (on: boolean) => void): Promise<BlameResult | HistoryError> {
     const run: Run = {
       runnerGeneration: this.#generation,
       cleared: this.#cleared,
-      onWaiting,
+      waiting,
       versions: 0,
       bytes: 0,
       reads: new Map(),
@@ -258,7 +310,10 @@ export class BlameRunner {
   }
 
   #store(state: State, id: string): void {
+    this.#dropStale();
     const previous = this.#byTarget.get(id);
+    // A `continue` whose state was pushed out meanwhile does not replace a newer walk of the same target (keys grow).
+    if (previous !== undefined && previous > state.key) return;
     if (previous !== undefined && previous !== state.key) this.#states.delete(previous);
     this.#states.set(state.key, state);
     this.#byTarget.delete(id);
@@ -470,9 +525,23 @@ export class BlameRunner {
       run.reads = await this.model.versions(chain(), plainRel, MAX_MERGE_BYTES);
       if (this.#over(state, run)) return 'no-session';
     }
-    let read = run.reads.get(oid) ?? FAILED_READ;
+    const read = run.reads.get(oid) ?? FAILED_READ;
+    if (read.kind === 'waiting-keys') {
+      try {
+        return await this.#waitForKeys(state, run, oid, read);
+      } finally {
+        run.waiting(false);
+      }
+    }
+    return read;
+  }
+
+  /** Reads again what waited, each time the keys change, until `oid` no longer waits. */
+  async #waitForKeys(state: State, run: Run, oid: string, first: VersionRead): Promise<VersionRead | 'no-session'> {
+    const plainRel = state.target.plainRel;
+    let read = first;
     while (read.kind === 'waiting-keys') {
-      run.onWaiting?.();
+      run.waiting(true);
       if (this.#over(state, run)) return 'no-session';
       await Promise.race([this.model.whenKeysChange(run.since), run.cleared]);
       if (this.#over(state, run)) return 'no-session';

@@ -490,6 +490,65 @@ test('a new model generation drops kept results and does not join a walk of the 
   expect(who(await fresh)).toEqual(['C1', 'C2']);
 });
 
+test('results of an older model generation go, and only those', async () => {
+  const { model, runner } = setup(Array.from({ length: 3 }, (_, k) => ({ text: stack(k + 1) })));
+  const doc = (k: number): BlameTarget => ({ plainRel: PATH, commit: commitId(k), blob: blobId(k) });
+  const old = ok(await runner.run(doc(2)));
+  model.clear();
+  const fresh = ok(await runner.run(doc(3)));
+  // Asking for the old result does not take the new one with it.
+  expect(runner.result(old.key)).toBeUndefined();
+  expect(runner.result(fresh.key)).toBe(fresh);
+  expect(await runner.run(doc(3))).toBe(fresh);
+});
+
+test('a continue that finishes after a newer walk of its target does not replace it', async () => {
+  // 250 versions; version 30 needs key 2, which the first 200 versions never read.
+  const specs: Spec[] = Array.from({ length: 250 }, (_, k) => (k + 1 === 30 ? { text: stack(k + 1), version: 2 } : { text: stack(k + 1) }));
+  const { model, runner } = setup(specs);
+  const first = ok(await runner.run(WORKSPACE));
+  expect(first.canContinue).toBe(true);
+  let newer: BlameResult | undefined;
+  let waited!: () => void;
+  const atWait = new Promise<void>((resolve) => {
+    waited = resolve;
+  });
+  const going = runner.continue(first.key, () => waited());
+  await atWait;
+  // While it waits: eight other targets push the first out, and the same target walks again under a new key.
+  for (let k = 1; k <= 8; k++) ok(await runner.run({ plainRel: PATH, commit: commitId(k), blob: blobId(k) }));
+  expect(runner.result(first.key)).toBeUndefined();
+  newer = ok(await runner.run(WORKSPACE));
+  expect(newer.key).not.toBe(first.key);
+  model.keys.add(2);
+  model.keysChanged();
+  expect(who(await going)).toEqual(labels(250, 1));
+  // The newer walk stays the target's result.
+  expect(runner.result(newer.key)).toBe(newer);
+  expect(await runner.run(WORKSPACE)).toBe(newer);
+});
+
+test('a caller that joins a walk is told when it waits for keys', async () => {
+  const { model, runner } = setup([{ text: 'a\n', version: 2 }, { text: 'a\nb\n' }]);
+  const late = vi.fn();
+  const joined = vi.fn();
+  // The first caller gives no callback; the second joins before the wait, the third during it.
+  const first = runner.run(WORKSPACE);
+  const second = runner.run(WORKSPACE, joined);
+  expect(second).toBe(first);
+  await vi.waitFor(() => expect(joined).toHaveBeenCalled());
+  const third = runner.run(WORKSPACE, late);
+  expect(third).toBe(first);
+  expect(late).toHaveBeenCalledTimes(1);
+  model.keys.add(2);
+  model.keysChanged();
+  expect(who(await first)).toEqual(['C1', 'C2']);
+  // After the wait a new caller of the same target gets the kept result and no callback.
+  const after = vi.fn();
+  await runner.run(WORKSPACE, after);
+  expect(after).not.toHaveBeenCalled();
+});
+
 test('results are kept for 8 targets', async () => {
   const { model, runner } = setup(Array.from({ length: 9 }, (_, k) => ({ text: stack(k + 1) })));
   const targets = Array.from({ length: 9 }, (_, k): BlameTarget => ({ plainRel: PATH, commit: commitId(k + 1), blob: blobId(k + 1) }));

@@ -553,6 +553,50 @@ test('the pair table and the name cache keep the newest, and open pairs stay', a
   expect(host.readObjects.mock.calls.length).toBe(calls);
 });
 
+test('a read is a use of its pair, and a pair pushed out during its read still answers', async () => {
+  const { fake, host, model } = setup();
+  const blob = (k: number) => oid(0x300000 + k);
+  // Answers of up to 10,000 new pairs, from `from` on.
+  let commits = 0;
+  const add = async (from: number, count: number) => {
+    for (let done = 0; done < count; done += 10_000) {
+      const commit = oid(0xf000 + commits++);
+      const n = Math.min(10_000, count - done);
+      fake.changes.set(commit, {
+        shallow: false,
+        entries: Array.from({ length: n }, (_, k) => ({ path: enc(`g${from + done + k}`), status: 'A' as const, newId: blob(from + done + k) })),
+        skipped: 0,
+        truncated: false,
+      });
+      await model.changes([commit]);
+    }
+  };
+  for (const k of [0, 1, 2]) fake.blobs.set(blob(k), cipher(`g${k}`, `text ${k}`));
+  // A full table, pair 0 the oldest. Reading it makes it the newest: the next new pair pushes out pair 1 instead.
+  await add(0, HISTORY_TABLE_MAX);
+  expect(await model.object(blob(0), 'g0')).toEqual({ kind: 'text', text: 'text 0' });
+  await add(HISTORY_TABLE_MAX, 1);
+  expect(await model.object(blob(1), 'g1')).toEqual({ kind: 'gone' });
+  // Pair 2 (now the oldest) starts a read; a whole table of new pairs comes before the host answers.
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const answer = host.readObjects.getMockImplementation()!;
+  host.readObjects.mockImplementationOnce(async (ids: string[]) => {
+    await gate;
+    return answer(ids);
+  });
+  const reading = model.object(blob(2), 'g2');
+  const read = model.versions([blob(2)], 'g2');
+  await add(HISTORY_TABLE_MAX + 1, HISTORY_TABLE_MAX);
+  release();
+  expect(await reading).toEqual({ kind: 'text', text: 'text 2' });
+  expect((await read).get(blob(2))).toEqual({ kind: 'text', plaintext: Buffer.from('text 2') });
+  // Asked after it went: gone, without the host.
+  expect(await model.object(blob(2), 'g2')).toEqual({ kind: 'gone' });
+}, 60_000);
+
 test('the history text cache keeps its byte cap, and open pairs stay', async () => {
   const { fake, model } = setup();
   const size = 5_000_000;
