@@ -46,6 +46,7 @@ import {
   parseAccount,
   parseJsonText,
   parseQueue,
+  type Queue,
   pathHasPlainSegment,
   readGitSummary,
   HOLD_POLL_MS,
@@ -2868,6 +2869,26 @@ describe('M10 harness steps (Task 6)', () => {
 });
 
 // M9 Task 10: the measurement queues (scripts/e2e/m9/queue-*.json), one per window in Task 11's H1–H12 order.
+/**
+ * Each step that reads the container comes after a session start, and a git or history read after a gitSummary of the
+ * same session. The UI answers history commands no-session until it has handed the container its first git state
+ * (GitLoop.withGit), and a gitSummary matches only after that (`available`). M10 Cursor run 2026-12-16: a history step
+ * right after a reopen lost that race and showed no view.
+ */
+function expectReadsAfterFirstState(queues: { f: string; q: Queue }[]): void {
+  for (const { f, q } of queues) {
+    let started = false;
+    let stated = false;
+    q.steps.forEach((s, i) => {
+      if (s.step === 'waitFor' && s.condition.kind === 'wsEngineRunning') started = true;
+      if (s.step === 'stopEditing') started = stated = false;
+      if (['history', 'historyOpen', 'historyOpenCommit', 'gitSummary', 'gitOpen', 'gitQuickDiff'].includes(s.step)) expect(started, `${f} step ${i}`).toBe(true);
+      if (['history', 'historyOpen', 'historyOpenCommit', 'gitOpen', 'gitQuickDiff'].includes(s.step)) expect(stated, `${f} step ${i} before a gitSummary`).toBe(true);
+      if (s.step === 'gitSummary') stated = true;
+    });
+  }
+}
+
 describe('M9 queue templates', () => {
   const repo = join(__dirname, '..', '..', '..');
   const dir = join(repo, 'scripts', 'e2e', 'm9');
@@ -2881,6 +2902,10 @@ describe('M9 queue templates', () => {
       .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
   const parsed = () => files.map((f) => ({ f, q: parseQueue(JSON.parse(fill(readFileSync(join(dir, f), 'utf8')))) }));
   const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+  it('a step that reads the container comes after a session start, and a git or history read after its first git state', () => {
+    expectReadsAfterFirstState(parsed());
+  });
 
   it('there is one template per window, in the window order of H1–H12', () => {
     expect(files).toEqual([
@@ -3094,20 +3119,7 @@ describe('M10 queue templates', () => {
     expect(watches[0]).toMatchObject({ reopenSha256: sha(text as string), expectOpen: 2 });
   });
   it('a step that reads the container comes after a session start, and a git or history read after its first git state', () => {
-    for (const { f, q } of parsed()) {
-      let started = false;
-      // The UI answers history commands no-session until it has handed the container its first git state
-      // (GitLoop.withGit); a gitSummary that matched waits for it. Cursor run 2026-12-16: a history step right after a
-      // reopen lost that race and showed no view.
-      let stated = false;
-      q.steps.forEach((s, i) => {
-        if (s.step === 'waitFor' && s.condition.kind === 'wsEngineRunning') started = true;
-        if (s.step === 'stopEditing') started = stated = false;
-        if (['history', 'historyOpen', 'historyOpenCommit', 'gitSummary', 'gitOpen', 'gitQuickDiff'].includes(s.step)) expect(started, `${f} step ${i}`).toBe(true);
-        if (['history', 'historyOpen', 'historyOpenCommit', 'gitOpen', 'gitQuickDiff'].includes(s.step)) expect(stated, `${f} step ${i} before a gitSummary`).toBe(true);
-        if (s.step === 'gitSummary') stated = true;
-      });
-    }
+    expectReadsAfterFirstState(parsed());
   });
 
   it('no M10 step leans on continueOnFail, which still fails the launch (m3b exit 3)', () => {
