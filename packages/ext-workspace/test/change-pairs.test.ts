@@ -172,24 +172,16 @@ test('a cancelled run gives no result', async () => {
   expect(await run.partial()).toBeUndefined();
 });
 
-test('a partial pass over finished reads yields and stops with the run', async () => {
-  // 20 x 20 unlike files: all read, so the partial pass runs every stage, comparing all 400 pairs.
-  const blobs: Record<string, string> = {};
-  const files: Record<string, string> = {};
-  const items: GitItem[] = [];
-  for (let k = 0; k < 20; k++) {
-    blobs[oid(k + 1)] = lines(`d${k}`, 20);
-    files[`n${k}.txt`] = lines(`n${k}`, 20);
-    items.push(deleted(`o${k}.txt`, oid(k + 1)));
-  }
-  for (let k = 0; k < 20; k++) items.push(untracked(`n${k}.txt`));
+test('a partial pass over finished reads is identical pairs only', async () => {
+  // Every side read: the run pairs by similarity too, the early pass does not (design 5.3).
+  const r = reads({ [oid(1)]: lines('a', 20), [oid(2)]: lines('s', 5) }, { 'a2.txt': `${lines('a', 15)}${lines('x', 5)}`, 's2.txt': lines('s', 5) });
+  const c = changeCandidates([deleted('a.txt', oid(1)), deleted('s.txt', oid(2)), untracked('a2.txt'), untracked('s2.txt')], 0)!;
   let stop = false;
-  const run = startChangePairing(changeCandidates(items, 0)!, reads(blobs, files), () => stop);
-  expect((await run.done)?.pairs).toEqual([]);
-  const partial = run.partial();
-  await new Promise((resolve) => setImmediate(resolve));
+  const run = startChangePairing(c, r, () => stop);
+  expect((await run.done)?.pairs.map((p) => `${p.oldRel}>${p.newRel}`)).toEqual(['s.txt>s2.txt', 'a.txt>a2.txt']);
+  expect((await run.partial())?.pairs.map((p) => `${p.oldRel}>${p.newRel}`)).toEqual(['s.txt>s2.txt']);
   stop = true;
-  expect(await partial).toBeUndefined();
+  expect(await run.partial()).toBeUndefined();
 });
 
 test('a run that fails has no pairs and reads as unreadable, unless it was cancelled', async () => {

@@ -4,7 +4,7 @@ import { expect, test } from 'vitest';
 import { type CommitInfo, HISTORY_BOUNDARY_REASONS, WS } from '@sbuild/ext-protocol';
 import type { BlameOwner } from '@sbuild/sync';
 import { GitDocTable, REOPEN_TEXT, docParts, viewText } from '../src/git-scm-rules.js';
-import type { HistoryError } from '../src/history-model.js';
+import type { HistoryChanges, HistoryError, HistoryFile } from '../src/history-model.js';
 import {
   HISTORY_COMMANDS,
   HISTORY_GONE_TEXT,
@@ -21,15 +21,24 @@ import {
   commitViewTitle,
   diffTitle,
   docSource,
+  fileDescription,
+  fileTooltip,
   formatWhen,
   headerLabel,
   historyDocText,
   historyErrorText,
   historyQuery,
+  historySides,
   historySummary,
+  isCurrentList,
+  nextRev,
+  pairedLoad,
   remapDelay,
+  requestLine,
   sharedLoad,
   shortId,
+  shouldPair,
+  STALE_LIST_NOTICE,
   treeItemId,
 } from '../src/history-rules.js';
 
@@ -290,8 +299,8 @@ test('every HistoryError has Korean text without a path', () => {
 });
 
 test('historySummary counts a view and a blame without text', () => {
-  expect(historySummary(undefined, undefined)).toEqual({ view: 'none', commits: 0, files: 0, unreadable: 0, more: false, truncated: false });
-  const view = { kind: 'compare' as const, commits: 0, files: 4, unreadable: 1, more: false, truncated: true, bases: 'many' as const };
+  expect(historySummary(undefined, undefined)).toEqual({ view: 'none', commits: 0, files: 0, renamed: 0, unreadable: 0, more: false, truncated: false });
+  const view = { kind: 'compare' as const, commits: 0, files: 4, renamed: 0, unreadable: 1, more: false, truncated: true, bases: 'many' as const };
   // C2 is newer than C1; C3 (between them) owns no line, so C1 ranks 1, not 2.
   const owners = [owned(C2), owned(C2), owned(C1), UNCOMMITTED, boundary('gap'), boundary('gap'), owned(C2)];
   const summary = historySummary(view, { owners, walkOrder: [C2, C3, C1], waitingKeys: false });
@@ -299,6 +308,7 @@ test('historySummary counts a view and a blame without text', () => {
     view: 'compare',
     commits: 0,
     files: 4,
+    renamed: 0,
     unreadable: 1,
     more: false,
     truncated: true,
@@ -320,11 +330,178 @@ test('historySummary counts a view and a blame without text', () => {
   });
   // Only numbers, booleans and codes.
   expect(JSON.stringify(summary)).not.toMatch(/c1c1|c2c2|Kim|roadmap/);
-  expect(historySummary({ kind: 'file', commits: 3, files: 0, unreadable: 0, more: true, truncated: false }, { owners: [], walkOrder: [], waitingKeys: true }).blame).toEqual({
+  expect(historySummary({ kind: 'file', commits: 3, files: 0, renamed: 0, unreadable: 0, more: true, truncated: false }, { owners: [], walkOrder: [], waitingKeys: true }).blame).toEqual({
     lines: 0,
     uncommitted: 0,
     boundary: 0,
     waitingKeys: true,
     runs: [],
   });
+});
+
+// ---- rename pairs (M10) ------------------------------------------------------------------------
+
+const OLD = '1234abcd'.padEnd(40, '0');
+const NEW = '5678ef01'.padEnd(40, '0');
+const B_OLD = 'b'.repeat(40);
+const B_NEW = 'c'.repeat(40);
+const pairFile: HistoryFile = { plainRel: 'b.txt', status: 'R', oldPlainRel: 'a.txt', percent: 100, oldId: B_OLD, oldCommit: OLD, newId: B_NEW, newCommit: NEW };
+
+test('an R file shows its old path and similarity', () => {
+  expect(fileDescription(pairFile)).toBe('R ← a.txt');
+  expect(fileTooltip(pairFile)).toBe('이름 바꿈: a.txt → b.txt (비슷함 100%)');
+  expect(diffTitle(pairFile.plainRel, OLD, NEW, pairFile.oldPlainRel)).toBe('b.txt (1234abcd a.txt ↔ 5678ef01)');
+  // Other files as before.
+  const m: HistoryFile = { plainRel: 'm.txt', status: 'M', oldId: B_OLD, newId: B_NEW };
+  expect(fileDescription(m)).toBe('M');
+  expect(fileTooltip(m)).toBeUndefined();
+  expect(diffTitle('m.txt', OLD, NEW)).toBe('m.txt (1234abcd ↔ 5678ef01)');
+});
+
+test('diff sides of an R file put the old path on the left', () => {
+  expect(historySides(pairFile)).toEqual({
+    left: { plainRel: 'a.txt', oid: B_OLD, commit: OLD },
+    right: { plainRel: 'b.txt', oid: B_NEW, commit: NEW },
+  });
+  expect(historySides({ plainRel: 'm.txt', status: 'M', oldId: B_OLD, oldCommit: OLD, newId: B_NEW, newCommit: NEW })).toEqual({
+    left: { plainRel: 'm.txt', oid: B_OLD, commit: OLD },
+    right: { plainRel: 'm.txt', oid: B_NEW, commit: NEW },
+  });
+  // An added file has no old blob: the empty document at its path.
+  expect(historySides({ plainRel: 'n.txt', status: 'A', newId: B_NEW, newCommit: NEW }).left).toEqual({ plainRel: 'n.txt' });
+});
+
+test('a view request is dropped once a newer one has been shown, whatever order they finish in', () => {
+  const line = requestLine();
+  const older = line.ask();
+  const newer = line.ask();
+  // Both may still show while neither has.
+  expect(older.live()).toBe(true);
+  expect(newer.live()).toBe(true);
+  // The older one shown first does not stop the newer one (Bugbot on PR #250).
+  older.shown();
+  expect(newer.live()).toBe(true);
+  newer.shown();
+  expect(newer.live()).toBe(true);
+  // Once the newer one is shown, the older one, still pairing or finishing later, is dropped.
+  expect(older.live()).toBe(false);
+  // A newer request that fails is never shown: the older one still opens (Bugbot on PR #250).
+  const asked = line.ask();
+  const failed = line.ask();
+  expect(failed.live()).toBe(true);
+  expect(asked.live()).toBe(true);
+  asked.shown();
+  expect(newer.live()).toBe(false);
+  // Shown requests only go forward: an older one shown late does not bring back one before it.
+  older.shown();
+  expect(newer.live()).toBe(false);
+  expect(asked.live()).toBe(true);
+  // Each line counts on its own.
+  expect(requestLine().ask().live()).toBe(true);
+});
+
+test('a stale list revision is refused', () => {
+  expect(STALE_LIST_NOTICE).toBe('SchrodingerBuild: 목록이 바뀌었습니다. 다시 고르세요.');
+  expect(isCurrentList({ gen: 5, rev: 2 }, 5, 2)).toBe(true);
+  expect(isCurrentList({ gen: 5, rev: 1 }, 5, 2)).toBe(false);
+  expect(isCurrentList({ gen: 5, rev: '2' }, 5, 2)).toBe(false);
+  expect(isCurrentList({ gen: 5, rev: 2.5 }, 5, 2)).toBe(false);
+  // Another view reuses the same indexes and starts its lists at revision 0: its generation tells them apart.
+  expect(isCurrentList({ gen: 4, rev: 0 }, 5, 0)).toBe(false);
+  expect(isCurrentList({ gen: '5', rev: 0 }, 5, 0)).toBe(false);
+  // The harness's `{ commit, file }` has neither: looked up in the list as it is.
+  expect(isCurrentList({}, 5, 2)).toBe(true);
+
+  const d: HistoryFile = { plainRel: 'a.txt', status: 'D', oldId: B_OLD };
+  const a: HistoryFile = { plainRel: 'b.txt', status: 'A', newId: B_NEW };
+  const c: HistoryFile = { plainRel: 'c.txt', status: 'A', newId: B_OLD };
+  const raw = [d, a, c];
+  const paired = [pairFile, c];
+  // The same list: no new revision.
+  expect(nextRev(raw, [d, a, c], 0)).toBe(0);
+  expect(nextRev(paired, [{ ...pairFile }, c], 3)).toBe(3);
+  // A pair comes, goes, or becomes another pair.
+  expect(nextRev(raw, paired, 0)).toBe(1);
+  expect(nextRev(paired, raw, 1)).toBe(2);
+  expect(nextRev(paired, [{ ...pairFile, plainRel: 'c.txt' }, a], 2)).toBe(3);
+  expect(nextRev(paired, [{ ...pairFile, percent: 80 }, c], 2)).toBe(3);
+});
+
+test('tree item ids take a list revision with the file index and nothing else', () => {
+  expect(treeItemId(4, 'f', 'cmp', '2.7')).toBe('4/f/cmp/2.7');
+  expect(treeItemId(4, 'f', 'cmp', 7)).toBe('4/f/cmp/7');
+  for (const bad of ['a.txt', '2.7.1', '2', '.7', '2.', '-1.2', '2.7 ']) expect(treeItemId(4, 'f', 'cmp', bad)).toBe('4/f/cmp/x');
+});
+
+test('a truncated or path-filtered result makes no pairs', () => {
+  const d: HistoryFile = { plainRel: 'a.txt', status: 'D', oldId: B_OLD };
+  const a: HistoryFile = { plainRel: 'b.txt', status: 'A', newId: B_NEW };
+  expect(shouldPair({ truncated: false, files: [d, a] }, false)).toBe(true);
+  expect(shouldPair({ truncated: true, files: [d, a] }, false)).toBe(false);
+  expect(shouldPair({ truncated: false, files: [d, a] }, true)).toBe(false);
+  // Nothing to pair without both sides.
+  expect(shouldPair({ truncated: false, files: [d, { ...d, plainRel: 'c.txt' }] }, false)).toBe(false);
+  expect(shouldPair({ truncated: false, files: [a, { plainRel: 'm.txt', status: 'M' }] }, false)).toBe(false);
+});
+
+test('a second expand returns the paired list', async () => {
+  const raw: HistoryChanges = {
+    commit: NEW,
+    shallow: false,
+    files: [
+      { plainRel: 'a.txt', status: 'D', oldId: B_OLD },
+      { plainRel: 'b.txt', status: 'A', newId: B_NEW },
+    ],
+    unreadable: 0,
+    unseen: 0,
+    skipped: 0,
+    truncated: false,
+  };
+  const kept = new Map<string, HistoryChanges>();
+  const pending = new Map<string, Promise<HistoryChanges | HistoryError | undefined>>();
+  const isErr = (v: HistoryChanges | HistoryError): v is HistoryError => 'error' in v;
+  let reads = 0;
+  const keptAtFollow: Array<HistoryChanges | undefined> = [];
+  const load = () =>
+    pairedLoad(
+      kept,
+      pending,
+      NEW,
+      async () => {
+        reads++;
+        return raw;
+      },
+      async (r) => ({ shown: { ...r, files: [pairFile] }, follow: () => keptAtFollow.push(kept.get(NEW)) }),
+      isErr,
+    );
+  const [first, again] = await Promise.all([load(), load()]);
+  expect(first).toEqual({ ...raw, files: [pairFile] });
+  expect(again).toBe(first);
+  // Kept before `follow` runs, so a later list it puts in place is not overwritten.
+  expect(keptAtFollow).toEqual([first]);
+  expect(await load()).toBe(first);
+  expect(reads).toBe(1);
+  expect(kept.get(NEW)?.files).toEqual([pairFile]);
+
+  // An error and a pairing that gave up (the view changed) are not kept: the next expand reads again.
+  const none = new Map<string, HistoryChanges>();
+  const failing = () => pairedLoad<HistoryChanges, HistoryError>(none, new Map(), NEW, async () => ({ error: 'busy' }), async (r) => ({ shown: r }), isErr);
+  expect(await failing()).toEqual({ error: 'busy' });
+  expect(await pairedLoad(none, new Map(), NEW, async () => raw, async () => undefined, isErr)).toBeUndefined();
+  expect(none.size).toBe(0);
+});
+
+test('the history summary counts renamed files', () => {
+  const view = { kind: 'branch' as const, commits: 2, files: 3, renamed: 1, unreadable: 0, more: false, truncated: false };
+  const summary = historySummary(view, undefined);
+  expect(summary.renamed).toBe(1);
+  expect(summary.files).toBe(3);
+  expect(typeof summary.renamed).toBe('number');
+});
+
+test('the commit view counts a pair as one file', () => {
+  const files = Array.from({ length: MAX_COMMIT_VIEW_FILES - 1 }, (_, k): HistoryFile => ({ plainRel: `m${k}.txt`, status: 'M' }));
+  // 101 entries before pairing, 100 after: the pair is one.
+  expect(commitViewRefusal(files.length + 2)).toBeDefined();
+  expect(commitViewRefusal([...files, pairFile].length)).toBeUndefined();
 });

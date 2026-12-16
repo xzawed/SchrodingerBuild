@@ -117,7 +117,7 @@ class FakeModel {
     if (generation !== this.#generation) return { error: 'no-session' };
     return commits.map((commit) => {
       const rev = this.revs.find((r) => r.commit === commit) as Rev;
-      const base = { commit, shallow: rev.shallow, files: rev.file === undefined ? [] : [rev.file], unreadable: 0, skipped: rev.skipped, truncated: false };
+      const base = { commit, shallow: rev.shallow, files: rev.file === undefined ? [] : [rev.file], unreadable: 0, unseen: 0, skipped: rev.skipped, truncated: false };
       return rev.shallow ? base : { ...base, parent: 'e'.repeat(40) };
     });
   });

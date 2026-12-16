@@ -11,8 +11,8 @@ import * as vscode from 'vscode';
 import { BlameRunner, type BlameResult, type BlameTarget } from './blame-run.js';
 import { workspaceFilePath } from './git-model.js';
 import type { GitScm } from './git-scm.js';
-import { GIT_SCHEME } from './git-scm-rules.js';
-import type { HistoryChanges, HistoryError, HistoryFile, HistoryModel } from './history-model.js';
+import { GIT_SCHEME, PAIR_NOTICE } from './git-scm-rules.js';
+import { HISTORY_PAIR_WAIT_MS, type HistoryChanges, type HistoryError, type HistoryFile, type HistoryModel, type HistoryPairing } from './history-model.js';
 import {
   type BufferOwner,
   HISTORY_COMMANDS,
@@ -28,14 +28,23 @@ import {
   commitViewRefusal,
   commitViewTitle,
   diffTitle,
+  fileDescription,
+  fileTooltip,
   formatWhen,
   headerLabel,
   historyErrorText,
+  type HistorySide,
+  historySides,
   historySummary,
+  isCurrentList,
+  nextRev,
+  pairedLoad,
   refLabel,
   remapDelay,
-  sharedLoad,
+  requestLine,
   shortId,
+  shouldPair,
+  STALE_LIST_NOTICE,
   treeItemId,
 } from './history-rules.js';
 import { workspaceRel } from './session.js';
@@ -64,12 +73,17 @@ function uriArg(arg: unknown): vscode.Uri | undefined {
   return vscode.Uri.from({ scheme: parts.scheme, authority: text(parts.authority), path: parts.path, query: text(parts.query), fragment: text(parts.fragment) });
 }
 
+/** A file node carries its list's revision: the menu commands get the node, and a stale one must not open another file. */
 type Node =
   | { kind: 'h' }
   | { kind: 'c'; commit: number }
-  | { kind: 'f'; commit: number; file: number }
+  | { kind: 'f'; commit: number; file: number; rev: number; gen: number }
   | { kind: 'm' }
   | { kind: 'e'; scope: string; index: number; text: string };
+
+type CompareList = { files: HistoryFile[]; unreadable: number; skipped: number; truncated: boolean; bases?: 'none' | 'one' | 'many' };
+
+const CMP = 'cmp';
 
 interface View {
   readonly generation: number;
@@ -81,10 +95,33 @@ interface View {
   more: boolean;
   /** "더 보기" is reading the next page: a second click does nothing (the same page would be added twice). */
   loadingMore: boolean;
-  /** Per commit id, loaded when the commit is expanded. A failure is not kept: the next expand asks again. */
+  /**
+   * Per commit id, loaded when the commit is expanded, paired (M10). A failure is not kept: the next expand asks again.
+   * The list from before pairing is never kept, so a second expand shows the pairs.
+   */
   readonly changes: Map<string, HistoryChanges>;
-  readonly compare?: { files: HistoryFile[]; unreadable: number; skipped: number; truncated: boolean; bases?: 'none' | 'one' | 'many' };
+  compare?: CompareList;
+  /** Per result (commit id, or `cmp`): its list's revision, up when pairing changes the list (M10 design 5.4). */
+  readonly revs: Map<string, number>;
+  /** Results whose pair notice was shown: once per screen. */
+  readonly noticed: Set<string>;
+  /** Settles when another view replaces this one or the view is reset: waits for this view's keys give up. */
+  readonly gone: Promise<void>;
+  readonly retire: () => void;
 }
+
+/** A view's `gone` and `retire`. */
+function viewEnd(): { gone: Promise<void>; retire: () => void } {
+  let retire!: () => void;
+  const gone = new Promise<void>((resolve) => (retire = resolve));
+  return { gone, retire };
+}
+
+const raceWait = <T>(work: Promise<T>, ms: number): Promise<T | 'waited'> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<'waited'>((resolve) => (timer = setTimeout(() => resolve('waited'), ms)));
+  return Promise.race([work, waited]).finally(() => clearTimeout(timer));
+};
 
 interface Blame {
   readonly target: BlameTarget;
@@ -103,6 +140,8 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   let runner: BlameRunner | undefined;
   let view: View | undefined;
   let generation = 0;
+  /** A log or comparison is dropped once a newer one has been shown. */
+  const requests = requestLine();
   /** The last ref list: names given to commands are looked up here, never sent to the host. */
   let refs: { head?: { commit: string; ref?: string }; refs: GitRef[] } | undefined;
   const blames = new Map<string, Blame>();
@@ -117,6 +156,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   // ---- session ---------------------------------------------------------------------------------
 
   const reset = (): void => {
+    view?.retire();
     view = undefined;
     refs = undefined;
     runner?.clear();
@@ -162,22 +202,99 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
    */
   const loading = new WeakMap<View, Map<string, Promise<HistoryChanges | HistoryError | undefined>>>();
   const loadChanges = (v: View, info: CommitInfo): Promise<HistoryChanges | HistoryError | undefined> => {
-    const kept = v.changes.get(info.id);
-    if (kept !== undefined) return Promise.resolve(kept);
     let pending = loading.get(v);
     if (pending === undefined) {
       pending = new Map();
       loading.set(v, pending);
     }
-    return sharedLoad(pending, info.id, async () => {
-      const m = current();
-      if (m === undefined || view !== v) return undefined;
-      const answer = await m.changes([info.id], v.plainRel);
-      if (view !== v) return undefined;
-      const changes = isError(answer) ? answer : (answer[0] ?? { error: 'failed' });
-      if (!isError(changes)) v.changes.set(info.id, changes);
-      return changes;
-    });
+    let m: HistoryModel | undefined;
+    return pairedLoad<HistoryChanges, HistoryError>(
+      v.changes,
+      pending,
+      info.id,
+      async () => {
+        m = current();
+        if (m === undefined || view !== v) return undefined;
+        const answer = await m.changes([info.id], v.plainRel);
+        if (view !== v) return undefined;
+        return isError(answer) ? answer : (answer[0] ?? { error: 'failed' });
+      },
+      async (raw) => {
+        const model = m as HistoryModel;
+        if (!shouldPair(raw, v.plainRel !== undefined)) return { shown: raw };
+        const live = () => view === v && current() === model;
+        const paired = await pairScreen(model, raw, live);
+        if (paired === undefined) return undefined;
+        return {
+          shown: { ...raw, files: paired.shown },
+          follow: () =>
+            paired.follow(v, info.id, live, (files) => {
+              const kept = v.changes.get(info.id);
+              if (kept !== undefined) v.changes.set(info.id, { ...kept, files });
+            }),
+        };
+      },
+      isError,
+    );
+  };
+
+  /**
+   * Pairs a result's D and A files for a screen (M10 design 5.4). `shown`: what to draw first, paired within
+   * HISTORY_PAIR_WAIT_MS or else from the reads so far (one-to-one identical pairs only). `follow`, called once that is
+   * drawn, puts each later, different list in place through `update` with the list's revision up, shows the pair
+   * notice once, and pairs again after a key change while the screen lasts. `live` says whether the screen is still
+   * the one asked for; `follow` takes the screen's own (a comparison's view is made after its pairs).
+   */
+  const pairScreen = async (
+    m: HistoryModel,
+    raw: { files: readonly HistoryFile[]; unseen: number },
+    live: () => boolean,
+  ): Promise<{ shown: HistoryFile[]; follow(v: View, key: string, liveAfter: () => boolean, update: (files: HistoryFile[]) => void): void } | undefined> => {
+    let alive = live;
+    const run = m.pairFiles(raw.files, raw.unseen, () => !alive());
+    const first = await raceWait(run.done, HISTORY_PAIR_WAIT_MS);
+    if (!alive()) return undefined;
+    let shown: readonly HistoryFile[];
+    if (first === 'waited') {
+      const partial = await run.partial();
+      if (!alive()) return undefined;
+      shown = partial?.files ?? raw.files;
+    } else {
+      shown = first?.files ?? raw.files;
+    }
+    return {
+      shown: [...shown],
+      follow: (v, key, liveAfter, update) => {
+        alive = liveAfter;
+        void (async () => {
+          let last = shown;
+          let pairing = run;
+          let result: HistoryPairing | undefined = first === 'waited' ? await pairing.done : first;
+          for (;;) {
+            if (!alive() || result === undefined) return;
+            const skip = result.skipped;
+            if ((skip === 'cap' || skip === 'unreadable') && !v.noticed.has(key)) {
+              v.noticed.add(key);
+              warn(PAIR_NOTICE[skip]);
+            }
+            const rev = v.revs.get(key) ?? 0;
+            const next = nextRev(last, result.files, rev);
+            if (next !== rev) {
+              last = result.files;
+              v.revs.set(key, next);
+              update([...result.files]);
+              tree.fire(undefined);
+            }
+            if (!result.waitingKeys) return;
+            // Given up with the view: the wait does not outlive it.
+            await m.whenKeysChange(pairing.since, v.gone);
+            if (!alive()) return;
+            pairing = m.pairFiles(raw.files, raw.unseen, () => !alive());
+            result = await pairing.done;
+          }
+        })().catch(() => {});
+      },
+    };
   };
 
   const fileAt = (commit: number, file: number): { file: HistoryFile; commitInfo?: CommitInfo } | undefined => {
@@ -194,11 +311,17 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
 
   const fileItem = (v: View, node: Extract<Node, { kind: 'f' }>, f: HistoryFile, scope: string): vscode.TreeItem => {
     const item = new vscode.TreeItem(f.plainRel, vscode.TreeItemCollapsibleState.None);
-    item.id = treeItemId(v.generation, 'f', scope, node.file);
-    item.description = f.status;
+    item.id = treeItemId(v.generation, 'f', scope, `${node.rev}.${node.file}`);
+    item.description = fileDescription(f);
+    const tooltip = fileTooltip(f);
+    if (tooltip !== undefined) item.tooltip = tooltip;
     item.iconPath = new vscode.ThemeIcon('file');
     item.contextValue = 'sbuild.history.file';
-    item.command = { command: HISTORY_COMMANDS.openChange, title: '변경 열기', arguments: [{ commit: node.commit, file: node.file }] };
+    item.command = {
+      command: HISTORY_COMMANDS.openChange,
+      title: '변경 열기',
+      arguments: [{ commit: node.commit, file: node.file, rev: node.rev, gen: node.gen }],
+    };
     return item;
   };
 
@@ -226,7 +349,9 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
           return item;
         }
         case 'f': {
-          const found = fileAt(node.commit, node.file);
+          // A row from a list since replaced (before the tree asks again) shows nothing rather than another file.
+          const key = v.kind === 'compare' ? CMP : v.commits[node.commit]?.id;
+          const found = key !== undefined && isCurrentList(node, v.generation, v.revs.get(key) ?? 0) ? fileAt(node.commit, node.file) : undefined;
           if (found === undefined) return new vscode.TreeItem('', vscode.TreeItemCollapsibleState.None);
           return fileItem(v, node, found.file, v.kind === 'compare' ? 'cmp' : v.commits[node.commit].id);
         }
@@ -252,7 +377,8 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
         if (v.kind === 'compare') {
           const c = v.compare;
           if (c !== undefined) {
-            top.push(...c.files.map((_, file): Node => ({ kind: 'f', commit: 0, file })));
+            const rev = v.revs.get(CMP) ?? 0;
+            top.push(...c.files.map((_, file): Node => ({ kind: 'f', commit: 0, file, rev, gen: v.generation })));
             const note = changesNote({ shallow: false, unreadable: c.unreadable, skipped: c.skipped, truncated: c.truncated });
             if (note !== undefined) top.push({ kind: 'e', scope: 'cmp', index: 0, text: note });
           }
@@ -268,23 +394,30 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       const changes = await loadChanges(v, info);
       if (changes === undefined) return [];
       if (isError(changes)) return [{ kind: 'e', scope: info.id, index: 0, text: historyErrorText(changes) }];
-      const out: Node[] = changes.files.map((_, file): Node => ({ kind: 'f', commit: node.commit, file }));
-      const note = changesNote(changes);
+      // The list as kept now: pairing may have replaced it since the load answered.
+      const shown = v.changes.get(info.id) ?? changes;
+      const rev = v.revs.get(info.id) ?? 0;
+      const out: Node[] = shown.files.map((_, file): Node => ({ kind: 'f', commit: node.commit, file, rev, gen: v.generation }));
+      const note = changesNote(shown);
       if (note !== undefined) out.push({ kind: 'e', scope: info.id, index: 0, text: note });
       return out;
     },
   };
 
   const show = (next: View): void => {
+    view?.retire();
     view = next;
     tree.fire(undefined);
     void vscode.commands.executeCommand(`${HISTORY_VIEW_ID}.focus`).then(undefined, () => {});
   };
 
   const openLog = async (m: HistoryModel, header: HistoryHeader, start: string, plainRel?: string): Promise<void> => {
+    const request = requests.ask();
     const page = await m.log(plainRel === undefined ? { start, skip: 0 } : { start, plainRel, skip: 0 });
+    // A dropped request says nothing, its error neither: the user is on the newer view.
+    if (current() !== m || !request.live()) return;
     if (isError(page)) return warn(historyErrorText(page));
-    if (current() !== m) return;
+    request.shown();
     generation++;
     show({
       generation,
@@ -296,6 +429,9 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       more: page.more,
       loadingMore: false,
       changes: new Map(),
+      revs: new Map(),
+      noticed: new Set(),
+      ...viewEnd(),
     });
   };
 
@@ -397,11 +533,21 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       if (how === undefined) return;
       mode = how.mode;
     }
+    const request = requests.ask();
     const result = await m.compare(a.commit, b.commit, mode);
+    if (current() !== m || !request.live()) return;
     if (isError(result)) return warn(historyErrorText(result));
-    if (current() !== m) return;
+    // Drawn with its pairs (M10 design 5.4): a log or comparison asked for meanwhile that shows first drops this one,
+    // whatever order they finish in; one that fails does not.
+    let files = result.files;
+    let paired: Awaited<ReturnType<typeof pairScreen>> = undefined;
+    if (shouldPair(result, false)) {
+      paired = await pairScreen(m, result, () => request.live() && current() === m);
+      if (paired === undefined) return;
+      files = paired.shown;
+    }
     generation++;
-    show({
+    const next: View = {
       generation,
       header: { kind: 'compare', a: a.name, b: b.name, mode, ...(result.bases === undefined ? {} : { bases: result.bases }) },
       kind: 'compare',
@@ -410,12 +556,20 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       loadingMore: false,
       changes: new Map(),
       compare: {
-        files: result.files,
+        files,
         unreadable: result.unreadable,
         skipped: result.skipped,
         truncated: result.truncated,
         ...(result.bases === undefined ? {} : { bases: result.bases }),
       },
+      revs: new Map(),
+      noticed: new Set(),
+      ...viewEnd(),
+    };
+    request.shown();
+    show(next);
+    paired?.follow(next, CMP, () => view === next && current() === m, (list) => {
+      if (next.compare !== undefined) next.compare.files = list;
     });
   };
 
@@ -436,17 +590,22 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     }
   };
 
-  const sides = (f: HistoryFile) => ({
-    left: f.oldId === undefined ? scm.docUri(f.plainRel) : scm.docUri(f.plainRel, f.oldId, f.oldCommit),
-    right: f.newId === undefined ? scm.docUri(f.plainRel) : scm.docUri(f.plainRel, f.newId, f.newCommit),
-  });
+  const docOf = (side: HistorySide): vscode.Uri => (side.oid === undefined ? scm.docUri(side.plainRel) : scm.docUri(side.plainRel, side.oid, side.commit));
+
+  /** A pair's left document is at its old path: the old blob decrypts only there (M10 design 5.4). */
+  const sides = (f: HistoryFile) => {
+    const both = historySides(f);
+    return { left: docOf(both.left), right: docOf(both.right) };
+  };
 
   /**
-   * The file of `{ commit, file }` (list indexes). A commit whose node was never expanded has its files read here, so
-   * the command works without the tree (the e2e harness calls it so).
+   * The file of `{ commit, file, rev, gen }` (list indexes, the list's revision and the view's generation). A commit
+   * whose node was never expanded has its files read here, so the command works without the tree (the e2e harness
+   * calls it so, without `rev` and `gen`). An argument from a list or a view that has changed since opens nothing
+   * (M10 design 5.4).
    */
   const fileArg = async (arg: unknown): Promise<HistoryFile | undefined> => {
-    const a = arg as { commit?: unknown; file?: unknown } | undefined;
+    const a = arg as { commit?: unknown; file?: unknown; rev?: unknown; gen?: unknown } | undefined;
     const v = view;
     if (v === undefined || a === undefined || !Number.isSafeInteger(a.commit) || !Number.isSafeInteger(a.file)) return undefined;
     const info = v.kind === 'compare' ? undefined : v.commits[a.commit as number];
@@ -458,12 +617,18 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
         return undefined;
       }
     }
-    return view === v ? fileAt(a.commit as number, a.file as number)?.file : undefined;
+    if (view !== v) return undefined;
+    const key = v.kind === 'compare' ? CMP : info?.id;
+    if (key !== undefined && !isCurrentList(a, v.generation, v.revs.get(key) ?? 0)) {
+      warn(STALE_LIST_NOTICE);
+      return undefined;
+    }
+    return fileAt(a.commit as number, a.file as number)?.file;
   };
 
   const openFileChange = async (f: HistoryFile): Promise<void> => {
     const { left, right } = sides(f);
-    await vscode.commands.executeCommand('vscode.diff', left, right, diffTitle(f.plainRel, f.oldCommit, f.newCommit));
+    await vscode.commands.executeCommand('vscode.diff', left, right, diffTitle(f.plainRel, f.oldCommit, f.newCommit, f.oldPlainRel));
   };
 
   const openChange = async (arg?: unknown): Promise<void> => {
@@ -503,7 +668,17 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     // Not the files the tree loaded: the whole commit, also in a file's history.
     const answer = await m.changes([info.id]);
     if (isError(answer)) return warn(historyErrorText(answer));
-    const files = answer[0]?.files ?? [];
+    const raw = answer[0];
+    let files: readonly HistoryFile[] = raw?.files ?? [];
+    // Opened once pairing has ended; a pair is one entry, also under the cap (M10 design 5.4). The view is not updated
+    // later, so a key that came during the reads is used at once.
+    if (raw !== undefined && shouldPair(raw, false)) {
+      const paired = await m.pairFilesSettled(raw.files, raw.unseen, () => current() !== m);
+      if (current() !== m) return;
+      files = paired?.files ?? raw.files;
+      const skip = paired?.skipped;
+      if (skip === 'cap' || skip === 'unreadable') warn(PAIR_NOTICE[skip]);
+    }
     const refusal = commitViewRefusal(files.length);
     if (refusal !== undefined) return warn(refusal);
     const resources = files.map((f) => {
@@ -743,15 +918,20 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     summary: () => {
       const v = view;
       let files = 0;
+      let renamed = 0;
       let unreadable = 0;
       let truncated = false;
+      const count = (list: readonly HistoryFile[]) => {
+        files += list.length;
+        renamed += list.filter((f) => f.status === 'R').length;
+      };
       if (v?.kind === 'compare') {
-        files = v.compare?.files.length ?? 0;
+        count(v.compare?.files ?? []);
         unreadable = v.compare?.unreadable ?? 0;
         truncated = v.compare?.truncated ?? false;
       } else if (v !== undefined) {
         for (const changes of v.changes.values()) {
-          files += changes.files.length;
+          count(changes.files);
           unreadable += changes.unreadable;
           truncated ||= changes.truncated;
         }
@@ -759,7 +939,16 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       const counts =
         v === undefined
           ? undefined
-          : { kind: v.kind, commits: v.commits.length, files, unreadable, more: v.more, truncated, ...(v.compare?.bases === undefined ? {} : { bases: v.compare.bases }) };
+          : {
+              kind: v.kind,
+              commits: v.commits.length,
+              files,
+              renamed,
+              unreadable,
+              more: v.more,
+              truncated,
+              ...(v.compare?.bases === undefined ? {} : { bases: v.compare.bases }),
+            };
       const active = vscode.window.activeTextEditor?.document.uri.toString();
       const blame = active === undefined ? undefined : blames.get(active);
       return historySummary(counts, blame === undefined ? undefined : { owners: blame.owners, walkOrder: blame.result?.walkOrder ?? [], waitingKeys: blame.waitingKeys });

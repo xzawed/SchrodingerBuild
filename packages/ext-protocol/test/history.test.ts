@@ -262,6 +262,8 @@ test('WS.historySummary is listed and the summary type has counts only', () => {
     view: 'compare',
     commits: 1,
     files: 2,
+    // Rename pairs among the files (M10): a count.
+    renamed: 1,
     unreadable: 0,
     more: false,
     truncated: false,

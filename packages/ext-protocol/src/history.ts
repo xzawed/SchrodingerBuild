@@ -139,7 +139,10 @@ export type HistoryBoundaryReason = (typeof HISTORY_BOUNDARY_REASONS)[number];
 export interface HistorySummary {
   view: 'none' | 'branch' | 'file' | 'compare';
   commits: number;
+  /** Files listed in the view; a rename pair is one. */
   files: number;
+  /** Rename pairs among `files` (M10): a count only, never a score or a path. */
+  renamed: number;
   unreadable: number;
   more: boolean;
   truncated: boolean;

@@ -77,8 +77,8 @@ export interface PairRun {
    */
   readonly done: Promise<PairResult | undefined>;
   /**
-   * Pairs from what has been read so far; anything not read yet is unread, so only one-to-one identical pairs form.
-   * Undefined when cancelled.
+   * One-to-one identical pairs from what has been read so far (design 5.3), even when every side has been read and
+   * `done` is still comparing. Undefined when cancelled.
    */
   partial(): Promise<PairResult | undefined>;
 }
@@ -159,9 +159,9 @@ export function startChangePairing(
     async partial(): Promise<PairResult | undefined> {
       const now = input();
       if (now === undefined || cancelled()) return undefined;
-      // Not read yet counts as unread, so this never runs past stage 1; it still yields, as `done` does.
+      // Marked incomplete, so this never runs past stage 1; it still yields and stops, as `done` does.
       try {
-        return await pairRenames(now, { yieldNow, cancelled });
+        return await pairRenames({ ...now, capped: true }, { yieldNow, cancelled });
       } catch {
         return cancelled() ? undefined : FAILED_RUN;
       }
