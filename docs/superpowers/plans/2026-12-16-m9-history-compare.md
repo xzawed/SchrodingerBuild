@@ -57,7 +57,7 @@
 | blame 결과 캐시 | (커밋, 평문 경로) 8개 | 설계 5.6 |
 | 꾸밈 | 같은 소유가 이어지는 줄 묶음마다 둘: 첫 줄 끝의 `after` 글(색 `editorCodeLens.foreground`)과, 묶음 전체의 호버. Task 1 S4에서 2000묶음이 0.14–0.15초에 걸렸고 스크롤 시간이 꾸밈이 없을 때와 같아 이대로 정했다 | 설계 5.6 "표시" |
 | 트리 보기 | `contributes.views.scm`의 `sbuild.history`("SchrodingerBuild 기록"). Task 1 S2에서 Cursor와 VS Code 1.150의 컨테이너 창에 보였고, 펼친 항목의 라벨과 `id`는 프로필에 남지 않았다 | 설계 5.5 |
-| 커밋 전체 보기 | 커밋 항목의 메뉴 "이 커밋의 모든 변경 열기"와 내부 명령 `sbuild.history.openCommit`이 그 커밋의 바뀐 파일을 `vscode.changes` 한 탭에 연다. 셋은 (작업 공간 URI, 옛 기록 문서, 새 기록 문서)이고 빈 쪽은 `openChange`와 같다. 탭 제목은 `<짧은 ID> 커밋의 변경`(제목·경로 없음). 파일이 `MAX_COMMIT_VIEW_FILES = 100`개를 넘으면 열지 않고 "파일이 많아(<수>개) 한 화면에 열지 않습니다. 파일마다 여세요"를 알린다. 비교 보기에는 두지 않는다. 편집기는 문서를 한꺼번에 청할 수 있다(S3에서 비교 2개에 공급자 호출 4번이 바로 왔다). 호스트의 `readObjects`는 한 번에 하나, 기다리는 줄 8개이고 그 뒤는 바로 `failed`라(`git-loop.ts`의 `MAX_QUEUED_READS`), 기록 모델이 blob 읽기를 `MAX_READ_OBJECTS`개씩 묶어 한 번에 한 호출만 보낸다(Task 7) | 설계 5.5, Task 1 S3(두 편집기에서 `TabInputTextMultiDiff` 하나로 열렸다). 상한은 재지 않은 값이다: 옛·새 200개를 8개씩 25번에 읽으면 S5 왕복(약 50 ms)으로 몇 초다. Task 11 H2가 잰다 |
+| 커밋 전체 보기 | 커밋 항목의 메뉴 "이 커밋의 모든 변경 열기"와 내부 명령 `sbuild.history.openCommit`이 그 커밋의 바뀐 파일 전부를 `vscode.changes` 한 탭에 연다. 트리에 읽어 둔 파일을 쓰지 않고 경로 없이 새로 읽으므로, 파일 기록의 커밋에서도 그 파일 하나가 아니라 커밋의 모든 변경이다. 셋은 (작업 공간 URI, 옛 기록 문서, 새 기록 문서)이고 빈 쪽은 `openChange`와 같다. 탭 제목은 `<짧은 ID> 커밋의 변경`(제목·경로 없음). 파일이 `MAX_COMMIT_VIEW_FILES = 100`개를 넘으면 열지 않고 "파일이 많아(<수>개) 한 화면에 열지 않습니다. 파일마다 여세요"를 알린다. 비교 보기에는 두지 않는다. 편집기는 문서를 한꺼번에 청할 수 있다(S3에서 비교 2개에 공급자 호출 4번이 바로 왔다). 호스트의 `readObjects`는 한 번에 하나, 기다리는 줄 8개이고 그 뒤는 바로 `failed`라(`git-loop.ts`의 `MAX_QUEUED_READS`), 기록 모델이 blob 읽기를 `MAX_READ_OBJECTS`개씩 묶어 한 번에 한 호출만 보낸다(Task 7) | 설계 5.5, Task 1 S3(두 편집기에서 `TabInputTextMultiDiff` 하나로 열렸다). 상한은 재지 않은 값이다: 옛·새 200개를 8개씩 25번에 읽으면 S5 왕복(약 50 ms)으로 몇 초다. Task 11 H2가 잰다 |
 | 트리 항목 `id` | `<세대>/<종류>/<커밋 ID 또는 cmp>/<순번>`. 종류는 `h`(머리), `c`(커밋), `f`(파일), `m`(더 보기), `e`(문구). 세대는 트리를 새로 채울 때마다 1씩 는다 | 설계 5.5. 평문이 없고, 커밋 ID가 범위라 트리 안에서 겹치지 않는다 |
 | 기록 문서 `query` | `h.<커밋 ID>.<blob ID>`. 빈 쪽은 M4와 같은 `empty` | M4 문서의 `query`(hex ID나 `empty`)와 섞이지 않는다 |
 | 문서의 커밋 | 새 쪽은 그 커밋, 옛 쪽은 견준 부모. 두 끝 비교는 A와 B, 갈라진 뒤 비교는 공통 조상과 B | 설계 5.5·5.6. blame이 그 문서의 판에서 시작한다 |
@@ -620,7 +620,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `sbuild.history.file(uri?: Uri)`: `/workspace` 아래 파일. 없으면 활성 편집기.
   - `sbuild.history.compare(args?: { a: string; b: string; mode: CompareMode })`: 전체 ref 이름 둘. 없으면 QuickPick. 이름은 `show`처럼 컨테이너에서 커밋 ID로 바꾼다.
   - `sbuild.history.openChange(item | { commit: number; file: number })`, `sbuild.history.compareWorkspace(…같음)`, `sbuild.history.openVersion(…같음, side?: 'old' | 'new')`: 색인은 지금 트리의 커밋 순번(비교 보기는 0)과 그 안의 파일 순번.
-  - `sbuild.history.openCommit(item | { commit: number })`: 지금 트리의 커밋 순번. 그 커밋의 파일을 아직 읽지 않았으면 먼저 읽는다(트리를 펼칠 때와 같다).
+  - `sbuild.history.openCommit(item | { commit: number })`: 지금 트리의 커밋 순번. 트리에 읽어 둔 파일을 쓰지 않고 `HistoryModel.changes([그 커밋])`을 경로 없이 부른다. 파일 기록의 커밋에서도 커밋의 모든 변경이다(그 커밋을 펼치면 그 파일만 보이는 것과 다르다).
   - `sbuild.history.blame(uri?: Uri)`: 작업 공간 파일이나 `sbuild-git:` 기록 문서. 켜져 있으면 끈다.
   - `WS.historySummary`(Task 2): 지금 트리와 활성 편집기의 blame을 센다.
 
@@ -691,7 +691,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | | 큐와 드라이버 | 통과 기준(설계 7.2) |
 |---|---|---|
 | H1 | 예제를 가져와 `src/main.txt`를 세 커밋으로 바꾸고 `hostGit commit` | `history`(`sbuild.history.file`)의 `commits`가 3이고, `historyOpen`(`openChange`)의 양쪽이 그 커밋과 부모의 평문 해시다 |
-| H2 | 두 번째 브랜치에서 바꾸고 병합 커밋을 만든다 | `history`(`sbuild.history.show`)에서 커밋을 펼친 파일의 탭 제목과 내용이 평문이다(해시로). 병합 커밋의 `historyOpen` 옛 쪽이 첫 부모의 판이다. 예제를 가져온 커밋(파일 100개, 순번은 템플릿이 정한다)의 `historyOpenCommit`이 비교 100, `stateSides` 0이고 걸린 시간을 적는다(설계 7.2 H2의 `[M9 스파이크]`) |
+| H2 | 두 번째 브랜치에서 바꾸고 병합 커밋을 만든다 | `history`(`sbuild.history.show`)에서 커밋을 펼친 파일의 탭 제목과 내용이 평문이다(해시로). 병합 커밋의 `historyOpen` 옛 쪽이 첫 부모의 판이다. 예제를 가져온 커밋(파일 100개, 순번은 템플릿이 정한다)의 `historyOpenCommit`이 비교 100, `stateSides` 0이고 걸린 시간을 적는다(설계 7.2 H2의 `[M9 스파이크]`). `sbuild.history.file`로 `src/main.txt`의 기록을 연 뒤 그 파일을 처음 더한 커밋의 `historyOpenCommit`도 그 커밋의 모든 파일 수다(파일 기록에서도 하나가 아니다) |
 | H3 | 두 브랜치 | `history`(`sbuild.history.compare`, `tips`와 `since-base`)의 `files`와 `bases`, 파일마다 `historyOpen`의 해시 |
 | H4 | `editUnsaved`로 저장하지 않은 편집 | `historyOpen`(`compareWorkspace`)의 양쪽 해시(작업 공간 쪽은 버퍼의 글) |
 | H5 | blame 예제 | `history`(`sbuild.history.blame`)의 `runs`가 같은 판의 평문 git 저장소에서 구한 `git blame --first-parent` 결과와 같다. 재암호화 커밋(H6의 `sbuild.rekey`)은 어느 묶음의 순위도 아니다. `editUnsaved`(`src/main-inserted.txt`)로 가운데에 한 줄을 넣으면 그 줄만 -1이고 나머지 묶음은 그대로다 |
