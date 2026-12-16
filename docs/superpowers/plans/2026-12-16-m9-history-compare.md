@@ -43,8 +43,14 @@
 | 환경에서 더 빼는 것 | `GIT_PAGER`, `PAGER`, `GIT_EXTERNAL_DIFF`, `GIT_DIFF_OPTS`, `GIT_REPLACE_REF_BASE`와 `GIT_TRACE`로 시작하는 모든 변수. M4 호출에도 똑같이 뺀다(`scrubbedGitEnv`) | 설계 5.2. 지금 M4 명령은 이것들을 쓰지 않으니 빼도 바뀌는 것이 없다 |
 | 이식 파일 | Task 1 S1이 정한다: `--no-replace-objects`가 끄면 그대로, 아니면 `GIT_GRAFT_FILE=<빈 훅 폴더 옆의 빈 파일>`, 그것도 안 되면 `info/grafts`가 있는 저장소에서 기록을 끈다(`unavailable`, `grafts`) | 설계 5.2 |
 | 커밋 목록 | `rev-list --skip=<n> --max-count=<쪽 크기 + 1> [--first-parent] --end-of-options <커밋> [-- <경로>]`. 경로는 파일 기록과 blame에만, `--first-parent`는 blame에만 준다. 하나 더 받아 `more`를 안다 | 설계 5.2 "걷기" |
-| 바뀐 항목 | 커밋 여럿은 `diff-tree --stdin -r --raw -z --no-abbrev --no-renames --no-ext-diff --no-textconv --root [--] [<경로>]` 한 번. 줄은 `<커밋> <첫 부모>`, 뿌리 커밋은 `<커밋>`만. 얕은 경계 커밋은 넣지 않는다. 응답 하나의 항목 합계는 `MAX_GIT_ENTRIES`이고, 넘으면 남은 커밋의 항목을 자르고 `truncated`. 두 커밋 비교는 명령줄 꼴 `diff-tree -r --raw -z … --end-of-options <옛> <새>` | 설계 5.2. `<뿌리> <빈 트리>` 줄은 fatal 128 |
+| 바뀐 항목 | 커밋 여럿은 `diff-tree --stdin -r --raw -z --no-abbrev --no-renames --no-ext-diff --no-textconv --root --always [--] [<경로>]` 한 번. 줄은 `<커밋> <첫 부모>`, 뿌리 커밋은 `<커밋>`만. `-z` 출력에서 커밋 ID는 NUL로 끝나고, `--always`가 바뀐 것이 없는 커밋의 머리도 내므로 입력한 커밋마다 레코드가 차례로 하나씩 온다(`--always`가 없으면 빈 커밋의 레코드가 빠진다). 얕은 경계 커밋은 넣지 않는다: 혼자 넣으면 `--root` 때문에 빈 트리와 견주어 모든 파일이 `A`로 나오고, 없는 부모와 짝지으면 끝 코드 128로 묶음 전체가 끝난다. 이 칸의 동작은 모두 2026-12-16 git 2.56에서 쟀다. 응답 하나의 항목 합계는 `MAX_GIT_ENTRIES`이고, 넘으면 남은 커밋의 항목을 자르고 `truncated`. 두 커밋 비교는 명령줄 꼴 `diff-tree -r --raw -z … --end-of-options <옛> <새>` | 설계 5.2. `<뿌리> <빈 트리>` 줄은 fatal 128 |
 | 짧은 ID | 앞 8자 | |
+| ref 목록 형식 | `for-each-ref --format=%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(refname)`. 필드는 NUL, 레코드는 줄바꿈으로 나눈다(ref 이름에는 제어 문자가 들어갈 수 없다) | 설계 5.2 |
+| 공통 조상 | `merge-base --all --end-of-options <A> <B>`. 끝 코드 0은 줄마다 ID, 1은 없음(`[]`), 그 밖은 실패다(없는 객체는 128, 2026-12-16 git 2.56 확인). 없으면 `since-base` 결과는 `bases: 'none'`, `base` 없음, 항목 0개다. 화면 문구는 "공통 조상 없음 — 두 끝 비교를 쓰세요" | 설계 5.2는 "공통 조상 없음"만 정했다 |
+| git 출력 상한 | 기록 명령은 `runGit`에 `maxBuffer: HISTORY_MAX_BUFFER`(64 MiB)를 준다(기본은 1 MiB). 넘으면(`overflow`) 온전한 레코드만 쓰고 `truncated` | 설계 5.8 |
+| 이름과 ref 이름의 상한 | 설계 5.8에 없는 값이다. 호스트가 이름·이메일을 `MAX_PERSON_CHARS` 바이트에서 UTF-8 경계로 자르고, `MAX_REF_CHARS` 바이트를 넘는 ref는 빼고 `truncated`로 표시한다. 컨테이너의 검증은 호스트가 보내지 않는 값만 거부한다 | Task 11이 설계 5.8에 `[M9 구현]`으로 적는다 |
+| 실패 이유의 대응 | 호스트의 `bad-args`는 컨테이너에서 `failed`다(컨테이너가 이미 검사한 인자이므로 판이 어긋났거나 결함이다). 나머지는 같은 이름이다. `busy`는 `withGit`의 기다리는 줄이 찬 때뿐이고, M4 `readObjects`가 그때 돌려주는 `failed`는 그대로 둔다 | 설계 5.3 |
+| `WS.historySummary`가 돌려주는 것 | 개수, 참·거짓, `ext-protocol`이 정한 코드(`view`, `bases`, 경계 까닭)뿐이다. AGENTS.md의 "돌려주는 값은 개수와 버전 번호뿐이다"를 Task 2가 "개수, 버전 번호, `ext-protocol`이 정한 코드뿐이다"로 고친다. 가져오기 결과(`reason`)가 이미 코드를 돌려준다 | AGENTS.md. 평문이 들어갈 자리가 없다 |
 | 날짜 | 작성자 시각을 그 커밋의 시간대로 `YYYY-MM-DD HH:mm (+0900)` | 커밋에 적힌 시간대를 쓰면 PC 시간대와 상관없다 |
 | 줄 비교 | `node-diff3`의 `diffIndices`. 줄은 끝의 `\n`까지 든 UTF-8 문자열 | 설계 9장. 이미 `@sbuild/sync`의 의존성(MIT)이라 번들 크기가 늘지 않는다 |
 | blame 다시 맞춤 간격 | 버퍼가 바뀐 뒤 300 ms 조용하면 | 설계 5.6 "수백 ms" |
@@ -66,7 +72,7 @@
 - **Grok:** PR마다 변경분을 읽기 전용으로 교차 검토한다(`grok_build_plan`, PR 머리의 별도 worktree, `.superpowers/review/`). Task 3·4의 구문 분석 시험 자료와 Task 6의 성질 시험 자료는 Grok에 맡길 수 있다(`grok_build_delegate`, `worktree: true`). 맡긴 결과는 Claude가 검토해 커밋한다.
 - **요청자에게 묻는 것:** 설계 5.11의 멈춤 조건에 걸릴 때만이다. 그때는 다른 방법으로 바꾸지 않고 결과와 선택지를 낸다.
 - **병합:** CI 통과, Grok 검토 반영, Cursor 승인 뒤 `gh pr merge <N> --merge`. 요청자가 M9 PR의 병합을 허락했다(2026-12-16, 설계 10장). Approval Agent가 `Risk: high`로 보면 그 허락을 병합 전에 PR 댓글로 남긴다.
-- **순서:** 1 → 2 → {3 → 4 → 5}와 6과 7은 함께 진행할 수 있다(파일이 겹치지 않는다. 판 올림은 먼저 병합된 PR 뒤에 `master`를 받아 다시 올린다) → 8은 6·7 뒤 → 9는 8 뒤 → 10은 5·9 뒤 → 11.
+- **순서:** 1 → 2 → {3 → 4 → 5}와 {6 → 7}은 함께 진행할 수 있다(두 줄은 파일이 겹치지 않는다. 7은 6의 `encryptRepoPath`를 쓴다. 판 올림은 먼저 병합된 PR 뒤에 `master`를 받아 다시 올린다) → 8은 7 뒤 → 9는 8 뒤 → 10은 5·9 뒤 → 11.
 - **Docker와 편집기를 쓰는 단계**(Task 1, 10, 11)는 CLAUDE.md "가상화 자원"과 "실측(e2e)"을 따른다. 자원에는 `project=SchrodingerBuild` 라벨이나 `sbuild-` 접두사를 붙이고 그것으로 골라 지운다. 편집기는 한 번에 하나, 격리 프로필로만 띄운다.
 
 ## Global Constraints
@@ -155,7 +161,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
 **Files:**
 - Create: `packages/ext-protocol/src/history.ts`, `packages/ext-protocol/test/history.test.ts`
-- Modify: `packages/ext-protocol/src/index.ts`(다시 내보내기), `packages/ext-protocol/src/git.ts`(머리 주석: 기록 명령의 방향과 내용), `packages/ext-workspace/package.json`(판)
+- Modify: `packages/ext-protocol/src/index.ts`(다시 내보내기), `packages/ext-protocol/src/git.ts`(머리 주석: 기록 명령의 방향과 내용), `packages/ext-workspace/package.json`(판), `AGENTS.md`("계획에서 정한 값"의 `WS.historySummary` 줄)
 
 **Interfaces:**
 - Produces (`@sbuild/ext-protocol`):
@@ -208,16 +214,23 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   export function parseChangesResult(raw: unknown): ChangesResult | undefined;
   export function parseCompareResult(raw: unknown): CompareResult | undefined;
 
+  // The same members as @sbuild/sync's BlameBoundaryReason. sync does not depend on ext-protocol; Task 8 pins the
+  // equality with a type test.
+  export const HISTORY_BOUNDARY_REASONS = ['destroyed', 'no-key', 'missing', 'not-text', 'too-large', 'path-or-damaged',
+    'walk-limit', 'shallow', 'not-regular', 'gap', 'failed'] as const;
+  export type HistoryBoundaryReason = (typeof HISTORY_BOUNDARY_REASONS)[number];
+
   // WS.historySummary = 'sbuild.ws.historySummary': () => HistorySummary. Counts and codes only (AGENTS.md: what
   // sbuild-workspace returns to the UI). For the e2e harness, like WS.gitSummary.
   export interface HistorySummary {
     view: 'none' | 'branch' | 'file' | 'compare';
     commits: number; files: number; unreadable: number; more: boolean; truncated: boolean;
     bases?: 'none' | 'one' | 'many';
+    docs: { open: number; gone: number }; // open sbuild-git history documents, and how many read the gone text
     // The active editor's blame. runs: [line count, owner rank] per run of equal owners, top to bottom. The rank is
     // the owning commit's place among the commits that own a line, newest first (0); -1 uncommitted, -2 a boundary.
     // A commit that owns no line (re-encryption) has no rank, so a plain git blame of the same versions compares.
-    blame?: { lines: number; uncommitted: number; boundary: number; boundaryReason?: string; waitingKeys: boolean;
+    blame?: { lines: number; uncommitted: number; boundary: number; boundaryReason?: HistoryBoundaryReason; waitingKeys: boolean;
               runs: Array<[number, number]> };
   }
   ```
@@ -234,9 +247,9 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `a shallow commit change has no entries and no parent`
   - `failures carry a known reason, and unavailable carries why`
   - `ids in one result share one length`
-  - `WS.historySummary is listed and the summary type has counts only`: `WS`에 `historySummary`가 있고, 시험이 `HistorySummary`의 모든 필드가 숫자·불리언·정한 코드(`view`, `bases`, `BlameBoundaryReason`의 값)인지 본다.
+  - `WS.historySummary is listed and the summary type has counts only`: `WS`에 `historySummary`가 있고, 시험이 `HistorySummary`의 모든 필드가 숫자·불리언·정한 코드(`view`, `bases`, `HISTORY_BOUNDARY_REASONS`)인지 본다.
 - [ ] **Step 2: 실패 확인.** `pnpm --filter @sbuild/ext-protocol test test/history.test.ts` → FAIL.
-- [ ] **Step 3: 구현.** `history.ts`에 위 형식과 검증. `index.ts`에서 다시 내보내고 `WS`에 `historySummary`를 더한다. `git.ts` 머리 주석에 "기록 명령은 컨테이너 → 호스트로 내준 커밋 ID와 암호화된 경로를, 호스트 → 컨테이너로 커밋 메타데이터, 커밋·blob ID, 암호화된 경로, 개수를 나른다"를 더한다. `sbuild-workspace` 판을 올린다.
+- [ ] **Step 3: 구현.** `history.ts`에 위 형식과 검증. `index.ts`에서 다시 내보내고 `WS`에 `historySummary`를 더한다. `git.ts` 머리 주석에 "기록 명령은 컨테이너 → 호스트로 내준 커밋 ID와 암호화된 경로를, 호스트 → 컨테이너로 커밋 메타데이터, 커밋·blob ID, 암호화된 경로, 개수를 나른다"를 더한다. `sbuild-workspace` 판을 올린다. AGENTS.md의 "돌려주는 값은 개수와 버전 번호뿐이다"를 "계획에서 정한 값"대로 고친다.
 - [ ] **Step 4: 통과 확인.** Step 2 명령, `pnpm typecheck` → PASS.
 - [ ] **Step 5: 커밋.** `feat(ext-protocol): M9 Task 2 기록 명령 형식`.
 
@@ -266,12 +279,12 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - 모두 실패하면 던진다(오류 이름만 `GitOutputError`). 메시지에 경로·ID를 넣지 않는다.
 
 - [ ] **Step 1: 실패하는 시험.** 실제 git으로 scratch 저장소를 만들어 시험한다(M4 `host-git.test.ts`의 도우미를 쓴다).
-  - `every history call carries the M4 guard and the history guard`: `runGit`을 감싼 기록기로 모든 호출의 인자에 `--no-pager`, `--no-replace-objects`, `-c gc.auto=0`, M4 막음이 있고, 컨테이너가 준 커밋 앞에 `--end-of-options`, 경로 앞에 `--`가 있는지. 숫자가 `--skip=<n>`·`--max-count=<n>` 꼴로만 가는지.
+  - `every history call carries the M4 guard and the history guard`: `runGit`을 감싼 기록기로 모든 호출의 인자에 `--no-pager`, `--no-replace-objects`, `-c gc.auto=0`, M4 막음이 하위 명령 이름보다 앞에 있고, 컨테이너가 준 커밋 앞에 `--end-of-options`, 경로 앞에 `--`가 있는지. 숫자가 `--skip=<n>`·`--max-count=<n>` 꼴로만 가는지. `maxBuffer`가 `HISTORY_MAX_BUFFER`인지.
   - `planted programs do not run`: Task 1 S1의 심은 설정(최종 목록)을 시험 저장소와 `GIT_CONFIG_GLOBAL`에 두고 `readRefs`·`revList`·`readCommits`를 부른 뒤 표지 폴더가 비어 있다.
   - `scrubbedGitEnv drops pager, external diff, trace and replace variables`: `GIT_PAGER`, `PAGER`, `GIT_EXTERNAL_DIFF`, `GIT_DIFF_OPTS`, `GIT_REPLACE_REF_BASE`, `GIT_TRACE`, `GIT_TRACE2_EVENT`, `git_trace_packet`(대소문자)를 뺀다.
   - `readRefs lists HEAD, branches, remotes and tags`: 겹친 태그(태그를 가리키는 태그)는 커밋까지 벗기고, 가벼운 태그는 그대로, 트리를 가리키는 태그는 뺀다. `refs/notes/`, `refs/stash`, `refs/replace/`는 나오지 않는다.
   - `refs of a repository without commits has no head`, `detached HEAD has a commit and no ref`
-  - `refs past MAX_REFS are cut and marked`
+  - `refs past MAX_REFS are cut and marked`, `a ref name over MAX_REF_CHARS is left out and marked`, `names and emails are cut at MAX_PERSON_CHARS on a UTF-8 boundary`
   - `revList pages with skip and count and reports more`: 커밋 7개 저장소에서 `count: 3`이면 3, 3, 1개와 `more` true, true, false.
   - `file history selects like git log -- <path>`: 병합이 한쪽을 그대로 고른 저장소(이 계획을 쓸 때 잰 모양: `-X theirs` 병합)에서 `firstParent: false`면 `git log --format=%H -- <경로>`와 같고, `firstParent: true`면 `git log --first-parent --format=%H -- <경로>`와 같다.
   - `parseCommitObject reads headers until the first blank line`: 이어지는 `gpgsig` 줄은 버리고, `mergetag`도 버리고, `encoding ISO-8859-1`이어도 UTF-8로 읽고(읽히지 않는 바이트는 U+FFFD), 메시지 안의 NUL을 그대로 둔다. 머리줄이 깨졌으면 `undefined`.
@@ -282,7 +295,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `readBlobs ignores replace refs`(`host-git.test.ts`): `git replace`로 바꾼 blob을 읽으면 원래 바이트다.
 - [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-ui test test/host-history.test.ts test/host-git.test.ts` → FAIL.
 - [ ] **Step 3: 구현.**
-  - `readRefs`: `for-each-ref --format=<고정 형식> refs/heads refs/remotes refs/tags`(`%(objectname) %(objecttype) %(*objectname) %(*objecttype) %(refname)`을 NUL로 나눈다). `refs/remotes/<원격>/HEAD` 같은 심볼릭 ref도 끝이 커밋이면 넣는다. HEAD는 "계획에서 정한 값"의 두 명령.
+  - `readRefs`: `for-each-ref`("계획에서 정한 값"의 형식) `refs/heads refs/remotes refs/tags`. `refs/remotes/<원격>/HEAD` 같은 심볼릭 ref도 끝이 커밋이면 넣는다. HEAD는 "계획에서 정한 값"의 두 명령.
   - `revList`: "계획에서 정한 값"의 인자. 출력은 줄마다 ID 하나다.
   - `readCommits`: `cat-file --batch`(M4 `readBatch`처럼 크기로 틀을 맞춘다). 커밋이 아닌 객체와 없는 ID는 `missing`.
 - [ ] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter sbuild-ui typecheck` → PASS.
@@ -307,19 +320,21 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   ```
 
 - [ ] **Step 1: 실패하는 시험.**
+  - `planted programs do not run for diff-tree and merge-base`: Task 3과 같은 심은 설정(`diff.external`, textconv, `diff.<드라이버>.command`, 내장 이름의 별칭 포함)에서 `diffCommits`·`diffTwo`·`mergeBases`를 부른 뒤 표지 폴더가 비어 있다.
   - `diffCommits compares a commit with its first parent and a root with the empty tree in one batch`: 뿌리, 보통 커밋, 병합을 한 `--stdin`에 넣는다. 병합은 첫 부모와의 차이다. 뿌리는 `A`만이다(`<뿌리> <빈 트리>` 줄을 쓰지 않는다).
   - `files under folders are listed`(`-r`)
   - `one changes response holds at most MAX_GIT_ENTRIES entries in total`: 커밋 셋이 각 6000개를 바꾸면 첫째는 온전하고, 둘째는 4000개에서 잘리고, 셋째는 항목 없이 `truncated: true`다(작은 상한을 주입해도 된다).
-  - `shallow boundary commits never enter the batch`: 얕은 클론의 경계 커밋을 섞어도 묶음이 끝나지 않고, 그 커밋은 `diffCommits`에 오지 않는다(Task 5가 거른다는 것은 Task 5 시험).
+  - `a missing parent fails the batch`: 얕은 클론의 경계 커밋을 `<커밋> <없는 부모>`로 넣으면 `diffCommits`가 던진다(빈 트리와 견준 결과를 돌려주지 않는다). 경계 커밋을 묶음 밖에 두는 것은 Task 5 시험이다.
+  - `a commit without changes still has its record`(`--always`): 빈 커밋을 사이에 넣어도 레코드가 입력 차례와 맞는다.
   - `submodule and symlink rows are counted, not passed`: `160000`·`120000` 끼리의 바뀜은 `skipped`. 링크 → 일반 파일은 `T`와 `newId`만, 일반 파일 → 링크는 `T`와 `oldId`만.
   - `a path filter returns only that path and counts a non-regular change`: blame용으로 경로를 주면 그 경로의 항목 하나나 없음이고, 양쪽 모두 일반 파일이 아니면 `skipped: 1`.
   - `paths that are not repo paths are counted`: 평문 `.sbtmp-x`가 아닌, `isRepoPath`를 지나지 못하는 경로(시험 저장소에서는 만들 수 없으면 `parseRawDiff`로)는 `skipped`.
   - `entries past MAX_GIT_ENTRIES are cut and marked`, `output over the cap keeps complete records`(작은 상한을 주입한다)
-  - `mode-only changes are M with the same id`
-  - `diffTwo lists the difference of two tips`, `mergeBases has none, one or many`: 공통 조상이 없는 두 뿌리, 하나, 둘(엇갈린 병합)
+  - `mode-only changes are M with the same id`, `executable files are regular`(`100755`), `an all-zero id reads as absent`
+  - `diffTwo lists the difference of two tips`, `mergeBases has none, one or many`: 공통 조상이 없는 두 뿌리, 하나, 둘(엇갈린 병합). 없는 객체(끝 코드 128)는 "없음"이 아니라 던진다
   - `a commit whose parent is missing is a shallow boundary`: `git clone --depth 2`한 저장소에서 경계 커밋의 부모가 `existing`에 없다.
 - [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-ui test test/host-history.test.ts` → FAIL.
-- [ ] **Step 3: 구현.** 인자는 "계획에서 정한 값"의 바뀐 항목 줄 그대로다. `-z` 출력의 커밋 ID 줄로 쌍을 나눈다. 0으로 된 ID는 "없음"이다.
+- [ ] **Step 3: 구현.** 인자는 "계획에서 정한 값"의 바뀐 항목 줄 그대로다. `-z` 출력은 NUL로 끝나는 커밋 ID 뒤에 그 커밋의 항목이 오고, 입력한 커밋마다 레코드가 차례로 하나씩이다. 0으로 된 ID는 "없음"이다. `mergeBases`는 끝 코드 1만 "없음"이다.
 - [ ] **Step 4: 통과 확인.** Step 2 명령 → PASS.
 - [ ] **Step 5: 커밋.** `feat(ext-ui): M9 Task 4 바뀐 항목과 두 커밋 비교`.
 
@@ -371,6 +386,9 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `a result that arrives after dispose is no-session and issues nothing`
   - `log lines carry counts only`: 로그 줄에 시험 자료의 경로, 커밋 ID, 제목, 이메일, ref 이름이 없다(`git history log: commits=3 more=true` 꼴).
   - `bad shapes are bad-args without git`
+  - `one unissued commit fails the whole request`: `changes`의 커밋 가운데 하나라도 내주지 않은 것이면 git을 부르지 않고 `unknown-commit`이다.
+  - `shallow boundary commits are answered shallow and never sent to diffCommits`: `existing`이 첫 부모를 모른다고 하면 그 커밋은 `shallow: true`, 항목 0개이고, `diffCommits`가 받은 쌍에 없다. `parent` 없이 가는 것은 부모가 하나도 없는 뿌리 커밋뿐이다.
+  - `since-base with no merge base has no entries`: `bases: 'none'`, `base` 없음, 항목 0개, `diffTwo`를 부르지 않는다.
 - [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-ui test test/history-loop.test.ts test/git-loop.test.ts` → FAIL.
 - [ ] **Step 3: 구현.**
   - `HistoryLoop`의 각 명령: 인자 검증 → 커밋이 내준 것인지 → `withGit`에서 `support`(세션마다 한 번 기억) → 호스트 함수 → 결과의 커밋과 blob을 내준 집합에 더함 → 개수 로그.
@@ -420,6 +438,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `blameLines keeps line ends`: `"a\r\nb"` → `["a\r\n", "b"]`. NUL이 든 것이나 잘못된 UTF-8은 `not-text`, `MAX_MERGE_BYTES` 초과나 `MAX_MERGE_LINES` 초과는 `too-large`.
   - `a linear history attributes each line to the commit that last changed it`
   - `a re-encryption commit attributes no line`: 같은 줄로 `step`하면 아무 줄도 그 커밋 것이 아니다.
+  - `a delete-only commit owns no line`: 부모 판이 지금 판에 줄을 더한 것이면 아무 줄도 그 커밋 것이 아니다.
+  - `lines a merge brought from its second parent belong to the merge`: 첫 부모 판에 없는 줄은 병합 커밋의 것이다.
   - `a created file ends the walk`: `step(c, undefined)` 뒤 남은 줄이 모두 `c`이고 `pending`이 0.
   - `stop marks remaining lines with the reason and never the last commit`
   - `owners with pendingAs shows a boundary but the walk goes on`: `owners('walk-limit')` 뒤에도 `step`이 남은 줄을 옮긴다.
@@ -428,7 +448,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `properties`(설계 5.6 "맞음의 기준"): 무작위 판 사슬 200개에서 (1) 커밋 C의 것으로 칠한 줄은 C의 판에 있고 `unchangedMap`으로 C의 첫 부모 판에서 온 줄이 아니다, (2) 같은 입력은 같은 결과, (3) 줄을 한 꼴로만 나눌 수 있는 시험 자료 셋에서 `git blame --first-parent --porcelain`의 평문 결과와 같다(시험이 scratch 저장소를 만들어 git으로 잰다).
   - `encryptRepoPath is the inverse of decryptRepoPath`(`git-engine.test.ts`): 특수 문자 이름 포함. NFC가 아닌 이름, `\`가 든 이름, `.git` 아래, 멈춘 엔진은 `undefined`.
 - [ ] **Step 2: 실패 확인.** `pnpm --filter @sbuild/sync test test/blame.test.ts test/git-engine.test.ts` → FAIL.
-- [ ] **Step 3: 구현.** `unchangedMap`은 `diffIndices(old, new)`의 바뀐 구간 밖의 줄을 차례로 짝짓는다. `BlameWalk`는 대상 줄마다 (소유, 지금 판의 줄 번호)를 들고, `step`마다 `unchangedMap(parent, 지금 판)`으로 옮긴다. `encryptRepoPath`는 `encryptRel(plainRel, false)` 뒤 `neverSynced`를 거른다.
+- [ ] **Step 3: 구현.** `unchangedMap`은 `diffIndices(old, new)`의 바뀐 구간 밖의 줄을 차례로 짝짓는다. 구간은 `buffer1: [시작, 길이]`, `buffer2: [시작, 길이]`이고 시작은 0부터 센 줄 번호다(4.0.0에서 잼: `[a,b,c,d]` → `[a,x,c,d,e]`는 `[1,1]/[1,1]`과 `[4,0]/[4,1]`). `BlameWalk`는 대상 줄마다 (소유, 지금 판의 줄 번호)를 들고, `step`마다 `unchangedMap(parent, 지금 판)`으로 옮긴다. `encryptRepoPath`는 `encryptRel(plainRel, false)` 뒤 `neverSynced`를 거른다. 던지지 않는다: 멈춘 엔진(`requireKey`의 `Stopped`)도 `undefined`다(`decryptRepoPath`와 같다).
 - [ ] **Step 4: 통과 확인.** Step 2 명령, 판마다 1만 줄 200판의 시간을 시험 출력으로 적고(실패 조건 아님), `pnpm typecheck` → PASS.
 - [ ] **Step 5: 커밋.** `feat(sync): M9 Task 6 줄 비교와 blame 걷기`.
 
@@ -458,7 +478,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   export class HistoryModel {
     constructor(engine: Pick<EngineLike, 'readGitObject' | 'decryptRepoPath' | 'encryptRepoPath'>, host: HistoryHost, onChange: () => void);
     refs(): Promise<{ head?: { commit: string; ref?: string }; refs: GitRef[]; truncated: boolean } | HistoryError>;
-    log(p: { start: string; plainRel?: string; skip: number; firstParent?: boolean }): Promise<{ commits: CommitInfo[]; more: boolean } | HistoryError>;
+    log(p: { start: string; plainRel?: string; skip: number; firstParent?: boolean }): Promise<{ commits: CommitInfo[]; more: boolean } | HistoryError>; // firstParent: false when omitted
     changes(commits: readonly string[], plainRel?: string): Promise<HistoryChanges[] | HistoryError>;
     compare(a: string, b: string, mode: CompareMode): Promise<{ base?: string; bases?: 'none' | 'one' | 'many'; files: HistoryFile[]; unreadable: number; skipped: number; truncated: boolean } | HistoryError>;
     object(oid: string, plainRel: string): Promise<ObjectView>;
@@ -480,6 +500,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `unknown from readObjects reads as gone with the history text`: 호스트가 내준 집합에서 밀려난 ID.
   - `versions reports waiting keys and destroyed versions`: 없는 판은 `waiting-keys`(엔진의 없는 판 목록에 들어간다), 파기 통보 뒤에는 `unreadable destroyed`. `whenKeysChange`는 다음 `keysChanged`에 풀린다.
   - `results with a different id length or a malformed shape are failed`
+  - `host failures map to container errors`: 호스트의 `bad-args`는 `failed`, 나머지는 같은 이름("계획에서 정한 값")이다.
   - `clear drops the table, caches and names, and a read in flight does not cache`
 - [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-workspace test test/history-model.test.ts` → FAIL.
 - [ ] **Step 3: 구현.** M4 `GitModel`의 `fetchObjects`, `decrypt`, `REJECTED` 대응과 같은 규칙을 쓴다(공유할 함수는 `git-model.ts`에서 내보낸다). 기록 표와 이름 캐시는 각 65,536개, 오래된 것부터 버린다.
@@ -509,6 +530,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     readonly lines: readonly string[];       // the target version, for mapBuffer
     readonly commits: ReadonlyMap<string, CommitInfo>;
     readonly canContinue: boolean;           // stopped at walk-limit
+    readonly whole?: BlameBoundaryReason;    // the target version (HEAD's, for the workspace file) is unreadable: every line is this boundary, no walk
   }
   export class BlameRunner {
     constructor(model: HistoryModel, opts?: { yieldNow?: () => Promise<void> });
@@ -522,7 +544,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - [ ] **Step 1: 실패하는 시험.** 가짜 `HistoryModel`로 기록을 꾸민다.
   - `the walk pages through first-parent changes of the path`: `log`를 `{ start, plainRel, firstParent: true, skip }`로 50개씩, `changes`를 그 쪽의 커밋으로 부른다.
   - `keys are gathered before waiting`: 판 셋이 서로 다른 없는 키 판이면 셋을 모두 읽은 뒤 한 번만 기다리고(`onWaiting` 한 번), `whenKeysChange` 뒤 이어 걷는다.
-  - `recreated files stop at the recreating commit`, `a symlink that became a file stops at that commit`, `a file that became a symlink before is a not-regular boundary`
+  - `recreated files stop at the recreating commit`, `a symlink or a submodule that became a file stops at that commit`
+  - `a skipped non-regular change is a not-regular boundary, checked before continuity`: 그 경로의 변경이 `skipped`면 새 쪽 blob이 달라도 `gap`이 아니라 `not-regular`다.
+  - `an unreadable target version is a whole boundary`: 대상 판(작업 공간이면 HEAD 판)이 없거나, 텍스트가 아니거나, 상한을 넘으면 `whole`이 그 까닭이고 걷지 않는다.
+  - `the boundary reasons equal the protocol's`: `expectTypeOf<BlameBoundaryReason>().toEqualTypeOf<HistoryBoundaryReason>()`.
   - `boundaries carry their reason`: 파기된 판(`destroyed`), 서버가 주지 않는 판(`no-key`), 없는 blob(`missing`), 텍스트 아님, 판 상한, 경로가 다름, 얕은 경계, 다음 판의 새 쪽 blob이 지금 판과 다름(`gap`).
   - `the walk limit stops at 200 versions or 32 MiB and continue resumes`: 이어 걷기 뒤의 결과가 한 번에 걸은 결과와 같다.
   - `a workspace target whose path is not in HEAD is noFile`: 쪽의 첫 커밋이 지운 커밋이거나 커밋이 없다.
@@ -530,7 +555,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `a walk stops when the model is cleared, also while waiting for keys`: 결과는 `no-session`이고 표에 남지 않는다.
   - `results are kept for 8 targets`
 - [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-workspace test test/blame-run.test.ts` → FAIL.
-- [ ] **Step 3: 구현.** 걷기는 설계 5.6 1–5번 그대로다. 판의 평문은 `model.versions`로 쪽마다 한꺼번에 읽는다(키 판이 한 번에 모인다). `yieldNow` 기본값은 `setImmediate`의 Promise다.
+- [ ] **Step 3: 구현.** 걷기는 설계 5.6 1–5번 그대로다. 판마다 보는 차례: (1) 그 경로의 변경이 `skipped`면 `not-regular`, (2) 새 쪽 blob이 지금 판과 다르면 `gap`, (3) 옛 쪽에 일반 파일이 없으면(설계 5.6 4번) 남은 줄은 그 커밋의 것이고 끝, (4) 옛 판 읽기의 경계, (5) `step`. 판의 평문은 `model.versions`로 쪽마다 한꺼번에 읽는다(키 판이 한 번에 모인다). `yieldNow` 기본값은 `setImmediate`의 Promise다.
 - [ ] **Step 4: 통과 확인.** Step 2 명령 → PASS.
 - [ ] **Step 5: 커밋.** `feat(ext-workspace): M9 Task 8 blame 실행기`.
 
@@ -572,14 +597,17 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   export function remapDelay(lastEditAt: number, now: number): number;      // 0 once quiet for REMAP_QUIET_MS
   export function historySummary(
     view: { kind: 'branch' | 'file' | 'compare'; commits: number; files: number; unreadable: number; more: boolean; truncated: boolean; bases?: 'none' | 'one' | 'many' } | undefined,
-    blame: { owners: ReadonlyArray<BlameOwner | { kind: 'uncommitted' }>; walkOrder: readonly string[]; waitingKeys: boolean } | undefined,
+    blame: { owners: ReadonlyArray<BlameOwner | { kind: 'uncommitted' }>; walkOrder: readonly string[]; waitingKeys: boolean } | undefined, // walkOrder: the walk's commits, newest first
+    docs: { open: number; gone: number },
   ): HistorySummary;
+  // noFile: every buffer line uncommitted. whole: every buffer line that boundary. Otherwise mapBuffer.
+  export function bufferOwners(result: Pick<BlameResult, 'noFile' | 'whole' | 'owners' | 'lines'>, bufferLines: readonly string[]): Array<BlameOwner | { kind: 'uncommitted' }>;
   ```
 
 - Produces (명령의 인자. 메뉴와 트리가 주는 것에 더해, 하네스가 평문 없이 부를 수 있게):
-  - `sbuild.history.show(ref?: string)`: 전체 ref 이름(`refs/heads/main`). 없으면 QuickPick, 기본 HEAD.
+  - `sbuild.history.show(ref?: string)`: 전체 ref 이름(`refs/heads/main`). 없으면 QuickPick, 기본 HEAD. 컨테이너가 최근 `refs()` 결과에서 그 이름의 커밋 ID를 찾아 쓴다(호스트에 이름을 보내지 않는다). 없으면 "그 브랜치를 찾을 수 없습니다".
   - `sbuild.history.file(uri?: Uri)`: `/workspace` 아래 파일. 없으면 활성 편집기.
-  - `sbuild.history.compare(args?: { a: string; b: string; mode: CompareMode })`: 전체 ref 이름 둘. 없으면 QuickPick.
+  - `sbuild.history.compare(args?: { a: string; b: string; mode: CompareMode })`: 전체 ref 이름 둘. 없으면 QuickPick. 이름은 `show`처럼 컨테이너에서 커밋 ID로 바꾼다.
   - `sbuild.history.openChange(item | { commit: number; file: number })`, `sbuild.history.compareWorkspace(…같음)`, `sbuild.history.openVersion(…같음, side?: 'old' | 'new')`: 색인은 지금 트리의 커밋 순번(비교 보기는 0)과 그 안의 파일 순번.
   - `sbuild.history.blame(uri?: Uri)`: 작업 공간 파일이나 `sbuild-git:` 기록 문서. 켜져 있으면 끈다.
   - `WS.historySummary`(Task 2): 지금 트리와 활성 편집기의 blame을 센다.
@@ -595,6 +623,9 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `changesNote reads a shallow boundary, left-out entries and truncation`
   - `blameRuns groups consecutive owners` 그리고 `blameLabel reads uncommitted and each boundary reason in Korean`
   - `remap waits for 300 ms of quiet`
+  - `a workspace file whose HEAD version is unreadable is all boundary, and a new file all uncommitted`(`bufferOwners`)
+  - `M4 document queries still go to the state model`: `docParts`가 hex ID와 `empty` query는 M4 상태 모델로, `h.` query는 기록 모델로 나눈다.
+  - `a gone history document reads HISTORY_GONE_TEXT and an M4 one keeps its text`
   - `every HistoryError has Korean text without a path`
   - `historySummary counts a view and a blame without text`: `runs`가 같은 소유의 줄 묶음마다 [줄 수, 순위]이고, 순위는 줄을 가진 커밋만 새것부터 센다(줄이 없는 커밋은 건너뛴다). 커밋하지 않은 줄은 -1, 경계는 -2다.
 - [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-workspace test test/history-rules.test.ts` → FAIL.
@@ -621,11 +652,13 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 |---|---|---|
 | `history {command, args?, expect, timeoutMs}` | 컨테이너의 `sbuild.history.*` 명령(Task 9의 인자)을 부른 뒤 `WS.historySummary`가 `expect`(같은 모양의 일부)와 같아질 때까지 부른다 | 개수, `matched` |
 | `historyOpen {command, commit, file, side?, expectSha256: [옛, 새], timeoutMs}` | `openChange`·`compareWorkspace`·`openVersion`을 색인으로 부르고, 열린 탭의 `sbuild-git`(와 작업 공간) 문서를 M4 `gitOpen`처럼 읽어 해시를 견준다 | `opened`, `contentMatches` |
-| `historyCanary {path, channel}` | M4 `writeCanaryLine`처럼 파생 canary를 쓴다. `channel`은 `content`, `name`, `subject`, `email`이고, 뒤의 둘은 다음 `hostGit commit`의 `-m`과 `-c user.email=`에 넣을 값을 큐 변수로 둔다 | `written` |
+| `historyCanary {channel}` | 큐에 canary를 적지 않는다. 하네스가 메모리에서 만든 파생 canary(M4와 같은 `<seed>:<channel>`)로 호스트 클론에 git을 부른다. `subject`: `commit --allow-empty -m <canary>`. `email`: `-c user.email=<canary>@canary.invalid commit --allow-empty -m m9`. `ref`: `branch m9-<canary> HEAD`. 내용과 파일 이름의 canary는 M4 `writeCanaryLine`(`head`, `name`)을 그대로 쓴다 | 채널, `done` |
+| `historyStop {expect, timeoutMs}` | 컨테이너 창에서 `WS.stop`을 바로 부르고(세션 끝 정리의 첫 단계와 같다. 같은 세션에서 다시 불려도 한 번만 돈다), `WS.historySummary`가 `expect`(`view: 'none'`, `blame` 없음, `docs.gone`이 `docs.open`과 같음)가 될 때까지 부른다. 다음 단계는 `stopEditing`이다. 핑이 먼저 세션을 끝내면 실패로 적는다 | 개수, `matched` |
+| `uiHistoryCall {command, expectReason}` | 이 창의 `sbuild.ui.git.<command>`(`refs`, `log`, `changes`, `compare`)를 고정 인자(`refs`는 없음, 나머지는 형식만 맞춘 0이 아닌 ID)로 불러 실패 이유를 견준다. 세션이 끝난 로컬 창에서 `no-session`을 본다 | `reason` |
 
-- 예제(`fixtures/m9/`): blame용 `src/main.txt`(세 판, 판마다 줄을 한 꼴로만 나눌 수 있게 바꾼다. 기대 `runs`는 같은 세 판을 평문 git 저장소에 커밋해 `git blame --first-parent --porcelain`으로 구한 값), 특수 문자 이름 `dir with space/a#b?.txt`, 이름 바꿀 `old-name.txt`, 두 번째 브랜치에서 바꿀 `src/other.txt`. 기대 해시와 `runs`는 템플릿에 적는다. 기대 해시를 적는 파일에는 canary를 넣지 않는다(M4와 같다).
+- 예제(`fixtures/m9/`): blame용 `src/main.txt`(세 판, 판마다 줄을 한 꼴로만 나눌 수 있게 바꾼다. 기대 `runs`는 같은 세 판을 평문 git 저장소에 커밋해 `git blame --first-parent --porcelain`으로 구한 줄마다의 커밋을, 줄을 가진 커밋만 새것부터 센 순위로 바꾼 값), H5에서 `editUnsaved`로 넣을 `src/main-inserted.txt`(가운데에 한 줄을 더한 판), 특수 문자 이름 `dir with space/a#b?.txt`, 이름 바꿀 `old-name.txt`, 두 번째 브랜치에서 바꿀 `src/other.txt`. 기대 해시와 `runs`는 템플릿에 적는다. 기대 해시를 적는 파일에는 canary를 넣지 않는다(M4와 같다).
 
-- [ ] **Step 1: 실패하는 시험** (`dev-queue.test.ts`): 새 단계 셋의 구문 분석, `history`의 `command`는 `sbuild.history.` 명령만, `historyCanary`의 `channel`은 정한 값만, `scripts/e2e/m9/`의 모든 템플릿이 파서를 통과.
+- [ ] **Step 1: 실패하는 시험** (`dev-queue.test.ts`): 새 단계 다섯의 구문 분석, `history`의 `command`는 `sbuild.history.` 명령만, `historyCanary`의 `channel`은 `subject`·`email`·`ref`만, `uiHistoryCall`의 `command`는 넷 가운데 하나만, `scripts/e2e/m9/`의 모든 템플릿이 파서를 통과.
 - [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-ui test test/dev-queue.test.ts` → FAIL.
 - [ ] **Step 3: 구현.** 큐 템플릿은 Task 11의 H1–H12 창 순서대로 만든다.
 - [ ] **Step 4: 통과 확인.** `pnpm --filter sbuild-ui test`, `node --test scripts/e2e/m3b.test.mjs`, `pnpm --filter sbuild-ui package:dev`, `pnpm --filter sbuild-ui package`, `node scripts/check-dev-hooks.mjs` → PASS.
@@ -646,14 +679,14 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | H1 | 예제를 가져와 `src/main.txt`를 세 커밋으로 바꾸고 `hostGit commit` | `history`(`sbuild.history.file`)의 `commits`가 3이고, `historyOpen`(`openChange`)의 양쪽이 그 커밋과 부모의 평문 해시다 |
 | H2 | 두 번째 브랜치에서 바꾸고 병합 커밋을 만든다 | `history`(`sbuild.history.show`)에서 커밋을 펼친 파일의 탭 제목과 내용이 평문이다(해시로). 병합 커밋의 `historyOpen` 옛 쪽이 첫 부모의 판이다 |
 | H3 | 두 브랜치 | `history`(`sbuild.history.compare`, `tips`와 `since-base`)의 `files`와 `bases`, 파일마다 `historyOpen`의 해시 |
-| H4 | 저장하지 않은 편집 | `historyOpen`(`compareWorkspace`)의 양쪽 해시(작업 공간 쪽은 버퍼) |
-| H5 | blame 예제 | `history`(`sbuild.history.blame`)의 `runs`가 같은 판의 평문 git 저장소에서 구한 `git blame --first-parent` 결과와 같다. 재암호화 커밋(H6의 `sbuild.rekey`)은 어느 묶음의 순위도 아니다. 가운데에 한 줄을 넣으면 그 줄만 -1이고 나머지 묶음은 그대로다 |
+| H4 | `editUnsaved`로 저장하지 않은 편집 | `historyOpen`(`compareWorkspace`)의 양쪽 해시(작업 공간 쪽은 버퍼의 글) |
+| H5 | blame 예제 | `history`(`sbuild.history.blame`)의 `runs`가 같은 판의 평문 git 저장소에서 구한 `git blame --first-parent` 결과와 같다. 재암호화 커밋(H6의 `sbuild.rekey`)은 어느 묶음의 순위도 아니다. `editUnsaved`(`src/main-inserted.txt`)로 가운데에 한 줄을 넣으면 그 줄만 -1이고 나머지 묶음은 그대로다 |
 | H6 | `onprem.mjs admin rotate` → `sbuild.rekey` → 다시 시작, 그다음 `admin destroy <옛 판>` | 옛 판 비교가 되고, 파기 뒤에는 비교가 "읽을 수 없음", blame은 `destroyed` 경계 |
 | H7 | 편집기에서 이름 바꾸기, 호스트 `git mv` | 기록과 blame이 끊기고, `git mv`한 파일은 새 경로에서 "읽을 수 없음" |
 | H8 | Task 1 S1의 심은 설정 | 표지 0건. 컨테이너의 `/repo` 쓰기는 실패 |
-| H9 | H1–H7 뒤 편집기를 닫았다 다시 띄워 `secretScan`(파일 내용, 평문 경로, 커밋 제목, 작성자 이메일의 canary) | 내용·경로는 받아들인 곳 밖에서 0건. 제목·이메일이 나온 곳을 적는다 |
+| H9 | H1–H7 뒤 편집기를 닫았다 다시 띄워 `secretScan`(파일 내용, 평문 경로, 커밋 제목, 작성자 이메일, ref 이름의 canary. 뒤의 셋은 `historyCanary`) | 내용·경로는 받아들인 곳 밖에서 0건. 제목·이메일이 나온 곳을 적는다 |
 | H10 | `secretScan`: 프로필 `logs`, `User/globalStorage` | `sbuild-ui` 로그와 상태에 평문 경로, 제목, 이메일, ref 이름이 0건 |
-| H11 | 기록 탭과 blame을 연 채 편집 종료 | 탭이 "다시 열어야 합니다", 꾸밈이 사라지고, 늦게 온 명령은 `no-session` |
+| H11 | 기록 탭과 blame을 연 채 `historyStop` → `stopEditing` → 로컬 창에서 `uiHistoryCall` | `historyStop`이 `docs.gone`이 `docs.open`과 같고 blame이 없음을 보고, `uiHistoryCall`이 `no-session`이다. 늦게 온 답이 쓰이지 않는 것은 Task 5·7·8 시험이 맡는다 |
 | H12 | `m3b.mjs worktree`의 클론 | H1과 H3이 통과 |
 
 - [ ] **Step 1: H1–H12를 Cursor로 잰다.** 기준을 못 넘으면 고친 PR을 먼저 병합하고 다시 잰다. 설계 5.11에 걸리면 멈추고 요청자에게 선택지를 들고 묻는다.
