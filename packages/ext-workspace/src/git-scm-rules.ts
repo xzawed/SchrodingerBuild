@@ -36,15 +36,28 @@ export const OPEN_TITLE = '변경 열기';
 
 // ---- virtual documents -----------------------------------------------------------------------
 
-/** What a `sbuild-git` URI was made for; looked up by the URI string, never parsed back from it. */
+/**
+ * What a `sbuild-git` URI was made for; looked up by the URI string, never parsed back from it. `commit`: a history
+ * document (M9), the commit whose version of the file it shows; its blob is read through the history model.
+ */
 export interface DocTarget {
   readonly oid?: string;
   readonly plainRel: string;
+  readonly commit?: string;
 }
 
-/** The `Uri.from` components: the plaintext path stays raw (`#`, `?`, `%` included); `Uri.toString` encodes it. */
-export function docParts(plainRel: string, oid?: string): { scheme: string; path: string; query: string } {
-  return { scheme: GIT_SCHEME, path: `/${plainRel}`, query: oid ?? EMPTY_QUERY };
+/** A history document's query: `h.<commit>.<blob>`. M4's queries are a hex id or `empty`, so they never collide. */
+export function historyQuery(commit: string, blob: string): string {
+  return `h.${commit}.${blob}`;
+}
+
+/**
+ * The `Uri.from` components: the plaintext path stays raw (`#`, `?`, `%` included); `Uri.toString` encodes it. With
+ * `commit`, a history document: the same blob in two commits is two documents (blame starts at the document's commit).
+ */
+export function docParts(plainRel: string, oid?: string, commit?: string): { scheme: string; path: string; query: string } {
+  const query = oid === undefined ? EMPTY_QUERY : commit === undefined ? oid : historyQuery(commit, oid);
+  return { scheme: GIT_SCHEME, path: `/${plainRel}`, query };
 }
 
 /** A URI this window did not make (a tab restored after a reload) or a read that failed. */

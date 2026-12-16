@@ -23,6 +23,7 @@ import type { HistoryHost } from './history-model.js';
 import { HostRepoWriter, REPO_APPLY_TIMEOUT_MS, callHost } from './host-repo-writer.js';
 import { GLOB_EXCLUDE, GLOB_TIMEOUT_MS, activateLate, activationEventsOf, isGlobPattern } from './late-activation.js';
 import { registerGitScm } from './git-scm.js';
+import { registerHistoryView } from './history-view.js';
 import {
   CleanHashes,
   type DocSnapshot,
@@ -224,6 +225,7 @@ async function activateLateExtensions(selfId: string, running: () => boolean): P
 export function activate(context: vscode.ExtensionContext): void {
   // Set once the source control exists; the model only changes after WS.start, which comes later.
   let gitChanged = (): void => {};
+  let historyChanged = (): void => {};
   const ctl = new WorkspaceController({
     createEngine: (opts) => new SyncEngine(opts),
     // M7: /repo is read-only here; the UI extension applies the engine's writes to the clone.
@@ -239,10 +241,20 @@ export function activate(context: vscode.ExtensionContext): void {
     readProjectConfig: () => readProjectConfigFile(posix.join(WORKSPACE_ROOT, PROJECT_CONFIG_FILE)),
     git: gitHost(),
     onGitChange: () => gitChanged(),
+    history: historyHost(),
+    onHistoryChange: () => historyChanged(),
   });
   controller = ctl;
-  const gitScm = registerGitScm(() => ctl.git);
+  const gitScm = registerGitScm(
+    () => ctl.git,
+    () => ctl.history,
+  );
   gitChanged = () => gitScm.changed();
+  const historyView = registerHistoryView(() => ctl.history, gitScm);
+  historyChanged = () => {
+    gitScm.historyChanged();
+    historyView.changed();
+  };
   const version = String(context.extension.packageJSON.version);
   const sessionRunning = (): boolean => ctl.active && !ctl.locked;
   const hashes = new CleanHashes();
@@ -259,6 +271,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     gitScm,
+    historyView,
     trackCleanHashes(hashes),
     // Dev build only (Linux agent layer 2); esbuild drops dev-layer2.ts from the default build.
     ...(__SBUILD_DEV__ && process.env.SBUILD_LAYER2 === '1' ? [registerLayer2(hashes)] : []),
@@ -311,6 +324,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }),
     ),
     vscode.commands.registerCommand(WS.gitSummary, guarded(() => ctl.gitSummary())),
+    vscode.commands.registerCommand(WS.historySummary, guarded(() => historyView.summary())),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!ctl.active) return;
       if (

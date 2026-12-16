@@ -3,7 +3,7 @@
   "displayName": "SchrodingerBuild (workspace)",
   "description": "SchrodingerBuild container-side sync between /repo and /workspace.",
   "publisher": "sbuild",
-  "version": "0.3.32",
+  "version": "0.3.34",
   "private": true,
   "license": "Apache-2.0",
   "engines": {
@@ -95,6 +95,54 @@
       {
         "command": "sbuild.git.deleteFile",
         "title": "지우기"
+      },
+      {
+        "command": "sbuild.ws.historySummary",
+        "title": "SchrodingerBuild (internal): history summary"
+      },
+      {
+        "command": "sbuild.history.show",
+        "title": "SchrodingerBuild: 기록 보기"
+      },
+      {
+        "command": "sbuild.history.file",
+        "title": "SchrodingerBuild: 이 파일의 기록"
+      },
+      {
+        "command": "sbuild.history.compare",
+        "title": "SchrodingerBuild: 브랜치·커밋 비교"
+      },
+      {
+        "command": "sbuild.history.blame",
+        "title": "SchrodingerBuild: blame 보기/숨기기"
+      },
+      {
+        "command": "sbuild.history.openChange",
+        "title": "변경 열기"
+      },
+      {
+        "command": "sbuild.history.openCommit",
+        "title": "이 커밋의 모든 변경 열기"
+      },
+      {
+        "command": "sbuild.history.compareWorkspace",
+        "title": "작업 공간과 비교"
+      },
+      {
+        "command": "sbuild.history.openVersion",
+        "title": "이 판 열기"
+      },
+      {
+        "command": "sbuild.history.more",
+        "title": "더 보기"
+      },
+      {
+        "command": "sbuild.history.blameMore",
+        "title": "더 이전 기록 읽기"
+      },
+      {
+        "command": "sbuild.history.blameShowCommit",
+        "title": "이 커밋의 변경 보기"
       }
     ],
     "menus": {
@@ -170,6 +218,38 @@
         {
           "command": "sbuild.git.deleteFile",
           "when": "false"
+        },
+        {
+          "command": "sbuild.ws.historySummary",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.history.openChange",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.history.openCommit",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.history.compareWorkspace",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.history.openVersion",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.history.more",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.history.blameMore",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.history.blameShowCommit",
+          "when": "false"
         }
       ],
       "scm/resourceState/context": [
@@ -202,6 +282,62 @@
           "command": "sbuild.git.markResolved",
           "when": "scmProvider == sbuild && scmResourceState == sbuild.conflict.other",
           "group": "1_conflict@1"
+        },
+        {
+          "command": "sbuild.history.file",
+          "when": "scmProvider == sbuild",
+          "group": "2_history@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "sbuild.history.openCommit",
+          "when": "view == sbuild.history && viewItem == sbuild.history.commit",
+          "group": "1_history@1"
+        },
+        {
+          "command": "sbuild.history.compareWorkspace",
+          "when": "view == sbuild.history && viewItem == sbuild.history.file",
+          "group": "1_history@1"
+        },
+        {
+          "command": "sbuild.history.openVersion",
+          "when": "view == sbuild.history && viewItem == sbuild.history.file",
+          "group": "1_history@2"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "sbuild.history.show",
+          "when": "view == sbuild.history",
+          "group": "1_history@1"
+        },
+        {
+          "command": "sbuild.history.compare",
+          "when": "view == sbuild.history",
+          "group": "1_history@2"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "sbuild.history.file",
+          "when": "resourceScheme == file || resourceScheme == sbuild-git",
+          "group": "2_history@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "sbuild.history.file",
+          "when": "!explorerResourceIsFolder",
+          "group": "2_history@1"
+        }
+      ]
+    },
+    "views": {
+      "scm": [
+        {
+          "id": "sbuild.history",
+          "name": "SchrodingerBuild 기록"
         }
       ]
     }
