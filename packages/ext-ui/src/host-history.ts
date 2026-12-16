@@ -336,7 +336,7 @@ const IDENT_DATE = /^[ \t\r]*(\d+)[ \t\r]*([+-])(\d+)/;
  * `Name <email> <epoch> <+hhmm>`, read as git reads an ident (`split_ident_line`): the name before the first `<`
  * without trailing spaces, the email up to the next `>`, the date after the last `>`. A date git does not read, or a
  * time that is not a safe integer, shows as the epoch at `+0000`; a zone is written as git prints it (`+01` is
- * `+0001`), and one past four digits shows as `+0000`. No `<…>` is broken.
+ * `+0001`, `-0000` is `+0000`), and one past four digits shows as `+0000`. No `<…>` is broken.
  */
 function parsePerson(value: string): GitPerson | undefined {
   const lt = value.indexOf('<');
@@ -348,7 +348,9 @@ function parsePerson(value: string): GitPerson | undefined {
   const time = date === null ? NaN : Number(date[1]);
   if (date === null || !Number.isSafeInteger(time)) return { name, email, time: 0, tz: '+0000' };
   const zone = Number(date[3]);
-  return { name, email, time, tz: zone <= 9999 ? `${date[2]}${String(zone).padStart(4, '0')}` : '+0000' };
+  // git reads the zone as a number: zero prints as `+0000` whatever its sign.
+  const sign = zone === 0 ? '+' : date[2];
+  return { name, email, time, tz: zone <= 9999 ? `${sign}${String(zone).padStart(4, '0')}` : '+0000' };
 }
 
 /**
