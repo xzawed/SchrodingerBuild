@@ -1,23 +1,26 @@
 /*
- * Host git for history (M9, design 5.2): refs, commit lists, commit objects and object presence in the session's
- * host clone. Every call goes through `runGit` (the M4 guard and environment, `host-git.ts`) with the history guard
+ * Host git for history (M9, design 5.2): refs, commit lists, commit objects, object presence, changed entries
+ * (`diff-tree`) and merge bases in the session's host clone. Every call goes through `runGit` (the M4 guard and environment, `host-git.ts`) with the history guard
  * (`historyArgs`) in front of the subcommand and a 64 MiB output cap.
  *
  * - The argument lists are fixed. A commit id from the container goes in only after `--end-of-options`, a path only
  *   after `--` (and the M4 guard makes it literal), numbers as one `--skip=<n>`/`--max-count=<n>` argument. Ids sent
  *   on stdin are full ids of this repository's format, checked here.
- * - No `git log`, `git show` or `git blame`: commit objects are read raw (`cat-file`) and parsed here.
+ * - No `git log`, `git show` or `git blame`: commit objects are read raw (`cat-file`) and parsed here. `diff-tree`
+ *   gives raw rows only (`--raw -z --no-ext-diff --no-textconv --no-renames`; no patch, stat or combined diff).
  * - Messages, names, emails and ref names are returned and not kept. Errors carry fixed text only.
  *
  * Task 1 spike S1 (git 2.41, 2.43, 2.56): with these guards no planted program ran and the output did not change.
  */
 import {
+  type ChangeEntry,
   type CommitInfo,
   type GitPerson,
   type GitRef,
   type GitUnavailableReason,
   type HistoryUnavailableReason,
   MAX_BODY_CHARS,
+  MAX_GIT_ENTRIES,
   MAX_PARENTS,
   MAX_PERSON_CHARS,
   MAX_REFS,
@@ -389,4 +392,182 @@ export function parseCommitObject(id: string, raw: Buffer): CommitInfo | undefin
   const subject = cutUtf8(subjectText, MAX_SUBJECT_CHARS);
   const body = cutUtf8(message.slice(start, end), MAX_BODY_CHARS);
   return { id, parents, author, committer, subject: subject.text, body: body.text, messageTruncated: subject.cut || body.cut };
+}
+
+// ---- changed entries (Task 4)
+
+const DIFF_TREE_FLAGS = ['-r', '--raw', '-z', '--no-abbrev', '--no-renames', '--no-ext-diff', '--no-textconv'];
+/** `:<old mode> <new mode> <old id> <new id> <status>[score]`; the path is the next NUL-ended token. */
+const RAW_META = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])(\d*)$/;
+const isRegularMode = (mode: string): boolean => mode === '100644' || mode === '100755';
+const isZeroId = (id: string): boolean => /^0+$/.test(id);
+
+/** One commit's part of `diff-tree` output; `commit` is absent in the two-tree form, which has no header. */
+export interface RawDiffRecord {
+  commit?: string;
+  entries: ChangeEntry[];
+  /** Rows not passed: neither side a regular file (submodule, symlink), a path that is not a repo path, an odd status. */
+  skipped: number;
+  /** Entries were left out past the entry cap, or the output was cut in or before this record. */
+  truncated: boolean;
+}
+
+/** A raw row as a change entry, or `undefined` when it is not passed (design 5.2 "바뀐 항목"). */
+function toEntry(meta: RegExpExecArray, path: string): ChangeEntry | undefined {
+  if (!isRepoPath(path)) return undefined;
+  const [, oldMode, newMode, oldSha, newSha, status] = meta;
+  // An all-zero id is "none"; only regular files (100644, 100755) have an id the container may read.
+  const oldId = isRegularMode(oldMode) && !isZeroId(oldSha) ? oldSha : undefined;
+  const newId = isRegularMode(newMode) && !isZeroId(newSha) ? newSha : undefined;
+  switch (status) {
+    case 'A':
+      return newId !== undefined && oldId === undefined ? { path, status, newId } : undefined;
+    case 'D':
+      return oldId !== undefined && newId === undefined ? { path, status, oldId } : undefined;
+    case 'M':
+      return oldId !== undefined && newId !== undefined ? { path, status, oldId, newId } : undefined;
+    case 'T':
+      // A type change keeps only its regular-file side; between two non-regular kinds it is not passed.
+      if (oldId !== undefined && newId === undefined) return { path, status, oldId };
+      if (newId !== undefined && oldId === undefined) return { path, status, newId };
+      return undefined;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * `diff-tree -r --raw -z` output: with `--stdin`, a NUL-ended commit id per input line, then its rows; in the two-tree
+ * form, rows only. Tokens alternate strictly (a row, then its path), so a path that looks like an id is still a path.
+ * At most `maxEntries` entries in all (default `MAX_GIT_ENTRIES`); later ones are left out and their record is
+ * `truncated`. `cut`: git stopped at the output cap, so only complete rows count and the last record is `truncated`.
+ * Throws when the output does not frame. Pure.
+ */
+export function parseRawDiff(
+  out: Buffer,
+  idLength: number,
+  opts: { maxEntries?: number; cut?: boolean } = {},
+): { records: RawDiffRecord[]; truncated: boolean } {
+  const maxEntries = opts.maxEntries ?? MAX_GIT_ENTRIES;
+  const cut = opts.cut === true;
+  const data = cut ? out.subarray(0, out.lastIndexOf(0) + 1) : out;
+  if (!cut && data.length > 0 && data[data.length - 1] !== 0) throw new GitOutputError('diff-tree');
+  const tokens = data.length === 0 ? [] : data.toString('utf8', 0, data.length - 1).split('\0');
+  const isHeader = (token: string) => token.length === idLength && /^[0-9a-f]+$/.test(token);
+  const records: RawDiffRecord[] = [];
+  let current: RawDiffRecord | undefined;
+  let total = 0;
+  let truncated = false;
+  for (let k = 0; k < tokens.length; k++) {
+    const token = tokens[k];
+    if (!token.startsWith(':')) {
+      if (!isHeader(token)) throw new GitOutputError('diff-tree');
+      current = { commit: token, entries: [], skipped: 0, truncated: false };
+      records.push(current);
+      continue;
+    }
+    const meta = RAW_META.exec(token);
+    if (meta === null || meta[3].length !== idLength || meta[4].length !== idLength) throw new GitOutputError('diff-tree');
+    if (k + 1 === tokens.length) {
+      // A row whose path was cut off.
+      if (cut) break;
+      throw new GitOutputError('diff-tree');
+    }
+    const path = tokens[++k];
+    if (current === undefined) {
+      current = { entries: [], skipped: 0, truncated: false };
+      records.push(current);
+    }
+    const entry = toEntry(meta, path);
+    if (entry === undefined) {
+      current.skipped++;
+    } else if (total >= maxEntries) {
+      current.truncated = true;
+      truncated = true;
+    } else {
+      current.entries.push(entry);
+      total++;
+    }
+  }
+  if (cut) {
+    truncated = true;
+    if (current !== undefined) current.truncated = true;
+  }
+  return { records, truncated };
+}
+
+export interface DiffLimits extends HistoryLimits {
+  /** Entries in all (default `MAX_GIT_ENTRIES`). */
+  maxEntries?: number;
+}
+
+/**
+ * The changes of several commits in ONE `diff-tree --stdin`: each against `parent` (its first parent), or, without
+ * one, a root commit against the empty tree (`--root`; a `<root> <empty tree>` line would end the batch). A shallow
+ * boundary commit must not be given: with its missing parent the whole batch fails, alone it would compare with the
+ * empty tree. `path`: that path's change only (blame). Every commit is a key; a commit the output cap cut off has
+ * no entries and is `truncated`. Throws when git fails (a missing parent too) or an argument is not a full id of this
+ * repository or a repo path.
+ */
+export async function diffCommits(
+  ctx: GitContext,
+  pairs: ReadonlyArray<{ commit: string; parent?: string }>,
+  path?: string,
+  limits: DiffLimits = {},
+): Promise<Map<string, { entries: ChangeEntry[]; skipped: number; truncated: boolean }>> {
+  const result = new Map<string, { entries: ChangeEntry[]; skipped: number; truncated: boolean }>();
+  if (pairs.length === 0) return result;
+  const commits = new Set(pairs.map((pair) => pair.commit));
+  const ok = commits.size === pairs.length && pairs.every((pair) => isId(ctx, pair.commit) && (pair.parent === undefined || isId(ctx, pair.parent)));
+  if (!ok || (path !== undefined && !isRepoPath(path))) throw new HistoryArgumentError();
+  const input = pairs.map((pair) => (pair.parent === undefined ? pair.commit : `${pair.commit} ${pair.parent}`)).join('\n');
+  const args = ['diff-tree', '--stdin', ...DIFF_TREE_FLAGS, '--root', '--always'];
+  if (path !== undefined) args.push('--', path);
+  const run = await history(ctx, args, `${input}\n`, limits.maxBuffer);
+  if (!run.overflow && run.code !== 0) throw new GitOutputError('diff-tree');
+  const parsed = parseRawDiff(run.stdout, idLength(ctx), { maxEntries: limits.maxEntries, cut: run.overflow });
+  // `--always`: one record per input line, in order.
+  if (parsed.records.length > pairs.length || (!run.overflow && parsed.records.length !== pairs.length)) throw new GitOutputError('diff-tree');
+  pairs.forEach((pair, k) => {
+    const record = parsed.records[k];
+    if (record === undefined) {
+      result.set(pair.commit, { entries: [], skipped: 0, truncated: true });
+      return;
+    }
+    if (record.commit !== pair.commit) throw new GitOutputError('diff-tree');
+    result.set(pair.commit, { entries: record.entries, skipped: record.skipped, truncated: record.truncated });
+  });
+  return result;
+}
+
+/** The changes from `oldCommit` to `newCommit` (two-tree form). Throws when git fails or an argument is not a full id. */
+export async function diffTwo(
+  ctx: GitContext,
+  oldCommit: string,
+  newCommit: string,
+  limits: DiffLimits = {},
+): Promise<{ entries: ChangeEntry[]; skipped: number; truncated: boolean }> {
+  if (!isId(ctx, oldCommit) || !isId(ctx, newCommit)) throw new HistoryArgumentError();
+  const run = await history(ctx, ['diff-tree', ...DIFF_TREE_FLAGS, '--end-of-options', oldCommit, newCommit], undefined, limits.maxBuffer);
+  if (!run.overflow && run.code !== 0) throw new GitOutputError('diff-tree');
+  const parsed = parseRawDiff(run.stdout, idLength(ctx), { maxEntries: limits.maxEntries, cut: run.overflow });
+  if (parsed.records.length > 1 || parsed.records.some((record) => record.commit !== undefined)) throw new GitOutputError('diff-tree');
+  const record = parsed.records[0];
+  if (record === undefined) return { entries: [], skipped: 0, truncated: parsed.truncated };
+  return { entries: record.entries, skipped: record.skipped, truncated: record.truncated };
+}
+
+/**
+ * `merge-base --all`: the merge bases of two commits; `[]` when they have none (exit code 1). Throws for anything else
+ * (a missing object exits 128) or when an argument is not a full id.
+ */
+export async function mergeBases(ctx: GitContext, a: string, b: string): Promise<string[]> {
+  if (!isId(ctx, a) || !isId(ctx, b)) throw new HistoryArgumentError();
+  const run = await history(ctx, ['merge-base', '--all', '--end-of-options', a, b]);
+  if (run.code === 1) return [];
+  const text = run.stdout.toString('utf8');
+  if (run.code !== 0 || !text.endsWith('\n')) throw new GitOutputError('merge-base');
+  const ids = text.split('\n').slice(0, -1);
+  if (ids.length === 0 || !ids.every((id) => isId(ctx, id))) throw new GitOutputError('merge-base');
+  return ids;
 }
