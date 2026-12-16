@@ -159,6 +159,46 @@ test('engine read kinds map to features, waiting, unreadable or cancelled', asyn
   expect(isDestroyed).toHaveBeenCalledWith(7);
 });
 
+test('a stopped engine ends the whole read', async () => {
+  const engine = fakeEngine();
+  const host = fakeFetch((ids) => dataFor(ids, { [oid(2)]: 'stopped' }));
+  const cache = new FeatureCache();
+  const out = await readBlobFeatures(engine, host.fetch, cache, blobs(12), never, noSleep);
+  expect(out[0]?.kind).toBe('features');
+  expect(out.slice(1)).toEqual(Array.from({ length: 11 }, () => ({ kind: 'cancelled' })));
+  // Neither the rest of the batch is decrypted nor the next batch fetched.
+  expect(engine.readGitObject).toHaveBeenCalledTimes(2);
+  expect(host.calls.length).toBe(1);
+  expect(cache.stats().entries).toBe(1);
+});
+
+test('a cancel during the retry wait sends no more calls', async () => {
+  let stop = false;
+  const sleep = vi.fn(async (_ms: number) => {
+    stop = true;
+  });
+  const host = fakeFetch(() => undefined);
+  const out = await readBlobFeatures(fakeEngine(), host.fetch, new FeatureCache(), blobs(2), () => stop, { sleep });
+  expect(out).toEqual([{ kind: 'cancelled' }, { kind: 'cancelled' }]);
+  expect(host.calls.length).toBe(1);
+  expect(sleep).toHaveBeenCalledTimes(1);
+});
+
+test('a cancel during the yield before a retry skips the wait', async () => {
+  let stop = false;
+  const sleep = vi.fn(async (_ms: number) => {});
+  // Queued before the retry's own yield, so it runs first.
+  const host = fakeFetch(() => {
+    setImmediate(() => {
+      stop = true;
+    });
+    return undefined;
+  });
+  const out = await readBlobFeatures(fakeEngine(), host.fetch, new FeatureCache(), blobs(1), () => stop, { sleep });
+  expect(out).toEqual([{ kind: 'cancelled' }]);
+  expect(sleep).not.toHaveBeenCalled();
+});
+
 test('cached features are not read again', async () => {
   const cache = new FeatureCache();
   const host = fakeFetch();
@@ -267,6 +307,20 @@ test('workspace files larger than any readable blob are not read', async () => {
   const out = await readFileFeatures(files, new FeatureCache(), ['big.log', 'link', 'gone.txt', 'small.txt'], never);
   expect(out.map((r) => (r.kind === 'unread' ? r.why : r.kind))).toEqual(['excluded', 'excluded', 'unreadable', 'features']);
   expect(reads).toEqual(['gone.txt', 'small.txt']);
+});
+
+test('a workspace file whose stat fails is unreadable, not excluded', async () => {
+  const { files, reads } = fakeFiles({ 'a.txt': { data: Buffer.from('a\n') } });
+  const failing: WorkspaceFiles = {
+    stat: async (rel) => {
+      if (rel === 'broken.txt') throw new Error('EIO');
+      return files.stat(rel);
+    },
+    read: files.read,
+  };
+  const out = await readFileFeatures(failing, new FeatureCache(), ['broken.txt', 'a.txt'], never);
+  expect(out.map((r) => (r.kind === 'unread' ? r.why : r.kind))).toEqual(['unreadable', 'features']);
+  expect(reads).toEqual(['a.txt']);
 });
 
 test('a workspace file that changes while it is read is not cached', async () => {

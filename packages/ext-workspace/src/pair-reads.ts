@@ -79,6 +79,7 @@ export function serialFetcher(host: { readObjects(ids: string[]): PromiseLike<un
         const part = ids.slice(i, i + MAX_READ_OBJECTS);
         const answer = await fetchObjects(host, part);
         if (answer === undefined) {
+          // One call failed as a whole: undefined as for a single call; within a longer list, its ids read as failed.
           if (ids.length <= MAX_READ_OBJECTS) return undefined;
           for (const id of part) out.set(id, { kind: 'failed' });
           continue;
@@ -150,6 +151,7 @@ export async function readBlobFeatures(
           break;
         }
         await yieldNow();
+        if (cancelled()) return finish();
         await sleep(PAIR_RETRY_DELAYS_MS[attempt - 1] as number);
       }
       if (cancelled()) return finish();
@@ -165,8 +167,14 @@ export async function readBlobFeatures(
         }
         for (const { index, plainRel } of wanted.get(id) ?? []) {
           const read = await blobRead(engine, fetched, plainRel, isDestroyed);
-          if (cancelled()) return finish();
-          if (read.kind === 'features') cache.set(blobKey(id, plainRel), read.features);
+          // `stopped`: the engine has halted, so every later read would be refused too.
+          if (read.kind === 'cancelled' || cancelled()) return finish();
+          if (read.kind === 'features') {
+            // After the plaintext's scope is gone.
+            await yieldNow();
+            if (cancelled()) return finish();
+            cache.set(blobKey(id, plainRel), read.features);
+          }
           out[index] = read;
         }
       }
@@ -191,11 +199,8 @@ async function blobRead(
     return UNREADABLE;
   }
   switch (read.kind) {
-    case 'ok': {
-      const features = await pairFeatures(read.plaintext, { yieldNow });
-      await yieldNow();
-      return { kind: 'features', features };
-    }
+    case 'ok':
+      return { kind: 'features', features: await pairFeatures(read.plaintext, { yieldNow }) };
     case 'missing-key':
       return isDestroyed(read.version) ? UNREADABLE : { kind: 'unread', why: 'waiting-keys' };
     case 'stopped':
@@ -230,7 +235,10 @@ export async function readFileFeatures(
     try {
       stat = await files.stat(plainRel);
     } catch {
-      stat = undefined;
+      // Not known to be something other than a file: the screen is incomplete.
+      if (cancelled()) return rest();
+      out.push(UNREADABLE);
+      continue;
     }
     if (cancelled()) return rest();
     if (stat === undefined || stat.size > MAX_WORKSPACE_CANDIDATE_BYTES) {
@@ -259,9 +267,12 @@ export async function readFileFeatures(
       continue;
     }
     const features = await pairFeatures(data, { yieldNow });
+    const unchanged = data.length === stat.size;
+    // The plaintext is not held across the yield.
+    data = undefined;
     await yieldNow();
     if (cancelled()) return rest();
-    if (data.length === stat.size) cache.set(key, features);
+    if (unchanged) cache.set(key, features);
     out.push({ kind: 'features', features });
   }
   return out;
