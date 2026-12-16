@@ -308,6 +308,24 @@ test('versions reports waiting keys and destroyed versions', async () => {
   expect(second.get(ids[2])).toEqual({ kind: 'unreadable', reason: 'destroyed' });
 });
 
+test('versions does not decrypt a version over maxBytes', async () => {
+  const { engine, fake, model } = setup(new Set([1]));
+  const [at, over] = [oid(1), oid(2)];
+  fake.changes.set(C1, { shallow: false, entries: [{ path: enc('a.txt'), status: 'A', newId: at }], skipped: 0, truncated: false });
+  fake.changes.set(C2, { shallow: false, entries: [{ path: enc('a.txt'), status: 'A', newId: over }], skipped: 0, truncated: false });
+  fake.blobs.set(at, cipher('a.txt', 'x'.repeat(1000), 1));
+  fake.blobs.set(over, cipher('a.txt', 'x'.repeat(1001), 1));
+  await model.changes([C1, C2]);
+  const reads = engine.readGitObject.mock.calls.length;
+  const out = await model.versions([at, over], 'a.txt', 1000);
+  // Exactly at the cap is read; one byte over is too large from the ciphertext's size alone.
+  expect(out.get(at)).toEqual({ kind: 'text', plaintext: Buffer.from('x'.repeat(1000)) });
+  expect(out.get(over)).toEqual({ kind: 'not-compared', reason: 'too-large' });
+  expect(engine.readGitObject.mock.calls.length).toBe(reads + 1);
+  // Without a cap both are decrypted.
+  expect((await model.versions([over], 'a.txt')).get(over)).toEqual({ kind: 'text', plaintext: Buffer.from('x'.repeat(1001)) });
+});
+
 test('a key change between the read and the wait is not missed', async () => {
   const { fake, model } = setup(new Set([1]));
   const b = oid(1);

@@ -1,6 +1,6 @@
 import { expect, expectTypeOf, test, vi } from 'vitest';
 import type { ChangeStatus, CommitInfo, HistoryBoundaryReason } from '@sbuild/ext-protocol';
-import type { BlameBoundaryReason } from '@sbuild/sync';
+import { type BlameBoundaryReason, MAX_MERGE_BYTES } from '@sbuild/sync';
 import { BLAME_MAX_BYTES, BLAME_MAX_VERSIONS, type BlameResult, BlameRunner, type BlameTarget } from '../src/blame-run.js';
 import type { HistoryChanges, HistoryError, HistoryFile, VersionRead } from '../src/history-model.js';
 
@@ -122,7 +122,10 @@ class FakeModel {
     });
   });
 
-  versions = vi.fn(async (oids: readonly string[], _plainRel: string): Promise<Map<string, VersionRead>> => {
+  /** Plaintext bytes `versions` decrypted (answered as text). */
+  decrypted = 0;
+
+  versions = vi.fn(async (oids: readonly string[], _plainRel: string, maxBytes = Number.POSITIVE_INFINITY): Promise<Map<string, VersionRead>> => {
     const generation = this.#generation;
     await Promise.resolve();
     const out = new Map<string, VersionRead>();
@@ -131,9 +134,14 @@ class FakeModel {
       if (generation !== this.#generation) out.set(id, { kind: 'failed' });
       else if (blob === undefined) out.set(id, { kind: 'gone' });
       else if (blob.read !== undefined) out.set(id, blob.read);
+      // Like the model: known from the ciphertext's size, not decrypted.
+      else if (blob.plaintext.length > maxBytes) out.set(id, { kind: 'not-compared', reason: 'too-large' });
       else if (this.destroyed.has(blob.version)) out.set(id, { kind: 'unreadable', reason: 'destroyed' });
       else if (!this.keys.has(blob.version)) out.set(id, { kind: 'waiting-keys', version: blob.version });
-      else out.set(id, { kind: 'text', plaintext: blob.plaintext });
+      else {
+        this.decrypted += blob.plaintext.length;
+        out.set(id, { kind: 'text', plaintext: blob.plaintext });
+      }
     }
     const hook = this.onVersions;
     this.onVersions = undefined;
@@ -384,6 +392,18 @@ test('a file that became a link or a submodule at HEAD is a whole not-regular bo
   const { model, runner } = setup([{ text: 'a\n' }, { kind: 'to-link' }]);
   expect(ok(await runner.run(WORKSPACE))).toMatchObject({ noFile: false, whole: 'not-regular', owners: [], walkOrder: [], canContinue: false });
   expect(model.versions).not.toHaveBeenCalled();
+});
+
+test('versions over 1 MiB read ahead are not decrypted', async () => {
+  // Three old versions just over the per-version cap below a small HEAD version.
+  const big = (k: number) => String(k).padEnd(MAX_MERGE_BYTES + 1, 'x');
+  const { model, runner } = setup([{ text: big(1) }, { text: big(2) }, { text: big(3) }, { text: 'a\n' }]);
+  const result = ok(await runner.run(WORKSPACE));
+  expect(who(result)).toEqual(['#too-large']);
+  expect(model.versions.mock.calls.every(([, , maxBytes]) => maxBytes === MAX_MERGE_BYTES)).toBe(true);
+  // All four were asked for together; only HEAD's two bytes were decrypted.
+  expect(model.read().size).toBe(4);
+  expect(model.decrypted).toBe(2);
 });
 
 test('a workspace target whose path is not in HEAD is noFile', async () => {
