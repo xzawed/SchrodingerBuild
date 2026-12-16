@@ -30,7 +30,7 @@ import {
   historyQuery,
   historySides,
   historySummary,
-  isCurrentRev,
+  isCurrentList,
   nextRev,
   pairedLoad,
   remapDelay,
@@ -372,12 +372,15 @@ test('diff sides of an R file put the old path on the left', () => {
 
 test('a stale list revision is refused', () => {
   expect(STALE_LIST_NOTICE).toBe('SchrodingerBuild: 목록이 바뀌었습니다. 다시 고르세요.');
-  expect(isCurrentRev(2, 2)).toBe(true);
-  expect(isCurrentRev(1, 2)).toBe(false);
-  expect(isCurrentRev('2', 2)).toBe(false);
-  expect(isCurrentRev(2.5, 2)).toBe(false);
-  // The harness's `{ commit, file }` has none: looked up in the list as it is.
-  expect(isCurrentRev(undefined, 2)).toBe(true);
+  expect(isCurrentList({ gen: 5, rev: 2 }, 5, 2)).toBe(true);
+  expect(isCurrentList({ gen: 5, rev: 1 }, 5, 2)).toBe(false);
+  expect(isCurrentList({ gen: 5, rev: '2' }, 5, 2)).toBe(false);
+  expect(isCurrentList({ gen: 5, rev: 2.5 }, 5, 2)).toBe(false);
+  // Another view reuses the same indexes and starts its lists at revision 0: its generation tells them apart.
+  expect(isCurrentList({ gen: 4, rev: 0 }, 5, 0)).toBe(false);
+  expect(isCurrentList({ gen: '5', rev: 0 }, 5, 0)).toBe(false);
+  // The harness's `{ commit, file }` has neither: looked up in the list as it is.
+  expect(isCurrentList({}, 5, 2)).toBe(true);
 
   const d: HistoryFile = { plainRel: 'a.txt', status: 'D', oldId: B_OLD };
   const a: HistoryFile = { plainRel: 'b.txt', status: 'A', newId: B_NEW };

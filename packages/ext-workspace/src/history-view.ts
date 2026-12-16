@@ -36,7 +36,7 @@ import {
   type HistorySide,
   historySides,
   historySummary,
-  isCurrentRev,
+  isCurrentList,
   nextRev,
   pairedLoad,
   refLabel,
@@ -76,7 +76,7 @@ function uriArg(arg: unknown): vscode.Uri | undefined {
 type Node =
   | { kind: 'h' }
   | { kind: 'c'; commit: number }
-  | { kind: 'f'; commit: number; file: number; rev: number }
+  | { kind: 'f'; commit: number; file: number; rev: number; gen: number }
   | { kind: 'm' }
   | { kind: 'e'; scope: string; index: number; text: string };
 
@@ -104,6 +104,16 @@ interface View {
   readonly revs: Map<string, number>;
   /** Results whose pair notice was shown: once per screen. */
   readonly noticed: Set<string>;
+  /** Settles when another view replaces this one or the view is reset: waits for this view's keys give up. */
+  readonly gone: Promise<void>;
+  readonly retire: () => void;
+}
+
+/** A view's `gone` and `retire`. */
+function viewEnd(): { gone: Promise<void>; retire: () => void } {
+  let retire!: () => void;
+  const gone = new Promise<void>((resolve) => (retire = resolve));
+  return { gone, retire };
 }
 
 const raceWait = <T>(work: Promise<T>, ms: number): Promise<T | 'waited'> => {
@@ -143,6 +153,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   // ---- session ---------------------------------------------------------------------------------
 
   const reset = (): void => {
+    view?.retire();
     view = undefined;
     refs = undefined;
     runner?.clear();
@@ -272,7 +283,8 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
               tree.fire(undefined);
             }
             if (!result.waitingKeys) return;
-            await m.whenKeysChange(pairing.since);
+            // Given up with the view: the wait does not outlive it.
+            await m.whenKeysChange(pairing.since, v.gone);
             if (!alive()) return;
             pairing = m.pairFiles(raw.files, raw.unseen, () => !alive());
             result = await pairing.done;
@@ -302,7 +314,11 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     if (tooltip !== undefined) item.tooltip = tooltip;
     item.iconPath = new vscode.ThemeIcon('file');
     item.contextValue = 'sbuild.history.file';
-    item.command = { command: HISTORY_COMMANDS.openChange, title: '변경 열기', arguments: [{ commit: node.commit, file: node.file, rev: node.rev }] };
+    item.command = {
+      command: HISTORY_COMMANDS.openChange,
+      title: '변경 열기',
+      arguments: [{ commit: node.commit, file: node.file, rev: node.rev, gen: node.gen }],
+    };
     return item;
   };
 
@@ -330,7 +346,9 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
           return item;
         }
         case 'f': {
-          const found = fileAt(node.commit, node.file);
+          // A row from a list since replaced (before the tree asks again) shows nothing rather than another file.
+          const key = v.kind === 'compare' ? CMP : v.commits[node.commit]?.id;
+          const found = key !== undefined && isCurrentList(node, v.generation, v.revs.get(key) ?? 0) ? fileAt(node.commit, node.file) : undefined;
           if (found === undefined) return new vscode.TreeItem('', vscode.TreeItemCollapsibleState.None);
           return fileItem(v, node, found.file, v.kind === 'compare' ? 'cmp' : v.commits[node.commit].id);
         }
@@ -357,7 +375,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
           const c = v.compare;
           if (c !== undefined) {
             const rev = v.revs.get(CMP) ?? 0;
-            top.push(...c.files.map((_, file): Node => ({ kind: 'f', commit: 0, file, rev })));
+            top.push(...c.files.map((_, file): Node => ({ kind: 'f', commit: 0, file, rev, gen: v.generation })));
             const note = changesNote({ shallow: false, unreadable: c.unreadable, skipped: c.skipped, truncated: c.truncated });
             if (note !== undefined) top.push({ kind: 'e', scope: 'cmp', index: 0, text: note });
           }
@@ -376,7 +394,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       // The list as kept now: pairing may have replaced it since the load answered.
       const shown = v.changes.get(info.id) ?? changes;
       const rev = v.revs.get(info.id) ?? 0;
-      const out: Node[] = shown.files.map((_, file): Node => ({ kind: 'f', commit: node.commit, file, rev }));
+      const out: Node[] = shown.files.map((_, file): Node => ({ kind: 'f', commit: node.commit, file, rev, gen: v.generation }));
       const note = changesNote(shown);
       if (note !== undefined) out.push({ kind: 'e', scope: info.id, index: 0, text: note });
       return out;
@@ -384,6 +402,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   };
 
   const show = (next: View): void => {
+    view?.retire();
     view = next;
     tree.fire(undefined);
     void vscode.commands.executeCommand(`${HISTORY_VIEW_ID}.focus`).then(undefined, () => {});
@@ -406,6 +425,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       changes: new Map(),
       revs: new Map(),
       noticed: new Set(),
+      ...viewEnd(),
     });
   };
 
@@ -537,6 +557,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       },
       revs: new Map(),
       noticed: new Set(),
+      ...viewEnd(),
     };
     show(next);
     paired?.follow(next, CMP, () => view === next && current() === m, (list) => {
@@ -570,12 +591,13 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   };
 
   /**
-   * The file of `{ commit, file, rev }` (list indexes and the list's revision). A commit whose node was never expanded
-   * has its files read here, so the command works without the tree (the e2e harness calls it so, without `rev`). A
-   * `rev` from a list that has changed since opens nothing (M10 design 5.4).
+   * The file of `{ commit, file, rev, gen }` (list indexes, the list's revision and the view's generation). A commit
+   * whose node was never expanded has its files read here, so the command works without the tree (the e2e harness
+   * calls it so, without `rev` and `gen`). An argument from a list or a view that has changed since opens nothing
+   * (M10 design 5.4).
    */
   const fileArg = async (arg: unknown): Promise<HistoryFile | undefined> => {
-    const a = arg as { commit?: unknown; file?: unknown; rev?: unknown } | undefined;
+    const a = arg as { commit?: unknown; file?: unknown; rev?: unknown; gen?: unknown } | undefined;
     const v = view;
     if (v === undefined || a === undefined || !Number.isSafeInteger(a.commit) || !Number.isSafeInteger(a.file)) return undefined;
     const info = v.kind === 'compare' ? undefined : v.commits[a.commit as number];
@@ -589,7 +611,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     }
     if (view !== v) return undefined;
     const key = v.kind === 'compare' ? CMP : info?.id;
-    if (key !== undefined && !isCurrentRev(a.rev, v.revs.get(key) ?? 0)) {
+    if (key !== undefined && !isCurrentList(a, v.generation, v.revs.get(key) ?? 0)) {
       warn(STALE_LIST_NOTICE);
       return undefined;
     }

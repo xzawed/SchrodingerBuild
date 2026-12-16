@@ -464,7 +464,7 @@ test('clear drops the table, caches and names, and a read in flight does not cac
   releaseChanges();
   expect(await inFlight).toEqual({ kind: 'failed' });
   expect(await lateChanges).toEqual({ error: 'no-session' });
-  expect(model.stats()).toEqual({ pairs: 0, names: 0, cached: 0 });
+  expect(model.stats()).toEqual({ pairs: 0, names: 0, cached: 0, keyWaiters: 0 });
 
   // Nothing is left: the pair must come again from a new result, names are decrypted again.
   const reads = engine.decryptRepoPath.mock.calls.length;
@@ -652,7 +652,7 @@ test('a clear ends reads and key waits, and a throwing listener does not stop it
   const since = model.keysGeneration();
   expect((await model.versions([b], 'a.txt')).get(b)).toEqual({ kind: 'waiting-keys', version: 2 });
   expect(() => model.clear()).not.toThrow();
-  expect(model.stats()).toEqual({ pairs: 0, names: 0, cached: 0 });
+  expect(model.stats()).toEqual({ pairs: 0, names: 0, cached: 0, keyWaiters: 0 });
   await model.whenKeysChange(since);
   expect(() => model.keysChanged([2])).not.toThrow();
 
@@ -912,6 +912,64 @@ test('pairFiles decrypts only pairs a result named', async () => {
   expect(engine.readGitObject).not.toHaveBeenCalled();
   expect(result?.renamed).toBe(0);
   expect(result?.skipped).toBe('unreadable');
+});
+
+test('a key wait given up by its caller leaves no waiter', async () => {
+  const { model } = setup();
+  const since = model.keysGeneration();
+  let giveUp!: () => void;
+  const gone = new Promise<void>((resolve) => (giveUp = resolve));
+  let woke = false;
+  const wait = model.whenKeysChange(since, gone).then(() => (woke = true));
+  expect(model.stats().keyWaiters).toBe(1);
+  giveUp();
+  await wait;
+  expect(woke).toBe(true);
+  expect(model.stats().keyWaiters).toBe(0);
+  // Without `until`, a wait stays until the keys change.
+  void model.whenKeysChange(since);
+  expect(model.stats().keyWaiters).toBe(1);
+  model.keysChanged([]);
+  expect(model.stats().keyWaiters).toBe(0);
+});
+
+test('past the wait the partial pass is identical pairs only, even with every side read', async () => {
+  const { fake, model } = setup();
+  commitOf(fake, [
+    { path: 'a.txt', status: 'D', id: oid(1), text: textLines('a', 20) },
+    { path: 'b.txt', status: 'A', id: oid(2), text: edited(15) },
+    { path: 's.txt', status: 'D', id: oid(3), text: textLines('s', 5) },
+    { path: 's2.txt', status: 'A', id: oid(4), text: textLines('s', 5) },
+  ]);
+  const { run, result } = await pairedChanges(model);
+  expect(brief(result?.files ?? [])).toEqual(['a.txt>b.txt:75', 's.txt>s2.txt:100']);
+  expect(brief((await run.partial())?.files ?? [])).toEqual(['D a.txt', 'A b.txt', 's.txt>s2.txt:100']);
+});
+
+test('a feature read that lands after clear is not kept', async () => {
+  const { fake, host, model, features } = setup();
+  // Nine blobs: two host calls (MAX_READ_OBJECTS = 8); the second is held until after clear.
+  const sides: Side[] = [];
+  for (let k = 0; k < 5; k++) sides.push({ path: `d${k}.txt`, status: 'D', id: oid(0x10 + k), text: textLines(`d${k}`, 5) });
+  for (let k = 0; k < 4; k++) sides.push({ path: `a${k}.txt`, status: 'A', id: oid(0x20 + k), text: textLines(`a${k}`, 5) });
+  commitOf(fake, sides);
+  const [changes] = (await model.changes([C1])) as Array<{ files: HistoryFile[]; unseen: number }>;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const real = host.readObjects.getMockImplementation()!;
+  let calls = 0;
+  host.readObjects.mockImplementation(async (ids: string[]) => {
+    if (++calls === 2) await gate;
+    return real(ids);
+  });
+  const run = model.pairFiles(changes.files, changes.unseen, () => false);
+  await vi.waitFor(() => expect(calls).toBe(2));
+  await vi.waitFor(() => expect(features.stats().entries).toBe(8));
+  model.clear();
+  release();
+  expect(await run.done).toBeUndefined();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(features.stats().entries).toBe(8);
 });
 
 test('clear during pairing returns undefined and caches nothing', async () => {

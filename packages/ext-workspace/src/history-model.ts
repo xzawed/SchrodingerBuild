@@ -421,21 +421,22 @@ export class HistoryModel {
       return d === undefined || a === undefined ? undefined : { deleted: d, added: a, unseen, capped };
     };
     const failed: HistoryPairing = { files, renamed: 0, skipped: 'unreadable', waitingKeys: false };
-    const pairOf = async (): Promise<HistoryPairing | undefined> => {
+    const pairOf = async (early: boolean): Promise<HistoryPairing | undefined> => {
       const now = input();
       if (now === undefined || stopped()) return undefined;
-      const result = await pairRenames(now, { yieldNow, cancelled: stopped });
+      // Past the wait the screen shows one-to-one identical pairs only (design 5.4), even when every side has been read
+      // and `done` is still comparing: marked incomplete, the early pass never runs the similarity stages.
+      const result = await pairRenames(early ? { ...now, capped: true } : now, { yieldNow, cancelled: stopped });
       return result === undefined || stopped() ? undefined : withPairs(files, result);
     };
     const done = (async () => {
       await read();
-      return pairOf();
+      return pairOf(false);
     })().catch(() => (stopped() ? undefined : failed));
     return {
       since,
       done,
-      // Not read yet counts as unread, so this never runs past stage 1 while reads remain.
-      partial: () => pairOf().catch(() => (stopped() ? undefined : failed)),
+      partial: () => pairOf(true).catch(() => (stopped() ? undefined : failed)),
     };
   }
 
@@ -471,10 +472,21 @@ export class HistoryModel {
     return this.#keysGeneration;
   }
 
-  /** Resolves once `keysGeneration()` is above `since` (at once if it already is). */
-  whenKeysChange(since: number): Promise<void> {
+  /**
+   * Resolves once `keysGeneration()` is above `since` (at once if it already is), or once `until` settles: the caller
+   * gave up (its view went), and its wait is dropped rather than kept until the next key change.
+   */
+  whenKeysChange(since: number, until?: Promise<unknown>): Promise<void> {
     if (this.#keysGeneration > since) return Promise.resolve();
-    return new Promise((wake) => this.#keyWaiters.push(wake));
+    return new Promise((wake) => {
+      this.#keyWaiters.push(wake);
+      const drop = (): void => {
+        const at = this.#keyWaiters.indexOf(wake);
+        if (at >= 0) this.#keyWaiters.splice(at, 1);
+        wake();
+      };
+      until?.then(drop, drop);
+    });
   }
 
   /** +1 at every `clear`: a walk that started under another value belongs to an ended session. */
@@ -483,8 +495,8 @@ export class HistoryModel {
   }
 
   /** Counts only. */
-  stats(): { pairs: number; names: number; cached: number } {
-    return { pairs: this.#pairs.size, names: this.#names.size, cached: this.#cache.size };
+  stats(): { pairs: number; names: number; cached: number; keyWaiters: number } {
+    return { pairs: this.#pairs.size, names: this.#names.size, cached: this.#cache.size, keyWaiters: this.#keyWaiters.length };
   }
 
   /** At `WS.stop` and a new session: drops the table, names, texts, waits and queued reads, then tells the editor. */

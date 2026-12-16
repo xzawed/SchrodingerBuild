@@ -62,11 +62,13 @@ export function treeItemId(generation: number, kind: 'h' | 'c' | 'f' | 'm' | 'e'
 export const STALE_LIST_NOTICE = 'SchrodingerBuild: 목록이 바뀌었습니다. 다시 고르세요.';
 
 /**
- * Whether a node or command argument still names the list shown: its revision must be the current one. An argument
- * without a revision (`{ commit, file }` from the e2e harness, which looks the file up in the list as it is) passes.
+ * Whether a node or command argument still names the list shown: the view's generation (another view reuses the same
+ * indexes) and the list's revision must be the current ones. A field left out passes: `{ commit, file }` from the e2e
+ * harness has neither and is looked up in the list as it is.
  */
-export function isCurrentRev(given: unknown, current: number): boolean {
-  return given === undefined || (Number.isSafeInteger(given) && given === current);
+export function isCurrentList(given: { gen?: unknown; rev?: unknown }, generation: number, rev: number): boolean {
+  const same = (value: unknown, current: number) => value === undefined || (Number.isSafeInteger(value) && value === current);
+  return same(given.gen, generation) && same(given.rev, rev);
 }
 
 /** The next revision of a result's list: up by one when the list changed in any way (a pair came, went or changed). */
