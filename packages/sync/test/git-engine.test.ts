@@ -192,6 +192,32 @@ test('decryptRepoPath hides .git and engine temp names', async () => {
   expect(disposed.engine.decryptRepoPath(otherRel)).toBeUndefined();
 });
 
+// ---- encryptRepoPath -----------------------------------------------------------------------
+
+test('encryptRepoPath is the inverse of decryptRepoPath', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const { engine } = startEngine(pair, keys);
+  for (const plain of ['a.txt', 'a b/c#?%.txt', 'dir/한글 이름.md', 'x/.hidden', 'café/😀.txt']) {
+    const repoRel = engine.encryptRepoPath(plain);
+    expect(repoRel).toBe(encryptPath(keys.nameKey, plain));
+    expect(engine.decryptRepoPath(repoRel as string)).toBe(plain);
+  }
+  // Names the engine would not sync, or would rewrite before encrypting.
+  for (const refused of ['cafe\u0301.txt', 'a\\b.txt', '.git/config', 'a/.git', 'a/.git/x', 'a/.sbtmp-1', '', '../x']) {
+    expect(engine.encryptRepoPath(refused)).toBeUndefined();
+  }
+
+  // The name key zeroed under a running engine: undefined, not a throw.
+  keys.dispose();
+  expect(engine.encryptRepoPath('a.txt')).toBeUndefined();
+
+  const other = makeKeys();
+  const disposed = startEngine(pair, other);
+  await disposed.engine.dispose();
+  expect(disposed.engine.encryptRepoPath('a.txt')).toBeUndefined();
+});
+
 // ---- writeMergeResult ----------------------------------------------------------------------
 
 test('writeMergeResult writes through the queue and reaches the repo', async () => {
