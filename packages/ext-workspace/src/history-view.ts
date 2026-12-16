@@ -41,6 +41,7 @@ import {
   pairedLoad,
   refLabel,
   remapDelay,
+  requestLine,
   shortId,
   shouldPair,
   STALE_LIST_NOTICE,
@@ -139,6 +140,8 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   let runner: BlameRunner | undefined;
   let view: View | undefined;
   let generation = 0;
+  /** Only the latest log or comparison asked for is shown. */
+  const requests = requestLine();
   /** The last ref list: names given to commands are looked up here, never sent to the host. */
   let refs: { head?: { commit: string; ref?: string }; refs: GitRef[] } | undefined;
   const blames = new Map<string, Blame>();
@@ -409,9 +412,10 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   };
 
   const openLog = async (m: HistoryModel, header: HistoryHeader, start: string, plainRel?: string): Promise<void> => {
+    const latest = requests.ask();
     const page = await m.log(plainRel === undefined ? { start, skip: 0 } : { start, plainRel, skip: 0 });
     if (isError(page)) return warn(historyErrorText(page));
-    if (current() !== m) return;
+    if (current() !== m || !latest()) return;
     generation++;
     show({
       generation,
@@ -527,15 +531,16 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       if (how === undefined) return;
       mode = how.mode;
     }
+    const latest = requests.ask();
     const result = await m.compare(a.commit, b.commit, mode);
     if (isError(result)) return warn(historyErrorText(result));
-    if (current() !== m) return;
-    // Drawn with its pairs (M10 design 5.4): another command meanwhile wins, and this comparison is dropped.
+    if (current() !== m || !latest()) return;
+    // Drawn with its pairs (M10 design 5.4): a log or comparison asked for meanwhile wins, whatever order they finish
+    // in, and this comparison is dropped.
     let files = result.files;
     let paired: Awaited<ReturnType<typeof pairScreen>> = undefined;
     if (shouldPair(result, false)) {
-      const before = view;
-      paired = await pairScreen(m, result, () => view === before && current() === m);
+      paired = await pairScreen(m, result, () => latest() && current() === m);
       if (paired === undefined) return;
       files = paired.shown;
     }
@@ -662,9 +667,10 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
     if (isError(answer)) return warn(historyErrorText(answer));
     const raw = answer[0];
     let files: readonly HistoryFile[] = raw?.files ?? [];
-    // Opened once pairing has ended; a pair is one entry, also under the cap (M10 design 5.4).
+    // Opened once pairing has ended; a pair is one entry, also under the cap (M10 design 5.4). The view is not updated
+    // later, so a key that came during the reads is used at once.
     if (raw !== undefined && shouldPair(raw, false)) {
-      const paired = await m.pairFiles(raw.files, raw.unseen, () => current() !== m).done;
+      const paired = await m.pairFilesSettled(raw.files, raw.unseen, () => current() !== m);
       if (current() !== m) return;
       files = paired?.files ?? raw.files;
       const skip = paired?.skipped;

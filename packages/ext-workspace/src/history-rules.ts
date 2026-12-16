@@ -59,6 +59,20 @@ export function treeItemId(generation: number, kind: 'h' | 'c' | 'f' | 'm' | 'e'
 }
 
 /** A command or a tree node from a list that has changed since (M10 design 5.4). */
+/**
+ * Requests for a new view (a log or a comparison): `ask` returns whether that request is still the latest one asked.
+ * The latest is shown whatever order they finish in; an older one still loading or pairing is dropped.
+ */
+export function requestLine(): { ask(): () => boolean } {
+  let asked = 0;
+  return {
+    ask: () => {
+      const ticket = ++asked;
+      return () => asked === ticket;
+    },
+  };
+}
+
 export const STALE_LIST_NOTICE = 'SchrodingerBuild: 목록이 바뀌었습니다. 다시 고르세요.';
 
 /**

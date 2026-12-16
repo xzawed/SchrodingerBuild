@@ -34,6 +34,7 @@ import {
   nextRev,
   pairedLoad,
   remapDelay,
+  requestLine,
   sharedLoad,
   shortId,
   shouldPair,
@@ -368,6 +369,22 @@ test('diff sides of an R file put the old path on the left', () => {
   });
   // An added file has no old blob: the empty document at its path.
   expect(historySides({ plainRel: 'n.txt', status: 'A', newId: B_NEW, newCommit: NEW }).left).toEqual({ plainRel: 'n.txt' });
+});
+
+test('only the latest view request is shown, whatever order they finish in', () => {
+  const line = requestLine();
+  const first = line.ask();
+  expect(first()).toBe(true);
+  const second = line.ask();
+  // The older one is dropped even when it finishes first; the newer one is not stopped by it.
+  expect(first()).toBe(false);
+  expect(second()).toBe(true);
+  const third = line.ask();
+  expect(second()).toBe(false);
+  expect(third()).toBe(true);
+  // Each line counts on its own.
+  expect(requestLine().ask()()).toBe(true);
+  expect(third()).toBe(true);
 });
 
 test('a stale list revision is refused', () => {
