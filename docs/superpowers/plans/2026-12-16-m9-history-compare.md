@@ -61,7 +61,7 @@
 | 기록 문서 `query` | `h.<커밋 ID>.<blob ID>`. 빈 쪽은 M4와 같은 `empty` | M4 문서의 `query`(hex ID나 `empty`)와 섞이지 않는다 |
 | 문서의 커밋 | 새 쪽은 그 커밋, 옛 쪽은 견준 부모. 두 끝 비교는 A와 B, 갈라진 뒤 비교는 공통 조상과 B | 설계 5.5·5.6. blame이 그 문서의 판에서 시작한다 |
 | 명령(컨테이너) | 팔레트: `sbuild.history.show` "SchrodingerBuild: 기록 보기", `sbuild.history.file` "SchrodingerBuild: 이 파일의 기록", `sbuild.history.compare` "SchrodingerBuild: 브랜치·커밋 비교", `sbuild.history.blame` "SchrodingerBuild: blame 보기/숨기기". 내부(`when: false`): `sbuild.history.openChange`, `sbuild.history.compareWorkspace`, `sbuild.history.openVersion`, `sbuild.history.more`, `sbuild.history.blameMore`, `sbuild.history.blameShowCommit` | 설계 5.5 |
-| 호버의 명령 링크 | `command:sbuild.history.blameShowCommit?<[토큰]>`. 토큰은 blame 결과 표의 정수 키다. `MarkdownString.isTrusted = { enabledCommands: ['sbuild.history.blameShowCommit'] }` | 명령 URI에 평문 경로를 넣지 않는다 |
+| 호버의 명령 링크 | `command:sbuild.history.blameShowCommit?<[결과 키, 커밋 순번]>`. 둘 다 정수다. 결과 키는 blame 결과 표의 키(`BlameResult.key`), 커밋 순번은 그 결과의 `walkOrder`(걷기의 커밋, 새것부터)에서의 자리다. `MarkdownString.isTrusted = { enabledCommands: ['sbuild.history.blameShowCommit'] }` | 명령 URI에 평문 경로를 넣지 않는다 |
 | 상한 | 설계 5.8 그대로. `ext-protocol`: `HISTORY_PAGE = 50`, `MAX_CHANGE_COMMITS = 50`, `MAX_REFS = 5000`, `MAX_SUBJECT_CHARS = 1024`, `MAX_BODY_CHARS = 16_384`, `MAX_PERSON_CHARS = 1024`, `MAX_REF_CHARS = 1024`, `MAX_SKIP = 1_000_000`, 항목은 M4의 `MAX_GIT_ENTRIES`. 호스트: `ISSUED_BLOBS_MAX = 65_536`, `ISSUED_COMMITS_MAX = 32_768`, 출력 64 MiB. 컨테이너: 기록 표 65,536짝, 이름 캐시 65,536개, 캐시 32개·32 MiB, blame 판마다 `MAX_MERGE_BYTES`·`MAX_MERGE_LINES`, 걷기마다 200판·32 MiB | 메시지는 호스트가 UTF-8 바이트로 자르고, 컨테이너는 문자 수로 검사한다(UTF-16 길이 ≤ UTF-8 바이트) |
 | 판 올림 | 작업 공간 번들을 바꾸는 PR(Task 2, 6, 7, 8, 9)은 `packages/ext-workspace/package.json`의 패치 판을 **그때 `origin/master`의 판에서** 하나 올린다. `images/`는 바꾸지 않으므로 `sbuild-ui` 판은 올리지 않는다 | AGENTS.md |
 | 브랜치 | `feat/m9-t<N>-<slug>`. 제목 예: `feat(ext-ui): M9 Task 3 기록 막음과 커밋 읽기` | AGENTS.md "작업 방식" |
@@ -242,7 +242,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `parseChangesArgs takes 1 to MAX_CHANGE_COMMITS commits and drops duplicates`
   - `parseCompareArgs takes tips or since-base`
   - `results are checked against caps`: ref 5001개, `subject` 1025자, `body` 16,385자, 이름·이메일 1025자, ref 이름 1025자, 커밋 51개, 항목 `MAX_GIT_ENTRIES + 1`개면 거부. `tz`가 `+0900`꼴이 아니거나 `time`이 안전한 정수가 아니면 거부.
-  - `change entries carry the ids their status implies`: `A`는 `newId`만, `D`는 `oldId`만, `M`은 둘, `T`는 하나만. 경로는 `isEncryptedRepoPath`.
+  - `change entries carry the ids their status implies`: `A`는 `newId`만, `D`는 `oldId`만, `M`은 둘, `T`는 하나만. 결과의 경로는 M4 항목처럼 `isRepoPath`다. 실수로 커밋된 평문 이름의 항목도 지나가고, 컨테이너가 풀지 못해 `unreadable`로 센다(결과 전체를 거부하지 않는다). 컨테이너가 보내는 인자의 경로는 `isEncryptedRepoPath`다.
+  - `a plaintext name in a result is one entry, not a rejected result`: 평문 `README.md` 항목이 든 `changes` 결과가 검증을 지난다.
   - `a shallow commit change has no entries and no parent`
   - `failures carry a known reason, and unavailable carries why`
   - `ids in one result share one length`
@@ -393,7 +394,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `HistoryLoop`의 각 명령: 인자 검증 → 커밋이 내준 것인지 → `withGit`에서 `support`(세션마다 한 번 기억) → 호스트 함수 → 결과의 커밋과 blob을 내준 집합에 더함 → 개수 로그.
   - `log`: `revList` 뒤 `readCommits`. 돌려준 커밋과 그 부모를 내준다.
   - `changes`: `readCommits`로 첫 부모를 알고, `existing`으로 얕은 경계를 가린 뒤, 나머지를 `diffCommits` 한 번에.
-  - `compare`: `since-base`면 `mergeBases` 뒤 첫 공통 조상과 B를, `tips`면 A와 B를 `diffTwo`.
+  - `compare`: `since-base`면 `mergeBases` 뒤 첫 공통 조상과 B를, `tips`면 A와 B를 `diffTwo`. 공통 조상이 없으면 `diffTwo`를 부르지 않고 `bases: 'none'`, 항목 0개다("계획에서 정한 값").
   - `container-window.ts`: `startGitLoop`에서 `HistoryLoop`을 함께 만들고 `GitLoopDeps.extraAllowed`에 `hasIssuedBlob`을 넣는다. 세션 끝(`stopLoops`)에서 함께 버린다. `extension.ts`: 명령 넷을 M4 두 명령처럼 등록한다(`no-session`·`failed`로 감싼다).
   - AGENTS.md와 `docs/extension.md`를 설계 5.12대로 고친다.
 - [ ] **Step 4: 통과 확인.** Step 2 명령, `pnpm --filter sbuild-ui test`, `pnpm --filter sbuild-ui package`, `node scripts/check-dev-hooks.mjs` → PASS.
@@ -484,7 +485,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     versions(oids: readonly string[], plainRel: string): Promise<Map<string, VersionRead>>;
     setOpen(open: ReadonlyArray<{ oid: string; plainRel: string }>): void;
     keysChanged(destroyed: readonly number[]): void;
-    whenKeysChange(): Promise<void>;
+    keysGeneration(): number;                    // +1 at every keysChanged
+    whenKeysChange(since: number): Promise<void>; // resolves at once when keysGeneration() > since
     clear(): void;
   }
   ```
@@ -497,7 +499,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `file history encrypts the plaintext path, and an unencryptable path is bad-path without a host call`
   - `the history cache is separate from the state cache`: M4 `GitModel.apply`가 새 상태를 받아도 기록 캐시는 그대로다. 열린 짝(`setOpen`)은 32개를 넘어도 버리지 않는다.
   - `unknown from readObjects reads as gone with the history text`: 호스트가 내준 집합에서 밀려난 ID.
-  - `versions reports waiting keys and destroyed versions`: 없는 판은 `waiting-keys`(엔진의 없는 판 목록에 들어간다), 파기 통보 뒤에는 `unreadable destroyed`. `whenKeysChange`는 다음 `keysChanged`에 풀린다.
+  - `versions reports waiting keys and destroyed versions`: 없는 판은 `waiting-keys`(엔진의 없는 판 목록에 들어간다), 파기 통보 뒤에는 `unreadable destroyed`. `whenKeysChange(since)`는 세대가 `since`보다 커지면 풀린다.
+  - `a key change between the read and the wait is not missed`: 읽기 전에 세대를 적고, 읽은 뒤 기다리기 전에 `keysChanged`가 오면 `whenKeysChange`가 바로 풀린다.
   - `results with a different id length or a malformed shape are failed`
   - `host failures map to container errors`: 호스트의 `bad-args`는 `failed`, 나머지는 같은 이름("계획에서 정한 값")이다.
   - `clear drops the table, caches and names, and a read in flight does not cache`
@@ -528,6 +531,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     readonly owners: readonly BlameOwner[];  // per line of the target version
     readonly lines: readonly string[];       // the target version, for mapBuffer
     readonly commits: ReadonlyMap<string, CommitInfo>;
+    readonly walkOrder: readonly string[];   // the walk's commits, newest first: blame ranks and hover links index it
     readonly canContinue: boolean;           // stopped at walk-limit
     readonly whole?: BlameBoundaryReason;    // the target version (HEAD's, for the workspace file) is unreadable: every line is this boundary, no walk
   }
@@ -542,7 +546,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
 - [ ] **Step 1: 실패하는 시험.** 가짜 `HistoryModel`로 기록을 꾸민다.
   - `the walk pages through first-parent changes of the path`: `log`를 `{ start, plainRel, firstParent: true, skip }`로 50개씩, `changes`를 그 쪽의 커밋으로 부른다.
-  - `keys are gathered before waiting`: 판 셋이 서로 다른 없는 키 판이면 셋을 모두 읽은 뒤 한 번만 기다리고(`onWaiting` 한 번), `whenKeysChange` 뒤 이어 걷는다.
+  - `keys are gathered before waiting`: 판 셋이 서로 다른 없는 키 판이면 셋을 모두 읽은 뒤 한 번만 기다리고(`onWaiting` 한 번), `whenKeysChange` 뒤 이어 걷는다. 기다리는 세대는 판을 읽기 전에 적은 값이다.
   - `recreated files stop at the recreating commit`, `a symlink or a submodule that became a file stops at that commit`
   - `a skipped non-regular change is a not-regular boundary, checked before continuity`: 그 경로의 변경이 `skipped`면 새 쪽 blob이 달라도 `gap`이 아니라 `not-regular`다.
   - `an unreadable target version is a whole boundary`: 대상 판(작업 공간이면 HEAD 판)이 없거나, 텍스트가 아니거나, 상한을 넘으면 `whole`이 그 까닭이고 걷지 않는다.
