@@ -914,6 +914,11 @@ class Harness {
       case 'renameFile':
         await vscode.workspace.fs.rename(this.containerUri(step.from), this.containerUri(step.to), { overwrite: false });
         return { ok: true };
+      case 'writeFileBytes': {
+        const data = Buffer.from(step.base64, 'base64');
+        await vscode.workspace.fs.writeFile(this.containerUri(step.path), data);
+        return { ok: true, bytes: data.length, sha256: sha256(data) };
+      }
       case 'deleteFile':
         await vscode.workspace.fs.delete(this.containerUri(step.path), { recursive: step.recursive ?? false, useTrash: false });
         return { ok: true };
@@ -1004,9 +1009,11 @@ class Harness {
       case 'hostGit':
         return this.hostGit(step.args, step.expectExit ?? 0);
       case 'gitSummary':
-        return this.gitSummary(step.expect, step.timeoutMs);
+        return this.gitSummary(step.expect, step.timeoutMs, step.holdMs);
       case 'gitOpen':
         return this.gitOpen(step);
+      case 'gitQuickDiff':
+        return this.gitQuickDiff(step);
       case 'gitAction':
         return this.gitAction(step);
       case 'acceptConflicts':
@@ -2177,17 +2184,31 @@ class Harness {
     return { ok: exitCode === expectExit, command, exitCode, expectExit, elapsedMs: msSince(t0) };
   }
 
-  private async gitSummary(expect: GitSummaryExpect, timeoutMs: number): Promise<Result> {
+  private async gitSummary(expect: GitSummaryExpect, timeoutMs: number, holdMs?: number): Promise<Result> {
     this.containerUri('.');
     const t0 = performance.now();
     let polls = 0;
     let last: GitSummaryCounts | undefined;
+    const read = async () => readGitSummary(await withTimeout(vscode.commands.executeCommand<unknown>(WS.gitSummary), WS_CALL_TIMEOUT_MS).catch(() => undefined));
     for (;;) {
       polls += 1;
-      const raw = await withTimeout(vscode.commands.executeCommand<unknown>(WS.gitSummary), WS_CALL_TIMEOUT_MS).catch(() => undefined);
-      const summary = readGitSummary(raw);
+      const summary = await read();
       if (summary !== undefined) last = summary;
-      if (summary !== undefined && summaryMatches(summary, expect)) return { ok: true, matched: true, ...summary, polls, elapsedMs: msSince(t0) };
+      if (summary !== undefined && summaryMatches(summary, expect)) {
+        if (holdMs === undefined) return { ok: true, matched: true, ...summary, polls, elapsedMs: msSince(t0) };
+        // M10: the counts must stay as expected for `holdMs` (an answer that cannot be read is skipped).
+        const held = performance.now();
+        let holdPolls = 0;
+        while (performance.now() - held < holdMs) {
+          await sleep(GIT_POLL_MS);
+          const next = await read();
+          holdPolls += 1;
+          if (next !== undefined && !summaryMatches(next, expect)) {
+            return { ok: false, matched: true, held: false, ...next, error: 'NotHeld', polls, holdPolls, elapsedMs: msSince(t0) };
+          }
+        }
+        return { ok: true, matched: true, held: true, ...summary, polls, holdPolls, elapsedMs: msSince(t0) };
+      }
       if (performance.now() - t0 >= timeoutMs) {
         return { ok: false, matched: false, ...(last ?? {}), error: last === undefined ? 'NoSummary' : 'Timeout', polls, elapsedMs: msSince(t0) };
       }
@@ -2202,7 +2223,8 @@ class Harness {
    */
   private async gitOpen(step: Extract<Step, { step: 'gitOpen' }>): Promise<Result> {
     const uri = this.containerUri(step.path);
-    const want = `/${step.path}`;
+    // M10: a renamed file's HEAD side is the old path's document.
+    const want = `/${step.docPath ?? step.path}`;
     const side = step.side;
     const t0 = performance.now();
     const deadline = t0 + step.timeoutMs;
@@ -2238,6 +2260,39 @@ class Harness {
       result.ok = uriMatches && content === 'Matches';
     }
     if (content === 'Mismatch' || content === 'DocumentUnavailable') result.contentReason = content;
+    return result;
+  }
+
+  /**
+   * M10: opens the workspace file as a user does and waits for the editor's quick diff to open its original, the
+   * `sbuild-git:` document of `docPath`, among this host's documents (Task 1 S2: 0.5–0.8 s in both editors). A document
+   * of that path open before the step would read as the original, so the step refuses to start then. `appearedMs`:
+   * from the file's open until the original was there. The text and its hash are never logged.
+   */
+  private async gitQuickDiff(step: Extract<Step, { step: 'gitQuickDiff' }>): Promise<Result> {
+    const uri = this.containerUri(step.path);
+    const want = `/${step.docPath}`;
+    const original = () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === GIT_SCHEME && d.uri.path === want);
+    const t0 = performance.now();
+    const deadline = t0 + step.timeoutMs;
+    if (original() !== undefined) return { ok: false, opened: false, error: 'AlreadyOpen', elapsedMs: msSince(t0) };
+    try {
+      const doc = await withTimeout(vscode.workspace.openTextDocument(uri), step.timeoutMs);
+      await withTimeout(vscode.window.showTextDocument(doc, { preview: false }), Math.max(1_000, deadline - performance.now()));
+    } catch {
+      return { ok: false, opened: false, error: performance.now() >= deadline ? 'Timeout' : 'OpenFailed', elapsedMs: msSince(t0) };
+    }
+    const opened = performance.now();
+    let found = original();
+    while (found === undefined) {
+      if (performance.now() >= deadline) return { ok: false, opened: false, error: 'NoOriginal', elapsedMs: msSince(t0) };
+      await sleep(100);
+      found = original();
+    }
+    const appearedMs = msSince(opened);
+    const content = await this.gitDocContent(found.uri, step.sha256, deadline);
+    const result: Result = { ok: content === 'Matches', opened: true, contentMatches: content === 'Matches', appearedMs, elapsedMs: msSince(t0) };
+    if (content !== 'Matches') result.contentReason = content;
     return result;
   }
 
@@ -2589,13 +2644,16 @@ class Harness {
     const contents: string[] = [];
     for (let i = 0; i < sides.length; i++) contents.push(await this.gitDocContent(sides[i], step.expectSha256[i], deadline));
     const contentMatches = contents.map((c) => c === 'Matches');
+    // M10: a pair's left side is the old commit's document of the old path.
+    const oldPathMatches = step.oldPath === undefined ? undefined : sides.length === 2 && sides[0].scheme === GIT_SCHEME && sides[0].path === `/${step.oldPath}`;
     return {
-      ok: contentMatches.every(Boolean),
+      ok: contentMatches.every(Boolean) && oldPathMatches !== false,
       command,
       opened: true,
       schemes: sides.map(schemeLabel),
       contentMatches,
       contentReasons: contents.map((c) => (c === 'Matches' ? 'ok' : c)),
+      oldPathMatches,
       index,
       pin,
       elapsedMs: msSince(t0),

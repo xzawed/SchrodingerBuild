@@ -15,6 +15,8 @@ import {
   REOPEN_TEXT,
   type ResolveFlow,
   PAIR_NOTICE,
+  TRUNCATED_NOTICE,
+  isPairNotice,
   StatusNotices,
   commandTarget,
   runResolve,
@@ -632,4 +634,11 @@ test('the resource context menu offers each conflict kind its actions, only in t
   expect(offered('sbuild.conflict.other')).toEqual([GIT_COMMANDS.markResolved]);
   // Nothing else: no entry outside these three states, none for another provider.
   expect(menu).toHaveLength(6);
+});
+
+test('pair notices are told apart from the other status notices', () => {
+  expect(isPairNotice(PAIR_NOTICE.cap)).toBe(true);
+  expect(isPairNotice(PAIR_NOTICE.unreadable)).toBe(true);
+  expect(isPairNotice(TRUNCATED_NOTICE)).toBe(false);
+  expect(isPairNotice('SchrodingerBuild: 이름을 풀지 못한 git 항목 1개는 목록에 넣지 않았습니다.')).toBe(false);
 });

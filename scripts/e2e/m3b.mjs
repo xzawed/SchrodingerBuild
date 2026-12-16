@@ -55,6 +55,8 @@ const BARE = join(WORK, 'bare');
 const M4_FIXTURE = join(ROOT, 'scripts', 'e2e', 'fixtures', 'm4');
 /** M9: the history measurement's example (plan 2026-12-16 Task 10). Its canaries derive from the M4 seed. */
 const M9_FIXTURE = join(ROOT, 'scripts', 'e2e', 'fixtures', 'm9');
+/** M10: the rename pairing measurement's example (plan 2026-12-16 Task 6). */
+const M10_FIXTURE = join(ROOT, 'scripts', 'e2e', 'fixtures', 'm10');
 /** 64 hex digits; the harness derives the M4 canaries from it. Every launch of one measurement renders the same one. */
 const M4_SEED = join(WORK, 'm4-seed');
 /** Where E6's planted commands leave files: the harness's log folder (WORK) + `m4-marker`. */
@@ -384,6 +386,7 @@ async function launch(o) {
     csharpPin: pinned('csharp-linux-x64.vsix'),
     m4Fixture: M4_FIXTURE,
     m9Fixture: M9_FIXTURE,
+    m10Fixture: M10_FIXTURE,
     ...(template.includes('{{m4Seed}}') ? { m4Seed: readSeed() } : {}),
   });
   // A template whose JSON the rendering broke (a value with a quote) fails here, not as `queueInvalid` in the editor.

@@ -428,11 +428,11 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - 예제(`fixtures/m10/`): R1용 `docs/guide.md`(여러 줄), R2용 `src/engine.txt`(100줄, 큐가 60줄을 남긴 판과 30줄을 남긴 판을 `writeFile`로 쓴다), R3용 `src/small.txt`, R4용 `assets/logo.bin`(NUL이 든 4 KiB), R5용 `pkg/a/__init__.py`·`pkg/b/__init__.py`(빈 파일)와 `pkg/a/mod.py`·`pkg/b/mod.py`(내용 다름), R8용 커밋에서 바꿀 `lib/util.txt`. R6(b)의 65쌍은 큐가 `writeFile`로 만든다(이름 `r6b/n<k>.txt` → `r6b/m<k>.txt`, 줄 단위로 60–70%를 남김). 이름이 같은 66번째 쌍은 `r6b/a/same.txt` → `r6b/b/same.txt`이고 90%를 남긴다. 2단계가 그 쌍을 빼도 남은 수가 65 × 65라 3단계 상한을 넘는다. 기대 해시는 템플릿에 적는다. 기대 해시를 적는 파일에는 canary를 넣지 않는다(M4와 같다).
 - 이미 있는 큐: `scripts/e2e/m9/queue-03-a-h6-destroyed-h7.json`의 `renameFile`(`old-name.txt` → `new-name.txt`, 내용 그대로) 뒤 `gitSummary` 기대를 `changes: 1, untracked: 0, renamed: 1`로 고친다(짝이 된다). M4·M7 큐의 지움과 추가는 짝이 되지 않는 것을 확인했다: `queue-01-a-e1-e2.json`의 `src/old.txt`("old file\n")와 `src/new.txt`("new file\n")는 한 줄이 달라 공통 바이트 0이다. 나머지 큐도 지움과 새 파일이 한 상태에 함께 있는지 Step 1의 시험으로 훑는다.
 
-- [ ] **Step 1: 실패하는 시험** (`dev-queue.test.ts`): 바뀐 단계와 새 단계의 구문 분석(`docPath`·`oldPath`는 `isSafeRelPath`, `base64`는 1 MiB 이하), `gitSummary`·`history`의 `renamed` 기대와 맞춤 판정, `scripts/e2e/m10/`의 모든 템플릿이 파서를 통과.
-- [ ] **Step 2: 실패 확인.** `pnpm --filter sbuild-ui test test/dev-queue.test.ts` → FAIL.
-- [ ] **Step 3: 구현.** 큐 템플릿은 Task 7의 R1–R12 창 순서대로 만든다.
-- [ ] **Step 4: 통과 확인.** `pnpm --filter sbuild-ui test`, `node --test scripts/e2e/m3b.test.mjs`, `pnpm --filter sbuild-ui package:dev`, `pnpm --filter sbuild-ui package`, `node scripts/check-dev-hooks.mjs` → PASS.
-- [ ] **Step 5: 커밋.** `feat(e2e): M10 Task 6 이름 바꿈 실측 하네스`.
+- [x] **Step 1: 실패하는 시험** (`dev-queue.test.ts`): 바뀐 단계와 새 단계의 구문 분석(`docPath`·`oldPath`는 `isSafeRelPath`, `base64`는 1 MiB 이하), `gitSummary`·`history`의 `renamed` 기대와 맞춤 판정, `scripts/e2e/m10/`의 모든 템플릿이 파서를 통과.
+- [x] **Step 2: 실패 확인.** `pnpm --filter sbuild-ui test test/dev-queue.test.ts` → FAIL.
+- [x] **Step 3: 구현.** 큐 템플릿은 Task 7의 R1–R12 창 순서대로 만든다.
+- [x] **Step 4: 통과 확인.** `pnpm --filter sbuild-ui test`, `node --test scripts/e2e/m3b.test.mjs`, `pnpm --filter sbuild-ui package:dev`, `pnpm --filter sbuild-ui package`, `node scripts/check-dev-hooks.mjs` → PASS.
+- [x] **Step 5: 커밋.** `feat(e2e): M10 Task 6 이름 바꿈 실측 하네스`.
 
 ### Task 7: 실측 R1–R12, 보고서, 문서 마무리
 

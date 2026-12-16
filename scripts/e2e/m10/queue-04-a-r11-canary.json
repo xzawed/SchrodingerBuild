@@ -1,0 +1,183 @@
+{
+  "runId": "m10-a-r11-{{startMs}}",
+  "m4Seed": "{{m4Seed}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      },
+      "switchTimeoutMs": 1800000,
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "r11"
+    },
+    {
+      "step": "mkdir",
+      "path": "r11a",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "r11a/content.txt",
+      "content": "m10 r11 content\n",
+      "window": "container"
+    },
+    {
+      "step": "writeCanaryLine",
+      "path": "r11a/content.txt",
+      "channel": "head",
+      "window": "container"
+    },
+    {
+      "step": "writeCanaryLine",
+      "path": "r11a",
+      "channel": "name",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "untracked": 2
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 r11 base"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "renameFile",
+      "from": "r11a",
+      "to": "r11b",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 2,
+        "untracked": 0,
+        "renamed": 2
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "r11b/content.txt",
+      "side": "head",
+      "docPath": "r11a/content.txt",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 r11 rename"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.show",
+      "args": [
+        "HEAD"
+      ],
+      "expect": {
+        "view": "branch",
+        "commits": 17
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpenCommit",
+      "commit": 0,
+      "expectDiffs": 2,
+      "timeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}

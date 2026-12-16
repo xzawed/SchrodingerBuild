@@ -1,0 +1,793 @@
+{
+  "runId": "m10-a-r1-{{startMs}}",
+  "importSource": "{{m10Fixture}}",
+  "defaults": {
+    "importConfirm": "import"
+  },
+  "steps": [
+    {
+      "step": "connect",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}",
+      "window": "local"
+    },
+    {
+      "step": "command",
+      "id": "sbuild.importCode",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      },
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "untracked": 375,
+        "changes": 0,
+        "conflicts": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 import"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "writeFile",
+      "path": "docs/guide.md",
+      "content": "# M10 guide\nm10 guide line 01 setup\nm10 guide line 02 setup\nm10 guide line 03 setup\nm10 guide line 04 setup\nm10 guide line 05 setup\nm10 guide line 06 setup\nm10 guide line 07 setup\nm10 guide line 08 setup\nm10 guide line 09 setup\nm10 guide line 10 setup\nm10 guide line 11 again\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-a",
+        "-m",
+        "m10 guide v2"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "r1"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "renameFile",
+      "from": "docs/guide.md",
+      "to": "docs/manual.md",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 0,
+        "renamed": 1,
+        "pairNotices": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "gitQuickDiff",
+      "path": "docs/manual.md",
+      "docPath": "docs/guide.md",
+      "sha256": "3db8a90a83f33983675a3588d590da98b49750690ffc019995f4504f1eb9fca9",
+      "timeoutMs": 60000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "docs/manual.md",
+      "side": "head",
+      "docPath": "docs/guide.md",
+      "sha256": "3db8a90a83f33983675a3588d590da98b49750690ffc019995f4504f1eb9fca9",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.file",
+      "path": "docs/manual.md",
+      "expect": {
+        "view": "file",
+        "commits": 2
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 r1"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "r2"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "renameFile",
+      "from": "src/engine.txt",
+      "to": "src/motor.txt",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "src/motor.txt",
+      "content": "m10 engine line 001 aaaaaaaa\nm10 engine line 002 aaaaaaaa\nm10 engine line 003 aaaaaaaa\nm10 engine line 004 aaaaaaaa\nm10 engine line 005 aaaaaaaa\nm10 engine line 006 aaaaaaaa\nm10 engine line 007 aaaaaaaa\nm10 engine line 008 aaaaaaaa\nm10 engine line 009 aaaaaaaa\nm10 engine line 010 aaaaaaaa\nm10 engine line 011 aaaaaaaa\nm10 engine line 012 aaaaaaaa\nm10 engine line 013 aaaaaaaa\nm10 engine line 014 aaaaaaaa\nm10 engine line 015 aaaaaaaa\nm10 engine line 016 aaaaaaaa\nm10 engine line 017 aaaaaaaa\nm10 engine line 018 aaaaaaaa\nm10 engine line 019 aaaaaaaa\nm10 engine line 020 aaaaaaaa\nm10 engine line 021 aaaaaaaa\nm10 engine line 022 aaaaaaaa\nm10 engine line 023 aaaaaaaa\nm10 engine line 024 aaaaaaaa\nm10 engine line 025 aaaaaaaa\nm10 engine line 026 aaaaaaaa\nm10 engine line 027 aaaaaaaa\nm10 engine line 028 aaaaaaaa\nm10 engine line 029 aaaaaaaa\nm10 engine line 030 aaaaaaaa\nm10 engine line 031 aaaaaaaa\nm10 engine line 032 aaaaaaaa\nm10 engine line 033 aaaaaaaa\nm10 engine line 034 aaaaaaaa\nm10 engine line 035 aaaaaaaa\nm10 engine line 036 aaaaaaaa\nm10 engine line 037 aaaaaaaa\nm10 engine line 038 aaaaaaaa\nm10 engine line 039 aaaaaaaa\nm10 engine line 040 aaaaaaaa\nm10 engine line 041 aaaaaaaa\nm10 engine line 042 aaaaaaaa\nm10 engine line 043 aaaaaaaa\nm10 engine line 044 aaaaaaaa\nm10 engine line 045 aaaaaaaa\nm10 engine line 046 aaaaaaaa\nm10 engine line 047 aaaaaaaa\nm10 engine line 048 aaaaaaaa\nm10 engine line 049 aaaaaaaa\nm10 engine line 050 aaaaaaaa\nm10 engine line 051 aaaaaaaa\nm10 engine line 052 aaaaaaaa\nm10 engine line 053 aaaaaaaa\nm10 engine line 054 aaaaaaaa\nm10 engine line 055 aaaaaaaa\nm10 engine line 056 aaaaaaaa\nm10 engine line 057 aaaaaaaa\nm10 engine line 058 aaaaaaaa\nm10 engine line 059 aaaaaaaa\nm10 engine line 060 aaaaaaaa\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 0,
+        "renamed": 1
+      },
+      "timeoutMs": 180000,
+      "holdMs": 8000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "src/motor.txt",
+      "content": "m10 engine line 001 aaaaaaaa\nm10 engine line 002 aaaaaaaa\nm10 engine line 003 aaaaaaaa\nm10 engine line 004 aaaaaaaa\nm10 engine line 005 aaaaaaaa\nm10 engine line 006 aaaaaaaa\nm10 engine line 007 aaaaaaaa\nm10 engine line 008 aaaaaaaa\nm10 engine line 009 aaaaaaaa\nm10 engine line 010 aaaaaaaa\nm10 engine line 011 aaaaaaaa\nm10 engine line 012 aaaaaaaa\nm10 engine line 013 aaaaaaaa\nm10 engine line 014 aaaaaaaa\nm10 engine line 015 aaaaaaaa\nm10 engine line 016 aaaaaaaa\nm10 engine line 017 aaaaaaaa\nm10 engine line 018 aaaaaaaa\nm10 engine line 019 aaaaaaaa\nm10 engine line 020 aaaaaaaa\nm10 engine line 021 aaaaaaaa\nm10 engine line 022 aaaaaaaa\nm10 engine line 023 aaaaaaaa\nm10 engine line 024 aaaaaaaa\nm10 engine line 025 aaaaaaaa\nm10 engine line 026 aaaaaaaa\nm10 engine line 027 aaaaaaaa\nm10 engine line 028 aaaaaaaa\nm10 engine line 029 aaaaaaaa\nm10 engine line 030 aaaaaaaa\nm10 engine line 031 aaaaaaaa\nm10 engine line 032 aaaaaaaa\nm10 engine line 033 aaaaaaaa\nm10 engine line 034 aaaaaaaa\nm10 engine line 035 aaaaaaaa\nm10 engine line 036 aaaaaaaa\nm10 engine line 037 aaaaaaaa\nm10 engine line 038 aaaaaaaa\nm10 engine line 039 aaaaaaaa\nm10 engine line 040 aaaaaaaa\nm10 engine line 041 aaaaaaaa\nm10 engine line 042 aaaaaaaa\nm10 engine line 043 aaaaaaaa\nm10 engine line 044 aaaaaaaa\nm10 engine line 045 aaaaaaaa\nm10 engine line 046 aaaaaaaa\nm10 engine line 047 aaaaaaaa\nm10 engine line 048 aaaaaaaa\nm10 engine line 049 aaaaaaaa\nm10 engine line 050 aaaaaaaa\nm10 engine line 051 aaaaaaaa\nm10 engine line 052 aaaaaaaa\nm10 engine line 053 aaaaaaaa\nm10 engine line 054 aaaaaaaa\nm10 engine line 055 aaaaaaaa\nm10 engine line 056 aaaaaaaa\nm10 engine line 057 aaaaaaaa\nm10 engine line 058 aaaaaaaa\nm10 engine line 059 aaaaaaaa\nm10 engine line 060 aaaaaaaa\nm10 motor note 001 bbbbbbbbb\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 0,
+        "renamed": 1
+      },
+      "timeoutMs": 180000,
+      "holdMs": 8000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "src/motor.txt",
+      "content": "m10 engine line 001 aaaaaaaa\nm10 engine line 002 aaaaaaaa\nm10 engine line 003 aaaaaaaa\nm10 engine line 004 aaaaaaaa\nm10 engine line 005 aaaaaaaa\nm10 engine line 006 aaaaaaaa\nm10 engine line 007 aaaaaaaa\nm10 engine line 008 aaaaaaaa\nm10 engine line 009 aaaaaaaa\nm10 engine line 010 aaaaaaaa\nm10 engine line 011 aaaaaaaa\nm10 engine line 012 aaaaaaaa\nm10 engine line 013 aaaaaaaa\nm10 engine line 014 aaaaaaaa\nm10 engine line 015 aaaaaaaa\nm10 engine line 016 aaaaaaaa\nm10 engine line 017 aaaaaaaa\nm10 engine line 018 aaaaaaaa\nm10 engine line 019 aaaaaaaa\nm10 engine line 020 aaaaaaaa\nm10 engine line 021 aaaaaaaa\nm10 engine line 022 aaaaaaaa\nm10 engine line 023 aaaaaaaa\nm10 engine line 024 aaaaaaaa\nm10 engine line 025 aaaaaaaa\nm10 engine line 026 aaaaaaaa\nm10 engine line 027 aaaaaaaa\nm10 engine line 028 aaaaaaaa\nm10 engine line 029 aaaaaaaa\nm10 engine line 030 aaaaaaaa\nm10 engine line 031 aaaaaaaa\nm10 engine line 032 aaaaaaaa\nm10 engine line 033 aaaaaaaa\nm10 engine line 034 aaaaaaaa\nm10 engine line 035 aaaaaaaa\nm10 engine line 036 aaaaaaaa\nm10 engine line 037 aaaaaaaa\nm10 engine line 038 aaaaaaaa\nm10 engine line 039 aaaaaaaa\nm10 engine line 040 aaaaaaaa\nm10 engine line 041 aaaaaaaa\nm10 engine line 042 aaaaaaaa\nm10 engine line 043 aaaaaaaa\nm10 engine line 044 aaaaaaaa\nm10 engine line 045 aaaaaaaa\nm10 engine line 046 aaaaaaaa\nm10 engine line 047 aaaaaaaa\nm10 engine line 048 aaaaaaaa\nm10 engine line 049 aaaaaaaa\nm10 engine line 050 aaaaaaaa\nm10 engine line 051 aaaaaaaa\nm10 engine line 052 aaaaaaaa\nm10 engine line 053 aaaaaaaa\nm10 engine line 054 aaaaaaaa\nm10 engine line 055 aaaaaaaa\nm10 engine line 056 aaaaaaaa\nm10 engine line 057 aaaaaaaa\nm10 engine line 058 aaaaaaaa\nm10 engine line 059 aaaaaaaa\nm10 engine line 060 aaaaaaaa\nm10 motor note 001 bbbbbbbbb\nm10 motor note 002 bbbbbbbbb\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 0,
+        "renamed": 1
+      },
+      "timeoutMs": 180000,
+      "holdMs": 8000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "src/motor.txt",
+      "content": "m10 engine line 001 aaaaaaaa\nm10 engine line 002 aaaaaaaa\nm10 engine line 003 aaaaaaaa\nm10 engine line 004 aaaaaaaa\nm10 engine line 005 aaaaaaaa\nm10 engine line 006 aaaaaaaa\nm10 engine line 007 aaaaaaaa\nm10 engine line 008 aaaaaaaa\nm10 engine line 009 aaaaaaaa\nm10 engine line 010 aaaaaaaa\nm10 engine line 011 aaaaaaaa\nm10 engine line 012 aaaaaaaa\nm10 engine line 013 aaaaaaaa\nm10 engine line 014 aaaaaaaa\nm10 engine line 015 aaaaaaaa\nm10 engine line 016 aaaaaaaa\nm10 engine line 017 aaaaaaaa\nm10 engine line 018 aaaaaaaa\nm10 engine line 019 aaaaaaaa\nm10 engine line 020 aaaaaaaa\nm10 engine line 021 aaaaaaaa\nm10 engine line 022 aaaaaaaa\nm10 engine line 023 aaaaaaaa\nm10 engine line 024 aaaaaaaa\nm10 engine line 025 aaaaaaaa\nm10 engine line 026 aaaaaaaa\nm10 engine line 027 aaaaaaaa\nm10 engine line 028 aaaaaaaa\nm10 engine line 029 aaaaaaaa\nm10 engine line 030 aaaaaaaa\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 1,
+        "renamed": 0
+      },
+      "timeoutMs": 180000,
+      "holdMs": 8000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 r2"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "r3"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "renameFile",
+      "from": "src/small.txt",
+      "to": "src/small2.txt",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "src/small2.txt",
+      "content": "m10 small line 01 xxxxxxxx\nm10 small line 02 xxxxxxxx\nm10 small line 03 xxxxxxxx\nm10 small line 04 xxxxxxxx\nm10 small2 new 05 yyyyyyyy\nm10 small2 new 06 yyyyyyyy\nm10 small2 new 07 yyyyyyyy\nm10 small2 new 08 yyyyyyyy\nm10 small2 new 09 yyyyyyyy\nm10 small2 new 10 yyyyyyyy\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 1,
+        "renamed": 0
+      },
+      "timeoutMs": 180000,
+      "holdMs": 5000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 r3a"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "renameFile",
+      "from": "src/small2.txt",
+      "to": "src/small3.txt",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "src/small3.txt",
+      "content": "m10 small line 01 xxxxxxxx\nm10 small line 02 xxxxxxxx\nm10 small line 03 xxxxxxxx\nm10 small line 04 xxxxxxxx\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 1,
+        "renamed": 0
+      },
+      "timeoutMs": 180000,
+      "holdMs": 5000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 r3b"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "r4"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "renameFile",
+      "from": "assets/logo.bin",
+      "to": "assets/logo2.bin",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 0,
+        "renamed": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 r4a"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "renameFile",
+      "from": "assets/logo2.bin",
+      "to": "assets/logo3.bin",
+      "window": "container"
+    },
+    {
+      "step": "writeFileBytes",
+      "path": "assets/logo3.bin",
+      "base64": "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",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 1,
+        "renamed": 0
+      },
+      "timeoutMs": 180000,
+      "holdMs": 5000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 r4b"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "r5"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "renameFile",
+      "from": "pkg",
+      "to": "pkg2",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 4,
+        "untracked": 0,
+        "renamed": 4,
+        "pairNotices": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "pkg2/a/__init__.py",
+      "side": "head",
+      "docPath": "pkg/a/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "pkg2/b/__init__.py",
+      "side": "head",
+      "docPath": "pkg/b/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "pkg2/a/mod.py",
+      "side": "head",
+      "docPath": "pkg/a/mod.py",
+      "sha256": "c78397d9885dbf9d65f2a630b7ed61a220b45a5ac4d01b9871f9de7652fc4051",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "pkg2/b/mod.py",
+      "side": "head",
+      "docPath": "pkg/b/mod.py",
+      "sha256": "31125dc7831d3d968ac6503ca5f0bf26155f325c69aebab7d0149618d2e985c6",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 r5"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "r8"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "switch",
+        "-c",
+        "m10-before-r8"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "switch",
+        "main"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "renameFile",
+      "from": "lib/util.txt",
+      "to": "lib/helpers.txt",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "lib/helpers.txt",
+      "content": "m10 util line 01 zzzzzzzz\nm10 util line 02 zzzzzzzz\nm10 util line 03 zzzzzzzz\nm10 util line 04 zzzzzzzz\nm10 util line 05 zzzzzzzz\nm10 util line 06 zzzzzzzz\nm10 util line 07 zzzzzzzz\nm10 util line 08 zzzzzzzz\nm10 util line 09 zzzzzzzz\nm10 util line 10 zzzzzzzz\nm10 util line 11 zzzzzzzz\nm10 util line 12 zzzzzzzz\nm10 util line 13 zzzzzzzz\nm10 util line 14 zzzzzzzz\nm10 helpers ln 15 wwwwwww\nm10 helpers ln 16 wwwwwww\nm10 helpers ln 17 wwwwwww\nm10 helpers ln 18 wwwwwww\nm10 helpers ln 19 wwwwwww\nm10 helpers ln 20 wwwwwww\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 0,
+        "renamed": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 r8"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.show",
+      "args": [
+        "HEAD"
+      ],
+      "expect": {
+        "view": "branch",
+        "commits": 10,
+        "more": false
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 0,
+      "path": "lib/helpers.txt",
+      "oldPath": "lib/util.txt",
+      "expectSha256": [
+        "f4ac120db833938f9451ef71f967069905f1a8e4c2765c28500062ba7608a1ea",
+        "63da23aa4303208b064847d59ab993ddf15c1999e5eccdd14355a4646c62769a"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "expect": {
+        "view": "branch",
+        "files": 1,
+        "renamed": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpenCommit",
+      "commit": 0,
+      "expectDiffs": 1,
+      "timeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 6,
+      "path": "src/motor.txt",
+      "expectSha256": [
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "0bbb756448957cf82eec8989a1c53d58ce3c4492c7d9d7bed8e0afcef8765eb1"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "expect": {
+        "view": "branch",
+        "files": 3,
+        "renamed": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.compare",
+      "args": [
+        {
+          "a": "refs/heads/m10-before-r8",
+          "b": "refs/heads/main",
+          "mode": "tips"
+        }
+      ],
+      "expect": {
+        "view": "compare",
+        "files": 1,
+        "renamed": 1,
+        "truncated": false
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 0,
+      "path": "lib/helpers.txt",
+      "oldPath": "lib/util.txt",
+      "expectSha256": [
+        "f4ac120db833938f9451ef71f967069905f1a8e4c2765c28500062ba7608a1ea",
+        "63da23aa4303208b064847d59ab993ddf15c1999e5eccdd14355a4646c62769a"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}

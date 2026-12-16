@@ -121,8 +121,11 @@ export const HOST_GIT_COMMANDS = [
   'worktree',
 ] as const;
 export type HostGitCommand = (typeof HOST_GIT_COMMANDS)[number];
-/** The counts of `WS.gitSummary` a `gitSummary` step can expect; `quickDiffServed` is a lower bound. */
-export const GIT_SUMMARY_FIELDS = ['conflicts', 'changes', 'untracked', 'unreadable', 'quickDiffServed'] as const;
+/**
+ * The counts of `WS.gitSummary` a `gitSummary` step can expect; `quickDiffServed` is a lower bound. M10: `renamed` (pairs
+ * in the list) and `pairNotices` (rename-pair notices shown this session: the harness cannot see notifications).
+ */
+export const GIT_SUMMARY_FIELDS = ['conflicts', 'changes', 'untracked', 'renamed', 'unreadable', 'quickDiffServed', 'pairNotices'] as const;
 export type GitSummaryField = (typeof GIT_SUMMARY_FIELDS)[number];
 export type GitSummaryExpect = Partial<Record<GitSummaryField, number>>;
 /** `head`: `sbuild.git.open` (HEAD on the left). `ours`, `theirs`: `sbuild.git.compareSides` (ours left, theirs right). */
@@ -175,6 +178,8 @@ export interface HistoryExpect {
   view?: HistorySummary['view'];
   commits?: number;
   files?: number;
+  /** M10: rename pairs among `files`. */
+  renamed?: number;
   unreadable?: number;
   more?: boolean;
   truncated?: boolean;
@@ -223,7 +228,7 @@ export function readHistorySummary(raw: unknown): HistorySummary | undefined {
 
 /** Whether every field `expect` names has that value in `summary` (`runs`: the whole list). */
 export function historyMatches(summary: HistorySummary, expect: HistoryExpect): boolean {
-  for (const key of ['view', 'commits', 'files', 'unreadable', 'more', 'truncated', 'bases'] as const) {
+  for (const key of ['view', 'commits', 'files', 'renamed', 'unreadable', 'more', 'truncated', 'bases'] as const) {
     if (expect[key] !== undefined && summary[key] !== expect[key]) return false;
   }
   if (expect.blame === undefined) return true;
@@ -632,13 +637,17 @@ export type Step = Common &
      * is one of `HOST_GIT_COMMANDS`. The output is discarded; only the exit code is compared (`expectExit`, default 0).
      */
     | { step: 'hostGit'; args: string[]; expectExit?: number }
-    /** Polls `WS.gitSummary` until every count in `expect` matches (`quickDiffServed`: at least). */
-    | { step: 'gitSummary'; expect: GitSummaryExpect; timeoutMs: number }
+    /**
+     * Polls `WS.gitSummary` until every count in `expect` matches (`quickDiffServed`: at least). M10 `holdMs`: then
+     * keeps polling that long and fails at the first answer that does not match (a pair that drops between saves).
+     */
+    | { step: 'gitSummary'; expect: GitSummaryExpect; timeoutMs: number; holdMs?: number }
     /**
      * `head`: `sbuild.git.open`; `ours`, `theirs`: `sbuild.git.compareSides`. Checks that the diff tab's `sbuild-git:`
-     * side is `/<path>` and, with `sha256`, that its text hashes to it. Logs booleans and a fixed reason only.
+     * side is `/<docPath>` (M10: a renamed file's HEAD side is its old path; default `path`) and, with `sha256`, that
+     * its text hashes to it. Logs booleans and a fixed reason only.
      */
-    | { step: 'gitOpen'; path: string; side: GitOpenSide; sha256?: string; timeoutMs: number }
+    | { step: 'gitOpen'; path: string; side: GitOpenSide; docPath?: string; sha256?: string; timeoutMs: number }
     /** `sbuild.git.<action>` with `{ confirmed: true }`; waits up to `timeoutMs` for it to return. */
     | { step: 'gitAction'; action: GitAction; path: string; timeoutMs: number }
     /** Opens the file, runs `merge-conflict.accept.all-<which>` and saves; logs the marker lines left. */
@@ -705,6 +714,8 @@ export type Step = Common &
         expectSha256: string[];
         /** Keep the tabs that show a `sbuild-git:` document open (H11's second comparison); by default they are closed first. */
         keepOpen?: true;
+        /** M10: the comparison's left side must be the `sbuild-git:` document of this path (a pair's old path). */
+        oldPath?: string;
         timeoutMs: number;
       }
     /**
@@ -722,6 +733,15 @@ export type Step = Common &
      * with `expectOpen` it passes only when that many are open.
      */
     | { step: 'historyEndWatch'; reopenSha256: string; expectOpen?: number; timeoutMs: number }
+    // ---- M10 (Task 6) ----
+    /**
+     * Opens the workspace file `path` in an editor and waits for the editor's quick diff to open its original: a
+     * `sbuild-git:` document of `/<docPath>` in this host's documents. Fails at once if one is open already (an earlier
+     * comparison of the same version would read as the original). Compares its text's SHA-256. Logs booleans only.
+     */
+    | { step: 'gitQuickDiff'; path: string; docPath: string; sha256: string; timeoutMs: number }
+    /** Writes the decoded bytes (canonical base64, at most `MAX_WRITE_BYTES`) to the workspace file `path`. */
+    | { step: 'writeFileBytes'; path: string; base64: string }
   );
 export type StepName = Step['step'];
 
@@ -784,6 +804,12 @@ const COMMAND_ID = /^[A-Za-z0-9._-]{1,128}$/;
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const MAX_MS = 60 * 60_000;
 const MAX_CONTENT = 1_000_000;
+/** The most bytes `writeFileBytes` writes (M10 R4's binary files are 4 KiB). */
+export const MAX_WRITE_BYTES = 1024 * 1024;
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/** Canonical base64 (padded, no stray bits) of at most `MAX_WRITE_BYTES` bytes. */
+const isWriteBase64 = (x: string): boolean =>
+  x.length <= Math.ceil(MAX_WRITE_BYTES / 3) * 4 && BASE64.test(x) && Buffer.from(x, 'base64').toString('base64') === x && Buffer.byteLength(x, 'base64') <= MAX_WRITE_BYTES;
 /** `portCheck`'s `expectBody`: a fixture marker only, so no canary or free text can be put there (M5-A plan). */
 const EXPECT_BODY = /^m3b-[a-z0-9]{1,16}$/;
 
@@ -1460,18 +1486,38 @@ function parseStep(v: unknown, at: string): Step {
       keys('args', 'expectExit');
       return drop({ ...common, step: 'hostGit', args: hostGitArgs(v.args, `${at}.args`), expectExit: optInt(v, 'expectExit', at, 0, 255) });
     case 'gitSummary':
-      keys('expect', 'timeoutMs');
-      return { ...common, step: 'gitSummary', expect: summaryExpect(v.expect, `${at}.expect`), timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS) };
+      keys('expect', 'timeoutMs', 'holdMs');
+      return drop({
+        ...common,
+        step: 'gitSummary',
+        expect: summaryExpect(v.expect, `${at}.expect`),
+        timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
+        holdMs: optInt(v, 'holdMs', at, 1_000, MAX_MS),
+      });
     case 'gitOpen':
-      keys('path', 'side', 'sha256', 'timeoutMs');
+      keys('path', 'side', 'docPath', 'sha256', 'timeoutMs');
       return drop({
         ...common,
         step: 'gitOpen',
         path: str(v, 'path', at, isSafeRelPath),
         side: str(v, 'side', at, oneOf(GIT_OPEN_SIDES)) as GitOpenSide,
+        docPath: optStr(v, 'docPath', at, isSafeRelPath),
         sha256: optStr(v, 'sha256', at, (x) => SHA256_HEX.test(x)),
         timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
       });
+    case 'gitQuickDiff':
+      keys('path', 'docPath', 'sha256', 'timeoutMs');
+      return {
+        ...common,
+        step: 'gitQuickDiff',
+        path: str(v, 'path', at, isSafeRelPath),
+        docPath: str(v, 'docPath', at, isSafeRelPath),
+        sha256: str(v, 'sha256', at, (x) => SHA256_HEX.test(x)),
+        timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
+      };
+    case 'writeFileBytes':
+      keys('path', 'base64');
+      return { ...common, step: 'writeFileBytes', path: str(v, 'path', at, isSafeRelPath), base64: str(v, 'base64', at, isWriteBase64) };
     case 'gitAction':
       keys('action', 'path', 'timeoutMs');
       return {
@@ -1529,10 +1575,13 @@ function parseStep(v: unknown, at: string): Step {
       return drop({ ...common, step: 'history', command, path, args, expect: historyExpect(v.expect, `${at}.expect`), timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS) });
     }
     case 'historyOpen': {
-      keys('command', 'commit', 'file', 'path', 'side', 'expectSha256', 'keepOpen', 'timeoutMs');
+      keys('command', 'commit', 'file', 'path', 'side', 'expectSha256', 'keepOpen', 'oldPath', 'timeoutMs');
       const command = str(v, 'command', at, oneOf(HISTORY_OPEN_COMMANDS)) as HistoryOpenCommand;
       const side = optStr(v, 'side', at, oneOf(HISTORY_OPEN_SIDES)) as HistoryOpenSide | undefined;
       if (side !== undefined && command !== 'openVersion') throw new QueueError(`${at}.side`);
+      const oldPath = optStr(v, 'oldPath', at, isSafeRelPath);
+      // `openVersion` shows one document: there is no left side to name.
+      if (oldPath !== undefined && command === 'openVersion') throw new QueueError(`${at}.oldPath`);
       const hashes = v.expectSha256;
       const count = command === 'openVersion' ? 1 : 2;
       if (!Array.isArray(hashes) || hashes.length !== count || !hashes.every((h) => typeof h === 'string' && SHA256_HEX.test(h))) {
@@ -1547,6 +1596,7 @@ function parseStep(v: unknown, at: string): Step {
         side,
         expectSha256: [...(hashes as string[])],
         keepOpen: optTrue(v, 'keepOpen', at),
+        oldPath,
         timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
       });
     }
@@ -1613,11 +1663,11 @@ function historyArgs(command: HistoryStepCommand | undefined, v: unknown, at: st
 
 function historyExpect(v: unknown, at: string): HistoryExpect {
   if (!isObj(v) || Object.keys(v).length === 0) throw new QueueError(at);
-  allowKeys(v, at, ['view', 'commits', 'files', 'unreadable', 'more', 'truncated', 'bases', 'blame']);
+  allowKeys(v, at, ['view', 'commits', 'files', 'renamed', 'unreadable', 'more', 'truncated', 'bases', 'blame']);
   const out: HistoryExpect = {};
   const view = optStr(v, 'view', at, oneOf(HISTORY_VIEW_CODES));
   if (view !== undefined) out.view = view as HistoryExpect['view'];
-  for (const key of ['commits', 'files', 'unreadable'] as const) {
+  for (const key of ['commits', 'files', 'renamed', 'unreadable'] as const) {
     const n = optInt(v, key, at, 0, 1_000_000);
     if (n !== undefined) out[key] = n;
   }
