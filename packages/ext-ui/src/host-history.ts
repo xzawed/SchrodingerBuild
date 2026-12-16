@@ -52,9 +52,15 @@ class HistoryArgumentError extends Error {
   }
 }
 
-function history(ctx: GitContext, args: string[], input?: string): Promise<RunResult> {
+function history(ctx: GitContext, args: string[], input?: string, maxBuffer = HISTORY_MAX_BUFFER): Promise<RunResult> {
   const argv = [...historyArgs(), ...args];
-  return runGit(ctx, argv, input === undefined ? { maxBuffer: HISTORY_MAX_BUFFER } : { maxBuffer: HISTORY_MAX_BUFFER, input });
+  return runGit(ctx, argv, input === undefined ? { maxBuffer } : { maxBuffer, input });
+}
+
+/** Caps the tests lower; the product uses the defaults. */
+export interface HistoryLimits {
+  /** git output cap in bytes (default `HISTORY_MAX_BUFFER`). */
+  maxBuffer?: number;
 }
 
 const idLength = (ctx: GitContext): number => (ctx.objectFormat === 'sha1' ? 40 : 64);
@@ -72,8 +78,8 @@ export async function historySupport(ctx: GitContext): Promise<'ok' | Exclude<Hi
 }
 
 async function partialClone(ctx: GitContext): Promise<boolean> {
-  // Exit code 1: not set.
-  const extension = await history(ctx, ['config', '--get', 'extensions.partialClone']);
+  // Exit code 1: not set. Only the repository's own config: git ignores `extensions.*` anywhere else.
+  const extension = await history(ctx, ['config', '--local', '--get', 'extensions.partialClone']);
   if (extension.code === 0) return true;
   if (extension.code !== 1) throw new GitOutputError('config');
   const promisor = await history(ctx, ['config', '--null', '--type=bool', '--get-regexp', '^remote\\..+\\.promisor$']);
@@ -115,16 +121,26 @@ interface FoundRef {
 /**
  * Branches, remote-tracking refs (a symbolic one such as `refs/remotes/origin/HEAD` too) and tags whose end is a
  * commit, in `for-each-ref` order; tags are peeled to the commit, nested ones included. Refs that end at a tree or a
- * blob are left out. Past `MAX_REFS`, or with a name over `MAX_REF_CHARS` bytes, refs are left out and `truncated`.
+ * blob, and a ref without an object (a dangling symbolic ref), are left out. Past `MAX_REFS`, with a name over
+ * `MAX_REF_CHARS` bytes, or past the output cap (the complete lines are kept), refs are left out and `truncated`.
  * `head`: HEAD's commit, and its branch unless detached; absent while HEAD has no commit. Throws when git fails.
  */
-export async function readRefs(ctx: GitContext): Promise<{ head?: { commit: string; ref?: string }; refs: GitRef[]; truncated: boolean }> {
-  const list = await history(ctx, ['for-each-ref', REF_FORMAT, 'refs/heads', 'refs/remotes', 'refs/tags']);
-  if (list.code !== 0) throw new GitOutputError('for-each-ref');
-  const text = list.stdout.toString('utf8');
-  // Ref names cannot hold a line feed: one record per line.
-  if (text !== '' && !text.endsWith('\n')) throw new GitOutputError('for-each-ref');
+export async function readRefs(
+  ctx: GitContext,
+  limits: HistoryLimits = {},
+): Promise<{ head?: { commit: string; ref?: string }; refs: GitRef[]; truncated: boolean }> {
+  const list = await history(ctx, ['for-each-ref', REF_FORMAT, 'refs/heads', 'refs/remotes', 'refs/tags'], undefined, limits.maxBuffer);
   let truncated = false;
+  let out = list.stdout;
+  if (list.overflow) {
+    // Ref names cannot hold a line feed: one record per line. Keep the complete ones.
+    out = out.subarray(0, out.lastIndexOf(0x0a) + 1);
+    truncated = true;
+  } else if (list.code !== 0) {
+    throw new GitOutputError('for-each-ref');
+  }
+  const text = out.toString('utf8');
+  if (text !== '' && !text.endsWith('\n')) throw new GitOutputError('for-each-ref');
   const found: FoundRef[] = [];
   for (const line of text.split('\n').slice(0, -1)) {
     const fields = line.split('\0');
@@ -136,7 +152,7 @@ export async function readRefs(ctx: GitContext): Promise<{ head?: { commit: stri
       truncated = true;
       continue;
     }
-    if (!isId(ctx, object)) throw new GitOutputError('for-each-ref');
+    if (!isId(ctx, object)) continue;
     if (type === 'commit') found.push({ name, kind, commit: object });
     else if (type === 'tag' && peeledType === 'commit' && isId(ctx, peeled)) found.push({ name, kind, commit: peeled });
     else if (type === 'tag' && peeledType === 'tag') found.push({ name, kind, peel: object });
@@ -306,14 +322,18 @@ function cutUtf8(text: string, maxBytes: number): { text: string; cut: boolean }
   return { text: bytes.toString('utf8', 0, end), cut: true };
 }
 
-/** `Name <email> <epoch> <+hhmm>`. A date that does not read shows as the epoch at `+0000`; no `<…>` is broken. */
+/**
+ * `Name <email> <epoch> <+hhmm>`, read as git's `split_ident_line` does: the email runs from the first `<` to the next
+ * `>`, the date follows the last `>`. A date that does not read (or is not a safe integer) shows as the epoch at
+ * `+0000`; no `<…>` is broken.
+ */
 function parsePerson(value: string): GitPerson | undefined {
   const lt = value.indexOf('<');
   const gt = lt < 0 ? -1 : value.indexOf('>', lt + 1);
   if (gt < 0) return undefined;
   const name = cutUtf8(value.slice(0, lt).trimEnd(), MAX_PERSON_CHARS).text;
   const email = cutUtf8(value.slice(lt + 1, gt), MAX_PERSON_CHARS).text;
-  const date = /^ *(\d+) ([+-]\d{4})$/.exec(value.slice(gt + 1));
+  const date = /^ *(-?\d+) ([+-]\d{4})$/.exec(value.slice(value.lastIndexOf('>') + 1));
   const time = date === null ? 0 : Number(date[1]);
   if (date === null || !Number.isSafeInteger(time)) return { name, email, time: 0, tz: '+0000' };
   return { name, email, time, tz: date[2] };

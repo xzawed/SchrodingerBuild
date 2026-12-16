@@ -479,6 +479,34 @@ test(
 );
 
 test(
+  'a ref without an object is left out, not a failure',
+  async () => {
+    const { repo, ids } = await linear(1);
+    const ctx = await open(repo);
+    // git 2.56 skips a dangling symbolic ref; a line with empty object fields must not fail the list either.
+    record((args, stdout) => (args.includes('for-each-ref') ? Buffer.concat([Buffer.from('\0\0\0\0refs/remotes/origin/HEAD\n'), stdout]) : stdout));
+    expect((await readRefs(ctx)).refs).toEqual([{ name: 'refs/heads/main', kind: 'branch', commit: ids[0] }]);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'refs past the output cap keep the complete lines and are marked',
+  async () => {
+    const { repo, ids } = await linear(1);
+    const names = Array.from({ length: 200 }, (_, k) => `refs/heads/b${String(k).padStart(3, '0')}`);
+    await writeFile(join(repo, '.git', 'packed-refs'), names.map((name) => `${ids[0]} ${name}\n`).join(''));
+    const result = await readRefs(await open(repo), { maxBuffer: 4000 });
+    expect(result.truncated).toBe(true);
+    expect(result.refs.length).toBeGreaterThan(0);
+    expect(result.refs.length).toBeLessThan(names.length);
+    expect(result.refs.map((ref) => ref.name)).toEqual(names.slice(0, result.refs.length));
+    expect(result.head).toEqual({ commit: ids[0], ref: 'refs/heads/main' });
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
   'refs of a repository without commits has no head',
   async () => {
     const ctx = await open(await newRepo());
@@ -634,6 +662,13 @@ test(
     expect(await historySupport(old)).toBe('partial-clone-old-git');
     expect(await historySupport({ ...ctx, version: [2, 44, 0] })).toBe('ok');
     git(repo, ['config', '--unset', 'remote.origin.promisor']);
+    // The remote name keeps its case; git prints the variable name in lower case.
+    git(repo, ['config', 'remote.Origin.Promisor', 'true']);
+    expect(await historySupport(old)).toBe('partial-clone-old-git');
+    git(repo, ['config', '--unset', 'remote.Origin.Promisor']);
+    // git reads extensions.* from the repository's own config only.
+    await writeFile(globalConfig, '[extensions]\n\tpartialClone = origin\n');
+    expect(await historySupport(old)).toBe('ok');
     git(repo, ['config', 'extensions.partialClone', 'origin']);
     expect(await historySupport(old)).toBe('partial-clone-old-git');
 
@@ -699,6 +734,14 @@ test('parseCommitObject reads headers until the first blank line', () => {
   // An odd date is shown as the epoch, not refused.
   expect(parseCommitObject(ID, obj(`tree ${T}\nauthor A <a@x> notadate\ncommitter A <a@x>\n\nm\n`))).toMatchObject({
     author: { name: 'A', email: 'a@x', time: 0, tz: '+0000' },
+  });
+  // As git reads an ident: the email up to the first `>`, the date after the last one; a date before 1970.
+  expect(parseCommitObject(ID, obj(`tree ${T}\nauthor Jane <legal> Doe <jane@x> -5 +0100\ncommitter A <a@x> 1 +0000\n\nm\n`))).toMatchObject({
+    author: { name: 'Jane', email: 'legal', time: -5, tz: '+0100' },
+  });
+  // A time past the safe integers shows as the epoch.
+  expect(parseCommitObject(ID, obj(`tree ${T}\nauthor A <a@x> 99999999999999999999 +0100\ncommitter A <a@x> 1 +0000\n\nm\n`))).toMatchObject({
+    author: { time: 0, tz: '+0000' },
   });
   // An empty name.
   expect(parseCommitObject(ID, obj(`tree ${T}\nauthor <a@x> 5 +0100\ncommitter <a@x> 5 +0100\n\nm\n`))).toMatchObject({
