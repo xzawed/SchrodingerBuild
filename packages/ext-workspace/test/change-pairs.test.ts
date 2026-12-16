@@ -155,7 +155,7 @@ test('partial pairs what has been read so far', async () => {
   await vi.waitFor(() => expect(r.fileReads).toContain('a2.txt'));
   await vi.waitFor(() => expect(r.fetchCalls.length).toBe(1));
   const partial = await run.partial();
-  expect(partial.pairs).toEqual([{ oldRel: 'a.txt', newRel: 'a2.txt', percent: 100, stage: 1 }]);
+  expect(partial?.pairs).toEqual([{ oldRel: 'a.txt', newRel: 'a2.txt', percent: 100, stage: 1 }]);
   release();
   const done = await run.done;
   expect(done?.pairs.map((p) => `${p.oldRel}>${p.newRel}:${p.stage}`)).toEqual(['a.txt>a2.txt:1', 'b.txt>b2.txt:3']);
@@ -168,4 +168,41 @@ test('a cancelled run gives no result', async () => {
   const run = startChangePairing(c, r, () => stop);
   stop = true;
   expect(await run.done).toBeUndefined();
+  // The partial pass is cancelled with the run.
+  expect(await run.partial()).toBeUndefined();
+});
+
+test('a partial pass over finished reads yields and stops with the run', async () => {
+  // 20 x 20 unlike files: all read, so the partial pass runs every stage, comparing all 400 pairs.
+  const blobs: Record<string, string> = {};
+  const files: Record<string, string> = {};
+  const items: GitItem[] = [];
+  for (let k = 0; k < 20; k++) {
+    blobs[oid(k + 1)] = lines(`d${k}`, 20);
+    files[`n${k}.txt`] = lines(`n${k}`, 20);
+    items.push(deleted(`o${k}.txt`, oid(k + 1)));
+  }
+  for (let k = 0; k < 20; k++) items.push(untracked(`n${k}.txt`));
+  let stop = false;
+  const run = startChangePairing(changeCandidates(items, 0)!, reads(blobs, files), () => stop);
+  expect((await run.done)?.pairs).toEqual([]);
+  const partial = run.partial();
+  await new Promise((resolve) => setImmediate(resolve));
+  stop = true;
+  expect(await partial).toBeUndefined();
+});
+
+test('a run that fails has no pairs and reads as unreadable, unless it was cancelled', async () => {
+  const r = reads({ [oid(1)]: lines('a', 20) }, { 'new.txt': lines('a', 20) });
+  const c = changeCandidates([deleted('old.txt', oid(1)), untracked('new.txt')], 0)!;
+  const failing: FetchBatch = async () => {
+    throw new Error('/workspace/old.txt');
+  };
+  expect(await startChangePairing(c, { ...r, fetch: failing }, () => false).done).toEqual({ pairs: [], skipped: 'unreadable', waitingKeys: false });
+  let stop = false;
+  const stopping: FetchBatch = async () => {
+    stop = true;
+    throw new Error('/workspace/old.txt');
+  };
+  expect(await startChangePairing(c, { ...r, fetch: stopping }, () => stop).done).toBeUndefined();
 });

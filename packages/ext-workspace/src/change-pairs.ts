@@ -71,11 +71,19 @@ export interface PairReads {
 }
 
 export interface PairRun {
-  /** The pairs of the whole run; undefined when cancelled. */
+  /**
+   * The pairs of the whole run; undefined when cancelled (the session ended or the engine stopped). A run that failed
+   * has no pairs and reads as unreadable, so the state still shows and the user hears that pairs were looked for in part.
+   */
   readonly done: Promise<PairResult | undefined>;
-  /** Pairs from what has been read so far; anything not read yet is unread, so only one-to-one identical pairs form. */
-  partial(): Promise<PairResult>;
+  /**
+   * Pairs from what has been read so far; anything not read yet is unread, so only one-to-one identical pairs form.
+   * Undefined when cancelled.
+   */
+  partial(): Promise<PairResult | undefined>;
 }
+
+const FAILED_RUN: PairResult = { pairs: [], skipped: 'unreadable', waitingKeys: false };
 
 const yieldNow = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 const BLOB_STEP = 8;
@@ -144,16 +152,19 @@ export function startChangePairing(
     if (full === undefined) return undefined;
     return pairRenames(full, { yieldNow, cancelled });
   })();
-  // A rejected run reads as cancelled: the list then stays as the state without pairs or as last shown.
-  const settled = done.catch(() => undefined);
+  const settled = done.catch(() => (cancelled() ? undefined : FAILED_RUN));
 
   return {
     done: settled,
-    async partial(): Promise<PairResult> {
+    async partial(): Promise<PairResult | undefined> {
       const now = input();
-      // Not read yet counts as unread, so this never runs past stage 1.
-      const result = now === undefined ? undefined : await pairRenames(now);
-      return result ?? { pairs: [], waitingKeys: false };
+      if (now === undefined || cancelled()) return undefined;
+      // Not read yet counts as unread, so this never runs past stage 1; it still yields, as `done` does.
+      try {
+        return await pairRenames(now, { yieldNow, cancelled });
+      } catch {
+        return cancelled() ? undefined : FAILED_RUN;
+      }
     },
   };
 }

@@ -1716,13 +1716,14 @@ test('stop clears the feature cache after both models', async () => {
   // The pairing is in flight: the workspace side is read, the deleted blob waits for the host.
   await vi.waitFor(() => expect(features.stats().entries).toBe(1));
   expect(host.readObjects).toHaveBeenCalledTimes(1);
+  const model = ctl.git!;
 
   await ctl.stop();
   expect(ctl.features).toBeUndefined();
   expect(features.stats()).toEqual({ entries: 0, bytes: 0 });
   // The host's late answer puts nothing back.
   release();
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await model.settled();
   expect(features.stats()).toEqual({ entries: 0, bytes: 0 });
 });
 

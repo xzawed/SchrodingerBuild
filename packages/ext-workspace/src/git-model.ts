@@ -589,7 +589,7 @@ export class GitModel {
     this.shownSeq = undefined;
     this.pairSkipped = undefined;
     this.repairOnKeys = undefined;
-    this.running = undefined;
+    // `running` stays: `settled` still waits for a pairing that was in flight, whose result `generation` now drops.
     this.setState(false, undefined, 'none', 'merge', false, 0, []);
     this.plainNames = new Map();
     this.cache.clear();
@@ -663,9 +663,10 @@ export class GitModel {
       clearTimeout(timer);
       if (!live()) return;
       if (first === 'waited') {
-        // Only one-to-one identical pairs, from what was read so far.
+        // Only one-to-one identical pairs, from what was read so far. A cancelled run (the engine stopped) shows nothing:
+        // the last list stays until the session's end clears it.
         const partial = await run.partial();
-        if (!live()) return;
+        if (!live() || partial === undefined) return;
         this.show(view, withPairs(items, partial.pairs), undefined);
       }
       const result = await run.done;
@@ -676,7 +677,11 @@ export class GitModel {
         else this.repairOnKeys = { view, items, candidates };
       }
     };
-    this.running = task().catch(() => {});
+    // `settled` waits for the reads too, not only for what is shown: a read that ends after `clear` must still be done.
+    this.running = Promise.all([task(), run.done]).then(
+      () => {},
+      () => {},
+    );
   }
 
   /**
