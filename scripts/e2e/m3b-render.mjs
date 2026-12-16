@@ -31,7 +31,7 @@ export function pinnedVersion(pins, name) {
  * `sbuild-devcache-<first 8 of the project ID>-<cache>`). A whole string
  * `"{{num:<name>}}"` becomes that number, and `"{{file:<name>}}"` becomes the text of that file of `ctx.templates` (a
  * script for `containerCheck`). M4: `{{m4Fixture}}` (the M4 example folder) and `{{m4Seed}}` (the seed `bare` made; a
- * template that uses it needs one). Throws on anything else.
+ * template that uses it needs one). M9: `{{m9Fixture}}` (the M9 example folder). Throws on anything else.
  *
  * @param {string} text
  * @param {Record<string, string | number>} vars

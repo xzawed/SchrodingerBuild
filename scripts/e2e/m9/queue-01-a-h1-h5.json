@@ -1,0 +1,599 @@
+{
+  "runId": "m9-a-h1-h5-{{startMs}}",
+  "importSource": "{{m9Fixture}}",
+  "defaults": {
+    "importConfirm": "import"
+  },
+  "steps": [
+    {
+      "step": "connect",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}",
+      "window": "local"
+    },
+    {
+      "step": "command",
+      "id": "sbuild.importCode",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      },
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "dir with space/a#b?.txt",
+      "content": "m9 special name\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "untracked": 100,
+        "changes": 0,
+        "conflicts": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m9 import"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "writeFile",
+      "path": "src/main.txt",
+      "content": "m9 main line 01 alpha\nm9 main line 02 alpha\nm9 main line 03 beta\nm9 main line 04 beta\nm9 main line 05 alpha\nm9 main line 06 alpha\nm9 main line 07 alpha\nm9 main line 08 alpha\nm9 main line 09 alpha\nm9 main line 10 alpha\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-a",
+        "-m",
+        "m9 main v2"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "writeFile",
+      "path": "src/main.txt",
+      "content": "m9 main line 01 alpha\nm9 main line 02 alpha\nm9 main line 03 beta\nm9 main line 04 beta\nm9 main line 05 alpha\nm9 main line 06 alpha\nm9 main line 07 gamma\nm9 main line 08 gamma\nm9 main line 09 alpha\nm9 main line 10 alpha\nm9 main line 11 gamma\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-a",
+        "-m",
+        "m9 main v3"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.file",
+      "path": "src/main.txt",
+      "expect": {
+        "view": "file",
+        "commits": 3,
+        "more": false,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 0,
+      "file": 0,
+      "expectSha256": [
+        "76970830874af823f7bd516aa56e38ecb59ba0cfc2d0f62b18f311b1c4396dd9",
+        "ac4dd1a2a2ccad331973e0672471e9227865f73f5acdacdb9676529c69d21f8e"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 2,
+      "file": 0,
+      "expectSha256": [
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "f7876c71f436e2bf86736224bdd535e4ffcab9e45e899b607b0a83fa2f871d08"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openVersion",
+      "commit": 1,
+      "file": 0,
+      "side": "old",
+      "expectSha256": [
+        "f7876c71f436e2bf86736224bdd535e4ffcab9e45e899b607b0a83fa2f871d08"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "switch",
+        "-c",
+        "side"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "src/other.txt",
+      "content": "m9 other side\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-a",
+        "-m",
+        "m9 side"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "switch",
+        "main"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "src/other.txt",
+        "sha256": "347c214ceb11beac1c6e7b9f0d45ea98031e5a926491fce6cb0262bd0a82c55d"
+      },
+      "timeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "many/f-001.txt",
+      "content": "m9 many 001 trunk\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-a",
+        "-m",
+        "m9 trunk"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.compare",
+      "args": [
+        {
+          "a": "refs/heads/main",
+          "b": "refs/heads/side",
+          "mode": "tips"
+        }
+      ],
+      "expect": {
+        "view": "compare",
+        "files": 2,
+        "unreadable": 0,
+        "truncated": false
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 0,
+      "path": "src/other.txt",
+      "expectSha256": [
+        "347c214ceb11beac1c6e7b9f0d45ea98031e5a926491fce6cb0262bd0a82c55d",
+        "715f795370ce822021e89134213410fbeb31c7aa68ab7372f760a87668ba8d62"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 0,
+      "path": "many/f-001.txt",
+      "expectSha256": [
+        "4e611837a11c5d5bfcb0ce0d090ba46395732e7d99d5d3ae55c691dec4152da5",
+        "312deafc11800f1d6f958d23af8530d45482de1c7300db29d3a4a2a40b1a0073"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.compare",
+      "args": [
+        {
+          "a": "refs/heads/main",
+          "b": "refs/heads/side",
+          "mode": "since-base"
+        }
+      ],
+      "expect": {
+        "view": "compare",
+        "files": 1,
+        "bases": "one",
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 0,
+      "file": 0,
+      "expectSha256": [
+        "347c214ceb11beac1c6e7b9f0d45ea98031e5a926491fce6cb0262bd0a82c55d",
+        "715f795370ce822021e89134213410fbeb31c7aa68ab7372f760a87668ba8d62"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "merge",
+        "--no-ff",
+        "side",
+        "-m",
+        "m9 merge"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "src/other.txt",
+        "sha256": "715f795370ce822021e89134213410fbeb31c7aa68ab7372f760a87668ba8d62"
+      },
+      "timeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.show",
+      "args": [
+        "HEAD"
+      ],
+      "expect": {
+        "view": "branch",
+        "commits": 6,
+        "more": false
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 2,
+      "file": 0,
+      "expectSha256": [
+        "347c214ceb11beac1c6e7b9f0d45ea98031e5a926491fce6cb0262bd0a82c55d",
+        "715f795370ce822021e89134213410fbeb31c7aa68ab7372f760a87668ba8d62"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 0,
+      "file": 0,
+      "expectSha256": [
+        "347c214ceb11beac1c6e7b9f0d45ea98031e5a926491fce6cb0262bd0a82c55d",
+        "715f795370ce822021e89134213410fbeb31c7aa68ab7372f760a87668ba8d62"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpenCommit",
+      "commit": 5,
+      "expectDiffs": 100,
+      "timeoutMs": 600000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.file",
+      "path": "src/main.txt",
+      "expect": {
+        "view": "file",
+        "commits": 3
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpenCommit",
+      "commit": 2,
+      "expectDiffs": 100,
+      "timeoutMs": 600000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.file",
+      "path": "src/other.txt",
+      "expect": {
+        "view": "file",
+        "commits": 2
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "editUnsaved",
+      "path": "src/other.txt",
+      "content": "m9 other unsaved\n",
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "compareWorkspace",
+      "commit": 0,
+      "file": 0,
+      "expectSha256": [
+        "715f795370ce822021e89134213410fbeb31c7aa68ab7372f760a87668ba8d62",
+        "66979e50b737f947d69e18d960db3b7e0d5155036a520ed2d4d2a65ab9f0eb79"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.blame",
+      "path": "src/main.txt",
+      "expect": {
+        "blame": {
+          "lines": 11,
+          "uncommitted": 0,
+          "boundary": 0,
+          "waitingKeys": false,
+          "runs": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              1
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              0
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        }
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "editUnsaved",
+      "path": "src/main.txt",
+      "content": "m9 main line 01 alpha\nm9 main line 02 alpha\nm9 main line 03 beta\nm9 main line 04 beta\nm9 main line 05 alpha\nm9 main line 06 alpha\nm9 main inserted line\nm9 main line 07 gamma\nm9 main line 08 gamma\nm9 main line 09 alpha\nm9 main line 10 alpha\nm9 main line 11 gamma\n",
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "expect": {
+        "blame": {
+          "lines": 12,
+          "uncommitted": 1,
+          "boundary": 0,
+          "runs": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              1
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              1,
+              -1
+            ],
+            [
+              2,
+              0
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        }
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "editUnsaved",
+      "path": "src/main.txt",
+      "content": "m9 main line 01 alpha\nm9 main line 02 alpha\nm9 main line 03 beta\nm9 main line 04 beta\nm9 main line 05 alpha\nm9 main line 06 alpha\nm9 main line 07 gamma\nm9 main line 08 gamma\nm9 main line 09 alpha\nm9 main line 10 alpha\nm9 main line 11 gamma\n",
+      "window": "container"
+    },
+    {
+      "step": "editUnsaved",
+      "path": "src/other.txt",
+      "content": "m9 other side\n",
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}

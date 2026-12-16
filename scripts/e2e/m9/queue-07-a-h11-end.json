@@ -1,0 +1,197 @@
+{
+  "runId": "m9-a-end-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      },
+      "switchTimeoutMs": 1800000,
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "h11/a.txt",
+      "content": "m9 h11 a0\n",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "h11/b.txt",
+      "content": "m9 h11 b0\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "untracked": 2
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m9 h11 base"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "writeFile",
+      "path": "h11/a.txt",
+      "content": "m9 h11 a1\n",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "h11/b.txt",
+      "content": "m9 h11 b1\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 2
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-a",
+        "-m",
+        "m9 h11 change"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.file",
+      "path": "h11/a.txt",
+      "expect": {
+        "view": "file",
+        "commits": 2
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 0,
+      "file": 0,
+      "expectSha256": [
+        "2d5e7dee42a6669504ac123cd73ac1361d1ca02f1418ed841d08c7c6976075ff",
+        "149c0733464571f24d91eb6d6e4cbf8dc8d94b674761728a7e4f221482378e3a"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.file",
+      "path": "h11/b.txt",
+      "expect": {
+        "view": "file",
+        "commits": 2
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 0,
+      "file": 0,
+      "expectSha256": [
+        "9c355b9c08a16137a170a9285384c1817077be6222b85412a2bc69fd5f809590",
+        "d848fbd5377861f11820c7dfc87b1c95704a0fd39847f88ad77219a034c5369c"
+      ],
+      "keepOpen": true,
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.blame",
+      "path": "h11/a.txt",
+      "expect": {
+        "blame": {
+          "lines": 1,
+          "runs": [
+            [
+              1,
+              0
+            ]
+          ]
+        }
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyEndWatch",
+      "reopenSha256": "18c237ede80ae5b7c24bab901be71f53ac0e0f8ecfd129db5631442b89fd9580",
+      "expectOpen": 4,
+      "timeoutMs": 600000,
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}

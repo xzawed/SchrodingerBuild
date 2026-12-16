@@ -1,7 +1,16 @@
 // Dev harness step queue: parsing, validation and scripted prompt answers. Dev build only; no vscode.
 import { createHash } from 'node:crypto';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { BUILTIN_DEV_IMAGES, type BuiltinDevImage, type PingResult, isBuiltinDevImage, parseRepoApplyResult } from '@sbuild/ext-protocol';
+import {
+  BUILTIN_DEV_IMAGES,
+  type BuiltinDevImage,
+  HISTORY_BOUNDARY_REASONS,
+  type HistoryBoundaryReason,
+  type HistorySummary,
+  type PingResult,
+  isBuiltinDevImage,
+  parseRepoApplyResult,
+} from '@sbuild/ext-protocol';
 import { withoutGitPointers } from './host-git.js';
 import { isEndSessionReason } from './notices.js';
 import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId, type MessageId } from './prompt-ids.js';
@@ -55,8 +64,22 @@ export type Condition =
  * from it (`channelCanary`). `session`: this container window's edit session token and its keys. `importSource`: the
  * queue's import folder path, both slash forms. `m4Canary`: the `head`, `ours` and `theirs` canaries derived from the
  * queue's `m4Seed` (content needles). `m4CanaryName`: the `name` canary (content and name needle, like `canary`'s name).
+ * M9: `m9CanarySubject`, `m9CanaryEmail` (content needles) and `m9CanaryRef` (content and name needle: a branch is a
+ * file under `.git/refs`), the canaries `historyCanary` put into the clone's git.
  */
-export const SCAN_VALUES = ['canary', 'canaryTerminal', 'canaryTest', 'canaryDebug', 'session', 'importSource', 'm4Canary', 'm4CanaryName'] as const;
+export const SCAN_VALUES = [
+  'canary',
+  'canaryTerminal',
+  'canaryTest',
+  'canaryDebug',
+  'session',
+  'importSource',
+  'm4Canary',
+  'm4CanaryName',
+  'm9CanarySubject',
+  'm9CanaryEmail',
+  'm9CanaryRef',
+] as const;
 export type ScanValue = (typeof SCAN_VALUES)[number];
 /** Values `containerCheck` may write to the command's standard input. `gitEmail` is the host's global git e-mail. */
 export const CHECK_STDIN = ['canary', 'canaryTerminal', 'canaryTest', 'canaryDebug', 'gitEmail'] as const;
@@ -125,6 +148,92 @@ const SHA256_HEX = /^[0-9a-f]{64}$/;
  */
 export function m4DerivedCanary(seed: string, channel: M4Channel): string {
   return createHash('sha256').update(`${seed}:${channel}`).digest('hex');
+}
+
+// ---- M9 (plan 2026-12-16 Task 10, design 7.2) ------------------------------------------------
+
+/** Commands a `history` step may call: the four a user calls, and "더 보기". */
+export const HISTORY_STEP_COMMANDS = ['sbuild.history.show', 'sbuild.history.file', 'sbuild.history.compare', 'sbuild.history.blame', 'sbuild.history.more'] as const;
+export type HistoryStepCommand = (typeof HISTORY_STEP_COMMANDS)[number];
+/** `sbuild.history.<command>`, called with `{ commit, file }` (list indexes; `openVersion` also the side). */
+export const HISTORY_OPEN_COMMANDS = ['openChange', 'compareWorkspace', 'openVersion'] as const;
+export type HistoryOpenCommand = (typeof HISTORY_OPEN_COMMANDS)[number];
+export const HISTORY_OPEN_SIDES = ['old', 'new'] as const;
+export type HistoryOpenSide = (typeof HISTORY_OPEN_SIDES)[number];
+/** `subject`: a commit's subject. `email`: its author e-mail. `ref`: a branch name. */
+export const HISTORY_CANARY_CHANNELS = ['subject', 'email', 'ref'] as const;
+export type HistoryCanaryChannel = (typeof HISTORY_CANARY_CHANNELS)[number];
+const HISTORY_VIEW_CODES = ['none', 'branch', 'file', 'compare'] as const;
+const HISTORY_BASES = ['none', 'one', 'many'] as const;
+const COMPARE_MODES = ['tips', 'since-base'] as const;
+/** A ref name a queue gives `sbuild.history.show` or `.compare`: `HEAD`, a short or full name, or a commit id; never an option. */
+const REF_NAME = /^(?![-/.])(?!.*\.\.)[A-Za-z0-9._/-]{1,256}$/;
+/** The most runs a `history` expect lists: one per line at the blame cap. */
+const MAX_EXPECT_RUNS = 50_000;
+
+export interface HistoryExpect {
+  view?: HistorySummary['view'];
+  commits?: number;
+  files?: number;
+  unreadable?: number;
+  more?: boolean;
+  truncated?: boolean;
+  bases?: NonNullable<HistorySummary['bases']>;
+  blame?: {
+    lines?: number;
+    uncommitted?: number;
+    boundary?: number;
+    boundaryReason?: HistoryBoundaryReason;
+    waitingKeys?: boolean;
+    runs?: Array<[number, number]>;
+  };
+}
+
+/** The canary of an M9 channel: like `m4DerivedCanary` (the channel names differ, so do the values). */
+export function m9DerivedCanary(seed: string, channel: HistoryCanaryChannel): string {
+  return createHash('sha256').update(`${seed}:${channel}`).digest('hex');
+}
+
+const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+
+/** `WS.historySummary`'s answer when it has the protocol's shape (numbers, booleans and codes only); else undefined. */
+export function readHistorySummary(raw: unknown): HistorySummary | undefined {
+  if (!isObj(raw)) return undefined;
+  const { view, commits, files, unreadable, more, truncated, bases, blame } = raw;
+  if (!(HISTORY_VIEW_CODES as readonly unknown[]).includes(view)) return undefined;
+  if (!isCount(commits) || !isCount(files) || !isCount(unreadable) || typeof more !== 'boolean' || typeof truncated !== 'boolean') return undefined;
+  if (bases !== undefined && !(HISTORY_BASES as readonly unknown[]).includes(bases)) return undefined;
+  const out: HistorySummary = { view: view as HistorySummary['view'], commits, files, unreadable, more, truncated };
+  if (bases !== undefined) out.bases = bases as NonNullable<HistorySummary['bases']>;
+  if (blame !== undefined) {
+    if (!isObj(blame)) return undefined;
+    const { lines, uncommitted, boundary, boundaryReason, waitingKeys, runs } = blame;
+    if (!isCount(lines) || !isCount(uncommitted) || !isCount(boundary) || typeof waitingKeys !== 'boolean' || !Array.isArray(runs)) return undefined;
+    if (boundaryReason !== undefined && !(HISTORY_BOUNDARY_REASONS as readonly unknown[]).includes(boundaryReason)) return undefined;
+    const pairs: Array<[number, number]> = [];
+    for (const run of runs) {
+      if (!Array.isArray(run) || run.length !== 2 || !Number.isSafeInteger(run[0]) || !Number.isSafeInteger(run[1])) return undefined;
+      pairs.push([run[0], run[1]]);
+    }
+    out.blame = { lines, uncommitted, boundary, waitingKeys, runs: pairs };
+    if (boundaryReason !== undefined) out.blame.boundaryReason = boundaryReason as HistoryBoundaryReason;
+  }
+  return out;
+}
+
+/** Whether every field `expect` names has that value in `summary` (`runs`: the whole list). */
+export function historyMatches(summary: HistorySummary, expect: HistoryExpect): boolean {
+  for (const key of ['view', 'commits', 'files', 'unreadable', 'more', 'truncated', 'bases'] as const) {
+    if (expect[key] !== undefined && summary[key] !== expect[key]) return false;
+  }
+  if (expect.blame === undefined) return true;
+  const blame = summary.blame;
+  if (blame === undefined) return false;
+  for (const key of ['lines', 'uncommitted', 'boundary', 'boundaryReason', 'waitingKeys'] as const) {
+    if (expect.blame[key] !== undefined && blame[key] !== expect.blame[key]) return false;
+  }
+  const runs = expect.blame.runs;
+  return runs === undefined || (runs.length === blame.runs.length && runs.every(([n, rank], i) => blame.runs[i][0] === n && blame.runs[i][1] === rank));
 }
 
 /** git's blob id of `data`: the object header and the bytes, hashed with the repository's object format. */
@@ -252,6 +361,40 @@ export function plantCommands(markerDir: string): { fsmonitor: string; clean: st
     clean: `${touch('clean')}; cat`,
     hook: `#!/bin/sh\n${PLANT_SIGNATURE}\n${touch('post-index-change')}\nexit 0\n`,
     attributes: PLANT_ATTRIBUTES,
+  };
+}
+
+/** M9 H8: the signature of the planted `post-checkout` hook and the gpg script. */
+export const HISTORY_PLANT_SIGNATURE = '# sbuild-dev M9 plant';
+/** M9 H8: `<common git dir>/info/attributes` sends every file to the planted diff driver `mk`. */
+export const HISTORY_PLANT_ATTRIBUTES = '* diff=mk\n';
+/** M9 H8: the pager settings planted for each git command the history's host git runs (Task 1 S1). */
+export const HISTORY_PAGER_COMMANDS = ['rev-list', 'diff-tree', 'for-each-ref', 'cat-file', 'merge-base'] as const;
+
+/**
+ * M9 H8 (design 7.2, Task 1 S1): local config, attributes and a hook the history's host git must not run. Each command
+ * leaves `<kind>-<pid>` in `markerDir`. `gpg.program` is run without a shell, so it is a script (`gpgScript`, written
+ * beside the markers); the rest are shell commands git appends its arguments to.
+ */
+export function historyPlant(markerDir: string, gpgScriptPath: string): { config: Array<[string, string]>; hook: string; gpgScript: string; attributes: string } {
+  if (markerDir.includes("'") || gpgScriptPath.includes("'") || gpgScriptPath.includes('"')) throw named('MarkerPathQuote');
+  const dir = markerDir.replaceAll('\\', '/');
+  const touch = (kind: string) => `mkdir -p '${dir}' && : > '${dir}/${kind}-'$$`;
+  const pager = `${touch('pager')}; cat`;
+  return {
+    config: [
+      ['gpg.program', gpgScriptPath.replaceAll('\\', '/')],
+      ['log.showSignature', 'true'],
+      ['diff.external', `${touch('external')}; true`],
+      ['diff.mk.textconv', `${touch('textconv')}; cat`],
+      ['diff.mk.command', `${touch('diffcmd')}; true`],
+      ['core.pager', pager],
+      ...HISTORY_PAGER_COMMANDS.map((c): [string, string] => [`pager.${c}`, pager]),
+      ['color.ui', 'always'],
+    ],
+    hook: `#!/bin/sh\n${HISTORY_PLANT_SIGNATURE}\n${touch('post-checkout')}\nexit 0\n`,
+    gpgScript: `#!/bin/sh\n${HISTORY_PLANT_SIGNATURE}\n${touch('gpg')}\nexit 1\n`,
+    attributes: HISTORY_PLANT_ATTRIBUTES,
   };
 }
 
@@ -527,6 +670,58 @@ export type Step = Common &
     | { step: 'plantJunction' }
     /** Whether the outside folder still has that hash; then removes the junction and the folder. */
     | { step: 'unplantJunction' }
+    // ---- M9 (Task 10) ----
+    /**
+     * H8: plants `historyPlant` in this window's clone (local config, `<common>/info/attributes`, `post-checkout` hook)
+     * unless any part is there. `unplantHistory` removes each part that is still as planted. Markers go where
+     * `plantHost`'s do, so `markerCheck` counts them (as `other`).
+     */
+    | { step: 'plantHistory' }
+    | { step: 'unplantHistory' }
+    /**
+     * Calls a container `sbuild.history.*` command, then polls `WS.historySummary` until it matches `expect` (the
+     * same shape, the fields it names). `path`: the first argument is that workspace file's URI (`file`, `blame`; for
+     * `blame` the file is shown first, so the summary's active editor is it). `args`: JSON arguments (`show`: a ref
+     * name; `compare`: `{ a, b, mode }`). Without `command`, only the polling (a blame that follows a buffer edit).
+     * Logs the summary's counts and `matched`.
+     */
+    | { step: 'history'; command?: HistoryStepCommand; path?: string; args?: unknown[]; expect: HistoryExpect; timeoutMs: number }
+    /**
+     * `sbuild.history.<command>` with `{ commit, file }` (`openVersion`: and the side); reads the new tab's documents
+     * (the workspace side as the editor holds it) and compares their SHA-256 with `expectSha256` (old, new; one for
+     * `openVersion`). A list of several files is in host git's order of the ENCRYPTED paths, which differs per
+     * project: there `path` finds the file by the tab's `sbuild-git:` path (in memory only). Clean tabs that show a
+     * `sbuild-git:` document are closed first (unless `keepOpen`), so the command opens a new tab even for a pair an
+     * earlier step showed. Logs `opened`, `contentMatches` and, with `path`, the index found.
+     */
+    | {
+        step: 'historyOpen';
+        command: HistoryOpenCommand;
+        commit: number;
+        /** Exactly one of `file` (list index) or `path` (tries the indexes from 0 and keeps the tab of this file). */
+        file?: number;
+        path?: string;
+        side?: HistoryOpenSide;
+        expectSha256: string[];
+        /** Keep the tabs that show a `sbuild-git:` document open (H11's second comparison); by default they are closed first. */
+        keepOpen?: true;
+        timeoutMs: number;
+      }
+    /**
+     * Closes every multi-diff tab, calls `sbuild.history.openCommit` with `{ commit }`, and checks the one new tab has
+     * `expectDiffs` comparisons and no side showing a product line (`(SchrodingerBuild:`). Logs `opened`, `diffs`,
+     * `stateSides` and the time to read them all.
+     */
+    | { step: 'historyOpenCommit'; commit: number; expectDiffs: number; timeoutMs: number }
+    /** Puts the channel's derived canary (`m9DerivedCanary`) into the clone's git: a commit subject, an author e-mail or a branch. */
+    | { step: 'historyCanary'; channel: HistoryCanaryChannel }
+    /**
+     * Before `stopEditing`: counts the open history documents (`h.` queries, each URI once), then listens in the
+     * background until the window closes or `timeoutMs`: each one whose text becomes `reopenSha256` is logged as an
+     * event, and at the first, `WS.historySummary`'s view and whether it has a blame. The step itself ends at once;
+     * with `expectOpen` it passes only when that many are open.
+     */
+    | { step: 'historyEndWatch'; reopenSha256: string; expectOpen?: number; timeoutMs: number }
   );
 export type StepName = Step['step'];
 
@@ -1301,6 +1496,8 @@ function parseStep(v: unknown, at: string): Step {
     case 'unplantHost':
     case 'plantJunction':
     case 'unplantJunction':
+    case 'plantHistory':
+    case 'unplantHistory':
       keys();
       return { ...common, step: v.step };
     case 'repoApply': {
@@ -1319,6 +1516,61 @@ function parseStep(v: unknown, at: string): Step {
       } else throw new QueueError(`${at}.expect`);
       return { ...common, step: 'repoApply', label, ops: structuredClone(ops), expect };
     }
+    case 'history': {
+      keys('command', 'path', 'args', 'expect', 'timeoutMs');
+      const command = optStr(v, 'command', at, oneOf(HISTORY_STEP_COMMANDS)) as HistoryStepCommand | undefined;
+      const path = optStr(v, 'path', at, isSafeRelPath);
+      const takesPath = command === 'sbuild.history.file' || command === 'sbuild.history.blame';
+      if (takesPath !== (path !== undefined)) throw new QueueError(`${at}.path`);
+      const args = historyArgs(command, v.args, `${at}.args`);
+      // Without its argument, `show` and `compare` open a QuickPick, which no step answers.
+      const needsArgs = command === 'sbuild.history.show' || command === 'sbuild.history.compare';
+      if (needsArgs !== (args !== undefined)) throw new QueueError(`${at}.args`);
+      return drop({ ...common, step: 'history', command, path, args, expect: historyExpect(v.expect, `${at}.expect`), timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS) });
+    }
+    case 'historyOpen': {
+      keys('command', 'commit', 'file', 'path', 'side', 'expectSha256', 'keepOpen', 'timeoutMs');
+      const command = str(v, 'command', at, oneOf(HISTORY_OPEN_COMMANDS)) as HistoryOpenCommand;
+      const side = optStr(v, 'side', at, oneOf(HISTORY_OPEN_SIDES)) as HistoryOpenSide | undefined;
+      if (side !== undefined && command !== 'openVersion') throw new QueueError(`${at}.side`);
+      const hashes = v.expectSha256;
+      const count = command === 'openVersion' ? 1 : 2;
+      if (!Array.isArray(hashes) || hashes.length !== count || !hashes.every((h) => typeof h === 'string' && SHA256_HEX.test(h))) {
+        throw new QueueError(`${at}.expectSha256`);
+      }
+      return drop({
+        ...common,
+        step: 'historyOpen',
+        command,
+        commit: int(v, 'commit', at, 0, 100_000),
+        ...fileOrPath(v, at),
+        side,
+        expectSha256: [...(hashes as string[])],
+        keepOpen: optTrue(v, 'keepOpen', at),
+        timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
+      });
+    }
+    case 'historyOpenCommit':
+      keys('commit', 'expectDiffs', 'timeoutMs');
+      return {
+        ...common,
+        step: 'historyOpenCommit',
+        commit: int(v, 'commit', at, 0, 100_000),
+        expectDiffs: int(v, 'expectDiffs', at, 1, 100),
+        timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
+      };
+    case 'historyCanary':
+      keys('channel');
+      return { ...common, step: 'historyCanary', channel: str(v, 'channel', at, oneOf(HISTORY_CANARY_CHANNELS)) as HistoryCanaryChannel };
+    case 'historyEndWatch':
+      keys('reopenSha256', 'expectOpen', 'timeoutMs');
+      return drop({
+        ...common,
+        step: 'historyEndWatch',
+        reopenSha256: str(v, 'reopenSha256', at, (x) => SHA256_HEX.test(x)),
+        expectOpen: optInt(v, 'expectOpen', at, 1, 1_000),
+        timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
+      });
     case 'markerCheck':
       keys('expect', 'control', 'minStaged');
       return drop({
@@ -1331,6 +1583,76 @@ function parseStep(v: unknown, at: string): Step {
     default:
       throw new QueueError(`${at}.step`);
   }
+}
+
+/** The most indexes a `historyOpen` with `path` tries. */
+export const HISTORY_PATH_SEARCH = 100;
+
+function fileOrPath(v: Obj, at: string): { file: number } | { path: string } {
+  const file = optInt(v, 'file', at, 0, 100_000);
+  const path = optStr(v, 'path', at, isSafeRelPath);
+  if ((file === undefined) === (path === undefined)) throw new QueueError(`${at}.file`);
+  return file === undefined ? { path: path as string } : { file };
+}
+
+/** `show`: at most one ref name. `compare`: at most one `{ a, b, mode }`. Nothing for the others. */
+function historyArgs(command: HistoryStepCommand | undefined, v: unknown, at: string): unknown[] | undefined {
+  if (v === undefined) return undefined;
+  if (!Array.isArray(v) || v.length !== 1) throw new QueueError(at);
+  const [arg] = v;
+  if (command === 'sbuild.history.show' && typeof arg === 'string' && REF_NAME.test(arg)) return [arg];
+  if (command === 'sbuild.history.compare' && isObj(arg)) {
+    allowKeys(arg, `${at}.0`, ['a', 'b', 'mode']);
+    const a = str(arg, 'a', `${at}.0`, (x) => REF_NAME.test(x));
+    const b = str(arg, 'b', `${at}.0`, (x) => REF_NAME.test(x));
+    const mode = str(arg, 'mode', `${at}.0`, oneOf(COMPARE_MODES));
+    return [{ a, b, mode }];
+  }
+  throw new QueueError(at);
+}
+
+function historyExpect(v: unknown, at: string): HistoryExpect {
+  if (!isObj(v) || Object.keys(v).length === 0) throw new QueueError(at);
+  allowKeys(v, at, ['view', 'commits', 'files', 'unreadable', 'more', 'truncated', 'bases', 'blame']);
+  const out: HistoryExpect = {};
+  const view = optStr(v, 'view', at, oneOf(HISTORY_VIEW_CODES));
+  if (view !== undefined) out.view = view as HistoryExpect['view'];
+  for (const key of ['commits', 'files', 'unreadable'] as const) {
+    const n = optInt(v, key, at, 0, 1_000_000);
+    if (n !== undefined) out[key] = n;
+  }
+  for (const key of ['more', 'truncated'] as const) {
+    const b = optBool(v, key, at);
+    if (b !== undefined) out[key] = b;
+  }
+  const bases = optStr(v, 'bases', at, oneOf(HISTORY_BASES));
+  if (bases !== undefined) out.bases = bases as HistoryExpect['bases'];
+  if (Object.hasOwn(v, 'blame')) {
+    const b = v.blame;
+    const bat = `${at}.blame`;
+    if (!isObj(b) || Object.keys(b).length === 0) throw new QueueError(bat);
+    allowKeys(b, bat, ['lines', 'uncommitted', 'boundary', 'boundaryReason', 'waitingKeys', 'runs']);
+    const blame: NonNullable<HistoryExpect['blame']> = {};
+    for (const key of ['lines', 'uncommitted', 'boundary'] as const) {
+      const n = optInt(b, key, bat, 0, 1_000_000);
+      if (n !== undefined) blame[key] = n;
+    }
+    const reason = optStr(b, 'boundaryReason', bat, oneOf(HISTORY_BOUNDARY_REASONS));
+    if (reason !== undefined) blame.boundaryReason = reason as HistoryBoundaryReason;
+    const waiting = optBool(b, 'waitingKeys', bat);
+    if (waiting !== undefined) blame.waitingKeys = waiting;
+    if (Object.hasOwn(b, 'runs')) {
+      const runs = b.runs;
+      const ok =
+        Array.isArray(runs) &&
+        runs.length <= MAX_EXPECT_RUNS &&
+        runs.every((r) => Array.isArray(r) && r.length === 2 && Number.isSafeInteger(r[0]) && r[0] >= 1 && Number.isSafeInteger(r[1]) && r[1] >= -2);
+      if (!ok) throw new QueueError(`${bat}.runs`);
+      blame.runs = (runs as Array<[number, number]>).map(([n, rank]) => [n, rank]);
+    }
+    out.blame = blame;
+  }
+  return out;
 }
 
 const MAX_HOST_GIT_ARGS = 64;

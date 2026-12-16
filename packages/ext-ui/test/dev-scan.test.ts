@@ -14,6 +14,7 @@ import {
   textNeedles,
   tokenNeedles,
   uniqueNeedles,
+  zeroHits,
   type Needle,
 } from '../src/dev-scan.js';
 
@@ -83,7 +84,20 @@ test('scanPath walks folders and finds UTF-16LE text; a missing path is an error
 
 // M5-B2 e2e: a crash dump in %TEMP%\wsl-crashes is plaintext memory whether or not a canary was in it at the time.
 test('scanVerdict fails on hits, on target errors and on more new files than maxFiles; a missing capped folder holds none', async () => {
-  const zero = { canary: 0, canaryTerminal: 0, canaryTest: 0, canaryDebug: 0, token: 0, key: 0, importSource: 0, m4Canary: 0, m4CanaryName: 0 };
+  const zero = {
+    canary: 0,
+    canaryTerminal: 0,
+    canaryTest: 0,
+    canaryDebug: 0,
+    token: 0,
+    key: 0,
+    importSource: 0,
+    m4Canary: 0,
+    m4CanaryName: 0,
+    m9CanarySubject: 0,
+    m9CanaryEmail: 0,
+    m9CanaryRef: 0,
+  };
   const clean = { hits: zero, files: 3 };
   expect(scanVerdict([clean])).toEqual({ ok: true, totalHits: 0, failedTargets: 0, overFileTargets: 0 });
   expect(scanVerdict([clean, { hits: { ...zero, canaryDebug: 2 }, files: 1 }])).toEqual({ ok: false, totalHits: 2, failedTargets: 0, overFileTargets: 0 });
@@ -156,7 +170,7 @@ test('names count a name-only hit', async () => {
   const r = await scanPath(dir, textNeedles('canary', canary), { names, maxLocations: 10 });
   expect(r.hits.canary).toBe(1);
   expect(r.locations).toEqual([
-    { path: 'pre<canary>post.txt', name: true, hits: { canary: 1, canaryTerminal: 0, canaryTest: 0, canaryDebug: 0, token: 0, key: 0, importSource: 0, m4Canary: 0, m4CanaryName: 0 } },
+    { path: 'pre<canary>post.txt', name: true, hits: { ...zeroHits(), canary: 1 } },
   ]);
   for (const loc of r.locations ?? []) expect(loc.path.includes(canary)).toBe(false);
 

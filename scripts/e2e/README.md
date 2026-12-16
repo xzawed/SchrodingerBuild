@@ -431,6 +431,55 @@ node scripts/e2e/m3b.mjs cleanup --profile m4c                  # 프로필과 M
   - `sbuild-workspace`의 오류 메시지는 `sbuild-ui` 로그에 남지 않는다(오류 이름만). 컨테이너 쪽 확장 호스트 로그(`/root/.vscode-server/data/logs/*/exthost1/remoteexthost.log`)에 메시지와 스택이 있다. 실패하면 세션이 끝나며 컨테이너가 곧 지워지므로, 실패 전부터 `docker exec`로 그 파일을 복사해 둔다.
   - VS Code 1.149.0의 rebase 회차(07)에서 컨테이너 창 `stopEditing`이 한 번 `NotStopped`로 끝났다. 세션은 정상으로 끝났다. 확장 호스트 전역 상태의 되돌림 알림과 경쟁한 것이었다(보고서 편차 1). 제품의 끝내기 흐름은 상태를 한 번에 쓰고, 하네스는 기록이 바뀌지 않을 때까지 읽는다(위 "단계 큐").
 
+## M9 기록 실측
+
+M9 설계(`docs/superpowers/specs/2026-12-16-m9-history-compare-design.md`) 7.2의 H1–H12를 잰다. 계획: `docs/superpowers/plans/2026-12-16-m9-history-compare.md` Task 10(하네스)·Task 11(측정). 드라이버는 M4와 같은 `m3b.mjs`이고, 큐는 창마다 하나, 편집기는 한 번에 하나다.
+
+```powershell
+node scripts/e2e/onprem.mjs up
+pnpm --filter sbuild-ui package:dev
+node scripts/e2e/m3b.mjs prepare --editor cursor --profile m9c
+node scripts/e2e/m3b.mjs bare --name m9                          # 씨앗(m4-seed)이 없으면 만든다
+node scripts/e2e/m3b.mjs clone-from --name a --from m9
+node scripts/e2e/m3b.mjs launch --profile m9c --queue scripts/e2e/m9/queue-01-a-h1-h5.json --clone "$env:TEMP\sbuild-e2e\m3b\clones\a"
+node scripts/e2e/m3b.mjs close-editor --profile m9c
+# … 02–08. 창마다 close-editor, 큐 앞에 할 것은 아래 표
+node scripts/e2e/m3b.mjs cleanup --profile m9c
+```
+
+- 예제(`fixtures/m9`)는 99개 파일이다. `dir with space/a#b?.txt`는 Windows 이름에 `?`를 쓸 수 없어 01이 가져온 뒤 `writeFile`로 만든다. 그래서 가져온 커밋의 파일은 100개다(H2의 커밋 전체 보기 상한). `src/main.txt`는 01이 두 번 더 고쳐 세 판이 된다. 판마다 줄을 한 꼴로만 나눌 수 있게 바꿨다(줄 3–4, 줄 7–8과 끝에 한 줄). 기대 `runs`는 같은 세 판을 평문 git 저장소에 커밋해 `git blame --first-parent --porcelain`으로 구한 값이다. `src/main-inserted.txt`는 01이 `editUnsaved`로 넣는 글과 같다(시험이 맞춰 본다).
+- 템플릿 자리표시자에 `{{m9Fixture}}`(`scripts/e2e/fixtures/m9`)를 더했다. canary는 M4의 씨앗(`{{m4Seed}}`)에서 만든다.
+- `show`·`compare`의 ref는 전체 이름(`refs/heads/main`)이나 `HEAD`로 쓴다(계획 Task 9). 시험이 템플릿을 맞춰 본다.
+- 목록의 순번: 커밋은 `rev-list` 순서(커밋 시각, 새것부터)라서 커밋 사이에 `wait` 1.1초를 둬 시각을 가른다. 한 커밋이나 비교의 파일은 호스트 git이 **암호화된** 경로 순으로 주므로 프로젝트마다 다르다. 파일이 여럿인 목록은 `historyOpen`에 `file` 대신 `path`를 준다.
+- 기대 해시는 템플릿에 있다. canary는 해시를 적는 파일에 넣지 않는다(M4와 같다). 제품 문구(파기된 키 판, 경로가 다르거나 손상됨, 다시 열기)의 해시는 `packages/ext-workspace/src/git-scm-rules.ts`의 글에서 구했다. `reopenSha256`은 시험이 그 파일과 맞춰 본다.
+
+| 큐 | 창 | 재는 것 | 큐 앞에 할 것 |
+|---|---|---|---|
+| `queue-01-a-h1-h5` | A | 가져오기와 커밋, `src/main.txt` 두 판. H1: 파일 기록 3, 양쪽 해시. H3: 가지 `side`와 `main`이 다른 파일을 고친 뒤 `tips`(파일 2)·`since-base`(파일 1, `bases one`)와 파일마다의 해시. H2: `merge --no-ff` 뒤 가지 기록 6, 병합 커밋의 옛 쪽이 첫 부모, 가져온 커밋의 전체 보기(비교 100, `stateSides` 0, 걸린 시간)를 가지 기록과 파일 기록에서. H4: 저장하지 않은 버퍼와 비교. H5: blame `runs`, 가운데 넣은 줄만 -1 | `bare`, `clone-from a` |
+| `queue-02-a-h6-rekey` | A | 앞 창의 끝 저장을 `checkout -- .`로 되돌린다. 재암호화 → 다시 시작 → 커밋(`m9 rekey`). H6: 옛 판 비교가 되고, 재암호화 커밋은 blame 묶음의 순위가 아니다 | `onprem.mjs admin rotate` |
+| `queue-03-a-h6-destroyed-h7` | A | H6: 옛 판 비교가 "파기된 키 판", blame은 `destroyed` 경계 하나. H7: 편집기에서 `old-name.txt` → `new-name.txt`, 새 이름의 기록 1, blame 한 묶음 | `onprem.mjs admin destroy <옛 판>` |
+| `queue-04-a-h7-moved-h8` | A | H7: `old-name.txt`의 기록 4(가져오기, 재암호화, 이름 바꾸기의 지우기, `git mv`), 옮긴 암호문이 그 경로에서 "경로가 다르거나 손상됨". H8: `plantHistory` → 가지 기록 9, 이름 바꾸기 커밋의 `new-name.txt` 비교(새 키, 옛 판은 파기됨), 비교 둘, blame → `markerCheck none`, `/repo`와 `/repo/.git` 쓰기 실패, 대조(막지 않은 `checkout`이 심은 훅을 부른다) `markerCheck some` → `unplantHistory` | 아래 "H7의 `git mv`" |
+| `queue-05-a-h9-canary` | A | H9 준비: 내용·이름 canary(M4 `writeCanaryLine`) 커밋, `historyCanary subject`·`email`·`ref`, 가지 기록 12, canary 커밋 전체 보기 | |
+| `queue-06-scan-h9-h10` | A(로컬 창만) | H9·H10: M4 09와 같은 대상(클론 B는 없으므로 빼고, bare는 `m9.git`)에서 `m4Canary`·`m4CanaryName`·`m9CanarySubject`·`m9CanaryEmail`·`m9CanaryRef`. 제목·이메일·ref는 클론과 bare의 git에 있는 것이 정상이다(사용자가 git에 쓴 것). 나온 곳을 적는다 | `close-editor` 뒤 다시 `launch`(`--allow-failed`) |
+| `queue-07-a-h11-end` | A | H11: 바뀐 파일 둘의 기록 비교(기록 문서 넷, 둘째는 `keepOpen`)와 blame을 연 채 `historyEndWatch`(`expectOpen` 4) → `stopEditing`. 단계의 `open` 4, 사건 기록의 `changed`가 4에 닿고, 첫 사건의 `view`가 `none`, `blame`이 false | |
+| `queue-08-wt-h12` | wt | H12: worktree에서 H1(파일 기록 3, 해시)과 H3(`since-base`·`tips`) | `worktree --clone-name a --name wt` |
+
+**H7의 `git mv`(03과 04 사이, 드라이버가 클론 A에서):** 암호화된 이름은 큐가 모른다. `git show --name-status` 로 `m9 side` 커밋(파일 하나: `src/other.txt`)과 `m9 rename` 커밋의 `D` 줄(`old-name.txt`)에서 둘의 암호화된 경로를 찾는다. `git mv <src/other.txt의 경로> <old-name.txt의 경로>` 뒤 `git commit -m "m9 git mv"`. 암호문의 AAD는 원래 경로라서 새 경로에서는 풀리지 않는다. 03의 마지막 커밋과 1초 넘게 떨어지게 한다(목록 순번이 커밋 시각 순이다).
+
+### M9 단계
+
+| 단계 | 하는 일 | 로그에 남는 것 |
+|---|---|---|
+| `history {command?, path?, args?, expect, timeoutMs}` | 컨테이너의 `sbuild.history.show`·`file`·`compare`·`blame`·`more`를 부른 뒤 `WS.historySummary`를 1초마다 불러 `expect`(요약과 같은 모양의 일부, `runs`는 목록 전체)와 같아질 때까지 기다린다. `file`·`blame`은 `path`(작업 공간 URI로 넘긴다. `blame`은 먼저 그 파일을 보여 요약의 활성 편집기가 되게 한다), `show`는 ref 이름 하나, `compare`는 `{a, b, mode}` 하나를 받는다. 인자 없는 `show`·`compare`는 QuickPick을 띄워 큐가 멈추므로 거부한다. `command`가 없으면 기다리기만 한다(버퍼 편집 뒤의 blame) | 요약의 개수와 코드(`runs`는 40개 이하일 때만), `matched` |
+| `historyOpen {command, commit, file \| path, side?, expectSha256, keepOpen?, timeoutMs}` | 먼저 `sbuild-git:` 문서를 보이는 깨끗한 탭을 닫는다(`keepOpen: true`면 두고). 앞 단계가 연 같은 쌍이면 편집기가 탭 사건 없이 그 탭을 앞으로 가져오기 때문이다. 그다음 `sbuild.history.openChange`·`compareWorkspace`·`openVersion`을 `{commit, file}`(목록 순번, `openVersion`은 쪽도)로 부르고, 그동안의 탭 사건에서 열리거나 앞으로 나온 탭을 찾아 쪽마다의 글을 M4 `gitOpen`처럼 읽어 해시를 견준다(비교는 옛·새 둘, `openVersion`은 하나. 작업 공간 쪽은 편집기의 버퍼). `path`는 순번 0부터 열어 보며 탭의 `sbuild-git:` 경로가 그 파일인 것을 쓴다(아닌 탭은 이 단계가 연 것만 닫는다. 순번당 5초 안에 탭이 없으면 목록 끝). 찾은 탭이 미리 보기면 그 탭의 그룹에 같은 쌍을 `preview: false`로 다시 열어 고정한다(사용자가 탭을 두 번 누른 것과 같다). 제품은 편집기의 미리 보기 기본값으로 열어서, 다음에 여는 미리 보기(H11의 둘째 비교)가 그 자리를 차지하기 때문이다. `workbench.action.keepEditor`는 활성 편집기에만 들어, Cursor 컨테이너 창처럼 활성 그룹이 비고 비교가 다른 그룹에 열리면 닿지 않는다(Cursor 첫 실측에서 H11이 열린 수 2로 실패). 경로와 글은 남기지 않는다 | `opened`, `schemes`, `contentMatches`, `contentReasons`, `pin`(`kept`, `notPreview`, `noTab`, `openFailed`, `stillPreview`), `path`면 찾은 `index` |
+| `historyOpenCommit {commit, expectDiffs, timeoutMs}` | 열린 여러 파일 비교 탭을 먼저 닫고 `sbuild.history.openCommit`을 부른다. 새 탭이 하나이고 비교 수(탭이 비교를 늦게, 나눠 채울 수 있어 기대보다 적은 동안 단계의 시간 상한까지 다시 읽는다)가 `expectDiffs`인지, 모든 쪽의 글이 제품 문구(`(SchrodingerBuild:`)가 아니게 될 때까지 읽는다. `TabInputTextMultiDiff`는 이 패키지가 쓰는 API 형식(1.125)보다 새것이라 `textDiffs` 모양으로 읽는다 | `opened`, `tabs`, `diffs`, `stateSides`, `unavailableSides`, `readMs` |
+| `historyCanary {channel}` | 씨앗에서 만든 canary(`sha256(seed + ':' + channel)`, M4와 같은 꼴, 채널 이름이 달라 값도 다르다)로 호스트 클론에 git을 부른다. `subject`: `commit --allow-empty -m <canary>`. `email`: `-c user.email=<canary>@canary.invalid commit --allow-empty -m m9`. `ref`: `branch m9-<canary> HEAD` | `channel`, `done`, `exitCode` |
+| `historyEndWatch {reopenSha256, expectOpen?, timeoutMs}` | `stopEditing` 바로 앞에 둔다. 열린 탭의 기록 문서(`sbuild-git:`이고 query가 `h.<커밋>.<blob>`, 같은 URI는 하나)를 센다. 그다음 뒤에서 문서 바뀜을 듣다가 그 문서의 글이 `reopenSha256`이 될 때마다 사건 기록(`type: historyEndWatch`)을 남긴다. 첫 사건에서는 `WS.historySummary`를 한 번 불러 `view`와 blame 유무를 더한다. 단계 자체는 바로 끝나고, `expectOpen`이 있으면 열린 수가 그와 같을 때만 통과다. 창이 닫히거나 `timeoutMs`가 지나면 듣기를 그친다 | 단계: `open`, `expectOpen`. 사건: `changed`, `open`, `summary`, `view`, `blame` |
+| `plantHistory {}` / `unplantHistory {}` | H8. 이 창의 클론에 Task 1 S1의 설정을 심고 걷는다. 로컬 설정 `gpg.program`(드라이버 작업 폴더의 `m9-gpg.sh`, 셸 없이 불리므로 스크립트), `log.showSignature`, `diff.external`, `diff.mk.textconv`·`diff.mk.command`, `core.pager`, `pager.rev-list`·`diff-tree`·`for-each-ref`·`cat-file`·`merge-base`, `color.ui=always`, 공통 git 폴더의 `info/attributes`(`* diff=mk`), 훅 `post-checkout`. 명령마다 M4의 표지 폴더에 `<종류>-<PID>`를 만든다(`markerCheck`의 `other`). 하나라도 이미 있으면 심지 않고, 걷을 때는 심은 그대로인 것만 지운다. 심기부터 걷기까지는 한 컨테이너 세션 안에 둔다(M4 E6과 같은 까닭) | `planted`, `parts`(14) |
+
+- `secretScan`의 값 `m9CanarySubject`·`m9CanaryEmail`(내용 바늘)과 `m9CanaryRef`(내용과 이름 바늘: 가지는 `.git/refs` 아래 파일이다). 큐에 `m4Seed`가 없으면 `NoM4Seed`로 실패한다.
+- 실측의 작업 공간 확장은 기본 번들이라(`package:dev`도 `sbuild-workspace`는 `build`) 컨테이너 쪽 상태는 `WS.historySummary`의 개수로만 본다.
+
 ## 정리
 
 ```powershell
