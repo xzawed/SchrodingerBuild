@@ -59,6 +59,22 @@
       {
         "command": "sbuild.ui.repo.apply",
         "title": "SchrodingerBuild (internal): apply repository writes"
+      },
+      {
+        "command": "sbuild.ui.git.refs",
+        "title": "SchrodingerBuild (internal): list git refs"
+      },
+      {
+        "command": "sbuild.ui.git.log",
+        "title": "SchrodingerBuild (internal): list git commits"
+      },
+      {
+        "command": "sbuild.ui.git.changes",
+        "title": "SchrodingerBuild (internal): list commit changes"
+      },
+      {
+        "command": "sbuild.ui.git.compare",
+        "title": "SchrodingerBuild (internal): compare two commits"
       }
     ],
     "menus": {
@@ -73,6 +89,22 @@
         },
         {
           "command": "sbuild.ui.repo.apply",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ui.git.refs",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ui.git.log",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ui.git.changes",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ui.git.compare",
           "when": "false"
         }
       ]

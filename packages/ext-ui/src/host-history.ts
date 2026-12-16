@@ -48,7 +48,8 @@ export function historyArgs(): string[] {
   return ['--no-pager', '--no-replace-objects', '-c', 'gc.auto=0', '-c', 'diff.submodule=short'];
 }
 
-class HistoryArgumentError extends Error {
+/** An argument a history function refuses (not a full id of this repository, not a repo path, not a page). */
+export class HistoryArgumentError extends Error {
   constructor() {
     super('history argument refused');
     this.name = 'HistoryArgumentError';
