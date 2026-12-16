@@ -6,7 +6,7 @@
  * own (container) window and are never logged nor returned to the UI extension; `historySummary` returns numbers and
  * protocol codes only.
  */
-import type { CommitInfo, CompareMode, GitPerson, HistoryBoundaryReason, HistorySummary } from '@sbuild/ext-protocol';
+import { type CommitInfo, type CompareMode, type GitPerson, type HistoryBoundaryReason, type HistorySummary, isObjectId } from '@sbuild/ext-protocol';
 import { type BlameOwner, mapBuffer } from '@sbuild/sync';
 import type { BlameResult } from './blame-run.js';
 import type { ObjectView } from './git-model.js';
@@ -50,8 +50,10 @@ export function historyDocText(view: ObjectView, cleared: boolean): string {
  * `<generation>/<kind>/<commit id or cmp>/<index>`: no plaintext (the editor may keep expanded ids in workspace
  * state), and unique in the tree since the commit id scopes the index. The generation grows at every refill.
  */
+/** `scope` is a commit id or `cmp`; anything else (a wrong caller) becomes `x`, so no text reaches the id. */
 export function treeItemId(generation: number, kind: 'h' | 'c' | 'f' | 'm' | 'e', scope: string, index: number): string {
-  return `${generation}/${kind}/${scope}/${index}`;
+  const safe = scope === 'cmp' || isObjectId(scope) ? scope : 'x';
+  return `${generation}/${kind}/${safe}/${index}`;
 }
 
 export function shortId(id: string): string {

@@ -84,6 +84,9 @@ test('tree item ids carry no plaintext and do not repeat', () => {
     expect(id).toMatch(/^\d+\/[hcfme]\/[0-9a-z]+\/\d+$/);
   }
   expect(treeItemId(3, 'f', C1, 7)).toBe(`3/f/${C1}/7`);
+  // A wrong caller's text never reaches the id.
+  expect(treeItemId(1, 'f', 'secret/a.txt', 0)).toBe('1/f/x/0');
+  expect(treeItemId(1, 'c', 'roadmap', 2)).toBe('1/c/x/2');
 });
 
 test('history queries do not collide with M4 queries', () => {

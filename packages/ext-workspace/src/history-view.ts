@@ -63,8 +63,10 @@ interface View {
   readonly plainRel?: string;
   commits: CommitInfo[];
   more: boolean;
-  /** Per commit id, loaded when the commit is expanded. */
-  readonly changes: Map<string, HistoryChanges | HistoryError>;
+  /** "더 보기" is reading the next page: a second click does nothing (the same page would be added twice). */
+  loadingMore: boolean;
+  /** Per commit id, loaded when the commit is expanded. A failure is not kept: the next expand asks again. */
+  readonly changes: Map<string, HistoryChanges>;
   readonly compare?: { files: HistoryFile[]; unreadable: number; skipped: number; truncated: boolean; bases?: 'none' | 'one' | 'many' };
 }
 
@@ -223,15 +225,14 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       if (node.kind !== 'c') return [];
       const info = v.commits[node.commit];
       if (info === undefined) return [];
-      let changes = v.changes.get(info.id);
+      let changes: HistoryChanges | HistoryError | undefined = v.changes.get(info.id);
       if (changes === undefined) {
         const m = current();
         if (m === undefined || view !== v) return [];
         const answer = await m.changes([info.id], v.plainRel);
         if (view !== v) return [];
-        changes = isError(answer) ? answer : answer[0];
-        if (changes === undefined) changes = { error: 'failed' };
-        v.changes.set(info.id, changes);
+        changes = isError(answer) ? answer : (answer[0] ?? { error: 'failed' });
+        if (!isError(changes)) v.changes.set(info.id, changes);
       }
       if (isError(changes)) return [{ kind: 'e', scope: info.id, index: 0, text: historyErrorText(changes) }];
       const out: Node[] = changes.files.map((_, file): Node => ({ kind: 'f', commit: node.commit, file }));
@@ -260,6 +261,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       ...(plainRel === undefined ? {} : { plainRel }),
       commits: page.commits,
       more: page.more,
+      loadingMore: false,
       changes: new Map(),
     });
   };
@@ -369,6 +371,7 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       kind: 'compare',
       commits: [],
       more: false,
+      loadingMore: false,
       changes: new Map(),
       compare: {
         files: result.files,
@@ -383,13 +386,18 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
   const more = async (): Promise<void> => {
     const m = current();
     const v = view;
-    if (m === undefined || v === undefined || v.kind === 'compare' || v.start === undefined || !v.more) return;
-    const page = await m.log(v.plainRel === undefined ? { start: v.start, skip: v.commits.length } : { start: v.start, plainRel: v.plainRel, skip: v.commits.length });
-    if (isError(page)) return warn(historyErrorText(page));
-    if (view !== v) return;
-    v.commits = [...v.commits, ...page.commits];
-    v.more = page.more;
-    tree.fire(undefined);
+    if (m === undefined || v === undefined || v.kind === 'compare' || v.start === undefined || !v.more || v.loadingMore) return;
+    v.loadingMore = true;
+    try {
+      const page = await m.log(v.plainRel === undefined ? { start: v.start, skip: v.commits.length } : { start: v.start, plainRel: v.plainRel, skip: v.commits.length });
+      if (isError(page)) return warn(historyErrorText(page));
+      if (view !== v) return;
+      v.commits = [...v.commits, ...page.commits];
+      v.more = page.more;
+      tree.fire(undefined);
+    } finally {
+      v.loadingMore = false;
+    }
   };
 
   const sides = (f: HistoryFile) => ({
@@ -616,11 +624,13 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
       }
       blame.timer = undefined;
       if (blames.get(key) !== blame) return;
-      if (blame.result === undefined) {
-        // A file without commits: every line stays uncommitted.
+      if (blame.result !== undefined) remap(key);
+      else if (blame.target.commit === '') {
+        // No commit yet: every line stays uncommitted.
         blame.owners = bufferLines(e.document.getText()).map(() => ({ kind: 'uncommitted' }));
         render(key);
-      } else remap(key);
+      }
+      // Otherwise the walk is still going; it maps onto the buffer as it is when it ends.
     };
     if (blame.timer === undefined) blame.timer = setTimeout(schedule, remapDelay(blame.lastEdit, Date.now()));
   };
@@ -680,7 +690,6 @@ export function registerHistoryView(model: () => HistoryModel | undefined, scm: 
         truncated = v.compare?.truncated ?? false;
       } else if (v !== undefined) {
         for (const changes of v.changes.values()) {
-          if (isError(changes)) continue;
           files += changes.files.length;
           unreadable += changes.unreadable;
           truncated ||= changes.truncated;

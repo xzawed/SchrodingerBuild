@@ -10,7 +10,7 @@ import { WORKSPACE_ROOT } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { type GitItem, type GitModel, type MergeAction, type ObjectView, type ResolveOutcome, workspaceFilePath } from './git-model.js';
 import type { HistoryModel } from './history-model.js';
-import { historyDocText } from './history-rules.js';
+import { docSource, historyDocText } from './history-rules.js';
 import {
   DELETE_BUTTON,
   GIT_COMMANDS,
@@ -135,7 +135,7 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
       const pairs: Array<{ oid: string; plainRel: string }> = [];
       for (const key of openGitKeys()) {
         const target = docs.target(key);
-        if (target?.commit !== undefined && target.oid !== undefined) pairs.push({ oid: target.oid, plainRel: target.plainRel });
+        if (target !== undefined && docSource(target) === 'history') pairs.push({ oid: target.oid as string, plainRel: target.plainRel });
       }
       h.setOpen(pairs);
     } catch {
@@ -158,7 +158,7 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
           docs.noteServed(key, undefined, true);
           return REOPEN_TEXT;
         }
-        if (target.commit !== undefined) {
+        if (docSource(target) === 'history') {
           // A history document: the history model's gate and cache (M9 design 5.5).
           const h = history();
           if (h === undefined) {
@@ -229,7 +229,7 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
       for (const doc of vscode.workspace.textDocuments) if (doc.uri.scheme === GIT_SCHEME) open.set(doc.uri.toString(), doc.uri);
       // A history document does not follow the state: only an unstable view (waiting for a key) is asked again.
       const names = (target: DocTarget) =>
-        target.commit !== undefined || (target.oid !== undefined && itemNames(m?.itemFor(target.plainRel), target.oid));
+        docSource(target) === 'history' || (target.oid !== undefined && itemNames(m?.itemFor(target.plainRel), target.oid));
       for (const key of docs.changed(open.keys(), m, names)) {
         try {
           emitter.fire(open.get(key)!);
