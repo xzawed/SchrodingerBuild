@@ -26,6 +26,7 @@ import {
   HISTORY_CANARY_CHANNELS,
   HISTORY_PLANT_SIGNATURE,
   historyMatches,
+  MAX_WRITE_BYTES,
   historyPlant,
   readHistorySummary,
   cloneHooksFolder,
@@ -45,8 +46,13 @@ import {
   parseAccount,
   parseJsonText,
   parseQueue,
+  type Queue,
   pathHasPlainSegment,
   readGitSummary,
+  HOLD_POLL_MS,
+  holdPoll,
+  holdStart,
+  holdVerdict,
   resumeAt,
   stepAnswers,
   summarizePing,
@@ -2155,9 +2161,13 @@ describe('M4 harness helpers (Task 8)', () => {
   });
 
   it('readGitSummary keeps counts only and summaryMatches needs an available state', () => {
-    const s = readGitSummary({ seq: 3, available: true, conflicts: 2, changes: 1, untracked: 0, unreadable: 0, quickDiffServed: 4, extra: 'x' });
-    expect(s).toEqual({ available: true, conflicts: 2, changes: 1, untracked: 0, unreadable: 0, quickDiffServed: 4 });
+    const s = readGitSummary({ seq: 3, available: true, conflicts: 2, changes: 1, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 4, pairNotices: 0, extra: 'x' });
+    expect(s).toEqual({ seq: 3, available: true, conflicts: 2, changes: 1, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 4, pairNotices: 0 });
     expect(readGitSummary({ available: true, conflicts: '2' })).toBeUndefined();
+    // M10: `seq` is kept when it is a count, and dropped (not the whole answer) otherwise.
+    const counts = { available: true, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0 };
+    expect(readGitSummary({ ...counts, seq: -1 })).toEqual(counts);
+    expect(readGitSummary({ ...counts, seq: '3' })).toEqual(counts);
     expect(readGitSummary(undefined)).toBeUndefined();
     expect(summaryMatches(s!, { conflicts: 2, changes: 1 })).toBe(true);
     expect(summaryMatches(s!, { conflicts: 1 })).toBe(false);
@@ -2165,7 +2175,7 @@ describe('M4 harness helpers (Task 8)', () => {
     expect(summaryMatches(s!, { quickDiffServed: 1 })).toBe(true);
     expect(summaryMatches(s!, { quickDiffServed: 5 })).toBe(false);
     // Zero counts before the first state are not a match.
-    const before = readGitSummary({ seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, unreadable: 0, quickDiffServed: 0 })!;
+    const before = readGitSummary({ seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0 })!;
     expect(summaryMatches(before, { changes: 0 })).toBe(false);
   });
 
@@ -2708,7 +2718,177 @@ describe('M9 harness steps (Task 10)', () => {
   });
 });
 
+// M10 Task 6: the rename pairing measurement steps (design 7.2).
+describe('M10 harness steps (Task 6)', () => {
+  const one = (step: Record<string, unknown>) => parseQueue({ runId: 'x', steps: [step] }).steps[0];
+  const bad = (step: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [step] }));
+  const SHA = 'ab'.repeat(32);
+  const OTHER = 'cd'.repeat(32);
+  const counts = { seq: 1, available: true, conflicts: 0, changes: 1, untracked: 0, renamed: 1, unreadable: 0, quickDiffServed: 0, pairNotices: 1 };
+
+  it('gitSummary expects renamed and pairNotices; history expects renamed', () => {
+    expect(one({ step: 'gitSummary', expect: { changes: 1, untracked: 0, renamed: 1, pairNotices: 0 }, timeoutMs: 1000 })).toEqual({
+      step: 'gitSummary',
+      expect: { changes: 1, untracked: 0, renamed: 1, pairNotices: 0 },
+      timeoutMs: 1000,
+    });
+    expect(one({ step: 'gitSummary', expect: { renamed: 1 }, timeoutMs: 1000, holdMs: 8000 })).toEqual({ step: 'gitSummary', expect: { renamed: 1 }, timeoutMs: 1000, holdMs: 8000 });
+    expect(bad({ step: 'gitSummary', expect: { renamed: 1 }, timeoutMs: 1000, holdMs: 10 })).toBe('steps.0.holdMs');
+    expect(one({ step: 'gitSummary', expect: { renamed: 1 }, timeoutMs: 1000, holdMs: 8000, newer: true })).toMatchObject({ holdMs: 8000, newer: true });
+    // `newer` lengthens a hold: alone it would be ignored.
+    expect(bad({ step: 'gitSummary', expect: { renamed: 1 }, timeoutMs: 1000, newer: true })).toBe('steps.0.newer');
+    expect(bad({ step: 'gitSummary', expect: { renamed: 1 }, timeoutMs: 1000, holdMs: 8000, newer: false })).toBe('steps.0.newer');
+    expect(bad({ step: 'gitSummary', expect: { renamed: -1 }, timeoutMs: 1000 })).toBe('steps.0.expect.renamed');
+    expect(bad({ step: 'gitSummary', expect: { pairNotices: 1.5 }, timeoutMs: 1000 })).toBe('steps.0.expect.pairNotices');
+    expect(one({ step: 'history', expect: { view: 'compare', files: 1, renamed: 1 }, timeoutMs: 1000 })).toEqual({
+      step: 'history',
+      expect: { view: 'compare', files: 1, renamed: 1 },
+      timeoutMs: 1000,
+    });
+    expect(bad({ step: 'history', expect: { renamed: '1' }, timeoutMs: 1000 })).toBe('steps.0.expect.renamed');
+  });
+
+  it('a hold watches every readable answer from at once, and needs one readable answer', () => {
+    expect(HOLD_POLL_MS).toBe(250);
+    const s = (seq: number, renamed: number) => readGitSummary({ ...counts, seq, renamed })!;
+    const want = { renamed: 1 };
+    const o = { holdMs: 8000, newer: false, totalMs: 0, timeoutMs: 180_000 };
+    // The match that starts the hold is not one of its readable answers.
+    let state = holdStart(s(5, 1), 5);
+    expect(holdVerdict(state, { ...o, elapsedMs: 8000 })).toBe('unread');
+    expect(holdVerdict(state, { ...o, elapsedMs: 100 })).toBe('holding');
+    // An answer that cannot be read counts for nothing; a readable one must match.
+    state = holdPoll(state, undefined, want, 5);
+    expect(state.readable).toBe(0);
+    state = holdPoll(state, s(5, 1), want, 5);
+    expect(holdVerdict(state, { ...o, elapsedMs: 8000 })).toBe('held');
+    const dropped = holdPoll(state, s(6, 0), want, 5);
+    expect(holdVerdict(dropped, { ...o, elapsedMs: 100 })).toBe('broken');
+    // The answer that broke the hold is kept for the log, also after a later one matches again.
+    expect(holdPoll(dropped, s(7, 1), want, 5).broken).toEqual(s(6, 0));
+    expect(dropped.last).toEqual(s(6, 0));
+  });
+
+  it('a newer hold lasts until an answer of a status after the last one an earlier step read', () => {
+    const s = (seq: number) => readGitSummary({ ...counts, seq })!;
+    const want = { renamed: 1 };
+    const o = { holdMs: 8000, newer: true, totalMs: 9000, timeoutMs: 180_000 };
+    // The match is of the status before the write (5): the hold goes on past holdMs.
+    let state = holdPoll(holdStart(s(5), 5), s(5), want, 5);
+    expect(holdVerdict(state, { ...o, elapsedMs: 8000 })).toBe('holding');
+    expect(holdVerdict(state, { ...o, elapsedMs: 9000, totalMs: 180_000 })).toBe('stale');
+    state = holdPoll(state, s(6), want, 5);
+    expect(state.newer).toBe(true);
+    expect(holdVerdict(state, { ...o, elapsedMs: 8000 })).toBe('held');
+    // Not before holdMs, even with the newer status in.
+    expect(holdVerdict(state, { ...o, elapsedMs: 7999 })).toBe('holding');
+    // A match already of a newer status counts; with no status read before, any status does.
+    expect(holdStart(s(6), 5).newer).toBe(true);
+    expect(holdStart(s(1), undefined).newer).toBe(true);
+    // An answer without a sequence is not newer.
+    expect(holdStart(readGitSummary({ ...counts, seq: undefined })!, 5).newer).toBe(false);
+  });
+
+  it('a gitSummary answer needs renamed and pairNotices as counts, and both match exactly', () => {
+    const s = readGitSummary(counts);
+    expect(s).toEqual({ seq: 1, available: true, conflicts: 0, changes: 1, untracked: 0, renamed: 1, unreadable: 0, quickDiffServed: 0, pairNotices: 1 });
+    for (const field of ['renamed', 'pairNotices']) {
+      expect(readGitSummary({ ...counts, [field]: undefined }), field).toBeUndefined();
+      expect(readGitSummary({ ...counts, [field]: -1 }), field).toBeUndefined();
+      expect(readGitSummary({ ...counts, [field]: '1' }), field).toBeUndefined();
+    }
+    expect(summaryMatches(s!, { renamed: 1, pairNotices: 1 })).toBe(true);
+    expect(summaryMatches(s!, { renamed: 0 })).toBe(false);
+    // Not a lower bound like quickDiffServed: a second notice for the same reason is a failure.
+    expect(summaryMatches(s!, { pairNotices: 0 })).toBe(false);
+    expect(summaryMatches(readGitSummary({ ...counts, pairNotices: 2 })!, { pairNotices: 1 })).toBe(false);
+  });
+
+  it('historyMatches compares renamed', () => {
+    const s = readHistorySummary({ view: 'compare', commits: 0, files: 1, renamed: 1, unreadable: 0, more: false, truncated: false })!;
+    expect(historyMatches(s, { files: 1, renamed: 1 })).toBe(true);
+    expect(historyMatches(s, { renamed: 0 })).toBe(false);
+  });
+
+  it('gitOpen takes the left document path; historyOpen the old path of a comparison', () => {
+    expect(one({ step: 'gitOpen', path: 'docs/manual.md', side: 'head', docPath: 'docs/guide.md', sha256: SHA, timeoutMs: 1000 })).toEqual({
+      step: 'gitOpen',
+      path: 'docs/manual.md',
+      side: 'head',
+      docPath: 'docs/guide.md',
+      sha256: SHA,
+      timeoutMs: 1000,
+    });
+    expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'head', docPath: '../a.txt', timeoutMs: 1000 })).toBe('steps.0.docPath');
+    expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'head', docPath: '/a.txt', timeoutMs: 1000 })).toBe('steps.0.docPath');
+    // R6 (a)'s samples: one past the read cap opens as the workspace file. Only a pair sample (HEAD side, `docPath`).
+    expect(one({ step: 'gitOpen', path: 'r6a2/f-001.txt', side: 'head', docPath: 'r6a/f-001.txt', sha256: SHA, unpairedOk: true, timeoutMs: 1000 })).toMatchObject({ unpairedOk: true });
+    expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'head', sha256: SHA, unpairedOk: true, timeoutMs: 1000 })).toBe('steps.0.unpairedOk');
+    expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'ours', docPath: 'b.txt', unpairedOk: true, timeoutMs: 1000 })).toBe('steps.0.unpairedOk');
+    expect(bad({ step: 'gitOpen', path: 'a.txt', side: 'head', docPath: 'b.txt', unpairedOk: 1, timeoutMs: 1000 })).toBe('steps.0.unpairedOk');
+    expect(one({ step: 'historyOpen', command: 'openChange', commit: 0, path: 'lib/helpers.txt', oldPath: 'lib/util.txt', expectSha256: [SHA, OTHER], timeoutMs: 1000 })).toMatchObject({
+      path: 'lib/helpers.txt',
+      oldPath: 'lib/util.txt',
+    });
+    // One document: no left side to name.
+    expect(bad({ step: 'historyOpen', command: 'openVersion', commit: 0, file: 0, side: 'old', oldPath: 'a.txt', expectSha256: [SHA], timeoutMs: 1000 })).toBe('steps.0.oldPath');
+    // The workspace comparison's left side is the file's new version, never its old path (Bugbot on PR #251).
+    expect(bad({ step: 'historyOpen', command: 'compareWorkspace', commit: 0, path: 'lib/helpers.txt', oldPath: 'lib/util.txt', expectSha256: [SHA, OTHER], timeoutMs: 1000 })).toBe('steps.0.oldPath');
+    expect(bad({ step: 'historyOpen', command: 'openChange', commit: 0, file: 0, oldPath: 'a\\b.txt', expectSha256: [SHA, OTHER], timeoutMs: 1000 })).toBe('steps.0.oldPath');
+    // R9's first open only loads the list: no hashes, and then no left side to check either.
+    expect(one({ step: 'historyOpen', command: 'openChange', commit: 5, file: 0, timeoutMs: 1000 })).toEqual({ step: 'historyOpen', command: 'openChange', commit: 5, file: 0, timeoutMs: 1000 });
+    expect(bad({ step: 'historyOpen', command: 'openChange', commit: 5, file: 0, oldPath: 'a.txt', timeoutMs: 1000 })).toBe('steps.0.expectSha256');
+    expect(bad({ step: 'historyOpen', command: 'openChange', commit: 5, file: 0, expectSha256: [SHA], timeoutMs: 1000 })).toBe('steps.0.expectSha256');
+  });
+
+  it('gitQuickDiff needs the file, the original document path, its hash and a time limit', () => {
+    const step = { step: 'gitQuickDiff', path: 'docs/manual.md', docPath: 'docs/guide.md', sha256: SHA, timeoutMs: 60000, window: 'container' };
+    expect(one(step)).toEqual(step);
+    for (const key of ['path', 'docPath', 'sha256', 'timeoutMs']) expect(bad({ ...step, [key]: undefined }), key).toBe(`steps.0.${key}`);
+    expect(bad({ ...step, docPath: '../x' })).toBe('steps.0.docPath');
+    expect(bad({ ...step, sha256: 'AB'.repeat(32) })).toBe('steps.0.sha256');
+    expect(bad({ ...step, extra: 1 })).toBe('steps.0.extra');
+  });
+
+  it('writeFileBytes takes canonical base64 of at most 1 MiB', () => {
+    const bytes = Buffer.from([0, 1, 2, 255, 0, 10]);
+    expect(one({ step: 'writeFileBytes', path: 'assets/logo3.bin', base64: bytes.toString('base64') })).toEqual({
+      step: 'writeFileBytes',
+      path: 'assets/logo3.bin',
+      base64: bytes.toString('base64'),
+    });
+    expect(one({ step: 'writeFileBytes', path: 'empty.bin', base64: '' })).toMatchObject({ base64: '' });
+    expect(one({ step: 'writeFileBytes', path: 'max.bin', base64: Buffer.alloc(MAX_WRITE_BYTES).toString('base64') })).toMatchObject({ step: 'writeFileBytes' });
+    expect(bad({ step: 'writeFileBytes', path: 'big.bin', base64: Buffer.alloc(MAX_WRITE_BYTES + 1).toString('base64') })).toBe('steps.0.base64');
+    // Not canonical: missing padding, a character outside the alphabet, URL-safe letters, spaces.
+    for (const base64 of ['AAE', 'AA=E', 'AA-_', 'AA E', 'AAE=\n', 'AAF=']) {
+      expect(bad({ step: 'writeFileBytes', path: 'a.bin', base64 }), base64).toBe('steps.0.base64');
+    }
+    expect(bad({ step: 'writeFileBytes', path: '../a.bin', base64: 'AA==' })).toBe('steps.0.path');
+  });
+});
+
 // M9 Task 10: the measurement queues (scripts/e2e/m9/queue-*.json), one per window in Task 11's H1–H12 order.
+/**
+ * Each step that reads the container comes after a session start, and a git or history read after a gitSummary of the
+ * same session. The UI answers history commands no-session until it has handed the container its first git state
+ * (GitLoop.withGit), and a gitSummary matches only after that (`available`). M10 Cursor run 2026-12-16: a history step
+ * right after a reopen lost that race and showed no view.
+ */
+function expectReadsAfterFirstState(queues: { f: string; q: Queue }[]): void {
+  for (const { f, q } of queues) {
+    let started = false;
+    let stated = false;
+    q.steps.forEach((s, i) => {
+      if (s.step === 'waitFor' && s.condition.kind === 'wsEngineRunning') started = true;
+      if (s.step === 'stopEditing') started = stated = false;
+      if (['history', 'historyOpen', 'historyOpenCommit', 'gitSummary', 'gitOpen', 'gitQuickDiff'].includes(s.step)) expect(started, `${f} step ${i}`).toBe(true);
+      if (['history', 'historyOpen', 'historyOpenCommit', 'gitOpen', 'gitQuickDiff'].includes(s.step)) expect(stated, `${f} step ${i} before a gitSummary`).toBe(true);
+      if (s.step === 'gitSummary') stated = true;
+    });
+  }
+}
+
 describe('M9 queue templates', () => {
   const repo = join(__dirname, '..', '..', '..');
   const dir = join(repo, 'scripts', 'e2e', 'm9');
@@ -2722,6 +2902,10 @@ describe('M9 queue templates', () => {
       .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
   const parsed = () => files.map((f) => ({ f, q: parseQueue(JSON.parse(fill(readFileSync(join(dir, f), 'utf8')))) }));
   const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+  it('a step that reads the container comes after a session start, and a git or history read after its first git state', () => {
+    expectReadsAfterFirstState(parsed());
+  });
 
   it('there is one template per window, in the window order of H1–H12', () => {
     expect(files).toEqual([
@@ -2798,5 +2982,158 @@ describe('M9 queue templates', () => {
         if (s.step === 'history' || s.step === 'historyOpen' || s.step === 'historyOpenCommit') expect(started, `${f} step ${i}`).toBe(true);
       });
     }
+  });
+});
+
+// M10 Task 6: the rename pairing queues (scripts/e2e/m10/queue-*.json), one per window in Task 7's R1–R12 order.
+describe('M10 queue templates', () => {
+  const repo = join(__dirname, '..', '..', '..');
+  const dir = join(repo, 'scripts', 'e2e', 'm10');
+  const fixture = join(repo, 'scripts', 'e2e', 'fixtures', 'm10');
+  const files = existsSync(dir) ? readdirSync(dir).filter((f) => /^queue-.*\.json$/.test(f)).sort() : [];
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{m4Seed\}\}/g, 'ab'.repeat(32))
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|m10Fixture)\}\}/g, '/m10/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+  const parsed = () => files.map((f) => ({ f, q: parseQueue(JSON.parse(fill(readFileSync(join(dir, f), 'utf8')))) }));
+  const sha = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
+  const fixtureFiles = (): Array<[string, Buffer]> => {
+    const out: Array<[string, Buffer]> = [];
+    const walk = (rel: string): void => {
+      for (const e of readdirSync(join(fixture, rel), { withFileTypes: true })) {
+        const child = rel === '' ? e.name : `${rel}/${e.name}`;
+        if (e.isDirectory()) walk(child);
+        else out.push([child, readFileSync(join(fixture, child))]);
+      }
+    };
+    walk('');
+    return out;
+  };
+  /** A numeric constant of the product, read from its source (the harness does not bundle the workspace extension). */
+  const constant = (file: string, name: string): number => {
+    const m = new RegExp(`export const ${name} = ([\\d_]+);`).exec(readFileSync(join(repo, file), 'utf8'));
+    expect(m, name).not.toBeNull();
+    return Number((m as RegExpExecArray)[1].replaceAll('_', ''));
+  };
+
+  it('there is one template per window, in the window order of R1–R12', () => {
+    expect(files).toEqual([
+      'queue-01-a-r1-r5-r8.json',
+      'queue-02-a-r6-r10.json',
+      'queue-03-a-r7-r9.json',
+      'queue-04-a-r11-canary.json',
+      'queue-05-scan-r11.json',
+      'queue-06-wt-r12.json',
+    ]);
+  });
+  for (const f of files) {
+    it(`${f} parses`, () => {
+      expect(parseQueue(JSON.parse(fill(readFileSync(join(dir, f), 'utf8')))).steps.length).toBeGreaterThan(0);
+    });
+  }
+  it('the import expects every fixture file as untracked', () => {
+    const first = parsed()[0].q.steps.find((s) => s.step === 'gitSummary');
+    expect(first?.step === 'gitSummary' && first.expect.untracked).toBe(fixtureFiles().length);
+  });
+  it('every expected hash is the text the fixture or the queue last put at that path', () => {
+    // Content by path as the queues leave the workspace, in window order; `last` keeps a path's text after it goes.
+    const now = new Map<string, string | undefined>();
+    const last = new Map<string, string | undefined>();
+    const put = (p: string, h: string | undefined) => {
+      now.set(p, h);
+      last.set(p, h);
+    };
+    for (const [p, data] of fixtureFiles()) put(p, sha(data));
+    const under = (p: string, d: string) => p === d || p.startsWith(`${d}/`);
+    let checked = 0;
+    for (const { f, q } of parsed()) {
+      for (const [i, s] of q.steps.entries()) {
+        const where = `${f} step ${i}`;
+        if (s.step === 'writeFile') put(s.path, sha(s.content));
+        else if (s.step === 'writeFileBytes') put(s.path, sha(Buffer.from(s.base64, 'base64')));
+        else if (s.step === 'writeCanaryLine' && s.channel !== 'name') put(s.path, undefined);
+        else if (s.step === 'renameFile') {
+          for (const [p, h] of [...now]) {
+            if (!under(p, s.from)) continue;
+            now.delete(p);
+            put(s.to + p.slice(s.from.length), h);
+          }
+        } else if (s.step === 'deleteFile') {
+          for (const p of [...now.keys()]) if (under(p, s.path)) now.delete(p);
+        } else if (s.step === 'gitOpen' && s.sha256 !== undefined) {
+          expect(s.sha256, where).toBe(last.get(s.docPath ?? s.path));
+          checked++;
+        } else if (s.step === 'gitQuickDiff') {
+          expect(s.sha256, where).toBe(last.get(s.docPath));
+          checked++;
+        } else if (s.step === 'historyOpen' && s.path !== undefined) {
+          // Without an old path the file is new in that commit: its left side is empty.
+          expect(s.expectSha256, where).toEqual([s.oldPath === undefined ? sha('') : last.get(s.oldPath), last.get(s.path)]);
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(15);
+  });
+  it('R6 (a) deletes more files than the read cap, each content once, and expects the cap in pairs', () => {
+    const cap = constant('packages/ext-workspace/src/change-pairs.ts', 'MAX_PAIR_DELETED');
+    const r6a = fixtureFiles().filter(([p]) => p.startsWith('r6a/'));
+    expect(r6a.length).toBeGreaterThan(cap);
+    expect(new Set(r6a.map(([, data]) => sha(data))).size).toBe(r6a.length);
+    const steps = parsed()[1].q.steps;
+    expect(steps.some((s) => s.step === 'gitSummary' && s.expect.changes === r6a.length && s.expect.renamed === cap && s.expect.untracked === r6a.length - cap)).toBe(true);
+  });
+  it('R6 (b) leaves more pairs than stage 3 takes once the same-name pair is out', () => {
+    const maxAll = constant('packages/sync/src/rename-pairs.ts', 'MAX_ALL_PAIRS');
+    const olds = fixtureFiles().filter(([p]) => /^r6b\/n\d+\.txt$/.test(p));
+    const news = parsed()[1].q.steps.filter((s) => s.step === 'writeFile' && /^r6c\/m\d+\.txt$/.test(s.path));
+    expect(olds.length).toBe(news.length);
+    expect(olds.length * news.length).toBeGreaterThan(maxAll);
+    const sameNamed = fixtureFiles().filter(([p]) => p.endsWith('/same.txt'));
+    expect(sameNamed.map(([p]) => p)).toEqual(['r6b/a/same.txt']);
+  });
+  it('show and compare name refs in full, or HEAD', () => {
+    for (const { f, q } of parsed()) {
+      for (const s of q.steps) {
+        if (s.step !== 'history' || s.args === undefined) continue;
+        const names = s.command === 'sbuild.history.show' ? (s.args as string[]) : [(s.args[0] as { a: string }).a, (s.args[0] as { b: string }).b];
+        for (const name of names) expect(name === 'HEAD' || name.startsWith('refs/heads/'), `${f} ${name}`).toBe(true);
+      }
+    }
+  });
+  it('every queue that writes or scans a canary carries the seed', () => {
+    for (const { f, q } of parsed()) {
+      const usesSeed = q.steps.some((s) => s.step === 'writeCanaryLine' || (s.step === 'secretScan' && s.values.some((v) => v.startsWith('m4'))));
+      expect(usesSeed && q.m4Seed === undefined, f).toBe(false);
+    }
+  });
+  it("R10 watches its pair's two documents for the workspace extension's REOPEN_TEXT", () => {
+    const rules = readFileSync(join(repo, 'packages', 'ext-workspace', 'src', 'git-scm-rules.ts'), 'utf8');
+    const text = /export const REOPEN_TEXT = '([^']*)';/.exec(rules)?.[1];
+    expect(text).toBeDefined();
+    const watches = parsed().flatMap(({ q }) => q.steps.filter((s) => s.step === 'historyEndWatch'));
+    expect(watches).toHaveLength(1);
+    expect(watches[0]).toMatchObject({ reopenSha256: sha(text as string), expectOpen: 2 });
+  });
+  it('a step that reads the container comes after a session start, and a git or history read after its first git state', () => {
+    expectReadsAfterFirstState(parsed());
+  });
+
+  it('no M10 step leans on continueOnFail, which still fails the launch (m3b exit 3)', () => {
+    const q = Object.fromEntries(parsed().map(({ f, q }) => [f, q.steps]));
+    for (const [f, steps] of Object.entries(q)) for (const [i, st] of steps.entries()) expect((st as { continueOnFail?: true }).continueOnFail, `${f} ${i}`).toBeUndefined();
+    // R6 (a)'s samples may open as plain files (past the read cap); their diffs must still match.
+    const samples = q['queue-02-a-r6-r10.json'].filter((st) => st.step === 'gitOpen' && st.path.startsWith('r6a2/'));
+    expect(samples).toHaveLength(3);
+    for (const st of samples) expect(st).toMatchObject({ unpairedOk: true, sha256: expect.any(String) });
+    // R7: the staged move is a delete and an add (no renames in the host status), held unpaired.
+    const r7 = q['queue-03-a-r7-r9.json'].find((st) => st.step === 'gitSummary' && st.holdMs !== undefined);
+    expect(r7).toMatchObject({ expect: { changes: 2, untracked: 0, renamed: 0, unreadable: 0 }, holdMs: 10_000 });
+    // R2: each 60 % save is held until the status after it.
+    const r2 = q['queue-01-a-r1-r5-r8.json'].filter((st) => st.step === 'gitSummary' && st.newer === true);
+    expect(r2.map((st) => st.step === 'gitSummary' && st.expect)).toEqual([0, 1, 2].map(() => ({ changes: 1, untracked: 0, renamed: 1 })));
   });
 });

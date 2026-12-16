@@ -51,6 +51,8 @@ export interface GitSummary {
   renamed: number;
   unreadable: number;
   quickDiffServed: number;
+  /** Rename-pair notices shown this session (M10), at most one per reason: the e2e harness cannot see notifications. */
+  pairNotices: number;
 }
 
 export interface ReadObjectsArgs {

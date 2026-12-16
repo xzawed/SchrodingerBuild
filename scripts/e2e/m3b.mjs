@@ -29,6 +29,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { LANGUAGES } from '../lib/languages.mjs';
+import { endWatchShortfalls } from './m3b-log.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
@@ -55,6 +56,8 @@ const BARE = join(WORK, 'bare');
 const M4_FIXTURE = join(ROOT, 'scripts', 'e2e', 'fixtures', 'm4');
 /** M9: the history measurement's example (plan 2026-12-16 Task 10). Its canaries derive from the M4 seed. */
 const M9_FIXTURE = join(ROOT, 'scripts', 'e2e', 'fixtures', 'm9');
+/** M10: the rename pairing measurement's example (plan 2026-12-16 Task 6). */
+const M10_FIXTURE = join(ROOT, 'scripts', 'e2e', 'fixtures', 'm10');
 /** 64 hex digits; the harness derives the M4 canaries from it. Every launch of one measurement renders the same one. */
 const M4_SEED = join(WORK, 'm4-seed');
 /** Where E6's planted commands leave files: the harness's log folder (WORK) + `m4-marker`. */
@@ -334,6 +337,8 @@ function summarize(entries) {
   // A stop the window that resumed it judged as failed logs its failure there (phase resumed). The window that started
   // the stop can log the same failure if it outlives its wait, so a step is listed once (Grok review).
   const failed = [...new Set(entries.filter((e) => e.type === 'step' && e.ok === false).map((e) => `${e.index}:${e.step}`))];
+  // An end watch passes when it counted the documents; they must also all turn to the reopen text later (M10 R10).
+  failed.push(...endWatchShortfalls(entries).filter((f) => !failed.includes(f)));
   const prompts = [...new Set(entries.filter((e) => e.type === 'prompt').map((e) => e.id))];
   const done = entries.find((e) => e.type === 'queueDone');
   say(`steps ${steps.length}, failed ${failed.length}${failed.length > 0 ? ` (${failed.join(', ')})` : ''}`);
@@ -384,6 +389,7 @@ async function launch(o) {
     csharpPin: pinned('csharp-linux-x64.vsix'),
     m4Fixture: M4_FIXTURE,
     m9Fixture: M9_FIXTURE,
+    m10Fixture: M10_FIXTURE,
     ...(template.includes('{{m4Seed}}') ? { m4Seed: readSeed() } : {}),
   });
   // A template whose JSON the rendering broke (a value with a quote) fails here, not as `queueInvalid` in the editor.

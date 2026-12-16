@@ -12,6 +12,7 @@ const TEMPLATES = join(ROOT, 'scripts', 'e2e', 'm3b');
 const FIXTURES = join(ROOT, 'scripts', 'e2e', 'fixtures', 'm3b');
 const M4 = join(ROOT, 'scripts', 'e2e', 'm4');
 const M9 = join(ROOT, 'scripts', 'e2e', 'm9');
+const M10 = join(ROOT, 'scripts', 'e2e', 'm10');
 const CACHE_NAMES = JSON.parse(readFileSync(join(ROOT, 'packages', 'ext-protocol', 'src', 'languages.json'), 'utf8')).flatMap((l) => l.caches);
 const ctx = { templates: TEMPLATES, fixtures: FIXTURES, cacheNames: CACHE_NAMES };
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
@@ -35,6 +36,7 @@ const launchVars = (template) => ({
   csharpPin: '11.10.5-gabc',
   m4Fixture: 'C:\\repo\\scripts\\e2e\\fixtures\\m4',
   m9Fixture: 'C:\\repo\\scripts\\e2e\\fixtures\\m9',
+  m10Fixture: 'C:\\repo\\scripts\\e2e\\fixtures\\m10',
   ...(template.includes('{{m4Seed}}') ? { m4Seed: 'C:\\work\\seed' } : {}),
 });
 
@@ -82,6 +84,7 @@ test('renders every queue template', () => {
     ...readdirSync(TEMPLATES).filter((f) => /^queue-.*\.json$/.test(f)).map((f) => join(TEMPLATES, f)),
     ...readdirSync(M4).filter((f) => /^queue-.*\.json$/.test(f)).map((f) => join(M4, f)),
     ...readdirSync(M9).filter((f) => /^queue-.*\.json$/.test(f)).map((f) => join(M9, f)),
+    ...readdirSync(M10).filter((f) => /^queue-.*\.json$/.test(f)).map((f) => join(M10, f)),
   ];
   assert.ok(files.length > 20);
   for (const file of files) {

@@ -148,6 +148,7 @@ const EMPTY_SUMMARY: GitSummary = {
   renamed: 0,
   unreadable: 0,
   quickDiffServed: 0,
+  pairNotices: 0,
 };
 
 /** A readObjects answer that waits for `release()`. */
@@ -1145,14 +1146,18 @@ test('summary has numbers only', () => {
   );
   model.noteQuickDiff();
   model.noteQuickDiff();
+  model.notePairNotice();
   const summary = model.summary();
-  expect(summary).toEqual({ seq: 7, available: true, conflicts: 1, changes: 2, untracked: 1, renamed: 0, unreadable: 1, quickDiffServed: 2 });
+  expect(summary).toEqual({ seq: 7, available: true, conflicts: 1, changes: 2, untracked: 1, renamed: 0, unreadable: 1, quickDiffServed: 2, pairNotices: 1 });
   expect(Object.values(summary).every((v) => typeof v === 'number' || typeof v === 'boolean')).toBe(true);
   expect(JSON.stringify(summary)).not.toContain('secret');
 
   model.apply({ seq: 8, available: false, reason: 'no-git' });
-  expect(model.summary()).toEqual({ ...EMPTY_SUMMARY, seq: 8, quickDiffServed: 2 });
+  expect(model.summary()).toEqual({ ...EMPTY_SUMMARY, seq: 8, quickDiffServed: 2, pairNotices: 1 });
   expect(new GitModel(engine, host, () => {}, new FeatureCache()).summary()).toEqual(EMPTY_SUMMARY);
+  // The session's end drops the counts with the state.
+  model.clear();
+  expect(model.summary()).toEqual(EMPTY_SUMMARY);
 });
 
 test('errors from the engine and the host never come back in what the model returns', async () => {

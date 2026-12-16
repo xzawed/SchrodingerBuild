@@ -99,7 +99,8 @@
       "step": "gitSummary",
       "expect": {
         "changes": 1,
-        "untracked": 1
+        "untracked": 0,
+        "renamed": 1
       },
       "timeoutMs": 180000,
       "window": "container"

@@ -435,6 +435,11 @@ export interface StatusView {
  * names show when their count changes, and truncation when it starts: the state is read again after every save, so
  * the same count would otherwise come back each time.
  */
+/** Whether a notice line is a rename-pair notice: the view counts them for `WS.gitSummary`. */
+export function isPairNotice(line: string): boolean {
+  return line === PAIR_NOTICE.cap || line === PAIR_NOTICE.unreadable;
+}
+
 export class StatusNotices<M> {
   private model: M | undefined;
   private reasons = new Set<GitUnavailableReason>();

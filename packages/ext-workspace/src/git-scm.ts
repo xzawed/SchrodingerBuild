@@ -26,6 +26,7 @@ import {
   SCM_ID,
   SCM_LABEL,
   StatusNotices,
+  isPairNotice,
   commandTarget,
   contextValueOf,
   deletePrompt,
@@ -265,7 +266,10 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
 
   const refreshNotices = (m: GitModel | undefined): void => {
     try {
-      for (const line of notices.next(m, m?.status())) warn(line);
+      for (const line of notices.next(m, m?.status())) {
+        warn(line);
+        if (isPairNotice(line)) m?.notePairNotice();
+      }
     } catch {
       // Tried again at the next change.
     }

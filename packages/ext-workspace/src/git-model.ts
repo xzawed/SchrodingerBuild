@@ -313,6 +313,7 @@ export class GitModel {
    */
   private plainNames = new Map<string, string | undefined>();
   private quickDiffServed = 0;
+  private pairNotices = 0;
 
   /** Decrypted texts by (object id, plaintext path): the AAD binds a blob to one path (L7). */
   private readonly cache = new Map<string, CachedText>();
@@ -575,11 +576,17 @@ export class GitModel {
       renamed,
       unreadable: this.unreadable,
       quickDiffServed: this.quickDiffServed,
+      pairNotices: this.pairNotices,
     };
   }
 
   noteQuickDiff(): void {
     this.quickDiffServed++;
+  }
+
+  /** The source control view showed a rename-pair notice (a count for `WS.gitSummary`). */
+  notePairNotice(): void {
+    this.pairNotices++;
   }
 
   /** At `WS.stop`: drops the state, every decrypted text and every count, then tells the editor. */
@@ -598,6 +605,7 @@ export class GitModel {
     this.waiting.clear();
     this.destroyed.clear();
     this.quickDiffServed = 0;
+    this.pairNotices = 0;
     this.notify();
   }
 
@@ -957,5 +965,5 @@ function readMarkResult(result: unknown): Counts | { error: 'no-session' | 'busy
 
 /** `WS.gitSummary` without a session. */
 export function emptyGitSummary(): GitSummary {
-  return { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0 };
+  return { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0 };
 }

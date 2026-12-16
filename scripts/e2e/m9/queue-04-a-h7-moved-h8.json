@@ -76,9 +76,10 @@
       "commit": 1,
       "path": "new-name.txt",
       "expectSha256": [
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "a8ffd257658a41ebf34e416d7685025e536141741f838d61f890a64dc62bcd10",
         "a8ffd257658a41ebf34e416d7685025e536141741f838d61f890a64dc62bcd10"
       ],
+      "oldPath": "old-name.txt",
       "timeoutMs": 120000,
       "window": "container"
     },

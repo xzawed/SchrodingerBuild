@@ -1,0 +1,212 @@
+{
+  "runId": "m10-wt-r12-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      },
+      "switchTimeoutMs": 1800000,
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "r12-r1"
+    },
+    {
+      "step": "renameFile",
+      "from": "docs/manual.md",
+      "to": "docs/manual-wt.md",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 0,
+        "renamed": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "gitQuickDiff",
+      "path": "docs/manual-wt.md",
+      "docPath": "docs/manual.md",
+      "sha256": "3db8a90a83f33983675a3588d590da98b49750690ffc019995f4504f1eb9fca9",
+      "timeoutMs": 60000,
+      "window": "container"
+    },
+    {
+      "step": "gitOpen",
+      "path": "docs/manual-wt.md",
+      "side": "head",
+      "docPath": "docs/manual.md",
+      "sha256": "3db8a90a83f33983675a3588d590da98b49750690ffc019995f4504f1eb9fca9",
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.file",
+      "path": "docs/manual-wt.md",
+      "expect": {
+        "view": "file",
+        "commits": 2
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 wt r1"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "r12-r8"
+    },
+    {
+      "step": "wait",
+      "ms": 1100
+    },
+    {
+      "step": "renameFile",
+      "from": "lib/helpers.txt",
+      "to": "lib/helpers-wt.txt",
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "lib/helpers-wt.txt",
+      "content": "m10 util line 01 zzzzzzzz\nm10 util line 02 zzzzzzzz\nm10 util line 03 zzzzzzzz\nm10 util line 04 zzzzzzzz\nm10 util line 05 zzzzzzzz\nm10 util line 06 zzzzzzzz\nm10 util line 07 zzzzzzzz\nm10 util line 08 zzzzzzzz\nm10 util line 09 zzzzzzzz\nm10 util line 10 zzzzzzzz\nm10 util line 11 zzzzzzzz\nm10 util line 12 zzzzzzzz\nm10 util line 13 zzzzzzzz\nm10 util line 14 zzzzzzzz\nm10 helperwt l 15 vvvvvvv\nm10 helperwt l 16 vvvvvvv\nm10 helperwt l 17 vvvvvvv\nm10 helperwt l 18 vvvvvvv\nm10 helperwt l 19 vvvvvvv\nm10 helperwt l 20 vvvvvvv\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "changes": 1,
+        "untracked": 0,
+        "renamed": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "add",
+        "-A"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "hostGit",
+      "args": [
+        "commit",
+        "-m",
+        "m10 wt r8"
+      ],
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.show",
+      "args": [
+        "HEAD"
+      ],
+      "expect": {
+        "view": "branch"
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "historyOpen",
+      "command": "openChange",
+      "commit": 0,
+      "path": "lib/helpers-wt.txt",
+      "oldPath": "lib/helpers.txt",
+      "expectSha256": [
+        "63da23aa4303208b064847d59ab993ddf15c1999e5eccdd14355a4646c62769a",
+        "e17f245d4d9f15eb2693471dfd2f0bf9b02f9699f5bbebb213eb28ef22b1a562"
+      ],
+      "timeoutMs": 120000,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "expect": {
+        "view": "branch",
+        "files": 1,
+        "renamed": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}
