@@ -20,7 +20,7 @@ const person = { name: 'A', email: 'a@x', time: 1, tz: '+0000' };
  */
 type Spec =
   | { text: string | Buffer; kind?: 'A' | 'T'; version?: number; read?: VersionRead; old?: { id: string; text: string } }
-  | { kind: 'D' | 'skipped' | 'empty' }
+  | { kind: 'D' | 'skipped' | 'empty' | 'to-link' }
   | { kind: 'shallow'; text: string };
 
 interface Rev {
@@ -59,6 +59,10 @@ function build(specs: readonly Spec[]): { revs: Rev[]; blobs: Map<string, Blob> 
       prev = id;
     } else if (spec.kind === 'D') {
       revs.unshift({ commit, file: { plainRel: PATH, status: 'D', oldId: prev }, skipped: 0, shallow: false });
+      prev = undefined;
+    } else if (spec.kind === 'to-link') {
+      // A regular file became a symlink or a submodule: T, the old (regular) side only.
+      revs.unshift({ commit, file: { plainRel: PATH, status: 'T', oldId: prev }, skipped: 0, shallow: false });
       prev = undefined;
     } else if (spec.kind === 'skipped') {
       revs.unshift({ commit, skipped: 1, shallow: false });
@@ -358,18 +362,28 @@ test('the walk limit stops at 32 MiB of plaintext and continue resumes', async (
   // 40 versions of 1,000,000 bytes (1000 distinct lines); version k rewrites line k-2.
   const version = (k: number) =>
     Array.from({ length: 1000 }, (_, j) => `${j}:`.padEnd(998, j < k - 1 ? 'B' : 'A') + '\n').join('');
-  const { runner } = setup(Array.from({ length: 40 }, (_, k) => ({ text: version(k + 1) })));
+  const { model, runner } = setup(Array.from({ length: 40 }, (_, k) => ({ text: version(k + 1) })));
   const fits = Math.floor(BLAME_MAX_BYTES / 1_000_000);
   const first = ok(await runner.run(WORKSPACE));
   expect(first.canContinue).toBe(true);
   expect(first.walkOrder).toHaveLength(fits - 1);
+  // The plaintext the walk decrypted, read ahead included, stays within 32 MiB.
+  const readBytes = [...model.read()].reduce((sum, id) => sum + (model.blobs.get(id)?.plaintext.length ?? 0), 0);
+  expect(readBytes).toBeLessThanOrEqual(BLAME_MAX_BYTES);
+  expect(Math.max(...model.versions.mock.calls.map(([ids]) => ids.length))).toBeLessThanOrEqual(BLAME_MAX_BYTES / (1024 * 1024));
   const expected = Array.from({ length: 1000 }, (_, j) => (j < 39 ? `C${j + 2}` : 'C1'));
-  const shown = who(first);
-  shown.forEach((owner, j) => expect(owner === expected[j] || owner === '#walk-limit').toBe(true));
-  expect(shown.filter((owner) => owner === '#walk-limit').length).toBeGreaterThan(0);
+  // The walked commits own their lines; every line of an older commit is the limit.
+  const oldestWalked = 40 - first.walkOrder.length + 1;
+  expect(who(first)).toEqual(expected.map((owner, j) => (j < 39 && j + 2 >= oldestWalked ? owner : '#walk-limit')));
   const more = ok(await runner.continue(first.key));
   expect(who(more)).toEqual(expected);
   expect(more.canContinue).toBe(false);
+});
+
+test('a file that became a link or a submodule at HEAD is a whole not-regular boundary', async () => {
+  const { model, runner } = setup([{ text: 'a\n' }, { kind: 'to-link' }]);
+  expect(ok(await runner.run(WORKSPACE))).toMatchObject({ noFile: false, whole: 'not-regular', owners: [], walkOrder: [], canContinue: false });
+  expect(model.versions).not.toHaveBeenCalled();
 });
 
 test('a workspace target whose path is not in HEAD is noFile', async () => {
@@ -396,6 +410,12 @@ test('a host failure at the start is the error, and later a failed boundary', as
   const result = ok(await later.runner.run(WORKSPACE));
   expect(who(result)).toEqual([...labels(60, 11), ...Array<string>(10).fill('#failed')]);
   expect(result.canContinue).toBe(false);
+  // A failed result is not kept as final: the next run walks again.
+  later.model.onLog = undefined;
+  const calls = later.model.log.mock.calls.length;
+  const again = ok(await later.runner.run(WORKSPACE));
+  expect(later.model.log.mock.calls.length).toBeGreaterThan(calls);
+  expect(who(again)).toEqual(labels(60, 1));
 });
 
 test('a walk stops when the model is cleared, also while waiting for keys', async () => {
@@ -421,6 +441,33 @@ test('a walk stops when the model is cleared, also while waiting for keys', asyn
     });
     expect(await pending, clearBy).toEqual({ error: 'no-session' });
   }
+});
+
+test('a new model generation drops kept results and does not join a walk of the old one', async () => {
+  // A finished result is not answered once the model was cleared.
+  const kept = setup([{ text: 'a\n' }, { text: 'a\nb\n' }]);
+  const first = ok(await kept.runner.run(WORKSPACE));
+  kept.model.clear();
+  const calls = kept.model.log.mock.calls.length;
+  const second = ok(await kept.runner.run(WORKSPACE));
+  expect(kept.model.log.mock.calls.length).toBeGreaterThan(calls);
+  expect(second.key).not.toBe(first.key);
+  expect(kept.runner.result(first.key)).toBeUndefined();
+
+  // A run asked after the clear, while the old walk still waits for keys, walks anew.
+  const live = setup([{ text: 'a\n', version: 2 }, { text: 'a\nb\n' }]);
+  let waiting!: () => void;
+  const waited = new Promise<void>((resolve) => {
+    waiting = resolve;
+  });
+  const old = live.runner.run(WORKSPACE, () => waiting());
+  await waited;
+  live.model.clear();
+  live.model.keys.add(2);
+  const fresh = live.runner.run(WORKSPACE);
+  expect(fresh).not.toBe(old);
+  expect(await old).toEqual({ error: 'no-session' });
+  expect(who(await fresh)).toEqual(['C1', 'C2']);
 });
 
 test('results are kept for 8 targets', async () => {

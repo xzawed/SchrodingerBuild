@@ -11,7 +11,7 @@
  * Nothing here logs: the model already turned the host's answers into codes, and lines are plaintext.
  */
 import type { CommitInfo } from '@sbuild/ext-protocol';
-import { type BlameBoundaryReason, type BlameOwner, BlameWalk, blameLines } from '@sbuild/sync';
+import { type BlameBoundaryReason, type BlameOwner, BlameWalk, MAX_MERGE_BYTES, blameLines } from '@sbuild/sync';
 import type { HistoryChanges, HistoryError, HistoryFile, HistoryModel, VersionRead } from './history-model.js';
 
 /** One walk reads at most this many versions (the target included) … */
@@ -109,6 +109,15 @@ function reasonOf(read: Exclude<VersionRead, { kind: 'text' }>): BlameBoundaryRe
   }
 }
 
+/**
+ * How many versions the walk's next read may hold: within its 200 versions, and within what is left of its 32 MiB at
+ * the most a compared version holds (`MAX_MERGE_BYTES`). 0: the walk stops at the limit before reading more, so the
+ * plaintext one walk decrypts stays within both (a version over 1 MiB is read once, to find it too large).
+ */
+function readRoom(run: Pick<Run, 'versions' | 'bytes'>): number {
+  return Math.max(0, Math.min(BLAME_MAX_VERSIONS - run.versions, Math.floor((BLAME_MAX_BYTES - run.bytes) / MAX_MERGE_BYTES)));
+}
+
 const targetKey = (target: BlameTarget) => `${target.plainRel}\u0000${target.commit}\u0000${target.blob ?? ''}`;
 
 export class BlameRunner {
@@ -120,7 +129,8 @@ export class BlameRunner {
   readonly #states = new Map<number, State>();
   /** Target -> result key, least recently asked first. */
   readonly #byTarget = new Map<string, number>();
-  readonly #inflight = new Map<string, Promise<BlameResult | HistoryError>>();
+  /** Walks going on, each with the model generation it started in: a new session does not join an old walk. */
+  readonly #inflight = new Map<string, { walk: Promise<BlameResult | HistoryError>; modelGeneration: number }>();
 
   constructor(
     private readonly model: BlameModel,
@@ -139,7 +149,7 @@ export class BlameRunner {
       this.#byTarget.set(id, kept.key);
       return Promise.resolve(kept.result);
     }
-    const running = this.#inflight.get(id);
+    const running = this.#running(id);
     if (running !== undefined) return running;
     const state: State = {
       key: ++this.#nextKey,
@@ -165,7 +175,7 @@ export class BlameRunner {
     if (state?.result === undefined) return Promise.resolve(FAILED);
     if (!state.limited) return Promise.resolve(state.result);
     const id = `continue\u0000${key}`;
-    const running = this.#inflight.get(id);
+    const running = this.#running(id);
     if (running !== undefined) return running;
     return this.#track(id, this.#go(state, targetKey(state.target), onWaiting));
   }
@@ -204,10 +214,15 @@ export class BlameRunner {
     return state;
   }
 
+  #running(id: string): Promise<BlameResult | HistoryError> | undefined {
+    const running = this.#inflight.get(id);
+    return running?.modelGeneration === this.model.generation() ? running.walk : undefined;
+  }
+
   #track(id: string, walk: Promise<BlameResult | HistoryError>): Promise<BlameResult | HistoryError> {
-    this.#inflight.set(id, walk);
+    this.#inflight.set(id, { walk, modelGeneration: this.model.generation() });
     const forget = () => {
-      if (this.#inflight.get(id) === walk) this.#inflight.delete(id);
+      if (this.#inflight.get(id)?.walk === walk) this.#inflight.delete(id);
     };
     walk.then(forget, forget);
     return walk;
@@ -301,9 +316,10 @@ export class BlameRunner {
         await this.#yieldNow();
         return this.#over(state, run) ? NO_SESSION : 'done';
       }
-      if (run.versions >= BLAME_MAX_VERSIONS) return 'limit';
+      const room = readRoom(run);
+      if (room === 0) return 'limit';
       const oldId = file.oldId;
-      const read = await this.#read(state, run, oldId, () => [oldId, ...this.#chain(state, state.index + 1, oldId, BLAME_MAX_VERSIONS - run.versions - 1)]);
+      const read = await this.#read(state, run, oldId, () => [oldId, ...this.#chain(state, state.index + 1, oldId, room - 1)]);
       if (read === 'no-session') return NO_SESSION;
       if (read.kind !== 'text') return this.#stop(state, reasonOf(read));
       const lines = blameLines(read.plaintext);
@@ -351,6 +367,8 @@ export class BlameRunner {
         continue;
       }
       if (file.newId === undefined) {
+        // Deleted: the path is not in HEAD. Turned into a link or a submodule: HEAD has no regular file to blame.
+        if (file.status !== 'D') return this.#whole(state, 'not-regular');
         state.noFile = true;
         return 'done';
       }
@@ -358,7 +376,7 @@ export class BlameRunner {
       break;
     }
     const target = targetId;
-    const read = await this.#read(state, run, target, () => [target, ...this.#chain(state, state.index, target, BLAME_MAX_VERSIONS - 1)]);
+    const read = await this.#read(state, run, target, () => [target, ...this.#chain(state, state.index, target, readRoom(run) - 1)]);
     if (read === 'no-session') return NO_SESSION;
     if (read.kind !== 'text') return this.#whole(state, reasonOf(read));
     const lines = blameLines(read.plaintext);
@@ -442,6 +460,7 @@ export class BlameRunner {
   /**
    * The version `oid`. Unless already read, reads it with the versions after it (`chain`) in one call, so their key
    * versions reach the engine together. Waits while its key is on the way, then reads again what still waited.
+   * `chain` stays within `readRoom`: what one walk decrypts stays within its 200 versions and 32 MiB.
    */
   async #read(state: State, run: Run, oid: string, chain: () => string[]): Promise<VersionRead | 'no-session'> {
     const plainRel = state.target.plainRel;
