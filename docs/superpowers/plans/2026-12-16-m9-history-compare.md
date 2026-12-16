@@ -657,7 +657,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | `history {command, args?, expect, timeoutMs}` | 컨테이너의 `sbuild.history.*` 명령(Task 9의 인자)을 부른 뒤 `WS.historySummary`가 `expect`(같은 모양의 일부)와 같아질 때까지 부른다 | 개수, `matched` |
 | `historyOpen {command, commit, file, side?, expectSha256: [옛, 새], timeoutMs}` | `openChange`·`compareWorkspace`·`openVersion`을 색인으로 부르고, 열린 탭의 `sbuild-git`(와 작업 공간) 문서를 M4 `gitOpen`처럼 읽어 해시를 견준다 | `opened`, `contentMatches` |
 | `historyCanary {channel}` | 큐에 canary를 적지 않는다. 하네스가 메모리에서 만든 파생 canary(M4와 같은 `<seed>:<channel>`)로 호스트 클론에 git을 부른다. `subject`: `commit --allow-empty -m <canary>`. `email`: `-c user.email=<canary>@canary.invalid commit --allow-empty -m m9`. `ref`: `branch m9-<canary> HEAD`. 내용과 파일 이름의 canary는 M4 `writeCanaryLine`(`head`, `name`)을 그대로 쓴다 | 채널, `done` |
-| `historyEndWatch {reopenSha256, timeoutMs}` | 컨테이너 창에서 `stopEditing` 바로 앞에 둔다. 열린 `sbuild-git` 기록 탭(`h.` query) 수를 적고 문서 바뀜을 듣는다. 세션 끝 정리가 `WS.stop`(4단계)을 부른 뒤 편집기를 닫기(5단계) 전에 기록 문서의 글이 `reopenSha256`이 되면 센다. 처음 바뀐 때 `WS.historySummary`를 한 번 불러 `view`와 `blame`이 있는지를 적는다. 결과는 그때마다 로그의 사건 기록으로 남긴다(창이 바뀌면 하네스의 메모리가 사라진다). 단계 자체는 듣기를 걸고 바로 끝난다(하네스는 단계를 하나씩 기다리므로, 붙잡고 있으면 다음 `stopEditing`이 돌지 못한다). 듣기는 뒤에서 이어지고, 편집기가 닫히거나 `timeoutMs`가 지나면 그친다 | 단계: 열린 수. 사건 기록: 바뀐 수, 요약의 `view`와 blame 유무 |
+| `historyEndWatch {reopenSha256, timeoutMs}` | 컨테이너 창에서 `stopEditing` 바로 앞에 둔다. 열린 탭에 든 `sbuild-git` 기록 문서(`h.` query, 비교 탭이면 양쪽을 따로 센다. 같은 URI는 하나) 수를 적고 문서 바뀜을 듣는다. 세션 끝 정리가 `WS.stop`(4단계)을 부른 뒤 편집기를 닫기(5단계) 전에 기록 문서의 글이 `reopenSha256`이 되면 센다. 처음 바뀐 때 `WS.historySummary`를 한 번 불러 `view`와 `blame`이 있는지를 적는다. 결과는 그때마다 로그의 사건 기록으로 남긴다(창이 바뀌면 하네스의 메모리가 사라진다). 단계 자체는 듣기를 걸고 바로 끝난다(하네스는 단계를 하나씩 기다리므로, 붙잡고 있으면 다음 `stopEditing`이 돌지 못한다). 듣기는 뒤에서 이어지고, 편집기가 닫히거나 `timeoutMs`가 지나면 그친다 | 단계: 열린 수. 사건 기록: 바뀐 수, 요약의 `view`와 blame 유무 |
 
 - 예제(`fixtures/m9/`): blame용 `src/main.txt`(세 판, 판마다 줄을 한 꼴로만 나눌 수 있게 바꾼다. 기대 `runs`는 같은 세 판을 평문 git 저장소에 커밋해 `git blame --first-parent --porcelain`으로 구한 줄마다의 커밋을, 줄을 가진 커밋만 새것부터 센 순위로 바꾼 값), H5에서 `editUnsaved`로 넣을 `src/main-inserted.txt`(가운데에 한 줄을 더한 판), 특수 문자 이름 `dir with space/a#b?.txt`, 이름 바꿀 `old-name.txt`, 두 번째 브랜치에서 바꿀 `src/other.txt`. 기대 해시와 `runs`는 템플릿에 적는다. 기대 해시를 적는 파일에는 canary를 넣지 않는다(M4와 같다).
 
@@ -689,7 +689,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | H8 | Task 1 S1의 심은 설정 | 표지 0건. 컨테이너의 `/repo` 쓰기는 실패 |
 | H9 | H1–H7 뒤 편집기를 닫았다 다시 띄워 `secretScan`(파일 내용, 평문 경로, 커밋 제목, 작성자 이메일, ref 이름의 canary. 뒤의 셋은 `historyCanary`) | 내용·경로는 받아들인 곳 밖에서 0건. 제목·이메일이 나온 곳을 적는다 |
 | H10 | `secretScan`: 프로필 `logs`, `User/globalStorage` | `sbuild-ui` 로그와 상태에 평문 경로, 제목, 이메일, ref 이름이 0건 |
-| H11 | 기록 탭 둘과 blame을 연 채 `historyEndWatch` → `stopEditing` | 로그의 사건 기록에서 바뀐 수가 열린 수(2)와 같고, 요약의 `view`가 `none`이고 blame이 없다. 늦게 온 명령과 답이 쓰이지 않는 것은 실측으로 만들 수 없어(세션 끝 정리가 `stopLoops`를 먼저 부르고, 컨테이너가 사라진 뒤에는 부를 쪽이 없다) Task 5·7·8 시험이 맡는다 |
+| H11 | 기록 비교 탭 둘(`openChange`, 바뀐 파일이라 문서 넷)과 blame을 연 채 `historyEndWatch` → `stopEditing` | 단계가 적은 열린 문서 수가 4이고, 로그의 사건 기록에서 바뀐 문서 수가 그와 같고, 요약의 `view`가 `none`이고 blame이 없다. 늦게 온 명령과 답이 쓰이지 않는 것은 실측으로 만들 수 없어(세션 끝 정리가 `stopLoops`를 먼저 부르고, 컨테이너가 사라진 뒤에는 부를 쪽이 없다) Task 5·7·8 시험이 맡는다 |
 | H12 | `m3b.mjs worktree`의 클론 | H1과 H3이 통과 |
 
 - [ ] **Step 1: H1–H12를 Cursor로 잰다.** 기준을 못 넘으면 고친 PR을 먼저 병합하고 다시 잰다. 설계 5.11에 걸리면 멈추고 요청자에게 선택지를 들고 묻는다.
