@@ -8,6 +8,7 @@ import {
   MAX_READ_OBJECTS,
   type ReadObjectsResult,
 } from '@sbuild/ext-protocol';
+import { DecryptionError, decryptFile, encryptFile, generateKey, isEncrypted, parseHeader } from '@sbuild/crypto';
 import type { GitObjectRead } from '@sbuild/sync';
 import { CACHE_MAX_ENTRIES, GitModel } from '../src/git-model.js';
 import { HistoryModel, type HistoryHost } from '../src/history-model.js';
@@ -31,29 +32,34 @@ function dec(repoRel: string): string | undefined {
   return parts.map((part) => Buffer.from(part.slice(1), 'hex').toString('utf8')).join('/');
 }
 
-/**
- * Fake ciphertext bound to its path like the real AAD: `CIPHER:<version>:<plainRel>\0<text>`. Read at another path
- * it is TAMPERED; a version the fake has no key for is a missing key.
- */
+const PROJECT = '00000000-0000-4000-8000-000000000001';
+/** Real DEKs per version: contents are encrypted and decrypted with the real file format, the path as the AAD. */
+const DEKS = new Map([1, 2, 3].map((version) => [version, generateKey()]));
 const cipher = (plainRel: string, text: string | Buffer, version = 1) =>
-  Buffer.concat([Buffer.from(`CIPHER:${version}:${plainRel}\u0000`), Buffer.from(text)]);
+  encryptFile({ key: DEKS.get(version) as Buffer, projectId: PROJECT, dekVersion: version, relPath: plainRel, plaintext: Buffer.from(text) });
 
+/** The engine's `readGitObject` order (sync engine.ts) over the real `decryptFile`, with `keys` as the key ring. */
 function fakeEngine(keys: Set<number> = new Set([1])) {
   const missing = new Set<number>();
   return {
     missing,
     keys,
     readGitObject: vi.fn((data: Buffer, plainRel: string): GitObjectRead => {
-      const zero = data.indexOf(0);
-      const head = /^CIPHER:(\d+):(.*)$/s.exec(data.subarray(0, zero).toString('utf8'));
-      if (zero < 0 || head === null) return { kind: 'rejected', code: 'NOT_ENCRYPTED' };
-      const version = Number(head[1]);
-      if (head[2] !== plainRel) return { kind: 'rejected', code: 'TAMPERED' };
+      if (!isEncrypted(data)) return { kind: 'rejected', code: 'NOT_ENCRYPTED' };
+      const header = parseHeader(data);
+      if (header.projectId !== PROJECT) return { kind: 'rejected', code: 'WRONG_PROJECT' };
+      const version = header.dekVersion;
       if (!keys.has(version)) {
         missing.add(version);
         return { kind: 'missing-key', version };
       }
-      return { kind: 'ok', plaintext: data.subarray(zero + 1), version };
+      try {
+        const { plaintext } = decryptFile({ data, relPath: plainRel, getKey: (_project, v) => (keys.has(v) ? DEKS.get(v) : undefined) });
+        return { kind: 'ok', plaintext, version };
+      } catch (err) {
+        if (err instanceof DecryptionError) return { kind: 'rejected', code: 'TAMPERED' };
+        throw err;
+      }
     }),
     decryptRepoPath: vi.fn((repoRel: string): string | undefined => dec(repoRel)),
     encryptRepoPath: vi.fn((plainRel: string): string | undefined => (plainRel === '' || plainRel.includes('\\') ? undefined : enc(plainRel))),
