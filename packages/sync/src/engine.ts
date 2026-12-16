@@ -564,6 +564,21 @@ export class SyncEngine {
   }
 
   /**
+   * The encrypted repo path of a plaintext path: the inverse of `decryptRepoPath`. `undefined` for a path the engine
+   * would not sync (a `.git` path, an engine temp file) or would rewrite before encrypting (`\`, not NFC), a path
+   * `encryptPath` refuses, or once the engine has stopped (its name key may be zeroed); never throws for those.
+   */
+  encryptRepoPath(plainRel: string): string | undefined {
+    if (this.halted || neverSynced(plainRel)) return undefined;
+    try {
+      return this.encryptRel(plainRel, false);
+    } catch (err) {
+      if (err instanceof Stopped) return undefined;
+      throw err;
+    }
+  }
+
+  /**
    * Inside the engine queue: writes a merge result (conflict markers included) to the workspace, then the repo.
    * Only while the repo file is still `baseCipher`, the worktree-side stage the caller merged against, and the
    * workspace file is what the engine last synced. Refuses instead of making a conflict copy; I/O errors are thrown.

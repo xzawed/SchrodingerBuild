@@ -78,3 +78,4 @@ export {
   isMergeableText,
   merge3,
 } from './merge3.js';
+export { type BlameBoundaryReason, type BlameOwner, BlameWalk, blameLines, mapBuffer, unchangedMap } from './blame.js';

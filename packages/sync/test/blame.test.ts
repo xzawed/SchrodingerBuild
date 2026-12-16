@@ -232,7 +232,7 @@ function scratchGit(): { git: (args: string[]) => string; dir: string } {
   const config = join(dir, 'empty.gitconfig');
   writeFileSync(config, '');
   const repo = join(dir, 'repo');
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1' };
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1' };
   for (const key of Object.keys(env)) if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|GRAFT_FILE)$/i.test(key)) delete env[key];
   const identity = ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false'];
   execFileSync('git', ['init', '-q', '-b', 'main', repo], { env });
