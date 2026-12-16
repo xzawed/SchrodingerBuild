@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
 import { encryptFile, encryptPath } from '@sbuild/crypto';
 import { type GitEntry, type GitStateArgs, type UnmergedCode, parseGitState } from '@sbuild/ext-protocol';
-import { gitSupport } from '../src/git-status.js';
+import { gitSupport, gitVersion } from '../src/git-status.js';
 import {
   type GitContext,
   addPaths,
@@ -756,6 +756,54 @@ test('scrubbedGitEnv drops the repository and config variables in any case, adds
   expect(scrubbedGitEnv(base)).toEqual({ PATH: '/usr/bin', GIT_AUTHOR_NAME: 'kept', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' });
   expect(base).toEqual(before);
 });
+
+test('scrubbedGitEnv drops pager, external diff, trace, replace and graft variables', () => {
+  const base: NodeJS.ProcessEnv = {
+    PATH: '/usr/bin',
+    GIT_PAGER: 'p',
+    PAGER: 'p',
+    git_external_diff: 'd',
+    GIT_DIFF_OPTS: '-u9',
+    GIT_REPLACE_REF_BASE: 'refs/other/',
+    Git_Graft_File: 'g',
+    GIT_TRACE: '1',
+    GIT_TRACE2_EVENT: '/tmp/t',
+    git_trace_packet: '1',
+    GIT_TRACE_PERFORMANCE: '1',
+    // Only names that start with GIT_TRACE.
+    GIT_TRACKED: 'kept',
+  };
+  expect(scrubbedGitEnv(base)).toEqual({ PATH: '/usr/bin', GIT_TRACKED: 'kept', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' });
+});
+
+test(
+  'readBlobs ignores replace refs',
+  async () => {
+    const repo = await newRepo();
+    const file = await put(repo, 'a.txt', 'original');
+    commitAll(repo, 'a');
+    const original = git(repo, ['rev-parse', `HEAD:${file.path}`]).trim();
+    const other = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: 'replaced', env: setupEnv(), encoding: 'utf8' }).trim();
+    git(repo, ['replace', original, other]);
+    // Positive control: plain git reads the replacement.
+    expect(gitBytes(repo, ['cat-file', 'blob', original]).toString('utf8')).toBe('replaced');
+
+    const ctx = await open(repo);
+    expect((await readBlobs(ctx, [original])).get(original)).toEqual(file.bytes);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'openGitContext records the git version',
+  async () => {
+    const repo = await newRepo();
+    const ctx = await open(repo);
+    expect(ctx.version).toEqual(gitVersion(execFileSync('git', ['--version'], { encoding: 'utf8' })));
+    expect(ctx.version).toHaveLength(3);
+  },
+  GIT_TIMEOUT_MS,
+);
 
 test(
   'addPaths refuses a conflicted path that is now a folder',
