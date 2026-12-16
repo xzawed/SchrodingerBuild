@@ -354,8 +354,8 @@ const PRODUCT_LINE = '(SchrodingerBuild:';
 const HISTORY_QUERY = /^h\.[0-9a-f]{40,64}\.[0-9a-f]{40,64}$/;
 /** M9: how long `historyOpen` with `path` waits for one index's tab before it takes the list as ended. */
 const PATH_SEARCH_WAIT_MS = 5_000;
-/** How long a multi-diff tab may take to list all its comparisons. */
-const MULTI_DIFF_LIST_WAIT_MS = 10_000;
+/** How long a tab opened again with `preview: false` may take to stop being a preview. */
+const KEEP_TAB_WAIT_MS = 2_000;
 
 const isHistoryDoc = (uri: vscode.Uri): boolean => uri.scheme === GIT_SCHEME && HISTORY_QUERY.test(uri.query);
 
@@ -386,6 +386,40 @@ async function closeGitDocTabs(): Promise<void> {
   }
 }
 
+/** The open tab that shows exactly these sides, read again from the tab model (a stale object does not say). */
+function tabShowing(sides: readonly vscode.Uri[]): vscode.Tab | undefined {
+  const want = sides.map((u) => u.toString());
+  return allTabs().find((tab) => {
+    const uris = tabUris(tab.input).map((u) => u.toString());
+    return uris.length === want.length && uris.every((u, i) => u === want[i]);
+  });
+}
+
+/**
+ * Makes the tab that shows these sides a kept (not preview) tab, as a user does by double-clicking it: the same pair
+ * opened again with `preview: false` in that tab's group. Not `workbench.action.keepEditor`: it acts on the active
+ * editor, and Cursor's container window had an empty active group while the comparison opened in another one (M4,
+ * Cursor Bugbot on PR #242). Returns a code for the log: kept, notPreview, noTab, openFailed, stillPreview.
+ */
+async function keepTab(sides: readonly vscode.Uri[]): Promise<string> {
+  const t0 = performance.now();
+  let tab = tabShowing(sides);
+  if (tab === undefined) return 'noTab';
+  if (!tab.isPreview) return 'notPreview';
+  const options: vscode.TextDocumentShowOptions = { preview: false, preserveFocus: false, viewColumn: tab.group.viewColumn };
+  try {
+    if (sides.length === 2) await withTimeout(vscode.commands.executeCommand('vscode.diff', sides[0], sides[1], tab.label, options), 10_000);
+    else await withTimeout(vscode.window.showTextDocument(sides[0], options), 10_000);
+  } catch {
+    return 'openFailed';
+  }
+  while (tab !== undefined && tab.isPreview && performance.now() - t0 < KEEP_TAB_WAIT_MS) {
+    await sleep(100);
+    tab = tabShowing(sides);
+  }
+  return tab === undefined ? 'noTab' : tab.isPreview ? 'stillPreview' : 'kept';
+}
+
 /** Every document URI a tab shows. */
 function tabUris(input: unknown): vscode.Uri[] {
   if (input instanceof vscode.TabInputTextDiff) return [input.original, input.modified];
@@ -398,7 +432,7 @@ function tabUris(input: unknown): vscode.Uri[] {
  * opened tab of the kind with a `sbuild-git:` side, else the one of the changed tabs that is active (the command showed
  * a tab that was already open). Undefined until there is one.
  */
-function historyTabSides(events: ReadonlyArray<{ tab: vscode.Tab; opened: boolean }>, want: 'diff' | 'text'): { sides: vscode.Uri[]; tab: vscode.Tab; opened?: vscode.Tab } | undefined {
+function historyTabSides(events: ReadonlyArray<{ tab: vscode.Tab; opened: boolean }>, want: 'diff' | 'text'): { sides: vscode.Uri[]; opened?: vscode.Tab } | undefined {
   const sidesOf = (tab: vscode.Tab): vscode.Uri[] | undefined => {
     const input = tab.input;
     const uris = want === 'diff' ? (input instanceof vscode.TabInputTextDiff ? [input.original, input.modified] : undefined) : input instanceof vscode.TabInputText ? [input.uri] : undefined;
@@ -406,9 +440,9 @@ function historyTabSides(events: ReadonlyArray<{ tab: vscode.Tab; opened: boolea
   };
   const opened = events.filter((e) => e.opened && sidesOf(e.tab) !== undefined);
   const last = opened[opened.length - 1]?.tab;
-  if (last !== undefined) return { sides: sidesOf(last) as vscode.Uri[], tab: last, opened: last };
+  if (last !== undefined) return { sides: sidesOf(last) as vscode.Uri[], opened: last };
   const active = events.find((e) => !e.opened && e.tab.isActive && sidesOf(e.tab) !== undefined);
-  return active === undefined ? undefined : { sides: sidesOf(active.tab) as vscode.Uri[], tab: active.tab };
+  return active === undefined ? undefined : { sides: sidesOf(active.tab) as vscode.Uri[] };
 }
 
 /** A history summary's log fields: counts and codes; `runs` itself only when short. */
@@ -2525,15 +2559,12 @@ class Harness {
     const t0 = performance.now();
     const deadline = t0 + step.timeoutMs;
     let sides: vscode.Uri[] | undefined;
-    let shown: vscode.Tab | undefined;
     let index: number | undefined;
     try {
       // A pair an earlier step showed would be brought forward with no tab event (Grok review of PR #242).
       if (step.keepOpen !== true) await closeGitDocTabs();
       if (step.path === undefined) {
-        const found = await this.openHistoryTab(step, step.file ?? 0, deadline);
-        sides = found?.sides;
-        shown = found?.tab;
+        sides = (await this.openHistoryTab(step, step.file ?? 0, deadline))?.sides;
       } else {
         const want = `/${step.path}`;
         for (let i = 0; i < HISTORY_PATH_SEARCH && sides === undefined && performance.now() < deadline; i++) {
@@ -2542,7 +2573,6 @@ class Harness {
           if (found === undefined) break;
           if (found.sides.some((u) => u.scheme === GIT_SCHEME && u.path === want)) {
             sides = found.sides;
-            shown = found.tab;
             index = i;
           } else if (found.opened !== undefined && !found.opened.isDirty) {
             await withTimeout(vscode.window.tabGroups.close(found.opened, true), 10_000).catch(() => false);
@@ -2555,9 +2585,7 @@ class Harness {
     if (sides === undefined) return { ok: false, command, opened: false, error: step.path === undefined ? 'NoTab' : 'NoSuchPath', ...tabShapes(), elapsedMs: msSince(t0) };
     // The product opens with the editor's preview default: a later open (H11's second comparison, blame's file) would
     // take a preview tab's place, so keep it as the user would by editing or double-clicking (Grok review of PR #242).
-    if (shown?.isPreview === true && shown.isActive && shown.group.isActive) {
-      await withTimeout(vscode.commands.executeCommand('workbench.action.keepEditor'), 10_000).catch(() => undefined);
-    }
+    const pin = await keepTab(sides);
     const contents: string[] = [];
     for (let i = 0; i < sides.length; i++) contents.push(await this.gitDocContent(sides[i], step.expectSha256[i], deadline));
     const contentMatches = contents.map((c) => c === 'Matches');
@@ -2569,20 +2597,20 @@ class Harness {
       contentMatches,
       contentReasons: contents.map((c) => (c === 'Matches' ? 'ok' : c)),
       index,
-      preview: shown?.isPreview,
+      pin,
       elapsedMs: msSince(t0),
     };
   }
 
   /**
-   * One history command on list index `file`, and the tab it opened or brought forward (`tab`; `opened` too when this
+   * One history command on list index `file`, and the tab it opened or brought forward (`opened`: the tab when this
    * call opened it). Undefined when no such tab came by `deadline`.
    */
   private async openHistoryTab(
     step: Extract<Step, { step: 'historyOpen' }>,
     file: number,
     deadline: number,
-  ): Promise<{ sides: vscode.Uri[]; tab: vscode.Tab; opened?: vscode.Tab } | undefined> {
+  ): Promise<{ sides: vscode.Uri[]; opened?: vscode.Tab } | undefined> {
     const want = step.command === 'openVersion' ? 'text' : 'diff';
     const events: Array<{ tab: vscode.Tab; opened: boolean }> = [];
     const listener = vscode.window.tabGroups.onDidChangeTabs((e) => {
@@ -2630,10 +2658,9 @@ class Harness {
       await sleep(250);
     }
     if (added.length === 0) return { ok: false, opened: false, error: 'NoTab', ...tabShapes(), elapsedMs: msSince(t0) };
-    // The tab may list its comparisons after it opens, and not all at once.
+    // The tab may list its comparisons after it opens, and not all at once: up to the step's deadline (Bugbot).
     let pairs = multiDiffSides(added[0].input) ?? [];
-    const listDeadline = Math.min(deadline, performance.now() + MULTI_DIFF_LIST_WAIT_MS);
-    while (pairs.length < step.expectDiffs && performance.now() < listDeadline) {
+    while (pairs.length < step.expectDiffs && performance.now() < deadline) {
       await sleep(250);
       pairs = multiDiffSides(added[0].input) ?? [];
     }
