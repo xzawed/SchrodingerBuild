@@ -43,10 +43,10 @@
 | 명령과 이름 | `export strict <이름>`, `export partial <이름>`. 이름은 `REPORTS_NAME = /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/`(`helper/frame.ts`)에 맞아야 한다. `ready` 전의 `export`와 두 번째 `export`는 `BAD_COMMAND`다. CLI의 `reportsDirName(nowMs)`는 `${utcStamp(nowMs)}-${8 hex}`다 | 설계 5.3의 10, 5.4 |
 | 사건 | `ready {files, bytes, skipped}`(빌드와 같다), `exported {files, bytes, missing: number[]}`, `error {code, pattern?}` | 설계 5.4 |
 | 오류 코드 | 새 코드: `FROM_SOURCE`, `LINKED`, `SOURCE_COPY`, `TOO_MANY`, `TOO_BIG`. 이미 있는 것을 그대로 쓰는 경우: `NOT_REGULAR`, `NO_MATCH`, `BAD_NAME`, `WRITE_FAILED`(`/reports`에 쓰기·`fchown` 실패, 이미 있는 `.partial`) | 설계 5.4 |
-| 리포트 상한 | `REPORT_LIMITS = { files: 1000, fileBytes: 8 MiB, totalBytes: 64 MiB }`(`helper/reports.ts`). 경계값(정확히 8 MiB, 1000개)은 받는다. S1이 확정한다 | 설계 5.4 |
+| 리포트 상한 | `REPORT_LIMITS = { files: 1000, fileBytes: 8 MiB, totalBytes: 64 MiB }`(`helper/reports.ts`). 경계값(정확히 8 MiB, 1000개)은 받는다. S1에서 확정했다: 상한의 쓰기는 최대 12.7초, 지우기는 1초 미만(`2026-12-17-m12-spikes.md`) | 설계 5.4, S1 |
 | 도우미 경로 | `HELPER_PATHS.reports = '/reports'`, `HelperIO.paths.reports` | 설계 5.3의 6 |
-| 대소문자 겹침 | 전체 경로와 그 폴더 접두사마다 `toUpperCase()`(로캘 없음)로 접어 견준다. S2가 다르게 보이면 Task 1이 고친다 | 설계 9장, S2 |
-| 확정 재시도 | `COMMIT_RETRY_DELAY_MS = 250`, `COMMIT_BUDGET_MS = 60_000`(재시도 전체를 시각으로 잰다). S1이 정한다 | 설계 5.3의 11 |
+| 대소문자 겹침 | 전체 경로와 그 폴더 접두사마다 접어 견준다. 접기는 코드 포인트마다 `toUpperCase()`(로캘 없음)가 한 코드 포인트일 때만 그것으로 바꾸고, 아니면 그대로 둔다(S2: NTFS는 `ß`를 `SS`로 접지 않는다. `ς`는 `σ`와 겹친 것으로 보아 NTFS보다 더 거절한다). 바인드는 폴더의 겹침을 조용히 합치므로(`Dir/x`+`dir/y`) 폴더 접두사 검사가 있어야 한다. 시험에 `ß.xml`+`SS.xml`은 받음, `σ.xml`+`ς.xml`은 `BAD_NAME`을 더한다 | 설계 9장, S2 |
+| 확정 재시도 | `COMMIT_RETRY_DELAY_MS = 250`, `COMMIT_BUDGET_MS = 60_000`(재시도 전체를 시각으로 잰다). S1에서 확정했다: Docker의 파일 공유는 이름 바꾸기를 거부하지 않았고(컨테이너가 살아 있을 때도), 거부는 탐색기가 `.partial` 안의 하위 폴더를 열고 있을 때의 `EPERM`뿐이었다 | 설계 5.3의 11, S1 |
 | 시작 정리 | `PARTIAL_SWEEP_AGE_MS = 600_000`. 이름은 `/^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.reports\.partial$/`에 맞아야 한다 | 설계 5.3의 2 |
 | 도우미가 끝나기를 기다림 | `exported` 뒤 `job.settle('helper', HELPER_SETTLE_MS)`(5초, 빌드와 같은 값). 그 시간이 지나도 이름 바꾸기를 시작한다. 공유가 놓기를 기다리는 것은 재시도다 | 설계 5.3의 11 |
 | 호스트 소유자 | `CommandDeps.hostOwner(): { uid: number; gid: number } \| undefined`. 실제 구현은 `win32`이거나 `process.getuid`가 없으면 `undefined`다 | 설계 5.4 |
