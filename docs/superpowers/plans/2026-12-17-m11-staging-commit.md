@@ -119,7 +119,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 **Interfaces:**
 - Produces: 상태 `XY`·`hI`의 실제 모양(Task 2), 쓰기 명령의 인자와 원자성(Task 3), 경로 상한과 메뉴 인자 모양(Task 3·6), 메시지 칸 유지 여부(Task 6), 스테이징된 짝 상한(Task 5)
 
-- [ ] **Step 1: S1 호스트 git(Node, 편집기 없음).** scratchpad의 평문 저장소에서, `host-git.ts`의 `guardArgs`·`scrubbedGitEnv`와 같은 막음으로 `execFile('git', …)`을 부르는 Node 스크립트를 쓴다. 설계 7.1 S1의 항목을 git 2.56에서 모두 재고 표로 적는다: `XY` 모양과 `hI`, `status.renames=copies`에서 `2` 레코드, `add`·`restore --staged`·`rm --cached -f`의 `--pathspec-from-file=- --pathspec-file-nul` 원자성(없는 경로 하나를 섞어 인덱스 파일 SHA-256이 그대로인지), 풀기 뒤 작업 트리 파일의 바이트·`mtimeMs`, `core.autocrlf=true`에서 NUL이 든 파일의 스테이징 blob과 파일 바이트, `commit --no-verify -F -`의 메시지(UTF-8, CRLF, `#` 줄, 끝 공백)와 `wmic`나 `Get-CimInstance Win32_Process`로 본 git 명령줄에 메시지가 없음, 병합 중 `--no-edit --cleanup=strip`의 부모 둘과 `# Conflicts:` 없음, 충돌이 남은 병합의 `commit` 실패와 그대로인 인덱스, 표식 훅(`.git/hooks/pre-commit`·`commit-msg`·`post-commit`), `core.editor`·`gpg.program`·`diff.external`·textconv 표식이 돌지 않음, `diff-index --cached --ignore-submodules=none`이 하위 모듈 안의 git을 돌리지 않음(하위 모듈의 `.git/hooks`·fsmonitor 표식), `git var GIT_AUTHOR_IDENT`(`user.email` 없을 때의 종료 코드), 잡힌 `index.lock`에서 30초 안의 0이 아닌 종료.
+- [ ] **Step 1: S1 호스트 git(Node, 편집기 없음).** scratchpad의 평문 저장소에서, `host-git.ts`의 `guardArgs`·`scrubbedGitEnv`와 같은 막음으로 `execFile('git', …)`을 부르는 Node 스크립트를 쓴다. 설계 7.1 S1의 항목을 git 2.56에서 모두 재고 표로 적는다: `XY` 모양과 `hI`, `status.renames=copies`에서 `2` 레코드, `add`·`restore --staged`·`rm --cached -f`의 `--pathspec-from-file=- --pathspec-file-nul` 원자성(없는 경로 하나를 섞어 인덱스 파일 SHA-256이 그대로인지), 풀기 뒤 작업 트리 파일의 바이트·`mtimeMs`, `core.autocrlf=true`에서 NUL이 든 파일의 스테이징 blob과 파일 바이트, `commit --no-verify -F -`의 메시지(UTF-8, CRLF, `#` 줄, 끝 공백)와 `wmic`나 `Get-CimInstance Win32_Process`로 본 git 명령줄에 메시지가 없음, 병합 중 `--no-edit --cleanup=strip`의 부모 둘과 `# Conflicts:` 없음, 충돌이 남은 병합의 `commit` 실패와 그대로인 인덱스, 표식 훅(`.git/hooks/pre-commit`·`commit-msg`·`post-commit`), `core.editor`·`gpg.program`·`diff.external`·textconv 표식이 돌지 않음, `diff-index --cached --ignore-submodules=none`이 하위 모듈 안의 git을 돌리지 않음(하위 모듈의 `.git/hooks`·fsmonitor 표식), `git var GIT_AUTHOR_IDENT`의 종료 코드(빈 `user.name`, `user.useConfigOnly=true`에 이메일 없음, 둘 다 있음. 이메일만 없을 때는 호스트 이름 짐작이라 기계마다 다르므로 참고로만 적는다), 잡힌 `index.lock`에서 30초 안의 0이 아닌 종료.
   - 같은 스크립트를 git 2.41 컨테이너(M9 Task 1 S1처럼 `--label project=SchrodingerBuild`)에서 `--pathspec-from-file`이 붙은 세 명령과 `diff-index` 줄만 다시 돌린다.
   - 멈춤(설계 5.12 첫·둘째·셋째·넷째 항목): 스테이징 blob ≠ 파일 바이트(사용자 속성 파일 때문이 아닌 것), 표식이 돎, 인덱스가 일부만 바뀜, 풀기가 작업 트리를 바꿈, 병합 커밋의 부모가 둘이 아님, `diff-index`가 표식을 부름.
 - [ ] **Step 2: S2 편집기.** M10 Task 1 S2처럼 `onprem.mjs up`, `m3b.mjs bare`·`clone-from`으로 클론을 만들고, `sbuild-workspace`를 `build:dev`로 만들되 커밋하지 않는 `dev-layer2.ts` 명령과 스파이크용 소스 제어 공급자 하나를 더한다(메시지 칸 보임, `acceptInputCommand`, 같은 `resourceUri`를 두 묶음에, 인라인 단추와 오른쪽 클릭 메뉴). Cursor 3.31.15와 VS Code 1.150.0 각각에서:
@@ -213,7 +213,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `an intent-to-add path is not a staged row and keeps the digest equal to the status state`(`git add -N` 뒤 `rows`에 없고, `parsePorcelainV2` → `stagedRowsOf` → `stagedDigest`와 `readIndexChanges` → `stagedDigest`가 같다)
   - `commitIndex takes the message from stdin and runs no hook, editor or signing program`(`pre-commit`·`commit-msg`·`post-commit` 훅, `core.editor`, `gpg.program`을 표식 스크립트로 두고, 저장소 설정 `commit.gpgSign=true`에서도 표식 0. 커밋 메시지는 `git cat-file commit HEAD`의 본문이 입력을 기본 정리한 것)
   - `commitIndex with noEdit concludes a merge with two parents and no Conflicts lines`
-  - `commitIndex reports detached HEAD`, `commitIdentity is false with an empty user.name or with user.useConfigOnly and no user.email`(저장소 설정 `user.name ""`, 그리고 `GIT_CONFIG_GLOBAL`을 빈 파일로 두고 `user.useConfigOnly=true`. 이메일만 빼면 git이 호스트 이름으로 짐작해 성공할 수 있어 CI마다 다르다(Bugbot). `user.name ""`은 2.56·2.41 모두 128로 사전 측정), `signingOn reads commit.gpgSign as a bool`
+  - `commitIndex reports detached HEAD`, `commitIdentity is false with an empty user.name or with user.useConfigOnly and no user.email`(저장소 설정 `user.name ""`, 그리고 지금의 `host-git.test.ts`처럼 `GIT_CONFIG_GLOBAL`을 빈 파일로, `GIT_CONFIG_NOSYSTEM=1`로 두고 `user.useConfigOnly=true`. 이메일만 빼면 git이 호스트 이름으로 짐작해 성공할 수 있어 CI마다 다르다(Bugbot). 사전 측정: 두 설정 모두 2.56·2.41에서 128, 다 있으면 0), `signingOn reads commit.gpgSign as a bool`
   - `a held index.lock fails stage, unstage and commit and leaves the index`
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter sbuild-ui test test/host-git-write.test.ts` → FAIL.
 - [ ] **Step 3: 구현(`host-git.ts`).** Interfaces대로. `runGit`에 쓰기 막음을 붙이는 쓰기 전용 도우미(`runWriteGit`)를 두고, 메시지와 경로는 `input`으로만 넘긴다. `scrubbedGitEnv`가 편집기 변수 넷을 빼고 `spawnGit`이 `GIT_EDITOR=true`를 둔다("계획에서 정한 값"). 실패는 종료 코드만 보고 오류 문장을 읽지 않는다.
@@ -339,7 +339,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - [ ] **Step 3: 구현(`git-write.ts`, `git-model.ts`의 `commitView`, `extension.ts`의 `GitHost`).** 확인은 `engine.settlePath({ plainRel, repoRel })`(`deleteWorkspace` 없음)이고, 경로마다 기대가 있다: 지움 항목과 짝의 옛 경로(`renamedFrom`)는 `absent`, 그 밖(짝의 새 경로 포함)은 `file`일 때만 보낸다. 결과 읽기는 지금 `readMarkResult`처럼 자기 필드만 보고 모르는 답은 `failed`. 세대 번호로 `clear` 뒤의 답을 버린다.
 - [ ] **Step 4: 화면(`git-scm.ts`, `package.json`).** 명령 다섯을 등록한다(던지면 실패 값). 저장은 지금 `markResolved`처럼 열린 편집기의 `document.save()`이고, 거짓이면 그 경로는 `unsaved`. 메시지 칸을 보이고(`available`이고 작업이 `none`·`merge`일 때), 안내 문구(설계 5.8), `acceptInputCommand`와 제목줄 커밋 단추(`$(check)`). 성공하면 `inputBox.value = ''`. 코드가 칸에 글을 넣지 않는다. 메뉴: `scm/resourceState/context`의 인라인 `+`(`sbuild.change`·`sbuild.untracked`)와 `−`(`sbuild.staged`, `sbuild.git.operation != merge`), `scm/resourceGroup/context`의 "모두 스테이징"(`changes`·`untracked`)과 "모두 풀기"(`staged`). `sbuild.git.operation` 컨텍스트 키를 상태가 바뀔 때 둔다. 결과 알림은 설계 5.7·5.8 문구(한 파일이면 평문 경로, 이 창에만). 하네스용: `sbuild.git.commit`의 첫 인자 `{ message }`.
 - [ ] **Step 5: 실행해 통과를 본다.** `pnpm --filter sbuild-workspace test`, `pnpm typecheck`, `pnpm --filter sbuild-ui package` 뒤 `node scripts/check-dev-hooks.mjs`, `node scripts/test-linux.mjs`.
-- [ ] **Step 6: 문서, 판, 커밋.** `docs/extension.md`(스테이징과 커밋, 메뉴, 알림, 명령 표, 메시지 칸이 상태 DB에 남음), `plaintext-locations.md`(메시지 칸 줄, Task 8이 실측 값으로 채움). 판 0.3.43. `feat(ext-workspace): M11 Task 6 컨테이너 창의 스테이징과 커밋`.
+- [ ] **Step 6: 문서, 판, 커밋.** `docs/extension.md`(스테이징과 커밋, 메뉴, 알림, 명령 표, 메시지 칸이 상태 DB에 남음), `plaintext-locations.md`(메시지 칸 줄, S2 보고서의 값). 판 0.3.43. `feat(ext-workspace): M11 Task 6 컨테이너 창의 스테이징과 커밋`.
 
 ---
 
@@ -350,7 +350,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 **Files:**
 - Modify: `packages/ext-ui/src/dev-queue.ts`, `src/dev-harness.ts`, `test/dev-queue.test.ts`
 - Create: `scripts/e2e/m11/queue-01-a-c1-c5.json`, `queue-02-a-c6-c7.json`, `queue-03-b-c8.json`, `queue-04-c-c4.json`(이름은 클론과 C 번호. 클론 b는 커밋이 없는 새 클론, 클론 c는 01의 push 뒤 만든 클론)
-- Modify: `scripts/e2e/README.md`("M11 스테이징·커밋 실측")
+- Modify: `scripts/e2e/README.md`("M11 스테이징·커밋 실측", M4·M10 큐 표의 두 줄), `scripts/e2e/m4/queue-01-a-e1-e2.json`, `scripts/e2e/m10/queue-03-a-r7-r9.json`(C12, 아래 Step 3)
 
 **Interfaces:**
 - Consumes: Task 6의 명령과 반환값, Task 2의 `GitSummary.staged`와 `UI_GIT` 셋, Task 3의 결과 코드.
@@ -370,10 +370,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter sbuild-ui test test/dev-queue.test.ts` → FAIL.
 - [ ] **Step 3: 구현과 큐.** 단계와 `README`의 "M11 스테이징·커밋 실측" 절(준비, 큐, 멈췄을 때 걷기: `unplantCommit`, `unlockIndex`, `config --unset`, 클론의 평문 이름 파일). 큐 넷, 모두 `{{m4Seed}}`와 `{{m4Fixture}}`:
   - `queue-01-a-c1-c5.json`(클론 a): C1, C2, C3, `plantCommit` → C4 커밋 → `markerCheck` → `unplantCommit`(C9), `hostGit push`, C5.
-  - `queue-02-a-c6-c7.json`(클론 a): C6(M4 큐 03의 갈래로 병합 충돌 → `gitAction markResolved` → 빈 메시지 커밋 → `hostHead parents 2`), C7(rebase 중, 스테이징 없음, `uiGitCall staged`, 평문 이름 파일을 호스트에서 만들어 `hostGit add` → `hidden` → 걷기, 작성자 없음, 서명), C11, C10 `secretScan`(커밋 메시지 canary가 클론의 `.git` 밖에 없음). 메시지 칸의 글이 남는 곳은 S2가 같은 편집기·같은 API(`inputBox.value`)로 쟀다(작업 공간 `state.vscdb`와 그 `-wal`만). 하네스는 제품의 메시지 칸에 글을 넣지 못하므로(UI 쪽에서 닿지 않고, `scm.acceptInput`은 입력 칸의 실제 초점이 있어야 돈다. S2) C10은 그 줄을 S2로 갈음하고 보고서에 적는다(Bugbot).
+  - `queue-02-a-c6-c7.json`(클론 a): C6(M4 큐 03의 갈래로 병합 충돌 → `gitAction markResolved` → 빈 메시지 커밋 → `hostHead parents 2`), C7(rebase 중, 스테이징 없음, `uiGitCall staged`, 평문 이름 파일을 호스트에서 만들어 `hostGit add` → `hidden` → 걷기, 작성자 없음, 서명), C11, C10 `secretScan`(커밋 메시지 canary가 클론의 `.git` 밖에 없음). 메시지 칸의 글이 남는 곳은 S2가 같은 편집기·같은 API(`inputBox.value`)로 잰다. 하네스는 제품의 메시지 칸에 글을 넣지 못하므로(UI 쪽에서 닿지 않고, 명령으로 부른 `scm.acceptInput`은 칸을 받지 않는다) C10은 그 줄을 S2로 갈음하고 보고서에 적는다(Bugbot).
   - `queue-03-b-c8.json`(커밋 없는 클론 b): C8, C10.
   - `queue-04-c-c4.json`(push 뒤 `clone-from`으로 만든 클론 c): C4의 다른 클론 확인(`containerCheck`로 작업 공간 파일의 `sha256`).
-  - C12는 지난 큐(`scripts/e2e/m4`, `m9`, `m10`)를 다시 돌린다. 호스트가 스테이징한 뒤 커밋 전에 `changes`를 기대하던 단계는 M11 뒤 "스테이징된 변경"에 가므로 고친다(Bugbot): M4 `queue-01-a-e1-e2` 단계 22(`add -A` 뒤 `changes 7` → `staged 7, changes 0`), M10 `queue-03-a-r7-r9` 단계 3(드라이버의 `git mv` 뒤 `changes 2` → `staged 2, changes 0`, 옮긴 암호문은 새 경로에서 풀리지 않아 짝이 없다). 그 밖의 단계는 커밋·병합·rebase를 마친 뒤의 0이라 그대로다. `dev-queue.test.ts`에 지난 큐에서 호스트의 `add`·`rm` 뒤 커밋 전 `gitSummary`가 `staged`를 적었는지 보는 시험을 둔다.
+  - C12는 지난 큐(`scripts/e2e/m4`, `m9`, `m10`)를 다시 돌린다. 호스트가 스테이징한 뒤 커밋 전의 단계는 M11 뒤 "스테이징된 변경"을 보므로 고친다(Bugbot, Grok): M4 `queue-01-a-e1-e2` 단계 22(`add -A` 뒤 `changes 7` → `staged 7, changes 0`, 나머지 필드 그대로), 같은 큐 단계 31·32(`openFile src/main.txt`와 `quickDiffServed 1`. 다 스테이징된 파일은 quick diff 원본이 없으므로 단계 19와 20 사이, `add -A` 앞으로 옮긴다), M10 `queue-03-a-r7-r9` 단계 3(드라이버의 `git mv` 뒤 `changes 2` → `staged 2, changes 0`, 나머지 필드와 `holdMs` 그대로. 옮긴 암호문은 새 경로에서 풀리지 않아 짝이 없다). `scripts/e2e/README.md`의 두 큐 줄(M4 "`changes 7, untracked 1`", M10 R7 "`changes 2`")도 고친다. 그 밖의 단계는 커밋·병합·rebase를 마친 뒤의 0이라 그대로다. `dev-queue.test.ts`에 지난 큐에서 호스트의 `add`·`rm` 뒤 커밋 전 `gitSummary`가 `staged`를 적었는지 보는 시험을 둔다.
 - [ ] **Step 4: 실행해 통과를 본다.** `pnpm --filter sbuild-ui test`, `node --test scripts/e2e/*.test.mjs`, `pnpm --filter sbuild-ui package:dev`.
 - [ ] **Step 5: 커밋.** `feat(e2e): M11 Task 7 실측 하네스`.
 
@@ -385,7 +385,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
 **Files:**
 - Create: `docs/superpowers/reports/<측정일>-m11-e2e.md`
-- Modify: 설계(`**[M11 구현]**` 문단, 상태 줄), 로드맵 W10 순서 5(끝), README·README.ko 로드맵, `docs/operations/plaintext-locations.md`(C10 결과), `docs/extension.md`(실측에서 고친 곳)
+- Modify: 설계(`**[M11 구현]**` 문단, 상태 줄), 로드맵 W10 순서 5(끝), README·README.ko 로드맵, `docs/operations/plaintext-locations.md`(C10의 커밋 메시지 결과. 메시지 칸 줄은 Task 6이 S2 값으로 넣었다), `docs/extension.md`(실측에서 고친 곳)
 
 - [ ] **Step 1: 측정 준비.** `onprem.mjs up`, `m3b.mjs bare`·`clone-from`(클론 a: M4 예제, 클론 b: 커밋 없는 저장소), 프록시가 필요하면 `--proxy http://http.docker.internal:3128`. `gpg` 프로세스를 측정 전에 확인한다.
 - [ ] **Step 2: Cursor.** 큐 01–03을 차례로 돌리고, 01 뒤에 `clone-from`으로 클론 c를 만들어 04를 돌린다. 실행마다 m3b 로그와 확장 로그를 scratchpad로 옮긴다(`scripts/e2e/README.md`). C11의 알림과 C4의 호스트 알림은 확장 로그의 개수 줄로 본다(하네스는 알림을 보지 못한다). C12는 `m4`·`m9`·`m10` 큐.
