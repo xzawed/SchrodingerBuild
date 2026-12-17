@@ -195,6 +195,7 @@ export class FakeDocker implements DockerPort {
         sealed: mounts[HELPER_PATHS.sealed] ?? '',
         bundleDir: mounts[HELPER_PATHS.bundleDir] ?? '',
         app: mounts[HELPER_PATHS.app] ?? '',
+        reports: mounts[HELPER_PATHS.reports] ?? '',
       };
       exit = (this.helperOverride ? this.helperOverride(toHelper, stdout) : runHelper({ stdin: toHelper, stdout, paths })).finally(() =>
         stdout.end(),

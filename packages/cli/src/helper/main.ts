@@ -2,9 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { deriveArtifactKey, zeroize, type KeyLookup } from '@sbuild/crypto';
 import { HelperError, type HelperErrorCode } from './errors.js';
-import { InputReader, zeroFrameKeys, type BuildFrame, type Frame, type UnsealFrame } from './frame.js';
+import { InputReader, REPORTS_NAME, zeroFrameKeys, type BuildFrame, type Frame, type TestFrame, type UnsealFrame } from './frame.js';
+import { collectReports, writeReports } from './reports.js';
 import { sealTo } from './seal.js';
-import { decryptTree } from './tree.js';
+import { decryptTree, type SourceRecord } from './tree.js';
 import { unsealTo } from './unseal.js';
 
 /** How long the helper waits for the key frame. After it, the frame's pingDeadlineSec applies. */
@@ -17,14 +18,16 @@ export const CLEANUP_GRACE_MS = 5_000;
 /** How long the helper's entry waits for stdout to drain before it exits anyway. */
 export const HELPER_EXIT_FLUSH_MS = 2_000;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
+const EXPORT = /^export (strict|partial) (.*)$/;
 
 export interface HelperIO {
   stdin: NodeJS.ReadableStream;
   stdout: NodeJS.WritableStream;
-  paths: { cipher: string; work: string; sealed: string; bundleDir: string; app: string };
-  /** Test seams: the tree's file read, and the wait for the frame. */
+  paths: { cipher: string; work: string; sealed: string; bundleDir: string; app: string; reports: string };
+  /** Test seams: the tree's file read, the wait for the frame, and a wait before each report is written. */
   readFile?: (path: string) => Promise<Buffer>;
   frameDeadlineMs?: number;
+  beforeReportWrite?: () => Promise<void>;
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
@@ -78,6 +81,7 @@ async function untilCleanedUp<T>(promise: Promise<T>, signal: AbortSignal, grace
  * exit. `abort`, the end of stdin, and a missed ping deadline stop it in every phase, because a
  * helper left running would hold the tmpfs volume and keep the plaintext alive (design 5.5).
  * Returns the exit code. Events carry counts, codes and the bundle name, never a path or a message.
+ * In test mode the helper exits right after `exported`, so an `abort` after it removes nothing.
  */
 export async function runHelper(io: HelperIO): Promise<number> {
   const controller = new AbortController();
@@ -103,8 +107,9 @@ export async function runHelper(io: HelperIO): Promise<number> {
   const frameArrived = deferred<Frame>();
   const sealAsked = deferred<string>();
   const releaseAsked = deferred<void>();
+  const exportAsked = deferred<ExportAsk>();
   let frame: Frame | undefined;
-  let phase: 'frame' | 'working' | 'ready' | 'sealing' = 'frame';
+  let phase: 'frame' | 'working' | 'ready' | 'sealing' | 'exporting' = 'frame';
 
   const onCommand = (line: string) => {
     if (line === 'ping') {
@@ -116,6 +121,10 @@ export async function runHelper(io: HelperIO): Promise<number> {
       sealAsked.resolve(line.slice(5));
     } else if (frame?.mode === 'unseal' && phase === 'ready' && line === 'release') {
       releaseAsked.resolve();
+    } else if (frame?.mode === 'test' && phase === 'ready' && isExport(line)) {
+      phase = 'exporting';
+      const [, mode, name] = EXPORT.exec(line)!;
+      exportAsked.resolve({ mode: mode as ExportAsk['mode'], name: name! });
     } else {
       stop('BAD_COMMAND');
     }
@@ -154,8 +163,7 @@ export async function runHelper(io: HelperIO): Promise<number> {
     const f = await until(frameArrived.promise, signal);
     if (f.mode === 'build') await build(f, io, signal, emit, markReady, sealAsked.promise);
     else if (f.mode === 'unseal') await unseal(f, io, signal, emit, markReady, releaseAsked.promise);
-    // M12 Task 5 adds the test mode; until then its frame is one this helper does not take.
-    else throw new HelperError('BAD_FRAME');
+    else await runTest(f, io, signal, emit, markReady, exportAsked.promise);
     return 0;
   } catch (err) {
     const reason = signal.aborted ? signal.reason : err;
@@ -229,6 +237,76 @@ async function build(
   } finally {
     if (artifactKey !== undefined) zeroize(artifactKey);
   }
+}
+
+interface ExportAsk {
+  mode: 'strict' | 'partial';
+  name: string;
+}
+
+/** `export strict <name>` or `export partial <name>`, the name being `<UTC>-<8 hex>` and nothing else. */
+function isExport(line: string): boolean {
+  const m = EXPORT.exec(line);
+  return m !== null && REPORTS_NAME.test(m[2]!);
+}
+
+/**
+ * `sbuild test` (M12 design 5.4): decrypt like a build while recording the source's paths and
+ * hashes, drop every key, then wait for `export` and write the reports the patterns pick. When
+ * every pattern of a `partial` export is missing, no folder is made.
+ */
+async function runTest(
+  f: TestFrame,
+  io: HelperIO,
+  signal: AbortSignal,
+  emit: (event: Record<string, unknown>) => void,
+  markReady: () => void,
+  exportAsked: Promise<ExportAsk>,
+): Promise<void> {
+  const deks = new Map(f.deks.map((d) => [d.version, d.key]));
+  const getKey: KeyLookup = (projectId, version) => (projectId === f.projectId ? deks.get(version) : undefined);
+  const source: SourceRecord = { paths: new Set(), hashes: new Set() };
+  const walk = decryptTree({
+    cipherRoot: io.paths.cipher,
+    plainRoot: join(io.paths.work, 'src'),
+    projectId: f.projectId,
+    nameKey: f.nameKey,
+    getKey,
+    readFile: io.readFile,
+    signal,
+    record: source,
+  });
+  walk.catch(() => undefined);
+  const tree = await until(walk, signal);
+  // A test holds no key at all once the source is out.
+  for (const d of f.deks) zeroize(d.key);
+  zeroize(f.nameKey);
+  emit({ event: 'ready', files: tree.files, bytes: tree.bytes, skipped: tree.skipped });
+  markReady();
+
+  const asked = await until(exportAsked, signal);
+  const exporting = (async () => {
+    const { files, missing } = await collectReports({
+      work: io.paths.work,
+      dir: f.test.dir,
+      patterns: f.test.reports,
+      mode: asked.mode,
+      source,
+      signal,
+    });
+    if (files.length === 0) return { files: 0, bytes: 0, missing };
+    const written = await writeReports({
+      outDir: io.paths.reports,
+      name: asked.name,
+      files,
+      owner: f.owner,
+      signal,
+      beforeFile: io.beforeReportWrite,
+    });
+    return { ...written, missing };
+  })();
+  const result = await untilCleanedUp(exporting, signal, CLEANUP_GRACE_MS);
+  emit({ event: 'exported', files: result.files, bytes: result.bytes, missing: result.missing });
 }
 
 async function unseal(

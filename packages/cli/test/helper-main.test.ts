@@ -54,10 +54,13 @@ type Paths = Parameters<typeof runHelper>[0]['paths'];
 type Event = Record<string, unknown>;
 
 async function helperPaths(): Promise<Paths> {
-  return { cipher: await tempDir(), work: await tempDir(), sealed: await tempDir(), bundleDir: await tempDir(), app: await tempDir() };
+  return { cipher: await tempDir(), work: await tempDir(), sealed: await tempDir(), bundleDir: await tempDir(), app: await tempDir(), reports: await tempDir() };
 }
 
-function start(paths: Paths, extra: { readFile?: (path: string) => Promise<Buffer>; frameDeadlineMs?: number } = {}) {
+function start(
+  paths: Paths,
+  extra: { readFile?: (path: string) => Promise<Buffer>; frameDeadlineMs?: number; beforeReportWrite?: () => Promise<void> } = {},
+) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const events: Event[] = [];
@@ -293,23 +296,189 @@ describe('runHelper build mode', () => {
   });
 });
 
+const REPORTS = '20261217T143000Z-0123abcd';
+const PARTIAL = `${REPORTS}.reports.partial`;
+
+async function testCase(extra: Partial<TestFrame> = {}) {
+  const keys = newKeys([1, 2]);
+  const paths = await helperPaths();
+  await writeCipherTree(paths.cipher, keys, { 'services/api/src/main.txt': 'source', 'README.md': 'r' }, { version: 1 });
+  await writeCipherTree(paths.cipher, keys, { 'services/api/Cargo.toml': '[package]' }, { version: 2 });
+  const frame: TestFrame = {
+    mode: 'test',
+    projectId: PROJECT,
+    pingDeadlineSec: 30,
+    deks: [...keys.deks].map(([version, key]) => ({ version, key })),
+    nameKey: keys.nameKey,
+    test: { dir: 'services/api', reports: ['out/*.xml', 'cov'] },
+    ...extra,
+  };
+  return { keys, paths, frame };
+}
+
+/** What the test container would leave under the target's dir. */
+async function testOutput(paths: Paths, files: Record<string, string> = { 'out/r.xml': '<r/>', 'cov/index.html': 'c' }) {
+  await writeFiles(join(paths.work, 'src', 'services', 'api'), files);
+}
+
 describe('runHelper test mode', () => {
-  // M12 Task 5 replaces this with the test mode's own tests.
-  test('a test frame is refused until the test mode exists', async () => {
-    const { keys, paths } = await buildCase();
-    const frame: TestFrame = {
-      mode: 'test',
-      projectId: PROJECT,
-      pingDeadlineSec: 30,
-      deks: [...keys.deks].map(([version, key]) => ({ version, key })),
-      nameKey: keys.nameKey,
-      test: { dir: 'services/api', reports: ['out/*.xml'] },
-    };
+  test('test: ready after the keys are zeroed, and seal is refused', async () => {
+    const { paths, frame } = await testCase();
+    const frameBytes = encodeFrame(frame);
+    seen.derived.length = 0;
+    seen.nameKeys.length = 0;
+    seen.deks.length = 0;
+    const h = start(paths);
+
+    h.stdin.write(frameBytes);
+
+    expect(await h.next('ready')).toEqual({ event: 'ready', files: 3, bytes: 6 + 1 + 9, skipped: 0 });
+    expect(zero(frameBytes)).toBe(true);
+    expect(seen.nameKeys.length).toBeGreaterThan(0);
+    expect(seen.nameKeys.every(zero)).toBe(true);
+    expect(seen.deks).toHaveLength(2);
+    expect(seen.deks.every(zero)).toBe(true);
+    // A test makes no bundle, so no artifact key is ever derived.
+    expect(seen.derived).toEqual([]);
+    expect(await readFile(join(paths.work, 'src', 'services', 'api', 'src', 'main.txt'), 'utf8')).toBe('source');
+
+    h.stdin.write(`seal ${IMAGE_ID}\n`);
+    expect(await h.exit).toBe(1);
+    expect(h.events.at(-1)).toEqual({ event: 'error', code: 'BAD_COMMAND' });
+    expect(await readdir(paths.reports)).toEqual([]);
+  });
+
+  test('export strict writes the partial folder and sends exported with counts and no path', async () => {
+    const { paths, frame } = await testCase();
     const h = start(paths);
     h.stdin.write(encodeFrame(frame));
+    await h.next('ready');
+    await testOutput(paths);
+
+    h.stdin.write(`export strict ${REPORTS}\n`);
+
+    expect(await h.exit).toBe(0);
+    const exported = h.events.at(-1)!;
+    expect(exported).toEqual({ event: 'exported', files: 2, bytes: 5, missing: [] });
+    expect(Object.keys(exported).sort()).toEqual(['bytes', 'event', 'files', 'missing']);
+    // The helper never renames: the CLI does, on the host (design 5.3 step 11).
+    expect(await readdir(paths.reports)).toEqual([PARTIAL]);
+    expect(await listFiles(join(paths.reports, PARTIAL))).toEqual(['cov/index.html', 'out/r.xml']);
+    expect(await readFile(join(paths.reports, PARTIAL, 'out', 'r.xml'), 'utf8')).toBe('<r/>');
+  });
+
+  test('export partial keeps what matched and lists the missing patterns', async () => {
+    const { paths, frame } = await testCase();
+    const h = start(paths);
+    h.stdin.write(encodeFrame(frame));
+    await h.next('ready');
+    await testOutput(paths, { 'out/r.xml': '<r/>' });
+
+    h.stdin.write(`export partial ${REPORTS}\n`);
+
+    expect(await h.exit).toBe(0);
+    expect(h.events.at(-1)).toEqual({ event: 'exported', files: 1, bytes: 4, missing: [1] });
+    expect(await listFiles(join(paths.reports, PARTIAL))).toEqual(['out/r.xml']);
+  });
+
+  test('export partial with every pattern missing makes no folder', async () => {
+    const { paths, frame } = await testCase();
+    const h = start(paths);
+    h.stdin.write(encodeFrame(frame));
+    await h.next('ready');
+
+    h.stdin.write(`export partial ${REPORTS}\n`);
+
+    expect(await h.exit).toBe(0);
+    expect(h.events.at(-1)).toEqual({ event: 'exported', files: 0, bytes: 0, missing: [0, 1] });
+    expect(await readdir(paths.reports)).toEqual([]);
+  });
+
+  test('export with a bad name, before ready, or a second time is BAD_COMMAND', async () => {
+    for (const line of [
+      'export strict ../x',
+      'export strict 20261217T143000Z-0123ABCD',
+      `export strict ${REPORTS}.reports`,
+      `export fast ${REPORTS}`,
+      'export strict',
+      `export strict ${REPORTS} extra`,
+      `export  strict ${REPORTS}`,
+    ]) {
+      const { paths, frame } = await testCase();
+      const h = start(paths);
+      h.stdin.write(encodeFrame(frame));
+      await h.next('ready');
+      await testOutput(paths);
+      h.stdin.write(`${line}\n`);
+      expect(await h.exit, line).toBe(1);
+      expect(h.events.at(-1), line).toEqual({ event: 'error', code: 'BAD_COMMAND' });
+      expect(await readdir(paths.reports), line).toEqual([]);
+    }
+
+    // Before ready: the tree walk is still reading.
+    const early = await testCase();
+    const walking = start(early.paths, { readFile: () => new Promise<Buffer>(() => {}) });
+    walking.stdin.write(encodeFrame(early.frame));
+    walking.stdin.write(`export strict ${REPORTS}\n`);
+    expect(await walking.exit).toBe(1);
+    expect(walking.events).toEqual([{ event: 'error', code: 'BAD_COMMAND' }]);
+
+    // A second export while the first one writes: the first one's folder goes too.
+    const twice = await testCase();
+    let writing!: () => void;
+    const held = new Promise<void>((r) => (writing = r));
+    const h = start(twice.paths, {
+      beforeReportWrite: () => {
+        writing();
+        return new Promise<void>(() => {});
+      },
+    });
+    h.stdin.write(encodeFrame(twice.frame));
+    await h.next('ready');
+    await testOutput(twice.paths);
+    h.stdin.write(`export strict ${REPORTS}\n`);
+    await held;
+    h.stdin.write(`export strict ${REPORTS}\n`);
     expect(await h.exit).toBe(1);
-    expect(h.events).toEqual([{ event: 'error', code: 'BAD_FRAME' }]);
-    expect(await readdir(paths.work)).toEqual([]);
+    expect(h.events.at(-1)).toEqual({ event: 'error', code: 'BAD_COMMAND' });
+    expect(await readdir(twice.paths.reports)).toEqual([]);
+  });
+
+  test('an abort after exported deletes nothing', async () => {
+    const { paths, frame } = await testCase();
+    const h = start(paths);
+    h.stdin.write(encodeFrame(frame));
+    await h.next('ready');
+    await testOutput(paths);
+    h.stdin.write(`export strict ${REPORTS}\n`);
+    await h.next('exported');
+
+    // job.cleanup sends abort to any helper it has not seen end.
+    h.stdin.write('abort\n');
+    h.stdin.end();
+
+    expect(await h.exit).toBe(0);
+    expect(await listFiles(join(paths.reports, PARTIAL))).toEqual(['cov/index.html', 'out/r.xml']);
+  });
+
+  test('a filter error sends error with the pattern and leaves no partial folder', async () => {
+    // A report at a decrypted source path, and a report with a source file's bytes.
+    const cases: [reports: string[], files: Record<string, string>, error: Record<string, unknown>][] = [
+      [['out/*.xml', 'src'], { 'out/r.xml': '<r/>' }, { event: 'error', code: 'FROM_SOURCE', pattern: 1 }],
+      [['out/*.xml'], { 'out/r.xml': 'source' }, { event: 'error', code: 'SOURCE_COPY', pattern: 0 }],
+      [['out/*.xml', 'cov'], { 'out/r.xml': '<r/>' }, { event: 'error', code: 'NO_MATCH', pattern: 1 }],
+    ];
+    for (const [reports, files, error] of cases) {
+      const { paths, frame } = await testCase({ test: { dir: 'services/api', reports } });
+      const h = start(paths);
+      h.stdin.write(encodeFrame(frame));
+      await h.next('ready');
+      await testOutput(paths, files);
+      h.stdin.write(`export strict ${REPORTS}\n`);
+      expect(await h.exit, String(error.code)).toBe(1);
+      expect(h.events.at(-1)).toEqual(error);
+      expect(await readdir(paths.reports)).toEqual([]);
+    }
   });
 });
 
@@ -382,6 +551,37 @@ describe('runHelper deadlines', () => {
     await app.next('ready');
     expect(await app.exit).toBe(1);
     expect(app.events.at(-1)).toEqual({ event: 'error', code: 'PING_TIMEOUT' });
+
+    // Test mode, decrypted and waiting for export.
+    const tested = await testCase({ pingDeadlineSec: 0.2 });
+    const idleTest = start(tested.paths);
+    idleTest.stdin.write(encodeFrame(tested.frame));
+    await idleTest.next('ready');
+    expect(await idleTest.exit).toBe(1);
+    expect(idleTest.events.at(-1)).toEqual({ event: 'error', code: 'PING_TIMEOUT' });
+    expect(await readdir(tested.paths.reports)).toEqual([]);
+
+    // Test mode, exporting, with the write held before its first file: the partial folder exists
+    // when the deadline passes, and is gone after it.
+    const exporting = await testCase({ pingDeadlineSec: 0.2 });
+    let reached!: () => void;
+    const atWrite = new Promise<void>((r) => (reached = r));
+    const heldWrite = start(exporting.paths, {
+      beforeReportWrite: () => {
+        reached();
+        return new Promise<void>(() => {});
+      },
+    });
+    heldWrite.stdin.write(encodeFrame(exporting.frame));
+    await heldWrite.next('ready');
+    await testOutput(exporting.paths);
+    // A fresh deadline, so the export arrives before it however long writing the output took.
+    heldWrite.stdin.write(`ping\nexport strict ${REPORTS}\n`);
+    await atWrite;
+    expect(await readdir(exporting.paths.reports)).toEqual([PARTIAL]);
+    expect(await heldWrite.exit).toBe(1);
+    expect(heldWrite.events.at(-1)).toEqual({ event: 'error', code: 'PING_TIMEOUT' });
+    expect(await readdir(exporting.paths.reports)).toEqual([]);
   });
 
   test('each ping extends the deadline', async () => {

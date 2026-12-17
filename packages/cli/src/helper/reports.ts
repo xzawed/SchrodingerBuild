@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
-import { lstat, open, readdir, type FileHandle } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readdir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { normalizeRelPath } from '@sbuild/crypto';
 import { compileGlob } from '../glob.js';
 import { HelperError } from './errors.js';
+import { removeTreeNoFollow } from './remove.js';
 import type { SourceRecord } from './tree.js';
 
 /** A report to export: its path relative to the target's `dir`, and its bytes. */
@@ -18,6 +19,8 @@ export const REPORT_LIMITS = { files: 1000, fileBytes: 8 * 1024 * 1024, totalByt
 
 // Windows has no O_NOFOLLOW or O_NONBLOCK; OR-ing undefined would make the flags NaN (tree.ts readNoFollow).
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+const FOLDER_FLAGS = constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0);
+const WRITE_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
 
 // Names Windows will not open or keeps apart only by case (design 5.4). Checked on every host, so the
 // folder still opens when it is moved to Windows. Wider than the design's list on purpose: Windows'
@@ -223,4 +226,135 @@ export async function collectReports(p: {
     throw err;
   }
   return { files, missing };
+}
+
+/** `promise`, or the abort reason as soon as `signal` aborts, so a hung step cannot hold the cleanup. */
+function orAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+/** Any failure of the output folder (full disk, no permission, a name taken) is WRITE_FAILED; the cause stays inside. */
+async function onOutput<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch {
+    throw new HelperError('WRITE_FAILED');
+  }
+}
+
+async function writeAll(fh: FileHandle, data: Buffer): Promise<void> {
+  for (let at = 0; at < data.length; ) {
+    const { bytesWritten } = await fh.write(data, at, data.length - at, null);
+    at += bytesWritten;
+  }
+}
+
+type Chown = (fh: FileHandle, uid: number, gid: number) => Promise<void>;
+
+/**
+ * Writes the reports to `<outDir>/<name>.reports.partial/` (M12 design 5.4): folders 0700, files
+ * 0600, never an executable bit. With an owner (a POSIX host) every folder and file is handed to it
+ * through its own descriptor as soon as it is made, never by path, which would follow a link. An
+ * existing partial folder may be someone else's and is left alone (WRITE_FAILED). Once the folder
+ * is made, any failure or stop removes it without following links. The helper never renames it: the
+ * CLI commits it on the host. Every report buffer is zeroed, written or not.
+ */
+export async function writeReports(p: {
+  outDir: string;
+  name: string;
+  files: ReportFile[];
+  owner?: { uid: number; gid: number };
+  signal?: AbortSignal;
+  /** Test seams: the change of owner, and a wait before each file. */
+  chown?: Chown;
+  beforeFile?: (index: number) => Promise<void>;
+}): Promise<{ files: number; bytes: number }> {
+  const chown: Chown = p.chown ?? ((fh, uid, gid) => fh.chown(uid, gid));
+  const owner = p.owner;
+  const root = join(p.outDir, `${p.name}.reports.partial`);
+
+  /** 0700 and, with an owner, the owner's: through a descriptor opened without following a link. */
+  const secureFolder = async (abs: string): Promise<void> => {
+    if (owner === undefined) {
+      // The mode mkdir got went through the umask; Docker Desktop's file sharing has no uid to give.
+      await chmod(abs, 0o700);
+      return;
+    }
+    const fh = await open(abs, FOLDER_FLAGS);
+    try {
+      await fh.chmod(0o700);
+      await chown(fh, owner.uid, owner.gid);
+    } finally {
+      await fh.close();
+    }
+  };
+
+  const writeOne = async (abs: string, data: Buffer): Promise<void> => {
+    const fh = await open(abs, WRITE_FLAGS, 0o600);
+    try {
+      if (owner !== undefined) {
+        await fh.chmod(0o600);
+        await chown(fh, owner.uid, owner.gid);
+      }
+      await writeAll(fh, data);
+    } finally {
+      await fh.close();
+    }
+  };
+
+  try {
+    p.signal?.throwIfAborted();
+    try {
+      await mkdir(root, { mode: 0o700 });
+    } catch {
+      throw new HelperError('WRITE_FAILED');
+    }
+    // From here the folder is this export's own.
+    try {
+      await onOutput(() => secureFolder(root));
+      const made = new Set<string>();
+      let bytes = 0;
+      for (const [index, file] of p.files.entries()) {
+        p.signal?.throwIfAborted();
+        if (p.beforeFile !== undefined) await orAbort(p.beforeFile(index), p.signal);
+        p.signal?.throwIfAborted();
+        const segments = file.rel.split('/');
+        for (let n = 1; n < segments.length; n++) {
+          const folder = segments.slice(0, n).join('/');
+          if (made.has(folder)) continue;
+          const abs = join(root, ...segments.slice(0, n));
+          await onOutput(async () => {
+            await mkdir(abs, { mode: 0o700 });
+            await secureFolder(abs);
+          });
+          made.add(folder);
+        }
+        await onOutput(() => writeOne(join(root, ...segments), file.data));
+        bytes += file.data.length;
+        file.data.fill(0);
+      }
+      p.signal?.throwIfAborted();
+      return { files: p.files.length, bytes };
+    } catch (err) {
+      await removeTreeNoFollow(root).catch(() => undefined);
+      throw err;
+    }
+  } finally {
+    for (const file of p.files) file.data.fill(0);
+  }
 }

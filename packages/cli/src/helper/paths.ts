@@ -10,4 +10,6 @@ export const HELPER_PATHS = {
   bundleDir: '/bundle',
   /** The tmpfs app volume. */
   app: '/app',
+  /** `sbuild test`: the output folder the reports folder is written to (M12 design 5.3 step 6). */
+  reports: '/reports',
 } as const;
