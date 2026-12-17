@@ -76,7 +76,10 @@ export async function testCommand(
     const clone = await findClone(p.cwd);
     // Checked by real path before the folder is made, so a link into the clone never gets a folder there.
     const reportsDir = await resolveReportsDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
-    await mkdir(reportsDir, { recursive: true });
+    // An output folder that cannot be made (a file is there, no permission) is the user's to fix (design 5.6).
+    await mkdir(reportsDir, { recursive: true }).catch(() => {
+      throw new UsageError('출력 폴더를 만들 수 없습니다');
+    });
     const guard = await deps.guardMount();
     await assertBinds([clone.root, reportsDir], guard);
     const client = deps.client(clone.server);
