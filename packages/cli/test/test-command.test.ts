@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, readFile, rename, symlink, utimes, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { EXIT } from '../src/build-command.js';
@@ -377,9 +377,8 @@ describe('sbuild test', () => {
     expect(binds.map((m) => m.target)).toEqual(['/.sbuild/sbuild-guard']);
     const text = args.join(' ');
     for (const key of [...keys.deks.values(), keys.nameKey]) expect(text).not.toContain(Buffer.from(key).toString('hex'));
-    // The fake server's access token is a1 and its build token bt1.
-    expect(args).not.toContain('a1');
-    expect(text).not.toContain('bt1');
+    // The fake server's access token is a1 and its build token bt1, anywhere in an argument (not inside hex).
+    expect(text).not.toMatch(/(?:^|[^0-9a-z])(?:a1|bt1)(?:[^0-9a-z]|$)/);
   });
 
   test('the frame carries the host owner only when hostOwner gives one', async () => {
@@ -408,6 +407,101 @@ describe('sbuild test', () => {
       if (owner === undefined) expect('owner' in frame!).toBe(false);
       else expect(frame?.owner).toEqual(owner);
     }
+  });
+
+  /** A helper that answers the frame with ready and then `extra` at once, so it is buffered before any export. */
+  function preBuffered(h: Harness, extra: string): void {
+    h.docker.helperOverride = async (stdin, stdout) => {
+      let sent = false;
+      await new Promise<void>((resolve) => {
+        stdin.on('data', () => {
+          if (sent) return;
+          sent = true;
+          stdout.write(`{"event":"ready","files":1,"bytes":1,"skipped":0}\n${extra}\n`);
+        });
+        stdin.on('end', () => resolve());
+      });
+      return 0;
+    };
+  }
+
+  /** Ctrl+C right after the CLI writes `export` to the helper, before it reads any answer. */
+  function interruptOnExport(h: Harness): void {
+    const spawn = h.docker.spawn.bind(h.docker);
+    h.docker.spawn = (args) => {
+      const proc = spawn(args);
+      if (!args.some((a) => a.startsWith('sbuild-helper-'))) return proc;
+      const write = proc.stdin.write.bind(proc.stdin) as (chunk: unknown, ...rest: unknown[]) => boolean;
+      proc.stdin.write = ((chunk: unknown, ...rest: unknown[]) => {
+        const ok = write(chunk, ...rest);
+        if (String(chunk).startsWith('export ')) h.interrupt();
+        return ok;
+      }) as typeof proc.stdin.write;
+      return proc;
+    };
+  }
+
+  test('a cancel that lands as the test ends sends no export and exits with the cancel', async () => {
+    const { h, outDir, run } = await setup();
+    h.docker.onBuild = testRun(5, BOTH);
+    const write = h.deps.stderr.write.bind(h.deps.stderr) as (chunk: unknown, ...rest: unknown[]) => boolean;
+    h.deps.stderr.write = ((chunk: unknown, ...rest: unknown[]) => {
+      const ok = write(chunk, ...rest);
+      if (String(chunk).includes('시험이 실패했습니다')) h.interrupt();
+      return ok;
+    }) as typeof h.deps.stderr.write;
+
+    expect(await run()).toBe(EXIT.INTERRUPTED);
+
+    expect(helperText(h)).not.toContain('export ');
+    expect(await readdir(outDir)).toEqual([]);
+  });
+
+  test('a buffered exported with no files read after a cancel exits with the cancel, not the test code', async () => {
+    const { h, outDir, run } = await setup();
+    h.docker.onBuild = testRun(5);
+    preBuffered(h, '{"event":"exported","files":0,"bytes":0,"missing":[0,1]}');
+    interruptOnExport(h);
+
+    expect(await run()).toBe(EXIT.INTERRUPTED);
+
+    expect(h.err()).not.toContain('리포트 패턴에 맞는 파일이 없어 건너뜀');
+    expect(await readdir(outDir)).toEqual([]);
+  });
+
+  test('a buffered helper error read after a cancel exits with the cancel and no build wording', async () => {
+    const { h, outDir, run } = await setup();
+    h.docker.onBuild = testRun(0, BOTH);
+    preBuffered(h, '{"event":"error","code":"NO_MATCH","pattern":1}');
+    interruptOnExport(h);
+
+    expect(await run()).toBe(EXIT.INTERRUPTED);
+
+    expect(h.err()).not.toMatch(/artifacts|결과물|리포트 패턴에 맞는 파일이 없습니다/);
+    expect(await readdir(outDir)).toEqual([]);
+  });
+
+  test('a partial folder the commit did not take is removed with retries while something holds it', async () => {
+    let removals = 0;
+    let clock = 0;
+    const { h, outDir, run } = await setup(WITH_REPORTS, {
+      rename: async () => {
+        throw eperm();
+      },
+      // One second an attempt: the rename spends its budget, the removal gets its own.
+      now: () => (clock += 1_000),
+      sleep: async () => undefined,
+      remove: async (path) => {
+        if (++removals <= 2) throw eperm();
+        await rm(path, { recursive: true });
+      },
+    });
+    h.docker.onBuild = testRun(0, BOTH);
+
+    expect(await run()).toBe(EXIT.FAILED);
+
+    expect(removals).toBe(3);
+    expect(await readdir(outDir)).toEqual([]);
   });
 });
 

@@ -1,6 +1,6 @@
 # sbuild CLI
 
-`sbuild`는 보호된 클론을 컨테이너 안에서 빌드하고, 결과물을 봉인 파일(`.sbx`)로 내놓고, 그 봉인 파일을 컨테이너 안에서 실행한다. 소스와 결과물의 평문은 tmpfs 볼륨에만 있고, 호스트 디스크에 남는 것은 암호문과 봉인 파일뿐이다. 설계는 `docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md`(이하 "설계")다.
+`sbuild`는 보호된 클론을 컨테이너 안에서 빌드하고, 결과물을 봉인 파일(`.sbx`)로 내놓고, 그 봉인 파일을 컨테이너 안에서 실행한다. 소스와 결과물의 평문은 tmpfs 볼륨에만 있고, `sbuild build`와 `sbuild run`이 호스트 디스크에 남기는 것은 암호문과 봉인 파일뿐이다. 설계는 `docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md`(이하 "설계")다.
 
 `sbuild test`(M12)는 같은 컨테이너에서 대상의 시험을 돌리고, 고른 시험 리포트만 평문으로 출력 폴더에 꺼낸다. 이것이 CLI가 호스트에 평문을 쓰는 유일한 곳이다. 설계는 `docs/superpowers/specs/2026-12-17-m12-sbuild-test-design.md`(이하 "M12 설계")다.
 

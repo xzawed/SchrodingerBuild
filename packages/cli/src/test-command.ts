@@ -12,7 +12,7 @@ import { removeTreeNoFollow } from './helper/remove.js';
 import { ensureEnvImage } from './images.js';
 import { EXIT, Job, type CommandDeps } from './job.js';
 import { helperFailed, reportsMissing, reportsNotSaved, reportsSaved, sessionEnded } from './messages.js';
-import { commitReports, recheckReportsDir, resolveReportsDir, sweepPartials } from './report-dir.js';
+import { COMMIT_BUDGET_MS, COMMIT_RETRY_DELAY_MS, commitReports, recheckReportsDir, resolveReportsDir, sweepPartials } from './report-dir.js';
 import { findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession } from './session.js';
 import { parseTargets, selectTarget } from './targets.js';
@@ -29,8 +29,30 @@ interface TestContext {
   client: ServerClient;
 }
 
-/** Test seams of the commit: the host rename, the clock and the wait between attempts. */
-type CommitSeams = { rename?: (from: string, to: string) => Promise<void>; now?: () => number; sleep?: (ms: number) => Promise<void> };
+/** Test seams of the commit: the host rename and removal, the clock and the wait between attempts. */
+type CommitSeams = {
+  rename?: (from: string, to: string) => Promise<void>;
+  remove?: (path: string) => Promise<void>;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+/**
+ * Removes a `.partial` the commit did not take, retried as the rename is: a share that holds it now
+ * may let go in a moment. What the budget cannot remove the next start sweep takes (design 5.3 step 2).
+ */
+async function removePartial(path: string, seams: Required<Pick<CommitSeams, 'remove' | 'now' | 'sleep'>>): Promise<void> {
+  const start = seams.now();
+  for (;;) {
+    try {
+      await seams.remove(path);
+      return;
+    } catch {
+      if (seams.now() - start + COMMIT_RETRY_DELAY_MS > COMMIT_BUDGET_MS) return;
+      await seams.sleep(COMMIT_RETRY_DELAY_MS);
+    }
+  }
+}
 
 /** The reports folder's name: `<UTC>-<8 hex>`, nothing from the source or the target (M12 design 5.4). */
 export function reportsDirName(nowMs: number): string {
@@ -167,6 +189,8 @@ async function runTest(
     );
     // A cancelled job rejects here, before any export: Ctrl+C or the session's end (design 5.3 step 10).
     const code = await job.until(test.code);
+    // A cancel that landed as the test ended: nothing is exported, and the code is the cancel's (design 5.3 step 10).
+    job.signal.throwIfAborted();
     if (code !== 0) deps.stderr.write(`시험이 실패했습니다(종료 코드 ${code}).\n`);
     if (testSection.reports.length === 0) {
       job.send('helper', 'abort');
@@ -184,10 +208,13 @@ async function runTest(
     try {
       exported = await job.helperEvent('exported');
     } catch (err) {
-      if (!(err instanceof HelperError) || job.signal.aborted) throw err;
+      // An event already buffered is served after a cancel too (HelperEvents.next): the cancel wins.
+      if (job.signal.aborted) throw job.signal.reason;
+      if (!(err instanceof HelperError)) throw err;
       deps.stderr.write(`sbuild: ${helperFailed(err.code, err.detail, 'reports')}\n`);
       return exportFailed();
     }
+    if (job.signal.aborted) throw job.signal.reason;
     const missing = Array.isArray(exported.missing) ? exported.missing.filter((i): i is number => typeof i === 'number') : [];
     if (missing.length > 0) deps.stderr.write(`${reportsMissing(missing)}\n`);
     // Every pattern of a partial export missed: the helper made no folder.
@@ -202,6 +229,7 @@ async function runTest(
       now: p.commit?.now ?? (() => deps.clock.now()),
       sleep: p.commit?.sleep,
       rename: p.commit?.rename,
+      remove: p.commit?.remove,
     });
     if (result === 'cancelled') throw job.signal.reason;
     if (result === 'failed') return exportFailed();
@@ -212,6 +240,12 @@ async function runTest(
     for (const k of keyBuffers) k.fill(0);
     await job.cleanup();
     // Not committed: the helper has ended (or was given up on), so the partial folder goes (design 5.3 step 12).
-    if (partial !== undefined && !committed) await removeTreeNoFollow(partial).catch(() => undefined);
+    if (partial !== undefined && !committed) {
+      await removePartial(partial, {
+        remove: p.commit?.remove ?? removeTreeNoFollow,
+        now: p.commit?.now ?? (() => deps.clock.now()),
+        sleep: p.commit?.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
+      });
+    }
   }
 }
