@@ -150,12 +150,14 @@ export function cacheVolumeName(projectId: string, path: string): string {
 
 export function helperRunArgs(p: {
   ids: JobIds;
-  mode: 'build' | 'unseal';
+  mode: 'build' | 'unseal' | 'test';
   image: string;
   volume: string;
   cipherDir?: string;
   sealedDir?: string;
   bundleDir?: string;
+  /** `sbuild test`: the output folder's real path, which the helper writes the reports folder into. */
+  reportsDir?: string;
   seccompProfile: string;
 }): string[] {
   checkIds(p.ids);
@@ -171,6 +173,14 @@ export function helperRunArgs(p: {
       mountSpec([['type', 'bind'], ['source', p.cipherDir], ['target', HELPER_PATHS.cipher], ['readonly']]),
       mountSpec([['type', 'bind'], ['source', p.sealedDir], ['target', HELPER_PATHS.sealed]]),
     );
+  } else if (p.mode === 'test') {
+    checkHostPath(p.cipherDir, 'cipherDir');
+    checkHostPath(p.reportsDir, 'reportsDir');
+    mounts.push(
+      mountSpec([['type', 'volume'], ['source', p.volume], ['target', HELPER_PATHS.work]]),
+      mountSpec([['type', 'bind'], ['source', p.cipherDir], ['target', HELPER_PATHS.cipher], ['readonly']]),
+      mountSpec([['type', 'bind'], ['source', p.reportsDir], ['target', HELPER_PATHS.reports]]),
+    );
   } else {
     checkHostPath(p.bundleDir, 'bundleDir');
     // The bundle's folder, not the file: Docker Desktop turns a missing file source into a folder (S4).
@@ -184,13 +194,16 @@ export function helperRunArgs(p: {
     ...common(p.seccompProfile),
     '--cap-add',
     'DAC_OVERRIDE',
+    // Only the test helper hands what it writes to the host user (M12 design 5.4).
+    ...(p.mode === 'test' ? ['--cap-add', 'CHOWN'] : []),
     '--network',
     'none',
     '--tmpfs',
     '/tmp',
     '--name',
     `sbuild-helper-${p.ids.job}`,
-    ...labels(p.ids, p.mode === 'build' ? 'build' : 'run'),
+    // A test uses a build volume and the build cleanup rules (M12 design 5.3 step 5).
+    ...labels(p.ids, p.mode === 'unseal' ? 'run' : 'build'),
     ...mounts.flatMap((m) => ['--mount', m]),
     p.image,
   ];
