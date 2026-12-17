@@ -897,15 +897,15 @@ function writeState(seq: number, operation: 'none' | 'merge' | 'rebase' | 'cherr
     conflictStyle: 'merge',
     truncated,
     entries: [
-      { kind: 'changed', path: P1, change: 'modified', head: id('1'), headMode: F, index: id('2'), indexMode: F, staged: 'modified' },
-      { kind: 'changed', path: P2, change: 'modified', head: id('3'), headMode: F, index: id('3'), indexMode: F, unstaged: 'modified' },
+      { kind: 'changed', path: P1, head: id('1'), headMode: F, index: id('2'), indexMode: F, staged: 'modified' },
+      { kind: 'changed', path: P2, head: id('3'), headMode: F, index: id('3'), indexMode: F, unstaged: 'modified' },
       { kind: 'untracked', path: P3 },
-      { kind: 'changed', path: P4, change: 'deleted', head: id('4'), headMode: F, index: id('4'), indexMode: F, unstaged: 'deleted' },
-      { kind: 'changed', path: P5, change: 'deleted', head: id('5'), headMode: F, staged: 'deleted' },
-      { kind: 'changed', path: P6, change: 'added', index: id('6'), indexMode: F, staged: 'added' },
+      { kind: 'changed', path: P4, head: id('4'), headMode: F, index: id('4'), indexMode: F, unstaged: 'deleted' },
+      { kind: 'changed', path: P5, head: id('5'), headMode: F, staged: 'deleted' },
+      { kind: 'changed', path: P6, index: id('6'), indexMode: F, staged: 'added' },
       { kind: 'unmerged', path: P7, code: 'UU', base: id('7'), ours: id('8'), theirs: id('9') },
-      { kind: 'changed', path: P8, change: 'modified', head: id('a'), headMode: F, index: id('b'), indexMode: F, staged: 'modified', unstaged: 'modified' },
-      { kind: 'changed', path: PLAIN, change: 'modified', head: id('d'), headMode: F, index: id('d'), indexMode: F, unstaged: 'modified' },
+      { kind: 'changed', path: P8, head: id('a'), headMode: F, index: id('b'), indexMode: F, staged: 'modified', unstaged: 'modified' },
+      { kind: 'changed', path: PLAIN, head: id('d'), headMode: F, index: id('d'), indexMode: F, unstaged: 'modified' },
     ],
   };
 }

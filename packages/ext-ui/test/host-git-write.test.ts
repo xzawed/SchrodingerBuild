@@ -307,7 +307,7 @@ test(
 
     const state = await available(ctx);
     const head = git(repo, ['rev-parse', `HEAD:${m.path}`]).trim();
-    expect(state.entries).toContainEqual({ kind: 'changed', path: m.path, change: 'modified', head, headMode: '100644', index: head, indexMode: '100644', unstaged: 'modified' });
+    expect(state.entries).toContainEqual({ kind: 'changed', path: m.path, head, headMode: '100644', index: head, indexMode: '100644', unstaged: 'modified' });
     expect(state.entries).toContainEqual({ kind: 'untracked', path: a.path });
     expect(state.entries).toContainEqual(expect.objectContaining({ kind: 'changed', path: d.path, unstaged: 'deleted' }));
     expect((await readFile(fileOf(repo, m.path))).equals(m2.bytes)).toBe(true);
@@ -419,7 +419,7 @@ test(
 
     const ctx = await open(repo);
     const state = await available(ctx);
-    expect(state.entries).toContainEqual({ kind: 'changed', path: ita.path, change: 'added', unstaged: 'added' });
+    expect(state.entries).toContainEqual({ kind: 'changed', path: ita.path, unstaged: 'added' });
     const changes = await readIndexChanges(ctx, true);
     expect(changes.rows.map((row) => row.path)).not.toContain(ita.path);
     expect(changes.rows.map((row) => row.path).sort()).toEqual([m.path, old.path, moved.path, a.path, x.path].sort());
