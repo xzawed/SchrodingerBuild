@@ -20,9 +20,11 @@ import {
   type GitUnavailableReason,
   type MarkResolvedResult,
   type ReadObjectsResult,
+  type StagedRow,
   type UnmergedCode,
   isObjectId,
   parseGitState,
+  stagedRowsOf,
 } from '@sbuild/ext-protocol';
 import {
   type GitObjectRead,
@@ -44,11 +46,15 @@ import {
   startGroupPairing,
   withPairs,
 } from './change-pairs.js';
+import type { CommitView, GitWriteHost } from './git-write.js';
 import { type FeatureCache, type FetchBatch, serialFetcher } from './pair-reads.js';
 import type { EngineLike } from './session.js';
 
-/** What the model asks of the UI extension. Both commands carry object ids or encrypted paths only. */
-export interface GitHost {
+/**
+ * What the model and the writer ask of the UI extension. Every command carries object ids or encrypted paths only;
+ * the M11 commit also carries the message (`GitWriteHost`).
+ */
+export interface GitHost extends GitWriteHost {
   readObjects(ids: string[]): Promise<ReadObjectsResult>;
   markResolved(paths: string[]): Promise<MarkResolvedResult>;
   readWorkspaceFile(plainRel: string): Promise<Buffer | undefined>;
@@ -299,6 +305,7 @@ interface StateView {
   truncated: boolean;
   unreadable: number;
   stagedHidden: number;
+  stagedRows: readonly StagedRow[];
 }
 
 /** A state whose pairs waited for a key: paired again when keys change. */
@@ -346,6 +353,8 @@ export class GitModel {
   private truncated = false;
   private unreadable = 0;
   private stagedHiddenCount = 0;
+  /** The shown state's staged rows, for the commit's digest (design 5.8). */
+  private stagedRows: readonly StagedRow[] = [];
   private list: readonly GitItem[] = [];
   /** Items by (group, plaintext path). */
   private readonly byPlain = new Map<string, GitItem>();
@@ -411,6 +420,7 @@ export class GitModel {
         truncated: false,
         unreadable: 0,
         stagedHidden: 0,
+        stagedRows: [],
       };
       this.show(view, [], NO_SKIPS);
       return true;
@@ -425,6 +435,7 @@ export class GitModel {
       truncated: state.truncated,
       unreadable,
       stagedHidden,
+      stagedRows: Object.freeze(stagedRowsOf(state.entries)),
     };
     // A truncated state has no pairs: its candidates are not all known. The staged group reads first (design 5.6).
     const groups = state.truncated
@@ -464,6 +475,24 @@ export class GitModel {
    */
   stagedHidden(): number {
     return this.stagedHiddenCount;
+  }
+
+  /**
+   * The shown state's values a commit is checked against (design 5.8), never those of a newer state still pairing:
+   * its staged rows (every staged entry, shown or not) and how many of them are not shown.
+   */
+  commitView(): CommitView {
+    let conflicts = 0;
+    for (const item of this.list) if (item.group === 'conflicts') conflicts++;
+    return {
+      available: this.available,
+      seq: this.shownSeq ?? 0,
+      operation: this.operation,
+      truncated: this.truncated,
+      conflicts,
+      stagedRows: this.stagedRows,
+      stagedHidden: this.stagedHiddenCount,
+    };
   }
 
   status(): {
@@ -686,7 +715,7 @@ export class GitModel {
     this.pairSkips = NO_SKIPS;
     this.repairOnKeys = undefined;
     // `running` stays: `settled` still waits for a pairing that was in flight, whose result `generation` now drops.
-    this.setState(false, undefined, 'none', 'merge', false, 0, 0, []);
+    this.setState(false, undefined, 'none', 'merge', false, 0, 0, [], []);
     this.plainNames = new Map();
     this.cache.clear();
     this.cacheBytes = 0;
@@ -708,6 +737,7 @@ export class GitModel {
     truncated: boolean,
     unreadable: number,
     stagedHidden: number,
+    stagedRows: readonly StagedRow[],
     items: GitItem[],
   ): void {
     this.available = available;
@@ -717,6 +747,7 @@ export class GitModel {
     this.truncated = truncated;
     this.unreadable = unreadable;
     this.stagedHiddenCount = stagedHidden;
+    this.stagedRows = stagedRows;
     this.list = Object.freeze(items);
     this.byPlain.clear();
     this.byOldPlain.clear();
@@ -728,7 +759,7 @@ export class GitModel {
 
   private show(view: StateView, items: GitItem[], pairSkips: PairSkips): void {
     this.shownSeq = view.seq;
-    this.setState(view.available, view.reason, view.operation, view.conflictStyle, view.truncated, view.unreadable, view.stagedHidden, items);
+    this.setState(view.available, view.reason, view.operation, view.conflictStyle, view.truncated, view.unreadable, view.stagedHidden, view.stagedRows, items);
     this.pairSkips = pairSkips;
     this.prune();
     this.notify();

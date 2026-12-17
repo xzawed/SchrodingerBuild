@@ -88,6 +88,10 @@ function fakeHost(blobs: Map<string, Buffer>, files: Map<string, Buffer>) {
       const file = files.get(plainRel);
       return file === undefined ? undefined : { size: file.length, mtimeMs: mtimes.get(plainRel) ?? 1000 };
     }),
+    // The writes are GitWriter's (test/git-write.test.ts); the model never calls them.
+    stage: vi.fn(async () => ({ ok: false as const, reason: 'failed' as const })),
+    unstage: vi.fn(async () => ({ ok: false as const, reason: 'failed' as const })),
+    commit: vi.fn(async () => ({ ok: false as const, reason: 'failed' as const })),
   };
 }
 

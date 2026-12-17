@@ -44,6 +44,7 @@ import {
   sha256hex,
 } from '@sbuild/sync';
 import { type GitHost, GitModel, emptyGitSummary } from './git-model.js';
+import { GitWriter } from './git-write.js';
 import { type HistoryHost, HistoryModel } from './history-model.js';
 import { NO_OUTBOX_MESSAGE, REPO_BATCH_BYTES, REPO_BATCH_OPS } from './host-repo-writer.js';
 import { FeatureCache } from './pair-reads.js';
@@ -752,6 +753,9 @@ export class NoOutboxError extends Error {
 
 /** Answers like a UI extension that cannot help: reads fail, nothing is marked, no workspace file. */
 const NO_GIT_HOST: GitHost = {
+  stage: async () => ({ ok: false, reason: 'failed' }),
+  unstage: async () => ({ ok: false, reason: 'failed' }),
+  commit: async () => ({ ok: false, reason: 'failed' }),
   readObjects: async () => ({ ok: false, reason: 'failed' }),
   markResolved: async () => ({ ok: false, reason: 'failed' }),
   readWorkspaceFile: async () => undefined,
@@ -776,6 +780,8 @@ export class WorkspaceController {
   private drafts: DraftStore | undefined;
   /** The session's git model; undefined without a session. */
   private gitModel: GitModel | undefined;
+  /** The session's index writes (M11); undefined without a session. */
+  private gitWriter: GitWriter | undefined;
   /** The session's history model (M9); undefined without a session. */
   private historyModel: HistoryModel | undefined;
   /** Rename-pairing features of this session (M10), shared by the change list and history. */
@@ -802,6 +808,11 @@ export class WorkspaceController {
   /** The session's git model (Task 7 wires it to the editor); undefined without a session. */
   get git(): GitModel | undefined {
     return this.gitModel;
+  }
+
+  /** The session's staging and commit (M11); undefined without a session. */
+  get writer(): GitWriter | undefined {
+    return this.gitWriter;
   }
 
   /** The session's history model (M9 Task 9 wires it to the editor); undefined without a session. */
@@ -988,6 +999,13 @@ export class WorkspaceController {
       const git = new GitModel(engine, this.deps.git ?? NO_GIT_HOST, () => this.deps.onGitChange?.(), features);
       this.gitModel = git;
       git.keysChanged(args.destroyedVersions);
+      // Its writes act on this session's model only: after WS.stop the model getter no longer answers with it.
+      this.gitWriter = new GitWriter(
+        () => (this.gitModel === git ? git : undefined),
+        engine,
+        this.deps.git ?? NO_GIT_HOST,
+        (line) => this.deps.showWarning(line),
+      );
       const history = new HistoryModel(engine, this.deps.history ?? NO_HISTORY_HOST, () => this.deps.onHistoryChange?.(), features);
       this.historyModel = history;
       history.keysChanged(args.destroyedVersions);
@@ -1096,6 +1114,10 @@ export class WorkspaceController {
     this.drafts = undefined;
     this.readySession = undefined;
     // Before the engine stops: no new state or read reaches the model, and its decrypted texts go now.
+    // The writer first: a write in flight takes no further step and its answer is dropped.
+    const writer = this.gitWriter;
+    this.gitWriter = undefined;
+    writer?.clear();
     const git = this.gitModel;
     this.gitModel = undefined;
     git?.clear();

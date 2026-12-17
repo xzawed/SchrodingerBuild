@@ -10,15 +10,21 @@ import {
   UI_REPO,
   WORKSPACE_ROOT,
   WS,
+  type CommitArgs,
+  type CommitResult,
   type MarkResolvedArgs,
   type MarkResolvedResult,
+  type PathGroupsArgs,
   type ReadObjectsArgs,
   type ReadObjectsResult,
+  type StageResult,
+  type UnstageResult,
 } from '@sbuild/ext-protocol';
 import { SyncEngine } from '@sbuild/sync';
 import * as vscode from 'vscode';
 import { registerLayer2 } from './dev-layer2.js';
 import { type GitHost, hostCall, workspaceFilePath } from './git-model.js';
+import { GIT_WRITE_TIMEOUT_MS } from './git-write.js';
 import type { HistoryHost } from './history-model.js';
 import { HostRepoWriter, REPO_APPLY_TIMEOUT_MS, callHost } from './host-repo-writer.js';
 import { GLOB_EXCLUDE, GLOB_TIMEOUT_MS, activateLate, activationEventsOf, isGlobPattern } from './late-activation.js';
@@ -157,6 +163,16 @@ function gitHost(): GitHost {
       const args: MarkResolvedArgs = { paths };
       return hostCall(() => vscode.commands.executeCommand<MarkResolvedResult>(UI_GIT.markResolved, args));
     },
+    // M11: encrypted path groups, the digest and the message. The host's git may take up to 120 s (design 5.3).
+    stage: (groups) => {
+      const args: PathGroupsArgs = { groups };
+      return hostCall(() => vscode.commands.executeCommand<StageResult>(UI_GIT.stage, args), GIT_WRITE_TIMEOUT_MS);
+    },
+    unstage: (groups) => {
+      const args: PathGroupsArgs = { groups };
+      return hostCall(() => vscode.commands.executeCommand<UnstageResult>(UI_GIT.unstage, args), GIT_WRITE_TIMEOUT_MS);
+    },
+    commit: (args: CommitArgs) => hostCall(() => vscode.commands.executeCommand<CommitResult>(UI_GIT.commit, args), GIT_WRITE_TIMEOUT_MS),
     readWorkspaceFile: async (plainRel) => {
       const path = workspaceFilePath(plainRel);
       if (path === undefined) return undefined;
@@ -264,6 +280,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const gitScm = registerGitScm(
     () => ctl.git,
     () => ctl.history,
+    () => ctl.writer,
   );
   gitChanged = () => gitScm.changed();
   const historyView = registerHistoryView(() => ctl.history, gitScm);
