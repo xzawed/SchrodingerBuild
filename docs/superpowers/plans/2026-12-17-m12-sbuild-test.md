@@ -51,7 +51,7 @@
 | 도우미가 끝나기를 기다림 | `exported` 뒤 `job.settle('helper', HELPER_SETTLE_MS)`(5초, 빌드와 같은 값). 그 시간이 지나도 이름 바꾸기를 시작한다. 공유가 놓기를 기다리는 것은 재시도다 | 설계 5.3의 11 |
 | 호스트 소유자 | `CommandDeps.hostOwner(): { uid: number; gid: number } \| undefined`. 실제 구현은 `win32`이거나 `process.getuid`가 없으면 `undefined`다 | 설계 5.4 |
 | `test` 없는 대상 | `UsageError('대상 <이름>에 test 절이 없습니다')` → 종료 코드 2 | 설계 5.2 |
-| 문구 | 새 함수: `reportsSaved(dir, files, bytes)`는 `리포트: <경로> (파일 N개, N바이트)`, `reportsMissing(patterns)`는 `리포트 패턴에 맞는 파일이 없어 건너뜀: reports[0], reports[2]`, `reportsNotSaved()`는 `리포트를 꺼내지 못했습니다`. `helperFailed(code, detail, list: 'artifacts' \| 'reports' = 'artifacts')`: 새 코드 다섯의 한국어 문구를 더하고, `pattern`이 있으면 `NO_MATCH`만이 아니라 모든 코드에 `<list>[N]`을 붙인다. 빌드는 그대로 `artifacts[N]`, 시험은 `reports[N]`이다. 시험의 `WRITE_FAILED`는 `리포트 폴더에 쓰지 못했습니다`다(빌드 문구 "봉인 파일"을 쓰지 않는다) | 설계 5.6, 5.8 |
+| 문구 | 새 함수: `reportsSaved(dir, files, bytes)`는 `리포트: <경로> (파일 N개, N바이트)`, `reportsMissing(patterns)`는 `리포트 패턴에 맞는 파일이 없어 건너뜀: reports[0], reports[2]`, `reportsNotSaved()`는 `리포트를 꺼내지 못했습니다`. `helperFailed(code, detail, list: 'artifacts' \| 'reports' = 'artifacts')`: 새 코드 다섯의 한국어 문구를 더하고, `pattern`이 있으면 `NO_MATCH`만이 아니라 모든 코드에 `<list>[N]`을 붙인다. 빌드는 그대로 `artifacts[N]`, 시험은 `reports[N]`이다. 시험(`'reports'`)에서는 다시 쓰는 코드의 빌드 문구("결과물", "봉인 파일", `artifacts`)를 쓰지 않는다: `NO_MATCH` `리포트 패턴에 맞는 파일이 없습니다`, `NOT_REGULAR` `리포트가 심볼릭 링크나 특수 파일이거나 시험 폴더가 링크입니다`, `BAD_NAME` `리포트 이름을 쓸 수 없습니다(Windows 장치 이름, 끝의 점이나 공백, 예약 문자, 제어 문자, NFC가 아님, 대소문자만 다른 이름)`, `WRITE_FAILED` `리포트 폴더에 쓰지 못했습니다`. 시험: `helperFailed uses report wording for reused codes in test mode` | 설계 5.6, 5.8 |
 | 시험 이음매 | `HelperIO.beforeReportWrite?: () => Promise<void>`(도우미가 리포트 파일마다 쓰기 전에 기다린다, `writeReports`의 `beforeFile`로 넘긴다), `commitReports`의 `rename`·`now`·`sleep`, `testCommand`의 `p.commit?: { rename?; now?; sleep? }`(그대로 `commitReports`에 넘긴다), `sweepPartials`의 `lstat` | Grok 계획 검토 |
 | 열기 플래그 | `readNoFollow`처럼 `constants.O_NOFOLLOW ?? 0`, `O_NONBLOCK ?? 0`, `O_DIRECTORY ?? 0`로 쓴다. Windows에는 이 값들이 없어, 그대로 OR하면 `NaN`이라 `open`이 던진다(Windows에서 도는 시험과 가짜 Docker의 도우미) | `helper/tree.ts:37` |
 | 판 올림 | 없다. 도우미 이미지 태그는 내용 해시를 담고, 작업 공간 번들은 바꾸지 않는다 | AGENTS.md |
@@ -258,6 +258,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `a dir the test never made matches nothing`: `dir: 'svc'`가 없으면 `strict` → `NO_MATCH`, `pattern: 0`.
   - `limits accept the boundary and refuse one more`(Review Focus 5): 1000개는 받고 1001개는 `TOO_MANY`다. 8 MiB는 받고 8 MiB+1은 `TOO_BIG`(그 패턴 번호)이다. 합계 64 MiB+1은 `TOO_BIG`이다.
   - `an aborted signal stops the collection with its reason`.
+  - `messages.test.ts`(없으면 새로 만든다): `helperFailed uses report wording for reused codes in test mode`. `'reports'`이면 네 코드가 위 문구이고 `reports[N]`이 붙는다. 기본(`'artifacts'`)은 지금 문구 그대로다.
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter @sbuild/cli test test/helper-reports.test.ts` → FAIL.
 - [ ] **Step 3: 구현.** 순서는 다음과 같다. 오류가 나면 읽은 버퍼를 모두 0으로 채운다.
   1. `lstat`으로 내려가기: `work`에서 `src`, 그다음 `dir`의 조각마다.
