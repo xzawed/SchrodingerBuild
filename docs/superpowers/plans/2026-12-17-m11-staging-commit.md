@@ -100,7 +100,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 | `packages/ext-protocol/src/git.ts`, `test/git.test.ts` | 항목 모양, 요약값, 세 명령의 형식과 검사, 요약의 `staged` | 2 |
 | `packages/ext-ui/src/git-status.ts`, `src/host-git.ts`(`allowedObjectIds`), `test/git-status.test.ts`, `test/host-git.test.ts` | `XY`와 `hI`, 읽을 수 있는 인덱스 blob | 2 |
 | `packages/ext-ui/src/host-git.ts`, `src/git-loop.ts`, `src/container-window.ts`, `src/extension.ts`, `src/prompt-ids.ts`, `package.json`(명령 셋 `when: false`), `test/host-git-write.test.ts`(새), `test/git-loop.test.ts` | 호스트 쓰기, 판단, 등록, 알림 | 3 |
-| `packages/ext-workspace/src/git-model.ts`, `src/change-pairs.ts`, `src/git-scm-rules.ts`, `src/git-scm.ts`, `test/git-model.test.ts`, `test/git-scm-rules.test.ts`, `test/change-pairs.test.ts` | 묶음 넷, 열기, quick diff, "변경"의 짝 | 4 |
+| `packages/ext-protocol/src/git.ts`·`test/git.test.ts`(`change` 없앰), `packages/ext-ui/src/git-status.ts`, `packages/ext-workspace/src/git-model.ts`, `src/change-pairs.ts`, `src/git-scm-rules.ts`, `src/git-scm.ts`, `test/git-model.test.ts`, `test/git-scm-rules.test.ts`, `test/change-pairs.test.ts` | 묶음 넷, 열기, quick diff, "변경"의 짝 | 4 |
 | `packages/ext-workspace/src/change-pairs.ts`, `src/pair-reads.ts`, `src/git-model.ts`, 그 시험 | 스테이징된 묶음의 짝 | 5 |
 | `packages/ext-workspace/src/git-write.ts`(새), `src/git-model.ts`(`commitView`), `src/git-scm.ts`, `src/git-scm-rules.ts`, `src/extension.ts`, `src/session.ts`, `package.json`(명령, 메뉴), `test/git-write.test.ts`(새) | 스테이징·풀기·커밋 흐름, 메뉴, 메시지 칸 | 6 |
 | `packages/ext-ui/src/dev-queue.ts`, `src/dev-harness.ts`, `test/dev-queue.test.ts`, `scripts/e2e/m11/`(새), `scripts/e2e/README.md` | 실측 하네스 | 7 |
@@ -210,6 +210,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `staged blob equals the file bytes with core.autocrlf=true`(머리말처럼 NUL이 든 바이트, 저장소 설정에 `core.autocrlf=true`)
   - `unstagePaths restores the index without touching the work tree`(파일 바이트와 `mtimeMs` 그대로), `unstagePaths before the first commit uses rm --cached`(`AM` 파일 포함)
   - `readIndexChanges lists every staged change and counts symlinks, gitlinks and plaintext names as hidden`(평문 이름 `plain.txt`를 스테이징하면 `hidden: 1`)
+  - `an intent-to-add path is not a staged row and keeps the digest equal to the status state`(`git add -N` 뒤 `rows`에 없고, `parsePorcelainV2` → `stagedRowsOf` → `stagedDigest`와 `readIndexChanges` → `stagedDigest`가 같다)
   - `commitIndex takes the message from stdin and runs no hook, editor or signing program`(`pre-commit`·`commit-msg`·`post-commit` 훅, `core.editor`, `gpg.program`을 표식 스크립트로 두고, 저장소 설정 `commit.gpgSign=true`에서도 표식 0. 커밋 메시지는 `git cat-file commit HEAD`의 본문이 입력을 기본 정리한 것)
   - `commitIndex with noEdit concludes a merge with two parents and no Conflicts lines`
   - `commitIndex reports detached HEAD`, `commitIdentity is false without user.email`(그 저장소 설정과 `GIT_CONFIG_GLOBAL`을 빈 파일로), `signingOn reads commit.gpgSign as a bool`
@@ -242,7 +243,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 **Files:**
 - Modify: `packages/ext-protocol/src/git.ts`(`change` 없앰), `packages/ext-ui/src/git-status.ts`(`change` 계산 없앰)
 - Modify: `packages/ext-workspace/src/git-model.ts`, `src/change-pairs.ts`, `src/git-scm-rules.ts`, `src/git-scm.ts`, `src/history-view.ts`(`renamedFrom` 쓰는 곳), `package.json`(판 0.3.41)
-- Test: `packages/ext-workspace/test/git-model.test.ts`, `test/git-scm-rules.test.ts`, `test/change-pairs.test.ts`, 그리고 `change`를 쓰던 시험
+- Test: `packages/ext-workspace/test/git-model.test.ts`, `test/git-scm-rules.test.ts`, `test/change-pairs.test.ts`, `packages/ext-protocol/test/git.test.ts`(`change`만 있는 항목의 시험을 엄격한 표로 고치고, Task 2의 `an entry with only change and head still parses`를 지운다), 그리고 `change`를 쓰던 시험
 - Modify: `docs/extension.md` "컨테이너 창: 소스 제어와 비교"
 
 **Interfaces:**
@@ -267,14 +268,14 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `prune keeps head and index texts of both items of a path`
   - `itemFor with groups picks the first listed group that has the path`
   - `open from the staged row of an MM file compares HEAD with the index`(규칙 시험: `commandTarget`이 `sbuild.staged` 자원 상태에서 `staged`를 돌려줌)
-  - `history follows the old path of a staged rename that was edited again`
+  - `renamedSource returns the old path of a staged rename that was edited again`(`git-scm-rules.ts`의 순수 함수 `renamedSource(model: Pick<GitModel, 'itemFor'>, plainRel): string | undefined`: `staged`, `changes` 차례로 `change === 'renamed'`인 항목의 옛 경로. `git-scm.ts:475`의 `renamedFrom`이 이것을 부른다)
   - `summary counts staged items`
 - [ ] **Step 2: 실패하는 시험(규칙).** `test/git-scm-rules.test.ts`에 `open plans follow the design table`(설계 5.5 표의 여섯 칸과 제목), `quick diff original is the index blob, none for a fully staged file`, `context values per group`.
 - [ ] **Step 3: 실패하는 시험("변경"의 짝).** `test/change-pairs.test.ts`에 `changes-group candidates are index-deleted items and untracked files`와 `a pair's base is the old path's index blob`. 스테이징된 묶음의 항목은 후보가 아니다.
 - [ ] **Step 4: 실행해 실패를 본다.** `pnpm --filter sbuild-workspace test test/git-model.test.ts test/git-scm-rules.test.ts test/change-pairs.test.ts` → FAIL.
 - [ ] **Step 5: 구현.** `parseGitState`에서 `change`를 없애고, `changed`에 `staged`나 `unstaged`가 없으면 거부한다(Task 2의 표 그대로, 시험 `an entry without staged or unstaged is refused`). `toItem`이 한 상태 항목에서 항목을 0–2개 낸다. `byPlain`을 (묶음, 경로) 열쇠로 바꾸고 `itemFor`·`names`·`prune`·`withPairs`가 묶음을 받는다. `decryptEntries`는 스테이징된 항목 가운데 이름을 풀지 못했거나 경로가 겹친 수를 따로 센다(`stagedHidden`, Task 6이 쓴다). `GitEntry.change`와 `git-status.ts`의 그 계산을 없앤다.
-- [ ] **Step 6: 화면(`git-scm.ts`).** 묶음 넷을 만들고, `toState`가 묶음별 `contextValue`와 툴팁을 쓰고, 항목의 `command.arguments`에 `{ group }`을 더한다. `open`은 `commandTarget`의 `group`이 있으면 그 묶음, 없으면 `OPEN_ORDER`로 `itemFor`한다(지금 `git-scm.ts:348`은 묶음 없이 찾아 `MM` 파일의 스테이징 항목에서 변경 비교를 연다). 기록의 `renamedFrom`(`git-scm.ts:475`)은 `staged`, `changes` 차례로 이름 바꿈 항목을 찾는다(스테이징한 이름 바꿈 뒤에 고친 파일). quick diff는 `originalOf`. 열기는 새 `openPlan`(두 문서 비교 포함). 지운 항목의 줄 긋기는 두 묶음 모두.
-- [ ] **Step 7: 실행해 통과를 본다.** `pnpm --filter sbuild-workspace test`, `pnpm --filter sbuild-ui test`, `pnpm typecheck`.
+- [ ] **Step 6: 화면(`git-scm.ts`).** 묶음 넷을 만들고, `toState`가 묶음별 `contextValue`와 툴팁을 쓰고, 항목의 `command.arguments`에 `{ group }`을 더한다. `open`은 `commandTarget`의 `group`이 있으면 그 묶음, 없으면 `OPEN_ORDER`로 `itemFor`한다(지금 `git-scm.ts:348`은 묶음 없이 찾아 `MM` 파일의 스테이징 항목에서 변경 비교를 연다). 기록의 `renamedFrom`(`git-scm.ts:475`)은 `renamedSource`를 부른다(스테이징한 이름 바꿈 뒤에 고친 파일). quick diff는 `originalOf`. 열기는 새 `openPlan`(두 문서 비교 포함). 지운 항목의 줄 긋기는 두 묶음 모두.
+- [ ] **Step 7: 실행해 통과를 본다.** `pnpm --filter @sbuild/ext-protocol test`, `pnpm --filter sbuild-workspace test`, `pnpm --filter sbuild-ui test`, `pnpm typecheck`.
 - [ ] **Step 8: 문서, 판, 커밋.** `docs/extension.md` "컨테이너 창: 소스 제어와 비교"의 묶음, 열기, quick diff, 이름 바꿈(변경 묶음의 기준이 인덱스). 판 0.3.41. `feat(ext-workspace): M11 Task 4 스테이징된 변경과 변경 두 묶음`.
 
 ---
