@@ -1,5 +1,5 @@
 import type { Stats } from 'node:fs';
-import { lstat, mkdir, readdir, realpath, rename, rmdir, symlink, utimes, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rename, rm, rmdir, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { UsageError } from '../src/args.js';
@@ -273,7 +273,60 @@ describe('commitReports', () => {
     expect(attempts).toBe(1);
   });
 
-  test.skipIf(win32)('a .reports that is a link is not taken as a landed rename', async () => {
+  test('a cancelled landed rename retries removing the .reports folder within the budget', async () => {
+    const dir = await partialFolder();
+    const controller = new AbortController();
+    let removals = 0;
+    const result = await commitReports({
+      dir,
+      name: NAME,
+      signal: controller.signal,
+      now: () => 0,
+      sleep: async () => undefined,
+      rename: async (from, to) => {
+        await rename(from, to);
+        controller.abort();
+        throw eperm();
+      },
+      // A share that still holds a file: refused twice, then it lets go.
+      remove: async (path) => {
+        if (++removals <= 2) throw eperm();
+        await rm(path, { recursive: true });
+      },
+    });
+    expect(result).toBe('cancelled');
+    expect(removals).toBe(3);
+    expect(await readdir(dir)).toEqual([]);
+
+    // A share that never lets go: the budget ends the retries and the cancel stays a cancel.
+    const held = await partialFolder();
+    const again = new AbortController();
+    let clock = 0;
+    let tries = 0;
+    expect(
+      await commitReports({
+        dir: held,
+        name: NAME,
+        signal: again.signal,
+        now: () => (clock += COMMIT_RETRY_DELAY_MS),
+        sleep: async () => undefined,
+        rename: async (from, to) => {
+          await rename(from, to);
+          again.abort();
+          throw eperm();
+        },
+        remove: async () => {
+          tries++;
+          throw eperm();
+        },
+      }),
+    ).toBe('cancelled');
+    expect(tries).toBeGreaterThan(1);
+    expect(tries * COMMIT_RETRY_DELAY_MS).toBeLessThanOrEqual(COMMIT_BUDGET_MS);
+  });
+
+  // A junction on Windows: lstat does not take it for a folder either.
+  test('a .reports that is a link is not taken as a landed rename', async () => {
     const dir = await tempDir();
     const elsewhere = await tempDir();
     await linkFolder(elsewhere, join(dir, `${NAME}.reports`));

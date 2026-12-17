@@ -106,7 +106,9 @@ export async function sweepPartials(dir: string, nowMs: number, seams: { lstat?:
  * helper has ended (design 5.3 step 11). The signal is looked at before every attempt, and a
  * refused rename is retried every COMMIT_RETRY_DELAY_MS within COMMIT_BUDGET_MS. A rename that
  * failed after it landed is committed, unless the job was cancelled meanwhile: then the `.reports`
- * folder goes. The `.partial` folder is never removed here; the caller removes it after the helper.
+ * folder goes, its removal retried on the same budget (a share that refused the rename may refuse
+ * it too, and the start sweep only takes `.partial`). The `.partial` folder is never removed here;
+ * the caller removes it after the helper.
  */
 export async function commitReports(p: {
   dir: string;
@@ -115,8 +117,10 @@ export async function commitReports(p: {
   now: () => number;
   sleep?: (ms: number) => Promise<void>;
   rename?: (from: string, to: string) => Promise<void>;
+  remove?: (path: string) => Promise<void>;
 }): Promise<'committed' | 'cancelled' | 'failed'> {
   const rename = p.rename ?? fsRename;
+  const remove = p.remove ?? removeTreeNoFollow;
   const sleep = p.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const from = join(p.dir, `${p.name}.reports.partial`);
   const to = join(p.dir, `${p.name}.reports`);
@@ -128,6 +132,7 @@ export async function commitReports(p: {
     }
   };
   const start = p.now();
+  const spent = () => p.now() - start + COMMIT_RETRY_DELAY_MS > COMMIT_BUDGET_MS;
   for (;;) {
     if (p.signal.aborted) return 'cancelled';
     try {
@@ -138,11 +143,19 @@ export async function commitReports(p: {
         if (!(await exists(to, (st) => st.isDirectory()))) return 'failed';
         // The rename landed and its result was lost.
         if (!p.signal.aborted) return 'committed';
-        await removeTreeNoFollow(to).catch(() => undefined);
-        return 'cancelled';
+        // Cancelled all the same: the exit code stays the cancel's. What the budget cannot remove stays (M12 L11).
+        for (;;) {
+          try {
+            await remove(to);
+            return 'cancelled';
+          } catch {
+            if (spent()) return 'cancelled';
+            await sleep(COMMIT_RETRY_DELAY_MS);
+          }
+        }
       }
     }
-    if (p.now() - start + COMMIT_RETRY_DELAY_MS > COMMIT_BUDGET_MS) return 'failed';
+    if (spent()) return 'failed';
     await sleep(COMMIT_RETRY_DELAY_MS);
   }
 }
