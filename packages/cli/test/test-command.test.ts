@@ -308,6 +308,22 @@ describe('sbuild test', () => {
     expect(await readdir(outDir)).toEqual([]);
   });
 
+  test('an output folder that cannot be made (a file is there) exits 2 before login', async () => {
+    const { root, h } = await setup();
+    const { prompter, asked } = countingPrompter();
+    h.deps.prompter = prompter;
+    const file = join(await tempDir(), 'a-file');
+    await writeFile(file, 'x');
+
+    expect(await testCommand({ cwd: root, outDir: file, rebuildEnv: false }, h.deps)).toBe(EXIT.USAGE);
+
+    expect(asked()).toBe(0);
+    expect(h.server.calls).toEqual([]);
+    expect(h.docker.calls).toEqual([]);
+    expect(h.err()).toContain('출력 폴더를 만들 수 없습니다');
+    expect(await readFile(file, 'utf8')).toBe('x');
+  });
+
   test('a reports folder inside the clone through a link exits 2 before login', async () => {
     const { root, h } = await setup();
     const { prompter, asked } = countingPrompter();
