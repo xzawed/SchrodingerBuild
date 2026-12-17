@@ -85,6 +85,16 @@ describe('resolveReportsDir', () => {
 
     await usage(recheckReportsDir(out, root));
   });
+
+  test('recheckReportsDir refuses a folder that went away or became a file with a usage error', async () => {
+    const { parent, root } = await clone();
+    const out = await resolveReportsDir({ cwd: parent, cloneRoot: root, out: 'out' });
+
+    expect((await usage(recheckReportsDir(out, root))).message).toBe('출력 폴더가 없거나 폴더가 아닙니다');
+
+    await writeFile(out, 'not a folder');
+    expect((await usage(recheckReportsDir(out, root))).message).toBe('출력 폴더가 없거나 폴더가 아닙니다');
+  });
 });
 
 describe('sweepPartials', () => {
@@ -323,6 +333,8 @@ describe('commitReports', () => {
     ).toBe('cancelled');
     expect(tries).toBeGreaterThan(1);
     expect(tries * COMMIT_RETRY_DELAY_MS).toBeLessThanOrEqual(COMMIT_BUDGET_MS);
+    // Renamed back to .partial, so the start sweep takes it.
+    expect(await readdir(held)).toEqual([`${NAME}.reports.partial`]);
   });
 
   // A junction on Windows: lstat does not take it for a folder either.

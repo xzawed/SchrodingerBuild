@@ -57,9 +57,15 @@ export async function resolveReportsDir(p: { cwd: string; cloneRoot: string; out
   return outsideClone(resolve(p.cwd, p.out === '' ? `${p.cloneRoot}-sbuild-out` : p.out), p.cloneRoot);
 }
 
-/** The same check again right before the helper binds the folder: login and the test can take long. */
+/**
+ * The same check again right before the helper binds the folder: login and the test can take long. A
+ * folder that went away or became a file is the user's to fix, like the first check (design 5.6: 2).
+ */
 export async function recheckReportsDir(dir: string, cloneRoot: string): Promise<string> {
-  return outsideClone(dir, cloneRoot);
+  const real = await outsideClone(dir, cloneRoot);
+  const st = await fsLstat(real).catch(() => undefined);
+  if (st === undefined || !st.isDirectory()) throw new UsageError('출력 폴더가 없거나 폴더가 아닙니다');
+  return real;
 }
 
 /**
@@ -107,8 +113,8 @@ export async function sweepPartials(dir: string, nowMs: number, seams: { lstat?:
  * refused rename is retried every COMMIT_RETRY_DELAY_MS within COMMIT_BUDGET_MS. A rename that
  * failed after it landed is committed, unless the job was cancelled meanwhile: then the `.reports`
  * folder goes, its removal retried on the same budget (a share that refused the rename may refuse
- * it too, and the start sweep only takes `.partial`). The `.partial` folder is never removed here;
- * the caller removes it after the helper.
+ * it too). What the budget cannot remove is renamed back to `.partial`, which the start sweep takes.
+ * The `.partial` folder is never removed here otherwise; the caller removes it after the helper.
  */
 export async function commitReports(p: {
   dir: string;
@@ -143,13 +149,17 @@ export async function commitReports(p: {
         if (!(await exists(to, (st) => st.isDirectory()))) return 'failed';
         // The rename landed and its result was lost.
         if (!p.signal.aborted) return 'committed';
-        // Cancelled all the same: the exit code stays the cancel's. What the budget cannot remove stays (M12 L11).
+        // Cancelled all the same: the exit code stays the cancel's.
         for (;;) {
           try {
             await remove(to);
             return 'cancelled';
           } catch {
-            if (spent()) return 'cancelled';
+            if (spent()) {
+              // The start sweep only takes `.partial`. Should this fail too, the folder stays (M12 L11).
+              await rename(to, from).catch(() => undefined);
+              return 'cancelled';
+            }
             await sleep(COMMIT_RETRY_DELAY_MS);
           }
         }
