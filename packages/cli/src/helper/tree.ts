@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { chmod, mkdir, open, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -49,6 +50,14 @@ export async function readNoFollow(path: string): Promise<Buffer> {
  * no key, not encrypted) is counted, the walk goes on, and any count fails the whole tree: a build on
  * part of the source would quietly give a wrong result. Errors carry counts only.
  */
+/** What `sbuild test` keeps of the source it decrypted, to tell a report from a copy of the source (M12 design 5.4). */
+export interface SourceRecord {
+  /** Plaintext paths relative to the plaintext root. */
+  paths: Set<string>;
+  /** SHA-256 hex of every non-empty plaintext: an empty one would match every empty report. */
+  hashes: Set<string>;
+}
+
 export async function decryptTree(p: {
   cipherRoot: string;
   plainRoot: string;
@@ -57,6 +66,8 @@ export async function decryptTree(p: {
   getKey: KeyLookup;
   readFile?: (path: string) => Promise<Buffer>;
   signal?: AbortSignal;
+  /** Filled as files are written; a build passes none and keeps nothing. */
+  record?: SourceRecord;
 }): Promise<{ files: number; bytes: number; skipped: number }> {
   // A view, not a copy: zeroing the caller's key also clears this one.
   const nameKey = Buffer.from(p.nameKey.buffer, p.nameKey.byteOffset, p.nameKey.byteLength);
@@ -150,6 +161,10 @@ export async function decryptTree(p: {
           });
           counts.files++;
           counts.bytes += plaintext.length;
+          if (p.record !== undefined) {
+            p.record.paths.add(rel);
+            if (plaintext.length > 0) p.record.hashes.add(createHash('sha256').update(plaintext).digest('hex'));
+          }
         } finally {
           plaintext.fill(0);
         }
