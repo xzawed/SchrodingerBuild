@@ -25,11 +25,13 @@ const SECCOMP = '/opt/sbuild/dist/seccomp.json';
 /** The value after each occurrence of `flag`. */
 const values = (args: string[], flag: string) => args.flatMap((a, i) => (a === flag ? [args[i + 1]!] : []));
 
-function helper(mode: 'build' | 'unseal', extra: Partial<Parameters<typeof helperRunArgs>[0]> = {}) {
+function helper(mode: 'build' | 'unseal' | 'test', extra: Partial<Parameters<typeof helperRunArgs>[0]> = {}) {
   return helperRunArgs(
     mode === 'build'
       ? { ids, mode, image: HELPER_IMAGE, volume: 'sbuild-build-0123456789ab', cipherDir: 'D:\\clone', sealedDir: 'D:\\clone-sbuild-out', seccompProfile: SECCOMP, ...extra }
-      : { ids, mode, image: HELPER_IMAGE, volume: 'sbuild-run-0123456789ab', bundleDir: 'D:\\out', seccompProfile: SECCOMP, ...extra },
+      : mode === 'test'
+        ? { ids, mode, image: HELPER_IMAGE, volume: 'sbuild-build-0123456789ab', cipherDir: 'D:\\clone', reportsDir: 'D:\\clone-sbuild-out', seccompProfile: SECCOMP, ...extra }
+        : { ids, mode, image: HELPER_IMAGE, volume: 'sbuild-run-0123456789ab', bundleDir: 'D:\\out', seccompProfile: SECCOMP, ...extra },
   );
 }
 
@@ -129,6 +131,32 @@ describe('docker arguments', () => {
 
   test('the app cannot join the host network or none', () => {
     for (const network of ['host', 'none', 'HOST']) expect(() => app({ networks: [network] }), network).toThrow(TypeError);
+  });
+
+  test('the test helper mounts the work volume, the clone read-only and the reports folder, and adds CHOWN', () => {
+    const args = helper('test');
+    expect(values(args, '--cap-add')).toEqual(['DAC_OVERRIDE', 'CHOWN']);
+    expect(values(args, '--mount')).toEqual([
+      'type=volume,source=sbuild-build-0123456789ab,target=/work',
+      'type=bind,source=D:\\clone,target=/cipher,readonly',
+      'type=bind,source=D:\\clone-sbuild-out,target=/reports',
+    ]);
+    expect(values(args, '--label')).toContain('io.sbuild.kind=build');
+    expect(values(args, '--network')).toEqual(['none']);
+    expect(args.at(-1)).toBe(HELPER_IMAGE);
+    // The same fixed flags as every other helper.
+    for (const flag of ['--rm', '-i', '--read-only']) expect(args).toContain(flag);
+    expect(values(args, '--ulimit')).toEqual(['core=1']);
+    expect(values(args, '--security-opt')).toEqual(['no-new-privileges', `seccomp=${SECCOMP}`]);
+    // Each host folder is required.
+    expect(() => helper('test', { reportsDir: undefined })).toThrow(new TypeError('invalid reportsDir'));
+    expect(() => helper('test', { cipherDir: undefined })).toThrow(new TypeError('invalid cipherDir'));
+    expect(() => helper('test', { reportsDir: 'a\0b' })).toThrow(new TypeError('invalid reportsDir'));
+  });
+
+  test('build and unseal helpers do not get CHOWN', () => {
+    for (const args of [helper('build'), helper('unseal')]) expect(values(args, '--cap-add')).not.toContain('CHOWN');
+    for (const args of [build(), app()]) expect(values(args, '--cap-add')).toEqual([]);
   });
 
   test('only the helper adds DAC_OVERRIDE and only the helper has network none', () => {
