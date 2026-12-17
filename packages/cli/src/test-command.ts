@@ -124,8 +124,8 @@ async function runTest(
   ctx: TestContext,
 ): Promise<number> {
   const keyBuffers: Buffer[] = [];
-  /** The reports folder the helper was asked to write, until the host rename commits it. */
-  let partial: string | undefined;
+  /** `<dir>/<name>`: the reports folder this run asked the helper to write, until the host rename commits it. */
+  let base: string | undefined;
   let committed = false;
   try {
     // The same token purpose as a build: the source needs the DEKs and the name key (design 5.3 step 3, L4).
@@ -202,7 +202,7 @@ async function runTest(
     };
 
     const name = reportsDirName(deps.clock.now());
-    partial = join(reportsDir, `${name}.reports.partial`);
+    base = join(reportsDir, name);
     job.send('helper', `export ${code === 0 ? 'strict' : 'partial'} ${name}`);
     let exported;
     try {
@@ -239,13 +239,17 @@ async function runTest(
   } finally {
     for (const k of keyBuffers) k.fill(0);
     await job.cleanup();
-    // Not committed: the helper has ended (or was given up on), so the partial folder goes (design 5.3 step 12).
-    if (partial !== undefined && !committed) {
-      await removePartial(partial, {
+    // Not committed: the helper has ended (or was given up on), so the partial folder goes (design 5.3 step 12),
+    // and a `.reports` a cancelled commit could neither remove nor rename back while the helper held it.
+    // Both names are this run's own: `name` is random.
+    if (base !== undefined && !committed) {
+      const seams = {
         remove: p.commit?.remove ?? removeTreeNoFollow,
         now: p.commit?.now ?? (() => deps.clock.now()),
-        sleep: p.commit?.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
-      });
+        sleep: p.commit?.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))),
+      };
+      await removePartial(`${base}.reports.partial`, seams);
+      await removePartial(`${base}.reports`, seams);
     }
   }
 }

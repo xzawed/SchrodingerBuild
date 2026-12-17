@@ -481,6 +481,36 @@ describe('sbuild test', () => {
     expect(await readdir(outDir)).toEqual([]);
   });
 
+  test('a cancelled landed rename the commit could neither remove nor rename back is removed once the helper is gone', async () => {
+    let renames = 0;
+    let clock = 0;
+    let interrupt!: () => void;
+    const { h, outDir, run } = await setup(WITH_REPORTS, {
+      rename: async (from, to) => {
+        if (++renames === 1) {
+          // The rename lands, its result is lost, and Ctrl+C comes.
+          await rename(from, to);
+          interrupt();
+        }
+        // The rename back is refused too.
+        throw eperm();
+      },
+      // Held until the commit gave up: the helper still had the share.
+      remove: async (path) => {
+        if (renames < 2) throw eperm();
+        await rm(path, { recursive: true, force: true });
+      },
+      now: () => (clock += 1_000),
+      sleep: async () => undefined,
+    });
+    interrupt = () => h.interrupt();
+
+    expect(await run()).toBe(EXIT.INTERRUPTED);
+
+    expect(renames).toBe(2);
+    expect(await readdir(outDir)).toEqual([]);
+  });
+
   test('a partial folder the commit did not take is removed with retries while something holds it', async () => {
     let removals = 0;
     let clock = 0;
@@ -491,9 +521,10 @@ describe('sbuild test', () => {
       // One second an attempt: the rename spends its budget, the removal gets its own.
       now: () => (clock += 1_000),
       sleep: async () => undefined,
+      // As removeTreeNoFollow: a missing path is nothing to do. The partial folder is held twice.
       remove: async (path) => {
-        if (++removals <= 2) throw eperm();
-        await rm(path, { recursive: true });
+        if (path.endsWith('.partial') && ++removals <= 2) throw eperm();
+        await rm(path, { recursive: true, force: true });
       },
     });
     h.docker.onBuild = testRun(0, BOTH);
