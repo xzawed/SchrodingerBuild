@@ -745,6 +745,24 @@ test(
 );
 
 test(
+  'hasHead sees the real HEAD commit when a replace ref points it at a tree',
+  async () => {
+    const repo = await newRepo();
+    await put(repo, 'a.txt', 'one');
+    commitAll(repo, 'base');
+    const commit = git(repo, ['rev-parse', 'HEAD']).trim();
+    const tree = git(repo, ['rev-parse', 'HEAD^{tree}']).trim();
+    // `-f` lets the replacement be another type; `HEAD^{commit}` then fails to peel unless replace refs are ignored.
+    git(repo, ['replace', '-f', commit, tree]);
+    expect(gitStatus(repo, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])).toBe(1);
+    const ctx = await open(repo);
+    // A false here makes unstaging run `rm --cached` (the entry would go) and the commit check diff the empty tree.
+    expect(await hasHead(ctx)).toBe(true);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
   'a config hook whose name cannot be passed in -c stops the write',
   async () => {
     const repo = await newRepo();

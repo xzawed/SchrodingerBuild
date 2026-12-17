@@ -118,7 +118,7 @@ M11은 이 일을 컨테이너 창 안에서 끝내게 한다. 편집기에 익�
 
 **풀기:** HEAD가 있으면 한 번의 `git restore --staged --pathspec-from-file=- --pathspec-file-nul`, 없으면(첫 커밋 전) `git rm --cached -f -q --pathspec-from-file=- --pathspec-file-nul`이다(`-f`는 인덱스가 파일과도 다른 `AM` 항목 때문이다. `--cached`라 작업 트리는 건드리지 않는다). 한 번에 다 되거나 하나도 안 되는지는 스파이크 S1에서 잰다. 결과는 `{ unstaged, failed, refused }`.
 
-**[M11 구현]** 풀기의 git에도 상태·`diff-index`·`commit`과 같이 하위 명령 앞에 `--no-replace-objects`를 붙인다. `restore --staged`는 HEAD 트리를 읽는다. replace ref가 있으면 그 대체 blob을 인덱스에 넣고, 이어서 `--no-replace-objects` 커밋이 그 내용을 기록한다(2026-12-17, git 2.43).
+**[M11 구현]** 풀기의 git에도 상태·`diff-index`·`commit`과 같이 하위 명령 앞에 `--no-replace-objects`를 붙인다. `restore --staged`는 HEAD 트리를 읽는다. replace ref가 있으면 그 대체 blob을 인덱스에 넣고, 이어서 `--no-replace-objects` 커밋이 그 내용을 기록한다(2026-12-17, git 2.43). 풀기와 커밋이 HEAD가 있는지 읽는 `rev-parse --verify -q HEAD^{commit}`에도 붙인다. replace ref가 HEAD 커밋을 트리나 blob으로 바꾸면 "HEAD 없음"으로 읽혀, 풀기가 `rm --cached`로 항목을 지운다(Grok 검토, #264).
 
 **커밋:** 순서대로 확인하고 하나라도 맞지 않으면 git을 부르지 않는다.
 1. 마지막 상태가 쓸 수 있고 잘리지 않았다(`truncated`면 `too-many`. 1만 항목을 넘으면 호스트에서 커밋한다).

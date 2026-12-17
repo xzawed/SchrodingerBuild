@@ -579,9 +579,14 @@ export async function unstagePaths(ctx: GitContext, paths: readonly string[], he
   return { ok: run.code === 0 };
 }
 
-/** Whether HEAD names a commit (false before the first commit). Throws when git fails. */
+/**
+ * Whether HEAD names a commit (false before the first commit). Throws when git fails.
+ * `--no-replace-objects`: a replace ref may point the HEAD commit at a tree or a blob (`git replace -f`). Followed, the
+ * peel fails with 1, read as "no HEAD": unstaging would then drop the entry (`rm --cached`) and the commit check would
+ * diff the empty tree, while the state (without replace refs) still has HEAD.
+ */
 export async function hasHead(ctx: GitContext): Promise<boolean> {
-  const rev = await runGit(ctx, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
+  const rev = await runGit(ctx, ['--no-replace-objects', 'rev-parse', '--verify', '-q', 'HEAD^{commit}']);
   if (rev.code === 0) return true;
   if (rev.code === 1) return false;
   throw new GitOutputError('rev-parse');
