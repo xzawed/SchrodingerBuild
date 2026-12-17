@@ -217,7 +217,7 @@ describe('encodeFrame and decodeFrame', () => {
 
   test('REPORTS_NAME takes <UTC>-<8 hex> only', () => {
     expect(REPORTS_NAME.test('20261217T143000Z-0123abcd')).toBe(true);
-    for (const name of ['20261217T143000Z-0123ABCD', '20261217T143000Z-0123abc', '../x', '20261217T143000Z-0123abcd.reports', '20261217T143000Z-0123abcd\n', '2026-12-17T14:30:00Z-0123abcd', '']) {
+    for (const name of ['20261217T143000Z-0123ABCD', '20261217T143000Z-0123abc', '../x', '20261217T143000Z-0123abcd.reports', '20261217T143000Z-0123abcd\n', '20261217T143000Z-0123abcd\r', '20261217T143000Z-0123abcd\u2028', '2026-12-17T14:30:00Z-0123abcd', '']) {
       expect(REPORTS_NAME.test(name), JSON.stringify(name)).toBe(false);
     }
   });
