@@ -541,14 +541,14 @@ node scripts/e2e/m3b.mjs bare --name m11                          # 씨앗(m4-se
 node scripts/e2e/m3b.mjs clone-from --name a --from m11
 node scripts/e2e/m3b.mjs launch --profile m11c --queue scripts/e2e/m11/queue-01-a-c1-c5.json --clone "$env:TEMP\sbuild-e2e\m3b\clones\a"
 node scripts/e2e/m3b.mjs close-editor --profile m11c
+node scripts/e2e/m3b.mjs clone-from --name c --from m11              # 01이 push한 뒤, 02가 push하기 전
+node scripts/e2e/m3b.mjs launch --profile m11c --queue scripts/e2e/m11/queue-04-c-c4.json --clone "$env:TEMP\sbuild-e2e\m3b\clones\c"
+node scripts/e2e/m3b.mjs close-editor --profile m11c
 node scripts/e2e/m3b.mjs launch --profile m11c --queue scripts/e2e/m11/queue-02-a-c6-c7.json --clone "$env:TEMP\sbuild-e2e\m3b\clones\a"
 node scripts/e2e/m3b.mjs close-editor --profile m11c
 node scripts/e2e/m3b.mjs bare --name m11b
 node scripts/e2e/m3b.mjs clone-from --name b --from m11b
 node scripts/e2e/m3b.mjs launch --profile m11c --queue scripts/e2e/m11/queue-03-b-c8.json --clone "$env:TEMP\sbuild-e2e\m3b\clones\b"
-node scripts/e2e/m3b.mjs close-editor --profile m11c
-node scripts/e2e/m3b.mjs clone-from --name c --from m11              # 01이 push한 뒤
-node scripts/e2e/m3b.mjs launch --profile m11c --queue scripts/e2e/m11/queue-04-c-c4.json --clone "$env:TEMP\sbuild-e2e\m3b\clones\c"
 node scripts/e2e/m3b.mjs close-editor --profile m11c
 node scripts/e2e/m3b.mjs cleanup --profile m11c
 ```
@@ -557,18 +557,20 @@ node scripts/e2e/m3b.mjs cleanup --profile m11c
 - 스테이징·풀기·커밋은 제품의 컨테이너 명령(`sbuild.git.stage` …)을 하네스가 부른다. 여러 항목 고르기(C3)는 `file:` URI 여럿과 끝의 `{ group }`이다. 커밋 메시지는 `{ message }` 인자로 넘기고, 하네스는 메시지 칸에 글을 넣지 못한다(UI 쪽에서 닿지 않는다). 메시지 칸의 글이 남는 곳은 Task 1 S2가 같은 편집기·같은 API로 쟀고(`docs/operations/plaintext-locations.md`), C10은 그 줄을 S2로 갈음한다.
 - `gitOpen`의 `head`는 `sbuild.git.open`이 연 비교의 왼쪽이다. 그룹 없이 부르면 "변경" 행이 먼저라(`OPEN_ORDER`), 스테이징한 뒤 다시 고친 파일에서는 인덱스 판이다(C2). `index`는 `{ group: 'staged' }`로 부른 비교의 오른쪽(인덱스 판)이다. `gitQuickDiff`는 그 경로의 `sbuild-git:` 문서가 없을 때만 재므로 같은 파일의 `gitOpen`보다 먼저 둔다(C1은 `notes.txt`, C2는 `src/main.txt`).
 - 호스트 알림(커밋, 커밋 거절, 스테이징 일부 실패)은 `sbuild-ui`가 띄우므로 하네스가 본다(`waitFor messageShown`: `gitCommitted`, `gitCommitFailed`, `gitStageIncomplete`). 이 조건은 확장 호스트가 뜬 뒤 한 번이라도 뜬 것이라, 창마다 처음 뜨는 곳에만 둔다. 컨테이너 창이 띄우는 알림(이 창에서 멈춘 것)은 하네스가 보지 못한다.
-- C7의 평문 이름 파일, 작성자 없음, 서명과 C11의 `index.lock`은 호스트를 바꾸므로 같은 큐에서 되돌린다. 시험("what a queue plants, locks or sets on the host…")이 그 짝을 본다.
+- 04는 01이 push한 트리(커밋 4)를 기대하므로 02 앞에 돈다. 02는 C6 병합과 C7의 `main` 커밋을 push한다.
+- C7의 평문 이름 파일, 작성자 없음, 서명과 C11의 `index.lock`은 호스트를 바꾸므로 같은 큐에서 되돌린다. 작성자와 서명은 `--unset`하지 않고 드라이버의 클론 설정(`m3b.mjs`의 `CLONE_CONFIG`: `user.name sbuild-e2e`, `commit.gpgsign false`)으로 되돌린다. git 설정 키는 대소문자를 가리지 않아 `--unset commit.gpgSign`이 드라이버의 `commit.gpgsign false`를 지우고, 그 뒤의 커밋이 전역 이름과 전역 서명을 쓴다. 시험("what a queue plants, locks or sets on the host…")이 그 짝과 드라이버 값을 본다.
+- C7의 `hidden`은 호스트의 답이라 `uiGitCall commit staged`로 잰다. 호스트는 인덱스를 새로 읽고 요약값을 견주기 전에 숨은 행을 거절한다. 같은 상태에서 이 창의 커밋은 `unreadable-staged`다. 상태가 `add`를 보였는지는 개수로 알 수 없으므로(평문 이름 파일은 `add` 앞에도 `unreadable` 1이다) `add` 뒤에 `notes.txt`를 한 번 더 고치고, 그것을 보인 상태(`staged 1, changes 1, unreadable 1`)를 기다린 뒤 커밋한다.
 - C11의 평문 이름 호출(`uiGitCall stage plain`)은 인자 검사에서 `bad-args`다(경로마다 암호화된 이름이어야 한다). 호스트는 인자 검사에서 돌려준 답을 알리지 않는다(Task 3). 마지막 상태에 없는 경로(`clean`, 바뀌지 않은 추적 파일)는 `refused 1`과 `gitStageIncomplete` 알림이다.
-- C10의 검색은 git을 둘로 나눈다. 메시지 canary는 클론의 `.git`(커밋 객체, reflog, `COMMIT_EDITMSG`)과 push한 bare에 있는 것이 정상이라(사용자가 git에 쓴 것) git 밖의 대상에서만 찾고, git에 있다는 것은 `hostHead`의 `messageCanary`로 본다. 내용·이름 canary는 git에서도 0이어야 한다(암호문만 들어간다).
+- C10의 검색은 git을 둘로 나눈다. 메시지 canary는 클론의 `.git`(커밋 객체, reflog, `COMMIT_EDITMSG`)과 push한 bare에 있는 것이 정상이라(사용자가 git에 쓴 것) git 밖의 대상에서만 찾고, git에 있다는 것은 `hostHead`의 `messageCanary`로 본다. 클론과 bare는 `%TEMP%\sbuild-e2e\m3b` 아래에 있으므로 `temp` 대상은 클론 a·b·c의 `.git`과 `bare/m11.git`·`m11b.git`을 건너뛴다(`skipDirs`). 드라이버 폴더의 나머지는 그대로 찾는다. 호스트는 메시지를 표준 입력으로 넘기므로(`commit -F -`) 메시지를 파일에 쓰는 것은 git뿐이다. 내용·이름 canary는 git에서도 0이어야 한다(암호문만 들어간다).
 
 | 큐 | 창 | 재는 것 | 큐 앞에 할 것 |
 |---|---|---|---|
 | `queue-01-a-c1-c5` | A | 가져오기, 기준 커밋과 `push -u`(호스트). C1: `notes.txt` 고침 → 스테이징, `gitOpen index` 해시, `hostIndex staged 1, sameBytes`. C2: `src/main.txt` 스테이징 뒤 또 고침 → `staged 2, changes 1`, quick diff 원본·`index`·`head`(변경 행의 왼쪽)가 모두 스테이징한 판. C3: 풀기(`group: staged`), 둘 골라 스테이징, 모두 스테이징(추적 안 함, 변경), 모두 풀기, 그룹 없는 URI 넷(호스트 인덱스 개수를 단계마다). 내용 canary 줄과 이름 canary 파일을 함께 스테이징한다. C9+C4: `plantCommit` → canary 메시지 커밋 → `gitCommitted` 알림 → `hostHead parents 1, messageCanary, encryptedTree` → `markerCheck none` → 대조(호스트 `commit --allow-empty`) → `markerCheck some` → `unplantCommit` → push. C5: `src/old.txt` → `src/renamed.txt`(같은 내용) → 짝 스테이징(경로 2) → `staged 1, renamed 1` → 커밋 → 기록의 R 하나(양쪽 해시) → push | `bare --name m11`, `clone-from a` |
-| `queue-02-a-c6-c7` | A | C6: 가지 `m11-c6`과 `main`이 `src/main.txt` 2줄을 서로 고침 → `merge`(종료 1) → 합치기·둘 다 받기·해결 표시 → `staged 1` → 빈 메시지 커밋 → `hostHead parents 2`. C7: 스테이징 없음(`nothing-staged`), `uiGitCall commit staged`(0 64자 요약값, `changed`, `gitCommitFailed`), 평문 이름 파일을 호스트에서 스테이징(`hidden`), 작성자 없음(`user.name ""`, `no-identity`), 서명(`commit.gpgSign true`, `signing`). 뒤의 `hostHead parents 2`와 `hostIndex staged 1`이 커밋이 생기지 않았음을 본다. C11: `uiGitCall stage clean`(`refused 1`, `gitStageIncomplete`)과 `plain`(`bad-args`), `lockIndex` 동안 스테이징 `failed 1`·커밋 `failed`·인덱스 그대로. C7 rebase: 가지 `m11-c7`을 `main`에 rebase(종료 1, `%41.txt` 충돌) → 스테이징 `{ error: operation }`, 커밋 `operation`, `rebase --abort`가 0으로 끝난다(rebase가 그대로였다). `stopEditing` 뒤 C10 검색 | `close-editor` |
+| `queue-02-a-c6-c7` | A | C6: 가지 `m11-c6`과 `main`이 `src/main.txt` 2줄을 서로 고침 → `merge`(종료 1) → 합치기·둘 다 받기·해결 표시 → `staged 1` → 빈 메시지 커밋 → `hostHead parents 2`. C7: 스테이징 없음(`nothing-staged`), `uiGitCall commit staged`(0 64자 요약값, `changed`, `gitCommitFailed`), 평문 이름 파일을 호스트에서 스테이징(`uiGitCall commit staged` → `hidden`, 한 번 더 고친 상태 뒤 이 창의 커밋 → `unreadable-staged`), 작성자 없음(`user.name ""`, `no-identity`, `sbuild-e2e`로 되돌림), 서명(`commit.gpgsign true`, `signing`, `false`로 되돌림). 뒤의 `hostHead parents 2`와 `hostIndex staged 1`이 커밋이 생기지 않았음을 본다. C11: `uiGitCall stage clean`(`refused 1`, `gitStageIncomplete`)과 `plain`(`bad-args`), `lockIndex` 동안 스테이징 `failed 1`·커밋 `failed`·인덱스 그대로. C7 rebase: 가지 `m11-c7`을 `main`에 rebase(종료 1, `%41.txt` 충돌) → 스테이징 `{ error: operation }`, 커밋 `operation`, `rebase --abort`가 0으로 끝난다(rebase가 그대로였다). `stopEditing` 뒤 C10 검색 | `close-editor` |
 | `queue-03-b-c8` | B | 커밋 없는 클론에 가져오기. C8: 스테이징(`untracked`), 풀기(HEAD가 없어 호스트가 `rm --cached`), 모두 스테이징, canary 메시지로 첫 커밋 → `hostHead parents 0, messageCanary, encryptedTree`. `stopEditing` 뒤 C10 검색(메시지 canary) | `bare --name m11b`, `clone-from b` |
-| `queue-04-c-c4` | C | C4의 다른 클론: 01이 push한 것을 받은 새 클론에서 `notes.txt`, `src/main.txt`, `%41.txt`, `src/renamed.txt`의 해시, `src/old.txt` 없음(`containerCheck`), 기록 4커밋 | 01 뒤 `clone-from c` |
+| `queue-04-c-c4` | C | C4의 다른 클론: 01이 push한 것을 받은 새 클론에서 `notes.txt`, `src/main.txt`, `%41.txt`, `src/renamed.txt`의 해시, `src/old.txt` 없음(`containerCheck`), 기록 4커밋 | 01 뒤, 02 앞에 `clone-from c` |
 
-**멈췄을 때 걷기(클론에서, 큐가 되돌리지 못하고 멈춘 경우):** `unplantCommit`과 `unlockIndex`, `unplantPlainFile`을 한 단계짜리 큐로 돌리거나, 손으로 `.git/hooks`의 `pre-commit`·`prepare-commit-msg`·`commit-msg`·`post-commit` 가운데 둘째 줄이 `# sbuild-dev M11 plant`인 것과 `index.lock`(내용이 `sbuild-dev M11 lock`)을 지운다. `git config --local --unset core.editor`, `gpg.program`(값이 표식 스크립트일 때), `user.name`, `commit.gpgSign`. 클론 맨 위의 `m11-plain.txt`가 인덱스에 있으면 `git rm --cached -- m11-plain.txt` 뒤 지운다. 이것이 남아 있으면 세션 끝 클론 검사가 낯선 항목으로 본다. rebase가 남았으면 `git rebase --abort`.
+**멈췄을 때 걷기(클론에서, 큐가 되돌리지 못하고 멈춘 경우):** `unplantCommit`과 `unlockIndex`, `unplantPlainFile`을 한 단계짜리 큐로 돌리거나, 손으로 `.git/hooks`의 `pre-commit`·`prepare-commit-msg`·`commit-msg`·`post-commit` 가운데 둘째 줄이 `# sbuild-dev M11 plant`인 것과 `index.lock`(내용이 `sbuild-dev M11 lock`)을 지운다. `git config --local --unset core.editor`, `gpg.program`(값이 표식 스크립트일 때). 작성자와 서명은 지우지 말고 드라이버 값으로 되돌린다: `git config --local user.name sbuild-e2e`, `git config --local commit.gpgsign false`. 클론 맨 위의 `m11-plain.txt`가 인덱스에 있으면 `git rm --cached -- m11-plain.txt` 뒤 지운다. 이것이 남아 있으면 세션 끝 클론 검사가 낯선 항목으로 본다. rebase가 남았으면 `git rebase --abort`.
 
 ### M11 단계
 
@@ -578,12 +580,13 @@ node scripts/e2e/m3b.mjs cleanup --profile m11c
 | `gitStageAll {group: changes \| untracked}`·`gitUnstageAll {group: staged}` | 묶음 머리의 인자 `{ id: group }`으로 부른다 | 같음 |
 | `gitCommit {message? \| canary?, expect, detached?, timeoutMs}` | `sbuild.git.commit({ message })`. `canary`면 `M11 <m11CanaryMessage>`, `message`가 없으면 빈 메시지(병합의 메시지). `expect`는 결과 코드(`committed`와 호스트·이 창의 거절 코드), `detached`는 `committed`일 때만 | 결과 코드, `detached`, `canary`·`empty`(참·거짓). 메시지와 커밋 ID는 남기지 않는다 |
 | `uiGitCall {command, pick, expect}` | 하네스가 `UI_GIT.stage`(`plain`: 평문 이름 `plain.txt`, `clean`: 호스트 `git ls-files -z`의 첫 경로)나 `UI_GIT.commit`(`staged`: 0 64자 요약값과 메시지 `M11 stale`)을 직접 부른다 | 개수나 거절 코드 |
-| `hostIndex {staged, sameBytes?}` | 호스트 `git diff --cached --name-only -z`의 개수. `sameBytes`면 지움이 아닌 스테이징 항목마다 인덱스 blob ID가 클론 파일 바이트의 blob ID와 같은지(`markerCheck`와 같은 방식) | `staged`, `blobs`, `same`, `sameBytes` |
+| `hostIndex {staged, sameBytes?}` | 호스트 `git diff --cached --name-only -z --diff-filter=u`의 개수(병합되지 않은 경로는 "병합 충돌" 묶음이라 뺀다). `sameBytes`면 지움이 아닌 스테이징 항목마다 인덱스 blob ID가 클론 파일 바이트의 blob ID와 같은지(`markerCheck`와 같은 방식) | `staged`, `blobs`, `same`, `sameBytes` |
 | `hostHead {parents, messageCanary?, encryptedTree?}` | `git cat-file commit HEAD`의 부모 수(0–2), 메시지에 메시지 canary가 있는지, `git ls-tree -r --name-only HEAD`의 이름 조각이 모두 `isEncryptedName`인지 | 부모 수, `messageCanary`, `treePaths`, `plainTreePaths` |
-| `lockIndex`·`unlockIndex` | `<git dir>/index.lock`을 배타적으로 만든다(이미 있으면 실패). 지우기는 내용이 `INDEX_LOCK_TEXT`인 것만 | `locked`, 오류 이름 |
+| `lockIndex`·`unlockIndex` | `<git dir>/index.lock`을 배타적으로 만든다(이미 있으면 실패). 지우기는 내용이 `INDEX_LOCK_TEXT`인 것만 | `locked`, 오류 코드 |
 | `plantCommit`·`unplantCommit` | 클론 훅 폴더의 훅 넷과 `core.editor`·`gpg.program`(스크립트는 표식 폴더 옆 `m11-gpg.sh`)에 표식을 둔다. 하나라도 있으면 `AlreadyThere`. 걷기는 서명이 있는 것과 심은 값 그대로인 설정만 | `planted`, `parts`, `kept`(서명이 없어 남긴 훅) |
 | `plantPlainFile`·`unplantPlainFile` | 클론 맨 위에 `m11-plain.txt`를 만든다(있으면 실패). 지우기는 내용이 심은 그대로일 때만 | `planted` |
 
+- 잠금, 평문 이름 파일, 훅과 gpg 스크립트의 파일 쪽은 `packages/ext-ui/src/dev-plant.ts`(vscode 없음)에 있고, `test/dev-plant.test.ts`가 임시 폴더에서 남의 것을 남기는지 잰다.
 - `gitSummary`의 `expect`에 `staged`("스테이징된 변경"의 행 수)를, `gitOpen`의 `side`에 `index`를, `secretScan`에 `m11CanaryMessage`(`sha256(<씨앗>:m11-message)`의 hex, 내용 바늘)를, `hostGit`에 `restore`를 더했다. `hostGit`의 둘째 인자부터는 빈 문자열을 받는다(`config --local user.name ""`).
 - C12: 지난 큐에서 호스트가 스테이징한 뒤 커밋 전의 단계 셋을 고쳤다(M4 01의 `add -A` 뒤 `staged 7, changes 0`, 그 큐의 quick diff를 `add -A` 앞으로, M10 03의 R7 `staged 2, changes 0`). 시험("M11 C12: the old queues count what the host staged")이 지난 큐에서 호스트의 `add`·`rm`·`mv`와 커밋 사이 `changes`를 보는 `gitSummary`가 `staged`도 보는지 확인한다.
 

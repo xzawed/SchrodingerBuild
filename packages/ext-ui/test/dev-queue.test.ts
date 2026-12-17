@@ -3404,6 +3404,13 @@ describe('M11 harness steps (Task 7)', () => {
   });
 });
 
+// The clone settings scripts/e2e/m3b.mjs (CLONE_CONFIG) gives every measured clone, lower-case keys.
+const DRIVER_CLONE_CONFIG: ReadonlyArray<[string, string]> = [
+  ['user.name', 'sbuild-e2e'],
+  ['user.email', 'sbuild-e2e@example.invalid'],
+  ['commit.gpgsign', 'false'],
+];
+
 describe('M11 queue templates', () => {
   const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm11');
   const files = existsSync(dir) ? readdirSync(dir).filter((f) => /^queue-.*\.json$/.test(f)).sort() : [];
@@ -3449,12 +3456,36 @@ describe('M11 queue templates', () => {
         if (first < 0) continue;
         expect(q.steps.findIndex((s, i) => i > first && s.step === off), `${f} ${on}`).toBeGreaterThan(first);
       }
-      for (const key of ['user.name', 'user.email', 'commit.gpgSign']) {
-        const set = q.steps.findIndex((s) => s.step === 'hostGit' && s.args[0] === 'config' && s.args.includes(key) && !s.args.includes('--unset'));
-        if (set < 0) continue;
-        const unset = q.steps.findIndex((s, i) => i > set && s.step === 'hostGit' && s.args[0] === 'config' && s.args.includes('--unset') && s.args.includes(key));
-        expect(unset, `${f} ${key}`).toBeGreaterThan(set);
+      // The driver's own clone settings (m3b.mjs CLONE_CONFIG) are put back, never unset: unset leaves the global ones
+      // (a real name in a pushed commit, global signing). git keys are case-insensitive.
+      const configs = q.steps.flatMap((s, i) =>
+        s.step === 'hostGit' && s.args[0] === 'config' ? [{ i, args: s.args.slice(1).filter((a) => a !== '--local') }] : [],
+      );
+      for (const [key, driver] of DRIVER_CLONE_CONFIG) {
+        const own = configs.filter((c) => c.args.some((a) => a.toLowerCase() === key));
+        expect(own.filter((c) => c.args.includes('--unset')), `${f} ${key}`).toEqual([]);
+        const last = own.at(-1);
+        if (last !== undefined) expect(last.args, `${f} ${key}`).toEqual([last.args[0], driver]);
       }
+    }
+  });
+  it('the driver still sets the clone settings the queues put back', () => {
+    const m3b = readFileSync(join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b.mjs'), 'utf8');
+    for (const [key, value] of DRIVER_CLONE_CONFIG) expect(m3b.toLowerCase()).toContain(`['${key}', '${value}']`);
+  });
+  it('the C10 message scan leaves out only the clones\' git folders and the bare repositories under the temp folder', () => {
+    const scans = parsed().flatMap(({ f, q }) =>
+      q.steps.flatMap((s) => (s.step === 'secretScan' && s.values.includes('m11CanaryMessage') ? [{ f, s }] : [])),
+    );
+    expect(scans.length).toBe(2);
+    for (const { f, s } of scans) {
+      expect(s.targets.some((t) => t.kind === 'git'), f).toBe(false);
+      const temp = s.targets.find((t) => t.kind === 'path' && t.label === 'temp');
+      const skip = temp?.kind === 'path' ? temp.options?.skipDirs ?? [] : [];
+      for (const clone of ['a', 'b', 'c']) expect(skip, f).toContain(`sbuild-e2e/m3b/clones/${clone}/.git`);
+      expect(skip, f).toContain('sbuild-e2e/m3b/bare/m11.git');
+      // Nothing outside git is left out besides the profiles (scanned as their own targets).
+      for (const dir of skip) expect(dir === 'sbuild-e2e/profiles' || /^sbuild-e2e\/m3b\/(clones\/[a-z]+\/\.git|bare\/[a-z0-9]+\.git)$/.test(dir), `${f} ${dir}`).toBe(true);
     }
   });
   it('a markerCheck follows the plant, with commits in between (C9)', () => {
@@ -3478,9 +3509,10 @@ describe('M11 queue templates', () => {
     expect(has((s) => s.step === 'hostHead' && s.messageCanary === true && s.encryptedTree === true)).toBe(true); // C4
     expect(has((s) => s.step === 'gitSummary' && s.expect.staged !== undefined && s.expect.renamed !== undefined && s.expect.renamed > 0)).toBe(true); // C5
     expect(has((s) => s.step === 'hostHead' && s.parents === 2)).toBe(true); // C6
-    for (const code of ['operation', 'nothing-staged', 'hidden', 'no-identity', 'signing']) {
+    for (const code of ['operation', 'nothing-staged', 'unreadable-staged', 'no-identity', 'signing']) {
       expect(has((s) => s.step === 'gitCommit' && s.expect === code), code).toBe(true); // C7
     }
+    expect(has((s) => s.step === 'uiGitCall' && s.command === 'commit' && s.expect.reason === 'hidden')).toBe(true); // C7 hidden
     expect(has((s) => s.step === 'gitStage' && 'error' in s.expect && s.expect.error === 'operation')).toBe(true); // C7
     expect(has((s) => s.step === 'uiGitCall' && s.pick === 'staged')).toBe(true); // C7 changed
     expect(has((s) => s.step === 'markerCheck')).toBe(true); // C9

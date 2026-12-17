@@ -248,7 +248,12 @@
             "maxFileBytes": 268435456,
             "locations": true,
             "skipDirs": [
-              "sbuild-e2e/profiles"
+              "sbuild-e2e/profiles",
+              "sbuild-e2e/m3b/clones/a/.git",
+              "sbuild-e2e/m3b/clones/b/.git",
+              "sbuild-e2e/m3b/clones/c/.git",
+              "sbuild-e2e/m3b/bare/m11.git",
+              "sbuild-e2e/m3b/bare/m11b.git"
             ]
           }
         },

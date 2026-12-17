@@ -334,9 +334,34 @@
       "window": "container"
     },
     {
+      "step": "uiGitCall",
+      "command": "commit",
+      "pick": "staged",
+      "expect": {
+        "reason": "hidden"
+      },
+      "window": "container"
+    },
+    {
+      "step": "writeFile",
+      "path": "notes.txt",
+      "content": "notes c7 hidden\n",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "staged": 1,
+        "changes": 1,
+        "unreadable": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
       "step": "gitCommit",
       "message": "m11 c7 hidden",
-      "expect": "hidden",
+      "expect": "unreadable-staged",
       "timeoutMs": 150000,
       "window": "container"
     },
@@ -353,6 +378,16 @@
     },
     {
       "step": "unplantPlainFile",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "staged": 1,
+        "changes": 1,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
       "window": "container"
     },
     {
@@ -377,8 +412,8 @@
       "args": [
         "config",
         "--local",
-        "--unset",
-        "user.name"
+        "user.name",
+        "sbuild-e2e"
       ],
       "window": "container"
     },
@@ -387,7 +422,7 @@
       "args": [
         "config",
         "--local",
-        "commit.gpgSign",
+        "commit.gpgsign",
         "true"
       ],
       "window": "container"
@@ -404,8 +439,8 @@
       "args": [
         "config",
         "--local",
-        "--unset",
-        "commit.gpgSign"
+        "commit.gpgsign",
+        "false"
       ],
       "window": "container"
     },
@@ -940,7 +975,12 @@
             "maxFileBytes": 268435456,
             "locations": true,
             "skipDirs": [
-              "sbuild-e2e/profiles"
+              "sbuild-e2e/profiles",
+              "sbuild-e2e/m3b/clones/a/.git",
+              "sbuild-e2e/m3b/clones/b/.git",
+              "sbuild-e2e/m3b/clones/c/.git",
+              "sbuild-e2e/m3b/bare/m11.git",
+              "sbuild-e2e/m3b/bare/m11b.git"
             ]
           }
         },

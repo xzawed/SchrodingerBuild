@@ -19,6 +19,16 @@ import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { untitledDrafts } from './end-session.js';
 import { valueEquals, variableEquals } from './dev-debug.js';
 import { formatLogLine } from './dev-log.js';
+import {
+  commitPlantThere,
+  lockIndexFile,
+  plantPlainFileIn,
+  plantedCommitHooks,
+  removeCommitPlant,
+  unlockIndexFile,
+  unplantPlainFileIn,
+  writeCommitPlant,
+} from './dev-plant.js';
 import { httpGetBody, portCheckOk, waitForBody } from './dev-port.js';
 import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
 import {
@@ -39,21 +49,15 @@ import {
 } from './dev-scan.js';
 import {
   CANARY_SECRET_KEY,
-  COMMIT_PLANT_HOOKS,
   DEV_PREFIX,
-  INDEX_LOCK_TEXT,
-  PLAIN_FILE_NAME,
-  PLAIN_FILE_TEXT,
   UI_GIT_PLAIN_NAME,
   UI_GIT_STALE_MESSAGE,
   commitObjectFacts,
   commitPlant,
   commitStepMessage,
   commitStepResult,
-  isPlantedCommitFile,
   m11MessageCanary,
   nulPaths,
-  ownsIndexLock,
   uiGitCallResult,
   writeStepArgs,
   writeStepResult,
@@ -3057,12 +3061,13 @@ class Harness {
     const opened = await this.cloneGit();
     if ('error' in opened) return { ok: false, error: opened.error };
     const { clone, git } = opened;
-    const names = await runGit(git, ['--no-optional-locks', 'diff', '--cached', '--name-only', '-z', '--no-renames'], { maxBuffer: CACHED_RAW_MAX_BUFFER });
+    // `u` leaves out unmerged paths: during a conflict they are the conflicts group, not staged (C7 rebase).
+    const names = await runGit(git, ['--no-optional-locks', 'diff', '--cached', '--name-only', '-z', '--no-renames', '--diff-filter=u'], { maxBuffer: CACHED_RAW_MAX_BUFFER });
     if (names.code !== 0) return { ok: false, error: 'GitFailed' };
     const staged = nulPaths(names.stdout).length;
     const result: Result = { ok: staged === step.staged, staged, expectStaged: step.staged };
     if (step.sameBytes !== true) return result;
-    const raw = await runGit(git, ['--no-optional-locks', 'diff', '--cached', '--raw', '-z', '--no-renames', '--no-abbrev'], { maxBuffer: CACHED_RAW_MAX_BUFFER });
+    const raw = await runGit(git, ['--no-optional-locks', 'diff', '--cached', '--raw', '-z', '--no-renames', '--no-abbrev', '--diff-filter=u'], { maxBuffer: CACHED_RAW_MAX_BUFFER });
     const blobs = raw.code === 0 ? parseCachedRaw(raw.stdout) : undefined;
     if (blobs === undefined) return { ...result, ok: false, error: 'GitFailed' };
     let same = 0;
@@ -3120,23 +3125,14 @@ class Harness {
   private async lockIndex(): Promise<Result> {
     const lock = await this.indexLockPath();
     if (lock === undefined) return { ok: false, error: 'NoGitDir' };
-    try {
-      await writeFile(lock, INDEX_LOCK_TEXT, { flag: 'wx' });
-    } catch (err) {
-      return { ok: false, error: errorName(err) };
-    }
-    return { ok: true, locked: true };
+    return lockIndexFile(lock);
   }
 
   /** Removes the index lock only when it is the one `lockIndex` wrote. */
   private async unlockIndex(): Promise<Result> {
     const lock = await this.indexLockPath();
     if (lock === undefined) return { ok: false, error: 'NoGitDir' };
-    const info = await lstat(lock).catch(() => undefined);
-    if (info === undefined) return { ok: true, locked: false };
-    if (!info.isFile() || !ownsIndexLock(await readFile(lock, 'utf8').catch(() => undefined))) return { ok: false, locked: true, error: 'NotOurs' };
-    await rm(lock, { force: true });
-    return { ok: true, locked: false };
+    return unlockIndexFile(lock);
   }
 
   /** Outside every clone, beside the marker folder (like M9's). */
@@ -3147,12 +3143,7 @@ class Harness {
   /** C9's parts in this clone: how many of the hooks and config values are as `plantCommit` wrote them. */
   private async commitPlantedParts(clone: string, hooks: string): Promise<number> {
     const plant = commitPlant(this.markerDir, this.commitGpgScript);
-    let parts = 0;
-    for (const [name, text] of plant.hooks) {
-      const path = join(hooks, name);
-      const info = await lstat(path).catch(() => undefined);
-      if (info?.isFile() === true && (await readFile(path, 'utf8').catch(() => undefined)) === text) parts += 1;
-    }
+    let parts = await plantedCommitHooks(hooks, plant);
     for (const [key, value] of plant.config) if ((await this.localConfig(clone, key)) === value) parts += 1;
     return parts;
   }
@@ -3164,18 +3155,11 @@ class Harness {
     const hooks = await this.hooksFolder(clone);
     if (hooks === undefined) return { ok: false, error: 'NoHooksFolder' };
     const plant = commitPlant(this.markerDir, this.commitGpgScript);
-    const exists = (path: string) => lstat(path).then(
-      () => true,
-      (err: unknown) => !isMissing(err),
-    );
-    let there = await exists(this.commitGpgScript);
-    for (const name of COMMIT_PLANT_HOOKS) there ||= await exists(join(hooks, name));
+    let there = await commitPlantThere(hooks, this.commitGpgScript);
     for (const [key] of plant.config) there ||= (await this.localConfig(clone, key)) !== undefined;
     if (there) return { ok: false, error: 'AlreadyThere' };
     await mkdir(this.markerDir, { recursive: true });
-    await writeFile(this.commitGpgScript, plant.gpgScript, { mode: 0o755 });
-    await mkdir(hooks, { recursive: true });
-    for (const [name, text] of plant.hooks) await writeFile(join(hooks, name), text, { mode: 0o755 });
+    await writeCommitPlant(hooks, this.commitGpgScript, plant);
     let configured = true;
     for (const [key, value] of plant.config) {
       configured &&= (await exitCodeOf(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'config', '--local', key, value], undefined, CHECK_TIMEOUT_MS)) === 0;
@@ -3196,15 +3180,7 @@ class Harness {
       if ((await this.localConfig(clone, key)) !== value) continue;
       await exitCodeOf(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'config', '--local', '--unset', key], undefined, CHECK_TIMEOUT_MS);
     }
-    let kept = 0;
-    for (const name of COMMIT_PLANT_HOOKS) {
-      const path = join(hooks, name);
-      const info = await lstat(path).catch(() => undefined);
-      if (info === undefined) continue;
-      if (info.isFile() && isPlantedCommitFile(await readFile(path, 'utf8').catch(() => undefined))) await rm(path, { force: true });
-      else kept += 1;
-    }
-    if (isPlantedCommitFile(await readFile(this.commitGpgScript, 'utf8').catch(() => undefined))) await rm(this.commitGpgScript, { force: true });
+    const { kept } = await removeCommitPlant(hooks, this.commitGpgScript);
     const parts = await this.commitPlantedParts(clone, hooks);
     return { ok: parts === 0, planted: parts > 0, parts, kept };
   }
@@ -3213,24 +3189,14 @@ class Harness {
   private async plantPlainFile(): Promise<Result> {
     const clone = this.cloneHere();
     if (clone === undefined) return { ok: false, error: 'NoClone' };
-    try {
-      await writeFile(join(clone, PLAIN_FILE_NAME), PLAIN_FILE_TEXT, { flag: 'wx' });
-    } catch (err) {
-      return { ok: false, error: errorName(err) };
-    }
-    return { ok: true, planted: true };
+    return plantPlainFileIn(clone);
   }
 
   /** Removes the plaintext-named file only when it holds what `plantPlainFile` wrote. */
   private async unplantPlainFile(): Promise<Result> {
     const clone = this.cloneHere();
     if (clone === undefined) return { ok: false, error: 'NoClone' };
-    const path = join(clone, PLAIN_FILE_NAME);
-    const info = await lstat(path).catch(() => undefined);
-    if (info === undefined) return { ok: true, planted: false };
-    if (!info.isFile() || (await readFile(path, 'utf8').catch(() => undefined)) !== PLAIN_FILE_TEXT) return { ok: false, planted: true, error: 'NotOurs' };
-    await rm(path, { force: true });
-    return { ok: true, planted: false };
+    return unplantPlainFileIn(clone);
   }
 
   /** Counts the marker files by kind and removes them. */
