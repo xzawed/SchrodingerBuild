@@ -429,6 +429,16 @@
       "window": "container"
     },
     {
+      "step": "gitSummary",
+      "expect": {
+        "staged": 4,
+        "changes": 0,
+        "untracked": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
       "step": "gitStageAll",
       "group": "untracked",
       "expect": {

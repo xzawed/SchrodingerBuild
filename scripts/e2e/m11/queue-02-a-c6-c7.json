@@ -176,6 +176,25 @@
       "window": "container"
     },
     {
+      "step": "waitFor",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "src/main.txt",
+        "sha256": "4c5cb005bccdda8c40abb2f7839fa4f12a919b850dbe1d9beeba0ba102408195"
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "docMatchesDisk",
+        "path": "src/main.txt"
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
       "step": "acceptConflicts",
       "path": "src/main.txt",
       "which": "both",
@@ -606,6 +625,15 @@
     {
       "step": "hostHead",
       "parents": 2,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "staged": 1,
+        "changes": 1
+      },
+      "timeoutMs": 180000,
       "window": "container"
     },
     {
