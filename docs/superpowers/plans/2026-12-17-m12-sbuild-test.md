@@ -18,7 +18,7 @@
 
 **Tech Stack:** Node 22, TypeScript ESM, Vitest, pnpm, esbuild, Docker Desktop(WSL2), 실제 Docker 시험(`SBUILD_DOCKER_TESTS=1`). 해시는 Node 내장 `crypto`(SHA-256). 새 npm 의존성은 없다. 감시(Go)는 바꾸지 않는다.
 
-**Spec:** `docs/superpowers/specs/2026-12-17-m12-sbuild-test-design.md`(요청자 승인 2026-12-17). 상위는 로드맵 7장 W10 순서 6, M3-A 설계. 이 계획은 M12 설계의 절 번호로 근거를 단다. Grok 계획 검토(MUST 7·SHOULD 9·NIT 5)를 반영했다: 작업마다 타입 검사가 통과하도록 `Frame` 분기를 Task 3으로, Windows의 열기 플래그, 시한·예산·확정 실패 시험의 이음매, 통합 시험의 호스트 소유자, 리포트 오류의 `reports[N]` 문구, 버퍼된 `exported` 시험의 방법, `parseArgs` 연결 시험, 두 번째 Ctrl+C, Go 예제의 폴더, CI 목록과 잡 시간.
+**Spec:** `docs/superpowers/specs/2026-12-17-m12-sbuild-test-design.md`(요청자 승인 2026-12-17). 상위는 로드맵 7장 W10 순서 6, M3-A 설계. 이 계획은 M12 설계의 절 번호로 근거를 단다. Grok 계획 검토(MUST 7·SHOULD 9·NIT 5)와 재검토의 NIT 3(열기 플래그 표기, Task 3 시험 명령, 두 번째 Ctrl+C 시험이 경주 없이도 통과함)을 반영했다: 작업마다 타입 검사가 통과하도록 `Frame` 분기를 Task 3으로, Windows의 열기 플래그, 시한·예산·확정 실패 시험의 이음매, 통합 시험의 호스트 소유자, 리포트 오류의 `reports[N]` 문구, 버퍼된 `exported` 시험의 방법, `parseArgs` 연결 시험, 두 번째 Ctrl+C, Go 예제의 폴더, CI 목록과 잡 시간.
 
 | Task | 무엇 | 설계 |
 |---|---|---|
@@ -212,7 +212,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     - `hashes`는 `{sha256('hello'), sha256('x')}`(2개)다.
     - `record`를 주지 않으면 기록이 없다. 해시를 구해도 쓴 파일의 내용은 그대로다.
   - `helper-main.test.ts`: `a test frame is refused until the test mode exists`: `test` 틀 → `error` `BAD_FRAME`, 종료 1. Task 5가 이 시험을 `test` 모드 시험으로 바꾼다.
-- [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter @sbuild/cli test test/helper-frame.test.ts test/helper-tree.test.ts` → FAIL.
+- [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter @sbuild/cli test test/helper-frame.test.ts test/helper-tree.test.ts test/helper-main.test.ts` → FAIL.
 - [ ] **Step 3: 구현.** 해시는 `plaintext.fill(0)` 앞에서 `createHash('sha256')`로 계산한다. `checkJson`에 `mode === 'test'` 분기를 더한다(`keyCount === deks.length + 1`). `unseal`을 `else`로 받는 곳을 모두 `mode`로 가른다: `frame.ts`의 `toWire`, `decodeFrame`, `zeroFrameKeys`, `helper/main.ts`의 `runHelper`(`else if (f.mode === 'unseal')`, `test`는 Task 5까지 `HelperError('BAD_FRAME')`).
 - [ ] **Step 4: 통과를 본다.** 같은 명령 → PASS. `pnpm --filter @sbuild/cli typecheck` 통과.
 - [ ] **Step 5: 커밋과 PR.** `feat(cli): M12 Task 3 도우미 test 키 틀과 풀기 기록`.
@@ -267,7 +267,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   5. `TOO_MANY`.
   6. 이름(`BAD_NAME`).
   7. `FROM_SOURCE`.
-  8. 파일마다 `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`로 열고 `fstat`: 일반 파일이 아니면 `NOT_REGULAR`, `nlink !== 1`이면 `LINKED`, 크기를 넘으면 `TOO_BIG`. 그다음 읽기와 `SOURCE_COPY`. 파일 사이마다 신호를 본다.
+  8. 파일마다 `O_RDONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0)`로 열고 `fstat`: 일반 파일이 아니면 `NOT_REGULAR`, `nlink !== 1`이면 `LINKED`, 크기를 넘으면 `TOO_BIG`. 그다음 읽기와 `SOURCE_COPY`. 파일 사이마다 신호를 본다.
   9. 합계 `TOO_BIG`.
 - [ ] **Step 4: 통과를 본다.** 같은 명령 → PASS(Windows에서는 posix 시험이 건너뛰어진다). `node scripts/test-linux.mjs` → `@sbuild/cli`에 실패·건너뜀 없음.
 - [ ] **Step 5: 커밋과 PR.** `feat(cli): M12 Task 4 리포트 고르기와 거름`.
@@ -313,8 +313,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `writeReports`:
     - 열기 플래그는 "계획에서 정한 값"대로 `?? 0`이다.
     - `mkdir`(재귀 없음). `EEXIST`를 포함해 실패하면 지우지 않고 `WRITE_FAILED`다.
-    - `owner`가 있으면 폴더를 `O_RDONLY|O_DIRECTORY|O_NOFOLLOW`로 열어 `chmod(0o700)`과 `chown`을 설명자로 한다. 없으면 `mkdir`의 모드 뒤 경로로 `chmod(0o700)`한다(Windows의 Docker Desktop은 uid가 없다).
-    - 파일은 `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW`, `0o600`으로 연다. 설명자로 `chown`한 뒤 쓴다.
+    - `owner`가 있으면 폴더를 `O_RDONLY | (O_DIRECTORY ?? 0) | (O_NOFOLLOW ?? 0)`로 열어 `chmod(0o700)`과 `chown`을 설명자로 한다. 없으면 `mkdir`의 모드 뒤 경로로 `chmod(0o700)`한다(Windows의 Docker Desktop은 uid가 없다).
+    - 파일은 `O_WRONLY | O_CREAT | O_EXCL | (O_NOFOLLOW ?? 0)`, `0o600`으로 연다. 설명자로 `chown`한 뒤 쓴다.
     - 만든 뒤의 실패와 멈춤은 `removeTreeNoFollow` 뒤에 던진다.
   - `main.ts`의 `test` 모드:
     - `decryptTree({ record })` 뒤 키를 지우고 `ready`를 보낸다.
@@ -404,7 +404,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `a session that ends during the test exits 3 and sends no export`.
   - `an exported event read after the cancel does not commit and the partial folder is removed`: `helperOverride`가 `.partial`을 만들고 `exported`를 쓴 뒤 끝나지 않는다. CLI가 `settle`에서 기다리는 동안 Ctrl+C를 누른다. `holdHelperInput`은 표준입력이 끝날 때만 풀려 이 순서를 만들지 못한다.
   - `a rename that never succeeds fails the export: 1 after a passing test, the test's code after a failing one, and no folder is left`: `p.commit`의 `rename`이 늘 `EPERM`을 던지고 `sleep`·`now`가 예산을 바로 넘긴다.
-  - `a second Ctrl+C ends at once`: 빌드의 `job.forced` 경주(`build-command.ts`의 `buildCommand`)를 그대로 쓴다.
+  - `a second Ctrl+C ends at once`: `build-command.test.ts`의 같은 시험처럼 시험 컨테이너가 끝나지 않고(`onBuild`가 돌아오지 않음) `stopHangs`다. 또는 `p.commit.sleep`이 돌아오지 않는다. 두 번 누르면 130이고, `settle`의 5초나 확정 예산을 기다리지 않는다. 경주가 없으면 이 시험이 시간 초과로 실패한다.
   - `parseArgs sends test to parseTestArgs`: `['test', 'api']` → `kind: 'test'`. `['test', '--network', 'x']` → `UsageError`(`run`으로 새지 않는다).
   - `a committed report stays after a later Ctrl+C`.
   - `a target without test exits 2 before any volume is made`.
