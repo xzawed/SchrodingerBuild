@@ -526,7 +526,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
   - 1만 항목을 넘어 잘림: 잘리기 시작할 때.
   - 이름 바꿈을 일부만 찾음: "바뀐 파일이 많아 이름 바꿈을 일부만 찾았습니다"(읽기 상한), "읽지 못한 파일이 있어 이름 바꿈을 일부만 찾았습니다"(읽지 못한 파일). 까닭마다 세션에 한 번. 옛 키 판을 기다리는 때는 알리지 않는다(키가 오면 다시 짝짓는다). 하네스는 알림을 볼 수 없으므로, 내부 명령 `sbuild.ws.gitSummary`가 이번 세션에 띄운 이 알림의 수(`pairNotices`)를 개수로 돌려준다.
   - 쓸 수 없는 이유(호스트 git이 2.41보다 낮음, git을 찾지 못함, 클론이 git 저장소의 맨 위가 아님, 빈 훅 폴더가 비어 있지 않음, 상태를 읽지 못함): 이유마다 세션에 한 번. 편집과 동기화는 계속된다.
-- 명령 `sbuild.git.open`, `sbuild.git.merge`, `sbuild.git.compareSides`, `sbuild.git.markResolved`, `sbuild.git.keepRemaining`, `sbuild.git.deleteFile`과 M11의 `sbuild.git.stage`, `sbuild.git.unstage`, `sbuild.git.stageAll`, `sbuild.git.unstageAll`, `sbuild.git.commit`은 명령 팔레트에 보이지 않는다. 아래 셋째부터 다섯째 줄까지는 M4의 여섯 명령 이야기이고, 쓰기 다섯의 인자와 반환값은 이 목록의 끝에 있다.
+- 명령 `sbuild.git.open`, `sbuild.git.merge`, `sbuild.git.compareSides`, `sbuild.git.markResolved`, `sbuild.git.keepRemaining`, `sbuild.git.deleteFile`과 M11의 `sbuild.git.stage`, `sbuild.git.unstage`, `sbuild.git.stageAll`, `sbuild.git.unstageAll`, `sbuild.git.commit`은 명령 팔레트에 보이지 않는다. 아래 셋째와 넷째 줄은 M4의 여섯 명령 이야기이고, 쓰기 다섯의 인자와 반환값은 끝의 두 줄에 있다.
   - 첫 인자는 소스 제어 항목이나 `/workspace` 아래 `file:` URI다. M4의 여섯 명령은 여러 항목을 골라 메뉴를 부르면(편집기는 고른 항목을 모두 인자로 넘긴다) 첫 항목에만 하고, 그렇다고 알린다.
   - 둘째 인자의 `group`(`conflicts`, `staged`, `changes`, `untracked`)은 `file:` URI로 부를 때 어느 묶음의 항목인지 정한다. 소스 제어 항목으로 부르면 그 항목의 묶음이다.
   - 둘째 인자 `{ confirmed: true }`는 묻는 창을 띄우지 않고 "예"로 본다. e2e 하네스가 쓴다. 같은 창의 다른 확장은 이 인자 없이도 작업 공간 파일을 고치고 지울 수 있으므로 새 권한이 아니다. 해결 표시는 누가 불렀든 `sbuild-ui`가 알린다(M4 설계 L5).
