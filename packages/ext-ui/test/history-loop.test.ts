@@ -99,10 +99,20 @@ function harness(impl: HistoryImpl = {}, gitImpl: GitImpl = {}) {
     },
     stillUnmerged: async () => new Set(),
     addPaths: async () => ({ ok: true }),
+    fileKinds: async () => new Map(),
+    stagePaths: async () => ({ ok: false }),
+    unstagePaths: async () => ({ ok: false }),
+    hasHead: async () => true,
+    readOperation: async () => 'none',
+    readIndexChanges: async () => ({ conflicts: false, hidden: 0, rows: [] }),
+    commitIdentity: async () => false,
+    signingOn: async () => false,
+    commitIndex: async () => ({ ok: false }),
     send: async (s) => {
       sent.push(s);
     },
     notifyResolved: () => {},
+    notifyWrite: () => {},
     log: (line) => logs.push(line),
     extraAllowed: (blob) => history?.hasIssuedBlob(blob) === true,
   });

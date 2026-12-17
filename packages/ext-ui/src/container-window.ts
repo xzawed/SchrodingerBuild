@@ -10,7 +10,10 @@ import {
   type ChangesResult,
   type CompareResult,
   type LogResult,
+  type CommitResult,
   type MarkResolvedResult,
+  type StageResult,
+  type UnstageResult,
   type PingResult,
   type ReadObjectsResult,
   type RefsResult,
@@ -53,11 +56,26 @@ import { LANGUAGES } from './languages.js';
 import { END_REPO_APPLY_WAIT_MS, UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
-import { GitLoop, resolvedNotice, type ResolvedCounts } from './git-loop.js';
+import { GitLoop, resolvedNotice, type ResolvedCounts, type WriteNotice } from './git-loop.js';
 import { HistoryLoop } from './history-loop.js';
 import { MAX_INSTALL_ATTEMPTS, storedInstallAttempts } from './install-attempts.js';
 import { watchGitDirs } from './git-watcher.js';
-import { addPaths, openGitContext, readBlobs, readGitState, stillUnmerged } from './host-git.js';
+import {
+  addPaths,
+  commitIdentity,
+  commitIndex,
+  fileKinds,
+  hasHead,
+  openGitContext,
+  readBlobs,
+  readGitState,
+  readIndexChanges,
+  readOperation,
+  signingOn,
+  stagePaths,
+  stillUnmerged,
+  unstagePaths,
+} from './host-git.js';
 import { diffCommits, diffTwo, existing, historySupport, mergeBases, readCommits, readRefs, revList } from './host-history.js';
 import {
   KeyRequestGate,
@@ -312,6 +330,24 @@ export class ContainerWindow {
   markGitResolved(raw: unknown): Promise<MarkResolvedResult> {
     if (this.gitLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
     return this.gitLoop.markResolved(raw);
+  }
+
+  /** M11 `UI_GIT.stage` from the container: `no-session` until the git loop runs and once the session ends. */
+  stageGit(raw: unknown): Promise<StageResult> {
+    if (this.gitLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
+    return this.gitLoop.stage(raw);
+  }
+
+  /** M11 `UI_GIT.unstage` from the container: `no-session` until the git loop runs and once the session ends. */
+  unstageGit(raw: unknown): Promise<UnstageResult> {
+    if (this.gitLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
+    return this.gitLoop.unstage(raw);
+  }
+
+  /** M11 `UI_GIT.commit` from the container: `no-session` until the git loop runs and once the session ends. */
+  commitGit(raw: unknown): Promise<CommitResult> {
+    if (this.gitLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
+    return this.gitLoop.commit(raw);
   }
 
   /** M9 history commands from the container: `no-session` until the git loop runs and once the session ends. */
@@ -1281,10 +1317,20 @@ export class ContainerWindow {
       readBlobs: (git, ids) => readBlobs(git, ids),
       stillUnmerged: (git, paths) => stillUnmerged(git, paths),
       addPaths: (git, paths) => addPaths(git, paths),
+      fileKinds: (git, paths) => fileKinds(git, paths),
+      stagePaths: (git, paths) => stagePaths(git, paths),
+      unstagePaths: (git, paths, head) => unstagePaths(git, paths, head),
+      hasHead: (git) => hasHead(git),
+      readOperation: (git) => readOperation(git),
+      readIndexChanges: (git, head) => readIndexChanges(git, head),
+      commitIdentity: (git) => commitIdentity(git),
+      signingOn: (git) => signingOn(git),
+      commitIndex: (git, message, noEdit) => commitIndex(git, message, noEdit),
       send: async (state) => {
         await timeout(vscode.commands.executeCommand(WS.gitState, state), PING_TIMEOUT_MS);
       },
       notifyResolved: (counts) => this.gitResolvedNotice(counts),
+      notifyWrite: (notice) => this.gitWriteNotice(notice),
       log: (line) => ctx.log(line),
       extraAllowed: (id) => history?.hasIssuedBlob(id) === true,
     });
@@ -1308,6 +1354,11 @@ export class ContainerWindow {
   private gitResolvedNotice(counts: ResolvedCounts): void {
     // Also while ending: an add that already ran is still reported.
     const { id, severity, text } = resolvedNotice(counts);
+    void this.ctx.prompts.message(id, severity, text, undefined);
+  }
+
+  /** M11 write notifications (design 5.3): counts, codes and a short commit id only. Also while ending, like resolve marking. */
+  private gitWriteNotice({ id, severity, text }: WriteNotice): void {
     void this.ctx.prompts.message(id, severity, text, undefined);
   }
 
