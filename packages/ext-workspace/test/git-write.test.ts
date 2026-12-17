@@ -129,7 +129,7 @@ test('stage settles every path before one host call and never sends an unsettled
   expect(JSON.stringify(s.host.stage.mock.calls)).not.toContain('a.txt');
   // One file each: its plaintext path in this window's notice.
   expect(s.notices).toEqual([
-    'SchrodingerBuild: c.txt를 저장하지 못해 스테이징하지 않았습니다.',
+    'SchrodingerBuild: c.txt에 저장하지 않은 내용이 있어 스테이징하지 않았습니다.',
     'SchrodingerBuild: b.txt는 저장소에 아직 반영되지 않아 스테이징하지 않았습니다. 잠시 뒤 다시 하세요.',
   ]);
 });
@@ -176,6 +176,45 @@ test('a rename pair is settled when its old path is absent and its new path is a
   const save = vi.fn(async (plainRel: string) => plainRel !== 'new2.txt');
   expect(await s.writer.stage([t('new2.txt', 'changes')], save)).toEqual({ staged: 0, failed: 0, refused: 0, unsettled: 0, unsaved: 2 });
   expect(s.host.stage).not.toHaveBeenCalled();
+});
+
+test('a path that must be absent is never saved: a dirty editor of it keeps its row back as unsaved', async () => {
+  const s = setup();
+  const text = 'same text line\n'.repeat(20);
+  s.blobs.set(oid(1), cipher(text));
+  s.files.set('new.txt', Buffer.from(text));
+  s.model.apply(state(1, [deletedWt('gone.txt', oid(2)), deletedWt('old.txt', oid(1)), untracked('new.txt'), deletedWt('clean.txt', oid(3))]));
+  await s.model.settled();
+  expect(s.model.itemFor('new.txt')?.change).toBe('renamed');
+  for (const p of ['gone.txt', 'old.txt', 'clean.txt']) s.settled.set(p, 'absent');
+  const save = vi.fn(async (_plainRel: string) => true);
+  const dirty = (plainRel: string) => plainRel === 'gone.txt' || plainRel === 'old.txt';
+  const outcome = await s.writer.stage([t('gone.txt', 'changes'), t('new.txt', 'changes'), t('clean.txt', 'changes')], save, dirty);
+  // Saving would write the deleted file back (Grok): a deletion and a pair's old path are only checked for edits.
+  expect(save.mock.calls.map(([p]) => p)).toEqual(['new.txt']);
+  expect(outcome).toEqual({ staged: 1, failed: 0, refused: 0, unsettled: 0, unsaved: 3 });
+  expect(s.host.stage.mock.calls).toEqual([[[[enc('clean.txt')]]]]);
+  expect(s.notices).toEqual(['SchrodingerBuild: 저장하지 않은 내용이 있는 파일 3개는 스테이징하지 않았습니다.']);
+  // A file URI of the pair's old path is no row of its own: refused, and no one-path group goes.
+  s.host.stage.mockClear();
+  expect(await s.writer.stage([t('old.txt', 'changes')], saveAll)).toEqual({ staged: 0, failed: 0, refused: 1, unsettled: 0, unsaved: 0 });
+  expect(s.host.stage).not.toHaveBeenCalled();
+});
+
+test("both rows of a file staged and changed again: the row the command does not act on is dropped silently", async () => {
+  const s = setup();
+  const mm = entry('m.txt', { head: oid(1), headMode: F, index: oid(2), indexMode: F, staged: 'modified', unstaged: 'modified' });
+  s.model.apply(state(1, [mm, stagedMod('only.txt', oid(3), oid(4))]));
+  await s.model.settled();
+  // Stage on both rows: the changes row goes; the staged row of the same path is no skip to report.
+  expect(await s.writer.stage([t('m.txt', 'staged'), t('m.txt', 'changes')], saveAll)).toEqual({ staged: 1, failed: 0, refused: 0, unsettled: 0, unsaved: 0 });
+  expect(s.host.stage.mock.calls).toEqual([[[[enc('m.txt')]]]]);
+  // Unstage on both rows: the staged row goes.
+  expect(await s.writer.unstage([t('m.txt', 'changes'), t('m.txt', 'staged')])).toEqual({ unstaged: 1, failed: 0, refused: 0 });
+  expect(s.host.unstage.mock.calls).toEqual([[[[enc('m.txt')]]]]);
+  expect(s.notices).toEqual([]);
+  // A staged row whose path has no stageable row is still refused.
+  expect(await s.writer.stage([t('only.txt', 'staged')], saveAll)).toEqual({ staged: 0, failed: 0, refused: 1, unsettled: 0, unsaved: 0 });
 });
 
 test('unstage sends groups without saving or settling', async () => {

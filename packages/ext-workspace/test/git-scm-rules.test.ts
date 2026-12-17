@@ -13,6 +13,7 @@ import {
   UNSTAGE_FALLBACK,
   commandGroup,
   commandTargets,
+  clearsCommitBox,
   commitMessageArg,
   commitPlaceholder,
   operationContext,
@@ -461,6 +462,15 @@ test('commandGroup reads a group header argument', () => {
   expect(commandGroup(['changes'])).toBeUndefined();
 });
 
+test('the box is emptied only after a commit of the very text it still holds', () => {
+  const committed = { result: 'committed', commit: oid(1), detached: false } as const;
+  expect(clearsCommitBox(committed, { fromHarness: false, sent: 'msg', boxNow: 'msg' })).toBe(true);
+  // Typed meanwhile, a failed commit, or a message from the harness: the box stays.
+  expect(clearsCommitBox(committed, { fromHarness: false, sent: 'msg', boxNow: 'msg and more' })).toBe(false);
+  expect(clearsCommitBox({ result: 'changed' }, { fromHarness: false, sent: 'msg', boxNow: 'msg' })).toBe(false);
+  expect(clearsCommitBox(committed, { fromHarness: true, sent: 'msg', boxNow: 'msg' })).toBe(false);
+});
+
 test('the commit box: its placeholder, the operation context key and the harness message', () => {
   expect(commitPlaceholder('none')).toBe('메시지(Ctrl+Enter로 커밋)');
   expect(commitPlaceholder('merge')).toBe('병합 커밋 메시지(비우면 git의 기본 메시지, Ctrl+Enter)');
@@ -847,10 +857,10 @@ test('the five write commands are contributed, hidden from the palette, with the
   }
   const menus = manifest.contributes.menus as Record<string, Array<{ command: string; when: string; group?: string }>>;
   const of = (menu: string, command: string) => menus[menu]!.filter((m) => m.command === command);
-  // Inline + on changes and untracked rows, unless an operation other than a merge is in progress.
+  // Inline + on changes and untracked rows, only at none or merge: a key not set yet hides them too (Grok).
   expect(of('scm/resourceState/context', GIT_WRITE_COMMANDS.stage)).toEqual([
-    { command: GIT_WRITE_COMMANDS.stage, when: 'scmProvider == sbuild && scmResourceState =~ /^sbuild\\.(change|untracked)$/ && sbuild.git.operation != other', group: 'inline' },
-    { command: GIT_WRITE_COMMANDS.stage, when: 'scmProvider == sbuild && scmResourceState =~ /^sbuild\\.(change|untracked)$/ && sbuild.git.operation != other', group: '0_write@1' },
+    { command: GIT_WRITE_COMMANDS.stage, when: 'scmProvider == sbuild && scmResourceState =~ /^sbuild\\.(change|untracked)$/ && sbuild.git.operation =~ /^(none|merge)$/', group: 'inline' },
+    { command: GIT_WRITE_COMMANDS.stage, when: 'scmProvider == sbuild && scmResourceState =~ /^sbuild\\.(change|untracked)$/ && sbuild.git.operation =~ /^(none|merge)$/', group: '0_write@1' },
   ]);
   // Unstaging only with no operation in progress (not even a merge).
   expect(of('scm/resourceState/context', GIT_WRITE_COMMANDS.unstage)).toEqual([
@@ -858,14 +868,14 @@ test('the five write commands are contributed, hidden from the palette, with the
     { command: GIT_WRITE_COMMANDS.unstage, when: 'scmProvider == sbuild && scmResourceState == sbuild.staged && sbuild.git.operation == none', group: '0_write@1' },
   ]);
   expect(of('scm/resourceGroup/context', GIT_WRITE_COMMANDS.stageAll)).toEqual([
-    { command: GIT_WRITE_COMMANDS.stageAll, when: 'scmProvider == sbuild && scmResourceGroup =~ /^(changes|untracked)$/ && sbuild.git.operation != other', group: 'inline' },
+    { command: GIT_WRITE_COMMANDS.stageAll, when: 'scmProvider == sbuild && scmResourceGroup =~ /^(changes|untracked)$/ && sbuild.git.operation =~ /^(none|merge)$/', group: 'inline' },
   ]);
   expect(of('scm/resourceGroup/context', GIT_WRITE_COMMANDS.unstageAll)).toEqual([
     { command: GIT_WRITE_COMMANDS.unstageAll, when: 'scmProvider == sbuild && scmResourceGroup == staged && sbuild.git.operation == none', group: 'inline' },
   ]);
   // The title bar's commit button: Cursor does not take the box's text from a command (S2).
   expect(of('scm/title', GIT_WRITE_COMMANDS.commit)).toEqual([
-    { command: GIT_WRITE_COMMANDS.commit, when: 'scmProvider == sbuild && sbuild.git.operation != other', group: 'navigation' },
+    { command: GIT_WRITE_COMMANDS.commit, when: 'scmProvider == sbuild && sbuild.git.operation =~ /^(none|merge)$/', group: 'navigation' },
   ]);
 });
 

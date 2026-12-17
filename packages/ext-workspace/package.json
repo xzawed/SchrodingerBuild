@@ -330,12 +330,12 @@
         },
         {
           "command": "sbuild.git.stage",
-          "when": "scmProvider == sbuild && scmResourceState =~ /^sbuild\\.(change|untracked)$/ && sbuild.git.operation != other",
+          "when": "scmProvider == sbuild && scmResourceState =~ /^sbuild\\.(change|untracked)$/ && sbuild.git.operation =~ /^(none|merge)$/",
           "group": "inline"
         },
         {
           "command": "sbuild.git.stage",
-          "when": "scmProvider == sbuild && scmResourceState =~ /^sbuild\\.(change|untracked)$/ && sbuild.git.operation != other",
+          "when": "scmProvider == sbuild && scmResourceState =~ /^sbuild\\.(change|untracked)$/ && sbuild.git.operation =~ /^(none|merge)$/",
           "group": "0_write@1"
         },
         {
@@ -357,7 +357,7 @@
       "scm/resourceGroup/context": [
         {
           "command": "sbuild.git.stageAll",
-          "when": "scmProvider == sbuild && scmResourceGroup =~ /^(changes|untracked)$/ && sbuild.git.operation != other",
+          "when": "scmProvider == sbuild && scmResourceGroup =~ /^(changes|untracked)$/ && sbuild.git.operation =~ /^(none|merge)$/",
           "group": "inline"
         },
         {
@@ -369,7 +369,7 @@
       "scm/title": [
         {
           "command": "sbuild.git.commit",
-          "when": "scmProvider == sbuild && sbuild.git.operation != other",
+          "when": "scmProvider == sbuild && sbuild.git.operation =~ /^(none|merge)$/",
           "group": "navigation"
         }
       ],

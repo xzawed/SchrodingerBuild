@@ -98,7 +98,7 @@ function localLines(kind: Kind, stopped: { unsaved: string[]; unsettled: string[
     else if (paths.length > 1) out.push(`SchrodingerBuild: ${many(paths.length)}`);
   };
   const not = VERB[kind].not;
-  line(stopped.unsaved, (p) => `${p}를 저장하지 못해 ${not}.`, (n) => `저장하지 못한 파일 ${n}개는 ${not}.`);
+  line(stopped.unsaved, (p) => `${p}에 저장하지 않은 내용이 있어 ${not}.`, (n) => `저장하지 않은 내용이 있는 파일 ${n}개는 ${not}.`);
   line(stopped.unsettled, (p) => `${p}는 저장소에 아직 반영되지 않아 ${not}. 잠시 뒤 다시 하세요.`, (n) => `${n}개는 저장소에 아직 반영되지 않아 ${not}. 잠시 뒤 다시 하세요.`);
   line(stopped.failed, (p) => `${p}는 저장소 반영을 확인하지 못해 ${not}.`, (n) => `${n}개는 저장소 반영을 확인하지 못해 ${not}.`);
   if (kind === 'stage') line(stopped.refused, (p) => `${p}는 스테이징할 수 있는 목록 항목이 아니어서 건너뛰었습니다.`, (n) => `스테이징할 수 있는 목록 항목이 아닌 ${n}개는 건너뛰었습니다.`);
@@ -123,6 +123,7 @@ function rowPaths(item: GitItem): RowPath[] {
 }
 
 const STAGEABLE: ReadonlySet<ItemGroup> = new Set(['changes', 'untracked']);
+const UNSTAGEABLE: ReadonlySet<ItemGroup> = new Set(['staged']);
 const isOther = (operation: GitOperation): boolean => operation !== 'none' && operation !== 'merge';
 
 /**
@@ -148,15 +149,21 @@ export class GitWriter {
   /**
    * Saves every path's open editor (`save`), settles each saved path in the engine's queue, then sends what is
    * settled in one host call (design 5.7). A row whose path fails a step is not sent; a pair goes or stays whole.
+   * A path that must be absent (a deletion, a pair's old path) is never saved, which would write it back: a dirty
+   * editor of it (`dirty`) keeps the row back as unsaved.
    */
-  stage(targets: readonly WriteTarget[], save: (plainRel: string) => Promise<boolean>): Promise<StageOutcome> {
+  stage(
+    targets: readonly WriteTarget[],
+    save: (plainRel: string) => Promise<boolean>,
+    dirty: (plainRel: string) => boolean = () => false,
+  ): Promise<StageOutcome> {
     return this.exclusive<StageOutcome>('stage', async (live, m) => {
       const view = m.commitView();
       if (!view.available) return this.fail('stage', 'failed');
       if (isOther(view.operation)) return this.fail('stage', 'operation');
       const stopped = { unsaved: [] as string[], unsettled: [] as string[], failed: [] as string[], refused: [] as string[] };
       const rows: RowPath[][] = [];
-      for (const target of unique(targets)) {
+      for (const target of actedOn(targets, STAGEABLE)) {
         const item = STAGEABLE.has(target.group) ? m.itemFor(target.plainRel, [target.group]) : undefined;
         if (item === undefined) stopped.refused.push(target.plainRel);
         else rows.push(rowPaths(item));
@@ -165,7 +172,9 @@ export class GitWriter {
       const saved: RowPath[][] = [];
       for (const paths of rows) {
         let ok = true;
-        for (const p of paths) if (!(await saveOne(save, p.plainRel))) ok = false;
+        for (const p of paths) {
+          if (p.expect === 'absent' ? isDirty(dirty, p.plainRel) : !(await saveOne(save, p.plainRel))) ok = false;
+        }
         if (!live()) return { error: 'no-session' };
         if (ok) saved.push(paths);
         else stopped.unsaved.push(...paths.map((p) => p.plainRel));
@@ -203,7 +212,7 @@ export class GitWriter {
       if (view.operation !== 'none') return this.fail('unstage', 'operation');
       const refused: string[] = [];
       const groups: string[][] = [];
-      for (const target of unique(targets)) {
+      for (const target of actedOn(targets, UNSTAGEABLE)) {
         const item = target.group === 'staged' ? m.itemFor(target.plainRel, ['staged']) : undefined;
         if (item === undefined) refused.push(target.plainRel);
         else groups.push(rowPaths(item).map((p) => p.repoRel));
@@ -234,7 +243,9 @@ export class GitWriter {
       const args: CommitArgs = { message: view.operation === 'merge' && blank ? '' : message, digest: stagedDigest(view.stagedRows) };
       const answer = readCommit(await call(() => this.host.commit(args)));
       if (!live()) return { result: 'no-session' };
-      // The host announces every commit and its own refusals; it does not announce busy or bad-args (Task 3).
+      // The host announces every commit that passed its argument check; a busy or bad-args answer from that check is
+      // not announced there (git-loop.ts `commit`), so it is here. The one bad-args it does announce (a merge concluded
+      // on the host meanwhile) is then told twice, a rare case.
       if (answer.result === 'busy') this.notify(commitLine(COMMIT_LOCAL_TEXT.busy));
       else if (answer.result === 'failed' && answer.unreadable === true) this.notify(commitLine(COMMIT_LOCAL_TEXT.failed));
       else if (answer.result === 'bad-args') this.notify(commitLine(COMMIT_LOCAL_TEXT.failed));
@@ -313,17 +324,32 @@ function localCommitRefusal(view: CommitView, message: string): LocalRefusal | u
   return undefined;
 }
 
-/** Each (group, path) once, in the order given. */
-function unique(targets: readonly WriteTarget[]): WriteTarget[] {
+/**
+ * Each (group, path) once, in the order given. A row of another group whose path also has a row this command acts on
+ * is dropped without a count: selecting both rows of a file staged and changed again stages (or unstages) it once,
+ * and the other row is no skip to report (Grok).
+ */
+function actedOn(targets: readonly WriteTarget[], groups: ReadonlySet<ItemGroup>): WriteTarget[] {
+  const covered = new Set(targets.filter((target) => groups.has(target.group)).map((target) => target.plainRel));
   const seen = new Set<string>();
   const out: WriteTarget[] = [];
   for (const target of targets) {
+    if (!groups.has(target.group) && covered.has(target.plainRel)) continue;
     const key = `${target.group}\u0000${target.plainRel}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(target);
   }
   return out;
+}
+
+function isDirty(dirty: (plainRel: string) => boolean, plainRel: string): boolean {
+  try {
+    return dirty(plainRel);
+  } catch {
+    // Unknown: as if dirty, so nothing that may hold unsaved text is staged as gone.
+    return true;
+  }
 }
 
 async function saveOne(save: (plainRel: string) => Promise<boolean>, plainRel: string): Promise<boolean> {
