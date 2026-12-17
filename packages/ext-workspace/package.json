@@ -3,7 +3,7 @@
   "displayName": "SchrodingerBuild (workspace)",
   "description": "SchrodingerBuild container-side sync between /repo and /workspace.",
   "publisher": "sbuild",
-  "version": "0.3.42",
+  "version": "0.3.43",
   "private": true,
   "license": "Apache-2.0",
   "engines": {
@@ -95,6 +95,31 @@
       {
         "command": "sbuild.git.deleteFile",
         "title": "지우기"
+      },
+      {
+        "command": "sbuild.git.stage",
+        "title": "스테이징",
+        "icon": "$(add)"
+      },
+      {
+        "command": "sbuild.git.unstage",
+        "title": "스테이징 풀기",
+        "icon": "$(remove)"
+      },
+      {
+        "command": "sbuild.git.stageAll",
+        "title": "모두 스테이징",
+        "icon": "$(add)"
+      },
+      {
+        "command": "sbuild.git.unstageAll",
+        "title": "모두 풀기",
+        "icon": "$(remove)"
+      },
+      {
+        "command": "sbuild.git.commit",
+        "title": "커밋",
+        "icon": "$(check)"
       },
       {
         "command": "sbuild.ws.historySummary",
@@ -220,6 +245,26 @@
           "when": "false"
         },
         {
+          "command": "sbuild.git.stage",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.git.unstage",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.git.stageAll",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.git.unstageAll",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.git.commit",
+          "when": "false"
+        },
+        {
           "command": "sbuild.ws.historySummary",
           "when": "false"
         },
@@ -284,9 +329,48 @@
           "group": "1_conflict@1"
         },
         {
+          "command": "sbuild.git.stage",
+          "when": "scmProvider == sbuild && scmResourceState =~ /^sbuild\\.(change|untracked)$/ && sbuild.git.operation != other",
+          "group": "inline"
+        },
+        {
+          "command": "sbuild.git.stage",
+          "when": "scmProvider == sbuild && scmResourceState =~ /^sbuild\\.(change|untracked)$/ && sbuild.git.operation != other",
+          "group": "0_write@1"
+        },
+        {
+          "command": "sbuild.git.unstage",
+          "when": "scmProvider == sbuild && scmResourceState == sbuild.staged && sbuild.git.operation == none",
+          "group": "inline"
+        },
+        {
+          "command": "sbuild.git.unstage",
+          "when": "scmProvider == sbuild && scmResourceState == sbuild.staged && sbuild.git.operation == none",
+          "group": "0_write@1"
+        },
+        {
           "command": "sbuild.history.file",
           "when": "scmProvider == sbuild",
           "group": "2_history@1"
+        }
+      ],
+      "scm/resourceGroup/context": [
+        {
+          "command": "sbuild.git.stageAll",
+          "when": "scmProvider == sbuild && scmResourceGroup =~ /^(changes|untracked)$/ && sbuild.git.operation != other",
+          "group": "inline"
+        },
+        {
+          "command": "sbuild.git.unstageAll",
+          "when": "scmProvider == sbuild && scmResourceGroup == staged && sbuild.git.operation == none",
+          "group": "inline"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "sbuild.git.commit",
+          "when": "scmProvider == sbuild && sbuild.git.operation != other",
+          "group": "navigation"
         }
       ],
       "view/item/context": [

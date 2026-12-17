@@ -243,7 +243,7 @@ test('the history cache is separate from the state cache', async () => {
   // M4's model takes a new state on the same engine: the history cache is untouched.
   const gitModel = new GitModel(
     { ...engine, writeMergeResult: vi.fn(), settlePath: vi.fn() },
-    { readObjects: vi.fn(), markResolved: vi.fn(), readWorkspaceFile: vi.fn(), statWorkspaceFile: vi.fn() },
+    { readObjects: vi.fn(), markResolved: vi.fn(), readWorkspaceFile: vi.fn(), statWorkspaceFile: vi.fn(), stage: vi.fn(), unstage: vi.fn(), commit: vi.fn() },
     () => {},
     new FeatureCache(),
   );

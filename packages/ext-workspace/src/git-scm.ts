@@ -1,7 +1,8 @@
 /*
  * M4 in the editor: the "SchrodingerBuild" source control provider, read-only `sbuild-git:` documents, quick diff and
  * the six `sbuild.git.*` commands. Editor wiring only: the decisions are in GitModel and git-scm-rules.ts. M11: four
- * groups; a row passes its group to "open", so a file staged and changed again opens the row that was clicked.
+ * groups; a row passes its group to "open", so a file staged and changed again opens the row that was clicked. The
+ * five write commands (stage, unstage, both "all", commit) and the message box go through GitWriter (git-write.ts).
  *
  * Plaintext paths appear in this extension's own (container) window: resource labels, tab titles and notices. They
  * never go to a log, a return value for the UI extension or the host. Editor and model errors are swallowed here
@@ -9,7 +10,8 @@
  */
 import { WORKSPACE_ROOT } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
-import { type GitItem, type GitModel, type MergeAction, type ObjectView, type ResolveOutcome, workspaceFilePath } from './git-model.js';
+import { type GitItem, type GitModel, type ItemGroup, type MergeAction, type ObjectView, type ResolveOutcome, workspaceFilePath } from './git-model.js';
+import type { CommitOutcome, GitWriter, StageOutcome, UnstageOutcome, WriteTarget } from './git-write.js';
 import type { HistoryModel } from './history-model.js';
 import { docSource, historyDocText } from './history-rules.js';
 import {
@@ -17,6 +19,14 @@ import {
   GIT_COMMANDS,
   GIT_GROUPS,
   GIT_SCHEME,
+  GIT_WRITE_COMMANDS,
+  STAGE_FALLBACK,
+  UNSTAGE_FALLBACK,
+  commandGroup,
+  commandTargets,
+  commitMessageArg,
+  commitPlaceholder,
+  operationContext,
   type DocTarget,
   GitDocTable,
   MARK_BUTTON,
@@ -90,12 +100,19 @@ function openDocument(plainRel: string): vscode.TextDocument | undefined {
   return vscode.workspace.textDocuments.find((doc) => doc.uri.scheme === 'file' && doc.uri.path === path);
 }
 
+/** The `when` key of the write menus (git-scm-rules.ts `operationContext`). */
+const OPERATION_CONTEXT = 'sbuild.git.operation';
+
 /**
  * Registers the provider, the document scheme and the commands. `model` is read on every use: it is replaced at each
  * `WS.start` and undefined without a session, when the groups are empty and the commands do nothing. `history` (M9)
- * serves the history documents the same way.
+ * serves the history documents the same way, and `writer` (M11) the index writes.
  */
-export function registerGitScm(model: () => GitModel | undefined, history: () => HistoryModel | undefined = () => undefined): GitScm {
+export function registerGitScm(
+  model: () => GitModel | undefined,
+  history: () => HistoryModel | undefined = () => undefined,
+  writer: () => GitWriter | undefined = () => undefined,
+): GitScm {
   const docs = new GitDocTable<GitModel>();
   const notices = new StatusNotices<GitModel>();
   const emitter = new vscode.EventEmitter<vscode.Uri>();
@@ -191,8 +208,11 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
   };
 
   const sc = vscode.scm.createSourceControl(SCM_ID, SCM_LABEL, vscode.Uri.file(WORKSPACE_ROOT));
-  // Commits happen on the host. The box's text would be kept in the host's workspace state (S6): never set its value.
+  // M11: the commit message box. The editor keeps its text in the host's workspace state (S2, accepted in design 4 가);
+  // the code never writes text into it, and only empties it after a commit of that very text (design 5.8).
   sc.inputBox.visible = false;
+  sc.acceptInputCommand = { command: GIT_WRITE_COMMANDS.commit, title: '커밋' };
+  let shownOperation: string | undefined;
   const groups = GIT_GROUPS.map(({ id, label }) => {
     const group = sc.createResourceGroup(id, label);
     group.hideWhenEmpty = true;
@@ -281,6 +301,20 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     }
   };
 
+  /** The box and the write menus follow the shown state: hidden during rebase, cherry-pick and revert (design 5.7). */
+  const refreshWriting = (m: GitModel | undefined): void => {
+    try {
+      const operation = operationContext(m?.commitView());
+      if (operation === shownOperation) return;
+      shownOperation = operation;
+      sc.inputBox.visible = operation !== 'other';
+      if (operation !== 'other') sc.inputBox.placeholder = commitPlaceholder(operation);
+      vscode.commands.executeCommand('setContext', OPERATION_CONTEXT, operation).then(undefined, () => {});
+    } catch {
+      // Tried again at the next change.
+    }
+  };
+
   const refresh = (): void => {
     if (disposed) return;
     let m: GitModel | undefined;
@@ -292,6 +326,7 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     refreshDocuments(m);
     refreshGroups(m);
     refreshNotices(m);
+    refreshWriting(m);
   };
 
   // ---- commands ------------------------------------------------------------------------------
@@ -435,6 +470,72 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     return resolveConflict(m, plainRel, confirm, run);
   };
 
+  // ---- staging and commit (M11) ----------------------------------------------------------------
+
+  /** An open editor with unsaved text is saved first; a save that fails or leaves it dirty keeps the path back. */
+  const saveForWrite = async (plainRel: string): Promise<boolean> => {
+    const doc = openDocument(plainRel);
+    if (doc === undefined || !doc.isDirty) return true;
+    return (await doc.save()) && !doc.isDirty;
+  };
+
+  /** Each selected row, in the group it was found in; one not found keeps its first group and is counted refused. */
+  const writeTargets = (m: GitModel, args: unknown[], fallback: readonly ItemGroup[]): WriteTarget[] =>
+    commandTargets(args, fallback).map(({ plainRel, groups }) => ({ plainRel, group: m.itemFor(plainRel, groups)?.group ?? groups[0] ?? fallback[0]! }));
+
+  /** Every row of a group header's group, as shown. */
+  const groupTargets = (m: GitModel, group: ItemGroup): WriteTarget[] =>
+    m
+      .items()
+      .filter((item) => item.group === group)
+      .map((item) => ({ plainRel: item.plainRel, group }));
+
+  const NONE_STAGED: StageOutcome = { staged: 0, failed: 0, refused: 0, unsettled: 0, unsaved: 0 };
+  const NONE_UNSTAGED: UnstageOutcome = { unstaged: 0, failed: 0, refused: 0 };
+
+  const stage = async (args: unknown[]): Promise<StageOutcome> => {
+    const w = writer();
+    const m = model();
+    if (w === undefined || m === undefined) return { error: 'no-session' };
+    return w.stage(writeTargets(m, args, STAGE_FALLBACK), saveForWrite);
+  };
+
+  const stageAll = async (args: unknown[]): Promise<StageOutcome> => {
+    const w = writer();
+    const m = model();
+    if (w === undefined || m === undefined) return { error: 'no-session' };
+    const group = commandGroup(args);
+    if (group !== 'changes' && group !== 'untracked') return NONE_STAGED;
+    return w.stage(groupTargets(m, group), saveForWrite);
+  };
+
+  const unstage = async (args: unknown[]): Promise<UnstageOutcome> => {
+    const w = writer();
+    const m = model();
+    if (w === undefined || m === undefined) return { error: 'no-session' };
+    return w.unstage(writeTargets(m, args, UNSTAGE_FALLBACK));
+  };
+
+  const unstageAll = async (args: unknown[]): Promise<UnstageOutcome> => {
+    const w = writer();
+    const m = model();
+    if (w === undefined || m === undefined) return { error: 'no-session' };
+    if (commandGroup(args) !== 'staged') return NONE_UNSTAGED;
+    return w.unstage(groupTargets(m, 'staged'));
+  };
+
+  /** The box's text, or the harness's `{ message }`. Returns the result code and the commit id only. */
+  const commit = async (args: unknown[]): Promise<CommitOutcome> => {
+    const w = writer();
+    if (w === undefined) return { result: 'no-session' };
+    const fromHarness = commitMessageArg(args);
+    const message = fromHarness ?? sc.inputBox.value;
+    const outcome = await w.commit(message);
+    // Only the text that was committed goes: what was typed meanwhile, or a failed commit's message, stays.
+    if (outcome.result === 'committed' && fromHarness === undefined && sc.inputBox.value === message) sc.inputBox.value = '';
+    return outcome;
+  };
+
   /** A command that never throws: a throw reads as `fallback`, without its message. */
   const command = <R>(id: string, run: (args: unknown[]) => Promise<R>, fallback: R): vscode.Disposable =>
     vscode.commands.registerCommand(id, async (...args: unknown[]) => {
@@ -444,6 +545,9 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
         return fallback;
       }
     });
+
+  // The menus read the key before any state: without it `!= other` would hold and show the write buttons.
+  refreshWriting(undefined);
 
   const subscriptions = vscode.Disposable.from(
     vscode.workspace.registerTextDocumentContentProvider(GIT_SCHEME, content),
@@ -459,6 +563,11 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     command<ResolveOutcome>(GIT_COMMANDS.markResolved, markResolved, RESOLVE_NOT_RUN),
     command<ResolveOutcome>(GIT_COMMANDS.keepRemaining, keepRemaining, RESOLVE_NOT_RUN),
     command<ResolveOutcome>(GIT_COMMANDS.deleteFile, deleteFile, RESOLVE_NOT_RUN),
+    command<StageOutcome>(GIT_WRITE_COMMANDS.stage, stage, { error: 'failed' }),
+    command<StageOutcome>(GIT_WRITE_COMMANDS.stageAll, stageAll, { error: 'failed' }),
+    command<UnstageOutcome>(GIT_WRITE_COMMANDS.unstage, unstage, { error: 'failed' }),
+    command<UnstageOutcome>(GIT_WRITE_COMMANDS.unstageAll, unstageAll, { error: 'failed' }),
+    command<CommitOutcome>(GIT_WRITE_COMMANDS.commit, commit, { result: 'failed' }),
     ...groups.map(({ group }) => group),
     sc,
     emitter,

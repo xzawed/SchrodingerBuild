@@ -8,6 +8,14 @@ import {
   EMPTY_QUERY,
   GIT_COMMANDS,
   GIT_GROUPS,
+  GIT_WRITE_COMMANDS,
+  STAGE_FALLBACK,
+  UNSTAGE_FALLBACK,
+  commandGroup,
+  commandTargets,
+  commitMessageArg,
+  commitPlaceholder,
+  operationContext,
   GIT_SCHEME,
   GitDocTable,
   MARK_BUTTON,
@@ -393,6 +401,87 @@ test('open from the staged row of an MM file compares HEAD with the index', () =
 
 // ---- command arguments -----------------------------------------------------------------------
 
+test("commandTargets keeps each selected resource's group", () => {
+  const a = { scheme: 'file', path: '/workspace/a.txt' };
+  const b = { scheme: 'file', path: '/workspace/b.txt' };
+  // The editor passes each selected resource state (and the clicked one again); an array is spread one level.
+  expect(
+    commandTargets([{ resourceUri: a, contextValue: 'sbuild.change' }, { resourceUri: b, contextValue: 'sbuild.untracked' }], STAGE_FALLBACK),
+  ).toEqual([
+    { plainRel: 'a.txt', groups: ['changes'] },
+    { plainRel: 'b.txt', groups: ['untracked'] },
+  ]);
+  expect(
+    commandTargets(
+      [{ resourceUri: a, contextValue: 'sbuild.change' }, [{ resourceUri: a, contextValue: 'sbuild.change' }, { resourceUri: b, contextValue: 'sbuild.staged' }]],
+      STAGE_FALLBACK,
+    ),
+  ).toEqual([
+    { plainRel: 'a.txt', groups: ['changes'] },
+    { plainRel: 'b.txt', groups: ['staged'] },
+  ]);
+  // A file URI takes the last argument's group, else the command's own order.
+  expect(commandTargets([a, { group: 'untracked' }], STAGE_FALLBACK)).toEqual([{ plainRel: 'a.txt', groups: ['untracked'] }]);
+  expect(commandTargets([a, b], STAGE_FALLBACK)).toEqual([
+    { plainRel: 'a.txt', groups: ['changes', 'untracked'] },
+    { plainRel: 'b.txt', groups: ['changes', 'untracked'] },
+  ]);
+  expect(commandTargets([a, { group: 'nope' }], UNSTAGE_FALLBACK)).toEqual([{ plainRel: 'a.txt', groups: ['staged'] }]);
+  // A resource state without a known context value takes the command's order too; anything else is no target.
+  expect(commandTargets([{ resourceUri: a }], UNSTAGE_FALLBACK)).toEqual([{ plainRel: 'a.txt', groups: ['staged'] }]);
+  expect(commandTargets([undefined, '/workspace/a.txt', { scheme: 'file', path: '/repo/a.txt' }, [[a]]], STAGE_FALLBACK)).toEqual([]);
+  expect(STAGE_FALLBACK).toEqual(['changes', 'untracked']);
+  expect(UNSTAGE_FALLBACK).toEqual(['staged']);
+});
+
+test('a file URI without a group unstages the staged item of an MM file', () => {
+  const uri = { scheme: 'file', path: '/workspace/m.txt' };
+  const items = new Map<string, GitItem>([
+    ['staged:m.txt', staged('m.txt', 'modified', { head: oid(1), index: oid(2) })],
+    ['changes:m.txt', { ...changed('m.txt', 'modified', oid(2)), head: oid(1) }],
+  ]);
+  const itemFor = (plainRel: string, groups: readonly string[]) => {
+    for (const group of groups) {
+      const item = items.get(`${group}:${plainRel}`);
+      if (item !== undefined) return item;
+    }
+    return undefined;
+  };
+  const [unstage] = commandTargets([uri], UNSTAGE_FALLBACK);
+  expect(itemFor('m.txt', unstage!.groups)?.group).toBe('staged');
+  const [stage] = commandTargets([uri], STAGE_FALLBACK);
+  expect(itemFor('m.txt', stage!.groups)?.group).toBe('changes');
+});
+
+test('commandGroup reads a group header argument', () => {
+  expect(commandGroup([{ id: 'changes', label: '변경', resourceStates: [] }])).toBe('changes');
+  expect(commandGroup([{ id: 'staged' }])).toBe('staged');
+  expect(commandGroup([{ id: 'other' }])).toBeUndefined();
+  expect(commandGroup([])).toBeUndefined();
+  expect(commandGroup(['changes'])).toBeUndefined();
+});
+
+test('the commit box: its placeholder, the operation context key and the harness message', () => {
+  expect(commitPlaceholder('none')).toBe('메시지(Ctrl+Enter로 커밋)');
+  expect(commitPlaceholder('merge')).toBe('병합 커밋 메시지(비우면 git의 기본 메시지, Ctrl+Enter)');
+  expect(operationContext({ available: true, operation: 'none' })).toBe('none');
+  expect(operationContext({ available: true, operation: 'merge' })).toBe('merge');
+  for (const operation of ['rebase', 'cherry-pick', 'revert'] as const) expect(operationContext({ available: true, operation })).toBe('other');
+  // No usable state: nothing can be written, like an operation in progress.
+  expect(operationContext({ available: false, operation: 'none' })).toBe('other');
+  expect(operationContext(undefined)).toBe('other');
+  expect(commitMessageArg([{ message: 'm' }])).toBe('m');
+  expect(commitMessageArg([{ message: 3 }])).toBeUndefined();
+  expect(commitMessageArg([])).toBeUndefined();
+  expect(GIT_WRITE_COMMANDS).toEqual({
+    stage: 'sbuild.git.stage',
+    unstage: 'sbuild.git.unstage',
+    stageAll: 'sbuild.git.stageAll',
+    unstageAll: 'sbuild.git.unstageAll',
+    commit: 'sbuild.git.commit',
+  });
+});
+
 test('commandTarget reads a resource state or a /workspace file URI, and { confirmed: true } second', () => {
   const uri = { scheme: 'file', path: '/workspace/dir/a#b?c%d.txt' };
   const other = { scheme: 'file', path: '/workspace/other.txt' };
@@ -730,7 +819,9 @@ test('the resource context menu offers each conflict kind its actions, only in t
   const entries = manifest.contributes.menus['scm/resourceState/context'];
   // M9 adds the file's history for any resource of this provider.
   expect(entries.filter((m) => !m.command.startsWith('sbuild.git.'))).toEqual([{ command: 'sbuild.history.file', when: 'scmProvider == sbuild', group: '2_history@1' }]);
-  const menu = entries.filter((m) => m.command.startsWith('sbuild.git.'));
+  // M11's write commands have their own test.
+  const writes = new Set<string>(Object.values(GIT_WRITE_COMMANDS));
+  const menu = entries.filter((m) => m.command.startsWith('sbuild.git.') && !writes.has(m.command));
   const offered = (state: string) =>
     menu
       .filter((m) => m.when === `scmProvider == sbuild && scmResourceState == ${state}`)
@@ -741,6 +832,41 @@ test('the resource context menu offers each conflict kind its actions, only in t
   expect(offered('sbuild.conflict.other')).toEqual([GIT_COMMANDS.markResolved]);
   // Nothing else: no entry outside these three states, none for another provider.
   expect(menu).toHaveLength(6);
+});
+
+test('the five write commands are contributed, hidden from the palette, with their menus', () => {
+  const titles: Record<string, string> = {
+    [GIT_WRITE_COMMANDS.stage]: '스테이징',
+    [GIT_WRITE_COMMANDS.unstage]: '스테이징 풀기',
+    [GIT_WRITE_COMMANDS.stageAll]: '모두 스테이징',
+    [GIT_WRITE_COMMANDS.unstageAll]: '모두 풀기',
+    [GIT_WRITE_COMMANDS.commit]: '커밋',
+  };
+  for (const [command, title] of Object.entries(titles)) {
+    expect(manifest.contributes.commands.find((c) => c.command === command)?.title).toBe(title);
+  }
+  const menus = manifest.contributes.menus as Record<string, Array<{ command: string; when: string; group?: string }>>;
+  const of = (menu: string, command: string) => menus[menu]!.filter((m) => m.command === command);
+  // Inline + on changes and untracked rows, unless an operation other than a merge is in progress.
+  expect(of('scm/resourceState/context', GIT_WRITE_COMMANDS.stage)).toEqual([
+    { command: GIT_WRITE_COMMANDS.stage, when: 'scmProvider == sbuild && scmResourceState =~ /^sbuild\\.(change|untracked)$/ && sbuild.git.operation != other', group: 'inline' },
+    { command: GIT_WRITE_COMMANDS.stage, when: 'scmProvider == sbuild && scmResourceState =~ /^sbuild\\.(change|untracked)$/ && sbuild.git.operation != other', group: '0_write@1' },
+  ]);
+  // Unstaging only with no operation in progress (not even a merge).
+  expect(of('scm/resourceState/context', GIT_WRITE_COMMANDS.unstage)).toEqual([
+    { command: GIT_WRITE_COMMANDS.unstage, when: 'scmProvider == sbuild && scmResourceState == sbuild.staged && sbuild.git.operation == none', group: 'inline' },
+    { command: GIT_WRITE_COMMANDS.unstage, when: 'scmProvider == sbuild && scmResourceState == sbuild.staged && sbuild.git.operation == none', group: '0_write@1' },
+  ]);
+  expect(of('scm/resourceGroup/context', GIT_WRITE_COMMANDS.stageAll)).toEqual([
+    { command: GIT_WRITE_COMMANDS.stageAll, when: 'scmProvider == sbuild && scmResourceGroup =~ /^(changes|untracked)$/ && sbuild.git.operation != other', group: 'inline' },
+  ]);
+  expect(of('scm/resourceGroup/context', GIT_WRITE_COMMANDS.unstageAll)).toEqual([
+    { command: GIT_WRITE_COMMANDS.unstageAll, when: 'scmProvider == sbuild && scmResourceGroup == staged && sbuild.git.operation == none', group: 'inline' },
+  ]);
+  // The title bar's commit button: Cursor does not take the box's text from a command (S2).
+  expect(of('scm/title', GIT_WRITE_COMMANDS.commit)).toEqual([
+    { command: GIT_WRITE_COMMANDS.commit, when: 'scmProvider == sbuild && sbuild.git.operation != other', group: 'navigation' },
+  ]);
 });
 
 test('pair notices are told apart from the other status notices', () => {
