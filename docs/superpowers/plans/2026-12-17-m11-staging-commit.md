@@ -35,6 +35,7 @@
 | 모듈 | 호스트 쓰기는 `host-git.ts`(git 호출)와 `git-loop.ts`(판단)에 둔다. 받는 경로의 거름은 `git-loop.ts`의 순수 함수 `acceptGroups`. 컨테이너의 스테이징·커밋 흐름은 새 `packages/ext-workspace/src/git-write.ts`(`GitWriter`). `git-model.ts`(969줄)에는 목록과 그 보기만 더한다 | 설계 9장 |
 | 묶음 ID와 이름 | `conflicts` "병합 충돌", `staged` "스테이징된 변경", `changes` "변경", `untracked` "추적하지 않음"(이 순서) | 설계 5.5 |
 | 메뉴 값(`contextValue`) | `sbuild.staged`, `sbuild.change`, `sbuild.untracked`, 충돌은 지금 값 셋. 컨텍스트 키 `sbuild.git.operation`(`none`·`merge`·`other`, `other`는 rebase·cherry-pick·revert와 쓸 수 없음)를 `setContext`로 둔다 | 설계 5.7, 5.8 |
+| 기본 묶음(`file:` URI, `{ group }` 없음) | 스테이징: `changes` → `untracked`. 풀기: `staged`. 열기·quick diff: `changes` → `staged` → `untracked` → `conflicts` | 설계 5.5 |
 | 명령 이름(컨테이너) | `sbuild.git.stage`, `sbuild.git.unstage`, `sbuild.git.stageAll`, `sbuild.git.unstageAll`, `sbuild.git.commit`. 모두 명령 팔레트에 보이지 않는다(`when: false`) | 설계 5.7, 5.8 |
 | 명령 이름(호스트) | `UI_GIT.stage = 'sbuild.ui.git.stage'`, `UI_GIT.unstage = 'sbuild.ui.git.unstage'`, `UI_GIT.commit = 'sbuild.ui.git.commit'` | 설계 5.4 |
 | 경로 상한 | `MAX_WRITE_PATHS = 10_000`(한 호출의 모든 경로 합). S2가 더 작아야 한다고 재면 그 값으로 낮추고, 컨테이너는 묶음을 나눠 여러 호출로 보낸다 | 설계 5.4, S2 |
@@ -43,7 +44,7 @@
 | 쓰기 막음 | `writeGuardArgs()`: `['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.editor=true', '-c', 'commit.gpgSign=false']`를 `guardArgs` 뒤, 하위 명령 앞에 붙인다. 환경은 `scrubbedGitEnv`에서 `GIT_EDITOR`·`GIT_SEQUENCE_EDITOR`·`EDITOR`·`VISUAL`을 빼고 `GIT_EDITOR=true`를 둔다 | 설계 5.3 |
 | 커밋 명령 | 메시지가 있으면 `commit --no-verify -F -`, 병합이고 메시지가 공백뿐이면 `commit --no-verify --no-edit --cleanup=strip`. 그 밖의 정리는 git 기본값 | 설계 5.3 |
 | 인덱스 읽기 | `ls-files -u -z`와 `diff-index --cached --raw -z --no-abbrev --no-renames --no-ext-diff --no-textconv --ignore-submodules=none <HEAD 또는 빈 트리> --` | 설계 5.3 |
-| 요약값 행 | `StagedRow = { path; staged: 'added' \| 'modified' \| 'deleted'; head?: string; index?: string }`. 문자열은 `${path}\0${staged}\0${head ?? ''}\0${index ?? ''}`, 경로의 UTF-8 바이트 순으로 정렬해 `\n`으로 잇고 SHA-256 hex | 설계 5.4 |
+| 요약값 행 | `StagedRow = { path; staged: 'added' \| 'modified' \| 'deleted'; head?: string; headMode?: FileMode; index?: string; indexMode?: FileMode }`, `FileMode = '100644' \| '100755'`. 문자열은 `${path}\0${staged}\0${head ?? ''}\0${headMode ?? ''}\0${index ?? ''}\0${indexMode ?? ''}`, 경로의 UTF-8 바이트 순으로 정렬해 `\n`으로 잇고 SHA-256 hex | 설계 5.4 |
 | 알림 ID | 호스트: `gitCommitted`(info), `gitCommitFailed`(warn), `gitStageIncomplete`(warn). 컨테이너는 지금처럼 `warn` 문구 | 설계 5.3 |
 | `change` 필드 | Task 2는 `GitEntry.changed`에 새 필드를 더하고 `change`(HEAD ↔ 작업 공간)를 그대로 둔다(컨테이너가 Task 4까지 그대로 돈다). Task 4가 `change`를 없앤다 | 설계 5.2 |
 | 짝의 기준 blob | `RenamedFrom.head`를 `RenamedFrom.base`로 바꾼다. "변경"의 짝은 옛 경로의 인덱스 blob, "스테이징된 변경"의 짝은 옛 경로의 HEAD blob. 스테이징된 짝 항목의 `index`는 새 경로의 인덱스 blob | 설계 5.6 |
@@ -145,8 +146,9 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 **Interfaces:**
 - Produces (`@sbuild/ext-protocol`):
   - `type StagedChange = 'added' | 'modified' | 'deleted'`, `type UnstagedChange = 'added' | 'modified' | 'deleted'`
-  - `GitEntry`의 `changed`: `{ kind: 'changed'; path: string; change: 'modified' | 'added' | 'deleted'; head?: string; index?: string; staged?: StagedChange; unstaged?: UnstagedChange }`(`change`는 Task 4가 없앤다)
-  - `interface StagedRow { path: string; staged: StagedChange; head?: string; index?: string }`
+  - `type FileMode = '100644' | '100755'`
+  - `GitEntry`의 `changed`: `{ kind: 'changed'; path: string; change: 'modified' | 'added' | 'deleted'; head?: string; headMode?: FileMode; index?: string; indexMode?: FileMode; staged?: StagedChange; unstaged?: UnstagedChange }`(`change`는 Task 4가 없앤다)
+  - `interface StagedRow { path: string; staged: StagedChange; head?: string; headMode?: FileMode; index?: string; indexMode?: FileMode }`
   - `stagedRowsOf(entries: readonly GitEntry[]): StagedRow[]`(`staged`가 있는 `changed`만), `stagedDigest(rows: readonly StagedRow[]): string`(64자 hex)
   - `UI_GIT.stage`, `UI_GIT.unstage`, `UI_GIT.commit`(이름은 "계획에서 정한 값")
   - `interface PathGroupsArgs { groups: string[][] }`, `MAX_WRITE_PATHS = 10_000`, `parsePathGroupsArgs(raw: unknown): PathGroupsArgs | undefined`
@@ -157,15 +159,15 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - Produces (`sbuild-ui`): `allowedObjectIds(state)`가 `changed`의 `index`도 담는다.
 
 - [ ] **Step 1: 실패하는 시험(`ext-protocol`).** `test/git.test.ts`에 더한다.
-  - `changed entries accept only the documented head/index/staged/unstaged combinations`: 표 하나로 받는 조합(`staged: added`+`index`만, `modified`+둘, `deleted`+`head`만, `staged` 없음+`head === index`, 추가 예정 `unstaged: added`+둘 다 없음, `unstaged: modified·deleted`+`index`)과 거부 조합(`staged`·`unstaged` 둘 다 없음, `staged: added`+`head`, `staged` 없음+`head !== index`, `unstaged: deleted`+`index` 없음, 0으로 된 ID)을 `parseGitState`로 견준다.
-  - `stagedDigest ignores row order and changes when one field changes`: 같은 행 셋을 섞어도 같은 값, `path`·`staged`·`head`·`index` 하나만 바꿔도 다른 값, 빈 목록도 64자 hex.
+  - `changed entries accept only the documented head/index/staged/unstaged combinations`: 표 하나로 받는 조합(`staged: added`+`index`만, `modified`+둘, `deleted`+`head`만, `staged` 없음+`head === index`, 추가 예정 `unstaged: added`+둘 다 없음, `unstaged: modified·deleted`+`index`)과 거부 조합(`staged`·`unstaged` 둘 다 없음, `staged: added`+`head`, `staged` 없음+`head !== index`, `staged` 없음+두 모드가 다름, `head` 없이 `headMode`, `index` 있는데 `indexMode` 없음, 모드 `120000`, `unstaged: deleted`+`index` 없음, 0으로 된 ID)을 `parseGitState`로 견준다.
+  - `stagedDigest ignores row order and changes when one field changes`: 같은 행 셋을 섞어도 같은 값, `path`·`staged`·`head`·`headMode`·`index`·`indexMode` 하나만 바꿔도 다른 값(실행 비트만 바뀐 행 포함), 빈 목록도 64자 hex.
   - `parsePathGroupsArgs takes groups of one or two encrypted paths up to MAX_WRITE_PATHS`: 평문 이름(`src/a.txt`), 빈 묶음, 세 경로 묶음, 같은 경로 두 번(다른 묶음에도), 합 10,001은 `undefined`. 받은 값은 복사본이다.
   - `parseCommitArgs caps the message in UTF-8 bytes and refuses NUL`: 한글 21,846자(65,538바이트)는 거부, 21,845자(65,535바이트)는 받음, `\0`은 거부, `digest`는 64자 소문자 hex만.
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter @sbuild/ext-protocol test test/git.test.ts` → FAIL(없는 내보내기).
 - [ ] **Step 3: 구현.** 위 Interfaces를 `git.ts`에 둔다. 검사는 지금 검사와 같이 자기 필드만 읽고 던지지 않는다. `GitSummary.staged`가 생기므로 `packages/ext-workspace/src/git-model.ts`의 `summary()`와 `emptyGitSummary()`는 `staged: 0`을 낸다. `stagedDigest`는 `node:crypto`의 `createHash('sha256')`이고 행 문자열과 순서는 "계획에서 정한 값". `ext-protocol`은 Node 내장만 쓴다(작업 공간 번들에 들어간다).
-- [ ] **Step 4: 실패하는 시험(`sbuild-ui`).** `test/git-status.test.ts`에 `porcelain XY keeps the index side and the index id`: `M.`, `.M`, `MM`, `MD`, `A.`, `AM`, `AD`, `D.`, `.D`, `.A`(추가 예정, `mI`·`hI`가 0), `T.`, `.T` 레코드마다 기대하는 `head`·`index`·`staged`·`unstaged`(그리고 지금의 `change`)를 견준다. `2` 레코드(`R.`, `RM`, `RD`, `C.`)는 설계 5.2대로 나뉜다. `test/host-git.test.ts`에 `allowedObjectIds serves index blobs of changed entries`.
+- [ ] **Step 4: 실패하는 시험(`sbuild-ui`).** `test/git-status.test.ts`에 `porcelain XY keeps the index side and the index id`: `M.`, `.M`, `MM`, `MD`, `A.`, `AM`, `AD`, `D.`, `.D`, `.A`(추가 예정, `mI`·`hI`가 0), `T.`, `.T`, 실행 비트만 바뀐 `M.`(`mH` 100644, `mI` 100755, 같은 blob) 레코드마다 기대하는 `head`·`headMode`·`index`·`indexMode`·`staged`·`unstaged`(그리고 지금의 `change`)를 견준다. `2` 레코드(`R.`, `RM`, `RD`, `C.`)는 설계 5.2대로 나뉜다(`R.`의 새 경로에 `unstaged`가 없다). `test/host-git.test.ts`에 `allowedObjectIds serves index blobs of changed entries`.
 - [ ] **Step 5: 실행해 실패를 본다.** `pnpm --filter sbuild-ui test test/git-status.test.ts test/host-git.test.ts` → FAIL.
-- [ ] **Step 6: 구현.** `parsePorcelainV2`가 `xy[0]`·`xy[1]`과 `hI`로 새 필드를 채운다(`T`는 `modified`, `Y`의 `A`는 추가 예정, 0으로 된 `hI`는 `index` 없음). 지금의 `change` 계산은 그대로 둔다. `allowedObjectIds`에 `entry.index`를 더한다.
+- [ ] **Step 6: 구현.** `parsePorcelainV2`가 `xy[0]`·`xy[1]`, `mH`·`mI`, `hI`로 새 필드를 채운다(`T`는 `modified`, `Y`의 `A`는 추가 예정, 0으로 된 `hI`는 `index` 없음). 지금의 `change` 계산은 그대로 둔다. `allowedObjectIds`에 `entry.index`를 더한다.
 - [ ] **Step 7: 실행해 통과를 본다.** 같은 두 명령 → PASS. `pnpm typecheck`.
 - [ ] **Step 8: 판 올림과 커밋.** `packages/ext-workspace/package.json` 0.3.40. `feat(ext-protocol): M11 Task 2 인덱스 쪽 상태와 쓰기 명령 형식`. PR 전 검사(Global Constraints)를 돌려 본문에 적는다.
 
@@ -188,8 +190,9 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `fileKinds(ctx: GitContext, paths: readonly string[]): Promise<Map<string, 'file' | 'absent' | 'other'>>`(지금의 `regularFileOrAbsent`를 셋으로)
   - `stagePaths(ctx, paths): Promise<{ ok: boolean }>`(한 번의 `add --pathspec-from-file=- --pathspec-file-nul`, 쓰기 막음, 120초)
   - `hasHead(ctx): Promise<boolean>`(`rev-parse --verify -q HEAD^{commit}`)
+  - `readOperation(ctx): Promise<GitOperation | undefined>`(`readdir(ctx.gitDir)` → `operationFrom`, 상태 읽기와 같은 판정. 읽지 못하면 `undefined`이고 쓰기는 `failed`)
   - `unstagePaths(ctx, paths, head: boolean): Promise<{ ok: boolean }>`(`restore --staged` 또는 `rm --cached -f -q`, 둘 다 `--pathspec-from-file`)
-  - `readIndexChanges(ctx, head: boolean): Promise<{ conflicts: boolean; hidden: number; rows: StagedRow[] }>`(인덱스 읽기는 "계획에서 정한 값". 링크·하위 모듈·평문 이름·`.sbtmp-`는 `hidden`으로 세고 `rows`에 넣지 않는다)
+  - `readIndexChanges(ctx, head: boolean): Promise<{ conflicts: boolean; hidden: number; rows: StagedRow[] }>`(인덱스 읽기는 "계획에서 정한 값". 링크·하위 모듈·평문 이름·`.sbtmp-`는 `hidden`으로 세고 `rows`에 넣지 않는다. 행의 모드는 `diff-index`의 두 모드, `000000`은 없음)
   - `commitIdentity(ctx): Promise<boolean>`, `signingOn(ctx): Promise<boolean>`
   - `commitIndex(ctx, message: string, noEdit: boolean): Promise<{ ok: true; commit: string; detached: boolean } | { ok: false }>`
 - Produces (`git-loop.ts`):
@@ -215,13 +218,14 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `acceptGroups refuses plaintext names, paths not in the last state and wrong kinds`(풀기에 `staged` 없는 항목, 스테이징에 `unstaged` 없는 `changed`, 충돌 항목)
   - `a group with one refused path is refused whole`(짝의 새 경로가 `other`이면 옛 경로도 git에 가지 않는다), `an absent untracked path is refused, an absent tracked one is staged`
   - `stage, unstage and commit answer operation during rebase, cherry-pick and revert; unstage also during a merge`
+  - `an operation started after the last state is refused before git writes`(마지막 상태는 `none`, 쓰기 앞의 `readOperation`은 `rebase` → git 쓰기 0번)
   - `writes are one at a time across markResolved, stage, unstage and commit`(둘째는 `busy`)
   - `commit checks in order and calls git commit only when all pass`: `too-many` → `operation` → `no-identity` → `signing` → `conflicts` → `hidden` → `nothing-staged`(작업 없음) → `changed` → 커밋. 병합이면 스테이징 없음도 커밋하고, 메시지가 공백뿐이면 `noEdit`. 작업 없음에서 공백 메시지는 `bad-args`.
   - `commit refuses with changed when the index gained a path the container did not show`
   - `notices carry counts and the short id, never the message, a path or an email`(커밋 성공·분리된 HEAD·각 실패, 스테이징의 `failed`·`refused`만), `log lines carry counts and codes only`
   - `the state is read again after every write`(`trigger`)
 - [ ] **Step 6: 실행해 실패를 본다.** `pnpm --filter sbuild-ui test test/git-loop.test.ts` → FAIL.
-- [ ] **Step 7: 구현(`git-loop.ts`).** `#resolving`을 네 쓰기가 함께 쓰는 `#writing`으로 바꾼다. 스테이징: 인자 검사 → 작업 확인 → `acceptGroups`(상태) → `fileKinds` → `acceptGroups`(파일) → `stagePaths`. 커밋: 설계 5.3 순서(인덱스 읽기가 `commitIndex` 바로 앞). `resolvedNotice`의 "병합 커밋은 호스트에서 하세요"를 "병합 커밋은 컨테이너 창이나 호스트에서 하세요"로 바꾼다. 알림 문구는 설계 5.3·5.9(`index.lock`이면 "호스트 git이 저장소를 쓰는 중이면 잠시 뒤 다시 하세요").
+- [ ] **Step 7: 구현(`git-loop.ts`).** `#resolving`을 네 쓰기가 함께 쓰는 `#writing`으로 바꾼다. 스테이징: 인자 검사 → 작업 확인(마지막 상태) → `acceptGroups`(상태) → `fileKinds` → `acceptGroups`(파일) → `readOperation` → `stagePaths`. 풀기도 git 앞에 `readOperation`. 커밋: 설계 5.3 순서(확인 5의 `readOperation`과 인덱스 읽기가 `commitIndex` 바로 앞). `resolvedNotice`의 "병합 커밋은 호스트에서 하세요"를 "병합 커밋은 컨테이너 창이나 호스트에서 하세요"로 바꾼다. 알림 문구는 설계 5.3·5.9(`index.lock`이면 "호스트 git이 저장소를 쓰는 중이면 잠시 뒤 다시 하세요").
 - [ ] **Step 8: 연결.** `container-window.ts`가 `GitLoop` 의존성에 Task 3의 git 함수와 `notifyWrite`(`ctx.prompts.message`)를 넘기고, `extension.ts`가 세 명령을 등록한다(지금 `readObjects`·`markResolved`와 같은 꼴). `prompt-ids.ts`에 알림 ID 셋.
 - [ ] **Step 9: 문서.** `docs/extension.md` "호스트 git"에 쓰기 셋(막음, 받는 경로, 커밋의 확인 순서, 서명, 훅)과 "명령과 흐름"의 커밋 문장. `AGENTS.md` "지켜야 할 규칙"에 한 줄: M11 세 명령이 받는 것(암호화된 경로의 묶음, 요약값, 커밋 메시지)과 돌려주는 것(개수, 결과 코드, 커밋 ID), 메시지는 git 표준 입력으로만, 판단은 `git-loop.ts`, git은 `host-git.ts`로만.
 - [ ] **Step 10: 검사와 커밋.** `pnpm typecheck`, `pnpm --filter sbuild-ui test`. `feat(ext-ui): M11 Task 3 호스트 git 쓰기 셋`. 작업 공간 번들은 바꾸지 않으므로 판을 올리지 않는다.
@@ -244,8 +248,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `type ItemGroup = 'conflicts' | 'staged' | 'changes' | 'untracked'`
   - `GitItem`에 `index?: string`. `change`는 그 묶음의 기준에 견준 것(`staged`: `X`, `changes`: `Y`, `renamed`)
   - `RenamedFrom = { plainRel; repoRel; base: string; percent: number }`(`head`에서 이름 바꿈)
-  - `itemFor(plainRel: string, group?: ItemGroup): GitItem | undefined`(묶음이 없으면 `changes` → `staged` → `untracked` → `conflicts` 차례로 찾는다)
-  - `names(oid, plainRel)`: 그 경로의 어느 항목이든(`head`·`index`·단계·짝의 `base`) 그 blob을 가리키면 참
+  - `itemFor(plainRel: string, groups?: readonly ItemGroup[]): GitItem | undefined`(주어진 묶음 차례로 찾는다. 없으면 열기의 기본 차례, "계획에서 정한 값")
+  - `names(oid, plainRel)`: 그 경로의 어느 항목이든(`head`·`index`·단계) 그 blob을 가리키거나, 그 경로가 옛 경로인 짝 항목의 `renamedFrom.base`이면 참(`byOldPlain`을 (묶음, 옛 경로)로)
   - `summary().staged`
 - Produces (`git-scm-rules.ts`): `GIT_GROUPS`(넷), `contextValueOf`(`sbuild.staged` 등), `openPlan(item)`(설계 5.5 표. 왼쪽·오른쪽이 모두 문서일 수 있다: `{ kind: 'diff'; left?: string; leftPath: string; right: { oid?: string; path: string } | 'workspace'; title }`), `originalOf(items for a path)`(인덱스 판, 충돌은 ours, "변경"의 짝은 옛 경로 인덱스), 툴팁에 "스테이징됨"
 
@@ -253,8 +257,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `an entry yields a staged item, a changes item or both`(`MM`은 두 항목, `A.`은 스테이징된 새 파일, `.A`는 변경의 새 파일, `D.`·`.D`)
   - `nothing staged shows the same list as before`(지금 시험의 상태들을 새 모양으로 옮겨 같은 묶음·항목·열기)
   - `names serves the index blob at its own path and not at another`(`object(index, 경로)`가 텍스트, 다른 경로는 `gone`)
+  - `a changes-group pair keeps its old path's index blob named`(짝을 지은 뒤 옛 경로의 인덱스 blob이 `gone`이 아니다)
+  - `a mode-only staged change shows as modified with the exec-bit tooltip`
   - `prune keeps head and index texts of both items of a path`
-  - `itemFor with a group picks that group's item`
+  - `itemFor with groups picks the first listed group that has the path`
   - `summary counts staged items`
 - [ ] **Step 2: 실패하는 시험(규칙).** `test/git-scm-rules.test.ts`에 `open plans follow the design table`(설계 5.5 표의 여섯 칸과 제목), `quick diff original is the index blob, none for a fully staged file`, `context values per group`.
 - [ ] **Step 3: 실패하는 시험("변경"의 짝).** `test/change-pairs.test.ts`에 `changes-group candidates are index-deleted items and untracked files`와 `a pair's base is the old path's index blob`. 스테이징된 묶음의 항목은 후보가 아니다.
@@ -308,7 +314,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `type StageOutcome = { staged: number; failed: number; refused: number; unsettled: number; unsaved: number } | { error: 'no-session' | 'busy' | 'operation' | 'failed' }`, `UnstageOutcome`(`unstaged`, `failed`, `refused`)
   - `type CommitOutcome = { result: 'committed'; commit: string; detached: boolean } | { result: CommitRefusal | 'empty-message' | 'unreadable-staged' | 'no-session' }`
   - `class GitWriter { constructor(model: () => GitModel | undefined, engine: Pick<EngineLike, 'settlePath'>, host: GitHost); stage(targets: readonly WriteTarget[], save: (plainRel: string) => Promise<boolean>): Promise<StageOutcome>; unstage(targets: readonly WriteTarget[]): Promise<UnstageOutcome>; commit(message: string): Promise<CommitOutcome>; clear(): void }`
-  - `commandTargets(args: readonly unknown[]): WriteTarget[]`(`git-scm-rules.ts`. 인자마다 본다: 자원 상태는 자기 `contextValue`로 묶음을 정하고, `file:` URI는 마지막 인자 `{ group }`의 묶음, 없으면 `itemFor`의 차례. 배열 인자는 한 겹 편다. 실제 모양은 S2가 잰 것을 시험에 넣는다)
+  - `commandTargets(args: readonly unknown[], fallback: readonly ItemGroup[]): Array<{ plainRel: string; groups: readonly ItemGroup[] }>`(`git-scm-rules.ts`. 인자마다 본다: 자원 상태는 자기 `contextValue`의 묶음 하나, `file:` URI는 마지막 인자 `{ group }`의 묶음 하나, 없으면 `fallback`(명령의 기본 묶음, "계획에서 정한 값"). 배열 인자는 한 겹 편다. 실제 모양은 S2가 잰 것을 시험에 넣는다). `GitWriter`는 `model.itemFor(plainRel, groups)`로 `WriteTarget`을 만든다
   - `commandGroup(args: readonly unknown[]): ItemGroup | undefined`(묶음 머리 메뉴의 인자 `{ id }`)
   - 명령 반환값: 스테이징·풀기는 개수나 `{ error }`, 커밋은 `CommitOutcome`(평문 없음)
 - [ ] **Step 1: 실패하는 시험.** `test/git-write.test.ts`(가짜 엔진과 호스트):
@@ -318,7 +324,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `commit refuses locally: empty message (not in a merge), unreadable staged entries, truncated, conflicts`
   - `commit sends the digest of the shown staged rows and the message`, `an empty message in a merge is sent as empty`
   - `clear during a commit drops the answer and shows nothing for the old session`, `one write at a time in the container (busy)`
-  - `commandTargets keeps each selected resource's group`(`git-scm-rules` 시험에)
+  - `commandTargets keeps each selected resource's group`, `a file URI without a group unstages the staged item of an MM file`(`git-scm-rules` 시험에)
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter sbuild-workspace test test/git-write.test.ts test/git-scm-rules.test.ts` → FAIL.
 - [ ] **Step 3: 구현(`git-write.ts`, `git-model.ts`의 `commitView`, `extension.ts`의 `GitHost`).** 결과 읽기는 지금 `readMarkResult`처럼 자기 필드만 보고 모르는 답은 `failed`. 세대 번호로 `clear` 뒤의 답을 버린다.
 - [ ] **Step 4: 화면(`git-scm.ts`, `package.json`).** 명령 다섯을 등록한다(던지면 실패 값). 저장은 지금 `markResolved`처럼 열린 편집기의 `document.save()`이고, 거짓이면 그 경로는 `unsaved`. 메시지 칸을 보이고(`available`이고 작업이 `none`·`merge`일 때), 안내 문구(설계 5.8), `acceptInputCommand`와 제목줄 커밋 단추(`$(check)`). 성공하면 `inputBox.value = ''`. 코드가 칸에 글을 넣지 않는다. 메뉴: `scm/resourceState/context`의 인라인 `+`(`sbuild.change`·`sbuild.untracked`)와 `−`(`sbuild.staged`, `sbuild.git.operation != merge`), `scm/resourceGroup/context`의 "모두 스테이징"(`changes`·`untracked`)과 "모두 풀기"(`staged`). `sbuild.git.operation` 컨텍스트 키를 상태가 바뀔 때 둔다. 결과 알림은 설계 5.7·5.8 문구(한 파일이면 평문 경로, 이 창에만). 하네스용: `sbuild.git.commit`의 첫 인자 `{ message }`.
