@@ -543,7 +543,10 @@ test(
     expect(ctx.commonDir).toBe(resolve(main, '.git'));
 
     const state = await available(ctx);
-    expect(state.entries).toEqual([{ kind: 'changed', path: file.path, change: 'modified', head: expect.any(String) }]);
+    const id = expect.any(String);
+    expect(state.entries).toEqual([
+      { kind: 'changed', path: file.path, change: 'modified', head: id, headMode: '100644', index: id, indexMode: '100644', unstaged: 'modified' },
+    ]);
     const head = (state.entries[0] as { head: string }).head;
     expect(((await readBlobs(ctx, [head])).get(head) as Buffer).equals(file.bytes)).toBe(true);
     await writeFile(join(ctx.gitDir, 'MERGE_HEAD'), `${git(main, ['rev-parse', 'HEAD']).trim()}\n`);
@@ -569,7 +572,11 @@ test.each([
     expect(guardArgs(ctx)).toContain(`--attr-source=${emptyTree}`);
     expect((await available(ctx)).entries).toEqual([{ kind: 'untracked', path: added.path }]);
     expect(await addPaths(ctx, [added.path])).toEqual({ ok: true });
-    expect((await available(ctx)).entries).toEqual([{ kind: 'changed', path: added.path, change: 'added' }]);
+    const index = git(repo, ['rev-parse', `:${added.path}`]).trim();
+    expect(index).toHaveLength(emptyTree.length);
+    expect((await available(ctx)).entries).toEqual([
+      { kind: 'changed', path: added.path, change: 'added', index, indexMode: '100644', staged: 'added' },
+    ]);
   },
   GIT_TIMEOUT_MS,
 );
@@ -702,7 +709,7 @@ test(
     await unlink(join(repo, ...base.path.split('/')));
     expect(await addPaths(ctx, [base.path])).toEqual({ ok: true });
     const head = git(repo, ['rev-parse', `HEAD:${base.path}`]).trim();
-    expect((await available(ctx)).entries).toEqual([{ kind: 'changed', path: base.path, change: 'deleted', head }]);
+    expect((await available(ctx)).entries).toEqual([{ kind: 'changed', path: base.path, change: 'deleted', head, headMode: '100644', staged: 'deleted' }]);
   },
   GIT_TIMEOUT_MS,
 );
