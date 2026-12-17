@@ -216,6 +216,13 @@ function exitOf(cli, ms) {
   return Promise.race([cli.exit, late]).finally(() => clearTimeout(timer));
 }
 
+/** Like exitOf, and a CLI still running after `ms` is killed, so it cannot run into the next case. */
+async function exitOrKill(cli, ms) {
+  const code = await exitOf(cli, ms);
+  if (code === 'timeout') await killHard(cli.child.pid);
+  return code;
+}
+
 /** A killed or hung CLI leaves empty volume objects for the next run's sweep; the harness removes them now. */
 async function dropVolumes(ctx) {
   for (const v of await projectTmpfsVolumes(ctx.projectId)) await docker('volume', 'rm', v).catch(() => undefined);
@@ -303,8 +310,7 @@ async function startBulk(ctx) {
 /** Timed from when the cancel was given (this call). `also` is one more condition of the case, `alsoLabel` its name in the note. */
 async function afterCancel(ctx, id, r, expected, how, also = () => true, alsoLabel = undefined) {
   const t0 = Date.now();
-  const code = await exitOf(r.cli, 120_000);
-  if (code === 'timeout') await killHard(r.cli.child.pid);
+  const code = await exitOrKill(r.cli, 120_000);
   const clean = await waitFor(() => projectClean(ctx.projectId), 120_000);
   const { reports, partials } = await added(ctx.outDir, r.before);
   const extra = also();
@@ -355,8 +361,7 @@ async function t5(ctx) {
     // Both presses from one attach, 100 ms apart: a second sender started after the first would come
     // after the graceful cancel has already ended the CLI (2026-12-17 run).
     const sent = partial !== undefined && (await sendCtrlC(r.cli.child.pid, 2, 100).then(() => true, () => false));
-    const code = await exitOf(r.cli, 120_000);
-    if (code === 'timeout') await killHard(r.cli.child.pid);
+    const code = await exitOrKill(r.cli, 120_000);
     const gone = await waitFor(async () => (await projectContainers(ctx.projectId)).length === 0, 120_000);
     const left = await added(ctx.outDir, r.before);
     await dropVolumes(ctx);
@@ -388,9 +393,9 @@ async function sweepCheck(ctx, partials) {
   const old = new Date(Date.now() - 11 * 60_000);
   for (const n of check) await utimes(join(ctx.outDir, n), old, old);
   const r = await startTest(ctx, 'from-source');
-  await exitOf(r.cli, 600_000);
+  const code = await exitOrKill(r.cli, 600_000);
   const after = (await names(ctx.outDir)).filter((n) => check.includes(n)).length;
-  return { after, note: `${check.length} aged partial${made ? ' (made by the harness: the cancel left none)' : ''}, ${after} left after the next sbuild test` };
+  return { after, note: `${check.length} aged partial${made ? ' (made by the harness: the cancel left none)' : ''}, ${after} left after the next sbuild test (exit ${code})` };
 }
 
 /**
@@ -416,7 +421,7 @@ async function t6(ctx) {
       await resume(r.cli.child.pid).catch(() => undefined);
       await killHard(r.cli.child.pid);
     }
-    await exitOf(r.cli, 60_000);
+    await exitOrKill(r.cli, 60_000);
     const left = await added(ctx.outDir, r.before);
     let whole = 0;
     for (const n of left.reports) {
@@ -450,8 +455,7 @@ async function t7(ctx) {
   }, 600_000, 500);
   const [appId] = await running(ctx.projectId, 'sbuild-app-');
   if (appId !== undefined) await docker('stop', '-t', '10', appId).catch(() => undefined);
-  const appCode = await exitOf(app, 120_000);
-  if (appCode === 'timeout') await killHard(app.child.pid);
+  const appCode = await exitOrKill(app, 120_000);
   const clean = await waitFor(() => projectClean(ctx.projectId), 60_000);
   const sha256 = body === undefined ? 'none' : createHash('sha256').update(body, 'utf8').digest('hex');
   record({
@@ -468,7 +472,7 @@ async function t8(ctx) {
   await symlink(ctx.clone, link, 'junction');
   try {
     const r = await startTest(ctx, 'go', join(link, 'reports'));
-    const code = await exitOf(r.cli, 120_000);
+    const code = await exitOrKill(r.cli, 120_000);
     const asked = r.cli.err().includes('OTP code:');
     const untouched = (await git(ctx.clone, 'status', '--porcelain', '--untracked-files=all')) === '';
     record({
