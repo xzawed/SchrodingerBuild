@@ -609,6 +609,15 @@
       "window": "container"
     },
     {
+      "step": "gitSummary",
+      "expect": {
+        "staged": 1,
+        "changes": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
       "step": "gitUnstageAll",
       "group": "staged",
       "expect": {

@@ -3444,6 +3444,18 @@ describe('M11 queue templates', () => {
       });
     }
   });
+  // Cursor measurement 2026-12-17: a stage-all 0.4 s after a stage acted on the rows still shown (2, not 1).
+  it('a stage-all or unstage-all after another stage or unstage waits for a gitSummary', () => {
+    const rows = new Set(['gitStage', 'gitUnstage', 'gitStageAll', 'gitUnstageAll']);
+    for (const { f, q } of parsed()) {
+      let changed = -1;
+      q.steps.forEach((s, i) => {
+        if (s.step === 'gitSummary' || s.step === 'startEditing' || s.step === 'stopEditing') changed = -1;
+        if ((s.step === 'gitStageAll' || s.step === 'gitUnstageAll') && changed >= 0) expect.fail(`${f} step ${i} after step ${changed}`);
+        if (rows.has(s.step)) changed = i;
+      });
+    }
+  });
   it('what a queue plants, locks or sets on the host it takes back in the same queue', () => {
     const pairs: Array<[string, string]> = [
       ['plantCommit', 'unplantCommit'],
