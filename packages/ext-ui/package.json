@@ -57,6 +57,18 @@
         "title": "SchrodingerBuild (internal): mark conflicts resolved"
       },
       {
+        "command": "sbuild.ui.git.stage",
+        "title": "SchrodingerBuild (internal): stage changes"
+      },
+      {
+        "command": "sbuild.ui.git.unstage",
+        "title": "SchrodingerBuild (internal): unstage changes"
+      },
+      {
+        "command": "sbuild.ui.git.commit",
+        "title": "SchrodingerBuild (internal): commit staged changes"
+      },
+      {
         "command": "sbuild.ui.repo.apply",
         "title": "SchrodingerBuild (internal): apply repository writes"
       },
@@ -85,6 +97,18 @@
         },
         {
           "command": "sbuild.ui.git.markResolved",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ui.git.stage",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ui.git.unstage",
+          "when": "false"
+        },
+        {
+          "command": "sbuild.ui.git.commit",
           "when": "false"
         },
         {
