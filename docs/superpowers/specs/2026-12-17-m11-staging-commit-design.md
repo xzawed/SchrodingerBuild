@@ -90,13 +90,13 @@ M11은 이 일을 컨테이너 창 안에서 끝내게 한다. 편집기에 익�
 - `changed` 항목의 모양:
   - `head`: HEAD blob ID. HEAD에 있을 때만.
   - `index`: 인덱스 blob ID. 인덱스에 있을 때만(0으로 된 ID는 없음).
-  - `headMode`, `indexMode`: `head`·`index`가 있을 때만, 그 쪽의 모드(`100644`나 `100755`, 상태의 `mH`·`mI`). 실행 비트만 바뀐 스테이징은 blob이 같으므로, 요약값(5.4)이 모드를 담아야 확인 뒤에 바뀐 모드가 보이지 않고 커밋되는 일이 없다(Bugbot). 컨테이너는 모드만 바뀐 항목을 "고침"으로 보이고 툴팁에 "실행 비트 바뀜"을 더한다.
+  - `headMode`, `indexMode`: `head`·`index`가 있을 때만, 그 쪽의 모드(`100644`나 `100755`, 상태의 `mH`·`mI`). 실행 비트만 바뀐 스테이징은 blob이 같으므로, 요약값(5.4)이 모드를 담아야 확인 뒤에 바뀐 모드가 보이지 않고 커밋되는 일이 없다(Bugbot). 컨테이너는 모드만 바뀐 스테이징 항목(`head`와 `index`가 같고 모드가 다름)을 "고침"으로 보이고 툴팁에 "실행 비트 바뀜"을 더한다. 상태에 작업 트리 모드(`mW`)는 없으므로 스테이징하지 않은 모드 바뀜은 툴팁 없이 "고침"이다(M11 계획 Grok 검토).
   - `staged`: `X`에서 `added`(HEAD에 없음), `modified`(`M`, `T`), `deleted`. 없으면 스테이징된 변경이 없다.
   - `unstaged`: `Y`에서 `modified`(`M`, `T`), `deleted`, `added`(추가 예정 `git add -N`, `.A`). 없으면 작업 트리가 인덱스와 같다.
   - 둘 가운데 하나는 있다. 검사(`parseGitState`)는 이 조합만 받는다: `staged: added`면 `head`가 없고 `index`가 있다. `modified`면 둘 다 있다. `deleted`면 `head`만 있다. `staged`가 없으면 `head`와 `index`가 같거나 둘 다 없다(추가 예정). `unstaged: modified·deleted`면 `index`가 있다. `headMode`는 `head`가, `indexMode`는 `index`가 있을 때만 있다. `staged`가 없으면 두 모드도 같다.
   - `change` 필드(HEAD ↔ 작업 공간)는 없앤다. 두 확장은 늘 같은 판이다(`sbuild-ui`가 묶은 판을 설치한다).
 - `T`(종류 바뀜)는 `modified`로 본다. 실행 비트만 바뀐 것은 `M`이다(모드만 다르다). 링크와 하위 모듈은 지금처럼 목록에 넣지 않는다.
-- `2` 레코드(이름 바꿈·복사)는 `--no-renames`라 오지 않는다(S1에서 `status.renames=copies` 설정으로도 확인한다). 와도 지금처럼 지움과 새 파일로 바꾼다: `X`가 `R`이면 옛 경로의 `staged: deleted`(`hH`)와 새 경로의 `staged: added`(`hI`), `C`면 새 경로의 `staged: added`만이다. `Y`는 `1` 레코드와 같은 표로 새 경로에 붙인다(`.`이면 없음, `M`·`T`면 `unstaged: modified`, `D`면 `unstaged: deleted`. Bugbot). 커밋 확인의 `diff-index`는 `--no-renames`라 `A`·`M`·`T`·`D`만 낸다.
+- `2` 레코드(이름 바꿈·복사)는 `--no-renames`라 오지 않는다(S1에서 `status.renames=copies` 설정으로도 확인한다). 와도 지금처럼 지움과 새 파일로 바꾼다: `X`가 `R`이면 옛 경로의 `staged: deleted`(`hH`)와 새 경로의 `staged: added`(`hI`), `C`면 새 경로의 `staged: added`만이다. `Y`는 `1` 레코드와 같은 표로 새 경로에 붙인다(`.`이면 없음, `M`·`T`면 `unstaged: modified`, `D`면 `unstaged: deleted`, `A`면 `unstaged: added`. Bugbot). 커밋 확인의 `diff-index`는 `--no-renames`라 `A`·`M`·`T`·`D`만 낸다.
 - `allowedObjectIds`는 `changed`의 `head`와 `index`, 충돌의 단계다. 인덱스 blob은 클론에서 스테이징한 암호문이고, 보통 클론이면 컨테이너가 읽기 전용 `/repo/.git`에서도 읽을 수 있는 것이라 더 주는 것이 없다(M4 6.3).
 
 ### 5.3 호스트: git 쓰기 셋 (`sbuild-ui`)
@@ -121,7 +121,7 @@ M11은 이 일을 컨테이너 창 안에서 끝내게 한다. 편집기에 익�
 2. 진행 중인 작업이 없거나 병합이다(`rebase`·`cherry-pick`·`revert`면 `operation`).
 3. 작성자와 커미터가 정해져 있다(`git var GIT_AUTHOR_IDENT`와 `GIT_COMMITTER_IDENT`가 0으로 끝난다. 아니면 `no-identity`).
 4. 커밋 서명이 꺼져 있다(`git config --type=bool --get commit.gpgSign`이 참이 아니다. 참이면 `signing`).
-5. 진행 중인 작업을 다시 읽고(2와 같은 판단), 인덱스를 빠짐없이 새로 읽는다: `git ls-files -u -z`(충돌 단계)와 `git diff-index --cached --raw -z --no-abbrev --no-renames --no-ext-diff --no-textconv --ignore-submodules=none <HEAD 또는 빈 트리>`(HEAD ↔ 인덱스의 모든 변경. `--cached`는 트리와 인덱스만 견주므로 하위 모듈의 gitlink ID 변경과 링크도 나오지만 하위 모듈 안에서 git을 돌리지 않는다. S1에서 표식으로 확인한다). 충돌 단계가 있으면 `conflicts`다. 이 읽기를 확인의 맨 끝, `git commit` 바로 앞에 둔다(8장 L8의 틈을 줄인다).
+5. 진행 중인 작업을 다시 읽고(2와 같은 판단), 인덱스를 빠짐없이 새로 읽는다: `git ls-files -u -z`(충돌 단계)와 `git diff-index --cached --raw -z --no-abbrev --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --ita-invisible-in-index <HEAD 또는 빈 트리>`(HEAD ↔ 인덱스의 모든 변경. `--ita-invisible-in-index`가 없으면 추가 예정 항목이 빈 blob의 `A`로 나와 상태의 `.A`와 요약값이 어긋난다. `git commit`은 추가 예정 항목을 커밋하지 않는다(2026-12-17 사전 측정, git 2.56). `--cached`는 트리와 인덱스만 견주므로 하위 모듈의 gitlink ID 변경과 링크도 나오지만 하위 모듈 안에서 git을 돌리지 않는다. S1에서 표식으로 확인한다). 충돌 단계가 있으면 `conflicts`다. 이 읽기를 확인의 맨 끝, `git commit` 바로 앞에 둔다(8장 L8의 틈을 줄인다).
 6. 그 변경 가운데 상태 목록이 담지 않는 것이 있으면 `hidden`이다: 링크와 하위 모듈(모드 `120000`·`160000`), 경로가 암호화된 이름이 아닌 것(`isEncryptedRepoPath`), 엔진 임시 이름(`.sbtmp-`). 호스트에서 스테이징해 둔 이런 항목은 컨테이너 창이 보여 줄 수 없으므로, 보여 주지 않은 것을 커밋하지 않기 위해 거절한다(3.3). 진행 중인 작업이 없는데 변경이 없으면 `nothing-staged`다.
 7. 그 변경으로 만든 `stagedDigest`가 컨테이너가 보낸 값과 같다(아니면 `changed`). 컨테이너는 화면에 보인 상태의 스테이징된 항목으로 같은 값을 만든다(5.4).
 8. `git commit --no-verify -F -`(메시지는 표준 입력, 명령 인자에 넣지 않는다)를 부른다. 메시지 정리는 git의 기본값(편집기 없이 `-F`면 `whitespace`: `#`로 시작하는 줄도 남는다)이다. 병합이고 메시지가 비었으면 `git commit --no-verify --no-edit --cleanup=strip`이다. git의 `MERGE_MSG`를 쓰되, 그 안의 `# Conflicts:` 주석 줄(암호화된 경로가 든다)을 뺀다. 시간 상한은 120초다.
@@ -148,7 +148,7 @@ M11은 이 일을 컨테이너 창 안에서 끝내게 한다. 편집기에 익�
 | `sbuild.ui.git.commit` | 컨테이너 → UI | `{ message, digest }`: 메시지는 문자열(UTF-8로 인코딩한 길이 64 KiB 이하, NUL 없음, 병합이 아니면 공백만이 아님), `digest`는 64자 16진. `{ ok: true, commit, detached }`(전체 커밋 ID, 분리된 HEAD인지) 또는 `{ ok: false, reason: 'no-session' \| 'bad-args' \| 'busy' \| 'too-many' \| 'operation' \| 'conflicts' \| 'hidden' \| 'nothing-staged' \| 'changed' \| 'no-identity' \| 'signing' \| 'failed' }` |
 
 - 한 호출의 경로 상한을 목록 상한(1만)과 같게 둔다. "모두 스테이징"이 한 번의 원자적 `git add`와 한 번의 로그가 된다. 1만 경로의 인자가 두 편집기의 명령 전달을 지나는지 스파이크 S2에서 재고, 지나지 못하면 지나는 크기로 낮춘다(그때 "모두 스테이징"은 여러 호출이 되고 원자성은 호출마다다).
-- `stagedDigest`: 스테이징된 변경마다 `<암호화된 경로> NUL <staged> NUL <head> NUL <headMode> NUL <index> NUL <indexMode>`(없는 쪽은 빈 문자열)를 경로 순서(바이트 순)로 이어 SHA-256한 16진이다. 컨테이너는 상태의 `staged`가 있는 `changed` 항목으로, 호스트는 `diff-index`의 행(`A`→`added`, `M`·`T`→`modified`, `D`→`deleted`, 모드는 행의 두 모드)으로 만들고, 두 확장이 `ext-protocol`의 같은 함수를 쓴다. 객체 ID와 암호화된 경로만 들어가므로 평문이 없다.
+- `stagedDigest`: 스테이징된 변경마다 `<암호화된 경로> NUL <staged> NUL <head> NUL <headMode> NUL <index> NUL <indexMode> NUL`(없는 쪽은 빈 문자열, 칸마다 NUL로 끝나 행 경계가 모호하지 않다)를 경로 순서(바이트 순)로 이어 SHA-256한 16진이다. 컨테이너는 상태의 `staged`가 있는 `changed` 항목으로, 호스트는 `diff-index`의 행(`A`→`added`, `M`·`T`→`modified`, `D`→`deleted`, 모드는 행의 두 모드)으로 만들고, 두 확장이 `ext-protocol`의 같은 함수를 쓴다. 객체 ID와 암호화된 경로만 들어가므로 평문이 없다.
 - 컨테이너는 세 명령의 답을 `hostCall`의 기본 30초가 아니라 150초까지 기다린다(호스트 git 상한 120초에 여유를 둔다).
 - 새 UI 명령도 명령 팔레트에 보이지 않는다(`when: false`).
 
@@ -166,7 +166,7 @@ M11은 이 일을 컨테이너 창 안에서 끝내게 한다. 편집기에 익�
   탭 제목은 `<경로> (HEAD ↔ 인덱스)`, `<경로> (인덱스 ↔ 작업 공간)`이다. 추적하지 않음과 충돌은 지금과 같다.
 - quick diff의 원본은 인덱스 판이다(인덱스에 있으면). 인덱스에 없는 파일(새 파일, 추적하지 않음)은 원본이 없다. 충돌은 지금처럼 현재(HEAD) 쪽이다. 이름 바꿈 짝은 5.6.
 - 인덱스 판도 `sbuild-git:` 가상 문서이고, 그 경로(인덱스에서의 자기 경로)로만 푼다. 열린 문서가 오래됐는지(`names`)와 캐시 정리(`prune`)는 항목의 `head`·`index`·단계를 모두 센다.
-- 명령의 대상: 소스 제어 항목에서 부르면 그 항목의 묶음이다. `file:` URI로 부르면(편집기 탭, 하네스) 마지막 인자의 `{ group }`이 정하고, 없으면 명령이 정한다: 스테이징은 "변경" 다음 "추적하지 않음", 풀기는 "스테이징된 변경", 열기는 "변경" 다음 "스테이징된 변경"(Bugbot: `MM` 파일을 탭에서 풀 때 "변경" 항목을 고르지 않게).
+- 명령의 대상: 소스 제어 항목에서 부르면 그 항목의 묶음이다. `file:` URI로 부르면(편집기 탭, 하네스) 마지막 인자의 `{ group }`이 정하고, 없으면 명령이 정한다: 스테이징은 "변경" 다음 "추적하지 않음", 풀기는 "스테이징된 변경", 열기는 "변경", "스테이징된 변경", "추적하지 않음", "병합 충돌" 차례(Bugbot: `MM` 파일을 탭에서 풀 때 "변경" 항목을 고르지 않게).
 - "이 파일의 기록"(M9)과 blame은 바꾸지 않는다.
 
 ### 5.6 컨테이너: 묶음마다의 이름 바꿈 짝 (M10)
@@ -219,7 +219,7 @@ M11은 이 일을 컨테이너 창 안에서 끝내게 한다. 편집기에 익�
 ### 5.11 평문이 놓이는 곳과 호스트가 보는 것
 
 - 새로 호스트에 가는 평문은 커밋 메시지다. `sbuild-ui`는 그것을 git의 표준 입력으로만 넘긴다. git이 그것을 커밋 객체, `.git/COMMIT_EDITMSG`, reflog(`logs/HEAD`의 제목)에 쓰는 것은 호스트에서 커밋할 때와 같다(M4 L1, M9 실측).
-- 메시지 칸의 글은 편집기가 작업 공간 상태 DB(`workspaceStorage/<hash>/state.vscdb`, 그 `.backup`·`-wal`)에 남긴다(M4 S6). 커밋하지 않은 초안도 남고, 칸을 비워도 옛 페이지에 남을 수 있다. `docs/operations/plaintext-locations.md`의 "에디터 자체 기록"에 한 줄을 더하고(열린 편집기 이름과 같은 범주), 실측 C10에서 canary로 확인한다. `showInputBox`는 한 줄이고, 여러 줄을 쓰려고 제목 없는 문서를 쓰면 핫 이그짓 백업(`Backups`)에 남는다(받아들이지 않은 위치). 그래서 칸으로 정했다(4장).
+- 메시지 칸의 글은 편집기가 작업 공간 상태 DB(`workspaceStorage/<hash>/state.vscdb`, 그 `.backup`·`-wal`)에 남긴다(M4 S6). 커밋하지 않은 초안도 남고, 칸을 비워도 옛 페이지에 남을 수 있다. `docs/operations/plaintext-locations.md`의 "에디터 자체 기록"에 한 줄을 더하고(열린 편집기 이름과 같은 범주), 스파이크 S2에서 canary로 확인한다. 하네스는 제품의 메시지 칸에 글을 넣을 수 없으므로 실측 C10은 커밋 메시지 canary만 본다(M11 계획 Bugbot). `showInputBox`는 한 줄이고, 여러 줄을 쓰려고 제목 없는 문서를 쓰면 핫 이그짓 백업(`Backups`)에 남는다(받아들이지 않은 위치). 그래서 칸으로 정했다(4장).
 - 호스트가 보는 것: 어느 암호화된 경로를 언제 스테이징하고 풀었는지, 커밋할 때의 스테이징 요약값. 인덱스와 커밋이 호스트에 있으므로 새로 아는 것이 아니다.
 - 파일 내용과 이름의 평문은 지금처럼 컨테이너에만 있다. 인덱스 판도 컨테이너 메모리에서만 푼다.
 
@@ -276,9 +276,9 @@ Cursor와 VS Code에서 각각, 온프레미스 서버(`onprem.mjs`)와 격리 �
 | C7 | 거절 | rebase 중(스테이징·커밋 모두), 스테이징한 것 없음, 호스트에서 그사이 다른 경로를 스테이징(`changed`), 호스트에서 평문 이름 파일을 스테이징(`hidden`), 작성자 없음, 서명 켬(`signing`). 아무 커밋도 생기지 않고, rebase 상태는 그대로다 |
 | C8 | 첫 커밋 전 | 스테이징, 풀기, 첫 커밋 |
 | C9 | 훅 | 클론의 `.git/hooks`에 심은 표식 훅이 돌지 않는다 |
-| C10 | 평문 위치 | 메시지 canary는 클론의 `.git`과 작업 공간 상태 DB에서만, 내용·이름 canary는 지금의 받아들인 곳에서만 나온다 |
+| C10 | 평문 위치 | 커밋 메시지 canary는 클론의 `.git`에서만(메시지 칸의 글은 S2), 내용·이름 canary는 지금의 받아들인 곳에서만 나온다 |
 | C11 | `index.lock`과 부르는 쪽 | 호스트가 잠금을 잡고 있으면 스테이징과 커밋이 실패를 알리고, 인덱스가 그대로다. 하네스가 마지막 상태에 없는 경로와 평문 이름으로 `stage`를 부르면 `refused`이고 알림이 뜬다(L5) |
-| C12 | 회귀 | M4·M9·M10 실측 큐가 그대로 통과한다 |
+| C12 | 회귀 | M4·M9·M10 실측 큐가 통과한다. 호스트가 스테이징한 뒤 커밋 전의 단계 셋(M4 큐 01의 `changes 7`과 quick diff, M10 큐 03의 `changes 2`)만 "스테이징된 변경"에 맞게 고친다(M11 계획 Task 7) |
 
 ## 8. 한계 (받아들임)
 
