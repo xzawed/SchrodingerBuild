@@ -577,6 +577,8 @@ export class GitModel {
       unreadable: this.unreadable,
       quickDiffServed: this.quickDiffServed,
       pairNotices: this.pairNotices,
+      // M11 Task 4 fills the staged group; until then it is empty.
+      staged: 0,
     };
   }
 
@@ -965,5 +967,5 @@ function readMarkResult(result: unknown): Counts | { error: 'no-session' | 'busy
 
 /** `WS.gitSummary` without a session. */
 export function emptyGitSummary(): GitSummary {
-  return { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0 };
+  return { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0, staged: 0 };
 }

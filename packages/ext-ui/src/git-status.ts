@@ -5,13 +5,18 @@
  */
 import { posix, win32 } from 'node:path';
 import {
+  type ChangedEntry,
   type ConflictStyle,
+  type FileMode,
   type GitEntry,
   type GitOperation,
   MAX_GIT_ENTRIES,
   MIN_GIT_VERSION,
+  type StagedChange,
   type UnmergedCode,
+  type UnstagedChange,
   isRepoPath,
+  parseGitState,
 } from '@sbuild/ext-protocol';
 
 export interface ParsedStatus {
@@ -32,6 +37,61 @@ const RENAME_SCORE = /^[RC]\d{1,3}$/;
 const SPECIAL_MODES = new Set(['160000', '120000']);
 /** The engine's atomic-write temp names (`.sbtmp-…`), the same rule as `clone-check.ts`. */
 const TEMP_PREFIX = '.sbtmp-';
+const FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
+
+/** `X` of a record (HEAD to index); `undefined` for a letter an ordinary record does not carry. */
+function stagedOf(x: string): StagedChange | 'none' | undefined {
+  if (x === '.') return 'none';
+  if (x === 'A') return 'added';
+  if (x === 'M' || x === 'T') return 'modified';
+  if (x === 'D') return 'deleted';
+  return undefined;
+}
+
+/** `Y` of a record (index to work tree); `A` is an intent-to-add entry. */
+function unstagedOf(y: string): UnstagedChange | 'none' | undefined {
+  if (y === '.') return 'none';
+  if (y === 'A') return 'added';
+  if (y === 'M' || y === 'T') return 'modified';
+  if (y === 'D') return 'deleted';
+  return undefined;
+}
+
+/** One side of an entry: the id and its mode when the path is in that tree, `null` for a mode git does not record for a regular file. */
+function side(id: string, mode: string): { id: string; mode: FileMode } | undefined | null {
+  if (ZERO_ID.test(id)) return undefined;
+  return FILE_MODES.has(mode) ? { id, mode: mode as FileMode } : null;
+}
+
+/** A changed entry from its HEAD and index sides and its X/Y letters; `undefined` when the letters are not ones it can carry. */
+function changedEntry(
+  path: string,
+  change: ChangedEntry['change'],
+  head: { id: string; mode: FileMode } | undefined,
+  index: { id: string; mode: FileMode } | undefined,
+  staged: StagedChange | 'none' | undefined,
+  unstaged: UnstagedChange | 'none' | undefined,
+): ChangedEntry | undefined {
+  if (staged === undefined || unstaged === undefined) return undefined;
+  const entry: ChangedEntry = { kind: 'changed', path, change };
+  if (head !== undefined) {
+    entry.head = head.id;
+    entry.headMode = head.mode;
+  }
+  if (index !== undefined) {
+    entry.index = index.id;
+    entry.indexMode = index.mode;
+  }
+  if (staged !== 'none') entry.staged = staged;
+  if (unstaged !== 'none') entry.unstaged = unstaged;
+  return entry;
+}
+
+/** The container's own check for one entry: a record it would refuse is left out here, not sent to fail the whole state. */
+function acceptedByContainer(entry: GitEntry): boolean {
+  const state = { seq: 0, available: true, operation: 'none', conflictStyle: 'merge', truncated: false, entries: [entry] };
+  return parseGitState(state) !== undefined;
+}
 
 /** Stages (base, ours, theirs) that exist for each code; git derives the code from exactly this mask. */
 const STAGE_MASK: Record<UnmergedCode, readonly [boolean, boolean, boolean]> = {
@@ -172,21 +232,30 @@ export function parsePorcelainV2(out: Buffer, maxEntries = MAX_GIT_ENTRIES): Par
           break;
         }
         const path = f.rest;
-        const inHead = !ZERO_ID.test(hH);
-        if (type === '2') {
-          // Old path deleted (unless only copied), new path added: the same view as `--no-renames`.
-          const out: Array<{ entry: GitEntry }> = [];
-          if (score.startsWith('R') && inHead) out.push({ entry: { kind: 'changed', path: orig!, change: 'deleted', head: hH } });
-          out.push({ entry: { kind: 'changed', path, change: 'added' } });
-          result = out;
-        } else if (!inHead) {
-          // Not in HEAD: added, whatever the work tree did since (`AM`, `AD`).
-          result = { entry: { kind: 'changed', path, change: 'added' } };
-        } else if (xy.includes('D')) {
-          result = { entry: { kind: 'changed', path, change: 'deleted', head: hH } };
-        } else {
-          result = { entry: { kind: 'changed', path, change: 'modified', head: hH } };
+        const head = side(hH, mH);
+        const index = side(hI, mI);
+        if (head === null || index === null) {
+          result = 'malformed';
+          break;
         }
+        const unstaged = unstagedOf(xy[1]);
+        const built: Array<ChangedEntry | undefined> = [];
+        if (type === '2') {
+          // Old path deleted (unless only copied), new path added: the same view as `--no-renames`. `Y` belongs to
+          // the new path; the old path's mode is `mH`, the new path's `mI` (design 5.2).
+          if (score.startsWith('R') && head !== undefined) built.push(changedEntry(orig!, 'deleted', head, undefined, 'deleted', 'none'));
+          built.push(changedEntry(path, 'added', undefined, index, index === undefined ? undefined : 'added', unstaged));
+        } else {
+          // `change` compares HEAD with the work tree: not in HEAD is added whatever the work tree did since
+          // (`AM`, `AD`), a `D` on either side is deleted, anything else modified.
+          const change = head === undefined ? 'added' : xy.includes('D') ? 'deleted' : 'modified';
+          built.push(changedEntry(path, change, head, index, stagedOf(xy[0]), unstaged));
+        }
+        if (built.some((entry) => entry === undefined || !acceptedByContainer(entry))) {
+          result = 'malformed';
+          break;
+        }
+        result = built.map((entry) => ({ entry: entry! }));
         break;
       }
       case 'u': {

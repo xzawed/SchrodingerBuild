@@ -149,6 +149,7 @@ const EMPTY_SUMMARY: GitSummary = {
   unreadable: 0,
   quickDiffServed: 0,
   pairNotices: 0,
+  staged: 0,
 };
 
 /** A readObjects answer that waits for `release()`. */
@@ -1148,7 +1149,7 @@ test('summary has numbers only', () => {
   model.noteQuickDiff();
   model.notePairNotice();
   const summary = model.summary();
-  expect(summary).toEqual({ seq: 7, available: true, conflicts: 1, changes: 2, untracked: 1, renamed: 0, unreadable: 1, quickDiffServed: 2, pairNotices: 1 });
+  expect(summary).toEqual({ seq: 7, available: true, conflicts: 1, changes: 2, untracked: 1, renamed: 0, unreadable: 1, quickDiffServed: 2, pairNotices: 1, staged: 0 });
   expect(Object.values(summary).every((v) => typeof v === 'number' || typeof v === 'boolean')).toBe(true);
   expect(JSON.stringify(summary)).not.toContain('secret');
 

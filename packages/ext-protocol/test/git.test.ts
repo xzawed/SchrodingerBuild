@@ -1,17 +1,25 @@
 import { expect, test } from 'vitest';
+import { createHash } from 'node:crypto';
 import {
+  MAX_COMMIT_MESSAGE_BYTES,
   MAX_GIT_ENTRIES,
   MAX_MARK_RESOLVED,
   MAX_OBJECT_BYTES,
   MAX_READ_OBJECTS,
+  MAX_WRITE_PATHS,
   MIN_GIT_VERSION,
+  type StagedRow,
   UI_GIT,
   WS,
   isObjectId,
   isRepoPath,
+  parseCommitArgs,
   parseGitState,
   parseMarkResolvedArgs,
+  parsePathGroupsArgs,
   parseReadObjectsArgs,
+  stagedDigest,
+  stagedRowsOf,
 } from '../src/index.js';
 
 const sha1 = (c: string) => c.repeat(40);
@@ -23,12 +31,20 @@ const state = (entries: unknown[]) => ({ ...base, entries });
 test('constants carry the plan values', () => {
   expect(WS.gitState).toBe('sbuild.ws.gitState');
   expect(WS.gitSummary).toBe('sbuild.ws.gitSummary');
-  expect(UI_GIT).toEqual({ readObjects: 'sbuild.ui.git.readObjects', markResolved: 'sbuild.ui.git.markResolved' });
+  expect(UI_GIT).toEqual({
+    readObjects: 'sbuild.ui.git.readObjects',
+    markResolved: 'sbuild.ui.git.markResolved',
+    stage: 'sbuild.ui.git.stage',
+    unstage: 'sbuild.ui.git.unstage',
+    commit: 'sbuild.ui.git.commit',
+  });
   expect([...MIN_GIT_VERSION]).toEqual([2, 41, 0]);
   expect(MAX_GIT_ENTRIES).toBe(10_000);
   expect(MAX_READ_OBJECTS).toBe(8);
   expect(MAX_OBJECT_BYTES).toBe(8 * 1024 * 1024);
   expect(MAX_MARK_RESOLVED).toBe(100);
+  expect(MAX_WRITE_PATHS).toBe(10_000);
+  expect(MAX_COMMIT_MESSAGE_BYTES).toBe(65_536);
 });
 
 test('parseGitState accepts every S4 conflict shape', () => {
@@ -247,4 +263,214 @@ test('validators never throw and read only own fields', () => {
   expect(parseGitState(state([inheritedHead]))).toEqual(state([{ kind: 'changed', path: 'a', change: 'added' }]));
   inheritedHead.change = 'modified';
   expect(parseGitState(state([inheritedHead]))).toBeUndefined();
+});
+
+// ---- M11: the index side of changed entries, staged digest, write command arguments ----
+
+test('an entry with only change and head still parses', () => {
+  const h = sha1('1');
+  const entries = [
+    { kind: 'changed', path: 'a', change: 'modified', head: h },
+    { kind: 'changed', path: 'b', change: 'deleted', head: h },
+    { kind: 'changed', path: 'c', change: 'added' },
+  ];
+  expect(parseGitState(state(entries))).toEqual(state(entries));
+});
+
+test('changed entries accept only the documented head/index/staged/unstaged combinations', () => {
+  const H = sha1('1');
+  const I = sha1('2');
+  const F = '100644';
+  const X = '100755';
+  /** change follows the current HEAD-to-work-tree rule: added without head, otherwise with head. */
+  const entry = (fields: Record<string, unknown>) => ({ kind: 'changed', path: 'p', change: fields.head === undefined ? 'added' : 'modified', ...fields });
+  const accepted: Array<[string, Record<string, unknown>]> = [
+    ['A.', { staged: 'added', index: I, indexMode: F }],
+    ['AM', { staged: 'added', unstaged: 'modified', index: I, indexMode: F }],
+    ['AD', { staged: 'added', unstaged: 'deleted', index: I, indexMode: F }],
+    ['M.', { staged: 'modified', head: H, headMode: F, index: I, indexMode: F }],
+    ['MM', { staged: 'modified', unstaged: 'modified', head: H, headMode: F, index: I, indexMode: F }],
+    ['MD', { staged: 'modified', unstaged: 'deleted', head: H, headMode: F, index: I, indexMode: F }],
+    ['M. exec bit', { staged: 'modified', head: H, headMode: F, index: H, indexMode: X }],
+    ['D.', { staged: 'deleted', head: H, headMode: F }],
+    ['.M', { unstaged: 'modified', head: H, headMode: F, index: H, indexMode: F }],
+    ['.M exec', { unstaged: 'modified', head: H, headMode: X, index: H, indexMode: X }],
+    ['.D', { unstaged: 'deleted', head: H, headMode: F, index: H, indexMode: F }],
+    ['.A intent to add', { unstaged: 'added' }],
+  ];
+  for (const [name, fields] of accepted) {
+    const raw = state([entry(fields)]);
+    expect(parseGitState(raw), name).toEqual(raw);
+  }
+  const refused: Array<[string, Record<string, unknown>]> = [
+    ['index without staged or unstaged', { head: H, headMode: F, index: H, indexMode: F }],
+    ['staged added with head', { staged: 'added', head: H, headMode: F, index: I, indexMode: F }],
+    ['staged added without index', { staged: 'added' }],
+    ['staged modified without index', { staged: 'modified', head: H, headMode: F }],
+    ['staged modified that changes nothing', { staged: 'modified', head: H, headMode: F, index: H, indexMode: F }],
+    ['staged deleted with index', { staged: 'deleted', head: H, headMode: F, index: I, indexMode: F }],
+    ['no staged, head differs from index', { unstaged: 'modified', head: H, headMode: F, index: I, indexMode: F }],
+    ['no staged, modes differ', { unstaged: 'modified', head: H, headMode: F, index: H, indexMode: X }],
+    ['no staged, head without index', { unstaged: 'deleted', head: H, headMode: F }],
+    ['headMode without head', { unstaged: 'added', headMode: F }],
+    ['head without headMode', { unstaged: 'modified', head: H, index: H, indexMode: F }],
+    ['index without indexMode', { staged: 'added', index: I }],
+    ['indexMode without index', { unstaged: 'added', indexMode: F }],
+    ['link mode', { staged: 'added', index: I, indexMode: '120000' }],
+    ['gitlink mode', { unstaged: 'modified', head: H, headMode: '160000', index: H, indexMode: '160000' }],
+    ['unstaged deleted without index', { staged: 'deleted', unstaged: 'deleted', head: H, headMode: F }],
+    ['unstaged added with staged', { staged: 'added', unstaged: 'added', index: I, indexMode: F }],
+    ['unstaged added with head', { unstaged: 'added', head: H, headMode: F, index: H, indexMode: F }],
+    ['zero index id', { staged: 'added', index: '0'.repeat(40), indexMode: F }],
+    ['unknown staged value', { staged: 'renamed', index: I, indexMode: F }],
+    ['unknown unstaged value', { unstaged: 'typechange', head: H, headMode: F, index: H, indexMode: F }],
+  ];
+  for (const [name, fields] of refused) {
+    expect(parseGitState(state([entry(fields)])), name).toBeUndefined();
+  }
+  // One state uses one id length, index ids included.
+  expect(
+    parseGitState(
+      state([
+        { kind: 'changed', path: 'a', change: 'modified', head: H, headMode: F, index: H, indexMode: F, unstaged: 'modified' },
+        { kind: 'changed', path: 'b', change: 'added', staged: 'added', index: sha256('2'), indexMode: F },
+      ]),
+    ),
+  ).toBeUndefined();
+  expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'modified', staged: 'modified', head: H, headMode: F, index: sha256('2'), indexMode: F }]))).toBeUndefined();
+  // The current change rule still applies: modified needs its head.
+  expect(parseGitState(state([{ kind: 'changed', path: 'p', change: 'modified', staged: 'added', index: I, indexMode: F }]))).toBeUndefined();
+  // Inherited index fields do not count.
+  const inherited = Object.create({ staged: 'added', index: I, indexMode: F });
+  Object.assign(inherited, { kind: 'changed', path: 'p', change: 'added' });
+  expect(parseGitState(state([inherited]))).toEqual(state([{ kind: 'changed', path: 'p', change: 'added' }]));
+});
+
+test('stagedRowsOf takes changed entries with a staged side only', () => {
+  const H = sha1('1');
+  const I = sha1('2');
+  const rows = stagedRowsOf([
+    { kind: 'changed', path: 'a', change: 'added', staged: 'added', index: I, indexMode: '100644' },
+    { kind: 'changed', path: 'b', change: 'modified', head: H, headMode: '100644', index: H, indexMode: '100644', unstaged: 'modified' },
+    { kind: 'changed', path: 'c', change: 'deleted', head: H, headMode: '100755', staged: 'deleted' },
+    { kind: 'untracked', path: 'd' },
+    { kind: 'unmerged', path: 'e', code: 'DD', base: H },
+  ]);
+  expect(rows).toEqual([
+    { path: 'a', staged: 'added', index: I, indexMode: '100644' },
+    { path: 'c', staged: 'deleted', head: H, headMode: '100755' },
+  ]);
+});
+
+test('stagedDigest ignores row order and changes when one field changes', () => {
+  const H = sha1('1');
+  const I = sha1('2');
+  const rows: StagedRow[] = [
+    { path: 'b/x', staged: 'modified', head: H, headMode: '100644', index: I, indexMode: '100644' },
+    { path: 'a', staged: 'added', index: I, indexMode: '100644' },
+    { path: 'c', staged: 'deleted', head: H, headMode: '100644' },
+  ];
+  const digest = stagedDigest(rows);
+  expect(digest).toMatch(/^[0-9a-f]{64}$/);
+  expect(stagedDigest([rows[2], rows[0], rows[1]])).toBe(digest);
+  expect(stagedDigest([])).toMatch(/^[0-9a-f]{64}$/);
+  expect(stagedDigest([])).not.toBe(digest);
+  const variants: StagedRow[] = [
+    { ...rows[0], path: 'b/y' },
+    { ...rows[0], staged: 'added' },
+    { ...rows[0], head: sha1('3') },
+    { ...rows[0], headMode: '100755' },
+    { ...rows[0], index: sha1('3') },
+    { ...rows[0], indexMode: '100755' },
+  ];
+  for (const changed of variants) expect(stagedDigest([changed, rows[1], rows[2]]), JSON.stringify(changed)).not.toBe(digest);
+  // An exec-bit-only change: the same blob, another mode.
+  const same = { path: 'x', staged: 'modified', head: H, headMode: '100644', index: H } as const;
+  expect(stagedDigest([{ ...same, indexMode: '100755' }])).not.toBe(stagedDigest([{ ...same, indexMode: '100644' }]));
+  // The documented row text: six NUL-terminated fields, rows in path byte order.
+  const row = (...cells: string[]) => cells.map((cell) => `${cell}\u0000`).join('');
+  const expected = createHash('sha256')
+    .update(row('a', 'added', '', '', I, '100644'))
+    .update(row('b/x', 'modified', H, '100644', I, '100644'))
+    .update(row('c', 'deleted', H, '100644', '', ''))
+    .digest('hex');
+  expect(digest).toBe(expected);
+  // Byte order, not UTF-16 order: U+1F600 is the surrogate pair D83D DE00 in UTF-16 (before U+FF5E there),
+  // but F0 9F 98 80 in UTF-8 (after U+FF5E, EF BD 9E).
+  const p1 = '\u{1F600}';
+  const p2 = '\uFF5E';
+  const r = (path: string): StagedRow => ({ path, staged: 'deleted', head: H, headMode: '100644' });
+  const byBytes = createHash('sha256').update(row(p2, 'deleted', H, '100644', '', '')).update(row(p1, 'deleted', H, '100644', '', '')).digest('hex');
+  expect(stagedDigest([r(p1), r(p2)])).toBe(byBytes);
+});
+
+/** A canonical encrypted name (lowercase base32 of 17 bytes, zero padding bits) for each number. */
+const enc = (n: number) => {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  let body = '';
+  for (let k = n, i = 0; i < 27; i++, k = Math.floor(k / 32)) body += alphabet[k % 32];
+  return `${body}a`;
+};
+
+test('parsePathGroupsArgs takes groups of one or two encrypted paths up to MAX_WRITE_PATHS', () => {
+  const [a, b, c, d] = [enc(1), enc(2), enc(3), enc(4)];
+  const raw = { groups: [[a], [b, `${c}/${d}`]], junk: 1 };
+  const parsed = parsePathGroupsArgs(raw);
+  expect(parsed).toEqual({ groups: [[a], [b, `${c}/${d}`]] });
+  expect(parsed?.groups).not.toBe(raw.groups);
+  expect(parsed?.groups[1]).not.toBe(raw.groups[1]);
+  for (const [name, bad] of [
+    ['plaintext name', { groups: [['src/a.txt']] }],
+    ['plaintext segment', { groups: [[`${a}/b.txt`]] }],
+    ['no groups', { groups: [] }],
+    ['empty group', { groups: [[a], []] }],
+    ['three paths', { groups: [[a, b, c]] }],
+    ['same path twice in a group', { groups: [[a, a]] }],
+    ['same path in two groups', { groups: [[a], [b, a]] }],
+    ['a group that is not a list', { groups: [a] }],
+    ['a path that is not a string', { groups: [[1]] }],
+    ['groups not a list', { groups: 'x' }],
+    ['not an object', null],
+  ] as Array<[string, unknown]>) {
+    expect(parsePathGroupsArgs(bad), name).toBeUndefined();
+  }
+  const many = (n: number) => Array.from({ length: n }, (_, i) => [enc(i)]);
+  expect(parsePathGroupsArgs({ groups: many(MAX_WRITE_PATHS) })?.groups).toHaveLength(MAX_WRITE_PATHS);
+  expect(parsePathGroupsArgs({ groups: many(MAX_WRITE_PATHS + 1) })).toBeUndefined();
+  // The cap counts paths, not groups.
+  const pairs = Array.from({ length: 5001 }, (_, i) => [enc(2 * i), enc(2 * i + 1)]);
+  expect(parsePathGroupsArgs({ groups: pairs })).toBeUndefined();
+  expect(parsePathGroupsArgs({ groups: pairs.slice(0, 5000) })?.groups).toHaveLength(5000);
+});
+
+test('parseCommitArgs caps the message in UTF-8 bytes and refuses NUL', () => {
+  const digest = 'ab'.repeat(32);
+  expect(parseCommitArgs({ message: '제목\n\n본문', digest, junk: 1 })).toEqual({ message: '제목\n\n본문', digest });
+  expect(parseCommitArgs({ message: '', digest })).toEqual({ message: '', digest });
+  expect(parseCommitArgs({ message: '가'.repeat(21_845) + 'a', digest })?.message).toHaveLength(21_846); // 65,536 bytes
+  expect(parseCommitArgs({ message: '가'.repeat(21_845), digest })).toBeDefined(); // 65,535 bytes
+  expect(parseCommitArgs({ message: '가'.repeat(21_846), digest })).toBeUndefined(); // 65,538 bytes
+  expect(parseCommitArgs({ message: 'a'.repeat(MAX_COMMIT_MESSAGE_BYTES + 1), digest })).toBeUndefined();
+  expect(parseCommitArgs({ message: 'a\0b', digest })).toBeUndefined();
+  expect(parseCommitArgs({ message: 1, digest })).toBeUndefined();
+  expect(parseCommitArgs({ digest })).toBeUndefined();
+  for (const bad of ['AB'.repeat(32), 'ab'.repeat(31), 'ab'.repeat(33), 'g'.repeat(64), undefined]) {
+    expect(parseCommitArgs({ message: 'm', digest: bad }), String(bad)).toBeUndefined();
+  }
+});
+
+test('the M11 validators never throw and read only own fields', () => {
+  const boom = () => {
+    throw new Error('boom');
+  };
+  const proxy = new Proxy({}, { get: boom, has: boom, getOwnPropertyDescriptor: boom, ownKeys: boom });
+  expect(parsePathGroupsArgs(proxy)).toBeUndefined();
+  expect(parsePathGroupsArgs({ get groups() { return boom(); } })).toBeUndefined();
+  expect(parsePathGroupsArgs({ groups: new Proxy([], { get: boom }) })).toBeUndefined();
+  expect(parsePathGroupsArgs({ groups: [new Proxy([], { get: boom })] })).toBeUndefined();
+  expect(parsePathGroupsArgs(Object.create({ groups: [[enc(1)]] }))).toBeUndefined();
+  expect(parseCommitArgs(proxy)).toBeUndefined();
+  expect(parseCommitArgs({ get message() { return boom(); }, digest: 'ab'.repeat(32) })).toBeUndefined();
+  expect(parseCommitArgs(Object.create({ message: 'm', digest: 'ab'.repeat(32) }))).toBeUndefined();
+  expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'added', get staged() { return boom(); } }]))).toBeUndefined();
 });

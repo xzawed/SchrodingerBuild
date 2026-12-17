@@ -1624,7 +1624,7 @@ const gitState = (seq: number) => ({
   truncated: false,
   entries: [{ kind: 'changed', path: gitEnc('secret/a.txt'), change: 'modified', head: HEAD_ID }],
 });
-const NO_GIT_SUMMARY = { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0 };
+const NO_GIT_SUMMARY = { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0, staged: 0 };
 
 function fakeGitHost(): GitHost {
   return {

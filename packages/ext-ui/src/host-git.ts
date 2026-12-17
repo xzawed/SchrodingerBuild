@@ -456,13 +456,14 @@ export async function stillUnmerged(ctx: GitContext, paths: readonly string[]): 
   return found;
 }
 
-/** The object ids the container may read: HEAD ids of changed entries and the stages of conflicts. */
+/** The object ids the container may read: HEAD and index ids of changed entries (M11) and the stages of conflicts. */
 export function allowedObjectIds(state: GitStateArgs): Set<string> {
   const ids = new Set<string>();
   if (!state.available) return ids;
   for (const entry of state.entries) {
     if (entry.kind === 'changed') {
       if (entry.head !== undefined) ids.add(entry.head);
+      if (entry.index !== undefined) ids.add(entry.index);
     } else if (entry.kind === 'unmerged') {
       for (const id of [entry.base, entry.ours, entry.theirs]) if (id !== undefined) ids.add(id);
     }
