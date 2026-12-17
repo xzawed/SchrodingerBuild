@@ -234,7 +234,7 @@ flowchart LR
   M4 --> M9["✅ M9<br/>Git history<br/>and blame"]
   M9 --> M10["✅ M10<br/>Rename pairing<br/>by content"]
   M10 --> M11["✅ M11<br/>Stage and commit<br/>in the container window"]
-  M3A --> M12["🚧 M12<br/>sbuild test<br/>and test reports"]
+  M3A --> M12["✅ M12<br/>sbuild test<br/>and test reports"]
   M1 -.-> M6["🗓️ M6<br/>Cloud deployment<br/>check"]
   M3A -.-> DC["🗓️ Deploy credentials<br/>unattended runs"]
 ```
@@ -252,7 +252,7 @@ flowchart LR
 | Readable Git history (file and commit history, blame, branch comparison), shown only in the container window | M9 | ✅ Done |
 | Rename pairing by content in the container window's change list and history | M10 | ✅ Done |
 | Stage, unstage and commit files by plaintext path in the container window, including merge commits; Git writes stay on the host | M11 | ✅ Done |
-| Tests without the editor (`sbuild test`), with only the chosen test reports written to the host | M12 | 🚧 In progress: command done, end-to-end check next |
+| Tests without the editor (`sbuild test`), with only the chosen test reports written to the host | M12 | ✅ Done |
 | The same server image on Railway + Supabase, checked end to end | M6 | 🗓️ Not started |
 | Deploy credentials for unattended runs that can open build output but not source | — | 🗓️ Not started |
 
