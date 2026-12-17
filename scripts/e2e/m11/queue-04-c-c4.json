@@ -1,0 +1,114 @@
+{
+  "runId": "m11-c-c4-{{startMs}}",
+  "m4Seed": "{{m4Seed}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "account": "dev2",
+      "answers": {
+        "devImage": "python"
+      },
+      "switchTimeoutMs": 1800000,
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "staged": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "c4-other-clone"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "notes.txt",
+        "sha256": "090b182466ca734304b4cc29c56d40e55c5443de233693a457bc65d15840ad69"
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "src/main.txt",
+        "sha256": "d72fd5de9d725759c1100f48abf14b860417ec4fdf7dcb4164660f9c33e9d6ba"
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "%41.txt",
+        "sha256": "edf618353c1eb0080e02f7f7d9992ec2fb1ddbd5ca64e58f4b6b63a473a37930"
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "src/renamed.txt",
+        "sha256": "c3de8104ca64edea31dc31ea80ff55b40f46df73231a64adfbebfcd241f0b002"
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "containerCheck",
+      "label": "c4-old-gone",
+      "argv": [
+        "test",
+        "!",
+        "-e",
+        "/workspace/src/old.txt"
+      ],
+      "expectExit": 0,
+      "window": "container"
+    },
+    {
+      "step": "history",
+      "command": "sbuild.history.show",
+      "args": [
+        "HEAD"
+      ],
+      "expect": {
+        "view": "branch",
+        "commits": 4
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}

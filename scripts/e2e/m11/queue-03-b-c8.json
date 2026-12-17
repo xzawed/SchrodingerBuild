@@ -1,0 +1,308 @@
+{
+  "runId": "m11-b-c8-{{startMs}}",
+  "importSource": "{{m4Fixture}}",
+  "m4Seed": "{{m4Seed}}",
+  "defaults": {
+    "importConfirm": "import"
+  },
+  "steps": [
+    {
+      "step": "connect",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}",
+      "window": "local"
+    },
+    {
+      "step": "command",
+      "id": "sbuild.importCode",
+      "account": "dev1",
+      "answers": {
+        "devImage": "python"
+      },
+      "window": "local"
+    },
+    {
+      "step": "waitFor",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "untracked": 5,
+        "changes": 0,
+        "staged": 0,
+        "conflicts": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "c8"
+    },
+    {
+      "step": "gitStage",
+      "paths": [
+        "notes.txt"
+      ],
+      "group": "untracked",
+      "expect": {
+        "staged": 1,
+        "failed": 0,
+        "refused": 0,
+        "unsettled": 0,
+        "unsaved": 0
+      },
+      "timeoutMs": 150000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "staged": 1,
+        "untracked": 4
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostIndex",
+      "staged": 1,
+      "sameBytes": true,
+      "window": "container"
+    },
+    {
+      "step": "gitUnstage",
+      "paths": [
+        "notes.txt"
+      ],
+      "group": "staged",
+      "expect": {
+        "unstaged": 1,
+        "failed": 0,
+        "refused": 0
+      },
+      "timeoutMs": 150000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "staged": 0,
+        "untracked": 5
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostIndex",
+      "staged": 0,
+      "window": "container"
+    },
+    {
+      "step": "gitStageAll",
+      "group": "untracked",
+      "expect": {
+        "staged": 5,
+        "failed": 0,
+        "refused": 0,
+        "unsettled": 0,
+        "unsaved": 0
+      },
+      "timeoutMs": 150000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "staged": 5,
+        "untracked": 0,
+        "changes": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostIndex",
+      "staged": 5,
+      "sameBytes": true,
+      "window": "container"
+    },
+    {
+      "step": "gitCommit",
+      "canary": true,
+      "expect": "committed",
+      "detached": false,
+      "timeoutMs": 150000,
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "conflicts": 0,
+        "changes": 0,
+        "untracked": 0,
+        "staged": 0,
+        "unreadable": 0
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
+      "step": "hostHead",
+      "parents": 0,
+      "messageCanary": true,
+      "encryptedTree": true,
+      "window": "container"
+    },
+    {
+      "step": "stopEditing",
+      "switchTimeoutMs": 300000,
+      "window": "container"
+    },
+    {
+      "step": "mark",
+      "label": "c10"
+    },
+    {
+      "step": "secretScan",
+      "values": [
+        "m11CanaryMessage"
+      ],
+      "timeoutMs": 3600000,
+      "targets": [
+        {
+          "kind": "profile",
+          "label": "profile-logs",
+          "dir": "logs",
+          "options": {
+            "locations": true
+          }
+        },
+        {
+          "kind": "profile",
+          "label": "profile-global",
+          "dir": "User/globalStorage",
+          "options": {
+            "locations": true
+          }
+        },
+        {
+          "kind": "profile",
+          "label": "profile-workspace",
+          "dir": "User/workspaceStorage",
+          "options": {
+            "locations": true
+          }
+        },
+        {
+          "kind": "profile",
+          "label": "profile-backups",
+          "dir": "Backups",
+          "options": {
+            "locations": true
+          }
+        },
+        {
+          "kind": "path",
+          "label": "appdata",
+          "path": "{{appData}}",
+          "options": {
+            "modifiedSinceMs": "{{num:sinceMs}}",
+            "maxFileBytes": 268435456,
+            "locations": true,
+            "skipExtensions": [
+              ".vhdx"
+            ]
+          }
+        },
+        {
+          "kind": "path",
+          "label": "localappdata",
+          "path": "{{localAppData}}",
+          "options": {
+            "modifiedSinceMs": "{{num:sinceMs}}",
+            "maxFileBytes": 268435456,
+            "locations": true,
+            "skipExtensions": [
+              ".vhdx",
+              ".vmdk"
+            ],
+            "skipDirs": [
+              "Docker",
+              "Temp"
+            ]
+          }
+        },
+        {
+          "kind": "path",
+          "label": "temp",
+          "path": "{{temp}}",
+          "options": {
+            "modifiedSinceMs": "{{num:sinceMs}}",
+            "maxFileBytes": 268435456,
+            "locations": true,
+            "skipDirs": [
+              "sbuild-e2e/profiles",
+              "sbuild-e2e/m3b/clones/a/.git",
+              "sbuild-e2e/m3b/clones/b/.git",
+              "sbuild-e2e/m3b/clones/c/.git",
+              "sbuild-e2e/m3b/bare/m11.git",
+              "sbuild-e2e/m3b/bare/m11b.git"
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "label": "volume-ext",
+          "argv": [
+            "docker",
+            "run",
+            "--rm",
+            "--label",
+            "project=SchrodingerBuild",
+            "-v",
+            "sbuild-{{editorKind}}-ext:/v:ro",
+            "{{scanImage}}",
+            "tar",
+            "-C",
+            "/v",
+            "-cf",
+            "-",
+            "."
+          ]
+        },
+        {
+          "kind": "command",
+          "label": "volume-bin",
+          "argv": [
+            "docker",
+            "run",
+            "--rm",
+            "--label",
+            "project=SchrodingerBuild",
+            "-v",
+            "sbuild-{{editorKind}}-bin:/v:ro",
+            "{{scanImage}}",
+            "tar",
+            "-C",
+            "/v",
+            "-cf",
+            "-",
+            "."
+          ]
+        }
+      ],
+      "window": "local"
+    },
+    {
+      "step": "mark",
+      "label": "done"
+    }
+  ]
+}

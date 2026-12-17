@@ -20,7 +20,8 @@ export type NeedleCategory =
   | 'm4CanaryName'
   | 'm9CanarySubject'
   | 'm9CanaryEmail'
-  | 'm9CanaryRef';
+  | 'm9CanaryRef'
+  | 'm11CanaryMessage';
 export interface Needle {
   category: NeedleCategory;
   bytes: Buffer;
@@ -40,6 +41,7 @@ export const zeroHits = (): Hits => ({
   m9CanarySubject: 0,
   m9CanaryEmail: 0,
   m9CanaryRef: 0,
+  m11CanaryMessage: 0,
 });
 
 function textForms(text: string): Buffer[] {

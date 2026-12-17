@@ -12,13 +12,23 @@ import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { HEADER_LENGTH, TAG_LENGTH, encryptPath, isEncrypted, parseHeader, zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
-import { type HistorySummary, UI_REPO, WS, WS_EXTENSION_ID, type PingResult } from '@sbuild/ext-protocol';
+import { type HistorySummary, UI_GIT, UI_REPO, WS, WS_EXTENSION_ID, isEncryptedName, type PingResult } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs } from './container.js';
 import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { untitledDrafts } from './end-session.js';
 import { valueEquals, variableEquals } from './dev-debug.js';
 import { formatLogLine } from './dev-log.js';
+import {
+  commitPlantThere,
+  lockIndexFile,
+  plantPlainFileIn,
+  plantedCommitHooks,
+  removeCommitPlant,
+  unlockIndexFile,
+  unplantPlainFileIn,
+  writeCommitPlant,
+} from './dev-plant.js';
 import { httpGetBody, portCheckOk, waitForBody } from './dev-port.js';
 import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
 import {
@@ -40,6 +50,17 @@ import {
 import {
   CANARY_SECRET_KEY,
   DEV_PREFIX,
+  UI_GIT_PLAIN_NAME,
+  UI_GIT_STALE_MESSAGE,
+  commitObjectFacts,
+  commitPlant,
+  commitStepMessage,
+  commitStepResult,
+  m11MessageCanary,
+  nulPaths,
+  uiGitCallResult,
+  writeStepArgs,
+  writeStepResult,
   DONE_KEY,
   PENDING_KEY,
   PLANT_ATTRIBUTES,
@@ -117,7 +138,7 @@ import {
   type WindowKind,
 } from './dev-queue.js';
 import type { UiContext } from './extension.js';
-import { openGitContext, runGit } from './host-git.js';
+import { type GitContext, openGitContext, runGit } from './host-git.js';
 import { localRoot } from './local-window.js';
 import type { EndSessionReason } from './notices.js';
 import { SECRET_INPUT_IDS, isButtonPrompt, type InputId, type MessageId, type PickFolderId, type PickId } from './prompt-ids.js';
@@ -476,14 +497,15 @@ function plainTabs(uri: vscode.Uri): number {
   return allTabs().filter((t) => t.input instanceof vscode.TabInputText && t.input.uri.toString() === key).length;
 }
 
-function gitDiffTabs(side: 'head' | 'ours' | 'theirs'): Array<{ key: string; side: vscode.Uri; active: boolean }> {
+function gitDiffTabs(side: 'head' | 'ours' | 'theirs' | 'index'): Array<{ key: string; side: vscode.Uri; active: boolean }> {
   const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
   const out: Array<{ key: string; side: vscode.Uri; active: boolean }> = [];
   for (const group of vscode.window.tabGroups.all) {
     for (const tab of group.tabs) {
       const input = tab.input;
       if (!(input instanceof vscode.TabInputTextDiff)) continue;
-      const uri = side === 'theirs' ? input.modified : input.original;
+      // `theirs` and M11 `index` are the right side; `head` and `ours` the left.
+      const uri = side === 'theirs' || side === 'index' ? input.modified : input.original;
       if (uri.scheme !== GIT_SCHEME) continue;
       out.push({ key: `${input.original.toString()}\n${input.modified.toString()}`, side: uri, active: tab === activeTab });
     }
@@ -926,6 +948,31 @@ class Harness {
       case 'renameFile':
         await vscode.workspace.fs.rename(this.containerUri(step.from), this.containerUri(step.to), { overwrite: false });
         return { ok: true };
+      case 'gitStage':
+      case 'gitUnstage':
+      case 'gitStageAll':
+      case 'gitUnstageAll':
+        return this.gitWrite(step);
+      case 'gitCommit':
+        return this.gitCommit(step);
+      case 'uiGitCall':
+        return this.uiGitCall(step);
+      case 'hostIndex':
+        return this.hostIndex(step);
+      case 'hostHead':
+        return this.hostHead(step);
+      case 'lockIndex':
+        return this.lockIndex();
+      case 'unlockIndex':
+        return this.unlockIndex();
+      case 'plantCommit':
+        return this.plantCommit();
+      case 'unplantCommit':
+        return this.unplantCommit();
+      case 'plantPlainFile':
+        return this.plantPlainFile();
+      case 'unplantPlainFile':
+        return this.unplantPlainFile();
       case 'writeFileBytes': {
         const data = Buffer.from(step.base64, 'base64');
         await vscode.workspace.fs.writeFile(this.containerUri(step.path), data);
@@ -1481,6 +1528,15 @@ class Harness {
         if (channel === 'ref') names = [...(names ?? []), { category: value, text }];
         summary[value] = true;
       }
+    }
+    if (values.includes('m11CanaryMessage')) {
+      const seed = this.queue.m4Seed;
+      if (seed === undefined) {
+        wipeNeedles(needles);
+        return { error: 'NoM4Seed' };
+      }
+      needles.push(...textNeedles('m11CanaryMessage', m11MessageCanary(seed)));
+      summary.m11CanaryMessage = true;
     }
     if (values.includes('session')) {
       const record = this.activeRecordHere();
@@ -2246,7 +2302,7 @@ class Harness {
   private async gitOpen(step: Extract<Step, { step: 'gitOpen' }>): Promise<Result> {
     const uri = this.containerUri(step.path);
     // M10: a renamed file's HEAD side is the old path's document.
-    const want = `/${step.docPath ?? step.path}`;
+    const want = `/${step.side === 'index' ? step.path : (step.docPath ?? step.path)}`;
     const side = step.side;
     const t0 = performance.now();
     const deadline = t0 + step.timeoutMs;
@@ -2257,7 +2313,13 @@ class Harness {
     const plainBefore = plainTabs(uri);
     let returned: unknown;
     try {
-      returned = await withTimeout(vscode.commands.executeCommand<unknown>(side === 'head' ? 'sbuild.git.open' : 'sbuild.git.compareSides', uri), step.timeoutMs);
+      const run =
+        side === 'head'
+          ? vscode.commands.executeCommand<unknown>('sbuild.git.open', uri)
+          : side === 'index'
+            ? vscode.commands.executeCommand<unknown>('sbuild.git.open', uri, { group: 'staged' })
+            : vscode.commands.executeCommand<unknown>('sbuild.git.compareSides', uri);
+      returned = await withTimeout(run, step.timeoutMs);
     } catch {
       return { ok: false, side, opened: false, error: performance.now() >= deadline ? 'Timeout' : 'CommandFailed', elapsedMs: msSince(t0) };
     }
@@ -2906,6 +2968,235 @@ class Harness {
     if ((await readFile(this.historyGpgScript, 'utf8').catch(() => '')).includes(HISTORY_PLANT_SIGNATURE)) await rm(this.historyGpgScript, { force: true });
     const parts = await this.historyPlantedParts(clone, files);
     return { ok: parts === 0, planted: parts > 0, parts };
+  }
+
+  // ---- M11 (Task 7) -------------------------------------------------------------------------------
+
+  /** A container command with the step's arguments; a throw or a timeout is an outcome. */
+  private async containerCall(command: string, args: unknown[], timeoutMs: number): Promise<{ raw?: unknown; outcome?: 'timeout' | 'threw'; elapsedMs: number }> {
+    const t0 = performance.now();
+    try {
+      const raw = await withTimeout(vscode.commands.executeCommand<unknown>(command, ...args), timeoutMs);
+      return { raw, elapsedMs: msSince(t0) };
+    } catch {
+      return { outcome: performance.now() - t0 >= timeoutMs ? 'timeout' : 'threw', elapsedMs: msSince(t0) };
+    }
+  }
+
+  /** `sbuild.git.stage`/`unstage`(`All`). Logs the counts or the error code, and how many paths, never one. */
+  private async gitWrite(step: Extract<Step, { step: 'gitStage' | 'gitUnstage' | 'gitStageAll' | 'gitUnstageAll' }>): Promise<Result> {
+    const kind = step.step === 'gitStage' || step.step === 'gitStageAll' ? 'stage' : 'unstage';
+    let command: string;
+    let args: unknown[];
+    let paths: number | undefined;
+    if (step.step === 'gitStageAll' || step.step === 'gitUnstageAll') {
+      command = `sbuild.git.${kind}All`;
+      args = [{ id: step.group }];
+    } else {
+      command = `sbuild.git.${kind}`;
+      args = writeStepArgs(step.paths, step.group, (rel) => this.containerUri(rel));
+      paths = step.paths.length;
+    }
+    const ran = await this.containerCall(command, args, step.timeoutMs);
+    const common = { step: step.step, ...(paths === undefined ? {} : { paths }), elapsedMs: ran.elapsedMs };
+    if (ran.outcome !== undefined) return { ok: false, ...common, outcome: ran.outcome };
+    const verdict = writeStepResult(kind, ran.raw, step.expect);
+    return { ok: verdict.ok, ...common, got: verdict.outcome };
+  }
+
+  /** `sbuild.git.commit({ message })`. Logs the result code and `detached`; the message stays in memory. */
+  private async gitCommit(step: Extract<Step, { step: 'gitCommit' }>): Promise<Result> {
+    let message: string;
+    try {
+      message = commitStepMessage(step, this.queue.m4Seed);
+    } catch {
+      return { ok: false, error: 'NoM4Seed' };
+    }
+    const ran = await this.containerCall('sbuild.git.commit', [{ message }], step.timeoutMs);
+    const common = { canary: step.canary === true, empty: message === '', elapsedMs: ran.elapsedMs };
+    if (ran.outcome !== undefined) return { ok: false, ...common, outcome: ran.outcome };
+    const verdict = commitStepResult(ran.raw, step.expect, step.detached);
+    return { ok: verdict.ok, ...common, result: verdict.result, ...(verdict.detached === undefined ? {} : { detached: verdict.detached }) };
+  }
+
+  /** This window's clone and a git context for reads (the product's guard), or the error to log. */
+  private async cloneGit(): Promise<{ clone: string; git: GitContext } | { error: string }> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return { error: 'NoClone' };
+    const git = await openGitContext(clone, join(this.ctx.ext.globalStorageUri.fsPath, GIT_EMPTY_HOOKS));
+    if ('unavailable' in git) return { error: 'GitUnavailable' };
+    return { clone, git };
+  }
+
+  /** C7, C11: `UI_GIT.stage` or `UI_GIT.commit` from here, as another extension in the window could. Logs counts and the code. */
+  private async uiGitCall(step: Extract<Step, { step: 'uiGitCall' }>): Promise<Result> {
+    let args: unknown;
+    if (step.pick === 'plain') {
+      args = { groups: [[UI_GIT_PLAIN_NAME]] };
+    } else if (step.pick === 'clean') {
+      const opened = await this.cloneGit();
+      if ('error' in opened) return { ok: false, pick: step.pick, error: opened.error };
+      const listed = await runGit(opened.git, ['ls-files', '-z'], { maxBuffer: CACHED_RAW_MAX_BUFFER });
+      const first = listed.code === 0 ? nulPaths(listed.stdout)[0] : undefined;
+      if (first === undefined) return { ok: false, pick: step.pick, error: 'NoTrackedPath' };
+      args = { groups: [[first]] };
+    } else {
+      args = { message: UI_GIT_STALE_MESSAGE, digest: '0'.repeat(64) };
+    }
+    let raw: unknown;
+    try {
+      raw = await vscode.commands.executeCommand<unknown>(step.command === 'stage' ? UI_GIT.stage : UI_GIT.commit, args);
+    } catch (err) {
+      return { ok: false, command: step.command, pick: step.pick, error: errorName(err) };
+    }
+    const verdict = uiGitCallResult(raw, step.expect);
+    return { ok: verdict.ok, command: step.command, pick: step.pick, got: verdict.got };
+  }
+
+  /**
+   * The host index: how many paths differ from HEAD, and with `sameBytes`, whether every staged blob (not a deletion)
+   * is its clone file's bytes (by blob id, as `markerCheck`). Counts only.
+   */
+  private async hostIndex(step: Extract<Step, { step: 'hostIndex' }>): Promise<Result> {
+    const opened = await this.cloneGit();
+    if ('error' in opened) return { ok: false, error: opened.error };
+    const { clone, git } = opened;
+    // `u` leaves out unmerged paths: during a conflict they are the conflicts group, not staged (C7 rebase).
+    const names = await runGit(git, ['--no-optional-locks', 'diff', '--cached', '--name-only', '-z', '--no-renames', '--diff-filter=u'], { maxBuffer: CACHED_RAW_MAX_BUFFER });
+    if (names.code !== 0) return { ok: false, error: 'GitFailed' };
+    const staged = nulPaths(names.stdout).length;
+    const result: Result = { ok: staged === step.staged, staged, expectStaged: step.staged };
+    if (step.sameBytes !== true) return result;
+    const raw = await runGit(git, ['--no-optional-locks', 'diff', '--cached', '--raw', '-z', '--no-renames', '--no-abbrev', '--diff-filter=u'], { maxBuffer: CACHED_RAW_MAX_BUFFER });
+    const blobs = raw.code === 0 ? parseCachedRaw(raw.stdout) : undefined;
+    if (blobs === undefined) return { ...result, ok: false, error: 'GitFailed' };
+    let same = 0;
+    for (const { path, oid } of blobs) {
+      const full = safeCloneFile(clone, path);
+      const info = full === undefined ? undefined : await lstat(full).catch(() => undefined);
+      const data = full !== undefined && info?.isFile() === true ? await readFile(full).catch(() => undefined) : undefined;
+      if (data !== undefined && gitBlobId(data, git.objectFormat) === oid) same += 1;
+    }
+    const sameBytes = same === blobs.length;
+    return { ...result, ok: result.ok && sameBytes, blobs: blobs.length, same, sameBytes };
+  }
+
+  /** `git cat-file commit HEAD`: parents, the message canary (yes or no), and whether HEAD's tree names are all encrypted. */
+  private async hostHead(step: Extract<Step, { step: 'hostHead' }>): Promise<Result> {
+    const opened = await this.cloneGit();
+    if ('error' in opened) return { ok: false, error: opened.error };
+    const { git } = opened;
+    const commit = await runGit(git, ['cat-file', 'commit', 'HEAD'], { maxBuffer: CACHED_RAW_MAX_BUFFER });
+    if (commit.code !== 0) return { ok: false, error: 'NoHead' };
+    let canary: string | undefined;
+    if (step.messageCanary === true) {
+      const seed = this.queue.m4Seed;
+      if (seed === undefined) return { ok: false, error: 'NoM4Seed' };
+      canary = m11MessageCanary(seed);
+    }
+    const facts = commitObjectFacts(commit.stdout.toString('utf8'), canary);
+    const result: Result = {
+      ok: facts.parents === step.parents && (step.messageCanary !== true || facts.messageCanary),
+      parents: facts.parents,
+      ...(step.messageCanary === true ? { messageCanary: facts.messageCanary } : {}),
+    };
+    if (step.encryptedTree === true) {
+      const tree = await runGit(git, ['ls-tree', '-r', '-z', '--name-only', 'HEAD'], { maxBuffer: CACHED_RAW_MAX_BUFFER });
+      if (tree.code !== 0) return { ...result, ok: false, error: 'GitFailed' };
+      const paths = nulPaths(tree.stdout);
+      const plain = paths.filter((path) => !path.split('/').every((segment) => isEncryptedName(segment))).length;
+      result.treePaths = paths.length;
+      result.plainTreePaths = plain;
+      result.ok = result.ok && plain === 0 && paths.length > 0;
+    }
+    return result;
+  }
+
+  /** `<git dir>/index.lock` of this window's clone (a worktree's own). */
+  private async indexLockPath(): Promise<string | undefined> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return undefined;
+    const r = await captureOutput(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'rev-parse', '--absolute-git-dir'], CHECK_TIMEOUT_MS);
+    const dir = r.code === 0 ? r.stdout.replace(/\r?\n$/, '') : '';
+    return dir === '' ? undefined : join(dir, 'index.lock');
+  }
+
+  /** C11: holds the index lock as a host git would, made exclusively (an existing lock is not taken over). */
+  private async lockIndex(): Promise<Result> {
+    const lock = await this.indexLockPath();
+    if (lock === undefined) return { ok: false, error: 'NoGitDir' };
+    return lockIndexFile(lock);
+  }
+
+  /** Removes the index lock only when it is the one `lockIndex` wrote. */
+  private async unlockIndex(): Promise<Result> {
+    const lock = await this.indexLockPath();
+    if (lock === undefined) return { ok: false, error: 'NoGitDir' };
+    return unlockIndexFile(lock);
+  }
+
+  /** Outside every clone, beside the marker folder (like M9's). */
+  private get commitGpgScript(): string {
+    return join(dirname(this.markerDir), 'm11-gpg.sh');
+  }
+
+  /** C9's parts in this clone: how many of the hooks and config values are as `plantCommit` wrote them. */
+  private async commitPlantedParts(clone: string, hooks: string): Promise<number> {
+    const plant = commitPlant(this.markerDir, this.commitGpgScript);
+    let parts = await plantedCommitHooks(hooks, plant);
+    for (const [key, value] of plant.config) if ((await this.localConfig(clone, key)) === value) parts += 1;
+    return parts;
+  }
+
+  /** C9: hooks, `core.editor` and `gpg.program` a commit could run, each leaving a marker. Refuses a clone with any of them. */
+  private async plantCommit(): Promise<Result> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, error: 'NoClone' };
+    const hooks = await this.hooksFolder(clone);
+    if (hooks === undefined) return { ok: false, error: 'NoHooksFolder' };
+    const plant = commitPlant(this.markerDir, this.commitGpgScript);
+    let there = await commitPlantThere(hooks, this.commitGpgScript);
+    for (const [key] of plant.config) there ||= (await this.localConfig(clone, key)) !== undefined;
+    if (there) return { ok: false, error: 'AlreadyThere' };
+    await mkdir(this.markerDir, { recursive: true });
+    await writeCommitPlant(hooks, this.commitGpgScript, plant);
+    let configured = true;
+    for (const [key, value] of plant.config) {
+      configured &&= (await exitCodeOf(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'config', '--local', key, value], undefined, CHECK_TIMEOUT_MS)) === 0;
+    }
+    const parts = await this.commitPlantedParts(clone, hooks);
+    const all = plant.hooks.length + plant.config.length;
+    return { ok: configured && parts === all, planted: parts === all, parts };
+  }
+
+  /** Removes each C9 part still as planted, and the gpg script; a hook without the signature stays. */
+  private async unplantCommit(): Promise<Result> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, error: 'NoClone' };
+    const hooks = await this.hooksFolder(clone);
+    if (hooks === undefined) return { ok: false, error: 'NoHooksFolder' };
+    const plant = commitPlant(this.markerDir, this.commitGpgScript);
+    for (const [key, value] of plant.config) {
+      if ((await this.localConfig(clone, key)) !== value) continue;
+      await exitCodeOf(['git', '-C', clone, '-c', 'core.fsmonitor=false', 'config', '--local', '--unset', key], undefined, CHECK_TIMEOUT_MS);
+    }
+    const { kept } = await removeCommitPlant(hooks, this.commitGpgScript);
+    const parts = await this.commitPlantedParts(clone, hooks);
+    return { ok: parts === 0, planted: parts > 0, parts, kept };
+  }
+
+  /** C7: a plaintext-named file in the clone root, for a host `git add` (`hidden`). Never over an existing one. */
+  private async plantPlainFile(): Promise<Result> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, error: 'NoClone' };
+    return plantPlainFileIn(clone);
+  }
+
+  /** Removes the plaintext-named file only when it holds what `plantPlainFile` wrote. */
+  private async unplantPlainFile(): Promise<Result> {
+    const clone = this.cloneHere();
+    if (clone === undefined) return { ok: false, error: 'NoClone' };
+    return unplantPlainFileIn(clone);
   }
 
   /** Counts the marker files by kind and removes them. */

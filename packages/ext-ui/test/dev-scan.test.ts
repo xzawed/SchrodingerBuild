@@ -97,6 +97,7 @@ test('scanVerdict fails on hits, on target errors and on more new files than max
     m9CanarySubject: 0,
     m9CanaryEmail: 0,
     m9CanaryRef: 0,
+    m11CanaryMessage: 0,
   };
   const clean = { hits: zero, files: 3 };
   expect(scanVerdict([clean])).toEqual({ ok: true, totalHits: 0, failedTargets: 0, overFileTargets: 0 });
