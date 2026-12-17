@@ -227,6 +227,7 @@ flowchart LR
   M4 --> M5["✅ M5<br/>Node.js, C/C++,<br/>Java, C#"]
   M4 --> M9["✅ M9<br/>Git history<br/>and blame"]
   M9 --> M10["✅ M10<br/>Rename pairing<br/>by content"]
+  M10 --> M11["✅ M11<br/>Stage and commit<br/>in the container window"]
   M1 -.-> M6["🗓️ M6<br/>Cloud deployment<br/>check"]
   M3A -.-> DC["🗓️ Deploy credentials<br/>unattended runs"]
 ```
@@ -243,6 +244,7 @@ flowchart LR
 | More languages: Node.js (TypeScript), C/C++, Java, C# | M5 | ✅ Done |
 | Readable Git history (file and commit history, blame, branch comparison), shown only in the container window | M9 | ✅ Done |
 | Rename pairing by content in the container window's change list and history | M10 | ✅ Done |
+| Stage, unstage and commit files by plaintext path in the container window, including merge commits; Git writes stay on the host | M11 | ✅ Done |
 | The same server image on Railway + Supabase, checked end to end | M6 | 🗓️ Not started |
 | Deploy credentials for unattended runs that can open build output but not source | — | 🗓️ Not started |
 

@@ -3444,6 +3444,22 @@ describe('M11 queue templates', () => {
       });
     }
   });
+  // Cursor measurement 2026-12-17: a stage-all started about 14 ms after a stage returned acted on the rows still
+  // shown (2, not 1). This checks that a wait is there, not that it sees a newer state: after a stage that fails
+  // (C11, under the lock) the same counts are the right ones.
+  it('a stage-all or unstage-all after another stage or unstage waits for a gitSummary', () => {
+    const rows = new Set(['gitStage', 'gitUnstage', 'gitStageAll', 'gitUnstageAll']);
+    const changesRows = (s: ReturnType<typeof parseQueue>['steps'][number]): boolean =>
+      rows.has(s.step) || (s.step === 'uiGitCall' && s.command === 'stage');
+    for (const { f, q } of parsed()) {
+      let changed = -1;
+      q.steps.forEach((s, i) => {
+        if (s.step === 'gitSummary' || s.step === 'startEditing' || s.step === 'stopEditing') changed = -1;
+        if ((s.step === 'gitStageAll' || s.step === 'gitUnstageAll') && changed >= 0) expect.fail(`${f} step ${i} after step ${changed}`);
+        if (changesRows(s)) changed = i;
+      });
+    }
+  });
   it('what a queue plants, locks or sets on the host it takes back in the same queue', () => {
     const pairs: Array<[string, string]> = [
       ['plantCommit', 'unplantCommit'],
