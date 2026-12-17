@@ -5,6 +5,24 @@ import { describe, expect, it } from 'vitest';
 import { BUILTIN_DEV_IMAGES } from '@sbuild/ext-protocol';
 import {
   BUILTIN_DEFAULTS,
+  COMMIT_PLANT_HOOKS,
+  COMMIT_PLANT_SIGNATURE,
+  INDEX_LOCK_TEXT,
+  MAX_COMMIT_STEP_MESSAGE,
+  MAX_WRITE_STEP_PATHS,
+  SCAN_VALUES,
+  UI_GIT_STALE_MESSAGE,
+  commitObjectFacts,
+  commitPlant,
+  commitStepMessage,
+  commitStepResult,
+  isPlantedCommitFile,
+  m11MessageCanary,
+  nulPaths,
+  ownsIndexLock,
+  uiGitCallResult,
+  writeStepArgs,
+  writeStepResult,
   JUNCTION_NAME,
   repoApplyVerdict,
   CANARY_FIXTURES,
@@ -2002,9 +2020,9 @@ describe('M4 harness steps (Task 8)', () => {
   });
 
   it('hostGit refuses subcommands outside the list', () => {
-    expect(HOST_GIT_COMMANDS).toEqual(['add', 'commit', 'push', 'pull', 'fetch', 'merge', 'rebase', 'cherry-pick', 'checkout', 'switch', 'reset', 'rm', 'config', 'worktree']);
+    expect(HOST_GIT_COMMANDS).toEqual(['add', 'commit', 'push', 'pull', 'fetch', 'merge', 'rebase', 'cherry-pick', 'checkout', 'switch', 'reset', 'rm', 'config', 'worktree', 'restore']);
     for (const first of HOST_GIT_COMMANDS) expect(one({ step: 'hostGit', args: [first] })).toEqual({ step: 'hostGit', args: [first] });
-    for (const first of ['gc', '-c', '--exec-path', '--exec-path=/tmp', '-C', 'COMMIT', 'Add', 'clone', 'daemon', 'submodule', 'filter-branch', '']) {
+    for (const first of ['gc', '-c', '--exec-path', '--exec-path=/tmp', '-C', 'COMMIT', 'Add', 'clone', 'daemon', 'submodule', 'filter-branch', '', 'restore\0']) {
       expect(bad({ step: 'hostGit', args: [first, 'x'] })).toBe('steps.0.args');
     }
     expect(bad({ step: 'hostGit', args: [] })).toBe('steps.0.args');
@@ -2161,11 +2179,11 @@ describe('M4 harness helpers (Task 8)', () => {
   });
 
   it('readGitSummary keeps counts only and summaryMatches needs an available state', () => {
-    const s = readGitSummary({ seq: 3, available: true, conflicts: 2, changes: 1, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 4, pairNotices: 0, extra: 'x' });
-    expect(s).toEqual({ seq: 3, available: true, conflicts: 2, changes: 1, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 4, pairNotices: 0 });
+    const s = readGitSummary({ seq: 3, available: true, conflicts: 2, changes: 1, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 4, pairNotices: 0, staged: 0, extra: 'x' });
+    expect(s).toEqual({ seq: 3, available: true, conflicts: 2, changes: 1, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 4, pairNotices: 0, staged: 0 });
     expect(readGitSummary({ available: true, conflicts: '2' })).toBeUndefined();
     // M10: `seq` is kept when it is a count, and dropped (not the whole answer) otherwise.
-    const counts = { available: true, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0 };
+    const counts = { available: true, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0, staged: 0 };
     expect(readGitSummary({ ...counts, seq: -1 })).toEqual(counts);
     expect(readGitSummary({ ...counts, seq: '3' })).toEqual(counts);
     expect(readGitSummary(undefined)).toBeUndefined();
@@ -2175,7 +2193,7 @@ describe('M4 harness helpers (Task 8)', () => {
     expect(summaryMatches(s!, { quickDiffServed: 1 })).toBe(true);
     expect(summaryMatches(s!, { quickDiffServed: 5 })).toBe(false);
     // Zero counts before the first state are not a match.
-    const before = readGitSummary({ seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0 })!;
+    const before = readGitSummary({ seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0, staged: 0 })!;
     expect(summaryMatches(before, { changes: 0 })).toBe(false);
   });
 
@@ -2724,7 +2742,7 @@ describe('M10 harness steps (Task 6)', () => {
   const bad = (step: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [step] }));
   const SHA = 'ab'.repeat(32);
   const OTHER = 'cd'.repeat(32);
-  const counts = { seq: 1, available: true, conflicts: 0, changes: 1, untracked: 0, renamed: 1, unreadable: 0, quickDiffServed: 0, pairNotices: 1 };
+  const counts = { seq: 1, available: true, conflicts: 0, changes: 1, untracked: 0, renamed: 1, unreadable: 0, quickDiffServed: 0, pairNotices: 1, staged: 0 };
 
   it('gitSummary expects renamed and pairNotices; history expects renamed', () => {
     expect(one({ step: 'gitSummary', expect: { changes: 1, untracked: 0, renamed: 1, pairNotices: 0 }, timeoutMs: 1000 })).toEqual({
@@ -2791,7 +2809,7 @@ describe('M10 harness steps (Task 6)', () => {
 
   it('a gitSummary answer needs renamed and pairNotices as counts, and both match exactly', () => {
     const s = readGitSummary(counts);
-    expect(s).toEqual({ seq: 1, available: true, conflicts: 0, changes: 1, untracked: 0, renamed: 1, unreadable: 0, quickDiffServed: 0, pairNotices: 1 });
+    expect(s).toEqual({ seq: 1, available: true, conflicts: 0, changes: 1, untracked: 0, renamed: 1, unreadable: 0, quickDiffServed: 0, pairNotices: 1, staged: 0 });
     for (const field of ['renamed', 'pairNotices']) {
       expect(readGitSummary({ ...counts, [field]: undefined }), field).toBeUndefined();
       expect(readGitSummary({ ...counts, [field]: -1 }), field).toBeUndefined();
@@ -3129,11 +3147,393 @@ describe('M10 queue templates', () => {
     const samples = q['queue-02-a-r6-r10.json'].filter((st) => st.step === 'gitOpen' && st.path.startsWith('r6a2/'));
     expect(samples).toHaveLength(3);
     for (const st of samples) expect(st).toMatchObject({ unpairedOk: true, sha256: expect.any(String) });
-    // R7: the staged move is a delete and an add (no renames in the host status), held unpaired.
+    // R7: the staged move is a delete and an add (no renames in the host status), held unpaired; M11 shows it staged.
     const r7 = q['queue-03-a-r7-r9.json'].find((st) => st.step === 'gitSummary' && st.holdMs !== undefined);
-    expect(r7).toMatchObject({ expect: { changes: 2, untracked: 0, renamed: 0, unreadable: 0 }, holdMs: 10_000 });
+    expect(r7).toMatchObject({ expect: { staged: 2, changes: 0, untracked: 0, renamed: 0, unreadable: 0 }, holdMs: 10_000 });
     // R2: each 60 % save is held until the status after it.
     const r2 = q['queue-01-a-r1-r5-r8.json'].filter((st) => st.step === 'gitSummary' && st.newer === true);
     expect(r2.map((st) => st.step === 'gitSummary' && st.expect)).toEqual([0, 1, 2].map(() => ({ changes: 1, untracked: 0, renamed: 1 })));
+  });
+});
+
+
+describe('M11 harness steps (Task 7)', () => {
+  const one = (step: Record<string, unknown>) => parseQueue({ runId: 'x', steps: [step] }).steps[0];
+  const bad = (step: Record<string, unknown>) => at(() => parseQueue({ runId: 'x', steps: [step] }));
+  const SHA = 'ab'.repeat(32);
+  const STAGE_OK = { staged: 1, failed: 0, refused: 0 };
+
+  it('parses the stage and unstage steps: paths, an optional group, counts or an error', () => {
+    expect(one({ step: 'gitStage', window: 'container', paths: ['notes.txt', 'dir with space/a#b?.txt'], group: 'changes', expect: STAGE_OK, timeoutMs: 60000 })).toEqual({
+      step: 'gitStage',
+      window: 'container',
+      paths: ['notes.txt', 'dir with space/a#b?.txt'],
+      group: 'changes',
+      expect: STAGE_OK,
+      timeoutMs: 60000,
+    });
+    expect(one({ step: 'gitStage', paths: ['a.txt'], expect: { ...STAGE_OK, unsettled: 0, unsaved: 1 }, timeoutMs: 1000 })).toEqual({
+      step: 'gitStage',
+      paths: ['a.txt'],
+      expect: { ...STAGE_OK, unsettled: 0, unsaved: 1 },
+      timeoutMs: 1000,
+    });
+    expect(one({ step: 'gitStage', paths: ['a.txt'], expect: { error: 'operation' }, timeoutMs: 1000 })).toMatchObject({ expect: { error: 'operation' } });
+    expect(one({ step: 'gitUnstage', paths: ['a.txt'], group: 'staged', expect: { unstaged: 1, failed: 0, refused: 0 }, timeoutMs: 1000 })).toEqual({
+      step: 'gitUnstage',
+      paths: ['a.txt'],
+      group: 'staged',
+      expect: { unstaged: 1, failed: 0, refused: 0 },
+      timeoutMs: 1000,
+    });
+    expect(one({ step: 'gitStageAll', group: 'untracked', expect: STAGE_OK, timeoutMs: 1000 })).toEqual({ step: 'gitStageAll', group: 'untracked', expect: STAGE_OK, timeoutMs: 1000 });
+    expect(one({ step: 'gitUnstageAll', group: 'staged', expect: { error: 'busy' }, timeoutMs: 1000 })).toEqual({ step: 'gitUnstageAll', group: 'staged', expect: { error: 'busy' }, timeoutMs: 1000 });
+  });
+
+  it('a stage or unstage step takes 1–32 safe paths and the fixed groups, codes and counts only', () => {
+    const base = { step: 'gitStage', paths: ['a.txt'], expect: STAGE_OK, timeoutMs: 1000 };
+    expect(bad({ ...base, paths: [] })).toBe('steps.0.paths');
+    expect(bad({ ...base, paths: Array.from({ length: MAX_WRITE_STEP_PATHS + 1 }, (_, i) => `f${i}.txt`) })).toBe('steps.0.paths');
+    expect(one({ ...base, paths: Array.from({ length: MAX_WRITE_STEP_PATHS }, (_, i) => `f${i}.txt`) })).toMatchObject({ step: 'gitStage' });
+    for (const path of ['../a.txt', '/a.txt', 'a\\b.txt', 5]) expect(bad({ ...base, paths: [path] })).toBe('steps.0.paths');
+    expect(bad({ ...base, paths: 'a.txt' })).toBe('steps.0.paths');
+    expect(bad({ ...base, group: 'conflicts' })).toBe('steps.0.group');
+    expect(bad({ ...base, extra: 1 })).toBe('steps.0.extra');
+    expect(bad({ ...base, expect: { staged: 1, failed: 0 } })).toBe('steps.0.expect.refused');
+    expect(bad({ ...base, expect: { ...STAGE_OK, path: 1 } })).toBe('steps.0.expect.path');
+    expect(bad({ ...base, expect: { error: 'no-such' } })).toBe('steps.0.expect.error');
+    expect(bad({ ...base, expect: { error: 'busy', staged: 1 } })).toBe('steps.0.expect.staged');
+    expect(bad({ ...base, expect: { staged: -1, failed: 0, refused: 0 } })).toBe('steps.0.expect.staged');
+    // `unsettled` and `unsaved` are a stage's; an unstage counts `unstaged`.
+    expect(bad({ step: 'gitUnstage', paths: ['a.txt'], expect: { unstaged: 1, failed: 0, refused: 0, unsaved: 0 }, timeoutMs: 1000 })).toBe('steps.0.expect.unsaved');
+    expect(bad({ step: 'gitUnstage', paths: ['a.txt'], expect: STAGE_OK, timeoutMs: 1000 })).toBe('steps.0.expect.staged');
+    expect(bad({ step: 'gitStageAll', group: 'staged', expect: STAGE_OK, timeoutMs: 1000 })).toBe('steps.0.group');
+    expect(bad({ step: 'gitUnstageAll', group: 'changes', expect: { unstaged: 1, failed: 0, refused: 0 }, timeoutMs: 1000 })).toBe('steps.0.group');
+    expect(bad({ step: 'gitStageAll', group: 'changes', paths: ['a.txt'], expect: STAGE_OK, timeoutMs: 1000 })).toBe('steps.0.paths');
+    expect(bad({ ...base, timeoutMs: 10 })).toBe('steps.0.timeoutMs');
+  });
+
+  it('parses gitCommit: a message or the canary, never both; detached only with committed', () => {
+    expect(one({ step: 'gitCommit', canary: true, expect: 'committed', detached: false, timeoutMs: 60000 })).toEqual({
+      step: 'gitCommit',
+      canary: true,
+      expect: 'committed',
+      detached: false,
+      timeoutMs: 60000,
+    });
+    expect(one({ step: 'gitCommit', message: '', expect: 'committed', timeoutMs: 1000 })).toEqual({ step: 'gitCommit', message: '', expect: 'committed', timeoutMs: 1000 });
+    for (const code of ['nothing-staged', 'operation', 'changed', 'hidden', 'no-identity', 'signing', 'failed', 'empty-message', 'unreadable-staged', 'conflicts']) {
+      expect(one({ step: 'gitCommit', message: 'm', expect: code, timeoutMs: 1000 })).toMatchObject({ expect: code });
+    }
+    expect(bad({ step: 'gitCommit', message: 'm', canary: true, expect: 'committed', timeoutMs: 1000 })).toBe('steps.0.canary');
+    expect(bad({ step: 'gitCommit', canary: false, expect: 'committed', timeoutMs: 1000 })).toBe('steps.0.canary');
+    expect(bad({ step: 'gitCommit', message: 'x'.repeat(MAX_COMMIT_STEP_MESSAGE + 1), expect: 'committed', timeoutMs: 1000 })).toBe('steps.0.message');
+    expect(bad({ step: 'gitCommit', message: 'a\0b', expect: 'committed', timeoutMs: 1000 })).toBe('steps.0.message');
+    expect(bad({ step: 'gitCommit', message: 'm', expect: 'done', timeoutMs: 1000 })).toBe('steps.0.expect');
+    expect(bad({ step: 'gitCommit', message: 'm', expect: 'signing', detached: false, timeoutMs: 1000 })).toBe('steps.0.detached');
+    expect(bad({ step: 'gitCommit', message: 'm', expect: 'committed', amend: true, timeoutMs: 1000 })).toBe('steps.0.amend');
+  });
+
+  it('parses uiGitCall: stage takes plain or clean, commit takes staged', () => {
+    expect(one({ step: 'uiGitCall', command: 'stage', pick: 'plain', expect: { reason: 'bad-args' } })).toEqual({ step: 'uiGitCall', command: 'stage', pick: 'plain', expect: { reason: 'bad-args' } });
+    expect(one({ step: 'uiGitCall', command: 'stage', pick: 'clean', expect: { staged: 0, refused: 1 } })).toEqual({ step: 'uiGitCall', command: 'stage', pick: 'clean', expect: { staged: 0, refused: 1 } });
+    expect(one({ step: 'uiGitCall', command: 'commit', pick: 'staged', expect: { reason: 'changed' } })).toEqual({ step: 'uiGitCall', command: 'commit', pick: 'staged', expect: { reason: 'changed' } });
+    expect(bad({ step: 'uiGitCall', command: 'commit', pick: 'plain', expect: { reason: 'changed' } })).toBe('steps.0.pick');
+    expect(bad({ step: 'uiGitCall', command: 'stage', pick: 'staged', expect: { reason: 'changed' } })).toBe('steps.0.pick');
+    expect(bad({ step: 'uiGitCall', command: 'unstage', pick: 'clean', expect: { refused: 1 } })).toBe('steps.0.command');
+    expect(bad({ step: 'uiGitCall', command: 'commit', pick: 'staged', expect: { staged: 0 } })).toBe('steps.0.expect.staged');
+    expect(bad({ step: 'uiGitCall', command: 'stage', pick: 'clean', expect: {} })).toBe('steps.0.expect');
+    expect(bad({ step: 'uiGitCall', command: 'stage', pick: 'clean', expect: { reason: 'Bad Args' } })).toBe('steps.0.expect.reason');
+  });
+
+  it('parses the host checks, the lock and the plants', () => {
+    expect(one({ step: 'hostIndex', staged: 2, sameBytes: true })).toEqual({ step: 'hostIndex', staged: 2, sameBytes: true });
+    expect(one({ step: 'hostIndex', staged: 0 })).toEqual({ step: 'hostIndex', staged: 0 });
+    expect(bad({ step: 'hostIndex', staged: 0, sameBytes: false })).toBe('steps.0.sameBytes');
+    expect(bad({ step: 'hostIndex' })).toBe('steps.0.staged');
+    expect(one({ step: 'hostHead', parents: 2 })).toEqual({ step: 'hostHead', parents: 2 });
+    expect(one({ step: 'hostHead', parents: 1, messageCanary: true, encryptedTree: true })).toEqual({ step: 'hostHead', parents: 1, messageCanary: true, encryptedTree: true });
+    // C8's first commit has no parent.
+    expect(one({ step: 'hostHead', parents: 0, encryptedTree: true })).toEqual({ step: 'hostHead', parents: 0, encryptedTree: true });
+    for (const parents of [-1, 3, '1', 1.5]) expect(bad({ step: 'hostHead', parents })).toBe('steps.0.parents');
+    for (const step of ['lockIndex', 'unlockIndex', 'plantCommit', 'unplantCommit', 'plantPlainFile', 'unplantPlainFile']) {
+      expect(one({ step, window: 'container' })).toEqual({ step, window: 'container' });
+      expect(bad({ step, path: 'x' })).toBe('steps.0.path');
+    }
+  });
+
+  it('gitSummary expects staged; gitOpen opens the index side; the scan and host git take the M11 values', () => {
+    expect(one({ step: 'gitSummary', expect: { staged: 7, changes: 0 }, timeoutMs: 1000 })).toEqual({ step: 'gitSummary', expect: { staged: 7, changes: 0 }, timeoutMs: 1000 });
+    expect(one({ step: 'gitOpen', path: 'notes.txt', side: 'index', sha256: SHA, timeoutMs: 1000 })).toEqual({ step: 'gitOpen', path: 'notes.txt', side: 'index', sha256: SHA, timeoutMs: 1000 });
+    expect(SCAN_VALUES).toContain('m11CanaryMessage');
+    expect(HOST_GIT_COMMANDS).toEqual(expect.arrayContaining(['restore', 'config', 'rebase']));
+    expect(one({ step: 'hostGit', args: ['restore', '--staged', '--', '.'] })).toMatchObject({ args: ['restore', '--staged', '--', '.'] });
+    expect(one({ step: 'hostGit', args: ['config', '--local', 'user.name', ''] })).toMatchObject({ args: ['config', '--local', 'user.name', ''] });
+    const scan = parseQueue({ runId: 'x', m4Seed: SHA, steps: [{ step: 'secretScan', values: ['m11CanaryMessage'], targets: [{ kind: 'profile', label: 'logs', dir: 'logs' }] }] });
+    expect(scan.steps[0]).toMatchObject({ values: ['m11CanaryMessage'] });
+  });
+
+  it('readGitSummary needs staged and summaryMatches compares it', () => {
+    const counts = { seq: 1, available: true, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0, staged: 7 };
+    expect(readGitSummary(counts)).toMatchObject({ staged: 7 });
+    const { staged: _, ...without } = counts;
+    expect(readGitSummary(without)).toBeUndefined();
+    const read = readGitSummary(counts);
+    expect(read !== undefined && summaryMatches(read, { staged: 7, changes: 0 })).toBe(true);
+    expect(read !== undefined && summaryMatches(read, { staged: 6 })).toBe(false);
+  });
+
+  it('m11MessageCanary is the hex SHA-256 of <seed>:m11-message, unlike the other canaries', () => {
+    expect(m11MessageCanary(SHA)).toBe(createHash('sha256').update(`${SHA}:m11-message`).digest('hex'));
+    expect(m11MessageCanary(SHA)).not.toBe(m4DerivedCanary(SHA, 'head'));
+    expect(m11MessageCanary(SHA)).not.toBe(m9DerivedCanary(SHA, 'subject'));
+    expect(m11MessageCanary('cd'.repeat(32))).not.toBe(m11MessageCanary(SHA));
+  });
+
+  it('commitStepMessage: the canary line, the message, or empty (a merge keeps its own)', () => {
+    expect(commitStepMessage({ canary: true }, SHA)).toBe(`M11 ${m11MessageCanary(SHA)}`);
+    expect(commitStepMessage({ message: 'm11 c8 first' }, undefined)).toBe('m11 c8 first');
+    expect(commitStepMessage({}, SHA)).toBe('');
+    expect(() => commitStepMessage({ canary: true }, undefined)).toThrow(expect.objectContaining({ name: 'NoM4Seed' }));
+  });
+
+  it('writeStepArgs: one URI per path, then { group } when the step names one', () => {
+    const uri = (rel: string) => `uri:${rel}`;
+    expect(writeStepArgs(['a.txt', 'b/c.txt'], 'staged', uri)).toEqual(['uri:a.txt', 'uri:b/c.txt', { group: 'staged' }]);
+    expect(writeStepArgs(['a.txt'], undefined, uri)).toEqual(['uri:a.txt']);
+  });
+
+  it('writeStepResult: counts or an error code, compared with expect; anything else is invalid', () => {
+    const answer = { staged: 2, failed: 0, refused: 1, unsettled: 0, unsaved: 0 };
+    expect(writeStepResult('stage', answer, { staged: 2, failed: 0, refused: 1 })).toEqual({ ok: true, outcome: answer });
+    expect(writeStepResult('stage', answer, { staged: 2, failed: 0, refused: 0 }).ok).toBe(false);
+    // Named, `unsettled` and `unsaved` are compared too.
+    expect(writeStepResult('stage', { ...answer, unsaved: 1 }, { staged: 2, failed: 0, refused: 1 }).ok).toBe(true);
+    expect(writeStepResult('stage', { ...answer, unsaved: 1 }, { staged: 2, failed: 0, refused: 1, unsaved: 0 }).ok).toBe(false);
+    expect(writeStepResult('stage', { error: 'operation' }, { error: 'operation' })).toEqual({ ok: true, outcome: { error: 'operation' } });
+    expect(writeStepResult('stage', { error: 'operation' }, { staged: 0, failed: 0, refused: 0 }).ok).toBe(false);
+    expect(writeStepResult('stage', answer, { error: 'busy' }).ok).toBe(false);
+    expect(writeStepResult('unstage', { unstaged: 1, failed: 0, refused: 0 }, { unstaged: 1, failed: 0, refused: 0 })).toEqual({ ok: true, outcome: { unstaged: 1, failed: 0, refused: 0 } });
+    for (const raw of [undefined, null, 'ok', { staged: 2, failed: 0 }, { ...answer, staged: -1 }, { ...answer, staged: 1.5 }, { error: 'gone' }, { error: 5 }]) {
+      expect(writeStepResult('stage', raw, { staged: 2, failed: 0, refused: 1 }), JSON.stringify(raw)).toEqual({ ok: false, outcome: 'invalid' });
+    }
+  });
+
+  // The log holds what these return: an answer with a path or a message in it must not carry it into the log.
+  it('the logged outcomes carry numbers and codes only, whatever else an answer holds', () => {
+    const leak = 'plain/secret-name.txt';
+    const stage = writeStepResult('stage', { staged: 1, failed: 0, refused: 0, unsettled: 0, unsaved: 0, path: leak }, { staged: 1, failed: 0, refused: 0 });
+    const commit = commitStepResult({ result: 'committed', commit: 'a'.repeat(40), detached: false, message: leak }, 'committed');
+    const refusal = commitStepResult({ result: 'changed', message: leak }, 'changed');
+    const ui = uiGitCallResult({ ok: true, staged: 0, failed: 0, refused: 1, paths: [leak] }, { refused: 1 });
+    for (const logged of [stage, commit, refusal, ui]) {
+      expect(logged.ok).toBe(true);
+      expect(JSON.stringify(logged)).not.toContain(leak);
+    }
+    expect(JSON.stringify(commit)).not.toContain('a'.repeat(40));
+  });
+
+  it('commitStepResult: the code, and when committed, detached; an unknown answer is invalid', () => {
+    const committed = { result: 'committed', commit: 'b'.repeat(64), detached: true };
+    expect(commitStepResult(committed, 'committed')).toEqual({ ok: true, result: 'committed', detached: true });
+    expect(commitStepResult(committed, 'committed', true).ok).toBe(true);
+    expect(commitStepResult(committed, 'committed', false).ok).toBe(false);
+    expect(commitStepResult(committed, 'changed').ok).toBe(false);
+    expect(commitStepResult({ result: 'signing' }, 'signing')).toEqual({ ok: true, result: 'signing' });
+    expect(commitStepResult({ result: 'signing' }, 'no-identity')).toEqual({ ok: false, result: 'signing' });
+    for (const raw of [undefined, { result: 'odd' }, { result: 'committed', commit: 'xyz', detached: false }, { result: 'committed', commit: 'a'.repeat(40) }]) {
+      expect(commitStepResult(raw, 'committed'), JSON.stringify(raw)).toEqual({ ok: false, result: 'invalid' });
+    }
+  });
+
+  it('uiGitCallResult: a stage answer counts, a refusal its code; each named field must match', () => {
+    expect(uiGitCallResult({ ok: true, staged: 0, failed: 0, refused: 1 }, { staged: 0, refused: 1 })).toEqual({ ok: true, got: { staged: 0, failed: 0, refused: 1 } });
+    expect(uiGitCallResult({ ok: true, staged: 1, failed: 0, refused: 0 }, { refused: 1 }).ok).toBe(false);
+    expect(uiGitCallResult({ ok: false, reason: 'changed' }, { reason: 'changed' })).toEqual({ ok: true, got: { reason: 'changed' } });
+    expect(uiGitCallResult({ ok: false, reason: 'bad-args' }, { reason: 'changed' }).ok).toBe(false);
+    // A commit that went through is never what the stale call expects.
+    expect(uiGitCallResult({ ok: true, commit: 'a'.repeat(40), detached: false }, { reason: 'changed' }).ok).toBe(false);
+    for (const raw of [undefined, { ok: 'yes' }, { ok: false }, { ok: false, reason: 'Not A Code' }, { ok: true, staged: -1 }]) {
+      expect(uiGitCallResult(raw, { refused: 1 }), JSON.stringify(raw)).toEqual({ ok: false, got: 'invalid' });
+    }
+  });
+
+  it('nulPaths splits NUL-terminated git output', () => {
+    expect(nulPaths(Buffer.from('a\0b c/d\0'))).toEqual(['a', 'b c/d']);
+    expect(nulPaths(Buffer.from(''))).toEqual([]);
+    expect(nulPaths(Buffer.from('a\0b'))).toEqual(['a', 'b']);
+  });
+
+  it('commitObjectFacts counts parent lines of the header and finds the canary in the message only', () => {
+    const header = `tree ${'1'.repeat(40)}\nparent ${'2'.repeat(40)}\nparent ${'3'.repeat(40)}\nauthor A <a@example.invalid> 1 +0000\ncommitter A <a@example.invalid> 1 +0000`;
+    expect(commitObjectFacts(`${header}\n\nMerge branch 'x'\n\nparent ${'4'.repeat(40)}\n`)).toEqual({ parents: 2, messageCanary: false });
+    expect(commitObjectFacts(`${header}\n\nM11 CANARY\n`, 'CANARY')).toEqual({ parents: 2, messageCanary: true });
+    expect(commitObjectFacts(`tree ${'1'.repeat(40)}\nauthor CANARY <a@example.invalid> 1 +0000\n\nfirst\n`, 'CANARY')).toEqual({ parents: 0, messageCanary: false });
+  });
+
+  it('unlockIndex removes only its own lock; unplantCommit only signed hooks', () => {
+    expect(ownsIndexLock(INDEX_LOCK_TEXT)).toBe(true);
+    expect(ownsIndexLock('')).toBe(false);
+    expect(ownsIndexLock(undefined)).toBe(false);
+    expect(ownsIndexLock(`${INDEX_LOCK_TEXT}x`)).toBe(false);
+    const plant = commitPlant('/tmp/markers', '/tmp/m11-gpg.sh');
+    expect(plant.hooks.map(([name]) => name)).toEqual([...COMMIT_PLANT_HOOKS]);
+    expect(COMMIT_PLANT_HOOKS).toEqual(['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit']);
+    for (const [, text] of plant.hooks) expect(isPlantedCommitFile(text)).toBe(true);
+    expect(isPlantedCommitFile(plant.gpgScript)).toBe(true);
+    expect(isPlantedCommitFile('#!/bin/sh\nexit 0\n')).toBe(false);
+    expect(isPlantedCommitFile(`#!/bin/sh\nexit 0\n${COMMIT_PLANT_SIGNATURE}\n`)).toBe(false);
+    expect(isPlantedCommitFile(undefined)).toBe(false);
+  });
+
+  it('commitPlant: each part leaves its own marker; editor and gpg come from local config', () => {
+    const plant = commitPlant('C:\\m\\markers', 'C:\\m\\m11-gpg.sh');
+    expect(plant.hooks.find(([name]) => name === 'commit-msg')?.[1]).toContain(": > 'C:/m/markers/commit-msg-'$$");
+    expect(plant.config).toEqual([
+      ['core.editor', "mkdir -p 'C:/m/markers' && : > 'C:/m/markers/editor-'$$; true"],
+      ['gpg.program', 'C:/m/m11-gpg.sh'],
+    ]);
+    expect(plant.gpgScript).toContain("'C:/m/markers/gpg-'$$");
+    expect(plant.gpgScript.endsWith('exit 1\n')).toBe(true);
+    expect(() => commitPlant("/m/o'k", '/m/g.sh')).toThrow(expect.objectContaining({ name: 'MarkerPathQuote' }));
+    expect(() => commitPlant('/m', '/m/"g.sh')).toThrow(expect.objectContaining({ name: 'MarkerPathQuote' }));
+  });
+
+  it('a stale commit call sends the fixed message', () => {
+    expect(UI_GIT_STALE_MESSAGE).toBe('M11 stale');
+  });
+});
+
+describe('M11 queue templates', () => {
+  const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm11');
+  const files = existsSync(dir) ? readdirSync(dir).filter((f) => /^queue-.*\.json$/.test(f)).sort() : [];
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{m4Seed\}\}/g, 'ab'.repeat(32))
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|m4Fixture)\}\}/g, '/m11/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+  const parsed = () => files.map((f) => ({ f, q: parseQueue(JSON.parse(fill(readFileSync(join(dir, f), 'utf8')))) }));
+
+  it('there are four, named by clone and C number', () => {
+    expect(files).toEqual(['queue-01-a-c1-c5.json', 'queue-02-a-c6-c7.json', 'queue-03-b-c8.json', 'queue-04-c-c4.json']);
+  });
+  for (const f of files) {
+    it(`${f} parses and carries the seed`, () => {
+      const q = parseQueue(JSON.parse(fill(readFileSync(join(dir, f), 'utf8'))));
+      expect(q.steps.length).toBeGreaterThan(0);
+      expect(q.m4Seed).toBeDefined();
+    });
+  }
+  it('every git command step in a new window comes after a gitSummary', () => {
+    const needsState = new Set(['gitOpen', 'gitAction', 'gitStage', 'gitUnstage', 'gitStageAll', 'gitUnstageAll', 'gitCommit', 'uiGitCall']);
+    for (const { f, q } of parsed()) {
+      let ready = false;
+      q.steps.forEach((s, i) => {
+        if (s.step === 'startEditing' || s.step === 'stopEditing' || (s.step === 'command' && s.id === 'sbuild.importCode')) ready = false;
+        if (s.step === 'gitSummary') ready = true;
+        if (needsState.has(s.step)) expect(ready, `${f} step ${i}`).toBe(true);
+      });
+    }
+  });
+  it('what a queue plants, locks or sets on the host it takes back in the same queue', () => {
+    const pairs: Array<[string, string]> = [
+      ['plantCommit', 'unplantCommit'],
+      ['lockIndex', 'unlockIndex'],
+      ['plantPlainFile', 'unplantPlainFile'],
+    ];
+    for (const { f, q } of parsed()) {
+      for (const [on, off] of pairs) {
+        const first = q.steps.findIndex((s) => s.step === on);
+        if (first < 0) continue;
+        expect(q.steps.findIndex((s, i) => i > first && s.step === off), `${f} ${on}`).toBeGreaterThan(first);
+      }
+      for (const key of ['user.name', 'user.email', 'commit.gpgSign']) {
+        const set = q.steps.findIndex((s) => s.step === 'hostGit' && s.args[0] === 'config' && s.args.includes(key) && !s.args.includes('--unset'));
+        if (set < 0) continue;
+        const unset = q.steps.findIndex((s, i) => i > set && s.step === 'hostGit' && s.args[0] === 'config' && s.args.includes('--unset') && s.args.includes(key));
+        expect(unset, `${f} ${key}`).toBeGreaterThan(set);
+      }
+    }
+  });
+  it('a markerCheck follows the plant, with commits in between (C9)', () => {
+    for (const { f, q } of parsed()) {
+      const plant = q.steps.findIndex((s) => s.step === 'plantCommit');
+      if (plant < 0) continue;
+      const unplant = q.steps.findIndex((s) => s.step === 'unplantCommit');
+      const between = q.steps.slice(plant, unplant);
+      expect(between.some((s) => s.step === 'gitCommit' && s.expect === 'committed'), f).toBe(true);
+      expect(between.some((s) => s.step === 'markerCheck' && s.expect === 'none'), f).toBe(true);
+    }
+  });
+  it('covers C1–C11 across the queues', () => {
+    const all = parsed().flatMap(({ q }) => q.steps);
+    const has = (pred: (s: (typeof all)[number]) => boolean) => all.some(pred);
+    expect(has((s) => s.step === 'gitOpen' && s.side === 'index')).toBe(true); // C1, C2
+    expect(has((s) => s.step === 'hostIndex' && s.sameBytes === true)).toBe(true); // C1
+    expect(has((s) => s.step === 'gitQuickDiff')).toBe(true); // C2
+    expect(has((s) => s.step === 'gitStage' && s.paths.length > 1)).toBe(true); // C3
+    expect(has((s) => s.step === 'gitStageAll') && has((s) => s.step === 'gitUnstageAll') && has((s) => s.step === 'gitUnstage')).toBe(true); // C3
+    expect(has((s) => s.step === 'hostHead' && s.messageCanary === true && s.encryptedTree === true)).toBe(true); // C4
+    expect(has((s) => s.step === 'gitSummary' && s.expect.staged !== undefined && s.expect.renamed !== undefined && s.expect.renamed > 0)).toBe(true); // C5
+    expect(has((s) => s.step === 'hostHead' && s.parents === 2)).toBe(true); // C6
+    for (const code of ['operation', 'nothing-staged', 'hidden', 'no-identity', 'signing']) {
+      expect(has((s) => s.step === 'gitCommit' && s.expect === code), code).toBe(true); // C7
+    }
+    expect(has((s) => s.step === 'gitStage' && 'error' in s.expect && s.expect.error === 'operation')).toBe(true); // C7
+    expect(has((s) => s.step === 'uiGitCall' && s.pick === 'staged')).toBe(true); // C7 changed
+    expect(has((s) => s.step === 'markerCheck')).toBe(true); // C9
+    expect(has((s) => s.step === 'secretScan' && s.values.includes('m11CanaryMessage'))).toBe(true); // C10
+    expect(has((s) => s.step === 'lockIndex')).toBe(true); // C11
+    expect(has((s) => s.step === 'uiGitCall' && s.pick === 'clean') && has((s) => s.step === 'uiGitCall' && s.pick === 'plain')).toBe(true); // C11
+  });
+});
+
+// C12: after M11 a host `add`, `rm` or `mv` before a commit shows in "스테이징된 변경", so the old queues' summaries
+// between those and the commit count `staged` (plan Task 7 Step 3).
+describe('M11 C12: the old queues count what the host staged', () => {
+  const root = join(__dirname, '..', '..', '..', 'scripts', 'e2e');
+  const fill = (text: string) =>
+    text
+      .replace(/"\{\{num:[A-Za-z]+\}\}"/g, '0')
+      .replace(/\{\{projectId\}\}/g, '00000000-0000-4000-8000-000000000000')
+      .replace(/\{\{m4Seed\}\}/g, 'ab'.repeat(32))
+      .replace(/\{\{(clone|repo|work|appData|localAppData|temp|m4Fixture|m9Fixture|m10Fixture)\}\}/g, '/c12/stand-in')
+      .replace(/\{\{[A-Za-z]+(:[a-z]+)?\}\}/g, 'x');
+  const queues = ['m4', 'm9', 'm10'].flatMap((m) =>
+    existsSync(join(root, m))
+      ? readdirSync(join(root, m))
+          .filter((f) => /^queue-.*\.json$/.test(f))
+          .map((f) => ({ f: `${m}/${f}`, q: parseQueue(JSON.parse(fill(readFileSync(join(root, m, f), 'utf8')))) }))
+      : [],
+  );
+  const STAGES = new Set(['add', 'rm', 'mv']);
+  const ENDS = new Set(['commit', 'reset', 'restore', 'stash']);
+
+  it('every summary between a host add and the commit that expects changes also expects staged', () => {
+    expect(queues.length).toBeGreaterThan(20);
+    for (const { f, q } of queues) {
+      let staged = false;
+      q.steps.forEach((s, i) => {
+        if (s.step === 'hostGit' && STAGES.has(s.args[0])) staged = true;
+        if (s.step === 'hostGit' && ENDS.has(s.args[0])) staged = false;
+        if (s.step === 'stopEditing' || s.step === 'startEditing') staged = false;
+        if (staged && s.step === 'gitSummary' && s.expect.changes !== undefined) expect(s.expect.staged, `${f} step ${i}`).toBeDefined();
+      });
+    }
+  });
+  it('the three steps the plan names: M4 01 step 22 and the quick diff before the add, M10 03 step 3', () => {
+    const q = (f: string) => queues.find((x) => x.f === f)?.q.steps ?? [];
+    const m4 = q('m4/queue-01-a-e1-e2.json');
+    const add = m4.findIndex((s, i) => i > 15 && s.step === 'hostGit' && s.args[0] === 'add');
+    expect(m4[add + 2]).toMatchObject({ step: 'gitSummary', expect: { staged: 7, changes: 0, untracked: 1, conflicts: 0, unreadable: 0 } });
+    // A fully staged file has no quick diff original: the quick diff is measured before the add.
+    const quick = m4.findIndex((s) => s.step === 'gitSummary' && s.expect.quickDiffServed !== undefined);
+    expect(quick).toBeGreaterThan(0);
+    expect(quick).toBeLessThan(add);
+    expect(m4[quick - 1]).toMatchObject({ step: 'openFile', path: 'src/main.txt' });
+    const m10 = q('m10/queue-03-a-r7-r9.json');
+    expect(m10[3]).toMatchObject({ step: 'gitSummary', expect: { staged: 2, changes: 0, untracked: 0, renamed: 0, unreadable: 0 }, holdMs: 10000 });
   });
 });

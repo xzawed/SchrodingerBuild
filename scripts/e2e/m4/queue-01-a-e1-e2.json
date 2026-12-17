@@ -152,6 +152,23 @@
       "window": "container"
     },
     {
+      "step": "mark",
+      "label": "e2-quick-diff"
+    },
+    {
+      "step": "openFile",
+      "path": "src/main.txt",
+      "window": "container"
+    },
+    {
+      "step": "gitSummary",
+      "expect": {
+        "quickDiffServed": 1
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
       "step": "hostGit",
       "args": [
         "add",
@@ -168,7 +185,8 @@
     {
       "step": "gitSummary",
       "expect": {
-        "changes": 7,
+        "staged": 7,
+        "changes": 0,
         "untracked": 1,
         "conflicts": 0,
         "unreadable": 0
@@ -225,23 +243,6 @@
       "path": "notes.txt",
       "side": "head",
       "timeoutMs": 120000,
-      "window": "container"
-    },
-    {
-      "step": "mark",
-      "label": "e2-quick-diff"
-    },
-    {
-      "step": "openFile",
-      "path": "src/main.txt",
-      "window": "container"
-    },
-    {
-      "step": "gitSummary",
-      "expect": {
-        "quickDiffServed": 1
-      },
-      "timeoutMs": 180000,
       "window": "container"
     },
     {

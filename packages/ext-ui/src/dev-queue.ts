@@ -65,7 +65,8 @@ export type Condition =
  * queue's import folder path, both slash forms. `m4Canary`: the `head`, `ours` and `theirs` canaries derived from the
  * queue's `m4Seed` (content needles). `m4CanaryName`: the `name` canary (content and name needle, like `canary`'s name).
  * M9: `m9CanarySubject`, `m9CanaryEmail` (content needles) and `m9CanaryRef` (content and name needle: a branch is a
- * file under `.git/refs`), the canaries `historyCanary` put into the clone's git.
+ * file under `.git/refs`), the canaries `historyCanary` put into the clone's git. M11: `m11CanaryMessage` (content
+ * needle), the commit message canary a `gitCommit` step with `canary` sends.
  */
 export const SCAN_VALUES = [
   'canary',
@@ -79,6 +80,7 @@ export const SCAN_VALUES = [
   'm9CanarySubject',
   'm9CanaryEmail',
   'm9CanaryRef',
+  'm11CanaryMessage',
 ] as const;
 export type ScanValue = (typeof SCAN_VALUES)[number];
 /** Values `containerCheck` may write to the command's standard input. `gitEmail` is the host's global git e-mail. */
@@ -119,17 +121,22 @@ export const HOST_GIT_COMMANDS = [
   'rm',
   'config',
   'worktree',
+  'restore',
 ] as const;
 export type HostGitCommand = (typeof HOST_GIT_COMMANDS)[number];
 /**
  * The counts of `WS.gitSummary` a `gitSummary` step can expect; `quickDiffServed` is a lower bound. M10: `renamed` (pairs
- * in the list) and `pairNotices` (rename-pair notices shown this session: the harness cannot see notifications).
+ * in the list) and `pairNotices` (rename-pair notices shown this session: the harness cannot see notifications). M11:
+ * `staged` (rows in "스테이징된 변경").
  */
-export const GIT_SUMMARY_FIELDS = ['conflicts', 'changes', 'untracked', 'renamed', 'unreadable', 'quickDiffServed', 'pairNotices'] as const;
+export const GIT_SUMMARY_FIELDS = ['conflicts', 'changes', 'untracked', 'renamed', 'unreadable', 'quickDiffServed', 'pairNotices', 'staged'] as const;
 export type GitSummaryField = (typeof GIT_SUMMARY_FIELDS)[number];
 export type GitSummaryExpect = Partial<Record<GitSummaryField, number>>;
-/** `head`: `sbuild.git.open` (HEAD on the left). `ours`, `theirs`: `sbuild.git.compareSides` (ours left, theirs right). */
-export const GIT_OPEN_SIDES = ['head', 'ours', 'theirs'] as const;
+/**
+ * `head`: `sbuild.git.open` (HEAD on the left). `ours`, `theirs`: `sbuild.git.compareSides` (ours left, theirs right).
+ * M11 `index`: `sbuild.git.open` with `{ group: 'staged' }` (HEAD left, the index version right; the right side is checked).
+ */
+export const GIT_OPEN_SIDES = ['head', 'ours', 'theirs', 'index'] as const;
 export type GitOpenSide = (typeof GIT_OPEN_SIDES)[number];
 /** `sbuild.git.<action>`, always with `{ confirmed: true }`. */
 export const GIT_ACTIONS = ['merge', 'markResolved', 'keepRemaining', 'deleteFile'] as const;
@@ -393,6 +400,187 @@ export function gitActionResult(action: GitAction, raw: unknown): { ok: boolean;
   }
   return { ok: counts.resolved >= 1 && counts.failed === 0 && counts.unsettled === 0, outcome: counts };
 }
+
+// ---- M11 (plan 2026-12-17 Task 7, design 7.2) ------------------------------------------------
+
+/** The groups a `gitStage` or `gitUnstage` step may name for its `file:` URIs (the commands' last argument). */
+export const WRITE_STEP_GROUPS = ['changes', 'untracked', 'staged'] as const;
+export type WriteStepGroup = (typeof WRITE_STEP_GROUPS)[number];
+/** Paths of one `gitStage` or `gitUnstage` step: a selection of rows (C3). */
+export const MAX_WRITE_STEP_PATHS = 32;
+/** Characters of a `gitCommit` step's `message`. */
+export const MAX_COMMIT_STEP_MESSAGE = 4096;
+export const WRITE_STEP_ERRORS = ['no-session', 'busy', 'operation', 'failed'] as const;
+export type WriteStepError = (typeof WRITE_STEP_ERRORS)[number];
+/** `CommitOutcome['result']` of the workspace extension (git-write.ts). */
+export const COMMIT_STEP_RESULTS = [
+  'committed',
+  'no-session',
+  'bad-args',
+  'busy',
+  'too-many',
+  'operation',
+  'conflicts',
+  'hidden',
+  'nothing-staged',
+  'changed',
+  'no-identity',
+  'signing',
+  'failed',
+  'empty-message',
+  'unreadable-staged',
+] as const;
+export type CommitStepResult = (typeof COMMIT_STEP_RESULTS)[number];
+export type StageExpect = { staged: number; failed: number; refused: number; unsettled?: number; unsaved?: number } | { error: WriteStepError };
+export type UnstageExpect = { unstaged: number; failed: number; refused: number } | { error: WriteStepError };
+/**
+ * What `uiGitCall` sends straight to the UI extension (C7, C11): `plain` stages the plaintext name `plain.txt`, `clean`
+ * the first path of the host's `git ls-files -z` (unchanged, so not in the last state), `staged` commits with a digest
+ * of 64 zeros and the message `M11 stale` (`changed`).
+ */
+export const UI_GIT_PICKS = ['plain', 'clean', 'staged'] as const;
+export type UiGitPick = (typeof UI_GIT_PICKS)[number];
+export type UiGitExpect = { staged?: number; refused?: number; reason?: string };
+export const UI_GIT_STALE_MESSAGE = 'M11 stale';
+export const UI_GIT_PLAIN_NAME = 'plain.txt';
+
+/** M11's commit message canary: hex SHA-256 of `<seed>:m11-message` (in memory only, like the M4 canaries). */
+export function m11MessageCanary(seed: string): string {
+  return createHash('sha256').update(`${seed}:m11-message`).digest('hex');
+}
+
+/** The message a `gitCommit` step sends: `M11 <canary>`, the step's `message`, or empty (a merge's own message). */
+export function commitStepMessage(step: { message?: string; canary?: true }, seed: string | undefined): string {
+  if (step.canary === true) {
+    if (seed === undefined) throw named('NoM4Seed');
+    return `M11 ${m11MessageCanary(seed)}`;
+  }
+  return step.message ?? '';
+}
+
+/** A write command's arguments: one `file:` URI per path, then `{ group }` when the step names one (C3). */
+export function writeStepArgs<U>(paths: readonly string[], group: WriteStepGroup | undefined, toUri: (rel: string) => U): unknown[] {
+  const uris: unknown[] = paths.map(toUri);
+  return group === undefined ? uris : [...uris, { group }];
+}
+
+const STAGE_COUNTS = ['staged', 'failed', 'refused', 'unsettled', 'unsaved'] as const;
+const UNSTAGE_COUNTS = ['unstaged', 'failed', 'refused'] as const;
+
+/**
+ * A stage or unstage answer, as numbers and codes only, and whether it is `expect`: the error, or every count `expect`
+ * names (`unsettled` and `unsaved` only when named). Anything else is `invalid`.
+ */
+export function writeStepResult(
+  kind: 'stage' | 'unstage',
+  raw: unknown,
+  expect: StageExpect | UnstageExpect,
+): { ok: boolean; outcome: Record<string, number> | { error: string } | 'invalid' } {
+  if (!isObj(raw)) return { ok: false, outcome: 'invalid' };
+  if (Object.hasOwn(raw, 'error')) {
+    const error = raw.error;
+    if (typeof error !== 'string' || !oneOf(WRITE_STEP_ERRORS)(error)) return { ok: false, outcome: 'invalid' };
+    return { ok: 'error' in expect && expect.error === error, outcome: { error } };
+  }
+  const fields = kind === 'stage' ? STAGE_COUNTS : UNSTAGE_COUNTS;
+  const outcome: Record<string, number> = {};
+  for (const field of fields) {
+    const v = raw[field];
+    if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) return { ok: false, outcome: 'invalid' };
+    outcome[field] = v;
+  }
+  if ('error' in expect) return { ok: false, outcome };
+  const want = expect as Record<string, number | undefined>;
+  return { ok: fields.every((field) => want[field] === undefined || want[field] === outcome[field]), outcome };
+}
+
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * A commit answer: its result code and, when committed, `detached`. The commit id is only checked to be one; the
+ * message never comes back. `ok` when the code is `expect` and, if given, `detached` matches.
+ */
+export function commitStepResult(raw: unknown, expect: CommitStepResult, detached?: boolean): { ok: boolean; result: string; detached?: boolean } {
+  if (!isObj(raw) || typeof raw.result !== 'string' || !oneOf(COMMIT_STEP_RESULTS)(raw.result)) return { ok: false, result: 'invalid' };
+  if (raw.result !== 'committed') return { ok: raw.result === expect, result: raw.result };
+  if (typeof raw.commit !== 'string' || !COMMIT_ID.test(raw.commit) || typeof raw.detached !== 'boolean') return { ok: false, result: 'invalid' };
+  return { ok: expect === 'committed' && (detached === undefined || detached === raw.detached), result: 'committed', detached: raw.detached };
+}
+
+/**
+ * The UI extension's answer to `uiGitCall`: the counts and the refusal code only, and whether it is `expect` (each
+ * field it names). `stage` answers `{ ok, staged, failed, refused }` or `{ ok: false, reason }`; `commit` a reason.
+ */
+export function uiGitCallResult(raw: unknown, expect: UiGitExpect): { ok: boolean; got: Record<string, number | string> | 'invalid' } {
+  if (!isObj(raw) || typeof raw.ok !== 'boolean') return { ok: false, got: 'invalid' };
+  const got: Record<string, number | string> = {};
+  if (raw.ok) {
+    for (const field of ['staged', 'failed', 'refused'] as const) {
+      const v = raw[field];
+      if (v !== undefined && (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0)) return { ok: false, got: 'invalid' };
+      if (v !== undefined) got[field] = v;
+    }
+  } else {
+    if (typeof raw.reason !== 'string' || !/^[a-z-]{1,32}$/.test(raw.reason)) return { ok: false, got: 'invalid' };
+    got.reason = raw.reason;
+  }
+  const want = expect as Record<string, number | string | undefined>;
+  return { ok: Object.keys(want).every((field) => want[field] === undefined || want[field] === got[field]), got };
+}
+
+/** Paths in NUL-terminated git output (`--name-only -z`, `ls-files -z`). */
+export function nulPaths(out: Buffer): string[] {
+  const text = out.toString('utf8');
+  return text === '' ? [] : text.split('\0').slice(0, text.endsWith('\0') ? -1 : undefined);
+}
+
+/** `git cat-file commit HEAD`: its parent count and whether its message holds `canary`. Logs neither text. */
+export function commitObjectFacts(text: string, canary?: string): { parents: number; messageCanary: boolean } {
+  const split = text.indexOf('\n\n');
+  const head = split < 0 ? text : text.slice(0, split);
+  const message = split < 0 ? '' : text.slice(split + 2);
+  const parents = head.split('\n').filter((line) => line.startsWith('parent ')).length;
+  return { parents, messageCanary: canary !== undefined && message.includes(canary) };
+}
+
+/** What `lockIndex` writes to `<git dir>/index.lock`; `unlockIndex` removes only a lock that holds exactly this. */
+export const INDEX_LOCK_TEXT = 'sbuild-dev M11 lock\n';
+
+export function ownsIndexLock(content: string | undefined): boolean {
+  return content === INDEX_LOCK_TEXT;
+}
+
+/** First line after the shebang of what `plantCommit` writes; `unplantCommit` removes only a file that has it. */
+export const COMMIT_PLANT_SIGNATURE = '# sbuild-dev M11 plant';
+/** The hooks a commit could run, each planted in the clone's hooks folder (C9). */
+export const COMMIT_PLANT_HOOKS = ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit'] as const;
+
+/**
+ * C9: the hooks, `core.editor` and `gpg.program` the product's commit must not run. Each leaves `<kind>-<pid>` in
+ * `markerDir`, so `markerCheck` counts them. `gpg.program` runs without a shell, so it is a script beside the markers.
+ */
+export function commitPlant(markerDir: string, gpgScriptPath: string): { hooks: Array<[string, string]>; config: Array<[string, string]>; gpgScript: string } {
+  if (markerDir.includes("'") || gpgScriptPath.includes("'") || gpgScriptPath.includes('"')) throw named('MarkerPathQuote');
+  const dir = markerDir.replaceAll('\\', '/');
+  const touch = (kind: string) => `mkdir -p '${dir}' && : > '${dir}/${kind}-'$$`;
+  return {
+    hooks: COMMIT_PLANT_HOOKS.map((hook): [string, string] => [hook, `#!/bin/sh\n${COMMIT_PLANT_SIGNATURE}\n${touch(hook)}\nexit 0\n`]),
+    config: [
+      ['core.editor', `${touch('editor')}; true`],
+      ['gpg.program', gpgScriptPath.replaceAll('\\', '/')],
+    ],
+    gpgScript: `#!/bin/sh\n${COMMIT_PLANT_SIGNATURE}\n${touch('gpg')}\nexit 1\n`,
+  };
+}
+
+/** A planted hook or script: what `unplantCommit` may remove. */
+export function isPlantedCommitFile(text: string | undefined): boolean {
+  return text !== undefined && text.split('\n')[1] === COMMIT_PLANT_SIGNATURE;
+}
+
+/** C7's plaintext-named file in the clone root (`hidden`); `unplantPlainFile` removes it only with this content. */
+export const PLAIN_FILE_NAME = 'm11-plain.txt';
+export const PLAIN_FILE_TEXT = 'sbuild-dev M11 plaintext name\n';
 
 /** First line after the shebang of the planted hook; `unplantHost` removes only a hook that has it. */
 export const PLANT_SIGNATURE = '# sbuild-dev M4 plant';
@@ -795,6 +983,42 @@ export type Step = Common &
     | { step: 'gitQuickDiff'; path: string; docPath: string; sha256: string; timeoutMs: number }
     /** Writes the decoded bytes (canonical base64, at most `MAX_WRITE_BYTES`) to the workspace file `path`. */
     | { step: 'writeFileBytes'; path: string; base64: string }
+    // ---- M11 (Task 7) ----
+    /**
+     * `sbuild.git.stage` / `unstage` with one `file:` URI per path (a selection, C3) and `{ group }` last when given.
+     * Compares the counts or the error with `expect`. Logs numbers and codes only.
+     */
+    | { step: 'gitStage'; paths: string[]; group?: WriteStepGroup; expect: StageExpect; timeoutMs: number }
+    | { step: 'gitUnstage'; paths: string[]; group?: WriteStepGroup; expect: UnstageExpect; timeoutMs: number }
+    /** `sbuild.git.stageAll` / `unstageAll` with the group header's argument `{ id: group }`. */
+    | { step: 'gitStageAll'; group: 'changes' | 'untracked'; expect: StageExpect; timeoutMs: number }
+    | { step: 'gitUnstageAll'; group: 'staged'; expect: UnstageExpect; timeoutMs: number }
+    /**
+     * `sbuild.git.commit({ message })`: `canary` sends `M11 <m11CanaryMessage>`, else `message`, else an empty message
+     * (a merge's own). Logs the result code and `detached`, never the message.
+     */
+    | { step: 'gitCommit'; message?: string; canary?: true; expect: CommitStepResult; detached?: boolean; timeoutMs: number }
+    /** `UI_GIT.stage` (`plain`, `clean`) or `UI_GIT.commit` (`staged`) called straight from the harness (C7, C11). */
+    | { step: 'uiGitCall'; command: 'stage' | 'commit'; pick: UiGitPick; expect: UiGitExpect }
+    /**
+     * The host index: how many paths `git diff --cached --name-only -z` lists, and with `sameBytes`, whether each staged
+     * path that is not a deletion has its clone file's bytes as its index blob. No path is logged.
+     */
+    | { step: 'hostIndex'; staged: number; sameBytes?: true }
+    /**
+     * `git cat-file commit HEAD`: the parent count (0 for C8's first commit), whether the message holds
+     * `m11CanaryMessage`, and whether every name in HEAD's tree is encrypted.
+     */
+    | { step: 'hostHead'; parents: 0 | 1 | 2; messageCanary?: true; encryptedTree?: true }
+    /** C11: makes `<git dir>/index.lock` (exclusive) / removes it only when it is the one `lockIndex` wrote. */
+    | { step: 'lockIndex' }
+    | { step: 'unlockIndex' }
+    /** C9: plants `commitPlant` in this window's clone unless any part is there / removes each part still as planted. */
+    | { step: 'plantCommit' }
+    | { step: 'unplantCommit' }
+    /** C7: writes `PLAIN_FILE_NAME` into the clone root unless it is there / removes it only with `PLAIN_FILE_TEXT`. */
+    | { step: 'plantPlainFile' }
+    | { step: 'unplantPlainFile' }
   );
 export type StepName = Step['step'];
 
@@ -1603,6 +1827,72 @@ function parseStep(v: unknown, at: string): Step {
       if (open !== undefined && channel !== 'name') throw new QueueError(`${at}.open`);
       return drop({ ...common, step: 'writeCanaryLine', path, channel, open });
     }
+    case 'gitStage':
+    case 'gitUnstage': {
+      keys('paths', 'group', 'expect', 'timeoutMs');
+      const paths = v.paths;
+      if (!Array.isArray(paths) || paths.length === 0 || paths.length > MAX_WRITE_STEP_PATHS || !paths.every((x) => typeof x === 'string' && isSafeRelPath(x))) {
+        throw new QueueError(`${at}.paths`);
+      }
+      const group = optStr(v, 'group', at, oneOf(WRITE_STEP_GROUPS)) as WriteStepGroup | undefined;
+      const kind = v.step === 'gitStage' ? 'stage' : 'unstage';
+      const expect = writeExpect(kind, v.expect, `${at}.expect`);
+      const timeoutMs = int(v, 'timeoutMs', at, 1_000, MAX_MS);
+      return drop({ ...common, step: v.step, paths: [...(paths as string[])], group, expect, timeoutMs } as Step);
+    }
+    case 'gitStageAll':
+    case 'gitUnstageAll': {
+      keys('group', 'expect', 'timeoutMs');
+      const all = v.step === 'gitStageAll';
+      const group = str(v, 'group', at, all ? (x) => x === 'changes' || x === 'untracked' : (x) => x === 'staged');
+      const expect = writeExpect(all ? 'stage' : 'unstage', v.expect, `${at}.expect`);
+      return { ...common, step: v.step, group, expect, timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS) } as Step;
+    }
+    case 'gitCommit': {
+      keys('message', 'canary', 'expect', 'detached', 'timeoutMs');
+      const message = optStr(v, 'message', at, (x) => x.length <= MAX_COMMIT_STEP_MESSAGE && !x.includes('\0'));
+      const canary = optTrue(v, 'canary', at);
+      if (message !== undefined && canary !== undefined) throw new QueueError(`${at}.canary`);
+      const expect = str(v, 'expect', at, oneOf(COMMIT_STEP_RESULTS)) as CommitStepResult;
+      const detached = optBool(v, 'detached', at);
+      if (detached !== undefined && expect !== 'committed') throw new QueueError(`${at}.detached`);
+      return drop({ ...common, step: 'gitCommit', message, canary, expect, detached, timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS) });
+    }
+    case 'uiGitCall': {
+      keys('command', 'pick', 'expect');
+      const command = str(v, 'command', at, (x) => x === 'stage' || x === 'commit') as 'stage' | 'commit';
+      const pick = str(v, 'pick', at, oneOf(UI_GIT_PICKS)) as UiGitPick;
+      // `staged` is a commit's digest; `plain` and `clean` are paths to stage.
+      if ((command === 'commit') !== (pick === 'staged')) throw new QueueError(`${at}.pick`);
+      const e = v.expect;
+      const eat = `${at}.expect`;
+      if (!isObj(e) || Object.keys(e).length === 0) throw new QueueError(eat);
+      allowKeys(e, eat, command === 'stage' ? ['staged', 'refused', 'reason'] : ['reason']);
+      const expect: UiGitExpect = {};
+      const staged = optInt(e, 'staged', eat, 0, MAX_WRITE_STEP_PATHS);
+      const refused = optInt(e, 'refused', eat, 0, MAX_WRITE_STEP_PATHS);
+      const reason = optStr(e, 'reason', eat, (x) => /^[a-z-]{1,32}$/.test(x));
+      if (staged !== undefined) expect.staged = staged;
+      if (refused !== undefined) expect.refused = refused;
+      if (reason !== undefined) expect.reason = reason;
+      return { ...common, step: 'uiGitCall', command, pick, expect };
+    }
+    case 'hostIndex':
+      keys('staged', 'sameBytes');
+      return drop({ ...common, step: 'hostIndex', staged: int(v, 'staged', at, 0, 1_000_000), sameBytes: optTrue(v, 'sameBytes', at) });
+    case 'hostHead': {
+      keys('parents', 'messageCanary', 'encryptedTree');
+      const parents = int(v, 'parents', at, 0, 2) as 0 | 1 | 2;
+      return drop({ ...common, step: 'hostHead', parents, messageCanary: optTrue(v, 'messageCanary', at), encryptedTree: optTrue(v, 'encryptedTree', at) });
+    }
+    case 'lockIndex':
+    case 'unlockIndex':
+    case 'plantCommit':
+    case 'unplantCommit':
+    case 'plantPlainFile':
+    case 'unplantPlainFile':
+      keys();
+      return { ...common, step: v.step };
     case 'plantHost':
     case 'unplantHost':
     case 'plantJunction':
@@ -1774,18 +2064,44 @@ function historyExpect(v: unknown, at: string): HistoryExpect {
 
 const MAX_HOST_GIT_ARGS = 64;
 
-/** 1–64 arguments without NUL; the first is a subcommand of `HOST_GIT_COMMANDS` (no option before it). */
+/**
+ * 1–64 arguments without NUL; the first is a subcommand of `HOST_GIT_COMMANDS` (no option before it). A later one may
+ * be empty: M11 C7 unsets the author with `config --local user.name ""`.
+ */
 function hostGitArgs(v: unknown, at: string): string[] {
   if (
     !Array.isArray(v) ||
     v.length === 0 ||
     v.length > MAX_HOST_GIT_ARGS ||
-    !v.every((a) => typeof a === 'string' && isArg(a)) ||
+    !v.every((a, i) => typeof a === 'string' && (isArg(a) || (i > 0 && a === ''))) ||
     !(HOST_GIT_COMMANDS as readonly string[]).includes(v[0] as string)
   ) {
     throw new QueueError(at);
   }
   return [...(v as string[])];
+}
+
+/** `{ error }` alone, or the counts: `staged`/`unstaged`, `failed`, `refused` (and for a stage `unsettled`, `unsaved`). */
+function writeExpect(kind: 'stage', v: unknown, at: string): StageExpect;
+function writeExpect(kind: 'unstage', v: unknown, at: string): UnstageExpect;
+function writeExpect(kind: 'stage' | 'unstage', v: unknown, at: string): StageExpect | UnstageExpect;
+function writeExpect(kind: 'stage' | 'unstage', v: unknown, at: string): StageExpect | UnstageExpect {
+  if (!isObj(v)) throw new QueueError(at);
+  if (Object.hasOwn(v, 'error')) {
+    allowKeys(v, at, ['error']);
+    return { error: str(v, 'error', at, oneOf(WRITE_STEP_ERRORS)) as WriteStepError };
+  }
+  const done = kind === 'stage' ? 'staged' : 'unstaged';
+  allowKeys(v, at, kind === 'stage' ? [...STAGE_COUNTS] : [...UNSTAGE_COUNTS]);
+  const count = (k: string) => int(v, k, at, 0, 1_000_000);
+  const out: Record<string, number> = { [done]: count(done), failed: count('failed'), refused: count('refused') };
+  if (kind === 'stage') {
+    for (const k of ['unsettled', 'unsaved']) {
+      const n = optInt(v, k, at, 0, 1_000_000);
+      if (n !== undefined) out[k] = n;
+    }
+  }
+  return out as StageExpect | UnstageExpect;
 }
 
 function summaryExpect(v: unknown, at: string): GitSummaryExpect {

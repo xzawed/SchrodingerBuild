@@ -28,7 +28,8 @@
     {
       "step": "gitSummary",
       "expect": {
-        "changes": 2,
+        "staged": 2,
+        "changes": 0,
         "untracked": 0,
         "renamed": 0,
         "unreadable": 0
