@@ -38,7 +38,7 @@
 | 기본 묶음(`file:` URI, `{ group }` 없음) | 스테이징: `changes` → `untracked`. 풀기: `staged`. 열기·quick diff: `changes` → `staged` → `untracked` → `conflicts` | 설계 5.5 |
 | 명령 이름(컨테이너) | `sbuild.git.stage`, `sbuild.git.unstage`, `sbuild.git.stageAll`, `sbuild.git.unstageAll`, `sbuild.git.commit`. 모두 명령 팔레트에 보이지 않는다(`when: false`) | 설계 5.7, 5.8 |
 | 명령 이름(호스트) | `UI_GIT.stage = 'sbuild.ui.git.stage'`, `UI_GIT.unstage = 'sbuild.ui.git.unstage'`, `UI_GIT.commit = 'sbuild.ui.git.commit'` | 설계 5.4 |
-| 경로 상한 | `MAX_WRITE_PATHS = 10_000`(한 호출의 모든 경로 합). S2가 더 작아야 한다고 재면 그 값으로 낮추고, 컨테이너는 묶음을 나눠 여러 호출로 보낸다 | 설계 5.4, S2 |
+| 경로 상한 | `MAX_WRITE_PATHS = 10_000`(한 호출의 모든 경로 합). 컨테이너는 한 호출로 보낸다. S2: 1만 경로(각 120자)를 넘기는 컨테이너 → UI 명령의 왕복이 75–85 ms, 각 400자도 178–248 ms였다 | 설계 5.4, S2 |
 | 메시지 상한 | `MAX_COMMIT_MESSAGE_BYTES = 65_536`(`Buffer.byteLength(message, 'utf8')`) | 설계 5.10 |
 | 시간 상한 | 호스트 쓰기의 git: `WRITE_TIMEOUT_MS = 120_000`. 컨테이너의 세 명령 대기: `GIT_WRITE_TIMEOUT_MS = 150_000` | 설계 5.4, 5.10 |
 | 쓰기 막음 | `writeGuardArgs()`: `['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.editor=true']`를 `guardArgs` 뒤, 하위 명령 앞에 붙인다. `git commit`에는 `-c commit.gpgSign=false`도 붙인다. 환경은 `scrubbedGitEnv`에서 `GIT_EDITOR`·`GIT_SEQUENCE_EDITOR`·`EDITOR`·`VISUAL`을 빼고 `GIT_EDITOR=true`를 둔다 | 설계 5.3 |
@@ -48,7 +48,8 @@
 | 알림 ID | 호스트: `gitCommitted`(info), `gitCommitFailed`(warn), `gitStageIncomplete`(warn). 컨테이너는 지금처럼 `warn` 문구 | 설계 5.3 |
 | `change` 필드 | Task 2는 `GitEntry.changed`에 새 필드를 더하고 `change`(HEAD ↔ 작업 공간)를 그대로 둔다(컨테이너가 Task 4까지 그대로 돈다). Task 4가 `change`를 없앤다 | 설계 5.2 |
 | 짝의 기준 blob | `RenamedFrom.head`를 `RenamedFrom.base`로 바꾼다. "변경"의 짝은 옛 경로의 인덱스 blob, "스테이징된 변경"의 짝은 옛 경로의 HEAD blob. 스테이징된 짝 항목의 `index`는 새 경로의 인덱스 blob | 설계 5.6 |
-| 스테이징된 짝의 읽기 상한 | 지운 쪽 256, 새 쪽 1024(M10과 같다). S3에서 핑 기준을 넘으면 새 쪽을 낮춘다 | 설계 5.6, S3 |
+| 스테이징된 짝의 읽기 상한 | 지운 쪽 256, 새 쪽 1024(M10과 같다). S3: blob 1280개를 8개씩 읽고 특징을 만드는 46–53초 동안 핑 왕복 최대 159 ms였다 | 설계 5.6, S3 |
+| 메시지 칸 | `inputBox`와 `acceptInputCommand`(설계 4장 가) 그대로. S2: 칸의 글은 작업 공간 상태 DB(`state.vscdb`, Cursor는 그 `-wal`)에만 남고, 비워도·닫아도 남는다. Cursor에서 명령으로 부른 `scm.acceptInput`은 칸을 받지 않았으므로 제목줄의 커밋 단추(`scm/title`)를 반드시 둔다 | 설계 4장, 5.8, S2 |
 
 이 계획의 PR이 설계도 함께 고친다(Grok 계획 검토와 2026-12-17 사전 측정): 5.3 확인 5의 `diff-index`에 `--ita-invisible-in-index`, 5.4 요약값의 행 경계(칸마다 NUL), 5.5 열기의 기본 차례에 "추적하지 않음"·"병합 충돌", 5.2의 "실행 비트 바뀜" 툴팁은 blob이 같고 모드가 다른 스테이징 항목만(상태에 작업 트리 모드 `mW`가 없다), 5.2 `2` 레코드의 `Y` 표에 `A`.
 
@@ -168,7 +169,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `parseCommitArgs caps the message in UTF-8 bytes and refuses NUL`: 한글 21,846자(65,538바이트)는 거부, 21,845자(65,535바이트)는 받음, `\0`은 거부, `digest`는 64자 소문자 hex만.
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter @sbuild/ext-protocol test test/git.test.ts` → FAIL(없는 내보내기).
 - [ ] **Step 3: 구현.** 위 Interfaces를 `git.ts`에 둔다. 검사는 지금 검사와 같이 자기 필드만 읽고 던지지 않는다. `GitSummary.staged`가 생기므로 `packages/ext-workspace/src/git-model.ts`의 `summary()`와 `emptyGitSummary()`는 `staged: 0`을 낸다. `stagedDigest`는 `node:crypto`의 `createHash('sha256')`이고 행 문자열과 순서는 "계획에서 정한 값". `ext-protocol`은 Node 내장만 쓴다(작업 공간 번들에 들어간다).
-- [ ] **Step 4: 실패하는 시험(`sbuild-ui`).** `test/git-status.test.ts`에 `porcelain XY keeps the index side and the index id`: `M.`, `.M`, `MM`, `MD`, `A.`, `AM`, `AD`, `D.`, `.D`, `.A`(추가 예정, `mI`·`hI`가 0), `T.`, `.T`, 실행 비트만 바뀐 `M.`(`mH` 100644, `mI` 100755, 같은 blob) 레코드마다 기대하는 `head`·`headMode`·`index`·`indexMode`·`staged`·`unstaged`(그리고 지금의 `change`)를 견준다. `2` 레코드(`R.`, `RM`, `RD`, `C.`)는 설계 5.2대로 나뉜다(`R.`의 새 경로에 `unstaged`가 없다). `test/host-git.test.ts`에 `allowedObjectIds serves index blobs of changed entries`.
+- [ ] **Step 4: 실패하는 시험(`sbuild-ui`).** `test/git-status.test.ts`에 `porcelain XY keeps the index side and the index id`: `M.`, `.M`, `MM`, `MD`, `A.`, `AM`, `AD`, `D.`, `.D`, `.A`(추가 예정, `mI`·`hI`가 0), `T.`, `.T`, 실행 비트만 바뀐 `M.`(`mH` 100644, `mI` 100755, 같은 blob), Linux 호스트에서 인덱스만 실행 비트를 바꾼 `MM`(`mI` 100755, `mW` 100644, 같은 blob. S1의 git 2.41에서 잰 모양) 레코드마다 기대하는 `head`·`headMode`·`index`·`indexMode`·`staged`·`unstaged`(그리고 지금의 `change`)를 견준다. `2` 레코드(`R.`, `RM`, `RD`, `C.`)는 설계 5.2대로 나뉜다(`R.`의 새 경로에 `unstaged`가 없다). `test/host-git.test.ts`에 `allowedObjectIds serves index blobs of changed entries`.
 - [ ] **Step 5: 실행해 실패를 본다.** `pnpm --filter sbuild-ui test test/git-status.test.ts test/host-git.test.ts` → FAIL.
 - [ ] **Step 6: 구현.** `parsePorcelainV2`가 `xy[0]`·`xy[1]`, `mH`·`mI`, `hI`로 새 필드를 채운다(`T`는 `modified`, `Y`의 `A`는 추가 예정, 0으로 된 `hI`는 `index` 없음). 모드는 그 쪽 ID가 있고 값이 `100644`·`100755`일 때만 둔다(없는 쪽은 `000000`이다. 그대로 넣으면 검사가 상태 전체를 거부한다. 링크·하위 모듈을 빼는 지금 규칙은 그대로). `2` 레코드의 `mH`는 옛 경로, `mI`는 새 경로의 것이다. 지금의 `change` 계산은 그대로 둔다. `git-status.test.ts`의 지금 `toEqual` 기대값(새 필드가 더해지는 경우)도 같은 단계에서 고친다. `allowedObjectIds`에 `entry.index`를 더한다.
 - [ ] **Step 7: 실행해 통과를 본다.** 같은 두 명령 → PASS. `pnpm typecheck`.
