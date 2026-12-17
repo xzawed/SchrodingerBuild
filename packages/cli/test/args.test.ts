@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { parseArgs, parseEnvEntry, parseEnvFile, UsageError } from '../src/args.js';
+import { parseArgs, parseEnvEntry, parseEnvFile, parseTestArgs, UsageError } from '../src/args.js';
 
 // A value may be a secret: an error names where the entry was, never its text (AGENTS.md).
 const SECRET = 'sk-live-0123456789abcdef';
@@ -116,5 +116,31 @@ describe('parseArgs', () => {
     ]) {
       expect(() => parseArgs(argv), argv.join(' ')).toThrow(UsageError);
     }
+  });
+});
+
+describe('parseTestArgs', () => {
+  test('reads what sbuild build reads', () => {
+    expect(parseTestArgs([])).toEqual({ kind: 'test', target: undefined, outDir: '', rebuildEnv: false });
+    expect(parseTestArgs(['api', '--out', 'o', '--rebuild-env'])).toEqual({ kind: 'test', target: 'api', outDir: 'o', rebuildEnv: true });
+    expect(parseTestArgs(['--out=../r'])).toMatchObject({ outDir: '../r' });
+  });
+
+  test("refuses run's options and arguments after --", () => {
+    for (const argv of [
+      ['--network', 'x'],
+      ['-e', 'A=1'],
+      ['--env-file', 'f'],
+      ['-v', 'a:/b'],
+      ['-p', '1:2'],
+      ['--server', 'https://s.example'],
+      ['--', 'x'],
+      ['a', 'b'],
+      ['--out'],
+      ['--nope'],
+    ]) {
+      expect(() => parseTestArgs(argv), argv.join(' ')).toThrow(UsageError);
+    }
+    expect(messageOf(() => parseTestArgs(['--', 'x']))).toContain('test');
   });
 });
