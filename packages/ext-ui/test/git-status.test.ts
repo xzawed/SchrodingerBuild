@@ -95,8 +95,7 @@ test('porcelain XY keeps the index side and the index id', () => {
     ['.D', `${F} ${F} 000000`, A, A, { change: 'deleted', head: A, headMode: F, index: A, indexMode: F, unstaged: 'deleted' }],
     // Intent to add (`git add -N`): neither in HEAD nor in the index (S1: mI 000000, hI 0).
     ['.A', `000000 000000 ${F}`, Z, Z, { change: 'added', unstaged: 'added' }],
-    ['T.', `${F} ${X} ${X}`, A, B, { change: 'modified', head: A, headMode: F, index: B, indexMode: X, staged: 'modified' }],
-    ['.T', `${F} ${F} ${X}`, A, A, { change: 'modified', head: A, headMode: F, index: A, indexMode: F, unstaged: 'modified' }],
+    // `T` (a type change) comes only with a link or gitlink mode, which is skipped before ("submodule and symlink entries are skipped and counted").
     // The exec bit alone, staged: the same blob, another mode (S1, git 2.56 on Windows).
     ['M.', `${F} ${X} ${X}`, A, A, { change: 'modified', head: A, headMode: F, index: A, indexMode: X, staged: 'modified' }],
     // The same on a Linux host, where the work tree keeps the old mode (S1, git 2.41).
