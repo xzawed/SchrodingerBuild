@@ -11,6 +11,7 @@ import { gitSupport, gitVersion } from '../src/git-status.js';
 import {
   type GitContext,
   WRITE_TIMEOUT_MS,
+  addPaths,
   commitIdentity,
   commitIndex,
   fileKinds,
@@ -489,6 +490,8 @@ test(
     const commit = calls.find((call) => afterGuard(ctx, call).includes('commit'))!;
     expect(commit.input).toBe(message);
     expect(commit.args.slice(-3)).toEqual(['--no-verify', '-F', '-']);
+    // No summary on stdout: it lists every added or deleted path, past the output cap for a large commit (Bugbot).
+    expect(commit.args.slice(-5, -3)).toEqual(['commit', '--quiet']);
     expect(commit.args).toEqual(expect.arrayContaining(['commit.gpgSign=false', 'hook.mark.enabled=false']));
     for (const call of calls) for (const arg of call.args) expect(arg.includes('Subject') || arg.includes('제목')).toBe(false);
     // git's default cleanup without an editor (`whitespace`): `#` lines stay, trailing blanks go.
@@ -525,8 +528,10 @@ test(
     expect(await stagePaths(ctx, [f.path])).toEqual({ ok: true });
     expect(await readOperation(ctx)).toBe('merge');
 
+    const calls = record();
     const result = await commitIndex(ctx, '', true);
     expect(result).toMatchObject({ ok: true, detached: false });
+    expect(calls.find((call) => afterGuard(ctx, call).includes('commit'))?.args.slice(-5)).toEqual(['commit', '--quiet', '--no-verify', '--no-edit', '--cleanup=strip']);
     expect(git(repo, ['rev-list', '--parents', '-n', '1', 'HEAD']).trim().split(' ')).toHaveLength(3);
     const body = gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('utf8');
     expect(body).toContain("Merge branch 'other'");
@@ -656,6 +661,51 @@ test(
 );
 
 test(
+  'markResolved keeps the M4 time limit: the container waits 30 s for it',
+  async () => {
+    const repo = await newRepo();
+    await put(repo, 'base.txt', 'base');
+    commitAll(repo, 'base');
+    const f = await put(repo, 'f.txt', 'f');
+    const ctx = await open(repo);
+    let calls = record();
+    expect(await addPaths(ctx, [f.path])).toEqual({ ok: true });
+    expect(calls.find((call) => afterGuard(ctx, call).includes('add'))?.timeout).toBe(30_000);
+    // An M11 stage has the write limit.
+    await put(repo, 'g.txt', 'g');
+    calls = record();
+    expect(await stagePaths(ctx, [enc('g.txt')])).toEqual({ ok: true });
+    expect(calls.find((call) => afterGuard(ctx, call).includes('add'))?.timeout).toBe(120_000);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'a replace ref on the HEAD tree hides no staged change from the state or the digest',
+  async () => {
+    const repo = await newRepo();
+    const a = await put(repo, 'a.txt', 'one');
+    commitAll(repo, 'base');
+    // Stage a.txt = two, then make HEAD's tree read as a tree that already has two.
+    await put(repo, 'a.txt', 'two');
+    git(repo, ['add', '-A']);
+    const staged = git(repo, ['write-tree']).trim();
+    const headTree = git(repo, ['rev-parse', 'HEAD^{tree}']).trim();
+    git(repo, ['replace', headTree, staged]);
+    // Positive control: through the replace ref, git sees nothing staged.
+    expect(git(repo, ['diff-index', '--cached', '--name-only', 'HEAD'])).toBe('');
+    const ctx = await open(repo);
+    const changes = await readIndexChanges(ctx, true);
+    expect(changes.rows.map((row) => [row.path, row.staged])).toEqual([[a.path, 'modified']]);
+    const state = await available(ctx);
+    const rows = stagedRowsOf(state.entries);
+    expect(rows.map((row) => [row.path, row.staged])).toEqual([[a.path, 'modified']]);
+    expect(stagedDigest(rows)).toBe(stagedDigest(changes.rows));
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
   'a config hook whose name cannot be passed in -c stops the write',
   async () => {
     const repo = await newRepo();
@@ -665,6 +715,9 @@ test(
     const ctx = await open(repo);
     const config = join(repo, '.git', 'config');
     const plain = await readFile(config);
+    // In a UTF-8 locale git's regex `.` does not match a byte that is not UTF-8: a pattern over the name missed the
+    // second hook, which git still ran (git 2.56.1, Ubuntu 26.04 CI). Windows git ignores the locale.
+    const restore = setEnv({ LC_ALL: 'C.UTF-8' });
     // Written as bytes: `=` would split the -c value, and bytes that are not UTF-8 cannot be passed back at all.
     for (const name of [Buffer.from('a=b'), Buffer.from([0x68, 0xff, 0x6b])]) {
       await writeFile(config, Buffer.concat([plain, Buffer.from('[hook "'), name, Buffer.from('"]\n\tcommand = exit 0\n\tevent = post-index-change\n')]));
@@ -672,9 +725,10 @@ test(
       expect(await stagePaths(ctx, [f.path])).toEqual({ ok: false });
       expect(await indexHash(repo)).toBe(before);
     }
-    // Without them, the same stage runs.
-    await writeFile(config, plain);
+    // Without them, the same stage runs; `hook.` keys that name no command do not stop it.
+    await writeFile(config, Buffer.concat([plain, Buffer.from('[hook "pre-commit"]\n\tenabled = true\n[hook]\n\tcommand = exit 0\n')]));
     expect(await stagePaths(ctx, [f.path])).toEqual({ ok: true });
+    restore();
   },
   GIT_TIMEOUT_MS,
 );

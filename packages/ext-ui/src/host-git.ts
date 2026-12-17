@@ -258,9 +258,13 @@ const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
  * The names of hooks defined in config (`hook.<name>.command`, git 2.54+), to turn each off for one write. `undefined`
  * when they cannot be read, or a name cannot be passed in `-c`: it holds `=`, or bytes that are not UTF-8 (the
  * argument would name another hook, and git 2.54 has no per-event switch to fall back on). The write then does not run.
+ *
+ * git lists every `hook.` key and the `.command` ones are picked here. A pattern over the name (`^hook\..+\.command$`)
+ * misses a name that is not UTF-8 in a UTF-8 locale, where the regex `.` does not match such a byte, while git still
+ * runs that hook (2026-12-17, git 2.56.1 on Ubuntu 26.04 with `LC_ALL=C.UTF-8`; the ASCII prefix matches in any locale).
  */
 async function configHookNames(ctx: GitContext): Promise<string[] | undefined> {
-  const list = await runGit(ctx, ['config', '--null', '--name-only', '--get-regexp', '^hook\\..+\\.command$']);
+  const list = await runGit(ctx, ['config', '--null', '--name-only', '--get-regexp', '^hook\\.']);
   // Exit code 1: none.
   if (list.code === 1) return [];
   if (list.code !== 0) return undefined;
@@ -273,8 +277,11 @@ async function configHookNames(ctx: GitContext): Promise<string[] | undefined> {
   const names: string[] = [];
   for (const key of text.split('\0').slice(0, -1)) {
     // `--name-only` prints the section and the key in lower case and the subsection as written.
-    if (!key.startsWith('hook.') || !key.endsWith('.command')) return undefined;
-    const name = key.slice('hook.'.length, -'.command'.length);
+    if (!key.startsWith('hook.')) return undefined;
+    const rest = key.slice('hook.'.length);
+    // `hook.<event>.enabled`, `hook.<name>.event` and the like name no command; `hook.command` has no name at all.
+    if (!rest.endsWith('.command')) continue;
+    const name = rest.slice(0, -'.command'.length);
     if (name === '' || name.includes('=')) return undefined;
     names.push(name);
   }
@@ -363,7 +370,7 @@ export interface GitStateLimits {
 async function readStateOnce(ctx: GitContext, seq: number, statusMaxBytes: number): Promise<GitStateArgs | undefined> {
   const status = await runGit(
     ctx,
-    ['--no-optional-locks', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'],
+    ['--no-optional-locks', '--no-replace-objects', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'],
     { maxBuffer: statusMaxBytes },
   );
   let output = status.stdout;
@@ -541,17 +548,18 @@ export async function addPaths(ctx: GitContext, paths: readonly string[]): Promi
   if (!paths.every(isRepoPath)) return { ok: false };
   const kinds = await fileKinds(ctx, paths);
   if (paths.some((path) => kinds.get(path) === 'other')) return { ok: false };
-  return stagePaths(ctx, paths);
+  // The container waits 30 s for `markResolved` (GIT_HOST_TIMEOUT_MS): its git keeps the M4 limit, not the M11 one.
+  return stagePaths(ctx, paths, TIMEOUT_MS);
 }
 
 /**
  * M11 staging: ONE `git add --pathspec-from-file=- --pathspec-file-nul` under the write guard. All or none (S1). The
  * caller has checked each path (`fileKinds`, the last state); an absent tracked path stages its deletion.
  */
-export async function stagePaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean }> {
+export async function stagePaths(ctx: GitContext, paths: readonly string[], timeoutMs: number = WRITE_TIMEOUT_MS): Promise<{ ok: boolean }> {
   if (paths.length === 0) return { ok: true };
   if (!paths.every(isRepoPath)) return { ok: false };
-  const add = await runWriteGit(ctx, ['add', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: pathspecInput(paths) });
+  const add = await runWriteGit(ctx, ['add', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: pathspecInput(paths), timeoutMs });
   return { ok: add.code === 0 };
 }
 
@@ -609,6 +617,8 @@ export async function readIndexChanges(ctx: GitContext, head: boolean): Promise<
   const diff = await runGit(
     ctx,
     [
+      // The real HEAD tree: `git commit` records the index against the real parent, and the state reads it the same way.
+      '--no-replace-objects',
       'diff-index',
       '--cached',
       '--raw',
@@ -699,7 +709,9 @@ export async function commitIndex(
   message: string,
   noEdit: boolean,
 ): Promise<{ ok: true; commit: string; detached: boolean } | { ok: false }> {
-  const args = noEdit ? ['commit', '--no-verify', '--no-edit', '--cleanup=strip'] : ['commit', '--no-verify', '-F', '-'];
+  // `--quiet`: the summary lists every added or deleted path, which for a large commit runs past the output cap after
+  // the commit is made (the commit would read as failed).
+  const args = noEdit ? ['commit', '--quiet', '--no-verify', '--no-edit', '--cleanup=strip'] : ['commit', '--quiet', '--no-verify', '-F', '-'];
   const run = await runWriteGit(ctx, ['-c', 'commit.gpgSign=false', ...args], { input: noEdit ? '' : message });
   if (run.code !== 0) return { ok: false };
   const rev = await runGit(ctx, ['rev-parse', '--verify', '-q', 'HEAD']);
