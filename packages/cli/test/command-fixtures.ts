@@ -146,6 +146,8 @@ export async function harness(keys: Keys, tempDir: () => Promise<string>): Promi
     guardMount: async () => ({ kind: 'bind', source: guard }),
     helperImage: async () => 'sbuild-helper:0.1.0-000000000000',
     seccompProfile: () => SECCOMP_PROFILE,
+    // As on Windows: no uid to hand the reports to.
+    hostOwner: () => undefined,
   };
   return { deps, docker, server, clock, interrupt: () => onInterrupt.forEach((cb) => cb()), out: () => out, err: () => err };
 }

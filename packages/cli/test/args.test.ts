@@ -120,6 +120,13 @@ describe('parseArgs', () => {
 });
 
 describe('parseTestArgs', () => {
+  test('parseArgs sends test to parseTestArgs', () => {
+    expect(parseArgs(['test', 'api'])).toEqual({ kind: 'test', target: 'api', outDir: '', rebuildEnv: false });
+    // run's options do not leak into test.
+    expect(() => parseArgs(['test', '--network', 'x'])).toThrow(UsageError);
+    expect(() => parseArgs(['test', 'a.sbx', '-e', 'A=1'])).toThrow(UsageError);
+  });
+
   test('reads what sbuild build reads', () => {
     expect(parseTestArgs([])).toEqual({ kind: 'test', target: undefined, outDir: '', rebuildEnv: false });
     expect(parseTestArgs(['api', '--out', 'o', '--rebuild-env'])).toEqual({ kind: 'test', target: 'api', outDir: 'o', rebuildEnv: true });

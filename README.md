@@ -130,6 +130,12 @@ sequenceDiagram
   H-->>CLI: Seal the artifacts into a .sbx file
   CLI->>CLI: Delete the volume and log out
 
+  Note over CLI,B: sbuild test
+  CLI->>Srv: Log in, one-time build token
+  CLI->>H: Keys on stdin; the helper drops them once the source is decrypted
+  CLI->>B: Run the test command, no keys inside
+  H-->>CLI: Write only the chosen reports, then the CLI renames the folder
+
   Note over CLI,A: sbuild run app.sbx
   CLI->>Srv: Log in, one-time run token
   Srv-->>CLI: Artifact keys only
@@ -175,7 +181,7 @@ flowchart TD
 | Who asks | What the server returns |
 |---|---|
 | Editor (edit session) | Active data key, name key, and older versions that are not destroyed, on request |
-| `sbuild build` (build token) | Data-key versions and the name key |
+| `sbuild build`, `sbuild test` (build token) | Data-key versions and the name key |
 | `sbuild run` (run token) | Artifact keys only |
 
 ### File format
@@ -228,6 +234,7 @@ flowchart LR
   M4 --> M9["✅ M9<br/>Git history<br/>and blame"]
   M9 --> M10["✅ M10<br/>Rename pairing<br/>by content"]
   M10 --> M11["✅ M11<br/>Stage and commit<br/>in the container window"]
+  M3A --> M12["🚧 M12<br/>sbuild test<br/>and test reports"]
   M1 -.-> M6["🗓️ M6<br/>Cloud deployment<br/>check"]
   M3A -.-> DC["🗓️ Deploy credentials<br/>unattended runs"]
 ```
@@ -245,6 +252,7 @@ flowchart LR
 | Readable Git history (file and commit history, blame, branch comparison), shown only in the container window | M9 | ✅ Done |
 | Rename pairing by content in the container window's change list and history | M10 | ✅ Done |
 | Stage, unstage and commit files by plaintext path in the container window, including merge commits; Git writes stay on the host | M11 | ✅ Done |
+| Tests without the editor (`sbuild test`), with only the chosen test reports written to the host | M12 | 🚧 In progress: command done, end-to-end check next |
 | The same server image on Railway + Supabase, checked end to end | M6 | 🗓️ Not started |
 | Deploy credentials for unattended runs that can open build output but not source | — | 🗓️ Not started |
 
@@ -289,7 +297,7 @@ Then, in a clone of a protected repository:
 1. Run **`SchrodingerBuild: 편집 시작`** (start editing) from the command palette. The first time, it asks for the server URL. For a new, empty repository, run **`SchrodingerBuild: 보호된 프로젝트에 연결`** (connect to a protected project) first to record the server URL and project ID.
 2. Sign in with your password and one-time code. The window reopens inside the dev container.
 3. Edit, run, test and debug as usual. Commit and push from the local window or a host terminal.
-4. Build with `sbuild build <target>` and run the result with `sbuild run <file>.sbx`.
+4. Build with `sbuild build <target>` and run the result with `sbuild run <file>.sbx`. Run a target's tests with `sbuild test <target>`; the reports it picks land in `<UTC>-<8 hex>.reports` in the output folder ([docs/cli.md](docs/cli.md)).
 
 To bring existing plaintext code into a new protected repository, use **`SchrodingerBuild: 기존 코드 가져오기`** (import existing code). Command titles are in Korean for now.
 
