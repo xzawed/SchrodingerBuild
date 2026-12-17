@@ -300,7 +300,7 @@ async function startBulk(ctx) {
   return { r, partial };
 }
 
-/** `also` is one more condition of the case, `alsoLabel` its name in the note. */
+/** Timed from when the cancel was given (this call). `also` is one more condition of the case, `alsoLabel` its name in the note. */
 async function afterCancel(ctx, id, r, expected, how, also = () => true, alsoLabel = undefined) {
   const t0 = Date.now();
   const code = await exitOf(r.cli, 120_000);
@@ -311,7 +311,7 @@ async function afterCancel(ctx, id, r, expected, how, also = () => true, alsoLab
   record({
     id,
     pass: code === expected && reports.length === 0 && partials.length === 0 && clean !== undefined && extra,
-    note: `${how}; exit ${code} (expected ${expected}), ${reports.length} reports folders, ${partials.length} partial, containers and tmpfs volumes gone ${clean === undefined ? 'no' : `${Date.now() - t0} ms after the exit`}${alsoLabel === undefined ? '' : `, ${alsoLabel} ${extra}`}`,
+    note: `${how}; exit ${code} (expected ${expected}), ${reports.length} reports folders, ${partials.length} partial, containers and tmpfs volumes gone ${clean === undefined ? 'no' : `${Date.now() - t0} ms after the cancel`}${alsoLabel === undefined ? '' : `, ${alsoLabel} ${extra}`}`,
   });
 }
 
