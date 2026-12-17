@@ -67,7 +67,8 @@ test('added, deleted and modified come from the HEAD object and XY', () => {
     ordinary('D.', C, Z, 'deleted-index', '100644 000000 000000'),
     ordinary('M.', A, B, 'modified-index'),
     ordinary('.M', A, A, 'modified-worktree'),
-    ordinary('.T', D, D, 'type-changed', '100644 100644 100755'),
+    // The exec bit set in the work tree only (a Linux host): git reports `.M`, never `T` for a regular file.
+    ordinary('.M', D, D, 'mode-changed-worktree', '100644 100644 100755'),
   );
   expect(parsePorcelainV2(out).entries).toEqual([
     { kind: 'changed', path: 'added', change: 'added', index: A, indexMode: F, staged: 'added' },
@@ -77,7 +78,7 @@ test('added, deleted and modified come from the HEAD object and XY', () => {
     { kind: 'changed', path: 'deleted-index', change: 'deleted', head: C, headMode: F, staged: 'deleted' },
     { kind: 'changed', path: 'modified-index', change: 'modified', head: A, headMode: F, index: B, indexMode: F, staged: 'modified' },
     wt('modified-worktree', A),
-    wt('type-changed', D),
+    wt('mode-changed-worktree', D),
   ]);
 });
 
