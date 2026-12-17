@@ -561,13 +561,24 @@ describe('runHelper deadlines', () => {
     expect(idleTest.events.at(-1)).toEqual({ event: 'error', code: 'PING_TIMEOUT' });
     expect(await readdir(tested.paths.reports)).toEqual([]);
 
-    // Test mode, exporting, with the write held before its first file.
+    // Test mode, exporting, with the write held before its first file: the partial folder exists
+    // when the deadline passes, and is gone after it.
     const exporting = await testCase({ pingDeadlineSec: 0.2 });
-    const heldWrite = start(exporting.paths, { beforeReportWrite: () => new Promise<void>(() => {}) });
+    let reached!: () => void;
+    const atWrite = new Promise<void>((r) => (reached = r));
+    const heldWrite = start(exporting.paths, {
+      beforeReportWrite: () => {
+        reached();
+        return new Promise<void>(() => {});
+      },
+    });
     heldWrite.stdin.write(encodeFrame(exporting.frame));
     await heldWrite.next('ready');
     await testOutput(exporting.paths);
-    heldWrite.stdin.write(`export strict ${REPORTS}\n`);
+    // A fresh deadline, so the export arrives before it however long writing the output took.
+    heldWrite.stdin.write(`ping\nexport strict ${REPORTS}\n`);
+    await atWrite;
+    expect(await readdir(exporting.paths.reports)).toEqual([PARTIAL]);
     expect(await heldWrite.exit).toBe(1);
     expect(heldWrite.events.at(-1)).toEqual({ event: 'error', code: 'PING_TIMEOUT' });
     expect(await readdir(exporting.paths.reports)).toEqual([]);
