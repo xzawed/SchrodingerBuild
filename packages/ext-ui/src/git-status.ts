@@ -66,14 +66,13 @@ function side(id: string, mode: string): { id: string; mode: FileMode } | undefi
 /** A changed entry from its HEAD and index sides and its X/Y letters; `undefined` when the letters are not ones it can carry. */
 function changedEntry(
   path: string,
-  change: ChangedEntry['change'],
   head: { id: string; mode: FileMode } | undefined,
   index: { id: string; mode: FileMode } | undefined,
   staged: StagedChange | 'none' | undefined,
   unstaged: UnstagedChange | 'none' | undefined,
 ): ChangedEntry | undefined {
   if (staged === undefined || unstaged === undefined) return undefined;
-  const entry: ChangedEntry = { kind: 'changed', path, change };
+  const entry: ChangedEntry = { kind: 'changed', path };
   if (head !== undefined) {
     entry.head = head.id;
     entry.headMode = head.mode;
@@ -243,13 +242,10 @@ export function parsePorcelainV2(out: Buffer, maxEntries = MAX_GIT_ENTRIES): Par
         if (type === '2') {
           // Old path deleted (unless only copied), new path added: the same view as `--no-renames`. `Y` belongs to
           // the new path; the old path's mode is `mH`, the new path's `mI` (design 5.2).
-          if (score.startsWith('R') && head !== undefined) built.push(changedEntry(orig!, 'deleted', head, undefined, 'deleted', 'none'));
-          built.push(changedEntry(path, 'added', undefined, index, index === undefined ? undefined : 'added', unstaged));
+          if (score.startsWith('R') && head !== undefined) built.push(changedEntry(orig!, head, undefined, 'deleted', 'none'));
+          built.push(changedEntry(path, undefined, index, index === undefined ? undefined : 'added', unstaged));
         } else {
-          // `change` compares HEAD with the work tree: not in HEAD is added whatever the work tree did since
-          // (`AM`, `AD`), a `D` on either side is deleted, anything else modified.
-          const change = head === undefined ? 'added' : xy.includes('D') ? 'deleted' : 'modified';
-          built.push(changedEntry(path, change, head, index, stagedOf(xy[0]), unstaged));
+          built.push(changedEntry(path, head, index, stagedOf(xy[0]), unstaged));
         }
         if (built.some((entry) => entry === undefined || !acceptedByContainer(entry))) {
           result = 'malformed';

@@ -1,6 +1,7 @@
 /*
  * The container side of M4: the host's git state with plaintext names, read-only views of git objects,
  * the merge with conflict markers and "mark resolved". No editor API here; git-scm.ts (Task 7) wires it up.
+ * M11: a path can have a row in "staged changes" and one in "changes"; lookups take the group with the path.
  *
  * Plaintext paths and contents stay in this extension. The UI extension (GitHost) only ever receives git
  * object ids and the encrypted paths from its own state. Errors from the engine or the host can carry
@@ -12,6 +13,7 @@ import {
   MAX_OBJECT_BYTES,
   WORKSPACE_ROOT,
   type ConflictStyle,
+  type FileMode,
   type GitEntry,
   type GitOperation,
   type GitSummary,
@@ -47,26 +49,44 @@ export interface GitHost {
 
 export type GitModelEngine = Pick<EngineLike, 'readGitObject' | 'decryptRepoPath' | 'writeMergeResult' | 'settlePath'>;
 
-export type ItemGroup = 'conflicts' | 'changes' | 'untracked';
+/** The source control groups (M11 design 5.5). A path has at most one item per group. */
+export type ItemGroup = 'conflicts' | 'staged' | 'changes' | 'untracked';
 export type ConflictActions = 'merge' | 'one-side' | 'resolve-only';
 
-/** The deleted side of a rename pair (M10): its HEAD blob decrypts only at this old path. */
+/**
+ * The groups looked up, in order, when a command names a file without a group: "open" and quick diff (plan,
+ * "기본 묶음"). A conflict path has only its conflict item, so the order only matters between staged and changes.
+ */
+export const OPEN_ORDER: readonly ItemGroup[] = ['changes', 'staged', 'untracked', 'conflicts'];
+
+/**
+ * The deleted side of a rename pair (M10, M11 design 5.6): `base` is its group's base blob at this old path, and
+ * decrypts only there: the index blob for "changes", the HEAD blob for "staged changes".
+ */
 export interface RenamedFrom {
   readonly plainRel: string;
   readonly repoRel: string;
-  readonly head: string;
+  readonly base: string;
   readonly percent: number;
 }
 
+/**
+ * One row. `change` compares the group's two sides: HEAD with the index for `staged`, the index with the work tree for
+ * `changes` (`added` there is an intent-to-add file). `head`/`index` are the path's blobs in HEAD and in the index,
+ * with their modes, copied to both rows of a path.
+ */
 export interface GitItem {
   group: ItemGroup;
   plainRel: string;
   repoRel: string;
   change?: 'modified' | 'added' | 'deleted' | 'renamed';
-  /** For `renamed`: the deleted item it was paired with. The item has no `head` of its own. */
+  /** For `renamed`: the deleted item it was paired with. A "changes" pair has no `head` or `index` of its own. */
   renamedFrom?: RenamedFrom;
   code?: UnmergedCode;
   head?: string;
+  headMode?: FileMode;
+  index?: string;
+  indexMode?: FileMode;
   base?: string;
   ours?: string;
   theirs?: string;
@@ -269,6 +289,7 @@ interface StateView {
   conflictStyle: ConflictStyle;
   truncated: boolean;
   unreadable: number;
+  stagedHidden: number;
 }
 
 /** A state whose pairs waited for a key: paired again when keys change. */
@@ -293,9 +314,11 @@ export class GitModel {
   private conflictStyle: ConflictStyle = 'merge';
   private truncated = false;
   private unreadable = 0;
+  private stagedHiddenCount = 0;
   private list: readonly GitItem[] = [];
+  /** Items by (group, plaintext path). */
   private readonly byPlain = new Map<string, GitItem>();
-  /** Renamed items by their old plaintext path: the HEAD blob decrypts there and only there. */
+  /** Renamed items by (group, old plaintext path): their base blob decrypts there and only there. */
   private readonly byOldPlain = new Map<string, GitItem>();
   private pairSkipped: 'cap' | 'unreadable' | undefined;
   /** Bumped by every `keysChanged`; a pairing notes it before it reads (plan, "대기 상한"). */
@@ -348,11 +371,20 @@ export class GitModel {
     this.seq = state.seq;
     this.repairOnKeys = undefined;
     if (!state.available) {
-      const view: StateView = { seq: state.seq, available: false, reason: state.reason, operation: 'none', conflictStyle: 'merge', truncated: false, unreadable: 0 };
+      const view: StateView = {
+        seq: state.seq,
+        available: false,
+        reason: state.reason,
+        operation: 'none',
+        conflictStyle: 'merge',
+        truncated: false,
+        unreadable: 0,
+        stagedHidden: 0,
+      };
       this.show(view, [], undefined);
       return true;
     }
-    const { items, unreadable, stateOrder, unseen } = this.decryptEntries(state.entries);
+    const { items, unreadable, stagedHidden, stateOrder, unseen } = this.decryptEntries(state.entries);
     const view: StateView = {
       seq: state.seq,
       available: true,
@@ -361,6 +393,7 @@ export class GitModel {
       conflictStyle: state.conflictStyle,
       truncated: state.truncated,
       unreadable,
+      stagedHidden,
     };
     // A truncated state has no pairs: its candidates are not all known.
     const candidates = state.truncated ? undefined : changeCandidates(stateOrder, unseen);
@@ -383,8 +416,21 @@ export class GitModel {
     return this.list;
   }
 
-  itemFor(plainRel: string): GitItem | undefined {
-    return this.byPlain.get(plainRel);
+  /** The path's item in the first of `groups` that has one; without groups, in `OPEN_ORDER`. */
+  itemFor(plainRel: string, groups: readonly ItemGroup[] = OPEN_ORDER): GitItem | undefined {
+    for (const group of groups) {
+      const item = this.byPlain.get(groupKey(group, plainRel));
+      if (item !== undefined) return item;
+    }
+    return undefined;
+  }
+
+  /**
+   * Staged entries of the shown state whose names did not decrypt or repeated a listed path: they would be committed
+   * without being shown, so the container window does not commit (design 5.8, Task 6).
+   */
+  stagedHidden(): number {
+    return this.stagedHiddenCount;
   }
 
   status(): {
@@ -461,7 +507,7 @@ export class GitModel {
    * false means the editor now holds unsaved text for the file (`unsaved`, nothing written); a throw reads as `failed`.
    */
   async mergeWithMarkers(plainRel: string, canWrite?: () => boolean): Promise<MergeAction> {
-    const item = this.byPlain.get(plainRel);
+    const item = this.itemFor(plainRel, ['conflicts']);
     if (item === undefined || item.actions !== 'merge' || item.ours === undefined || item.theirs === undefined) {
       return 'not-applicable';
     }
@@ -519,7 +565,7 @@ export class GitModel {
       const counts: Counts = { resolved: 0, failed: 0, refused: 0, unsettled: 0 };
       const ready: string[] = [];
       for (const plainRel of new Set(plainRels)) {
-        const item = this.byPlain.get(plainRel);
+        const item = this.itemFor(plainRel, ['conflicts']);
         if (item?.group !== 'conflicts') {
           counts.refused++;
           continue;
@@ -540,7 +586,7 @@ export class GitModel {
   deleteAndResolve(plainRel: string): Promise<ResolveOutcome> {
     return this.exclusive(async (live) => {
       const counts: Counts = { resolved: 0, failed: 0, refused: 0, unsettled: 0 };
-      const item = this.byPlain.get(plainRel);
+      const item = this.itemFor(plainRel, ['conflicts']);
       if (item?.group !== 'conflicts') {
         counts.refused++;
         return counts;
@@ -557,11 +603,13 @@ export class GitModel {
   /** Counts only. */
   summary(): GitSummary {
     let conflicts = 0;
+    let staged = 0;
     let changes = 0;
     let untracked = 0;
     let renamed = 0;
     for (const item of this.list) {
       if (item.group === 'conflicts') conflicts++;
+      else if (item.group === 'staged') staged++;
       else if (item.group === 'changes') changes++;
       else untracked++;
       if (item.change === 'renamed') renamed++;
@@ -577,8 +625,7 @@ export class GitModel {
       unreadable: this.unreadable,
       quickDiffServed: this.quickDiffServed,
       pairNotices: this.pairNotices,
-      // M11 Task 4 fills the staged group; until then it is empty.
-      staged: 0,
+      staged,
     };
   }
 
@@ -599,7 +646,7 @@ export class GitModel {
     this.pairSkipped = undefined;
     this.repairOnKeys = undefined;
     // `running` stays: `settled` still waits for a pairing that was in flight, whose result `generation` now drops.
-    this.setState(false, undefined, 'none', 'merge', false, 0, []);
+    this.setState(false, undefined, 'none', 'merge', false, 0, 0, []);
     this.plainNames = new Map();
     this.cache.clear();
     this.cacheBytes = 0;
@@ -620,6 +667,7 @@ export class GitModel {
     conflictStyle: ConflictStyle,
     truncated: boolean,
     unreadable: number,
+    stagedHidden: number,
     items: GitItem[],
   ): void {
     this.available = available;
@@ -628,18 +676,19 @@ export class GitModel {
     this.conflictStyle = conflictStyle;
     this.truncated = truncated;
     this.unreadable = unreadable;
+    this.stagedHiddenCount = stagedHidden;
     this.list = Object.freeze(items);
     this.byPlain.clear();
     this.byOldPlain.clear();
     for (const item of items) {
-      this.byPlain.set(item.plainRel, item);
-      if (item.renamedFrom !== undefined) this.byOldPlain.set(item.renamedFrom.plainRel, item);
+      this.byPlain.set(groupKey(item.group, item.plainRel), item);
+      if (item.renamedFrom !== undefined) this.byOldPlain.set(groupKey(item.group, item.renamedFrom.plainRel), item);
     }
   }
 
   private show(view: StateView, items: GitItem[], pairSkipped: 'cap' | 'unreadable' | undefined): void {
     this.shownSeq = view.seq;
-    this.setState(view.available, view.reason, view.operation, view.conflictStyle, view.truncated, view.unreadable, items);
+    this.setState(view.available, view.reason, view.operation, view.conflictStyle, view.truncated, view.unreadable, view.stagedHidden, items);
     this.pairSkipped = pairSkipped;
     this.prune();
     this.notify();
@@ -695,31 +744,40 @@ export class GitModel {
   }
 
   /**
-   * Plaintext items, conflicts first, and the same items in state order. A name that does not decrypt, is forbidden
-   * or repeats a listed path is only counted; `unseen` counts those that would have been rename candidates.
+   * Plaintext items, in list order, and the same items in state order. A name that does not decrypt, is forbidden or
+   * repeats a listed path is only counted; `unseen` counts those that would have been "changes" rename candidates, and
+   * `stagedHidden` those with a staged side.
    */
-  private decryptEntries(entries: readonly GitEntry[]): { items: GitItem[]; unreadable: number; stateOrder: GitItem[]; unseen: number } {
+  private decryptEntries(entries: readonly GitEntry[]): {
+    items: GitItem[];
+    unreadable: number;
+    stagedHidden: number;
+    stateOrder: GitItem[];
+    unseen: number;
+  } {
     const rank = (entry: GitEntry) => (entry.kind === 'unmerged' ? 0 : entry.kind === 'changed' ? 1 : 2);
     const ordered = entries.map((entry, i) => ({ entry, i })).sort((a, b) => rank(a.entry) - rank(b.entry) || a.i - b.i);
     const seen = new Set<string>();
     const items: GitItem[] = [];
     const names = new Map<string, string | undefined>();
     let unreadable = 0;
+    let stagedHidden = 0;
     let unseen = 0;
     for (const { entry } of ordered) {
       const plainRel = this.plainName(entry.path, names);
       if (plainRel === undefined || seen.has(plainRel)) {
         unreadable++;
-        if (entry.kind === 'untracked' || (entry.kind === 'changed' && entry.change !== 'modified')) unseen++;
+        if (entry.kind === 'changed' && entry.staged !== undefined) stagedHidden++;
+        if (entry.kind === 'untracked' || (entry.kind === 'changed' && (entry.unstaged === 'deleted' || entry.unstaged === 'added'))) unseen++;
         continue;
       }
       seen.add(plainRel);
-      items.push(Object.freeze(toItem(entry, plainRel)));
+      for (const item of toItems(entry, plainRel)) items.push(Object.freeze(item));
     }
     const stateOrder = [...items];
     items.sort(compareItems);
     this.plainNames = names;
-    return { items, unreadable, stateOrder, unseen };
+    return { items, unreadable, stagedHidden, stateOrder, unseen };
   }
 
   /** The plaintext name of `repoRel`, from this state, the last one or the engine; noted in `names` unless the engine threw. */
@@ -743,22 +801,26 @@ export class GitModel {
   }
 
   /**
-   * Whether the shown list names `oid` at `plainRel`: one of the item's own objects, or a renamed item's HEAD blob at
-   * its old path. A renamed item's new path does not name that blob, so it never decrypts there (design 5.3).
+   * Whether the shown list names `oid` at `plainRel`: one of the objects of the path's items in any group (HEAD, index,
+   * stages), or a renamed item's base blob at its old path. A renamed item's new path does not name that blob, so it
+   * never decrypts there (M10 design 5.3, M11 design 5.5).
    */
   names(oid: string, plainRel: string): boolean {
     if (!isObjectId(oid)) return false;
-    const item = this.byPlain.get(plainRel);
-    if (item !== undefined && (item.head === oid || item.base === oid || item.ours === oid || item.theirs === oid)) return true;
-    return this.byOldPlain.get(plainRel)?.renamedFrom?.head === oid;
+    for (const group of GROUPS) {
+      const item = this.byPlain.get(groupKey(group, plainRel));
+      if (item !== undefined && objectsOf(item).includes(oid)) return true;
+      if (this.byOldPlain.get(groupKey(group, plainRel))?.renamedFrom?.base === oid) return true;
+    }
+    return false;
   }
 
   /** Drops cached texts and waiting views the current state no longer names. */
   private prune(): void {
     const named = new Set<string>();
     for (const item of this.list) {
-      for (const id of [item.head, item.base, item.ours, item.theirs]) if (id !== undefined) named.add(cacheKey(id, item.plainRel));
-      if (item.renamedFrom !== undefined) named.add(cacheKey(item.renamedFrom.head, item.renamedFrom.plainRel));
+      for (const id of objectsOf(item)) named.add(cacheKey(id, item.plainRel));
+      if (item.renamedFrom !== undefined) named.add(cacheKey(item.renamedFrom.base, item.renamedFrom.plainRel));
     }
     for (const [key, entry] of this.cache) {
       if (!named.has(key)) {
@@ -929,14 +991,29 @@ export class GitModel {
   }
 }
 
-function toItem(entry: GitEntry, plainRel: string): GitItem {
+const GROUPS: readonly ItemGroup[] = ['conflicts', 'staged', 'changes', 'untracked'];
+
+const groupKey = (group: ItemGroup, plainRel: string) => `${group}\u0000${plainRel}`;
+
+/** The object ids an item names at its own path. */
+function objectsOf(item: GitItem): string[] {
+  return [item.head, item.index, item.base, item.ours, item.theirs].filter((id): id is string => id !== undefined);
+}
+
+/** A state entry's rows: a changed entry has one in "staged changes" and/or one in "changes" (design 5.5). */
+function toItems(entry: GitEntry, plainRel: string): GitItem[] {
   switch (entry.kind) {
-    case 'changed':
-      return entry.head === undefined
-        ? { group: 'changes', plainRel, repoRel: entry.path, change: entry.change }
-        : { group: 'changes', plainRel, repoRel: entry.path, change: entry.change, head: entry.head };
+    case 'changed': {
+      const sides: Partial<GitItem> = {};
+      if (entry.head !== undefined) Object.assign(sides, { head: entry.head, headMode: entry.headMode });
+      if (entry.index !== undefined) Object.assign(sides, { index: entry.index, indexMode: entry.indexMode });
+      const items: GitItem[] = [];
+      if (entry.staged !== undefined) items.push({ group: 'staged', plainRel, repoRel: entry.path, change: entry.staged, ...sides });
+      if (entry.unstaged !== undefined) items.push({ group: 'changes', plainRel, repoRel: entry.path, change: entry.unstaged, ...sides });
+      return items;
+    }
     case 'untracked':
-      return { group: 'untracked', plainRel, repoRel: entry.path };
+      return [{ group: 'untracked', plainRel, repoRel: entry.path }];
     case 'unmerged': {
       const item: GitItem = { group: 'conflicts', plainRel, repoRel: entry.path, code: entry.code };
       if (entry.base !== undefined) item.base = entry.base;
@@ -945,7 +1022,7 @@ function toItem(entry: GitEntry, plainRel: string): GitItem {
       const side = WORKTREE_SIDE[entry.code];
       if (side !== undefined) item.worktreeSide = side;
       item.actions = ACTIONS[entry.code];
-      return item;
+      return [item];
     }
   }
 }

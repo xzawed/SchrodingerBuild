@@ -1,5 +1,5 @@
 /*
- * The editor wiring's decisions for M4 (git-scm.ts), without the editor API: virtual document URIs and their table,
+ * The editor wiring's decisions for M4 and M11 (git-scm.ts), without the editor API: virtual document URIs and their table,
  * the text shown for each object view, resource context values and tooltips, what "open" and "compare sides" show,
  * command arguments and the container window's notices.
  *
@@ -7,8 +7,10 @@
  * never logged nor returned to the UI extension.
  */
 import type { GitUnavailableReason } from '@sbuild/ext-protocol';
-import type { GitItem, ItemGroup, MergeAction, ObjectView, ResolveOutcome } from './git-model.js';
+import { type GitItem, type ItemGroup, type MergeAction, type ObjectView, OPEN_ORDER, type ResolveOutcome } from './git-model.js';
 import { workspaceRel } from './session.js';
+
+export { OPEN_ORDER };
 
 export const GIT_SCHEME = 'sbuild-git';
 /** The query of the empty document (a deleted file's other side). Object ids are hex, so it never collides. */
@@ -19,6 +21,7 @@ export const SCM_LABEL = 'SchrodingerBuild';
 
 export const GIT_GROUPS: ReadonlyArray<{ id: ItemGroup; label: string }> = [
   { id: 'conflicts', label: '병합 충돌' },
+  { id: 'staged', label: '스테이징된 변경' },
   { id: 'changes', label: '변경' },
   { id: 'untracked', label: '추적하지 않음' },
 ];
@@ -189,55 +192,89 @@ const CONFLICT_CONTEXT = {
   'resolve-only': 'sbuild.conflict.other',
 } as const;
 
-/** `scmResourceState` for the menus. */
+const GROUP_CONTEXT = { staged: 'sbuild.staged', changes: 'sbuild.change', untracked: 'sbuild.untracked' } as const;
+
+/** `scmResourceState` for the menus (plan, "메뉴 값"). */
 export function contextValueOf(item: GitItem): string {
   if (item.group === 'conflicts') return CONFLICT_CONTEXT[item.actions ?? 'resolve-only'];
-  return item.group === 'changes' ? 'sbuild.change' : 'sbuild.untracked';
+  return GROUP_CONTEXT[item.group];
+}
+
+/** The group a resource state's context value stands for. */
+function groupOfContext(value: unknown): ItemGroup | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (Object.values(CONFLICT_CONTEXT).includes(value as never)) return 'conflicts';
+  for (const [group, context] of Object.entries(GROUP_CONTEXT)) if (context === value) return group as ItemGroup;
+  return undefined;
 }
 
 const CHANGE_TOOLTIP = { modified: '고침', added: '새 파일', deleted: '지움' } as const;
 
+/** A row's tooltip. A staged row says so, and a staged mode change (the exec bit) says that too (design 5.2). */
 export function tooltipOf(item: GitItem): string {
   if (item.group === 'conflicts') return `충돌(${item.code ?? ''})`;
   if (item.group === 'untracked') return '추적하지 않음';
   const from = item.renamedFrom;
-  if (item.change === 'renamed' && from !== undefined) return `이름 바꿈: ${from.plainRel} → ${item.plainRel} (비슷함 ${from.percent}%)`;
-  return CHANGE_TOOLTIP[item.change === 'added' || item.change === 'deleted' ? item.change : 'modified'];
+  let text: string;
+  if (item.change === 'renamed' && from !== undefined) text = `이름 바꿈: ${from.plainRel} → ${item.plainRel} (비슷함 ${from.percent}%)`;
+  else text = CHANGE_TOOLTIP[item.change === 'added' || item.change === 'deleted' ? item.change : 'modified'];
+  if (item.group !== 'staged') return text;
+  // Only a staged row knows both modes: the status has no work-tree mode.
+  const modeChanged = item.change === 'modified' && item.headMode !== undefined && item.indexMode !== undefined && item.headMode !== item.indexMode;
+  return `스테이징됨: ${text}${modeChanged ? ', 실행 비트 바뀜' : ''}`;
 }
 
 /**
- * A comparison: `left`/`right` are object ids, undefined for the empty document. `leftPath` is the path the left
- * object decrypts at: a renamed item's old path (M10), else the item's own.
+ * A comparison (design 5.5): `left` is an object id, undefined for the empty document, decrypted at `leftPath` (a
+ * renamed item's old path, else its own). `right` is the workspace file or a document: an object id at a path, or
+ * the empty document without one.
  */
 export type OpenPlan =
-  | { kind: 'diff'; left: string | undefined; leftPath: string; right: 'workspace' | 'empty'; title: string }
+  | { kind: 'diff'; left?: string; leftPath: string; right: { oid?: string; path: string } | 'workspace'; title: string }
   | { kind: 'file' };
 
+const docAt = (oid: string | undefined, path: string): { oid?: string; path: string } => (oid === undefined ? { path } : { oid, path });
+
 /**
- * "Open": HEAD against the workspace file for a modified file, against nothing for a deleted one, HEAD at the old path
- * against the workspace file for a renamed one; else the file.
+ * "Open" (design 5.5 table): a staged row compares HEAD with the index, a changes row the index with the workspace
+ * file (a deletion with the empty document). A renamed row compares its group's base at the old path. An
+ * intent-to-add file, untracked files and conflicts open as the file.
  */
 export function openPlan(item: GitItem): OpenPlan {
   const from = item.renamedFrom;
-  if (item.group === 'changes' && item.change === 'renamed' && from !== undefined) {
-    return {
-      kind: 'diff',
-      left: from.head,
-      leftPath: from.plainRel,
-      right: 'workspace',
-      title: `${item.plainRel} (HEAD ${from.plainRel} ↔ 작업 공간)`,
-    };
+  if (item.group === 'staged') {
+    const title = from === undefined ? `${item.plainRel} (HEAD ↔ 인덱스)` : `${item.plainRel} (HEAD ${from.plainRel} ↔ 인덱스)`;
+    if (item.change === 'renamed' && from !== undefined) {
+      return { kind: 'diff', left: from.base, leftPath: from.plainRel, right: docAt(item.index, item.plainRel), title };
+    }
+    return { kind: 'diff', left: item.head, leftPath: item.plainRel, right: docAt(item.index, item.plainRel), title };
   }
-  if (item.group === 'changes' && (item.change === 'modified' || item.change === 'deleted')) {
+  if (item.group !== 'changes') return { kind: 'file' };
+  if (item.change === 'renamed' && from !== undefined) {
+    return { kind: 'diff', left: from.base, leftPath: from.plainRel, right: 'workspace', title: `${item.plainRel} (인덱스 ${from.plainRel} ↔ 작업 공간)` };
+  }
+  if (item.change === 'modified' || item.change === 'deleted') {
     return {
       kind: 'diff',
-      left: item.head,
+      left: item.index,
       leftPath: item.plainRel,
-      right: item.change === 'deleted' ? 'empty' : 'workspace',
-      title: `${item.plainRel} (HEAD ↔ 작업 공간)`,
+      right: item.change === 'deleted' ? { path: item.plainRel } : 'workspace',
+      title: `${item.plainRel} (인덱스 ↔ 작업 공간)`,
     };
   }
   return { kind: 'file' };
+}
+
+/**
+ * The old path of the rename pair whose new path is `plainRel`, staged rows first (a staged rename edited again has a
+ * plain changes row), then changes rows (M10, "this file's history").
+ */
+export function renamedSource(model: { itemFor(plainRel: string, groups?: readonly ItemGroup[]): GitItem | undefined }, plainRel: string): string | undefined {
+  for (const group of ['staged', 'changes'] as const) {
+    const item = model.itemFor(plainRel, [group]);
+    if (item?.change === 'renamed' && item.renamedFrom !== undefined) return item.renamedFrom.plainRel;
+  }
+  return undefined;
 }
 
 /** "Compare sides": ours against theirs, named as in a rebase too. Undefined unless a conflict has one of them. */
@@ -246,14 +283,18 @@ export function sidesPlan(item: GitItem | undefined): { left: string | undefined
   return { left: item.ours, right: item.theirs, title: `${item.plainRel} (현재(HEAD) ↔ 들어오는 변경)` };
 }
 
+/** The groups whose row gives a file its quick diff original, in order (design 5.5). */
+export const QUICK_DIFF_GROUPS: readonly ItemGroup[] = ['changes', 'conflicts'];
+
 /**
- * The quick diff original and the path it decrypts at: HEAD for a modified file, HEAD at the old path for a renamed
- * one (M10), ours for a conflict that has it.
+ * The quick diff original and the path it decrypts at (design 5.5): the index blob for a changes row that is modified,
+ * the index blob at the old path for a renamed one (M10), ours for a conflict that has it. None for a staged row (the
+ * file is what was staged) or a file not in the index.
  */
 export function originalOf(item: GitItem | undefined): { oid: string; plainRel: string } | undefined {
   if (item?.group === 'changes') {
-    if (item.change === 'renamed' && item.renamedFrom !== undefined) return { oid: item.renamedFrom.head, plainRel: item.renamedFrom.plainRel };
-    return item.change === 'modified' && item.head !== undefined ? { oid: item.head, plainRel: item.plainRel } : undefined;
+    if (item.change === 'renamed' && item.renamedFrom !== undefined) return { oid: item.renamedFrom.base, plainRel: item.renamedFrom.plainRel };
+    return item.change === 'modified' && item.index !== undefined ? { oid: item.index, plainRel: item.plainRel } : undefined;
   }
   if (item?.group === 'conflicts' && item.ours !== undefined) return { oid: item.ours, plainRel: item.plainRel };
   return undefined;
@@ -272,19 +313,26 @@ function fileRel(uri: unknown): string | undefined {
 
 const isResourceState = (v: unknown): boolean => isRecord(v) && 'resourceUri' in v;
 
+const GROUP_IDS: readonly string[] = ['conflicts', 'staged', 'changes', 'untracked'];
+
 /**
- * The command's file and whether the caller confirmed: `(SourceControlResourceState | Uri, { confirmed: true }?)`.
+ * The command's file, whether the caller confirmed, and its group:
+ * `(SourceControlResourceState | Uri, { confirmed?: true, group?: ItemGroup }?)`. A resource state's group is its row's
+ * (its context value); a file URI's is the second argument's `group` (design 5.5), else none and the command picks.
  * A menu on several selected resources passes them all: only the first is used (`multiple`), and the others are no
  * confirmation.
  */
-export function commandTarget(args: readonly unknown[]): { plainRel: string; confirmed: boolean; multiple: boolean } | undefined {
+export function commandTarget(args: readonly unknown[]): { plainRel: string; confirmed: boolean; multiple: boolean; group?: ItemGroup } | undefined {
   const first = args[0];
-  const plainRel = fileRel(isRecord(first) && isResourceState(first) ? first.resourceUri : first);
+  const fromState = isRecord(first) && isResourceState(first);
+  const plainRel = fileRel(fromState ? first.resourceUri : first);
   if (plainRel === undefined) return undefined;
   const second = args[1];
-  const confirmed = isRecord(second) && !isResourceState(second) && second.confirmed === true;
+  const options = isRecord(second) && !isResourceState(second) ? second : undefined;
+  const confirmed = options?.confirmed === true;
   const multiple = args.slice(1).some(isResourceState);
-  return { plainRel, confirmed, multiple };
+  const group = fromState ? groupOfContext(first.contextValue) : typeof options?.group === 'string' && GROUP_IDS.includes(options.group) ? (options.group as ItemGroup) : undefined;
+  return group === undefined ? { plainRel, confirmed, multiple } : { plainRel, confirmed, multiple, group };
 }
 
 export const MULTIPLE_NOTICE = 'SchrodingerBuild: 여러 항목을 골랐습니다. 첫 항목만 처리했습니다.';

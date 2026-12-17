@@ -1622,7 +1622,7 @@ const gitState = (seq: number) => ({
   operation: 'none',
   conflictStyle: 'merge',
   truncated: false,
-  entries: [{ kind: 'changed', path: gitEnc('secret/a.txt'), change: 'modified', head: HEAD_ID }],
+  entries: [{ kind: 'changed', path: gitEnc('secret/a.txt'), head: HEAD_ID, headMode: '100644', index: HEAD_ID, indexMode: '100644', unstaged: 'modified' }],
 });
 const NO_GIT_SUMMARY = { seq: 0, available: false, conflicts: 0, changes: 0, untracked: 0, renamed: 0, unreadable: 0, quickDiffServed: 0, pairNotices: 0, staged: 0 };
 
@@ -1708,7 +1708,7 @@ test('stop clears the feature cache after both models', async () => {
   const renamed = {
     ...gitState(1),
     entries: [
-      { kind: 'changed', path: gitEnc('secret/a.txt'), change: 'deleted', head: HEAD_ID },
+      { kind: 'changed', path: gitEnc('secret/a.txt'), head: HEAD_ID, headMode: '100644', index: HEAD_ID, indexMode: '100644', unstaged: 'deleted' },
       { kind: 'untracked', path: gitEnc('secret/new.txt') },
     ],
   };
@@ -1881,7 +1881,7 @@ test('real engine: a version destroyed at start is unavailable from the initial 
     operation: 'none',
     conflictStyle: 'merge',
     truncated: false,
-    entries: [{ kind: 'changed', path: names[0], change: 'modified', head: HEAD_ID }],
+    entries: [{ kind: 'changed', path: names[0], head: HEAD_ID, headMode: '100644', index: HEAD_ID, indexMode: '100644', unstaged: 'modified' }],
   });
   expect(told.git!.items().map((item) => item.plainRel)).toEqual(['a.txt']);
   expect(await told.git!.object(HEAD_ID, 'a.txt')).toEqual({ kind: 'unreadable', reason: 'destroyed' });

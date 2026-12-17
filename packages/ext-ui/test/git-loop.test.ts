@@ -44,7 +44,7 @@ function conflictState(seq: number): GitStateArgs {
       { kind: 'unmerged', path: A, code: 'UU', base: id('1'), ours: id('2'), theirs: id('3') },
       { kind: 'unmerged', path: B, code: 'UU', base: id('4'), ours: id('5'), theirs: id('6') },
       { kind: 'unmerged', path: C, code: 'AA', ours: id('7'), theirs: id('8') },
-      { kind: 'changed', path: D, change: 'modified', head: id('9') },
+      { kind: 'changed', path: D, head: id('9'), headMode: '100644', index: id('9'), indexMode: '100644', unstaged: 'modified' },
       { kind: 'untracked', path: E },
     ],
   };

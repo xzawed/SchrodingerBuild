@@ -1,6 +1,7 @@
 /*
  * M4 in the editor: the "SchrodingerBuild" source control provider, read-only `sbuild-git:` documents, quick diff and
- * the six `sbuild.git.*` commands. Editor wiring only: the decisions are in GitModel and git-scm-rules.ts.
+ * the six `sbuild.git.*` commands. Editor wiring only: the decisions are in GitModel and git-scm-rules.ts. M11: four
+ * groups; a row passes its group to "open", so a file staged and changed again opens the row that was clicked.
  *
  * Plaintext paths appear in this extension's own (container) window: resource labels, tab titles and notices. They
  * never go to a log, a return value for the UI extension or the host. Editor and model errors are swallowed here
@@ -20,7 +21,9 @@ import {
   GitDocTable,
   MARK_BUTTON,
   MULTIPLE_NOTICE,
+  OPEN_ORDER,
   OPEN_TITLE,
+  QUICK_DIFF_GROUPS,
   REOPEN_TEXT,
   RESOLVE_NOT_RUN,
   SCM_ID,
@@ -37,6 +40,7 @@ import {
   openFailedNotice,
   openPlan,
   originalOf,
+  renamedSource,
   resolveNotices,
   runResolve,
   sidesPlan,
@@ -201,8 +205,9 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
         const m = model();
         if (m === undefined || uri.scheme !== 'file') return undefined;
         const rel = workspaceRel(uri.path);
-        const item = rel === undefined || rel === '' ? undefined : m.itemFor(rel);
-        // A renamed item's original is HEAD at its old path: only there does the model name that blob.
+        // The changes row (its index blob), else the conflict; a file that is only staged has no original (design 5.5).
+        const item = rel === undefined || rel === '' ? undefined : m.itemFor(rel, QUICK_DIFF_GROUPS);
+        // A renamed item's original is the index blob at its old path: only there does the model name that blob.
         const original = originalOf(item);
         if (original === undefined) return undefined;
         m.noteQuickDiff();
@@ -219,8 +224,9 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     return {
       resourceUri: uri,
       contextValue: contextValueOf(item),
-      decorations: { tooltip: tooltipOf(item), strikeThrough: item.group === 'changes' && item.change === 'deleted' },
-      command: { command: GIT_COMMANDS.open, title: OPEN_TITLE, arguments: [uri] },
+      decorations: { tooltip: tooltipOf(item), strikeThrough: item.change === 'deleted' },
+      // The row's group goes with the URI: a file in both staged and changes opens the row that was clicked.
+      command: { command: GIT_COMMANDS.open, title: OPEN_TITLE, arguments: [uri, { group: item.group }] },
     };
   };
 
@@ -348,11 +354,12 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
   const open = async (args: unknown[]): Promise<boolean> => {
     const target = targetOf(args);
     const m = model();
-    const item = target === undefined ? undefined : m?.itemFor(target.plainRel);
+    // The clicked row's group, else the open order (design 5.5).
+    const item = target === undefined ? undefined : m?.itemFor(target.plainRel, target.group === undefined ? OPEN_ORDER : [target.group]);
     if (item === undefined) return false;
     const plan = openPlan(item);
     if (plan.kind === 'file') return showFile(item.plainRel);
-    const right = plan.right === 'workspace' ? fileUri(item.plainRel) : docUri(item.plainRel);
+    const right = plan.right === 'workspace' ? fileUri(item.plainRel) : docUri(plan.right.path, plan.right.oid);
     if (right === undefined) return false;
     return showDiff(docUri(plan.leftPath, plan.left), right, plan.title, item.plainRel);
   };
@@ -360,7 +367,7 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
   const compareSides = async (args: unknown[]): Promise<boolean> => {
     const target = targetOf(args);
     const m = model();
-    const item = target === undefined ? undefined : m?.itemFor(target.plainRel);
+    const item = target === undefined ? undefined : m?.itemFor(target.plainRel, ['conflicts']);
     const plan = sidesPlan(item);
     if (item === undefined || plan === undefined) return false;
     return showDiff(docUri(item.plainRel, plan.left), docUri(item.plainRel, plan.right), plan.title, item.plainRel);
@@ -371,7 +378,7 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     const m = model();
     if (target === undefined || m === undefined) return 'failed';
     const { plainRel } = target;
-    if (m.itemFor(plainRel)?.actions !== 'merge') return 'not-applicable';
+    if (m.itemFor(plainRel, ['conflicts'])?.actions !== 'merge') return 'not-applicable';
     let action: MergeAction;
     if (isDirty(plainRel)) {
       // The markers would land under unsaved text, and the next save would overwrite them.
@@ -399,7 +406,7 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     if (target === undefined || m === undefined) return RESOLVE_NOT_RUN;
     const { plainRel, confirmed } = target;
     const run = () => m.resolve([plainRel]);
-    if (m.itemFor(plainRel)?.group !== 'conflicts') return finishResolve(await run());
+    if (m.itemFor(plainRel, ['conflicts']) === undefined) return finishResolve(await run());
     const confirm = confirmed
       ? undefined
       : async () => !(await m.hasMarkers(plainRel)) || (await ask(markersPrompt(plainRel), MARK_BUTTON)) === MARK_BUTTON;
@@ -412,7 +419,7 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     if (target === undefined || m === undefined) return RESOLVE_NOT_RUN;
     const { plainRel } = target;
     const run = () => m.resolve([plainRel]);
-    if (m.itemFor(plainRel)?.group !== 'conflicts') return finishResolve(await run());
+    if (m.itemFor(plainRel, ['conflicts']) === undefined) return finishResolve(await run());
     return resolveConflict(m, plainRel, undefined, run);
   };
 
@@ -422,7 +429,7 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     if (target === undefined || m === undefined) return RESOLVE_NOT_RUN;
     const { plainRel, confirmed } = target;
     const run = () => m.deleteAndResolve(plainRel);
-    if (m.itemFor(plainRel)?.group !== 'conflicts') return finishResolve(await run());
+    if (m.itemFor(plainRel, ['conflicts']) === undefined) return finishResolve(await run());
     // Saved before the question too: a dirty editor of a deleted file would write it back on the next auto-save.
     const confirm = confirmed ? undefined : async () => (await ask(deletePrompt(plainRel), DELETE_BUTTON)) === DELETE_BUTTON;
     return resolveConflict(m, plainRel, confirm, run);
@@ -474,8 +481,8 @@ export function registerGitScm(model: () => GitModel | undefined, history: () =>
     target: (uri) => (uri.scheme === GIT_SCHEME ? docs.target(uri.toString()) : undefined),
     renamedFrom: (plainRel) => {
       try {
-        const item = model()?.itemFor(plainRel);
-        return item?.change === 'renamed' ? item.renamedFrom?.plainRel : undefined;
+        const m = model();
+        return m === undefined ? undefined : renamedSource(m, plainRel);
       } catch {
         return undefined;
       }
