@@ -103,10 +103,10 @@ pnpm test
 
 - 설계(`docs/superpowers/specs/`) → 계획(`docs/superpowers/plans/`, 작업마다 실패하는 시험부터) → 작업 하나에 PR 하나 → 실측 보고서 순서다.
 - 설계 문서의 **[결정]**과 "요청자 결정 Dn"은 요청자가 정한 것이다. 바꿔야 하면 먼저 묻는다. **[설계자 판단]**과 **[구현자 재량]**은 근거를 적고 바꿀 수 있다. 구현이 설계와 달라지면 해당 절에 `**[M2-Bn 구현]**` 같은 문단으로 적는다.
-- 브랜치는 최신 `origin/master`에서 `<type>/<짧은 설명>`으로 만들고, 계획의 작업은 `feat/<마일스톤>-t<N>-<slug>`로 한다. `master`는 보호돼 있다. 병합한 브랜치도 지우지 않는다.
+- 브랜치는 최신 `origin/master`에서 `<type>/<짧은 설명>`으로 만들고, 계획의 작업은 `feat/<마일스톤>-t<N>-<slug>`로 한다. `master`는 보호돼 있다. 원격 브랜치는 PR을 병합할 때 지운다(아래 병합 명령, 2026-12-17 요청자 결정). 그 브랜치를 기준으로 한 열린 PR이 있으면 `--delete-branch` 없이 병합하고, 그 PR의 기준을 `gh pr edit <M> --base master`로 바꾼 뒤 `git push origin --delete <브랜치>`로 지운다. 병합하지 않고 닫은 PR의 브랜치도 지운다. 로컬 브랜치와 worktree도 병합 뒤 지운다.
 - 커밋과 PR 제목은 Conventional Commits에 범위를 붙인다(`feat(server): …`). 범위는 패키지 폴더 이름이나 `plan`, `report`, `e2e`, `scripts`, `images`이고, 요약은 이력처럼 한국어로 쓴다.
 - 리뷰를 요청하기 전(draft를 풀기 전)에 타입 검사, 빌드, 시험을 실제로 돌리고 그 숫자를 PR 본문에 적는다. 돌리지 못한 검사는 그렇다고 적는다.
-- PowerShell에서는 `gh`의 PR 본문과 댓글을 `--body-file`로 넘긴다(따옴표 문제). 병합은 `gh pr merge <N> --merge`.
+- PowerShell에서는 `gh`의 PR 본문과 댓글을 `--body-file`로 넘긴다(따옴표 문제). 병합은 `gh pr merge <N> --merge --delete-branch`. gh가 로컬 브랜치도 지우려 하므로, 그 브랜치를 쓰는 worktree는 먼저 지운다.
 - 동작을 바꾸면 같은 PR에서 `docs/`와 `.env.example`을 고친다. 루트 문서(README, CONTRIBUTING, SECURITY)는 영어 원문과 `*.ko.md`를 함께 고친다. 설계·운영 문서와 사용자에게 보이는 문구는 한국어이고, 코드·식별자·주석은 영어다.
 - 임시 스크립트와 측정 산출물은 커밋하지 않는다(`.env`, `secrets/`, `dist/`, `*.vsix`는 이미 무시된다).
 

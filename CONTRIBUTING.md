@@ -70,6 +70,7 @@ Larger designs are broken into an implementation plan in `docs/superpowers/plans
 - Start each change on a new branch from the latest `master`.
 - Keep pull requests small and focused on a single task.
 - `master` is protected. All changes go through pull requests; never push or force-push to `master`.
+- Delete the branch when its pull request is merged.
 
 ### 4. Verify by measuring, not guessing
 
