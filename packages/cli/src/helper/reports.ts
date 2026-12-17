@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
-import { lstat, open, readdir } from 'node:fs/promises';
+import { lstat, open, readdir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { normalizeRelPath } from '@sbuild/crypto';
 import { compileGlob } from '../glob.js';
@@ -20,8 +20,9 @@ export const REPORT_LIMITS = { files: 1000, fileBytes: 8 * 1024 * 1024, totalByt
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 // Names Windows will not open or keeps apart only by case (design 5.4). Checked on every host, so the
-// folder still opens when it is moved to Windows. COM0, LPT0 and the superscript digits are devices too.
-const DEVICE = /^(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])(?: *\..*)?$/iu;
+// folder still opens when it is moved to Windows. Wider than the design's list on purpose: Windows'
+// naming rules also reserve COM0, LPT0 and the superscript digits, and CONIN$ and CONOUT$ open the console.
+const DEVICE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9\u00b9\u00b2\u00b3]|LPT[0-9\u00b9\u00b2\u00b3])(?: *\..*)?$/iu;
 const RESERVED = /[<>:"|?*\\\u0000-\u001f]/u;
 
 interface Entry {
@@ -123,9 +124,13 @@ function checkNames(chosen: readonly Chosen[]): void {
   }
 }
 
-/** Opens without following a link or blocking on a FIFO, and reads a regular file with one link. */
+/**
+ * Opens without following a link or blocking on a FIFO, and reads a regular file with one link: at
+ * most the size fstat gave, so memory stays within the limits. The buffer is zeroed on any failure,
+ * closing the file included.
+ */
 async function readReport(file: Chosen, room: number): Promise<Buffer> {
-  let fh;
+  let fh: FileHandle;
   try {
     fh = await open(file.abs, READ_FLAGS);
   } catch (err) {
@@ -133,20 +138,28 @@ async function readReport(file: Chosen, room: number): Promise<Buffer> {
     if ((err as NodeJS.ErrnoException | null)?.code === 'ELOOP') throw new HelperError('NOT_REGULAR', { pattern: file.pattern });
     throw err;
   }
+  let data: Buffer | undefined;
   try {
     const st = await fh.stat();
     if (!st.isFile()) throw new HelperError('NOT_REGULAR', { pattern: file.pattern });
     if (st.nlink !== 1) throw new HelperError('LINKED', { pattern: file.pattern });
     if (st.size > REPORT_LIMITS.fileBytes) throw new HelperError('TOO_BIG', { pattern: file.pattern });
     if (st.size > room) throw new HelperError('TOO_BIG');
-    const data = await fh.readFile();
-    if (data.length > REPORT_LIMITS.fileBytes || data.length > room) {
-      data.fill(0);
-      throw new HelperError('TOO_BIG', data.length > REPORT_LIMITS.fileBytes ? { pattern: file.pattern } : {});
+    data = Buffer.alloc(st.size);
+    let at = 0;
+    while (at < data.length) {
+      const { bytesRead } = await fh.read(data, at, data.length - at, at);
+      if (bytesRead === 0) break;
+      at += bytesRead;
     }
-    return data;
-  } finally {
+    // A file that shrank is what is left of it; the tail past `at` was never written.
+    if (at < data.length) data = data.subarray(0, at);
     await fh.close();
+    return data;
+  } catch (err) {
+    data?.fill(0);
+    await fh.close().catch(() => undefined);
+    throw err;
   }
 }
 

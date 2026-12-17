@@ -157,6 +157,10 @@ describe('collectReports', () => {
       'COM1.log',
       'LPT9',
       'aux.tar.gz',
+      'COM0',
+      'lpt\u00b9.txt',
+      'CONIN$',
+      'conout$.log',
       'a.',
       'a ',
       'a<b',
@@ -257,10 +261,20 @@ describe('collectReports', () => {
 
     await expect(collect(root, ['out'], { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
 
-    // Aborted between two files: the collection stops before the second.
-    const controller = new AbortController();
-    const reading = collect(root, ['out'], { signal: controller.signal });
-    controller.abort(reason);
-    await expect(reading).rejects.toBe(reason);
+    // Every place the collection looks at the signal, between the files included: a signal that
+    // turns aborted at its n-th look stops the collection there with the reason.
+    let looks = 0;
+    const counting = { throwIfAborted: () => void looks++ } as unknown as AbortSignal;
+    await collect(root, ['out'], { signal: counting });
+    expect(looks).toBeGreaterThan(3);
+    for (let n = 1; n <= looks; n++) {
+      let seen = 0;
+      const signal = {
+        throwIfAborted: () => {
+          if (++seen === n) throw reason;
+        },
+      } as unknown as AbortSignal;
+      await expect(collect(root, ['out'], { signal }), String(n)).rejects.toBe(reason);
+    }
   });
 });
