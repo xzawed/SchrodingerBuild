@@ -61,12 +61,13 @@ function* options(argv: string[], withValue: ReadonlySet<string>): Generator<{ f
   }
 }
 
-function parseBuild(argv: string[]): Command {
+/** `sbuild build` and `sbuild test` take the same options (M12 design 5.7). */
+function parseTargetOptions(argv: string[], command: 'build' | 'test'): { target: string | undefined; outDir: string; rebuildEnv: boolean } {
   let target: string | undefined;
   let outDir = '';
   let rebuildEnv = false;
   for (const o of options(argv, new Set(['--out']))) {
-    if (o.rest !== undefined) throw new UsageError('build는 -- 뒤의 인자를 받지 않습니다');
+    if (o.rest !== undefined) throw new UsageError(`${command}는 -- 뒤의 인자를 받지 않습니다`);
     if (o.flag === undefined) {
       if (target !== undefined) throw new UsageError('대상은 하나만 줄 수 있습니다');
       target = o.value;
@@ -78,7 +79,16 @@ function parseBuild(argv: string[]): Command {
       throw new UsageError(`알 수 없는 선택지입니다: ${o.flag}`);
     }
   }
-  return { kind: 'build', target, outDir, rebuildEnv };
+  return { target, outDir, rebuildEnv };
+}
+
+function parseBuild(argv: string[]): Command {
+  return { kind: 'build', ...parseTargetOptions(argv, 'build') };
+}
+
+/** `sbuild test [<target>] [--out <folder>] [--rebuild-env]`. parseArgs sends `test` here from M12 Task 7 on. */
+export function parseTestArgs(argv: string[]): { kind: 'test'; target: string | undefined; outDir: string; rebuildEnv: boolean } {
+  return { kind: 'test', ...parseTargetOptions(argv, 'test') };
 }
 
 /** `[<bind>:]<host>:<container>`; an IPv6 bind is written in brackets. */
