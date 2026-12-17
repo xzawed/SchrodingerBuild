@@ -11,6 +11,7 @@ import { ensureHelperImage, guardMountFor } from './images.js';
 import { describeError } from './messages.js';
 import { runCommand } from './run-command.js';
 import { terminalPrompter } from './session.js';
+import { testCommand } from './test-command.js';
 import { SERVER_REQUEST_TIMEOUT_MS } from './timing.js';
 
 // Set by esbuild.mjs from package.json.
@@ -57,6 +58,9 @@ function realDeps(): CommandDeps {
     helperImage: () => ensureHelperImage(systemDocker, join(distDir, 'helper'), __SBUILD_VERSION__, process.stderr),
     seccompProfile: () => join(distDir, SECCOMP_FILE),
     outputFailed,
+    // Docker Desktop on Windows writes bind mounts as the host user; there is no uid to give.
+    hostOwner: () =>
+      process.platform === 'win32' || process.getuid === undefined || process.getgid === undefined ? undefined : { uid: process.getuid(), gid: process.getgid() },
   };
 }
 
@@ -76,6 +80,9 @@ async function main(argv: string[]): Promise<number> {
   const deps = realDeps();
   if (command.kind === 'build') {
     return buildCommand({ cwd: process.cwd(), target: command.target, outDir: command.outDir, rebuildEnv: command.rebuildEnv }, deps);
+  }
+  if (command.kind === 'test') {
+    return testCommand({ cwd: process.cwd(), target: command.target, outDir: command.outDir, rebuildEnv: command.rebuildEnv }, deps);
   }
   let env: Record<string, string>;
   try {

@@ -60,6 +60,20 @@ const IMAGE: Record<ImageError['code'], string> = {
 
 const ENDS: Record<EndReason, string> = { revoked: '폐기', expired: '만료', unreachable: '서버 연락 두절' };
 
+/** `sbuild test`'s committed reports folder: the path the user gave or the default, and counts. */
+export function reportsSaved(dir: string, files: number, bytes: number): string {
+  return `리포트: ${dir} (파일 ${files}개, ${bytes}바이트)`;
+}
+
+/** The report patterns a partial export skipped, by index only (M3-A 5.10: never the pattern). */
+export function reportsMissing(patterns: number[]): string {
+  return `리포트 패턴에 맞는 파일이 없어 건너뜀: ${patterns.map((i) => `reports[${i}]`).join(', ')}`;
+}
+
+export function reportsNotSaved(): string {
+  return '리포트를 꺼내지 못했습니다';
+}
+
 export function sessionEnded(reason: EndReason): string {
   return `로그인 세션이 끝나 작업을 멈춥니다(${ENDS[reason]}).`;
 }

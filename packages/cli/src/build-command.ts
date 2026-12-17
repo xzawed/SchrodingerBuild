@@ -32,13 +32,17 @@ export function redeemedKeys(r: Awaited<ReturnType<ServerClient['redeemBuildToke
   return r.purpose === 'build' ? [r.nameKey, ...r.keys.map((k) => k.key)] : r.artifactKeys.map((k) => k.key);
 }
 
-/** How long the helper may take to exit after `sealed`. */
-const HELPER_SETTLE_MS = 5_000;
+/** How long the helper may take to exit after `sealed` (or, for a test, after `exported`). */
+export const HELPER_SETTLE_MS = 5_000;
 
-/** <UTC YYYYMMDDTHHMMSSZ>-<8 hex>.sbx: no ':' that Windows refuses, nothing from the source or the target (A5). */
+/** UTC as YYYYMMDDTHHMMSSZ: no ':' that Windows refuses. */
+export function utcStamp(nowMs: number): string {
+  return new Date(nowMs).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+}
+
+/** <UTC YYYYMMDDTHHMMSSZ>-<8 hex>.sbx: nothing from the source or the target (A5). */
 export function bundleFileName(nowMs: number): string {
-  const stamp = new Date(nowMs).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
-  return `${stamp}-${randomBytes(4).toString('hex')}.sbx`;
+  return `${utcStamp(nowMs)}-${randomBytes(4).toString('hex')}.sbx`;
 }
 
 function isInside(path: string, root: string): boolean {

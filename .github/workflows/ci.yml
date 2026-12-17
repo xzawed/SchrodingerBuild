@@ -75,7 +75,7 @@ jobs:
   # sbuild build and run against the runner's real Docker (M3-A Task 9).
   cli-docker:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

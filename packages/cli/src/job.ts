@@ -21,6 +21,11 @@ export interface CommandDeps {
   seccompProfile(): string;
   /** Whether stdout or stderr failed before the job existed (main.ts: `watchOutput`). */
   outputFailed?(): boolean;
+  /**
+   * The uid and gid `sbuild test`'s reports are handed to (M12 design 5.4), or undefined where the
+   * host has none: Windows, where Docker Desktop's file sharing writes as the host user.
+   */
+  hostOwner(): { uid: number; gid: number } | undefined;
 }
 
 /**

@@ -12,6 +12,7 @@ export class UsageError extends Error {
 
 export const USAGE = `사용법:
   sbuild build [<대상>] [--out <폴더>] [--rebuild-env]
+  sbuild test [<대상>] [--out <폴더>] [--rebuild-env]
   sbuild run <봉인 파일> [--server <URL>] [-p [<주소>:]<호스트 포트>:<컨테이너 포트>] [-e <키>=<값>]
              [--env-file <파일>] [--network <이름>] [-v <볼륨>:<경로>] [--rebuild-env] [-- <인자>…]
   sbuild --version`;
@@ -19,6 +20,7 @@ export const USAGE = `사용법:
 export type Command =
   | { kind: 'version' }
   | { kind: 'build'; target: string | undefined; outDir: string; rebuildEnv: boolean }
+  | { kind: 'test'; target: string | undefined; outDir: string; rebuildEnv: boolean }
   | {
       kind: 'run';
       bundlePath: string;
@@ -86,7 +88,7 @@ function parseBuild(argv: string[]): Command {
   return { kind: 'build', ...parseTargetOptions(argv, 'build') };
 }
 
-/** `sbuild test [<target>] [--out <folder>] [--rebuild-env]`. parseArgs sends `test` here from M12 Task 7 on. */
+/** `sbuild test [<target>] [--out <folder>] [--rebuild-env]` (M12 design 5.7). */
 export function parseTestArgs(argv: string[]): { kind: 'test'; target: string | undefined; outDir: string; rebuildEnv: boolean } {
   return { kind: 'test', ...parseTargetOptions(argv, 'test') };
 }
@@ -205,6 +207,7 @@ export function parseArgs(argv: string[]): Command {
   const [command, ...rest] = argv;
   if (command === '--version' && rest.length === 0) return { kind: 'version' };
   if (command === 'build') return parseBuild(rest);
+  if (command === 'test') return parseTestArgs(rest);
   if (command === 'run') return parseRun(rest);
   throw new UsageError(command === undefined ? '명령을 주세요' : `알 수 없는 명령입니다: ${command}`);
 }
