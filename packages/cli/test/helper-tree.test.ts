@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { encryptPath } from '@sbuild/crypto';
 import { describe, expect, test } from 'vitest';
-import { decryptTree, readNoFollow, TreeError } from '../src/helper/tree.js';
+import { decryptTree, readNoFollow, TreeError, type SourceRecord } from '../src/helper/tree.js';
 import {
   OTHER_PROJECT,
   PROJECT,
@@ -39,6 +40,31 @@ describe('decryptTree', () => {
     expect(await readFile(join(plain, 'src', '한글', '파일.txt'), 'utf8')).toBe('내용');
     expect(await readFile(join(plain, 'src', 'v2.txt'), 'utf8')).toBe('two');
     expect(await listFiles(join(plain, 'docs', 'empty-dir'))).toEqual([]);
+  });
+
+  test('decryptTree records paths and the hashes of non-empty plaintexts when asked', async () => {
+    const { cipher, plain } = await roots();
+    const keys = newKeys();
+    const files = { 'a.txt': 'hello', 'sub/b.txt': 'x', 'empty.py': '' };
+    await writeCipherTree(cipher, keys, files);
+    const record: SourceRecord = { paths: new Set(), hashes: new Set() };
+    const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+    await decryptTree({ cipherRoot: cipher, plainRoot: plain, projectId: PROJECT, nameKey: keys.nameKey, getKey: keyLookup(keys), record });
+
+    expect([...record.paths].sort()).toEqual(['a.txt', 'empty.py', 'sub/b.txt']);
+    // An empty file is not a hash: every empty report would match it (design 5.4).
+    expect([...record.hashes].sort()).toEqual([sha('hello'), sha('x')].sort());
+    // Taking the hash leaves what was written as it was.
+    expect(await readFile(join(plain, 'a.txt'), 'utf8')).toBe('hello');
+    expect(await readFile(join(plain, 'sub', 'b.txt'), 'utf8')).toBe('x');
+
+    // Without a record, a build walk keeps nothing.
+    const other = await roots();
+    await writeCipherTree(other.cipher, keys, files);
+    await expect(
+      decryptTree({ cipherRoot: other.cipher, plainRoot: other.plain, projectId: PROJECT, nameKey: keys.nameKey, getKey: keyLookup(keys) }),
+    ).resolves.toMatchObject({ files: 3 });
   });
 
   test.skipIf(win32)('skips .git, .sbtmp- files and symlinks', async () => {

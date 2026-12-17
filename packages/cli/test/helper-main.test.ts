@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { deriveArtifactKey } from '@sbuild/crypto';
 import { describe, expect, test, vi } from 'vitest';
-import { encodeFrame, type BuildFrame, type UnsealFrame } from '../src/helper/frame.js';
+import { encodeFrame, type BuildFrame, type TestFrame, type UnsealFrame } from '../src/helper/frame.js';
 import { runHelper } from '../src/helper/main.js';
 import { sealTo } from '../src/helper/seal.js';
 import {
@@ -290,6 +290,26 @@ describe('runHelper build mode', () => {
       expect(h.events.at(-1), line).toEqual({ event: 'error', code: 'BAD_COMMAND' });
       expect(await readdir(paths.sealed)).toEqual([]);
     }
+  });
+});
+
+describe('runHelper test mode', () => {
+  // M12 Task 5 replaces this with the test mode's own tests.
+  test('a test frame is refused until the test mode exists', async () => {
+    const { keys, paths } = await buildCase();
+    const frame: TestFrame = {
+      mode: 'test',
+      projectId: PROJECT,
+      pingDeadlineSec: 30,
+      deks: [...keys.deks].map(([version, key]) => ({ version, key })),
+      nameKey: keys.nameKey,
+      test: { dir: 'services/api', reports: ['out/*.xml'] },
+    };
+    const h = start(paths);
+    h.stdin.write(encodeFrame(frame));
+    expect(await h.exit).toBe(1);
+    expect(h.events).toEqual([{ event: 'error', code: 'BAD_FRAME' }]);
+    expect(await readdir(paths.work)).toEqual([]);
   });
 });
 

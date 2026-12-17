@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, test, vi } from 'vitest';
 import { HelperError } from '../src/helper/errors.js';
-import { decodeFrame, encodeFrame, InputReader, type BuildFrame, type UnsealFrame } from '../src/helper/frame.js';
+import { decodeFrame, encodeFrame, InputReader, REPORTS_NAME, zeroFrameKeys, type BuildFrame, type TestFrame, type UnsealFrame } from '../src/helper/frame.js';
 import { OUTPUT_NAME, PROJECT, RUN } from './helper-fixtures.js';
 
 function buildFrame(): BuildFrame {
@@ -39,8 +39,23 @@ function unsealFrame(): UnsealFrame {
   };
 }
 
-const keysOf = (f: BuildFrame | UnsealFrame) =>
-  f.mode === 'build' ? [...f.deks.map((d) => d.key), f.nameKey] : f.artifactKeys.map((k) => k.key);
+function testFrame(owner?: { uid: number; gid: number }): TestFrame {
+  return {
+    mode: 'test',
+    projectId: PROJECT,
+    pingDeadlineSec: 60,
+    deks: [
+      { version: 1, key: randomBytes(32) },
+      { version: 2, key: randomBytes(32) },
+    ],
+    nameKey: randomBytes(32),
+    test: { dir: 'services/api', reports: ['target/reports/*.xml', 'coverage'] },
+    ...(owner === undefined ? {} : { owner }),
+  };
+}
+
+const keysOf = (f: BuildFrame | UnsealFrame | TestFrame) =>
+  f.mode === 'unseal' ? f.artifactKeys.map((k) => k.key) : [...f.deks.map((d) => d.key), f.nameKey];
 
 /** The wire form, built by hand: uint32 total ‖ uint32 JSON length ‖ JSON ‖ keys. */
 function rawFrame(json: unknown, keys: Buffer[]): Buffer {
@@ -58,7 +73,7 @@ function jsonOf(encoded: Buffer): Record<string, unknown> {
 
 describe('encodeFrame and decodeFrame', () => {
   test('a frame round trips and its JSON part holds no key bytes', () => {
-    for (const frame of [buildFrame(), unsealFrame()]) {
+    for (const frame of [buildFrame(), unsealFrame(), testFrame(), testFrame({ uid: 1000, gid: 1000 })]) {
       const encoded = encodeFrame(frame);
       expect(encoded.readUInt32BE(0)).toBe(encoded.length - 4);
       expect(decodeFrame(encoded)).toEqual(frame);
@@ -147,6 +162,64 @@ describe('encodeFrame and decodeFrame', () => {
     const frame = buildFrame();
     frame.seal.outputName = '../x.sbx';
     expect(() => encodeFrame(frame)).toThrow(HelperError);
+  });
+
+  test('a test frame has the keys of a build frame, a test section and an optional owner', () => {
+    const frame = testFrame({ uid: 0, gid: 2147483647 });
+    const json = jsonOf(encodeFrame(frame));
+    expect(Object.keys(json).sort()).toEqual(['deks', 'mode', 'owner', 'pingDeadlineSec', 'projectId', 'test']);
+    expect(json.deks).toEqual([1, 2]);
+    expect(Object.keys(jsonOf(encodeFrame(testFrame())))).not.toContain('owner');
+    // No reports is a test that only prints.
+    const none = testFrame();
+    none.test.reports = [];
+    expect(decodeFrame(encodeFrame(none))).toEqual(none);
+  });
+
+  test('a test frame refuses a bad reports glob, a bad dir, a seal section, a wrong key count and a bad owner', () => {
+    const json = jsonOf(encodeFrame(testFrame()));
+    const test = json.test as Record<string, unknown>;
+    const keys = keysOf(testFrame());
+    const bad: Record<string, unknown>[] = [
+      { ...json, test: { ...test, reports: ['../x'] } },
+      { ...json, test: { ...test, reports: ['/abs'] } },
+      { ...json, test: { ...test, reports: [7] } },
+      { ...json, test: { ...test, reports: Array.from({ length: 65 }, (_, i) => `r${i}`) } },
+      { ...json, test: { ...test, dir: '/a' } },
+      { ...json, test: { ...test, dir: '../up' } },
+      { ...json, test: { ...test, extra: 1 } },
+      { ...json, test: { dir: '' } },
+      { ...json, seal: jsonOf(encodeFrame(buildFrame())).seal },
+      { ...json, activeVersion: 1 },
+      { ...json, owner: { uid: -1, gid: 0 } },
+      { ...json, owner: { uid: 1.5, gid: 0 } },
+      { ...json, owner: { uid: 0, gid: 2147483648 } },
+      { ...json, owner: { uid: 0 } },
+      { ...json, owner: { uid: 0, gid: 0, name: 'root' } },
+      { ...json, owner: null },
+      { ...json, deks: [] },
+    ];
+    for (const j of bad) {
+      expect(() => decodeFrame(rawFrame(j, keys)), JSON.stringify(j).slice(0, 120)).toThrow(HelperError);
+    }
+    // The name key is the last key: without it the count is one short.
+    expect(() => decodeFrame(rawFrame(json, keys.slice(0, -1)))).toThrow(HelperError);
+    expect(() => decodeFrame(rawFrame(json, [...keys, randomBytes(32)]))).toThrow(HelperError);
+    const frame = testFrame({ uid: -5, gid: 0 });
+    expect(() => encodeFrame(frame)).toThrow(HelperError);
+  });
+
+  test("zeroFrameKeys zeroes a test frame's deks and name key", () => {
+    const frame = testFrame();
+    zeroFrameKeys(frame);
+    for (const key of keysOf(frame)) expect(key.every((b) => b === 0)).toBe(true);
+  });
+
+  test('REPORTS_NAME takes <UTC>-<8 hex> only', () => {
+    expect(REPORTS_NAME.test('20261217T143000Z-0123abcd')).toBe(true);
+    for (const name of ['20261217T143000Z-0123ABCD', '20261217T143000Z-0123abc', '../x', '20261217T143000Z-0123abcd.reports', '20261217T143000Z-0123abcd\n', '20261217T143000Z-0123abcd\r', '20261217T143000Z-0123abcd\u2028', '2026-12-17T14:30:00Z-0123abcd', '']) {
+      expect(REPORTS_NAME.test(name), JSON.stringify(name)).toBe(false);
+    }
   });
 });
 

@@ -153,7 +153,9 @@ export async function runHelper(io: HelperIO): Promise<number> {
   try {
     const f = await until(frameArrived.promise, signal);
     if (f.mode === 'build') await build(f, io, signal, emit, markReady, sealAsked.promise);
-    else await unseal(f, io, signal, emit, markReady, releaseAsked.promise);
+    else if (f.mode === 'unseal') await unseal(f, io, signal, emit, markReady, releaseAsked.promise);
+    // M12 Task 5 adds the test mode; until then its frame is one this helper does not take.
+    else throw new HelperError('BAD_FRAME');
     return 0;
   } catch (err) {
     const reason = signal.aborted ? signal.reason : err;

@@ -10,6 +10,7 @@ import { HelperError } from './errors.js';
 // The JSON holds no key. It lists key versions, and the keys follow in that order:
 //   build:  `deks`, then the name key
 //   unseal: `artifactKeys`
+//   test:   `deks`, then the name key
 // A length prefix, not a line, delimits the frame, so key bytes 0x0A and 0x0D are never read as commands.
 
 export interface RunManifest {
@@ -48,7 +49,22 @@ export interface UnsealFrame {
   bundleName: string;
 }
 
-export type Frame = BuildFrame | UnsealFrame;
+/** `sbuild test` (M12 design 5.4): decrypt the source like a build, then export the reports. */
+export interface TestFrame {
+  mode: 'test';
+  projectId: string;
+  pingDeadlineSec: number;
+  deks: { version: number; key: Buffer }[];
+  nameKey: Buffer;
+  test: { dir: string; reports: string[] };
+  /** Who the exported reports belong to, from the CLI's process. Absent where the host has no uid (Windows). */
+  owner?: { uid: number; gid: number };
+}
+
+export type Frame = BuildFrame | UnsealFrame | TestFrame;
+
+/** The reports folder's name inside the output folder: `<UTC>-<8 hex>`, before `.partial` or `.reports`. */
+export const REPORTS_NAME = /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/;
 
 const KEY_BYTES = 32;
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
@@ -56,6 +72,7 @@ const MAX_DOCKERFILE_BYTES = 64 * 1024;
 const MAX_KEY_VERSIONS = 1024;
 const MAX_PING_DEADLINE_SEC = 3600;
 const MAX_COMMAND_LINE = 1024;
+const MAX_OWNER_ID = 2147483647;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})?$/;
 // A file name inside its folder: no separator, no leading dot, at most 128 characters.
@@ -158,6 +175,16 @@ function isSealSettings(v: unknown): v is SealSettings {
   );
 }
 
+function isTestSettings(v: unknown): v is TestFrame['test'] {
+  if (!hasKeys(v, ['dir', 'reports'])) return false;
+  const { dir, reports } = v;
+  return isRelDir(dir) && Array.isArray(reports) && reports.length <= LIMITS.artifacts && reports.every(isArtifact);
+}
+
+function isOwnerId(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAX_OWNER_ID;
+}
+
 function isPingDeadline(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= MAX_PING_DEADLINE_SEC;
 }
@@ -185,6 +212,18 @@ function checkJson(json: unknown, keyCount: number): Json {
       keyCount === json.artifactKeys.length &&
       isBundleName(json.bundleName);
     if (ok) return json;
+  } else if (isObject(json) && json.mode === 'test') {
+    const withOwner = Object.hasOwn(json, 'owner');
+    const ok =
+      hasKeys(json, ['mode', 'projectId', 'pingDeadlineSec', 'deks', 'test', ...(withOwner ? ['owner'] : [])]) &&
+      typeof json.projectId === 'string' &&
+      UUID.test(json.projectId) &&
+      isPingDeadline(json.pingDeadlineSec) &&
+      isVersionList(json.deks) &&
+      keyCount === json.deks.length + 1 &&
+      isTestSettings(json.test) &&
+      (!withOwner || (hasKeys(json.owner, ['uid', 'gid']) && isOwnerId(json.owner.uid) && isOwnerId(json.owner.gid)));
+    if (ok) return json;
   }
   throw badFrame();
 }
@@ -199,6 +238,19 @@ function toWire(f: Frame): { json: Json; keys: Buffer[] } {
         pingDeadlineSec: f.pingDeadlineSec,
         deks: f.deks.map((d) => d.version),
         seal: f.seal,
+      },
+      keys: [...f.deks.map((d) => d.key), f.nameKey],
+    };
+  }
+  if (f.mode === 'test') {
+    return {
+      json: {
+        mode: 'test',
+        projectId: f.projectId,
+        pingDeadlineSec: f.pingDeadlineSec,
+        deks: f.deks.map((d) => d.version),
+        test: f.test,
+        ...(f.owner === undefined ? {} : { owner: f.owner }),
       },
       keys: [...f.deks.map((d) => d.key), f.nameKey],
     };
@@ -258,6 +310,20 @@ export function decodeFrame(data: Buffer): Frame {
       seal: json.seal as SealSettings,
     };
   }
+  if (json.mode === 'test') {
+    const versions = json.deks as number[];
+    const test = json.test as TestFrame['test'];
+    const owner = json.owner as TestFrame['owner'];
+    return {
+      mode: 'test',
+      projectId: json.projectId as string,
+      pingDeadlineSec: json.pingDeadlineSec as number,
+      deks: versions.map((version, i) => ({ version, key: keys[i]! })),
+      nameKey: keys[versions.length]!,
+      test: { dir: test.dir, reports: [...test.reports] },
+      ...(owner === undefined ? {} : { owner: { uid: owner.uid, gid: owner.gid } }),
+    };
+  }
   const versions = json.artifactKeys as number[];
   return {
     mode: 'unseal',
@@ -270,7 +336,7 @@ export function decodeFrame(data: Buffer): Frame {
 
 /** Zeroes every key the frame holds. */
 export function zeroFrameKeys(f: Frame): void {
-  if (f.mode === 'build') {
+  if (f.mode === 'build' || f.mode === 'test') {
     for (const d of f.deks) d.key.fill(0);
     f.nameKey.fill(0);
   } else {
