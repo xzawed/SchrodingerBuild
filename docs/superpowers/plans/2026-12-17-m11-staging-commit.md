@@ -311,7 +311,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 **Files:**
 - Create: `packages/ext-workspace/src/git-write.ts`, `test/git-write.test.ts`
 - Modify: `packages/ext-workspace/src/git-model.ts`(`commitView`), `src/git-scm.ts`, `src/git-scm-rules.ts`(명령 대상, 문구), `src/extension.ts`(`GitHost`의 세 호출), `src/session.ts`(`GitWriter`를 만들고 `WS.stop`에서 비움), `package.json`(명령, 메뉴, 판 0.3.43)
-- Modify: `docs/extension.md`, `docs/operations/plaintext-locations.md`(메시지 칸 줄, 실측 전 "측정 예정")
+- Modify: `docs/extension.md`, `docs/operations/plaintext-locations.md`(메시지 칸 줄, S2 보고서의 값)
 
 **Interfaces:**
 - Consumes: Task 2의 형식과 `stagedDigest`, Task 3의 결과 코드, Task 4·5의 항목.
