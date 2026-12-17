@@ -25,7 +25,15 @@ export async function removeTreeNoFollow(path: string): Promise<void> {
     }
     return;
   }
-  for (const name of await readdir(path)) await removeTreeNoFollow(join(path, name));
+  let names: string[];
+  try {
+    names = await readdir(path);
+  } catch (err) {
+    // Gone between the lstat and the listing: nothing left to remove.
+    if (code(err) === 'ENOENT') return;
+    throw err;
+  }
+  for (const name of names) await removeTreeNoFollow(join(path, name));
   try {
     await rmdir(path);
   } catch (err) {
