@@ -27,14 +27,23 @@ import {
 import {
   type GitObjectRead,
   type MergeStyle,
-  type PairResult,
   type PairSkip,
   type SettleOutcome,
   isMergeableText,
   isSafeRecordPath,
   merge3,
 } from '@sbuild/sync';
-import { type ChangeCandidates, MAX_PAIR_ADDED, MAX_PAIR_DELETED, changeCandidates, compareItems, startChangePairing, withPairs } from './change-pairs.js';
+import {
+  type ChangeCandidates,
+  type GroupPairResults,
+  MAX_PAIR_ADDED,
+  MAX_PAIR_DELETED,
+  changeCandidates,
+  compareItems,
+  stagedCandidates,
+  startGroupPairing,
+  withPairs,
+} from './change-pairs.js';
 import { type FeatureCache, type FetchBatch, serialFetcher } from './pair-reads.js';
 import type { EngineLike } from './session.js';
 
@@ -296,11 +305,33 @@ interface StateView {
 interface PendingPairing {
   view: StateView;
   items: GitItem[];
-  candidates: ChangeCandidates;
+  groups: readonly ChangeCandidates[];
 }
 
 /** The skip reasons a notice shows (design 5.2): waiting for a key is not one. */
 const shownSkip = (skip: PairSkip | undefined): 'cap' | 'unreadable' | undefined => (skip === 'waiting-keys' ? undefined : skip);
+
+/** Each group's shown skip reason (M11 design 5.6: counted per group). */
+interface PairSkips {
+  readonly changes?: 'cap' | 'unreadable';
+  readonly staged?: 'cap' | 'unreadable';
+}
+
+const NO_SKIPS: PairSkips = {};
+
+/** The list with each group's pairs (staged then changes). */
+function paired(items: readonly GitItem[], results: GroupPairResults): GitItem[] {
+  let out = [...items];
+  if (results.staged !== undefined) out = withPairs(out, results.staged.pairs, 'staged');
+  if (results.changes !== undefined) out = withPairs(out, results.changes.pairs, 'changes');
+  return out;
+}
+
+const skipsOf = (results: GroupPairResults): PairSkips => {
+  const changes = shownSkip(results.changes?.skipped);
+  const staged = shownSkip(results.staged?.skipped);
+  return { ...(changes === undefined ? {} : { changes }), ...(staged === undefined ? {} : { staged }) };
+};
 
 /** One editing session's view of the host's git state. */
 export class GitModel {
@@ -320,7 +351,7 @@ export class GitModel {
   private readonly byPlain = new Map<string, GitItem>();
   /** Renamed items by (group, old plaintext path): their base blob decrypts there and only there. */
   private readonly byOldPlain = new Map<string, GitItem>();
-  private pairSkipped: 'cap' | 'unreadable' | undefined;
+  private pairSkips: PairSkips = NO_SKIPS;
   /** Bumped by every `keysChanged`; a pairing notes it before it reads (plan, "대기 상한"). */
   private keyGeneration = 0;
   private repairOnKeys: PendingPairing | undefined;
@@ -381,10 +412,10 @@ export class GitModel {
         unreadable: 0,
         stagedHidden: 0,
       };
-      this.show(view, [], undefined);
+      this.show(view, [], NO_SKIPS);
       return true;
     }
-    const { items, unreadable, stagedHidden, stateOrder, unseen } = this.decryptEntries(state.entries);
+    const { items, unreadable, stagedHidden, stateOrder, unseen, stagedUnseen } = this.decryptEntries(state.entries);
     const view: StateView = {
       seq: state.seq,
       available: true,
@@ -395,10 +426,12 @@ export class GitModel {
       unreadable,
       stagedHidden,
     };
-    // A truncated state has no pairs: its candidates are not all known.
-    const candidates = state.truncated ? undefined : changeCandidates(stateOrder, unseen);
-    if (candidates === undefined) this.show(view, items, undefined);
-    else this.startPairing(view, items, candidates);
+    // A truncated state has no pairs: its candidates are not all known. The staged group reads first (design 5.6).
+    const groups = state.truncated
+      ? []
+      : [stagedCandidates(stateOrder, stagedUnseen), changeCandidates(stateOrder, unseen)].filter((c): c is ChangeCandidates => c !== undefined);
+    if (groups.length === 0) this.show(view, items, NO_SKIPS);
+    else this.startPairing(view, items, groups);
     return true;
   }
 
@@ -441,7 +474,10 @@ export class GitModel {
     truncated: boolean;
     unreadable: number;
     seq: number;
+    /** The changes group's pair skip reason. */
     pairSkipped?: 'cap' | 'unreadable';
+    /** The staged group's pair skip reason. */
+    stagedPairSkipped?: 'cap' | 'unreadable';
   } {
     const base = {
       available: this.available,
@@ -451,8 +487,12 @@ export class GitModel {
       unreadable: this.unreadable,
       seq: this.shownSeq ?? 0,
     };
-    const withReason = this.reason === undefined ? base : { ...base, reason: this.reason };
-    return this.pairSkipped === undefined ? withReason : { ...withReason, pairSkipped: this.pairSkipped };
+    return {
+      ...base,
+      ...(this.reason === undefined ? {} : { reason: this.reason }),
+      ...(this.pairSkips.changes === undefined ? {} : { pairSkipped: this.pairSkips.changes }),
+      ...(this.pairSkips.staged === undefined ? {} : { stagedPairSkipped: this.pairSkips.staged }),
+    };
   }
 
   /** The decrypted object `oid` as it stands at `plainRel`, which must be an item that names it. */
@@ -495,7 +535,7 @@ export class GitModel {
     const again = this.repairOnKeys;
     if (again !== undefined && again.view.seq === this.seq) {
       this.repairOnKeys = undefined;
-      this.startPairing(again.view, again.items, again.candidates);
+      this.startPairing(again.view, again.items, again.groups);
     }
   }
 
@@ -643,7 +683,7 @@ export class GitModel {
     this.generation++;
     this.seq = undefined;
     this.shownSeq = undefined;
-    this.pairSkipped = undefined;
+    this.pairSkips = NO_SKIPS;
     this.repairOnKeys = undefined;
     // `running` stays: `settled` still waits for a pairing that was in flight, whose result `generation` now drops.
     this.setState(false, undefined, 'none', 'merge', false, 0, 0, []);
@@ -686,25 +726,25 @@ export class GitModel {
     }
   }
 
-  private show(view: StateView, items: GitItem[], pairSkipped: 'cap' | 'unreadable' | undefined): void {
+  private show(view: StateView, items: GitItem[], pairSkips: PairSkips): void {
     this.shownSeq = view.seq;
     this.setState(view.available, view.reason, view.operation, view.conflictStyle, view.truncated, view.unreadable, view.stagedHidden, items);
-    this.pairSkipped = pairSkipped;
+    this.pairSkips = pairSkips;
     this.prune();
     this.notify();
   }
 
   /**
-   * Pairs a state's candidates and shows the state with them; a result for a state that is no longer the last one,
-   * or for a cleared session, is dropped. A result that waited for a key pairs again: at once if keys changed since
-   * the pairing began, else at the next `keysChanged`.
+   * Pairs a state's candidates, each group within itself, and shows the state with them; a result for a state that is
+   * no longer the last one, or for a cleared session, is dropped. A result in which a group waited for a key pairs
+   * again: at once if keys changed since the pairing began, else at the next `keysChanged`.
    */
-  private startPairing(view: StateView, items: GitItem[], candidates: ChangeCandidates): void {
+  private startPairing(view: StateView, items: GitItem[], groups: readonly ChangeCandidates[]): void {
     const generation = this.generation;
     const keys = this.keyGeneration;
     const live = () => generation === this.generation && this.seq === view.seq;
-    const run = startChangePairing(
-      candidates,
+    const run = startGroupPairing(
+      groups,
       {
         engine: this.engine,
         fetch: this.pairFetch,
@@ -718,7 +758,7 @@ export class GitModel {
     const task = async (): Promise<void> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const waited = new Promise<'waited'>((resolve) => (timer = setTimeout(() => resolve('waited'), this.waitMs)));
-      const first: PairResult | undefined | 'waited' = await Promise.race([run.done, waited]);
+      const first: GroupPairResults | undefined | 'waited' = await Promise.race([run.done, waited]);
       clearTimeout(timer);
       if (!live()) return;
       if (first === 'waited') {
@@ -726,14 +766,14 @@ export class GitModel {
         // the last list stays until the session's end clears it.
         const partial = await run.partial();
         if (!live() || partial === undefined) return;
-        this.show(view, withPairs(items, partial.pairs), undefined);
+        this.show(view, paired(items, partial), NO_SKIPS);
       }
       const result = await run.done;
       if (!live() || result === undefined) return;
-      this.show(view, withPairs(items, result.pairs), shownSkip(result.skipped));
-      if (result.waitingKeys) {
-        if (this.keyGeneration !== keys) this.startPairing(view, items, candidates);
-        else this.repairOnKeys = { view, items, candidates };
+      this.show(view, paired(items, result), skipsOf(result));
+      if (result.staged?.waitingKeys === true || result.changes?.waitingKeys === true) {
+        if (this.keyGeneration !== keys) this.startPairing(view, items, groups);
+        else this.repairOnKeys = { view, items, groups };
       }
     };
     // `settled` waits for the reads too, not only for what is shown: a read that ends after `clear` must still be done.
@@ -745,8 +785,8 @@ export class GitModel {
 
   /**
    * Plaintext items, in list order, and the same items in state order. A name that does not decrypt, is forbidden or
-   * repeats a listed path is only counted; `unseen` counts those that would have been "changes" rename candidates, and
-   * `stagedHidden` those with a staged side.
+   * repeats a listed path is only counted; `unseen` and `stagedUnseen` count those that would have been "changes" and
+   * "staged" rename candidates, and `stagedHidden` those with a staged side.
    */
   private decryptEntries(entries: readonly GitEntry[]): {
     items: GitItem[];
@@ -754,6 +794,7 @@ export class GitModel {
     stagedHidden: number;
     stateOrder: GitItem[];
     unseen: number;
+    stagedUnseen: number;
   } {
     const rank = (entry: GitEntry) => (entry.kind === 'unmerged' ? 0 : entry.kind === 'changed' ? 1 : 2);
     const ordered = entries.map((entry, i) => ({ entry, i })).sort((a, b) => rank(a.entry) - rank(b.entry) || a.i - b.i);
@@ -763,12 +804,14 @@ export class GitModel {
     let unreadable = 0;
     let stagedHidden = 0;
     let unseen = 0;
+    let stagedUnseen = 0;
     for (const { entry } of ordered) {
       const plainRel = this.plainName(entry.path, names);
       if (plainRel === undefined || seen.has(plainRel)) {
         unreadable++;
         if (entry.kind === 'changed' && entry.staged !== undefined) stagedHidden++;
         if (entry.kind === 'untracked' || (entry.kind === 'changed' && (entry.unstaged === 'deleted' || entry.unstaged === 'added'))) unseen++;
+        if (entry.kind === 'changed' && (entry.staged === 'deleted' || entry.staged === 'added')) stagedUnseen++;
         continue;
       }
       seen.add(plainRel);
@@ -777,7 +820,7 @@ export class GitModel {
     const stateOrder = [...items];
     items.sort(compareItems);
     this.plainNames = names;
-    return { items, unreadable, stagedHidden, stateOrder, unseen };
+    return { items, unreadable, stagedHidden, stateOrder, unseen, stagedUnseen };
   }
 
   /** The plaintext name of `repoRel`, from this state, the last one or the engine; noted in `names` unless the engine threw. */

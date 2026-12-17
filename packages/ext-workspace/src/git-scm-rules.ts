@@ -475,7 +475,10 @@ export interface StatusView {
   reason?: GitUnavailableReason;
   truncated: boolean;
   unreadable: number;
+  /** The changes group's pair skip reason. */
   pairSkipped?: 'cap' | 'unreadable';
+  /** The staged group's pair skip reason (M11 design 5.6). */
+  stagedPairSkipped?: 'cap' | 'unreadable';
 }
 
 /**
@@ -520,11 +523,12 @@ export class StatusNotices<M> {
     this.unreadable = status.unreadable;
     if (status.truncated && !this.truncated) out.push(TRUNCATED_NOTICE);
     this.truncated = status.truncated;
-    // Once per reason per session: pairing runs after every save.
-    const skip = status.pairSkipped;
-    if (skip !== undefined && !this.pairReasons.has(skip)) {
-      this.pairReasons.add(skip);
-      out.push(PAIR_NOTICE[skip]);
+    // Once per reason per session, whichever group it came from: pairing runs after every save.
+    for (const skip of [status.pairSkipped, status.stagedPairSkipped]) {
+      if (skip !== undefined && !this.pairReasons.has(skip)) {
+        this.pairReasons.add(skip);
+        out.push(PAIR_NOTICE[skip]);
+      }
     }
     return out;
   }
