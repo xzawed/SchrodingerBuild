@@ -128,12 +128,12 @@ const TEST_CONFIG = (command: string) => `targets:
   app:
     build:
       dockerfile: build.Dockerfile
-      command: [true]
+      command: ["true"]
       artifacts: [out]
       network: false
     run:
       dockerfile: run.Dockerfile
-      command: [true]
+      command: ["true"]
     test:
       command: [sh, -c, ${JSON.stringify(command)}]
       reports: [out/r.xml]
