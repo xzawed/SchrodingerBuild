@@ -80,7 +80,7 @@ export interface GitSummary {
   conflicts: number;
   changes: number;
   untracked: number;
-  /** Rename pairs in the list (M10); each is also one of `changes`. */
+  /** Rename pairs in the list (M10); each is also one of `changes`, or (M11) one of `staged`. */
   renamed: number;
   unreadable: number;
   quickDiffServed: number;

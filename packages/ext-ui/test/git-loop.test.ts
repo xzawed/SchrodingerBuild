@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { type GitStateArgs, type GitUnavailableReason, MAX_MARK_RESOLVED, MAX_READ_OBJECTS } from '@sbuild/ext-protocol';
-import type { GitContext } from '../src/host-git.js';
+import {
+  type CommitRefusal,
+  type GitStateArgs,
+  type GitUnavailableReason,
+  MAX_MARK_RESOLVED,
+  MAX_READ_OBJECTS,
+  type StagedRow,
+  stagedDigest,
+  stagedRowsOf,
+} from '@sbuild/ext-protocol';
+import type { FileKind, GitContext } from '../src/host-git.js';
 import {
   GIT_MAX_WAIT_MS,
   GIT_QUIET_MS,
@@ -8,7 +17,11 @@ import {
   GitLoop,
   type GitLoopDeps,
   MAX_QUEUED_READS,
+  type WriteNotice,
+  acceptGroups,
+  commitNotice,
   resolvedNotice,
+  stageNotice,
 } from '../src/git-loop.js';
 import { MESSAGE_IDS } from '../src/prompt-ids.js';
 import manifest from '../package.json';
@@ -68,7 +81,7 @@ function deferred<T = void>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-type Impl = Partial<Omit<GitLoopDeps, 'notifyResolved' | 'log' | 'setTimeout' | 'clearTimeout' | 'now'>>;
+type Impl = Partial<Omit<GitLoopDeps, 'notifyResolved' | 'notifyWrite' | 'log' | 'setTimeout' | 'clearTimeout' | 'now'>>;
 
 interface Harness {
   loop: GitLoop;
@@ -84,6 +97,9 @@ interface Harness {
   readBlobsCalls: string[][];
   stillUnmergedCalls: string[][];
   addPathsCalls: string[][];
+  /** M11 write deps in call order, with their arguments after the context. */
+  writeCalls: Array<[string, ...unknown[]]>;
+  writeNotices: WriteNotice[];
 }
 
 /** A loop on fake deps; every call is recorded, `impl` supplies the answer. */
@@ -98,7 +114,13 @@ function harness(impl: Impl = {}): Harness {
     readBlobsCalls: [],
     stillUnmergedCalls: [],
     addPathsCalls: [],
+    writeCalls: [],
+    writeNotices: [],
   } as unknown as Harness;
+  const call = <T>(name: string, args: unknown[], answer: () => T): T => {
+    h.writeCalls.push([name, ...args]);
+    return answer();
+  };
   const deps: GitLoopDeps = {
     open: async () => {
       h.opens++;
@@ -121,6 +143,19 @@ function harness(impl: Impl = {}): Harness {
       h.addPathsCalls.push([...paths]);
       return impl.addPaths !== undefined ? impl.addPaths(ctx, paths) : { ok: true };
     },
+    fileKinds: async (ctx, paths) =>
+      call('fileKinds', [[...paths]], () => (impl.fileKinds ? impl.fileKinds(ctx, paths) : new Map(paths.map((p) => [p, 'file' as FileKind] as const)))),
+    stagePaths: async (ctx, paths) => call('stagePaths', [[...paths]], () => (impl.stagePaths ? impl.stagePaths(ctx, paths) : { ok: true })),
+    unstagePaths: async (ctx, paths, head) =>
+      call('unstagePaths', [[...paths], head], () => (impl.unstagePaths ? impl.unstagePaths(ctx, paths, head) : { ok: true })),
+    hasHead: async (ctx) => call('hasHead', [], () => (impl.hasHead ? impl.hasHead(ctx) : true)),
+    readOperation: async (ctx) => call('readOperation', [], () => (impl.readOperation ? impl.readOperation(ctx) : 'none')),
+    readIndexChanges: async (ctx, head) =>
+      call('readIndexChanges', [head], () => (impl.readIndexChanges ? impl.readIndexChanges(ctx, head) : { conflicts: false, hidden: 0, rows: ROWS })),
+    commitIdentity: async (ctx) => call('commitIdentity', [], () => (impl.commitIdentity ? impl.commitIdentity(ctx) : true)),
+    signingOn: async (ctx) => call('signingOn', [], () => (impl.signingOn ? impl.signingOn(ctx) : false)),
+    commitIndex: async (ctx, message, noEdit) =>
+      call('commitIndex', [message, noEdit], () => (impl.commitIndex ? impl.commitIndex(ctx, message, noEdit) : { ok: true, commit: id('c'), detached: false })),
     send: async (state) => {
       h.sendCalls.push(state);
       if (impl.send !== undefined) await impl.send(state);
@@ -128,6 +163,9 @@ function harness(impl: Impl = {}): Harness {
     },
     notifyResolved: (counts) => {
       h.notices.push(counts);
+    },
+    notifyWrite: (notice) => {
+      h.writeNotices.push(notice);
     },
     log: (line) => {
       h.logs.push(line);
@@ -807,7 +845,7 @@ test('resolvedNotice: info without failures, a warning with them, counts in the 
   expect(ok).toEqual({
     id: 'gitMarkResolved',
     severity: 'info',
-    text: 'SchrodingerBuild: 컨테이너 창의 요청으로 충돌 파일 2개를 해결됨으로 표시했습니다(호스트 git add). 더 이상 충돌이 아니어서 건너뛴 것 1개. 병합 커밋은 호스트에서 하세요.',
+    text: 'SchrodingerBuild: 컨테이너 창의 요청으로 충돌 파일 2개를 해결됨으로 표시했습니다(호스트 git add). 더 이상 충돌이 아니어서 건너뛴 것 1개. 병합 커밋은 컨테이너 창이나 호스트에서 하세요.',
   });
   const failed = resolvedNotice({ resolved: 0, failed: 3, refused: 4 });
   expect(failed).toEqual({
@@ -826,8 +864,376 @@ test('the UI git commands are contributed and hidden from the command palette', 
   };
   const commands = contributes.commands.map((c) => c.command);
   const hidden = contributes.menus?.commandPalette ?? [];
-  for (const command of ['sbuild.ui.git.readObjects', 'sbuild.ui.git.markResolved']) {
+  for (const command of ['sbuild.ui.git.readObjects', 'sbuild.ui.git.markResolved', 'sbuild.ui.git.stage', 'sbuild.ui.git.unstage', 'sbuild.ui.git.commit']) {
     expect(commands).toContain(command);
     expect(hidden).toContainEqual({ command, when: 'false' });
+  }
+});
+
+// ---- M11: stage, unstage, commit ----
+
+/** An encrypted-looking name (base32 of 17 bytes), different for each n. */
+const enc = (n: number): string => {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  let body = '';
+  for (let k = n, i = 0; i < 27; i++, k = Math.floor(k / 32)) body += alphabet[k % 32];
+  return `${body}a`;
+};
+const F = '100644';
+const [P1, P2, P3, P4, P5, P6, P7, P8] = [1, 2, 3, 4, 5, 6, 7, 8].map(enc);
+const PLAIN = 'plain.txt';
+const MESSAGE = 'Commit canary 메시지 user@example.invalid';
+const WRITE_PATHS = [P1, P2, P3, P4, P5, P6, P7, P8, PLAIN];
+
+/**
+ * P1 staged only (M.); P2 unstaged only (.M); P3 untracked; P4 deleted in the work tree (.D); P5/P6 a staged rename
+ * pair (D. and A.); P7 a conflict; P8 both (MM); a plaintext name changed (.M).
+ */
+function writeState(seq: number, operation: 'none' | 'merge' | 'rebase' | 'cherry-pick' | 'revert' = 'none', truncated = false): GitStateArgs {
+  return {
+    seq,
+    available: true,
+    operation,
+    conflictStyle: 'merge',
+    truncated,
+    entries: [
+      { kind: 'changed', path: P1, head: id('1'), headMode: F, index: id('2'), indexMode: F, staged: 'modified' },
+      { kind: 'changed', path: P2, head: id('3'), headMode: F, index: id('3'), indexMode: F, unstaged: 'modified' },
+      { kind: 'untracked', path: P3 },
+      { kind: 'changed', path: P4, head: id('4'), headMode: F, index: id('4'), indexMode: F, unstaged: 'deleted' },
+      { kind: 'changed', path: P5, head: id('5'), headMode: F, staged: 'deleted' },
+      { kind: 'changed', path: P6, index: id('6'), indexMode: F, staged: 'added' },
+      { kind: 'unmerged', path: P7, code: 'UU', base: id('7'), ours: id('8'), theirs: id('9') },
+      { kind: 'changed', path: P8, head: id('a'), headMode: F, index: id('b'), indexMode: F, staged: 'modified', unstaged: 'modified' },
+      { kind: 'changed', path: PLAIN, head: id('d'), headMode: F, index: id('d'), indexMode: F, unstaged: 'modified' },
+    ],
+  };
+}
+const ROWS: StagedRow[] = stagedRowsOf((writeState(1) as Extract<GitStateArgs, { available: true }>).entries);
+const DIGEST = stagedDigest(ROWS);
+
+async function writeHarness(impl: Impl = {}, operation: Parameters<typeof writeState>[1] = 'none', truncated = false): Promise<Harness> {
+  const h = harness({ readState: async (_ctx, seq) => writeState(seq, operation, truncated), ...impl });
+  h.loop.start();
+  await settle();
+  return h;
+}
+const writes = (h: Harness) => h.writeCalls.filter(([name]) => name === 'stagePaths' || name === 'unstagePaths' || name === 'commitIndex');
+
+test('acceptGroups refuses plaintext names, paths not in the last state and wrong kinds', () => {
+  const state = writeState(1);
+  expect(acceptGroups(state, [[P2], [P3], [P1], [P7], [PLAIN], [enc(99)], [P8], [P4]], 'stage')).toEqual({ accepted: [P2, P3, P8, P4], refused: 4 });
+  expect(acceptGroups(state, [[P1], [P5, P6], [P2], [P3], [P7], [P8]], 'unstage')).toEqual({ accepted: [P1, P5, P6, P8], refused: 3 });
+  expect(acceptGroups({ seq: 1, available: false, reason: 'failed' }, [[P1], [P2]], 'unstage')).toEqual({ accepted: [], refused: 2 });
+});
+
+test('a group with one refused path is refused whole', () => {
+  const state = writeState(1);
+  // The new side of a pair is not a regular file: the old side does not go to git either.
+  const files = new Map<string, FileKind>([
+    [P4, 'absent'],
+    [P3, 'other'],
+  ]);
+  expect(acceptGroups(state, [[P4, P3]], 'stage', files)).toEqual({ accepted: [], refused: 2 });
+  expect(acceptGroups(state, [[P5, P2]], 'unstage')).toEqual({ accepted: [], refused: 2 });
+  expect(acceptGroups(state, [[P5, P6]], 'unstage')).toEqual({ accepted: [P5, P6], refused: 0 });
+});
+
+test('an absent untracked path is refused, an absent tracked one is staged', async () => {
+  const files = new Map<string, FileKind>([
+    [P3, 'absent'],
+    [P4, 'absent'],
+    [P2, 'file'],
+  ]);
+  expect(acceptGroups(writeState(1), [[P3], [P4], [P2]], 'stage', files)).toEqual({ accepted: [P4, P2], refused: 1 });
+
+  const h = await writeHarness({ fileKinds: async () => files });
+  expect(await h.loop.stage({ groups: [[P3], [P4], [P2]] })).toEqual({ ok: true, staged: 2, failed: 0, refused: 1 });
+  expect(h.writeCalls).toEqual([['fileKinds', [P3, P4, P2]], ['readOperation'], ['stagePaths', [P4, P2]]]);
+  expect(h.writeNotices.map((n) => n.id)).toEqual(['gitStageIncomplete']);
+  h.loop.dispose();
+});
+
+test('unstage reads HEAD and passes it on; a stage that git refuses counts every path as failed', async () => {
+  const h = await writeHarness({ hasHead: async () => false, stagePaths: async () => ({ ok: false }) });
+  expect(await h.loop.unstage({ groups: [[P1], [P5, P6]] })).toEqual({ ok: true, unstaged: 3, failed: 0, refused: 0 });
+  // HEAD first: the git directory is the last thing read before git writes.
+  expect(h.writeCalls).toEqual([['hasHead'], ['readOperation'], ['unstagePaths', [P1, P5, P6], false]]);
+  // Everything done: no notification.
+  expect(h.writeNotices).toEqual([]);
+  expect(await h.loop.stage({ groups: [[P2], [P3]] })).toEqual({ ok: true, staged: 0, failed: 2, refused: 0 });
+  expect(h.writeNotices).toHaveLength(1);
+  expect(h.writeNotices[0].text).toContain('호스트 git이 저장소를 쓰는 중이면 잠시 뒤 다시 하세요.');
+  h.loop.dispose();
+});
+
+test('stage, unstage and commit answer operation during rebase, cherry-pick and revert; unstage also during a merge', async () => {
+  for (const operation of ['rebase', 'cherry-pick', 'revert'] as const) {
+    const h = await writeHarness({}, operation);
+    expect(await h.loop.stage({ groups: [[P2]] })).toEqual({ ok: false, reason: 'operation' });
+    expect(await h.loop.unstage({ groups: [[P1]] })).toEqual({ ok: false, reason: 'operation' });
+    expect(await h.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: false, reason: 'operation' });
+    expect(h.writeCalls).toEqual([]);
+    h.loop.dispose();
+  }
+  const merge = await writeHarness({ readOperation: async () => 'merge' }, 'merge');
+  expect(await merge.loop.unstage({ groups: [[P1]] })).toEqual({ ok: false, reason: 'operation' });
+  expect(await merge.loop.stage({ groups: [[P2]] })).toEqual({ ok: true, staged: 1, failed: 0, refused: 0 });
+  expect(await merge.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: true, commit: id('c'), detached: false });
+  expect(writes(merge).map(([name]) => name)).toEqual(['stagePaths', 'commitIndex']);
+  merge.loop.dispose();
+});
+
+test('an operation started after the last state is refused before git writes', async () => {
+  const h = await writeHarness({ readOperation: async () => 'rebase' });
+  expect(await h.loop.stage({ groups: [[P2]] })).toEqual({ ok: false, reason: 'operation' });
+  expect(await h.loop.unstage({ groups: [[P1]] })).toEqual({ ok: false, reason: 'operation' });
+  expect(await h.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: false, reason: 'operation' });
+  expect(writes(h)).toEqual([]);
+  // Every call that wrote nothing for a live session is told in the container window (design 5.3).
+  expect(h.writeNotices.map((n) => n.id)).toEqual(['gitStageIncomplete', 'gitStageIncomplete', 'gitCommitFailed']);
+  expect(h.writeNotices[0].text).toBe('SchrodingerBuild: 컨테이너 창의 요청을 스테이징하지 못했습니다. 호스트 git이 rebase, cherry-pick 또는 revert 중입니다. 호스트에서 마치세요.');
+  expect(h.writeNotices[1].text).toBe(
+    'SchrodingerBuild: 컨테이너 창의 요청을 스테이징에서 빼지 못했습니다. 호스트 git이 병합, rebase, cherry-pick 또는 revert 중입니다. 호스트에서 마치세요.',
+  );
+  // An unreadable git directory is not taken for "none".
+  const unreadable = await writeHarness({ readOperation: async () => undefined });
+  expect(await unreadable.loop.stage({ groups: [[P2]] })).toEqual({ ok: false, reason: 'failed' });
+  expect(await unreadable.loop.unstage({ groups: [[P1]] })).toEqual({ ok: false, reason: 'failed' });
+  expect(await unreadable.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: false, reason: 'failed' });
+  expect(writes(unreadable)).toEqual([]);
+  expect(unreadable.writeNotices.map((n) => n.text)).toEqual([
+    'SchrodingerBuild: 컨테이너 창의 요청을 스테이징하지 못했습니다. 호스트 git이 저장소를 쓰는 중이면 잠시 뒤 다시 하세요.',
+    'SchrodingerBuild: 컨테이너 창의 요청을 스테이징에서 빼지 못했습니다. 호스트 git이 저장소를 쓰는 중이면 잠시 뒤 다시 하세요.',
+    'SchrodingerBuild: 컨테이너 창의 요청을 커밋하지 못했습니다. 호스트 git이 커밋하지 못했습니다. 호스트 git이 저장소를 쓰는 중이면 잠시 뒤 다시 하세요.',
+  ]);
+  h.loop.dispose();
+  unreadable.loop.dispose();
+});
+
+test('writes are one at a time across markResolved, stage, unstage and commit', async () => {
+  const gate = deferred<void>();
+  const h = await writeHarness({
+    stagePaths: async () => {
+      await gate.promise;
+      return { ok: true };
+    },
+  });
+  const first = h.loop.stage({ groups: [[P2]] });
+  await settle();
+  expect(await h.loop.markResolved({ paths: [P7] })).toEqual({ ok: false, reason: 'busy' });
+  expect(await h.loop.stage({ groups: [[P3]] })).toEqual({ ok: false, reason: 'busy' });
+  expect(await h.loop.unstage({ groups: [[P1]] })).toEqual({ ok: false, reason: 'busy' });
+  expect(await h.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: false, reason: 'busy' });
+  gate.resolve();
+  expect(await first).toEqual({ ok: true, staged: 1, failed: 0, refused: 0 });
+  expect(await h.loop.unstage({ groups: [[P1]] })).toEqual({ ok: true, unstaged: 1, failed: 0, refused: 0 });
+  h.loop.dispose();
+});
+
+test('commit checks in order and calls git commit only when all pass', async () => {
+  const cases: Array<[CommitRefusal, Impl, Parameters<typeof writeState>[1], boolean]> = [
+    ['too-many', {}, 'none', true],
+    ['operation', {}, 'revert', false],
+    ['no-identity', { commitIdentity: async () => false }, 'none', false],
+    ['signing', { signingOn: async () => true }, 'none', false],
+    ['conflicts', { readIndexChanges: async () => ({ conflicts: true, hidden: 0, rows: [] }) }, 'none', false],
+    ['hidden', { readIndexChanges: async () => ({ conflicts: false, hidden: 1, rows: ROWS }) }, 'none', false],
+    ['nothing-staged', { readIndexChanges: async () => ({ conflicts: false, hidden: 0, rows: [] }) }, 'none', false],
+    ['changed', { readIndexChanges: async () => ({ conflicts: false, hidden: 0, rows: ROWS.slice(1) }) }, 'none', false],
+    ['failed', { commitIndex: async () => ({ ok: false }) }, 'none', false],
+    ['failed', { readIndexChanges: async () => Promise.reject(new Error(`diff-index ${P1}`)) }, 'none', false],
+  ];
+  for (const [reason, impl, operation, truncated] of cases) {
+    const h = await writeHarness(impl, operation, truncated);
+    expect(await h.loop.commit({ message: MESSAGE, digest: DIGEST }), reason).toEqual({ ok: false, reason });
+    if (reason !== 'failed' || impl.commitIndex === undefined) expect(writes(h), reason).toEqual([]);
+    expect(h.writeNotices.map((n) => n.id), reason).toEqual(['gitCommitFailed']);
+    h.loop.dispose();
+  }
+
+  const h = await writeHarness();
+  expect(await h.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: true, commit: id('c'), detached: false });
+  expect(h.writeCalls).toEqual([['commitIdentity'], ['signingOn'], ['hasHead'], ['readOperation'], ['readIndexChanges', true], ['commitIndex', MESSAGE, false]]);
+  expect(h.writeNotices.map((n) => n.id)).toEqual(['gitCommitted']);
+  h.loop.dispose();
+});
+
+test('a merge commits without staged changes and takes git\'s message for a blank one', async () => {
+  const empty = stagedDigest([]);
+  const merge = await writeHarness({ readOperation: async () => 'merge', readIndexChanges: async () => ({ conflicts: false, hidden: 0, rows: [] }) }, 'merge');
+  expect(await merge.loop.commit({ message: ' \n\t', digest: empty })).toEqual({ ok: true, commit: id('c'), detached: false });
+  expect(writes(merge)).toEqual([['commitIndex', ' \n\t', true]]);
+  expect(await merge.loop.commit({ message: MESSAGE, digest: empty })).toMatchObject({ ok: true });
+  expect(writes(merge)[1]).toEqual(['commitIndex', MESSAGE, false]);
+  merge.loop.dispose();
+
+  // Without a merge a blank message is bad-args before any git; also when the merge ended on the host meanwhile.
+  const none = await writeHarness();
+  expect(await none.loop.commit({ message: '  ', digest: DIGEST })).toEqual({ ok: false, reason: 'bad-args' });
+  expect(none.writeCalls).toEqual([]);
+  expect(none.writeNotices).toEqual([]);
+  none.loop.dispose();
+  const ended = await writeHarness({ readOperation: async () => 'none' }, 'merge');
+  expect(await ended.loop.commit({ message: '\n', digest: DIGEST })).toEqual({ ok: false, reason: 'bad-args' });
+  expect(writes(ended)).toEqual([]);
+  ended.loop.dispose();
+});
+
+test('commit refuses with changed when the index gained a path the container did not show', async () => {
+  const extra: StagedRow = { path: enc(42), staged: 'added', index: id('e'), indexMode: F };
+  const h = await writeHarness({ readIndexChanges: async () => ({ conflicts: false, hidden: 0, rows: [...ROWS, extra] }) });
+  expect(await h.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: false, reason: 'changed' });
+  expect(writes(h)).toEqual([]);
+  h.loop.dispose();
+});
+
+test('stage, unstage and commit reject malformed arguments without git or a notification', async () => {
+  const h = await writeHarness();
+  for (const raw of [null, {}, { groups: [] }, { groups: [[PLAIN]] }, { groups: [[P1, P2, P3]] }, { groups: [[P1], [P1]] }]) {
+    expect(await h.loop.stage(raw)).toEqual({ ok: false, reason: 'bad-args' });
+    expect(await h.loop.unstage(raw)).toEqual({ ok: false, reason: 'bad-args' });
+  }
+  for (const raw of [null, { message: MESSAGE }, { message: MESSAGE, digest: 'x' }, { message: 'a\0b', digest: DIGEST }]) {
+    expect(await h.loop.commit(raw)).toEqual({ ok: false, reason: 'bad-args' });
+  }
+  expect(h.writeCalls).toEqual([]);
+  expect(h.writeNotices).toEqual([]);
+  h.loop.dispose();
+});
+
+test('stage, unstage and commit before the first state or after dispose answer no-session', async () => {
+  const h = harness({ readState: async (_ctx, seq) => writeState(seq) });
+  expect(await h.loop.stage({ groups: [[P2]] })).toEqual({ ok: false, reason: 'no-session' });
+  expect(await h.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: false, reason: 'no-session' });
+  h.loop.start();
+  await settle();
+  h.loop.dispose();
+  expect(await h.loop.unstage({ groups: [[P1]] })).toEqual({ ok: false, reason: 'no-session' });
+  expect(h.writeCalls).toEqual([]);
+
+  // Disposed while the files are checked: nothing is staged.
+  const gate = deferred<Map<string, FileKind>>();
+  const d = await writeHarness({ fileKinds: () => gate.promise });
+  const pending = d.loop.stage({ groups: [[P2]] });
+  await settle();
+  d.loop.dispose();
+  gate.resolve(new Map([[P2, 'file']]));
+  expect(await pending).toEqual({ ok: false, reason: 'no-session' });
+  expect(writes(d)).toEqual([]);
+  expect(d.writeNotices).toEqual([]);
+
+  // Disposed while HEAD is read: neither the index nor git commit runs.
+  const headGate = deferred<boolean>();
+  const c = await writeHarness({ hasHead: () => headGate.promise });
+  const committing = c.loop.commit({ message: MESSAGE, digest: DIGEST });
+  await settle();
+  c.loop.dispose();
+  headGate.resolve(true);
+  expect(await committing).toEqual({ ok: false, reason: 'no-session' });
+  expect(c.writeCalls.map(([name]) => name)).toEqual(['commitIdentity', 'signingOn', 'hasHead']);
+  expect(c.writeNotices).toEqual([]);
+});
+
+test('a write that throws logs its error name once', async () => {
+  const h = await writeHarness({
+    stagePaths: async () => Promise.reject(new TypeError(`add ${P2}`)),
+    readIndexChanges: async () => Promise.reject(new RangeError(`diff-index ${P1}`)),
+  });
+  expect(await h.loop.stage({ groups: [[P2]] })).toEqual({ ok: false, reason: 'failed' });
+  expect(await h.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: false, reason: 'failed' });
+  const lines = h.logs.filter((line) => line.startsWith('git stage') || line.startsWith('git commit'));
+  expect(lines).toEqual(['git stage: failed: TypeError', 'git commit: failed: RangeError']);
+  h.loop.dispose();
+});
+
+test('the state is read again after every write', async () => {
+  const h = await writeHarness();
+  await h.loop.stage({ groups: [[P2]] });
+  await vi.advanceTimersByTimeAsync(GIT_QUIET_MS);
+  await h.loop.unstage({ groups: [[P1]] });
+  await vi.advanceTimersByTimeAsync(GIT_QUIET_MS);
+  await h.loop.commit({ message: MESSAGE, digest: DIGEST });
+  await vi.advanceTimersByTimeAsync(GIT_QUIET_MS);
+  // Also after a refusal: the container's view was out of date.
+  await h.loop.commit({ message: MESSAGE, digest: stagedDigest([]) });
+  await vi.advanceTimersByTimeAsync(GIT_QUIET_MS);
+  expect(h.sent.map((s) => s.seq)).toEqual([1, 2, 3, 4, 5]);
+  h.loop.dispose();
+});
+
+test('notices carry counts and the short id, never the message, a path or an email', async () => {
+  const committed = commitNotice({ ok: true, commit: id('c'), detached: false }, 3);
+  expect(committed).toEqual({
+    id: 'gitCommitted',
+    severity: 'info',
+    text: `SchrodingerBuild: 컨테이너 창의 요청으로 커밋했습니다: ${id('c').slice(0, 7)}, 파일 3개. push는 호스트에서 하세요.`,
+  });
+  const detached = commitNotice({ ok: true, commit: id('c'), detached: true }, 1);
+  expect(detached.severity).toBe('warn');
+  expect(detached.text).toContain('브랜치가 아닌 HEAD(분리됨)에 커밋했습니다. 호스트에서 브랜치를 만들지 않으면 이 커밋을 잃을 수 있습니다.');
+  const reasons: CommitRefusal[] = ['too-many', 'operation', 'conflicts', 'hidden', 'nothing-staged', 'changed', 'no-identity', 'signing', 'failed', 'bad-args'];
+  const failures = reasons.map((reason) => commitNotice({ ok: false, reason }, 0));
+  for (const notice of failures) expect(notice).toMatchObject({ id: 'gitCommitFailed', severity: 'warn' });
+  expect(new Set(failures.map((n) => n.text)).size).toBe(reasons.length);
+  expect(commitNotice({ ok: false, reason: 'signing' }, 0).text).toContain('서명 커밋은 호스트에서 하세요');
+  expect(stageNotice('stage', { done: 2, failed: 0, refused: 0 })).toBeUndefined();
+  expect(stageNotice('unstage', { done: 0, failed: 0, refused: 2 })).toEqual({
+    id: 'gitStageIncomplete',
+    severity: 'warn',
+    text: 'SchrodingerBuild: 컨테이너 창의 요청 중 경로 2개를 스테이징에서 빼지 못했습니다(뺌 0개, 실패 0개, 건너뜀 2개). 목록이 바뀌었거나 컨테이너 창에서 다룰 수 없는 항목입니다.',
+  });
+  for (const notice of [committed, detached, ...failures]) expect((MESSAGE_IDS as readonly string[]).includes(notice.id)).toBe(true);
+  expect((MESSAGE_IDS as readonly string[]).includes('gitStageIncomplete')).toBe(true);
+
+  // Through the loop: the message and the paths never reach a notification.
+  const h = await writeHarness({ fileKinds: async (_ctx, paths) => new Map(paths.map((p) => [p, 'other' as FileKind] as const)) });
+  await h.loop.stage({ groups: [[P2], [P3]] });
+  await h.loop.commit({ message: MESSAGE, digest: DIGEST });
+  await h.loop.commit({ message: MESSAGE, digest: stagedDigest([]) });
+  expect(h.writeNotices).toHaveLength(3);
+  for (const { text } of h.writeNotices) {
+    expect(text).not.toContain('canary');
+    expect(text).not.toContain('@');
+    for (const path of WRITE_PATHS) expect(text).not.toContain(path);
+  }
+  h.loop.dispose();
+});
+
+test('write log lines carry counts and codes only', async () => {
+  const h = await writeHarness({
+    stagePaths: async () => Promise.reject(new Error(`add ${P2} ${MESSAGE}`)),
+    commitIdentity: async () => Promise.reject(new Error(`var ${MESSAGE}`)),
+  });
+  // P1 has nothing unstaged: refused, P2 goes to git, which throws.
+  await h.loop.stage({ groups: [[P2], [P1]] });
+  await h.loop.unstage({ groups: [[P1], [P5, P6]] });
+  await h.loop.commit({ message: MESSAGE, digest: DIGEST });
+  h.loop.dispose();
+  const ok = await writeHarness();
+  await ok.loop.commit({ message: MESSAGE, digest: DIGEST });
+  await ok.loop.stage({ groups: [[P3]] });
+  ok.loop.dispose();
+
+  const lines = [...h.logs, ...ok.logs].filter((line) => !line.startsWith('git state #'));
+  expect(lines).toContain('git stage: failed: Error');
+  // Once, with its error name (Grok review).
+  expect(lines).not.toContain('git stage: failed');
+  expect(lines).toContain('git commit: failed: Error');
+  expect(lines).toContain('git stage: done=1 failed=0 refused=0');
+  expect(lines).toContain('git unstage: done=3 failed=0 refused=0');
+  expect(lines).toContain('git commit: ok files=4 detached=false');
+  const allowed = [
+    /^git (?:stage|unstage): done=\d+ failed=\d+ refused=\d+$/,
+    /^git (?:stage|unstage): (?:no-session|bad-args|busy|operation|failed)$/,
+    /^git (?:stage|unstage|commit): failed: \w+$/,
+    /^git commit: ok files=\d+ detached=(?:true|false)$/,
+    /^git commit: [a-z-]+$/,
+  ];
+  for (const line of lines) {
+    expect(allowed.some((re) => re.test(line)), line).toBe(true);
+    expect(line).not.toContain('canary');
+    for (const path of WRITE_PATHS) expect(line).not.toContain(path);
+    expect(line).not.toContain(id('c'));
   }
 });
