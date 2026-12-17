@@ -213,7 +213,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `an intent-to-add path is not a staged row and keeps the digest equal to the status state`(`git add -N` 뒤 `rows`에 없고, `parsePorcelainV2` → `stagedRowsOf` → `stagedDigest`와 `readIndexChanges` → `stagedDigest`가 같다)
   - `commitIndex takes the message from stdin and runs no hook, editor or signing program`(`pre-commit`·`commit-msg`·`post-commit` 훅, `core.editor`, `gpg.program`을 표식 스크립트로 두고, 저장소 설정 `commit.gpgSign=true`에서도 표식 0. 커밋 메시지는 `git cat-file commit HEAD`의 본문이 입력을 기본 정리한 것)
   - `commitIndex with noEdit concludes a merge with two parents and no Conflicts lines`
-  - `commitIndex reports detached HEAD`, `commitIdentity is false without user.email`(그 저장소 설정과 `GIT_CONFIG_GLOBAL`을 빈 파일로), `signingOn reads commit.gpgSign as a bool`
+  - `commitIndex reports detached HEAD`, `commitIdentity is false with an empty user.name or with user.useConfigOnly and no user.email`(저장소 설정 `user.name ""`, 그리고 `GIT_CONFIG_GLOBAL`을 빈 파일로 두고 `user.useConfigOnly=true`. 이메일만 빼면 git이 호스트 이름으로 짐작해 성공할 수 있어 CI마다 다르다(Bugbot). `user.name ""`은 2.56·2.41 모두 128로 사전 측정), `signingOn reads commit.gpgSign as a bool`
   - `a held index.lock fails stage, unstage and commit and leaves the index`
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter sbuild-ui test test/host-git-write.test.ts` → FAIL.
 - [ ] **Step 3: 구현(`host-git.ts`).** Interfaces대로. `runGit`에 쓰기 막음을 붙이는 쓰기 전용 도우미(`runWriteGit`)를 두고, 메시지와 경로는 `input`으로만 넘긴다. `scrubbedGitEnv`가 편집기 변수 넷을 빼고 `spawnGit`이 `GIT_EDITOR=true`를 둔다("계획에서 정한 값"). 실패는 종료 코드만 보고 오류 문장을 읽지 않는다.
@@ -328,6 +328,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - [ ] **Step 1: 실패하는 시험.** `test/git-write.test.ts`(가짜 엔진과 호스트):
   - `stage settles every path before one host call and never sends an unsettled one`(`unsettled`, 저장 실패는 `unsaved`, 짝은 두 경로 한 묶음이고 한쪽이 빠지면 짝을 보내지 않음, 호스트에는 `repoRel`만)
   - `a deleted file is settled when settlePath answers absent, without deleteWorkspace`(고친 파일은 `file`만, 지운 파일은 `absent`만 확인된 것으로 본다. `deleteWorkspace`를 넘기면 작업 공간 파일을 지운다)
+  - `a rename pair is settled when its old path is absent and its new path is a file`(짝 항목은 `change: 'renamed'` 하나지만 경로마다 기대가 다르다. Bugbot)
   - `unstage sends groups without saving or settling`
   - `operation other refuses stage and commit without calling the host; merge refuses unstage`
   - `commit refuses locally: empty message (not in a merge), unreadable staged entries, truncated, conflicts`
@@ -335,7 +336,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `clear during a commit drops the answer and shows nothing for the old session`, `one write at a time in the container (busy)`
   - `commandTargets keeps each selected resource's group`, `a file URI without a group unstages the staged item of an MM file`(`git-scm-rules` 시험에)
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter sbuild-workspace test test/git-write.test.ts test/git-scm-rules.test.ts` → FAIL.
-- [ ] **Step 3: 구현(`git-write.ts`, `git-model.ts`의 `commitView`, `extension.ts`의 `GitHost`).** 확인은 `engine.settlePath({ plainRel, repoRel })`(`deleteWorkspace` 없음)이고, 항목이 지움이면 `absent`, 아니면 `file`일 때만 보낸다. 결과 읽기는 지금 `readMarkResult`처럼 자기 필드만 보고 모르는 답은 `failed`. 세대 번호로 `clear` 뒤의 답을 버린다.
+- [ ] **Step 3: 구현(`git-write.ts`, `git-model.ts`의 `commitView`, `extension.ts`의 `GitHost`).** 확인은 `engine.settlePath({ plainRel, repoRel })`(`deleteWorkspace` 없음)이고, 경로마다 기대가 있다: 지움 항목과 짝의 옛 경로(`renamedFrom`)는 `absent`, 그 밖(짝의 새 경로 포함)은 `file`일 때만 보낸다. 결과 읽기는 지금 `readMarkResult`처럼 자기 필드만 보고 모르는 답은 `failed`. 세대 번호로 `clear` 뒤의 답을 버린다.
 - [ ] **Step 4: 화면(`git-scm.ts`, `package.json`).** 명령 다섯을 등록한다(던지면 실패 값). 저장은 지금 `markResolved`처럼 열린 편집기의 `document.save()`이고, 거짓이면 그 경로는 `unsaved`. 메시지 칸을 보이고(`available`이고 작업이 `none`·`merge`일 때), 안내 문구(설계 5.8), `acceptInputCommand`와 제목줄 커밋 단추(`$(check)`). 성공하면 `inputBox.value = ''`. 코드가 칸에 글을 넣지 않는다. 메뉴: `scm/resourceState/context`의 인라인 `+`(`sbuild.change`·`sbuild.untracked`)와 `−`(`sbuild.staged`, `sbuild.git.operation != merge`), `scm/resourceGroup/context`의 "모두 스테이징"(`changes`·`untracked`)과 "모두 풀기"(`staged`). `sbuild.git.operation` 컨텍스트 키를 상태가 바뀔 때 둔다. 결과 알림은 설계 5.7·5.8 문구(한 파일이면 평문 경로, 이 창에만). 하네스용: `sbuild.git.commit`의 첫 인자 `{ message }`.
 - [ ] **Step 5: 실행해 통과를 본다.** `pnpm --filter sbuild-workspace test`, `pnpm typecheck`, `pnpm --filter sbuild-ui package` 뒤 `node scripts/check-dev-hooks.mjs`, `node scripts/test-linux.mjs`.
 - [ ] **Step 6: 문서, 판, 커밋.** `docs/extension.md`(스테이징과 커밋, 메뉴, 알림, 명령 표, 메시지 칸이 상태 DB에 남음), `plaintext-locations.md`(메시지 칸 줄, Task 8이 실측 값으로 채움). 판 0.3.43. `feat(ext-workspace): M11 Task 6 컨테이너 창의 스테이징과 커밋`.
@@ -369,10 +370,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter sbuild-ui test test/dev-queue.test.ts` → FAIL.
 - [ ] **Step 3: 구현과 큐.** 단계와 `README`의 "M11 스테이징·커밋 실측" 절(준비, 큐, 멈췄을 때 걷기: `unplantCommit`, `unlockIndex`, `config --unset`, 클론의 평문 이름 파일). 큐 넷, 모두 `{{m4Seed}}`와 `{{m4Fixture}}`:
   - `queue-01-a-c1-c5.json`(클론 a): C1, C2, C3, `plantCommit` → C4 커밋 → `markerCheck` → `unplantCommit`(C9), `hostGit push`, C5.
-  - `queue-02-a-c6-c7.json`(클론 a): C6(M4 큐 03의 갈래로 병합 충돌 → `gitAction markResolved` → 빈 메시지 커밋 → `hostHead parents 2`), C7(rebase 중, 스테이징 없음, `uiGitCall staged`, 평문 이름 파일을 호스트에서 만들어 `hostGit add` → `hidden` → 걷기, 작성자 없음, 서명), C11, C10 `secretScan`.
+  - `queue-02-a-c6-c7.json`(클론 a): C6(M4 큐 03의 갈래로 병합 충돌 → `gitAction markResolved` → 빈 메시지 커밋 → `hostHead parents 2`), C7(rebase 중, 스테이징 없음, `uiGitCall staged`, 평문 이름 파일을 호스트에서 만들어 `hostGit add` → `hidden` → 걷기, 작성자 없음, 서명), C11, C10 `secretScan`(커밋 메시지 canary가 클론의 `.git` 밖에 없음). 메시지 칸의 글이 남는 곳은 S2가 같은 편집기·같은 API(`inputBox.value`)로 쟀다(작업 공간 `state.vscdb`와 그 `-wal`만). 하네스는 제품의 메시지 칸에 글을 넣지 못하므로(UI 쪽에서 닿지 않고, `scm.acceptInput`은 입력 칸의 실제 초점이 있어야 돈다. S2) C10은 그 줄을 S2로 갈음하고 보고서에 적는다(Bugbot).
   - `queue-03-b-c8.json`(커밋 없는 클론 b): C8, C10.
   - `queue-04-c-c4.json`(push 뒤 `clone-from`으로 만든 클론 c): C4의 다른 클론 확인(`containerCheck`로 작업 공간 파일의 `sha256`).
-  - C12는 지난 큐(`scripts/e2e/m4`, `m9`, `m10`)를 그대로 다시 돌린다.
+  - C12는 지난 큐(`scripts/e2e/m4`, `m9`, `m10`)를 다시 돌린다. 호스트가 스테이징한 뒤 커밋 전에 `changes`를 기대하던 단계는 M11 뒤 "스테이징된 변경"에 가므로 고친다(Bugbot): M4 `queue-01-a-e1-e2` 단계 22(`add -A` 뒤 `changes 7` → `staged 7, changes 0`), M10 `queue-03-a-r7-r9` 단계 3(드라이버의 `git mv` 뒤 `changes 2` → `staged 2, changes 0`, 옮긴 암호문은 새 경로에서 풀리지 않아 짝이 없다). 그 밖의 단계는 커밋·병합·rebase를 마친 뒤의 0이라 그대로다. `dev-queue.test.ts`에 지난 큐에서 호스트의 `add`·`rm` 뒤 커밋 전 `gitSummary`가 `staged`를 적었는지 보는 시험을 둔다.
 - [ ] **Step 4: 실행해 통과를 본다.** `pnpm --filter sbuild-ui test`, `node --test scripts/e2e/*.test.mjs`, `pnpm --filter sbuild-ui package:dev`.
 - [ ] **Step 5: 커밋.** `feat(e2e): M11 Task 7 실측 하네스`.
 
