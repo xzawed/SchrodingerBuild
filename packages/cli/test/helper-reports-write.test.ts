@@ -175,4 +175,23 @@ describe('removeTreeNoFollow', () => {
     await expect(lstat(join(root, 'link'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await listFiles(join(root, 'outside'))).toEqual(['deep/keep2', 'keep']);
   });
+
+  // The CLI removes a reports folder on the host too. A junction is a folder reparse point that lstat
+  // reports as a link, and libuv's unlink opens it with FILE_FLAG_OPEN_REPARSE_POINT: the link goes, not its target.
+  test.runIf(win32)('on Windows a junction in the tree, or given itself, is removed as the link and its target is kept', async () => {
+    const root = await tempDir();
+    await writeFiles(join(root, 'outside'), { keep: 'k', 'deep/keep2': 'k' });
+    await writeFiles(join(root, 'tree'), { a: 'a', 'sub/b': 'b' });
+    await symlink(join(root, 'outside'), join(root, 'tree', 'sub', 'junction'), 'junction');
+
+    await removeTreeNoFollow(join(root, 'tree'));
+
+    expect(await readdir(root)).toEqual(['outside']);
+    expect(await listFiles(join(root, 'outside'))).toEqual(['deep/keep2', 'keep']);
+
+    await symlink(join(root, 'outside'), join(root, 'link'), 'junction');
+    await removeTreeNoFollow(join(root, 'link'));
+    await expect(lstat(join(root, 'link'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await listFiles(join(root, 'outside'))).toEqual(['deep/keep2', 'keep']);
+  });
 });
