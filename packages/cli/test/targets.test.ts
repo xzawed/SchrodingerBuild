@@ -351,6 +351,51 @@ describe('parseTargets', () => {
     const long = configError(withApi((t) => (t.build['k'.repeat(500)] = 1)));
     expect(long.item.length).toBeLessThan(120);
   });
+
+  test('a test section takes command and reports', () => {
+    const api = (edit: (t: Loose) => void) => parseTargets(withApi(edit)).get('api')!;
+    expect(api((t) => (t.test = { command: ['cargo', 'test'], reports: ['target/reports/*.xml'] })).test).toEqual({
+      command: ['cargo', 'test'],
+      reports: ['target/reports/*.xml'],
+    });
+    expect(api((t) => (t.test = { command: ['go', 'test', './...'] })).test).toEqual({ command: ['go', 'test', './...'], reports: [] });
+    expect(api((t) => (t.test = { command: ['pytest'], reports: [] })).test).toEqual({ command: ['pytest'], reports: [] });
+    // Without a test section the target has no test key at all, so a whole-target comparison stays as it was.
+    expect('test' in api(() => undefined)).toBe(false);
+    expect('test' in api((t) => (t.test = null))).toBe(false);
+  });
+
+  test('a test section refuses what build would refuse, with the key path', () => {
+    const cases: [edit: Parameters<typeof withApi>[0], item: string, problem: TargetsConfigError['problem']][] = [
+      [(t) => (t.test = { command: ['x'], network: false }), 'targets.api.test.network', 'unknown key'],
+      [(t) => (t.test = { command: [] }), 'targets.api.test.command', 'invalid'],
+      [(t) => (t.test = { reports: ['out'] }), 'targets.api.test.command', 'missing'],
+      [(t) => (t.test = { command: ['x', 'a\0b'] }), 'targets.api.test.command[1]', 'invalid'],
+      [(t) => (t.test = { command: ['x'], reports: ['/abs'] }), 'targets.api.test.reports[0]', 'invalid'],
+      [(t) => (t.test = { command: ['x'], reports: ['ok', 'a/../b'] }), 'targets.api.test.reports[1]', 'invalid'],
+      [(t) => (t.test = { command: ['x'], reports: [7] }), 'targets.api.test.reports[0]', 'invalid'],
+      [(t) => (t.test = { command: ['x'], reports: Array.from({ length: 65 }, (_, i) => `r${i}`) }), 'targets.api.test.reports', 'invalid'],
+      [(t) => (t.test = { command: ['x'], reports: 'out' }), 'targets.api.test.reports', 'invalid'],
+      [(t) => (t.test = []), 'targets.api.test', 'invalid'],
+      [(t) => (t.test = 'cargo test'), 'targets.api.test', 'invalid'],
+    ];
+    for (const [edit, item, problem] of cases) {
+      const err = configError(withApi(edit));
+      expect(err.item, item).toBe(item);
+      expect(err.problem, item).toBe(problem);
+    }
+  });
+
+  test('run stays required when a target has test', () => {
+    const err = configError(
+      withApi((t) => {
+        t.test = { command: ['x'] };
+        delete t.run;
+      }),
+    );
+    expect(err.item).toBe('targets.api.run');
+    expect(err.problem).toBe('missing');
+  });
 });
 
 describe('selectTarget', () => {
