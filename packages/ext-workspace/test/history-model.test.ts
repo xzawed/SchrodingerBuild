@@ -247,7 +247,7 @@ test('the history cache is separate from the state cache', async () => {
     () => {},
     new FeatureCache(),
   );
-  const changed: GitEntry = { kind: 'changed', path: enc('x.txt'), change: 'modified', head: oid(9) };
+  const changed: GitEntry = { kind: 'changed', path: enc('x.txt'), head: oid(9), headMode: '100644', index: oid(9), indexMode: '100644', unstaged: 'modified' };
   expect(gitModel.apply({ seq: 1, available: true, operation: 'none', conflictStyle: 'merge', truncated: false, entries: [changed] })).toBe(true);
   for (let k = 0; k < ids.length; k++) expect(await model.object(ids[k], `f${k}.txt`)).toEqual({ kind: 'text', text: `text ${k}\n` });
   expect(host.readObjects.mock.calls.length).toBe(calls);

@@ -14,20 +14,48 @@ import { FeatureCache, type FetchBatch, type WorkspaceFiles } from '../src/pair-
 const oid = (n: number) => n.toString(16).padStart(40, '0');
 const CIPHER = 'CIPHER:';
 
-const deleted = (plainRel: string, head: string): GitItem => ({ group: 'changes', plainRel, repoRel: `e/${plainRel}`, change: 'deleted', head });
+const F = '100644';
+/** A work-tree deletion with nothing staged: the index blob is the HEAD blob. */
+const deleted = (plainRel: string, id: string): GitItem => ({
+  group: 'changes',
+  plainRel,
+  repoRel: `e/${plainRel}`,
+  change: 'deleted',
+  head: id,
+  headMode: F,
+  index: id,
+  indexMode: F,
+});
+/** An intent-to-add file. */
 const added = (plainRel: string): GitItem => ({ group: 'changes', plainRel, repoRel: `e/${plainRel}`, change: 'added' });
-const modified = (plainRel: string, head: string): GitItem => ({ group: 'changes', plainRel, repoRel: `e/${plainRel}`, change: 'modified', head });
+const modified = (plainRel: string, id: string): GitItem => ({
+  group: 'changes',
+  plainRel,
+  repoRel: `e/${plainRel}`,
+  change: 'modified',
+  head: id,
+  headMode: F,
+  index: id,
+  indexMode: F,
+});
+const stagedItem = (plainRel: string, change: 'added' | 'deleted' | 'modified', sides: Partial<GitItem>): GitItem => ({
+  group: 'staged',
+  plainRel,
+  repoRel: `e/${plainRel}`,
+  change,
+  ...sides,
+});
 const untracked = (plainRel: string): GitItem => ({ group: 'untracked', plainRel, repoRel: `e/${plainRel}` });
 const conflict = (plainRel: string): GitItem => ({ group: 'conflicts', plainRel, repoRel: `e/${plainRel}`, code: 'UU', actions: 'merge' });
 
-test('candidates are deleted with a head and untracked or added files, in state order', () => {
+test('candidates are deleted with an index blob and untracked or added files, in state order', () => {
   const items = [
     untracked('z.txt'),
     deleted('b.txt', oid(2)),
     modified('m.txt', oid(3)),
     added('y.txt'),
     deleted('a.txt', oid(1)),
-    { group: 'changes', plainRel: 'nohead.txt', repoRel: 'e/nohead.txt', change: 'deleted' } as GitItem,
+    { group: 'changes', plainRel: 'noindex.txt', repoRel: 'e/noindex.txt', change: 'deleted' } as GitItem,
     conflict('c.txt'),
   ];
   const c = changeCandidates(items, 0);
@@ -35,6 +63,36 @@ test('candidates are deleted with a head and untracked or added files, in state 
   expect(c?.added.map((i) => i.plainRel)).toEqual(['z.txt', 'y.txt']);
   expect(changeCandidates([deleted('a.txt', oid(1)), modified('m.txt', oid(3))], 0)).toBeUndefined();
   expect(changeCandidates([untracked('z.txt')], 2)).toBeUndefined();
+});
+
+test('changes-group candidates are index-deleted items and untracked files', () => {
+  // A staged deletion and a staged new file are not candidates here (Task 5 pairs the staged group); an index-deleted
+  // item is one whatever its staged side, and the base is its index blob.
+  const items = [
+    stagedItem('s-old.txt', 'deleted', { head: oid(1), headMode: F }),
+    stagedItem('s-new.txt', 'added', { index: oid(2), indexMode: F }),
+    { group: 'changes', plainRel: 'md.txt', repoRel: 'e/md.txt', change: 'deleted', head: oid(3), headMode: F, index: oid(4), indexMode: F } as GitItem,
+    stagedItem('md.txt', 'modified', { head: oid(3), headMode: F, index: oid(4), indexMode: F }),
+    untracked('u.txt'),
+    added('ita.txt'),
+  ];
+  const c = changeCandidates(items, 0);
+  expect(c?.deleted.map((i) => `${i.group}:${i.plainRel}`)).toEqual(['changes:md.txt']);
+  expect(c?.added.map((i) => `${i.group}:${i.plainRel}`)).toEqual(['untracked:u.txt', 'changes:ita.txt']);
+  expect(changeCandidates(items.slice(0, 2), 0)).toBeUndefined();
+});
+
+test("a pair's base is the old path's index blob", () => {
+  // md.txt: HEAD oid(3), a staged edit oid(4), then deleted in the work tree; u.txt is its new name.
+  const items = [
+    stagedItem('md.txt', 'modified', { head: oid(3), headMode: F, index: oid(4), indexMode: F }),
+    { group: 'changes', plainRel: 'md.txt', repoRel: 'e/md.txt', change: 'deleted', head: oid(3), headMode: F, index: oid(4), indexMode: F } as GitItem,
+    untracked('u.txt'),
+  ];
+  const out = withPairs(items, [{ oldRel: 'md.txt', newRel: 'u.txt', percent: 90, stage: 3 }]);
+  // The staged row of md.txt stays; the changes row and the untracked file become one renamed change.
+  expect(out.map((i) => `${i.group}:${i.plainRel}:${i.change ?? ''}`)).toEqual(['staged:md.txt:modified', 'changes:u.txt:renamed']);
+  expect(out[1]?.renamedFrom).toEqual({ plainRel: 'md.txt', repoRel: 'e/md.txt', base: oid(4), percent: 90 });
 });
 
 test('undecryptable deleted or untracked entries are unseen, modified ones are not', () => {
@@ -59,10 +117,11 @@ test('withPairs replaces both items with one renamed change sorted like today', 
     plainRel: 'a/new.txt',
     repoRel: 'e/a/new.txt',
     change: 'renamed',
-    renamedFrom: { plainRel: 'z/old.txt', repoRel: 'e/z/old.txt', head: oid(7), percent: 87 },
+    renamedFrom: { plainRel: 'z/old.txt', repoRel: 'e/z/old.txt', base: oid(7), percent: 87 },
   });
   // The renamed item does not carry the old blob as its own head.
   expect(renamed?.head).toBeUndefined();
+  expect(renamed?.index).toBeUndefined();
   expect(withPairs(items, [])).toEqual([...items].sort(compareItems));
 });
 

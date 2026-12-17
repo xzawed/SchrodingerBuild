@@ -113,8 +113,24 @@ function state(
   return { seq, available: true, operation: 'none', conflictStyle: 'merge', truncated: false, entries, ...extra };
 }
 
-const changed = (plainRel: string, change: 'modified' | 'added' | 'deleted', head?: string): GitEntry =>
-  head === undefined ? { kind: 'changed', path: enc(plainRel), change } : { kind: 'changed', path: enc(plainRel), change, head };
+const F = '100644';
+const X = '100755';
+
+/**
+ * A changed entry with nothing staged (M11 shape): `added` is an intent-to-add entry, `modified` and `deleted` have
+ * their HEAD blob in the index too, so the work tree is what differs.
+ */
+function changed(plainRel: string, change: 'modified' | 'added' | 'deleted', head?: string): GitEntry {
+  if (change === 'added') return { kind: 'changed', path: enc(plainRel), unstaged: 'added' };
+  if (head === undefined) throw new Error('a tracked entry needs its blob');
+  return { kind: 'changed', path: enc(plainRel), head, headMode: F, index: head, indexMode: F, unstaged: change };
+}
+
+/** Any changed entry, its index side given as is. */
+const entry = (plainRel: string, fields: Record<string, unknown>): GitEntry => ({ kind: 'changed', path: enc(plainRel), ...fields }) as GitEntry;
+
+/** The sides an item copies from a nothing-staged entry. */
+const same = (id: string) => ({ head: id, headMode: F, index: id, indexMode: F }) as const;
 
 const untracked = (plainRel: string): GitEntry => ({ kind: 'untracked', path: enc(plainRel) });
 
@@ -196,7 +212,7 @@ test('names are decrypted and grouped into conflicts, changes and untracked', ()
     plainRel: 'src/a.txt',
     repoRel: enc('src/a.txt'),
     change: 'modified',
-    head: oid(1),
+    ...same(oid(1)),
   });
   expect(model.itemFor('new.txt')).toEqual({ group: 'changes', plainRel: 'new.txt', repoRel: enc('new.txt'), change: 'added' });
   expect(model.itemFor('old.txt')).toEqual({
@@ -204,7 +220,7 @@ test('names are decrypted and grouped into conflicts, changes and untracked', ()
     plainRel: 'old.txt',
     repoRel: enc('old.txt'),
     change: 'deleted',
-    head: oid(2),
+    ...same(oid(2)),
   });
   expect(model.itemFor('notes/u.txt')).toEqual({ group: 'untracked', plainRel: 'notes/u.txt', repoRel: enc('notes/u.txt') });
   expect(model.itemFor('dir/c.txt')).toEqual({
@@ -310,8 +326,10 @@ test('an older or malformed state is ignored', () => {
     { seq: 6 },
     { ...state(6, []), seq: -1 },
     { ...state(6, []), conflictStyle: 'fancy' },
-    state(6, [{ kind: 'changed', path: '../a', change: 'modified', head: oid(1) }]),
-    state(6, [{ kind: 'changed', path: enc('b.txt'), change: 'modified', head: 'HEAD:b.txt' }]),
+    state(6, [{ kind: 'changed', path: '../a', ...same(oid(1)), unstaged: 'modified' }]),
+    state(6, [{ kind: 'changed', path: enc('b.txt'), ...same('HEAD:b.txt'), unstaged: 'modified' }]),
+    // The M4 shape is gone (design 5.2).
+    state(6, [{ kind: 'changed', path: enc('b.txt'), change: 'modified', head: oid(1) } as unknown as GitEntry]),
     { seq: 6, available: false, reason: 'nope' },
   ];
   for (const raw of bad) expect(model.apply(raw), JSON.stringify(raw)).toBe(false);
@@ -1286,7 +1304,7 @@ test('an editor rename shows one renamed change', async () => {
       plainRel: 'b.txt',
       repoRel: enc('b.txt'),
       change: 'renamed',
-      renamedFrom: { plainRel: 'a.txt', repoRel: enc('a.txt'), head: oid(1), percent: 100 },
+      renamedFrom: { plainRel: 'a.txt', repoRel: enc('a.txt'), base: oid(1), percent: 100 },
     },
   ]);
   expect(model.summary()).toMatchObject({ seq: 1, available: true, changes: 1, untracked: 0, renamed: 1 });
@@ -1635,4 +1653,185 @@ test('clear during pairing shows nothing from the old session', async () => {
   expect(model.items()).toEqual([]);
   expect(onChange).not.toHaveBeenCalled();
   expect(features.get(blobKey(oid(1), 'a.txt'))).toBeUndefined();
+});
+
+// ---- M11: staged and changes groups -------------------------------------------------------------
+
+test('an entry yields a staged item, a changes item or both', async () => {
+  const { model } = setup();
+  model.apply(
+    state(1, [
+      entry('mm.txt', { head: oid(1), headMode: F, index: oid(2), indexMode: F, staged: 'modified', unstaged: 'modified' }),
+      entry('a-dot.txt', { index: oid(3), indexMode: F, staged: 'added' }),
+      entry('dot-a.txt', { unstaged: 'added' }),
+      entry('d-dot.txt', { head: oid(4), headMode: F, staged: 'deleted' }),
+      entry('dot-d.txt', { ...same(oid(5)), unstaged: 'deleted' }),
+    ]),
+  );
+  await model.settled();
+  expect(model.items().map((i) => [i.group, i.plainRel, i.change])).toEqual([
+    ['staged', 'a-dot.txt', 'added'],
+    ['staged', 'd-dot.txt', 'deleted'],
+    ['staged', 'mm.txt', 'modified'],
+    ['changes', 'dot-a.txt', 'added'],
+    ['changes', 'dot-d.txt', 'deleted'],
+    ['changes', 'mm.txt', 'modified'],
+  ]);
+  const sides = { head: oid(1), headMode: F, index: oid(2), indexMode: F };
+  expect(model.itemFor('mm.txt', ['staged'])).toEqual({ group: 'staged', plainRel: 'mm.txt', repoRel: enc('mm.txt'), change: 'modified', ...sides });
+  expect(model.itemFor('mm.txt', ['changes'])).toEqual({ group: 'changes', plainRel: 'mm.txt', repoRel: enc('mm.txt'), change: 'modified', ...sides });
+  expect(model.itemFor('a-dot.txt', ['changes'])).toBeUndefined();
+  expect(model.itemFor('a-dot.txt')).toEqual({ group: 'staged', plainRel: 'a-dot.txt', repoRel: enc('a-dot.txt'), change: 'added', index: oid(3), indexMode: F });
+  expect(model.itemFor('dot-a.txt')).toEqual({ group: 'changes', plainRel: 'dot-a.txt', repoRel: enc('dot-a.txt'), change: 'added' });
+  expect(model.itemFor('d-dot.txt')).toEqual({ group: 'staged', plainRel: 'd-dot.txt', repoRel: enc('d-dot.txt'), change: 'deleted', head: oid(4), headMode: F });
+});
+
+test('nothing staged shows the same list as before', async () => {
+  const { model } = setup();
+  model.apply(
+    state(1, [
+      changed('m.txt', 'modified', oid(1)),
+      changed('d.txt', 'deleted', oid(2)),
+      changed('n.txt', 'added'),
+      untracked('u.txt'),
+      conflict('c.txt', 'UU', 3),
+    ]),
+  );
+  await model.settled();
+  // The same groups, items and order as M4; the base of each comparison is the index, which is HEAD here.
+  expect(model.items().map((i) => [i.group, i.plainRel, i.change, i.index])).toEqual([
+    ['conflicts', 'c.txt', undefined, undefined],
+    ['changes', 'd.txt', 'deleted', oid(2)],
+    ['changes', 'm.txt', 'modified', oid(1)],
+    ['changes', 'n.txt', 'added', undefined],
+    ['untracked', 'u.txt', undefined, undefined],
+  ]);
+  expect(model.summary()).toMatchObject({ conflicts: 1, staged: 0, changes: 3, untracked: 1 });
+});
+
+test('names serves the index blob at its own path and not at another', async () => {
+  const { model, blobs, engine } = setup();
+  blobs.set(oid(2), cipher('index text'));
+  model.apply(
+    state(1, [
+      entry('a.txt', { head: oid(1), headMode: F, index: oid(2), indexMode: F, staged: 'modified' }),
+      changed('b.txt', 'modified', oid(3)),
+    ]),
+  );
+  expect(model.names(oid(1), 'a.txt')).toBe(true);
+  expect(model.names(oid(2), 'a.txt')).toBe(true);
+  expect(model.names(oid(2), 'b.txt')).toBe(false);
+  expect(await model.object(oid(2), 'a.txt')).toEqual({ kind: 'text', text: 'index text' });
+  expect(engine.readGitObject).toHaveBeenLastCalledWith(cipher('index text'), 'a.txt');
+  expect(await model.object(oid(2), 'b.txt')).toEqual({ kind: 'gone' });
+});
+
+test('a changes-group pair keeps its old path index blob named', async () => {
+  const { model, blobs, files } = setup();
+  // a.txt: a staged edit (HEAD oid(1) -> index oid(2)), then deleted in the work tree; b.txt holds the index text.
+  blobs.set(oid(2), cipher(textLines('a', 20)));
+  files.set('b.txt', Buffer.from(textLines('a', 20)));
+  model.apply(
+    state(1, [
+      entry('a.txt', { head: oid(1), headMode: F, index: oid(2), indexMode: F, staged: 'modified', unstaged: 'deleted' }),
+      untracked('b.txt'),
+    ]),
+  );
+  await model.settled();
+  expect(model.items().map((i) => [i.group, i.plainRel, i.change])).toEqual([
+    ['staged', 'a.txt', 'modified'],
+    ['changes', 'b.txt', 'renamed'],
+  ]);
+  expect(model.itemFor('b.txt', ['changes'])?.renamedFrom).toEqual({ plainRel: 'a.txt', repoRel: enc('a.txt'), base: oid(2), percent: 100 });
+  expect(model.names(oid(2), 'a.txt')).toBe(true);
+  expect(await model.object(oid(2), 'a.txt')).toEqual({ kind: 'text', text: textLines('a', 20) });
+  expect(model.names(oid(2), 'b.txt')).toBe(false);
+});
+
+test('a mode-only staged change shows as modified with both modes', () => {
+  const { model } = setup();
+  model.apply(state(1, [entry('run.sh', { head: oid(1), headMode: F, index: oid(1), indexMode: X, staged: 'modified' })]));
+  expect(model.itemFor('run.sh')).toEqual({
+    group: 'staged',
+    plainRel: 'run.sh',
+    repoRel: enc('run.sh'),
+    change: 'modified',
+    head: oid(1),
+    headMode: F,
+    index: oid(1),
+    indexMode: X,
+  });
+});
+
+test('prune keeps head and index texts of both items of a path', async () => {
+  const { model, host, blobs } = setup();
+  blobs.set(oid(1), cipher('head'));
+  blobs.set(oid(2), cipher('index'));
+  const mm = entry('a.txt', { head: oid(1), headMode: F, index: oid(2), indexMode: F, staged: 'modified', unstaged: 'modified' });
+  model.apply(state(1, [mm]));
+  await model.object(oid(1), 'a.txt');
+  await model.object(oid(2), 'a.txt');
+  const reads = host.readObjects.mock.calls.length;
+  model.apply(state(2, [mm, untracked('u.txt')]));
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'text', text: 'head' });
+  expect(await model.object(oid(2), 'a.txt')).toEqual({ kind: 'text', text: 'index' });
+  expect(host.readObjects.mock.calls.length).toBe(reads);
+  // Unstaged again (index back to HEAD): the index text is no longer named and is dropped.
+  model.apply(state(3, [changed('a.txt', 'modified', oid(1))]));
+  model.apply(state(4, [mm]));
+  expect(await model.object(oid(2), 'a.txt')).toEqual({ kind: 'text', text: 'index' });
+  expect(host.readObjects.mock.calls.length).toBe(reads + 1);
+});
+
+test('itemFor with groups picks the first listed group that has the path', () => {
+  const { model } = setup();
+  model.apply(
+    state(1, [
+      entry('mm.txt', { head: oid(1), headMode: F, index: oid(2), indexMode: F, staged: 'modified', unstaged: 'modified' }),
+      entry('s.txt', { head: oid(3), headMode: F, index: oid(4), indexMode: F, staged: 'modified' }),
+      untracked('u.txt'),
+      conflict('c.txt', 'UU', 5),
+    ]),
+  );
+  expect(model.itemFor('mm.txt', ['staged', 'changes'])?.group).toBe('staged');
+  expect(model.itemFor('mm.txt', ['changes', 'staged'])?.group).toBe('changes');
+  expect(model.itemFor('s.txt', ['changes', 'untracked'])).toBeUndefined();
+  expect(model.itemFor('s.txt', ['changes', 'staged'])?.group).toBe('staged');
+  // Without groups: the open order, changes before staged (plan, "기본 묶음").
+  expect(model.itemFor('mm.txt')?.group).toBe('changes');
+  expect(model.itemFor('s.txt')?.group).toBe('staged');
+  expect(model.itemFor('u.txt')?.group).toBe('untracked');
+  expect(model.itemFor('c.txt')?.group).toBe('conflicts');
+  expect(model.itemFor('c.txt', ['staged', 'changes'])).toBeUndefined();
+});
+
+test('summary counts staged items', async () => {
+  const { model } = setup();
+  model.apply(
+    state(1, [
+      entry('mm.txt', { head: oid(1), headMode: F, index: oid(2), indexMode: F, staged: 'modified', unstaged: 'modified' }),
+      entry('a.txt', { index: oid(3), indexMode: F, staged: 'added' }),
+      changed('m.txt', 'modified', oid(4)),
+      untracked('u.txt'),
+    ]),
+  );
+  expect(model.summary()).toMatchObject({ staged: 2, changes: 2, untracked: 1, conflicts: 0, renamed: 0 });
+});
+
+test('staged entries whose names do not decrypt or repeat a path are counted apart', () => {
+  const { model } = setup();
+  model.apply(
+    state(1, [
+      { kind: 'changed', path: 'not-a-name', index: oid(1), indexMode: F, staged: 'added' } as GitEntry,
+      { kind: 'changed', path: 'not-a-name-either', ...same(oid(2)), unstaged: 'modified' } as GitEntry,
+      entry('s.txt', { index: oid(3), indexMode: F, staged: 'added' }),
+      // The same plaintext path twice (a hostile state): conflicts are listed first, so the staged one is counted.
+      conflict('t.txt', 'AA', 10),
+      { kind: 'changed', path: enc('t.txt'), index: oid(4), indexMode: F, staged: 'added' } as GitEntry,
+    ]),
+  );
+  expect(model.status().unreadable).toBe(3);
+  expect(model.stagedHidden()).toBe(2);
+  model.apply(state(2, [entry('s.txt', { index: oid(3), indexMode: F, staged: 'added' })]));
+  expect(model.stagedHidden()).toBe(0);
 });

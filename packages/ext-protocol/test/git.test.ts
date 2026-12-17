@@ -27,6 +27,18 @@ const sha256 = (c: string) => c.repeat(64);
 
 const base = { seq: 1, available: true, operation: 'merge', conflictStyle: 'diff3', truncated: false };
 const state = (entries: unknown[]) => ({ ...base, entries });
+/** A changed entry with nothing staged whose work tree differs from the index (M11 shape). */
+const worktree = (path: string, unstaged: 'modified' | 'deleted', head: string) => ({
+  kind: 'changed',
+  path,
+  head,
+  headMode: '100644',
+  index: head,
+  indexMode: '100644',
+  unstaged,
+});
+/** An intent-to-add entry (`git add -N`): in neither HEAD nor the index. */
+const intentToAdd = (path: string) => ({ kind: 'changed', path, unstaged: 'added' });
 
 test('constants carry the plan values', () => {
   expect(WS.gitState).toBe('sbuild.ws.gitState');
@@ -89,7 +101,7 @@ test('a truncated state is accepted', () => {
 test('a valid available state round-trips as a copy and drops unknown fields', () => {
   const raw = {
     ...state([
-      { kind: 'changed', path: 'a/b.ts', change: 'modified', head: sha1('1'), extra: 1 },
+      { ...worktree('a/b.ts', 'modified', sha1('1')), extra: 1 },
       { kind: 'untracked', path: 'n.txt' },
     ]),
     junk: true,
@@ -97,7 +109,7 @@ test('a valid available state round-trips as a copy and drops unknown fields', (
   const parsed = parseGitState(raw);
   expect(parsed).toEqual(
     state([
-      { kind: 'changed', path: 'a/b.ts', change: 'modified', head: sha1('1') },
+      worktree('a/b.ts', 'modified', sha1('1')),
       { kind: 'untracked', path: 'n.txt' },
     ]),
   );
@@ -110,28 +122,27 @@ test('a valid available state round-trips as a copy and drops unknown fields', (
   expect(parseGitState('x')).toBeUndefined();
 });
 
-test('changed entries carry head unless added', () => {
+test('an entry without staged or unstaged is refused', () => {
   const h = sha1('1');
+  // The M4 shape (change and head only) is gone: both extensions always run the same version (design 5.2).
   for (const entry of [
     { kind: 'changed', path: 'a', change: 'modified', head: h },
     { kind: 'changed', path: 'a', change: 'deleted', head: h },
     { kind: 'changed', path: 'a', change: 'added' },
+    { kind: 'changed', path: 'a' },
+    { kind: 'changed', path: 'a', head: h, headMode: '100644', index: h, indexMode: '100644' },
   ]) {
-    expect(parseGitState(state([entry]))).toEqual(state([entry]));
+    expect(parseGitState(state([entry])), JSON.stringify(entry)).toBeUndefined();
   }
-  expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'modified' }]))).toBeUndefined();
-  expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'deleted' }]))).toBeUndefined();
-  expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'added', head: h }]))).toBeUndefined();
-  expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'renamed', head: h }]))).toBeUndefined();
+  // A change field next to the M11 fields is dropped like any other unknown field.
+  expect(parseGitState(state([{ ...intentToAdd('a'), change: 'added' }]))).toEqual(state([intentToAdd('a')]));
+  expect(parseGitState(state([{ ...worktree('a', 'deleted', h), change: 'deleted' }]))).toEqual(state([worktree('a', 'deleted', h)]));
 });
 
 test('one state uses one object id length', () => {
-  const mixed = state([
-    { kind: 'changed', path: 'a', change: 'modified', head: sha1('1') },
-    { kind: 'changed', path: 'b', change: 'modified', head: sha256('2') },
-  ]);
+  const mixed = state([worktree('a', 'modified', sha1('1')), worktree('b', 'modified', sha256('2'))]);
   expect(parseGitState(mixed)).toBeUndefined();
-  const ok256 = state([{ kind: 'changed', path: 'b', change: 'modified', head: sha256('2') }]);
+  const ok256 = state([worktree('b', 'modified', sha256('2'))]);
   expect(parseGitState(ok256)).toEqual(ok256);
   const mixedUnmerged = state([{ kind: 'unmerged', path: 'a', code: 'UU', base: sha1('1'), ours: sha256('2'), theirs: sha1('3') }]);
   expect(parseGitState(mixedUnmerged)).toBeUndefined();
@@ -167,10 +178,7 @@ test('the same path twice in one kind is rejected', () => {
   expect(parseGitState(state([{ kind: 'untracked', path: 'a' }, { kind: 'untracked', path: 'a' }]))).toBeUndefined();
   expect(
     parseGitState(
-      state([
-        { kind: 'changed', path: 'a', change: 'deleted', head: h },
-        { kind: 'changed', path: 'a', change: 'added' },
-      ]),
+      state([worktree('a', 'deleted', h), intentToAdd('a')]),
     ),
   ).toBeUndefined();
   expect(
@@ -183,7 +191,7 @@ test('the same path twice in one kind is rejected', () => {
   ).toBeUndefined();
   // git rm --cached reports a deletion and an untracked file for one path.
   const crossKind = state([
-    { kind: 'changed', path: 'a', change: 'deleted', head: h },
+    { kind: 'changed', path: 'a', head: h, headMode: '100644', staged: 'deleted' },
     { kind: 'untracked', path: 'a' },
   ]);
   expect(parseGitState(crossKind)).toEqual(crossKind);
@@ -257,33 +265,23 @@ test('validators never throw and read only own fields', () => {
   expect(parseGitState(Object.create({ seq: 1, available: false, reason: 'failed' }))).toBeUndefined();
   expect(parseReadObjectsArgs(Object.create({ ids: [sha1('a')] }))).toBeUndefined();
   expect(parseMarkResolvedArgs(Object.create({ paths: ['a'] }))).toBeUndefined();
-  const inheritedHead = Object.create({ head: sha1('1') });
-  Object.assign(inheritedHead, { kind: 'changed', path: 'a', change: 'added' });
-  // The inherited head is invisible, so this is a plain added entry; as a modified entry it lacks its head.
-  expect(parseGitState(state([inheritedHead]))).toEqual(state([{ kind: 'changed', path: 'a', change: 'added' }]));
-  inheritedHead.change = 'modified';
+  const inheritedHead = Object.create({ head: sha1('1'), headMode: '100644' });
+  Object.assign(inheritedHead, { kind: 'changed', path: 'a', unstaged: 'added' });
+  // The inherited head is invisible, so this is a plain intent-to-add entry; as a staged deletion it lacks its head.
+  expect(parseGitState(state([inheritedHead]))).toEqual(state([intentToAdd('a')]));
+  delete inheritedHead.unstaged;
+  inheritedHead.staged = 'deleted';
   expect(parseGitState(state([inheritedHead]))).toBeUndefined();
 });
 
 // ---- M11: the index side of changed entries, staged digest, write command arguments ----
-
-test('an entry with only change and head still parses', () => {
-  const h = sha1('1');
-  const entries = [
-    { kind: 'changed', path: 'a', change: 'modified', head: h },
-    { kind: 'changed', path: 'b', change: 'deleted', head: h },
-    { kind: 'changed', path: 'c', change: 'added' },
-  ];
-  expect(parseGitState(state(entries))).toEqual(state(entries));
-});
 
 test('changed entries accept only the documented head/index/staged/unstaged combinations', () => {
   const H = sha1('1');
   const I = sha1('2');
   const F = '100644';
   const X = '100755';
-  /** change follows the current HEAD-to-work-tree rule: added without head, otherwise with head. */
-  const entry = (fields: Record<string, unknown>) => ({ kind: 'changed', path: 'p', change: fields.head === undefined ? 'added' : 'modified', ...fields });
+  const entry = (fields: Record<string, unknown>) => ({ kind: 'changed', path: 'p', ...fields });
   const accepted: Array<[string, Record<string, unknown>]> = [
     ['A.', { staged: 'added', index: I, indexMode: F }],
     ['AM', { staged: 'added', unstaged: 'modified', index: I, indexMode: F }],
@@ -303,6 +301,7 @@ test('changed entries accept only the documented head/index/staged/unstaged comb
     expect(parseGitState(raw), name).toEqual(raw);
   }
   const refused: Array<[string, Record<string, unknown>]> = [
+    ['nothing at all', {}],
     ['index without staged or unstaged', { head: H, headMode: F, index: H, indexMode: F }],
     ['staged added with head', { staged: 'added', head: H, headMode: F, index: I, indexMode: F }],
     ['staged added without index', { staged: 'added' }],
@@ -332,27 +331,25 @@ test('changed entries accept only the documented head/index/staged/unstaged comb
   expect(
     parseGitState(
       state([
-        { kind: 'changed', path: 'a', change: 'modified', head: H, headMode: F, index: H, indexMode: F, unstaged: 'modified' },
-        { kind: 'changed', path: 'b', change: 'added', staged: 'added', index: sha256('2'), indexMode: F },
+        { kind: 'changed', path: 'a', head: H, headMode: F, index: H, indexMode: F, unstaged: 'modified' },
+        { kind: 'changed', path: 'b', staged: 'added', index: sha256('2'), indexMode: F },
       ]),
     ),
   ).toBeUndefined();
-  expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'modified', staged: 'modified', head: H, headMode: F, index: sha256('2'), indexMode: F }]))).toBeUndefined();
-  // The current change rule still applies: modified needs its head.
-  expect(parseGitState(state([{ kind: 'changed', path: 'p', change: 'modified', staged: 'added', index: I, indexMode: F }]))).toBeUndefined();
+  expect(parseGitState(state([{ kind: 'changed', path: 'a', staged: 'modified', head: H, headMode: F, index: sha256('2'), indexMode: F }]))).toBeUndefined();
   // Inherited index fields do not count.
   const inherited = Object.create({ staged: 'added', index: I, indexMode: F });
-  Object.assign(inherited, { kind: 'changed', path: 'p', change: 'added' });
-  expect(parseGitState(state([inherited]))).toEqual(state([{ kind: 'changed', path: 'p', change: 'added' }]));
+  Object.assign(inherited, { kind: 'changed', path: 'p', unstaged: 'added' });
+  expect(parseGitState(state([inherited]))).toEqual(state([intentToAdd('p')]));
 });
 
 test('stagedRowsOf takes changed entries with a staged side only', () => {
   const H = sha1('1');
   const I = sha1('2');
   const rows = stagedRowsOf([
-    { kind: 'changed', path: 'a', change: 'added', staged: 'added', index: I, indexMode: '100644' },
-    { kind: 'changed', path: 'b', change: 'modified', head: H, headMode: '100644', index: H, indexMode: '100644', unstaged: 'modified' },
-    { kind: 'changed', path: 'c', change: 'deleted', head: H, headMode: '100755', staged: 'deleted' },
+    { kind: 'changed', path: 'a', staged: 'added', index: I, indexMode: '100644' },
+    { kind: 'changed', path: 'b', head: H, headMode: '100644', index: H, indexMode: '100644', unstaged: 'modified' },
+    { kind: 'changed', path: 'c', head: H, headMode: '100755', staged: 'deleted' },
     { kind: 'untracked', path: 'd' },
     { kind: 'unmerged', path: 'e', code: 'DD', base: H },
   ]);
@@ -472,5 +469,5 @@ test('the M11 validators never throw and read only own fields', () => {
   expect(parseCommitArgs(proxy)).toBeUndefined();
   expect(parseCommitArgs({ get message() { return boom(); }, digest: 'ab'.repeat(32) })).toBeUndefined();
   expect(parseCommitArgs(Object.create({ message: 'm', digest: 'ab'.repeat(32) }))).toBeUndefined();
-  expect(parseGitState(state([{ kind: 'changed', path: 'a', change: 'added', get staged() { return boom(); } }]))).toBeUndefined();
+  expect(parseGitState(state([{ kind: 'changed', path: 'a', index: sha1('1'), indexMode: '100644', get staged() { return boom(); } }]))).toBeUndefined();
 });

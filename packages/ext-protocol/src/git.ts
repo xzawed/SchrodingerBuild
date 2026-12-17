@@ -49,12 +49,11 @@ export type FileMode = '100644' | '100755';
 /**
  * A changed entry (M11): `head`/`index` are the blob ids in HEAD and in the index, each with its mode, present only
  * when the path is in that tree. `staged` compares HEAD with the index, `unstaged` the index with the work tree; at
- * least one is set. `change` (HEAD to work tree) stays until the container reads the index side.
+ * least one is set.
  */
 export type ChangedEntry = {
   kind: 'changed';
   path: string;
-  change: 'modified' | 'added' | 'deleted';
   head?: string;
   headMode?: FileMode;
   index?: string;
@@ -188,7 +187,6 @@ const oneOf = <T extends string>(set: readonly T[], v: unknown): v is T => typeo
 const OPERATIONS = ['none', 'merge', 'rebase', 'cherry-pick', 'revert'] as const;
 const STYLES = ['merge', 'diff3', 'zdiff3'] as const;
 const REASONS = ['no-git', 'git-too-old', 'not-a-repo', 'hooks-folder', 'failed'] as const;
-const CHANGES = ['modified', 'added', 'deleted'] as const;
 const SIDE_CHANGES = ['added', 'modified', 'deleted'] as const;
 const FILE_MODES = ['100644', '100755'] as const;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -214,13 +212,9 @@ function parseEntry(raw: unknown, ids: string[]): GitEntry | undefined {
     case 'untracked':
       return { kind: 'untracked', path };
     case 'changed': {
-      const change = field(raw, 'change');
       const head = field(raw, 'head');
-      if (!oneOf(CHANGES, change)) return undefined;
-      const entry: ChangedEntry = { kind: 'changed', path, change };
-      if (change === 'added') {
-        if (head !== undefined) return undefined;
-      } else {
+      const entry: ChangedEntry = { kind: 'changed', path };
+      if (head !== undefined) {
         if (!isObjectId(head)) return undefined;
         ids.push(head);
         entry.head = head;
@@ -249,10 +243,10 @@ function parseEntry(raw: unknown, ids: string[]): GitEntry | undefined {
 }
 
 /**
- * The M11 fields of a changed entry, checked against `entry.head`, copied into `entry` when valid. An entry without
- * any of them is an M4 entry (`change` and `head` only) and passes. Design 5.2: `staged: added` has an index and no
- * head, `modified` both (and something differs), `deleted` only the head; without `staged`, head and index are the
- * same blob and mode, or both absent for an intent-to-add entry. `unstaged: modified/deleted` needs the index.
+ * The index side of a changed entry, checked against `entry.head`, copied into `entry` when valid. Design 5.2:
+ * `staged` or `unstaged` is set; `staged: added` has an index and no head, `modified` both (and something differs),
+ * `deleted` only the head; without `staged`, head and index are the same blob and mode, or both absent for an
+ * intent-to-add entry. `unstaged: modified/deleted` needs the index.
  */
 function indexSide(raw: Record<string, unknown>, entry: ChangedEntry, ids: string[]): boolean {
   const index = field(raw, 'index');
@@ -260,7 +254,6 @@ function indexSide(raw: Record<string, unknown>, entry: ChangedEntry, ids: strin
   const indexMode = field(raw, 'indexMode');
   const staged = field(raw, 'staged');
   const unstaged = field(raw, 'unstaged');
-  if ([index, headMode, indexMode, staged, unstaged].every((v) => v === undefined)) return true;
   if (index !== undefined && !isObjectId(index)) return false;
   if (staged !== undefined && !oneOf(SIDE_CHANGES, staged)) return false;
   if (unstaged !== undefined && !oneOf(SIDE_CHANGES, unstaged)) return false;

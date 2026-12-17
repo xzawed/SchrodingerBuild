@@ -13,7 +13,7 @@ const F = '100644';
 const X = '100755';
 /** A tracked file whose index matches HEAD: only the work tree differs. */
 const wt = (path: string, head: string, unstaged: 'modified' | 'deleted' = 'modified', mode = F) =>
-  ({ kind: 'changed', path, change: unstaged === 'deleted' ? 'deleted' : 'modified', head, headMode: mode, index: head, indexMode: mode, unstaged }) as const;
+  ({ kind: 'changed', path, head, headMode: mode, index: head, indexMode: mode, unstaged }) as const;
 
 /** `git status --porcelain=v2 -z` output: every record ends with NUL. */
 const z = (...records: string[]) => Buffer.from(records.map((r) => `${r}\0`).join(''), 'utf8');
@@ -71,12 +71,12 @@ test('added, deleted and modified come from the HEAD object and XY', () => {
     ordinary('.M', D, D, 'mode-changed-worktree', '100644 100644 100755'),
   );
   expect(parsePorcelainV2(out).entries).toEqual([
-    { kind: 'changed', path: 'added', change: 'added', index: A, indexMode: F, staged: 'added' },
-    { kind: 'changed', path: 'added-modified', change: 'added', index: A, indexMode: F, staged: 'added', unstaged: 'modified' },
-    { kind: 'changed', path: 'added-then-deleted', change: 'added', index: A, indexMode: F, staged: 'added', unstaged: 'deleted' },
+    { kind: 'changed', path: 'added', index: A, indexMode: F, staged: 'added' },
+    { kind: 'changed', path: 'added-modified', index: A, indexMode: F, staged: 'added', unstaged: 'modified' },
+    { kind: 'changed', path: 'added-then-deleted', index: A, indexMode: F, staged: 'added', unstaged: 'deleted' },
     wt('deleted-worktree', B, 'deleted'),
-    { kind: 'changed', path: 'deleted-index', change: 'deleted', head: C, headMode: F, staged: 'deleted' },
-    { kind: 'changed', path: 'modified-index', change: 'modified', head: A, headMode: F, index: B, indexMode: F, staged: 'modified' },
+    { kind: 'changed', path: 'deleted-index', head: C, headMode: F, staged: 'deleted' },
+    { kind: 'changed', path: 'modified-index', head: A, headMode: F, index: B, indexMode: F, staged: 'modified' },
     wt('modified-worktree', A),
     wt('mode-changed-worktree', D),
   ]);
@@ -85,22 +85,22 @@ test('added, deleted and modified come from the HEAD object and XY', () => {
 test('porcelain XY keeps the index side and the index id', () => {
   const cases: Array<[string, string, string, string, Record<string, unknown>]> = [
     // [XY, modes, hH, hI, expected entry fields beyond kind and path]
-    ['M.', `${F} ${F} ${F}`, A, B, { change: 'modified', head: A, headMode: F, index: B, indexMode: F, staged: 'modified' }],
-    ['.M', `${F} ${F} ${F}`, A, A, { change: 'modified', head: A, headMode: F, index: A, indexMode: F, unstaged: 'modified' }],
-    ['MM', `${F} ${F} ${F}`, A, B, { change: 'modified', head: A, headMode: F, index: B, indexMode: F, staged: 'modified', unstaged: 'modified' }],
-    ['MD', `${F} ${F} 000000`, A, B, { change: 'deleted', head: A, headMode: F, index: B, indexMode: F, staged: 'modified', unstaged: 'deleted' }],
-    ['A.', `000000 ${F} ${F}`, Z, B, { change: 'added', index: B, indexMode: F, staged: 'added' }],
-    ['AM', `000000 ${F} ${F}`, Z, B, { change: 'added', index: B, indexMode: F, staged: 'added', unstaged: 'modified' }],
-    ['AD', `000000 ${F} 000000`, Z, B, { change: 'added', index: B, indexMode: F, staged: 'added', unstaged: 'deleted' }],
-    ['D.', `${F} 000000 000000`, A, Z, { change: 'deleted', head: A, headMode: F, staged: 'deleted' }],
-    ['.D', `${F} ${F} 000000`, A, A, { change: 'deleted', head: A, headMode: F, index: A, indexMode: F, unstaged: 'deleted' }],
+    ['M.', `${F} ${F} ${F}`, A, B, { head: A, headMode: F, index: B, indexMode: F, staged: 'modified' }],
+    ['.M', `${F} ${F} ${F}`, A, A, { head: A, headMode: F, index: A, indexMode: F, unstaged: 'modified' }],
+    ['MM', `${F} ${F} ${F}`, A, B, { head: A, headMode: F, index: B, indexMode: F, staged: 'modified', unstaged: 'modified' }],
+    ['MD', `${F} ${F} 000000`, A, B, { head: A, headMode: F, index: B, indexMode: F, staged: 'modified', unstaged: 'deleted' }],
+    ['A.', `000000 ${F} ${F}`, Z, B, { index: B, indexMode: F, staged: 'added' }],
+    ['AM', `000000 ${F} ${F}`, Z, B, { index: B, indexMode: F, staged: 'added', unstaged: 'modified' }],
+    ['AD', `000000 ${F} 000000`, Z, B, { index: B, indexMode: F, staged: 'added', unstaged: 'deleted' }],
+    ['D.', `${F} 000000 000000`, A, Z, { head: A, headMode: F, staged: 'deleted' }],
+    ['.D', `${F} ${F} 000000`, A, A, { head: A, headMode: F, index: A, indexMode: F, unstaged: 'deleted' }],
     // Intent to add (`git add -N`): neither in HEAD nor in the index (S1: mI 000000, hI 0).
-    ['.A', `000000 000000 ${F}`, Z, Z, { change: 'added', unstaged: 'added' }],
+    ['.A', `000000 000000 ${F}`, Z, Z, { unstaged: 'added' }],
     // `T` (a type change) comes only with a link or gitlink mode, which is skipped before ("submodule and symlink entries are skipped and counted").
     // The exec bit alone, staged: the same blob, another mode (S1, git 2.56 on Windows).
-    ['M.', `${F} ${X} ${X}`, A, A, { change: 'modified', head: A, headMode: F, index: A, indexMode: X, staged: 'modified' }],
+    ['M.', `${F} ${X} ${X}`, A, A, { head: A, headMode: F, index: A, indexMode: X, staged: 'modified' }],
     // The same on a Linux host, where the work tree keeps the old mode (S1, git 2.41).
-    ['MM', `${F} ${X} ${F}`, A, A, { change: 'modified', head: A, headMode: F, index: A, indexMode: X, staged: 'modified', unstaged: 'modified' }],
+    ['MM', `${F} ${X} ${F}`, A, A, { head: A, headMode: F, index: A, indexMode: X, staged: 'modified', unstaged: 'modified' }],
   ];
   for (const [xy, modes, hH, hI, want] of cases) {
     const parsed = parsePorcelainV2(z(ordinary(xy, hH, hI, 'p', modes)));
@@ -112,8 +112,8 @@ test('porcelain XY keeps the index side and the index id', () => {
 
 test('rename and copy records split as design 5.2 says', () => {
   const two = (xy: string, score: string, modes: string, hH: string, hI: string) => [`2 ${xy} N... ${modes} ${hH} ${hI} ${score} new`, 'old'];
-  const old = { kind: 'changed', path: 'old', change: 'deleted', head: A, headMode: F, staged: 'deleted' };
-  const added = { kind: 'changed', path: 'new', change: 'added', index: B, indexMode: F, staged: 'added' };
+  const old = { kind: 'changed', path: 'old', head: A, headMode: F, staged: 'deleted' };
+  const added = { kind: 'changed', path: 'new', index: B, indexMode: F, staged: 'added' };
   const cases: Array<[string[], unknown[]]> = [
     [two('R.', 'R90', `${F} ${F} ${F}`, A, B), [old, added]],
     [two('RM', 'R90', `${F} ${F} ${F}`, A, B), [old, { ...added, unstaged: 'modified' }]],
@@ -155,8 +155,8 @@ test('a rename record becomes a delete and an add', () => {
     skipped: 0,
     truncated: false,
     entries: [
-      { kind: 'changed', path: 'old/name', change: 'deleted', head: A, headMode: F, staged: 'deleted' },
-      { kind: 'changed', path: 'new/name', change: 'added', index: A, indexMode: F, staged: 'added' },
+      { kind: 'changed', path: 'old/name', head: A, headMode: F, staged: 'deleted' },
+      { kind: 'changed', path: 'new/name', index: A, indexMode: F, staged: 'added' },
       wt('other', B),
     ],
   });
@@ -164,7 +164,7 @@ test('a rename record becomes a delete and an add', () => {
 
 test('a copy record adds only the new path', () => {
   const out = z(`2 C. N... 100644 100644 100644 ${A} ${A} C100 copy`, 'source');
-  expect(parsePorcelainV2(out).entries).toEqual([{ kind: 'changed', path: 'copy', change: 'added', index: A, indexMode: F, staged: 'added' }]);
+  expect(parsePorcelainV2(out).entries).toEqual([{ kind: 'changed', path: 'copy', index: A, indexMode: F, staged: 'added' }]);
 });
 
 test('submodule and symlink entries are skipped and counted', () => {

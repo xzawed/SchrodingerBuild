@@ -64,7 +64,7 @@ function state(seq: number): GitStateArgs {
     operation: 'none',
     conflictStyle: 'merge',
     truncated: false,
-    entries: [{ kind: 'changed', path: enc('state.txt'), change: 'modified', head: STATE_BLOB }],
+    entries: [{ kind: 'changed', path: enc('state.txt'), head: STATE_BLOB, headMode: '100644', index: STATE_BLOB, indexMode: '100644', unstaged: 'modified' }],
   };
 }
 

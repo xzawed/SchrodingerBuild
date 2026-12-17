@@ -1,6 +1,9 @@
 /*
  * Rename pairs in the change list (M10 design 5.3): which state items are candidates, the run that reads them and
  * pairs them, and the list with each pair shown as one renamed change. No editor API here.
+ *
+ * M11 (design 5.6): these are the "changes" group's pairs. The deleted side is a work-tree deletion read at its index
+ * blob, the added side an untracked or intent-to-add workspace file. Staged rows are not candidates here.
  */
 import { type PairInput, type PairResult, type PairSide, type RenamePair, pairRenames } from '@sbuild/sync';
 import type { GitItem, ItemGroup } from './git-model.js';
@@ -12,17 +15,17 @@ export const MAX_PAIR_DELETED = 256;
 export const MAX_PAIR_ADDED = 1024;
 
 export interface ChangeCandidates {
-  /** `changed` `deleted` items with a HEAD blob, in state order. */
+  /** "changes" `deleted` items with an index blob, in state order. */
   readonly deleted: readonly GitItem[];
-  /** `untracked` and `changed` `added` items, in state order. */
+  /** `untracked` and "changes" `added` (intent-to-add) items, in state order. */
   readonly added: readonly GitItem[];
   /** Candidate-kind entries whose name did not decrypt or repeated a path. */
   readonly unseen: number;
 }
 
-const GROUP_ORDER: Record<ItemGroup, number> = { conflicts: 0, changes: 1, untracked: 2 };
+const GROUP_ORDER: Record<ItemGroup, number> = { conflicts: 0, staged: 1, changes: 2, untracked: 3 };
 
-/** The change list's order: conflicts, changes, untracked, then by plaintext path. */
+/** The change list's order: conflicts, staged, changes, untracked, then by plaintext path. */
 export function compareItems(a: GitItem, b: GitItem): number {
   return GROUP_ORDER[a.group] - GROUP_ORDER[b.group] || (a.plainRel < b.plainRel ? -1 : a.plainRel > b.plainRel ? 1 : 0);
 }
@@ -32,34 +35,42 @@ export function compareItems(a: GitItem, b: GitItem): number {
  * the order of the reads). Undefined when one side has none.
  */
 export function changeCandidates(items: readonly GitItem[], unseen: number): ChangeCandidates | undefined {
-  const deleted = items.filter((i) => i.group === 'changes' && i.change === 'deleted' && i.head !== undefined);
+  const deleted = items.filter((i) => i.group === 'changes' && i.change === 'deleted' && i.index !== undefined);
   const added = items.filter((i) => i.group === 'untracked' || (i.group === 'changes' && i.change === 'added'));
   if (deleted.length === 0 || added.length === 0) return undefined;
   return { deleted, added, unseen };
 }
 
-/** The list with each pair's deleted and added items replaced by one renamed change, in the list's order. */
+/**
+ * The list with each pair's deleted and added items replaced by one renamed change, in the list's order. Only the
+ * "changes" rows of the old path and the untracked or intent-to-add row of the new path go; a staged row stays.
+ */
 export function withPairs(items: readonly GitItem[], pairs: readonly RenamePair[]): GitItem[] {
-  const byPlain = new Map(items.map((i) => [i.plainRel, i]));
-  const paired = new Set<string>();
+  const deletedAt = new Map<string, GitItem>();
+  const addedAt = new Map<string, GitItem>();
+  for (const item of items) {
+    if (item.group === 'changes' && item.change === 'deleted') deletedAt.set(item.plainRel, item);
+    else if (item.group === 'untracked' || (item.group === 'changes' && item.change === 'added')) addedAt.set(item.plainRel, item);
+  }
+  const paired = new Set<GitItem>();
   const renamed: GitItem[] = [];
   for (const pair of pairs) {
-    const old = byPlain.get(pair.oldRel);
-    const next = byPlain.get(pair.newRel);
-    if (old?.head === undefined || next === undefined) continue;
-    paired.add(pair.oldRel);
-    paired.add(pair.newRel);
+    const old = deletedAt.get(pair.oldRel);
+    const next = addedAt.get(pair.newRel);
+    if (old?.index === undefined || next === undefined) continue;
+    paired.add(old);
+    paired.add(next);
     renamed.push(
       Object.freeze({
         group: 'changes',
         plainRel: next.plainRel,
         repoRel: next.repoRel,
         change: 'renamed',
-        renamedFrom: Object.freeze({ plainRel: old.plainRel, repoRel: old.repoRel, head: old.head, percent: pair.percent }),
+        renamedFrom: Object.freeze({ plainRel: old.plainRel, repoRel: old.repoRel, base: old.index, percent: pair.percent }),
       } satisfies GitItem),
     );
   }
-  return [...items.filter((i) => !paired.has(i.plainRel)), ...renamed].sort(compareItems);
+  return [...items.filter((i) => !paired.has(i)), ...renamed].sort(compareItems);
 }
 
 export interface PairReads {
@@ -111,7 +122,7 @@ export function startChangePairing(
         reads.engine,
         reads.fetch,
         reads.cache,
-        part.map((i) => ({ oid: i.head as string, plainRel: i.plainRel })),
+        part.map((i) => ({ oid: i.index as string, plainRel: i.plainRel })),
         cancelled,
         { isDestroyed: (v) => reads.isDestroyed(v) },
       );

@@ -395,10 +395,10 @@ test('allowedObjectIds serves index blobs of changed entries', () => {
     conflictStyle: 'merge',
     truncated: false,
     entries: [
-      { kind: 'changed', path: 'a', change: 'modified', head: h('1'), headMode: '100644', index: h('2'), indexMode: '100644', staged: 'modified' },
-      { kind: 'changed', path: 'b', change: 'added', index: h('3'), indexMode: '100644', staged: 'added' },
-      { kind: 'changed', path: 'c', change: 'deleted', head: h('4'), headMode: '100644', staged: 'deleted' },
-      { kind: 'changed', path: 'd', change: 'added', unstaged: 'added' },
+      { kind: 'changed', path: 'a', head: h('1'), headMode: '100644', index: h('2'), indexMode: '100644', staged: 'modified' },
+      { kind: 'changed', path: 'b', index: h('3'), indexMode: '100644', staged: 'added' },
+      { kind: 'changed', path: 'c', head: h('4'), headMode: '100644', staged: 'deleted' },
+      { kind: 'changed', path: 'd', unstaged: 'added' },
       { kind: 'untracked', path: 'e' },
       { kind: 'unmerged', path: 'f', code: 'UU', base: h('5'), ours: h('6'), theirs: h('7') },
     ],
@@ -485,7 +485,7 @@ test(
     const state = await available(ctx);
     expect(state.entries).toContainEqual({ kind: 'untracked', path: guardedPath });
     const head = state.entries.find((e) => e.path === seed.path);
-    expect(head).toMatchObject({ kind: 'changed', change: 'modified' });
+    expect(head).toMatchObject({ kind: 'changed', unstaged: 'modified' });
     const blobs = await readBlobs(ctx, [...allowedObjectIds(state)]);
     expect((blobs.get((head as { head: string }).head) as Buffer).equals(seed.bytes)).toBe(true);
     expect(await addPaths(ctx, [guardedPath])).toEqual({ ok: true });
@@ -545,7 +545,7 @@ test(
     const state = await available(ctx);
     const id = expect.any(String);
     expect(state.entries).toEqual([
-      { kind: 'changed', path: file.path, change: 'modified', head: id, headMode: '100644', index: id, indexMode: '100644', unstaged: 'modified' },
+      { kind: 'changed', path: file.path, head: id, headMode: '100644', index: id, indexMode: '100644', unstaged: 'modified' },
     ]);
     const head = (state.entries[0] as { head: string }).head;
     expect(((await readBlobs(ctx, [head])).get(head) as Buffer).equals(file.bytes)).toBe(true);
@@ -575,7 +575,7 @@ test.each([
     const index = git(repo, ['rev-parse', `:${added.path}`]).trim();
     expect(index).toHaveLength(emptyTree.length);
     expect((await available(ctx)).entries).toEqual([
-      { kind: 'changed', path: added.path, change: 'added', index, indexMode: '100644', staged: 'added' },
+      { kind: 'changed', path: added.path, index, indexMode: '100644', staged: 'added' },
     ]);
   },
   GIT_TIMEOUT_MS,
@@ -709,7 +709,7 @@ test(
     await unlink(join(repo, ...base.path.split('/')));
     expect(await addPaths(ctx, [base.path])).toEqual({ ok: true });
     const head = git(repo, ['rev-parse', `HEAD:${base.path}`]).trim();
-    expect((await available(ctx)).entries).toEqual([{ kind: 'changed', path: base.path, change: 'deleted', head, headMode: '100644', staged: 'deleted' }]);
+    expect((await available(ctx)).entries).toEqual([{ kind: 'changed', path: base.path, head, headMode: '100644', staged: 'deleted' }]);
   },
   GIT_TIMEOUT_MS,
 );
@@ -1026,8 +1026,8 @@ test('allowedObjectIds takes the HEAD and stage ids of the state', () => {
       conflictStyle: 'merge',
       truncated: false,
       entries: [
-        { kind: 'changed', path: 'm', change: 'modified', head: a },
-        { kind: 'changed', path: 'n', change: 'added' },
+        { kind: 'changed', path: 'm', head: a, headMode: '100644', index: a, indexMode: '100644', unstaged: 'modified' },
+        { kind: 'changed', path: 'n', unstaged: 'added' },
         { kind: 'untracked', path: 'u' },
         { kind: 'unmerged', path: 'x', code: 'UU', base: b, ours: c, theirs: d },
       ],

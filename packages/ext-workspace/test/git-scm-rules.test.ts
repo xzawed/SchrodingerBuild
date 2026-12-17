@@ -18,7 +18,9 @@ import {
   TRUNCATED_NOTICE,
   isPairNotice,
   StatusNotices,
+  OPEN_ORDER,
   commandTarget,
+  renamedSource,
   runResolve,
   contextValueOf,
   deletePrompt,
@@ -36,10 +38,22 @@ import {
 
 const oid = (n: number) => n.toString(16).padStart(40, '0');
 
-const changed = (plainRel: string, change: 'modified' | 'added' | 'deleted', head?: string): GitItem =>
-  head === undefined
+const F = '100644';
+const X = '100755';
+
+/** A "changes" item with nothing staged: its index blob is the HEAD blob (none for an intent-to-add file). */
+const changed = (plainRel: string, change: 'modified' | 'added' | 'deleted', id?: string): GitItem =>
+  id === undefined
     ? { group: 'changes', plainRel, repoRel: `e/${plainRel}`, change }
-    : { group: 'changes', plainRel, repoRel: `e/${plainRel}`, change, head };
+    : { group: 'changes', plainRel, repoRel: `e/${plainRel}`, change, head: id, headMode: F, index: id, indexMode: F };
+
+/** A "staged changes" item: HEAD -> index. */
+const staged = (plainRel: string, change: 'modified' | 'added' | 'deleted', sides: { head?: string; index?: string; headMode?: string; indexMode?: string }): GitItem => {
+  const item: GitItem = { group: 'staged', plainRel, repoRel: `e/${plainRel}`, change };
+  if (sides.head !== undefined) Object.assign(item, { head: sides.head, headMode: sides.headMode ?? F });
+  if (sides.index !== undefined) Object.assign(item, { index: sides.index, indexMode: sides.indexMode ?? F });
+  return item;
+};
 
 const untracked = (plainRel: string): GitItem => ({ group: 'untracked', plainRel, repoRel: `e/${plainRel}` });
 
@@ -195,7 +209,7 @@ test('GitDocTable drops the oldest URIs past its limit', () => {
 
 // ---- resources -------------------------------------------------------------------------------
 
-test('contextValueOf follows the conflict code and the group', () => {
+test('context values per group', () => {
   const ids = { base: oid(1), ours: oid(2), theirs: oid(3) };
   const values: Array<[GitItem, string]> = [
     [conflict('a', 'UU', ids), 'sbuild.conflict.merge'],
@@ -208,6 +222,9 @@ test('contextValueOf follows the conflict code and the group', () => {
     [changed('a', 'modified', oid(1)), 'sbuild.change'],
     [changed('a', 'added'), 'sbuild.change'],
     [changed('a', 'deleted', oid(1)), 'sbuild.change'],
+    [staged('a', 'modified', { head: oid(1), index: oid(2) }), 'sbuild.staged'],
+    [staged('a', 'added', { index: oid(2) }), 'sbuild.staged'],
+    [staged('a', 'deleted', { head: oid(1) }), 'sbuild.staged'],
     [untracked('a'), 'sbuild.untracked'],
   ];
   for (const [item, value] of values) expect(contextValueOf(item)).toBe(value);
@@ -219,39 +236,61 @@ test('tooltipOf names the change or the conflict code', () => {
   expect(tooltipOf(changed('a', 'deleted', oid(1)))).toBe('지움');
   expect(tooltipOf(untracked('a'))).toBe('추적하지 않음');
   expect(tooltipOf(conflict('a', 'UD', { base: oid(1), ours: oid(2) }))).toBe('충돌(UD)');
+  // Staged rows say so; a staged exec-bit change says that too (design 5.2).
+  expect(tooltipOf(staged('a', 'modified', { head: oid(1), index: oid(2) }))).toBe('스테이징됨: 고침');
+  expect(tooltipOf(staged('a', 'added', { index: oid(2) }))).toBe('스테이징됨: 새 파일');
+  expect(tooltipOf(staged('a', 'deleted', { head: oid(1) }))).toBe('스테이징됨: 지움');
+  expect(tooltipOf(staged('run.sh', 'modified', { head: oid(1), index: oid(1), indexMode: X }))).toBe('스테이징됨: 고침, 실행 비트 바뀜');
+  // Content and mode both changed: a plain staged edit (design 5.2 names the same blob only).
+  expect(tooltipOf(staged('run.sh', 'modified', { head: oid(1), index: oid(2), indexMode: X }))).toBe('스테이징됨: 고침');
+  // Not staged: the status has no work-tree mode, so no exec-bit tooltip.
+  expect(tooltipOf(changed('run.sh', 'modified', oid(1)))).toBe('고침');
 });
 
-test('the groups are conflicts, changes and untracked in that order', () => {
+test('the groups are conflicts, staged, changes and untracked in that order', () => {
   expect(GIT_GROUPS).toEqual([
     { id: 'conflicts', label: '병합 충돌' },
+    { id: 'staged', label: '스테이징된 변경' },
     { id: 'changes', label: '변경' },
     { id: 'untracked', label: '추적하지 않음' },
   ]);
+  expect(OPEN_ORDER).toEqual(['changes', 'staged', 'untracked', 'conflicts']);
 });
 
-test('openPlan diffs a modified or deleted file against HEAD and opens everything else as the file', () => {
-  expect(openPlan(changed('src/a b.ts', 'modified', oid(1)))).toEqual({
+test('open plans follow the design table', () => {
+  // Staged: HEAD against the index.
+  expect(openPlan(staged('src/a b.ts', 'modified', { head: oid(1), index: oid(2) }))).toEqual({
     kind: 'diff',
     left: oid(1),
     leftPath: 'src/a b.ts',
-    right: 'workspace',
-    title: 'src/a b.ts (HEAD ↔ 작업 공간)',
+    right: { oid: oid(2), path: 'src/a b.ts' },
+    title: 'src/a b.ts (HEAD ↔ 인덱스)',
   });
-  expect(openPlan(changed('gone.ts', 'deleted', oid(2)))).toEqual({
-    kind: 'diff',
-    left: oid(2),
-    leftPath: 'gone.ts',
-    right: 'empty',
-    title: 'gone.ts (HEAD ↔ 작업 공간)',
-  });
-  // No HEAD object to compare with: the empty document stands in.
-  expect(openPlan(changed('odd.ts', 'modified'))).toEqual({
+  expect(openPlan(staged('new.ts', 'added', { index: oid(3) }))).toEqual({
     kind: 'diff',
     left: undefined,
-    leftPath: 'odd.ts',
-    right: 'workspace',
-    title: 'odd.ts (HEAD ↔ 작업 공간)',
+    leftPath: 'new.ts',
+    right: { oid: oid(3), path: 'new.ts' },
+    title: 'new.ts (HEAD ↔ 인덱스)',
   });
+  expect(openPlan(staged('gone.ts', 'deleted', { head: oid(4) }))).toEqual({
+    kind: 'diff',
+    left: oid(4),
+    leftPath: 'gone.ts',
+    right: { path: 'gone.ts' },
+    title: 'gone.ts (HEAD ↔ 인덱스)',
+  });
+  // Changes: the index against the workspace file.
+  const mm: GitItem = { group: 'changes', plainRel: 'm.ts', repoRel: 'e/m.ts', change: 'modified', head: oid(1), headMode: F, index: oid(2), indexMode: F };
+  expect(openPlan(mm)).toEqual({ kind: 'diff', left: oid(2), leftPath: 'm.ts', right: 'workspace', title: 'm.ts (인덱스 ↔ 작업 공간)' });
+  expect(openPlan(changed('gone.ts', 'deleted', oid(5)))).toEqual({
+    kind: 'diff',
+    left: oid(5),
+    leftPath: 'gone.ts',
+    right: { path: 'gone.ts' },
+    title: 'gone.ts (인덱스 ↔ 작업 공간)',
+  });
+  // An intent-to-add file, untracked files and conflicts open as the file.
   expect(openPlan(changed('new.ts', 'added'))).toEqual({ kind: 'file' });
   expect(openPlan(untracked('tmp.log'))).toEqual({ kind: 'file' });
   expect(openPlan(conflict('c.ts', 'UU', { base: oid(1), ours: oid(2), theirs: oid(3) }))).toEqual({ kind: 'file' });
@@ -273,11 +312,15 @@ test('sidesPlan compares ours with theirs under the rebase-neutral names', () =>
   expect(sidesPlan(undefined)).toBeUndefined();
 });
 
-test('originalOf is HEAD for a modified change and ours for a conflict that has it', () => {
+test('quick diff original is the index blob, none for a fully staged file', () => {
+  const mm: GitItem = { group: 'changes', plainRel: 'a', repoRel: 'e/a', change: 'modified', head: oid(1), headMode: F, index: oid(2), indexMode: F };
+  expect(originalOf(mm)).toEqual({ oid: oid(2), plainRel: 'a' });
   expect(originalOf(changed('a', 'modified', oid(1)))).toEqual({ oid: oid(1), plainRel: 'a' });
   expect(originalOf(changed('a', 'deleted', oid(1)))).toBeUndefined();
   expect(originalOf(changed('a', 'added'))).toBeUndefined();
   expect(originalOf(untracked('a'))).toBeUndefined();
+  // A staged row has no original: the file in the editor is the index, and git-scm.ts asks for changes and conflicts only.
+  expect(originalOf(staged('a', 'modified', { head: oid(1), index: oid(2) }))).toBeUndefined();
   expect(originalOf(conflict('a', 'UU', { base: oid(1), ours: oid(2), theirs: oid(3) }))).toEqual({ oid: oid(2), plainRel: 'a' });
   expect(originalOf(conflict('a', 'DU', { base: oid(1), theirs: oid(3) }))).toBeUndefined();
   expect(originalOf(undefined)).toBeUndefined();
@@ -288,11 +331,11 @@ const renamed: GitItem = {
   plainRel: 'b.txt',
   repoRel: 'e/b.txt',
   change: 'renamed',
-  renamedFrom: { plainRel: 'a.txt', repoRel: 'e/a.txt', head: oid(7), percent: 87 },
+  renamedFrom: { plainRel: 'a.txt', repoRel: 'e/a.txt', base: oid(7), percent: 87 },
 };
 
 test('open plan, quick diff original and history target of a renamed item use the old path', () => {
-  expect(openPlan(renamed)).toEqual({ kind: 'diff', left: oid(7), leftPath: 'a.txt', right: 'workspace', title: 'b.txt (HEAD a.txt ↔ 작업 공간)' });
+  expect(openPlan(renamed)).toEqual({ kind: 'diff', left: oid(7), leftPath: 'a.txt', right: 'workspace', title: 'b.txt (인덱스 a.txt ↔ 작업 공간)' });
   expect(originalOf(renamed)).toEqual({ oid: oid(7), plainRel: 'a.txt' });
   expect(tooltipOf(renamed)).toBe('이름 바꿈: a.txt → b.txt (비슷함 87%)');
   expect(contextValueOf(renamed)).toBe('sbuild.change');
@@ -300,6 +343,53 @@ test('open plan, quick diff original and history target of a renamed item use th
   const plan = openPlan(changed('m.txt', 'modified', oid(1)));
   expect(plan.kind === 'diff' && plan.leftPath).toBe('m.txt');
   expect(originalOf(changed('m.txt', 'modified', oid(1)))?.plainRel).toBe('m.txt');
+});
+
+test('renamedSource returns the old path of a staged rename that was edited again', () => {
+  const stagedPair: GitItem = {
+    group: 'staged',
+    plainRel: 'b.txt',
+    repoRel: 'e/b.txt',
+    change: 'renamed',
+    index: oid(8),
+    indexMode: F,
+    renamedFrom: { plainRel: 'a.txt', repoRel: 'e/a.txt', base: oid(7), percent: 100 },
+  };
+  const edited = changed('b.txt', 'modified', oid(8));
+  const items = new Map<string, GitItem>([
+    ['staged:b.txt', stagedPair],
+    ['changes:b.txt', edited],
+    ['changes:c.txt', renamed],
+  ]);
+  const model = {
+    itemFor: (plainRel: string, groups?: readonly string[]) => {
+      for (const group of groups ?? OPEN_ORDER) {
+        const item = items.get(`${group}:${plainRel}`);
+        if (item !== undefined) return item;
+      }
+      return undefined;
+    },
+  };
+  // The changes row of b.txt is a plain edit: the staged pair names the old path.
+  expect(renamedSource(model, 'b.txt')).toBe('a.txt');
+  items.set('changes:c.txt', { ...renamed, plainRel: 'c.txt' });
+  expect(renamedSource(model, 'c.txt')).toBe('a.txt');
+  expect(renamedSource(model, 'none.txt')).toBeUndefined();
+});
+
+test('open from the staged row of an MM file compares HEAD with the index', () => {
+  const uri = { scheme: 'file', path: '/workspace/m.txt' };
+  expect(commandTarget([{ resourceUri: uri, contextValue: 'sbuild.staged' }])).toEqual({ plainRel: 'm.txt', confirmed: false, multiple: false, group: 'staged' });
+  expect(commandTarget([{ resourceUri: uri, contextValue: 'sbuild.change' }])?.group).toBe('changes');
+  expect(commandTarget([{ resourceUri: uri, contextValue: 'sbuild.untracked' }])?.group).toBe('untracked');
+  expect(commandTarget([{ resourceUri: uri, contextValue: 'sbuild.conflict.merge' }])?.group).toBe('conflicts');
+  // A file URI: the group from the last argument, with or next to the confirmation.
+  expect(commandTarget([uri, { group: 'staged' }])).toEqual({ plainRel: 'm.txt', confirmed: false, multiple: false, group: 'staged' });
+  expect(commandTarget([uri, { group: 'changes', confirmed: true }])).toEqual({ plainRel: 'm.txt', confirmed: true, multiple: false, group: 'changes' });
+  expect(commandTarget([uri, { group: 'other' }])).toEqual({ plainRel: 'm.txt', confirmed: false, multiple: false });
+  expect(commandTarget([uri])).toEqual({ plainRel: 'm.txt', confirmed: false, multiple: false });
+  const plan = openPlan(staged('m.txt', 'modified', { head: oid(1), index: oid(2) }));
+  expect(plan).toMatchObject({ left: oid(1), right: { oid: oid(2), path: 'm.txt' }, title: 'm.txt (HEAD ↔ 인덱스)' });
 });
 
 // ---- command arguments -----------------------------------------------------------------------
