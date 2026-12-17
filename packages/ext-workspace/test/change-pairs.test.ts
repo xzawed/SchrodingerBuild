@@ -5,7 +5,9 @@ import {
   MAX_PAIR_DELETED,
   changeCandidates,
   compareItems,
+  stagedCandidates,
   startChangePairing,
+  startGroupPairing,
   withPairs,
 } from '../src/change-pairs.js';
 import type { GitItem } from '../src/git-model.js';
@@ -241,6 +243,101 @@ test('a partial pass over finished reads is identical pairs only', async () => {
   expect((await run.partial())?.pairs.map((p) => `${p.oldRel}>${p.newRel}`)).toEqual(['s.txt>s2.txt']);
   stop = true;
   expect(await run.partial()).toBeUndefined();
+});
+
+// ---- staged group (M11 design 5.6) --------------------------------------------------------------
+
+const stagedDeleted = (plainRel: string, id: string) => stagedItem(plainRel, 'deleted', { head: id, headMode: F });
+const stagedAdded = (plainRel: string, id: string) => stagedItem(plainRel, 'added', { index: id, indexMode: F });
+
+test('staged candidates are staged deletions with a HEAD blob and staged new files with an index blob', () => {
+  const items = [
+    stagedAdded('new.txt', oid(2)),
+    deleted('w.txt', oid(5)),
+    stagedDeleted('old.txt', oid(1)),
+    stagedItem('m.txt', 'modified', { head: oid(3), headMode: F, index: oid(4), indexMode: F }),
+    untracked('u.txt'),
+    added('ita.txt'),
+  ];
+  const c = stagedCandidates(items, 2);
+  expect(c?.group).toBe('staged');
+  expect(c?.deleted.map((i) => i.plainRel)).toEqual(['old.txt']);
+  expect(c?.added.map((i) => i.plainRel)).toEqual(['new.txt']);
+  expect(c?.unseen).toBe(2);
+  expect(changeCandidates(items, 0)?.group).toBe('changes');
+  // One side only: no staged pairing, even with changes-group candidates on the other side.
+  expect(stagedCandidates([stagedDeleted('old.txt', oid(1)), untracked('u.txt')], 0)).toBeUndefined();
+  expect(stagedCandidates([deleted('w.txt', oid(5)), stagedAdded('new.txt', oid(2))], 0)).toBeUndefined();
+});
+
+test('staged candidates read both sides as blobs at their own paths', async () => {
+  const r = reads({ [oid(1)]: lines('a', 20), [oid(2)]: lines('a', 20) }, { 'new.txt': lines('w', 20) });
+  const c = stagedCandidates([stagedDeleted('old.txt', oid(1)), stagedAdded('new.txt', oid(2))], 0)!;
+  const result = await startChangePairing(c, r, () => false).done;
+  // The new side is the index blob, not the workspace file (which differs here).
+  expect(result?.pairs).toEqual([{ oldRel: 'old.txt', newRel: 'new.txt', percent: 100, stage: 1 }]);
+  expect(r.fileReads).toEqual([]);
+  expect(r.fetchCalls).toEqual([[oid(1)], [oid(2)]]);
+  expect(r.engine.readGitObject.mock.calls.map((call) => call[1])).toEqual(['old.txt', 'new.txt']);
+});
+
+test('reads go in state order, the staged group first', async () => {
+  const items = [
+    deleted('c-old.txt', oid(9)),
+    stagedDeleted('s-b.txt', oid(2)),
+    untracked('c-new.txt'),
+    stagedAdded('s-new.txt', oid(3)),
+    stagedDeleted('s-a.txt', oid(1)),
+  ];
+  const r = reads(
+    { [oid(1)]: lines('x', 20), [oid(2)]: lines('s', 20), [oid(3)]: lines('s', 20), [oid(9)]: lines('c', 20) },
+    { 'c-new.txt': lines('c', 20) },
+  );
+  const result = await startGroupPairing([stagedCandidates(items, 0)!, changeCandidates(items, 0)!], r, () => false).done;
+  // One line to the host: the staged deletions, the staged new files, then the changes deletions, each in state order.
+  expect(r.fetchCalls).toEqual([[oid(2), oid(1)], [oid(3)], [oid(9)]]);
+  expect(r.fileReads).toEqual(['c-new.txt']);
+  expect(result?.staged?.pairs.map((p) => `${p.oldRel}>${p.newRel}`)).toEqual(['s-b.txt>s-new.txt']);
+  expect(result?.changes?.pairs.map((p) => `${p.oldRel}>${p.newRel}`)).toEqual(['c-old.txt>c-new.txt']);
+});
+
+test('each group has its own read caps and skip reason', async () => {
+  const items = [
+    stagedDeleted('s1.txt', oid(1)),
+    stagedDeleted('s2.txt', oid(2)),
+    stagedAdded('s1-new.txt', oid(3)),
+    deleted('c.txt', oid(4)),
+    untracked('c-new.txt'),
+  ];
+  const r = reads(
+    { [oid(1)]: lines('a', 20), [oid(2)]: lines('b', 20), [oid(3)]: lines('a', 20), [oid(4)]: lines('c', 20) },
+    { 'c-new.txt': lines('c', 20) },
+  );
+  const result = await startGroupPairing([stagedCandidates(items, 0)!, changeCandidates(items, 0)!], r, () => false, { deleted: 1, added: 1 }).done;
+  expect(r.fetchCalls.flat()).toEqual([oid(1), oid(3), oid(4)]);
+  expect(result?.staged?.skipped).toBe('cap');
+  expect(result?.staged?.pairs.map((p) => `${p.oldRel}>${p.newRel}`)).toEqual(['s1.txt>s1-new.txt']);
+  expect(result?.changes?.skipped).toBeUndefined();
+  expect(result?.changes?.pairs.map((p) => `${p.oldRel}>${p.newRel}`)).toEqual(['c.txt>c-new.txt']);
+});
+
+test('a staged pair is one staged renamed item: HEAD at the old path, the index at the new path', () => {
+  const items = [stagedDeleted('old.txt', oid(1)), stagedAdded('new.txt', oid(2)), deleted('w.txt', oid(5)), untracked('u.txt')];
+  const out = withPairs(items, [{ oldRel: 'old.txt', newRel: 'new.txt', percent: 95, stage: 3 }], 'staged');
+  expect(out.map((i) => `${i.group}:${i.plainRel}:${i.change ?? ''}`)).toEqual(['staged:new.txt:renamed', 'changes:w.txt:deleted', 'untracked:u.txt:']);
+  expect(out[0]).toEqual({
+    group: 'staged',
+    plainRel: 'new.txt',
+    repoRel: 'e/new.txt',
+    change: 'renamed',
+    index: oid(2),
+    indexMode: F,
+    renamedFrom: { plainRel: 'old.txt', repoRel: 'e/old.txt', base: oid(1), percent: 95 },
+  });
+  expect(out[0]?.head).toBeUndefined();
+  // Pairs stay in their group: a staged pair does not take changes rows, nor a changes pair staged rows.
+  expect(withPairs(items, [{ oldRel: 'w.txt', newRel: 'u.txt', percent: 90, stage: 3 }], 'staged')).toEqual([...items].sort(compareItems));
+  expect(withPairs(items, [{ oldRel: 'old.txt', newRel: 'new.txt', percent: 95, stage: 3 }])).toEqual([...items].sort(compareItems));
 });
 
 test('a run that fails has no pairs and reads as unreadable, unless it was cancelled', async () => {

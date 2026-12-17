@@ -609,7 +609,16 @@ test('the prompts carry the path and their buttons', () => {
   expect(DELETE_BUTTON).toBe('지우기');
 });
 
-const status = (s: Partial<{ available: boolean; reason: GitUnavailableReason; truncated: boolean; unreadable: number; pairSkipped: 'cap' | 'unreadable' }>) => ({
+const status = (
+  s: Partial<{
+    available: boolean;
+    reason: GitUnavailableReason;
+    truncated: boolean;
+    unreadable: number;
+    pairSkipped: 'cap' | 'unreadable';
+    stagedPairSkipped: 'cap' | 'unreadable';
+  }>,
+) => ({
   available: true,
   truncated: false,
   unreadable: 0,
@@ -667,6 +676,8 @@ test('the pair notice shows once per reason per session', () => {
   const notices = new StatusNotices<object>();
   const s = {};
   expect(notices.next(s, status({ pairSkipped: 'cap' }))).toEqual([PAIR_NOTICE.cap]);
+  // The staged group's reason counts toward the same once-per-reason rule.
+  expect(notices.next(s, status({ stagedPairSkipped: 'cap' }))).toEqual([]);
   expect(notices.next(s, status({ pairSkipped: 'cap' }))).toEqual([]);
   expect(notices.next(s, status({}))).toEqual([]);
   expect(notices.next(s, status({ pairSkipped: 'cap' }))).toEqual([]);
@@ -674,6 +685,13 @@ test('the pair notice shows once per reason per session', () => {
   expect(notices.next(s, status({ pairSkipped: 'unreadable' }))).toEqual([]);
   // A new session shows them again.
   expect(notices.next({}, status({ pairSkipped: 'cap' }))).toEqual([PAIR_NOTICE.cap]);
+  // Each group has its own reason (M11 design 5.6): a staged reason shows, and two reasons show both, once each.
+  const staged = new StatusNotices<object>();
+  expect(staged.next(s, status({ stagedPairSkipped: 'unreadable' }))).toEqual([PAIR_NOTICE.unreadable]);
+  expect(staged.next(s, status({ pairSkipped: 'unreadable' }))).toEqual([]);
+  const both = new StatusNotices<object>();
+  expect(both.next(s, status({ pairSkipped: 'unreadable', stagedPairSkipped: 'cap' }))).toEqual([PAIR_NOTICE.unreadable, PAIR_NOTICE.cap]);
+  expect(both.next(s, status({ pairSkipped: 'cap', stagedPairSkipped: 'cap' }))).toEqual([]);
 });
 
 // ---- manifest --------------------------------------------------------------------------------
