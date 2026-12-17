@@ -186,7 +186,7 @@ async function conflictsAt(repo: string, paths: readonly string[]): Promise<void
   expect(gitMayFail(repo, ['merge', '-q', 'other'])).toBe(1);
 }
 
-const STATUS_ARGS = ['--no-optional-locks', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'];
+const STATUS_ARGS = ['--no-optional-locks', '--no-replace-objects', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'];
 
 interface Shape {
   operation: 'merge' | 'rebase' | 'cherry-pick';
