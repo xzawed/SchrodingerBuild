@@ -712,7 +712,9 @@ export async function commitIndex(
   // `--quiet`: the summary lists every added or deleted path, which for a large commit runs past the output cap after
   // the commit is made (the commit would read as failed).
   const args = noEdit ? ['commit', '--quiet', '--no-verify', '--no-edit', '--cleanup=strip'] : ['commit', '--quiet', '--no-verify', '-F', '-'];
-  const run = await runWriteGit(ctx, ['-c', 'commit.gpgSign=false', ...args], { input: noEdit ? '' : message });
+  // `--no-replace-objects`: whether anything is staged is judged against the real HEAD tree, as the state and the digest
+  // were (a replace ref matching the index would read as nothing to commit).
+  const run = await runWriteGit(ctx, ['--no-replace-objects', '-c', 'commit.gpgSign=false', ...args], { input: noEdit ? '' : message });
   if (run.code !== 0) return { ok: false };
   const rev = await runGit(ctx, ['rev-parse', '--verify', '-q', 'HEAD']);
   const commit = rev.stdout.toString('utf8').trim();

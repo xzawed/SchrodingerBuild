@@ -492,7 +492,7 @@ test(
     expect(commit.args.slice(-3)).toEqual(['--no-verify', '-F', '-']);
     // No summary on stdout: it lists every added or deleted path, past the output cap for a large commit (Bugbot).
     expect(commit.args.slice(-5, -3)).toEqual(['commit', '--quiet']);
-    expect(commit.args).toEqual(expect.arrayContaining(['commit.gpgSign=false', 'hook.mark.enabled=false']));
+    expect(commit.args).toEqual(expect.arrayContaining(['--no-replace-objects', 'commit.gpgSign=false', 'hook.mark.enabled=false']));
     for (const call of calls) for (const arg of call.args) expect(arg.includes('Subject') || arg.includes('제목')).toBe(false);
     // git's default cleanup without an editor (`whitespace`): `#` lines stay, trailing blanks go.
     const body = gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('utf8');
@@ -701,6 +701,12 @@ test(
     const rows = stagedRowsOf(state.entries);
     expect(rows.map((row) => [row.path, row.staged])).toEqual([[a.path, 'modified']]);
     expect(stagedDigest(rows)).toBe(stagedDigest(changes.rows));
+    // The commit sees it too: through the replace ref git would find nothing to commit (Grok).
+    const parent = git(repo, ['rev-parse', 'HEAD']).trim();
+    const result = await commitIndex(ctx, 'replaced', false);
+    expect(result).toMatchObject({ ok: true, detached: false });
+    expect(git(repo, ['--no-replace-objects', 'rev-parse', 'HEAD^']).trim()).toBe(parent);
+    expect(git(repo, ['--no-replace-objects', 'rev-parse', 'HEAD^{tree}']).trim()).toBe(staged);
   },
   GIT_TIMEOUT_MS,
 );
