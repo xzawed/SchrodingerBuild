@@ -252,17 +252,26 @@ export function runGit(ctx: GitTarget, args: string[], opts?: RunOptions): Promi
 
 const NOT_RUN: RunResult = { code: undefined, stdout: Buffer.alloc(0), notFound: false, overflow: false };
 
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
+
 /**
  * The names of hooks defined in config (`hook.<name>.command`, git 2.54+), to turn each off for one write. `undefined`
- * when they cannot be read, or a name cannot be passed in `-c` (it holds `=`): the write does not run.
+ * when they cannot be read, or a name cannot be passed in `-c`: it holds `=`, or bytes that are not UTF-8 (the
+ * argument would name another hook, and git 2.54 has no per-event switch to fall back on). The write then does not run.
  */
 async function configHookNames(ctx: GitContext): Promise<string[] | undefined> {
   const list = await runGit(ctx, ['config', '--null', '--name-only', '--get-regexp', '^hook\\..+\\.command$']);
   // Exit code 1: none.
   if (list.code === 1) return [];
   if (list.code !== 0) return undefined;
+  let text: string;
+  try {
+    text = strictUtf8.decode(list.stdout);
+  } catch {
+    return undefined;
+  }
   const names: string[] = [];
-  for (const key of list.stdout.toString('utf8').split('\0').slice(0, -1)) {
+  for (const key of text.split('\0').slice(0, -1)) {
     // `--name-only` prints the section and the key in lower case and the subsection as written.
     if (!key.startsWith('hook.') || !key.endsWith('.command')) return undefined;
     const name = key.slice('hook.'.length, -'.command'.length);

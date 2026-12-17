@@ -957,7 +957,8 @@ test('an absent untracked path is refused, an absent tracked one is staged', asy
 test('unstage reads HEAD and passes it on; a stage that git refuses counts every path as failed', async () => {
   const h = await writeHarness({ hasHead: async () => false, stagePaths: async () => ({ ok: false }) });
   expect(await h.loop.unstage({ groups: [[P1], [P5, P6]] })).toEqual({ ok: true, unstaged: 3, failed: 0, refused: 0 });
-  expect(h.writeCalls).toEqual([['readOperation'], ['hasHead'], ['unstagePaths', [P1, P5, P6], false]]);
+  // HEAD first: the git directory is the last thing read before git writes.
+  expect(h.writeCalls).toEqual([['hasHead'], ['readOperation'], ['unstagePaths', [P1, P5, P6], false]]);
   // Everything done: no notification.
   expect(h.writeNotices).toEqual([]);
   expect(await h.loop.stage({ groups: [[P2], [P3]] })).toEqual({ ok: true, staged: 0, failed: 2, refused: 0 });
@@ -989,11 +990,23 @@ test('an operation started after the last state is refused before git writes', a
   expect(await h.loop.unstage({ groups: [[P1]] })).toEqual({ ok: false, reason: 'operation' });
   expect(await h.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: false, reason: 'operation' });
   expect(writes(h)).toEqual([]);
+  // Every call that wrote nothing for a live session is told in the container window (design 5.3).
+  expect(h.writeNotices.map((n) => n.id)).toEqual(['gitStageIncomplete', 'gitStageIncomplete', 'gitCommitFailed']);
+  expect(h.writeNotices[0].text).toBe('SchrodingerBuild: 컨테이너 창의 요청을 스테이징하지 못했습니다. 호스트 git이 rebase, cherry-pick 또는 revert 중입니다. 호스트에서 마치세요.');
+  expect(h.writeNotices[1].text).toBe(
+    'SchrodingerBuild: 컨테이너 창의 요청을 스테이징에서 빼지 못했습니다. 호스트 git이 병합, rebase, cherry-pick 또는 revert 중입니다. 호스트에서 마치세요.',
+  );
   // An unreadable git directory is not taken for "none".
   const unreadable = await writeHarness({ readOperation: async () => undefined });
   expect(await unreadable.loop.stage({ groups: [[P2]] })).toEqual({ ok: false, reason: 'failed' });
+  expect(await unreadable.loop.unstage({ groups: [[P1]] })).toEqual({ ok: false, reason: 'failed' });
   expect(await unreadable.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: false, reason: 'failed' });
   expect(writes(unreadable)).toEqual([]);
+  expect(unreadable.writeNotices.map((n) => n.text)).toEqual([
+    'SchrodingerBuild: 컨테이너 창의 요청을 스테이징하지 못했습니다. 호스트 git이 저장소를 쓰는 중이면 잠시 뒤 다시 하세요.',
+    'SchrodingerBuild: 컨테이너 창의 요청을 스테이징에서 빼지 못했습니다. 호스트 git이 저장소를 쓰는 중이면 잠시 뒤 다시 하세요.',
+    'SchrodingerBuild: 컨테이너 창의 요청을 커밋하지 못했습니다. 호스트 git이 커밋하지 못했습니다. 호스트 git이 저장소를 쓰는 중이면 잠시 뒤 다시 하세요.',
+  ]);
   h.loop.dispose();
   unreadable.loop.dispose();
 });
@@ -1041,7 +1054,7 @@ test('commit checks in order and calls git commit only when all pass', async () 
 
   const h = await writeHarness();
   expect(await h.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: true, commit: id('c'), detached: false });
-  expect(h.writeCalls).toEqual([['commitIdentity'], ['signingOn'], ['readOperation'], ['hasHead'], ['readIndexChanges', true], ['commitIndex', MESSAGE, false]]);
+  expect(h.writeCalls).toEqual([['commitIdentity'], ['signingOn'], ['hasHead'], ['readOperation'], ['readIndexChanges', true], ['commitIndex', MESSAGE, false]]);
   expect(h.writeNotices.map((n) => n.id)).toEqual(['gitCommitted']);
   h.loop.dispose();
 });
@@ -1108,6 +1121,30 @@ test('stage, unstage and commit before the first state or after dispose answer n
   gate.resolve(new Map([[P2, 'file']]));
   expect(await pending).toEqual({ ok: false, reason: 'no-session' });
   expect(writes(d)).toEqual([]);
+  expect(d.writeNotices).toEqual([]);
+
+  // Disposed while HEAD is read: neither the index nor git commit runs.
+  const headGate = deferred<boolean>();
+  const c = await writeHarness({ hasHead: () => headGate.promise });
+  const committing = c.loop.commit({ message: MESSAGE, digest: DIGEST });
+  await settle();
+  c.loop.dispose();
+  headGate.resolve(true);
+  expect(await committing).toEqual({ ok: false, reason: 'no-session' });
+  expect(c.writeCalls.map(([name]) => name)).toEqual(['commitIdentity', 'signingOn', 'hasHead']);
+  expect(c.writeNotices).toEqual([]);
+});
+
+test('a write that throws logs its error name once', async () => {
+  const h = await writeHarness({
+    stagePaths: async () => Promise.reject(new TypeError(`add ${P2}`)),
+    readIndexChanges: async () => Promise.reject(new RangeError(`diff-index ${P1}`)),
+  });
+  expect(await h.loop.stage({ groups: [[P2]] })).toEqual({ ok: false, reason: 'failed' });
+  expect(await h.loop.commit({ message: MESSAGE, digest: DIGEST })).toEqual({ ok: false, reason: 'failed' });
+  const lines = h.logs.filter((line) => line.startsWith('git stage') || line.startsWith('git commit'));
+  expect(lines).toEqual(['git stage: failed: TypeError', 'git commit: failed: RangeError']);
+  h.loop.dispose();
 });
 
 test('the state is read again after every write', async () => {
@@ -1180,7 +1217,8 @@ test('write log lines carry counts and codes only', async () => {
 
   const lines = [...h.logs, ...ok.logs].filter((line) => !line.startsWith('git state #'));
   expect(lines).toContain('git stage: failed: Error');
-  expect(lines).toContain('git stage: failed');
+  // Once, with its error name (Grok review).
+  expect(lines).not.toContain('git stage: failed');
   expect(lines).toContain('git commit: failed: Error');
   expect(lines).toContain('git stage: done=1 failed=0 refused=0');
   expect(lines).toContain('git unstage: done=3 failed=0 refused=0');

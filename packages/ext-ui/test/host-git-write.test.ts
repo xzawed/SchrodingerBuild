@@ -218,7 +218,9 @@ async function markers(): Promise<{ dir: string; command: (name: string) => stri
 function configHooksSupported(repo: string): boolean {
   const version = gitVersion(execFileSync('git', ['--version'], { encoding: 'utf8' }));
   if (version === undefined || version[0] < 2 || (version[0] === 2 && version[1] < 54)) return false;
-  return spawnSync('git', ['-C', repo, 'hook', 'list', 'post-commit'], { env: setupEnv(), encoding: 'utf8' }).stdout.includes('mark');
+  // The friendly name on a line of its own, not `mark.cjs` in a command.
+  const list = spawnSync('git', ['-C', repo, 'hook', 'list', 'post-commit'], { env: setupEnv(), encoding: 'utf8' }).stdout;
+  return list.split(/\r?\n/).some((line) => line.trim().split(/\s+/).includes('mark'));
 }
 
 test('writeGuardArgs turns off gc, maintenance, the editor and config hooks of every write event', () => {
@@ -310,6 +312,12 @@ test(
     expect((await readFile(fileOf(repo, m.path))).equals(m2.bytes)).toBe(true);
     expect((await readFile(fileOf(repo, a.path))).equals(a.bytes)).toBe(true);
     expect([(await stat(fileOf(repo, m.path))).mtimeMs, (await stat(fileOf(repo, a.path))).mtimeMs]).toEqual(mtimes);
+
+    // All or none: one path git does not know leaves the index as it was.
+    git(repo, ['add', '-A']);
+    const before = await indexHash(repo);
+    expect(await unstagePaths(ctx, [m.path, enc('never-tracked.txt')], true)).toEqual({ ok: false });
+    expect(await indexHash(repo)).toBe(before);
   },
   GIT_TIMEOUT_MS,
 );
@@ -340,6 +348,12 @@ test(
     expect(state.entries).toEqual(expect.arrayContaining([{ kind: 'untracked', path: x.path }, { kind: 'untracked', path: y.path }]));
     expect((await readFile(fileOf(repo, x.path))).equals(x.bytes)).toBe(true);
     expect((await readFile(fileOf(repo, y.path))).equals(y2.bytes)).toBe(true);
+
+    // All or none here too.
+    git(repo, ['add', '-A']);
+    const before = await indexHash(repo);
+    expect(await unstagePaths(ctx, [x.path, enc('never-tracked.txt')], false)).toEqual({ ok: false });
+    expect(await indexHash(repo)).toBe(before);
   },
   GIT_TIMEOUT_MS,
 );
@@ -420,11 +434,13 @@ test(
     const f = await put(repo, 'f.txt', 'base');
     const ctx = await open(repo);
     git(repo, ['add', '-A']);
-    expect(await readIndexChanges(ctx, false)).toEqual({
+    const unborn = await readIndexChanges(ctx, false);
+    expect(unborn).toEqual({
       conflicts: false,
       hidden: 0,
       rows: [{ path: f.path, staged: 'added', index: git(repo, ['rev-parse', `:${f.path}`]).trim(), indexMode: '100644' }],
     });
+    expect(stagedDigest(unborn.rows)).toBe(stagedDigest(stagedRowsOf((await available(ctx)).entries)));
     git(repo, ['commit', '-q', '-m', 'base']);
     git(repo, ['switch', '-q', '-c', 'other']);
     await put(repo, 'f.txt', 'theirs');
@@ -635,6 +651,54 @@ test(
     const ctx = await open(repo);
     expect(await readOperation(ctx)).toBe('none');
     expect(await readOperation({ ...ctx, gitDir: join(repo, 'no-such-dir') })).toBeUndefined();
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'a config hook whose name cannot be passed in -c stops the write',
+  async () => {
+    const repo = await newRepo();
+    await put(repo, 'base.txt', 'base');
+    commitAll(repo, 'base');
+    const f = await put(repo, 'f.txt', 'f');
+    const ctx = await open(repo);
+    const config = join(repo, '.git', 'config');
+    const plain = await readFile(config);
+    // Written as bytes: `=` would split the -c value, and bytes that are not UTF-8 cannot be passed back at all.
+    for (const name of [Buffer.from('a=b'), Buffer.from([0x68, 0xff, 0x6b])]) {
+      await writeFile(config, Buffer.concat([plain, Buffer.from('[hook "'), name, Buffer.from('"]\n\tcommand = exit 0\n\tevent = post-index-change\n')]));
+      const before = await indexHash(repo);
+      expect(await stagePaths(ctx, [f.path])).toEqual({ ok: false });
+      expect(await indexHash(repo)).toBe(before);
+    }
+    // Without them, the same stage runs.
+    await writeFile(config, plain);
+    expect(await stagePaths(ctx, [f.path])).toEqual({ ok: true });
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'readIndexChanges reads a SHA-256 repository and its digest equals the status digest',
+  async () => {
+    const repo = await tempDir('sbuild-write-256-');
+    git(repo, ['init', '-q', '-b', 'main', '--object-format=sha256']);
+    git(repo, ['config', 'core.autocrlf', 'false']);
+    const m = await put(repo, 'm.txt', 'm');
+    await put(repo, 'd.txt', 'd');
+    commitAll(repo, 'base');
+    await put(repo, 'm.txt', 'm changed');
+    await put(repo, 'a.txt', 'a');
+    await unlink(fileOf(repo, enc('d.txt')));
+    git(repo, ['add', '-A']);
+    const ctx = await open(repo);
+    const changes = await readIndexChanges(ctx, true);
+    expect(changes.conflicts).toBe(false);
+    expect(changes.hidden).toBe(0);
+    expect(changes.rows).toHaveLength(3);
+    expect(changes.rows.find((row) => row.path === m.path)?.index).toMatch(/^[0-9a-f]{64}$/);
+    expect(stagedDigest(changes.rows)).toBe(stagedDigest(stagedRowsOf((await available(ctx)).entries)));
   },
   GIT_TIMEOUT_MS,
 );

@@ -494,7 +494,7 @@ export class GitLoop {
     if (args === undefined) return { reason: 'bad-args' };
     if (this.#writing) return { reason: 'busy' };
     this.#writing = true;
-    let outcome: WriteCounts | { reason: WriteRefusal } | undefined;
+    let outcome: WriteCounts | PathRefusal | undefined;
     try {
       outcome = await this.#writePaths(last, args.groups, kind);
     } finally {
@@ -502,7 +502,10 @@ export class GitLoop {
     }
     if (outcome === undefined) return { reason: 'no-session' };
     if ('reason' in outcome) {
-      this.#deps.log(`git ${kind}: ${outcome.reason}`);
+      // A write that threw was logged with its error name already.
+      if (outcome.logged !== true) this.#deps.log(`git ${kind}: ${outcome.reason}`);
+      // Like markResolved and commit: every call past the busy check that did nothing is told (design 5.3).
+      this.#deps.notifyWrite(pathRefusalNotice(kind, outcome.reason));
     } else {
       this.#deps.log(`git ${kind}: done=${outcome.done} failed=${outcome.failed} refused=${outcome.refused}`);
       const notice = stageNotice(kind, outcome);
@@ -510,11 +513,11 @@ export class GitLoop {
     }
     // The index changed, or the container's view is out of date: either way it gets a fresh state.
     this.trigger();
-    return outcome;
+    return 'reason' in outcome ? { reason: outcome.reason } : outcome;
   }
 
   /** Undefined when the loop was disposed before git wrote. */
-  async #writePaths(last: GitStateArgs, groups: string[][], kind: 'stage' | 'unstage'): Promise<WriteCounts | { reason: WriteRefusal } | undefined> {
+  async #writePaths(last: GitStateArgs, groups: string[][], kind: 'stage' | 'unstage'): Promise<WriteCounts | PathRefusal | undefined> {
     if (last.available && blocks(last.operation, kind)) return { reason: 'operation' };
     let { accepted, refused } = acceptGroups(last, groups, kind);
     if (accepted.length === 0) return { done: 0, failed: 0, refused };
@@ -527,19 +530,19 @@ export class GitLoop {
         ({ accepted, refused } = acceptGroups(last, groups, kind, files));
         if (accepted.length === 0) return { done: 0, failed: 0, refused };
       }
-      // Right before git writes: an operation started on the host after the last state refuses too.
+      const head = kind === 'unstage' ? await this.#deps.hasHead(ctx) : true;
+      if (this.#disposed) return undefined;
+      // Last, right before git writes: an operation started on the host after the last state refuses too.
       const operation = await this.#deps.readOperation(ctx);
       if (this.#disposed) return undefined;
       if (operation === undefined) return { reason: 'failed' };
       if (blocks(operation, kind)) return { reason: 'operation' };
-      const head = kind === 'unstage' ? await this.#deps.hasHead(ctx) : true;
-      if (this.#disposed) return undefined;
       const { ok } = kind === 'stage' ? await this.#deps.stagePaths(ctx, accepted) : await this.#deps.unstagePaths(ctx, accepted, head);
       // All or none (S1).
       return ok ? { done: accepted.length, failed: 0, refused } : { done: 0, failed: accepted.length, refused };
     } catch (err) {
       this.#deps.log(`git ${kind}: failed: ${safeErrorName(err)}`);
-      return { reason: 'failed' };
+      return { reason: 'failed', logged: true };
     }
   }
 
@@ -557,7 +560,7 @@ export class GitLoop {
     if (BLANK.test(args.message) && !(last.available && last.operation === 'merge')) return BAD_ARGS;
     if (this.#writing) return BUSY;
     this.#writing = true;
-    let outcome: { result: CommitResult; files: number } | undefined;
+    let outcome: { result: CommitResult; files: number; logged?: true } | undefined;
     try {
       outcome = await this.#commit(last, args);
     } finally {
@@ -565,14 +568,15 @@ export class GitLoop {
     }
     if (outcome === undefined) return NO_SESSION;
     const { result, files } = outcome;
-    this.#deps.log(result.ok ? `git commit: ok files=${files} detached=${result.detached}` : `git commit: ${result.reason}`);
+    // A commit that threw was logged with its error name already.
+    if (outcome.logged !== true) this.#deps.log(result.ok ? `git commit: ok files=${files} detached=${result.detached}` : `git commit: ${result.reason}`);
     this.#deps.notifyWrite(commitNotice(result, files));
     this.trigger();
     return result;
   }
 
   /** Undefined when the loop was disposed before `git commit`. */
-  async #commit(last: GitStateArgs, args: CommitArgs): Promise<{ result: CommitResult; files: number } | undefined> {
+  async #commit(last: GitStateArgs, args: CommitArgs): Promise<{ result: CommitResult; files: number; logged?: true } | undefined> {
     const refuse = (reason: CommitRefusal) => ({ result: { ok: false, reason } as const, files: 0 });
     if (!last.available) return refuse('failed');
     if (last.truncated) return refuse('too-many');
@@ -584,12 +588,13 @@ export class GitLoop {
       if (this.#disposed) return undefined;
       if (await this.#deps.signingOn(ctx)) return refuse('signing');
       if (this.#disposed) return undefined;
+      const head = await this.#deps.hasHead(ctx);
+      if (this.#disposed) return undefined;
       // Last, right before `git commit`: the operation and the whole index, read fresh.
       const operation = await this.#deps.readOperation(ctx);
       if (this.#disposed) return undefined;
       if (operation === undefined) return refuse('failed');
       if (blocks(operation, 'commit')) return refuse('operation');
-      const head = await this.#deps.hasHead(ctx);
       const changes = await this.#deps.readIndexChanges(ctx, head);
       if (this.#disposed) return undefined;
       if (changes.conflicts) return refuse('conflicts');
@@ -603,12 +608,38 @@ export class GitLoop {
       return done.ok ? { result: done, files: changes.rows.length } : refuse('failed');
     } catch (err) {
       this.#deps.log(`git commit: failed: ${safeErrorName(err)}`);
-      return refuse('failed');
+      return { ...refuse('failed'), logged: true };
     }
   }
 }
 
 const HOST_BUSY_HINT = '호스트 git이 저장소를 쓰는 중이면 잠시 뒤 다시 하세요.';
+
+/** A stage or unstage that did nothing; `logged`: a throw already logged with its error name. */
+type PathRefusal = { reason: WriteRefusal; logged?: true };
+
+const PATH_REFUSAL_TEXT: Record<'stage' | 'unstage', Record<WriteRefusal, string>> = {
+  stage: {
+    'no-session': '편집 세션이 없습니다.',
+    'bad-args': '요청의 형식이 맞지 않습니다.',
+    busy: '다른 git 쓰기가 진행 중입니다. 잠시 뒤 다시 하세요.',
+    operation: '호스트 git이 rebase, cherry-pick 또는 revert 중입니다. 호스트에서 마치세요.',
+    failed: HOST_BUSY_HINT,
+  },
+  unstage: {
+    'no-session': '편집 세션이 없습니다.',
+    'bad-args': '요청의 형식이 맞지 않습니다.',
+    busy: '다른 git 쓰기가 진행 중입니다. 잠시 뒤 다시 하세요.',
+    operation: '호스트 git이 병합, rebase, cherry-pick 또는 revert 중입니다. 호스트에서 마치세요.',
+    failed: HOST_BUSY_HINT,
+  },
+};
+
+/** The notification for a stage or unstage call that did nothing: the reason only. */
+export function pathRefusalNotice(kind: 'stage' | 'unstage', reason: WriteRefusal): WriteNotice {
+  const what = kind === 'stage' ? '스테이징하지' : '스테이징에서 빼지';
+  return { id: 'gitStageIncomplete', severity: 'warn', text: `SchrodingerBuild: 컨테이너 창의 요청을 ${what} 못했습니다. ${PATH_REFUSAL_TEXT[kind][reason]}` };
+}
 
 /** The notification for one stage or unstage call, only when something was not done (design 5.3). Counts only. */
 export function stageNotice(kind: 'stage' | 'unstage', counts: WriteCounts): WriteNotice | undefined {
