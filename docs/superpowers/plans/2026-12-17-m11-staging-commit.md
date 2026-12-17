@@ -369,7 +369,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `HOST_GIT_COMMANDS`에 필요한 것(`restore`, `diff`가 필요하면). 작성자 없음은 `config --local user.name ""`(S1이 `no-identity`를 확인한 방법), 서명은 `config --local commit.gpgSign true`, 둘 다 같은 큐에서 `--unset`. **[M11 Task 7 구현]** `--unset`은 드라이버의 클론 설정(`user.name sbuild-e2e`, `commit.gpgsign false`, 키는 대소문자를 가리지 않는다)까지 지워 뒤의 커밋이 전역 이름과 서명을 쓰므로, 드라이버 값으로 되돌린다(Grok 검토).
 - [ ] **Step 1: 실패하는 시험.** `test/dev-queue.test.ts`에 새 단계마다 검사(모르는 키, 빈 `paths`와 33개, `canary`와 `message`를 함께, `expect` 모양)와 실행(가짜 명령이 받은 인자, 로그에 메시지·평문 경로·canary가 없음, `unlockIndex`가 남의 `index.lock`을 지우지 않음, `unplantCommit`이 서명 없는 훅을 지우지 않음).
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter sbuild-ui test test/dev-queue.test.ts` → FAIL.
-- [ ] **Step 3: 구현과 큐.** 단계와 `README`의 "M11 스테이징·커밋 실측" 절(준비, 큐, 멈췄을 때 걷기: `unplantCommit`, `unlockIndex`, `config --unset`, 클론의 평문 이름 파일). 큐 넷, 모두 `{{m4Seed}}`와 `{{m4Fixture}}`:
+- [ ] **Step 3: 구현과 큐.** 단계와 `README`의 "M11 스테이징·커밋 실측" 절(준비, 큐, 멈췄을 때 걷기: `unplantCommit`, `unlockIndex`, `config --unset`(심은 `core.editor`·`gpg.program`만. 작성자와 서명은 드라이버 값으로 되돌린다, Task 7 구현), 클론의 평문 이름 파일). 큐 넷, 모두 `{{m4Seed}}`와 `{{m4Fixture}}`:
   - `queue-01-a-c1-c5.json`(클론 a): C1, C2, C3, `plantCommit` → C4 커밋 → `markerCheck` → `unplantCommit`(C9), `hostGit push`, C5.
   - `queue-02-a-c6-c7.json`(클론 a): C6(M4 큐 03의 갈래로 병합 충돌 → `gitAction markResolved` → 빈 메시지 커밋 → `hostHead parents 2`), C7(rebase 중, 스테이징 없음, `uiGitCall staged`, 평문 이름 파일을 호스트에서 만들어 `hostGit add` → `hidden` → 걷기, 작성자 없음, 서명), C11, C10 `secretScan`(커밋 메시지 canary가 클론의 `.git` 밖에 없음). 메시지 칸의 글이 남는 곳은 S2가 같은 편집기·같은 API(`inputBox.value`)로 잰다. 하네스는 제품의 메시지 칸에 글을 넣지 못하므로(UI 쪽에서 닿지 않고, 명령으로 부른 `scm.acceptInput`은 칸을 받지 않는다) C10은 그 줄을 S2로 갈음하고 보고서에 적는다(Bugbot).
   - `queue-03-b-c8.json`(커밋 없는 클론 b): C8, C10.
@@ -389,7 +389,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - Modify: 설계(`**[M11 구현]**` 문단, 상태 줄), 로드맵 W10 순서 5(끝), README·README.ko 로드맵, `docs/operations/plaintext-locations.md`(C10의 커밋 메시지 결과. 메시지 칸 줄은 Task 6이 S2 값으로 넣었다), `docs/extension.md`(실측에서 고친 곳)
 
 - [ ] **Step 1: 측정 준비.** `onprem.mjs up`, `m3b.mjs bare`·`clone-from`(클론 a: M4 예제, 클론 b: 커밋 없는 저장소), 프록시가 필요하면 `--proxy http://http.docker.internal:3128`. `gpg` 프로세스를 측정 전에 확인한다.
-- [ ] **Step 2: Cursor.** 큐 01–03을 차례로 돌리고, 01 뒤에 `clone-from`으로 클론 c를 만들어 04를 돌린다. 실행마다 m3b 로그와 확장 로그를 scratchpad로 옮긴다(`scripts/e2e/README.md`). C11의 알림과 C4의 호스트 알림은 `sbuild-ui`가 띄우므로 하네스가 `waitFor messageShown`으로 본다(Task 7). 컨테이너 창의 알림만 하네스가 보지 못한다. C12는 `m4`·`m9`·`m10` 큐.
+- [ ] **Step 2: Cursor.** `scripts/e2e/README.md`의 순서대로 01, 클론 c와 04, 02, 클론 b와 03을 돌린다(04는 01이 push한 트리를 기대하므로 02가 push하기 전에 돈다, Task 7 구현). 실행마다 m3b 로그와 확장 로그를 scratchpad로 옮긴다(`scripts/e2e/README.md`). C11의 알림과 C4의 호스트 알림은 `sbuild-ui`가 띄우므로 하네스가 `waitFor messageShown`으로 본다(Task 7). 컨테이너 창의 알림만 하네스가 보지 못한다. C12는 `m4`·`m9`·`m10` 큐.
 - [ ] **Step 3: VS Code.** 같은 큐(VS Code 1.150.0, 압축 푼 판).
 - [ ] **Step 4: 판정과 보고서.** C1–C12 표(편집기마다 통과, 근거 로그 줄), 멈춤 조건 판단, 측정하지 못한 것. 실측이 큐를 바꾸면 두 편집기에서 다시 잰다.
 - [ ] **Step 5: 문서.** 설계와 계획의 값을 `**[M11 구현]**`으로 옮기고, 로드맵 W10 순서 5에 "끝(날짜)"과 보고서, README 로드맵.
