@@ -566,12 +566,16 @@ export async function stagePaths(ctx: GitContext, paths: readonly string[], time
 /**
  * M11 unstaging, all or none (S1): `git restore --staged` when HEAD exists, else `git rm --cached -f -q` (`-f` for an
  * `AM` entry whose index differs from the file too; `--cached` leaves the work tree alone).
+ * `--no-replace-objects`: `restore --staged` reads HEAD. Without it a replace ref writes the replacement blob into the
+ * index (git 2.43: the index then differs from the real HEAD blob, and the next commit records that blob).
  */
 export async function unstagePaths(ctx: GitContext, paths: readonly string[], head: boolean): Promise<{ ok: boolean }> {
   if (paths.length === 0) return { ok: true };
   if (!paths.every(isRepoPath)) return { ok: false };
   const command = head ? ['restore', '--staged'] : ['rm', '--cached', '-f', '-q'];
-  const run = await runWriteGit(ctx, [...command, '--pathspec-from-file=-', '--pathspec-file-nul'], { input: pathspecInput(paths) });
+  const run = await runWriteGit(ctx, ['--no-replace-objects', ...command, '--pathspec-from-file=-', '--pathspec-file-nul'], {
+    input: pathspecInput(paths),
+  });
   return { ok: run.code === 0 };
 }
 
