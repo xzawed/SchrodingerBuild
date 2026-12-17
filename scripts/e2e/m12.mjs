@@ -23,7 +23,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   byProject,
-  containerEvents,
   docker,
   flags,
   killHard,
@@ -292,16 +291,18 @@ async function startBulk(ctx) {
   return { r, partial };
 }
 
-async function afterCancel(ctx, id, r, expected, how) {
+/** `also` is one more condition of the case, `alsoLabel` its name in the note. */
+async function afterCancel(ctx, id, r, expected, how, also = () => true, alsoLabel = undefined) {
   const t0 = Date.now();
   const code = await exitOf(r.cli, 120_000);
   if (code === 'timeout') await killHard(r.cli.child.pid);
   const clean = await waitFor(() => projectClean(ctx.projectId), 120_000);
   const { reports, partials } = await added(ctx.outDir, r.before);
+  const extra = also();
   record({
     id,
-    pass: code === expected && reports.length === 0 && partials.length === 0 && clean !== undefined,
-    note: `${how}; exit ${code} (expected ${expected}), ${reports.length} reports folders, ${partials.length} partial, containers and tmpfs volumes gone ${clean === undefined ? 'no' : `${Date.now() - t0} ms after the exit`}`,
+    pass: code === expected && reports.length === 0 && partials.length === 0 && clean !== undefined && extra,
+    note: `${how}; exit ${code} (expected ${expected}), ${reports.length} reports folders, ${partials.length} partial, containers and tmpfs volumes gone ${clean === undefined ? 'no' : `${Date.now() - t0} ms after the exit`}${alsoLabel === undefined ? '' : `, ${alsoLabel} ${extra}`}`,
   });
 }
 
@@ -311,7 +312,7 @@ async function t5(ctx) {
   {
     const { r, started } = await startSlow(ctx);
     const sent = started && (await sendCtrlC(r.cli.child.pid).then(() => true, () => false));
-    await afterCancel(ctx, 'T5-ctrl-c-test', r, 130, `container started ${started}, Ctrl+C sent ${sent}`);
+    await afterCancel(ctx, 'T5-ctrl-c-test', r, 130, `container started ${started}`, () => sent, 'Ctrl+C sent');
   }
   // The session revoked while the test runs.
   {
@@ -322,7 +323,7 @@ async function t5(ctx) {
       status = (await revoke(admin, ctx.accounts, r.account)).status;
       await logout(admin);
     }
-    await afterCancel(ctx, 'T5-revoked', r, 3, `container started ${started}, revoke HTTP ${status}, said (폐기) ${r.cli.err().includes('(폐기)')}`);
+    await afterCancel(ctx, 'T5-revoked', r, 3, `container started ${started}, revoke HTTP ${status}`, () => r.cli.err().includes('(폐기)'), 'said (폐기)');
   }
   // The reader of the CLI's output goes while the test prints.
   {
@@ -337,7 +338,7 @@ async function t5(ctx) {
   {
     const { r, partial } = await startBulk(ctx);
     const sent = partial !== undefined && (await sendCtrlC(r.cli.child.pid).then(() => true, () => false));
-    await afterCancel(ctx, 'T5-ctrl-c-export', r, 130, `partial seen ${partial !== undefined}, Ctrl+C sent ${sent}`);
+    await afterCancel(ctx, 'T5-ctrl-c-export', r, 130, `partial seen ${partial !== undefined}`, () => sent, 'Ctrl+C sent');
   }
   // Two Ctrl+C while the export writes: the CLI ends at once; what is left the next start-up sweep removes.
   {
@@ -355,7 +356,7 @@ async function t5(ctx) {
     const swept = await sweepCheck(ctx, left.partials);
     record({
       id: 'T5-second-ctrl-c',
-      pass: code === 130 && left.reports.length === 0 && gone !== undefined && swept.after === 0,
+      pass: sent && code === 130 && left.reports.length === 0 && gone !== undefined && swept.after === 0,
       note: `partial seen ${partial !== undefined}, two Ctrl+C sent ${sent}; exit ${code}, ${left.reports.length} reports folders, ${left.partials.length} partial left, containers gone ${gone === undefined ? 'no' : 'yes'}; ${swept.note}`,
     });
   }
@@ -363,16 +364,24 @@ async function t5(ctx) {
 
 /**
  * The start-up sweep removes a `.partial` older than ten minutes: the ones left are made that old and a
- * quick `sbuild test` (from-source, refused before any folder) runs.
+ * quick `sbuild test` (from-source, refused before any folder) runs. When the cancel left none, the harness
+ * makes one empty folder of that name, so the sweep is seen every time.
  */
 async function sweepCheck(ctx, partials) {
-  if (partials.length === 0) return { after: 0, note: 'nothing for the sweep' };
+  let check = partials;
+  let made = false;
+  if (check.length === 0) {
+    const name = `${new Date().toISOString().replace(/[-:]|\.\d{3}/g, '')}-${randomBytes(4).toString('hex')}.reports.partial`;
+    await mkdir(join(ctx.outDir, name));
+    check = [name];
+    made = true;
+  }
   const old = new Date(Date.now() - 11 * 60_000);
-  for (const n of partials) await utimes(join(ctx.outDir, n), old, old);
+  for (const n of check) await utimes(join(ctx.outDir, n), old, old);
   const r = await startTest(ctx, 'from-source');
   await exitOf(r.cli, 600_000);
-  const after = (await names(ctx.outDir)).filter((n) => partials.includes(n)).length;
-  return { after, note: `${partials.length} aged partial, ${after} left after the next sbuild test` };
+  const after = (await names(ctx.outDir)).filter((n) => check.includes(n)).length;
+  return { after, note: `${check.length} aged partial${made ? ' (made by the harness: the cancel left none)' : ''}, ${after} left after the next sbuild test` };
 }
 
 /**
@@ -527,11 +536,11 @@ async function runCommand(rest) {
     await mkdir(repo, { recursive: true });
     const files = await repoFiles(canary);
     for (const [rel, plain] of files) await writeEncrypted(ctx, repo, rel, plain);
-    const { clone, branch } = await publishAndClone(repo, testbed, accounts.projectId, files.size, join(WORK, 'clone'));
+    const { clone } = await publishAndClone(repo, testbed, accounts.projectId, files.size, join(WORK, 'clone'));
     ctx.clone = clone;
     ctx.outDir = join(WORK, 'out');
     await mkdir(ctx.outDir, { recursive: true });
-    record({ id: 'setup', note: `${files.size} files encrypted, pushed to ${testbed} branch ${branch}, cloned` });
+    record({ id: 'setup', note: `${files.size} files encrypted, pushed and cloned` });
     // The refusal before login first: it needs no OTP step.
     if (cases.includes('T8')) await t8(ctx);
     if (cases.includes('T1')) await t1(ctx);
