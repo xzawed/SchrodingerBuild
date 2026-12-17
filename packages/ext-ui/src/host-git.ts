@@ -22,6 +22,12 @@
  *   folder, so a planted `info/grafts` changes no parents (M9 spike S1: `--no-replace-objects` does not turn grafts
  *   off; a shallow clone's boundary stays).
  * - Blob reads take `--no-replace-objects`: the bytes are those of the id that was checked.
+ * - Writes (M11 stage, unstage, commit, and M4's resolve marking) also take `writeGuardArgs`: no automatic gc or
+ *   maintenance after the write, no editor (`core.editor=true`, and `GIT_EDITOR=true` for every call), and no
+ *   config-defined hooks. git 2.54 added hooks defined in config (`hook.<name>.command`/`.event`), which run whatever
+ *   `core.hooksPath` says (measured with 2.56). git 2.55+ turns them off per event (`hook.<event>.enabled=false`);
+ *   2.54 only per name, so every write first reads the names (`hook.<name>.command`) and turns each off. `git commit`
+ *   adds `--no-verify` and `-c commit.gpgSign=false`. The commit message goes in on standard input only.
  *
  * Every call goes through `runGit` (`execFile`, no shell); only the bare `git --version` has no guard. Paths and
  * object ids here are encrypted paths and git ids; they still never go into errors or logs.
@@ -31,10 +37,15 @@ import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  type FileMode,
+  type GitOperation,
   type GitStateArgs,
   type GitUnavailableReason,
   MAX_OBJECT_BYTES,
   MAX_READ_OBJECTS,
+  type StagedChange,
+  type StagedRow,
+  isEncryptedRepoPath,
   isObjectId,
   isRepoPath,
   parseGitState,
@@ -58,6 +69,8 @@ export interface GitContext {
 }
 
 const TIMEOUT_MS = 30_000;
+/** The git of an index write (M11 design 5.3): a large `add` or a commit of many files. */
+export const WRITE_TIMEOUT_MS = 120_000;
 const STATUS_MAX_BUFFER = 64 * 1024 * 1024;
 const SMALL_MAX_BUFFER = 1024 * 1024;
 const STATUS_RETRY_MS = 1_000;
@@ -103,7 +116,19 @@ export function withoutGitPointers(env: NodeJS.ProcessEnv, alsoRemove: readonly 
  * Variables that would page output, run an external diff, change diff options, move the replace-ref namespace or
  * name a grafts file (design M9 5.2). `GIT_TRACE*` goes by prefix. `spawnGit` sets its own `GIT_GRAFT_FILE`.
  */
-const NOT_FOR_GIT = ['GIT_PAGER', 'PAGER', 'GIT_EXTERNAL_DIFF', 'GIT_DIFF_OPTS', 'GIT_REPLACE_REF_BASE', 'GIT_GRAFT_FILE'];
+const NOT_FOR_GIT = [
+  'GIT_PAGER',
+  'PAGER',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_DIFF_OPTS',
+  'GIT_REPLACE_REF_BASE',
+  'GIT_GRAFT_FILE',
+  // Editors (M11): `spawnGit` sets `GIT_EDITOR=true`, so no write can open one.
+  'GIT_EDITOR',
+  'GIT_SEQUENCE_EDITOR',
+  'EDITOR',
+  'VISUAL',
+];
 
 /**
  * `base` (the process environment by default) without repository pointers (`withoutGitPointers`), the variables in
@@ -139,6 +164,39 @@ export interface RunResult {
 export interface RunOptions {
   input?: string;
   maxBuffer?: number;
+  /** Default `TIMEOUT_MS` (30 s). */
+  timeoutMs?: number;
+}
+
+/**
+ * Hook events an index write or a commit can fire. git 2.55+ honours `hook.<event>.enabled=false` for hooks defined
+ * in config; older git ignores the unknown key.
+ */
+const WRITE_HOOK_EVENTS = [
+  'pre-commit',
+  'pre-merge-commit',
+  'prepare-commit-msg',
+  'commit-msg',
+  'post-commit',
+  'post-index-change',
+  'reference-transaction',
+  'post-rewrite',
+  'post-checkout',
+  'post-merge',
+  'pre-auto-gc',
+];
+
+/** Config for every index write (M11 design 5.3), after `guardArgs` and before the subcommand. */
+export function writeGuardArgs(): string[] {
+  return [
+    '-c',
+    'gc.auto=0',
+    '-c',
+    'maintenance.auto=false',
+    '-c',
+    'core.editor=true',
+    ...WRITE_HOOK_EVENTS.flatMap((event) => ['-c', `hook.${event}.enabled=false`]),
+  ];
 }
 
 /** Before the empty tree is known only the two `-c` guards apply. */
@@ -155,10 +213,11 @@ function spawnGit(hooksDir: string, argv: string[], opts: RunOptions = {}): Prom
         // (Measured: Node 24 / libuv 1.51 on Windows did not search it; this does not rely on that.)
         cwd: hooksDir,
         // No grafts: the hooks folder is checked empty before the first guarded call, so this file does not exist.
-        env: { ...scrubbedGitEnv(), GIT_GRAFT_FILE: join(hooksDir, 'no-grafts') },
+        // No editor for any call (M11): a write that would ask for a message gets it from `true`.
+        env: { ...scrubbedGitEnv(), GIT_GRAFT_FILE: join(hooksDir, 'no-grafts'), GIT_EDITOR: 'true' },
         encoding: 'buffer',
         windowsHide: true,
-        timeout: TIMEOUT_MS,
+        timeout: opts.timeoutMs ?? TIMEOUT_MS,
         maxBuffer,
       },
       (err, stdout) => {
@@ -189,6 +248,36 @@ export function runGit(ctx: GitTarget, args: string[], opts?: RunOptions): Promi
       ? ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${ctx.hooksDir}`]
       : guardArgs({ hooksDir: ctx.hooksDir, emptyTree: ctx.emptyTree });
   return spawnGit(ctx.hooksDir, ['-C', ctx.cwd, ...guard, ...args], opts);
+}
+
+const NOT_RUN: RunResult = { code: undefined, stdout: Buffer.alloc(0), notFound: false, overflow: false };
+
+/**
+ * The names of hooks defined in config (`hook.<name>.command`, git 2.54+), to turn each off for one write. `undefined`
+ * when they cannot be read, or a name cannot be passed in `-c` (it holds `=`): the write does not run.
+ */
+async function configHookNames(ctx: GitContext): Promise<string[] | undefined> {
+  const list = await runGit(ctx, ['config', '--null', '--name-only', '--get-regexp', '^hook\\..+\\.command$']);
+  // Exit code 1: none.
+  if (list.code === 1) return [];
+  if (list.code !== 0) return undefined;
+  const names: string[] = [];
+  for (const key of list.stdout.toString('utf8').split('\0').slice(0, -1)) {
+    // `--name-only` prints the section and the key in lower case and the subsection as written.
+    if (!key.startsWith('hook.') || !key.endsWith('.command')) return undefined;
+    const name = key.slice('hook.'.length, -'.command'.length);
+    if (name === '' || name.includes('=')) return undefined;
+    names.push(name);
+  }
+  return names;
+}
+
+/** An index write: `writeGuardArgs`, every config hook turned off by name, `WRITE_TIMEOUT_MS`. */
+async function runWriteGit(ctx: GitContext, args: string[], opts: RunOptions = {}): Promise<RunResult> {
+  const names = await configHookNames(ctx);
+  if (names === undefined) return NOT_RUN;
+  const off = names.flatMap((name) => ['-c', `hook.${name}.enabled=false`]);
+  return runGit(ctx, [...writeGuardArgs(), ...off, ...args], { timeoutMs: WRITE_TIMEOUT_MS, ...opts });
 }
 
 /** Groups paths so one command line stays short. */
@@ -390,13 +479,15 @@ async function readBatch(
   if (pos !== out.length) throw new GitOutputError('cat-file --batch');
 }
 
+export type FileKind = 'file' | 'absent' | 'other';
+
 /**
- * Whether `<root>/<path>` is a regular file under plain folders, or does not exist (a deleted conflicted file is a
- * valid resolution). A folder (`git add` would take an embedded repository as a gitlink), a symlink, a junction
- * (Node reports it as a symlink on Windows) or a linked parent folder is not. git itself staged through a junction
- * parent (Git for Windows 2.56, measured).
+ * `file` when `<root>/<path>` is a regular file under plain folders, `absent` when it (or a parent) does not exist,
+ * `other` otherwise: a folder (`git add` would take an embedded repository as a gitlink), a symlink, a junction (Node
+ * reports it as a symlink on Windows), a linked parent folder, or an error other than not found. git itself staged
+ * through a junction parent (Git for Windows 2.56, measured).
  */
-async function regularFileOrAbsent(root: string, path: string): Promise<boolean> {
+async function fileKind(root: string, path: string): Promise<FileKind> {
   const parts = path.split('/');
   let current = root;
   for (let k = 0; k < parts.length; k++) {
@@ -405,31 +496,209 @@ async function regularFileOrAbsent(root: string, path: string): Promise<boolean>
     try {
       info = await lstat(current);
     } catch (err) {
-      return (err as { code?: unknown }).code === 'ENOENT';
+      return (err as { code?: unknown }).code === 'ENOENT' ? 'absent' : 'other';
     }
-    if (info.isSymbolicLink()) return false;
+    if (info.isSymbolicLink()) return 'other';
     const last = k === parts.length - 1;
-    if (last ? !info.isFile() : !info.isDirectory()) return false;
+    if (last ? !info.isFile() : !info.isDirectory()) return 'other';
   }
-  return true;
+  return 'file';
 }
 
+/** Paths checked at once by `fileKinds`. */
+const FILE_KIND_BATCH = 64;
+
+/** `fileKind` of each path in the clone; a path that is not a repository path is `other`. */
+export async function fileKinds(ctx: GitContext, paths: readonly string[]): Promise<Map<string, FileKind>> {
+  const kinds = new Map<string, FileKind>();
+  for (let start = 0; start < paths.length; start += FILE_KIND_BATCH) {
+    const batch = paths.slice(start, start + FILE_KIND_BATCH);
+    const found = await Promise.all(batch.map((path) => (isRepoPath(path) ? fileKind(ctx.cwd, path) : Promise.resolve<FileKind>('other'))));
+    batch.forEach((path, k) => kinds.set(path, found[k]));
+  }
+  return kinds;
+}
+
+const pathspecInput = (paths: readonly string[]): string => paths.map((path) => `${path}\0`).join('');
+
 /**
- * Stages the paths in ONE `git add --pathspec-from-file=- --pathspec-file-nul` (paths on stdin, still literal):
- * git writes the index once under its lock, so a failing add (a held `index.lock`, a path that matches nothing)
- * stages none of them. Refused without running git when a path is not a regular file or absent (see
- * `regularFileOrAbsent`). The check and the add are not atomic against a concurrent writer.
+ * Resolve marking (M4): stages the paths in ONE `git add --pathspec-from-file=- --pathspec-file-nul` (paths on
+ * stdin, still literal): git writes the index once under its lock, so a failing add (a held `index.lock`, a path
+ * that matches nothing) stages none of them. Refused without running git when a path is not a regular file or absent
+ * (see `fileKind`). The check and the add are not atomic against a concurrent writer.
  */
 export async function addPaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean }> {
   if (paths.length === 0) return { ok: true };
   if (!paths.every(isRepoPath)) return { ok: false };
-  for (const path of paths) {
-    if (!(await regularFileOrAbsent(ctx.cwd, path))) return { ok: false };
-  }
-  const add = await runGit(ctx, ['add', '--pathspec-from-file=-', '--pathspec-file-nul'], {
-    input: paths.map((path) => `${path}\0`).join(''),
-  });
+  const kinds = await fileKinds(ctx, paths);
+  if (paths.some((path) => kinds.get(path) === 'other')) return { ok: false };
+  return stagePaths(ctx, paths);
+}
+
+/**
+ * M11 staging: ONE `git add --pathspec-from-file=- --pathspec-file-nul` under the write guard. All or none (S1). The
+ * caller has checked each path (`fileKinds`, the last state); an absent tracked path stages its deletion.
+ */
+export async function stagePaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean }> {
+  if (paths.length === 0) return { ok: true };
+  if (!paths.every(isRepoPath)) return { ok: false };
+  const add = await runWriteGit(ctx, ['add', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: pathspecInput(paths) });
   return { ok: add.code === 0 };
+}
+
+/**
+ * M11 unstaging, all or none (S1): `git restore --staged` when HEAD exists, else `git rm --cached -f -q` (`-f` for an
+ * `AM` entry whose index differs from the file too; `--cached` leaves the work tree alone).
+ */
+export async function unstagePaths(ctx: GitContext, paths: readonly string[], head: boolean): Promise<{ ok: boolean }> {
+  if (paths.length === 0) return { ok: true };
+  if (!paths.every(isRepoPath)) return { ok: false };
+  const command = head ? ['restore', '--staged'] : ['rm', '--cached', '-f', '-q'];
+  const run = await runWriteGit(ctx, [...command, '--pathspec-from-file=-', '--pathspec-file-nul'], { input: pathspecInput(paths) });
+  return { ok: run.code === 0 };
+}
+
+/** Whether HEAD names a commit (false before the first commit). Throws when git fails. */
+export async function hasHead(ctx: GitContext): Promise<boolean> {
+  const rev = await runGit(ctx, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
+  if (rev.code === 0) return true;
+  if (rev.code === 1) return false;
+  throw new GitOutputError('rev-parse');
+}
+
+/** The operation in progress, judged from the git directory like the state (`operationFrom`); `undefined` when it cannot be read. */
+export async function readOperation(ctx: GitContext): Promise<GitOperation | undefined> {
+  try {
+    return operationFrom(new Set(await readdir(ctx.gitDir)));
+  } catch {
+    return undefined;
+  }
+}
+
+const FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
+const NO_MODE = '000000';
+const DIFF_RAW = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])$/;
+const TEMP_PREFIX = '.sbtmp-';
+
+export interface IndexChanges {
+  /** The index has conflict stages. */
+  conflicts: boolean;
+  /** Staged changes the container cannot show: links, submodules, plaintext names, engine temp names, other modes. */
+  hidden: number;
+  rows: StagedRow[];
+}
+
+/**
+ * Every change between HEAD (or the empty tree before the first commit) and the index, read fresh right before a
+ * commit (M11 design 5.3, check 5): `ls-files -u` for conflict stages, then `diff-index --cached` (intent-to-add
+ * entries left out, as `git commit` leaves them out). Throws when git fails or its output does not parse.
+ */
+export async function readIndexChanges(ctx: GitContext, head: boolean): Promise<IndexChanges> {
+  const ls = await runGit(ctx, ['ls-files', '-u', '-z'], { maxBuffer: STATUS_MAX_BUFFER });
+  if (ls.code !== 0) throw new GitOutputError('ls-files');
+  if (ls.stdout.length > 0) return { conflicts: true, hidden: 0, rows: [] };
+  const diff = await runGit(
+    ctx,
+    [
+      'diff-index',
+      '--cached',
+      '--raw',
+      '-z',
+      '--no-abbrev',
+      '--no-renames',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--ignore-submodules=none',
+      '--ita-invisible-in-index',
+      head ? 'HEAD' : ctx.emptyTree,
+      '--',
+    ],
+    { maxBuffer: STATUS_MAX_BUFFER },
+  );
+  if (diff.code !== 0) throw new GitOutputError('diff-index');
+  const tokens = diff.stdout.toString('utf8').split('\0');
+  if (tokens.pop() !== '' || tokens.length % 2 !== 0) throw new GitOutputError('diff-index');
+  const idLength = ctx.objectFormat === 'sha1' ? 40 : 64;
+  const result: IndexChanges = { conflicts: false, hidden: 0, rows: [] };
+  for (let k = 0; k < tokens.length; k += 2) {
+    const match = DIFF_RAW.exec(tokens[k]);
+    const path = tokens[k + 1];
+    if (match === null || path === '') throw new GitOutputError('diff-index');
+    const [, headMode, indexMode, headId, indexId, status] = match;
+    if (headId.length !== idLength || indexId.length !== idLength) throw new GitOutputError('diff-index');
+    if (status === 'U') {
+      result.conflicts = true;
+      continue;
+    }
+    const inHead = headMode !== NO_MODE;
+    const inIndex = indexMode !== NO_MODE;
+    let staged: StagedChange;
+    if (status === 'A' && !inHead && inIndex) staged = 'added';
+    else if (status === 'D' && inHead && !inIndex) staged = 'deleted';
+    else if ((status === 'M' || status === 'T') && inHead && inIndex) staged = 'modified';
+    else throw new GitOutputError('diff-index');
+    const shown =
+      isEncryptedRepoPath(path) &&
+      !path.split('/').some((part) => part.startsWith(TEMP_PREFIX)) &&
+      (!inHead || FILE_MODES.has(headMode)) &&
+      (!inIndex || FILE_MODES.has(indexMode));
+    if (!shown) {
+      result.hidden++;
+      continue;
+    }
+    const row: StagedRow = { path, staged };
+    if (inHead) {
+      row.head = headId;
+      row.headMode = headMode as FileMode;
+    }
+    if (inIndex) {
+      row.index = indexId;
+      row.indexMode = indexMode as FileMode;
+    }
+    result.rows.push(row);
+  }
+  return result;
+}
+
+/** Whether git knows the author and the committer (`git var`, which fails as `git commit` would). Throws when git does not run. */
+export async function commitIdentity(ctx: GitContext): Promise<boolean> {
+  for (const name of ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT']) {
+    // The output holds the email address: it is never read.
+    const run = await runGit(ctx, ['var', name]);
+    if (run.code === undefined) throw new GitOutputError('var');
+    if (run.code !== 0) return false;
+  }
+  return true;
+}
+
+/** Whether `commit.gpgSign` is true. Throws when git fails (a value that is not a bool). */
+export async function signingOn(ctx: GitContext): Promise<boolean> {
+  const run = await runGit(ctx, ['config', '--type=bool', '--get', 'commit.gpgSign']);
+  if (run.code === 1) return false;
+  if (run.code !== 0) throw new GitOutputError('config');
+  return run.stdout.toString('utf8').trim() === 'true';
+}
+
+/**
+ * `git commit` of the index (M11 design 5.3, step 8): `--no-verify -F -` with the message on standard input, or for a
+ * merge without a message `--no-edit --cleanup=strip` (git's merge message without its `# Conflicts:` lines). Then
+ * the new commit id and whether HEAD is detached. `{ ok: false }` when git fails; also when the commit was made but
+ * its id could not be read back, which the next state shows.
+ */
+export async function commitIndex(
+  ctx: GitContext,
+  message: string,
+  noEdit: boolean,
+): Promise<{ ok: true; commit: string; detached: boolean } | { ok: false }> {
+  const args = noEdit ? ['commit', '--no-verify', '--no-edit', '--cleanup=strip'] : ['commit', '--no-verify', '-F', '-'];
+  const run = await runWriteGit(ctx, ['-c', 'commit.gpgSign=false', ...args], { input: noEdit ? '' : message });
+  if (run.code !== 0) return { ok: false };
+  const rev = await runGit(ctx, ['rev-parse', '--verify', '-q', 'HEAD']);
+  const commit = rev.stdout.toString('utf8').trim();
+  if (rev.code !== 0 || !isObjectId(commit) || commit.length !== ctx.emptyTree.length) return { ok: false };
+  const symbolic = await runGit(ctx, ['symbolic-ref', '-q', 'HEAD']);
+  if (symbolic.code !== 0 && symbolic.code !== 1) return { ok: false };
+  return { ok: true, commit, detached: symbolic.code === 1 };
 }
 
 const LS_FILES_UNMERGED = /^[0-7]{6} [0-9a-f]+ [123]\t/;

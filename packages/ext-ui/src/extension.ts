@@ -6,7 +6,10 @@ import {
   type ChangesResult,
   type CompareResult,
   type LogResult,
+  type CommitResult,
   type MarkResolvedResult,
+  type StageResult,
+  type UnstageResult,
   type ReadObjectsResult,
   type RefsResult,
   type RepoApplyResult,
@@ -144,6 +147,20 @@ export function activate(context: vscode.ExtensionContext): void {
       UI_GIT.markResolved,
       (raw: unknown): Promise<MarkResolvedResult> =>
         (containerWindow?.markGitResolved(raw) ?? Promise.resolve(NO_GIT_SESSION)).catch(() => GIT_FAILED),
+    ),
+    // M11 index writes: take groups of encrypted paths, or the commit message (handed to git on stdin only) and the
+    // staged digest; return counts, reason codes, a commit id and whether HEAD is detached (design 5.4).
+    vscode.commands.registerCommand(
+      UI_GIT.stage,
+      (raw: unknown): Promise<StageResult> => (containerWindow?.stageGit(raw) ?? Promise.resolve(NO_GIT_SESSION)).catch(() => GIT_FAILED),
+    ),
+    vscode.commands.registerCommand(
+      UI_GIT.unstage,
+      (raw: unknown): Promise<UnstageResult> => (containerWindow?.unstageGit(raw) ?? Promise.resolve(NO_GIT_SESSION)).catch(() => GIT_FAILED),
+    ),
+    vscode.commands.registerCommand(
+      UI_GIT.commit,
+      (raw: unknown): Promise<CommitResult> => (containerWindow?.commitGit(raw) ?? Promise.resolve(NO_GIT_SESSION)).catch(() => GIT_FAILED),
     ),
     // M9 history: take commit ids this session handed out and encrypted paths; return commit metadata, commit and
     // blob ids, repo paths and counts (design 5.3).
