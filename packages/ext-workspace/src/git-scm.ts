@@ -23,6 +23,7 @@ import {
   STAGE_FALLBACK,
   UNSTAGE_FALLBACK,
   commandGroup,
+  clearsCommitBox,
   commandTargets,
   commitMessageArg,
   commitPlaceholder,
@@ -497,7 +498,7 @@ export function registerGitScm(
     const w = writer();
     const m = model();
     if (w === undefined || m === undefined) return { error: 'no-session' };
-    return w.stage(writeTargets(m, args, STAGE_FALLBACK), saveForWrite);
+    return w.stage(writeTargets(m, args, STAGE_FALLBACK), saveForWrite, isDirty);
   };
 
   const stageAll = async (args: unknown[]): Promise<StageOutcome> => {
@@ -506,7 +507,7 @@ export function registerGitScm(
     if (w === undefined || m === undefined) return { error: 'no-session' };
     const group = commandGroup(args);
     if (group !== 'changes' && group !== 'untracked') return NONE_STAGED;
-    return w.stage(groupTargets(m, group), saveForWrite);
+    return w.stage(groupTargets(m, group), saveForWrite, isDirty);
   };
 
   const unstage = async (args: unknown[]): Promise<UnstageOutcome> => {
@@ -531,8 +532,7 @@ export function registerGitScm(
     const fromHarness = commitMessageArg(args);
     const message = fromHarness ?? sc.inputBox.value;
     const outcome = await w.commit(message);
-    // Only the text that was committed goes: what was typed meanwhile, or a failed commit's message, stays.
-    if (outcome.result === 'committed' && fromHarness === undefined && sc.inputBox.value === message) sc.inputBox.value = '';
+    if (clearsCommitBox(outcome, { fromHarness: fromHarness !== undefined, sent: message, boxNow: sc.inputBox.value })) sc.inputBox.value = '';
     return outcome;
   };
 

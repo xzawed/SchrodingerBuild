@@ -405,6 +405,14 @@ export function operationContext(view: { available: boolean; operation: GitOpera
   return view.operation === 'none' || view.operation === 'merge' ? view.operation : 'other';
 }
 
+/**
+ * Whether the message box is emptied after a commit (design 5.8): only after a commit of the very text it still holds.
+ * Text typed meanwhile, a failed commit's message, and the box during a harness commit stay.
+ */
+export function clearsCommitBox(outcome: { result: string }, o: { fromHarness: boolean; sent: string; boxNow: string }): boolean {
+  return outcome.result === 'committed' && !o.fromHarness && o.boxNow === o.sent;
+}
+
 /** The harness's message (design 5.8): `sbuild.git.commit({ message })`, so it never types into the box. */
 export function commitMessageArg(args: readonly unknown[]): string | undefined {
   const first = args[0];
