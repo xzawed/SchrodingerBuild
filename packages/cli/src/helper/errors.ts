@@ -17,7 +17,7 @@ export type HelperErrorCode =
   | 'SOURCE_CHANGED'
   /** The build volume ran out of space or inodes: the source is bigger than the target's build.memory. */
   | 'NO_SPACE'
-  /** An artifact pattern matched nothing; `pattern` is its index. */
+  /** An artifact or report pattern matched nothing; `pattern` is its index. */
   | 'NO_MATCH'
   /** A matched artifact is a symlink or a special file. */
   | 'NOT_REGULAR'
@@ -27,8 +27,18 @@ export type HelperErrorCode =
   | 'ARTIFACT_CHANGED'
   /** The artifacts break a list rule: too many, or a list over 1 MiB. */
   | 'MANIFEST_INVALID'
-  /** The bundle could not be written to the output folder. */
+  /** The bundle, or a report, could not be written to the output folder. */
   | 'WRITE_FAILED'
+  /** A report has the path of a decrypted source file (M12). */
+  | 'FROM_SOURCE'
+  /** A report has more than one hard link (M12). */
+  | 'LINKED'
+  /** A report's bytes equal a decrypted source file's (M12). */
+  | 'SOURCE_COPY'
+  /** More reports than REPORT_LIMITS.files (M12). */
+  | 'TOO_MANY'
+  /** A report, or all of them, over REPORT_LIMITS (M12). */
+  | 'TOO_BIG'
   /** Not a sealed bundle, or not a regular file. */
   | 'BAD_BUNDLE'
   /** The bundle belongs to another project. */

@@ -36,6 +36,11 @@ const HELPER: Record<HelperErrorCode, string> = {
   ARTIFACT_CHANGED: '봉인하는 동안 결과물이 바뀌었습니다',
   MANIFEST_INVALID: '결과물 목록이 상한을 넘었습니다(파일 100000개, 목록 1 MiB)',
   WRITE_FAILED: '출력 폴더에 봉인 파일을 쓰지 못했습니다',
+  FROM_SOURCE: '리포트가 소스 파일과 같은 경로입니다',
+  LINKED: '리포트에 하드 링크가 걸려 있습니다',
+  SOURCE_COPY: '리포트가 소스 파일과 내용이 같습니다',
+  TOO_MANY: '리포트가 상한을 넘었습니다(파일 1000개)',
+  TOO_BIG: '리포트가 상한을 넘었습니다(파일 하나 8 MiB, 합계 64 MiB)',
   BAD_BUNDLE: '봉인 파일이 아니거나 일반 파일이 아닙니다',
   WRONG_PROJECT: '다른 프로젝트의 봉인 파일입니다',
   UNKNOWN_KEY: '봉인 파일의 키 판을 받지 못했습니다',
@@ -64,11 +69,23 @@ function configError(err: TargetsConfigError): string {
   return `schrodinger.yml: ${err.item} 항목${what}`;
 }
 
-/** A helper `error` event: its code and, for two codes, a count or an index. */
-export function helperFailed(code: string, detail: { failed?: number; pattern?: number }): string {
-  const text = HELPER[code as HelperErrorCode] ?? `도우미 오류(${code})`;
+// `sbuild test` reuses four build codes for its reports; their build wording (결과물, 봉인 파일) would mislead.
+const REPORT_WORDING: Partial<Record<HelperErrorCode, string>> = {
+  NO_MATCH: '리포트 패턴에 맞는 파일이 없습니다',
+  NOT_REGULAR: '리포트가 심볼릭 링크나 특수 파일이거나 시험 폴더가 링크입니다',
+  BAD_NAME: '리포트 이름을 쓸 수 없습니다(Windows 장치 이름, 끝의 점이나 공백, 예약 문자, 제어 문자, NFC가 아님, 대소문자만 다른 이름)',
+  WRITE_FAILED: '리포트 폴더에 쓰지 못했습니다',
+};
+
+/**
+ * A helper `error` event: its code and a count or a pattern index. `list` names the setting the
+ * index points into: `artifacts` for a build, `reports` for a test.
+ */
+export function helperFailed(code: string, detail: { failed?: number; pattern?: number }, list: 'artifacts' | 'reports' = 'artifacts'): string {
+  const known = code as HelperErrorCode;
+  const text = (list === 'reports' ? REPORT_WORDING[known] : undefined) ?? HELPER[known] ?? `도우미 오류(${code})`;
   if (code === 'DECRYPT_FAILED' && detail.failed !== undefined) return `${text}: ${detail.failed}개`;
-  if (code === 'NO_MATCH' && detail.pattern !== undefined) return `${text}: artifacts[${detail.pattern}]`;
+  if (detail.pattern !== undefined) return `${text}: ${list}[${detail.pattern}]`;
   return text;
 }
 
