@@ -250,7 +250,8 @@ test('tooltipOf names the change or the conflict code', () => {
   expect(tooltipOf(staged('a', 'added', { index: oid(2) }))).toBe('스테이징됨: 새 파일');
   expect(tooltipOf(staged('a', 'deleted', { head: oid(1) }))).toBe('스테이징됨: 지움');
   expect(tooltipOf(staged('run.sh', 'modified', { head: oid(1), index: oid(1), indexMode: X }))).toBe('스테이징됨: 고침, 실행 비트 바뀜');
-  expect(tooltipOf(staged('run.sh', 'modified', { head: oid(1), index: oid(2), indexMode: X }))).toBe('스테이징됨: 고침, 실행 비트 바뀜');
+  // Content and mode both changed: a plain staged edit (design 5.2 names the same blob only).
+  expect(tooltipOf(staged('run.sh', 'modified', { head: oid(1), index: oid(2), indexMode: X }))).toBe('스테이징됨: 고침');
   // Not staged: the status has no work-tree mode, so no exec-bit tooltip.
   expect(tooltipOf(changed('run.sh', 'modified', oid(1)))).toBe('고침');
 });

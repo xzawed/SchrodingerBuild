@@ -210,7 +210,7 @@ function groupOfContext(value: unknown): ItemGroup | undefined {
 
 const CHANGE_TOOLTIP = { modified: '고침', added: '새 파일', deleted: '지움' } as const;
 
-/** A row's tooltip. A staged row says so, and a staged mode change (the exec bit) says that too (design 5.2). */
+/** A row's tooltip. A staged row says so, and a staged change of the mode only (the exec bit) says that too (design 5.2). */
 export function tooltipOf(item: GitItem): string {
   if (item.group === 'conflicts') return `충돌(${item.code ?? ''})`;
   if (item.group === 'untracked') return '추적하지 않음';
@@ -219,8 +219,9 @@ export function tooltipOf(item: GitItem): string {
   if (item.change === 'renamed' && from !== undefined) text = `이름 바꿈: ${from.plainRel} → ${item.plainRel} (비슷함 ${from.percent}%)`;
   else text = CHANGE_TOOLTIP[item.change === 'added' || item.change === 'deleted' ? item.change : 'modified'];
   if (item.group !== 'staged') return text;
-  // Only a staged row knows both modes: the status has no work-tree mode.
-  const modeChanged = item.change === 'modified' && item.headMode !== undefined && item.indexMode !== undefined && item.headMode !== item.indexMode;
+  // Only a staged row knows both modes: the status has no work-tree mode. The same blob with another mode.
+  const modeChanged =
+    item.change === 'modified' && item.head !== undefined && item.head === item.index && item.headMode !== undefined && item.indexMode !== undefined && item.headMode !== item.indexMode;
   return `스테이징됨: ${text}${modeChanged ? ', 실행 비트 바뀜' : ''}`;
 }
 

@@ -381,6 +381,25 @@ test('a stage cleared between settling and the host call is not sent', async () 
   expect(s.notices).toEqual([]);
 });
 
+// Bugbot on PR #260: the session's end stops a pair at its next path, not after the whole pair.
+test('a stage cleared while a pair\'s old path settles does not settle the new path', async () => {
+  const s = setup();
+  const text = 'same text line\n'.repeat(20);
+  s.blobs.set(oid(1), cipher(text));
+  s.files.set('new.txt', Buffer.from(text));
+  s.model.apply(state(1, [deletedWt('old.txt', oid(1)), untracked('new.txt')]));
+  await s.model.settled();
+  expect(s.model.itemFor('new.txt')?.change).toBe('renamed');
+  s.engine.settlePath.mockImplementationOnce(async () => {
+    s.end();
+    return 'absent';
+  });
+  expect(await s.writer.stage([t('new.txt', 'changes')], saveAll)).toEqual({ error: 'no-session' });
+  expect(s.engine.settlePath.mock.calls.map(([p]) => p.plainRel)).toEqual(['old.txt']);
+  expect(s.host.stage).not.toHaveBeenCalled();
+  expect(s.notices).toEqual([]);
+});
+
 test('one write at a time in the container (busy)', async () => {
   const s = setup();
   s.model.apply(state(1, [modified('a.txt', oid(1)), stagedMod('s.txt', oid(2), oid(3))]));

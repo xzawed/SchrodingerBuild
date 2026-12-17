@@ -168,14 +168,14 @@ export class GitWriter {
         if (item === undefined) stopped.refused.push(target.plainRel);
         else rows.push(rowPaths(item));
       }
-      // 1. Save: a path not saved keeps its row back.
+      // 1. Save: a path not saved keeps its row back. A session that ended stops at the next path, not the next row.
       const saved: RowPath[][] = [];
       for (const paths of rows) {
         let ok = true;
         for (const p of paths) {
           if (p.expect === 'absent' ? isDirty(dirty, p.plainRel) : !(await saveOne(save, p.plainRel))) ok = false;
+          if (!live()) return { error: 'no-session' };
         }
-        if (!live()) return { error: 'no-session' };
         if (ok) saved.push(paths);
         else stopped.unsaved.push(...paths.map((p) => p.plainRel));
       }
@@ -185,10 +185,10 @@ export class GitWriter {
         let worst: 'ok' | 'unsettled' | 'failed' = 'ok';
         for (const p of paths) {
           const outcome = await this.settle(p);
+          if (!live()) return { error: 'no-session' };
           if (outcome === 'failed') worst = 'failed';
           else if (outcome !== p.expect && worst === 'ok') worst = 'unsettled';
         }
-        if (!live()) return { error: 'no-session' };
         if (worst === 'ok') groups.push(paths.map((p) => p.repoRel));
         else stopped[worst].push(...paths.map((p) => p.plainRel));
       }
