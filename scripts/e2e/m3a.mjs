@@ -534,11 +534,16 @@ function powershell(script) {
   return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', prelude + script], { windowsHide: true });
 }
 
-/** Ctrl+C as a user gives it: to every process on the CLI's console. The sender ignores it itself. */
-export function sendCtrlC(pid) {
+/**
+ * Ctrl+C as a user gives it: to every process on the CLI's console. The sender ignores it itself.
+ * `times` presses from one attach, `gapMs` apart (M12: a second press while the first one's cleanup runs).
+ */
+export function sendCtrlC(pid, times = 1, gapMs = 100) {
   return powershell(
     `[W.K]::FreeConsole() | Out-Null; if (-not [W.K]::AttachConsole(${pid})) { exit 2 }; ` +
-      '[W.K]::SetConsoleCtrlHandler([IntPtr]::Zero, $true) | Out-Null; [W.K]::GenerateConsoleCtrlEvent(0, 0) | Out-Null; Start-Sleep -Milliseconds 300',
+      '[W.K]::SetConsoleCtrlHandler([IntPtr]::Zero, $true) | Out-Null; ' +
+      `for ($i = 0; $i -lt ${times}; $i++) { if ($i -gt 0) { Start-Sleep -Milliseconds ${gapMs} }; [W.K]::GenerateConsoleCtrlEvent(0, 0) | Out-Null }; ` +
+      'Start-Sleep -Milliseconds 300',
   );
 }
 

@@ -64,6 +64,8 @@ const LANG_TARGETS = ['rust', 'go', 'python'];
 /** Each one's code when its fail-canary test fails (cargo test, go test, pytest). */
 const FAIL_CODES = { rust: 101, go: 1, python: 1 };
 const GO_PORT = 8082;
+/** The bulk filter target's reports: 900 files of 64 KiB (fixtures/m12-filters/targets.yml). */
+const BULK = { files: 900, bytes: 900 * 65_536 };
 export const CASES = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8'];
 const run = promisify(execFile);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -343,21 +345,21 @@ async function t5(ctx) {
   // Two Ctrl+C while the export writes: the CLI ends at once; what is left the next start-up sweep removes.
   {
     const { r, partial } = await startBulk(ctx);
-    let sent = false;
-    if (partial !== undefined) {
-      sent = await sendCtrlC(r.cli.child.pid).then(() => true, () => false);
-      sent = sent && (await sendCtrlC(r.cli.child.pid).then(() => true, () => false));
-    }
+    // Both presses from one attach, 100 ms apart: a second sender started after the first would come
+    // after the graceful cancel has already ended the CLI (2026-12-17 run).
+    const sent = partial !== undefined && (await sendCtrlC(r.cli.child.pid, 2, 100).then(() => true, () => false));
     const code = await exitOf(r.cli, 120_000);
     if (code === 'timeout') await killHard(r.cli.child.pid);
     const gone = await waitFor(async () => (await projectContainers(ctx.projectId)).length === 0, 120_000);
     const left = await added(ctx.outDir, r.before);
     await dropVolumes(ctx);
     const swept = await sweepCheck(ctx, left.partials);
+    // The CLI's own line for the second press (job.ts): it reached the CLI before the first cancel ended it.
+    const forced = r.cli.err().includes('바로 끝냅니다');
     record({
       id: 'T5-second-ctrl-c',
-      pass: sent && code === 130 && left.reports.length === 0 && gone !== undefined && swept.after === 0,
-      note: `partial seen ${partial !== undefined}, two Ctrl+C sent ${sent}; exit ${code}, ${left.reports.length} reports folders, ${left.partials.length} partial left, containers gone ${gone === undefined ? 'no' : 'yes'}; ${swept.note}`,
+      pass: sent && forced && code === 130 && left.reports.length === 0 && gone !== undefined && swept.after === 0,
+      note: `partial seen ${partial !== undefined}, two Ctrl+C sent ${sent}, second one said ${forced}; exit ${code}, ${left.reports.length} reports folders, ${left.partials.length} partial left, containers gone ${gone === undefined ? 'no' : 'yes'}; ${swept.note}`,
     });
   }
 }
@@ -387,6 +389,8 @@ async function sweepCheck(ctx, partials) {
 /**
  * T6: the CLI killed or hung while the export writes. Timed as M3-A R9: until no container of the
  * project holds a volume, against worstCaseMs. The paths during the test keep M3-A's figures.
+ * A hung CLI is resumed and then killed. If the helper sent `exported` before the guard ended it, the
+ * resumed CLI may commit in between (design 5.3 step 11): a `.reports` is then allowed, but only a whole one.
  */
 async function t6(ctx) {
   for (const path of ['cli-exit', 'cli-hang']) {
@@ -407,12 +411,17 @@ async function t6(ctx) {
     }
     await exitOf(r.cli, 60_000);
     const left = await added(ctx.outDir, r.before);
+    let whole = 0;
+    for (const n of left.reports) {
+      const c = await tally(join(ctx.outDir, n));
+      if (c.files === BULK.files && c.bytes === BULK.bytes) whole++;
+    }
     await dropVolumes(ctx);
     const swept = await sweepCheck(ctx, left.partials);
     record({
       id: `T6-${path}`,
-      pass: ms !== undefined && ms <= WORST[path] && left.reports.length === 0 && swept.after === 0,
-      note: `containers gone ${ms ?? 'timeout'} ms after it, worst case ${WORST[path]} ms; ${left.reports.length} reports folders, ${left.partials.length} partial left; ${swept.note}`,
+      pass: ms !== undefined && ms <= WORST[path] && whole === left.reports.length && swept.after === 0,
+      note: `containers gone ${ms ?? 'timeout'} ms after it, worst case ${WORST[path]} ms; ${left.reports.length} reports folders (${whole} whole), ${left.partials.length} partial left; ${swept.note}`,
     });
   }
 }
@@ -476,7 +485,8 @@ async function t3(ctx) {
     ['clone', ctx.clone, {}],
     ['out', ctx.outDir, { skipDirs: skips }],
     ['temp', tmpdir(), { sinceMs: ctx.startedMs, skipDirs: skips }],
-    ...(local ? [['localappdata', local, { sinceMs: ctx.startedMs, skipDirs: [join(local, 'Docker')] }]] : []),
+    // %TEMP% is under %LOCALAPPDATA%: the committed reports folders are left out there too.
+    ...(local ? [['localappdata', local, { sinceMs: ctx.startedMs, skipDirs: [join(local, 'Docker'), ...skips] }]] : []),
   ];
   for (const [label, root, opts] of roots) {
     const s = await scanTree(root, ctx.canary, opts);
