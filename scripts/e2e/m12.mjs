@@ -67,6 +67,8 @@ const GO_PORT = 8082;
 /** The bulk filter target's reports: 900 files of 64 KiB (fixtures/m12-filters/targets.yml). */
 const BULK = { files: 900, bytes: 900 * 65_536 };
 export const CASES = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8'];
+/** The start of the CLI's line for a second Ctrl+C (job.ts). The first press's line ends in `바로 끝냅니다)` too. */
+export const SECOND_PRESS = '바로 끝냅니다. 감시와 도우미가';
 const run = promisify(execFile);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = { pass: 0, fail: 0 };
@@ -355,7 +357,7 @@ async function t5(ctx) {
     await dropVolumes(ctx);
     const swept = await sweepCheck(ctx, left.partials);
     // The CLI's own line for the second press (job.ts): it reached the CLI before the first cancel ended it.
-    const forced = r.cli.err().includes('바로 끝냅니다');
+    const forced = r.cli.err().includes(SECOND_PRESS);
     record({
       id: 'T5-second-ctrl-c',
       pass: sent && forced && code === 130 && left.reports.length === 0 && gone !== undefined && swept.after === 0,

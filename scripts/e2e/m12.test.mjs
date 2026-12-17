@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { FILTER_CASES, PARTIAL_DIR, REPORTS_DIR, resultLine, savedLine, scanSkips } from './m12.mjs';
+import { FILTER_CASES, PARTIAL_DIR, REPORTS_DIR, resultLine, savedLine, scanSkips, SECOND_PRESS } from './m12.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -34,6 +34,13 @@ test('a result line has an id, pass and note only, as JSON on one line', () => {
 test('the scan leaves out the committed reports folders and nothing else', () => {
   const names = ['20261217T143000Z-0123abcd.reports', '20261217T143000Z-0123abce.reports.partial', '20261217T143000Z-0123abcd.sbx', 'notes'];
   assert.deepEqual(scanSkips(join('C:', 'out'), names), [join('C:', 'out', '20261217T143000Z-0123abcd.reports')]);
+});
+
+test('the second-press text is in the CLI once, and not in the first press line', () => {
+  const job = readFileSync(join(ROOT, 'packages', 'cli', 'src', 'job.ts'), 'utf8');
+  const lines = job.split('\n').filter((l) => l.includes('바로 끝냅니다'));
+  assert.equal(lines.filter((l) => l.includes(SECOND_PRESS)).length, 1);
+  assert.ok(lines.some((l) => l.includes('한 번 더 누르면') && !l.includes(SECOND_PRESS)));
 });
 
 test('every filter case expects a text the CLI has', () => {
