@@ -18,7 +18,7 @@
 
 **Tech Stack:** Node 22, TypeScript ESM, Vitest, pnpm, esbuild, Docker Desktop(WSL2), 실제 Docker 시험(`SBUILD_DOCKER_TESTS=1`). 해시는 Node 내장 `crypto`(SHA-256). 새 npm 의존성은 없다. 감시(Go)는 바꾸지 않는다.
 
-**Spec:** `docs/superpowers/specs/2026-12-17-m12-sbuild-test-design.md`(요청자 승인 2026-12-17). 상위는 로드맵 7장 W10 순서 6, M3-A 설계. 이 계획은 M12 설계의 절 번호로 근거를 단다.
+**Spec:** `docs/superpowers/specs/2026-12-17-m12-sbuild-test-design.md`(요청자 승인 2026-12-17). 상위는 로드맵 7장 W10 순서 6, M3-A 설계. 이 계획은 M12 설계의 절 번호로 근거를 단다. Grok 계획 검토(MUST 7·SHOULD 9·NIT 5)를 반영했다: 작업마다 타입 검사가 통과하도록 `Frame` 분기를 Task 3으로, Windows의 열기 플래그, 시한·예산·확정 실패 시험의 이음매, 통합 시험의 호스트 소유자, 리포트 오류의 `reports[N]` 문구, 버퍼된 `exported` 시험의 방법, `parseArgs` 연결 시험, 두 번째 Ctrl+C, Go 예제의 폴더, CI 목록과 잡 시간.
 
 | Task | 무엇 | 설계 |
 |---|---|---|
@@ -51,7 +51,9 @@
 | 도우미가 끝나기를 기다림 | `exported` 뒤 `job.settle('helper', HELPER_SETTLE_MS)`(5초, 빌드와 같은 값). 그 시간이 지나도 이름 바꾸기를 시작한다. 공유가 놓기를 기다리는 것은 재시도다 | 설계 5.3의 11 |
 | 호스트 소유자 | `CommandDeps.hostOwner(): { uid: number; gid: number } \| undefined`. 실제 구현은 `win32`이거나 `process.getuid`가 없으면 `undefined`다 | 설계 5.4 |
 | `test` 없는 대상 | `UsageError('대상 <이름>에 test 절이 없습니다')` → 종료 코드 2 | 설계 5.2 |
-| 문구 | 새 함수: `reportsSaved(dir, files, bytes)`는 `리포트: <경로> (파일 N개, N바이트)`, `reportsMissing(patterns)`는 `리포트 패턴에 맞는 파일이 없어 건너뜀: reports[0], reports[2]`, `reportsNotSaved()`는 `리포트를 꺼내지 못했습니다`. `helperFailed`에 새 코드 다섯의 한국어 문구를 더한다. 패턴 번호는 `reports[N]`으로 보인다 | 설계 5.6, 5.8 |
+| 문구 | 새 함수: `reportsSaved(dir, files, bytes)`는 `리포트: <경로> (파일 N개, N바이트)`, `reportsMissing(patterns)`는 `리포트 패턴에 맞는 파일이 없어 건너뜀: reports[0], reports[2]`, `reportsNotSaved()`는 `리포트를 꺼내지 못했습니다`. `helperFailed(code, detail, list: 'artifacts' \| 'reports' = 'artifacts')`: 새 코드 다섯의 한국어 문구를 더하고, `pattern`이 있으면 `NO_MATCH`만이 아니라 모든 코드에 `<list>[N]`을 붙인다. 빌드는 그대로 `artifacts[N]`, 시험은 `reports[N]`이다. 시험의 `WRITE_FAILED`는 `리포트 폴더에 쓰지 못했습니다`다(빌드 문구 "봉인 파일"을 쓰지 않는다) | 설계 5.6, 5.8 |
+| 시험 이음매 | `HelperIO.beforeReportWrite?: () => Promise<void>`(도우미가 리포트 파일마다 쓰기 전에 기다린다, `writeReports`의 `beforeFile`로 넘긴다), `commitReports`의 `rename`·`now`·`sleep`, `testCommand`의 `p.commit?: { rename?; now?; sleep? }`(그대로 `commitReports`에 넘긴다), `sweepPartials`의 `lstat` | Grok 계획 검토 |
+| 열기 플래그 | `readNoFollow`처럼 `constants.O_NOFOLLOW ?? 0`, `O_NONBLOCK ?? 0`, `O_DIRECTORY ?? 0`로 쓴다. Windows에는 이 값들이 없어, 그대로 OR하면 `NaN`이라 `open`이 던진다(Windows에서 도는 시험과 가짜 Docker의 도우미) | `helper/tree.ts:37` |
 | 판 올림 | 없다. 도우미 이미지 태그는 내용 해시를 담고, 작업 공간 번들은 바꾸지 않는다 | AGENTS.md |
 
 ## 실행과 협업
@@ -78,6 +80,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - **메시지(설계 5.8):** 넣는 것은 고정 문구, 개수, 코드, 패턴 번호, 사용자가 준 경로, 대상 이름, 리포트 폴더 경로뿐이다. 리포트 파일 이름과 패턴 값은 넣지 않고, 오류 객체를 통째로 찍지 않는다. 도우미 사건에 경로를 넣지 않는다.
 - **A5:** 취소(Ctrl+C, 출력을 받는 쪽이 닫힘, 세션 끝)에서는 `export`를 보내지 않는다. 확정은 끝난 호스트 이름 바꾸기이고, 시도마다 그 직전에 `signal.aborted`를 본다.
 - **문서:** 동작을 바꾸는 PR이 `docs/cli.md`, `docs/operations/plaintext-locations.md`, README 둘(영어 원문과 `README.ko.md`)을 함께 고친다. 문구는 한국어이고 코드·주석은 영어다.
+- **작업마다:** Step 4에서 `pnpm --filter @sbuild/cli typecheck`도 돌린다. 각 작업은 혼자 병합돼도 CI(타입 검사, Windows·Linux 시험)가 통과해야 한다.
 - **PR 전에:** `pnpm typecheck`, `pnpm build`, `pnpm --filter @sbuild/cli test`, `node scripts/test-linux.mjs`(CLI 시험에 건너뜀이 없어야 한다)를 돌리고 숫자를 PR 본문에 적는다. 실제 Docker 시험은 CI `cli-docker`가 돌린다.
 
 ## Review Focus
@@ -159,7 +162,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
 - [ ] **Step 1: 실패하는 시험.**
   - `targets.test.ts`:
-    - `a test section takes command and reports`: `test: { command: [cargo, test], reports: ['target/reports/*.xml'] }` → `{ command: ['cargo', 'test'], reports: ['target/reports/*.xml'] }`. `reports`를 빼면 `[]`, `test`를 빼면 `test === undefined`다.
+    - `a test section takes command and reports`: `test: { command: [cargo, test], reports: ['target/reports/*.xml'] }` → `{ command: ['cargo', 'test'], reports: ['target/reports/*.xml'] }`. `reports`를 빼면 `[]`다. `test`를 빼면 `test` 키 자체가 없다(`'test' in target`이 거짓. 지금 시험의 `toEqual<Target>`이 그대로 통과해야 한다).
     - `a test section refuses what build would refuse, with the key path`: 각 경우가 `TargetsConfigError`이고 `item`은 다음과 같다.
       - 모르는 키 `test.network` → `build`의 모르는 키와 같은 꼴의 경로.
       - `command: []` → `targets.api.test.command`.
@@ -185,8 +188,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 근거: 설계 5.4 "키 틀", "풀기".
 
 **Files:**
-- Modify: `packages/cli/src/helper/frame.ts`, `packages/cli/src/helper/tree.ts`
-- Test: `packages/cli/test/helper-frame.test.ts`, `packages/cli/test/helper-tree.test.ts`
+- Modify: `packages/cli/src/helper/frame.ts`, `packages/cli/src/helper/tree.ts`, `packages/cli/src/helper/main.ts`(분기만)
+- Test: `packages/cli/test/helper-frame.test.ts`, `packages/cli/test/helper-tree.test.ts`, `packages/cli/test/helper-main.test.ts`
 
 **Interfaces:**
 - Produces:
@@ -207,10 +210,11 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `helper-tree.test.ts`: `decryptTree records paths and the hashes of non-empty plaintexts when asked`. 소스는 `{'a.txt': 'hello', 'sub/b.txt': 'x', 'empty.py': ''}`이다.
     - `paths`는 세 경로 모두다.
     - `hashes`는 `{sha256('hello'), sha256('x')}`(2개)다.
-    - `record`를 주지 않으면 기록이 없다. 다 푼 뒤 평문 버퍼가 0인 것은 지금 시험과 같다.
+    - `record`를 주지 않으면 기록이 없다. 해시를 구해도 쓴 파일의 내용은 그대로다.
+  - `helper-main.test.ts`: `a test frame is refused until the test mode exists`: `test` 틀 → `error` `BAD_FRAME`, 종료 1. Task 5가 이 시험을 `test` 모드 시험으로 바꾼다.
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter @sbuild/cli test test/helper-frame.test.ts test/helper-tree.test.ts` → FAIL.
-- [ ] **Step 3: 구현.** 해시는 `plaintext.fill(0)` 앞에서 `createHash('sha256')`로 계산한다. `checkJson`에 `mode === 'test'` 분기를 더한다(`keyCount === deks.length + 1`).
-- [ ] **Step 4: 통과를 본다.** 같은 명령 → PASS.
+- [ ] **Step 3: 구현.** 해시는 `plaintext.fill(0)` 앞에서 `createHash('sha256')`로 계산한다. `checkJson`에 `mode === 'test'` 분기를 더한다(`keyCount === deks.length + 1`). `unseal`을 `else`로 받는 곳을 모두 `mode`로 가른다: `frame.ts`의 `toWire`, `decodeFrame`, `zeroFrameKeys`, `helper/main.ts`의 `runHelper`(`else if (f.mode === 'unseal')`, `test`는 Task 5까지 `HelperError('BAD_FRAME')`).
+- [ ] **Step 4: 통과를 본다.** 같은 명령 → PASS. `pnpm --filter @sbuild/cli typecheck` 통과.
 - [ ] **Step 5: 커밋과 PR.** `feat(cli): M12 Task 3 도우미 test 키 틀과 풀기 기록`.
 
 ---
@@ -234,18 +238,18 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `collects the files the patterns match, relative to dir, sorted`: `dir: 'svc'`, 파일 `svc/out/b.xml`, `svc/out/a.xml` → `rel` `['out/a.xml', 'out/b.xml']`, 바이트가 같다.
   - `a literal pattern exports every file under that folder`(Review Focus 1).
   - `a file two patterns match is exported once and blamed on the first`(Review Focus 2): `['out/*.xml', 'out/r.xml']`에 `r.xml`이 소스 경로면 `FROM_SOURCE`, `pattern: 0`.
-  - `FROM_SOURCE compares the path with dir in front`: `source.paths`에 `svc/out/r.xml`이 있으면 `dir: 'svc'`의 `out/*.xml`이 `FROM_SOURCE`다. 소스 경로가 `out/r.xml`(루트 기준)뿐이면 받는다.
+  - `FROM_SOURCE compares the path with dir in front`: `source.paths`에 `svc/out/r.xml`이 있으면 `dir: 'svc'`의 `out/*.xml`이 `FROM_SOURCE`다. 소스 경로가 `out/r.xml`(루트 기준)뿐이면 받는다. `dir: ''`이면 앞에 붙는 것이 없다: `source.paths`의 `out/a.xml`이 `out/*.xml`의 `out/a.xml`을 `FROM_SOURCE`로 막는다(`/out/a.xml`로 견주지 않는다).
   - `SOURCE_COPY refuses bytes equal to a source file, and an empty report passes`: `hashes`에 `sha256('src')`가 있으면 내용 `src`인 리포트는 `SOURCE_COPY`다. 빈 파일은 소스에 빈 파일이 있어도 받는다.
   - `LINKED refuses a report with a hard link`(posix).
   - `NOT_REGULAR for a matched symlink, a FIFO without blocking, and a src or dir that is a symlink`(posix): 세 경우를 본다.
     - 맞은 링크.
-    - 맞은 FIFO. 5초 안에 끝나야 한다.
+    - 맞은 FIFO. 시험은 `collectReports`를 5초 타이머와 경주시켜, 막히면 그 까닭으로 실패하게 한다.
     - `work/src`나 `dir` 조각을 다른 폴더(맞는 파일이 있음)로의 링크로 바꿈.
   - `BAD_NAME for device names, a trailing dot or space, reserved and control characters, non-NFC names and case collisions`(posix): 이름 표 하나로 본다.
     - `CON`, `con.xml`, `NUL.txt`, `COM1.log`, `LPT9`.
     - `a.`, `a `.
     - `a<b`, `a:b`, `a"b`, `a|b`, `a?b`, `a*b`, `a\x01b`.
-    - `é.xml`.
+    - `'e\u0301.xml'`(`e` 뒤에 결합 부호 U+0301, NFC가 아님. 문자열을 이스케이프로 만든다).
     - 겹침 `A.xml`+`a.xml`, `Dir/x.xml`+`dir/y.xml`.
   - `strict misses are NO_MATCH; partial lists them and keeps the rest`: 패턴은 `['a/*.xml', 'b/*.xml']`이고 `a`만 있다.
     - `strict` → `NO_MATCH`, `pattern: 1`.
@@ -293,7 +297,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     - `as root, the owner is another uid`(posix, `skipIf(process.getuid?.() !== 0)`, `uid: 4321`).
     - `an existing partial folder is WRITE_FAILED and stays`: 남의 폴더일 수 있으므로 지우지 않는다.
     - `a failed fchown removes the partial folder and fails WRITE_FAILED`(posix, `chown` 이음매가 `EPERM`을 던진다).
-    - `an abort between files removes the partial folder and throws its reason`(posix, `chown` 이음매가 첫 파일에서 신호를 끊는다).
+    - `an abort between files removes the partial folder and throws its reason`: `beforeFile` 이음매가 두 번째 파일 앞에서 신호를 끊는다.
     - `removeTreeNoFollow removes a tree without following links in it, and only the link when given one`(posix, 링크가 가리키는 바깥 폴더는 남는다).
   - `helper-main.test.ts`의 `runHelper test mode`:
     - `test: ready after the keys are zeroed, and seal is refused`: 키를 0으로 보는 방법은 `build: ready, seal, sealed and the keys are zeroed`와 같다. `seal <id>` → `BAD_COMMAND`, 종료 1.
@@ -302,10 +306,12 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     - `export with a bad name, before ready, or a second time is BAD_COMMAND`.
     - `an abort after exported deletes nothing`.
     - `a filter error sends error with the pattern and leaves no partial folder`.
-    - `runHelper deadlines`의 `a missing ping for the deadline ends the helper with exit 1 in every phase`에 `test` 모드의 `ready` 뒤와 `export` 중을 더한다. `export` 중이면 `.partial`이 남지 않아야 한다.
+    - `runHelper deadlines`의 `a missing ping for the deadline ends the helper with exit 1 in every phase`에 `test` 모드의 두 단계를 더한다. `ready` 뒤는 `seal`을 기다리는 단계처럼 잰다. `export` 중은 `HelperIO.beforeReportWrite`가 끝나지 않는 약속을 돌려 쓰기를 붙든다. 그 상태에서 시한이 지나면 종료 1이고 `.partial`이 남지 않아야 한다.
+    - Task 3의 `a test frame is refused until the test mode exists`를 지운다.
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter @sbuild/cli test test/helper-reports-write.test.ts test/helper-main.test.ts` → FAIL.
 - [ ] **Step 3: 구현.**
   - `writeReports`:
+    - 열기 플래그는 "계획에서 정한 값"대로 `?? 0`이다.
     - `mkdir`(재귀 없음). `EEXIST`를 포함해 실패하면 지우지 않고 `WRITE_FAILED`다.
     - `owner`가 있으면 폴더를 `O_RDONLY|O_DIRECTORY|O_NOFOLLOW`로 열어 `chmod(0o700)`과 `chown`을 설명자로 한다. 없으면 `mkdir`의 모드 뒤 경로로 `chmod(0o700)`한다(Windows의 Docker Desktop은 uid가 없다).
     - 파일은 `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW`, `0o600`으로 연다. 설명자로 `chown`한 뒤 쓴다.
@@ -347,9 +353,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
       - 지움: 11분 된 정확한 이름.
       - 남음: 9분 된 정확한 이름, 11분 된 `x.reports.partial`, 11분 된 정확한 이름의 링크(가리키는 폴더도 남는다), 11분 된 `….reports`.
       - 폴더가 없으면 0이다.
+    - `sweepPartials looks at the age again right before it deletes`: `lstat` 이음매가 두 번째 읽기에서 새 수정 시각을 돌려주면 그 폴더는 남는다.
     - `commitReports renames once the share lets go`: `rename` 이음매가 `EPERM` 두 번 뒤 성공 → `committed`, 시도 3번.
     - `commitReports looks at the signal before every attempt`: 첫 실패 뒤 신호를 끊음 → `cancelled`, 다음 시도 없음, `.partial`은 그대로.
-    - `commitReports gives up when the budget is spent`: 늘 `EPERM`, `now`가 늘어남 → `failed`. 마지막 시도가 `COMMIT_BUDGET_MS` 안이다.
+    - `commitReports gives up when the budget is spent`: 늘 `EPERM`이다. `sleep`은 바로 돌아오고, `now`가 부를 때마다 `COMMIT_RETRY_DELAY_MS`씩 늘어난다(진짜로 60초를 기다리면 `testTimeout` 30초에 걸린다) → `failed`. 마지막 시도가 `COMMIT_BUDGET_MS` 안이다.
     - `a rename that failed after it landed is committed unless cancelled`: 이음매가 진짜로 바꾼 뒤 던짐 → `committed`. 그 사이 신호를 끊으면 → `cancelled`이고 `.reports`가 지워진다.
   - `docker-args.test.ts`:
     - `the test helper mounts the work volume, the clone read-only and the reports folder, and adds CHOWN`: `--cap-add CHOWN`이 한 번이다. 붙이는 것은 `/work` 볼륨, `/cipher` 읽기 전용 바인드, `/reports` 바인드(읽기 전용 아님)다. 라벨 종류는 `build`다.
@@ -377,7 +384,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - Create: `packages/cli/src/test-command.ts`, `packages/cli/test/test-command.test.ts`
 - Modify:
   - `packages/cli/src/args.ts`(`parseArgs`의 `test`, `USAGE`), `src/main.ts`
-  - `src/job.ts`(`CommandDeps.hostOwner`), `src/messages.ts`, `src/build-command.ts`(`utcStamp`)
+  - `src/job.ts`(`CommandDeps.hostOwner`), `src/messages.ts`, `src/build-command.ts`(`utcStamp`, `HELPER_SETTLE_MS` 내보내기)
+  - `.github/workflows/ci.yml`(`cli-docker`의 `timeout-minutes` 5 → 10)
   - `packages/cli/test/command-fixtures.ts`(`hostOwner`, `test` 절이 있는 설정), `test/docker.integration.test.ts`
   - `docs/cli.md`, `docs/operations/plaintext-locations.md`, `README.md`, `README.ko.md`
 
@@ -394,7 +402,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `an outside docker stop (143) still exports partially`.
   - `Ctrl+C during the test exits 130 and sends no export, though the guard's own stop ends with 143`.
   - `a session that ends during the test exits 3 and sends no export`.
-  - `an exported event read after the cancel does not commit and the partial folder is removed`: `holdHelperInput`이나 `helperOverride`로 사건을 먼저 버퍼에 넣고 취소한다.
+  - `an exported event read after the cancel does not commit and the partial folder is removed`: `helperOverride`가 `.partial`을 만들고 `exported`를 쓴 뒤 끝나지 않는다. CLI가 `settle`에서 기다리는 동안 Ctrl+C를 누른다. `holdHelperInput`은 표준입력이 끝날 때만 풀려 이 순서를 만들지 못한다.
+  - `a rename that never succeeds fails the export: 1 after a passing test, the test's code after a failing one, and no folder is left`: `p.commit`의 `rename`이 늘 `EPERM`을 던지고 `sleep`·`now`가 예산을 바로 넘긴다.
+  - `a second Ctrl+C ends at once`: 빌드의 `job.forced` 경주(`build-command.ts`의 `buildCommand`)를 그대로 쓴다.
+  - `parseArgs sends test to parseTestArgs`: `['test', 'api']` → `kind: 'test'`. `['test', '--network', 'x']` → `UsageError`(`run`으로 새지 않는다).
   - `a committed report stays after a later Ctrl+C`.
   - `a target without test exits 2 before any volume is made`.
   - `no reports: the helper gets abort and the code is the test's`.
@@ -409,6 +420,9 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - **로그인 뒤:** 토큰(`issueBuildToken(…, 'build')`) → 설정 → 대상 → `test`가 없으면 `UsageError` → 볼륨(`job.createVolume('build', target.build.memoryBytes)`) → `recheckReportsDir`(그 실제 경로를 도우미에 붙인다) → 도우미 → 키 틀 → 환경 이미지 → `ready`.
   - **시험 컨테이너:** `job.spawn('build', buildRunArgs({ …, command: target.test.command }))`.
   - **꺼내기와 확정:** 시험이 끝나면 `reports`가 없을 때 `abort`, 있을 때 `export`를 보낸다. 그다음 `exported`를 받고 → `job.settle('helper', HELPER_SETTLE_MS)` → `commitReports`. `cancelled`면 `job.signal.reason`을 던진다(종료 코드는 `failure`가 정한다). `exported` 대신 `error`(`HelperError`)가 오면 `helperFailed` 문구와 `reportsNotSaved()`를 낸다. 종료 코드는 시험이 0이면 1, 아니면 시험의 코드다. 취소(`Cancelled`)는 그대로 던진다.
+  - **두 번째 Ctrl+C:** `buildCommand`처럼 흐름을 `job.forced`와 경주시켜 바로 130으로 끝낸다.
+  - **`failed`:** `reportsNotSaved()`를 내고, 종료 코드는 시험이 0이면 1, 아니면 시험의 코드다. `.partial`은 아래 `finally`가 지운다.
+  - **문구:** `helperFailed(…, 'reports')`.
   - **`finally`:** 키를 0으로 채우고 → `job.cleanup()` → 확정되지 않았으면 `removeTreeNoFollow(<이름>.reports.partial)`.
   - **종료 코드:** 설계 5.6 표 그대로다.
   - `parseArgs`가 `test`를 `parseTestArgs`로 보내고, `USAGE`에 `sbuild test [<대상>] [--out <폴더>] [--rebuild-env]`를 더한다. `main.ts`가 `testCommand`를 부른다. `realDeps().hostOwner`는 "계획에서 정한 값"대로다.
@@ -417,6 +431,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `sbuild test exports a report the runner owns as 0700 and 0600, and the runner can remove it`.
   - `a partial folder left after exported belongs to the runner and the runner can remove it`: 도우미 컨테이너를 `helperRunArgs({ mode: 'test' })`로 직접 띄운다. `exported`까지 받은 뒤 CLI가 죽은 것처럼 이름을 바꾸지 않는다.
   - `sbuild test refuses a symlinked report and a copy of a source file`.
+
+  이 파일의 `deps()`는 `realDeps()`가 아니다. `hostOwner: () => ({ uid: process.getuid!(), gid: process.getgid!() })`를 더하고, 직접 띄우는 도우미의 키 틀에도 같은 `owner`를 넣는다. 없으면 root인 도우미가 쓴 `0700` 폴더를 러너가 읽지도 지우지도 못한다. 환경 이미지는 `alpine` 하나만 빌드한다(잡 시간 상한).
 
   로컬에서는 돌지 않는다(`SBUILD_DOCKER_TESTS`). PR의 CI 결과로 본다.
 - [ ] **Step 6: 문서(설계 5.10).**
@@ -432,7 +448,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 근거: 설계 7.2. 하네스는 따로 둔다(`m12.mjs`). M3-A 하네스의 로그인·저장소·Docker 검사 함수를 `export`로 내어 가져다 쓴다(설계 9장).
 
 **Files:**
-- Modify: `examples/rust`, `examples/go`, `examples/python`(시험), `examples/schrodinger.yml`(세 대상의 `test`), `scripts/e2e/m3a.mjs`(함수 내보내기만), `scripts/e2e/README.md`
+- Modify: `examples/rust`, `examples/go`, `examples/python`(시험), `examples/schrodinger.yml`(세 대상의 `test`), `scripts/e2e/m3a.mjs`(함수 내보내기만), `scripts/e2e/README.md`, `.github/workflows/ci.yml`(`node --test` 목록에 `scripts/e2e/m12.test.mjs`)
 - Create: `scripts/e2e/m12.mjs`, `scripts/e2e/m12.test.mjs`, `scripts/e2e/fixtures/m12-filters/`(거름용 대상들)
 
 **Interfaces:**
@@ -443,7 +459,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - 세 대상에 통과하는 시험 하나씩을 더한다. 그 대상 폴더에 `fail-canary.txt`가 있으면 그 내용을 실패 문구로 내며 실패하는 시험도 하나씩 더한다(T2는 하네스가 이 파일을 넣은 판을 커밋한다).
   - `test` 절은 다음과 같다.
     - Rust: `[sh, -c, "mkdir -p target/reports && cargo test --locked > target/reports/cargo-test.txt 2>&1; s=$?; cat target/reports/cargo-test.txt; exit $s"]`
-    - Go: `go test -json ./...`을 `out/reports/go-test.json`으로 받는 같은 꼴.
+    - Go: `[sh, -c, "mkdir -p out/reports && go test -json ./... > out/reports/go-test.json; s=$?; cat out/reports/go-test.json; exit $s"]`(리디렉션은 폴더를 만들지 않는다).
     - Python: `python -m pytest --junitxml=out/reports/junit.xml`. pytest는 `build.Dockerfile`에 설치한다.
   - 각 `reports`는 그 파일이다. 예제 README의 표를 고친다.
 - [ ] **Step 2: 거름 대상(`fixtures/m12-filters/`).** `alpine` 빌드 이미지 하나와 대상 일곱이다: `from-source`, `copy`, `hardlink`, `symlink`, `badname`, `case`, `toomany`. 각 대상의 `test.command`가 `sh -c`로 그 경우의 파일을 만든다.
