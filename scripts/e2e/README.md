@@ -592,6 +592,41 @@ node scripts/e2e/m3b.mjs cleanup --profile m11c
 - `gitSummary`의 `expect`에 `staged`("스테이징된 변경"의 행 수)를, `gitOpen`의 `side`에 `index`를, `secretScan`에 `m11CanaryMessage`(`sha256(<씨앗>:m11-message)`의 hex, 내용 바늘)를, `hostGit`에 `restore`를 더했다. `hostGit`의 둘째 인자부터는 빈 문자열을 받는다(`config --local user.name ""`).
 - C12: 지난 큐에서 호스트가 스테이징한 뒤 커밋 전의 단계 셋을 고쳤다(M4 01의 `add -A` 뒤 `staged 7, changes 0`, 그 큐의 quick diff를 `add -A` 앞으로, M10 03의 R7 `staged 2, changes 0`). 시험("M11 C12: the old queues count what the host staged")이 지난 큐에서 호스트의 `add`·`rm`·`mv`와 커밋 사이 `changes`를 보는 `gitSummary`가 `staged`도 보는지 확인한다.
 
+## M12 시험 리포트 실측 (`m12.mjs`)
+
+M12 설계(`docs/superpowers/specs/2026-12-17-m12-sbuild-test-design.md`) 7.2의 T1–T8을 잰다. 계획: `docs/superpowers/plans/2026-12-17-m12-sbuild-test.md` Task 8(하네스)·Task 9(측정). 에디터는 띄우지 않는다. M3-A 하네스의 함수(로그인, 암호화한 저장소 올리기, CLI 자식, Ctrl+C, 검색)를 `m3a.mjs`에서 가져다 쓴다.
+
+```powershell
+node scripts/e2e/onprem.mjs up
+pnpm build; pnpm --filter @sbuild/cli run build:guard
+node scripts/e2e/m12.mjs run
+node scripts/e2e/m12.mjs clean
+```
+
+- 저장소는 `examples/`의 `rust`, `go`, `python`과 `fixtures/m12-filters/`(대상 `filters/`, 소스 `src.txt`)다. 하네스 사본의 `schrodinger.yml` 끝에 `targets.yml`의 거름 대상을 붙인다. 표식은 M3-A처럼 실행마다 메모리에서 만들고 바로 암호화한다. 클론에 닿는 것은 암호문뿐이다.
+- 평문이 디스크에 닿는 곳은 M12가 받아들인 한 곳, `sbuild test`가 만든 리포트 폴더(`%TEMP%\sbuild-e2e\m12\out\<시각>-<8 hex>.reports`)뿐이다. T2의 리포트에는 표식이 있다. `clean`이 작업 폴더와 함께 지운다.
+- 순서는 T8(로그인 전 거절이라 OTP 단계가 없다) → T1 → T2 → T4 → T5 → T6 → T7 → T3다. `--cases`로 고른다. CLI는 `dev1`과 `dev2`가 번갈아 로그인한다.
+- 결과는 `%TEMP%\sbuild-e2e\m12.jsonl`에 개수, 참·거짓, 코드, 해시, 시간으로만 남는다. 리포트 파일 이름과 소스 파일 이름은 남기지 않는다.
+
+| 항목 | 하네스가 보는 것 |
+|---|---|
+| T1 | 세 대상의 통과 시험: 종료 0, 새 `.reports` 하나, `.partial` 없음, CLI가 찍은 `리포트: <폴더> (파일 N개, B바이트)`의 폴더·개수·바이트가 디스크와 같음, 컨테이너와 tmpfs 볼륨이 사라짐 |
+| T2 | 클론에 `fail-canary.txt`(표식)를 넣고 커밋한 뒤: 종료 코드가 `cargo test` 101, `go test`·`pytest` 1, 리포트에 표식이 있음, `시험이 실패했습니다(종료 코드 c)`. 끝나면 파일을 빼고 다시 커밋한다 |
+| T3 | 모든 항목 뒤: 클론, 출력 폴더, `%TEMP%`·`%LOCALAPPDATA%`(측정 시작 뒤 바뀐 파일, `%LOCALAPPDATA%\Docker` 제외)에 표식이 없음. 넷 모두 확정된 `.reports`는 뺀다(`%TEMP%`가 `%LOCALAPPDATA%` 아래라 거기서도 뺀다). 남은 `.partial`, 컨테이너, tmpfs 볼륨이 없음. 환경 이미지의 `docker save`와 캐시 볼륨에 표식이 없음 |
+| T4 | 거름 대상 일곱(`from-source`, `copy`, `hardlink`, `symlink`, `badname`, `case`, `toomany`): 시험은 통과하고 꺼내기가 종료 1과 그 문구(`FILTER_CASES`, `packages/cli/src/messages.ts`)로 끝남, 폴더가 남지 않음 |
+| T5 | 시험 중 Ctrl+C(130), 시험 중 세션 폐기(3, `(폐기)`), 시험이 찍는 동안 CLI 출력 닫힘(130), 꺼내기가 쓰는 동안 Ctrl+C(130, `.partial`을 CLI가 지움), 꺼내기 중 Ctrl+C 두 번(130, 남은 `.partial`은 다음 시작 정리가 지움). 어느 경우에도 `.reports`가 생기지 않음 |
+| T6 | 꺼내기가 쓰는 동안 CLI 강제 종료·멈춤: 이 프로젝트의 컨테이너가 모두 사라지기까지의 시간을 `worstCaseMs`(M3-A R9와 같은 값)와 비교, 남은 `.partial`은 다음 시작 정리가 지움. 멈춘 CLI는 풀어 준 뒤 죽인다. 도우미가 감시에 끝나기 전에 `exported`를 보냈으면 풀린 CLI가 그사이 확정할 수 있다(설계 5.3의 11). 그때 생긴 `.reports`는 온전해야 한다(`bulk`의 900개, 58,982,400바이트) |
+| T7 | `sbuild build go`와 `sbuild run`이 M3-A처럼 동작함(본문 `go:<표식>`, `docker stop` 뒤 143, 정리됨) |
+| T8 | 클론을 가리키는 정션 아래의 출력 폴더: 로그인 질문 전에 2와 `출력 폴더는 클론 밖이어야 합니다`, 클론이 그대로 |
+
+- 시작 정리는 10분이 넘은 `.partial`만 지운다. T5·T6은 남은 `.partial`의 시각을 11분 앞으로 돌린 뒤 `from-source`(꺼내기 전에 거절돼 새 폴더를 만들지 않는다)를 한 번 돌려, 그 정리를 본다. 취소가 `.partial`을 남기지 않았으면(CLI가 먼저 지웠으면) 하네스가 같은 모양의 이름으로 빈 폴더를 만들어 본다. 정리를 보지 않고 통과하는 일이 없게 하려는 것이다. 어느 쪽이었는지는 결과의 note에 적는다.
+- Ctrl+C를 보내지 못했으면(`AttachConsole` 실패 등) 그 경우는 실패다. 폐기는 종료 3과 `(폐기)` 문구를 함께 본다.
+- 두 번째 Ctrl+C는 한 번 붙어 100 ms 간격으로 두 번 보낸다(`sendCtrlC(pid, 2, 100)`). 보내는 쪽을 두 번 띄우면 두 번째가 약 1초 늦어, 첫 번째의 정상 취소가 이미 CLI를 끝낸다(2026-12-17 측정). 두 번째가 CLI에 닿았는지는 두 번째에만 나오는 CLI의 줄(`바로 끝냅니다. 감시와 도우미가`, `SECOND_PRESS`)로 본다. 첫 번째의 줄도 `바로 끝냅니다)`로 끝나므로 그 글자만으로는 보지 않는다.
+- 꺼내기를 쓰는 중에 멈추려면 쓰기가 길어야 한다. `bulk`는 64 KiB 파일 900개(약 57 MiB)를 리포트로 남긴다. 하네스는 출력 폴더에 새 `.partial`이 보일 때까지 20 ms마다 보고, 보이면 그 순간에 끊는다. `slow`는 리포트를 쓴 뒤 1초마다 `tick`을 찍으며 멈추지 않는다.
+- CLI를 죽이거나 멈춘 경로(T5 두 번째 Ctrl+C, T6)는 빈 볼륨 객체를 남길 수 있다(다음 실행의 정리가 가져간다). 하네스는 그 자리에서 이 프로젝트 라벨의 볼륨을 지운다.
+- Ctrl+C, 하네스를 띄우는 셸, WMI로 띄우는 에이전트는 M3-A와 같다(위 "M3-A 봉인 빌드와 실행").
+- `clean`은 e2e 프로젝트 라벨의 컨테이너·볼륨·환경 이미지, 그 환경 이미지의 BuildKit 빌드 기록, 리포트가 든 `m12` 작업 폴더를 지운다.
+
 ## 정리
 
 ```powershell

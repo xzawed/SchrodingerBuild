@@ -16,6 +16,9 @@
 //
 // --r9 paths: revoked, unreachable, cli-exit, cli-hang. `expired` runs on its own afterwards: a short
 // refresh TTL would also end the builds of `run`.
+// m12.mjs imports the login, repository, docker and scan functions this file exports; running this
+// file is unchanged.
+//
 // --hold: after R3, runs the apps again and waits for %TEMP%\sbuild-e2e\m3a\release, for a browser
 // check of R2. After R3, because a browser keeps what it shows.
 import { execFile, spawn } from 'node:child_process';
@@ -46,7 +49,7 @@ const PORTS = { rust: 8081, go: 8082, python: 8083, node: 8084, cpp: 8085, java:
 const ARTIFACT_NAMES = { rust: ['sbuild-example-rust'], go: ['server'], python: ['__main__.py', 'six.py'], node: ['server.js'], cpp: ['sbuild-example-cpp'], java: ['sbuild-example-java.jar'], csharp: ['SbuildExample.dll'] };
 const run = promisify(execFile);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const say = (line) => console.log(`${new Date().toISOString()} ${line}`);
+export const say = (line) => console.log(`${new Date().toISOString()} ${line}`);
 const results = { pass: 0, fail: 0 };
 
 function fail(message) {
@@ -63,7 +66,7 @@ function record(entry) {
 
 // ---- accounts and OTP (shared with onprem.mjs: the server refuses a reused time step) -----------
 
-function readAccounts() {
+export function readAccounts() {
   if (!existsSync(ACCOUNTS_FILE)) fail(`${ACCOUNTS_FILE} is missing: run node scripts/e2e/onprem.mjs up first`);
   return JSON.parse(readFileSync(ACCOUNTS_FILE, 'utf8'));
 }
@@ -121,20 +124,20 @@ async function call(method, path, { token, json } = {}) {
   return { status: res.status, data };
 }
 
-async function login(name, account) {
+export async function login(name, account) {
   const res = await call('POST', '/auth/login', { json: { email: account.email, password: account.password, totp: await nextOtp(name, account.totpSecret) } });
   if (res.status !== 200) fail(`login ${name}: HTTP ${res.status}`);
   return res.data;
 }
 
-const logout = (tokens) => call('POST', '/auth/logout', { json: { refreshToken: tokens.refreshToken } }).catch(() => undefined);
+export const logout = (tokens) => call('POST', '/auth/logout', { json: { refreshToken: tokens.refreshToken } }).catch(() => undefined);
 
-const revoke = (admin, accounts, name) => call('POST', `/admin/users/${accounts[name].userId}/sessions/revoke`, { token: admin.accessToken });
+export const revoke = (admin, accounts, name) => call('POST', `/admin/users/${accounts[name].userId}/sessions/revoke`, { token: admin.accessToken });
 
 // ---- the protected repository -------------------------------------------------------------------
 
 /** The project's keys through a build token, as `sbuild build` gets them; zeroed by the caller. */
-async function projectKeys(accounts) {
+export async function projectKeys(accounts) {
   const dev = await login('dev1', accounts.dev1);
   try {
     const issued = await call('POST', `/projects/${accounts.projectId}/build-tokens`, { token: dev.accessToken, json: { purpose: 'build' } });
@@ -148,7 +151,7 @@ async function projectKeys(accounts) {
   }
 }
 
-async function listFiles(root, rel = '') {
+export async function listFiles(root, rel = '') {
   const out = [];
   for (const entry of await readdir(join(root, rel), { withFileTypes: true })) {
     const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`;
@@ -226,14 +229,13 @@ export async function commitRepo(repo, branch, expected) {
 }
 
 /** D7: the ciphertext goes to a private GitHub repository, and the measurement uses a fresh clone of it. */
-async function publishAndClone(repo, testbed, projectId, expected) {
+export async function publishAndClone(repo, testbed, projectId, expected, clone = join(WORK, 'clone')) {
   const branch = `run-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '')}`;
   await commitRepo(repo, branch, expected);
   const exists = await run('gh', ['repo', 'view', testbed, '--json', 'name'], { windowsHide: true }).then(() => true, () => false);
   if (!exists) await run('gh', ['repo', 'create', testbed, '--private', '--description', 'SchrodingerBuild M3-A e2e: ciphertext only'], { windowsHide: true });
   await git(repo, 'remote', 'add', 'origin', `https://github.com/${testbed}.git`);
   await git(repo, 'push', '-q', 'origin', branch);
-  const clone = join(WORK, 'clone');
   await rm(clone, { recursive: true, force: true });
   await run('git', ['clone', '-q', '-c', 'core.longpaths=true', '--branch', branch, `https://github.com/${testbed}.git`, clone], { windowsHide: true });
   await git(clone, 'config', '--local', 'sbuild.server', BASE);
@@ -251,7 +253,7 @@ async function publishAndClone(repo, testbed, projectId, expected) {
  * Not detached: with every stdio piped and windowsHide, libuv starts the CLI with CREATE_NO_WINDOW, so
  * it gets a console of its own. A Ctrl+C sent to that console reaches the CLI and nothing of the harness.
  */
-function startCli(args, cwd, account, name) {
+export function startCli(args, cwd, account, name) {
   const child = spawn(process.execPath, [CLI, ...args], { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   let stdout = '';
   let stderr = '';
@@ -275,28 +277,28 @@ function startCli(args, cwd, account, name) {
 
 // ---- docker -------------------------------------------------------------------------------------
 
-async function docker(...args) {
+export async function docker(...args) {
   return (await run('docker', args, { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 })).stdout.trim();
 }
 
-const byProject = (projectId) => ['--filter', `label=io.sbuild.project=${projectId}`];
-const lines = (text) => text.split('\n').filter(Boolean);
+export const byProject = (projectId) => ['--filter', `label=io.sbuild.project=${projectId}`];
+export const lines = (text) => text.split('\n').filter(Boolean);
 
-async function projectContainers(projectId) {
+export async function projectContainers(projectId) {
   return lines(await docker('ps', '-a', '-q', ...byProject(projectId)));
 }
 
-async function running(projectId, prefix) {
+export async function running(projectId, prefix) {
   return lines(await docker('ps', '-q', ...byProject(projectId), '--filter', `name=${prefix}`).catch(() => ''));
 }
 
 /** The project's tmpfs volumes; cache volumes are kept by design. */
-async function projectTmpfsVolumes(projectId) {
+export async function projectTmpfsVolumes(projectId) {
   const rows = lines(await docker('volume', 'ls', ...byProject(projectId), '--format', '{{.Name}}\t{{.Label "io.sbuild.kind"}}'));
   return rows.map((l) => l.split('\t')).filter(([, kind]) => kind === 'build' || kind === 'run').map(([name]) => name);
 }
 
-const projectClean = async (projectId) => (await projectContainers(projectId)).length === 0 && (await projectTmpfsVolumes(projectId)).length === 0;
+export const projectClean = async (projectId) => (await projectContainers(projectId)).length === 0 && (await projectTmpfsVolumes(projectId)).length === 0;
 
 /** Feeds chunks of line-per-id output (`docker events --format {{.Actor.ID}}`) and calls onId once per whole line. */
 export function eventIds(onId) {
@@ -316,7 +318,7 @@ export function eventIds(onId) {
  * shorter than one poll (M5-B2: the cpp build lives under a second) is still looked at; containers run
  * with --rm, so after they die nothing is left to look at. Returns a function that stops listening.
  */
-function containerEvents(projectId, onId) {
+export function containerEvents(projectId, onId) {
   const child = spawn('docker', ['events', '--format', '{{.Actor.ID}}', '--filter', 'type=container', '--filter', 'event=start', '--filter', 'event=die', ...byProject(projectId)], {
     stdio: ['ignore', 'pipe', 'ignore'],
     windowsHide: true,
@@ -326,7 +328,7 @@ function containerEvents(projectId, onId) {
   return () => child.kill();
 }
 
-async function waitFor(check, timeoutMs, stepMs = 200) {
+export async function waitFor(check, timeoutMs, stepMs = 200) {
   const t0 = Date.now();
   for (;;) {
     const v = await check();
@@ -336,7 +338,7 @@ async function waitFor(check, timeoutMs, stepMs = 200) {
   }
 }
 
-function portFree(port) {
+export function portFree(port) {
   return new Promise((resolvePort) => {
     const server = createServer();
     server.once('error', () => resolvePort(false));
@@ -435,7 +437,7 @@ const needlesOf = (canary) => [Buffer.from(canary, 'utf8'), Buffer.from(canary, 
  * `sinceMs`. A file that cannot be read is tried again after the walk; what stays unreadable is counted,
  * and its path is printed for the operator (never recorded: a path is not proof of anything).
  */
-async function scanTree(root, canary, { sinceMs = 0, maxFileBytes = 1024 * 1024 * 1024, skipDirs = [], skipExtensions = ['.vhdx', '.vmdk'] } = {}) {
+export async function scanTree(root, canary, { sinceMs = 0, maxFileBytes = 1024 * 1024 * 1024, skipDirs = [], skipExtensions = ['.vhdx', '.vmdk'] } = {}) {
   const needles = needlesOf(canary);
   const lower = canary.toLowerCase();
   const result = { hits: 0, files: 0, excluded: 0, unreadable: 0 };
@@ -495,7 +497,7 @@ async function scanTree(root, canary, { sinceMs = 0, maxFileBytes = 1024 * 1024 
  * The canary in a command's output, scanned as it streams (a docker save is hundreds of MB). A failed
  * command is reported, not read as "no hits".
  */
-async function scanCommand(argv, canary) {
+export async function scanCommand(argv, canary) {
   const needles = needlesOf(canary);
   const keep = Math.max(...needles.map((n) => n.length)) - 1;
   return new Promise((resolveScan) => {
@@ -532,17 +534,22 @@ function powershell(script) {
   return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', prelude + script], { windowsHide: true });
 }
 
-/** Ctrl+C as a user gives it: to every process on the CLI's console. The sender ignores it itself. */
-function sendCtrlC(pid) {
+/**
+ * Ctrl+C as a user gives it: to every process on the CLI's console. The sender ignores it itself.
+ * `times` presses from one attach, `gapMs` apart (M12: a second press while the first one's cleanup runs).
+ */
+export function sendCtrlC(pid, times = 1, gapMs = 100) {
   return powershell(
     `[W.K]::FreeConsole() | Out-Null; if (-not [W.K]::AttachConsole(${pid})) { exit 2 }; ` +
-      '[W.K]::SetConsoleCtrlHandler([IntPtr]::Zero, $true) | Out-Null; [W.K]::GenerateConsoleCtrlEvent(0, 0) | Out-Null; Start-Sleep -Milliseconds 300',
+      '[W.K]::SetConsoleCtrlHandler([IntPtr]::Zero, $true) | Out-Null; ' +
+      `for ($i = 0; $i -lt ${times}; $i++) { if ($i -gt 0) { Start-Sleep -Milliseconds ${gapMs} }; [W.K]::GenerateConsoleCtrlEvent(0, 0) | Out-Null }; ` +
+      'Start-Sleep -Milliseconds 300',
   );
 }
 
-const suspend = (pid) => powershell(`[W.K]::NtSuspendProcess((Get-Process -Id ${pid}).Handle) | Out-Null`);
-const resume = (pid) => powershell(`[W.K]::NtResumeProcess((Get-Process -Id ${pid}).Handle) | Out-Null`);
-const killHard = (pid) => run('powershell.exe', ['-NoProfile', '-Command', `Stop-Process -Id ${pid} -Force`], { windowsHide: true }).catch(() => undefined);
+export const suspend = (pid) => powershell(`[W.K]::NtSuspendProcess((Get-Process -Id ${pid}).Handle) | Out-Null`);
+export const resume = (pid) => powershell(`[W.K]::NtResumeProcess((Get-Process -Id ${pid}).Handle) | Out-Null`);
+export const killHard = (pid) => run('powershell.exe', ['-NoProfile', '-Command', `Stop-Process -Id ${pid} -Force`], { windowsHide: true }).catch(() => undefined);
 
 // ---- the measurement ----------------------------------------------------------------------------
 
@@ -757,7 +764,7 @@ async function r5(ctx) {
 }
 
 /** worstCaseMs of packages/cli/src/timing.ts, as numbers so the results can show them. */
-const WORST = { revoked: 60_000, expired: 10_000, unreachable: 280_000, 'cli-exit': 10_000, 'cli-hang': 70_000 };
+export const WORST = { revoked: 60_000, expired: 10_000, unreachable: 280_000, 'cli-exit': 10_000, 'cli-hang': 70_000 };
 /**
  * What the CLI says when a session path ends the job (messages.ts sessionEnded). expired is timed from
  * when the OTP went out, before the server sets the expiry, so its figure is a little long, never short.
@@ -844,7 +851,7 @@ async function hold(ctx) {
   record({ id: 'R2-hold-end', pass: cleanMs !== undefined, note: `run exits ${codes.join(' ')}; clean after ${cleanMs ?? 'timeout'} ms` });
 }
 
-function flags(rest) {
+export function flags(rest) {
   return (name) => {
     const i = rest.indexOf(name);
     return i < 0 ? undefined : rest[i + 1];
