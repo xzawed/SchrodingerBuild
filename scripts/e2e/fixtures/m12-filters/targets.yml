@@ -1,0 +1,48 @@
+  # M12 e2e only (scripts/e2e/m12.mjs appends this to examples/schrodinger.yml). Each filter target's
+  # test passes and leaves one kind of report the export must refuse (design 5.4, T4); slow and bulk
+  # are for the cancels and the cleanup times (T5, T6). All in filters/, next to a source file src.txt.
+  from-source:
+    dir: filters
+    build: { dockerfile: build.Dockerfile, command: ["true"], artifacts: [src.txt], network: false }
+    run: { dockerfile: build.Dockerfile, command: ["true"] }
+    test: { command: ["true"], reports: [src.txt] }
+  copy:
+    dir: filters
+    build: { dockerfile: build.Dockerfile, command: ["true"], artifacts: [src.txt], network: false }
+    run: { dockerfile: build.Dockerfile, command: ["true"] }
+    test: { command: [sh, -c, "mkdir -p out && cp src.txt out/r.txt"], reports: [out/r.txt] }
+  hardlink:
+    dir: filters
+    build: { dockerfile: build.Dockerfile, command: ["true"], artifacts: [src.txt], network: false }
+    run: { dockerfile: build.Dockerfile, command: ["true"] }
+    test: { command: [sh, -c, "mkdir -p out && echo report > out/r.txt && ln out/r.txt out/r2.txt"], reports: [out/r.txt] }
+  symlink:
+    dir: filters
+    build: { dockerfile: build.Dockerfile, command: ["true"], artifacts: [src.txt], network: false }
+    run: { dockerfile: build.Dockerfile, command: ["true"] }
+    test: { command: [sh, -c, "mkdir -p out && ln -s ../src.txt out/r.txt"], reports: [out/r.txt] }
+  badname:
+    dir: filters
+    build: { dockerfile: build.Dockerfile, command: ["true"], artifacts: [src.txt], network: false }
+    run: { dockerfile: build.Dockerfile, command: ["true"] }
+    test: { command: [sh, -c, "mkdir -p out && echo report > out/CON.txt"], reports: [out/*] }
+  case:
+    dir: filters
+    build: { dockerfile: build.Dockerfile, command: ["true"], artifacts: [src.txt], network: false }
+    run: { dockerfile: build.Dockerfile, command: ["true"] }
+    test: { command: [sh, -c, "mkdir -p out && echo a > out/R.txt && echo b > out/r.txt"], reports: [out/*] }
+  toomany:
+    dir: filters
+    build: { dockerfile: build.Dockerfile, command: ["true"], artifacts: [src.txt], network: false }
+    run: { dockerfile: build.Dockerfile, command: ["true"] }
+    test: { command: [sh, -c, "mkdir -p out && i=0; while [ $i -lt 1001 ]; do echo $i > out/f$i.txt; i=$((i+1)); done"], reports: [out/*] }
+  slow:
+    dir: filters
+    build: { dockerfile: build.Dockerfile, command: ["true"], artifacts: [src.txt], network: false }
+    run: { dockerfile: build.Dockerfile, command: ["true"] }
+    test: { command: [sh, -c, "mkdir -p out && echo report > out/r.txt && while true; do echo tick; sleep 1; done"], reports: [out/r.txt] }
+  bulk:
+    dir: filters
+    build: { dockerfile: build.Dockerfile, command: ["true"], artifacts: [src.txt], network: false }
+    run: { dockerfile: build.Dockerfile, command: ["true"] }
+    test: { command: [sh, -c, "mkdir -p out && i=0; while [ $i -lt 900 ]; do head -c 65536 /dev/urandom > out/f$i.bin; i=$((i+1)); done"], reports: [out/*.bin] }

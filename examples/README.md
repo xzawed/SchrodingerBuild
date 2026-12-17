@@ -1,6 +1,6 @@
 # sbuild 예제
 
-`examples/`는 대상이 일곱인 프로젝트 하나다. `sbuild build <대상>`은 보호된 클론을 tmpfs(`/work/src`)에 풀고, 그 대상의 `build.Dockerfile`로 만든 이미지에서 빌드 명령을 돌린다. 이 이미지는 빈 컨텍스트로 만들어지므로 Dockerfile에는 도구 설치와 `ENV`만 둔다. `artifacts`에 맞는 파일만 봉인된다. `sbuild run`은 그 파일을 `<dir>` 기준의 같은 배치로 `/app`에 풀고, `run.Dockerfile` 이미지에서 `run.command`를 작업 폴더 `/app`으로 실행한다.
+`examples/`는 대상이 일곱인 프로젝트 하나다. `sbuild build <대상>`은 보호된 클론을 tmpfs(`/work/src`)에 풀고, 그 대상의 `build.Dockerfile`로 만든 이미지에서 빌드 명령을 돌린다. 이 이미지는 빈 컨텍스트로 만들어지므로 Dockerfile에는 도구 설치와 `ENV`만 둔다. `artifacts`에 맞는 파일만 봉인된다. `sbuild run`은 그 파일을 `<dir>` 기준의 같은 배치로 `/app`에 풀고, `run.Dockerfile` 이미지에서 `run.command`를 작업 폴더 `/app`으로 실행한다. `rust`, `go`, `python`에는 `test` 절도 있다(아래 "시험").
 
 일곱 대상이 보여주는 것:
 
@@ -32,6 +32,26 @@ sbuild run <출력 폴더>/<시각>-<8 hex>.sbx
 ```
 
 대상이 일곱이라 `sbuild build`에 이름을 붙여야 한다. 포트는 `127.0.0.1`에만 열린다.
+
+## 시험
+
+`rust`, `go`, `python`은 `sbuild test <대상>`으로 시험을 돌리고 리포트를 꺼낸다(`docs/cli.md` "sbuild test"). 시험은 빌드와 같은 환경 이미지에서 빌드 명령 없이 돈다.
+
+| 대상 | 시험 | 리포트 |
+|---|---|---|
+| `rust` | `cargo test --locked`. 결과를 파일로 돌리고 화면에도 보인다 | `target/reports/cargo-test.txt` |
+| `go` | `go test -json ./...`. 리디렉션은 폴더를 만들지 않으므로 `mkdir -p`가 먼저다 | `out/reports/go-test.json` |
+| `python` | `pytest --junitxml`. 환경 이미지에 `pytest`와 그 의존성을 버전으로 고정해 설치한다. 시험은 표준 라이브러리만 쓴다(`six`는 빌드가 `out/deps`에 받는 것이라 시험 때는 없다) | `out/reports/junit.xml` |
+
+```sh
+sbuild test rust
+sbuild test go
+sbuild test python
+```
+
+리포트는 출력 폴더의 `<시각>-<8 hex>.reports`에 평문으로 남는다. 다 보면 지운다.
+
+각 대상에는 실패를 재는 시험이 하나 있다. 대상 폴더에 `fail-canary.txt`가 있으면 그 내용을 실패 메시지에 넣고 실패한다. 없으면 통과한다. 그때 종료 코드는 `cargo test` 101, `go test` 1, `pytest` 1이고, `sbuild test`가 그대로 돌려준다. 실측 하네스가 이 파일을 넣고 빼며 잰다.
 
 ## 표식
 

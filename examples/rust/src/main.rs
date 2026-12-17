@@ -71,3 +71,24 @@ fn is_get_root(buf: &[u8]) -> bool {
     let mut parts = line.split(|&b| b == b' ');
     parts.next() == Some(b"GET") && parts.next() == Some(b"/")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_get_root;
+
+    #[test]
+    fn get_root_is_recognized() {
+        assert!(is_get_root(b"GET / HTTP/1.1\r\nHost: x\r\n"));
+        assert!(!is_get_root(b"GET /other HTTP/1.1\r\n"));
+        assert!(!is_get_root(b"POST / HTTP/1.1\r\n"));
+    }
+
+    // The M12 e2e (T2) commits fail-canary.txt next to Cargo.toml; its text becomes the failure message.
+    #[test]
+    fn fails_with_the_fail_canary() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fail-canary.txt");
+        if let Ok(text) = std::fs::read_to_string(path) {
+            panic!("{}", text.trim());
+        }
+    }
+}
