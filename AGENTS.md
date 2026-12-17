@@ -71,7 +71,7 @@ pnpm test
 - 평문 파일 이름과 내용을 호스트 디스크, `sbuild-ui`의 로그·알림·상태, `sbuild-workspace`가 UI로 돌려주는 값에 넣지 않는다. 돌려주는 값은 숫자(개수, 버전 번호, 순위)와 `ext-protocol`이 정한 코드뿐이다(`WS.historySummary`는 `HistorySummaryLeavesAreCodes`가 형식으로 고정한다). 평문 경로가 든 경고는 `sbuild-workspace`가 자기 창에만 띄운다.
 - 컨테이너가 UI 명령(`sbuild.ui.git.*`)을 부르는 방향이 있다. M4의 두 명령(`readObjects`, `markResolved`)이 받는 것은 객체 ID와 암호화된 경로뿐이고, 돌려주는 것은 암호문(base64)과 개수다. 객체 ID는 마지막으로 보낸 git 상태에 있는 blob과 이 세션의 기록 명령 결과로 내준 blob만, 경로는 그 상태의 충돌 항목이면서 호스트 git이 아직 충돌로 보는 것만 받는다. 판단은 `packages/ext-ui/src/git-loop.ts`에 있고, 로그에는 개수만 쓴다.
 - M9의 기록 명령(`sbuild.ui.git.refs`·`log`·`changes`·`compare`)이 받는 것은 이 세션에서 호스트가 내준 커밋 ID(ref·HEAD의 커밋, 돌려준 커밋과 부모, 공통 조상)와 암호화된 경로뿐이고, 돌려주는 것은 커밋 메타데이터(제목, 본문, 이름, 이메일, 시각), ref 이름, 커밋·blob ID, 저장소 경로, 개수다. 내준 blob은 돌려준 바뀐 항목의 것뿐이고 인자로 더하지 않는다. 판단은 `packages/ext-ui/src/history-loop.ts`에 있고, 로그에는 개수와 이유 코드만 쓴다. 기록 명령의 git은 `host-history.ts`로만 부르고, M4 막음 뒤에 붙이는 기록 막음(`historyArgs`: `--no-pager --no-replace-objects -c gc.auto=0 -c diff.submodule=short`)과 `diff-tree`의 `--no-ext-diff --no-textconv`를 빼지 않는다.
-- M11의 쓰기 명령(`sbuild.ui.git.stage`·`unstage`·`commit`)이 받는 것은 암호화된 경로의 묶음(경로 1–2개), 스테이징 요약값(`stagedDigest`), 커밋 메시지뿐이고, 돌려주는 것은 개수, 결과 코드, 커밋 ID, 분리된 HEAD인지뿐이다. 메시지는 git의 표준 입력으로만 넘기고 로그, 알림, `globalState`, 결과, 명령 인자에 넣지 않는다. 판단은 `packages/ext-ui/src/git-loop.ts`에 있고, git은 `host-git.ts`로만 부른다. 쓰기 막음(`writeGuardArgs`, 설정 훅의 이름별 끄기, `GIT_EDITOR=true`)과 커밋의 `--no-verify`·`-c commit.gpgSign=false`를 빼지 않는다.
+- M11의 쓰기 명령(`sbuild.ui.git.stage`·`unstage`·`commit`)이 받는 것은 암호화된 경로의 묶음(경로 1–2개), 스테이징 요약값(`stagedDigest`), 커밋 메시지뿐이고, 돌려주는 것은 개수, 결과 코드, 커밋 ID, 분리된 HEAD인지뿐이다. 메시지는 git의 표준 입력으로만 넘기고 로그, 알림, `globalState`, 결과, 명령 인자에 넣지 않는다. 판단은 `packages/ext-ui/src/git-loop.ts`에 있고, git은 `host-git.ts`로만 부른다. 쓰기 막음(`writeGuardArgs`, 설정 훅의 이름별 끄기, `GIT_EDITOR=true`), 풀기와 HEAD 확인(`hasHead`)의 `--no-replace-objects`, 커밋의 `--no-verify`·`-c commit.gpgSign=false`·`--no-replace-objects`를 빼지 않는다.
 - `sbuild.ui.repo.apply`(M7)가 받는 것은 암호화된 경로, 보낼 곳 항목 ID(32자 16진), 기대하는 nonce뿐이고, 돌려주는 것은 연산마다의 결과 종류와 `prune`이 지운 단계 수뿐이다. 클론에 넣는 것은 머리말(마법수, 판, 세션의 프로젝트 ID)과 대상 상태를 확인한 암호문뿐이고, 링크를 따르지 않는다. 판단은 `packages/ext-ui/src/repo-apply.ts`에 있고, 로그에는 결과별 개수만 쓴다.
 - 오류 객체를 통째로 찍지 않는다. pg 오류 객체는 `DATABASE_URL`을 담은 클라이언트 설정을 가리킨다. 기동 실패는 `이름: 메시지`다(`packages/server/src/main.ts`의 `errorSummary`). 요청 처리 중 5xx는 오류 이름, 코드, 스택을 남긴다(`packages/server/src/http/errors.ts`의 `logServerError`). 확장 로그는 고정 문구, 종료 코드, 오류 이름과 스택의 함수 이름까지다(`safeErrorName`, `failureSummary`). 메시지와 경로에 평문 이름이 들어갈 수 있기 때문이다.
 - 키는 명령 인자에 하나씩 최상위로 보낸다(`encodeStartArgs`, `encodeAddKeysArgs`). VS Code는 배열 안 바이트를 바이트로 넘기지 않고, 객체는 JSON으로 바뀐다(`packages/ext-protocol/src/index.ts` 주석).
@@ -103,10 +103,10 @@ pnpm test
 
 - 설계(`docs/superpowers/specs/`) → 계획(`docs/superpowers/plans/`, 작업마다 실패하는 시험부터) → 작업 하나에 PR 하나 → 실측 보고서 순서다.
 - 설계 문서의 **[결정]**과 "요청자 결정 Dn"은 요청자가 정한 것이다. 바꿔야 하면 먼저 묻는다. **[설계자 판단]**과 **[구현자 재량]**은 근거를 적고 바꿀 수 있다. 구현이 설계와 달라지면 해당 절에 `**[M2-Bn 구현]**` 같은 문단으로 적는다.
-- 브랜치는 최신 `origin/master`에서 `<type>/<짧은 설명>`으로 만들고, 계획의 작업은 `feat/<마일스톤>-t<N>-<slug>`로 한다. `master`는 보호돼 있다. 병합한 브랜치도 지우지 않는다.
+- 브랜치는 최신 `origin/master`에서 `<type>/<짧은 설명>`으로 만들고, 계획의 작업은 `feat/<마일스톤>-t<N>-<slug>`로 한다. `master`는 보호돼 있다. 원격 브랜치는 PR을 병합할 때 지운다(2026-12-17 요청자 결정). 병합하지 않고 닫은 PR의 브랜치도 지운다. 순서는 아래 병합 명령이다.
 - 커밋과 PR 제목은 Conventional Commits에 범위를 붙인다(`feat(server): …`). 범위는 패키지 폴더 이름이나 `plan`, `report`, `e2e`, `scripts`, `images`이고, 요약은 이력처럼 한국어로 쓴다.
 - 리뷰를 요청하기 전(draft를 풀기 전)에 타입 검사, 빌드, 시험을 실제로 돌리고 그 숫자를 PR 본문에 적는다. 돌리지 못한 검사는 그렇다고 적는다.
-- PowerShell에서는 `gh`의 PR 본문과 댓글을 `--body-file`로 넘긴다(따옴표 문제). 병합은 `gh pr merge <N> --merge`.
+- PowerShell에서는 `gh`의 PR 본문과 댓글을 `--body-file`로 넘긴다(따옴표 문제). 병합은 `gh pr merge <N> --merge`. 그다음 그 브랜치를 기준(base)으로 한 열린 PR을 모두 병합한 PR의 기준으로 바꾸고(`gh pr edit <M> --base <N의 baseRefName>`), `git push origin --delete <브랜치>`로 원격 브랜치를 지운 뒤 로컬 worktree와 브랜치를 지운다. 기준 브랜치가 지워진 열린 PR은 GitHub가 닫는다(병합된 PR의 머리 브랜치일 때만 기준을 대신 바꿔 준다). 닫은 PR의 브랜치를 지울 때도 그 브랜치를 기준으로 한 열린 PR의 기준을 먼저 닫은 PR의 기준으로 바꾼다. `--delete-branch`는 쓰지 않는다. gh가 로컬 브랜치를 먼저 지우다 worktree 때문에 실패하면 원격 브랜치가 남는다.
 - 동작을 바꾸면 같은 PR에서 `docs/`와 `.env.example`을 고친다. 루트 문서(README, CONTRIBUTING, SECURITY)는 영어 원문과 `*.ko.md`를 함께 고친다. 설계·운영 문서와 사용자에게 보이는 문구는 한국어이고, 코드·식별자·주석은 영어다.
 - 임시 스크립트와 측정 산출물은 커밋하지 않는다(`.env`, `secrets/`, `dist/`, `*.vsix`는 이미 무시된다).
 
