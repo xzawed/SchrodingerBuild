@@ -712,6 +712,57 @@ test(
 );
 
 test(
+  'unstagePaths restores the real HEAD blob when a replace ref points the HEAD tree elsewhere',
+  async () => {
+    const repo = await newRepo();
+    const a = await put(repo, 'a.txt', 'one');
+    commitAll(repo, 'base');
+    const real = git(repo, ['rev-parse', `HEAD:${a.path}`]).trim();
+    const headTree = git(repo, ['rev-parse', 'HEAD^{tree}']).trim();
+    // A tree whose blob for this path is neither HEAD nor what will be staged.
+    const replaced = await put(repo, 'a.txt', 'replaced');
+    git(repo, ['add', '-A']);
+    const replacedTree = git(repo, ['write-tree']).trim();
+    const replacedBlob = git(repo, ['rev-parse', `:${a.path}`]).trim();
+    const staged = await put(repo, 'a.txt', 'staged');
+    git(repo, ['add', '-A']);
+    const stagedBlob = git(repo, ['rev-parse', `:${a.path}`]).trim();
+    expect(replacedBlob).not.toBe(real);
+    expect(stagedBlob).not.toBe(real);
+    expect(stagedBlob).not.toBe(replacedBlob);
+    git(repo, ['replace', headTree, replacedTree]);
+    const ctx = await open(repo);
+    const calls = record();
+    expect(await unstagePaths(ctx, [a.path], true)).toEqual({ ok: true });
+    const restore = calls.find((call) => afterGuard(ctx, call).includes('restore'));
+    expect(afterGuard(ctx, restore!)).toContain('--no-replace-objects');
+    // Without the flag, restore writes `replacedBlob` (measured: git 2.43). The work tree stays the staged bytes.
+    expect(git(repo, ['rev-parse', `:${a.path}`]).trim()).toBe(real);
+    expect(await readFile(fileOf(repo, a.path))).toEqual(staged.bytes);
+    expect(replaced.bytes).not.toEqual(staged.bytes);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'hasHead sees the real HEAD commit when a replace ref points it at a tree',
+  async () => {
+    const repo = await newRepo();
+    await put(repo, 'a.txt', 'one');
+    commitAll(repo, 'base');
+    const commit = git(repo, ['rev-parse', 'HEAD']).trim();
+    const tree = git(repo, ['rev-parse', 'HEAD^{tree}']).trim();
+    // `-f` lets the replacement be another type; `HEAD^{commit}` then fails to peel unless replace refs are ignored.
+    git(repo, ['replace', '-f', commit, tree]);
+    expect(gitStatus(repo, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])).toBe(1);
+    const ctx = await open(repo);
+    // A false here makes unstaging run `rm --cached` (the entry would go) and the commit check diff the empty tree.
+    expect(await hasHead(ctx)).toBe(true);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
   'a config hook whose name cannot be passed in -c stops the write',
   async () => {
     const repo = await newRepo();
