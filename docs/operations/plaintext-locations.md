@@ -19,6 +19,8 @@
 | `%APPDATA%\Code\User\workspaceStorage\<hash>\state.vscdb`, `state.vscdb.backup` — `debug.breakpoint`, `debug.functionbreakpoint`, `debug.watchexpressions` | 중단점의 조건식과 로그포인트 문구, 함수 중단점 이름, 조사식 | VS Code 자체(디버그) | 에디터 자체 기록(M3-B D5). M5-B1 실측 B3(VS Code 1.150.0, 최종 회차): 디버그 canary가 상태 DB와 그 백업에서만 나왔다(각 4건). 값이 든 키는 Cursor와 같은 셋이다 |
 | `%APPDATA%\Code\User\workspaceStorage\<hash>\testResults\<id>.json` | 시험 이름, 실패 문구 | VS Code 자체(시험 화면의 실행 기록) | 에디터 자체 기록(M3-B D5). M5-B1 실측 B3(VS Code 1.150.0): 시험 canary가 여기서만 나왔다 |
 | `%APPDATA%\Cursor\User\workspaceStorage\<hash>\state.vscdb-wal`(VS Code는 같은 자리의 `Code\…\state.vscdb`) — 소스 제어 메시지 칸(M11) | 컨테이너 창의 커밋 메시지 칸에 쓴 글(쓰다 버린 초안 포함) | 편집기 자체(소스 제어 입력 칸) | M11 설계 4장 가. 스파이크 S2(Cursor 3.31.15, VS Code 1.150.0): 칸의 canary는 작업 공간 상태 DB에만 남았다. 칸을 비운 뒤에도, 편집을 끝낸 뒤에도 남았다(Cursor `-wal` 8건, VS Code `state.vscdb` 2건). 전역 상태, 로그, `Backups`, AppData, LocalAppData, `%TEMP%`, 클론에는 없었다. 커밋한 메시지는 git 기록, `.git/COMMIT_EDITMSG`, reflog에 남는다(사용자가 git에 쓴 것, M4 L1). M11 실측 C10(2026-12-17, Cursor 3.31.15·VS Code 1.150.0): 컨테이너 창에서 커밋한 메시지의 canary는 git 밖(프로필의 로그·전역 상태·작업 공간 상태·`Backups`, AppData, LocalAppData, `%TEMP%`, 확장 볼륨)에서 0건이고, 클론의 git에 있었다. 호스트는 메시지를 표준 입력으로 넘기고(`commit -F -`) 로그와 알림에 넣지 않는다 |
+| `sbuild test`의 출력 폴더(기본 `<클론 폴더>-sbuild-out`)의 `<UTC>-<8 hex>.reports\` (M12) | `test.reports`로 고른 시험 리포트의 바이트(실패 문구, 스택 추적, 커버리지에 든 소스 일부 포함)와 그 상대 경로 이름. POSIX 호스트에서는 CLI를 돌린 사용자 소유의 `0700`·`0600` | `sbuild test`(사용자가 고른 리포트) | 요청자 승인(2026-12-17, M12 설계 5.8·10장). 사용자가 지울 때까지 쌓인다. 거름과 한계는 아래 "M12 시험 리포트" |
+| 같은 출력 폴더의 `<UTC>-<8 hex>.reports.partial\` (M12) | 위의 일부 | `sbuild test`가 두 번째 Ctrl+C나 CLI의 죽음으로 정리하지 못한 꺼내기 | 위와 같다. 다음 `sbuild test`가 10분 지난 것을 지운다 |
 | 내용이 있는 제목 없는 편집기를 연 채 강제 종료한 `Backups` | 그 편집기의 내용 | 에디터 hot exit | 요청자가 남은 위험으로 수용(2026-11-04). M2-B2 실측 N7c에서 Cursor 1건. `files.hotExit`는 애플리케이션 범위라 컨테이너 설정으로 끌 수 없다 |
 
 M2-B4 F5(Cursor)에서 위 작업 공간 `state.vscdb`는 정상 종료 뒤에만 나왔다. 강제 종료 직후에는 에디터가 상태를 아직 쓰지 않아 0건이었다. VS Code는 M2-B4에서 다시 재지 못했다(메모리 부족, 보고서 "VS Code").
@@ -84,6 +86,21 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 
 - Docker 가상 머신의 스왑과 실행 중 메모리는 위협 모델 밖이다(L2).
 - 대상 이름, 소스 파일 이름, 표식은 컨테이너 이름·라벨·마운트와 봉인 파일 바이트에 없다(실측 R1·R4).
+
+## M12 시험 리포트
+
+`sbuild test`(`docs/cli.md`)는 `sbuild build`처럼 소스를 tmpfs 볼륨에 풀고 시험을 돌린 뒤, `test.reports`로 고른 파일만 출력 폴더에 평문으로 꺼낸다. 위 "수용된 위치"의 두 줄이 그것이다. Docker 쪽에 남는 것은 위 "M3-A 봉인 빌드와 실행"과 같다(환경 이미지, 빌드 기록, 캐시 볼륨, 도는 동안의 컨테이너 설정). 설계는 `docs/superpowers/specs/2026-12-17-m12-sbuild-test-design.md`이고, 근거 열의 L은 그 8장의 한계 번호다.
+
+| 위치 | 들어가는 것 | 근거 |
+|---|---|---|
+| 출력 폴더의 `<UTC>-<8 hex>.reports/` | 고른 리포트의 바이트와 상대 경로 이름 | 설계 5.8, L1·L2·L3. 소스와 같은 경로, 바이트가 같은 사본, 하드 링크, 링크는 거른다. 소스를 바꿔 담은 것은 막지 못한다 |
+| 출력 폴더의 `<UTC>-<8 hex>.reports.partial/` | 위의 일부 | 설계 5.3의 2·12. 확정 전에 끝나면 CLI가 지우고, 지우지 못한 것은 다음 `sbuild test`가 10분 뒤에 지운다 |
+| 도는 동안의 시험 컨테이너 설정(`docker inspect`) | `test.command`, 작업 폴더 | M3-A L13과 같다. `--rm`이라 끝나면 지워진다 |
+| 캐시 볼륨 | 시험이 받은 의존성 | L10(M3-A L5와 같다). 캐시는 `/work` 아래에 붙일 수 없어 리포트로 고를 수 없다 |
+
+- 출력 폴더가 클론 안이면(링크·junction으로 가리켜도) 거부한다. 클론에 평문이 생기면 호스트 감시가 보고, 커밋될 수 있다.
+- CLI, 도우미, 감시의 메시지에는 리포트 파일 이름과 패턴 값이 없다. 패턴 번호만 말한다.
+- 서버와 감사에는 새로 가는 것이 없다(용도 `build`, L4).
 
 ## M3-B 편집기 컨테이너: Docker 쪽에 남는 것
 
