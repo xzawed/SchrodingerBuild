@@ -186,6 +186,15 @@
       "window": "container"
     },
     {
+      "step": "waitFor",
+      "condition": {
+        "kind": "docMatchesDisk",
+        "path": "src/main.txt"
+      },
+      "timeoutMs": 180000,
+      "window": "container"
+    },
+    {
       "step": "acceptConflicts",
       "path": "src/main.txt",
       "which": "both",
