@@ -209,7 +209,12 @@ async function whenPartial(dir, run_, timeoutMs) {
   }
 }
 
-const exitOf = (cli, ms) => Promise.race([cli.exit, sleep(ms).then(() => 'timeout')]);
+/** The CLI's exit code, or 'timeout' after `ms`. The timer is cleared, so it does not keep the harness alive. */
+function exitOf(cli, ms) {
+  let timer;
+  const late = new Promise((r) => (timer = setTimeout(() => r('timeout'), ms)));
+  return Promise.race([cli.exit, late]).finally(() => clearTimeout(timer));
+}
 
 /** A killed or hung CLI leaves empty volume objects for the next run's sweep; the harness removes them now. */
 async function dropVolumes(ctx) {
