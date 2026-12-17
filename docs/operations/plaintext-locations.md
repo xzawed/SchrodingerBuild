@@ -18,6 +18,7 @@
 | `%APPDATA%\Cursor\User\workspaceStorage\<hash>\testResults\<id>.json` | 시험 이름, 실패 문구 | Cursor 자체(시험 화면의 실행 기록) | 에디터 자체 기록(M3-B D5). 실측 B3: 시험 canary가 여기서만 나왔다 |
 | `%APPDATA%\Code\User\workspaceStorage\<hash>\state.vscdb`, `state.vscdb.backup` — `debug.breakpoint`, `debug.functionbreakpoint`, `debug.watchexpressions` | 중단점의 조건식과 로그포인트 문구, 함수 중단점 이름, 조사식 | VS Code 자체(디버그) | 에디터 자체 기록(M3-B D5). M5-B1 실측 B3(VS Code 1.150.0, 최종 회차): 디버그 canary가 상태 DB와 그 백업에서만 나왔다(각 4건). 값이 든 키는 Cursor와 같은 셋이다 |
 | `%APPDATA%\Code\User\workspaceStorage\<hash>\testResults\<id>.json` | 시험 이름, 실패 문구 | VS Code 자체(시험 화면의 실행 기록) | 에디터 자체 기록(M3-B D5). M5-B1 실측 B3(VS Code 1.150.0): 시험 canary가 여기서만 나왔다 |
+| `%APPDATA%\Cursor\User\workspaceStorage\<hash>\state.vscdb-wal`(VS Code는 같은 자리의 `Code\…\state.vscdb`) — 소스 제어 메시지 칸(M11) | 컨테이너 창의 커밋 메시지 칸에 쓴 글(쓰다 버린 초안 포함) | 편집기 자체(소스 제어 입력 칸) | M11 설계 4장 가. 스파이크 S2(Cursor 3.31.15, VS Code 1.150.0): 칸의 canary는 작업 공간 상태 DB에만 남았다. 칸을 비운 뒤에도, 편집을 끝낸 뒤에도 남았다(Cursor `-wal` 8건, VS Code `state.vscdb` 2건). 전역 상태, 로그, `Backups`, AppData, LocalAppData, `%TEMP%`, 클론에는 없었다. 커밋한 메시지는 git 기록, `.git/COMMIT_EDITMSG`, reflog에 남는다(사용자가 git에 쓴 것, M4 L1) |
 | 내용이 있는 제목 없는 편집기를 연 채 강제 종료한 `Backups` | 그 편집기의 내용 | 에디터 hot exit | 요청자가 남은 위험으로 수용(2026-11-04). M2-B2 실측 N7c에서 Cursor 1건. `files.hotExit`는 애플리케이션 범위라 컨테이너 설정으로 끌 수 없다 |
 
 M2-B4 F5(Cursor)에서 위 작업 공간 `state.vscdb`는 정상 종료 뒤에만 나왔다. 강제 종료 직후에는 에디터가 상태를 아직 쓰지 않아 0건이었다. VS Code는 M2-B4에서 다시 재지 못했다(메모리 부족, 보고서 "VS Code").

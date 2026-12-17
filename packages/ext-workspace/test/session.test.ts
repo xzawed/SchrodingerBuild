@@ -1635,6 +1635,9 @@ function fakeGitHost(): GitHost {
     markResolved: vi.fn(async (paths: string[]) => ({ ok: true as const, resolved: paths.length, failed: 0, refused: 0 })),
     readWorkspaceFile: vi.fn(async () => undefined),
     statWorkspaceFile: vi.fn(async () => undefined),
+    stage: vi.fn(async () => ({ ok: false as const, reason: 'failed' as const })),
+    unstage: vi.fn(async () => ({ ok: false as const, reason: 'failed' as const })),
+    commit: vi.fn(async () => ({ ok: false as const, reason: 'failed' as const })),
   };
 }
 
@@ -1687,6 +1690,34 @@ test('stop clears the git model', async () => {
   expect(ctl.git).not.toBe(model);
   expect(ctl.git!.items()).toEqual([]);
   expect(ctl.gitState(gitState(1))).toBe(true);
+  await ctl.stop();
+});
+
+test('the writer lives with its session: after stop its handle writes nothing and the next session has its own', async () => {
+  const host = fakeGitHost();
+  const { ctl } = await fakeController({ setup: gitEngine(), git: host });
+  expect(ctl.writer).toBeUndefined();
+  await ctl.start(startArgs());
+  expect(ctl.gitState(gitState(1))).toBe(true);
+  const writer = ctl.writer!;
+  expect(writer).toBeDefined();
+
+  await ctl.stop();
+  expect(ctl.writer).toBeUndefined();
+  expect(await writer.commit('m')).toEqual({ result: 'no-session' });
+  expect(await writer.stage([{ plainRel: 'secret/a.txt', group: 'changes' }], async () => true)).toEqual({ error: 'no-session' });
+  expect(await writer.unstage([{ plainRel: 'secret/a.txt', group: 'staged' }])).toEqual({ error: 'no-session' });
+  expect(host.stage).not.toHaveBeenCalled();
+  expect(host.unstage).not.toHaveBeenCalled();
+  expect(host.commit).not.toHaveBeenCalled();
+
+  // A new session's model is not the old writer's.
+  await ctl.start(startArgs(3));
+  expect(ctl.gitState(gitState(1))).toBe(true);
+  expect(ctl.writer).toBeDefined();
+  expect(ctl.writer).not.toBe(writer);
+  expect(await writer.commit('m')).toEqual({ result: 'no-session' });
+  expect(host.commit).not.toHaveBeenCalled();
   await ctl.stop();
 });
 
@@ -1834,6 +1865,9 @@ test('real engine: a version destroyed at start is unavailable from the initial 
     markResolved: async () => ({ ok: false, reason: 'failed' }),
     readWorkspaceFile: async () => undefined,
     statWorkspaceFile: async () => undefined,
+    stage: async () => ({ ok: false, reason: 'failed' }),
+    unstage: async () => ({ ok: false, reason: 'failed' }),
+    commit: async () => ({ ok: false, reason: 'failed' }),
   };
   const controller = (ws: string) =>
     new WorkspaceController({

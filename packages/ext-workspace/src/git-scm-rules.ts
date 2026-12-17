@@ -6,7 +6,7 @@
  * Plaintext paths appear in these texts. They are shown only in this extension's own (container) window and are
  * never logged nor returned to the UI extension.
  */
-import type { GitUnavailableReason } from '@sbuild/ext-protocol';
+import type { GitOperation, GitUnavailableReason } from '@sbuild/ext-protocol';
 import { type GitItem, type ItemGroup, type MergeAction, type ObjectView, OPEN_ORDER, type ResolveOutcome } from './git-model.js';
 import { workspaceRel } from './session.js';
 
@@ -338,6 +338,88 @@ export function commandTarget(args: readonly unknown[]): { plainRel: string; con
 
 export const MULTIPLE_NOTICE = 'SchrodingerBuild: 여러 항목을 골랐습니다. 첫 항목만 처리했습니다.';
 
+// ---- staging and commit (M11) ----------------------------------------------------------------
+
+/** The container window's index writes (design 5.7, 5.8). */
+export const GIT_WRITE_COMMANDS = {
+  stage: 'sbuild.git.stage',
+  unstage: 'sbuild.git.unstage',
+  stageAll: 'sbuild.git.stageAll',
+  unstageAll: 'sbuild.git.unstageAll',
+  commit: 'sbuild.git.commit',
+} as const;
+
+/** The groups a file URI without a group is looked up in (plan, "계획에서 정한 값"): staging takes the unstaged row. */
+export const STAGE_FALLBACK: readonly ItemGroup[] = ['changes', 'untracked'];
+export const UNSTAGE_FALLBACK: readonly ItemGroup[] = ['staged'];
+
+const groupOption = (value: unknown): ItemGroup | undefined =>
+  isRecord(value) && !isResourceState(value) && typeof value.group === 'string' && GROUP_IDS.includes(value.group) ? (value.group as ItemGroup) : undefined;
+
+/**
+ * Every row a write command acts on (design 5.7: all the selected ones). The editor passes the clicked resource state
+ * and then the selected ones as an array, so an array argument is spread one level. A resource state stands for its
+ * own row (its context value); a `file:` URI for the last argument's `{ group }`, else the command's `fallback`.
+ * Repeats are dropped; anything else is no target.
+ */
+export function commandTargets(args: readonly unknown[], fallback: readonly ItemGroup[]): Array<{ plainRel: string; groups: readonly ItemGroup[] }> {
+  const option = groupOption(args[args.length - 1]);
+  const seen = new Set<string>();
+  const targets: Array<{ plainRel: string; groups: readonly ItemGroup[] }> = [];
+  for (const arg of args.flatMap((a) => (Array.isArray(a) ? (a as unknown[]) : [a]))) {
+    let plainRel: string | undefined;
+    let groups: readonly ItemGroup[] = fallback;
+    if (isRecord(arg) && isResourceState(arg)) {
+      plainRel = fileRel(arg.resourceUri);
+      const group = groupOfContext(arg.contextValue);
+      if (group !== undefined) groups = [group];
+    } else {
+      plainRel = fileRel(arg);
+      if (option !== undefined) groups = [option];
+    }
+    if (plainRel === undefined) continue;
+    const key = `${groups.join(',')}\0${plainRel}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push({ plainRel, groups });
+  }
+  return targets;
+}
+
+/** The group of a group header's menu: its first argument is the resource group, whose `id` is the group's. */
+export function commandGroup(args: readonly unknown[]): ItemGroup | undefined {
+  const first = args[0];
+  return isRecord(first) && typeof first.id === 'string' && GROUP_IDS.includes(first.id) ? (first.id as ItemGroup) : undefined;
+}
+
+/** The message box's placeholder (design 5.8). */
+export function commitPlaceholder(operation: 'none' | 'merge'): string {
+  return operation === 'merge' ? '병합 커밋 메시지(비우면 git의 기본 메시지, Ctrl+Enter)' : '메시지(Ctrl+Enter로 커밋)';
+}
+
+/**
+ * The `sbuild.git.operation` context key the menus read: `other` hides staging, unstaging and the commit button, as
+ * does a state that cannot be written (design 5.7). Unstaging shows only at `none`.
+ */
+export function operationContext(view: { available: boolean; operation: GitOperation } | undefined): 'none' | 'merge' | 'other' {
+  if (view === undefined || !view.available) return 'other';
+  return view.operation === 'none' || view.operation === 'merge' ? view.operation : 'other';
+}
+
+/**
+ * Whether the message box is emptied after a commit (design 5.8): only after a commit of the very text it still holds.
+ * Text typed meanwhile, a failed commit's message, and the box during a harness commit stay.
+ */
+export function clearsCommitBox(outcome: { result: string }, o: { fromHarness: boolean; sent: string; boxNow: string }): boolean {
+  return outcome.result === 'committed' && !o.fromHarness && o.boxNow === o.sent;
+}
+
+/** The harness's message (design 5.8): `sbuild.git.commit({ message })`, so it never types into the box. */
+export function commitMessageArg(args: readonly unknown[]): string | undefined {
+  const first = args[0];
+  return isRecord(first) && typeof first.message === 'string' ? first.message : undefined;
+}
+
 // ---- notices ---------------------------------------------------------------------------------
 
 /** The container window's line for a merge that did not write, if any. */
@@ -476,7 +558,10 @@ export interface StatusView {
   reason?: GitUnavailableReason;
   truncated: boolean;
   unreadable: number;
+  /** The changes group's pair skip reason. */
   pairSkipped?: 'cap' | 'unreadable';
+  /** The staged group's pair skip reason (M11 design 5.6). */
+  stagedPairSkipped?: 'cap' | 'unreadable';
 }
 
 /**
@@ -521,11 +606,12 @@ export class StatusNotices<M> {
     this.unreadable = status.unreadable;
     if (status.truncated && !this.truncated) out.push(TRUNCATED_NOTICE);
     this.truncated = status.truncated;
-    // Once per reason per session: pairing runs after every save.
-    const skip = status.pairSkipped;
-    if (skip !== undefined && !this.pairReasons.has(skip)) {
-      this.pairReasons.add(skip);
-      out.push(PAIR_NOTICE[skip]);
+    // Once per reason per session, whichever group it came from: pairing runs after every save.
+    for (const skip of [status.pairSkipped, status.stagedPairSkipped]) {
+      if (skip !== undefined && !this.pairReasons.has(skip)) {
+        this.pairReasons.add(skip);
+        out.push(PAIR_NOTICE[skip]);
+      }
     }
     return out;
   }

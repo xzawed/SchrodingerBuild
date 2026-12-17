@@ -29,6 +29,7 @@ import {
   hostCall,
   workspaceFilePath,
 } from '../src/git-model.js';
+import { openPlan } from '../src/git-scm-rules.js';
 import { FeatureCache, blobKey } from '../src/pair-reads.js';
 
 // ---- fakes -----------------------------------------------------------------------------------
@@ -87,6 +88,10 @@ function fakeHost(blobs: Map<string, Buffer>, files: Map<string, Buffer>) {
       const file = files.get(plainRel);
       return file === undefined ? undefined : { size: file.length, mtimeMs: mtimes.get(plainRel) ?? 1000 };
     }),
+    // The writes are GitWriter's (test/git-write.test.ts); the model never calls them.
+    stage: vi.fn(async () => ({ ok: false as const, reason: 'failed' as const })),
+    unstage: vi.fn(async () => ({ ok: false as const, reason: 'failed' as const })),
+    commit: vi.fn(async () => ({ ok: false as const, reason: 'failed' as const })),
   };
 }
 
@@ -1816,6 +1821,143 @@ test('summary counts staged items', async () => {
     ]),
   );
   expect(model.summary()).toMatchObject({ staged: 2, changes: 2, untracked: 1, conflicts: 0, renamed: 0 });
+});
+
+// ---- M11: staged rename pairs (design 5.6) -------------------------------------------------------
+
+const stagedDel = (plainRel: string, id: string) => entry(plainRel, { head: id, headMode: F, staged: 'deleted' });
+const stagedNew = (plainRel: string, id: string) => entry(plainRel, { index: id, indexMode: F, staged: 'added' });
+
+test('a staged rename shows as one staged item and its open plan compares HEAD old path with the index new path', async () => {
+  const { model, blobs, files } = setup();
+  blobs.set(oid(1), cipher(textLines('a', 20)));
+  blobs.set(oid(2), cipher(edited(17)));
+  // The workspace file differs from the index: the staged pair is made from the index blob.
+  files.set('b.txt', Buffer.from(textLines('w', 20)));
+  model.apply(state(1, [stagedDel('a.txt', oid(1)), stagedNew('b.txt', oid(2))]));
+  await model.settled();
+  expect(model.items()).toEqual([
+    {
+      group: 'staged',
+      plainRel: 'b.txt',
+      repoRel: enc('b.txt'),
+      change: 'renamed',
+      index: oid(2),
+      indexMode: F,
+      renamedFrom: { plainRel: 'a.txt', repoRel: enc('a.txt'), base: oid(1), percent: 85 },
+    },
+  ]);
+  expect(model.summary()).toMatchObject({ staged: 1, changes: 0, renamed: 1 });
+  expect(openPlan(model.itemFor('b.txt')!)).toEqual({
+    kind: 'diff',
+    left: oid(1),
+    leftPath: 'a.txt',
+    right: { oid: oid(2), path: 'b.txt' },
+    title: 'b.txt (HEAD a.txt ↔ 인덱스)',
+  });
+});
+
+// Grok review of PR #259: the key wait of a staged pair (the HEAD blob of the deletion) pairs again too.
+test('a staged similarity pair waits for the HEAD blob key and pairs once it arrives', async () => {
+  const { model, engine, blobs, files } = setup();
+  blobs.set(oid(1), cipher(`${textLines('a', 20)}locked\n`));
+  blobs.set(oid(2), cipher(textLines('a', 20)));
+  files.set('b.txt', Buffer.from(textLines('w', 20)));
+  let keyHere = false;
+  const real = engine.readGitObject.getMockImplementation()!;
+  engine.readGitObject.mockImplementation((data: Buffer, rel: string) =>
+    !keyHere && data.toString().endsWith('locked\n') ? { kind: 'missing-key', version: 2 } : real(data, rel),
+  );
+  model.apply(state(1, [stagedDel('a.txt', oid(1)), stagedNew('b.txt', oid(2))]));
+  await model.settled();
+  // Not identical, so no early pair while the key is away; no notice for a wait.
+  expect(model.items().map((i) => [i.group, i.plainRel, i.change])).toEqual([
+    ['staged', 'a.txt', 'deleted'],
+    ['staged', 'b.txt', 'added'],
+  ]);
+  expect(model.status().pairSkipped).toBeUndefined();
+  keyHere = true;
+  model.keysChanged([]);
+  await model.settled();
+  expect(model.items().map((i) => [i.group, i.plainRel, i.change, i.renamedFrom?.plainRel])).toEqual([['staged', 'b.txt', 'renamed', 'a.txt']]);
+  expect(model.summary()).toMatchObject({ staged: 1, changes: 0, renamed: 1 });
+});
+
+test('pairs are made only within a group', async () => {
+  const { model, blobs, files } = setup();
+  blobs.set(oid(1), cipher(textLines('a', 20)));
+  files.set('b.txt', Buffer.from(textLines('a', 20)));
+  // Only the deletion is staged; the new file is untracked: two rows in two groups.
+  model.apply(state(1, [stagedDel('a.txt', oid(1)), untracked('b.txt')]));
+  await model.settled();
+  expect(model.items().map((i) => [i.group, i.plainRel, i.change])).toEqual([
+    ['staged', 'a.txt', 'deleted'],
+    ['untracked', 'b.txt', undefined],
+  ]);
+  expect(model.summary().renamed).toBe(0);
+});
+
+test('staged and changes pairs share the read line and keep separate caps', async () => {
+  const { model, host, blobs, files } = setup({ pairLimits: { deleted: 1, added: 1 } });
+  blobs.set(oid(1), cipher(textLines('s', 20)));
+  blobs.set(oid(2), cipher(textLines('t', 20)));
+  blobs.set(oid(3), cipher(textLines('s', 20)));
+  blobs.set(oid(4), cipher(textLines('c', 20)));
+  files.set('c2.txt', Buffer.from(textLines('c', 20)));
+  model.apply(
+    state(1, [
+      entry('c.txt', { ...same(oid(4)), unstaged: 'deleted' }),
+      stagedDel('s.txt', oid(1)),
+      stagedDel('t.txt', oid(2)),
+      stagedNew('s2.txt', oid(3)),
+      untracked('c2.txt'),
+    ]),
+  );
+  await model.settled();
+  // One call at a time: staged deletions (capped at one), staged new files, then the changes deletion.
+  expect(host.readObjects.mock.calls.map(([ids]) => ids)).toEqual([[oid(1)], [oid(3)], [oid(4)]]);
+  expect(brief(model.items())).toEqual(['s.txt>s2.txt:100', 't.txt:deleted', 'c.txt>c2.txt:100']);
+  // The staged group hit its cap; the changes group did not.
+  expect(model.status().stagedPairSkipped).toBe('cap');
+  expect(model.status().pairSkipped).toBeUndefined();
+});
+
+test("a staged pair's names gate serves HEAD at the old path and the index at the new path only", async () => {
+  const { model, blobs, files, engine } = setup();
+  blobs.set(oid(1), cipher(textLines('a', 20)));
+  blobs.set(oid(2), cipher(textLines('a', 20)));
+  files.set('b.txt', Buffer.from(textLines('w', 20)));
+  model.apply(state(1, [stagedDel('a.txt', oid(1)), stagedNew('b.txt', oid(2))]));
+  await model.settled();
+  expect(model.itemFor('b.txt')?.change).toBe('renamed');
+  expect(model.names(oid(1), 'a.txt')).toBe(true);
+  expect(model.names(oid(2), 'b.txt')).toBe(true);
+  expect(model.names(oid(1), 'b.txt')).toBe(false);
+  expect(model.names(oid(2), 'a.txt')).toBe(false);
+  expect(await model.object(oid(1), 'a.txt')).toEqual({ kind: 'text', text: textLines('a', 20) });
+  expect(await model.object(oid(2), 'b.txt')).toEqual({ kind: 'text', text: textLines('a', 20) });
+  const calls = engine.readGitObject.mock.calls.length;
+  expect(await model.object(oid(1), 'b.txt')).toEqual({ kind: 'gone' });
+  expect(await model.object(oid(2), 'a.txt')).toEqual({ kind: 'gone' });
+  expect(engine.readGitObject.mock.calls.length).toBe(calls);
+});
+
+test('a staged entry whose name does not decrypt leaves the staged pairing incomplete', async () => {
+  const { model, blobs } = setup();
+  blobs.set(oid(1), cipher(textLines('a', 20)));
+  blobs.set(oid(2), cipher(edited(17)));
+  model.apply(
+    state(1, [
+      stagedDel('a.txt', oid(1)),
+      stagedNew('b.txt', oid(2)),
+      { kind: 'changed', path: 'not-encrypted', index: oid(5), indexMode: F, staged: 'added' } as GitEntry,
+    ]),
+  );
+  await model.settled();
+  // Only one-to-one identical content pairs, and the reason is the staged group's.
+  expect(brief(model.items())).toEqual(['a.txt:deleted', 'b.txt:added']);
+  expect(model.status().stagedPairSkipped).toBe('unreadable');
+  expect(model.status().pairSkipped).toBeUndefined();
 });
 
 test('staged entries whose names do not decrypt or repeat a path are counted apart', () => {
