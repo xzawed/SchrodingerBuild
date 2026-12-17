@@ -24,12 +24,21 @@ export interface RunSection {
   writable: string[];
 }
 
+/** `sbuild test` (M12 design 5.2): the target's build environment runs `command`. */
+export interface TestSection {
+  command: string[];
+  /** Globs relative to `dir`, as `build.artifacts`; empty means the output goes to the screen only. */
+  reports: string[];
+}
+
 export interface Target {
   name: string;
   /** '' is the repository root. */
   dir: string;
   build: BuildSection;
   run: RunSection;
+  /** Absent, not undefined, when the target has no test section. */
+  test?: TestSection;
 }
 
 /** No target was named while there are several, or the named one does not exist. */
@@ -50,9 +59,10 @@ const MEMORY_MIN = 64 * UNIT.m;
 const MEMORY_MAX = 64 * UNIT.g;
 const MEMORY_DEFAULT = 2 * UNIT.g;
 
-const TARGET_KEYS = new Set(['dir', 'build', 'run']);
+const TARGET_KEYS = new Set(['dir', 'build', 'run', 'test']);
 const BUILD_KEYS = new Set(['dockerfile', 'command', 'artifacts', 'caches', 'writable', 'network', 'memory']);
 const RUN_KEYS = new Set(['dockerfile', 'command', 'ports', 'env', 'writable']);
+const TEST_KEYS = new Set(['command', 'reports']);
 
 /**
  * The strict check of `targets` in `schrodinger.yml` (design 5.2). Keys outside `targets` belong
@@ -75,12 +85,14 @@ export function parseTargets(text: string): Map<string, Target> {
     const at = `targets.${showKey(name)}`;
     if (!TARGET_NAME.test(name)) throw new TargetsConfigError(at);
     const target = mapping(value, at, TARGET_KEYS);
-    out.set(name, {
+    const parsed: Target = {
       name,
       dir: dir(target.dir, `${at}.dir`),
       build: build(target.build, `${at}.build`),
       run: run(target.run, `${at}.run`),
-    });
+    };
+    if (!absent(target.test)) parsed.test = test(target.test, `${at}.test`);
+    out.set(name, parsed);
   }
   return out;
 }
@@ -109,6 +121,14 @@ function build(value: unknown, at: string): BuildSection {
     writable: mountPaths(section.writable, `${at}.writable`, mounts),
     network: network(section.network, `${at}.network`),
     memoryBytes: memory(section.memory, `${at}.memory`),
+  };
+}
+
+function test(value: unknown, at: string): TestSection {
+  const section = mapping(value, at, TEST_KEYS);
+  return {
+    command: command(section.command, `${at}.command`),
+    reports: absent(section.reports) ? [] : globs(section.reports, `${at}.reports`, 0),
   };
 }
 
@@ -188,7 +208,12 @@ function command(value: unknown, at: string): string[] {
 
 function artifacts(value: unknown, at: string): string[] {
   if (absent(value)) throw new TargetsConfigError(at, 'missing');
-  return list(value, at, 1, LIMITS.artifacts).map((pattern, i) => {
+  return globs(value, at, 1);
+}
+
+/** `build.artifacts` and `test.reports`: the same glob and path rules, `min` to LIMITS.artifacts of them. */
+function globs(value: unknown, at: string, min: number): string[] {
+  return list(value, at, min, LIMITS.artifacts).map((pattern, i) => {
     const item = `${at}[${i}]`;
     if (typeof pattern !== 'string') throw new TargetsConfigError(item);
     validateGlob(pattern, item);
