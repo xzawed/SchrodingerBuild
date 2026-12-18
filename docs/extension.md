@@ -344,7 +344,7 @@ ignoredVault:
 | 키 | 값 |
 |---|---|
 | `devImage` | 문자열. `go`, `python`, `rust`, `node`, `cpp`, `java`, `csharp`는 기본 이미지. 그 밖에는 Docker 이미지 참조(255자 이하, `-`로 시작할 수 없음, 소문자 저장소 이름, 태그나 `@sha256:` 다이제스트 가능). `rust`는 M3-B부터 기본 이미지다. 전에는 이미지 참조로 읽혔지만, 그 이미지에는 개발 이미지 라벨이 없어 시작하지 못했다. `node`도 M5-B1부터 기본 이미지다(전에는 Docker Hub의 `node` 이미지 참조로 읽혀 같은 이유로 시작하지 못했다). `cpp`는 M5-B2부터, `java`는 M5-B3부터, `csharp`는 M5-B4부터 기본 이미지다 |
-| `dev.target` | 대상 이름(`targets`의 키와 같은 규칙: 소문자·숫자·하이픈, 1–32자, 하이픈으로 시작하지 않음). M13 Task 3부터 파서가 읽는다. 그 대상의 빌드 Dockerfile로 편집기 컨테이너를 띄우는 것은 M13에서 더한다(설계 `docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`). 그때까지 편집기는 이 값을 쓰지 않는다 |
+| `dev.target` | 대상 이름(`targets`의 키와 같은 규칙: 소문자·숫자·하이픈, 1–32자, 하이픈으로 시작하지 않음). M13 Task 3부터 파서가 읽는다. 그 대상의 빌드 Dockerfile로 편집기 컨테이너를 띄우는 것은 M13에서 더한다(설계 `docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`). 그때까지 편집기는 이 값을 쓰지 않고, 올바른 값이 있으면 "schrodinger.yml의 dev.target은 이 버전에서 아직 쓰지 않아 대상 환경 없이 시작합니다"를 띄운다(이름은 넣지 않는다) |
 | `dev.memory` | `/workspace` tmpfs 크기. `<수><k\|m\|g>`(대소문자 무관, 1024배), 64 MiB 이상 64 GiB 이하. 없으면 2 GiB다. `/root`(2 GiB)와 `/tmp`(1 GiB)는 바꾸지 않는다 |
 | `dev.caches` | 받은 의존성 캐시의 이름 목록. `go-modules`(`/root/go/pkg/mod`), `pip`(`/root/.cache/pip`), `cargo-registry`(`/root/.cargo/registry`), `cargo-git`(`/root/.cargo/git`), `maven`(`/root/.m2/repository/cached`), `nuget`(`/root/.local/share/NuGet/http-cache`)만 쓴다. 경로는 받지 않는다. 중복은 오류다. `maven`과 `nuget`이 받은 것만 담는 이유와 한계는 아래 "컨테이너 실행 조건과 이유"의 의존성 캐시 볼륨 |
 | `ignoredVault.exclude` | 문자열 목록, 최대 100개. 앞뒤 공백과 끝의 `/`는 뗀다. `/`로 시작, 역슬래시, `..`·빈 조각, 255자 초과는 오류 |

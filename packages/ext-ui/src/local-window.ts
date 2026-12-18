@@ -496,6 +496,12 @@ async function readHostProjectConfig(
           const without = read.config.devError === 'dev.target' ? 'dev.target' : 'dev 설정';
           void warn(ctx, 'projectConfigDevInvalid', `schrodinger.yml의 dev 절이 올바르지 않아(${read.config.devError}) ${without} 없이 시작합니다.`);
         }
+        // Until M13 Task 9 builds the target's environment, a stated dev.target is not used: say so rather than start
+        // on another image without a word (M13 design A2, Grok review). The name is not in the message.
+        if (read.config.dev?.target !== undefined) {
+          ctx.log('schrodinger.yml: dev.target not used yet');
+          void warn(ctx, 'projectConfigDevTargetUnused', 'schrodinger.yml의 dev.target은 이 버전에서 아직 쓰지 않아 대상 환경 없이 시작합니다.');
+        }
         return read.config;
     }
   } catch (err) {
