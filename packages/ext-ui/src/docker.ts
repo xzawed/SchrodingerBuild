@@ -327,6 +327,7 @@ export async function buildTargetEnvImage(p: {
   if (p.signal.aborted) return { kind: 'canceled' };
   if (code !== 0) return { kind: 'failed' };
   const id = await imageId(tag);
+  if (p.signal.aborted) return { kind: 'canceled' };
   return id === undefined ? { kind: 'failed' } : { kind: 'ok', id, built: true };
 }
 

@@ -92,7 +92,7 @@ test('an existing env tag is used without docker build', async () => {
   expect(calls.map((c) => c.args[0])).toEqual(['image']);
 });
 
-test('a canceled start does not use an existing env tag', async () => {
+test('a canceled start never gets an env image', async () => {
   const tag = envImageTag(PROJECT, DOCKERFILE);
   const found = (args: string[]): Answer => (is(args, 'image', 'inspect') && args.at(-1) === tag ? { code: 0, stdout: `${ENV_ID}\n` } : { code: 1 });
   const before = new AbortController();
@@ -108,6 +108,20 @@ test('a canceled start does not use an existing env tag', async () => {
   };
   expect(await buildTargetEnvImage({ projectId: PROJECT, dockerfile: DOCKERFILE, signal: during.signal })).toEqual({ kind: 'canceled' });
   expect(calls.map((c) => c.args[0])).toEqual(['image']);
+  // Canceled while docker reads the ID of the image it just built.
+  calls = [];
+  const after = new AbortController();
+  let built = false;
+  script = (args) => {
+    if (is(args, 'build')) {
+      built = true;
+      return { code: 0 };
+    }
+    if (built) after.abort();
+    return built ? { code: 0, stdout: `${ENV_ID}\n` } : { code: 1 };
+  };
+  expect(await buildTargetEnvImage({ projectId: PROJECT, dockerfile: DOCKERFILE, signal: after.signal })).toEqual({ kind: 'canceled' });
+  expect(calls.map((c) => c.args[0])).toEqual(['image', 'build', 'image']);
 });
 
 test('the build output is never kept', async () => {
