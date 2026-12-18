@@ -2225,7 +2225,8 @@ export function switchesWindow(step: Step, window: WindowKind | 'other', default
 
 /**
  * The result of a start step. The expected stop is no error; any other error is. A start that opens must leave an
- * editing session, and one that dismissed the stop must leave none (M13 A2: no other image without the button).
+ * editing session, and one that dismissed the stop must leave none (M13 A2: no other image without the button). The
+ * stop is the error of that id: `projectConfigInvalid` is also the warning of a start that goes on with the defaults.
  */
 export function startStepResult(p: {
   expectStop?: string;
@@ -2235,7 +2236,7 @@ export function startStepResult(p: {
 }): { ok: boolean; error?: string; stopShown?: boolean } {
   if (p.messages.some((m) => m.severity === 'error' && m.id !== p.expectStop)) return { ok: false, error: 'ErrorShown' };
   if (p.expectStop === undefined) return p.started ? { ok: true } : { ok: false, error: 'NotStarted' };
-  const stopShown = p.messages.some((m) => m.id === p.expectStop);
+  const stopShown = p.messages.some((m) => m.id === p.expectStop && m.severity === 'error');
   if (!stopShown) return { ok: false, error: 'NoStop', stopShown };
   if (p.opens === true) return p.started ? { ok: true, stopShown } : { ok: false, error: 'NotStarted', stopShown };
   return p.started ? { ok: false, error: 'StartedAnyway', stopShown } : { ok: true, stopShown };

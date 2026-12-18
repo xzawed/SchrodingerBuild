@@ -443,7 +443,7 @@ export const SCENARIOS = {
   E9: { queues: ['queue-13-e9-scan.json'], after: 'scan', judged: ['secretScan'] },
   E10: { queues: ['queue-09-e10.json'] },
   E11: { queues: ['queue-10-e11.json'] },
-  E12: { queues: ['queue-11-e12.json'], a11y: true },
+  E12: { queues: ['queue-11-e12.json'], a11y: true, before: 'noSlowRun' },
   E13: { queues: ['queue-12-e13.json'] },
 };
 
@@ -571,6 +571,7 @@ async function runQueue(file, ctx) {
     for (const e of readLog(log).filter((x) => x.type === 'step' && x.step === 'mark' && x.ok === true)) {
       if (seen.has(e.index)) continue;
       seen.add(e.index);
+      ctx.markAt = Date.parse(e.ts);
       const outcome = await atMark(e.label, ctx).catch((err) => {
         record({ id: `${e.label} check`, pass: false, note: `the check failed: ${err instanceof Error ? err.name : 'error'}` });
         return undefined;
@@ -604,8 +605,27 @@ export function writesYaml(file) {
   return queueTemplates()[file].steps.some((s) => s.step === 'writeFile' && s.path === 'schrodinger.yml');
 }
 
+/**
+ * How many channel logs (one per window's extension host) have a language tools check that found tools missing
+ * before the session's end began. A check that ends after it shows no notice.
+ */
+export function toolChecksBeforeEnd(texts) {
+  let n = 0;
+  for (const text of texts) {
+    const check = text.search(/\] language tools check: [1-9]\d* missing$/m);
+    const end = text.search(/\] ending the editing session:/);
+    if (check !== -1 && (end === -1 || check < end)) n++;
+  }
+  return n;
+}
+
 /** The SchrodingerBuild output channel logs of a profile written since `sinceMs`. */
 function channelLogs(profile, sinceMs) {
+  return channelLogFiles(profile, sinceMs).join('\n');
+}
+
+/** Each SchrodingerBuild output channel log of a profile written since `sinceMs`, one per extension host. */
+function channelLogFiles(profile, sinceMs) {
   const out = [];
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -616,7 +636,7 @@ function channelLogs(profile, sinceMs) {
   };
   const logs = join(PROFILES, `${profile}-ud`, 'logs');
   if (existsSync(logs)) walk(logs);
-  return out.join('\n');
+  return out;
 }
 
 // ---- the checks at each mark ------------------------------------------------------------------------------------
@@ -708,7 +728,8 @@ async function atMark(label, ctx) {
 
 /** E12: the build has started (the env image of `slow` takes an hour); press the progress notice's Cancel. */
 async function e12Cancel(ctx) {
-  ctx.buildingAt = Date.now();
+  // The mark's own time, logged just before the start: the driver sees it up to a poll later (Bugbot).
+  ctx.buildingAt = Number.isFinite(ctx.markAt) ? ctx.markAt : Date.now();
   // Only once BuildKit runs the slow RUN: then the cancel (or the limit) has a running build step to end.
   const until = Date.now() + 180_000;
   ctx.slowRunsBefore = 0;
@@ -726,7 +747,7 @@ export const ENV_BUILD_LIMIT_MS = 30 * 60_000;
 
 /**
  * E12: whether the stop came from the cancel (within 2 min after the press, never before it) or, with no cancel,
- * from the 30 min limit (30–33 min after the driver saw the start). The build itself takes an hour.
+ * from the 30 min limit (30–33 min after the mark logged just before the start). The build itself takes an hour.
  */
 export function e12Timely({ noCancel, buildingAt, cancelAt, shownAt }) {
   if (!Number.isFinite(shownAt)) return false;
@@ -833,7 +854,9 @@ async function after(kind, ctx, summaries) {
     record({ id: 'E3 sbuild build reuses the editor env image', pass: r.code === 0 && JSON.stringify(before) === JSON.stringify(now), note: `exit ${r.code}, env images ${before.length} -> ${now.length}` });
   } else if (kind === 'oneToolNotice') {
     const shown = summaries.flatMap((s) => s.prompts).filter((id) => id === 'languageToolsMissing').length;
-    record({ id: 'E4 one tool notice', pass: shown === 1, note: `shown ${shown}` });
+    // The second bare session proves "not again" only if its check ended before that session did (Bugbot).
+    const checked = toolChecksBeforeEnd(channelLogFiles(ctx.profile, ctx.queueStartMs));
+    record({ id: 'E4 one tool notice', pass: shown === 1 && checked >= 2, note: `shown ${shown}, sessions whose check found tools missing before their end ${checked}` });
   } else if (kind === 'stopsInOrder') {
     const want = E5_CASES.map((c) => c.stop);
     const shown = summaries.flatMap((s) => s.errors).filter((id) => want.includes(id));
@@ -1037,6 +1060,11 @@ async function main() {
   ctx.cloneId = scenario === 'import' ? undefined : await cloneId(ctx.clone);
   ctx.imagesBefore = await targetImages(ctx.projectId);
   if (s.before === 'forgetToolNotices') await forgetToolNotices(ctx.profile);
+  if (s.before === 'noSlowRun') {
+    // A slow RUN left from an earlier build would count as this build's (Bugbot): start only from none.
+    const left = await slowRuns();
+    if (left !== 0) fail(`E12: ${left} slow RUN(s) already run in the Docker VM; end that build first`);
+  }
   const summaries = [];
   for (const file of s.queues) {
     ctx.queueStartMs = Date.now();

@@ -3631,6 +3631,17 @@ describe('M13 expected stops', () => {
       error: 'ErrorShown',
     });
     expect(startStepResult({ expectStop: 'devTargetRejected', opens: true, messages: [], started: true })).toEqual({ ok: false, error: 'NoStop', stopShown: false });
+    // The same id as a warning (a start going on with the defaults) is not the stop and its button (Bugbot).
+    const configWarning = { id: 'projectConfigInvalid', severity: 'warning' };
+    expect(startStepResult({ expectStop: 'projectConfigInvalid', opens: true, messages: [configWarning], started: true })).toEqual({
+      ok: false,
+      error: 'NoStop',
+      stopShown: false,
+    });
+    expect(startStepResult({ expectStop: 'projectConfigInvalid', opens: true, messages: [{ id: 'projectConfigInvalid', severity: 'error' }], started: true })).toEqual({
+      ok: true,
+      stopShown: true,
+    });
     // A warning beside it is not an error.
     expect(startStepResult({ expectStop: 'devTargetRejected', opens: true, messages: [stop, { id: 'projectConfigDevInvalid', severity: 'warn' }], started: true })).toEqual({
       ok: true,

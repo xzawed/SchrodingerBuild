@@ -24,6 +24,7 @@ import {
   harnessScanVerdict,
   lookMs,
   e12Timely,
+  toolChecksBeforeEnd,
   ENV_BUILD_LIMIT_MS,
   logSummary,
   queueTemplates,
@@ -351,4 +352,17 @@ test('logSummary counts a failed step once and keeps the error prompts in order'
   assert.deepEqual(s.failed, ['3:startEditing']);
   assert.deepEqual(s.errors, ['devTargetRejected', 'devTargetUnsupported']);
   assert.equal(s.done.ok, false);
+});
+
+test('E4 counts a session only if its tool check found tools missing before its end', () => {
+  const line = (time, text) => `[2026-12-18T14:${time}Z] ${text}`;
+  const session = (...rows) => rows.join('\n');
+  const checkedThenEnded = session(line('35:43.528', 'language tools check: 2 missing'), line('35:54.581', 'ending the editing session: stopped'));
+  const endedThenChecked = session(line('36:00.000', 'ending the editing session: stopped'), line('36:00.100', 'language tools check: 2 missing'));
+  const nothingMissing = session(line('35:13.716', 'language tools check: 0 missing'), line('35:14.372', 'ending the editing session: stopped'));
+  const stillOpen = session(line('37:00.000', 'language tools check: 1 missing'));
+  const localWindow = session(line('34:00.000', 'clone reopen: open'));
+  assert.equal(toolChecksBeforeEnd([checkedThenEnded, endedThenChecked, nothingMissing, stillOpen, localWindow]), 2);
+  assert.equal(toolChecksBeforeEnd([endedThenChecked, nothingMissing]), 0);
+  assert.equal(toolChecksBeforeEnd([]), 0);
 });
