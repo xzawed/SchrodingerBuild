@@ -712,6 +712,99 @@ export interface ImageFacts {
   volumes: number;
   /** `Config.Env` entries starting with `SBUILD_`. */
   sbuildEnv: number;
+  /** `Config.OnBuild` triggers: a child build runs them (M13 design 5.5). */
+  onBuild: number;
+  /**
+   * The loader variables of `Config.Env` (the last entry of a name wins), set only when present. Judged on the host by
+   * `loaderEnvVerdict`; never logged (M13 design 5.6).
+   */
+  loader: LoaderEnv;
+}
+
+export interface LoaderEnv {
+  preload?: string;
+  audit?: string;
+  gconv?: string;
+  libraryPath?: string;
+}
+
+const LOADER_ENV_NAMES: Record<string, keyof LoaderEnv> = {
+  LD_PRELOAD: 'preload',
+  LD_AUDIT: 'audit',
+  GCONV_PATH: 'gconv',
+  LD_LIBRARY_PATH: 'libraryPath',
+};
+
+/** Loader variables of `Config.Env` entries. An entry without `=` is no variable the loader can read. */
+function loaderEnv(env: readonly unknown[]): LoaderEnv {
+  const loader: LoaderEnv = {};
+  for (const entry of env) {
+    if (typeof entry !== 'string') continue;
+    const eq = entry.indexOf('=');
+    if (eq < 0) continue;
+    const name = entry.slice(0, eq);
+    if (Object.hasOwn(LOADER_ENV_NAMES, name)) loader[LOADER_ENV_NAMES[name]!] = entry.slice(eq + 1);
+  }
+  return loader;
+}
+
+/**
+ * Every place the editor container can write (M13 design 5.6): its tmpfs, its bind mounts, the dependency caches the
+ * start mounts, and the chosen target's `build.caches` and `writable` tmpfs. `/repo` and its `.git` mounts are
+ * read-only.
+ */
+export function editorWritablePaths(p: { devCaches: readonly DevCacheName[]; targetTmpfs: readonly string[] }): string[] {
+  return [
+    '/workspace',
+    '/root',
+    '/tmp',
+    '/run/sbuild',
+    '/drafts',
+    '/ignored',
+    '/outbox',
+    '/import',
+    ...p.devCaches.map(devCacheTarget),
+    ...p.targetTmpfs,
+  ];
+}
+
+/** Kernel file systems: their links (`/proc/self/root/workspace`, `/dev/fd`) are no image content (L5). */
+const NOT_IMAGE_CONTENT = ['/proc', '/dev', '/sys'];
+
+/** An absolute path's segments after folding `.` and `..` as text, as the kernel does when it opens the path. */
+function foldedSegments(path: string): string[] {
+  const out: string[] = [];
+  for (const segment of path.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') out.pop();
+    else out.push(segment);
+  }
+  return out;
+}
+
+/** `path` is `base` or under it, segment by segment (`/root` is not above `/rootfs`). */
+function atOrUnder(path: readonly string[], base: readonly string[]): boolean {
+  return base.length <= path.length && base.every((segment, i) => path[i] === segment);
+}
+
+/**
+ * The loader variables of an image whose `Config.Env` the watch's `/bin/sh` starts with, before it can clear them
+ * (M13 design 5.6, Bugbot). `LD_PRELOAD`, `LD_AUDIT` and `GCONV_PATH` must be empty. Every `LD_LIBRARY_PATH` entry
+ * (glibc splits on `:` and `;`) must be absolute, without the loader's `$` tokens (`$ORIGIN`, `$LIB`, `$PLATFORM`,
+ * which a textual fold cannot see), and, folded, neither at or under a writable place nor in a kernel file system.
+ * An empty entry is the working folder. An empty `LD_LIBRARY_PATH` is none.
+ */
+export function loaderEnvVerdict(loader: LoaderEnv, writable: readonly string[]): 'ok' | 'rejected' {
+  if ((loader.preload ?? '') !== '' || (loader.audit ?? '') !== '' || (loader.gconv ?? '') !== '') return 'rejected';
+  const libraryPath = loader.libraryPath ?? '';
+  if (libraryPath === '') return 'ok';
+  const refused = [...writable, ...NOT_IMAGE_CONTENT].map(foldedSegments);
+  for (const entry of libraryPath.split(/[:;]/)) {
+    if (!entry.startsWith('/') || entry.includes('$')) return 'rejected';
+    const folded = foldedSegments(entry);
+    if (refused.some((base) => atOrUnder(folded, base))) return 'rejected';
+  }
+  return 'ok';
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -724,7 +817,10 @@ export function parseLabels(config: Record<string, unknown>): { dev: boolean; la
   return { dev: labels[DEV_IMAGE_LABEL] === '1', lang: isBuiltinDevImage(lang) ? lang : undefined };
 }
 
-/** `docker image inspect --format '{{json .}}'`: only `Id`, `Config.Labels`, `Config.Volumes` and `Config.Env`. Malformed → undefined. */
+/**
+ * `docker image inspect --format '{{json .}}'`: only `Id`, `Config.Labels`, `Config.Volumes`, `Config.Env` and
+ * `Config.OnBuild`. Malformed → undefined.
+ */
 export function parseImageFacts(json: string): ImageFacts | undefined {
   let parsed: unknown;
   try {
@@ -737,17 +833,30 @@ export function parseImageFacts(json: string): ImageFacts | undefined {
   const labels = parseLabels(config);
   const volumes = config.Volumes ?? {};
   const env = config.Env ?? [];
-  if (labels === undefined || !isObject(volumes) || !Array.isArray(env)) return undefined;
+  const onBuild = config.OnBuild ?? [];
+  if (labels === undefined || !isObject(volumes) || !Array.isArray(env) || !Array.isArray(onBuild)) return undefined;
   return {
     id: parsed.Id,
     ...labels,
     volumes: Object.keys(volumes).length,
     sbuildEnv: env.filter((e) => typeof e !== 'string' || e.startsWith('SBUILD_')).length,
+    onBuild: onBuild.length,
+    loader: loaderEnv(env),
   };
 }
 
-export function customImageVerdict(f: ImageFacts | undefined): 'ok' | 'rejected' {
-  return f !== undefined && f.dev && f.lang !== undefined && f.volumes === 0 && f.sbuildEnv === 0 && IMAGE_ID.test(f.id)
+/**
+ * A custom image runs when it is a labelled dev image without volumes, `SBUILD_` variables, or loader variables that
+ * reach `writable` (`editorWritablePaths` of this start). Its parent's `ONBUILD` already ran when it was built.
+ */
+export function customImageVerdict(f: ImageFacts | undefined, writable: readonly string[]): 'ok' | 'rejected' {
+  return f !== undefined &&
+    f.dev &&
+    f.lang !== undefined &&
+    f.volumes === 0 &&
+    f.sbuildEnv === 0 &&
+    IMAGE_ID.test(f.id) &&
+    loaderEnvVerdict(f.loader, writable) === 'ok'
     ? 'ok'
     : 'rejected';
 }
