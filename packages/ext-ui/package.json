@@ -33,6 +33,10 @@
         "title": "SchrodingerBuild: 편집 시작"
       },
       {
+        "command": "sbuild.startEditingWithoutTarget",
+        "title": "SchrodingerBuild: 대상 환경 없이 편집 시작"
+      },
+      {
         "command": "sbuild.stopEditing",
         "title": "SchrodingerBuild: 편집 종료"
       },

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { zeroize } from '@sbuild/crypto';
 import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
-import { type ProjectConfig, isBuiltinDevImage } from '@sbuild/ext-protocol';
+import { isBuiltinDevImage } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import {
   DataDirOverlapError,
@@ -40,6 +40,8 @@ import {
 } from './container.js';
 import {
   buildDevImage,
+  buildOverlayImage,
+  buildTargetEnvImage,
   cloneContainerCount,
   containerLiveness,
   containerMounts,
@@ -47,20 +49,28 @@ import {
   dockerAvailable,
   ensureDevCacheVolume,
   execScript,
+  docker,
   imageExists,
   imageFacts,
+  imageId,
   isDevImage,
+  overlayOnEnv,
   pullImage,
   removeCloneContainers,
   removeContainer,
   runContainer,
+  runProbe,
 } from './docker.js';
+import { planStart, type StartConfig, type StartNotice } from './dev-target.js';
+import { devTargetStopText, type StopTextId } from './dev-target-notices.js';
+import { overlayRecipeHash, type ProbeCode } from './target-image.js';
+import { prepareTargetImage, type TargetImageDeps, type TargetStep } from './target-start.js';
 import type { UiContext } from './extension.js';
 import { OneAtATime, onChoice } from './flow-gate.js';
 import { isRequestableVersion, isUnavailableAnswer } from './keys.js';
 import { MAVEN_SETTINGS_SCRIPT, mavenProxySettings } from './maven-settings.js';
 import { endNotice, isEndSessionReason, loginErrorNotice, safeErrorName } from './notices.js';
-import { readProjectConfigFile } from './project-config-host.js';
+import { readProjectConfigFile, type HostConfigRead } from './project-config-host.js';
 import { cleanupIfGoneWithin } from './repo-apply.js';
 import { BUTTONS, type MessageId } from './prompt-ids.js';
 import {
@@ -441,8 +451,9 @@ async function obtainToken(ctx: UiContext, client: ServerClient, projectId: stri
 }
 
 /**
- * The clone's encrypted schrodinger.yml, decrypted with this session's keys. `null` means stop (a key
- * request failed); a file that cannot be used is announced and treated as absent. Values never reach the log.
+ * The clone's encrypted schrodinger.yml, decrypted with this session's keys, and with `withTarget` the target of its
+ * `dev.target` and that target's build Dockerfile (M13 design 5.3 steps 1–2). `null` means stop (a key request
+ * failed). What the read means for the start is `planStart`'s; values never reach the log, only kinds and counts.
  */
 async function readHostProjectConfig(
   ctx: UiContext,
@@ -450,7 +461,8 @@ async function readHostProjectConfig(
   token: string,
   root: string,
   projectId: string,
-): Promise<ProjectConfig | undefined | null> {
+  withTarget: boolean,
+): Promise<HostConfigRead | null> {
   const fetched: Buffer[] = [];
   let current: { dek: { version: number; key: Buffer }; nameKey: Buffer } | undefined;
   try {
@@ -460,6 +472,7 @@ async function readHostProjectConfig(
       clonePath: root,
       projectId,
       nameKey,
+      withTarget,
       keyFor: async (version) => {
         if (version === dek.version) return dek.key;
         if (!isRequestableVersion(version)) return undefined;
@@ -475,36 +488,20 @@ async function readHostProjectConfig(
     });
     switch (read.kind) {
       case 'none':
-        ctx.log('schrodinger.yml: none');
-        return undefined;
       case 'unreadable':
-        ctx.log('schrodinger.yml: unreadable');
-        void warn(ctx, 'projectConfigUnreadable', 'schrodinger.yml을 읽지 못해 기본 설정으로 시작합니다.');
-        return undefined;
+        ctx.log(`schrodinger.yml: ${read.kind}`);
+        break;
       case 'invalid':
-        ctx.log(`schrodinger.yml: invalid (${read.field})`);
-        void warn(ctx, 'projectConfigInvalid', `schrodinger.yml이 올바르지 않아(${read.field}) 기본 설정으로 시작합니다.`);
-        return undefined;
+        ctx.log(`schrodinger.yml: invalid (${read.field}, dev.target ${read.devTargetDeclared})`);
+        break;
       case 'ok':
-        ctx.log(`schrodinger.yml: ok (unknown keys ${read.config.unknownKeys})`);
-        if (read.config.unknownKeys > 0) {
-          void warn(ctx, 'projectConfigUnknownKeys', `schrodinger.yml에 이 버전이 모르는 키가 ${read.config.unknownKeys}개 있어 무시합니다.`);
-        }
-        // Only the dev section is dropped; devImage and ignoredVault still apply (M3-B design 5.6).
-        if (read.config.devError !== undefined) {
-          ctx.log(`schrodinger.yml: dev invalid (${read.config.devError})`);
-          // A bad dev.target alone keeps the rest of dev (M13 design 5.2); M13 Task 9 turns this case into a stop.
-          const without = read.config.devError === 'dev.target' ? 'dev.target' : 'dev 설정';
-          void warn(ctx, 'projectConfigDevInvalid', `schrodinger.yml의 dev 절이 올바르지 않아(${read.config.devError}) ${without} 없이 시작합니다.`);
-        }
-        // Until M13 Task 9 builds the target's environment, a stated dev.target is not used: say so rather than start
-        // on another image without a word (M13 design A2, Grok review). The name is not in the message.
-        if (read.config.dev?.target !== undefined) {
-          ctx.log('schrodinger.yml: dev.target not used yet');
-          void warn(ctx, 'projectConfigDevTargetUnused', 'schrodinger.yml의 dev.target은 이 버전에서 아직 쓰지 않아 대상 환경 없이 시작합니다.');
-        }
-        return read.config;
+        ctx.log(
+          `schrodinger.yml: ok (unknown keys ${read.config.unknownKeys}${read.config.devError !== undefined ? `, dev invalid (${read.config.devError})` : ''}` +
+            `${read.target !== undefined ? `, target ${read.target.kind}` : ''})`,
+        );
+        break;
     }
+    return read;
   } catch (err) {
     // The next start's token check sees a 401 and logs in again.
     ctx.log(`key request for schrodinger.yml failed: ${err instanceof ApiError ? err.status : safeErrorName(err)}`);
@@ -545,6 +542,11 @@ const startGate = new OneAtATime();
 
 export function startEditing(ctx: UiContext): Promise<void> {
   return startGate.run(() => startEditingOnce(ctx));
+}
+
+/** The same start with `dev.target` skipped (M13 design 5.3 step 8): nothing remembers it. */
+export function startEditingWithoutTarget(ctx: UiContext): Promise<void> {
+  return startGate.run(() => startEditingOnce(ctx, { skipTarget: true }));
 }
 
 export function importCode(ctx: UiContext): Promise<void> {
@@ -625,7 +627,61 @@ async function cloneInUse(ctx: UiContext, name: string): Promise<boolean> {
   return true;
 }
 
-async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = {}): Promise<void> {
+/** The warnings a start goes on with (fixed text, the field and counts only). */
+function startNotice(ctx: UiContext, notice: StartNotice, read: HostConfigRead, start: StartConfig): void {
+  switch (notice) {
+    case 'projectConfigUnknownKeys':
+      if (read.kind === 'ok') {
+        void warn(ctx, notice, `schrodinger.yml에 이 버전이 모르는 키가 ${read.config.unknownKeys}개 있어 무시합니다.`);
+      }
+      return;
+    case 'projectConfigDevInvalid':
+      // Only the dev section is dropped; devImage and ignoredVault still apply (M3-B design 5.6).
+      if (start.config?.devError !== undefined) {
+        void warn(ctx, notice, `schrodinger.yml의 dev 절이 올바르지 않아(${start.config.devError}) dev 설정 없이 시작합니다.`);
+      }
+      return;
+    case 'projectConfigInvalid':
+      if (read.kind === 'invalid') void warn(ctx, notice, `schrodinger.yml이 올바르지 않아(${read.field}) 기본 설정으로 시작합니다.`);
+      return;
+  }
+}
+
+/**
+ * A stop of M13 design 5.2/5.9 with its one button, as a modal: the start waits for the answer and goes on only with
+ * the button. True when the user took it; never remembered.
+ */
+async function stopChoice(
+  ctx: UiContext,
+  id: StopTextId,
+  p: { at?: string; codes?: ProbeCode[]; proxy?: boolean; unverified?: boolean; field?: Extract<HostConfigRead, { kind: 'invalid' }>['field'] },
+): Promise<boolean> {
+  const button = BUTTONS[id].open;
+  const answer = await ctx.prompts.message(id, 'error', PREFIX + devTargetStopText(id, p), { modal: true }, button);
+  return answer === button;
+}
+
+/** The progress text of each step of a target start: fixed words. */
+const TARGET_STEP_TEXT: Record<TargetStep, string> = {
+  env: '대상 환경 이미지 만드는 중',
+  overlay: '대상 환경 위에 개발 컨테이너 층 얹는 중',
+  probe: '대상 환경 이미지 검사',
+};
+
+/** The docker work of a target start (target-start.ts). */
+const TARGET_DEPS: Omit<TargetImageDeps, 'recipeHash'> = {
+  buildEnv: buildTargetEnvImage,
+  facts: imageFacts,
+  imageId,
+  overlayOnEnv,
+  buildOverlay: buildOverlayImage,
+  removeImage: async (ref) => {
+    await docker(['image', 'rm', ref], { timeoutMs: 30_000 });
+  },
+  runProbe,
+};
+
+async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; skipTarget?: boolean } = {}): Promise<void> {
   // 1. Protected repository
   const root = localRoot();
   if (root === undefined) {
@@ -731,22 +787,23 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
   const token = await obtainToken(ctx, client, projectId, cloneId);
   if (token === undefined) return;
 
-  // 6. schrodinger.yml
-  const projectConfig = await readHostProjectConfig(ctx, client, token, root, projectId);
-  if (projectConfig === null) return;
-
-  // 7. Dev image
-  const choice = chooseDevImage(projectConfig?.devImage, config.devImage);
-  let image: { kind: 'builtin'; lang: DevImage } | { kind: 'image'; ref: string };
-  if (choice.kind === 'ask') {
-    const picked = await pickDevImage(ctx);
-    if (picked === undefined) return;
-    if (!(await writeConfig(ctx, root, { devImage: picked }))) return;
-    image = { kind: 'builtin', lang: picked };
+  // 6. schrodinger.yml, and the target of its dev.target (M13 design 5.2, 5.3 steps 1–2). A stop shows why, and its
+  // button is the only way on (no second login).
+  const skipTarget = opts.skipTarget === true;
+  if (skipTarget) ctx.log('start without the target (command)');
+  const read = await readHostProjectConfig(ctx, client, token, root, projectId, !skipTarget);
+  if (read === null) return;
+  const plan = planStart(read, { skipTarget });
+  let start: StartConfig;
+  if (plan.kind === 'stop') {
+    ctx.log(`start stopped: ${plan.id}`);
+    if (!(await stopChoice(ctx, plan.id, { field: read.kind === 'invalid' ? read.field : undefined }))) return;
+    ctx.log('going on without the target (button)');
+    start = plan.fallback;
   } else {
-    image = choice.kind === 'builtin' ? { kind: 'builtin', lang: choice.lang } : choice;
+    start = plan.start;
+    for (const notice of plan.notices) startNotice(ctx, notice, read, start);
   }
-  ctx.log(image.kind === 'builtin' ? `dev image: built-in ${image.lang}` : 'dev image: custom image');
 
   // 5.8: a proxy for the image build and the container, where container DNS cannot resolve. Never logged.
   const proxySetting = containerProxySetting(vscode.workspace.getConfiguration('sbuild').get('containerProxy'));
@@ -756,200 +813,268 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
   }
   const proxy = proxySetting.kind === 'ok' ? proxySetting.url : undefined;
 
-  // 8. Docker
   // M3-B design 5.12: foreign entries in the clone before the container runs, as hashes (never names).
   let cloneBaseline: string[] | 'unknown' = 'unknown';
-  const started = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: `${PREFIX}개발 컨테이너 준비` },
-    async (progress) => {
-      progress.report({ message: 'Docker 확인' });
-      if (!(await dockerAvailable())) {
-        void error(ctx, 'dockerUnavailable', 'Docker Desktop이 실행 중인지 확인하세요.');
-        return false;
-      }
-      let runImage: string;
-      if (image.kind === 'builtin') {
-        const tag = imageTag(image.lang, ctx.version);
-        if (!(await imageExists(tag))) {
-          progress.report({ message: `이미지 ${tag} 만드는 중` });
-          ctx.out.show(true);
-          ctx.log(`building ${tag}`);
-          const built = await buildDevImage(tag, join(ctx.resourcesDir, 'images'), image.lang, (text) => ctx.out.append(text), proxy);
-          if (!built) {
-            void error(ctx, 'imageBuildFailed', '개발 이미지를 만들지 못했습니다. 출력 창을 확인하세요.');
-            return false;
-          }
-        }
-        if (!(await isDevImage(tag))) {
-          void error(ctx, 'imageLabelMissing', `${tag} 이미지에 개발 이미지 라벨이 없습니다.`);
-          return false;
-        }
-        runImage = tag;
+  // A stop of the target's image goes on from step 7 without the target, with its button (M13 design 5.3 step 7).
+  for (;;) {
+    const projectConfig = start.config;
+    // 7. Dev image: a target's comes from its build Dockerfile, in the file's language (M13 design 5.3 step 3).
+    let image: { kind: 'builtin'; lang: DevImage } | { kind: 'image'; ref: string } | { kind: 'target'; lang: DevImage };
+    const target = start.target;
+    if (target !== undefined) {
+      image = { kind: 'target', lang: target.lang };
+    } else {
+      const choice = chooseDevImage(projectConfig?.devImage, config.devImage);
+      if (choice.kind === 'ask') {
+        const picked = await pickDevImage(ctx);
+        if (picked === undefined) return;
+        if (!(await writeConfig(ctx, root, { devImage: picked }))) return;
+        image = { kind: 'builtin', lang: picked };
       } else {
-        if (!(await imageExists(image.ref))) {
-          progress.report({ message: 'schrodinger.yml의 개발 이미지 받는 중' });
-          if (!(await pullImage(image.ref))) {
-            ctx.log('pulling the custom image failed');
-            void error(ctx, 'customImagePullFailed', 'schrodinger.yml의 개발 이미지를 받지 못했습니다. 이미지 이름과 레지스트리 접근을 확인하세요.');
+        image = choice.kind === 'builtin' ? { kind: 'builtin', lang: choice.lang } : choice;
+      }
+    }
+    ctx.log(image.kind === 'builtin' ? `dev image: built-in ${image.lang}` : image.kind === 'target' ? 'dev image: target image' : 'dev image: custom image');
+
+    // 8. Docker
+    let targetStopped: { id: StopTextId; at?: string; codes?: ProbeCode[]; unverified?: true } | undefined;
+    let targetTmpfs: string[] = [];
+    const started = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: `${PREFIX}개발 컨테이너 준비`, cancellable: target !== undefined },
+      async (progress, cancel) => {
+        progress.report({ message: 'Docker 확인' });
+        if (!(await dockerAvailable())) {
+          void error(ctx, 'dockerUnavailable', 'Docker Desktop이 실행 중인지 확인하세요.');
+          return false;
+        }
+        let runImage: string;
+        if (target !== undefined) {
+          // M13 design 5.3 step 4: the target's env image, the overlay, the probe, then the overlay's facts. The
+          // Dockerfile goes to docker's stdin only; the log gets the step's fixed reason and the tmpfs count.
+          const aborter = new AbortController();
+          const canceled = cancel.onCancellationRequested(() => aborter.abort());
+          try {
+            const imagesDir = join(ctx.resourcesDir, 'images');
+            const prepared = await prepareTargetImage(
+              { ...TARGET_DEPS, recipeHash: () => overlayRecipeHash(imagesDir) },
+              {
+                projectId,
+                cloneId,
+                lang: target.lang,
+                target: target.target,
+                dockerfile: target.dockerfile,
+                devCaches: projectConfig?.dev?.caches ?? [],
+                proxy,
+                imagesDir,
+                seccompProfile: join(ctx.resourcesDir, SECCOMP_RESOURCE),
+                signal: aborter.signal,
+                step: (step) => progress.report({ message: TARGET_STEP_TEXT[step] }),
+              },
+            );
+            if (prepared.kind === 'stop') {
+              ctx.log(`target image stopped: ${prepared.id} (${prepared.reason})`);
+              targetStopped = { id: prepared.id, at: prepared.at, codes: prepared.codes, unverified: prepared.unverified };
+              return false;
+            }
+            ctx.log(`target image: env built ${prepared.envBuilt}, overlay built ${prepared.overlayBuilt}, tmpfs ${prepared.tmpfs.length}`);
+            runImage = prepared.image;
+            targetTmpfs = prepared.tmpfs;
+          } finally {
+            canceled.dispose();
+          }
+        } else if (image.kind === 'builtin') {
+          const tag = imageTag(image.lang, ctx.version);
+          if (!(await imageExists(tag))) {
+            progress.report({ message: `이미지 ${tag} 만드는 중` });
+            ctx.out.show(true);
+            ctx.log(`building ${tag}`);
+            const built = await buildDevImage(tag, join(ctx.resourcesDir, 'images'), image.lang, (text) => ctx.out.append(text), proxy);
+            if (!built) {
+              void error(ctx, 'imageBuildFailed', '개발 이미지를 만들지 못했습니다. 출력 창을 확인하세요.');
+              return false;
+            }
+          }
+          if (!(await isDevImage(tag))) {
+            void error(ctx, 'imageLabelMissing', `${tag} 이미지에 개발 이미지 라벨이 없습니다.`);
+            return false;
+          }
+          runImage = tag;
+        } else if (image.kind === 'image') {
+          if (!(await imageExists(image.ref))) {
+            progress.report({ message: 'schrodinger.yml의 개발 이미지 받는 중' });
+            if (!(await pullImage(image.ref))) {
+              ctx.log('pulling the custom image failed');
+              void error(ctx, 'customImagePullFailed', 'schrodinger.yml의 개발 이미지를 받지 못했습니다. 이미지 이름과 레지스트리 접근을 확인하세요.');
+              return false;
+            }
+          }
+          const facts = await imageFacts(image.ref);
+          const writable = editorWritablePaths({ devCaches: projectConfig?.dev?.caches ?? [], targetTmpfs: [] });
+          if (facts === undefined || customImageVerdict(facts, writable) !== 'ok') {
+            ctx.log(facts === undefined ? 'custom image inspect failed' : 'custom image rejected');
+            void error(
+              ctx,
+              'customImageRejected',
+              'schrodinger.yml의 개발 이미지는 SchrodingerBuild 기본 이미지를 바탕으로 해야 하고(라벨 io.sbuild.dev-image, io.sbuild.lang) 볼륨, SBUILD_ 환경변수, 로더 변수(비어 있지 않은 LD_PRELOAD·LD_AUDIT·GCONV_PATH, 편집기 컨테이너에서 쓸 수 있는 곳을 가리키는 LD_LIBRARY_PATH)를 선언하지 않아야 합니다.',
+            );
+            return false;
+          }
+          // Run what was inspected, not the tag, which could move in between.
+          runImage = facts.id;
+        } else {
+          return false;
+        }
+        try {
+          for (const dir of dataDirs) await mkdir(dir, { recursive: true });
+          // Again with links resolved: a link in the data folders' path could lead into the clone (M7 design 5.1).
+          await resolveDataDirsApart({ repoPath: root, dataDirs });
+        } catch (err) {
+          if (err instanceof DataDirOverlapError) {
+            dataDirOverlap(ctx);
+            return false;
+          }
+          ctx.log(`creating the data folders failed: ${safeErrorName(err)}`);
+          void error(ctx, 'dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
+          return false;
+        }
+        const caches = projectConfig?.dev?.caches ?? [];
+        for (const cache of caches) {
+          const verdict = await ensureDevCacheVolume(projectId, cache);
+          if (verdict === 'foreign') {
+            ctx.log('a dev cache volume name is taken by a volume sbuild did not make');
+            void error(ctx, 'devCacheForeign', '의존성 캐시 볼륨 이름을 다른 것이 쓰고 있어 편집을 시작하지 않습니다.');
+            return false;
+          }
+          if (verdict === 'failed') {
+            ctx.log('creating a dev cache volume failed');
+            void error(ctx, 'devCacheFailed', '의존성 캐시 볼륨을 만들지 못했습니다.');
             return false;
           }
         }
-        const facts = await imageFacts(image.ref);
-        const writable = editorWritablePaths({ devCaches: projectConfig?.dev?.caches ?? [], targetTmpfs: [] });
-        if (facts === undefined || customImageVerdict(facts, writable) !== 'ok') {
-          ctx.log(facts === undefined ? 'custom image inspect failed' : 'custom image rejected');
-          void error(
-            ctx,
-            'customImageRejected',
-            'schrodinger.yml의 개발 이미지는 SchrodingerBuild 기본 이미지를 바탕으로 해야 하고(라벨 io.sbuild.dev-image, io.sbuild.lang) 볼륨, SBUILD_ 환경변수, 로더 변수(비어 있지 않은 LD_PRELOAD·LD_AUDIT·GCONV_PATH, 편집기 컨테이너에서 쓸 수 있는 곳을 가리키는 LD_LIBRARY_PATH)를 선언하지 않아야 합니다.',
-          );
-          return false;
-        }
-        // Run what was inspected, not the tag, which could move in between.
-        runImage = facts.id;
-      }
-      try {
-        for (const dir of dataDirs) await mkdir(dir, { recursive: true });
-        // Again with links resolved: a link in the data folders' path could lead into the clone (M7 design 5.1).
-        await resolveDataDirsApart({ repoPath: root, dataDirs });
-      } catch (err) {
-        if (err instanceof DataDirOverlapError) {
-          dataDirOverlap(ctx);
-          return false;
-        }
-        ctx.log(`creating the data folders failed: ${safeErrorName(err)}`);
-        void error(ctx, 'dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
-        return false;
-      }
-      const caches = projectConfig?.dev?.caches ?? [];
-      for (const cache of caches) {
-        const verdict = await ensureDevCacheVolume(projectId, cache);
-        if (verdict === 'foreign') {
-          ctx.log('a dev cache volume name is taken by a volume sbuild did not make');
-          void error(ctx, 'devCacheForeign', '의존성 캐시 볼륨 이름을 다른 것이 쓰고 있어 편집을 시작하지 않습니다.');
-          return false;
-        }
-        if (verdict === 'failed') {
-          ctx.log('creating a dev cache volume failed');
-          void error(ctx, 'devCacheFailed', '의존성 캐시 볼륨을 만들지 못했습니다.');
-          return false;
-        }
-      }
-      if (caches.length > 0) ctx.log(`dev caches: ${caches.length}`);
-      // D6 on a case-insensitive host: the other names of .git get the same read-only mount (fixed names, no plaintext).
-      const gitAliases = await dotGitAliases(root);
-      ctx.log(`.git aliases mounted read-only: ${gitAliases.length}`);
-      // Not logged: the path holds the user name.
-      const seccompProfile = join(ctx.resourcesDir, SECCOMP_RESOURCE);
-      const args = runArgs({
-        name,
-        image: runImage,
-        projectId,
-        cloneId,
-        repoPath: root,
-        draftsPath: data.drafts,
-        ignoredPath: data.ignored,
-        outboxPath: data.outbox,
-        kind,
-        importPath: opts.importPath,
-        workspaceBytes: projectConfig?.dev?.memoryBytes,
-        caches,
-        proxy,
-        dotGitAliases: gitAliases,
-        seccompProfile,
-      });
-      progress.report({ message: '컨테이너 시작' });
-      // Again: another window may have started this clone while this one logged in.
-      if (await cloneInUse(ctx, name)) return false;
-      // The clone's lasting record: a session that never reached its end check, or whose check was dismissed, left it
-      // untrusted, and its baseline is kept (keptBaseline).
-      const stored = cloneTrustFor(parseCloneTrust(ctx.ext.globalState.get(cloneTrustKey(cloneId))), root);
-      const leftover = await removeCloneContainers(cloneId);
-      if (leftover.removed > 0 || !leftover.gone) ctx.log(`leftover containers: ${leftover.removed} removed, gone=${leftover.gone}`);
-      // M7 design 5.8: no unchecked bytes left in the outbox and no host temp file in the clone before this session.
-      try {
-        const cleaned = await cleanupIfGoneWithin({
-          clonePath: root,
+        if (caches.length > 0) ctx.log(`dev caches: ${caches.length}`);
+        // D6 on a case-insensitive host: the other names of .git get the same read-only mount (fixed names, no plaintext).
+        const gitAliases = await dotGitAliases(root);
+        ctx.log(`.git aliases mounted read-only: ${gitAliases.length}`);
+        // Not logged: the path holds the user name.
+        const seccompProfile = join(ctx.resourcesDir, SECCOMP_RESOURCE);
+        const args = runArgs({
+          name,
+          image: runImage,
+          projectId,
+          cloneId,
+          repoPath: root,
+          draftsPath: data.drafts,
+          ignoredPath: data.ignored,
           outboxPath: data.outbox,
-          containers: () => cloneContainerCount(cloneId),
-          timeoutMs: END_HOST_CLEANUP_TIMEOUT_MS,
+          kind,
+          importPath: opts.importPath,
+          workspaceBytes: projectConfig?.dev?.memoryBytes,
+          caches,
+          proxy,
+          dotGitAliases: gitAliases,
+          seccompProfile,
+          targetTmpfs,
         });
-        ctx.log(
-          cleaned === 'skipped'
-            ? 'host cleanup at start skipped (a container of the clone exists)'
-            : cleaned === 'timed-out'
-              ? 'host cleanup at start timed out'
-              : `host cleanup at start: outbox=${cleaned.outbox} temps=${cleaned.temps}`,
-        );
-      } catch (err) {
-        ctx.log(`host cleanup at start failed: ${safeErrorName(err)}`);
-      }
-      let base: CloneScan | undefined;
-      try {
-        base = await scanClone(root, { deadlineMs: CLONE_SCAN_START_TIMEOUT_MS });
-      } catch (err) {
-        ctx.log(`clone baseline scan failed: ${safeErrorName(err)}`);
-      }
-      const kept = keptBaseline(stored, leftover, base);
-      const start = startBaseline(kept, base, leftover);
-      cloneBaseline = Array.isArray(start.baseline) && start.baseline.length > MAX_CLONE_BASELINE ? 'unknown' : start.baseline;
-      // Untrusted until this session's end check passes: a crash leaves it so for the next start.
-      await ctx.ext.globalState.update(cloneTrustKey(cloneId), { baseline: cloneBaseline, trusted: false, clonePath: root } satisfies CloneTrust);
-      ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}${kept !== undefined ? ' (kept)' : ''}`);
-      if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) warnForeignAtStart(ctx, start.newSincePrevious);
-      // Once more right before Docker resolves the paths: the clone scan above can take seconds.
-      try {
-        await resolveDataDirsApart({ repoPath: root, dataDirs });
-      } catch (err) {
-        if (err instanceof DataDirOverlapError) dataDirOverlap(ctx);
-        else {
-          ctx.log(`checking the data folders failed: ${safeErrorName(err)}`);
-          void error(ctx, 'dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
+        progress.report({ message: '컨테이너 시작' });
+        // Again: another window may have started this clone while this one logged in.
+        if (await cloneInUse(ctx, name)) return false;
+        // The clone's lasting record: a session that never reached its end check, or whose check was dismissed, left it
+        // untrusted, and its baseline is kept (keptBaseline).
+        const stored = cloneTrustFor(parseCloneTrust(ctx.ext.globalState.get(cloneTrustKey(cloneId))), root);
+        const leftover = await removeCloneContainers(cloneId);
+        if (leftover.removed > 0 || !leftover.gone) ctx.log(`leftover containers: ${leftover.removed} removed, gone=${leftover.gone}`);
+        // M7 design 5.8: no unchecked bytes left in the outbox and no host temp file in the clone before this session.
+        try {
+          const cleaned = await cleanupIfGoneWithin({
+            clonePath: root,
+            outboxPath: data.outbox,
+            containers: () => cloneContainerCount(cloneId),
+            timeoutMs: END_HOST_CLEANUP_TIMEOUT_MS,
+          });
+          ctx.log(
+            cleaned === 'skipped'
+              ? 'host cleanup at start skipped (a container of the clone exists)'
+              : cleaned === 'timed-out'
+                ? 'host cleanup at start timed out'
+                : `host cleanup at start: outbox=${cleaned.outbox} temps=${cleaned.temps}`,
+          );
+        } catch (err) {
+          ctx.log(`host cleanup at start failed: ${safeErrorName(err)}`);
         }
-        return false;
-      }
-      const run = await runContainer(args);
-      if (run.code !== 0) {
-        ctx.log(
-          dockerRunFailureLog({
-            code: run.code,
-            stderr: run.stderr,
-            custom: image.kind !== 'builtin',
-            importing: opts.importPath !== undefined,
-            seccompProfile,
-          }),
-        );
-        void error(ctx, 'dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
-        return false;
-      }
-      // M7 Task 9: before anything runs in it, the container must have the clone read-only and the outbox.
-      const mounts = mountVerdict((await containerMounts(name)) ?? '');
-      if (mounts !== 'ok') {
-        ctx.log(`container mounts: ${mounts}`);
-        await removeContainer(name);
-        void error(ctx, 'repoMountUnsafe', '개발 컨테이너의 저장소 마운트가 읽기 전용이 아니어서 편집을 시작하지 않습니다.');
-        return false;
-      }
-      const settings = await execScript(name, machineSettingsScript(kind), JSON.stringify(machineSettings(), null, 2));
-      if (settings.code !== 0) {
-        ctx.log(`writing Machine settings exited ${settings.code}`);
-        await removeContainer(name);
-        void error(ctx, 'machineSettingsFailed', '개발 컨테이너에 편집기 설정을 쓰지 못했습니다.');
-        return false;
-      }
-      if (proxy !== undefined) {
-        // M5 language design 6: Maven ignores HTTP(S)_PROXY. Without this file downloads fail but nothing leaks, so
-        // a failure only warns (the M5-B3 plan), unlike the Machine settings above.
-        const maven = await execScript(name, MAVEN_SETTINGS_SCRIPT, mavenProxySettings(proxy)).catch(() => undefined);
-        if (maven?.code !== 0) {
-          ctx.log(`writing Maven proxy settings ${maven === undefined ? 'failed to run' : `exited ${maven.code}`}`);
-          void warn(ctx, 'mavenProxySettingsFailed', '개발 컨테이너에 Maven 프록시 설정을 쓰지 못했습니다. Maven 받기가 프록시를 쓰지 않습니다.');
+        let base: CloneScan | undefined;
+        try {
+          base = await scanClone(root, { deadlineMs: CLONE_SCAN_START_TIMEOUT_MS });
+        } catch (err) {
+          ctx.log(`clone baseline scan failed: ${safeErrorName(err)}`);
         }
-      }
-      return true;
-    },
-  );
-  if (!started) return;
+        const kept = keptBaseline(stored, leftover, base);
+        const start = startBaseline(kept, base, leftover);
+        cloneBaseline = Array.isArray(start.baseline) && start.baseline.length > MAX_CLONE_BASELINE ? 'unknown' : start.baseline;
+        // Untrusted until this session's end check passes: a crash leaves it so for the next start.
+        await ctx.ext.globalState.update(cloneTrustKey(cloneId), { baseline: cloneBaseline, trusted: false, clonePath: root } satisfies CloneTrust);
+        ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}${kept !== undefined ? ' (kept)' : ''}`);
+        if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) warnForeignAtStart(ctx, start.newSincePrevious);
+        // Once more right before Docker resolves the paths: the clone scan above can take seconds.
+        try {
+          await resolveDataDirsApart({ repoPath: root, dataDirs });
+        } catch (err) {
+          if (err instanceof DataDirOverlapError) dataDirOverlap(ctx);
+          else {
+            ctx.log(`checking the data folders failed: ${safeErrorName(err)}`);
+            void error(ctx, 'dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
+          }
+          return false;
+        }
+        const run = await runContainer(args);
+        if (run.code !== 0) {
+          ctx.log(
+            dockerRunFailureLog({
+              code: run.code,
+              stderr: run.stderr,
+              custom: image.kind !== 'builtin',
+              importing: opts.importPath !== undefined,
+              seccompProfile,
+            }),
+          );
+          void error(ctx, 'dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
+          return false;
+        }
+        // M7 Task 9: before anything runs in it, the container must have the clone read-only and the outbox.
+        const mounts = mountVerdict((await containerMounts(name)) ?? '');
+        if (mounts !== 'ok') {
+          ctx.log(`container mounts: ${mounts}`);
+          await removeContainer(name);
+          void error(ctx, 'repoMountUnsafe', '개발 컨테이너의 저장소 마운트가 읽기 전용이 아니어서 편집을 시작하지 않습니다.');
+          return false;
+        }
+        const settings = await execScript(name, machineSettingsScript(kind), JSON.stringify(machineSettings(), null, 2));
+        if (settings.code !== 0) {
+          ctx.log(`writing Machine settings exited ${settings.code}`);
+          await removeContainer(name);
+          void error(ctx, 'machineSettingsFailed', '개발 컨테이너에 편집기 설정을 쓰지 못했습니다.');
+          return false;
+        }
+        if (proxy !== undefined) {
+          // M5 language design 6: Maven ignores HTTP(S)_PROXY. Without this file downloads fail but nothing leaks, so
+          // a failure only warns (the M5-B3 plan), unlike the Machine settings above.
+          const maven = await execScript(name, MAVEN_SETTINGS_SCRIPT, mavenProxySettings(proxy)).catch(() => undefined);
+          if (maven?.code !== 0) {
+            ctx.log(`writing Maven proxy settings ${maven === undefined ? 'failed to run' : `exited ${maven.code}`}`);
+            void warn(ctx, 'mavenProxySettingsFailed', '개발 컨테이너에 Maven 프록시 설정을 쓰지 못했습니다. Maven 받기가 프록시를 쓰지 않습니다.');
+          }
+        }
+        return true;
+      },
+    );
+    if (!started) {
+      if (targetStopped === undefined) return;
+      if (!(await stopChoice(ctx, targetStopped.id, { ...targetStopped, proxy: proxy !== undefined }))) return;
+      ctx.log('going on without the target (button)');
+      start = { config: start.config };
+      continue;
+    }
+    break;
+  }
 
   // 9. Record (no secrets), in one write with the install attempts cleared, and switch the window
   const record: ActiveRecord = {

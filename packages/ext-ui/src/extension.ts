@@ -18,7 +18,7 @@ import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER } from './container.js';
 import { ContainerWindow } from './container-window.js';
 import { noSessionResult } from './repo-apply.js';
-import { activateLocalWindow, connect, importCode, logoutLocal, startEditing, stopEditingLocal } from './local-window.js';
+import { activateLocalWindow, connect, importCode, logoutLocal, startEditing, startEditingWithoutTarget, stopEditingLocal } from './local-window.js';
 import { failureSummary, type EndSessionReason } from './notices.js';
 import { vscodePrompter, type Prompter } from './prompts.js';
 import { TokenStore } from './secrets.js';
@@ -112,6 +112,8 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand('sbuild.connect', guard(async () => (local ? connect(ctx) : notHere()))),
     vscode.commands.registerCommand('sbuild.startEditing', guard(async () => (local ? startEditing(ctx) : notHere()))),
+    // M13 design 5.3 step 8: the same start with dev.target skipped, for a target image that starts but does not work.
+    vscode.commands.registerCommand('sbuild.startEditingWithoutTarget', guard(async () => (local ? startEditingWithoutTarget(ctx) : notHere()))),
     vscode.commands.registerCommand(
       'sbuild.stopEditing',
       guard(async () => {

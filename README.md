@@ -65,7 +65,7 @@ Git, remotes and backups only ever see the left side. The right side exists whil
 
 | Component | Runs on | Holds |
 |---|---|---|
-| `sbuild-ui` | Host, inside the editor | The edit-session token in the OS secret store. Keys in memory while it decrypts `schrodinger.yml` (to pick the dev image) and passes them to the container. Its logs, notifications and saved state carry counts, never plaintext names or contents |
+| `sbuild-ui` | Host, inside the editor | The edit-session token in the OS secret store. Keys in memory while it decrypts `schrodinger.yml` (to pick the dev image, and with `dev.target` that target's build Dockerfile, which goes only to `docker build`'s standard input) and passes them to the container. Its logs, notifications and saved state carry counts, never plaintext names or contents |
 | `sbuild-workspace` | Dev container | The data key and name key in memory; plaintext only in tmpfs |
 | Key server | Your server | Keys wrapped in PostgreSQL. The root key comes from an environment variable or a Docker secret |
 | `sbuild` CLI | Host | Keys until it hands them to the helper. Decrypts only `schrodinger.yml` and the target's Dockerfiles, in memory. Writes the sealed `.sbx`; Docker keeps the environment images (with the Dockerfile text) and any cache volumes of downloaded dependencies |
@@ -235,6 +235,7 @@ flowchart LR
   M9 --> M10["✅ M10<br/>Rename pairing<br/>by content"]
   M10 --> M11["✅ M11<br/>Stage and commit<br/>in the container window"]
   M3A --> M12["✅ M12<br/>sbuild test<br/>and test reports"]
+  M12 --> M13["🚧 M13<br/>Edit in a target's<br/>build environment"]
   M1 -.-> M6["🗓️ M6<br/>Cloud deployment<br/>check"]
   M3A -.-> DC["🗓️ Deploy credentials<br/>unattended runs"]
 ```
@@ -253,6 +254,7 @@ flowchart LR
 | Rename pairing by content in the container window's change list and history | M10 | ✅ Done |
 | Stage, unstage and commit files by plaintext path in the container window, including merge commits; Git writes stay on the host | M11 | ✅ Done |
 | Tests without the editor (`sbuild test`), with only the chosen test reports written to the host | M12 | ✅ Done |
+| Edit in a target's build environment (`dev.target`): the editor container is built from the target's build Dockerfile, the same image `sbuild build` uses | M13 | 🚧 In progress |
 | The same server image on Railway + Supabase, checked end to end | M6 | 🗓️ Not started |
 | Deploy credentials for unattended runs that can open build output but not source | — | 🗓️ Not started |
 
