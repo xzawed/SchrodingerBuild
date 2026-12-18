@@ -47,6 +47,11 @@
       "label": "e8-caches"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",

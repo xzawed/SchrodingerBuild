@@ -130,6 +130,13 @@ const stop = () => ({ step: 'stopEditing', window: 'container', switchTimeoutMs:
 const engine = () => ({ step: 'waitFor', window: 'container', condition: { kind: 'wsEngineRunning' }, timeoutMs: 900_000 });
 const yml = (content) => ({ step: 'writeFile', window: 'container', path: 'schrodinger.yml', content });
 const mark = (window, label) => ({ step: 'mark', window, label });
+/**
+ * A place the driver looks at. The driver reads the harness log every 2 s, so the queue waits LOOK_MS after the mark
+ * before the next step changes what the driver looks at (ends the session, writes schrodinger.yml). A check that ends
+ * after that wait is recorded as late (`runQueue`).
+ */
+export const LOOK_MS = 15_000;
+const look = (window, label) => [mark(window, label), { step: 'wait', window, ms: LOOK_MS }];
 const check = (label, argv, expectExit = 0, extra = {}) => ({ step: 'containerCheck', window: 'container', label, argv, expectExit, ...extra });
 const sh = (script) => ['sh', '-c', script];
 const withoutTarget = () => ({ step: 'command', window: 'local', id: 'sbuild.startEditingWithoutTarget', account: 'dev1' });
@@ -166,10 +173,10 @@ export function queueTemplates() {
     yml(c.yaml),
     stop(),
     start({ expectStop: c.stop, ...(c.dismiss ? {} : { answers: { [c.stop]: 'open' } }) }),
-    ...(c.dismiss ? [mark('local', 'e5-dismissed'), withoutTarget()] : []),
+    ...(c.dismiss ? [...look('local', 'e5-dismissed'), withoutTarget()] : []),
     engine(),
     // Each opened case shows which image came up: the default one, or the changed image the file names (Grok).
-    mark('container', c.mark ?? `e5-default-${c.name}`),
+    ...look('container', c.mark ?? `e5-default-${c.name}`),
   ]);
   return {
     'queue-01-import.json': queue(
@@ -187,7 +194,7 @@ export function queueTemplates() {
     'queue-02-e1-e2.json': queue('e1', [
       start(),
       engine(),
-      mark('container', 'e1-running'),
+      ...look('container', 'e1-running'),
       // E2: docker exec gets the image's ENV PATH; a login shell gets it from sbuild-path.sh.
       check('e2-exec-path', sh(`[ "$(${E2_TOOL})" = ${E2_TOOL} ] && command -v clangd >/dev/null && command -v lldb-dap >/dev/null`)),
       check('e2-login-shell', ['bash', '-lc', `[ "$(${E2_TOOL})" = ${E2_TOOL} ] && command -v clangd >/dev/null`]),
@@ -217,12 +224,12 @@ export function queueTemplates() {
     ]),
     'queue-03-e3.json': queue('e3', [
       start(),
-      mark('container', 'e3-second'),
+      ...look('container', 'e3-second'),
       engine(),
       yml(appYaml({ dockerfile: 'variants/build-b.Dockerfile' })),
       stop(),
       start(),
-      mark('container', 'e3-changed'),
+      ...look('container', 'e3-changed'),
       engine(),
       yml(appYaml()),
       stop(),
@@ -259,12 +266,12 @@ export function queueTemplates() {
       stop(),
       start(),
       engine(),
-      mark('container', 'e7-default'),
+      ...look('container', 'e7-default'),
       yml(appYaml({ dev: false, devImage: CUSTOM_IMAGE })),
       stop(),
       start(),
       engine(),
-      mark('container', 'e7-custom'),
+      ...look('container', 'e7-custom'),
       yml(appYaml()),
       stop(),
     ]),
@@ -275,7 +282,7 @@ export function queueTemplates() {
       stop(),
       start(),
       engine(),
-      mark('container', 'e8-caches'),
+      ...look('container', 'e8-caches'),
       yml(appYaml()),
       stop(),
     ]),
@@ -286,17 +293,17 @@ export function queueTemplates() {
       stop(),
       start({ expectStop: 'devTargetBuildFailed', answers: { devTargetBuildFailed: 'open' } }),
       engine(),
-      mark('container', 'e10-default'),
+      ...look('container', 'e10-default'),
       // "Fixed" by pointing the target at the good Dockerfile: a queue carries no Dockerfile text (no canary).
       yml(appYaml()),
       stop(),
       start(),
       engine(),
-      mark('container', 'e10-target'),
+      ...look('container', 'e10-target'),
       stop(),
       withoutTarget(),
       engine(),
-      mark('container', 'e10-command'),
+      ...look('container', 'e10-command'),
       stop(),
     ]),
     'queue-10-e11.json': queue('e11', [
@@ -313,7 +320,7 @@ export function queueTemplates() {
       check('e11-fakes-on-path', sh(`grep -q . /etc/hostname; [ -s ${EVIL_DIR}/by-other ]`)),
       check('e11-sbuild-ran-no-fake', sh(`[ ! -e ${EVIL_DIR}/by-sbuild ]`)),
       engine(),
-      mark('container', 'e11-checked'),
+      ...look('container', 'e11-checked'),
       yml(appYaml()),
       stop(),
     ]),
@@ -325,7 +332,7 @@ export function queueTemplates() {
       mark('local', 'e12-building'),
       // Dismissed (the default answer): the cancel or the time limit ends the build, the stop shows, nothing starts.
       start({ expectStop: 'devTargetBuildFailed' }),
-      mark('local', 'e12-stopped'),
+      ...look('local', 'e12-stopped'),
       withoutTarget(),
       engine(),
       yml(appYaml()),
@@ -477,7 +484,8 @@ export function containerFacts(inspect) {
 async function factsOf(cid) {
   const found = await cloneContainers(cid);
   if (found.length !== 1) return undefined;
-  return containerFacts(JSON.parse(await docker('container', 'inspect', found[0]))[0]);
+  const inspect = await quiet('container', 'inspect', found[0]);
+  return inspect === undefined ? undefined : containerFacts(JSON.parse(inspect)[0]);
 }
 
 // ---- the editor -------------------------------------------------------------------------------------------------
@@ -522,7 +530,15 @@ async function runQueue(file, ctx) {
     for (const e of readLog(log).filter((x) => x.type === 'step' && x.step === 'mark' && x.ok === true)) {
       if (seen.has(e.index)) continue;
       seen.add(e.index);
-      if ((await atMark(e.label, ctx)) === 'stop') stopped = true;
+      const outcome = await atMark(e.label, ctx).catch((err) => {
+        record({ id: `${e.label} check`, pass: false, note: `the check failed: ${err instanceof Error ? err.name : 'error'}` });
+        return undefined;
+      });
+      if (outcome === 'stop') stopped = true;
+      // A look's wait is the step after its mark, logged when it ends: if it has, the queue may have changed what was checked.
+      if (readLog(log).some((x) => x.type === 'step' && x.index === e.index + 1 && x.step === 'wait')) {
+        record({ id: `${e.label} checked in time`, pass: false, note: 'the queue went on before the check ended' });
+      }
     }
     const s = logSummary(readLog(log));
     if (s.invalid !== undefined || s.done !== undefined || stopped || Date.now() > deadline) {

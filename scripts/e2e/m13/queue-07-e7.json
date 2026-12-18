@@ -47,6 +47,11 @@
       "label": "e7-default"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",
@@ -75,6 +80,11 @@
       "step": "mark",
       "window": "container",
       "label": "e7-custom"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
     },
     {
       "step": "writeFile",

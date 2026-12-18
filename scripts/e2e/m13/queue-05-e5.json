@@ -51,6 +51,11 @@
       "label": "e5-default-musl"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",
@@ -83,6 +88,11 @@
       "step": "mark",
       "window": "container",
       "label": "e5-default-volume"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
     },
     {
       "step": "writeFile",
@@ -119,6 +129,11 @@
       "label": "e5-default-sbuild-env"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",
@@ -151,6 +166,11 @@
       "step": "mark",
       "window": "container",
       "label": "e5-default-onbuild"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
     },
     {
       "step": "writeFile",
@@ -187,6 +207,11 @@
       "label": "e5-default-ld-preload"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",
@@ -219,6 +244,11 @@
       "step": "mark",
       "window": "container",
       "label": "e5-default-gconv"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
     },
     {
       "step": "writeFile",
@@ -255,6 +285,11 @@
       "label": "e5-default-ld-library-root"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",
@@ -287,6 +322,11 @@
       "step": "mark",
       "window": "container",
       "label": "e5-default-broken-yaml"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
     },
     {
       "step": "writeFile",
@@ -323,6 +363,11 @@
       "label": "e5-default-no-shell"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",
@@ -355,6 +400,11 @@
       "step": "mark",
       "window": "container",
       "label": "e5-default-unknown-target"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
     },
     {
       "step": "writeFile",
@@ -391,6 +441,11 @@
       "label": "e5-image-ref"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",
@@ -423,6 +478,11 @@
       "step": "mark",
       "window": "container",
       "label": "e5-default-no-dev-image"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
     },
     {
       "step": "writeFile",
@@ -459,6 +519,11 @@
       "label": "e5-default-cache-workspace"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",
@@ -491,6 +556,11 @@
       "step": "mark",
       "window": "container",
       "label": "e5-default-cache-repo"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
     },
     {
       "step": "writeFile",
@@ -527,6 +597,11 @@
       "label": "e5-default-cache-server"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",
@@ -559,6 +634,11 @@
       "step": "mark",
       "window": "container",
       "label": "e5-default-cache-system"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
     },
     {
       "step": "writeFile",
@@ -595,6 +675,11 @@
       "label": "e5-default-hidden"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",
@@ -627,6 +712,11 @@
       "step": "mark",
       "window": "container",
       "label": "e5-default-broken-dockerfile"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
     },
     {
       "step": "writeFile",
@@ -663,6 +753,11 @@
       "label": "e5-default-missing-dockerfile"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",
@@ -686,6 +781,11 @@
       "label": "e5-dismissed"
     },
     {
+      "step": "wait",
+      "window": "local",
+      "ms": 15000
+    },
+    {
       "step": "command",
       "window": "local",
       "id": "sbuild.startEditingWithoutTarget",
@@ -703,6 +803,11 @@
       "step": "mark",
       "window": "container",
       "label": "e5-default-dismissed"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
     },
     {
       "step": "writeFile",

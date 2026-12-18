@@ -22,6 +22,11 @@
       "label": "e1-running"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "containerCheck",
       "window": "container",
       "label": "e2-exec-path",

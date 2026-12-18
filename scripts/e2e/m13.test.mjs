@@ -16,6 +16,7 @@ import {
   SCENARIOS,
   appYaml,
   containerFacts,
+  LOOK_MS,
   e12Timely,
   ENV_BUILD_LIMIT_MS,
   logSummary,
@@ -206,6 +207,22 @@ test('a queue that writes schrodinger.yml writes the fixture version back before
     // And it ends in the local window, with the session stopped.
     if (writes.length > 0) assert.equal(q.steps.at(-1).step, 'stopEditing', file);
   }
+});
+
+test('the queue waits after each mark the driver checks, so the check sees the state the mark names', () => {
+  // Only the two marks that start something in the driver (the cancel's timer, the E13 trigger) go on at once.
+  const goOn = new Set(['e12-building', 'e13-ready']);
+  for (const [file, q] of Object.entries(queueTemplates())) {
+    for (const [i, s] of q.steps.entries()) {
+      if (s.step !== 'mark') continue;
+      if (goOn.has(s.label)) {
+        assert.notDeepEqual(q.steps[i + 1], { step: 'wait', window: s.window, ms: LOOK_MS }, `${file} ${s.label}`);
+        continue;
+      }
+      assert.deepEqual(q.steps[i + 1], { step: 'wait', window: s.window, ms: LOOK_MS }, `${file} ${s.label}`);
+    }
+  }
+  assert.ok(LOOK_MS >= 10_000);
 });
 
 test('E12 counts a stop only after the press (or at the 30 min limit)', () => {

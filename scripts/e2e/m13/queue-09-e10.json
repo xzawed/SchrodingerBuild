@@ -51,6 +51,11 @@
       "label": "e10-default"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",
@@ -81,6 +86,11 @@
       "label": "e10-target"
     },
     {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
       "step": "stopEditing",
       "window": "container",
       "switchTimeoutMs": 300000
@@ -103,6 +113,11 @@
       "step": "mark",
       "window": "container",
       "label": "e10-command"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
     },
     {
       "step": "stopEditing",
