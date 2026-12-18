@@ -1,7 +1,7 @@
 # M13 대상의 빌드 Dockerfile로 띄우는 편집기 컨테이너 설계
 
 - 작성: 2026-12-18
-- 상태: 초안. Grok의 읽기 전용 의견(접근, 덧층이 채울 것, musl, 설정 모양과 실패, 파서·태그 공유, 캐시, 보안, 멈춤 조건과 실측)을 받아 Claude가 정했다. 근거로 든 줄은 코드로 확인했다. Grok과 다르게 정한 곳은 하나다: 환경 이미지 빌드에 `sbuild.containerProxy`의 프록시 빌드 인자를 준다(5.4). Grok이 걱정한 Maven 공식 이미지의 `VOLUME /root/.m2`는 `examples/java`의 다이제스트에 없었다(`Config.Volumes`가 비었다, 2026-12-18 확인). 구현자 점검(설계와 코드만 읽고 계획을 세울 사람의 질문 여섯)을 반영했다: 실패로 멈추면 Dockerfile을 고칠 편집기도 열 수 없다(사용자가 고르는 "이번만 대상 없이 열기", 5.3), 쓸 수 있는 폴더가 `PATH`에 있는 이미지에서 `sbuild`의 고정 스크립트가 심은 도구를 부르는 것(고정 `PATH`, 5.6), tmpfs가 이미지 내용과 덧층 파일을 가리는 것(5.6, 5.7), `targets`의 다른 대상과 판 차이(고른 대상만 검사, 5.2), 파일 단위 오류(5.2). 나머지 하나는 승인 여부라 10장으로 묻는다. 프록시 빌드 인자의 효과를 직접 재어 5.4에 적었다(캐시·기록은 그대로, 이미지 ID와 BuildKit 기록은 다르다). Grok 설계 검토(MUST 3·SHOULD 5·NIT 1)를 반영했다: 프록시 인자와 A3·문구의 모순(5.4, 5.9), `/root` 아래 겹침 검사의 순서(5.7), 언어도 이미지 참조도 아닌 `devImage`의 "대상 없이 열기"(5.2), 고정 환경에 `execArgs`와 로더 변수·`timeout`·`head`(5.6), 조상 링크(5.6), 도우미 번들의 규칙 모듈(5.1), `/usr` 아래 캐시(L17), 빌드 취소·정리·검색 범위의 실측(E9, E12, E13), 2장의 줄 번호.
+- 상태: 초안. Grok의 읽기 전용 의견(접근, 덧층이 채울 것, musl, 설정 모양과 실패, 파서·태그 공유, 캐시, 보안, 멈춤 조건과 실측)을 받아 Claude가 정했다. 근거로 든 줄은 코드로 확인했다. Grok과 다르게 정한 곳은 하나다: 환경 이미지 빌드에 `sbuild.containerProxy`의 프록시 빌드 인자를 준다(5.4). Grok이 걱정한 Maven 공식 이미지의 `VOLUME /root/.m2`는 `examples/java`의 다이제스트에 없었다(`Config.Volumes`가 비었다, 2026-12-18 확인). 구현자 점검(설계와 코드만 읽고 계획을 세울 사람의 질문 여섯)을 반영했다: 실패로 멈추면 Dockerfile을 고칠 편집기도 열 수 없다(사용자가 고르는 "이번만 대상 없이 열기", 5.3), 쓸 수 있는 폴더가 `PATH`에 있는 이미지에서 `sbuild`의 고정 스크립트가 심은 도구를 부르는 것(고정 `PATH`, 5.6), tmpfs가 이미지 내용과 덧층 파일을 가리는 것(5.6, 5.7), `targets`의 다른 대상과 판 차이(고른 대상만 검사, 5.2), 파일 단위 오류(5.2). 나머지 하나는 승인 여부라 10장으로 묻는다. 프록시 빌드 인자의 효과를 직접 재어 5.4에 적었다(캐시·기록은 그대로, 이미지 ID와 BuildKit 기록은 다르다). Grok 설계 검토(MUST 3·SHOULD 5·NIT 1)를 반영했다: 프록시 인자와 A3·문구의 모순(5.4, 5.9), `/root` 아래 겹침 검사의 순서(5.7), 언어도 이미지 참조도 아닌 `devImage`의 "대상 없이 열기"(5.2), 고정 환경에 `execArgs`와 로더 변수·`timeout`·`head`(5.6), 조상 링크(5.6), 도우미 번들의 규칙 모듈(5.1), `/usr` 아래 캐시(L17), 빌드 취소·정리·검색 범위의 실측(E9, E12, E13), 2장의 줄 번호. 재검토(MUST 0·SHOULD 7·NIT 1, 모두 문서 안의 어긋남)를 반영했다: 6장의 인자·겹침 문장, L16과 A3, 5.4와 S4, `FROM`의 다이제스트(5.5, S1), E13의 생존 갱신, 겹침 문구의 키 위치, D4·A7·E9의 낱말.
 - 상위 문서: 로드맵(`2026-12-11-phase1-completion-roadmap-design.md`) 7장 W10 순서 7. M3-B 설계(`2026-11-28-m3b-dev-loop-design.md`) 4장 접근 C와 11장 후속. M3-A 설계(`2026-11-27-m3a-sealed-build-run-design.md`)의 `targets`, 환경 이미지, 수용된 Docker 쪽 위치(L4). M7 설계(`2026-12-14-m7-clone-write-boundary-design.md`)의 마운트 조건. 이 범위에서 이 문서와 다르면 이 문서가 우선한다.
 - 범위: `schrodinger.yml`의 `dev.target`으로 고른 대상의 빌드 Dockerfile로 편집기 컨테이너를 띄운다. CLI와 편집기가 같은 환경 이미지를 쓰고, 그 위에 `sbuild`가 감시·라벨 같은 계약을 고정된 덧층으로 얹는다. 서버는 바꾸지 않는다.
 
@@ -46,8 +46,8 @@ M13은 편집기가 그 빌드 Dockerfile을 그대로 쓰게 한다. 개발자�
 
 - **A1** 빌드 Dockerfile의 내용, 빌드 출력, 평문 경로가 `sbuild-ui`의 출력 창·로그·알림·`globalState`나 호스트 파일에 들어간다. Dockerfile을 임시 파일로 쓰는 것도 같다.
 - **A2** `dev.target`을 적은 시작이, 사용자가 "이번만 대상 환경 없이 열기"를 고르지 않았는데 기본 이미지나 다른 이미지로 뜬다.
-- **A7** 컨테이너 안의 코드가 쓸 수 있는 곳에 둔 실행 파일을 `sbuild`의 고정 스크립트가 부른다.
-- **A3** 편집기와 CLI가 같은 Dockerfile 바이트에 다른 환경 태그를 쓰거나, 이미지 내용에 들어가는 빌드 인자를 다르게 준다(G1이 깨진다). 편집기만 주는 프록시 빌드 인자(5.4)는 Dockerfile이 같은 이름의 `ARG`를 선언하지 않는 한 캐시 키와 `docker history`에 들어가지 않으므로 여기에 들지 않는다.
+- **A7** 컨테이너 안의 코드가 쓸 수 있는 곳에 둔 실행 파일이나 라이브러리를 `sbuild`의 고정 스크립트가 부르거나 불러온다.
+- **A3** 편집기와 CLI가 같은 Dockerfile 바이트에 다른 환경 태그를 쓰거나, 이미지 내용에 들어가는 빌드 인자를 다르게 준다(G1이 깨진다). 편집기만 주는 프록시 빌드 인자(5.4)는 Dockerfile이 같은 이름의 `ARG`를 선언하지 않는 한 캐시 키와 `docker history`에 들어가지 않으므로 여기에 들지 않는다. Dockerfile이 그 `ARG`를 선언해 값이 들어가는 경우(L16)는 사용자가 고른 것이라 이 반목표와 멈춤 조건(5.11)에 들지 않는다.
 - **A4** 덧층 이미지의 기록에 사용자 Dockerfile의 문장이 들어간다.
 - **A5** `build.caches`나 `build.writable`이 편집기 컨테이너에서 디스크 볼륨이 된다.
 - **A6** 키·토큰·클론이 환경 이미지나 덧층 빌드, 검사 컨테이너에 들어간다.
@@ -132,7 +132,7 @@ targets:
 - 태그가 있으면 다시 만들지 않는다(CLI의 `--rebuild-env`가 없으면 같다). 없으면 공유 `envImageBuildArgs(tag, projectId)`로, Dockerfile을 표준입력에 주어 빈 컨텍스트로 만든다.
 - **출력은 버린다(A1).** `docker build`의 표준 출력과 표준 오류를 출력 창, 로그, 알림, 파일 어디에도 보내지 않는다. 종료 코드만 본다. 실패하면 "터미널에서 sbuild build를 실행하면 같은 Dockerfile의 빌드 출력을 볼 수 있다"고 알린다(5.9). CLI는 같은 태그와 같은 Dockerfile로 만들지만 프록시 빌드 인자는 주지 않는다. 그래서 `sbuild.containerProxy`가 있어야 받을 수 있는 네트워크에서는 CLI가 이름 풀기에서 먼저, 다른 까닭으로 실패할 수 있다. 그 경우를 문구에 덧붙인다(5.9).
 - **프록시 [설계자 판단, Grok과 다름]:** `sbuild.containerProxy`가 있으면 기본 이미지 빌드처럼 `HTTP_PROXY`·`HTTPS_PROXY`(대·소문자) `--build-arg`를 더한다. 태그는 Dockerfile 해시라 그대로이고, CLI는 태그로 다시 쓴다. Docker의 미리 정의된 프록시 인자는 Dockerfile에 같은 이름의 `ARG`가 없으면 빌드 캐시 키와 `docker history`에 들어가지 않는다. 이 PC처럼 컨테이너가 이름을 풀지 못하는 네트워크에서는 프록시 없이 `RUN apt-get`이 실패한다. Grok은 CLI에 프록시 인자가 없으니 편집기에도 주지 말자고 했다. 같은 태그를 쓰는 데 지장이 없고 실측 PC에서 필요해 준다. 사용자 Dockerfile에 `ARG HTTP_PROXY`가 있으면 편집기가 준 프록시 값이 그 이미지의 캐시 키와 `docker history`에 들어가고, CLI의 `--rebuild-env`는 같은 태그를 프록시 없는 다른 이미지로 옮긴다. 그 `ARG`는 사용자가 프록시를 이미지에 넣겠다고 고른 것이다(값은 비밀이 아니다). 태그 재사용은 그대로다(L16).
-  - **[2026-12-18 확인]** Docker Desktop(containerd 이미지 저장소)에서 같은 Dockerfile을 프록시 인자 없이, 그다음 있게 만들었다. `RUN`은 캐시를 썼고(`CACHED`), 이미지 설정·층·`docker history`가 같았으며 `Config.Env`에 프록시가 없었다. 다만 이미지 ID(출처 첨부를 담은 인덱스 다이제스트)는 달랐고, BuildKit 빌드 기록(`docker buildx history inspect`)의 "BUILD ARG"에 프록시 이름과 값이 남았다. 프록시 값은 비밀이 아니다(`sbuild.containerProxy`는 사용자 정보를 받지 않는다). 이미지 ID가 다를 수 있으므로 덧층 태그(5.5)는 태그가 아니라 그때 확인한 환경 이미지 ID로 정한다. 스파이크 S4는 CLI가 편집기가 만든 태그를 다시 쓰는지만 본다.
+  - **[2026-12-18 확인]** Docker Desktop(containerd 이미지 저장소)에서 같은 Dockerfile을 프록시 인자 없이, 그다음 있게 만들었다. `RUN`은 캐시를 썼고(`CACHED`), 이미지 설정·층·`docker history`가 같았으며 `Config.Env`에 프록시가 없었다. 다만 이미지 ID(출처 첨부를 담은 인덱스 다이제스트)는 달랐고, BuildKit 빌드 기록(`docker buildx history inspect`)의 "BUILD ARG"에 프록시 이름과 값이 남았다. 프록시 값은 비밀이 아니다(`sbuild.containerProxy`는 사용자 정보를 받지 않는다). 이미지 ID가 다를 수 있으므로 덧층 태그(5.5)는 태그가 아니라 그때 확인한 환경 이미지 ID로 정한다. 스파이크 S4는 CLI가 편집기가 만든 태그를 다시 쓰는지와, `ARG HTTP_PROXY`를 선언한 Dockerfile에서 그 값이 들어가는 곳을 본다(7.1).
 - 빌드에는 클론, 키, 토큰, 세션 값을 주지 않는다(A6). 네트워크는 CLI처럼 기본이다.
 
 ### 5.5 덧층 이미지
@@ -155,7 +155,7 @@ WORKDIR /workspace
 ```
 
 - **`tini`:** 기본 이미지의 `/usr/bin/tini`는 동적 링크다. 덧층은 Debian `tini` 꾸러미의 `/usr/bin/tini-static`을 `/usr/bin/tini`로 둔다. 진입점은 지금처럼 `runArgs`가 고정한다. **[구현자 재량]** 정적 `tini`의 출처(위의 단계, 체크섬을 건 tini 릴리스 등). 출처는 고정돼야 하고 덧층 태그에 들어가야 한다.
-- **`FROM`:** 5.4에서 확인한 환경 이미지의 ID를 가리킨다. 그사이 CLI가 `--rebuild-env`로 태그를 옮겨도 확인한 이미지 위에 얹는다. `FROM`에 로컬 이미지 ID를 쓸 수 없으면 스파이크 S1이 방법을 정한다(빌드 인자로 태그를 주고 만든 뒤 부모를 확인하는 등).
+- **`FROM`:** 5.4에서 확인한 환경 이미지의 ID(`docker image inspect`가 돌려주는 다이제스트)를 가리킨다. 그사이 CLI가 `--rebuild-env`로 태그를 옮겨도 확인한 이미지 위에 얹는다. containerd 이미지 저장소에서 그 ID는 출처 첨부를 담은 인덱스 다이제스트라, 층이 같아도 빌드마다 달라질 수 있다(5.4). 스파이크 S1은 그 다이제스트를 `FROM`에 쓸 수 있는지 보고, 쓸 수 없으면 설정 다이제스트로 덧층 태그를 정하고 만든 뒤 부모를 확인하는 방법을 정한다.
 - **로그인 셸의 `PATH`:** Debian의 `/etc/profile`은 root의 `PATH`를 기본값으로 되돌린다(M3-B 5.3, `images/image-checks.mjs:17–18`). 편집기 서버는 로그인 셸로 사용자 환경을 읽으므로, 이미지의 `ENV PATH`(`/usr/local/cargo/bin` 등)가 확장 호스트에서 빠진다. `sbuild-path.sh`는 정적인 공개 스크립트로, 컨테이너가 시작될 때의 `PATH`(PID 1의 환경)를 되살린다. 이미지의 `PATH` 값을 호스트 파일에 쓰지 않으려는 것이다(그 값은 사용자 Dockerfile의 내용이다). **[구현자 재량]** 스크립트의 꼴. 스파이크 S2가 Debian·Ubuntu 베이스에서 `bash -lc`로 확인한다.
 - **`HOME=/root`:** 정리 스크립트, Maven 설정(`maven-settings.ts`), 편집기 서버 폴더(`/root/.cursor-server`, `/root/.vscode-server`)가 `/root`를 쓴다. 빌드 이미지가 `HOME`을 다른 곳으로 두었어도 덧층이 되돌린다.
 - **태그:** `sbuild-devenv-<프로젝트 8자>:<해시 12자>`. 해시의 입력은 환경 이미지 ID, 언어, 덧층 레시피(덧층 Dockerfile, `sbuild-path.sh`, `common/sbuild-watch`, 정적 `tini`의 출처)다. `sbuild-watch`나 덧층 파일이 바뀌면 태그가 바뀐다. 환경 이미지가 다시 만들어지면(Dockerfile 변경, CLI의 `--rebuild-env`) ID가 바뀌어 덧층도 다시 만든다. 라벨은 `io.sbuild=1`, `io.sbuild.project=<ID>`, `io.sbuild.kind=devenv`다(`docker build --label`).
@@ -224,7 +224,7 @@ WORKDIR /workspace
 | `devTargetUnsupported` | 검사 코드(셸, libc, 도구) | 대상 환경 이미지로는 편집기 컨테이너를 띄울 수 없습니다: <코드의 고정 설명>. |
 | `devTargetHiddenContent` | 검사 코드 `hidden` | 대상의 <build.caches[N] 꼴 키 위치> 경로에 이미지 내용이 있습니다. 편집기에서는 그 경로가 메모리로 덮여 내용이 가려지므로 대상 환경으로 시작하지 않습니다. |
 | `devTargetRejected` | `customImageVerdict` 거부 | 대상 환경 이미지가 볼륨(VOLUME)이나 SBUILD_ 환경 변수를 선언해 편집기 컨테이너로 쓸 수 없습니다. |
-| `devTargetMountClash` | 5.7 겹침, 검사 코드 `link` | 대상의 build.caches나 build.writable 경로가 편집기 컨테이너나 시스템 폴더와 겹치거나 이미지 안의 링크를 지나 대상 환경으로 시작하지 않습니다. |
+| `devTargetMountClash` | 5.7 겹침, 검사 코드 `link` | 대상의 <build.caches[N] 꼴 키 위치> 경로가 편집기 컨테이너나 시스템 폴더와 겹치거나 이미지 안의 링크를 지나 대상 환경으로 시작하지 않습니다. |
 | (도구) | 5.8 | <언어> 편집 기능에 쓰는 도구가 이미지에 없습니다: <이름들>. 대상 환경이면 빌드 Dockerfile에 더하세요. |
 
 - `devTargetBuildFailed`만 `sbuild build`를 가리킨다. 덧층·검사 실패는 `sbuild build`가 하지 않는 일이라 그 안내가 틀리다.
@@ -264,9 +264,9 @@ WORKDIR /workspace
 ## 6. 시험 (TDD)
 
 - **설정(`ext-protocol`):** `dev.target`의 형식, `target`이 있을 때 다른 `dev` 오류가 "멈춤"으로 표시되는 것, `target`이 없을 때 5.6 그대로, `dev`가 매핑이 아닐 때, 오타 키, 파일 단위 오류에 `dev.target`이 있었는지가 실리는 것(뿌리를 읽은 경우만).
-- **공유 모듈:** 옮긴 CLI 시험이 그대로 통과한다. 같은 바이트에 편집기와 CLI가 같은 태그와 같은 인자를 만든다(A3). 프록시 인자는 편집기 쪽에만 붙고 태그를 바꾸지 않는다. 대상 하나만 검사하는 함수는 다른 대상의 오류와 모르는 키를 보지 않고, 고른 대상 안의 모르는 키는 거부한다.
+- **공유 모듈:** 옮긴 CLI 시험이 그대로 통과한다. 같은 바이트에 편집기와 CLI가 같은 태그와 같은 `envImageBuildArgs`를 만든다(A3). 프록시 빌드 인자 넷(`HTTP_PROXY`·`HTTPS_PROXY`, 대·소문자)은 편집기 쪽에만 그 뒤에 붙고 태그를 바꾸지 않는다. 대상 하나만 검사하는 함수는 다른 대상의 오류와 모르는 키를 보지 않고, 고른 대상 안의 모르는 키는 거부한다.
 - **고르기와 실패(`ext-ui`, `vscode` 없는 모듈):** `dev.target` + 이미지 참조 `devImage` → 멈춤, `devImage` 없음 → 멈춤(고르기 창 없음), 모르는 대상, 고른 대상의 오류, Dockerfile 경로 결합(`dir` 빈 값과 있는 값). "대상 없이 열기"를 고르면 `dev.target`이 없을 때와 같은 이미지가 골라지고(언어, 이미지 참조, git 설정, 고르기 창), 그 선택이 기억되지 않는다.
-- **겹침:** 5.7의 편집기 경로와 시스템 폴더 하나하나와 그 위·아래, `/root`·`/tmp` 아래는 붙이지 않음, 중복, `dev.caches` 경로.
+- **겹침:** 5.7의 편집기 경로와 시스템 폴더 하나하나와 그 위·아래, 중복, `dev.caches` 경로.
 - **고정 환경:** `sbuild-watch`와 모든 `execScript`·`execArgs`가 고정 `PATH`와 빈 로더 변수로, 셸은 `/bin/sh`로 돈다(인자 모양). 이미지 계약 시험에서 `PATH`와 `LD_LIBRARY_PATH` 앞에 쓸 수 있는 폴더를 둔 이미지에 가짜 `grep`·`stat`과 라이브러리를 심어도 정리 스크립트와 생존 확인이 진짜 도구를 쓴다.
 - **덧층:** 태그가 환경 ID·언어·레시피 파일(특히 `sbuild-watch`)마다 바뀐다. 덧층 빌드 인자에 Dockerfile 내용이 들어가지 않는다.
 - **검사:** 출력 해석(코드 줄과 순번만, 그 밖은 무시), 코드마다 문구, 시작하지 못한 셸, 경로를 표준입력으로만 넘김, `hidden`(내용 있는 폴더, 파일)과 통과(없음, 빈 폴더), `link`(경로 끝과 조상의 링크, 예: `/var/run/x`).
@@ -281,7 +281,7 @@ WORKDIR /workspace
 
 ### 7.1 스파이크 (계획의 첫 작업, 버리는 코드)
 
-- **S1 (편집기 붙기):** glibc 베이스 넷(`debian:trixie-slim` 최소, `ubuntu:24.04`, `golang:1.24-bookworm`, `rust:1.88-bookworm`. Rust는 `CARGO_HOME`을 `/cache/cargo`처럼 시스템 밖으로 옮긴다, L17) 위에 5.5의 덧층을 손으로 얹고, Cursor 3.31.15와 VS Code 1.150.0이 격리 프로필로 붙는지 본다. 편집기 서버 설치, `sbuild-workspace` 활성화, 언어 묶음 설치. 붙지 못하면 무엇이 없어서인지(`tar`, `bash`, `libstdc++`, `ca-certificates` 등) 찾아 검사 목록(5.6)을 정한다. `FROM`에 로컬 이미지 ID를 쓸 수 있는지도 본다.
+- **S1 (편집기 붙기):** glibc 베이스 넷(`debian:trixie-slim` 최소, `ubuntu:24.04`, `golang:1.24-bookworm`, `rust:1.88-bookworm`. Rust는 `CARGO_HOME`을 `/cache/cargo`처럼 시스템 밖으로 옮긴다, L17) 위에 5.5의 덧층을 손으로 얹고, Cursor 3.31.15와 VS Code 1.150.0이 격리 프로필로 붙는지 본다. 편집기 서버 설치, `sbuild-workspace` 활성화, 언어 묶음 설치. 붙지 못하면 무엇이 없어서인지(`tar`, `bash`, `libstdc++`, `ca-certificates` 등) 찾아 검사 목록(5.6)을 정한다. `docker image inspect`가 돌려주는 다이제스트를 덧층의 `FROM`에 쓸 수 있는지, 안 되면 설정 다이제스트로 하는 방법을 본다(5.5).
 - **S2 (로그인 셸 `PATH`):** Debian·Ubuntu 베이스에서 `sbuild-path.sh`로 `bash -lc 'command -v cargo'`(이미지 `ENV PATH`의 도구)가 찾아지는지, 편집기 확장 호스트의 `PATH`에 그 폴더가 있는지.
 - **S3 (libc 판별):** Alpine 예제 다섯, glibc 베이스 넷, `busybox:glibc`, 셸 없는 이미지(`gcr.io/distroless/static`)에서 검사 스크립트의 코드.
 - **S4 (프록시와 태그):** 프록시 빌드 인자로 만든 환경 이미지를 CLI `sbuild build`가 다시 쓰는지("환경 이미지를 만듭니다"가 나오지 않음). `ARG HTTP_PROXY`를 선언한 Dockerfile에서 그 값이 어디에 들어가는지(`docker history`, 설정, 캐시)와 태그 재사용. `ARG`가 없는 Dockerfile의 캐시, `docker history`, 설정, 빌드 기록은 5.4의 2026-12-18 확인으로 갈음한다.
@@ -302,9 +302,9 @@ WORKDIR /workspace
 | E6 | 출력이 남지 않음 | 깨진 Dockerfile의 시작 전후로 출력 창 로그 파일에 Dockerfile canary가 없다. 같은 대상의 `sbuild build`는 터미널에 빌드 출력을 보인다 |
 | E7 | 회귀 | `dev.target` 없는 파일은 기본 이미지로 뜬다. 바꾼 이미지(`devImage` 이미지 참조)도 그대로다 |
 | E8 | 캐시 둘 | `dev.caches`와 다른 경로의 `build.caches`를 함께 두면 둘 다 붙고 서로 다른 경로다 |
-| E9 | 평문 검사 | 측정 뒤 지금 하네스가 보는 곳(격리 프로필 전체, 확장 로그, `%TEMP%`·`%LOCALAPPDATA%`의 `SchrodingerBuild`·하네스 폴더, 클론과 그 데이터 폴더)과 새 Docker 볼륨에서 소스와 Dockerfile canary 0건. 덧층 이미지의 자기 층(`docker save`로 꺼낸 덧층의 층과 설정)에 Dockerfile canary 없음. 환경 이미지와 BuildKit 기록은 M3-A L4로 받아들인 곳이라 검색에서 뺀다(BuildKit 기록은 base64라 바이트 검색에 걸리지도 않는다, `plaintext-locations.md:167`) |
+| E9 | 평문 검사 | 측정 뒤 지금 하네스가 보는 곳(격리 프로필 전체, 확장 로그, `%TEMP%`·`%LOCALAPPDATA%`의 `SchrodingerBuild`·하네스 폴더, 클론과 그 데이터 폴더)과 새 Docker 볼륨에서 소스와 Dockerfile canary 0건. 덧층 이미지의 자기 층(`docker save`로 꺼낸 덧층의 층과 설정)에 Dockerfile canary 없음. 환경 이미지와 BuildKit 기록은 M3-A L4로 받아들인 곳이라 검색에서 뺀다. 검사가 맞는 것은 이 제외 때문이다(BuildKit 기록의 Dockerfile은 base64지만 빌드 인자 줄은 평문이다, `plaintext-locations.md:167`) |
 | E12 | 빌드 취소와 상한 | 환경 이미지를 만드는 동안 진행 알림의 취소, 시간 상한 초과에서 `docker build`가 끝나고, 멈춤 알림이 뜨고, 컨테이너가 없다 |
-| E13 | 정리 | 대상 이미지 컨테이너에서 M3-B B5의 세 경우(세션 폐기, 서버 연결 끊김, 편집기 강제 종료)에 컨테이너가 그 시간 규칙 안에 사라진다 |
+| E13 | 정리 | 대상 이미지 컨테이너에서 M3-B B5의 세 경우(세션 폐기, 서버 연결 끊김, 편집기 강제 종료)에 컨테이너가 그 시간 규칙 안에 사라진다. 그동안 하네스는 생존을 갱신하는 단계(`probe`, `wsEngineRunning` 등)를 돌리지 않는다. 돌리면 컨테이너가 죽지 않아 잴 수 없다 |
 
 - 보고서: `docs/superpowers/reports/<날짜>-m13-e2e.md`. 측정이 끝나면 만든 컨테이너, 환경·덧층 이미지와 그 BuildKit 기록을 프로젝트 라벨로 골라 지운다.
 
@@ -341,7 +341,7 @@ WORKDIR /workspace
 1. **D1 접근과 설정(4장 A, 5.2, 5.3):** `dev.target: <대상>`과 언어인 `devImage`로 고른다. 편집기가 CLI와 같은 환경 이미지를 만들고 그 위에 `sbuild`의 고정 덧층을 얹는다. `dev.target`이 있으면 어떤 실패도 대상 환경으로의 시작을 멈추고 까닭을 알린다. 사용자가 그 알림의 "이번만 대상 환경 없이 열기"나 같은 이름의 명령을 고를 때만 그 시작을 `dev.target` 없이 연다. 조용히 넘어가지 않는다.
 2. **D2 musl 거부(4장 가, L1):** 이번에는 Alpine 같은 musl 이미지를 거부한다. 예제 일곱 가운데 여섯이 Alpine이라 그대로는 `dev.target`으로 쓸 수 없다. 두 편집기의 언어별 musl 실측은 후속이다.
 3. **D3 캐시는 메모리(5.7, L3):** `build.caches`와 `build.writable`은 편집기에서 tmpfs다. CLI의 캐시 볼륨을 나눠 쓰지 않는다. 대신 세션마다 의존성을 다시 받는다.
-4. **D4 환경 이미지와 빌드 기록(5.4, 5.10):** 편집기도 환경 이미지와 BuildKit 빌드 기록(빌드 Dockerfile 전문)을 만든다. 위치는 M3-A가 받아들인 그곳이고, 만드는 주체가 하나 늘어난다. 빌드 출력은 편집기에 보이지 않고 `sbuild build`로 본다(L2).
+4. **D4 환경 이미지와 빌드 기록(5.4, 5.10):** 편집기도 환경 이미지와 BuildKit 빌드 기록(빌드 Dockerfile 전문, 그리고 `sbuild.containerProxy`가 있으면 그 프록시 빌드 인자)을 만든다. 위치는 M3-A가 받아들인 그곳이고, 만드는 주체가 하나 늘어난다. 빌드 출력은 편집기에 보이지 않고 `sbuild build`로 본다(L2).
 
 ## 11. 후속
 
