@@ -165,6 +165,7 @@
     "@sbuild/crypto": "workspace:*",
     "@sbuild/edit-client": "workspace:*",
     "@sbuild/ext-protocol": "workspace:*",
+    "@sbuild/targets": "workspace:*",
     "@types/node": "^22.20.5",
     "@types/vscode": "1.125.0",
     "@vscode/test-electron": "2.5.2",

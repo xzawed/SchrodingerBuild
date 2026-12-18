@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, readdir, rename as fsRename, unlink, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BundleSealer, normalizeRelPath, type BundleHeader } from '@sbuild/crypto';
-import { compileGlob } from '../glob.js';
+import { compileGlob } from '@sbuild/targets/glob';
 import { HelperError } from './errors.js';
 import { encodePayloadHead, type Manifest, type ManifestFile } from './payload.js';
 

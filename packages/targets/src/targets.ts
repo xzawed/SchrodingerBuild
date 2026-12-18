@@ -70,6 +70,30 @@ const TEST_KEYS = new Set(['command', 'reports']);
  * a setting off. Every error is a TargetsConfigError whose item is the key path.
  */
 export function parseTargets(text: string): Map<string, Target> {
+  const targets = targetsSection(text);
+  const out = new Map<string, Target>();
+  for (const [name, value] of Object.entries(targets)) out.set(name, parseTargetEntry(name, value));
+  return out;
+}
+
+/**
+ * One target, checked as parseTargets checks it; the other targets are not looked at (the editor opens one target,
+ * M13 design 5.2). A name the file does not have is TargetSelectError('unknown') with no names: the editor shows none.
+ */
+export function parseTarget(text: string, name: string): Target {
+  const targets = targetsSection(text);
+  // Own keys only, so a name such as `constructor` is not found through the prototype.
+  if (!Object.hasOwn(targets, name)) throw new TargetSelectError('unknown', []);
+  return parseTargetEntry(name, targets[name]);
+}
+
+/** A path relative to the target's `dir` as a path from the repository root (`dir` '' is the root). */
+export function targetFilePath(target: Pick<Target, 'dir'>, rel: string): string {
+  return target.dir === '' ? rel : `${target.dir}/${rel}`;
+}
+
+/** The document's `targets` mapping: present, a mapping, and not empty. */
+function targetsSection(text: string): Record<string, unknown> {
   let root: Record<string, unknown>;
   try {
     root = loadConfigDocument(text);
@@ -80,21 +104,21 @@ export function parseTargets(text: string): Map<string, Target> {
   const targets = root.targets;
   if (absent(targets)) throw new TargetsConfigError('targets', 'missing');
   if (!isMapping(targets) || Object.keys(targets).length === 0) throw new TargetsConfigError('targets');
-  const out = new Map<string, Target>();
-  for (const [name, value] of Object.entries(targets)) {
-    const at = `targets.${showKey(name)}`;
-    if (!TARGET_NAME.test(name)) throw new TargetsConfigError(at);
-    const target = mapping(value, at, TARGET_KEYS);
-    const parsed: Target = {
-      name,
-      dir: dir(target.dir, `${at}.dir`),
-      build: build(target.build, `${at}.build`),
-      run: run(target.run, `${at}.run`),
-    };
-    if (!absent(target.test)) parsed.test = test(target.test, `${at}.test`);
-    out.set(name, parsed);
-  }
-  return out;
+  return targets;
+}
+
+function parseTargetEntry(name: string, value: unknown): Target {
+  const at = `targets.${showKey(name)}`;
+  if (!TARGET_NAME.test(name)) throw new TargetsConfigError(at);
+  const target = mapping(value, at, TARGET_KEYS);
+  const parsed: Target = {
+    name,
+    dir: dir(target.dir, `${at}.dir`),
+    build: build(target.build, `${at}.build`),
+    run: run(target.run, `${at}.run`),
+  };
+  if (!absent(target.test)) parsed.test = test(target.test, `${at}.test`);
+  return parsed;
 }
 
 export function selectTarget(targets: Map<string, Target>, name: string | undefined): Target {

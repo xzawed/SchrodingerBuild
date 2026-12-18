@@ -47,7 +47,7 @@ targets:
       reports: [target/reports/*.xml]  # 선택. dir 기준 glob(artifacts와 같은 문법). 생략하면 화면 출력만
 ```
 
-- 목록 크기와 값의 상한은 설계 5.2와 `packages/cli/src/rules.ts`에 있다.
+- 목록 크기와 값의 상한은 설계 5.2와 `packages/targets/src/rules.ts`(`@sbuild/targets`, CLI와 편집기가 함께 쓴다)에 있다.
 - `caches`와 `writable`은 절대 경로이고, `/work`·`/app`·`/.sbuild`(감시)와 그 아래, `/tmp`·`/root` 자체, 중복은 거부한다. 조각에는 영문자·숫자와 `._+@-`만 쓴다. docker 마운트 명세의 구분자(`,` `:` `=`)가 경로에 들어가면 안 되기 때문이다.
 - `command`는 셸을 거치지 않는다. 셸이 필요하면 `[sh, -c, "…"]`로 쓴다.
 - `test` 안의 키는 `command`와 `reports`뿐이다. `run`은 시험만 있는 대상에도 필수다(M12 설계 5.2).

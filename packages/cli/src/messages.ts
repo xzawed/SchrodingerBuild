@@ -1,13 +1,12 @@
 import { ApiError, InvalidServerUrlError, NetworkError, type EndReason } from '@sbuild/edit-client';
+import { TargetSelectError, TargetsConfigError } from '@sbuild/targets';
 import { UsageError } from './args.js';
-import { TargetsConfigError } from './config-error.js';
 import { BindSourceError, DockerUnavailableError } from './docker.js';
 import { HelperError, type HelperErrorCode } from './helper/errors.js';
 import { ImageError } from './images.js';
 import { AppNotStarted, DockerFailed } from './job.js';
 import { PromptCancelled } from './session.js';
 import { RepoError } from './repo.js';
-import { TargetSelectError } from './targets.js';
 
 // What the CLI says on screen (design 5.10): fixed text, counts, codes, the paths and target names the
 // user gave, the bundle path. Never a source file name, a config value, a key, a token or an email.

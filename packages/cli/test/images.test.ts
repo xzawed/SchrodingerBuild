@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, test } from 'vitest';
 import { DockerUnavailableError, type DockerPort } from '../src/docker.js';
-import { ensureEnvImage, ensureHelperImage, envImageTag, guardBinary, guardMountFor, helperImageTag } from '../src/images.js';
+import { ensureEnvImage, ensureHelperImage, guardBinary, guardMountFor, helperImageTag } from '../src/images.js';
 import { until, useTempDirs } from './helper-fixtures.js';
 
 const tempDir = useTempDirs();
@@ -99,11 +99,6 @@ describe('images', () => {
 
     expect(await id).toBe('sha256:abc');
     expect(shown).toBe('환경 이미지를 만듭니다. 베이스 이미지를 처음 받을 때는 몇 분 걸릴 수 있습니다.\n#1 [1/2] FROM docker.io/library/alpine\n');
-  });
-
-  test('the env image tag is the project and a hash of its Dockerfile', () => {
-    const hash = createHash('sha256').update('FROM alpine\n').digest('hex').slice(0, 12);
-    expect(envImageTag(PROJECT, 'FROM alpine\n')).toBe(`sbuild-env-0f6a1c2e:${hash}`);
   });
 
   // A Linux host bind-mounts the guard as the containers' entrypoint; Docker Desktop on Windows shows
