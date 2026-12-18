@@ -159,6 +159,24 @@ test('runArgs puts the seccomp profile right after the fixed flags', () => {
   expect(args.filter((a) => a === '--security-opt')).toHaveLength(1);
 });
 
+// M13 design 5.7: the chosen target's caches and writable paths as tmpfs, between the fixed flags and the profile.
+test('runArgs adds the target tmpfs after the fixed flags', () => {
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' as const };
+  const n = (runFlags as string[]).length;
+  const args = runArgs({ ...base, targetTmpfs: ['/cache/a', '/srv/b'] });
+  expect(args.slice(2, 2 + n)).toEqual(runFlags);
+  expect(args.slice(2 + n, 6 + n)).toEqual(['--tmpfs', '/cache/a:exec,size=2g', '--tmpfs', '/srv/b:exec,size=2g']);
+  expect(args.slice(6 + n, 8 + n)).toEqual(['--security-opt', `seccomp=${SECCOMP}`]);
+  // The rest (seccomp, core=1, the watch's entry point) is as without them.
+  expect([...args.slice(0, 2 + n), ...args.slice(6 + n)]).toEqual(runArgs(base));
+  expect(runArgs({ ...base, targetTmpfs: [] })).toEqual(runArgs(base));
+  // Only what planTargetTmpfs gives: no clash, nothing it would leave out, no repeat.
+  for (const bad of [['/usr/x'], ['relative'], ['/workspace/x'], ['/root/.cache/x'], ['/tmp/x'], ['/cache/a', '/cache/a'], ['/cache/a:ro']]) {
+    expect(() => runArgs({ ...base, targetTmpfs: bad })).toThrow(new TypeError('invalid target tmpfs'));
+  }
+  expect(() => runArgs({ ...base, caches: ['pip'], targetTmpfs: ['/root/.cache/pip'] })).toThrow(new TypeError('invalid target tmpfs'));
+});
+
 test('runArgs keeps a profile path with spaces and Hangul as one argument', () => {
   const profile = 'C:\\Users\\홍 길동\\.cursor\\extensions\\x\\resources\\seccomp.json';
   const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' as const };

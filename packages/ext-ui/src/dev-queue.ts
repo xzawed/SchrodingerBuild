@@ -2151,6 +2151,18 @@ export const BUILTIN_DEFAULTS: Readonly<Record<ButtonPromptId, string>> = {
   importNotConnected: 'dismiss',
   // Never reopen a clone with new foreign entries unless a step says so (M3-B design 5.12).
   cloneForeignEntries: 'dismiss',
+  // Never open without the target or the file's settings unless a step says so (M13 design 5.2).
+  projectConfigUnreadable: 'dismiss',
+  projectConfigInvalid: 'dismiss',
+  devTargetConfigInvalid: 'dismiss',
+  devTargetNeedsLanguage: 'dismiss',
+  devTargetDockerfileUnreadable: 'dismiss',
+  devTargetBuildFailed: 'dismiss',
+  devTargetOverlayFailed: 'dismiss',
+  devTargetUnsupported: 'dismiss',
+  devTargetHiddenContent: 'dismiss',
+  devTargetRejected: 'dismiss',
+  devTargetMountClash: 'dismiss',
 };
 
 /** Step fields that double as prompt answers, then the step's own `answers`. */

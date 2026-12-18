@@ -18,6 +18,7 @@ import {
   type DevCacheName,
   type DevImageSpec,
 } from '@sbuild/ext-protocol';
+import { isMountPath } from '@sbuild/targets/rules';
 import { COMMON_MACHINE_SETTINGS, LANGUAGES } from './languages.js';
 import { isCloneId, isProjectId } from './repo.js';
 import runFlags from './run-flags.json';
@@ -642,6 +643,8 @@ export function runArgs(p: {
   dotGitAliases?: readonly string[];
   /** Absolute host path of the seccomp profile (`SECCOMP_RESOURCE` in the extension's resources). */
   seccompProfile: string;
+  /** The chosen target's `build.caches` and `build.writable` tmpfs, exactly as `planTargetTmpfs` gave them (M13 5.7). */
+  targetTmpfs?: readonly string[];
 }): string[] {
   checkMountPaths(p);
   // Absolute only, so no value Docker reads as a keyword (`unconfined`) can get through. Docker opens the file itself
@@ -651,6 +654,10 @@ export function runArgs(p: {
     throw new TypeError('invalid seccomp profile');
   }
   for (const alias of p.dotGitAliases ?? []) if (!isDotGitAlias(alias)) throw new TypeError('invalid .git alias');
+  // Only what the plan would mount: no clash, nothing under /root or /tmp, no repeat.
+  const targetTmpfs = p.targetTmpfs ?? [];
+  const planned = planTargetTmpfs({ caches: targetTmpfs, writable: [], devCaches: p.caches ?? [] });
+  if (planned.kind !== 'ok' || planned.tmpfs.length !== targetTmpfs.length) throw new TypeError('invalid target tmpfs');
   // The mounted path must be exactly the checked one.
   if (p.importPath !== undefined && checkImportSource({ source: p.importPath, repoPath: p.repoPath }) !== p.importPath) {
     throw new ImportPathError('unsupported');
@@ -667,6 +674,7 @@ export function runArgs(p: {
     'run',
     '-d',
     ...flags,
+    ...targetTmpfs.flatMap((path) => ['--tmpfs', `${path}:exec,size=${TARGET_TMPFS_SIZE}`]),
     '--security-opt',
     `seccomp=${profile}`,
     '--entrypoint',
@@ -777,6 +785,55 @@ function loaderEnv(env: readonly unknown[]): LoaderEnv {
     else if (field === 'libraryPath' && value !== '') loader[field] = `${before}:${value}`;
   }
   return loader;
+}
+
+/** A target tmpfs is a limit, not a reservation, like /root's (M13 design 5.7). */
+export const TARGET_TMPFS_SIZE = '2g';
+
+/** The editor container's own mounts (M13 design 5.7). `dev.caches` paths join them. */
+const EDITOR_MOUNTS = ['/workspace', REPO_ROOT, DRAFTS_ROOT, IGNORED_ROOT, OUTBOX_ROOT, IMPORT_ROOT, '/run/sbuild', '/root/.cursor-server', '/root/.vscode-server'];
+
+/**
+ * The fixed PATH's folders and the overlay's files (`/usr/bin/tini`, the watch, `/etc/profile.d/sbuild-path.sh`) are
+ * all under these, with the kernel file systems (M13 design 5.7, [설계자 판단]).
+ */
+const SYSTEM_FOLDERS = ['/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/usr', '/etc', '/proc', '/sys', '/dev', '/run', '/boot'];
+
+/** The editor's tmpfs that a target path may be under: it shares their limit and gets no tmpfs of its own. */
+const SHARED_TMPFS = ['/root', '/tmp'];
+
+export type TargetTmpfsPlan = { kind: 'ok'; tmpfs: string[] } | { kind: 'clash'; at: string };
+
+/**
+ * The tmpfs a target's `build.caches` and `build.writable` paths get in the editor container (M13 design 5.7). Every
+ * path is checked first: at, under or above an editor mount, a `dev.caches` path or a system folder, or at or above
+ * `/root` or `/tmp`, is a clash, named by its key position only (`build.caches[N]`, never the path). Checked after
+ * the skip, `/root/go/pkg/mod` would land on a `dev.caches` disk volume. Then paths under `/root` or `/tmp` are
+ * left out and a repeated path is mounted once, in order. A path `isMountPath` refuses is a clash too.
+ */
+export function planTargetTmpfs(p: {
+  caches: readonly string[];
+  writable: readonly string[];
+  devCaches: readonly DevCacheName[];
+}): TargetTmpfsPlan {
+  const around = [...EDITOR_MOUNTS, ...p.devCaches.map(devCacheTarget), ...SYSTEM_FOLDERS].map(foldedSegments);
+  const shared = SHARED_TMPFS.map(foldedSegments);
+  const entries = [
+    ...p.caches.map((path, i) => ({ path, at: `build.caches[${i}]` })),
+    ...p.writable.map((path, i) => ({ path, at: `build.writable[${i}]` })),
+  ];
+  for (const { path, at } of entries) {
+    if (!isMountPath(path)) return { kind: 'clash', at };
+    const folded = foldedSegments(path);
+    const clash = around.some((m) => atOrUnder(folded, m) || atOrUnder(m, folded)) || shared.some((m) => atOrUnder(m, folded));
+    if (clash) return { kind: 'clash', at };
+  }
+  const tmpfs: string[] = [];
+  for (const { path } of entries) {
+    const folded = foldedSegments(path);
+    if (!shared.some((m) => atOrUnder(folded, m)) && !tmpfs.includes(path)) tmpfs.push(path);
+  }
+  return { kind: 'ok', tmpfs };
 }
 
 /**
