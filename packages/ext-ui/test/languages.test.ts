@@ -176,7 +176,16 @@ test('the C# skip notice names the C# extension, not rust-analyzer', () => {
 
 // M13 design 5.8: the tools a language's notice names.
 test('every language has its tools, and absolute settings are checked by path', () => {
-  for (const id of BUILTIN_DEV_IMAGES) expect(LANGUAGE_TOOLS[id].length).toBeGreaterThan(0);
+  // The lists of the plan (M13 Task 10): the tools the bundle's extensions call, not the build's.
+  expect(Object.fromEntries(BUILTIN_DEV_IMAGES.map((id) => [id, LANGUAGE_TOOLS[id].map((t) => t.name)]))).toEqual({
+    go: ['go', 'gopls', 'dlv'],
+    python: ['python3'],
+    rust: ['cargo', 'sbuild-rust-lldb'],
+    node: ['node', 'npm'],
+    cpp: ['clangd', 'lldb-dap'],
+    java: ['java'],
+    csharp: ['dotnet'],
+  });
   expect(LANGUAGE_TOOLS.cpp).toContainEqual({ name: 'clangd', path: '/usr/bin/clangd' });
   expect(LANGUAGE_TOOLS.cpp).toContainEqual({ name: 'lldb-dap', path: LLDB_DAP_PATH });
   expect(LANGUAGES.cpp.settings['clangd.path']).toBe('/usr/bin/clangd');

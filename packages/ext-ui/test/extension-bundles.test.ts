@@ -310,14 +310,17 @@ test('both notice ids are message ids the dev log keeps', () => {
 
 // M13 design 5.8: the language tool notice.
 test('the script reads the login shell', () => {
-  // The caller runs it as `/bin/sh -lc`: tools by name on the login shell's PATH, set paths at the path.
+  // The caller runs it as `/bin/sh -lc`: tools by name on the login shell's PATH, set paths at the path. A name counts
+  // only as an executable file in a PATH folder, as the editor server's execvp finds it: `command -v` also succeeds for
+  // an alias or a function, and an alias over a real tool would hide it.
+  const FIND = 'sbuild_tool() ( set -f; IFS=:; for d in $PATH; do [ -f "$d/$1" ] && [ -x "$d/$1" ] && exit 0; done; exit 1 )';
   expect(toolCheckScript('go')).toBe(
-    'command -v go >/dev/null 2>&1 || echo "missing go"; command -v gopls >/dev/null 2>&1 || echo "missing gopls"; ' +
-      'command -v dlv >/dev/null 2>&1 || echo "missing dlv"',
+    `${FIND}; sbuild_tool go || echo "missing go"; sbuild_tool gopls || echo "missing gopls"; sbuild_tool dlv || echo "missing dlv"`,
   );
+  // A folder is not a tool: -x alone is true for one.
   const cpp = toolCheckScript('cpp');
-  expect(cpp).toContain('[ -x /usr/bin/clangd ] || echo "missing clangd"');
-  expect(cpp).toContain(`[ -x ${LLDB_DAP_PATH} ] || echo "missing lldb-dap"`);
+  expect(cpp).toContain('[ -f /usr/bin/clangd ] && [ -x /usr/bin/clangd ] || echo "missing clangd"');
+  expect(cpp).toContain(`[ -f ${LLDB_DAP_PATH} ] && [ -x ${LLDB_DAP_PATH} ] || echo "missing lldb-dap"`);
   expect(toolCheckScript('rust')).toContain('[ -f /usr/local/share/sbuild-rust-lldb/lldb_lookup.py ] || echo "missing sbuild-rust-lldb"');
 });
 

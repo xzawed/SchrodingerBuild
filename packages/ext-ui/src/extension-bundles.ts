@@ -112,17 +112,22 @@ export const RUST_DEBUG_NOTICE_TEXT: Record<RustDebugNotice, string> = {
 };
 
 /**
- * Fixed script for `/bin/sh -lc` (M13 design 5.8): the login shell's PATH, as the editor server sees it. One
- * `missing <name>` line per absent tool; the names and paths are the fixed ones of `LANGUAGE_TOOLS`.
+ * Fixed script for `/bin/sh -lc` (M13 design 5.8): the login shell's PATH, as the editor server sees it. A name counts
+ * only as an executable regular file in a PATH folder, as execvp finds it: `command -v` also succeeds for an alias or
+ * a function, and an alias over a real tool would hide it. A set path must be an executable regular file (-x alone is
+ * true for a folder). One `missing <name>` line per absent tool; the names and paths are the fixed ones of
+ * `LANGUAGE_TOOLS`.
  */
 export function toolCheckScript(lang: BuiltinDevImage): string {
-  return LANGUAGE_TOOLS[lang]
-    .map((t) =>
-      t.path === undefined
-        ? `command -v ${t.name} >/dev/null 2>&1 || echo "missing ${t.name}"`
-        : `[ -${t.file === true ? 'f' : 'x'} ${t.path} ] || echo "missing ${t.name}"`,
-    )
-    .join('; ');
+  const find = 'sbuild_tool() ( set -f; IFS=:; for d in $PATH; do [ -f "$d/$1" ] && [ -x "$d/$1" ] && exit 0; done; exit 1 )';
+  const checks = LANGUAGE_TOOLS[lang].map((t) =>
+    t.path === undefined
+      ? `sbuild_tool ${t.name} || echo "missing ${t.name}"`
+      : t.file === true
+        ? `[ -f ${t.path} ] || echo "missing ${t.name}"`
+        : `[ -f ${t.path} ] && [ -x ${t.path} ] || echo "missing ${t.name}"`,
+  );
+  return [find, ...checks].join('; ');
 }
 
 /**
