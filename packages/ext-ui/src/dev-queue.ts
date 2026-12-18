@@ -2212,6 +2212,18 @@ export function expectedStopOpens(step: Step, defaults: Readonly<Record<string, 
 }
 
 /**
+ * Whether a step replaces this window, so the harness records it as pending before running it and the next window
+ * resumes after it. A start opens the container window, unless its expected stop is dismissed (M13); so does the start
+ * without the target (M13 design 5.10). A stop opens the local window; closing a window ends this one.
+ */
+export function switchesWindow(step: Step, window: WindowKind | 'other', defaults: Readonly<Record<string, string>>): boolean {
+  if (step.step === 'startEditing') return window === 'local' && expectedStopOpens(step, defaults) !== false;
+  if (step.step === 'command' && step.id === 'sbuild.startEditingWithoutTarget') return window === 'local';
+  if (step.step === 'stopEditing' || step.step === 'endNow') return window === 'container';
+  return step.step === 'closeWindow';
+}
+
+/**
  * The result of a start step. The expected stop is no error; any other error is. A start that opens must leave an
  * editing session, and one that dismissed the stop must leave none (M13 A2: no other image without the button).
  */

@@ -105,6 +105,7 @@ import {
   lookupAnswer,
   expectedStopOpens,
   startStepResult,
+  switchesWindow,
   noticeReasonValue,
   parseAccount,
   parseJsonText,
@@ -780,10 +781,7 @@ class Harness {
 
   /** Steps after which this extension host is expected to go away (the window reloads or closes). */
   private switches(step: Step): boolean {
-    // A start whose expected stop is dismissed stays in the local window (M13).
-    if (step.step === 'startEditing') return this.window === 'local' && expectedStopOpens(step, this.queue.defaults) !== false;
-    if (step.step === 'stopEditing' || step.step === 'endNow') return this.window === 'container';
-    return step.step === 'closeWindow';
+    return switchesWindow(step, this.window, this.queue.defaults);
   }
 
   async run(): Promise<void> {

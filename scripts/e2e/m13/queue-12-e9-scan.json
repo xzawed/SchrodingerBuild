@@ -1,0 +1,137 @@
+{
+  "runId": "m13-e9-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "secretScan",
+      "window": "local",
+      "values": [
+        "canary",
+        "canaryTerminal",
+        "canaryTest",
+        "canaryDebug"
+      ],
+      "timeoutMs": 3600000,
+      "targets": [
+        {
+          "kind": "path",
+          "label": "e2e-folder",
+          "path": "{{temp}}/sbuild-e2e",
+          "options": {
+            "maxFileBytes": 268435456,
+            "locations": true,
+            "skipExtensions": [
+              ".vhdx",
+              ".vmdk"
+            ]
+          }
+        },
+        {
+          "kind": "path",
+          "label": "temp-sbuild",
+          "path": "{{temp}}/SchrodingerBuild",
+          "options": {
+            "maxFileBytes": 268435456,
+            "locations": true,
+            "skipExtensions": [
+              ".vhdx",
+              ".vmdk"
+            ]
+          }
+        },
+        {
+          "kind": "path",
+          "label": "localappdata-sbuild",
+          "path": "{{localAppData}}/SchrodingerBuild",
+          "options": {
+            "maxFileBytes": 268435456,
+            "locations": true,
+            "skipExtensions": [
+              ".vhdx",
+              ".vmdk"
+            ]
+          }
+        },
+        {
+          "kind": "path",
+          "label": "clone",
+          "path": "{{clone}}",
+          "options": {
+            "maxFileBytes": 268435456,
+            "locations": true,
+            "skipExtensions": [
+              ".vhdx",
+              ".vmdk"
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "label": "volume-ext",
+          "argv": [
+            "docker",
+            "run",
+            "--rm",
+            "--label",
+            "project=SchrodingerBuild",
+            "--network",
+            "none",
+            "-v",
+            "sbuild-{{editorKind}}-ext:/v:ro",
+            "{{scanImage}}",
+            "tar",
+            "-C",
+            "/v",
+            "-cf",
+            "-",
+            "."
+          ]
+        },
+        {
+          "kind": "command",
+          "label": "volume-bin",
+          "argv": [
+            "docker",
+            "run",
+            "--rm",
+            "--label",
+            "project=SchrodingerBuild",
+            "--network",
+            "none",
+            "-v",
+            "sbuild-{{editorKind}}-bin:/v:ro",
+            "{{scanImage}}",
+            "tar",
+            "-C",
+            "/v",
+            "-cf",
+            "-",
+            "."
+          ]
+        },
+        {
+          "kind": "command",
+          "label": "volume-devcache-pip",
+          "argv": [
+            "docker",
+            "run",
+            "--rm",
+            "--label",
+            "project=SchrodingerBuild",
+            "--network",
+            "none",
+            "-v",
+            "{{devCacheVolume:pip}}:/v:ro",
+            "{{scanImage}}",
+            "tar",
+            "-C",
+            "/v",
+            "-cf",
+            "-",
+            "."
+          ]
+        }
+      ]
+    }
+  ]
+}

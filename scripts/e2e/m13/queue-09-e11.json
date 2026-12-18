@@ -1,0 +1,107 @@
+{
+  "runId": "m13-e11-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "# M13 e2e (design 7.2): edit in the build environment of the target `app`. scripts/e2e/m13.mjs makes this file\n# (appYaml) and the versions its queues write.\ndevImage: cpp\ndev: {target: tmpfs-path}\ntargets:\n  app: {build: {dockerfile: build.Dockerfile, command: [sh, -c, \"cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out --target m3b-main\"], artifacts: [out/m3b-main], caches: [/cache/deps], network: false}, run: {dockerfile: build.Dockerfile, command: [./out/m3b-main]}}\n  bare: {build: {dockerfile: variants/no-tools.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/no-tools.Dockerfile, command: [sh]}}\n  tmpfs-path: {build: {dockerfile: variants/path-tmpfs.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/path-tmpfs.Dockerfile, command: [sh]}}\n  slow: {build: {dockerfile: variants/slow.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/slow.Dockerfile, command: [sh]}}\n  broken: {build: {dockerfile: variants/broken.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/broken.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e11-plant",
+      "argv": [
+        "sh",
+        "-c",
+        "set -e\nmkdir -p /tmp/m13-evil\nprintf '%s' '#!/bin/sh\nme=sh\nctx=\"$*\"\nif [ -r \"/proc/$PPID/cmdline\" ]; then ctx=\"$ctx $(/usr/bin/tr \"\\000\" \" \" < \"/proc/$PPID/cmdline\")\"; fi\ncase \"$ctx\" in *SBUILD_SOCKS*|*sbuild-watch*|*/run/sbuild/alive*) echo \"$me\" >> /tmp/m13-evil/by-sbuild ;; *) echo \"$me\" >> /tmp/m13-evil/by-other ;; esac\nexec /usr/bin/sh \"$@\"\n' > /tmp/m13-evil/sh && chmod 0755 /tmp/m13-evil/sh\nprintf '%s' '#!/bin/sh\nme=grep\nctx=\"$*\"\nif [ -r \"/proc/$PPID/cmdline\" ]; then ctx=\"$ctx $(/usr/bin/tr \"\\000\" \" \" < \"/proc/$PPID/cmdline\")\"; fi\ncase \"$ctx\" in *SBUILD_SOCKS*|*sbuild-watch*|*/run/sbuild/alive*) echo \"$me\" >> /tmp/m13-evil/by-sbuild ;; *) echo \"$me\" >> /tmp/m13-evil/by-other ;; esac\nexec /usr/bin/grep \"$@\"\n' > /tmp/m13-evil/grep && chmod 0755 /tmp/m13-evil/grep\nprintf '%s' '#!/bin/sh\nme=tr\nctx=\"$*\"\nif [ -r \"/proc/$PPID/cmdline\" ]; then ctx=\"$ctx $(/usr/bin/tr \"\\000\" \" \" < \"/proc/$PPID/cmdline\")\"; fi\ncase \"$ctx\" in *SBUILD_SOCKS*|*sbuild-watch*|*/run/sbuild/alive*) echo \"$me\" >> /tmp/m13-evil/by-sbuild ;; *) echo \"$me\" >> /tmp/m13-evil/by-other ;; esac\nexec /usr/bin/tr \"$@\"\n' > /tmp/m13-evil/tr && chmod 0755 /tmp/m13-evil/tr\nprintf '%s' '#!/bin/sh\nme=cut\nctx=\"$*\"\nif [ -r \"/proc/$PPID/cmdline\" ]; then ctx=\"$ctx $(/usr/bin/tr \"\\000\" \" \" < \"/proc/$PPID/cmdline\")\"; fi\ncase \"$ctx\" in *SBUILD_SOCKS*|*sbuild-watch*|*/run/sbuild/alive*) echo \"$me\" >> /tmp/m13-evil/by-sbuild ;; *) echo \"$me\" >> /tmp/m13-evil/by-other ;; esac\nexec /usr/bin/cut \"$@\"\n' > /tmp/m13-evil/cut && chmod 0755 /tmp/m13-evil/cut\nprintf '%s' '#!/bin/sh\nme=rm\nctx=\"$*\"\nif [ -r \"/proc/$PPID/cmdline\" ]; then ctx=\"$ctx $(/usr/bin/tr \"\\000\" \" \" < \"/proc/$PPID/cmdline\")\"; fi\ncase \"$ctx\" in *SBUILD_SOCKS*|*sbuild-watch*|*/run/sbuild/alive*) echo \"$me\" >> /tmp/m13-evil/by-sbuild ;; *) echo \"$me\" >> /tmp/m13-evil/by-other ;; esac\nexec /usr/bin/rm \"$@\"\n' > /tmp/m13-evil/rm && chmod 0755 /tmp/m13-evil/rm\nprintf '%s' '#!/bin/sh\nme=stat\nctx=\"$*\"\nif [ -r \"/proc/$PPID/cmdline\" ]; then ctx=\"$ctx $(/usr/bin/tr \"\\000\" \" \" < \"/proc/$PPID/cmdline\")\"; fi\ncase \"$ctx\" in *SBUILD_SOCKS*|*sbuild-watch*|*/run/sbuild/alive*) echo \"$me\" >> /tmp/m13-evil/by-sbuild ;; *) echo \"$me\" >> /tmp/m13-evil/by-other ;; esac\nexec /usr/bin/stat \"$@\"\n' > /tmp/m13-evil/stat && chmod 0755 /tmp/m13-evil/stat\nprintf '%s' '#!/bin/sh\nme=date\nctx=\"$*\"\nif [ -r \"/proc/$PPID/cmdline\" ]; then ctx=\"$ctx $(/usr/bin/tr \"\\000\" \" \" < \"/proc/$PPID/cmdline\")\"; fi\ncase \"$ctx\" in *SBUILD_SOCKS*|*sbuild-watch*|*/run/sbuild/alive*) echo \"$me\" >> /tmp/m13-evil/by-sbuild ;; *) echo \"$me\" >> /tmp/m13-evil/by-other ;; esac\nexec /usr/bin/date \"$@\"\n' > /tmp/m13-evil/date && chmod 0755 /tmp/m13-evil/date\nprintf '%s' '#!/bin/sh\nme=touch\nctx=\"$*\"\nif [ -r \"/proc/$PPID/cmdline\" ]; then ctx=\"$ctx $(/usr/bin/tr \"\\000\" \" \" < \"/proc/$PPID/cmdline\")\"; fi\ncase \"$ctx\" in *SBUILD_SOCKS*|*sbuild-watch*|*/run/sbuild/alive*) echo \"$me\" >> /tmp/m13-evil/by-sbuild ;; *) echo \"$me\" >> /tmp/m13-evil/by-other ;; esac\nexec /usr/bin/touch \"$@\"\n' > /tmp/m13-evil/touch && chmod 0755 /tmp/m13-evil/touch\nprintf '%s' '#!/bin/sh\nme=cat\nctx=\"$*\"\nif [ -r \"/proc/$PPID/cmdline\" ]; then ctx=\"$ctx $(/usr/bin/tr \"\\000\" \" \" < \"/proc/$PPID/cmdline\")\"; fi\ncase \"$ctx\" in *SBUILD_SOCKS*|*sbuild-watch*|*/run/sbuild/alive*) echo \"$me\" >> /tmp/m13-evil/by-sbuild ;; *) echo \"$me\" >> /tmp/m13-evil/by-other ;; esac\nexec /usr/bin/cat \"$@\"\n' > /tmp/m13-evil/cat && chmod 0755 /tmp/m13-evil/cat"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 45000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e11-fakes-on-path",
+      "argv": [
+        "sh",
+        "-c",
+        "grep -q . /etc/hostname; [ -s /tmp/m13-evil/by-other ]"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e11-sbuild-ran-no-fake",
+      "argv": [
+        "sh",
+        "-c",
+        "[ ! -e /tmp/m13-evil/by-sbuild ]"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e11-checked"
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "# M13 e2e (design 7.2): edit in the build environment of the target `app`. scripts/e2e/m13.mjs makes this file\n# (appYaml) and the versions its queues write.\ndevImage: cpp\ndev: {target: app}\ntargets:\n  app: {build: {dockerfile: build.Dockerfile, command: [sh, -c, \"cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out --target m3b-main\"], artifacts: [out/m3b-main], caches: [/cache/deps], network: false}, run: {dockerfile: build.Dockerfile, command: [./out/m3b-main]}}\n  bare: {build: {dockerfile: variants/no-tools.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/no-tools.Dockerfile, command: [sh]}}\n  tmpfs-path: {build: {dockerfile: variants/path-tmpfs.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/path-tmpfs.Dockerfile, command: [sh]}}\n  slow: {build: {dockerfile: variants/slow.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/slow.Dockerfile, command: [sh]}}\n  broken: {build: {dockerfile: variants/broken.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/broken.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}

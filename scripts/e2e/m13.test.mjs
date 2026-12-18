@@ -1,0 +1,210 @@
+// The pure parts of the M13 harness: node --test scripts/e2e/m13.test.mjs
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  CANARY,
+  E5_CASES,
+  E9_ROOTS,
+  FIXTURE,
+  GOOD_DOCKERFILES,
+  OVERLAY_OWN_PATHS,
+  QUEUES,
+  SCAN_EXCLUDED,
+  SCENARIOS,
+  appYaml,
+  containerFacts,
+  logSummary,
+  queueTemplates,
+  refreshesLiveness,
+  resultLine,
+} from './m13.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const DESIGN = join(ROOT, 'docs', 'superpowers', 'specs', '2026-12-18-m13-target-dev-container-design.md');
+const lf = (text) => text.replaceAll('\r\n', '\n');
+
+function fixtureFiles(dir = FIXTURE) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? fixtureFiles(join(dir, e.name)) : [relative(FIXTURE, join(dir, e.name)).replaceAll('\\', '/')]));
+}
+const dockerfiles = () => fixtureFiles().filter((f) => f.endsWith('.Dockerfile'));
+const froms = (rel) => [...lf(readFileSync(join(FIXTURE, rel), 'utf8')).matchAll(/^FROM\s+(\S+)/gm)].map((m) => m[1]);
+
+test('fixtures carry a canary and only glibc bases for the good targets', () => {
+  assert.ok(dockerfiles().length >= 15);
+  for (const rel of dockerfiles()) {
+    assert.ok(readFileSync(join(FIXTURE, rel), 'utf8').includes(CANARY), rel);
+    // Pinned by digest, or nothing at all (the no-shell case).
+    for (const from of froms(rel)) assert.match(from, /^(scratch|[a-z0-9.-]+:[\w.-]+@sha256:[0-9a-f]{64})$/, rel);
+  }
+  for (const rel of GOOD_DOCKERFILES) {
+    assert.ok(froms(rel).length > 0, rel);
+    for (const from of froms(rel)) assert.match(from, /^debian:[\w.-]+-slim@sha256:/, rel);
+  }
+  // Only the Dockerfiles: the canary must not be in a source file, a queue or the fixture's schrodinger.yml.
+  for (const rel of fixtureFiles().filter((f) => !f.endsWith('.Dockerfile'))) assert.ok(!readFileSync(join(FIXTURE, rel), 'utf8').includes(CANARY), rel);
+  for (const [file, q] of Object.entries(queueTemplates())) assert.ok(!JSON.stringify(q).includes(CANARY), file);
+  // The musl case is musl, and the one-byte change is one byte.
+  assert.match(froms('variants/alpine.Dockerfile')[0], /^alpine:/);
+  const a = readFileSync(join(FIXTURE, 'build.Dockerfile'));
+  const b = readFileSync(join(FIXTURE, 'variants/build-b.Dockerfile'));
+  assert.equal(b.length, a.length + 1);
+  assert.ok(b.subarray(0, a.length).equals(a));
+});
+
+test('scenario names match E1–E13', () => {
+  const design = readFileSync(DESIGN, 'utf8');
+  const section = design.slice(design.indexOf('### 7.2 실측'), design.indexOf('\n## ', design.indexOf('### 7.2 실측')));
+  const rows = [...section.matchAll(/^\| (E\d+) \|/gm)].map((m) => m[1]);
+  const byNumber = (x, y) => Number(x.slice(1)) - Number(y.slice(1));
+  assert.deepEqual([...rows].sort(byNumber), Array.from({ length: 13 }, (_, i) => `E${i + 1}`));
+  assert.deepEqual(Object.keys(SCENARIOS), ['import', ...Array.from({ length: 13 }, (_, i) => `E${i + 1}`)]);
+  // Every queue a scenario runs is made here, and every queue made here is run.
+  const made = Object.keys(queueTemplates());
+  const used = new Set(Object.values(SCENARIOS).flatMap((s) => s.queues));
+  assert.deepEqual([...used].sort(), [...made].sort());
+});
+
+test('the committed queues and the fixture schrodinger.yml are what m13.mjs makes', () => {
+  const made = queueTemplates();
+  const files = readdirSync(QUEUES).filter((f) => f.endsWith('.json')).sort();
+  assert.deepEqual(files, Object.keys(made).sort());
+  for (const f of files) assert.equal(lf(readFileSync(join(QUEUES, f), 'utf8')), `${JSON.stringify(made[f], null, 2)}\n`, f);
+  assert.equal(lf(readFileSync(join(FIXTURE, 'schrodinger.yml'), 'utf8')), appYaml());
+});
+
+test('the plaintext scan excludes only the accepted stores', () => {
+  assert.deepEqual(SCAN_EXCLUDED, ['env-image', 'buildkit-history']);
+  const labels = E9_ROOTS.map((r) => r.label);
+  // Design 7.2 E9: the profiles and harness folder, both SchrodingerBuild folders, the clone, the new volumes, the overlay.
+  for (const want of ['e2e-folder', 'temp-sbuild', 'localappdata-sbuild', 'clone', 'volume-ext', 'volume-bin', 'volume-devcache-pip', 'overlay-own']) {
+    assert.ok(labels.includes(want), want);
+  }
+  assert.equal(new Set(labels).size, labels.length);
+  for (const r of E9_ROOTS) assert.doesNotMatch(JSON.stringify(r), /sbuild-env-|buildx|buildkit|history/i, r.label);
+  // The harness canaries are scanned over the same roots, the overlay aside (the queue cannot reach an image).
+  const scan = queueTemplates()['queue-12-e9-scan.json'].steps[0];
+  assert.deepEqual(
+    scan.targets.map((t) => t.label),
+    labels.filter((l) => l !== 'overlay-own'),
+  );
+  // The overlay's own content is exactly what images/dev-target/Dockerfile copies in or makes.
+  const overlay = lf(readFileSync(join(ROOT, 'images', 'dev-target', 'Dockerfile'), 'utf8'));
+  const copies = overlay.split('\n').filter((l) => l.startsWith('COPY ') || l.startsWith('WORKDIR '));
+  assert.deepEqual(copies, [
+    'COPY --from=sbuild-tini /usr/bin/tini-static /usr/bin/tini',
+    'COPY --from=sbuild-tini /out/ /',
+    'COPY --chmod=0755 common/sbuild-watch /usr/local/bin/sbuild-watch',
+    'COPY dev-target/sbuild-path.sh /etc/profile.d/sbuild-path.sh',
+    'WORKDIR /workspace',
+  ]);
+  assert.match(overlay, /mkdir -p \/out\/run\/sbuild \/out\/repo \/out\/workspace/);
+  assert.deepEqual(OVERLAY_OWN_PATHS, ['/usr/bin/tini', '/run/sbuild', '/repo', '/workspace', '/usr/local/bin/sbuild-watch', '/etc/profile.d/sbuild-path.sh']);
+});
+
+test('the E13 steps never refresh liveness', () => {
+  const steps = queueTemplates()['queue-11-e13.json'].steps;
+  assert.deepEqual(steps.filter(refreshesLiveness), []);
+  // After the mark the queue only waits: the driver's trigger and its timing happen then.
+  const at = steps.findIndex((s) => s.step === 'mark' && s.label === 'e13-ready');
+  assert.ok(at > 0);
+  assert.deepEqual(
+    steps.slice(at + 1).map((s) => s.step),
+    ['wait'],
+  );
+  assert.ok(refreshesLiveness({ step: 'probe' }));
+  assert.ok(refreshesLiveness({ step: 'waitFor', condition: { kind: 'wsEngineRunning' } }));
+  assert.ok(!refreshesLiveness({ step: 'waitFor', condition: { kind: 'command', id: 'sbuild.ws.ping' } }));
+});
+
+test('E5 is design 7.2 E5 case by case, each with its stop, and the last is dismissed', () => {
+  assert.deepEqual(
+    E5_CASES.map((c) => c.name),
+    [
+      'musl',
+      'volume',
+      'sbuild-env',
+      'onbuild',
+      'ld-preload',
+      'gconv',
+      'ld-library-root',
+      'broken-yaml',
+      'no-shell',
+      'unknown-target',
+      'image-ref',
+      'no-dev-image',
+      'cache-workspace',
+      'cache-repo',
+      'cache-server',
+      'cache-system',
+      'hidden',
+      'broken-dockerfile',
+      'missing-dockerfile',
+      'dismissed',
+    ],
+  );
+  assert.deepEqual(
+    E5_CASES.filter((c) => c.dismiss).map((c) => c.name),
+    ['dismissed'],
+  );
+  // In the queue: each case writes its file, ends the session and starts expecting its stop.
+  const steps = queueTemplates()['queue-05-e5.json'].steps;
+  const starts = steps.filter((s) => s.step === 'startEditing' && s.expectStop !== undefined);
+  assert.deepEqual(
+    starts.map((s) => s.expectStop),
+    E5_CASES.map((c) => c.stop),
+  );
+  for (const [i, s] of starts.entries()) assert.deepEqual(s.answers, E5_CASES[i].dismiss ? undefined : { [E5_CASES[i].stop]: 'open' });
+});
+
+test('a queue that writes schrodinger.yml writes the fixture version back before it ends', () => {
+  for (const [file, q] of Object.entries(queueTemplates())) {
+    const writes = q.steps.filter((s) => s.step === 'writeFile' && s.path === 'schrodinger.yml');
+    if (writes.length > 0) assert.equal(writes.at(-1).content, appYaml(), file);
+    // And it ends in the local window, with the session stopped.
+    if (writes.length > 0) assert.equal(q.steps.at(-1).step, 'stopEditing', file);
+  }
+});
+
+test('a result line has an id, pass and note only', () => {
+  assert.equal(resultLine({ id: 'E1 container', pass: true, note: 'lang cpp true' }, new Date('2026-12-18T00:00:00Z')), '{"at":"2026-12-18T00:00:00.000Z","id":"E1 container","pass":true,"note":"lang cpp true"}\n');
+  assert.throws(() => resultLine({ id: 'x', path: 'C:\\clone\\a.txt' }));
+  assert.throws(() => resultLine({ id: 'x', pass: 'yes' }));
+  assert.throws(() => resultLine({ pass: true }));
+});
+
+test('containerFacts reads the image, the label, /repo and the tmpfs from docker inspect', () => {
+  const facts = containerFacts({
+    Image: 'sha256:aa',
+    Config: { Labels: { 'io.sbuild.lang': 'cpp' } },
+    HostConfig: { Tmpfs: { '/workspace': 'exec,size=2g', '/cache/deps': 'size=1g' } },
+    Mounts: [
+      { Type: 'bind', Destination: '/repo', RW: false },
+      { Type: 'volume', Name: 'sbuild-devcache-0123abcd-pip', Destination: '/root/.cache/pip/http-v2', RW: true },
+    ],
+  });
+  assert.deepEqual(facts, {
+    image: 'sha256:aa',
+    lang: 'cpp',
+    repoReadOnly: true,
+    tmpfs: ['/workspace', '/cache/deps'],
+    volumes: [{ name: 'sbuild-devcache-0123abcd-pip', at: '/root/.cache/pip/http-v2' }],
+  });
+  assert.equal(containerFacts({ Mounts: [{ Type: 'bind', Destination: '/repo', RW: true }] }).repoReadOnly, false);
+});
+
+test('logSummary counts a failed step once and keeps the error prompts in order', () => {
+  const s = logSummary([
+    { type: 'prompt', kind: 'message', id: 'devTargetRejected', severity: 'error' },
+    { type: 'prompt', kind: 'message', id: 'projectConfigInvalid', severity: 'warn' },
+    { type: 'step', index: 3, step: 'startEditing', ok: false },
+    { type: 'step', index: 3, step: 'startEditing', ok: false, phase: 'resumed' },
+    { type: 'prompt', kind: 'message', id: 'devTargetUnsupported', severity: 'error' },
+    { type: 'queueDone', ok: false },
+  ]);
+  assert.deepEqual(s.failed, ['3:startEditing']);
+  assert.deepEqual(s.errors, ['devTargetRejected', 'devTargetUnsupported']);
+  assert.equal(s.done.ok, false);
+});

@@ -1,0 +1,10 @@
+# M13 e2e (design 7.2): edit in the build environment of the target `app`. scripts/e2e/m13.mjs makes this file
+# (appYaml) and the versions its queues write.
+devImage: cpp
+dev: {target: app}
+targets:
+  app: {build: {dockerfile: build.Dockerfile, command: [sh, -c, "cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out --target m3b-main"], artifacts: [out/m3b-main], caches: [/cache/deps], network: false}, run: {dockerfile: build.Dockerfile, command: [./out/m3b-main]}}
+  bare: {build: {dockerfile: variants/no-tools.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/no-tools.Dockerfile, command: [sh]}}
+  tmpfs-path: {build: {dockerfile: variants/path-tmpfs.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/path-tmpfs.Dockerfile, command: [sh]}}
+  slow: {build: {dockerfile: variants/slow.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/slow.Dockerfile, command: [sh]}}
+  broken: {build: {dockerfile: variants/broken.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/broken.Dockerfile, command: [sh]}}

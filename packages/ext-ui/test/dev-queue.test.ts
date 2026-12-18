@@ -82,6 +82,7 @@ import {
   excludedBy,
   expectedStopOpens,
   startStepResult,
+  switchesWindow,
 } from '../src/dev-queue.js';
 import { BUTTONS, MESSAGE_IDS, PICK_FOLDER_IDS, isButtonPrompt } from '../src/prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from '../src/state-keys.js';
@@ -3635,6 +3636,25 @@ describe('M13 expected stops', () => {
       ok: true,
       stopShown: true,
     });
+  });
+
+  it('a start switches the window unless its expected stop is dismissed; so does the start without the target', () => {
+    const one = (step: Record<string, unknown>, defaults: Record<string, string> = {}) =>
+      parseQueue({ runId: 'm13-x', defaults, steps: [step] }).steps[0]!;
+    expect(switchesWindow(one({ step: 'startEditing' }), 'local', {})).toBe(true);
+    expect(switchesWindow(one({ step: 'startEditing' }), 'container', {})).toBe(false);
+    expect(switchesWindow(one({ step: 'startEditing', expectStop: 'devTargetRejected' }), 'local', {})).toBe(false);
+    expect(switchesWindow(one({ step: 'startEditing', expectStop: 'devTargetRejected', answers: { devTargetRejected: 'open' } }), 'local', {})).toBe(true);
+    // The command opens the container window as startEditing does (M13 design 5.10).
+    expect(switchesWindow(one({ step: 'command', id: 'sbuild.startEditingWithoutTarget' }), 'local', {})).toBe(true);
+    expect(switchesWindow(one({ step: 'command', id: 'sbuild.startEditingWithoutTarget' }), 'container', {})).toBe(false);
+    // Unchanged: the import opens its window too, but its step was never a switching one.
+    expect(switchesWindow(one({ step: 'command', id: 'sbuild.importCode' }), 'local', {})).toBe(false);
+    expect(switchesWindow(one({ step: 'stopEditing' }), 'container', {})).toBe(true);
+    expect(switchesWindow(one({ step: 'stopEditing' }), 'local', {})).toBe(false);
+    expect(switchesWindow(one({ step: 'endNow', reason: 'revoked' }), 'container', {})).toBe(true);
+    expect(switchesWindow(one({ step: 'closeWindow' }), 'local', {})).toBe(true);
+    expect(switchesWindow(one({ step: 'mark', label: 'x' }), 'local', {})).toBe(false);
   });
 
   it('the start without the target is a command a queue can run', () => {
