@@ -649,6 +649,8 @@ node scripts/e2e/m13.mjs clean
 - 큐(`scripts/e2e/m13/queue-*.json`)는 `m13.mjs`의 `queueTemplates()`가 만든다. 고치면 `node scripts/e2e/m13.mjs queues`로 다시 쓰고, `m13.test.mjs`가 파일과 만든 것이 같은지 본다. 큐는 `schrodinger.yml`을 다시 써서 Dockerfile을 고른다. 그래서 큐에는 canary가 없다. `schrodinger.yml`을 바꾼 큐는 끝나기 전에 예제 판(`appYaml()`)으로 되돌린다. `packages/ext-ui/test/m13-queues.test.ts`가 큐가 쓰는 파일마다 Docker 전에 정해지는 것(파일의 멈춤, 캐시 경로 겹침)을 제품의 읽기(`readProjectConfigFile` → `planStart`, `planTargetTmpfs`)로 확인한다.
 - 드라이버는 `launch --no-wait`로 큐를 띄우고 하네스 로그를 2초마다 읽는다. 큐의 `mark`마다 그 자리에서 컨테이너(`docker inspect`)와 이미지를 본다. 큐가 끝나면 `close-editor`로 편집기를 닫는다. 결과는 `%TEMP%\sbuild-e2e\m13.jsonl`에 개수, 참·거짓, 코드, 시간으로만 남는다. 경로, 대상 이름, 빌드 출력은 남기지 않는다.
 - 시나리오마다 끝에 이 클론의 컨테이너, 검사 컨테이너(`sbuild-probe-<클론 8자>-*`), 고정 태그(`sbuild-envpin-*`)가 남지 않았는지 본다(E13 제외).
+- 디버그 단계(`debugRun`) 중에 끊은 실행은 그 중단점을 컨테이너 창의 작업 공간 저장소(`debug.breakpoint`)에 남긴다. 컨테이너 이름이 클론마다 같으므로 그 클론의 다음 세션이 그 중단점을 되살린다. 2026-12-18 Cursor 측정에서 다음 E1의 두 번째 디버그가 앞 단계의 `main.cpp` 6번 줄에 먼저 멈췄다. 실행을 끊었으면 새 클론으로 `import`부터 다시 한다.
+- 예제 Dockerfile은 Docker Desktop의 프록시(`http.docker.internal:3128`)로 `apt`를 받는다. 프록시가 잠깐 끊기면 환경 이미지 빌드가 실패하고 시작이 `devTargetBuildFailed`로 멈춘다(제품은 맞게 멈춘 것이다). 2026-12-18에 한 번 있었다. 그 실행은 다시 잰다. 이유는 `docker buildx history logs`로 보되, 출력은 저장소 밖에만 둔다.
 
 | 항목 | 큐 | 드라이버가 보는 것 |
 |---|---|---|
