@@ -134,10 +134,16 @@ describe('planStart', () => {
       ok(WITH_TARGET, { kind: 'configInvalid' }),
       ok(WITH_TARGET, { kind: 'dockerfileUnreadable' }),
     ];
-    for (const read of cases) {
+    const notices = [['projectConfigDevInvalid'], ['projectConfigInvalid'], [], [], []];
+    for (const [i, read] of cases.entries()) {
       const stopped = stop(planStart(read, { skipTarget: false }));
-      expect(planStart(read, { skipTarget: true })).toEqual({ kind: 'go', start: stopped.fallback, notices: [] });
+      // The same start as the stop's way out, with the warnings of a file without dev.target.
+      expect(planStart(read, { skipTarget: true })).toEqual({ kind: 'go', start: stopped.fallback, notices: notices[i] });
     }
+    // Unknown keys are warned of on the command's start too (Grok review), and a target-only dev error is not.
+    expect(go(planStart(ok(`${WITH_TARGET}later: 1\n`), { skipTarget: true })).notices).toEqual(['projectConfigUnknownKeys']);
+    const badName = ok(`devImage: cpp\ndev:\n  target: Not_A_Name\n  memory: 4g\n${TARGETS}later: 1\n`);
+    expect(go(planStart(badName, { skipTarget: true })).notices).toEqual(['projectConfigUnknownKeys']);
 
     // The command reads with withTarget: false, so a good target comes without its read.
     const skipped = go(planStart(ok(WITH_TARGET), { skipTarget: true }));
@@ -238,6 +244,8 @@ targets:
   test('the codes of an unsupported image are listed', () => {
     expect(devTargetStopText('devTargetUnsupported', { codes: ['no-shell', 'missing:tar'] })).toContain(': /bin/sh가 없습니다. 이미지에 없는 도구: tar.');
     expect(devTargetStopText('devTargetUnsupported', { codes: ['hidden:0'] })).not.toContain(':');
+    // Grok review (#285): a missing name may carry '+'.
+    expect(devTargetStopText('devTargetUnsupported', { codes: ['missing:libstdc++'] })).toContain(': 이미지에 없는 도구: libstdc++.');
     expect(devTargetStopText('devTargetUnsupported')).not.toContain(':');
   });
 

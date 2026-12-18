@@ -33,9 +33,10 @@ const ROOT_FIELDS: ReadonlySet<string> = new Set(['yaml', 'root', 'size']);
 /**
  * The start a read allows. A file whose root cannot be read stops, with the defaults as the way out. A stated
  * `dev.target` stops on any error in the file, in `dev`, in the language or in the target's read, with the start "as
- * if there were no dev.target" as the way out. `skipTarget` (the button, or the command) takes that way at once and
- * warns of nothing: the user chose it. A stated target that came without its read fails closed. Pure: a fallback is
- * never remembered.
+ * if there were no dev.target" as the way out; after a stop the user has read why, so that way warns of nothing.
+ * `skipTarget` (the command) is the start without the target from the beginning: the same start, with the warnings a
+ * file without `dev.target` gets (Grok review). A stated target that came without its read fails closed. Pure: a
+ * fallback is never remembered.
  */
 export function planStart(read: HostConfigRead, opts: { skipTarget: boolean }): StartPlan {
   switch (read.kind) {
@@ -47,7 +48,7 @@ export function planStart(read: HostConfigRead, opts: { skipTarget: boolean }): 
       if (ROOT_FIELDS.has(read.field)) return { kind: 'stop', id: 'projectConfigInvalid', fallback: { config: undefined } };
       // Today's behaviour without a target: the file is dropped with a warning (M3-B design 5.6).
       if (!read.devTargetDeclared) return { kind: 'go', start: { config: undefined }, notices: ['projectConfigInvalid'] };
-      return targetStop('devTargetConfigInvalid', { config: undefined }, opts);
+      return targetStop('devTargetConfigInvalid', { config: undefined }, ['projectConfigInvalid'], opts);
     case 'ok':
       return planConfig(read.config, read.target, opts);
   }
@@ -64,11 +65,13 @@ function planConfig(
     return { kind: 'go', start: { config }, notices };
   }
   const fallback: StartConfig = { config: withoutTarget(config) };
-  if (config.devError !== undefined) return targetStop('devTargetConfigInvalid', fallback, opts);
-  if (config.devImage?.kind !== 'builtin') return targetStop('devTargetNeedsLanguage', fallback, opts);
-  if (opts.skipTarget) return { kind: 'go', start: fallback, notices: [] };
-  if (read === undefined || read.kind === 'dockerfileUnreadable') return targetStop('devTargetDockerfileUnreadable', fallback, opts);
-  if (read.kind === 'configInvalid') return targetStop('devTargetConfigInvalid', fallback, opts);
+  // What a file without dev.target would warn of: its unknown keys, and a dev error other than the target's own.
+  const skipped: StartNotice[] = [...notices, ...(fallback.config?.devError === undefined ? [] : ['projectConfigDevInvalid' as const])];
+  if (config.devError !== undefined) return targetStop('devTargetConfigInvalid', fallback, skipped, opts);
+  if (config.devImage?.kind !== 'builtin') return targetStop('devTargetNeedsLanguage', fallback, skipped, opts);
+  if (opts.skipTarget) return { kind: 'go', start: fallback, notices: skipped };
+  if (read === undefined || read.kind === 'dockerfileUnreadable') return targetStop('devTargetDockerfileUnreadable', fallback, skipped, opts);
+  if (read.kind === 'configInvalid') return targetStop('devTargetConfigInvalid', fallback, skipped, opts);
   return {
     kind: 'go',
     start: { config: fallback.config, target: { lang: config.devImage.lang, target: read.target, dockerfile: read.dockerfile } },
@@ -76,8 +79,8 @@ function planConfig(
   };
 }
 
-function targetStop(id: DevTargetStopId, fallback: StartConfig, opts: { skipTarget: boolean }): StartPlan {
-  return opts.skipTarget ? { kind: 'go', start: fallback, notices: [] } : { kind: 'stop', id, fallback };
+function targetStop(id: DevTargetStopId, fallback: StartConfig, skipped: StartNotice[], opts: { skipTarget: boolean }): StartPlan {
+  return opts.skipTarget ? { kind: 'go', start: fallback, notices: skipped } : { kind: 'stop', id, fallback };
 }
 
 /**
