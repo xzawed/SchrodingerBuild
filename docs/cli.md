@@ -22,7 +22,7 @@ sbuild --version
 
 ## `schrodinger.yml`의 `targets`
 
-편집기는 이 절을 읽지 않는다(`docs/extension.md`). CLI는 엄격하게 검사한다. 모르는 키는 오류이고, 오류는 키 경로만 말하고 값은 말하지 않는다.
+편집기는 `dev.target`이 가리키는 대상 하나만 읽는다(`docs/extension.md` "대상의 빌드 환경으로 편집기 컨테이너"). 그 대상의 빌드 환경 이미지는 CLI와 같은 태그라, CLI와 편집기가 나눠 쓴다. `--rebuild-env`로 새로 만들면 편집기의 다음 시작도 그것을 쓴다(편집기 덧층은 환경 이미지 ID마다 따로 만든다). CLI는 엄격하게 검사한다. 모르는 키는 오류이고, 오류는 키 경로만 말하고 값은 말하지 않는다.
 
 ```yaml
 targets:

@@ -38,6 +38,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 |---|---|
 | 보호된 프로젝트에 연결 | 로컬 창에서만 실행한다. 서버 주소와 프로젝트 ID(UUID)를 받아 이 클론의 `.git/config`에 적는다. 저장소 암호문의 프로젝트 ID가 다르면 거부한다. 컨테이너 창에서는 "이미 편집 중입니다." |
 | 편집 시작 | 로컬 창에서만 실행한다. 아래 흐름. 컨테이너 창에서는 "이미 편집 중입니다." |
+| 대상 환경 없이 편집 시작 | 편집 시작과 같고, 그 시작만 `schrodinger.yml`의 `dev.target`을 건너뛴다(아래 "대상의 빌드 환경으로 편집기 컨테이너"). 고른 것을 기억하지 않는다 |
 | 편집 종료 | 컨테이너 창에서는 저장할 수 있는 편집기를 저장하고, 나머지는 임시본으로 남기고, 세션을 끝낸 뒤 암호문 보기로 돌아간다. 로컬 창에서는 이 클론의 남은 컨테이너를 지운다. 다른 창이 붙어 있을 수 있으면 먼저 `끝내기` 확인을 받는다(그 창의 저장하지 않은 편집은 임시본 없이 사라진다) |
 | 로그아웃 | 컨테이너 창이 아니면 이 클론의 편집 세션 토큰을 지운다. 서버 주소가 유효하면 서버 세션도 끝낸다. 프로젝트·클론이 없거나 토큰이 없으면 "로그아웃할 편집 세션이 없습니다." 컨테이너 창에서는 편집 종료와 같다 |
 | 저장소 재암호화 | 컨테이너 창에서 실행한다. 아래 "저장소 재암호화". 그 밖의 창에서는 "편집 중인 컨테이너 창에서 실행하세요." |
@@ -48,7 +49,7 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
 1. 보호된 저장소인지 확인한다(`.git/config`의 프로젝트 ID 또는 저장소의 암호문).
 2. 서버 주소가 없으면 묻는다. 클론 ID를 만들어 `.git/config`에 적는다. 클론 경로와 임시본·보관소·보낼 곳 폴더 경로를 로그인 전에 검사한다(아래 "Docker Desktop 요구 사항").
 3. 이 클론의 편집 세션 토큰이 서버에서 아직 유효하면 그대로 쓴다. 아니면 이메일, 비밀번호, OTP를 받아 로그인하고 편집 세션을 발급받는다. 로그인 토큰은 발급에만 쓰고 바로 폐기한다.
-4. 저장소 루트의 `schrodinger.yml`(암호문)이 있으면 메모리에서 복호화해 개발 이미지를 정한다. 순서는 `schrodinger.yml` → `.git/config`의 개발 이미지 → 고르게 하기(`go`, `python`, `rust`, `node`, `cpp`, `java`, `csharp`)다. 아래 "`schrodinger.yml`".
+4. 저장소 루트의 `schrodinger.yml`(암호문)이 있으면 메모리에서 복호화해 개발 이미지를 정한다. 순서는 `schrodinger.yml` → `.git/config`의 개발 이미지 → 고르게 하기(`go`, `python`, `rust`, `node`, `cpp`, `java`, `csharp`)다. 아래 "`schrodinger.yml`". `dev.target`이 있으면 그 대상의 빌드 Dockerfile도 풀어, 그 환경에서 편집한다(아래 "대상의 빌드 환경으로 편집기 컨테이너").
 5. 개발 이미지가 없으면 확장에 든 Dockerfile로 만든다(출력 창에 진행이 나온다, 아래 "기본 개발 이미지"). 바꾼 이미지는 받아서 검사한다. 임시본·보관소·보낼 곳 폴더를 만들고 컨테이너를 띄운다. 띄운 컨테이너의 마운트를 확인해, `/repo`와 그 아래 마운트가 모두 읽기 전용이고 `/outbox`가 있을 때만 이어 간다. 아니면 컨테이너를 지우고 멈춘다(아래 "컨테이너 실행 조건과 이유"). 그 뒤 편집기 설정(아래 "컨테이너 안 편집기 설정")을 쓴다.
 6. 창을 컨테이너 연결 창으로 바꾼다. 컨테이너 창이 키를 다시 받아 작업 공간 확장에 넘기고, 작업 공간 확장이 `/repo`의 암호문을 `/workspace`에 복호화한다. 그다음 보관한 무시 파일과 임시본을 되살린다.
 
@@ -344,16 +345,17 @@ ignoredVault:
 | 키 | 값 |
 |---|---|
 | `devImage` | 문자열. `go`, `python`, `rust`, `node`, `cpp`, `java`, `csharp`는 기본 이미지. 그 밖에는 Docker 이미지 참조(255자 이하, `-`로 시작할 수 없음, 소문자 저장소 이름, 태그나 `@sha256:` 다이제스트 가능). `rust`는 M3-B부터 기본 이미지다. 전에는 이미지 참조로 읽혔지만, 그 이미지에는 개발 이미지 라벨이 없어 시작하지 못했다. `node`도 M5-B1부터 기본 이미지다(전에는 Docker Hub의 `node` 이미지 참조로 읽혀 같은 이유로 시작하지 못했다). `cpp`는 M5-B2부터, `java`는 M5-B3부터, `csharp`는 M5-B4부터 기본 이미지다 |
-| `dev.target` | 대상 이름(`targets`의 키와 같은 규칙: 소문자·숫자·하이픈, 1–32자, 하이픈으로 시작하지 않음). M13 Task 3부터 파서가 읽는다. 그 대상의 빌드 Dockerfile로 편집기 컨테이너를 띄우는 것은 M13에서 더한다(설계 `docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`). 그때까지 편집기는 이 값을 쓰지 않고, 올바른 값이 있으면 "schrodinger.yml의 dev.target은 이 버전에서 아직 쓰지 않아 대상 환경 없이 시작합니다"를 띄운다(이름은 넣지 않는다) |
+| `dev.target` | 대상 이름(`targets`의 키와 같은 규칙: 소문자·숫자·하이픈, 1–32자, 하이픈으로 시작하지 않음). 그 대상의 빌드 Dockerfile로 만든 환경에서 편집한다. `devImage`가 언어여야 한다. 아래 "대상의 빌드 환경으로 편집기 컨테이너" |
 | `dev.memory` | `/workspace` tmpfs 크기. `<수><k\|m\|g>`(대소문자 무관, 1024배), 64 MiB 이상 64 GiB 이하. 없으면 2 GiB다. `/root`(2 GiB)와 `/tmp`(1 GiB)는 바꾸지 않는다 |
 | `dev.caches` | 받은 의존성 캐시의 이름 목록. `go-modules`(`/root/go/pkg/mod`), `pip`(`/root/.cache/pip`), `cargo-registry`(`/root/.cargo/registry`), `cargo-git`(`/root/.cargo/git`), `maven`(`/root/.m2/repository/cached`), `nuget`(`/root/.local/share/NuGet/http-cache`)만 쓴다. 경로는 받지 않는다. 중복은 오류다. `maven`과 `nuget`이 받은 것만 담는 이유와 한계는 아래 "컨테이너 실행 조건과 이유"의 의존성 캐시 볼륨 |
 | `ignoredVault.exclude` | 문자열 목록, 최대 100개. 앞뒤 공백과 끝의 `/`는 뗀다. `/`로 시작, 역슬래시, `..`·빈 조각, 255자 초과는 오류 |
-| `targets` | 편집기는 읽지 않는다. `sbuild` CLI가 읽는다(`docs/cli.md`) |
+| `targets` | `sbuild` CLI가 읽는다(`docs/cli.md`). 편집기는 `dev.target`이 가리키는 대상 하나만 CLI와 같은 규칙으로 읽는다 |
 
 - 파일은 64KiB 이하여야 한다. YAML 별칭(`*`)과 중복 키는 오류다.
-- 틀린 파일이면 "schrodinger.yml이 올바르지 않아(<항목>) 기본 설정으로 시작합니다"를 띄우고 기본 설정으로 시작한다. 복호화하지 못하면 "읽지 못해" 안내를 띄우고 기본 설정으로 시작한다.
-- 그 파일의 키 버전을 물을 때 답이 400·404·410이면 키를 못 받은 것으로 보고, 읽지 못한 경우와 같이 기본 설정으로 계속한다. 그 요청의 다른 오류나 현재 키를 받지 못하면 편집 시작을 멈춘다(`packages/ext-ui/src/local-window.ts`의 `readHostProjectConfig`).
-- `dev` 절이 틀리면(모르는 키, 틀린 크기, 모르는 캐시 이름, 중복) "schrodinger.yml의 dev 절이 올바르지 않아(<항목>) dev 설정 없이 시작합니다"를 띄운다. `dev`만 버리고 `devImage`와 `ignoredVault`는 그대로 쓴다. `dev` 아래의 모르는 키는 오타가 조용히 기본값이 되지 않도록 오류로 본다. `dev.target`만 틀리면(이름 규칙에 맞지 않거나 값이 없음) "…(dev.target) dev.target 없이 시작합니다"를 띄우고, `dev.memory`·`dev.caches`는 그대로 쓴다.
+- 복호화하지 못하거나(`projectConfigUnreadable`) YAML이 깨졌거나 크기를 넘어 뿌리를 읽지 못하면(`projectConfigInvalid`의 `yaml`, `root`, `size`) `dev.target`이 있는지 알 수 없다. 그래서 "schrodinger.yml을 읽지 못해(<항목>) 편집을 시작하지 않습니다"를 모달로 띄우고 멈춘다. 단추 "이번만 기본 설정으로 열기"를 누르면 파일이 없을 때처럼 `.git/config`의 개발 이미지나 고르기 창으로 이어 간다. 파일을 고칠 창을 열 수 있게 하려는 것이다. 고른 것은 기억하지 않는다(M13 설계 L12. 전에는 경고하고 기본 설정으로 열었다).
+- 뿌리는 읽었지만 맨 위 항목이 틀리면(`devImage`, `ignoredVault`) "schrodinger.yml이 올바르지 않아(<항목>) 기본 설정으로 시작합니다"를 띄우고 기본 설정으로 시작한다. 파일에 `dev.target`이 있으면 대신 `devTargetConfigInvalid`로 멈춘다.
+- 그 파일의 키 버전을 물을 때 답이 400·404·410이면 키를 못 받은 것으로 보고, 읽지 못한 경우와 같이 멈춘다. 그 요청의 다른 오류나 현재 키를 받지 못하면 단추 없이 편집 시작을 멈춘다(`packages/ext-ui/src/local-window.ts`의 `readHostProjectConfig`).
+- `dev` 절이 틀리면(모르는 키, 틀린 크기, 모르는 캐시 이름, 중복) "schrodinger.yml의 dev 절이 올바르지 않아(<항목>) dev 설정 없이 시작합니다"를 띄운다. `dev`만 버리고 `devImage`와 `ignoredVault`는 그대로 쓴다. `dev` 아래의 모르는 키는 오타가 조용히 기본값이 되지 않도록 오류로 본다. `dev`에 `target` 키가 있으면 `dev`의 어떤 오류든 경고 대신 `devTargetConfigInvalid`로 멈춘다. `dev.trget` 같은 오타는 모르는 키라 위의 경고다.
 - 맨 위의 모르는 키는 무시하고 개수만 알린다.
 - 이 파일의 값은 UI 확장 로그에 남지 않는다.
 
@@ -402,6 +404,95 @@ FROM sbuild-dev-go:0.2.1
 - 진입점은 고정이다. 모든 이미지를 `/usr/bin/tini -- /usr/local/bin/sbuild-watch`, 사용자 `0:0`, `SBUILD_ALIVE_TIMEOUT_SEC=290`으로 실행한다. 이미지의 `ENTRYPOINT`·`CMD`·`USER`는 쓰이지 않는다. 두 파일이 없으면 컨테이너가 시작하지 않는다.
 - 이 조건은 실수로 감시 프로세스가 꺼지는 것을 막을 뿐이다. 이미지 작성자가 `sbuild-watch`나 `tini` 파일 자체를 바꾼 이미지는 막지 못한다. 바꾼 이미지는 멤버가 고르는 신뢰할 입력이다.
 - 이미지 이름은 UI 확장 로그에 "custom image"로만 적는다. 다만 이 PC의 Docker 이미지 목록과 `docker image inspect`에는 남는다.
+
+## 대상의 빌드 환경으로 편집기 컨테이너
+
+`schrodinger.yml`의 `dev.target`에 `targets`의 대상 이름을 쓰면, 그 대상의 빌드 Dockerfile(`build.dockerfile`)로 만든 환경에서 편집한다. `sbuild build`가 빌드하는 환경과 같은 도구로 언어 서버와 디버거가 돈다(M13, 설계 `docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`).
+
+```yaml
+devImage: cpp          # dev.target이 있으면 언어여야 한다(언어 확장 묶음과 라벨 io.sbuild.lang)
+dev:
+  target: api          # 이 대상의 build.dockerfile로 편집기 컨테이너를 띄운다
+  memory: 4g           # 그대로 /workspace tmpfs 크기
+targets:
+  api:
+    dir: services/api
+    build:
+      dockerfile: build.Dockerfile
+      caches: [/cache/deps]   # 편집기에서는 tmpfs로 붙는다
+      # command, artifacts 등은 CLI와 같다
+    run:
+      dockerfile: run.Dockerfile
+      command: [./api]
+```
+
+- **언어:** `devImage`가 `go`, `python`, `rust`, `node`, `cpp`, `java`, `csharp` 가운데 하나여야 한다. 이미지 참조이거나 없으면 멈춘다. `.git/config`의 개발 이미지와 고르기 창은 쓰지 않는다.
+- **고른 대상만 본다:** 편집기는 `dev.target`이 가리키는 대상 하나를 CLI와 같은 규칙으로 끝까지 검사한다. 다른 대상은 보지 않는다. 고른 대상에 이 `sbuild-ui`가 모르는 키(더 새 CLI의 기능)가 있으면 멈춘다.
+- **빌드 Dockerfile:** `<dir>/<build.dockerfile>`(`dir`이 비면 그 이름만)을 같은 세션 키로 메모리에서 푼다. 1 MiB 이하만 읽는다. 평문은 `docker build`의 표준입력으로만 나간다.
+
+### 흐름
+
+편집 시작의 개발 이미지 단계가 아래로 바뀐다. 진행 알림에는 고정 문구만 나오고, 취소 단추로 이미지 빌드를 끝낼 수 있다.
+
+1. **쓰기 가능한 경로(tmpfs):** 아래 "tmpfs"의 겹침을 본다. 겹치면 이미지를 만들기 전에 멈춘다.
+2. **환경 이미지:** CLI와 같은 태그(`sbuild-env-<프로젝트 ID 앞 8자>:<Dockerfile 해시 12자>`)와 라벨로 `docker build -`를 부른다(표준입력, 빌드 컨텍스트 없음). 같은 태그가 있으면 다시 만들지 않는다. CLI가 만든 것도 그대로 쓴다. 빌드 출력은 보이지 않는다. 상한은 30분이다. `sbuild.containerProxy`가 있으면 프록시 빌드 인자를 더한다(태그는 같다).
+3. 환경 이미지가 `ONBUILD`를 선언하면 멈춘다. 다음 단계의 빌드가 그것을 실행하기 때문이다.
+4. **덧층:** 확장에 든 `images/dev-target/Dockerfile`로 환경 이미지 위에 `tini`(Debian 꾸러미의 정적 바이너리, 아키텍처별 SHA-256 고정), 감시 `sbuild-watch`, `/etc/profile.d/sbuild-path.sh`, `/run/sbuild`·`/repo`·`/workspace` 폴더, 라벨(`io.sbuild.dev-image=1`, `io.sbuild.lang`)을 얹는다. 사용자 이미지 안에서는 아무것도 실행하지 않는다(`RUN` 없음). 확인한 환경 이미지의 ID에 임시 이름(`sbuild-envpin-*`)을 붙여 그것으로 빌드하고, 성공·실패·취소 모두 그 이름을 지운다. 태그는 `sbuild-devenv-<프로젝트 ID 앞 8자>:<해시 12자>`이다. 해시에는 환경 이미지 ID, 언어, 덧층 파일 셋이 들어간다. 같은 태그가 있으면 다시 만들지 않는다. 덧층의 층이 환경 이미지의 층으로 시작하지 않으면 그 태그를 지우고 멈춘다. 상한은 10분이다.
+5. **검사 컨테이너:** 덧층 이미지로 네트워크와 마운트 없이 고정 스크립트를 돌린다(`--read-only`, seccomp, 상한 60초). 대상의 `build.caches`·`build.writable` 경로는 표준입력으로만 받는다. 아래를 본다.
+   - `/bin/sh`가 있는지
+   - glibc 2.28 이상인지(musl, 곧 Alpine은 쓸 수 없다)
+   - 편집기 서버와 sbuild가 쓰는 도구가 고정 `PATH`에 있는지: `libstdc++`, `ls`, `cat`, `date`, `tr`, `cut`, `rm`, `mkdir`, `touch`, `bash`, `base64`, `flock`, `uname`, `nohup`, `chmod`, `dirname`, `sed`, `mktemp`, `cp`, `mv`, `tar`, `gzip`, `stat`, `grep`, `sleep`, `timeout`, `head`
+   - 각 경로가 이미지 안에서 링크를 지나지 않는지, 이미 내용이 있는지
+6. 덧층 이미지의 정보를 "바꾼 개발 이미지"와 같은 규칙으로 본다(라벨, `VOLUME`, `SBUILD_` 환경 변수, 로더 변수). 로더 변수를 볼 때 대상의 tmpfs 경로도 쓸 수 있는 곳으로 친다.
+7. 덧층 이미지를 ID로 띄운다. 진입점은 다른 이미지와 같이 `/usr/bin/tini -- /usr/local/bin/sbuild-watch`다. 그 뒤(데이터 폴더, 캐시 볼륨, 마운트 확인, 편집기 설정, 확장 설치, 끝내기)는 기본 이미지와 같다.
+
+UI 확장 로그에는 단계, 이유 코드(예: `probe musl`), tmpfs 개수만 적는다. 대상 이름, 경로, Dockerfile 줄, 빌드 출력은 적지 않는다.
+
+### tmpfs
+
+- 루트가 읽기 전용이라, 빌드 Dockerfile이 `ENV CARGO_HOME=/cache/cargo`처럼 캐시 경로를 쓰면 그 경로가 없을 때 도구가 실패한다. 그래서 고른 대상의 `build.caches`와 `build.writable` 경로마다 `--tmpfs <경로>:exec,size=2g`를 붙인다. 2g는 상한이지 예약이 아니다.
+- CLI의 캐시 볼륨(`sbuild-cache-*`)은 붙이지 않는다. 편집기 세션이 몇 시간 동안 쓴 컴파일 산출물이나 색인이 디스크에 남지 않게 하려는 것이다. 그래서 세션마다 의존성을 다시 받고, 받은 만큼 Docker VM 메모리를 쓴다.
+- 경로가 아래와 같거나, 그 아래이거나, 그 위면 멈춘다(`devTargetMountClash`).
+  - 편집기의 마운트: `/workspace`, `/repo`, `/drafts`, `/ignored`, `/outbox`, `/import`, `/run/sbuild`, `/root/.cursor-server`, `/root/.vscode-server`, 고른 `dev.caches`의 경로
+  - 시스템 폴더: `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/usr`, `/etc`, `/proc`, `/sys`, `/dev`, `/run`, `/boot`
+- `/root`·`/tmp` 자체나 그 위도 멈춘다. 그 아래 경로는 이미 tmpfs라 더 붙이지 않는다(그 상한을 나눠 쓴다). 같은 경로는 한 번만 붙인다.
+- `dev.caches`의 디스크 볼륨은 지금처럼 고정 경로에 붙는다. 이미지의 `ENV`가 다른 경로를 쓰면 그 캐시는 쓰이지 않는다.
+
+### 멈출 때와 "대상 환경 없이 열기"
+
+멈추면 까닭과 단추 "이번만 대상 환경 없이 열기"를 모달로 띄운다. 누르면 그 시작만 `dev.target`이 없는 것처럼 이미지를 고르고 이어 간다. 다시 로그인하지 않는다. `devImage`가 언어면 그 기본 이미지이고, `dev`의 다른 값은 올바를 때만 쓴다. 고른 것은 기억하지 않으므로 다음 시작은 다시 대상으로 시도한다. 빌드 Dockerfile과 `schrodinger.yml`은 암호문이라 편집기 창에서만 고칠 수 있다. 그래서 고칠 창을 이 단추로 연다. 이미 만든 환경·덧층 이미지는 그대로 둔다.
+
+| 알림 ID | 언제 |
+|---|---|
+| `devTargetConfigInvalid` | `dev.target`이 있는데 파일, `dev`, 고른 대상이 올바르지 않거나 대상이 없음. 터미널의 `sbuild build`로 `targets`를 확인할 수 있다 |
+| `devTargetNeedsLanguage` | `devImage`가 이미지 참조이거나 없음 |
+| `devTargetDockerfileUnreadable` | 빌드 Dockerfile이 없거나 풀리지 않거나 1 MiB를 넘음 |
+| `devTargetBuildFailed` | 환경 이미지 빌드의 실패, 시간 초과, 취소. 터미널에서 `sbuild build`를 실행하면 같은 Dockerfile의 빌드 출력을 볼 수 있다. `sbuild.containerProxy`가 있으면, `sbuild build`는 그 설정을 쓰지 않아 다른 까닭으로 실패할 수 있다고 덧붙인다 |
+| `devTargetOverlayFailed` | 덧층 빌드의 실패, 시간 초과, 취소, 확인한 층 위가 아님 |
+| `devTargetUnsupported` | 검사가 멈춤(`/bin/sh` 없음, musl, 오래된 glibc, 없는 도구). 문구에는 고정 설명과 도구 이름만 넣는다 |
+| `devTargetHiddenContent` | 경로에 이미지 내용이 있음. tmpfs가 그것을 가린다 |
+| `devTargetRejected` | 환경 이미지의 `ONBUILD`, 덧층 이미지의 `VOLUME`·`SBUILD_` 환경 변수·로더 변수 |
+| `devTargetMountClash` | 위 "tmpfs"의 겹침, 경로가 이미지 안의 링크를 지남 |
+
+- 경로는 `build.caches[1]`처럼 키 위치로만 가리킨다. 대상 이름과 경로는 알림에 넣지 않는다.
+- 검사를 통과했지만 띄운 뒤 그 이미지에서 편집기가 돌지 않으면 알림이 없다. 그때는 명령 "SchrodingerBuild: 대상 환경 없이 편집 시작"으로 연다. 이 명령은 편집 시작과 같은 흐름이고, `dev.target`이 없는 파일과 같은 경고를 낸다.
+
+### 한계
+
+- musl(Alpine) 이미지는 쓸 수 없다. `examples/`의 Alpine 빌드 Dockerfile도 마찬가지다. 편집기용으로는 glibc 베이스로 바꾼다.
+- 편집기에서는 환경 이미지의 빌드 출력을 볼 수 없다. `sbuild build`로 본다. 덧층과 검사의 실패는 고정 코드로만 안다.
+- 디버거, 언어 서버의 바이너리, Rust 표준 라이브러리 소스는 빌드 이미지에 있어야 한다. 그래서 빌드 환경에 편집용 도구가 들어간다.
+- 환경 이미지를 만들면 빌드 Dockerfile의 `RUN`이 Docker 데몬에서 root로 돈다. CLI와 같다. 빌드 Dockerfile은 바꾼 이미지처럼 멤버가 고르는 신뢰할 입력이다.
+- 검사는 도구를 고정 `PATH`(`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`)로 찾는다. 도구를 표준 폴더 밖에만 둔 이미지(Nix 등)는 편집기가 붙을 수 있어도 멈춘다.
+- 덧층을 빌드하는 동안 에디터가 죽으면 임시 이름 `sbuild-envpin-*`가 남는다. `docker image rm <이름>`으로 지운다.
+- 옛 환경·덧층 태그가 남는다. 라벨 `io.sbuild.project`로 골라 지운다.
+- 환경 태그는 Dockerfile 해시라, 태그로 쓴 베이스가 레지스트리에서 바뀌어도 다시 만들지 않는다. `sbuild build --rebuild-env`로 새로 만들면 편집기도 따라간다. 베이스는 다이제스트로 고정하기를 권한다.
+- 같은 태그를 두 창이나 CLI가 함께 만들면 마지막 것이 태그를 갖는다. 덧층은 확인한 ID 위에 얹는다.
+- 편집기 컨테이너가 도는 동안 `docker inspect`에 환경 이미지의 `ENV`와 `build.caches`·`writable` 경로가 보인다.
+- 빌드 Dockerfile이 `build.caches` 경로에 무언가를 미리 넣었으면(예: `CARGO_HOME` 아래 `cargo install`) 편집기에서는 쓸 수 없다(`devTargetHiddenContent`).
+- `build.caches`·`writable`이 시스템 폴더 아래면(예: 공식 `rust` 이미지의 `/usr/local/cargo`) CLI에서는 되지만 편집기에서는 멈춘다. 캐시 경로를 `/cache/…`처럼 시스템 밖으로 옮기고 이미지의 `ENV`를 맞춘다.
+- 빌드 Dockerfile이 `ARG HTTP_PROXY` 등을 선언하면 편집기가 준 프록시 값이 그 환경 이미지의 기록에 남는다. 값은 비밀이 아니다.
+- `dev.target`을 모르는 옛 `sbuild-ui`는 `dev` 전체(`memory`, `caches` 포함)를 버리고 경고한 뒤 `devImage`의 기본 이미지로 연다. `sbuild-ui`와 CLI를 같은 릴리스로 맞춘다.
 
 ## 설정
 

@@ -87,6 +87,21 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 - Docker 가상 머신의 스왑과 실행 중 메모리는 위협 모델 밖이다(L2).
 - 대상 이름, 소스 파일 이름, 표식은 컨테이너 이름·라벨·마운트와 봉인 파일 바이트에 없다(실측 R1·R4).
 
+## M13 대상의 빌드 환경으로 편집기 컨테이너
+
+`schrodinger.yml`의 `dev.target`이 있으면 편집기도 그 대상의 빌드 환경 이미지를 만든다(`docs/extension.md` "대상의 빌드 환경으로 편집기 컨테이너"). 빌드 Dockerfile의 평문은 편집기 메모리와 `docker build`의 표준입력에만 있다. 설계는 `docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`이고(5.10), 근거 열의 L은 그 8장의 한계 번호다.
+
+| 위치 | 들어가는 것 | 근거 |
+|---|---|---|
+| 환경 이미지 `sbuild-env-*`의 설정과 기록, BuildKit 빌드 기록 | 위 "M3-A 봉인 빌드와 실행"과 같다(빌드 Dockerfile의 명령, BuildKit 기록의 전문 base64). 편집기가 만들었으면 기록에 프록시 빌드 인자(`sbuild.containerProxy`의 값, 비밀 아님)가 더 있다 | M3-A L4 그대로. 이제 편집기도 만든다. L16 |
+| 덧층 이미지 `sbuild-devenv-<프로젝트 8자>:<해시 12자>` | 공개 덧층 문장(`images/dev-target/Dockerfile`), 라벨(프로젝트 ID, 언어). 아래 층은 환경 이미지다 | 새 평문 없음 |
+| 도는 동안의 편집기 컨테이너 설정(`docker inspect`) | 환경 이미지의 `ENV`·`WORKDIR` 등, `build.caches`·`writable` 경로(tmpfs) | L11. 바꾼 개발 이미지의 `ENV`와 같은 종류다. `--rm`이라 끝나면 지워진다 |
+| 검사 컨테이너 | 고정 스크립트, 라벨. 경로는 표준입력으로만 받는다 | `--rm`, 수 초 |
+| 편집기 출력 창, UI 확장 로그, 알림 | 고정 문구, 개수, 이유 코드, 고정 도구 이름, `build.caches[N]` 꼴의 키 위치 | 대상 이름, 경로, Dockerfile 줄, 빌드 출력은 넣지 않는다 |
+
+- 서버에는 새로 가는 것이 없다. 편집 세션 토큰과 키 요청은 지금과 같다.
+- 덧층 빌드 중 에디터가 죽으면 임시 이름 `sbuild-envpin-*`가 남는다. 이름과 라벨뿐이고 새 평문은 없다.
+
 ## M12 시험 리포트
 
 `sbuild test`(`docs/cli.md`)는 `sbuild build`처럼 소스를 tmpfs 볼륨에 풀고 시험을 돌린 뒤, `test.reports`로 고른 파일만 출력 폴더에 평문으로 꺼낸다. 위 "수용된 위치"의 두 줄이 그것이다. Docker 쪽에 남는 것은 위 "M3-A 봉인 빌드와 실행"과 같다(환경 이미지, 빌드 기록, 캐시 볼륨, 도는 동안의 컨테이너 설정). 설계는 `docs/superpowers/specs/2026-12-17-m12-sbuild-test-design.md`이고, 근거 열의 L은 그 8장의 한계 번호다.

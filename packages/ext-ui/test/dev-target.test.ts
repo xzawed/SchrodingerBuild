@@ -5,7 +5,10 @@ import { planStart, type StartPlan } from '../src/dev-target.js';
 import { DEV_TARGET_STOP_IDS, devTargetStopText, type StopTextId } from '../src/dev-target-notices.js';
 import { planTargetTmpfs } from '../src/container.js';
 import type { HostConfigRead, TargetRead } from '../src/project-config-host.js';
+import { BUILTIN_DEFAULTS } from '../src/dev-queue.js';
 import { BUTTONS, MESSAGE_IDS } from '../src/prompt-ids.js';
+import { prepareTargetImage, type TargetImageDeps } from '../src/target-start.js';
+import manifest from '../package.json';
 
 const TARGETS = `
 targets:
@@ -283,5 +286,77 @@ describe('prompt ids', () => {
     for (const id of ['projectConfigUnreadable', 'projectConfigInvalid'] as const) {
       expect(BUTTONS[id]).toEqual({ open: '이번만 기본 설정으로 열기' });
     }
+  });
+
+  // M13 Task 9: the start shows each stop as a modal with its one button; the dev harness dismisses it by default.
+  test('every stop the start flow can show has its button', async () => {
+    const seen = new Set<string>();
+    const reads: HostConfigRead[] = [
+      { kind: 'unreadable' },
+      { kind: 'invalid', field: 'yaml', devTargetDeclared: false },
+      { kind: 'invalid', field: 'devImage', devTargetDeclared: true },
+      ok(`devImage: cpp\ndev:\n  target: api\n  memory: lots\n${TARGETS}`, GOOD_TARGET),
+      ok(`dev:\n  target: api\n${TARGETS}`, GOOD_TARGET),
+      ok(WITH_TARGET, { kind: 'dockerfileUnreadable' }),
+      ok(WITH_TARGET, { kind: 'configInvalid' }),
+      ok(WITH_TARGET),
+    ];
+    for (const read of reads) seen.add(stop(planStart(read, { skipTarget: false })).id);
+
+    const ENV = `sha256:${'a'.repeat(64)}`;
+    const OVERLAY = `sha256:${'b'.repeat(64)}`;
+    const base: TargetImageDeps = {
+      buildEnv: async () => ({ kind: 'ok', id: ENV, built: false }),
+      facts: async (ref) => ({ id: ref, dev: ref === OVERLAY, lang: ref === OVERLAY ? 'cpp' : undefined, volumes: 0, sbuildEnv: 0, onBuild: 0, loader: {} }),
+      imageId: async () => undefined,
+      recipeHash: async () => 'c'.repeat(64),
+      overlayOnEnv: async () => true,
+      buildOverlay: async () => ({ kind: 'ok', id: OVERLAY }),
+      removeImage: async () => {},
+      runProbe: async () => ({ kind: 'ok' }),
+    };
+    const failures: Array<Partial<TargetImageDeps>> = [
+      { buildEnv: async () => ({ kind: 'failed' }) },
+      { buildOverlay: async () => ({ kind: 'failed' }) },
+      { runProbe: async () => ({ kind: 'stop', codes: ['musl'] }) },
+      { runProbe: async () => ({ kind: 'stop', codes: ['hidden:0'] }) },
+      { runProbe: async () => ({ kind: 'stop', codes: ['link:0'] }) },
+      { facts: async () => undefined },
+      { facts: async (ref) => ({ id: ref, dev: false, lang: undefined, volumes: 0, sbuildEnv: 0, onBuild: 1, loader: {} }) },
+    ];
+    const target = parseTarget(TARGETS, 'api');
+    for (const failure of failures) {
+      const r = await prepareTargetImage(
+        { ...base, ...failure },
+        {
+          projectId: '5b0d1d6e-4567-49ab-8def-0123456789ab',
+          cloneId: '01234567-89ab-4cde-8f01-23456789abcd',
+          lang: 'cpp',
+          target,
+          dockerfile: 'FROM debian\n',
+          devCaches: [],
+          imagesDir: 'images',
+          seccompProfile: 'seccomp.json',
+          signal: new AbortController().signal,
+          step: () => {},
+        },
+      );
+      if (r.kind === 'stop') seen.add(r.id);
+    }
+    const clash = planTargetTmpfs({ caches: ['/workspace/x'], writable: [], devCaches: [] });
+    if (clash.kind === 'clash') seen.add('devTargetMountClash');
+
+    expect([...seen].sort()).toEqual([...DEV_TARGET_STOP_IDS, 'projectConfigUnreadable', 'projectConfigInvalid'].sort());
+    for (const id of seen) {
+      expect(MESSAGE_IDS as readonly string[]).toContain(id);
+      expect(Object.keys(BUTTONS[id as StopTextId])).toEqual(['open']);
+      expect(BUILTIN_DEFAULTS[id as StopTextId]).toBe('dismiss');
+    }
+    // The command that skips the target is in the palette (no `when: false`), as the start is.
+    const commands = manifest.contributes.commands.map((c) => c.command);
+    expect(commands).toContain('sbuild.startEditingWithoutTarget');
+    const hidden = manifest.contributes.menus.commandPalette.filter((m) => m.when === 'false').map((m) => m.command);
+    expect(hidden).not.toContain('sbuild.startEditingWithoutTarget');
+    expect(MESSAGE_IDS as readonly string[]).not.toContain('projectConfigDevTargetUnused');
   });
 });
