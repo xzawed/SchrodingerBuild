@@ -182,6 +182,7 @@ export {
   BUILTIN_DEV_IMAGES,
   type BuiltinDevImage,
   DEV_CACHE_NAMES,
+  DEV_TARGET_NAME,
   type DevCacheName,
   type DevConfig,
   type DevConfigField,

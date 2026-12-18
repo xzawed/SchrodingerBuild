@@ -45,6 +45,7 @@ export const MESSAGE_IDS = [
   'unsupportedDataPath',
   'projectConfigInvalid',
   'projectConfigDevInvalid',
+  'projectConfigDevTargetUnused',
   'dotGitUnsupported',
   'devCacheForeign',
   'devCacheFailed',

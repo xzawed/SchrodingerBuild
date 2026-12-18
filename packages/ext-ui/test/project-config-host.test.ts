@@ -53,7 +53,7 @@ test('a file sealed with the active version → ok with its values', async () =>
   const keyFor = keys({ 2: KEY_V2 });
   expect(await read(dir, keyFor)).toEqual({
     kind: 'ok',
-    config: { devImage: { kind: 'builtin', lang: 'python' }, ignoredExclude: ['secrets'], unknownKeys: 1 },
+    config: { devImage: { kind: 'builtin', lang: 'python' }, ignoredExclude: ['secrets'], unknownKeys: 1, devTargetDeclared: false },
   });
   expect(keyFor).toHaveBeenCalledWith(2);
 });
@@ -64,7 +64,12 @@ test('a file sealed with an older version asks keyFor for that version', async (
   const keyFor = keys({ 1: KEY_V1, 2: KEY_V2 });
   expect(await read(dir, keyFor)).toEqual({
     kind: 'ok',
-    config: { devImage: { kind: 'image', ref: 'registry.example.com/team/dev:1' }, ignoredExclude: [], unknownKeys: 0 },
+    config: {
+      devImage: { kind: 'image', ref: 'registry.example.com/team/dev:1' },
+      ignoredExclude: [],
+      unknownKeys: 0,
+      devTargetDeclared: false,
+    },
   });
   expect(keyFor).toHaveBeenCalledTimes(1);
   expect(keyFor).toHaveBeenCalledWith(1);
