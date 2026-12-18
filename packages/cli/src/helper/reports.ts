@@ -3,7 +3,7 @@ import { constants, type Stats } from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { normalizeRelPath } from '@sbuild/crypto';
-import { compileGlob } from '../glob.js';
+import { compileGlob } from '@sbuild/targets/glob';
 import { HelperError } from './errors.js';
 import { removeTreeNoFollow } from './remove.js';
 import type { SourceRecord } from './tree.js';

@@ -6,7 +6,6 @@ import {
   cacheVolumeName,
   DEFAULT_PORT_BIND,
   SECCOMP_FILE,
-  envImageBuildArgs,
   helperRunArgs,
   tmpfsVolumeCreateArgs,
   type GuardMount,
@@ -280,19 +279,6 @@ describe('docker arguments', () => {
       `type=volume,source=sbuild-cache-0f6a1c2e-${hash},target=/cache/cargo,` +
         `volume-label=io.sbuild=1,volume-label=io.sbuild.project=${ids.projectId},volume-label=io.sbuild.kind=cache`,
     );
-  });
-
-  test('the env image builds from stdin with the project label', () => {
-    expect(envImageBuildArgs(BUILD_IMAGE, ids.projectId)).toEqual([
-      'build',
-      '-t',
-      BUILD_IMAGE,
-      '--label',
-      'io.sbuild=1',
-      '--label',
-      `io.sbuild.project=${ids.projectId}`,
-      '-',
-    ]);
   });
 
   test('arguments that break a rule are refused before docker sees them', () => {

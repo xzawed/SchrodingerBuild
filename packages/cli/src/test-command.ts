@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
+import { parseTargets, selectTarget, targetFilePath } from '@sbuild/targets';
 import { UsageError } from './args.js';
 import { assertBinds, failure, HELPER_SETTLE_MS, loginForJob, redeemedKeys, utcStamp } from './build-command.js';
 import { sweep } from './cleanup.js';
@@ -15,7 +16,6 @@ import { helperFailed, reportsMissing, reportsNotSaved, reportsSaved, sessionEnd
 import { COMMIT_BUDGET_MS, COMMIT_RETRY_DELAY_MS, commitReports, recheckReportsDir, resolveReportsDir, sweepPartials } from './report-dir.js';
 import { findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession } from './session.js';
-import { parseTargets, selectTarget } from './targets.js';
 import { GUARD_DEADLINE_S } from './timing.js';
 
 interface TestContext {
@@ -143,8 +143,7 @@ async function runTest(
     const target = selectTarget(parseTargets(config), p.target);
     if (target.test === undefined) throw new UsageError(`대상 ${target.name}에 test 절이 없습니다`);
     const testSection = target.test;
-    const inDir = (rel: string) => (target.dir === '' ? rel : `${target.dir}/${rel}`);
-    const buildDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, inDir(target.build.dockerfile), getKey)).toString('utf8');
+    const buildDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, targetFilePath(target, target.build.dockerfile), getKey)).toString('utf8');
     deps.stderr.write(`시험 대상: ${target.name}\n`);
 
     const volume = await job.createVolume('build', target.build.memoryBytes);

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
+import { parseTargets, selectTarget, targetFilePath, TargetSelectError } from '@sbuild/targets';
 import { UsageError } from './args.js';
 import { sweep } from './cleanup.js';
 import { buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
@@ -12,7 +13,6 @@ import { Cancelled, EXIT, Job, type CommandDeps } from './job.js';
 import { describeError, sessionEnded } from './messages.js';
 import { cloneHead, findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession, PromptCancelled } from './session.js';
-import { parseTargets, selectTarget, TargetSelectError } from './targets.js';
 import { GUARD_DEADLINE_S } from './timing.js';
 
 export { EXIT, type CommandDeps } from './job.js';
@@ -151,9 +151,8 @@ async function runBuild(
     // The configuration is read in memory only (design 5.1: the CLI's only plaintext).
     const config = (await readEncryptedFile(ctx.root, redeemed.nameKey, 'schrodinger.yml', getKey)).toString('utf8');
     const target = selectTarget(parseTargets(config), p.target);
-    const inDir = (rel: string) => (target.dir === '' ? rel : `${target.dir}/${rel}`);
-    const buildDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, inDir(target.build.dockerfile), getKey)).toString('utf8');
-    const runDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, inDir(target.run.dockerfile), getKey)).toString('utf8');
+    const buildDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, targetFilePath(target, target.build.dockerfile), getKey)).toString('utf8');
+    const runDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, targetFilePath(target, target.run.dockerfile), getKey)).toString('utf8');
     const source = await cloneHead(ctx.root);
     deps.stderr.write(`빌드 대상: ${target.name}\n`);
 

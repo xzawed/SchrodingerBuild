@@ -1,5 +1,5 @@
 import { normalizeRelPath } from '@sbuild/crypto';
-import { TARGET_NAME } from '../rules.js';
+import { TARGET_NAME } from '@sbuild/targets/rules';
 import { HelperError, type HelperErrorCode } from './errors.js';
 import { isRunManifest, type RunManifest } from './frame.js';
 

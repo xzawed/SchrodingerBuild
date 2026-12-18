@@ -1,0 +1,41 @@
+import { createHash } from 'node:crypto';
+import { describe, expect, test } from 'vitest';
+import { envImageBuildArgs, envImageTag } from '../src/index.js';
+
+// Moved from the CLI's images.test.ts and docker-args.test.ts (M13 Task 2): the editor builds the same tag with the
+// same arguments (M13 design 5.4).
+const PROJECT = '0f6a1c2e-1111-4222-8333-444455556666';
+const TAG = 'sbuild-env-0f6a1c2e:aaaaaaaaaaaa';
+
+describe('env image', () => {
+  test('the env image tag is the project and a hash of its Dockerfile', () => {
+    const hash = createHash('sha256').update('FROM alpine\n').digest('hex').slice(0, 12);
+    expect(envImageTag(PROJECT, 'FROM alpine\n')).toBe(`sbuild-env-0f6a1c2e:${hash}`);
+  });
+
+  // The CLI reads the Dockerfile with readFile(…, 'utf8') and the editor decodes the bytes it read; both hash the
+  // decoded text, so the same file gives the same tag on either side (a BOM and CRLF included).
+  test('the tag hashes the decoded text', () => {
+    const bytes = Buffer.from('﻿FROM alpine\r\nRUN true\r\n', 'utf8');
+    const a = bytes.toString('utf8');
+    const b = Buffer.from(bytes).toString('utf8');
+    expect(envImageTag(PROJECT, a)).toBe(envImageTag(PROJECT, b));
+    expect(envImageTag(PROJECT, a)).toBe(`sbuild-env-0f6a1c2e:${createHash('sha256').update(a).digest('hex').slice(0, 12)}`);
+    expect(envImageTag(PROJECT, a)).not.toBe(envImageTag(PROJECT, 'FROM alpine\nRUN true\n'));
+  });
+
+  test('the env image builds from stdin with the project label', () => {
+    expect(envImageBuildArgs(TAG, PROJECT)).toEqual(['build', '-t', TAG, '--label', 'io.sbuild=1', '--label', `io.sbuild.project=${PROJECT}`, '-']);
+  });
+
+  test('a tag or project outside their forms is refused before docker sees it', () => {
+    const bad: (() => unknown)[] = [
+      () => envImageBuildArgs('-v', PROJECT),
+      () => envImageBuildArgs('sbuild-dev-cpp:0.2.7', PROJECT),
+      () => envImageBuildArgs('sbuild-env-0f6a1c2e:aaaa', PROJECT),
+      () => envImageBuildArgs(TAG, 'not-a-uuid'),
+      () => envImageBuildArgs(TAG, PROJECT.toUpperCase()),
+    ];
+    for (const call of bad) expect(call).toThrow(TypeError);
+  });
+});

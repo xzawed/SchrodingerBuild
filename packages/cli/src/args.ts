@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
+import { isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS } from '@sbuild/targets';
 import { DEFAULT_PORT_BIND } from './docker-args.js';
-import { isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS } from './rules.js';
 
 /** A command line the CLI cannot read; exit code 2. The message may quote what the user typed. */
 export class UsageError extends Error {

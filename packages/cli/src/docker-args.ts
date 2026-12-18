@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isAbsolute } from 'node:path';
+import { GUARD_DIR, isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS } from '@sbuild/targets';
 import { HELPER_PATHS } from './helper/paths.js';
-import { GUARD_DIR, isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS } from './rules.js';
 import { GUARD_DEADLINE_S, GUARD_GRACE_S } from './timing.js';
 
 // The only place container arguments are made (design 5.8), as M2's runArgs is for the editor.
@@ -20,7 +20,7 @@ export interface JobIds {
 export type GuardMount = { kind: 'bind'; source: string } | { kind: 'volume'; source: string };
 
 export const DEFAULT_PORT_BIND = '127.0.0.1';
-// rules.ts owns GUARD_DIR, so isMountPath keeps every other mount off the guard's target.
+// @sbuild/targets (rules.ts) owns GUARD_DIR, so isMountPath keeps every other mount off the guard's target.
 export const GUARD_PATH = `${GUARD_DIR}/sbuild-guard`;
 const WORK_SRC = `${HELPER_PATHS.work}/src`;
 
@@ -311,11 +311,4 @@ export function appRunArgs(p: {
     HELPER_PATHS.app,
     ...guarded(p.image, p.command),
   ];
-}
-
-/** `docker build -`: the Dockerfile on stdin and no context, so COPY and ADD of local files fail. */
-export function envImageBuildArgs(tag: string, projectId: string): string[] {
-  checkImage(tag);
-  if (!UUID.test(projectId)) throw invalid('project');
-  return ['build', '-t', tag, '--label', 'io.sbuild=1', '--label', `io.sbuild.project=${projectId}`, '-'];
 }

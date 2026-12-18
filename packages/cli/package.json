@@ -33,6 +33,7 @@
     "@sbuild/crypto": "workspace:*",
     "@sbuild/edit-client": "workspace:*",
     "@sbuild/ext-protocol": "workspace:*",
+    "@sbuild/targets": "workspace:*",
     "@types/node": "^22.20.5",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
