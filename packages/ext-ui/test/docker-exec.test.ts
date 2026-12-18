@@ -41,4 +41,6 @@ test("the image test's copies are the extension's values", async () => {
   expect(copies.FIXED_EXEC_ENV).toEqual(FIXED_EXEC_ENV);
   expect(copies.LIVENESS_SCRIPT).toBe(LIVENESS_SCRIPT);
   expect(copies.HOST_FORWARD_CLEANUP_SCRIPT).toBe(HOST_FORWARD_CLEANUP_SCRIPT);
+  const { PROBE_SCRIPT } = await import('../src/target-image.js');
+  expect(copies.PROBE_SCRIPT).toBe(PROBE_SCRIPT);
 });

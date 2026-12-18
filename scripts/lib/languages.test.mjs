@@ -16,8 +16,8 @@ test('LANGS are the ids of the language list, in its order', () => {
   assert.deepEqual(LANGS, source.map((entry) => entry.id));
 });
 
-test('IMAGE_DIRS is common and one dev folder per language', () => {
-  assert.deepEqual(IMAGE_DIRS, ['common', 'dev-go', 'dev-python', 'dev-rust', 'dev-node', 'dev-cpp', 'dev-java', 'dev-csharp']);
+test('IMAGE_DIRS is common, one dev folder per language and the target overlay', () => {
+  assert.deepEqual(IMAGE_DIRS, ['common', 'dev-go', 'dev-python', 'dev-rust', 'dev-node', 'dev-cpp', 'dev-java', 'dev-csharp', 'dev-target']);
 });
 
 test('every image folder exists, and every dev folder has a Dockerfile', () => {

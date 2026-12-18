@@ -1,7 +1,7 @@
 // Copies of the extension's values for test-images.mjs (item 12), which cannot import TypeScript.
 // packages/ext-ui/test/docker-exec.test.ts holds each one equal to its source:
 // FIXED_PATH and FIXED_EXEC_ENV and HOST_FORWARD_CLEANUP_SCRIPT in packages/ext-ui/src/container.ts,
-// LIVENESS_SCRIPT in packages/ext-ui/src/docker.ts.
+// LIVENESS_SCRIPT in packages/ext-ui/src/docker.ts, PROBE_SCRIPT in packages/ext-ui/src/target-image.ts (the M13 target branch).
 
 export const FIXED_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 
@@ -31,4 +31,53 @@ export const HOST_FORWARD_CLEANUP_SCRIPT = [
   '$(socks)',
   'SBUILD_SOCKS',
   'echo "$n $left"',
+].join('\n');
+
+const COMMAND_TOOLS = [
+  'ls', 'cat', 'date', 'tr', 'cut', 'rm', 'mkdir', 'touch',
+  'bash', 'base64', 'flock', 'uname', 'nohup', 'chmod', 'dirname', 'sed', 'mktemp', 'cp', 'mv', 'tar', 'gzip',
+];
+
+export const PROBE_SCRIPT = [
+  'musl=0',
+  'for f in /lib/ld-musl-*.so.1; do if [ -e "$f" ]; then musl=1; fi; done',
+  'if [ "$musl" = 1 ]; then echo musl; else',
+  '  v=',
+  '  for f in /lib64/ld-linux-*.so.2 /lib/ld-linux-*.so.* /lib/*-linux-gnu*/ld-linux-*.so.* /usr/lib/*-linux-gnu*/ld-linux-*.so.*; do',
+  '    if [ ! -e "$f" ]; then continue; fi',
+  '    out=$("$f" --version 2>/dev/null) || continue',
+  // The text before the first line break: the pattern holds a line break itself.
+  '    line=${out%%',
+  '*}',
+  '    v=${line##*version }',
+  '    v=${v%.}',
+  '    break',
+  '  done',
+  '  case "$v" in [0-9]*.[0-9]*) echo "glibc $v" ;; *) echo libc-unknown ;; esac',
+  'fi',
+  's=0',
+  'for f in /lib/libstdc++.so.6 /lib64/libstdc++.so.6 /usr/lib/libstdc++.so.6 /usr/lib64/libstdc++.so.6 /lib/*-linux-gnu*/libstdc++.so.6 /usr/lib/*-linux-gnu*/libstdc++.so.6 /usr/local/lib/libstdc++.so.6 /usr/local/lib64/libstdc++.so.6; do if [ -e "$f" ]; then s=1; fi; done',
+  'if [ "$s" = 0 ]; then echo "missing libstdc++"; fi',
+  `for t in ${COMMAND_TOOLS.join(' ')}; do command -v "$t" >/dev/null 2>&1 || echo "missing $t"; done`,
+  'stat -c %Y / >/dev/null 2>&1 || echo "missing stat"',
+  'if [ "$(echo ab | grep -oE b 2>/dev/null)" != b ]; then echo "missing grep"; fi',
+  'sleep 0.2 2>/dev/null || echo "missing sleep"',
+  'timeout 1 true 2>/dev/null || echo "missing timeout"',
+  'if [ "$(printf \'a\\nb\\n\' | head -n 1 2>/dev/null)" != a ]; then echo "missing head"; fi',
+  'n=0',
+  'while IFS= read -r p; do',
+  '  q=; rest=${p#/}; bad=0',
+  '  while [ -n "$rest" ]; do',
+  '    c=${rest%%/*}; q="$q/$c"',
+  '    if [ -L "$q" ]; then echo "link $n"; bad=1; break; fi',
+  '    case "$rest" in */*) rest=${rest#*/};; *) rest=;; esac',
+  '  done',
+  '  if [ "$bad" = 0 ] && { [ -e "$p" ] || [ -L "$p" ]; }; then',
+  '    if [ -d "$p" ]; then',
+  '      for e in "$p"/* "$p"/.[!.]* "$p"/..?*; do if [ -e "$e" ] || [ -L "$e" ]; then echo "hidden $n"; break; fi; done',
+  '    else echo "hidden $n"; fi',
+  '  fi',
+  '  n=$((n+1))',
+  'done',
+  'echo done',
 ].join('\n');
