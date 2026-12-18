@@ -439,7 +439,8 @@ export const SCENARIOS = {
   E6: { queues: ['queue-06-e6.json'], after: 'cliBroken' },
   E7: { queues: ['queue-07-e7.json'] },
   E8: { queues: ['queue-08-e8.json'] },
-  E9: { queues: ['queue-13-e9-scan.json'], after: 'scan' },
+  // The harness's scan fails on any hit; the driver judges it (hits in the editor's own records are accepted).
+  E9: { queues: ['queue-13-e9-scan.json'], after: 'scan', judged: ['secretScan'] },
   E10: { queues: ['queue-09-e10.json'] },
   E11: { queues: ['queue-10-e11.json'] },
   E12: { queues: ['queue-11-e12.json'], a11y: true },
@@ -583,9 +584,14 @@ async function runQueue(file, ctx) {
     const s = logSummary(readLog(log));
     if (s.invalid !== undefined || s.done !== undefined || stopped || Date.now() > deadline) {
       await m3b('close-editor', '--profile', ctx.profile).catch(() => undefined);
-      const pass = s.invalid === undefined && s.failed.length === 0 && (stopped || s.done?.ok === true);
+      // Steps the scenario's after-hook judges do not fail the queue here (the queue then ends not ok).
+      const judged = new Set(SCENARIOS[ctx.scenario]?.judged ?? []);
+      const own = s.failed.filter((f) => !judged.has(f.slice(f.indexOf(':') + 1)));
+      const doneOk = s.done?.ok === true || (s.done !== undefined && s.failed.length > 0 && own.length === 0);
+      const pass = s.invalid === undefined && own.length === 0 && (stopped || doneOk);
       const failed = s.failed.length > 0 ? ` (${s.failed.join(', ')})` : '';
-      record({ id: `${ctx.scenario} ${file}`, pass, note: `failed ${s.failed.length}${failed}, done ${s.done !== undefined}, stopped ${stopped}` });
+      const byDriver = s.failed.length > own.length ? `, judged by the driver ${s.failed.length - own.length}` : '';
+      record({ id: `${ctx.scenario} ${file}`, pass, note: `failed ${s.failed.length}${failed}${byDriver}, done ${s.done !== undefined}, stopped ${stopped}` });
       if (!pass && writesYaml(file)) say('the queue may have stopped before writing schrodinger.yml back: import a new clone before the next scenario');
       return s;
     }
@@ -846,6 +852,8 @@ async function after(kind, ctx, summaries) {
 
 /** E9 for the Dockerfile canary over every root of E9_ROOTS. The harness canaries are the scan queue's. */
 async function scan(ctx) {
+  const v = harnessScanVerdict(harnessLog(ctx).findLast((e) => e.type === 'step' && e.step === 'secretScan'));
+  record({ id: 'E9 source canaries (harness scan)', pass: v.pass, note: `hits ${v.hits}: in the editor's own records (M3-B D5) ${v.accepted} in ${v.files} files, elsewhere ${v.other}; failed commands ${v.failedCommands}, unreadable ${v.unreadable}` });
   const { scanTree, scanCommand } = await m3a();
   const base = { temp: tmpdir(), localAppData: process.env.LOCALAPPDATA ?? fail('no LOCALAPPDATA'), clone: resolve(ctx.clone) };
   const editor = JSON.parse(readFileSync(join(PROFILES, `${ctx.profile}.json`), 'utf8')).editor;
@@ -881,6 +889,41 @@ async function scan(ctx) {
     }
   }
   record({ id: 'E9 total', pass: hits === 0, note: `hits ${hits}; left out: ${SCAN_EXCLUDED.join(', ')}` });
+}
+
+/**
+ * Where the editor keeps the source canaries by itself (docs/operations/plaintext-locations.md, M3-B D5): test names
+ * in its test results, debug keys in the workspace state DB. Paths as the harness logs them, under the e2e folder.
+ */
+export const D5_STORES = [
+  { value: 'canaryTest', path: /^profiles\/[^/]+-ud\/User\/workspaceStorage\/[0-9a-f]{32}\/testResults\/[^/]+\.json$/ },
+  { value: 'canaryDebug', path: /^profiles\/[^/]+-ud\/User\/workspaceStorage\/[0-9a-f]{32}\/state\.vscdb(\.backup|-wal)?$/ },
+];
+
+/**
+ * E9's verdict on the harness's `secretScan` (the source canaries, which only the harness knows): every hit is in a
+ * D5 store for that canary, in a file's content (not its name), and every command target ran. Hits without a logged
+ * location count as elsewhere.
+ */
+export function harnessScanVerdict(step) {
+  const v = { pass: false, hits: 0, accepted: 0, other: 0, files: 0, unreadable: 0, failedCommands: 0 };
+  if (step === undefined || !Array.isArray(step.targets)) return v;
+  const sum = (hits) => Object.values(hits ?? {}).reduce((a, n) => a + n, 0);
+  for (const t of step.targets) {
+    v.hits += sum(t.hits);
+    v.unreadable += t.unreadable ?? 0;
+    if ('exitCode' in t && t.exitCode !== 0) v.failedCommands++;
+    for (const l of t.locations ?? []) {
+      const d5 = l.name === false && Object.entries(l.hits).every(([k, n]) => n === 0 || D5_STORES.some((s) => s.value === k && s.path.test(l.path)));
+      if (d5 && sum(l.hits) > 0) {
+        v.accepted += sum(l.hits);
+        v.files++;
+      }
+    }
+  }
+  v.other = v.hits - v.accepted;
+  v.pass = v.other === 0 && v.failedCommands === 0;
+  return v;
 }
 
 /**

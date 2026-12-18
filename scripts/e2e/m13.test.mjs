@@ -21,6 +21,7 @@ import {
   withoutToolNotices,
   writesYaml,
   SLOW_RUN,
+  harnessScanVerdict,
   lookMs,
   e12Timely,
   ENV_BUILD_LIMIT_MS,
@@ -212,6 +213,26 @@ test('E4 forgets only the language tools notice records, and opens the bare targ
   const back = steps.findLastIndex((s) => s.step === 'writeFile' && s.path === 'schrodinger.yml');
   assert.ok(bare < starts[1] && back > starts[2]);
   assert.equal(steps.filter((s) => s.step === 'waitFor' && s.condition.kind === 'messageShown').length, 1);
+});
+
+test('E9 accepts a source canary only in the editor store kept for it (M3-B D5)', () => {
+  const ws = 'profiles/m13c-ud/User/workspaceStorage/3c079de10d30831280b824233dc9316d';
+  const hits = (o) => ({ canary: 0, canaryTerminal: 0, canaryTest: 0, canaryDebug: 0, ...o });
+  const step = (locations, extra = []) => ({ targets: [{ label: 'e2e-folder', unreadable: 2, hits: locations.reduce((a, l) => { for (const [k, n] of Object.entries(l.hits)) a[k] += n; return a; }, hits({})), locations }, ...extra] });
+  const results = { path: `${ws}/testResults/27cc0ad4-b9f9-4427-8dfc-70fd551c60a8.json`, hits: hits({ canaryTest: 2 }), name: false };
+  const debugDb = { path: `${ws}/state.vscdb.backup`, hits: hits({ canaryDebug: 1 }), name: false };
+  const ok = harnessScanVerdict(step([results, debugDb], [{ label: 'volume-ext', hits: hits({}), exitCode: 0 }]));
+  assert.deepEqual(ok, { pass: true, hits: 3, accepted: 3, other: 0, files: 2, unreadable: 2, failedCommands: 0 });
+  // The wrong canary for the store, a name hit, another folder, a hit without a location, a failed command.
+  assert.equal(harnessScanVerdict(step([{ ...results, hits: hits({ canary: 1 }) }])).pass, false);
+  assert.equal(harnessScanVerdict(step([{ ...results, hits: hits({ canaryDebug: 1 }) }])).pass, false);
+  assert.equal(harnessScanVerdict(step([{ ...results, name: true }])).pass, false);
+  assert.equal(harnessScanVerdict(step([{ ...results, path: 'm3b/clones/m13c/testResults/a.json' }])).pass, false);
+  assert.equal(harnessScanVerdict(step([{ ...results, path: `${ws}/testResults/sub/a.json` }])).pass, false);
+  assert.equal(harnessScanVerdict({ targets: [{ label: 'clone', hits: hits({ canaryTest: 1 }), locations: [] }] }).pass, false);
+  assert.equal(harnessScanVerdict(step([], [{ label: 'volume-bin', hits: hits({}), exitCode: 1 }])).pass, false);
+  assert.equal(harnessScanVerdict(undefined).pass, false);
+  assert.deepEqual(SCENARIOS.E9.judged, ['secretScan']);
 });
 
 test('E12 watches the RUN of the slow Dockerfile', () => {
