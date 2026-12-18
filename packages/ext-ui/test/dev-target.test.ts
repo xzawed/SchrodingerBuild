@@ -202,7 +202,7 @@ targets:
 
     const texts = [
       ...[...ids].map((id) => devTargetStopText(id, { field: 'yaml' })),
-      ...DEV_TARGET_STOP_IDS.map((id) => devTargetStopText(id, { at, codes: ['shell', 'libc'], proxy: true })),
+      ...DEV_TARGET_STOP_IDS.map((id) => devTargetStopText(id, { at, codes: ['musl', 'missing:bash'], proxy: true })),
     ];
     for (const text of texts) {
       expect(text).not.toContain('secret');
@@ -215,7 +215,7 @@ targets:
       expect(devTargetStopText(id, { at: '/cache/secretpath' })).not.toContain('secretpath');
       expect(devTargetStopText(id, { at: 'targets.secretname.build.caches[0]' })).not.toContain('secretname');
     }
-    expect(devTargetStopText('devTargetUnsupported', { codes: ['shell', 'secret path'] })).not.toContain('secret');
+    expect(devTargetStopText('devTargetUnsupported', { codes: ['musl', 'missing:secret path' as never] })).not.toContain('secret');
   });
 
   test('only the build failure points at sbuild build and the proxy', () => {
@@ -236,7 +236,8 @@ targets:
   });
 
   test('the codes of an unsupported image are listed', () => {
-    expect(devTargetStopText('devTargetUnsupported', { codes: ['shell', 'libc'] })).toContain(': shell, libc.');
+    expect(devTargetStopText('devTargetUnsupported', { codes: ['no-shell', 'missing:tar'] })).toContain(': /bin/sh가 없습니다. 이미지에 없는 도구: tar.');
+    expect(devTargetStopText('devTargetUnsupported', { codes: ['hidden:0'] })).not.toContain(':');
     expect(devTargetStopText('devTargetUnsupported')).not.toContain(':');
   });
 

@@ -6,5 +6,8 @@ import { readFileSync } from 'node:fs';
 export const LANGUAGES = JSON.parse(readFileSync(new URL('../../packages/ext-protocol/src/languages.json', import.meta.url), 'utf8'));
 /** Language ids, in the list's order. */
 export const LANGS = LANGUAGES.map((entry) => entry.id);
-/** Folders under images/ the extension ships: the shared files, then one dev image per language. */
-export const IMAGE_DIRS = ['common', ...LANGS.map((id) => `dev-${id}`)];
+/**
+ * Folders under images/ the extension ships: the shared files, one dev image per language, then the overlay that makes a
+ * target's build environment an editor container (M13 design 5.5).
+ */
+export const IMAGE_DIRS = ['common', ...LANGS.map((id) => `dev-${id}`), 'dev-target'];

@@ -1,5 +1,7 @@
-import { execFile } from 'node:child_process';
-import { ALIVE_FILE, isImageRef, type DevCacheName } from '@sbuild/ext-protocol';
+import { execFile, spawn } from 'node:child_process';
+import { ALIVE_FILE, isImageRef, type BuiltinDevImage, type DevCacheName } from '@sbuild/ext-protocol';
+import { envImageTag } from '@sbuild/targets';
+import { isMountPath } from '@sbuild/targets/rules';
 import {
   DEV_IMAGE_LABEL,
   FIXED_EXEC_ENV,
@@ -7,12 +9,24 @@ import {
   devCacheVolumeAfterCreate,
   devImageBuildArgs,
   devCacheVolumeVerdict,
+  isImageId,
   parseImageFacts,
   parseLabels,
   type DevImage,
   type ImageFacts,
 } from './container.js';
 import { parseLiveness, type Liveness } from './leftover.js';
+import {
+  OVERLAY_BUILD_TIMEOUT_MS,
+  PROBE_TIMEOUT_MS,
+  TARGET_ENV_BUILD_TIMEOUT_MS,
+  overlayBuildArgs,
+  overlayPinTag,
+  parseProbe,
+  probeRunArgs,
+  targetEnvBuildArgs,
+  type ProbeResult,
+} from './target-image.js';
 
 // Every call is `execFile('docker', [...])`: an argument array, never a shell string. The only
 // shell is `/bin/sh -c` inside the container, with a fixed script and the data on stdin. Every `docker exec` carries
@@ -249,4 +263,150 @@ export function execScript(name: string, script: string, input?: Buffer | string
 
 export function execArgs(name: string, args: string[], timeoutMs = 300_000): Promise<DockerResult> {
   return docker(execArgsArgs(name, args), { timeoutMs });
+}
+
+// ---- the editor container of a target (M13 design 5.4–5.6) ------------------------------------------------------
+
+/**
+ * A docker run whose output nobody reads (design 5.4, A1): a build's output can hold the user's Dockerfile and image.
+ * The exit code; -1 when docker could not start, ran past `timeoutMs` or was stopped through `signal`.
+ */
+export function dockerQuiet(args: string[], opts: { input?: string; timeoutMs: number; signal?: AbortSignal }): Promise<number> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (code: number) => {
+      if (!settled) {
+        settled = true;
+        resolve(code);
+      }
+    };
+    try {
+      const child = spawn('docker', args, {
+        stdio: ['pipe', 'ignore', 'ignore'],
+        windowsHide: true,
+        timeout: opts.timeoutMs,
+        ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+      });
+      child.on('error', () => done(-1));
+      child.on('close', (code) => done(typeof code === 'number' && opts.signal?.aborted !== true ? code : -1));
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(opts.input);
+    } catch {
+      done(-1);
+    }
+  });
+}
+
+/** The image's ID, or undefined when it is not there (or docker failed). */
+export async function imageId(ref: string): Promise<string | undefined> {
+  const r = await docker(['image', 'inspect', '--format', '{{.Id}}', ref], { timeoutMs: QUICK_TIMEOUT_MS });
+  const id = r.stdout.trim();
+  return r.code === 0 && isImageId(id) ? id : undefined;
+}
+
+export type TargetBuild<T> = ({ kind: 'ok' } & T) | { kind: 'failed' } | { kind: 'canceled' };
+
+/**
+ * The target's env image under the CLI's tag (design 5.4, A3): an existing tag is used as it is, as the CLI does.
+ * Otherwise `docker build -` with the Dockerfile on stdin, no context, and its output dropped.
+ */
+export async function buildTargetEnvImage(p: {
+  projectId: string;
+  dockerfile: string;
+  proxy?: string;
+  signal: AbortSignal;
+}): Promise<TargetBuild<{ id: string; built: boolean }>> {
+  const tag = envImageTag(p.projectId, p.dockerfile);
+  const args = targetEnvBuildArgs(tag, p.projectId, p.proxy);
+  const existing = await imageId(tag);
+  if (existing !== undefined) return { kind: 'ok', id: existing, built: false };
+  if (p.signal.aborted) return { kind: 'canceled' };
+  const code = await dockerQuiet(args, { input: p.dockerfile, timeoutMs: TARGET_ENV_BUILD_TIMEOUT_MS, signal: p.signal });
+  if (p.signal.aborted) return { kind: 'canceled' };
+  if (code !== 0) return { kind: 'failed' };
+  const id = await imageId(tag);
+  return id === undefined ? { kind: 'failed' } : { kind: 'ok', id, built: true };
+}
+
+/** The layers of each image, in order; undefined when docker or its output failed. */
+async function layersOf(refs: readonly string[]): Promise<string[][] | undefined> {
+  const r = await docker(['image', 'inspect', '--format', '{{json .RootFS.Layers}}', ...refs], { timeoutMs: QUICK_TIMEOUT_MS });
+  if (r.code !== 0) return undefined;
+  const lines = r.stdout.split('\n').map((l) => l.trim()).filter((l) => l !== '');
+  if (lines.length !== refs.length) return undefined;
+  try {
+    const out = lines.map((l) => JSON.parse(l) as unknown);
+    return out.every((layers) => Array.isArray(layers) && layers.every((x) => typeof x === 'string' && /^sha256:[0-9a-f]{64}$/.test(x)))
+      ? (out as string[][])
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The overlay stands on the checked env image (design 5.5, [M13 스파이크]): its layers start with all of the env
+ * image's, and it adds its own. Checked after a build, while the pin still holds the env image, and on an overlay
+ * tag that already exists.
+ */
+export async function overlayOnEnv(p: { envId: string; overlay: string }): Promise<boolean> {
+  if (!isImageId(p.envId)) throw new TypeError('invalid image');
+  const layers = await layersOf([p.envId, p.overlay]);
+  if (layers === undefined) return false;
+  const [env, overlay] = layers as [string[], string[]];
+  return overlay.length > env.length && env.every((layer, i) => overlay[i] === layer);
+}
+
+/**
+ * The overlay on the checked env image: a fresh pin names that image for the build only, and is removed whatever
+ * happens (`image rm` without `-f`, so only the name goes unless it was the image's last). An overlay that is not on
+ * the checked layers is removed too, so no later start uses it.
+ */
+export async function buildOverlayImage(p: {
+  tag: string;
+  projectId: string;
+  envId: string;
+  lang: BuiltinDevImage;
+  imagesDir: string;
+  proxy?: string;
+  signal: AbortSignal;
+}): Promise<TargetBuild<{ id: string }>> {
+  if (!isImageId(p.envId)) throw new TypeError('invalid image');
+  const pin = overlayPinTag(p.projectId);
+  const args = overlayBuildArgs({ tag: p.tag, projectId: p.projectId, pin, lang: p.lang, imagesDir: p.imagesDir, proxy: p.proxy });
+  if (p.signal.aborted) return { kind: 'canceled' };
+  if ((await docker(['tag', p.envId, pin], { timeoutMs: QUICK_TIMEOUT_MS })).code !== 0) return { kind: 'failed' };
+  try {
+    const code = await dockerQuiet(args, { timeoutMs: OVERLAY_BUILD_TIMEOUT_MS, signal: p.signal });
+    if (p.signal.aborted) return { kind: 'canceled' };
+    if (code !== 0) return { kind: 'failed' };
+    if (!(await overlayOnEnv({ envId: p.envId, overlay: p.tag }))) {
+      await docker(['image', 'rm', p.tag], { timeoutMs: QUICK_TIMEOUT_MS });
+      return { kind: 'failed' };
+    }
+    const id = await imageId(p.tag);
+    return id === undefined ? { kind: 'failed' } : { kind: 'ok', id };
+  } finally {
+    await docker(['image', 'rm', pin], { timeoutMs: QUICK_TIMEOUT_MS });
+  }
+}
+
+/**
+ * The probe (design 5.6) on the overlay image: the paths go on its stdin. A probe past its limit is removed by name.
+ */
+export async function runProbe(p: {
+  name: string;
+  image: string;
+  projectId: string;
+  seccompProfile: string;
+  paths: readonly string[];
+}): Promise<ProbeResult> {
+  if (!p.paths.every(isMountPath)) throw new TypeError('invalid path');
+  const args = probeRunArgs(p);
+  const r = await docker(args, { input: p.paths.map((path) => `${path}\n`).join(''), timeoutMs: PROBE_TIMEOUT_MS });
+  if (r.code === -1) {
+    await docker(['rm', '-f', p.name], { timeoutMs: QUICK_TIMEOUT_MS });
+    return { kind: 'failed' };
+  }
+  return parseProbe(r.code, r.stdout, p.paths.length);
 }

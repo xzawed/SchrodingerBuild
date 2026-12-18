@@ -1,5 +1,6 @@
-// Builds the dev images and measures the dev container contract (M2-B1 Task 3).
-// Usage: pnpm images:test
+// Builds the dev images and measures the dev container contract (M2-B1 Task 3), then does the same for a target's
+// env image under the overlay of images/dev-target (M13 Task 8).
+// Usage: pnpm images:test [--target]   (--target: only the target branch)
 //   SBUILD_BIND_TEST_DIR  overrides the same-drive bind mount folder
 //   SBUILD_BUILD_PROXY    HTTP proxy for RUN steps of docker build
 import { spawn, spawnSync } from 'node:child_process';
@@ -11,7 +12,7 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { LANGS } from '../scripts/lib/languages.mjs';
 import { sbuildSeccompJson } from '../scripts/lib/seccomp.mjs';
-import { FIXED_EXEC_ENV, HOST_FORWARD_CLEANUP_SCRIPT, LIVENESS_SCRIPT } from './exec-env.mjs';
+import { FIXED_EXEC_ENV, HOST_FORWARD_CLEANUP_SCRIPT, LIVENESS_SCRIPT, PROBE_SCRIPT } from './exec-env.mjs';
 import { TOOL_CHECKS } from './image-checks.mjs';
 
 const TEST_LABEL = 'io.sbuild.test=1';
@@ -23,7 +24,11 @@ const REPO_ROOT = path.resolve(IMAGES_DIR, '..');
 const RUN_FLAGS = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'ext-ui', 'src', 'run-flags.json'), 'utf8'));
 // runArgs puts the seccomp profile right after RUN_FLAGS (seccomp plan Task 2). Written for this run, removed at the end.
 const SECCOMP_PROFILE = path.join(os.tmpdir(), `sbuild-seccomp-${process.pid}.json`);
-const imageTag = (lang) => `sbuild-dev-${lang}:test`;
+// A scope is a language (its dev image) or a target subject (its overlay image and the language it is labelled with).
+const SUBJECT_IMAGE = new Map();
+const SUBJECT_LANG = new Map();
+const imageTag = (lang) => SUBJECT_IMAGE.get(lang) ?? `sbuild-dev-${lang}:test`;
+const langOf = (scope) => SUBJECT_LANG.get(scope) ?? scope;
 
 const WATCH_TIMEOUT_SEC = '8';
 const GONE_MIN_SEC = 8;
@@ -56,8 +61,8 @@ function info(scope, item, detail) {
   console.log(`INFO  [${scope}] ${item} - ${detail}`);
 }
 
-function docker(args) {
-  const r = spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+function docker(args, input) {
+  const r = spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...(input === undefined ? {} : { input }) });
   if (r.error) throw r.error;
   return { code: r.status, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() };
 }
@@ -259,10 +264,11 @@ function buildImage(lang) {
   return { ok: true };
 }
 
+// The entry point as runArgs fixes it: an overlay image has none of its own.
 function runContainer(lang, env = {}) {
-  const args = ['run', '-d', ...RUN_FLAGS, '--security-opt', `seccomp=${SECCOMP_PROFILE}`, '--label', TEST_LABEL];
+  const args = ['run', '-d', ...RUN_FLAGS, '--security-opt', `seccomp=${SECCOMP_PROFILE}`, '--entrypoint', '/usr/bin/tini', '--label', TEST_LABEL];
   for (const [k, v] of Object.entries(env)) args.push('-e', `${k}=${v}`);
-  args.push(imageTag(lang));
+  args.push(imageTag(lang), '--', '/usr/local/bin/sbuild-watch');
   const r = docker(args);
   if (r.code !== 0) throw new Error(`docker run failed: ${oneLine(r.err)}`);
   return r.out;
@@ -296,7 +302,7 @@ function checkLabels(lang) {
   const r = docker(['image', 'inspect', '--format', '{{json .Config.Labels}}', imageTag(lang)]);
   if (r.code !== 0) return record(lang, '1 labels', false, oneLine(r.err));
   const labels = JSON.parse(r.out) ?? {};
-  const pass = labels['io.sbuild.dev-image'] === '1' && labels['io.sbuild.lang'] === lang;
+  const pass = labels['io.sbuild.dev-image'] === '1' && labels['io.sbuild.lang'] === langOf(lang);
   record(lang, '1 labels', pass, `io.sbuild.dev-image=${labels['io.sbuild.dev-image']} io.sbuild.lang=${labels['io.sbuild.lang']}`);
 }
 
@@ -682,6 +688,129 @@ async function testImage(lang, built) {
   await guard(items[8], () => checkWatchRemovesForwarding(lang))();
   await guard(items[9], () => checkWatchChecksAtStart(lang))();
   if (lang === FIXED_ENV_LANG) await guard(items[11], () => checkFixedEnvironment(lang))();
+}
+
+// ---------------------------------------------------------------------------
+// M13 Task 8: a target's env image under the overlay (design 5.5), and the probe (design 5.6)
+// ---------------------------------------------------------------------------
+
+const DEBIAN = 'debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0';
+const TARGET_LANG = 'cpp';
+const readExample = (rel) => fs.readFileSync(path.join(REPO_ROOT, 'examples', ...rel.split('/')), 'utf8');
+// contract: the dev image contract this overlay must keep. probe: the paths on its stdin and the lines it must write.
+const TARGET_SUBJECTS = [
+  { scope: 'target:debian', dockerfile: () => `FROM ${DEBIAN}\n`, contract: true, paths: ['/cache/deps', '/etc', '/var/run/x'], expect: ['hidden 1', 'link 2'] },
+  { scope: 'target:cpp-example', dockerfile: () => readExample('cpp/build.Dockerfile'), contract: true, paths: ['/cache/deps'], expect: [] },
+  { scope: 'target:alpine', dockerfile: () => readExample('go/build.Dockerfile'), contract: false, paths: ['/cache/gomod'], expect: ['musl', 'missing libstdc++', 'missing bash'] },
+  { scope: 'target:no-shell', dockerfile: () => 'FROM scratch\nLABEL io.sbuild.test=1\n', contract: false, paths: [], expect: 'no-shell' },
+];
+const targetImages = [];
+
+function inspectOne(format, ref) {
+  const r = docker(['image', 'inspect', '--format', format, ref]);
+  return r.code === 0 ? r.out : undefined;
+}
+
+/** The env image as the editor builds it (Dockerfile on stdin, no context), then the overlay on a pin of its ID. */
+function buildTargetSubject(subject, i) {
+  const envTag = `sbuild-envtest-m13-${i}:test`;
+  const overlayTag = `sbuild-devenvtest-m13-${i}:test`;
+  const t0 = performance.now();
+  const env = docker(['build', ...proxyBuildArgs(), '-t', envTag, '--label', TEST_LABEL, '-'], subject.dockerfile());
+  if (env.code !== 0) return { ok: false, detail: `env build exited ${env.code}: ${oneLine(env.err.split('\n').slice(-5).join(' '))}` };
+  targetImages.push(envTag);
+  const envId = inspectOne('{{.Id}}', envTag);
+  const pin = `sbuild-envpin-0e2e0013:${crypto.randomBytes(8).toString('hex')}`;
+  if (docker(['tag', envId, pin]).code !== 0) return { ok: false, detail: 'docker tag of the env ID failed' };
+  try {
+    const overlay = docker([
+      'build', ...proxyBuildArgs(), '-t', overlayTag, '--label', TEST_LABEL,
+      '--build-arg', `BASE_IMAGE=${pin}`, '--build-arg', `DEV_LANG=${TARGET_LANG}`,
+      '-f', path.join(IMAGES_DIR, 'dev-target', 'Dockerfile'), IMAGES_DIR,
+    ]);
+    if (overlay.code !== 0) return { ok: false, detail: `overlay build exited ${overlay.code}: ${oneLine(overlay.err.split('\n').slice(-5).join(' '))}` };
+    targetImages.push(overlayTag);
+    const [envLayers, overlayLayers] = [envId, overlayTag].map((ref) => JSON.parse(inspectOne('{{json .RootFS.Layers}}', ref) ?? 'null') ?? []);
+    const onEnv = overlayLayers.length > envLayers.length && envLayers.every((l, k) => overlayLayers[k] === l);
+    const sec = ((performance.now() - t0) / 1000).toFixed(1);
+    return { ok: true, onEnv, overlayTag, detail: `env ${envLayers.length} layers, overlay ${overlayLayers.length} (on env: ${onEnv}), ${sec}s` };
+  } finally {
+    docker(['image', 'rm', pin]);
+    record(subject.scope, 'T0 pin removed', inspectOne('{{.Id}}', pin) === undefined, pin.split(':')[0]);
+  }
+}
+
+/** As probeRunArgs: no mount or network, read-only, seccomp, core 1, the fixed environment, the paths on stdin. */
+function runTargetProbe(image, paths) {
+  const r = docker(
+    [
+      'run', '--rm', '-i', '--network', 'none', '--read-only', '--tmpfs', '/tmp', '--ulimit', 'core=1',
+      '--security-opt', `seccomp=${SECCOMP_PROFILE}`, '--user', '0:0', '--entrypoint', '/bin/sh', ...FIXED_EXEC_ENV,
+      '--label', TEST_LABEL, image, '-c', PROBE_SCRIPT,
+    ],
+    paths.map((p) => `${p}\n`).join(''),
+  );
+  const lines = r.out.split('\n').map((l) => l.trim()).filter((l) => /^(musl|glibc|libc-unknown|missing|hidden|link|done)( |$)/.test(l));
+  return { code: r.code, lines };
+}
+
+async function testTargetSubject(subject, i) {
+  const items = ['T1 overlay build on the env layers', 'T2 probe'];
+  if (subject.contract) items.push('1 labels', '2 read-only root', '3 tmpfs writable', '5 watch stops without liveness', '6 watch keeps running with liveness', '9 watch removes forwarding paths', '12 fixed exec environment');
+  let built;
+  try {
+    built = buildTargetSubject(subject, i);
+  } catch (e) {
+    built = { ok: false, detail: `error: ${oneLine(e.message)}` };
+  }
+  if (!built.ok) {
+    for (const item of items) record(subject.scope, item, false, `not built: ${built.detail}`);
+    return;
+  }
+  record(subject.scope, items[0], built.onEnv, built.detail);
+  SUBJECT_IMAGE.set(subject.scope, built.overlayTag);
+  SUBJECT_LANG.set(subject.scope, TARGET_LANG);
+  const probe = runTargetProbe(built.overlayTag, subject.paths);
+  if (subject.expect === 'no-shell') {
+    record(subject.scope, items[1], probe.code === 126 || probe.code === 127, `exit ${probe.code} (126 or 127 is no-shell)`);
+  } else {
+    const codes = probe.lines.filter((l) => !/^(glibc \d+\.\d+|done)$/.test(l));
+    const libc = probe.lines.find((l) => /^glibc /.test(l)) ?? '-';
+    const pass = probe.code === 0 && probe.lines.at(-1) === 'done' && JSON.stringify(codes) === JSON.stringify(subject.expect);
+    record(subject.scope, items[1], pass, `exit ${probe.code}, ${libc}, codes [${codes.join(', ')}] (expected [${subject.expect.join(', ')}])`);
+  }
+  if (!subject.contract) return;
+  const scope = subject.scope;
+  const guard = (item, fn) => async () => {
+    try {
+      await fn();
+    } catch (e) {
+      record(scope, item, false, `error: ${oneLine(e.message)}`);
+    }
+  };
+  await guard('1 labels', () => checkLabels(scope))();
+  let id;
+  try {
+    id = runContainer(scope);
+    await guard('2 read-only root', () => checkReadOnly(scope, id))();
+    await guard('3 tmpfs writable', () => checkTmpfs(scope, id))();
+  } catch (e) {
+    for (const item of ['2 read-only root', '3 tmpfs writable']) record(scope, item, false, `error: ${oneLine(e.message)}`);
+  } finally {
+    if (id) removeContainer(id);
+  }
+  await guard('5 watch stops without liveness', () => checkWatchStops(scope))();
+  await guard('6 watch keeps running with liveness', () => checkWatchKeepsRunning(scope))();
+  await guard('9 watch removes forwarding paths', () => checkWatchRemovesForwarding(scope))();
+  await guard('12 fixed exec environment', () => checkFixedEnvironment(scope))();
+}
+
+async function testTargets() {
+  for (const [i, subject] of TARGET_SUBJECTS.entries()) await testTargetSubject(subject, i);
+}
+
+function removeTargetImages() {
+  for (const tag of targetImages.splice(0).reverse()) docker(['image', 'rm', tag]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1211,6 +1340,7 @@ function cleanupContainers() {
 
 process.on('SIGINT', () => {
   cleanupContainers();
+  removeTargetImages();
   fs.rmSync(SECCOMP_PROFILE, { force: true });
   for (const dir of [...activeBindDirs]) removeBindDir(dir);
   removeCreatedBindBase();
@@ -1219,14 +1349,18 @@ process.on('SIGINT', () => {
 
 try {
   fs.writeFileSync(SECCOMP_PROFILE, sbuildSeccompJson());
-  const built = {};
-  for (const lang of LANGS) built[lang] = buildImage(lang);
-  for (const lang of LANGS) await testImage(lang, built[lang]);
-  await testBindMount();
+  if (!process.argv.slice(2).includes('--target')) {
+    const built = {};
+    for (const lang of LANGS) built[lang] = buildImage(lang);
+    for (const lang of LANGS) await testImage(lang, built[lang]);
+    await testBindMount();
+  }
+  await testTargets();
 } catch (e) {
   record('harness', 'run', false, oneLine(e.stack ?? e.message, 1000));
 } finally {
   cleanupContainers();
+  removeTargetImages();
   fs.rmSync(SECCOMP_PROFILE, { force: true });
 }
 

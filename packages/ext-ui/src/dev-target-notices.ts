@@ -3,6 +3,7 @@
 
 import { BUILTIN_DEV_IMAGES, type ProjectConfigField } from '@sbuild/ext-protocol';
 import { BUTTONS } from './prompt-ids.js';
+import { probeCodeText, unsupportedText, type ProbeCode } from './target-image.js';
 
 export const DEV_TARGET_STOP_IDS = [
   'devTargetConfigInvalid',
@@ -25,12 +26,9 @@ const OPEN_TO_FIX = 'Dockerfile이나 schrodinger.yml을 고치려면 이 단추
 /** The only key positions a text may name: an index into the chosen target's own lists, never the target's name. */
 const KEY_AT = /^build\.(?:caches|writable)\[\d{1,2}\]$/;
 
-/** Probe codes are fixed names (Task 8); anything else is left out rather than shown. */
-const CODE = /^[a-z][a-z0-9-]{0,31}$/;
-
 export function devTargetStopText(
   id: StopTextId,
-  p: { at?: string; codes?: readonly string[]; proxy?: boolean; field?: ProjectConfigField } = {},
+  p: { at?: string; codes?: readonly ProbeCode[]; proxy?: boolean; field?: ProjectConfigField } = {},
 ): string {
   switch (id) {
     case 'projectConfigUnreadable':
@@ -43,7 +41,7 @@ export function devTargetStopText(
   }
 }
 
-function targetText(id: DevTargetStop, p: { at?: string; codes?: readonly string[]; proxy?: boolean }): string {
+function targetText(id: DevTargetStop, p: { at?: string; codes?: readonly ProbeCode[]; proxy?: boolean }): string {
   const place = p.at !== undefined && KEY_AT.test(p.at) ? `대상의 ${p.at} 경로` : '대상의 한 경로';
   switch (id) {
     case 'devTargetConfigInvalid':
@@ -62,10 +60,18 @@ function targetText(id: DevTargetStop, p: { at?: string; codes?: readonly string
     case 'devTargetOverlayFailed':
       return '대상 환경 위에 개발 컨테이너 층을 얹지 못했습니다.';
     case 'devTargetUnsupported': {
-      const codes = (p.codes ?? []).filter((c) => CODE.test(c));
+      // Fixed descriptions only; a code without one (hidden, link, anything else) is left out rather than shown.
+      const codes = (p.codes ?? []).filter((c) => {
+        try {
+          probeCodeText(c);
+          return true;
+        } catch {
+          return false;
+        }
+      });
       return codes.length === 0
         ? '대상 환경 이미지로는 편집기 컨테이너를 띄울 수 없습니다.'
-        : `대상 환경 이미지로는 편집기 컨테이너를 띄울 수 없습니다: ${codes.join(', ')}.`;
+        : `대상 환경 이미지로는 편집기 컨테이너를 띄울 수 없습니다: ${unsupportedText(codes)}`;
     }
     case 'devTargetHiddenContent':
       return `${place}에 이미지 내용이 있습니다. 편집기에서는 그 경로가 메모리로 덮여 내용이 가려지므로 대상 환경으로 시작하지 않습니다.`;

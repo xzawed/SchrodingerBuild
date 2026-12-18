@@ -499,10 +499,17 @@ export function proxyEnvArgs(url: string): string[] {
   return [...PROXY_NAMES.flatMap((n) => ['-e', `${n}=${proxy}`]), '-e', `NO_PROXY=${NO_PROXY}`, '-e', `no_proxy=${NO_PROXY}`];
 }
 
-/** `docker build` for a built-in image. Docker keeps these predefined proxy args out of the image. */
+/**
+ * Four `--build-arg`s, one per proxy name; none without a proxy. Docker keeps these predefined args out of the image
+ * unless its Dockerfile declares an `ARG` of the same name (M13 design 5.4, L16).
+ */
+export function proxyBuildArgs(proxy?: string): string[] {
+  return proxy === undefined ? [] : PROXY_NAMES.flatMap((n) => ['--build-arg', `${n}=${checkedProxy(proxy)}`]);
+}
+
+/** `docker build` for a built-in image. */
 export function devImageBuildArgs(tag: string, imagesDir: string, lang: DevImage, proxy?: string): string[] {
-  const args = proxy === undefined ? [] : PROXY_NAMES.flatMap((n) => ['--build-arg', `${n}=${checkedProxy(proxy)}`]);
-  return ['build', ...args, '-t', tag, '-f', join(imagesDir, `dev-${lang}`, 'Dockerfile'), imagesDir];
+  return ['build', ...proxyBuildArgs(proxy), '-t', tag, '-f', join(imagesDir, `dev-${lang}`, 'Dockerfile'), imagesDir];
 }
 
 /**
@@ -616,6 +623,22 @@ export async function dotGitAliases(
 
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 
+/** An image ID as `docker image inspect` gives it: never read as a reference to pull. */
+export function isImageId(value: unknown): value is string {
+  return typeof value === 'string' && IMAGE_ID.test(value);
+}
+
+/**
+ * Absolute only, so no value Docker reads as a keyword (`unconfined`) can get through. Docker opens the file itself
+ * and refuses to start the container when it cannot, so a missing profile never means an unfiltered container.
+ */
+export function checkSeccompProfile(profile: string): string {
+  if (typeof profile !== 'string' || profile.includes('\0') || !(win32.isAbsolute(profile) || posix.isAbsolute(profile))) {
+    throw new TypeError('invalid seccomp profile');
+  }
+  return profile;
+}
+
 /**
  * The only place the dev container run arguments are defined. No slot can carry a secret.
  * `image` is a built-in image's tag or a custom image's inspected ID (`sha256:…`).
@@ -647,12 +670,7 @@ export function runArgs(p: {
   targetTmpfs?: readonly string[];
 }): string[] {
   checkMountPaths(p);
-  // Absolute only, so no value Docker reads as a keyword (`unconfined`) can get through. Docker opens the file itself
-  // and refuses to start the container when it cannot, so a missing profile never means an unfiltered container.
-  const profile = p.seccompProfile;
-  if (typeof profile !== 'string' || profile.includes('\0') || !(win32.isAbsolute(profile) || posix.isAbsolute(profile))) {
-    throw new TypeError('invalid seccomp profile');
-  }
+  const profile = checkSeccompProfile(p.seccompProfile);
   for (const alias of p.dotGitAliases ?? []) if (!isDotGitAlias(alias)) throw new TypeError('invalid .git alias');
   // Only what the plan would mount: no clash, nothing under /root or /tmp, no repeat.
   const targetTmpfs = p.targetTmpfs ?? [];
