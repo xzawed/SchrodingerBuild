@@ -248,7 +248,14 @@ test('a missing or broken Dockerfile is dockerfileUnreadable', async () => {
   expect(await target()).toEqual({ kind: 'dockerfileUnreadable' });
 
   await writeFile(path, sealed('x'.repeat(MAX_TARGET_DOCKERFILE_BYTES), { relPath: rel }));
-  expect(await target()).toMatchObject({ kind: 'ok' });
+  const full = await target();
+  expect(full?.kind === 'ok' && full.dockerfile.length).toBe(MAX_TARGET_DOCKERFILE_BYTES);
+
+  // A file where a folder of the path should be.
+  const services = join(dir, encryptPath(NAME_KEY, 'services'));
+  await rm(services, { recursive: true });
+  await writeFile(services, 'x');
+  expect(await target()).toEqual({ kind: 'dockerfileUnreadable' });
 });
 
 test.skipIf(process.platform === 'win32')('a Dockerfile behind a link is dockerfileUnreadable', async () => {
@@ -262,6 +269,24 @@ test.skipIf(process.platform === 'win32')('a Dockerfile behind a link is dockerf
   await symlink(real, path);
   const r = await read(dir);
   expect(r.kind === 'ok' && r.target).toEqual({ kind: 'dockerfileUnreadable' });
+});
+
+test.skipIf(process.platform === 'win32')('a Dockerfile under a linked folder is dockerfileUnreadable', async () => {
+  // The link's target holds a Dockerfile that would decrypt: only the folder check refuses it.
+  const outside = await clone();
+  const rel = 'services/api/build.Dockerfile';
+  await put(outside, rel, sealed(DOCKERFILE, { relPath: rel }));
+  const dir = await clone();
+  await writeFile(ymlPath(dir), sealed(targetYml('services/api')));
+  await symlink(join(outside, encryptPath(NAME_KEY, 'services')), join(dir, encryptPath(NAME_KEY, 'services')));
+  const r = await read(dir);
+  expect(r.kind === 'ok' && r.target).toEqual({ kind: 'dockerfileUnreadable' });
+  // The same layout as real folders is read.
+  const real = await clone();
+  await writeFile(ymlPath(real), sealed(targetYml('services/api')));
+  await put(real, rel, sealed(DOCKERFILE, { relPath: rel }));
+  const ok = await read(real);
+  expect(ok.kind === 'ok' && ok.target?.kind).toBe('ok');
 });
 
 test('withTarget false reads no Dockerfile', async () => {

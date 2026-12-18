@@ -43,8 +43,9 @@ interface ReadFs {
 type Sealed = { kind: 'ok'; plaintext: Buffer } | { kind: 'none' } | { kind: 'size' } | { kind: 'unreadable' };
 
 /**
- * Reads and decrypts `<clonePath>/<encryptPath(nameKey, relPath)>`. `lstat` first: anything but a regular file is
- * unreadable and one over `maxSealed` is not opened. The opened handle is checked again (no symbolic link followed
+ * Reads and decrypts `<clonePath>/<encryptPath(nameKey, relPath)>`. The folders below the clone root on the way must be
+ * real folders: `lstat` and `open` follow a link there out of the clone (Grok review; `repo-apply.ts` refuses the same
+ * on write). Then `lstat`: anything but a regular file is unreadable and one over `maxSealed` is not opened. The opened handle is checked again (no symbolic link followed
  * where the platform has O_NOFOLLOW, no blocking on a FIFO) and read up to one byte past the limit. A failed key
  * request propagates. The caller zeroes the plaintext.
  */
@@ -54,14 +55,19 @@ async function readSealed(
   relPath: string,
   maxSealed: number,
 ): Promise<Sealed> {
-  let path: string;
+  let segments: string[];
   try {
-    path = join(p.clonePath, ...encryptPath(p.nameKey, relPath).split('/'));
+    segments = encryptPath(p.nameKey, relPath).split('/');
   } catch {
     return { kind: 'unreadable' };
   }
+  const path = join(p.clonePath, ...segments);
 
   try {
+    for (let k = 1; k < segments.length; k++) {
+      const folder = await fs.lstat(join(p.clonePath, ...segments.slice(0, k)));
+      if (folder.isSymbolicLink() || !folder.isDirectory()) return { kind: 'unreadable' };
+    }
     const st = await fs.lstat(path);
     if (!st.isFile()) return { kind: 'unreadable' };
     if (st.size > maxSealed) return { kind: 'size' };
