@@ -19,6 +19,7 @@ import {
   LOOK_MS,
   TOOL_NOTICE_PREFIX,
   withoutToolNotices,
+  writesYaml,
   lookMs,
   e12Timely,
   ENV_BUILD_LIMIT_MS,
@@ -210,6 +211,12 @@ test('E4 forgets only the language tools notice records, and opens the bare targ
   const back = steps.findLastIndex((s) => s.step === 'writeFile' && s.path === 'schrodinger.yml');
   assert.ok(bare < starts[1] && back > starts[2]);
   assert.equal(steps.filter((s) => s.step === 'waitFor' && s.condition.kind === 'messageShown').length, 1);
+});
+
+test('writesYaml names the queues that rewrite schrodinger.yml', () => {
+  assert.equal(writesYaml('queue-04-e4.json'), true);
+  assert.equal(writesYaml('queue-01-import.json'), false);
+  assert.equal(writesYaml('queue-02-e1-e2.json'), false);
 });
 
 test('the import queue ends the session only after the import is done', () => {

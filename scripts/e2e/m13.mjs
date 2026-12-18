@@ -586,10 +586,16 @@ async function runQueue(file, ctx) {
       const pass = s.invalid === undefined && s.failed.length === 0 && (stopped || s.done?.ok === true);
       const failed = s.failed.length > 0 ? ` (${s.failed.join(', ')})` : '';
       record({ id: `${ctx.scenario} ${file}`, pass, note: `failed ${s.failed.length}${failed}, done ${s.done !== undefined}, stopped ${stopped}` });
+      if (!pass && writesYaml(file)) say('the queue may have stopped before writing schrodinger.yml back: import a new clone before the next scenario');
       return s;
     }
     await sleep(2_000);
   }
+}
+
+/** Whether a queue rewrites the clone's schrodinger.yml (a queue that fails midway leaves its version there). */
+export function writesYaml(file) {
+  return queueTemplates()[file].steps.some((s) => s.step === 'writeFile' && s.path === 'schrodinger.yml');
 }
 
 /** The SchrodingerBuild output channel logs of a profile written since `sinceMs`. */
