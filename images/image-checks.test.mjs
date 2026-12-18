@@ -28,6 +28,9 @@ test('go checks are the ones checkTools ran', () => {
     [['gopls', 'version'], 'v0\\.18\\.1\\b', ''],
     [['go', 'version'], '^go version go1\\.24', 'm'],
     [['dlv', 'version'], '^Version: 1\\.25\\.2\\b', 'm'],
+    [['bash', '-lc', 'command -v go'], '^\\/usr\\/local\\/go\\/bin\\/go$', 'm'],
+    [['bash', '-lc', 'command -v gopls'], '^\\/go\\/bin\\/gopls$', 'm'],
+    [['bash', '-lc', 'command -v dlv'], '^\\/usr\\/local\\/bin\\/dlv$', 'm'],
   ]);
 });
 
@@ -35,6 +38,7 @@ test('python checks are the ones checkTools ran', () => {
   assert.deepEqual(plain(TOOL_CHECKS.python), [
     [['python3', '--version'], '^Python 3\\.12', 'm'],
     [['git', '--version'], '^git version', 'm'],
+    [['bash', '-lc', 'command -v python3'], '^\\/usr\\/local\\/bin\\/python3$', 'm'],
   ]);
 });
 
@@ -67,6 +71,7 @@ test("node checks are the design's", () => {
     [['node', '--version'], '^v26\\.', 'm'],
     [['npm', '--version'], '^11\\.', 'm'],
     [['bash', '-lc', 'command -v node'], '^\\/usr\\/local\\/bin\\/node$', 'm'],
+    [['bash', '-lc', 'command -v npm'], '^\\/usr\\/local\\/bin\\/npm$', 'm'],
     [['tini', '--version'], '^tini version', 'm'],
   ]);
 });

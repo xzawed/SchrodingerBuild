@@ -9,13 +9,17 @@ import {
   installOutcome,
   languageBundle,
   missingItems,
+  parseToolCheck,
   pulledAlong,
   rustAdapterScript,
   rustDebugNotice,
+  toolCheckScript,
+  toolsNoticeText,
   type RustDebugNotice,
 } from '../src/extension-bundles.js';
 import { LLDB_DAP_PATH } from '../src/languages.js';
 import { MESSAGE_IDS } from '../src/prompt-ids.js';
+import { toolsNoticeKey } from '../src/state-keys.js';
 
 // M3-B design 5.2 and 5.5.
 
@@ -302,4 +306,42 @@ test('both notice ids are message ids the dev log keeps', () => {
     expect(MESSAGE_IDS as readonly string[]).toContain(id);
     expect(id.length).toBeLessThan(32);
   }
+});
+
+// M13 design 5.8: the language tool notice.
+test('the script reads the login shell', () => {
+  // The caller runs it as `/bin/sh -lc`: tools by name on the login shell's PATH, set paths at the path. A name counts
+  // only as an executable file in a PATH folder, as the editor server's execvp finds it: `command -v` also succeeds for
+  // an alias or a function, and an alias over a real tool would hide it.
+  const FIND = 'sbuild_tool() ( set -f; IFS=:; for d in $PATH; do [ -f "$d/$1" ] && [ -x "$d/$1" ] && exit 0; done; exit 1 )';
+  expect(toolCheckScript('go')).toBe(
+    `${FIND}; sbuild_tool go || echo "missing go"; sbuild_tool gopls || echo "missing gopls"; sbuild_tool dlv || echo "missing dlv"`,
+  );
+  // A folder is not a tool: -x alone is true for one.
+  const cpp = toolCheckScript('cpp');
+  expect(cpp).toContain('[ -f /usr/bin/clangd ] && [ -x /usr/bin/clangd ] || echo "missing clangd"');
+  expect(cpp).toContain(`[ -f ${LLDB_DAP_PATH} ] && [ -x ${LLDB_DAP_PATH} ] || echo "missing lldb-dap"`);
+  expect(toolCheckScript('rust')).toContain('[ -f /usr/local/share/sbuild-rust-lldb/lldb_lookup.py ] || echo "missing sbuild-rust-lldb"');
+});
+
+test('tool check output', () => {
+  expect(parseToolCheck({ code: 0, stdout: 'missing gopls\n' }, 'go')).toEqual(['gopls']);
+  expect(parseToolCheck({ code: 0, stdout: 'missing dlv\r\nmissing go\n' }, 'go')).toEqual(['go', 'dlv']);
+  expect(parseToolCheck({ code: 0, stdout: '' }, 'go')).toEqual([]);
+  expect(parseToolCheck({ code: 0, stdout: '\n' }, 'python')).toEqual([]);
+  // No answer, no notice.
+  expect(parseToolCheck({ code: 1, stdout: '' }, 'go')).toBeUndefined();
+  expect(parseToolCheck({ code: 0, stdout: 'missing cargo\n' }, 'go')).toBeUndefined();
+  expect(parseToolCheck({ code: 0, stdout: 'welcome to the image\n' }, 'go')).toBeUndefined();
+  expect(parseToolCheck({ code: 0, stdout: 'missing /home/me/secret\n' }, 'go')).toBeUndefined();
+});
+
+test('tool notice has fixed names only', () => {
+  expect(toolsNoticeText('cpp', ['clangd', 'lldb-dap'])).toBe(
+    'SchrodingerBuild: C/C++ 편집 기능에 쓰는 도구가 이미지에 없습니다: clangd, lldb-dap. 대상 환경이면 빌드 Dockerfile에 더하세요.',
+  );
+  expect(toolsNoticeText('go', ['gopls'])).toContain('대상 환경이면 빌드 Dockerfile에 더하세요');
+  expect(toolsNoticeKey('go', ['go', 'dlv'])).toBe('sbuild.noticeShown/languageToolsMissing/go/go,dlv');
+  expect(MESSAGE_IDS as readonly string[]).toContain('languageToolsMissing');
+  expect(RUST_DEBUG_NOTICE_TEXT.rustDebugAdapterMissing).toMatch(/대상 환경이면 빌드 Dockerfile에 lldb-dap을 더하세요\.$/);
 });

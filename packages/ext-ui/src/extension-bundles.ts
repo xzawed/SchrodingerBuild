@@ -1,7 +1,8 @@
 // Language extension bundles for the dev container (M3-B design 5.2, 5.5). No vscode: the tests load it.
 import { BUILTIN_DEV_IMAGES } from '@sbuild/ext-protocol';
 import { extensionInListing, type DevImage, type EditorKind } from './container.js';
-import { LANGUAGES, LLDB_DAP_PATH, type BundleItem } from './languages.js';
+import type { BuiltinDevImage } from '@sbuild/ext-protocol';
+import { LANGUAGES, LANGUAGE_NAMES, LANGUAGE_TOOLS, LLDB_DAP_PATH, type BundleItem } from './languages.js';
 
 export { RUST_ANALYZER_VSIX, type BundleItem } from './languages.js';
 
@@ -107,5 +108,45 @@ export const RUST_DEBUG_NOTICE_TEXT: Record<RustDebugNotice, string> = {
   rustCodelldbLeftover:
     'SchrodingerBuild: 컨테이너 확장 볼륨에 CodeLLDB(vadimcn.vscode-lldb)가 남아 있습니다. 이제 Rust 디버그는 lldb-dap을 씁니다. "type": "lldb" 실행 설정은 CodeLLDB가 있는 동안만 동작하고, CodeLLDB는 처음 쓸 때 인터넷에서 실행 파일을 받습니다. 쓰지 않으면 확장 보기에서 제거하세요.',
   rustDebugAdapterMissing:
-    'SchrodingerBuild: 이 Rust 컨테이너 이미지에는 디버그 어댑터(lldb-dap)가 없어 Rust 디버그가 되지 않습니다. 바꾼 개발 이미지를 쓰면 지금 판의 sbuild-dev-rust를 바탕으로 다시 만드세요.',
+    'SchrodingerBuild: 이 Rust 컨테이너 이미지에는 디버그 어댑터(lldb-dap)가 없어 Rust 디버그가 되지 않습니다. 바꾼 개발 이미지를 쓰면 지금 판의 sbuild-dev-rust를 바탕으로 다시 만드세요. 대상 환경이면 빌드 Dockerfile에 lldb-dap을 더하세요.',
 };
+
+/**
+ * Fixed script for `/bin/sh -lc` (M13 design 5.8): the login shell's PATH, as the editor server sees it. A name counts
+ * only as an executable regular file in a PATH folder, as execvp finds it: `command -v` also succeeds for an alias or
+ * a function, and an alias over a real tool would hide it. A set path must be an executable regular file (-x alone is
+ * true for a folder). One `missing <name>` line per absent tool; the names and paths are the fixed ones of
+ * `LANGUAGE_TOOLS`.
+ */
+export function toolCheckScript(lang: BuiltinDevImage): string {
+  const find = 'sbuild_tool() ( set -f; IFS=:; for d in $PATH; do [ -f "$d/$1" ] && [ -x "$d/$1" ] && exit 0; done; exit 1 )';
+  const checks = LANGUAGE_TOOLS[lang].map((t) =>
+    t.path === undefined
+      ? `sbuild_tool ${t.name} || echo "missing ${t.name}"`
+      : t.file === true
+        ? `[ -f ${t.path} ] || echo "missing ${t.name}"`
+        : `[ -f ${t.path} ] && [ -x ${t.path} ] || echo "missing ${t.name}"`,
+  );
+  return [find, ...checks].join('; ');
+}
+
+/**
+ * The absent tools, in the list's order; undefined (no notice) unless docker and the script both answered: `docker
+ * exec` exits 1 when the daemon fails too, and a line this language's list does not name is not an answer.
+ */
+export function parseToolCheck(result: { code: number; stdout: string }, lang: BuiltinDevImage): string[] | undefined {
+  if (result.code !== 0) return undefined;
+  const names = LANGUAGE_TOOLS[lang].map((t) => t.name);
+  const missing = new Set<string>();
+  for (const line of result.stdout.split('\n').map((l) => l.trim()).filter((l) => l !== '')) {
+    const m = /^missing (\S+)$/.exec(line);
+    if (m === null || !names.includes(m[1]!)) return undefined;
+    missing.add(m[1]!);
+  }
+  return names.filter((n) => missing.has(n));
+}
+
+/** The notice: the language and the fixed names only. */
+export function toolsNoticeText(lang: BuiltinDevImage, missing: readonly string[]): string {
+  return `SchrodingerBuild: ${LANGUAGE_NAMES[lang]} 편집 기능에 쓰는 도구가 이미지에 없습니다: ${missing.join(', ')}. 대상 환경이면 빌드 Dockerfile에 더하세요.`;
+}

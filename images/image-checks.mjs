@@ -8,10 +8,15 @@ export const TOOL_CHECKS = {
     [['gopls', 'version'], /v0\.18\.1\b/],
     [['go', 'version'], /^go version go1\.24/m],
     [['dlv', 'version'], /^Version: 1\.25\.2\b/m],
+    // The login shell's PATH (the editor's, and the language tool notice's, M13 Task 10).
+    [['bash', '-lc', 'command -v go'], /^\/usr\/local\/go\/bin\/go$/m],
+    [['bash', '-lc', 'command -v gopls'], /^\/go\/bin\/gopls$/m],
+    [['bash', '-lc', 'command -v dlv'], /^\/usr\/local\/bin\/dlv$/m],
   ],
   python: [
     [['python3', '--version'], /^Python 3\.12/m],
     [['git', '--version'], /^git version/m],
+    [['bash', '-lc', 'command -v python3'], /^\/usr\/local\/bin\/python3$/m],
   ],
   rust: [
     // The editor reads PATH from a login shell, and Debian's /etc/profile resets root's PATH (M3-B spike S1).
@@ -38,6 +43,7 @@ export const TOOL_CHECKS = {
     [['npm', '--version'], /^11\./m],
     // /usr/local/bin is inside the PATH that Debian's /etc/profile sets for root.
     [['bash', '-lc', 'command -v node'], /^\/usr\/local\/bin\/node$/m],
+    [['bash', '-lc', 'command -v npm'], /^\/usr\/local\/bin\/npm$/m],
     [['tini', '--version'], /^tini version/m],
   ],
   cpp: [
