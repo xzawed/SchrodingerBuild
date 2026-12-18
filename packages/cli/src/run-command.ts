@@ -2,6 +2,7 @@ import { open, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { BUNDLE_HEADER_LENGTH, parseBundleHeader } from '@sbuild/crypto';
 import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
+import { isCommandArg, isEnvKey, isEnvValue, isMountPath, LIMITS } from '@sbuild/targets';
 import { UsageError } from './args.js';
 import { assertBinds, failure, loginForJob, redeemedKeys } from './build-command.js';
 import { sweep } from './cleanup.js';
@@ -11,7 +12,6 @@ import { ensureEnvImage } from './images.js';
 import { AppNotStarted, EXIT, Job, type CommandDeps } from './job.js';
 import { sessionEnded } from './messages.js';
 import { findClone } from './repo.js';
-import { isCommandArg, isEnvKey, isEnvValue, isMountPath, LIMITS } from './rules.js';
 import { CliSession, monitorSession } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
 

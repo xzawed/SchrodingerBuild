@@ -371,12 +371,14 @@ flowchart TB
   proto --> ws
   proto --> ui["sbuild-ui<br/>호스트 확장"]
   ec --> ui
-  proto --> cli["@sbuild/cli<br/>Go 감시 프로세스 포함"]
+  proto --> targets["@sbuild/targets"]
+  targets --> ui
+  targets --> cli["@sbuild/cli<br/>Go 감시 프로세스 포함"]
   ec --> cli
   ws -. "VSIX에 포함" .-> ui
 ```
 
-<sub>화살표는 어떤 패키지에서 그 패키지를 사용하는 패키지 쪽을 가리킵니다. `sbuild-ui`, `sbuild-workspace`, `@sbuild/cli`도 `@sbuild/crypto`를 직접 사용하지만, 그림을 단순하게 하려고 이 세 화살표는 생략했습니다.</sub>
+<sub>화살표는 어떤 패키지에서 그 패키지를 사용하는 패키지 쪽을 가리킵니다. `sbuild-ui`, `sbuild-workspace`, `@sbuild/targets`, `@sbuild/cli`도 `@sbuild/crypto`를 직접 사용하지만, 그림을 단순하게 하려고 이 네 화살표는 생략했습니다.</sub>
 
 ```
 packages/
@@ -387,6 +389,7 @@ packages/
   ext-protocol/   @sbuild/ext-protocol   두 확장이 함께 쓰는 명령 정의
   ext-ui/         sbuild-ui              호스트 확장: 로그인, 컨테이너·창 관리
   ext-workspace/  sbuild-workspace       컨테이너 확장: 동기화. sbuild-ui에 포함
+  targets/        @sbuild/targets        schrodinger.yml의 targets: 파서, 규칙, glob, 환경 이미지 태그(CLI, sbuild-ui)
   cli/            @sbuild/cli            sbuild: 봉인 빌드와 실행. guard/는 Go로 만든 감시 프로세스
 images/                                  개발 이미지(Go, Python, Rust, Node.js, C/C++, Java, C#)와 감시 프로세스
 examples/                                Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트

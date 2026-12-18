@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { envImageBuildArgs, type GuardMount } from './docker-args.js';
+import { envImageBuildArgs, envImageTag } from '@sbuild/targets';
+import type { GuardMount } from './docker-args.js';
 import { DockerUnavailableError, type DockerPort } from './docker.js';
 
 export type ImageErrorCode = 'GUARD_MISSING' | 'GUARD_ARCH' | 'GUARD_MODE' | 'HELPER_BUILD' | 'ENV_BUILD';
@@ -45,11 +46,6 @@ export async function ensureHelperImage(docker: DockerPort, helperDir: string, v
     if (r.code !== 0) throw new ImageError('HELPER_BUILD');
   }
   return tag;
-}
-
-/** sbuild-env-<project 8>:<sha256(Dockerfile) 12>: the same Dockerfile of one project builds once. */
-export function envImageTag(projectId: string, dockerfile: string): string {
-  return `sbuild-env-${projectId.slice(0, 8)}:${sha12(dockerfile)}`;
 }
 
 /**

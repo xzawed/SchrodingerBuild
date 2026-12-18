@@ -1,6 +1,6 @@
 import { normalizeRelPath } from '@sbuild/crypto';
-import { validateGlob } from '../glob.js';
-import { isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS, TARGET_NAME } from '../rules.js';
+import { validateGlob } from '@sbuild/targets/glob';
+import { isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS, TARGET_NAME } from '@sbuild/targets/rules';
 import { HelperError } from './errors.js';
 
 // stdin of the helper: the key frame, then newline-delimited commands.

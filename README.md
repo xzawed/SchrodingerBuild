@@ -371,12 +371,14 @@ flowchart TB
   proto --> ws
   proto --> ui["sbuild-ui<br/>host extension"]
   ec --> ui
-  proto --> cli["@sbuild/cli<br/>with Go guard"]
+  proto --> targets["@sbuild/targets"]
+  targets --> ui
+  targets --> cli["@sbuild/cli<br/>with Go guard"]
   ec --> cli
   ws -. "packaged inside the VSIX" .-> ui
 ```
 
-<sub>Arrows point from a package to the packages that use it. `sbuild-ui`, `sbuild-workspace` and `@sbuild/cli` also use `@sbuild/crypto` directly; those three arrows are left out for readability.</sub>
+<sub>Arrows point from a package to the packages that use it. `sbuild-ui`, `sbuild-workspace`, `@sbuild/targets` and `@sbuild/cli` also use `@sbuild/crypto` directly; those four arrows are left out for readability.</sub>
 
 ```
 packages/
@@ -387,6 +389,7 @@ packages/
   ext-protocol/   @sbuild/ext-protocol   commands shared by the two extensions
   ext-ui/         sbuild-ui              host extension: login, container, window
   ext-workspace/  sbuild-workspace       container extension: sync; packaged inside sbuild-ui
+  targets/        @sbuild/targets        schrodinger.yml targets: parser, rules, globs, env image tags (CLI, sbuild-ui)
   cli/            @sbuild/cli            sbuild: sealed build and run; guard/ holds the Go guard
 images/                                  dev images (Go, Python, Rust, Node.js, C/C++, Java, C#) and the watchdog
 examples/                                one project with Rust, Go, Python, Node.js, C/C++, Java, C# build targets
