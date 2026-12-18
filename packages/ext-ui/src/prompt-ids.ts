@@ -109,6 +109,16 @@ export const MESSAGE_IDS = [
   'gitCommitted',
   'gitCommitFailed',
   'gitStageIncomplete',
+  // M13 design 5.9: every stop of a start with dev.target, each with the open-without-target button.
+  'devTargetConfigInvalid',
+  'devTargetNeedsLanguage',
+  'devTargetDockerfileUnreadable',
+  'devTargetBuildFailed',
+  'devTargetOverlayFailed',
+  'devTargetUnsupported',
+  'devTargetHiddenContent',
+  'devTargetRejected',
+  'devTargetMountClash',
 ] as const;
 export type MessageId = (typeof MESSAGE_IDS)[number];
 
@@ -123,6 +133,18 @@ export const BUTTONS = {
   importConfirm: { import: '가져오기' },
   importNotConnected: { connect: '연결' },
   cloneForeignEntries: { copyPath: '경로 복사', open: '그래도 열기' },
+  // M13 design 5.2, 5.9: the only way past a stop is to open without the target (or the file's settings) this once.
+  projectConfigUnreadable: { open: '이번만 기본 설정으로 열기' },
+  projectConfigInvalid: { open: '이번만 기본 설정으로 열기' },
+  devTargetConfigInvalid: { open: '이번만 대상 환경 없이 열기' },
+  devTargetNeedsLanguage: { open: '이번만 대상 환경 없이 열기' },
+  devTargetDockerfileUnreadable: { open: '이번만 대상 환경 없이 열기' },
+  devTargetBuildFailed: { open: '이번만 대상 환경 없이 열기' },
+  devTargetOverlayFailed: { open: '이번만 대상 환경 없이 열기' },
+  devTargetUnsupported: { open: '이번만 대상 환경 없이 열기' },
+  devTargetHiddenContent: { open: '이번만 대상 환경 없이 열기' },
+  devTargetRejected: { open: '이번만 대상 환경 없이 열기' },
+  devTargetMountClash: { open: '이번만 대상 환경 없이 열기' },
 } as const satisfies Partial<Record<MessageId, Record<string, string>>>;
 export type ButtonPromptId = keyof typeof BUTTONS;
 
