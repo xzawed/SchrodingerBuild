@@ -22,31 +22,54 @@ export type DevImageSpec = { kind: 'builtin'; lang: BuiltinDevImage } | { kind: 
 export const DEV_CACHE_NAMES = ['go-modules', 'pip', 'cargo-registry', 'cargo-git', 'maven', 'nuget'] as const;
 export type DevCacheName = (typeof DEV_CACHE_NAMES)[number];
 
+/**
+ * The CLI's target name rule (TARGET_NAME in packages/targets/src/rules.ts), copied: the container bundle carries
+ * ext-protocol and must never take @sbuild/targets (M13 design 5.1). packages/targets/test/name-rule.test.ts holds
+ * the two equal.
+ */
+export const DEV_TARGET_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
 export interface DevConfig {
+  /** The target whose build Dockerfile makes the editor container (M13 design 5.2). */
+  target?: string;
   /** `/workspace` tmpfs size; absent means the default. */
   memoryBytes?: number;
   caches: DevCacheName[];
 }
 
-/** A `dev` error names the field only; it drops `dev`, never the rest of the file. */
-export type DevConfigField = 'dev' | 'dev.memory' | 'dev.caches';
+/**
+ * A `dev` error names the field only. It drops `dev`, never the rest of the file; `dev.target` alone drops only the
+ * target.
+ */
+export type DevConfigField = 'dev' | 'dev.target' | 'dev.memory' | 'dev.caches';
 
 export interface ProjectConfig {
   devImage?: DevImageSpec;
   ignoredExclude: string[];
   /** Keys this version does not know, counted only: their names are project content. */
   unknownKeys: number;
-  /** Present only when the `dev` section is valid. */
+  /** Present when the `dev` section is valid, or when `dev.target` is its only error (then without `target`). */
   dev?: DevConfig;
   /** Present only when the `dev` section is invalid; the rest of the file still applies. */
   devError?: DevConfigField;
+  /**
+   * The `dev` mapping has a `target` key, valid or not. With it, an error in `dev` stops the editor instead of
+   * starting without `dev` (M13 design 5.2, G3).
+   */
+  devTargetDeclared: boolean;
 }
 
 export type ProjectConfigField = 'yaml' | 'root' | 'devImage' | 'ignoredVault' | 'ignoredVault.exclude' | 'size';
 
-/** The message names the field only, never the value. */
+/**
+ * The message names the field only, never the value. `devTargetDeclared`: the root was read and its `dev` mapping has a
+ * `target` key (always false for `yaml`, `root` and `size`, which stop before the root is known).
+ */
 export class ProjectConfigError extends Error {
-  constructor(readonly field: ProjectConfigField) {
+  constructor(
+    readonly field: ProjectConfigField,
+    readonly devTargetDeclared = false,
+  ) {
     super(`${PROJECT_CONFIG_FILE}: invalid ${field}`);
     this.name = 'ProjectConfigError';
   }
@@ -89,12 +112,13 @@ function parseExclude(value: unknown): string[] {
   });
 }
 
-// Same rule as the CLI's build.memory (packages/cli/src/targets.ts). Not shared: the editor parser does not depend on the CLI.
+// Same rule as the CLI's build.memory (packages/targets/src/targets.ts). Not shared: the container bundle carries this
+// parser and never takes @sbuild/targets.
 const MEMORY = /^([0-9]+)([kmg])$/i;
 const MEMORY_UNIT = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 } as const;
 const MEMORY_MIN = 64 * MEMORY_UNIT.m;
 const MEMORY_MAX = 64 * MEMORY_UNIT.g;
-const DEV_KEYS = new Set(['memory', 'caches']);
+const DEV_KEYS = new Set(['target', 'memory', 'caches']);
 
 const absent = (value: unknown) => value === undefined || value === null;
 
@@ -121,7 +145,19 @@ function parseDevSection(value: unknown): { dev?: DevConfig; devError?: DevConfi
       caches.push(item as DevCacheName);
     }
   }
-  return { dev: { ...(memoryBytes !== undefined ? { memoryBytes } : {}), caches } };
+  const rest = { ...(memoryBytes !== undefined ? { memoryBytes } : {}), caches };
+  // Checked last, so a bad name is reported only when everything else in dev is valid: then dev stays, without it.
+  // A present key with no value (`target:`) is a bad name, not "no target": a stated target never falls back quietly.
+  if (Object.hasOwn(value, 'target')) {
+    if (typeof value.target !== 'string' || !DEV_TARGET_NAME.test(value.target)) return { dev: rest, devError: 'dev.target' };
+    return { dev: { target: value.target, ...rest } };
+  }
+  return { dev: rest };
+}
+
+/** The root's `dev` is a mapping with a `target` key. Read before anything else so every later error can carry it. */
+function declaresDevTarget(root: Record<string, unknown>): boolean {
+  return Object.hasOwn(root, 'dev') && isMapping(root.dev) && Object.hasOwn(root.dev, 'target');
 }
 
 /**
@@ -145,7 +181,20 @@ export function loadConfigDocument(text: string): Record<string, unknown> {
 
 export function parseProjectConfig(text: string): ProjectConfig {
   const root = loadConfigDocument(text);
-  const config: ProjectConfig = { ignoredExclude: [], unknownKeys: 0 };
+  const devTargetDeclared = declaresDevTarget(root);
+  try {
+    return parseRoot(root, devTargetDeclared);
+  } catch (err) {
+    // One place for every error after the root was read, so a field added later carries the declaration too.
+    if (err instanceof ProjectConfigError && err.devTargetDeclared !== devTargetDeclared) {
+      throw new ProjectConfigError(err.field, devTargetDeclared);
+    }
+    throw err;
+  }
+}
+
+function parseRoot(root: Record<string, unknown>, devTargetDeclared: boolean): ProjectConfig {
+  const config: ProjectConfig = { ignoredExclude: [], unknownKeys: 0, devTargetDeclared };
   for (const [key, value] of Object.entries(root)) {
     // The editor never counts or validates this key. The sbuild CLI owns it (design 5.2).
     if (key === 'targets') continue;

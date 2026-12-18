@@ -344,6 +344,7 @@ ignoredVault:
 | 키 | 값 |
 |---|---|
 | `devImage` | 문자열. `go`, `python`, `rust`, `node`, `cpp`, `java`, `csharp`는 기본 이미지. 그 밖에는 Docker 이미지 참조(255자 이하, `-`로 시작할 수 없음, 소문자 저장소 이름, 태그나 `@sha256:` 다이제스트 가능). `rust`는 M3-B부터 기본 이미지다. 전에는 이미지 참조로 읽혔지만, 그 이미지에는 개발 이미지 라벨이 없어 시작하지 못했다. `node`도 M5-B1부터 기본 이미지다(전에는 Docker Hub의 `node` 이미지 참조로 읽혀 같은 이유로 시작하지 못했다). `cpp`는 M5-B2부터, `java`는 M5-B3부터, `csharp`는 M5-B4부터 기본 이미지다 |
+| `dev.target` | 대상 이름(`targets`의 키와 같은 규칙: 소문자·숫자·하이픈, 1–32자, 하이픈으로 시작하지 않음). M13 Task 3부터 파서가 읽는다. 그 대상의 빌드 Dockerfile로 편집기 컨테이너를 띄우는 것은 M13에서 더한다(설계 `docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`). 그때까지 편집기는 이 값을 쓰지 않는다 |
 | `dev.memory` | `/workspace` tmpfs 크기. `<수><k\|m\|g>`(대소문자 무관, 1024배), 64 MiB 이상 64 GiB 이하. 없으면 2 GiB다. `/root`(2 GiB)와 `/tmp`(1 GiB)는 바꾸지 않는다 |
 | `dev.caches` | 받은 의존성 캐시의 이름 목록. `go-modules`(`/root/go/pkg/mod`), `pip`(`/root/.cache/pip`), `cargo-registry`(`/root/.cargo/registry`), `cargo-git`(`/root/.cargo/git`), `maven`(`/root/.m2/repository/cached`), `nuget`(`/root/.local/share/NuGet/http-cache`)만 쓴다. 경로는 받지 않는다. 중복은 오류다. `maven`과 `nuget`이 받은 것만 담는 이유와 한계는 아래 "컨테이너 실행 조건과 이유"의 의존성 캐시 볼륨 |
 | `ignoredVault.exclude` | 문자열 목록, 최대 100개. 앞뒤 공백과 끝의 `/`는 뗀다. `/`로 시작, 역슬래시, `..`·빈 조각, 255자 초과는 오류 |
@@ -352,7 +353,7 @@ ignoredVault:
 - 파일은 64KiB 이하여야 한다. YAML 별칭(`*`)과 중복 키는 오류다.
 - 틀린 파일이면 "schrodinger.yml이 올바르지 않아(<항목>) 기본 설정으로 시작합니다"를 띄우고 기본 설정으로 시작한다. 복호화하지 못하면 "읽지 못해" 안내를 띄우고 기본 설정으로 시작한다.
 - 그 파일의 키 버전을 물을 때 답이 400·404·410이면 키를 못 받은 것으로 보고, 읽지 못한 경우와 같이 기본 설정으로 계속한다. 그 요청의 다른 오류나 현재 키를 받지 못하면 편집 시작을 멈춘다(`packages/ext-ui/src/local-window.ts`의 `readHostProjectConfig`).
-- `dev` 절이 틀리면(모르는 키, 틀린 크기, 모르는 캐시 이름, 중복) "schrodinger.yml의 dev 절이 올바르지 않아(<항목>) dev 설정 없이 시작합니다"를 띄운다. `dev`만 버리고 `devImage`와 `ignoredVault`는 그대로 쓴다. `dev` 아래의 모르는 키는 오타가 조용히 기본값이 되지 않도록 오류로 본다.
+- `dev` 절이 틀리면(모르는 키, 틀린 크기, 모르는 캐시 이름, 중복) "schrodinger.yml의 dev 절이 올바르지 않아(<항목>) dev 설정 없이 시작합니다"를 띄운다. `dev`만 버리고 `devImage`와 `ignoredVault`는 그대로 쓴다. `dev` 아래의 모르는 키는 오타가 조용히 기본값이 되지 않도록 오류로 본다. `dev.target`만 틀리면(이름 규칙에 맞지 않거나 값이 없음) "…(dev.target) dev.target 없이 시작합니다"를 띄우고, `dev.memory`·`dev.caches`는 그대로 쓴다.
 - 맨 위의 모르는 키는 무시하고 개수만 알린다.
 - 이 파일의 값은 UI 확장 로그에 남지 않는다.
 

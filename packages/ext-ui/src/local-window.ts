@@ -492,7 +492,9 @@ async function readHostProjectConfig(
         // Only the dev section is dropped; devImage and ignoredVault still apply (M3-B design 5.6).
         if (read.config.devError !== undefined) {
           ctx.log(`schrodinger.yml: dev invalid (${read.config.devError})`);
-          void warn(ctx, 'projectConfigDevInvalid', `schrodinger.yml의 dev 절이 올바르지 않아(${read.config.devError}) dev 설정 없이 시작합니다.`);
+          // A bad dev.target alone keeps the rest of dev (M13 design 5.2); M13 Task 9 turns this case into a stop.
+          const without = read.config.devError === 'dev.target' ? 'dev.target' : 'dev 설정';
+          void warn(ctx, 'projectConfigDevInvalid', `schrodinger.yml의 dev 절이 올바르지 않아(${read.config.devError}) ${without} 없이 시작합니다.`);
         }
         return read.config;
     }
