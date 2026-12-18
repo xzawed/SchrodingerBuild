@@ -656,7 +656,7 @@ node scripts/e2e/m13.mjs clean
 |---|---|---|
 | E1, E2 | `queue-02-e1-e2.json` | `e1-running`: 언어 라벨 `cpp`, 실행 이미지가 덧층 ID, `/repo` 읽기 전용, `/cache/deps`가 tmpfs. 큐: `docker exec`와 `bash -lc`가 `m13-tool`·`clangd`를 찾음(E2), `/repo` 쓰기 실패, 새 파일의 호스트 반영(`repoVersion`), canary 넣기, 확장 묶음, 빌드, clangd 진단, 시험, 디버그 둘. 끝에 컨테이너가 없음 |
 | E3 | `queue-03-e3.json` | `e3-second`: 환경·덧층 이미지가 시작 전과 같음. `e3-changed`(`RUN` 줄의 한 바이트를 바꾼 `variants/build-b.Dockerfile`. 주석만 바꾸면 containerd 이미지 저장소에서만 이미지 ID가 바뀐다): 환경 태그와 덧층이 하나씩 늘고 그 덧층으로 돎. 큐 뒤 `sbuild build app`이 환경 이미지를 새로 만들지 않음 |
-| E4 | `queue-04-e4.json` | 대상 `bare`(clangd·lldb-dap 없음)에서 `languageToolsMissing`이 한 번, 편집이 이어짐(새 파일의 호스트 반영) |
+| E4 | `queue-04-e4.json` | 대상 `bare`(clangd·lldb-dap 없음)에서 `languageToolsMissing`이 한 번, 편집이 이어짐(새 파일의 호스트 반영). 같은 대상을 한 세션 더 열어도 다시 뜨지 않음(두 세션에 한 번). 알림은 프로필마다 한 번이라, 드라이버가 편집기를 닫고 격리 프로필 `state.vscdb`의 `sbuild-ui` 전역 상태에서 이 알림의 기록(`sbuild.noticeShown/languageToolsMissing/…`)만 지운 뒤 띄운다 |
 | E5 | `queue-05-e5.json` | `E5_CASES` 스무 경우가 차례로 그 멈춤을 띄움(오류 알림의 순서). 단추로 열면 경우마다 `e5-default-<경우>`에서 기본 이미지로 떴는지 본다(`image-ref`는 바꾼 이미지, `e5-image-ref`). 마지막은 닫기: `e5-dismissed`에서 컨테이너가 없음(A2), 그다음 "대상 환경 없이 편집 시작"으로 기본 이미지 |
 | E6 | `queue-06-e6.json` | 큐: 대상을 깨진 Dockerfile로 바꿔 시작하고, 멈춤(`devTargetBuildFailed`)을 닫는다. 큐 뒤: `sbuild build broken`이 실패하고 그 출력에 canary가 보임. 편집기 로그(`<프로필>-ud\logs`)에는 없음 |
 | E7 | `queue-07-e7.json` | `dev` 없는 파일은 기본 이미지(`e7-default`), 이미지 참조 `devImage`는 그 이미지(`e7-custom`) |

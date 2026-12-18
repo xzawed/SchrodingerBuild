@@ -67,6 +67,30 @@
       "path": "m13/e4.txt"
     },
     {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 20000
+    },
+    {
       "step": "writeFile",
       "window": "container",
       "path": "schrodinger.yml",

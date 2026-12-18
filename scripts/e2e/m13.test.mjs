@@ -17,6 +17,8 @@ import {
   appYaml,
   containerFacts,
   LOOK_MS,
+  TOOL_NOTICE_PREFIX,
+  withoutToolNotices,
   lookMs,
   e12Timely,
   ENV_BUILD_LIMIT_MS,
@@ -189,6 +191,25 @@ test('E6 starts the broken target in its own run, dismisses the stop and writes 
     [['devTargetBuildFailed', undefined]],
   );
   assert.equal(SCENARIOS.E6.after, 'cliBroken');
+});
+
+test('E4 forgets only the language tools notice records, and opens the bare target in two sessions', () => {
+  const state = { [`${TOOL_NOTICE_PREFIX}cpp/clangd,lldb-dap`]: true, [`${TOOL_NOTICE_PREFIX}go/gopls`]: true, 'sbuild.noticeShown/rustCodelldbLeftover': true, 'sbuild.active/x': { a: 1 } };
+  const { json, removed } = withoutToolNotices(JSON.stringify(state));
+  assert.equal(removed, 2);
+  assert.deepEqual(JSON.parse(json), { 'sbuild.noticeShown/rustCodelldbLeftover': true, 'sbuild.active/x': { a: 1 } });
+  assert.equal(withoutToolNotices('{}').removed, 0);
+  // The prefix is the product's key (state-keys.ts toolsNoticeKey).
+  const keys = readFileSync(new URL('../../packages/ext-ui/src/state-keys.ts', import.meta.url), 'utf8');
+  assert.ok(keys.includes(`\`${TOOL_NOTICE_PREFIX}\${lang}/`));
+  assert.equal(SCENARIOS.E4.before, 'forgetToolNotices');
+  const steps = queueTemplates()['queue-04-e4.json'].steps;
+  const starts = steps.flatMap((s, i) => (s.step === 'startEditing' ? [i] : []));
+  assert.equal(starts.length, 3);
+  const bare = steps.findIndex((s) => s.step === 'writeFile' && s.content.includes('target: bare'));
+  const back = steps.findLastIndex((s) => s.step === 'writeFile' && s.path === 'schrodinger.yml');
+  assert.ok(bare < starts[1] && back > starts[2]);
+  assert.equal(steps.filter((s) => s.step === 'waitFor' && s.condition.kind === 'messageShown').length, 1);
 });
 
 test('the import queue ends the session only after the import is done', () => {

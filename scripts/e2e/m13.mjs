@@ -247,6 +247,11 @@ export function queueTemplates() {
       engine(),
       { step: 'waitFor', window: 'container', condition: { kind: 'messageShown', id: 'languageToolsMissing' }, timeoutMs: 300_000 },
       ...reflected('m13/e4.txt', 'm13-e4\n'),
+      stop(),
+      // The same target again: the notice is once per profile (design 5.8), so the driver counts one over both.
+      start(),
+      engine(),
+      { step: 'wait', window: 'container', ms: 20_000 },
       yml(appYaml()),
       stop(),
     ]),
@@ -429,7 +434,7 @@ export const SCENARIOS = {
   E1: { queues: ['queue-02-e1-e2.json'] },
   E2: { queues: ['queue-02-e1-e2.json'] },
   E3: { queues: ['queue-03-e3.json'], after: 'cliReuse' },
-  E4: { queues: ['queue-04-e4.json'], after: 'oneToolNotice' },
+  E4: { queues: ['queue-04-e4.json'], before: 'forgetToolNotices', after: 'oneToolNotice' },
   E5: { queues: ['queue-05-e5.json'], after: 'stopsInOrder' },
   E6: { queues: ['queue-06-e6.json'], after: 'cliBroken' },
   E7: { queues: ['queue-07-e7.json'] },
@@ -440,6 +445,37 @@ export const SCENARIOS = {
   E12: { queues: ['queue-11-e12.json'], a11y: true },
   E13: { queues: ['queue-12-e13.json'] },
 };
+
+/** sbuild-ui's globalState row in the profile's state DB, and its records of the language tools notice. */
+const UI_STATE_ROW = 'sbuild.sbuild-ui';
+export const TOOL_NOTICE_PREFIX = 'sbuild.noticeShown/languageToolsMissing/';
+
+/** The globalState JSON without the language tools notice records, and how many it had. */
+export function withoutToolNotices(json) {
+  const state = JSON.parse(json);
+  const drop = Object.keys(state).filter((k) => k.startsWith(TOOL_NOTICE_PREFIX));
+  for (const k of drop) delete state[k];
+  return { json: JSON.stringify(state), removed: drop.length };
+}
+
+/**
+ * E4 measures the notice of a profile that has not seen it: an earlier E4 in this isolated profile recorded it (once
+ * per profile, design 5.8). The editor is closed first: it keeps globalState in memory and writes it back.
+ */
+async function forgetToolNotices(profile) {
+  await m3b('close-editor', '--profile', profile).catch(() => undefined);
+  const { DatabaseSync } = await import('node:sqlite').catch(() => fail('E4 needs node:sqlite (Node 22.13 or later)'));
+  const db = new DatabaseSync(join(PROFILES, `${profile}-ud`, 'User', 'globalStorage', 'state.vscdb'));
+  try {
+    const row = db.prepare('SELECT value FROM ItemTable WHERE key = ?').get(UI_STATE_ROW);
+    if (row === undefined) return say('E4: the profile has no notice records');
+    const { json, removed } = withoutToolNotices(String(row.value));
+    if (removed > 0) db.prepare('UPDATE ItemTable SET value = ? WHERE key = ?').run(json, UI_STATE_ROW);
+    say(`E4: forgot ${removed} language tools notice record(s) of the profile`);
+  } finally {
+    db.close();
+  }
+}
 
 /** Queue steps that keep a container alive by calling into it (WS.ping refreshes the alive file). */
 export function refreshesLiveness(step) {
@@ -942,6 +978,7 @@ async function main() {
   };
   ctx.cloneId = scenario === 'import' ? undefined : await cloneId(ctx.clone);
   ctx.imagesBefore = await targetImages(ctx.projectId);
+  if (s.before === 'forgetToolNotices') await forgetToolNotices(ctx.profile);
   const summaries = [];
   for (const file of s.queues) {
     ctx.queueStartMs = Date.now();
