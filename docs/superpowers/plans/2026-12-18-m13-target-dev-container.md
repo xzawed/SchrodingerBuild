@@ -15,7 +15,7 @@
 
 **Tech Stack:** Node 22, TypeScript ESM, Vitest, pnpm 작업 공간, esbuild, Docker Desktop(WSL2), `images/test-images.mjs`(실제 Docker), 실측 하네스(`scripts/e2e/`). 새 npm 의존성은 없다. 해시는 Node 내장 `crypto`다.
 
-**Spec:** `docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`(요청자 승인 2026-12-18, D1–D4). 상위는 로드맵 7장 W10 순서 7, M3-B 설계, M3-A 설계(`targets`, 환경 이미지, L4). 이 계획은 설계의 절 번호로 근거를 단다. Grok 계획 검토(MUST 5·SHOULD 6·NIT 2)와 재검토(SHOULD 2: 작업 공간 번들 검사의 경로 조각, Rust 도구 목록의 `rustc`), Cursor Bugbot 지적(대상 없이 열기의 읽기, `exclude` 오류의 선언, 환경으로 찾는 소켓, 정적 `tini` 체크섬)을 반영했다: 새 꾸러미의 `paths`·별칭, 옮긴 시험과 같은 모르는 키 항목, 새 칸이 바꾸는 지금 시험, 하네스 기본 답(`BUILTIN_DEFAULTS`), VSIX에 덧층이 들어가게 하는 `IMAGE_DIRS`, `GCONV_PATH` 문구, `dev.target`만 틀릴 때 남는 `dev`, 조상 겹침 시험, 취소의 문구와 검사 경로, Rust 값 표시 스크립트, 작업 공간 번들 검사, `gconv` 형, glibc 경계.
+**Spec:** `docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`(요청자 승인 2026-12-18, D1–D4). 상위는 로드맵 7장 W10 순서 7, M3-B 설계, M3-A 설계(`targets`, 환경 이미지, L4). 이 계획은 설계의 절 번호로 근거를 단다. Grok 계획 검토(MUST 5·SHOULD 6·NIT 2)와 재검토(SHOULD 2: 작업 공간 번들 검사의 경로 조각, Rust 도구 목록의 `rustc`), Cursor Bugbot 지적(대상 없이 열기의 읽기, `exclude` 오류의 선언, 환경으로 찾는 소켓, 정적 `tini` 체크섬)과 그 재검토(덧층 실패의 문구, `images:test`는 로컬)를 반영했다: 새 꾸러미의 `paths`·별칭, 옮긴 시험과 같은 모르는 키 항목, 새 칸이 바꾸는 지금 시험, 하네스 기본 답(`BUILTIN_DEFAULTS`), VSIX에 덧층이 들어가게 하는 `IMAGE_DIRS`, `GCONV_PATH` 문구, `dev.target`만 틀릴 때 남는 `dev`, 조상 겹침 시험, 취소의 문구와 검사 경로, Rust 값 표시 스크립트, 작업 공간 번들 검사, `gconv` 형, glibc 경계.
 
 | Task | 무엇 | 설계 |
 |---|---|---|
@@ -393,7 +393,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `images/test-images.mjs`(실제 Docker, `--target` 갈래): `debian:trixie-slim`과 `examples/cpp/build.Dockerfile` 위 덧층이 지금 기본 이미지의 계약(`checkLabels`, `checkReadOnly`, `checkTmpfs`, `checkWatchStops`, `checkWatchKeepsRunning`, `checkWatchRemovesForwarding`, `checkFixedEnvironment`)을 통과한다. 검사 컨테이너는 Alpine 예제(`examples/go/build.Dockerfile`)에서 `musl`, 셸 없는 이미지에서 `no-shell`이다.
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter sbuild-ui test test/target-image.test.ts` → FAIL.
 - [ ] **Step 3: 구현.**
-  - 덧층 Dockerfile은 설계 5.5다. 첫 단계 `FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`(`images/dev-cpp`와 같은 다이제스트). 그 단계는 Debian `tini` 꾸러미를 설치한 뒤 `/usr/bin/tini-static`의 SHA-256을 아키텍처(`dpkg --print-architecture`)별 고정값과 `sha256sum -c`로 맞춰 본다. 값은 Task 1이 amd64·arm64에서 잰 것이고, 다른 아키텍처나 다른 값이면 빌드가 실패한다(`devTargetOverlayFailed`). 체크섬이 Dockerfile 글에 있으므로 `overlayRecipeHash`가 출처를 덮는다(설계 5.5 "출처는 고정돼야 하고 덧층 태그에 들어가야 한다"). 데비안이 꾸러미를 다시 빌드해 값이 바뀌면 CI의 `images:test`(`--target` 갈래)가 먼저 실패한다. 그다음 `ARG BASE_IMAGE`, `FROM ${BASE_IMAGE}`, `ARG DEV_LANG`, `LABEL io.sbuild.dev-image=1 io.sbuild.lang=${DEV_LANG}`. `baseRef`의 꼴은 Task 1의 값이다.
+  - 덧층 Dockerfile은 설계 5.5다. 첫 단계 `FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`(`images/dev-cpp`와 같은 다이제스트). 그 단계는 Debian `tini` 꾸러미를 설치한 뒤 `/usr/bin/tini-static`의 SHA-256을 아키텍처(`dpkg --print-architecture`)별 고정값과 `sha256sum -c`로 맞춰 본다. 값은 Task 1이 amd64·arm64에서 잰 것이고, 다른 아키텍처나 다른 값이면 빌드가 실패한다(`devTargetOverlayFailed`). 체크섬이 Dockerfile 글에 있으므로 `overlayRecipeHash`가 출처를 덮는다(설계 5.5 "출처는 고정돼야 하고 덧층 태그에 들어가야 한다"). 데비안이 꾸러미를 다시 빌드해 값이 바뀌면 `pnpm images:test`(`--target` 갈래)가 실패한다. CI는 이 명령을 돌리지 않으므로, 이미지를 바꾸는 PR과 릴리스 전에 로컬에서 돌린다(Step 4). 그다음 `ARG BASE_IMAGE`, `FROM ${BASE_IMAGE}`, `ARG DEV_LANG`, `LABEL io.sbuild.dev-image=1 io.sbuild.lang=${DEV_LANG}`. `baseRef`의 꼴은 Task 1의 값이다.
   - `PROBE_SCRIPT`는 경로를 표준입력에서 한 줄씩 읽는다. 순번은 0부터이고 출력 줄만 쓴다. 고정 환경의 도구(Task 1의 목록)는 있는지가 아니라 쓰는 꼴(`stat -c %Y /`, `echo ab | grep -oE b`, `sleep 0.2`, `timeout 1 true`, `head -n 1`)로 본다.
   - `dockerQuiet`은 `spawn`의 `stdio: ['pipe', 'ignore', 'ignore']`이고, `signal`이 끊기면 자식을 죽인다.
 - [ ] **Step 4: 통과를 본다.** 같은 명령 → PASS. `pnpm --filter sbuild-ui typecheck`, `node --test scripts/lib/languages.test.mjs`, `pnpm --filter sbuild-ui package` 뒤 VSIX의 `resources/images/dev-target/`에 두 파일이 있다. `pnpm images:test`(새 갈래 포함) → 실패 0. 만든 환경·덧층 이미지와 BuildKit 기록을 지운다.
@@ -422,7 +422,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     1. `planTargetTmpfs`.
     2. `buildTargetEnvImage`. `failed`와 `canceled` 모두 `devTargetBuildFailed`다(설계 5.3 시간 상한).
     3. 환경 이미지 `imageFacts`의 `onBuild`(→ `devTargetRejected`).
-    4. 덧층 태그가 없으면 `buildOverlayImage`.
+    4. 덧층 태그가 없으면 `buildOverlayImage`. `failed`(정적 `tini` 체크섬이 맞지 않는 것 포함)와 `canceled` 모두 `devTargetOverlayFailed`다.
     5. `runProbe`. 경로는 고른 대상의 `build.caches` 다음 `build.writable` 전부다(`/root`·`/tmp` 아래라 tmpfs를 붙이지 않는 것도 포함. 링크와 가림은 그 경로에도 걸린다). `hidden`·`link` → 그 문구, 나머지 → `devTargetUnsupported`.
     6. 덧층 `imageFacts`와 `customImageVerdict(f, editorWritablePaths(…))`.
     7. `runArgs`의 `image: facts.id`와 `targetTmpfs`.
