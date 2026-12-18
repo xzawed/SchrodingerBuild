@@ -25,8 +25,8 @@ const OPEN_TO_FIX = 'Dockerfile이나 schrodinger.yml을 고치려면 이 단추
 /** The only key positions a text may name: an index into the chosen target's own lists, never the target's name. */
 const KEY_AT = /^build\.(?:caches|writable)\[\d{1,2}\]$/;
 
-/** Probe codes are fixed names (Task 8); anything else is left out rather than shown. */
-const CODE = /^[a-z][a-z0-9-]{0,31}$/;
+/** Probe codes are fixed names, `missing:libstdc++` included (Task 8); anything else is left out rather than shown. */
+const CODE = /^[a-z][a-z0-9-]{0,31}(?::[a-z0-9+-]{1,32})?$/;
 
 export function devTargetStopText(
   id: StopTextId,
