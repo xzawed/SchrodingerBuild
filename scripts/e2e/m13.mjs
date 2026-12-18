@@ -853,7 +853,7 @@ async function after(kind, ctx, summaries) {
 /** E9 for the Dockerfile canary over every root of E9_ROOTS. The harness canaries are the scan queue's. */
 async function scan(ctx) {
   const v = harnessScanVerdict(harnessLog(ctx).findLast((e) => e.type === 'step' && e.step === 'secretScan'));
-  record({ id: 'E9 source canaries (harness scan)', pass: v.pass, note: `hits ${v.hits}: in the editor's own records (M3-B D5) ${v.accepted} in ${v.files} files, elsewhere ${v.other}; failed commands ${v.failedCommands}, unreadable ${v.unreadable}` });
+  record({ id: 'E9 source canaries (harness scan)', pass: v.pass, note: `hits ${v.hits}: in the editor's own records (M3-B D5) ${v.accepted} in ${v.files} files, elsewhere ${v.other}; failed targets ${v.failedTargets}, unreadable ${v.unreadable}` });
   const { scanTree, scanCommand } = await m3a();
   const base = { temp: tmpdir(), localAppData: process.env.LOCALAPPDATA ?? fail('no LOCALAPPDATA'), clone: resolve(ctx.clone) };
   const editor = JSON.parse(readFileSync(join(PROFILES, `${ctx.profile}.json`), 'utf8')).editor;
@@ -902,17 +902,19 @@ export const D5_STORES = [
 
 /**
  * E9's verdict on the harness's `secretScan` (the source canaries, which only the harness knows): every hit is in a
- * D5 store for that canary, in a file's content (not its name), and every command target ran. Hits without a logged
- * location count as elsewhere.
+ * D5 store for that canary, in a file's content (not its name), and every target was read: a target with an error
+ * (a command's Timeout, SpawnFailed or ExitCode, a missing folder) fails, except a missing optional root. Hits without
+ * a logged location count as elsewhere.
  */
 export function harnessScanVerdict(step) {
-  const v = { pass: false, hits: 0, accepted: 0, other: 0, files: 0, unreadable: 0, failedCommands: 0 };
+  const v = { pass: false, hits: 0, accepted: 0, other: 0, files: 0, unreadable: 0, failedTargets: 0 };
   if (step === undefined || !Array.isArray(step.targets)) return v;
+  const optional = new Set(E9_ROOTS.filter((r) => r.optional === true).map((r) => r.label));
   const sum = (hits) => Object.values(hits ?? {}).reduce((a, n) => a + n, 0);
   for (const t of step.targets) {
     v.hits += sum(t.hits);
     v.unreadable += t.unreadable ?? 0;
-    if ('exitCode' in t && t.exitCode !== 0) v.failedCommands++;
+    if (t.error !== undefined && !(t.error === 'NotFound' && optional.has(t.label))) v.failedTargets++;
     for (const l of t.locations ?? []) {
       const d5 = l.name === false && Object.entries(l.hits).every(([k, n]) => n === 0 || D5_STORES.some((s) => s.value === k && s.path.test(l.path)));
       if (d5 && sum(l.hits) > 0) {
@@ -922,7 +924,7 @@ export function harnessScanVerdict(step) {
     }
   }
   v.other = v.hits - v.accepted;
-  v.pass = v.other === 0 && v.failedCommands === 0;
+  v.pass = v.other === 0 && v.failedTargets === 0;
   return v;
 }
 

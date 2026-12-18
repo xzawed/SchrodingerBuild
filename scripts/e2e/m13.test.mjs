@@ -221,8 +221,12 @@ test('E9 accepts a source canary only in the editor store kept for it (M3-B D5)'
   const step = (locations, extra = []) => ({ targets: [{ label: 'e2e-folder', unreadable: 2, hits: locations.reduce((a, l) => { for (const [k, n] of Object.entries(l.hits)) a[k] += n; return a; }, hits({})), locations }, ...extra] });
   const results = { path: `${ws}/testResults/27cc0ad4-b9f9-4427-8dfc-70fd551c60a8.json`, hits: hits({ canaryTest: 2 }), name: false };
   const debugDb = { path: `${ws}/state.vscdb.backup`, hits: hits({ canaryDebug: 1 }), name: false };
-  const ok = harnessScanVerdict(step([results, debugDb], [{ label: 'volume-ext', hits: hits({}), exitCode: 0 }]));
-  assert.deepEqual(ok, { pass: true, hits: 3, accepted: 3, other: 0, files: 2, unreadable: 2, failedCommands: 0 });
+  const ok = harnessScanVerdict(step([results, debugDb], [{ label: 'volume-ext', hits: hits({}), exitCode: 0 }, { label: 'temp-sbuild', hits: hits({}), error: 'NotFound' }]));
+  assert.deepEqual(ok, { pass: true, hits: 3, accepted: 3, other: 0, files: 2, unreadable: 2, failedTargets: 0 });
+  // A target that was not read: a command that timed out or never started, a required folder that is not there.
+  for (const t of [{ label: 'volume-ext', error: 'Timeout' }, { label: 'volume-bin', error: 'SpawnFailed' }, { label: 'clone', error: 'NotFound' }, { label: 'temp-sbuild', error: 'Timeout' }]) {
+    assert.equal(harnessScanVerdict(step([], [{ ...t, hits: hits({}) }])).pass, false, `${t.label} ${t.error}`);
+  }
   // The wrong canary for the store, a name hit, another folder, a hit without a location, a failed command.
   assert.equal(harnessScanVerdict(step([{ ...results, hits: hits({ canary: 1 }) }])).pass, false);
   assert.equal(harnessScanVerdict(step([{ ...results, hits: hits({ canaryDebug: 1 }) }])).pass, false);
@@ -230,7 +234,7 @@ test('E9 accepts a source canary only in the editor store kept for it (M3-B D5)'
   assert.equal(harnessScanVerdict(step([{ ...results, path: 'm3b/clones/m13c/testResults/a.json' }])).pass, false);
   assert.equal(harnessScanVerdict(step([{ ...results, path: `${ws}/testResults/sub/a.json` }])).pass, false);
   assert.equal(harnessScanVerdict({ targets: [{ label: 'clone', hits: hits({ canaryTest: 1 }), locations: [] }] }).pass, false);
-  assert.equal(harnessScanVerdict(step([], [{ label: 'volume-bin', hits: hits({}), exitCode: 1 }])).pass, false);
+  assert.equal(harnessScanVerdict(step([], [{ label: 'volume-bin', hits: hits({}), exitCode: 1, error: 'ExitCode' }])).pass, false);
   assert.equal(harnessScanVerdict(undefined).pass, false);
   assert.deepEqual(SCENARIOS.E9.judged, ['secretScan']);
 });
