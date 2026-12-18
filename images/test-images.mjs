@@ -11,6 +11,7 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { LANGS } from '../scripts/lib/languages.mjs';
 import { sbuildSeccompJson } from '../scripts/lib/seccomp.mjs';
+import { FIXED_EXEC_ENV, HOST_FORWARD_CLEANUP_SCRIPT, LIVENESS_SCRIPT } from './exec-env.mjs';
 import { TOOL_CHECKS } from './image-checks.mjs';
 
 const TEST_LABEL = 'io.sbuild.test=1';
@@ -555,8 +556,75 @@ async function checkWatchChecksAtStart(lang) {
   );
 }
 
+// Item 12 (M13 design 5.6): sbuild's commands and the watch run with the fixed PATH and empty loader variables, so
+// an image's ENV PATH cannot swap the tools they use. The container starts with a PATH that looks in /tmp/evil first,
+// where a grep that never matches and a stat that always prints 0 are planted. The cleanup finds forwarded sockets
+// through the processes' SSH_AUTH_SOCK, so a link stands in for one (a test image has no socket maker), named by a
+// process's environment. Each script runs twice: in the container's environment (the plant must work there, or the
+// check proves nothing) and in the fixed one. One image is enough: the arguments are the same for every image.
+const FIXED_ENV_LANG = 'python';
+const EVIL_PATH = '/tmp/evil:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
+const EVIL_PLANT = [
+  'mkdir -p /tmp/evil',
+  "printf '#!/bin/sh\\nexit 1\\n' > /tmp/evil/grep",
+  "printf '#!/bin/sh\\necho 0\\n' > /tmp/evil/stat",
+  'chmod +x /tmp/evil/grep /tmp/evil/stat',
+  'ln -s /nonexistent /tmp/sbuild-agent.sock',
+  'touch /run/sbuild/alive',
+  'echo ok',
+].join('\n');
+const AGENT_LINK_STATE = 'if [ -L /tmp/sbuild-agent.sock ]; then echo present; else echo gone; fi';
+const LOADER_ECHO = 'echo "[$LD_LIBRARY_PATH][$GCONV_PATH]"';
+
+async function checkFixedEnvironment(lang) {
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC, PATH: EVIL_PATH, LD_LIBRARY_PATH: '/usr/local/lib' });
+  const asImage = (script) => docker(['exec', '-i', id, '/bin/sh', '-c', script]);
+  const fixed = (script) => docker(['exec', '-i', ...FIXED_EXEC_ENV, id, '/bin/sh', '-c', script]);
+  try {
+    const plant = asImage(EVIL_PLANT);
+    const holder = docker(['exec', '-d', '-e', 'SSH_AUTH_SOCK=/tmp/sbuild-agent.sock', id, 'sleep', '300']);
+    await sleep(300);
+    // In the image's environment the planted tools hide the socket and the alive file's age.
+    const imageCleanup = asImage(HOST_FORWARD_CLEANUP_SCRIPT);
+    const imageLink = asImage(AGENT_LINK_STATE).out;
+    const imageAlive = asImage(LIVENESS_SCRIPT).out.split('\n')[1];
+    const imageLoader = asImage(LOADER_ECHO).out;
+    const planted = plant.out === 'ok' && holder.code === 0 && imageCleanup.out === '0 0' && imageLink === 'present' && imageAlive === '0' && imageLoader === '[/usr/local/lib][]';
+    // In the fixed environment they are not used.
+    asImage('touch /run/sbuild/alive');
+    const cleanup = fixed(HOST_FORWARD_CLEANUP_SCRIPT);
+    const [removed, left] = cleanup.out.split(' ').map(Number);
+    const link = asImage(AGENT_LINK_STATE).out;
+    const aliveLine = fixed(LIVENESS_SCRIPT).out.split('\n')[1] ?? '';
+    const loader = fixed(LOADER_ECHO).out;
+    // The watch: a planted stat (0) would end the container at its next liveness check, well before the timeout.
+    asImage('touch /run/sbuild/alive');
+    const touched = performance.now();
+    const sec = await waitGone(id, touched);
+    const pass =
+      planted &&
+      cleanup.code === 0 &&
+      removed >= 1 &&
+      left === 0 &&
+      link === 'gone' &&
+      /^\d+$/.test(aliveLine) &&
+      aliveLine !== '0' &&
+      loader === '[][]' &&
+      goneOk(sec);
+    record(
+      lang,
+      '12 fixed exec environment',
+      pass,
+      `image env: plant ${plant.out || plant.code}, holder ${holder.code}, cleanup "${imageCleanup.out}", link ${imageLink}, alive age line "${imageAlive}", loader ${imageLoader}; fixed env: cleanup "${cleanup.out}", link ${link}, alive age line numeric ${/^\d+$/.test(aliveLine)} and not 0 ${aliveLine !== '0'}, loader ${loader}; watch after last touch ${goneDetail(sec)}`,
+    );
+  } finally {
+    removeContainer(id);
+  }
+}
+
 async function testImage(lang, built) {
   const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env', '9 watch removes forwarding paths', '10 watch checks liveness at start', '11 no core dumps'];
+  if (lang === FIXED_ENV_LANG) items.push('12 fixed exec environment');
   if (!built.ok) {
     for (const item of items) record(lang, item, false, `image not built: ${built.detail}`);
     return;
@@ -587,6 +655,7 @@ async function testImage(lang, built) {
   await guard(items[6], () => checkExecChildren(lang))();
   await guard(items[8], () => checkWatchRemovesForwarding(lang))();
   await guard(items[9], () => checkWatchChecksAtStart(lang))();
+  if (lang === FIXED_ENV_LANG) await guard(items[11], () => checkFixedEnvironment(lang))();
 }
 
 // ---------------------------------------------------------------------------

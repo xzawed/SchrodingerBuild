@@ -379,6 +379,23 @@ export const ALIVE_TIMEOUT_SEC = 290;
 export const SETUP_ALIVE_SCRIPT = `touch ${ALIVE_FILE}`;
 
 /**
+ * The PATH sbuild's own commands in a container run with (M13 design 5.6, G2): what they run (rm, grep, stat, tr, the
+ * shell's tools) must not come from an image's `ENV PATH` or a tool planted in a writable folder. Standard folders
+ * only. `images/common/sbuild-watch` sets the same value (container.test.ts holds the two equal).
+ */
+export const FIXED_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
+
+/** Loader variables an image may set; emptied for sbuild's commands so no library is preloaded into them (A7). */
+const CLEARED_LOADER_ENV = ['LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'GCONV_PATH'] as const;
+
+/** `docker exec` options for every sbuild command in a container: the fixed PATH and empty loader variables. */
+export const FIXED_EXEC_ENV: readonly string[] = [
+  '-e',
+  `PATH=${FIXED_PATH}`,
+  ...CLEARED_LOADER_ENV.flatMap((name) => ['-e', `${name}=`]),
+];
+
+/**
  * Fixed `sh -c` script run after every attach (and again shortly after): removes what the container extension set
  * up from the host although the settings above say no. Measured in the M3-B final review: Cursor copied the git config
  * (with the e-mail address) and forwarded the host SSH agent on a profile's first session; VS Code forwarded the GPG
