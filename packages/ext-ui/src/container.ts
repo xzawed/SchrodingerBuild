@@ -738,14 +738,17 @@ const LOADER_ENV_NAMES: Record<string, keyof LoaderEnv> = {
 };
 
 /**
- * Loader variables of `Config.Env` entries. An entry without `=` is no variable the loader can read. Of repeated
+ * Loader variables of `Config.Env` entries, each read up to its first NUL as `execve` passes it (a JSON string may
+ * hold U+0000; Cursor Security Agent). An entry without `=` is no variable the loader can read. Of repeated
  * entries, `LD_PRELOAD`, `LD_AUDIT` and `GCONV_PATH` keep the first non-empty value, and `LD_LIBRARY_PATH` joins its
  * non-empty values: the verdict then sees each.
  */
 function loaderEnv(env: readonly unknown[]): LoaderEnv {
   const loader: LoaderEnv = {};
-  for (const entry of env) {
-    if (typeof entry !== 'string') continue;
+  for (const raw of env) {
+    if (typeof raw !== 'string') continue;
+    const nul = raw.indexOf('\0');
+    const entry = nul < 0 ? raw : raw.slice(0, nul);
     const eq = entry.indexOf('=');
     if (eq < 0) continue;
     const name = entry.slice(0, eq);

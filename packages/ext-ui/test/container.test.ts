@@ -1172,6 +1172,11 @@ test('image facts read OnBuild and the loader variables', () => {
   expect(repeated('LD_LIBRARY_PATH=/usr/lib', 'LD_LIBRARY_PATH=/root/lib')).toBe('rejected');
   expect(repeated('LD_LIBRARY_PATH=/usr/lib', 'LD_LIBRARY_PATH=', 'LD_LIBRARY_PATH=/opt/x/lib')).toBe('ok');
   expect(repeated('LD_AUDIT=', 'LD_AUDIT=')).toBe('ok');
+  // execve passes each entry up to its first NUL: the loader sees "/usr/local/lib:/workspace".
+  expect(repeated('LD_LIBRARY_PATH=/usr/local/lib:/workspace\u0000x')).toBe('rejected');
+  expect(repeated('LD_LIBRARY_PATH=/root\u0000/lib')).toBe('rejected');
+  expect(parseImageFacts(inspected({ Env: ['LD_PRELOAD\u0000=/x.so'] }))?.loader).toEqual({});
+  expect(parseImageFacts(inspected({ Env: ['LD_AUDIT=\u0000/root/a.so'] }))?.loader).toEqual({ audit: '' });
   // An entry without "=" is not a variable the loader can read.
   expect(parseImageFacts(inspected({ Env: ['LD_PRELOAD'] }))?.loader).toEqual({});
   expect(parseImageFacts(inspected({ Env: ['LD_PRELOAD='] }))?.loader).toEqual({ preload: '' });
