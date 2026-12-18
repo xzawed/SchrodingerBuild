@@ -1,0 +1,105 @@
+{
+  "runId": "m13-e4-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "# M13 e2e (design 7.2): edit in the build environment of the target `app`. scripts/e2e/m13.mjs makes this file\n# (appYaml) and the versions its queues write.\ndevImage: cpp\ndev: {target: bare}\ntargets:\n  app: {build: {dockerfile: build.Dockerfile, command: [sh, -c, \"cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out --target m3b-main\"], artifacts: [out/m3b-main], caches: [/cache/deps], network: false}, run: {dockerfile: build.Dockerfile, command: [./out/m3b-main]}}\n  bare: {build: {dockerfile: variants/no-tools.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/no-tools.Dockerfile, command: [sh]}}\n  tmpfs-path: {build: {dockerfile: variants/path-tmpfs.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/path-tmpfs.Dockerfile, command: [sh]}}\n  slow: {build: {dockerfile: variants/slow.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/slow.Dockerfile, command: [sh]}}\n  broken: {build: {dockerfile: variants/broken.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/broken.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "messageShown",
+        "id": "languageToolsMissing"
+      },
+      "timeoutMs": 300000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "m13/e4.txt",
+      "content": "m13-e4\n"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 10000
+    },
+    {
+      "step": "repoVersion",
+      "window": "container",
+      "path": "m13/e4.txt"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 20000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "# M13 e2e (design 7.2): edit in the build environment of the target `app`. scripts/e2e/m13.mjs makes this file\n# (appYaml) and the versions its queues write.\ndevImage: cpp\ndev: {target: app}\ntargets:\n  app: {build: {dockerfile: build.Dockerfile, command: [sh, -c, \"cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out --target m3b-main\"], artifacts: [out/m3b-main], caches: [/cache/deps], network: false}, run: {dockerfile: build.Dockerfile, command: [./out/m3b-main]}}\n  bare: {build: {dockerfile: variants/no-tools.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/no-tools.Dockerfile, command: [sh]}}\n  tmpfs-path: {build: {dockerfile: variants/path-tmpfs.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/path-tmpfs.Dockerfile, command: [sh]}}\n  slow: {build: {dockerfile: variants/slow.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/slow.Dockerfile, command: [sh]}}\n  broken: {build: {dockerfile: variants/broken.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/broken.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}

@@ -1,0 +1,203 @@
+{
+  "runId": "m13-e1-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e1-running"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e2-exec-path",
+      "argv": [
+        "sh",
+        "-c",
+        "[ \"$(m13-tool)\" = m13-tool ] && command -v clangd >/dev/null && command -v lldb-dap >/dev/null"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e2-login-shell",
+      "argv": [
+        "bash",
+        "-lc",
+        "[ \"$(m13-tool)\" = m13-tool ] && command -v clangd >/dev/null"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e1-repo-readonly",
+      "argv": [
+        "sh",
+        "-c",
+        "touch /repo/.m13-probe"
+      ],
+      "expectExit": 1
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "m13/e1.txt",
+      "content": "m13-e1\n"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 10000
+    },
+    {
+      "step": "repoVersion",
+      "window": "container",
+      "path": "m13/e1.txt"
+    },
+    {
+      "step": "canaryWrite",
+      "window": "container",
+      "dir": "canary",
+      "suffix": ".cpp"
+    },
+    {
+      "step": "canaryFixture",
+      "window": "container",
+      "lang": "cpp",
+      "dir": "tests"
+    },
+    {
+      "step": "terminalCanary",
+      "window": "container"
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-print",
+      "timeoutMs": 120000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e1-bundle-installed",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "llvm-vs-code-extensions.vscode-clangd",
+        "llvm-vs-code-extensions.lldb-dap",
+        "matepek.vscode-catch2-test-adapter"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-build",
+      "timeoutMs": 600000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "clangd-cdb-wait",
+      "argv": [
+        "sh",
+        "-c",
+        "test -f /workspace/build/compile_commands.json && sleep 31"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 60000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "src/lang_check.cpp",
+      "content": "#include \"answer.h\"\nint broken = not_declared;\nint used(void) { return compute(); }\n"
+    },
+    {
+      "step": "languageCheck",
+      "window": "container",
+      "path": "src/lang_check.cpp",
+      "definition": {
+        "line": 2,
+        "character": 24
+      },
+      "diagnostics": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e1-clangd",
+      "argv": [
+        "pgrep",
+        "-f",
+        "^/usr/bin/clangd( |$)"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "deleteFile",
+      "window": "container",
+      "path": "src/lang_check.cpp"
+    },
+    {
+      "step": "openFile",
+      "window": "container",
+      "path": "tests/canary_test.cpp"
+    },
+    {
+      "step": "runTests",
+      "window": "container",
+      "discoverMs": 120000,
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-cpp",
+      "file": "src/main.cpp",
+      "line": 6,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-cpp",
+      "file": "src/answer.c",
+      "line": 4,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}

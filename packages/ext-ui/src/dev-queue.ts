@@ -11,6 +11,7 @@ import {
   isBuiltinDevImage,
   parseRepoApplyResult,
 } from '@sbuild/ext-protocol';
+import { DEV_TARGET_STOP_IDS, type StopTextId } from './dev-target-notices.js';
 import { withoutGitPointers } from './host-git.js';
 import { isEndSessionReason } from './notices.js';
 import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS, SECRET_INPUT_IDS, isButtonPrompt, type ButtonPromptId, type MessageId } from './prompt-ids.js';
@@ -691,7 +692,9 @@ function named(name: string): Error {
 }
 
 /** Commands the harness may run. Anything else stays a `waitFor` registration check. */
-export const DEV_COMMAND_IDS = ['sbuild.rekey', 'sbuild.importCode'] as const;
+export const DEV_COMMAND_IDS = ['sbuild.rekey', 'sbuild.importCode', 'sbuild.startEditingWithoutTarget'] as const;
+/** The stops a start can expect (M13 design 5.9): each has a button that opens without the target or the file's settings. */
+export const EXPECTED_STOP_IDS: readonly StopTextId[] = [...DEV_TARGET_STOP_IDS, 'projectConfigUnreadable', 'projectConfigInvalid'];
 export type DevCommandId = (typeof DEV_COMMAND_IDS)[number];
 /** Canary file name suffixes, so that a language server picks the file up: each fixture language's (`CANARY_FIXTURES`), then `.txt`. */
 export const CANARY_SUFFIXES = ['.go', '.py', '.rs', '.ts', '.cpp', '.java', '.cs', '.txt'] as const;
@@ -740,7 +743,15 @@ export type Step = Common &
   (
     | { step: 'login'; account: string; server?: string; expectError?: string }
     | { step: 'connect'; server: string; projectId: string }
-    | { step: 'startEditing'; account?: string; devImage?: BuiltinDevImage; server?: string; switchTimeoutMs?: number }
+    | {
+        step: 'startEditing';
+        account?: string;
+        devImage?: BuiltinDevImage;
+        server?: string;
+        switchTimeoutMs?: number;
+        /** M13: the stop this start shows. Its answer (`open` or not) decides whether the window switches. */
+        expectStop?: StopTextId;
+      }
     | { step: 'stopEditing'; switchTimeoutMs?: number }
     | { step: 'closeWindow'; switchTimeoutMs?: number }
     | { step: 'wait'; ms: number }
@@ -1523,7 +1534,7 @@ function parseStep(v: unknown, at: string): Step {
       keys('server', 'projectId');
       return { ...common, step: 'connect', server: str(v, 'server', at, isUrlish), projectId: str(v, 'projectId', at, isUuidish) };
     case 'startEditing':
-      keys('account', 'devImage', 'server', 'switchTimeoutMs');
+      keys('account', 'devImage', 'server', 'switchTimeoutMs', 'expectStop');
       return drop({
         ...common,
         step: 'startEditing',
@@ -1531,6 +1542,7 @@ function parseStep(v: unknown, at: string): Step {
         devImage: optStr(v, 'devImage', at, isDevImage) as BuiltinDevImage | undefined,
         server: optStr(v, 'server', at, isUrlish),
         switchTimeoutMs: switchTimeoutMs(),
+        expectStop: optStr(v, 'expectStop', at, (x) => (EXPECTED_STOP_IDS as readonly string[]).includes(x)) as StopTextId | undefined,
       });
     case 'stopEditing':
     case 'closeWindow':
@@ -2188,6 +2200,46 @@ export function lookupAnswer(
   if (Object.hasOwn(defaults, id)) return defaults[id];
   if (Object.hasOwn(BUILTIN_DEFAULTS, id)) return BUILTIN_DEFAULTS[id as ButtonPromptId];
   return undefined;
+}
+
+/**
+ * A start that expects a stop (M13): true when its answer opens without the target (the window switches), false when
+ * it dismisses the stop (nothing starts), undefined for a start that expects none.
+ */
+export function expectedStopOpens(step: Step, defaults: Readonly<Record<string, string>>): boolean | undefined {
+  if (step.step !== 'startEditing' || step.expectStop === undefined) return undefined;
+  return lookupAnswer(step.expectStop, stepAnswers(step), defaults) === 'open';
+}
+
+/**
+ * Whether a step replaces this window, so the harness records it as pending before running it and the next window
+ * resumes after it. A start opens the container window, unless its expected stop is dismissed (M13); so does the start
+ * without the target (M13 design 5.10). A stop opens the local window; closing a window ends this one.
+ */
+export function switchesWindow(step: Step, window: WindowKind | 'other', defaults: Readonly<Record<string, string>>): boolean {
+  if (step.step === 'startEditing') return window === 'local' && expectedStopOpens(step, defaults) !== false;
+  if (step.step === 'command' && step.id === 'sbuild.startEditingWithoutTarget') return window === 'local';
+  if (step.step === 'stopEditing' || step.step === 'endNow') return window === 'container';
+  return step.step === 'closeWindow';
+}
+
+/**
+ * The result of a start step. The expected stop is no error; any other error is. A start that opens must leave an
+ * editing session, and one that dismissed the stop must leave none (M13 A2: no other image without the button). The
+ * stop is the error of that id: `projectConfigInvalid` is also the warning of a start that goes on with the defaults.
+ */
+export function startStepResult(p: {
+  expectStop?: string;
+  opens?: boolean;
+  messages: ReadonlyArray<{ id: string; severity: string }>;
+  started: boolean;
+}): { ok: boolean; error?: string; stopShown?: boolean } {
+  if (p.messages.some((m) => m.severity === 'error' && m.id !== p.expectStop)) return { ok: false, error: 'ErrorShown' };
+  if (p.expectStop === undefined) return p.started ? { ok: true } : { ok: false, error: 'NotStarted' };
+  const stopShown = p.messages.some((m) => m.id === p.expectStop && m.severity === 'error');
+  if (!stopShown) return { ok: false, error: 'NoStop', stopShown };
+  if (p.opens === true) return p.started ? { ok: true, stopShown } : { ok: false, error: 'NotStarted', stopShown };
+  return p.started ? { ok: false, error: 'StartedAnyway', stopShown } : { ok: true, stopShown };
 }
 
 /** Label of the button to press, or undefined to dismiss. */

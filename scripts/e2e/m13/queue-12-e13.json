@@ -1,0 +1,41 @@
+{
+  "runId": "m13-e13-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "command",
+        "id": "sbuild.ws.ping"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "CMakeLists.txt",
+        "sha256": "fc9fa4a7f59e04fa80c93ce67ce0f62e9267fea89b4db8e782ebac5298cb2475"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e13-ready"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 1500000
+    }
+  ]
+}

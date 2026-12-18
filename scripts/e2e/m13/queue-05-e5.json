@@ -1,0 +1,824 @@
+{
+  "runId": "m13-e5-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: variants/alpine.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: variants/alpine.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetUnsupported",
+      "answers": {
+        "devTargetUnsupported": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-musl"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: variants/volume.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: variants/volume.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetRejected",
+      "answers": {
+        "devTargetRejected": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-volume"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: variants/sbuild-env.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: variants/sbuild-env.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetRejected",
+      "answers": {
+        "devTargetRejected": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-sbuild-env"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: variants/onbuild.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: variants/onbuild.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetRejected",
+      "answers": {
+        "devTargetRejected": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-onbuild"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: variants/ld-preload.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: variants/ld-preload.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetRejected",
+      "answers": {
+        "devTargetRejected": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-ld-preload"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: variants/gconv.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: variants/gconv.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetRejected",
+      "answers": {
+        "devTargetRejected": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-gconv"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: variants/ld-library-root.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: variants/ld-library-root.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetRejected",
+      "answers": {
+        "devTargetRejected": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-ld-library-root"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "projectConfigInvalid",
+      "answers": {
+        "projectConfigInvalid": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-broken-yaml"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: variants/no-shell.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: variants/no-shell.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetUnsupported",
+      "answers": {
+        "devTargetUnsupported": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-no-shell"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: nope}\ntargets:\n  t: {build: {dockerfile: build.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: build.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetConfigInvalid",
+      "answers": {
+        "devTargetConfigInvalid": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-unknown-target"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: sbuild-e2e-m13-custom:latest\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: build.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: build.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetNeedsLanguage",
+      "answers": {
+        "devTargetNeedsLanguage": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-image-ref"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "dev: {target: t}\ntargets:\n  t: {build: {dockerfile: build.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: build.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetNeedsLanguage",
+      "answers": {
+        "devTargetNeedsLanguage": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-no-dev-image"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: build.Dockerfile, command: [sh], artifacts: [out], caches: [/workspace/x]}, run: {dockerfile: build.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetMountClash",
+      "answers": {
+        "devTargetMountClash": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-cache-workspace"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: build.Dockerfile, command: [sh], artifacts: [out], caches: [/repo/x]}, run: {dockerfile: build.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetMountClash",
+      "answers": {
+        "devTargetMountClash": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-cache-repo"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: build.Dockerfile, command: [sh], artifacts: [out], caches: [/root/.vscode-server/x]}, run: {dockerfile: build.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetMountClash",
+      "answers": {
+        "devTargetMountClash": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-cache-server"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: build.Dockerfile, command: [sh], artifacts: [out], caches: [/usr/local/bin]}, run: {dockerfile: build.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetMountClash",
+      "answers": {
+        "devTargetMountClash": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-cache-system"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: variants/hidden.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: variants/hidden.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetHiddenContent",
+      "answers": {
+        "devTargetHiddenContent": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-hidden"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: variants/broken.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: variants/broken.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetBuildFailed",
+      "answers": {
+        "devTargetBuildFailed": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-broken-dockerfile"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: variants/none.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: variants/none.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetDockerfileUnreadable",
+      "answers": {
+        "devTargetDockerfileUnreadable": "open"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-missing-dockerfile"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "devImage: cpp\ndev: {target: t}\ntargets:\n  t: {build: {dockerfile: variants/volume.Dockerfile, command: [sh], artifacts: [out], caches: [/cache/deps]}, run: {dockerfile: variants/volume.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000,
+      "expectStop": "devTargetRejected"
+    },
+    {
+      "step": "mark",
+      "window": "local",
+      "label": "e5-dismissed"
+    },
+    {
+      "step": "wait",
+      "window": "local",
+      "ms": 15000
+    },
+    {
+      "step": "command",
+      "window": "local",
+      "id": "sbuild.startEditingWithoutTarget",
+      "account": "dev1"
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "e5-default-dismissed"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 15000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "schrodinger.yml",
+      "content": "# M13 e2e (design 7.2): edit in the build environment of the target `app`. scripts/e2e/m13.mjs makes this file\n# (appYaml) and the versions its queues write.\ndevImage: cpp\ndev: {target: app}\ntargets:\n  app: {build: {dockerfile: build.Dockerfile, command: [sh, -c, \"cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build out --target m3b-main\"], artifacts: [out/m3b-main], caches: [/cache/deps], network: false}, run: {dockerfile: build.Dockerfile, command: [./out/m3b-main]}}\n  bare: {build: {dockerfile: variants/no-tools.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/no-tools.Dockerfile, command: [sh]}}\n  tmpfs-path: {build: {dockerfile: variants/path-tmpfs.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/path-tmpfs.Dockerfile, command: [sh]}}\n  slow: {build: {dockerfile: variants/slow.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/slow.Dockerfile, command: [sh]}}\n  broken: {build: {dockerfile: variants/broken.Dockerfile, command: [sh], artifacts: [out]}, run: {dockerfile: variants/broken.Dockerfile, command: [sh]}}\n"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}

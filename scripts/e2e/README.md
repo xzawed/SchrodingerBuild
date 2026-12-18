@@ -98,8 +98,10 @@ node scripts/e2e/onprem.mjs heartbeat <account>
 - 창을 바꾸는 단계(`startEditing`·`stopEditing`·`endNow`)는 명령이 돌아온 뒤 세션 기록을 한 번 읽지 않고, 같은 값이 0.7초 이어질 때까지(최대 3초) 읽는다(`dev-settle.ts`). VS Code는 앞선 전역 상태 쓰기를 늦게 되돌려 알려, 지운 기록이 잠시 다시 보인다(`docs/extension.md` 개발자 메모). 그사이 하네스가 진행 위치를 쓰면 그 옛 값이 저장된다.
   - 창을 바꾸는 중지(`stopEditing`·`endNow`)는 이어 받은 창이 저장된 상태로 다시 판정한다. 그 세션 기록이 0.7초 동안 없으면 통과, 아니면 `NotStopped`다(로그 `phase: resumed`, `m3b.mjs`가 실패로 센다). 끝내기 흐름의 "머묾"(컨테이너가 지워졌는지 확인하지 못함)은 기록을 남긴 채 창을 바꾸므로, 앞 창은 기다리는 중에 확장 호스트가 내려가 판정하지 못할 수 있다(Grok 검토).
   - 창이 열릴 때도 하네스는 전역 상태 전체가 0.7초 동안 바뀌지 않을 때까지(최대 3초) 기다린 뒤 진행 기록을 읽고 쓴다(로그 `stateSettle`). 제품이 창을 열며 쓰는 값(끝 안내 지우기)의 늦은 알림 사이에 하네스가 쓰면 옛 값이 저장된다. VS Code 1.144.0의 후속 실측에서 마지막 `stopEditing`을 이어 받은 로컬 창이 지운 `pending`이 `done`과 함께 다시 저장됐다.
+  - M13 VS Code 1.150.0 E5(2026-12-18)에서는 쓴 값이 사라졌다. `stopEditing`을 이어 받은 로컬 창이 0.7초 조용함을 확인한 뒤 진행 위치 83과 `pending`(82 `startEditing`)을 쓰고 시작했는데, 19초 뒤 열린 컨테이너 창은 진행 위치 82와 빈 `pending`을 읽었다. 그래서 오지 않을 로컬 창을 기다렸다(`waitingForWindow`). 그때는 드라이버를 멈추고 `close-editor`로 편집기를 닫은 뒤(컨테이너는 생존 시한에 끝난다), 큐가 `schrodinger.yml`을 바꿔 둔 채이므로 새 클론에서 그 시나리오부터 다시 잰다.
 - 창을 바꾸는 단계(`startEditing`·`stopEditing`) 뒤에는 다음 창의 확장 호스트가 진행 위치(`globalState`의 `sbuild.dev/progress`)부터 이어 간다. 창을 바꾼 단계(`sbuild.dev/pending`)보다 앞으로는 돌아가지 않는다(`resumeAt`). 2026-11-29 B11에서 클론 없이 뜬 창은 그 단계(10)는 읽고 진행 위치는 옛값(9)을 읽어, 오지 않을 컨테이너 창을 기다렸다.
 - `waitFor` `{ "kind": "wsEngineRunning" }`은 그 창에서 `WS.start`가 끝난 뒤에만 참이다. 초기 적재 중에는 기다린다.
+- M13: `startEditing`의 `expectStop`(대상 환경 멈춤 아홉과 `projectConfigUnreadable`·`projectConfigInvalid` 중 하나)은 그 멈춤 알림을 오류로 치지 않는다. 그 알림의 답이 `open`(단추)이면 창이 바뀌고 세션이 남아야 하고, 아니면(기본 `dismiss`) 창이 바뀌지 않고 세션이 0.7초 동안 없어야 통과다(설계 A2). 결과에 `stopShown`이 붙는다. 다른 오류 알림은 그대로 `ErrorShown`이고, 그 알림이 없으면 `NoStop`, 닫았는데 시작됐으면 `StartedAnyway`다(`startStepResult`). 로컬 창의 `command` `sbuild.startEditingWithoutTarget`(대상 환경 없이 편집 시작)은 `startEditing`처럼 창을 바꾸는 단계다(`switchesWindow`). 창을 바꾸는 단계가 진행 위치를 미리 남기므로, 명령이 창을 바꾸는 중에 확장 호스트가 내려가도 다음 창이 그 단계를 다시 돌리지 않는다.
 - `secretScan`:
 
   ```json
@@ -626,6 +628,51 @@ node scripts/e2e/m12.mjs clean
 - CLI를 죽이거나 멈춘 경로(T5 두 번째 Ctrl+C, T6)는 빈 볼륨 객체를 남길 수 있다(다음 실행의 정리가 가져간다). 하네스는 그 자리에서 이 프로젝트 라벨의 볼륨을 지운다.
 - Ctrl+C, 하네스를 띄우는 셸, WMI로 띄우는 에이전트는 M3-A와 같다(위 "M3-A 봉인 빌드와 실행").
 - `clean`은 e2e 프로젝트 라벨의 컨테이너·볼륨·환경 이미지, 그 환경 이미지의 BuildKit 빌드 기록, 리포트가 든 `m12` 작업 폴더를 지운다.
+
+## M13 대상 편집기 컨테이너 실측 (`m13.mjs`)
+
+M13 설계(`docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`) 7.2의 E1–E13을 잰다. 계획: `docs/superpowers/plans/2026-12-18-m13-target-dev-container.md` Task 11(하네스)·Task 12(측정). M3-B 하네스(`m3b.mjs`의 프로필, 클론, `launch`, `close-editor`, `kill-editor`)와 M3-A의 검색·CLI 함수(`m3a.mjs`)를 쓴다.
+
+```powershell
+node scripts/e2e/onprem.mjs up
+pnpm build; pnpm --filter sbuild-ui run package:dev; pnpm --filter @sbuild/cli build; pnpm --filter @sbuild/cli run build:guard
+node scripts/e2e/m3b.mjs prepare --editor cursor --profile m13c --proxy http://http.docker.internal:3128
+node scripts/e2e/m3b.mjs clone --name m13
+node scripts/e2e/m13.mjs run import --profile m13c --clone <클론>
+node scripts/e2e/m13.mjs prepare
+node scripts/e2e/m13.mjs run E1 --profile m13c --clone <클론>     # E2와 같은 큐. 그다음 E3 … E12
+node scripts/e2e/m13.mjs run E13 --profile m13c --clone <클론> --trigger revoke   # server, kill도 한 번씩
+node scripts/e2e/m13.mjs run E9 --profile m13c --clone <클론>     # 마지막
+node scripts/e2e/m13.mjs clean
+```
+
+- 예제는 `fixtures/m13/cpp-target`이다. `fixtures/m3b/cpp`의 소스·시험·`.vscode`에, 대상 `app`의 빌드 Dockerfile(`build.Dockerfile`: Debian `trixie-slim` 다이제스트 고정, `clang`·`clangd`·`lldb`·`cmake`·`ninja-build`·`libgtest-dev`, E1이 `pgrep`으로 clangd를 찾으므로 `procps`, `/usr/local/bin/lldb-dap` 링크, 이미지 `ENV PATH`에만 있는 `m13-tool`)과 E5·E11·E12의 변형(`variants/`)을 더했다. 모든 Dockerfile 첫 줄에 Dockerfile canary(`CANARY`) 주석이 있다. 깨진 Dockerfile(`variants/broken.Dockerfile`)은 그 값을 빌드 출력에도 찍는다(E6).
+- 큐(`scripts/e2e/m13/queue-*.json`)는 `m13.mjs`의 `queueTemplates()`가 만든다. 고치면 `node scripts/e2e/m13.mjs queues`로 다시 쓰고, `m13.test.mjs`가 파일과 만든 것이 같은지 본다. 큐는 `schrodinger.yml`을 다시 써서 Dockerfile을 고른다. 그래서 큐에는 canary가 없다. `schrodinger.yml`을 바꾼 큐는 끝나기 전에 예제 판(`appYaml()`)으로 되돌린다. `packages/ext-ui/test/m13-queues.test.ts`가 큐가 쓰는 파일마다 Docker 전에 정해지는 것(파일의 멈춤, 캐시 경로 겹침)을 제품의 읽기(`readProjectConfigFile` → `planStart`, `planTargetTmpfs`)로 확인한다.
+- 드라이버는 `launch --no-wait`로 큐를 띄우고 하네스 로그를 2초마다 읽는다. 큐의 `mark`마다 그 자리에서 컨테이너(`docker inspect`)와 이미지를 본다. 큐가 끝나면 `close-editor`로 편집기를 닫는다. 결과는 `%TEMP%\sbuild-e2e\m13.jsonl`에 개수, 참·거짓, 코드, 시간으로만 남는다. 경로, 대상 이름, 빌드 출력은 남기지 않는다.
+- 시나리오마다 끝에 이 클론의 컨테이너, 검사 컨테이너(`sbuild-probe-<클론 8자>-*`), 고정 태그(`sbuild-envpin-*`)가 남지 않았는지 본다(E13 제외).
+- 디버그 단계(`debugRun`) 중에 끊은 실행은 그 중단점을 컨테이너 창의 작업 공간 저장소(`debug.breakpoint`)에 남긴다. 컨테이너 이름이 클론마다 같으므로 그 클론의 다음 세션이 그 중단점을 되살린다. 2026-12-18 Cursor 측정에서 다음 E1의 두 번째 디버그가 앞 단계의 `main.cpp` 6번 줄에 먼저 멈췄다. 실행을 끊었으면 새 클론으로 `import`부터 다시 한다.
+- `schrodinger.yml`을 바꾸는 큐(E3–E8, E10–E12)가 중간에 실패하면 그 판이 클론에 남는다. 같은 클론의 다음 시나리오는 그 대상으로 시작한다. 2026-12-18 Cursor 측정에서 실패한 E4 뒤에 다시 돌린 E4는 첫 세션부터 대상 `bare`로 열려 알림이 앞당겨졌다. 드라이버는 이런 실패 뒤에 알리고, 그때는 새 클론으로 `import`부터 다시 한다.
+- 예제 Dockerfile은 Docker Desktop의 프록시(`http.docker.internal:3128`)로 `apt`를 받는다. 프록시가 잠깐 끊기면 환경 이미지 빌드가 실패하고 시작이 `devTargetBuildFailed`로 멈춘다(제품은 맞게 멈춘 것이다). 2026-12-18에 한 번 있었다. 그 실행은 다시 잰다. 이유는 `docker buildx history logs`로 보되, 출력은 저장소 밖에만 둔다.
+
+| 항목 | 큐 | 드라이버가 보는 것 |
+|---|---|---|
+| E1, E2 | `queue-02-e1-e2.json` | `e1-running`: 언어 라벨 `cpp`, 실행 이미지가 덧층 ID, `/repo` 읽기 전용, `/cache/deps`가 tmpfs. 큐: `docker exec`와 `bash -lc`가 `m13-tool`·`clangd`를 찾음(E2), `/repo` 쓰기 실패, 새 파일의 호스트 반영(`repoVersion`), canary 넣기, 확장 묶음, 빌드, clangd 진단, 시험, 디버그 둘. 끝에 컨테이너가 없음 |
+| E3 | `queue-03-e3.json` | `e3-second`: 환경·덧층 이미지가 시작 전과 같음. `e3-changed`(`RUN` 줄의 한 바이트를 바꾼 `variants/build-b.Dockerfile`. 주석만 바꾸면 containerd 이미지 저장소에서만 이미지 ID가 바뀐다): 환경 태그와 덧층이 하나씩 늘고 그 덧층으로 돎. 큐 뒤 `sbuild build app`이 환경 이미지를 새로 만들지 않음 |
+| E4 | `queue-04-e4.json` | 대상 `bare`(clangd·lldb-dap 없음)에서 `languageToolsMissing`이 한 번, 편집이 이어짐(새 파일의 호스트 반영). 같은 대상을 한 세션 더 열어도 다시 뜨지 않음(두 세션에 한 번). 두 세션 모두 도구 확인이 세션 끝보다 먼저 끝났어야 한다(출력 창 로그의 `language tools check: N missing`이 `ending the editing session`보다 앞. 끝난 뒤의 확인은 알림을 띄우지 않으므로). 알림은 프로필마다 한 번이라, 드라이버가 편집기를 닫고 격리 프로필 `state.vscdb`의 `sbuild-ui` 전역 상태에서 이 알림의 기록(`sbuild.noticeShown/languageToolsMissing/…`)만 지운 뒤 띄운다 |
+| E5 | `queue-05-e5.json` | `E5_CASES` 스무 경우가 차례로 그 멈춤을 띄움(오류 알림의 순서). 단추로 열면 경우마다 `e5-default-<경우>`에서 기본 이미지로 떴는지 본다(`image-ref`는 바꾼 이미지, `e5-image-ref`). 마지막은 닫기: `e5-dismissed`에서 컨테이너가 없음(A2), 그다음 "대상 환경 없이 편집 시작"으로 기본 이미지 |
+| E6 | `queue-06-e6.json` | 큐: 대상을 깨진 Dockerfile로 바꿔 시작하고, 멈춤(`devTargetBuildFailed`)을 닫는다. 큐 뒤: `sbuild build broken`이 실패하고 그 출력에 canary가 보임. 편집기 로그(`<프로필>-ud\logs`)에는 없음 |
+| E7 | `queue-07-e7.json` | `dev` 없는 파일은 기본 이미지(`e7-default`), 이미지 참조 `devImage`는 그 이미지(`e7-custom`) |
+| E8 | `queue-08-e8.json` | `dev.caches: [pip]`와 `build.caches: [/cache/deps]`: 덧층으로 돌고, 의존성 캐시 볼륨과 `/cache/deps` tmpfs가 서로 다른 곳에 붙음 |
+| E9 | `queue-13-e9-scan.json` | 하네스 canary는 큐의 `secretScan`이, Dockerfile canary는 드라이버가 같은 곳(`E9_ROOTS`)에서 찾는다: `%TEMP%\sbuild-e2e`(프로필, 하네스 폴더), `%TEMP%`·`%LOCALAPPDATA%`의 `SchrodingerBuild`(클론의 데이터 폴더), 클론, 편집기 볼륨 둘과 `pip` 캐시 볼륨, 덧층의 자기 내용과 설정. 환경 이미지와 BuildKit 기록은 뺀다(`SCAN_EXCLUDED`, M3-A L4). 없는 곳은 실패다(제품이 만들지 않을 수 있는 `%TEMP%\SchrodingerBuild`만 뺀다). 그래서 E9는 E8 뒤에 잰다. 하네스의 검색은 찾으면 실패하므로 드라이버가 판정한다(`judged`, `harnessScanVerdict`): 편집기 자체 기록(M3-B D5, `plaintext-locations.md`)인 격리 프로필의 `workspaceStorage/<hash>/testResults/*.json`의 `canaryTest`와 같은 폴더 `state.vscdb`(`.backup`, `-wal`)의 `canaryDebug`만 받고, 그 밖에서 하나라도 나오면 실패다. 편집기가 띄워진 채 검색하므로 그 편집기가 연 파일은 읽지 못한 것으로 센다 |
+| E10 | `queue-09-e10.json` | 깨진 Dockerfile의 단추로 기본 이미지(`e10-default`), 고친 뒤 덧층(`e10-target`), 명령 "대상 환경 없이 편집 시작"으로 기본 이미지(`e10-command`) |
+| E11 | `queue-10-e11.json` | 대상 `tmpfs-path`(이미지 `PATH` 맨 앞이 `/tmp/m13-evil`)에서 가짜 도구 아홉(`FAKE_TOOLS`)을 심고 45초 기다린다. 가짜는 부른 쪽(자기 인자와 부모의 명령줄)이 sbuild의 스크립트(`SBUILD_SOCKS`, `sbuild-watch`, `/run/sbuild/alive`)면 `by-sbuild`에, 아니면 `by-other`에 적고 진짜 도구를 돌린다. 큐: 이미지 `PATH`의 `docker exec`가 가짜를 부름(대조), `by-sbuild`가 없음. `e11-checked`: 심은 뒤(하네스 로그의 `e11-plant` 시각 뒤) 주기 정리(`(check)`)가 모두 `left 0`이고 세 번 이상이며(확장 로그), 생존 파일이 60초 안에 갱신됨 |
+| E12 | `queue-11-e12.json` | 대상 `slow`(한 시간 빌드)를 `--a11y` 창에서 시작한다. `e12-building` 뒤 BuildKit이 예제의 느린 `RUN`(`sleep 3600`)을 돌리기 시작하면(3분 안) 진행 알림의 `Cancel`을 UI Automation으로 누른다(`--no-cancel`이면 30분 상한을 기다린다). 멈춤(`devTargetBuildFailed`)을 닫으면 `e12-stopped`: 멈춤이 누른 뒤 2분 안에 떴음(상한이면 `e12-building`이 로그에 적힌 시각 뒤 30–33분), 그 `RUN`, 환경 이미지의 `docker build`와 그것이 띄운 buildx 플러그인(`docker-buildx.exe`) 프로세스, 컨테이너가 없음. `RUN`은 예제의 기반 이미지로 띄운 `--pid=host` 컨테이너가 Docker VM의 `/proc`에서 센다. 드라이버는 그 `RUN`이 하나도 없을 때만 E12를 띄운다(남은 빌드의 것을 이 빌드의 것으로 세지 않게). BuildKit 기록(`buildx history`)은 보지 않는다. 클라이언트를 끊어 취소한 빌드는 거기서 계속 `Running`으로 남는다(2026-12-18 Cursor 측정) |
+| E13 | `queue-12-e13.json` | 생존을 갱신하는 단계 없이 세션을 세우고(`sbuild.ws.ping` 등록, `CMakeLists.txt` 해시) `e13-ready`에서 드라이버가 `--trigger`를 건다: `revoke`(`onprem.mjs admin disable dev1`, 뒤에 `enable`), `server`(`docker compose -p sbuild-e2e stop server`, 뒤에 `start`), `kill`(`kill-editor`). 컨테이너가 사라지기까지를 B5 상한(60초, 300초, 300초)과 비교한다 |
+
+- **[구현자 재량]** E9의 "덧층의 자기 층"은 `docker save` 대신, 덧층으로 만든(띄우지 않은) 컨테이너에서 덧층 Dockerfile이 넣는 경로(`OVERLAY_OWN_PATHS`, `m13.test.mjs`가 `images/dev-target/Dockerfile`과 맞춘다)를 `docker cp … -`로 꺼내 찾고, 설정은 `docker image inspect`와 `docker history --no-trunc`로 찾는다. 덧층의 자기 층에 든 것이 그 경로뿐이라 같은 내용이고, 환경 층을 꺼내지 않는다.
+- **[구현자 재량]** E10의 "Dockerfile을 고친 뒤"는 `schrodinger.yml`이 좋은 Dockerfile을 가리키게 다시 쓰는 것으로 한다. 큐가 Dockerfile 원문(canary)을 담지 않게 하려는 것이다.
+- E12의 `Cancel`은 편집기가 영어 UI일 때의 이름이다(한국어 언어 팩이면 `취소`). 누른 단추 수가 1이 아니면 실패로 적는다. 다른 `Cancel`을 눌렀다면 빌드가 이어져 멈춤이 2분 안에 뜨지 않으므로, 그것도 실패로 잡힌다.
+- `clean`은 이 프로젝트의 컨테이너와 E9 검사 컨테이너(`sbuild-e2e-m13-scan-*`), 환경·덧층·고정 이미지, 바꾼 이미지(`sbuild-e2e-m13-custom`), 의존성 캐시 볼륨, 그 빌드들의 BuildKit 기록(`io.sbuild.project` 라벨이나 바꾼 이미지 이름)을 지운다. 편집기 볼륨(`sbuild-<kind>-ext`·`-bin`)은 지우지 않는다. 기본 이미지(`sbuild-dev-cpp:<판>`)가 측정 전에 없던 것이면 직접 지운다.
 
 ## 정리
 

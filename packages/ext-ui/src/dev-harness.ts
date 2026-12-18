@@ -103,6 +103,9 @@ import {
   excludedBy,
   isCopyOf,
   lookupAnswer,
+  expectedStopOpens,
+  startStepResult,
+  switchesWindow,
   noticeReasonValue,
   parseAccount,
   parseJsonText,
@@ -778,9 +781,7 @@ class Harness {
 
   /** Steps after which this extension host is expected to go away (the window reloads or closes). */
   private switches(step: Step): boolean {
-    if (step.step === 'startEditing') return this.window === 'local';
-    if (step.step === 'stopEditing' || step.step === 'endNow') return this.window === 'container';
-    return step.step === 'closeWindow';
+    return switchesWindow(step, this.window, this.queue.defaults);
   }
 
   async run(): Promise<void> {
@@ -929,7 +930,7 @@ class Harness {
       case 'connect':
         return this.connect(step.projectId);
       case 'startEditing':
-        return this.startEditing(step.account);
+        return this.startEditing(step.account, step.expectStop, expectedStopOpens(step, this.queue.defaults));
       case 'stopEditing':
         return this.stopEditing();
       case 'closeWindow':
@@ -1131,7 +1132,7 @@ class Harness {
     return { ok: !this.errorShown() && configWritten, configWritten };
   }
 
-  private async startEditing(accountName: string | undefined): Promise<Result> {
+  private async startEditing(accountName: string | undefined, expectStop?: string, opens?: boolean): Promise<Result> {
     if (this.window !== 'local') return { ok: false, error: 'NotInLocalWindow' };
     if (accountName !== undefined && this.current !== undefined) {
       this.current.account = { name: accountName, value: await this.loadAccount(accountName) };
@@ -1140,10 +1141,12 @@ class Harness {
     const root = localRoot();
     const config = root === undefined ? undefined : await readSbuildConfig(root).catch(() => undefined);
     const name = config?.cloneId === undefined ? undefined : containerName(config.cloneId);
-    if (this.errorShown()) return { ok: false, error: 'ErrorShown' };
     // Read until it stays: an echo of the start flow's earlier write can hide the record for a moment (dev-settle.ts).
     const recorded = () => name !== undefined && parseActiveRecord(this.state.get(activeKey(name))) !== undefined;
-    return (await holdsFor(recorded, STATE_SETTLE)) ? { ok: true } : { ok: false, error: 'NotStarted' };
+    // A dismissed stop must leave no session, for the whole settle time (M13 A2).
+    const dismissed = expectStop !== undefined && opens !== true;
+    const started = dismissed ? !(await holdsFor(() => !recorded(), STATE_SETTLE)) : await holdsFor(recorded, STATE_SETTLE);
+    return startStepResult({ expectStop, opens, messages: this.messages, started });
   }
 
   private async stopEditing(): Promise<Result> {

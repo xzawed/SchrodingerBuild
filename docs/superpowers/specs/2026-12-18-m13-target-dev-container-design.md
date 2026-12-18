@@ -332,6 +332,8 @@ WORKDIR /workspace
 
 - 보고서: `docs/superpowers/reports/<날짜>-m13-e2e.md`. 측정이 끝나면 만든 컨테이너, 환경·덧층 이미지와 그 BuildKit 기록을 프로젝트 라벨로 골라 지운다.
 
+**[M13 Task 11 구현]** 하네스는 `scripts/e2e/m13.mjs`다(절차는 `scripts/e2e/README.md` "M13"). 표와 다르게 잰 것이 셋이다. E9의 덧층 검사는 `docker save` 대신 덧층으로 만든(띄우지 않은) 컨테이너에서 덧층 Dockerfile(`images/dev-target/Dockerfile`)이 넣는 경로를 `docker cp`로 꺼내 찾고, 설정은 `docker image inspect`와 `docker history`로 찾는다. 덧층의 자기 층에 든 것이 그 경로뿐이라 같은 내용이고, 환경 층을 꺼내지 않는다. E10의 "Dockerfile을 고친 뒤"는 `schrodinger.yml`이 좋은 Dockerfile을 가리키게 다시 쓰는 것으로 잰다. 큐가 Dockerfile 원문(canary)을 담지 않게 하려는 것이다. E11의 가짜 도구는 `grep`·`stat`에 sbuild의 컨테이너 명령이 쓰는 일곱(`sh`, `tr`, `cut`, `rm`, `date`, `touch`, `cat`)을 더했다. 가짜는 부른 쪽이 sbuild의 스크립트인지 적은 뒤 진짜 도구를 돌린다. 편집기 서버가 그 도구를 불러도 동작은 그대로이고, 판정은 sbuild의 스크립트가 가짜를 부르지 않았는지로 한다. E3의 "한 바이트"는 `RUN` 줄의 바이트다. 주석 한 바이트는 containerd 이미지 저장소에서만(빌드 출처 증명 때문에) 이미지 ID를 바꾸므로, 덧층이 새로 생기는지가 저장소에 따라 달라진다. E6은 깨진 Dockerfile로 시작해 멈추는 큐를 같은 측정 안에서 돌린 뒤 로그를 본다. E4의 알림은 프로필마다 한 번(5.8)이라, 드라이버가 큐를 띄우기 전에 격리 프로필의 그 알림 기록을 지우고, 큐는 같은 대상을 한 세션 더 열어 다시 뜨지 않는지 본다(두 세션에 한 번).
+
 ## 8. 한계 (받아들임)
 
 - **L1 musl:** Alpine 같은 musl 이미지는 거부한다. `examples/`의 Alpine 빌드 Dockerfile 여섯은 `dev.target`으로 쓸 수 없다. 편집기용으로는 glibc 베이스로 바꿔야 한다(10장 D2).
