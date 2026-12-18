@@ -61,16 +61,15 @@ beforeEach(() => {
     const call: Call = { via: 'spawn', args, options };
     calls.push(call);
     const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
+    // No pid: dockerQuiet then ends it through kill(), and nothing real gets a signal.
+    child.kill = () => true;
     child.stdin = fakeStdin(call, () => {
       const answer = script(args);
-      const signal = options.signal as AbortSignal | undefined;
       if (answer === 'hang') {
-        const end = () => {
-          child.emit('error', Object.assign(new Error('aborted'), { name: 'AbortError' }));
-          child.emit('close', null, 'SIGTERM');
+        child.kill = () => {
+          setImmediate(() => child.emit('close', null, 'SIGTERM'));
+          return true;
         };
-        if (signal?.aborted) setImmediate(end);
-        else signal?.addEventListener('abort', () => setImmediate(end));
       } else setImmediate(() => child.emit('close', answer.code, null));
     });
     return child;
@@ -178,10 +177,15 @@ test('cancel and time limit end the build', async () => {
   expect(calls.some((c) => c.args[0] === 'build')).toBe(false);
 });
 
-test('dockerQuiet passes the time limit and reads no output', async () => {
+test('dockerQuiet keeps the time limit and reads no output', async () => {
   script = () => ({ code: 3 });
   expect(await dockerQuiet(['version'], { timeoutMs: 1234 })).toBe(3);
-  expect(calls[0]!.options).toMatchObject({ stdio: ['pipe', 'ignore', 'ignore'], timeout: 1234, windowsHide: true });
+  expect(calls[0]!.options).toMatchObject({ stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+  // The limit is dockerQuiet's own timer, which ends the whole process tree (docker-quiet.test.ts), not spawn's.
+  expect(calls[0]!.options).not.toHaveProperty('timeout');
+  expect(calls[0]!.options).not.toHaveProperty('signal');
+  script = () => 'hang';
+  expect(await dockerQuiet(['version'], { timeoutMs: 20 })).toBe(-1);
 });
 
 function overlayScript(opts: { tag?: number; build?: Answer; layers?: [string[], string[]] }) {
