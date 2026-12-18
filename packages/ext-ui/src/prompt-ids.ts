@@ -55,6 +55,7 @@ export const MESSAGE_IDS = [
   'csharpUnsupportedArch',
   'rustCodelldbLeftover',
   'rustDebugAdapterMissing',
+  'languageToolsMissing',
   'workspaceExtensionNotice',
   'localPortHostExposed',
   'cloneForeignEntries',

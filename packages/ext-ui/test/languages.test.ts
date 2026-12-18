@@ -5,7 +5,9 @@ import { devCacheTarget } from '../src/container.js';
 import {
   COMMON_MACHINE_SETTINGS,
   LANGUAGES,
+  LANGUAGE_TOOLS,
   LLDB_DAP_PATH,
+  RUST_LLDB_LOOKUP,
   RUST_ANALYZER_VSIX,
   devImagePickItems,
   languageProblems,
@@ -170,4 +172,39 @@ test('the C# skip notice names the C# extension, not rust-analyzer', () => {
     text: 'SchrodingerBuild: 이 컨테이너의 아키텍처에는 VS Code용 C# 확장이 없어 설치하지 않습니다. 시험 화면(.NET Test Explorer)만 설치합니다.',
   });
   expect(LANGUAGES.csharp.skipNotice?.text).not.toContain('rust-analyzer');
+});
+
+// M13 design 5.8: the tools a language's notice names.
+test('every language has its tools, and absolute settings are checked by path', () => {
+  for (const id of BUILTIN_DEV_IMAGES) expect(LANGUAGE_TOOLS[id].length).toBeGreaterThan(0);
+  expect(LANGUAGE_TOOLS.cpp).toContainEqual({ name: 'clangd', path: '/usr/bin/clangd' });
+  expect(LANGUAGE_TOOLS.cpp).toContainEqual({ name: 'lldb-dap', path: LLDB_DAP_PATH });
+  expect(LANGUAGES.cpp.settings['clangd.path']).toBe('/usr/bin/clangd');
+  expect(LANGUAGES.cpp.settings['lldb-dap.executable-path']).toBe(LLDB_DAP_PATH);
+  // Rust's lldb-dap has its own notice; its value display is the entry script's.
+  expect(LANGUAGE_TOOLS.rust.map((t) => t.name)).not.toContain('lldb-dap');
+  expect(LANGUAGE_TOOLS.rust).toContainEqual({ name: 'sbuild-rust-lldb', path: RUST_LLDB_LOOKUP, file: true });
+  // Names go into a shell script and a notice: fixed words only.
+  for (const id of BUILTIN_DEV_IMAGES) {
+    for (const t of LANGUAGE_TOOLS[id]) {
+      expect(t.name).toMatch(/^[a-z0-9][a-z0-9+.-]*$/);
+      if (t.path !== undefined) expect(t.path).toMatch(/^(\/[A-Za-z0-9._+-]+)+$/);
+    }
+  }
+});
+
+test('the default images have every tool', async () => {
+  const { TOOL_CHECKS } = await import('../../../images/image-checks.mjs');
+  for (const id of BUILTIN_DEV_IMAGES) {
+    const checks = TOOL_CHECKS[id]!;
+    const texts = checks.map(([args, pattern]) => `${args.join(' ')}\n${pattern.source.replaceAll('\\/', '/')}`);
+    for (const t of LANGUAGE_TOOLS[id]) {
+      if (t.path === undefined) {
+        // Found in a login shell, as the notice's check finds it: Debian's /etc/profile resets root's PATH.
+        expect(checks.some(([args]) => args[0] === 'bash' && args[1] === '-lc' && args[2] === `command -v ${t.name}`), `${id} ${t.name}`).toBe(true);
+      } else {
+        expect(texts.some((text) => text.includes(t.path!)), `${id} ${t.path}`).toBe(true);
+      }
+    }
+  }
 });

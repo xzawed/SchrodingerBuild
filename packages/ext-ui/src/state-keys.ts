@@ -1,4 +1,5 @@
 // globalState keys. Values stored under them never hold secrets.
+import type { BuiltinDevImage } from '@sbuild/ext-protocol';
 import type { RustDebugNotice } from './extension-bundles.js';
 
 export function normalizeClonePath(clonePath: string): string {
@@ -15,6 +16,10 @@ export const detachedKey = (containerName: string) => `sbuild.detached/${contain
 export const detectNoticeKey = (clonePath: string) => `sbuild.detected/${normalizeClonePath(clonePath)}`;
 /** M8 design 5.4 and 5.10: `true` once that notice was shown in this profile. One record per notice. */
 export const noticeShownKey = (id: RustDebugNotice) => `sbuild.noticeShown/${id}`;
+
+/** Once per profile, language and set of missing tools (M13 design 5.8): fixed names only. */
+export const toolsNoticeKey = (lang: BuiltinDevImage, missing: readonly string[]) =>
+  `sbuild.noticeShown/languageToolsMissing/${lang}/${missing.join(',')}`;
 
 /** SecretStorage key of the edit session token. */
 export const editSessionSecretKey = (projectId: string, cloneId: string) => `sbuild.editSession/${projectId}/${cloneId}`;

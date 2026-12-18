@@ -365,7 +365,7 @@ ignoredVault:
 
 | 언어 | 베이스 | 들어 있는 도구 |
 |---|---|---|
-| `go` | `golang:1.24-bookworm` | `gopls` 0.18.1, 디버거 `dlv` 1.25.2(Go 1.24에서 빌드되는 마지막 줄) |
+| `go` | `golang:1.24-bookworm` | `gopls` 0.18.1, 디버거 `dlv` 1.25.2(Go 1.24에서 빌드되는 마지막 줄). `go`와 `gopls`는 로그인 셸에서도 찾도록 `/etc/profile.d`에 경로를 둔다(`sbuild-ui` 0.2.10부터. 언어 도구 알림이 로그인 셸로 본다) |
 | `python` | `python:3.12-slim-bookworm` | `git` |
 | `rust` | `rust:1.88-trixie` | `rust-src`(rust-analyzer가 쓴다). trixie의 LLVM 19 `lldb`(디버그 어댑터 `lldb-dap-19`)와 `/usr/local/bin/lldb-dap` 진입점(툴체인의 값 표시 스크립트를 불러온 뒤 `lldb-dap-19`를 실행한다. 스크립트 폴더는 `/usr/local/share/sbuild-rust-lldb` 링크). `cargo`는 로그인 셸에서도 찾도록 `/etc/profile.d`에 경로를 둔다. `sbuild-ui` 0.2.6까지는 bookworm이었다 |
 | `node` | `node:26-bookworm` | Node 26, npm 11. TypeScript 언어 서버와 디버거는 편집기 내장이다. 네이티브 모듈 빌드(node-gyp)용 `python3`·`make`·`g++`와 `git`이 있는 전체 이미지다. npm 판 확인은 끈다(`NPM_CONFIG_UPDATE_NOTIFIER=false`) |
@@ -475,6 +475,26 @@ UI 확장 로그에는 단계, 이유 코드(예: `probe musl`), tmpfs 개수만
 | `devTargetMountClash` | 위 "tmpfs"의 겹침, 경로가 이미지 안의 링크를 지남 |
 
 - 경로는 `build.caches[1]`처럼 키 위치로만 가리킨다. 대상 이름과 경로는 알림에 넣지 않는다.
+
+### 언어 도구 알림
+
+컨테이너 창이 연결되면, 언어의 편집 기능(설치하는 확장)이 쓰는 도구가 이미지에 있는지 로그인 셸(`/bin/sh -lc`, 편집기 서버가 보는 `PATH`)로 본다. 기본 이미지, 바꾼 이미지, 대상 이미지 모두 같다. 빠진 것이 있으면 "SchrodingerBuild: <언어> 편집 기능에 쓰는 도구가 이미지에 없습니다: <이름들>. 대상 환경이면 빌드 Dockerfile에 더하세요."(`languageToolsMissing`)를 띄우고 편집은 계속한다. 그 도구를 쓰는 기능만 되지 않는다.
+
+| 언어 | 보는 도구 |
+|---|---|
+| Go | `go`, `gopls`, `dlv` |
+| Python | `python3` |
+| Rust | `cargo`, 값 표시 스크립트 `/usr/local/share/sbuild-rust-lldb/lldb_lookup.py`(`sbuild-rust-lldb`). `lldb-dap`은 위 "Rust 디버그"의 알림이 따로 본다 |
+| Node.js | `node`, `npm` |
+| C/C++ | `clangd`(설정 `clangd.path`가 가리키는 `/usr/bin/clangd`), `lldb-dap`(설정 `lldb-dap.executable-path`가 가리키는 `/usr/local/bin/lldb-dap`) |
+| Java | `java` |
+| C# | `dotnet` |
+
+- 경로를 적은 도구는 확장이 `PATH`를 찾지 않고 설정의 경로를 쓰므로 그 경로를 본다. 값 표시 스크립트는 파일이 있는지만 본다.
+- 빌드에만 쓰는 도구(`cmake`, `mvn` 등)는 보지 않는다. 대상은 다른 도구로 빌드할 수 있다.
+- 편집기 프로필, 언어, 빠진 도구의 묶음마다 한 번이다(`globalState`의 `sbuild.noticeShown/languageToolsMissing/<언어>/<이름들>`). 빠진 것이 바뀌면 다시 띄운다.
+- 확인이 실패하면(Docker 오류, 모르는 줄) 띄우지 않는다. 로그에는 빠진 개수만 쓴다.
+- `go.toolsManagement`는 지금처럼 꺼 둔다. 도구는 이미지가 갖춘다.
 - 검사를 통과했지만 띄운 뒤 그 이미지에서 편집기가 돌지 않으면 알림이 없다. 그때는 명령 "SchrodingerBuild: 대상 환경 없이 편집 시작"으로 연다. 이 명령은 편집 시작과 같은 흐름이고, `dev.target`이 없는 파일과 같은 경고를 낸다.
 
 ### 한계
@@ -797,7 +817,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 - **VS Code:** 편집기 서버 CLI(`code-server --install-extension`)로 항목마다 하나씩 설치한다. 항목마다 85초(`timeout`)다. 이 경로는 신뢰를 묻지 않으므로 안내만 한다. VSIX 항목(C# 포크)은 `sbuild-ui`에 든 파일을 컨테이너의 `/tmp/sbuild-lang.vsix`로 복사한 뒤(상한 120초. 컨테이너 안의 `cat`도 `timeout` 115초로 끝나, 지운 뒤에 쓰는 일이 없다) 그 파일로 설치하고(`--force`), 성공하든 실패하든 그 파일을 지운다. 세션이 복사 중에 끝나면 설치하지 않고 지우기만 한다(`packages/ext-ui/src/bundle-cli.ts`). 복사나 설치가 실패한 항목은 실패 하나로 세고 다음 항목을 계속 설치한다. 하나라도 실패하면 "언어 확장을 설치하지 못했습니다"를 띄운다.
 - **아키텍처 생략 알림:** 묶음이 아키텍처 때문에 확장을 빼면 그 언어의 알림을 한 번 띄운다. Rust(Cursor, amd64가 아님)는 `rustAnalyzerUnsupportedArch`, C#(VS Code, amd64가 아님)은 `csharpUnsupportedArch`("이 컨테이너의 아키텍처에는 VS Code용 C# 확장이 없어 설치하지 않습니다. 시험 화면(.NET Test Explorer)만 설치합니다.")다. 문구는 언어 항목(`packages/ext-ui/src/languages.ts`의 `skipNotice`)에 있다.
 - **Rust 디버그 알림(M8):** Rust 컨테이너에서 묶음을 확인할 때, 설치할 확장이 없어도 두 가지를 본다. 판단은 `packages/ext-ui/src/extension-bundles.ts`의 `rustDebugNotice`다.
-  - **어댑터 없음(`rustDebugAdapterMissing`, 경고):** 이미지에 `lldb-dap.executable-path`가 가리키는 파일(`/usr/local/bin/lldb-dap`)이 없거나 실행할 수 없을 때다. 0.2.6 이하의 `sbuild-dev-rust`를 바탕으로 만든 바꾼 이미지가 그렇다(위 "바꾼 개발 이미지"). 문구: "SchrodingerBuild: 이 Rust 컨테이너 이미지에는 디버그 어댑터(lldb-dap)가 없어 Rust 디버그가 되지 않습니다. 바꾼 개발 이미지를 쓰면 지금 판의 sbuild-dev-rust를 바탕으로 다시 만드세요." 이미지를 거부하지 않는다. 편집, 언어 서버, 시험은 된다.
+  - **어댑터 없음(`rustDebugAdapterMissing`, 경고):** 이미지에 `lldb-dap.executable-path`가 가리키는 파일(`/usr/local/bin/lldb-dap`)이 없거나 실행할 수 없을 때다. 0.2.6 이하의 `sbuild-dev-rust`를 바탕으로 만든 바꾼 이미지가 그렇다(위 "바꾼 개발 이미지"). 문구: "SchrodingerBuild: 이 Rust 컨테이너 이미지에는 디버그 어댑터(lldb-dap)가 없어 Rust 디버그가 되지 않습니다. 바꾼 개발 이미지를 쓰면 지금 판의 sbuild-dev-rust를 바탕으로 다시 만드세요. 대상 환경이면 빌드 Dockerfile에 lldb-dap을 더하세요." 이미지를 거부하지 않는다. 편집, 언어 서버, 시험은 된다.
   - **남은 CodeLLDB(`rustCodelldbLeftover`, 정보):** 어댑터가 있고 컨테이너 확장 볼륨에 이전 판이 설치한 CodeLLDB(`vadimcn.vscode-lldb`)가 남아 있을 때다(지우고 아직 치우지 않은 `.obsolete` 항목은 없는 것으로 본다). 문구: "SchrodingerBuild: 컨테이너 확장 볼륨에 CodeLLDB(vadimcn.vscode-lldb)가 남아 있습니다. 이제 Rust 디버그는 lldb-dap을 씁니다. "type": "lldb" 실행 설정은 CodeLLDB가 있는 동안만 동작하고, CodeLLDB는 처음 쓸 때 인터넷에서 실행 파일을 받습니다. 쓰지 않으면 확장 보기에서 제거하세요." 지우는 것은 사용자다. 볼륨은 모든 언어가 함께 쓰므로 `sbuild`가 지우지 않는다. 어댑터가 없으면 이 알림 대신 위 알림을 띄운다. 그때 CodeLLDB를 지우면 남은 디버그 수단까지 없어진다.
   - 어댑터를 확인하지 못하면(명령 실패, 15초 시간 초과, 다른 출력) 둘 다 띄우지 않는다. 확장 목록을 읽지 못하면 CodeLLDB 알림만 띄우지 않는다. 확인은 설치 여부와 순서를 바꾸지 않는다.
   - 둘 다 편집기 프로필마다 한 번이다. 띄운 뒤 알림마다 따로 기록한다(`globalState`의 `sbuild.noticeShown/<알림 ID>`, 값 `true`). 그래서 한 알림을 본 프로필도 다른 알림은 본다. 다른 언어의 컨테이너에서는 띄우지 않는다. 로그에는 확인 결과(`present`·`absent`·`unknown`)와 알림 ID만 쓴다.

@@ -37,6 +37,45 @@ const LLDB_DAP = 'llvm-vs-code-extensions.lldb-dap';
  * `lldb-dap.executable-path` before it searches PATH, so the setting has to name this path, not lldb-dap-19.
  */
 export const LLDB_DAP_PATH = '/usr/local/bin/lldb-dap';
+/** The toolchain's Rust value display that the Rust image's lldb-dap entry script loads (M8 spike S2). */
+export const RUST_LLDB_LOOKUP = '/usr/local/share/sbuild-rust-lldb/lldb_lookup.py';
+
+/**
+ * A tool the language's editor features call (M13 design 5.8). Without `path` it is found on the login shell's PATH,
+ * as the editor server finds it. With `path` it is the file a setting names (the extension does not search PATH),
+ * checked there: executable, or with `file` only present.
+ */
+export interface LanguageTool {
+  name: string;
+  path?: string;
+  file?: true;
+}
+
+/**
+ * The tools each language's notice names when an image lacks them (M13 design 5.8, L4): those the bundle's extensions
+ * call, not the build's (a target may build with other tools). Every default image has them all
+ * (`images/image-checks.mjs`, a test checks). Rust's lldb-dap has its own notice (`rustDebugAdapterMissing`).
+ */
+export const LANGUAGE_TOOLS: Record<BuiltinDevImage, readonly LanguageTool[]> = {
+  go: [{ name: 'go' }, { name: 'gopls' }, { name: 'dlv' }],
+  python: [{ name: 'python3' }],
+  rust: [{ name: 'cargo' }, { name: 'sbuild-rust-lldb', path: RUST_LLDB_LOOKUP, file: true }],
+  node: [{ name: 'node' }, { name: 'npm' }],
+  cpp: [{ name: 'clangd', path: '/usr/bin/clangd' }, { name: 'lldb-dap', path: LLDB_DAP_PATH }],
+  java: [{ name: 'java' }],
+  csharp: [{ name: 'dotnet' }],
+};
+
+/** The language's name in a notice. */
+export const LANGUAGE_NAMES: Record<BuiltinDevImage, string> = {
+  go: 'Go',
+  python: 'Python',
+  rust: 'Rust',
+  node: 'Node.js',
+  cpp: 'C/C++',
+  java: 'Java',
+  csharp: 'C#',
+};
 /** The pinned C# fork VSIX for VS Code, in the extension's resources (`pinned-resources.json`). */
 export const CSHARP_VSIX = 'csharp-linux-x64.vsix';
 const CSHARP = 'muhammad-sammy.csharp';

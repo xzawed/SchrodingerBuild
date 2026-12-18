@@ -7,6 +7,7 @@ import {
   WS_EXTENSION_ID,
   encodeAddKeysArgs,
   encodeStartArgs,
+  isBuiltinDevImage,
   type ChangesResult,
   type CompareResult,
   type LogResult,
@@ -47,10 +48,12 @@ import {
   declinedNotice,
   installOutcome,
   languageBundle,
+  parseToolCheck,
   rustAdapterScript,
   rustDebugNotice,
+  toolCheckScript,
+  toolsNoticeText,
   type BundleItem,
-  type RustDebugNotice,
 } from './extension-bundles.js';
 import { LANGUAGES } from './languages.js';
 import { END_REPO_APPLY_WAIT_MS, UntitledSeen, untitledAction } from './end-rules.js';
@@ -105,7 +108,7 @@ import { commitsBehindUpstream } from './repo.js';
 import { SESSION_SCAN_TIMEOUT_MS, SessionScan, sessionScanNotice } from './session-scan.js';
 import { watchRepo } from './repo-watcher.js';
 import { clearWrites, quietDelayMs, updateTogether } from './state-batch.js';
-import { activeKey, installAttemptsKey, noticeShownKey, parseActiveRecord, type ActiveRecord } from './state-keys.js';
+import { activeKey, installAttemptsKey, noticeShownKey, parseActiveRecord, toolsNoticeKey, type ActiveRecord } from './state-keys.js';
 import { statusText } from './status.js';
 
 /** Version of the bundled sbuild-workspace VSIX, set by esbuild.mjs. */
@@ -253,7 +256,8 @@ export class ContainerWindow {
   /** When this window last wrote the global state (state-batch.ts). `start` sets it: activation may have just written. */
   private lastStateWriteAt = 0;
   /** M8 Task 3: a Rust debug notice whose record goes with the import's record write, still to come. */
-  private noticeForImportWrite: RustDebugNotice | undefined;
+  /** Notice records (`noticeShownKey`, `toolsNoticeKey`) to write with the import's record. */
+  private noticesForImportWrite: string[] = [];
   private importRecordWritten = false;
   /** Versions the server answered with 410 KEY_DESTROYED, at the start and on pings. */
   private readonly destroyed = new Set<number>();
@@ -731,6 +735,9 @@ export class ContainerWindow {
     // M8 design 5.4: decided before the returns below, so a volume with nothing left to install still gets it.
     await this.rustDebugNotices(devImage, listing);
     if (this.ending !== undefined) return;
+    // M13 design 5.8: every language, every image (default, changed, target).
+    await this.toolNotices(devImage);
+    if (this.ending !== undefined) return;
     if (missing === 'listingFailed') {
       this.ctx.log(`listing the container's extensions failed (${listing.code}); installing nothing`);
       this.languageExtensionFailed();
@@ -762,7 +769,23 @@ export class ContainerWindow {
     if (id === undefined || this.ending !== undefined) return;
     this.ctx.log(`rust debug notice: ${id}`);
     void this.ctx.prompts.message(id, id === 'rustDebugAdapterMissing' ? 'warn' : 'info', RUST_DEBUG_NOTICE_TEXT[id], undefined);
-    await this.recordNotice(id);
+    await this.recordNotice(noticeShownKey(id));
+  }
+
+  /**
+   * M13 design 5.8: the language's tools on the login shell's PATH, as the editor server finds them. One warning per
+   * profile, language and set of missing tools; editing goes on. A failed check shows nothing. The log gets the count.
+   */
+  private async toolNotices(devImage: DevImage): Promise<void> {
+    if (!isBuiltinDevImage(devImage)) return;
+    const check = await execArgs(this.name, ['/bin/sh', '-lc', toolCheckScript(devImage)], LIST_TIMEOUT_MS).catch(() => undefined);
+    const missing = check === undefined ? undefined : parseToolCheck(check, devImage);
+    this.ctx.log(`language tools check: ${missing === undefined ? 'unknown' : `${missing.length} missing`}`);
+    if (missing === undefined || missing.length === 0 || this.ending !== undefined) return;
+    const key = toolsNoticeKey(devImage, missing);
+    if (this.ctx.ext.globalState.get(key) === true) return;
+    void this.ctx.prompts.message('languageToolsMissing', 'warn', toolsNoticeText(devImage, missing), undefined);
+    await this.recordNotice(key);
   }
 
   /**
@@ -771,16 +794,16 @@ export class ContainerWindow {
    * otherwise once this window's last write is past its echo. Not once the end flow has begun. A record that is never
    * written (the session ended first) only shows the notice again next time.
    */
-  private async recordNotice(id: RustDebugNotice): Promise<void> {
+  private async recordNotice(key: string): Promise<void> {
     if (this.record.importPending === true && !this.importRecordWritten) {
-      this.noticeForImportWrite = id;
+      this.noticesForImportWrite.push(key);
       return;
     }
     for (let wait = quietDelayMs(performance.now(), this.lastStateWriteAt); wait > 0; wait = quietDelayMs(performance.now(), this.lastStateWriteAt)) {
       await sleep(wait);
     }
     if (this.ending !== undefined) return;
-    await this.writeState([[noticeShownKey(id), true]]);
+    await this.writeState([[key, true]]);
   }
 
   /**
@@ -1212,8 +1235,8 @@ export class ContainerWindow {
     // A Rust debug notice decided before this write goes with it: one write instead of two within an echo.
     this.importRecordWritten = true;
     const entries: Array<readonly [string, unknown]> = [[activeKey(name), record]];
-    if (this.noticeForImportWrite !== undefined) entries.push([noticeShownKey(this.noticeForImportWrite), true]);
-    this.noticeForImportWrite = undefined;
+    for (const key of this.noticesForImportWrite) entries.push([key, true]);
+    this.noticesForImportWrite = [];
     await this.writeState(entries);
     if (this.ending !== undefined) return;
 
