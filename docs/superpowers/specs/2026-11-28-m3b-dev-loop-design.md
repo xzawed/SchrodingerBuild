@@ -412,5 +412,5 @@ M2 실측 하네스(`sbuild-ui` 개발 빌드의 단계 큐)를 넓힌다. Curso
 - LLVM `lldb-dap`을 CodeLLDB 대신 쓸 수 있는지. 검증된 게시자라 게시자 신뢰 문제가 줄어든다.
   - **[M8 구현]** M8에서 바꿨다(`docs/superpowers/specs/2026-12-15-m8-rust-lldb-dap-design.md`, `sbuild-ui` 0.2.7). 스파이크는 `docs/superpowers/reports/2026-12-15-m8-spikes.md`다.
 - `sbuild test`처럼 편집기 없이 돌리는 시험 명령과 시험 리포트 꺼내기(2.2).
-- 대상의 빌드 Dockerfile로 편집기 컨테이너를 띄우기(4장 C). M13(`2026-12-18-m13-target-dev-container-design.md`).
+- 대상의 빌드 Dockerfile로 편집기 컨테이너를 띄우기(4장 C). M13(`2026-12-18-m13-target-dev-container-design.md`). 끝(2026-12-18), 실측 `docs/superpowers/reports/2026-12-18-m13-e2e.md`.
 - linux-arm64 Docker(Apple Silicon 등)에서의 실측과 그용 rust-analyzer VSIX.

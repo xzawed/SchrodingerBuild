@@ -672,7 +672,7 @@ node scripts/e2e/m13.mjs clean
 - **[구현자 재량]** E9의 "덧층의 자기 층"은 `docker save` 대신, 덧층으로 만든(띄우지 않은) 컨테이너에서 덧층 Dockerfile이 넣는 경로(`OVERLAY_OWN_PATHS`, `m13.test.mjs`가 `images/dev-target/Dockerfile`과 맞춘다)를 `docker cp … -`로 꺼내 찾고, 설정은 `docker image inspect`와 `docker history --no-trunc`로 찾는다. 덧층의 자기 층에 든 것이 그 경로뿐이라 같은 내용이고, 환경 층을 꺼내지 않는다.
 - **[구현자 재량]** E10의 "Dockerfile을 고친 뒤"는 `schrodinger.yml`이 좋은 Dockerfile을 가리키게 다시 쓰는 것으로 한다. 큐가 Dockerfile 원문(canary)을 담지 않게 하려는 것이다.
 - E12의 `Cancel`은 편집기가 영어 UI일 때의 이름이다(한국어 언어 팩이면 `취소`). 누른 단추 수가 1이 아니면 실패로 적는다. 다른 `Cancel`을 눌렀다면 빌드가 이어져 멈춤이 2분 안에 뜨지 않으므로, 그것도 실패로 잡힌다.
-- `clean`은 이 프로젝트의 컨테이너와 E9 검사 컨테이너(`sbuild-e2e-m13-scan-*`), 환경·덧층·고정 이미지, 바꾼 이미지(`sbuild-e2e-m13-custom`), 의존성 캐시 볼륨, 그 빌드들의 BuildKit 기록(`io.sbuild.project` 라벨이나 바꾼 이미지 이름)을 지운다. 편집기 볼륨(`sbuild-<kind>-ext`·`-bin`)은 지우지 않는다. 기본 이미지(`sbuild-dev-cpp:<판>`)가 측정 전에 없던 것이면 직접 지운다.
+- `clean`은 이 프로젝트의 컨테이너와 E9 검사 컨테이너(`sbuild-e2e-m13-scan-*`), 환경·덧층·고정 이미지, 바꾼 이미지(`sbuild-e2e-m13-custom`), 의존성 캐시 볼륨과 측정한 `sbuild build`가 만든 CLI 캐시 볼륨(`io.sbuild.project`와 `io.sbuild.kind=cache` 라벨), 그 빌드들의 BuildKit 기록(`io.sbuild.project` 라벨이나 바꾼 이미지 이름)을 지운다. 편집기 볼륨(`sbuild-<kind>-ext`·`-bin`)은 지우지 않는다. 기본 이미지(`sbuild-dev-cpp:<판>`)가 측정 전에 없던 것이면 직접 지운다.
 
 ## 정리
 
