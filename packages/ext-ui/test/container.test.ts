@@ -1162,7 +1162,16 @@ test('image facts read OnBuild and the loader variables', () => {
       Env: ['PATH=/usr/bin', 'LD_PRELOAD=/a.so', 'LD_PRELOAD=/x', 'LD_AUDIT=a', 'GCONV_PATH=/g', 'LD_LIBRARY_PATH=/usr/local/lib', 'LD_LIBRARY_PATHX=/root'],
     }),
   );
-  expect(facts?.loader).toEqual({ preload: '/x', audit: 'a', gconv: '/g', libraryPath: '/usr/local/lib' });
+  expect(facts?.loader).toEqual({ preload: '/a.so', audit: 'a', gconv: '/g', libraryPath: '/usr/local/lib' });
+  // Repeated names: every entry is judged (an empty later entry hides nothing).
+  const repeated = (...env: string[]) => loaderEnvVerdict(parseImageFacts(inspected({ Env: env }))!.loader, WRITABLE);
+  expect(repeated('LD_AUDIT=/root/a.so', 'LD_AUDIT=')).toBe('rejected');
+  expect(repeated('GCONV_PATH=', 'GCONV_PATH=/root/g')).toBe('rejected');
+  expect(repeated('LD_PRELOAD=/x.so', 'LD_PRELOAD=')).toBe('rejected');
+  expect(repeated('LD_LIBRARY_PATH=/root/lib', 'LD_LIBRARY_PATH=/usr/lib')).toBe('rejected');
+  expect(repeated('LD_LIBRARY_PATH=/usr/lib', 'LD_LIBRARY_PATH=/root/lib')).toBe('rejected');
+  expect(repeated('LD_LIBRARY_PATH=/usr/lib', 'LD_LIBRARY_PATH=', 'LD_LIBRARY_PATH=/opt/x/lib')).toBe('ok');
+  expect(repeated('LD_AUDIT=', 'LD_AUDIT=')).toBe('ok');
   // An entry without "=" is not a variable the loader can read.
   expect(parseImageFacts(inspected({ Env: ['LD_PRELOAD'] }))?.loader).toEqual({});
   expect(parseImageFacts(inspected({ Env: ['LD_PRELOAD='] }))?.loader).toEqual({ preload: '' });

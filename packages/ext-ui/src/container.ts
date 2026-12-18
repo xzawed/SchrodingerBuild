@@ -715,8 +715,10 @@ export interface ImageFacts {
   /** `Config.OnBuild` triggers: a child build runs them (M13 design 5.5). */
   onBuild: number;
   /**
-   * The loader variables of `Config.Env` (the last entry of a name wins), set only when present. Judged on the host by
-   * `loaderEnvVerdict`; never logged (M13 design 5.6).
+   * The loader variables of `Config.Env`, set only when present. Judged on the host by `loaderEnvVerdict`; never logged
+   * (M13 design 5.6). A name given more than once (an image config can, a Dockerfile cannot) is combined so that every
+   * entry is judged: glibc's loader takes the last `LD_PRELOAD` and `LD_LIBRARY_PATH`, loads every `LD_AUDIT`, and
+   * `getenv` returns the first `GCONV_PATH` (Grok review).
    */
   loader: LoaderEnv;
 }
@@ -735,7 +737,11 @@ const LOADER_ENV_NAMES: Record<string, keyof LoaderEnv> = {
   LD_LIBRARY_PATH: 'libraryPath',
 };
 
-/** Loader variables of `Config.Env` entries. An entry without `=` is no variable the loader can read. */
+/**
+ * Loader variables of `Config.Env` entries. An entry without `=` is no variable the loader can read. Of repeated
+ * entries, `LD_PRELOAD`, `LD_AUDIT` and `GCONV_PATH` keep the first non-empty value, and `LD_LIBRARY_PATH` joins its
+ * non-empty values: the verdict then sees each.
+ */
 function loaderEnv(env: readonly unknown[]): LoaderEnv {
   const loader: LoaderEnv = {};
   for (const entry of env) {
@@ -743,7 +749,12 @@ function loaderEnv(env: readonly unknown[]): LoaderEnv {
     const eq = entry.indexOf('=');
     if (eq < 0) continue;
     const name = entry.slice(0, eq);
-    if (Object.hasOwn(LOADER_ENV_NAMES, name)) loader[LOADER_ENV_NAMES[name]!] = entry.slice(eq + 1);
+    if (!Object.hasOwn(LOADER_ENV_NAMES, name)) continue;
+    const field = LOADER_ENV_NAMES[name]!;
+    const value = entry.slice(eq + 1);
+    const before = loader[field];
+    if (before === undefined || before === '') loader[field] = value;
+    else if (field === 'libraryPath' && value !== '') loader[field] = `${before}:${value}`;
   }
   return loader;
 }

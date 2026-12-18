@@ -793,7 +793,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
           void error(
             ctx,
             'customImageRejected',
-            'schrodinger.yml의 개발 이미지는 SchrodingerBuild 기본 이미지를 바탕으로 해야 하고(라벨 io.sbuild.dev-image, io.sbuild.lang) 볼륨, SBUILD_ 환경변수, 편집기 컨테이너에서 쓸 수 있는 곳을 가리키는 로더 변수(LD_PRELOAD, LD_AUDIT, GCONV_PATH, LD_LIBRARY_PATH)를 선언하지 않아야 합니다.',
+            'schrodinger.yml의 개발 이미지는 SchrodingerBuild 기본 이미지를 바탕으로 해야 하고(라벨 io.sbuild.dev-image, io.sbuild.lang) 볼륨, SBUILD_ 환경변수, 로더 변수(비어 있지 않은 LD_PRELOAD·LD_AUDIT·GCONV_PATH, 편집기 컨테이너에서 쓸 수 있는 곳을 가리키는 LD_LIBRARY_PATH)를 선언하지 않아야 합니다.',
           );
           return false;
         }

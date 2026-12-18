@@ -393,6 +393,7 @@ FROM sbuild-dev-go:0.2.1
   - 로더 변수가 편집기 컨테이너에서 쓸 수 있는 곳을 가리킴(M13부터, 설계 `2026-12-18-m13-target-dev-container-design.md` 5.6). 감시의 `/bin/sh`는 이미지의 환경으로 시작해 그 변수를 지우기 전에 로더가 읽기 때문이다.
     - `LD_PRELOAD`·`LD_AUDIT`·`GCONV_PATH`가 비어 있지 않음.
     - `LD_LIBRARY_PATH`(`:`와 `;`로 나눈다)의 조각이 빔(작업 폴더), 상대 경로, `$`가 든 것(로더가 `$ORIGIN`·`$LIB`·`$PLATFORM`을 펼친다), 또는 `.`·`..`를 글자로 접은 뒤 `/workspace`, `/root`, `/tmp`, `/run/sbuild`, `/drafts`, `/ignored`, `/outbox`, `/import`, 고른 `dev.caches`의 경로, `/proc`, `/dev`, `/sys`와 같거나 그 아래. 비교는 경로 조각 단위다(`/rootfs`는 `/root`의 아래가 아니다).
+    - 같은 이름이 `Config.Env`에 여러 번 있으면(Dockerfile로는 생기지 않는다) 모두 본다.
     - 허용된 경로에서 쓸 수 있는 곳으로 가는 이미지 안의 링크와 `/etc/ld.so.preload`는 이미지 내용이라 보지 않는다.
   - 이미지 정보를 읽지 못함
 - 이 PC에 없으면 `docker pull`로 받는다(최대 600초). 출력은 보여 주지 않는다. 실패하면 이미지 이름과 레지스트리 접근을 확인하라고 알린다.
