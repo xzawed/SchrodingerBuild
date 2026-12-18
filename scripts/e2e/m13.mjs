@@ -1012,11 +1012,12 @@ async function clean() {
   if (containers.length > 0) await quiet('rm', '-f', ...containers);
   const refs = [...(await targetImages(pid)).map((i) => i.ref), CUSTOM_IMAGE];
   for (const ref of refs) await quiet('image', 'rm', ref);
-  // The editor's dependency caches, and the build caches of the measured `sbuild build` runs, by the project label.
+  // The editor's dependency caches, and the build caches of the measured `sbuild build` runs (project label and
+  // kind cache, as m12.mjs: the CLI's build and run tmpfs volumes carry the same project label).
   const volumes = [
     ...new Set([
       ...lines(await quiet('volume', 'ls', '-q', '--filter', `name=sbuild-devcache-${pid.slice(0, 8)}-`)),
-      ...lines(await quiet('volume', 'ls', '-q', '--filter', `label=io.sbuild.project=${pid}`)),
+      ...lines(await quiet('volume', 'ls', '-q', '--filter', `label=io.sbuild.project=${pid}`, '--filter', 'label=io.sbuild.kind=cache')),
     ]),
   ];
   for (const v of volumes) await quiet('volume', 'rm', v);
