@@ -377,6 +377,8 @@ export async function buildOverlayImage(p: {
   if (p.signal.aborted) return { kind: 'canceled' };
   if ((await docker(['tag', p.envId, pin], { timeoutMs: QUICK_TIMEOUT_MS })).code !== 0) return { kind: 'failed' };
   try {
+    // A cancel during the tag (docker() takes no signal) must not still start the build (Grok review).
+    if (p.signal.aborted) return { kind: 'canceled' };
     const code = await dockerQuiet(args, { timeoutMs: OVERLAY_BUILD_TIMEOUT_MS, signal: p.signal });
     if (p.signal.aborted) return { kind: 'canceled' };
     if (code !== 0) return { kind: 'failed' };
@@ -392,7 +394,11 @@ export async function buildOverlayImage(p: {
 }
 
 /**
- * The probe (design 5.6) on the overlay image: the paths go on its stdin. A probe past its limit is removed by name.
+ * The probe (design 5.6) on the overlay image: the paths go on its stdin. A probe past its limit is removed by name and
+ * fails. The limit is this function's own timer, not docker's exit: killing the client by its time limit leaves the
+ * container running (`--rm` acts only when it exits), and on a POSIX host the client passes SIGTERM on to the
+ * container, whose PID 1 shell ignores it, so the client may not exit at all (Grok review). Removing the container
+ * ends the client; docker's own limit is only a backstop.
  */
 export async function runProbe(p: {
   name: string;
@@ -403,8 +409,18 @@ export async function runProbe(p: {
 }): Promise<ProbeResult> {
   if (!p.paths.every(isMountPath)) throw new TypeError('invalid path');
   const args = probeRunArgs(p);
-  const r = await docker(args, { input: p.paths.map((path) => `${path}\n`).join(''), timeoutMs: PROBE_TIMEOUT_MS });
-  if (r.code === -1) {
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    void docker(['rm', '-f', p.name], { timeoutMs: QUICK_TIMEOUT_MS });
+  }, PROBE_TIMEOUT_MS);
+  let r: DockerResult;
+  try {
+    r = await docker(args, { input: p.paths.map((path) => `${path}\n`).join(''), timeoutMs: PROBE_TIMEOUT_MS + QUICK_TIMEOUT_MS });
+  } finally {
+    clearTimeout(timer);
+  }
+  if (late || r.code === -1) {
     await docker(['rm', '-f', p.name], { timeoutMs: QUICK_TIMEOUT_MS });
     return { kind: 'failed' };
   }

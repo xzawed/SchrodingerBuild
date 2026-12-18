@@ -208,6 +208,18 @@ test('the overlay build pins the checked image and always unpins', async () => {
   expect(await pending).toEqual({ kind: 'canceled' });
   expect(calls.at(-1)!.args).toEqual(['image', 'rm', calls[0]!.args[2]]);
 
+  // A cancel during the tag builds nothing, and the pin still goes (Grok review).
+  calls = [];
+  const during = new AbortController();
+  const tagging = overlayScript({});
+  script = (args) => {
+    if (is(args, 'tag')) during.abort();
+    return tagging(args);
+  };
+  expect(await buildOverlayImage(overlayInput(during.signal))).toEqual({ kind: 'canceled' });
+  expect(calls.map((c) => c.args[0])).toEqual(['tag', 'image']);
+  expect(calls.at(-1)!.args).toEqual(['image', 'rm', calls[0]!.args[2]]);
+
   // A failed tag builds nothing and has no pin to remove.
   calls = [];
   script = overlayScript({ tag: 1 });
@@ -252,7 +264,8 @@ test('the probe gets its paths on stdin and a late probe is removed by name', as
   expect(await runProbe({ ...base, paths: ['/cache/a', '/cache/b'] })).toEqual({ kind: 'stop', codes: ['hidden:1'] });
   expect(calls[0]!.input).toBe('/cache/a\n/cache/b\n');
   expect(calls[0]!.args.join('\n')).not.toContain('/cache/a');
-  expect(calls[0]!.options.timeout).toBe(60_000);
+  // docker's own limit is a backstop past the probe's.
+  expect(calls[0]!.options.timeout).toBe(90_000);
 
   calls = [];
   script = (args) => (is(args, 'run') ? 'hang' : { code: 0 });
@@ -262,4 +275,40 @@ test('the probe gets its paths on stdin and a late probe is removed by name', as
   for (const bad of [['relative'], ['/cache/a\n/etc'], ['/root']]) {
     await expect(runProbe({ ...base, paths: bad })).rejects.toThrow(TypeError);
   }
+});
+
+test('a probe past its limit is removed by name even when docker exits with a code', async () => {
+  const name = probeName(CLONE);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    // The client stays until the container is gone, then exits with a number (Grok review: POSIX signal proxying, or
+    // Windows' TerminateProcess exit code), never -1.
+    let finishRun: (() => void) | undefined;
+    vi.mocked(cp.execFile).mockImplementation(((_cmd: string, args: string[], options: Record<string, unknown>, cb: Function) => {
+      const call: Call = { via: 'execFile', args, options };
+      calls.push(call);
+      const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
+      child.stdin = fakeStdin(call, () => {
+        if (is(args, 'run')) finishRun = () => cb(Object.assign(new Error('exit'), { code: 137 }), 'glibc 2.41\n', '');
+        else {
+          if (is(args, 'rm', '-f')) finishRun?.();
+          setImmediate(() => cb(null, '', ''));
+        }
+      });
+      return child;
+    }) as never);
+    calls = [];
+    const pending = runProbe({ name, image: OVERLAY_ID, projectId: PROJECT, seccompProfile: 'C:\\ext\\seccomp.json', paths: ['/cache/a'] });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(calls.map((c) => c.args[0])).toEqual(['run']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toEqual({ kind: 'failed' });
+    expect(calls.slice(1).map((c) => c.args)).toEqual([
+      ['rm', '-f', name],
+      ['rm', '-f', name],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+
 });
