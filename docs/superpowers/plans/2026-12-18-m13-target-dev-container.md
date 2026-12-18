@@ -15,7 +15,7 @@
 
 **Tech Stack:** Node 22, TypeScript ESM, Vitest, pnpm 작업 공간, esbuild, Docker Desktop(WSL2), `images/test-images.mjs`(실제 Docker), 실측 하네스(`scripts/e2e/`). 새 npm 의존성은 없다. 해시는 Node 내장 `crypto`다.
 
-**Spec:** `docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`(요청자 승인 2026-12-18, D1–D4). 상위는 로드맵 7장 W10 순서 7, M3-B 설계, M3-A 설계(`targets`, 환경 이미지, L4). 이 계획은 설계의 절 번호로 근거를 단다.
+**Spec:** `docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`(요청자 승인 2026-12-18, D1–D4). 상위는 로드맵 7장 W10 순서 7, M3-B 설계, M3-A 설계(`targets`, 환경 이미지, L4). 이 계획은 설계의 절 번호로 근거를 단다. Grok 계획 검토(MUST 5·SHOULD 6·NIT 2)를 반영했다: 새 꾸러미의 `paths`·별칭, 옮긴 시험과 같은 모르는 키 항목, 새 칸이 바꾸는 지금 시험, 하네스 기본 답(`BUILTIN_DEFAULTS`), VSIX에 덧층이 들어가게 하는 `IMAGE_DIRS`, `GCONV_PATH` 문구, `dev.target`만 틀릴 때 남는 `dev`, 조상 겹침 시험, 취소의 문구와 검사 경로, Rust 값 표시 스크립트, 작업 공간 번들 검사, `gconv` 형, glibc 경계.
 
 | Task | 무엇 | 설계 |
 |---|---|---|
@@ -39,7 +39,7 @@
 | 무엇 | 정한 것 | 근거 |
 |---|---|---|
 | 꾸러미 | `packages/targets`, 이름 `@sbuild/targets`, `private`. 옮기는 것: `rules.ts`, `glob.ts`, `config-error.ts`(가져오기 없음), `targets.ts`(`@sbuild/crypto`·`@sbuild/ext-protocol`을 가져옴), 새 `env-image.ts`, `index.ts`(전부 다시 내보냄). `exports`는 `"."`, `"./rules"`, `"./glob"`. CLI의 시험 `targets.test.ts`, `glob.test.ts`와 태그·인자 시험은 이 꾸러미의 `test/`로 옮긴다 | 설계 5.1 |
-| 경로 잇기 | `cli`·`ext-ui`의 `tsconfig.json` `paths`에 세 이름(`@sbuild/targets`, `@sbuild/targets/rules`, `@sbuild/targets/glob`)을 각 파일로 둔다. `vitest.config.ts`의 별칭은 배열 꼴에 정확히 맞는 정규식(`/^@sbuild\/targets$/`)으로 둔다. 문자열 별칭은 앞부분이 맞는 하위 경로까지 바꾼다 | 이 저장소의 별칭 |
+| 경로 잇기 | 새 꾸러미의 `tsconfig.json` `paths`와 `vitest.config.ts` 별칭에 `@sbuild/crypto`·`@sbuild/ext-protocol`의 `src`를 둔다(`packages/cli/tsconfig.json:7–9`, `vitest.config.ts:10–14`와 같은 꼴. CI는 `typecheck`를 `build`보다 먼저 돌린다). `cli`·`ext-ui`의 `tsconfig.json` `paths`에 세 이름(`@sbuild/targets`, `@sbuild/targets/rules`, `@sbuild/targets/glob`)을 각 파일로 둔다. `vitest.config.ts`의 별칭은 배열 꼴에 정확히 맞는 정규식(`/^@sbuild\/targets$/`)으로 둔다. 문자열 별칭은 앞부분이 맞는 하위 경로까지 바꾼다 | 이 저장소의 별칭 |
 | 도우미 | `src/helper/*`는 `@sbuild/targets/rules`·`@sbuild/targets/glob`만 가져온다. `@sbuild/targets`(묶음 진입점)를 가져오면 YAML 파서가 도우미 번들에 들어간다 | 설계 5.1, `rules.ts:1–3` |
 | 대상 하나 | `parseTarget(text: string, name: string): Target`. `parseTargets`와 같은 대상 검사(`parseTargetEntry`)를 나눠 쓴다. `targets`가 없거나 매핑이 아니면 `TargetsConfigError`, 그 이름이 없으면 `TargetSelectError('unknown', [])`(이름을 싣지 않는다). 다른 대상은 읽지 않는다 | 설계 5.2 |
 | 경로 결합 | `targetFilePath(target: Target, rel: string): string`(`dir`이 비면 `rel`). CLI의 `build-command.ts:154`, `test-command.ts:146`도 이것을 쓴다 | 설계 5.3의 2, A3 |
@@ -57,7 +57,7 @@
 | 환경 이미지 빌드 | `targetEnvBuildArgs(tag, projectId, proxy?)` = `envImageBuildArgs`의 마지막 `-` 바로 앞에 프록시 `--build-arg` 넷. 상한 `TARGET_ENV_BUILD_TIMEOUT_MS = 30 * 60_000`. 출력은 받지 않는다: `docker.ts`의 새 `dockerQuiet(args, { input?, timeoutMs, signal? }): Promise<number>`(표준 출력·오류를 `ignore`로 둔 `spawn`, 종료 코드, 띄우지 못하거나 죽이면 `-1`) | 설계 5.3, 5.4 |
 | 덧층 | `images/dev-target/Dockerfile`(빌드 인자 `BASE_IMAGE`, `DEV_LANG`), `images/dev-target/sbuild-path.sh`. `overlayRecipeHash(imagesDir): Promise<string>`(세 파일 `dev-target/Dockerfile`, `dev-target/sbuild-path.sh`, `common/sbuild-watch`의 이름과 내용, 정해진 순서). `overlayTag(projectId, baseRef, lang, recipeHash)` = `sbuild-devenv-<p8>:<sha12(baseRef \0 lang \0 recipeHash)>`. `overlayBuildArgs({ tag, projectId, baseRef, lang, imagesDir, proxy? })`, 라벨 `io.sbuild=1`, `io.sbuild.project`, `io.sbuild.kind=devenv`. `baseRef`가 무엇인지(이미지 ID, 설정 다이제스트)는 S1이 정한다. 상한 `OVERLAY_BUILD_TIMEOUT_MS = 10 * 60_000` | 설계 5.5 |
 | 검사 | `PROBE_SCRIPT`(고정), `probeRunArgs({ name, image, projectId, seccompProfile })`, `parseProbe(code, stdout, pathCount): ProbeResult`. 출력 줄: `musl`, `glibc <주>.<부>`, `libc-unknown`, `missing <이름>`, `hidden <순번>`, `link <순번>`, 끝 줄 `done`. `docker run`의 126·127은 `no-shell`, 125와 그 밖은 `failed`. `GLIBC_MIN = [2, 28]`. 상한 `PROBE_TIMEOUT_MS = 60_000`, 이름 `sbuild-probe-<clone 8>-<6 hex>`(넘으면 `rm -f`). 도구 목록은 S1이 확정한다 | 설계 5.6 |
-| 도구 알림 | `LANGUAGE_TOOLS: Record<BuiltinDevImage, readonly ToolCheck[]>`(`languages.ts`), `ToolCheck = { name: string; path?: string }`. 처음 목록: go `go`·`gopls`·`dlv`, python `python3`, rust `cargo`·`rustc`, node `node`·`npm`, cpp `clangd`(`/usr/bin/clangd`)·`lldb-dap`(`/usr/local/bin/lldb-dap`), java `java`, csharp `dotnet`. Rust의 `lldb-dap`은 지금 알림(`rustDebugAdapterMissing`)이 맡는다. ID `languageToolsMissing`, 기억은 프로필·언어·빠진 이름 묶음마다 한 번 | 설계 5.8 |
+| 도구 알림 | `LANGUAGE_TOOLS: Record<BuiltinDevImage, readonly ToolCheck[]>`(`languages.ts`), `ToolCheck = { name: string; path?: string }`. 처음 목록: go `go`·`gopls`·`dlv`, python `python3`, rust `cargo`·`rustc`·`sbuild-rust-lldb`(`/usr/local/share/sbuild-rust-lldb`, 값 표시 스크립트), node `node`·`npm`, cpp `clangd`(`/usr/bin/clangd`)·`lldb-dap`(`/usr/local/bin/lldb-dap`), java `java`, csharp `dotnet`. Rust의 `lldb-dap`은 지금 알림(`rustDebugAdapterMissing`)이 맡는다. ID `languageToolsMissing`, 기억은 프로필·언어·빠진 이름 묶음마다 한 번 | 설계 5.8 |
 | 판 올림 | Task 3: `sbuild-workspace` 0.3.43 → 0.3.44. `images/`를 바꾸는 Task 4와 Task 8이 각각 `sbuild-ui` 판을 올린다(0.2.8, 0.2.9) | AGENTS.md |
 
 ## 실행과 협업
@@ -161,7 +161,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - Create: `packages/targets/{package.json,tsconfig.json,tsconfig.build.json,vitest.config.ts}`, `packages/targets/src/{env-image,index}.ts`, `packages/targets/test/{env-image,target-one,name-rule}.test.ts`
 - Move (`git mv`): `packages/cli/src/{rules,glob,config-error,targets}.ts` → `packages/targets/src/`, `packages/cli/test/{targets,glob}.test.ts` → `packages/targets/test/`
 - Modify: `packages/cli/src/{args,build-command,docker-args,images,main,messages,run-command,test-command}.ts`, `packages/cli/src/helper/{frame,payload,reports,seal}.ts`, `packages/cli/{package.json,tsconfig.json,vitest.config.ts}`, `packages/cli/test/{images,docker-args}.test.ts`(옮긴 시험 빼기), `packages/ext-ui/{package.json,tsconfig.json,vitest.config.ts}`, `pnpm-lock.yaml`
-- Create: `packages/cli/test/helper-bundle.test.ts`
+- Create: `packages/cli/test/helper-bundle.test.ts`, `packages/ext-workspace/test/bundle-inputs.test.ts`
 
 **Interfaces:**
 - Produces(`@sbuild/targets`): 옮긴 것 그대로(`parseTargets`, `selectTarget`, `Target`, `BuildSection`, `TargetsConfigError`, `TargetSelectError`, `TARGET_NAME`, `LIMITS`, `isMountPath`, `compileGlob`, `validateGlob` 등), 그리고
@@ -173,12 +173,13 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 - [ ] **Step 1: 실패하는 시험.**
   - `target-one.test.ts`:
     - `parseTarget checks only the chosen target`: 대상 `api`(올바름)와 `web`(`build.network: maybe`, 모르는 키 `build.future`)이 있는 파일 → `parseTarget(text, 'api')`가 `parseTargets`의 `api`와 같다(`toEqual`).
-    - `parseTarget refuses an unknown key inside the chosen target`: `api.build.future` → `TargetsConfigError`, `item`이 `targets.api.build`.
+    - `parseTarget refuses an unknown key inside the chosen target`: `api.build.future` → `TargetsConfigError`, `item`이 `targets.api.build.future`, 문제가 `unknown key`(옮긴 `targets.test.ts`의 모르는 키 시험과 같은 꼴).
     - `parseTarget names no target when the name is missing`: `parseTarget(text, 'nope')` → `TargetSelectError`, `kind === 'unknown'`, `names`가 `[]`.
     - `parseTarget without targets`: `targets`가 없음 → `TargetsConfigError('targets', 'missing')`. `targets: []` → `item === 'targets'`.
     - `targetFilePath joins dir`: `('', 'build.Dockerfile') → 'build.Dockerfile'`, `('services/api', 'build.Dockerfile') → 'services/api/build.Dockerfile'`.
   - `env-image.test.ts`: CLI의 `envImageTag`·`envImageBuildArgs` 시험을 옮기고 하나를 더한다. `the tag hashes the decoded text`: BOM과 CRLF가 든 같은 바이트를 `Buffer.toString('utf8')`로 푼 문자열 둘이 같은 태그다.
   - `name-rule.test.ts`: `the editor's dev.target rule is the target name rule`. `DEV_TARGET_NAME.source === TARGET_NAME.source`(Task 3 전에는 이 시험만 실패한다. Task 3이 통과시킨다. 이 작업에서는 `it.todo`로 두고 Task 3이 바꾼다).
+  - `packages/ext-workspace/test/bundle-inputs.test.ts`(새): `the workspace bundle never carries the targets package`. esbuild를 `src/extension.ts`에 `metafile: true, write: false`로 돌려(`vscode`는 외부) `metafile.inputs`에 `packages/targets/`가 없다. `ext-protocol`이 나중에 파서를 가져오면 실패한다(설계 5.1).
   - `packages/cli/test/helper-bundle.test.ts`: `the helper bundle carries no YAML parser`. esbuild를 `src/helper/entry.ts`에 `bundle: true, write: false, metafile: true`로 돌린다(`tsconfig`는 CLI의 것). `metafile.inputs`의 어떤 경로에도 `/yaml/`, `ext-protocol`, `targets/src/targets.ts`가 없다.
 - [ ] **Step 2: 실행해 실패를 본다.** 꾸러미를 만들기 전이므로 `pnpm --filter @sbuild/cli test test/helper-bundle.test.ts`만 돌린다. 지금 도우미는 `../rules.js`를 가져오므로 통과한다. 이것을 기준선으로 적어 두고, 옮긴 뒤에도 통과해야 한다.
 - [ ] **Step 3: 구현.**
@@ -186,7 +187,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `env-image.ts`에 태그와 인자를 옮기고(`sha12`, UUID·태그 검사), CLI의 `images.ts`·`docker-args.ts`는 거기서 가져온다.
   - CLI의 가져오기를 바꾼다. 도우미 파일은 `@sbuild/targets/rules`·`@sbuild/targets/glob`만 쓴다. `build-command.ts`·`test-command.ts`의 `inDir`는 `targetFilePath`로 바꾼다.
   - 꾸러미 설정은 `ext-protocol`을 본뜬다. 의존성은 `@sbuild/crypto`, `@sbuild/ext-protocol`(`workspace:*`). `cli`(devDependencies)와 `ext-ui`(dependencies)에 `@sbuild/targets: workspace:*`를 더하고, `tsconfig`·`vitest` 별칭은 "계획에서 정한 값"대로다. `pnpm install`로 잠금 파일을 고친다.
-- [ ] **Step 4: 통과를 본다.** `pnpm --filter @sbuild/targets test`, `pnpm --filter @sbuild/cli test`, `pnpm --filter @sbuild/targets typecheck`, `pnpm --filter @sbuild/cli typecheck`, `pnpm --filter sbuild-ui typecheck`, `pnpm --filter @sbuild/cli build`(도우미 번들), `docker build -f docker/server.Dockerfile -t sbuild-server:check .`(잠금 파일을 바꿨다), `node scripts/test-linux.mjs`. 옮긴 시험의 개수가 옮기기 전과 같다.
+- [ ] **Step 4: 통과를 본다.** `pnpm --filter @sbuild/targets test`, `pnpm --filter @sbuild/cli test`, `pnpm --filter sbuild-workspace test test/bundle-inputs.test.ts`, `pnpm --filter @sbuild/targets typecheck`, `pnpm --filter @sbuild/cli typecheck`, `pnpm --filter sbuild-ui typecheck`, `pnpm --filter @sbuild/cli build`(도우미 번들), `docker build -f docker/server.Dockerfile -t sbuild-server:check .`(잠금 파일을 바꿨다), `node scripts/test-linux.mjs`. 옮긴 시험의 개수가 옮기기 전과 같다.
 - [ ] **Step 5: 커밋과 PR.** `refactor(targets): M13 Task 2 targets 파서와 환경 이미지 태그를 공유 꾸러미로`. AGENTS.md 구조 문단과 README "Repository layout"(영어·한국어)에 새 꾸러미 한 줄을 더한다.
 
 ---
@@ -197,21 +198,22 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
 **Files:**
 - Modify: `packages/ext-protocol/src/project-config.ts`, `packages/ext-workspace/package.json`(0.3.44), `packages/targets/test/name-rule.test.ts`(`todo` → 시험)
-- Test: `packages/ext-protocol/test/project-config.test.ts`
+- Test: `packages/ext-protocol/test/project-config.test.ts`, `packages/ext-ui/test/project-config-host.test.ts`(기대값에 새 칸)
 
 **Interfaces:**
-- Produces: `DEV_TARGET_NAME`, `DevConfig.target?: string`, `DevConfigField`의 `'dev.target'`, `ProjectConfig.devTargetDeclared: boolean`, `ProjectConfigError.devTargetDeclared: boolean`(생성자 두 번째 인자, 기본 `false`)
+- Produces: `DEV_TARGET_NAME`, `DevConfig.target?: string`, `DevConfigField`의 `'dev.target'`, `ProjectConfig.devTargetDeclared: boolean`, `ProjectConfigError.devTargetDeclared: boolean`(생성자 두 번째 인자, 기본 `false`). `ProjectConfig.dev`의 주석을 "올바르거나, 틀린 것이 `dev.target`뿐일 때 있다"로 고친다.
 
 - [ ] **Step 1: 실패하는 시험.**
   - `dev.target is read with dev`: `dev: { target: api, memory: 4g }` → `config.dev`가 `{ target: 'api', memoryBytes: 4 GiB, caches: [] }`, `devTargetDeclared === true`.
-  - `an invalid dev.target name is a dev error with the target declared`: `target`이 `API`, `-api`, `a`×33, `1`(수), `[api]`일 때 `devError === 'dev.target'`, `dev`가 없음, `devTargetDeclared === true`.
+  - `an invalid dev.target name is a dev error with the target declared`: `dev: { target: <값>, memory: 4g, caches: [pip] }`에서 `target`이 `API`, `-api`, `a`×33, `1`(수), `[api]`일 때 `devError === 'dev.target'`, `devTargetDeclared === true`. `dev`는 `target` 없이 남는다(`{ memoryBytes: 4 GiB, caches: ['pip'] }`): 설계 5.2의 "`dev`의 다른 값은 올바를 때만 쓴다". `dev.target` 밖의 `dev` 오류는 지금처럼 `dev`를 통째로 버린다.
   - `other dev errors keep the target declared`: `dev: { target: api, memory: lots }` → `devError === 'dev.memory'`, `devTargetDeclared === true`. `dev: { target: api, trget: x }` → `devError === 'dev'`, `devTargetDeclared === true`.
   - `no target, no declaration`: `dev: { trget: api }` → `devError === 'dev'`, `devTargetDeclared === false`. `dev: [target]` → `devError === 'dev'`, `false`. `dev`가 없음 → `false`.
   - `file-level errors carry the declaration only after the root was read`: `devImage: 'Bad Ref'`와 `dev: { target: api }` → `ProjectConfigError`, `field === 'devImage'`, `devTargetDeclared === true`. `dev`가 없으면 `false`. 깨진 YAML(`dev: { target: api` 닫히지 않음), 뿌리가 목록, 64 KiB 초과는 `devTargetDeclared === false`.
   - `name-rule.test.ts`의 `todo`를 시험으로 바꾼다.
+  - 객체 전체를 견주는 지금 시험(`packages/ext-protocol/test/project-config.test.ts:22`, `:88`, `:128`, `packages/ext-ui/test/project-config-host.test.ts:54–67`)에 `devTargetDeclared: false`를 더한다.
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter @sbuild/ext-protocol test test/project-config.test.ts` → FAIL.
 - [ ] **Step 3: 구현.** `DEV_KEYS`에 `target`을 더한다. `parseProjectConfig`는 뿌리를 읽은 뒤 `dev`가 매핑이고 `target` 키를 가졌는지를 먼저 보고, 그 뒤 `parseDevImage`·`ignoredVault`의 `ProjectConfigError`에 그 값을 실어 다시 던진다.
-- [ ] **Step 4: 통과를 본다.** 같은 명령과 `pnpm --filter @sbuild/targets test test/name-rule.test.ts` → PASS. `pnpm --filter @sbuild/ext-protocol typecheck`, `pnpm --filter sbuild-workspace test`, `pnpm --filter sbuild-ui typecheck`. `node scripts/check-ws-bump.mjs origin/master` → ok.
+- [ ] **Step 4: 통과를 본다.** `pnpm --filter @sbuild/ext-protocol test`, `pnpm --filter @sbuild/targets test test/name-rule.test.ts`, `pnpm --filter sbuild-ui test test/project-config-host.test.ts` → PASS. `pnpm --filter @sbuild/ext-protocol typecheck`, `pnpm --filter sbuild-workspace test`, `pnpm --filter sbuild-ui typecheck`. `node scripts/check-ws-bump.mjs origin/master` → ok.
 - [ ] **Step 5: 커밋과 PR.** `feat(ext-protocol): M13 Task 3 dev.target 설정`.
 
 ---
@@ -256,7 +258,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
 **Interfaces:**
 - Produces:
-  - `ImageFacts.onBuild: number`, `ImageFacts.loader: { preload?: string; audit?: string; libraryPath?: string }`
+  - `ImageFacts.onBuild: number`, `ImageFacts.loader: { preload?: string; audit?: string; gconv?: string; libraryPath?: string }`
   - `editorWritablePaths(p: { devCaches: readonly DevCacheName[]; targetTmpfs: readonly string[] }): string[]`
   - `loaderEnvVerdict(loader: ImageFacts['loader'], writable: readonly string[]): 'ok' | 'rejected'`
   - `customImageVerdict(f: ImageFacts | undefined, writable: readonly string[]): 'ok' | 'rejected'`
@@ -269,7 +271,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     - 통과: 모두 없음, `preload: ''`, `gconv: ''`, `libraryPath: '/usr/local/lib:/opt/x/lib'`, `libraryPath: '/rootfs/lib'`(`/root`의 아래가 아니다), `/usr/lib/../local/lib`(접으면 `/usr/local/lib`).
   - `custom image verdict needs a clean loader`: 지금의 통과 사실에 `loader: { libraryPath: '/root/lib' }` → `rejected`. `onBuild`는 바꾼 이미지에서 보지 않는다(부모의 `ONBUILD`는 그 이미지를 만들 때 이미 돌았다).
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter sbuild-ui test test/container.test.ts` → FAIL.
-- [ ] **Step 3: 구현.** 경로 비교는 조각 단위다(`/root`는 `/rootfs`의 위가 아니다). `local-window.ts`의 바꾼 이미지 판정은 `editorWritablePaths({ devCaches: caches, targetTmpfs: [] })`를 넘긴다. 거부 문구 `customImageRejected`에 "편집기 컨테이너에서 쓸 수 있는 곳을 가리키는 로더 변수(LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH)"를 더한다. 로그는 지금처럼 `custom image rejected`뿐이다.
+- [ ] **Step 3: 구현.** 경로 비교는 조각 단위다(`/root`는 `/rootfs`의 위가 아니다). `local-window.ts`의 바꾼 이미지 판정은 `editorWritablePaths({ devCaches: caches, targetTmpfs: [] })`를 넘긴다. 거부 문구 `customImageRejected`에 "편집기 컨테이너에서 쓸 수 있는 곳을 가리키는 로더 변수(LD_PRELOAD, LD_AUDIT, GCONV_PATH, LD_LIBRARY_PATH)"를 더한다. 로그는 지금처럼 `custom image rejected`뿐이다.
 - [ ] **Step 4: 통과를 본다.** 같은 명령 → PASS. `pnpm --filter sbuild-ui typecheck`.
 - [ ] **Step 5: 커밋과 PR.** `feat(ext-ui): M13 Task 5 이미지의 ONBUILD와 로더 변수 판정`.
 
@@ -308,7 +310,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
 **Files:**
 - Create: `packages/ext-ui/src/dev-target.ts`, `packages/ext-ui/src/target-image.ts`(tmpfs 부분), `packages/ext-ui/src/dev-target-notices.ts`
-- Modify: `packages/ext-ui/src/prompt-ids.ts`(ID, 단추), `packages/ext-ui/src/container.ts`(`runArgs`의 `targetTmpfs`)
+- Modify: `packages/ext-ui/src/prompt-ids.ts`(ID, 단추), `packages/ext-ui/src/dev-queue.ts`(`BUILTIN_DEFAULTS`: 새 단추 ID마다 `dismiss`. 하네스가 "대상 없이 열기"를 저절로 누르지 않게 한다. 형이 `Record<ButtonPromptId, string>`이라 빠지면 타입 검사가 실패한다), `packages/ext-ui/src/container.ts`(`runArgs`의 `targetTmpfs`)
 - Test: `packages/ext-ui/test/dev-target.test.ts`, `packages/ext-ui/test/target-image.test.ts`, `packages/ext-ui/test/container.test.ts`
 
 **Interfaces:**
@@ -331,7 +333,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `dev-target.test.ts`:
     - `no dev.target goes as today`: `none` → `go`, `config: undefined`. `devError`만(`devTargetDeclared: false`) → `go`, `notices`에 `projectConfigDevInvalid`, `config.dev`가 없음. 필드 단위 `invalid`(`devImage`, `devTargetDeclared: false`) → `go`, `config: undefined`, `notices`에 `projectConfigInvalid`.
     - `an unreadable file stops with defaults as the way out`: `unreadable` → `stop`, `id: 'projectConfigUnreadable'`, `fallback.config === undefined`. `invalid`의 `yaml`·`root`·`size` → `stop`, `projectConfigInvalid`.
-    - `a declared target stops on any config error`: `devError` + `devTargetDeclared` → `stop`, `devTargetConfigInvalid`, `fallback.config.dev`가 없음. `invalid`(`devImage`) + `devTargetDeclared` → `stop`, `devTargetConfigInvalid`, `fallback.config === undefined`.
+    - `a declared target stops on any config error`: `devError: 'dev.memory'` + `devTargetDeclared` → `stop`, `devTargetConfigInvalid`, `fallback.config.dev`가 없음. `devError: 'dev.target'`(그래서 `dev`가 `target` 없이 남음) → 같은 멈춤, `fallback.config.dev`가 `memory`·`caches`를 지킨다. `invalid`(`devImage`) + `devTargetDeclared` → `stop`, `devTargetConfigInvalid`, `fallback.config === undefined`.
     - `the target needs a language`: `devImage`가 이미지 참조 → `stop`, `devTargetNeedsLanguage`, `fallback.config.devImage`가 그 참조. `devImage`가 없음 → 같은 ID, `fallback.config.devImage`가 없음(그래서 흐름이 git 설정이나 고르기 창으로 간다).
     - `target read results map to stops`: `configInvalid` → `devTargetConfigInvalid`, `dockerfileUnreadable` → `devTargetDockerfileUnreadable`.
     - `a good target goes with its language`: `devImage: cpp`, `target.kind: 'ok'` → `go`, `start.target.lang === 'cpp'`, `start.config.dev.target`이 없음, `memory`·`caches`는 남음.
@@ -339,13 +341,13 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     - `the fallback is not remembered`: `planStart`는 순수 함수다. 같은 `read`로 `skipTarget: false`를 다시 부르면 다시 `stop`이다.
   - `target-image.test.ts`(tmpfs):
     - `editor mounts and system folders clash, above or below`: 각 편집기 경로(`/workspace`, `/repo`, `/drafts`, `/ignored`, `/outbox`, `/import`, `/run/sbuild`, `/root/.cursor-server`, `/root/.vscode-server`)와 시스템 폴더(`/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/usr`, `/etc`, `/proc`, `/sys`, `/dev`, `/run`, `/boot`)에 대해: 같은 경로, 그 아래(`/usr/local/cargo`), `/root/.vscode-server`의 위인 `/root/.cache`는 아님, `/root`의 아래인 `/root/.vscode-server/x`는 겹침. 결과는 `{ kind: 'clash', at: 'build.caches[0]' }`, `writable`이면 `build.writable[0]`이다.
-    - `a dev.caches path clashes before the /root skip`: `devCaches: ['go-modules']`와 `caches: [devCacheTarget('go-modules')]` → `clash`.
+    - `a dev.caches path clashes before the /root skip`: `devCaches: ['go-modules']`와 `caches: [devCacheTarget('go-modules')]` → `clash`. 그 조상(`/root/go`)과 자손(`<경로>/x`)도 `clash`다. `isMountPath`가 받는 경로만 오지만(`/`, `/root`, `/tmp`는 파서가 거부), 함수는 그런 입력에도 `clash`를 돌려준다.
     - `paths under /root or /tmp that do not clash are skipped`: `/root/.cache/x`, `/tmp/build` → `tmpfs: []`.
     - `a path in both caches and writable mounts once`: `caches: ['/cache/a']`, `writable: ['/cache/a']` → `tmpfs: ['/cache/a']`.
     - `order is kept`: `['/cache/b', '/cache/a']` → 같은 순서.
   - `container.test.ts`: `runArgs adds the target tmpfs after the fixed flags`: `targetTmpfs: ['/cache/a']` → `--tmpfs`, `/cache/a:exec,size=2g`가 `run-flags.json` 인자 뒤, `--security-opt` 앞에 있다. `targetTmpfs: ['/usr/x']`와 `['relative']`는 `TypeError`. seccomp·`core=1`·진입점은 그대로다.
   - `dev-target.test.ts`(문구): `stop texts carry no dynamic value`: 대상 이름 `secretname`과 경로 `/cache/secretpath`로 만든 계획의 모든 멈춤 문구에 두 문자열이 없다. `devTargetHiddenContent`·`devTargetMountClash`에는 `build.caches[1]` 꼴이 있다. `devTargetBuildFailed`는 `proxy: true`일 때만 `sbuild.containerProxy`를 말한다. 모든 대상 멈춤 문구 끝이 `Dockerfile이나 schrodinger.yml을 고치려면 이 단추로 여세요.`다.
-  - `prompt-ids`: 새 ID가 `MESSAGE_IDS`에 있고, 멈춤 ID마다 `BUTTONS[id].open`이 설계의 단추 글자와 같다.
+  - `prompt-ids`: 새 ID(멈춤 아홉과 `projectConfigUnreadable`·`projectConfigInvalid`의 단추)가 `MESSAGE_IDS`에 있고, 멈춤 ID마다 `BUTTONS[id].open`이 설계의 단추 글자와 같다. Task 8·9가 띄울 ID의 단추도 여기서 다 더한다.
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter sbuild-ui test test/dev-target.test.ts test/target-image.test.ts test/container.test.ts` → FAIL.
 - [ ] **Step 3: 구현.** 문구는 설계 5.9의 표를 그대로 옮긴다(`devTargetUnsupported`의 코드 설명은 Task 8이 채운다. 여기서는 `codes`를 고정 이름 그대로 잇는다). 경로 비교는 Task 5의 조각 비교를 쓴다.
 - [ ] **Step 4: 통과를 본다.** 같은 명령 → PASS. `pnpm --filter sbuild-ui typecheck`.
@@ -359,7 +361,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
 **Files:**
 - Create: `images/dev-target/Dockerfile`, `images/dev-target/sbuild-path.sh`
-- Modify: `packages/ext-ui/src/target-image.ts`, `packages/ext-ui/src/docker.ts`(`dockerQuiet`, `buildTargetEnvImage`, `buildOverlayImage`, `runProbe`), `packages/ext-ui/scripts/copy-resources.mjs`(새 폴더가 자원에 들어가는지 확인), `images/test-images.mjs`, `packages/ext-ui/package.json`(0.2.9)
+- Modify: `packages/ext-ui/src/target-image.ts`, `packages/ext-ui/src/docker.ts`(`dockerQuiet`, `buildTargetEnvImage`, `buildOverlayImage`, `runProbe`), `scripts/lib/languages.mjs`(`IMAGE_DIRS`에 `dev-target`. `copy-resources.mjs:23`은 이 목록만 VSIX에 복사한다), `scripts/lib/languages.test.mjs`(`:20`의 목록, `:24`의 폴더 고리), `images/test-images.mjs`, `packages/ext-ui/package.json`(0.2.9)
 - Test: `packages/ext-ui/test/target-image.test.ts`
 
 **Interfaces:**
@@ -379,7 +381,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `overlay build args carry no Dockerfile text`: `overlayBuildArgs`의 어떤 인자에도 사용자 Dockerfile 원문(시험의 canary)이 없다. 라벨 셋과 `-f <imagesDir>/dev-target/Dockerfile`, 컨텍스트 `imagesDir`이 있다.
   - `probe args`: `probeRunArgs`에 `--rm`, `-i`, `--network none`, `--read-only`, `--tmpfs /tmp`, `--ulimit core=1`, `--security-opt seccomp=<프로필>`, `--user 0:0`, `--entrypoint /bin/sh`, `FIXED_EXEC_ENV`, 라벨 둘, 이미지, `-c`, `PROBE_SCRIPT`가 있다. `-v`·`--mount`가 없다. 경로는 인자에 없다.
   - `probe output`:
-    - `ok`: `glibc 2.36` + `done`.
+    - `ok`: `glibc 2.36` + `done`, 경계 `glibc 2.28` + `done`.
     - `stop`이 되는 출력: `musl`, `glibc 2.27`, `libc-unknown`, `missing timeout`, `hidden 1`, `link 0`(셋 함께도).
     - `failed`: `done`이 없음, 알 수 없는 줄(`hidden 7`, `pathCount: 2`), 종료 코드 125.
     - `no-shell`: 종료 코드 126·127.
@@ -392,7 +394,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - 덧층 Dockerfile은 설계 5.5다. 첫 단계 `FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`(`images/dev-cpp`와 같은 다이제스트). 그다음 `ARG BASE_IMAGE`, `FROM ${BASE_IMAGE}`, `ARG DEV_LANG`, `LABEL io.sbuild.dev-image=1 io.sbuild.lang=${DEV_LANG}`. `baseRef`의 꼴은 Task 1의 값이다.
   - `PROBE_SCRIPT`는 경로를 표준입력에서 한 줄씩 읽는다. 순번은 0부터이고 출력 줄만 쓴다. 고정 환경의 도구(Task 1의 목록)는 있는지가 아니라 쓰는 꼴(`stat -c %Y /`, `echo ab | grep -oE b`, `sleep 0.2`, `timeout 1 true`, `head -n 1`)로 본다.
   - `dockerQuiet`은 `spawn`의 `stdio: ['pipe', 'ignore', 'ignore']`이고, `signal`이 끊기면 자식을 죽인다.
-- [ ] **Step 4: 통과를 본다.** 같은 명령 → PASS. `pnpm --filter sbuild-ui typecheck`, `pnpm --filter sbuild-ui package` 뒤 VSIX의 `resources/images/dev-target/`에 두 파일이 있다. `pnpm images:test`(새 갈래 포함) → 실패 0. 만든 환경·덧층 이미지와 BuildKit 기록을 지운다.
+- [ ] **Step 4: 통과를 본다.** 같은 명령 → PASS. `pnpm --filter sbuild-ui typecheck`, `node --test scripts/lib/languages.test.mjs`, `pnpm --filter sbuild-ui package` 뒤 VSIX의 `resources/images/dev-target/`에 두 파일이 있다. `pnpm images:test`(새 갈래 포함) → 실패 0. 만든 환경·덧층 이미지와 BuildKit 기록을 지운다.
 - [ ] **Step 5: 커밋과 PR.** `feat(ext-ui): M13 Task 8 대상 환경 이미지, 덧층, 검사 컨테이너`.
 
 ---
@@ -416,10 +418,10 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - 7단계: `start.target`이 있으면 이미지 종류는 대상이다. 로그는 `dev image: target image`뿐이다. 없으면 지금처럼 `chooseDevImage(start.config?.devImage, …)`다.
   - 8단계의 대상 갈래(진행 알림은 `cancellable: true`). 순서는 다음과 같고, 어느 단계에서 멈추든 같은 알림 꼴과 `fallback`이다.
     1. `planTargetTmpfs`.
-    2. `buildTargetEnvImage`.
+    2. `buildTargetEnvImage`. `failed`와 `canceled` 모두 `devTargetBuildFailed`다(설계 5.3 시간 상한).
     3. 환경 이미지 `imageFacts`의 `onBuild`(→ `devTargetRejected`).
     4. 덧층 태그가 없으면 `buildOverlayImage`.
-    5. `runProbe`(`hidden`·`link` → 그 문구, 나머지 → `devTargetUnsupported`).
+    5. `runProbe`. 경로는 고른 대상의 `build.caches` 다음 `build.writable` 전부다(`/root`·`/tmp` 아래라 tmpfs를 붙이지 않는 것도 포함. 링크와 가림은 그 경로에도 걸린다). `hidden`·`link` → 그 문구, 나머지 → `devTargetUnsupported`.
     6. 덧층 `imageFacts`와 `customImageVerdict(f, editorWritablePaths(…))`.
     7. `runArgs`의 `image: facts.id`와 `targetTmpfs`.
   - 로그에는 단계 이름, 코드, tmpfs 개수만 쓴다.
@@ -443,7 +445,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
 - [ ] **Step 1: 실패하는 시험.**
   - `every language has its tools, and absolute settings are checked by path`: cpp의 목록에 `{ name: 'clangd', path: '/usr/bin/clangd' }`, `{ name: 'lldb-dap', path: LLDB_DAP_PATH }`가 있고, 그 경로가 `languages.ts`의 `clangd.path`·`lldb-dap.executable-path` 설정값과 같다.
-  - `the default images have every tool`: `images/image-checks.mjs`의 `TOOL_CHECKS`가 확인하는 명령 이름이 `LANGUAGE_TOOLS[lang]`의 이름을 모두 덮는다(기본 이미지에서는 알림이 뜨지 않는다).
+  - `the default images have every tool`: 경로 없는 도구는 `images/image-checks.mjs`의 `TOOL_CHECKS[lang]`이 부르는 명령 이름에, 경로 있는 도구는 그 경로를 담은 `TOOL_CHECKS[lang]` 항목에 있다(기본 이미지에서는 알림이 뜨지 않는다).
   - `tool check output`: `missing gopls` 줄 → `['gopls']`, 빈 출력 + 코드 0 → `[]`, 코드가 0이 아니거나 모르는 이름 → `undefined`(알림 없음).
   - `tool notice has fixed names only`: 문구에 언어 이름과 빠진 도구의 고정 이름, `대상 환경이면 빌드 Dockerfile에 더하세요`가 있다.
   - `the script reads the login shell`: `toolCheckScript('go')`는 `/bin/sh -lc`로 `command -v`를 쓰고, 경로가 있는 도구는 `[ -x <경로> ]`로 본다.
