@@ -622,8 +622,7 @@ async function atMark(label, ctx) {
       const running = await runningProjectBuilds(ctx.projectId);
       const left = (await cloneContainers(ctx.cloneId)).length;
       const shownAt = Date.parse(harnessLog(ctx).find((e) => e.type === 'prompt' && e.id === 'devTargetBuildFailed')?.ts ?? '');
-      // The cancel ends the build at once; without it, the 30 min limit does (the build itself takes an hour).
-      const timely = ctx.noCancel ? shownAt - ctx.buildingAt >= ENV_BUILD_LIMIT_MS && shownAt - ctx.buildingAt <= ENV_BUILD_LIMIT_MS + 180_000 : ctx.cancelAt !== undefined && shownAt - ctx.cancelAt <= 120_000;
+      const timely = e12Timely({ noCancel: ctx.noCancel, buildingAt: ctx.buildingAt, cancelAt: ctx.cancelAt, shownAt });
       const since = ctx.noCancel ? `${shownAt - ctx.buildingAt} ms after the start` : `${ctx.cancelAt === undefined ? 'no cancel' : `${shownAt - ctx.cancelAt} ms after the cancel`}`;
       record({ id: `E12 the ${ctx.noCancel ? 'limit' : 'cancel'} ended the build and nothing started`, pass: Number.isFinite(shownAt) && timely && builds === 0 && running === 0 && left === 0, note: `stop shown ${since}, docker build processes ${builds}, running builds ${running}, containers ${left}` });
       return;
@@ -651,7 +650,17 @@ async function e12Cancel(ctx) {
 }
 
 /** The env build's time limit (packages/ext-ui/src/target-image.ts). */
-const ENV_BUILD_LIMIT_MS = 30 * 60_000;
+export const ENV_BUILD_LIMIT_MS = 30 * 60_000;
+
+/**
+ * E12: whether the stop came from the cancel (within 2 min after the press, never before it) or, with no cancel,
+ * from the 30 min limit (30–33 min after the driver saw the start). The build itself takes an hour.
+ */
+export function e12Timely({ noCancel, buildingAt, cancelAt, shownAt }) {
+  if (!Number.isFinite(shownAt)) return false;
+  if (noCancel) return Number.isFinite(buildingAt) && shownAt - buildingAt >= ENV_BUILD_LIMIT_MS && shownAt - buildingAt <= ENV_BUILD_LIMIT_MS + 180_000;
+  return Number.isFinite(cancelAt) && shownAt >= cancelAt && shownAt - cancelAt <= 120_000;
+}
 
 /** BuildKit builds of this project still running: a build that outlived its docker client would be one. */
 async function runningProjectBuilds(pid) {

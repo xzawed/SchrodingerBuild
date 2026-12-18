@@ -16,6 +16,8 @@ import {
   SCENARIOS,
   appYaml,
   containerFacts,
+  e12Timely,
+  ENV_BUILD_LIMIT_MS,
   logSummary,
   queueTemplates,
   refreshesLiveness,
@@ -204,6 +206,24 @@ test('a queue that writes schrodinger.yml writes the fixture version back before
     // And it ends in the local window, with the session stopped.
     if (writes.length > 0) assert.equal(q.steps.at(-1).step, 'stopEditing', file);
   }
+});
+
+test('E12 counts a stop only after the press (or at the 30 min limit)', () => {
+  const t = 1_000_000_000;
+  // The cancel: after the press and within two minutes. A stop from before the press is not the cancel's (Grok).
+  assert.equal(e12Timely({ noCancel: false, buildingAt: t, cancelAt: t + 45_000, shownAt: t + 50_000 }), true);
+  assert.equal(e12Timely({ noCancel: false, buildingAt: t, cancelAt: t + 45_000, shownAt: t + 165_000 }), true);
+  assert.equal(e12Timely({ noCancel: false, buildingAt: t, cancelAt: t + 45_000, shownAt: t + 165_001 }), false);
+  assert.equal(e12Timely({ noCancel: false, buildingAt: t, cancelAt: t + 45_000, shownAt: t + 44_999 }), false);
+  assert.equal(e12Timely({ noCancel: false, buildingAt: t, cancelAt: undefined, shownAt: t + 50_000 }), false);
+  assert.equal(e12Timely({ noCancel: false, buildingAt: t, cancelAt: t + 45_000, shownAt: Number.NaN }), false);
+  // The limit: 30 to 33 minutes after the start. The product's value, not a copy that can drift.
+  const product = readFileSync(join(ROOT, 'packages', 'ext-ui', 'src', 'target-image.ts'), 'utf8').match(/TARGET_ENV_BUILD_TIMEOUT_MS = (\d+) \* 60_000;/);
+  assert.equal(Number(product?.[1]) * 60_000, ENV_BUILD_LIMIT_MS);
+  assert.equal(e12Timely({ noCancel: true, buildingAt: t, cancelAt: undefined, shownAt: t + ENV_BUILD_LIMIT_MS }), true);
+  assert.equal(e12Timely({ noCancel: true, buildingAt: t, cancelAt: undefined, shownAt: t + ENV_BUILD_LIMIT_MS + 180_000 }), true);
+  assert.equal(e12Timely({ noCancel: true, buildingAt: t, cancelAt: undefined, shownAt: t + ENV_BUILD_LIMIT_MS - 1 }), false);
+  assert.equal(e12Timely({ noCancel: true, buildingAt: t, cancelAt: undefined, shownAt: t + ENV_BUILD_LIMIT_MS + 180_001 }), false);
 });
 
 test('a result line has an id, pass and note only', () => {
