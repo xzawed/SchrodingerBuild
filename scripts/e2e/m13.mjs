@@ -139,7 +139,7 @@ const reflected = (path, content) => [
   { step: 'wait', window: 'container', ms: 10_000 },
   { step: 'repoVersion', window: 'container', path },
 ];
-const queue = (name, steps, extra = {}) => ({ runId: `m13-${name}-{{startMs}}`, ...extra, defaults: {}, steps });
+const queue = (name, steps, extra = {}, defaults = {}) => ({ runId: `m13-${name}-{{startMs}}`, ...extra, defaults, steps });
 const fixtureSha = (rel) => createHash('sha256').update(readFileSync(join(FIXTURE, rel))).digest('hex');
 
 /** E11: a fake that notes who ran it (sbuild's own scripts or anything else) and runs the real tool. */
@@ -168,7 +168,8 @@ export function queueTemplates() {
     start({ expectStop: c.stop, ...(c.dismiss ? {} : { answers: { [c.stop]: 'open' } }) }),
     ...(c.dismiss ? [mark('local', 'e5-dismissed'), withoutTarget()] : []),
     engine(),
-    ...(c.mark === undefined ? [] : [mark('container', c.mark)]),
+    // Each opened case shows which image came up: the default one, or the changed image the file names (Grok).
+    mark('container', c.mark ?? `e5-default-${c.name}`),
   ]);
   return {
     'queue-01-import.json': queue(
@@ -180,6 +181,8 @@ export function queueTemplates() {
         stop(),
       ],
       { importSource: '{{m13Fixture}}' },
+      // Without it the harness's default answer dismisses the import's confirmation and nothing is imported.
+      { importConfirm: 'import' },
     ),
     'queue-02-e1-e2.json': queue('e1', [
       start(),
@@ -237,7 +240,19 @@ export function queueTemplates() {
       stop(),
     ]),
     'queue-05-e5.json': queue('e5', [start(), engine(), ...e5, yml(appYaml()), stop()]),
-    'queue-06-e7.json': queue('e7', [
+    'queue-06-e6.json': queue('e6', [
+      start(),
+      engine(),
+      yml(appYaml({ dockerfile: 'variants/broken.Dockerfile' })),
+      stop(),
+      // Dismissed: the build fails with the canary in its output, and nothing starts. The driver then reads the logs.
+      start({ expectStop: 'devTargetBuildFailed' }),
+      withoutTarget(),
+      engine(),
+      yml(appYaml()),
+      stop(),
+    ]),
+    'queue-07-e7.json': queue('e7', [
       start(),
       engine(),
       yml(appYaml({ dev: false })),
@@ -253,7 +268,7 @@ export function queueTemplates() {
       yml(appYaml()),
       stop(),
     ]),
-    'queue-07-e8.json': queue('e8', [
+    'queue-08-e8.json': queue('e8', [
       start(),
       engine(),
       yml(appYaml({ devCaches: ['pip'] })),
@@ -264,7 +279,7 @@ export function queueTemplates() {
       yml(appYaml()),
       stop(),
     ]),
-    'queue-08-e10.json': queue('e10', [
+    'queue-09-e10.json': queue('e10', [
       start(),
       engine(),
       yml(appYaml({ dockerfile: 'variants/broken.Dockerfile' })),
@@ -284,7 +299,7 @@ export function queueTemplates() {
       mark('container', 'e10-command'),
       stop(),
     ]),
-    'queue-09-e11.json': queue('e11', [
+    'queue-10-e11.json': queue('e11', [
       start(),
       engine(),
       yml(appYaml({ target: 'tmpfs-path' })),
@@ -302,7 +317,7 @@ export function queueTemplates() {
       yml(appYaml()),
       stop(),
     ]),
-    'queue-10-e12.json': queue('e12', [
+    'queue-11-e12.json': queue('e12', [
       start(),
       engine(),
       yml(appYaml({ target: 'slow' })),
@@ -316,7 +331,7 @@ export function queueTemplates() {
       yml(appYaml()),
       stop(),
     ]),
-    'queue-11-e13.json': queue('e13', [
+    'queue-12-e13.json': queue('e13', [
       start(),
       // No step that pings (probe, wsEngineRunning): the alive file must age once the trigger hits (B5).
       { step: 'waitFor', window: 'container', condition: { kind: 'command', id: 'sbuild.ws.ping' }, timeoutMs: 900_000 },
@@ -324,7 +339,7 @@ export function queueTemplates() {
       mark('container', 'e13-ready'),
       { step: 'wait', window: 'container', ms: 1_500_000 },
     ]),
-    'queue-12-e9-scan.json': queue('e9', [
+    'queue-13-e9-scan.json': queue('e9', [
       { step: 'secretScan', window: 'local', values: ['canary', 'canaryTerminal', 'canaryTest', 'canaryDebug'], timeoutMs: 3_600_000, targets: harnessScanTargets() },
     ]),
   };
@@ -339,7 +354,7 @@ export function queueTemplates() {
  */
 export const E9_ROOTS = [
   { label: 'e2e-folder', kind: 'tree', base: 'temp', rel: 'sbuild-e2e' },
-  { label: 'temp-sbuild', kind: 'tree', base: 'temp', rel: 'SchrodingerBuild' },
+  { label: 'temp-sbuild', kind: 'tree', base: 'temp', rel: 'SchrodingerBuild', optional: true },
   { label: 'localappdata-sbuild', kind: 'tree', base: 'localAppData', rel: 'SchrodingerBuild' },
   { label: 'clone', kind: 'tree', base: 'clone', rel: '' },
   { label: 'volume-ext', kind: 'volume', volume: 'sbuild-{editor}-ext' },
@@ -405,14 +420,14 @@ export const SCENARIOS = {
   E3: { queues: ['queue-03-e3.json'], after: 'cliReuse' },
   E4: { queues: ['queue-04-e4.json'], after: 'oneToolNotice' },
   E5: { queues: ['queue-05-e5.json'], after: 'stopsInOrder' },
-  E6: { queues: [], after: 'cliBroken' },
-  E7: { queues: ['queue-06-e7.json'] },
-  E8: { queues: ['queue-07-e8.json'] },
-  E9: { queues: ['queue-12-e9-scan.json'], after: 'scan' },
-  E10: { queues: ['queue-08-e10.json'] },
-  E11: { queues: ['queue-09-e11.json'] },
-  E12: { queues: ['queue-10-e12.json'], a11y: true },
-  E13: { queues: ['queue-11-e13.json'] },
+  E6: { queues: ['queue-06-e6.json'], after: 'cliBroken' },
+  E7: { queues: ['queue-07-e7.json'] },
+  E8: { queues: ['queue-08-e8.json'] },
+  E9: { queues: ['queue-13-e9-scan.json'], after: 'scan' },
+  E10: { queues: ['queue-09-e10.json'] },
+  E11: { queues: ['queue-10-e11.json'] },
+  E12: { queues: ['queue-11-e12.json'], a11y: true },
+  E13: { queues: ['queue-12-e13.json'] },
 };
 
 /** Queue steps that keep a container alive by calling into it (WS.ping refreshes the alive file). */
@@ -466,6 +481,8 @@ async function factsOf(cid) {
 }
 
 // ---- the editor -------------------------------------------------------------------------------------------------
+
+const harnessLog = (ctx) => readLog(join(M3B_WORK, `${ctx.profile}.jsonl`));
 
 function readLog(file) {
   if (!existsSync(file)) return [];
@@ -591,26 +608,39 @@ async function atMark(label, ctx) {
       record({ id: 'E5 dismissed starts nothing (A2)', pass: (await cloneContainers(ctx.cloneId)).length === 0 });
       return;
     case 'e11-checked': {
-      const cleanups = (channelLogs(ctx.profile, ctx.queueStartMs).match(/host forwarding cleanup \([a-z]+\): removed \d+, left 0/g) ?? []).length;
+      const planted = Date.parse(harnessLog(ctx).find((e) => e.type === 'step' && e.label === 'e11-plant' && e.ok === true)?.ts ?? '');
+      const after = [...channelLogs(ctx.profile, ctx.queueStartMs).matchAll(/^\[([^\]]+)\] host forwarding cleanup \(check\)(.*)$/gm)].filter((m) => Date.parse(m[1]) > planted);
+      const clean = after.filter((m) => /^: removed \d+, left 0\s*$/.test(m[2])).length;
       const name = (await cloneContainers(ctx.cloneId))[0];
       const age = name === undefined ? undefined : await quiet('exec', '-e', 'PATH=/usr/bin:/bin', name, '/bin/sh', '-c', 'echo $(( $(date +%s) - $(stat -c %Y /run/sbuild/alive) ))');
-      record({ id: 'E11 cleanups and liveness on the real tools', pass: cleanups >= 3 && Number(age) < 60, note: `cleanups ${cleanups}, alive age ${age ?? '-'} s` });
+      const pass = Number.isFinite(planted) && clean >= 3 && clean === after.length && Number(age) < 60;
+      record({ id: 'E11 cleanups and liveness on the real tools', pass, note: `cleanups after the plant ${clean} of ${after.length}, alive age ${age ?? '-'} s` });
       return;
     }
     case 'e12-stopped': {
       const builds = await envBuildProcesses();
+      const running = await runningProjectBuilds(ctx.projectId);
       const left = (await cloneContainers(ctx.cloneId)).length;
-      const ms = ctx.cancelAt === undefined ? 'no cancel' : `${Date.now() - ctx.cancelAt} ms after the cancel`;
-      record({ id: 'E12 the build ended and nothing started', pass: builds === 0 && left === 0, note: `env builds ${builds}, containers ${left}, ${ms}` });
+      const shownAt = Date.parse(harnessLog(ctx).find((e) => e.type === 'prompt' && e.id === 'devTargetBuildFailed')?.ts ?? '');
+      // The cancel ends the build at once; without it, the 30 min limit does (the build itself takes an hour).
+      const timely = ctx.noCancel ? shownAt - ctx.buildingAt >= ENV_BUILD_LIMIT_MS && shownAt - ctx.buildingAt <= ENV_BUILD_LIMIT_MS + 180_000 : ctx.cancelAt !== undefined && shownAt - ctx.cancelAt <= 120_000;
+      const since = ctx.noCancel ? `${shownAt - ctx.buildingAt} ms after the start` : `${ctx.cancelAt === undefined ? 'no cancel' : `${shownAt - ctx.cancelAt} ms after the cancel`}`;
+      record({ id: `E12 the ${ctx.noCancel ? 'limit' : 'cancel'} ended the build and nothing started`, pass: Number.isFinite(shownAt) && timely && builds === 0 && running === 0 && left === 0, note: `stop shown ${since}, docker build processes ${builds}, running builds ${running}, containers ${left}` });
       return;
     }
     default:
+      if (label.startsWith('e5-default-')) {
+        const want = await quiet('image', 'inspect', '--format', '{{.Id}}', `sbuild-dev-cpp:${ctx.uiVersion}`);
+        record({ id: `E5 ${label.slice('e5-default-'.length)} opens the default image`, pass: f !== undefined && want !== undefined && f.image === want, note: `container ${f !== undefined}` });
+        return;
+      }
       say(`mark ${label}: nothing to check`);
   }
 }
 
 /** E12: the build has started (the env image of `slow` takes an hour); press the progress notice's Cancel. */
 async function e12Cancel(ctx) {
+  ctx.buildingAt = Date.now();
   if (ctx.noCancel) {
     say('E12: no cancel; the start must stop at the 30 min limit');
     return;
@@ -618,6 +648,25 @@ async function e12Cancel(ctx) {
   await sleep(45_000);
   ctx.cancelAt = Date.now();
   await cancel(ctx.profile);
+}
+
+/** The env build's time limit (packages/ext-ui/src/target-image.ts). */
+const ENV_BUILD_LIMIT_MS = 30 * 60_000;
+
+/** BuildKit builds of this project still running: a build that outlived its docker client would be one. */
+async function runningProjectBuilds(pid) {
+  let n = 0;
+  for (const row of lines(await quiet('buildx', 'history', 'ls', '--format', 'json'))) {
+    let r;
+    try {
+      r = JSON.parse(row);
+    } catch {
+      continue;
+    }
+    if (!/running/i.test(String(r.status))) continue;
+    if (new RegExp(`io\\.sbuild\\.project\\s+${pid}`).test((await quiet('buildx', 'history', 'inspect', r.ref)) ?? '')) n++;
+  }
+  return n;
 }
 
 /** `docker build` processes of an env image on this PC (the product's, by their `sbuild-env-` tag). */
@@ -726,13 +775,17 @@ async function scan(ctx) {
   for (const root of E9_ROOTS) {
     if (root.kind === 'tree') {
       const path = root.rel === '' ? base[root.base] : join(base[root.base], root.rel);
-      const r = existsSync(path) ? await scanTree(path, CANARY) : { hits: 0, files: 0, unreadable: 0 };
+      if (!existsSync(path)) {
+        record({ id: `E9 ${root.label}`, pass: root.optional === true, note: 'not there' });
+        continue;
+      }
+      const r = await scanTree(path, CANARY);
       hits += r.hits;
-      record({ id: `E9 ${root.label}`, pass: r.hits === 0 && r.unreadable === 0, note: `hits ${r.hits}, files ${r.files}, unreadable ${r.unreadable}` });
+      record({ id: `E9 ${root.label}`, pass: r.hits === 0 && r.unreadable === 0 && r.files > 0, note: `hits ${r.hits}, files ${r.files}, unreadable ${r.unreadable}` });
     } else if (root.kind === 'volume') {
       const name = root.volume.replace('{editor}', editor).replace('{p8}', ctx.projectId.slice(0, 8));
       if ((await quiet('volume', 'inspect', name)) === undefined) {
-        record({ id: `E9 ${root.label}`, note: 'no such volume' });
+        record({ id: `E9 ${root.label}`, pass: false, note: 'no such volume' });
         continue;
       }
       const argv = ['docker', 'run', '--rm', '--label', 'project=SchrodingerBuild', '--network', 'none', '-v', `${name}:/v:ro`, 'busybox:glibc', 'tar', '-C', '/v', '-cf', '-', '.'];
@@ -740,7 +793,9 @@ async function scan(ctx) {
       hits += r.hits;
       record({ id: `E9 ${root.label}`, pass: r.hits === 0 && r.code === 0, note: `hits ${r.hits}, bytes ${r.bytes}, exit ${r.code}` });
     } else {
-      for (const overlay of (await targetImages(ctx.projectId)).filter((i) => i.kind === 'sbuild-devenv')) {
+      const overlays = (await targetImages(ctx.projectId)).filter((i) => i.kind === 'sbuild-devenv');
+      if (overlays.length === 0) record({ id: 'E9 overlay own content and config', pass: false, note: 'no overlay image' });
+      for (const overlay of overlays) {
         const r = await overlayScan(overlay.ref, scanCommand);
         hits += r.hits;
         record({ id: 'E9 overlay own content and config', pass: r.hits === 0 && r.failed === 0, note: `hits ${r.hits}, parts ${r.parts}, failed ${r.failed}` });
@@ -795,7 +850,7 @@ async function cloneId(clone) {
 async function prepare() {
   const base = `sbuild-dev-cpp:${uiVersion()}`;
   if ((await quiet('image', 'inspect', base)) === undefined) fail(`no ${base}; run import first`);
-  const child = spawn('docker', ['build', '-t', CUSTOM_IMAGE, '--label', 'project=SchrodingerBuild', '-'], { stdio: ['pipe', 'ignore', 'inherit'], windowsHide: true });
+  const child = spawn('docker', ['build', '-q', '-t', CUSTOM_IMAGE, '--label', 'project=SchrodingerBuild', '-'], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
   child.stdin.end(`FROM ${base}\nLABEL io.sbuild.e2e=m13-custom\n`);
   const code = await new Promise((r) => child.on('close', (c) => r(c ?? -1)));
   if (code !== 0) fail(`building ${CUSTOM_IMAGE} failed (exit ${code})`);
@@ -804,7 +859,10 @@ async function prepare() {
 
 async function clean() {
   const pid = projectId();
-  const containers = lines(await quiet('ps', '-aq', '--filter', `label=io.sbuild.project=${pid}`));
+  const containers = [
+    ...lines(await quiet('ps', '-aq', '--filter', `label=io.sbuild.project=${pid}`)),
+    ...lines(await quiet('ps', '-aq', '--filter', 'name=^sbuild-e2e-m13-scan-')),
+  ];
   if (containers.length > 0) await quiet('rm', '-f', ...containers);
   const refs = [...(await targetImages(pid)).map((i) => i.ref), CUSTOM_IMAGE];
   for (const ref of refs) await quiet('image', 'rm', ref);

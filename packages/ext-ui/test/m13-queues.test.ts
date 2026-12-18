@@ -68,13 +68,14 @@ describe('M13 queue templates', () => {
       'queue-03-e3.json',
       'queue-04-e4.json',
       'queue-05-e5.json',
-      'queue-06-e7.json',
-      'queue-07-e8.json',
-      'queue-08-e10.json',
-      'queue-09-e11.json',
-      'queue-10-e12.json',
-      'queue-11-e13.json',
-      'queue-12-e9-scan.json',
+      'queue-06-e6.json',
+      'queue-07-e7.json',
+      'queue-08-e8.json',
+      'queue-09-e10.json',
+      'queue-10-e11.json',
+      'queue-11-e12.json',
+      'queue-12-e13.json',
+      'queue-13-e9-scan.json',
     ]);
   });
   for (const f of files) {

@@ -2,7 +2,7 @@
 # Every tool the C/C++ editor features use (design 7.2): clangd, lldb and the lldb-dap link.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN apt-get update \
- && apt-get install -y --no-install-recommends clang clangd lldb cmake ninja-build libgtest-dev \
+ && apt-get install -y --no-install-recommends clang clangd lldb cmake ninja-build libgtest-dev procps \
  && rm -rf /var/lib/apt/lists/*
 # The lldb-dap extension reads lldb-dap.executable-path (/usr/local/bin/lldb-dap), not PATH.
 RUN ln -s /usr/bin/lldb-dap-19 /usr/local/bin/lldb-dap

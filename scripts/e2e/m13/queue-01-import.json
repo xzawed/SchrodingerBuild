@@ -1,7 +1,9 @@
 {
   "runId": "m13-import-{{startMs}}",
   "importSource": "{{m13Fixture}}",
-  "defaults": {},
+  "defaults": {
+    "importConfirm": "import"
+  },
   "steps": [
     {
       "step": "connect",

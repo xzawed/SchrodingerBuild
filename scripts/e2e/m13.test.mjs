@@ -50,8 +50,14 @@ test('fixtures carry a canary and only glibc bases for the good targets', () => 
   assert.match(froms('variants/alpine.Dockerfile')[0], /^alpine:/);
   const a = readFileSync(join(FIXTURE, 'build.Dockerfile'));
   const b = readFileSync(join(FIXTURE, 'variants/build-b.Dockerfile'));
-  assert.equal(b.length, a.length + 1);
-  assert.ok(b.subarray(0, a.length).equals(a));
+  assert.equal(b.length, a.length);
+  const changed = [...a.keys()].filter((i) => a[i] !== b[i]);
+  assert.equal(changed.length, 1);
+  // Not in a comment: a comment changes the image ID only where the store keeps the build's provenance (Grok).
+  const line = a.toString('utf8', a.lastIndexOf(0x0a, changed[0]) + 1, a.indexOf(0x0a, changed[0]));
+  assert.match(line, /^RUN /);
+  // E1's clangd check runs pgrep in the app image: procps is named, not left to other packages' dependencies.
+  assert.match(a.toString('utf8'), /--no-install-recommends [^\n]*\bprocps\b/);
 });
 
 test('scenario names match E1–E13', () => {
@@ -85,7 +91,7 @@ test('the plaintext scan excludes only the accepted stores', () => {
   assert.equal(new Set(labels).size, labels.length);
   for (const r of E9_ROOTS) assert.doesNotMatch(JSON.stringify(r), /sbuild-env-|buildx|buildkit|history/i, r.label);
   // The harness canaries are scanned over the same roots, the overlay aside (the queue cannot reach an image).
-  const scan = queueTemplates()['queue-12-e9-scan.json'].steps[0];
+  const scan = queueTemplates()['queue-13-e9-scan.json'].steps[0];
   assert.deepEqual(
     scan.targets.map((t) => t.label),
     labels.filter((l) => l !== 'overlay-own'),
@@ -105,7 +111,7 @@ test('the plaintext scan excludes only the accepted stores', () => {
 });
 
 test('the E13 steps never refresh liveness', () => {
-  const steps = queueTemplates()['queue-11-e13.json'].steps;
+  const steps = queueTemplates()['queue-12-e13.json'].steps;
   assert.deepEqual(steps.filter(refreshesLiveness), []);
   // After the mark the queue only waits: the driver's trigger and its timing happen then.
   const at = steps.findIndex((s) => s.step === 'mark' && s.label === 'e13-ready');
@@ -157,6 +163,38 @@ test('E5 is design 7.2 E5 case by case, each with its stop, and the last is dism
     E5_CASES.map((c) => c.stop),
   );
   for (const [i, s] of starts.entries()) assert.deepEqual(s.answers, E5_CASES[i].dismiss ? undefined : { [E5_CASES[i].stop]: 'open' });
+  // And after each opened case a mark where the driver checks the image: the default one, or the changed image.
+  const marks = steps.filter((s) => s.step === 'mark' && s.window === 'container').map((s) => s.label);
+  assert.deepEqual(
+    marks,
+    E5_CASES.map((c) => c.mark ?? `e5-default-${c.name}`),
+  );
+  assert.deepEqual(
+    E5_CASES.filter((c) => c.mark !== undefined).map((c) => c.name),
+    ['image-ref'],
+  );
+});
+
+test('E6 starts the broken target in its own run, dismisses the stop and writes the fixture file back', () => {
+  const steps = queueTemplates()['queue-06-e6.json'].steps;
+  const yamls = steps.filter((s) => s.step === 'writeFile' && s.path === 'schrodinger.yml').map((s) => s.content);
+  assert.deepEqual(yamls, [appYaml({ dockerfile: 'variants/broken.Dockerfile' }), appYaml()]);
+  const stops = steps.filter((s) => s.step === 'startEditing' && s.expectStop !== undefined);
+  assert.deepEqual(
+    stops.map((s) => [s.expectStop, s.answers]),
+    [['devTargetBuildFailed', undefined]],
+  );
+  assert.equal(SCENARIOS.E6.after, 'cliBroken');
+});
+
+test('only the import queue imports, and it confirms the import', () => {
+  for (const [file, q] of Object.entries(queueTemplates())) {
+    const imports = q.steps.filter((s) => s.step === 'command' && s.id === 'sbuild.importCode').length;
+    assert.equal(imports, file === 'queue-01-import.json' ? 1 : 0, file);
+    // The harness's own default dismisses the confirmation: nothing would be imported (first Cursor try, 2026-12-18).
+    if (imports > 0) assert.equal(q.defaults.importConfirm, 'import', file);
+    if (imports > 0) assert.equal(q.importSource, '{{m13Fixture}}', file);
+  }
 });
 
 test('a queue that writes schrodinger.yml writes the fixture version back before it ends', () => {
