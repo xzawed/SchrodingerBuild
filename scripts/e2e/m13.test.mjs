@@ -20,6 +20,7 @@ import {
   TOOL_NOTICE_PREFIX,
   withoutToolNotices,
   writesYaml,
+  SLOW_RUN,
   lookMs,
   e12Timely,
   ENV_BUILD_LIMIT_MS,
@@ -211,6 +212,12 @@ test('E4 forgets only the language tools notice records, and opens the bare targ
   const back = steps.findLastIndex((s) => s.step === 'writeFile' && s.path === 'schrodinger.yml');
   assert.ok(bare < starts[1] && back > starts[2]);
   assert.equal(steps.filter((s) => s.step === 'waitFor' && s.condition.kind === 'messageShown').length, 1);
+});
+
+test('E12 watches the RUN of the slow Dockerfile', () => {
+  const runs = [...lf(readFileSync(join(FIXTURE, 'variants', 'slow.Dockerfile'), 'utf8')).matchAll(/^RUN\s+(.+)$/gm)].map((m) => m[1].trim());
+  assert.deepEqual(runs, [SLOW_RUN]);
+  assert.match(froms('variants/slow.Dockerfile')[0], /@sha256:[0-9a-f]{64}$/);
 });
 
 test('writesYaml names the queues that rewrite schrodinger.yml', () => {

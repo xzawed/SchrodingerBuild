@@ -681,12 +681,13 @@ async function atMark(label, ctx) {
     }
     case 'e12-stopped': {
       const builds = await envBuildProcesses();
-      const running = await runningProjectBuilds(ctx.projectId);
+      const running = await slowRuns();
       const left = (await cloneContainers(ctx.cloneId)).length;
       const shownAt = Date.parse(harnessLog(ctx).find((e) => e.type === 'prompt' && e.id === 'devTargetBuildFailed')?.ts ?? '');
       const timely = e12Timely({ noCancel: ctx.noCancel, buildingAt: ctx.buildingAt, cancelAt: ctx.cancelAt, shownAt });
       const since = ctx.noCancel ? `${shownAt - ctx.buildingAt} ms after the start` : `${ctx.cancelAt === undefined ? 'no cancel' : `${shownAt - ctx.cancelAt} ms after the cancel`}`;
-      record({ id: `E12 the ${ctx.noCancel ? 'limit' : 'cancel'} ended the build and nothing started`, pass: Number.isFinite(shownAt) && timely && builds === 0 && running === 0 && left === 0, note: `stop shown ${since}, docker build processes ${builds}, running builds ${running}, containers ${left}` });
+      const ranBefore = ctx.slowRunsBefore >= 1;
+      record({ id: `E12 the ${ctx.noCancel ? 'limit' : 'cancel'} ended the build and nothing started`, pass: Number.isFinite(shownAt) && timely && ranBefore && builds === 0 && running === 0 && left === 0, note: `stop shown ${since}, slow RUN before ${ctx.slowRunsBefore}, after ${running}, docker build processes ${builds}, containers ${left}` });
       return;
     }
     default:
@@ -702,11 +703,14 @@ async function atMark(label, ctx) {
 /** E12: the build has started (the env image of `slow` takes an hour); press the progress notice's Cancel. */
 async function e12Cancel(ctx) {
   ctx.buildingAt = Date.now();
+  // Only once BuildKit runs the slow RUN: then the cancel (or the limit) has a running build step to end.
+  const until = Date.now() + 180_000;
+  ctx.slowRunsBefore = 0;
+  while (Date.now() < until && !((ctx.slowRunsBefore = await slowRuns()) >= 1)) await sleep(3_000);
   if (ctx.noCancel) {
     say('E12: no cancel; the start must stop at the 30 min limit');
     return;
   }
-  await sleep(45_000);
   ctx.cancelAt = Date.now();
   await cancel(ctx.profile);
 }
@@ -725,24 +729,27 @@ export function e12Timely({ noCancel, buildingAt, cancelAt, shownAt }) {
 }
 
 /** BuildKit builds of this project still running: a build that outlived its docker client would be one. */
-async function runningProjectBuilds(pid) {
-  let n = 0;
-  for (const row of lines(await quiet('buildx', 'history', 'ls', '--format', 'json'))) {
-    let r;
-    try {
-      r = JSON.parse(row);
-    } catch {
-      continue;
-    }
-    if (!/running/i.test(String(r.status))) continue;
-    if (new RegExp(`io\\.sbuild\\.project\\s+${pid}`).test((await quiet('buildx', 'history', 'inspect', r.ref)) ?? '')) n++;
-  }
-  return n;
+/** The RUN of the fixture's slow.Dockerfile, the env build E12 ends. */
+export const SLOW_RUN = 'sleep 3600';
+
+/**
+ * How many processes of the Docker VM run SLOW_RUN (BuildKit runs the build steps there), read from /proc in a
+ * container of the fixture's base image with the VM's PID namespace. Not BuildKit's history: a build cancelled
+ * through its client keeps the status Running there (Cursor measurement, 2026-12-18). NaN if it cannot be read.
+ */
+async function slowRuns() {
+  const base = /^FROM\s+(\S+)/m.exec(readFileSync(join(FIXTURE, 'variants', 'slow.Dockerfile'), 'utf8'))?.[1] ?? fail('slow.Dockerfile: FROM');
+  const script = `n=0; for p in /proc/[0-9]*; do [ "$(tr '\\0' ' ' 2>/dev/null < "$p/cmdline")" = '${SLOW_RUN} ' ] && n=$((n+1)); done; echo "$n"`;
+  const out = await quiet('run', '--rm', '--label', 'project=SchrodingerBuild', '--network', 'none', '--pid=host', '--ulimit', 'core=1', base, 'sh', '-c', script);
+  return out === undefined ? Number.NaN : Number(out.trim());
 }
 
-/** `docker build` processes of an env image on this PC (the product's, by their `sbuild-env-` tag). */
+/**
+ * Build processes of an env image on this PC (the product's, by their `sbuild-env-` tag): `docker build` and the
+ * buildx plugin it starts. Ending docker.exe alone leaves the plugin, and BuildKit goes on (Cursor measurement).
+ */
 async function envBuildProcesses() {
-  const script = "@(Get-CimInstance Win32_Process -Filter \"Name='docker.exe'\" | Where-Object { $_.CommandLine -match ' build ' -and $_.CommandLine -match 'sbuild-env-' }).Count";
+  const script = "@(Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'docker.exe' -or $_.Name -eq 'docker-buildx.exe') -and $_.CommandLine -match ' build ' -and $_.CommandLine -match 'sbuild-env-' }).Count";
   const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
   return Number(stdout.trim());
 }
