@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,6 +6,7 @@ import { expect, test } from 'vitest';
 import { DEFAULT_IGNORED_MAX_BYTES, MAX_IGNORED_MAX_BYTES } from '@sbuild/ext-protocol';
 import {
   DataDirOverlapError,
+  FIXED_PATH,
   ImportPathError,
   UnsupportedDataPathError,
   UnsupportedRepoPathError,
@@ -1249,4 +1251,15 @@ test('custom image verdict needs a clean loader', () => {
   expect(customImageVerdict(underPip, pip)).toBe('rejected');
   // A parent's ONBUILD already ran when the custom image was built; it is not judged here.
   expect(customImageVerdict(parseImageFacts(inspected({ OnBuild: ['RUN x'] })), WRITABLE)).toBe('ok');
+});
+
+// The watchdog runs for the container's whole life: its tools (date, stat, rm, sleep) must not come from an image's
+// ENV PATH or loader variables (M13 design 5.6, A7). The value is the extension's FIXED_PATH.
+test('sbuild-watch sets the fixed environment first', () => {
+  const lines = readFileSync(join(__dirname, '..', '..', '..', 'images', 'common', 'sbuild-watch'), 'utf8').split(/\r?\n/);
+  expect(lines[0]).toBe('#!/bin/sh');
+  const commands = lines.filter((l) => l.trim() !== '' && !l.trimStart().startsWith('#'));
+  const at = commands.indexOf('set -eu');
+  expect(at).toBeGreaterThanOrEqual(0);
+  expect(commands.slice(at + 1, at + 4)).toEqual([`PATH=${FIXED_PATH}`, 'export PATH', 'unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT GCONV_PATH']);
 });

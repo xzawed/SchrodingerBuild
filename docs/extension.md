@@ -643,6 +643,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | 호스트 포트 없음 | 에디터는 Docker를 통해 연결한다 |
 | 비밀값(토큰, 키)은 인자·환경변수·라벨·파일로 넘기지 않음 | 키는 확장 명령 인자로 메모리에서만 넘긴다. 실측(M8)에서 `docker inspect`, 환경변수, 로그, 볼륨 모두 0건 |
 | 감시 프로세스(`tini` 아래) | 작업 공간 확장이 UI 확장의 30초 핑마다 갱신하는 생존 파일이 290초 동안 갱신되지 않으면 컨테이너를 끝낸다. 또 0.2초마다 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다(아래 "컨테이너 안 편집기 설정") |
+| sbuild가 컨테이너에서 돌리는 명령(`docker exec`)과 감시 프로세스는 고정 `PATH`(`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`)와 빈 `LD_PRELOAD`·`LD_LIBRARY_PATH`·`LD_AUDIT`·`GCONV_PATH`로 돈다. 셸 스크립트는 `/bin/sh -c`로 부르고, 나머지(`timeout`, `rm`, 편집기 서버 CLI)는 셸 없이 부른다 | 이미지의 `ENV PATH`가 쓰기 가능한 폴더를 앞에 두거나 로더 변수를 정해도, 전달 정리·생존 확인·설정 쓰기·설치가 다른 `rm`·`grep`·`stat`을 쓰지 않게 한다(M13 설계 5.6). 값은 `container.ts`의 `FIXED_PATH`·`FIXED_EXEC_ENV`이고, `sbuild-watch`는 `set -eu` 바로 다음에 같은 값을 정한다. 편집기가 띄우는 에디터 서버와 언어 서버는 이미지의 환경 그대로다. `pnpm images:test` 항목 12가 `/tmp`에 심은 `grep`·`stat`으로 잰다 |
 
 ### 컨테이너 안 편집기 설정
 
