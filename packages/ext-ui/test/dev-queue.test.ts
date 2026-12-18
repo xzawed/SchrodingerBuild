@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { BUILTIN_DEV_IMAGES } from '@sbuild/ext-protocol';
 import {
   BUILTIN_DEFAULTS,
+  DEV_COMMAND_IDS,
   COMMIT_PLANT_HOOKS,
   COMMIT_PLANT_SIGNATURE,
   INDEX_LOCK_TEXT,
@@ -79,6 +80,8 @@ import {
   testResultCounts,
   treeDigest,
   excludedBy,
+  expectedStopOpens,
+  startStepResult,
 } from '../src/dev-queue.js';
 import { BUTTONS, MESSAGE_IDS, PICK_FOLDER_IDS, isButtonPrompt } from '../src/prompt-ids.js';
 import { activeKey, detectNoticeKey, installAttemptsKey, noticeKey } from '../src/state-keys.js';
@@ -3583,5 +3586,61 @@ describe('M11 C12: the old queues count what the host staged', () => {
     expect(m4[quick - 1]).toMatchObject({ step: 'openFile', path: 'src/main.txt' });
     const m10 = q('m10/queue-03-a-r7-r9.json');
     expect(m10[3]).toMatchObject({ step: 'gitSummary', expect: { staged: 2, changes: 0, untracked: 0, renamed: 0, unreadable: 0 }, holdMs: 10000 });
+  });
+});
+
+
+// M13 Task 11: a start that is expected to stop (design 7.2 E5, E10, E12).
+describe('M13 expected stops', () => {
+  const q = (step: Record<string, unknown>, defaults: Record<string, string> = {}) =>
+    parseQueue({ runId: 'm13-x', defaults, steps: [{ step: 'startEditing', window: 'local', ...step }] });
+
+  it('a start names the stop it expects, one of the stops with a button to open', () => {
+    const parsed = q({ expectStop: 'devTargetRejected', answers: { devTargetRejected: 'open' } }).steps[0];
+    expect(parsed).toMatchObject({ step: 'startEditing', expectStop: 'devTargetRejected' });
+    expect(q({ expectStop: 'projectConfigInvalid' }).steps[0]).toMatchObject({ expectStop: 'projectConfigInvalid' });
+    for (const bad of ['importDone', 'cloneForeignEntries', 'nope', 3]) expect(() => q({ expectStop: bad })).toThrow(QueueError);
+  });
+
+  it('the answer decides whether the window switches', () => {
+    const step = (s: Record<string, unknown>, d?: Record<string, string>) => q(s, d).steps[0]!;
+    const defaults = { devTargetRejected: 'open' };
+    expect(expectedStopOpens(step({}), {})).toBeUndefined();
+    expect(expectedStopOpens(step({ expectStop: 'devTargetRejected' }), {})).toBe(false);
+    expect(expectedStopOpens(step({ expectStop: 'devTargetRejected', answers: { devTargetRejected: 'open' } }), {})).toBe(true);
+    expect(expectedStopOpens(step({ expectStop: 'devTargetRejected' }, defaults), defaults)).toBe(true);
+    expect(expectedStopOpens(step({ expectStop: 'devTargetRejected', answers: { devTargetRejected: 'dismiss' } }, defaults), defaults)).toBe(false);
+  });
+
+  it('the result: the expected stop is no error, and a dismissed one starts nothing (A2)', () => {
+    const stop = { id: 'devTargetRejected', severity: 'error' };
+    // No stop expected: as before.
+    expect(startStepResult({ messages: [], started: true })).toEqual({ ok: true });
+    expect(startStepResult({ messages: [], started: false })).toEqual({ ok: false, error: 'NotStarted' });
+    expect(startStepResult({ messages: [stop], started: true })).toEqual({ ok: false, error: 'ErrorShown' });
+    // Opened without the target.
+    expect(startStepResult({ expectStop: 'devTargetRejected', opens: true, messages: [stop], started: true })).toEqual({ ok: true, stopShown: true });
+    expect(startStepResult({ expectStop: 'devTargetRejected', opens: true, messages: [stop], started: false })).toEqual({ ok: false, error: 'NotStarted', stopShown: true });
+    // Dismissed.
+    expect(startStepResult({ expectStop: 'devTargetRejected', opens: false, messages: [stop], started: false })).toEqual({ ok: true, stopShown: true });
+    expect(startStepResult({ expectStop: 'devTargetRejected', opens: false, messages: [stop], started: true })).toEqual({ ok: false, error: 'StartedAnyway', stopShown: true });
+    // Another stop, or none.
+    expect(startStepResult({ expectStop: 'devTargetRejected', opens: true, messages: [{ id: 'devTargetUnsupported', severity: 'error' }], started: true })).toEqual({
+      ok: false,
+      error: 'ErrorShown',
+    });
+    expect(startStepResult({ expectStop: 'devTargetRejected', opens: true, messages: [], started: true })).toEqual({ ok: false, error: 'NoStop', stopShown: false });
+    // A warning beside it is not an error.
+    expect(startStepResult({ expectStop: 'devTargetRejected', opens: true, messages: [stop, { id: 'projectConfigDevInvalid', severity: 'warn' }], started: true })).toEqual({
+      ok: true,
+      stopShown: true,
+    });
+  });
+
+  it('the start without the target is a command a queue can run', () => {
+    expect(DEV_COMMAND_IDS).toContain('sbuild.startEditingWithoutTarget');
+    expect(parseQueue({ runId: 'm13-x', steps: [{ step: 'command', window: 'local', id: 'sbuild.startEditingWithoutTarget', account: 'dev1' }] }).steps[0]).toMatchObject({
+      id: 'sbuild.startEditingWithoutTarget',
+    });
   });
 });
