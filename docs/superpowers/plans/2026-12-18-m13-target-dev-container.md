@@ -15,7 +15,7 @@
 
 **Tech Stack:** Node 22, TypeScript ESM, Vitest, pnpm 작업 공간, esbuild, Docker Desktop(WSL2), `images/test-images.mjs`(실제 Docker), 실측 하네스(`scripts/e2e/`). 새 npm 의존성은 없다. 해시는 Node 내장 `crypto`다.
 
-**Spec:** `docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`(요청자 승인 2026-12-18, D1–D4). 상위는 로드맵 7장 W10 순서 7, M3-B 설계, M3-A 설계(`targets`, 환경 이미지, L4). 이 계획은 설계의 절 번호로 근거를 단다. Grok 계획 검토(MUST 5·SHOULD 6·NIT 2)와 재검토(SHOULD 2: 작업 공간 번들 검사의 경로 조각, Rust 도구 목록의 `rustc`)를 반영했다: 새 꾸러미의 `paths`·별칭, 옮긴 시험과 같은 모르는 키 항목, 새 칸이 바꾸는 지금 시험, 하네스 기본 답(`BUILTIN_DEFAULTS`), VSIX에 덧층이 들어가게 하는 `IMAGE_DIRS`, `GCONV_PATH` 문구, `dev.target`만 틀릴 때 남는 `dev`, 조상 겹침 시험, 취소의 문구와 검사 경로, Rust 값 표시 스크립트, 작업 공간 번들 검사, `gconv` 형, glibc 경계.
+**Spec:** `docs/superpowers/specs/2026-12-18-m13-target-dev-container-design.md`(요청자 승인 2026-12-18, D1–D4). 상위는 로드맵 7장 W10 순서 7, M3-B 설계, M3-A 설계(`targets`, 환경 이미지, L4). 이 계획은 설계의 절 번호로 근거를 단다. Grok 계획 검토(MUST 5·SHOULD 6·NIT 2)와 재검토(SHOULD 2: 작업 공간 번들 검사의 경로 조각, Rust 도구 목록의 `rustc`), Cursor Bugbot 지적(대상 없이 열기의 읽기, `exclude` 오류의 선언, 환경으로 찾는 소켓, 정적 `tini` 체크섬)을 반영했다: 새 꾸러미의 `paths`·별칭, 옮긴 시험과 같은 모르는 키 항목, 새 칸이 바꾸는 지금 시험, 하네스 기본 답(`BUILTIN_DEFAULTS`), VSIX에 덧층이 들어가게 하는 `IMAGE_DIRS`, `GCONV_PATH` 문구, `dev.target`만 틀릴 때 남는 `dev`, 조상 겹침 시험, 취소의 문구와 검사 경로, Rust 값 표시 스크립트, 작업 공간 번들 검사, `gconv` 형, glibc 경계.
 
 | Task | 무엇 | 설계 |
 |---|---|---|
@@ -135,7 +135,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
 
 **Files:**
 - Create: `docs/superpowers/reports/<측정일>-m13-spikes.md`
-- Modify: 이 계획의 "계획에서 정한 값"(덧층의 `baseRef`, 검사 도구 목록, `sbuild-path.sh`), 설계 7.1
+- Modify: 이 계획의 "계획에서 정한 값"(덧층의 `baseRef`, 검사 도구 목록, `sbuild-path.sh`, 정적 `tini`의 꾸러미 판과 체크섬), 설계 7.1
 
 **Interfaces:**
 - Produces: `baseRef`의 꼴(Task 8), `PROBE_SCRIPT`가 볼 도구와 편집기 서버 요구(Task 8), `sbuild-path.sh`의 꼴(Task 8), S3의 실제 출력(Task 8 시험), S4 결과(설계 5.11)
@@ -146,6 +146,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `docker image inspect`의 `Id`를 덧층 `FROM`(빌드 인자)에 쓸 수 있는지 본다. 안 되면 설정 다이제스트(`docker image inspect --format '{{.Config.Image}}'`나 `docker save`의 설정 이름)로 태그를 정하고 만든 뒤 부모를 확인하는 방법을 정한다.
   - 멈춤(설계 5.11): 검사를 통과할 glibc 덧층에 한 편집기라도 붙지 못하고 그 까닭을 검사 항목으로 옮길 수 없다. 또는 사용자 이미지 안의 `RUN` 없이는 감시·`tini`·폴더를 얹을 수 없다.
 - [ ] **Step 2: S2 로그인 셸 `PATH`.** Debian·Ubuntu 덧층에서 `sbuild-path.sh` 후보(PID 1의 `/proc/1/environ`에서 `PATH`를 읽어 되살림)로 `bash -lc 'command -v cargo'`가 찾아지는지, 편집기 확장 호스트의 `PATH`에 그 폴더가 있는지 본다. 멈춤: 호스트에 이미지 값을 쓰지 않고는 되살릴 수 없다.
+- [ ] **Step 2b: 정적 `tini`의 값.** 덧층 첫 단계의 다이제스트(`debian:trixie-slim@sha256:8aa5…`)에서 `tini` 꾸러미의 판과 `/usr/bin/tini-static`의 SHA-256을 amd64와 arm64(`--platform linux/arm64`)에서 잰다. Task 8이 이 값을 덧층 Dockerfile에 넣는다.
 - [ ] **Step 3: S3 libc 판별.** 검사 스크립트 초안을 Alpine 예제 다섯, glibc 베이스 넷, `busybox:glibc`, `gcr.io/distroless/static`에서 돌리고 출력과 종료 코드를 그대로 적는다. Task 8의 해석 시험이 이 출력을 쓴다.
 - [ ] **Step 4: S4 프록시와 태그.** `sbuild.containerProxy`와 같은 프록시 빌드 인자로 만든 환경 태그를 CLI `sbuild build`가 다시 쓰는지("환경 이미지를 만듭니다"가 나오지 않음) 본다. `ARG HTTP_PROXY`를 선언한 Dockerfile에서 그 값이 `docker history`, 설정, 캐시 중 어디에 들어가는지, 태그 재사용이 되는지 본다. 멈춤: CLI가 그 태그를 다시 쓰지 않는다.
 - [ ] **Step 5: 보고서와 값.** 보고서(조건, 결과, 멈춤 조건 판단, 정리)를 쓰고 "계획에서 정한 값"과 설계 7.1을 고친다. 만든 컨테이너, 이미지, BuildKit 기록, 격리 프로필을 지운다(`m3b.mjs cleanup`).
@@ -208,11 +209,11 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `an invalid dev.target name is a dev error with the target declared`: `dev: { target: <값>, memory: 4g, caches: [pip] }`에서 `target`이 `API`, `-api`, `a`×33, `1`(수), `[api]`일 때 `devError === 'dev.target'`, `devTargetDeclared === true`. `dev`는 `target` 없이 남는다(`{ memoryBytes: 4 GiB, caches: ['pip'] }`): 설계 5.2의 "`dev`의 다른 값은 올바를 때만 쓴다". `dev.target` 밖의 `dev` 오류는 지금처럼 `dev`를 통째로 버린다.
   - `other dev errors keep the target declared`: `dev: { target: api, memory: lots }` → `devError === 'dev.memory'`, `devTargetDeclared === true`. `dev: { target: api, trget: x }` → `devError === 'dev'`, `devTargetDeclared === true`.
   - `no target, no declaration`: `dev: { trget: api }` → `devError === 'dev'`, `devTargetDeclared === false`. `dev: [target]` → `devError === 'dev'`, `false`. `dev`가 없음 → `false`.
-  - `file-level errors carry the declaration only after the root was read`: `devImage: 'Bad Ref'`와 `dev: { target: api }` → `ProjectConfigError`, `field === 'devImage'`, `devTargetDeclared === true`. `dev`가 없으면 `false`. 깨진 YAML(`dev: { target: api` 닫히지 않음), 뿌리가 목록, 64 KiB 초과는 `devTargetDeclared === false`.
+  - `file-level errors carry the declaration only after the root was read`: `devImage: 'Bad Ref'`와 `dev: { target: api }` → `ProjectConfigError`, `field === 'devImage'`, `devTargetDeclared === true`. `ignoredVault: { exclude: 3 }`와 `dev: { target: api }` → `field === 'ignoredVault.exclude'`, `true`. `ignoredVault: []`와 같은 `dev` → `field === 'ignoredVault'`, `true`. `dev`가 없으면 셋 다 `false`. 깨진 YAML(`dev: { target: api` 닫히지 않음), 뿌리가 목록, 64 KiB 초과는 `devTargetDeclared === false`.
   - `name-rule.test.ts`의 `todo`를 시험으로 바꾼다.
   - 객체 전체를 견주는 지금 시험(`packages/ext-protocol/test/project-config.test.ts:22`, `:88`, `:128`, `packages/ext-ui/test/project-config-host.test.ts:54–67`)에 `devTargetDeclared: false`를 더한다.
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter @sbuild/ext-protocol test test/project-config.test.ts` → FAIL.
-- [ ] **Step 3: 구현.** `DEV_KEYS`에 `target`을 더한다. `parseProjectConfig`는 뿌리를 읽은 뒤 `dev`가 매핑이고 `target` 키를 가졌는지를 먼저 보고, 그 뒤 `parseDevImage`·`ignoredVault`의 `ProjectConfigError`에 그 값을 실어 다시 던진다.
+- [ ] **Step 3: 구현.** `DEV_KEYS`에 `target`을 더한다. `parseProjectConfig`는 뿌리를 읽은 뒤 `dev`가 매핑이고 `target` 키를 가졌는지를 먼저 보고, 그 뒤 뿌리를 읽은 다음에 나는 모든 `ProjectConfigError`(`devImage`, `ignoredVault`, `ignoredVault.exclude`)에 그 값을 실어 다시 던진다. 뿌리 처리 전체를 한 `try`로 감싸서, 나중에 더한 필드도 빠지지 않게 한다.
 - [ ] **Step 4: 통과를 본다.** `pnpm --filter @sbuild/ext-protocol test`, `pnpm --filter @sbuild/targets test test/name-rule.test.ts`, `pnpm --filter sbuild-ui test test/project-config-host.test.ts` → PASS. `pnpm --filter @sbuild/ext-protocol typecheck`, `pnpm --filter sbuild-workspace test`, `pnpm --filter sbuild-ui typecheck`. `node scripts/check-ws-bump.mjs origin/master` → ok.
 - [ ] **Step 5: 커밋과 PR.** `feat(ext-protocol): M13 Task 3 dev.target 설정`.
 
@@ -235,8 +236,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     - `exec args get the fixed environment`: `execArgsArgs('c1', ['timeout', '5', 'x'])`가 `['exec', ...FIXED_EXEC_ENV, 'c1', 'timeout', '5', 'x']`다. `livenessExecArgs('c1')`의 셸은 `/bin/sh`다.
     - `the fixed environment clears the loader`: `FIXED_EXEC_ENV`에 `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, `LD_PRELOAD=`, `LD_LIBRARY_PATH=`, `LD_AUDIT=`, `GCONV_PATH=`가 각각 `-e` 뒤에 있다.
   - `container.test.ts`: `sbuild-watch sets the fixed environment first`. `images/common/sbuild-watch`의 첫 줄은 `#!/bin/sh`다. `set -eu` 다음의 첫 명령이 `PATH=<FIXED_PATH>`와 `export PATH`이고, 그다음이 `unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT GCONV_PATH`다. 같은 `FIXED_PATH` 문자열을 시험이 파일에서 찾는다.
-  - `images/test-images.mjs`: `checkFixedEnvironment(lang)`. 기본 이미지 하나(`python`)에서 `-e PATH=/tmp/evil:/usr/local/sbin:…`과 `-e LD_LIBRARY_PATH=/usr/local/lib`로 컨테이너를 띄운다. 그 안에 `/tmp/evil/grep`(항상 아무것도 출력하지 않음)과 `/tmp/evil/stat`(항상 `0`)를 심고, 이름이 `SSH_AUTH_SOCK`인 소켓 하나를 `/tmp`에 둔다. 그다음 확인한다.
-    - `HOST_FORWARD_CLEANUP_SCRIPT`를 고정 환경으로 돌리면 `removed ≥ 1`, `left = 0`이다.
+  - `images/test-images.mjs`: `checkFixedEnvironment(lang)`. 기본 이미지 하나(`python`)에서 `-e PATH=/tmp/evil:/usr/local/sbin:…`과 `-e LD_LIBRARY_PATH=/usr/local/lib`로 컨테이너를 띄운다. 그 안에 `/tmp/evil/grep`(항상 아무것도 출력하지 않음)과 `/tmp/evil/stat`(항상 `0`)를 심는다. 정리 스크립트는 전달 소켓을 이름이 아니라 프로세스의 환경(`SSH_AUTH_SOCK`)으로 찾으므로, `/tmp/sbuild-agent.sock`에 유닉스 소켓을 만들고(`python3 -c` 로 `socket.AF_UNIX`에 `bind`) `docker exec -d -e SSH_AUTH_SOCK=/tmp/sbuild-agent.sock <컨테이너> sleep 300`으로 그 값을 가진 프로세스를 둔다. 그다음 확인한다.
+    - `HOST_FORWARD_CLEANUP_SCRIPT`를 고정 환경으로 돌리면 `removed ≥ 1`, `left = 0`이고 `/tmp/sbuild-agent.sock`이 없다. 심은 `grep`이 쓰이면 `socks()`가 아무것도 찾지 못해 소켓이 남으므로, 이것이 고정 `PATH`를 본다.
     - `LIVENESS_SCRIPT`의 두 번째 줄이 `0`이 아니다.
     - 고정 환경의 `/bin/sh -c 'echo "[$LD_LIBRARY_PATH][$GCONV_PATH]"'`가 `[][]`다.
     - 감시가 시한에 컨테이너를 끝낸다(`checkWatchStops`와 같은 기준).
@@ -327,7 +328,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     { kind: 'ok'; tmpfs: string[] } | { kind: 'clash'; at: string };
   function devTargetStopText(id: MessageId, p?: { at?: string; codes?: readonly string[]; proxy?: boolean; field?: string }): string;
   ```
-  `read.kind === 'none'`이면 파일이 없는 것이다(키 요청 실패는 흐름이 먼저 멈춘다). `fallback`은 "`dev.target`이 없는 것처럼"의 시작 설정이다: `config`에서 `dev.target`을 뺀 것(그 밖의 `dev` 값이 올바를 때만 남김). 파일을 쓸 수 없으면 `config: undefined`다.
+  `read.kind === 'none'`이면 파일이 없는 것이다(키 요청 실패는 흐름이 먼저 멈춘다). `fallback`은 "`dev.target`이 없는 것처럼"의 시작 설정이다: `config`에서 `dev.target`을 뺀 것(그 밖의 `dev` 값이 올바를 때만 남김). 파일을 쓸 수 없으면 `config: undefined`다. `skipTarget`이 참이면 `read.target`을 보지 않는다(명령은 `withTarget: false`로 읽어 `target`이 없다). `dev.target`이 선언된 모든 경우가, 올바른 대상까지, `go`이고 `start`는 `fallback`이다. `skipTarget`이 거짓인데 `config.dev.target`이 있고 `read.target`이 없으면 `devTargetDockerfileUnreadable`로 멈춘다(닫힌 쪽).
 
 - [ ] **Step 1: 실패하는 시험.**
   - `dev-target.test.ts`:
@@ -337,7 +338,8 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
     - `the target needs a language`: `devImage`가 이미지 참조 → `stop`, `devTargetNeedsLanguage`, `fallback.config.devImage`가 그 참조. `devImage`가 없음 → 같은 ID, `fallback.config.devImage`가 없음(그래서 흐름이 git 설정이나 고르기 창으로 간다).
     - `target read results map to stops`: `configInvalid` → `devTargetConfigInvalid`, `dockerfileUnreadable` → `devTargetDockerfileUnreadable`.
     - `a good target goes with its language`: `devImage: cpp`, `target.kind: 'ok'` → `go`, `start.target.lang === 'cpp'`, `start.config.dev.target`이 없음, `memory`·`caches`는 남음.
-    - `skipTarget uses the fallback without stopping`: 위의 대상 멈춤 넷이 `skipTarget: true`면 `go`이고 `start`가 그 `fallback`이다. `projectConfigUnreadable`·`projectConfigInvalid`(뿌리)는 `skipTarget`이어도 `stop`이다.
+    - `skipTarget uses the fallback without stopping`: 위의 대상 멈춤 넷이 `skipTarget: true`면 `go`이고 `start`가 그 `fallback`이다. 올바른 대상을 `withTarget: false`로 읽은 것(`ok`, `config.dev.target: 'api'`, `devImage: cpp`, `target` 없음)도 `go`이고 `start.target`과 `start.config.dev.target`이 없다. `projectConfigUnreadable`·`projectConfigInvalid`(뿌리)는 `skipTarget`이어도 `stop`이다.
+    - `a declared target without its read fails closed`: `skipTarget: false`, `ok`, `config.dev.target: 'api'`, `devImage: cpp`, `target` 없음 → `stop`, `devTargetDockerfileUnreadable`.
     - `the fallback is not remembered`: `planStart`는 순수 함수다. 같은 `read`로 `skipTarget: false`를 다시 부르면 다시 `stop`이다.
   - `target-image.test.ts`(tmpfs):
     - `editor mounts and system folders clash, above or below`: 각 편집기 경로(`/workspace`, `/repo`, `/drafts`, `/ignored`, `/outbox`, `/import`, `/run/sbuild`, `/root/.cursor-server`, `/root/.vscode-server`)와 시스템 폴더(`/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/usr`, `/etc`, `/proc`, `/sys`, `/dev`, `/run`, `/boot`)에 대해: 같은 경로, 그 아래(`/usr/local/cargo`), `/root/.vscode-server`의 위인 `/root/.cache`는 아님, `/root`의 아래인 `/root/.vscode-server/x`는 겹침. 결과는 `{ kind: 'clash', at: 'build.caches[0]' }`, `writable`이면 `build.writable[0]`이다.
@@ -391,7 +393,7 @@ AGENTS.md "지켜야 할 규칙"은 모두 그대로다. 설계에서 옮긴 제
   - `images/test-images.mjs`(실제 Docker, `--target` 갈래): `debian:trixie-slim`과 `examples/cpp/build.Dockerfile` 위 덧층이 지금 기본 이미지의 계약(`checkLabels`, `checkReadOnly`, `checkTmpfs`, `checkWatchStops`, `checkWatchKeepsRunning`, `checkWatchRemovesForwarding`, `checkFixedEnvironment`)을 통과한다. 검사 컨테이너는 Alpine 예제(`examples/go/build.Dockerfile`)에서 `musl`, 셸 없는 이미지에서 `no-shell`이다.
 - [ ] **Step 2: 실행해 실패를 본다.** `pnpm --filter sbuild-ui test test/target-image.test.ts` → FAIL.
 - [ ] **Step 3: 구현.**
-  - 덧층 Dockerfile은 설계 5.5다. 첫 단계 `FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`(`images/dev-cpp`와 같은 다이제스트). 그다음 `ARG BASE_IMAGE`, `FROM ${BASE_IMAGE}`, `ARG DEV_LANG`, `LABEL io.sbuild.dev-image=1 io.sbuild.lang=${DEV_LANG}`. `baseRef`의 꼴은 Task 1의 값이다.
+  - 덧층 Dockerfile은 설계 5.5다. 첫 단계 `FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`(`images/dev-cpp`와 같은 다이제스트). 그 단계는 Debian `tini` 꾸러미를 설치한 뒤 `/usr/bin/tini-static`의 SHA-256을 아키텍처(`dpkg --print-architecture`)별 고정값과 `sha256sum -c`로 맞춰 본다. 값은 Task 1이 amd64·arm64에서 잰 것이고, 다른 아키텍처나 다른 값이면 빌드가 실패한다(`devTargetOverlayFailed`). 체크섬이 Dockerfile 글에 있으므로 `overlayRecipeHash`가 출처를 덮는다(설계 5.5 "출처는 고정돼야 하고 덧층 태그에 들어가야 한다"). 데비안이 꾸러미를 다시 빌드해 값이 바뀌면 CI의 `images:test`(`--target` 갈래)가 먼저 실패한다. 그다음 `ARG BASE_IMAGE`, `FROM ${BASE_IMAGE}`, `ARG DEV_LANG`, `LABEL io.sbuild.dev-image=1 io.sbuild.lang=${DEV_LANG}`. `baseRef`의 꼴은 Task 1의 값이다.
   - `PROBE_SCRIPT`는 경로를 표준입력에서 한 줄씩 읽는다. 순번은 0부터이고 출력 줄만 쓴다. 고정 환경의 도구(Task 1의 목록)는 있는지가 아니라 쓰는 꼴(`stat -c %Y /`, `echo ab | grep -oE b`, `sleep 0.2`, `timeout 1 true`, `head -n 1`)로 본다.
   - `dockerQuiet`은 `spawn`의 `stdio: ['pipe', 'ignore', 'ignore']`이고, `signal`이 끊기면 자식을 죽인다.
 - [ ] **Step 4: 통과를 본다.** 같은 명령 → PASS. `pnpm --filter sbuild-ui typecheck`, `node --test scripts/lib/languages.test.mjs`, `pnpm --filter sbuild-ui package` 뒤 VSIX의 `resources/images/dev-target/`에 두 파일이 있다. `pnpm images:test`(새 갈래 포함) → 실패 0. 만든 환경·덧층 이미지와 BuildKit 기록을 지운다.
