@@ -1,7 +1,7 @@
 # M13 대상의 빌드 Dockerfile로 띄우는 편집기 컨테이너 설계
 
 - 작성: 2026-12-18
-- 상태: **승인됨(2026-12-18).** 요청자가 권장안대로 승인했다(10장). Grok의 읽기 전용 의견(접근, 덧층이 채울 것, musl, 설정 모양과 실패, 파서·태그 공유, 캐시, 보안, 멈춤 조건과 실측)을 받아 Claude가 정했다. 근거로 든 줄은 코드로 확인했다. Grok과 다르게 정한 곳은 하나다: 환경 이미지 빌드에 `sbuild.containerProxy`의 프록시 빌드 인자를 준다(5.4). Grok이 걱정한 Maven 공식 이미지의 `VOLUME /root/.m2`는 `examples/java`의 다이제스트에 없었다(`Config.Volumes`가 비었다, 2026-12-18 확인). 구현자 점검(설계와 코드만 읽고 계획을 세울 사람의 질문 여섯)을 반영했다: 실패로 멈추면 Dockerfile을 고칠 편집기도 열 수 없다(사용자가 고르는 "이번만 대상 없이 열기", 5.3), 쓸 수 있는 폴더가 `PATH`에 있는 이미지에서 `sbuild`의 고정 스크립트가 심은 도구를 부르는 것(고정 `PATH`, 5.6), tmpfs가 이미지 내용과 덧층 파일을 가리는 것(5.6, 5.7), `targets`의 다른 대상과 판 차이(고른 대상만 검사, 5.2), 파일 단위 오류(5.2). 나머지 하나는 승인 여부라 10장으로 묻는다. 프록시 빌드 인자의 효과를 직접 재어 5.4에 적었다(캐시·기록은 그대로, 이미지 ID와 BuildKit 기록은 다르다). Grok 설계 검토(MUST 3·SHOULD 5·NIT 1)를 반영했다: 프록시 인자와 A3·문구의 모순(5.4, 5.9), `/root` 아래 겹침 검사의 순서(5.7), 언어도 이미지 참조도 아닌 `devImage`의 "대상 없이 열기"(5.2), 고정 환경에 `execArgs`와 로더 변수·`timeout`·`head`(5.6), 조상 링크(5.6), 도우미 번들의 규칙 모듈(5.1), `/usr` 아래 캐시(L17), 빌드 취소·정리·검색 범위의 실측(E9, E12, E13), 2장의 줄 번호. 재검토(MUST 0·SHOULD 7·NIT 1, 모두 문서 안의 어긋남)를 반영했다: 6장의 인자·겹침 문장, L16과 A3, 5.4와 S4, `FROM`의 다이제스트(5.5, S1), E13의 생존 갱신, 겹침 문구의 키 위치, D4·A7·E9의 낱말. 두 번째 재검토는 E9의 출처 표기 NIT 하나였고 반영했다. 남은 것 없음.
+- 상태: **승인됨(2026-12-18).** 요청자가 권장안대로 승인했다(10장). Grok의 읽기 전용 의견(접근, 덧층이 채울 것, musl, 설정 모양과 실패, 파서·태그 공유, 캐시, 보안, 멈춤 조건과 실측)을 받아 Claude가 정했다. 근거로 든 줄은 코드로 확인했다. Grok과 다르게 정한 곳은 하나다: 환경 이미지 빌드에 `sbuild.containerProxy`의 프록시 빌드 인자를 준다(5.4). Grok이 걱정한 Maven 공식 이미지의 `VOLUME /root/.m2`는 `examples/java`의 다이제스트에 없었다(`Config.Volumes`가 비었다, 2026-12-18 확인). 구현자 점검(설계와 코드만 읽고 계획을 세울 사람의 질문 여섯)을 반영했다: 실패로 멈추면 Dockerfile을 고칠 편집기도 열 수 없다(사용자가 고르는 "이번만 대상 없이 열기", 5.3), 쓸 수 있는 폴더가 `PATH`에 있는 이미지에서 `sbuild`의 고정 스크립트가 심은 도구를 부르는 것(고정 `PATH`, 5.6), tmpfs가 이미지 내용과 덧층 파일을 가리는 것(5.6, 5.7), `targets`의 다른 대상과 판 차이(고른 대상만 검사, 5.2), 파일 단위 오류(5.2). 나머지 하나는 승인 여부라 10장으로 묻는다. 프록시 빌드 인자의 효과를 직접 재어 5.4에 적었다(캐시·기록은 그대로, 이미지 ID와 BuildKit 기록은 다르다). Grok 설계 검토(MUST 3·SHOULD 5·NIT 1)를 반영했다: 프록시 인자와 A3·문구의 모순(5.4, 5.9), `/root` 아래 겹침 검사의 순서(5.7), 언어도 이미지 참조도 아닌 `devImage`의 "대상 없이 열기"(5.2), 고정 환경에 `execArgs`와 로더 변수·`timeout`·`head`(5.6), 조상 링크(5.6), 도우미 번들의 규칙 모듈(5.1), `/usr` 아래 캐시(L17), 빌드 취소·정리·검색 범위의 실측(E9, E12, E13), 2장의 줄 번호. 재검토(MUST 0·SHOULD 7·NIT 1, 모두 문서 안의 어긋남)를 반영했다: 6장의 인자·겹침 문장, L16과 A3, 5.4와 S4, `FROM`의 다이제스트(5.5, S1), E13의 생존 갱신, 겹침 문구의 키 위치, D4·A7·E9의 낱말. 두 번째 재검토는 E9의 출처 표기 NIT 하나였고 반영했다. 남은 것 없음. 승인 뒤 Cursor Bugbot 지적 여섯 가운데 새로 맞는 둘과 남아 있던 하나를 반영했다: 덧층 `FROM`이 부르는 `ONBUILD`(5.5), 감시의 셸이 로더 변수를 먼저 읽는 것(5.6, 이미지의 로더 변수를 거부), 깨진 설정 파일의 기본 설정 열기(5.2, L12). 나머지 넷(도구 목록, tmpfs 가림, 파일 단위 오류, 링크)은 이미 반영돼 있었다. 셋 모두 D1–D4를 바꾸지 않고 멈춤을 더하는 쪽이다.
 - 상위 문서: 로드맵(`2026-12-11-phase1-completion-roadmap-design.md`) 7장 W10 순서 7. M3-B 설계(`2026-11-28-m3b-dev-loop-design.md`) 4장 접근 C와 11장 후속. M3-A 설계(`2026-11-27-m3a-sealed-build-run-design.md`)의 `targets`, 환경 이미지, 수용된 Docker 쪽 위치(L4). M7 설계(`2026-12-14-m7-clone-write-boundary-design.md`)의 마운트 조건. 이 범위에서 이 문서와 다르면 이 문서가 우선한다.
 - 범위: `schrodinger.yml`의 `dev.target`으로 고른 대상의 빌드 Dockerfile로 편집기 컨테이너를 띄운다. CLI와 편집기가 같은 환경 이미지를 쓰고, 그 위에 `sbuild`가 감시·라벨 같은 계약을 고정된 덧층으로 얹는다. 서버는 바꾸지 않는다.
 
@@ -104,7 +104,7 @@ targets:
 - **값:** 대상 이름 규칙(`TARGET_NAME`, 소문자·숫자·하이픈 1–32자)에 맞는 문자열이다. 규칙은 5.1의 공유 모듈에서 가져온다 **[구현자 재량: `ext-protocol`이 그 정규식만 따로 들지]**.
 - **`devImage`가 언어다:** `dev.target`이 있으면 파일의 `devImage`가 내장 언어 이름이어야 한다. 이미지 참조이거나 파일에 `devImage`가 없으면 멈춘다. git 설정의 고른 값과 고르기 창은 쓰지 않는다. 팀이 나눠 쓰는 파일이 대상을 정했으면 언어도 그 파일이 정한다. **[설계자 판단]** `dev.lang`이나 `devImage`의 객체 꼴은 언어를 정하는 두 번째 길이 된다.
 - **실패하면 멈춘다(G3):** `dev` 절에 `target` 키가 있으면, `dev`의 어떤 오류(`memory`, `caches`, 모르는 키, `target`의 형식)도 M3-B 5.6의 "`dev`만 버리고 시작"을 따르지 않고 시작을 멈춘다. 파서는 오류와 함께 `target` 키가 있었다는 사실을 돌려준다. `dev`가 매핑이 아니면 `target`을 알 수 없으므로 5.6대로다. `dev.trget` 같은 오타도 모르는 키라 5.6대로다(경고하고 `dev` 없이 시작).
-- **파일 단위 오류:** 뿌리 매핑까지 읽혔고 그 안에 `dev.target`이 있으면, 파일 단위의 오류(`devImage`가 언어도 이미지 참조도 아님, `ignoredVault`가 틀림)도 지금처럼 "기본 설정으로 시작"하지 않고 멈춘다. 파서는 그 오류에 `dev.target`이 있었는지를 함께 돌려준다. 풀 수 없거나(키, 변조), YAML이 깨졌거나, 크기를 넘어 뿌리를 읽지 못한 파일은 `dev.target`을 알 수 없으므로 지금처럼 경고하고 기본 설정으로 연다(`local-window.ts:479–486`, L12).
+- **파일 단위 오류:** 뿌리 매핑까지 읽혔고 그 안에 `dev.target`이 있으면, 파일 단위의 오류(`devImage`가 언어도 이미지 참조도 아님, `ignoredVault`가 틀림)도 지금처럼 "기본 설정으로 시작"하지 않고 멈춘다. 파서는 그 오류에 `dev.target`이 있었는지를 함께 돌려준다. 풀 수 없거나(키, 변조), YAML이 깨졌거나, 크기를 넘어 뿌리를 읽지 못한 파일은 `dev.target`이 있는지 알 수 없다. 지금은 경고하고 기본 설정으로 연다(`local-window.ts:479–486`). 그러면 `dev.target`을 적은 파일이 깨졌을 때 고르지 않았는데 기본 이미지로 뜬다(A2). 그래서 이런 파일도 멈추고, 같은 알림 꼴로 "이번만 기본 설정으로 열기"를 둔다(`projectConfigUnreadable`·`projectConfigInvalid`의 문구를 바꾼다). `dev.target`을 쓰지 않는 사용자도 파일이 깨졌으면 한 번 누르게 된다. **[설계자 판단, Bugbot 지적]** 팀이 나눠 쓰는 설정이 조용히 버려지지 않게 하는 쪽이 낫다(L12).
 - **멈출 때는 고를 수 있다:** 위의 멈춤과 5.3–5.7의 멈춤은 모두 같은 알림 꼴이다. 까닭(5.9)과 함께 "이번만 대상 환경 없이 열기" 단추를 둔다. 누르면 그 시작만 `dev.target`이 없는 것처럼 고른다(`devImage`가 언어면 그 기본 이미지, 이미지 참조면 그 이미지, 없거나 둘 다 아닌 값이면 git 설정이나 고르기 창). 언어도 이미지 참조도 아닌 `devImage`는 쓰지 않는다(그 문자열이 `docker`에 가지 않는다). `dev`의 다른 값(`memory`, `caches`)은 올바를 때만 쓴다. 그 세션 동안 경고를 남기지 않고, 고른 것을 기억하지 않는다(다음 시작은 다시 대상으로 시도한다). 누르지 않으면 편집을 시작하지 않는다. **[설계자 판단]** 구현자 점검이 짚은 대로, 빌드 Dockerfile과 `schrodinger.yml`은 암호문이라 편집기 창에서만 고칠 수 있다. 이 길이 없으면 Dockerfile을 잘못 고친 사용자는 그것을 고칠 창도 열 수 없다. 사용자가 그때마다 고르므로 A2(조용히 넘어가기)와 다르다.
 - **옛 `sbuild-ui`:** `target`을 모르는 판은 `dev` 전체를 버리고(`memory`, `caches`도 함께) 경고한 뒤 `devImage`의 기본 이미지로 연다(`local-window.ts:495`). 문서에 적는다(L7).
 - **고른 대상만 검사한다:** 편집기는 `targets`에서 `dev.target`이 가리키는 대상 하나를 공유 모듈의 규칙(키, `dir`, `build`, `run`, `test`, `isMountPath` 등)으로 끝까지 검사한다. 필요한 칸만 읽으면 CLI가 거부하는 마운트 경로를 편집기가 받게 된다(`rules.ts`의 `isMountPath`). 다른 대상은 보지 않는다. 관계없는 대상의 실수나, 새 CLI가 다른 대상에 더한 키 때문에 편집이 멈추지 않게 하려는 것이다. CLI는 지금처럼 `targets` 전체를 검사한다. **[구현자 재량]** 공유 모듈에서 대상 하나를 검사하는 함수의 모양. 고른 대상 안에 이 `sbuild-ui`가 모르는 키(더 새 CLI의 기능)가 있으면 멈추고, 위의 단추로 열 수 있다(L13).
@@ -139,6 +139,8 @@ targets:
 
 `sbuild-ui`의 자원(`images/`)에 든 공개 Dockerfile(`images/dev-target/Dockerfile`)로, 빌드 컨텍스트는 기본 이미지와 같은 `images/`다. 사용자 이미지 안에서 도는 `RUN`이 없다. 그래서 셸이 없는 이미지도 덧층까지는 만들어지고, 검사(5.6)가 그 까닭을 고정 코드로 알린다.
 
+- **`ONBUILD`:** `FROM`은 부모 이미지의 `ONBUILD` 명령을 자식 빌드에서 실행한다. 그러면 사용자 명령이 덧층 빌드에서 돌고 `images/` 컨텍스트를 읽을 수 있다. 그래서 덧층을 만들기 전에 환경 이미지의 `Config.OnBuild`를 보고(`docker image inspect`), 하나라도 있으면 멈춘다(코드 `onbuild`, 5.9 `devTargetRejected`). 빌드 Dockerfile이 `FROM`한 베이스의 `ONBUILD`는 환경 이미지 빌드에서 이미 돌았고 손자에게 넘어가지 않으므로, 걸리는 것은 빌드 Dockerfile이 직접 선언한 `ONBUILD`뿐이다. **[설계자 판단, Bugbot 지적]** Docker에는 `ONBUILD`를 건너뛰는 빌드 선택지가 없다.
+
 ```dockerfile
 # 정적 tini와 빈 폴더를 만드는 단계: 고정 다이제스트의 Debian(C/C++ 기본 이미지와 같은 베이스)
 FROM debian:trixie-slim@sha256:… AS sbuild-tini
@@ -169,6 +171,11 @@ WORKDIR /workspace
 
 - 그래서 `sbuild`가 컨테이너에서 부르는 모든 것(`execScript`의 `sh -c`, `execArgs`의 `timeout`·`rm`·편집기 서버 CLI, 생존 확인)은 고정 환경으로 돈다: `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, 그리고 빈 `LD_PRELOAD`·`LD_LIBRARY_PATH`·`LD_AUDIT`(`docker exec -e …`). 셸은 `/bin/sh` 절대 경로로 부른다. 이미지 `ENV`가 로더 변수에 쓸 수 있는 폴더를 넣었으면, 컨테이너 안의 코드가 그곳에 라이브러리를 심어 같은 일을 할 수 있기 때문이다.
 - `sbuild-watch`는 `#!/bin/sh`와 고정 진입점(`container.ts:369–370`)을 그대로 두고, 첫 명령으로 `PATH`를 같은 값으로 덮고 세 로더 변수를 지운다. 그 뒤에 띄우는 `date`·`stat`·`rm`·`sleep`이 고정 환경으로 돈다.
+- **감시 자신의 로더(Bugbot 지적):** 감시의 `/bin/sh`는 컨테이너 환경으로 시작하므로, 스크립트가 지우기 전에 로더가 그 변수를 읽는다. `docker run`은 PID 1에만 환경을 따로 줄 수 없다. 그래서 이미지 쪽을 막는다. 덧층과 바꾼 이미지의 `Config.Env`에서(`imageFacts`가 값을 호스트 밖으로 내지 않고 판정만 한다):
+  - `LD_PRELOAD`·`LD_AUDIT`가 비지 않았으면 거부한다.
+  - `LD_LIBRARY_PATH`의 조각마다 절대 경로이고, 편집기 컨테이너에서 쓸 수 있는 곳(`/workspace`, `/root`, `/tmp`, `/run/sbuild`, `/drafts`, `/ignored`, `/outbox`, `/import`, 고른 대상의 `build.caches`·`writable`, `dev.caches`의 경로)과 같거나 그 아래가 아니어야 한다. 빈 조각(`a::b`, 앞뒤의 `:`)은 작업 폴더라 거부한다.
+  - 나머지 경로는 읽기 전용 루트, 곧 이미지 내용이다(L5).
+  - 걸리면 `devTargetRejected`(대상), `customImageRejected`(바꾼 이미지)다. 기본 이미지에는 이 변수가 없다.
 - 기본 이미지, 바꾼 이미지, 대상 이미지 모두 같다. 이 폴더들은 읽기 전용 루트에 있고, 그 위에 tmpfs를 붙이는 것은 5.7이 막는다. 이미지 자체가 `/bin/date`를 바꾸거나 `/etc/ld.so.preload`를 두는 것은 막지 않는다(이미지는 신뢰할 입력, L5).
 - 편집기 서버와 언어 도구는 지금처럼 이미지의 `PATH`(로그인 셸)를 쓴다. 그것들은 원래 컨테이너 안 코드와 같은 신뢰에 있다.
 - 컨테이너 안의 root가 생존 파일(`/run/sbuild/alive`)을 직접 갱신해 감시를 붙드는 것은 지금도 막지 않는다. 그 경우는 호스트의 정리(`sbuild-ui`의 세션 끝, 남은 컨테이너 지우기)가 맡는다. 고정 `PATH`는 정리 스크립트와 생존 확인이 심은 도구를 부르지 않게 하는 것까지다.
@@ -185,7 +192,7 @@ WORKDIR /workspace
   - **tmpfs가 가릴 이미지 내용:** `build.caches`·`writable` 경로마다, 이미지에 그 경로가 없거나 빈 폴더(`.`과 `..` 밖의 항목이 없음)인지. 내용이 있으면 `hidden:<순번>`. CLI의 캐시 볼륨은 처음 쓸 때 이미지 내용으로 채워지지만(`docker-args.ts:234–245`, `volume-nocopy` 없음), 편집기의 tmpfs는 그것을 가려 두 환경이 달라진다(G1). `build.writable`은 CLI도 tmpfs라 같지만, 같은 규칙으로 본다.
   - **링크:** 그 경로의 조각 하나하나(조상 포함)를 `lstat`으로 본다. 어느 하나라도 링크면 `link:<순번>`. Docker는 컨테이너 안의 링크를 따라 붙이므로(예: `/var/run` → `/run`), 글자 그대로의 경로로 본 겹침 검사(5.7)를 지나 금지된 곳에 tmpfs가 놓일 수 있다.
 - 코드 가운데 하나라도 있으면 멈춘다. 알림에는 고정 문구와 빠진 것의 이름(위 목록의 고정 이름), 걸린 경로의 순번(`build.caches[2]` 꼴의 키 위치)만 넣는다.
-- 그다음 덧층 ID로 `imageFacts`와 `customImageVerdict`(라벨, `VOLUME` 없음, `SBUILD_` 없음)를 지금처럼 본다. 부모 이미지가 선언한 `VOLUME`과 `SBUILD_`는 자식에서 지울 수 없으므로 여기서 걸린다. 거부 문구는 바꾼 이미지의 문구가 아니라 대상용이다(5.9).
+- 그다음 덧층 ID로 `imageFacts`와 `customImageVerdict`(라벨, `VOLUME` 없음, `SBUILD_` 없음, 위의 로더 변수)를 본다. 부모 이미지가 선언한 `VOLUME`과 `SBUILD_`는 자식에서 지울 수 없으므로 여기서 걸린다. 거부 문구는 바꾼 이미지의 문구가 아니라 대상용이다(5.9).
 
 ### 5.7 실행 인자
 
@@ -223,7 +230,8 @@ WORKDIR /workspace
 | `devTargetOverlayFailed` | 덧층 빌드 실패 | 대상 환경 위에 개발 컨테이너 층을 얹지 못했습니다. |
 | `devTargetUnsupported` | 검사 코드(셸, libc, 도구) | 대상 환경 이미지로는 편집기 컨테이너를 띄울 수 없습니다: <코드의 고정 설명>. |
 | `devTargetHiddenContent` | 검사 코드 `hidden` | 대상의 <build.caches[N] 꼴 키 위치> 경로에 이미지 내용이 있습니다. 편집기에서는 그 경로가 메모리로 덮여 내용이 가려지므로 대상 환경으로 시작하지 않습니다. |
-| `devTargetRejected` | `customImageVerdict` 거부 | 대상 환경 이미지가 볼륨(VOLUME)이나 SBUILD_ 환경 변수를 선언해 편집기 컨테이너로 쓸 수 없습니다. |
+| `devTargetRejected` | `customImageVerdict` 거부, 검사 코드 `onbuild` | 대상 환경 이미지가 볼륨(VOLUME), ONBUILD, SBUILD_ 환경 변수나 편집기 컨테이너에서 쓸 수 있는 곳을 가리키는 로더 변수(LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH)를 선언해 편집기 컨테이너로 쓸 수 없습니다. |
+| `projectConfigUnreadable`·`projectConfigInvalid`(바뀜) | 파일을 풀지 못함, 파일 단위 오류(뿌리를 못 읽음) | schrodinger.yml을 읽지 못해(<필드>) 편집을 시작하지 않습니다. 이 파일을 고치려면 "이번만 기본 설정으로 열기"로 여세요. |
 | `devTargetMountClash` | 5.7 겹침, 검사 코드 `link` | 대상의 <build.caches[N] 꼴 키 위치> 경로가 편집기 컨테이너나 시스템 폴더와 겹치거나 이미지 안의 링크를 지나 대상 환경으로 시작하지 않습니다. |
 | (도구) | 5.8 | <언어> 편집 기능에 쓰는 도구가 이미지에 없습니다: <이름들>. 대상 환경이면 빌드 Dockerfile에 더하세요. |
 
@@ -253,7 +261,7 @@ WORKDIR /workspace
 
 ### 5.12 문서 (구현과 같은 PR에서)
 
-- `docs/extension.md`: "대상의 빌드 환경으로 편집기 컨테이너" 절(설정, 흐름, 검사, tmpfs, 도구 알림, 문구, "대상 환경 없이 열기", 한계), `schrodinger.yml` 표의 `dev.target`, 바꾼 이미지와의 관계, 컨테이너 실행 조건 표의 고정 `PATH`.
+- `docs/extension.md`: "대상의 빌드 환경으로 편집기 컨테이너" 절(설정, 흐름, 검사, tmpfs, 도구 알림, 문구, "대상 환경 없이 열기", 한계), `schrodinger.yml` 표의 `dev.target`, 바꾼 이미지와의 관계(로더 변수 거부), 컨테이너 실행 조건 표의 고정 `PATH`, 읽지 못한 설정 파일에서 멈추고 단추로 여는 것(L12).
 - `docs/cli.md`: "편집기는 이 절을 읽지 않는다"를 `dev.target`의 대상만 읽는다로, 환경 이미지를 편집기와 나눠 쓴다는 것, `--rebuild-env`가 편집기 쪽도 새로 만들게 한다는 것.
 - `docs/operations/plaintext-locations.md`: 5.10.
 - `README.md`·`README.ko.md`: 기능 목록과 마일스톤 표, "Repository layout"의 새 패키지.
@@ -272,6 +280,8 @@ WORKDIR /workspace
 - **검사:** 출력 해석(코드 줄과 순번만, 그 밖은 무시), 코드마다 문구, 시작하지 못한 셸, 경로를 표준입력으로만 넘김, `hidden`(내용 있는 폴더, 파일)과 통과(없음, 빈 폴더), `link`(경로 끝과 조상의 링크, 예: `/var/run/x`).
 - **겹침 순서:** `/root` 아래의 `dev.caches` 경로와 `/root/.cursor-server` 아래 경로는 "이미 tmpfs라 건너뜀"이 아니라 멈춤이다. 겹치지 않는 `/root`·`/tmp` 아래 경로만 건너뛴다.
 - **대상 없이 열기:** 언어도 이미지 참조도 아닌 `devImage`는 쓰지 않고 git 설정이나 고르기 창으로 간다.
+- **읽지 못한 설정:** 풀지 못한 파일과 뿌리를 못 읽은 파일은 멈추고, 단추를 누르면 기본 설정(파일이 없을 때와 같음)으로 연다.
+- **`ONBUILD`와 로더 변수:** `Config.OnBuild`가 있으면 덧층을 만들지 않는다. `LD_PRELOAD`·`LD_AUDIT`가 있음, `LD_LIBRARY_PATH`의 빈 조각·상대 경로·쓸 수 있는 곳(`/root/lib`, `/workspace`, 캐시 경로 아래)은 거부, `/usr/local/lib`·`/opt/x/lib`는 통과. 바꾼 이미지에도 같은 판정.
 - **`runArgs`:** 더한 tmpfs의 꼴과 크기, 고정 인자·seccomp·`core=1`이 그대로, 경로 검사.
 - **도구 알림:** 언어마다 목록, 확인 스크립트 출력 해석, 문구에 고정 이름만.
 - **문구:** 동적 값이 없음(대상 이름을 넣은 설정으로 만든 문구에 그 이름이 없다).
@@ -296,7 +306,7 @@ WORKDIR /workspace
 | E2 | 로그인 셸 | `bash -lc`가 이미지 `ENV PATH`의 도구를 찾는다 |
 | E3 | 재사용과 갱신 | 두 번째 시작은 아무것도 만들지 않는다. Dockerfile 한 바이트를 바꾸면 새 환경 태그와 덧층이 생긴다. 그 대상의 `sbuild build`가 편집기가 만든 환경 이미지를 다시 쓴다 |
 | E4 | 도구 알림 | 도구가 빠진 대상에서 경고 하나, 편집은 계속된다 |
-| E5 | 거부 | musl(Alpine 예제), `VOLUME`, `SBUILD_` `ENV`, 셸 없음, 모르는 대상, 이미지 참조 `devImage` + `dev.target`, `devImage` 없음 + `dev.target`, 캐시 경로 `/workspace/x`·`/repo/x`·`/root/.vscode-server/x`·`/usr/local/bin`, 이미지 내용이 있는 캐시 경로, 깨진 Dockerfile이 각각 그 문구로 멈춘다. 컨테이너가 남지 않는다. 단추를 누르지 않으면 다른 이미지로 뜨지 않는다(A2) |
+| E5 | 거부 | musl(Alpine 예제), `VOLUME`, `SBUILD_` `ENV`, `ONBUILD`, `ENV LD_PRELOAD`, `/root` 아래 `LD_LIBRARY_PATH`, 깨진 YAML(단추로 기본 설정), 셸 없음, 모르는 대상, 이미지 참조 `devImage` + `dev.target`, `devImage` 없음 + `dev.target`, 캐시 경로 `/workspace/x`·`/repo/x`·`/root/.vscode-server/x`·`/usr/local/bin`, 이미지 내용이 있는 캐시 경로, 깨진 Dockerfile이 각각 그 문구로 멈춘다. 컨테이너가 남지 않는다. 단추를 누르지 않으면 다른 이미지로 뜨지 않는다(A2) |
 | E10 | 대상 없이 열기 | E5의 깨진 Dockerfile에서 단추를 누르면 `devImage`의 기본 이미지로 열리고, 그 창에서 Dockerfile을 고친 뒤 다시 시작하면 대상 환경으로 열린다. 명령 "대상 환경 없이 편집 시작"도 같다 |
 | E11 | 고정 환경 | 대상 이미지의 `ENV PATH`와 `ENV LD_LIBRARY_PATH` 앞에 tmpfs 폴더를 두고 컨테이너 안에서 가짜 `grep`·`stat`과 라이브러리를 심어도, 전달 경로 정리와 생존 확인이 진짜 도구로 돈다(정리 횟수, 생존 값) |
 | E6 | 출력이 남지 않음 | 깨진 Dockerfile의 시작 전후로 출력 창 로그 파일에 Dockerfile canary가 없다. 같은 대상의 `sbuild build`는 터미널에 빌드 출력을 보인다 |
@@ -321,7 +331,8 @@ WORKDIR /workspace
 - **L9 동시 빌드:** 같은 태그를 두 곳에서 함께 만들면 마지막 것이 태그를 갖는다. 덧층은 확인한 ID 위에 얹는다.
 - **L10 캐시 경로:** `dev.caches`는 고정 경로다. 이미지의 `ENV`가 다른 경로를 쓰면 그 캐시는 쓰이지 않는다.
 - **L11 실행 중 설정:** 편집기 컨테이너가 도는 동안 `docker inspect`에 환경 이미지의 `ENV`와 `build.caches`·`writable` 경로가 보인다.
-- **L12 읽지 못한 설정:** `schrodinger.yml`을 풀지 못하거나 YAML이 깨져 뿌리를 읽지 못하면 `dev.target`이 있는지 알 수 없다. 지금처럼 경고하고 기본 설정으로 연다.
+- **L12 읽지 못한 설정:** `schrodinger.yml`을 풀지 못하거나 YAML이 깨져 뿌리를 읽지 못하면 `dev.target`이 있는지 알 수 없다. 시작을 멈추고 "이번만 기본 설정으로 열기"로만 연다. `dev.target`을 쓰지 않는 프로젝트도 같다(전에는 경고하고 기본 설정으로 열었다).
+- **L18 `ONBUILD`와 로더 변수:** 빌드 Dockerfile이 `ONBUILD`를 선언하거나, `LD_PRELOAD`·`LD_AUDIT`를 두거나, `LD_LIBRARY_PATH`에 편집기 컨테이너의 쓸 수 있는 곳을 넣으면 대상 환경으로 열지 않는다. 바꾼 이미지의 로더 변수도 같은 규칙으로 거부한다(이 판부터).
 - **L13 판 차이:** 고른 대상 안에 이 `sbuild-ui`가 모르는 키(더 새 CLI의 기능)가 있으면 대상 환경으로 열지 않는다. "이번만 대상 환경 없이 열기"로 연다. `sbuild-ui`와 CLI를 같은 릴리스로 맞춘다.
 - **L14 캐시 경로의 이미지 내용:** 빌드 Dockerfile이 `build.caches` 경로에 무언가를 미리 넣었으면(예: `CARGO_HOME` 아래에 `cargo install`) 편집기에서는 쓸 수 없다. CLI에서도 그 내용은 캐시 볼륨이 처음 만들어질 때 한 번만 채워진다.
 - **L15 감시를 붙드는 컨테이너 코드:** 컨테이너 안의 root는 생존 파일을 직접 갱신해 감시를 붙들 수 있다(지금도 같다). 그때는 호스트의 정리가 컨테이너를 지운다. 고정 `PATH`는 이것을 막지 않는다.
