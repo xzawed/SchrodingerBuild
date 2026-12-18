@@ -1012,7 +1012,13 @@ async function clean() {
   if (containers.length > 0) await quiet('rm', '-f', ...containers);
   const refs = [...(await targetImages(pid)).map((i) => i.ref), CUSTOM_IMAGE];
   for (const ref of refs) await quiet('image', 'rm', ref);
-  const volumes = lines(await quiet('volume', 'ls', '-q', '--filter', `name=sbuild-devcache-${pid.slice(0, 8)}-`));
+  // The editor's dependency caches, and the build caches of the measured `sbuild build` runs, by the project label.
+  const volumes = [
+    ...new Set([
+      ...lines(await quiet('volume', 'ls', '-q', '--filter', `name=sbuild-devcache-${pid.slice(0, 8)}-`)),
+      ...lines(await quiet('volume', 'ls', '-q', '--filter', `label=io.sbuild.project=${pid}`)),
+    ]),
+  ];
   for (const v of volumes) await quiet('volume', 'rm', v);
   // Only this project's BuildKit records and the changed image's (they keep each Dockerfile): `--all` would take others'.
   const ours = new RegExp(`io\\.sbuild\\.project\\s+${pid}|${CUSTOM_IMAGE.split(':')[0]}`);
@@ -1021,7 +1027,7 @@ async function clean() {
     if (!ours.test((await quiet('buildx', 'history', 'inspect', ref)) ?? '')) continue;
     if ((await quiet('buildx', 'history', 'rm', ref)) !== undefined) records++;
   }
-  say(`removed ${containers.length} container(s), up to ${refs.length} image tag(s), ${volumes.length} dev cache volume(s), ${records} build record(s)`);
+  say(`removed ${containers.length} container(s), up to ${refs.length} image tag(s), ${volumes.length} cache volume(s), ${records} build record(s)`);
 }
 
 function writeQueues() {
