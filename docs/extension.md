@@ -391,6 +391,11 @@ FROM sbuild-dev-go:0.2.1
   - 라벨이 없거나 언어가 `go`·`python`·`rust`·`node`·`cpp`·`java`·`csharp`가 아님
   - `VOLUME`을 선언함(익명 볼륨에 평문이 쓰일 수 있다)
   - `SBUILD_`로 시작하는 환경변수를 선언함(감시 시한을 바꾸지 못하게)
+  - 로더 변수가 편집기 컨테이너에서 쓸 수 있는 곳을 가리킴(M13부터, 설계 `2026-12-18-m13-target-dev-container-design.md` 5.6). 감시의 `/bin/sh`는 이미지의 환경으로 시작해 그 변수를 지우기 전에 로더가 읽기 때문이다.
+    - `LD_PRELOAD`·`LD_AUDIT`·`GCONV_PATH`가 비어 있지 않음.
+    - `LD_LIBRARY_PATH`(`:`와 `;`로 나눈다)의 조각이 빔(작업 폴더), 상대 경로, `$`가 든 것(로더가 `$ORIGIN`·`$LIB`·`$PLATFORM`을 펼친다), 또는 `.`·`..`를 글자로 접은 뒤 `/workspace`, `/root`, `/tmp`, `/run/sbuild`, `/drafts`, `/ignored`, `/outbox`, `/import`, 고른 `dev.caches`의 경로, `/proc`, `/dev`, `/sys`와 같거나 그 아래. 비교는 경로 조각 단위다(`/rootfs`는 `/root`의 아래가 아니다).
+    - 같은 이름이 `Config.Env`에 여러 번 있으면(Dockerfile로는 생기지 않는다) 모두 본다.
+    - 허용된 경로에서 쓸 수 있는 곳으로 가는 이미지 안의 링크와 `/etc/ld.so.preload`는 이미지 내용이라 보지 않는다.
   - 이미지 정보를 읽지 못함
 - 이 PC에 없으면 `docker pull`로 받는다(최대 600초). 출력은 보여 주지 않는다. 실패하면 이미지 이름과 레지스트리 접근을 확인하라고 알린다.
 - 검사한 이미지는 태그가 아니라 이미지 ID(`sha256:…`)로 실행한다. 검사와 실행 사이에 태그가 바뀌어도 검사한 이미지가 돈다.
@@ -638,6 +643,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | 호스트 포트 없음 | 에디터는 Docker를 통해 연결한다 |
 | 비밀값(토큰, 키)은 인자·환경변수·라벨·파일로 넘기지 않음 | 키는 확장 명령 인자로 메모리에서만 넘긴다. 실측(M8)에서 `docker inspect`, 환경변수, 로그, 볼륨 모두 0건 |
 | 감시 프로세스(`tini` 아래) | 작업 공간 확장이 UI 확장의 30초 핑마다 갱신하는 생존 파일이 290초 동안 갱신되지 않으면 컨테이너를 끝낸다. 또 0.2초마다 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다(아래 "컨테이너 안 편집기 설정") |
+| sbuild가 컨테이너에서 돌리는 명령(`docker exec`)과 감시 프로세스는 고정 `PATH`(`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`)와 빈 `LD_PRELOAD`·`LD_LIBRARY_PATH`·`LD_AUDIT`·`GCONV_PATH`로 돈다. 셸 스크립트는 `/bin/sh -c`로 부르고, 나머지(`timeout`, `rm`, 편집기 서버 CLI)는 셸 없이 부른다 | 이미지의 `ENV PATH`가 쓰기 가능한 폴더를 앞에 두거나 로더 변수를 정해도, 전달 정리·생존 확인·설정 쓰기·설치가 다른 `rm`·`grep`·`stat`을 쓰지 않게 한다(M13 설계 5.6). 값은 `container.ts`의 `FIXED_PATH`·`FIXED_EXEC_ENV`이고, `sbuild-watch`는 `set -eu` 바로 다음에 같은 값을 정한다. 편집기가 띄우는 에디터 서버와 언어 서버는 이미지의 환경 그대로다. `pnpm images:test` 항목 12가 `/tmp`에 심은 `grep`·`stat`으로 잰다 |
 
 ### 컨테이너 안 편집기 설정
 

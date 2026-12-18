@@ -379,6 +379,23 @@ export const ALIVE_TIMEOUT_SEC = 290;
 export const SETUP_ALIVE_SCRIPT = `touch ${ALIVE_FILE}`;
 
 /**
+ * The PATH sbuild's own commands in a container run with (M13 design 5.6, G2): what they run (rm, grep, stat, tr, the
+ * shell's tools) must not come from an image's `ENV PATH` or a tool planted in a writable folder. Standard folders
+ * only. `images/common/sbuild-watch` sets the same value (container.test.ts holds the two equal).
+ */
+export const FIXED_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
+
+/** Loader variables an image may set; emptied for sbuild's commands so no library is preloaded into them (A7). */
+const CLEARED_LOADER_ENV = ['LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'GCONV_PATH'] as const;
+
+/** `docker exec` options for every sbuild command in a container: the fixed PATH and empty loader variables. */
+export const FIXED_EXEC_ENV: readonly string[] = [
+  '-e',
+  `PATH=${FIXED_PATH}`,
+  ...CLEARED_LOADER_ENV.flatMap((name) => ['-e', `${name}=`]),
+];
+
+/**
  * Fixed `sh -c` script run after every attach (and again shortly after): removes what the container extension set
  * up from the host although the settings above say no. Measured in the M3-B final review: Cursor copied the git config
  * (with the e-mail address) and forwarded the host SSH agent on a profile's first session; VS Code forwarded the GPG
@@ -712,6 +729,113 @@ export interface ImageFacts {
   volumes: number;
   /** `Config.Env` entries starting with `SBUILD_`. */
   sbuildEnv: number;
+  /** `Config.OnBuild` triggers: a child build runs them (M13 design 5.5). */
+  onBuild: number;
+  /**
+   * The loader variables of `Config.Env`, set only when present. Judged on the host by `loaderEnvVerdict`; never logged
+   * (M13 design 5.6). A name given more than once (an image config can, a Dockerfile cannot) is combined so that every
+   * entry is judged: glibc's loader takes the last `LD_PRELOAD` and `LD_LIBRARY_PATH`, loads every `LD_AUDIT`, and
+   * `getenv` returns the first `GCONV_PATH` (Grok review).
+   */
+  loader: LoaderEnv;
+}
+
+export interface LoaderEnv {
+  preload?: string;
+  audit?: string;
+  gconv?: string;
+  libraryPath?: string;
+}
+
+const LOADER_ENV_NAMES: Record<string, keyof LoaderEnv> = {
+  LD_PRELOAD: 'preload',
+  LD_AUDIT: 'audit',
+  GCONV_PATH: 'gconv',
+  LD_LIBRARY_PATH: 'libraryPath',
+};
+
+/**
+ * Loader variables of `Config.Env` entries, each read up to its first NUL as `execve` passes it (a JSON string may
+ * hold U+0000; Cursor Security Agent). An entry without `=` is no variable the loader can read. Of repeated
+ * entries, `LD_PRELOAD`, `LD_AUDIT` and `GCONV_PATH` keep the first non-empty value, and `LD_LIBRARY_PATH` joins its
+ * non-empty values: the verdict then sees each.
+ */
+function loaderEnv(env: readonly unknown[]): LoaderEnv {
+  const loader: LoaderEnv = {};
+  for (const raw of env) {
+    if (typeof raw !== 'string') continue;
+    const nul = raw.indexOf('\0');
+    const entry = nul < 0 ? raw : raw.slice(0, nul);
+    const eq = entry.indexOf('=');
+    if (eq < 0) continue;
+    const name = entry.slice(0, eq);
+    if (!Object.hasOwn(LOADER_ENV_NAMES, name)) continue;
+    const field = LOADER_ENV_NAMES[name]!;
+    const value = entry.slice(eq + 1);
+    const before = loader[field];
+    if (before === undefined || before === '') loader[field] = value;
+    else if (field === 'libraryPath' && value !== '') loader[field] = `${before}:${value}`;
+  }
+  return loader;
+}
+
+/**
+ * Every place the editor container can write (M13 design 5.6): its tmpfs, its bind mounts, the dependency caches the
+ * start mounts, and the chosen target's `build.caches` and `writable` tmpfs. `/repo` and its `.git` mounts are
+ * read-only.
+ */
+export function editorWritablePaths(p: { devCaches: readonly DevCacheName[]; targetTmpfs: readonly string[] }): string[] {
+  return [
+    '/workspace',
+    '/root',
+    '/tmp',
+    '/run/sbuild',
+    '/drafts',
+    '/ignored',
+    '/outbox',
+    '/import',
+    ...p.devCaches.map(devCacheTarget),
+    ...p.targetTmpfs,
+  ];
+}
+
+/** Kernel file systems: their links (`/proc/self/root/workspace`, `/dev/fd`) are no image content (L5). */
+const NOT_IMAGE_CONTENT = ['/proc', '/dev', '/sys'];
+
+/** An absolute path's segments after folding `.` and `..` as text, as the kernel does when it opens the path. */
+function foldedSegments(path: string): string[] {
+  const out: string[] = [];
+  for (const segment of path.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') out.pop();
+    else out.push(segment);
+  }
+  return out;
+}
+
+/** `path` is `base` or under it, segment by segment (`/root` is not above `/rootfs`). */
+function atOrUnder(path: readonly string[], base: readonly string[]): boolean {
+  return base.length <= path.length && base.every((segment, i) => path[i] === segment);
+}
+
+/**
+ * The loader variables of an image whose `Config.Env` the watch's `/bin/sh` starts with, before it can clear them
+ * (M13 design 5.6, Bugbot). `LD_PRELOAD`, `LD_AUDIT` and `GCONV_PATH` must be empty. Every `LD_LIBRARY_PATH` entry
+ * (glibc splits on `:` and `;`) must be absolute, without the loader's `$` tokens (`$ORIGIN`, `$LIB`, `$PLATFORM`,
+ * which a textual fold cannot see), and, folded, neither at or under a writable place nor in a kernel file system.
+ * An empty entry is the working folder. An empty `LD_LIBRARY_PATH` is none.
+ */
+export function loaderEnvVerdict(loader: LoaderEnv, writable: readonly string[]): 'ok' | 'rejected' {
+  if ((loader.preload ?? '') !== '' || (loader.audit ?? '') !== '' || (loader.gconv ?? '') !== '') return 'rejected';
+  const libraryPath = loader.libraryPath ?? '';
+  if (libraryPath === '') return 'ok';
+  const refused = [...writable, ...NOT_IMAGE_CONTENT].map(foldedSegments);
+  for (const entry of libraryPath.split(/[:;]/)) {
+    if (!entry.startsWith('/') || entry.includes('$')) return 'rejected';
+    const folded = foldedSegments(entry);
+    if (refused.some((base) => atOrUnder(folded, base))) return 'rejected';
+  }
+  return 'ok';
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -724,7 +848,10 @@ export function parseLabels(config: Record<string, unknown>): { dev: boolean; la
   return { dev: labels[DEV_IMAGE_LABEL] === '1', lang: isBuiltinDevImage(lang) ? lang : undefined };
 }
 
-/** `docker image inspect --format '{{json .}}'`: only `Id`, `Config.Labels`, `Config.Volumes` and `Config.Env`. Malformed → undefined. */
+/**
+ * `docker image inspect --format '{{json .}}'`: only `Id`, `Config.Labels`, `Config.Volumes`, `Config.Env` and
+ * `Config.OnBuild`. Malformed → undefined.
+ */
 export function parseImageFacts(json: string): ImageFacts | undefined {
   let parsed: unknown;
   try {
@@ -737,17 +864,30 @@ export function parseImageFacts(json: string): ImageFacts | undefined {
   const labels = parseLabels(config);
   const volumes = config.Volumes ?? {};
   const env = config.Env ?? [];
-  if (labels === undefined || !isObject(volumes) || !Array.isArray(env)) return undefined;
+  const onBuild = config.OnBuild ?? [];
+  if (labels === undefined || !isObject(volumes) || !Array.isArray(env) || !Array.isArray(onBuild)) return undefined;
   return {
     id: parsed.Id,
     ...labels,
     volumes: Object.keys(volumes).length,
     sbuildEnv: env.filter((e) => typeof e !== 'string' || e.startsWith('SBUILD_')).length,
+    onBuild: onBuild.length,
+    loader: loaderEnv(env),
   };
 }
 
-export function customImageVerdict(f: ImageFacts | undefined): 'ok' | 'rejected' {
-  return f !== undefined && f.dev && f.lang !== undefined && f.volumes === 0 && f.sbuildEnv === 0 && IMAGE_ID.test(f.id)
+/**
+ * A custom image runs when it is a labelled dev image without volumes, `SBUILD_` variables, or loader variables that
+ * reach `writable` (`editorWritablePaths` of this start). Its parent's `ONBUILD` already ran when it was built.
+ */
+export function customImageVerdict(f: ImageFacts | undefined, writable: readonly string[]): 'ok' | 'rejected' {
+  return f !== undefined &&
+    f.dev &&
+    f.lang !== undefined &&
+    f.volumes === 0 &&
+    f.sbuildEnv === 0 &&
+    IMAGE_ID.test(f.id) &&
+    loaderEnvVerdict(f.loader, writable) === 'ok'
     ? 'ok'
     : 'rejected';
 }

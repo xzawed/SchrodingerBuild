@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,6 +6,7 @@ import { expect, test } from 'vitest';
 import { DEFAULT_IGNORED_MAX_BYTES, MAX_IGNORED_MAX_BYTES } from '@sbuild/ext-protocol';
 import {
   DataDirOverlapError,
+  FIXED_PATH,
   ImportPathError,
   UnsupportedDataPathError,
   UnsupportedRepoPathError,
@@ -20,6 +22,8 @@ import {
   containerNameFromAuthority,
   containersExtensionId,
   customImageVerdict,
+  editorWritablePaths,
+  loaderEnvVerdict,
   dockerRunFailureLog,
   editorKind,
   extensionInListing,
@@ -677,28 +681,32 @@ test('chooseDevImage: schrodinger.yml, then git config, then ask', () => {
 
 const ID = `sha256:${'0123456789abcdef'.repeat(4)}`;
 
-function inspected(over: { Id?: unknown; Labels?: unknown; Volumes?: unknown; Env?: unknown } = {}): string {
+function inspected(over: { Id?: unknown; Labels?: unknown; Volumes?: unknown; Env?: unknown; OnBuild?: unknown } = {}): string {
   return JSON.stringify({
     Id: 'Id' in over ? over.Id : ID,
     Config: {
       Labels: 'Labels' in over ? over.Labels : { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'go', other: 'x' },
       Volumes: 'Volumes' in over ? over.Volumes : null,
       Env: 'Env' in over ? over.Env : ['PATH=/usr/bin', 'HOME=/root'],
+      ...('OnBuild' in over ? { OnBuild: over.OnBuild } : {}),
     },
   });
 }
 
+/** What a custom image's editor container can write: no dev caches, no target. */
+const WRITABLE = editorWritablePaths({ devCaches: [], targetTmpfs: [] });
+
 test('parseImageFacts and customImageVerdict accept a labelled image without volumes or SBUILD_ env', () => {
-  expect(parseImageFacts(inspected())).toEqual({ id: ID, dev: true, lang: 'go', volumes: 0, sbuildEnv: 0 });
-  expect(customImageVerdict(parseImageFacts(inspected()))).toBe('ok');
+  expect(parseImageFacts(inspected())).toEqual({ id: ID, dev: true, lang: 'go', volumes: 0, sbuildEnv: 0, onBuild: 0, loader: {} });
+  expect(customImageVerdict(parseImageFacts(inspected()), WRITABLE)).toBe('ok');
   const python = parseImageFacts(inspected({ Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'python' } }));
-  expect(customImageVerdict(python)).toBe('ok');
+  expect(customImageVerdict(python, WRITABLE)).toBe('ok');
   // Docker leaves Volumes and Env out when the image declares none.
-  expect(customImageVerdict(parseImageFacts(JSON.stringify({ Id: ID, Config: { Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'go' } } })))).toBe('ok');
+  expect(customImageVerdict(parseImageFacts(JSON.stringify({ Id: ID, Config: { Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'go' } } })), WRITABLE)).toBe('ok');
 });
 
 test('customImageVerdict rejects missing labels, volumes, SBUILD_ env, a non-sha256 ID and broken JSON', () => {
-  const rejected = (json: string) => expect(customImageVerdict(parseImageFacts(json))).toBe('rejected');
+  const rejected = (json: string) => expect(customImageVerdict(parseImageFacts(json), WRITABLE)).toBe('rejected');
   rejected(inspected({ Labels: null }));
   rejected(inspected({ Labels: { 'io.sbuild.dev-image': '0', 'io.sbuild.lang': 'go' } }));
   rejected(inspected({ Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'cobol' } }));
@@ -713,7 +721,7 @@ test('customImageVerdict rejects missing labels, volumes, SBUILD_ env, a non-sha
   rejected('{not json');
   rejected('null');
   rejected(JSON.stringify({ Id: ID }));
-  expect(customImageVerdict(undefined)).toBe('rejected');
+  expect(customImageVerdict(undefined, WRITABLE)).toBe('rejected');
   expect(parseImageFacts(inspected({ Env: ['SBUILD_X=1', 'SBUILD_Y=2', 'XSBUILD_=3'] }))?.sbuildEnv).toBe(2);
   expect(parseImageFacts(inspected({ Volumes: { '/a': {}, '/b': {} } }))?.volumes).toBe(2);
 });
@@ -843,7 +851,7 @@ test('extensionInListing skips folders the server marked obsolete', () => {
 test('parseLabels accepts lang rust', () => {
   expect(parseLabels({ Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'rust' } })).toEqual({ dev: true, lang: 'rust' });
   const rust = parseImageFacts(inspected({ Labels: { 'io.sbuild.dev-image': '1', 'io.sbuild.lang': 'rust' } }));
-  expect(customImageVerdict(rust)).toBe('ok');
+  expect(customImageVerdict(rust, WRITABLE)).toBe('ok');
 });
 
 
@@ -1140,4 +1148,118 @@ test('localPortHostVerdict allows only the localhost default', () => {
   expect(localPortHostVerdict(undefined)).toBe('ok');
   expect(localPortHostVerdict('localhost')).toBe('ok');
   for (const v of ['allInterfaces', '', 'LOCALHOST', 42, null]) expect(localPortHostVerdict(v), String(v)).toBe('exposed');
+});
+
+// M13 design 5.5 (ONBUILD) and 5.6 (the watch's own loader): the facts carry how many ONBUILD triggers an image declares
+// and its loader variables, which are judged on the host and never leave it.
+test('image facts read OnBuild and the loader variables', () => {
+  expect(parseImageFacts(inspected({ OnBuild: ['RUN x'] }))?.onBuild).toBe(1);
+  expect(parseImageFacts(inspected({ OnBuild: ['RUN x', 'COPY . /x'] }))?.onBuild).toBe(2);
+  expect(parseImageFacts(inspected())?.onBuild).toBe(0);
+  expect(parseImageFacts(inspected({ OnBuild: null }))?.onBuild).toBe(0);
+  expect(parseImageFacts(inspected({ OnBuild: 'RUN x' }))).toBeUndefined();
+  expect(parseImageFacts(inspected({ OnBuild: { 0: 'RUN x' } }))).toBeUndefined();
+  const facts = parseImageFacts(
+    inspected({
+      Env: ['PATH=/usr/bin', 'LD_PRELOAD=/a.so', 'LD_PRELOAD=/x', 'LD_AUDIT=a', 'GCONV_PATH=/g', 'LD_LIBRARY_PATH=/usr/local/lib', 'LD_LIBRARY_PATHX=/root'],
+    }),
+  );
+  expect(facts?.loader).toEqual({ preload: '/a.so', audit: 'a', gconv: '/g', libraryPath: '/usr/local/lib' });
+  // Repeated names: every entry is judged (an empty later entry hides nothing).
+  const repeated = (...env: string[]) => loaderEnvVerdict(parseImageFacts(inspected({ Env: env }))!.loader, WRITABLE);
+  expect(repeated('LD_AUDIT=/root/a.so', 'LD_AUDIT=')).toBe('rejected');
+  expect(repeated('GCONV_PATH=', 'GCONV_PATH=/root/g')).toBe('rejected');
+  expect(repeated('LD_PRELOAD=/x.so', 'LD_PRELOAD=')).toBe('rejected');
+  expect(repeated('LD_LIBRARY_PATH=/root/lib', 'LD_LIBRARY_PATH=/usr/lib')).toBe('rejected');
+  expect(repeated('LD_LIBRARY_PATH=/usr/lib', 'LD_LIBRARY_PATH=/root/lib')).toBe('rejected');
+  expect(repeated('LD_LIBRARY_PATH=/usr/lib', 'LD_LIBRARY_PATH=', 'LD_LIBRARY_PATH=/opt/x/lib')).toBe('ok');
+  expect(repeated('LD_AUDIT=', 'LD_AUDIT=')).toBe('ok');
+  // execve passes each entry up to its first NUL: the loader sees "/usr/local/lib:/workspace".
+  expect(repeated('LD_LIBRARY_PATH=/usr/local/lib:/workspace\u0000x')).toBe('rejected');
+  expect(repeated('LD_LIBRARY_PATH=/root\u0000/lib')).toBe('rejected');
+  expect(parseImageFacts(inspected({ Env: ['LD_PRELOAD\u0000=/x.so'] }))?.loader).toEqual({});
+  expect(parseImageFacts(inspected({ Env: ['LD_AUDIT=\u0000/root/a.so'] }))?.loader).toEqual({ audit: '' });
+  // An entry without "=" is not a variable the loader can read.
+  expect(parseImageFacts(inspected({ Env: ['LD_PRELOAD'] }))?.loader).toEqual({});
+  expect(parseImageFacts(inspected({ Env: ['LD_PRELOAD='] }))?.loader).toEqual({ preload: '' });
+});
+
+test('editorWritablePaths lists every place the editor container can write', () => {
+  expect(editorWritablePaths({ devCaches: ['pip'], targetTmpfs: ['/cache/deps'] })).toEqual([
+    '/workspace',
+    '/root',
+    '/tmp',
+    '/run/sbuild',
+    '/drafts',
+    '/ignored',
+    '/outbox',
+    '/import',
+    devCacheTarget('pip'),
+    '/cache/deps',
+  ]);
+});
+
+test('loader verdict', () => {
+  const writable = editorWritablePaths({ devCaches: ['pip'], targetTmpfs: ['/cache/deps'] });
+  const verdict = (loader: Parameters<typeof loaderEnvVerdict>[0]) => loaderEnvVerdict(loader, writable);
+  for (const loader of [{ preload: '/usr/lib/x.so' }, { audit: 'a' }, { gconv: '/usr/lib/gconv' }]) {
+    expect(verdict(loader), JSON.stringify(loader)).toBe('rejected');
+  }
+  for (const libraryPath of [
+    '/root/lib',
+    '/usr/../root/lib',
+    '/usr/lib/./../../workspace',
+    '/workspace',
+    '/cache/deps/lib',
+    `${devCacheTarget('pip')}/x`,
+    'lib',
+    '/usr/local/lib::/usr/lib',
+    ':/usr/lib',
+    // glibc also splits on ";" (ld.so(8)), so this names /root/lib.
+    '/usr/lib;/root/lib',
+    '/usr/lib;',
+    // The loader expands $ORIGIN, $LIB and $PLATFORM, which the textual fold cannot see.
+    '/usr/$LIB',
+    '/opt/${ORIGIN}/../x',
+    // Kernel links, not image content: /proc/self/root/workspace is /workspace.
+    '/proc/self/root/workspace/lib',
+    '/proc',
+    '/dev/shm',
+    '/sys/x',
+  ]) {
+    expect(verdict({ libraryPath }), libraryPath).toBe('rejected');
+  }
+  expect(verdict({})).toBe('ok');
+  expect(verdict({ preload: '', gconv: '', audit: '' })).toBe('ok');
+  expect(verdict({ libraryPath: '' })).toBe('ok');
+  for (const libraryPath of ['/usr/local/lib:/opt/x/lib', '/rootfs/lib', '/usr/lib/../local/lib', '/tmpx', '/run/sbuildx/lib', '/usr/lib;/opt/x/lib']) {
+    expect(verdict({ libraryPath }), libraryPath).toBe('ok');
+  }
+});
+
+test('a trailing colon in LD_LIBRARY_PATH is rejected', () => {
+  expect(loaderEnvVerdict({ libraryPath: '/usr/local/lib:' }, WRITABLE)).toBe('rejected');
+});
+
+test('custom image verdict needs a clean loader', () => {
+  expect(customImageVerdict(parseImageFacts(inspected({ Env: ['PATH=/usr/bin', 'LD_LIBRARY_PATH=/root/lib'] })), WRITABLE)).toBe('rejected');
+  expect(customImageVerdict(parseImageFacts(inspected({ Env: ['LD_PRELOAD=/usr/lib/x.so'] })), WRITABLE)).toBe('rejected');
+  expect(customImageVerdict(parseImageFacts(inspected({ Env: ['LD_LIBRARY_PATH=/usr/local/lib'] })), WRITABLE)).toBe('ok');
+  // The caches the start mounts are writable too.
+  const pip = editorWritablePaths({ devCaches: ['pip'], targetTmpfs: [] });
+  const underPip = parseImageFacts(inspected({ Env: [`LD_LIBRARY_PATH=${devCacheTarget('pip')}`] }));
+  expect(customImageVerdict(underPip, pip)).toBe('rejected');
+  // A parent's ONBUILD already ran when the custom image was built; it is not judged here.
+  expect(customImageVerdict(parseImageFacts(inspected({ OnBuild: ['RUN x'] })), WRITABLE)).toBe('ok');
+});
+
+// The watchdog runs for the container's whole life: its tools (date, stat, rm, sleep) must not come from an image's
+// ENV PATH or loader variables (M13 design 5.6, A7). The value is the extension's FIXED_PATH.
+test('sbuild-watch sets the fixed environment first', () => {
+  const lines = readFileSync(join(__dirname, '..', '..', '..', 'images', 'common', 'sbuild-watch'), 'utf8').split(/\r?\n/);
+  expect(lines[0]).toBe('#!/bin/sh');
+  const commands = lines.filter((l) => l.trim() !== '' && !l.trimStart().startsWith('#'));
+  const at = commands.indexOf('set -eu');
+  expect(at).toBeGreaterThanOrEqual(0);
+  expect(commands.slice(at + 1, at + 4)).toEqual([`PATH=${FIXED_PATH}`, 'export PATH', 'unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT GCONV_PATH']);
 });

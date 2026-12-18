@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { ALIVE_FILE, isImageRef, type DevCacheName } from '@sbuild/ext-protocol';
 import {
   DEV_IMAGE_LABEL,
+  FIXED_EXEC_ENV,
   devCacheVolume,
   devCacheVolumeAfterCreate,
   devImageBuildArgs,
@@ -14,7 +15,8 @@ import {
 import { parseLiveness, type Liveness } from './leftover.js';
 
 // Every call is `execFile('docker', [...])`: an argument array, never a shell string. The only
-// shell is `sh -c` inside the container, with a fixed script and the data on stdin.
+// shell is `/bin/sh -c` inside the container, with a fixed script and the data on stdin. Every `docker exec` carries
+// FIXED_EXEC_ENV (M13 design 5.6).
 
 export interface DockerResult {
   /** Exit code; -1 when docker could not be started or was killed. */
@@ -204,13 +206,28 @@ export async function containerRunning(name: string): Promise<boolean | undefine
 }
 
 const LIVENESS_TIMEOUT_MS = 10_000;
-// Both values come from the container's clock; `script` is a fixed string.
-const LIVENESS_SCRIPT = `date +%s; stat -c %Y ${ALIVE_FILE} 2>/dev/null || echo -`;
+// Both values come from the container's clock; `script` is a fixed string. Exported for images/test-images.mjs.
+export const LIVENESS_SCRIPT = `date +%s; stat -c %Y ${ALIVE_FILE} 2>/dev/null || echo -`;
+
+/** `docker exec` of the liveness script, with the fixed environment. */
+export function livenessExecArgs(name: string): string[] {
+  return ['exec', ...FIXED_EXEC_ENV, checkName(name), '/bin/sh', '-c', LIVENESS_SCRIPT];
+}
+
+/** `docker exec -i` of a fixed `/bin/sh -c` script, with the fixed environment. */
+export function execScriptArgs(name: string, script: string): string[] {
+  return ['exec', '-i', ...FIXED_EXEC_ENV, checkName(name), '/bin/sh', '-c', script];
+}
+
+/** `docker exec` of an argument list, with the fixed environment. */
+export function execArgsArgs(name: string, args: readonly string[]): string[] {
+  return ['exec', ...FIXED_EXEC_ENV, checkName(name), ...args];
+}
 
 /** How long ago the alive file moved and the container started; undefined when docker cannot say. */
 export async function containerLiveness(name: string): Promise<Liveness | undefined> {
   const [exec, inspect] = await Promise.all([
-    docker(['exec', checkName(name), 'sh', '-c', LIVENESS_SCRIPT], { timeoutMs: LIVENESS_TIMEOUT_MS }),
+    docker(livenessExecArgs(name), { timeoutMs: LIVENESS_TIMEOUT_MS }),
     docker(['inspect', '-f', '{{.State.StartedAt}}', checkName(name)], { timeoutMs: LIVENESS_TIMEOUT_MS }),
   ]);
   if (exec.code !== 0 || inspect.code !== 0) return undefined;
@@ -225,11 +242,11 @@ export async function removeContainer(name: string, timeoutMs = QUICK_TIMEOUT_MS
   return (await docker(['rm', '-f', checkName(name)], { timeoutMs })).code === 0;
 }
 
-/** `docker exec -i <name> sh -c <script>` with `input` on stdin. `script` must be a fixed string. */
+/** `docker exec -i <name> /bin/sh -c <script>` with `input` on stdin. `script` must be a fixed string. */
 export function execScript(name: string, script: string, input?: Buffer | string, timeoutMs = 60_000): Promise<DockerResult> {
-  return docker(['exec', '-i', checkName(name), 'sh', '-c', script], { input, timeoutMs });
+  return docker(execScriptArgs(name, script), { input, timeoutMs });
 }
 
 export function execArgs(name: string, args: string[], timeoutMs = 300_000): Promise<DockerResult> {
-  return docker(['exec', checkName(name), ...args], { timeoutMs });
+  return docker(execArgsArgs(name, args), { timeoutMs });
 }
