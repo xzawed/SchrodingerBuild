@@ -238,6 +238,14 @@ targets:
     expect(devTargetStopText('devTargetBuildFailed', { proxy: true })).toContain('sbuild build는 sbuild.containerProxy를 쓰지 않아');
     expect(devTargetStopText('devTargetBuildFailed', { proxy: true }).endsWith(OPEN_TO_FIX)).toBe(true);
     expect(devTargetStopText('devTargetOverlayFailed', { proxy: true })).not.toContain('sbuild.containerProxy');
+    // Docker could not confirm an image: no build failed, so no pointer to sbuild build or the proxy.
+    expect(devTargetStopText('devTargetBuildFailed', { unverified: true, proxy: true })).toBe(
+      `Docker에서 대상 환경 이미지를 확인하지 못해 대상 환경으로 시작하지 않습니다. ${OPEN_TO_FIX}`,
+    );
+    expect(devTargetStopText('devTargetOverlayFailed', { unverified: true })).toBe(
+      `Docker에서 대상 환경 위에 얹은 개발 컨테이너 층을 확인하지 못해 대상 환경으로 시작하지 않습니다. ${OPEN_TO_FIX}`,
+    );
+    expect(devTargetStopText('devTargetRejected', { unverified: true })).toBe(devTargetStopText('devTargetRejected'));
   });
 
   test('the language stop names the built-in languages', () => {

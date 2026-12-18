@@ -654,7 +654,7 @@ function startNotice(ctx: UiContext, notice: StartNotice, read: HostConfigRead, 
 async function stopChoice(
   ctx: UiContext,
   id: StopTextId,
-  p: { at?: string; codes?: ProbeCode[]; proxy?: boolean; field?: Extract<HostConfigRead, { kind: 'invalid' }>['field'] },
+  p: { at?: string; codes?: ProbeCode[]; proxy?: boolean; unverified?: boolean; field?: Extract<HostConfigRead, { kind: 'invalid' }>['field'] },
 ): Promise<boolean> {
   const button = BUTTONS[id].open;
   const answer = await ctx.prompts.message(id, 'error', PREFIX + devTargetStopText(id, p), { modal: true }, button);
@@ -837,7 +837,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
     ctx.log(image.kind === 'builtin' ? `dev image: built-in ${image.lang}` : image.kind === 'target' ? 'dev image: target image' : 'dev image: custom image');
 
     // 8. Docker
-    let targetStopped: { id: StopTextId; at?: string; codes?: ProbeCode[] } | undefined;
+    let targetStopped: { id: StopTextId; at?: string; codes?: ProbeCode[]; unverified?: true } | undefined;
     let targetTmpfs: string[] = [];
     const started = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: `${PREFIX}개발 컨테이너 준비`, cancellable: target !== undefined },
@@ -873,7 +873,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
             );
             if (prepared.kind === 'stop') {
               ctx.log(`target image stopped: ${prepared.id} (${prepared.reason})`);
-              targetStopped = { id: prepared.id, at: prepared.at, codes: prepared.codes };
+              targetStopped = { id: prepared.id, at: prepared.at, codes: prepared.codes, unverified: prepared.unverified };
               return false;
             }
             ctx.log(`target image: env built ${prepared.envBuilt}, overlay built ${prepared.overlayBuilt}, tmpfs ${prepared.tmpfs.length}`);

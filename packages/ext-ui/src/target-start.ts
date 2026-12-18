@@ -35,10 +35,13 @@ export type TargetStep = 'env' | 'overlay' | 'probe';
 export type TargetImage =
   /** `image` is the overlay's ID: the container runs what was checked, not a tag that could move. */
   | { kind: 'ok'; image: string; tmpfs: string[]; envBuilt: boolean; overlayBuilt: boolean }
-  /** `reason` is a fixed word for the log. */
-  | { kind: 'stop'; id: DevTargetStop; at?: string; codes?: ProbeCode[]; reason: string };
+  /**
+   * `reason` is a fixed word for the log. `unverified`: docker could not confirm an image (no facts, another ID or
+   * language), which is neither a failed build nor the image's declarations.
+   */
+  | { kind: 'stop'; id: DevTargetStop; at?: string; codes?: ProbeCode[]; unverified?: true; reason: string };
 
-const stop = (id: DevTargetStop, reason: string, more: { at?: string; codes?: ProbeCode[] } = {}): TargetImage => ({
+const stop = (id: DevTargetStop, reason: string, more: { at?: string; codes?: ProbeCode[]; unverified?: true } = {}): TargetImage => ({
   kind: 'stop',
   id,
   reason,
@@ -49,7 +52,8 @@ const stop = (id: DevTargetStop, reason: string, more: { at?: string; codes?: Pr
  * Design 5.3 step 4 in its order. The tmpfs plan first (no docker for a clash). The env image's ONBUILD triggers stop
  * before the overlay build, which would run them. An overlay tag already there is used only on the checked env
  * layers, by its ID, and removed otherwise. The probe gets every path, those that get no tmpfs too: a link or hidden
- * content there matters as much. The overlay's facts are judged with the tmpfs paths writable.
+ * content there matters as much. The overlay's facts are judged with the tmpfs paths writable. A cancel is seen after
+ * every step from the overlay on, so a canceled start runs no container; a probe already running ends first (60 s).
  */
 export async function prepareTargetImage(
   deps: TargetImageDeps,
@@ -75,11 +79,13 @@ export async function prepareTargetImage(
   const env = await deps.buildEnv({ projectId: p.projectId, dockerfile: p.dockerfile, proxy: p.proxy, signal: p.signal });
   if (env.kind !== 'ok') return stop('devTargetBuildFailed', `env ${env.kind}`);
   const envFacts = await deps.facts(env.id);
-  if (envFacts === undefined || envFacts.id !== env.id) return stop('devTargetBuildFailed', 'env inspect failed');
+  if (envFacts === undefined || envFacts.id !== env.id) return stop('devTargetBuildFailed', 'env unverified', { unverified: true });
   if (envFacts.onBuild > 0) return stop('devTargetRejected', 'env onbuild');
 
   p.step('overlay');
-  if (p.signal.aborted) return stop('devTargetOverlayFailed', 'overlay canceled');
+  const canceled = () => (p.signal.aborted ? stop('devTargetOverlayFailed', 'canceled') : undefined);
+  const before = canceled();
+  if (before !== undefined) return before;
   const tag = overlayTag(p.projectId, env.id, p.lang, await deps.recipeHash());
   let overlay = await deps.imageId(tag);
   const overlayBuilt = overlay === undefined;
@@ -102,6 +108,8 @@ export async function prepareTargetImage(
     overlay = built.id;
   }
 
+  const afterOverlay = canceled();
+  if (afterOverlay !== undefined) return afterOverlay;
   p.step('probe');
   const probe = await deps.runProbe({
     name: probeName(p.cloneId),
@@ -110,6 +118,8 @@ export async function prepareTargetImage(
     seccompProfile: p.seccompProfile,
     paths: [...caches, ...writable],
   });
+  const afterProbe = canceled();
+  if (afterProbe !== undefined) return afterProbe;
   if (probe.kind === 'failed') return stop('devTargetUnsupported', 'probe failed', { codes: [] });
   if (probe.kind === 'stop') {
     const s = probeStop(probe.codes, { caches: caches.length, writable: writable.length });
@@ -119,9 +129,10 @@ export async function prepareTargetImage(
   }
 
   const facts = await deps.facts(overlay);
+  const afterFacts = canceled();
+  if (afterFacts !== undefined) return afterFacts;
+  if (facts === undefined || facts.id !== overlay || facts.lang !== p.lang) return stop('devTargetOverlayFailed', 'overlay unverified', { unverified: true });
   const writableNow = editorWritablePaths({ devCaches: p.devCaches, targetTmpfs: tmpfs.tmpfs });
-  if (facts === undefined || facts.id !== overlay || facts.lang !== p.lang || customImageVerdict(facts, writableNow) !== 'ok') {
-    return stop('devTargetRejected', facts === undefined ? 'overlay inspect failed' : 'overlay rejected');
-  }
+  if (customImageVerdict(facts, writableNow) !== 'ok') return stop('devTargetRejected', 'overlay rejected');
   return { kind: 'ok', image: facts.id, tmpfs: tmpfs.tmpfs, envBuilt: env.built, overlayBuilt };
 }
