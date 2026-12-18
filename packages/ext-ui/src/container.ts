@@ -674,7 +674,7 @@ export function runArgs(p: {
     'run',
     '-d',
     ...flags,
-    ...targetTmpfs.flatMap((path) => ['--tmpfs', `${path}:exec,size=${TARGET_TMPFS_SIZE}`]),
+    ...targetTmpfs.flatMap((path) => ['--tmpfs', `${path}:${TARGET_TMPFS_FLAG}`]),
     '--security-opt',
     `seccomp=${profile}`,
     '--entrypoint',
@@ -788,7 +788,7 @@ function loaderEnv(env: readonly unknown[]): LoaderEnv {
 }
 
 /** A target tmpfs is a limit, not a reservation, like /root's (M13 design 5.7). */
-export const TARGET_TMPFS_SIZE = '2g';
+export const TARGET_TMPFS_FLAG = 'exec,size=2g';
 
 /** The editor container's own mounts (M13 design 5.7). `dev.caches` paths join them. */
 const EDITOR_MOUNTS = ['/workspace', REPO_ROOT, DRAFTS_ROOT, IGNORED_ROOT, OUTBOX_ROOT, IMPORT_ROOT, '/run/sbuild', '/root/.cursor-server', '/root/.vscode-server'];
