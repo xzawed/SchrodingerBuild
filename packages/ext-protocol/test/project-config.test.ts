@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import {
+  DEV_TARGET_NAME,
   MAX_PROJECT_CONFIG_BYTES,
   ProjectConfigError,
   isImageRef,
@@ -19,7 +20,7 @@ function fieldOf(text: string): string | undefined {
 
 test('an empty file or comments only give the defaults', () => {
   for (const text of ['', '# just a comment\n', '\n\n']) {
-    expect(parseProjectConfig(text)).toEqual({ ignoredExclude: [], unknownKeys: 0 });
+    expect(parseProjectConfig(text)).toEqual({ ignoredExclude: [], unknownKeys: 0, devTargetDeclared: false });
   }
 });
 
@@ -85,7 +86,7 @@ test('ignoredVault must be a mapping', () => {
 
 test('unknown keys are counted, never named', () => {
   const config = parseProjectConfig('foo: 1\nignoredVault: { exclude: [], bar: 2 }\n');
-  expect(config).toEqual({ ignoredExclude: [], unknownKeys: 2 });
+  expect(config).toEqual({ ignoredExclude: [], unknownKeys: 2, devTargetDeclared: false });
   expect(JSON.stringify(config)).not.toContain('foo');
   expect(JSON.stringify(config)).not.toContain('bar');
 });
@@ -129,6 +130,7 @@ test('the editor parser skips targets without counting or validating them', () =
     devImage: { kind: 'builtin', lang: 'go' },
     ignoredExclude: [],
     unknownKeys: 0,
+    devTargetDeclared: false,
   });
 });
 
@@ -230,4 +232,98 @@ test('an empty dev section and null values are absent', () => {
   const nulls = parseProjectConfig('dev:\n  memory: null\n  caches: []\n');
   expect(nulls.dev).toEqual({ caches: [] });
   expect(nulls.devError).toBeUndefined();
+});
+
+const GIB4 = 4 * 1024 ** 3;
+
+/** The ProjectConfigError the text throws, or undefined. */
+function errorOf(text: string): ProjectConfigError | undefined {
+  try {
+    parseProjectConfig(text);
+  } catch (err) {
+    expect(err).toBeInstanceOf(ProjectConfigError);
+    return err as ProjectConfigError;
+  }
+  return undefined;
+}
+
+test('dev.target is read with dev', () => {
+  const config = parseProjectConfig('devImage: cpp\ndev:\n  target: api\n  memory: 4g\n');
+  expect(config.dev).toEqual({ target: 'api', memoryBytes: GIB4, caches: [] });
+  expect(config.devError).toBeUndefined();
+  expect(config.devTargetDeclared).toBe(true);
+});
+
+test('an invalid dev.target name is a dev error with the target declared', () => {
+  // null is a declared target with no name: it stops like a bad name instead of meaning "no target" (design 5.2, G3).
+  for (const value of ['API', '-api', 'a'.repeat(33), '1', '[api]', 'null', '""']) {
+    const config = parseProjectConfig(`dev:\n  target: ${value}\n  memory: 4g\n  caches: [pip]\n`);
+    expect(config.devError, value).toBe('dev.target');
+    expect(config.devTargetDeclared, value).toBe(true);
+    // The other dev values are used only when they are valid (design 5.2).
+    expect(config.dev, value).toEqual({ memoryBytes: GIB4, caches: ['pip'] });
+  }
+  // Upper bound of the rule: 32 characters is a name.
+  expect(parseProjectConfig(`dev:\n  target: ${'a'.repeat(32)}\n`).dev).toEqual({ target: 'a'.repeat(32), caches: [] });
+});
+
+test('other dev errors keep the target declared', () => {
+  const memory = parseProjectConfig('dev:\n  target: api\n  memory: lots\n');
+  expect(memory.devError).toBe('dev.memory');
+  expect(memory.devTargetDeclared).toBe(true);
+  expect(memory.dev).toBeUndefined();
+  const typo = parseProjectConfig('dev:\n  target: api\n  trget: x\n');
+  expect(typo.devError).toBe('dev');
+  expect(typo.devTargetDeclared).toBe(true);
+  expect(typo.dev).toBeUndefined();
+  // A bad name and another bad value: dev is dropped as a whole.
+  const both = parseProjectConfig('dev:\n  target: API\n  caches: [npm]\n');
+  expect(both.devError).toBe('dev.caches');
+  expect(both.devTargetDeclared).toBe(true);
+  expect(both.dev).toBeUndefined();
+});
+
+test('no target, no declaration', () => {
+  const typo = parseProjectConfig('dev:\n  trget: api\n');
+  expect(typo.devError).toBe('dev');
+  expect(typo.devTargetDeclared).toBe(false);
+  const list = parseProjectConfig('dev: [target]\n');
+  expect(list.devError).toBe('dev');
+  expect(list.devTargetDeclared).toBe(false);
+  expect(parseProjectConfig('devImage: go\n').devTargetDeclared).toBe(false);
+  expect(parseProjectConfig('dev:\n  memory: 4g\n').devTargetDeclared).toBe(false);
+});
+
+test('file-level errors carry the declaration only after the root was read', () => {
+  const declared: Array<[string, string]> = [
+    ["devImage: 'Bad Ref'\n", 'devImage'],
+    ['ignoredVault: { exclude: 3 }\n', 'ignoredVault.exclude'],
+    ['ignoredVault: []\n', 'ignoredVault'],
+  ];
+  for (const [line, field] of declared) {
+    // dev before and after the bad key: the declaration does not depend on key order.
+    for (const text of [`${line}dev: { target: api }\n`, `dev: { target: api }\n${line}`]) {
+      const err = errorOf(text);
+      expect(err?.field, text).toBe(field);
+      expect(err?.devTargetDeclared, text).toBe(true);
+    }
+    const plain = errorOf(line);
+    expect(plain?.field, line).toBe(field);
+    expect(plain?.devTargetDeclared, line).toBe(false);
+  }
+  const unread = [
+    'dev: { target: api\n',
+    '- dev\n- target\n',
+    `dev: { target: api }\n# ${'x'.repeat(MAX_PROJECT_CONFIG_BYTES)}\n`,
+  ];
+  for (const text of unread) {
+    const err = errorOf(text);
+    expect(err, text.slice(0, 30)).toBeDefined();
+    expect(err?.devTargetDeclared, text.slice(0, 30)).toBe(false);
+  }
+});
+
+test('DEV_TARGET_NAME is the target name rule', () => {
+  for (const name of ['api', 'a', '0', 'web-2', 'a'.repeat(32)]) expect(DEV_TARGET_NAME.test(name), name).toBe(true);
+  for (const name of ['', 'API', '-api', 'a_b', 'a.b', 'a'.repeat(33), ' api']) expect(DEV_TARGET_NAME.test(name), name).toBe(false);
 });
