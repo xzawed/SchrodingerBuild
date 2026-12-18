@@ -147,7 +147,9 @@ test('each failing step stops with its notice', async () => {
   const cases: Array<[Parameters<typeof fake>[0], string, Record<string, unknown>?]> = [
     [{ env: { kind: 'failed' } }, 'devTargetBuildFailed'],
     [{ env: { kind: 'canceled' } }, 'devTargetBuildFailed'],
-    [{ envFacts: undefined }, 'devTargetBuildFailed'],
+    // Docker could not confirm the image: not a build failure, and no pointer to sbuild build.
+    [{ envFacts: undefined }, 'devTargetBuildFailed', { unverified: true }],
+    [{ envFacts: facts({ id: OVERLAY_ID, dev: false, lang: undefined }) }, 'devTargetBuildFailed', { unverified: true }],
     [{ envFacts: facts({ id: ENV_ID, onBuild: 1 }) }, 'devTargetRejected'],
     [{ overlay: { kind: 'failed' } }, 'devTargetOverlayFailed'],
     [{ overlay: { kind: 'canceled' } }, 'devTargetOverlayFailed'],
@@ -155,10 +157,11 @@ test('each failing step stops with its notice', async () => {
     [{ probe: { kind: 'stop', codes: ['musl', 'missing:bash'] } }, 'devTargetUnsupported', { codes: ['musl', 'missing:bash'] }],
     [{ probe: { kind: 'stop', codes: ['hidden:2'] } }, 'devTargetHiddenContent', { at: 'build.writable[0]' }],
     [{ probe: { kind: 'stop', codes: ['hidden:0', 'link:1'] } }, 'devTargetMountClash', { at: 'build.caches[1]' }],
-    [{ overlayFacts: undefined }, 'devTargetRejected'],
+    // The overlay could not be confirmed: not the image's declarations, which only the verdict judges.
+    [{ overlayFacts: undefined }, 'devTargetOverlayFailed', { unverified: true }],
+    [{ overlayFacts: facts({ lang: 'rust' }) }, 'devTargetOverlayFailed', { unverified: true }],
+    [{ overlayFacts: facts({ id: ENV_ID }) }, 'devTargetOverlayFailed', { unverified: true }],
     [{ overlayFacts: facts({ volumes: 1 }) }, 'devTargetRejected'],
-    [{ overlayFacts: facts({ lang: 'rust' }) }, 'devTargetRejected'],
-    [{ overlayFacts: facts({ id: ENV_ID }) }, 'devTargetRejected'],
     // A loader path into a tmpfs the target gets is writable in the editor container.
     [{ overlayFacts: facts({ loader: { libraryPath: '/out/tmp/lib' } }) }, 'devTargetRejected'],
   ];
@@ -166,6 +169,7 @@ test('each failing step stops with its notice', async () => {
     const f = fake(o);
     const r = await run(f).result;
     expect(r).toMatchObject({ kind: 'stop', id, ...(more ?? {}) });
+    if (more?.unverified === undefined) expect(r).not.toHaveProperty('unverified');
     // The log reason names no path and no Dockerfile text.
     if (r.kind === 'stop') expect(r.reason).not.toMatch(/\/|CANARY/);
   }
@@ -184,4 +188,28 @@ test('a canceled start builds no overlay', async () => {
   };
   expect(await run(f, undefined, controller.signal).result).toMatchObject({ kind: 'stop', id: 'devTargetOverlayFailed' });
   expect(f.calls).not.toContain('buildOverlay');
+});
+
+test('a cancel after the overlay build starts no container', async () => {
+  // Canceled while the existing overlay is checked, during the probe, or while the overlay's facts are read.
+  const during = (step: 'overlayOnEnv' | 'runProbe' | 'facts') => {
+    const controller = new AbortController();
+    const f = fake({ existing: OVERLAY_ID });
+    const inner = f.deps[step] as (...a: never[]) => Promise<unknown>;
+    (f.deps as unknown as Record<string, unknown>)[step] = async (...a: never[]) => {
+      const r = await inner(...a);
+      if (step !== 'facts' || a[0] === (OVERLAY_ID as never)) controller.abort();
+      return r;
+    };
+    return { f, signal: controller.signal };
+  };
+  for (const [step, last] of [
+    ['overlayOnEnv', 'overlayOnEnv'],
+    ['runProbe', 'runProbe'],
+    ['facts', 'facts overlay'],
+  ] as const) {
+    const { f, signal } = during(step);
+    expect(await run(f, undefined, signal).result, step).toMatchObject({ kind: 'stop', id: 'devTargetOverlayFailed', reason: 'canceled' });
+    expect(f.calls.at(-1), step).toBe(last);
+  }
 });

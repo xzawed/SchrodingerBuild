@@ -28,7 +28,7 @@ const KEY_AT = /^build\.(?:caches|writable)\[\d{1,2}\]$/;
 
 export function devTargetStopText(
   id: StopTextId,
-  p: { at?: string; codes?: readonly ProbeCode[]; proxy?: boolean; field?: ProjectConfigField } = {},
+  p: { at?: string; codes?: readonly ProbeCode[]; proxy?: boolean; unverified?: boolean; field?: ProjectConfigField } = {},
 ): string {
   switch (id) {
     case 'projectConfigUnreadable':
@@ -41,7 +41,7 @@ export function devTargetStopText(
   }
 }
 
-function targetText(id: DevTargetStop, p: { at?: string; codes?: readonly ProbeCode[]; proxy?: boolean }): string {
+function targetText(id: DevTargetStop, p: { at?: string; codes?: readonly ProbeCode[]; proxy?: boolean; unverified?: boolean }): string {
   const place = p.at !== undefined && KEY_AT.test(p.at) ? `대상의 ${p.at} 경로` : '대상의 한 경로';
   switch (id) {
     case 'devTargetConfigInvalid':
@@ -51,6 +51,8 @@ function targetText(id: DevTargetStop, p: { at?: string; codes?: readonly ProbeC
     case 'devTargetDockerfileUnreadable':
       return '대상의 빌드 Dockerfile을 읽지 못해 대상 환경으로 시작하지 않습니다.';
     case 'devTargetBuildFailed':
+      // Docker could not confirm the image it has: no build failed, so sbuild build would show nothing.
+      if (p.unverified === true) return 'Docker에서 대상 환경 이미지를 확인하지 못해 대상 환경으로 시작하지 않습니다.';
       return (
         '대상 환경 이미지를 만들지 못했습니다. 터미널에서 sbuild build를 실행하면 같은 Dockerfile의 빌드 출력을 볼 수 있습니다.' +
         (p.proxy === true
@@ -58,7 +60,9 @@ function targetText(id: DevTargetStop, p: { at?: string; codes?: readonly ProbeC
           : '')
       );
     case 'devTargetOverlayFailed':
-      return '대상 환경 위에 개발 컨테이너 층을 얹지 못했습니다.';
+      return p.unverified === true
+        ? 'Docker에서 대상 환경 위에 얹은 개발 컨테이너 층을 확인하지 못해 대상 환경으로 시작하지 않습니다.'
+        : '대상 환경 위에 개발 컨테이너 층을 얹지 못했습니다.';
     case 'devTargetUnsupported': {
       // Fixed descriptions only; a code without one (hidden, link, anything else) is left out rather than shown.
       const codes = (p.codes ?? []).filter((c) => {

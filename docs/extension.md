@@ -467,8 +467,8 @@ UI 확장 로그에는 단계, 이유 코드(예: `probe musl`), tmpfs 개수만
 | `devTargetConfigInvalid` | `dev.target`이 있는데 파일, `dev`, 고른 대상이 올바르지 않거나 대상이 없음. 터미널의 `sbuild build`로 `targets`를 확인할 수 있다 |
 | `devTargetNeedsLanguage` | `devImage`가 이미지 참조이거나 없음 |
 | `devTargetDockerfileUnreadable` | 빌드 Dockerfile이 없거나 풀리지 않거나 1 MiB를 넘음 |
-| `devTargetBuildFailed` | 환경 이미지 빌드의 실패, 시간 초과, 취소. 터미널에서 `sbuild build`를 실행하면 같은 Dockerfile의 빌드 출력을 볼 수 있다. `sbuild.containerProxy`가 있으면, `sbuild build`는 그 설정을 쓰지 않아 다른 까닭으로 실패할 수 있다고 덧붙인다 |
-| `devTargetOverlayFailed` | 덧층 빌드의 실패, 시간 초과, 취소, 확인한 층 위가 아님 |
+| `devTargetBuildFailed` | 환경 이미지 빌드의 실패, 시간 초과, 취소. 터미널에서 `sbuild build`를 실행하면 같은 Dockerfile의 빌드 출력을 볼 수 있다. `sbuild.containerProxy`가 있으면, `sbuild build`는 그 설정을 쓰지 않아 다른 까닭으로 실패할 수 있다고 덧붙인다. 만들었거나 있던 환경 이미지를 Docker에서 확인하지 못하면(`inspect` 실패, 다른 ID) 같은 ID에 "Docker에서 대상 환경 이미지를 확인하지 못해 대상 환경으로 시작하지 않습니다."를 띄운다. 빌드가 실패한 것이 아니라서 `sbuild build`를 가리키지 않는다 |
+| `devTargetOverlayFailed` | 덧층 빌드의 실패, 시간 초과, 확인한 층 위가 아님. 덧층부터의 취소(덧층 확인, 검사, 덧층 사실을 읽는 중). 덧층을 Docker에서 확인하지 못하면(`inspect` 실패, 다른 ID나 언어) "Docker에서 대상 환경 위에 얹은 개발 컨테이너 층을 확인하지 못해 대상 환경으로 시작하지 않습니다."다 |
 | `devTargetUnsupported` | 검사가 멈춤(`/bin/sh` 없음, musl, 오래된 glibc, 없는 도구). 문구에는 고정 설명과 도구 이름만 넣는다 |
 | `devTargetHiddenContent` | 경로에 이미지 내용이 있음. tmpfs가 그것을 가린다 |
 | `devTargetRejected` | 환경 이미지의 `ONBUILD`, 덧층 이미지의 `VOLUME`·`SBUILD_` 환경 변수·로더 변수 |
@@ -485,6 +485,9 @@ UI 확장 로그에는 단계, 이유 코드(예: `probe musl`), tmpfs 개수만
 - 환경 이미지를 만들면 빌드 Dockerfile의 `RUN`이 Docker 데몬에서 root로 돈다. CLI와 같다. 빌드 Dockerfile은 바꾼 이미지처럼 멤버가 고르는 신뢰할 입력이다.
 - 검사는 도구를 고정 `PATH`(`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`)로 찾는다. 도구를 표준 폴더 밖에만 둔 이미지(Nix 등)는 편집기가 붙을 수 있어도 멈춘다.
 - 덧층을 빌드하는 동안 에디터가 죽으면 임시 이름 `sbuild-envpin-*`가 남는다. `docker image rm <이름>`으로 지운다.
+- 검사 컨테이너가 도는 동안 취소하면 검사가 끝난 뒤(상한 60초) 멈춘다. 컨테이너는 띄우지 않는다.
+- 층이 없는 환경 이미지(`FROM scratch`)는 층 확인으로 비교할 것이 없다. 덧층은 그 ID의 핀 위에 빌드하고, 있던 덧층 태그는 다른 이미지 검사처럼 데몬을 믿는다. 그런 이미지는 셸이 없어 검사가 멈춘다(`no-shell`).
+- 컨테이너 안의 root는 생존 파일을 직접 갱신해 감시를 붙들 수 있다(기본 이미지와 같다). 그때는 호스트의 정리가 컨테이너를 지운다. 고정 `PATH`는 이것을 막지 않는다.
 - 옛 환경·덧층 태그가 남는다. 라벨 `io.sbuild.project`로 골라 지운다.
 - 환경 태그는 Dockerfile 해시라, 태그로 쓴 베이스가 레지스트리에서 바뀌어도 다시 만들지 않는다. `sbuild build --rebuild-env`로 새로 만들면 편집기도 따라간다. 베이스는 다이제스트로 고정하기를 권한다.
 - 같은 태그를 두 창이나 CLI가 함께 만들면 마지막 것이 태그를 갖는다. 덧층은 확인한 ID 위에 얹는다.
