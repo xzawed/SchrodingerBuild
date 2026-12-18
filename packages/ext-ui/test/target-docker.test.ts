@@ -92,6 +92,24 @@ test('an existing env tag is used without docker build', async () => {
   expect(calls.map((c) => c.args[0])).toEqual(['image']);
 });
 
+test('a canceled start does not use an existing env tag', async () => {
+  const tag = envImageTag(PROJECT, DOCKERFILE);
+  const found = (args: string[]): Answer => (is(args, 'image', 'inspect') && args.at(-1) === tag ? { code: 0, stdout: `${ENV_ID}\n` } : { code: 1 });
+  const before = new AbortController();
+  before.abort();
+  script = found;
+  expect(await buildTargetEnvImage({ projectId: PROJECT, dockerfile: DOCKERFILE, signal: before.signal })).toEqual({ kind: 'canceled' });
+  expect(calls).toEqual([]);
+  // Canceled while docker looks for the tag.
+  const during = new AbortController();
+  script = (args) => {
+    during.abort();
+    return found(args);
+  };
+  expect(await buildTargetEnvImage({ projectId: PROJECT, dockerfile: DOCKERFILE, signal: during.signal })).toEqual({ kind: 'canceled' });
+  expect(calls.map((c) => c.args[0])).toEqual(['image']);
+});
+
 test('the build output is never kept', async () => {
   const tag = envImageTag(PROJECT, DOCKERFILE);
   let built = false;
@@ -255,6 +273,20 @@ test('an overlay not on the checked layers fails', async () => {
   expect(await buildOverlayImage(input)).toEqual({ kind: 'failed' });
   const rms = calls.filter((c) => is(c.args, 'image', 'rm')).map((c) => c.args[2]);
   expect(rms).toEqual([input.tag, calls[0]!.args[2]]);
+});
+
+test('a layerless env image has an empty layer list', async () => {
+  // docker gives `null`, not [], for an image with no layers (FROM scratch). Its overlay is on it, so the start goes on
+  // to the probe, which says no-shell.
+  const target = { envId: ENV_ID, overlay: 'sbuild-devenv-5b0d1d6e:aaaaaaaaaaaa' };
+  script = () => ({ code: 0, stdout: `null\n${JSON.stringify([L('3')])}\n` });
+  expect(await overlayOnEnv(target)).toBe(true);
+  script = () => ({ code: 0, stdout: 'null\nnull\n' });
+  expect(await overlayOnEnv(target)).toBe(false);
+  script = () => ({ code: 0, stdout: `${JSON.stringify([L('1')])}\nnull\n` });
+  expect(await overlayOnEnv(target)).toBe(false);
+  script = () => ({ code: 0, stdout: 'null\n{}\n' });
+  expect(await overlayOnEnv(target)).toBe(false);
 });
 
 test('the probe gets its paths on stdin and a late probe is removed by name', async () => {

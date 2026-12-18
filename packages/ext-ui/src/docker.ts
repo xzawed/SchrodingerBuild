@@ -308,7 +308,8 @@ export type TargetBuild<T> = ({ kind: 'ok' } & T) | { kind: 'failed' } | { kind:
 
 /**
  * The target's env image under the CLI's tag (design 5.4, A3): an existing tag is used as it is, as the CLI does.
- * Otherwise `docker build -` with the Dockerfile on stdin, no context, and its output dropped.
+ * Otherwise `docker build -` with the Dockerfile on stdin, no context, and its output dropped. A canceled start gets
+ * `canceled` even when the tag is there.
  */
 export async function buildTargetEnvImage(p: {
   projectId: string;
@@ -318,9 +319,10 @@ export async function buildTargetEnvImage(p: {
 }): Promise<TargetBuild<{ id: string; built: boolean }>> {
   const tag = envImageTag(p.projectId, p.dockerfile);
   const args = targetEnvBuildArgs(tag, p.projectId, p.proxy);
-  const existing = await imageId(tag);
-  if (existing !== undefined) return { kind: 'ok', id: existing, built: false };
   if (p.signal.aborted) return { kind: 'canceled' };
+  const existing = await imageId(tag);
+  if (p.signal.aborted) return { kind: 'canceled' };
+  if (existing !== undefined) return { kind: 'ok', id: existing, built: false };
   const code = await dockerQuiet(args, { input: p.dockerfile, timeoutMs: TARGET_ENV_BUILD_TIMEOUT_MS, signal: p.signal });
   if (p.signal.aborted) return { kind: 'canceled' };
   if (code !== 0) return { kind: 'failed' };
@@ -328,14 +330,15 @@ export async function buildTargetEnvImage(p: {
   return id === undefined ? { kind: 'failed' } : { kind: 'ok', id, built: true };
 }
 
-/** The layers of each image, in order; undefined when docker or its output failed. */
+/** The layers of each image, in order; undefined when docker or its output failed. A layerless image has none. */
 async function layersOf(refs: readonly string[]): Promise<string[][] | undefined> {
   const r = await docker(['image', 'inspect', '--format', '{{json .RootFS.Layers}}', ...refs], { timeoutMs: QUICK_TIMEOUT_MS });
   if (r.code !== 0) return undefined;
   const lines = r.stdout.split('\n').map((l) => l.trim()).filter((l) => l !== '');
   if (lines.length !== refs.length) return undefined;
   try {
-    const out = lines.map((l) => JSON.parse(l) as unknown);
+    // docker prints `null`, not [], for an image with no layers (FROM scratch).
+    const out = lines.map((l) => JSON.parse(l) as unknown).map((layers) => (layers === null ? [] : layers));
     return out.every((layers) => Array.isArray(layers) && layers.every((x) => typeof x === 'string' && /^sha256:[0-9a-f]{64}$/.test(x)))
       ? (out as string[][])
       : undefined;
