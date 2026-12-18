@@ -21,6 +21,7 @@ import {
   localPortHostVerdict,
   containersExtensionId,
   customImageVerdict,
+  editorWritablePaths,
   dockerRunFailureLog,
   dotGitAliases,
   SECCOMP_RESOURCE,
@@ -794,12 +795,13 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string } = 
           }
         }
         const facts = await imageFacts(image.ref);
-        if (facts === undefined || customImageVerdict(facts) !== 'ok') {
+        const writable = editorWritablePaths({ devCaches: projectConfig?.dev?.caches ?? [], targetTmpfs: [] });
+        if (facts === undefined || customImageVerdict(facts, writable) !== 'ok') {
           ctx.log(facts === undefined ? 'custom image inspect failed' : 'custom image rejected');
           void error(
             ctx,
             'customImageRejected',
-            'schrodinger.yml의 개발 이미지는 SchrodingerBuild 기본 이미지를 바탕으로 해야 하고(라벨 io.sbuild.dev-image, io.sbuild.lang) 볼륨이나 SBUILD_ 환경변수를 선언하지 않아야 합니다.',
+            'schrodinger.yml의 개발 이미지는 SchrodingerBuild 기본 이미지를 바탕으로 해야 하고(라벨 io.sbuild.dev-image, io.sbuild.lang) 볼륨, SBUILD_ 환경변수, 로더 변수(비어 있지 않은 LD_PRELOAD·LD_AUDIT·GCONV_PATH, 편집기 컨테이너에서 쓸 수 있는 곳을 가리키는 LD_LIBRARY_PATH)를 선언하지 않아야 합니다.',
           );
           return false;
         }
