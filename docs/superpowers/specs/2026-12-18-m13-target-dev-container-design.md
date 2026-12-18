@@ -142,11 +142,13 @@ targets:
 - **`ONBUILD`:** `FROM`은 부모 이미지의 `ONBUILD` 명령을 자식 빌드에서 실행한다. 그러면 사용자 명령이 덧층 빌드에서 돌고 `images/` 컨텍스트를 읽을 수 있다. 그래서 덧층을 만들기 전에 환경 이미지의 `Config.OnBuild`를 보고(`docker image inspect`), 하나라도 있으면 멈춘다(코드 `onbuild`, 5.9 `devTargetRejected`). 빌드 Dockerfile이 `FROM`한 베이스의 `ONBUILD`는 환경 이미지 빌드에서 이미 돌았고 손자에게 넘어가지 않으므로, 걸리는 것은 빌드 Dockerfile이 직접 선언한 `ONBUILD`뿐이다. **[설계자 판단, Bugbot 지적]** Docker에는 `ONBUILD`를 건너뛰는 빌드 선택지가 없다.
 
 ```dockerfile
+# 확인한 환경 이미지의 ID에 덧층 빌드 동안만 붙이는 태그(핀). 첫 FROM 앞(전역)이라야 FROM에서 보인다
+ARG BASE_IMAGE
 # 정적 tini와 빈 폴더를 만드는 단계: 고정 다이제스트의 Debian(C/C++ 기본 이미지와 같은 베이스)
 FROM debian:trixie-slim@sha256:… AS sbuild-tini
 RUN apt-get update && apt-get install -y --no-install-recommends tini && mkdir -p /out/run/sbuild /out/repo
 # 검사한 환경 이미지 위에
-FROM <환경 이미지>
+FROM ${BASE_IMAGE}
 COPY --from=sbuild-tini /usr/bin/tini-static /usr/bin/tini
 COPY --from=sbuild-tini /out/ /
 COPY --chmod=0755 common/sbuild-watch /usr/local/bin/sbuild-watch
@@ -156,8 +158,8 @@ LABEL io.sbuild.dev-image=1 io.sbuild.lang=<devImage>
 WORKDIR /workspace
 ```
 
-- **`tini`:** 기본 이미지의 `/usr/bin/tini`는 동적 링크다. 덧층은 Debian `tini` 꾸러미의 `/usr/bin/tini-static`을 `/usr/bin/tini`로 둔다. 진입점은 지금처럼 `runArgs`가 고정한다. **[구현자 재량]** 정적 `tini`의 출처(위의 단계, 체크섬을 건 tini 릴리스 등). 출처는 고정돼야 하고 덧층 태그에 들어가야 한다.
-- **`FROM`:** 5.4에서 확인한 환경 이미지의 ID(`docker image inspect`가 돌려주는 다이제스트)를 가리킨다. 그사이 CLI가 `--rebuild-env`로 태그를 옮겨도 확인한 이미지 위에 얹는다. containerd 이미지 저장소에서 그 ID는 출처 첨부를 담은 인덱스 다이제스트라, 층이 같아도 빌드마다 달라질 수 있다(5.4). 스파이크 S1은 그 다이제스트를 `FROM`에 쓸 수 있는지 보고, 쓸 수 없으면 설정 다이제스트로 덧층 태그를 정하고 만든 뒤 부모를 확인하는 방법을 정한다.
+- **`tini`:** 기본 이미지의 `/usr/bin/tini`는 동적 링크다. 덧층은 Debian `tini` 꾸러미의 `/usr/bin/tini-static`을 `/usr/bin/tini`로 둔다. 진입점은 지금처럼 `runArgs`가 고정한다. **[구현자 재량]** 정적 `tini`의 출처(위의 단계, 체크섬을 건 tini 릴리스 등). 출처는 고정돼야 하고 덧층 태그에 들어가야 한다. **[M13 스파이크]** 위의 단계로 한다. Debian `tini` `0.19.0-3+b8`을 설치하고 `/usr/bin/tini-static`의 SHA-256을 아키텍처별 고정값과 맞춘다(값은 계획의 "덧층" 줄, 7.1).
+- **`FROM`:** 5.4에서 확인한 환경 이미지의 ID(`docker image inspect`가 돌려주는 다이제스트)를 가리킨다. 그사이 CLI가 `--rebuild-env`로 태그를 옮겨도 확인한 이미지 위에 얹는다. containerd 이미지 저장소에서 그 ID는 출처 첨부를 담은 인덱스 다이제스트라, 층이 같아도 빌드마다 달라질 수 있다(5.4). 스파이크 S1은 그 다이제스트를 `FROM`에 쓸 수 있는지 보고, 쓸 수 없으면 설정 다이제스트로 덧층 태그를 정하고 만든 뒤 부모를 확인하는 방법을 정한다. **[M13 스파이크]** `<환경 태그>@<Id>`는 containerd 이미지 저장소에서만 풀리고, 기존 저장소(`overlay2`)에서는 어떤 `@<Id>` 꼴도 레지스트리로 가서 실패한다(Bugbot 지적 뒤 측정). 그래서 빌드마다 그 ID에 무작위 이름의 태그(핀, `sbuild-envpin-<p8>:<16 hex>`)를 붙여 전역 `ARG BASE_IMAGE`로 넘기고, 빌드가 끝나면 핀만 지운다. 핀은 두 저장소 모두에서 확인한 이미지를 가리키고, 그사이 환경 태그가 옮겨 가도 옛 이미지다. 덧층의 층이 확인한 이미지의 층으로 시작하는지 빌드 뒤와, 덧층 태그가 이미 있을 때 본다. 아니면 그 덧층 태그를 지우고 멈춘다. 설정 다이제스트로 하는 방법은 쓰지 않는다(7.1, 값은 계획의 "덧층" 줄).
 - **로그인 셸의 `PATH`:** Debian의 `/etc/profile`은 root의 `PATH`를 기본값으로 되돌린다(M3-B 5.3, `images/image-checks.mjs:17–18`). 편집기 서버는 로그인 셸로 사용자 환경을 읽으므로, 이미지의 `ENV PATH`(`/usr/local/cargo/bin` 등)가 확장 호스트에서 빠진다. `sbuild-path.sh`는 정적인 공개 스크립트로, 컨테이너가 시작될 때의 `PATH`(PID 1의 환경)를 되살린다. 이미지의 `PATH` 값을 호스트 파일에 쓰지 않으려는 것이다(그 값은 사용자 Dockerfile의 내용이다). **[구현자 재량]** 스크립트의 꼴. 스파이크 S2가 Debian·Ubuntu 베이스에서 `bash -lc`로 확인한다.
 - **`HOME=/root`:** 정리 스크립트, Maven 설정(`maven-settings.ts`), 편집기 서버 폴더(`/root/.cursor-server`, `/root/.vscode-server`)가 `/root`를 쓴다. 빌드 이미지가 `HOME`을 다른 곳으로 두었어도 덧층이 되돌린다.
 - **태그:** `sbuild-devenv-<프로젝트 8자>:<해시 12자>`. 해시의 입력은 환경 이미지 ID, 언어, 덧층 레시피(덧층 Dockerfile, `sbuild-path.sh`, `common/sbuild-watch`, 정적 `tini`의 출처)다. `sbuild-watch`나 덧층 파일이 바뀌면 태그가 바뀐다. 환경 이미지가 다시 만들어지면(Dockerfile 변경, CLI의 `--rebuild-env`) ID가 바뀌어 덧층도 다시 만든다. 라벨은 `io.sbuild=1`, `io.sbuild.project=<ID>`, `io.sbuild.kind=devenv`다(`docker build --label`).
@@ -189,6 +191,7 @@ WORKDIR /workspace
   - **`libstdc++`:** 편집기 서버의 Node가 요구한다. 없으면 `missing:libstdc++`.
   - **`sbuild` 스크립트가 쓰는 도구:** 고정 환경으로 찾는 `ls`, `cat`, `date`, `stat -c %Y`, `grep -E`·`grep -o`, `tr`, `cut`, `rm`, `mkdir`, `touch`, `head`, `timeout`, 소수 `sleep 0.2`(`images/common/sbuild-watch`, `LIVENESS_SCRIPT`, `HOST_FORWARD_CLEANUP_SCRIPT`, `listExtensionsScript`, `machineSettingsScript`, `FIND_VSCODE_SERVER`, 확장 설치의 `timeout`, `bundle-cli.ts:22–23`)와 덧층의 `sbuild-path.sh`가 쓰는 것. 없으면 `missing:<이름>`. 목록은 고정 스크립트에서 뽑아 시험으로 맞춘다 **[구현자 재량: 뽑는 방법]**.
   - **편집기 서버가 요구하는 것:** S1에서 두 편집기가 덧층에 붙을 때 실제로 쓴 것(`tar`, `bash` 등).
+  - **[M13 스파이크]** 확정한 `missing` 이름과 그 줄의 순서: `libstdc++`, 고정 `PATH`의 `command -v`로 찾는 `ls`·`cat`·`date`·`tr`·`cut`·`rm`·`mkdir`·`touch`·`bash`·`base64`·`flock`·`uname`·`nohup`·`chmod`·`dirname`·`sed`·`mktemp`·`cp`·`mv`·`tar`·`gzip`, 쓰는 꼴로 보는 `stat`·`grep`·`sleep`·`timeout`·`head`(7.1, 계획의 "검사" 줄).
   - **tmpfs가 가릴 이미지 내용:** `build.caches`·`writable` 경로마다, 이미지에 그 경로가 없거나 빈 폴더(`.`과 `..` 밖의 항목이 없음)인지. 내용이 있으면 `hidden:<순번>`. CLI의 캐시 볼륨은 처음 쓸 때 이미지 내용으로 채워지지만(`docker-args.ts:234–245`, `volume-nocopy` 없음), 편집기의 tmpfs는 그것을 가려 두 환경이 달라진다(G1). `build.writable`은 CLI도 tmpfs라 같지만, 같은 규칙으로 본다.
   - **링크:** 그 경로의 조각 하나하나(조상 포함)를 `lstat`으로 본다. 어느 하나라도 링크면 `link:<순번>`. Docker는 컨테이너 안의 링크를 따라 붙이므로(예: `/var/run` → `/run`), 글자 그대로의 경로로 본 겹침 검사(5.7)를 지나 금지된 곳에 tmpfs가 놓일 수 있다.
 - 코드 가운데 하나라도 있으면 멈춘다. 알림에는 고정 문구와 빠진 것의 이름(위 목록의 고정 이름), 걸린 경로의 순번(`build.caches[2]` 꼴의 키 위치)만 넣는다.
@@ -295,6 +298,15 @@ WORKDIR /workspace
 - **S2 (로그인 셸 `PATH`):** Debian·Ubuntu 베이스에서 `sbuild-path.sh`로 `bash -lc 'command -v cargo'`(이미지 `ENV PATH`의 도구)가 찾아지는지, 편집기 확장 호스트의 `PATH`에 그 폴더가 있는지.
 - **S3 (libc 판별):** Alpine 예제 다섯, glibc 베이스 넷, `busybox:glibc`, 셸 없는 이미지(`gcr.io/distroless/static`)에서 검사 스크립트의 코드.
 - **S4 (프록시와 태그):** 프록시 빌드 인자로 만든 환경 이미지를 CLI `sbuild build`가 다시 쓰는지("환경 이미지를 만듭니다"가 나오지 않음). `ARG HTTP_PROXY`를 선언한 Dockerfile에서 그 값이 어디에 들어가는지(`docker history`, 설정, 캐시)와 태그 재사용. `ARG`가 없는 Dockerfile의 캐시, `docker history`, 설정, 빌드 기록은 5.4의 2026-12-18 확인으로 갈음한다.
+
+**[M13 스파이크]** 2026-12-18, `docs/superpowers/reports/2026-12-18-m13-spikes.md`. 멈춤 조건(5.11)에 걸린 것은 없다.
+
+- 덧층 `FROM`(5.5): `ARG BASE_IMAGE`는 첫 `FROM` 앞(전역)이어야 한다(단계 뒤의 `ARG`는 `FROM`에서 빈다). containerd 이미지 저장소에서는 `<환경 태그>@<Id>`가 풀리지만, 기존 저장소(`overlay2`, `Id`가 설정 다이제스트)에서는 `<태그>@<Id>`, `<이름>@<Id>`, 맨 `sha256:<Id>`가 모두 레지스트리로 가서 실패한다(Bugbot 지적 뒤 `docker:29-dind`에서 측정). 두 저장소 모두에서 되는 것은 ID에 붙인 태그다. 그래서 빌드마다 무작위 이름의 핀(`docker tag <Id> sbuild-envpin-<p8>:<16 hex>`)을 붙여 넘기고 끝나면 핀만 지운다. 환경 태그가 옮겨 가도 핀은 옛 이미지를 가리키고, 덧층의 층은 확인한 이미지의 층으로 시작했다(두 저장소). 설정 다이제스트로 하는 방법은 쓰지 않는다.
+- 편집기 붙기(S1): Debian·Ubuntu·Go·Rust 덧층에 Cursor 3.31.15와 VS Code 1.150.0이 붙었다(편집기 서버, `sbuild-workspace` 시작, 언어 묶음 확장). Cursor는 서버 설치 스크립트를 `bash`로 돌리므로 `bash`가 없으면 붙지 못한다(실측). 나머지 이름은 두 확장의 설치 스크립트를 읽어 정했다. 서버가 공유 볼륨에 없을 때 두 편집기 모두 `tar`(`gzip`)로 푼다. `tar`를 뺀 덧층에도 붙었지만 서버가 볼륨에 이미 있었고, 볼륨은 지우지 않았다. 그래서 5.6의 검사 도구에 편집기 서버 설치 스크립트가 없으면 실패하는 것(`bash`, `base64`, `flock`, `uname`, `nohup`, `chmod`, `dirname`, `sed`, `mktemp`, `cp`, `mv`, `tar`, `gzip`)을 더한다. `ps`, `ca-certificates`, `curl`·`wget`은 없어도 붙었다. 검사는 고정 `PATH`로 찾고 편집기는 이미지의 `PATH`로 찾으므로, 도구를 표준 폴더 밖에만 둔 이미지(Nix 등)는 붙을 수 있어도 검사에서 멈춘다. 이것은 한계로 문서에 적는다.
+- 로그인 셸 `PATH`(S2): `sbuild-path.sh`가 PID 1의 `PATH`를 되살려 `bash -lc`·`sh -lc`에 이미지 폴더(`/usr/local/go/bin`, `/usr/local/cargo/bin`)가 보였다(덧층 없이는 Debian 계열의 `/etc/profile`이 기본값으로 되돌렸다). 덧층에 붙은 확장 호스트의 `PATH`에도 두 폴더가 있었다. 덧층 없이 잰 확장 호스트와의 비교는 없다. 호스트에 값을 쓰지 않는다.
+- 정적 `tini`(S2b): Debian `tini` `0.19.0-3+b8`의 `/usr/bin/tini-static`, 아키텍처별 SHA-256을 덧층 첫 단계에서 맞춘다(값은 계획).
+- libc(S3): glibc 판은 로더를 `--version`으로 돌려 읽는다. Alpine 예제는 `musl`, 셸 없는 이미지는 종료 127(`no-shell`)이었다.
+- 프록시(S4): CLI는 편집기가 프록시 빌드 인자로 만든 환경 태그를 다시 쓴다. `ARG`를 선언한 Dockerfile만 `docker history`에 그 값이 남는다(L16).
 
 ### 7.2 실측 (마지막 작업, 보고서)
 
