@@ -17,6 +17,7 @@ import {
   appYaml,
   containerFacts,
   LOOK_MS,
+  lookMs,
   e12Timely,
   ENV_BUILD_LIMIT_MS,
   logSummary,
@@ -190,6 +191,13 @@ test('E6 starts the broken target in its own run, dismisses the stop and writes 
   assert.equal(SCENARIOS.E6.after, 'cliBroken');
 });
 
+test('the import queue ends the session only after the import is done', () => {
+  const steps = queueTemplates()['queue-01-import.json'].steps;
+  const done = steps.findIndex((s) => s.step === 'waitFor' && s.condition.kind === 'messageShown' && s.condition.id === 'importDone');
+  assert.ok(done > steps.findIndex((s) => s.step === 'command' && s.id === 'sbuild.importCode'));
+  assert.equal(steps[done + 1].step, 'stopEditing');
+});
+
 test('only the import queue imports, and it confirms the import', () => {
   for (const [file, q] of Object.entries(queueTemplates())) {
     const imports = q.steps.filter((s) => s.step === 'command' && s.id === 'sbuild.importCode').length;
@@ -216,13 +224,14 @@ test('the queue waits after each mark the driver checks, so the check sees the s
     for (const [i, s] of q.steps.entries()) {
       if (s.step !== 'mark') continue;
       if (goOn.has(s.label)) {
-        assert.notDeepEqual(q.steps[i + 1], { step: 'wait', window: s.window, ms: LOOK_MS }, `${file} ${s.label}`);
+        assert.notDeepEqual(q.steps[i + 1], { step: 'wait', window: s.window, ms: lookMs(s.label) }, `${file} ${s.label}`);
         continue;
       }
-      assert.deepEqual(q.steps[i + 1], { step: 'wait', window: s.window, ms: LOOK_MS }, `${file} ${s.label}`);
+      assert.deepEqual(q.steps[i + 1], { step: 'wait', window: s.window, ms: lookMs(s.label) }, `${file} ${s.label}`);
     }
   }
   assert.ok(LOOK_MS >= 10_000);
+  assert.equal(lookMs('e12-stopped'), 60_000);
 });
 
 test('E12 counts a stop only after the press (or at the 30 min limit)', () => {

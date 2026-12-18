@@ -136,7 +136,9 @@ const mark = (window, label) => ({ step: 'mark', window, label });
  * after that wait is recorded as late (`runQueue`).
  */
 export const LOOK_MS = 15_000;
-const look = (window, label) => [mark(window, label), { step: 'wait', window, ms: LOOK_MS }];
+/** e12-stopped runs a PowerShell CIM query and reads BuildKit's history, which can take longer than LOOK_MS. */
+export const lookMs = (label) => (label === 'e12-stopped' ? 60_000 : LOOK_MS);
+const look = (window, label) => [mark(window, label), { step: 'wait', window, ms: lookMs(label) }];
 const check = (label, argv, expectExit = 0, extra = {}) => ({ step: 'containerCheck', window: 'container', label, argv, expectExit, ...extra });
 const sh = (script) => ['sh', '-c', script];
 const withoutTarget = () => ({ step: 'command', window: 'local', id: 'sbuild.startEditingWithoutTarget', account: 'dev1' });
@@ -185,6 +187,8 @@ export function queueTemplates() {
         { step: 'connect', window: 'local', server: 'http://127.0.0.1:8080', projectId: '{{projectId}}' },
         { step: 'command', window: 'local', id: 'sbuild.importCode', account: 'dev1', answers: { devImage: 'cpp' } },
         engine(),
+        // The import runs after WS.start: ending the session at once keeps only part of the fixture (first Cursor run).
+        { step: 'waitFor', window: 'container', condition: { kind: 'messageShown', id: 'importDone' }, timeoutMs: 900_000 },
         stop(),
       ],
       { importSource: '{{m13Fixture}}' },

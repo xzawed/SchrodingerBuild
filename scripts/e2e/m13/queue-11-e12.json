@@ -47,7 +47,7 @@
     {
       "step": "wait",
       "window": "local",
-      "ms": 15000
+      "ms": 60000
     },
     {
       "step": "command",

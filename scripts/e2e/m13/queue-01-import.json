@@ -29,6 +29,15 @@
       "timeoutMs": 900000
     },
     {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "messageShown",
+        "id": "importDone"
+      },
+      "timeoutMs": 900000
+    },
+    {
       "step": "stopEditing",
       "window": "container",
       "switchTimeoutMs": 300000
