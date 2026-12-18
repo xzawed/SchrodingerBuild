@@ -296,6 +296,15 @@ WORKDIR /workspace
 - **S3 (libc 판별):** Alpine 예제 다섯, glibc 베이스 넷, `busybox:glibc`, 셸 없는 이미지(`gcr.io/distroless/static`)에서 검사 스크립트의 코드.
 - **S4 (프록시와 태그):** 프록시 빌드 인자로 만든 환경 이미지를 CLI `sbuild build`가 다시 쓰는지("환경 이미지를 만듭니다"가 나오지 않음). `ARG HTTP_PROXY`를 선언한 Dockerfile에서 그 값이 어디에 들어가는지(`docker history`, 설정, 캐시)와 태그 재사용. `ARG`가 없는 Dockerfile의 캐시, `docker history`, 설정, 빌드 기록은 5.4의 2026-12-18 확인으로 갈음한다.
 
+**[M13 스파이크]** 2026-12-18, `docs/superpowers/reports/2026-12-18-m13-spikes.md`. 멈춤 조건(5.11)에 걸린 것은 없다.
+
+- 덧층 `FROM`(5.5): `docker image inspect`의 `Id`는 `<환경 태그의 저장소 이름>@<Id>`로 쓸 수 있고, `ARG BASE_IMAGE`는 첫 `FROM` 앞(전역)이어야 한다. 맨 `sha256:<Id>`는 레지스트리에서 받으려 해 실패하고, 단계 뒤의 `ARG`는 `FROM`에서 빈다. 태그가 옮겨 가도 `<이름>@<옛 Id>`는 옛 이미지를 가리킨다. 설정 다이제스트로 하는 방법은 쓰지 않는다.
+- 편집기 붙기(S1): Debian·Ubuntu·Go·Rust 덧층에 Cursor 3.31.15와 VS Code 1.150.0이 붙었다(편집기 서버, `sbuild-workspace` 시작, 언어 묶음 확장). Cursor는 서버 설치 스크립트를 `bash`로 돌리므로 `bash`가 없으면 붙지 못한다. 두 편집기 모두 서버가 공유 볼륨에 없을 때 `tar`(`gzip`)로 푼다. 그래서 5.6의 검사 도구에 편집기 서버 설치 스크립트가 없으면 실패하는 것(`bash`, `base64`, `flock`, `uname`, `nohup`, `chmod`, `dirname`, `sed`, `mktemp`, `cp`, `mv`, `tar`, `gzip`)을 더한다. `ps`, `ca-certificates`, `curl`·`wget`은 없어도 붙었다. 검사는 고정 `PATH`로 찾고 편집기는 이미지의 `PATH`로 찾으므로, 도구를 표준 폴더 밖에만 둔 이미지(Nix 등)는 붙을 수 있어도 검사에서 멈춘다. 이것은 한계로 문서에 적는다.
+- 로그인 셸 `PATH`(S2): `sbuild-path.sh`가 PID 1의 `PATH`를 되살려 `bash -lc`·`sh -lc`와 확장 호스트에 이미지 폴더(`/usr/local/go/bin`, `/usr/local/cargo/bin`)가 보였다. 호스트에 값을 쓰지 않는다.
+- 정적 `tini`(S2b): Debian `tini` `0.19.0-3+b8`의 `/usr/bin/tini-static`, 아키텍처별 SHA-256을 덧층 첫 단계에서 맞춘다(값은 계획).
+- libc(S3): glibc 판은 로더를 `--version`으로 돌려 읽는다. Alpine 예제는 `musl`, 셸 없는 이미지는 종료 127(`no-shell`)이었다.
+- 프록시(S4): CLI는 편집기가 프록시 빌드 인자로 만든 환경 태그를 다시 쓴다. `ARG`를 선언한 Dockerfile만 `docker history`에 그 값이 남는다(L16).
+
 ### 7.2 실측 (마지막 작업, 보고서)
 
 두 편집기(Cursor, VS Code)에서 한 번씩 잰다. 픽스처는 glibc다. 도구를 다 갖춘 대상(예: C/C++, `examples/cpp`의 Debian 빌드 Dockerfile에 `clangd`, `lldb`, `/usr/local/bin/lldb-dap` 링크를 더한 것)과 도구가 빠진 대상 하나를 둔다 **[구현자 재량]**. 빌드 Dockerfile에 canary 주석을 넣는다. 결과는 개수, 참·거짓, 코드, 해시, 시간으로만 남긴다.
