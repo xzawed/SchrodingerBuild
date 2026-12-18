@@ -1,4 +1,5 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { win32 } from 'node:path';
 import { ALIVE_FILE, isImageRef, type BuiltinDevImage, type DevCacheName } from '@sbuild/ext-protocol';
 import { envImageTag } from '@sbuild/targets';
 import { isMountPath } from '@sbuild/targets/rules';
@@ -271,29 +272,94 @@ export function execArgs(name: string, args: string[], timeoutMs = 300_000): Pro
  * A docker run whose output nobody reads (design 5.4, A1): a build's output can hold the user's Dockerfile and image.
  * The exit code; -1 when docker could not start, ran past `timeoutMs` or was stopped through `signal`.
  */
-export function dockerQuiet(args: string[], opts: { input?: string; timeoutMs: number; signal?: AbortSignal }): Promise<number> {
+export function dockerQuiet(args: string[], opts: QuietOptions): Promise<number> {
+  return runQuiet('docker', args, opts);
+}
+
+export interface QuietOptions {
+  input?: string;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * How to end a command together with what it started. `docker build` runs the buildx plugin as a child process, and
+ * BuildKit goes on with the build while the plugin is there (M13 E12 measurement). Windows ends a killed process
+ * alone, so the system `taskkill /T /F` ends the tree while the command is still there to name it. Elsewhere the
+ * command runs in a process group of its own (`runQuiet`) and the group gets SIGTERM, which buildx answers by
+ * cancelling the build.
+ */
+export function treeKill(
+  platform: NodeJS.Platform,
+  pid: number,
+  systemRoot: string | undefined,
+): { file: string; args: string[] } | { group: number } {
+  if (platform !== 'win32') return { group: -pid };
+  return { file: win32.join(systemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), args: ['/PID', String(pid), '/T', '/F'] };
+}
+
+function endTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (pid === undefined) {
+    child.kill();
+    return;
+  }
+  const how = treeKill(process.platform, pid, process.env.SystemRoot);
+  if ('group' in how) {
+    try {
+      process.kill(how.group, 'SIGTERM');
+    } catch {
+      child.kill();
+    }
+    return;
+  }
+  try {
+    const kill = spawn(how.file, how.args, { stdio: 'ignore', windowsHide: true });
+    kill.on('error', () => child.kill());
+    kill.on('close', (code) => {
+      if (code !== 0) child.kill();
+    });
+  } catch {
+    child.kill();
+  }
+}
+
+/** `dockerQuiet` for any program: the output is dropped, and the time limit and the signal end what it started too. */
+export function runQuiet(file: string, args: string[], opts: QuietOptions): Promise<number> {
   return new Promise((resolve) => {
+    if (opts.signal?.aborted === true) {
+      resolve(-1);
+      return;
+    }
     let settled = false;
+    let stopped = false;
+    let timer: NodeJS.Timeout | undefined;
+    let child: ChildProcess | undefined;
+    const stop = () => {
+      if (stopped || settled) return;
+      stopped = true;
+      if (child !== undefined) endTree(child);
+    };
     const done = (code: number) => {
-      if (!settled) {
-        settled = true;
-        resolve(code);
-      }
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', stop);
+      resolve(stopped ? -1 : code);
     };
     try {
-      const child = spawn('docker', args, {
-        stdio: ['pipe', 'ignore', 'ignore'],
-        windowsHide: true,
-        timeout: opts.timeoutMs,
-        ...(opts.signal === undefined ? {} : { signal: opts.signal }),
-      });
-      child.on('error', () => done(-1));
-      child.on('close', (code) => done(typeof code === 'number' && opts.signal?.aborted !== true ? code : -1));
-      child.stdin?.on('error', () => {});
-      child.stdin?.end(opts.input);
+      // Its own process group outside Windows, so that endTree reaches the plugin as well.
+      child = spawn(file, args, { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, detached: process.platform !== 'win32' });
     } catch {
       done(-1);
+      return;
     }
+    child.on('error', () => done(-1));
+    child.on('close', (code) => done(typeof code === 'number' ? code : -1));
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(opts.input);
+    timer = setTimeout(stop, opts.timeoutMs);
+    opts.signal?.addEventListener('abort', stop, { once: true });
   });
 }
 
