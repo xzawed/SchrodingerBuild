@@ -116,7 +116,11 @@ export async function readHead(fs: SyncFs, absPath: string): Promise<Buffer | un
 
 export async function readCipherNonce(fs: SyncFs, absPath: string): Promise<string | undefined> {
   const head = await readHead(fs, absPath);
-  if (head === undefined) return undefined;
+  return head === undefined ? undefined : headNonce(head);
+}
+
+/** The nonce in a file's first bytes; `undefined` if they are not a ciphertext header. */
+export function headNonce(head: Buffer): string | undefined {
   try {
     return parseHeader(head).nonce.toString('hex');
   } catch {
