@@ -204,6 +204,7 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
 | `canaryWrite {dir?, suffix?}` | `suffix`(`.go`·`.py`·`.txt`)를 붙이면 언어 서버가 그 파일을 읽는다. 이름 검색은 접미사 없는 canary 이름으로 한다 | `reused` |
 | `canaryOpen {dir?, suffix?}` | 그 canary 파일을 편집하지 않고 연다 | `open`, `dirty` |
 | `searchCanary {waitMs?}` | 검색 뷰에서 CONTENT-CANARY로 작업 공간 전체를 찾고 `waitMs`(기본 3000, 0–60000) 기다린다 | `ok` |
+| `searchCount {matches, files, timeoutMs}` | 로드맵 W10-11. 검색 뷰에서 CONTENT-CANARY를 찾은 뒤 결과를 검색 편집기로 옮겨 센다. 적중 수와 파일 수가 정확히 같아질 때까지 다시 찾는다. 검색 편집기는 저장하지 않고 닫는다. 큐: `m3b/queue-search.json` | `matches`, `files`, `tries`, `editorShown`, `left`(닫지 못한 검색 편집기 수) |
 | `quickOpenCanary {waitMs?}` | 빠른 열기에 NAME-CANARY를 넣고 `waitMs`(기본 2000) 뒤 닫는다 | `ok` |
 | `statusBar` | UI 확장의 상태 표시줄 항목. 문구에는 공백과 한글이 있어 로그 정제기를 통과하지 못하므로 낱말 여부로 남긴다 | `editing`, `disconnected`, `rekeyRequired`, `command`(항목의 명령 id) |
 | 조건 `messageShown {id}` | 이 확장 호스트에서 하네스가 설치된 뒤 그 알림 id가 한 번이라도 떴다. 단계마다 비우는 `messages`가 아니라 따로 모은 집합으로 본다 | `condition`, `polls` |
