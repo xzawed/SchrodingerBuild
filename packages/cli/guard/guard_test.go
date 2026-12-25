@@ -203,7 +203,8 @@ func TestStopEndsTheWholeProcessGroup(t *testing.T) {
 	if code := g.wait(t, 3*time.Second); code != 143 {
 		t.Fatalf("exit code = %d, want 143", code)
 	}
-	if beatsPast(beat, beats(beat), 300*time.Millisecond) {
+	// One append may have been under way when the signal came; a survivor makes about six in this time.
+	if beatsPast(beat, beats(beat)+int64(len("beat\n")), 300*time.Millisecond) {
 		t.Fatal("the grandchild kept running after the stop")
 	}
 }
