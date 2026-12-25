@@ -1,5 +1,7 @@
 .worktrees/
 .vscode-test/
+# Editor state of this checkout only (CMake Tools writes an absolute path). Fixtures keep their own .vscode/.
+/.vscode/
 .superpowers/
 node_modules
 dist
