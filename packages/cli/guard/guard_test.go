@@ -167,29 +167,44 @@ func TestStartFailureIs127WithAFixedMessage(t *testing.T) {
 	}
 }
 
-// heartbeat reports whether the file at path changed during the given interval.
-func heartbeat(t *testing.T, path string, interval time.Duration) bool {
-	t.Helper()
-	before, _ := os.ReadFile(path)
-	time.Sleep(interval)
-	after, _ := os.ReadFile(path)
-	return !bytes.Equal(before, after)
+// beats is the size of the file a test's process appends to; 0 when it is not there yet. The process
+// must append, not rewrite: on a busy disk a rewritten file is empty for much of the time, and two
+// empty reads look like a process that stopped.
+func beats(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
+// beatsPast waits until the file has grown past size and reports whether it did.
+func beatsPast(path string, size int64, within time.Duration) bool {
+	for until := time.Now().Add(within); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+		if beats(path) > size {
+			return true
+		}
+	}
+	return false
 }
 
 func TestStopEndsTheWholeProcessGroup(t *testing.T) {
 	// A grandchild in the background keeps writing; a stop must end it, not only the shell.
 	beat := filepath.Join(t.TempDir(), "beat")
 	g := start(t, "-deadline", "30s", "-grace", "1s", "--", "sh", "-c",
-		`(i=0; while true; do i=$((i+1)); echo $i > "$1"; sleep 0.05; done) & wait`, "sh", beat)
-	time.Sleep(200 * time.Millisecond)
-	if !heartbeat(t, beat, 200*time.Millisecond) {
+		`(while true; do echo beat >> "$1"; sleep 0.05; done) & wait`, "sh", beat)
+	if !beatsPast(beat, 0, 10*time.Second) {
 		t.Fatal("the grandchild never started writing")
+	}
+	if !beatsPast(beat, beats(beat), 10*time.Second) {
+		t.Fatal("the grandchild did not keep writing")
 	}
 	g.send(t, "stop")
 	if code := g.wait(t, 3*time.Second); code != 143 {
 		t.Fatalf("exit code = %d, want 143", code)
 	}
-	if heartbeat(t, beat, 300*time.Millisecond) {
+	// One append may have been under way when the signal came; a survivor makes about six in this time.
+	if beatsPast(beat, beats(beat)+int64(len("beat\n")), 300*time.Millisecond) {
 		t.Fatal("the grandchild kept running after the stop")
 	}
 }
