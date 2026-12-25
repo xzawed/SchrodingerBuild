@@ -16,6 +16,7 @@ import {
   type SyncFs,
   atomicWrite,
   errorCode,
+  headNonce,
   isRetryable,
   isTempPath,
   nodeFs,
@@ -225,6 +226,8 @@ const childOf = (path: string, dir: string) => (dir === '' ? path : path.slice(d
 const lastSegment = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const parentRel = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
 const nonceMark = (nonce: string): RepoMark => `nonce:${nonce}`;
+/** Each new look needs another change by the host in a gap of microseconds. */
+const REPO_MARK_ATTEMPTS = 10;
 
 function neverSynced(rel: string): boolean {
   return rel.split('/').includes('.git') || lastSegment(rel).startsWith(TEMP_PREFIX);
@@ -1855,13 +1858,21 @@ export class SyncEngine {
   }
 
   /** What the repo holds at `repoRel`, to compare two moments: nothing, a ciphertext by its nonce, or anything else. */
-  private async repoMark(repoRel: string): Promise<string> {
-    const st = await this.lstat(this.repoAbs(repoRel));
-    this.check();
-    if (st === undefined) return 'absent';
-    if (st.isDirectory()) return 'dir';
-    if (!st.isFile()) return 'other';
-    return `nonce:${(await this.nonceOf(repoRel)) ?? 'unreadable'}`;
+  private async repoMark(repoRel: string): Promise<RepoMark> {
+    for (let attempt = 1; ; attempt++) {
+      const st = await this.lstat(this.repoAbs(repoRel));
+      this.check();
+      if (st === undefined) return 'absent';
+      if (st.isDirectory()) return 'dir';
+      if (!st.isFile()) return 'other';
+      const head = await readHead(this.fs, this.repoAbs(repoRel));
+      this.check();
+      // Gone since the lstat: a write of the host landed in between. That is not an unreadable file, which would pass
+      // for someone else's change and drop what is remembered about the engine's own writes. Look again.
+      if (head === undefined && attempt < REPO_MARK_ATTEMPTS) continue;
+      const nonce = head === undefined ? undefined : headNonce(head);
+      return nonce === undefined ? 'nonce:unreadable' : nonceMark(nonce);
+    }
   }
 
   private async mergeWrite(
