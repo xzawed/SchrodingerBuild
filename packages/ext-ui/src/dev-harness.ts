@@ -30,6 +30,7 @@ import {
   writeCommitPlant,
 } from './dev-plant.js';
 import { httpGetBody, portCheckOk, waitForBody } from './dev-port.js';
+import { countSearchResults } from './dev-search.js';
 import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
 import {
   bytesNeedles,
@@ -204,6 +205,8 @@ interface Pending {
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** The scheme of an unsaved search editor's text model (VS Code's search editor). */
+const SEARCH_EDITOR_SCHEME = 'search-editor';
 const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 const errorName = (err: unknown) => (err instanceof Error ? err.name : 'error');
 const named = (name: string) => Object.assign(new Error(name), { name });
@@ -1010,6 +1013,8 @@ class Harness {
         return this.canaryOpen(step.dir, step.suffix);
       case 'searchCanary':
         return this.searchCanary(step.waitMs ?? 3_000);
+      case 'searchCount':
+        return this.searchCount(step);
       case 'quickOpenCanary':
         return this.quickOpenCanary(step.waitMs ?? 2_000);
       case 'statusBar':
@@ -1335,6 +1340,41 @@ class Harness {
     });
     await sleep(waitMs);
     return { ok: true };
+  }
+
+  /**
+   * Roadmap W10-11: whether the search view finds anything. No API returns its results, so they are moved to a search
+   * editor ("Open in editor"), whose text extensions can read. The counts are logged, never the text.
+   */
+  private async searchCount(step: Extract<Step, { step: 'searchCount' }>): Promise<Result> {
+    this.containerUri('.');
+    const canary = await this.requireCanary();
+    const deadline = Date.now() + step.timeoutMs;
+    let seen = { matches: -1, files: -1 };
+    for (let tries = 1; ; tries++) {
+      await this.closeSearchEditors();
+      await this.searchCanary(2_000);
+      await vscode.commands.executeCommand('search.action.openInEditor');
+      await sleep(1_000);
+      const doc = vscode.workspace.textDocuments.find((d) => d.uri.scheme === SEARCH_EDITOR_SCHEME && !d.isClosed);
+      if (doc !== undefined) seen = countSearchResults(doc.getText(), canary.content);
+      const ok = seen.matches === step.matches && seen.files === step.files;
+      if (ok || Date.now() >= deadline) {
+        const left = await this.closeSearchEditors();
+        return { ok, ...seen, tries, editorShown: doc !== undefined, left, ...(!ok && { error: 'SearchCount' }) };
+      }
+    }
+  }
+
+  /** Closes search editors without saving; returns how many are left. */
+  private async closeSearchEditors(): Promise<number> {
+    const open = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input === undefined && t.isActive);
+    for (let i = 0; i < 5 && vscode.workspace.textDocuments.some((d) => d.uri.scheme === SEARCH_EDITOR_SCHEME && !d.isClosed); i++) {
+      if (open().length === 0) break;
+      await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+      await sleep(300);
+    }
+    return vscode.workspace.textDocuments.filter((d) => d.uri.scheme === SEARCH_EDITOR_SCHEME && !d.isClosed).length;
   }
 
   /** Chapter 10 item 4 "quick open by name". */
