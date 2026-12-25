@@ -793,6 +793,8 @@ export type Step = Common &
     | { step: 'canaryOpen'; dir?: string; suffix?: CanarySuffix }
     /** Searches the workspace for the canary content (search view), then waits. */
     | { step: 'searchCanary'; waitMs?: number }
+    /** Searches for the canary content until the results hold exactly `matches` in `files` files; logs the counts only. */
+    | { step: 'searchCount'; matches: number; files: number; timeoutMs: number }
     /** Types the canary name into quick open, waits, and closes it. */
     | { step: 'quickOpenCanary'; waitMs?: number }
     /** Reads this extension's own status bar item; logs flags and the command id, not the text. */
@@ -1602,6 +1604,15 @@ function parseStep(v: unknown, at: string): Step {
         dir: optStr(v, 'dir', at, isSafeRelPath),
         suffix: optStr(v, 'suffix', at, oneOf(CANARY_SUFFIXES)) as CanarySuffix | undefined,
       });
+    case 'searchCount':
+      keys('matches', 'files', 'timeoutMs');
+      return {
+        ...common,
+        step: 'searchCount',
+        matches: int(v, 'matches', at, 0, 10_000),
+        files: int(v, 'files', at, 0, 10_000),
+        timeoutMs: int(v, 'timeoutMs', at, 1_000, MAX_MS),
+      };
     case 'searchCanary':
     case 'quickOpenCanary':
       keys('waitMs');
