@@ -187,6 +187,7 @@ describe('edit-client against the real server', () => {
     }
     const info = await f.client.deployCredentialStatus(made.secret);
     expect(info).toEqual({ projectId: f.projectId, expiresAt: made.expiresAt, expiresInSec: expect.any(Number) });
+    expect(info.expiresInSec).toBeGreaterThan(89 * 86_400);
     const unknown = await f.client.deployCredentialStatus('sbdc_nope').catch((e: unknown) => e);
     expect(unknown).toBeInstanceOf(ApiError);
     expect(unknown).toMatchObject({ status: 401, code: 'DEPLOY_CREDENTIAL_INVALID' });
