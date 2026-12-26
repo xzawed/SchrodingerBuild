@@ -2,10 +2,13 @@ import { isIP } from 'node:net';
 import { isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS } from '@sbuild/targets';
 import { DEFAULT_PORT_BIND } from './docker-args.js';
 
-/** A command line the CLI cannot read; exit code 2. The message may quote what the user typed. */
+/**
+ * A command line the CLI cannot read; exit code 2. The message may quote what the user typed, but not a
+ * deploy credential typed in the wrong place: it would end up in a service's journal.
+ */
 export class UsageError extends Error {
   constructor(message: string) {
-    super(message);
+    super(message.replace(/sbdc_[A-Za-z0-9_-]*/g, 'sbdc_…'));
     this.name = 'UsageError';
   }
 }
@@ -219,16 +222,6 @@ function parseRun(argv: string[]): Command {
 }
 
 export function parseArgs(argv: string[]): Command {
-  try {
-    return parseCommand(argv);
-  } catch (err) {
-    if (!(err instanceof UsageError)) throw err;
-    // A credential glued to its option, or typed in another's place, would end up in a service's journal.
-    throw new UsageError(err.message.replace(/sbdc_[A-Za-z0-9_-]*/g, 'sbdc_…'));
-  }
-}
-
-function parseCommand(argv: string[]): Command {
   const [command, ...rest] = argv;
   if (command === '--version' && rest.length === 0) return { kind: 'version' };
   if (command === 'build') return parseBuild(rest);
