@@ -41,6 +41,7 @@ export function parseCredential(text: string): string {
  * Whether only this user and root can read the file. `mode` is the permission bits; a POSIX ACL that lets
  * anyone else read shows up there as group bits. The one exception is the file systemd (255) hands to a
  * User= service: root:root 0440, where the group bit is the mask of the ACL that names the service's user.
+ * A macOS ACL does not show in the mode, so one that lets another user read is not noticed there.
  */
 export function credentialFileVerdict(
   file: { isFile: boolean; size: number; uid: number; gid: number; mode: number },

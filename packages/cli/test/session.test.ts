@@ -287,6 +287,15 @@ describe('terminalPrompter', () => {
     expect(shown).toBe('Password: \n');
   });
 
+  test('a piped line that never ends is given up, not collected', async () => {
+    const pipe = new PassThrough();
+    const prompter = terminalPrompter(pipe as unknown as NodeJS.ReadStream, new PassThrough() as unknown as NodeJS.WriteStream);
+    const answer = prompter.secret('A: ');
+    pipe.write('x'.repeat(65 * 1024));
+    await expect(answer).rejects.toThrow('input ended');
+    expect(pipe.destroyed).toBe(true);
+  });
+
   test('close destroys a pipe, pauses a terminal, and a later question on a closed pipe is refused', async () => {
     const output = new PassThrough() as unknown as NodeJS.WriteStream;
     const pipe = new PassThrough();

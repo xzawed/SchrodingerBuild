@@ -174,6 +174,9 @@ export function terminalPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteS
   return input.isTTY ? ttyPrompter(input, output) : pipePrompter(input, output);
 }
 
+/** No answer is this long; without a limit a stream with no line break would fill the memory. */
+const MAX_LINE_CHARS = 64 * 1024;
+
 function pipePrompter(input: NodeJS.ReadStream, output: NodeJS.WritableStream): Prompter {
   let buffered = '';
   let ended = false;
@@ -190,6 +193,10 @@ function pipePrompter(input: NodeJS.ReadStream, output: NodeJS.WritableStream): 
         buffered = '';
         if (rest !== '') waiting.shift()!.resolve(rest);
         else waiting.shift()!.reject(new Error('input ended'));
+      } else if (buffered.length > MAX_LINE_CHARS) {
+        buffered = '';
+        ended = true;
+        input.destroy();
       } else {
         return;
       }

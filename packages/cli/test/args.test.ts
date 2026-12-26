@@ -32,9 +32,9 @@ describe('deploy credential options', () => {
 
   test('both, one twice, or an empty path is a UsageError', () => {
     for (const argv of [
-      ['--credential-file', 'a', '--credential-stdin'],
-      ['--credential-stdin', '--credential-file', 'a'],
-      ['--credential-file', 'a', '--credential-file', 'a'],
+      ['--credential-file', 'sk-live-path', '--credential-stdin'],
+      ['--credential-stdin', '--credential-file', 'sk-live-path'],
+      ['--credential-file', 'sk-live-path', '--credential-file', 'sk-live-path'],
       ['--credential-stdin', '--credential-stdin'],
       ['--credential-file='],
       ['--credential-file', ''],
@@ -43,6 +43,22 @@ describe('deploy credential options', () => {
       ['--credential-stdin=' + SECRET],
     ]) {
       expect(messageOf(() => credential(...argv)), argv.join(' ')).not.toContain('sk-live');
+    }
+  });
+
+  test('a deploy credential typed anywhere on the command line is not repeated in the error', () => {
+    const secret = `sbdc_${'aB3_-'.repeat(8)}xyz`;
+    for (const argv of [
+      ['run', 'app.sbx', `--credential-file${secret}`],
+      ['run', 'app.sbx', `-credential-file=${secret}`],
+      ['run', 'app.sbx', `-p`, secret],
+      ['run', 'app.sbx', '--network', `/${secret}`],
+      ['build', `--credential-file${secret}`],
+      [secret],
+    ]) {
+      const message = messageOf(() => parseArgs(argv));
+      expect(message, argv.join(' ')).toContain('sbdc_…');
+      expect(message, argv.join(' ')).not.toContain('aB3');
     }
   });
 

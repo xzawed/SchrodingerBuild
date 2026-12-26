@@ -218,6 +218,16 @@ function parseRun(argv: string[]): Command {
 }
 
 export function parseArgs(argv: string[]): Command {
+  try {
+    return parseCommand(argv);
+  } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
+    // A credential glued to its option, or typed in another's place, would end up in a service's journal.
+    throw new UsageError(err.message.replace(/sbdc_[A-Za-z0-9_-]*/g, 'sbdc_…'));
+  }
+}
+
+function parseCommand(argv: string[]): Command {
   const [command, ...rest] = argv;
   if (command === '--version' && rest.length === 0) return { kind: 'version' };
   if (command === 'build') return parseBuild(rest);
