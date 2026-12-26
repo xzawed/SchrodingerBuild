@@ -46,7 +46,7 @@
 | 종료 코드의 나머지 | 서버 주소 형식 오류(`InvalidServerUrlError`)는 2. 도우미의 `BAD_BUNDLE`, `WRONG_PROJECT`, `UNKNOWN_KEY`, `TAMPERED`, `BAD_PAYLOAD`는 봉인 파일의 문제라 2. 그 밖의 도우미·Docker·이미지 오류와 서버의 다른 4xx는 1 | 5.6 표 |
 | 만료 알림 | `EXPIRY_WARN_MS = 14일`, `EXPIRY_WARN_EVERY_MS = 24시간`. 문구: `배포 자격 증명이 N일 안에 만료됩니다. 새로 만들어 바꾸세요.` N은 남은 시간을 올림한 날수다 | 5.6 |
 | 판 | `@sbuild/cli` 0.1.2 → 0.2.0(Task 7). `sbuild-ui`와 `sbuild-workspace`는 올리지 않는다. `images/`와 작업 공간 번들의 입력이 바뀌지 않는다 | AGENTS.md |
-| 파일 권한 예외 | **둔다**(S1). 부모 폴더의 경로가 `CREDENTIALS_DIRECTORY`와 같고, 폴더와 파일이 root 소유이고, `mode & 0o037`이 0일 때만 그룹 읽기를 받는다. systemd 255는 `User=` 서비스에 root 소유 `0440`과 ACL로 주고, 249는 그 계정 소유 `0400`으로 준다 | `docs/superpowers/reports/2026-12-26-m14-spikes.md` |
+| 파일 권한 예외 | **둔다**(S1). 부모 폴더의 경로가 `CREDENTIALS_DIRECTORY`와 같고, 폴더의 소유자가 root이고, 파일이 uid 0, gid 0이고 `mode`가 정확히 `0o440`일 때만 받는다. systemd 255는 `User=` 서비스에 root 소유 `0440`과 ACL로 주고, 249는 그 계정 소유 `0400`으로 준다 | `docs/superpowers/reports/2026-12-26-m14-spikes.md` |
 | systemd 유닛 | 설계 5.7의 값 그대로(S2). 경로만 `%d/sbuild`가 아니라 `${CREDENTIALS_DIRECTORY}/sbuild`다. `%d`와 `LoadCredentialEncrypted=`는 systemd 249(Ubuntu 22.04)에 없다 | 같은 보고서 |
 
 ## 실행과 협업
@@ -360,7 +360,7 @@ export type CredentialSource = { kind: 'file'; path: string } | { kind: 'stdin' 
 export function parseCredential(text: string): string;                       // UsageError
 export interface CredentialHost { platform: NodeJS.Platform; uid: number | undefined; credentialsDirectory: string | undefined }
 export function credentialFileVerdict(
-  file: { isFile: boolean; size: number; uid: number; mode: number },
+  file: { isFile: boolean; size: number; uid: number; gid: number; mode: number },
   dir: { path: string; uid: number }, host: CredentialHost): 'ok' | 'not-file' | 'too-big' | 'owner' | 'mode';
 export function readCredentialFile(path: string, host: CredentialHost): Promise<string>;
 export function readCredentialStdin(prompter: Prompter, signal?: AbortSignal): Promise<string>;
@@ -379,7 +379,7 @@ test('one trailing LF or CRLF is accepted, a second line is not')
 test('a wrong prefix, 42 or 44 characters, a space, a BOM or an empty text is refused with one fixed message')
 test.each(/* verdict table */)('credentialFileVerdict %s')
   // 0600 own → ok; 0400 root → ok; 0640 → mode; 0604 → mode; other uid → owner; 1024 bytes → ok; 1025 → too-big; folder → not-file
-  // 0440 root in a root-owned CREDENTIALS_DIRECTORY → ok; the same mode elsewhere, in a user-owned dir, or with 0004 → mode
+  // 0440 root:root in a root-owned CREDENTIALS_DIRECTORY → ok; the same file elsewhere, in a user-owned dir, with another gid, or as 0640, 0444 or 0450 → mode
 // file (skipped on Windows, run by scripts/test-linux.mjs)
 test('a symlink is refused, a symlinked parent folder is followed')
 test('a FIFO is refused without waiting for a writer')                       // no writer: settles within 1 s
