@@ -6,6 +6,7 @@
 // argument it checks that tarball instead, so the release workflow checks the file it uploads (roadmap 9.1).
 // It also checks that the tarball carries dist/seccomp.json as scripts/lib/seccomp.mjs makes it: every container of
 // the CLI starts with that profile, and Docker refuses to start one whose profile it cannot open (seccomp plan Task 3).
+// And that the bundle's first line keeps Node from reading the CLI's own options (packages/cli/esbuild.mjs).
 // Run after `pnpm --filter @sbuild/cli run build:guard` and `pnpm --filter @sbuild/cli build`.
 import { execSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -19,6 +20,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(ROOT, 'packages', 'cli');
 const EXECUTABLE = ['package/dist/sbuild.mjs', 'package/dist/guard/sbuild-guard-linux-amd64', 'package/dist/guard/sbuild-guard-linux-arm64'];
 const PROFILE = 'package/dist/seccomp.json';
+const BUNDLE = 'package/dist/sbuild.mjs';
+const LAUNCH = '#!/usr/bin/env -S node --\n';
 
 /** name → { mode, data } of every regular file in a (ustar) tarball. */
 function tarFiles(tar) {
@@ -66,9 +69,12 @@ try {
   const profile = files.get(PROFILE);
   const profileState = profile === undefined ? 'missing' : profile.data.toString('utf8') === sbuildSeccompJson() ? '' : 'differs from the generated profile';
   console.log(`${profileState === '' ? 'ok  ' : 'FAIL'} ${PROFILE}${profileState === '' ? '' : ` ${profileState}`}`);
+  const launch = files.get(BUNDLE)?.data.subarray(0, LAUNCH.length).toString('utf8') === LAUNCH;
+  console.log(`${launch ? 'ok  ' : 'FAIL'} ${BUNDLE} first line`);
+  if (!launch) console.error(`check-cli-pack: the bundle must start with ${LAUNCH.trim()}`);
   if (failed) console.error('check-cli-pack: the CLI tarball must mark the files above executable (publishConfig.executableFiles)');
   if (profileState !== '') console.error('check-cli-pack: the CLI tarball must carry dist/seccomp.json as esbuild.mjs writes it');
-  if (failed || profileState !== '') process.exitCode = 1;
+  if (failed || !launch || profileState !== '') process.exitCode = 1;
 } finally {
   if (out !== undefined) rmSync(out, { recursive: true, force: true });
 }

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import { chmod, copyFile, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +54,18 @@ afterAll(async () => {
 });
 
 describe.skipIf(!enabled)('sbuild build and run on docker', () => {
+  // The shebang; on Windows npm's shim makes the same command line from it.
+  test.skipIf(process.platform === 'win32')('Node leaves --env-file to the CLI', async () => {
+    const dir = await tempDir();
+    const missing = join(dir, 'missing.env');
+    // npm gives the installed file its execute bit; the build does not.
+    const bin = join(dir, 'sbuild.mjs');
+    await copyFile(join(dist, 'sbuild.mjs'), bin);
+    await chmod(bin, 0o755);
+    const err: unknown = await run(bin, ['run', 'app.sbx', '--env-file', missing]).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: EXIT.USAGE, stderr: `sbuild: 환경 변수 파일을 읽지 못했습니다: ${missing}\n` });
+  });
+
   test(
     'a sealed build runs, the marker never reaches the bundle bytes, and nothing of the project is left',
     async () => {
