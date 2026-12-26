@@ -81,6 +81,14 @@ export function guideUnit(markdown, server) {
   return unit.replace('https://keys.example.com', server);
 }
 
+/** The unit after step 2 of the guide's "비밀을 암호화해 두기". */
+export function encryptedUnit(unit, markdown) {
+  const plain = `LoadCredential=sbuild:${CREDENTIAL}`;
+  const line = `LoadCredentialEncrypted=sbuild:${CREDENTIAL}.enc`;
+  if (!markdown.includes(`\`${line}\``) || unit.split(plain).length !== 2) throw new Error('the guide encrypts in another way than this harness knows');
+  return unit.replace(plain, line);
+}
+
 /** ms from `since` to the first look from which on nothing of the app was there; undefined if it was there at the end. */
 export function goneAfter(rows, since) {
   const there = rows.findLastIndex((r) => r.containers > 0 || r.volumes > 0 || r.answers);
@@ -273,7 +281,12 @@ async function installService(ctx) {
   await sudo(['install', '-d', '-m', '0755', dirname(BUNDLE)]);
   await sudo(['install', '-m', '0644', ctx.bundle, BUNDLE]);
   await sudo(['install', '-d', '-m', '0700', dirname(CREDENTIAL)]);
-  await sudo(['tee', UNIT_FILE], guideUnit(await readFile(GUIDE, 'utf8'), BASE));
+  ctx.guide = await readFile(GUIDE, 'utf8');
+  await putUnit(guideUnit(ctx.guide, BASE));
+}
+
+async function putUnit(text) {
+  await sudo(['tee', UNIT_FILE], text);
   await sudo(['systemctl', 'daemon-reload']);
 }
 
@@ -358,6 +371,29 @@ async function c1(ctx) {
   await serverHealthy();
   const again = await untilNewApp(ctx, second);
   record({ id: 'C1-docker-restart', pass: second.length === 1 && again !== undefined, ms: Date.now() - t0, note: `the key server was down too; ${(await show()).NRestarts} restarts by systemd` });
+  await encrypted(ctx);
+}
+
+/** The guide's encrypted file, written as its rotation step writes it (no plain file), on a systemd that knows it. */
+async function encrypted(ctx) {
+  const version = Number(/^systemd (\d+)/.exec((await run('systemctl', ['--version'], { encoding: 'utf8' })).stdout)?.[1]);
+  if (version < 250) return say(`C1-encrypted: not measured, systemd ${version}`);
+  const { secret } = await createCredential(ctx);
+  await stopService(ctx);
+  const unit = guideUnit(ctx.guide, BASE);
+  try {
+    await sudo(['sh', '-c', `cat | systemd-creds encrypt --name=sbuild - ${CREDENTIAL}.enc`], `${secret}\n`);
+    await sudo(['rm', '-f', CREDENTIAL]);
+    await putUnit(encryptedUnit(unit, ctx.guide));
+    const t0 = Date.now();
+    await systemctl('start', SERVICE);
+    const up = await untilNewApp(ctx, []);
+    record({ id: 'C1-encrypted', pass: up !== undefined, ms: Date.now() - t0, note: `LoadCredentialEncrypted, no plain file; systemd ${version}` });
+  } finally {
+    await stopService(ctx);
+    await sudo(['rm', '-f', `${CREDENTIAL}.enc`]);
+    await putUnit(unit);
+  }
 }
 
 /** C2: from the revocation until the app, its containers and its volume are gone; three times. */
@@ -614,7 +650,7 @@ async function runCommand(cases) {
 async function cleanCommand() {
   if (process.platform === 'linux') {
     await systemctl('stop', SERVICE).catch(() => undefined);
-    await sudo(['rm', '-f', UNIT_FILE, CREDENTIAL, BUNDLE]);
+    await sudo(['rm', '-f', UNIT_FILE, CREDENTIAL, `${CREDENTIAL}.enc`, BUNDLE]);
     await systemctl('daemon-reload').catch(() => undefined);
   }
   const { projectId } = readAccounts();

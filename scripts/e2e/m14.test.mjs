@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { CASES, goneAfter, guideUnit, hitNote, parseShow, resultLine, SECRET_ROUTES } from './m14.mjs';
+import { CASES, encryptedUnit, goneAfter, guideUnit, hitNote, parseShow, resultLine, SECRET_ROUTES } from './m14.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (...parts) => readFileSync(join(ROOT, ...parts), 'utf8').replaceAll('\r\n', '\n');
@@ -29,6 +29,10 @@ test('the unit is the one of the guide, with only the server changed', () => {
   }
   assert.ok(unit.startsWith('[Unit]\n'));
   assert.ok(!unit.includes('keys.example.com'));
+  // The guide's step 2: the plain line is replaced, not kept.
+  const encrypted = encryptedUnit(unit, guide).split('\n');
+  assert.ok(encrypted.includes('LoadCredentialEncrypted=sbuild:/etc/sbuild/app.credential.enc'));
+  assert.ok(!encrypted.some((l) => l.startsWith('LoadCredential=')));
   assert.throws(() => guideUnit('no unit here', 'http://127.0.0.1:8080'));
   assert.throws(() => guideUnit('```ini\n[Unit]\n```\n', 'http://127.0.0.1:8080'));
 });
