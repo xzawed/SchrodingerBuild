@@ -28,11 +28,12 @@ const MAX_GAP_MS = 2_000;
 
 /**
  * What an `agent-host-watch` record says (agent host block design 7). Its lines: `sample <ms> <agent hosts> <channel
- * folders> <extension hosts>`, about ten a second, and `watch seen` or `watch not-seen` for each status line of the
- * container's own watch, which sees a folder that lives shorter than the samples are apart. It passes only when it
- * shows something: an extension host was there for `minSec`, no hole, the watch spoke, also after the last sample (it
- * tells every 5 s what it saw until then), and an agent host was there to be ended (`expectAgentHost`, VS Code) or
- * none was there at all (Cursor).
+ * folders> <extension hosts>`, about ten a second, `end` when the samples went on for as long as asked, and `watch <ms>
+ * seen` or `watch <ms> not-seen` for each status line of the container's own watch, which sees a folder that lives
+ * shorter than the samples are apart. It passes only when it shows something: an extension host was there for `minSec`,
+ * no hole, all samples taken, a status line written after the last one (it tells every 5 s what the watch saw until
+ * then; its time, not where it stands, says so), and an agent host was there to be ended (`expectAgentHost`, VS Code)
+ * or none was there at all (Cursor).
  *
  * @param {string} text
  * @param {{ minSec: number, expectAgentHost: boolean }} opts
@@ -42,14 +43,18 @@ export function agentHostVerdict(text, { minSec, expectAgentHost }) {
   let extHostMs = 0;
   let longestGapMs = 0;
   let extHosts = false;
-  let spokeLast = false;
+  let ended = false;
+  let spokeAt = -Infinity;
   const n = { agentHostSamples: 0, channelSamples: 0, watchSeen: 0, watchNotSeen: 0 };
   for (const line of text.split('\n')) {
     if (line === '') continue;
-    spokeLast = line.startsWith('watch ');
-    if (line === 'watch seen') n.watchSeen++;
-    else if (line === 'watch not-seen') n.watchNotSeen++;
-    else {
+    const said = /^watch (\d+) (seen|not-seen)$/.exec(line);
+    if (line === 'end') ended = true;
+    else if (said !== null) {
+      spokeAt = Math.max(spokeAt, Number(said[1]));
+      if (said[2] === 'seen') n.watchSeen++;
+      else n.watchNotSeen++;
+    } else {
       const m = /^sample (\d+) (\d+) (\d+) (\d+)$/.exec(line);
       if (m === null) throw new Error('not an agent-host-watch record');
       const [at, agentHosts, channels, hosts] = m.slice(1).map(Number);
@@ -71,7 +76,7 @@ export function agentHostVerdict(text, { minSec, expectAgentHost }) {
   else if (extHostMs < minSec * 1000) reasons.push('too-short');
   if (longestGapMs > MAX_GAP_MS) reasons.push('gap');
   if (n.watchSeen + n.watchNotSeen === 0) reasons.push('watch-silent');
-  else if (!spokeLast) reasons.push('cut-off');
+  if (!ended || previous === undefined || spokeAt <= previous.at) reasons.push('cut-off');
   if (expectAgentHost && n.agentHostSamples === 0) reasons.push('no-agent-host');
   if (!expectAgentHost && n.agentHostSamples > 0) reasons.push('agent-host');
   return { pass: reasons.length === 0, reasons, extHostSec: extHostMs / 1000, longestGapMs, ...n };

@@ -477,9 +477,9 @@ async function cloneIdOf(o, waitMs = 0) {
   }
 }
 
-async function containerIds(cloneId) {
+async function containerIds(cloneId, { running = false } = {}) {
   try {
-    const { stdout } = await run('docker', ['ps', '-aq', '--filter', `label=io.sbuild.clone=${cloneId}`], { windowsHide: true });
+    const { stdout } = await run('docker', ['ps', running ? '-q' : '-aq', '--filter', `label=io.sbuild.clone=${cloneId}`], { windowsHide: true });
     return stdout.split(/\s+/).filter(Boolean);
   } catch {
     return undefined;
@@ -544,6 +544,7 @@ const AGENT_HOST_SAMPLES = [
   '  echo "sample $t $a $f $e"',
   '  sleep 0.1',
   'done',
+  'echo end',
 ].join('\n');
 
 /**
@@ -562,26 +563,33 @@ async function agentHostWatch(o) {
   const cloneId = await cloneIdOf(o, maxSec * 1000);
   let id;
   while (id === undefined && Date.now() - start < maxSec * 1000) {
-    const ids = (await containerIds(cloneId)) ?? [];
+    // Running ones only: one that is created but not started cannot be entered yet (Cursor Bugbot on PR #322).
+    const ids = (await containerIds(cloneId, { running: true })) ?? [];
     if (ids.length > 1) fail('more than one container of this clone');
     id = ids[0];
     if (id === undefined) await sleep(500);
   }
   if (id === undefined) fail('no container of this clone came up');
   const record = (line) => appendFileSync(out, `${line}\n`);
+  let sampledAt = 0;
+  let spokeAt = 0;
   let spoke = () => {};
-  const logs = spawn('docker', ['logs', '-f', id], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+  // -t: Docker's time of each line. The samples' times come from the same clock, the VM's.
+  const logs = spawn('docker', ['logs', '-t', '-f', id], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
   createInterface({ input: logs.stderr }).on('line', (line) => {
-    const said = /^sbuild-watch: agent host channel (seen|not seen)$/.exec(line)?.[1];
-    if (said === undefined) return;
-    record(`watch ${said.replace(' ', '-')}`);
-    spoke();
+    const said = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3})\d*Z sbuild-watch: agent host channel (seen|not seen)$/.exec(line);
+    if (said === null) return;
+    spokeAt = Date.parse(`${said[1]}Z`);
+    record(`watch ${spokeAt} ${said[2].replace(' ', '-')}`);
+    if (spokeAt > sampledAt) spoke();
   });
   const sampler = spawn('docker', ['exec', id, '/bin/sh', '-c', AGENT_HOST_SAMPLES, 'sh', String(maxSec)], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
   const lines = createInterface({ input: sampler.stdout });
   // The container goes away in the middle of a line.
   lines.on('line', (line) => {
-    if (/^sample( \d+){4}$/.test(line)) record(line);
+    if (line !== 'end' && !/^sample( \d+){4}$/.test(line)) return;
+    if (line !== 'end') sampledAt = Number(line.split(' ')[1]);
+    record(line);
   });
   say('recording');
   await new Promise((done) => {
@@ -594,7 +602,15 @@ async function agentHostWatch(o) {
     sampler.on('close', one);
   });
   // The watch's word on the time up to the last sample: a status line every 5 s.
-  await Promise.race([new Promise((done) => (spoke = done)), new Promise((done) => logs.once('close', done)), sleep(15_000)]);
+  await new Promise((done) => {
+    const timer = setTimeout(done, 15_000);
+    spoke = () => {
+      clearTimeout(timer);
+      done();
+    };
+    if (spokeAt > sampledAt || logs.exitCode !== null) spoke();
+    else logs.once('close', spoke);
+  });
   logs.kill();
   const v = agentHostVerdict(existsSync(out) ? readFileSync(out, 'utf8') : '', { minSec, expectAgentHost: o['no-agent-host'] !== true });
   say(`agent host record ${v.pass ? 'PASS' : 'FAIL'} ${JSON.stringify(v)}`);
