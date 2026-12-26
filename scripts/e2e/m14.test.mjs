@@ -1,6 +1,6 @@
 // The pure parts of the M14 harness and its workflow: node --test scripts/e2e/m14.test.mjs
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -69,13 +69,13 @@ test('parseShow reads systemctl show', () => {
 test('C7 tries the secret on every route of the server that takes a token', () => {
   const dir = ['packages', 'server', 'src', 'http', 'routes'];
   const routes = [];
-  for (const file of ['admin.ts', 'auth.ts', 'build-tokens.ts', 'deploy-credentials.ts', 'edit-sessions.ts', 'projects.ts']) {
-    for (const m of read(...dir, file).matchAll(/app\.(get|post|put|patch|delete)\(\s*['`]([^'`]+)['`]/g)) routes.push(`${m[1].toUpperCase()} ${m[2]}`);
+  for (const file of readdirSync(join(ROOT, ...dir))) {
+    for (const m of read(...dir, file).matchAll(/\b(?:app|scope)\.(get|post|put|patch|delete)\(\s*['`]([^'`]+)['`]/g)) routes.push(`${m[1].toUpperCase()} ${m[2]}`);
   }
   assert.ok(routes.length > 30, String(routes.length));
-  // Its own two, and the login, which takes a password.
+  // Its own two, the login, which takes a password, and the mailed links, whose token is in the path.
   const own = ['POST /deploy-credentials/current/redeem', 'GET /deploy-credentials/current', 'POST /auth/login'];
-  const wanted = routes.flatMap((r) => (r.includes('${kind}') ? [r.replace('${kind}', 'totp'), r.replace('${kind}', 'password')] : [r])).filter((r) => !own.includes(r));
+  const wanted = routes.flatMap((r) => (r.includes('${kind}') ? [r.replace('${kind}', 'totp'), r.replace('${kind}', 'password')] : [r])).filter((r) => !own.includes(r) && !r.includes(' /links/:token'));
   assert.deepEqual([...SECRET_ROUTES].sort(), wanted.sort());
 });
 

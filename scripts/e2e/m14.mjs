@@ -36,6 +36,7 @@ import {
   projectKeys,
   projectTmpfsVolumes,
   readAccounts,
+  running,
   say,
   sendCtrlC,
   startCli,
@@ -288,6 +289,16 @@ function answers(ctx, path = '/') {
 
 const untilAnswers = (ctx, timeoutMs = 180_000) => waitFor(() => answers(ctx), timeoutMs, 250);
 
+const apps = (ctx) => running(ctx.projectId, 'sbuild-app-');
+
+/** Until an app that is not one of `old` answers and all of `old` are gone: a container left behind answers too. */
+function untilNewApp(ctx, old, timeoutMs = 180_000) {
+  return waitFor(async () => {
+    const [now, all] = await Promise.all([apps(ctx), projectContainers(ctx.projectId)]);
+    return now.some((id) => !old.includes(id)) && !old.some((id) => all.includes(id)) && (await show()).ActiveState === 'active' && (await answers(ctx));
+  }, timeoutMs, 250);
+}
+
 async function stopService(ctx) {
   await systemctl('stop', SERVICE).catch(() => undefined);
   await systemctl('reset-failed', SERVICE).catch(() => undefined);
@@ -333,20 +344,20 @@ async function staysDown(ctx, code) {
 /** C1: the app comes back with no one there: after a restart of the unit, and after docker went away with everything on it. */
 async function c1(ctx) {
   await startService(ctx, (await createCredential(ctx)).secret);
-  const first = (await show()).MainPID;
+  const first = await apps(ctx);
   let t0 = Date.now();
   await systemctl('restart', SERVICE);
-  const unit = await untilAnswers(ctx);
-  const second = (await show()).MainPID;
-  record({ id: 'C1-unit-restart', pass: unit !== undefined && second !== first, ms: Date.now() - t0, note: 'systemctl restart' });
+  const unit = await untilNewApp(ctx, first);
+  const second = await apps(ctx);
+  record({ id: 'C1-unit-restart', pass: first.length === 1 && unit !== undefined, ms: Date.now() - t0, note: 'systemctl restart; a new container answers and the old one is gone' });
 
   t0 = Date.now();
   await systemctl('restart', 'docker');
   // The compose file gives the server no restart policy, so the harness is its operator here.
   await compose('up', '-d', '--wait', '--no-build');
   await serverHealthy();
-  const again = await waitFor(async () => (await show()).MainPID !== second && (await answers(ctx)), 180_000, 250);
-  record({ id: 'C1-docker-restart', pass: again !== undefined, ms: Date.now() - t0, note: `the key server was down too; ${(await show()).NRestarts} restarts by systemd` });
+  const again = await untilNewApp(ctx, second);
+  record({ id: 'C1-docker-restart', pass: second.length === 1 && again !== undefined, ms: Date.now() - t0, note: `the key server was down too; ${(await show()).NRestarts} restarts by systemd` });
 }
 
 /** C2: from the revocation until the app, its containers and its volume are gone; three times. */
@@ -409,13 +420,13 @@ async function c4(ctx) {
 async function c5(ctx) {
   const { secret } = await createCredential(ctx);
   await startService(ctx, secret);
-  const pid = (await show()).MainPID;
+  const old = await apps(ctx);
   let t0 = Date.now();
   await answers(ctx, '/exit3');
-  const back = await waitFor(async () => (await show()).MainPID !== pid && (await answers(ctx)), 120_000, 250);
+  const back = await untilNewApp(ctx, old, 120_000);
   const log = await journal('-u', SERVICE);
   const said = log.includes('앱이 끝났습니다(종료 코드 3)');
-  record({ id: 'C5-app-exits-3', pass: back !== undefined && said, ms: Date.now() - t0, note: `the app's own code in the journal ${said}, ${(await show()).NRestarts} restarts` });
+  record({ id: 'C5-app-exits-3', pass: old.length === 1 && back !== undefined && said, ms: Date.now() - t0, note: `the app's own code in the journal ${said}, ${(await show()).NRestarts} restarts` });
 
   const before = (await show()).MainPID;
   t0 = Date.now();
@@ -486,14 +497,16 @@ async function c6(ctx) {
   };
   const blind = Object.entries(known).filter(([place, text]) => !texts[place].includes(text)).map(([place]) => place);
   const found = Object.entries(texts).map(([place, text]) => ({ place, hits: countIn(text, needles) }));
-  // On disk only the file the guide has the admin write. The pattern goes in on stdin.
-  const files = await sudo(['grep', '-rlaF', '-f', '-', '/etc', '/var', '/srv', '/tmp', '/home', '/root', '/usr/local/bin'], `${needles.join('\n')}\n`).catch((err) => err.out ?? Buffer.alloc(0));
+  // Two files hold it: the one the guide has the admin write, and the copy systemd gives the running unit (on a
+  // ramfs or tmpfs under /run). The pattern goes in on stdin.
+  const files = await sudo(['grep', '-rlaF', '-f', '-', '/etc', '/run', '/var', '/srv', '/tmp', '/home', '/root', '/usr/local/bin'], `${needles.join('\n')}\n`).catch((err) => err.out ?? Buffer.alloc(0));
   const onDisk = lines(files.toString('utf8'));
-  const only = onDisk.length === 1 && onDisk[0] === CREDENTIAL;
+  const handed = `/run/credentials/${SERVICE}.service/sbuild`;
+  const only = onDisk.length === 2 && onDisk.includes(CREDENTIAL) && onDisk.includes(handed);
   record({
     id: 'C6',
     pass: blind.length === 0 && found.every((f) => f.hits === 0) && only,
-    note: `${hitNote(found)}; files on disk ${onDisk.length}, only the credential file ${only}; places the search could not see ${blind.length === 0 ? 'none' : blind.join(', ')}`,
+    note: `${hitNote(found)}; files ${onDisk.length}, only the credential file and the unit's copy of it ${only}; places the search could not see ${blind.length === 0 ? 'none' : blind.join(', ')}`,
   });
 }
 
