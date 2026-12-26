@@ -28,10 +28,10 @@ const MAX_GAP_MS = 2_000;
 
 /**
  * What an `agent-host-watch` record says (agent host block design 7). Its lines: `sample <ms> <agent hosts> <channel
- * folders> <extension hosts>`, about ten a second, `end` when the samples went on for as long as asked, and `watch <ms>
+ * folders> <extension hosts>`, about ten a second, `end <ms>` when the samples went on for as long as asked, and `watch <ms>
  * seen` or `watch <ms> not-seen` for each status line of the container's own watch, which sees a folder that lives
  * shorter than the samples are apart. It passes only when it shows something: an extension host was there for `minSec`,
- * no hole, all samples taken, a status line written after the last one (it tells every 5 s what the watch saw until
+ * no hole, all samples taken, a status line written after the last one was done (it tells every 5 s what the watch saw until
  * then; its time, not where it stands, says so), and an agent host was there to be ended (`expectAgentHost`, VS Code)
  * or none was there at all (Cursor).
  *
@@ -43,13 +43,14 @@ export function agentHostVerdict(text, { minSec, expectAgentHost }) {
   let extHostMs = 0;
   let longestGapMs = 0;
   let extHosts = false;
-  let ended = false;
+  let endedAt = Infinity;
   let spokeAt = -Infinity;
   const n = { agentHostSamples: 0, channelSamples: 0, watchSeen: 0, watchNotSeen: 0 };
   for (const line of text.split('\n')) {
     if (line === '') continue;
     const said = /^watch (\d+) (seen|not-seen)$/.exec(line);
-    if (line === 'end') ended = true;
+    const end = /^end (\d+)$/.exec(line);
+    if (end !== null) endedAt = Number(end[1]);
     else if (said !== null) {
       spokeAt = Math.max(spokeAt, Number(said[1]));
       if (said[2] === 'seen') n.watchSeen++;
@@ -76,7 +77,7 @@ export function agentHostVerdict(text, { minSec, expectAgentHost }) {
   else if (extHostMs < minSec * 1000) reasons.push('too-short');
   if (longestGapMs > MAX_GAP_MS) reasons.push('gap');
   if (n.watchSeen + n.watchNotSeen === 0) reasons.push('watch-silent');
-  if (!ended || previous === undefined || spokeAt <= previous.at) reasons.push('cut-off');
+  if (spokeAt <= endedAt) reasons.push('cut-off');
   if (expectAgentHost && n.agentHostSamples === 0) reasons.push('no-agent-host');
   if (!expectAgentHost && n.agentHostSamples > 0) reasons.push('agent-host');
   return { pass: reasons.length === 0, reasons, extHostSec: extHostMs / 1000, longestGapMs, ...n };

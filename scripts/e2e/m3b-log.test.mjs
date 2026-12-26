@@ -29,7 +29,7 @@ test('a failed, resumed or unbounded end watch is left to the step itself', () =
 });
 
 // Agent host block design 7 (V1-V6): one line per sample, "sample <ms> <agent hosts> <channel folders> <extension hosts>",
-// `end` when the samples went on for as long as asked, and one per status line of the container's watch with its time.
+// `end <ms>` when the samples went on for as long as asked, and one per status line of the container's watch with its time.
 const samples = (from, to, { a = 0, f = 0, e = 1, step = 100 } = {}) => {
   const out = [];
   for (let t = from; t <= to; t += step) out.push(`sample ${1_000_000 + t} ${a} ${f} ${e}`);
@@ -37,7 +37,7 @@ const samples = (from, to, { a = 0, f = 0, e = 1, step = 100 } = {}) => {
 };
 const cut = (...parts) => `${parts.flat().join('\n')}\n`;
 // A finished record: all samples taken, then a status line, which speaks for the whole time before it.
-const text = (...parts) => cut(...parts, 'end', 'watch 1100000 not-seen');
+const text = (...parts) => cut(...parts, 'end 1099000', 'watch 1100000 not-seen');
 const quiet = ['watch 999000 not-seen', 'watch 999900 not-seen'];
 const opts = { minSec: 5, expectAgentHost: true };
 
@@ -50,7 +50,7 @@ test('one sample with a channel, or one line of the watch, fails it', () => {
   const one = agentHostVerdict(text(quiet, samples(0, 3000, { a: 1 }), samples(3100, 3100, { f: 1 }), samples(3200, 7000)), opts);
   assert.deepEqual([one.pass, one.reasons, one.channelSamples], [false, ['channel'], 1]);
   // A folder that came and went between two samples: the watch says so for good.
-  const said = agentHostVerdict(cut('watch 999000 not-seen', samples(0, 7000, { a: 1 }), 'end', 'watch 1100000 seen'), opts);
+  const said = agentHostVerdict(cut('watch 999000 not-seen', samples(0, 7000, { a: 1 }), 'end 1099000', 'watch 1100000 seen'), opts);
   assert.deepEqual([said.pass, said.reasons], [false, ['watch-seen']]);
   // Also before the extension host is there.
   const early = agentHostVerdict(text(quiet, samples(0, 0, { e: 0, f: 1 }), samples(100, 7000, { a: 1 })), opts);
@@ -62,7 +62,7 @@ test('a record that proves nothing does not pass', () => {
   assert.deepEqual(reasons(cut('')), ['no-extension-host', 'watch-silent', 'cut-off', 'no-agent-host']);
   assert.deepEqual(reasons(text(quiet, samples(0, 7000, { a: 1, e: 0 }))), ['no-extension-host']);
   assert.deepEqual(reasons(text(quiet, samples(0, 4000, { a: 1 }))), ['too-short']);
-  assert.deepEqual(reasons(cut(samples(0, 7000, { a: 1 }), 'end')), ['watch-silent', 'cut-off']);
+  assert.deepEqual(reasons(cut(samples(0, 7000, { a: 1 }), 'end 1007050')), ['watch-silent', 'cut-off']);
   // Nothing was there to end: the block was not tried.
   assert.deepEqual(reasons(text(quiet, samples(0, 7000))), ['no-agent-host']);
   assert.deepEqual(reasons(text(quiet, samples(0, 7000)), { minSec: 5, expectAgentHost: false }), []);
@@ -77,12 +77,12 @@ test('a record that stops before the watch spoke once more does not pass', () =>
   // The container went away: perhaps because the editor saw a channel and ended the session (A2). The watch says what
   // it saw only every 5 s.
   const of = (...parts) => agentHostVerdict(cut(quiet, samples(0, 7000, { a: 1 }), ...parts), opts).reasons;
-  assert.deepEqual(of('end', 'watch 1007001 not-seen'), []);
+  assert.deepEqual(of('end 1007050', 'watch 1007051 not-seen'), []);
   // The samples ended early, whatever the watch said last: a channel after its last word would not be known.
-  assert.deepEqual(of('watch 1007001 not-seen'), ['cut-off']);
-  // The line came after the last sample, but was written before it (Cursor Bugbot on PR #322).
-  assert.deepEqual(of('end', 'watch 1007000 not-seen'), ['cut-off']);
-  assert.deepEqual(of('end'), ['cut-off']);
+  assert.deepEqual(of('watch 1007051 not-seen'), ['cut-off']);
+  // The line came after the last sample, but was written before that sample was done (Cursor Bugbot on PR #322).
+  assert.deepEqual(of('end 1007050', 'watch 1007050 not-seen'), ['cut-off']);
+  assert.deepEqual(of('end 1007050'), ['cut-off']);
 });
 
 test('a hole in the record is not counted as time watched, and a long one fails it', () => {

@@ -544,7 +544,7 @@ const AGENT_HOST_SAMPLES = [
   '  echo "sample $t $a $f $e"',
   '  sleep 0.1',
   'done',
-  'echo end',
+  'echo "end $(date +%s%3N)"',
 ].join('\n');
 
 /**
@@ -571,7 +571,7 @@ async function agentHostWatch(o) {
   }
   if (id === undefined) fail('no container of this clone came up');
   const record = (line) => appendFileSync(out, `${line}\n`);
-  let sampledAt = 0;
+  let endedAt = Infinity;
   let spokeAt = 0;
   let spoke = () => {};
   // -t: Docker's time of each line. The samples' times come from the same clock, the VM's.
@@ -581,14 +581,15 @@ async function agentHostWatch(o) {
     if (said === null) return;
     spokeAt = Date.parse(`${said[1]}Z`);
     record(`watch ${spokeAt} ${said[2].replace(' ', '-')}`);
-    if (spokeAt > sampledAt) spoke();
+    if (spokeAt > endedAt) spoke();
   });
   const sampler = spawn('docker', ['exec', id, '/bin/sh', '-c', AGENT_HOST_SAMPLES, 'sh', String(maxSec)], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
   const lines = createInterface({ input: sampler.stdout });
   // The container goes away in the middle of a line.
   lines.on('line', (line) => {
-    if (line !== 'end' && !/^sample( \d+){4}$/.test(line)) return;
-    if (line !== 'end') sampledAt = Number(line.split(' ')[1]);
+    const end = /^end (\d+)$/.exec(line);
+    if (end !== null) endedAt = Number(end[1]);
+    else if (!/^sample( \d+){4}$/.test(line)) return;
     record(line);
   });
   say('recording');
@@ -608,7 +609,7 @@ async function agentHostWatch(o) {
       clearTimeout(timer);
       done();
     };
-    if (spokeAt > sampledAt || logs.exitCode !== null) spoke();
+    if (spokeAt > endedAt || logs.exitCode !== null) spoke();
     else logs.once('close', spoke);
   });
   logs.kill();
