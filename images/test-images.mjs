@@ -311,9 +311,12 @@ async function endedAfter(id, from) {
   return Number.isFinite(sec) ? sec : null;
 }
 
-/** Touches the alive file; the time after it by the container's clock (epoch seconds), or null. */
+/**
+ * Touches the alive file; its modification time (epoch seconds), or null. That is what the watch compares: a time read
+ * after the touch is later, and a right end could then look earlier than TOUCHED_MIN_SEC (Bugbot).
+ */
 function touchAlive(id) {
-  const r = docker(['exec', id, '/bin/sh', '-c', 'touch /run/sbuild/alive && date +%s.%N']);
+  const r = docker(['exec', id, '/bin/sh', '-c', 'touch /run/sbuild/alive && /usr/bin/stat -c %.9Y /run/sbuild/alive']);
   return r.code === 0 && /^\d+\.\d+$/.test(r.out) ? Number(r.out) : null;
 }
 
@@ -610,14 +613,15 @@ const FIXED_ENV_RUN = { PATH: EVIL_PATH, LD_LIBRARY_PATH: '/usr/local/lib' };
 const AGENT_LINK_STATE = 'if [ -L /tmp/sbuild-agent.sock ]; then echo present; else echo gone; fi';
 const LOADER_ECHO = 'echo "[$LD_LIBRARY_PATH][$GCONV_PATH]"';
 // The cleanup's third number (agent host block design 4): 1 when a credential folder was there, although it is removed.
-// Without the watch, which would remove the folder first. A link counts; the agent host's own folder does not.
+// Without the watch, which would remove the folder first, and in the fixed environment, as the editor runs it. A link
+// counts; the agent host's own folder does not.
 const CHANNEL_PLANTS = [
   ['mkdir /tmp/vscode-ah-fwd-t', '1 0 1'],
   ['ln -s /nonexistent /tmp/vscode-ah-fwd-t', '1 0 1'],
   ['mkdir /tmp/vscode-ah-ext-t', '1 0 0'],
 ];
 const cleanupAfter = (lang, plant) =>
-  docker(['run', ...RUN_FLAGS, '--label', TEST_LABEL, '--entrypoint', '/bin/sh', imageTag(lang), '-c', `${plant}\n${HOST_FORWARD_CLEANUP_SCRIPT}`]).out;
+  docker(['run', ...RUN_FLAGS, ...FIXED_EXEC_ENV, '--label', TEST_LABEL, '--entrypoint', '/bin/sh', imageTag(lang), '-c', `${plant}\n${HOST_FORWARD_CLEANUP_SCRIPT}`]).out;
 
 async function checkFixedEnvironment(lang) {
   const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: '120', ...FIXED_ENV_RUN });
