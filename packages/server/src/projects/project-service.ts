@@ -193,10 +193,17 @@ export class ProjectService {
   // c must be a READ COMMITTED transaction that holds no row locks a master-lock holder might wait
   // on, and that never took a project advisory lock without the master lock first (re-taking the
   // master lock is harmless).
+  //
+  // Rotates every project the user could hold a key of: the ones they are a member of, and the ones they
+  // ever made a deploy credential for. Expired and revoked credentials count too, since a key redeemed
+  // while they were live may still be the active version's.
   async rotateKeysForUser(userId: string, c: pg.PoolClient, actor: AuditActor = {}): Promise<string[]> {
     // Project id order keeps per-project lock acquisition consistent across concurrent callers.
     const { rows } = await c.query<{ project_id: string }>(
-      'SELECT project_id FROM project_members WHERE user_id = $1 ORDER BY project_id',
+      `SELECT project_id FROM project_members WHERE user_id = $1
+        UNION
+       SELECT project_id FROM deploy_credentials WHERE created_by = $1
+        ORDER BY project_id`,
       [userId],
     );
     const projectIds = rows.map((r) => r.project_id);
