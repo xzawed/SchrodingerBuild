@@ -39,7 +39,7 @@ test('keeps the bundle order', () => {
 });
 
 /** Runs the steps against made-up results; records what ran. The session ends right after the call `endOn`. */
-async function run(steps: CliStep[], results: { copy?: Record<string, boolean>; install?: Record<string, boolean> }, endOn?: string) {
+async function run(steps: CliStep[], results: { copy?: Record<string, boolean | 'told'>; install?: Record<string, boolean> }, endOn?: string) {
   const calls: string[] = [];
   let ended = false;
   const counts = await runServerCliSteps(
@@ -69,7 +69,7 @@ const STEPS = serverCliSteps(languageBundle('csharp', 'code', 'amd64').items, DI
 test('a failed copy or install counts one failure and moves on', async () => {
   // Review Focus 2: an 82 MB copy that fails skips that install, removes the partial file and goes on to the next item.
   const copyFailed = await run(STEPS, { copy: { 'muhammad-sammy.csharp': false } });
-  expect(copyFailed.counts).toEqual({ installed: 2, failed: 1 });
+  expect(copyFailed.counts).toEqual({ installed: 2, failed: 1, told: 0 });
   expect(copyFailed.calls).toEqual([
     'install ms-dotnettools.vscode-dotnet-runtime',
     'copy muhammad-sammy.csharp',
@@ -77,7 +77,7 @@ test('a failed copy or install counts one failure and moves on', async () => {
     'install nifty.nifty-dotnet',
   ]);
   const installFailed = await run(STEPS, { install: { 'muhammad-sammy.csharp': false, 'nifty.nifty-dotnet': false } });
-  expect(installFailed.counts).toEqual({ installed: 1, failed: 2 });
+  expect(installFailed.counts).toEqual({ installed: 1, failed: 2, told: 0 });
   expect(installFailed.calls).toEqual([
     'install ms-dotnettools.vscode-dotnet-runtime',
     'copy muhammad-sammy.csharp',
@@ -88,7 +88,21 @@ test('a failed copy or install counts one failure and moves on', async () => {
 });
 
 test('all installed counts every step', async () => {
-  expect((await run(STEPS, {})).counts).toEqual({ installed: 3, failed: 0 });
+  expect((await run(STEPS, {})).counts).toEqual({ installed: 3, failed: 0, told: 0 });
+});
+
+test('a download that failed is counted apart: the user was told why', async () => {
+  // C# download design 4.5: not also the notice of a failed install, unless another item failed.
+  const alone = await run(STEPS, { copy: { 'muhammad-sammy.csharp': 'told' } });
+  expect(alone.counts).toEqual({ installed: 2, failed: 0, told: 1 });
+  expect(alone.calls).toEqual([
+    'install ms-dotnettools.vscode-dotnet-runtime',
+    'copy muhammad-sammy.csharp',
+    'remove muhammad-sammy.csharp',
+    'install nifty.nifty-dotnet',
+  ]);
+  const both = await run(STEPS, { copy: { 'muhammad-sammy.csharp': 'told' }, install: { 'nifty.nifty-dotnet': false } });
+  expect(both.counts).toEqual({ installed: 1, failed: 1, told: 1 });
 });
 
 test('stops once the session ends, and still removes the copied file', async () => {

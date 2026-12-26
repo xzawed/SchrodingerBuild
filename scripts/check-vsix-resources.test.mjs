@@ -70,6 +70,13 @@ test('a VSIX without the third-party notices fails', () => {
   assert.match(r.reason, /THIRD_PARTY_NOTICES\.md is missing/);
 });
 
+test('a VSIX that carries the C# extension fails', () => {
+  // Its terms do not let us hand it out (C# download design 1).
+  const r = checkVsix(zip([[PROFILE, sbuildSeccompJson()], [NOTICES, '# x\n'], ['extension/resources/csharp-linux-x64.vsix', 'x']]));
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /csharp-linux-x64\.vsix must not be in it/);
+});
+
 test('a non-zip file fails', () => {
   const r = checkVsix(Buffer.from('not a zip at all'));
   assert.equal(r.ok, false);
