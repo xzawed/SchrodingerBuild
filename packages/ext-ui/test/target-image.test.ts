@@ -208,7 +208,8 @@ test('probe args', () => {
 });
 
 // The watch finds VS Code's agent host with `grep -lz` (agent host block design 4): without it the image cannot be used.
-test.skipIf(process.platform === 'win32')('the probe reports a grep that lacks -o, -l or -z', () => {
+// Linux only, like the images: the -z of macOS's grep is another option.
+test.skipIf(process.platform !== 'linux')('the probe reports a grep that lacks -o, -l or -z', () => {
   const line = PROBE_SCRIPT.split('\n').filter((l) => l.includes('"missing grep"'));
   expect(line).toHaveLength(1);
   const dir = mkdtempSync(join(tmpdir(), 'sbuild-grep-'));
