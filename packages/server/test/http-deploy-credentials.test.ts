@@ -3,6 +3,8 @@ import { deriveArtifactKey } from '@sbuild/crypto';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Config } from '../src/config.js';
 import type { BuildAppOptions } from '../src/http/app.js';
+import { SessionEpochError } from '../src/edit-sessions/edit-session-service.js';
+import { UserDisabledError } from '../src/users/user-service.js';
 import { createTestApp, type TestApp, type TestUser } from './helpers/app.js';
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
@@ -444,6 +446,241 @@ describe('HTTP deploy credentials', () => {
         expect(res.json()).toEqual({ error });
       }
     });
+  });
+
+  describe('disabling the creator', () => {
+    interface Leaver {
+      user: TestUser;
+      token: string;
+    }
+
+    async function leaver(f: Fixture): Promise<Leaver> {
+      const user = await f.t.createUser('admin');
+      return { user, token: (await f.t.loginAs(user)).accessToken };
+    }
+
+    async function makeAs(f: Fixture, who: Leaver, label = 'app', projectId = f.projectId): Promise<Made> {
+      const res = await post(f, { label }, projectId, who.token);
+      expect(res.statusCode).toBe(201);
+      return res.json();
+    }
+
+    const adminReq = (f: Fixture, method: 'POST' | 'DELETE', url: string) =>
+      f.t.app.inject({ method, url, headers: bearer(f.adminToken) });
+
+    async function disable(f: Fixture, userId: string) {
+      const res = await adminReq(f, 'POST', `/admin/users/${userId}/disable`);
+      expect(res.statusCode).toBe(200);
+      return res.json<{ rotatedProjects: string[]; revokedDeployCredentials: number }>();
+    }
+
+    const newProject = (f: Fixture) => f.t.deps.projectService.create(`p-${randomBytes(4).toString('hex')}`);
+
+    test('disabling the creator revokes the live credentials and reports the count', async () => {
+      const f = await setup();
+      const who = await leaver(f);
+      const [a, b] = [await makeAs(f, who, 'a'), await makeAs(f, who, 'b')];
+      const other = await make(f, 'other');
+      expect((await status(f, a.secret)).statusCode).toBe(200);
+
+      expect(await disable(f, who.user.id)).toEqual({ rotatedProjects: [f.projectId], revokedDeployCredentials: 2 });
+
+      for (const made of [a, b]) {
+        for (const route of MACHINE) {
+          const res = await call(f, route, made.secret);
+          expect(res.statusCode).toBe(401);
+          expect(res.json()).toEqual({ error: 'DEPLOY_CREDENTIAL_REVOKED' });
+        }
+      }
+      // Someone else's credential for the same project lives on.
+      expect((await status(f, other.secret)).statusCode).toBe(200);
+      const reasons = Object.fromEntries(
+        (await list(f)).json<Array<{ id: string; revokeReason: string | null }>>().map((c) => [c.id, c.revokeReason]),
+      );
+      expect(reasons).toEqual({ [a.id]: 'creator_disabled', [b.id]: 'creator_disabled', [other.id]: null });
+
+      const revokes = await audits(f, 'deploy_credential.revoke');
+      expect(revokes).toHaveLength(2);
+      expect(revokes).toEqual(
+        expect.arrayContaining(
+          [a, b].map((made) => ({
+            user_id: f.admin.id,
+            project_id: f.projectId,
+            result: 'ok',
+            detail: { credentialId: made.id, label: made.label, reason: 'creator_disabled' },
+          })),
+        ),
+      );
+      expect((await audits(f, 'user.disable')).map((r) => r.detail)).toEqual([
+        { targetUserId: who.user.id, rotatedProjects: [f.projectId], revokedDeployCredentials: 2 },
+      ]);
+    });
+
+    test('disabling an admin who is not a member rotates the keys of the projects they made credentials for', async () => {
+      const f = await setup();
+      const untouched = await newProject(f);
+      const who = await leaver(f);
+      await makeAs(f, who, 'a');
+      await makeAs(f, who, 'b');
+
+      expect((await disable(f, who.user.id)).rotatedProjects).toEqual([f.projectId]);
+
+      const { projectService, keyService } = f.t.deps;
+      expect(await projectService.get(f.projectId)).toMatchObject({ rekeyRequired: true, activeVersion: 2 });
+      expect(await projectService.get(untouched)).toMatchObject({ rekeyRequired: false, activeVersion: 1 });
+      const old = await keyService.getProjectKey(f.projectId, 1);
+      expect(old.status).toBe('readonly');
+      expect(old.key.some((b) => b !== 0)).toBe(true);
+      // A new credential still opens what was sealed before the rotation.
+      const next = await make(f, 'next');
+      const keys = (await redeem(f, next.secret)).json<{ artifactKeys: Array<{ version: number }> }>().artifactKeys;
+      expect(keys.map((k) => k.version).sort()).toEqual([1, 2]);
+    });
+
+    test('an expired or already revoked credential still puts its project in the rotation', async () => {
+      const f = await setup();
+      const second = await newProject(f);
+      const who = await leaver(f);
+      const expired = await makeAs(f, who, 'expired');
+      const revoked = await makeAs(f, who, 'revoked', second);
+      await expire(f, expired.id);
+      expect((await revoke(f, revoked.id, second)).statusCode).toBe(204);
+      // A rotation since then changes nothing: whether the leaver redeemed after it is not known.
+      await f.t.deps.projectService.rotateKey(second);
+
+      expect(await disable(f, who.user.id)).toEqual({
+        rotatedProjects: [f.projectId, second].sort(),
+        revokedDeployCredentials: 0,
+      });
+      // The earlier reason stays, and an expired credential is not marked revoked.
+      expect((await list(f, second)).json()[0]).toMatchObject({ revokeReason: 'admin' });
+      expect((await list(f)).json()[0]).toMatchObject({ revokedAt: null, revokeReason: null });
+      expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ rekeyRequired: true, activeVersion: 2 });
+      expect(await f.t.deps.projectService.get(second)).toMatchObject({ rekeyRequired: true, activeVersion: 3 });
+    });
+
+    test('a project that is both a membership and a credential project is rotated once, in project id order', async () => {
+      const f = await setup();
+      const [both, memberOnly] = [await newProject(f), await newProject(f)];
+      const who = await leaver(f);
+      for (const id of [both, memberOnly]) await f.t.deps.projectService.addMember(id, who.user.id);
+      await makeAs(f, who, 'a', both);
+      await makeAs(f, who, 'b', f.projectId);
+
+      const expected = [both, memberOnly, f.projectId].sort();
+      expect((await disable(f, who.user.id)).rotatedProjects).toEqual(expected);
+      expect((await audits(f, 'dek.rotate')).map((r) => r.project_id)).toEqual(expected);
+      for (const id of expected) expect(await f.t.deps.projectService.get(id)).toMatchObject({ activeVersion: 2 });
+    });
+
+    test('disabling someone who made no credential rotates only memberships and reports 0', async () => {
+      const f = await setup();
+      const member = await newProject(f);
+      const made = await make(f);
+      const who = await f.t.createUser('developer');
+      await f.t.deps.projectService.addMember(member, who.id);
+
+      expect(await disable(f, who.id)).toEqual({ rotatedProjects: [member], revokedDeployCredentials: 0 });
+      expect((await status(f, made.secret)).statusCode).toBe(200);
+      expect(await f.t.deps.projectService.get(member)).toMatchObject({ rekeyRequired: true, activeVersion: 2 });
+      expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ rekeyRequired: false, activeVersion: 1 });
+    });
+
+    test('a second disable answers { rotatedProjects: [], revokedDeployCredentials: 0 }', async () => {
+      const f = await setup();
+      const who = await leaver(f);
+      await makeAs(f, who);
+      await disable(f, who.user.id);
+      expect(await disable(f, who.user.id)).toEqual({ rotatedProjects: [], revokedDeployCredentials: 0 });
+      expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ activeVersion: 2 });
+      expect(await audits(f, 'user.disable')).toHaveLength(1);
+    });
+
+    test('enabling again leaves the credentials revoked', async () => {
+      const f = await setup();
+      const who = await leaver(f);
+      const made = await makeAs(f, who);
+      await disable(f, who.user.id);
+      expect((await adminReq(f, 'POST', `/admin/users/${who.user.id}/enable`)).statusCode).toBe(204);
+      expect((await status(f, made.secret)).json()).toEqual({ error: 'DEPLOY_CREDENTIAL_REVOKED' });
+    });
+
+    test('removing a member, revoking sessions and resetting a password or an OTP leave credentials live', async () => {
+      const f = await setup();
+      const who = await leaver(f);
+      await f.t.deps.projectService.addMember(f.projectId, who.user.id);
+      const made = await makeAs(f, who);
+      const user = `/admin/users/${who.user.id}`;
+      for (const [method, url] of [
+        ['DELETE', `/admin/projects/${f.projectId}/members/${who.user.id}`],
+        ['POST', `${user}/sessions/revoke`],
+        ['POST', `${user}/password/reset`],
+      ] as const) {
+        expect((await adminReq(f, method, url)).statusCode, url).toBe(200);
+        expect((await redeem(f, made.secret)).statusCode, url).toBe(200);
+      }
+      // A second account: an OTP reset is refused once the password is cleared.
+      const other = await leaver(f);
+      const theirs = await makeAs(f, other);
+      expect((await adminReq(f, 'POST', `/admin/users/${other.user.id}/totp/reset`)).statusCode).toBe(200);
+      expect((await redeem(f, theirs.secret)).statusCode).toBe(200);
+    });
+
+    test('create racing a disable of its creator never leaves a live credential', async () => {
+      const f = await setup();
+      const { deployCredentials, userService, authService, projectService, links, pool } = f.t.deps;
+      for (let i = 0; i < 20; i++) {
+        const { id: userId } = await f.t.createUser('admin');
+        const create = () =>
+          deployCredentials.create(
+            { projectId: f.projectId, label: 'app', expiresInDays: 1, sessionEpoch: 0 },
+            { userId },
+          );
+        const disableNow = () => userService.disable(userId, { auth: authService, projects: projectService, links, credentials: deployCredentials });
+        // Whoever starts first usually gets the users row first. Which one does is not asserted: the
+        // sequential tests pin each order, and this one what must hold in either.
+        const createFirst = i % 2 === 0;
+        const first = createFirst ? create() : disableNow();
+        const second = createFirst ? disableNow() : create();
+        const [r1, r2] = await Promise.allSettled([first, second]);
+        const [created, disabled] = createFirst ? [r1, r2] : [r2, r1];
+
+        expect(disabled!.status).toBe('fulfilled');
+        const { rows } = await pool.query<{ live: number; total: number }>(
+          `SELECT count(*) FILTER (WHERE revoked_at IS NULL)::int AS live, count(*)::int AS total
+             FROM deploy_credentials WHERE created_by = $1`,
+          [userId],
+        );
+        if (created!.status === 'fulfilled') {
+          expect(rows[0]).toEqual({ live: 0, total: 1 });
+          expect((disabled as PromiseFulfilledResult<unknown>).value).toEqual({
+            rotatedProjects: [f.projectId],
+            revokedDeployCredentials: 1,
+          });
+        } else {
+          const err: unknown = (created as PromiseRejectedResult).reason;
+          expect(err instanceof UserDisabledError || err instanceof SessionEpochError).toBe(true);
+          expect(rows[0]).toEqual({ live: 0, total: 0 });
+        }
+      }
+    }, 60_000);
+
+    test('create racing a key rotation of the same project does not deadlock', async () => {
+      const f = await setup();
+      const { deployCredentials, projectService } = f.t.deps;
+      for (let i = 0; i < 10; i++) {
+        const create = () =>
+          deployCredentials.create(
+            { projectId: f.projectId, label: 'app', expiresInDays: 1, sessionEpoch: 0 },
+            { userId: f.admin.id },
+          );
+        const rotate = () => projectService.rotateKey(f.projectId);
+        // Postgres breaks a deadlock by failing one side, so both must also succeed.
+        await Promise.all(i % 2 === 0 ? [create(), rotate()] : [rotate(), create()]);
+      }
+      expect(await projectService.get(f.projectId)).toMatchObject({ activeVersion: 11 });
+      expect((await list(f)).json()).toHaveLength(10);
+    }, 15_000);
   });
 
   describe('limits', () => {

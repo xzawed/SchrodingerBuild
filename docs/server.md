@@ -179,7 +179,7 @@ curl -sS http://127.0.0.1:8080/projects \
 - 검증 순서와 코드: 모르는 비밀·헤더 없음 `DEPLOY_CREDENTIAL_INVALID` → 폐기됨 `DEPLOY_CREDENTIAL_REVOKED` → 만료 `DEPLOY_CREDENTIAL_EXPIRED`. 모두 401이다.
 - 교환은 키를 읽은 뒤에 한 번 더 확인한다. 진행 중인 폐기는 끝나기를 기다렸다가 거부한다. 그 뒤에 커밋된 폐기는 다음 상태 확인에서 드러난다.
 - 데이터 키를 돌려도 자격 증명은 그대로이고, 다음 교환이 새 판을 더해 준다. 폐기해도 이미 나간 결과물 키는 무효가 되지 않는다.
-- 감사: 만들기 `deploy_credential.create`(`{ credentialId, label, expiresAt }`), 폐기 `deploy_credential.revoke`(`{ credentialId, label, reason }`), 교환 `deploy_credential.redeem`(ok `{ credentialId, versions }`, denied `{ credentialId?, reason }`), 상태 확인의 거부 `deploy_credential.status`(`{ credentialId?, reason }`). 폐기의 `reason`은 `admin`이다. 거부의 `reason`은 `invalid`, `revoked`, `expired` 중 하나다. 교환과 상태 확인에는 `userId`가 없다. 성공한 상태 확인은 남기지 않는다.
+- 감사: 만들기 `deploy_credential.create`(`{ credentialId, label, expiresAt }`), 폐기 `deploy_credential.revoke`(`{ credentialId, label, reason }`), 교환 `deploy_credential.redeem`(ok `{ credentialId, versions }`, denied `{ credentialId?, reason }`), 상태 확인의 거부 `deploy_credential.status`(`{ credentialId?, reason }`). 폐기의 `reason`은 관리자가 폐기하면 `admin`, 만든 사람을 비활성화하면 `creator_disabled`다. 거부의 `reason`은 `invalid`, `revoked`, `expired` 중 하나다. 교환과 상태 확인에는 `userId`가 없다. 성공한 상태 확인은 남기지 않는다.
 
 ## 관리자 API
 
@@ -193,7 +193,7 @@ curl -sS http://127.0.0.1:8080/projects \
 | `POST` | `/admin/users/:id/totp/reset` | `{ url, expiresAt }`. 비활성은 `409 USER_DISABLED`, 비밀번호가 비어 있으면 `409 USE_REINVITE` |
 | `POST` | `/admin/users/:id/password/reset` | `{ url, expiresAt }`. 비활성은 `409 USER_DISABLED`, OTP가 비어 있으면 `409 USE_REINVITE` |
 | `POST` | `/admin/users/:id/enable` | `204`. 이미 활성이면 감사 없이 204 |
-| `POST` | `/admin/users/:id/disable` | `{ rotatedProjects }` — 멤버이던 프로젝트 id. 이미 비활성이면 `[]` |
+| `POST` | `/admin/users/:id/disable` | `{ rotatedProjects, revokedDeployCredentials }` — 데이터 키를 돌린 프로젝트 id(멤버이던 프로젝트와 배포 자격 증명을 만든 적이 있는 프로젝트, id 순서)와 폐기한 배포 자격 증명 수. 이미 비활성이면 `[]`와 0 |
 | `POST` | `/admin/users/:id/unlock` | `204`. 잠금·창·실패 횟수를 지우고 미사용 해제 링크를 무효로 함. 비활성은 `409 USER_DISABLED` |
 | `POST` | `/admin/users/:id/sessions/revoke` | `{ revoked }` — 폐기 당시 아직 쓸 수 있던 리프레시 토큰 수. 그 사용자의 미폐기 리프레시는 모두 폐기되고, 이미 발급된 액세스 토큰도 즉시 무효다 |
 | `GET` | `/admin/projects` | `{ id, name, activeVersion, rekeyRequired, memberCount }[]`. 활성 키가 없으면 `activeVersion`은 null |
@@ -210,7 +210,7 @@ curl -sS http://127.0.0.1:8080/projects \
 | `POST` | `/admin/root-key/rewrap` | `{ rewrapped, resealed, resealedPending }` — 다시 감싼 마스터 키, 다시 봉인한 OTP 비밀, 다시 봉인한 대기 OTP 비밀 수 |
 | `GET` | `/admin/audit` | 쿼리 `limit`(1–1000, 기본 100), `since`(오프셋이 있는 ISO-8601, 그 시각 이후 포함). 최신순. 항목은 `{ id, at, userId?, projectId?, action, result, ip?, client?, detail }` |
 
-비활성화는 그 계정의 미사용 링크를 무효로 하고, 멤버이던 프로젝트의 데이터 키를 돌린 뒤 세션을 끊는다. 비밀번호와 OTP 자체는 지우지 않는다. 다시 활성화해도 멤버십과 자격 증명은 그대로다. 키를 돌린 프로젝트의 이전 버전은 `readonly`로 남아 있으므로, 과거 암호문을 열 수 없게 하려면 그 버전을 destroy 한다.
+비활성화는 그 계정의 미사용 링크를 무효로 하고, 그 사람이 만든 살아 있는 배포 자격 증명을 폐기하고(`revokeReason`은 `creator_disabled`), 멤버이던 프로젝트와 배포 자격 증명을 만든 적이 있는 프로젝트의 데이터 키를 돌린 뒤 세션을 끊는다. 비밀번호와 OTP 자체는 지우지 않는다. 다시 활성화하면 멤버십, 비밀번호, OTP는 그대로이고, 폐기한 배포 자격 증명은 되살아나지 않는다. 키를 돌린 프로젝트의 이전 버전은 `readonly`로 남아 있으므로, 과거 암호문을 열 수 없게 하려면 그 버전을 destroy 한다.
 
 초대·초기화 URL을 다루는 규칙(두 번째 확인 수단, Slack에 URL만 공유)은 운영 문서를 따른다.
 
