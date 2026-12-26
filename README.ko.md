@@ -183,6 +183,7 @@ flowchart TD
 | 편집기(편집 세션) | 현재 데이터 키와 이름 키. 요청하면 아직 파기되지 않은 이전 버전도 |
 | `sbuild build`, `sbuild test`(빌드 토큰) | 파기되지 않은 모든 버전의 데이터 키와 이름 키 |
 | `sbuild run`(실행 토큰) | 결과물 키만 |
+| 서버의 `sbuild run`(배포 자격 증명) | 결과물 키만 |
 
 ### 파일 형식
 
@@ -300,6 +301,7 @@ GitHub 릴리스를 게시하면 같은 두 파일 `sbuild-ui.vsix`와 `sbuild-c
 2. 비밀번호와 일회용 코드로 로그인하면 창이 개발 컨테이너 안에서 다시 열립니다.
 3. 평소처럼 편집, 실행, 테스트, 디버그를 합니다. 커밋과 push는 로컬 창이나 호스트 터미널에서 합니다.
 4. `sbuild build <대상>`으로 빌드하고, `sbuild run <파일>.sbx`로 결과물을 실행합니다. 대상의 시험은 `sbuild test <대상>`으로 돌립니다. 고른 리포트는 출력 폴더의 `<UTC>-<8 hex>.reports`에 쓰입니다([docs/cli.md](docs/cli.md)).
+5. 사람의 로그인 없이 서버에서 봉인 파일을 계속 돌리려면, 관리자가 프로젝트의 배포 자격 증명을 만들고 서버가 systemd로 `sbuild run`을 실행합니다([docs/operations/deploy-run.md](docs/operations/deploy-run.md)). 무인 실행은 Linux에서만 지원합니다.
 
 기존 평문 코드를 새 보호 저장소로 옮겨 오려면 **`SchrodingerBuild: 기존 코드 가져오기`** 명령을 사용합니다.
 
@@ -358,7 +360,7 @@ flowchart LR
 > [!WARNING]
 > 루트 키와 데이터베이스는 **각각 따로**, 안전하게 백업하세요. 데이터베이스에는 키가 래핑된 상태로만 저장되며, 이를 풀 수 있는 것은 루트 키뿐입니다. 둘 중 하나라도 백업 없이 잃으면 암호화된 코드는 복구할 수 없습니다.
 
-운영 절차(계정 복구, 퇴사자 처리, 오프라인 미러)는 [docs/operations/](docs/operations/)에 있습니다.
+운영 절차(계정 복구, 퇴사자 처리, 서버에서 봉인 파일 실행, 오프라인 미러)는 [docs/operations/](docs/operations/)에 있습니다.
 
 ## 저장소 구조
 

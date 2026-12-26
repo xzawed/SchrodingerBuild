@@ -5,15 +5,15 @@ import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { afterAll, describe, expect, test } from 'vitest';
+import { afterAll, describe, expect, test, vi } from 'vitest';
 import { buildCommand, EXIT, type CommandDeps } from '../src/build-command.js';
 import { helperRunArgs, SECCOMP_FILE, tmpfsVolumeCreateArgs } from '../src/docker-args.js';
-import { systemDocker } from '../src/docker.js';
+import { systemDocker, type DockerPort } from '../src/docker.js';
 import { encodeFrame } from '../src/helper/frame.js';
 import { ensureHelperImage, guardBinary } from '../src/images.js';
 import { runCommand } from '../src/run-command.js';
 import { reportsDirName, testCommand } from '../src/test-command.js';
-import { GUARD_DEADLINE_S, GUARD_PING_MS } from '../src/timing.js';
+import { GUARD_DEADLINE_S, GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
 import { answers } from './command-fixtures.js';
 import { FakeSbuildServer } from './fake-sbuild-server.js';
 import { newKeys, useTempDirs, writeCipherTree, type Keys } from './helper-fixtures.js';
@@ -142,7 +142,10 @@ const TEST_CONFIG = (command: string) => `targets:
 /** The runner's uid and gid: the reports must be theirs, or the runner cannot read or remove them. */
 const runner = () => ({ uid: process.getuid!(), gid: process.getgid!() });
 
-async function testProject(command: string): Promise<{ clone: string; keys: Keys; deps: () => CommandDeps; err: () => string }> {
+async function testProject(
+  command: string,
+  config = TEST_CONFIG(command),
+): Promise<{ clone: string; keys: Keys; server: FakeSbuildServer; deps: () => CommandDeps; err: () => string }> {
   const keys = newKeys([1]);
   const clone = await tempDir();
   await run('git', ['-C', clone, 'init', '-q']);
@@ -151,7 +154,7 @@ async function testProject(command: string): Promise<{ clone: string; keys: Keys
   await writeCipherTree(
     clone,
     keys,
-    { 'schrodinger.yml': TEST_CONFIG(command), 'build.Dockerfile': 'FROM alpine:3.20\n', 'run.Dockerfile': 'FROM alpine:3.20\n', 'marker.txt': `${marker}\n` },
+    { 'schrodinger.yml': config, 'build.Dockerfile': 'FROM alpine:3.20\n', 'run.Dockerfile': 'FROM alpine:3.20\n', 'marker.txt': `${marker}\n` },
     { version: 1, projectId },
   );
   const server = new FakeSbuildServer(projectId, keys, 1);
@@ -178,7 +181,7 @@ async function testProject(command: string): Promise<{ clone: string; keys: Keys
     seccompProfile: () => join(dist, SECCOMP_FILE),
     hostOwner: runner,
   });
-  return { clone, keys, deps, err: () => err };
+  return { clone, keys, server, deps, err: () => err };
 }
 
 async function expectRunnerOwned(path: string, mode: number): Promise<void> {
@@ -216,6 +219,94 @@ function helperEvents(stdout: NodeJS.ReadableStream): (name: string) => Promise<
     }
   };
 }
+
+// M14 Task 8: a run with a deploy credential, against the runner's docker.
+const CREDENTIAL_CONFIG = `targets:
+  app:
+    build:
+      dockerfile: build.Dockerfile
+      command: [sh, -c, "mkdir -p out && cp marker.txt out/x.txt"]
+      artifacts: [out]
+      network: false
+    run:
+      dockerfile: run.Dockerfile
+      command: [sh, -c, "cat /app/out/x.txt && sleep 600"]
+`;
+
+describe.skipIf(!enabled)('sbuild run with a deploy credential on docker', () => {
+  test(
+    'a credential run stops and leaves nothing after the credential is revoked',
+    async () => {
+      const p = await testProject('', CREDENTIAL_CONFIG);
+      const outDir = join(await tempDir(), 'out');
+      expect(await buildCommand({ cwd: p.clone, outDir, rebuildEnv: false }, p.deps())).toBe(EXIT.OK);
+      const [bundle] = await readdir(outDir);
+      const secret = `sbdc_${randomBytes(32).toString('base64url')}`;
+      p.server.credential = { secret, projectId, expiresAt: Date.now() + 90 * 86_400_000, state: 'live' };
+
+      // What docker itself knows about each container while it runs, the helper included.
+      const inspected: Promise<{ kind: string; text: string }>[] = [];
+      const inspect = async (name: string) => {
+        const text = await vi.waitFor(() => docker('inspect', name), { timeout: 60_000, interval: 200 });
+        return { kind: name.replace(/^sbuild-/, '').replace(/-[0-9a-f]{12}$/, ''), text };
+      };
+      const watched: DockerPort = {
+        run: (...args) => systemDocker.run(...args),
+        spawn: (args) => {
+          const child = systemDocker.spawn(args);
+          const seen = inspect(args[args.indexOf('--name') + 1]!);
+          seen.catch(() => undefined);
+          inspected.push(seen);
+          return child;
+        },
+      };
+      let out = '';
+      const stdout = new PassThrough();
+      stdout.on('data', (d: Buffer) => (out += d.toString()));
+      const deps = p.deps();
+      const real = deps.clock;
+      const started = Date.now();
+      const running = runCommand(
+        {
+          bundlePath: join(outDir, bundle!),
+          cwd: p.clone,
+          publish: [],
+          env: {},
+          networks: [],
+          dataVolumes: [],
+          args: [],
+          rebuildEnv: false,
+          credential: { kind: 'stdin' },
+        },
+        {
+          ...deps,
+          docker: watched,
+          stdout,
+          prompter: { line: () => Promise.reject(new Error('a login question')), secret: async () => secret, close: () => undefined },
+          // Only the status check comes sooner. The guard's pings and deadline stay as they are.
+          clock: { now: () => real.now(), setTimeout: (fn, ms) => real.setTimeout(fn, ms === SESSION_CHECK_MS ? 1_000 : ms) },
+        },
+      );
+      await vi.waitFor(() => expect(out).toContain(marker), { timeout: 120_000 });
+      const seen = await Promise.all(inspected);
+      expect(seen.map((s) => s.kind).sort()).toEqual(['app', 'helper']);
+      for (const s of seen) {
+        expect(s.text, s.kind).toContain(projectId);
+        expect(s.text, s.kind).not.toContain(secret);
+      }
+
+      p.server.credential.state = 'revoked';
+
+      expect(await running).toBe(3);
+      // Long before the app's own end, so the revocation is what stopped it.
+      expect(Date.now() - started).toBeLessThan(300_000);
+      expect(p.err()).toContain('(폐기)');
+      expect(p.err()).not.toContain(secret);
+      await expectNothingLeft();
+    },
+    600_000,
+  );
+});
 
 describe.skipIf(!enabled)('sbuild test on docker', () => {
   test(

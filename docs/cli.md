@@ -126,7 +126,7 @@ CLI는 봉인 파일의 헤더(프로젝트, 키 판)만 읽고 본문은 풀지
 
 ### 배포 자격 증명으로 실행
 
-서버에서 사람의 로그인 없이 앱을 띄우는 길이다(M14 설계 `docs/superpowers/specs/2026-12-26-m14-deploy-credentials-design.md`). 자격 증명은 관리자가 프로젝트마다 만들고(`docs/server.md` "배포 자격 증명"), 그 프로젝트의 봉인 파일만 연다. `sbuild build`와 `sbuild test`는 받지 않는다.
+서버에서 사람의 로그인 없이 앱을 띄우는 길이다(M14 설계 `docs/superpowers/specs/2026-12-26-m14-deploy-credentials-design.md`). 자격 증명은 관리자가 프로젝트마다 만들고(`docs/server.md` "배포 자격 증명"), 그 프로젝트의 봉인 파일만 연다. `sbuild build`와 `sbuild test`는 받지 않는다. systemd 유닛, 자격 증명 바꾸기, 유출됐을 때의 순서는 [`operations/deploy-run.md`](operations/deploy-run.md)에 있다.
 
 - **`--credential-file <파일>`**(Linux, macOS): 일반 파일이고, 1 KiB 이하이고, 소유자가 자신이나 root이고, 다른 사용자와 그룹이 읽을 수 없어야 한다(`0600`, `0400`). 심볼릭 링크와 FIFO는 거부하고, 부모 폴더의 링크는 따라간다. systemd가 `User=` 서비스에 준 파일(`CREDENTIALS_DIRECTORY` 바로 아래, root:root, `0440`)은 받는다. 그 폴더의 소유자도 root여야 한다. Windows에서는 권한을 확인할 수 없어 거부한다. macOS의 ACL은 권한 비트에 나타나지 않아 알아채지 못한다. 봉인 파일과 같은 폴더에 두지 않는다. 도우미 컨테이너가 그 폴더를 붙인다.
 - **`--credential-stdin`**(모든 OS): 표준입력의 첫 줄을 읽고 닫는다. 터미널에서는 입력이 보이지 않는다.

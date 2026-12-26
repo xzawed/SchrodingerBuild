@@ -1,0 +1,164 @@
+# 서버에서 봉인 파일 실행하기
+
+사람의 로그인 없이 봉인 파일(`.sbx`)을 systemd 서비스로 돌리는 절차다. 무인 실행은 Linux 서버만 지원한다. 요청·응답 필드는 [`docs/server.md`](../server.md) "배포 자격 증명", 명령의 선택지와 종료 코드는 [`docs/cli.md`](../cli.md) "배포 자격 증명으로 실행"이 기준이다. 근거는 [M14 설계](../superpowers/specs/2026-12-26-m14-deploy-credentials-design.md)와 [스파이크 보고서](../superpowers/reports/2026-12-26-m14-spikes.md)다.
+
+## 배포 자격 증명이란
+
+- 프로젝트 하나의 **결과물 키**만 받을 수 있는 기계용 비밀이다. 소스를 여는 데이터 키와 이름 키는 받지 못한다.
+- 그 프로젝트의 봉인 파일은 모두 열 수 있다. Python처럼 결과물이 곧 소스인 언어에서는 결과물에 넣은 소스도 읽힌다.
+- 기본 90일, 최대 365일이고 늘릴 수 없다. 서버마다 따로 만들고 기간을 짧게 한다.
+
+## 1. 자격 증명 만들기 (관리자)
+
+```sh
+curl -sS -X POST https://keys.example.com/admin/projects/<프로젝트 ID>/deploy-credentials \
+  -H "authorization: Bearer $ACCESS" \
+  -H 'content-type: application/json' \
+  -d '{"label":"web-1","expiresInDays":90}'
+```
+
+- 응답의 `secret`(`sbdc_…`)은 **이때 한 번만** 보인다. 메신저나 메일로 보내지 말고 바로 서버에 넣는다. 잃어버렸으면 그 자격 증명을 폐기하고 새로 만든다.
+- `label`은 감사 기록에 남는다. 서버를 알아볼 이름을 쓰고, 비밀이나 이메일은 쓰지 않는다.
+- 한 프로젝트에 살아 있는 것은 20개까지다.
+- **만든 관리자를 비활성화하면 그 사람이 만든 자격 증명도 모두 폐기되고, 그것으로 돌던 앱이 멈춘다.** 떠나기 전의 순서는 [`offboarding.md`](offboarding.md)에 있다.
+
+## 2. 서버 준비
+
+Node, Docker, `sbuild` CLI를 설치한다([`docs/cli.md`](../cli.md) "설치"). 앱마다 전용 계정을 둔다.
+
+```sh
+sudo useradd --system --create-home sbuild
+sudo usermod -aG docker sbuild
+sudo install -d -m 0755 /srv/app
+sudo install -m 0644 <받은 파일>.sbx /srv/app/app.sbx
+```
+
+`docker` 그룹에 든 계정은 **그 기계의 root와 같은 힘**을 가진다. root나 그 그룹에 든 사람은 비밀과 실행 중인 평문을 볼 수 있다. 가능하면 이 일만 하는 서버를 쓴다.
+
+비밀은 root만 읽는 파일로 넣는다. 아래 두 번째 명령은 표준입력을 기다린다. 비밀을 붙여 넣고 Enter, Ctrl+D를 누른다. 비밀을 명령 인자로 쓰면 셸 기록과 프로세스 목록에 남는다.
+
+```sh
+sudo install -d -m 0700 /etc/sbuild
+sudo install -m 0600 /dev/stdin /etc/sbuild/app.credential
+```
+
+봉인 파일과 같은 폴더에는 두지 않는다. 도우미 컨테이너가 봉인 파일의 폴더를 붙인다.
+
+### 디스크에 암호화해 두기 (systemd 250 이상)
+
+```sh
+sudo systemd-creds encrypt --name=sbuild /etc/sbuild/app.credential /etc/sbuild/app.credential.enc
+sudo shred -u /etc/sbuild/app.credential
+```
+
+유닛에서 `LoadCredential=` 줄을 `LoadCredentialEncrypted=sbuild:/etc/sbuild/app.credential.enc`로 바꾼다.
+
+- `systemctl --version`으로 판을 먼저 본다. systemd 249(Ubuntu 22.04)는 `LoadCredentialEncrypted=`를 모르는 줄로 보고 무시한다. 그러면 자격 증명 파일이 없어 서비스가 뜨지 않는다.
+- TPM이 없으면 암호화 키(`/var/lib/systemd/credential.secret`)가 같은 디스크에 있다. 디스크를 통째로 가져간 사람은 풀 수 있다.
+- `shred`는 SSD나 스냅샷이 있는 디스크에서 옛 내용을 확실히 지우지 못한다.
+
+## 3. systemd 유닛
+
+`/etc/systemd/system/app.service`:
+
+```ini
+[Unit]
+Description=app (sbuild)
+Wants=network-online.target
+After=network-online.target docker.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/sbuild run /srv/app/app.sbx --server https://keys.example.com --credential-file ${CREDENTIALS_DIRECTORY}/sbuild
+User=sbuild
+LoadCredential=sbuild:/etc/sbuild/app.credential
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=2 3
+SuccessExitStatus=130
+KillMode=mixed
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now app
+journalctl -u app -f
+```
+
+`ExecStart=`의 `sbuild`는 `command -v sbuild`가 알려 주는 절대 경로로 쓴다. Node가 systemd의 기본 `PATH` 밖(nvm 등)에 있으면 찾지 못한다. 포트, 환경 변수, 데이터 볼륨은 `docs/cli.md`의 선택지로 준다.
+
+| 줄 | 까닭 |
+|---|---|
+| `After=… docker.service` | 부팅할 때 Docker 뒤에 띄운다. `Requires=`는 쓰지 않는다. Docker를 멈추면 이 유닛까지 함께 멈추기 때문이다 |
+| `StartLimitIntervalSec=0` | 시작 횟수 제한을 끈다. 키 서버가 오래 끊겨도 30초마다 다시 해 본다 |
+| `${CREDENTIALS_DIRECTORY}/sbuild` | systemd가 이 서비스에만 주는 파일이다. `%d/sbuild`로 쓰면 systemd 249에서 유닛이 시작되지 않는다 |
+| `Restart=on-failure`, `RestartSec=30` | 앱이 죽거나 서버에 닿지 못하면(종료 1, 4) 30초 뒤 다시 띄운다 |
+| `RestartPreventExitStatus=2 3` | 설정이 틀렸거나(2) 자격 증명이 끝났으면(3) 다시 해도 같으므로 멈춰 둔다 |
+| `SuccessExitStatus=130` | `systemctl stop`으로 멈춘 것을 실패로 적지 않는다. **143은 넣지 않는다.** 넣어도 자격 증명 실행에는 쓰이지 않고, 로그인으로 돌리는 유닛에 옮겨 쓰면 Docker가 다시 시작할 때 앱이 돌아오지 않는다 |
+| `KillMode=mixed` | SIGTERM을 CLI에만 보내 CLI가 순서대로 정리하게 한다. `process`는 쓰지 않는다 |
+| `TimeoutStopSec=60` | 정리할 시간이다. 넘으면 systemd가 강제로 끝낸다 |
+
+### 앱의 출력은 저널에 남는다
+
+앱이 화면에 쓰는 것은 systemd의 저널로 가고, 저널이 디스크에 저장되면 그 서버에 남는다. 스택 추적에 소스 일부가 섞일 수 있다. 받아들인 위치다([`plaintext-locations.md`](plaintext-locations.md)). 원하지 않으면 `[Service]`에 다음을 넣는다.
+
+```ini
+StandardOutput=null
+StandardError=null
+```
+
+이때는 CLI의 알림(만료 예고, 멈춘 까닭)도 사라진다. 멈춘 까닭은 `systemctl status app`의 종료 코드로만 안다.
+
+## 멈췄을 때
+
+`systemctl status app`이 보여 주는 종료 코드로 가린다.
+
+| 코드 | 뜻 | 할 일 |
+|---|---|---|
+| 0 | 앱이 스스로 정상 종료 | 다시 시작하지 않는다. 계속 돌아야 하는 앱이면 앱을 본다 |
+| 1 | 앱이 죽었거나 Docker 실패 | 30초 뒤 다시 시작한다. 되풀이되면 저널에서 앱의 원래 종료 코드를 본다 |
+| 2 | 명령줄, 봉인 파일, 자격 증명 파일이 틀림. 다른 프로젝트의 자격 증명이거나, 봉인한 키 판이 파기됨 | 고친 뒤 `systemctl start app`. 키 판이 파기됐으면 다시 빌드한다 |
+| 3 | 자격 증명이 폐기·만료됐거나 서버가 모름 | 새로 만들어 넣고 `systemctl start app` |
+| 4 | 키 서버에 닿지 못함 | 30초마다 다시 해 본다. 서버를 본다 |
+
+- **키 서버가 4분 30초 넘게 끊기면 도는 앱도 모두 멈춘다.** 서버가 돌아오면 스스로 다시 뜬다. 서버를 점검할 때 이 시간을 넘기지 않게 한다.
+- 폐기하면 앱은 30초마다 하는 상태 확인에서 알고 멈춘다. 길어도 1분 안이다.
+- 한 자격 증명으로 앱을 여럿 돌리면 상태 확인이 앱마다 분당 두 번이다. 키 서버의 `DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN`(기본 60)을 넘지 않게 한다.
+- **`live-restore`를 켠 Docker:** Docker 데몬을 다시 시작하면 옛 앱 컨테이너가 약 1분 더 남는다(잰 값 56초와 65초). 앱이 포트를 열면 그동안 새 앱은 포트가 겹쳐 실패하고 다시 시작할 수 있다.
+- CLI가 강제로 죽으면(`kill -9`) 이름만 있는 빈 볼륨(`sbuild-run-*`)이 남을 수 있다. 내용은 컨테이너와 함께 사라졌고, 10분이 지난 뒤의 시작이 지운다.
+
+## 자격 증명 바꾸기
+
+만료 14일 전부터 시작할 때와 하루에 한 번 저널에 `배포 자격 증명이 N일 안에 만료됩니다`가 남는다. 만료를 놓치면 앱이 멈추고 스스로 돌아오지 않는다. 목록(`GET /admin/projects/:id/deploy-credentials`)의 `expiresAt`으로도 확인한다.
+
+1. 관리자가 새 자격 증명을 만든다. 옛 것은 아직 폐기하지 않는다.
+2. 서버의 `/etc/sbuild/app.credential`을 위 "서버 준비"의 명령으로 덮어쓴다. 암호화해 두었으면 다시 암호화한다.
+3. `sudo systemctl restart app`. CLI는 비밀을 시작할 때만 읽으므로 다시 시작해야 바뀐다. 그동안 앱이 잠깐 멈춘다.
+4. 앱이 뜬 것을 확인하고, 목록에서 새 자격 증명의 `lastUsedAt`이 채워졌는지 본다.
+5. 옛 자격 증명을 폐기한다: `POST /admin/projects/:id/deploy-credentials/:credentialId/revoke`
+
+## 유출됐을 때
+
+순서대로 모두 한다.
+
+1. **자격 증명을 폐기한다.** 그것으로 돌던 앱은 1분 안에 멈춘다.
+2. **프로젝트 키를 교체한다**(`POST /admin/projects/:id/keys/rotate`). 이미 받아 간 결과물 키는 폐기해도 무효가 되지 않는다. 교체하지 않으면 앞으로 봉인하는 파일도 그 키로 열린다.
+3. **다시 빌드해 새 판으로 봉인하고**, 새 자격 증명으로 띄운다.
+4. **옛 판으로 봉인한 파일의 사본을 치운다.** 그 파일은 새어 나간 키로 계속 열린다. 상대가 파일도 이미 가져갔으면 되돌릴 방법이 없다. 결과물에 든 비밀(접속 문자열 등)을 바꾼다.
+
+감사 로그의 `deploy_credential.redeem`에서 그 `credentialId`가 언제 어느 IP에서 쓰였는지 본다.
+
+## 한계
+
+[M14 설계](../superpowers/specs/2026-12-26-m14-deploy-credentials-design.md) 8장의 L1–L6이다.
+
+- **L1** 자격 증명 하나가 그 프로젝트의 모든 봉인 파일을 연다.
+- **L2** 그 서버의 root와 Docker 권한이 있는 사람은 비밀과 평문을 본다.
+- **L3** 비밀이 서버의 디스크와 CLI의 메모리에 있다.
+- **L4** 폐기와 키 교체는 이미 나간 결과물 키를 회수하지 못한다.
+- **L5** 키 서버가 4분 30초 넘게 끊기면 앱이 멈춘다.
+- **L6** 만료를 놓치면 앱이 멈추고 스스로 돌아오지 않는다.
