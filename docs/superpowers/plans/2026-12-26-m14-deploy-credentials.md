@@ -347,7 +347,7 @@ test('SessionMonitor with deployCredentialEnd ends with revoked after an admin r
 
 **Files:**
 - Create: `packages/cli/src/credential.ts`, `packages/cli/test/credential.test.ts`
-- Modify: `packages/cli/src/args.ts`, `src/session.ts`(`Prompter.close`), `test/args.test.ts`, `test/session.test.ts`, `test/command-fixtures.ts`
+- Modify: `packages/cli/src/args.ts`, `src/main.ts`(Task 7까지의 임시 거부), `src/session.ts`(`Prompter.close`), `test/args.test.ts`, `test/session.test.ts`, `test/command-fixtures.ts`
 
 **Interfaces:**
 - Consumes: Task 1이 정한 systemd 예외
@@ -395,7 +395,7 @@ test('an ended stdin is a UsageError; an abort ends the question')
 - [ ] **Step 2: 실패를 본다.** `pnpm --filter @sbuild/cli test test/credential.test.ts test/args.test.ts`
 - [ ] **Step 3: 구현.** 판정에 넘기는 `mode`는 `st.mode & 0o777`이다(`fs.Stats.mode`에는 파일 종류 비트가 있다). 판정이 `ok`일 때만 읽는다. 크기는 `fstat`으로 보고, 읽기도 1025바이트에서 멈춘다. 읽은 버퍼는 지운다. 모든 문구는 고정이고 경로와 값을 넣지 않는다. 표준입력의 물음은 `Credential: `이고 `prompter.secret`으로 읽는다. S1의 결과가 예외를 빼라고 하면 `credentialsDirectory`와 그 시험 줄을 뺀다.
 - [ ] **Step 4: 통과를 본다.** CLI 시험, `node scripts/test-linux.mjs`(건너뜀 0), 타입 검사.
-- [ ] **Step 5: 커밋, Grok 검토, PR** `feat(cli): M14 Task 6 배포 자격 증명 읽기`. 이 PR까지는 `main.ts`가 두 선택지를 `아직 쓸 수 없습니다`(종료 2)로 거부한다. Task 7이 그 거부를 뺀다.
+- [ ] **Step 5: 커밋, Grok 검토, PR** `feat(cli): M14 Task 6 배포 자격 증명 읽기`. 이 PR까지는 `main.ts`가 두 선택지를 `아직 쓸 수 없습니다`(종료 2)로 거부한다. 거부하지 않으면 선택지가 조용히 무시되고 로그인을 묻는다. 묶은 `dist/sbuild.mjs`로 두 선택지가 아무것도 묻지 않고 2로 끝나는지 손으로 확인해 PR 본문에 적는다. Task 7이 그 거부를 뺀다.
 
 ---
 
