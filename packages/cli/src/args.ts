@@ -8,7 +8,7 @@ import { DEFAULT_PORT_BIND } from './docker-args.js';
  */
 export class UsageError extends Error {
   constructor(message: string) {
-    super(message.replace(/sbdc_[A-Za-z0-9_-]*/g, 'sbdc_…'));
+    super(message.replace(/sbdc_[A-Za-z0-9_-]+/g, 'sbdc_…'));
     this.name = 'UsageError';
   }
 }
