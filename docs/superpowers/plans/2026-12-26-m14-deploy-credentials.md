@@ -46,7 +46,8 @@
 | 종료 코드의 나머지 | 서버 주소 형식 오류(`InvalidServerUrlError`)는 2. 도우미의 `BAD_BUNDLE`, `WRONG_PROJECT`, `UNKNOWN_KEY`, `TAMPERED`, `BAD_PAYLOAD`는 봉인 파일의 문제라 2. 그 밖의 도우미·Docker·이미지 오류와 서버의 다른 4xx는 1 | 5.6 표 |
 | 만료 알림 | `EXPIRY_WARN_MS = 14일`, `EXPIRY_WARN_EVERY_MS = 24시간`. 문구: `배포 자격 증명이 N일 안에 만료됩니다. 새로 만들어 바꾸세요.` N은 남은 시간을 올림한 날수다 | 5.6 |
 | 판 | `@sbuild/cli` 0.1.2 → 0.2.0(Task 7). `sbuild-ui`와 `sbuild-workspace`는 올리지 않는다. `images/`와 작업 공간 번들의 입력이 바뀌지 않는다 | AGENTS.md |
-| systemd 값, 파일 권한 예외 | S1·S2가 정한다. 지금은 설계 5.5·5.7의 값이다 | 7.1 |
+| 파일 권한 예외 | **둔다**(S1). 부모 폴더의 경로가 `CREDENTIALS_DIRECTORY`와 같고, 폴더와 파일이 root 소유이고, `mode & 0o037`이 0일 때만 그룹 읽기를 받는다. systemd 255는 `User=` 서비스에 root 소유 `0440`과 ACL로 주고, 249는 그 계정 소유 `0400`으로 준다 | `docs/superpowers/reports/2026-12-26-m14-spikes.md` |
+| systemd 유닛 | 설계 5.7의 값 그대로(S2). 경로만 `%d/sbuild`가 아니라 `${CREDENTIALS_DIRECTORY}/sbuild`다. `%d`와 `LoadCredentialEncrypted=`는 systemd 249(Ubuntu 22.04)에 없다 | 같은 보고서 |
 
 ## 실행과 협업
 
@@ -393,7 +394,7 @@ test('an ended stdin is a UsageError; an abort ends the question')
 ```
 
 - [ ] **Step 2: 실패를 본다.** `pnpm --filter @sbuild/cli test test/credential.test.ts test/args.test.ts`
-- [ ] **Step 3: 구현.** 판정에 넘기는 `mode`는 `st.mode & 0o777`이다(`fs.Stats.mode`에는 파일 종류 비트가 있다). 판정이 `ok`일 때만 읽는다. 크기는 `fstat`으로 보고, 읽기도 1025바이트에서 멈춘다. 읽은 버퍼는 지운다. 모든 문구는 고정이고 경로와 값을 넣지 않는다. 표준입력의 물음은 `Credential: `이고 `prompter.secret`으로 읽는다. S1의 결과가 예외를 빼라고 하면 `credentialsDirectory`와 그 시험 줄을 뺀다.
+- [ ] **Step 3: 구현.** 판정에 넘기는 `mode`는 `st.mode & 0o777`이다(`fs.Stats.mode`에는 파일 종류 비트가 있다). 판정이 `ok`일 때만 읽는다. 크기는 `fstat`으로 보고, 읽기도 1025바이트에서 멈춘다. 읽은 버퍼는 지운다. 모든 문구는 고정이고 경로와 값을 넣지 않는다. 표준입력의 물음은 `Credential: `이고 `prompter.secret`으로 읽는다. systemd 예외는 둔다(Task 1의 S1).
 - [ ] **Step 4: 통과를 본다.** CLI 시험, `node scripts/test-linux.mjs`(건너뜀 0), 타입 검사.
 - [ ] **Step 5: 커밋, Grok 검토, PR** `feat(cli): M14 Task 6 배포 자격 증명 읽기`. 이 PR까지는 `main.ts`가 두 선택지를 `아직 쓸 수 없습니다`(종료 2)로 거부한다. 거부하지 않으면 선택지가 조용히 무시되고 로그인을 묻는다. 묶은 `dist/sbuild.mjs`로 두 선택지가 아무것도 묻지 않고 2로 끝나는지 손으로 확인해 PR 본문에 적는다. Task 7이 그 거부를 뺀다.
 
@@ -484,7 +485,7 @@ test('SIGTERM cleans up like the first Ctrl+C, for build, test and run')
 - Modify: `docs/operations/plaintext-locations.md`, `docs/cli.md`(링크), `README.md`, `README.ko.md`, `packages/cli/test/docker.integration.test.ts`
 
 - [ ] **Step 1: 실제 Docker 시험.** `test('a credential run stops and leaves nothing after the credential is revoked')`: 실제 Docker와 가짜 서버로 `sleep` 앱을 띄우고, 표식이 나온 뒤 폐기한다. 종료 3, 그 프로젝트 라벨의 컨테이너와 볼륨 0개, `docker inspect`로 본 앱과 도우미의 설정에 비밀 없음. 상태 확인을 기다리지 않도록 시험의 시계가 정확히 `SESSION_CHECK_MS`(30000)인 지연만 1초로 바꾼다. 감시의 핑(10000)은 그대로다. CI `cli-docker`가 돌린다.
-- [ ] **Step 2: `deploy-run.md`.** 담을 것: 관리자가 만들기(요청 예시, 비밀은 한 번만), 서버에 넣기(전용 계정, root 소유 `0600`, `systemd-creds encrypt`), Task 1이 확정한 유닛과 줄마다의 까닭, `docker` 그룹의 뜻(L2), 앱 출력이 저널에 남는 것과 끄는 법(끄면 CLI의 알림도 사라짐), 종료 코드와 다시 시작, 자격 증명 바꾸기(둘을 겹쳐 두고 한 번 다시 시작), 유출됐을 때(설계 5.8의 네 단계), 한계 L1–L6.
+- [ ] **Step 2: `deploy-run.md`.** 담을 것: 관리자가 만들기(요청 예시, 비밀은 한 번만), 서버에 넣기(전용 계정, root 소유 `0600`, `systemd-creds encrypt`), Task 1이 확정한 유닛과 줄마다의 까닭(`SuccessExitStatus=`에 143을 넣지 않는 까닭도), `LoadCredentialEncrypted=`는 systemd 250부터인 것과 host 키가 같은 디스크에 있다는 것, `live-restore`를 켠 Docker에서는 데몬을 다시 시작한 뒤 약 1분 동안 옛 앱이 남는 것, 내용 없는 볼륨이 남을 수 있는 것, `docker` 그룹의 뜻(L2), 앱 출력이 저널에 남는 것과 끄는 법(끄면 CLI의 알림도 사라짐), 종료 코드와 다시 시작, 자격 증명 바꾸기(둘을 겹쳐 두고 한 번 다시 시작), 유출됐을 때(설계 5.8의 네 단계), 한계 L1–L6.
 - [ ] **Step 3: `plaintext-locations.md`.** 수용된 위치 표에 한 줄을 더한다: systemd의 저널(`/var/log/journal`), 앱의 출력(스택 추적에 섞인 소스 일부), 만든 주체는 앱과 systemd, 근거는 M14 D5(요청자 승인 2026-12-26).
 - [ ] **Step 4: README 둘.** 사용 순서와 키를 주는 표에 자격 증명 실행을 더한다(결과물 키만). 무인 실행은 Linux만이라고 적는다.
 - [ ] **Step 5: 커밋, Grok 검토, PR** `docs: M14 Task 8 배포 실행 운영 문서`

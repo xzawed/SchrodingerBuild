@@ -144,7 +144,7 @@ M3-A D8은 "띄워 두고 CLI를 닫는 실행"을 배포 자격 증명과 함�
 - **`--credential-file <경로>`**(Linux, macOS):
   - `O_NOFOLLOW`로 한 번 열고, 그 파일 기술자로 `fstat`과 읽기를 모두 한다. 경로를 다시 열지 않는다. 일반 파일이고, 1 KiB 이하이고, 소유자가 자신이나 root여야 한다.
   - 그룹과 다른 사용자의 권한 비트는 모두 0이어야 한다. POSIX ACL로 읽기를 더 주면 그 마스크가 그룹 비트로 보이므로 함께 걸린다.
-  - 예외는 systemd가 준 파일 하나다. 부모 폴더가 환경 변수 `CREDENTIALS_DIRECTORY`와 같고 소유자가 root면 그룹 읽기를 받는다. systemd가 `User=` 서비스에 ACL로 읽기를 주는 경우를 위한 것이고, 필요한지는 S1이 정한다. 필요 없으면 예외를 뺀다.
+  - 예외는 systemd가 준 파일 하나다. 부모 폴더가 환경 변수 `CREDENTIALS_DIRECTORY`와 같고 소유자가 root면 그룹 읽기를 받는다. systemd가 `User=` 서비스에 ACL로 읽기를 주는 경우를 위한 것이고, 필요한지는 S1이 정한다. 필요 없으면 예외를 뺀다. **[M14 스파이크]** 필요하다. systemd 255가 `User=` 서비스에 준 파일은 root 소유 `0440`이다. 폴더뿐 아니라 파일도 root 소유여야 받는다.
   - 부모 폴더의 링크는 따라간다. 경로는 운영자가 준 것이다.
   - Windows에서는 거부하고 `--credential-stdin`을 안내한다(종료 2). Node의 `mode`는 Windows ACL을 말해 주지 않으므로, 확인하지 못한 것을 확인한 척하지 않는다.
 - **`--credential-stdin`**(모든 OS): 표준입력의 첫 줄을 읽고 닫는다. 터미널이면 지금의 비밀번호 입력처럼 가린다. Windows에서 손으로 돌리거나 다른 비밀 관리 도구와 이을 때 쓴다.
@@ -185,7 +185,7 @@ M3-A D8은 "띄워 두고 CLI를 닫는 실행"을 배포 자격 증명과 함�
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=/usr/local/bin/sbuild run /srv/app/app.sbx --server https://keys.example.com --credential-file %d/sbuild
+ExecStart=/usr/local/bin/sbuild run /srv/app/app.sbx --server https://keys.example.com --credential-file ${CREDENTIALS_DIRECTORY}/sbuild
 User=sbuild
 LoadCredential=sbuild:/etc/sbuild/app.credential
 Restart=on-failure
@@ -196,6 +196,7 @@ KillMode=mixed
 TimeoutStopSec=60
 ```
 
+- **[M14 스파이크]** 처음 예시의 `%d/sbuild`를 `${CREDENTIALS_DIRECTORY}/sbuild`로 바꿨다. `%d`는 systemd 249(Ubuntu 22.04)에서 유닛을 시작하지 못하게 한다. 나머지 값은 그대로 확정했다.
 - `KillMode=mixed`: SIGTERM을 CLI에만 보낸다. 기본값은 `docker run` 클라이언트에도 함께 보내 정리 순서가 엇갈린다.
 - `StartLimitIntervalSec=0`: 시작 횟수 제한을 끈다. 서버가 오래 끊겨도 30초마다 다시 해 본다.
 - `User=sbuild`: 전용 계정이다. Docker를 쓰려면 `docker` 그룹에 있어야 하고, 그 그룹은 그 기계의 root와 같은 힘을 가진다(L2).
@@ -224,6 +225,8 @@ TimeoutStopSec=60
 - **S2** `KillMode=mixed`에서 `systemctl stop`, CLI의 `kill -9`, Docker 데몬 재시작, 재부팅에 해당하는 유닛 재시작 뒤에 남는 컨테이너와 볼륨.
 
 이 PC에는 systemd가 도는 Linux가 없다. GitHub의 Linux 러너(실제 systemd와 Docker)에서 손으로 부르는 워크플로로 잰다. 시험용 계정과 canary만 쓴다.
+
+**[M14 스파이크]** 2026-12-26에 Ubuntu 24.04(systemd 255)와 22.04(systemd 249) 러너에서 쟀고, 7.3에 걸린 것은 없다(`docs/superpowers/reports/2026-12-26-m14-spikes.md`). CLI가 죽은 뒤 평문이 가장 오래 남은 경우는 `live-restore`를 켠 Docker의 재시작이고 약 65초였다(감시의 기한 60초). `kill -9` 뒤에는 내용 없는 볼륨이 남고, 600초가 지난 뒤의 시작이 지운다.
 
 ### 7.2 실측
 
