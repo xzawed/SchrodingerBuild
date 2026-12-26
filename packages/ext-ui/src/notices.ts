@@ -8,7 +8,8 @@ export type EndSessionReason =
   | 'container_gone'
   | 'workspace_lost'
   | 'port_exposed'
-  | 'host_forwarding';
+  | 'host_forwarding'
+  | 'forwarding_unchecked';
 
 export const END_REASONS: readonly EndSessionReason[] = [
   'stopped',
@@ -19,7 +20,13 @@ export const END_REASONS: readonly EndSessionReason[] = [
   'workspace_lost',
   'port_exposed',
   'host_forwarding',
+  'forwarding_unchecked',
 ];
+
+/** Why a session ends after a host forwarding check that was not clean (`hostForwardResult`). */
+export function forwardingEndReason(result: 'left' | 'failed'): EndSessionReason {
+  return result === 'left' ? 'host_forwarding' : 'forwarding_unchecked';
+}
 
 export function isEndSessionReason(value: unknown): value is EndSessionReason {
   return typeof value === 'string' && (END_REASONS as readonly string[]).includes(value);
@@ -43,7 +50,9 @@ export function endNotice(reason: EndSessionReason): string {
     case 'port_exposed':
       return '편집기 설정 remote.localPortHost가 localhost가 아니게 바뀌어 편집 세션을 끝냈습니다. 전달한 포트가 LAN에 열리지 않도록 localhost로 되돌린 뒤 다시 시작하세요.';
     case 'host_forwarding':
-      return '컨테이너 확장이 이 PC의 에이전트나 자격 증명 통로를 컨테이너에 넘겼는데 지우지 못해 편집을 끝냈습니다. 컨테이너 안 코드가 그것으로 이 PC의 키를 쓸 수 있습니다. 다시 편집을 시작하세요.';
+      return '이 PC의 에이전트나 자격 증명으로 가는 통로가 컨테이너에 생겨 편집을 끝냈습니다. 그동안 컨테이너 안 코드가 이 PC의 키를 썼을 수 있습니다. 다시 편집을 시작하세요. VS Code를 새 판으로 올린 뒤라면 SchrodingerBuild도 새 판이 필요할 수 있습니다.';
+    case 'forwarding_unchecked':
+      return '이 PC의 자격 증명으로 가는 통로가 컨테이너에 생겼는지 확인하지 못해 편집을 끝냈습니다. 편집을 다시 시작하세요. 직접 만든 이미지를 쓴다면 이미지를 다시 만든 뒤 시작하세요.';
   }
 }
 

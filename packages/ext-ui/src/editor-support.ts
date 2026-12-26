@@ -13,9 +13,9 @@ export const MIN_VSCODE_VERSION = '1.144.0';
 export const MIN_VSCODE_LABEL = '1.144';
 
 // There is no newest release. From 1.149.0 the agent host forwards the host's git credentials and SSH agent into an
-// attached container (`/tmp/vscode-ah-fwd-*`, M5-A e2e finding 1); `images/common/sbuild-watch` and
-// `HOST_FORWARD_CLEANUP_SCRIPT` remove that, and PR #147's refusal of those releases was lifted after the agent host
-// forwarding plan's measurement (Task 3).
+// attached container (`/tmp/vscode-ah-fwd-*`, M5-A e2e finding 1). `images/common/sbuild-watch` ends that process before
+// it does, and a session that saw such a folder ends (`hostForwardResult`, agent host block design). PR #147's refusal
+// of those releases was lifted after the agent host forwarding plan's measurement (Task 3).
 
 const VERSION = /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:-[0-9A-Za-z.]{1,32})?$/;
 

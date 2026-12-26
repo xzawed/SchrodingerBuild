@@ -404,11 +404,13 @@ export const FIXED_EXEC_ENV: readonly string[] = [
  * connections through it. The sockets the container's processes are told to use are found through their environment,
  * whatever their names; only those under /tmp, /root and /run are removed (never a workspace file). Prints how many
  * entries it removed and how many are still there afterwards: anything left (a socket it could not remove, one
- * outside those folders) ends the session (fail closed, security review).
+ * outside those folders) ends the session (fail closed, security review). The third number is 1 when a credential folder
+ * of VS Code's agent host was there, removed or not: a connection made before stays open (agent host block design 4).
  */
 export const HOST_FORWARD_CLEANUP_SCRIPT = [
   'n=0',
   'left=0',
+  'fwd=0',
   'files="/root/.gitconfig /root/.config/git/config /root/.ssh/known_hosts /root/.docker/config.json /root/.gnupg/S.gpg-agent /root/.gnupg/S.gpg-agent.* /tmp/cursor-remote-ssh-*.sock /tmp/vscode-ssh-auth-*.sock /tmp/vscode-remote-containers-*.js"',
   "socks() { for e in /proc/[0-9]*/environ; do tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-; done; }",
   'for f in $files; do if [ -e "$f" ] || [ -L "$f" ]; then rm -f -- "$f" && n=$((n+1)); fi; done',
@@ -417,7 +419,7 @@ export const HOST_FORWARD_CLEANUP_SCRIPT = [
   // globs as images/common/sbuild-watch: GnuPG's sockets first and without -r (a folder in a linked /root/.gnupg's
   // target stays, and is counted below), then the credential folders, then the rest. rm's errors would name the path.
   'for p in /root/.gnupg/S.*; do if [ -e "$p" ] || [ -L "$p" ]; then rm -f -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
-  'for p in /tmp/vscode-ah-fwd-*; do if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
+  'for p in /tmp/vscode-ah-fwd-*; do if [ -e "$p" ] || [ -L "$p" ]; then fwd=1; rm -rf -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
   'for p in /tmp/vscode-ah-*; do if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p" 2>/dev/null && n=$((n+1)); fi; done',
   // One path per line, read as one word (a path may hold a space; Grok review). A here-document keeps the loop in
   // this shell (so the counts survive) without a temp file in /tmp that container code could replace.
@@ -429,7 +431,7 @@ export const HOST_FORWARD_CLEANUP_SCRIPT = [
   'while IFS= read -r v; do if [ -n "$v" ] && { [ -S "$v" ] || [ -L "$v" ]; }; then left=$((left+1)); fi; done <<SBUILD_SOCKS',
   '$(socks)',
   'SBUILD_SOCKS',
-  'echo "$n $left"',
+  'echo "$n $left $fwd"',
 ].join('\n');
 
 /**
@@ -451,9 +453,54 @@ export function hostForwardCheck(failures: number, result: 'clean' | 'left' | 'f
 }
 
 /** What `HOST_FORWARD_CLEANUP_SCRIPT` prints; undefined for anything else. */
-export function hostForwardCleanupCount(stdout: string): { removed: number; left: number } | undefined {
-  const m = /^(\d{1,6}) (\d{1,6})\n?$/.exec(stdout);
-  return m === null ? undefined : { removed: Number(m[1]), left: Number(m[2]) };
+export function hostForwardCleanupCount(stdout: string): HostForwardCounts | undefined {
+  const m = /^(\d{1,6}) (\d{1,6}) ([01])\n?$/.exec(stdout);
+  return m === null ? undefined : { removed: Number(m[1]), left: Number(m[2]), channel: m[3] === '1' };
+}
+
+export interface HostForwardCounts {
+  removed: number;
+  left: number;
+  /** A credential folder of VS Code's agent host was there when the cleanup started. */
+  channel: boolean;
+}
+
+/** The two status lines of `images/common/sbuild-watch`: at its start and every 5 s, on stderr. */
+export const WATCH_NOT_SEEN_LINE = 'sbuild-watch: agent host channel not seen';
+export const WATCH_SEEN_LINE = 'sbuild-watch: agent host channel seen';
+const WATCH_LINE = new RegExp(`^(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{9}Z) (${WATCH_NOT_SEEN_LINE}|${WATCH_SEEN_LINE})$`, 'gm');
+
+/**
+ * `none`: no status line (an old watch, or a stopped one). `failed`: the log could not be read, or not all of it, and
+ * what was read holds no `seen`.
+ */
+export type WatchState = 'seen' | 'notSeen' | 'none' | 'failed';
+
+/**
+ * What the watch said in one `docker logs -t` answer (agent host block design 4). `last` is the time of its last line,
+ * for the next read: `--since` gives the line of that very time again, so lines up to `after` do not count. Docker
+ * writes every time in UTC with nine digits, so times compare as text.
+ */
+export function watchStatus(read: { code: number; stdout: string; stderr: string }, after?: string): { state: WatchState; last?: string } {
+  let last: string | undefined;
+  let seen = false;
+  for (const [, time, line] of read.stderr.matchAll(WATCH_LINE)) {
+    if (after !== undefined && time! <= after) continue;
+    last = time;
+    if (line === WATCH_SEEN_LINE) seen = true;
+  }
+  if (seen) return { state: 'seen', last };
+  if (read.code !== 0) return { state: 'failed' };
+  return last === undefined ? { state: 'none' } : { state: 'notSeen', last };
+}
+
+/**
+ * One cleanup and what the watch said, as one result. A channel that was there is 'left' although it was removed: a
+ * connection made before stays open. `watch` is undefined in Cursor, which has no agent host.
+ */
+export function hostForwardResult(counts: HostForwardCounts | undefined, watch: WatchState | undefined): 'clean' | 'left' | 'failed' {
+  if (watch === 'seen' || (counts !== undefined && (counts.channel || counts.left > 0))) return 'left';
+  return counts === undefined || watch === 'none' || watch === 'failed' ? 'failed' : 'clean';
 }
 
 // M3-B design 5.8: a proxy for dev image builds and the dev container, where container DNS cannot resolve

@@ -10,5 +10,11 @@
   "--tmpfs",
   "/tmp:exec,size=1g",
   "--tmpfs",
-  "/run/sbuild:size=1m"
+  "/run/sbuild:size=1m",
+  "--log-driver",
+  "json-file",
+  "--log-opt",
+  "max-size=1g",
+  "--log-opt",
+  "max-file=1"
 ]

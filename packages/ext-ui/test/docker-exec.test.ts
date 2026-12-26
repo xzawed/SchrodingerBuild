@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { FIXED_EXEC_ENV, FIXED_PATH } from '../src/container.js';
-import { execArgsArgs, execScriptArgs, livenessExecArgs } from '../src/docker.js';
+import { containerLogsArgs, execArgsArgs, execScriptArgs, livenessExecArgs } from '../src/docker.js';
 
 // sbuild's own commands in a container (the cleanup, liveness, settings and install scripts) run with a fixed PATH
 // and empty loader variables, so an image's ENV PATH or LD_* cannot change what they run (M13 design 5.6, G2, A7).
@@ -30,6 +30,15 @@ test('a container name that reads as an option is refused', () => {
   expect(() => execScriptArgs('-e', 'echo')).toThrow(TypeError);
   expect(() => execArgsArgs('--privileged', ['true'])).toThrow(TypeError);
   expect(() => livenessExecArgs('')).toThrow(TypeError);
+});
+
+// Agent host block design 4: the watch's lines with their times, from the last one read on.
+test('container logs are read with times, all of them or since a time docker gave', () => {
+  const since = '2026-12-27T01:02:03.123456789Z';
+  expect(containerLogsArgs('c1')).toEqual(['logs', '-t', 'c1']);
+  expect(containerLogsArgs('c1', since)).toEqual(['logs', '-t', '--since', since, 'c1']);
+  expect(() => containerLogsArgs('--follow')).toThrow(TypeError);
+  for (const bad of ['', '5m', '-1', `${since} `]) expect(() => containerLogsArgs('c1', bad)).toThrow(TypeError);
 });
 
 // images/test-images.mjs (item 12) cannot import TypeScript and runs copies of these values in a container.

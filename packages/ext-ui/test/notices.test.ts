@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { ApiError, NetworkError } from '@sbuild/edit-client';
-import { END_REASONS, endNotice, failureSummary, isEndSessionReason, loginErrorNotice } from '../src/notices.js';
+import { END_REASONS, endNotice, failureSummary, forwardingEndReason, isEndSessionReason, loginErrorNotice } from '../src/notices.js';
 
 const api = (code: string, status = 401) => new ApiError('login', status, code);
 
@@ -30,7 +30,7 @@ test('login error texts carry nothing but the code', () => {
 
 test('every end reason has its own text, following design 3.5', () => {
   expect([...END_REASONS].sort()).toEqual(
-    ['container_gone', 'expired', 'host_forwarding', 'port_exposed', 'revoked', 'stopped', 'unreachable', 'workspace_lost'].sort(),
+    ['container_gone', 'expired', 'forwarding_unchecked', 'host_forwarding', 'port_exposed', 'revoked', 'stopped', 'unreachable', 'workspace_lost'].sort(),
   );
   const texts = END_REASONS.map(endNotice);
   for (const t of texts) expect(t.length).toBeGreaterThan(5);
@@ -70,6 +70,19 @@ test('host_forwarding ends the session with its own notice', () => {
   expect(isEndSessionReason('host_forwarding')).toBe(true);
   expect(endNotice('host_forwarding')).toContain('에이전트');
   expect(endNotice('host_forwarding')).toContain('자격 증명');
+  // Agent host block design 4: a new VS Code release may have changed what the watch looks for.
+  expect(endNotice('host_forwarding')).toContain('VS Code를 새 판으로 올린 뒤라면 SchrodingerBuild도 새 판이 필요할 수 있습니다.');
+  // It also ends a session whose channel was removed.
+  expect(endNotice('host_forwarding')).not.toContain('지우지 못해');
+});
+
+// Agent host block design 4 (6): an old watch says nothing about the channel. Restarting builds the images again,
+// except a custom one.
+test('a check without an answer ends the session with its own notice', () => {
+  expect(forwardingEndReason('left')).toBe('host_forwarding');
+  expect(forwardingEndReason('failed')).toBe('forwarding_unchecked');
+  expect(isEndSessionReason('forwarding_unchecked')).toBe(true);
+  expect(endNotice('forwarding_unchecked')).toContain('편집을 다시 시작하세요. 직접 만든 이미지를 쓴다면 이미지를 다시 만든 뒤 시작하세요.');
 });
 
 // Agent host forwarding plan, Task 3: no editor version ends a session any more (PR #147's editor_forwarding).
