@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { deriveArtifactKey } from '@sbuild/crypto';
-import { ApiError, ServerClient, SessionMonitor, type EndReason } from '@sbuild/edit-client';
+import { ApiError, ServerClient, SessionMonitor, deployCredentialEnd, type EndReason } from '@sbuild/edit-client';
 import { afterEach, describe, expect, test } from 'vitest';
 import { createTestApp, totpCode, type TestApp, type TestUser } from './helpers/app.js';
 
@@ -147,6 +147,68 @@ describe('edit-client against the real server', () => {
       await f.t.deps.projectService.removeMember(f.projectId, f.member.id);
       await monitor.tick();
       expect(ends).toEqual([{ reason: 'revoked', code: 'EDIT_SESSION_NOT_MEMBER' }]);
+    } finally {
+      monitor.stop();
+    }
+  });
+
+  async function deployCredential(f: Fixture) {
+    const admin = await f.t.createUser('admin');
+    const login = await f.client.login(admin.email, admin.password, totpCode(admin.totpSecret));
+    const post = (path: string, body?: object) =>
+      fetch(`${f.baseUrl}/admin/projects/${f.projectId}/deploy-credentials${path}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${login.accessToken}`, ...(body && { 'content-type': 'application/json' }) },
+        ...(body && { body: JSON.stringify(body) }),
+      });
+    const res = await post('', { label: 'app', expiresInDays: 90 });
+    expect(res.status).toBe(201);
+    const made = (await res.json()) as { id: string; secret: string; expiresAt: string };
+    return { ...made, revoke: () => post(`/${made.id}/revoke`) };
+  }
+
+  test('edit-client redeems a deploy credential and reads its status', async () => {
+    const f = await setup();
+    const { keyService } = f.t.deps;
+    await keyService.createProjectKey(f.projectId);
+    const made = await deployCredential(f);
+
+    const redeemed = await f.client.redeemDeployCredential(made.secret);
+
+    expect(redeemed).toMatchObject({ projectId: f.projectId, expiresAt: made.expiresAt });
+    expect(redeemed.expiresInSec).toBeGreaterThan(89 * 86_400);
+    expect(redeemed.artifactKeys.map((k) => [k.version, k.status])).toEqual([
+      [1, 'readonly'],
+      [2, 'active'],
+    ]);
+    for (const k of redeemed.artifactKeys) {
+      const dek = (await keyService.getProjectKey(f.projectId, k.version)).key;
+      expect(k.key.equals(deriveArtifactKey(dek))).toBe(true);
+    }
+    const info = await f.client.deployCredentialStatus(made.secret);
+    expect(info).toEqual({ projectId: f.projectId, expiresAt: made.expiresAt, expiresInSec: expect.any(Number) });
+    expect(info.expiresInSec).toBeGreaterThan(89 * 86_400);
+    const unknown = await f.client.deployCredentialStatus('sbdc_nope').catch((e: unknown) => e);
+    expect(unknown).toBeInstanceOf(ApiError);
+    expect(unknown).toMatchObject({ status: 401, code: 'DEPLOY_CREDENTIAL_INVALID' });
+  });
+
+  test('SessionMonitor with deployCredentialEnd ends with revoked after an admin revokes it', async () => {
+    const f = await setup();
+    const made = await deployCredential(f);
+    const monitor = new SessionMonitor({
+      heartbeat: () => f.client.deployCredentialStatus(made.secret),
+      classify: deployCredentialEnd,
+    });
+    const ends: { reason: EndReason; code?: string }[] = [];
+    monitor.onEnd((reason, code) => ends.push({ reason, code }));
+    monitor.start(await f.client.redeemDeployCredential(made.secret));
+    try {
+      await monitor.tick();
+      expect(ends).toEqual([]);
+      expect((await made.revoke()).status).toBe(204);
+      await monitor.tick();
+      expect(ends).toEqual([{ reason: 'revoked', code: 'DEPLOY_CREDENTIAL_REVOKED' }]);
     } finally {
       monitor.stop();
     }
