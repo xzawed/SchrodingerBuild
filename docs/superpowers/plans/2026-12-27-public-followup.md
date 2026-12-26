@@ -45,7 +45,7 @@
 - Produces: 표준 오류의 고정 줄 둘. `sbuild-watch: agent host channel not seen`, `sbuild-watch: agent host channel seen`. 첫 바퀴와 그 뒤 25바퀴(5초)마다 하나. 한 번 본 뒤에는 늘 `seen`.
 
 - [ ] **Step 1: 실패하는 이미지 검사 13을 쓴다**(`checkWatchEndsAgentHost`, 언어마다). `testImage`는 검사를 자리 번호로 부르므로 목록의 맨 끝에 더한다. 컨테이너 안에서 세 프로세스를 띄운다.
-  - `VSCODE_ESM_ENTRYPOINT=vs/platform/agentHost/node/agentHostMain sleep 1000`: 2초 안에 끝난다.
+  - `VSCODE_ESM_ENTRYPOINT=vs/platform/agentHost/node/agentHostMain`을 준 셸로, `TERM`·`INT`·`HUP`을 무시하고(`trap '' …`) 돈다: 2초 안에 끝난다. `SIGTERM`으로 끝내는 구현은 여기서 실패한다.
   - `OTHER=VSCODE_ESM_ENTRYPOINT=vs/platform/agentHost sleep 1001`: 남는다.
   - `VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess sleep 1002`: 남는다.
   - 처음 6초 동안 줄은 `not seen`뿐이고 둘이나 셋이다(5초 바퀴에 맞춰 쓴다. 0.2초마다 쓰면 실패). `/tmp/vscode-ah-fwd-t`를 만들면 6초 안에 `seen`이 나오고, 그 뒤로 `not seen`이 나오지 않는다.
@@ -54,7 +54,7 @@
   - 도구 검사 스크립트가 `grep -z`를 확인하고, 없으면 `missing grep`을 낸다(단위 시험). 감시가 그 기능을 쓰기 시작하는 이 PR에 함께 넣어야 `master`가 안전하다.
 - [ ] **Step 2: 검사 9의 `logClean` 조건을 확인한다.** 새 줄에 `vscode-ah`, `gnupg`, `S.`가 없어야 한다.
 - [ ] **Step 3: `pnpm images:test`로 13의 실패를 본다.**
-- [ ] **Step 4: 감시를 고친다.** 바퀴의 맨 앞에서 끝내기를 하고, `/tmp/vscode-ah-fwd-*`가 하나라도 있으면(링크 포함) `seen`으로 바꾼 뒤 지금처럼 지운다. PID 1과 자기 자신은 뺀다. `grep`의 종료 코드가 1이나 2여도, 찾은 프로세스가 `kill` 전에 끝나 `kill`이 실패해도 고리가 이어지게 한다(`|| true`). 상태 줄은 지금의 `round`를 함께 쓴다.
+- [ ] **Step 4: 감시를 고친다.** 바퀴의 맨 앞에서 끝내기를 하고, `/tmp/vscode-ah-fwd-*`가 하나라도 있으면(링크 포함) `seen`으로 바꾼 뒤 지금처럼 지운다. PID 1과 자기 자신은 뺀다. `grep`의 종료 코드가 1이나 2여도, 찾은 프로세스가 `kill -9` 전에 끝나 `kill`이 실패해도 고리가 이어지게 한다(`|| true`). 상태 줄은 지금의 `round`를 함께 쓴다.
 - [ ] **Step 5: `pnpm images:test`로 전부 통과하는지 본다.** 쉬는 컨테이너의 CPU를 잰다.
 - [ ] **Step 6: 커밋, PR.** `feat(images): 감시가 VS Code 에이전트 호스트를 끝낸다`
 
@@ -147,7 +147,12 @@
 ### Task C4: 실측과 보고서
 
 - [ ] 하네스 빌드(`package:dev`)에서만, 붙일 확장 볼륨으로 다른 이름을 고를 수 있게 한다. 요청자의 `sbuild-code-ext`는 이름을 바꾸지도 비우지도 않는다. 그 갈래의 표시 문자열을 `check-dev-hooks.mjs`의 `CHECKS`에 더해 기본 번들에 들어가면 실패하게 한다.
-- [ ] VS Code에서 빈 측정용 볼륨으로 M5-B4 큐를 돌린다. 두 번째 세션에서 받지 않는 것, 보관 파일을 한 바이트 바꾸면 다시 받는 것, 닫힌 프록시에서 알림이 뜨고 편집이 되는 것을 본다.
+- [ ] VS Code에서 잰다. 확장이 볼륨에 이미 있으면 받기를 건너뛰므로 회차마다 볼륨을 정한다. 받기를 실제로 거쳤는지는 `csharpDownloading` 알림과 로그의 결과 코드로 확인하고, 거치지 않은 회차는 무효다.
+  - 빈 볼륨 1, 빈 보관 폴더: M5-B4 큐. 받아서 설치된다.
+  - 볼륨 1 그대로: 두 번째 세션에서 받지 않는다.
+  - 빈 볼륨 2, 보관 파일 그대로: 받지 않고 보관 파일로 설치된다.
+  - 빈 볼륨 3, 보관 파일을 한 바이트 바꿈: 지우고 다시 받아 설치된다.
+  - 빈 볼륨 4, 빈 보관 폴더, 닫힌 프록시: 알림이 뜨고 편집이 된다. 폴더에 파일이 남지 않는다.
 - [ ] 보고서 `docs/superpowers/reports/2026-12-27-csharp-vsix-download-e2e.md`.
 
 ## 순서
