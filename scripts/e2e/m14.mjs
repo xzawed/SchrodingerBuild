@@ -49,7 +49,7 @@ const RESULTS = join(OUT_DIR, 'm14.jsonl');
 const BASE = 'http://127.0.0.1:8080';
 const CLI = join(ROOT, 'packages', 'cli', 'dist', 'sbuild.mjs');
 const GUIDE = join(ROOT, 'docs', 'operations', 'deploy-run.md');
-const APP_PORT = 8090;
+const APP_PORT = 18090;
 const SERVICE = 'sbuild-m14';
 const UNIT_FILE = `/etc/systemd/system/${SERVICE}.service`;
 // The paths of the guide.
@@ -276,7 +276,8 @@ async function installService(ctx) {
   await sudo(['systemctl', 'daemon-reload']);
 }
 
-const putCredential = (secret) => sudo(['install', '-m', '0600', '/dev/stdin', CREDENTIAL], `${secret}\n`);
+/** The guide's command. Node gives a child a socket as its stdin, which /dev/stdin cannot open; cat makes it a pipe. */
+const putCredential = (secret) => sudo(['sh', '-c', `cat | install -m 0600 /dev/stdin ${CREDENTIAL}`], `${secret}\n`);
 const systemctl = (...args) => sudo(['systemctl', ...args]);
 const show = async () => parseShow((await run('systemctl', ['show', SERVICE, '-p', 'ActiveState,SubState,Result,ExecMainStatus,NRestarts,MainPID'], { encoding: 'utf8' })).stdout);
 const journal = async (...args) => (await sudo(['journalctl', '--no-pager', '-o', 'cat', ...args])).toString('utf8');
