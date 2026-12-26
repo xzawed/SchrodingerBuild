@@ -265,8 +265,8 @@ function buildImage(lang) {
 }
 
 // The entry point as runArgs fixes it: an overlay image has none of its own.
-function runContainer(lang, env = {}) {
-  const args = ['run', '-d', ...RUN_FLAGS, '--security-opt', `seccomp=${SECCOMP_PROFILE}`, '--entrypoint', '/usr/bin/tini', '--label', TEST_LABEL];
+function runContainer(lang, env = {}, extraArgs = []) {
+  const args = ['run', '-d', ...RUN_FLAGS, ...extraArgs, '--security-opt', `seccomp=${SECCOMP_PROFILE}`, '--entrypoint', '/usr/bin/tini', '--label', TEST_LABEL];
   for (const [k, v] of Object.entries(env)) args.push('-e', `${k}=${v}`);
   args.push(imageTag(lang), '--', '/usr/local/bin/sbuild-watch');
   const r = docker(args);
@@ -654,9 +654,82 @@ async function checkFixedEnvironment(lang) {
   }
 }
 
+// Item 13 (agent host block design 4): the watch ends VS Code's agent host by the start of its environment entry, and
+// writes a status line at the start and every 5 s: whether it has ever seen a channel folder. Three containers:
+// - main: the stand-in agent host ignores TERM, INT and HUP, so only SIGKILL ends it. One process has the same text
+//   inside another entry, one is another VS Code process; both must stay. The agent host's own endpoint folder
+//   (vscode-ah-ext-*) is not a channel. After the first "seen" there is never "not seen" again.
+// - failing: a grep that names a process that does not exist and exits 2, found first on the fixed PATH (a tmpfs, the
+//   root is read-only). Neither its code nor the failed kill may end the watch (set -e).
+// - inherited: an image whose ENV holds the entry gives it to the watch itself, which must not end itself. Its channel
+//   is a dangling link.
+const AGENT_HOST_ITEM = '13 watch ends the agent host';
+const AGENT_HOST_ENTRY = 'VSCODE_ESM_ENTRYPOINT=vs/platform/agentHost/node/agentHostMain';
+const STUBBORN = (pidFile) => `trap '' TERM INT HUP; echo $$ > ${pidFile}; while :; do sleep 1; done`;
+const FAILING_GREP_PLANT = [
+  "printf '#!/bin/sh\\necho x >> /tmp/grep-used\\necho /proc/4194303/environ\\nexit 2\\n' > /usr/local/sbin/grep",
+  'chmod +x /usr/local/sbin/grep',
+  'echo ok',
+].join('\n');
+// Prints one character per pid file: 1 alive, 0 ended, - never started.
+const ALIVE_CHECK = 'o=; for f in agent other host; do if [ -s /tmp/$f.pid ]; then if kill -0 "$(cat /tmp/$f.pid)" 2>/dev/null; then o="${o}1"; else o="${o}0"; fi; else o="$o-"; fi; done; echo "$o"';
+
+/** The watch's status lines so far, in order: true is "seen". */
+function watchStatusLines(id) {
+  return [...docker(['logs', id]).err.matchAll(/^sbuild-watch: agent host channel (not )?seen\r?$/gm)].map((m) => m[1] === undefined);
+}
+
+async function checkWatchEndsAgentHost(lang) {
+  const ids = [];
+  const start = (env, extraArgs) => {
+    const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: '120', ...env }, extraArgs);
+    ids.push(id);
+    return id;
+  };
+  try {
+    const t0 = performance.now();
+    const main = start({});
+    const failing = start({}, ['--tmpfs', '/usr/local/sbin:rw,exec,size=1m']);
+    const inherited = start(Object.fromEntries([AGENT_HOST_ENTRY.split('=')]));
+    const failingPlant = docker(['exec', failing, '/bin/sh', '-c', FAILING_GREP_PLANT]);
+    const planted = [
+      docker(['exec', '-d', '-e', AGENT_HOST_ENTRY, main, '/bin/sh', '-c', STUBBORN('/tmp/agent.pid')]),
+      docker(['exec', '-d', '-e', `OTHER=${AGENT_HOST_ENTRY}`, main, '/bin/sh', '-c', STUBBORN('/tmp/other.pid')]),
+      docker(['exec', '-d', '-e', 'VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess', main, '/bin/sh', '-c', STUBBORN('/tmp/host.pid')]),
+      docker(['exec', main, 'mkdir', '/tmp/vscode-ah-ext-t']),
+    ].every((r) => r.code === 0);
+    await sleep(2000);
+    const alive = docker(['exec', main, '/bin/sh', '-c', ALIVE_CHECK]).out;
+    await sleep(Math.max(0, t0 + 8000 - performance.now()));
+    const before = watchStatusLines(main);
+    const quiet = before.length >= 2 && before.length <= 3 && before.every((seen) => !seen);
+    const channel = docker(['exec', main, 'mkdir', '/tmp/vscode-ah-fwd-t']);
+    const link = docker(['exec', inherited, 'ln', '-s', '/nonexistent', '/tmp/vscode-ah-fwd-t']);
+    await sleep(13000);
+    const after = watchStatusLines(main);
+    const seenAt = after.indexOf(true);
+    const sticky = seenAt >= 0 && after.length - seenAt >= 2 && after.slice(seenAt).every(Boolean);
+    const linkSeen = watchStatusLines(inherited).at(-1) === true;
+    const grepUsed = docker(['exec', failing, 'test', '-s', '/tmp/grep-used']).code === 0;
+    const running = ids.map(isRunning);
+    const pass =
+      planted && alive === '011' && quiet && channel.code === 0 && sticky &&
+      failingPlant.out === 'ok' && grepUsed && link.code === 0 && linkSeen && running.every(Boolean);
+    record(
+      lang,
+      AGENT_HOST_ITEM,
+      pass,
+      `planted ${planted}; after 2s agent host, same text in another entry, extension host alive: ${alive} (want 011); status lines in 8s ${before.length} (want 2-3), all "not seen" ${quiet}; after a channel folder "seen" and stays ${sticky}, a dangling link "seen" ${linkSeen}; failing grep planted ${failingPlant.out || failingPlant.code}, used ${grepUsed}; running main/failing/inherited ${running.join('/')}`,
+    );
+  } finally {
+    for (const id of ids) removeContainer(id);
+  }
+}
+
 async function testImage(lang, built) {
   const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env', '9 watch removes forwarding paths', '10 watch checks liveness at start', '11 no core dumps'];
   if (lang === FIXED_ENV_LANG) items.push('12 fixed exec environment');
+  items.push(AGENT_HOST_ITEM);
   if (!built.ok) {
     for (const item of items) record(lang, item, false, `image not built: ${built.detail}`);
     return;
@@ -688,6 +761,7 @@ async function testImage(lang, built) {
   await guard(items[8], () => checkWatchRemovesForwarding(lang))();
   await guard(items[9], () => checkWatchChecksAtStart(lang))();
   if (lang === FIXED_ENV_LANG) await guard(items[11], () => checkFixedEnvironment(lang))();
+  await guard(AGENT_HOST_ITEM, () => checkWatchEndsAgentHost(lang))();
 }
 
 // ---------------------------------------------------------------------------
@@ -701,7 +775,7 @@ const readExample = (rel) => fs.readFileSync(path.join(REPO_ROOT, 'examples', ..
 const TARGET_SUBJECTS = [
   { scope: 'target:debian', dockerfile: () => `FROM ${DEBIAN}\n`, contract: true, paths: ['/cache/deps', '/etc', '/var/run/x'], expect: ['hidden 1', 'link 2'] },
   { scope: 'target:cpp-example', dockerfile: () => readExample('cpp/build.Dockerfile'), contract: true, paths: ['/cache/deps'], expect: [] },
-  { scope: 'target:alpine', dockerfile: () => readExample('go/build.Dockerfile'), contract: false, paths: ['/cache/gomod'], expect: ['musl', 'missing libstdc++', 'missing bash'] },
+  { scope: 'target:alpine', dockerfile: () => readExample('go/build.Dockerfile'), contract: false, paths: ['/cache/gomod'], expect: ['musl', 'missing libstdc++', 'missing bash', 'missing grep'] },
   { scope: 'target:no-shell', dockerfile: () => 'FROM scratch\nLABEL io.sbuild.test=1\n', contract: false, paths: [], expect: 'no-shell' },
 ];
 const targetImages = [];
@@ -756,7 +830,7 @@ function runTargetProbe(image, paths) {
 
 async function testTargetSubject(subject, i) {
   const items = ['T1 overlay build on the env layers', 'T2 probe'];
-  if (subject.contract) items.push('1 labels', '2 read-only root', '3 tmpfs writable', '5 watch stops without liveness', '6 watch keeps running with liveness', '9 watch removes forwarding paths', '12 fixed exec environment');
+  if (subject.contract) items.push('1 labels', '2 read-only root', '3 tmpfs writable', '5 watch stops without liveness', '6 watch keeps running with liveness', '9 watch removes forwarding paths', '12 fixed exec environment', AGENT_HOST_ITEM);
   let built;
   try {
     built = buildTargetSubject(subject, i);
@@ -803,6 +877,7 @@ async function testTargetSubject(subject, i) {
   await guard('6 watch keeps running with liveness', () => checkWatchKeepsRunning(scope))();
   await guard('9 watch removes forwarding paths', () => checkWatchRemovesForwarding(scope))();
   await guard('12 fixed exec environment', () => checkFixedEnvironment(scope))();
+  await guard(AGENT_HOST_ITEM, () => checkWatchEndsAgentHost(scope))();
 }
 
 async function testTargets() {

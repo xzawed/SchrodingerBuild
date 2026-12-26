@@ -385,7 +385,7 @@ FROM sbuild-dev-go:0.2.1
 # 팀에 필요한 도구를 더한다
 ```
 
-- 감시 프로세스는 바탕 이미지의 것이다. `sbuild-ui` 0.2.1부터 감시 프로세스가 VS Code 에이전트 호스트의 전달 경로를 지운다(아래 "컨테이너 안 편집기 설정"). 0.2.0 이하를 바탕으로 만든 이미지는 다시 만들어야 그 감시가 들어간다. 다시 만들지 않으면 그 경로가 생긴 뒤 바로 지워지지 않는다.
+- 감시 프로세스는 바탕 이미지의 것이다. `sbuild-ui` 0.2.1부터 감시 프로세스가 VS Code 에이전트 호스트의 전달 경로를 지운다(아래 "컨테이너 안 편집기 설정"). 0.2.0 이하를 바탕으로 만든 이미지는 다시 만들어야 그 감시가 들어간다. 다시 만들지 않으면 그 경로가 생긴 뒤 바로 지워지지 않는다. 0.2.12부터는 에이전트 호스트 프로세스도 끝낸다. 0.2.11 이하를 바탕으로 만든 이미지는 다시 만들어야 그 감시가 들어간다.
 - `sbuild-ui` 0.2.7부터 Rust 디버그는 이미지의 `lldb-dap`을 쓴다(위 "Rust 디버그"). 0.2.6 이하의 `sbuild-dev-rust`를 바탕으로 만든 이미지에는 `/usr/local/bin/lldb-dap`이 없어 Rust 디버그가 되지 않는다. 지금 판의 `sbuild-dev-rust`를 바탕으로 다시 만든다. 바탕이 bookworm에서 trixie로 바뀌었으므로 더한 패키지의 판이 다를 수 있다.
 
 - 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`(`go`, `python`, `rust`, `node`, `cpp`, `java`, `csharp`)이 있어야 한다. 기본 이미지를 `FROM`으로 쓰면 상속된다. 언어 확장은 이 라벨로 고른다.
@@ -441,7 +441,7 @@ targets:
 5. **검사 컨테이너:** 덧층 이미지로 네트워크와 마운트 없이 고정 스크립트를 돌린다(`--read-only`, seccomp, 상한 60초). 대상의 `build.caches`·`build.writable` 경로는 표준입력으로만 받는다. 아래를 본다.
    - `/bin/sh`가 있는지
    - glibc 2.28 이상인지(musl, 곧 Alpine은 쓸 수 없다)
-   - 편집기 서버와 sbuild가 쓰는 도구가 고정 `PATH`에 있는지: `libstdc++`, `ls`, `cat`, `date`, `tr`, `cut`, `rm`, `mkdir`, `touch`, `bash`, `base64`, `flock`, `uname`, `nohup`, `chmod`, `dirname`, `sed`, `mktemp`, `cp`, `mv`, `tar`, `gzip`, `stat`, `grep`, `sleep`, `timeout`, `head`
+   - 편집기 서버와 sbuild가 쓰는 도구가 고정 `PATH`에 있는지: `libstdc++`, `ls`, `cat`, `date`, `tr`, `cut`, `rm`, `mkdir`, `touch`, `bash`, `base64`, `flock`, `uname`, `nohup`, `chmod`, `dirname`, `sed`, `mktemp`, `cp`, `mv`, `tar`, `gzip`, `stat`, `grep`(`-o`·`-l`·`-z`를 받아야 한다. busybox의 것은 `-z`가 없다), `sleep`, `timeout`, `head`
    - 각 경로가 이미지 안에서 링크를 지나지 않는지, 이미 내용이 있는지
 6. 덧층 이미지의 정보를 "바꾼 개발 이미지"와 같은 규칙으로 본다(라벨, `VOLUME`, `SBUILD_` 환경 변수, 로더 변수). 로더 변수를 볼 때 대상의 tmpfs 경로도 쓸 수 있는 곳으로 친다.
 7. 덧층 이미지를 ID로 띄운다. 진입점은 다른 이미지와 같이 `/usr/bin/tini -- /usr/local/bin/sbuild-watch`다. 그 뒤(데이터 폴더, 캐시 볼륨, 마운트 확인, 편집기 설정, 확장 설치, 끝내기)는 기본 이미지와 같다.
@@ -757,7 +757,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | 볼륨 `sbuild-<cursor\|code>-bin` → 에디터 서버 실행 파일, `sbuild-<cursor\|code>-ext` → 확장 설치본 | 연결할 때마다 내려받지 않게 캐시한다(아래) |
 | 호스트 포트 없음 | 에디터는 Docker를 통해 연결한다 |
 | 비밀값(토큰, 키)은 인자·환경변수·라벨·파일로 넘기지 않음 | 키는 확장 명령 인자로 메모리에서만 넘긴다. 실측(M8)에서 `docker inspect`, 환경변수, 로그, 볼륨 모두 0건 |
-| 감시 프로세스(`tini` 아래) | 작업 공간 확장이 UI 확장의 30초 핑마다 갱신하는 생존 파일이 290초 동안 갱신되지 않으면 컨테이너를 끝낸다. 또 0.2초마다 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다(아래 "컨테이너 안 편집기 설정") |
+| 감시 프로세스(`tini` 아래) | 작업 공간 확장이 UI 확장의 30초 핑마다 갱신하는 생존 파일이 290초 동안 갱신되지 않으면 컨테이너를 끝낸다. 또 0.2초마다 VS Code 에이전트 호스트 프로세스를 끝내고 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다(아래 "컨테이너 안 편집기 설정") |
 | sbuild가 컨테이너에서 돌리는 명령(`docker exec`)과 감시 프로세스는 고정 `PATH`(`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`)와 빈 `LD_PRELOAD`·`LD_LIBRARY_PATH`·`LD_AUDIT`·`GCONV_PATH`로 돈다. 셸 스크립트는 `/bin/sh -c`로 부르고, 나머지(`timeout`, `rm`, 편집기 서버 CLI)는 셸 없이 부른다 | 이미지의 `ENV PATH`가 쓰기 가능한 폴더를 앞에 두거나 로더 변수를 정해도, 전달 정리·생존 확인·설정 쓰기·설치가 다른 `rm`·`grep`·`stat`을 쓰지 않게 한다(M13 설계 5.6). 값은 `container.ts`의 `FIXED_PATH`·`FIXED_EXEC_ENV`이고, `sbuild-watch`는 `set -eu` 바로 다음에 같은 값을 정한다. 편집기가 띄우는 에디터 서버와 언어 서버는 이미지의 환경 그대로다. `pnpm images:test` 항목 12가 `/tmp`에 심은 `grep`·`stat`으로 잰다 |
 
 ### 컨테이너 안 편집기 설정
@@ -778,7 +778,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
   - **이 설정만으로는 막지 못한다(M3-B 최종 검토에서 실측).** Cursor는 프로필의 첫 세션에서 이 설정을 늦게 읽어 git 설정을 복사하고 호스트 SSH 에이전트(Windows OpenSSH)를 넘겼다. VS Code의 Dev Containers는 이 키들이 `machine` 범위라 Machine 설정으로 닿지 않는다. GPG 에이전트를 넘기고, git 자격 증명 도우미와 호스트 통로(`REMOTE_CONTAINERS_IPC`)를 남겼다.
   - 그래서 컨테이너 창이 연결 직후, 다른 준비보다 먼저 정리하고, 세션 내내 10초마다(컨테이너 검사와 함께) 다시 정리한다(`HOST_FORWARD_CLEANUP_SCRIPT`). 지우는 것: `/root/.gitconfig`, `/root/.config/git/config`, `/root/.ssh/known_hosts`, `/root/.docker/config.json`, GnuPG 소켓 폴더의 소켓(`/root/.gnupg/S.*`), 넘겨진 SSH 소켓과 링크, Dev Containers의 도우미 스크립트, VS Code 에이전트 호스트 경로(`/tmp/vscode-ah-*`, 아래), 그리고 컨테이너 프로세스의 `SSH_AUTH_SOCK`·`REMOTE_CONTAINERS_IPC`가 가리키는 소켓(`/tmp`, `/root`, `/run` 아래만)이다. 소켓을 지우면 새 연결이 막힌다. 로그에는 지운 개수와 남은 개수만 남긴다.
   - 연결 직후 정리가 돌지 못했거나, 지운 뒤에도 남은 것이 있으면(지우지 못한 소켓, 그 세 폴더 밖의 소켓) 세션을 끝낸다(`host_forwarding`, fail closed). 세션 중에는 남은 것이 있거나, 정리가 연속 3번 돌지 못하면 끝낸다(10초 간격이라 보통 30초. 정리 한 번은 60초 안에 답하지 않아도 실패로 세므로 길면 약 3분). 컨테이너 안 코드가 정리를 계속 실패하게 만들 수 있어서다. 컨테이너 안에서 사용자가 직접 띄운 `ssh-agent`의 소켓도 `/tmp` 아래면 지워진다.
-  - **VS Code 1.149.0 이상의 에이전트 호스트**는 설정과 상관없이 `/tmp/vscode-ah-fwd-*`에 인증 없는 git 자격 증명 통로(`git.sock`)와 SSH 에이전트 소켓을 열고, 컨테이너에 GnuPG가 있으면 그 소켓 폴더(`/root/.gnupg`)에 GPG 에이전트를 연다(M5-A 실측 발견 1). 컨테이너의 감시 프로세스(`sbuild-watch`)가 연결 전부터 0.2초마다 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다. GnuPG 소켓을 먼저 `-r` 없이 지우고(그 폴더가 링크여도 링크 대상의 폴더는 지우지 않는다), 그다음 자격 증명 폴더, 그다음 나머지다. 로그에는 지운 개수만 쓴다. 감시 프로세스를 죽이면 컨테이너가 끝난다. 10초 정리도 같은 두 묶음을 지우고 세므로, 감시 프로세스가 지우지 못한 것이 남으면 세션이 끝난다. 큰 폴더로 지우기를 늦추면 정리 한 번이 60초 제한에 걸려 실패로 세어진다(위 연속 3번).
+  - **VS Code 1.149.0 이상의 에이전트 호스트**는 설정과 상관없이 `/tmp/vscode-ah-fwd-*`에 인증 없는 git 자격 증명 통로(`git.sock`)와 SSH 에이전트 소켓을 열고, 컨테이너에 GnuPG가 있으면 그 소켓 폴더(`/root/.gnupg`)에 GPG 에이전트를 연다(M5-A 실측 발견 1). 컨테이너의 감시 프로세스(`sbuild-watch`)가 연결 전부터 0.2초마다 먼저 에이전트 호스트를 끝낸다. 환경 항목이 `VSCODE_ESM_ENTRYPOINT=vs/platform/agentHost`로 시작하는 프로세스를 찾아 `SIGKILL`을 보내므로, 보통은 통로가 생기기 전에 끝난다(프로세스가 뜬 뒤 통로까지 0.8–3.9초, `docs/superpowers/specs/2026-12-26-vscode-agent-host-block-design.md` 3장). 이어서 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다. GnuPG 소켓을 먼저 `-r` 없이 지우고(그 폴더가 링크여도 링크 대상의 폴더는 지우지 않는다), 그다음 자격 증명 폴더, 그다음 나머지다. 로그에는 지운 개수와, 시작할 때와 5초마다 통로 폴더(`vscode-ah-fwd-*`)를 본 적이 있는지를 고정 문구로 쓴다(`agent host channel not seen`, 한 번 본 뒤에는 늘 `agent host channel seen`). 감시 프로세스를 죽이면 컨테이너가 끝난다. 10초 정리도 같은 두 묶음을 지우고 세므로, 감시 프로세스가 지우지 못한 것이 남으면 세션이 끝난다. 큰 폴더로 지우기를 늦추면 정리 한 번이 60초 제한에 걸려 실패로 세어진다(위 연속 3번).
     - 남는 틈: 경로가 생기고 지워지기까지(0.2초 안팎)에 맺은 연결은 경로를 지워도 끊기지 않는다. 그래서 `/tmp`를 지켜보다 바로 연결하는 컨테이너 안 코드는 막지 못한다. 같은 이름의 큰 폴더를 계속 만들어 지우기를 늦출 수도 있다. 이 감시가 막는 것은 남아 있는 통로를 나중에 찾아 쓰는 코드다. GnuPG 소켓은 `/root/.gnupg/S.*`만 본다. GnuPG의 소켓 위치 답(`gpgconf`)이 바뀌어 소켓이 그 밖에 생기는 경우는 분석하지 않았다(`docs/superpowers/reports/2026-12-12-agent-host-forwarding-e2e.md` "남는 것").
     - 같이 지워지는 것: 에이전트 호스트 자기 접속점(`/tmp/vscode-ah-<16진>`, `vscode-ah-ext-*`). 그래서 컨테이너 안 VS Code 에이전트 기능(채팅 에이전트 세션)이 멈출 수 있다. 사용자가 `/tmp`에 둔 같은 이름의 파일과 컨테이너 안에서 띄운 `gpg-agent`의 소켓도 지워진다.
   - 그 결과 컨테이너 안에서는 git·SSH·GPG가 호스트의 자격 증명과 키를 쓰지 못한다(VS Code 1.149.0 이상은 위의 남는 틈을 뺀다). 커밋, 푸시, 서명은 호스트에서 한다. 확장이 설정을 마치고 첫 정리가 끝나기 전의 짧은 틈은 남는다(그때는 아직 사용자 코드가 돌지 않는다).

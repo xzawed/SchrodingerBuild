@@ -1,4 +1,5 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { envImageBuildArgs, envImageTag } from '@sbuild/targets';
@@ -204,6 +205,25 @@ test('probe args', () => {
   const written = [...PROBE_SCRIPT.matchAll(/echo "missing ([^"]+)"/g)].map((m) => m[1]);
   const looped = /for t in ([a-z0-9 ]+); do command -v/.exec(PROBE_SCRIPT)![1]!.split(' ');
   expect([written[0], ...looped, ...written.slice(2)]).toEqual([...PROBE_TOOLS]);
+});
+
+// The watch finds VS Code's agent host with `grep -lz` (agent host block design 4): without it the image cannot be used.
+test.skipIf(process.platform === 'win32')('the probe reports a grep that lacks -o, -l or -z', () => {
+  const line = PROBE_SCRIPT.split('\n').filter((l) => l.includes('"missing grep"'));
+  expect(line).toHaveLength(1);
+  const dir = mkdtempSync(join(tmpdir(), 'sbuild-grep-'));
+  try {
+    const probe = (path: string) => spawnSync('/bin/sh', ['-c', line[0]!], { encoding: 'utf8', env: { PATH: path } }).stdout;
+    const real = '/usr/bin:/bin';
+    expect(probe(real)).toBe('');
+    for (const flag of ['o', 'l', 'z']) {
+      writeFileSync(join(dir, 'grep'), `#!/bin/sh\ncase "$1" in -*${flag}*) exit 2 ;; esac\nPATH=${real} exec grep "$@"\n`);
+      chmodSync(join(dir, 'grep'), 0o755);
+      expect([flag, probe(`${dir}:${real}`)]).toEqual([flag, 'missing grep\n']);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('probe output', () => {
