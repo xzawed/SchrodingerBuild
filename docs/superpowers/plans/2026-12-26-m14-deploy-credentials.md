@@ -249,6 +249,7 @@ test('two credentials behind one IP do not use each other\'s limit')
 test('a revoked credential still answers 401 after unknown secrets from its IP hit 429')
   // tokenRateLimitPerMin: 2 → the third unknown secret is 429, the revoked one 401 DEPLOY_CREDENTIAL_REVOKED
 test('two revoked credentials do not share a bucket, and each is capped before it is audited')
+  // deployCredentialRateLimitPerMin: 2 → the third request of A is 429 and adds no audit row, B is still 401 DEPLOY_CREDENTIAL_REVOKED
 // secrecy
 test('no log line and no audit row carries the secret')               // logger stream, all routes, ok and denied
 ```
@@ -266,7 +267,7 @@ test('no log line and no audit row carries the secret')               // logger 
 ### Task 4: 비활성화 때의 폐기와 키 교체
 
 **Files:**
-- Modify: `packages/server/src/users/user-service.ts`(`disable`), `src/projects/project-service.ts`(`rotateKeysForUser`), `src/http/routes/admin.ts`, `test/http-deploy-credentials.test.ts`, `test/user-service.test.ts`, `test/http-admin.test.ts`(응답과 감사의 정확한 비교), `test/edit-session-service.test.ts`(`disable` 부르기), `docs/server.md`, `docs/operations/offboarding.md`
+- Modify: `packages/server/src/users/user-service.ts`(`disable`), `src/projects/project-service.ts`(`rotateKeysForUser`), `src/http/routes/admin.ts`, `test/http-deploy-credentials.test.ts`, `test/http-admin.test.ts`(응답과 감사의 정확한 비교), `test/edit-session-service.test.ts`(`disable` 부르기), `docs/server.md`, `docs/operations/offboarding.md`
 
 **Interfaces:**
 - Consumes: Task 2의 `revokeForCreator`
