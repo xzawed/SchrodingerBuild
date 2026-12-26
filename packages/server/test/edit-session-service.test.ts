@@ -52,6 +52,7 @@ describe('EditSessionService', () => {
       auth: t.deps.authService,
       projects: t.deps.projectService,
       links: t.deps.links,
+      credentials: t.deps.deployCredentials,
     });
 
   test('issue returns a 43-char token and stores only its hash', async () => {
