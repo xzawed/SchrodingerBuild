@@ -1,6 +1,42 @@
+import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { expect, test } from 'vitest';
-import { Job, watchOutput, type CommandDeps } from '../src/job.js';
+import { buildCommand, EXIT } from '../src/build-command.js';
+import { Job, signalInterrupts, watchOutput, type CommandDeps } from '../src/job.js';
+import { runCommand } from '../src/run-command.js';
+import { testCommand } from '../src/test-command.js';
+import { CONFIG, harness, makeBundle, makeClone } from './command-fixtures.js';
+import { until, useTempDirs } from './helper-fixtures.js';
+
+const tempDir = useTempDirs();
+
+test.each(['SIGINT', 'SIGTERM'])('%s cleans up like the first Ctrl+C, for build, test and run', async (signal) => {
+  const { root, keys } = await makeClone(tempDir, { config: `${CONFIG}    test:\n      command: [go, test]\n` });
+  const bundlePath = await makeBundle(tempDir, keys);
+  const outDir = await tempDir();
+  const common = { cwd: root, rebuildEnv: false };
+  const commands = {
+    build: (deps: CommandDeps) => buildCommand({ ...common, outDir }, deps),
+    test: (deps: CommandDeps) => testCommand({ ...common, outDir }, deps),
+    run: (deps: CommandDeps) => runCommand({ ...common, bundlePath, publish: [], env: {}, networks: [], dataVolumes: [], args: [] }, deps),
+  };
+  for (const [name, command] of Object.entries(commands)) {
+    const h = await harness(keys, tempDir);
+    const process = new EventEmitter();
+    h.deps.interrupts = signalInterrupts(process);
+    const kind = name === 'run' ? 'app' : 'build';
+    h.docker.onBuild = h.docker.onApp;
+    const result = command(h.deps);
+    await until(() => expect(h.docker.calls).toContain(`spawn ${kind}`));
+
+    process.emit(signal);
+
+    expect(await result, name).toBe(EXIT.INTERRUPTED);
+    expect(h.docker.containers.get(kind)!.lines, name).toContain('stop');
+    expect(h.docker.calls.at(-1), name).toMatch(/^volume rm sbuild-/);
+    expect(h.server.calls.at(-1), name).toBe('POST /auth/logout');
+  }
+});
 
 test('watchOutput keeps a stdout or stderr error from throwing and remembers it', () => {
   const stdout = new PassThrough();

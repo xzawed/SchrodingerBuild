@@ -1,15 +1,12 @@
-import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PassThrough } from 'node:stream';
-import { deriveArtifactKey } from '@sbuild/crypto';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { EXIT } from '../src/build-command.js';
 import { InputReader } from '../src/helper/frame.js';
 import { runCommand } from '../src/run-command.js';
-import { sealTo } from '../src/helper/seal.js';
-import { RUN_DOCKERFILE, SECCOMP_PROFILE, SERVER, countingPrompter, harness, interruptAtSweep, makeClone } from './command-fixtures.js';
-import { IMAGE_ID, OTHER_PROJECT, OUTPUT_NAME, PROJECT, listFiles, newKeys, until, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
+import { BUNDLE_RUN, RUN_DOCKERFILE, SECCOMP_PROFILE, SERVER, countingPrompter, harness, interruptAtSweep, makeBundle, makeClone } from './command-fixtures.js';
+import { OTHER_PROJECT, PROJECT, listFiles, newKeys, until, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
 
 // Counts every BundleOpener, so a test can tell that the CLI never opened the bundle body itself.
 const opened = vi.hoisted(() => ({ count: 0 }));
@@ -25,24 +22,9 @@ vi.mock('@sbuild/crypto', async (importOriginal) => {
 });
 
 const tempDir = useTempDirs();
-const RUN = { dockerfile: RUN_DOCKERFILE, command: ['./out/app', '--serve'], ports: [8080], env: { MODE: 'test' }, writable: [] };
+const RUN = BUNDLE_RUN;
 
-/** A bundle as `sbuild build` makes it, sealed with the active key of `keys`. */
-async function bundleFor(keys: Keys, projectId = PROJECT): Promise<string> {
-  const root = await tempDir();
-  const dir = await tempDir();
-  await writeFiles(root, { 'out/app': 'compiled app', 'out/conf.toml': 'x = 1' });
-  await sealTo({
-    root,
-    patterns: ['out'],
-    outDir: dir,
-    outputName: OUTPUT_NAME,
-    artifactKey: deriveArtifactKey(keys.deks.get(2)!),
-    header: { projectId, dekVersion: 2, bundleId: randomBytes(16) },
-    manifest: { v: 1, target: 'api', createdAt: '2026-11-28T12:00:00.000Z', source: { commit: '', dirty: false, buildImage: IMAGE_ID }, run: RUN },
-  });
-  return join(dir, OUTPUT_NAME);
-}
+const bundleFor = (keys: Keys, projectId?: string) => makeBundle(tempDir, keys, projectId);
 
 const runParams = (bundlePath: string, cwd: string, extra: Partial<Parameters<typeof runCommand>[0]> = {}) => ({
   bundlePath,

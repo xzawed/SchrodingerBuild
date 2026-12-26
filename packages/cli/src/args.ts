@@ -14,7 +14,8 @@ export const USAGE = `사용법:
   sbuild build [<대상>] [--out <폴더>] [--rebuild-env]
   sbuild test [<대상>] [--out <폴더>] [--rebuild-env]
   sbuild run <봉인 파일> [--server <URL>] [-p [<주소>:]<호스트 포트>:<컨테이너 포트>] [-e <키>=<값>]
-             [--env-file <파일>] [--network <이름>] [-v <볼륨>:<경로>] [--rebuild-env] [-- <인자>…]
+             [--env-file <파일>] [--network <이름>] [-v <볼륨>:<경로>] [--rebuild-env]
+             [--credential-file <파일> | --credential-stdin] [-- <인자>…]
   sbuild --version`;
 
 /** Where `sbuild run` takes a deploy credential from (M14); undefined means it logs in. */

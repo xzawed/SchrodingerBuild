@@ -17,6 +17,8 @@ test('every cleanup path ends within 15 minutes', () => {
   const fromConstants: Record<CleanupPath, number> = {
     // The next check, then /me and the refresh that fails, each up to the request timeout.
     revoked: SESSION_CHECK_MS + 2 * SERVER_REQUEST_TIMEOUT_MS + DOCKER_STOP_TIMEOUT_S * 1000,
+    // A deploy credential's check is one request. It expires and becomes unreachable as a login does.
+    'credential-revoked': SESSION_CHECK_MS + SERVER_REQUEST_TIMEOUT_MS + DOCKER_STOP_TIMEOUT_S * 1000,
     expired: DOCKER_STOP_TIMEOUT_S * 1000,
     unreachable: UNREACHABLE_MS + DOCKER_STOP_TIMEOUT_S * 1000,
     'cli-exit': Math.max(GUARD_GRACE_S * 1000, CLEANUP_GRACE_MS + HELPER_EXIT_FLUSH_MS),
@@ -27,7 +29,7 @@ test('every cleanup path ends within 15 minutes', () => {
     expect(worstCaseMs(path), path).toBe(ms);
     expect(ms, path).toBeLessThanOrEqual(900_000);
   }
-  expect(fromConstants).toEqual({ revoked: 60_000, expired: 10_000, unreachable: 280_000, 'cli-exit': 10_000, 'cli-hang': 70_000 });
+  expect(fromConstants).toEqual({ revoked: 60_000, 'credential-revoked': 50_000, expired: 10_000, unreachable: 280_000, 'cli-exit': 10_000, 'cli-hang': 70_000 });
   expect(SERVER_REQUEST_TIMEOUT_MS).toBe(10_000);
 });
 

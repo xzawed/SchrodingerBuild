@@ -1,14 +1,17 @@
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { promisify } from 'node:util';
+import { deriveArtifactKey } from '@sbuild/crypto';
 import type { MonitorClock } from '@sbuild/edit-client';
 import type { CommandDeps } from '../src/build-command.js';
+import { sealTo } from '../src/helper/seal.js';
 import type { Prompter } from '../src/session.js';
 import { FakeDocker } from './fake-docker.js';
 import { FakeSbuildServer } from './fake-sbuild-server.js';
-import { PROJECT, newKeys, writeCipherTree, type Keys } from './helper-fixtures.js';
+import { IMAGE_ID, OUTPUT_NAME, PROJECT, newKeys, writeCipherTree, writeFiles, type Keys } from './helper-fixtures.js';
 
 const run = promisify(execFile);
 export const SERVER = 'https://sbuild.example.test';
@@ -55,6 +58,25 @@ export async function makeClone(
     { version: 2 },
   );
   return { root, keys };
+}
+
+export const BUNDLE_RUN = { dockerfile: RUN_DOCKERFILE, command: ['./out/app', '--serve'], ports: [8080], env: { MODE: 'test' }, writable: [] };
+
+/** A bundle as `sbuild build` makes it, sealed with version 2 of `keys`. */
+export async function makeBundle(tempDir: () => Promise<string>, keys: Keys, projectId = PROJECT): Promise<string> {
+  const root = await tempDir();
+  const dir = await tempDir();
+  await writeFiles(root, { 'out/app': 'compiled app', 'out/conf.toml': 'x = 1' });
+  await sealTo({
+    root,
+    patterns: ['out'],
+    outDir: dir,
+    outputName: OUTPUT_NAME,
+    artifactKey: deriveArtifactKey(keys.deks.get(2)!),
+    header: { projectId, dekVersion: 2, bundleId: randomBytes(16) },
+    manifest: { v: 1, target: 'api', createdAt: '2026-11-28T12:00:00.000Z', source: { commit: '', dirty: false, buildImage: IMAGE_ID }, run: BUNDLE_RUN },
+  });
+  return join(dir, OUTPUT_NAME);
 }
 
 export class FakeClock implements MonitorClock {
