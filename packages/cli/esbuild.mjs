@@ -6,8 +6,10 @@ const { version } = JSON.parse(readFileSync(new URL('./package.json', import.met
 
 // Bundled CommonJS (yaml, via @sbuild/ext-protocol) calls require() for Node built-ins, which an ESM
 // bundle does not have: esbuild's shim throws "Dynamic require of "process" is not supported".
+// `--`: without it Node also takes `sbuild run … --env-file <file>` for an option of its own. It then applies a
+// NODE_OPTIONS meant for the app to the CLI, and exits 9 with the path when the file is not there.
 const banner = [
-  '#!/usr/bin/env node',
+  '#!/usr/bin/env -S node --',
   "import { createRequire as __sbuildCreateRequire } from 'node:module';",
   'const require = __sbuildCreateRequire(import.meta.url);',
 ].join('\n');
