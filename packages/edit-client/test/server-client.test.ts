@@ -455,6 +455,100 @@ describe('ServerClient', () => {
     }
   });
 
+  const secret = 'sbdc_' + 'A'.repeat(43);
+  const credentialReply = {
+    projectId: tokenProjectId,
+    purpose: 'run',
+    expiresAt: '2027-03-26T00:00:00.000Z',
+    expiresInSec: 7_776_000,
+  };
+
+  test('redeemDeployCredential sends the secret as a bearer and nothing in the body', async () => {
+    const k1 = randomBytes(32);
+    const k2 = randomBytes(32);
+    const srv = await fakeServer(() => ({
+      status: 200,
+      body: { ...credentialReply, artifactKeys: [keyEntry(1, k1, 'readonly'), keyEntry(2, k2, 'active')] },
+    }));
+
+    expect(await new ServerClient(srv.url, { client: 'cli' }).redeemDeployCredential(secret)).toEqual({
+      projectId: tokenProjectId,
+      artifactKeys: [
+        { version: 1, key: k1, status: 'readonly' },
+        { version: 2, key: k2, status: 'active' },
+      ],
+      expiresAt: '2027-03-26T00:00:00.000Z',
+      expiresInSec: 7_776_000,
+    });
+    expect(srv.requests).toEqual([
+      {
+        method: 'POST',
+        url: '/deploy-credentials/current/redeem',
+        authorization: `Bearer ${secret}`,
+        client: 'cli',
+        contentType: undefined,
+        body: undefined,
+      },
+    ]);
+  });
+
+  test('a redeem answer whose purpose is not run, or with a bad key, is BAD_RESPONSE and the decoded keys are zeroed', async () => {
+    const good = randomBytes(32).toString('base64');
+    const short = randomBytes(31).toString('base64');
+    const entry = (version: number, key: string, status = 'active') => ({ version, key, status });
+    const keys = [entry(1, good)];
+    const cases: [string, object, number][] = [
+      ['a build answer', { ...credentialReply, purpose: 'build', keys, artifactKeys: keys }, 0],
+      ['no purpose', { ...credentialReply, purpose: undefined, artifactKeys: keys }, 0],
+      ['no projectId', { ...credentialReply, projectId: undefined, artifactKeys: keys }, 0],
+      ['no expiresAt', { ...credentialReply, expiresAt: undefined, artifactKeys: keys }, 0],
+      ['a negative expiresInSec', { ...credentialReply, expiresInSec: -1, artifactKeys: keys }, 0],
+      ['a 31-byte key', { ...credentialReply, artifactKeys: [entry(1, good), entry(2, short)] }, 2],
+      ['an unknown status', { ...credentialReply, artifactKeys: [entry(1, good), entry(2, good, 'destroyed')] }, 1],
+      ['no keys', { ...credentialReply, artifactKeys: [] }, 0],
+    ];
+    for (const [label, body, decoded] of cases) {
+      const srv = await fakeServer(() => ({ status: 200, body }));
+      const { err, buffers } = await decodedFrom([good, short], () =>
+        new ServerClient(srv.url).redeemDeployCredential(secret),
+      );
+      expect(err, label).toBeInstanceOf(ApiError);
+      expect(err, label).toMatchObject({ status: 200, code: 'BAD_RESPONSE' });
+      expect((err as Error).message, label).not.toContain(secret);
+      expect(buffers, label).toHaveLength(decoded);
+      expect(buffers.every(allZero), label).toBe(true);
+    }
+  });
+
+  test('deployCredentialStatus refuses an answer without projectId, expiresAt or expiresInSec', async () => {
+    const live = { projectId: tokenProjectId, expiresAt: '2027-03-26T00:00:00.000Z', expiresInSec: 60 };
+    let body: object = { ...live, extra: 'dropped' };
+    const srv = await fakeServer(() => ({ status: 200, body }));
+    const client = new ServerClient(srv.url);
+
+    expect(await client.deployCredentialStatus(secret)).toEqual(live);
+    expect(srv.requests[0]).toMatchObject({
+      method: 'GET',
+      url: '/deploy-credentials/current',
+      authorization: `Bearer ${secret}`,
+      body: undefined,
+    });
+
+    for (const bad of [
+      { projectId: undefined },
+      { expiresAt: undefined },
+      { expiresAt: 5 },
+      { expiresInSec: undefined },
+      { expiresInSec: -1 },
+      { expiresInSec: 1.5 },
+    ]) {
+      body = { ...live, ...bad };
+      const err = await client.deployCredentialStatus(secret).catch((e: unknown) => e);
+      expect(err, JSON.stringify(bad)).toBeInstanceOf(ApiError);
+      expect(err, JSON.stringify(bad)).toMatchObject({ status: 200, code: 'BAD_RESPONSE' });
+    }
+  });
+
   test('issueBuildToken sends the purpose in the body', async () => {
     const srv = await fakeServer(() => ({ status: 201, body: { token: 'bt', expiresAt: '2026-11-28T00:05:00.000Z' } }));
 

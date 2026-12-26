@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   ApiError,
+  MAX_TIMER_MS,
   NetworkError,
   SessionMonitor,
+  deployCredentialEnd,
   type EndReason,
   type HeartbeatStatus,
   type MonitorClock,
@@ -10,6 +12,7 @@ import {
 
 class FakeClock implements MonitorClock {
   t = 0;
+  readonly delays: number[] = [];
   #seq = 0;
   #timers: { at: number; seq: number; fn: () => void }[] = [];
 
@@ -18,7 +21,9 @@ class FakeClock implements MonitorClock {
   }
 
   setTimeout(fn: () => void, ms: number): () => void {
-    const timer = { at: this.t + ms, seq: this.#seq++, fn };
+    this.delays.push(ms);
+    // Like Node: a delay that does not fit in 32 bits fires after 1 ms.
+    const timer = { at: this.t + (ms > 2 ** 31 - 1 ? 1 : ms), seq: this.#seq++, fn };
     this.#timers.push(timer);
     return () => {
       this.#timers = this.#timers.filter((x) => x !== timer);
@@ -373,6 +378,114 @@ describe('SessionMonitor', () => {
     expect(m.ends).toEqual([]);
     await m.clock.advance(1);
     expect(m.ends).toEqual([{ reason: 'unreachable', code: undefined, at: 301_000 }]);
+  });
+
+  const DAY_MS = 86_400_000;
+
+  test('a 90-day session never arms a timer above 2^31-1 ms and does not end at once', async () => {
+    const m = setup(async () => status(90 * 86_400));
+    m.monitor.start(status(90 * 86_400));
+    await m.clock.advance(60_000);
+    expect(m.ends).toEqual([]);
+    expect(m.hb).toHaveBeenCalledTimes(2);
+    expect(MAX_TIMER_MS).toBe(2_147_483_647);
+    expect(Math.max(...m.clock.delays)).toBe(MAX_TIMER_MS);
+    expect(m.monitor.remainingSec()).toBe(90 * 86_400);
+    m.monitor.stop();
+    expect(m.clock.pending).toBe(0);
+  });
+
+  test('a session whose heartbeats all hang still ends as expired at an expiry past 24.8 days', async () => {
+    const clock = new FakeClock();
+    const hb = vi.fn(() => new Promise<HeartbeatStatus>(() => {}));
+    // The unreachable deadline is past the limit too, and later than the expiry.
+    const monitor = new SessionMonitor({ heartbeat: hb, clock, intervalMs: DAY_MS, unreachableMs: 200 * DAY_MS });
+    const ends: { reason: EndReason; at: number }[] = [];
+    monitor.onEnd((reason) => ends.push({ reason, at: clock.now() }));
+    monitor.start(status(90 * 86_400));
+    await clock.advance(90 * DAY_MS - 1);
+    expect(ends).toEqual([]);
+    expect(hb).toHaveBeenCalledTimes(1);
+    await clock.advance(1);
+    expect(ends).toEqual([{ reason: 'expired', at: 90 * DAY_MS }]);
+    expect(clock.pending).toBe(0);
+  });
+
+  test('an unreachable deadline past 24.8 days fires at its time', async () => {
+    const clock = new FakeClock();
+    const monitor = new SessionMonitor({
+      heartbeat: () => new Promise<HeartbeatStatus>(() => {}),
+      clock,
+      intervalMs: DAY_MS,
+      unreachableMs: 60 * DAY_MS,
+    });
+    const ends: { reason: EndReason; at: number }[] = [];
+    monitor.onEnd((reason) => ends.push({ reason, at: clock.now() }));
+    monitor.start(status(90 * 86_400));
+    await clock.advance(90 * DAY_MS);
+    expect(ends).toEqual([{ reason: 'unreachable', at: 60 * DAY_MS }]);
+  });
+
+  test('a deadline cancelled after it was re-armed does not fire', async () => {
+    const clock = new FakeClock();
+    let failing = true;
+    const monitor = new SessionMonitor({
+      heartbeat: async () => {
+        if (failing) throw new NetworkError('heartbeat');
+        return status(90 * 86_400);
+      },
+      clock,
+      intervalMs: 20 * DAY_MS,
+      unreachableMs: 60 * DAY_MS,
+    });
+    const ends: EndReason[] = [];
+    monitor.onEnd((reason) => ends.push(reason));
+    monitor.start(status(90 * 86_400));
+    // The heartbeat at 20 days fails, so by 30 days both deadlines have been re-armed once.
+    await clock.advance(30 * DAY_MS);
+    expect(clock.pending).toBe(3);
+    failing = false;
+    // The answer at 40 days replaces them: the first ones would fire at 60 and 90 days.
+    await clock.advance(65 * DAY_MS);
+    expect(ends).toEqual([]);
+    expect(clock.pending).toBe(3);
+    monitor.stop();
+    expect(clock.pending).toBe(0);
+    await clock.advance(100 * DAY_MS);
+    expect(ends).toEqual([]);
+  });
+
+  test('on the system clock a 90-day session is still running after 50 ms', async () => {
+    const monitor = new SessionMonitor({ heartbeat: async () => status(90 * 86_400) });
+    const ends: EndReason[] = [];
+    monitor.onEnd((reason) => ends.push(reason));
+    monitor.start(status(90 * 86_400));
+    try {
+      await new Promise((r) => setTimeout(r, 50));
+      expect(ends).toEqual([]);
+      expect(monitor.remainingSec()).toBeGreaterThan(89 * 86_400);
+    } finally {
+      monitor.stop();
+    }
+  });
+
+  test('deployCredentialEnd maps the three wire codes and nothing else', () => {
+    expect(deployCredentialEnd('DEPLOY_CREDENTIAL_INVALID')).toBe('revoked');
+    expect(deployCredentialEnd('DEPLOY_CREDENTIAL_REVOKED')).toBe('revoked');
+    expect(deployCredentialEnd('DEPLOY_CREDENTIAL_EXPIRED')).toBe('expired');
+    for (const code of [
+      'DEPLOY_CREDENTIAL_LIMIT',
+      'EDIT_SESSION_REVOKED',
+      'EDIT_SESSION_EXPIRED',
+      'INVALID_TOKEN',
+      'RATE_LIMITED',
+      'INTERNAL',
+      'BAD_RESPONSE',
+      'HTTP_401',
+      '',
+    ]) {
+      expect(deployCredentialEnd(code), code).toBeUndefined();
+    }
   });
 
   test('a custom classifier ends the session as revoked on INVALID_TOKEN', async () => {

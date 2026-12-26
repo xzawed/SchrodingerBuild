@@ -68,6 +68,20 @@ export type RedeemedBuildToken =
   | { purpose: 'build'; projectId: string; nameKey: Buffer; keys: KeyVersion[] }
   | { purpose: 'run'; projectId: string; artifactKeys: KeyVersion[] };
 
+/** What a deploy credential unlocks (M14): artifact keys only, like a run token. */
+export interface RedeemedDeployCredential {
+  projectId: string;
+  artifactKeys: KeyVersion[];
+  expiresAt: string;
+  expiresInSec: number;
+}
+
+export interface DeployCredentialInfo {
+  projectId: string;
+  expiresAt: string;
+  expiresInSec: number;
+}
+
 /** The x-schrodinger-client label the server records in the audit log. */
 export type ClientLabel = 'extension' | 'cli' | 'container';
 
@@ -175,6 +189,30 @@ export class ServerClient {
       for (const k of keys) k.key.fill(0);
       throw err;
     }
+  }
+
+  async redeemDeployCredential(secret: string): Promise<RedeemedDeployCredential> {
+    const { body, bad } = await this.#request({
+      name: 'redeemDeployCredential',
+      method: 'POST',
+      path: '/deploy-credentials/current/redeem',
+      bearer: secret,
+    });
+    const { projectId, purpose, expiresAt, expiresInSec } = body;
+    if (purpose !== 'run' || !isString(projectId) || !isString(expiresAt) || !isCount(expiresInSec)) throw bad();
+    return { projectId, artifactKeys: decodeKeyVersions(body.artifactKeys, bad), expiresAt, expiresInSec };
+  }
+
+  async deployCredentialStatus(secret: string): Promise<DeployCredentialInfo> {
+    const { body, bad } = await this.#request({
+      name: 'deployCredentialStatus',
+      method: 'GET',
+      path: '/deploy-credentials/current',
+      bearer: secret,
+    });
+    const { projectId, expiresAt, expiresInSec } = body;
+    if (!isString(projectId) || !isString(expiresAt) || !isCount(expiresInSec)) throw bad();
+    return { projectId, expiresAt, expiresInSec };
   }
 
   async logout(refreshToken: string): Promise<void> {

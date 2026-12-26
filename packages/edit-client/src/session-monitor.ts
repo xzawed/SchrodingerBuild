@@ -36,6 +36,17 @@ export type EndClassifier = (code: string) => 'revoked' | 'expired' | undefined;
 export const editSessionEnd: EndClassifier = (code) =>
   REVOKED_CODES.has(code) ? 'revoked' : code === EXPIRED_CODE ? 'expired' : undefined;
 
+/** The deploy-credential codes (M14). */
+export const deployCredentialEnd: EndClassifier = (code) =>
+  code === 'DEPLOY_CREDENTIAL_INVALID' || code === 'DEPLOY_CREDENTIAL_REVOKED'
+    ? 'revoked'
+    : code === 'DEPLOY_CREDENTIAL_EXPIRED'
+      ? 'expired'
+      : undefined;
+
+/** The longest delay setTimeout keeps, about 24.8 days: Node fires a longer one after 1 ms. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
 type Connection = { ok: boolean; failingForMs: number };
 
 export class SessionMonitor<S extends SessionStatus = HeartbeatStatus> {
@@ -138,8 +149,19 @@ export class SessionMonitor<S extends SessionStatus = HeartbeatStatus> {
     this.#expiresAt = requestedAt + status.expiresInSec * 1000;
     this.#cancelExpiry?.();
     this.#cancelUnreachable?.();
-    this.#cancelExpiry = this.#clock.setTimeout(() => this.#end('expired'), Math.max(0, this.#expiresAt - now));
-    this.#cancelUnreachable = this.#clock.setTimeout(() => this.#end('unreachable'), this.#unreachableMs);
+    this.#cancelExpiry = this.#armAt(this.#expiresAt, () => this.#end('expired'));
+    this.#cancelUnreachable = this.#armAt(now + this.#unreachableMs, () => this.#end('unreachable'));
+  }
+
+  // A deadline further away than one timer can reach is armed in steps.
+  #armAt(at: number, fire: () => void): () => void {
+    let cancel: () => void;
+    const arm = (): void => {
+      const left = Math.max(0, at - this.#clock.now());
+      cancel = left > MAX_TIMER_MS ? this.#clock.setTimeout(arm, MAX_TIMER_MS) : this.#clock.setTimeout(fire, left);
+    };
+    arm();
+    return () => cancel();
   }
 
   #scheduleInterval(): void {
