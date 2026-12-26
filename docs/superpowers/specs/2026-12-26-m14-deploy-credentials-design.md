@@ -114,15 +114,17 @@ M3-A D8은 "띄워 두고 CLI를 닫는 실행"을 배포 자격 증명과 함�
 | `GET /deploy-credentials/current` | `{ projectId, expiresAt, expiresInSec }` |
 
 - 거부는 `401`이고 코드는 `DEPLOY_CREDENTIAL_INVALID`(모르는 비밀), `_REVOKED`, `_EXPIRED`다. 폐기를 만료보다 먼저 본다.
-- 교환은 키를 읽은 **뒤에** 살아 있는지 한 번 더 본다. 지금 `build-tokens/redeem`의 두 번째 검사와 같은 까닭이다. 그 순간까지 커밋되지 않은 폐기는 기다리지 않는다. 앱은 다음 상태 확인에서 멈춘다.
+- 교환은 키를 읽은 **뒤에** 살아 있는지 한 번 더 본다. 지금 `build-tokens/redeem`의 두 번째 검사와 같은 까닭이다. 처음 설계에서는 그 순간까지 커밋되지 않은 폐기를 기다리지 않고, 앱이 다음 상태 확인에서 멈추게 했다.
+  - **[M14 구현]** 두 번째 확인은 `last_used_at`을 적는 조건부 `UPDATE`다. 이 문장은 그 행을 쥔 진행 중인 폐기를 기다리고, 커밋되면 거부한다. 처음 설계보다 엄격하다. 그 뒤에 시작한 폐기는 다음 상태 확인에서 드러난다. 교환은 다른 잠금을 쥐지 않아 교착이 없다.
 - **요청 한도는 편집 세션과 같은 모양이다**(`auth-plugin.ts`의 `requireEditSession`).
+  - **[M14 구현]** 값은 새 변수 `DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN`(기본 60)이다. 편집 세션의 10이면 같은 자격 증명으로 앱 여섯을 돌릴 때 상태 확인만으로 넘는다. 모르는 비밀은 `TOKEN_RATE_LIMIT_PER_MIN`으로 센다.
   - 살아 있는 자격 증명은 자격 증명과 경로별로 센다. 모르는 비밀은 IP별로, 한때 유효했던 비밀은 비밀별로 센다. 검증이 먼저이고 한도가 나중이다.
   - 한 IP에 묶어 세면 한 서버에서 앱 30개를 돌릴 때 상태 확인만으로 분당 60번이 찬다. 그때 429가 폐기 응답을 가려, 폐기가 두절 판정(270초) 뒤에야 듣고 다시 시작까지 한다.
 - 감사:
   - `deploy_credential.create`, `.revoke`: 관리자의 `userId`, detail은 `{ credentialId, label }`과 `expiresAt` 또는 `reason`.
   - `deploy_credential.redeem`: `userId` 없음, detail은 `{ credentialId, versions }`. 거부는 `{ credentialId?, reason }`.
   - 상태 확인의 성공은 적지 않는다. 거부는 적는다.
-- **키 교체와 파기:** 교환은 읽을 수 있는 모든 판(`active`와 `readonly`)의 결과물 키를 준다(`getReadableProjectKeys`). 교체해도 옛 판은 `readonly`로 남으므로, 교체 뒤의 교환은 새 판을 **더해** 준다. 그래서 옛 판으로 봉인한 파일도 계속 뜬다. 도는 앱은 멈추지 않는다. 파기한 판은 다음 교환부터 빠진다(M3-A L8).
+- **키 교체와 파기:** 교환은 읽을 수 있는 모든 판(`active`와 `readonly`)의 결과물 키를 준다(**[M14 구현]** `getReadableArtifactKeys`). 교체해도 옛 판은 `readonly`로 남으므로, 교체 뒤의 교환은 새 판을 **더해** 준다. 그래서 옛 판으로 봉인한 파일도 계속 뜬다. 도는 앱은 멈추지 않는다. 파기한 판은 다음 교환부터 빠진다(M3-A L8).
 
 ### 5.4 만든 사람이 떠날 때
 

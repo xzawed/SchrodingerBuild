@@ -67,6 +67,7 @@ export async function createTestApp(
       loginRateLimitPerMin: 1000,
       tokenRateLimitPerMin: 1000,
       editSessionRateLimitPerMin: 1000,
+      deployCredentialRateLimitPerMin: 1000,
       ...opts.config,
     };
     deps = await createDeps(config, opts.keys ?? new EnvKeyProvider({ id: 'test-root', key: randomBytes(32) }), {
