@@ -22,3 +22,52 @@ export function endWatchShortfalls(entries) {
   });
   return out;
 }
+
+/** Two samples further apart than this leave a hole in which a channel could have come and gone. */
+const MAX_GAP_MS = 2_000;
+
+/**
+ * What an `agent-host-watch` record says (agent host block design 7). Its lines: `sample <ms> <agent hosts> <channel
+ * folders> <extension hosts>`, about ten a second, and `watch seen` or `watch not-seen` for each status line of the
+ * container's own watch, which sees a folder that lives shorter than the samples are apart. It passes only when it
+ * shows something: an extension host was there for `minSec`, no hole, the watch spoke, and (`expectAgentHost`, VS
+ * Code) an agent host was there to be ended.
+ *
+ * @param {string} text
+ * @param {{ minSec: number, expectAgentHost: boolean }} opts
+ */
+export function agentHostVerdict(text, { minSec, expectAgentHost }) {
+  let previous;
+  let extHostMs = 0;
+  let longestGapMs = 0;
+  let extHosts = false;
+  const n = { agentHostSamples: 0, channelSamples: 0, watchSeen: 0, watchNotSeen: 0 };
+  for (const line of text.split('\n')) {
+    if (line === '') continue;
+    if (line === 'watch seen') n.watchSeen++;
+    else if (line === 'watch not-seen') n.watchNotSeen++;
+    else {
+      const m = /^sample (\d+) (\d+) (\d+) (\d+)$/.exec(line);
+      if (m === null) throw new Error('not an agent-host-watch record');
+      const [at, agentHosts, channels, hosts] = m.slice(1).map(Number);
+      if (agentHosts > 0) n.agentHostSamples++;
+      if (channels > 0) n.channelSamples++;
+      if (hosts > 0) extHosts = true;
+      if (previous !== undefined) {
+        const gap = at - previous.at;
+        longestGapMs = Math.max(longestGapMs, gap);
+        if (hosts > 0 && previous.hosts > 0 && gap <= MAX_GAP_MS) extHostMs += gap;
+      }
+      previous = { at, hosts };
+    }
+  }
+  const reasons = [];
+  if (n.channelSamples > 0) reasons.push('channel');
+  if (n.watchSeen > 0) reasons.push('watch-seen');
+  if (!extHosts) reasons.push('no-extension-host');
+  else if (extHostMs < minSec * 1000) reasons.push('too-short');
+  if (longestGapMs > MAX_GAP_MS) reasons.push('gap');
+  if (n.watchSeen + n.watchNotSeen === 0) reasons.push('watch-silent');
+  if (expectAgentHost && n.agentHostSamples === 0) reasons.push('no-agent-host');
+  return { pass: reasons.length === 0, reasons, extHostSec: extHostMs / 1000, longestGapMs, ...n };
+}
