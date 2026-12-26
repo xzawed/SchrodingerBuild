@@ -460,16 +460,21 @@ function portInUse(port) {
   });
 }
 
-async function cloneIdOf(o) {
+/** With `waitMs`, waits for a new clone's ID, which the import writes seconds after the launch. */
+async function cloneIdOf(o, waitMs = 0) {
   if (typeof o['clone-id'] === 'string') {
     if (!UUID.test(o['clone-id'])) fail('--clone-id must be a UUID');
     return o['clone-id'].toLowerCase();
   }
   if (typeof o.clone !== 'string') fail('--clone-id or --clone');
-  const { stdout } = await run('git', ['-C', resolve(o.clone), 'config', '--local', 'sbuild.cloneId']).catch(() => ({ stdout: '' }));
-  const id = stdout.trim();
-  if (!UUID.test(id)) fail('the clone has no sbuild.cloneId yet');
-  return id.toLowerCase();
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const { stdout } = await run('git', ['-C', resolve(o.clone), 'config', '--local', 'sbuild.cloneId'], { windowsHide: true }).catch(() => ({ stdout: '' }));
+    const id = stdout.trim();
+    if (UUID.test(id)) return id.toLowerCase();
+    if (Date.now() >= deadline) fail('the clone has no sbuild.cloneId yet');
+    await sleep(250);
+  }
 }
 
 async function containerIds(cloneId) {
@@ -547,7 +552,6 @@ const AGENT_HOST_SAMPLES = [
  * leaves a record that does not pass: what the watch saw in its last seconds is not known.
  */
 async function agentHostWatch(o) {
-  const cloneId = await cloneIdOf(o);
   if (typeof o.out !== 'string') fail('--out <file>');
   const out = resolve(o.out);
   if (existsSync(out)) fail('--out: the file is there already; one record per file');
@@ -555,6 +559,7 @@ async function agentHostWatch(o) {
   const maxSec = Math.round(Number(o['max-min'] ?? 30) * 60);
   if (!(minSec > 0 && maxSec > 0)) fail('--min-sec and --max-min: numbers above 0');
   const start = Date.now();
+  const cloneId = await cloneIdOf(o, maxSec * 1000);
   let id;
   while (id === undefined && Date.now() - start < maxSec * 1000) {
     const ids = (await containerIds(cloneId)) ?? [];
