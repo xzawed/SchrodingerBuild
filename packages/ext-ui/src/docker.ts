@@ -266,6 +266,19 @@ export function execArgs(name: string, args: string[], timeoutMs = 300_000): Pro
   return docker(execArgsArgs(name, args), { timeoutMs });
 }
 
+const LOG_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z$/;
+
+/** `docker logs` with a time on each line, from `since` on (a time docker gave before; its own line comes again). */
+export function containerLogsArgs(name: string, since?: string): string[] {
+  if (since !== undefined && !LOG_TIME.test(since)) throw new TypeError('invalid log time');
+  return ['logs', '-t', ...(since === undefined ? [] : ['--since', since]), checkName(name)];
+}
+
+/** What the watch (PID 1) wrote (`watchStatus`). Past 64 MiB docker is stopped and the code is not 0. */
+export function containerLogs(name: string, since?: string): Promise<DockerResult> {
+  return docker(containerLogsArgs(name, since), { timeoutMs: QUICK_TIMEOUT_MS });
+}
+
 // ---- the editor container of a target (M13 design 5.4–5.6) ------------------------------------------------------
 
 /**

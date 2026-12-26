@@ -37,6 +37,10 @@ import {
   hostForwardCleanupCount,
   hostForwardCheck,
   HOST_FORWARD_MAX_FAILURES,
+  WATCH_NOT_SEEN_LINE,
+  WATCH_SEEN_LINE,
+  hostForwardResult,
+  watchStatus,
   DOT_GIT_ALIAS_CANDIDATES,
   dotGitAliases,
   isDotGitAlias,
@@ -105,6 +109,8 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
     '--tmpfs', '/root:exec,size=2g',
     '--tmpfs', '/tmp:exec,size=1g',
     '--tmpfs', '/run/sbuild:size=1m',
+    // Agent host block design 4: the editor reads the watch's status lines with `docker logs`, whatever the engine's default.
+    '--log-driver', 'json-file', '--log-opt', 'max-size=1g', '--log-opt', 'max-file=1',
     '--security-opt', `seccomp=${SECCOMP}`,
     '--entrypoint', '/usr/bin/tini',
     '--user', '0:0',
@@ -1111,7 +1117,8 @@ test('the host forwarding cleanup removes the copied files and the forwarded age
   expect(HOST_FORWARD_CLEANUP_SCRIPT).toContain('rm -f -- "$v"');
   expect(HOST_FORWARD_CLEANUP_SCRIPT).not.toContain('for v in $(socks)');
   // It prints only counts: what it removed and what is still there afterwards (fail closed on the second).
-  expect(HOST_FORWARD_CLEANUP_SCRIPT.trimEnd().endsWith('echo "$n $left"')).toBe(true);
+  // The third says whether a credential folder was there when it started, removed or not.
+  expect(HOST_FORWARD_CLEANUP_SCRIPT.trimEnd().endsWith('echo "$n $left $fwd"')).toBe(true);
 });
 
 // Agent host forwarding plan, Task 2: VS Code 1.149.0+ opens git.sock and ssh-agent.sock in /tmp/vscode-ah-fwd-* and
@@ -1127,6 +1134,11 @@ test('the host forwarding cleanup removes and counts the agent host paths', () =
   expect(fwd).toBeGreaterThan(gnupg);
   expect(rest).toBeGreaterThan(fwd);
   for (const at of [gnupg, fwd, rest]) expect(lines[at]).toContain('if [ -e "$p" ] || [ -L "$p" ]; then');
+  // Only the credential folders are the channel, and they are noted before their removal (agent host block design 4).
+  expect(lines[fwd]).toContain('then fwd=1; rm -rf');
+  expect(lines.filter((l) => l.includes('fwd=1'))).toHaveLength(1);
+  expect(lines.indexOf('fwd=0')).toBeGreaterThan(-1);
+  expect(lines.indexOf('fwd=0')).toBeLessThan(fwd);
   // GnuPG's sockets without -r: a linked /root/.gnupg must not lose a folder in its target (Grok review of PR #151).
   expect(lines[gnupg]).toContain('rm -f -- "$p" 2>/dev/null && n=$((n+1))');
   // rm -r for the folders; its errors would name the path.
@@ -1137,13 +1149,82 @@ test('the host forwarding cleanup removes and counts the agent host paths', () =
   expect(HOST_FORWARD_CLEANUP_SCRIPT).not.toMatch(/\bls\b/);
 });
 
-test('hostForwardCleanupCount reads the removed and left counts the cleanup prints', () => {
-  expect(hostForwardCleanupCount('0 0\n')).toEqual({ removed: 0, left: 0 });
-  expect(hostForwardCleanupCount('3 1\n')).toEqual({ removed: 3, left: 1 });
+test('hostForwardCleanupCount reads the removed and left counts and the channel the cleanup prints', () => {
+  expect(hostForwardCleanupCount('0 0 0\n')).toEqual({ removed: 0, left: 0, channel: false });
+  expect(hostForwardCleanupCount('3 1 1\n')).toEqual({ removed: 3, left: 1, channel: true });
   expect(hostForwardCleanupCount('')).toBeUndefined();
-  expect(hostForwardCleanupCount('3\n')).toBeUndefined();
-  expect(hostForwardCleanupCount('x 0\n')).toBeUndefined();
-  expect(hostForwardCleanupCount('1 0\n2 0\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('3 0\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('3 0 2\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('x 0 0\n')).toBeUndefined();
+  expect(hostForwardCleanupCount('1 0 0\n2 0 0\n')).toBeUndefined();
+});
+
+// Agent host block design 4: what the watch says about VS Code's credential channels, read with `docker logs -t`.
+const at = (sec: number) => `2026-12-27T01:02:${String(sec).padStart(2, '0')}.123456789Z`;
+const logs = (stderr: string, more: { code?: number; stdout?: string } = {}) => ({ code: 0, stdout: '', ...more, stderr });
+
+test('watchStatus reads the watch\'s status lines', () => {
+  const not = (sec: number) => `${at(sec)} ${WATCH_NOT_SEEN_LINE}\n`;
+  const seen = (sec: number) => `${at(sec)} ${WATCH_SEEN_LINE}\n`;
+  expect(watchStatus(logs(not(1) + not(6)))).toEqual({ state: 'notSeen', last: at(6) });
+  // Seen once is enough, wherever it stands: a reloaded window reads the whole log again.
+  expect(watchStatus(logs(not(1) + seen(6) + seen(11)))).toEqual({ state: 'seen', last: at(11) });
+  expect(watchStatus(logs(seen(1) + not(6)))).toEqual({ state: 'seen', last: at(6) });
+  expect(watchStatus(logs(not(1) + `${at(2)} sbuild-watch: removed 1 forwarding path(s)\n`))).toEqual({ state: 'notSeen', last: at(1) });
+});
+
+test('watchStatus does not take silence, a failed read or other output for an answer', () => {
+  const not = `${at(1)} ${WATCH_NOT_SEEN_LINE}\n`;
+  expect(watchStatus(logs(''))).toEqual({ state: 'none' });
+  expect(watchStatus(logs(`${at(1)} sbuild-watch: removed 2 forwarding path(s)\n`))).toEqual({ state: 'none' });
+  // docker() gives -1 and a cut output past its 64 MiB, whatever it holds.
+  expect(watchStatus(logs(not, { code: -1 }))).toEqual({ state: 'failed' });
+  expect(watchStatus(logs(not, { code: 1 }))).toEqual({ state: 'failed' });
+  // The watch writes to stderr only.
+  expect(watchStatus(logs('', { stdout: not }))).toEqual({ state: 'none' });
+  for (const line of [`${at(1)} x ${WATCH_NOT_SEEN_LINE}`, `${at(1)} ${WATCH_NOT_SEEN_LINE} x`, `${at(1)}  ${WATCH_NOT_SEEN_LINE}`, WATCH_NOT_SEEN_LINE, `x ${WATCH_NOT_SEEN_LINE}`]) {
+    expect(watchStatus(logs(`${line}\n`)), line).toEqual({ state: 'none' });
+  }
+});
+
+test('watchStatus counts only lines after the last one read', () => {
+  const not = (sec: number) => `${at(sec)} ${WATCH_NOT_SEEN_LINE}\n`;
+  // `docker logs --since` gives the line of that very time again: a stopped watch must not look alive.
+  expect(watchStatus(logs(not(6)), at(6))).toEqual({ state: 'none' });
+  expect(watchStatus(logs(not(1) + not(6)), at(6))).toEqual({ state: 'none' });
+  expect(watchStatus(logs(not(6) + not(11)), at(6))).toEqual({ state: 'notSeen', last: at(11) });
+  expect(watchStatus(logs(not(6) + `${at(11)} ${WATCH_SEEN_LINE}\n`), at(6))).toEqual({ state: 'seen', last: at(11) });
+});
+
+test('the watch writes the lines the editor reads', () => {
+  const watch = readFileSync(join(__dirname, '..', '..', '..', 'images', 'common', 'sbuild-watch'), 'utf8').replaceAll('\r\n', '\n');
+  const prefix = /^\s*echo "(sbuild-watch: agent host channel )\$channel" >&2$/m.exec(watch)?.[1];
+  expect(prefix).toBeDefined();
+  const values = [...watch.matchAll(/\bchannel=(?:'([^']*)'|(\w+))/g)].map((m) => m[1] ?? m[2]);
+  expect(values).toEqual(['not seen', 'seen']);
+  expect(values.map((v) => `${prefix}${v}`)).toEqual([WATCH_NOT_SEEN_LINE, WATCH_SEEN_LINE]);
+});
+
+test('hostForwardResult: a channel that was there is never clean, and no answer is a failure', () => {
+  const counts = (removed: number, left: number, channel = false) => ({ removed, left, channel });
+  expect(hostForwardResult(counts(0, 0), 'notSeen')).toBe('clean');
+  // Copied settings and forwarded agents that are gone again: as before.
+  expect(hostForwardResult(counts(3, 0), 'notSeen')).toBe('clean');
+  expect(hostForwardResult(counts(3, 1), 'notSeen')).toBe('left');
+  // Removed, but it was there: a connection made before stays open.
+  expect(hostForwardResult(counts(1, 0, true), 'notSeen')).toBe('left');
+  expect(hostForwardResult(counts(0, 0), 'seen')).toBe('left');
+  expect(hostForwardResult(counts(0, 0), 'none')).toBe('failed');
+  expect(hostForwardResult(counts(0, 0), 'failed')).toBe('failed');
+  expect(hostForwardResult(undefined, 'notSeen')).toBe('failed');
+  // What is known to be there wins over what could not be asked.
+  expect(hostForwardResult(undefined, 'seen')).toBe('left');
+  expect(hostForwardResult(counts(0, 1), 'none')).toBe('left');
+  expect(hostForwardResult(counts(1, 0, true), 'failed')).toBe('left');
+  // Cursor has no agent host: its log is not read, and the cleanup counts as before.
+  expect(hostForwardResult(counts(0, 0), undefined)).toBe('clean');
+  expect(hostForwardResult(counts(0, 1), undefined)).toBe('left');
+  expect(hostForwardResult(undefined, undefined)).toBe('failed');
 });
 
 // Cursor Security Agent on PR #109: container code could keep the periodic cleanup failing (kill it, time it out)

@@ -30,15 +30,18 @@ import {
   SETUP_ALIVE_SCRIPT,
   hostForwardCheck,
   hostForwardCleanupCount,
+  hostForwardResult,
   ignoredMaxBytesSetting,
   localPortHostVerdict,
   listExtensionsScript,
   reloadCanceled,
   sessionDataDirs,
+  watchStatus,
   type DevImage,
+  type WatchState,
 } from './container.js';
 import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps } from './bundle-cli.js';
-import { containerLang, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
+import { containerLang, containerLogs, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
 import { scanClone } from './clone-check.js';
 import {
   RUST_DEBUG_NOTICE_TEXT,
@@ -91,7 +94,7 @@ import {
   unrequestableVersions,
   versionsToFetch,
 } from './keys.js';
-import { safeErrorName, type EndSessionReason } from './notices.js';
+import { forwardingEndReason, safeErrorName, type EndSessionReason } from './notices.js';
 import { PING_FAILURES_BEFORE_LOST, PING_MS, PING_TIMEOUT_MS, pingStep } from './ping.js';
 import { RepoApplier, noSessionResult } from './repo-apply.js';
 import { BUTTONS } from './prompt-ids.js';
@@ -243,6 +246,8 @@ export class ContainerWindow {
   private ending: Promise<void> | undefined;
   /** Periodic host forwarding cleanups in a row that could not run (`hostForwardCheck`). */
   private hostForwardFailures = 0;
+  /** Time of the watch's last status line read. Only in this window: a reloaded one reads the log from its start again. */
+  private watchReadTo: string | undefined;
   private activeVersion = 0;
   private rotation: Promise<void> | undefined;
   private pinging = false;
@@ -511,17 +516,30 @@ export class ContainerWindow {
 
   /**
    * Removes what the container extension forwarded or copied from the host (M3-B 5.9, final review). Logs only counts.
-   * 'left' when something is still there afterwards, 'failed' when the cleanup could not run or answer.
+   * 'left' when something is still there afterwards or VS Code's agent host had opened a channel, 'failed' when the
+   * cleanup or the watch did not answer (`hostForwardResult`).
    */
   private async cleanHostForwarding(when: string): Promise<'clean' | 'left' | 'failed'> {
-    const r = await execScript(this.name, HOST_FORWARD_CLEANUP_SCRIPT).catch(() => undefined);
+    const [r, watch] = await Promise.all([
+      execScript(this.name, HOST_FORWARD_CLEANUP_SCRIPT).catch(() => undefined),
+      this.readWatch(),
+    ]);
     const counts = r !== undefined && r.code === 0 ? hostForwardCleanupCount(r.stdout) : undefined;
-    if (counts === undefined) {
-      this.ctx.log(`host forwarding cleanup (${when}) failed`);
-      return 'failed';
-    }
-    this.ctx.log(`host forwarding cleanup (${when}): removed ${counts.removed}, left ${counts.left}`);
-    return counts.left === 0 ? 'clean' : 'left';
+    if (counts === undefined) this.ctx.log(`host forwarding cleanup (${when}) failed`);
+    else this.ctx.log(`host forwarding cleanup (${when}): removed ${counts.removed}, left ${counts.left}`);
+    if (counts?.channel === true) this.ctx.log(`agent host channel (${when}): the cleanup found one`);
+    if (watch !== undefined && (when === 'attach' || watch !== 'notSeen')) this.ctx.log(`agent host channel (${when}): the watch says ${watch}`);
+    return hostForwardResult(counts, watch);
+  }
+
+  /** What the watch wrote since the last read (agent host block design 4); undefined in Cursor, which has no agent host. */
+  private async readWatch(): Promise<WatchState | undefined> {
+    if (this.record.kind === 'cursor') return undefined;
+    const read = await containerLogs(this.name, this.watchReadTo).catch(() => undefined);
+    if (read === undefined) return 'failed';
+    const { state, last } = watchStatus(read, this.watchReadTo);
+    if (last !== undefined) this.watchReadTo = last;
+    return state;
   }
 
   private async run(): Promise<void> {
@@ -533,8 +551,10 @@ export class ContainerWindow {
     // before this window ran. First and awaited, on every attach: the setup below can wait minutes on trust dialogs or
     // reload the window. Again shortly after, since an extension can set its forwarding up late (final review).
     // `docker exec` from the host, so it needs nothing in the container.
-    // Fail closed: a cleanup that could not run, or that left a socket behind, ends the session before anything runs.
-    if ((await this.cleanHostForwarding('attach')) !== 'clean') return this.end('host_forwarding');
+    // Fail closed: a cleanup that could not run, or that left a socket behind, ends the session before anything runs. So
+    // does a watch that has seen an agent host channel, or that says nothing about one (an old image).
+    const forwarding = await this.cleanHostForwarding('attach');
+    if (forwarding !== 'clean') return this.end(forwardingEndReason(forwarding));
     // M3-B design 5.10: a setting changed while the window was closed, or during the session, ends it.
     if (this.portHostExposed()) return this.end('port_exposed');
     this.portHostWatch = vscode.workspace.onDidChangeConfiguration((e) => {
@@ -1425,9 +1445,10 @@ export class ContainerWindow {
       if (running !== true) return;
       // The whole session: an extension may set forwarding up again (a reload, a reconnect). Something left ends the
       // session, and so do failures in a row (container code could keep the cleanup failing); one is retried.
-      const verdict = hostForwardCheck(this.hostForwardFailures, await this.cleanHostForwarding('check'));
+      const result = await this.cleanHostForwarding('check');
+      const verdict = hostForwardCheck(this.hostForwardFailures, result);
       this.hostForwardFailures = verdict.failures;
-      if (verdict.end && this.ending === undefined) await this.end('host_forwarding');
+      if (verdict.end && result !== 'clean' && this.ending === undefined) await this.end(forwardingEndReason(result));
     } finally {
       this.checkingContainer = false;
     }

@@ -588,6 +588,15 @@ const EVIL_PLANT = [
 const FIXED_ENV_RUN = { PATH: EVIL_PATH, LD_LIBRARY_PATH: '/usr/local/lib' };
 const AGENT_LINK_STATE = 'if [ -L /tmp/sbuild-agent.sock ]; then echo present; else echo gone; fi';
 const LOADER_ECHO = 'echo "[$LD_LIBRARY_PATH][$GCONV_PATH]"';
+// The cleanup's third number (agent host block design 4): 1 when a credential folder was there, although it is removed.
+// Without the watch, which would remove the folder first. A link counts; the agent host's own folder does not.
+const CHANNEL_PLANTS = [
+  ['mkdir /tmp/vscode-ah-fwd-t', '1 0 1'],
+  ['ln -s /nonexistent /tmp/vscode-ah-fwd-t', '1 0 1'],
+  ['mkdir /tmp/vscode-ah-ext-t', '1 0 0'],
+];
+const cleanupAfter = (lang, plant) =>
+  docker(['run', ...RUN_FLAGS, '--label', TEST_LABEL, '--entrypoint', '/bin/sh', imageTag(lang), '-c', `${plant}\n${HOST_FORWARD_CLEANUP_SCRIPT}`]).out;
 
 async function checkFixedEnvironment(lang) {
   const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: '120', ...FIXED_ENV_RUN });
@@ -603,10 +612,11 @@ async function checkFixedEnvironment(lang) {
     const imageLink = asImage(AGENT_LINK_STATE).out;
     const imageAlive = asImage(LIVENESS_SCRIPT).out.split('\n')[1];
     const imageLoader = asImage(LOADER_ECHO).out;
-    const planted = plant.out === 'ok' && holder.code === 0 && imageCleanup.out === '0 0' && imageLink === 'present' && imageAlive === '0' && imageLoader === '[/usr/local/lib][]';
+    const planted = plant.out === 'ok' && holder.code === 0 && imageCleanup.out === '0 0 0' && imageLink === 'present' && imageAlive === '0' && imageLoader === '[/usr/local/lib][]';
     // In the fixed environment they are not used.
     const cleanup = fixed(HOST_FORWARD_CLEANUP_SCRIPT);
-    const [removed, left] = cleanup.out.split(' ').map(Number);
+    const [removed, left, channel] = cleanup.out.split(' ').map(Number);
+    const channels = CHANNEL_PLANTS.map(([script]) => cleanupAfter(lang, script));
     const link = asImage(AGENT_LINK_STATE).out;
     const aliveLine = fixed(LIVENESS_SCRIPT).out.split('\n')[1] ?? '';
     const loader = fixed(LOADER_ECHO).out;
@@ -631,6 +641,8 @@ async function checkFixedEnvironment(lang) {
       cleanup.code === 0 &&
       removed >= 1 &&
       left === 0 &&
+      channel === 0 &&
+      channels.every((out, i) => out === CHANNEL_PLANTS[i][1]) &&
       link === 'gone' &&
       /^\d+$/.test(aliveLine) &&
       aliveLine !== '0' &&
@@ -645,7 +657,7 @@ async function checkFixedEnvironment(lang) {
       lang,
       '12 fixed exec environment',
       pass,
-      `image env: plant ${plant.out || plant.code}, holder ${holder.code}, cleanup "${imageCleanup.out}", link ${imageLink}, alive age line "${imageAlive}", loader ${imageLoader}; fixed env: cleanup "${cleanup.out}", link ${link}, alive age line numeric ${/^\d+$/.test(aliveLine)} and not 0 ${aliveLine !== '0'}, loader ${loader}; watch: plant ${watchPlant.out || watchPlant.code}, touched every 2s (${touchFails} failed), running at ${runningSec.toFixed(1)}s ${running}, after the last touch ${sec === null ? "still present after 45s" : `gone after ${sec.toFixed(1)}s (window ${GONE_MIN_SEC}-${GONE_MAX_SEC}s)`}`,
+      `image env: plant ${plant.out || plant.code}, holder ${holder.code}, cleanup "${imageCleanup.out}", link ${imageLink}, alive age line "${imageAlive}", loader ${imageLoader}; fixed env: cleanup "${cleanup.out}", link ${link}, alive age line numeric ${/^\d+$/.test(aliveLine)} and not 0 ${aliveLine !== '0'}, loader ${loader}; cleanup after a credential folder, a link of that name, the agent host's own folder: ${channels.map((out) => `"${out}"`).join(', ')} (want ${CHANNEL_PLANTS.map(([, want]) => `"${want}"`).join(', ')}); watch: plant ${watchPlant.out || watchPlant.code}, touched every 2s (${touchFails} failed), running at ${runningSec.toFixed(1)}s ${running}, after the last touch ${sec === null ? "still present after 45s" : `gone after ${sec.toFixed(1)}s (window ${GONE_MIN_SEC}-${GONE_MAX_SEC}s)`}`,
     );
   } finally {
     removeContainer(id);
