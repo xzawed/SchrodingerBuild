@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -101,6 +101,16 @@ describe('a download that works', () => {
   });
 });
 
+it('goes on tidying when a file it saw is gone or cannot be looked at', async () => {
+  // Another window renames its temporary file between the listing and the look at it: a link to nowhere acts the same.
+  await mkdir(dir, { recursive: true });
+  await symlink(join(dir, 'nowhere'), join(dir, `0.0.1-${NAME}.00aa.tmp`), 'junction');
+  await writeFile(join(dir, `1.2.2-${NAME}`), 'x');
+  ok(await get(), 'download');
+  expect(await files()).not.toContain(`1.2.2-${NAME}`);
+  expect(await files()).toContain(FINAL);
+});
+
 describe('the kept file', () => {
   beforeEach(() => mkdir(dir, { recursive: true }));
 
@@ -118,6 +128,12 @@ describe('the kept file', () => {
     ok(await get(), 'download');
     expect(downloads).toBe(1);
     expect((await readFile(join(dir, FINAL))).equals(BYTES)).toBe(true);
+  });
+
+  it('takes the place of a folder of its name', async () => {
+    await mkdir(join(dir, FINAL, 'x'), { recursive: true });
+    ok(await get(), 'download');
+    ok(await get(), 'cache');
   });
 
   it('is removed when it is wrong and the download fails', async () => {
@@ -223,6 +239,15 @@ describe('the session ends', () => {
     expect([requests.length, downloads]).toEqual([0, 0]);
   });
 
+  it('as the download begins: nothing is asked for', async () => {
+    const session = new AbortController();
+    await fails(await get({ signal: session.signal, onDownload: () => session.abort() }), 'ended');
+    expect(requests).toHaveLength(0);
+    // Also when the fetch does not listen to its signal.
+    const other = new AbortController();
+    await fails(await get({ signal: other.signal, onDownload: () => other.abort(), fetch: () => new Promise(() => {}) }), 'ended');
+  });
+
   it('in the middle: it stops at once and leaves nothing', async () => {
     const session = new AbortController();
     let closed = false;
@@ -275,6 +300,18 @@ describe('redirects', () => {
     const { asked, fake } = redirecting(1, () => to);
     await fails(await get({ pin: pin({ url }), fetch: fake }), 'network');
     expect(asked).toEqual([url]);
+  });
+
+  it.each([301, 302, 303, 307, 308, 300, 304, 306])('status %i', async (status) => {
+    const asked: string[] = [];
+    const fake = (async (input: string) => {
+      asked.push(input);
+      return asked.length === 1 ? new Response(null, { status, headers: { location: 'https://cdn.example/f' } }) : new Response(new Uint8Array(BYTES));
+    }) as unknown as typeof fetch;
+    const r = await get({ pin: pin({ url }), fetch: fake });
+    if ([300, 304, 306].includes(status)) await fails(r, 'network');
+    else ok(r, 'download');
+    expect(asked).toHaveLength(r.ok ? 2 : 1);
   });
 
   it('refuses http from the real server too, and a redirect without an address', async () => {

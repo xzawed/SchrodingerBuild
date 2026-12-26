@@ -70,7 +70,8 @@ async function readKept(path: string, pin: Pin): Promise<Buffer | undefined> {
   } catch {
     return undefined;
   }
-  await rm(path, { force: true }).catch(() => undefined);
+  // Recursive: a folder of this name would keep every download from being kept.
+  await rm(path, { recursive: true, force: true }).catch(() => undefined);
   return undefined;
 }
 
@@ -89,6 +90,8 @@ async function download(pin: Pin, get: typeof fetch, signal: AbortSignal, limits
     stop.signal.addEventListener('abort', () => reject(new Failure(why ?? 'network')), { once: true });
   });
   stopped.catch(() => undefined);
+  // It may have ended before the listener; after `stopped`, which only hears an abort still to come.
+  if (signal.aborted) ended();
   const within = async <T>(work: Promise<T>): Promise<T> => {
     const idle = setTimeout(() => end('timeout'), limits.idleMs);
     try {
@@ -158,7 +161,9 @@ async function keep(dir: string, name: string, kept: string, bytes: Buffer): Pro
     const path = join(dir, entry);
     if (path === kept) continue;
     const temporary = entry.includes(`-${name}.`) && entry.endsWith('.tmp');
-    if (temporary && Date.now() - (await stat(path)).mtimeMs < TEMP_MAX_AGE_MS) continue;
+    // Gone meanwhile: another window gave its file the final name.
+    const age = temporary ? await stat(path).then((s) => Date.now() - s.mtimeMs, () => 0) : 0;
+    if (temporary && age < TEMP_MAX_AGE_MS) continue;
     if (temporary || entry.endsWith(`-${name}`)) await rm(path, { force: true }).catch(() => undefined);
   }
 }
