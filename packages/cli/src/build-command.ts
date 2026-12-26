@@ -67,14 +67,17 @@ export function loginForJob(client: ServerClient, deps: CommandDeps, job: Job): 
   return Promise.race([loggingIn, job.forced.then(() => Promise.reject(new Cancelled('interrupt')))]);
 }
 
+/** Writes what went wrong. A stopped job has already said why. */
+export function reportFailure(err: unknown, deps: CommandDeps): void {
+  if (err instanceof Cancelled) return;
+  deps.stderr.write(err instanceof PromptCancelled ? '\n중단했습니다.\n' : `sbuild: ${describeError(err)}\n`);
+}
+
 /** Exit code of an error: a command line or a target name the user can fix is a usage error. */
 export function failure(err: unknown, deps: CommandDeps): number {
-  if (err instanceof Cancelled) return err.why === 'interrupt' ? EXIT.INTERRUPTED : EXIT.SESSION_ENDED;
-  if (err instanceof PromptCancelled) {
-    deps.stderr.write('\n중단했습니다.\n');
-    return EXIT.INTERRUPTED;
-  }
-  deps.stderr.write(`sbuild: ${describeError(err)}\n`);
+  reportFailure(err, deps);
+  if (err instanceof Cancelled) return err.why === 'session' ? EXIT.SESSION_ENDED : EXIT.INTERRUPTED;
+  if (err instanceof PromptCancelled) return EXIT.INTERRUPTED;
   return err instanceof UsageError || err instanceof TargetSelectError ? EXIT.USAGE : EXIT.FAILED;
 }
 

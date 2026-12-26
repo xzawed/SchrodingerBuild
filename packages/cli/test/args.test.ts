@@ -60,6 +60,13 @@ describe('deploy credential options', () => {
       expect(message, argv.join(' ')).toContain('sbdc_…');
       expect(message, argv.join(' ')).not.toContain('aB3');
     }
+    // Found only after the command line is read: an env file that is not there, or has a bad line.
+    for (const message of [messageOf(() => parseEnvFile('no value', secret)), new UsageError(`x: ${secret}`).message]) {
+      expect(message).toContain('sbdc_…');
+      expect(message).not.toContain('aB3');
+    }
+    // The prefix alone is how an error names the format.
+    expect(new UsageError('sbdc_로 시작하는').message).toBe('sbdc_로 시작하는');
   });
 
   test('build and test refuse both options', () => {

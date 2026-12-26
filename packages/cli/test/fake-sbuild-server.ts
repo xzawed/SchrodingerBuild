@@ -1,6 +1,16 @@
 import { deriveArtifactKey } from '@sbuild/crypto';
-import { ServerClient, type RedeemedBuildToken } from '@sbuild/edit-client';
+import { ServerClient, type RedeemedBuildToken, type RedeemedDeployCredential } from '@sbuild/edit-client';
 import type { Keys } from './helper-fixtures.js';
+
+export interface FakeCredential {
+  secret: string;
+  projectId: string;
+  expiresAt: number;
+  /** 'down' drops the connection; a number is answered as that status. */
+  state: 'live' | 'revoked' | 'expired' | 'down' | 429 | 503;
+  /** The key versions a redeem returns; every one unless set. */
+  versions?: number[];
+}
 
 /**
  * The server routes the CLI uses, against one project's keys. Access tokens stay valid until the
@@ -9,6 +19,11 @@ import type { Keys } from './helper-fixtures.js';
 export class FakeSbuildServer {
   readonly calls: string[] = [];
   revoked = false;
+  /** Every request fails as if the server could not be reached. */
+  down = false;
+  credential: FakeCredential | undefined;
+  /** Runs after a request was recorded, before it is answered. */
+  onCall: (call: string) => void | Promise<void> = () => undefined;
   /** Answers a redeem as if the token had the other purpose. */
   swapPurpose = false;
   /** Every key buffer a redeem handed to the CLI, so a test can check that each was zeroed. */
@@ -27,9 +42,31 @@ export class FakeSbuildServer {
     const method = init?.method ?? 'GET';
     const path = new URL(String(input)).pathname;
     this.calls.push(`${method} ${path}`);
+    await this.onCall(`${method} ${path}`);
+    if (this.down) throw new TypeError('fetch failed');
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, string>) : {};
     const reply = (status: number, value?: unknown) => new Response(value === undefined ? null : JSON.stringify(value), { status });
     const iso = (ms: number) => new Date(ms).toISOString();
+    if (path.startsWith('/deploy-credentials/current')) {
+      const c = this.credential;
+      if (c?.state === 'down') throw new TypeError('fetch failed');
+      if (typeof c?.state === 'number') return reply(c.state, { error: c.state === 429 ? 'RATE_LIMITED' : 'INTERNAL' });
+      if (c === undefined || new Headers(init?.headers).get('authorization') !== `Bearer ${c.secret}`) return reply(401, { error: 'DEPLOY_CREDENTIAL_INVALID' });
+      if (c.state === 'revoked') return reply(401, { error: 'DEPLOY_CREDENTIAL_REVOKED' });
+      if (c.state === 'expired' || c.expiresAt <= this.now()) return reply(401, { error: 'DEPLOY_CREDENTIAL_EXPIRED' });
+      const life = { projectId: c.projectId, expiresAt: iso(c.expiresAt), expiresInSec: Math.floor((c.expiresAt - this.now()) / 1000) };
+      if (method === 'GET') return reply(200, life);
+      const versions = c.versions ?? [...this.keys.deks.keys()].sort((a, b) => a - b);
+      return reply(200, {
+        ...life,
+        purpose: 'run',
+        artifactKeys: versions.map((v) => ({
+          version: v,
+          key: deriveArtifactKey(this.keys.deks.get(v)!).toString('base64'),
+          status: v === this.activeVersion ? 'active' : 'readonly',
+        })),
+      });
+    }
     if (path === '/auth/login') {
       const n = ++this.#n;
       return reply(200, {
@@ -79,6 +116,12 @@ export class FakeSbuildServer {
       const r = await redeem(token);
       if (r.purpose === 'build') this.handedOut.push(r.nameKey, ...r.keys.map((k) => k.key));
       else this.handedOut.push(...r.artifactKeys.map((k) => k.key));
+      return r;
+    };
+    const redeemCredential = client.redeemDeployCredential.bind(client);
+    client.redeemDeployCredential = async (secret: string): Promise<RedeemedDeployCredential> => {
+      const r = await redeemCredential(secret);
+      this.handedOut.push(...r.artifactKeys.map((k) => k.key));
       return r;
     };
     return client;

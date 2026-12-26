@@ -77,6 +77,20 @@ export function sessionEnded(reason: EndReason): string {
   return `로그인 세션이 끝나 작업을 멈춥니다(${ENDS[reason]}).`;
 }
 
+/** The same for a run with a deploy credential (M14). */
+export function credentialEnded(reason: EndReason): string {
+  return `배포 자격 증명이 끝나 앱을 멈춥니다(${ENDS[reason]}).`;
+}
+
+export function credentialExpires(days: number): string {
+  return `배포 자격 증명이 ${days}일 안에 만료됩니다. 새로 만들어 바꾸세요.`;
+}
+
+/** With a deploy credential the CLI's own exit code no longer says what the app's was. */
+export function appExited(code: number): string {
+  return `앱이 끝났습니다(종료 코드 ${code}).`;
+}
+
 function configError(err: TargetsConfigError): string {
   const what = err.problem === 'missing' ? '이 없습니다' : err.problem === 'unknown key' ? '은 알 수 없는 키입니다' : '이 올바르지 않습니다';
   return `schrodinger.yml: ${err.item} 항목${what}`;

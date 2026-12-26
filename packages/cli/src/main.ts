@@ -5,7 +5,7 @@ import { ServerClient, type MonitorClock } from '@sbuild/edit-client';
 import { parseArgs, parseEnvFile, USAGE, UsageError } from './args.js';
 import { buildCommand, EXIT, type CommandDeps } from './build-command.js';
 import { SECCOMP_FILE } from './docker-args.js';
-import { watchOutput } from './job.js';
+import { signalInterrupts, watchOutput } from './job.js';
 import { systemDocker } from './docker.js';
 import { ensureHelperImage, guardMountFor } from './images.js';
 import { describeError } from './messages.js';
@@ -51,7 +51,7 @@ function realDeps(): CommandDeps {
     // Prompts go to stderr, so stdout carries only the build's and the app's output and the bundle path.
     prompter: terminalPrompter(process.stdin, process.stderr),
     clock: systemClock,
-    interrupts: { on: (cb) => process.on('SIGINT', cb) },
+    interrupts: signalInterrupts(process),
     stdout: process.stdout,
     stderr: process.stderr,
     guardMount: () => guardMountFor(systemDocker, join(distDir, 'guard')),
@@ -76,11 +76,6 @@ async function main(argv: string[]): Promise<number> {
   if (command.kind === 'version') {
     process.stdout.write(`${__SBUILD_VERSION__}\n`);
     return EXIT.OK;
-  }
-  // Until the run knows what to do with it (M14 Task 7): ignoring the option would ask for a login.
-  if (command.kind === 'run' && command.credential !== undefined) {
-    process.stderr.write('sbuild: --credential-file과 --credential-stdin은 아직 쓸 수 없습니다\n');
-    return EXIT.USAGE;
   }
   const deps = realDeps();
   if (command.kind === 'build') {
@@ -107,6 +102,7 @@ async function main(argv: string[]): Promise<number> {
       dataVolumes: command.dataVolumes,
       args: command.args,
       rebuildEnv: command.rebuildEnv,
+      credential: command.credential,
     },
     deps,
   );

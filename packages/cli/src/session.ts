@@ -11,6 +11,7 @@ import {
   type SessionStatus,
 } from '@sbuild/edit-client';
 import { until } from './job.js';
+import type { RunAccess } from './run-access.js';
 import { SESSION_CHECK_MS, UNREACHABLE_MS } from './timing.js';
 
 export interface Prompter {
@@ -146,17 +147,31 @@ function checked(tokens: LoginTokens, call: string): LoginTokens {
   return tokens;
 }
 
-/** Starts the M2 session loop on the CLI session: checks every SESSION_CHECK_MS, unreachable after UNREACHABLE_MS. */
-export function monitorSession(s: CliSession, onEnd: (reason: EndReason) => void, clock?: MonitorClock): SessionMonitor<SessionStatus> {
+/**
+ * Starts the M2 session loop on a login or a deploy credential: checks every SESSION_CHECK_MS, unreachable
+ * after UNREACHABLE_MS. `onStatus` gets the status known now, then that of every check that succeeds.
+ */
+export function monitorSession(
+  s: Pick<RunAccess, 'status' | 'check'>,
+  onEnd: (reason: EndReason) => void,
+  clock?: MonitorClock,
+  classify: EndClassifier = CLI_END_CLASSIFIER,
+  onStatus?: (s: SessionStatus) => void,
+): SessionMonitor<SessionStatus> {
   const monitor = new SessionMonitor<SessionStatus>({
     heartbeat: () => s.check(),
     clock,
     intervalMs: SESSION_CHECK_MS,
     unreachableMs: UNREACHABLE_MS,
-    classify: CLI_END_CLASSIFIER,
+    classify,
   });
   monitor.onEnd((reason) => onEnd(reason));
-  monitor.start(s.status());
+  const first = s.status();
+  if (onStatus !== undefined) {
+    monitor.onStatus(onStatus);
+    onStatus(first);
+  }
+  monitor.start(first);
   return monitor;
 }
 
