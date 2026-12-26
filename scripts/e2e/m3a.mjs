@@ -254,7 +254,7 @@ export async function publishAndClone(repo, testbed, projectId, expected, clone 
  * it gets a console of its own. A Ctrl+C sent to that console reaches the CLI and nothing of the harness.
  */
 export function startCli(args, cwd, account, name) {
-  const child = spawn(process.execPath, [CLI, ...args], { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const child = spawn(process.execPath, ['--', CLI, ...args], { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   let stdout = '';
   let stderr = '';
   let asked = false;
