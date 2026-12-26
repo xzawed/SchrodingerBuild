@@ -311,9 +311,12 @@ async function endedAfter(id, from) {
   return Number.isFinite(sec) ? sec : null;
 }
 
-/** Touches the alive file; the time after it by the container's clock (epoch seconds), or null. */
+/**
+ * Touches the alive file; its modification time (epoch seconds), or null. That is what the watch compares: a time read
+ * after the touch is later, and a right end could then look earlier than TOUCHED_MIN_SEC (Bugbot).
+ */
 function touchAlive(id) {
-  const r = docker(['exec', id, '/bin/sh', '-c', 'touch /run/sbuild/alive && date +%s.%N']);
+  const r = docker(['exec', id, '/bin/sh', '-c', 'touch /run/sbuild/alive && /usr/bin/stat -c %.9Y /run/sbuild/alive']);
   return r.code === 0 && /^\d+\.\d+$/.test(r.out) ? Number(r.out) : null;
 }
 
