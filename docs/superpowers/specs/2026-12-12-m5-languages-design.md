@@ -46,7 +46,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
 - `images/dev-<id>/Dockerfile`(라벨 `io.sbuild.lang=<id>`), `images/image-checks.mjs`의 `TOOL_CHECKS[<id>]`.
 - `languages.json` 항목, `project-config.ts`의 두 튜플, `languages.ts`의 `LANGUAGES[<id>]`(고르기 설명, 캐시 경로, 접두사, 설정, 묶음, 함께 설치되는 확장).
 - **`dev-queue.ts`의 `CANARY_FIXTURES[<id>]`와 `CANARY_SUFFIXES`.** `Record<FixtureLang, …>`이라 목록에 ID를 더하면 타입 검사가 그 항목을 요구한다. 그래서 canary 모양은 7장 n.4(실측 예제)가 아니라 등록 PR에 들어간다. n.4 행의 "언어 항목의 canary 모양"은 [로드맵] 6.2 `[M5-A 구현]`으로 자리가 바뀐 것이다.
-- 시험의 기대값: `languages.test.ts`의 고르기 목록(지금 세 항목을 정확히 비교한다), `extension-bundles.test.ts`(두 편집기 묶음, 아키텍처별 생략, 안내 문구), `languages.test.ts`의 `devCacheTarget keeps the cache paths`(캐시 이름 → 경로)와 `container.test.ts`(볼륨 마운트), C#은 `pinned.test.mjs`와 `packages/ext-ui/.vscodeignore`의 `!resources/csharp-linux-x64.vsix`(그 시험이 요구한다. 없으면 vsce가 파일을 뺀다).
+- 시험의 기대값: `languages.test.ts`의 고르기 목록(지금 세 항목을 정확히 비교한다), `extension-bundles.test.ts`(두 편집기 묶음, 아키텍처별 생략, 안내 문구), `languages.test.ts`의 `devCacheTarget keeps the cache paths`(캐시 이름 → 경로)와 `container.test.ts`(볼륨 마운트), C#은 `pinned.test.mjs`와 `packages/ext-ui/.vscodeignore`의 `!resources/csharp-linux-x64.vsix`(그 시험이 요구한다. 없으면 vsce가 파일을 뺀다). **[2026-12-27 바뀜]** C# 확장은 이제 넣지 않으므로 그 줄이 없어야 한다(7장).
 - 문서: `docs/extension.md`(이미지 표, `dev.caches` 목록, 묶음 표), `docs/operations/offline-mirror.md`(이미지 이름, C#은 고정 VSIX).
 - **판 올림(AGENTS.md):** `images/`를 바꾸므로 `packages/ext-ui/package.json`, `ext-protocol`의 `src`를 바꾸므로 `packages/ext-workspace/package.json`을 그때 `master`에서 하나씩 올린다(2026-12-12 `origin/master` `f0f5b71`: `sbuild-ui` 0.2.1, `sbuild-workspace` 0.3.18). M5-B2와 M5-B4는 `sync`(3.7)도 바꾼다. 같은 PR이면 올림은 한 번이다.
 - 언어끼리 등록 PR이 겹칠 수 있다([로드맵] 7.1). 같은 판으로 올린 두 PR을 막는 필수 상태 검사(WBS 1.2)가 켜졌는지는 각 언어 계획에서 확인한다.
