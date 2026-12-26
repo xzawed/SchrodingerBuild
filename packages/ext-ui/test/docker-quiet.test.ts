@@ -30,6 +30,9 @@ require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));
 setInterval(() => {}, 1000);`,
 ];
 
+// The waits inside these tests add up to more than Vitest's 5 s, so a busy PC failed them there.
+const TEST_MS = 30_000;
+
 describe('treeKill', () => {
   it('ends the whole tree with the system taskkill on Windows', () => {
     const args = ['/PID', '1234', '/T', '/F'];
@@ -70,7 +73,7 @@ describe('runQuiet', () => {
     ac.abort();
     expect(await code).toBe(-1);
     await until(() => !alive(grandchild as number), 10_000);
-  });
+  }, TEST_MS);
 
   it('ends what the command started at the time limit', async () => {
     const pidFile = join(dir, 'grandchild.pid');
@@ -78,7 +81,7 @@ describe('runQuiet', () => {
     expect(code).toBe(-1);
     grandchild = Number(readFileSync(pidFile, 'utf8'));
     await until(() => !alive(grandchild as number), 10_000);
-  });
+  }, TEST_MS);
 
   it('starts nothing for a signal that has already aborted', async () => {
     const pidFile = join(dir, 'grandchild.pid');

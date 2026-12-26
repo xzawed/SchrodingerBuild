@@ -60,6 +60,9 @@ async function plan(yml: string) {
 
 const ymlWrites = (steps: Step[]) => steps.flatMap((s) => (s.step === 'writeFile' && s.path === 'schrodinger.yml' ? [s.content] : []));
 
+// Many plans in one test: over 4 s in a full run, close to Vitest's 5 s.
+const TEST_MS = 30_000;
+
 describe('M13 queue templates', () => {
   it('there is one template per item of design 7.2, in run order', () => {
     expect(files).toEqual([
@@ -108,7 +111,7 @@ describe('M13 queue templates', () => {
       const tmpfs = planTargetTmpfs({ caches: target!.target.build.caches, writable: target!.target.build.writable, devCaches: [] });
       expect(tmpfs.kind, c.stop).toBe(c.stop === 'devTargetMountClash' ? 'clash' : 'ok');
     }
-  });
+  }, TEST_MS);
 
   it('every other file a queue writes starts with no stop, on the target when it names one', async () => {
     for (const f of files.filter((x) => x !== 'queue-05-e5.json')) {
@@ -124,7 +127,7 @@ describe('M13 queue templates', () => {
         expect(planTargetTmpfs({ caches: p.start.target.target.build.caches, writable: p.start.target.target.build.writable, devCaches }).kind, f).toBe('ok');
       }
     }
-  });
+  }, TEST_MS);
 
   it('the fixture schrodinger.yml starts on the target app with its cache as a tmpfs', async () => {
     const p = await plan(readFileSync(join(fixture, 'schrodinger.yml'), 'utf8'));

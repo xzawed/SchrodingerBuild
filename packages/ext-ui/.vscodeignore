@@ -1,6 +1,7 @@
 **
 !dist/extension.cjs
 !package.json
+!THIRD_PARTY_NOTICES.md
 !resources/sbuild-workspace.vsix
 !resources/seccomp.json
 !resources/rust-analyzer-linux-x64.vsix

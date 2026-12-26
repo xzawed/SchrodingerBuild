@@ -20,6 +20,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(ROOT, 'packages', 'cli');
 const EXECUTABLE = ['package/dist/sbuild.mjs', 'package/dist/guard/sbuild-guard-linux-amd64', 'package/dist/guard/sbuild-guard-linux-arm64'];
 const PROFILE = 'package/dist/seccomp.json';
+// The licenses of the bundled work (yaml, Go's runtime in the guard, the seccomp profile) ask for it.
+const NOTICES = 'package/THIRD_PARTY_NOTICES.md';
 const BUNDLE = 'package/dist/sbuild.mjs';
 const LAUNCH = '#!/usr/bin/env -S node --\n';
 
@@ -72,9 +74,11 @@ try {
   const launch = files.get(BUNDLE)?.data.subarray(0, LAUNCH.length).toString('utf8') === LAUNCH;
   console.log(`${launch ? 'ok  ' : 'FAIL'} ${BUNDLE} first line`);
   if (!launch) console.error(`check-cli-pack: the bundle must start with ${LAUNCH.trim()}`);
+  const notices = files.has(NOTICES);
+  console.log(`${notices ? 'ok  ' : 'FAIL'} ${NOTICES}${notices ? '' : ' missing'}`);
   if (failed) console.error('check-cli-pack: the CLI tarball must mark the files above executable (publishConfig.executableFiles)');
   if (profileState !== '') console.error('check-cli-pack: the CLI tarball must carry dist/seccomp.json as esbuild.mjs writes it');
-  if (failed || !launch || profileState !== '') process.exitCode = 1;
+  if (failed || !launch || !notices || profileState !== '') process.exitCode = 1;
 } finally {
   if (out !== undefined) rmSync(out, { recursive: true, force: true });
 }
