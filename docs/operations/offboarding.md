@@ -11,7 +11,7 @@
 1. **서버에서 계정을 비활성화한다:** `POST /admin/users/:id/disable`
 2. **Git 호스팅(GitHub 등)에서 그 사람의 저장소 접근 권한을 회수한다.** 이유는 아래 "이름 키는 바뀌지 않음"에 있다.
 
-한 프로젝트에서만 빼야 하면 1 대신 `DELETE /admin/projects/:id/members/:userId`를 쓴다. 효과는 그 프로젝트에 대해서만 같다.
+한 프로젝트에서만 빼야 하면 1 대신 `DELETE /admin/projects/:id/members/:userId`를 쓴다. 효과는 그 프로젝트에 대해서만 같다. 다만 그 사람이 만든 배포 자격 증명은 폐기되지 않는다. 필요하면 `POST /admin/projects/:id/deploy-credentials/:credentialId/revoke`로 따로 폐기한다.
 
 ## 비활성화하면 일어나는 일
 
@@ -33,7 +33,7 @@
 
 ## 배포 자격 증명을 만든 관리자
 
-만든 사람은 비밀을 본 사람이다. 그래서 비활성화하면 그 사람이 만든 자격 증명을 모두 폐기한다. 서버의 앱을 멈추지 않으려면 퇴사 처리에서 다음 순서를 지킨다.
+만든 사람은 비밀을 본 사람이다. 그래서 비활성화하면 그 사람이 만든 살아 있는 자격 증명을 모두 폐기한다. 서버의 앱을 멈추지 않으려면 퇴사 처리에서 다음 순서를 지킨다.
 
 1. 그 사람이 만든 자격 증명을 찾는다. 프로젝트마다 `GET /admin/projects/:id/deploy-credentials`를 불러 `createdBy`가 그 사람이고, `revokedAt`이 비어 있고, 만료되지 않은 것을 고른다.
 2. **다른 관리자**가 같은 프로젝트에 새 자격 증명을 만든다(`POST /admin/projects/:id/deploy-credentials`).

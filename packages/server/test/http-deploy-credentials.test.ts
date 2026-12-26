@@ -545,6 +545,8 @@ describe('HTTP deploy credentials', () => {
       const revoked = await makeAs(f, who, 'revoked', second);
       await expire(f, expired.id);
       expect((await revoke(f, revoked.id, second)).statusCode).toBe(204);
+      // A rotation since then changes nothing: whether the leaver redeemed after it is not known.
+      await f.t.deps.projectService.rotateKey(second);
 
       expect(await disable(f, who.user.id)).toEqual({
         rotatedProjects: [f.projectId, second].sort(),
@@ -553,9 +555,8 @@ describe('HTTP deploy credentials', () => {
       // The earlier reason stays, and an expired credential is not marked revoked.
       expect((await list(f, second)).json()[0]).toMatchObject({ revokeReason: 'admin' });
       expect((await list(f)).json()[0]).toMatchObject({ revokedAt: null, revokeReason: null });
-      for (const id of [f.projectId, second]) {
-        expect(await f.t.deps.projectService.get(id)).toMatchObject({ rekeyRequired: true, activeVersion: 2 });
-      }
+      expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ rekeyRequired: true, activeVersion: 2 });
+      expect(await f.t.deps.projectService.get(second)).toMatchObject({ rekeyRequired: true, activeVersion: 3 });
     });
 
     test('a project that is both a membership and a credential project is rotated once, in project id order', async () => {
@@ -581,6 +582,7 @@ describe('HTTP deploy credentials', () => {
 
       expect(await disable(f, who.id)).toEqual({ rotatedProjects: [member], revokedDeployCredentials: 0 });
       expect((await status(f, made.secret)).statusCode).toBe(200);
+      expect(await f.t.deps.projectService.get(member)).toMatchObject({ rekeyRequired: true, activeVersion: 2 });
       expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ rekeyRequired: false, activeVersion: 1 });
     });
 
@@ -603,7 +605,7 @@ describe('HTTP deploy credentials', () => {
       expect((await status(f, made.secret)).json()).toEqual({ error: 'DEPLOY_CREDENTIAL_REVOKED' });
     });
 
-    test('removing a member, revoking sessions and resetting a password leave credentials live', async () => {
+    test('removing a member, revoking sessions and resetting a password or an OTP leave credentials live', async () => {
       const f = await setup();
       const who = await leaver(f);
       await f.t.deps.projectService.addMember(f.projectId, who.user.id);
@@ -617,6 +619,11 @@ describe('HTTP deploy credentials', () => {
         expect((await adminReq(f, method, url)).statusCode, url).toBe(200);
         expect((await redeem(f, made.secret)).statusCode, url).toBe(200);
       }
+      // A second account: an OTP reset is refused once the password is cleared.
+      const other = await leaver(f);
+      const theirs = await makeAs(f, other);
+      expect((await adminReq(f, 'POST', `/admin/users/${other.user.id}/totp/reset`)).statusCode).toBe(200);
+      expect((await redeem(f, theirs.secret)).statusCode).toBe(200);
     });
 
     test('create racing a disable of its creator never leaves a live credential', async () => {
