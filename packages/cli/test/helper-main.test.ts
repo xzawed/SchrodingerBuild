@@ -523,11 +523,12 @@ describe('runHelper unseal mode', () => {
 
 describe('runHelper deadlines', () => {
   // The command pings while the helper works. Without it, a slow disk lets the short deadline pass before
-  // 'ready', and the test fails for the wrong reason.
-  async function readyWhilePinged(h: ReturnType<typeof start>): Promise<void> {
+  // 'ready', and the test fails for the wrong reason. `then` runs before the pings stop.
+  async function readyWhilePinged(h: ReturnType<typeof start>, then?: () => Promise<void>): Promise<void> {
     const timer = setInterval(() => h.stdin.write('ping\n'), 50);
     try {
       await h.next('ready');
+      await then?.();
     } finally {
       clearInterval(timer);
     }
@@ -584,9 +585,8 @@ describe('runHelper deadlines', () => {
       },
     });
     heldWrite.stdin.write(encodeFrame(exporting.frame));
-    await readyWhilePinged(heldWrite);
-    await testOutput(exporting.paths);
-    // A fresh deadline, so the export arrives before it however long writing the output took.
+    await readyWhilePinged(heldWrite, () => testOutput(exporting.paths));
+    // A fresh deadline, so the export arrives before it.
     heldWrite.stdin.write(`ping\nexport strict ${REPORTS}\n`);
     await atWrite;
     expect(await readdir(exporting.paths.reports)).toEqual([PARTIAL]);
