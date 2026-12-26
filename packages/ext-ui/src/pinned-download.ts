@@ -60,19 +60,35 @@ export async function pinnedFile(p: {
 
 const matches = (bytes: Buffer, pin: Pin) => bytes.length === pin.size && createHash('sha256').update(bytes).digest('hex') === pin.sha256;
 
-/** The kept file when it is the pinned one; a wrong one is removed. The size first, so a large wrong one is not read. */
-async function readKept(path: string, pin: Pin): Promise<Buffer | undefined> {
+const tempName = (kept: string) => `${kept}.${randomBytes(8).toString('hex')}.tmp`;
+
+/** The file at `path` when it is the pinned one. The size first, so a large wrong one is not read. */
+async function readPinned(path: string, pin: Pin): Promise<Buffer | undefined> {
   try {
-    if ((await stat(path)).size === pin.size) {
-      const bytes = await readFile(path);
-      if (matches(bytes, pin)) return bytes;
-    }
+    if ((await stat(path)).size !== pin.size) return undefined;
+    const bytes = await readFile(path);
+    return matches(bytes, pin) ? bytes : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** The kept file when it is the pinned one; a wrong one is removed. */
+async function readKept(path: string, pin: Pin): Promise<Buffer | undefined> {
+  const bytes = await readPinned(path, pin);
+  if (bytes !== undefined) return bytes;
+  // Moved away first and looked at again: another window may have put a good file here meanwhile.
+  const taken = tempName(path);
+  try {
+    await rename(path, taken);
+  } catch {
+    return undefined;
+  }
+  const good = await readPinned(taken, pin);
+  if (good !== undefined) await rename(taken, path).catch(() => undefined);
   // Recursive: a folder of this name would keep every download from being kept.
-  await rm(path, { recursive: true, force: true }).catch(() => undefined);
-  return undefined;
+  else await rm(taken, { recursive: true, force: true }).catch(() => undefined);
+  return good;
 }
 
 async function download(pin: Pin, get: typeof fetch, signal: AbortSignal, limits: { totalMs: number; idleMs: number }): Promise<Buffer> {
@@ -102,7 +118,8 @@ async function download(pin: Pin, get: typeof fetch, signal: AbortSignal, limits
   };
   try {
     const res = await open(pin.url, (url) => within(get(url, { redirect: 'manual', signal: stop.signal })));
-    const length = res.headers.get('content-length');
+    // `fetch` unpacks a compressed answer; its Content-Length is not the file's.
+    const length = res.headers.has('content-encoding') ? null : res.headers.get('content-length');
     if (length !== null && Number(length) !== pin.size) throw new Failure('mismatch');
     if (res.body === null) throw new Failure('mismatch');
     const reader = res.body.getReader();
@@ -149,7 +166,7 @@ async function open(first: string, get: (url: string) => Promise<Response>): Pro
 /** Under a name of its own first, so another window never sees half a file. Then what earlier versions left goes. */
 async function keep(dir: string, name: string, kept: string, bytes: Buffer): Promise<void> {
   await mkdir(dir, { recursive: true });
-  const temp = `${kept}.${randomBytes(8).toString('hex')}.tmp`;
+  const temp = tempName(kept);
   try {
     await writeFile(temp, bytes, { flag: 'wx' });
     await rename(temp, kept);

@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { pinnedFile, type Pin, type PinnedResult } from '../src/pinned-download.js';
 
@@ -76,6 +77,13 @@ describe('a download that works', () => {
     ok(await get(), 'download');
   });
 
+  it('takes a compressed answer, whose Content-Length is of the compressed bytes', async () => {
+    const packed = gzipSync(BYTES);
+    expect(packed.length).not.toBe(BYTES.length);
+    answer = (_req, res) => void res.writeHead(200, { 'content-encoding': 'gzip', 'content-length': packed.length }).end(packed);
+    ok(await get(), 'download');
+  });
+
   it('gives the checked bytes although the folder cannot be written', async () => {
     await writeFile(dir, 'a file where the folder should be');
     ok(await get(), 'download');
@@ -133,6 +141,7 @@ describe('the kept file', () => {
   it('takes the place of a folder of its name', async () => {
     await mkdir(join(dir, FINAL, 'x'), { recursive: true });
     ok(await get(), 'download');
+    expect(await files()).toEqual([FINAL]);
     ok(await get(), 'cache');
   });
 
