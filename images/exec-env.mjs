@@ -60,7 +60,7 @@ export const PROBE_SCRIPT = [
   'if [ "$s" = 0 ]; then echo "missing libstdc++"; fi',
   `for t in ${COMMAND_TOOLS.join(' ')}; do command -v "$t" >/dev/null 2>&1 || echo "missing $t"; done`,
   'stat -c %Y / >/dev/null 2>&1 || echo "missing stat"',
-  'if [ "$(echo ab | grep -oE b 2>/dev/null)" != b ]; then echo "missing grep"; fi',
+  'if [ "$(echo ab | grep -oE b 2>/dev/null)" != b ] || [ -z "$(printf \'a\\0b\\0\' | grep -lz \'^b\' 2>/dev/null)" ]; then echo "missing grep"; fi',
   'sleep 0.2 2>/dev/null || echo "missing sleep"',
   'timeout 1 true 2>/dev/null || echo "missing timeout"',
   'if [ "$(printf \'a\\nb\\n\' | head -n 1 2>/dev/null)" != a ]; then echo "missing head"; fi',
