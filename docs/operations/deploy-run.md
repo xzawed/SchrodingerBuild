@@ -17,7 +17,7 @@ curl -sS -X POST https://keys.example.com/admin/projects/<프로젝트 ID>/deplo
   -d '{"label":"web-1","expiresInDays":90}'
 ```
 
-- 응답의 `secret`(`sbdc_…`)은 **이때 한 번만** 보인다. 메신저나 메일로 보내지 말고 바로 서버에 넣는다. 잃어버렸으면 그 자격 증명을 폐기하고 새로 만든다.
+- 응답의 `secret`(`sbdc_…`)은 **이때 한 번만** 보인다. 화면과 터미널의 스크롤 기록에 남으므로, 옮긴 뒤 그 창을 닫는다. 메신저나 메일로 보내지 말고 바로 서버에 넣는다. 잃어버렸으면 그 자격 증명을 폐기하고 새로 만든다.
 - `label`은 감사 기록에 남는다. 서버를 알아볼 이름을 쓰고, 비밀이나 이메일은 쓰지 않는다.
 - 한 프로젝트에 살아 있는 것은 20개까지다.
 - **만든 관리자를 비활성화하면 그 사람이 만든 자격 증명도 모두 폐기되고, 그것으로 돌던 앱이 멈춘다.** 떠나기 전의 순서는 [`offboarding.md`](offboarding.md)에 있다.
@@ -35,27 +35,16 @@ sudo install -m 0644 <받은 파일>.sbx /srv/app/app.sbx
 
 `docker` 그룹에 든 계정은 **그 기계의 root와 같은 힘**을 가진다. root나 그 그룹에 든 사람은 비밀과 실행 중인 평문을 볼 수 있다. 가능하면 이 일만 하는 서버를 쓴다.
 
-비밀은 root만 읽는 파일로 넣는다. 아래 두 번째 명령은 표준입력을 기다린다. 비밀을 붙여 넣고 Enter, Ctrl+D를 누른다. 비밀을 명령 인자로 쓰면 셸 기록과 프로세스 목록에 남는다.
+비밀은 root만 읽는 파일로 넣는다(bash). `read -rs`는 붙여 넣은 비밀을 화면에 보이지 않는다. 비밀을 명령 인자로 쓰면 셸 기록과 프로세스 목록에 남으므로 쓰지 않는다.
 
 ```sh
 sudo install -d -m 0700 /etc/sbuild
-sudo install -m 0600 /dev/stdin /etc/sbuild/app.credential
+read -rs SECRET     # 비밀을 붙여 넣고 Enter
+printf '%s\n' "$SECRET" | sudo install -m 0600 /dev/stdin /etc/sbuild/app.credential
+unset SECRET
 ```
 
 봉인 파일과 같은 폴더에는 두지 않는다. 도우미 컨테이너가 봉인 파일의 폴더를 붙인다.
-
-### 디스크에 암호화해 두기 (systemd 250 이상)
-
-```sh
-sudo systemd-creds encrypt --name=sbuild /etc/sbuild/app.credential /etc/sbuild/app.credential.enc
-sudo shred -u /etc/sbuild/app.credential
-```
-
-유닛에서 `LoadCredential=` 줄을 `LoadCredentialEncrypted=sbuild:/etc/sbuild/app.credential.enc`로 바꾼다.
-
-- `systemctl --version`으로 판을 먼저 본다. systemd 249(Ubuntu 22.04)는 `LoadCredentialEncrypted=`를 모르는 줄로 보고 무시한다. 그러면 자격 증명 파일이 없어 서비스가 뜨지 않는다.
-- TPM이 없으면 암호화 키(`/var/lib/systemd/credential.secret`)가 같은 디스크에 있다. 디스크를 통째로 가져간 사람은 풀 수 있다.
-- `shred`는 SSD나 스냅샷이 있는 디스크에서 옛 내용을 확실히 지우지 못한다.
 
 ## 3. systemd 유닛
 
@@ -102,6 +91,18 @@ journalctl -u app -f
 | `KillMode=mixed` | SIGTERM을 CLI에만 보내 CLI가 순서대로 정리하게 한다. `process`는 쓰지 않는다 |
 | `TimeoutStopSec=60` | 정리할 시간이다. 넘으면 systemd가 강제로 끝낸다 |
 
+### 비밀을 암호화해 두기 (systemd 250 이상, 선택)
+
+위의 서비스가 뜬 것을 본 다음에 바꾼다. `systemctl --version`으로 판을 먼저 본다. systemd 249(Ubuntu 22.04)는 `LoadCredentialEncrypted=`를 모르는 줄로 보고 무시하므로, 자격 증명이 없어 서비스가 뜨지 않는다.
+
+1. 암호화한 파일을 만든다: `sudo systemd-creds encrypt --name=sbuild /etc/sbuild/app.credential /etc/sbuild/app.credential.enc`
+2. 유닛의 `LoadCredential=` 줄을 `LoadCredentialEncrypted=sbuild:/etc/sbuild/app.credential.enc`로 **바꾼다.** 옛 줄을 남기면 4 뒤에 서비스가 뜨지 않는다.
+3. `sudo systemctl daemon-reload && sudo systemctl restart app`을 하고 앱이 뜬 것을 본다.
+4. 평문 파일을 지운다: `sudo shred -u /etc/sbuild/app.credential`
+
+- TPM이 없으면 암호화 키(`/var/lib/systemd/credential.secret`)가 같은 디스크에 있다. 디스크를 통째로 가져간 사람은 풀 수 있다.
+- `shred`는 SSD나 스냅샷이 있는 디스크에서 옛 내용을 확실히 지우지 못한다.
+
 ### 앱의 출력은 저널에 남는다
 
 앱이 화면에 쓰는 것은 systemd의 저널로 가고, 저널이 디스크에 저장되면 그 서버에 남는다. 스택 추적에 소스 일부가 섞일 수 있다. 받아들인 위치다([`plaintext-locations.md`](plaintext-locations.md)). 원하지 않으면 `[Service]`에 다음을 넣는다.
@@ -123,12 +124,12 @@ StandardError=null
 | 1 | 앱이 죽었거나 Docker 실패 | 30초 뒤 다시 시작한다. 되풀이되면 저널에서 앱의 원래 종료 코드를 본다 |
 | 2 | 명령줄, 봉인 파일, 자격 증명 파일이 틀림. 다른 프로젝트의 자격 증명이거나, 봉인한 키 판이 파기됨 | 고친 뒤 `systemctl start app`. 키 판이 파기됐으면 다시 빌드한다 |
 | 3 | 자격 증명이 폐기·만료됐거나 서버가 모름 | 새로 만들어 넣고 `systemctl start app` |
-| 4 | 키 서버에 닿지 못함 | 30초마다 다시 해 본다. 서버를 본다 |
+| 4 | 키 서버에 닿지 못했거나, 서버가 5xx나 429(요청 한도)로 답함 | 30초마다 다시 해 본다. 키 서버와 그 로그를 본다. 429면 아래 요청 한도를 본다 |
 
 - **키 서버가 4분 30초 넘게 끊기면 도는 앱도 모두 멈춘다.** 서버가 돌아오면 스스로 다시 뜬다. 서버를 점검할 때 이 시간을 넘기지 않게 한다.
 - 폐기하면 앱은 30초마다 하는 상태 확인에서 알고 멈춘다. 길어도 1분 안이다.
 - 한 자격 증명으로 앱을 여럿 돌리면 상태 확인이 앱마다 분당 두 번이다. 키 서버의 `DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN`(기본 60)을 넘지 않게 한다.
-- **`live-restore`를 켠 Docker:** Docker 데몬을 다시 시작하면 옛 앱 컨테이너가 약 1분 더 남는다(잰 값 56초와 65초). 앱이 포트를 열면 그동안 새 앱은 포트가 겹쳐 실패하고 다시 시작할 수 있다.
+- **`live-restore`를 켠 Docker:** Docker 데몬을 다시 시작하면 옛 앱 컨테이너가 약 1분 더 남는다(56초, 다시 시작을 끈 유닛에서 65초). 앱이 포트를 열면 그동안 새 앱은 포트가 겹쳐 실패하고 다시 시작할 수 있다(재지 않았다).
 - CLI가 강제로 죽으면(`kill -9`) 이름만 있는 빈 볼륨(`sbuild-run-*`)이 남을 수 있다. 내용은 컨테이너와 함께 사라졌고, 10분이 지난 뒤의 시작이 지운다.
 
 ## 자격 증명 바꾸기
@@ -136,7 +137,7 @@ StandardError=null
 만료 14일 전부터 시작할 때와 하루에 한 번 저널에 `배포 자격 증명이 N일 안에 만료됩니다`가 남는다. 만료를 놓치면 앱이 멈추고 스스로 돌아오지 않는다. 목록(`GET /admin/projects/:id/deploy-credentials`)의 `expiresAt`으로도 확인한다.
 
 1. 관리자가 새 자격 증명을 만든다. 옛 것은 아직 폐기하지 않는다.
-2. 서버의 `/etc/sbuild/app.credential`을 위 "서버 준비"의 명령으로 덮어쓴다. 암호화해 두었으면 다시 암호화한다.
+2. 서버의 `/etc/sbuild/app.credential`을 위 "서버 준비"의 명령으로 덮어쓴다. 암호화해 두었으면 평문 파일을 만들지 않고, 같은 `read -rs` 뒤에 `printf '%s\n' "$SECRET" | sudo systemd-creds encrypt --name=sbuild - /etc/sbuild/app.credential.enc`로 덮어쓴다.
 3. `sudo systemctl restart app`. CLI는 비밀을 시작할 때만 읽으므로 다시 시작해야 바뀐다. 그동안 앱이 잠깐 멈춘다.
 4. 앱이 뜬 것을 확인하고, 목록에서 새 자격 증명의 `lastUsedAt`이 채워졌는지 본다.
 5. 옛 자격 증명을 폐기한다: `POST /admin/projects/:id/deploy-credentials/:credentialId/revoke`
