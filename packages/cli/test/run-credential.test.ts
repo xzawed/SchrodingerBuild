@@ -64,6 +64,8 @@ const appExits = (h: Harness, code: number) => {
     return code;
   };
 };
+/** What the second signal says. */
+const FORCED = '바로 끝냅니다.';
 const epipe = () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
 
 afterEach(() => {
@@ -172,7 +174,18 @@ describe('sbuild run with a deploy credential', () => {
     ['revoked at start', 3, at('revoked')],
     ['expired at start', 3, at('expired')],
     ['revoked between the status and the redeem', 3, { before: ({ h }) => void (h.server.onCall = (c) => void (c === REDEEM && (h.server.credential!.state = 'revoked'))) }],
-    ['unreachable for 270 s', 4, { during: ({ h }) => ((h.server.credential!.state = 'down'), h.clock.advance(270_000)) }],
+    [
+      'unreachable for 270 s',
+      4,
+      {
+        during: async ({ h }) => {
+          h.server.credential!.state = 'down';
+          await h.clock.advance(269_000);
+          expect(h.docker.calls).not.toContain('stop sbuild-app');
+          await h.clock.advance(1_000);
+        },
+      },
+    ],
     ['unreachable at start', 4, at('down')],
     ['503 at start', 4, at(503)],
     ['429 at start', 4, at(429)],
@@ -228,6 +241,7 @@ describe('sbuild run with a deploy credential', () => {
     signals.emit('SIGINT');
     signals.emit('SIGINT');
     expect(await result).toBe(3);
+    expect(h.err()).toContain(FORCED);
   });
 
   test.each([
@@ -245,6 +259,42 @@ describe('sbuild run with a deploy credential', () => {
       return run(args, input);
     };
     expect(await start()).toBe(code);
+    expect(h.err()).toContain('중단합니다.');
+    expect(h.err().includes(FORCED)).toBe(times === 2);
+  });
+
+  test('an expiry is counted from the start of the status request, not from its answer', async () => {
+    const { h, start } = await setup();
+    h.server.credential!.expiresAt = h.clock.now() + 60_000;
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    // The server measures the time left, then its answer takes 9 seconds.
+    const client = h.deps.client;
+    h.deps.client = (server) => {
+      const c = client(server);
+      const status = c.deployCredentialStatus.bind(c);
+      let first = true;
+      c.deployCredentialStatus = async (secret) => {
+        const s = await status(secret);
+        if (first) {
+          first = false;
+          await held;
+        }
+        return s;
+      };
+      return c;
+    };
+    const result = start();
+    await until(() => expect(h.server.calls).toEqual([STATUS]));
+    h.clock.t += 9_000;
+    answer();
+    await released(h);
+    // Later checks fail, so only the first answer says when the credential ends.
+    h.server.credential!.state = 'down';
+    await h.clock.advance(50_000);
+    expect(h.docker.calls).not.toContain('stop sbuild-app');
+    await h.clock.advance(1_000);
+    expect(await result).toBe(3);
   });
 
   test("the app's own code is written to stderr when it is mapped to 1", async () => {
@@ -289,6 +339,20 @@ describe('sbuild run with a deploy credential', () => {
     // Before the first check.
     expect(at14.h.server.calls).toEqual([STATUS, REDEEM]);
     expect(at14.h.err().match(/배포 자격 증명이 14일 안에 만료됩니다\. 새로 만들어 바꾸세요\./g)).toHaveLength(1);
+
+    // The checks of a run that stays up bring the next notice.
+    const day = await setup();
+    day.h.server.credential!.expiresAt = day.h.clock.now() + 14 * DAY_MS;
+    const running = day.start();
+    await released(day.h);
+    const told = () => [...day.h.err().matchAll(/(\d+)일 안에/g)].map((m) => m[1]);
+    expect(told()).toEqual(['14']);
+    // One check a day later is enough; every one in between would take thousands of steps.
+    day.h.clock.t += DAY_MS - 60_000;
+    await day.h.clock.advance(60_000);
+    expect(told()).toEqual(['14', '13']);
+    day.signals.emit('SIGTERM');
+    expect(await running).toBe(130);
 
     let now = 0;
     const lines: string[] = [];

@@ -82,7 +82,7 @@ async function openCredential(source: CredentialSource, cwd: string, client: Ser
   const secret = await job.until(
     source.kind === 'file' ? readCredentialFile(resolve(cwd, source.path), host) : readCredentialStdin(deps.prompter, job.signal),
   );
-  return job.until(CredentialAccess.open(client, secret, projectId));
+  return job.until(CredentialAccess.open(client, secret, projectId, () => deps.clock.now()));
 }
 
 export async function runCommand(p: RunParams, deps: CommandDeps): Promise<number> {

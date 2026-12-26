@@ -66,20 +66,26 @@ export class CredentialAccess implements RunAccess {
   /** A string cannot be wiped; it lives as long as the checks need it (L3). */
   readonly #secret: string;
   readonly #projectId: string;
+  readonly #now: () => number;
   #status: SessionStatus;
+  /** When the request that brought #status started. */
+  #askedAt: number;
 
-  private constructor(client: ServerClient, secret: string, projectId: string, status: SessionStatus) {
+  private constructor(client: ServerClient, secret: string, projectId: string, now: () => number, status: SessionStatus, askedAt: number) {
     this.#client = client;
     this.#secret = secret;
     this.#projectId = projectId;
+    this.#now = now;
     this.#status = status;
+    this.#askedAt = askedAt;
   }
 
   /** Asks the server about the credential first, so one of another project redeems nothing. */
-  static async open(client: ServerClient, secret: string, projectId: string): Promise<CredentialAccess> {
+  static async open(client: ServerClient, secret: string, projectId: string, now: () => number): Promise<CredentialAccess> {
+    const askedAt = now();
     const info = await client.deployCredentialStatus(secret);
     if (info.projectId !== projectId) throw new UsageError('이 봉인 파일의 프로젝트에서 만든 배포 자격 증명이 아닙니다');
-    return new CredentialAccess(client, secret, projectId, info);
+    return new CredentialAccess(client, secret, projectId, now, info, askedAt);
   }
 
   async artifactKeys(projectId: string): Promise<KeyVersion[]> {
@@ -91,12 +97,16 @@ export class CredentialAccess implements RunAccess {
     return redeemed.artifactKeys;
   }
 
+  /** The server's expiresInSec is as old as its request: counted from now it would end the run late. */
   status(): SessionStatus {
-    return this.#status;
+    const elapsedSec = Math.ceil((this.#now() - this.#askedAt) / 1000);
+    return { ...this.#status, expiresInSec: Math.max(0, this.#status.expiresInSec - Math.max(0, elapsedSec)) };
   }
 
   async check(): Promise<SessionStatus> {
+    const askedAt = this.#now();
     this.#status = await this.#client.deployCredentialStatus(this.#secret);
+    this.#askedAt = askedAt;
     return this.#status;
   }
 
