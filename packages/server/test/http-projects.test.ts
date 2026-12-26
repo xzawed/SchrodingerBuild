@@ -343,6 +343,29 @@ describe('HTTP projects, keys and build tokens', () => {
     for (const key of derivedKeys) expect(key.every((b) => b === 0)).toBe(true);
   });
 
+  test('a run redeem refused after the key read zeroes the DEKs and the artifact keys too', async () => {
+    const f = await setup();
+    const { keyService, projectService } = f.t.deps;
+    const token = await issueBuildToken(f, { purpose: 'run' });
+    const read = keyService.getReadableProjectKeys.bind(keyService);
+    const handedOut: Buffer[] = [];
+    keyService.getReadableProjectKeys = async (projectId: string) => {
+      const keys = await read(projectId);
+      handedOut.push(...keys.map((k) => k.key));
+      await projectService.removeMember(f.projectId, f.member.id);
+      return keys;
+    };
+    derivedKeys.length = 0;
+
+    const res = await redeem(f, token);
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'BUILD_TOKEN_INVALID' });
+    expect(handedOut).toHaveLength(1);
+    expect(derivedKeys).toHaveLength(1);
+    for (const key of [...handedOut, ...derivedKeys]) expect(key.every((b) => b === 0)).toBe(true);
+  });
+
   test('redeem after 300s returns BUILD_TOKEN_EXPIRED', async () => {
     const f = await setup();
     const token = await issueBuildToken(f);

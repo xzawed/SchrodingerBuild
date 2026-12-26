@@ -1,4 +1,4 @@
-import { deriveArtifactKey, zeroize } from '@sbuild/crypto';
+import { zeroize } from '@sbuild/crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { BuildTokenError } from '../../build-tokens/build-token-service.js';
@@ -32,9 +32,13 @@ export function registerBuildTokenRoutes(app: FastifyInstance, deps: AppDeps): v
       throw err;
     });
     const owner = { userId: redeemed.userId, projectId: redeemed.projectId };
-    const keys = await keyService.getReadableProjectKeys(owner.projectId);
+    // A run token opens sealed artifacts only: never a data key or the name key (M3-A design 5.4).
+    const keys =
+      redeemed.purpose === 'run'
+        ? await keyService.getReadableArtifactKeys(owner.projectId)
+        : await keyService.getReadableProjectKeys(owner.projectId);
+    const encoded = () => keys.map((k) => ({ version: k.version, key: k.key.toString('base64'), status: k.status }));
     let nameKey: Buffer | undefined;
-    const artifactKeys: Buffer[] = [];
     try {
       // After the key read: a disable, a member removal or a session revocation that committed after
       // the redeem's transaction is seen here, before any key leaves.
@@ -46,14 +50,8 @@ export function registerBuildTokenRoutes(app: FastifyInstance, deps: AppDeps): v
       }
       const versions = keys.map((k) => k.version);
       if (redeemed.purpose === 'run') {
-        // A run token opens sealed artifacts only: never a data key or the name key (M3-A design 5.4).
-        const derived = keys.map((k) => {
-          const key = deriveArtifactKey(k.key);
-          artifactKeys.push(key);
-          return { version: k.version, key: key.toString('base64'), status: k.status };
-        });
         await audit.record({ ...owner, action: 'build_token.redeem', result: 'ok', ...meta, detail: { purpose: 'run', versions } });
-        return { projectId: owner.projectId, purpose: 'run', artifactKeys: derived };
+        return { projectId: owner.projectId, purpose: 'run', artifactKeys: encoded() };
       }
       nameKey = await keyService.getNameKey(owner.projectId);
       await audit.record({
@@ -66,12 +64,11 @@ export function registerBuildTokenRoutes(app: FastifyInstance, deps: AppDeps): v
       return {
         projectId: owner.projectId,
         purpose: 'build',
-        keys: keys.map((k) => ({ version: k.version, key: k.key.toString('base64'), status: k.status })),
+        keys: encoded(),
         nameKey: nameKey.toString('base64'),
       };
     } finally {
       for (const k of keys) zeroize(k.key);
-      for (const k of artifactKeys) zeroize(k);
       if (nameKey) zeroize(nameKey);
     }
   });
