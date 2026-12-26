@@ -31,7 +31,9 @@ const imageTag = (lang) => SUBJECT_IMAGE.get(lang) ?? `sbuild-dev-${lang}:test`;
 const langOf = (scope) => SUBJECT_LANG.get(scope) ?? scope;
 
 const WATCH_TIMEOUT_SEC = '8';
-const GONE_MIN_SEC = 8;
+// The watch compares whole seconds, so a file touched late in a second counts as 8 s old a little after 7 s, and the
+// touch is timed when its exec returns (Bugbot). Measured from the touch itself: 7.6 s at the earliest in 30 runs.
+const GONE_MIN_SEC = 6;
 const GONE_MAX_SEC = 20;
 
 const BIND_IMAGE = 'node:22-bookworm';
@@ -570,7 +572,8 @@ async function checkWatchChecksAtStart(lang) {
 // check proves nothing) and in the fixed one. One image is enough: the arguments are the same for every image.
 // The scripts run in a container with a long watch timeout, so slow execs cannot end it mid-check (Grok review); the
 // watch runs in a second container: with the alive file touched every 2 s it must keep running past two liveness checks
-// (a planted stat, always 0, ends it at the first), then end after the last touch like item 6.
+// (a planted stat, always 0, ends it at the first), then end after the last touch like item 6. Running at 14 s already
+// tells the planted stat apart; the end only shows that the watch still works.
 const FIXED_ENV_LANG = 'python';
 const EVIL_PATH = '/tmp/evil:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 const EVIL_PLANT = [
@@ -583,10 +586,6 @@ const EVIL_PLANT = [
   'echo ok',
 ].join('\n');
 const FIXED_ENV_RUN = { PATH: EVIL_PATH, LD_LIBRARY_PATH: '/usr/local/lib' };
-// The watch compares whole seconds, so a file touched late in a second counts as 8 s old a little after 7 s, and the
-// touch is timed when its exec returns (Bugbot). Running at 14 s already tells the planted stat apart; this only
-// checks that the watch still ends.
-const FIXED_ENV_GONE_MIN_SEC = 6;
 const AGENT_LINK_STATE = 'if [ -L /tmp/sbuild-agent.sock ]; then echo present; else echo gone; fi';
 const LOADER_ECHO = 'echo "[$LD_LIBRARY_PATH][$GCONV_PATH]"';
 
@@ -640,13 +639,13 @@ async function checkFixedEnvironment(lang) {
       touchFails === 0 &&
       running &&
       sec !== null &&
-      sec >= FIXED_ENV_GONE_MIN_SEC &&
+      sec >= GONE_MIN_SEC &&
       sec <= GONE_MAX_SEC;
     record(
       lang,
       '12 fixed exec environment',
       pass,
-      `image env: plant ${plant.out || plant.code}, holder ${holder.code}, cleanup "${imageCleanup.out}", link ${imageLink}, alive age line "${imageAlive}", loader ${imageLoader}; fixed env: cleanup "${cleanup.out}", link ${link}, alive age line numeric ${/^\d+$/.test(aliveLine)} and not 0 ${aliveLine !== '0'}, loader ${loader}; watch: plant ${watchPlant.out || watchPlant.code}, touched every 2s (${touchFails} failed), running at ${runningSec.toFixed(1)}s ${running}, after the last touch ${sec === null ? "still present after 45s" : `gone after ${sec.toFixed(1)}s (window ${FIXED_ENV_GONE_MIN_SEC}-${GONE_MAX_SEC}s)`}`,
+      `image env: plant ${plant.out || plant.code}, holder ${holder.code}, cleanup "${imageCleanup.out}", link ${imageLink}, alive age line "${imageAlive}", loader ${imageLoader}; fixed env: cleanup "${cleanup.out}", link ${link}, alive age line numeric ${/^\d+$/.test(aliveLine)} and not 0 ${aliveLine !== '0'}, loader ${loader}; watch: plant ${watchPlant.out || watchPlant.code}, touched every 2s (${touchFails} failed), running at ${runningSec.toFixed(1)}s ${running}, after the last touch ${sec === null ? "still present after 45s" : `gone after ${sec.toFixed(1)}s (window ${GONE_MIN_SEC}-${GONE_MAX_SEC}s)`}`,
     );
   } finally {
     removeContainer(id);
