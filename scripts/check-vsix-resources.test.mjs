@@ -5,6 +5,7 @@ import { checkVsix } from './check-vsix-resources.mjs';
 import { sbuildSeccompJson } from './lib/seccomp.mjs';
 
 const PROFILE = 'extension/resources/seccomp.json';
+const NOTICES = 'extension/THIRD_PARTY_NOTICES.md';
 
 /** A minimal zip: deflated entries, sizes in both headers, then the central directory and its end record. */
 function zip(entries) {
@@ -60,7 +61,13 @@ test('a VSIX whose profile differs fails', () => {
 });
 
 test('a VSIX with the generated profile passes', () => {
-  assert.deepEqual(checkVsix(zip([['extension/package.json', '{}'], [PROFILE, sbuildSeccompJson()]])), { ok: true });
+  assert.deepEqual(checkVsix(zip([['extension/package.json', '{}'], [PROFILE, sbuildSeccompJson()], [NOTICES, '# Third-party notices\n']])), { ok: true });
+});
+
+test('a VSIX without the third-party notices fails', () => {
+  const r = checkVsix(zip([['extension/package.json', '{}'], [PROFILE, sbuildSeccompJson()]]));
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /THIRD_PARTY_NOTICES\.md is missing/);
 });
 
 test('a non-zip file fails', () => {

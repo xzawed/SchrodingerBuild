@@ -11,7 +11,8 @@
     "dist/sbuild.mjs",
     "dist/helper",
     "dist/guard",
-    "dist/seccomp.json"
+    "dist/seccomp.json",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "publishConfig": {
     "executableFiles": [

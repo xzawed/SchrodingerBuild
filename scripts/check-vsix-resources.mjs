@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Checks a packaged sbuild-ui VSIX: it must carry resources/seccomp.json, generated from the pinned upstream profile.
+// Checks a packaged sbuild-ui VSIX: it must carry resources/seccomp.json, generated from the pinned upstream profile,
+// and THIRD_PARTY_NOTICES.md, which the licenses of the bundled work ask for.
 // Without it Docker cannot open the profile and every edit session fails to start (seccomp plan Task 2). A line in
 // .vscodeignore alone does not show that the file reached the archive, so this reads the zip itself.
 // Usage: node scripts/check-vsix-resources.mjs [vsix]   (default packages/ext-ui/dist/sbuild-ui.vsix; CI, release-vsix)
@@ -11,6 +12,8 @@ import { SECCOMP_FILE, sbuildSeccompJson } from './lib/seccomp.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ENTRY = `extension/resources/${SECCOMP_FILE}`;
+// vsce keeps the file's name for anything but the readme, changelog and license.
+const NOTICES = 'extension/THIRD_PARTY_NOTICES.md';
 
 /** name -> { method, compressed, localOffset } from the central directory. No zip64: a VSIX stays far below 4 GiB. */
 function centralDirectory(bytes) {
@@ -71,6 +74,7 @@ export function checkVsix(bytes) {
     return { ok: false, reason: `${ENTRY} could not be read: ${err instanceof Error ? err.message : String(err)}` };
   }
   if (text !== sbuildSeccompJson()) return { ok: false, reason: `${ENTRY} differs from the generated profile` };
+  if (!entries.has(NOTICES)) return { ok: false, reason: `${NOTICES} is missing` };
   return { ok: true };
 }
 
