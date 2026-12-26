@@ -237,8 +237,8 @@ flowchart LR
   M10 --> M11["✅ M11<br/>Stage and commit<br/>in the container window"]
   M3A --> M12["✅ M12<br/>sbuild test<br/>and test reports"]
   M12 --> M13["✅ M13<br/>Edit in a target's<br/>build environment"]
+  M3A --> M14["✅ M14<br/>Deploy credentials,<br/>unattended runs"]
   M1 -.-> M6["🗓️ M6<br/>Cloud deployment<br/>check"]
-  M3A -.-> DC["🗓️ Deploy credentials<br/>unattended runs"]
 ```
 
 | Area | Milestone | Status |
@@ -256,8 +256,8 @@ flowchart LR
 | Stage, unstage and commit files by plaintext path in the container window, including merge commits; Git writes stay on the host | M11 | ✅ Done |
 | Tests without the editor (`sbuild test`), with only the chosen test reports written to the host | M12 | ✅ Done |
 | Edit in a target's build environment (`dev.target`): the editor container is built from the target's build Dockerfile, the same image `sbuild build` uses | M13 | ✅ Done |
+| Deploy credentials for unattended runs on a server; they can open build output but not source | M14 | ✅ Done |
 | The same server image on Railway + Supabase, checked end to end | M6 | 🗓️ Not started |
-| Deploy credentials for unattended runs that can open build output but not source | — | 🗓️ Not started |
 
 ## Getting started
 
