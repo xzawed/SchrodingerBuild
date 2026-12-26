@@ -46,5 +46,5 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ### 실측(e2e)
 
 - 절차와 함정은 `scripts/e2e/README.md`에 있다. 편집기는 한 번에 하나만 띄운다(메모리가 빠듯한 PC가 있다).
-- 격리 Cursor 프로필은 요청자의 Cursor 계정에 로그인될 수 있다(이 저장소를 만든 PC에서 그랬다). 측정이 끝나면 `m3b.mjs cleanup`으로 바로 지운다.
+- 격리 Cursor 프로필은 요청자의 Cursor 계정에 로그인될 수 있다. 측정이 끝나면 `m3b.mjs cleanup`으로 바로 지운다.
 - VS Code의 Dev Containers는 컨테이너에 연결할 때 기본 WSL 배포판을 띄운다. 요청자가 꺼 둔 배포판도 켜진다. 측정 뒤 그 배포판이 아직 돌고 있으면 요청자에게 알린다.
