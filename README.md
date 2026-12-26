@@ -183,6 +183,7 @@ flowchart TD
 | Editor (edit session) | Active data key, name key, and older versions that are not destroyed, on request |
 | `sbuild build`, `sbuild test` (build token) | Data-key versions and the name key |
 | `sbuild run` (run token) | Artifact keys only |
+| `sbuild run` on a server (deploy credential) | Artifact keys only |
 
 ### File format
 
@@ -300,6 +301,7 @@ Then, in a clone of a protected repository:
 2. Sign in with your password and one-time code. The window reopens inside the dev container.
 3. Edit, run, test and debug as usual. Commit and push from the local window or a host terminal.
 4. Build with `sbuild build <target>` and run the result with `sbuild run <file>.sbx`. Run a target's tests with `sbuild test <target>`; the reports it picks land in `<UTC>-<8 hex>.reports` in the output folder ([docs/cli.md](docs/cli.md)).
+5. To keep a sealed file running on a server without anyone signing in, an admin creates a deploy credential for the project and the server runs `sbuild run` under systemd ([docs/operations/deploy-run.md](docs/operations/deploy-run.md), in Korean). Unattended runs are supported on Linux only.
 
 To bring existing plaintext code into a new protected repository, use **`SchrodingerBuild: 기존 코드 가져오기`** (import existing code). Command titles are in Korean for now.
 
@@ -358,7 +360,7 @@ flowchart LR
 > [!WARNING]
 > Back up the root key and the database, **separately** and securely. The database holds the keys only in wrapped form, and only the root key unwraps them: losing either one without a backup makes the encrypted code unrecoverable.
 
-Operator procedures (account recovery, offboarding, offline mirror) are in [docs/operations/](docs/operations/).
+Operator procedures (account recovery, offboarding, running sealed files on a server, offline mirror) are in [docs/operations/](docs/operations/).
 
 ## Repository layout
 
