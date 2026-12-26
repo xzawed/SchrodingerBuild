@@ -90,7 +90,7 @@ export class FakeClock implements MonitorClock {
 
 export const answers = (): Prompter => {
   const lines = ['dev@test.local', 'pw', '123456'];
-  return { line: async () => lines.shift()!, secret: async () => lines.shift()! };
+  return { line: async () => lines.shift()!, secret: async () => lines.shift()!, close: () => undefined };
 };
 
 export interface Harness {
@@ -119,7 +119,7 @@ export function countingPrompter(): { prompter: Prompter; asked: () => number } 
     asked++;
     return 'x';
   };
-  return { prompter: { line: answer, secret: answer }, asked: () => asked };
+  return { prompter: { line: answer, secret: answer, close: () => undefined }, asked: () => asked };
 }
 
 export async function harness(keys: Keys, tempDir: () => Promise<string>): Promise<Harness> {

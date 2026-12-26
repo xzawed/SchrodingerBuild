@@ -196,6 +196,7 @@ describe('sbuild build', () => {
       secret: async () => {
         throw new PromptCancelled();
       },
+      close: () => undefined,
     };
 
     expect(await run()).toBe(EXIT.INTERRUPTED);
@@ -250,6 +251,7 @@ describe('sbuild build', () => {
       // A pipe that never sends a line: only the process-level SIGINT can end the question.
       line: () => ((asked = true), new Promise<string>(() => {})),
       secret: () => new Promise<string>(() => {}),
+      close: () => undefined,
     };
     const result = run();
     await until(() => expect(asked).toBe(true));
