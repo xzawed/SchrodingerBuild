@@ -5,7 +5,7 @@
 //
 //   node scripts/e2e/m3b.mjs prepare --editor cursor|code --profile <name> [--proxy <url>] [--local-port-host <value>]
 //   node scripts/e2e/m3b.mjs clone --name <name>                 an empty git repository for a new protected clone
-//   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--no-wait] [--timeout-min <n>] [--since-min <n>]
+//   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--no-wait] [--timeout-min <n>] [--since-min <n>] [--ext-volume sbuild-e2e-ext-<n>]
 //   node scripts/e2e/m3b.mjs watch-container (--clone-id <id> | --clone <path>) --out <file> [--max-min <n>]
 //   node scripts/e2e/m3b.mjs kill-editor --profile <name>
 //   node scripts/e2e/m3b.mjs close-editor --profile <name>          WM_CLOSE, so the editor flushes its state (B3)
@@ -404,6 +404,12 @@ async function launch(o) {
   for (const port of JSON.parse(queue).steps.filter((s) => s.step === 'portCheck').map((s) => s.port)) {
     if (await portInUse(port)) fail(`port ${port} is in use on this PC; portCheck would not reach the container`);
   }
+  // Its own extensions volume, so the user's sbuild-<kind>-ext is neither filled nor emptied. Labelled, to be removed
+  // by name afterwards (`docker volume rm`); an existing one is used as it is.
+  if (o['ext-volume'] !== undefined) {
+    if (!/^sbuild-e2e-ext-[a-z0-9][a-z0-9-]{0,31}$/.test(o['ext-volume'])) fail('--ext-volume: sbuild-e2e-ext-<lower case, digits, ->');
+    await run('docker', ['volume', 'create', '--label', 'project=SchrodingerBuild', o['ext-volume']], { windowsHide: true });
+  }
   await mkdir(WORK, { recursive: true });
   const queueFile = join(WORK, `${p.name}-queue.json`);
   const log = join(WORK, `${p.name}.jsonl`);
@@ -413,7 +419,7 @@ async function launch(o) {
   const child = spawn(editor.exe, args, {
     detached: true,
     stdio: 'ignore',
-    env: { ...process.env, SBUILD_DEV_SCRIPT: queueFile, SBUILD_DEV_LOG: log },
+    env: { ...process.env, SBUILD_DEV_SCRIPT: queueFile, SBUILD_DEV_LOG: log, ...(o['ext-volume'] === undefined ? {} : { SBUILD_DEV_EXT_VOLUME: o['ext-volume'] }) },
   });
   child.unref();
   say(`launched ${meta.editor} for ${p.name}; log ${log}`);
@@ -741,6 +747,7 @@ const { values } = parseArgs({
     'expect-prompt': { type: 'string', multiple: true },
     'allow-failed': { type: 'boolean' },
     'since-min': { type: 'string' },
+    'ext-volume': { type: 'string' },
     a11y: { type: 'boolean' },
     'no-wait': { type: 'boolean' },
   },
