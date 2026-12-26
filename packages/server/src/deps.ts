@@ -7,6 +7,7 @@ import { BuildTokenService } from './build-tokens/build-token-service.js';
 import type { Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
+import { DeployCredentialService } from './deploy-credentials/deploy-credential-service.js';
 import { EditSessionService } from './edit-sessions/edit-session-service.js';
 import type { KeyProvider } from './keys/key-provider.js';
 import { KeyService } from './keys/key-service.js';
@@ -29,6 +30,7 @@ export interface AppDeps {
   projectService: ProjectService;
   buildTokenService: BuildTokenService;
   editSessionService: EditSessionService;
+  deployCredentials: DeployCredentialService;
   audit: AuditService;
   mail: MailDispatcher;
 }
@@ -68,6 +70,7 @@ export async function createDeps(config: Config, keys: KeyProvider, opts: Create
       projectService: new ProjectService(pool, keyService, audit, { rekeyLeaseSec: config.rekeyLeaseSec }),
       buildTokenService: new BuildTokenService(pool, config.buildTokenTtlSec),
       editSessionService: new EditSessionService(pool, config),
+      deployCredentials: new DeployCredentialService(pool, audit),
       audit,
       mail,
     };
