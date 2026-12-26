@@ -31,9 +31,13 @@ const imageTag = (lang) => SUBJECT_IMAGE.get(lang) ?? `sbuild-dev-${lang}:test`;
 const langOf = (scope) => SUBJECT_LANG.get(scope) ?? scope;
 
 const WATCH_TIMEOUT_SEC = '8';
-// The watch compares whole seconds, so a file touched late in a second counts as 8 s old a little after 7 s, and the
-// touch is timed when its exec returns (Bugbot). Measured from the touch itself: 7.6 s at the earliest in 30 runs.
-const GONE_MIN_SEC = 6;
+// The earliest end a working watch can show. It checks every 5 s, so one that ends a check too early is gone about 6.5 s
+// after the start or the last touch (1 s polling), below both (Bugbot).
+// - Without an alive file, from before `docker run`: the checks at 0 and 5 s are too early, the next is at 10 s.
+// - After a touch, from before its exec: the watch compares whole seconds, so a file touched late in a second counts as
+//   8 s old a little after 7 s (measured: 7.6 s at the earliest in 30 runs).
+const NO_ALIVE_MIN_SEC = 8;
+const TOUCHED_MIN_SEC = 7;
 const GONE_MAX_SEC = 20;
 
 const BIND_IMAGE = 'node:22-bookworm';
@@ -294,11 +298,11 @@ async function waitGone(id, fromMs, limitSec = 45) {
   }
 }
 
-function goneDetail(sec) {
-  return sec === null ? 'still present after 45s' : `gone after ${sec.toFixed(1)}s (window ${GONE_MIN_SEC}-${GONE_MAX_SEC}s, 1s polling)`;
+function goneDetail(sec, minSec) {
+  return sec === null ? 'still present after 45s' : `gone after ${sec.toFixed(1)}s (window ${minSec}-${GONE_MAX_SEC}s, 1s polling)`;
 }
 
-const goneOk = (sec) => sec !== null && sec >= GONE_MIN_SEC && sec <= GONE_MAX_SEC;
+const goneOk = (sec, minSec) => sec !== null && sec >= minSec && sec <= GONE_MAX_SEC;
 
 function checkLabels(lang) {
   const r = docker(['image', 'inspect', '--format', '{{json .Config.Labels}}', imageTag(lang)]);
@@ -421,10 +425,10 @@ function checkNoProxyEnv(lang) {
 }
 
 async function checkWatchStops(lang) {
-  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC });
   const t0 = performance.now();
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC });
   const sec = await waitGone(id, t0);
-  record(lang, '5 watch stops without liveness', goneOk(sec), `timeout=${WATCH_TIMEOUT_SEC}s, no alive file: ${goneDetail(sec)}`);
+  record(lang, '5 watch stops without liveness', goneOk(sec, NO_ALIVE_MIN_SEC), `timeout=${WATCH_TIMEOUT_SEC}s, no alive file: ${goneDetail(sec, NO_ALIVE_MIN_SEC)}`);
 }
 
 async function checkWatchKeepsRunning(lang) {
@@ -434,10 +438,11 @@ async function checkWatchKeepsRunning(lang) {
   let touchFails = 0;
   let lastTouch = t0;
   for (let k = 0; k < 10; k++) {
+    const before = performance.now();
     const r = docker(['exec', id, 'touch', '/run/sbuild/alive']);
     if (r.code === 0) {
       touches++;
-      lastTouch = performance.now();
+      lastTouch = before;
     } else {
       touchFails++;
     }
@@ -447,25 +452,25 @@ async function checkWatchKeepsRunning(lang) {
   const aliveAtSec = (performance.now() - t0) / 1000;
   const running = isRunning(id);
   const sec = await waitGone(id, lastTouch);
-  const pass = running && touchFails === 0 && goneOk(sec);
+  const pass = running && touchFails === 0 && goneOk(sec, TOUCHED_MIN_SEC);
   record(
     lang,
     '6 watch keeps running with liveness',
     pass,
-    `${touches} touches every 2s (${touchFails} failed); running at ${aliveAtSec.toFixed(1)}s: ${running}; after last touch ${goneDetail(sec)}`,
+    `${touches} touches every 2s (${touchFails} failed); running at ${aliveAtSec.toFixed(1)}s: ${running}; after last touch ${goneDetail(sec, TOUCHED_MIN_SEC)}`,
   );
 }
 
 async function checkExecChildren(lang) {
-  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC });
   const t0 = performance.now();
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC });
   const ex = docker(['exec', '-d', id, 'sleep', '1000']);
   await sleep(500);
   const ps = docker(['exec', id, 'ps', '-eo', 'pid,args']);
   const sleepSeen = /\bsleep 1000\b/.test(ps.out);
   const sec = await waitGone(id, t0);
-  const pass = ex.code === 0 && sleepSeen && goneOk(sec);
-  record(lang, '7 exec children die with the container', pass, `exec -d sleep 1000 running: ${sleepSeen}; container ${goneDetail(sec)}`);
+  const pass = ex.code === 0 && sleepSeen && goneOk(sec, NO_ALIVE_MIN_SEC);
+  record(lang, '7 exec children die with the container', pass, `exec -d sleep 1000 running: ${sleepSeen}; container ${goneDetail(sec, NO_ALIVE_MIN_SEC)}`);
 }
 
 // Item 9 (agent host forwarding plan, Task 1): VS Code 1.149.0+ opens host credential sockets in /tmp/vscode-ah-fwd-*
@@ -620,7 +625,8 @@ async function checkFixedEnvironment(lang) {
     for (let k = 0; k < 7; k++) {
       const wait = t0 + (k + 1) * 2000 - performance.now();
       if (wait > 0) await sleep(wait);
-      if (docker(['exec', watched, 'touch', '/run/sbuild/alive']).code === 0) lastTouch = performance.now();
+      const before = performance.now();
+      if (docker(['exec', watched, 'touch', '/run/sbuild/alive']).code === 0) lastTouch = before;
       else touchFails++;
     }
     const runningSec = (performance.now() - t0) / 1000;
@@ -638,14 +644,12 @@ async function checkFixedEnvironment(lang) {
       watchPlant.out === 'ok' &&
       touchFails === 0 &&
       running &&
-      sec !== null &&
-      sec >= GONE_MIN_SEC &&
-      sec <= GONE_MAX_SEC;
+      goneOk(sec, TOUCHED_MIN_SEC);
     record(
       lang,
       '12 fixed exec environment',
       pass,
-      `image env: plant ${plant.out || plant.code}, holder ${holder.code}, cleanup "${imageCleanup.out}", link ${imageLink}, alive age line "${imageAlive}", loader ${imageLoader}; fixed env: cleanup "${cleanup.out}", link ${link}, alive age line numeric ${/^\d+$/.test(aliveLine)} and not 0 ${aliveLine !== '0'}, loader ${loader}; watch: plant ${watchPlant.out || watchPlant.code}, touched every 2s (${touchFails} failed), running at ${runningSec.toFixed(1)}s ${running}, after the last touch ${sec === null ? "still present after 45s" : `gone after ${sec.toFixed(1)}s (window ${GONE_MIN_SEC}-${GONE_MAX_SEC}s)`}`,
+      `image env: plant ${plant.out || plant.code}, holder ${holder.code}, cleanup "${imageCleanup.out}", link ${imageLink}, alive age line "${imageAlive}", loader ${imageLoader}; fixed env: cleanup "${cleanup.out}", link ${link}, alive age line numeric ${/^\d+$/.test(aliveLine)} and not 0 ${aliveLine !== '0'}, loader ${loader}; watch: plant ${watchPlant.out || watchPlant.code}, touched every 2s (${touchFails} failed), running at ${runningSec.toFixed(1)}s ${running}, after the last touch ${goneDetail(sec, TOUCHED_MIN_SEC)}`,
     );
   } finally {
     removeContainer(id);
@@ -713,9 +717,10 @@ async function checkWatchEndsAgentHost(lang) {
     // An exec in this container gets the entry too and would be ended, so the ones below override it.
     const inheritedAlive = docker(['exec', '-e', 'VSCODE_ESM_ENTRYPOINT=', inherited, '/bin/sh', '-c', aliveCheck('agent')]).out;
     const before = await waitStatusLines(main, 20, (lines) => lines.length >= 3);
-    // A round is 5 s and a little more; a line every 0.2 s round fails. No upper bound: a slow PC only delays them.
+    // One at the start, before an editor can attach, then one in 5 s and a little more. The editor looks every 10 s.
+    const firstAt = (before[0]?.at ?? Infinity) - Date.parse(docker(['inspect', '-f', '{{.State.StartedAt}}', main]).out) / 1000;
     const gaps = before.slice(1).map((line, i) => line.at - before[i].at);
-    const quiet = before.length >= 3 && gaps.every((gap) => gap >= 4) && before.every((line) => !line.seen);
+    const quiet = before.length >= 3 && firstAt < 4 && gaps.every((gap) => gap >= 4 && gap <= 10) && before.every((line) => !line.seen);
     const channel = docker(['exec', main, 'mkdir', '/tmp/vscode-ah-fwd-t']);
     const link = docker(['exec', '-e', 'VSCODE_ESM_ENTRYPOINT=', inherited, 'ln', '-s', '/nonexistent', '/tmp/vscode-ah-fwd-t']);
     const enough = (lines) => lines.filter((line) => line.seen).length >= 2;
@@ -731,7 +736,7 @@ async function checkWatchEndsAgentHost(lang) {
       lang,
       AGENT_HOST_ITEM,
       pass,
-      `planted ${planted}; after 2s agent host, same text in another entry, extension host alive: ${alive} (want 011), agent host next to a watch with the entry: ${inheritedAlive} (want 0); first status lines "not seen" ${gaps.map((gap) => gap.toFixed(1)).join('/')}s apart (want 4+) ${quiet}; after a channel folder "seen" and stays ${sticky}, a dangling link "seen" ${linkSeen}; failing grep planted ${failingPlant.out || failingPlant.code}, used ${grepUsed}; running main/failing/inherited ${running.join('/')}`,
+      `planted ${planted}; after 2s agent host, same text in another entry, extension host alive: ${alive} (want 011), agent host next to a watch with the entry: ${inheritedAlive} (want 0); status lines "not seen", the first ${firstAt.toFixed(1)}s after the start (want under 4), then ${gaps.map((gap) => gap.toFixed(1)).join('/')}s apart (want 4-10) ${quiet}; after a channel folder "seen" and stays ${sticky}, a dangling link "seen" ${linkSeen}; failing grep planted ${failingPlant.out || failingPlant.code}, used ${grepUsed}; running main/failing/inherited ${running.join('/')}`,
     );
   } finally {
     for (const id of ids) removeContainer(id);
