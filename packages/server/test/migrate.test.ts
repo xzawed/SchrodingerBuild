@@ -24,6 +24,7 @@ describe('migrate', () => {
       '006_session_epoch.sql',
       '007_build_token_epoch.sql',
       '008_build_token_purpose.sql',
+      '009_deploy_credentials.sql',
     ];
     expect(await migrate(db.pool)).toEqual(all);
     expect(await migrate(db.pool)).toEqual([]);
@@ -177,6 +178,60 @@ describe('migrate', () => {
     await insertLink('invite');
     const { rows: links } = await db.pool.query('SELECT attempts FROM account_links WHERE user_id = $1', [userId]);
     expect(links).toEqual([{ attempts: 0 }]);
+  });
+
+  test('009 adds deploy_credentials', async () => {
+    db = await createTestDb();
+    const { rows: cols } = await db.pool.query<{ column_name: string; data_type: string; is_nullable: string }>(
+      `SELECT column_name, data_type, is_nullable FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'deploy_credentials' ORDER BY ordinal_position`,
+    );
+    const timestamp = 'timestamp with time zone';
+    expect(cols).toEqual([
+      { column_name: 'id', data_type: 'uuid', is_nullable: 'NO' },
+      { column_name: 'project_id', data_type: 'uuid', is_nullable: 'NO' },
+      { column_name: 'label', data_type: 'text', is_nullable: 'NO' },
+      { column_name: 'secret_hash', data_type: 'bytea', is_nullable: 'NO' },
+      { column_name: 'created_by', data_type: 'uuid', is_nullable: 'NO' },
+      { column_name: 'created_at', data_type: timestamp, is_nullable: 'NO' },
+      { column_name: 'expires_at', data_type: timestamp, is_nullable: 'NO' },
+      { column_name: 'last_used_at', data_type: timestamp, is_nullable: 'YES' },
+      { column_name: 'revoked_at', data_type: timestamp, is_nullable: 'YES' },
+      { column_name: 'revoke_reason', data_type: 'text', is_nullable: 'YES' },
+    ]);
+
+    const userId = randomUUID();
+    const projectId = randomUUID();
+    await db.pool.query(
+      "INSERT INTO users (id, email, password_hash, totp_secret_enc, role) VALUES ($1, 'a@example.com', 'x', $2, 'admin')",
+      [userId, randomBytes(8)],
+    );
+    await db.pool.query('INSERT INTO projects (id, name) VALUES ($1, $2)', [projectId, 'game']);
+    const insert = (o: { hash?: Buffer; by?: string; label?: string; revokedAt?: string | null; reason?: string | null } = {}) =>
+      db!.pool.query(
+        `INSERT INTO deploy_credentials (id, project_id, label, secret_hash, created_by, expires_at, revoked_at, revoke_reason)
+         VALUES ($1, $2, $3, $4, $5, now() + interval '1 day', $6, $7)`,
+        [randomUUID(), projectId, o.label ?? 'app', o.hash ?? randomBytes(32), o.by ?? userId, o.revokedAt ?? null, o.reason ?? null],
+      );
+    const hash = randomBytes(32);
+    await insert({ hash });
+    await expect(insert({ hash })).rejects.toMatchObject({ code: '23505' });
+    await expect(insert({ by: randomUUID() })).rejects.toMatchObject({ code: '23503' });
+    const at = new Date().toISOString();
+    await expect(insert({ revokedAt: at, reason: 'bogus' })).rejects.toMatchObject({ code: '23514' });
+    await expect(insert({ revokedAt: at })).rejects.toMatchObject({ code: '23514' });
+    await expect(insert({ reason: 'admin' })).rejects.toMatchObject({ code: '23514' });
+    for (const label of ['', 'a@b', '-a', 'a\nb', 'a\n', 'a'.repeat(65)]) {
+      await expect(insert({ label })).rejects.toMatchObject({ code: '23514' });
+    }
+    await insert({ revokedAt: at, reason: 'admin' });
+    await insert({ revokedAt: at, reason: 'creator_disabled', label: 'a'.repeat(64) });
+
+    // The creator outlives the credentials: a delete never drops them without a trace.
+    await expect(db.pool.query('DELETE FROM users WHERE id = $1', [userId])).rejects.toMatchObject({ code: '23503' });
+    await db.pool.query('DELETE FROM projects WHERE id = $1', [projectId]);
+    expect((await db.pool.query('SELECT 1 FROM deploy_credentials')).rows).toHaveLength(0);
+    await db.pool.query('DELETE FROM users WHERE id = $1', [userId]);
   });
 
   test('only one active data key per project is allowed', async () => {
