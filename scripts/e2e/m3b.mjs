@@ -587,9 +587,10 @@ async function agentHostWatch(o) {
   const lines = createInterface({ input: sampler.stdout });
   // The container goes away in the middle of a line.
   lines.on('line', (line) => {
-    const end = /^end (\d+)$/.exec(line);
+    // All 13 digits: a time cut short would be an earlier one, and pass (Cursor Bugbot on PR #322).
+    const end = /^end (\d{13})$/.exec(line);
     if (end !== null) endedAt = Number(end[1]);
-    else if (!/^sample( \d+){4}$/.test(line)) return;
+    else if (!/^sample \d{13}( \d+){3}$/.test(line)) return;
     record(line);
   });
   say('recording');
