@@ -12,7 +12,7 @@
 루트 키 (환경 변수 또는 파일, 32바이트)
   ├ 마스터 키 (DB에 루트 키로 래핑, 서버 밖으로 나가지 않음)
   │    ├ 프로젝트 데이터 키 (DB에 마스터 키로 래핑, 멤버 API·편집 세션·빌드 토큰 교환으로만 평문 반환)
-  │    │    └ 결과물 키 (데이터 키에서 HKDF로 파생, 저장하지 않음, 실행 토큰 교환으로만 반환)
+  │    │    └ 결과물 키 (데이터 키에서 HKDF로 파생, 저장하지 않음, 실행 토큰과 배포 자격 증명의 교환으로만 반환)
   │    └ 프로젝트 이름 키 (DB에 마스터 키로 래핑, 데이터 키를 돌려도 그대로, 편집 세션·빌드 토큰 교환으로만 평문 반환)
   ├ OTP 비밀·초대/재등록 중인 대기 OTP 비밀 (루트 키로 직접 봉인)
   └ 액세스 토큰 서명 키 (HKDF로 파생)
@@ -53,14 +53,15 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | 401 | `BUILD_TOKEN_INVALID` / `BUILD_TOKEN_EXPIRED` / `BUILD_TOKEN_USED` | 빌드 토큰 교환 실패 |
 | 401 | `REAUTH_REQUIRED` | 편집 세션 발급에 쓴 액세스 토큰이 비밀번호+OTP 로그인 직후가 아님 |
 | 401 | `EDIT_SESSION_INVALID` / `EDIT_SESSION_USER_DISABLED` / `EDIT_SESSION_NOT_MEMBER` / `EDIT_SESSION_REVOKED` / `EDIT_SESSION_EXPIRED` | 편집 세션 토큰 검증 실패. 아래 편집 세션 참고 |
+| 401 | `DEPLOY_CREDENTIAL_INVALID` / `DEPLOY_CREDENTIAL_REVOKED` / `DEPLOY_CREDENTIAL_EXPIRED` | 배포 자격 증명 검증 실패. 아래 배포 자격 증명 참고 |
 | 403 | `FORBIDDEN` | 관리자가 아니거나, 프로젝트 멤버가 아님 |
-| 404 | `NOT_FOUND` | 사용자·프로젝트·멤버·키 버전이 없음. 라우트 자체가 없거나 메서드가 맞지 않아도 같은 코드 |
-| 409 | `EMAIL_TAKEN` / `PROJECT_EXISTS` / `USER_DISABLED` / `USE_REINVITE` / `REKEY_STALE` / `REKEY_IN_PROGRESS` / `REKEY_LEASE_REQUIRED` / `KEY_ACTIVE` | 충돌. `USE_REINVITE`는 반대쪽 자격 증명이 없어 OTP·비밀번호 초기화를 할 수 없을 때. 재암호화 점유는 아래 편집 세션 참고 |
+| 404 | `NOT_FOUND` | 사용자·프로젝트·멤버·키 버전·배포 자격 증명이 없음. 라우트 자체가 없거나 메서드가 맞지 않아도 같은 코드 |
+| 409 | `EMAIL_TAKEN` / `PROJECT_EXISTS` / `USER_DISABLED` / `USE_REINVITE` / `REKEY_STALE` / `REKEY_IN_PROGRESS` / `REKEY_LEASE_REQUIRED` / `KEY_ACTIVE` / `DEPLOY_CREDENTIAL_LIMIT` | 충돌. `USE_REINVITE`는 반대쪽 자격 증명이 없어 OTP·비밀번호 초기화를 할 수 없을 때. 재암호화 점유는 아래 편집 세션 참고 |
 | 410 | `KEY_DESTROYED` | 요청한 데이터 키 버전이 파기됨 |
 | 413 / 415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | Fastify가 거부한 바디. 예: `application/xml` |
 | 429 | `RATE_LIMITED` | 아래 한도. 링크 페이지는 JSON 대신 HTML |
 
-한도는 편집 세션 라우트를 빼고 IP마다 센다. `TRUST_PROXY`가 틀리면 한 프록시 뒤의 전원이 한 버킷을 쓴다. 아래 라우트 외(관리자, 프로젝트, `/me`, `/healthz`)에는 한도가 없다.
+한도는 편집 세션과 배포 자격 증명 라우트를 빼고 IP마다 센다. `TRUST_PROXY`가 틀리면 한 프록시 뒤의 전원이 한 버킷을 쓴다. 아래 라우트 외(관리자, 프로젝트, `/me`, `/healthz`)에는 한도가 없다.
 
 | 라우트 | 분당 기본 한도 | 변수 | 버킷 |
 |---|---|---|---|
@@ -70,10 +71,13 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `/edit-sessions/current/...` (유효한 토큰) | 10 | `EDIT_SESSION_RATE_LIMIT_PER_MIN` | 라우트별, 편집 세션마다. 토큰을 검증한 뒤 센다 |
 | `/edit-sessions/current/...` (모르는 토큰·헤더 없음) | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 라우트 전체가 하나, IP마다. 감사 기록 전에 센다 |
 | `/edit-sessions/current/...` (폐기·만료·비활성 사용자·멤버 제외 토큰) | 10 | `EDIT_SESSION_RATE_LIMIT_PER_MIN` | 라우트 전체가 하나, 토큰마다. 감사 기록 전에 센다 |
+| `/deploy-credentials/current...` (유효한 자격 증명) | 60 | `DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN` | 라우트별, 자격 증명마다. 검증한 뒤 센다 |
+| `/deploy-credentials/current...` (모르는 비밀·헤더 없음) | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 두 라우트가 하나, IP마다. 감사 기록 전에 센다 |
+| `/deploy-credentials/current...` (폐기·만료된 자격 증명) | 60 | `DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN` | 두 라우트가 하나, 자격 증명마다. 감사 기록 전에 센다 |
 
-경로의 UUID는 소문자로 바꾼 뒤 비교한다. 추가 필드를 거부하는 본문은 `z.strictObject`로 선언된 것이다. `POST /admin/users`와 편집 세션 발급 `POST /projects/:id/edit-sessions`(바디 `{ "cloneId" }`)가 그렇다. `POST /admin/users`에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
+경로의 UUID는 소문자로 바꾼 뒤 비교한다. 추가 필드를 거부하는 본문은 `z.strictObject`로 선언된 것이다. `POST /admin/users`, 편집 세션 발급 `POST /projects/:id/edit-sessions`(바디 `{ "cloneId" }`), 배포 자격 증명 만들기 `POST /admin/projects/:id/deploy-credentials`가 그렇다. `POST /admin/users`에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
 
-키·빌드 토큰·초대 URL·초기화 URL 응답에는 `Cache-Control: no-store`가 붙는다.
+키·빌드 토큰·배포 자격 증명·초대 URL·초기화 URL 응답에는 `Cache-Control: no-store`가 붙는다.
 
 ## 인증
 
@@ -161,6 +165,22 @@ curl -sS http://127.0.0.1:8080/projects \
   -H "authorization: Bearer $ACCESS"
 ```
 
+## 배포 자격 증명
+
+사람의 로그인 없이 봉인 파일을 여는 기계용 비밀이다. 프로젝트 하나의 결과물 키만 받을 수 있고, 데이터 키와 이름 키는 받을 수 없다. 관리자가 만들고 폐기한다(아래 관리자 API). 비밀은 `sbdc_` + 랜덤 32바이트의 base64url(43자)이고, 만들 때 한 번만 보인다. DB에는 SHA-256만 있다. 만료는 필수이고 늘릴 수 없다.
+
+아래 두 라우트는 `Authorization: Bearer <비밀>`로 부르고 바디를 읽지 않는다.
+
+| 메서드 | 경로 | 성공 |
+|---|---|---|
+| `POST` | `/deploy-credentials/current/redeem` | `{ projectId, purpose: "run", artifactKeys: [{ version, key, status }], expiresAt, expiresInSec }`, `no-store`. `active`와 `readonly` 판을 모두 주고 파기된 판은 빠진다. `lastUsedAt`을 고친다 |
+| `GET` | `/deploy-credentials/current` | `{ projectId, expiresAt, expiresInSec }`. `lastUsedAt`을 고치지 않는다 |
+
+- 검증 순서와 코드: 모르는 비밀·헤더 없음 `DEPLOY_CREDENTIAL_INVALID` → 폐기됨 `DEPLOY_CREDENTIAL_REVOKED` → 만료 `DEPLOY_CREDENTIAL_EXPIRED`. 모두 401이다.
+- 교환은 키를 읽은 뒤에 한 번 더 확인한다. 진행 중인 폐기는 끝나기를 기다렸다가 거부한다. 그 뒤에 커밋된 폐기는 다음 상태 확인에서 드러난다.
+- 데이터 키를 돌려도 자격 증명은 그대로이고, 다음 교환이 새 판을 더해 준다. 폐기해도 이미 나간 결과물 키는 무효가 되지 않는다.
+- 감사: 만들기 `deploy_credential.create`(`{ credentialId, label, expiresAt }`), 폐기 `deploy_credential.revoke`(`{ credentialId, label, reason }`), 교환 `deploy_credential.redeem`(ok `{ credentialId, versions }`, denied `{ credentialId?, reason }`), 상태 확인의 거부 `deploy_credential.status`(`{ credentialId?, reason }`). `reason`은 `invalid`, `revoked`, `expired`이고, 교환과 상태 확인에는 `userId`가 없다. 성공한 상태 확인은 남기지 않는다.
+
 ## 관리자 API
 
 모두 관리자 액세스 토큰이 필요하다. 사용자 상태 `state`는 `disabled` > `pending`(비밀번호 또는 OTP가 비어 있음) > `locked` > `active` 순이다. 해제 창이 열려 있으면 `lockedAt`이 남아 있어도 `state`는 `active`다. 경로의 사용자·프로젝트가 없으면 `404 NOT_FOUND`다.
@@ -183,6 +203,9 @@ curl -sS http://127.0.0.1:8080/projects \
 | `DELETE` | `/admin/projects/:id/members/:userId` | `{ newVersion }`. 빠지면서 데이터 키가 돈다. 멤버가 아니면 404 |
 | `POST` | `/admin/projects/:id/keys/rotate` | `{ version }` |
 | `POST` | `/admin/projects/:id/keys/:version/destroy` | `204`. `active`는 `409 KEY_ACTIVE`. 이미 파기된 버전도 204(래핑을 지우고 `destroyed`로 둔다) |
+| `POST` | `/admin/projects/:id/deploy-credentials` | `201 { id, label, secret, expiresAt }`, `no-store`. 바디 `{ "label", "expiresInDays"? }`(추가 필드 거부). `label`은 영문자·숫자로 시작하는 1–64자(`A-Z a-z 0-9 . _ -`), `expiresInDays`는 1–365의 정수이고 기본 90이다. 한 프로젝트에 살아 있는 것이 20개면 `409 DEPLOY_CREDENTIAL_LIMIT` |
+| `GET` | `/admin/projects/:id/deploy-credentials` | `{ id, label, createdBy, createdAt, expiresAt, lastUsedAt, revokedAt, revokeReason }[]`(최신순). 폐기·만료된 것도 보인다. 비밀과 해시는 없다 |
+| `POST` | `/admin/projects/:id/deploy-credentials/:credentialId/revoke` | `204`. 이미 폐기됐어도 204이고 처음 시각과 이유는 그대로다. 다른 프로젝트의 것이면 404 |
 | `POST` | `/admin/master-key/rotate` | `{ rewrapped }` — 다시 감싼 데이터 키 수. 이름 키도 다시 감싸지만 이 수에는 들어가지 않고, 감사 `master_key.rotate`의 `detail.nameKeysRewrapped`에 남는다 |
 | `POST` | `/admin/root-key/rewrap` | `{ rewrapped, resealed, resealedPending }` — 다시 감싼 마스터 키, 다시 봉인한 OTP 비밀, 다시 봉인한 대기 OTP 비밀 수 |
 | `GET` | `/admin/audit` | 쿼리 `limit`(1–1000, 기본 100), `since`(오프셋이 있는 ISO-8601, 그 시각 이후 포함). 최신순. 항목은 `{ id, at, userId?, projectId?, action, result, ip?, client?, detail }` |

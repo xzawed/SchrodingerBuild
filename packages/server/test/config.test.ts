@@ -36,6 +36,7 @@ describe('loadConfig', () => {
       editSessionTtlSec: 86400,
       editSessionLoginMaxAgeSec: 300,
       editSessionRateLimitPerMin: 10,
+      deployCredentialRateLimitPerMin: 60,
       rekeyLeaseSec: 1800,
     });
   });
@@ -45,6 +46,12 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...ENV, REKEY_LEASE_SEC: '86400' }).rekeyLeaseSec).toBe(86400);
     for (const REKEY_LEASE_SEC of ['0', '-1', 'abc', '', '86401']) {
       expect(() => loadConfig({ ...ENV, REKEY_LEASE_SEC })).toThrow(/REKEY_LEASE_SEC/);
+    }
+  });
+
+  test('DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN refuses anything but a positive integer', () => {
+    for (const v of ['0', '-1', 'abc', '']) {
+      expect(() => loadConfig({ ...ENV, DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN: v })).toThrow(/DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN/);
     }
   });
 
@@ -98,6 +105,7 @@ describe('loadConfig', () => {
       EDIT_SESSION_TTL_SEC: '7200',
       EDIT_SESSION_LOGIN_MAX_AGE_SEC: '120',
       EDIT_SESSION_RATE_LIMIT_PER_MIN: '20',
+      DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN: '40',
       REKEY_LEASE_SEC: '600',
     });
     expect(config).toEqual({
@@ -124,6 +132,7 @@ describe('loadConfig', () => {
       editSessionTtlSec: 7200,
       editSessionLoginMaxAgeSec: 120,
       editSessionRateLimitPerMin: 20,
+      deployCredentialRateLimitPerMin: 40,
       rekeyLeaseSec: 600,
     });
   });
