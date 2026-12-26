@@ -88,14 +88,14 @@ describe('DeployCredentialService', () => {
     return rows[0]!;
   }
 
-  async function waitForLockWait(fragment: string): Promise<void> {
+  async function waitForLockWait(fragment: string, backends = 1): Promise<void> {
     for (let i = 0; ; i++) {
       const { rows } = await db.pool.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM pg_stat_activity
           WHERE datname = current_database() AND wait_event_type = 'Lock' AND position($1 in query) > 0`,
         [fragment],
       );
-      if (rows[0]!.n > 0) return;
+      if (rows[0]!.n >= backends) return;
       if (i > 500) throw new Error(`no backend waited on a lock running: ${fragment}`);
       await new Promise((r) => setTimeout(r, 10));
     }
@@ -203,7 +203,20 @@ describe('DeployCredentialService', () => {
 
   test('two creates racing for the last place make exactly one', async () => {
     await insertLive(19);
-    const results = await Promise.allSettled([make('a'), make('b')]);
+    // Held until both creates wait. Without the projects row lock they would both have counted 19 by then,
+    // and wait only in the insert's foreign-key check.
+    const hold = await db.pool.connect();
+    let pending: Promise<PromiseSettledResult<unknown>[]>;
+    try {
+      await hold.query('BEGIN');
+      await hold.query('SELECT 1 FROM projects WHERE id = $1 FOR UPDATE', [projectId]);
+      pending = Promise.allSettled([make('a'), make('b')]);
+      await waitForLockWait('', 2);
+    } finally {
+      await hold.query('ROLLBACK');
+      hold.release();
+    }
+    const results = await pending;
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
     expect(refused.reason).toBeInstanceOf(DeployCredentialLimitError);
