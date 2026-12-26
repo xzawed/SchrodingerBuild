@@ -522,6 +522,18 @@ describe('runHelper unseal mode', () => {
 });
 
 describe('runHelper deadlines', () => {
+  // The command pings while the helper works. Without it, a slow disk lets the short deadline pass before
+  // 'ready', and the test fails for the wrong reason. `then` runs before the pings stop.
+  async function readyWhilePinged(h: ReturnType<typeof start>, then?: () => Promise<void>): Promise<void> {
+    const timer = setInterval(() => h.stdin.write('ping\n'), 50);
+    try {
+      await h.next('ready');
+      await then?.();
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
   test('a missing ping for the deadline ends the helper with exit 1 in every phase', async () => {
     // Before the frame.
     const idle = start(await helperPaths(), { frameDeadlineMs: 100 });
@@ -536,34 +548,34 @@ describe('runHelper deadlines', () => {
     expect(stuck.events).toEqual([{ event: 'error', code: 'PING_TIMEOUT' }]);
 
     // Built and waiting for seal.
-    const waiting = await buildCase({ pingDeadlineSec: 0.2 });
+    const waiting = await buildCase({ pingDeadlineSec: 0.5 });
     const built = start(waiting.paths);
     built.stdin.write(encodeFrame(waiting.frame));
-    await built.next('ready');
+    await readyWhilePinged(built);
     expect(await built.exit).toBe(1);
     expect(built.events.at(-1)).toEqual({ event: 'error', code: 'PING_TIMEOUT' });
     expect(await readdir(waiting.paths.sealed)).toEqual([]);
 
     // Unsealed and waiting for release.
-    const unsealed = await unsealCase({ pingDeadlineSec: 0.2 });
+    const unsealed = await unsealCase({ pingDeadlineSec: 0.5 });
     const app = start(unsealed.paths);
     app.stdin.write(encodeFrame(unsealed.frame));
-    await app.next('ready');
+    await readyWhilePinged(app);
     expect(await app.exit).toBe(1);
     expect(app.events.at(-1)).toEqual({ event: 'error', code: 'PING_TIMEOUT' });
 
     // Test mode, decrypted and waiting for export.
-    const tested = await testCase({ pingDeadlineSec: 0.2 });
+    const tested = await testCase({ pingDeadlineSec: 0.5 });
     const idleTest = start(tested.paths);
     idleTest.stdin.write(encodeFrame(tested.frame));
-    await idleTest.next('ready');
+    await readyWhilePinged(idleTest);
     expect(await idleTest.exit).toBe(1);
     expect(idleTest.events.at(-1)).toEqual({ event: 'error', code: 'PING_TIMEOUT' });
     expect(await readdir(tested.paths.reports)).toEqual([]);
 
     // Test mode, exporting, with the write held before its first file: the partial folder exists
     // when the deadline passes, and is gone after it.
-    const exporting = await testCase({ pingDeadlineSec: 0.2 });
+    const exporting = await testCase({ pingDeadlineSec: 0.5 });
     let reached!: () => void;
     const atWrite = new Promise<void>((r) => (reached = r));
     const heldWrite = start(exporting.paths, {
@@ -573,9 +585,8 @@ describe('runHelper deadlines', () => {
       },
     });
     heldWrite.stdin.write(encodeFrame(exporting.frame));
-    await heldWrite.next('ready');
-    await testOutput(exporting.paths);
-    // A fresh deadline, so the export arrives before it however long writing the output took.
+    await readyWhilePinged(heldWrite, () => testOutput(exporting.paths));
+    // A fresh deadline, so the export arrives before it.
     heldWrite.stdin.write(`ping\nexport strict ${REPORTS}\n`);
     await atWrite;
     expect(await readdir(exporting.paths.reports)).toEqual([PARTIAL]);
@@ -585,10 +596,10 @@ describe('runHelper deadlines', () => {
   });
 
   test('each ping extends the deadline', async () => {
-    const { paths, frame } = await buildCase({ pingDeadlineSec: 0.3 });
+    const { paths, frame } = await buildCase({ pingDeadlineSec: 0.5 });
     const h = start(paths);
     h.stdin.write(encodeFrame(frame));
-    await h.next('ready');
+    await readyWhilePinged(h);
     let exited = false;
     void h.exit.then(() => (exited = true));
 
