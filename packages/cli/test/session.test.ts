@@ -114,6 +114,7 @@ class FakeServer {
 const answers = (...lines: string[]): Prompter => ({
   line: async () => lines.shift()!,
   secret: async () => lines.shift()!,
+  close: () => undefined,
 });
 
 let stopMonitor: (() => void) | undefined;
@@ -284,6 +285,23 @@ describe('terminalPrompter', () => {
     expect(await answer).toBe('pä€');
     expect(input.setRawMode.mock.calls).toEqual([[true], [false]]);
     expect(shown).toBe('Password: \n');
+  });
+
+  test('close destroys a pipe, pauses a terminal, and a later question on a closed pipe is refused', async () => {
+    const output = new PassThrough() as unknown as NodeJS.WriteStream;
+    const pipe = new PassThrough();
+    const piped = terminalPrompter(pipe as unknown as NodeJS.ReadStream, output);
+    pipe.write('one\ntwo\n');
+    expect(await piped.line('A: ')).toBe('one');
+    piped.close();
+    expect(pipe.destroyed).toBe(true);
+    await expect(piped.line('B: ')).rejects.toThrow('input ended');
+
+    const tty = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: () => undefined });
+    tty.resume();
+    terminalPrompter(tty as unknown as NodeJS.ReadStream, output).close();
+    expect(tty.isPaused()).toBe(true);
+    expect(tty.destroyed).toBe(false);
   });
 
   test('a non-TTY prompter reads email, password and OTP lines', async () => {

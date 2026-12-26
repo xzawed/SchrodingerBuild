@@ -77,6 +77,11 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(`${__SBUILD_VERSION__}\n`);
     return EXIT.OK;
   }
+  // Until the run knows what to do with it (M14 Task 7): ignoring the option would ask for a login.
+  if (command.kind === 'run' && command.credential !== undefined) {
+    process.stderr.write('sbuild: --credential-file과 --credential-stdin은 아직 쓸 수 없습니다\n');
+    return EXIT.USAGE;
+  }
   const deps = realDeps();
   if (command.kind === 'build') {
     return buildCommand({ cwd: process.cwd(), target: command.target, outDir: command.outDir, rebuildEnv: command.rebuildEnv }, deps);

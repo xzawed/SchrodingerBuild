@@ -17,6 +17,9 @@ export const USAGE = `사용법:
              [--env-file <파일>] [--network <이름>] [-v <볼륨>:<경로>] [--rebuild-env] [-- <인자>…]
   sbuild --version`;
 
+/** Where `sbuild run` takes a deploy credential from (M14); undefined means it logs in. */
+export type CredentialSource = { kind: 'file'; path: string } | { kind: 'stdin' };
+
 export type Command =
   | { kind: 'version' }
   | { kind: 'build'; target: string | undefined; outDir: string; rebuildEnv: boolean }
@@ -32,6 +35,7 @@ export type Command =
       dataVolumes: { source: string; target: string }[];
       args: string[];
       rebuildEnv: boolean;
+      credential: CredentialSource | undefined;
     };
 
 const DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
@@ -164,8 +168,13 @@ function parseRun(argv: string[]): Command {
     dataVolumes: [],
     args: [],
     rebuildEnv: false,
+    credential: undefined,
   };
-  const withValue = new Set(['-p', '--publish', '-e', '--env', '--env-file', '--network', '-v', '--volume', '--server']);
+  const setCredential = (source: CredentialSource) => {
+    if (out.credential !== undefined) throw new UsageError('--credential-file과 --credential-stdin은 하나만, 한 번만 줄 수 있습니다');
+    out.credential = source;
+  };
+  const withValue = new Set(['-p', '--publish', '-e', '--env', '--env-file', '--network', '-v', '--volume', '--server', '--credential-file']);
   for (const o of options(argv, withValue)) {
     if (o.rest !== undefined) {
       out.args = o.rest;
@@ -187,6 +196,11 @@ function parseRun(argv: string[]): Command {
       out.dataVolumes.push(parseVolume(o.value!));
     } else if (o.flag === '--server') {
       out.server = o.value!;
+    } else if (o.flag === '--credential-file') {
+      if (o.value === '') throw new UsageError('--credential-file에 값이 없습니다');
+      setCredential({ kind: 'file', path: o.value! });
+    } else if (o.flag === '--credential-stdin') {
+      setCredential({ kind: 'stdin' });
     } else if (o.flag === '--rebuild-env') {
       out.rebuildEnv = true;
     } else {
