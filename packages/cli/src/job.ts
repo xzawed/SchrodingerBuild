@@ -39,12 +39,21 @@ export function watchOutput(streams: NodeJS.WritableStream[]): () => boolean {
   return () => failed;
 }
 
+/** Ctrl+C, and SIGTERM (a service manager stopping the unit), as the same interrupt. Windows never sends SIGTERM. */
+export function signalInterrupts(process: Pick<NodeJS.EventEmitter, 'on'>): CommandDeps['interrupts'] {
+  return {
+    on: (cb) => {
+      for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, cb);
+    },
+  };
+}
+
 export const EXIT = { OK: 0, FAILED: 1, USAGE: 2, SESSION_ENDED: 3, INTERRUPTED: 130 } as const;
 
-/** Why a job stopped before its end: Ctrl+C, or the login session ended. */
+/** Why a job stopped before its end: Ctrl+C or SIGTERM, the login or the credential ended, or its output closed. */
 export class Cancelled extends Error {
   constructor(
-    readonly why: 'interrupt' | 'session',
+    readonly why: 'interrupt' | 'session' | 'output',
     readonly reason?: EndReason,
   ) {
     super(why);
@@ -198,7 +207,7 @@ export class Job {
     return until(promise, this.signal);
   }
 
-  cancel(why: 'interrupt' | 'session', reason?: EndReason): void {
+  cancel(why: Cancelled['why'], reason?: EndReason): void {
     if (this.signal.aborted) return;
     this.#controller.abort(new Cancelled(why, reason));
     // The guards are told to stop; a ping would only keep them waiting for the grace.
@@ -324,7 +333,7 @@ export class Job {
     if (this.#finished || this.signal.aborted) return;
     this.#interrupts = 1;
     this.#deps.stderr.write('\n출력을 받는 쪽이 닫혀 멈춥니다. 정리하는 중입니다(Ctrl+C를 누르면 바로 끝냅니다).\n');
-    this.cancel('interrupt');
+    this.cancel('output');
   }
 
   #interrupt(): void {

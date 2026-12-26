@@ -1,25 +1,27 @@
 import { open, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { BUNDLE_HEADER_LENGTH, parseBundleHeader } from '@sbuild/crypto';
-import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
+import { type KeyVersion, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { isCommandArg, isEnvKey, isEnvValue, isMountPath, LIMITS } from '@sbuild/targets';
-import { UsageError } from './args.js';
-import { assertBinds, failure, loginForJob, redeemedKeys } from './build-command.js';
+import { UsageError, type CredentialSource } from './args.js';
+import { assertBinds, failure, loginForJob, reportFailure } from './build-command.js';
 import { sweep } from './cleanup.js';
+import { readCredentialFile, readCredentialStdin } from './credential.js';
 import { appRunArgs, DEFAULT_PORT_BIND, helperRunArgs, type GuardMount } from './docker-args.js';
 import { encodeFrame, isBundleName, isRunManifest, type RunManifest } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { AppNotStarted, EXIT, Job, type CommandDeps } from './job.js';
-import { sessionEnded } from './messages.js';
+import { appExited, credentialEnded, sessionEnded } from './messages.js';
 import { findClone } from './repo.js';
-import { CliSession, monitorSession } from './session.js';
+import { CredentialAccess, expiryWarner, LoginAccess, type RunAccess } from './run-access.js';
+import { credentialAppExit, credentialFailure } from './run-exit.js';
+import { monitorSession } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
 
 const DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const MIB = 1024 * 1024;
 /** How long to wait for the app container to be running before the helper lets the volume go. */
 const APP_START_WAIT_MS = 60_000;
-
 
 export interface RunParams {
   bundlePath: string;
@@ -31,6 +33,8 @@ export interface RunParams {
   dataVolumes: { source: string; target: string }[];
   args: string[];
   rebuildEnv: boolean;
+  /** A deploy credential instead of a login (M14). It also decides the exit codes. */
+  credential?: CredentialSource;
 }
 
 interface RunContext {
@@ -39,7 +43,6 @@ interface RunContext {
   guard: GuardMount;
   helperImage: string;
   seccompProfile: string;
-  client: ServerClient;
   /** The tmpfs size: the unsealed files must fit. */
   volumeBytes: number;
 }
@@ -73,9 +76,28 @@ async function chooseServer(p: RunParams, projectId: string): Promise<string> {
   throw new UsageError('서버 주소가 필요합니다. --server나 SBUILD_SERVER로 주거나, 이 프로젝트의 클론 안에서 실행하세요');
 }
 
+/** Reads the credential and asks the server about it. Both end at the first Ctrl+C: there is no session to log out. */
+async function openCredential(source: CredentialSource, cwd: string, client: ServerClient, projectId: string, deps: CommandDeps, job: Job): Promise<RunAccess> {
+  const host = { platform: process.platform, uid: process.getuid?.(), credentialsDirectory: process.env.CREDENTIALS_DIRECTORY };
+  const secret = await job.until(
+    source.kind === 'file' ? readCredentialFile(resolve(cwd, source.path), host) : readCredentialStdin(deps.prompter, job.signal),
+  );
+  return job.until(CredentialAccess.open(client, secret, projectId, () => deps.clock.now()));
+}
+
 export async function runCommand(p: RunParams, deps: CommandDeps): Promise<number> {
+  const failed = (err: unknown): number => {
+    if (p.credential === undefined) return failure(err, deps);
+    reportFailure(err, deps);
+    return credentialFailure(err);
+  };
+  const appEnded = (code: number): number => {
+    if (p.credential === undefined) return code;
+    if (code !== 0) deps.stderr.write(`${appExited(code)}\n`);
+    return credentialAppExit(code);
+  };
   let job: Job;
-  let session: CliSession;
+  let access: RunAccess;
   let ctx: RunContext;
   try {
     for (const v of p.dataVolumes) {
@@ -97,48 +119,69 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
     await assertBinds([dirname(bundlePath)], guard);
     const client = deps.client(server);
     const volumeBytes = Math.max(64 * MIB, 2 * header.size);
-    ctx = { bundlePath, projectId: header.projectId, guard, helperImage: await deps.helperImage(), seccompProfile: deps.seccompProfile(), client, volumeBytes };
+    ctx = { bundlePath, projectId: header.projectId, guard, helperImage: await deps.helperImage(), seccompProfile: deps.seccompProfile(), volumeBytes };
     job = new Job(deps, header.projectId);
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, header.projectId, job.ids.createdAtSec));
-    session = await loginForJob(client, deps, job);
+    access =
+      p.credential === undefined
+        ? new LoginAccess(client, await loginForJob(client, deps, job))
+        : await openCredential(p.credential, p.cwd, client, header.projectId, deps, job);
   } catch (err) {
-    return failure(err, deps);
+    return failed(err);
   }
   let monitor: SessionMonitor<SessionStatus> | undefined;
   let forced = false;
+  // Set once the app has ended by itself: from then on nothing that stops the job changes the code.
+  let own: number | undefined;
   try {
+    const isLogin = access.kind === 'login';
     monitor = monitorSession(
-      session,
+      access,
       (reason) => {
-        deps.stderr.write(`${sessionEnded(reason)}\n`);
+        deps.stderr.write(`${isLogin ? sessionEnded(reason) : credentialEnded(reason)}\n`);
         job.cancel('session', reason);
       },
       deps.clock,
+      access.classify,
+      isLogin ? undefined : expiryWarner(() => deps.clock.now(), (text) => deps.stderr.write(text)),
     );
-    const done = runApp(p, deps, job, session, ctx);
+    const done = runApp(p, deps, job, access, ctx, (code) => (own = appEnded(code)));
     done.catch(() => undefined);
     return await Promise.race([
-      done.catch((err: unknown) => failure(err, deps)),
+      done.catch(failed),
       job.forced.then(() => {
         forced = true;
-        return EXIT.INTERRUPTED;
+        if (p.credential === undefined) return EXIT.INTERRUPTED;
+        return own ?? credentialFailure(job.signal.reason);
       }),
     ]);
   } finally {
     monitor?.stop();
-    if (forced) void session.logout();
-    else await session.logout();
+    if (forced) void access.close();
+    else await access.close();
   }
 }
 
-async function runApp(p: RunParams, deps: CommandDeps, job: Job, session: CliSession, ctx: RunContext): Promise<number> {
+/** The artifact keys. Ones that arrive after the job stopped are zeroed: nothing will use them. */
+async function redeemKeys(job: Job, access: RunAccess, projectId: string): Promise<KeyVersion[]> {
+  const redeeming = access.artifactKeys(projectId, job.signal);
+  try {
+    return await job.until(redeeming);
+  } catch (err) {
+    void redeeming.then(
+      (keys) => keys.forEach((k) => k.key.fill(0)),
+      () => undefined,
+    );
+    throw err;
+  }
+}
+
+async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAccess, ctx: RunContext, ended: (code: number) => number): Promise<number> {
   const keyBuffers: Buffer[] = [];
   try {
-    const issued = await job.until(ctx.client.issueBuildToken(session.accessToken, ctx.projectId, 'run'));
-    const redeemed = await job.until(ctx.client.redeemBuildToken(issued.token));
-    keyBuffers.push(...redeemedKeys(redeemed));
-    if (redeemed.purpose !== 'run') throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
+    const artifactKeys = await redeemKeys(job, access, ctx.projectId);
+    keyBuffers.push(...artifactKeys.map((k) => k.key));
 
     const volume = await job.createVolume('run', ctx.volumeBytes);
     await assertBinds([dirname(ctx.bundlePath)], ctx.guard);
@@ -157,7 +200,7 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, session: CliSes
       mode: 'unseal',
       projectId: ctx.projectId,
       pingDeadlineSec: GUARD_DEADLINE_S,
-      artifactKeys: redeemed.artifactKeys.map((k) => ({ version: k.version, key: k.key })),
+      artifactKeys: artifactKeys.map((k) => ({ version: k.version, key: k.key })),
       bundleName: basename(ctx.bundlePath),
     });
     await job.until(job.writeFrame(helper, frame, keyBuffers));
@@ -192,7 +235,7 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, session: CliSes
     const state = await waitRunning(deps, job, app.name, () => app.done);
     if (state === 'timeout') throw new AppNotStarted();
     if (state === 'running') job.send('helper', 'release');
-    return await job.until(app.code);
+    return ended(await job.until(app.code));
   } finally {
     for (const k of keyBuffers) k.fill(0);
     await job.cleanup();

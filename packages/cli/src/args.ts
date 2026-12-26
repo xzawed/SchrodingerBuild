@@ -2,10 +2,13 @@ import { isIP } from 'node:net';
 import { isCommandArg, isEnvKey, isEnvValue, isMountPath, isPort, LIMITS } from '@sbuild/targets';
 import { DEFAULT_PORT_BIND } from './docker-args.js';
 
-/** A command line the CLI cannot read; exit code 2. The message may quote what the user typed. */
+/**
+ * A command line the CLI cannot read; exit code 2. The message may quote what the user typed, but not a
+ * deploy credential typed in the wrong place: it would end up in a service's journal.
+ */
 export class UsageError extends Error {
   constructor(message: string) {
-    super(message);
+    super(message.replace(/sbdc_[A-Za-z0-9_-]+/g, 'sbdc_…'));
     this.name = 'UsageError';
   }
 }
@@ -14,7 +17,8 @@ export const USAGE = `사용법:
   sbuild build [<대상>] [--out <폴더>] [--rebuild-env]
   sbuild test [<대상>] [--out <폴더>] [--rebuild-env]
   sbuild run <봉인 파일> [--server <URL>] [-p [<주소>:]<호스트 포트>:<컨테이너 포트>] [-e <키>=<값>]
-             [--env-file <파일>] [--network <이름>] [-v <볼륨>:<경로>] [--rebuild-env] [-- <인자>…]
+             [--env-file <파일>] [--network <이름>] [-v <볼륨>:<경로>] [--rebuild-env]
+             [--credential-file <파일> | --credential-stdin] [-- <인자>…]
   sbuild --version`;
 
 /** Where `sbuild run` takes a deploy credential from (M14); undefined means it logs in. */
@@ -218,16 +222,6 @@ function parseRun(argv: string[]): Command {
 }
 
 export function parseArgs(argv: string[]): Command {
-  try {
-    return parseCommand(argv);
-  } catch (err) {
-    if (!(err instanceof UsageError)) throw err;
-    // A credential glued to its option, or typed in another's place, would end up in a service's journal.
-    throw new UsageError(err.message.replace(/sbdc_[A-Za-z0-9_-]*/g, 'sbdc_…'));
-  }
-}
-
-function parseCommand(argv: string[]): Command {
   const [command, ...rest] = argv;
   if (command === '--version' && rest.length === 0) return { kind: 'version' };
   if (command === 'build') return parseBuild(rest);
