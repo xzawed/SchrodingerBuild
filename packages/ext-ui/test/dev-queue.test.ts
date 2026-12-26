@@ -740,6 +740,7 @@ describe('M2-B4 harness steps', () => {
         { step: 'canaryOpen' },
         { step: 'searchCanary' },
         { step: 'searchCanary', waitMs: 5000 },
+        { step: 'searchCount', matches: 2, files: 2, timeoutMs: 60000 },
         { step: 'quickOpenCanary', waitMs: 0 },
         { step: 'statusBar', window: 'container' },
         { step: 'waitFor', condition: { kind: 'messageShown', id: 'importDone' }, timeoutMs: 1000 },
@@ -751,6 +752,7 @@ describe('M2-B4 harness steps', () => {
       { step: 'canaryOpen' },
       { step: 'searchCanary' },
       { step: 'searchCanary', waitMs: 5000 },
+      { step: 'searchCount', matches: 2, files: 2, timeoutMs: 60000 },
       { step: 'quickOpenCanary', waitMs: 0 },
       { step: 'statusBar', window: 'container' },
       { step: 'waitFor', condition: { kind: 'messageShown', id: 'importDone' }, timeoutMs: 1000 },
@@ -764,6 +766,10 @@ describe('M2-B4 harness steps', () => {
     expect(one({ step: 'searchCanary', waitMs: -1 })).toBe('steps.0.waitMs');
     expect(one({ step: 'quickOpenCanary', waitMs: 60_001 })).toBe('steps.0.waitMs');
     expect(one({ step: 'searchCanary', query: 'secret' })).toBe('steps.0.query');
+    expect(one({ step: 'searchCount', matches: 1, files: 1, timeoutMs: 1000, query: 'secret' })).toBe('steps.0.query');
+    expect(one({ step: 'searchCount', matches: -1, files: 1, timeoutMs: 1000 })).toBe('steps.0.matches');
+    expect(one({ step: 'searchCount', matches: 1, timeoutMs: 1000 })).toBe('steps.0.files');
+    expect(one({ step: 'searchCount', matches: 1, files: 1 })).toBe('steps.0.timeoutMs');
     expect(one({ step: 'quickOpenCanary', name: 'secret' })).toBe('steps.0.name');
     expect(one({ step: 'statusBar', text: 'x' })).toBe('steps.0.text');
     expect(one({ step: 'waitFor', condition: { kind: 'messageShown', id: 'noSuchMessage' }, timeoutMs: 1 })).toBe('steps.0.condition.id');

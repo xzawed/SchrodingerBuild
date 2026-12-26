@@ -1,0 +1,19 @@
+{
+  "runId": "w10-11-search-{{startMs}}",
+  "importSource": "{{fixture:node}}",
+  "defaults": { "importConfirm": "import" },
+  "steps": [
+    { "step": "connect", "window": "local", "server": "http://127.0.0.1:8080", "projectId": "{{projectId}}" },
+    { "step": "command", "window": "local", "id": "sbuild.importCode", "account": "dev1", "answers": { "devImage": "node" } },
+    { "step": "waitFor", "window": "container", "condition": { "kind": "wsEngineRunning" }, "timeoutMs": 900000 },
+    { "step": "canaryWrite", "window": "container", "dir": "search-a" },
+    { "step": "searchCount", "window": "container", "matches": 1, "files": 1, "timeoutMs": 60000 },
+    { "step": "canaryWrite", "window": "container", "dir": "search-b/deeper" },
+    { "step": "searchCount", "window": "container", "matches": 2, "files": 2, "timeoutMs": 60000 },
+    { "step": "stopEditing", "window": "container", "switchTimeoutMs": 300000 },
+    { "step": "startEditing", "window": "local", "account": "dev1", "switchTimeoutMs": 900000 },
+    { "step": "waitFor", "window": "container", "condition": { "kind": "wsEngineRunning" }, "timeoutMs": 900000 },
+    { "step": "searchCount", "window": "container", "matches": 2, "files": 2, "timeoutMs": 60000 },
+    { "step": "stopEditing", "window": "container", "switchTimeoutMs": 300000 }
+  ]
+}

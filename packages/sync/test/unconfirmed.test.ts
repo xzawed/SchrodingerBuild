@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { encryptPath, parseHeader } from '@sbuild/crypto';
 import { UNCONFIRMED_RECHECK_MS, UNCONFIRMED_TTL_MS, type SyncEngineOptions } from '../src/engine.js';
-import { nodeFs } from '../src/fs-util.js';
+import { type SyncFs, nodeFs } from '../src/fs-util.js';
 import type { KeyRing } from '../src/keyring.js';
 import { type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from '../src/repo-writer.js';
 import {
@@ -47,6 +47,10 @@ interface Rig {
   /** Lets queued work and rechecks run. */
   settle(): Promise<void>;
   rel(plainRel: string): string;
+  /** Runs once, between the engine's next `lstat` and `open` of a repo file: the host's write lands in that gap. */
+  inGap(run: () => Promise<void>): void;
+  /** Whether `inGap`'s action is still to run. */
+  gapPending(): boolean;
 }
 
 /**
@@ -66,6 +70,16 @@ async function rig(
   const sent: RepoWrite[] = [];
   let now = 1_000;
   let r!: Rig;
+  let gap: (() => Promise<void>) | undefined;
+  const base = readOnlyRepoFs(pair.repo);
+  const open = (async (path: string, flags?: string | number, mode?: number) => {
+    if (path.startsWith(pair.repo)) {
+      const run = gap;
+      gap = undefined;
+      await run?.();
+    }
+    return base.open(path, flags, mode);
+  }) as SyncFs['open'];
   const repoWriter: RepoWriter = {
     async apply(writes) {
       const out: RepoWriteResult[] = [];
@@ -79,7 +93,7 @@ async function rig(
     removeTemps: () => writer.removeTemps(),
   };
   const { engine, issues } = startEngine(pair, keys, {
-    fs: readOnlyRepoFs(pair.repo),
+    fs: { ...base, open },
     repoWriter,
     retryDelaysMs: [0, 0, 0],
     now: () => FIXED,
@@ -116,6 +130,10 @@ async function rig(
       await engine.idle();
     },
     rel: (plainRel) => encryptPath(keys.nameKey, plainRel),
+    inGap: (run) => {
+      gap = run;
+    },
+    gapPending: () => gap !== undefined,
   };
   await engine.initialLoad();
   return r;
@@ -564,6 +582,74 @@ test('of two remembered marks that look the same, the earlier one is adopted', a
   expect(await listTree(r.pair.repo)).toEqual([]);
   expect(r.engine.stats().conflicts).toBe(0);
   expect(r.issues).toEqual([]);
+});
+
+test('a remove that lands while the repo is being read is not taken for a change by someone else', async () => {
+  // No recheck during the test: only the reads below look at the repo.
+  const r = await rig(undefined, undefined, { unconfirmedRecheckMs: 60_000 });
+  r.writer.next({ kind: 'unconfirmed' }, { kind: 'unconfirmed' }, { kind: 'unconfirmed' }, { kind: 'unconfirmed' });
+  const look = async () => {
+    r.engine.enqueueRepo(r.rel('a.txt'));
+    await r.engine.idle();
+  };
+  for (const text of ['a\n', 'b\n']) {
+    await edit(r, 'a.txt', text);
+    await fsp.unlink(join(r.pair.ws, 'a.txt'));
+    r.engine.enqueueWorkspace('a.txt');
+    await r.engine.idle();
+  }
+  expect(r.sent.map((w) => w.op)).toEqual(['put', 'remove', 'put', 'remove']);
+
+  await r.land(r.sent[0]);
+  await look();
+  r.inGap(() => r.land(r.sent[1]));
+  await look();
+  expect(r.gapPending()).toBe(false);
+
+  // The second put shows; its remove is still on its way: the deleted file is not brought back.
+  await r.land(r.sent[2]);
+  await look();
+  expect(existsSync(join(r.pair.ws, 'a.txt'))).toBe(false);
+  await r.land(r.sent[3]);
+  await look();
+  expect(existsSync(join(r.pair.ws, 'a.txt'))).toBe(false);
+  expect(r.engine.stats().conflicts).toBe(0);
+  expect(r.issues).toEqual([]);
+});
+
+test('a file made again stays in the workspace when its remove lands while the repo is being read', async () => {
+  const r = await rig(withOld(), undefined, { unconfirmedRecheckMs: 60_000 });
+  r.writer.next({ kind: 'unconfirmed' }, { kind: 'unconfirmed' });
+  await fsp.unlink(join(r.pair.ws, 'a.txt'));
+  r.engine.enqueueWorkspace('a.txt');
+  await r.engine.idle();
+  await edit(r, 'a.txt', 'again\n');
+  expect(r.sent.map((w) => w.op)).toEqual(['remove', 'put']);
+
+  r.inGap(() => r.land(r.sent[0]));
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.engine.idle();
+  expect(r.gapPending()).toBe(false);
+  expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('again\n');
+
+  await r.land(r.sent[1]);
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.engine.idle();
+  expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('again\n');
+  expect(await settled(r)).toBe('file');
+  expect(r.engine.stats().workspaceDeletes).toBe(0);
+  expect(r.issues).toEqual([]);
+});
+
+test('a repo file that never reads as ciphertext still clears the memory', async () => {
+  const r = await rig(withOld(), undefined, { unconfirmedRecheckMs: 60_000 });
+  r.writer.next({ kind: 'unconfirmed' });
+  await edit(r, 'a.txt', 'new\n');
+  await fsp.writeFile(join(r.pair.repo, r.rel('a.txt')), 'plain');
+  r.engine.enqueueRepo(r.rel('a.txt'));
+  await r.engine.idle();
+  expect(r.issues).toEqual([{ code: 'NOT_ENCRYPTED', repoRel: r.rel('a.txt') }]);
+  expect(await readText(join(r.pair.ws, 'a.txt'))).toBe('new\n');
 });
 
 test('a folder made and deleted before its mkdir shows is not made again in the workspace', async () => {
