@@ -61,7 +61,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | 413 / 415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | Fastify가 거부한 바디. 예: `application/xml` |
 | 429 | `RATE_LIMITED` | 아래 한도. 링크 페이지는 JSON 대신 HTML |
 
-한도는 편집 세션과 배포 자격 증명 라우트를 빼고 IP마다 센다. `TRUST_PROXY`가 틀리면 한 프록시 뒤의 전원이 한 버킷을 쓴다. 아래 라우트 외(관리자, 프로젝트, `/me`, `/healthz`)에는 한도가 없다.
+한도는 IP마다 센다. 편집 세션과 배포 자격 증명 라우트에서는 모르는 토큰만 IP마다 세고, 나머지는 세션이나 자격 증명마다 센다. `TRUST_PROXY`가 틀리면 한 프록시 뒤의 전원이 한 버킷을 쓴다. 아래 라우트 외(관리자, 프로젝트, `/me`, `/healthz`)에는 한도가 없다.
 
 | 라우트 | 분당 기본 한도 | 변수 | 버킷 |
 |---|---|---|---|
@@ -77,7 +77,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 
 경로의 UUID는 소문자로 바꾼 뒤 비교한다. 추가 필드를 거부하는 본문은 `z.strictObject`로 선언된 것이다. `POST /admin/users`, 편집 세션 발급 `POST /projects/:id/edit-sessions`(바디 `{ "cloneId" }`), 배포 자격 증명 만들기 `POST /admin/projects/:id/deploy-credentials`가 그렇다. `POST /admin/users`에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
 
-키·빌드 토큰·배포 자격 증명·초대 URL·초기화 URL 응답에는 `Cache-Control: no-store`가 붙는다.
+키·빌드 토큰·초대 URL·초기화 URL 응답과 배포 자격 증명의 만들기·교환 응답에는 `Cache-Control: no-store`가 붙는다.
 
 ## 인증
 
@@ -179,7 +179,7 @@ curl -sS http://127.0.0.1:8080/projects \
 - 검증 순서와 코드: 모르는 비밀·헤더 없음 `DEPLOY_CREDENTIAL_INVALID` → 폐기됨 `DEPLOY_CREDENTIAL_REVOKED` → 만료 `DEPLOY_CREDENTIAL_EXPIRED`. 모두 401이다.
 - 교환은 키를 읽은 뒤에 한 번 더 확인한다. 진행 중인 폐기는 끝나기를 기다렸다가 거부한다. 그 뒤에 커밋된 폐기는 다음 상태 확인에서 드러난다.
 - 데이터 키를 돌려도 자격 증명은 그대로이고, 다음 교환이 새 판을 더해 준다. 폐기해도 이미 나간 결과물 키는 무효가 되지 않는다.
-- 감사: 만들기 `deploy_credential.create`(`{ credentialId, label, expiresAt }`), 폐기 `deploy_credential.revoke`(`{ credentialId, label, reason }`), 교환 `deploy_credential.redeem`(ok `{ credentialId, versions }`, denied `{ credentialId?, reason }`), 상태 확인의 거부 `deploy_credential.status`(`{ credentialId?, reason }`). `reason`은 `invalid`, `revoked`, `expired`이고, 교환과 상태 확인에는 `userId`가 없다. 성공한 상태 확인은 남기지 않는다.
+- 감사: 만들기 `deploy_credential.create`(`{ credentialId, label, expiresAt }`), 폐기 `deploy_credential.revoke`(`{ credentialId, label, reason }`), 교환 `deploy_credential.redeem`(ok `{ credentialId, versions }`, denied `{ credentialId?, reason }`), 상태 확인의 거부 `deploy_credential.status`(`{ credentialId?, reason }`). 폐기의 `reason`은 `admin`이다. 거부의 `reason`은 `invalid`, `revoked`, `expired` 중 하나다. 교환과 상태 확인에는 `userId`가 없다. 성공한 상태 확인은 남기지 않는다.
 
 ## 관리자 API
 

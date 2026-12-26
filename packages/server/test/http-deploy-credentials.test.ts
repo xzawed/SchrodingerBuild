@@ -232,6 +232,23 @@ describe('HTTP deploy credentials', () => {
       expect(await audits(f, 'deploy_credential.revoke')).toHaveLength(1);
     });
 
+    test('a create that races a session revocation of its admin is 401 INVALID_TOKEN', async () => {
+      const f = await setup();
+      const { deployCredentials, authService } = f.t.deps;
+      const create = deployCredentials.create.bind(deployCredentials);
+      deployCredentials.create = async (...args) => {
+        await authService.revokeAllSessions(f.admin.id);
+        return create(...args);
+      };
+      const res = await post(f, { label: 'app' });
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toEqual({ error: 'INVALID_TOKEN' });
+      deployCredentials.create = create;
+      // A token of the new epoch works: the route passes the token's epoch on, not a fixed one.
+      const { accessToken } = await f.t.loginAs(f.admin);
+      expect((await post(f, { label: 'app' }, f.projectId, accessToken)).statusCode).toBe(201);
+    });
+
     test('the 21st live credential is 409 DEPLOY_CREDENTIAL_LIMIT', async () => {
       const f = await setup();
       const made: Made[] = [];
@@ -293,6 +310,8 @@ describe('HTTP deploy credentials', () => {
       const res = await status(f, made.secret);
       expect(res.statusCode).toBe(200);
       expect(res.json()).toEqual({ projectId: f.projectId, expiresAt: made.expiresAt, expiresInSec: expect.any(Number) });
+      expect(res.json().expiresInSec).toBeGreaterThan(89 * 86_400);
+      expect(res.json().expiresInSec).toBeLessThanOrEqual(90 * 86_400);
       expect((await list(f)).json()[0].lastUsedAt).toBeNull();
     });
 
@@ -450,17 +469,22 @@ describe('HTTP deploy credentials', () => {
       expect((await redeem(f, a.secret)).statusCode).toBe(200);
     });
 
-    test('a revoked credential still answers 401 after unknown secrets from its IP hit 429', async () => {
+    test('revoked and expired credentials still answer 401 after unknown secrets from its IP hit 429', async () => {
       const f = await setup({ config: { tokenRateLimitPerMin: 2 } });
       const made = await make(f);
+      const expired = await make(f, 'expired');
       expect((await revoke(f, made.id)).statusCode).toBe(204);
+      await expire(f, expired.id);
       const statuses: number[] = [];
       for (let i = 0; i < 3; i++) statuses.push((await status(f, unknownSecret())).statusCode);
       expect(statuses).toEqual([401, 401, 429]);
-      expect(await audits(f, 'deploy_credential.status')).toHaveLength(2);
-      const res = await status(f, made.secret);
-      expect(res.statusCode).toBe(401);
-      expect(res.json()).toEqual({ error: 'DEPLOY_CREDENTIAL_REVOKED' });
+      // The bucket is one for both routes, and per address.
+      expect((await redeem(f, unknownSecret())).statusCode).toBe(429);
+      const elsewhere = await f.t.app.inject({ ...STATUS, headers: bearer(unknownSecret()), remoteAddress: '192.0.2.7' });
+      expect(elsewhere.statusCode).toBe(401);
+      expect(await audits(f, 'deploy_credential.status')).toHaveLength(3);
+      expect((await status(f, made.secret)).json()).toEqual({ error: 'DEPLOY_CREDENTIAL_REVOKED' });
+      expect((await status(f, expired.secret)).json()).toEqual({ error: 'DEPLOY_CREDENTIAL_EXPIRED' });
     });
 
     test('two revoked credentials do not share a bucket, and each is capped before it is audited', async () => {
@@ -473,8 +497,13 @@ describe('HTTP deploy credentials', () => {
       const limited = await status(f, a.secret);
       expect(limited.statusCode).toBe(429);
       expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+      // One bucket for both routes.
+      expect((await redeem(f, a.secret)).statusCode).toBe(429);
+      expect(await audits(f, 'deploy_credential.redeem')).toEqual([]);
       expect(await audits(f, 'deploy_credential.status')).toHaveLength(2);
       expect((await status(f, b.secret)).json()).toEqual({ error: 'DEPLOY_CREDENTIAL_REVOKED' });
+      expect((await redeem(f, b.secret)).json()).toEqual({ error: 'DEPLOY_CREDENTIAL_REVOKED' });
+      expect((await status(f, b.secret)).statusCode).toBe(429);
     });
   });
 

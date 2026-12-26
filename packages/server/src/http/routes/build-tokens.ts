@@ -37,6 +37,7 @@ export function registerBuildTokenRoutes(app: FastifyInstance, deps: AppDeps): v
       redeemed.purpose === 'run'
         ? await keyService.getReadableArtifactKeys(owner.projectId)
         : await keyService.getReadableProjectKeys(owner.projectId);
+    const encoded = () => keys.map((k) => ({ version: k.version, key: k.key.toString('base64'), status: k.status }));
     let nameKey: Buffer | undefined;
     try {
       // After the key read: a disable, a member removal or a session revocation that committed after
@@ -48,10 +49,9 @@ export function registerBuildTokenRoutes(app: FastifyInstance, deps: AppDeps): v
         await deny(new BuildTokenError('INVALID', 'sessions_revoked', owner));
       }
       const versions = keys.map((k) => k.version);
-      const encoded = keys.map((k) => ({ version: k.version, key: k.key.toString('base64'), status: k.status }));
       if (redeemed.purpose === 'run') {
         await audit.record({ ...owner, action: 'build_token.redeem', result: 'ok', ...meta, detail: { purpose: 'run', versions } });
-        return { projectId: owner.projectId, purpose: 'run', artifactKeys: encoded };
+        return { projectId: owner.projectId, purpose: 'run', artifactKeys: encoded() };
       }
       nameKey = await keyService.getNameKey(owner.projectId);
       await audit.record({
@@ -64,7 +64,7 @@ export function registerBuildTokenRoutes(app: FastifyInstance, deps: AppDeps): v
       return {
         projectId: owner.projectId,
         purpose: 'build',
-        keys: encoded,
+        keys: encoded(),
         nameKey: nameKey.toString('base64'),
       };
     } finally {
