@@ -376,6 +376,7 @@ describe('sbuild test', () => {
         return real.line(q);
       },
       secret: real.secret,
+      close: real.close,
     };
 
     expect(await run()).toBe(EXIT.OK);

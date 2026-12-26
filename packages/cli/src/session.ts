@@ -17,6 +17,8 @@ export interface Prompter {
   line(prompt: string, signal?: AbortSignal): Promise<string>;
   /** Read without echo on a terminal; the answer is used once and kept nowhere. */
   secret(prompt: string, signal?: AbortSignal): Promise<string>;
+  /** No more questions: a pipe is destroyed, a terminal is paused. */
+  close(): void;
 }
 
 /** Ctrl+C at a login question. */
@@ -172,7 +174,10 @@ export function terminalPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteS
   return input.isTTY ? ttyPrompter(input, output) : pipePrompter(input, output);
 }
 
-function pipePrompter(input: NodeJS.ReadableStream, output: NodeJS.WritableStream): Prompter {
+/** No answer is this long; without a limit a stream with no line break would fill the memory. */
+const MAX_LINE_CHARS = 64 * 1024;
+
+function pipePrompter(input: NodeJS.ReadStream, output: NodeJS.WritableStream): Prompter {
   let buffered = '';
   let ended = false;
   const waiting: { resolve: (line: string) => void; reject: (err: Error) => void }[] = [];
@@ -188,6 +193,10 @@ function pipePrompter(input: NodeJS.ReadableStream, output: NodeJS.WritableStrea
         buffered = '';
         if (rest !== '') waiting.shift()!.resolve(rest);
         else waiting.shift()!.reject(new Error('input ended'));
+      } else if (buffered.length > MAX_LINE_CHARS) {
+        buffered = '';
+        ended = true;
+        input.destroy();
       } else {
         return;
       }
@@ -244,7 +253,13 @@ function pipePrompter(input: NodeJS.ReadableStream, output: NodeJS.WritableStrea
       input.resume();
       pump();
     });
-  return { line: next, secret: next };
+  const close = () => {
+    buffered = '';
+    ended = true;
+    input.destroy();
+    pump();
+  };
+  return { line: next, secret: next, close };
 }
 
 function ttyPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteStream): Prompter {
@@ -321,5 +336,8 @@ function ttyPrompter(input: NodeJS.ReadStream, output: NodeJS.WriteStream): Prom
         input.resume();
         output.write(prompt);
       }),
+    close: () => {
+      input.pause();
+    },
   };
 }

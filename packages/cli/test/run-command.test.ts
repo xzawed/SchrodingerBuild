@@ -288,6 +288,7 @@ describe('sbuild run', () => {
         return lines.shift()!;
       },
       secret: async () => 'pw',
+      close: () => undefined,
     };
 
     expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(EXIT.INTERRUPTED);
@@ -316,7 +317,7 @@ describe('sbuild run', () => {
     const { root, keys } = await makeClone(tempDir);
     const h = await harness(keys, tempDir);
     let asked = false;
-    h.deps.prompter = { line: () => ((asked = true), new Promise<string>(() => {})), secret: () => new Promise<string>(() => {}) };
+    h.deps.prompter = { line: () => ((asked = true), new Promise<string>(() => {})), secret: () => new Promise<string>(() => {}), close: () => undefined };
     const result = runCommand(runParams(await bundleFor(keys), root), h.deps);
     await until(() => expect(asked).toBe(true));
 
