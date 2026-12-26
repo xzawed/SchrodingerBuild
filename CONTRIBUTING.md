@@ -40,7 +40,7 @@ pnpm test
 - To test one package: `pnpm --filter @sbuild/crypto test` or `pnpm --filter @sbuild/server test`.
 - To run the server locally, see [Getting started](README.md#getting-started) in the README.
 - Optional: Go, to build the guard (`packages/cli/guard`) when you package the CLI. The guard's tests run on Linux only: CI runs them, and locally you run `go test ./...` in a `golang` container. End-to-end measurements also need Cursor and VS Code; see "준비" in [`scripts/e2e/README.md`](scripts/e2e/README.md).
-- AI agents read `AGENTS.md`. Claude Code also reads `CLAUDE.md`, which is the maintainer's own review and merge routine (its tools and approvals). Contributors do not need to follow it: what a pull request needs is on this page.
+- AI agents read `AGENTS.md`. Claude Code also reads `CLAUDE.md`, which is the maintainer's own review and merge routine (its tools and approvals). Contributors do not need to follow it. This page has what a pull request needs; the full rules for commit titles are in `AGENTS.md`.
 
 ## Workflow
 

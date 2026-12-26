@@ -51,8 +51,8 @@ SchrodingerBuild는 정식 출시 전입니다. 최신 `master` 브랜치를 지
 
 - 암호 라이브러리(`packages/crypto`)
 - 인증·키 서버(`packages/server`)
-- 에디터 확장(`packages/ext-ui`, `packages/ext-workspace`)과 확장이 함께 묶는 패키지(`packages/sync`, `packages/edit-client`, `packages/ext-protocol`, `packages/targets`)
-- 명령줄 도구(`packages/cli`): 봉인 빌드, 봉인 실행, 배포 자격 증명, 감시(`packages/cli/guard`)
+- 에디터 확장(`packages/ext-ui`, `packages/ext-workspace`)과 확장이 함께 묶는 패키지(`packages/sync`, `packages/edit-client`, `packages/ext-protocol`, 그리고 `packages/ext-ui`만 묶는 `packages/targets`)
+- 명령줄 도구(`packages/cli`): 봉인 빌드, 봉인 시험, 봉인 실행, 배포 자격 증명, 감시(`packages/cli/guard`)
 - 개발 컨테이너 이미지(`images/`)
 - 이 저장소의 배포 구성(`docker/`, `docker-compose*.yml`)
 
