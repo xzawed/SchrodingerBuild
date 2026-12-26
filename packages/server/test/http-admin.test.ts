@@ -152,7 +152,7 @@ describe('HTTP admin API', () => {
 
     const res = await f.req('POST', `/admin/users/${dev.id}/disable`);
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ rotatedProjects: [a!, b!].sort() });
+    expect(res.json()).toEqual({ rotatedProjects: [a!, b!].sort(), revokedDeployCredentials: 0 });
     for (const id of [a!, b!]) {
       expect(await projectService.get(id)).toMatchObject({ rekeyRequired: true, activeVersion: 2 });
       expect((await keyService.getProjectKey(id, 1)).status).toBe('readonly');
@@ -169,7 +169,7 @@ describe('HTTP admin API', () => {
 
     const again = await f.req('POST', `/admin/users/${dev.id}/disable`);
     expect(again.statusCode).toBe(200);
-    expect(again.json()).toEqual({ rotatedProjects: [] });
+    expect(again.json()).toEqual({ rotatedProjects: [], revokedDeployCredentials: 0 });
     expect(await projectService.get(a!)).toMatchObject({ activeVersion: 2 });
 
     const { rows } = await f.t.deps.pool.query(
@@ -179,7 +179,7 @@ describe('HTTP admin API', () => {
     expect(rows).toEqual([
       { action: 'dek.rotate', user_id: f.admin.id, project_id: [a!, b!].sort()[0], detail: { version: 2, reason: 'user_disabled', memberId: dev.id } },
       { action: 'dek.rotate', user_id: f.admin.id, project_id: [a!, b!].sort()[1], detail: { version: 2, reason: 'user_disabled', memberId: dev.id } },
-      { action: 'user.disable', user_id: f.admin.id, project_id: null, detail: { targetUserId: dev.id, rotatedProjects: [a!, b!].sort() } },
+      { action: 'user.disable', user_id: f.admin.id, project_id: null, detail: { targetUserId: dev.id, rotatedProjects: [a!, b!].sort(), revokedDeployCredentials: 0 } },
     ]);
   });
 

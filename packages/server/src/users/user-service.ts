@@ -6,6 +6,8 @@ import type { AuthService } from '../auth/auth-service.js';
 import { hashPassword } from '../auth/password.js';
 import { generateTotpSecret, totpUri } from '../auth/totp.js';
 import { withTx } from '../db/pool.js';
+// Type only: that module imports UserDisabledError from this one.
+import type { DeployCredentialService } from '../deploy-credentials/deploy-credential-service.js';
 import type { KeyService } from '../keys/key-service.js';
 import type { LinkService } from '../links/link-service.js';
 import type { AuditActor, ProjectService } from '../projects/project-service.js';
@@ -284,10 +286,18 @@ export class UserService {
     return rows[0]!.exists;
   }
 
+  // Lock order: the user's row, their account_links rows, the deploy credentials they made, then
+  // rotateKeysForUser's master-key and project locks.
   async disable(
     userId: string,
-    deps: { auth: AuthService; projects: ProjectService; links: LinkService; actor?: AuditActor },
-  ): Promise<{ rotatedProjects: string[] }> {
+    deps: {
+      auth: AuthService;
+      projects: ProjectService;
+      links: LinkService;
+      credentials: DeployCredentialService;
+      actor?: AuditActor;
+    },
+  ): Promise<{ rotatedProjects: string[]; revokedDeployCredentials: number }> {
     const actor = deps.actor ?? {};
     return withTx(this.#pool, async (c) => {
       // rotateKeysForUser takes the master lock while this row lock is held: no master-lock holder
@@ -299,14 +309,20 @@ export class UserService {
       if (rowCount === 0) {
         const { rowCount: exists } = await c.query('SELECT 1 FROM users WHERE id = $1', [userId]);
         if (exists === 0) throw new UserNotFoundError(`no user ${userId}`);
-        return { rotatedProjects: [] };
+        return { rotatedProjects: [], revokedDeployCredentials: 0 };
       }
       // Before the master lock is taken: holding it while waiting on account_links rows would
       // stall rewrap and rotation behind a link transaction.
       await deps.links.invalidateForUser(c, userId, 'disabled', undefined, actor);
+      const revokedDeployCredentials = await deps.credentials.revokeForCreator(c, userId, actor);
       const rotatedProjects = await deps.projects.rotateKeysForUser(userId, c, actor);
       await this.#audit.record(
-        { ...actor, action: 'user.disable', result: 'ok', detail: { targetUserId: userId, rotatedProjects } },
+        {
+          ...actor,
+          action: 'user.disable',
+          result: 'ok',
+          detail: { targetUserId: userId, rotatedProjects, revokedDeployCredentials },
+        },
         c,
       );
       const counts = await deps.auth.revokeAllSessions(userId, c);
@@ -319,7 +335,7 @@ export class UserService {
         },
         c,
       );
-      return { rotatedProjects };
+      return { rotatedProjects, revokedDeployCredentials };
     });
   }
 

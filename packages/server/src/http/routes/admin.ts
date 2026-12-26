@@ -37,7 +37,7 @@ const actorOf = (req: FastifyRequest): AuditActor & { userId: string } => ({
 });
 
 export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
-  const { userService, authService, projectService, keyService, links, lockout, pool, audit } = deps;
+  const { userService, authService, projectService, keyService, links, lockout, pool, audit, deployCredentials } = deps;
   const admin = { preHandler: app.requireAdmin };
 
   app.get('/admin/users', admin, async () => userService.list());
@@ -71,7 +71,13 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
   app.post('/admin/users/:id/disable', admin, async (req) => {
     const { id } = userParams.parse(req.params);
     if (id === req.user!.userId) throw new HttpError(400, 'CANNOT_DISABLE_SELF');
-    return userService.disable(id, { auth: authService, projects: projectService, links, actor: actorOf(req) });
+    return userService.disable(id, {
+      auth: authService,
+      projects: projectService,
+      links,
+      credentials: deployCredentials,
+      actor: actorOf(req),
+    });
   });
 
   app.post('/admin/users/:id/invite', admin, async (req, reply) => {
