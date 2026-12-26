@@ -35,20 +35,22 @@ const samples = (from, to, { a = 0, f = 0, e = 1, step = 100 } = {}) => {
   for (let t = from; t <= to; t += step) out.push(`sample ${1_000_000 + t} ${a} ${f} ${e}`);
   return out;
 };
-const text = (...parts) => `${parts.flat().join('\n')}\n`;
+// A finished record ends with a status line: the watch speaks for the whole time before it.
+const cut = (...parts) => `${parts.flat().join('\n')}\n`;
+const text = (...parts) => cut(...parts, 'watch not-seen');
 const quiet = ['watch not-seen', 'watch not-seen'];
 const opts = { minSec: 5, expectAgentHost: true };
 
 test('a record without a channel passes when it was long enough and an agent host was ended', () => {
   const v = agentHostVerdict(text(samples(0, 900, { e: 0 }), quiet, samples(1000, 3000), samples(3100, 3200, { a: 1 }), samples(3300, 7000)), opts);
-  assert.deepEqual(v, { pass: true, reasons: [], extHostSec: 6, longestGapMs: 100, agentHostSamples: 2, channelSamples: 0, watchSeen: 0, watchNotSeen: 2 });
+  assert.deepEqual(v, { pass: true, reasons: [], extHostSec: 6, longestGapMs: 100, agentHostSamples: 2, channelSamples: 0, watchSeen: 0, watchNotSeen: 3 });
 });
 
 test('one sample with a channel, or one line of the watch, fails it', () => {
   const one = agentHostVerdict(text(quiet, samples(0, 3000, { a: 1 }), samples(3100, 3100, { f: 1 }), samples(3200, 7000)), opts);
   assert.deepEqual([one.pass, one.reasons, one.channelSamples], [false, ['channel'], 1]);
   // A folder that came and went between two samples: the watch says so for good.
-  const said = agentHostVerdict(text('watch not-seen', samples(0, 7000, { a: 1 }), 'watch seen'), opts);
+  const said = agentHostVerdict(cut('watch not-seen', samples(0, 7000, { a: 1 }), 'watch seen'), opts);
   assert.deepEqual([said.pass, said.reasons], [false, ['watch-seen']]);
   // Also before the extension host is there.
   const early = agentHostVerdict(text(quiet, samples(0, 0, { e: 0, f: 1 }), samples(100, 7000, { a: 1 })), opts);
@@ -57,13 +59,25 @@ test('one sample with a channel, or one line of the watch, fails it', () => {
 
 test('a record that proves nothing does not pass', () => {
   const reasons = (t, o = opts) => agentHostVerdict(t, o).reasons;
-  assert.deepEqual(reasons(''), ['no-extension-host', 'watch-silent', 'no-agent-host']);
+  assert.deepEqual(reasons(cut('')), ['no-extension-host', 'watch-silent', 'no-agent-host']);
   assert.deepEqual(reasons(text(quiet, samples(0, 7000, { a: 1, e: 0 }))), ['no-extension-host']);
   assert.deepEqual(reasons(text(quiet, samples(0, 4000, { a: 1 }))), ['too-short']);
-  assert.deepEqual(reasons(text(samples(0, 7000, { a: 1 }))), ['watch-silent']);
+  assert.deepEqual(reasons(cut(samples(0, 7000, { a: 1 }))), ['watch-silent']);
   // Nothing was there to end: the block was not tried.
   assert.deepEqual(reasons(text(quiet, samples(0, 7000))), ['no-agent-host']);
   assert.deepEqual(reasons(text(quiet, samples(0, 7000)), { minSec: 5, expectAgentHost: false }), []);
+  // Cursor (V6) must have none.
+  assert.deepEqual(reasons(text(quiet, samples(0, 7000), samples(7100, 7100, { a: 1 })), { minSec: 5, expectAgentHost: false }), ['agent-host']);
+  // Exactly long enough.
+  assert.deepEqual(reasons(text(quiet, samples(0, 5000, { a: 1 }))), []);
+  assert.deepEqual(reasons(text(quiet, samples(0, 4900, { a: 1 }))), ['too-short']);
+});
+
+test('a record that stops before the watch spoke once more does not pass', () => {
+  // The container went away: perhaps because the editor saw a channel and ended the session (A2). The watch says what
+  // it saw only every 5 s.
+  const v = agentHostVerdict(cut(quiet, samples(0, 7000, { a: 1 }), 'watch not-seen', samples(7100, 7100)), opts);
+  assert.deepEqual([v.pass, v.reasons], [false, ['cut-off']]);
 });
 
 test('a hole in the record is not counted as time watched, and a long one fails it', () => {

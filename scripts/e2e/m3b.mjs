@@ -543,7 +543,8 @@ const AGENT_HOST_SAMPLES = [
 
 /**
  * Records whether VS Code's agent host ever opened a channel in the clone's container (agent host block design 7), from
- * outside the editor, until the container is gone or `--max-min`. The record is judged by `agentHostVerdict`.
+ * outside the editor, for `--max-min`. The record is judged by `agentHostVerdict`. A session that ends before that
+ * leaves a record that does not pass: what the watch saw in its last seconds is not known.
  */
 async function agentHostWatch(o) {
   const cloneId = await cloneIdOf(o);
@@ -563,10 +564,13 @@ async function agentHostWatch(o) {
   }
   if (id === undefined) fail('no container of this clone came up');
   const record = (line) => appendFileSync(out, `${line}\n`);
+  let spoke = () => {};
   const logs = spawn('docker', ['logs', '-f', id], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
   createInterface({ input: logs.stderr }).on('line', (line) => {
     const said = /^sbuild-watch: agent host channel (seen|not seen)$/.exec(line)?.[1];
-    if (said !== undefined) record(`watch ${said.replace(' ', '-')}`);
+    if (said === undefined) return;
+    record(`watch ${said.replace(' ', '-')}`);
+    spoke();
   });
   const sampler = spawn('docker', ['exec', id, '/bin/sh', '-c', AGENT_HOST_SAMPLES, 'sh', String(maxSec)], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
   const lines = createInterface({ input: sampler.stdout });
@@ -584,6 +588,8 @@ async function agentHostWatch(o) {
     sampler.on('error', () => done());
     sampler.on('close', one);
   });
+  // The watch's word on the time up to the last sample: a status line every 5 s.
+  await Promise.race([new Promise((done) => (spoke = done)), new Promise((done) => logs.once('close', done)), sleep(15_000)]);
   logs.kill();
   const v = agentHostVerdict(existsSync(out) ? readFileSync(out, 'utf8') : '', { minSec, expectAgentHost: o['no-agent-host'] !== true });
   say(`agent host record ${v.pass ? 'PASS' : 'FAIL'} ${JSON.stringify(v)}`);
