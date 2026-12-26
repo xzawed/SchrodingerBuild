@@ -5,6 +5,10 @@ on:
     branches: [master]
   pull_request:
 
+# A pull request from a fork runs its own code here, so the token can only read.
+permissions:
+  contents: read
+
 # A PR commit used to start both a branch push and a pull_request run.
 # Cancel only the older run of the same PR. Master pushes group by SHA, so
 # each of them runs to completion. pull_request has no base-branch filter.
