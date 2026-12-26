@@ -6,6 +6,7 @@ import { errorHandler, HttpError } from './errors.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBuildTokenRoutes } from './routes/build-tokens.js';
+import { registerDeployCredentialRoutes } from './routes/deploy-credentials.js';
 import { registerEditSessionRoutes } from './routes/edit-sessions.js';
 import { registerLinkRoutes } from './routes/links.js';
 import { registerProjectRoutes } from './routes/projects.js';
@@ -88,6 +89,7 @@ export async function buildApp(deps: AppDeps, opts: BuildAppOptions = {}): Promi
   registerProjectRoutes(app, deps);
   registerBuildTokenRoutes(app, deps);
   registerEditSessionRoutes(app, deps);
+  registerDeployCredentialRoutes(app, deps);
   registerAdminRoutes(app, deps);
   await registerLinkRoutes(app, deps);
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DecryptionError, generateKey, unwrapKey, wrapKey, zeroize } from '@sbuild/crypto';
+import { DecryptionError, deriveArtifactKey, generateKey, unwrapKey, wrapKey, zeroize } from '@sbuild/crypto';
 import type pg from 'pg';
 import type { AuditService } from '../audit/audit-service.js';
 import { withTx } from '../db/pool.js';
@@ -42,6 +42,13 @@ export class KeyActiveError extends Error {
 }
 
 export interface ProjectKey {
+  version: number;
+  key: Buffer;
+  status: 'active' | 'readonly';
+}
+
+/** A key derived from one data key version: it opens sealed artifacts, never repository files. */
+export interface ArtifactKey {
   version: number;
   key: Buffer;
   status: 'active' | 'readonly';
@@ -275,6 +282,16 @@ export class KeyService {
       projectId,
     ]);
     return this.#unwrapDataKeys(rows);
+  }
+
+  /** The artifact keys of every readable version. The data keys are zeroized here, the returned keys by the caller. */
+  async getReadableArtifactKeys(projectId: string): Promise<ArtifactKey[]> {
+    const dataKeys = await this.getReadableProjectKeys(projectId);
+    try {
+      return dataKeys.map((k) => ({ version: k.version, key: deriveArtifactKey(k.key), status: k.status }));
+    } finally {
+      for (const k of dataKeys) zeroize(k.key);
+    }
   }
 
   async destroyProjectKey(projectId: string, version: number): Promise<void> {

@@ -2,6 +2,11 @@ import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AuthError } from '../auth/auth-service.js';
 import { BuildTokenError } from '../build-tokens/build-token-service.js';
+import {
+  DeployCredentialError,
+  DeployCredentialLimitError,
+  DeployCredentialNotFoundError,
+} from '../deploy-credentials/deploy-credential-service.js';
 import { EditSessionError, SessionEpochError } from '../edit-sessions/edit-session-service.js';
 import { KeyActiveError, KeyDestroyedError, KeyNotFoundError } from '../keys/key-service.js';
 import {
@@ -60,12 +65,14 @@ export function toHttpError(err: unknown): { statusCode: number; body: ErrorBody
   if (err instanceof SessionEpochError) return { statusCode: 401, body: { error: 'INVALID_TOKEN' } };
   if (err instanceof BuildTokenError) return { statusCode: 401, body: { error: `BUILD_TOKEN_${err.code}` } };
   if (err instanceof EditSessionError) return { statusCode: 401, body: { error: `EDIT_SESSION_${err.code}` } };
+  if (err instanceof DeployCredentialError) return { statusCode: 401, body: { error: `DEPLOY_CREDENTIAL_${err.code}` } };
   if (err instanceof z.ZodError) return { statusCode: 400, body: { error: 'BAD_REQUEST', message: describeZodError(err) } };
   if (
     err instanceof KeyNotFoundError ||
     err instanceof UserNotFoundError ||
     err instanceof ProjectNotFoundError ||
-    err instanceof MemberNotFoundError
+    err instanceof MemberNotFoundError ||
+    err instanceof DeployCredentialNotFoundError
   ) {
     return { statusCode: 404, body: { error: 'NOT_FOUND' } };
   }
@@ -73,6 +80,7 @@ export function toHttpError(err: unknown): { statusCode: number; body: ErrorBody
   if (err instanceof RekeyStaleError) return { statusCode: 409, body: { error: 'REKEY_STALE' } };
   if (err instanceof RekeyInProgressError) return { statusCode: 409, body: { error: 'REKEY_IN_PROGRESS' } };
   if (err instanceof RekeyLeaseRequiredError) return { statusCode: 409, body: { error: 'REKEY_LEASE_REQUIRED' } };
+  if (err instanceof DeployCredentialLimitError) return { statusCode: 409, body: { error: 'DEPLOY_CREDENTIAL_LIMIT' } };
   if (err instanceof KeyActiveError) return { statusCode: 409, body: { error: 'KEY_ACTIVE' } };
   if (err instanceof EmailTakenError) return { statusCode: 409, body: { error: 'EMAIL_TAKEN' } };
   if (err instanceof UserDisabledError) return { statusCode: 409, body: { error: 'USER_DISABLED' } };

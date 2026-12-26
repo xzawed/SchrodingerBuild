@@ -5,6 +5,11 @@ import { AuthError, type AuthService, type RequestMeta } from '../auth/auth-serv
 import type { AccessClaims } from '../auth/token-service.js';
 import type { Config } from '../config.js';
 import {
+  DeployCredentialError,
+  type DeployCredentialService,
+  type DeployCredentialStatus,
+} from '../deploy-credentials/deploy-credential-service.js';
+import {
   EditSessionError,
   type EditSessionService,
   type EditSessionStatus,
@@ -15,11 +20,13 @@ declare module 'fastify' {
   interface FastifyRequest {
     user: AccessClaims | undefined;
     editSession: EditSessionStatus | undefined;
+    deployCredential: DeployCredentialStatus | undefined;
   }
   interface FastifyInstance {
     requireUser: preHandlerAsyncHookHandler;
     requireAdmin: preHandlerAsyncHookHandler;
     requireEditSession: preHandlerAsyncHookHandler;
+    requireDeployCredential: preHandlerAsyncHookHandler;
   }
 }
 
@@ -36,9 +43,10 @@ export function bearerToken(req: FastifyRequest): string | undefined {
 }
 
 export interface AuthDeps {
-  config: Pick<Config, 'tokenRateLimitPerMin' | 'editSessionRateLimitPerMin'>;
+  config: Pick<Config, 'tokenRateLimitPerMin' | 'editSessionRateLimitPerMin' | 'deployCredentialRateLimitPerMin'>;
   authService: AuthService;
   editSessionService: EditSessionService;
+  deployCredentials: DeployCredentialService;
   audit: AuditService;
 }
 
@@ -54,9 +62,10 @@ async function enforceLimit(limit: Limiter, req: FastifyRequest, reply: FastifyR
 
 // Needs @fastify/rate-limit registered first.
 export function registerAuth(app: FastifyInstance, deps: AuthDeps): void {
-  const { config, authService, editSessionService, audit } = deps;
+  const { config, authService, editSessionService, deployCredentials, audit } = deps;
   app.decorateRequest('user', undefined);
   app.decorateRequest('editSession', undefined);
+  app.decorateRequest('deployCredential', undefined);
 
   const requireUser: preHandlerAsyncHookHandler = async (req) => {
     const token = bearerToken(req);
@@ -79,11 +88,12 @@ export function registerAuth(app: FastifyInstance, deps: AuthDeps): void {
   // Rejected tokens are capped before they are audited. Unknown ones share one bucket per IP; once-valid
   // ones (revoked, expired, disabled, removed) get one bucket per token, since they exist in the database
   // and cannot be minted, and an IP bucket would let anyone behind the same NAT exhaust it.
+  const bearerHash = (req: FastifyRequest) => createHash('sha256').update(bearerToken(req) ?? '').digest('base64url');
   const invalidLimit = app.createRateLimit({ max: config.tokenRateLimitPerMin, timeWindow: '1 minute' });
   const deniedLimit = app.createRateLimit({
     max: config.editSessionRateLimitPerMin,
     timeWindow: '1 minute',
-    keyGenerator: (req) => createHash('sha256').update(bearerToken(req) ?? '').digest('base64url'),
+    keyGenerator: bearerHash,
   });
 
   // Successful checks are not audited: a heartbeat every 30s per editor would flood the log.
@@ -94,9 +104,55 @@ export function registerAuth(app: FastifyInstance, deps: AuthDeps): void {
     await enforceLimit(sessionLimit, req, reply);
   };
 
+  // The same three buckets for deploy credentials. One server runs many apps behind one address, so an IP
+  // bucket would fill up on status checks alone and a 429 would hide a revocation from them.
+  const credentialLimit = app.createRateLimit({
+    max: config.deployCredentialRateLimitPerMin,
+    timeWindow: '1 minute',
+    keyGenerator: (req) => `${req.deployCredential!.id}:${req.routeOptions.url}`,
+  });
+  const invalidCredentialLimit = app.createRateLimit({ max: config.tokenRateLimitPerMin, timeWindow: '1 minute' });
+  const deniedCredentialLimit = app.createRateLimit({
+    max: config.deployCredentialRateLimitPerMin,
+    timeWindow: '1 minute',
+    keyGenerator: bearerHash,
+  });
+
+  // Successful checks are not audited; the redeem route records its own success.
+  const requireDeployCredential: preHandlerAsyncHookHandler = async (req, reply) => {
+    try {
+      const secret = bearerToken(req);
+      if (!secret) throw new DeployCredentialError('INVALID');
+      req.deployCredential = await deployCredentials.validate(secret);
+    } catch (err) {
+      if (err instanceof DeployCredentialError) {
+        await enforceLimit(err.code === 'INVALID' ? invalidCredentialLimit : deniedCredentialLimit, req, reply);
+        await recordCredentialDenial(req, audit, err);
+      }
+      throw err;
+    }
+    await enforceLimit(credentialLimit, req, reply);
+  };
+
   app.decorate('requireUser', requireUser);
   app.decorate('requireAdmin', requireAdmin);
   app.decorate('requireEditSession', requireEditSession);
+  app.decorate('requireDeployCredential', requireDeployCredential);
+}
+
+/** A refused secret on a machine route. No user is behind it, and an unknown one has no project either. */
+export async function recordCredentialDenial(
+  req: FastifyRequest,
+  audit: AuditService,
+  err: DeployCredentialError,
+): Promise<void> {
+  await audit.record({
+    ...(err.projectId !== undefined && { projectId: err.projectId }),
+    action: req.routeOptions.url?.endsWith('/redeem') ? 'deploy_credential.redeem' : 'deploy_credential.status',
+    result: 'denied',
+    ...requestMeta(req),
+    detail: { ...(err.credentialId !== undefined && { credentialId: err.credentialId }), reason: err.code.toLowerCase() },
+  });
 }
 
 export async function validateEditSession(

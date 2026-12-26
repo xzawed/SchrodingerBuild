@@ -25,6 +25,7 @@ export interface Config {
   editSessionTtlSec: number;
   editSessionLoginMaxAgeSec: number;
   editSessionRateLimitPerMin: number;
+  deployCredentialRateLimitPerMin: number;
   rekeyLeaseSec: number;
 }
 
@@ -121,6 +122,7 @@ const envSchema = z.object({
   EDIT_SESSION_TTL_SEC: positiveInt(86400),
   EDIT_SESSION_LOGIN_MAX_AGE_SEC: positiveInt(300),
   EDIT_SESSION_RATE_LIMIT_PER_MIN: positiveInt(10),
+  DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN: positiveInt(60),
   REKEY_LEASE_SEC: positiveInt(1800, 86400),
 });
 
@@ -184,6 +186,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     editSessionTtlSec: e.EDIT_SESSION_TTL_SEC,
     editSessionLoginMaxAgeSec: e.EDIT_SESSION_LOGIN_MAX_AGE_SEC,
     editSessionRateLimitPerMin: e.EDIT_SESSION_RATE_LIMIT_PER_MIN,
+    deployCredentialRateLimitPerMin: e.DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN,
     rekeyLeaseSec: e.REKEY_LEASE_SEC,
   };
 }
