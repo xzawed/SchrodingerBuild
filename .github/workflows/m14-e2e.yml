@@ -1,0 +1,59 @@
+# M14 measurement on real systemd (design 7.2, plan Task 9). Run by hand:
+#   gh workflow run m14-e2e.yml --ref master
+# Test accounts and canaries only; no repository secret.
+name: M14 e2e
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            cases: C1 C6 C7
+          - os: ubuntu-24.04
+            cases: C2
+          - os: ubuntu-24.04
+            cases: C3
+          - os: ubuntu-24.04
+            cases: C4
+          - os: ubuntu-24.04
+            cases: C5
+          - os: ubuntu-24.04
+            cases: C9
+          # systemd 249 hands the credential file over in another way (spike S1).
+          - os: ubuntu-22.04
+            cases: C1 C2
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CASES: ${{ matrix.cases }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: corepack pnpm install --frozen-lockfile
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/cli/guard/go.mod
+          cache: false
+      - run: corepack pnpm --filter "@sbuild/crypto..." build
+      - run: corepack pnpm --filter @sbuild/cli run pack:cli
+      - run: systemctl --version | head -1; docker version --format 'docker {{.Server.Version}}'
+      - run: node scripts/e2e/onprem.mjs up
+      - run: node scripts/e2e/m14.mjs run $CASES
+      # Ids, booleans, times, codes and counts only.
+      - if: always()
+        run: cat /tmp/sbuild-e2e/m14.jsonl || true
+      - if: always()
+        run: node scripts/e2e/m14.mjs clean || true
+      - if: always()
+        run: node scripts/e2e/onprem.mjs down
