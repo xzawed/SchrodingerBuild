@@ -660,22 +660,33 @@ async function checkFixedEnvironment(lang) {
 //   (vscode-ah-ext-*) is not a channel. After the first "seen" there is never "not seen" again.
 // - failing: a grep that names a process that does not exist and exits 2, found first on the fixed PATH (a tmpfs, the
 //   root is read-only). Neither its code nor the failed kill may end the watch (set -e).
-// - inherited: an image whose ENV holds the entry gives it to the watch itself, which must not end itself. Its channel
-//   is a dangling link.
+// - inherited: an image whose ENV holds the entry gives it to the watch itself, which must not end itself.
+//   It and PID 1 match in every round, before the agent host, which must still end. Its channel is a dangling link.
 const AGENT_HOST_ITEM = '13 watch ends the agent host';
 const AGENT_HOST_ENTRY = 'VSCODE_ESM_ENTRYPOINT=vs/platform/agentHost/node/agentHostMain';
-const STUBBORN = (pidFile) => `trap '' TERM INT HUP; echo $$ > ${pidFile}; while :; do sleep 1; done`;
+const STUBBORN = (pidFile) => `echo $$ > ${pidFile}; trap '' TERM INT HUP; while :; do sleep 1; done`;
 const FAILING_GREP_PLANT = [
   "printf '#!/bin/sh\\necho x >> /tmp/grep-used\\necho /proc/4194303/environ\\nexit 2\\n' > /usr/local/sbin/grep",
   'chmod +x /usr/local/sbin/grep',
   'echo ok',
 ].join('\n');
-// Prints one character per pid file: 1 alive, 0 ended, - never started.
-const ALIVE_CHECK = 'o=; for f in agent other host; do if [ -s /tmp/$f.pid ]; then if kill -0 "$(cat /tmp/$f.pid)" 2>/dev/null; then o="${o}1"; else o="${o}0"; fi; else o="$o-"; fi; done; echo "$o"';
+// Prints one character per name: 1 alive, 0 ended, - never started.
+const aliveCheck = (...names) =>
+  `o=; for f in ${names.join(' ')}; do if [ -s /tmp/$f.pid ]; then if kill -0 "$(cat /tmp/$f.pid)" 2>/dev/null; then o="\${o}1"; else o="\${o}0"; fi; else o="$o-"; fi; done; echo "$o"`;
 
-/** The watch's status lines so far, in order: true is "seen". */
+/** The watch's status lines so far, in order, with Docker's time of each in seconds. */
 function watchStatusLines(id) {
-  return [...docker(['logs', id]).err.matchAll(/^sbuild-watch: agent host channel (not )?seen\r?$/gm)].map((m) => m[1] === undefined);
+  return [...docker(['logs', '-t', id]).err.matchAll(/^(\S+) sbuild-watch: agent host channel (not )?seen\r?$/gm)].map((m) => ({ at: Date.parse(m[1]) / 1000, seen: m[2] === undefined }));
+}
+
+/** The lines once `done` holds for them, or whatever is there after `limitSec`. */
+async function waitStatusLines(id, limitSec, done) {
+  const t0 = performance.now();
+  for (;;) {
+    const lines = watchStatusLines(id);
+    if (done(lines) || performance.now() - t0 > limitSec * 1000) return lines;
+    await sleep(500);
+  }
 }
 
 async function checkWatchEndsAgentHost(lang) {
@@ -686,39 +697,41 @@ async function checkWatchEndsAgentHost(lang) {
     return id;
   };
   try {
-    const t0 = performance.now();
     const main = start({});
     const failing = start({}, ['--tmpfs', '/usr/local/sbin:rw,exec,size=1m']);
     const inherited = start(Object.fromEntries([AGENT_HOST_ENTRY.split('=')]));
     const failingPlant = docker(['exec', failing, '/bin/sh', '-c', FAILING_GREP_PLANT]);
     const planted = [
       docker(['exec', '-d', '-e', AGENT_HOST_ENTRY, main, '/bin/sh', '-c', STUBBORN('/tmp/agent.pid')]),
+      docker(['exec', '-d', inherited, '/bin/sh', '-c', STUBBORN('/tmp/agent.pid')]),
       docker(['exec', '-d', '-e', `OTHER=${AGENT_HOST_ENTRY}`, main, '/bin/sh', '-c', STUBBORN('/tmp/other.pid')]),
       docker(['exec', '-d', '-e', 'VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess', main, '/bin/sh', '-c', STUBBORN('/tmp/host.pid')]),
       docker(['exec', main, 'mkdir', '/tmp/vscode-ah-ext-t']),
     ].every((r) => r.code === 0);
     await sleep(2000);
-    const alive = docker(['exec', main, '/bin/sh', '-c', ALIVE_CHECK]).out;
-    await sleep(Math.max(0, t0 + 8000 - performance.now()));
-    const before = watchStatusLines(main);
-    const quiet = before.length >= 2 && before.length <= 3 && before.every((seen) => !seen);
+    const alive = docker(['exec', main, '/bin/sh', '-c', aliveCheck('agent', 'other', 'host')]).out;
+    // An exec in this container gets the entry too and would be ended, so the ones below override it.
+    const inheritedAlive = docker(['exec', '-e', 'VSCODE_ESM_ENTRYPOINT=', inherited, '/bin/sh', '-c', aliveCheck('agent')]).out;
+    const before = await waitStatusLines(main, 20, (lines) => lines.length >= 3);
+    // A round is 5 s and a little more; a line every 0.2 s round fails. No upper bound: a slow PC only delays them.
+    const gaps = before.slice(1).map((line, i) => line.at - before[i].at);
+    const quiet = before.length >= 3 && gaps.every((gap) => gap >= 4) && before.every((line) => !line.seen);
     const channel = docker(['exec', main, 'mkdir', '/tmp/vscode-ah-fwd-t']);
-    const link = docker(['exec', inherited, 'ln', '-s', '/nonexistent', '/tmp/vscode-ah-fwd-t']);
-    await sleep(13000);
-    const after = watchStatusLines(main);
-    const seenAt = after.indexOf(true);
-    const sticky = seenAt >= 0 && after.length - seenAt >= 2 && after.slice(seenAt).every(Boolean);
-    const linkSeen = watchStatusLines(inherited).at(-1) === true;
+    const link = docker(['exec', '-e', 'VSCODE_ESM_ENTRYPOINT=', inherited, 'ln', '-s', '/nonexistent', '/tmp/vscode-ah-fwd-t']);
+    const enough = (lines) => lines.filter((line) => line.seen).length >= 2;
+    const after = await waitStatusLines(main, 25, enough);
+    const sticky = enough(after) && after.slice(after.findIndex((line) => line.seen)).every((line) => line.seen);
+    const linkSeen = enough(await waitStatusLines(inherited, 25, enough));
     const grepUsed = docker(['exec', failing, 'test', '-s', '/tmp/grep-used']).code === 0;
     const running = ids.map(isRunning);
     const pass =
-      planted && alive === '011' && quiet && channel.code === 0 && sticky &&
+      planted && alive === '011' && inheritedAlive === '0' && quiet && channel.code === 0 && sticky &&
       failingPlant.out === 'ok' && grepUsed && link.code === 0 && linkSeen && running.every(Boolean);
     record(
       lang,
       AGENT_HOST_ITEM,
       pass,
-      `planted ${planted}; after 2s agent host, same text in another entry, extension host alive: ${alive} (want 011); status lines in 8s ${before.length} (want 2-3), all "not seen" ${quiet}; after a channel folder "seen" and stays ${sticky}, a dangling link "seen" ${linkSeen}; failing grep planted ${failingPlant.out || failingPlant.code}, used ${grepUsed}; running main/failing/inherited ${running.join('/')}`,
+      `planted ${planted}; after 2s agent host, same text in another entry, extension host alive: ${alive} (want 011), agent host next to a watch with the entry: ${inheritedAlive} (want 0); first status lines "not seen" ${gaps.map((gap) => gap.toFixed(1)).join('/')}s apart (want 4+) ${quiet}; after a channel folder "seen" and stays ${sticky}, a dangling link "seen" ${linkSeen}; failing grep planted ${failingPlant.out || failingPlant.code}, used ${grepUsed}; running main/failing/inherited ${running.join('/')}`,
     );
   } finally {
     for (const id of ids) removeContainer(id);
