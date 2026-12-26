@@ -31,11 +31,11 @@ const imageTag = (lang) => SUBJECT_IMAGE.get(lang) ?? `sbuild-dev-${lang}:test`;
 const langOf = (scope) => SUBJECT_LANG.get(scope) ?? scope;
 
 const WATCH_TIMEOUT_SEC = '8';
-// The earliest end a working watch can show. It checks every 5 s, so one that ends a check too early is gone about 6.5 s
-// after the start or the last touch (1 s polling), below both (Bugbot).
-// - Without an alive file, from before `docker run`: the checks at 0 and 5 s are too early, the next is at 10 s.
-// - After a touch, from before its exec: the watch compares whole seconds, so a file touched late in a second counts as
-//   8 s old a little after 7 s (measured: 7.6 s at the earliest in 30 runs).
+// The earliest end a working watch can show, by the clock the daemon and the container share, so a slow `docker run`,
+// exec or removal cannot make an early end look late (Bugbot). The watch checks every 5 s.
+// - Without an alive file, from the container's start: the checks at 0 and 5 s are too early, the next is at 10 s.
+// - After a touch: the watch compares whole seconds, so a file touched late in a second counts as 8 s old a little
+//   after 7 s.
 const NO_ALIVE_MIN_SEC = 8;
 const TOUCHED_MIN_SEC = 7;
 const GONE_MAX_SEC = 20;
@@ -298,8 +298,27 @@ async function waitGone(id, fromMs, limitSec = 45) {
   }
 }
 
+/**
+ * Seconds from the container's start, or from `from` (epoch seconds, the container's clock), to its end as the daemon
+ * recorded it; null when it does not end or the daemon does not tell. Works for a container that removed itself.
+ */
+async function endedAfter(id, from) {
+  if ((await waitGone(id, performance.now())) === null) return null;
+  const now = docker(['info', '--format', '{{.SystemTime}}']).out;
+  const r = docker(['events', '--since', '0', '--until', now, '--filter', `container=${id}`, '--filter', 'event=start', '--filter', 'event=die', '--format', '{{.Action}} {{.TimeNano}}']);
+  const at = (action) => Number(new RegExp(`^${action} (\\d+)$`, 'm').exec(r.out)?.[1] ?? NaN) / 1e9;
+  const sec = at('die') - (from ?? at('start'));
+  return Number.isFinite(sec) ? sec : null;
+}
+
+/** Touches the alive file; the time after it by the container's clock (epoch seconds), or null. */
+function touchAlive(id) {
+  const r = docker(['exec', id, '/bin/sh', '-c', 'touch /run/sbuild/alive && date +%s.%N']);
+  return r.code === 0 && /^\d+\.\d+$/.test(r.out) ? Number(r.out) : null;
+}
+
 function goneDetail(sec, minSec) {
-  return sec === null ? 'still present after 45s' : `gone after ${sec.toFixed(1)}s (window ${minSec}-${GONE_MAX_SEC}s, 1s polling)`;
+  return sec === null ? 'no end seen in 45s' : `ended after ${sec.toFixed(1)}s (window ${minSec}-${GONE_MAX_SEC}s, daemon's clock)`;
 }
 
 const goneOk = (sec, minSec) => sec !== null && sec >= minSec && sec <= GONE_MAX_SEC;
@@ -425,9 +444,8 @@ function checkNoProxyEnv(lang) {
 }
 
 async function checkWatchStops(lang) {
-  const t0 = performance.now();
   const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC });
-  const sec = await waitGone(id, t0);
+  const sec = await endedAfter(id);
   record(lang, '5 watch stops without liveness', goneOk(sec, NO_ALIVE_MIN_SEC), `timeout=${WATCH_TIMEOUT_SEC}s, no alive file: ${goneDetail(sec, NO_ALIVE_MIN_SEC)}`);
 }
 
@@ -436,13 +454,12 @@ async function checkWatchKeepsRunning(lang) {
   const t0 = performance.now();
   let touches = 0;
   let touchFails = 0;
-  let lastTouch = t0;
+  let lastTouch = NaN;
   for (let k = 0; k < 10; k++) {
-    const before = performance.now();
-    const r = docker(['exec', id, 'touch', '/run/sbuild/alive']);
-    if (r.code === 0) {
+    const at = touchAlive(id);
+    if (at !== null) {
       touches++;
-      lastTouch = before;
+      lastTouch = at;
     } else {
       touchFails++;
     }
@@ -451,7 +468,7 @@ async function checkWatchKeepsRunning(lang) {
   }
   const aliveAtSec = (performance.now() - t0) / 1000;
   const running = isRunning(id);
-  const sec = await waitGone(id, lastTouch);
+  const sec = await endedAfter(id, lastTouch);
   const pass = running && touchFails === 0 && goneOk(sec, TOUCHED_MIN_SEC);
   record(
     lang,
@@ -462,13 +479,12 @@ async function checkWatchKeepsRunning(lang) {
 }
 
 async function checkExecChildren(lang) {
-  const t0 = performance.now();
   const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC });
   const ex = docker(['exec', '-d', id, 'sleep', '1000']);
   await sleep(500);
   const ps = docker(['exec', id, 'ps', '-eo', 'pid,args']);
   const sleepSeen = /\bsleep 1000\b/.test(ps.out);
-  const sec = await waitGone(id, t0);
+  const sec = await endedAfter(id);
   const pass = ex.code === 0 && sleepSeen && goneOk(sec, NO_ALIVE_MIN_SEC);
   record(lang, '7 exec children die with the container', pass, `exec -d sleep 1000 running: ${sleepSeen}; container ${goneDetail(sec, NO_ALIVE_MIN_SEC)}`);
 }
@@ -630,18 +646,18 @@ async function checkFixedEnvironment(lang) {
     watched = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC, ...FIXED_ENV_RUN });
     const watchPlant = docker(['exec', '-i', watched, '/bin/sh', '-c', EVIL_PLANT]);
     const t0 = performance.now();
-    let lastTouch = t0;
+    let lastTouch = NaN;
     let touchFails = 0;
     for (let k = 0; k < 7; k++) {
       const wait = t0 + (k + 1) * 2000 - performance.now();
       if (wait > 0) await sleep(wait);
-      const before = performance.now();
-      if (docker(['exec', watched, 'touch', '/run/sbuild/alive']).code === 0) lastTouch = before;
+      const at = touchAlive(watched);
+      if (at !== null) lastTouch = at;
       else touchFails++;
     }
     const runningSec = (performance.now() - t0) / 1000;
     const running = isRunning(watched);
-    const sec = await waitGone(watched, lastTouch);
+    const sec = await endedAfter(watched, lastTouch);
     const pass =
       planted &&
       cleanup.code === 0 &&
