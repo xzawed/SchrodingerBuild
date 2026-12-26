@@ -144,7 +144,8 @@ M3-A D8은 "띄워 두고 CLI를 닫는 실행"을 배포 자격 증명과 함�
 - **`--credential-file <경로>`**(Linux, macOS):
   - `O_NOFOLLOW`로 한 번 열고, 그 파일 기술자로 `fstat`과 읽기를 모두 한다. 경로를 다시 열지 않는다. 일반 파일이고, 1 KiB 이하이고, 소유자가 자신이나 root여야 한다.
   - 그룹과 다른 사용자의 권한 비트는 모두 0이어야 한다. POSIX ACL로 읽기를 더 주면 그 마스크가 그룹 비트로 보이므로 함께 걸린다.
-  - 예외는 systemd가 준 파일 하나다. 부모 폴더가 환경 변수 `CREDENTIALS_DIRECTORY`와 같고 소유자가 root면 그룹 읽기를 받는다. systemd가 `User=` 서비스에 ACL로 읽기를 주는 경우를 위한 것이고, 필요한지는 S1이 정한다. 필요 없으면 예외를 뺀다.
+  - 예외는 systemd가 준 파일 하나다. 부모 폴더가 환경 변수 `CREDENTIALS_DIRECTORY`와 같고 소유자가 root면 그룹 읽기를 받는다. systemd가 `User=` 서비스에 ACL로 읽기를 주는 경우를 위한 것이다.
+    - **[M14 스파이크]** S1에서 필요한 것을 확인했다. systemd 255가 `User=` 서비스에 준 파일은 root 소유 `0440`이고, 그룹 비트는 ACL의 마스크다. 그래서 파일이 uid 0, gid 0이고 권한이 정확히 `0440`일 때만 받는다.
   - 부모 폴더의 링크는 따라간다. 경로는 운영자가 준 것이다.
   - Windows에서는 거부하고 `--credential-stdin`을 안내한다(종료 2). Node의 `mode`는 Windows ACL을 말해 주지 않으므로, 확인하지 못한 것을 확인한 척하지 않는다.
 - **`--credential-stdin`**(모든 OS): 표준입력의 첫 줄을 읽고 닫는다. 터미널이면 지금의 비밀번호 입력처럼 가린다. Windows에서 손으로 돌리거나 다른 비밀 관리 도구와 이을 때 쓴다.
@@ -185,7 +186,7 @@ M3-A D8은 "띄워 두고 CLI를 닫는 실행"을 배포 자격 증명과 함�
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=/usr/local/bin/sbuild run /srv/app/app.sbx --server https://keys.example.com --credential-file %d/sbuild
+ExecStart=/usr/local/bin/sbuild run /srv/app/app.sbx --server https://keys.example.com --credential-file ${CREDENTIALS_DIRECTORY}/sbuild
 User=sbuild
 LoadCredential=sbuild:/etc/sbuild/app.credential
 Restart=on-failure
@@ -196,7 +197,8 @@ KillMode=mixed
 TimeoutStopSec=60
 ```
 
-- `KillMode=mixed`: SIGTERM을 CLI에만 보낸다. 기본값은 `docker run` 클라이언트에도 함께 보내 정리 순서가 엇갈린다.
+- **[M14 스파이크]** 처음 예시의 `%d/sbuild`를 `${CREDENTIALS_DIRECTORY}/sbuild`로 바꿨다. `%d`는 systemd 249(Ubuntu 22.04)에서 유닛을 시작하지 못하게 한다. 나머지 값은 그대로 확정했다.
+- `KillMode=mixed`: SIGTERM을 CLI에만 보낸다. 기본값은 `docker run` 클라이언트에도 함께 보내 정리 순서가 엇갈릴 수 있다(S2에서는 기본값으로도 정리됐다).
 - `StartLimitIntervalSec=0`: 시작 횟수 제한을 끈다. 서버가 오래 끊겨도 30초마다 다시 해 본다.
 - `User=sbuild`: 전용 계정이다. Docker를 쓰려면 `docker` 그룹에 있어야 하고, 그 그룹은 그 기계의 root와 같은 힘을 가진다(L2).
 - **앱의 출력:** 앱이 화면에 쓰는 것은 systemd의 저널에 들어가 그 서버의 디스크에 남는다. 스택 추적에 소스 일부가 섞일 수 있다. 1단계 7.2는 이것을 저장하지 않는다고 했으므로, 새 수용 위치로 승인을 받았다(D5). 원하지 않는 사람을 위해 `StandardOutput=null`, `StandardError=null`을 함께 적는다. 이때는 CLI의 알림도 사라진다고 밝힌다.
@@ -223,7 +225,9 @@ TimeoutStopSec=60
 - **S1** `LoadCredential`로 준 파일의 소유자, 권한 비트, 여는 길. `User=`가 있을 때와 없을 때. 5.5의 규칙이 받는지.
 - **S2** `KillMode=mixed`에서 `systemctl stop`, CLI의 `kill -9`, Docker 데몬 재시작, 재부팅에 해당하는 유닛 재시작 뒤에 남는 컨테이너와 볼륨.
 
-이 PC에는 systemd가 도는 Linux가 없다. GitHub의 Linux 러너(실제 systemd와 Docker)에서 손으로 부르는 워크플로로 잰다. 시험용 계정과 canary만 쓴다.
+이 PC에는 systemd가 도는 Linux가 없다. GitHub의 Linux 러너(실제 systemd와 Docker)에서 잰다. 스파이크는 버리는 브랜치의 `on: push`, 실측은 손으로 부르는 워크플로다. 시험용 계정과 canary만 쓴다.
+
+**[M14 스파이크]** 2026-12-26에 Ubuntu 24.04(systemd 255)와 22.04(systemd 249) 러너에서 쟀고, 7.3에 걸린 것은 없다(`docs/superpowers/reports/2026-12-26-m14-spikes.md`). 평문이 가장 오래 남은 경우는 `live-restore`를 켠 Docker의 재시작이고, 재시작부터 약 65초, CLI가 끝난 뒤 약 57초였다. `kill -9` 뒤에는 내용 없는 볼륨이 남고, 600초가 지난 뒤의 시작이 지운다.
 
 ### 7.2 실측
 
