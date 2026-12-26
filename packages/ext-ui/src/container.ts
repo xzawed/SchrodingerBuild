@@ -470,7 +470,10 @@ export const WATCH_NOT_SEEN_LINE = 'sbuild-watch: agent host channel not seen';
 export const WATCH_SEEN_LINE = 'sbuild-watch: agent host channel seen';
 const WATCH_LINE = new RegExp(`^(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{9}Z) (${WATCH_NOT_SEEN_LINE}|${WATCH_SEEN_LINE})$`, 'gm');
 
-/** `none`: no status line (an old watch, or a stopped one). `failed`: the log could not be read, or not all of it. */
+/**
+ * `none`: no status line (an old watch, or a stopped one). `failed`: the log could not be read, or not all of it, and
+ * what was read holds no `seen`.
+ */
 export type WatchState = 'seen' | 'notSeen' | 'none' | 'failed';
 
 /**
@@ -479,7 +482,6 @@ export type WatchState = 'seen' | 'notSeen' | 'none' | 'failed';
  * writes every time in UTC with nine digits, so times compare as text.
  */
 export function watchStatus(read: { code: number; stdout: string; stderr: string }, after?: string): { state: WatchState; last?: string } {
-  if (read.code !== 0) return { state: 'failed' };
   let last: string | undefined;
   let seen = false;
   for (const [, time, line] of read.stderr.matchAll(WATCH_LINE)) {
@@ -487,7 +489,9 @@ export function watchStatus(read: { code: number; stdout: string; stderr: string
     last = time;
     if (line === WATCH_SEEN_LINE) seen = true;
   }
-  return last === undefined ? { state: 'none' } : { state: seen ? 'seen' : 'notSeen', last };
+  if (seen) return { state: 'seen', last };
+  if (read.code !== 0) return { state: 'failed' };
+  return last === undefined ? { state: 'none' } : { state: 'notSeen', last };
 }
 
 /**

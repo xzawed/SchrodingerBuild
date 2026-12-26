@@ -1180,6 +1180,8 @@ test('watchStatus does not take silence, a failed read or other output for an an
   // docker() gives -1 and a cut output past its 64 MiB, whatever it holds.
   expect(watchStatus(logs(not, { code: -1 }))).toEqual({ state: 'failed' });
   expect(watchStatus(logs(not, { code: 1 }))).toEqual({ state: 'failed' });
+  // A channel in the part that was read is an answer all the same.
+  expect(watchStatus(logs(`${not}${at(2)} ${WATCH_SEEN_LINE}\n`, { code: -1 })).state).toBe('seen');
   // The watch writes to stderr only.
   expect(watchStatus(logs('', { stdout: not }))).toEqual({ state: 'none' });
   for (const line of [`${at(1)} x ${WATCH_NOT_SEEN_LINE}`, `${at(1)} ${WATCH_NOT_SEEN_LINE} x`, `${at(1)}  ${WATCH_NOT_SEEN_LINE}`, WATCH_NOT_SEEN_LINE, `x ${WATCH_NOT_SEEN_LINE}`]) {
