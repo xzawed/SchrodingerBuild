@@ -76,7 +76,7 @@ export const LANGUAGE_NAMES: Record<BuiltinDevImage, string> = {
   java: 'Java',
   csharp: 'C#',
 };
-/** The pinned C# fork VSIX for VS Code, in the extension's resources (`pinned-resources.json`). */
+/** The pinned C# fork VSIX for VS Code, downloaded on first use (`pinned-resources.json`, `language-vsix.ts`). */
 export const CSHARP_VSIX = 'csharp-linux-x64.vsix';
 const CSHARP = 'muhammad-sammy.csharp';
 const DOTNET_RUNTIME = 'ms-dotnettools.vscode-dotnet-runtime';

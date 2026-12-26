@@ -72,7 +72,13 @@ Rust 디버그는 실행 중에 받는 것이 없다. 디버그 확장은 C/C++�
 
 Cursor용 rust-analyzer는 마켓이 아니라 `sbuild-ui` VSIX 안의 고정 VSIX다(`packages/ext-ui/pinned-resources.json`). `sbuild-ui`를 패키징할 때 `packages/ext-ui/scripts/copy-resources.mjs`가 그 파일을 Open VSX에서 받아 크기와 SHA-256을 확인한다. 인터넷이 없는 PC에서 패키징하려면 같은 파일을 옮겨 두고 환경 변수 `SBUILD_RUST_ANALYZER_VSIX`로 경로를 준다. 해시가 다르면 패키징이 멈춘다.
 
-VS Code용 C# 확장 포크(`muhammad-sammy.csharp`)도 같은 방법의 고정 VSIX다(`csharp-linux-x64.vsix`, 약 82 MB). 인터넷이 없는 PC에서 패키징하려면 그 파일을 옮겨 두고 `SBUILD_CSHARP_VSIX`로 경로를 준다.
+VS Code용 C# 확장 포크(`muhammad-sammy.csharp`, 약 82 MB)는 `sbuild-ui`에 들어 있지 않다. C# 컨테이너를 처음 쓸 때 쓰는 사람의 PC가 Open VSX에서 받는다(`docs/extension.md` "언어 확장과 게시자 신뢰"). 인터넷이 없는 PC에는 파일을 미리 둔다.
+
+1. 인터넷이 있는 PC에서 `packages/ext-ui/pinned-resources.json`의 `csharp-linux-x64.vsix` 항목에 있는 `url`로 받는다. SHA-256이 같은 항목의 `sha256`과 같은지 확인한다.
+2. 이름을 `<판>-csharp-linux-x64.vsix`로 바꾼다. 지금 판은 `11.10.5-ga83ff0cc93-csharp-linux-x64.vsix`다.
+3. 쓰는 PC의 `sbuild-ui` 전역 저장소 폴더 아래 `pinned` 폴더에 둔다. Windows의 VS Code 기본 프로필은 `%APPDATA%\Code\User\globalStorage\sbuild.sbuild-ui\pinned`다. 폴더가 없으면 만든다.
+
+크기와 해시가 맞으면 받지 않고 그 파일을 쓴다. 다르면 받으려 하고, 실패하면 알린 뒤 C# 언어 서버 없이 편집한다. 묶음의 다른 두 확장(`ms-dotnettools.vscode-dotnet-runtime`, `nifty.nifty-dotnet`)은 마켓에서 받으므로 이 방법으로는 준비되지 않는다.
 
 C# 이미지는 .NET SDK만 담는다. 프로젝트의 NuGet 패키지는 편집 중에 nuget.org(또는 `nuget.config`의 공급원)에서 받는다. 받은 패키지는 전역 패키지 폴더(`/root/.nuget/packages`, tmpfs)에 풀려 세션마다 사라지고, `dev.caches: [nuget]`이면 HTTP 캐시가 캐시 볼륨에 남는다(`docs/extension.md` "컨테이너 실행 조건과 이유"). 인터넷이 없는 PC에서는 저장소의 `nuget.config`가 사내 NuGet 공급원을 가리켜야 받는다. 사용자 설정 파일(`/root/.nuget/NuGet/NuGet.Config`)은 tmpfs라 세션마다 사라진다. 오프라인 받기는 재지 않았다.
 

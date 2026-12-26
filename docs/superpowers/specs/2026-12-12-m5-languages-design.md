@@ -346,6 +346,7 @@ M5-A 스파이크는 네 언어 모두 Cursor와 VS Code에서 Microsoft 전용 
   }
   ```
   SHA-256은 Open VSX의 `.sha256` 파일, 크기는 내려받기 주소의 `Content-Length`(HEAD)다. 둘 다 2026-12-12 조회값이다. 스파이크가 받은 VSIX의 SHA-256도 Open VSX 값과 같았다([스파이크] 150행). 패키징 때 `pinned.mjs`가 크기와 해시를 다시 확인한다.
+  - **[2026-12-27 바뀜]** 아래 판단은 Q3의 새 답으로 바뀌었다. 처음 쓸 때 받고, 위 항목의 `env`는 없어지고 `"bundled": false`가 붙었다(`2026-12-26-csharp-vsix-download-design.md`).
   - **[설계자 판단, 요청자 확인 9장 Q3] VSIX를 `sbuild-ui`에 넣는다.** `sbuild-ui.vsix`가 약 82 MB 커진다(rust-analyzer는 16.9 MB, `pinned-resources.json`). 대신 오프라인 빌드(`SBUILD_CSHARP_VSIX`)와 해시 고정이 rust-analyzer와 같은 방법으로 된다. 처음 쓸 때 받는 방법은 프록시 환경과 공급망 검사를 하나 더 만든다.
 - **아키텍처 생략 알림:** 지금 생략 알림은 하나(`rustAnalyzerUnsupportedArch`, `container-window.ts`)이고 문구가 rust-analyzer와 CodeLLDB를 말한다. C#을 생략할 때 같은 문구가 뜨지 않도록, M5-B4가 생략된 언어를 말하는 알림으로 나누거나 문구가 생략된 확장을 말하게 바꾼다(메시지 ID와 하네스 목록 포함).
 - **VS Code의 VSIX 설치 경로를 더한다**(3.4). 작업 공간 VSIX처럼(`installWithServerCli`) 컨테이너에 복사한 뒤 `code-server --install-extension <파일>`로 설치한다. 의존 확장(`vscode-dotnet-runtime`)을 서버 CLI가 마켓에서 받는지는 재지 않았다([스파이크] 150행은 다른 명령으로 설치했고 `Failed to fetch`로 끝났다). B10처럼 설치된 판이 고정 판인지 검사한다(`m3b.mjs`의 `rustAnalyzerPin`과 같은 틀).

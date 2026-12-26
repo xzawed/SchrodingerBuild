@@ -36,8 +36,8 @@ export function serverCliSteps(items: BundleItem[], serverDir: string): CliStep[
 }
 
 export interface CliStepRunner {
-  /** Copies the VSIX of a `vsix` step to its `copyTo`; false when that failed. */
-  copy(step: Extract<CliStep, { kind: 'vsix' }>): Promise<boolean>;
+  /** Copies the VSIX of a `vsix` step to its `copyTo`; false when that failed, `'told'` when the user knows why. */
+  copy(step: Extract<CliStep, { kind: 'vsix' }>): Promise<boolean | 'told'>;
   /** Runs the step's `argv`; false when the install failed. */
   install(step: CliStep): Promise<boolean>;
   /** Removes the copied VSIX, after the install or a failed copy. */
@@ -45,29 +45,31 @@ export interface CliStepRunner {
 }
 
 /**
- * Runs the steps one at a time. A failed copy or install counts one failure and the next item still runs, so one
+ * Runs the steps one at a time. A failed copy or install counts one failure (`told`: the user knows already) and the next item still runs, so one
  * missing extension does not cost the others. Stops before the next step once `ended()` is true, and before the
  * install of a VSIX whose copy outlasted the session; the copied file is removed either way.
  */
-export async function runServerCliSteps(steps: CliStep[], runner: CliStepRunner, ended: () => boolean): Promise<{ installed: number; failed: number }> {
+export async function runServerCliSteps(steps: CliStep[], runner: CliStepRunner, ended: () => boolean): Promise<{ installed: number; failed: number; told: number }> {
   let installed = 0;
   let failed = 0;
+  let told = 0;
   for (const step of steps) {
     if (ended()) break;
-    let ok: boolean;
+    let ok: boolean | 'told';
     if (step.kind === 'vsix') {
       try {
         ok = await runner.copy(step);
-        if (ok && ended()) break;
-        if (ok) ok = await runner.install(step);
+        if (ok === true && ended()) break;
+        if (ok === true) ok = await runner.install(step);
       } finally {
         await runner.remove(step);
       }
     } else {
       ok = await runner.install(step);
     }
-    if (ok) installed++;
+    if (ok === 'told') told++;
+    else if (ok) installed++;
     else failed++;
   }
-  return { installed, failed };
+  return { installed, failed, told };
 }
