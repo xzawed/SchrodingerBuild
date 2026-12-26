@@ -675,6 +675,44 @@ node scripts/e2e/m13.mjs clean
 - E12의 `Cancel`은 편집기가 영어 UI일 때의 이름이다(한국어 언어 팩이면 `취소`). 누른 단추 수가 1이 아니면 실패로 적는다. 다른 `Cancel`을 눌렀다면 빌드가 이어져 멈춤이 2분 안에 뜨지 않으므로, 그것도 실패로 잡힌다.
 - `clean`은 이 프로젝트의 컨테이너와 E9 검사 컨테이너(`sbuild-e2e-m13-scan-*`), 환경·덧층·고정 이미지, 바꾼 이미지(`sbuild-e2e-m13-custom`), 의존성 캐시 볼륨과 측정한 `sbuild build`가 만든 CLI 캐시 볼륨(`io.sbuild.project`와 `io.sbuild.kind=cache` 라벨), 그 빌드들의 BuildKit 기록(`io.sbuild.project` 라벨이나 바꾼 이미지 이름)을 지운다. 편집기 볼륨(`sbuild-<kind>-ext`·`-bin`)은 지우지 않는다. 기본 이미지(`sbuild-dev-cpp:<판>`)가 측정 전에 없던 것이면 직접 지운다.
 
+## M14 배포 실행 실측 (`m14.mjs`)
+
+M14 설계(`docs/superpowers/specs/2026-12-26-m14-deploy-credentials-design.md`) 7.2의 C1–C9를 잰다. 계획: `docs/superpowers/plans/2026-12-26-m14-deploy-credentials.md` Task 9(하네스)·Task 10(측정). 에디터는 띄우지 않는다.
+
+C8 말고는 systemd가 있는 Linux에서 돈다. 하네스가 CLI, `sbuild` 계정, 유닛을 그 기계에 깔므로 버릴 수 있는 기계에서만 돌린다. 워크플로 `m14-e2e.yml`이 GitHub 러너에서 돌리고, 손으로만 시작한다. 저장소의 비밀은 쓰지 않는다.
+
+```sh
+gh workflow run m14-e2e.yml --ref master
+```
+
+C8은 Windows에서 돌린다.
+
+```powershell
+node scripts/e2e/onprem.mjs up
+pnpm build; pnpm --filter @sbuild/cli run build:guard
+node scripts/e2e/m14.mjs run C8
+node scripts/e2e/m14.mjs clean
+node scripts/e2e/onprem.mjs down
+```
+
+- 유닛은 `docs/operations/deploy-run.md`의 것을 읽어 서버 주소만 바꿔 쓴다. 문서의 유닛이 달라져 하네스가 모르는 모양이면 멈춘다.
+- 결과는 `<임시 폴더>/sbuild-e2e/m14.jsonl`에 id, 통과 여부, ms, 개수와 코드로만 남는다. 비밀, 키, 표식은 쓰지 않는다. `sbdc_`가 든 줄은 쓰기 전에 거절한다.
+- 멈춤 시간은 방아쇠(폐기 요청을 보낸 때, 만료 시각, `docker compose stop`이 끝난 때)부터 컨테이너와 tmpfs 볼륨이 없고 앱이 답하지 않는 상태가 끝까지 이어진 첫 확인까지다(`goneAfter`, 약 250 ms 간격).
+
+| 항목 | 하네스가 보는 것 |
+|---|---|
+| C1 | 유닛 재시작 뒤와 `systemctl restart docker` 뒤에 사람 없이 앱이 다시 답함(새 컨테이너가 답하고 옛 컨테이너는 없음). Docker를 다시 시작하면 같은 기계의 키 서버도 내려가고, compose에 재시작 정책이 없어 하네스가 올린다. systemd 250 이상에서는 운영 문서의 암호화한 파일(`LoadCredentialEncrypted=`)로도 앱이 뜨는지 본다 |
+| C2 | 폐기부터 사라지기까지 60초 이내(세 번), 종료 3, 45초 뒤에도 유닛이 `failed` |
+| C3 | 키 서버를 멈춘 뒤 235–285초에 사라짐(270초는 마지막으로 성공한 확인부터라 최대 한 간격만큼 이르다), 종료 4. 서버가 없는 동안 systemd가 다시 해 보고, 서버가 오면 앱이 답함 |
+| C4 | 90일짜리로 70초 뒤에도 같은 프로세스. 시험 DB에서 만료를 100초 뒤로 고친 것은 만료 시각 -3–15초에 사라짐, 종료 3, 시작할 때 만료 알림 |
+| C5 | 앱이 3으로 끝나면 다시 시작함(저널에 앱의 코드). journald를 다시 시작한 뒤 앱이 답함. CLI의 출력을 닫으면 종료 1. 모양이 틀린 자격 증명 파일은 종료 2이고 다시 시작하지 않음 |
+| C6 | 비밀과 산출물 키(base64, hex)를 프로세스 인자·환경, `docker inspect`, 저널, 서버 로그, 감사 기록, DB 덤프, 파일에서 찾음. 파일은 관리자가 넣은 자격 증명 파일과 systemd가 서비스에 준 사본(`/run/credentials/`) 둘뿐. 곳마다 있어야 할 문자열도 찾아, 아무것도 보지 못한 검색이 통과하지 않게 한다 |
+| C7 | 받은 산출물 키로 저장소의 어느 파일도 풀리지 않음(DEK로는 모두 풀림). 자격 증명의 두 경로, 로그인, 메일 링크(토큰이 경로에 있다)를 뺀 모든 경로가 401(`POST /auth/logout`은 무엇을 받아도 204) |
+| C8 | Windows: `--credential-stdin`으로 앱이 뜨고 Ctrl+C에 130으로 끝나 정리됨. `--credential-file`은 2이고 `--credential-stdin`을 알려 주며, 자격 증명을 쓰지 않음 |
+| C9 | 자격 증명을 만든 관리자를 비활성화하면 C2처럼 멈춤. `dev1`을 관리자로 올려 쓰고 비활성화한 채로 두므로 마지막에 돈다 |
+
+- C8의 Ctrl+C는 M3-A와 같다. Git Bash에서 띄우면 CLI에 닿지 않는다(위 "M3-A 봉인 빌드와 실행").
+
 ## 정리
 
 ```powershell
