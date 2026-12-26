@@ -84,6 +84,8 @@ export const MESSAGE_IDS = [
   'containerSetupFailed',
   'workspaceInstallFailed',
   'languageExtensionFailed',
+  'csharpDownloading',
+  'csharpDownloadFailed',
   'untitledClosed',
   'untitledBackup',
   'notHere',

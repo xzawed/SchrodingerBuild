@@ -4,10 +4,9 @@ The sbuild-ui extension carries the following third-party work. The license text
 
 ## Extension packages carried unchanged
 
-These are whole packages from Open VSX, checked by size and SHA-256. Their license files are inside them.
+This is a whole package from Open VSX, checked by size and SHA-256. Its license files are inside it.
 
 - `resources/rust-analyzer-linux-x64.vsix` 0.3.3113: `rust-lang.rust-analyzer` (MIT OR Apache-2.0)
-- `resources/csharp-linux-x64.vsix` 11.10.5-ga83ff0cc93: `muhammad-sammy.csharp` (its `package.json` points to `RuntimeLicenses/license.txt`). Its `ThirdPartyNotices.txt` lists the terms of the components it contains.
 
 ## yaml 2.9.1 (ISC)
 

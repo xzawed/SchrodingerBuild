@@ -21,8 +21,9 @@ copyFileSync(vsix, join(resources, 'sbuild-workspace.vsix'));
 // checks that the packaged VSIX carries it.
 writeFileSync(join(resources, SECCOMP_FILE), sbuildSeccompJson());
 for (const dir of IMAGE_DIRS) cpSync(join(images, dir), join(resources, 'images', dir), { recursive: true });
-// M3-B design 5.2: rust-analyzer for Cursor, pinned (Cursor's marketplace lags the VS Code engine).
-const pins = JSON.parse(readFileSync(join(pkg, 'pinned-resources.json'), 'utf8'));
+// M3-B design 5.2: rust-analyzer for Cursor, pinned (Cursor's marketplace lags the VS Code engine). Not the ones the
+// extension downloads itself (`bundled: false`, C# download design).
+const pins = Object.fromEntries(Object.entries(JSON.parse(readFileSync(join(pkg, 'pinned-resources.json'), 'utf8'))).filter(([, pin]) => pin.bundled));
 for (const [name, pin] of Object.entries(pins)) {
   writeFileSync(join(resources, name), await pinnedBytes(name, pin, join(pkg, '.cache')));
 }

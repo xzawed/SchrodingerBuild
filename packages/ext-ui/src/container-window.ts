@@ -58,7 +58,9 @@ import {
   toolsNoticeText,
   type BundleItem,
 } from './extension-bundles.js';
+import { CSHARP_DOWNLOADING_TEXT, csharpDownloadFailedText, languageVsix } from './language-vsix.js';
 import { LANGUAGES } from './languages.js';
+import { pinnedFile } from './pinned-download.js';
 import { END_REPO_APPLY_WAIT_MS, UntitledSeen, untitledAction } from './end-rules.js';
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
@@ -140,6 +142,8 @@ const REKEY_LEASE_RENEW_MS = 10 * 60_000;
  * the working directory of the rekey confirmation's git call (`commitsBehindUpstream`), which must not be the clone.
  */
 export const GIT_EMPTY_HOOKS = 'git-empty-hooks';
+/** Downloaded VSIX files, under the global storage folder. An offline PC gets them here by hand (offline-mirror.md). */
+const PINNED_DIR = 'pinned';
 const VSIX_IN_CONTAINER = '/tmp/sbuild-workspace.vsix';
 const VSCODE_CLI_DIR = /^\/root\/\.vscode-server\/bin\/[A-Za-z0-9._-]+$/;
 /** Fixed script: the first running VS Code server's install folder, from the process command lines. */
@@ -244,6 +248,8 @@ export class ContainerWindow {
   private readonly untitledClosing = new Set<string>();
   private readonly untitledSeen = new UntitledSeen();
   private ending: Promise<void> | undefined;
+  /** Aborted as the session begins to end: a running download stops at once. */
+  private readonly endSignal = new AbortController();
   /** Periodic host forwarding cleanups in a row that could not run (`hostForwardCheck`). */
   private hostForwardFailures = 0;
   /** Time of the watch's last status line read. Only in this window: a reloaded one reads the log from its start again. */
@@ -409,6 +415,7 @@ export class ContainerWindow {
     ).catch(() => {
       this.ctx.log('ending the session failed part way');
     });
+    this.endSignal.abort();
     return this.ending;
   }
 
@@ -880,9 +887,9 @@ export class ContainerWindow {
   }
 
   /**
-   * VS Code: the editor server CLI, item by item (`bundle-cli.ts`). A VSIX item (the C# fork) is copied from the
-   * extension's resources into the container first, like the workspace extension. It asks no trust question; the
-   * notice was shown.
+   * VS Code: the editor server CLI, item by item (`bundle-cli.ts`). A VSIX item (the C# fork) is downloaded or taken
+   * from this PC's copy (`language-vsix.ts`) and copied into the container first: the bytes that were checked, never
+   * the file read again. It asks no trust question; the notice was shown.
    */
   private async installBundleWithServerCli(items: BundleItem[]): Promise<void> {
     const { name } = this;
@@ -893,12 +900,13 @@ export class ContainerWindow {
       this.languageExtensionFailed();
       return;
     }
-    const { installed, failed } = await runServerCliSteps(
+    const { installed, failed, told } = await runServerCliSteps(
       serverCliSteps(items, found),
       {
         copy: async (step) => {
-          const bytes = await readFile(join(this.ctx.resourcesDir, step.resource)).catch(() => undefined);
-          if (bytes === undefined) return false;
+          const bytes = await this.languageVsix(step.resource);
+          if (typeof bytes !== 'object') return bytes;
+          if (this.ending !== undefined) return false;
           return (await execScript(name, step.copyScript, bytes, LANGUAGE_VSIX_COPY_TIMEOUT_MS)).code === 0;
         },
         // docker exec's timeout only stops the client; `timeout` in the argv also stops the CLI inside the container.
@@ -910,8 +918,27 @@ export class ContainerWindow {
       () => this.ending !== undefined,
     );
     if (this.ending !== undefined) return;
-    this.ctx.log(`language bundle: ${installed} installed, ${failed} failed`);
+    this.ctx.log(`language bundle: ${installed} installed, ${failed + told} failed`);
     if (failed > 0) this.languageExtensionFailed();
+  }
+
+  private languageVsix(resource: string): Promise<Buffer | 'told' | false> {
+    const { ctx } = this;
+    return languageVsix(resource, {
+      readResource: (name) => readFile(join(ctx.resourcesDir, name)).catch(() => undefined),
+      download: (name, pin) =>
+        pinnedFile({
+          name,
+          pin,
+          dir: join(ctx.ext.globalStorageUri.fsPath, PINNED_DIR),
+          signal: this.endSignal.signal,
+          // The extension host's own, which follows the editor's proxy settings (C# download design, spike S1).
+          fetch: globalThis.fetch,
+          onDownload: () => void ctx.prompts.message('csharpDownloading', 'info', CSHARP_DOWNLOADING_TEXT, undefined),
+        }),
+      failed: (why) => void ctx.prompts.message('csharpDownloadFailed', 'warn', csharpDownloadFailedText(why), undefined),
+      log: (line) => ctx.log(line),
+    });
   }
 
   private languageExtensionDeclined(id: string): void {
