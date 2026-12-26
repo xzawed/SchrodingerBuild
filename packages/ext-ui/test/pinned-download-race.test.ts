@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { pinnedFile } from '../src/pinned-download.js';
 
 // Another window keeps its checked download right after this one looked at the wrong file (Bugbot, Grok). The real
-// module, with something done between two of its steps.
+// module, with something done after its first look.
 const after = vi.hoisted(() => ({ stat: undefined as (() => void) | undefined }));
 vi.mock('node:fs/promises', async (original) => {
   const real = await original<typeof import('node:fs/promises')>();
@@ -25,7 +25,7 @@ const BYTES = Buffer.from('the pinned file');
 const dir = mkdtempSync(join(tmpdir(), 'sbuild-pinned-race-'));
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-it('uses and keeps the file another window put in place of a wrong one', async () => {
+it('leaves the file another window put in place of a wrong one', async () => {
   const kept = join(dir, '1-a.vsix');
   writeFileSync(kept, 'wrong');
   after.stat = () => {
@@ -40,7 +40,7 @@ it('uses and keeps the file another window put in place of a wrong one', async (
     fetch: () => Promise.reject(new Error('no network')),
     onDownload: () => {},
   });
-  expect(r.ok && [r.from, r.bytes.equals(BYTES)]).toEqual(['cache', true]);
+  expect(r).toEqual({ ok: false, why: 'network' });
   expect(readdirSync(dir)).toEqual(['1-a.vsix']);
   expect(readFileSync(kept).equals(BYTES)).toBe(true);
 });

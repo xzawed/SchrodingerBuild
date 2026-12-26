@@ -60,10 +60,11 @@ export async function pinnedFile(p: {
 
 const matches = (bytes: Buffer, pin: Pin) => bytes.length === pin.size && createHash('sha256').update(bytes).digest('hex') === pin.sha256;
 
-const tempName = (kept: string) => `${kept}.${randomBytes(8).toString('hex')}.tmp`;
-
-/** The file at `path` when it is the pinned one. The size first, so a large wrong one is not read. */
-async function readPinned(path: string, pin: Pin): Promise<Buffer | undefined> {
+/**
+ * The kept file when it is the pinned one. The size first, so a large wrong one is not read. A wrong one stays until a
+ * download takes its place: removing it here could remove the good one another window has put there meanwhile.
+ */
+async function readKept(path: string, pin: Pin): Promise<Buffer | undefined> {
   try {
     if ((await stat(path)).size !== pin.size) return undefined;
     const bytes = await readFile(path);
@@ -71,24 +72,6 @@ async function readPinned(path: string, pin: Pin): Promise<Buffer | undefined> {
   } catch {
     return undefined;
   }
-}
-
-/** The kept file when it is the pinned one; a wrong one is removed. */
-async function readKept(path: string, pin: Pin): Promise<Buffer | undefined> {
-  const bytes = await readPinned(path, pin);
-  if (bytes !== undefined) return bytes;
-  // Moved away first and looked at again: another window may have put a good file here meanwhile.
-  const taken = tempName(path);
-  try {
-    await rename(path, taken);
-  } catch {
-    return undefined;
-  }
-  const good = await readPinned(taken, pin);
-  if (good !== undefined) await rename(taken, path).catch(() => undefined);
-  // Recursive: a folder of this name would keep every download from being kept.
-  else await rm(taken, { recursive: true, force: true }).catch(() => undefined);
-  return good;
 }
 
 async function download(pin: Pin, get: typeof fetch, signal: AbortSignal, limits: { totalMs: number; idleMs: number }): Promise<Buffer> {
@@ -166,9 +149,11 @@ async function open(first: string, get: (url: string) => Promise<Response>): Pro
 /** Under a name of its own first, so another window never sees half a file. Then what earlier versions left goes. */
 async function keep(dir: string, name: string, kept: string, bytes: Buffer): Promise<void> {
   await mkdir(dir, { recursive: true });
-  const temp = tempName(kept);
+  const temp = `${kept}.${randomBytes(8).toString('hex')}.tmp`;
   try {
     await writeFile(temp, bytes, { flag: 'wx' });
+    // A folder of this name would keep every download from being kept.
+    if ((await stat(kept).catch(() => undefined))?.isDirectory()) await rm(kept, { recursive: true, force: true });
     await rename(temp, kept);
   } catch (err) {
     await rm(temp, { force: true }).catch(() => undefined);

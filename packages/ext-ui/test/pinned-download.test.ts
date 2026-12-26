@@ -145,10 +145,12 @@ describe('the kept file', () => {
     ok(await get(), 'cache');
   });
 
-  it('is removed when it is wrong and the download fails', async () => {
-    await writeFile(join(dir, FINAL), 'wrong');
+  it('is never given out when it is wrong, also when the download fails', async () => {
+    // It stays: taking it away could take another window's new one. Every call checks it.
+    await writeFile(join(dir, FINAL), Buffer.alloc(BYTES.length));
     answer = (_req, res) => void res.writeHead(503).end();
-    await fails(await get(), 'network');
+    for (let i = 0; i < 2; i++) expect(await get()).toEqual({ ok: false, why: 'network' });
+    expect(await files()).toEqual([FINAL]);
   });
 });
 
