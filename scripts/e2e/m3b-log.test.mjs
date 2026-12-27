@@ -47,6 +47,11 @@ test('the run says whether its window was minimized, and never by silence', () =
     'window: minimized 2 time(s), 3661 s in all, 1 still minimized at the end; sent behind 1 time(s)',
   );
   assert.equal(windowLine([w('watching'), w('seen'), w('minimized', at(0)), w('restored', { minimizedMs: 2_000, ...at(2) }), w('watchFailed')]), 'window: minimized 1 time(s), 2 s in all; the watch ended early');
+  // What the window did after the watch had ended is not known: no "never".
+  assert.equal(windowLine([w('watchFailed')]), 'window: the watch ended early');
+  assert.equal(windowLine([w('watching'), w('watchFailed')]), 'window: none seen; the watch ended early');
+  assert.equal(windowLine([w('watching'), w('seen'), w('watchFailed')]), 'window: the watch ended early');
+  assert.equal(windowLine([w('watching'), w('seen'), w('sentBehind', { ok: true }), w('editorGone')]), 'window: sent behind 1 time(s); no editor for 30 s, the watch ended');
   assert.equal(windowLine([w('watching'), w('seen'), w('sentBehind', { ok: false })]), 'window: never seen minimized; could not be sent behind 1 time(s)');
   // Two windows: each one's own time.
   const two = [w('watching'), w('seen'), w('seen', { window: 2 }), w('minimized', at(0)), w('minimized', { window: 2, ...at(5) }), w('restored', { minimizedMs: 10_000, ...at(10) }), { ...other(3), ...at(20) }];

@@ -359,7 +359,7 @@ docker image rm sbuild-e2e-oldrust:m8
 
 - 옵션이 없으면 기록만 한다. `--keep-behind`면 창을 처음 보았을 때 한 번 다른 창 뒤로 보내고, 최소화되면 되돌려 다시 뒤에 둔다. 두 동작 모두 창을 활성화하지 않으므로 초점과 키보드 입력은 옮겨지지 않는다. 요청자가 창을 앞으로 꺼내면 그대로 둔다.
 - 명령줄에 그 프로필 폴더가 든 편집기 프로세스의 창만 보고 옮긴다(`m3b/window-watch.ps1`).
-- `launch`의 요약은 창이 몇 번, 모두 몇 초 최소화됐는지 한 줄로 찍는다. 되돌아온 것을 보지 못한 창은 로그의 마지막 기록까지를 센다. 본 창이 없으면 `none seen`이다. `--no-wait`면 감시가 따로 뜬 프로세스(`watch-window`)에서 돌고, 로그의 기록으로 본다. M13 드라이버도 `--keep-behind`를 받아 넘기고 큐마다 결과에 그 줄을 적는다.
+- `launch`의 요약은 창이 몇 번, 모두 몇 초 최소화됐는지 한 줄로 찍는다. 되돌아온 것을 보지 못한 창은 로그의 마지막 기록까지를 센다. 본 창이 없으면 `none seen`이고, 감시가 먼저 끝났으면 최소화되지 않았다고 말하지 않는다. `--no-wait`면 감시가 따로 뜬 프로세스(`watch-window`)에서 돌고, 로그의 기록으로 본다. M13 드라이버도 `--keep-behind`를 받아 넘기고 큐마다 결과에 그 줄을 적는다.
 - 2026-12-27에 따로 만든 시험 창에서 되돌리기와 뒤로 보내기를 확인했다. 초점은 옮겨지지 않았다. 편집기 창으로는 아직 돌려 보지 않았다.
 
 ### 작업 공간 신뢰
@@ -372,7 +372,7 @@ docker image rm sbuild-e2e-oldrust:m8
 | `task.allowAutomaticTasks`의 기본값 | 켜짐. 폴더를 열 때 도는 작업(`runOn: folderOpen`)은 신뢰를 켜고 폴더를 신뢰하지 않았을 때 시작하지 않는다. 사용자 설정에서 이 값만 끄는 것으로는 막지 못한다 | 꺼짐. 저장소가 바꿀 수 없다 |
 | 신뢰를 켰을 때 컨테이너 창 | 클론마다 처음에는 신뢰되지 않은 창으로 열린다. 언어 확장을 설치할 때 "Do you trust the authors of the files in this folder?"를 묻는다. `Trust Workspace & Install`을 누르면 창이 신뢰되고 확장 호스트가 다시 시작하며, 그 뒤 작업과 디버그가 된다. 같은 클론의 다음 세션은 처음부터 신뢰된 창이고 묻지 않는다(컨테이너 이름이 클론마다 같다) | 신뢰된 창으로 열린다 |
 
-- 신뢰를 켜고 로컬 클론 창을 신뢰하지 않은 채로도 한 세션이 끝까지 된다. Cursor 3.31.15에서 가져오기, 컨테이너 창, 언어 서버, 터미널, 작업, `npm ci`, 시험, 디버그, 세션 끝까지 22단계가 모두 통과했다. VS Code 1.150.0도 같다(`docs/superpowers/reports/2026-12-27-vscode-agent-host-block-e2e.md`의 회차. 로컬 창은 `trusted: false`, 컨테이너 창은 `true`였다).
+- 신뢰를 켜고 로컬 클론 창을 신뢰하지 않은 채로도 한 세션이 끝까지 된다. Cursor 3.31.15에서 가져오기, 컨테이너 창, 언어 서버, 터미널, 작업, `npm ci`, 시험, 디버그, 세션 끝까지 22단계가 모두 통과했다. VS Code 1.150.0에서도 같은 22단계가 통과했다(`docs/superpowers/reports/2026-12-27-vscode-agent-host-block-e2e.md`). 그 회차의 하네스 로그에서 로컬 창은 `trusted: false`, 컨테이너 창은 `true`였다(보고서에는 적지 않은 값이다).
 - Cursor를 `--workspace-trust on`으로 재면 그 대화 상자에 답해야 한다. `launch --a11y`로 띄우고 `m3b/uia-trust.ps1 -Actions trust-workspace`를 함께 돌린다. 이름이 정확히 `Trust Workspace & Install`인 단추만 누른다. 게시자를 묻는 대화 상자의 `trust`·`cancel`과 이어 쓸 수 있고(`-Actions trust-workspace,trust`), 대화 상자가 뜨는 순서대로 적는다. 모르는 동작이 있으면 아무것도 누르지 않고 종료 코드 2다. 이 동작은 아직 편집기에서 돌려 보지 않았다.
 
 ### M3-B 단계
