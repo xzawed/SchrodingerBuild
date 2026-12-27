@@ -783,10 +783,13 @@ export async function signingOn(ctx: GitContext): Promise<boolean> {
 }
 
 /**
- * `git commit` of the index (M11 design 5.3, step 8): `--no-verify -F -` with the message on standard input, or for a
- * merge without a message `--no-edit --cleanup=strip` (git's merge message without its `# Conflicts:` lines). Then
- * the new commit id and whether HEAD is detached. `{ ok: false }` when git fails; also when the commit was made but
- * its id could not be read back, which the next state shows.
+ * `git commit` of the index (M11 design 5.3, step 8): `--no-verify --cleanup=whitespace -F -` with the message on
+ * standard input, or for a merge without a message `--no-edit --cleanup=strip` (git's merge message without its
+ * `# Conflicts:` lines). Then the new commit id and whether HEAD is detached. `{ ok: false }` when git fails; also when
+ * the commit was made but its id could not be read back, which the next state shows.
+ *
+ * The host's `commit.cleanup` and `i18n.commitEncoding` have no say here: the first can drop lines of the message (or
+ * all of it, and the commit fails), the second names another encoding for the UTF-8 bytes that were sent.
  */
 export async function commitIndex(
   target: GitContext,
@@ -796,12 +799,12 @@ export async function commitIndex(
   const ctx = forWrite(target);
   // `--quiet`: the summary lists every added or deleted path, which for a large commit runs past the output cap after
   // the commit is made (the commit would read as failed).
-  const args = noEdit ? ['commit', '--quiet', '--no-verify', '--no-edit', '--cleanup=strip'] : ['commit', '--quiet', '--no-verify', '-F', '-'];
+  const args = ['commit', '--quiet', '--no-verify', ...(noEdit ? ['--no-edit', '--cleanup=strip'] : ['--cleanup=whitespace', '-F', '-'])];
   // `--no-replace-objects`: whether anything is staged is judged against the real HEAD tree, as the state and the digest
   // were (a replace ref matching the index would read as nothing to commit).
   const run = await runWriteGit(
     { ...ctx, deadline: ctx.deadline - COMMIT_READ_BACK_MS },
-    ['--no-replace-objects', '-c', 'commit.gpgSign=false', ...args],
+    ['--no-replace-objects', '-c', 'commit.gpgSign=false', '-c', 'i18n.commitEncoding=UTF-8', ...args],
     noEdit ? '' : message,
   );
   if ('running' in run) return run;

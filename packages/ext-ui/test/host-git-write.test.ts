@@ -595,12 +595,11 @@ test(
     // The message went in on stdin only, never as an argument.
     const commit = calls.find((call) => afterGuard(ctx, call).includes('commit'))!;
     expect(commit.input).toBe(message);
-    expect(commit.args.slice(-3)).toEqual(['--no-verify', '-F', '-']);
-    // No summary on stdout: it lists every added or deleted path, past the output cap for a large commit (Bugbot).
-    expect(commit.args.slice(-5, -3)).toEqual(['commit', '--quiet']);
-    expect(commit.args).toEqual(expect.arrayContaining(['--no-replace-objects', 'commit.gpgSign=false', 'hook.mark.enabled=false']));
+    // `--quiet`, no summary on stdout: it lists every added or deleted path, past the output cap for a large commit (Bugbot).
+    expect(commit.args.slice(-6)).toEqual(['commit', '--quiet', '--no-verify', '--cleanup=whitespace', '-F', '-']);
+    expect(commit.args).toEqual(expect.arrayContaining(['--no-replace-objects', 'commit.gpgSign=false', 'i18n.commitEncoding=UTF-8', 'hook.mark.enabled=false']));
     for (const call of calls) for (const arg of call.args) expect(arg.includes('Subject') || arg.includes('제목')).toBe(false);
-    // git's default cleanup without an editor (`whitespace`): `#` lines stay, trailing blanks go.
+    // The `whitespace` cleanup: `#` lines stay, trailing blanks go.
     const body = gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('utf8');
     expect(body.slice(body.indexOf('\n\n') + 2)).toBe('Subject 제목\n\n# not a comment with -F\nbody line\n');
     expect(gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('utf8')).not.toContain('gpgsig');
@@ -644,6 +643,45 @@ test(
     expect(body).not.toContain('Conflicts');
     expect(body).not.toContain(f.path);
     expect(await readOperation(ctx)).toBe('none');
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test.each([
+  ['commit.cleanup', 'strip'],
+  ['commit.cleanup', 'scissors'],
+  ['commit.cleanup', 'verbatim'],
+  ['i18n.commitEncoding', 'cp949'],
+])(
+  'the host setting %s=%s changes no message and no encoding of a commit',
+  async (key, value) => {
+    const repo = await newRepo();
+    const path = await diverge(repo);
+    const ctx = await open(repo);
+    // The header and the message of the commit just made, as they are in the object.
+    const head = (): [string, string] => {
+      const object = gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('utf8');
+      const end = object.indexOf('\n\n');
+      return [object.slice(0, end), object.slice(end + 2)];
+    };
+    const commit = async (text: string, message: string, noEdit: boolean) => {
+      await put(repo, 'f.txt', text);
+      expect(await stagePaths(ctx, [path])).toEqual({ ok: true });
+      expect(await commitIndex(ctx, message, noEdit)).toMatchObject({ ok: true });
+      const [header, body] = head();
+      expect(header).not.toMatch(/^encoding /m);
+      return body;
+    };
+    // The user's own config, as `git config --global` writes it.
+    git(repo, ['config', '--global', key, value]);
+
+    expect(await commit('one', '#12 고침', false)).toBe('#12 고침\n');
+    const scissors = '# ------------------------ >8 ------------------------';
+    expect(await commit('two', `제목  \n\n\n#12 관련\n${scissors}\n아래 줄\n\n\n`, false)).toBe(`제목\n\n#12 관련\n${scissors}\n아래 줄\n`);
+
+    // git's own merge message, without the lines that name the conflicts.
+    expect(gitStatus(repo, ['merge', '-q', 'other'])).toBe(1);
+    expect(await commit('three', '', true)).toBe("Merge branch 'other'\n");
   },
   GIT_TIMEOUT_MS,
 );
