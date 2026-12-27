@@ -7,7 +7,7 @@ import type { DockerPort } from '../src/docker.js';
 import { Job, signalInterrupts, watchOutput, type CommandDeps } from '../src/job.js';
 import { runCommand } from '../src/run-command.js';
 import { testCommand } from '../src/test-command.js';
-import { SESSION_CHECK_MS } from '../src/timing.js';
+import { GUARD_DEADLINE_S, GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
 import { CONFIG, countingPrompter, harness, makeBundle, makeClone } from './command-fixtures.js';
 import { until, useTempDirs, type Keys } from './helper-fixtures.js';
 
@@ -172,6 +172,59 @@ test("a volume is labelled with the time it is made, so another CLI's sweep leav
   expect(removed).toEqual([name]);
 });
 
+test('a ping sent later than the guards wait for one says so', () => {
+  const ticks: (() => void)[] = [];
+  let now = 0;
+  const { job, err } = jobWithHelperStdout({
+    now: () => now,
+    setTimeout: (fn) => {
+      ticks.push(fn);
+      return () => undefined;
+    },
+  });
+  /** The timer fires `ms` after the ping before it. */
+  const tickAfter = (ms: number) => {
+    now += ms;
+    ticks.shift()!();
+  };
+  job.startPings();
+
+  tickAfter(GUARD_PING_MS);
+  tickAfter(GUARD_DEADLINE_S * 1000);
+  expect(err()).toBe('');
+
+  tickAfter(GUARD_DEADLINE_S * 1000 + 1);
+  const notice = '컨테이너에 신호를 60초 넘게 보내지 못했습니다. 그사이 감시와 도우미가 작업을 끝냈을 수 있습니다(출력을 받는 쪽이 읽기를 멈추거나 PC가 절전하면 생깁니다).\n';
+  expect(err()).toBe(notice);
+
+  // Counted from the late ping on: the next one in time says nothing.
+  tickAfter(GUARD_PING_MS);
+  expect(err()).toBe(notice);
+  tickAfter(3_600_000);
+  expect(err()).toBe(notice + notice);
+  expect(ticks).toHaveLength(1);
+});
+
+test('a late ping is told also when the end of a container is seen before the timer, and once', async () => {
+  let now = 0;
+  const late = '컨테이너에 신호를 60초 넘게 보내지 못했습니다.';
+  const told = (err: string) => err.split(late).length - 1;
+
+  const stood = jobWithHelperStdout({ now: () => now, setTimeout: () => () => undefined }, Promise.resolve(1));
+  stood.job.startPings();
+  now += GUARD_DEADLINE_S * 1000 + 1;
+  await stood.job.cleanup();
+  expect(told(stood.err())).toBe(1);
+
+  // Pings that were stopped in time are not late, however long the cleanup takes.
+  const cancelled = jobWithHelperStdout({ now: () => now, setTimeout: () => () => undefined }, Promise.resolve(1));
+  cancelled.job.startPings();
+  cancelled.job.cancel('interrupt');
+  now += GUARD_DEADLINE_S * 1000 + 1;
+  await cancelled.job.cleanup();
+  expect(told(cancelled.err())).toBe(0);
+});
+
 test('watchOutput keeps a stdout or stderr error from throwing and remembers it', () => {
   const stdout = new PassThrough();
   const stderr = new PassThrough();
@@ -187,21 +240,22 @@ test('watchOutput keeps a stdout or stderr error from throwing and remembers it'
 const PROJECT = '0f6a1c2e-1111-4222-8333-444455556666';
 
 /** A job whose helper stdout the test writes itself, chunk by chunk. */
-function jobWithHelperStdout() {
+function jobWithHelperStdout(clock: CommandDeps['clock'] = { now: () => 0, setTimeout: () => () => undefined }, exit = new Promise<number>(() => {})) {
   const stdout = new PassThrough();
+  let err = '';
   const deps = {
-    clock: { now: () => 0, setTimeout: () => () => undefined },
+    clock,
     interrupts: { on: () => undefined },
     stdout: new PassThrough(),
-    stderr: new PassThrough(),
+    stderr: Object.assign(new PassThrough(), { write: (text: string) => ((err += text), true) }),
     docker: {
       run: async () => ({ code: 0, stdout: '', stderr: '' }),
-      spawn: () => ({ stdin: new PassThrough(), stdout, exit: new Promise<number>(() => {}) }),
+      spawn: () => ({ stdin: new PassThrough(), stdout, exit }),
     },
   } as unknown as CommandDeps;
   const job = new Job(deps, PROJECT);
   job.spawn('helper', []);
-  return { job, stdout };
+  return { job, stdout, err: () => err };
 }
 
 test('a helper event split inside a multi-byte character arrives intact', async () => {

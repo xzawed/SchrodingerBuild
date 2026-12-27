@@ -5,7 +5,7 @@ import { tmpfsVolumeCreateArgs, type GuardMount, type JobIds } from './docker-ar
 import type { DockerPort, DockerProcess } from './docker.js';
 import { HelperError, type HelperErrorCode } from './helper/errors.js';
 import type { Prompter } from './session.js';
-import { DOCKER_STOP_TIMEOUT_S, GUARD_GRACE_S, GUARD_PING_MS } from './timing.js';
+import { DOCKER_STOP_TIMEOUT_S, GUARD_DEADLINE_S, GUARD_GRACE_S, GUARD_PING_MS } from './timing.js';
 
 export interface CommandDeps {
   docker: DockerPort;
@@ -276,13 +276,33 @@ export class Job {
     if (child !== undefined && !child.inputEnded) child.proc.stdin.write(`${line}\n`);
   }
 
-  /** Every GUARD_PING_MS a ping to each container still running, the helper included. */
+  /**
+   * Every GUARD_PING_MS a ping to each container still running, the helper included. One that goes out later than the
+   * guards wait for it says so: this process stood still, and they may have ended their commands.
+   */
   startPings(): void {
-    const tick = () => {
-      for (const child of this.#children.values()) if (!child.done) this.send(child.kind, 'ping');
-      this.#stopPings = this.#deps.clock.setTimeout(tick, GUARD_PING_MS);
+    let last = this.#deps.clock.now();
+    const tellLate = () => {
+      const now = this.#deps.clock.now();
+      if (now - last > GUARD_DEADLINE_S * 1000) {
+        this.#deps.stderr.write(
+          `컨테이너에 신호를 ${GUARD_DEADLINE_S}초 넘게 보내지 못했습니다. 그사이 감시와 도우미가 작업을 끝냈을 수 있습니다(출력을 받는 쪽이 읽기를 멈추거나 PC가 절전하면 생깁니다).\n`,
+        );
+      }
+      last = now;
     };
-    this.#stopPings = this.#deps.clock.setTimeout(tick, GUARD_PING_MS);
+    const tick = () => {
+      tellLate();
+      for (const child of this.#children.values()) if (!child.done) this.send(child.kind, 'ping');
+      clear = this.#deps.clock.setTimeout(tick, GUARD_PING_MS);
+    };
+    let clear = this.#deps.clock.setTimeout(tick, GUARD_PING_MS);
+    this.#stopPings = () => {
+      this.#stopPings = undefined;
+      clear();
+      // The end of a container may be seen before the timer that was due while this process stood still.
+      tellLate();
+    };
   }
 
   /** Waits a while for `kind` to exit on its own, as the helper does after sealed or release. */
