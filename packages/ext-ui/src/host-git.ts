@@ -805,8 +805,10 @@ export async function signingOn(ctx: GitContext): Promise<boolean> {
  * `# Conflicts:` lines). Then the new commit id and whether HEAD is detached. `{ ok: false }` when git fails; also when
  * the commit was made but its id could not be read back, which the next state shows.
  *
- * The host's `commit.cleanup` and `i18n.commitEncoding` have no say here: the first can drop lines of the message (or
- * all of it, and the commit fails), the second names another encoding for the UTF-8 bytes that were sent.
+ * The host's `commit.cleanup` and `i18n.commitEncoding` have no say in a message that was sent: the first can drop lines
+ * of it (or all of it, and the commit fails), the second names another encoding for its UTF-8 bytes. git's merge message
+ * is the host's own text, in the encoding the host set, and keeps that setting: told it is UTF-8, git rewrites other
+ * bytes as if they were Latin-1.
  */
 export async function commitIndex(
   target: GitContext,
@@ -816,12 +818,14 @@ export async function commitIndex(
   const ctx = forWrite(target);
   // `--quiet`: the summary lists every added or deleted path, which for a large commit runs past the output cap after
   // the commit is made (the commit would read as failed).
-  const args = ['commit', '--quiet', '--no-verify', ...(noEdit ? ['--no-edit', '--cleanup=strip'] : ['--cleanup=whitespace', '-F', '-'])];
+  const args = noEdit
+    ? ['commit', '--quiet', '--no-verify', '--no-edit', '--cleanup=strip']
+    : ['-c', 'i18n.commitEncoding=UTF-8', 'commit', '--quiet', '--no-verify', '--cleanup=whitespace', '-F', '-'];
   // `--no-replace-objects`: whether anything is staged is judged against the real HEAD tree, as the state and the digest
   // were (a replace ref matching the index would read as nothing to commit).
   const run = await runWriteGit(
     { ...ctx, deadline: ctx.deadline - COMMIT_READ_BACK_MS },
-    ['--no-replace-objects', '-c', 'commit.gpgSign=false', '-c', 'i18n.commitEncoding=UTF-8', ...args],
+    ['--no-replace-objects', '-c', 'commit.gpgSign=false', ...args],
     noEdit ? '' : message,
   );
   if ('running' in run) return run;
