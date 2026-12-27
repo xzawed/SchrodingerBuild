@@ -431,6 +431,11 @@ targets:
 - **[M5-B2 실측]** 세 컨테이너 모두 `--ulimit core=1`을 더한다(`docker-args.ts`의 `COMMON`). WSL은 VM 안의 코어 덤프를 Windows의 `%TEMP%\wsl-crashes`로 보낸다. 커널은 이 파이프 덤프에 한도 0을 적용하지 않고, 정확히 1이면 버린다. 그래서 도우미(키), 빌드(평문 소스), 앱(결과물)이 비정상 종료해도 그 메모리가 호스트에 남지 않는다(`docs/operations/plaintext-locations.md` "컨테이너 프로세스의 충돌 덤프").
 - **[seccomp 계획 Task 3 구현]** 세 컨테이너 모두 `--security-opt seccomp=<CLI의 dist/seccomp.json>`도 더한다(`docker-args.ts`의 `common`, 전의 `COMMON`). 한도 1만으로는 안의 프로세스가 자기 soft 한도를 0으로 내려 덤프를 다시 호스트로 보낼 수 있었다. 프로필은 Docker 기본 프로필에서 `RLIMIT_CORE`를 바꾸는 호출만 거부한다(`scripts/lib/seccomp.mjs`, `docs/cli.md` "빌드·실행 컨테이너의 규칙").
 - **[2026-12-27 구현]** 세 컨테이너 모두 `--no-healthcheck`도 더한다(`docker-args.ts`의 `common`). 이미지의 `HEALTHCHECK`가 돌면 Docker가 그 출력을 컨테이너의 상태에 적어 두는데, 아래의 로그 드라이버 `none`은 거기에 듣지 않는다.
+- **[2026-12-27 구현]** 앱의 환경 변수는 Linux와 macOS에서 docker 명령의 인자로 넘기지 않는다. 그 인자는 앱이 도는 동안 그 기계의 모든 계정이 프로세스 목록에서 읽을 수 있기 때문이다. 봉인 파일의 `run.env`와 `--env-file`의 값은 이름 없는 파일에 써서 열린 서술자로 넘기고, 인자에는 `--env-file /dev/fd/3`만 있다(`docker-args.ts`의 `appEnv`, `unnamed-file.ts`).
+  - 서술자는 파이프가 아니라 일반 파일이다. Node의 파이프는 소켓이라 docker가 `/dev/fd`로 다시 열지 못한다(실측: `no such device or address`).
+  - docker 클라이언트 자신의 환경 변수로는 넘기지 않는다(`--env <키>`). 봉인 파일의 값이 호스트 프로그램의 동작을 바꾸게 되기 때문이다.
+  - `-e`의 값은 `sbuild`의 명령줄에 이미 있으므로 `--env` 그대로다. docker의 파일 형식(docker/cli `pkg/kvfile`, 29.10.2로 실측)이 담지 못하는 값과 Windows의 모든 값도 `--env`다. 앞서는 순서(`-e`, `--env-file`, `run.env`)는 같고, 한 키는 한 번만 넘긴다.
+  - `docker inspect`에는 전과 같이 모두 보인다(L13). 빌드·시험 컨테이너의 작업 폴더와 명령은 인자 그대로다.
 - **로그 드라이버가 `none`인 까닭:**
   - Docker의 기본 `json-file`은 컨테이너 출력을 Docker 디스크에 파일로 남긴다. 컴파일 오류와 스택 추적에는 소스 줄이 들어 있다. 1단계 7.2는 "로그 파일로 저장하지 않음"이다.
   - 붙어 있는(attach) 출력은 드라이버와 무관하게 화면에 나온다. 대신 `docker logs`로는 볼 수 없다.

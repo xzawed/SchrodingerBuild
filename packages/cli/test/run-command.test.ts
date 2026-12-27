@@ -62,6 +62,7 @@ describe('sbuild run', () => {
   test('runs in the design order and builds the run image from the ready event', async () => {
     const { root, keys } = await makeClone(tempDir);
     const h = await harness(keys, tempDir);
+    h.deps.platform = 'linux';
     let appFiles: string[] = [];
     h.docker.onApp = async (ctx) => {
       // The helper is released only once the app holds the volume.
@@ -89,7 +90,8 @@ describe('sbuild run', () => {
     const app = h.docker.containers.get('app')!;
     expect(app.command).toEqual(['./out/app', '--port', '9']);
     expect(app.args).toContain('127.0.0.1:8080:8080');
-    expect(app.args).toContain('MODE=test');
+    expect(app.args).not.toContain('MODE=test');
+    expect(h.docker.envFiles).toEqual(new Map([['app', 'MODE=test\n']]));
     expect(h.server.handedOut.every((b) => b.every((x) => x === 0))).toBe(true);
   });
 
@@ -117,6 +119,36 @@ describe('sbuild run', () => {
     expect(await runCommand(runParams(bundlePath, root), h.deps)).toBe(0);
 
     expect(opened.count).toBe(0);
+  });
+
+  test('the values of the bundle and of --env-file are in no docker argument on Linux and macOS, and all of them are on Windows', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const bundlePath = await bundleFor(keys);
+    const started = async (platform: NodeJS.Platform) => {
+      const h = await harness(keys, tempDir);
+      h.deps.platform = platform;
+      h.docker.onApp = async () => {
+        await until(() => expect(helperText(h)).toContain('release\n'));
+        return 0;
+      };
+      const extra = { env: { TOKEN: 'from-flag', LEVEL: 'flag' }, fileEnv: { DB_PASSWORD: 'canary-1', LEVEL: 'file', PEM: 'canary-2\r' } };
+      expect(await runCommand(runParams(bundlePath, root, extra), h.deps), platform).toBe(0);
+      const args = h.docker.spawnArgs.get('app')!;
+      return { args, env: args.filter((_, i) => args[i - 1] === '--env'), file: h.docker.envFiles.get('app') };
+    };
+
+    for (const platform of ['linux', 'darwin'] as const) {
+      const { args, env, file } = await started(platform);
+      expect(args.filter((_, i) => args[i - 1] === '--env-file'), platform).toEqual(['/dev/fd/3']);
+      expect(file, platform).toBe('MODE=test\nDB_PASSWORD=canary-1\n');
+      // What the user typed as -e, and the one value docker could not read back from a file.
+      expect(env.sort(), platform).toEqual(['LEVEL=flag', 'PEM=canary-2\r', 'TOKEN=from-flag']);
+      expect(args.join('\n'), platform).not.toContain('canary-1');
+    }
+    const windows = await started('win32');
+    expect(windows.args).not.toContain('--env-file');
+    expect(windows.file).toBeUndefined();
+    expect(windows.env.sort()).toEqual(['DB_PASSWORD=canary-1', 'LEVEL=flag', 'MODE=test', 'PEM=canary-2\r', 'TOKEN=from-flag']);
   });
 
   test("uses the clone's server only for the same project", async () => {
@@ -188,6 +220,8 @@ describe('sbuild run', () => {
       { dataVolumes: [{ source: 'one', target: '/data' }, { source: 'two', target: '/data' }] },
       { publish: Array.from({ length: 17 }, (_, i) => ({ host: 9000 + i, container: 80 + i, bind: '127.0.0.1' })) },
       { env: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`V${i}`, 'x'])) },
+      { env: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`V${i}`, 'x'])), fileEnv: Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`W${i}`, 'x'])) },
+      { fileEnv: { SBUILD_X: '1' } },
     ]) {
       const h = await harness(keys, tempDir);
       expect(await runCommand(runParams(bundlePath, root, extra), h.deps), JSON.stringify(extra).slice(0, 60)).toBe(EXIT.USAGE);

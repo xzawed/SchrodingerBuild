@@ -1,12 +1,17 @@
 import { describe, expect, test } from 'vitest';
 import { ImageError } from '../src/images.js';
 import { describeError, helperFailed } from '../src/messages.js';
+import { UnnamedFileError } from '../src/unnamed-file.js';
 
 describe('describeError', () => {
   test('a declared volume the container does not mount says what to change and where to read the path', () => {
     const text = describeError(new ImageError('ENV_VOLUME'));
     for (const part of ['VOLUME', 'writable', 'caches', '-v', 'docker image inspect']) expect(text).toContain(part);
     expect(describeError(new ImageError('ENV_INSPECT'))).toBe('환경 이미지의 정보를 읽지 못해 컨테이너를 띄우지 않았습니다');
+  });
+
+  test('no place for the env file says where to look', () => {
+    expect(describeError(new UnnamedFileError())).toMatch(/^앱의 환경 변수를 docker에 넘길 파일을 만들지 못했습니다.*\/dev\/shm/);
   });
 });
 

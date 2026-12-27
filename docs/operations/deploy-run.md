@@ -84,7 +84,7 @@ sudo systemctl enable --now app
 journalctl -u app -f
 ```
 
-`ExecStart=`의 `sbuild`는 `command -v sbuild`가 알려 주는 절대 경로로 쓴다. Node가 systemd의 기본 `PATH` 밖(nvm 등)에 있으면 찾지 못한다. 포트, 환경 변수, 데이터 볼륨은 `docs/cli.md`의 선택지로 준다.
+`ExecStart=`의 `sbuild`는 `command -v sbuild`가 알려 주는 절대 경로로 쓴다. Node가 systemd의 기본 `PATH` 밖(nvm 등)에 있으면 찾지 못한다. 포트, 환경 변수, 데이터 볼륨은 `docs/cli.md`의 선택지로 준다. 앱의 비밀은 아래 "앱에 비밀 넘기기"대로 준다.
 
 | 줄 | 까닭 |
 |---|---|
@@ -108,6 +108,16 @@ journalctl -u app -f
 
 - TPM이 없으면 암호화 키(`/var/lib/systemd/credential.secret`)가 같은 디스크에 있다. 디스크를 통째로 가져간 사람은 풀 수 있다.
 - `shred`는 SSD나 스냅샷이 있는 디스크에서 옛 내용을 확실히 지우지 못한다.
+
+### 앱에 비밀 넘기기
+
+DB 비밀번호 같은 앱의 비밀은 `-e`가 아니라 `--env-file`로 준다. `ExecStart=`에 쓴 `-e` 값은 유닛 파일, `systemctl status`, 프로세스 목록에 보이고, 프로세스 목록은 기본 설정의 Linux에서 그 기계의 모든 계정이 읽는다.
+
+1. `키=값` 줄로 된 파일을 root만 읽게 둔다. `sudo install -m 0600 /dev/null /etc/sbuild/app.env`로 빈 파일을 만들고 `sudoedit /etc/sbuild/app.env`로 채운다.
+2. `[Service]`에 `LoadCredential=app.env:/etc/sbuild/app.env`를 더하고, `ExecStart=`에 `--env-file ${CREDENTIALS_DIRECTORY}/app.env`를 더한다.
+3. `sudo systemctl daemon-reload && sudo systemctl restart app`을 한다. CLI는 이 파일을 시작할 때만 읽는다.
+
+CLI는 이 값을 docker 명령의 인자에 넣지 않는다. 줄이 64 KiB를 넘는 값처럼 예외인 것은 [`docs/cli.md`](../cli.md) "앱에 비밀 넘기기"에 있다. root와 `docker` 그룹에 든 계정은 앱이 도는 동안 `docker inspect`로 본다.
 
 ### 앱의 출력은 저널에 남는다
 

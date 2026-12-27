@@ -7,6 +7,7 @@ import { ImageError } from './images.js';
 import { AppNotStarted, DockerFailed } from './job.js';
 import { PromptCancelled } from './session.js';
 import { RepoError } from './repo.js';
+import { UnnamedFileError } from './unnamed-file.js';
 
 // What the CLI says on screen (design 5.10): fixed text, counts, codes, the paths and target names the
 // user gave, the bundle path. Never a source file name, a config value, a key, a token or an email.
@@ -133,6 +134,7 @@ export function describeError(err: unknown): string {
   if (err instanceof ImageError) return IMAGE[err.code];
   if (err instanceof HelperError) return helperFailed(err.code, err.detail);
   if (err instanceof DockerUnavailableError) return 'docker 명령을 실행하지 못했습니다. Docker가 설치되어 있고 실행 중인지 확인하세요';
+  if (err instanceof UnnamedFileError) return '앱의 환경 변수를 docker에 넘길 파일을 만들지 못했습니다. /dev/shm이나 임시 폴더에 쓸 수 있는지 확인하세요';
   if (err instanceof DockerFailed) return 'docker가 tmpfs 볼륨을 만들지 못했습니다';
   if (err instanceof AppNotStarted) return '앱 컨테이너가 60초 안에 시작하지 않았습니다. 볼륨을 넘기지 않고 멈춥니다';
   if (err instanceof PromptCancelled) return '중단했습니다';

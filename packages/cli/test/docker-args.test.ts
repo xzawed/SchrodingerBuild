@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import {
+  appEnv,
   appMountPaths,
   appRunArgs,
   buildMountPaths,
@@ -241,6 +242,14 @@ describe('docker arguments', () => {
     expect(values(quoted, '--mount')[2]).toBe('type=bind,"source=/home/dev/out ""x""",target=/sealed');
   });
 
+  test('an env file reaches docker as a descriptor, with only the other variables in the arguments', () => {
+    const a = app({ env: { SHOWN: 'yes' }, envFile: true });
+    expect(values(a, '--env-file')).toEqual(['/dev/fd/3']);
+    expect(values(a, '--env')).toEqual(['SHOWN=yes']);
+    expect(a.indexOf('--env-file')).toBeLessThan(a.indexOf(APP_IMAGE));
+    expect(app()).not.toContain('--env-file');
+  });
+
   test('names and labels come only from JobIds', () => {
     const marker = 'zzmarkerzz';
     const all = [
@@ -324,5 +333,56 @@ describe('docker arguments', () => {
       () => cacheVolumeName(ids.projectId, 'relative'),
     ];
     for (const call of bad) expect(call).toThrow(TypeError);
+  });
+});
+
+describe('the environment of the app container', () => {
+  const NONE = { bundle: {}, files: {}, flags: {} };
+
+  test('on Linux and macOS the values of the bundle and of --env-file go to the env file, and -e to the arguments', () => {
+    for (const platform of ['linux', 'darwin'] as const) {
+      const env = appEnv(
+        { bundle: { MODE: 'bundle', LEVEL: 'bundle', ONLY: 'bundle' }, files: { MODE: 'file', LEVEL: 'file', DB_PASSWORD: 'p w=1 #"$x' }, flags: { MODE: 'flag' } },
+        platform,
+      );
+
+      // -e wins over --env-file, which wins over the bundle, and no key is given twice.
+      expect(env, platform).toEqual({ env: { MODE: 'flag' }, envFile: 'LEVEL=file\nONLY=bundle\nDB_PASSWORD=p w=1 #"$x\n' });
+    }
+  });
+
+  test('on Windows every value stays in the arguments, with the same precedence', () => {
+    expect(appEnv({ bundle: { MODE: 'bundle', ONLY: 'bundle' }, files: { MODE: 'file', LEVEL: 'file' }, flags: { LEVEL: 'flag' } }, 'win32')).toEqual({
+      env: { MODE: 'file', ONLY: 'bundle', LEVEL: 'flag' },
+    });
+  });
+
+  test('there is no env file when nothing would be in it', () => {
+    expect(appEnv(NONE, 'linux')).toEqual({ env: {} });
+    expect(appEnv({ ...NONE, flags: { A: '1' } }, 'linux')).toEqual({ env: { A: '1' } });
+  });
+
+  // docker's reader (docker/cli pkg/kvfile): one line each, no quoting, a \r before the line break dropped, 64 KiB a line.
+  test('a value docker cannot read back from an env file stays in the arguments', () => {
+    const fits = { A: '', B: ' lead and trail ', C: 'x\ry', D: '#not a comment', E: '"quoted" \\n', F: '한글 \u2028', G: 'x'.repeat(64 * 1024 - 3) };
+    const not = { LINES: 'a\nb', CR: 'x\r', LONG: 'x'.repeat(64 * 1024 - 5), WIDE: '한'.repeat(22 * 1024) };
+
+    const { env, envFile } = appEnv({ ...NONE, bundle: { ...fits, ...not } }, 'linux');
+
+    expect(env).toEqual(not);
+    expect(envFile).toBe(
+      Object.entries(fits)
+        .map(([k, v]) => `${k}=${v}\n`)
+        .join(''),
+    );
+    for (const line of envFile!.split('\n')) expect(Buffer.byteLength(line) + 1).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  test('a key or a value the rules refuse is refused before it is written anywhere', () => {
+    for (const bad of [{ SBUILD_X: '1' }, { 'A B': '1' }, { '#A': '1' }, { ' A': '1' }, { '': '1' }, { A: 'a\0b' }]) {
+      for (const from of ['bundle', 'files', 'flags'] as const) {
+        expect(() => appEnv({ ...NONE, [from]: bad }, 'linux'), JSON.stringify(bad)).toThrow(new TypeError('invalid env'));
+      }
+    }
   });
 });

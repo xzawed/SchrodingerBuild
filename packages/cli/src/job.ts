@@ -21,6 +21,8 @@ export interface CommandDeps {
   seccompProfile(): string;
   /** Whether stdout or stderr failed before the job existed (main.ts: `watchOutput`). */
   outputFailed?(): boolean;
+  /** Decides how the app's environment reaches docker (docker-args.ts `appEnv`); `process.platform` unless a test says otherwise. */
+  platform?: NodeJS.Platform;
   /**
    * The uid and gid `sbuild test`'s reports are handed to (M12 design 5.4), or undefined where the
    * host has none: Windows, where Docker Desktop's file sharing writes as the host user.
@@ -231,9 +233,9 @@ export class Job {
     return name;
   }
 
-  spawn(kind: Kind, args: string[]): Child {
+  spawn(kind: Kind, args: string[], envFile?: string): Child {
     this.signal.throwIfAborted();
-    const proc = this.#deps.docker.spawn(args);
+    const proc = this.#deps.docker.spawn(args, envFile);
     const child: Child = { kind, name: `sbuild-${kind}-${this.ids.job}`, proc, code: proc.exit, done: false, inputEnded: false };
     child.code = proc.exit.finally(() => {
       child.done = true;

@@ -81,6 +81,8 @@ export class FakeDocker implements DockerPort {
   readonly containers = new Map<string, ContainerContext>();
   /** The `docker run` arguments of every spawned container, helpers included, by kind. */
   readonly spawnArgs = new Map<string, string[]>();
+  /** The env file each container's docker client was given, by kind. */
+  readonly envFiles = new Map<string, string>();
   readonly #running = new Map<string, () => void>();
   onBuild: (ctx: ContainerContext) => Promise<number> = async () => 0;
   onApp: (ctx: ContainerContext) => Promise<number> = async (ctx) => {
@@ -170,11 +172,12 @@ export class FakeDocker implements DockerPort {
     throw new Error(`fake docker: unexpected run ${args.join(' ')}`);
   }
 
-  spawn(args: string[]): DockerProcess {
+  spawn(args: string[], envFile?: string): DockerProcess {
     const name = valueOf(args, '--name')!;
     const kind = name.replace(/-[0-9a-f]{12}$/, '').replace(/^sbuild-/, '');
     this.calls.push(`spawn ${kind}`);
     this.spawnArgs.set(kind, [...args]);
+    if (envFile !== undefined) this.envFiles.set(kind, envFile);
     const stdin = new PassThrough();
     const stdout = new PassThrough();
     // Recorded when the CLI calls end(), not when 'end' is emitted on a later tick.
