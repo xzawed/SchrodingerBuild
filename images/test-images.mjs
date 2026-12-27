@@ -250,6 +250,11 @@ function proxyBuildArgs() {
   return ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'].flatMap((name) => ['--build-arg', `${name}=${proxy}`]);
 }
 
+/** The end of a failed build's output, which holds what the failed step said: a CI runner keeps no other record. */
+function printBuildTail(r) {
+  console.log(r.err.split('\n').slice(-25).join('\n'));
+}
+
 function buildImage(lang) {
   const dockerfile = path.join(IMAGES_DIR, `dev-${lang}`, 'Dockerfile');
   if (!fs.existsSync(dockerfile)) return { ok: false, detail: `missing ${path.relative(REPO_ROOT, dockerfile)}` };
@@ -259,8 +264,7 @@ function buildImage(lang) {
   const r = docker(['build', '--progress=plain', ...proxy, '-t', imageTag(lang), '-f', dockerfile, IMAGES_DIR]);
   const sec = ((performance.now() - t0) / 1000).toFixed(1);
   if (r.code !== 0) {
-    const tail = r.err.split('\n').slice(-25).join('\n');
-    console.log(tail);
+    printBuildTail(r);
     return { ok: false, detail: `docker build exited ${r.code} after ${sec}s` };
   }
   console.log(`build ${imageTag(lang)} done in ${sec}s`);
@@ -998,7 +1002,10 @@ function buildTargetSubject(subject, i) {
   const overlayTag = `sbuild-devenvtest-m13-${i}:test`;
   const t0 = performance.now();
   const env = docker(['build', ...proxyBuildArgs(), '-t', envTag, '--label', TEST_LABEL, '-'], subject.dockerfile());
-  if (env.code !== 0) return { ok: false, detail: `env build exited ${env.code}: ${oneLine(env.err.split('\n').slice(-5).join(' '))}` };
+  if (env.code !== 0) {
+    printBuildTail(env);
+    return { ok: false, detail: `env build exited ${env.code}` };
+  }
   targetImages.push(envTag);
   const envId = inspectOne('{{.Id}}', envTag);
   const pin = `sbuild-envpin-0e2e0013:${crypto.randomBytes(8).toString('hex')}`;
@@ -1009,7 +1016,10 @@ function buildTargetSubject(subject, i) {
       '--build-arg', `BASE_IMAGE=${pin}`, '--build-arg', `DEV_LANG=${TARGET_LANG}`,
       '-f', path.join(IMAGES_DIR, 'dev-target', 'Dockerfile'), IMAGES_DIR,
     ]);
-    if (overlay.code !== 0) return { ok: false, detail: `overlay build exited ${overlay.code}: ${oneLine(overlay.err.split('\n').slice(-5).join(' '))}` };
+    if (overlay.code !== 0) {
+      printBuildTail(overlay);
+      return { ok: false, detail: `overlay build exited ${overlay.code}` };
+    }
     targetImages.push(overlayTag);
     const [envLayers, overlayLayers] = [envId, overlayTag].map((ref) => JSON.parse(inspectOne('{{json .RootFS.Layers}}', ref) ?? 'null') ?? []);
     const onEnv = overlayLayers.length > envLayers.length && envLayers.every((l, k) => overlayLayers[k] === l);
