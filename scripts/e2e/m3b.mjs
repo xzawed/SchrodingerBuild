@@ -5,7 +5,8 @@
 //
 //   node scripts/e2e/m3b.mjs prepare --editor cursor|code --profile <name> [--proxy <url>] [--local-port-host <value>] [--workspace-trust on|off]
 //   node scripts/e2e/m3b.mjs clone --name <name>                 an empty git repository for a new protected clone
-//   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--no-wait] [--timeout-min <n>] [--since-min <n>] [--ext-volume sbuild-e2e-ext-<n>]
+//   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--keep-behind] [--no-wait] [--timeout-min <n>] [--since-min <n>] [--ext-volume sbuild-e2e-ext-<n>]
+//   node scripts/e2e/m3b.mjs watch-window --profile <name> [--keep-behind] [--max-min <n>]    what launch --no-wait starts by itself
 //   node scripts/e2e/m3b.mjs watch-container (--clone-id <id> | --clone <path>) --out <file> [--max-min <n>]
 //   node scripts/e2e/m3b.mjs agent-host-watch (--clone-id <id> | --clone <path>) --out <file> [--min-sec <n>] [--max-min <n>] [--no-agent-host]
 //   node scripts/e2e/m3b.mjs kill-editor --profile <name>
@@ -31,10 +32,11 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { LANGUAGES } from '../lib/languages.mjs';
 import { removeCloneContainers } from './m3b-containers.mjs';
-import { agentHostVerdict, endWatchShortfalls, unreadableFiles } from './m3b-log.mjs';
+import { WINDOW_RECORD, agentHostVerdict, endWatchShortfalls, harnessEntries, unreadableFiles, windowLine } from './m3b-log.mjs';
 import { processRoots } from './m3b-procs.mjs';
 import { profileSettings } from './m3b-profile.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
+import { followWindows, windowHelper } from './m3b-window.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
 if (MAJOR < 22 || (MAJOR === 22 && MINOR < 5)) {
@@ -353,8 +355,45 @@ function summarize(entries) {
   say(`prompts: ${prompts.join(', ') || 'none'}`);
   const unreadable = unreadableFiles(entries);
   if (unreadable !== undefined) say(`files the scans could not read: ${unreadable.join(', ') || 'none'}`);
+  say(windowLine(entries));
   if (done !== undefined) say(`queueDone ok=${done.ok} failedAt=${done.failedAt ?? '-'} window=${done.window}`);
   return { failed, prompts };
+}
+
+/** The run's log and rendered queue: every launch of the profile replaces both. */
+const runFiles = (p) => ({ queueFile: join(WORK, `${p.name}-queue.json`), log: join(WORK, `${p.name}.jsonl`) });
+
+/** Watches the windows of the profile's editor and writes what happens to them into the run's log. Returns how to stop it. */
+function watchWindows(p, { keepBehind, over = () => false }) {
+  const { log } = runFiles(p);
+  const helper = windowHelper(p.ud);
+  let stopped = false;
+  const record = (entry) => appendFileSync(log, `${JSON.stringify({ ts: new Date().toISOString(), type: WINDOW_RECORD, ...entry })}\n`);
+  // A log folder that is gone (someone cleaned up) ends the watch, not the driver.
+  const done = followWindows({ ask: helper.ask, record, over: () => stopped || over(), keepBehind, sleep })
+    .catch(() => undefined)
+    .finally(helper.close);
+  return {
+    done,
+    stop: () => {
+      stopped = true;
+      helper.close();
+    },
+  };
+}
+
+/** The same watch in a process of its own, for a launch that does not wait. It ends with the queue or with the editor. */
+async function watchWindow(o) {
+  const p = profile(o.profile);
+  readMeta(p);
+  const { queueFile, log } = runFiles(p);
+  const read = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : undefined);
+  const queue = read(queueFile) ?? fail(`no queue of ${p.name}; launch it first`);
+  // M13 gives a queue up to 4 hours.
+  const deadline = Date.now() + Number(o['max-min'] ?? 300) * 60_000;
+  // Another queue file is another launch, with a watch of its own.
+  const over = () => Date.now() > deadline || read(queueFile) !== queue || readLog(log).some((e) => e.type === 'queueDone' || e.type === 'queueInvalid');
+  await watchWindows(p, { keepBehind: o['keep-behind'] === true, over }).done;
 }
 
 async function launch(o) {
@@ -419,8 +458,7 @@ async function launch(o) {
     await run('docker', ['volume', 'create', '--label', 'project=SchrodingerBuild', o['ext-volume']], { windowsHide: true });
   }
   await mkdir(WORK, { recursive: true });
-  const queueFile = join(WORK, `${p.name}-queue.json`);
-  const log = join(WORK, `${p.name}.jsonl`);
+  const { queueFile, log } = runFiles(p);
   writeFileSync(queueFile, queue);
   rmSync(log, { force: true });
   const args = ['--user-data-dir', p.ud, '--extensions-dir', p.ext, ...(o.a11y === true ? ['--force-renderer-accessibility'] : []), clonePath];
@@ -431,7 +469,23 @@ async function launch(o) {
   });
   child.unref();
   say(`launched ${meta.editor} for ${p.name}; log ${log}`);
-  if (o['no-wait'] === true) return;
+  const keepBehind = o['keep-behind'] === true;
+  if (o['no-wait'] === true) {
+    const watch = [...process.execArgv, fileURLToPath(import.meta.url), 'watch-window', '--profile', p.name, ...(keepBehind ? ['--keep-behind'] : [])];
+    // Its working folder is not the caller's: a folder a process works in cannot be deleted on Windows.
+    spawn(process.execPath, watch, { detached: true, stdio: 'ignore', windowsHide: true, cwd: tmpdir() }).unref();
+    return;
+  }
+  const watch = watchWindows(p, { keepBehind });
+  try {
+    await waitForQueue(o, log);
+  } finally {
+    watch.stop();
+  }
+}
+
+/** Waits for the queue's end, prints the run and fails the command when the run failed. */
+async function waitForQueue(o, log) {
   const deadline = Date.now() + Number(o['timeout-min'] ?? 60) * 60_000;
   // The harness logs its activation seconds after the window opens; none means the window never reached the clone.
   const startDeadline = Date.now() + Number(o['start-min'] ?? 10) * 60_000;
@@ -452,7 +506,7 @@ async function launch(o) {
       }
       return;
     }
-    if (entries.length === 0 && Date.now() > startDeadline) fail('the harness did not start; check the window with `window --clone`');
+    if (harnessEntries(entries).length === 0 && Date.now() > startDeadline) fail('the harness did not start; check the window with `window --clone`');
     await sleep(5_000);
   }
   summarize(readLog(log));
@@ -774,6 +828,7 @@ const COMMANDS = {
   'install-dev': installDev,
   clone,
   launch,
+  'watch-window': watchWindow,
   'watch-container': watchContainer,
   'agent-host-watch': agentHostWatch,
   'kill-editor': killEditor,
@@ -812,6 +867,7 @@ const { values } = parseArgs({
     'ext-volume': { type: 'string' },
     a11y: { type: 'boolean' },
     'no-wait': { type: 'boolean' },
+    'keep-behind': { type: 'boolean' },
   },
   strict: true,
 });

@@ -1,11 +1,13 @@
 // node --test scripts/e2e/m3b.test.mjs
 // Checks of the M3-B driver that run before it looks at an editor, Docker or the network.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const DRIVER = fileURLToPath(new URL('./m3b.mjs', import.meta.url));
@@ -35,6 +37,47 @@ test('prepare refuses a --workspace-trust that is neither on nor off, and makes 
     assert.deepEqual(readdirSync(temp), []);
   } finally {
     rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('watch-window needs a prepared profile with a launched queue', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'sbuild-m3b-test-'));
+  try {
+    let r = driver(['watch-window', '--profile', 'm3b-test'], tempEnv(temp));
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /run prepare first/);
+    mkdirSync(join(temp, 'sbuild-e2e', 'profiles'), { recursive: true });
+    writeFileSync(join(temp, 'sbuild-e2e', 'profiles', 'm3b-test.json'), JSON.stringify({ editor: 'code' }));
+    r = driver(['watch-window', '--profile', 'm3b-test', '--keep-behind'], tempEnv(temp));
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /no queue/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('watch-window writes into the run\'s log and ends with the queue', { skip: process.platform !== 'win32' && 'a Windows helper', timeout: 120_000 }, async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'sbuild-m3b-test-'));
+  const work = join(temp, 'sbuild-e2e', 'm3b');
+  const log = join(work, 'm3b-test.jsonl');
+  const records = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  let child;
+  try {
+    for (const dir of [work, join(temp, 'sbuild-e2e', 'profiles')]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(temp, 'sbuild-e2e', 'profiles', 'm3b-test.json'), JSON.stringify({ editor: 'code' }));
+    writeFileSync(join(work, 'm3b-test-queue.json'), '{}');
+    child = spawn(process.execPath, [DRIVER, 'watch-window', '--profile', 'm3b-test', '--keep-behind'], { stdio: 'ignore', env: { ...process.env, ...tempEnv(temp) } });
+    const ended = once(child, 'exit');
+    while (records().length === 0 && child.exitCode === null) await sleep(200);
+    const [{ ts, ...first }] = records();
+    assert.deepEqual(first, { type: 'editorWindow', event: 'watching', keepBehind: true });
+    assert.ok(Math.abs(Date.now() - Date.parse(ts)) < 60_000);
+    appendFileSync(log, `${JSON.stringify({ type: 'queueDone', ok: true })}\n`);
+    assert.deepEqual(await ended, [0, null]);
+    assert.equal(records().length, 2);
+  } finally {
+    child?.kill();
+    rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
 

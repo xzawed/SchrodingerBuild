@@ -17,7 +17,7 @@
 //   node scripts/e2e/m3b.mjs clone --name m13
 //   node scripts/e2e/m13.mjs run import --profile <name> --clone <path>
 //   node scripts/e2e/m13.mjs prepare                       builds the changed-image stand-in (E5, E7)
-//   node scripts/e2e/m13.mjs run <E1|…|E13> --profile <name> --clone <path> [--trigger revoke|server|kill] [--no-cancel]
+//   node scripts/e2e/m13.mjs run <E1|…|E13> --profile <name> --clone <path> [--trigger revoke|server|kill] [--no-cancel] [--keep-behind]
 //   node scripts/e2e/m13.mjs clean                         the project's containers, images and dev cache volumes
 //   node scripts/e2e/m13.mjs queues                        writes scripts/e2e/m13/ again from queueTemplates()
 import { execFile, spawn } from 'node:child_process';
@@ -28,6 +28,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { removeBuildRecords } from './build-history.mjs';
+import { harnessEntries, windowLine } from './m3b-log.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT_DIR = join(tmpdir(), 'sbuild-e2e');
@@ -568,7 +569,7 @@ export function queueOver(entries, { elapsedMs, stopped }) {
   if (s.invalid !== undefined) return 'refused';
   if (s.done !== undefined) return 'done';
   if (stopped) return 'stopped';
-  if (entries.length === 0 && elapsedMs > START_LIMIT_MS) return 'notStarted';
+  if (harnessEntries(entries).length === 0 && elapsedMs > START_LIMIT_MS) return 'notStarted';
   return elapsedMs > QUEUE_LIMIT_MS ? 'timeout' : undefined;
 }
 
@@ -578,7 +579,7 @@ export function queueOver(entries, { elapsedMs, stopped }) {
  */
 async function runQueue(file, ctx) {
   const log = join(M3B_WORK, `${ctx.profile}.jsonl`);
-  await m3b('launch', '--profile', ctx.profile, '--queue', join(QUEUES, file), '--clone', ctx.clone, '--no-wait', ...(ctx.a11y ? ['--a11y'] : []));
+  await m3b('launch', '--profile', ctx.profile, '--queue', join(QUEUES, file), '--clone', ctx.clone, '--no-wait', ...(ctx.a11y ? ['--a11y'] : []), ...(ctx.keepBehind ? ['--keep-behind'] : []));
   const startedAt = Date.now();
   const seen = new Set();
   let stopped = false;
@@ -609,7 +610,7 @@ async function runQueue(file, ctx) {
       const pass = s.invalid === undefined && own.length === 0 && (stopped || doneOk);
       const failed = s.failed.length > 0 ? ` (${s.failed.join(', ')})` : '';
       const byDriver = s.failed.length > own.length ? `, judged by the driver ${s.failed.length - own.length}` : '';
-      record({ id: `${ctx.scenario} ${file}`, pass, note: `failed ${s.failed.length}${failed}${byDriver}, ended by ${over}` });
+      record({ id: `${ctx.scenario} ${file}`, pass, note: `failed ${s.failed.length}${failed}${byDriver}, ended by ${over}; ${windowLine(entries)}` });
       if (!pass && writesYaml(file)) say('the queue may have stopped before writing schrodinger.yml back: import a new clone before the next scenario');
       return s;
     }
@@ -1057,7 +1058,7 @@ async function main() {
   const [command, scenario] = process.argv.slice(2);
   const { values: o } = parseArgs({
     args: process.argv.slice(command === 'run' ? 4 : 3),
-    options: { profile: { type: 'string' }, clone: { type: 'string' }, trigger: { type: 'string' }, 'no-cancel': { type: 'boolean' } },
+    options: { profile: { type: 'string' }, clone: { type: 'string' }, trigger: { type: 'string' }, 'no-cancel': { type: 'boolean' }, 'keep-behind': { type: 'boolean' } },
     strict: true,
   });
   mkdirSync(OUT_DIR, { recursive: true });
@@ -1072,6 +1073,7 @@ async function main() {
     clone: o.clone ?? fail('--clone'),
     trigger: o.trigger,
     noCancel: o['no-cancel'] === true,
+    keepBehind: o['keep-behind'] === true,
     a11y: s.a11y === true,
     projectId: projectId(),
     uiVersion: uiVersion(),

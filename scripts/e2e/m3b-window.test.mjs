@@ -1,0 +1,140 @@
+// node --test scripts/e2e/m3b-window.test.mjs
+// The watch over an isolated editor's window, on a stand-in for its Windows helper. The last tests run the helper itself
+// for a profile that does not exist, so it finds and touches no window.
+import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { followWindows, windowChanges, windowHelper } from './m3b-window.mjs';
+
+const START = { count: 0, windows: new Map() };
+/** Runs `looks` (each a list of [handle, minimized]) through windowChanges, one every 2 s. */
+function changes(looks, keepBehind) {
+  let state = START;
+  return looks.map((look, i) => {
+    const r = windowChanges(state, look.map(([h, minimized]) => ({ h, minimized })), { keepBehind, at: i * 2_000 });
+    state = r.state;
+    return [r.events, r.actions.map((a) => `${a.verb} ${a.h}${a.first ? '' : ' again'}`)];
+  });
+}
+
+test('without keep-behind the watch only tells when a window was minimized and restored', () => {
+  assert.deepEqual(changes([[['7', false]], [['7', false]], [['7', true]], [['7', true]], [['7', false]], [['7', false]]], false), [
+    [[], []],
+    [[], []],
+    [[{ event: 'minimized', window: 1 }], []],
+    [[], []],
+    [[{ event: 'restored', window: 1, minimizedMs: 4_000 }], []],
+    [[], []],
+  ]);
+});
+
+test('with keep-behind a window goes behind once, and comes back behind when it was minimized', () => {
+  assert.deepEqual(changes([[['7', false]], [['7', false]], [['7', true]], [['7', false]], [['7', false]]], true), [
+    [[], ['behind 7']],
+    [[], []],
+    [[{ event: 'minimized', window: 1 }], ['restore 7']],
+    [[{ event: 'restored', window: 1, minimizedMs: 2_000 }], []],
+    [[], []],
+  ]);
+});
+
+test('a window that stays minimized is restored again at every look, and told once', () => {
+  assert.deepEqual(changes([[['7', true]], [['7', true]], [['7', true]]], true), [
+    [[{ event: 'minimized', window: 1 }], ['restore 7']],
+    [[], ['restore 7 again']],
+    [[], ['restore 7 again']],
+  ]);
+});
+
+test('a second window gets its own number and goes behind on its own first look', () => {
+  const [, second, third] = changes([[['7', false]], [['7', false], ['9', false]], [['9', true]]], true);
+  assert.deepEqual(second, [[], ['behind 9']]);
+  assert.deepEqual(third, [[{ event: 'minimized', window: 2 }], ['restore 9']]);
+});
+
+/** A run of followWindows on `looks` with a clock that only `sleep` moves. After the last look the queue is over. */
+async function follow(looks, { keepBehind = false, ok = true } = {}) {
+  const records = [];
+  const asked = [];
+  let at = 0;
+  let next = 0;
+  await followWindows({
+    ask: async (line) => {
+      asked.push(line);
+      if (line !== 'look') return { ok };
+      const look = looks[next];
+      next += 1;
+      if (look instanceof Error) throw look;
+      return look;
+    },
+    record: (r) => records.push(r),
+    over: () => next >= looks.length,
+    keepBehind,
+    sleep: async (ms) => {
+      at += ms;
+    },
+    now: () => at,
+  });
+  return { records, asked, looks: next };
+}
+const seen = (...windows) => ({ processes: 1, windows: windows.map(([h, minimized]) => ({ h, minimized })) });
+const NONE = { processes: 0, windows: [] };
+
+test('the run says that it is watched, and every request to the window that was carried out', async () => {
+  const { records, asked } = await follow([seen(['7', false]), seen(['7', true]), seen(['7', false])], { keepBehind: true });
+  assert.deepEqual(records, [
+    { event: 'watching', keepBehind: true },
+    { event: 'sentBehind', window: 1, ok: true },
+    { event: 'minimized', window: 1 },
+    { event: 'sentBehind', window: 1, ok: true },
+    { event: 'restored', window: 1, minimizedMs: 2_000 },
+  ]);
+  assert.deepEqual(asked, ['look', 'behind 7', 'look', 'restore 7', 'look']);
+});
+
+test('without keep-behind nothing but looks is asked for', async () => {
+  const { records, asked } = await follow([seen(['7', false]), seen(['7', true]), seen(['7', false])]);
+  assert.deepEqual(records.map((r) => r.event), ['watching', 'minimized', 'restored']);
+  assert.deepEqual(asked, ['look', 'look', 'look']);
+});
+
+test('a request the window refused is recorded as such', async () => {
+  const { records } = await follow([seen(['7', false])], { keepBehind: true, ok: false });
+  assert.deepEqual(records.at(-1), { event: 'sentBehind', window: 1, ok: false });
+});
+
+test('the watch ends when no editor of the profile was there for 30 s, not while it starts or between two looks', async () => {
+  assert.equal((await follow([...Array(10).fill(NONE), seen(['7', false]), NONE, NONE, seen(['7', false])])).looks, 14);
+  assert.equal((await follow(Array(40).fill(NONE))).looks, 17);
+});
+
+test('a watch that broke says so: a run without records of a minimized window then proves nothing', async () => {
+  const { records } = await follow([seen(['7', false]), new Error('the helper ended'), seen(['7', false])]);
+  assert.deepEqual(records, [{ event: 'watching', keepBehind: false }, { event: 'watchFailed' }]);
+  // The driver closed the helper because the queue was over: that is not a failure.
+  assert.deepEqual((await follow([seen(['7', false]), new Error('closed')])).records, [{ event: 'watching', keepBehind: false }]);
+});
+
+const skip = process.platform !== 'win32' && 'a Windows helper';
+const NO_PROFILE = join(tmpdir(), 'sbuild-window-no-such-profile-ud');
+
+test('the helper answers a look, and refuses a window its look did not give', { skip, timeout: 60_000 }, async () => {
+  const helper = windowHelper(NO_PROFILE);
+  try {
+    assert.deepEqual(await helper.ask('look'), NONE);
+    // Whatever window that handle is, the look did not give it.
+    for (const line of ['behind 65552', 'restore 65552', 'behind', 'behind x', 'close 65552', '']) assert.deepEqual(await helper.ask(line), { ok: false }, line);
+    assert.deepEqual(await helper.ask('look'), NONE);
+  } finally {
+    helper.close();
+  }
+});
+
+test('the helper ends with its driver, and a request after that is an error', { skip, timeout: 60_000 }, async () => {
+  const helper = windowHelper(NO_PROFILE);
+  await helper.ask('look');
+  helper.close();
+  assert.equal(await helper.ended, 0);
+  await assert.rejects(helper.ask('look'));
+});

@@ -1,0 +1,110 @@
+// The watch over an isolated editor's window during a measurement. A minimized window makes the container side look
+// unresponsive after a minute or two, which spoils the run, so the run's log has to say when that happened.
+// m3b/window-watch.ps1 looks and acts; what to do and what to record is decided here, so the tests run it.
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = fileURLToPath(new URL('./m3b/window-watch.ps1', import.meta.url));
+const LOOK_MS = 2_000;
+/** An editor that starts or that is closed has no process for a while; past this it is gone. */
+const GONE_MS = 30_000;
+/** A look takes well under a second. A helper that does not answer for this long is taken for broken. */
+const ANSWER_MS = 60_000;
+const CLOSE_MS = 10_000;
+
+/**
+ * What one look changes. Windows are numbered in the order they were first seen: handles stay out of the log.
+ * With `keepBehind`, a window is put behind once when it is first seen, and a minimized one is restored behind at every
+ * look until it is no longer minimized. `first` marks the requests that are recorded, once per minimizing.
+ *
+ * @param {{ count: number, windows: Map<string, { window: number, minimizedAt?: number }> }} state
+ * @param {{ h: string, minimized: boolean }[]} seen
+ * @param {{ keepBehind: boolean, at: number }} opts
+ */
+export function windowChanges(state, seen, { keepBehind, at }) {
+  let { count } = state;
+  const windows = new Map();
+  const events = [];
+  const actions = [];
+  for (const { h, minimized } of seen) {
+    const before = state.windows.get(h);
+    const window = before?.window ?? ++count;
+    const since = before?.minimizedAt;
+    const minimizedNow = minimized && since === undefined;
+    if (minimizedNow) events.push({ event: 'minimized', window });
+    if (!minimized && since !== undefined) events.push({ event: 'restored', window, minimizedMs: at - since });
+    if (keepBehind && (minimized || before === undefined)) actions.push({ verb: minimized ? 'restore' : 'behind', h, window, first: minimizedNow || before === undefined });
+    windows.set(h, minimized ? { window, minimizedAt: since ?? at } : { window });
+  }
+  return { state: { count, windows }, events, actions };
+}
+
+/**
+ * Looks every 2 s until `over()`, or until no editor of the profile was there for 30 s. Records: `watching` once a look
+ * was answered, `minimized`, `restored` (with the time in between), `sentBehind`, and `watchFailed` when it had to stop.
+ *
+ * @param {object} p
+ * @param {(line: string) => Promise<any>} p.ask one request to the helper and its answer
+ * @param {(record: Record<string, unknown>) => void} p.record
+ * @param {() => boolean} p.over
+ * @param {boolean} [p.keepBehind]
+ * @param {(ms: number) => Promise<unknown>} p.sleep
+ * @param {() => number} [p.now]
+ */
+export async function followWindows({ ask, record, over, keepBehind = false, sleep, now = Date.now }) {
+  let state = { count: 0, windows: new Map() };
+  let watching = false;
+  let seenAt = now();
+  try {
+    while (!over()) {
+      const { processes, windows } = await ask('look');
+      const at = now();
+      if (!watching) record({ event: 'watching', keepBehind });
+      watching = true;
+      if (processes > 0) seenAt = at;
+      else if (at - seenAt > GONE_MS) return;
+      const change = windowChanges(state, windows, { keepBehind, at });
+      state = change.state;
+      change.events.forEach(record);
+      for (const a of change.actions) {
+        const { ok } = await ask(`${a.verb} ${a.h}`);
+        if (a.first) record({ event: 'sentBehind', window: a.window, ok });
+      }
+      await sleep(LOOK_MS);
+    }
+  } catch {
+    // The driver closes the helper when the queue is over, also in the middle of a request.
+    if (!over()) record({ event: 'watchFailed' });
+  }
+}
+
+/** The Windows helper for one profile: a line in, a JSON line out. It ends when its input does, so also with this process. */
+export function windowHelper(userDataDir) {
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-UserDataDir', userDataDir], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true,
+  });
+  child.stdin.on('error', () => undefined); // it ended: the next answer is an error
+  const ended = new Promise((resolve) => {
+    child.on('error', () => resolve(undefined));
+    child.on('exit', resolve);
+  });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const ask = async (line) => {
+    child.stdin.write(`${line}\n`);
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('the window helper does not answer')), ANSWER_MS);
+    });
+    const { value, done } = await Promise.race([lines.next(), late]).finally(() => clearTimeout(timer));
+    if (done) throw new Error('the window helper ended');
+    return JSON.parse(value);
+  };
+  const close = () => {
+    child.stdin.end();
+    // One that hangs in a Windows query would keep the driver from ending.
+    setTimeout(() => child.kill(), CLOSE_MS).unref();
+  };
+  return { ask, ended, close };
+}

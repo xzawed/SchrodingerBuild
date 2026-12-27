@@ -36,6 +36,30 @@ export function unreadableFiles(entries) {
   return scans.flatMap((e) => e.targets.filter((t) => t.unreadable > 0).map((t) => `${e.index}:${t.label} ${t.unreadable}`));
 }
 
+/** The type of the records m3b-window.mjs adds to the harness's log. */
+export const WINDOW_RECORD = 'editorWindow';
+
+/** The harness's own records. The window's are the driver's, and come before the harness starts. */
+export function harnessEntries(entries) {
+  return entries.filter((e) => e.type !== WINDOW_RECORD);
+}
+
+/** One line on the editor's window during the run (m3b-window.mjs): a minimized window makes its times worthless. */
+export function windowLine(entries) {
+  const of = (event) => entries.filter((e) => e.type === WINDOW_RECORD && e.event === event);
+  if (of('watching').length === 0) return 'window: not watched';
+  const minimized = of('minimized').length;
+  const restored = of('restored');
+  const sent = of('sentBehind');
+  const refused = sent.filter((e) => e.ok !== true).length;
+  const parts = [minimized === 0 ? 'never seen minimized' : `minimized ${minimized} time(s), ${Math.round(restored.reduce((n, e) => n + e.minimizedMs, 0) / 1000)} s in all`];
+  if (minimized > restored.length) parts[0] += `, ${minimized - restored.length} not seen restored`;
+  if (sent.length > refused) parts.push(`sent behind ${sent.length - refused} time(s)`);
+  if (refused > 0) parts.push(`could not be sent behind ${refused} time(s)`);
+  if (of('watchFailed').length > 0) parts.push('the watch ended early');
+  return `window: ${parts.join('; ')}`;
+}
+
 /** Two samples further apart than this leave a hole in which a channel could have come and gone. */
 const MAX_GAP_MS = 2_000;
 

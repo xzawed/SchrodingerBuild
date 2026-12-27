@@ -1,7 +1,7 @@
 // node --test scripts/e2e/m3b-log.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentHostVerdict, endWatchShortfalls, unreadableFiles } from './m3b-log.mjs';
+import { agentHostVerdict, endWatchShortfalls, harnessEntries, unreadableFiles, windowLine } from './m3b-log.mjs';
 
 const watch = (index, extra = {}) => ({ type: 'step', step: 'historyEndWatch', index, ok: true, open: 2, expectOpen: 2, ...extra });
 const event = (changed) => ({ type: 'historyEndWatch', changed, open: 2 });
@@ -26,6 +26,24 @@ test('a failed, resumed or unbounded end watch is left to the step itself', () =
   assert.deepEqual(endWatchShortfalls([watch(3, { ok: false })]), []);
   assert.deepEqual(endWatchShortfalls([watch(3, { phase: 'resumed' })]), []);
   assert.deepEqual(endWatchShortfalls([watch(3, { expectOpen: undefined })]), []);
+});
+
+test("the driver's window records are not the harness's: they come before it starts", () => {
+  const w = (event, extra = {}) => ({ type: 'editorWindow', event, ...extra });
+  assert.deepEqual(harnessEntries([w('watching'), w('minimized'), other(3)]), [other(3)]);
+  assert.deepEqual(harnessEntries([w('watching')]), []);
+});
+
+test('the run says whether its window was minimized, and never by silence', () => {
+  const w = (event, extra = {}) => ({ type: 'editorWindow', event, window: 1, ...extra });
+  assert.equal(windowLine([other(3)]), 'window: not watched');
+  assert.equal(windowLine([w('watching'), other(3)]), 'window: never seen minimized');
+  assert.equal(
+    windowLine([w('watching'), w('sentBehind', { ok: true }), w('minimized'), w('restored', { minimizedMs: 61_400 }), w('minimized')]),
+    'window: minimized 2 time(s), 61 s in all, 1 not seen restored; sent behind 1 time(s)',
+  );
+  assert.equal(windowLine([w('watching'), w('minimized'), w('restored', { minimizedMs: 2_000 }), w('watchFailed')]), 'window: minimized 1 time(s), 2 s in all; the watch ended early');
+  assert.equal(windowLine([w('watching'), w('sentBehind', { ok: false })]), 'window: never seen minimized; could not be sent behind 1 time(s)');
 });
 
 test('files a scan could not read are listed by target, whatever the step said', () => {

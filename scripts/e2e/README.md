@@ -294,7 +294,8 @@ node scripts/e2e/m3b.mjs cleanup --profile c1 --clone-name rust1
 | `prepare` | 격리 프로필 `%TEMP%\sbuild-e2e\profiles\<이름>-ud`·`-ext`를 만든다. `User/settings.json`에 `update.mode: none`, `workbench.welcomePage.experimentalOnboarding: false`와, 주어지면 `sbuild.containerProxy`·`remote.localPortHost`를 넣는다. `--workspace-trust on|off`면 `security.workspace.trust.enabled`도 넣는다. 주지 않으면 넣지 않고 편집기의 기본값대로 둔다(아래 "작업 공간 신뢰"). Cursor면 전역 `state.vscdb`에 `cursor.glassDefaultOnLogin.handledAtMs`를 넣는다. 새 프로필에는 DB가 없으므로 Cursor의 표(`ItemTable`)를 만든다. `storage.json`이 있으면 창마다 `uiState.glassMode`를 `false`로 한다. VS Code면 같은 DB의 Dev Containers 전역 상태(`ms-vscode-remote.remote-containers`)에 `userConfirmedAttachToContainerRequiresTrust: true`를 넣는다. Dev Containers 0.486.0은 프로필마다 처음 컨테이너에 붙기 전에 모달("Attaching to a container may execute arbitrary code.")로 묻고, 답하기 전에는 컨테이너 창이 열리지 않는다(M4 Task 9). 그다음 개발 VSIX와 컨테이너 확장(`anysphere.remote-containers` 또는 `ms-vscode-remote.remote-containers`)을 CLI로 설치한다 |
 | `install-dev` | 준비한 프로필에 지금의 개발 VSIX를 다시 설치한다. 하네스를 고친 뒤 쓴다. 그 프로필의 편집기가 떠 있으면 하지 않는다 |
 | `clone` | `%TEMP%\sbuild-e2e\m3b\clones\<이름>`에 빈 git 저장소를 만든다. 큐의 `connect`와 `sbuild.importCode`가 그곳을 보호 클론으로 만든다 |
-| `launch` | (`--ext-volume sbuild-e2e-ext-<이름>`: 요청자의 `sbuild-<kind>-ext` 대신 이 확장 볼륨을 붙인다. 없으면 라벨을 붙여 만들고, 측정 뒤 `docker volume rm`으로 지운다. 개발용 VSIX에서만 된다) 큐 템플릿을 채워 `%TEMP%\sbuild-e2e\m3b\<프로필>-queue.json`에 쓰고 `SBUILD_DEV_SCRIPT`·`SBUILD_DEV_LOG`(`<프로필>.jsonl`)를 두고 띄운다. `queueDone`을 기다려 단계 수, 실패한 단계(번호와 이름), 뜬 알림 id, 검색이 읽지 못한 파일 수(`secretScan`의 대상마다)를 찍는다. 그 프로필의 편집기가 떠 있으면 띄우지 않는다(새 실행이 옛 환경변수의 인스턴스로 넘어간다). Cursor면 띄우기 전마다 `prepare`처럼 glass 전환을 막고, 그 뒤 편집기 프로세스를 다시 본다. 그사이 뜬 편집기는 바꾸기 전 파일을 읽었고 끝날 때 자기 값을 다시 쓰므로 띄우지 않는다. `uiState`가 없는 창은 건드리지 않는다. 저장된 glass 상태가 없고, 로그인 때의 기본값은 상태 DB 키가 막는다. 프로필이 로그인된 뒤 Cursor가 "로그인 시 glass 기본"을 다시 적용해, 세션 몇 초 만에 편집 창을 Agents 창으로 바꾼 적이 있다(두 번째 Go 세션). `--start-min`(기본 10) 안에 하네스 기록이 하나도 없으면 실패한다. 큐가 `{{projectId}}`를 쓰는데 `accounts.json`에 프로젝트 ID가 없으면 띄우지 않는다. 실패한 단계가 있으면(`continueOnFail` 단계도) 종료 코드 3이다. 실패가 예상된 실행(거부, D5 위치가 나오는 검색)은 `--allow-failed`를 준다. `--expect-prompt <id>`(여러 번)는 그 알림이 실행 중 어느 창에서든 뜨지 않았으면 실패한다. `--a11y`는 `--force-renderer-accessibility`로 띄운다. 게시자 신뢰 대화 상자(B9)를 UI 자동화로 답할 때 쓴다. `--no-wait`는 기다리지 않는다 |
+| `launch` | (`--ext-volume sbuild-e2e-ext-<이름>`: 요청자의 `sbuild-<kind>-ext` 대신 이 확장 볼륨을 붙인다. 없으면 라벨을 붙여 만들고, 측정 뒤 `docker volume rm`으로 지운다. 개발용 VSIX에서만 된다) 큐 템플릿을 채워 `%TEMP%\sbuild-e2e\m3b\<프로필>-queue.json`에 쓰고 `SBUILD_DEV_SCRIPT`·`SBUILD_DEV_LOG`(`<프로필>.jsonl`)를 두고 띄운다. `queueDone`을 기다려 단계 수, 실패한 단계(번호와 이름), 뜬 알림 id, 검색이 읽지 못한 파일 수(`secretScan`의 대상마다)를 찍는다. 그 프로필의 편집기가 떠 있으면 띄우지 않는다(새 실행이 옛 환경변수의 인스턴스로 넘어간다). Cursor면 띄우기 전마다 `prepare`처럼 glass 전환을 막고, 그 뒤 편집기 프로세스를 다시 본다. 그사이 뜬 편집기는 바꾸기 전 파일을 읽었고 끝날 때 자기 값을 다시 쓰므로 띄우지 않는다. `uiState`가 없는 창은 건드리지 않는다. 저장된 glass 상태가 없고, 로그인 때의 기본값은 상태 DB 키가 막는다. 프로필이 로그인된 뒤 Cursor가 "로그인 시 glass 기본"을 다시 적용해, 세션 몇 초 만에 편집 창을 Agents 창으로 바꾼 적이 있다(두 번째 Go 세션). `--start-min`(기본 10) 안에 하네스 기록이 하나도 없으면 실패한다. 큐가 `{{projectId}}`를 쓰는데 `accounts.json`에 프로젝트 ID가 없으면 띄우지 않는다. 실패한 단계가 있으면(`continueOnFail` 단계도) 종료 코드 3이다. 실패가 예상된 실행(거부, D5 위치가 나오는 검색)은 `--allow-failed`를 준다. `--expect-prompt <id>`(여러 번)는 그 알림이 실행 중 어느 창에서든 뜨지 않았으면 실패한다. `--a11y`는 `--force-renderer-accessibility`로 띄운다. 게시자 신뢰 대화 상자(B9)를 UI 자동화로 답할 때 쓴다. `--keep-behind`는 큐가 도는 동안 창을 다른 창 뒤에 둔다(아래 "창 감시"). `--no-wait`는 기다리지 않는다 |
+| `watch-window` | `launch --no-wait`가 스스로 띄우는 창 감시다(아래 "창 감시"). 따로 부를 일은 감시가 먼저 끝났을 때뿐이다. 마지막 `launch`의 큐가 끝나거나, 그 프로필로 다시 `launch`하거나, 편집기가 30초 동안 없거나, `--max-min`(기본 300)이 지나면 끝난다 |
 | `watch-container` | 1초마다 `io.sbuild.clone` 라벨로 거른 `docker ps -a`를 보고, 컨테이너가 사라지면 그때까지의 시간을 적는다(B5). 세 번에 한 번 `docker stats --no-stream`의 메모리 사용량을 적어 가장 큰 값을 남긴다(B7) |
 | `agent-host-watch` | VS Code 에이전트 호스트가 통로를 열었는지 편집기 밖에서 적는다(`docs/superpowers/specs/2026-12-26-vscode-agent-host-block-design.md` 7장). 그 클론의 컨테이너가 뜨기를 기다렸다가(새 클론이면 가져오기가 클론 ID를 쓸 때까지도 기다린다), 약 0.1초마다 에이전트 호스트, 통로 폴더(`/tmp/vscode-ah-fwd-*`), 확장 호스트의 개수를 `--out`에 쓰고, 컨테이너 감시의 상태 줄도 함께 쓴다. 소켓에는 요청을 보내지 않는다. `--max-min`(기본 30분)이 지나면 마지막 표본보다 뒤에 쓰인 상태 줄(Docker가 붙인 시각으로 본다)까지 받고 판정한다. 세션은 판정이 나온 뒤에 끝낸다. 컨테이너가 먼저 사라지면 마지막 몇 초를 알 수 없어 실패(`cut-off`)다. 종료 0은 통로가 한 번도 없었고, 감시도 본 적이 없다고 했고, 확장 호스트가 `--min-sec`(기본 300초) 이상 보였고, 기록에 2초 넘는 구멍이 없고, 끝낼 에이전트 호스트가 실제로 있었다는 뜻이다. Cursor는 `--no-agent-host`를 주며, 그때는 에이전트 호스트가 한 번도 없어야 한다. `launch --no-wait`로 띄운 뒤 부른다 |
 | `kill-editor` | 명령줄에 그 프로필의 `--user-data-dir`가 든 편집기 프로세스 트리를 끝낸다(B5 (다)) |
@@ -341,6 +342,22 @@ git worktree remove "$env:TEMP\sbuild-e2e\v026"
 # 측정 뒤. sbuild-dev-rust:0.2.6도 측정 전에 없던 것이면 지운다
 docker image rm sbuild-e2e-oldrust:m8
 ```
+
+### 창 감시
+
+격리 편집기의 창이 최소화되면 1–2분 뒤부터 두 확장 사이의 명령이 늦어져 컨테이너 쪽이 답하지 않는 것처럼 보인다. 그 회차의 시간과 핑 결과는 쓸 수 없다. 그래서 `launch`는 큐가 도는 동안 2초마다 창을 보고, 있었던 일을 그 실행의 로그(`<프로필>.jsonl`)에 `editorWindow` 기록으로 남긴다. `ts`는 본 시각이고, 창은 처음 본 순서대로 1부터 센 번호다. 제목은 읽지 않는다.
+
+| `event` | 뜻 |
+|---|---|
+| `watching` | 감시가 창을 보기 시작했다(`keepBehind`). 이 기록이 없으면 최소화 기록이 없어도 최소화되지 않았다는 뜻이 아니다 |
+| `minimized`, `restored` | 최소화된 것을, 그 뒤 되돌아온 것을 보았다. `minimizedMs`는 그 사이의 시간이다(2초 단위로 본다) |
+| `sentBehind` | `--keep-behind`에서 창을 뒤로 보냈다. `ok`가 `false`면 Windows가 받지 않았다 |
+| `watchFailed` | 감시가 도중에 끝났다. 그 뒤는 모른다 |
+
+- 옵션이 없으면 기록만 한다. `--keep-behind`면 창을 처음 보았을 때 한 번 다른 창 뒤로 보내고, 최소화되면 되돌려 다시 뒤에 둔다. 두 동작 모두 창을 활성화하지 않으므로 초점과 키보드 입력은 옮겨지지 않는다. 요청자가 창을 앞으로 꺼내면 그대로 둔다.
+- 명령줄에 그 프로필 폴더가 든 편집기 프로세스의 창만 보고 옮긴다(`m3b/window-watch.ps1`).
+- `launch`의 요약은 마지막 줄에 창이 몇 번, 모두 몇 초 최소화됐는지 찍는다. `--no-wait`면 감시가 따로 뜬 프로세스(`watch-window`)에서 돌고, 로그의 기록으로 본다. M13 드라이버도 `--keep-behind`를 받아 넘기고 큐마다 결과에 그 줄을 적는다.
+- 2026-12-27에 따로 만든 시험 창에서 되돌리기와 뒤로 보내기를 확인했다. 초점은 옮겨지지 않았다. 편집기 창으로는 아직 돌려 보지 않았다.
 
 ### 작업 공간 신뢰
 
@@ -658,7 +675,7 @@ node scripts/e2e/m3b.mjs prepare --editor cursor --profile m13c --proxy http://h
 node scripts/e2e/m3b.mjs clone --name m13
 node scripts/e2e/m13.mjs run import --profile m13c --clone <클론>
 node scripts/e2e/m13.mjs prepare
-node scripts/e2e/m13.mjs run E1 --profile m13c --clone <클론>     # E2와 같은 큐. 그다음 E3 … E12
+node scripts/e2e/m13.mjs run E1 --profile m13c --clone <클론>     # E2와 같은 큐. 그다음 E3 … E12. [--keep-behind]
 node scripts/e2e/m13.mjs run E13 --profile m13c --clone <클론> --trigger revoke   # server, kill도 한 번씩
 node scripts/e2e/m13.mjs run E9 --profile m13c --clone <클론>     # 마지막
 node scripts/e2e/m13.mjs clean

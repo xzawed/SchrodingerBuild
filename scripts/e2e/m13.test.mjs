@@ -362,6 +362,8 @@ test('a queue is given up when the harness never logged, not only after the whol
   assert.equal(START_LIMIT_MS, 10 * 60_000);
   assert.equal(at([], START_LIMIT_MS), undefined);
   assert.equal(at([], START_LIMIT_MS + 1), 'notStarted');
+  // The driver's watch over the window writes into the same log before the harness runs.
+  assert.equal(at([{ type: 'editorWindow', event: 'watching' }], START_LIMIT_MS + 1), 'notStarted');
   // One record is enough: the harness runs, and only the whole limit ends the wait.
   assert.equal(at([activate], START_LIMIT_MS + 1), undefined);
   assert.equal(at([activate], 240 * 60_000 + 1), 'timeout');
