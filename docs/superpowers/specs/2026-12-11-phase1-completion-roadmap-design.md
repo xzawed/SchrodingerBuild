@@ -439,7 +439,7 @@ flowchart LR
 
 - **거부 경로를 함께 시험한다.** 언어 항목이 빠진 언어, 범위 밖 큐 값, canary가 든 큐 필드, 동시 기동한 마이그레이션처럼 실패해야 하는 경우를 성공 경로와 같은 PR에서 시험한다.
 - **동작을 바꾸지 않는 정리(2.3, 2.4)는 지금 값을 시험으로 먼저 고정한다.** 고정 시험이 정리 전에 통과하고, 정리 뒤에도 그대로 통과해야 한다. 이 경우의 "첫 실패 시험"은 새 불변식(빠진 항목이면 실패)이다.
-- **`node --test` 시험은 CI에 하나씩 적는다.** `pnpm test`는 패키지의 Vitest만 돌린다. 스크립트 시험은 `ci.yml`이 파일마다 `node --test`로 부른다. 새 스크립트 시험을 더하는 PR은 그 줄도 더한다. 그러지 않으면 시험이 실패해도 CI가 통과한다.
+- **`node --test` 시험은 CI에 하나씩 적는다.** `pnpm test`는 패키지의 Vitest만 돌린다. 스크립트 시험은 `ci.yml`이 파일마다 `node --test`로 부른다. 새 스크립트 시험을 더하는 PR은 그 줄도 더한다. 그러지 않으면 시험이 실패해도 CI가 통과한다. **[2026-12-27 구현]** 이제 적지 않는다. `scripts/run-node-tests.mjs`가 `*.test.mjs`를 모두 찾아 돌리고, `scripts/ci-workflow.test.mjs`가 CI가 그것을 부르는지와 `node:test`를 쓰는 파일이 모두 그 이름인지 본다.
 - **PR 전에 돌리는 것:** `pnpm typecheck`, `pnpm build`, `pnpm test`(Windows에서는 `--workspace-concurrency=1`), 해당하면 `node scripts/test-linux.mjs`, `pnpm images:test`, VSIX 패키징과 `node scripts/check-dev-hooks.mjs`. 숫자를 PR 본문에 적는다.
 
 ## 9. 위험
