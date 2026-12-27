@@ -97,12 +97,17 @@ interface SealedSecret {
   sealed: Buffer;
 }
 
-function parseSealed(sealed: Buffer): { rootKeyId: string; wrapped: Buffer } {
+/** Undefined when the value is too short to name its root key. */
+function splitSealed(sealed: Buffer): { rootKeyId: string; wrapped: Buffer } | undefined {
   const idLength = sealed[0];
-  if (idLength === undefined || idLength === 0 || sealed.length < 1 + idLength) {
-    throw new DecryptionError('MALFORMED', 'sealed secret is too short');
-  }
+  if (idLength === undefined || idLength === 0 || sealed.length < 1 + idLength) return undefined;
   return { rootKeyId: sealed.subarray(1, 1 + idLength).toString('utf8'), wrapped: sealed.subarray(1 + idLength) };
+}
+
+function parseSealed(sealed: Buffer): { rootKeyId: string; wrapped: Buffer } {
+  const parts = splitSealed(sealed);
+  if (!parts) throw new DecryptionError('MALFORMED', 'sealed secret is too short');
+  return parts;
 }
 
 async function lockMaster(c: pg.PoolClient): Promise<void> {
@@ -384,7 +389,9 @@ export class KeyService {
     const unknown = new Set<string>();
     const byRootKey = new Map<string, SealedSecret[]>();
     for (const secret of secrets) {
-      const { rootKeyId } = parseSealed(secret.sealed);
+      const rootKeyId = splitSealed(secret.sealed)?.rootKeyId;
+      // A damaged value like any other, and it says nothing about a key.
+      if (rootKeyId === undefined) continue;
       if (!this.#keys.byId(rootKeyId)) unknown.add(rootKeyId);
       const same = byRootKey.get(rootKeyId);
       if (same) same.push(secret);

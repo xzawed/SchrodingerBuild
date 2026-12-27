@@ -136,10 +136,12 @@ describe('createDeps', () => {
     await expect(open(new EnvKeyProvider(rootB, rootA))).resolves.toBeDefined();
   });
 
+  // Flips the last byte; a second time puts it back.
+  const damage = 'UPDATE users SET totp_secret_enc = set_byte(totp_secret_enc, length(totp_secret_enc) - 1, get_byte(totp_secret_enc, length(totp_secret_enc) - 1) # 1) WHERE id = $1';
+
   test('a damaged secret does not stop the start when another value shows that the root key is right', async () => {
     const a = await open(new EnvKeyProvider(rootA));
     const ids = [(await newUser(a, 'dev@x.com')).id, (await newUser(a, 'dev2@x.com')).id];
-    const damage = 'UPDATE users SET totp_secret_enc = set_byte(totp_secret_enc, length(totp_secret_enc) - 1, get_byte(totp_secret_enc, length(totp_secret_enc) - 1) # 1) WHERE id = $1';
 
     const rotated = await open(new EnvKeyProvider(rootB, rootA));
     expect(await rotated.keyService.rewrapMasterKeysWithCurrentRoot()).toBe(1);
@@ -155,5 +157,49 @@ describe('createDeps', () => {
     await a.pool.query('DELETE FROM users WHERE id = ANY($1)', [ids]);
     await a.pool.query(damage, [id]);
     await expect(open(new EnvKeyProvider(rootB)), 'the master key opens').resolves.toBeDefined();
+  });
+
+  test('a value too damaged to name its root key counts neither for nor against a key', async () => {
+    const a = await open(new EnvKeyProvider(rootA));
+    const { id: userId } = await newUser(a, 'dev@x.com');
+    await newUser(a, 'dev2@x.com');
+    const { url } = await withTx(a.pool, (c) => a.links.issue(c, userId, 'totp_reset', {}));
+    const linkId = (await a.links.findActive(url.slice(url.lastIndexOf('/') + 1)))!.id;
+    const sealed = a.keyService.sealSecret('any', Buffer.alloc(20));
+    const damaged = {
+      empty: Buffer.alloc(0),
+      zeros: Buffer.alloc(sealed.length),
+      'cut inside the id': sealed.subarray(0, 4),
+      'length byte 0xff': Buffer.from(sealed).fill(0xff, 0, 1),
+    };
+    for (const [name, value] of Object.entries(damaged)) {
+      await a.pool.query('UPDATE users SET totp_secret_enc = $2 WHERE id = $1', [userId, value]);
+      await expect(open(new EnvKeyProvider(rootA)), `users: ${name}`).resolves.toBeDefined();
+      await a.pool.query('UPDATE users SET totp_secret_enc = NULL WHERE id = $1', [userId]);
+      await a.pool.query('UPDATE account_links SET pending_totp_secret_enc = $2 WHERE id = $1', [linkId, value]);
+      await expect(open(new EnvKeyProvider(rootA)), `account_links: ${name}`).resolves.toBeDefined();
+    }
+
+    // Beside it, the intact secret still tells a wrong previous key from the right one.
+    const rotated = await open(new EnvKeyProvider(rootB, rootA));
+    expect(await rotated.keyService.rewrapMasterKeysWithCurrentRoot()).toBe(1);
+    await a.pool.query('UPDATE users SET totp_secret_enc = $2 WHERE id = $1', [userId, damaged.empty]);
+    const wrongA = { id: rootA.id, key: randomBytes(32) };
+    await expectWrongKey(new EnvKeyProvider(rootB, wrongA), rootA.id, 'ROOT_KEY_PREVIOUS or ROOT_KEY_PREVIOUS_FILE');
+    await expect(open(new EnvKeyProvider(rootB, rootA))).resolves.toBeDefined();
+  });
+
+  test('when every secret under the previous key is damaged, clearing them is what lets the server start', async () => {
+    const a = await open(new EnvKeyProvider(rootA));
+    const { id } = await newUser(a, 'dev@x.com');
+    const rotated = await open(new EnvKeyProvider(rootB, rootA));
+    expect(await rotated.keyService.rewrapMasterKeysWithCurrentRoot()).toBe(1);
+    await a.pool.query(damage, [id]);
+    await expect(rotated.userService.resealSecrets()).rejects.toMatchObject({ name: 'DecryptionError' });
+
+    await expectWrongKey(new EnvKeyProvider(rootB, rootA), rootA.id, 'ROOT_KEY_PREVIOUS or ROOT_KEY_PREVIOUS_FILE');
+    await a.pool.query('UPDATE users SET totp_secret_enc = NULL WHERE id = $1', [id]);
+    await expect(open(new EnvKeyProvider(rootB, rootA))).resolves.toBeDefined();
+    await expect(open(new EnvKeyProvider(rootB))).resolves.toBeDefined();
   });
 });
