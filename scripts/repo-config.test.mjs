@@ -1,11 +1,15 @@
-// Repository files that no other test reads: what git must never pick up.
+// Repository files that no other test reads: what git must never pick up, and where the development database listens.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+// The root has no YAML parser; @sbuild/ext-protocol depends on `yaml`.
+const { parse } = createRequire(new URL('../packages/ext-protocol/package.json', import.meta.url))('yaml');
 
 /** `git check-ignore` by the rules alone: `--no-index`, so a tracked file is judged by the patterns too. */
 function ignored(path) {
@@ -19,4 +23,13 @@ test('every .env file is ignored, in any folder, except the example', () => {
     assert.equal(ignored(path), true, path);
   }
   assert.equal(ignored('.env.example'), false);
+});
+
+test('the compose files publish ports on loopback only', () => {
+  for (const name of ['docker-compose.dev.yml', 'docker-compose.yml']) {
+    const { services } = parse(readFileSync(new URL(`../${name}`, import.meta.url), 'utf8'));
+    const ports = Object.values(services).flatMap((service) => service.ports ?? []);
+    assert.ok(ports.length > 0, name);
+    for (const port of ports) assert.match(String(port), /^127\.0\.0\.1:/, `${name}: ${port}`);
+  }
 });
