@@ -35,17 +35,26 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
       audit.record({ ...base, result, ...(detail && { detail }) });
   };
 
-  async function fetchKey(req: FastifyRequest, projectId: string, version?: number): Promise<ProjectKey> {
-    const userId = req.user!.userId;
-    const record = auditFor(req, projectId, 'key.fetch');
-    const denied = async (reason: string): Promise<void> => {
-      await record('denied', { ...(version !== undefined && { version }), reason });
-    };
-
-    if (!(await projectService.canAccessKeys(projectId, userId))) {
-      await denied('not_member');
+  // Any account can ask for any project id, so a refusal goes through the action's limited recorder.
+  const memberCheck = (action: string) => {
+    const recordDenial = denialRecorder(app, deps, action);
+    return async (req: FastifyRequest, projectId: string, detail?: Record<string, unknown>): Promise<void> => {
+      if (await projectService.canAccessKeys(projectId, req.user!.userId)) return;
+      await recordDenial(req, { projectId, detail: { ...detail, reason: 'not_member' } });
       throw forbidden();
-    }
+    };
+  };
+  const requireReader = memberCheck('project.read');
+  const requireKeyReader = memberCheck('key.fetch');
+  const requireTokenIssuer = memberCheck('build_token.issue');
+  const requireRekeyer = memberCheck('rekey.complete');
+
+  async function fetchKey(req: FastifyRequest, projectId: string, version?: number): Promise<ProjectKey> {
+    const record = auditFor(req, projectId, 'key.fetch');
+    const asked = version === undefined ? {} : { version };
+    const denied = (reason: string): Promise<void> => record('denied', { ...asked, reason });
+
+    await requireKeyReader(req, projectId, asked);
     let key: ProjectKey;
     try {
       key =
@@ -58,10 +67,7 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
       throw err;
     }
     try {
-      if (!(await projectService.canAccessKeys(projectId, userId))) {
-        await denied('not_member');
-        throw forbidden();
-      }
+      await requireKeyReader(req, projectId, asked);
       await record('ok', { version: key.version });
       return key;
     } catch (err) {
@@ -70,18 +76,11 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
     }
   }
 
-  const recordDenial = denialRecorder(app, deps);
-  async function requireMember(req: FastifyRequest, projectId: string): Promise<void> {
-    if (await projectService.canAccessKeys(projectId, req.user!.userId)) return;
-    await recordDenial(req, { action: 'project.read', projectId, detail: { reason: 'not_member' } });
-    throw forbidden();
-  }
-
   app.get('/projects', auth, async (req) => projectService.listForUser(req.user!.userId));
 
   app.get('/projects/:id', auth, async (req) => {
     const { id } = projectParams.parse(req.params);
-    await requireMember(req, id);
+    await requireReader(req, id);
     return projectService.get(id);
   });
 
@@ -111,19 +110,17 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
     void reply.header('cache-control', 'no-store');
     const { id } = projectParams.parse(req.params);
     const purpose = buildTokenIssueBody.parse(req.body ?? {}).purpose ?? 'build';
-    const record = auditFor(req, id, 'build_token.issue');
-    if (!(await projectService.canAccessKeys(id, req.user!.userId))) {
-      await record('denied', { reason: 'not_member', purpose });
-      throw forbidden();
-    }
+    await requireTokenIssuer(req, id, { purpose });
     const issued = await buildTokenService.issue(req.user!.userId, id, req.user!.sessionEpoch, purpose);
-    await record('ok', { purpose });
+    await auditFor(req, id, 'build_token.issue')('ok', { purpose });
     return reply.code(201).send(issued);
   });
 
   app.post('/projects/:id/rekey-complete', auth, async (req, reply) => {
     const { id } = projectParams.parse(req.params);
     const { version } = rekeyCompleteBody.parse(req.body);
+    // completeRekey decides again under its lock, and records a removal that came in between.
+    await requireRekeyer(req, id, { version });
     await projectService.completeRekey(id, version, { userId: req.user!.userId, ...requestMeta(req) });
     return reply.code(204).send();
   });

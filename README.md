@@ -365,7 +365,7 @@ flowchart LR
   Srv --> PG[("PostgreSQL 17<br/>volume pgdata")]
 ```
 
-`docker-compose.yml` runs PostgreSQL and the server, publishes the server on the loopback interface only, and supplies the root key as a Docker secret. Put a TLS reverse proxy in front and turn on the HTTPS-only settings in `.env.example`. The server has no restart policy at first, so that a wrong setting does not make it start over and over. Once it has started properly, turn on the `restart: unless-stopped` line in `docker-compose.yml`; otherwise it stays down after a crash or a reboot.
+`docker-compose.yml` runs PostgreSQL and the server, publishes the server on the loopback interface only, and supplies the root key as a Docker secret. Put a TLS reverse proxy in front and turn on the HTTPS-only settings in `.env.example`. The server has no restart policy at first, so that a wrong setting does not make it start over and over. Once it has started properly, turn on the `restart: unless-stopped` line in `docker-compose.yml` and run `docker compose up -d` again, because a running container keeps its old policy; otherwise it stays down after a crash or a reboot.
 
 > [!WARNING]
 > Back up the root key and the database, **separately** and securely. The database holds the keys only in wrapped form, and only the root key unwraps them: losing either one without a backup makes the encrypted code unrecoverable.

@@ -2,7 +2,8 @@
 # The explicit project name keeps this stack's containers and volume apart from docker-compose.dev.yml.
 name: sbuild
 
-# Without a limit a container's log grows until the disk is full.
+# Without a limit a container's log grows until the disk is full. Naming the driver overrides the host's
+# default one: change it here if the host collects logs through journald or a remote driver.
 x-logging: &logging
   driver: json-file
   options:
@@ -31,8 +32,9 @@ services:
       context: .
       dockerfile: docker/server.Dockerfile
     # No restart policy: a server that fails to start (e.g. RootKeyMismatchError) must stay stopped
-    # instead of crash-looping. Once it has started properly, uncomment the next line: until then
-    # nothing starts the server again after a crash or a reboot.
+    # instead of crash-looping. Once it has started properly, uncomment the next line and run
+    # `docker compose up -d` again (a running container keeps its old policy): until then nothing
+    # starts the server again after a crash or a reboot.
     # restart: unless-stopped
     # A stop finishes the requests and the mails in flight first, and one mail can take 50 seconds.
     # Docker kills the server after 10 seconds by default.

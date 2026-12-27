@@ -124,7 +124,7 @@ Changes that touch cryptography, keys, tokens, authentication, or audit logging 
 - Zero key buffers after use. Responses that contain keys must send `cache-control: no-store`.
 - Never put passwords, one-time-code secrets, tokens, keys, or email addresses in logs, audit details, or error responses.
 - Do not log raw error objects; a database error references the connection settings. A server startup failure logs the error name and message; a 5xx during a request logs the error name, code, and stack (AGENTS.md has the code references). The editor extensions log only the error name and the calling function names, because messages and paths can contain plaintext file names.
-- Record denied requests in the audit log and test those paths.
+- Record denied requests in the audit log and test those paths. The refusals that leave no row on purpose are listed in [docs/server.md](docs/server.md), section "관리자 API" (admin API). Leaving out another one is a design decision: add it to that list with the reason.
 - The encrypted file format and the path normalization rules are fixed: changing them would make existing files unreadable. Add a new format version instead, and keep the existing golden-vector tests passing.
 - Never commit `.env`, `secrets/`, real keys or tokens, or temporary scripts. Use test values in tests.
 
