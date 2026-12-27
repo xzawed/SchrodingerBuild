@@ -119,6 +119,7 @@ export const MESSAGE_IDS = [
   'gitCommitted',
   'gitCommitFailed',
   'gitStageIncomplete',
+  'gitWriteStillRunning',
   // M13 design 5.9: every stop of a start with dev.target, each with the open-without-target button.
   'devTargetConfigInvalid',
   'devTargetNeedsLanguage',

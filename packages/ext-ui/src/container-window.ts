@@ -107,6 +107,7 @@ import {
   rekeyConfirmText,
   rekeyDoneText,
   rekeyIncompleteText,
+  rekeyRenewMs,
   rekeyVerdict,
 } from './rekey-rules.js';
 import { commitsBehindUpstream } from './repo.js';
@@ -135,8 +136,6 @@ const LANGUAGE_INSTALL_TIMEOUT_MS = 600_000;
 const LIST_TIMEOUT_MS = 15_000;
 const HEARTBEAT_TRIES = 3;
 const HEARTBEAT_RETRY_MS = 5_000;
-/** The server's rekey lease lasts 30 minutes; renewed well before that while WS.rekey runs. */
-const REKEY_LEASE_RENEW_MS = 10 * 60_000;
 /**
  * Empty folder for `core.hooksPath` in host git calls, under the extension's global storage (M4 design 6.2). Also
  * the working directory of git calls that must not run in the clone: the rekey confirmation's (`commitsBehindUpstream`)
@@ -1148,7 +1147,7 @@ export class ContainerWindow {
     try {
       completed = await this.rekeyUnderLease(lease);
     } finally {
-      // Also while ending: only a stop revokes the server session, and a live lease blocks the others for 30 minutes.
+      // Also while ending: only a stop revokes the server session, and a live lease blocks the others until it expires.
       if (!completed) await this.client.releaseRekeyLease(this.token!).catch(() => {});
     }
   }
@@ -1167,7 +1166,7 @@ export class ContainerWindow {
       return false;
     }
 
-    const result = await this.runRekey();
+    const result = await this.runRekey(lease);
     if (this.ending !== undefined) return false;
     if (result === undefined) {
       this.rekeyFailed();
@@ -1224,7 +1223,7 @@ export class ContainerWindow {
    * only after a renewal in flight has settled, so it cannot reach the server after the completion or
    * release and take the lease again.
    */
-  private async runRekey(): Promise<RekeyResult | undefined> {
+  private async runRekey(lease: RekeyLease): Promise<RekeyResult | undefined> {
     let renewing: Promise<void> | undefined;
     const renew = setInterval(() => {
       if (this.ending !== undefined || renewing !== undefined) return;
@@ -1237,7 +1236,7 @@ export class ContainerWindow {
         .finally(() => {
           renewing = undefined;
         });
-    }, REKEY_LEASE_RENEW_MS);
+    }, rekeyRenewMs(lease.expiresInSec));
     try {
       const answer = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'SchrodingerBuild: 재암호화 중' },

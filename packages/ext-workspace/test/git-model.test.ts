@@ -1007,6 +1007,7 @@ test('resolve runs one at a time, maps the host refusals and batches large calls
   const refusals = [
     ['no-session', 'no-session'],
     ['busy', 'busy'],
+    ['still-running', 'still-running'],
     ['bad-args', 'failed'],
     ['failed', 'failed'],
   ] as const;
@@ -1039,6 +1040,15 @@ test('resolve runs one at a time, maps the host refusals and batches large calls
     refused: 0,
     unsettled: 0,
   });
+  // One whose git still runs ends the call with that answer, whichever batch it was: nothing failed, and the rest is not sent.
+  host.markResolved.mockClear();
+  host.markResolved
+    .mockResolvedValueOnce({ ok: true, resolved: MAX_MARK_RESOLVED, failed: 0, refused: 0 })
+    .mockResolvedValueOnce({ ok: false, reason: 'still-running' });
+  const three = Array.from({ length: 2 * MAX_MARK_RESOLVED + 1 }, (_, i) => conflict(`m${i}.txt`, 'UU', 1));
+  model.apply(state(3, three));
+  expect(await model.resolve(three.map((_, i) => `m${i}.txt`))).toEqual({ error: 'still-running' });
+  expect(host.markResolved).toHaveBeenCalledTimes(2);
 });
 
 test('clear stops a resolve in flight before it settles more or asks the host', async () => {

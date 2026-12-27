@@ -451,10 +451,10 @@ export const RESOLVE_FAILED_NOTICE = 'SchrodingerBuild: 해결됨으로 표시�
 
 /**
  * The container window's lines for a resolve. Host-side results (resolved, failed, refused by git) are also the UI
- * extension's notice on every call (L5); these add what only the container knows.
+ * extension's notice on every call (L5), and so is a host git that still runs; these add what only the container knows.
  */
 export function resolveNotices(outcome: ResolveOutcome): string[] {
-  if ('error' in outcome) return [RESOLVE_FAILED_NOTICE];
+  if ('error' in outcome) return outcome.error === 'still-running' ? [] : [RESOLVE_FAILED_NOTICE];
   const out: string[] = [];
   if (outcome.unsettled > 0) {
     out.push(`SchrodingerBuild: ${outcome.unsettled}개는 저장소에 아직 반영되지 않아 해결됨으로 표시하지 않았습니다.`);

@@ -9,8 +9,8 @@ import { encryptFile, encryptPath } from '@sbuild/crypto';
 import { type GitStateArgs, parseGitState, stagedDigest, stagedRowsOf } from '@sbuild/ext-protocol';
 import { gitSupport, gitVersion } from '../src/git-status.js';
 import {
+  COMMIT_READ_BACK_MS,
   type GitContext,
-  WRITE_TIMEOUT_MS,
   addPaths,
   commitIdentity,
   commitIndex,
@@ -162,6 +162,7 @@ interface Call {
   args: string[];
   input: string;
   timeout: number | undefined;
+  maxBuffer: number | undefined;
   env: NodeJS.ProcessEnv;
 }
 type ExecCallback = (err: cp.ExecFileException | null, stdout: Buffer, stderr: Buffer) => void;
@@ -170,7 +171,7 @@ type ExecCallback = (err: cp.ExecFileException | null, stdout: Buffer, stderr: B
 function record(): Call[] {
   const calls: Call[] = [];
   vi.mocked(cp.execFile).mockImplementation(((file: string, args: string[], options: cp.ExecFileOptions, callback: ExecCallback) => {
-    const call: Call = { args: [...args], input: '', timeout: options.timeout, env: options.env ?? {} };
+    const call: Call = { args: [...args], input: '', timeout: options.timeout, maxBuffer: options.maxBuffer, env: options.env ?? {} };
     calls.push(call);
     const child = real.execFile(file, args, { ...options, encoding: 'buffer' }, (err, stdout, stderr) => callback(err, stdout as Buffer, stderr as Buffer));
     const stdin = child.stdin;
@@ -253,15 +254,120 @@ test(
     expect(await stagePaths(ctx, [a.path, b.path])).toEqual({ ok: true });
     const state = await available(ctx);
     expect(state.entries.filter((e) => e.kind === 'changed' && e.staged === 'added').map((e) => e.path).sort()).toEqual([a.path, b.path].sort());
-    // One add under the write guard, paths on stdin, 120 s.
+    // One add under the write guard, paths on stdin, never stopped: not by a time limit and not for its output.
     const add = calls.find((call) => afterGuard(ctx, call).includes('add'));
     expect(add).toBeDefined();
     expect(afterGuard(ctx, add!).slice(0, writeGuardArgs().length)).toEqual(writeGuardArgs());
     expect(add!.args.slice(-3)).toEqual(['add', '--pathspec-from-file=-', '--pathspec-file-nul']);
     expect(add!.input).toBe(`${a.path}\0${b.path}\0`);
-    expect(add!.timeout).toBe(WRITE_TIMEOUT_MS);
+    expect(add!.timeout).toBe(0);
+    expect(add!.maxBuffer).toBe(Infinity);
     expect(add!.env.GIT_EDITOR).toBe('true');
     expect(calls.filter((call) => afterGuard(ctx, call).includes('add'))).toHaveLength(1);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+/**
+ * From now on the git of an index write waits for the file `gate`, in a process of its own that takes the same options.
+ * Returns how each of them ended.
+ */
+function heldWrites(gate: string): Array<{ killed: boolean }> {
+  const ended: Array<{ killed: boolean }> = [];
+  const hold = [
+    "const { spawnSync } = require('node:child_process');",
+    "const { existsSync, readFileSync } = require('node:fs');",
+    'const input = readFileSync(0);',
+    'const [, gate, file, ...args] = process.argv;',
+    'const timer = setInterval(() => {',
+    '  if (!existsSync(gate)) return;',
+    '  clearInterval(timer);',
+    "  process.exit(spawnSync(file, args, { input, stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true }).status ?? 99);",
+    '}, 50);',
+  ].join('\n');
+  vi.mocked(cp.execFile).mockImplementation(((file: string, args: string[], options: cp.ExecFileOptions, callback: ExecCallback) => {
+    if (!args.includes('core.editor=true')) return real.execFile(file, args, { ...options, encoding: 'buffer' }, callback as never);
+    return real.execFile(process.execPath, ['-e', hold, gate, file, ...args], { ...options, encoding: 'buffer' }, (err, stdout, stderr) => {
+      ended.push({ killed: err?.killed === true });
+      callback(err, stdout as Buffer, stderr as Buffer);
+    });
+  }) as never);
+  return ended;
+}
+
+test(
+  'a write past the deadline is answered as running, is not stopped, and tells how it ended',
+  async () => {
+    const stagedIn = async (ctx: GitContext) => (await available(ctx)).entries.filter((e) => e.kind === 'changed' && e.staged !== undefined).map((e) => e.path);
+    /** A repository with one commit and the untracked file `a.txt`. */
+    const make = async () => {
+      const repo = await newRepo();
+      await put(repo, 'seed.txt', 'seed');
+      commitAll(repo, 'seed');
+      return { repo, a: (await put(repo, 'a.txt', 'a')).path, ctx: await open(repo) };
+    };
+    // One repository for each write, so that all four can wait at once.
+    const [stage, unstage, resolve, commit] = [await make(), await make(), await make(), await make()];
+    await stagePaths(unstage.ctx, [unstage.a]);
+    await stagePaths(commit.ctx, [commit.a]);
+    const seed = git(commit.repo, ['rev-parse', 'HEAD']);
+
+    const gate = join(await tempDir('sbuild-write-gate-'), 'go');
+    const ended = heldWrites(gate);
+    const deadline = performance.now() + 5_000;
+    const answers = await Promise.all([
+      stagePaths({ ...stage.ctx, deadline }, [stage.a]),
+      unstagePaths({ ...unstage.ctx, deadline }, [unstage.a], true),
+      addPaths({ ...resolve.ctx, deadline }, [enc('missing.txt')]),
+      // A commit keeps some of its time back for reading the new commit id.
+      commitIndex({ ...commit.ctx, deadline: deadline + COMMIT_READ_BACK_MS }, 'late', false),
+    ]);
+    expect(answers.map((answer) => 'running' in answer)).toEqual([true, true, true, true]);
+    expect(ended).toEqual([]);
+    expect(await stagedIn(stage.ctx)).toEqual([]);
+
+    await writeFile(gate, '');
+    const running = answers.map((answer) => ('running' in answer ? answer.running : undefined));
+    // Each git ended by itself, the one that was given a missing file with a failure.
+    expect(await Promise.all(running)).toEqual([true, true, false, true]);
+    expect(ended).toEqual(Array.from({ length: 4 }, () => ({ killed: false })));
+    expect(await stagedIn(stage.ctx)).toEqual([stage.a]);
+    expect(await stagedIn(unstage.ctx)).toEqual([]);
+    expect(await stagedIn(resolve.ctx)).toEqual([]);
+    expect(git(commit.repo, ['rev-parse', 'HEAD^'])).toBe(seed);
+    for (const { repo } of [stage, unstage, resolve, commit]) expect(await readdir(join(repo, '.git'))).not.toContain('index.lock');
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'past the deadline no git starts: a write does nothing and a read fails',
+  async () => {
+    const repo = await newRepo();
+    await put(repo, 'seed.txt', 'seed');
+    commitAll(repo, 'seed');
+    const a = await put(repo, 'a.txt', 'a');
+    const ctx = await open(repo);
+    const late = { ...ctx, deadline: performance.now() - 1 };
+    const before = await indexHash(repo);
+    const calls = record();
+    expect(await stagePaths(late, [a.path])).toEqual({ ok: false });
+    expect(await addPaths(late, [a.path])).toEqual({ ok: false });
+    expect(await unstagePaths(late, [a.path], true)).toEqual({ ok: false });
+    expect(await commitIndex(late, 'late', false)).toEqual({ ok: false });
+    await expect(hasHead(late)).rejects.toThrow();
+    await expect(readIndexChanges(late, true)).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+    expect(await indexHash(repo)).toBe(before);
+
+    // Before it, a read is stopped at the deadline or at its own limit, whichever comes first.
+    await hasHead({ ...ctx, deadline: performance.now() + 5_000 });
+    await hasHead({ ...ctx, deadline: performance.now() + 500_000 });
+    await hasHead(ctx);
+    const limits = calls.map((call) => call.timeout ?? 0);
+    expect(limits[0]).toBeGreaterThan(3_000);
+    expect(limits[0]).toBeLessThanOrEqual(5_000);
+    expect(limits.slice(1)).toEqual([30_000, 30_000]);
   },
   GIT_TIMEOUT_MS,
 );
@@ -645,6 +751,9 @@ test(
     const ctx = await open(repo);
     const kinds = await fileKinds(ctx, [f.path, enc('gone.txt'), `${enc('nodir')}/${enc('x')}`, enc('folder'), '../escape']);
     expect([...kinds.values()]).toEqual(['file', 'absent', 'absent', 'other', 'other']);
+    // Past the command's deadline the container no longer waits: no further look at the disk, and no git after it.
+    await expect(fileKinds({ ...ctx, deadline: performance.now() - 1 }, [f.path])).rejects.toThrow('deadline');
+    expect(await addPaths({ ...ctx, deadline: performance.now() - 1 }, [f.path])).toEqual({ ok: false });
   },
   GIT_TIMEOUT_MS,
 );
@@ -661,21 +770,33 @@ test(
 );
 
 test(
-  'markResolved keeps the M4 time limit: the container waits 30 s for it',
+  'the git of every index write has no limit, resolve marking included; the reads around it keep theirs',
   async () => {
     const repo = await newRepo();
-    await put(repo, 'base.txt', 'base');
-    commitAll(repo, 'base');
-    const f = await put(repo, 'f.txt', 'f');
     const ctx = await open(repo);
-    let calls = record();
+    const f = await put(repo, 'f.txt', 'f');
+    const calls = record();
     expect(await addPaths(ctx, [f.path])).toEqual({ ok: true });
-    expect(calls.find((call) => afterGuard(ctx, call).includes('add'))?.timeout).toBe(30_000);
-    // An M11 stage has the write limit.
-    await put(repo, 'g.txt', 'g');
-    calls = record();
-    expect(await stagePaths(ctx, [enc('g.txt')])).toEqual({ ok: true });
-    expect(calls.find((call) => afterGuard(ctx, call).includes('add'))?.timeout).toBe(120_000);
+    expect(await unstagePaths(ctx, [f.path], false)).toEqual({ ok: true });
+    expect(await stagePaths(ctx, [f.path])).toEqual({ ok: true });
+    expect(await commitIndex(ctx, 'first', false)).toMatchObject({ ok: true });
+    await put(repo, 'f.txt', 'f changed');
+    expect(await stagePaths(ctx, [f.path])).toEqual({ ok: true });
+    expect(await unstagePaths(ctx, [f.path], true)).toEqual({ ok: true });
+
+    const isWrite = (call: Call) => call.args.includes('core.editor=true');
+    const command = (call: Call) => ['add', 'rm', 'commit', 'restore'].find((name) => call.args.includes(name));
+    const writes = calls.filter(isWrite);
+    expect(writes.map(command)).toEqual(['add', 'rm', 'add', 'commit', 'add', 'restore']);
+    for (const call of writes) expect([call.timeout, call.maxBuffer]).toEqual([0, Infinity]);
+    // The names of hooks and filters before each write, and the new commit id after the commit.
+    const reads = calls.filter((call) => !isWrite(call));
+    expect(reads).toHaveLength(2 * writes.length + 2);
+    for (const call of reads) {
+      expect(call.timeout).toBeGreaterThan(0);
+      expect(call.timeout).toBeLessThanOrEqual(30_000);
+      expect(call.maxBuffer).toBeLessThan(Infinity);
+    }
   },
   GIT_TIMEOUT_MS,
 );

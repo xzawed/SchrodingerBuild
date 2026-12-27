@@ -136,17 +136,22 @@ export type MergeAction =
  * `unsettled`: not brought into the repo in the container (the engine refused, failed or answered something unknown),
  * so not marked. `resolved`, `failed` and `refused` add the host's counts; `refused` also counts paths that are not
  * listed conflicts. `failed` is therefore only ever a host-side failure, which the UI extension reports itself.
+ * `still-running`: host git was not done within the host's limit, so what it marked is not known yet.
  */
 export type ResolveOutcome =
   | { resolved: number; failed: number; refused: number; unsettled: number }
-  | { error: 'no-session' | 'busy' | 'failed' };
+  | { error: ResolveError };
+export type ResolveError = 'no-session' | 'busy' | 'still-running' | 'failed';
 
 /** Largest plaintext shown in a comparison. */
 export const MAX_COMPARE_BYTES = 5 * 1024 * 1024;
 /** Decrypted texts kept in memory, least recently used first out. */
 export const CACHE_MAX_ENTRIES = 32;
 export const CACHE_MAX_BYTES = 32 * 1024 * 1024;
-/** A UI command that has not answered by then counts as failed. */
+/**
+ * A UI command that has not answered by then counts as failed. The host answers sooner (`READ_DEADLINE_MS` in
+ * `ext-ui`'s `host-git.ts`); an index write has its own wait (`GIT_WRITE_TIMEOUT_MS`).
+ */
 export const GIT_HOST_TIMEOUT_MS = 30_000;
 
 /** How long a new state waits for its rename pairs before it shows what was paired so far (M10 Task 1, S2). */
@@ -1035,7 +1040,8 @@ export class GitModel {
         counts.refused += answer.refused;
         continue;
       }
-      if (start === 0) return answer;
+      // The host's git is still at it: nothing failed, and until it ends the host takes no further batch.
+      if (start === 0 || answer.error === 'still-running') return answer;
       counts.failed += repoRels.length - start;
       break;
     }
@@ -1102,7 +1108,7 @@ function toItems(entry: GitEntry, plainRel: string): GitItem[] {
 }
 
 /** The host's `MarkResolvedResult` as counts or one of the model's errors. */
-function readMarkResult(result: unknown): Counts | { error: 'no-session' | 'busy' | 'failed' } {
+function readMarkResult(result: unknown): Counts | { error: ResolveError } {
   if (!isRecord(result)) return { error: 'failed' };
   const ok = own(result, 'ok');
   if (ok === true) {
@@ -1113,7 +1119,7 @@ function readMarkResult(result: unknown): Counts | { error: 'no-session' | 'busy
     return { error: 'failed' };
   }
   const reason = own(result, 'reason');
-  return { error: reason === 'no-session' || reason === 'busy' ? reason : 'failed' };
+  return { error: reason === 'no-session' || reason === 'busy' || reason === 'still-running' ? reason : 'failed' };
 }
 
 /** `WS.gitSummary` without a session. */
