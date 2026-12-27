@@ -23,7 +23,7 @@
 | `%APPDATA%\Cursor\User\workspaceStorage\<hash>\state.vscdb-wal`(VS Code는 같은 자리의 `Code\…\state.vscdb`) — 소스 제어 메시지 칸(M11) | 컨테이너 창의 커밋 메시지 칸에 쓴 글(쓰다 버린 초안 포함) | 편집기 자체(소스 제어 입력 칸) | M11 설계 4장 가. 스파이크 S2(Cursor 3.31.15, VS Code 1.150.0): 칸의 canary는 작업 공간 상태 DB에만 남았다. 칸을 비운 뒤에도, 편집을 끝낸 뒤에도 남았다(Cursor `-wal` 8건, VS Code `state.vscdb` 2건). 전역 상태, 로그, `Backups`, AppData, LocalAppData, `%TEMP%`, 클론에는 없었다. 커밋한 메시지는 git 기록, `.git/COMMIT_EDITMSG`, reflog에 남는다(사용자가 git에 쓴 것, M4 L1). M11 실측 C10(2026-12-17, Cursor 3.31.15·VS Code 1.150.0): 컨테이너 창에서 커밋한 메시지의 canary는 git 밖(프로필의 로그·전역 상태·작업 공간 상태·`Backups`, AppData, LocalAppData, `%TEMP%`, 확장 볼륨)에서 0건이고, 클론의 git에 있었다. 호스트는 메시지를 표준 입력으로 넘기고(`commit -F -`) 로그와 알림에 넣지 않는다 |
 | `sbuild test`의 출력 폴더(기본 `<클론 폴더>-sbuild-out`)의 `<UTC>-<8 hex>.reports\` (M12) | `test.reports`로 고른 시험 리포트의 바이트(실패 문구, 스택 추적, 커버리지에 든 소스 일부 포함)와 그 상대 경로 이름. POSIX 호스트에서는 CLI를 돌린 사용자 소유의 `0700`·`0600` | `sbuild test`(사용자가 고른 리포트) | 요청자 승인(2026-12-17, M12 설계 5.8·10장). 사용자가 지울 때까지 쌓인다. 거름과 한계는 아래 "M12 시험 리포트" |
 | 같은 출력 폴더의 `<UTC>-<8 hex>.reports.partial\` (M12) | 위의 일부 | `sbuild test`가 두 번째 Ctrl+C나 CLI의 죽음으로 정리하지 못한 꺼내기 | 위와 같다. 다음 `sbuild test`가 10분 지난 것을 지운다 |
-| 봉인 파일을 systemd로 돌리는 서버의 저널(`/var/log/journal`, M14) | 앱이 화면에 쓴 출력. 스택 추적에 섞인 소스 일부가 들어갈 수 있다 | 앱과 systemd | 요청자 승인(2026-12-26, M14 설계 D5). 끄는 법은 [`deploy-run.md`](deploy-run.md) "앱의 출력은 저널에 남는다". CLI는 저널에 비밀, 자격 증명 파일의 경로, 키를 쓰지 않는다 |
+| 봉인 파일을 systemd로 돌리는 서버의 저널(`/var/log/journal`, M14) | 앱이 화면에 쓴 출력. 스택 추적에 섞인 소스 일부가 들어갈 수 있다 | 앱과 systemd | 요청자 승인(2026-12-26, M14 설계 D5). 끄는 법은 [`deploy-run.md`](deploy-run.md) "앱의 출력은 저널에 남는다". CLI는 저널에 비밀, 자격 증명 파일의 경로, 키를 쓰지 않는다. CLI가 쓰는 것은 고정 문구, 개수, 그리고 봉인 파일을 만든 때와 소스의 커밋 ID(앞 12자), 변경 여부, 키 판이다. 선택지로 준 환경 변수 파일이나 볼륨 경로가 틀리면 그 경로도 쓴다. 대상 이름은 쓰지 않는다 |
 | 내용이 있는 제목 없는 편집기를 연 채 강제 종료한 `Backups` | 그 편집기의 내용 | 에디터 hot exit | 요청자가 남은 위험으로 수용(2026-11-04). M2-B2 실측 N7c에서 Cursor 1건. `files.hotExit`는 애플리케이션 범위라 컨테이너 설정으로 끌 수 없다 |
 
 M2-B4 F5(Cursor)에서 위 작업 공간 `state.vscdb`는 정상 종료 뒤에만 나왔다. 강제 종료 직후에는 에디터가 상태를 아직 쓰지 않아 0건이었다. VS Code는 M2-B4에서 다시 재지 못했다(메모리 부족, 보고서 "VS Code").
@@ -92,7 +92,9 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 | 환경 이미지 `sbuild-env-<프로젝트 8자>:<Dockerfile 해시 12자>`의 설정과 기록(`docker image history`) | 빌드·실행 Dockerfile의 명령(`ENV` 등) | L4. Dockerfile에는 환경만 둔다 |
 | BuildKit 빌드 기록(`docker buildx history`, Docker Desktop의 Builds) | 출처(provenance) 첨부의 `runDetails.metadata.buildkit_metadata.source.infos[].data`에 Dockerfile 전문(base64). 라벨에 프로젝트 ID | L4. 지우려면 라벨로 골라 `docker buildx history rm <ref>`. `--all`은 다른 프로젝트의 기록도 지운다. `docker buildx history ls`는 최근 50개만 보인다. 지운 뒤 다시 보면 그 앞의 기록이 나오지만, 지우지 않는 기록이 50개를 채우면 그보다 오래된 것은 보이지 않는다 |
 | 캐시 볼륨 `sbuild-cache-<프로젝트 8자>-<경로 해시 12자>` | 빌드가 내려받은 의존성 | L5. 컴파일 캐시를 두면 파생물이 남는다 |
-| 도는 동안의 빌드·앱 컨테이너 설정(`docker inspect`) | 대상의 명령과 작업 폴더(`/work/src/<dir>`), 봉인 파일의 `run.env`, `-e`·`--env-file`로 준 값 | 설계 5.6, L13. 컨테이너는 `--rm`이라 끝나면 함께 지워진다 |
+| 도는 동안의 빌드·앱 컨테이너 설정(`docker inspect`). Docker를 쓸 수 있는 계정이 본다 | 대상의 명령과 작업 폴더(`/work/src/<dir>`), `caches`·`writable` 경로, 봉인 파일의 `run.env`, `-e`·`--env-file`로 준 값 | 설계 5.6, L13. 컨테이너는 `--rm`이라 끝나면 함께 지워진다 |
+| 도는 동안의 프로세스 목록(`ps`, Linux의 `/proc/<PID>/cmdline`). Linux(`hidepid` 없이)와 macOS에서는 그 기계의 모든 계정이 본다 | `sbuild`의 인자: 대상 이름, 봉인 파일과 출력 폴더의 경로, `-e` 값. docker 명령의 인자: 빌드·시험의 작업 폴더(`/work/src/<dir>`)와 명령, `caches`·`writable` 경로, 앱의 명령과 `--` 뒤의 인자, `-e` 값. Docker Engine이 그 기계에서 바로 도는 Linux에서는 컨테이너 안 프로세스의 인자(컴파일러에 준 파일 이름 등)도 | 설계 5.6, 5.8. `run.env`와 `--env-file`의 값은 여기에 없다. docker의 파일 형식이 담지 못하는 값과 Windows만 예외다(`docs/cli.md` "앱에 비밀 넘기기") |
+| `/dev/shm`(만들지 못하면 임시 폴더)의 이름 없는 파일(Linux, macOS) | 봉인 파일의 `run.env`, `--env-file`로 준 값 | 앱을 띄운 docker 명령이 열고 있는 동안만 있다. 이름을 지운 뒤에 쓰므로 CLI가 강제로 죽어도 남는 것은 빈 폴더 `sbuild-env-*`뿐이다. 같은 계정과 root는 `/proc/<PID>/fd`로 읽을 수 있다. 임시 폴더가 디스크에 있으면(macOS) 그 디스크를 거친다 |
 | CLI가 죽은 뒤 남은 볼륨 객체 | 이름과 라벨뿐이다. 내용은 마지막 컨테이너와 함께 사라졌다 | 다음 실행이 10분 지난 것을 지운다(`docs/cli.md` "정리") |
 
 - 빌드·시험·앱 컨테이너가 쓸 수 있는 디스크 볼륨은 대상의 `build.caches`와 `sbuild run -v`로 붙인 것뿐이다. 이미지가 선언한 볼륨(`VOLUME`)은 Docker가 디스크에 만들므로, 컨테이너가 그 경로를 붙이지 않으면 CLI가 띄우지 않는다. 이미지의 `HEALTHCHECK` 출력은 Docker가 컨테이너 상태에 적어 두므로 돌리지 않는다(`docs/cli.md` "빌드·실행 컨테이너의 규칙").
@@ -123,7 +125,7 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 |---|---|---|
 | 출력 폴더의 `<UTC>-<8 hex>.reports/` | 고른 리포트의 바이트와 상대 경로 이름 | 설계 5.8, L1·L2·L3. 소스와 같은 경로, 바이트가 같은 사본, 하드 링크, 링크는 거른다. 소스를 바꿔 담은 것은 막지 못한다 |
 | 출력 폴더의 `<UTC>-<8 hex>.reports.partial/` | 위의 일부 | 설계 5.3의 2·12. 확정 전에 끝나면 CLI가 지우고, 지우지 못한 것은 다음 `sbuild test`가 10분 뒤에 지운다 |
-| 도는 동안의 시험 컨테이너 설정(`docker inspect`) | `test.command`, 작업 폴더 | M3-A L13과 같다. `--rm`이라 끝나면 지워진다 |
+| 도는 동안의 시험 컨테이너 설정(`docker inspect`)과 프로세스 목록 | `test.command`, 작업 폴더 | 위 "M3-A 봉인 빌드와 실행"의 두 줄과 같다. `--rm`이라 끝나면 지워진다 |
 | 캐시 볼륨 | 시험이 받은 의존성 | L10(M3-A L5와 같다). 캐시는 `/work` 아래에 붙일 수 없어 리포트로 고를 수 없다 |
 
 - 출력 폴더가 클론 안이면(링크·junction으로 가리켜도) 거부한다. 클론에 평문이 생기면 호스트 감시가 보고, 커밋될 수 있다.

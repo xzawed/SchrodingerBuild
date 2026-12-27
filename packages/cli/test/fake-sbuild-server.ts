@@ -10,6 +10,8 @@ export interface FakeCredential {
   state: 'live' | 'revoked' | 'expired' | 'down' | 429 | 503;
   /** The key versions a redeem returns; every one unless set. */
   versions?: number[];
+  /** The project a redeem answers for, when it is not `projectId`. */
+  redeemedProjectId?: string;
 }
 
 /**
@@ -34,7 +36,7 @@ export class FakeSbuildServer {
   constructor(
     readonly projectId: string,
     readonly keys: Keys,
-    readonly activeVersion: number,
+    public activeVersion: number,
     readonly now: () => number = Date.now,
   ) {}
 
@@ -59,6 +61,7 @@ export class FakeSbuildServer {
       const versions = c.versions ?? [...this.keys.deks.keys()].sort((a, b) => a - b);
       return reply(200, {
         ...life,
+        projectId: c.redeemedProjectId ?? c.projectId,
         purpose: 'run',
         artifactKeys: versions.map((v) => ({
           version: v,

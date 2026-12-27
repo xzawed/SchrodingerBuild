@@ -31,20 +31,27 @@ export async function helperImageTag(helperDir: string, version: string): Promis
   return `sbuild-helper:${version}-${sha12(js, dockerfile)}`;
 }
 
-export async function imageId(docker: DockerPort, tag: string): Promise<string | undefined> {
-  const r = await docker.run(['image', 'inspect', '--format', '{{.Id}}', tag]);
+export async function imageId(docker: DockerPort, tag: string, signal?: AbortSignal): Promise<string | undefined> {
+  const r = await docker.run(['image', 'inspect', '--format', '{{.Id}}', tag], undefined, undefined, signal);
   return r.code === 0 && r.stdout.trim() !== '' ? r.stdout.trim() : undefined;
 }
 
 /**
  * Builds the helper image from dist/helper when its tag is missing; returns the tag. The first build
- * pulls the helper's base image, so `screen` is told why the CLI is quiet for a while.
+ * pulls the helper's base image, so `screen` is told why the CLI is quiet for a while. An aborted
+ * `signal` ends the build and rejects with its reason, here and in `ensureEnvImage`.
  */
-export async function ensureHelperImage(docker: DockerPort, helperDir: string, version: string, screen?: NodeJS.WritableStream): Promise<string> {
+export async function ensureHelperImage(
+  docker: DockerPort,
+  helperDir: string,
+  version: string,
+  screen?: NodeJS.WritableStream,
+  signal?: AbortSignal,
+): Promise<string> {
   const tag = await helperImageTag(helperDir, version);
-  if ((await imageId(docker, tag)) === undefined) {
+  if ((await imageId(docker, tag, signal)) === undefined) {
     screen?.write('도우미 이미지를 만듭니다(이 CLI 판에서 한 번).\n');
-    const r = await docker.run(['build', '-t', tag, '--label', 'io.sbuild=1', helperDir]);
+    const r = await docker.run(['build', '-t', tag, '--label', 'io.sbuild=1', helperDir], undefined, undefined, signal);
     if (r.code !== 0) throw new ImageError('HELPER_BUILD');
   }
   return tag;
@@ -65,8 +72,8 @@ const cleanPath = (path: string) => posix.normalize(path).replace(/(?<=.)\/$/, '
  * under --read-only. A mount at exactly that path takes its place; one above it does not. An answer
  * that does not say which volumes there are is refused as well.
  */
-async function checkVolumes(docker: DockerPort, id: string, mounted: readonly string[]): Promise<void> {
-  const r = await docker.run(['image', 'inspect', '--format', '{{json .Config}}', id]);
+async function checkVolumes(docker: DockerPort, id: string, mounted: readonly string[], signal?: AbortSignal): Promise<void> {
+  const r = await docker.run(['image', 'inspect', '--format', '{{json .Config}}', id], undefined, undefined, signal);
   if (r.code !== 0) throw new ImageError('ENV_INSPECT');
   let config: unknown;
   try {
@@ -95,18 +102,19 @@ export async function ensureEnvImage(
   mounted: readonly string[],
   rebuild: boolean,
   screen: NodeJS.WritableStream,
+  signal?: AbortSignal,
 ): Promise<string> {
   const tag = envImageTag(projectId, dockerfile);
-  let id = rebuild ? undefined : await imageId(docker, tag);
+  let id = rebuild ? undefined : await imageId(docker, tag, signal);
   if (id === undefined) {
     screen.write('환경 이미지를 만듭니다. 베이스 이미지를 처음 받을 때는 몇 분 걸릴 수 있습니다.\n');
     const [build, ...rest] = envImageBuildArgs(tag, projectId);
-    const r = await docker.run([build!, ...(rebuild ? REBUILD : []), ...rest], dockerfile, screen);
+    const r = await docker.run([build!, ...(rebuild ? REBUILD : []), ...rest], dockerfile, screen, signal);
     if (r.code !== 0) throw new ImageError('ENV_BUILD');
-    id = await imageId(docker, tag);
+    id = await imageId(docker, tag, signal);
     if (id === undefined) throw new ImageError('ENV_BUILD');
   }
-  await checkVolumes(docker, id, mounted);
+  await checkVolumes(docker, id, mounted, signal);
   return id;
 }
 
