@@ -47,7 +47,7 @@
  * errors or logs.
  */
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -460,12 +460,8 @@ async function readStateOnce(ctx: GitContext, seq: number, statusMaxBytes: numbe
   } else if (status.code !== 0) {
     return undefined;
   }
-  let names: Set<string>;
-  try {
-    names = new Set(await readdir(ctx.gitDir));
-  } catch {
-    return undefined;
-  }
+  const operation = await readOperation(ctx);
+  if (operation === undefined) return undefined;
   const style = await runGit(ctx, ['config', '--get', 'merge.conflictStyle']);
   // Exit code 1: not set.
   if (style.code !== 0 && style.code !== 1) return undefined;
@@ -473,7 +469,7 @@ async function readStateOnce(ctx: GitContext, seq: number, statusMaxBytes: numbe
   const state: GitStateArgs = {
     seq,
     available: true,
-    operation: operationFrom(names),
+    operation,
     conflictStyle: conflictStyleFrom(style.code === 0 ? style.stdout.toString('utf8') : undefined),
     entries: parsed.entries,
     truncated: parsed.truncated || status.overflow,
@@ -667,13 +663,33 @@ export async function hasHead(ctx: GitContext): Promise<boolean> {
   throw new GitOutputError('rev-parse');
 }
 
-/** The operation in progress, judged from the git directory like the state (`operationFrom`); `undefined` when it cannot be read. */
+/**
+ * `HEAD` in the git directory of a repository whose refs are not files there: they are in a reference table
+ * (`extensions.refStorage=reftable`, git 2.45+) or outside the git directory (2.54+). git's reftable format fixes this
+ * text, and no branch can have the name.
+ */
+const HEAD_ELSEWHERE = 'ref: refs/heads/.invalid';
+
+/**
+ * The operation in progress (`operationFrom`), for the state and again right before a write; `undefined` when it cannot
+ * be read. The names in the git directory tell, except that a cherry-pick and a revert are refs: where refs are not
+ * files, git is asked for the two by their full names (a branch or tag so called is neither). `MERGE_HEAD` and the
+ * folder of a rebase are in the git directory either way (measured with 2.56).
+ */
 export async function readOperation(ctx: GitContext): Promise<GitOperation | undefined> {
+  let names: Set<string>;
   try {
-    return operationFrom(new Set(await readdir(ctx.gitDir)));
+    names = new Set(await readdir(ctx.gitDir));
   } catch {
     return undefined;
   }
+  const head = await readFile(join(ctx.gitDir, 'HEAD'), 'utf8').catch(() => '');
+  if (head.trimEnd() === HEAD_ELSEWHERE) {
+    const refs = await runGit(ctx, ['for-each-ref', '--include-root-refs', '--format=%(refname)', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']);
+    if (refs.code !== 0) return undefined;
+    for (const name of refs.stdout.toString('utf8').split('\n')) names.add(name);
+  }
+  return operationFrom(names);
 }
 
 const FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);

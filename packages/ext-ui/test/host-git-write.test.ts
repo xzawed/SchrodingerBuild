@@ -111,9 +111,9 @@ function gitStatus(cwd: string, args: string[], extraConfig: string[] = SETUP_CO
   return spawnSync('git', ['-C', cwd, ...extraConfig, ...args], { env: setupEnv(), encoding: 'utf8' }).status;
 }
 
-async function newRepo(): Promise<string> {
+async function newRepo(...init: string[]): Promise<string> {
   const dir = await tempDir('sbuild-write-');
-  git(dir, ['init', '-q', '-b', 'main']);
+  git(dir, ['init', '-q', '-b', 'main', ...init]);
   // Local, so it also binds the code under test, which does not take the setup flags.
   git(dir, ['config', 'core.autocrlf', 'false']);
   git(dir, ['config', 'user.name', 'Test']);
@@ -842,6 +842,86 @@ test.each(['merge', 'apply'])(
     expect(gitStatus(repo, ['rebase', '--abort'])).toBe(128);
     expect(await readOperation(ctx)).toBe('none');
     expect((await available(ctx)).operation).toBe('none');
+  },
+  GIT_TIMEOUT_MS,
+);
+
+/** Skips a test that needs a newer git 2 than the one here. */
+function needsGit(minor: number, what: string, context: { skip(reason: string): void }): void {
+  const version = gitVersion(execFileSync('git', ['--version'], { encoding: 'utf8' }));
+  if (version !== undefined && version[0] === 2 && version[1] < minor) context.skip(`git 2.${minor} or newer is needed for ${what}`);
+}
+
+/** A repository whose refs git keeps in a folder of its own, outside the git directory. */
+async function newRepoWithRefsOutside(format: string): Promise<string> {
+  const store = (await tempDir('sbuild-write-refs-')).replaceAll('\\', '/');
+  const restore = setEnv({ GIT_REFERENCE_BACKEND: `${format}://${store}` });
+  try {
+    return await newRepo();
+  } finally {
+    restore();
+  }
+}
+
+/** Where git can keep refs, and the minor version of git 2 that brought it. */
+const REF_STORES = [
+  { where: 'files', since: 41, make: () => newRepo() },
+  { where: 'a reference table', since: 45, make: () => newRepo('--ref-format=reftable') },
+  { where: 'a reference table outside the git directory', since: 54, make: () => newRepoWithRefsOutside('reftable') },
+  { where: 'files outside the git directory', since: 54, make: () => newRepoWithRefsOutside('files') },
+];
+
+test.for(REF_STORES)(
+  'an operation in progress is seen when git keeps its refs in $where',
+  { timeout: GIT_TIMEOUT_MS },
+  async ({ where, since, make }, context) => {
+    needsGit(since, `refs in ${where}`, context);
+    const repo = await make();
+    await diverge(repo);
+    // Ordinary refs of these names are no operation.
+    git(repo, ['branch', 'CHERRY_PICK_HEAD']);
+    git(repo, ['tag', 'REVERT_HEAD']);
+    const ctx = await open(repo);
+    const operations = [
+      ['cherry-pick', ['cherry-pick', 'other']],
+      ['revert', ['revert', '--no-edit', 'HEAD~1']],
+      ['merge', ['merge', '-q', 'other']],
+      ['rebase', ['rebase', '-q', 'other']],
+    ] as const;
+    // The first two are refs; the others are in the git directory wherever the refs are.
+    for (const [operation, command] of where.includes('outside') ? operations.slice(0, 2) : operations) {
+      expect(gitStatus(repo, [...command]), operation).toBe(1);
+      expect(await readOperation(ctx)).toBe(operation);
+      expect((await available(ctx)).operation).toBe(operation);
+      git(repo, [operation, '--abort']);
+      expect(await readOperation(ctx), `after ${operation}`).toBe('none');
+    }
+
+    // Refs that are files are read with the git directory; elsewhere it takes one git call, within the time left.
+    const calls = record();
+    const more = where === 'files' ? 0 : 1;
+    await readOperation({ ...ctx, deadline: performance.now() + 20_000 });
+    expect(calls).toHaveLength(more);
+    for (const call of calls) expect(call.timeout).toBeLessThanOrEqual(20_000);
+    calls.length = 0;
+    await available(ctx);
+    expect(calls).toHaveLength(3 + more);
+    // An answer git did not give is not `none`.
+    expect(await readOperation({ ...ctx, deadline: performance.now() - 1 })).toBe(more === 0 ? 'none' : undefined);
+  },
+);
+
+test(
+  'a git worktree of a reference table repository has its own operation',
+  async (context) => {
+    needsGit(45, 'a reference table', context);
+    const repo = await newRepo('--ref-format=reftable');
+    await diverge(repo);
+    const worktree = join(await tempDir('sbuild-write-wt-'), 'wt');
+    git(repo, ['worktree', 'add', '-q', '-b', 'wt', worktree]);
+    expect(gitStatus(worktree, ['cherry-pick', 'other'])).toBe(1);
+    expect(await readOperation(await open(worktree))).toBe('cherry-pick');
+    expect(await readOperation(await open(repo))).toBe('none');
   },
   GIT_TIMEOUT_MS,
 );
