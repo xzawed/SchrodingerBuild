@@ -1,17 +1,32 @@
 import { mkdir, readdir, readFile, realpath, rename, symlink, utimes, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { deriveArtifactKey } from '@sbuild/crypto';
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { buildCommand, EXIT } from '../src/build-command.js';
+import { MAX_DOCKERFILE_BYTES } from '../src/helper/frame.js';
 import { watchOutput } from '../src/job.js';
 import { PARTIAL_SWEEP_AGE_MS } from '../src/report-dir.js';
 import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
 import { PromptCancelled, terminalPrompter } from '../src/session.js';
 import { answers, BUILD_DOCKERFILE, CONFIG, countingPrompter, errAtFirstQuestion, everyKey, everyText, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE, SECCOMP_PROFILE } from './command-fixtures.js';
 import type { ContainerContext } from './fake-docker.js';
-import { PROJECT, openBundle, until, useTempDirs, win32 } from './helper-fixtures.js';
+import { cipherPath, PROJECT, openBundle, until, useTempDirs, win32, writeCipherTree } from './helper-fixtures.js';
 import { findSecrets } from './secret-search.js';
+
+// A file whose open never returns, as on a network folder that went away.
+const stuck = vi.hoisted(() => ({ name: undefined as string | undefined, asked: false }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const hang = (path: unknown) => stuck.name !== undefined && String(path).endsWith(stuck.name) && (stuck.asked = true);
+  const open: typeof actual.open = (path, ...rest) => (hang(path) ? new Promise(() => undefined) : actual.open(path, ...rest));
+  const readFile = ((path, ...rest) => (hang(path) ? new Promise(() => undefined) : actual.readFile(path, ...rest))) as typeof actual.readFile;
+  return { ...actual, open, readFile };
+});
+afterEach(() => {
+  stuck.name = undefined;
+  stuck.asked = false;
+});
 
 const tempDir = useTempDirs();
 const zero = (b: Uint8Array) => b.every((x) => x === 0);
@@ -451,6 +466,38 @@ describe('sbuild build', () => {
     expect(h.err()).toContain('출력 폴더는 클론 밖이어야 합니다');
     expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-build');
     expect(await readdir(root)).toEqual(before);
+  });
+
+  test('a run Dockerfile over its limit is refused by name before a volume is made, and one at the limit is sealed', async () => {
+    const at = 'FROM alpine:3.20\n'.padEnd(MAX_DOCKERFILE_BYTES, '#');
+    const { root, keys, h, outDir, run } = await setup();
+    await writeCipherTree(root, keys, { 'services/api/run.Dockerfile': at }, { version: 2 });
+    expect(await run()).toBe(EXIT.OK);
+
+    const over = await setup();
+    await writeCipherTree(over.root, over.keys, { 'services/api/run.Dockerfile': `${at}#` }, { version: 2 });
+
+    expect(await over.run()).toBe(EXIT.USAGE);
+
+    expect(over.h.err()).toContain('run.dockerfile');
+    expect(over.h.err()).toContain('64 KiB');
+    expect(over.h.docker.calls).toEqual(['volume ls']);
+    expect(over.h.server.calls.at(-1)).toBe('POST /auth/logout');
+    expect(await readdir(outDir)).toHaveLength(1);
+    expect(h.err()).not.toContain('run.dockerfile');
+  });
+
+  test('Ctrl+C ends the command while a file of the clone does not answer', async () => {
+    const { root, keys, h, run } = await setup();
+    stuck.name = basename(cipherPath(root, keys, 'schrodinger.yml'));
+
+    const code = run();
+    await until(() => expect(stuck.asked).toBe(true));
+    h.interrupt();
+
+    expect(await code).toBe(EXIT.INTERRUPTED);
+    expect(h.docker.calls).toEqual(['volume ls']);
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
   });
 
   test('a stdin that ends before the three answers exits 1 with its own message and sends no login', async () => {

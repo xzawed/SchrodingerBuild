@@ -6,7 +6,7 @@ import { UsageError } from './args.js';
 import { sweep } from './cleanup.js';
 import { buildMountPaths, buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
 import { assertBindSource } from './docker.js';
-import { encodeFrame } from './helper/frame.js';
+import { encodeFrame, MAX_DOCKERFILE_BYTES } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { Cancelled, EXIT, Job, type CommandDeps } from './job.js';
 import { describeError, filesAndBytes, serverLine, sessionEnded } from './messages.js';
@@ -162,12 +162,18 @@ async function runBuild(
     if (redeemed.purpose !== 'build') throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
     const getKey = (projectId: string, version: number) =>
       projectId === ctx.projectId ? redeemed.keys.find((k) => k.version === version)?.key : undefined;
+    // Raced against the signal: a clone on a folder that does not answer must not outlast Ctrl+C.
+    const read = async (path: string) => (await job.until(readEncryptedFile(ctx.root, redeemed.nameKey, path, getKey))).toString('utf8');
 
     // The configuration is read in memory only (design 5.1: the CLI's only plaintext).
-    const config = (await readEncryptedFile(ctx.root, redeemed.nameKey, 'schrodinger.yml', getKey)).toString('utf8');
+    const config = await read('schrodinger.yml');
     const target = selectTarget(parseTargets(config), p.target);
-    const buildDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, targetFilePath(target, target.build.dockerfile), getKey)).toString('utf8');
-    const runDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, targetFilePath(target, target.run.dockerfile), getKey)).toString('utf8');
+    const buildDockerfile = await read(targetFilePath(target, target.build.dockerfile));
+    const runDockerfile = await read(targetFilePath(target, target.run.dockerfile));
+    // The frame would refuse it too, but without a name and after the volume was made.
+    if (Buffer.byteLength(runDockerfile, 'utf8') > MAX_DOCKERFILE_BYTES) {
+      throw new UsageError(`run.dockerfile의 파일이 ${MAX_DOCKERFILE_BYTES / 1024} KiB를 넘었습니다`);
+    }
     const source = await cloneHead(ctx.root);
     deps.stderr.write(`빌드 대상: ${target.name}\n`);
 

@@ -3,16 +3,19 @@ import { TargetSelectError, TargetsConfigError } from '@sbuild/targets';
 import { UsageError } from './args.js';
 import { BindSourceError, DockerUnavailableError } from './docker.js';
 import { HelperError, type HelperErrorCode } from './helper/errors.js';
+import { MAX_FILES, MAX_MANIFEST_BYTES } from './helper/payload.js';
 import { ImageError } from './images.js';
 import { AppNotStarted, DockerFailed } from './job.js';
 import { InputEnded, PromptCancelled } from './session.js';
-import { RepoError } from './repo.js';
+import { MAX_CLONE_FILE_BYTES, RepoError } from './repo.js';
 import { UnnamedFileError } from './unnamed-file.js';
 
 // What the CLI says on screen (design 5.10): fixed text, counts, codes, the paths and target names the
 // user gave, the bundle path, the server's address, and when and from which commit a bundle was made (bundle-info.ts).
 // Never a source file name, a config value, a key, a token or an email.
 // Errors are rendered from their codes, never from their messages (AGENTS.md).
+
+const mib = (bytes: number) => `${bytes / (1024 * 1024)} MiB`;
 
 const REPO: Record<RepoError['code'], string> = {
   GIT_MISSING: 'git 명령을 찾지 못했습니다. git을 설치하고 PATH에 있는지 확인하세요',
@@ -21,7 +24,7 @@ const REPO: Record<RepoError['code'], string> = {
   NO_SERVER: '클론의 git config에 sbuild.server가 없습니다',
   GIT_FAILED: 'git이 클론을 읽지 못했습니다. 클론에서 `git status`를 실행하면 git이 이유를 알려 줍니다',
   FILE_MISSING: '설정이 가리키는 파일이 클론에 없습니다',
-  FILE_UNREADABLE: '클론의 파일을 복호화하지 못했습니다',
+  FILE_UNREADABLE: `클론의 파일을 읽거나 복호화하지 못했습니다. 심볼릭 링크와 ${mib(MAX_CLONE_FILE_BYTES)}가 넘는 파일은 읽지 않습니다`,
 };
 
 const HELPER: Record<HelperErrorCode, string> = {
@@ -34,10 +37,12 @@ const HELPER: Record<HelperErrorCode, string> = {
   SOURCE_CHANGED: '소스를 푸는 동안 클론의 파일이 바뀌었습니다. 다시 실행하세요',
   NO_SPACE: '소스가 빌드 볼륨에 들어가지 않습니다. schrodinger.yml에서 대상의 build.memory를 늘리세요',
   NO_MATCH: 'artifacts 패턴에 맞는 파일이 없습니다',
-  NOT_REGULAR: '결과물에 심볼릭 링크나 특수 파일이 있습니다',
+  NOT_REGULAR: '결과물이 심볼릭 링크나 특수 파일이거나 빌드 폴더가 링크입니다',
   BAD_NAME: '결과물 경로가 NFC가 아닙니다',
   ARTIFACT_CHANGED: '봉인하는 동안 결과물이 바뀌었습니다',
-  MANIFEST_INVALID: '결과물 목록이 상한을 넘었습니다(파일 100000개, 목록 1 MiB)',
+  TOO_MANY_FILES: `결과물 파일이 ${MAX_FILES}개를 넘었습니다. 압축 파일 하나로 묶거나 artifacts를 좁히세요`,
+  LIST_TOO_BIG: `결과물 목록이 ${mib(MAX_MANIFEST_BYTES)}를 넘었습니다. 파일 수나 경로 길이를 줄이거나 압축 파일 하나로 묶으세요`,
+  MANIFEST_INVALID: '결과물 목록이 봉인 규칙에 맞지 않습니다',
   WRITE_FAILED: '출력 폴더에 봉인 파일을 쓰지 못했습니다',
   FROM_SOURCE: '리포트가 소스 파일과 같은 경로입니다',
   LINKED: '리포트에 하드 링크가 걸려 있습니다',

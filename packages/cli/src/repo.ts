@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { DecryptionError, decryptFile, encryptPath, type KeyLookup } from '@sbuild/crypto';
@@ -17,7 +18,7 @@ const MESSAGES: Record<RepoErrorCode, string> = {
   NO_SERVER: 'the clone has no sbuild.server in its git config',
   GIT_FAILED: 'git could not read the clone',
   FILE_MISSING: 'a file the configuration names is not in the clone',
-  FILE_UNREADABLE: 'a file of the clone does not decrypt',
+  FILE_UNREADABLE: 'a file of the clone cannot be read or does not decrypt',
 };
 
 /** Fixed messages: a plaintext file name or a git error text never reaches one. */
@@ -140,13 +141,49 @@ export async function cloneHead(root: string): Promise<{ commit: string; dirty: 
   return { commit, dirty: status.trim() !== '' };
 }
 
+/** For what the CLI itself reads of a clone: schrodinger.yml and the Dockerfiles, which are far smaller. */
+export const MAX_CLONE_FILE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The bytes of the regular file at `segments` below `root`. No link is followed on the way: each segment is looked at
+ * with lstat, because O_NOFOLLOW covers only the last one and Windows has no such flag. A folder swapped in between is
+ * not seen, but only the ciphertext of this very path decrypts.
+ */
+async function readRegular(root: string, segments: readonly string[]): Promise<Buffer> {
+  let path = root;
+  for (const [i, segment] of segments.entries()) {
+    path = join(path, segment);
+    const st = await lstat(path);
+    if (st.isSymbolicLink()) throw new RepoError('FILE_UNREADABLE');
+    if (i < segments.length - 1 && !st.isDirectory()) throw new RepoError('FILE_MISSING');
+  }
+  // O_NONBLOCK: opening a FIFO would wait for a writer.
+  const fh = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > MAX_CLONE_FILE_BYTES) throw new RepoError('FILE_UNREADABLE');
+    // Never more than fstat told: a file that grows meanwhile does not decrypt.
+    const data = Buffer.alloc(st.size);
+    let at = 0;
+    while (at < data.length) {
+      const { bytesRead } = await fh.read(data, at, data.length - at, at);
+      if (bytesRead === 0) break;
+      at += bytesRead;
+    }
+    return data.subarray(0, at);
+  } finally {
+    await fh.close();
+  }
+}
+
 /** Decrypts one file of the clone in memory, found by encrypting its path with the name key. */
 export async function readEncryptedFile(root: string, nameKey: Uint8Array, relPath: string, getKey: KeyLookup): Promise<Buffer> {
   const key = Buffer.from(nameKey.buffer, nameKey.byteOffset, nameKey.byteLength);
   let data: Buffer;
   try {
-    data = await readFile(join(root, ...encryptPath(key, relPath).split('/')));
+    data = await readRegular(root, encryptPath(key, relPath).split('/'));
   } catch (err) {
+    if (err instanceof RepoError) throw err;
     if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR') {
       throw new RepoError('FILE_MISSING');
     }

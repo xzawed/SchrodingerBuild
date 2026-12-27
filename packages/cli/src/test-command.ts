@@ -135,12 +135,14 @@ async function runTest(
     if (redeemed.purpose !== 'build') throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
     const getKey = (projectId: string, version: number) =>
       projectId === ctx.projectId ? redeemed.keys.find((k) => k.version === version)?.key : undefined;
+    // Raced against the signal: a clone on a folder that does not answer must not outlast Ctrl+C.
+    const read = async (path: string) => (await job.until(readEncryptedFile(ctx.root, redeemed.nameKey, path, getKey))).toString('utf8');
 
-    const config = (await readEncryptedFile(ctx.root, redeemed.nameKey, 'schrodinger.yml', getKey)).toString('utf8');
+    const config = await read('schrodinger.yml');
     const target = selectTarget(parseTargets(config), p.target);
     if (target.test === undefined) throw new UsageError(`대상 ${target.name}에 test 절이 없습니다`);
     const testSection = target.test;
-    const buildDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, targetFilePath(target, target.build.dockerfile), getKey)).toString('utf8');
+    const buildDockerfile = await read(targetFilePath(target, target.build.dockerfile));
     deps.stderr.write(`시험 대상: ${target.name}\n`);
 
     const volume = await job.createVolume('build', target.build.memoryBytes);
