@@ -21,6 +21,9 @@ interface PendingMail {
 
 // Only the users row is locked here (no advisory locks). links.issue locks the same row again and
 // then account_links rows, which keeps LinkService's order: users row before account_links rows.
+// The row is locked in one statement and changed in the next. A single statement that does both goes back to
+// the row version of its snapshot for the change, and deadlocks with a waiter that holds that version while
+// it waits for this transaction.
 export class LockoutService {
   readonly #pool: pg.Pool;
   readonly #links: LinkService;
@@ -47,34 +50,34 @@ export class LockoutService {
   async recordFailure(userId: string, kind: 'password' | 'totp', meta: RequestMeta): Promise<void> {
     const { lockPasswordThreshold, lockTotpThreshold } = this.#cfg;
     // In terms of the row before this failure is added; $2 is 1 for a wrong OTP and 0 for a wrong password.
-    const reached = '(u.failed_password_count + 1 >= $3 OR u.failed_totp_count + $2 >= $4)';
+    const reached = '(failed_password_count + 1 >= $3 OR failed_totp_count + $2 >= $4)';
     const pending = await withTx(this.#pool, async (c) => {
-      // `cur` row-locks and reads the latest version, so `in_window` is the state this increment
-      // applied to. A closed lock is skipped: it cannot lock again, so concurrent failures lock once.
+      // The lock waits for changes in flight and reads the latest version, so `in_window` is the state this
+      // increment applies to. A closed lock is skipped: it cannot lock again, so concurrent failures lock once.
       // A reset that committed after the login read the row leaves a pending account: not counted.
-      const { rows } = await c.query<{ email: string; passwords: number; totps: number; in_window: boolean }>(
-        `WITH cur AS (
-           SELECT id, locked_at IS NOT NULL AS in_window FROM users
-            WHERE id = $1 AND disabled_at IS NULL AND ${NOT_LOCKED}
-              AND password_hash IS NOT NULL AND totp_secret_enc IS NOT NULL
-            FOR NO KEY UPDATE
-         )
-         UPDATE users u
-            SET failed_password_count = u.failed_password_count + 1,
-                failed_totp_count = u.failed_totp_count + $2,
-                locked_at = CASE WHEN ${reached} THEN coalesce(u.locked_at, now()) ELSE u.locked_at END,
-                unlock_until = CASE WHEN ${reached} THEN NULL ELSE u.unlock_until END
-           FROM cur
-          WHERE u.id = cur.id
-          RETURNING u.email, u.failed_password_count AS passwords, u.failed_totp_count AS totps, cur.in_window`,
+      const { rows: current } = await c.query<{ in_window: boolean }>(
+        `SELECT locked_at IS NOT NULL AS in_window FROM users
+          WHERE id = $1 AND disabled_at IS NULL AND ${NOT_LOCKED}
+            AND password_hash IS NOT NULL AND totp_secret_enc IS NOT NULL
+          FOR NO KEY UPDATE`,
+        [userId],
+      );
+      if (!current[0]) return undefined;
+      const { rows } = await c.query<{ email: string; passwords: number; totps: number }>(
+        `UPDATE users
+            SET failed_password_count = failed_password_count + 1,
+                failed_totp_count = failed_totp_count + $2,
+                locked_at = CASE WHEN ${reached} THEN coalesce(locked_at, now()) ELSE locked_at END,
+                unlock_until = CASE WHEN ${reached} THEN NULL ELSE unlock_until END
+          WHERE id = $1
+          RETURNING email, failed_password_count AS passwords, failed_totp_count AS totps`,
         [userId, kind === 'totp' ? 1 : 0, lockPasswordThreshold, lockTotpThreshold],
       );
-      const row = rows[0];
-      if (!row) return undefined;
+      const row = rows[0]!;
       const byTotp = row.totps >= lockTotpThreshold;
       if (!byTotp && row.passwords < lockPasswordThreshold) return undefined;
       await this.#audit.record(
-        row.in_window
+        current[0].in_window
           ? { userId, action: 'account.relock', result: 'ok', ip: meta.ip, client: meta.client, detail: { reason: 'failures' } }
           : {
               userId,
@@ -111,16 +114,7 @@ export class LockoutService {
   // whether it was locked. Unused unlock links die with the lock (users row first, then links).
   async unlock(c: pg.PoolClient, userId: string, via: 'admin', actor: AuditActor & { userId: string }): Promise<boolean> {
     const { rows } = await c.query<{ was_locked: boolean }>(
-      `WITH cur AS (
-         SELECT id, locked_at IS NOT NULL AS was_locked FROM users
-          WHERE id = $1 AND disabled_at IS NULL
-          FOR NO KEY UPDATE
-       )
-       UPDATE users u
-          SET locked_at = NULL, unlock_until = NULL, failed_password_count = 0, failed_totp_count = 0
-         FROM cur
-        WHERE u.id = cur.id
-        RETURNING cur.was_locked`,
+      'SELECT locked_at IS NOT NULL AS was_locked FROM users WHERE id = $1 AND disabled_at IS NULL FOR NO KEY UPDATE',
       [userId],
     );
     if (!rows[0]) {
@@ -128,6 +122,12 @@ export class LockoutService {
       if (rowCount === 0) throw new UserNotFoundError(`no user ${userId}`);
       throw new UserDisabledError(`user ${userId} is disabled`);
     }
+    await c.query(
+      `UPDATE users
+          SET locked_at = NULL, unlock_until = NULL, failed_password_count = 0, failed_totp_count = 0
+        WHERE id = $1`,
+      [userId],
+    );
     await this.#links.invalidateForUser(c, userId, 'superseded', ['unlock'], actor);
     await this.#audit.record(
       { ...actor, action: 'account.unlock', result: 'ok', detail: { via, targetUserId: userId } },
@@ -139,14 +139,12 @@ export class LockoutService {
   async sweepExpiredWindows(): Promise<number> {
     return withTx(this.#pool, async (c) => {
       const { rows } = await c.query<{ id: string }>(
-        `UPDATE users SET unlock_until = NULL
-          WHERE id IN (
-            SELECT id FROM users
-             WHERE locked_at IS NOT NULL AND unlock_until <= now()
-             ORDER BY id FOR NO KEY UPDATE)
-            AND locked_at IS NOT NULL AND unlock_until <= now()
-          RETURNING id`,
+        `SELECT id FROM users
+          WHERE locked_at IS NOT NULL AND unlock_until <= now()
+          ORDER BY id FOR NO KEY UPDATE`,
       );
+      if (rows.length === 0) return 0;
+      await c.query('UPDATE users SET unlock_until = NULL WHERE id = ANY($1)', [rows.map((r) => r.id)]);
       for (const { id } of rows) {
         await this.#audit.record(
           { userId: id, action: 'account.relock', result: 'ok', detail: { reason: 'window_expired' } },

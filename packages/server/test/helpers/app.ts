@@ -56,15 +56,15 @@ export async function openEditSession(
   return res.json();
 }
 
-// Waits until a backend running a statement that contains `fragment` is blocked on a lock.
-export async function waitForLockWait(app: TestApp, fragment: string): Promise<void> {
+// Waits until `backends` of them, each running a statement that contains `fragment`, are blocked on a lock.
+export async function waitForLockWait(app: TestApp, fragment: string, backends = 1): Promise<void> {
   for (let i = 0; ; i++) {
     const { rows } = await app.deps.pool.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM pg_stat_activity
         WHERE datname = current_database() AND wait_event_type = 'Lock' AND position($1 in query) > 0`,
       [fragment],
     );
-    if (rows[0]!.n > 0) return;
+    if (rows[0]!.n >= backends) return;
     if (i > 500) throw new Error(`no backend waited on a lock running: ${fragment}`);
     await new Promise((r) => setTimeout(r, 10));
   }
