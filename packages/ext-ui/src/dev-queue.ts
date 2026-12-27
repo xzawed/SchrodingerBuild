@@ -2165,6 +2165,10 @@ export function parseQueue(raw: unknown): Queue {
 /** What the harness picks for a button prompt when neither the step nor the queue says. */
 export const BUILTIN_DEFAULTS: Readonly<Record<ButtonPromptId, string>> = {
   detectNotice: 'later',
+  // Never change the profile's settings or confirm a clone's plaintext files unless a step says so.
+  workspaceTrustOff: 'dismiss',
+  cloneFolderTrusted: 'dismiss',
+  cloneEditorConfig: 'dismiss',
   leftoverContainer: 'dismiss',
   stopLiveConfirm: 'dismiss',
   connected: 'dismiss',
