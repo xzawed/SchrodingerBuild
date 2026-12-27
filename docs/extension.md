@@ -430,7 +430,8 @@ docker build --build-arg SBUILD_UI_VERSION=<설치한 sbuild-ui 버전> -t <devI
   - 이미지 정보를 읽지 못함
 - 이 PC에 없으면 `docker pull`로 받는다(최대 600초). 출력은 보여 주지 않는다. 실패하면 이미지 이름과 레지스트리 접근을 확인하라고 알린다.
 - 검사한 이미지는 태그가 아니라 이미지 ID(`sha256:…`)로 실행한다. 검사와 실행 사이에 태그가 바뀌어도 검사한 이미지가 돈다.
-- 진입점은 고정이다. 모든 이미지를 `/usr/bin/tini -- /usr/local/bin/sbuild-watch`, 사용자 `0:0`, `SBUILD_ALIVE_TIMEOUT_SEC=290`으로 실행한다. 이미지의 `ENTRYPOINT`·`CMD`·`USER`는 쓰이지 않는다. 두 파일이 없으면 컨테이너가 시작하지 않는다.
+- 진입점은 고정이다. 모든 이미지를 `/usr/bin/tini -- /usr/local/bin/sbuild-watch`, 사용자 `0:0`, `SBUILD_ALIVE_TIMEOUT_SEC=290`으로 실행한다. 이미지의 `ENTRYPOINT`·`CMD`·`USER`·`HEALTHCHECK`는 쓰이지 않는다. 두 파일이 없으면 컨테이너가 시작하지 않는다.
+- 편집기가 로그인하는 사용자는 라벨 `devcontainer.metadata`에 `remoteUser`가 있으면 그것이 `--user`보다 앞선다. 그래서 그 라벨도 고정한다(`root`만 담는다). 이미지에 같은 라벨이 있어도 쓰이지 않으므로, 이미지의 라벨이 사용자를 바꾸거나 확장을 더하지 않는다(아래 "컨테이너 실행 조건과 이유").
 - 이 조건은 실수로 감시 프로세스가 꺼지는 것을 막을 뿐이다. 이미지 작성자가 `sbuild-watch`나 `tini` 파일 자체를 바꾼 이미지는 막지 못한다. 바꾼 이미지는 멤버가 고르는 신뢰할 입력이다.
 - 이미지 이름은 UI 확장 로그에 "custom image"로만 적는다. 다만 이 PC의 Docker 이미지 목록과 `docker image inspect`에는 남는다.
 
@@ -789,6 +790,8 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | 보낼 곳 `/outbox` 바인드 마운트(쓰기 가능, `/ignored` 바로 뒤) | 엔진이 저장소에 쓸 암호문을 여기에 두고 `sbuild.ui.repo.apply`로 호스트에 반영을 맡긴다(M7). 호스트는 항목의 형식과 대상 상태를 확인한 뒤 클론에 넣고 항목을 지운다. 형식 확인을 거치지 않은 바이트가 남지 않게 편집을 시작할 때와 세션이 끝나 컨테이너가 지워진 뒤 비운다 |
 | 가져오기 원본 `/import` 바인드 마운트 | 가져올 때만 붙인다. 읽기 전용이다(`runArgs`의 `importPath`) |
 | `--entrypoint /usr/bin/tini`, 이미지 뒤 명령 `-- /usr/local/bin/sbuild-watch`, `--user 0:0`, `-e SBUILD_ALIVE_TIMEOUT_SEC=290` | 바꾼 이미지가 진입점, 명령, 사용자, 감시 시한을 바꿔도 감시 프로세스가 돈다. 환경변수는 비밀값이 아니다 |
+| `--label devcontainer.metadata=[{"remoteUser":"root"}]` | 컨테이너 확장은 연결할 때 이 라벨에서 로그인 사용자를 읽고, VS Code는 추가할 확장과 연결 뒤 명령도 읽는다. `docker run`의 라벨은 이미지의 같은 라벨을 통째로 대신하므로(엔진 29.10.2에서 `docker container inspect`로 쟀다), 이미지에 이 라벨이 있어도 사용자는 `root`이고 확장이 더해지지 않는다. 라벨을 읽는 방식은 확장 번들(Cursor `anysphere.remote-containers` 1.0.42, VS Code Dev Containers 0.491.0)을 읽어 확인했다. 편집기로 연결해 보는 것은 실측하지 않았다. 사용자가 이 PC에 직접 만든 연결 설정(attached container configuration)의 `remoteUser`는 라벨보다 앞선다 |
+| `--no-healthcheck` | 이미지의 `HEALTHCHECK`를 돌리지 않는다. Docker는 그 출력을 컨테이너의 상태에 적어 둔다(로그 방식과 상관없다) |
 | 바꾼 이미지는 이미지 ID로 실행 | 검사한 이미지가 실행된다(위 "바꾼 개발 이미지") |
 | 볼륨 `sbuild-<cursor\|code>-bin` → 에디터 서버 실행 파일, `sbuild-<cursor\|code>-ext` → 확장 설치본 | 연결할 때마다 내려받지 않게 캐시한다(아래) |
 | 호스트 포트 없음 | 에디터는 Docker를 통해 연결한다 |

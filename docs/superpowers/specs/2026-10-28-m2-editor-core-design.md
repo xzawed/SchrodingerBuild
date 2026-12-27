@@ -509,6 +509,7 @@ M2의 결정 몇 가지가 [1단계 전체 설계](2026-10-26-schrodinger-build-
 **[M2-B2 구현] 컨테이너의 고정 진입점.** 모든 이미지(기본 이미지와 바꾼 이미지)를 `--entrypoint /usr/bin/tini`, `--user 0:0`, `-e SBUILD_ALIVE_TIMEOUT_SEC=290`, 이미지 뒤 명령 `-- /usr/local/bin/sbuild-watch`로 실행한다(`runArgs`). 감시 시한 환경변수는 비밀값이 아니다.
 
 - 바꾼 이미지가 `ENTRYPOINT`·`CMD`·`USER`를 바꿔도 감시 프로세스가 돈다. 두 실행 파일이 없으면 `docker run`이 실패한다(안전한 쪽). 실측 N9(e)에서 `ENTRYPOINT ["sleep", "infinity"]` 이미지도 `tini -- /usr/local/bin/sbuild-watch`로 돌았다.
+  - **[2026-12-27 구현]** 라벨 `devcontainer.metadata=[{"remoteUser":"root"}]`과 `--no-healthcheck`를 더한다(`run-flags.json`). 편집기의 로그인 사용자는 이 라벨의 `remoteUser`가 `--user`보다 앞서므로 값을 고정한다. 이미지의 같은 라벨은 쓰이지 않는다. 편집기로는 실측하지 않았다.
 - 바꾼 이미지는 라벨 `io.sbuild.dev-image=1`과 `io.sbuild.lang`(`go`|`python`)이 있어야 하고, `Config.Volumes`가 비어 있어야 하며(익명 볼륨에 평문이 쓰일 수 있다), `Config.Env`에 `SBUILD_`로 시작하는 항목이 없어야 한다. 검사한 이미지는 태그가 아니라 이미지 ID(`sha256:…`)로 실행한다(검사와 실행 사이의 태그 바꿔치기 방지).
   - **[M3-B 구현]** 언어 라벨은 `rust`도 받는다. M3-B는 Rust 기본 개발 이미지를 더했다(`docs/superpowers/specs/2026-11-28-m3b-dev-loop-design.md` 5.3).
   - **[2026-12-27 덧붙임]** M5부터 `node`, `cpp`, `java`, `csharp`도 받는다. M13부터는 로더 변수(`LD_PRELOAD` 등)가 컨테이너에서 쓸 수 있는 곳을 가리키는 이미지도 거부한다(`2026-12-18-m13-target-dev-container-design.md` 5.6).
