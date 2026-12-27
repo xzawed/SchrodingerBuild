@@ -1004,10 +1004,12 @@ export class SyncEngine {
     return false;
   }
 
-  /** A draft copy of an ignored file is ignored too, so the copy never reaches the repo. */
+  /** A draft copy of an ignored file is ignored too, and so is a copy of that copy: none of them reaches the repo. */
   private draftCopyIgnored(plainRel: string): boolean {
-    const original = draftCopyOriginal(plainRel);
-    return original !== undefined && this.rules.isIgnored(original, false);
+    for (let rel = draftCopyOriginal(plainRel); rel !== undefined; rel = draftCopyOriginal(rel)) {
+      if (this.rules.isIgnored(rel, false)) return true;
+    }
+    return false;
   }
 
   private ignoredAsFile(plainRel: string): boolean {

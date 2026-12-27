@@ -236,6 +236,42 @@ test('a draft copy of an ignored file is vaulted, a draft copy of a synced file 
   expect(await engine.isIgnoredPath(textCopy)).toBe(false);
 });
 
+test('a draft copy of a draft copy of an ignored file is vaulted too, at any depth', async () => {
+  const { t, keys, engine } = await vaulted({ gitignore: '.env\n' });
+  const second = `.env.sbuild-draft-${STAMP}.sbuild-draft-20261104T010203Z`;
+  const third = `sub/${second}.sbuild-draft-20261105T010203Z-2`;
+  const textCopy = `a.txt.sbuild-draft-${STAMP}.sbuild-draft-20261104T010203Z`;
+  await putPlain(t.ws, second, 'TOKEN=second\n');
+  await putPlain(t.ws, third, 'TOKEN=third\n');
+  await putPlain(t.ws, textCopy, 'draft text\n');
+  await engine.fullRescan();
+
+  for (const rel of [second, third]) {
+    expect(existsSync(join(t.repo, encryptPath(keys.nameKey, rel)))).toBe(false);
+    expect(await engine.isIgnoredPath(rel)).toBe(true);
+  }
+  expect(await recordText(t, keys, second)).toBe('TOKEN=second\n');
+  expect(await recordText(t, keys, third)).toBe('TOKEN=third\n');
+  expect((await decryptAt(t.repo, keys, textCopy)).text).toBe('draft text\n');
+  expect(await engine.isIgnoredPath(textCopy)).toBe(false);
+});
+
+test('with the vault off, a draft copy of a draft copy of an ignored file does not reach the repo', async () => {
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  const copy = `.env.sbuild-draft-${STAMP}.sbuild-draft-20261104T010203Z`;
+  await putPlain(t.ws, '.gitignore', '.env\n');
+  const { engine } = startEngine(t, keys);
+  await engine.initialLoad();
+  await engine.fullRescan();
+  // Judged for a watcher event and on the rescan's walk.
+  await touch(engine, t, copy, 'TOKEN=draft\n');
+  await engine.fullRescan();
+  await putPlain(t.ws, `sub/${copy}`, 'TOKEN=draft\n');
+  await engine.fullRescan();
+  expect(await listTree(t.repo)).toEqual([encryptPath(keys.nameKey, '.gitignore')]);
+});
+
 test('an ignored folder is vaulted file by file and its records go when it is removed', async () => {
   const { t, keys, engine } = await vaulted({ gitignore: 'secrets/\n' });
   await putPlain(t.ws, 'secrets/a.txt', 'a\n');

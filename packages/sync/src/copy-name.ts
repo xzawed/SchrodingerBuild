@@ -42,7 +42,10 @@ export async function freeCopyName(
   }
 }
 
-/** The original path of `<original>.sbuild-draft-<YYYYMMDDTHHMMSSZ>[-n]`, otherwise undefined. */
+/**
+ * The original path of `<original>.sbuild-draft-<YYYYMMDDTHHMMSSZ>[-n]`, otherwise undefined. One level only: the
+ * original of a copy's copy is the first copy.
+ */
 export function draftCopyOriginal(plainRel: string): string | undefined {
   const slash = plainRel.lastIndexOf('/');
   const match = DRAFT_COPY.exec(plainRel.slice(slash + 1));

@@ -31,3 +31,8 @@ test('draftCopyOriginal recovers the original path of a draft copy only', () => 
   expect(draftCopyOriginal('.sbuild-draft-20261103T010203Z')).toBeUndefined();
   expect(draftCopyOriginal('a/b.sbuild-draft-20261103T010203Z/c')).toBeUndefined();
 });
+
+test('draftCopyOriginal takes off one level of a copy of a copy', () => {
+  const copy = 'a/.env.sbuild-draft-20261103T010203Z-2';
+  expect(draftCopyOriginal(`${copy}.sbuild-draft-20261104T010203Z`)).toBe(copy);
+});
