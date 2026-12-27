@@ -102,7 +102,7 @@ export class RepoApplier {
   private chain: Promise<unknown> = Promise.resolve();
   /** Set by `close`: a call that comes after it answers `no-session` for every op. */
   private closed = false;
-  /** Set once `close` stopped waiting: no op starts and nothing is renamed into the clone. */
+  /** Set once `close` stopped waiting: no op starts, a copy stops, and nothing is renamed into the clone. */
   private cleaning = false;
 
   constructor(
@@ -129,7 +129,8 @@ export class RepoApplier {
 
   /**
    * Takes no new call, waits up to `waitMs` for the calls already taken (all their ops), then marks the start of the
-   * cleanup: an op that has not started answers `no-session`, and a `put` past its copy renames nothing.
+   * cleanup: an op that has not started answers `no-session`, a `put` stops its copy at the next buffer, and one past
+   * its copy renames nothing.
    */
   async close(waitMs: number): Promise<void> {
     this.closed = true;
@@ -318,14 +319,20 @@ export class RepoApplier {
     }
   }
 
+  /**
+   * Copies at most `size` bytes, the size that was checked: the container can still write the entry, and one that has
+   * more by now ends the put. Between two buffers it also ends once `close` stopped waiting.
+   */
   private async copy(source: fsp.FileHandle, temp: string, size: number): Promise<number> {
     const out = await this.fs.open(temp, 'wx');
     try {
       const buffer = Buffer.alloc(Math.min(COPY_BUFFER_BYTES, Math.max(size, 1)));
       let position = 0;
       for (;;) {
+        if (this.cleaning) throw new Answer({ kind: 'no-session' });
         const { bytesRead } = await source.read(buffer, 0, buffer.length, position);
         if (bytesRead === 0) break;
+        if (position + bytesRead > size) throw new Answer({ kind: 'failed' });
         await out.write(buffer, 0, bytesRead, position);
         position += bytesRead;
       }

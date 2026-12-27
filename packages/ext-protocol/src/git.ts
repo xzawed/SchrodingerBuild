@@ -353,9 +353,15 @@ export function parseReadObjectsArgs(raw: unknown): ReadObjectsArgs | undefined 
   return ids === undefined ? undefined : { ids };
 }
 
-export function parseMarkResolvedArgs(raw: unknown): MarkResolvedArgs | undefined {
-  const paths = parseList(raw, 'paths', MAX_MARK_RESOLVED, isRepoPath);
-  return paths === undefined ? undefined : { paths };
+/**
+ * `paths` are the encrypted ones (`isEncryptedRepoPath`: the host passes them to git), each once. Any other string is
+ * not passed on but counted in `refused`, so that one of them does not fail the call for the rest.
+ */
+export function parseMarkResolvedArgs(raw: unknown): (MarkResolvedArgs & { refused: number }) | undefined {
+  const list = parseList(raw, 'paths', MAX_MARK_RESOLVED, (value): value is string => typeof value === 'string');
+  if (list === undefined) return undefined;
+  const paths = list.filter(isEncryptedRepoPath);
+  return { paths, refused: list.length - paths.length };
 }
 
 /** The staged rows of a state's entries: changed entries with a staged side, in list order. */
