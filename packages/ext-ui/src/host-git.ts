@@ -603,10 +603,11 @@ async function fileKind(root: string, path: string): Promise<FileKind> {
 /** Paths checked at once by `fileKinds`. */
 const FILE_KIND_BATCH = 64;
 
-/** `fileKind` of each path in the clone; a path that is not a repository path is `other`. */
+/** `fileKind` of each path in the clone; a path that is not a repository path is `other`. Throws past the deadline. */
 export async function fileKinds(ctx: GitContext, paths: readonly string[]): Promise<Map<string, FileKind>> {
   const kinds = new Map<string, FileKind>();
   for (let start = 0; start < paths.length; start += FILE_KIND_BATCH) {
+    if (performance.now() >= (ctx.deadline ?? Infinity)) throw new Error('past the deadline of the command');
     const batch = paths.slice(start, start + FILE_KIND_BATCH);
     const found = await Promise.all(batch.map((path) => (isRepoPath(path) ? fileKind(ctx.cwd, path) : Promise.resolve<FileKind>('other'))));
     batch.forEach((path, k) => kinds.set(path, found[k]));
@@ -625,8 +626,8 @@ const pathspecInput = (paths: readonly string[]): string => paths.map((path) => 
 export async function addPaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean } | StillRunning> {
   if (paths.length === 0) return { ok: true };
   if (!paths.every(isRepoPath)) return { ok: false };
-  const kinds = await fileKinds(ctx, paths);
-  if (paths.some((path) => kinds.get(path) === 'other')) return { ok: false };
+  const kinds = await fileKinds(ctx, paths).catch(() => undefined);
+  if (kinds === undefined || paths.some((path) => kinds.get(path) === 'other')) return { ok: false };
   return stagePaths(ctx, paths);
 }
 

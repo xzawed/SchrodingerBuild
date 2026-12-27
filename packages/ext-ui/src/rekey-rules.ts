@@ -14,8 +14,8 @@ export function rekeyVerdict(r: RekeyResult, p: { leaseVersion: number; destroye
   return r.unavailableVersions.every((v) => p.destroyed.has(v)) ? 'complete' : 'incomplete';
 }
 
-/** Renewals of the server's rekey lease are at least this far apart, however short the lease is. */
-export const REKEY_RENEW_MIN_MS = 1_000;
+/** Renewals of the server's rekey lease are at least this far apart, however short the lease is (1 s at the least). */
+export const REKEY_RENEW_MIN_MS = 300;
 /** And at most this far, however long it is. */
 export const REKEY_RENEW_MAX_MS = 10 * 60_000;
 

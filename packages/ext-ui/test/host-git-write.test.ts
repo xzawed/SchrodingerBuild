@@ -751,6 +751,9 @@ test(
     const ctx = await open(repo);
     const kinds = await fileKinds(ctx, [f.path, enc('gone.txt'), `${enc('nodir')}/${enc('x')}`, enc('folder'), '../escape']);
     expect([...kinds.values()]).toEqual(['file', 'absent', 'absent', 'other', 'other']);
+    // Past the command's deadline the container no longer waits: no further look at the disk, and no git after it.
+    await expect(fileKinds({ ...ctx, deadline: performance.now() - 1 }, [f.path])).rejects.toThrow('deadline');
+    expect(await addPaths({ ...ctx, deadline: performance.now() - 1 }, [f.path])).toEqual({ ok: false });
   },
   GIT_TIMEOUT_MS,
 );

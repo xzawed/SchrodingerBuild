@@ -78,20 +78,20 @@ test('the confirmation warns about git, and about a clone behind its upstream fi
   expect(behind.indexOf('3개 커밋 뒤처져')).toBeLessThan(behind.indexOf('저장소의 모든 파일'));
 });
 
-test('the lease is renewed at a third of its length, at most every 10 minutes and at least a second apart', () => {
+test('the lease is renewed at a third of its length, at most every 10 minutes', () => {
   // The server's default (REKEY_LEASE_SEC=1800) and anything longer: every 10 minutes.
   expect(rekeyRenewMs(1800)).toBe(600_000);
   expect(rekeyRenewMs(86_400)).toBe(600_000);
   expect(rekeyRenewMs(900)).toBe(300_000);
   expect(rekeyRenewMs(300)).toBe(100_000);
   expect(rekeyRenewMs(100)).toBe(33_333);
-  // The shortest leases the server gives, and one it rounded down to nothing.
+  // The shortest leases the server gives. It rounds the length down, so a lease of 1 s says 0.
   expect(rekeyRenewMs(3)).toBe(1_000);
-  expect(rekeyRenewMs(1)).toBe(1_000);
-  expect(rekeyRenewMs(0)).toBe(1_000);
-  expect([REKEY_RENEW_MIN_MS, REKEY_RENEW_MAX_MS]).toEqual([1_000, 600_000]);
+  expect(rekeyRenewMs(1)).toBe(333);
+  expect(rekeyRenewMs(0)).toBe(300);
+  expect([REKEY_RENEW_MIN_MS, REKEY_RENEW_MAX_MS]).toEqual([300, 600_000]);
   // One renewal may fail or come late and the next still finds the lease alive.
-  for (let sec = 3; sec <= 86_400; sec += 7) expect(2 * rekeyRenewMs(sec)).toBeLessThan(sec * 1000);
+  for (let sec = 1; sec <= 86_400; sec += 7) expect(2 * rekeyRenewMs(sec)).toBeLessThan(sec * 1000);
 });
 
 test('done and incomplete notices carry counts only and say what to do next', () => {
