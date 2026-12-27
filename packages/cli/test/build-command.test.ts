@@ -1,4 +1,4 @@
-import { mkdir, readdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { deriveArtifactKey } from '@sbuild/crypto';
 import { describe, expect, test } from 'vitest';
@@ -44,7 +44,7 @@ describe('sbuild build', () => {
     const files = await readdir(outDir);
     expect(files).toHaveLength(1);
     expect(files[0]).toMatch(BUNDLE_NAME);
-    expect(h.out()).toContain(join(outDir, files[0]!));
+    expect(h.out()).toContain(join(await realpath(outDir), files[0]!));
     expect(h.docker.envBuilds).toEqual([BUILD_DOCKERFILE]);
     const { manifest, files: bytes } = await openBundle(join(outDir, files[0]!), deriveArtifactKey(keys.deks.get(2)!));
     expect(manifest).toMatchObject({
@@ -364,11 +364,16 @@ describe('sbuild build', () => {
 
   test('an output folder inside the clone is refused before login', async () => {
     const { root, h } = await setup();
-    // The clone's root is what git prints. A Windows temp folder can be an 8.3 name (RUNNER~1), which git writes out.
-    const outDir = join(await realpath(root), 'sbuild-out');
+    // Through a folder link too (a junction on Windows), and a Windows temp folder can be an 8.3 name (RUNNER~1).
+    const alias = join(await tempDir(), 'alias');
+    await symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const before = await readdir(root);
 
-    expect(await buildCommand({ cwd: root, outDir, rebuildEnv: false }, h.deps)).toBe(EXIT.USAGE);
+    for (const outDir of [join(root, 'sbuild-out'), join(alias, 'sbuild-out')]) {
+      expect(await buildCommand({ cwd: root, outDir, rebuildEnv: false }, h.deps), outDir).toBe(EXIT.USAGE);
+    }
 
+    expect(await readdir(root)).toEqual(before);
     expect(h.server.calls).toEqual([]);
     expect(h.docker.calls).toEqual([]);
   });

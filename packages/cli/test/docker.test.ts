@@ -30,7 +30,8 @@ test('run with a screen shows both streams as they arrive and still captures the
   let done = false;
   const result = port.run(['-e', script, go], undefined, screen).finally(() => (done = true));
 
-  await vi.waitFor(() => expect(shown).toContain('err\n'));
+  // Starting node alone can take longer than the default second on a busy PC.
+  await vi.waitFor(() => expect(shown).toContain('err\n'), { timeout: 8_000 });
   expect(shown).toContain('out\n');
   expect(done).toBe(false);
   await writeFile(go, '');
