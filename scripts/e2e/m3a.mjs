@@ -31,6 +31,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { LANGS } from '../lib/languages.mjs';
+import { buildRecordsText, removeBuildRecords } from './build-history.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT_DIR = join(tmpdir(), 'sbuild-e2e');
@@ -228,12 +229,37 @@ export async function commitRepo(repo, branch, expected) {
   if (committed !== expected) throw new ShortCommitError(committed, expected);
 }
 
+/** The testbed on GitHub is not private, or `gh` did not say that it is. The name says it all: no message is needed. */
+export class TestbedNotPrivateError extends Error {
+  constructor() {
+    super('the testbed repository is not private');
+    this.name = 'TestbedNotPrivateError';
+  }
+}
+
+const runGh = async (...args) => (await run('gh', args, { encoding: 'utf8', windowsHide: true })).stdout;
+
+/** D7: the testbed is private. One that is not there is created private; one that is there must say so itself. */
+export async function ensurePrivateTestbed(testbed, gh = runGh) {
+  const answer = await gh('repo', 'view', testbed, '--json', 'isPrivate').catch(() => undefined);
+  if (answer === undefined) {
+    await gh('repo', 'create', testbed, '--private', '--description', 'SchrodingerBuild M3-A e2e: ciphertext only');
+    return;
+  }
+  let isPrivate;
+  try {
+    isPrivate = JSON.parse(answer)?.isPrivate;
+  } catch {
+    isPrivate = undefined;
+  }
+  if (isPrivate !== true) throw new TestbedNotPrivateError();
+}
+
 /** D7: the ciphertext goes to a private GitHub repository, and the measurement uses a fresh clone of it. */
 export async function publishAndClone(repo, testbed, projectId, expected, clone = join(WORK, 'clone')) {
   const branch = `run-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '')}`;
   await commitRepo(repo, branch, expected);
-  const exists = await run('gh', ['repo', 'view', testbed, '--json', 'name'], { windowsHide: true }).then(() => true, () => false);
-  if (!exists) await run('gh', ['repo', 'create', testbed, '--private', '--description', 'SchrodingerBuild M3-A e2e: ciphertext only'], { windowsHide: true });
+  await ensurePrivateTestbed(testbed);
   await git(repo, 'remote', 'add', 'origin', `https://github.com/${testbed}.git`);
   await git(repo, 'push', '-q', 'origin', branch);
   await rm(clone, { recursive: true, force: true });
@@ -928,16 +954,11 @@ async function cleanCommand() {
   for (const id of await projectContainers(accounts.projectId)) await docker('rm', '-f', id).catch(() => undefined);
   for (const v of lines(await docker('volume', 'ls', '-q', ...byProject(accounts.projectId)))) await docker('volume', 'rm', v).catch(() => undefined);
   for (const i of lines(await docker('image', 'ls', '-q', ...byProject(accounts.projectId)))) await docker('image', 'rm', '-f', i).catch(() => undefined);
-  // The BuildKit records of the env images keep each Dockerfile (L4). Only this project's: `--all` would
-  // take every other project's records too.
+  // The BuildKit records of the env images keep each Dockerfile (L4).
   const project = new RegExp(`io\\.sbuild\\.project\\s+${accounts.projectId}`);
-  let records = 0;
-  for (const ref of lines(await docker('buildx', 'history', 'ls', '--format', '{{.Ref}}').catch(() => ''))) {
-    if (!project.test(await docker('buildx', 'history', 'inspect', ref).catch(() => ''))) continue;
-    if (await docker('buildx', 'history', 'rm', ref).then(() => true, () => false)) records++;
-  }
+  const records = buildRecordsText(await removeBuildRecords(docker, (text) => project.test(text)));
   await rm(WORK, { recursive: true, force: true });
-  say(`removed the e2e project containers, volumes, env images and ${records} build records, and the work folder`);
+  say(`removed the e2e project containers, volumes, env images and ${records}, and the work folder`);
 }
 
 async function main() {

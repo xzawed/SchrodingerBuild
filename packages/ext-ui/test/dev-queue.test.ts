@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_DEV_IMAGES } from '@sbuild/ext-protocol';
+import { redactRecord } from '../src/dev-log.js';
 import {
   BUILTIN_DEFAULTS,
   DEV_COMMAND_IDS,
@@ -519,6 +520,8 @@ describe('prompt answers', () => {
       if (isButtonPrompt(id)) expect(isChoice(id, choice)).toBe(true);
     }
     for (const id of Object.keys(BUTTONS)) expect((MESSAGE_IDS as readonly string[]).includes(id)).toBe(true);
+    // A measurement never turns workspace trust on or confirms a plaintext file without being told to.
+    for (const id of ['workspaceTrustOff', 'cloneFolderTrusted', 'cloneEditorConfig'] as const) expect(BUILTIN_DEFAULTS[id]).toBe('dismiss');
   });
 });
 
@@ -1104,12 +1107,29 @@ describe('B3 crash dump check', () => {
   });
 });
 
+// A label the log's filter takes for a token is logged as [redacted], and the run no longer says which check failed.
+describe('queue labels in the dev log', () => {
+  const e2e = join(__dirname, '..', '..', '..', 'scripts', 'e2e');
+  for (const dir of ['m3b', 'm4', 'm9', 'm10', 'm11', 'm13']) {
+    it(`${dir}: every step and scan label is logged as itself`, () => {
+      const files = readdirSync(join(e2e, dir)).filter((f) => /^queue-.*\.json$/.test(f));
+      expect(files.length).toBeGreaterThan(0);
+      for (const f of files) {
+        const { steps } = JSON.parse(readFileSync(join(e2e, dir, f), 'utf8')) as { steps: { label?: string; targets?: { label: string }[] }[] };
+        for (const label of steps.flatMap((s) => [s.label, ...(s.targets ?? []).map((t) => t.label)]).filter((l) => l !== undefined)) {
+          expect(redactRecord({ label }), `${f} ${label}`).toEqual({ label });
+        }
+      }
+    });
+  }
+});
+
 // Agent host forwarding plan, Task 2: B6 also fails on VS Code's agent host paths (exit 4). `ls a b && exit` only
 // trips when every path exists, so each path is tested on its own in a glob loop.
 describe('B6 host forwarding checks', () => {
   const dir = join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3b');
   for (const lang of ['go', 'python', 'rust', 'node', 'cpp', 'java', 'csharp']) {
-    for (const label of ['b6-no-host-forwarding-first-session', 'b6-no-host-forwarding']) {
+    for (const label of ['b6-no-host-forwarding-first', 'b6-no-host-forwarding']) {
       it(`${lang}: ${label} checks the agent host paths and each path on its own`, () => {
         const queue = JSON.parse(readFileSync(join(dir, `queue-${lang}.json`), 'utf8')) as { steps: { label?: string; argv?: string[] }[] };
         const step = queue.steps.find((s) => s.label === label);
@@ -1323,7 +1343,7 @@ describe('M5-B2 cpp queue', () => {
   });
 
   it('the first session waits for lldb-dap, builds and debugs main.cpp right after the B6 checks', () => {
-    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
+    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first');
     expect(b6).toBeGreaterThan(0);
     expect(firstStop).toBe(b6 + 4);
     const mainLine = secondDebugs()[0]?.line;
@@ -1522,7 +1542,7 @@ describe('M5-B3 java queue', () => {
   });
 
   it('the first session waits for the three extensions and debugs App.java right after the B6 checks', () => {
-    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
+    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first');
     expect(b6).toBeGreaterThan(0);
     expect(firstStop).toBe(b6 + 3);
     expect(debugLine()).toBeGreaterThan(0);
@@ -1746,7 +1766,7 @@ describe('M5-B4 csharp queue', () => {
 
   it('the csharp queue checks the language server, the first session and no download', () => {
     // First session: the bundle, a debug of Program.cs, then no download (OmniSharp would come with the first C# file).
-    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
+    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first');
     expect(b6).toBeGreaterThan(0);
     expect(firstStop).toBe(b6 + 4);
     expect(steps.slice(b6 + 1, b6 + 4)).toEqual([
@@ -2506,7 +2526,7 @@ describe('M8 lldb-dap measurement (Task 4)', () => {
     for (const d of debugs) expect(d.debugType).toBe('lldb-dap');
 
     const firstStop = steps.findIndex((s) => s.step === 'stopEditing');
-    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first-session');
+    const b6 = steps.findIndex((s) => s.label === 'b6-no-host-forwarding-first');
     expect(b6).toBeGreaterThan(0);
     expect(firstStop).toBe(b6 + 5);
     expect(steps.slice(b6 + 1, firstStop)).toEqual([

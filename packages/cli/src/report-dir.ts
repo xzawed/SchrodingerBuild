@@ -1,18 +1,34 @@
-import { lstat as fsLstat, readdir, realpath, rename as fsRename } from 'node:fs/promises';
+import { lstat as fsLstat, readdir, realpath, rename as fsRename, unlink } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { UsageError } from './args.js';
 import { removeTreeNoFollow } from './helper/remove.js';
 
-// `sbuild test`'s reports folder on the host (M12 design 5.3 steps 1, 2, 11 and 12).
+// The output folder on the host: `sbuild test`'s reports in it (M12 design 5.3 steps 1, 2, 11 and 12), and its start
+// sweep, which `sbuild build` uses too.
 
-/** A `.partial` younger than this may be another `sbuild test` still writing; the start sweep leaves it. */
+/** A `.partial` younger than this may be another `sbuild` still writing; the start sweep leaves it. */
 export const PARTIAL_SWEEP_AGE_MS = 600_000;
 /** How long the commit keeps retrying the rename, all retries together (spike S1). Far below the sweep's age. */
 export const COMMIT_BUDGET_MS = 60_000;
 export const COMMIT_RETRY_DELAY_MS = 250;
 
-const PARTIAL_NAME = /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.reports\.partial$/;
+interface PartialKind {
+  name: RegExp;
+  is: (st: Stats) => boolean;
+  remove: (path: string) => Promise<void>;
+}
+const PARTIAL_REPORTS: PartialKind = {
+  name: /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.reports\.partial$/,
+  is: (st) => st.isDirectory(),
+  remove: removeTreeNoFollow,
+};
+/** What a helper that was killed while it sealed leaves (helper/seal.ts). */
+const PARTIAL_BUNDLE: PartialKind = {
+  name: /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.sbx\.partial$/,
+  is: (st) => st.isFile(),
+  remove: unlink,
+};
 
 const code = (err: unknown) => (err as NodeJS.ErrnoException | null)?.code;
 
@@ -42,9 +58,13 @@ async function realPathOf(path: string): Promise<string> {
 }
 
 async function outsideClone(dir: string, cloneRoot: string): Promise<string> {
-  const real = await realPathOf(dir);
-  // Plaintext in the clone would reach the host watcher and could be committed.
-  if (isInside(real, await realpath(cloneRoot))) throw new UsageError('출력 폴더는 클론 밖이어야 합니다');
+  // In the clone, the host watcher would see a file that is not ciphertext, and it could be committed.
+  const refused = () => new UsageError('출력 폴더는 클론 밖이어야 합니다');
+  const real = await realPathOf(dir).catch((err: unknown) => {
+    // A link loop, or a file where a folder should be. As written it may still be in the clone.
+    throw isInside(resolve(dir), resolve(cloneRoot)) ? refused() : err;
+  });
+  if (isInside(real, await realpath(cloneRoot))) throw refused();
   return real;
 }
 
@@ -53,7 +73,7 @@ async function outsideClone(dir: string, cloneRoot: string): Promise<string> {
  * against the clone's real path before anything is made, so a link or junction into the clone is
  * refused (design 5.3 step 1, A6).
  */
-export async function resolveReportsDir(p: { cwd: string; cloneRoot: string; out: string }): Promise<string> {
+export async function resolveOutDir(p: { cwd: string; cloneRoot: string; out: string }): Promise<string> {
   return outsideClone(resolve(p.cwd, p.out === '' ? `${p.cloneRoot}-sbuild-out` : p.out), p.cloneRoot);
 }
 
@@ -68,17 +88,33 @@ export async function recheckReportsDir(dir: string, cloneRoot: string): Promise
   return real;
 }
 
+type SweepSeams = { lstat?: (path: string) => Promise<Stats> };
+
+/** The start sweep of `sbuild test`: the `<UTC>-<8 hex>.reports.partial` folders. */
+export function sweepPartials(dir: string, nowMs: number, seams: SweepSeams = {}): Promise<number> {
+  return sweepKind(PARTIAL_REPORTS, dir, nowMs, seams);
+}
+
 /**
- * Removes the `<UTC>-<8 hex>.reports.partial` folders right under `dir` that are real folders (not
- * links or junctions) not modified for PARTIAL_SWEEP_AGE_MS, looking at the age again right before
- * each removal: another `sbuild test` may write into the same output folder. Returns how many went.
+ * The start sweep of `sbuild build`: the `<UTC>-<8 hex>.sbx.partial` files. A build only writes into the folder, so
+ * one that cannot be listed has nothing to remove and does not stop the build.
  */
-export async function sweepPartials(dir: string, nowMs: number, seams: { lstat?: (path: string) => Promise<Stats> } = {}): Promise<number> {
+export function sweepPartialBundles(dir: string, nowMs: number, seams: SweepSeams = {}): Promise<number> {
+  return sweepKind(PARTIAL_BUNDLE, dir, nowMs, seams).catch(() => 0);
+}
+
+/**
+ * Removes what `kind` names right under `dir`: real folders or regular files (never links or
+ * junctions) not modified for PARTIAL_SWEEP_AGE_MS, looking at the age again right before each
+ * removal: another `sbuild` may write into the same output folder. Returns how many went; rejects
+ * only when `dir` cannot be listed.
+ */
+async function sweepKind(kind: PartialKind, dir: string, nowMs: number, seams: SweepSeams): Promise<number> {
   const look = seams.lstat ?? fsLstat;
   const stale = async (path: string): Promise<boolean> => {
     try {
       const st = await look(path);
-      return st.isDirectory() && nowMs - st.mtimeMs > PARTIAL_SWEEP_AGE_MS;
+      return kind.is(st) && nowMs - st.mtimeMs > PARTIAL_SWEEP_AGE_MS;
     } catch {
       return false;
     }
@@ -92,13 +128,13 @@ export async function sweepPartials(dir: string, nowMs: number, seams: { lstat?:
   }
   const candidates: string[] = [];
   for (const name of names) {
-    if (PARTIAL_NAME.test(name) && (await stale(join(dir, name)))) candidates.push(join(dir, name));
+    if (kind.name.test(name) && (await stale(join(dir, name)))) candidates.push(join(dir, name));
   }
   let removed = 0;
   for (const path of candidates) {
     if (!(await stale(path))) continue;
     try {
-      await removeTreeNoFollow(path);
+      await kind.remove(path);
       removed++;
     } catch {
       // Held open on the host (Explorer); the next sweep tries again.

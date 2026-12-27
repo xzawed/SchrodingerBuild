@@ -108,7 +108,7 @@ sequenceDiagram
 
 로그인 토큰은 편집 세션을 발급받는 데만 쓰고 바로 버립니다. 세션은 사용자가 직접 끝내지 않아도 만료되거나, 폐기되거나, 서버와 연결이 끊기거나, 컨테이너가 사라지면 끝납니다. 저장하지 않은 편집 내용은 암호화된 임시본으로 보관했다가 다음에 편집을 시작할 때 되살립니다. 다만 컨테이너가 사라지거나 동기화가 멈춰서 세션이 끝난 경우에는 임시본을 만들지 않습니다. 편집기를 강제로 종료하거나 전원이 꺼질 때도 임시본은 생기지 않으며, 이때는 자동 저장(편집 후 1초)으로 저장된 내용만 남습니다. 편집기가 비정상 종료되면 컨테이너 안의 감시 프로세스가 약 290초 뒤 컨테이너를 종료합니다. 자세한 규칙과 시간 기준은 [docs/extension.md](docs/extension.md#세션이-끝나는-경우와-안내-문구)에 있습니다.
 
-커밋과 push는 평소처럼 로컬 창이나 호스트 터미널에서 합니다. Git에는 파일 내용과 이름이 암호문으로 저장되고, 커밋 메시지는 작성한 그대로 남습니다.
+커밋은 컨테이너 창의 소스 제어 보기, 로컬 창, 호스트 터미널 어디서나 할 수 있고, push는 로컬 창이나 호스트 터미널에서 합니다. 컨테이너 창의 커밋은 호스트의 Git이 대신 합니다. 이때 저장소 훅은 돌지 않고, 커밋 서명을 켜 두었으면 커밋을 거부합니다. 훅이나 서명이 필요한 커밋은 호스트에서 하세요. Git에는 파일 내용과 이름이 암호문으로 저장되고, 커밋 메시지는 작성한 그대로 남습니다.
 
 ### 봉인 빌드와 실행
 
@@ -145,7 +145,7 @@ sequenceDiagram
   CLI->>CLI: 앱이 끝나면 볼륨 삭제, 로그아웃
 ```
 
-실행 토큰으로는 **결과물 키만** 받습니다. 결과물 키로는 봉인 파일(`.sbx`)만 열 수 있으므로, 소프트웨어를 실행할 권한이 있다고 해서 그 소스까지 읽을 수 있는 것은 아닙니다. 빌드 대상은 `schrodinger.yml`에 정의합니다. [examples/](examples/README.md)에 Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트가 있습니다.
+실행 토큰으로는 **결과물 키만** 받습니다. 결과물 키로는 봉인 파일(`.sbx`)만 열고 만들 수 있으므로, 소프트웨어를 실행할 권한이 있다고 해서 그 소스까지 읽을 수 있는 것은 아닙니다. 만들 수도 있으므로 `.sbx`를 두는 곳에는 빌드하는 사람만 쓸 수 있게 하세요([deploy-run.md](docs/operations/deploy-run.md)). 빌드 대상은 `schrodinger.yml`에 정의합니다. [examples/](examples/README.md)에 Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트가 있습니다.
 
 ### 키
 
@@ -208,11 +208,12 @@ flowchart TD
 
 | 🛡️ 막는 것 | ⚠️ 막지 못하는 것 |
 |---|---|
-| 키가 없는 사람에게 넘어간 저장소, 백업, 클론 | 개발자 PC의 관리자 권한으로 편집기·컨테이너 메모리나 Docker 가상 머신의 스왑을 읽는 것 |
+| 키가 없는 사람에게 넘어간 저장소, 백업, 클론 | 개발자 PC에 코드가 복호화돼 있는 동안, 그 개발자로 프로그램을 실행할 수 있거나 Docker를 쓸 수 있거나 관리자 권한을 가진 사람이 평문을 읽는 것. Docker 가상 머신의 스왑을 읽는 것 |
 | 암호화된 파일의 변조, 바꿔치기, 위치 이동(경로에 묶인 인증 암호화로 탐지) | 권한이 있는 개발자가 화면에 보이는 평문을 복사하는 것 |
-| 떠난 멤버가 예전 키로, 접근 권한을 잃은 뒤에 저장된 코드를 푸는 것 | 멤버가 권한이 있을 때 가져간 키로 그 키가 쓰인 이력을 푸는 것(관리자가 그 버전의 키를 파기하기 전까지). 이름은 예외입니다. 이름 키는 바뀌지 않으므로, 떠난 멤버가 새 커밋을 계속 받을 수 있으면 새로 생기거나 이름이 바뀐 파일과 폴더의 이름을 읽을 수 있습니다. 내용은 읽지 못합니다([offboarding.md](docs/operations/offboarding.md)) |
+| 떠난 멤버가 예전 키로, 접근 권한을 잃은 뒤에 저장된 코드를 푸는 것 | 멤버가 권한이 있을 때 가져간 키로 그 키가 쓰인 이력을 푸는 것(관리자가 서버에서 그 버전의 키를 파기해도 막지 못함). 이름은 예외입니다. 이름 키는 바뀌지 않으므로, 떠난 멤버가 새 커밋을 계속 받을 수 있으면 새로 생기거나 이름이 바뀐 파일과 폴더의 이름을 읽을 수 있습니다. 내용은 읽지 못합니다([offboarding.md](docs/operations/offboarding.md)) |
 | 유출된 실행 자격 증명으로 소스를 푸는 것(실행 토큰으로는 결과물 키만 받음) | 빌드 결과물의 리버스 엔지니어링. Python 같은 인터프리터 언어는 봉인된 결과물 안에 소스가 들어 있음 |
-| 분실한 노트북(복호화하려면 키 서버와 유효한 편집 세션이 필요하고, 관리자가 세션을 폐기할 수 있음) | 빌드 명령, 의존성, 개발 컨테이너 안에서 실행되는 코드. 이들은 평문을 볼 수 있으므로 신뢰할 수 있는 이미지와 의존성만 쓰세요 |
+| 분실한 노트북(복호화하려면 키 서버와 유효한 편집 세션이 필요하고, 관리자가 세션을 폐기할 수 있음) | 빌드 명령, 의존성, 개발 컨테이너 안에서 실행되는 코드. 이들은 평문을 볼 수 있고, 개발 컨테이너의 코드는 그 PC의 이후 세션이 불러올 에디터 서버와 확장을 바꿀 수 있습니다([SECURITY.ko.md](SECURITY.ko.md#알려진-한계)). 신뢰할 수 있는 이미지와 의존성만 쓰세요 |
+| | 파일을 예전 판으로 되돌린 것, 지운 것, 누군가 갖고 있던 옛 키로 봉인한 것. 감지하지 못하므로 저장소에 쓸 수 있는 사람을 관리하세요([SECURITY.ko.md](SECURITY.ko.md#알려진-한계)) |
 | | Cursor AI 채팅과 인덱싱, 파일 이름·검색 기록 같은 편집기 자체의 기록(감수하기로 한 예외이며, 목록은 [plaintext-locations.md](docs/operations/plaintext-locations.md)에 있음) |
 | | 도입 전에 평문으로 커밋된 이력. 보호할 프로젝트는 새 저장소에서 시작하세요 |
 | | 앞의 표에 나온 메타데이터: 이름 길이, 폴더 구조, 파일 크기, 헤더, Git 메타데이터 |
@@ -274,7 +275,7 @@ flowchart LR
 |---|---|---|
 | Node.js | 22.12 이상 | 항상 |
 | pnpm | 10.32.1 (`corepack enable`이 고정된 버전을 씀) | 소스에서 빌드할 때 |
-| Docker | Windows와 macOS에서는 Docker Desktop | 개발 컨테이너, 빌드, 서버 테스트 |
+| Docker | Windows: Docker Desktop(WSL2 백엔드). Linux: Docker Engine(rootful). `sbuild` CLI만 실측했고 편집은 재지 않았습니다. macOS와 arm64: 실측하지 않았습니다 | 개발 컨테이너, 빌드, 서버 테스트 |
 | 편집기 | Cursor(3.27–3.31에서 동작 확인) 또는 VS Code 1.144 이상. 확장은 VS Code 1.128 이상이면 설치되지만, 1.144 미만에서는 편집을 시작할 수 없음 | 편집할 때 |
 | 컨테이너 확장 | Cursor: `anysphere.remote-containers`, VS Code: `ms-vscode-remote.remote-containers` | 편집할 때 |
 | Go | 1.24 이상 | CLI의 감시 바이너리를 빌드할 때만 |
@@ -295,11 +296,20 @@ npm install -g packages/cli/dist/sbuild-cli-<버전>.tgz
 
 GitHub 릴리스를 게시하면 같은 두 파일 `sbuild-ui.vsix`와 `sbuild-cli-<버전>.tgz`가 그 릴리스에 올라갑니다. 릴리스가 생긴 뒤에는 두 파일을 받아, 받은 파일로 위의 두 설치 명령을 실행해도 됩니다.
 
+받은 파일은 [GitHub CLI](https://cli.github.com/)(2.68 이상, 로그인한 상태)로 확인합니다. `<태그>`는 그 릴리스의 태그입니다.
+
+```sh
+gh attestation verify sbuild-ui.vsix --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-vsix.yml --source-ref refs/tags/<태그>
+gh attestation verify sbuild-cli-<버전>.tgz --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-cli.yml --source-ref refs/tags/<태그>
+```
+
+성공하면 이 저장소의 릴리스 워크플로가 그 태그의 커밋으로 바로 그 파일을 만든 것입니다. 소스나 의존성에 결함이 없다는 뜻은 아니며, 저장소 자체에 해로운 변경이 들어가지 않았다는 뜻도 아닙니다. v0.2.11까지의 릴리스에는 이 출처 증명(attestation)이 없어 명령이 실패합니다.
+
 설치가 끝나면 보호된 저장소의 클론을 열고 다음 순서로 진행합니다.
 
-1. 명령 팔레트에서 **`SchrodingerBuild: 편집 시작`** 명령을 실행합니다. 처음 실행하면 서버 주소를 묻습니다. 비어 있는 새 저장소라면 먼저 **`SchrodingerBuild: 보호된 프로젝트에 연결`** 명령으로 서버 주소와 프로젝트 ID를 입력합니다.
+1. 명령 팔레트에서 **`SchrodingerBuild: 편집 시작`** 명령을 실행합니다. 처음 실행하면 서버 주소를 묻습니다. 비어 있는 새 저장소라면 먼저 **`SchrodingerBuild: 보호된 프로젝트에 연결`** 명령으로 서버 주소와 프로젝트 ID를 입력합니다. Cursor는 작업 공간 신뢰가 기본으로 꺼져 있어, 폴더에 든 작업과 설정이 폴더를 열 때 묻지 않고 적용될 수 있습니다. 확장이 신뢰를 켤지 물어보며, 보호된 클론은 신뢰하지 않아도 편집할 수 있습니다. 다만 신뢰하지 않은 클론에서는 로컬 창의 소스 제어가 꺼집니다([에디터 확장 사용법](docs/extension.md)).
 2. 비밀번호와 일회용 코드로 로그인하면 창이 개발 컨테이너 안에서 다시 열립니다.
-3. 평소처럼 편집, 실행, 테스트, 디버그를 합니다. 커밋과 push는 로컬 창이나 호스트 터미널에서 합니다.
+3. 평소처럼 편집, 실행, 테스트, 디버그를 합니다. 커밋은 컨테이너 창이나 호스트에서, push는 호스트 터미널에서 합니다. 클론을 신뢰하면 로컬 창의 소스 제어로도 push할 수 있습니다.
 4. `sbuild build <대상>`으로 빌드하고, `sbuild run <파일>.sbx`로 결과물을 실행합니다. 대상의 시험은 `sbuild test <대상>`으로 돌립니다. 고른 리포트는 출력 폴더의 `<UTC>-<8 hex>.reports`에 쓰입니다([docs/cli.md](docs/cli.md)).
 5. 사람의 로그인 없이 서버에서 봉인 파일을 계속 돌리려면, 관리자가 프로젝트의 배포 자격 증명을 만들고 서버가 systemd로 `sbuild run`을 실행합니다([docs/operations/deploy-run.md](docs/operations/deploy-run.md)). 무인 실행은 Linux에서만 지원합니다.
 
@@ -377,6 +387,8 @@ flowchart TB
   ec --> ui
   proto --> targets["@sbuild/targets"]
   targets --> ui
+  tools["@sbuild/host-tools"] --> ui
+  tools --> cli
   targets --> cli["@sbuild/cli<br/>Go 감시 프로세스 포함"]
   ec --> cli
   ws -. "VSIX에 포함" .-> ui
@@ -394,6 +406,7 @@ packages/
   ext-ui/         sbuild-ui              호스트 확장: 로그인, 컨테이너·창 관리
   ext-workspace/  sbuild-workspace       컨테이너 확장: 동기화. sbuild-ui에 포함
   targets/        @sbuild/targets        schrodinger.yml의 targets: 파서, 규칙, glob, 환경 이미지 태그(CLI, sbuild-ui)
+  host-tools/     @sbuild/host-tools     사용자 PC의 git과 docker 찾기, git 필터 끄기, docker 클라이언트를 그것이 띄운 것까지 끝내기(CLI, sbuild-ui)
   cli/            @sbuild/cli            sbuild: 봉인 빌드와 실행. guard/는 Go로 만든 감시 프로세스
 images/                                  개발 이미지(Go, Python, Rust, Node.js, C/C++, Java, C#)와 감시 프로세스
 examples/                                Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트

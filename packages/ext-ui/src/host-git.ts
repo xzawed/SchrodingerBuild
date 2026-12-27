@@ -6,8 +6,13 @@
  * - `-c core.hooksPath=<empty host folder>`: no hooks (`post-index-change` on `add`). The folder is checked empty
  *   before the first guarded call; it lives in the extension's global storage, which the container cannot write.
  * - `--attr-source=<empty tree>`: a planted work-tree `.gitattributes` (filters, `text`, `working-tree-encoding`)
- *   is ignored. `.git/info/attributes` and a global `core.attributesFile` still apply; the container cannot
- *   write either (design 7.1).
+ *   is ignored. `.git/info/attributes` and `core.attributesFile` still apply; the container cannot write either
+ *   (design 7.1), so what they say of line ends and encodings is left alone.
+ * - Filter drivers (`filter.<name>.clean`/`.process`), whichever attributes file picks them, are turned off by name
+ *   (`filtersOff`): ciphertext has no use for one. The names are read before every call that can run one: status, and
+ *   every write (`add`, `commit` and `rm --cached` ran a filter, `restore --staged` did not, measured with 2.56). The
+ *   other calls, `host-history.ts` included, read objects, refs, config and the index, never the content of a work-tree
+ *   file, and ran none.
  * - `--literal-pathspecs`, and `--` before path arguments (`add` reads its paths NUL-separated from stdin).
  * - Status: `--no-optional-locks` (no `index.lock`, so it does not get in the way of the user's git) and
  *   `--ignore-submodules=all` (it does not run git inside a populated submodule, whose git directory may sit in the
@@ -17,20 +22,24 @@
  *   embedded repository would become a gitlink), a symlink or a junction is refused, and a failing `add` writes no
  *   part of the index.
  * - An environment without variables that point git at another repository or add config, without pager, external
- *   diff, trace, replace-ref and graft variables (any spelling), no terminal prompt and no lazy fetch (git 2.44+;
+ *   diff, trace, replace-ref and graft variables (any spelling), no terminal prompt and no lazy fetch (git 2.44.1+;
  *   older git ignores `GIT_NO_LAZY_FETCH`). `GIT_GRAFT_FILE` names a file that does not exist in the empty hooks
  *   folder, so a planted `info/grafts` changes no parents (M9 spike S1: `--no-replace-objects` does not turn grafts
  *   off; a shallow clone's boundary stays).
  * - Blob reads take `--no-replace-objects`: the bytes are those of the id that was checked.
  * - Writes (M11 stage, unstage, commit, and M4's resolve marking) also take `writeGuardArgs`: no automatic gc or
- *   maintenance after the write, no editor (`core.editor=true`, and `GIT_EDITOR=true` for every call), and no
- *   config-defined hooks. git 2.54 added hooks defined in config (`hook.<name>.command`/`.event`), which run whatever
+ *   maintenance after the write, no editor (`core.editor=true`, and `GIT_EDITOR=true` for every call), no rerere, and no
+ *   config-defined hooks. `git commit` runs rerere at its end, which replays recorded conflict resolutions through the
+ *   merge driver the attributes pick; ciphertext has no use for it. No other call here started a merge driver (measured
+ *   with 2.56). git 2.54 added hooks defined in config (`hook.<name>.command`/`.event`), which run whatever
  *   `core.hooksPath` says (measured with 2.56). git 2.55+ turns them off per event (`hook.<event>.enabled=false`);
- *   2.54 only per name, so every write first reads the names (`hook.<name>.command`) and turns each off. `git commit`
- *   adds `--no-verify` and `-c commit.gpgSign=false`. The commit message goes in on standard input only.
+ *   2.54 only per name, so every write first reads the names (`hook.<name>.command`), with those of the filters, and
+ *   turns each off. `git commit` adds `--no-verify` and `-c commit.gpgSign=false`. The commit message goes in on
+ *   standard input only.
  *
- * Every call goes through `runGit` (`execFile`, no shell); only the bare `git --version` has no guard. Paths and
- * object ids here are encrypted paths and git ids; they still never go into errors or logs.
+ * Every call goes through `runGit` (`execFile` of the git that `programPath` finds in PATH, no shell); only
+ * `git --version` has no guard. Paths and object ids here are encrypted paths and git ids; they still never go into
+ * errors or logs.
  */
 import { execFile } from 'node:child_process';
 import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
@@ -50,6 +59,7 @@ import {
   isRepoPath,
   parseGitState,
 } from '@sbuild/ext-protocol';
+import { FILTER_KEYS_ARGS, filterOffArgs, programPath, workFolders } from '@sbuild/host-tools';
 import { conflictStyleFrom, gitSupport, gitVersion, operationFrom, parsePorcelainV2, sameFolder } from './git-status.js';
 
 export interface GitContext {
@@ -79,7 +89,7 @@ const PATH_CHARS_PER_CALL = 8_000;
 
 /**
  * Variables that point git at another repository, index, object store or ref namespace, change where it looks for
- * one, or add config that could lift the guard.
+ * one, add config that could lift the guard, or name the file `git config` works on (`GIT_CONFIG`).
  */
 const GIT_POINTER_ENV = new Set([
   'GIT_DIR',
@@ -90,6 +100,7 @@ const GIT_POINTER_ENV = new Set([
   'GIT_COMMON_DIR',
   'GIT_NAMESPACE',
   'GIT_CEILING_DIRECTORIES',
+  'GIT_CONFIG',
   'GIT_CONFIG_PARAMETERS',
   'GIT_CONFIG_COUNT',
 ]);
@@ -133,7 +144,7 @@ const NOT_FOR_GIT = [
 /**
  * `base` (the process environment by default) without repository pointers (`withoutGitPointers`), the variables in
  * `NOT_FOR_GIT` and those starting with `GIT_TRACE` (each in any case), plus ours. Returns
- * a new object; `base` is not changed. Used by `spawnGit` here and by `commitsBehindUpstream` in `repo.ts`.
+ * a new object; `base` is not changed. Used by `spawnGit` here and by every git call in `repo.ts`.
  */
 export function scrubbedGitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = withoutGitPointers(base, ['GIT_TERMINAL_PROMPT', 'GIT_NO_LAZY_FETCH', ...NOT_FOR_GIT]);
@@ -141,7 +152,7 @@ export function scrubbedGitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Pr
   return {
     ...env,
     GIT_TERMINAL_PROMPT: '0',
-    // Partial clones: `cat-file` must not ask the remote for a missing object (git 2.44+; older git ignores it).
+    // Partial clones: `cat-file` must not ask the remote for a missing object (git 2.44.1+; older git ignores it).
     GIT_NO_LAZY_FETCH: '1',
   };
 }
@@ -195,6 +206,8 @@ export function writeGuardArgs(): string[] {
     'maintenance.auto=false',
     '-c',
     'core.editor=true',
+    '-c',
+    'rerere.enabled=false',
     ...WRITE_HOOK_EVENTS.flatMap((event) => ['-c', `hook.${event}.enabled=false`]),
   ];
 }
@@ -202,15 +215,20 @@ export function writeGuardArgs(): string[] {
 /** Before the empty tree is known only the two `-c` guards apply. */
 type GitTarget = Pick<GitContext, 'cwd' | 'hooksDir'> & { emptyTree?: string };
 
-function spawnGit(hooksDir: string, argv: string[], opts: RunOptions = {}): Promise<RunResult> {
+const NOT_RUN: RunResult = { code: undefined, stdout: Buffer.alloc(0), notFound: false, overflow: false };
+
+function spawnGit({ cwd: clone, hooksDir }: GitTarget, argv: string[], opts: RunOptions = {}): Promise<RunResult> {
   const maxBuffer = opts.maxBuffer ?? SMALL_MAX_BUFFER;
+  const file = programPath('git', { avoid: workFolders(clone) });
+  if (file === undefined) return Promise.resolve({ ...NOT_RUN, notFound: true });
   return new Promise((done) => {
     const child = execFile(
-      'git',
+      file,
       argv,
       {
-        // Never the clone: a working directory the container can write must not be where git is looked up or runs.
-        // (Measured: Node 24 / libuv 1.51 on Windows did not search it; this does not rely on that.)
+        // Never the clone: a working directory the container can write must not be where git runs. It takes no part in
+        // finding git: `file` is absolute. On Windows a bare name is looked up in the working directory before PATH
+        // (measured: Node 24 / libuv 1.51, without NoDefaultCurrentDirectoryInExePath in this process's environment).
         cwd: hooksDir,
         // No grafts: the hooks folder is checked empty before the first guarded call, so this file does not exist.
         // No editor for any call (M11): a write that would ask for a message gets it from `true`.
@@ -247,10 +265,8 @@ export function runGit(ctx: GitTarget, args: string[], opts?: RunOptions): Promi
     ctx.emptyTree === undefined
       ? ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${ctx.hooksDir}`]
       : guardArgs({ hooksDir: ctx.hooksDir, emptyTree: ctx.emptyTree });
-  return spawnGit(ctx.hooksDir, ['-C', ctx.cwd, ...guard, ...args], opts);
+  return spawnGit(ctx, ['-C', ctx.cwd, ...guard, ...args], opts);
 }
-
-const NOT_RUN: RunResult = { code: undefined, stdout: Buffer.alloc(0), notFound: false, overflow: false };
 
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 
@@ -288,12 +304,23 @@ async function configHookNames(ctx: GitContext): Promise<string[] | undefined> {
   return names;
 }
 
-/** An index write: `writeGuardArgs`, every config hook turned off by name, `WRITE_TIMEOUT_MS`. */
+/**
+ * The arguments that turn off every configured filter driver for one call. `undefined` when the names cannot be read or
+ * one cannot be passed in `-c` (`filterOffArgs`); the call then does not run.
+ */
+async function filtersOff(ctx: GitContext): Promise<string[] | undefined> {
+  const list = await runGit(ctx, [...FILTER_KEYS_ARGS]);
+  // Exit code 1: none.
+  if (list.code === 1) return [];
+  return list.code === 0 ? filterOffArgs(list.stdout) : undefined;
+}
+
+/** An index write: `writeGuardArgs`, every config hook and filter turned off by name, `WRITE_TIMEOUT_MS`. */
 async function runWriteGit(ctx: GitContext, args: string[], opts: RunOptions = {}): Promise<RunResult> {
-  const names = await configHookNames(ctx);
-  if (names === undefined) return NOT_RUN;
+  const [names, filters] = await Promise.all([configHookNames(ctx), filtersOff(ctx)]);
+  if (names === undefined || filters === undefined) return NOT_RUN;
   const off = names.flatMap((name) => ['-c', `hook.${name}.enabled=false`]);
-  return runGit(ctx, [...writeGuardArgs(), ...off, ...args], { timeoutMs: WRITE_TIMEOUT_MS, ...opts });
+  return runGit(ctx, [...writeGuardArgs(), ...off, ...filters, ...args], { timeoutMs: WRITE_TIMEOUT_MS, ...opts });
 }
 
 /** Groups paths so one command line stays short. */
@@ -329,7 +356,9 @@ export async function openGitContext(clonePath: string, hooksDir: string): Promi
   // Before the first guarded call: a hooks path with anything in it would run it.
   if (!(await emptyHooksFolder(hooks))) return { unavailable: 'hooks-folder' };
 
-  const version = await spawnGit(hooks, ['--version']);
+  const cwd = resolve(clonePath);
+  const target: GitTarget = { cwd, hooksDir: hooks };
+  const version = await spawnGit(target, ['--version']);
   if (version.notFound) return { unavailable: 'no-git' };
   if (version.code !== 0) return { unavailable: 'failed' };
   const versionText = version.stdout.toString('utf8');
@@ -338,8 +367,6 @@ export async function openGitContext(clonePath: string, hooksDir: string): Promi
   const versionNumbers = gitVersion(versionText);
   if (support === 'unknown' || versionNumbers === undefined) return { unavailable: 'failed' };
 
-  const cwd = resolve(clonePath);
-  const target: GitTarget = { cwd, hooksDir: hooks };
   const rev = await runGit(target, ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--path-format=absolute', '--git-common-dir', '--show-object-format']);
   if (rev.notFound) return { unavailable: 'no-git' };
   if (rev.code === undefined) return { unavailable: 'failed' };
@@ -368,9 +395,11 @@ export interface GitStateLimits {
 }
 
 async function readStateOnce(ctx: GitContext, seq: number, statusMaxBytes: number): Promise<GitStateArgs | undefined> {
+  const filters = await filtersOff(ctx);
+  if (filters === undefined) return undefined;
   const status = await runGit(
     ctx,
-    ['--no-optional-locks', '--no-replace-objects', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'],
+    [...filters, '--no-optional-locks', '--no-replace-objects', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'],
     { maxBuffer: statusMaxBytes },
   );
   let output = status.stdout;

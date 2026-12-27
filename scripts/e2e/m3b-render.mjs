@@ -25,7 +25,7 @@ export function pinnedVersion(pins, name) {
 
 /**
  * Queue templates are JSON with no machine paths. Inside strings: `{{clone}}`, `{{repo}}`, `{{work}}`, `{{projectId}}`,
- * `{{appData}}`, `{{localAppData}}`, `{{temp}}`, `{{editorKind}}`, `{{scanImage}}`, `{{markerGit}}`, `{{markerTask}}`,
+ * `{{appData}}`, `{{localAppData}}`, `{{temp}}`, `{{editorKind}}`, `{{scanImage}}`,
  * `{{rustAnalyzerPin}}`, `{{csharpPin}}`, `{{startMs}}`, `{{fixture:<name>}}` (a folder under the fixtures) and
  * `{{devCacheVolume:<cache>}}` (the volume sbuild-ui mounts for that cache of the project:
  * `sbuild-devcache-<first 8 of the project ID>-<cache>`). A whole string

@@ -3,6 +3,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { HelperError } from '../src/helper/errors.js';
 import { decodeFrame, encodeFrame, InputReader, REPORTS_NAME, zeroFrameKeys, type BuildFrame, type TestFrame, type UnsealFrame } from '../src/helper/frame.js';
 import { OUTPUT_NAME, PROJECT, RUN } from './helper-fixtures.js';
+import { findSecrets } from './secret-search.js';
 
 function buildFrame(): BuildFrame {
   return {
@@ -82,11 +83,7 @@ describe('encodeFrame and decodeFrame', () => {
       const text = encoded.subarray(8, 8 + jsonLength).toString('utf8');
       expect(text).not.toMatch(/"key"/);
       const keys = keysOf(frame);
-      for (const key of keys) {
-        for (const form of [key.toString('hex'), key.toString('base64'), key.toString('base64url')]) {
-          expect(text).not.toContain(form);
-        }
-      }
+      expect(findSecrets(keys, { text })).toEqual([]);
       // The keys are the raw bytes after the JSON part, in order, and nothing else is.
       expect(encoded.subarray(8 + jsonLength)).toEqual(Buffer.concat(keys));
     }

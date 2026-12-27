@@ -6,9 +6,10 @@ import { decodeFrame, type TestFrame } from '../src/helper/frame.js';
 import { PARTIAL_SWEEP_AGE_MS } from '../src/report-dir.js';
 import { reportsDirName, testCommand } from '../src/test-command.js';
 import { SESSION_CHECK_MS } from '../src/timing.js';
-import { answers, countingPrompter, harness, makeClone, type Harness } from './command-fixtures.js';
+import { answers, countingPrompter, everyKey, everyText, harness, makeClone, type Harness } from './command-fixtures.js';
 import { parseMount, type ContainerContext } from './fake-docker.js';
 import { listFiles, until, useTempDirs, win32, writeFiles } from './helper-fixtures.js';
+import { findSecrets } from './secret-search.js';
 
 const tempDir = useTempDirs();
 const REPORTS = /^\d{8}T\d{6}Z-[0-9a-f]{8}\.reports$/;
@@ -61,6 +62,33 @@ const reportsMount = (h: Harness) => {
 };
 
 describe('sbuild test', () => {
+  test('an environment image that declares a volume the test container does not mount is refused', async () => {
+    const { h, outDir, run } = await setup();
+    h.docker.envVolumes = ['/root/.m2'];
+
+    expect(await run()).toBe(EXIT.FAILED);
+
+    expect(h.docker.calls).not.toContain('spawn build');
+    expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-build');
+    expect(h.err()).toContain('sbuild: 환경 이미지가 선언한 볼륨(VOLUME)');
+    expect(h.err()).not.toContain('/root/.m2');
+    expect(await readdir(outDir)).toEqual([]);
+  });
+
+  test("declared volumes at the target's writable and cache paths are mounted in the test container", async () => {
+    const { h, run } = await setup(
+      WITH_REPORTS.replace('      artifacts: [out/app]\n', '      artifacts: [out/app]\n      caches: [/cache/x]\n      writable: [/var/lib/tool]\n'),
+    );
+    h.docker.envVolumes = ['/cache/x', '/var/lib/tool'];
+
+    expect(await run()).toBe(EXIT.OK);
+
+    const args = h.docker.spawnArgs.get('build')!;
+    expect(args.filter((a, i) => args[i - 1] === '--tmpfs' && a.startsWith('/var/lib/tool:'))).toHaveLength(1);
+    const cache = args.flatMap((a, i) => (a === '--mount' ? [parseMount(args[i + 1]!)] : [])).find((m) => m.target === '/cache/x');
+    expect(cache?.source).toMatch(/^sbuild-/);
+  });
+
   test('a passing test with reports exits 0 and commits one <UTC>-<8 hex>.reports with the helper\'s counts', async () => {
     const { h, outDir, run } = await setup();
 
@@ -384,6 +412,20 @@ describe('sbuild test', () => {
     expect(seen[0]).toEqual([`20261128T115500Z-0123abce.reports.partial`]);
   });
 
+  test('a redeem answer of the wrong purpose starts nothing, and its keys are zeroed', async () => {
+    const { h, outDir, run } = await setup();
+    h.server.swapPurpose = true;
+
+    expect(await run()).toBe(EXIT.FAILED);
+
+    expect(h.err()).toContain('BAD_RESPONSE');
+    expect(h.server.handedOut.length).toBeGreaterThan(0);
+    expect(h.server.handedOut.every((k) => k.every((b) => b === 0))).toBe(true);
+    expect(h.docker.calls.filter((c) => c.startsWith('spawn'))).toEqual([]);
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+    expect(await readdir(outDir)).toEqual([]);
+  });
+
   test('the test container binds only the guard and carries no key or token', async () => {
     const { keys, h, run } = await setup();
 
@@ -392,8 +434,9 @@ describe('sbuild test', () => {
     const args = h.docker.spawnArgs.get('build')!;
     const binds = args.flatMap((a, i) => (a === '--mount' ? [parseMount(args[i + 1]!)] : [])).filter((m) => m.type === 'bind');
     expect(binds.map((m) => m.target)).toEqual(['/.sbuild/sbuild-guard']);
+    // The key frame is the only place for keys, as bytes.
+    expect(findSecrets(everyKey(keys), everyText(h))).toEqual(['helper stdin: bytes']);
     const text = args.join(' ');
-    for (const key of [...keys.deks.values(), keys.nameKey]) expect(text).not.toContain(Buffer.from(key).toString('hex'));
     // The fake server's access token is a1 and its build token bt1, anywhere in an argument (not inside hex).
     expect(text).not.toMatch(/(?:^|[^0-9a-z])(?:a1|bt1)(?:[^0-9a-z]|$)/);
   });

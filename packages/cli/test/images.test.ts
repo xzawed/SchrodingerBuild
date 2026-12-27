@@ -79,6 +79,7 @@ describe('images', () => {
     let built = false;
     const docker: DockerPort = {
       async run(args, _input, screen) {
+        if (args.includes('{{json .Config}}')) return { code: 0, stdout: '{}\n', stderr: '' };
         if (args[0] === 'image') return built ? { code: 0, stdout: 'sha256:abc\n', stderr: '' } : { code: 1, stdout: '', stderr: '' };
         screen?.write('#1 [1/2] FROM docker.io/library/alpine\n');
         await finished;
@@ -93,12 +94,121 @@ describe('images', () => {
     let shown = '';
     screen.on('data', (d: Buffer) => (shown += d.toString()));
 
-    const id = ensureEnvImage(docker, PROJECT, 'FROM alpine\n', false, screen);
+    const id = ensureEnvImage(docker, PROJECT, 'FROM alpine\n', [], false, screen);
     await until(() => expect(shown).toContain('#1 [1/2] FROM'));
     finish();
 
     expect(await id).toBe('sha256:abc');
     expect(shown).toBe('환경 이미지를 만듭니다. 베이스 이미지를 처음 받을 때는 몇 분 걸릴 수 있습니다.\n#1 [1/2] FROM docker.io/library/alpine\n');
+  });
+
+  test('the signal reaches every docker call, and an abort is not an image error', async () => {
+    const dir = await helperDir();
+    const make: [string, (docker: DockerPort, signal: AbortSignal) => Promise<string>][] = [
+      ['helper', (docker, signal) => ensureHelperImage(docker, dir, '0.1.0', undefined, signal)],
+      ['env', (docker, signal) => ensureEnvImage(docker, PROJECT, 'FROM alpine\n', [], false, new PassThrough(), signal)],
+    ];
+    for (const [name, ensure] of make) {
+      const ac = new AbortController();
+      const reason = new Error('cancelled');
+      let built = false;
+      const signals: (AbortSignal | undefined)[] = [];
+      const docker: DockerPort = {
+        async run(args, _input, _screen, signal) {
+          signals.push(signal);
+          if (args.includes('{{json .Config}}')) return { code: 0, stdout: '{}\n', stderr: '' };
+          if (args[0] === 'image') return built ? { code: 0, stdout: 'sha256:abc\n', stderr: '' } : { code: 1, stdout: '', stderr: '' };
+          built = true;
+          return { code: 0, stdout: '', stderr: '' };
+        },
+        spawn() {
+          throw new Error('no');
+        },
+      };
+      await ensure(docker, ac.signal);
+      expect(signals.length, name).toBeGreaterThan(1);
+      expect(signals.every((s) => s === ac.signal), name).toBe(true);
+
+      const aborted: DockerPort = { ...docker, run: () => Promise.reject(reason) };
+      await expect(ensure(aborted, ac.signal), name).rejects.toBe(reason);
+    }
+  });
+
+  describe('the volumes an environment image declares', () => {
+    const ID = `sha256:${'a'.repeat(64)}`;
+    const MOUNTED = ['/work', '/tmp', '/root', '/data', '/cache/x'];
+
+    /** A docker whose environment image exists already, or appears with the first build, and that answers `config` for it. */
+    function dockerWith(config: { code?: number; stdout: string }, present = true) {
+      const calls: string[][] = [];
+      const docker: DockerPort = {
+        async run(args) {
+          calls.push(args);
+          if (args[0] === 'build') {
+            present = true;
+            return { code: 0, stdout: '', stderr: '' };
+          }
+          if (args.includes('{{.Id}}')) return present ? { code: 0, stdout: `${ID}\n`, stderr: '' } : { code: 1, stdout: '\n', stderr: '' };
+          return { code: config.code ?? 0, stdout: config.stdout, stderr: '' };
+        },
+        spawn() {
+          throw new Error('no');
+        },
+      };
+      return { docker, calls };
+    }
+    const declaring = (...paths: string[]) => ({ stdout: `${JSON.stringify({ Env: ['A=b'], Volumes: Object.fromEntries(paths.map((p) => [p, {}])) })}\n` });
+    const ensure = (docker: DockerPort, rebuild = false) => ensureEnvImage(docker, PROJECT, 'FROM alpine\n', MOUNTED, rebuild, new PassThrough());
+
+    test('an image is asked by its ID, whether it was just built or was there already', async () => {
+      for (const present of [true, false]) {
+        const { docker, calls } = dockerWith({ stdout: '{"Env":["A=b"]}\n' }, present);
+        expect(await ensure(docker)).toBe(ID);
+        expect(calls.at(-1), String(present)).toEqual(['image', 'inspect', '--format', '{{json .Config}}', ID]);
+
+        const declares = dockerWith(declaring('/elsewhere'), present);
+        await expect(ensure(declares.docker), String(present)).rejects.toMatchObject({ code: 'ENV_VOLUME' });
+        expect(declares.calls.some((a) => a[0] === 'build')).toBe(!present);
+      }
+    });
+
+    test('none, or only paths the container mounts itself, is accepted however the path is written', async () => {
+      const accepted = [
+        { stdout: '{}\n' },
+        { stdout: '{"Volumes":null}\n' },
+        { stdout: '{"Volumes":{}}\n' },
+        declaring('/data', '/cache/x', '/tmp', '/root', '/work'),
+        ...['/data/', '//data', '/data//', '/./data', '/data/.', '/cache//x/'].map((path) => declaring(path)),
+      ];
+      for (const config of accepted) expect(await ensure(dockerWith(config).docker), config.stdout).toBe(ID);
+    });
+
+    test('a path that is not exactly a mount is refused, one below a mount included', async () => {
+      for (const path of ['/root/.m2', '/data/sub', '/dat', '/database', '/cache', '/Data', 'data', '', '/', '/app', '/.sbuild']) {
+        await expect(ensure(dockerWith(declaring('/data', path)).docker), JSON.stringify(path)).rejects.toMatchObject({ code: 'ENV_VOLUME' });
+      }
+    });
+
+    test('an answer that does not say which volumes there are is refused', async () => {
+      const odd = [
+        { code: 1, stdout: '\n' },
+        { code: 1, stdout: '{}\n' },
+        ...['', '\n', 'null\n', '[]\n', '"x"\n', '{', '{"Volumes":["/data"]}\n', '{"Volumes":"/data"}\n', '{"Volumes":false}\n'].map((stdout) => ({ stdout })),
+      ];
+      for (const config of odd) await expect(ensure(dockerWith(config).docker), JSON.stringify(config)).rejects.toMatchObject({ code: 'ENV_INSPECT' });
+    });
+
+    test('a rebuild ignores the build cache and asks the registry for the base; any other build does neither', async () => {
+      const labels = ['--label', 'io.sbuild=1', '--label', `io.sbuild.project=${PROJECT}`, '-'];
+      const tag = expect.stringMatching(/^sbuild-env-0f6a1c2e:[0-9a-f]{12}$/);
+      const again = dockerWith({ stdout: '{}\n' });
+      await ensure(again.docker, true);
+      expect(again.calls.filter((a) => a[0] === 'build')).toEqual([['build', '--no-cache', '--pull', '-t', tag, ...labels]]);
+
+      const first = dockerWith({ stdout: '{}\n' }, false);
+      await ensure(first.docker);
+      expect(first.calls.filter((a) => a[0] === 'build')).toEqual([['build', '-t', tag, ...labels]]);
+    });
   });
 
   // A Linux host bind-mounts the guard as the containers' entrypoint; Docker Desktop on Windows shows

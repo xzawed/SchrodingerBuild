@@ -34,6 +34,7 @@
     "@sbuild/crypto": "workspace:*",
     "@sbuild/edit-client": "workspace:*",
     "@sbuild/ext-protocol": "workspace:*",
+    "@sbuild/host-tools": "workspace:*",
     "@sbuild/targets": "workspace:*",
     "@types/node": "^22.20.5",
     "esbuild": "^0.28.2",

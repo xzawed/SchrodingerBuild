@@ -1,12 +1,17 @@
-import { readFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PassThrough } from 'node:stream';
+import { BundleSealer, deriveArtifactKey } from '@sbuild/crypto';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { EXIT } from '../src/build-command.js';
 import { InputReader } from '../src/helper/frame.js';
 import { runCommand } from '../src/run-command.js';
-import { BUNDLE_RUN, RUN_DOCKERFILE, SECCOMP_PROFILE, SERVER, countingPrompter, harness, interruptAtSweep, makeBundle, makeClone } from './command-fixtures.js';
-import { OTHER_PROJECT, PROJECT, listFiles, newKeys, until, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
+import {
+  BUNDLE_RUN, RUN_DOCKERFILE, SECCOMP_PROFILE, SERVER, countingPrompter, everyKey, everyText, harness, interruptAtSweep, makeBundle, makeClone,
+} from './command-fixtures.js';
+import { IMAGE_ID, OTHER_PROJECT, OUTPUT_NAME, PROJECT, listFiles, newKeys, until, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
+import { findSecrets } from './secret-search.js';
 
 // Counts every BundleOpener, so a test can tell that the CLI never opened the bundle body itself.
 const opened = vi.hoisted(() => ({ count: 0 }));
@@ -26,11 +31,23 @@ const RUN = BUNDLE_RUN;
 
 const bundleFor = (keys: Keys, projectId?: string) => makeBundle(tempDir, keys, projectId);
 
+/** A bundle that holds `manifest` as it is, which sealTo would refuse if it breaks the format, and no file bytes. */
+async function sealAsIs(keys: Keys, manifest: Record<string, unknown>): Promise<string> {
+  const text = Buffer.from(JSON.stringify(manifest));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(text.length);
+  const sealer = new BundleSealer({ artifactKey: deriveArtifactKey(keys.deks.get(2)!), header: { projectId: PROJECT, dekVersion: 2, bundleId: randomBytes(16) } });
+  const path = join(await tempDir(), OUTPUT_NAME);
+  await writeFile(path, Buffer.concat([sealer.header, ...sealer.update(Buffer.concat([length, text])), ...sealer.final()]));
+  return path;
+}
+
 const runParams = (bundlePath: string, cwd: string, extra: Partial<Parameters<typeof runCommand>[0]> = {}) => ({
   bundlePath,
   cwd,
   publish: [],
   env: {},
+  fileEnv: {},
   networks: [],
   dataVolumes: [],
   args: [],
@@ -39,6 +56,21 @@ const runParams = (bundlePath: string, cwd: string, extra: Partial<Parameters<ty
 });
 
 const helperText = (h: Awaited<ReturnType<typeof harness>>) => h.docker.helperInput.map((c) => c.toString('latin1')).join('');
+/** A helper that answers the frame with `ready` and these fields, and ends at release. */
+const readyHelper =
+  (fields: Record<string, unknown>) =>
+  async (stdin: NodeJS.ReadableStream, stdout: NodeJS.WritableStream): Promise<number> => {
+    const reader = new InputReader();
+    for await (const chunk of stdin as AsyncIterable<Buffer>) {
+      for (const e of reader.push(chunk)) {
+        if (e.kind === 'frame') stdout.write(`${JSON.stringify({ event: 'ready', files: 2, bytes: 17, ...fields })}\n`);
+        else if (e.line === 'release') return 0;
+      }
+    }
+    return 1;
+  };
+/** The notice about a key version that was rotated. */
+const ROTATED = '이 봉인 파일의 키 판은 교체된 옛 판입니다.';
 /** What the second Ctrl+C says: it ends every docker stdin at once. */
 const FORCED = '감시와 도우미가 표준입력이 닫힌 것을 보고';
 
@@ -62,6 +94,7 @@ describe('sbuild run', () => {
   test('runs in the design order and builds the run image from the ready event', async () => {
     const { root, keys } = await makeClone(tempDir);
     const h = await harness(keys, tempDir);
+    h.deps.platform = 'linux';
     let appFiles: string[] = [];
     h.docker.onApp = async (ctx) => {
       // The helper is released only once the app holds the volume.
@@ -89,24 +122,90 @@ describe('sbuild run', () => {
     const app = h.docker.containers.get('app')!;
     expect(app.command).toEqual(['./out/app', '--port', '9']);
     expect(app.args).toContain('127.0.0.1:8080:8080');
-    expect(app.args).toContain('MODE=test');
+    expect(app.args).not.toContain('MODE=test');
+    expect(h.docker.envFiles).toEqual(new Map([['app', 'MODE=test\n']]));
     expect(h.server.handedOut.every((b) => b.every((x) => x === 0))).toBe(true);
+  });
+
+  test('the artifact keys go to the helper as bytes of its key frame and nowhere else, and the other keys not at all', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.deps.platform = 'linux';
+    h.docker.onApp = async () => {
+      await until(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+
+    expect(await runCommand(runParams(await bundleFor(keys), root, { env: { A: '1' } }), h.deps)).toBe(0);
+
+    expect(Object.keys(h.docker.given)).toContain('env file');
+    expect(findSecrets(everyKey(keys), everyText(h))).toEqual(['helper stdin: bytes']);
+    expect(findSecrets([keys.nameKey, ...keys.deks.values()], everyText(h))).toEqual([]);
+  });
+
+  test('a redeem answer of the wrong purpose starts nothing, and its keys are zeroed', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.server.swapPurpose = true;
+
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(EXIT.FAILED);
+
+    expect(h.server.handedOut.length).toBeGreaterThan(0);
+    expect(h.server.handedOut.every((k) => k.every((b) => b === 0))).toBe(true);
+    expect(h.docker.calls).toEqual(['volume ls']);
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+
+  test('a run section that is not one is refused before anything is built or started from it', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const bundlePath = await bundleFor(keys);
+    for (const run of [undefined, { ...RUN, ports: ['8080'] }, { ...RUN, command: [] }, { ...RUN, env: { SBUILD_X: '1' } }, { ...RUN, privileged: true }]) {
+      const h = await harness(keys, tempDir);
+      h.docker.helperOverride = readyHelper({ run });
+
+      expect(await runCommand(runParams(bundlePath, root), h.deps), JSON.stringify(run)).toBe(EXIT.USAGE);
+
+      expect(h.err()).toContain('봉인 파일의 실행 설정이 올바르지 않습니다');
+      expect(h.docker.calls).toEqual(['volume ls', 'volume create sbuild-run', 'spawn helper', 'volume rm sbuild-run']);
+    }
+  });
+
+  test('an app that ended before docker showed it running gives its own exit code, and the helper is not released', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.neverRunning = true;
+    h.docker.onApp = async () => 126;
+
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(126);
+
+    expect(helperText(h)).not.toContain('release\n');
+    expect(helperText(h)).toContain('abort\n');
+    expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-run');
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+
+  test("a volume that docker does not remove is said, and the app's exit code stays", async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.volumeRmFails = true;
+    h.docker.onApp = async () => {
+      await until(() => expect(helperText(h)).toContain('release\n'));
+      return 7;
+    };
+
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(7);
+
+    expect(h.docker.calls.filter((c) => c === 'volume rm sbuild-run').length).toBeGreaterThan(1);
+    expect(h.docker.removedVolumes).toEqual([]);
+    expect(h.err().split('볼륨을 지우지 못했습니다. 다음 실행이 정리합니다.\n')).toHaveLength(2);
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
   });
 
   test('never decrypts the bundle body itself', async () => {
     const { root, keys } = await makeClone(tempDir);
     const h = await harness(keys, tempDir);
     // A helper that only answers, so every BundleOpener counted would be the CLI's.
-    h.docker.helperOverride = async (stdin, stdout) => {
-      const reader = new InputReader();
-      for await (const chunk of stdin as AsyncIterable<Buffer>) {
-        for (const e of reader.push(chunk)) {
-          if (e.kind === 'frame') stdout.write(`${JSON.stringify({ event: 'ready', files: 2, bytes: 17, run: RUN })}\n`);
-          else if (e.line === 'release') return 0;
-        }
-      }
-      return 1;
-    };
+    h.docker.helperOverride = readyHelper({ run: RUN });
     h.docker.onApp = async () => {
       await until(() => expect(helperText(h)).toContain('release\n'));
       return 0;
@@ -117,6 +216,125 @@ describe('sbuild run', () => {
     expect(await runCommand(runParams(bundlePath, root), h.deps)).toBe(0);
 
     expect(opened.count).toBe(0);
+  });
+
+  test('the values of the bundle and of --env-file are in no docker argument on Linux and macOS, and all of them are on Windows', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const bundlePath = await bundleFor(keys);
+    const started = async (platform: NodeJS.Platform) => {
+      const h = await harness(keys, tempDir);
+      h.deps.platform = platform;
+      h.docker.onApp = async () => {
+        await until(() => expect(helperText(h)).toContain('release\n'));
+        return 0;
+      };
+      const extra = { env: { TOKEN: 'from-flag', LEVEL: 'flag' }, fileEnv: { DB_PASSWORD: 'canary-1', LEVEL: 'file', PEM: 'canary-2\r' } };
+      expect(await runCommand(runParams(bundlePath, root, extra), h.deps), platform).toBe(0);
+      const args = h.docker.spawnArgs.get('app')!;
+      return { args, env: args.filter((_, i) => args[i - 1] === '--env'), file: h.docker.envFiles.get('app') };
+    };
+
+    for (const platform of ['linux', 'darwin'] as const) {
+      const { args, env, file } = await started(platform);
+      expect(args.filter((_, i) => args[i - 1] === '--env-file'), platform).toEqual(['/dev/fd/3']);
+      expect(file, platform).toBe('MODE=test\nDB_PASSWORD=canary-1\n');
+      // What the user typed as -e, and the one value docker could not read back from a file.
+      expect(env.sort(), platform).toEqual(['LEVEL=flag', 'PEM=canary-2\r', 'TOKEN=from-flag']);
+      expect(args.join('\n'), platform).not.toContain('canary-1');
+    }
+    const windows = await started('win32');
+    expect(windows.args).not.toContain('--env-file');
+    expect(windows.file).toBeUndefined();
+    expect(windows.env.sort()).toEqual(['DB_PASSWORD=canary-1', 'LEVEL=flag', 'MODE=test', 'PEM=canary-2\r', 'TOKEN=from-flag']);
+  });
+
+  test('says when, from which commit and with which key version the bundle was made, and not its target', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.onApp = async () => {
+      await until(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+    const bundlePath = await makeBundle(tempDir, keys, undefined, [], { commit: 'c0ffee'.repeat(7).slice(0, 40), dirty: true });
+
+    expect(await runCommand(runParams(bundlePath, root), h.deps)).toBe(0);
+
+    const said = '봉인 파일 정보: 만든 때 2026-11-28T12:00:00Z, 커밋 c0ffeec0ffee, 커밋하지 않은 변경 있음, 키 판 2\n';
+    expect(h.err().split(said)).toHaveLength(2);
+    expect(h.err()).not.toContain('api');
+    expect(h.err()).not.toContain(ROTATED);
+  });
+
+  test('a bundle sealed before a key rotation starts, with a notice', async () => {
+    const keys = newKeys([1, 2, 3]);
+    const { root } = await makeClone(tempDir, { keys });
+    const h = await harness(keys, tempDir);
+    h.server.activeVersion = 3;
+    h.docker.onApp = async () => {
+      await until(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(0);
+
+    expect(h.err()).toContain('키 판 2\n');
+    expect(h.err().split(ROTATED)).toHaveLength(2);
+  });
+
+  test('a bundle whose manifest breaks the format is refused; one with its time in another form starts, and the time is unknown', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const source = { commit: '', dirty: false, buildImage: IMAGE_ID };
+    const good = { v: 1, target: 'api', createdAt: '2026-11-28T12:00:00.000Z', source, files: [{ path: 'out/app', mode: 0o755, size: 0 }], run: RUN };
+    const start = async (manifest: Record<string, unknown>) => {
+      const h = await harness(keys, tempDir);
+      h.docker.onApp = async () => {
+        await until(() => expect(helperText(h)).toContain('release\n'));
+        return 0;
+      };
+      const code = await runCommand(runParams(await sealAsIs(keys, manifest), root), h.deps);
+      return { code, app: h.docker.calls.includes('spawn app'), err: h.err() };
+    };
+
+    // JSON has no undefined: such a field is missing from the bundle.
+    for (const broken of [
+      { createdAt: undefined },
+      { createdAt: null },
+      { source: undefined },
+      { source: { ...source, commit: undefined } },
+      { source: { ...source, commit: '0123456' } },
+      { source: { ...source, dirty: 'no' } },
+    ]) {
+      const { code, app, err } = await start({ ...good, ...broken });
+      expect({ code, app }, JSON.stringify(broken)).toEqual({ code: EXIT.FAILED, app: false });
+      expect(err).toContain('봉인 파일의 목록이 올바르지 않습니다');
+      expect(err).not.toContain('봉인 파일 정보');
+    }
+
+    const { code, app, err } = await start({ ...good, createdAt: 'Sat Nov 28 2026 (\u001b[2J)' });
+    expect({ code, app }).toEqual({ code: 0, app: true });
+    expect(err).toContain('봉인 파일 정보: 만든 때 모름, 커밋 없음, 커밋하지 않은 변경 없음, 키 판 2\n');
+    expect(err).not.toContain('\u001b');
+  });
+
+  // The helper refuses such a manifest itself. This is the CLI's own check of what the helper says, and it stops nothing.
+  test('a bundle that says nothing usable about itself starts all the same', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const bundlePath = await bundleFor(keys);
+    for (const bundle of [undefined, { createdAt: '\u001b[2J', commit: 'canary', dirty: 'yes', keyVersion: '1' }]) {
+      const h = await harness(keys, tempDir);
+      h.docker.helperOverride = readyHelper({ run: RUN, bundle });
+      h.docker.onApp = async () => {
+        await until(() => expect(helperText(h)).toContain('release\n'));
+        return 0;
+      };
+
+      expect(await runCommand(runParams(bundlePath, root), h.deps)).toBe(0);
+
+      expect(h.err()).toContain('봉인 파일 정보: 만든 때 모름, 커밋 모름, 변경 여부 모름, 키 판 모름\n');
+      expect(h.err()).not.toMatch(/\u001b|canary/);
+      // Without a key version there is nothing to compare with the server's answer.
+      expect(h.err()).not.toContain(ROTATED);
+    }
   });
 
   test("uses the clone's server only for the same project", async () => {
@@ -188,6 +406,8 @@ describe('sbuild run', () => {
       { dataVolumes: [{ source: 'one', target: '/data' }, { source: 'two', target: '/data' }] },
       { publish: Array.from({ length: 17 }, (_, i) => ({ host: 9000 + i, container: 80 + i, bind: '127.0.0.1' })) },
       { env: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`V${i}`, 'x'])) },
+      { env: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`V${i}`, 'x'])), fileEnv: Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`W${i}`, 'x'])) },
+      { fileEnv: { SBUILD_X: '1' } },
     ]) {
       const h = await harness(keys, tempDir);
       expect(await runCommand(runParams(bundlePath, root, extra), h.deps), JSON.stringify(extra).slice(0, 60)).toBe(EXIT.USAGE);
@@ -335,6 +555,44 @@ describe('sbuild run', () => {
       expect(h.server.calls, target).toEqual([]);
       expect(h.docker.calls, target).toEqual([]);
     }
+  });
+
+  test('a run image that declares a volume does not start unless the container mounts that path, with -v too', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const bundlePath = await bundleFor(keys);
+    const start = async (extra: Partial<Parameters<typeof runCommand>[0]>) => {
+      const h = await harness(keys, tempDir);
+      h.docker.envVolumes = ['/var/lib/data'];
+      h.docker.onApp = async () => {
+        await until(() => expect(helperText(h)).toContain('release\n'));
+        return 0;
+      };
+      return { h, code: await runCommand(runParams(bundlePath, root, extra), h.deps) };
+    };
+
+    const refused = await start({ dataVolumes: [{ source: 'pgdata', target: '/var/lib' }] });
+    expect(refused.code).toBe(EXIT.FAILED);
+    expect(refused.h.docker.calls).not.toContain('spawn app');
+    expect(refused.h.docker.calls.at(-1)).toBe('volume rm sbuild-run');
+    expect(refused.h.err()).toContain('sbuild: 환경 이미지가 선언한 볼륨(VOLUME)');
+    expect(refused.h.err()).not.toContain('/var/lib/data');
+
+    expect((await start({ dataVolumes: [{ source: 'pgdata', target: '/var/lib/data' }] })).code).toBe(0);
+  });
+
+  test("a declared volume at one of the bundle's run.writable paths is mounted in memory, with no -v", async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.envVolumes = ['/var/lib/data'];
+    h.docker.onApp = async () => {
+      await until(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+
+    expect(await runCommand(runParams(await makeBundle(tempDir, keys, undefined, ['/var/lib/data']), root), h.deps)).toBe(0);
+
+    const args = h.docker.spawnArgs.get('app')!;
+    expect(args.filter((a, i) => args[i - 1] === '--tmpfs' && a.startsWith('/var/lib/data:'))).toHaveLength(1);
   });
 
   test('a file that is not a bundle is refused before login', async () => {

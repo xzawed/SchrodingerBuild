@@ -18,7 +18,7 @@ import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostData
 import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { untitledDrafts } from './end-session.js';
 import { valueEquals, variableEquals } from './dev-debug.js';
-import { formatLogLine } from './dev-log.js';
+import { formatLogLine, stepRecord } from './dev-log.js';
 import {
   commitPlantThere,
   lockIndexFile,
@@ -35,6 +35,7 @@ import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js'
 import { withExtVolume } from './dev-volume.js';
 import {
   bytesNeedles,
+  hostProgram,
   scanCommand,
   scanGit,
   scanPath,
@@ -235,8 +236,10 @@ function safeCloneFile(root: string, rel: string): string | undefined {
 
 /** NUL-separated `git ls-files`. stderr is discarded; a non-zero exit rejects. */
 function gitListedFiles(cwd: string): Promise<string[]> {
+  const file = hostProgram('git');
+  if (file === undefined) return Promise.reject(named('GitFailed'));
   return new Promise((resolve, reject) => {
-    const child = spawn('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd, env: harnessGitEnv(process.env) });
+    const child = spawn(file, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd, env: harnessGitEnv(process.env) });
     const chunks: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => chunk.fill(0));
@@ -306,8 +309,10 @@ const msSince = (t0: number) => Math.round(performance.now() - t0);
 
 /** Runs argv with `input` on standard input; output is discarded. Null on timeout or when it could not start. */
 function exitCodeOf(argv: readonly string[], input: Buffer | undefined, timeoutMs: number): Promise<number | null> {
+  const file = hostProgram(argv[0] as string);
+  if (file === undefined) return Promise.resolve(null);
   return new Promise((resolve) => {
-    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], ...spawnEnv(argv) });
+    const child = spawn(file, argv.slice(1), { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], ...spawnEnv(argv) });
     const timer = setTimeout(() => {
       child.kill();
       resolve(null);
@@ -327,8 +332,10 @@ function exitCodeOf(argv: readonly string[], input: Buffer | undefined, timeoutM
 
 /** Standard output (up to 64 KiB) and exit code; standard error is discarded. */
 function captureOutput(argv: readonly string[], timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
+  const file = hostProgram(argv[0] as string);
+  if (file === undefined) return Promise.resolve({ code: null, stdout: '' });
   return new Promise((resolve) => {
-    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], ...spawnEnv(argv) });
+    const child = spawn(file, argv.slice(1), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], ...spawnEnv(argv) });
     const chunks: Buffer[] = [];
     let size = 0;
     const timer = setTimeout(() => {
@@ -875,7 +882,7 @@ class Harness {
         await this.state.update(PENDING_KEY, undefined);
       }
 
-      await this.log.write({ type: 'step', index: i, step: step.step, durationMs, messages, ...result });
+      await this.log.write(stepRecord({ index: i, step: step.step, durationMs, messages }, result));
       if (!switching) await this.setProgress(i + 1);
       if (!result.ok && step.continueOnFail !== true) {
         await this.finish(false, i);
@@ -2746,7 +2753,7 @@ class Harness {
     const t0 = performance.now();
     const deadline = t0 + step.timeoutMs;
     let sides: vscode.Uri[] | undefined;
-    let index: number | undefined;
+    let fileIndex: number | undefined;
     try {
       // A pair an earlier step showed would be brought forward with no tab event (Grok review of PR #242).
       if (step.keepOpen !== true) await closeGitDocTabs();
@@ -2762,7 +2769,7 @@ class Harness {
           if (found === undefined) break;
           if (step.oldPath === undefined ? found.sides.some(isWanted) : isWanted(found.sides[1])) {
             sides = found.sides;
-            index = i;
+            fileIndex = i;
           } else if (found.opened !== undefined && !found.opened.isDirty) {
             await withTimeout(vscode.window.tabGroups.close(found.opened, true), 10_000).catch(() => false);
           }
@@ -2776,7 +2783,7 @@ class Harness {
     // take a preview tab's place, so keep it as the user would by editing or double-clicking (Grok review of PR #242).
     const pin = await keepTab(sides);
     // M10: without hashes the step only opens the tab (R9's first open loads the commit's list).
-    if (step.expectSha256 === undefined) return { ok: true, command, opened: true, schemes: sides.map(schemeLabel), index, pin, elapsedMs: msSince(t0) };
+    if (step.expectSha256 === undefined) return { ok: true, command, opened: true, schemes: sides.map(schemeLabel), fileIndex, pin, elapsedMs: msSince(t0) };
     const contents: string[] = [];
     for (let i = 0; i < sides.length; i++) contents.push(await this.gitDocContent(sides[i], step.expectSha256[i], deadline));
     const contentMatches = contents.map((c) => c === 'Matches');
@@ -2790,7 +2797,7 @@ class Harness {
       contentMatches,
       contentReasons: contents.map((c) => (c === 'Matches' ? 'ok' : c)),
       oldPathMatches,
-      index,
+      fileIndex,
       pin,
       elapsedMs: msSince(t0),
     };

@@ -32,7 +32,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, execFile: vi.fn(actual.execFile) };
 });
 
-// Real git (CI: ubuntu-latest); every test starts many git processes.
+// Real git (CI: ubuntu-latest and windows-latest); every test starts many git processes.
 const GIT_TIMEOUT_MS = 120_000;
 
 const temps: string[] = [];
@@ -650,7 +650,7 @@ test(
 );
 
 test(
-  'a partial clone below git 2.44 is unavailable',
+  'a partial clone below git 2.44.1 is unavailable',
   async () => {
     const { repo } = await linear(2);
     const ctx = await open(repo);
@@ -660,7 +660,9 @@ test(
     expect(await historySupport(old)).toBe('ok');
     git(repo, ['config', 'remote.origin.promisor', 'true']);
     expect(await historySupport(old)).toBe('partial-clone-old-git');
-    expect(await historySupport({ ...ctx, version: [2, 44, 0] })).toBe('ok');
+    // 2.44.0 does not know GIT_NO_LAZY_FETCH.
+    expect(await historySupport({ ...ctx, version: [2, 44, 0] })).toBe('partial-clone-old-git');
+    for (const version of [[2, 44, 1], [2, 45, 0], [3, 0, 0]] as const) expect(await historySupport({ ...ctx, version })).toBe('ok');
     git(repo, ['config', '--unset', 'remote.origin.promisor']);
     // The remote name keeps its case; git prints the variable name in lower case.
     git(repo, ['config', 'remote.Origin.Promisor', 'true']);
@@ -680,7 +682,7 @@ test(
     execFileSync('git', ['clone', '-q', '--no-checkout', '--filter=blob:none', pathToFileURL(server).href, partial], { env: setupEnv() });
     const pctx = await open(partial);
     expect(await historySupport({ ...pctx, version: [2, 43, 9] })).toBe('partial-clone-old-git');
-    expect(await historySupport({ ...pctx, version: [2, 44, 0] })).toBe('ok');
+    expect(await historySupport({ ...pctx, version: [2, 44, 1] })).toBe('ok');
     expect(await historySupport({ ...pctx, version: [3, 0, 0] })).toBe('ok');
   },
   GIT_TIMEOUT_MS,

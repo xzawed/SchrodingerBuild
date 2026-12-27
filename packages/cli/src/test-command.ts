@@ -4,16 +4,16 @@ import { join } from 'node:path';
 import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { parseTargets, selectTarget, targetFilePath } from '@sbuild/targets';
 import { UsageError } from './args.js';
-import { assertBinds, failure, HELPER_SETTLE_MS, loginForJob, redeemedKeys, utcStamp } from './build-command.js';
+import { assertBinds, failure, HELPER_SETTLE_MS, loginForJob, redeemedKeys, redeemKeys, utcStamp } from './build-command.js';
 import { sweep } from './cleanup.js';
-import { buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
+import { buildMountPaths, buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
 import { HelperError } from './helper/errors.js';
 import { encodeFrame } from './helper/frame.js';
 import { removeTreeNoFollow } from './helper/remove.js';
 import { ensureEnvImage } from './images.js';
 import { EXIT, Job, type CommandDeps } from './job.js';
-import { helperFailed, reportsMissing, reportsNotSaved, reportsSaved, sessionEnded } from './messages.js';
-import { COMMIT_BUDGET_MS, COMMIT_RETRY_DELAY_MS, commitReports, recheckReportsDir, resolveReportsDir, sweepPartials } from './report-dir.js';
+import { filesAndBytes, helperFailed, reportsMissing, reportsNotSaved, reportsSaved, sessionEnded } from './messages.js';
+import { COMMIT_BUDGET_MS, COMMIT_RETRY_DELAY_MS, commitReports, recheckReportsDir, resolveOutDir, sweepPartials } from './report-dir.js';
 import { findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
@@ -75,7 +75,7 @@ export async function testCommand(
   try {
     const clone = await findClone(p.cwd);
     // Checked by real path before the folder is made, so a link into the clone never gets a folder there.
-    const reportsDir = await resolveReportsDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
+    const reportsDir = await resolveOutDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
     // An output folder that cannot be made (a file is there, no permission) is the user's to fix (design 5.6).
     await mkdir(reportsDir, { recursive: true }).catch(() => {
       throw new UsageError('출력 폴더를 만들 수 없습니다');
@@ -83,8 +83,9 @@ export async function testCommand(
     const guard = await deps.guardMount();
     await assertBinds([clone.root, reportsDir], guard);
     const client = deps.client(clone.server);
-    ctx = { root: clone.root, projectId: clone.projectId, reportsDir, guard, helperImage: await deps.helperImage(), seccompProfile: deps.seccompProfile(), client };
     job = new Job(deps, clone.projectId);
+    const helperImage = await job.untilForced(deps.helperImage(job.signal));
+    ctx = { root: clone.root, projectId: clone.projectId, reportsDir, guard, helperImage, seccompProfile: deps.seccompProfile(), client };
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
     // A .partial left by a second Ctrl+C or a killed CLI (design 5.3 step 2).
     await job.until(sweepPartials(reportsDir, deps.clock.now()));
@@ -133,7 +134,7 @@ async function runTest(
   try {
     // The same token purpose as a build: the source needs the DEKs and the name key (design 5.3 step 3, L4).
     const issued = await job.until(ctx.client.issueBuildToken(session.accessToken, ctx.projectId, 'build'));
-    const redeemed = await job.until(ctx.client.redeemBuildToken(issued.token));
+    const redeemed = await redeemKeys(job, ctx.client.redeemBuildToken(issued.token), redeemedKeys);
     keyBuffers.push(...redeemedKeys(redeemed));
     if (redeemed.purpose !== 'build') throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
     const getKey = (projectId: string, version: number) =>
@@ -167,10 +168,12 @@ async function runTest(
     await job.until(job.writeFrame(helper, frame, keyBuffers));
     job.startPings();
 
-    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, p.rebuildEnv, deps.stderr));
+    const caches = target.build.caches.map((path) => ({ volume: cacheVolumeName(ctx.projectId, path), path }));
+    const mounted = buildMountPaths({ caches, writable: target.build.writable });
+    const imageId = await ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, mounted, p.rebuildEnv, deps.stderr, job.signal);
     const ready = await job.helperEvent('ready');
     const skipped = Number(ready.skipped ?? 0);
-    deps.stderr.write(`소스를 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);
+    deps.stderr.write(`소스를 풀었습니다: ${filesAndBytes(ready)}${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);
 
     // The test container gets the guard and nothing else from the host (design 5.3 step 6, A4).
     await assertBinds([], ctx.guard);
@@ -181,7 +184,7 @@ async function runTest(
         image: imageId,
         volume,
         workdir: target.dir === '' ? '/work/src' : `/work/src/${target.dir}`,
-        caches: target.build.caches.map((path) => ({ volume: cacheVolumeName(ctx.projectId, path), path })),
+        caches,
         writable: target.build.writable,
         network: target.build.network,
         guard: ctx.guard,

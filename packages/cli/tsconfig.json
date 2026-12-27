@@ -7,6 +7,7 @@
       "@sbuild/crypto": ["../crypto/src/index.ts"],
       "@sbuild/edit-client": ["../edit-client/src/index.ts"],
       "@sbuild/ext-protocol": ["../ext-protocol/src/index.ts"],
+      "@sbuild/host-tools": ["../host-tools/src/index.ts"],
       "@sbuild/targets": ["../targets/src/index.ts"],
       "@sbuild/targets/glob": ["../targets/src/glob.ts"],
       "@sbuild/targets/rules": ["../targets/src/rules.ts"]

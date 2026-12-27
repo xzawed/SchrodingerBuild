@@ -70,8 +70,8 @@ try {
 // repository, and following it would write the fixture into the tree. Swap in a real empty directory
 // for the run and put the symlink back afterwards.
 function useDedicatedWorkspace() {
-  const stat = lstatSync('/workspace');
-  if (!stat.isSymbolicLink()) {
+  const stat = lstatSync('/workspace', { throwIfNoEntry: false });
+  if (stat?.isSymbolicLink() !== true) {
     execFileSync('sudo', ['-n', 'mkdir', '-p', '/workspace']);
     execFileSync('sudo', ['-n', 'chown', `${process.getuid()}:${process.getgid()}`, '/workspace']);
     return () => {};
