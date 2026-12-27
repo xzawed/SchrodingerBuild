@@ -1,6 +1,7 @@
 import { ApiError, deployCredentialEnd, InvalidServerUrlError, NetworkError } from '@sbuild/edit-client';
 import { UsageError } from './args.js';
 import { HelperError, type HelperErrorCode } from './helper/errors.js';
+import { ImageError } from './images.js';
 import { Cancelled, EXIT } from './job.js';
 import { PromptCancelled } from './session.js';
 
@@ -28,6 +29,8 @@ export function credentialFailure(err: unknown): number {
     return err.status === 429 || err.status >= 500 ? RETRY : EXIT.FAILED;
   }
   if (err instanceof HelperError && BUNDLE_CODES.has(err.code)) return EXIT.USAGE;
+  // The same image and the same mounts are refused again; a build or an inspect that failed may pass next time.
+  if (err instanceof ImageError && err.code === 'ENV_VOLUME') return EXIT.USAGE;
   return EXIT.FAILED;
 }
 

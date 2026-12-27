@@ -55,6 +55,12 @@ const IMAGE: Record<ImageError['code'], string> = {
   GUARD_MODE: '감시 바이너리에 실행 권한이 없습니다. CLI 패키지의 dist/guard/sbuild-guard-linux-*에 chmod 755를 주세요',
   HELPER_BUILD: '도우미 이미지를 만들지 못했습니다',
   ENV_BUILD: '환경 이미지를 만들지 못했습니다. 위의 docker build 출력을 보세요',
+  ENV_INSPECT: '환경 이미지의 정보를 읽지 못해 컨테이너를 띄우지 않았습니다',
+  // The path is a value of the project's Dockerfile, so the text says where to read it instead.
+  ENV_VOLUME:
+    '환경 이미지가 선언한 볼륨(VOLUME)에 이 컨테이너가 붙이지 않는 경로가 있습니다. 그대로 띄우면 그 경로에 쓴 것이 디스크에 남을 수 있어 멈췄습니다. ' +
+    '그 경로를 대상의 writable(메모리)이나 build.caches(디스크, 내려받은 것만)에 더하세요. sbuild run은 -v로도 붙일 수 있습니다. ' +
+    '이미지는 `docker image ls "sbuild-env-*"`로 찾고, 선언한 경로는 `docker image inspect`의 Config.Volumes에서 봅니다',
 };
 
 const ENDS: Record<EndReason, string> = { revoked: '폐기', expired: '만료', unreachable: '서버 연락 두절' };

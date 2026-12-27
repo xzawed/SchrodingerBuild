@@ -337,6 +337,44 @@ describe('sbuild run', () => {
     }
   });
 
+  test('a run image that declares a volume does not start unless the container mounts that path, with -v too', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const bundlePath = await bundleFor(keys);
+    const start = async (extra: Partial<Parameters<typeof runCommand>[0]>) => {
+      const h = await harness(keys, tempDir);
+      h.docker.envVolumes = ['/var/lib/data'];
+      h.docker.onApp = async () => {
+        await until(() => expect(helperText(h)).toContain('release\n'));
+        return 0;
+      };
+      return { h, code: await runCommand(runParams(bundlePath, root, extra), h.deps) };
+    };
+
+    const refused = await start({ dataVolumes: [{ source: 'pgdata', target: '/var/lib' }] });
+    expect(refused.code).toBe(EXIT.FAILED);
+    expect(refused.h.docker.calls).not.toContain('spawn app');
+    expect(refused.h.docker.calls.at(-1)).toBe('volume rm sbuild-run');
+    expect(refused.h.err()).toContain('sbuild: 환경 이미지가 선언한 볼륨(VOLUME)');
+    expect(refused.h.err()).not.toContain('/var/lib/data');
+
+    expect((await start({ dataVolumes: [{ source: 'pgdata', target: '/var/lib/data' }] })).code).toBe(0);
+  });
+
+  test("a declared volume at one of the bundle's run.writable paths is mounted in memory, with no -v", async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.envVolumes = ['/var/lib/data'];
+    h.docker.onApp = async () => {
+      await until(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+
+    expect(await runCommand(runParams(await makeBundle(tempDir, keys, undefined, ['/var/lib/data']), root), h.deps)).toBe(0);
+
+    const args = h.docker.spawnArgs.get('app')!;
+    expect(args.filter((a, i) => args[i - 1] === '--tmpfs' && a.startsWith('/var/lib/data:'))).toHaveLength(1);
+  });
+
   test('a file that is not a bundle is refused before login', async () => {
     const { root, keys } = await makeClone(tempDir);
     const h = await harness(keys, tempDir);
