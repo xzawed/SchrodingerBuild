@@ -9,6 +9,7 @@ import {
   type HistorySummary,
   type PingResult,
   isBuiltinDevImage,
+  isEncryptedName,
   parseRepoApplyResult,
 } from '@sbuild/ext-protocol';
 import { DEV_TARGET_STOP_IDS, type StopTextId } from './dev-target-notices.js';
@@ -2329,12 +2330,9 @@ export function summarizePing(r: PingResult | undefined): Record<string, unknown
   };
 }
 
-/** Lowercase base32 (no padding) long enough to be an encrypted path segment. */
-export const ENCRYPTED_NAME = /^[a-z2-7]{27,255}$/;
-
 /** True when any `/`-separated segment is not an encrypted name. */
 export function pathHasPlainSegment(rel: string): boolean {
-  return rel.split('/').some((seg) => !ENCRYPTED_NAME.test(seg));
+  return rel.split('/').some((seg) => !isEncryptedName(seg));
 }
 
 export interface RepoVersionRow {

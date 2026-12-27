@@ -49,7 +49,6 @@ import {
   containerProxySetting,
   devImageBuildArgs,
   proxyEnvArgs,
-  DEFAULT_WORKSPACE_BYTES,
   UnsupportedDotGitError,
   devCacheTarget,
   devCacheVolume,
@@ -1004,7 +1003,6 @@ test('runArgs sizes /workspace from dev.memory', () => {
   expect(sized).toEqual(['/workspace:exec,size=4294967296']);
   const plain = tmpfs(runArgs(base())).filter((t) => t.startsWith('/workspace:'));
   expect(plain).toEqual(['/workspace:exec,size=2g']);
-  expect(DEFAULT_WORKSPACE_BYTES).toBe(2 * 1024 ** 3);
 });
 
 test('runArgs mounts each dev cache volume at its fixed path', () => {

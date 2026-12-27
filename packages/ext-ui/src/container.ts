@@ -9,6 +9,7 @@ import {
   IMPORT_ROOT,
   MAX_IGNORED_MAX_BYTES,
   OUTBOX_ROOT,
+  PING_DEADLINE_MS,
   REPO_ROOT,
   WORKSPACE_ROOT,
   BUILTIN_DEV_IMAGES,
@@ -427,8 +428,11 @@ export function sessionDataDirs(ids: { projectId: string; cloneId: string }): { 
  */
 export const WATCH_ENTRYPOINT = '/usr/bin/tini';
 export const WATCH_COMMAND = ['--', '/usr/local/bin/sbuild-watch'] as const;
-/** sbuild-watch stops the container once the alive file is this old (or, without one, the container). */
-export const ALIVE_TIMEOUT_SEC = 290;
+/**
+ * sbuild-watch stops the container once the alive file is this old (or, without one, the container). The workspace
+ * extension locks itself after the same silence.
+ */
+export const ALIVE_TIMEOUT_SEC = PING_DEADLINE_MS / 1000;
 
 /**
  * Fixed `sh -c` script: refreshes the watch's alive file while the workspace extension is installed, which in Cursor
@@ -624,9 +628,6 @@ export function devImageBuildArgs(tag: string, imagesDir: string, lang: DevImage
 export function localPortHostVerdict(value: unknown): 'ok' | 'exposed' {
   return value === undefined || value === 'localhost' ? 'ok' : 'exposed';
 }
-
-/** `/workspace` tmpfs size when `dev.memory` is absent; `run-flags.json` holds the same value (2g). */
-export const DEFAULT_WORKSPACE_BYTES = 2 * 1024 ** 3;
 
 // Dependency caches (M3-B design 5.6, D7): fixed names on fixed paths, so a compile cache or a language-server
 // index can never be put on a disk volume. Each language entry in languages.ts holds the paths of its caches;

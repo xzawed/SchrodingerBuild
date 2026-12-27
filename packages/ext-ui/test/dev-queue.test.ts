@@ -604,7 +604,7 @@ describe('isCopyOf', () => {
   });
 });
 
-const ENC = 'a'.repeat(27);
+const ENC = 'a'.repeat(28);
 
 describe('M2-B3 harness steps', () => {
   const at = (fn: () => unknown) => {
@@ -690,7 +690,7 @@ describe('M2-B3 harness steps', () => {
     expect(pathHasPlainSegment('plain.txt')).toBe(true);
     expect(pathHasPlainSegment(`${ENC}/${ENC}`)).toBe(false);
     expect(pathHasPlainSegment(`${ENC}/Plain`)).toBe(true);
-    expect(pathHasPlainSegment('a'.repeat(26))).toBe(true);
+    expect(pathHasPlainSegment('a'.repeat(27))).toBe(true);
     expect(
       summarizeRepoVersions([
         { plain: false, version: 2, otherProject: false },

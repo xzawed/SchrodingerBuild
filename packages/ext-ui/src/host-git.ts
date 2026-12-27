@@ -695,7 +695,6 @@ export async function readOperation(ctx: GitContext): Promise<GitOperation | und
 const FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
 const NO_MODE = '000000';
 const DIFF_RAW = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])$/;
-const TEMP_PREFIX = '.sbtmp-';
 
 export interface IndexChanges {
   /** The index has conflict stages. */
@@ -758,7 +757,6 @@ export async function readIndexChanges(ctx: GitContext, head: boolean): Promise<
     else throw new GitOutputError('diff-index');
     const shown =
       isEncryptedRepoPath(path) &&
-      !path.split('/').some((part) => part.startsWith(TEMP_PREFIX)) &&
       (!inHead || FILE_MODES.has(headMode)) &&
       (!inIndex || FILE_MODES.has(indexMode));
     if (!shown) {

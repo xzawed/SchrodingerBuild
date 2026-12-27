@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { encryptName } from '@sbuild/crypto';
-import { ENCRYPTED_NAME, endTrust, foreignAtStartText, keptBaseline, newForeignCount, recordedStart, scanClone, startBaseline, type CloneScan } from '../src/clone-check.js';
+import { isEncryptedName } from '@sbuild/ext-protocol';
+import { endTrust, foreignAtStartText, keptBaseline, newForeignCount, recordedStart, scanClone, startBaseline, type CloneScan } from '../src/clone-check.js';
 import { BUTTONS } from '../src/prompt-ids.js';
 
 // Only `readdir` is replaced, and only by the test that makes one folder unlistable.
@@ -52,18 +53,20 @@ test('encrypted names and .sbtmp- files are not foreign', async () => {
   expect(foreign(await scan(root))).toEqual([]);
 });
 
-test('ENCRYPTED_NAME matches every encryptName output', () => {
+test('the name rule takes every encryptName output', () => {
   for (const bytes of [1, 2, 3, 70, 143]) {
-    expect(ENCRYPTED_NAME.test(encryptName(KEY, '', 'a'.repeat(bytes))), String(bytes)).toBe(true);
+    expect(isEncryptedName(encryptName(KEY, '', 'a'.repeat(bytes))), String(bytes)).toBe(true);
   }
-  for (const name of ['.git', '.vscode', 'tasks.json', 'README.md', 'A'.repeat(40)]) expect(ENCRYPTED_NAME.test(name), name).toBe(false);
+  for (const name of ['.git', '.vscode', 'tasks.json', 'README.md', 'A'.repeat(40)]) expect(isEncryptedName(name), name).toBe(false);
 });
 
-test('a 27-character base32 name is foreign', async () => {
-  const root = await clone();
-  expect(ENCRYPTED_NAME.test('a'.repeat(27))).toBe(false);
-  await writeFile(join(root, 'a'.repeat(27)), 'x');
-  expect(foreign(await scan(root))).toHaveLength(1);
+test('a base32 name that no encryptName gives is foreign: the host never writes one', async () => {
+  // Too short, a length no bytes have, and padding bits that are not zero.
+  for (const name of ['a'.repeat(27), 'a'.repeat(30), 'b'.repeat(28)]) {
+    const root = await clone();
+    await writeFile(join(root, name), 'x');
+    expect(foreign(await scan(root)), name).toHaveLength(1);
+  }
 });
 
 test('the root .git folder and the root .git file are skipped but a .git below the root is foreign', async () => {
