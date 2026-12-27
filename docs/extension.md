@@ -854,6 +854,7 @@ Docker의 오류 글에는 이 PC의 폴더 경로가 들어가고, 경로에는
 
 - `docker run` 뒤에 종료 코드만 있으면 까닭을 가리지 못한 것이다. Docker Desktop이 떠 있고 최신인지, 클론이 이 PC의 드라이브에 있고 Docker Desktop이 그 드라이브의 공유를 묻는 창에 답했는지 본다. 그래도 모르면 Docker Desktop의 문제 해결(Troubleshoot) 화면에서 Docker 자신의 로그를 본다.
 - 이미지를 만드는 동안에는 단계가 시작될 때마다 `building sbuild-dev-go:<버전>: step 3/9`처럼 번호만 쓴다. 실패하면 그 단계 번호도 쓴다(`docker build exited 1 at step 3/9`).
+- 이미지를 만들다 실패했을 때의 까닭은 실패한 단계가 찍은 말에서 찾은 짐작이다. 그 단계가 내려받기를 한 번 실패하고 다시 받은 뒤 다른 까닭으로 끝났으면 맞지 않는다. 단계 번호와 종료 코드는 맞으므로, 까닭대로 했는데도 되풀이되면 아래의 빌드 출력을 본다.
 - 빌드 출력 전체는 Docker가 갖고 있다. 터미널에서 `docker buildx history logs`(마지막 빌드)나 Docker Desktop의 Builds 화면으로 본다.
 
 ## 컨테이너 실행 조건과 이유
