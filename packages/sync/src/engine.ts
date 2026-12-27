@@ -1856,6 +1856,7 @@ export class SyncEngine {
               removal = { nonce: repo.nonce, unavailable: true };
               break;
             case 'ok':
+              if (await this.removeSyncedFolder(plainRel, repoRel)) return this.reverseFile(repoRel, plainRel);
               return this.kindConflict(plainRel, repoRel, { dir: false, ...repo });
           }
         }
@@ -2100,7 +2101,10 @@ export class SyncEngine {
     const wsAbs = this.wsAbs(plainRel);
     const st = await this.lstat(wsAbs);
     this.check();
-    if (st?.isDirectory()) return this.kindConflict(plainRel, repoRel, { dir: false, ...repo });
+    if (st?.isDirectory()) {
+      if (await this.removeSyncedFolder(plainRel, repoRel)) return this.reverseFile(repoRel, plainRel);
+      return this.kindConflict(plainRel, repoRel, { dir: false, ...repo });
+    }
     if (st !== undefined && !st.isFile()) {
       this.report({ code: 'UNSUPPORTED_ENTRY', plainRel });
       return;
@@ -2117,6 +2121,68 @@ export class SyncEngine {
     } else {
       await this.fileConflict(plainRel, repoRel, wsData, repo);
     }
+  }
+
+  /**
+   * Makes room for a file the repo has in place of a synced folder. False when that folder is not only what was last
+   * synced, or something is saved in it meanwhile: what is left there stays.
+   */
+  private async removeSyncedFolder(plainRel: string, repoRel: string): Promise<boolean> {
+    // The repo does not show a write of the engine below it yet: what it shows may be older than that write.
+    if ((await this.unconfirmedUnder(repoRel)) === 'stale') return false;
+    const folders = await this.workspaceFolderAsSynced(plainRel);
+    if (folders === undefined) return false;
+    for (const [key, entry] of [...this.state]) {
+      if (!isAtOrUnder(key, plainRel)) continue;
+      const wsAbs = this.wsAbs(key);
+      const st = await this.lstat(wsAbs);
+      this.check();
+      // Otherwise deleted here too.
+      if (st !== undefined) {
+        // Never for a record of the path itself: the user made a folder of a synced file.
+        if (!(await this.stillHolds(wsAbs, entry.plainHash))) return false;
+        this.record?.changing([entry.repoRel]);
+        await this.fs.unlink(wsAbs);
+        this.check();
+        this.counters.workspaceDeletes++;
+        this.noteChange(key);
+      }
+      this.state.delete(key);
+    }
+    for (const folder of folders) {
+      try {
+        await this.fs.rmdir(this.wsAbs(folder));
+      } catch (err) {
+        // Something new in it.
+        if (['ENOTEMPTY', 'EEXIST'].includes(errorCode(err) ?? '')) return false;
+        throw err;
+      }
+      this.check();
+    }
+    return true;
+  }
+
+  /**
+   * As `repoFolderAsSynced`, for a workspace folder: it and the folders below it, deepest first, or undefined when
+   * there is anything but files as they were last synced (an edited or a new file, an ignored one, a link). A folder
+   * without files holds nothing to keep.
+   */
+  private async workspaceFolderAsSynced(dir: string): Promise<string[] | undefined> {
+    const entries = await this.fs.readdir(this.wsAbs(dir), { withFileTypes: true });
+    this.check();
+    const folders: string[] = [];
+    for (const entry of entries) {
+      const plainRel = joinRel(dir, entry.name);
+      if (entry.isDirectory()) {
+        const below = await this.workspaceFolderAsSynced(plainRel);
+        if (below === undefined) return undefined;
+        folders.push(...below);
+        continue;
+      }
+      const record = entry.isFile() ? this.state.get(plainRel) : undefined;
+      if (record === undefined || !(await this.stillHolds(this.wsAbs(plainRel), record.plainHash))) return undefined;
+    }
+    return [...folders, dir];
   }
 
   private async reverseDir(repoRel: string, plainRel: string, parentGone = false): Promise<void> {

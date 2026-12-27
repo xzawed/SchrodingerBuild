@@ -102,6 +102,20 @@ describe('the next engine of the same workspace', () => {
     expect(issues).toEqual([]);
   });
 
+  test('a folder nobody edited follows the repo that made a file of it meanwhile, and one with an edit is kept beside it', async () => {
+    const b = await synced({ 'mod/a.ts': 'a\n', 'mod/sub/b.ts': 'b\n', 'mine/a.ts': 'a\n', 'mine/b.ts': 'b\n' });
+    await putPlain(b.ws, 'mine/a.ts', 'edited\n');
+    for (const rel of ['mod', 'mine']) {
+      await hostRemoves(b, rel);
+      await putCipher(b.repo, b.keys, rel, 'one file\n');
+    }
+    const { issues } = await run(b);
+    const copy = `mine.sbuild-conflict-${STAMP}`;
+    const expected = { mod: 'one file\n', mine: 'one file\n', [`${copy}/a.ts`]: 'edited\n', [`${copy}/b.ts`]: 'b\n' };
+    expect(await sides(b)).toEqual({ ws: expected, repo: expected });
+    expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'mine' }]);
+  });
+
   test('an edit made while no engine ran goes to the repo', async () => {
     const b = await synced({ 'a.txt': 'old\n' });
     await putPlain(b.ws, 'a.txt', 'edited\n');
@@ -282,6 +296,12 @@ describe('a record that lags behind the last syncs is never worse than none', ()
       return 'a.txt';
     }],
     ['a folder was moved aside for a file of the repo', 'rename', 'dir', async (b) => {
+      await putPlain(b.ws, 'dir/mine.txt', 'mine\n');
+      await hostRemoves(b, 'dir');
+      await putCipher(b.repo, b.keys, 'dir', 'now a file\n');
+      return 'dir/b.txt';
+    }],
+    ['a file of a folder made room for a file of the repo', 'unlink', 'dir', async (b) => {
       await hostRemoves(b, 'dir');
       await putCipher(b.repo, b.keys, 'dir', 'now a file\n');
       return 'dir/b.txt';
@@ -298,7 +318,7 @@ describe('a record that lags behind the last syncs is never worse than none', ()
         const kept = { 'a.txt': await fsp.readFile(hostFile(b, 'a.txt')), 'dir/b.txt': await fsp.readFile(hostFile(b, 'dir/b.txt')) };
         let wake!: () => void;
         const dead = new Promise<void>((died) =>
-          hooked.after(method, (path) => path === join(b.ws, changed), () => {
+          hooked.after(method, (path) => path === join(b.ws, changed) || dirname(path) === join(b.ws, changed), () => {
             died();
             return new Promise((resolve) => (wake = resolve));
           }),

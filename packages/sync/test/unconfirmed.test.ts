@@ -272,6 +272,21 @@ test('a folder turned into a file while a put below it is unconfirmed sends the 
   expect(await settled(r, 'k')).toBe('file');
 });
 
+test('a folder the repo made a file of is kept beside it while a put below it does not show yet', async () => {
+  const r = await rig(withOld('k/x.txt'));
+  r.writer.next({ kind: 'unconfirmed' });
+  await edit(r, 'k/new.txt', 'mine\n');
+  await fsp.rm(join(r.pair.repo, r.rel('k')), { recursive: true });
+  await putCipher(r.pair.repo, r.keys, 'k', 'now a file\n');
+  r.engine.enqueueRepo(r.rel('k'));
+  await r.settle();
+
+  const copy = 'k.sbuild-conflict-20261214T000000Z';
+  expect(r.issues).toEqual([{ code: 'CONFLICT', plainRel: 'k' }]);
+  expect(await listTree(r.pair.ws)).toEqual(['k', `${copy}/new.txt`, `${copy}/x.txt`]);
+  expect((await decryptAt(r.pair.repo, r.keys, `${copy}/new.txt`)).text).toBe('mine\n');
+});
+
 test('a workspace delete while an unconfirmed put shows the old nonce removes the file with the recorded nonce', async () => {
   const r = await rig(withOld());
   r.writer.next({ kind: 'unconfirmed' }, { kind: 'ok' });

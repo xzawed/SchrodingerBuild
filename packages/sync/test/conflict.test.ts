@@ -460,6 +460,20 @@ test('a synced file replaced by a folder in the workspace replaces the repo file
     expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x' }]);
     expect(engine.stats().repoDeletes).toBe(0);
   }
+  {
+    // The folder is the user's change also when nothing is in it yet.
+    const { pair, keys, engine, issues } = await syncedFile('x', 'old file\n');
+    await fsp.rm(join(pair.ws, 'x'));
+    await fsp.mkdir(join(pair.ws, 'x'));
+    await putCipher(pair.repo, keys, 'x', 'theirs\n');
+
+    engine.enqueueWorkspace('x');
+    await engine.idle();
+
+    expect(await readText(join(pair.ws, 'x'))).toBe('theirs\n');
+    expect((await fsp.lstat(join(pair.ws, copyOf('x')))).isDirectory()).toBe(true);
+    expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x' }]);
+  }
 });
 
 test('a synced file replaced by a folder in the repo replaces the workspace file only if it is unedited', async () => {
@@ -698,6 +712,118 @@ test('the events of a replaced folder and of a repo change below it keep both si
     expect((await decryptAt(pair.repo, keys, copyOf('x'))).text).toBe('mine\n');
   }
 });
+
+/** What a pull does: the folder `x` is gone in the repo and a file has its name. */
+async function pullFileForFolder({ pair, keys, x }: { pair: Pair; keys: KeyRing; x: string }) {
+  await fsp.rm(join(pair.repo, x), { recursive: true });
+  await putCipher(pair.repo, keys, 'x', 'now a file\n');
+}
+
+/** The ways the engine learns of it. Only the first two look at the repo before the workspace. */
+const PULLED: Array<[string, (engine: Engine, x: string) => Promise<void>]> = [
+  ['its event', async (engine, x) => {
+    engine.enqueueRepo(x);
+    await engine.idle();
+  }],
+  ['a full rescan', (engine) => engine.fullRescan()],
+  ['an event of the workspace folder', async (engine) => {
+    engine.enqueueWorkspace('x');
+    await engine.idle();
+  }],
+];
+
+for (const [how, notice] of PULLED) {
+  test(`a synced folder replaced by a file in the repo replaces the workspace folder (${how})`, async () => {
+    const folder = await syncedFolder();
+    const { pair, keys, x, engine, issues } = folder;
+    // A folder without files holds nothing to keep, and a file deleted here meanwhile is gone on both sides.
+    await fsp.mkdir(join(pair.ws, 'x', 'empty'));
+    await fsp.rm(join(pair.ws, 'x', 'a.txt'));
+    await pullFileForFolder(folder);
+
+    await notice(engine, x);
+    await engine.idle();
+
+    expect(issues).toEqual([]);
+    expect(await listTree(pair.ws)).toEqual(['other.txt', 'x']);
+    expect(await readText(join(pair.ws, 'x'))).toBe('now a file\n');
+    expect(await listTree(pair.repo)).toHaveLength(2);
+    expect(engine.stats()).toMatchObject({ workspaceDeletes: 1, repoWrites: 0, repoDeletes: 0, conflicts: 0 });
+    // The next save is an ordinary edit of the file.
+    await fsp.writeFile(join(pair.ws, 'x'), 'mine\n');
+    engine.enqueueWorkspace('x');
+    await engine.idle();
+    expect((await decryptAt(pair.repo, keys, 'x')).text).toBe('mine\n');
+    expect(issues).toEqual([]);
+  });
+
+  const touched: Array<[string, (ws: string) => Promise<unknown>, string]> = [
+    ['an edited file', (ws) => putPlain(ws, 'x/sub/b.txt', 'mine\n'), 'sub/b.txt'],
+    ['a new file', (ws) => putPlain(ws, 'x/new.txt', 'mine\n'), 'new.txt'],
+    ['a new file in a new folder', (ws) => putPlain(ws, 'x/deep/er/new.txt', 'mine\n'), 'deep/er/new.txt'],
+    ['a file the ignore rules name', async (ws) => {
+      await putPlain(ws, '.gitignore', '*.log\n');
+      await putPlain(ws, 'x/debug.log', 'mine\n');
+    }, 'debug.log'],
+    // Links need a right on Windows that a test run does not have.
+    ...(process.platform === 'win32'
+      ? []
+      : [['a link', async (ws: string) => {
+          await putPlain(ws, 'mine.txt', 'mine\n');
+          await fsp.symlink(join(ws, 'mine.txt'), join(ws, 'x', 'link'));
+        }, 'link'] as [string, (ws: string) => Promise<unknown>, string]]),
+  ];
+  for (const [what, change, rel] of touched) {
+    test(`a synced folder replaced by a file in the repo stays a conflict when the workspace folder has ${what} (${how})`, async () => {
+      const folder = await syncedFolder();
+      const { pair, keys, x, engine, issues } = folder;
+      await change(pair.ws);
+      const before = await listTree(join(pair.ws, 'x'));
+      await pullFileForFolder(folder);
+
+      await notice(engine, x);
+      await engine.idle();
+
+      expect(issues.filter((i) => i.code === 'CONFLICT')).toEqual([{ code: 'CONFLICT', plainRel: 'x' }]);
+      expect(await readText(join(pair.ws, 'x'))).toBe('now a file\n');
+      expect((await decryptAt(pair.repo, keys, 'x')).text).toBe('now a file\n');
+      // The whole folder is kept, what nobody edited in it too.
+      expect(await listTree(join(pair.ws, copyOf('x')))).toEqual(before);
+      expect(await readText(join(pair.ws, copyOf('x'), rel))).toBe('mine\n');
+      expect((await decryptAt(pair.repo, keys, `${copyOf('x')}/a.txt`)).text).toBe('a\n');
+      expect(engine.stats()).toMatchObject({ workspaceDeletes: 0, conflicts: 1 });
+    });
+  }
+
+  const late: Array<[string, (ws: string, removed: string) => string]> = [
+    ['a save', (ws, removed) => (removed === join(ws, 'x', 'a.txt') ? 'sub/b.txt' : 'a.txt')],
+    ['a new file', () => 'sub/new.txt'],
+  ];
+  for (const [what, where] of late) {
+    test(`${what} that lands while the replaced workspace folder is being removed is kept as a conflict copy (${how})`, async () => {
+      const hooks = hookedFs();
+      const folder = await syncedFolder({ fs: hooks.fs });
+      const { pair, keys, x, engine, issues } = folder;
+      await pullFileForFolder(folder);
+      let removed = '';
+      let rel = '';
+      const inside = (path: string) => dirname(path).startsWith(join(pair.ws, 'x')) && (removed = path) !== '';
+      hooks.after('unlink', inside, async () => {
+        rel = where(pair.ws, removed);
+        await putPlain(pair.ws, `x/${rel}`, 'mine\n');
+      });
+
+      await notice(engine, x);
+      await engine.idle();
+
+      expect(hooks.fired()).toBe(true);
+      expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x' }]);
+      expect(await readText(join(pair.ws, 'x'))).toBe('now a file\n');
+      expect(await readText(join(pair.ws, copyOf('x'), rel))).toBe('mine\n');
+      expect((await decryptAt(pair.repo, keys, `${copyOf('x')}/${rel}`)).text).toBe('mine\n');
+    });
+  }
+}
 
 test('a workspace save over a WRONG_PROJECT or TAMPERED repo file reports it and does not overwrite', async () => {
   const pair = await tmpPair();
