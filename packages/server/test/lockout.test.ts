@@ -36,7 +36,7 @@ describe('account lockout', { timeout: 30_000 }, () => {
   beforeEach(async () => {
     t = await createTestApp();
     user = await t.createUser('developer');
-    vi.mocked(verifyPassword).mockClear();
+    vi.mocked(verifyPassword).mockReset();
   });
 
   afterEach(async () => {
@@ -98,7 +98,7 @@ describe('account lockout', { timeout: 30_000 }, () => {
   test('four wrong OTP codes do not lock, the fifth locks and mails one unlock link', async () => {
     for (let i = 1; i <= 4; i++) {
       expect((await wrongOtp()).statusCode).toBe(401);
-      expect(await lockRow()).toMatchObject({ failed_totp_count: i, locked_at: null });
+      expect(await lockRow()).toMatchObject({ failed_password_count: i, failed_totp_count: i, locked_at: null });
     }
     expect(await audits('account.lock')).toEqual([]);
     expect(await sentMail()).toEqual([]);
@@ -159,7 +159,7 @@ describe('account lockout', { timeout: 30_000 }, () => {
     expect(verify).toHaveBeenCalledTimes(2);
     for (const call of verify.mock.calls) expect(call[1]).not.toBe(storedHash);
     expect((await audits('login')).slice(-2).map((r) => r.detail)).toEqual([{ reason: 'locked' }, { reason: 'locked' }]);
-    expect(await lockRow()).toMatchObject({ failed_password_count: 0, failed_totp_count: 5 });
+    expect(await lockRow()).toMatchObject({ failed_password_count: 5, failed_totp_count: 5 });
     expect(await t.deps.pool.query('SELECT 1 FROM refresh_tokens')).toMatchObject({ rowCount: 0 });
   });
 
@@ -212,13 +212,42 @@ describe('account lockout', { timeout: 30_000 }, () => {
     expect(await lockRow()).toMatchObject({ failed_password_count: 0, failed_totp_count: 0, locked_at: null });
   });
 
-  test('a correct password with a wrong OTP counts only as an OTP failure, and success resets both', async () => {
+  test('a correct password with a wrong OTP counts as both failures, and success resets both', async () => {
     await wrongPassword();
     await wrongPassword();
     await wrongOtp();
-    expect(await lockRow()).toMatchObject({ failed_password_count: 2, failed_totp_count: 1 });
+    expect(await lockRow()).toMatchObject({ failed_password_count: 3, failed_totp_count: 1 });
     expect((await login(user, totpCode(user.totpSecret))).statusCode).toBe(200);
     expect(await lockRow()).toMatchObject({ failed_password_count: 0, failed_totp_count: 0 });
+  });
+
+  test('a wrong OTP that is the twentieth failure locks by the password limit', async () => {
+    await t.deps.pool.query('UPDATE users SET failed_password_count = 18 WHERE id = $1', [user.id]);
+    await wrongOtp();
+    expect(await lockRow()).toMatchObject({ failed_password_count: 19, failed_totp_count: 1, locked_at: null });
+    expect((await wrongOtp()).json()).toEqual({ error: 'INVALID_CREDENTIALS' });
+    expect(await lockRow()).toMatchObject({ failed_password_count: 20, failed_totp_count: 2, locked_at: expect.any(Date) });
+    expect((await audits('account.lock')).map((r) => r.detail)).toEqual([{ kind: 'password', failedCount: 20 }]);
+    expect(await sentMail()).toHaveLength(1);
+  });
+
+  // Every place the right one can have among the twenty tries before the lock, and none of them right.
+  test('twenty different passwords and one more get the same answers wherever the right one is', async () => {
+    // scrypt would take most of the time of these 441 logins, and its result is all that matters here.
+    vi.mocked(verifyPassword).mockImplementation(async (password) => password === user.password);
+    const expected = [...Array(20).fill('INVALID_CREDENTIALS'), 'ACCOUNT_LOCKED'];
+    for (let right = 0; right <= 20; right++) {
+      await t.deps.pool.query(
+        'UPDATE users SET failed_password_count = 0, failed_totp_count = 0, locked_at = NULL WHERE id = $1',
+        [user.id],
+      );
+      const answers: string[] = [];
+      for (let i = 1; i <= 21; i++) {
+        const password = i === right ? user.password : `candidate ${i}`;
+        answers.push((await login(user, wrongTotpCode(user.totpSecret), { password })).json().error);
+      }
+      expect(answers, `right password at ${right}`).toEqual(expected);
+    }
   });
 
   test('locked attempts resend the unlock mail only after 15 minutes and supersede the old link', async () => {

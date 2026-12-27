@@ -84,7 +84,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 
 ## 인증
 
-`POST /auth/login` 바디는 `{ "email", "password", "totp" }`다. `email`은 1–320자, `password`는 1–1024자, `totp`는 1–16자다. 이메일은 앞뒤 공백을 자르고 소문자로 조회한다. 로그인은 이메일 형식과 12자 비밀번호를 검사하지 않는다. 12자 미만은 틀린 비밀번호와 같이 `INVALID_CREDENTIALS`다. 저장되는 비밀번호는 첫 관리자 생성과 초대·재설정 페이지에서만 12자 이상을 요구한다. 해시는 NFC로 바꾼 비밀번호의 scrypt(N=32768, r=8, p=1)다. OTP는 6자리 SHA-1, 30초 단계이고 앞뒤 한 단계까지 받는다. 한 번 쓴 시간 단계와 그 이전 단계는 다시 받지 않는다.
+`POST /auth/login` 바디는 `{ "email", "password", "totp" }`다. `email`은 1–320자, `password`는 1–1024자, `totp`는 숫자 6자리다. `totp`의 공백은 어디에 있든 빼고 보며(공백까지 16자 이하), 6자리가 아니면 계정을 찾기 전에 `400 BAD_REQUEST`다. 이 거부는 실패 횟수에도 감사에도 남지 않는다. 이메일은 앞뒤 공백을 자르고 소문자로 조회한다. 로그인은 이메일 형식과 12자 비밀번호를 검사하지 않는다. 12자 미만은 틀린 비밀번호와 같이 `INVALID_CREDENTIALS`다. 저장되는 비밀번호는 첫 관리자 생성과 초대·재설정 페이지에서만 12자 이상을 요구한다. 해시는 NFC로 바꾼 비밀번호의 scrypt(N=32768, r=8, p=1)다. OTP는 6자리 SHA-1, 30초 단계이고 앞뒤 한 단계까지 받는다. 한 번 쓴 시간 단계와 그 이전 단계는 다시 받지 않는다.
 
 성공 시:
 
@@ -112,7 +112,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `disabled` | `INVALID_CREDENTIALS` (검증하는 사이 비활성화된 경우 포함) |
 | `locked` | `ACCOUNT_LOCKED` (검증하는 사이 잠긴 경우 포함) |
 
-비밀번호 실패는 `bad_password`일 때, OTP 실패는 비밀번호를 맞힌 뒤 `bad_totp`일 때만 센다. 기준(`LOCK_PASSWORD_THRESHOLD`, `LOCK_TOTP_THRESHOLD`)에 닿으면 잠기고 해제 메일이 나간다. 잠긴 계정으로 다시 로그인하면 해제 메일을 다시 보내지만, 계정당 15분에 한 번뿐이다(코드 상수). 메일은 커밋 뒤에 비동기로 나간다. 실패하면 로그에 `mail.send failed: purpose=<unlock|invite_code|credential_changed> userId=<id> <오류 이름과 코드>`가 남고 감사 `action`은 `mail.send`, `result`는 `error`다. 이 실패 로그에는 수신자 주소를 넣지 않는다. `MAIL_TRANSPORT=log`는 기동 시 경고를 찍고, 수신자·제목·본문(링크와 코드 포함)을 서버 로그에 쓴다. 개발용이다.
+`bad_password`는 비밀번호 실패만 올리고, `bad_totp`(비밀번호는 맞고 OTP가 틀림)는 비밀번호 실패와 OTP 실패를 함께 올린다. 나머지 거부는 세지 않는다. 둘 중 하나가 기준(`LOCK_PASSWORD_THRESHOLD`, `LOCK_TOTP_THRESHOLD`)에 닿으면 잠기고 해제 메일이 나간다. 감사 `account.lock`의 `detail`은 닿은 기준과 그 횟수 `{ kind, failedCount }`이고, 둘 다 닿았으면 `kind`는 `totp`다. 로그인에 성공하면 두 횟수가 0이 된다. 잠긴 계정으로 다시 로그인하면 해제 메일을 다시 보내지만, 계정당 15분에 한 번뿐이다(코드 상수). 메일은 커밋 뒤에 비동기로 나간다. 실패하면 로그에 `mail.send failed: purpose=<unlock|invite_code|credential_changed> userId=<id> <오류 이름과 코드>`가 남고 감사 `action`은 `mail.send`, `result`는 `error`다. 이 실패 로그에는 수신자 주소를 넣지 않는다. `MAIL_TRANSPORT=log`는 기동 시 경고를 찍고, 수신자·제목·본문(링크와 코드 포함)을 서버 로그에 쓴다. 개발용이다.
 
 `POST /auth/refresh`와 `POST /auth/logout` 바디는 `{ "refreshToken" }`(1–512자)이다. 로그아웃은 `204`이고 바디가 없다. 모르는 토큰도 `204`다. 로그아웃은 그 토큰의 가족만 폐기한다.
 

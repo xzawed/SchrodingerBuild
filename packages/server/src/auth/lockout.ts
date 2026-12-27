@@ -13,8 +13,6 @@ export const UNLOCK_MAIL_INTERVAL_MIN = 15;
 
 const NOT_LOCKED = `NOT (${LOCKED})`;
 
-const COUNTER = { password: 'failed_password_count', totp: 'failed_totp_count' } as const;
-
 interface PendingMail {
   to: string;
   url: string;
@@ -44,14 +42,17 @@ export class LockoutService {
     this.#cfg = cfg;
   }
 
+  // A wrong OTP raises both counters: the password limit then ends any series of different passwords after
+  // the same number of tries, whether or not the right one was among them.
   async recordFailure(userId: string, kind: 'password' | 'totp', meta: RequestMeta): Promise<void> {
-    const counter = COUNTER[kind];
-    const threshold = kind === 'totp' ? this.#cfg.lockTotpThreshold : this.#cfg.lockPasswordThreshold;
+    const { lockPasswordThreshold, lockTotpThreshold } = this.#cfg;
+    // In terms of the row before this failure is added; $2 is 1 for a wrong OTP and 0 for a wrong password.
+    const reached = '(u.failed_password_count + 1 >= $3 OR u.failed_totp_count + $2 >= $4)';
     const pending = await withTx(this.#pool, async (c) => {
       // `cur` row-locks and reads the latest version, so `in_window` is the state this increment
       // applied to. A closed lock is skipped: it cannot lock again, so concurrent failures lock once.
       // A reset that committed after the login read the row leaves a pending account: not counted.
-      const { rows } = await c.query<{ email: string; failed_count: number; reached: boolean; in_window: boolean }>(
+      const { rows } = await c.query<{ email: string; passwords: number; totps: number; in_window: boolean }>(
         `WITH cur AS (
            SELECT id, locked_at IS NOT NULL AS in_window FROM users
             WHERE id = $1 AND disabled_at IS NULL AND ${NOT_LOCKED}
@@ -59,16 +60,19 @@ export class LockoutService {
             FOR NO KEY UPDATE
          )
          UPDATE users u
-            SET ${counter} = u.${counter} + 1,
-                locked_at = CASE WHEN u.${counter} + 1 >= $2 THEN coalesce(u.locked_at, now()) ELSE u.locked_at END,
-                unlock_until = CASE WHEN u.${counter} + 1 >= $2 THEN NULL ELSE u.unlock_until END
+            SET failed_password_count = u.failed_password_count + 1,
+                failed_totp_count = u.failed_totp_count + $2,
+                locked_at = CASE WHEN ${reached} THEN coalesce(u.locked_at, now()) ELSE u.locked_at END,
+                unlock_until = CASE WHEN ${reached} THEN NULL ELSE u.unlock_until END
            FROM cur
           WHERE u.id = cur.id
-          RETURNING u.email, u.${counter} AS failed_count, u.${counter} >= $2 AS reached, cur.in_window`,
-        [userId, threshold],
+          RETURNING u.email, u.failed_password_count AS passwords, u.failed_totp_count AS totps, cur.in_window`,
+        [userId, kind === 'totp' ? 1 : 0, lockPasswordThreshold, lockTotpThreshold],
       );
       const row = rows[0];
-      if (!row?.reached) return undefined;
+      if (!row) return undefined;
+      const byTotp = row.totps >= lockTotpThreshold;
+      if (!byTotp && row.passwords < lockPasswordThreshold) return undefined;
       await this.#audit.record(
         row.in_window
           ? { userId, action: 'account.relock', result: 'ok', ip: meta.ip, client: meta.client, detail: { reason: 'failures' } }
@@ -78,7 +82,7 @@ export class LockoutService {
               result: 'ok',
               ip: meta.ip,
               client: meta.client,
-              detail: { kind, failedCount: row.failed_count },
+              detail: byTotp ? { kind: 'totp', failedCount: row.totps } : { kind: 'password', failedCount: row.passwords },
             },
         c,
       );
