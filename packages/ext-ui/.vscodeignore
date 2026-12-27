@@ -1,6 +1,7 @@
 **
 !dist/extension.cjs
 !package.json
+!LICENSE
 !THIRD_PARTY_NOTICES.md
 !resources/sbuild-workspace.vsix
 !resources/seccomp.json

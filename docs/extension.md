@@ -881,7 +881,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 - `sbuild-workspace`는 마켓플레이스 확장이 아니다. UI 확장이 들어 있는 VSIX를 컨테이너에 설치한다. Dev Containers의 `imageConfigs/<이미지>.json`은 마켓플레이스 ID를 설치하므로 이 경로를 쓰지 않는다. 그 자동 설치가 되는지는 실측하지 않았다.
 - 오프라인 PC는 연결된 PC에서 `node scripts/pack-dev-images.mjs`로 저장한 이미지를 `docker load`한다. 태그가 있으면 확장은 다시 빌드하지 않는다. 절차는 `docs/operations/offline-mirror.md`.
 - `schrodinger.yml`로 다른 이미지를 쓸 수 있다(위 "바꾼 개발 이미지"). 언어 확장은 컨테이너의 `io.sbuild.lang` 라벨로 고른다.
-- GitHub 릴리스의 `sbuild-ui.vsix`가 사용자가 설치하는 파일이다. 릴리스 워크플로가 그 파일을 올리고, 번들에 적힌 작업 공간 확장 버전과 VSIX에 든 `sbuild-workspace.vsix`의 버전이 `sbuild-workspace` 패키지 버전과 같은지, 고정한 rust-analyzer VSIX와 이미지 폴더의 파일이 모두 들어 있는지 확인한다(`check-ws-version`, `check-vsix-resources`). 작업 공간 확장 VSIX는 릴리스에 따로 올리지 않는다(호스트에 잘못 설치하지 않게). 같은 릴리스에 묶은 CLI(`sbuild-cli-<버전>.tgz`, `docs/cli.md` "설치")도 올라간다.
+- GitHub 릴리스의 `sbuild-ui.vsix`가 사용자가 설치하는 파일이다. 릴리스 워크플로가 그 파일을 올리고, 번들에 적힌 작업 공간 확장 버전과 VSIX에 든 `sbuild-workspace.vsix`의 버전이 `sbuild-workspace` 패키지 버전과 같은지, 고정한 rust-analyzer VSIX와 이미지 폴더의 파일이 모두 들어 있는지, 두 확장에 저장소의 `LICENSE`가 들어 있는지 확인한다(`check-ws-version`, `check-vsix-resources`). 작업 공간 확장 VSIX는 릴리스에 따로 올리지 않는다(호스트에 잘못 설치하지 않게). 같은 릴리스에 묶은 CLI(`sbuild-cli-<버전>.tgz`, `docs/cli.md` "설치")도 올라간다.
 
 ## 개발자 메모
 
