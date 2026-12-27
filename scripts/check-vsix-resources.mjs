@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Checks a packaged sbuild-ui VSIX: it must carry resources/seccomp.json, generated from the pinned upstream profile,
 // and THIRD_PARTY_NOTICES.md, which the licenses of the bundled work ask for; the sbuild-workspace VSIX with this
-// checkout's version, the bundled third-party VSIX files and every file of the image folders.
+// checkout's version, the bundled third-party VSIX files and every file of the image folders. Both extensions must
+// carry the repository's LICENSE.
 // It must not carry the C# extension: the terms of a component in it do not let us hand it out (C# download design 1).
 // Without the profile Docker cannot open it and every edit session fails to start (seccomp plan Task 2). A line in
 // .vscodeignore alone does not show that the file reached the archive, so this reads the zip itself.
@@ -17,6 +18,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ENTRY = `extension/resources/${SECCOMP_FILE}`;
 // vsce keeps the file's name for anything but the readme, changelog and license.
 const NOTICES = 'extension/THIRD_PARTY_NOTICES.md';
+// The copy that scripts/copy-license.mjs makes for vsce, under the name vsce gives it.
+const LICENSE = 'extension/LICENSE.txt';
 const FORBIDDEN = 'extension/resources/csharp-linux-x64.vsix';
 const WORKSPACE = 'extension/resources/sbuild-workspace.vsix';
 
@@ -65,9 +68,17 @@ function workspaceVersionOf(bytes) {
   return JSON.parse(entryData(bytes, manifest).toString('utf8')).version;
 }
 
+/** Why a VSIX does not carry this license; line endings aside, as a Windows checkout may have its own. */
+function licenseReason(bytes, license) {
+  const lf = (text) => text.replaceAll('\r\n', '\n');
+  const entry = centralDirectory(bytes)?.get(LICENSE);
+  if (entry === undefined) return `${LICENSE} is missing`;
+  return lf(entryData(bytes, entry).toString('utf8')) === lf(license) ? undefined : `${LICENSE} differs from the repository's LICENSE`;
+}
+
 /**
- * What copy-resources.mjs puts into resources/ from this checkout.
- * @returns {{ workspaceVersion: string, files: string[] }} files = entry names in the VSIX
+ * The license, and what copy-resources.mjs puts into resources/ from this checkout.
+ * @returns {{ workspaceVersion: string, license: string, files: string[] }} files = entry names in the VSIX
  */
 export function expectedResources() {
   const json = (path) => JSON.parse(readFileSync(join(ROOT, path), 'utf8'));
@@ -80,13 +91,14 @@ export function expectedResources() {
   );
   return {
     workspaceVersion: json('packages/ext-workspace/package.json').version,
+    license: readFileSync(join(ROOT, 'LICENSE'), 'utf8'),
     files: [...pins.map(([name]) => name), ...imageFiles].map((path) => `extension/resources/${path}`),
   };
 }
 
 /**
  * @param {Buffer} bytes the VSIX
- * @param {{ workspaceVersion: string, files: string[] }} expected
+ * @param {{ workspaceVersion: string, license: string, files: string[] }} expected
  * @returns {{ ok: true } | { ok: false, reason: string }}
  */
 export function checkVsix(bytes, expected) {
@@ -107,15 +119,21 @@ export function checkVsix(bytes, expected) {
   }
   if (text !== sbuildSeccompJson()) return { ok: false, reason: `${ENTRY} differs from the generated profile` };
   if (!entries.has(NOTICES)) return { ok: false, reason: `${NOTICES} is missing` };
+  const license = licenseReason(bytes, expected.license);
+  if (license !== undefined) return { ok: false, reason: license };
   if (entries.has(FORBIDDEN)) return { ok: false, reason: `${FORBIDDEN} must not be in it` };
   for (const name of [WORKSPACE, ...expected.files]) if (!entries.has(name)) return { ok: false, reason: `${name} is missing` };
   let version;
+  let workspaceLicense;
   try {
-    version = workspaceVersionOf(entryData(bytes, entries.get(WORKSPACE)));
+    const workspace = entryData(bytes, entries.get(WORKSPACE));
+    version = workspaceVersionOf(workspace);
+    workspaceLicense = licenseReason(workspace, expected.license);
   } catch (err) {
     return { ok: false, reason: `${WORKSPACE} could not be read: ${err instanceof Error ? err.message : String(err)}` };
   }
   if (version !== expected.workspaceVersion) return { ok: false, reason: `${WORKSPACE} has version ${version}, not ${expected.workspaceVersion}` };
+  if (workspaceLicense !== undefined) return { ok: false, reason: `${WORKSPACE}: ${workspaceLicense}` };
   return { ok: true };
 }
 
