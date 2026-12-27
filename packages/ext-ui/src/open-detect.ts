@@ -10,6 +10,13 @@
  */
 import { detectProtectedRepo, findEncryptedProjectId, projectIdInConfigFile, readSbuildConfig, type SbuildConfig } from './repo.js';
 
+/**
+ * Folders the look at the headers reads when a window opens: it runs for every folder, protected or not, and only the
+ * files were counted. A protected clone has its encrypted files near the root; one found only deeper is still found by
+ * the commands, which look in every folder.
+ */
+export const OPEN_SEARCH_MAX_FOLDERS = 200;
+
 export interface OpenedClone {
   /** `projectId` only when the clone is connected; without one only its files say that it is protected. */
   config: Pick<SbuildConfig, 'projectId'>;
@@ -27,11 +34,11 @@ export async function detectOnOpen(
 ): Promise<OpenedClone | undefined> {
   let projectId: string | undefined;
   if (opts.trusted) {
-    if ((await detectProtectedRepo(root).catch(() => undefined)) === undefined) return undefined;
+    if ((await detectProtectedRepo(root, OPEN_SEARCH_MAX_FOLDERS).catch(() => undefined)) === undefined) return undefined;
     ({ projectId } = await readSbuildConfig(root).catch((): SbuildConfig => ({})));
   } else {
     projectId = await projectIdInConfigFile(root, opts.cwd);
-    if (projectId === undefined && (await findEncryptedProjectId(root)) === undefined) return undefined;
+    if (projectId === undefined && (await findEncryptedProjectId(root, OPEN_SEARCH_MAX_FOLDERS)) === undefined) return undefined;
   }
   return { config: projectId === undefined ? {} : { projectId } };
 }

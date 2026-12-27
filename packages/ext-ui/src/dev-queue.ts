@@ -2172,6 +2172,8 @@ export const BUILTIN_DEFAULTS: Readonly<Record<ButtonPromptId, string>> = {
   leftoverContainer: 'dismiss',
   stopLiveConfirm: 'dismiss',
   connected: 'dismiss',
+  // The driver made the clone and named its server; without this every first login of a profile would wait for a person.
+  serverConfirm: 'proceed',
   notProtected: 'dismiss',
   rekeyConfirm: 'dismiss',
   importConfirm: 'dismiss',

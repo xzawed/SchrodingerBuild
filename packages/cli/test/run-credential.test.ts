@@ -6,7 +6,7 @@ import { signalInterrupts } from '../src/job.js';
 import { expiryWarner } from '../src/run-access.js';
 import { runCommand, type RunParams } from '../src/run-command.js';
 import type { Prompter } from '../src/session.js';
-import { countingPrompter, everyKey, everyText, harness, makeBundle, SERVER, type Harness } from './command-fixtures.js';
+import { countingPrompter, errAtFirstQuestion, everyKey, everyText, harness, makeBundle, SERVER, type Harness } from './command-fixtures.js';
 import { newKeys, OTHER_PROJECT, PROJECT, until, useTempDirs, win32 } from './helper-fixtures.js';
 import { findSecrets } from './secret-search.js';
 
@@ -86,6 +86,16 @@ describe('sbuild run with a deploy credential', () => {
     expect(h.server.calls).toEqual([STATUS, REDEEM, STATUS, STATUS]);
   });
 
+  test('the address of the server is on stderr before the credential is asked for', async () => {
+    const { h, start } = await setup();
+    const seen = errAtFirstQuestion(h);
+    appExits(h, 0);
+
+    expect(await start({ server: 'https://SBUILD.example.test/' })).toBe(0);
+
+    expect(seen()).toBe(`서버: ${SERVER}\n`);
+  });
+
   test('a credential file is read the same way, and refused on Windows', async () => {
     const { h, start } = await setup();
     const { prompter, asked } = countingPrompter();
@@ -99,6 +109,7 @@ describe('sbuild run with a deploy credential', () => {
     expect(asked()).toBe(0);
     expect(code).toBe(win32 ? 2 : 0);
     expect(h.server.calls).toEqual(win32 ? [] : [STATUS, REDEEM]);
+    expect(h.err()).toMatch(/^서버: https:\/\/sbuild\.example\.test\n/);
   });
 
   test('the secret is in no docker argument, no helper frame, no output line', async () => {
