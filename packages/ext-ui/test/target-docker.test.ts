@@ -3,7 +3,7 @@ import * as cp from 'node:child_process';
 import { join } from 'node:path';
 import { envImageTag } from '@sbuild/targets';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { buildOverlayImage, buildTargetEnvImage, dockerQuiet, overlayOnEnv, runProbe } from '../src/docker.js';
+import { buildOverlayImage, buildTargetEnvImage, containerGone, dockerQuiet, overlayOnEnv, removeFailedStart, runProbe } from '../src/docker.js';
 import { overlayTag, probeName } from '../src/target-image.js';
 
 // A fake docker: every call is recorded with its stdin, and a script decides its exit code and output. `execFile` is
@@ -194,6 +194,19 @@ test('dockerQuiet keeps the time limit and reads no output', async () => {
   expect(await dockerQuiet(['version'], { timeoutMs: 20 })).toBe(-1);
 });
 
+test('whether a container is gone is asked within the limit given, and docker without an answer says neither', async () => {
+  script = () => ({ code: 0, stdout: '' });
+  expect(await containerGone('c1', 1234)).toBe(true);
+  expect(calls[0]!.args).toEqual(['ps', '-a', '-q', '--filter', 'name=^/c1$']);
+  expect(calls[0]!.options.timeout).toBe(1234);
+  script = () => ({ code: 0, stdout: '0123456789ab\n' });
+  expect(await containerGone('c1', 1234)).toBe(false);
+  for (const answer of [{ code: 1 }, 'hang'] as const) {
+    script = () => answer;
+    expect(await containerGone('c1', 1234)).toBeUndefined();
+  }
+});
+
 function overlayScript(opts: { tag?: number; build?: Answer; layers?: [string[], string[]] }) {
   return (args: string[]): Answer => {
     if (is(args, 'tag')) return { code: opts.tag ?? 0 };
@@ -367,4 +380,24 @@ test('a probe past its limit is removed by name even when docker exits with a co
     vi.useRealTimers();
   }
 
+});
+
+test('a failed start removes only the container with its own start label, never one of the same name', async () => {
+  const start = 'fedcba98-7654-4321-8fed-cba987654321';
+  script = (args) => (args[0] === 'ps' ? { code: 0, stdout: 'aaaa\n' } : { code: 0 });
+  expect(await removeFailedStart(start)).toBe('removed');
+  expect(calls.map((c) => c.args)).toEqual([
+    ['ps', '-aq', '--filter', `label=io.sbuild.start=${start}`],
+    ['rm', '-f', 'aaaa'],
+  ]);
+
+  calls = [];
+  script = () => ({ code: 0, stdout: '' });
+  expect(await removeFailedStart(start)).toBe('none');
+  expect(calls.map((c) => c.args[0])).toEqual(['ps']);
+
+  for (const failing of ['ps', 'rm']) {
+    script = (args) => (args[0] === failing ? { code: 1 } : { code: 0, stdout: 'aaaa\n' });
+    expect(await removeFailedStart(start), failing).toBe('failed');
+  }
 });

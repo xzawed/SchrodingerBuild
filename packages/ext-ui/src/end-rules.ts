@@ -13,18 +13,39 @@ export const WS_STOP_TIMEOUT_MS = 8_000;
  */
 export const END_REPO_APPLY_WAIT_MS = 2_000;
 export const END_CLOSE_TIMEOUT_MS = 3_000;
-export const END_REMOVE_TIMEOUT_MS = 10_000;
+/** `docker rm -f`. Docker may still finish a removal whose client was stopped here. */
+export const END_REMOVE_TIMEOUT_MS = 5_000;
+/** The least time of each question whether the container is gone, and the wait between the two (`confirmedGone`). */
+export const END_GONE_TIMEOUT_MS = 2_000;
+export const END_GONE_RETRY_MS = 1_000;
+/** The removal, the two questions and the wait together. */
+export const END_REMOVAL_MS = END_REMOVE_TIMEOUT_MS + END_GONE_TIMEOUT_MS + END_GONE_RETRY_MS + END_GONE_TIMEOUT_MS;
 export const END_TOKEN_TIMEOUT_MS = 3_000;
 /** SecretStorage delete after the server session ends. */
 export const END_TOKEN_DELETE_TIMEOUT_MS = 3_000;
-/** Container removal and the token (end, then delete) run side by side. */
+/** The container (removal, then the two questions) and the token (end, then delete) run side by side. */
 export const END_CLEANUP_BUDGET_MS =
   END_SAVE_TIMEOUT_MS +
   END_DRAFTS_TIMEOUT_MS +
   WS_STOP_TIMEOUT_MS +
   END_REPO_APPLY_WAIT_MS +
   END_CLOSE_TIMEOUT_MS +
-  Math.max(END_REMOVE_TIMEOUT_MS, END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS);
+  Math.max(END_REMOVAL_MS, END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS);
+
+/**
+ * Whether the container is gone, by what Docker says of it and not by how `docker rm -f` ended: a removal past its
+ * limit may still finish. Asked once more unless the first answer is yes. No answer (undefined, or `ask` failed) is no
+ * yes. What a removal started at `removalFrom` (`performance.now()`) left of END_REMOVAL_MS goes to the questions: docker can be slow.
+ */
+export async function confirmedGone(removalFrom: number, ask: (limitMs: number) => Promise<boolean | undefined>): Promise<boolean> {
+  const yes = async (keepMs: number) => {
+    const limitMs = Math.max(END_GONE_TIMEOUT_MS, removalFrom + END_REMOVAL_MS - performance.now() - keepMs);
+    return (await ask(limitMs).catch(() => undefined)) === true;
+  };
+  if (await yes(END_GONE_RETRY_MS + END_GONE_TIMEOUT_MS)) return true;
+  await new Promise((resolve) => setTimeout(resolve, END_GONE_RETRY_MS));
+  return yes(0);
+}
 
 /**
  * M3-B design 5.12: the host clone is scanned after the container is gone and before it is opened again. Not part
