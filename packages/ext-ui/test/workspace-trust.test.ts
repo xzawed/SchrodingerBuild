@@ -76,5 +76,7 @@ test('the notices are registered, with their buttons and fixed texts', () => {
   expect(TRUST_OFF_TEXT).toContain('다시 시작해야');
   expect(TRUST_OFF_TEXT).toContain('신뢰하지 않아도 편집할 수 있습니다');
   expect(CLONE_FOLDER_TRUSTED_TEXT).toContain('신뢰하지 않아도 편집할 수 있습니다');
+  // And what an untrusted clone costs: the editor's own git and terminal in the local window.
+  for (const text of [TRUST_OFF_TEXT, CLONE_FOLDER_TRUSTED_TEXT]) expect(text).toContain('로컬 창의 소스 제어가 꺼집니다');
   expect(TRUST_WRITE_FAILED_TEXT).toContain(TRUST_SETTING);
 });

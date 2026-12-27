@@ -3,9 +3,10 @@
 // With the editor's workspace trust off, every folder counts as trusted (`isTrusted` is true): the editor follows the
 // tasks and settings stored in a folder as it opens it, without a question. Cursor ships it off (measured on 3.31.15),
 // VS Code on (1.151.1). A protected clone does not need trust: import, editing, tasks and debugging work with the local
-// window untrusted, since the plaintext and the tools are in the container window. So the extension offers to turn trust
-// on, and says once per clone that a trusted clone need not be trusted. The user's answer is the only thing that changes
-// a setting.
+// window untrusted, since the plaintext and the tools are in the container window. What stops in an untrusted local window
+// is the editor's own git (it does not support untrusted folders) and, until the user agrees, its terminal; the texts say
+// so. So the extension offers to turn trust on, and says once per clone that a trusted clone need not be trusted. The
+// user's answer is the only thing that changes a setting.
 import { folderTrustedNoticeKey, workspaceTrustAskedKey } from './state-keys.js';
 
 /** An application setting: only its value in the user settings counts, and a change needs a restart of the editor. */
@@ -15,12 +16,12 @@ export const TRUST_SETTING = 'security.workspace.trust.enabled';
 export const NEVER_ASK_TRUST = 'never';
 
 export const TRUST_OFF_TEXT =
-  '이 편집기는 작업 공간 신뢰가 꺼져 있어, 저장소 폴더에 든 작업과 설정이 폴더를 열 때 묻지 않고 적용될 수 있습니다. 켜면 편집기가 폴더마다 신뢰할지 묻습니다. 편집기를 다시 시작해야 적용됩니다. 보호된 저장소는 신뢰하지 않아도 편집할 수 있습니다. 켤까요?';
+  '이 편집기는 작업 공간 신뢰가 꺼져 있어, 저장소 폴더에 든 작업과 설정이 폴더를 열 때 묻지 않고 적용될 수 있습니다. 켜면 편집기가 폴더마다 신뢰할지 묻습니다. 편집기를 다시 시작해야 적용됩니다. 보호된 저장소는 신뢰하지 않아도 편집할 수 있습니다. 다만 신뢰하지 않은 폴더에서는 로컬 창의 소스 제어가 꺼집니다. 켤까요?';
 
 export const TRUST_WRITE_FAILED_TEXT = `작업 공간 신뢰를 켜지 못했습니다. 편집기의 사용자 설정에서 ${TRUST_SETTING}를 직접 켜세요.`;
 
 export const CLONE_FOLDER_TRUSTED_TEXT =
-  '이 저장소 폴더를 편집기가 신뢰하고 있어, 폴더에 든 작업과 설정이 적용될 수 있습니다. 보호된 저장소는 신뢰하지 않아도 편집할 수 있습니다. 필요 없으면 신뢰를 거두세요.';
+  '이 저장소 폴더를 편집기가 신뢰하고 있어, 폴더에 든 작업과 설정이 적용될 수 있습니다. 보호된 저장소는 신뢰하지 않아도 편집할 수 있습니다. 필요 없으면 신뢰를 거두세요. 거두면 로컬 창의 소스 제어가 꺼집니다.';
 
 export type TrustNotice = 'workspaceTrustOff' | 'cloneFolderTrusted';
 

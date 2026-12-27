@@ -1,14 +1,14 @@
 import * as fsp from 'node:fs/promises';
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { EDITOR_CONFIG_ENTRIES, asksAboutEditorConfig, editorConfigText, lookForEditorConfig } from '../src/editor-config-check.js';
 import { BUTTONS, MESSAGE_IDS } from '../src/prompt-ids.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, readdir: vi.fn(actual.readdir) };
+  return { ...actual, lstat: vi.fn(actual.lstat), readdir: vi.fn(actual.readdir) };
 });
 
 // Editor configuration in the root of a protected clone, looked at when the local window opens.
@@ -48,10 +48,19 @@ describe('lookForEditorConfig', () => {
   });
 
   test('every entry of the list is found, as a folder or a file', async () => {
-    expect([...EDITOR_CONFIG_ENTRIES]).toEqual(['.vscode', '.cursor', '.claude', '.devcontainer', '.devcontainer.json']);
+    expect([...EDITOR_CONFIG_ENTRIES]).toEqual([
+      '.vscode',
+      '.cursor',
+      '.claude/settings.json',
+      '.claude/settings.local.json',
+      '.github/hooks',
+      '.devcontainer',
+      '.devcontainer.json',
+    ]);
     const digests = new Set<string>();
     for (const name of EDITOR_CONFIG_ENTRIES) {
       const root = await clone();
+      await mkdir(dirname(join(root, name)), { recursive: true });
       if (name.endsWith('.json')) await writeFile(join(root, name), '{}');
       else {
         await mkdir(join(root, name));
@@ -88,6 +97,69 @@ describe('lookForEditorConfig', () => {
 
     await mkdir(join(root, '.cursor'));
     expect(await digest(root)).not.toBe(deeper);
+  });
+
+  test('only the settings files of .claude and the hooks of .github count, not what else is there', async () => {
+    const root = await clone();
+    await mkdir(join(root, '.claude', 'skills'), { recursive: true });
+    await writeFile(join(root, '.claude', 'skills', 'settings.json'), '{}');
+    await writeFile(join(root, '.claude', 'CLAUDE.md'), 'notes');
+    await mkdir(join(root, '.github', 'workflows'), { recursive: true });
+    await writeFile(join(root, '.github', 'workflows', 'ci.yml'), 'on: push');
+    expect(await look(root)).toEqual({ present: false });
+
+    await writeFile(join(root, '.claude', 'settings.json'), '{"a":1}');
+    const first = await digest(root);
+    await writeFile(join(root, '.claude', 'CLAUDE.md'), 'other notes');
+    await writeFile(join(root, '.github', 'workflows', 'ci.yml'), 'on: pull_request');
+    await rm(join(root, '.github'), { recursive: true });
+    expect(await digest(root)).toBe(first);
+    await writeFile(join(root, '.claude', 'settings.json'), '{"a":2}');
+    expect(await digest(root)).not.toBe(first);
+  });
+
+  test('a listed file under a linked folder is found, and the folder link is what is recorded', async () => {
+    const root = await clone();
+    const outside = await mkdtemp(join(tmpdir(), 'sbuild-editor-config-out-'));
+    dirs.push(outside);
+    await writeFile(join(outside, 'settings.json'), 'first');
+    await symlink(outside, join(root, '.claude'), 'junction');
+    const before = await digest(root);
+    await writeFile(join(outside, 'settings.json'), 'second');
+    expect(await digest(root)).toBe(before);
+    await unlink(join(root, '.claude'));
+    expect(await look(root)).toEqual({ present: false });
+  });
+
+  // A file system can take two spellings for one name that lower case does not make equal.
+  test('an entry that is there but is not in the listing counts as unknown content', async () => {
+    const root = await clone();
+    await mkdir(join(root, '.vscode'));
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(fsp.readdir).mockImplementation((async (p: string, o: never) =>
+      ((await actual.readdir(p, o)) as unknown as Array<{ name: string }>).filter((e) => e.name !== '.vscode')) as never);
+    try {
+      expect(await look(root)).toEqual({ present: true, digest: undefined });
+    } finally {
+      vi.mocked(fsp.readdir).mockImplementation(actual.readdir as never);
+    }
+  });
+
+  test('a read that never answers does not hold the look past its limit', async () => {
+    const root = await clone();
+    await mkdir(join(root, '.vscode'));
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const never = (() => new Promise(() => {})) as never;
+    vi.mocked(fsp.readdir).mockImplementation(never);
+    try {
+      expect(await lookForEditorConfig(root, { deadlineMs: 200 })).toEqual({ present: true, digest: undefined });
+      // Not even the names are known: nothing to say.
+      vi.mocked(fsp.lstat).mockImplementation(never);
+      expect(await lookForEditorConfig(root, { deadlineMs: 200 })).toEqual({ present: false });
+    } finally {
+      vi.mocked(fsp.readdir).mockImplementation(actual.readdir as never);
+      vi.mocked(fsp.lstat).mockImplementation(actual.lstat as never);
+    }
   });
 
   test('another case of the name counts where the file system folds case', async () => {
@@ -144,24 +216,32 @@ describe('lookForEditorConfig', () => {
   });
 });
 
-test('asks until this content was confirmed, and always when the content is not known', () => {
+test('asks until this content was confirmed, and once per editor start when the content is not known', () => {
   const D = (c: string) => c.repeat(64);
-  expect(asksAboutEditorConfig({ present: false }, undefined)).toBe(false);
-  expect(asksAboutEditorConfig({ present: true, digest: D('a') }, undefined)).toBe(true);
-  expect(asksAboutEditorConfig({ present: true, digest: D('a') }, D('a'))).toBe(false);
-  expect(asksAboutEditorConfig({ present: true, digest: D('b') }, D('a'))).toBe(true);
-  expect(asksAboutEditorConfig({ present: true, digest: undefined }, undefined)).toBe(true);
-  expect(asksAboutEditorConfig({ present: true, digest: undefined }, D('a'))).toBe(true);
-  for (const bad of [true, 1, null, {}]) expect(asksAboutEditorConfig({ present: true, digest: D('a') }, bad)).toBe(true);
+  const asks = (look: Parameters<typeof asksAboutEditorConfig>[0], seen: unknown, unreadRun?: unknown) =>
+    asksAboutEditorConfig(look, { seen, unreadRun, editorRun: '4321' });
+  expect(asks({ present: false }, undefined)).toBe(false);
+  expect(asks({ present: true, digest: D('a') }, undefined)).toBe(true);
+  expect(asks({ present: true, digest: D('a') }, D('a'))).toBe(false);
+  expect(asks({ present: true, digest: D('b') }, D('a'))).toBe(true);
+  for (const bad of [true, 1, null, {}]) expect(asks({ present: true, digest: D('a') }, bad)).toBe(true);
+  // What the user closed for unknown content says nothing about content that was read.
+  expect(asks({ present: true, digest: D('a') }, undefined, '4321')).toBe(true);
+
+  const unknown = { present: true, digest: undefined } as const;
+  expect(asks(unknown, undefined)).toBe(true);
+  expect(asks(unknown, D('a'))).toBe(true);
+  expect(asks(unknown, undefined, '4321')).toBe(false);
+  for (const other of ['1234', 4321, true, null, {}]) expect(asks(unknown, undefined, other)).toBe(true);
 });
 
 test('the notice is registered and names nothing from the clone', () => {
   expect(MESSAGE_IDS as readonly string[]).toContain('cloneEditorConfig');
   expect(BUTTONS.cloneEditorConfig).toEqual({ confirm: '확인함' });
   for (const text of [editorConfigText(true), editorConfigText(false)]) {
-    for (const name of [...EDITOR_CONFIG_ENTRIES, 'tasks.json', 'settings.json']) expect(text).not.toContain(name);
+    for (const name of [...EDITOR_CONFIG_ENTRIES, '.claude', '.github', 'tasks.json', 'settings.json']) expect(text).not.toContain(name);
   }
   // Only content that was read in full can be confirmed.
   expect(editorConfigText(true)).toContain('확인하면 내용이 바뀔 때 다시 알립니다.');
-  expect(editorConfigText(false)).toContain('열 때마다 알립니다');
+  expect(editorConfigText(false)).toContain('편집기를 다시 시작한 뒤에 다시 알립니다');
 });

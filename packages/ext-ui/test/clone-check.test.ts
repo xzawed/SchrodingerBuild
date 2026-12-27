@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { encryptName } from '@sbuild/crypto';
-import { ENCRYPTED_NAME, endTrust, foreignAtStartText, keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from '../src/clone-check.js';
+import { ENCRYPTED_NAME, endTrust, foreignAtStartText, keptBaseline, newForeignCount, recordedStart, scanClone, startBaseline, type CloneScan } from '../src/clone-check.js';
 import { BUTTONS } from '../src/prompt-ids.js';
 
 // Only `readdir` is replaced, and only by the test that makes one folder unlistable.
@@ -228,6 +228,18 @@ test('a plaintext file that came between two sessions is counted at the next sta
   expect(start).toEqual({ baseline: foreign(fresh), newSincePrevious: 2 });
 });
 
+test('recordedStart says whether the entries that are new become part of the stored baseline', () => {
+  const both = [D('a'), D('b')];
+  expect(recordedStart({ baseline: both, newSincePrevious: 1 }, undefined)).toEqual({ baseline: both, warning: { count: 1, baseline: 'adopted' } });
+  expect(recordedStart({ baseline: [D('a')], newSincePrevious: 1 }, [D('a')])).toEqual({ baseline: [D('a')], warning: { count: 1, baseline: 'kept' } });
+  expect(recordedStart({ baseline: 'unknown', newSincePrevious: 2 }, 'unknown')).toEqual({ baseline: 'unknown', warning: { count: 2, baseline: 'kept' } });
+  for (const newSincePrevious of [0, undefined]) expect(recordedStart({ baseline: both, newSincePrevious }, undefined)).toEqual({ baseline: both });
+  // Too many entries to keep: the baseline is unknown, so the end check asks about them.
+  const many = Array.from({ length: 1001 }, (_, i) => i.toString(16).padStart(64, '0'));
+  expect(recordedStart({ baseline: many, newSincePrevious: 1001 }, undefined)).toEqual({ baseline: 'unknown', warning: { count: 1001, baseline: 'kept' } });
+  expect(recordedStart({ baseline: many.slice(1), newSincePrevious: 1 }, undefined).warning).toEqual({ count: 1, baseline: 'adopted' });
+});
+
 test('the start warning says whether the end check will ask again', () => {
   expect(foreignAtStartText(3, 'kept')).toBe(
     '저장소 폴더에 마지막 확인 뒤 암호문이 아닌 항목이 3개 새로 생기거나 바뀌어 있습니다. 직접 만든 것이 아니면 확인하세요. 이 세션이 끝날 때 다시 묻습니다.',
@@ -238,17 +250,25 @@ test('the start warning says whether the end check will ask again', () => {
   expect(adopted).toContain('다음에는 알리지 않습니다');
 });
 
-test('scanClone looks only at the chosen root entries, and at everything below them', async () => {
+test('scanClone counts only the chosen entries, and everything below them', async () => {
   const root = await clone();
   const { dir } = await cipherTree(root);
   await writeFile(join(root, 'notes.txt'), 'plain');
   await mkdir(join(root, dir, '.vscode'));
   await mkdir(join(root, '.vscode', 'a'.repeat(28)), { recursive: true });
   await writeFile(join(root, '.vscode', 'a'.repeat(28), 'b'.repeat(28)), 'x');
-  const only = await scanClone(root, { deadlineMs: 30_000, rootEntry: (name) => name === '.vscode' });
+  const only = await scanClone(root, { deadlineMs: 30_000, pick: (rel) => (rel === '.vscode' || rel.startsWith('.vscode/') ? 'count' : 'skip') });
   expect(foreign(only)).toHaveLength(3);
   expect(foreign(await scan(root))).toEqual(expect.arrayContaining(foreign(only)));
   expect(foreign(await scan(root))).toHaveLength(5);
+
+  // A folder that is only passed through is not counted itself.
+  const below = await scanClone(root, {
+    deadlineMs: 30_000,
+    pick: (rel) => (rel === '.vscode' ? 'enter' : rel.startsWith('.vscode/') ? 'count' : 'skip'),
+  });
+  expect(foreign(below)).toHaveLength(2);
+  expect(foreign(only)).toEqual(expect.arrayContaining(foreign(below)));
 });
 
 test('endTrust trusts the clone only after a clean check or an explicit open with a complete scan', () => {

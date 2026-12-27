@@ -68,11 +68,11 @@ async function contentHash(path: string, kind: 'file' | 'link' | 'dir' | 'other'
  * Walks the clone without following links. Every folder is entered, so a change inside a foreign folder that was
  * already there (a host-made `.vscode`) is seen. A folder below the root that cannot be listed makes the scan
  * `incomplete`: its contents could hide anything. Throws only when the clone root itself cannot be listed.
- * `rootEntry` limits the walk to the root entries it accepts, each with everything below it.
+ * `pick` limits the walk by path: `enter` walks a folder without counting it, `skip` leaves the entry out.
  */
 export async function scanClone(
   root: string,
-  opts: { deadlineMs: number; now?: () => number; rootEntry?: (name: string) => boolean },
+  opts: { deadlineMs: number; now?: () => number; pick?: (rel: string) => 'count' | 'enter' | 'skip' },
 ): Promise<CloneScan> {
   const now = opts.now ?? Date.now;
   const deadline = now() + opts.deadlineMs;
@@ -93,13 +93,16 @@ export async function scanClone(
     }
     for (const entry of entries) {
       if (now() > deadline) return { kind: 'timeout' };
-      if (dir.rel === '' && (entry.name === '.git' || opts.rootEntry?.(entry.name) === false)) continue;
+      if (dir.rel === '' && entry.name === '.git') continue;
       const rel = dir.rel === '' ? entry.name : `${dir.rel}/${entry.name}`;
+      const picked = opts.pick?.(rel) ?? 'count';
+      if (picked === 'skip') continue;
       const abs = join(dir.abs, entry.name);
       const kind = entry.isDirectory() ? 'dir' : entry.isFile() ? 'file' : entry.isSymbolicLink() ? 'link' : 'other';
       const nameOk = ENCRYPTED_NAME.test(entry.name) || (kind === 'file' && entry.name.startsWith(TEMP_PREFIX));
       const foreign = dir.foreignDir || (kind !== 'dir' && kind !== 'file') || !nameOk;
-      if (foreign) {
+      // A link is not entered, so one in place of a folder to enter is recorded itself.
+      if (foreign && (picked === 'count' || kind !== 'dir')) {
         let content: string;
         try {
           content = await contentHash(abs, kind, pastDeadline);
@@ -159,6 +162,19 @@ export function keptBaseline(
   // A fresh scan that did not complete would replace a precise baseline with 'unknown': keep the stored one.
   if (stored.trusted && leftover.removed === 0 && leftover.gone && scan?.kind === 'ok') return undefined;
   return stored.baseline;
+}
+
+/**
+ * What a start stores of `startBaseline`'s answer, and the warning that is due. `kept` is `keptBaseline`'s answer. A
+ * baseline with too many entries is not kept, so nothing is adopted: the end check then asks about every entry.
+ */
+export function recordedStart(
+  start: { baseline: string[] | 'unknown'; newSincePrevious: number | undefined },
+  kept: readonly string[] | 'unknown' | undefined,
+): { baseline: string[] | 'unknown'; warning?: { count: number; baseline: 'kept' | 'adopted' } } {
+  const baseline = Array.isArray(start.baseline) && start.baseline.length > MAX_CLONE_BASELINE ? 'unknown' : start.baseline;
+  if (start.newSincePrevious === undefined || start.newSincePrevious === 0) return { baseline };
+  return { baseline, warning: { count: start.newSincePrevious, baseline: kept === undefined && baseline !== 'unknown' ? 'adopted' : 'kept' } };
 }
 
 /**

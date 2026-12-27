@@ -3,6 +3,7 @@ import {
   cloneTrustFor,
   cloneTrustKey,
   editorConfigSeenKey,
+  editorConfigUnreadKey,
   folderTrustedNoticeKey,
   noticeShownKey,
   parseActiveRecord,
@@ -25,6 +26,13 @@ test('parseActiveRecord keeps importPending only when it is exactly true', () =>
     expect(parseActiveRecord({ ...RECORD, importPending: other })).toEqual(RECORD);
   }
   expect(parseActiveRecord({ ...RECORD, importPath: 'D:\\old\\app' })).toEqual(RECORD);
+});
+
+test('parseActiveRecord keeps the number of adopted foreign entries only as a positive count', () => {
+  expect(parseActiveRecord({ ...RECORD, foreignAdopted: 3 })).toEqual({ ...RECORD, foreignAdopted: 3 });
+  for (const other of [0, -1, 1.5, NaN, '3', true, null, ['a']]) {
+    expect(parseActiveRecord({ ...RECORD, foreignAdopted: other })).toEqual(RECORD);
+  }
 });
 
 test('parseActiveRecord rejects a record without its fields', () => {
@@ -76,4 +84,5 @@ test('the workspace trust and editor configuration records: one per profile, or 
   expect(workspaceTrustAskedKey).toBe('sbuild.workspaceTrustAsked');
   expect(folderTrustedNoticeKey('C:\\src\\A\\')).toBe('sbuild.folderTrusted/c:/src/a');
   expect(editorConfigSeenKey('C:\\src\\A\\')).toBe('sbuild.editorConfigSeen/c:/src/a');
+  expect(editorConfigUnreadKey('C:\\src\\A\\')).toBe('sbuild.editorConfigUnread/c:/src/a');
 });

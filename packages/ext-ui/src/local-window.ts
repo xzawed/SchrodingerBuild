@@ -90,9 +90,9 @@ import {
   detachedKey,
   detectNoticeKey,
   editorConfigSeenKey,
+  editorConfigUnreadKey,
   folderTrustedNoticeKey,
   installAttemptsKey,
-  MAX_CLONE_BASELINE,
   cloneTrustFor,
   cloneTrustKey,
   parseCloneTrust,
@@ -103,7 +103,7 @@ import {
   workspaceTrustAskedKey,
   type ActiveRecord,
 } from './state-keys.js';
-import { foreignAtStartText, keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from './clone-check.js';
+import { foreignAtStartText, keptBaseline, newForeignCount, recordedStart, scanClone, startBaseline, type CloneScan } from './clone-check.js';
 import { EDITOR_CONFIG_LOOK_TIMEOUT_MS, asksAboutEditorConfig, editorConfigText, lookForEditorConfig } from './editor-config-check.js';
 import { CLONE_SCAN_START_TIMEOUT_MS, END_HOST_CLEANUP_TIMEOUT_MS } from './end-rules.js';
 import { devImagePickItems } from './languages.js';
@@ -348,13 +348,16 @@ async function enableWorkspaceTrust(ctx: UiContext): Promise<void> {
   }
 }
 
+/** The editor start this window belongs to (`trustNotice`). */
+const currentEditorRun = () => String(process.ppid);
+
 /**
  * Shows the workspace trust notice that is due for this protected clone, if any (workspace-trust.ts), and returns its
  * record, for the caller to write with its own (state-batch.ts). Not modal, and nothing waits for the answer.
  */
 function showTrustNotice(ctx: UiContext, root: string, trusted: boolean): Array<readonly [string, unknown]> {
   const state = ctx.ext.globalState;
-  const editorRun = String(process.ppid);
+  const editorRun = currentEditorRun();
   const notice = trustNotice({
     setting: vscode.workspace.getConfiguration().get<unknown>(TRUST_SETTING),
     trusted,
@@ -386,15 +389,22 @@ function offerWorkspaceTrust(ctx: UiContext, root: string): void {
 
 /** Fixed text, no name from the clone. The user's confirmation covers this content only (editor-config-check.ts). */
 async function warnEditorConfig(ctx: UiContext, root: string): Promise<void> {
+  const state = ctx.ext.globalState;
   const key = editorConfigSeenKey(root);
+  const unreadKey = editorConfigUnreadKey(root);
+  const editorRun = currentEditorRun();
   const look = await lookForEditorConfig(root, { deadlineMs: EDITOR_CONFIG_LOOK_TIMEOUT_MS });
-  if (!look.present || !asksAboutEditorConfig(look, ctx.ext.globalState.get(key))) return;
+  if (!look.present || !asksAboutEditorConfig(look, { seen: state.get(key), unreadRun: state.get(unreadKey), editorRun })) return;
   const { digest } = look;
   ctx.log(`editor configuration in the clone root: ${digest === undefined ? 'could not be read in full' : 'not confirmed'}`);
+  if (digest === undefined) {
+    // Nothing to confirm, so no button: closing it is remembered for this editor start.
+    await warn(ctx, 'cloneEditorConfig', editorConfigText(false));
+    await state.update(unreadKey, editorRun);
+    return;
+  }
   const { confirm } = BUTTONS.cloneEditorConfig;
-  // Without a digest there is nothing to remember, so no button either.
-  const answer = warn(ctx, 'cloneEditorConfig', editorConfigText(digest !== undefined), ...(digest === undefined ? [] : [confirm]));
-  onChoice(answer, confirm, () => ctx.ext.globalState.update(key, digest));
+  onChoice(warn(ctx, 'cloneEditorConfig', editorConfigText(true), confirm), confirm, () => state.update(key, digest));
 }
 
 async function showDetectNotice(ctx: UiContext, root: string): Promise<boolean> {
@@ -890,6 +900,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
 
   // M3-B design 5.12: foreign entries in the clone before the container runs, as hashes (never names).
   let cloneBaseline: string[] | 'unknown' = 'unknown';
+  let foreignAdopted: number | undefined;
   // A stop of the target's image goes on from step 7 without the target, with its button (M13 design 5.3 step 7).
   for (;;) {
     const projectConfig = start.config;
@@ -1083,12 +1094,13 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           ctx.log(`clone baseline scan failed: ${safeErrorName(err)}`);
         }
         const kept = keptBaseline(stored, leftover, base);
-        const start = startBaseline(kept, base, leftover, stored);
-        cloneBaseline = Array.isArray(start.baseline) && start.baseline.length > MAX_CLONE_BASELINE ? 'unknown' : start.baseline;
-        // Before the baseline is stored: one taken from this scan makes the entries known. An unknown one does not, so
-        // the end check asks about them, as with a kept one.
-        if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) {
-          warnForeignAtStart(ctx, start.newSincePrevious, kept === undefined && cloneBaseline !== 'unknown' ? 'adopted' : 'kept');
+        const { baseline, warning } = recordedStart(startBaseline(kept, base, leftover, stored), kept);
+        cloneBaseline = baseline;
+        // Before the baseline is stored: one taken from this scan makes the entries known.
+        if (warning !== undefined) {
+          warnForeignAtStart(ctx, warning.count, warning.baseline);
+          // This window is replaced within seconds, and nothing asks about these entries again.
+          if (warning.baseline === 'adopted') foreignAdopted = warning.count;
         }
         // Untrusted until this session's end check passes: a crash leaves it so for the next start.
         await ctx.ext.globalState.update(cloneTrustKey(cloneId), { baseline: cloneBaseline, trusted: false, clonePath: root } satisfies CloneTrust);
@@ -1164,6 +1176,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
     server,
     ...(opts.importPath !== undefined ? { importPending: true as const } : {}),
     cloneBaseline,
+    ...(foreignAdopted !== undefined ? { foreignAdopted } : {}),
   };
   await updateTogether(ctx.ext.globalState, startStateWrites(name, record));
   ctx.log(`container ${name} started; switching the window`);

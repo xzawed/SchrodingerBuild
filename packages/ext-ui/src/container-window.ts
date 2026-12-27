@@ -42,7 +42,7 @@ import {
 } from './container.js';
 import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps } from './bundle-cli.js';
 import { containerLang, containerLogs, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
-import { scanClone } from './clone-check.js';
+import { foreignAtStartText, scanClone } from './clone-check.js';
 import {
   RUST_DEBUG_NOTICE_TEXT,
   adapterState,
@@ -570,6 +570,11 @@ export class ContainerWindow {
         void this.end('port_exposed');
       }
     });
+    if (record.foreignAdopted !== undefined) {
+      // The local window said so just before it was replaced (local-window.ts). Again when this window loads anew.
+      const text = `SchrodingerBuild: ${foreignAtStartText(record.foreignAdopted, 'adopted')}`;
+      void ctx.prompts.message('cloneForeignEntriesAtStart', 'warn', text, undefined);
+    }
     // From here on, also while the setup below waits on the editor.
     this.startContainerCheck();
     this.startSessionScan();
