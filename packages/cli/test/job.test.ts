@@ -138,6 +138,27 @@ test('a second Ctrl+C does not wait for the helper image build to end', async ()
   }
 });
 
+test('keys that arrive after the job stopped are zeroed, for build, test and run', async () => {
+  const { keys, commands } = await threeCommands();
+  for (const [name, command] of commands) {
+    const h = await harness(keys, tempDir);
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    h.server.onCall = (call) => (call.endsWith('/redeem') ? held : undefined);
+    const result = command(h.deps);
+    await until(() => expect(h.server.calls.at(-1), name).toMatch(/\/redeem$/));
+
+    h.interrupt();
+    // The command does not wait for the reply.
+    expect(await result, name).toBe(EXIT.INTERRUPTED);
+    expect(h.server.handedOut, name).toHaveLength(0);
+    answer();
+
+    await until(() => expect(h.server.handedOut.length, name).toBeGreaterThan(0));
+    await until(() => expect(h.server.handedOut.every((b) => b.every((x) => x === 0)), name).toBe(true));
+  }
+});
+
 test("a volume is labelled with the time it is made, so another CLI's sweep leaves it alone after a slow login", async () => {
   const { keys } = await makeClone(tempDir);
   const h = await harness(keys, tempDir);

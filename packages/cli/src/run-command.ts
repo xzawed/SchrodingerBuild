@@ -1,10 +1,10 @@
 import { open, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { BUNDLE_HEADER_LENGTH, parseBundleHeader } from '@sbuild/crypto';
-import { type KeyVersion, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
+import { type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { isCommandArg, isEnvKey, isEnvValue, isMountPath, LIMITS } from '@sbuild/targets';
 import { UsageError, type CredentialSource } from './args.js';
-import { assertBinds, failure, loginForJob, reportFailure } from './build-command.js';
+import { assertBinds, failure, loginForJob, redeemKeys, reportFailure } from './build-command.js';
 import { sweep } from './cleanup.js';
 import { readCredentialFile, readCredentialStdin } from './credential.js';
 import { appMountPaths, appRunArgs, DEFAULT_PORT_BIND, helperRunArgs, type GuardMount } from './docker-args.js';
@@ -164,24 +164,10 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
   }
 }
 
-/** The artifact keys. Ones that arrive after the job stopped are zeroed: nothing will use them. */
-async function redeemKeys(job: Job, access: RunAccess, projectId: string): Promise<KeyVersion[]> {
-  const redeeming = access.artifactKeys(projectId, job.signal);
-  try {
-    return await job.until(redeeming);
-  } catch (err) {
-    void redeeming.then(
-      (keys) => keys.forEach((k) => k.key.fill(0)),
-      () => undefined,
-    );
-    throw err;
-  }
-}
-
 async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAccess, ctx: RunContext, ended: (code: number) => number): Promise<number> {
   const keyBuffers: Buffer[] = [];
   try {
-    const artifactKeys = await redeemKeys(job, access, ctx.projectId);
+    const artifactKeys = await redeemKeys(job, access.artifactKeys(ctx.projectId, job.signal), (keys) => keys.map((k) => k.key));
     keyBuffers.push(...artifactKeys.map((k) => k.key));
 
     const volume = await job.createVolume('run', ctx.volumeBytes);

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { parseTargets, selectTarget, targetFilePath } from '@sbuild/targets';
 import { UsageError } from './args.js';
-import { assertBinds, failure, HELPER_SETTLE_MS, loginForJob, redeemedKeys, utcStamp } from './build-command.js';
+import { assertBinds, failure, HELPER_SETTLE_MS, loginForJob, redeemedKeys, redeemKeys, utcStamp } from './build-command.js';
 import { sweep } from './cleanup.js';
 import { buildMountPaths, buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
 import { HelperError } from './helper/errors.js';
@@ -134,7 +134,7 @@ async function runTest(
   try {
     // The same token purpose as a build: the source needs the DEKs and the name key (design 5.3 step 3, L4).
     const issued = await job.until(ctx.client.issueBuildToken(session.accessToken, ctx.projectId, 'build'));
-    const redeemed = await job.until(ctx.client.redeemBuildToken(issued.token));
+    const redeemed = await redeemKeys(job, ctx.client.redeemBuildToken(issued.token), redeemedKeys);
     keyBuffers.push(...redeemedKeys(redeemed));
     if (redeemed.purpose !== 'build') throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
     const getKey = (projectId: string, version: number) =>

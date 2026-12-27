@@ -33,6 +33,19 @@ export function redeemedKeys(r: Awaited<ReturnType<ServerClient['redeemBuildToke
   return r.purpose === 'build' ? [r.nameKey, ...r.keys.map((k) => k.key)] : r.artifactKeys.map((k) => k.key);
 }
 
+/** The keys of a job. Ones that arrive after the job stopped are zeroed: nothing will use them. */
+export async function redeemKeys<T>(job: Job, redeeming: Promise<T>, keysOf: (reply: T) => Buffer[]): Promise<T> {
+  try {
+    return await job.until(redeeming);
+  } catch (err) {
+    void redeeming.then(
+      (reply) => keysOf(reply).forEach((k) => k.fill(0)),
+      () => undefined,
+    );
+    throw err;
+  }
+}
+
 /** How long the helper may take to exit after `sealed` (or, for a test, after `exported`). */
 export const HELPER_SETTLE_MS = 5_000;
 
@@ -147,7 +160,7 @@ async function runBuild(
   const keyBuffers: Buffer[] = [];
   try {
     const issued = await job.until(ctx.client.issueBuildToken(session.accessToken, ctx.projectId, 'build'));
-    const redeemed = await job.until(ctx.client.redeemBuildToken(issued.token));
+    const redeemed = await redeemKeys(job, ctx.client.redeemBuildToken(issued.token), redeemedKeys);
     // Every key the reply carried is zeroed in finally, whatever the purpose turned out to be.
     keyBuffers.push(...redeemedKeys(redeemed));
     if (redeemed.purpose !== 'build') throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
