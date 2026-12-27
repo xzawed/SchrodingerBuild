@@ -109,7 +109,7 @@ export class LockoutService {
 
   // Resets lock, window and counters whether or not the account is locked (spec §7); returns
   // whether it was locked. Unused unlock links die with the lock (users row first, then links).
-  async unlock(c: pg.PoolClient, userId: string, via: 'admin', actor: AuditActor & { userId: string }): Promise<boolean> {
+  async unlock(c: pg.PoolClient, userId: string, via: 'admin' | 'bootstrap', actor: AuditActor): Promise<boolean> {
     const { rows } = await c.query<{ was_locked: boolean }>(
       `WITH cur AS (
          SELECT id, locked_at IS NOT NULL AS was_locked FROM users

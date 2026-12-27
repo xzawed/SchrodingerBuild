@@ -346,10 +346,10 @@ pnpm test
 4. 다른 터미널에서 첫 관리자 계정을 만듭니다.
 
    ```sh
-   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password="<12자 이상>"
+   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com
    ```
 
-   값은 옵션 뒤에 `=`로 붙여 씁니다. `-`로 시작하는 비밀번호는 이 형태로만 받습니다.
+   비밀번호(12자 이상)를 두 번 묻고, 입력하는 글자는 화면에 보이지 않습니다. 스크립트에서는 비밀번호를 파이프로 넘기고 `--password-stdin`을 붙이세요. 명령 인자로는 받지 않습니다. 그다음 `otpauth://` 주소를 한 번만 출력하므로, 그 자리에서 OTP 앱에 등록하세요.
 
 5. `curl http://localhost:8080/healthz`가 `{"ok":true}`를 반환하면 서버가 정상적으로 실행 중입니다.
 
@@ -369,6 +369,8 @@ flowchart LR
 
 > [!WARNING]
 > 루트 키와 데이터베이스는 **각각 따로**, 안전하게 백업하세요. 데이터베이스에는 키가 래핑된 상태로만 저장되며, 이를 풀 수 있는 것은 루트 키뿐입니다. 둘 중 하나라도 백업 없이 잃으면 암호화된 코드는 복구할 수 없습니다.
+
+관리자는 두 명을 두세요. 한 명이 비밀번호나 OTP 기기를 잃어도 다른 관리자가 관리자 API로 되살릴 수 있습니다. 한 명뿐이면 서버 셸에서 명령을 실행해야 다시 들어갈 수 있습니다([account-recovery.md](docs/operations/account-recovery.md)).
 
 운영 절차(계정 복구, 퇴사자 처리, 서버에서 봉인 파일 실행, 오프라인 미러)는 [docs/operations/](docs/operations/)에 있습니다.
 

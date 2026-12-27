@@ -205,7 +205,7 @@ M1 서버의 비어 있는 부분 두 가지를 채운다. 둘 다 인터넷에 
 - **응답 헤더:** 링크를 돌려주는 응답에는 `Cache-Control: no-store`를 붙인다.
 - **다시 활성화한 계정 [설계자 판단]:** 비활성화해도 멤버십은 남아 있다. 그래서 다시 활성화하면 그 사람은 현재 키에 다시 접근할 수 있다(비활성화 때 교체된 새 키 포함). 의도된 동작이며, 원하지 않으면 관리자가 먼저 멤버에서 제거한다. 다시 활성화한다고 비밀번호나 OTP가 초기화되지는 않는다. 필요하면 관리자가 따로 초기화한다.
 - **자기 자신 대상:** 관리자가 자기 OTP나 비밀번호를 초기화하는 것은 허용한다. 자기 비활성화 금지는 M1 그대로 유지한다.
-- **부트스트랩:** `bootstrap create-admin`은 그대로 둔다. 첫 관리자는 링크를 공유해 줄 관리자가 없으므로, 셸에서 `otpauth://`를 바로 받는다.
+- **부트스트랩:** `bootstrap create-admin`은 그대로 둔다. 첫 관리자는 링크를 공유해 줄 관리자가 없으므로, 셸에서 `otpauth://`를 바로 받는다. **[M16 구현, 2026-12-27]** 로그인할 수 있는 관리자가 없을 때 쓰는 `reset-admin`과 `unlock`을 더했고, 비밀번호는 명령 인자로 받지 않는다([M16 설계](2026-12-27-m16-server-hardening-design.md) 7장).
 
 ## 8. 공개 링크 엔드포인트 **[설계자 판단, 경로는 구현자 재량]**
 
@@ -224,7 +224,7 @@ M1 서버의 비어 있는 부분 두 가지를 채운다. 둘 다 인터넷에 
 - `link.use` `{purpose}`: 흐름 완료
 - `link.invalidate` `{purpose, reason: attempts|superseded|disabled}`
 - `account.lock` `{kind: password|totp, failedCount}`: 닿은 기준과 그 횟수. 둘 다 닿았으면 `totp`
-- `account.unlock` `{via: email|admin}`
+- `account.unlock` `{via: email|admin|bootstrap}`: `bootstrap`은 서버 셸의 명령이다(M16)
 - `account.relock` `{reason: window_expired|failures}`: 해제 창 만료는 스케줄러가 1분마다 검사해 기록한다
 - `user.enable`, `credential.reset` `{targetUserId, kind: totp|password|all}`
 - `mail.send` `{purpose, targetUserId}`, 결과는 ok/error
