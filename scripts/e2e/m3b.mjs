@@ -32,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { LANGUAGES } from '../lib/languages.mjs';
 import { agentHostVerdict, endWatchShortfalls } from './m3b-log.mjs';
+import { processRoots } from './m3b-procs.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
@@ -622,19 +623,19 @@ async function agentHostWatch(o) {
 /** Editor processes whose command line holds this profile's user data folder. Command lines are never printed. */
 async function editorProcesses(ud) {
   const script =
-    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter \"Name='Cursor.exe' OR Name='Code.exe'\" | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; ppid = $_.ParentProcessId; cmd = $_.CommandLine } } | ConvertTo-Json -Compress";
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter \"Name='Cursor.exe' OR Name='Code.exe'\" | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; ppid = $_.ParentProcessId; startedMs = [DateTimeOffset]::new($_.CreationDate).ToUnixTimeMilliseconds(); cmd = $_.CommandLine } } | ConvertTo-Json -Compress";
   const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   if (stdout.trim() === '') return [];
   const parsed = JSON.parse(stdout);
   const list = Array.isArray(parsed) ? parsed : [parsed];
   const needle = ud.toLowerCase();
-  return list.filter((x) => typeof x.cmd === 'string' && x.cmd.toLowerCase().includes(needle)).map((x) => ({ pid: x.pid, ppid: x.ppid }));
+  return list.filter((x) => typeof x.cmd === 'string' && x.cmd.toLowerCase().includes(needle)).map((x) => ({ pid: x.pid, ppid: x.ppid, startedMs: x.startedMs }));
 }
 
 async function killEditor(o) {
   const p = profile(o.profile);
   const procs = await editorProcesses(p.ud);
-  const roots = procs.filter((x) => !procs.some((y) => y.pid === x.ppid));
+  const roots = processRoots(procs);
   for (const r of roots) await run('taskkill.exe', ['/PID', String(r.pid), '/T', '/F'], { windowsHide: true }).catch(() => undefined);
   say(`killed ${roots.length} editor process tree(s) of ${p.name}`);
   return roots.length;
@@ -655,7 +656,16 @@ async function closeEditor(o) {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline && (await editorProcesses(p.ud)).length > 0) await sleep(2_000);
   const left = (await editorProcesses(p.ud)).length;
-  if (left > 0) await killEditor(o);
+  if (left > 0) {
+    await killEditor(o);
+    await sleep(1_000);
+    const alive = (await editorProcesses(p.ud)).length;
+    if (alive > 0) {
+      say(`${alive} process(es) of ${p.name} are still running`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   say(`closed the editor of ${p.name}${left > 0 ? ` (killed ${left} process(es) left after 60 s)` : ''}`);
 }
 
