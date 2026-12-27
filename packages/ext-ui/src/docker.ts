@@ -1,6 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { win32 } from 'node:path';
 import { ALIVE_FILE, isImageRef, type BuiltinDevImage, type DevCacheName } from '@sbuild/ext-protocol';
+import { programPath } from '@sbuild/host-tools';
 import { envImageTag } from '@sbuild/targets';
 import { isMountPath } from '@sbuild/targets/rules';
 import {
@@ -29,9 +30,9 @@ import {
   type ProbeResult,
 } from './target-image.js';
 
-// Every call is `execFile('docker', [...])`: an argument array, never a shell string. The only
-// shell is `/bin/sh -c` inside the container, with a fixed script and the data on stdin. Every `docker exec` carries
-// FIXED_EXEC_ENV (M13 design 5.6).
+// Every call is `execFile` (`spawn` in `dockerQuiet`) of the docker that `programPath` finds in PATH, with an argument
+// array, never a shell string. The only shell is `/bin/sh -c` inside the container, with a fixed script and the data
+// on stdin. Every `docker exec` carries FIXED_EXEC_ENV (M13 design 5.6).
 
 export interface DockerResult {
   /** Exit code; -1 when docker could not be started or was killed. */
@@ -50,9 +51,11 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 const QUICK_TIMEOUT_MS = 30_000;
 
 export function docker(args: string[], opts: DockerOptions = {}): Promise<DockerResult> {
+  const file = programPath('docker');
+  if (file === undefined) return Promise.resolve({ code: -1, stdout: '', stderr: '' });
   return new Promise((resolve) => {
     const child = execFile(
-      'docker',
+      file,
       args,
       { encoding: 'utf8', maxBuffer: MAX_BUFFER, windowsHide: true, timeout: opts.timeoutMs ?? 0 },
       (err, stdout, stderr) => {
@@ -286,7 +289,8 @@ export function containerLogs(name: string, since?: string): Promise<DockerResul
  * The exit code; -1 when docker could not start, ran past `timeoutMs` or was stopped through `signal`.
  */
 export function dockerQuiet(args: string[], opts: QuietOptions): Promise<number> {
-  return runQuiet('docker', args, opts);
+  const file = programPath('docker');
+  return file === undefined ? Promise.resolve(-1) : runQuiet(file, args, opts);
 }
 
 export interface QuietOptions {
