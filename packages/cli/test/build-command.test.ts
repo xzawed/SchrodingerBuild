@@ -6,9 +6,10 @@ import { buildCommand, EXIT } from '../src/build-command.js';
 import { watchOutput } from '../src/job.js';
 import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
 import { PromptCancelled } from '../src/session.js';
-import { answers, BUILD_DOCKERFILE, CONFIG, countingPrompter, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE, SECCOMP_PROFILE } from './command-fixtures.js';
+import { answers, BUILD_DOCKERFILE, CONFIG, countingPrompter, everyKey, everyText, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE, SECCOMP_PROFILE } from './command-fixtures.js';
 import type { ContainerContext } from './fake-docker.js';
 import { PROJECT, openBundle, until, useTempDirs } from './helper-fixtures.js';
+import { findSecrets } from './secret-search.js';
 
 const tempDir = useTempDirs();
 const zero = (b: Uint8Array) => b.every((x) => x === 0);
@@ -63,6 +64,14 @@ describe('sbuild build', () => {
     const { h, run } = await setup();
     expect(await run()).toBe(EXIT.OK);
     for (const kind of ['helper', 'build']) expect(h.docker.spawnArgs.get(kind), kind).toContain(`seccomp=${SECCOMP_PROFILE}`);
+  });
+
+  test('the keys go to the helper as bytes of its key frame and nowhere else', async () => {
+    const { keys, h, run } = await setup();
+
+    expect(await run()).toBe(EXIT.OK);
+
+    expect(findSecrets(everyKey(keys), everyText(h))).toEqual(['helper stdin: bytes']);
   });
 
   test('zeroes the frame buffer and its key copies once the frame write completes', async () => {

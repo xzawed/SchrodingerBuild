@@ -7,9 +7,11 @@ import { ImageError } from './images.js';
 import { AppNotStarted, DockerFailed } from './job.js';
 import { PromptCancelled } from './session.js';
 import { RepoError } from './repo.js';
+import { UnnamedFileError } from './unnamed-file.js';
 
 // What the CLI says on screen (design 5.10): fixed text, counts, codes, the paths and target names the
-// user gave, the bundle path. Never a source file name, a config value, a key, a token or an email.
+// user gave, the bundle path, and when and from which commit a bundle was made (bundle-info.ts).
+// Never a source file name, a config value, a key, a token or an email.
 // Errors are rendered from their codes, never from their messages (AGENTS.md).
 
 const REPO: Record<RepoError['code'], string> = {
@@ -92,6 +94,11 @@ export function credentialExpires(days: number): string {
   return `배포 자격 증명이 ${days}일 안에 만료됩니다. 새로 만들어 바꾸세요.`;
 }
 
+/** The server no longer seals with the bundle's key version; it still opens. */
+export function keyVersionRotated(): string {
+  return '이 봉인 파일의 키 판은 교체된 옛 판입니다. 다시 빌드하면 새 판으로 봉인합니다.';
+}
+
 /** With a deploy credential the CLI's own exit code no longer says what the app's was. */
 export function appExited(code: number): string {
   return `앱이 끝났습니다(종료 코드 ${code}).`;
@@ -110,13 +117,19 @@ const REPORT_WORDING: Partial<Record<HelperErrorCode, string>> = {
   WRITE_FAILED: '리포트 폴더에 쓰지 못했습니다',
 };
 
+/** The counts of a helper event. What a container says is checked before it reaches the screen. */
+export function filesAndBytes(event: { files?: unknown; bytes?: unknown }): string {
+  const count = (v: unknown) => (Number.isSafeInteger(v) && (v as number) >= 0 ? String(v) : '?');
+  return `파일 ${count(event.files)}개, ${count(event.bytes)}바이트`;
+}
+
 /**
  * A helper `error` event: its code and a count or a pattern index. `list` names the setting the
  * index points into: `artifacts` for a build, `reports` for a test.
  */
 export function helperFailed(code: string, detail: { failed?: number; pattern?: number }, list: 'artifacts' | 'reports' = 'artifacts'): string {
   const known = code as HelperErrorCode;
-  const text = (list === 'reports' ? REPORT_WORDING[known] : undefined) ?? HELPER[known] ?? `도우미 오류(${code})`;
+  const text = (list === 'reports' ? REPORT_WORDING[known] : undefined) ?? (Object.hasOwn(HELPER, code) ? HELPER[known] : '도우미 오류');
   if (code === 'DECRYPT_FAILED' && detail.failed !== undefined) return `${text}: ${detail.failed}개`;
   if (detail.pattern !== undefined) return `${text}: ${list}[${detail.pattern}]`;
   return text;
@@ -133,6 +146,7 @@ export function describeError(err: unknown): string {
   if (err instanceof ImageError) return IMAGE[err.code];
   if (err instanceof HelperError) return helperFailed(err.code, err.detail);
   if (err instanceof DockerUnavailableError) return 'docker 명령을 실행하지 못했습니다. Docker가 설치되어 있고 실행 중인지 확인하세요';
+  if (err instanceof UnnamedFileError) return '앱의 환경 변수를 docker에 넘길 파일을 만들지 못했습니다. /dev/shm이나 임시 폴더에 쓸 수 있는지 확인하세요';
   if (err instanceof DockerFailed) return 'docker가 tmpfs 볼륨을 만들지 못했습니다';
   if (err instanceof AppNotStarted) return '앱 컨테이너가 60초 안에 시작하지 않았습니다. 볼륨을 넘기지 않고 멈춥니다';
   if (err instanceof PromptCancelled) return '중단했습니다';

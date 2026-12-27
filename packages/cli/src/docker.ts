@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
+import { closeSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { PassThrough, Readable } from 'node:stream';
 import { programPath, workFolders } from '@sbuild/host-tools';
+import { openUnnamed } from './unnamed-file.js';
 
 export interface DockerProcess {
   stdin: NodeJS.WritableStream;
@@ -17,8 +19,11 @@ export interface DockerPort {
    * given: it then gets both streams as they arrive, so a long docker build shows its progress.
    */
   run(args: string[], input?: string | Buffer, screen?: NodeJS.WritableStream): Promise<{ code: number; stdout: string; stderr: string }>;
-  /** A long-running docker client: stdin and stdout are pipes, stderr goes to the screen. */
-  spawn(args: string[]): DockerProcess;
+  /**
+   * A long-running docker client: stdin and stdout are pipes, stderr goes to the screen. `envFile` is the
+   * text of the env file that its arguments name (docker-args.ts `appEnv`); other accounts cannot read it.
+   */
+  spawn(args: string[], envFile?: string): DockerProcess;
 }
 
 const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
@@ -83,14 +88,21 @@ export function createDockerPort(bin: string | (() => string | undefined)): Dock
       return { code, stdout: stdout(), stderr: stderr() };
     },
 
-    spawn(args) {
+    spawn(args, envFile) {
       const file = program();
       if (file === undefined) return notStarted();
-      const child = spawn(file, args, { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
-      const exit = exitCode(child);
-      // A closed pipe surfaces as the process's exit, not as an unhandled stream error.
-      child.stdin.on('error', () => undefined);
-      return { stdin: child.stdin, stdout: child.stdout, exit };
+      const fd = envFile === undefined ? undefined : openUnnamed(envFile);
+      try {
+        // The descriptor after stderr is 3 in the child, the one ENV_FILE_PATH names.
+        const child = spawn(file, args, { stdio: ['pipe', 'pipe', 'inherit', ...(fd === undefined ? [] : [fd])], windowsHide: true });
+        const exit = exitCode(child);
+        // A closed pipe surfaces as the process's exit, not as an unhandled stream error.
+        child.stdin!.on('error', () => undefined);
+        return { stdin: child.stdin!, stdout: child.stdout!, exit };
+      } finally {
+        // The child has its own by now.
+        if (fd !== undefined) closeSync(fd);
+      }
     },
   };
 }

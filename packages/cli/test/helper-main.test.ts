@@ -483,14 +483,20 @@ describe('runHelper test mode', () => {
 });
 
 describe('runHelper unseal mode', () => {
-  test('unseal: ready carries the run section and release exits 0', async () => {
+  test('unseal: ready carries the run section and what the bundle says about itself, not its target, and release exits 0', async () => {
     const { paths, frame } = await unsealCase();
     const frameBytes = encodeFrame(frame);
     const h = start(paths);
 
     h.stdin.write(frameBytes);
 
-    expect(await h.next('ready')).toEqual({ event: 'ready', files: 2, bytes: 6 + 11, run: RUN });
+    expect(await h.next('ready')).toEqual({
+      event: 'ready',
+      files: 2,
+      bytes: 6 + 11,
+      run: RUN,
+      bundle: { createdAt: '2026-11-28T12:00:00.000Z', commit: '', dirty: false, keyVersion: 5 },
+    });
     expect(zero(frameBytes)).toBe(true);
     expect(await listFiles(paths.app)).toEqual(['out/app', 'out/conf/app.toml']);
     h.stdin.write('release\n');

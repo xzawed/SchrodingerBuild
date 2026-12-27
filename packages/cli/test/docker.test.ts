@@ -1,8 +1,10 @@
+import { closeSync, fstatSync, readdirSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { expect, test, vi } from 'vitest';
 import { assertBindSource, BindSourceError, createDockerPort, DockerUnavailableError } from '../src/docker.js';
+import { openUnnamed } from '../src/unnamed-file.js';
 import { useTempDirs, win32 } from './helper-fixtures.js';
 
 const tempDir = useTempDirs();
@@ -52,10 +54,56 @@ test('spawn pipes stdin and stdout and resolves the exit code', async () => {
   expect(out).toBe('ping\n');
 });
 
+// docker opens /dev/fd/3 itself, so the descriptor must be a file it can open again: a pipe of Node's is a socket, which it cannot.
+test.skipIf(win32)('spawn hands an env file to the client as descriptor 3, and nowhere else', async () => {
+  const script = 'const { readFileSync, readdirSync } = require("fs"); process.stdout.write(JSON.stringify([readFileSync("/dev/fd/3", "utf8"), process.argv, process.env]))';
+  const read = async (envFile?: string) => {
+    const p = port.spawn(['-e', script], envFile);
+    let out = '';
+    p.stdout.on('data', (d: Buffer) => (out += d.toString()));
+    p.stdin.end();
+    return { code: await p.exit, out };
+  };
+
+  const { code, out } = await read('DB_PASSWORD=canary\n');
+
+  expect(code).toBe(0);
+  const [text, ...rest] = JSON.parse(out) as [string, string[], Record<string, string>];
+  expect(text).toBe('DB_PASSWORD=canary\n');
+  expect(JSON.stringify(rest)).not.toContain('canary');
+});
+
+// The client needs the values for as long as the app runs. The CLI does not, and a descriptor it kept could be read through it.
+test.skipIf(win32)('once the client was started, or could not be, the CLI has no descriptor of its env file', async () => {
+  const text = `DB_PASSWORD=${'x'.repeat(4321)}\n`;
+  const held = () =>
+    readdirSync('/dev/fd').filter((fd) => {
+      try {
+        const st = fstatSync(Number(fd));
+        return st.isFile() && st.nlink === 0 && st.size === text.length;
+      } catch {
+        // The descriptor that readdirSync itself had open.
+        return false;
+      }
+    }).length;
+  const fd = openUnnamed(text);
+  expect(held()).toBe(1);
+  closeSync(fd);
+
+  for (const client of [port, createDockerPort('sbuild-no-such-docker-binary')]) {
+    const p = client.spawn(['-e', 'process.stdin.resume()'], text);
+    // Before the loop turns: the first of them still runs.
+    expect(held()).toBe(0);
+    p.stdin.end();
+    await p.exit.catch(() => undefined);
+  }
+});
+
 test('a missing docker binary is DockerUnavailableError, not an exit code', async () => {
   const missing = createDockerPort('sbuild-no-such-docker-binary');
   await expect(missing.run(['version'])).rejects.toBeInstanceOf(DockerUnavailableError);
   await expect(missing.spawn(['version']).exit).rejects.toBeInstanceOf(DockerUnavailableError);
+  if (!win32) await expect(missing.spawn(['version'], 'A=1\n').exit).rejects.toBeInstanceOf(DockerUnavailableError);
 });
 
 test('assertBindSource rejects a missing path and a wrong kind', async () => {

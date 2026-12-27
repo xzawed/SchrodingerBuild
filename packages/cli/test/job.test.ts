@@ -20,7 +20,7 @@ test.each(['SIGINT', 'SIGTERM'])('%s cleans up like the first Ctrl+C, for build,
   const commands = {
     build: (deps: CommandDeps) => buildCommand({ ...common, outDir }, deps),
     test: (deps: CommandDeps) => testCommand({ ...common, outDir }, deps),
-    run: (deps: CommandDeps) => runCommand({ ...common, bundlePath, publish: [], env: {}, networks: [], dataVolumes: [], args: [] }, deps),
+    run: (deps: CommandDeps) => runCommand({ ...common, bundlePath, publish: [], env: {}, fileEnv: {}, networks: [], dataVolumes: [], args: [] }, deps),
   };
   for (const [name, command] of Object.entries(commands)) {
     const h = await harness(keys, tempDir);
