@@ -15,6 +15,13 @@ export const LANGUAGE_VSIX_COPY_TIMEOUT_MS = 120_000;
  * hangs: well below ALIVE_TIMEOUT_SEC (container.ts).
  */
 export const WORKSPACE_CLI_TIMEOUT_MS = 120_000;
+/** The same for copying that VSIX (under 1 MB) into the container. */
+export const WORKSPACE_COPY_TIMEOUT_MS = 60_000;
+
+/** Reads the VSIX from stdin into `vsix`, a fixed path in the container; `timeout` as in `CliStep.copyScript`. */
+export function workspaceCopyScript(vsix: string): string {
+  return `timeout ${WORKSPACE_COPY_TIMEOUT_MS / 1000 - 5} cat > ${vsix}`;
+}
 
 /** The server CLI command that installs the workspace extension from `vsix`, a file in the container. */
 export function workspaceCliArgs(serverDir: string, vsix: string): string[] {

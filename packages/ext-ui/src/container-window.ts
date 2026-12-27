@@ -40,7 +40,7 @@ import {
   type DevImage,
   type WatchState,
 } from './container.js';
-import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, WORKSPACE_CLI_TIMEOUT_MS, runServerCliSteps, serverCliSteps, workspaceCliArgs } from './bundle-cli.js';
+import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, WORKSPACE_CLI_TIMEOUT_MS, WORKSPACE_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps, workspaceCliArgs, workspaceCopyScript } from './bundle-cli.js';
 import { containerLang, containerLogs, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
 import { foreignAtStartText, scanClone } from './clone-check.js';
 import {
@@ -867,7 +867,7 @@ export class ContainerWindow {
 
   private async installWithServerCli(vsix: string): Promise<void> {
     const { name } = this;
-    const put = await execScript(name, `cat > ${VSIX_IN_CONTAINER}`, await readFile(vsix));
+    const put = await execScript(name, workspaceCopyScript(VSIX_IN_CONTAINER), await readFile(vsix), WORKSPACE_COPY_TIMEOUT_MS);
     if (put.code !== 0) throw new InstallError('copying the workspace extension into the container failed');
     const found = (await execScript(name, FIND_VSCODE_SERVER)).stdout.trim();
     if (!VSCODE_CLI_DIR.test(found)) throw new InstallError('VS Code server not found in the container');

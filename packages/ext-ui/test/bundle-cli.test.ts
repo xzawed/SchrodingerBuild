@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { LANG_VSIX_IN_CONTAINER, WORKSPACE_CLI_TIMEOUT_MS, runServerCliSteps, serverCliSteps, workspaceCliArgs, type CliStep } from '../src/bundle-cli.js';
+import { LANG_VSIX_IN_CONTAINER, WORKSPACE_CLI_TIMEOUT_MS, WORKSPACE_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps, workspaceCliArgs, workspaceCopyScript, type CliStep } from '../src/bundle-cli.js';
 import { ALIVE_TIMEOUT_SEC } from '../src/container.js';
 import { languageBundle } from '../src/extension-bundles.js';
 
@@ -31,9 +31,12 @@ test('a VSIX item is copied to /tmp then installed from the file with --force', 
 
 test('the workspace extension installs under timeout, well before the watch would end the container', () => {
   expect(workspaceCliArgs(DIR, '/tmp/x.vsix')).toEqual(['timeout', '115', `${DIR}/bin/code-server`, '--install-extension', '/tmp/x.vsix', '--force']);
+  // A copy that outlived docker exec's limit would write into the file the next try copies.
+  expect(workspaceCopyScript('/tmp/x.vsix')).toBe('timeout 55 cat > /tmp/x.vsix');
+  expect(WORKSPACE_COPY_TIMEOUT_MS).toBe(60_000);
   // The setup refreshes the alive file while it installs, so the install's own limits must end a hung one: together with
-  // the copy and the look for the server, 60 s each (docker.ts, execScript), still inside the watch's limit.
-  expect(WORKSPACE_CLI_TIMEOUT_MS + 2 * 60_000).toBeLessThan(ALIVE_TIMEOUT_SEC * 1000);
+  // the copy and the look for the server (60 s, docker.ts, execScript), still inside the watch's limit.
+  expect(WORKSPACE_COPY_TIMEOUT_MS + 60_000 + WORKSPACE_CLI_TIMEOUT_MS).toBeLessThan(ALIVE_TIMEOUT_SEC * 1000);
 });
 
 test('keeps the bundle order', () => {
