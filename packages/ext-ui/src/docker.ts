@@ -298,6 +298,18 @@ export function runContainer(args: string[]): Promise<DockerResult> {
   return docker(args, { timeoutMs: 120_000 });
 }
 
+/**
+ * Removes the container that a failed `docker run` may have left, found by the label of that one start (`runArgs`). Its
+ * name may belong to another window that started the same clone meanwhile.
+ */
+export async function removeFailedStart(startId: string): Promise<'none' | 'removed' | 'failed'> {
+  const list = await docker(['ps', '-aq', '--filter', `label=io.sbuild.start=${startId}`], { timeoutMs: QUICK_TIMEOUT_MS });
+  if (list.code !== 0) return 'failed';
+  const ids = list.stdout.split(/\s+/).filter(Boolean);
+  if (ids.length === 0) return 'none';
+  return (await docker(['rm', '-f', ...ids], { timeoutMs: QUICK_TIMEOUT_MS })).code === 0 ? 'removed' : 'failed';
+}
+
 export async function removeContainer(name: string, timeoutMs = QUICK_TIMEOUT_MS): Promise<boolean> {
   return (await docker(['rm', '-f', checkName(name)], { timeoutMs })).code === 0;
 }

@@ -108,6 +108,7 @@ import {
   rekeyConfirmText,
   rekeyDoneText,
   rekeyIncompleteText,
+  keepRenewing,
   rekeyRenewMs,
   rekeyVerdict,
 } from './rekey-rules.js';
@@ -1164,19 +1165,30 @@ export class ContainerWindow {
   /** True only when the server accepted `rekey-complete`, which also released the lease. */
   private async rekeyUnderLease(lease: RekeyLease): Promise<boolean> {
     const { ctx } = this;
-    // A rotation already in flight may have read the server's keys before this lease; then once more.
-    for (let i = 0; i < 2 && this.activeVersion < lease.activeVersion && this.ending === undefined; i++) await this.rotate();
+    // From here on, not only during WS.rekey: a rotation takes from the lease's time, too.
+    const renewal = keepRenewing(rekeyRenewMs(lease.expiresInSec), async () => {
+      if (this.ending !== undefined) return;
+      await this.client.acquireRekeyLease(this.token!).catch((err: unknown) => ctx.log(`rekey lease renewal failed: ${failureText(err)}`));
+    });
+    let version: number;
+    let result: RekeyResult | undefined;
+    try {
+      // A rotation already in flight may have read the server's keys before this lease; then once more.
+      for (let i = 0; i < 2 && this.activeVersion < lease.activeVersion && this.ending === undefined; i++) await this.rotate();
+      version = this.activeVersion;
+      if (this.ending === undefined && version === lease.activeVersion) result = await this.runRekey();
+    } finally {
+      await renewal.stop();
+    }
     if (this.ending !== undefined) return false;
-    if (this.activeVersion !== lease.activeVersion) {
-      ctx.log(`rekey: window key version ${this.activeVersion} is not the lease version ${lease.activeVersion}`);
+    if (version !== lease.activeVersion) {
+      ctx.log(`rekey: window key version ${version} is not the lease version ${lease.activeVersion}`);
       // Above it: the key changed again after the lease was taken.
-      if (this.activeVersion > lease.activeVersion) this.rekeyStale();
+      if (version > lease.activeVersion) this.rekeyStale();
       else this.rekeyFailed();
       return false;
     }
 
-    const result = await this.runRekey(lease);
-    if (this.ending !== undefined) return false;
     if (result === undefined) {
       this.rekeyFailed();
       return false;
@@ -1227,25 +1239,8 @@ export class ContainerWindow {
     return true;
   }
 
-  /**
-   * `WS.rekey` under a progress notification, renewing the lease meanwhile. Undefined on failure. Returns
-   * only after a renewal in flight has settled, so it cannot reach the server after the completion or
-   * release and take the lease again.
-   */
-  private async runRekey(lease: RekeyLease): Promise<RekeyResult | undefined> {
-    let renewing: Promise<void> | undefined;
-    const renew = setInterval(() => {
-      if (this.ending !== undefined || renewing !== undefined) return;
-      renewing = this.client
-        .acquireRekeyLease(this.token!)
-        .then(
-          () => {},
-          (err: unknown) => this.ctx.log(`rekey lease renewal failed: ${failureText(err)}`),
-        )
-        .finally(() => {
-          renewing = undefined;
-        });
-    }, rekeyRenewMs(lease.expiresInSec));
+  /** `WS.rekey` under a progress notification. Undefined on failure. */
+  private async runRekey(): Promise<RekeyResult | undefined> {
     try {
       const answer = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'SchrodingerBuild: 재암호화 중' },
@@ -1257,9 +1252,6 @@ export class ContainerWindow {
     } catch (err) {
       if (this.ending === undefined) this.ctx.log(`WS.rekey failed: ${errorName(err)}`);
       return undefined;
-    } finally {
-      clearInterval(renew);
-      await renewing;
     }
   }
 

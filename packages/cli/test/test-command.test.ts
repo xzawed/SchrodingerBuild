@@ -17,7 +17,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const hang = (path: unknown) => stuck.name !== undefined && String(path).endsWith(stuck.name) && (stuck.asked = true);
   const open: typeof actual.open = (path, ...rest) => (hang(path) ? new Promise(() => undefined) : actual.open(path, ...rest));
-  return { ...actual, open };
+  const realpath = ((path, ...rest) => (hang(path) ? new Promise(() => undefined) : (actual.realpath as (...a: unknown[]) => unknown)(path, ...rest))) as typeof actual.realpath;
+  return { ...actual, open, realpath };
 });
 afterEach(() => {
   stuck.name = undefined;
@@ -295,6 +296,25 @@ describe('sbuild test', () => {
     expect(await code).toBe(EXIT.INTERRUPTED);
     expect(h.docker.calls).toEqual(['volume ls']);
     expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+
+  test('Ctrl+C ends the command while the output folder does not answer, before the login and before the helper', async () => {
+    for (const at of ['helperImage', 'volume'] as const) {
+      const { h, outDir, run } = await setup();
+      const stick = () => (stuck.name = basename(outDir));
+      const [helperImage, docker] = [h.deps.helperImage, h.docker.run.bind(h.docker)];
+      if (at === 'helperImage') h.deps.helperImage = async (signal) => (stick(), helperImage(signal));
+      else h.docker.run = async (args, input) => (args[0] === 'volume' && args[1] === 'create' && stick(), docker(args, input));
+
+      const code = run();
+      await until(() => expect(stuck.asked).toBe(true));
+      h.interrupt();
+
+      expect(await code, at).toBe(EXIT.INTERRUPTED);
+      expect(h.docker.calls.filter((c) => c.startsWith('spawn')), at).toEqual([]);
+      expect(h.server.calls.at(-1), at).toBe(at === 'helperImage' ? undefined : 'POST /auth/logout');
+      [stuck.name, stuck.asked] = [undefined, false];
+    }
   });
 
   test('a second Ctrl+C ends at once', async () => {

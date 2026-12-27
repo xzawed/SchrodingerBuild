@@ -753,6 +753,8 @@ export function runArgs(p: {
   image: string;
   projectId: string;
   cloneId: string;
+  /** New for every start: names its container among all of the clone (`removeFailedStart`). */
+  startId: string;
   repoPath: string;
   draftsPath: string;
   ignoredPath: string;
@@ -815,6 +817,8 @@ export function runArgs(p: {
     `io.sbuild.project=${p.projectId}`,
     '--label',
     `io.sbuild.clone=${p.cloneId}`,
+    '--label',
+    `io.sbuild.start=${p.startId}`,
     // M7: the container never writes the clone; the engine hands its writes to the host through /outbox.
     '--mount',
     `type=bind,source=${p.repoPath},target=${REPO_ROOT},readonly`,
