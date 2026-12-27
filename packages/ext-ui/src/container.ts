@@ -336,11 +336,11 @@ const DOCKER_FAILURES: ReadonlyArray<readonly [said: RegExp, reason: string]> = 
   [/minimum memory limit|cannot allocate memory/i, 'not enough memory'],
   [/opening seccomp profile/i, 'the seccomp profile could not be read'],
   [
-    /bind source path does not exist|is not shared from the host|error while creating mount source path|daemon: mkdir (?:[a-z]:|\\\\)|error mounting "\//i,
+    /bind source path does not exist|is not shared from the host|error while creating mount source path|daemon: mkdir (?:[a-z]:|\\\\)|error mounting "\/|is not a valid Windows path|accessing specified distro mount service/i,
     'a folder to mount is missing or not shared with Docker',
   ],
   [
-    /failed to resolve source metadata|failed to do request|failed to fetch|temporary failure|no such host|could not (?:resolve host|download)|handshake timeout|i\/o timeout|connection timed out/i,
+    /failed to resolve source metadata|failed to do request|failed to fetch|temporary failure|no such host|could not (?:resolve host|download)|handshake timeout|i\/o timeout|connection timed out|proxyconnect|x509:|toomanyrequests/i,
     'a download failed (network or proxy)',
   ],
 ];
@@ -357,13 +357,16 @@ export function dockerRunFailureLog(p: { code: number; stderr: string; custom: b
 
 /** `docker build` of a built-in image: the exit code, the step that failed, a fixed reason and where its output is. */
 export function imageBuildFailureLog(p: { code: number; stderr: string }): string {
-  const step = /^ > \[(?:[^\]]* )?(\d+\/\d+)\]/m.exec(p.stderr)?.[1];
+  // The summary of the failed step: an earlier step may have said the same words and gone on. Docker puts a time or a
+  // step number before every line a step prints, so no such line starts like this.
+  const summary = p.stderr.slice(Math.max(0, p.stderr.search(/^------\r?\n > \[/m)));
+  const step = /^ > \[(?:[^\]]* )?(\d+\/\d+)\]/m.exec(summary)?.[1];
   // Docker has no record of a build that did not start.
   const recorded = /^#\d+ /m.test(p.stderr);
   return [
     `docker build exited ${p.code}`,
     step === undefined ? '' : ` at step ${step}`,
-    dockerFailureReason(p.stderr),
+    dockerFailureReason(summary),
     recorded ? '. Docker keeps the output of its last builds: docker buildx history logs' : '',
   ].join('');
 }

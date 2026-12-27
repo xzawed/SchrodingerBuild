@@ -653,6 +653,14 @@ test('a failed mount is logged in fixed words, whichever mount and whichever for
   }
 });
 
+test('a clone on a network or WSL path that Docker cannot mount is the same reason', () => {
+  const said = [
+    DAEMON + '\\\\server\\share\\홍 길동 is not a valid Windows path',
+    DAEMON + 'accessing specified distro mount service: stat /run/guest-services/distro-services/ubuntu.sock: no such file or directory',
+  ];
+  for (const line of said) expect(runLog(line + HELP), line).toBe(MOUNT_REASON);
+});
+
 test('the other docker failures a user can act on have fixed words too', () => {
   const pipe = 'npipe:////./pipe/dockerDesktopLinuxEngine';
   const cases: Array<[stderr: string, reason: string]> = [

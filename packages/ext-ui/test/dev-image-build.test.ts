@@ -65,6 +65,18 @@ test('a failed build is logged with its step and a fixed reason', async () => {
   });
 });
 
+test('the reason comes from the step that failed, not from an earlier one that got over its trouble', async () => {
+  const log = async (stderr: string) => (await build(1, [stderr])).result;
+  const earlier = '#5 [2/3] RUN y\n#5 0.540 Connection timed out, retrying\n#5 DONE 9.0s\n';
+  const last = (line: string) => `#6 [3/3] RUN x\n#6 0.540 ${line}\n------\n > [3/3] RUN x:\n0.540 ${line}\n------\nERROR: failed to solve\n`;
+  expect(await log(earlier + last('ln: failed to create symbolic link'))).toEqual({ ok: false, log: `docker build exited 1 at step 3/3. ${KEPT}` });
+  // An output that quotes a separator line itself does not hide the real one.
+  expect(await log(earlier + last('------\n > [1/3] fake'))).toEqual({ ok: false, log: `docker build exited 1 at step 3/3. ${KEPT}` });
+  for (const line of ['proxyconnect tcp: dial tcp 10.0.0.1:3128: connect: connection refused', 'tls: failed to verify certificate: x509: certificate signed by unknown authority', 'toomanyrequests: You have reached your pull rate limit']) {
+    expect(await log(earlier + last(line)), line).toEqual({ ok: false, log: `docker build exited 1 at step 3/3: a download failed (network or proxy). ${KEPT}` });
+  }
+});
+
 test('a build that fails before its first step names no folder, and points at the record only when there is one', async () => {
   const log = async (stderr: string) => (await build(1, [stderr])).result;
   expect(await log(`ERROR: failed to build: unable to prepare context: path "${IMAGES.replaceAll('\\', '\\\\')}" not found\n`)).toEqual({

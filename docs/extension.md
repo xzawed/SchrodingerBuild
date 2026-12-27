@@ -788,13 +788,14 @@ Docker의 오류 글에는 이 PC의 폴더 경로가 들어가고, 경로에는
 |---|---|
 | `Docker is not reachable` | Docker Desktop이 떠 있는지 본다 |
 | `no space left for Docker` | 디스크를 비운다. 쓰지 않는 옛 이미지는 위 "기본 개발 이미지"대로 지운다 |
-| `the container name is in use` | 이 클론의 이름을 가진 컨테이너가 남아 있다. 로컬 창에서 편집 종료를 실행해 지우고 다시 시작한다 |
+| `the container name is in use` | 다시 시작한다. 시작할 때마다 이 클론의 남은 컨테이너를 먼저 지운다. 되풀이되면 다른 창이나 다른 편집기가 같은 클론을 열고 있는지 보고, 아니면 `docker ps -a`에서 그 이름(`sbuild-…`)을 찾는다 |
 | `a port is in use or not allowed` | 그 포트를 쓰는 프로그램을 끈다. 개발 컨테이너는 호스트 포트를 열지 않으므로 Docker 자신의 문제일 때만 나온다 |
 | `not enough memory` | Docker에 메모리를 더 주거나 다른 컨테이너를 끈다 |
 | `the seccomp profile could not be read` | 확장의 `resources/seccomp.json`을 읽지 못했다. `sbuild-ui`를 다시 설치한다 |
-| `a folder to mount is missing or not shared with Docker` | 클론과 임시본·보관소·보낼 곳 폴더가 있는지, 그 드라이브가 Docker Desktop의 파일 공유에 들어 있는지 본다 |
+| `a folder to mount is missing or not shared with Docker` | 클론과 임시본·보관소·보낼 곳 폴더가 있는지, 그 드라이브가 Docker Desktop의 파일 공유에 들어 있는지 본다. 클론은 이 PC의 드라이브에 둔다. 네트워크 경로(`\\서버\공유`)와 WSL 경로(`\\wsl.localhost\…`)는 마운트하지 못한다 |
 | `a download failed (network or proxy)` | 이미지를 만드는 동안의 내려받기다. 네트워크와 `sbuild.containerProxy`를 본다 |
 
+- `docker run` 뒤에 종료 코드만 있으면 까닭을 가리지 못한 것이다. Docker Desktop이 떠 있고 최신인지, 클론이 이 PC의 드라이브에 있고 Docker Desktop이 그 드라이브의 공유를 묻는 창에 답했는지 본다. 그래도 모르면 Docker Desktop의 문제 해결(Troubleshoot) 화면에서 Docker 자신의 로그를 본다.
 - 이미지를 만드는 동안에는 단계가 시작될 때마다 `building sbuild-dev-go:<버전>: step 3/9`처럼 번호만 쓴다. 실패하면 그 단계 번호도 쓴다(`docker build exited 1 at step 3/9`).
 - 빌드 출력 전체는 Docker가 갖고 있다. 터미널에서 `docker buildx history logs`(마지막 빌드)나 Docker Desktop의 Builds 화면으로 본다.
 
