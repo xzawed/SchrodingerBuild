@@ -473,7 +473,7 @@ targets:
   - build: 빌드 컨테이너를 멈춘다. 도우미에 `abort`를 보내 키를 지우고 끝내게 한 뒤, 볼륨을 지우고 로그아웃한다.
   - run: 앱을 멈추고 볼륨을 지운 뒤 로그아웃한다.
   - 두 번째 Ctrl+C면 강제로 끝낸다. 그래도 감시가 표준입력 EOF로 컨테이너를 끝낸다.
-  - **[2026-12-27 구현]** 도우미 이미지나 환경 이미지를 만드는 중이면 첫 번째에 `docker build`의 프로세스 나무를 끝낸다(`DockerPort.run`의 `AbortSignal`). 빌드는 docker가 따로 띄우는 buildx 프로세스에서 돌므로 docker만 끝내면 Windows에서 빌드가 끝까지 돈다. 5초 안에 끝나지 않으면 강제로 끝내고, 두 번째 Ctrl+C로 CLI가 바로 끝날 때는 끝나기 직전에 강제로 끝낸다. 터미널이 닫힐 때(SIGHUP. Windows에서는 콘솔 창을 닫을 때 Node가 낸다)와 `Ctrl+\`(SIGQUIT)도 그렇다. Windows에서는 `docker.exe`가 먼저 끝났으면 그것이 띄운 프로세스를 찾을 길이 없어 강제로도 끝내지 못한다. 끝내는 코드는 확장과 같은 것이다(`packages/host-tools/src/process-tree.ts`). 도우미 이미지도 여기에 들어가도록 작업(`Job`)을 그 이미지보다 먼저 만든다. 세션 끝과 SIGTERM, 출력이 닫힌 때도 같다.
+  - **[2026-12-27 구현]** 도우미 이미지나 환경 이미지를 만드는 중이면 첫 번째에 `docker build`의 프로세스 나무를 끝낸다(`DockerPort.run`의 `AbortSignal`). 빌드는 docker가 따로 띄우는 buildx 프로세스에서 돌므로 docker만 끝내면 Windows에서 빌드가 끝까지 돈다. 5초 안에 끝나지 않으면 강제로 끝내고, 두 번째 Ctrl+C로 CLI가 바로 끝날 때는 끝나기 직전에 강제로 끝낸다. 터미널이 닫힐 때(SIGHUP. Windows에서는 콘솔 창을 닫을 때 Node가 낸다)와 `Ctrl+\`(SIGQUIT), Windows의 Ctrl+Break(SIGBREAK)도 그렇다. Windows에서는 `docker.exe`가 먼저 끝났으면 그것이 띄운 프로세스를 찾을 길이 없어 강제로도 끝내지 못한다. 끝내는 코드는 확장과 같은 것이다(`packages/host-tools/src/process-tree.ts`). 도우미 이미지도 여기에 들어가도록 작업(`Job`)을 그 이미지보다 먼저 만든다. 세션 끝과 SIGTERM, 출력이 닫힌 때도 같다.
 - **시작할 때 정리:**
   - 볼륨에는 만든 시각 라벨(`io.sbuild.created`)을 붙인다.
   - 이 프로젝트 라벨의 tmpfs 볼륨(`io.sbuild.kind`가 `build`·`run`) 가운데, 아무 컨테이너도 붙이지 않았고 만든 지 10분이 지난 것만 지운다. 다른 CLI가 막 만들어 아직 도우미를 붙이지 않은 볼륨을 지우지 않으려는 것이다. 캐시 볼륨은 지우지 않는다.

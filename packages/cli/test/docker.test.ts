@@ -132,13 +132,14 @@ ${rest}`;
 
   test('a client that ends by itself gives its result, and a later abort does nothing', async () => {
     const ac = new AbortController();
-    const before = process.listenerCount('exit');
+    const listeners = () => ['exit', 'SIGHUP', 'SIGQUIT', 'SIGBREAK'].map((name) => process.listenerCount(name));
+    const before = listeners();
 
     expect(await port.run(['-e', 'process.stdout.write("built"); process.exit(3)'], undefined, undefined, ac.signal)).toMatchObject({ code: 3, stdout: 'built' });
 
     expect(getEventListeners(ac.signal, 'abort')).toEqual([]);
     ac.abort(reason);
-    expect(process.listenerCount('exit')).toBe(before);
+    expect(listeners()).toEqual(before);
   });
 
   test('an abort as the client ends by itself gives the reason, never an exit code', async () => {
@@ -221,9 +222,13 @@ const timer = setInterval(() => {
   });
 
   // Outside Windows the client has a process group of its own, which the terminal's signals do not reach. On Windows
-  // Node raises SIGHUP when the console window is closed. No process can send one there, so the probe emits it.
+  // Node raises SIGHUP when the console window is closed, and SIGBREAK. No process can send them there, so the probe emits
+  // them.
   const endings: [what: string, then: string, end: { code: number | null; signal: NodeJS.Signals | null }][] = win32
-    ? [['a closed console window', 'process.emit("SIGHUP", "SIGHUP"); setTimeout(() => process.exit(1), 3000);', { code: 129, signal: null }]]
+    ? [
+        ['a closed console window', 'process.emit("SIGHUP", "SIGHUP"); setTimeout(() => process.exit(1), 3000);', { code: 129, signal: null }],
+        ['Ctrl+Break', 'process.emit("SIGBREAK", "SIGBREAK"); setTimeout(() => process.exit(1), 3000);', { code: 149, signal: null }],
+      ]
     : [
         ['a hang-up', 'process.kill(process.pid, "SIGHUP");', { code: null, signal: 'SIGHUP' }],
         ['Ctrl+\\', 'process.kill(process.pid, "SIGQUIT");', { code: null, signal: 'SIGQUIT' }],

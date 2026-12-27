@@ -48,9 +48,9 @@ function exitCode(child: ChildProcess): Promise<number> {
 
 /**
  * The signals that end this process with no 'exit' event and nothing cancelled: the terminal went away, and Ctrl+\.
- * Node raises SIGHUP on Windows too, when the console window is closed.
+ * On Windows Node raises SIGHUP when the console window is closed, and SIGBREAK for Ctrl+Break.
  */
-const ENDING_SIGNALS: readonly NodeJS.Signals[] = process.platform === 'win32' ? ['SIGHUP'] : ['SIGHUP', 'SIGQUIT'];
+const ENDING_SIGNALS: readonly NodeJS.Signals[] = process.platform === 'win32' ? ['SIGHUP', 'SIGBREAK'] : ['SIGHUP', 'SIGQUIT'];
 
 /**
  * The exit code of a client that `signal` can stop. `docker build` runs the buildx plugin as a process of its own, so
@@ -67,7 +67,7 @@ async function exitOrAborted(child: ChildProcess, signal: AbortSignal): Promise<
   const onEndingSignal = (name: NodeJS.Signals) => {
     endTreeNow(child);
     process.removeListener(name, onEndingSignal);
-    // Windows cannot send SIGHUP to a process, so this one exits with the code a shell would report for it.
+    // Windows cannot send these to a process, so this one exits with the code a shell would report for it.
     if (process.platform === 'win32') process.exit(128 + constants.signals[name]);
     process.kill(process.pid, name);
   };
