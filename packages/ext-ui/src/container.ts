@@ -695,9 +695,9 @@ function caseVariants(name: string): string[] {
 /**
  * Other names of the clone's `.git` on a case-insensitive host (Windows NTFS, macOS APFS): its case variants, and
  * the Windows 8.3 short names `GIT~1`–`GIT~9` in every case (the host folds `git~1` onto `GIT~1`). In the container
- * they reach the host `.git` through the writable `/repo` mount (M3-B final review, measured: writes and a config
- * rewrite through `.GIT`, `.Git` and `GIT~1` succeeded), so each one the host resolves to `.git` gets the same
- * read-only mount. A case-sensitive host resolves none of them.
+ * they reach the host `.git` through the `/repo` mount, so each one the host resolves to `.git` gets the same
+ * read-only mount (M3-B final review, measured while `/repo` was writable). Since M7 `/repo` is read-only itself; these
+ * mounts are kept as a second layer (M7 design 5.9). A case-sensitive host resolves none of them.
  */
 export const DOT_GIT_ALIAS_CANDIDATES: readonly string[] = [
   ...caseVariants('.git').filter((n) => n !== '.git'),

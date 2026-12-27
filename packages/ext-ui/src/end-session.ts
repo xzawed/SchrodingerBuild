@@ -284,8 +284,9 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
       { modal: true },
     );
   } else {
-    // No file manager: Explorer showing the clone, or even its parent, can render a planted desktop.ini (the
-    // container can mark the clone folder read-only through the bind mount), which reaches remote servers (NTLM).
+    // No file manager: Explorer showing the clone, or even its parent, can render a desktop.ini found there, which
+    // reaches remote servers (NTLM). The container cannot write the clone or its attributes since M7 (`/repo` is
+    // read-only); kept as a second layer (M7 design 5.9).
     const { copyPath, open } = BUTTONS.cloneForeignEntries;
     const count = decision.count === undefined ? '몇 개' : `${decision.count}개`;
     const choice = await ctx.prompts.message(

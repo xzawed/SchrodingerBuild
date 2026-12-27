@@ -498,16 +498,16 @@ function tabKind(input: unknown): string {
   return 'other';
 }
 
-/**
- * Comparison tabs whose `side` (`head`, `ours`: left; `theirs`: right) is a `sbuild-git:` document, in every group.
- * `key` is in memory only (it holds plaintext paths); `active` is the active tab of the active group.
- */
 /** M10: plain (not diff) tabs of `uri`, in every group. */
 function plainTabs(uri: vscode.Uri): number {
   const key = uri.toString();
   return allTabs().filter((t) => t.input instanceof vscode.TabInputText && t.input.uri.toString() === key).length;
 }
 
+/**
+ * Comparison tabs whose `side` (`head`, `ours`: left; `theirs`: right) is a `sbuild-git:` document, in every group.
+ * `key` is in memory only (it holds plaintext paths); `active` is the active tab of the active group.
+ */
 function gitDiffTabs(side: 'head' | 'ours' | 'theirs' | 'index'): Array<{ key: string; side: vscode.Uri; active: boolean }> {
   const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
   const out: Array<{ key: string; side: vscode.Uri; active: boolean }> = [];
@@ -1681,8 +1681,9 @@ class Harness {
     }
   }
 
-  /** `testing.runAll` returns when the run ends; results stay in the editor (no stable API reads them). */
   /**
+   * `testing.runAll` returns when the run ends; results stay in the editor (no stable API reads them).
+   *
    * Opens the Testing view first: some test controllers (Go, rust-analyzer) resolve their tests only when it is shown.
    * `testResultFiles` counts the run records the editor added to this workspace's storage (`testResults/`, M3-B S6).
    * `testing.runAll` runs only the tests the editor has found, so the step passes only when a new record holds a test
@@ -3265,8 +3266,10 @@ class Harness {
   }
 }
 
-/** Installs the scripted prompter and starts the queue in the background. No-op without both env vars. */
-/** `endSession` ends this container window's session; it becomes `ctx.devEndSession`. */
+/**
+ * Installs the scripted prompter and starts the queue in the background. No-op without both env vars.
+ * `endSession` ends this container window's session; it becomes `ctx.devEndSession`.
+ */
 export async function installDevHarness(ctx: UiContext, endSession: (reason: EndSessionReason) => Promise<void>): Promise<void> {
   const script = process.env.SBUILD_DEV_SCRIPT;
   const logFile = process.env.SBUILD_DEV_LOG;
