@@ -197,7 +197,7 @@ test('a ping sent later than the guards wait for one says so', () => {
   const ticks: (() => void)[] = [];
   let now = 0;
   const { job, err } = jobWithHelperStdout({
-    now: () => now,
+    now: () => 0,
     setTimeout: (fn) => {
       ticks.push(fn);
       return () => undefined;
@@ -208,7 +208,7 @@ test('a ping sent later than the guards wait for one says so', () => {
     now += ms;
     ticks.shift()!();
   };
-  job.startPings();
+  job.startPings(() => now);
 
   tickAfter(GUARD_PING_MS);
   tickAfter(GUARD_DEADLINE_S * 1000);
@@ -231,19 +231,28 @@ test('a late ping is told also when the end of a container is seen before the ti
   const late = '컨테이너에 신호를 60초 넘게 보내지 못했습니다.';
   const told = (err: string) => err.split(late).length - 1;
 
-  const stood = jobWithHelperStdout({ now: () => now, setTimeout: () => () => undefined }, Promise.resolve(1));
-  stood.job.startPings();
+  const stood = jobWithHelperStdout(undefined, Promise.resolve(1));
+  stood.job.startPings(() => now);
   now += GUARD_DEADLINE_S * 1000 + 1;
   await stood.job.cleanup();
   expect(told(stood.err())).toBe(1);
 
   // Pings that were stopped in time are not late, however long the cleanup takes.
-  const cancelled = jobWithHelperStdout({ now: () => now, setTimeout: () => () => undefined }, Promise.resolve(1));
-  cancelled.job.startPings();
+  const cancelled = jobWithHelperStdout(undefined, Promise.resolve(1));
+  cancelled.job.startPings(() => now);
   cancelled.job.cancel('interrupt');
   now += GUARD_DEADLINE_S * 1000 + 1;
   await cancelled.job.cleanup();
   expect(told(cancelled.err())).toBe(0);
+});
+
+test('a step of the system clock is not a late ping: the guards do not count it either', async () => {
+  let now = 0;
+  const { job, err } = jobWithHelperStdout({ now: () => now, setTimeout: () => () => undefined }, Promise.resolve(1));
+  job.startPings();
+  now += 3_600_000;
+  await job.cleanup();
+  expect(err()).not.toContain('넘게 보내지 못했습니다');
 });
 
 test('watchOutput keeps a stdout or stderr error from throwing and remembers it', () => {

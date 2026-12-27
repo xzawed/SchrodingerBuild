@@ -211,6 +211,22 @@ ${rest}`;
 
   // On Windows the kill cannot be ignored.
   if (!win32) {
+    test('what a client leaves behind when it ends on the signal is ended by force', async () => {
+      const pidFile = join(await tempDir(), 'pids');
+      const ac = new AbortController();
+      // It does not hold the client's output, so the client's own end is all that the port sees.
+      const plugin = 'process.on("SIGTERM", () => undefined); require("node:fs").writeFileSync(process.argv[1], process.ppid + " " + process.pid); setInterval(() => {}, 1000)';
+      const docker = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(plugin)}, process.argv[1]], { stdio: 'ignore' }); setInterval(() => {}, 1000);`;
+      const result = port.run(['-e', docker, pidFile], undefined, undefined, ac.signal);
+      result.catch(() => undefined);
+      const both = await pids(pidFile);
+
+      ac.abort(reason);
+
+      await expect(result).rejects.toBe(reason);
+      await until(() => expect(both.filter(alive)).toEqual([]));
+    });
+
     test('a client that ignores the signal is ended by force after a bounded wait', async () => {
       const pidFile = join(await tempDir(), 'pids');
       const ac = new AbortController();

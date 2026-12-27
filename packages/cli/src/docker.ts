@@ -82,10 +82,7 @@ async function exitOrAborted(child: ChildProcess, signal: AbortSignal): Promise<
     onAbort = () => {
       process.once('exit', onExit);
       endTree(child);
-      timer = setTimeout(() => {
-        endTreeNow(child);
-        resolve();
-      }, ABORT_WAIT_MS);
+      timer = setTimeout(resolve, ABORT_WAIT_MS);
     };
   });
   signal.addEventListener('abort', onAbort, { once: true });
@@ -95,6 +92,8 @@ async function exitOrAborted(child: ChildProcess, signal: AbortSignal): Promise<
     return await Promise.race([exit, waited.then(() => -1)]);
   } finally {
     clearTimeout(timer);
+    // Also when the client ended in time: a client that does not wait for its plugin leaves it behind.
+    if (signal.aborted) endTreeNow(child);
     signal.removeEventListener('abort', onAbort);
     process.removeListener('exit', onExit);
     for (const name of ENDING_SIGNALS) process.removeListener(name, onEndingSignal);

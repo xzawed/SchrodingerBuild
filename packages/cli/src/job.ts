@@ -280,12 +280,13 @@ export class Job {
 
   /**
    * Every GUARD_PING_MS a ping to each container still running, the helper included. One that goes out later than the
-   * guards wait for it says so: this process stood still, and they may have ended their commands.
+   * guards wait for it says so: this process stood still, and they may have ended their commands. `elapsed` is not the
+   * system clock: the guards do not count a step of that either.
    */
-  startPings(): void {
-    let last = this.#deps.clock.now();
+  startPings(elapsed: () => number = () => performance.now()): void {
+    let last = elapsed();
     const tellLate = () => {
-      const now = this.#deps.clock.now();
+      const now = elapsed();
       if (now - last > GUARD_DEADLINE_S * 1000) {
         this.#deps.stderr.write(
           `컨테이너에 신호를 ${GUARD_DEADLINE_S}초 넘게 보내지 못했습니다. 그사이 감시와 도우미가 작업을 끝냈을 수 있습니다(출력을 받는 쪽이 읽기를 멈추거나 PC가 절전하면 생깁니다).\n`,
