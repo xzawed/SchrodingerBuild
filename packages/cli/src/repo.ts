@@ -8,9 +8,10 @@ import { FILTER_KEYS_ARGS, filterOffArgs, programPath, workFolders } from '@sbui
 const run = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export type RepoErrorCode = 'NOT_A_CLONE' | 'NO_PROJECT' | 'NO_SERVER' | 'GIT_FAILED' | 'FILE_MISSING' | 'FILE_UNREADABLE';
+export type RepoErrorCode = 'GIT_MISSING' | 'NOT_A_CLONE' | 'NO_PROJECT' | 'NO_SERVER' | 'GIT_FAILED' | 'FILE_MISSING' | 'FILE_UNREADABLE';
 
 const MESSAGES: Record<RepoErrorCode, string> = {
+  GIT_MISSING: 'git was not found',
   NOT_A_CLONE: 'not inside a git clone',
   NO_PROJECT: 'the clone has no valid sbuild.projectId in its git config',
   NO_SERVER: 'the clone has no sbuild.server in its git config',
@@ -31,18 +32,17 @@ export class RepoError extends Error {
  * For every git the CLI starts. GIT_DIR, GIT_WORK_TREE and the rest would point git at another repository than the one
  * at `root`. GIT_NO_LAZY_FETCH: a git that needs an object a partial clone lacks fails instead of asking the remote,
  * which would start the ssh command or the credential helper of the settings. git 2.44.1 and later know it; an older one
- * may ignore it.
+ * may ignore it. LC_ALL: `findClone` reads git's English text.
  */
 function gitEnv(): NodeJS.ProcessEnv {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_')));
-  return { ...env, GIT_NO_LAZY_FETCH: '1' };
+  return { ...env, GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' };
 }
 
 /** `root` is the clone or a folder in it; git is never taken from that clone. */
 async function gitBytes(root: string, args: readonly string[]): Promise<Buffer> {
   const file = programPath('git', { avoid: workFolders(root) });
-  // Every caller has its own RepoError for a git that fails, and a missing one is no different.
-  if (file === undefined) throw new Error('git was not found');
+  if (file === undefined) throw new RepoError('GIT_MISSING');
   const { stdout } = await run(file, ['-C', root, ...args], {
     encoding: 'buffer',
     windowsHide: true,
@@ -56,6 +56,14 @@ async function git(root: string, args: readonly string[]): Promise<string> {
   return (await gitBytes(root, args)).toString('utf8');
 }
 
+/** GIT_MISSING as it is, any other failure as GIT_FAILED: git's own text quotes the command line and the repository path. */
+function gitFailure(err: unknown): RepoError {
+  return err instanceof RepoError ? err : new RepoError('GIT_FAILED');
+}
+
+/** What git says where there is no clone, or no work tree (inside `.git`, a bare repository). */
+const NO_CLONE = /not a git repository|must be run in a work tree/;
+
 /** git config --get exits 1 for a missing key. */
 async function localConfig(root: string, key: string): Promise<string | undefined> {
   try {
@@ -63,8 +71,7 @@ async function localConfig(root: string, key: string): Promise<string | undefine
     return value === '' ? undefined : value;
   } catch (err) {
     if ((err as { code?: unknown }).code === 1) return undefined;
-    // git's message quotes the command line and the repository path.
-    throw new RepoError('GIT_FAILED');
+    throw gitFailure(err);
   }
 }
 
@@ -73,8 +80,10 @@ export async function findClone(cwd: string): Promise<{ root: string; server: st
   let root: string;
   try {
     root = resolve((await git(cwd, ['rev-parse', '--show-toplevel'])).trim());
-  } catch {
-    throw new RepoError('NOT_A_CLONE');
+  } catch (err) {
+    // The text is only looked at, never shown.
+    if (NO_CLONE.test(String((err as { stderr?: unknown }).stderr))) throw new RepoError('NOT_A_CLONE');
+    throw gitFailure(err);
   }
   const projectId = await localConfig(root, 'sbuild.projectId');
   if (projectId === undefined || !UUID.test(projectId)) throw new RepoError('NO_PROJECT');
@@ -91,7 +100,7 @@ async function filtersOff(root: string): Promise<string[] | undefined> {
   } catch (err) {
     // Exit code 1: no filter is configured.
     if ((err as { code?: unknown }).code === 1) return [];
-    throw new RepoError('GIT_FAILED');
+    throw gitFailure(err);
   }
   return filterOffArgs(listing);
 }
@@ -125,8 +134,8 @@ export async function cloneHead(root: string): Promise<{ commit: string; dirty: 
       '--untracked-files=normal',
       '--ignore-submodules=all',
     ]);
-  } catch {
-    throw new RepoError('GIT_FAILED');
+  } catch (err) {
+    throw gitFailure(err);
   }
   return { commit, dirty: status.trim() !== '' };
 }

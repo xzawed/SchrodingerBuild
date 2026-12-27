@@ -1,4 +1,5 @@
-import { open, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { BUNDLE_HEADER_LENGTH, parseBundleHeader } from '@sbuild/crypto';
 import { type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
@@ -51,12 +52,24 @@ interface RunContext {
   volumeBytes: number;
 }
 
-/** The header only: project and key version. The CLI never opens the body (5.7: that would put artifacts in host memory). */
+/**
+ * The header only: project and key version. The CLI never opens the body (5.7: that would put artifacts in host memory).
+ * A link is refused here, before the login, because the helper would refuse it after (unseal.ts).
+ */
 async function readHeader(path: string): Promise<{ projectId: string; size: number }> {
-  const st = await stat(path).catch(() => undefined);
-  if (st === undefined || !st.isFile()) throw new UsageError('봉인 파일이 없습니다');
-  const fh = await open(path, 'r');
+  const unopened = () => new UsageError('봉인 파일을 열 수 없습니다. 이 계정에 읽기 권한이 있는지 확인하세요');
+  const notRegular = () => new UsageError('봉인 파일이 일반 파일이 아닙니다(심볼릭 링크는 원본의 경로로 주세요)');
+  const entry = await lstat(path).catch((err: NodeJS.ErrnoException) => {
+    throw err.code === 'ENOENT' || err.code === 'ENOTDIR' ? new UsageError('봉인 파일이 없습니다') : unopened();
+  });
+  if (!entry.isFile()) throw notRegular();
+  // It may change after lstat: a link is not followed, and a FIFO does not block. Windows has neither flag.
+  const fh = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(() => {
+    throw unopened();
+  });
   try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw notRegular();
     const head = Buffer.alloc(BUNDLE_HEADER_LENGTH);
     const { bytesRead } = await fh.read(head, 0, head.length, 0);
     if (bytesRead < head.length) throw new UsageError('봉인 파일이 아닙니다');

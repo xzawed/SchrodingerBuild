@@ -5,7 +5,7 @@ import { BindSourceError, DockerUnavailableError } from './docker.js';
 import { HelperError, type HelperErrorCode } from './helper/errors.js';
 import { ImageError } from './images.js';
 import { AppNotStarted, DockerFailed } from './job.js';
-import { PromptCancelled } from './session.js';
+import { InputEnded, PromptCancelled } from './session.js';
 import { RepoError } from './repo.js';
 import { UnnamedFileError } from './unnamed-file.js';
 
@@ -15,10 +15,11 @@ import { UnnamedFileError } from './unnamed-file.js';
 // Errors are rendered from their codes, never from their messages (AGENTS.md).
 
 const REPO: Record<RepoError['code'], string> = {
+  GIT_MISSING: 'git 명령을 찾지 못했습니다. git을 설치하고 PATH에 있는지 확인하세요',
   NOT_A_CLONE: '현재 폴더가 git 클론 안에 있지 않습니다',
   NO_PROJECT: '클론의 git config에 올바른 sbuild.projectId가 없습니다. 편집기에서 한 번 연 클론인지 확인하세요',
   NO_SERVER: '클론의 git config에 sbuild.server가 없습니다',
-  GIT_FAILED: 'git이 클론을 읽지 못했습니다',
+  GIT_FAILED: 'git이 클론을 읽지 못했습니다. 클론에서 `git status`를 실행하면 git이 이유를 알려 줍니다',
   FILE_MISSING: '설정이 가리키는 파일이 클론에 없습니다',
   FILE_UNREADABLE: '클론의 파일을 복호화하지 못했습니다',
 };
@@ -156,6 +157,7 @@ export function describeError(err: unknown): string {
   if (err instanceof DockerFailed) return 'docker가 tmpfs 볼륨을 만들지 못했습니다';
   if (err instanceof AppNotStarted) return '앱 컨테이너가 60초 안에 시작하지 않았습니다. 볼륨을 넘기지 않고 멈춥니다';
   if (err instanceof PromptCancelled) return '중단했습니다';
+  if (err instanceof InputEnded) return '입력이 끝나 로그인 질문의 답을 받지 못했습니다. 표준입력으로 줄 때는 이메일, 비밀번호, OTP를 한 줄에 하나씩 주세요';
   // docker-args refuses a value only after the command line and the bundle were checked: a fixed text.
   if (err instanceof TypeError && /^invalid [a-z ]+$/.test(err.message)) return '컨테이너 인자가 규칙에 맞지 않습니다';
   if (err instanceof InvalidServerUrlError) return '서버 주소가 올바르지 않습니다';

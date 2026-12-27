@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { ImageError } from '../src/images.js';
 import { describeError, filesAndBytes, helperFailed } from '../src/messages.js';
+import { RepoError } from '../src/repo.js';
+import { InputEnded } from '../src/session.js';
 import { UnnamedFileError } from '../src/unnamed-file.js';
 
 describe('describeError', () => {
@@ -12,6 +14,19 @@ describe('describeError', () => {
 
   test('no place for the env file says where to look', () => {
     expect(describeError(new UnnamedFileError())).toMatch(/^앱의 환경 변수를 docker에 넘길 파일을 만들지 못했습니다.*\/dev\/shm/);
+  });
+});
+
+describe('git and the login questions', () => {
+  test('no git, no clone and a git that fails read differently', () => {
+    const texts = (['GIT_MISSING', 'NOT_A_CLONE', 'GIT_FAILED'] as const).map((code) => describeError(new RepoError(code)));
+    expect(new Set(texts).size).toBe(3);
+    expect(texts[0]).toMatch(/git 명령을 찾지 못했습니다.*PATH/);
+    expect(texts[2]).toMatch(/^git이 클론을 읽지 못했습니다/);
+  });
+
+  test('an input that ends says which answers were expected', () => {
+    expect(describeError(new InputEnded())).toMatch(/입력이 끝나.*이메일, 비밀번호, OTP/);
   });
 });
 

@@ -1,12 +1,13 @@
 import { mkdir, readdir, readFile, realpath, rename, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { deriveArtifactKey } from '@sbuild/crypto';
 import { describe, expect, test } from 'vitest';
 import { buildCommand, EXIT } from '../src/build-command.js';
 import { watchOutput } from '../src/job.js';
 import { PARTIAL_SWEEP_AGE_MS } from '../src/report-dir.js';
 import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
-import { PromptCancelled } from '../src/session.js';
+import { PromptCancelled, terminalPrompter } from '../src/session.js';
 import { answers, BUILD_DOCKERFILE, CONFIG, countingPrompter, errAtFirstQuestion, everyKey, everyText, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE, SECCOMP_PROFILE } from './command-fixtures.js';
 import type { ContainerContext } from './fake-docker.js';
 import { PROJECT, openBundle, until, useTempDirs, win32 } from './helper-fixtures.js';
@@ -450,6 +451,19 @@ describe('sbuild build', () => {
     expect(h.err()).toContain('출력 폴더는 클론 밖이어야 합니다');
     expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-build');
     expect(await readdir(root)).toEqual(before);
+  });
+
+  test('a stdin that ends before the three answers exits 1 with its own message and sends no login', async () => {
+    const { h, run } = await setup();
+    const input = new PassThrough();
+    input.end('dev@test.local\npw\n');
+    h.deps.prompter = terminalPrompter(input as unknown as NodeJS.ReadStream, new PassThrough() as unknown as NodeJS.WriteStream);
+
+    expect(await run()).toBe(EXIT.FAILED);
+
+    expect(h.server.calls).toEqual([]);
+    expect(h.err()).toContain('입력이 끝나');
+    expect(h.err()).not.toContain('예상하지 못한');
   });
 
   test('a missing bind source is refused before docker run', async () => {

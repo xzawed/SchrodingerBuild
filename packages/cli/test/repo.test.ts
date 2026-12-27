@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, mkdir, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { cloneHead, findClone, readEncryptedFile, RepoError } from '../src/repo.js';
 import { PROJECT, keyLookup, newKeys, useTempDirs, writeCipherTree } from './helper-fixtures.js';
 
@@ -48,6 +48,18 @@ describe('findClone', () => {
 });
 
 describe('git environment', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  test('a folder outside any work tree is no clone, in whatever language git speaks', async () => {
+    const root = await newClone();
+    // Inside .git there is no work tree, wherever the temp folder lies.
+    await expect(findClone(join(root, '.git'))).rejects.toMatchObject({ code: 'NOT_A_CLONE' });
+    // git with its translations installed answers in this language, unless the CLI sets another.
+    vi.stubEnv('LC_ALL', 'C.UTF-8');
+    vi.stubEnv('LANGUAGE', 'ko');
+    await expect(findClone(join(root, '.git'))).rejects.toMatchObject({ code: 'NOT_A_CLONE' });
+  });
+
   test('GIT_DIR and GIT_WORK_TREE in the environment do not redirect the lookup', async () => {
     const mine = await newClone();
     const other = await newClone({ 'sbuild.server': 'https://elsewhere.test', 'sbuild.projectId': '7a6b5c4d-2222-4333-8444-555566667777' });
@@ -65,10 +77,12 @@ describe('git environment', () => {
   });
 
   test('a git failure is a fixed message without the path', async () => {
-    // A broken config already fails the toplevel lookup, with a fixed message.
+    // A broken config already fails the toplevel lookup: it is a clone, and git cannot read it.
     const broken = await newClone();
     await writeFile(join(broken, '.git', 'config'), '[core\nthis is not a config');
-    expect(await findClone(broken).catch((e: unknown) => e)).toMatchObject({ code: 'NOT_A_CLONE' });
+    const unread = await findClone(broken).catch((e: unknown) => e);
+    expect(unread).toMatchObject({ code: 'GIT_FAILED' });
+    expect((unread as Error).message).not.toMatch(/sbuild-helper-|\.git|config/);
     // A corrupt index fails git status after the clone was found: git's own message names the path.
     const root = await newClone();
     await writeFile(join(root, 'a.txt'), 'a');
