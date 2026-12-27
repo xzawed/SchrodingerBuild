@@ -1,13 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { expect, test } from 'vitest';
+import { everyText, harness } from './command-fixtures.js';
 import { FakeDocker } from './fake-docker.js';
-import { useTempDirs, writeFiles } from './helper-fixtures.js';
+import { newKeys, until, useTempDirs, writeFiles } from './helper-fixtures.js';
 import { findSecrets } from './secret-search.js';
 
 // What the other tests lean on: a search that finds nothing, or a fake that keeps its folders, would pass unseen.
 
-useTempDirs();
+const tempDir = useTempDirs();
 
 let left: string | undefined;
 
@@ -45,6 +46,19 @@ test('the search finds a secret as bytes, hex, base64 and base64url, and says wh
   // A buffer that was zeroed before the search would match nothing, or everything.
   expect(() => findSecrets([Buffer.alloc(32)], texts)).toThrow('nothing to look for');
   expect(() => findSecrets([], texts)).toThrow('nothing to look for');
+});
+
+test('the search sees the bytes that a command wrote to the screen, also those that are no text', async () => {
+  const h = await harness(newKeys(), tempDir);
+  // 0xff and 0xc0 are never part of UTF-8, so a decoded screen does not hold this key.
+  const key = Buffer.concat([Buffer.from([0xff, 0xc0]), randomBytes(30)]);
+
+  h.deps.stdout.write(key);
+  h.deps.stderr.write('봉인 파일: ');
+  h.deps.stderr.write(key.subarray(0, 7));
+  h.deps.stderr.write(key.subarray(7));
+
+  await until(() => expect(findSecrets([key], everyText(h))).toEqual(['stdout: bytes', 'stderr: bytes']));
 });
 
 test('the fake docker keeps what it was given: arguments, inputs, the env file and each stdin', async () => {

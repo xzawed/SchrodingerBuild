@@ -129,10 +129,15 @@ export interface Harness {
   interrupt: () => void;
   out: () => string;
   err: () => string;
+  /** The bytes behind `out` and `err`, not decoded. */
+  screen: () => { stdout: Buffer; stderr: Buffer };
 }
 
-/** All that left the CLI: what docker was given and what went to the screen, for findSecrets. */
-export const everyText = (h: Harness): Record<string, string> => ({ ...h.docker.given, stdout: h.out(), stderr: h.err() });
+/** All that left the CLI, for findSecrets: what docker was given and what went to the screen. Bytes as latin1. */
+export const everyText = (h: Harness): Record<string, string> => {
+  const { stdout, stderr } = h.screen();
+  return { ...h.docker.given, stdout: stdout.toString('latin1'), stderr: stderr.toString('latin1') };
+};
 
 /** Every key of the project: the DEKs, the name key and the artifact keys made from the DEKs. */
 export const everyKey = (keys: Keys): Buffer[] => [keys.nameKey, ...[...keys.deks.values()].flatMap((dek) => [dek, deriveArtifactKey(dek)])];
@@ -144,6 +149,13 @@ export function interruptAtSweep(h: Harness): void {
     if (args[0] === 'volume' && args[1] === 'ls') h.interrupt();
     return run(args, input);
   };
+}
+
+/** What was written to `stream` so far. */
+function written(stream: PassThrough): () => Buffer {
+  const chunks: Buffer[] = [];
+  stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+  return () => Buffer.concat(chunks);
 }
 
 /** A prompter that counts the questions it is asked. */
@@ -164,10 +176,7 @@ export async function harness(keys: Keys, tempDir: () => Promise<string>): Promi
   await writeFile(guard, 'not really a binary');
   const stdout = new PassThrough();
   const stderr = new PassThrough();
-  let out = '';
-  let err = '';
-  stdout.on('data', (d: Buffer) => (out += d.toString()));
-  stderr.on('data', (d: Buffer) => (err += d.toString()));
+  const [out, err] = [written(stdout), written(stderr)];
   const onInterrupt: (() => void)[] = [];
   const deps: CommandDeps = {
     docker,
@@ -183,5 +192,14 @@ export async function harness(keys: Keys, tempDir: () => Promise<string>): Promi
     // As on Windows: no uid to hand the reports to.
     hostOwner: () => undefined,
   };
-  return { deps, docker, server, clock, interrupt: () => onInterrupt.forEach((cb) => cb()), out: () => out, err: () => err };
+  return {
+    deps,
+    docker,
+    server,
+    clock,
+    interrupt: () => onInterrupt.forEach((cb) => cb()),
+    out: () => out().toString(),
+    err: () => err().toString(),
+    screen: () => ({ stdout: out(), stderr: err() }),
+  };
 }

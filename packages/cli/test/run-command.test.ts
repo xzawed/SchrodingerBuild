@@ -1,6 +1,8 @@
-import { readFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PassThrough } from 'node:stream';
+import { BundleSealer, deriveArtifactKey } from '@sbuild/crypto';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { EXIT } from '../src/build-command.js';
 import { InputReader } from '../src/helper/frame.js';
@@ -8,7 +10,7 @@ import { runCommand } from '../src/run-command.js';
 import {
   BUNDLE_RUN, RUN_DOCKERFILE, SECCOMP_PROFILE, SERVER, countingPrompter, everyKey, everyText, harness, interruptAtSweep, makeBundle, makeClone,
 } from './command-fixtures.js';
-import { OTHER_PROJECT, PROJECT, listFiles, newKeys, until, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
+import { IMAGE_ID, OTHER_PROJECT, OUTPUT_NAME, PROJECT, listFiles, newKeys, until, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
 import { findSecrets } from './secret-search.js';
 
 // Counts every BundleOpener, so a test can tell that the CLI never opened the bundle body itself.
@@ -28,6 +30,17 @@ const tempDir = useTempDirs();
 const RUN = BUNDLE_RUN;
 
 const bundleFor = (keys: Keys, projectId?: string) => makeBundle(tempDir, keys, projectId);
+
+/** A bundle that holds `manifest` as it is, which sealTo would refuse if it breaks the format, and no file bytes. */
+async function sealAsIs(keys: Keys, manifest: Record<string, unknown>): Promise<string> {
+  const text = Buffer.from(JSON.stringify(manifest));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(text.length);
+  const sealer = new BundleSealer({ artifactKey: deriveArtifactKey(keys.deks.get(2)!), header: { projectId: PROJECT, dekVersion: 2, bundleId: randomBytes(16) } });
+  const path = join(await tempDir(), OUTPUT_NAME);
+  await writeFile(path, Buffer.concat([sealer.header, ...sealer.update(Buffer.concat([length, text])), ...sealer.final()]));
+  return path;
+}
 
 const runParams = (bundlePath: string, cwd: string, extra: Partial<Parameters<typeof runCommand>[0]> = {}) => ({
   bundlePath,
@@ -268,6 +281,42 @@ describe('sbuild run', () => {
     expect(h.err().split(ROTATED)).toHaveLength(2);
   });
 
+  test('a bundle whose manifest breaks the format is refused; one with its time in another form starts, and the time is unknown', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const source = { commit: '', dirty: false, buildImage: IMAGE_ID };
+    const good = { v: 1, target: 'api', createdAt: '2026-11-28T12:00:00.000Z', source, files: [{ path: 'out/app', mode: 0o755, size: 0 }], run: RUN };
+    const start = async (manifest: Record<string, unknown>) => {
+      const h = await harness(keys, tempDir);
+      h.docker.onApp = async () => {
+        await until(() => expect(helperText(h)).toContain('release\n'));
+        return 0;
+      };
+      const code = await runCommand(runParams(await sealAsIs(keys, manifest), root), h.deps);
+      return { code, app: h.docker.calls.includes('spawn app'), err: h.err() };
+    };
+
+    // JSON has no undefined: such a field is missing from the bundle.
+    for (const broken of [
+      { createdAt: undefined },
+      { createdAt: null },
+      { source: undefined },
+      { source: { ...source, commit: undefined } },
+      { source: { ...source, commit: '0123456' } },
+      { source: { ...source, dirty: 'no' } },
+    ]) {
+      const { code, app, err } = await start({ ...good, ...broken });
+      expect({ code, app }, JSON.stringify(broken)).toEqual({ code: EXIT.FAILED, app: false });
+      expect(err).toContain('봉인 파일의 목록이 올바르지 않습니다');
+      expect(err).not.toContain('봉인 파일 정보');
+    }
+
+    const { code, app, err } = await start({ ...good, createdAt: 'Sat Nov 28 2026 (\u001b[2J)' });
+    expect({ code, app }).toEqual({ code: 0, app: true });
+    expect(err).toContain('봉인 파일 정보: 만든 때 모름, 커밋 없음, 커밋하지 않은 변경 없음, 키 판 2\n');
+    expect(err).not.toContain('\u001b');
+  });
+
+  // The helper refuses such a manifest itself. This is the CLI's own check of what the helper says, and it stops nothing.
   test('a bundle that says nothing usable about itself starts all the same', async () => {
     const { root, keys } = await makeClone(tempDir);
     const bundlePath = await bundleFor(keys);

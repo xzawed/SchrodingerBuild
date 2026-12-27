@@ -22,15 +22,15 @@ describe('what the CLI says about the bundle it starts', () => {
   });
 
   test('no text of the bundle reaches the line unless it is a time or a commit ID', () => {
+    // Date.parse takes these, and so does the helper: a date that is not in the ISO form may hold any text in
+    // parentheses, years may have six digits, and a day may be past the end of its month.
+    const parsed = ['Sat Nov 28 2026 (\u001b[2J)', 'Sat Nov 28 2026 (canary)', '+012026-11-28T12:00:00.000Z', '2026-02-30T12:00:00.000Z'];
+    for (const text of parsed) expect(Date.parse(text), JSON.stringify(text)).not.toBeNaN();
     const odd = {
       createdAt: [
-        // Date.parse takes the first three: it skips what is in parentheses, and years may have six digits.
-        '2026-11-28T12:00:00.000Z (\u001b[2J)',
-        'Sat Nov 28 2026 (canary)',
-        '+012026-11-28T12:00:00.000Z',
+        ...parsed,
         '2026-11-28T12:00:00.000Z\n',
         '2026-13-28T12:00:00.000Z',
-        '2026-02-30T12:00:00.000Z',
         '2'.repeat(4096),
         1_795_000_000_000,
       ],
