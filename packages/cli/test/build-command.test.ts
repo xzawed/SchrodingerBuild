@@ -1,4 +1,4 @@
-import { mkdir, readdir, realpath, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, rename, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { deriveArtifactKey } from '@sbuild/crypto';
 import { describe, expect, test } from 'vitest';
@@ -9,12 +9,14 @@ import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
 import { PromptCancelled } from '../src/session.js';
 import { answers, BUILD_DOCKERFILE, CONFIG, countingPrompter, errAtFirstQuestion, everyKey, everyText, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE, SECCOMP_PROFILE } from './command-fixtures.js';
 import type { ContainerContext } from './fake-docker.js';
-import { PROJECT, openBundle, until, useTempDirs } from './helper-fixtures.js';
+import { PROJECT, openBundle, until, useTempDirs, win32 } from './helper-fixtures.js';
 import { findSecrets } from './secret-search.js';
 
 const tempDir = useTempDirs();
 const zero = (b: Uint8Array) => b.every((x) => x === 0);
 const BUNDLE_NAME = /^\d{8}T\d{6}Z-[0-9a-f]{8}\.sbx$/;
+/** A folder link: a junction on Windows (no privilege needed), a symlink elsewhere. */
+const linkFolder = (target: string, path: string) => symlink(target, path, win32 ? 'junction' : 'dir');
 
 /** What the build in the example does: copy the source into out/app. */
 async function compile(ctx: ContainerContext): Promise<number> {
@@ -398,16 +400,56 @@ describe('sbuild build', () => {
     const { root, h } = await setup();
     // Through a folder link too (a junction on Windows), and a Windows temp folder can be an 8.3 name (RUNNER~1).
     const alias = join(await tempDir(), 'alias');
-    await symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    await linkFolder(root, alias);
     const before = await readdir(root);
 
-    for (const outDir of [join(root, 'sbuild-out'), join(alias, 'sbuild-out')]) {
+    // `..out` is a name, not a step up.
+    for (const outDir of [join(root, 'sbuild-out'), join(root, '..out'), join(alias, 'sbuild-out')]) {
       expect(await buildCommand({ cwd: root, outDir, rebuildEnv: false }, h.deps), outDir).toBe(EXIT.USAGE);
     }
 
     expect(await readdir(root)).toEqual(before);
     expect(h.server.calls).toEqual([]);
     expect(h.docker.calls).toEqual([]);
+  });
+
+  test('an output folder that cannot be made (a file is there) exits 2 before login', async () => {
+    const { root, h } = await setup();
+    const { prompter, asked } = countingPrompter();
+    h.deps.prompter = prompter;
+    const file = join(await tempDir(), 'a-file');
+    await writeFile(file, 'x');
+
+    for (const outDir of [file, join(file, 'below')]) {
+      expect(await buildCommand({ cwd: root, outDir, rebuildEnv: false }, h.deps), outDir).toBe(EXIT.USAGE);
+    }
+
+    expect(asked()).toBe(0);
+    expect(h.server.calls).toEqual([]);
+    expect(h.docker.calls).toEqual([]);
+    expect(h.err()).toContain('출력 폴더');
+    expect(h.err()).not.toContain('예상하지 못한');
+    expect(await readFile(file, 'utf8')).toBe('x');
+  });
+
+  test('an output folder replaced by a link into the clone before the helper exits 2', async () => {
+    const { root, h, outDir, run } = await setup();
+    const before = await readdir(root);
+    const docker = h.docker.run.bind(h.docker);
+    h.docker.run = async (args, input) => {
+      if (args[0] === 'volume' && args[1] === 'create') {
+        await rename(outDir, `${outDir}-moved`);
+        await linkFolder(root, outDir);
+      }
+      return docker(args, input);
+    };
+
+    expect(await run()).toBe(EXIT.USAGE);
+
+    expect(h.docker.calls.filter((c) => c.startsWith('spawn'))).toEqual([]);
+    expect(h.err()).toContain('출력 폴더는 클론 밖이어야 합니다');
+    expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-build');
+    expect(await readdir(root)).toEqual(before);
   });
 
   test('a missing bind source is refused before docker run', async () => {

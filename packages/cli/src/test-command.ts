@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { parseTargets, selectTarget, targetFilePath } from '@sbuild/targets';
@@ -13,7 +12,7 @@ import { removeTreeNoFollow } from './helper/remove.js';
 import { ensureEnvImage } from './images.js';
 import { EXIT, Job, type CommandDeps } from './job.js';
 import { filesAndBytes, helperFailed, reportsMissing, reportsNotSaved, reportsSaved, sessionEnded } from './messages.js';
-import { COMMIT_BUDGET_MS, COMMIT_RETRY_DELAY_MS, commitReports, recheckReportsDir, resolveOutDir, sweepPartials } from './report-dir.js';
+import { COMMIT_BUDGET_MS, COMMIT_RETRY_DELAY_MS, commitReports, makeOutDir, recheckOutDir, resolveOutDir, sweepPartials } from './report-dir.js';
 import { findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
@@ -76,10 +75,7 @@ export async function testCommand(
     const clone = await findClone(p.cwd);
     // Checked by real path before the folder is made, so a link into the clone never gets a folder there.
     const reportsDir = await resolveOutDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
-    // An output folder that cannot be made (a file is there, no permission) is the user's to fix (design 5.6).
-    await mkdir(reportsDir, { recursive: true }).catch(() => {
-      throw new UsageError('출력 폴더를 만들 수 없습니다');
-    });
+    await makeOutDir(reportsDir);
     const guard = await deps.guardMount();
     await assertBinds([clone.root, reportsDir], guard);
     const client = deps.client(clone.server);
@@ -149,7 +145,7 @@ async function runTest(
 
     const volume = await job.createVolume('build', target.build.memoryBytes);
     // Login and the questions can take long: the folder is checked again right before it is bound.
-    const reportsDir = await recheckReportsDir(ctx.reportsDir, ctx.root);
+    const reportsDir = await recheckOutDir(ctx.reportsDir, ctx.root);
     await assertBinds([ctx.root, reportsDir], ctx.guard);
     const helper = job.spawn(
       'helper',

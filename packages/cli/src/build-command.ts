@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { parseTargets, selectTarget, targetFilePath, TargetSelectError } from '@sbuild/targets';
@@ -11,7 +10,7 @@ import { encodeFrame } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { Cancelled, EXIT, Job, type CommandDeps } from './job.js';
 import { describeError, filesAndBytes, serverLine, sessionEnded } from './messages.js';
-import { resolveOutDir, sweepPartialBundles } from './report-dir.js';
+import { makeOutDir, recheckOutDir, resolveOutDir, sweepPartialBundles } from './report-dir.js';
 import { cloneHead, findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession, PromptCancelled } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
@@ -21,6 +20,7 @@ export { EXIT, type CommandDeps } from './job.js';
 interface BuildContext {
   root: string;
   projectId: string;
+  /** The output folder's real path, checked to be outside the clone. */
   outDir: string;
   guard: GuardMount;
   helperImage: string;
@@ -100,8 +100,9 @@ export async function buildCommand(p: { cwd: string; target?: string; outDir: st
   let ctx: BuildContext;
   try {
     const clone = await findClone(p.cwd);
+    // Checked by real path before the folder is made, so a link into the clone never gets a folder there.
     const outDir = await resolveOutDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
-    await mkdir(outDir, { recursive: true });
+    await makeOutDir(outDir);
     const guard = await deps.guardMount();
     await assertBinds([clone.root, outDir], guard);
     const client = deps.client(clone.server);
@@ -171,7 +172,9 @@ async function runBuild(
     deps.stderr.write(`빌드 대상: ${target.name}\n`);
 
     const volume = await job.createVolume('build', target.build.memoryBytes);
-    await assertBinds([ctx.root, ctx.outDir], ctx.guard);
+    // Login and the questions can take long: the folder is checked again right before it is bound.
+    const outDir = await recheckOutDir(ctx.outDir, ctx.root);
+    await assertBinds([ctx.root, outDir], ctx.guard);
     const helper = job.spawn(
       'helper',
       helperRunArgs({
@@ -180,7 +183,7 @@ async function runBuild(
         image: ctx.helperImage,
         volume,
         cipherDir: ctx.root,
-        sealedDir: ctx.outDir,
+        sealedDir: outDir,
         seccompProfile: ctx.seccompProfile,
       }),
     );
@@ -238,7 +241,7 @@ async function runBuild(
     job.send('helper', `seal ${imageId}`);
     const sealed = await job.helperEvent('sealed');
     await job.settle('helper', HELPER_SETTLE_MS);
-    deps.stdout.write(`봉인 파일: ${join(ctx.outDir, String(sealed.file))} (${filesAndBytes(sealed)})\n`);
+    deps.stdout.write(`봉인 파일: ${join(outDir, String(sealed.file))} (${filesAndBytes(sealed)})\n`);
     return EXIT.OK;
   } finally {
     for (const k of keyBuffers) k.fill(0);
