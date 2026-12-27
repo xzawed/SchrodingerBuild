@@ -117,13 +117,19 @@ const REPORT_WORDING: Partial<Record<HelperErrorCode, string>> = {
   WRITE_FAILED: '리포트 폴더에 쓰지 못했습니다',
 };
 
+/** The counts of a helper event. What a container says is checked before it reaches the screen. */
+export function filesAndBytes(event: { files?: unknown; bytes?: unknown }): string {
+  const count = (v: unknown) => (Number.isSafeInteger(v) && (v as number) >= 0 ? String(v) : '?');
+  return `파일 ${count(event.files)}개, ${count(event.bytes)}바이트`;
+}
+
 /**
  * A helper `error` event: its code and a count or a pattern index. `list` names the setting the
  * index points into: `artifacts` for a build, `reports` for a test.
  */
 export function helperFailed(code: string, detail: { failed?: number; pattern?: number }, list: 'artifacts' | 'reports' = 'artifacts'): string {
   const known = code as HelperErrorCode;
-  const text = (list === 'reports' ? REPORT_WORDING[known] : undefined) ?? HELPER[known] ?? `도우미 오류(${code})`;
+  const text = (list === 'reports' ? REPORT_WORDING[known] : undefined) ?? (Object.hasOwn(HELPER, code) ? HELPER[known] : '도우미 오류');
   if (code === 'DECRYPT_FAILED' && detail.failed !== undefined) return `${text}: ${detail.failed}개`;
   if (detail.pattern !== undefined) return `${text}: ${list}[${detail.pattern}]`;
   return text;

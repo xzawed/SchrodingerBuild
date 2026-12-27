@@ -12,7 +12,7 @@ import { encodeFrame } from './helper/frame.js';
 import { removeTreeNoFollow } from './helper/remove.js';
 import { ensureEnvImage } from './images.js';
 import { EXIT, Job, type CommandDeps } from './job.js';
-import { helperFailed, reportsMissing, reportsNotSaved, reportsSaved, sessionEnded } from './messages.js';
+import { filesAndBytes, helperFailed, reportsMissing, reportsNotSaved, reportsSaved, sessionEnded } from './messages.js';
 import { COMMIT_BUDGET_MS, COMMIT_RETRY_DELAY_MS, commitReports, recheckReportsDir, resolveOutDir, sweepPartials } from './report-dir.js';
 import { findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession } from './session.js';
@@ -172,7 +172,7 @@ async function runTest(
     const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, mounted, p.rebuildEnv, deps.stderr));
     const ready = await job.helperEvent('ready');
     const skipped = Number(ready.skipped ?? 0);
-    deps.stderr.write(`소스를 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);
+    deps.stderr.write(`소스를 풀었습니다: ${filesAndBytes(ready)}${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);
 
     // The test container gets the guard and nothing else from the host (design 5.3 step 6, A4).
     await assertBinds([], ctx.guard);
