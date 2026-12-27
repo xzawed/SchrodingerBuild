@@ -689,6 +689,28 @@ async function checkFixedEnvironment(lang) {
   }
 }
 
+// Item 14: the watch checks liveness every 5 s of the clock, however long its rounds take. A `grep` found first on the
+// fixed PATH (a tmpfs, the root is read-only) makes each round more than 2 s long: 25 of them would take over 50 s. Not
+// a planted `sleep`: the shell remembers where it found the first one; `grep` runs in a subshell and is looked up anew.
+const CLOCK_ITEM = '14 watch checks liveness by the clock';
+const SLOW_GREP_PLANT = "printf '#!/bin/sh\\nsleep 2\\nexit 1\\n' > /usr/local/sbin/grep && chmod +x /usr/local/sbin/grep && echo ok";
+
+async function checkWatchClock(lang) {
+  const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: WATCH_TIMEOUT_SEC }, ['--tmpfs', '/usr/local/sbin:rw,exec,size=1m']);
+  try {
+    const plant = docker(['exec', id, '/bin/sh', '-c', SLOW_GREP_PLANT]);
+    const sec = await endedAfter(id);
+    record(
+      lang,
+      CLOCK_ITEM,
+      plant.out === 'ok' && goneOk(sec, NO_ALIVE_MIN_SEC),
+      `timeout=${WATCH_TIMEOUT_SEC}s, no alive file, slow grep planted ${plant.out || plant.code}: ${goneDetail(sec, NO_ALIVE_MIN_SEC)}`,
+    );
+  } finally {
+    removeContainer(id);
+  }
+}
+
 // Item 13 (agent host block design 4): the watch ends VS Code's agent host by the start of its environment entry, and
 // writes a status line at the start and every 5 s: whether it has ever seen a channel folder. Three containers:
 // - main: the stand-in agent host ignores TERM, INT and HUP, so only SIGKILL ends it. One process has the same text
@@ -778,7 +800,7 @@ async function checkWatchEndsAgentHost(lang) {
 async function testImage(lang, built) {
   const items = ['1 labels', '2 read-only root', '3 tmpfs writable', '4 tools', '5 watch stops without liveness', '6 watch keeps running with liveness', '7 exec children die with the container', '8 no build proxy in env', '9 watch removes forwarding paths', '10 watch checks liveness at start', '11 no core dumps'];
   if (lang === FIXED_ENV_LANG) items.push('12 fixed exec environment');
-  items.push(AGENT_HOST_ITEM);
+  items.push(AGENT_HOST_ITEM, CLOCK_ITEM);
   if (!built.ok) {
     for (const item of items) record(lang, item, false, `image not built: ${built.detail}`);
     return;
@@ -811,6 +833,7 @@ async function testImage(lang, built) {
   await guard(items[9], () => checkWatchChecksAtStart(lang))();
   if (lang === FIXED_ENV_LANG) await guard(items[11], () => checkFixedEnvironment(lang))();
   await guard(AGENT_HOST_ITEM, () => checkWatchEndsAgentHost(lang))();
+  await guard(CLOCK_ITEM, () => checkWatchClock(lang))();
 }
 
 // ---------------------------------------------------------------------------
@@ -888,7 +911,7 @@ function runTargetProbe(image, paths) {
 
 async function testTargetSubject(subject, i) {
   const items = ['T1 overlay build on the env layers', 'T2 probe'];
-  if (subject.contract) items.push('1 labels', '2 read-only root', '3 tmpfs writable', '5 watch stops without liveness', '6 watch keeps running with liveness', '9 watch removes forwarding paths', '12 fixed exec environment', AGENT_HOST_ITEM);
+  if (subject.contract) items.push('1 labels', '2 read-only root', '3 tmpfs writable', '5 watch stops without liveness', '6 watch keeps running with liveness', '9 watch removes forwarding paths', '12 fixed exec environment', AGENT_HOST_ITEM, CLOCK_ITEM);
   let built;
   try {
     built = buildTargetSubject(subject, i);
@@ -936,6 +959,7 @@ async function testTargetSubject(subject, i) {
   await guard('9 watch removes forwarding paths', () => checkWatchRemovesForwarding(scope))();
   await guard('12 fixed exec environment', () => checkFixedEnvironment(scope))();
   await guard(AGENT_HOST_ITEM, () => checkWatchEndsAgentHost(scope))();
+  await guard(CLOCK_ITEM, () => checkWatchClock(scope))();
 }
 
 async function testTargets() {
