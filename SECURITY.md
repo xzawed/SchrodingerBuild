@@ -51,7 +51,7 @@ Please give us a reasonable amount of time to fix the issue before you disclose 
 
 - The cryptography library (`packages/crypto`)
 - The authentication and key server (`packages/server`)
-- The editor extensions (`packages/ext-ui`, `packages/ext-workspace`) and the packages they bundle (`packages/sync`, `packages/edit-client`, `packages/ext-protocol`, and `packages/targets` and `packages/host-tools`, which only `packages/ext-ui` bundles)
+- The editor extensions (`packages/ext-ui`, `packages/ext-workspace`) and the packages they bundle (`packages/sync`, `packages/edit-client`, `packages/ext-protocol`, and `packages/targets` and `packages/host-tools`, which `packages/ext-ui` bundles and `packages/ext-workspace` does not)
 - The command-line tool (`packages/cli`): sealed builds, sealed tests, sealed runs, deploy credentials, and the guard (`packages/cli/guard`)
 - The development container images (`images/`)
 - The deployment configuration in this repository (`docker/`, `docker-compose*.yml`)
