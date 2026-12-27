@@ -55,7 +55,7 @@ function realDeps(): CommandDeps {
     stdout: process.stdout,
     stderr: process.stderr,
     guardMount: () => guardMountFor(systemDocker, join(distDir, 'guard')),
-    helperImage: () => ensureHelperImage(systemDocker, join(distDir, 'helper'), __SBUILD_VERSION__, process.stderr),
+    helperImage: (signal) => ensureHelperImage(systemDocker, join(distDir, 'helper'), __SBUILD_VERSION__, process.stderr, signal),
     seccompProfile: () => join(distDir, SECCOMP_FILE),
     outputFailed,
     // Docker Desktop on Windows writes bind mounts as the host user; there is no uid to give.

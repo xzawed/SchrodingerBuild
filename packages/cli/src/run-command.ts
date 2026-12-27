@@ -119,8 +119,9 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
     await assertBinds([dirname(bundlePath)], guard);
     const client = deps.client(server);
     const volumeBytes = Math.max(64 * MIB, 2 * header.size);
-    ctx = { bundlePath, projectId: header.projectId, guard, helperImage: await deps.helperImage(), seccompProfile: deps.seccompProfile(), volumeBytes };
     job = new Job(deps, header.projectId);
+    const helperImage = await job.untilForced(deps.helperImage(job.signal));
+    ctx = { bundlePath, projectId: header.projectId, guard, helperImage, seccompProfile: deps.seccompProfile(), volumeBytes };
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, header.projectId, job.ids.createdAtSec));
     access =
@@ -211,7 +212,7 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAcce
     const run: RunManifest = ready.run;
     deps.stderr.write(`봉인 파일을 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트\n`);
     const mounted = appMountPaths({ writable: run.writable, dataVolumes: p.dataVolumes });
-    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, run.dockerfile, mounted, p.rebuildEnv, deps.stderr));
+    const imageId = await ensureEnvImage(deps.docker, ctx.projectId, run.dockerfile, mounted, p.rebuildEnv, deps.stderr, job.signal);
 
     await assertBinds([], ctx.guard);
     const app = job.spawn(

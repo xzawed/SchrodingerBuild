@@ -7,22 +7,31 @@ import type { DockerPort } from '../src/docker.js';
 import { Job, signalInterrupts, watchOutput, type CommandDeps } from '../src/job.js';
 import { runCommand } from '../src/run-command.js';
 import { testCommand } from '../src/test-command.js';
-import { CONFIG, harness, makeBundle, makeClone } from './command-fixtures.js';
-import { until, useTempDirs } from './helper-fixtures.js';
+import { SESSION_CHECK_MS } from '../src/timing.js';
+import { CONFIG, countingPrompter, harness, makeBundle, makeClone } from './command-fixtures.js';
+import { until, useTempDirs, type Keys } from './helper-fixtures.js';
 
 const tempDir = useTempDirs();
 
-test.each(['SIGINT', 'SIGTERM'])('%s cleans up like the first Ctrl+C, for build, test and run', async (signal) => {
+/** The three commands on one clone with a `test` section, and the clone's keys. */
+async function threeCommands(): Promise<{ keys: Keys; commands: [string, (deps: CommandDeps) => Promise<number>][] }> {
   const { root, keys } = await makeClone(tempDir, { config: `${CONFIG}    test:\n      command: [go, test]\n` });
   const bundlePath = await makeBundle(tempDir, keys);
   const outDir = await tempDir();
   const common = { cwd: root, rebuildEnv: false };
-  const commands = {
-    build: (deps: CommandDeps) => buildCommand({ ...common, outDir }, deps),
-    test: (deps: CommandDeps) => testCommand({ ...common, outDir }, deps),
-    run: (deps: CommandDeps) => runCommand({ ...common, bundlePath, publish: [], env: {}, networks: [], dataVolumes: [], args: [] }, deps),
+  return {
+    keys,
+    commands: [
+      ['build', (deps) => buildCommand({ ...common, outDir }, deps)],
+      ['test', (deps) => testCommand({ ...common, outDir }, deps)],
+      ['run', (deps) => runCommand({ ...common, bundlePath, publish: [], env: {}, networks: [], dataVolumes: [], args: [] }, deps)],
+    ],
   };
-  for (const [name, command] of Object.entries(commands)) {
+}
+
+test.each(['SIGINT', 'SIGTERM'])('%s cleans up like the first Ctrl+C, for build, test and run', async (signal) => {
+  const { keys, commands } = await threeCommands();
+  for (const [name, command] of commands) {
     const h = await harness(keys, tempDir);
     const process = new EventEmitter();
     h.deps.interrupts = signalInterrupts(process);
@@ -37,6 +46,95 @@ test.each(['SIGINT', 'SIGTERM'])('%s cleans up like the first Ctrl+C, for build,
     expect(h.docker.containers.get(kind)!.lines, name).toContain('stop');
     expect(h.docker.calls.at(-1), name).toMatch(/^volume rm sbuild-/);
     expect(h.server.calls.at(-1), name).toBe('POST /auth/logout');
+  }
+});
+
+test('the first Ctrl+C ends a running environment image build at once, for build, test and run', async () => {
+  const { keys, commands } = await threeCommands();
+  for (const [name, command] of commands) {
+    const h = await harness(keys, tempDir);
+    h.docker.envBuildGate = new Promise(() => {});
+    const result = command(h.deps);
+    await until(() => expect(h.docker.calls).toContain('build env'));
+
+    h.interrupt();
+    expect(h.docker.endedBuilds, name).toEqual(['env']);
+
+    expect(await result, name).toBe(EXIT.INTERRUPTED);
+    expect(h.docker.calls.at(-1), name).toMatch(/^volume rm sbuild-/);
+    expect(h.server.calls.at(-1), name).toBe('POST /auth/logout');
+    expect(h.err(), name).not.toContain('sbuild: ');
+  }
+});
+
+test('the end of the session and a closed output end the environment image build too', async () => {
+  const { keys, commands } = await threeCommands();
+  for (const [name, command] of commands) {
+    for (const [why, code] of [
+      ['session', EXIT.SESSION_ENDED],
+      ['output', EXIT.INTERRUPTED],
+    ] as const) {
+      const h = await harness(keys, tempDir);
+      h.docker.envBuildGate = new Promise(() => {});
+      const result = command(h.deps);
+      await until(() => expect(h.docker.calls).toContain('build env'));
+
+      if (why === 'output') h.deps.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+      else {
+        h.server.revoked = true;
+        await h.clock.advance(SESSION_CHECK_MS);
+      }
+
+      expect(await result, `${name} ${why}`).toBe(code);
+      expect(h.docker.endedBuilds, `${name} ${why}`).toEqual(['env']);
+      expect(h.docker.calls.at(-1), `${name} ${why}`).toMatch(/^volume rm sbuild-/);
+    }
+  }
+});
+
+test('Ctrl+C while the helper image is built ends that build and exits 130 before any question', async () => {
+  const { keys, commands } = await threeCommands();
+  for (const [name, command] of commands) {
+    const h = await harness(keys, tempDir);
+    const { prompter, asked } = countingPrompter();
+    h.deps.prompter = prompter;
+    let ended = false;
+    let building = false;
+    h.deps.helperImage = (signal) =>
+      new Promise((_, reject) => {
+        building = true;
+        signal?.addEventListener('abort', () => {
+          ended = true;
+          reject(signal.reason);
+        });
+      });
+    const result = command(h.deps);
+    await until(() => expect(building).toBe(true));
+
+    h.interrupt();
+    expect(ended, name).toBe(true);
+
+    expect(await result, name).toBe(EXIT.INTERRUPTED);
+    expect(h.err(), name).toBe('\n중단합니다. 정리하는 중입니다(한 번 더 누르면 바로 끝냅니다).\n');
+    expect(asked(), name).toBe(0);
+    expect(h.docker.calls, name).toEqual([]);
+    expect(h.server.calls, name).toEqual([]);
+  }
+});
+
+test('a second Ctrl+C does not wait for the helper image build to end', async () => {
+  const { keys, commands } = await threeCommands();
+  for (const [name, command] of commands) {
+    const h = await harness(keys, tempDir);
+    let building = false;
+    h.deps.helperImage = () => ((building = true), new Promise(() => {}));
+    const result = command(h.deps);
+    await until(() => expect(building).toBe(true));
+
+    h.interrupt();
+    h.interrupt();
+
+    expect(await result, name).toBe(EXIT.INTERRUPTED);
   }
 });
 

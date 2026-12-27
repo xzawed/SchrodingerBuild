@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { win32 } from 'node:path';
 
 export interface QuietOptions {
@@ -23,6 +23,9 @@ export function treeKill(
   return { file: win32.join(systemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), args: ['/PID', String(pid), '/T', '/F'] };
 }
 
+/** Whether `child` itself has ended. Windows may have given its PID to another process by then. */
+const ended = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
+
 /** Ends `child` and what it started. Outside Windows the child must have been started with `detached`. */
 export function endTree(child: ChildProcess): void {
   const pid = child.pid;
@@ -39,6 +42,7 @@ export function endTree(child: ChildProcess): void {
     }
     return;
   }
+  if (ended(child)) return;
   try {
     const kill = spawn(how.file, how.args, { stdio: 'ignore', windowsHide: true });
     kill.on('error', () => child.kill());
@@ -48,6 +52,23 @@ export function endTree(child: ChildProcess): void {
   } catch {
     child.kill();
   }
+}
+
+/** How long `endTreeNow` waits for `taskkill`. */
+const TASKKILL_WAIT_MS = 5_000;
+
+/** `endTree` for a caller that waits no longer, or is about to exit: by force, and done when this returns. */
+export function endTreeNow(child: ChildProcess): void {
+  const { pid } = child;
+  if (pid === undefined) return;
+  const how = treeKill(process.platform, pid, process.env.SystemRoot);
+  try {
+    if ('group' in how) process.kill(how.group, 'SIGKILL');
+    else if (!ended(child)) spawnSync(how.file, how.args, { stdio: 'ignore', windowsHide: true, timeout: TASKKILL_WAIT_MS });
+  } catch {
+    // Nothing of the group is left.
+  }
+  child.kill('SIGKILL');
 }
 
 /**

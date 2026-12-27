@@ -1,9 +1,14 @@
+import { spawn } from 'node:child_process';
+import { getEventListeners } from 'node:events';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { expect, test, vi } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { assertBindSource, BindSourceError, createDockerPort, DockerUnavailableError } from '../src/docker.js';
-import { useTempDirs, win32 } from './helper-fixtures.js';
+import { until, useTempDirs, win32 } from './helper-fixtures.js';
 
 const tempDir = useTempDirs();
 
@@ -55,6 +60,170 @@ test('a missing docker binary is DockerUnavailableError, not an exit code', asyn
   const missing = createDockerPort('sbuild-no-such-docker-binary');
   await expect(missing.run(['version'])).rejects.toBeInstanceOf(DockerUnavailableError);
   await expect(missing.spawn(['version']).exit).rejects.toBeInstanceOf(DockerUnavailableError);
+});
+
+describe('run with a signal', () => {
+  const reason = new Error('cancelled');
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * A client that starts a process of its own, as `docker build` starts the buildx plugin, writes both PIDs to its
+   * argument and goes on as `rest` says. The plugin writes to the client's own output and lives on when nobody reads
+   * it. It is detached on Windows, where Node otherwise ends its children when it ends, which docker does not.
+   */
+  const client = (rest = 'setInterval(() => {}, 1000);'): string => `
+const plugin = require('node:child_process').spawn(process.execPath, ['-e', 'process.stdout.on("error", () => undefined); setInterval(() => process.stdout.write("step\\\\n"), 20)'], {
+  stdio: ['ignore', 'inherit', 'inherit'], detached: process.platform === 'win32',
+});
+require('node:fs').writeFileSync(process.argv[1], process.pid + ' ' + plugin.pid);
+${rest}`;
+
+  /** The PIDs of the client and of its plugin, once both are there. Whatever is left is ended after the test. */
+  const started: number[] = [];
+  const pids = async (file: string): Promise<[number, number]> => {
+    await until(() => expect(existsSync(file) && readFileSync(file, 'utf8')).toMatch(/^\d+ \d+$/));
+    const both = readFileSync(file, 'utf8').split(' ').map(Number) as [number, number];
+    started.push(...both);
+    return both;
+  };
+  afterEach(() => {
+    for (const pid of started.splice(0)) if (alive(pid)) process.kill(pid, 'SIGKILL');
+  });
+
+  test('an abort ends the client and what it started, shows nothing after it and gives its reason', async () => {
+    const pidFile = join(await tempDir(), 'pids');
+    const screen = new PassThrough();
+    let shown = '';
+    screen.on('data', (d: Buffer) => (shown += d.toString()));
+    const ac = new AbortController();
+    const result = port.run(['-e', client(), pidFile], undefined, screen, ac.signal);
+    result.catch(() => undefined);
+    const both = await pids(pidFile);
+    await until(() => expect(shown).toContain('step\n'));
+
+    ac.abort(reason);
+    screen.write('last line\n');
+
+    await expect(result).rejects.toBe(reason);
+    await until(() => expect(both.filter(alive)).toEqual([]));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(shown.endsWith('last line\n')).toBe(true);
+  });
+
+  test('a signal that has already aborted starts nothing', async () => {
+    const pidFile = join(await tempDir(), 'pids');
+    const program = vi.fn(() => process.execPath);
+
+    await expect(createDockerPort(program).run(['-e', client(), pidFile], undefined, undefined, AbortSignal.abort(reason))).rejects.toBe(reason);
+
+    expect(program).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 500));
+    expect(existsSync(pidFile)).toBe(false);
+  });
+
+  test('a client that ends by itself gives its result, and a later abort does nothing', async () => {
+    const ac = new AbortController();
+    const before = process.listenerCount('exit');
+
+    expect(await port.run(['-e', 'process.stdout.write("built"); process.exit(3)'], undefined, undefined, ac.signal)).toMatchObject({ code: 3, stdout: 'built' });
+
+    expect(getEventListeners(ac.signal, 'abort')).toEqual([]);
+    ac.abort(reason);
+    expect(process.listenerCount('exit')).toBe(before);
+  });
+
+  test('an abort as the client ends by itself gives the reason, never an exit code', async () => {
+    const pidFile = join(await tempDir(), 'pids');
+    const ac = new AbortController();
+    const start = Date.now();
+    // The client is gone, but its plugin still holds its output: the port has no result yet.
+    const result = port.run(['-e', client('setTimeout(() => process.exit(0), 50);'), pidFile], undefined, undefined, ac.signal);
+    result.catch(() => undefined);
+    const [pid] = await pids(pidFile);
+    await until(() => expect(alive(pid)).toBe(false));
+
+    ac.abort(reason);
+
+    await expect(result).rejects.toBe(reason);
+    expect(Date.now() - start).toBeLessThan(15_000);
+  });
+
+  // On Windows the kill cannot be ignored.
+  if (!win32) {
+    test('a client that ignores the signal is ended by force after a bounded wait', async () => {
+      const pidFile = join(await tempDir(), 'pids');
+      const ac = new AbortController();
+      const result = port.run(['-e', client('process.on("SIGTERM", () => undefined); setInterval(() => {}, 1000);'), pidFile], undefined, undefined, ac.signal);
+      result.catch(() => undefined);
+      const both = await pids(pidFile);
+      const start = Date.now();
+
+      ac.abort(reason);
+
+      await expect(result).rejects.toBe(reason);
+      expect(Date.now() - start).toBeLessThan(10_000);
+      await until(() => expect(both.filter(alive)).toEqual([]));
+    });
+  }
+
+  /** The real port in a process of its own, which aborts as soon as the client runs and exits in the same moment. */
+  async function runProbe(then: string): Promise<{ code: number | null; signal: NodeJS.Signals | null; both: [number, number] }> {
+    const outfile = join(await tempDir(), 'probe.cjs');
+    await build({
+      absWorkingDir: fileURLToPath(new URL('..', import.meta.url)),
+      stdin: {
+        contents: `
+import { existsSync, readFileSync } from 'node:fs';
+import { createDockerPort } from './src/docker.js';
+const [script, file] = process.argv.slice(2);
+const ac = new AbortController();
+createDockerPort(process.execPath).run(['-e', script, file], undefined, undefined, ac.signal).catch(() => undefined);
+const timer = setInterval(() => {
+  if (!existsSync(file) || !readFileSync(file, 'utf8').includes(' ')) return;
+  clearInterval(timer);
+  ${then}
+}, 20);`,
+        resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+        loader: 'ts',
+      },
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: 'node22',
+      tsconfig: 'tsconfig.json',
+      outfile,
+      logLevel: 'silent',
+    });
+    const pidFile = join(await tempDir(), 'pids');
+    const probe = spawn(process.execPath, [outfile, client('process.on("SIGTERM", () => undefined); setInterval(() => {}, 1000);'), pidFile], { stdio: 'ignore', windowsHide: true });
+    const ended = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) => probe.once('exit', (code, signal) => r({ code, signal })));
+    const both = await pids(pidFile);
+    return { ...(await ended), both };
+  }
+
+  test('a process that exits right after the abort leaves nothing of the client', async () => {
+    const { code, both } = await runProbe('ac.abort(); process.exit(7);');
+
+    expect(code).toBe(7);
+    await until(() => expect(both.filter(alive)).toEqual([]));
+  });
+
+  // The client has a process group of its own there, which a closed terminal does not hang up.
+  if (!win32) {
+    test('a hang-up ends the client and then this process as before', async () => {
+      const { signal, both } = await runProbe('process.kill(process.pid, "SIGHUP");');
+
+      expect(signal).toBe('SIGHUP');
+      await until(() => expect(both.filter(alive)).toEqual([]));
+    });
+  }
 });
 
 test('assertBindSource rejects a missing path and a wrong kind', async () => {

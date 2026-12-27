@@ -92,6 +92,8 @@ export class FakeDocker implements DockerPort {
   /** Replaces the real helper. */
   helperOverride: ((stdin: NodeJS.ReadableStream, stdout: NodeJS.WritableStream) => Promise<number>) | undefined;
   envBuildGate: Promise<void> = Promise.resolve();
+  /** The builds a signal ended before they were done. */
+  readonly endedBuilds: string[] = [];
   envBuildCode = 0;
   /** docker stop returns without stopping anything. */
   stopHangs = false;
@@ -106,7 +108,8 @@ export class FakeDocker implements DockerPort {
   #inspects = 0;
   #n = 0;
 
-  async run(args: string[], input?: string | Buffer): Promise<{ code: number; stdout: string; stderr: string }> {
+  async run(args: string[], input?: string | Buffer, _screen?: NodeJS.WritableStream, signal?: AbortSignal): Promise<{ code: number; stdout: string; stderr: string }> {
+    signal?.throwIfAborted();
     const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
     const short = (name: string) => name.replace(/-[0-9a-f]{12}$/, '');
     if (args[0] === 'volume' && args[1] === 'create') {
@@ -140,9 +143,16 @@ export class FakeDocker implements DockerPort {
     }
     if (args[0] === 'build') {
       const tag = valueOf(args, '-t')!;
-      this.calls.push(`build ${tag.startsWith('sbuild-helper:') ? 'helper' : 'env'}`);
+      const kind = tag.startsWith('sbuild-helper:') ? 'helper' : 'env';
+      this.calls.push(`build ${kind}`);
       if (tag.startsWith('sbuild-env-')) this.envBuilds.push(String(input));
-      await this.envBuildGate;
+      const ended = new Promise<never>((_, reject) => {
+        signal?.addEventListener('abort', () => {
+          this.endedBuilds.push(kind);
+          reject(signal.reason);
+        });
+      });
+      await Promise.race([this.envBuildGate, ended]);
       if (this.envBuildCode !== 0) return { code: this.envBuildCode, stdout: '', stderr: '' };
       const id = `sha256:${(++this.#n).toString(16).padStart(64, '0')}`;
       this.images.set(tag, id);

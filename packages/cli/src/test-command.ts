@@ -83,8 +83,9 @@ export async function testCommand(
     const guard = await deps.guardMount();
     await assertBinds([clone.root, reportsDir], guard);
     const client = deps.client(clone.server);
-    ctx = { root: clone.root, projectId: clone.projectId, reportsDir, guard, helperImage: await deps.helperImage(), seccompProfile: deps.seccompProfile(), client };
     job = new Job(deps, clone.projectId);
+    const helperImage = await job.untilForced(deps.helperImage(job.signal));
+    ctx = { root: clone.root, projectId: clone.projectId, reportsDir, guard, helperImage, seccompProfile: deps.seccompProfile(), client };
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
     // A .partial left by a second Ctrl+C or a killed CLI (design 5.3 step 2).
     await job.until(sweepPartials(reportsDir, deps.clock.now()));
@@ -169,7 +170,7 @@ async function runTest(
 
     const caches = target.build.caches.map((path) => ({ volume: cacheVolumeName(ctx.projectId, path), path }));
     const mounted = buildMountPaths({ caches, writable: target.build.writable });
-    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, mounted, p.rebuildEnv, deps.stderr));
+    const imageId = await ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, mounted, p.rebuildEnv, deps.stderr, job.signal);
     const ready = await job.helperEvent('ready');
     const skipped = Number(ready.skipped ?? 0);
     deps.stderr.write(`소스를 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);

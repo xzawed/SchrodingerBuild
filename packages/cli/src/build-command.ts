@@ -62,9 +62,7 @@ export async function assertBinds(dirs: string[], guard: GuardMount): Promise<vo
  * second ends the request too: a session the server may have made then stays until it expires.
  */
 export function loginForJob(client: ServerClient, deps: CommandDeps, job: Job): Promise<CliSession> {
-  const loggingIn = CliSession.login(client, deps.prompter, () => deps.clock.now(), job.signal);
-  loggingIn.catch(() => undefined);
-  return Promise.race([loggingIn, job.forced.then(() => Promise.reject(new Cancelled('interrupt')))]);
+  return job.untilForced(CliSession.login(client, deps.prompter, () => deps.clock.now(), job.signal));
 }
 
 /** Writes what went wrong. A stopped job has already said why. */
@@ -98,8 +96,10 @@ export async function buildCommand(p: { cwd: string; target?: string; outDir: st
     const guard = await deps.guardMount();
     await assertBinds([clone.root, outDir], guard);
     const client = deps.client(clone.server);
-    ctx = { root: clone.root, projectId: clone.projectId, outDir, guard, helperImage: await deps.helperImage(), seccompProfile: deps.seccompProfile(), client };
+    // Before the helper image, so the first Ctrl+C ends a build of it instead of leaving it to run on.
     job = new Job(deps, clone.projectId);
+    const helperImage = await job.untilForced(deps.helperImage(job.signal));
+    ctx = { root: clone.root, projectId: clone.projectId, outDir, guard, helperImage, seccompProfile: deps.seccompProfile(), client };
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
     session = await loginForJob(client, deps, job);
@@ -197,7 +197,7 @@ async function runBuild(
     // The helper unpacks while the environment image builds.
     const caches = target.build.caches.map((path) => ({ volume: cacheVolumeName(ctx.projectId, path), path }));
     const mounted = buildMountPaths({ caches, writable: target.build.writable });
-    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, mounted, p.rebuildEnv, deps.stderr));
+    const imageId = await ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, mounted, p.rebuildEnv, deps.stderr, job.signal);
     const ready = await job.helperEvent('ready');
     const skipped = Number(ready.skipped ?? 0);
     deps.stderr.write(`소스를 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);

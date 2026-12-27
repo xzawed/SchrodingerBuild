@@ -16,7 +16,8 @@ export interface CommandDeps {
   stdout: NodeJS.WritableStream;
   stderr: NodeJS.WritableStream;
   guardMount(): Promise<GuardMount>;
-  helperImage(): Promise<string>;
+  /** Builds the image when it is missing; an aborted `signal` ends that build. */
+  helperImage(signal?: AbortSignal): Promise<string>;
   /** Absolute host path of the seccomp profile every container runs with (`SECCOMP_FILE` in dist). */
   seccompProfile(): string;
   /** Whether stdout or stderr failed before the job existed (main.ts: `watchOutput`). */
@@ -205,6 +206,12 @@ export class Job {
   until<T>(promise: Promise<T>): Promise<T> {
     promise.catch(() => undefined);
     return until(promise, this.signal);
+  }
+
+  /** For what ends by itself soon after the first interrupt: `promise`, or Cancelled at the second. */
+  untilForced<T>(promise: Promise<T>): Promise<T> {
+    promise.catch(() => undefined);
+    return Promise.race([promise, this.forced.then(() => Promise.reject(new Cancelled('interrupt')))]);
   }
 
   cancel(why: Cancelled['why'], reason?: EndReason): void {
