@@ -82,7 +82,7 @@ VS Code용 C# 확장 포크(`muhammad-sammy.csharp`, 약 82 MB)는 `sbuild-ui`�
 
 C# 이미지는 .NET SDK만 담는다. 프로젝트의 NuGet 패키지는 편집 중에 nuget.org(또는 `nuget.config`의 공급원)에서 받는다. 받은 패키지는 전역 패키지 폴더(`/root/.nuget/packages`, tmpfs)에 풀려 세션마다 사라지고, `dev.caches: [nuget]`이면 HTTP 캐시가 캐시 볼륨에 남는다(`docs/extension.md` "컨테이너 실행 조건과 이유"). 인터넷이 없는 PC에서는 저장소의 `nuget.config`가 사내 NuGet 공급원을 가리켜야 받는다. 사용자 설정 파일(`/root/.nuget/NuGet/NuGet.Config`)은 tmpfs라 세션마다 사라진다. 오프라인 받기는 재지 않았다.
 
-미리 넣으려면 같은 `sbuild-<cursor|code>-ext` 볼륨을 붙인 임시 컨테이너에서 에디터 서버 CLI로 그 ID를 설치한다. 이것은 제품이 컨테이너 안에서 설치하는 경로가 아니다. 측정에서 그렇게 넣었다면 제품 경로는 측정되지 않은 것으로 적는다(`scripts/e2e/README.md`).
+미리 넣으려면 같은 `sbuild-<cursor|code>-ext` 볼륨을 붙인 임시 컨테이너에서 에디터 서버 CLI로 그 ID를 설치한다. 이것은 제품이 컨테이너 안에서 설치하는 경로가 아니다. 측정에서 그렇게 넣었다면 제품 경로는 측정되지 않은 것으로 적는다(`scripts/e2e/README.md`). 이 볼륨을 지웠으면(`docs/extension.md` "믿을 수 없는 코드를 돌린 뒤") 다시 넣어야 한다.
 
 ## imageConfigs
 

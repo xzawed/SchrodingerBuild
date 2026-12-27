@@ -103,7 +103,7 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
   });
   expect(args).toEqual([
     'run', '-d',
-    '--rm', '--read-only',
+    '--rm', '--read-only', '--no-healthcheck',
     '--ulimit', 'core=1',
     '--tmpfs', '/workspace:exec,size=2g',
     '--tmpfs', '/root:exec,size=2g',
@@ -111,6 +111,7 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
     '--tmpfs', '/run/sbuild:size=1m',
     // Agent host block design 4: the editor reads the watch's status lines with `docker logs`, whatever the engine's default.
     '--log-driver', 'json-file', '--log-opt', 'max-size=1g', '--log-opt', 'max-file=1',
+    '--label', 'devcontainer.metadata=[{"remoteUser":"root"}]',
     '--security-opt', `seccomp=${SECCOMP}`,
     '--entrypoint', '/usr/bin/tini',
     '--user', '0:0',
@@ -195,6 +196,27 @@ test('runArgs refuses a relative, unconfined or NUL seccomp path', () => {
   for (const bad of ['seccomp.json', 'unconfined', '', 'C:\\a\0b\\seccomp.json']) {
     expect(() => runArgs({ ...base, seccompProfile: bad })).toThrow(new TypeError('invalid seccomp profile'));
   }
+});
+
+// The container extensions take the login user, and VS Code more extensions, from this label, which an image can carry too.
+// Docker keeps the container's own value of a label the image has as well.
+test('runArgs sets the container extensions metadata label to the root user alone', () => {
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA };
+  for (const kind of ['cursor', 'code'] as const) {
+    const args = runArgs({ ...base, kind });
+    const labels = args.filter((_, i) => args[i - 1] === '--label').filter((label) => label.startsWith('devcontainer.metadata='));
+    expect(labels).toHaveLength(1);
+    // Cursor reads an array only (anysphere.remote-containers 1.0.42).
+    expect(JSON.parse(labels[0]!.slice('devcontainer.metadata='.length))).toEqual([{ remoteUser: 'root' }]);
+  }
+});
+
+// Docker keeps the output of an image's HEALTHCHECK in the container's state, whatever the log driver.
+test('runArgs turns the health check of an image off', () => {
+  const args = runArgs({ name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' });
+  expect(args.filter((a) => a.includes('health'))).toEqual(['--no-healthcheck']);
+  // An option of `docker run`, so before the image.
+  expect(args.indexOf('--no-healthcheck')).toBeLessThan(args.indexOf('i'));
 });
 
 test('runArgs sets the core size limit to 1 so a crashing process leaves no dump on the host', () => {

@@ -220,7 +220,7 @@ dev:
 - **[M3-B 최종 검토]** 설정만으로는 막지 못했다(실측). Cursor는 프로필의 첫 세션에서 Machine 설정을 늦게 읽어 git 설정을 복사하고 호스트의 Windows OpenSSH 에이전트를 넘겼다. VS Code의 Dev Containers는 이 키들이 `machine` 범위라 Machine 설정으로 닿지 않는다. GPG 에이전트를 넘기고, git 자격 증명 도우미와 호스트 통로(`REMOTE_CONTAINERS_IPC`)를 남겼다. 사용자 전역 설정은 바꾸지 않는다(위). 그래서 연결 직후의 정리를 넓혔다(`HOST_FORWARD_CLEANUP_SCRIPT`).
   - 대상: 복사된 설정, 넘겨진 에이전트 소켓(컨테이너 프로세스의 `SSH_AUTH_SOCK`·`REMOTE_CONTAINERS_IPC`가 가리키는 것까지), GPG 소켓, 도우미, Docker 자격 증명 설정.
   - 세션 내내 10초마다 되풀이한다. 연결 직후에는 정리가 돌지 못하거나 지운 뒤에도 남은 것이 있으면 세션을 끝낸다(새 종료 이유 `host_forwarding`, fail closed). 10초 검사에서는 남은 것이 있으면 바로, 정리가 연속 3번(30초) 돌지 못하면 끝낸다(Cursor 보안 에이전트 검토: 컨테이너 안 코드가 정리를 계속 실패하게 만들 수 있다). 한 번의 일시 실패는 다음 검사가 다시 한다.
-  - GPG 전달 설정(`dev.containers.enableGPGAgentForwarding`)도 끈다. 컨테이너 안에서 호스트의 키로 서명하거나 푸시하는 길은 없다. 확장이 설정을 마치고 첫 정리가 끝나기 전의 틈은 남는다. 그때는 아직 사용자 코드가 돌지 않는다.
+  - GPG 전달 설정(`dev.containers.enableGPGAgentForwarding`)도 끈다. 컨테이너 안에서 호스트의 키로 서명하거나 푸시하는 길은 없다. 확장이 설정을 마치고 첫 정리가 끝나기 전의 틈은 남는다. 그때는 아직 사용자 코드가 돌지 않는다. **[2026-12-27 덧붙임]** 이 세션의 코드만 그렇다. 앞선 세션의 코드가 바꾼 에디터 서버·확장과 이미지의 프로그램은 이 틈에도 돈다. 볼륨은 지금처럼 모든 프로젝트가 함께 쓰고, 한계와 지우는 방법을 `docs/extension.md` "캐시 볼륨에 남는 것"에 적는다(요청자 결정 2026-12-27).
 - **[M5-A 실측]** VS Code 1.149.0부터 에이전트 호스트가 컨테이너에 붙은 창이면 설정과 상관없이 `/tmp/vscode-ah-fwd-*`에 인증 없는 git 자격 증명 통로(`git.sock`, 호스트가 `git credential fill`로 답함)와 SSH 에이전트 소켓을 연다. 첫 정리보다 약 2초 늦게 생기고, M5-A 실측 때의 정리는 `git.sock`을 지우지 못했다(`docs/superpowers/reports/2026-12-12-m5a-e2e.md` "발견 1"). **요청자 결정(2026-12-12):** 컨테이너 안 감시기와 넓힌 정리로 고친다. 고칠 때까지는 그 판의 편집 시작을 거부했다(PR #147). **[에이전트 호스트 전달 막기 Task 1–3]** 감시 프로세스(`images/common/sbuild-watch`)가 0.2초마다, 위 정리가 10초마다 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다. 실측(`docs/superpowers/reports/2026-12-12-agent-host-forwarding-e2e.md`)에서 모든 세션의 B6가 통과했고, 두 묶음을 합쳐 센 개수가 0이 아니던 가장 긴 구간은 0.21초였다. 그 뒤 판 거부를 걷었다(PR #152). 경로가 생긴 뒤 지워지기 전(0.2초 안팎)에 맺은 연결은 남는다. **[2026-12-27 덧붙임]** 지금은 감시 프로세스가 에이전트 호스트부터 끝내고, 통로가 한 번이라도 보이면 세션을 끝낸다(`2026-12-26-vscode-agent-host-block-design.md`). 남는 틈은 `docs/extension.md` "컨테이너 안 편집기 설정"에 있다.
 
 ### 5.10 포트
@@ -237,6 +237,7 @@ dev:
   - `terminal.integrated.enablePersistentSessions: false`
   - `terminal.integrated.persistentSessionReviveProcess: "never"`
   - `terminal.integrated.shellIntegration.history: 0`
+  - **[2026-12-27 구현]** 프로젝트의 `.vscode/settings.json`에 같은 키가 있으면 Machine 설정보다 앞선다. 그래서 작업 공간 확장이 편집 시작과 설정이 바뀔 때 실제 값을 보고, 켜져 있으면 알린다(`terminalProblems`). 세션은 끝내지 않는다.
 - **시험 화면의 결과는 실행마다 `workspaceStorage/<id>/testResults/<id>.json`에 남는다(S6).** 끄는 설정은 없다. 내용(시험 이름, 실패 문구, 출력)이 들어가는지는 B3에서 재고 문서에 적는다.
 - 빌드 산출물과 캐시는 `/workspace`·`/root`·`/tmp` tmpfs에 생긴다. D7 캐시를 고른 경로만 디스크 볼륨이다. `target/`, `build/` 같은 무시 대상은 무시 파일 보관소의 기본 제외 목록에 이미 있다. 그래서 저장소나 보관소로 가지 않는다(`docs/extension.md` "무시 파일 보관소").
 - **앱, 시험, 디버그 세션은 컨테이너의 프로세스라 컨테이너와 함께 끝난다.** 15분 규칙은 M2가 그대로 지킨다(7장 B5).

@@ -162,8 +162,8 @@
     "build:dev": "tsc --noEmit && node esbuild.mjs --dev",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "package": "pnpm --filter sbuild-workspace build && pnpm --filter sbuild-workspace package && pnpm run build && node scripts/copy-resources.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/sbuild-ui.vsix",
-    "package:dev": "pnpm --filter sbuild-workspace build && pnpm --filter sbuild-workspace package && pnpm run build:dev && node scripts/copy-resources.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/sbuild-ui-dev.vsix"
+    "package": "pnpm --filter sbuild-workspace build && pnpm --filter sbuild-workspace package && pnpm run build && node scripts/copy-resources.mjs && node ../../scripts/copy-license.mjs && vsce package --no-dependencies --allow-missing-repository -o dist/sbuild-ui.vsix",
+    "package:dev": "pnpm --filter sbuild-workspace build && pnpm --filter sbuild-workspace package && pnpm run build:dev && node scripts/copy-resources.mjs && node ../../scripts/copy-license.mjs && vsce package --no-dependencies --allow-missing-repository -o dist/sbuild-ui-dev.vsix"
   },
   "devDependencies": {
     "@sbuild/crypto": "workspace:*",

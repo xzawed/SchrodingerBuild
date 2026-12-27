@@ -38,7 +38,7 @@ test('every npm package in the bundle has its notice, with the license text as t
 test('the seccomp profile and the bundled VSIX files are named', async () => {
   const { UPSTREAM } = (await import('../../../scripts/lib/seccomp.mjs')) as { UPSTREAM: { module: string } };
   expect(notices).toContain(`## ${UPSTREAM.module} (Apache-2.0)`);
-  // The Apache license text itself: the VSIX has no other copy.
+  // The profile's own license text, next to its notice.
   expect(notices).toContain(lf(readFileSync(join(root, '..', '..', 'LICENSE'), 'utf8')));
   const pins = JSON.parse(readFileSync(join(root, 'pinned-resources.json'), 'utf8')) as Record<string, { version: string; bundled: boolean }>;
   for (const [file, pin] of Object.entries(pins)) {
