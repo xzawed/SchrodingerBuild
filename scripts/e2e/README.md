@@ -352,7 +352,7 @@ docker image rm sbuild-e2e-oldrust:m8
 |---|---|
 | `watching` | 감시가 보기 시작했다(`keepBehind`). 이 기록이나 `seen`이 없으면 최소화 기록이 없어도 최소화되지 않았다는 뜻이 아니다 |
 | `seen` | 그 번호의 창을 처음 보았다 |
-| `editorGone` | 프로필의 편집기가 30초 동안 없어 감시를 끝냈다. 그 뒤에 다시 뜬 창은 보지 않는다 |
+| `editorGone` | 프로필의 편집기가 30초 동안 없거나, 큐가 끝난 뒤 볼 때 창이 이미 닫혀 있어 감시를 끝냈다. 그 뒤에 다시 뜬 창은 보지 않는다 |
 | `minimized`, `restored` | 최소화된 것을, 그 뒤 되돌아온 것을 보았다. `minimizedMs`는 그 사이의 시간이다(2초 단위로 본다) |
 | `closed` | 최소화된 채 닫혔다. `minimizedMs`는 그때까지의 시간이다 |
 | `sentBehind` | `--keep-behind`에서 창을 뒤로 보냈다. `ok`가 `false`면 Windows가 받지 않았다 |

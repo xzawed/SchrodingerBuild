@@ -48,7 +48,7 @@ export function windowChanges(state, seen, { keepBehind, at }) {
 /**
  * Looks every 2 s until `over()`, or until no editor of the profile was there for 30 s (`editorGone`). `over` answers
  * 'last' when the queue ended (a look that starts after that only records, then `watched` ends the watch: a window
- * minimized since the look before is told) and 'now' when nothing may be recorded any more. Records: `watching` once a look
+ * minimized since the look before is told; with no window left it is `editorGone`) and 'now' when nothing may be recorded any more. Records: `watching` once a look
  * was answered, `seen` for each new window, `minimized`, `restored` or `closed` (with the time in between), `sentBehind`, and
  * `watchFailed` when it had to stop.
  *
@@ -79,7 +79,7 @@ export async function followWindows({ ask, record: write, over, keepBehind = fal
       const change = windowChanges(state, windows, { keepBehind, at });
       state = change.state;
       change.events.forEach(record);
-      if (ending === 'last') return record({ event: 'watched' });
+      if (ending === 'last') return record({ event: windows.length > 0 ? 'watched' : 'editorGone' });
       if (over() === 'last') continue;
       for (const a of change.actions) {
         const { ok } = await ask(`${a.verb} ${a.h}`);

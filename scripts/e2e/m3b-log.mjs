@@ -76,7 +76,7 @@ export function windowLine(entries) {
   else if (!failed && !gone) parts.push(of('watched').length > 0 ? 'never seen minimized' : 'not minimized at any look, but the end was not looked at');
   if (sent.length > refused) parts.push(`sent behind ${sent.length - refused} time(s)`);
   if (refused > 0) parts.push(`could not be sent behind ${refused} time(s)`);
-  if (gone) parts.push('no editor for 30 s, the watch ended');
+  if (gone) parts.push('the editor was gone, the watch ended');
   if (failed) parts.push('the watch ended early');
   return `window: ${parts.join('; ')}`;
 }

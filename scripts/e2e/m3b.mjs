@@ -373,7 +373,7 @@ function watchWindows(p, { keepBehind, over = () => undefined }) {
   let ending;
   const record = (entry) => appendFileSync(log, `${JSON.stringify({ ts: new Date().toISOString(), type: WINDOW_RECORD, ...entry })}\n`);
   // A log folder that is gone (someone cleaned up) ends the watch, not the driver.
-  const done = followWindows({ ask: helper.ask, record, over: () => ending ?? over(), keepBehind, sleep })
+  const done = followWindows({ ask: helper.ask, record, over: () => (over() === 'now' ? 'now' : (ending ?? over())), keepBehind, sleep })
     .catch(() => undefined)
     .finally(helper.close);
   return {
@@ -470,6 +470,7 @@ async function launch(o) {
   await mkdir(WORK, { recursive: true });
   const { queueFile, log } = runFiles(p);
   writeFileSync(queueFile, queue);
+  const same = sameLaunch(queueFile);
   rmSync(log, { force: true });
   const args = ['--user-data-dir', p.ud, '--extensions-dir', p.ext, ...(o.a11y === true ? ['--force-renderer-accessibility'] : []), clonePath];
   const child = spawn(editor.exe, args, {
@@ -486,7 +487,7 @@ async function launch(o) {
     spawn(process.execPath, watch, { detached: true, stdio: 'ignore', windowsHide: true, cwd: tmpdir() }).unref();
     return;
   }
-  const watch = watchWindows(p, { keepBehind });
+  const watch = watchWindows(p, { keepBehind, over: () => (same() ? undefined : 'now') });
   try {
     await waitForQueue(o, log, watch.finish);
   } finally {

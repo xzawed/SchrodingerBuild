@@ -43,7 +43,7 @@ test('the run says whether its window was minimized, and never by silence', () =
   assert.equal(windowLine([w('watching'), w('seen'), other(3)]), 'window: not minimized at any look, but the end was not looked at');
   // Nothing was looked at: that is not "never minimized".
   assert.equal(windowLine([w('watching'), other(3)]), 'window: none seen');
-  assert.equal(windowLine([w('watching'), w('editorGone')]), 'window: none seen; no editor for 30 s, the watch ended');
+  assert.equal(windowLine([w('watching'), w('editorGone')]), 'window: none seen; the editor was gone, the watch ended');
   assert.equal(
     windowLine([w('watching'), w('seen'), w('sentBehind', { ok: true }), w('minimized', at(0)), w('restored', { minimizedMs: 61_400, ...at(61) }), w('minimized', at(100)), { ...other(3), ...at(3_700) }]),
     'window: minimized 2 time(s), 3661 s in all, 1 still minimized at the end; sent behind 1 time(s)',
@@ -55,7 +55,7 @@ test('the run says whether its window was minimized, and never by silence', () =
   assert.equal(windowLine([w('watchFailed')]), 'window: the watch ended early');
   assert.equal(windowLine([w('watching'), w('watchFailed')]), 'window: none seen; the watch ended early');
   assert.equal(windowLine([w('watching'), w('seen'), w('watchFailed')]), 'window: the watch ended early');
-  assert.equal(windowLine([w('watching'), w('seen'), w('sentBehind', { ok: true }), w('editorGone')]), 'window: sent behind 1 time(s); no editor for 30 s, the watch ended');
+  assert.equal(windowLine([w('watching'), w('seen'), w('sentBehind', { ok: true }), w('editorGone')]), 'window: sent behind 1 time(s); the editor was gone, the watch ended');
   assert.equal(windowLine([w('watching'), w('seen'), w('sentBehind', { ok: false }), w('watched')]), 'window: never seen minimized; could not be sent behind 1 time(s)');
   // Two windows: each one's own time.
   const two = [w('watching'), w('seen'), w('seen', { window: 2 }), w('minimized', at(0)), w('minimized', { window: 2, ...at(5) }), w('restored', { minimizedMs: 10_000, ...at(10) }), { ...other(3), ...at(20) }];

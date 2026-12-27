@@ -116,6 +116,12 @@ test('when the queue is over the watch looks once more: what happened since the 
   assert.deepEqual(broken.records.at(-1), { event: 'watchFailed' });
 });
 
+test('a last look that finds no window does not count as one: the editor was closed before it', async () => {
+  const over = (_, waited) => (waited > 0 ? 'last' : undefined);
+  assert.deepEqual((await follow([seen(['7', false]), NONE], { over })).records.at(-1), { event: 'editorGone' });
+  assert.deepEqual((await follow([seen(['7', false]), seen()], { over })).records.at(-1), { event: 'editorGone' });
+});
+
 test('a queue that ends during a look is looked at once more at once, without touching the window', async () => {
   let ended = false;
   const asked = [];
