@@ -47,6 +47,7 @@ export const MESSAGE_IDS = [
   'gitConfigReadFailed',
   'cloneIdInUse',
   'cloneInUse',
+  'startInProgress',
   'unsupportedRepoPath',
   'unsupportedDataPath',
   'projectConfigInvalid',

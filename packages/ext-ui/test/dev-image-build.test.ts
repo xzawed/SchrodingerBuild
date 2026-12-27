@@ -7,33 +7,33 @@ import { buildDevImage } from '../src/docker.js';
 // folders of this host (the extension's resources are under the user profile).
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
-  return { ...actual, execFile: vi.fn() };
+  return { ...actual, spawn: vi.fn() };
 });
-vi.mock('@sbuild/host-tools', () => ({ programPath: () => '/found/docker' }));
+vi.mock('@sbuild/host-tools', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@sbuild/host-tools')>()),
+  programPath: () => '/found/docker',
+}));
 
 const IMAGES = 'C:\\Users\\홍 길동\\.cursor\\extensions\\sbuild\\resources\\images';
 const KEPT = 'Docker keeps the output of its last builds: docker buildx history logs';
 
 afterEach(() => {
-  vi.mocked(cp.execFile).mockReset();
+  vi.mocked(cp.spawn).mockReset();
 });
 
 /** Runs the build with a docker that writes `chunks` to stderr and exits with `code`. */
 async function build(code: number, chunks: string[]): Promise<{ result: unknown; steps: string[] }> {
-  vi.mocked(cp.execFile).mockImplementation(((_file: string, _args: string[], _options: unknown, cb: Function) => {
-    const child = Object.assign(new EventEmitter(), {
-      stdout: new EventEmitter(),
-      stderr: new EventEmitter(),
-      stdin: { on: () => {}, end: () => {} },
-    });
+  vi.mocked(cp.spawn).mockImplementation((() => {
+    const output = () => Object.assign(new EventEmitter(), { setEncoding: () => {} });
+    const child = Object.assign(new EventEmitter(), { stdout: output(), stderr: output() });
     setImmediate(() => {
       for (const chunk of chunks) child.stderr.emit('data', chunk);
-      cb(code === 0 ? null : Object.assign(new Error('exit'), { code }), '', chunks.join(''));
+      child.emit('close', code, null);
     });
     return child;
   }) as never);
   const steps: string[] = [];
-  const result = await buildDevImage('sbuild-dev-go:0.0.1', IMAGES, 'go', (step) => steps.push(step));
+  const result = await buildDevImage('sbuild-dev-go:0.0.1', IMAGES, 'go', (step) => steps.push(step), new AbortController().signal);
   return { result, steps };
 }
 
@@ -48,6 +48,35 @@ test('the progress of a build is its step numbers, each once', async () => {
   expect(result).toEqual({ ok: true });
   // With ten steps or more Docker pads the number.
   expect((await build(0, ['#6 [ 2/10] RUN x\n#7 [stage-1  3/10] RUN y\n'])).steps).toEqual(['2/10', '3/10']);
+});
+
+test('a build has no time limit', async () => {
+  vi.useFakeTimers();
+  try {
+    const output = () => Object.assign(new EventEmitter(), { setEncoding: () => {} });
+    const child = Object.assign(new EventEmitter(), { pid: undefined, exitCode: null, signalCode: null, kill: vi.fn(), stdout: output(), stderr: output() });
+    vi.mocked(cp.spawn).mockReturnValue(child as never);
+    let result: unknown;
+    void buildDevImage('sbuild-dev-go:0.0.1', IMAGES, 'go', () => {}, new AbortController().signal).then((r) => (result = r));
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000);
+    expect(result).toBeUndefined();
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(vi.mocked(cp.spawn)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(cp.spawn).mock.calls[0]![2]).not.toHaveProperty('timeout');
+    child.emit('close', 0, null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result).toEqual({ ok: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a long output does not hide why a build failed', async () => {
+  const long = `#6 [2/3] RUN x\n${'#6 0.540 more\n'.repeat(200_000)}`;
+  expect((await build(1, [long, '------\n > [2/3] RUN x:\n0.540 No space left on device\n------\nERROR: failed to solve\n'])).result).toEqual({
+    ok: false,
+    log: `docker build exited 1 at step 2/3: no space left for Docker. ${KEPT}`,
+  });
 });
 
 test('a failed build is logged with its step and a fixed reason', async () => {

@@ -7,18 +7,27 @@ function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
   return { promise, resolve };
 }
 
-test('OneAtATime ignores a call while one runs and accepts the next one after it', async () => {
+test('OneAtATime refuses a call while one runs, lets the caller say so, and accepts the next one after it', async () => {
   const gate = new OneAtATime();
   const held = deferred<void>();
   let runs = 0;
-  const first = gate.run(async () => {
-    runs++;
-    await held.promise;
-  });
-  await gate.run(async () => {
-    runs++;
-  });
+  let refused = 0;
+  const first = gate.run(
+    async () => {
+      runs++;
+      await held.promise;
+    },
+    () => refused++,
+  );
+  expect(refused).toBe(0);
+  await gate.run(
+    async () => {
+      runs++;
+    },
+    () => refused++,
+  );
   expect(runs).toBe(1);
+  expect(refused).toBe(1);
   expect(gate.busy).toBe(true);
   held.resolve();
   await first;

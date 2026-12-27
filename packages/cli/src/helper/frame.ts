@@ -68,7 +68,8 @@ export const REPORTS_NAME = /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/;
 
 const KEY_BYTES = 32;
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
-const MAX_DOCKERFILE_BYTES = 64 * 1024;
+/** Of the run Dockerfile, which the bundle carries. The CLI checks it by name before it sends the frame. */
+export const MAX_DOCKERFILE_BYTES = 64 * 1024;
 const MAX_KEY_VERSIONS = 1024;
 const MAX_PING_DEADLINE_SEC = 3600;
 const MAX_COMMAND_LINE = 1024;
