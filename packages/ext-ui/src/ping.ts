@@ -47,3 +47,38 @@ export function pingStep(
   const judged = judgePing(result, startInFlight);
   return { ...judged, ...countPingFailure(failures, judged.verdict, result !== undefined) };
 }
+
+/**
+ * The unanswered pings in a row of one window, by the order they were sent. An answer may come after its ping was
+ * already counted as unanswered: a minimized window's timers run once a minute, and calls between the two extension
+ * hosts pass through that window. A late healthy answer clears the failures up to its own ping and no later one: the
+ * container's alive file moved when that ping arrived, so what another window concludes from the file's age
+ * (LIVE_PING_AGE_SEC) still holds.
+ */
+export class PingRun {
+  private last = 0;
+  private lastHealthy = 0;
+  private missed: number[] = [];
+
+  /** Call when a ping goes out; the number goes back into `step`. */
+  sent(): number {
+    return ++this.last;
+  }
+
+  /**
+   * A ping's answer, on time or late, or undefined once when its time is over. An unhealthy answer that a later ping's
+   * healthy one has overtaken says nothing about now.
+   */
+  step(ping: number, result: unknown, startInFlight: boolean): ReturnType<typeof pingStep> {
+    const step = pingStep(result, startInFlight, this.missed.length);
+    if (step.verdict === 'wait') return step;
+    if (step.verdict === 'ok') {
+      this.lastHealthy = Math.max(this.lastHealthy, ping);
+      this.missed = this.missed.filter((m) => m > ping);
+      return { ...step, failures: this.missed.length };
+    }
+    if (ping < this.lastHealthy) return { verdict: 'wait', pendingVersions: [], failures: this.missed.length, lost: false };
+    this.missed.push(ping);
+    return step;
+  }
+}
