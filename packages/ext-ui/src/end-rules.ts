@@ -39,6 +39,30 @@ export const END_HOST_CLEANUP_TIMEOUT_MS = 5_000;
 /** The baseline scan when editing starts, before the container runs. */
 export const CLONE_SCAN_START_TIMEOUT_MS = 30_000;
 
+/**
+ * What a session's end does with its token: 'revoke' ends the server session and deletes the token, 'delete' deletes
+ * the token of a session that is over at the server, 'keep' leaves both, so the next start needs no login while the
+ * session still runs. Only the user's own stop revokes.
+ */
+export type TokenEnd = 'revoke' | 'delete' | 'keep';
+
+export function tokenAtEnd(reason: EndSessionReason): TokenEnd {
+  switch (reason) {
+    case 'stopped':
+      return 'revoke';
+    case 'expired':
+    case 'revoked':
+      return 'delete';
+    case 'unreachable':
+    case 'container_gone':
+    case 'workspace_lost':
+    case 'port_exposed':
+    case 'host_forwarding':
+    case 'forwarding_unchecked':
+      return 'keep';
+  }
+}
+
 export type ReopenDecision = { action: 'open' } | { action: 'ask'; count: number | undefined } | { action: 'stay' };
 
 /**

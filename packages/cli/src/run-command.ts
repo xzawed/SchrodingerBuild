@@ -12,7 +12,7 @@ import { appEnv, appMountPaths, appRunArgs, DEFAULT_PORT_BIND, helperRunArgs, ty
 import { encodeFrame, isBundleName, isRunManifest, type RunManifest } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { AppNotStarted, EXIT, Job, type CommandDeps } from './job.js';
-import { appExited, credentialEnded, filesAndBytes, keyVersionRotated, sessionEnded } from './messages.js';
+import { appExited, credentialEnded, filesAndBytes, keyVersionRotated, serverLine, sessionEnded } from './messages.js';
 import { findClone } from './repo.js';
 import { CredentialAccess, expiryWarner, LoginAccess, type RunAccess } from './run-access.js';
 import { credentialAppExit, credentialFailure } from './run-exit.js';
@@ -82,6 +82,7 @@ async function chooseServer(p: RunParams, projectId: string): Promise<string> {
 
 /** Reads the credential and asks the server about it. Both end at the first Ctrl+C: there is no session to log out. */
 async function openCredential(source: CredentialSource, cwd: string, client: ServerClient, projectId: string, deps: CommandDeps, job: Job): Promise<RunAccess> {
+  deps.stderr.write(`${serverLine(client.baseUrl)}\n`);
   const host = { platform: process.platform, uid: process.getuid?.(), credentialsDirectory: process.env.CREDENTIALS_DIRECTORY };
   const secret = await job.until(
     source.kind === 'file' ? readCredentialFile(resolve(cwd, source.path), host) : readCredentialStdin(deps.prompter, job.signal),

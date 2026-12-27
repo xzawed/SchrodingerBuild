@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { encryptFile } from '@sbuild/crypto';
-import { detectOnOpen } from '../src/open-detect.js';
+import { OPEN_SEARCH_MAX_FOLDERS, detectOnOpen } from '../src/open-detect.js';
+import { detectProtectedRepo, findEncryptedProjectId } from '../src/repo.js';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const OTHER = 'fedcba98-7654-4321-8fed-cba987654321';
@@ -49,6 +50,24 @@ const encrypted = (projectId: string) =>
 
 /** The empty hooks folder, not made yet. */
 const outside = async () => join(await tempDir(), 'git-empty-hooks');
+
+test('opening a folder looks for an encrypted file in a limited number of folders; the commands look in all of them', async () => {
+  const cwd = await outside();
+  const root = await gitRepo();
+  // Breadth first and sorted: the root, then the empty ones, then the last.
+  const name = (i: number) => join(root, `d${String(i).padStart(4, '0')}`);
+  await Promise.all(Array.from({ length: OPEN_SEARCH_MAX_FOLDERS }, (_, i) => mkdir(name(i))));
+  const last = join(name(OPEN_SEARCH_MAX_FOLDERS - 1), 'a.bin');
+  await writeFile(last, encrypted(PROJECT));
+
+  for (const trusted of [true, false]) expect(await detectOnOpen(root, { trusted, cwd }), String(trusted)).toBeUndefined();
+  expect(await findEncryptedProjectId(root)).toBe(PROJECT);
+  expect(await detectProtectedRepo(root)).toEqual({ projectId: PROJECT });
+
+  // The last folder that is still looked at.
+  await rename(last, join(name(OPEN_SEARCH_MAX_FOLDERS - 2), 'a.bin'));
+  for (const trusted of [true, false]) expect(await detectOnOpen(root, { trusted, cwd }), String(trusted)).toEqual({ config: {} });
+}, GIT_TIMEOUT_MS);
 
 test('a trusted folder is read as before: the git config, else the file headers', async () => {
   const cwd = await outside();

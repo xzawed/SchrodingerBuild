@@ -7,7 +7,7 @@ import { watchOutput } from '../src/job.js';
 import { PARTIAL_SWEEP_AGE_MS } from '../src/report-dir.js';
 import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
 import { PromptCancelled } from '../src/session.js';
-import { answers, BUILD_DOCKERFILE, CONFIG, countingPrompter, everyKey, everyText, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE, SECCOMP_PROFILE } from './command-fixtures.js';
+import { answers, BUILD_DOCKERFILE, CONFIG, countingPrompter, errAtFirstQuestion, everyKey, everyText, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE, SECCOMP_PROFILE } from './command-fixtures.js';
 import type { ContainerContext } from './fake-docker.js';
 import { PROJECT, openBundle, until, useTempDirs } from './helper-fixtures.js';
 import { findSecrets } from './secret-search.js';
@@ -58,6 +58,19 @@ describe('sbuild build', () => {
     expect(build.command).toEqual(['sh', '-c', 'mkdir -p out && cp src/main.txt out/app']);
     expect(build.args).toContain('/work/src/services/api');
     expect(build.mounts['/cache/x']).toMatch(/^sbuild-cache-0f6a1c2e-[0-9a-f]{12}$/);
+  });
+
+  test('the address of the server is on stderr before the first question, normalized', async () => {
+    const { root, keys } = await makeClone(tempDir, { server: 'https://SBUILD.example.test:443/base/' });
+    const h = await harness(keys, tempDir);
+    h.docker.onBuild = compile;
+    const seen = errAtFirstQuestion(h);
+
+    await buildCommand({ cwd: root, outDir: join(await tempDir(), 'out'), rebuildEnv: false }, h.deps);
+
+    expect(seen()).toBe('서버: https://sbuild.example.test/base\n');
+    expect(h.err().match(/서버:/g)).toHaveLength(1);
+    expect(h.out()).not.toContain('서버:');
   });
 
   // Seccomp plan Task 3.
