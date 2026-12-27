@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { DEFAULT_IGNORED_MAX_BYTES, MAX_IGNORED_MAX_BYTES } from '@sbuild/ext-protocol';
+import { DEFAULT_IGNORED_MAX_BYTES, DEV_CACHE_NAMES, MAX_IGNORED_MAX_BYTES } from '@sbuild/ext-protocol';
 import {
   DataDirOverlapError,
   FIXED_PATH,
@@ -57,6 +57,7 @@ import {
   dotGitKind,
   parseImageFacts,
   parseLabels,
+  planTargetTmpfs,
   reloadCanceled,
   dataDirsOverlapById,
   resolveDataDirsApart,
@@ -1372,6 +1373,36 @@ test('editorWritablePaths lists every place the editor container can write', () 
     devCacheTarget('pip'),
     '/cache/deps',
   ]);
+});
+
+// `planTargetTmpfs` and `editorWritablePaths` know the container's mounts from lists of their own. What `runArgs` mounts
+// is read from its arguments, so a mount added there alone fails here.
+test('the lists of the mounts and of the writable places cover everything runArgs mounts', () => {
+  const caches = [...DEV_CACHE_NAMES];
+  const targetTmpfs = ['/cache/deps', '/srv/out'];
+  const atOrUnder = (path: string, base: string) => path === base || path.startsWith(`${base}/`);
+  for (const kind of ['cursor', 'code'] as const) {
+    const args = runArgs({ ...base(), kind, repoPath: HOST_REPO, importPath: HOST_IMPORT, dotGitAliases: ['.GIT', 'GIT~1'], caches, targetTmpfs });
+    const mounted = [
+      ...tmpfs(args).map((t) => ({ path: t.slice(0, t.indexOf(':')), writable: true })),
+      ...mounts(args).map((m) => {
+        const fields = m.split(',');
+        return { path: fields.find((f) => f.startsWith('target='))!.slice('target='.length), writable: !fields.includes('readonly') };
+      }),
+    ];
+    // Nothing mounts in the container by another flag.
+    expect(args.filter((a) => /^(?:-v|--volume|--volumes-from|--device)(?:=|$)/.test(a))).toEqual([]);
+
+    // No target path may be put at one of them (its own tmpfs are the plan itself).
+    for (const { path } of mounted.filter((m) => !targetTmpfs.includes(m.path))) {
+      expect(planTargetTmpfs({ caches: [path], writable: [], devCaches: caches }).kind, path).toBe('clash');
+    }
+
+    const writable = editorWritablePaths({ devCaches: caches, targetTmpfs });
+    for (const { path } of mounted.filter((m) => m.writable)) expect(writable.some((w) => atOrUnder(path, w)), path).toBe(true);
+    // And the list names no place that is not there.
+    for (const path of writable) expect(mounted.map((m) => m.path)).toContain(path);
+  }
 });
 
 test('loader verdict', () => {
