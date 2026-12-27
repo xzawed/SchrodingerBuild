@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { symlink } from 'node:fs/promises';
+import { mkdir, symlink } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -81,6 +81,19 @@ describe('git and docker come from PATH, not from the folder sbuild runs in', ()
     expect(started).toEqual([]);
     expect(out).toBe(PROJECT);
   });
+});
+
+test('a .git folder that is no repository does not narrow what counts as the clone', async () => {
+  const planted = await plantPrograms(await newClone(), await tempDir());
+  const inner = join(planted.dir, 'inner');
+  await mkdir(join(inner, '.git'), { recursive: true });
+  const path = `${planted.dir}${delimiter}${process.env.PATH ?? ''}`;
+
+  const { out, started } = await runInPlanted({ ...planted, dir: inner }, path, [await bundleProbe()]);
+
+  expect(started).toEqual([]);
+  // git itself passes over that folder: the command works in the clone above it.
+  expect(out).toBe(PROJECT);
 });
 
 describe('without git or docker on PATH', () => {

@@ -91,14 +91,16 @@ export function isProgramFile(file: string): boolean {
 }
 
 /**
- * The folder whose programs a command working in `cwd` does not take: the nearest folder upward with a `.git` entry (a
- * folder, or the file of a linked worktree or submodule), else `cwd` itself.
+ * The folders whose programs a command working in `cwd` does not take: `cwd` and every folder upward with a `.git` entry
+ * (a folder, or the file of a linked worktree or submodule). Not the nearest alone: git passes over a `.git` folder that
+ * is no repository, and a submodule lies in another clone.
  */
-export function workFolder(cwd: string): string {
+export function workFolders(cwd: string): string[] {
   const start = resolve(cwd);
+  const folders = [start];
   for (let dir = start; ; dir = resolve(dir, '..')) {
-    if (existsSync(join(dir, '.git'))) return dir;
-    if (resolve(dir, '..') === dir) return start;
+    if (dir !== start && existsSync(join(dir, '.git'))) folders.push(dir);
+    if (resolve(dir, '..') === dir) return folders;
   }
 }
 

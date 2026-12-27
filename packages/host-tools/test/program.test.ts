@@ -2,7 +2,7 @@ import { chmod, link, lstat, mkdir, mkdtemp, readdir, realpath, rm, symlink, wri
 import { tmpdir } from 'node:os';
 import { delimiter, join, win32 } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { findProgram, isProgramFile, programPath, workFolder, type ProgramLookup } from '../src/program.js';
+import { findProgram, isProgramFile, programPath, workFolders, type ProgramLookup } from '../src/program.js';
 
 const windows = process.platform === 'win32';
 const temps: string[] = [];
@@ -151,7 +151,7 @@ describe('findProgram elsewhere', () => {
   });
 });
 
-test('workFolder is the nearest folder upward with a .git entry, else the folder itself', async () => {
+test('workFolders are the folder itself and every folder upward with a .git entry', async () => {
   const root = await tempDir();
   const clone = join(root, 'clone');
   await mkdir(join(clone, '.git'), { recursive: true });
@@ -160,12 +160,14 @@ test('workFolder is the nearest folder upward with a .git entry, else the folder
   await mkdir(join(clone, 'sub', 'c'), { recursive: true });
   await writeFile(join(clone, 'sub', '.git'), 'gitdir: elsewhere');
 
-  expect(workFolder(clone)).toBe(clone);
-  expect(workFolder(join(clone, 'a', 'b'))).toBe(clone);
-  expect(workFolder(join(clone, 'sub', 'c'))).toBe(join(clone, 'sub'));
   // The temp folder may itself be inside a repository.
-  const outside = workFolder(root);
-  if (outside !== root) await expect(lstat(join(outside, '.git'))).resolves.toBeDefined();
+  const [itself, ...outside] = workFolders(root);
+  expect(itself).toBe(root);
+  for (const folder of outside) await expect(lstat(join(folder, '.git'))).resolves.toBeDefined();
+  expect(workFolders(clone)).toEqual([clone, ...outside]);
+  expect(workFolders(join(clone, 'a', 'b'))).toEqual([join(clone, 'a', 'b'), clone, ...outside]);
+  // git passes over a .git folder that is not a repository and works in the clone above, so that one counts too.
+  expect(workFolders(join(clone, 'sub', 'c'))).toEqual([join(clone, 'sub', 'c'), join(clone, 'sub'), clone, ...outside]);
 });
 
 describe('programPath', () => {
