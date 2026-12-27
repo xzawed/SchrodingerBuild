@@ -374,7 +374,7 @@ const MERGE_ACTIONS = [
   'not-applicable',
   'failed',
 ] as const;
-const RESOLVE_ERRORS = ['no-session', 'busy', 'failed'] as const;
+const RESOLVE_ERRORS = ['no-session', 'busy', 'still-running', 'failed'] as const;
 const RESOLVE_COUNTS = ['resolved', 'failed', 'refused', 'unsettled'] as const;
 export type ResolveCounts = Record<(typeof RESOLVE_COUNTS)[number], number>;
 export type GitActionOutcome = string | ResolveCounts | { error: string };
@@ -411,7 +411,7 @@ export type WriteStepGroup = (typeof WRITE_STEP_GROUPS)[number];
 export const MAX_WRITE_STEP_PATHS = 32;
 /** Characters of a `gitCommit` step's `message`. */
 export const MAX_COMMIT_STEP_MESSAGE = 4096;
-export const WRITE_STEP_ERRORS = ['no-session', 'busy', 'operation', 'failed'] as const;
+export const WRITE_STEP_ERRORS = ['no-session', 'busy', 'operation', 'still-running', 'failed'] as const;
 export type WriteStepError = (typeof WRITE_STEP_ERRORS)[number];
 /** `CommitOutcome['result']` of the workspace extension (git-write.ts). */
 export const COMMIT_STEP_RESULTS = [
@@ -427,6 +427,7 @@ export const COMMIT_STEP_RESULTS = [
   'changed',
   'no-identity',
   'signing',
+  'still-running',
   'failed',
   'empty-message',
   'unreadable-staged',
