@@ -442,7 +442,8 @@ docker build --build-arg SBUILD_UI_VERSION=<설치한 sbuild-ui 버전> -t <devI
   - 이미지 정보를 읽지 못함
 - 이 PC에 없으면 `docker pull`로 받는다(최대 600초). 출력은 보여 주지 않는다. 실패하면 이미지 이름과 레지스트리 접근을 확인하라고 알린다.
 - 검사한 이미지는 태그가 아니라 이미지 ID(`sha256:…`)로 실행한다. 검사와 실행 사이에 태그가 바뀌어도 검사한 이미지가 돈다.
-- 진입점은 고정이다. 모든 이미지를 `/usr/bin/tini -- /usr/local/bin/sbuild-watch`, 사용자 `0:0`, `SBUILD_ALIVE_TIMEOUT_SEC=290`으로 실행한다. 이미지의 `ENTRYPOINT`·`CMD`·`USER`는 쓰이지 않는다. 두 파일이 없으면 컨테이너가 시작하지 않는다.
+- 진입점은 고정이다. 모든 이미지를 `/usr/bin/tini -- /usr/local/bin/sbuild-watch`, 사용자 `0:0`, `SBUILD_ALIVE_TIMEOUT_SEC=290`으로 실행한다. 이미지의 `ENTRYPOINT`·`CMD`·`USER`·`HEALTHCHECK`는 쓰이지 않는다. 두 파일이 없으면 컨테이너가 시작하지 않는다.
+- 편집기가 로그인하는 사용자는 라벨 `devcontainer.metadata`에 `remoteUser`가 있으면 그것이 `--user`보다 앞선다. 그래서 그 라벨도 고정한다(`root`만 담는다). 이미지에 같은 라벨이 있어도 쓰이지 않으므로, 이미지의 라벨이 사용자를 바꾸거나 확장을 더하지 않는다(아래 "컨테이너 실행 조건과 이유").
 - 이 조건은 실수로 감시 프로세스가 꺼지는 것을 막을 뿐이다. 이미지 작성자가 `sbuild-watch`나 `tini` 파일 자체를 바꾼 이미지는 막지 못한다. 바꾼 이미지는 멤버가 고르는 신뢰할 입력이다.
 - 이미지 이름은 UI 확장 로그에 "custom image"로만 적는다. 다만 이 PC의 Docker 이미지 목록과 `docker image inspect`에는 남는다.
 
@@ -612,6 +613,8 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 그 경로의 작업 공간 변경은 저장소에 반영되지 않는다. 저장소 파일을 바로잡거나 지운 뒤 다시 저장한다.
 
 - 헤더(nonce)가 마지막으로 동기화한 것과 같으면 바뀌지 않은 것으로 본다. 그래서 본문만 손상된 파일은, 작업 공간 내용이 마지막 동기화와 달라진 저장이 오면 새 암호문으로 덮인다(정상 파일로 돌아간다). 내용이 같으면 쓰지 않는다.
+
+두 확장의 알림에 나오는 이름과 경로는 글자로만 보인다. 편집기는 알림에서 `[글](주소)` 꼴을 링크로 읽으므로, 알림의 `](` 사이에는 빈칸을 하나 넣는다(`ext-protocol`의 `noticeText`). 그래서 이름에 `](`가 들어 있으면 알림에는 빈칸이 하나 더 보인다. 파일 이름은 그대로다.
 
 ## 변경 비교와 병합 충돌
 
@@ -799,6 +802,8 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 | 보낼 곳 `/outbox` 바인드 마운트(쓰기 가능, `/ignored` 바로 뒤) | 엔진이 저장소에 쓸 암호문을 여기에 두고 `sbuild.ui.repo.apply`로 호스트에 반영을 맡긴다(M7). 호스트는 항목의 형식과 대상 상태를 확인한 뒤 클론에 넣고 항목을 지운다. 형식 확인을 거치지 않은 바이트가 남지 않게 편집을 시작할 때와 세션이 끝나 컨테이너가 지워진 뒤 비운다 |
 | 가져오기 원본 `/import` 바인드 마운트 | 가져올 때만 붙인다. 읽기 전용이다(`runArgs`의 `importPath`) |
 | `--entrypoint /usr/bin/tini`, 이미지 뒤 명령 `-- /usr/local/bin/sbuild-watch`, `--user 0:0`, `-e SBUILD_ALIVE_TIMEOUT_SEC=290` | 바꾼 이미지가 진입점, 명령, 사용자, 감시 시한을 바꿔도 감시 프로세스가 돈다. 환경변수는 비밀값이 아니다 |
+| `--label devcontainer.metadata=[{"remoteUser":"root"}]` | 컨테이너 확장은 연결할 때 이 라벨에서 로그인 사용자를 읽고, VS Code는 추가할 확장과 연결 뒤 명령도 읽는다. `docker run`의 라벨은 이미지의 같은 라벨을 통째로 대신하므로(엔진 29.10.2에서 `docker container inspect`로 쟀다), 이미지에 이 라벨이 있어도 사용자는 `root`이고 확장이 더해지지 않는다. 라벨을 읽는 방식은 확장 번들(Cursor `anysphere.remote-containers` 1.0.42, VS Code Dev Containers 0.491.0)을 읽어 확인했다. 편집기로 연결해 보는 것은 실측하지 않았다. 사용자가 이 PC에 직접 만든 연결 설정(attached container configuration)의 `remoteUser`는 라벨보다 앞선다 |
+| `--no-healthcheck` | 이미지의 `HEALTHCHECK`를 돌리지 않는다. Docker는 그 출력을 컨테이너의 상태에 적어 둔다(로그 방식과 상관없다) |
 | 바꾼 이미지는 이미지 ID로 실행 | 검사한 이미지가 실행된다(위 "바꾼 개발 이미지") |
 | 볼륨 `sbuild-<cursor\|code>-bin` → 에디터 서버 실행 파일, `sbuild-<cursor\|code>-ext` → 확장 설치본 | 연결할 때마다 내려받지 않게 캐시한다(아래) |
 | 호스트 포트 없음 | 에디터는 Docker를 통해 연결한다 |
@@ -808,7 +813,9 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 
 ### 컨테이너 안 편집기 설정
 
-에디터 서버의 Machine 설정(tmpfs)에 쓴다. 프로젝트의 `.vscode/settings.json`과 섞이지 않는다.
+에디터 서버의 Machine 설정(tmpfs)에 쓴다. 프로젝트의 `.vscode/settings.json` 파일은 고치지 않는다. 적용되는 값은 섞인다. 같은 키가 프로젝트의 설정에도 있으면 편집기는 프로젝트의 값을 쓴다(`machine` 범위의 키는 프로젝트에서 정할 수 없다). 그래서 아래 값은 기본값이고, 프로젝트가 바꿀 수 있다.
+
+작업 공간 확장은 편집을 시작할 때와 설정이 바뀔 때 자동 저장, 로컬 기록, 터미널 기록의 실제 값을 보고, 기준과 다르면 컨테이너 창에 알린다. 세션은 끝내지 않는다. 다른 키는 보지 않는다.
 
 - `files.autoSave: "afterDelay"`, `files.autoSaveDelay: 1000`, `workbench.localHistory.enabled: false`: 저장하지 않은 내용과 로컬 기록이 호스트에 평문으로 남지 않게 한다(설계 7장).
 - `go.toolsManagement.checkForUpdates: "off"`, `go.toolsManagement.autoUpdate: false`: 이미지의 gopls를 그대로 쓴다.
@@ -831,6 +838,9 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
     - 같이 지워지는 것: 에이전트 호스트 자기 접속점(`/tmp/vscode-ah-<16진>`, `vscode-ah-ext-*`). 그래서 컨테이너 안 VS Code 에이전트 기능(채팅 에이전트 세션)이 멈출 수 있다. 사용자가 `/tmp`에 둔 같은 이름의 파일과 컨테이너 안에서 띄운 `gpg-agent`의 소켓도 지워진다.
   - 그 결과 컨테이너 안에서는 git·SSH·GPG가 호스트의 자격 증명과 키를 쓰지 못한다(VS Code 1.149.0 이상은 위의 남는 틈을 뺀다). 푸시와 서명은 호스트에서 한다. 컨테이너 창의 커밋도 호스트의 git이 한다(위 "호스트 git"). 확장이 설정을 마치고 첫 정리가 끝나기 전의 짧은 틈은 남는다(그때는 아직 사용자 코드가 돌지 않는다).
 - `terminal.integrated.enablePersistentSessions: false`, `terminal.integrated.persistentSessionReviveProcess: "never"`, `terminal.integrated.shellIntegration.history: 0`: 에디터가 터미널 스크롤백과 명령 기록을 이 PC에 남기지 않게 한다. 켜 두면 출력과 친 명령이 작업 공간·전역 상태 DB에 남았다(M3-B 스파이크 S6).
+  - 프로젝트의 `.vscode/settings.json`이 이 키를 켜면 그 값이 앞서고, 확장이 알린다(`terminalProblems`). 알리는 때: `enablePersistentSessions`가 켜짐, 그것이 켜진 채 `persistentSessionReviveProcess`가 `never`가 아님, `history`가 0보다 크거나 숫자가 아님(편집기는 100으로 읽는다). `persistentSessionReviveProcess`만 바뀐 것은 알리지 않는다. 영속 세션이 꺼져 있으면 편집기가 그 값을 보지 않기 때문이다.
+  - 조건은 편집기 소스(VS Code 1.144.0·1.151.1)와 Cursor 3.31.15 번들을 읽고 정했다. 편집기로는 실측하지 않았다.
+  - 알림은 막지 않는다. 고치지 않고 편집을 이어 가면 남는다(위치는 `docs/operations/plaintext-locations.md` "터미널 출력과 명령 기록").
 
 ## 캐시 볼륨에 남는 것
 

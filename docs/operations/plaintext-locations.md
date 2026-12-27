@@ -32,6 +32,14 @@ M2-B4 F5(Cursor)에서 위 작업 공간 `state.vscdb`는 정상 종료 뒤에�
 
 `%APPDATA%\{Cursor,Code}\Backups\<hash>\vscode-remote\-<id>`의 hot exit 백업. 저장한 파일의 편집은 자동 저장으로 막는다. 확장은 사용자가 자동 저장을 끄거나 지연을 늘리면 경고한다. 제목 없는 편집기는 위 표의 수용된 남은 위험이다.
 
+### 터미널 출력과 명령 기록 (M3-B)
+
+편집기의 기본 설정에서는 컨테이너 창의 터미널이 두 곳에 남는다(M3-B 스파이크 S6). `%APPDATA%\{Cursor,Code}\User\workspaceStorage\<hash>\state.vscdb`의 `terminal.integrated.bufferState`에는 화면에 나온 출력(소스 줄, 컴파일 오류, 시험 실패가 들 수 있다)이, `%APPDATA%\{Cursor,Code}\User\globalStorage\state.vscdb`의 `terminal.history.entries.commands`에는 친 명령이 남는다. 같은 파일의 `terminal.history.entries.dirs`에는 터미널이 있던 폴더의 경로가 남는다(두 편집기의 코드로 확인했고 실측하지 않았다. 아래의 명령 기록 설정이 함께 끈다).
+
+- 컨테이너 Machine 설정 `terminal.integrated.enablePersistentSessions: false`, `terminal.integrated.persistentSessionReviveProcess: "never"`, `terminal.integrated.shellIntegration.history: 0`으로 끈다. S6에서 셋을 넣자 0건이었다.
+- 프로젝트의 `.vscode/settings.json`이 같은 키를 켜면 그 값이 앞선다. 확장이 알리지만 막지 않으므로, 고치지 않으면 그 프로젝트를 편집하는 PC마다 남는다. 세션이 끝나도 지워지지 않는다. 팀은 그 파일에 이 키를 두지 않는다(`docs/extension.md` "컨테이너 안 편집기 설정").
+- `enablePersistentSessions`만 켜도 편집기 영역에 연 터미널의 제목이 작업 공간 `state.vscdb`에 남을 수 있다(편집기 번들을 읽은 것이고 실측하지 않았다).
+
 ### 편집기 컨테이너에 복사되던 호스트 git 설정 (M3-B)
 
 Cursor의 컨테이너 확장은 연결할 때마다 호스트의 git 설정(이메일 주소 포함)을 컨테이너의 `/root/.gitconfig`에, SSH known_hosts를 `/root/.ssh/known_hosts`에 복사했다(M3-B 스파이크 S5). 호스트 설정이 `~/.config/git/config`이면 `/root/.config/git/config`로 복사된다. 이메일 주소는 컨테이너 파일로 넘기지 않는 값이다(AGENTS.md).
