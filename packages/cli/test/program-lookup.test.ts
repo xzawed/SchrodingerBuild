@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { symlink } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -53,10 +54,18 @@ async function bundleProbe(): Promise<string> {
   return outfile;
 }
 
+/** Another spelling of the folder, as an 8.3 name or a `subst` drive is. */
+async function linkTo(folder: string): Promise<string> {
+  const link = join(await tempDir(), 'link');
+  await symlink(folder, link, win32 ? 'junction' : 'dir');
+  return link;
+}
+
 // Not test.skipIf for the Windows case: scripts/test-linux.mjs fails on any skipped test of this package.
-const PATHS: Array<[string, (clone: string) => string]> = [
+const PATHS: Array<[string, (clone: string) => string | Promise<string>]> = [
   ['a "." entry in PATH', () => `.${delimiter}${process.env.PATH ?? ''}`],
   ["the clone's own path in PATH", (clone) => `${clone}${delimiter}${process.env.PATH ?? ''}`],
+  ['a folder link to the clone in PATH', async (clone) => `${await linkTo(clone)}${delimiter}${process.env.PATH ?? ''}`],
 ];
 // Windows looks a bare name up in the working directory before PATH.
 if (win32) PATHS.push(['the working directory', () => process.env.PATH ?? '']);
@@ -64,7 +73,7 @@ if (win32) PATHS.push(['the working directory', () => process.env.PATH ?? '']);
 describe('git and docker come from PATH, not from the folder sbuild runs in', () => {
   test.each(PATHS)('%s', async (_name, pathFor) => {
     const planted = await plantPrograms(await newClone(), await tempDir());
-    const path = pathFor(planted.dir);
+    const path = await pathFor(planted.dir);
     expect(await startedByBareName(planted, path)).toEqual([...PLANTED_NAMES]);
 
     const { out, started } = await runInPlanted(planted, path, [await bundleProbe()]);

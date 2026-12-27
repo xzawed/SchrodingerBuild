@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -62,9 +62,9 @@ async function main() {
 void main();
 `;
 
-async function expectNothingPlantedRuns(pathFor: (clone: string) => string, calls: 'all' | 'clone' = 'all'): Promise<void> {
+async function expectNothingPlantedRuns(pathFor: (clone: string) => string | Promise<string>, calls: 'all' | 'clone' = 'all'): Promise<void> {
   const planted = await plantPrograms(await newClone(), await tempDir());
-  const path = pathFor(planted.dir);
+  const path = await pathFor(planted.dir);
   const hooks = join(await tempDir(), 'hooks');
   await mkdir(hooks);
   const probe = join(await tempDir(), 'probe.cjs');
@@ -103,6 +103,17 @@ test(
 test(
   "git is not taken from the clone's own path in PATH",
   () => expectNothingPlantedRuns((clone) => `${clone}${delimiter}${process.env.PATH ?? ''}`, 'clone'),
+  TEST_MS,
+);
+
+test(
+  'git is not taken from a folder link to the clone in PATH',
+  () =>
+    expectNothingPlantedRuns(async (clone) => {
+      const link = join(await tempDir(), 'link');
+      await symlink(clone, link, process.platform === 'win32' ? 'junction' : 'dir');
+      return `${link}${delimiter}${process.env.PATH ?? ''}`;
+    }, 'clone'),
   TEST_MS,
 );
 
