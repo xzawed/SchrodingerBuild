@@ -24,6 +24,13 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
   pnpm --filter sbuild-ui package       # packages/ext-ui/dist/sbuild-ui.vsix
   cursor --install-extension packages/ext-ui/dist/sbuild-ui.vsix   # VS Code는 code
   ```
+- **받은 파일 확인:** 릴리스 워크플로는 올리는 파일에 출처 증명(attestation)을 남긴다. GitHub CLI(`gh` 2.68 이상, 로그인한 상태)로 확인한다. 같은 릴리스의 CLI는 `docs/cli.md` "설치"의 명령으로 본다.
+
+  ```sh
+  gh attestation verify sbuild-ui.vsix --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-vsix.yml --source-ref refs/tags/<릴리스 태그>
+  ```
+
+  성공하면 이 저장소의 그 워크플로가 그 태그의 커밋으로 바로 그 파일을 만든 것이다. 소스나 의존성에 결함이 없다는 뜻은 아니고, 저장소 자체에 해로운 변경이 들어가지 않았다는 뜻도 아니다. `v0.2.11`까지의 릴리스에는 출처 증명이 없어 명령이 실패한다. 2.68보다 낮은 `gh`에는 `--source-ref`가 없어 명령이 바로 실패한다. `sbuild-ui`가 컨테이너에 설치하는 `sbuild-workspace` VSIX는 이 파일 안에 있으므로 함께 확인된다. 편집기 마켓과 Open VSX에서 따로 받는 언어 확장은 이 확인에 들지 않는다.
 
 ### VS Code 처음 쓸 때
 
@@ -898,7 +905,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 - `sbuild-workspace`는 마켓플레이스 확장이 아니다. UI 확장이 들어 있는 VSIX를 컨테이너에 설치한다. Dev Containers의 `imageConfigs/<이미지>.json`은 마켓플레이스 ID를 설치하므로 이 경로를 쓰지 않는다. 그 자동 설치가 되는지는 실측하지 않았다.
 - 오프라인 PC는 연결된 PC에서 `node scripts/pack-dev-images.mjs`로 저장한 이미지를 `docker load`한다. 태그가 있으면 확장은 다시 빌드하지 않는다. 절차는 `docs/operations/offline-mirror.md`.
 - `schrodinger.yml`로 다른 이미지를 쓸 수 있다(위 "바꾼 개발 이미지"). 언어 확장은 컨테이너의 `io.sbuild.lang` 라벨로 고른다.
-- GitHub 릴리스의 `sbuild-ui.vsix`가 사용자가 설치하는 파일이다. 릴리스 워크플로가 그 파일을 올리고, 번들에 적힌 작업 공간 확장 버전과 VSIX에 든 `sbuild-workspace.vsix`의 버전이 `sbuild-workspace` 패키지 버전과 같은지, 고정한 rust-analyzer VSIX와 이미지 폴더의 파일이 모두 들어 있는지 확인한다(`check-ws-version`, `check-vsix-resources`). 작업 공간 확장 VSIX는 릴리스에 따로 올리지 않는다(호스트에 잘못 설치하지 않게). 같은 릴리스에 묶은 CLI(`sbuild-cli-<버전>.tgz`, `docs/cli.md` "설치")도 올라간다.
+- GitHub 릴리스의 `sbuild-ui.vsix`가 사용자가 설치하는 파일이다. 릴리스 워크플로가 그 파일을 올리고, 번들에 적힌 작업 공간 확장 버전과 VSIX에 든 `sbuild-workspace.vsix`의 버전이 `sbuild-workspace` 패키지 버전과 같은지, 고정한 rust-analyzer VSIX와 이미지 폴더의 파일이 모두 들어 있는지, 두 확장에 저장소의 `LICENSE`가 들어 있는지 확인한다(`check-ws-version`, `check-vsix-resources`). 작업 공간 확장 VSIX는 릴리스에 따로 올리지 않는다(호스트에 잘못 설치하지 않게). 같은 릴리스에 묶은 CLI(`sbuild-cli-<버전>.tgz`, `docs/cli.md` "설치")도 올라간다.
 
 ## 개발자 메모
 

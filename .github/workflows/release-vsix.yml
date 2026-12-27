@@ -1,21 +1,31 @@
 name: Release VSIX
 
+# A published release (pre-releases included) gets sbuild-ui.vsix. Rights are set per job, so there are two. `build` runs
+# this repository's code and its dependencies and can only read. `publish` runs neither, takes the finished file and is
+# the only job that can write. The attestation it signs names this workflow, the commit and the tag (docs/extension.md).
 on:
   release:
     types: [published]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  vsix:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # check-release-tag asks whether the commit is in master's history.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+      - run: node scripts/check-release-tag.mjs
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
       - run: corepack enable
       - run: corepack pnpm install --frozen-lockfile
       - run: node --test packages/ext-ui/scripts/pinned.test.mjs
@@ -23,7 +33,34 @@ jobs:
       - run: node scripts/check-ws-version.mjs
       - run: node scripts/check-dev-hooks.mjs
       - run: node scripts/check-vsix-resources.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbuild-ui
+          path: packages/ext-ui/dist/sbuild-ui.vsix
+          if-no-files-found: error
+          # For a second run of all jobs. A week is long enough to run `publish` alone again.
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the file on the release
+      id-token: write # the signing certificate of the attestation
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbuild-ui
+      # Before the upload, so no file is on the release without its attestation.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: sbuild-ui.vsix
+      # --clobber: an upload that broke off can leave a file of that name, which a second run has to replace.
       - name: upload the VSIX
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" packages/ext-ui/dist/sbuild-ui.vsix --clobber
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" sbuild-ui.vsix --repo "$GITHUB_REPOSITORY" --clobber
