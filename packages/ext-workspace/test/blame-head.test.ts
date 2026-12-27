@@ -45,7 +45,6 @@ test('a walk that the host failed leaves the lines shown, whether it started or 
     lines: ['a\n'],
     commits: new Map(),
     walkOrder: [],
-    canContinue: false,
     hostFailed,
   });
   expect(replacesLines({ error: 'busy' })).toBe(false);

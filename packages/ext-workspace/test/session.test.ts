@@ -11,6 +11,7 @@ import {
   MAX_DESTROYED_VERSIONS,
   MAX_IGNORED_MAX_BYTES,
   MAX_PROJECT_CONFIG_BYTES,
+  OUTBOX_ROOT,
   PING_DEADLINE_MS,
   encodeAddKeysArgs,
   encodeStartArgs,
@@ -24,7 +25,6 @@ import {
   type GitObjectRead,
   ImportTargetNotEmptyError,
   ImportTooLargeError,
-  type ImportLimits,
   type ImportResult,
   KeyRing,
   LongJobInterruptedError,
@@ -117,7 +117,7 @@ function fakeEngine(log: string[] = [], name = 'e') {
   return {
     rekeyRepo: vi.fn(async (): Promise<RepoRekeyResult> => ({ ...REKEY_RESULT })),
     importFrom: vi.fn(
-      async (_sourceRoot: string, _limits?: ImportLimits): Promise<ImportResult> => ({ files: 0, bytes: 0, ignored: 0, skipped: 0 }),
+      async (_sourceRoot: string): Promise<ImportResult> => ({ files: 0, bytes: 0, ignored: 0, skipped: 0 }),
     ),
     interruptLong: vi.fn(() => {
       log.push(`interrupt:${name}`);
@@ -203,6 +203,9 @@ interface FakeControllerOptions {
   createRepoWriter?: () => RepoWriter;
 }
 
+/** For the controllers over fake engines, which write nothing. */
+const NO_WRITER: RepoWriter = { apply: async () => [], removeTemps: async () => 0 };
+
 /** A controller over fake engines that records every KeyRing it was given. */
 async function fakeController(opts: FakeControllerOptions = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'sbuild-fake-'));
@@ -243,7 +246,7 @@ async function fakeController(opts: FakeControllerOptions = {}) {
     onGitChange: opts.onGitChange,
     onHistoryChange: opts.onHistoryChange,
     outboxRoot: join(dir, 'outbox'),
-    ...(opts.createRepoWriter === undefined ? {} : { createRepoWriter: opts.createRepoWriter }),
+    createRepoWriter: opts.createRepoWriter ?? (() => NO_WRITER),
   });
   return {
     ctl,
@@ -709,7 +712,8 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
     showWarning: (message) => shown.push(message),
     showInfo: () => {},
     aliveFile: join(dir, 'alive'),
-    rootExists: () => false,
+    rootExists: (path) => path === OUTBOX_ROOT,
+    createRepoWriter: () => NO_WRITER,
   });
 
   const nameKey = new Uint8Array(32).fill(1);
@@ -821,7 +825,8 @@ test('controller locks after the ping deadline: keys zeroed, warning shown, aliv
     showInfo: () => {},
     aliveFile: alive,
     now: () => now,
-    rootExists: () => false,
+    rootExists: (path) => path === OUTBOX_ROOT,
+    createRepoWriter: () => NO_WRITER,
   });
   await ctl.start(startArgs(1));
 
@@ -1180,9 +1185,8 @@ test('a missing /ignored or /drafts turns that feature off with one warning and 
   await noDrafts.ctl.stop();
 });
 
-test('a session with a repo writer does not start without the outbox folder', async () => {
-  const writer: RepoWriter = { apply: async () => [], removeTemps: async () => 0 };
-  const createRepoWriter = vi.fn(() => writer);
+test('a session does not start without the outbox folder', async () => {
+  const createRepoWriter = vi.fn(() => NO_WRITER);
   const c = await fakeController({ createRepoWriter, rootExists: (p) => !p.endsWith('outbox') });
   const args = startArgs();
   const dispose = vi.spyOn(KeyRing.prototype, 'dispose');
@@ -1200,26 +1204,13 @@ test('a session with a repo writer does not start without the outbox folder', as
   expect(isZero(args[1]) && isZero(args[2])).toBe(true);
 });
 
-test('a session with a repo writer hands it and the batch limits to the engine', async () => {
-  const writer: RepoWriter = { apply: async () => [], removeTemps: async () => 0 };
-  const c = await fakeController({ createRepoWriter: () => writer });
+test('a session hands its repo writer and the batch limits to the engine', async () => {
+  const c = await fakeController({ createRepoWriter: () => NO_WRITER });
   await c.ctl.start(startArgs());
   const opts = c.createEngine.mock.calls[0][0];
-  expect(opts.repoWriter).toBe(writer);
+  expect(opts.repoWriter).toBe(NO_WRITER);
   expect(opts.batch).toEqual({ maxOps: REPO_BATCH_OPS, maxBytes: REPO_BATCH_BYTES });
   expect(c.shown).toEqual([]);
-  await c.ctl.stop();
-});
-
-test('a session without a repo writer starts as before', async () => {
-  const asked: string[] = [];
-  const c = await fakeController({ rootExists: (p) => (asked.push(p), true) });
-  await c.ctl.start(startArgs());
-  const opts = c.createEngine.mock.calls[0][0];
-  expect(opts.repoWriter).toBeUndefined();
-  expect(opts.batch).toBeUndefined();
-  expect(asked.some((p) => p.endsWith('outbox'))).toBe(false);
-  expect(c.ctl.active).toBe(true);
   await c.ctl.stop();
 });
 
@@ -1419,6 +1410,8 @@ test('real engine: a draft saved before stop comes back in place at the next sta
       workspaceRoot: ws,
       draftsRoot: drafts,
       ignoredRoot: ignored,
+      outboxRoot: root,
+      createRepoWriter: () => directRepoWriter(nodeFs, repo),
     });
 
   const first = controller(join(root, 'ws1'));
@@ -1468,7 +1461,7 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
       readProjectConfig: async () => opts.yml,
       rescanIntervalMs: opts.rescanIntervalMs,
       ...(opts.record === undefined ? {} : { recordRoot: opts.record }),
-      ...(opts.writer === undefined ? {} : { createRepoWriter: () => opts.writer! }),
+      createRepoWriter: () => opts.writer ?? directRepoWriter(nodeFs, repo),
     });
     return { ctl, ws };
   };
@@ -1808,6 +1801,8 @@ test('real engine: started again on the same workspace, ignored files go on bein
       workspaceRoot: ws,
       draftsRoot: drafts,
       ignoredRoot: ignored,
+      outboxRoot: root,
+      createRepoWriter: () => directRepoWriter(nodeFs, repo),
     });
 
   const first = controller(used);
@@ -2515,7 +2510,8 @@ test('real engine: a version destroyed at start is unavailable from the initial 
       aliveFile: join(root, 'alive'),
       repoRoot: repo,
       workspaceRoot: ws,
-      rootExists: () => false,
+      rootExists: (path) => path === OUTBOX_ROOT,
+      createRepoWriter: () => directRepoWriter(nodeFs, repo),
       git: host,
     });
   const v2Start = (destroyedVersions: number[]) =>

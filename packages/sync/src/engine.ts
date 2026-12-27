@@ -31,7 +31,7 @@ import {
   unreadableCode,
 } from './fs-util.js';
 import { IgnoreRules } from './ignore-rules.js';
-import { type ImportLimits, type ImportResult, importTree } from './import.js';
+import { type ImportResult, importTree } from './import.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
 import { type RepoExpect, type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from './repo-writer.js';
 import { type RecordContent, SyncRecord, type SyncedFile } from './sync-record.js';
@@ -68,7 +68,10 @@ export interface SyncEngineOptions {
   keys: KeyRing;
   onIssue(issue: SyncIssue): void;
   fs?: SyncFs;
-  /** Every repo change goes through it. Default: a direct writer on the engine's guarded `fs`. */
+  /**
+   * Every repo change goes through it. The default, a direct writer on the engine's guarded `fs`, is for tests: in the
+   * container `/repo` is mounted read-only, and `ControllerDeps.createRepoWriter` is required.
+   */
   repoWriter?: RepoWriter;
   retryDelaysMs?: number[];
   now?: () => Date;
@@ -589,7 +592,7 @@ export class SyncEngine {
    * full rescan writes the files to the repo. Interrupted, it throws without the rescan. Resolves once the queue
    * is idle, so the writes the rescan requeued are done or reported.
    */
-  importFrom(sourceRoot: string, limits?: ImportLimits): Promise<ImportResult> {
+  importFrom(sourceRoot: string): Promise<ImportResult> {
     return this.longJob(async () => {
       const result = await this.runExclusive(async () => {
         const copied = await importTree({
@@ -598,7 +601,6 @@ export class SyncEngine {
           repoRoot: this.repoRoot,
           fs: this.fs,
           check: () => this.checkLong(),
-          limits,
         });
         // An interrupt during the last file's write finds no later entry to stop at.
         this.checkLong();

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { type CommitInfo, HISTORY_BOUNDARY_REASONS, WS } from '@sbuild/ext-protocol';
 import { type BlameOwner, BUFFER_DIFF_MAX_MS } from '@sbuild/sync';
-import { GitDocTable, REOPEN_TEXT, docParts, viewText } from '../src/git-scm-rules.js';
+import { GitDocTable, REOPEN_TEXT, docParts, historyQuery, viewText } from '../src/git-scm-rules.js';
 import type { HistoryChanges, HistoryError, HistoryFile } from '../src/history-model.js';
 import {
   HISTORY_COMMANDS,
@@ -29,7 +29,6 @@ import {
   headerLabel,
   historyDocText,
   historyErrorText,
-  historyQuery,
   historySides,
   historySummary,
   isCurrentList,

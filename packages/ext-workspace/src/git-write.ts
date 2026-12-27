@@ -52,7 +52,6 @@ export type CommitOutcome =
 /** The shown state's values a commit is checked against (design 5.8): `GitModel.commitView`. */
 export interface CommitView {
   readonly available: boolean;
-  readonly seq: number;
   readonly operation: GitOperation;
   readonly truncated: boolean;
   readonly conflicts: number;

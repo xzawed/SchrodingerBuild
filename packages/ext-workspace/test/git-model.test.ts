@@ -1983,7 +1983,7 @@ test('staged entries whose names do not decrypt or repeat a path are counted apa
     ]),
   );
   expect(model.status().unreadable).toBe(3);
-  expect(model.stagedHidden()).toBe(2);
+  expect(model.commitView().stagedHidden).toBe(2);
   model.apply(state(2, [entry('s.txt', { index: oid(3), indexMode: F, staged: 'added' })]));
-  expect(model.stagedHidden()).toBe(0);
+  expect(model.commitView().stagedHidden).toBe(0);
 });

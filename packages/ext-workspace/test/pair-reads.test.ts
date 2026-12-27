@@ -68,7 +68,7 @@ const blobs = (count: number, from = 1) => Array.from({ length: count }, (_, i) 
 const never = () => false;
 const noSleep = { sleep: async () => {} };
 
-const features = (memory: number, sha = 'x'): PairFeatures => ({ sha256: sha, size: 0, text: false, memory });
+const features = (memory: number, sha = 'x'): PairFeatures => ({ sha256: sha, size: 0, memory });
 
 // ---- blobs -----------------------------------------------------------------------------------
 

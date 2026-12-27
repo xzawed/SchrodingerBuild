@@ -854,10 +854,10 @@ export interface ControllerDeps {
   deadlineCheckMs?: number;
   stopDrainTimeoutMs?: number;
   /**
-   * M7: the engine writes the repo through the host (`HostRepoWriter`). With it a session needs the outbox folder and
-   * does not start without one; without it the engine writes `/repo` itself.
+   * M7: the engine writes the repo through the host (`HostRepoWriter`); `/repo` is mounted read-only. A session needs
+   * the outbox folder for it and does not start without one.
    */
-  createRepoWriter?(): RepoWriter;
+  createRepoWriter(): RepoWriter;
   outboxRoot?: string;
   /** The UI extension's git commands; without it every object read and resolve fails. */
   git?: GitHost;
@@ -1094,15 +1094,12 @@ export class WorkspaceController {
     const rootExists = (path: string) => (this.deps.rootExists ?? existsSync)(path);
     let session: Session | undefined;
     try {
-      let repoWriter: RepoWriter | undefined;
-      if (this.deps.createRepoWriter !== undefined) {
-        // An older UI extension's container has no outbox: its /repo is writable and nothing would apply the writes.
-        if (!rootExists(this.deps.outboxRoot ?? OUTBOX_ROOT)) {
-          this.deps.showWarning(NO_OUTBOX_MESSAGE);
-          throw new NoOutboxError();
-        }
-        repoWriter = this.deps.createRepoWriter();
+      // An older UI extension's container has no outbox: its /repo is writable and nothing would apply the writes.
+      if (!rootExists(this.deps.outboxRoot ?? OUTBOX_ROOT)) {
+        this.deps.showWarning(NO_OUTBOX_MESSAGE);
+        throw new NoOutboxError();
       }
+      const repoWriter = this.deps.createRepoWriter();
       const engine = this.deps.createEngine({
         repoRoot: this.deps.repoRoot ?? REPO_ROOT,
         workspaceRoot,
@@ -1110,8 +1107,9 @@ export class WorkspaceController {
         keys,
         onIssue: (issue) => reporter.report(issue),
         ...(this.deps.recordRoot === undefined ? {} : { recordDir: this.deps.recordRoot }),
+        repoWriter,
         // A full rescan and a rekey send their writes in batches (M7 Task 5).
-        ...(repoWriter === undefined ? {} : { repoWriter, batch: { maxOps: REPO_BATCH_OPS, maxBytes: REPO_BATCH_BYTES } }),
+        batch: { maxOps: REPO_BATCH_OPS, maxBytes: REPO_BATCH_BYTES },
       });
       session = new Session(engine, keys, reporter, disposables, this.deps.stopDrainTimeoutMs);
       this.session = session;

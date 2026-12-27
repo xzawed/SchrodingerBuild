@@ -197,14 +197,9 @@ test('parseBundleHeader rejects short input and a wrong magic as MALFORMED and v
   v2[4] = 2;
   expectCode(() => parseBundleHeader(v2), 'UNSUPPORTED_VERSION');
 
-  // The opener reports the same codes and exposes the header once it has 41 bytes.
+  // The opener reports the same codes.
   expectCode(() => open(v2, () => generateKey()), 'UNSUPPORTED_VERSION');
   expectCode(() => open(header.subarray(0, 10), () => generateKey()), 'MALFORMED');
-  const o = new BundleOpener({ getArtifactKey: () => generateKey() });
-  o.push(header.subarray(0, 20));
-  expect(o.header).toBeUndefined();
-  o.push(header.subarray(20));
-  expect(o.header).toEqual(h);
 });
 
 test('the bundle key is zeroized after final(), after end() and on every failure, the artifact key never', () => {

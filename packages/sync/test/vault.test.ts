@@ -9,10 +9,8 @@ import { KeyRing } from '../src/keyring.js';
 import { openRecord, sealRecord } from '../src/sealed.js';
 import {
   DEFAULT_VAULT_EXCLUDES,
-  DEFAULT_VAULT_MAX_BYTES,
   type VaultConfig,
   type VaultSkipReason,
-  draftCopyOriginal,
   isVaultExcluded,
   vaultFileName,
 } from '../src/vault.js';
@@ -39,12 +37,13 @@ import {
 afterEach(cleanupAll);
 
 const STAMP = '20261103T010203Z';
+const MAX_BYTES = 1_048_576;
 const RECORD = /^[0-9a-f]{64}$/;
 /** A restore that restored, kept and discarded no record. */
 const NOTHING = { restored: 0, kept: 0, discarded: 0, missingVersions: [] };
 
 function vaultConfig(t: Triple, extra: Partial<VaultConfig> = {}): VaultConfig {
-  return { root: t.ignored, excludes: DEFAULT_VAULT_EXCLUDES, maxBytes: DEFAULT_VAULT_MAX_BYTES, ...extra };
+  return { root: t.ignored, excludes: DEFAULT_VAULT_EXCLUDES, maxBytes: MAX_BYTES, ...extra };
 }
 
 async function records(t: Triple): Promise<string[]> {
@@ -102,7 +101,7 @@ test('an ignored small file is vaulted on change and restored into a fresh works
   await putPlain(t.ws, '.gitignore', '.env\n');
   const { engine } = startEngine(t, keys);
   await engine.initialLoad();
-  engine.enableVault({ root: t.ignored, excludes: DEFAULT_VAULT_EXCLUDES, maxBytes: DEFAULT_VAULT_MAX_BYTES });
+  engine.enableVault({ root: t.ignored, excludes: DEFAULT_VAULT_EXCLUDES, maxBytes: MAX_BYTES });
   await engine.restoreVault();
   await engine.fullRescan();
   await putPlain(t.ws, '.env', 'TOKEN=abc\n');
@@ -120,7 +119,7 @@ test('an ignored small file is vaulted on change and restored into a fresh works
   const fresh = await tmpPairSharing(t);
   const second = startEngine(fresh, keys);
   await second.engine.initialLoad();
-  second.engine.enableVault({ root: t.ignored, excludes: DEFAULT_VAULT_EXCLUDES, maxBytes: DEFAULT_VAULT_MAX_BYTES });
+  second.engine.enableVault({ root: t.ignored, excludes: DEFAULT_VAULT_EXCLUDES, maxBytes: MAX_BYTES });
   expect(await second.engine.restoreVault()).toEqual({ restored: 1, kept: 0, discarded: 0, missingVersions: [] });
   expect(await readText(join(fresh.ws, '.env'))).toBe('TOKEN=abc\n');
 });
@@ -162,12 +161,6 @@ test('vaultFileName is a keyed 64-char hex name per path', () => {
   expect(vaultFileName(keys.nameKey, '.env')).toBe(name);
   expect(vaultFileName(keys.nameKey, '.env2')).not.toBe(name);
   expect(vaultFileName(makeKeys().nameKey, '.env')).not.toBe(name);
-});
-
-test('draftCopyOriginal is re-exported from the vault module', () => {
-  expect(draftCopyOriginal(`.env.sbuild-draft-${STAMP}`)).toBe('.env');
-  expect(draftCopyOriginal(`a/b.sbuild-draft-${STAMP}-2`)).toBe('a/b');
-  expect(draftCopyOriginal('x.sbuild-draft-2026')).toBeUndefined();
 });
 
 test('excluded folders and user exclude entries are not vaulted', async () => {

@@ -8,7 +8,7 @@ import type { KeyRing } from '../src/keyring.js';
 import { type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from '../src/repo-writer.js';
 import { nodeFs } from '../src/fs-util.js';
 import { type SyncedFile, SyncRecord } from '../src/sync-record.js';
-import { DEFAULT_VAULT_EXCLUDES, DEFAULT_VAULT_MAX_BYTES, vaultFileName } from '../src/vault.js';
+import { DEFAULT_VAULT_EXCLUDES, vaultFileName } from '../src/vault.js';
 import {
   OTHER_PROJECT_ID,
   PROJECT_ID,
@@ -575,7 +575,7 @@ test('the vault keeps its own rules: an ignored file is in the vault and not in 
   const vaulted = async () => {
     const { engine, issues } = startEngine(b, keys, { recordDir: b.record, recordQuietMs: NEVER });
     await engine.initialLoad();
-    engine.enableVault({ root: t.ignored, excludes: DEFAULT_VAULT_EXCLUDES, maxBytes: DEFAULT_VAULT_MAX_BYTES });
+    engine.enableVault({ root: t.ignored, excludes: DEFAULT_VAULT_EXCLUDES, maxBytes: 1_048_576 });
     const restored = await engine.restoreVault();
     await engine.fullRescan();
     return { engine, issues, restored };

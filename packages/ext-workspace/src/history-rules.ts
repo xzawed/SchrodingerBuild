@@ -10,10 +10,8 @@ import { type CommitInfo, type CompareMode, type GitPerson, type HistoryBoundary
 import { type BlameOwner, type Clock, mapBuffer } from '@sbuild/sync';
 import type { BlameResult } from './blame-run.js';
 import type { ObjectView } from './git-model.js';
-import { type DocTarget, REOPEN_TEXT, historyQuery, viewText } from './git-scm-rules.js';
+import { type DocTarget, REOPEN_TEXT, viewText } from './git-scm-rules.js';
 import type { HistoryChanges, HistoryError, HistoryFile } from './history-model.js';
-
-export { historyQuery };
 
 export const HISTORY_VIEW_ID = 'sbuild.history';
 

@@ -6,7 +6,7 @@
  * Plaintext paths, subjects and author names are shown here, in this (container) window only. Nothing is logged, tree
  * item ids and command URIs carry ids and indexes only, and `WS.historySummary` returns counts and codes.
  */
-import { type CommitInfo, type CompareMode, type GitRef, type HistorySummary, noticeText } from '@sbuild/ext-protocol';
+import { type CommitInfo, type CompareMode, type HistorySummary, noticeText } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { HeadCheck, isBehindHead, replacesLines, walkInTurn } from './blame-head.js';
 import { BlameRunner, type BlameResult, type BlameTarget } from './blame-run.js';
@@ -52,6 +52,9 @@ import {
   treeItemId,
 } from './history-rules.js';
 import { workspaceRel } from './session.js';
+
+/** The host's ref list. Names given to commands are looked up in it, never sent to the host. */
+type RefList = Exclude<Awaited<ReturnType<HistoryModel['refs']>>, HistoryError>;
 
 const NO_SESSION: HistoryError = { error: 'no-session' };
 const WAITING_KEYS = 'SchrodingerBuild: 옛 키 판을 받는 중입니다';
@@ -160,8 +163,6 @@ export function registerHistoryView(
   let generation = 0;
   /** A log or comparison is dropped once a newer one has been shown. */
   const requests = requestLine();
-  /** The last ref list: names given to commands are looked up here, never sent to the host. */
-  let refs: { head?: { commit: string; ref?: string }; refs: GitRef[]; truncated: boolean } | undefined;
   const blames = new Map<string, Blame>();
   const tree = new vscode.EventEmitter<Node | undefined>();
 
@@ -184,7 +185,6 @@ export function registerHistoryView(
   const reset = (): void => {
     view?.retire();
     view = undefined;
-    refs = undefined;
     runner?.clear();
     runner = undefined;
     headCheck.clear();
@@ -212,12 +212,10 @@ export function registerHistoryView(
     return m;
   };
 
-  const loadRefs = async (m: HistoryModel): Promise<typeof refs | HistoryError> => {
+  const loadRefs = async (m: HistoryModel): Promise<RefList | HistoryError> => {
     const answer = await m.refs();
     if (isError(answer)) return answer;
-    if (model() !== m) return NO_SESSION;
-    refs = answer;
-    return answer;
+    return model() === m ? answer : NO_SESSION;
   };
 
   // ---- tree ------------------------------------------------------------------------------------
@@ -467,7 +465,7 @@ export function registerHistoryView(
 
   type Pick = vscode.QuickPickItem & { commit: string; ref?: string; name: string };
 
-  const refPicks = (list: NonNullable<typeof refs>, extra: readonly CommitInfo[] = []): Pick[] => {
+  const refPicks = (list: RefList, extra: readonly CommitInfo[] = []): Pick[] => {
     const picks: Pick[] = [];
     if (list.head !== undefined) {
       const head = list.head;
@@ -479,13 +477,13 @@ export function registerHistoryView(
   };
 
   /** The picks as a list to choose from; the first line says when the host left refs out. */
-  const pickRef = (list: NonNullable<typeof refs>, picks: readonly Pick[], placeHolder: string): Thenable<Pick | undefined> => {
+  const pickRef = (list: RefList, picks: readonly Pick[], placeHolder: string): Thenable<Pick | undefined> => {
     const line: Pick = { label: REFS_TRUNCATED_LINE, kind: vscode.QuickPickItemKind.Separator, commit: '', name: '' };
     return vscode.window.showQuickPick(list.truncated ? [line, ...picks] : picks, { placeHolder });
   };
 
   /** A ref by its full or short name (or `HEAD`) from the last ref list; the host never sees the name. */
-  const byName = (list: NonNullable<typeof refs>, name: string): Pick | undefined => {
+  const byName = (list: RefList, name: string): Pick | undefined => {
     const picks = refPicks(list);
     if (name === 'HEAD') return picks.find((pick) => pick.name === 'HEAD');
     const named = picks.filter((pick) => pick.name !== 'HEAD');
@@ -498,7 +496,7 @@ export function registerHistoryView(
     const m = current();
     if (m === undefined) return warn(historyErrorText(NO_SESSION));
     const list = await loadRefs(m);
-    if (isError(list) || list === undefined) return warn(historyErrorText(isError(list) ? list : { error: 'failed' }));
+    if (isError(list)) return warn(historyErrorText(list));
     let pick: Pick | undefined;
     if (typeof ref === 'string') {
       pick = byName(list, ref);
@@ -529,7 +527,7 @@ export function registerHistoryView(
     const plainRel = plainRelOf(uri);
     if (plainRel === undefined) return warn('SchrodingerBuild: 작업 공간의 파일에서 여세요.');
     const list = await loadRefs(m);
-    if (isError(list) || list === undefined) return warn(historyErrorText(isError(list) ? list : { error: 'failed' }));
+    if (isError(list)) return warn(historyErrorText(list));
     if (list.head === undefined) return warn('SchrodingerBuild: 커밋이 없어 기록이 없습니다.');
     // The new path of a rename pair is not in HEAD: its history is the old path's (M10 design 5.3).
     const old = scm.renamedFrom(plainRel);
@@ -541,7 +539,7 @@ export function registerHistoryView(
     const m = current();
     if (m === undefined) return warn(historyErrorText(NO_SESSION));
     const list = await loadRefs(m);
-    if (isError(list) || list === undefined) return warn(historyErrorText(isError(list) ? list : { error: 'failed' }));
+    if (isError(list)) return warn(historyErrorText(list));
     let a: Pick | undefined;
     let b: Pick | undefined;
     let mode: CompareMode | undefined;
@@ -875,7 +873,7 @@ export function registerHistoryView(
       if (m === undefined) return;
       // Through the one place of the host's reads. Without an answer the blames stay as they are.
       const list = await loadRefs(m);
-      if (isError(list) || list === undefined || current() !== m) return;
+      if (isError(list) || current() !== m) return;
       const head = list.head?.commit;
       const behind = [...blames].filter(([, blame]) => isBehindHead(blame, head));
       const visible = ([key]: [string, Blame]): boolean => vscode.window.visibleTextEditors.some((editor) => editor.document.uri.toString() === key);
@@ -909,7 +907,7 @@ export function registerHistoryView(
       const plainRel = plainRelOf(uri);
       if (plainRel === undefined) return warn('SchrodingerBuild: 작업 공간의 파일에서 여세요.');
       const list = await loadRefs(m);
-      if (isError(list) || list === undefined) return warn(historyErrorText(isError(list) ? list : { error: 'failed' }));
+      if (isError(list)) return warn(historyErrorText(list));
       workspace = true;
       if (list.head === undefined) return showUncommitted(key, blameOf({ plainRel, commit: '' }));
       target = { plainRel, commit: list.head.commit };
