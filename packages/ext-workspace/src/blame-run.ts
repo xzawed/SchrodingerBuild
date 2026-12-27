@@ -46,6 +46,11 @@ export interface BlameResult {
   readonly canContinue: boolean;
   /** The target version does not read: every line is this boundary, and there was no walk. */
   readonly whole?: BlameBoundaryReason;
+  /**
+   * A read the host did not answer stopped it: another walk may get further. False for a `failed` boundary that every
+   * walk would find again (a cut list, a name that does not read), and for a comparison past its time.
+   */
+  readonly hostFailed: boolean;
 }
 
 /** What the runner asks of the history model. */
@@ -83,6 +88,8 @@ interface State {
   limited: boolean;
   /** A host failure or a comparison past its time ended it: a later `run` of the same target walks again. */
   failed: boolean;
+  /** Of those, a read the host did not answer (`BlameResult.hostFailed`). */
+  hostFailed: boolean;
   result?: BlameResult;
 }
 
@@ -189,6 +196,7 @@ export class BlameRunner {
       noFile: false,
       limited: false,
       failed: false,
+      hostFailed: false,
     };
     return this.#launch(id, onWaiting, (waiting) => this.#go(state, id, waiting));
   }
@@ -339,6 +347,7 @@ export class BlameRunner {
       commits: new Map(state.commits),
       walkOrder: [...state.walkOrder],
       canContinue: state.limited,
+      hostFailed: state.hostFailed,
     };
     return state.whole === undefined ? result : { ...result, whole: state.whole };
   }
@@ -356,7 +365,7 @@ export class BlameRunner {
         const next = await this.#nextPage(state, run);
         if (next === 'no-session') return NO_SESSION;
         // The history ended with lines unproven, or the host failed mid-walk.
-        if (next !== 'ok') return this.#stop(state, 'failed');
+        if (next !== 'ok') return this.#stop(state, 'failed', next !== 'end');
         continue;
       }
       const { info, change } = state.page[state.index];
@@ -381,7 +390,10 @@ export class BlameRunner {
       const oldId = file.oldId;
       const read = await this.#read(state, run, oldId, () => [oldId, ...this.#chain(state, state.index + 1, oldId, room - 1)]);
       if (read === 'no-session') return NO_SESSION;
-      if (read.kind !== 'text') return this.#stop(state, reasonOf(read));
+      if (read.kind !== 'text') {
+        const reason = reasonOf(read);
+        return this.#stop(state, reason, reason === 'failed');
+      }
       const lines = blameLines(read.plaintext);
       if (typeof lines === 'string') return this.#stop(state, lines);
       if (run.bytes + read.plaintext.length > BLAME_MAX_BYTES) return 'limit';
@@ -442,7 +454,10 @@ export class BlameRunner {
     // Alone: the versions below it are of use only when it can be compared.
     const read = await this.#read(state, run, target, () => [target]);
     if (read === 'no-session') return NO_SESSION;
-    if (read.kind !== 'text') return this.#whole(state, reasonOf(read));
+    if (read.kind !== 'text') {
+      const reason = reasonOf(read);
+      return this.#whole(state, reason, reason === 'failed');
+    }
     const lines = blameLines(read.plaintext);
     if (typeof lines === 'string') return this.#whole(state, lines);
     run.reads.delete(target);
@@ -454,15 +469,17 @@ export class BlameRunner {
     return 'walk';
   }
 
-  #whole(state: State, reason: BlameBoundaryReason): 'done' {
+  #whole(state: State, reason: BlameBoundaryReason, hostFailed = false): 'done' {
     state.whole = reason;
     if (reason === 'failed') state.failed = true;
+    state.hostFailed = hostFailed;
     return 'done';
   }
 
-  #stop(state: State, reason: BlameBoundaryReason): 'done' {
+  #stop(state: State, reason: BlameBoundaryReason, hostFailed = false): 'done' {
     state.walk?.stop(reason);
     if (reason === 'failed') state.failed = true;
+    state.hostFailed = hostFailed;
     return 'done';
   }
 

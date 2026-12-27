@@ -8,7 +8,7 @@
  */
 import { type CommitInfo, type CompareMode, type GitRef, type HistorySummary, noticeText } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
-import { HeadCheck, isBehindHead } from './blame-head.js';
+import { HeadCheck, isBehindHead, replacesLines, walkInTurn } from './blame-head.js';
 import { BlameRunner, type BlameResult, type BlameTarget } from './blame-run.js';
 import { workspaceFilePath } from './git-model.js';
 import type { GitScm } from './git-scm.js';
@@ -803,7 +803,7 @@ export function registerHistoryView(
     render(key);
   };
 
-  /** `next`: a walk for another HEAD, over lines already shown. They stay when it fails, and the next sign of a move asks again. */
+  /** `next`: a walk for another HEAD, over lines already shown. They stay when the host fails it, and the next sign of a move asks again. */
   const runBlame = async (key: string, blame: Blame, walk: (r: BlameRunner) => Promise<BlameResult | HistoryError>, next?: BlameTarget): Promise<void> => {
     const r = runner;
     if (r === undefined) return warn(historyErrorText(NO_SESSION));
@@ -819,15 +819,16 @@ export function registerHistoryView(
       blame.status = undefined;
     }
     if (blames.get(key) !== blame) return;
-    if (!isError(answer)) {
+    if (next === undefined && isError(answer)) {
+      dropBlame(key);
+      render(key);
+      return warn(historyErrorText(answer));
+    }
+    if (!isError(answer) && (next === undefined || replacesLines(answer))) {
       if (next !== undefined) blame.target = next;
       blame.result = answer;
       blame.slow = false;
       remap(key);
-    } else if (next === undefined) {
-      dropBlame(key);
-      render(key);
-      return warn(historyErrorText(answer));
     }
     if (blame.behind) {
       blame.behind = false;
@@ -842,14 +843,26 @@ export function registerHistoryView(
     render(key);
   };
 
-  /** Brings a workspace file's blame to the HEAD of now; its lines stay as they are until the walk has ended. */
-  const followHead = async (key: string, blame: Blame, head: string | undefined): Promise<void> => {
+  /**
+   * Brings a workspace file's blame to the HEAD of now; its lines stay as they are until the walk has ended. `pass` is
+   * called when it waits for keys.
+   */
+  const followHead = async (key: string, blame: Blame, head: string | undefined, pass: () => void): Promise<void> => {
+    // Switched off or closed before its turn.
+    if (blames.get(key) !== blame) return;
     if (blame.walking) {
       blame.behind = true;
       return;
     }
     const next: BlameTarget = { plainRel: blame.target.plainRel, commit: head ?? '' };
-    if (head !== undefined) return runBlame(key, blame, (r) => r.run(next, onWaiting(key, blame)), next);
+    if (head !== undefined) {
+      const waiting = onWaiting(key, blame);
+      const waits = (): void => {
+        pass();
+        waiting();
+      };
+      return runBlame(key, blame, (r) => r.run(next, waits), next);
+    }
     blame.target = next;
     blame.result = undefined;
     showUncommitted(key, blame);
@@ -864,7 +877,9 @@ export function registerHistoryView(
       const list = await loadRefs(m);
       if (isError(list) || list === undefined || current() !== m) return;
       const head = list.head?.commit;
-      for (const [key, blame] of [...blames]) if (isBehindHead(blame, head)) void followHead(key, blame, head).catch(() => {});
+      const behind = [...blames].filter(([, blame]) => isBehindHead(blame, head));
+      const visible = ([key]: [string, Blame]): boolean => vscode.window.visibleTextEditors.some((editor) => editor.document.uri.toString() === key);
+      await walkInTurn(behind, visible, ([key, blame], pass) => followHead(key, blame, head, pass));
     },
   });
 

@@ -289,6 +289,8 @@ test('a comparison past its time stops the walk as too-large, and a later run tr
   expect(new Set(who(result))).toEqual(new Set(['C3', '#too-large']));
   expect(result.walkOrder.map(label)).toEqual(['C3']);
   expect(result.canContinue).toBe(false);
+  // Not the host's doing: a blame that follows HEAD shows it and does not walk again at every state.
+  expect(result.hostFailed).toBe(false);
   slow = false;
   expect(new Set(who(await runner.run(WORKSPACE)))).toEqual(new Set(['C1', 'C2', 'C3']));
 });
@@ -475,6 +477,39 @@ test('a host failure at the start is the error, and later a failed boundary', as
   const again = ok(await later.runner.run(WORKSPACE));
   expect(later.model.log.mock.calls.length).toBeGreaterThan(calls);
   expect(who(again)).toEqual(labels(60, 1));
+});
+
+test('a result says when a failure of the host stopped it, and only then', async () => {
+  const top: Spec[] = [{ text: 'a\nb\n' }, { text: 'a\nb\nc\n' }];
+  const stoppedBy = async (specs: readonly Spec[], prepare: (model: FakeModel) => void = () => {}) => {
+    const { model, runner } = setup(specs);
+    prepare(model);
+    const result = ok(await runner.run(WORKSPACE));
+    return [result.whole ?? who(result)[0], result.hostFailed];
+  };
+  // A blob read, below the target and of the target itself.
+  for (const read of [{ kind: 'failed' }, { kind: 'gone' }] as const) {
+    expect(await stoppedBy([{ text: 'a\n', read }, ...top]), read.kind).toEqual(['#failed', true]);
+    expect(await stoppedBy([...top, { text: 'x\n', read }]), read.kind).toEqual(['failed', true]);
+  }
+  // A later page.
+  const long = Array.from({ length: 60 }, (_, k) => ({ text: k === 0 ? 'a\n' : `a\n${k}\n` }));
+  expect(await stoppedBy(long, (model) => (model.onLog = (skip) => (skip === 50 ? { error: 'busy' } : undefined)))).toEqual(['#failed', true]);
+
+  // Read, and the same at every walk: a cut or unreadable list, a history that ends too early, the other boundaries.
+  const listed = (over: Partial<HistoryChanges>) => (model: FakeModel) => {
+    const answer = model.changes.getMockImplementation() as FakeModel['changes'];
+    model.changes.mockImplementation(async (commits, rel) => {
+      const changes = (await answer(commits, rel)) as HistoryChanges[];
+      return changes.map((change) => (change.commit === commitId(1) ? { ...change, files: [], ...over } : change));
+    });
+  };
+  const readable: Spec[] = [{ text: 'a\n' }, ...top];
+  expect(await stoppedBy(readable, listed({ truncated: true }))).toEqual(['#failed', false]);
+  expect(await stoppedBy(readable, listed({ unreadable: 1 }))).toEqual(['#failed', false]);
+  expect(await stoppedBy(readable, listed({}))).toEqual(['#failed', false]);
+  expect(await stoppedBy([{ text: 'a\n', read: { kind: 'unreadable', reason: 'missing' } }, ...top])).toEqual(['#missing', false]);
+  expect(await stoppedBy(readable)).toEqual(['C1', false]);
 });
 
 test('a walk stops when the model is cleared, also while waiting for keys', async () => {
