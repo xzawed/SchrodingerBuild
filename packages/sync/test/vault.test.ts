@@ -986,6 +986,22 @@ test('a failed restore leaves earlier records untouched for the rest of the sess
   expect(existsSync(join(t.repo, encryptPath(keys.nameKey, '.env')))).toBe(false);
 });
 
+test('an ignored file below a synced folder does not make a conflict when a file replaces the folder; its record goes with the next rescan', async () => {
+  const { t, keys, engine, issues } = await vaulted({ gitignore: '.env\n' });
+  await touch(engine, t, 'app/a.txt', 'a\n');
+  await touch(engine, t, 'app/.env', 'TOKEN=abc\n');
+  expect(await records(t)).toEqual([vaultFileName(keys.nameKey, 'app/.env')]);
+
+  await fsp.rm(join(t.ws, 'app'), { recursive: true });
+  await touch(engine, t, 'app', 'now a file\n');
+
+  expect(issues).toEqual([]);
+  expect((await decryptAt(t.repo, keys, 'app')).text).toBe('now a file\n');
+  await engine.fullRescan();
+  expect(await records(t)).toEqual([]);
+  expect(await listTree(t.ws)).toEqual(['.gitignore', 'app']);
+});
+
 test('an ignored-file event processed before restore writes no record; the restore adopts it', async () => {
   const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
   const fresh = await tmpPairSharing(t);

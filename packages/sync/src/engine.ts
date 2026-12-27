@@ -1584,7 +1584,24 @@ export class SyncEngine {
     if (nonce === undefined) {
       const st = await this.lstat(this.repoAbs(repoRel));
       this.check();
-      if (st?.isDirectory()) return this.kindConflict(plainRel, repoRel, { dir: true });
+      if (st?.isDirectory()) {
+        if (!(await this.repoFolderAsSynced(repoRel))) return this.kindConflict(plainRel, repoRel, { dir: true });
+        // The workspace replaced a synced, unchanged folder with this file: what lies below goes first.
+        await this.forwardMissing(plainRel);
+        // While the removals do not show yet, the writer's expect check decides (M7 design 5.5).
+        if ((await this.unconfirmedUnder(repoRel)) !== 'stale') {
+          const left = await this.lstat(this.repoAbs(repoRel));
+          this.check();
+          if (left?.isDirectory()) {
+            // Refused (reported) or the session is ending: the file waits for the next pass, as after any such write.
+            if (await this.repoFolderAsSynced(repoRel)) return;
+            // The repo changed below it meanwhile.
+            return this.kindConflict(plainRel, repoRel, { dir: true });
+          }
+        }
+        // The folder made this path a tracked one, whatever the rules say. A new file is judged by them.
+        if (!this.isForced(plainRel) && this.ignoredAsFile(plainRel)) return this.updateVault(plainRel);
+      }
       if (st?.isFile()) {
         // A repo file whose header does not read: plaintext committed by mistake, a newer format, or
         // a file git is still writing. The reverse direction refuses it too; never write over it.
@@ -1802,6 +1819,29 @@ export class SyncEngine {
     return empty;
   }
 
+  /**
+   * Whether a repo folder holds only files as they were last synced, at any depth: then it is the engine's own state and
+   * no change of the repo. A file whose last write does not show yet counts as synced (M7 design 5.5).
+   */
+  private async repoFolderAsSynced(dir: string): Promise<boolean> {
+    const entries = await this.fs.readdir(this.repoAbs(dir), { withFileTypes: true });
+    this.check();
+    for (const entry of entries) {
+      const rel = joinRel(dir, entry.name);
+      const plainRel = this.decryptRel(rel);
+      if (plainRel === undefined || neverSynced(plainRel)) return false;
+      if (entry.isDirectory()) {
+        if (!(await this.repoFolderAsSynced(rel))) return false;
+        continue;
+      }
+      if (!entry.isFile()) return false;
+      if ((await this.unconfirmedAt(rel)) === 'stale') continue;
+      const record = this.state.get(plainRel);
+      if (record === undefined || (await this.nonceOf(rel)) !== record.cipherNonce) return false;
+    }
+    return true;
+  }
+
   // ---- repo → workspace --------------------------------------------------------------------
 
   private async reverse(repoRel: string, gone = false): Promise<void> {
@@ -1908,7 +1948,11 @@ export class SyncEngine {
         }
         const entry = this.state.get(plainRel);
         const unchanged = entry !== undefined && (await this.stillHolds(wsAbs, entry.plainHash));
-        if (!unchanged) return this.kindConflict(plainRel, repoRel, { dir: true });
+        if (!unchanged) {
+          // The workspace put the file where a synced folder was, and the repo still shows that folder.
+          if (await this.repoFolderAsSynced(repoRel)) return this.forwardSafe(plainRel);
+          return this.kindConflict(plainRel, repoRel, { dir: true });
+        }
         // The repo replaced a synced file with a folder and the workspace copy is unedited.
         await this.fs.unlink(wsAbs);
         this.check();

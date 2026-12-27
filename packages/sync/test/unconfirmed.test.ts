@@ -244,6 +244,34 @@ test('a file turned into a folder whose remove answers changed sends no mkdir', 
   expect(r.engine.stats().repoDeletes).toBe(0);
 });
 
+test('a folder turned into a file while a put below it is unconfirmed sends the removes with the recorded nonces, then the file', async () => {
+  const r = await rig(async (pair, keys) => {
+    await putCipher(pair.repo, keys, 'k/x.txt', 'old\n');
+    await putCipher(pair.repo, keys, 'k/y.txt', 'y\n');
+  });
+  r.writer.next({ kind: 'unconfirmed' });
+  await edit(r, 'k/x.txt', 'v1\n');
+  const first = r.sent[0] as Put;
+  await fsp.rm(join(r.pair.ws, 'k'), { recursive: true });
+  await putPlain(r.pair.ws, 'k', 'now a file\n');
+  // The host applies all of it, and none of it shows in the container yet.
+  r.writer.next({ kind: 'unconfirmed' }, { kind: 'unconfirmed' }, { kind: 'unconfirmed', levels: 1 }, { kind: 'unconfirmed' });
+  r.engine.enqueueWorkspace('k');
+  await r.engine.idle();
+
+  const sent = r.sent.slice(1);
+  expect(sent.map((w) => w.op)).toEqual(['remove', 'remove', 'prune', 'put']);
+  expect(sent).toContainEqual({ op: 'remove', repoRel: r.rel('k/x.txt'), nonce: nonceOf(first.data) });
+  expect(sent.at(-1)).toMatchObject({ op: 'put', repoRel: r.rel('k'), expect: { kind: 'absent' } });
+
+  for (const w of [first, ...sent]) await r.land(w);
+  await r.settle();
+  expect(r.issues).toEqual([]);
+  expect(await listTree(r.pair.ws)).toEqual(['k']);
+  expect((await decryptAt(r.pair.repo, r.keys, 'k')).text).toBe('now a file\n');
+  expect(await settled(r, 'k')).toBe('file');
+});
+
 test('a workspace delete while an unconfirmed put shows the old nonce removes the file with the recorded nonce', async () => {
   const r = await rig(withOld());
   r.writer.next({ kind: 'unconfirmed' }, { kind: 'ok' });
