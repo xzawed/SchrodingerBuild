@@ -7,7 +7,7 @@ import { UsageError, type CredentialSource } from './args.js';
 import { assertBinds, failure, loginForJob, reportFailure } from './build-command.js';
 import { sweep } from './cleanup.js';
 import { readCredentialFile, readCredentialStdin } from './credential.js';
-import { appRunArgs, DEFAULT_PORT_BIND, helperRunArgs, type GuardMount } from './docker-args.js';
+import { appMountPaths, appRunArgs, DEFAULT_PORT_BIND, helperRunArgs, type GuardMount } from './docker-args.js';
 import { encodeFrame, isBundleName, isRunManifest, type RunManifest } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { AppNotStarted, EXIT, Job, type CommandDeps } from './job.js';
@@ -210,7 +210,8 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAcce
     if (!isRunManifest(ready.run)) throw new UsageError('봉인 파일의 실행 설정이 올바르지 않습니다');
     const run: RunManifest = ready.run;
     deps.stderr.write(`봉인 파일을 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트\n`);
-    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, run.dockerfile, p.rebuildEnv, deps.stderr));
+    const mounted = appMountPaths({ writable: run.writable, dataVolumes: p.dataVolumes });
+    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, run.dockerfile, mounted, p.rebuildEnv, deps.stderr));
 
     await assertBinds([], ctx.guard);
     const app = job.spawn(
