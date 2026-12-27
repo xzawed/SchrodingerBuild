@@ -42,7 +42,17 @@ export async function freeCopyName(
   }
 }
 
-/** The original path of `<original>.sbuild-draft-<YYYYMMDDTHHMMSSZ>[-n]`, otherwise undefined. */
+/** Whether `copy` is a name `freeCopyName` gives a draft copy of `name` at some time. Both are last path segments. */
+export function isDraftCopyName(copy: string, name: string): boolean {
+  const kept = DRAFT_COPY.exec(copy)?.[1];
+  if (kept === undefined) return false;
+  return kept === truncateUtf8(name, MAX_NAME_BYTES - Buffer.byteLength(copy.slice(kept.length)));
+}
+
+/**
+ * The original path of `<original>.sbuild-draft-<YYYYMMDDTHHMMSSZ>[-n]`, otherwise undefined. One level only: the
+ * original of a copy's copy is the first copy.
+ */
 export function draftCopyOriginal(plainRel: string): string | undefined {
   const slash = plainRel.lastIndexOf('/');
   const match = DRAFT_COPY.exec(plainRel.slice(slash + 1));

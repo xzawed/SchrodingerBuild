@@ -32,7 +32,7 @@ import { IgnoreRules } from './ignore-rules.js';
 import { type ImportLimits, type ImportResult, importTree } from './import.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
 import { type RepoExpect, type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from './repo-writer.js';
-import { IgnoredVault, type VaultConfig, type VaultRestore } from './vault.js';
+import { type ContentRecord, IgnoredVault, type VaultConfig, type VaultRestore } from './vault.js';
 
 export type SyncIssueCode =
   | 'MALFORMED_NAME'
@@ -201,6 +201,19 @@ const MUTATING_METHODS = ['writeFile', 'rename', 'unlink', 'mkdir', 'rmdir'] as 
 /** Unwinds the current job once the engine is disposed or its keys are gone. */
 class Stopped extends Error {}
 
+/** The tracked files; `onHeld` hears of every content the repo now holds. */
+class TrackedFiles extends Map<string, Entry> {
+  constructor(private readonly onHeld: (plainRel: string, plainHash: string) => void) {
+    super();
+  }
+
+  override set(plainRel: string, entry: Entry): this {
+    super.set(plainRel, entry);
+    this.onHeld(plainRel, entry.plainHash);
+    return this;
+  }
+}
+
 /** A repo write the writer answered `failed` (or could not confirm): retryable, so `retry` runs the path again. */
 const repoWriteFailed = () => Object.assign(new Error('the repo write did not complete'), { code: 'EAGAIN' });
 
@@ -260,7 +273,9 @@ export class SyncEngine {
   private readonly batchItems: BatchItem[] = [];
   private batchBytes = 0;
 
-  private readonly state = new Map<string, Entry>();
+  private readonly state = new TrackedFiles((plainRel, plainHash) => this.noteHeld(plainRel, plainHash));
+  /** What `contentRecord` was asked about, and whether the repo or the vault has held it then or since. */
+  private readonly asked = new Map<string, boolean>();
   /** Conflict copies, synced regardless of ignore rules (with everything under them). */
   private readonly forced = new Set<string>();
   /** Ignored folders with nothing tracked under them. */
@@ -392,6 +407,7 @@ export class SyncEngine {
       check: () => this.check(),
       requireKey: (key) => this.requireKey(key),
       belongs: (plainRel) => this.belongsInVault(plainRel),
+      held: (plainRel, plainHash) => this.noteHeld(plainRel, plainHash),
     });
   }
 
@@ -483,6 +499,32 @@ export class SyncEngine {
     const rel = trimRel(plainRel);
     if (rel === '') return false;
     return this.rules.isIgnored(rel, true) || this.ignoredAsFile(rel);
+  }
+
+  /**
+   * Whether the content with `plainHash` (sha256 hex) at `plainRel` outlives the workspace. `recorded`: the repo or
+   * the vault holds it for that path, or has since this was first asked: the file may have been edited again by now.
+   * `never`: neither takes such a file (an ignored one while the vault is off, or that it excludes or has no room for;
+   * a temp name of the engine; a name that cannot be encrypted). `unrecorded`: not yet, its write failed, or the file has
+   * other content. Does not wait for the queue, so it is safe in runExclusive.
+   */
+  async contentRecord(plainRel: string, plainHash: string): Promise<ContentRecord> {
+    const asked = `${plainRel}\0${plainHash}`;
+    if (this.state.get(plainRel)?.plainHash === plainHash) this.asked.set(asked, true);
+    if (this.asked.get(asked) === true) return 'recorded';
+    if (neverSynced(plainRel)) return 'never';
+    const answer = (await this.belongsInVault(plainRel))
+      ? (this.vault?.contentRecord(plainRel, plainHash) ?? 'never')
+      : this.encryptRel(plainRel, false) === undefined
+        ? 'never'
+        : 'unrecorded';
+    if (answer !== 'never') this.asked.set(asked, answer === 'recorded');
+    return answer;
+  }
+
+  private noteHeld(plainRel: string, plainHash: string): void {
+    const asked = `${plainRel}\0${plainHash}`;
+    if (this.asked.has(asked)) this.asked.set(asked, true);
   }
 
   /** Paths not vaulted this session, summed over the reasons. */
@@ -1004,10 +1046,12 @@ export class SyncEngine {
     return false;
   }
 
-  /** A draft copy of an ignored file is ignored too, so the copy never reaches the repo. */
+  /** A draft copy of an ignored file is ignored too, and so is a copy of that copy: none of them reaches the repo. */
   private draftCopyIgnored(plainRel: string): boolean {
-    const original = draftCopyOriginal(plainRel);
-    return original !== undefined && this.rules.isIgnored(original, false);
+    for (let rel = draftCopyOriginal(plainRel); rel !== undefined; rel = draftCopyOriginal(rel)) {
+      if (this.rules.isIgnored(rel, false)) return true;
+    }
+    return false;
   }
 
   private ignoredAsFile(plainRel: string): boolean {

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { DecryptionError } from '@sbuild/crypto';
-import { draftCopyOriginal, freeCopyName } from './copy-name.js';
+import { draftCopyOriginal, freeCopyName, isDraftCopyName } from './copy-name.js';
 import {
   type SyncFs,
   atomicWrite,
@@ -45,11 +45,26 @@ export interface DraftStoreOptions {
   isIgnored(plainRel: string): Promise<boolean>;
 }
 
+/** A workspace file that holds restored content, and the records the content came from. */
+export interface ConsumedDraft {
+  /** Record files, oldest first: more than one when a later draft of the file went over an earlier one's content. */
+  names: string[];
+  /** The original or its copy. Plaintext, as in `DraftRestore`. */
+  plainRel: string;
+  /** sha256 hex of the content. */
+  plainHash: string;
+}
+
 export interface DraftRestore {
   /** Plaintext paths: for use inside the workspace extension only. */
   inPlace: string[];
   /** `from`: the original path, or 'Untitled-n' with `untitled` set for an untitled editor's draft. */
   copies: Array<{ from: string; to: string; untitled?: true }>;
+  /**
+   * What `inPlace` and `copies` came from. The records are still in the drafts folder, because the workspace is lost
+   * with its container: the caller `remove`s them once the repo or the vault has the content.
+   */
+  consumed: ConsumedDraft[];
   /** Drafts left in place: unreadable, missing a key, or not safely restorable. */
   kept: number;
   /** Drafts deleted because their key version was destroyed and is not in the ring. */
@@ -133,7 +148,12 @@ export class DraftStore {
     return { saved, failed };
   }
 
-  /** Drafts of a `destroyedVersions` version whose key is not in the ring are deleted. */
+  /** Deletes records that `restore` consumed. One that cannot be deleted is restored again at the next start. */
+  async remove(names: readonly string[]): Promise<void> {
+    for (const name of names) await this.fs.unlink(join(this.draftsRoot, name)).catch(() => undefined);
+  }
+
+  /** Drafts of a `destroyedVersions` version whose key is not in the ring are deleted; every other record stays. */
   async restore(opts: { destroyedVersions?: readonly number[] } = {}): Promise<DraftRestore> {
     const destroyed = new Set(opts.destroyedVersions ?? []);
     await removeStaleTemps(this.fs, this.draftsRoot);
@@ -145,7 +165,7 @@ export class DraftStore {
     }
     entries.sort((a, b) => a.mtimeMs - b.mtimeMs || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
-    const result: DraftRestore = { inPlace: [], copies: [], kept: 0, discarded: 0, missingVersions: [] };
+    const result: DraftRestore = { inPlace: [], copies: [], consumed: [], kept: 0, discarded: 0, missingVersions: [] };
     const missing = new Set<number>();
     for (const { name, size } of entries) {
       let outcome: 'restored' | 'kept' | 'discarded' = 'kept';
@@ -165,7 +185,7 @@ export class DraftStore {
     return result;
   }
 
-  /** `kept` if the draft stays in the drafts folder. */
+  /** `kept` if the workspace did not get the content. */
   private async restoreOne(
     fileName: string,
     result: DraftRestore,
@@ -193,9 +213,10 @@ export class DraftStore {
     const { meta, content } = opened;
 
     if (meta.untitled) {
-      const to = await this.freeDraftName(meta.path);
-      await atomicWrite(this.fs, join(this.workspaceRoot, to), content);
+      const { to, present } = await this.copyTarget(meta.path, content);
+      if (!present) await atomicWrite(this.fs, join(this.workspaceRoot, to), content);
       result.copies.push({ from: meta.path, to, untitled: true });
+      this.consume(result, fileName, to, content);
     } else {
       const rel = meta.path;
       if (await hasSymlinkAncestor(this.fs, this.workspaceRoot, rel)) return 'kept';
@@ -213,22 +234,56 @@ export class DraftStore {
       }
       if (inPlace) {
         result.inPlace.push(rel);
+        this.consume(result, fileName, rel, content);
       } else {
-        const to = await this.freeDraftName(rel);
+        const { to, present } = await this.copyTarget(rel, content);
         // A truncated name loses the draft-copy rule, so the copy of an ignored file would be synced.
         if (draftCopyOriginal(to) !== rel && (await this.isIgnored(rel))) return 'kept';
-        const toAbs = join(this.workspaceRoot, to);
-        await this.fs.mkdir(dirname(toAbs), { recursive: true });
-        await atomicWrite(this.fs, toAbs, content);
+        if (!present) {
+          const toAbs = join(this.workspaceRoot, to);
+          await this.fs.mkdir(dirname(toAbs), { recursive: true });
+          await atomicWrite(this.fs, toAbs, content);
+        }
         result.copies.push({ from: rel, to });
+        this.consume(result, fileName, to, content);
       }
     }
-    await this.fs.unlink(draftAbs).catch(() => undefined);
     return 'restored';
   }
 
-  private freeDraftName(plainRel: string): Promise<string> {
-    return freeCopyName(plainRel, 'draft', this.now(), async (rel) => (await this.lstat(join(this.workspaceRoot, rel))) !== undefined);
+  private consume(result: DraftRestore, fileName: string, plainRel: string, content: Buffer): void {
+    const plainHash = sha256hex(content);
+    const earlier = result.consumed.find((c) => c.plainRel === plainRel);
+    if (earlier === undefined) {
+      result.consumed.push({ names: [fileName], plainRel, plainHash });
+    } else {
+      earlier.names.push(fileName);
+      earlier.plainHash = plainHash;
+    }
+  }
+
+  /**
+   * The path for a draft copy of `plainRel`. A copy beside it that already holds `content` is taken as it is
+   * (`present`): the record outlived an earlier restore, and each further one must not add a copy.
+   */
+  private async copyTarget(plainRel: string, content: Buffer): Promise<{ to: string; present: boolean }> {
+    const slash = plainRel.lastIndexOf('/') + 1;
+    const [parent, name] = [plainRel.slice(0, slash), plainRel.slice(slash)];
+    let siblings: string[] = [];
+    try {
+      siblings = await this.fs.readdir(join(this.workspaceRoot, parent));
+    } catch (err) {
+      if (!['ENOENT', 'ENOTDIR'].includes(errorCode(err) ?? '')) throw err;
+    }
+    for (const sibling of siblings.filter((s) => isDraftCopyName(s, name)).sort()) {
+      const abs = join(this.workspaceRoot, parent + sibling);
+      const st = await this.lstat(abs);
+      if (st?.isFile() && st.size === content.length && content.equals(await this.fs.readFile(abs))) {
+        return { to: parent + sibling, present: true };
+      }
+    }
+    const exists = async (rel: string) => (await this.lstat(join(this.workspaceRoot, rel))) !== undefined;
+    return { to: await freeCopyName(plainRel, 'draft', this.now(), exists), present: false };
   }
 
   private requireKeys(): void {
