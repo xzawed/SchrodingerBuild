@@ -5,6 +5,7 @@ import { HelperError, type HelperErrorCode } from './errors.js';
 import { InputReader, REPORTS_NAME, zeroFrameKeys, type BuildFrame, type Frame, type TestFrame, type UnsealFrame } from './frame.js';
 import { collectReports, writeReports } from './reports.js';
 import { sealTo } from './seal.js';
+import { startFolder } from './start-folder.js';
 import { isTmpfs } from './tmpfs.js';
 import { decryptTree, type SourceRecord } from './tree.js';
 import { unsealTo } from './unseal.js';
@@ -226,8 +227,11 @@ async function build(
     markReady();
 
     const buildImage = await until(sealAsked, signal);
+    const root = await until(startFolder(io.paths.work, f.seal.dir), signal);
+    // No folder, so not even the first pattern matches.
+    if (root === undefined) throw new HelperError('NO_MATCH', { pattern: 0 });
     const sealing = sealTo({
-      root: f.seal.dir === '' ? srcRoot : join(srcRoot, ...f.seal.dir.split('/')),
+      root,
       patterns: f.seal.artifacts,
       outDir: io.paths.sealed,
       outputName: f.seal.outputName,

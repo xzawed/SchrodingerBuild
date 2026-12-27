@@ -1,4 +1,5 @@
-import { open, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { BUNDLE_HEADER_LENGTH, parseBundleHeader } from '@sbuild/crypto';
 import { type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
@@ -12,7 +13,7 @@ import { appEnv, appMountPaths, appRunArgs, DEFAULT_PORT_BIND, helperRunArgs, ty
 import { encodeFrame, isBundleName, isRunManifest, type RunManifest } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { AppNotStarted, EXIT, Job, type CommandDeps } from './job.js';
-import { appExited, credentialEnded, filesAndBytes, keyVersionRotated, sessionEnded } from './messages.js';
+import { appExited, credentialEnded, filesAndBytes, keyVersionRotated, serverLine, sessionEnded } from './messages.js';
 import { findClone } from './repo.js';
 import { CredentialAccess, expiryWarner, LoginAccess, type RunAccess } from './run-access.js';
 import { credentialAppExit, credentialFailure } from './run-exit.js';
@@ -21,6 +22,11 @@ import { GUARD_DEADLINE_S } from './timing.js';
 
 const DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const MIB = 1024 * 1024;
+/**
+ * The size of the tmpfs a bundle is unsealed into; an upper bound, no memory is set aside. tmpfs charges whole pages
+ * (4 KiB), and the list of a bundle (MAX_MANIFEST_BYTES) can name fewer than 32,768 files: 34 bytes is its shortest entry.
+ */
+export const runVolumeBytes = (bundleBytes: number): number => bundleBytes + Math.max(bundleBytes, 128 * MIB);
 /** How long to wait for the app container to be running before the helper lets the volume go. */
 const APP_START_WAIT_MS = 60_000;
 
@@ -51,12 +57,24 @@ interface RunContext {
   volumeBytes: number;
 }
 
-/** The header only: project and key version. The CLI never opens the body (5.7: that would put artifacts in host memory). */
+/**
+ * The header only: project and key version. The CLI never opens the body (5.7: that would put artifacts in host memory).
+ * A link is refused here, before the login, because the helper would refuse it after (unseal.ts).
+ */
 async function readHeader(path: string): Promise<{ projectId: string; size: number }> {
-  const st = await stat(path).catch(() => undefined);
-  if (st === undefined || !st.isFile()) throw new UsageError('봉인 파일이 없습니다');
-  const fh = await open(path, 'r');
+  const unopened = () => new UsageError('봉인 파일을 열 수 없습니다. 이 계정에 읽기 권한이 있는지 확인하세요');
+  const notRegular = () => new UsageError('봉인 파일이 일반 파일이 아닙니다(심볼릭 링크는 원본의 경로로 주세요)');
+  const entry = await lstat(path).catch((err: NodeJS.ErrnoException) => {
+    throw err.code === 'ENOENT' || err.code === 'ENOTDIR' ? new UsageError('봉인 파일이 없습니다') : unopened();
+  });
+  if (!entry.isFile()) throw notRegular();
+  // It may change after lstat: a link is not followed, and a FIFO does not block. Windows has neither flag.
+  const fh = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(() => {
+    throw unopened();
+  });
   try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw notRegular();
     const head = Buffer.alloc(BUNDLE_HEADER_LENGTH);
     const { bytesRead } = await fh.read(head, 0, head.length, 0);
     if (bytesRead < head.length) throw new UsageError('봉인 파일이 아닙니다');
@@ -82,6 +100,7 @@ async function chooseServer(p: RunParams, projectId: string): Promise<string> {
 
 /** Reads the credential and asks the server about it. Both end at the first Ctrl+C: there is no session to log out. */
 async function openCredential(source: CredentialSource, cwd: string, client: ServerClient, projectId: string, deps: CommandDeps, job: Job): Promise<RunAccess> {
+  deps.stderr.write(`${serverLine(client.baseUrl)}\n`);
   const host = { platform: process.platform, uid: process.getuid?.(), credentialsDirectory: process.env.CREDENTIALS_DIRECTORY };
   const secret = await job.until(
     source.kind === 'file' ? readCredentialFile(resolve(cwd, source.path), host) : readCredentialStdin(deps.prompter, job.signal),
@@ -122,10 +141,9 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
     const guard = await deps.guardMount();
     await assertBinds([dirname(bundlePath)], guard);
     const client = deps.client(server);
-    const volumeBytes = Math.max(64 * MIB, 2 * header.size);
     job = new Job(deps, header.projectId);
     const helperImage = await job.untilForced(deps.helperImage(job.signal));
-    ctx = { bundlePath, projectId: header.projectId, guard, helperImage, seccompProfile: deps.seccompProfile(), volumeBytes };
+    ctx = { bundlePath, projectId: header.projectId, guard, helperImage, seccompProfile: deps.seccompProfile(), volumeBytes: runVolumeBytes(header.size) };
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, header.projectId, job.ids.createdAtSec));
     access =

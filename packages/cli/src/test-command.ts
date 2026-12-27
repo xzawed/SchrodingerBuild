@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { parseTargets, selectTarget, targetFilePath } from '@sbuild/targets';
@@ -13,7 +12,7 @@ import { removeTreeNoFollow } from './helper/remove.js';
 import { ensureEnvImage } from './images.js';
 import { EXIT, Job, type CommandDeps } from './job.js';
 import { filesAndBytes, helperFailed, reportsMissing, reportsNotSaved, reportsSaved, sessionEnded } from './messages.js';
-import { COMMIT_BUDGET_MS, COMMIT_RETRY_DELAY_MS, commitReports, recheckReportsDir, resolveOutDir, sweepPartials } from './report-dir.js';
+import { COMMIT_BUDGET_MS, COMMIT_RETRY_DELAY_MS, commitReports, makeOutDir, recheckOutDir, resolveOutDir, sweepPartials } from './report-dir.js';
 import { findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
@@ -75,16 +74,15 @@ export async function testCommand(
   try {
     const clone = await findClone(p.cwd);
     // Checked by real path before the folder is made, so a link into the clone never gets a folder there.
-    const reportsDir = await resolveOutDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
-    // An output folder that cannot be made (a file is there, no permission) is the user's to fix (design 5.6).
-    await mkdir(reportsDir, { recursive: true }).catch(() => {
-      throw new UsageError('출력 폴더를 만들 수 없습니다');
-    });
+    const made = await resolveOutDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
+    await makeOutDir(made);
     const guard = await deps.guardMount();
-    await assertBinds([clone.root, reportsDir], guard);
+    await assertBinds([clone.root, made], guard);
     const client = deps.client(clone.server);
     job = new Job(deps, clone.projectId);
     const helperImage = await job.untilForced(deps.helperImage(job.signal));
+    // As in a build: checked again before the sweep deletes in the folder and before the login.
+    const reportsDir = await job.until(recheckOutDir(made, clone.root));
     ctx = { root: clone.root, projectId: clone.projectId, reportsDir, guard, helperImage, seccompProfile: deps.seccompProfile(), client };
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
     // A .partial left by a second Ctrl+C or a killed CLI (design 5.3 step 2).
@@ -139,17 +137,19 @@ async function runTest(
     if (redeemed.purpose !== 'build') throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
     const getKey = (projectId: string, version: number) =>
       projectId === ctx.projectId ? redeemed.keys.find((k) => k.version === version)?.key : undefined;
+    // Raced against the signal: a clone on a folder that does not answer must not outlast Ctrl+C.
+    const read = async (path: string) => (await job.until(readEncryptedFile(ctx.root, redeemed.nameKey, path, getKey))).toString('utf8');
 
-    const config = (await readEncryptedFile(ctx.root, redeemed.nameKey, 'schrodinger.yml', getKey)).toString('utf8');
+    const config = await read('schrodinger.yml');
     const target = selectTarget(parseTargets(config), p.target);
     if (target.test === undefined) throw new UsageError(`대상 ${target.name}에 test 절이 없습니다`);
     const testSection = target.test;
-    const buildDockerfile = (await readEncryptedFile(ctx.root, redeemed.nameKey, targetFilePath(target, target.build.dockerfile), getKey)).toString('utf8');
+    const buildDockerfile = await read(targetFilePath(target, target.build.dockerfile));
     deps.stderr.write(`시험 대상: ${target.name}\n`);
 
     const volume = await job.createVolume('build', target.build.memoryBytes);
     // Login and the questions can take long: the folder is checked again right before it is bound.
-    const reportsDir = await recheckReportsDir(ctx.reportsDir, ctx.root);
+    const reportsDir = await job.until(recheckOutDir(ctx.reportsDir, ctx.root));
     await assertBinds([ctx.root, reportsDir], ctx.guard);
     const helper = job.spawn(
       'helper',

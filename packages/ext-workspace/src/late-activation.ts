@@ -24,7 +24,7 @@ export interface LateActivationDeps {
   selfId: string;
   /** Whether the pattern matches in the workspace folder. A check that throws or rejects counts as no match. */
   exists(pattern: string): Promise<boolean>;
-  /** Starts the extension. A failure is the extension's own to report; the next one is still tried. */
+  /** Starts the extension. Its end is not waited for, and a failure is the extension's own to report. */
   activate(id: string): Promise<void>;
   /** False once the session that filled the folder has ended or locked; nothing further is checked or started. */
   running(): boolean;
@@ -50,8 +50,8 @@ export function isGlobPattern(pattern: string): boolean {
 }
 
 /**
- * Activates, in the order given, each inactive extension other than `selfId` that has a `workspaceContains:` pattern
- * `exists` finds. Each distinct pattern is checked once. Returns the IDs it tried to activate.
+ * Starts, in the order given, each inactive extension other than `selfId` that has a `workspaceContains:` pattern
+ * `exists` finds. Each distinct pattern is checked once. Returns the IDs it started; their activations may still run.
  */
 export async function activateLate(deps: LateActivationDeps): Promise<string[]> {
   const checked = new Map<string, Promise<boolean>>();
@@ -75,7 +75,8 @@ export async function activateLate(deps: LateActivationDeps): Promise<string[]> 
       if (!(await check(event.slice(PREFIX.length)))) continue;
       if (!deps.running()) return tried;
       tried.push(ext.id);
-      await deps.activate(ext.id).catch(() => undefined);
+      // Not awaited: an `activate()` that never settles must not hold back the extensions after it.
+      void (async () => deps.activate(ext.id))().catch(() => undefined);
       break;
     }
   }

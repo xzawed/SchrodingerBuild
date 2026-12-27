@@ -19,6 +19,9 @@
  *   input and nowhere else: not into a log line, a notification or a result. Every commit call is notified; a stage or
  *   unstage call only when something was not done.
  * - `markResolved`, `stage`, `unstage` and `commit` write one at a time (`busy`).
+ * - Each command has one deadline from its arrival, the wait for its turn included (`READ_DEADLINE_MS`,
+ *   `WRITE_DEADLINE_MS`; `GitContext.deadline` carries it to every git call). A git that still writes then is left
+ *   running: the command answers `still-running`, and the next write is `busy` until that git has exited.
  * - Log lines carry counts, sequence numbers, operation and reason codes, and error names only: never a path, an
  *   object id, a commit message or an error message.
  */
@@ -42,7 +45,7 @@ import {
   parseReadObjectsArgs,
   stagedDigest,
 } from '@sbuild/ext-protocol';
-import { type FileKind, type GitContext, type IndexChanges, allowedObjectIds } from './host-git.js';
+import { type FileKind, type GitContext, type IndexChanges, READ_DEADLINE_MS, type StillRunning, WRITE_DEADLINE_MS, allowedObjectIds } from './host-git.js';
 import { safeErrorName } from './notices.js';
 import type { MessageId } from './prompt-ids.js';
 
@@ -64,17 +67,17 @@ export interface GitLoopDeps {
   readState(ctx: GitContext, seq: number): Promise<GitStateArgs>;
   readBlobs(ctx: GitContext, ids: readonly string[]): Promise<Map<string, Buffer | 'too-large' | 'missing'>>;
   stillUnmerged(ctx: GitContext, paths: readonly string[]): Promise<Set<string>>;
-  addPaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean }>;
+  addPaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean } | StillRunning>;
   /** M11 writes (`host-git.ts`). */
   fileKinds(ctx: GitContext, paths: readonly string[]): Promise<Map<string, FileKind>>;
-  stagePaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean }>;
-  unstagePaths(ctx: GitContext, paths: readonly string[], head: boolean): Promise<{ ok: boolean }>;
+  stagePaths(ctx: GitContext, paths: readonly string[]): Promise<{ ok: boolean } | StillRunning>;
+  unstagePaths(ctx: GitContext, paths: readonly string[], head: boolean): Promise<{ ok: boolean } | StillRunning>;
   hasHead(ctx: GitContext): Promise<boolean>;
   readOperation(ctx: GitContext): Promise<GitOperation | undefined>;
   readIndexChanges(ctx: GitContext, head: boolean): Promise<IndexChanges>;
   commitIdentity(ctx: GitContext): Promise<boolean>;
   signingOn(ctx: GitContext): Promise<boolean>;
-  commitIndex(ctx: GitContext, message: string, noEdit: boolean): Promise<{ ok: true; commit: string; detached: boolean } | { ok: false }>;
+  commitIndex(ctx: GitContext, message: string, noEdit: boolean): Promise<{ ok: true; commit: string; detached: boolean } | { ok: false } | StillRunning>;
   send(state: GitStateArgs): Promise<void>;
   notifyResolved(counts: { resolved: number; failed: number; refused: number }): void;
   /** One M11 write notification (`stageNotice`, `commitNotice`), shown in the container window. */
@@ -111,6 +114,14 @@ type Timer = ReturnType<typeof setTimeout>;
 const NO_SESSION = { ok: false, reason: 'no-session' } as const;
 const BAD_ARGS = { ok: false, reason: 'bad-args' } as const;
 const BUSY = { ok: false, reason: 'busy' } as const;
+const STILL_RUNNING = { ok: false, reason: 'still-running' } as const;
+
+/** What a call waiting for the git read slot is told: its turn came, its deadline passed, or the loop was disposed. */
+type Turn = 'go' | 'late' | 'disposed';
+
+/** The git an outcome says was left running. */
+const leftRunning = (outcome: object | undefined): Promise<boolean> | undefined =>
+  outcome !== undefined && 'running' in outcome ? (outcome as StillRunning).running : undefined;
 
 /** Operations that refuse every M11 write; a merge refuses unstaging only (design 5.3). */
 const BLOCKS_WRITES: ReadonlySet<GitOperation> = new Set(['rebase', 'cherry-pick', 'revert']);
@@ -202,12 +213,12 @@ export class GitLoop {
   #retryTimer: Timer | undefined;
   /** One timed retry per run of failed sends; a delivered state arms it again. */
   #retryArmed = true;
-  /** One host git write at a time: `markResolved`, `stage`, `unstage`, `commit` (design 5.9). */
+  /** One host git write at a time: `markResolved`, `stage`, `unstage`, `commit` (design 5.9); until its git has exited. */
   #writing = false;
   /** A `readBlobs` is in flight; at most one at a time. */
   #readingBlobs = false;
-  /** `readObjects` calls waiting for the git read, first in first out; each is told `true` (go) or `false` (disposed). */
-  readonly #blobQueue: Array<(go: boolean) => void> = [];
+  /** Calls waiting for the git read, first in first out. */
+  readonly #blobQueue: Array<(turn: Turn) => void> = [];
 
   constructor(deps: GitLoopDeps) {
     this.#deps = deps;
@@ -233,6 +244,7 @@ export class GitLoop {
     this.#timer = this.#setTimeout(() => this.#fire(), delay);
   }
 
+  /** At the end of the session. Waits for no git: a call still running finds the loop disposed when it ends. */
   dispose(): void {
     this.#disposed = true;
     if (this.#timer !== undefined) this.#clearTimeout(this.#timer);
@@ -241,23 +253,38 @@ export class GitLoop {
     this.#retryTimer = undefined;
     this.#ctx = undefined;
     this.#last = undefined;
-    for (const wake of this.#blobQueue.splice(0)) wake(false);
+    for (const wake of this.#blobQueue.splice(0)) wake('disposed');
   }
 
-  /** Waits for the one git read slot. `undefined` when the queue is full, `false` when the loop was disposed. */
-  #takeBlobSlot(): Promise<boolean> | undefined {
+  /** The open context for one command: every git call it makes ends, or is left running, at `deadline`. */
+  #contextUntil(deadline: number): GitContext | undefined {
+    return this.#ctx === undefined ? undefined : { ...this.#ctx, deadline };
+  }
+
+  /** Waits for the one git read slot, at most until `deadline`. `undefined` when the queue is full. */
+  #takeBlobSlot(deadline: number): Promise<Turn> | undefined {
     if (!this.#readingBlobs) {
       this.#readingBlobs = true;
-      return Promise.resolve(true);
+      return Promise.resolve('go');
     }
     if (this.#blobQueue.length >= MAX_QUEUED_READS) return undefined;
-    return new Promise<boolean>((wake) => this.#blobQueue.push(wake));
+    return new Promise<Turn>((done) => {
+      const wake = (turn: Turn): void => {
+        this.#clearTimeout(timer);
+        done(turn);
+      };
+      const timer = this.#setTimeout(() => {
+        this.#blobQueue.splice(this.#blobQueue.indexOf(wake), 1);
+        done('late');
+      }, Math.max(0, deadline - this.#now()));
+      this.#blobQueue.push(wake);
+    });
   }
 
   /** Hands the slot to the next waiting call, or frees it. */
   #releaseBlobSlot(): void {
     const next = this.#blobQueue.shift();
-    if (next !== undefined) next(true);
+    if (next !== undefined) next('go');
     else this.#readingBlobs = false;
   }
 
@@ -344,20 +371,23 @@ export class GitLoop {
 
   /**
    * Runs `run` in the one git slot `readObjects` uses (M9 history commands): up to `MAX_QUEUED_READS` calls wait their
-   * turn in order, and a call past that is `busy` without git. `no-session` before the first state was handed to the
-   * container and once the loop is disposed, also when that happens while `run` runs (its result is dropped).
+   * turn in order, and a call past that, or one whose turn has not come within `READ_DEADLINE_MS`, is `busy` without
+   * git. `no-session` before the first state was handed to the container and once the loop is disposed, also when that
+   * happens while `run` runs (its result is dropped).
    * `unavailable` with M4's reason while git cannot be opened. Whatever `run` throws is thrown.
    */
   async withGit<T>(run: (ctx: GitContext) => Promise<T>): Promise<T | 'no-session' | 'busy' | { unavailable: GitUnavailableReason }> {
     if (this.#disposed || this.#last === undefined) return 'no-session';
     if (this.#final !== undefined) return { unavailable: this.#final };
-    const slot = this.#takeBlobSlot();
+    const deadline = this.#now() + READ_DEADLINE_MS;
+    const slot = this.#takeBlobSlot(deadline);
     if (slot === undefined) return 'busy';
-    if (!(await slot)) return 'no-session';
+    const turn = await slot;
+    if (turn !== 'go') return turn === 'late' ? 'busy' : 'no-session';
     try {
       const last = this.#last;
       if (this.#disposed || last === undefined) return 'no-session';
-      const ctx = this.#ctx;
+      const ctx = this.#contextUntil(deadline);
       // Not open (the last open failed and may pass): the reason the container was told.
       if (ctx === undefined) return { unavailable: this.#final ?? (last.available ? 'failed' : last.reason) };
       const value = await run(ctx);
@@ -370,7 +400,7 @@ export class GitLoop {
   /**
    * `UI_GIT.readObjects`: base64 ciphertext of blob ids in the last state or handed out by a history result
    * (`extraAllowed`); any other id is `unknown`. One git read at a time; up to `MAX_QUEUED_READS` calls wait their turn
-   * in order, and a call past that fails without git.
+   * in order, and a call past that, or one whose turn has not come within `READ_DEADLINE_MS`, fails without git.
    */
   async readObjects(raw: unknown): Promise<ReadObjectsResult> {
     const last = this.#last;
@@ -385,11 +415,13 @@ export class GitLoop {
     const wanted = args.ids.filter((id) => allowed.has(id));
     if (wanted.length === 0) return this.#answerObjects(args.ids, allowed, new Map());
 
-    const slot = this.#takeBlobSlot();
+    const deadline = this.#now() + READ_DEADLINE_MS;
+    const slot = this.#takeBlobSlot(deadline);
     if (slot === undefined) return { ok: false, reason: 'failed' };
-    if (!(await slot)) return NO_SESSION;
+    const turn = await slot;
+    if (turn !== 'go') return turn === 'late' ? { ok: false, reason: 'failed' } : NO_SESSION;
     try {
-      const ctx = this.#ctx;
+      const ctx = this.#contextUntil(deadline);
       if (this.#disposed || ctx === undefined) return NO_SESSION;
       let blobs: Map<string, Buffer | 'too-large' | 'missing'>;
       try {
@@ -421,9 +453,31 @@ export class GitLoop {
     return { ok: true, objects };
   }
 
+  /** Frees the write slot: at once, or when `git` was left running once it has exited, and then the state is read again. */
+  #freeWriteSlot(name: WriteName, git: Promise<boolean> | undefined): void {
+    if (git === undefined) {
+      this.#writing = false;
+      return;
+    }
+    void git.then((done) => {
+      this.#writing = false;
+      if (this.#disposed) return;
+      this.#deps.log(`git ${name}: ended after the limit: ${done ? 'done' : 'failed'}`);
+      this.trigger();
+    });
+  }
+
+  /** The answer of a write whose git was left running. The state is read when that git ends (`#freeWriteSlot`). */
+  #stillRunning(name: WriteName): typeof STILL_RUNNING {
+    this.#deps.log(`git ${name}: still-running`);
+    // The notice speaks of the list; after the end of the session there is none.
+    if (!this.#disposed) this.#deps.notifyWrite(STILL_RUNNING_NOTICE);
+    return STILL_RUNNING;
+  }
+
   /**
-   * `UI_GIT.markResolved`: `git add` of the paths that are conflicts in the last state and that git still lists as
-   * unmerged; the rest are `refused`. One call at a time. Every call that gets this far is notified (L5), and the
+   * `UI_GIT.markResolved`: `git add` of the encrypted paths that are conflicts in the last state and that git still
+   * lists as unmerged; the rest are `refused`. One call at a time. Every call that gets this far is notified (L5), and the
    * state is read again afterwards.
    */
   async markResolved(raw: unknown): Promise<MarkResolvedResult> {
@@ -433,13 +487,14 @@ export class GitLoop {
     if (args === undefined) return BAD_ARGS;
     if (this.#writing) return BUSY;
     this.#writing = true;
-    let counts: ResolvedCounts | undefined;
+    let counts: ResolvedCounts | StillRunning | undefined;
     try {
-      counts = await this.#resolve(last, args.paths);
+      counts = await this.#resolve(last, args);
     } finally {
-      this.#writing = false;
+      this.#freeWriteSlot('markResolved', leftRunning(counts));
     }
     if (counts === undefined) return NO_SESSION;
+    if ('running' in counts) return this.#stillRunning('markResolved');
     this.#deps.log(`git markResolved: resolved=${counts.resolved} failed=${counts.failed} refused=${counts.refused}`);
     this.#deps.notifyResolved(counts);
     // The index changed, or the container's view is out of date: either way it gets a fresh state.
@@ -448,12 +503,12 @@ export class GitLoop {
   }
 
   /** Undefined when the loop was disposed before anything was staged. */
-  async #resolve(last: GitStateArgs, paths: string[]): Promise<ResolvedCounts | undefined> {
+  async #resolve(last: GitStateArgs, args: { paths: string[]; refused: number }): Promise<ResolvedCounts | StillRunning | undefined> {
     const conflicts = conflictPaths(last);
-    const candidates = paths.filter((path) => conflicts.has(path));
-    let refused = paths.length - candidates.length;
+    const candidates = args.paths.filter((path) => conflicts.has(path));
+    let refused = args.refused + args.paths.length - candidates.length;
     if (candidates.length === 0) return { resolved: 0, failed: 0, refused };
-    const ctx = this.#ctx;
+    const ctx = this.#contextUntil(this.#now() + WRITE_DEADLINE_MS);
     if (ctx === undefined) return { resolved: 0, failed: candidates.length, refused };
     let still: Set<string>;
     try {
@@ -465,14 +520,15 @@ export class GitLoop {
     const toAdd = candidates.filter((path) => still.has(path));
     refused += candidates.length - toAdd.length;
     if (toAdd.length === 0) return { resolved: 0, failed: 0, refused };
-    let ok: boolean;
+    let add: { ok: boolean } | StillRunning;
     try {
-      ({ ok } = await this.#deps.addPaths(ctx, toAdd));
+      add = await this.#deps.addPaths(ctx, toAdd);
     } catch {
-      ok = false;
+      add = { ok: false };
     }
+    if ('running' in add) return add;
     // One atomic add: either all of them were staged or none.
-    return ok ? { resolved: toAdd.length, failed: 0, refused } : { resolved: 0, failed: toAdd.length, refused };
+    return add.ok ? { resolved: toAdd.length, failed: 0, refused } : { resolved: 0, failed: toAdd.length, refused };
   }
 
   /** `UI_GIT.stage` (M11): see `acceptGroups`; one atomic `git add`. */
@@ -494,13 +550,14 @@ export class GitLoop {
     if (args === undefined) return { reason: 'bad-args' };
     if (this.#writing) return { reason: 'busy' };
     this.#writing = true;
-    let outcome: WriteCounts | PathRefusal | undefined;
+    let outcome: WriteCounts | PathRefusal | StillRunning | undefined;
     try {
       outcome = await this.#writePaths(last, args.groups, kind);
     } finally {
-      this.#writing = false;
+      this.#freeWriteSlot(kind, leftRunning(outcome));
     }
     if (outcome === undefined) return { reason: 'no-session' };
+    if ('running' in outcome) return this.#stillRunning(kind);
     if ('reason' in outcome) {
       // A write that threw was logged with its error name already.
       if (outcome.logged !== true) this.#deps.log(`git ${kind}: ${outcome.reason}`);
@@ -517,11 +574,11 @@ export class GitLoop {
   }
 
   /** Undefined when the loop was disposed before git wrote. */
-  async #writePaths(last: GitStateArgs, groups: string[][], kind: 'stage' | 'unstage'): Promise<WriteCounts | PathRefusal | undefined> {
+  async #writePaths(last: GitStateArgs, groups: string[][], kind: 'stage' | 'unstage'): Promise<WriteCounts | PathRefusal | StillRunning | undefined> {
     if (last.available && blocks(last.operation, kind)) return { reason: 'operation' };
     let { accepted, refused } = acceptGroups(last, groups, kind);
     if (accepted.length === 0) return { done: 0, failed: 0, refused };
-    const ctx = this.#ctx;
+    const ctx = this.#contextUntil(this.#now() + WRITE_DEADLINE_MS);
     if (ctx === undefined) return { reason: 'failed' };
     try {
       if (kind === 'stage') {
@@ -537,9 +594,10 @@ export class GitLoop {
       if (this.#disposed) return undefined;
       if (operation === undefined) return { reason: 'failed' };
       if (blocks(operation, kind)) return { reason: 'operation' };
-      const { ok } = kind === 'stage' ? await this.#deps.stagePaths(ctx, accepted) : await this.#deps.unstagePaths(ctx, accepted, head);
+      const write = kind === 'stage' ? await this.#deps.stagePaths(ctx, accepted) : await this.#deps.unstagePaths(ctx, accepted, head);
+      if ('running' in write) return write;
       // All or none (S1).
-      return ok ? { done: accepted.length, failed: 0, refused } : { done: 0, failed: accepted.length, refused };
+      return write.ok ? { done: accepted.length, failed: 0, refused } : { done: 0, failed: accepted.length, refused };
     } catch (err) {
       this.#deps.log(`git ${kind}: failed: ${safeErrorName(err)}`);
       return { reason: 'failed', logged: true };
@@ -560,13 +618,14 @@ export class GitLoop {
     if (BLANK.test(args.message) && !(last.available && last.operation === 'merge')) return BAD_ARGS;
     if (this.#writing) return BUSY;
     this.#writing = true;
-    let outcome: { result: CommitResult; files: number; logged?: true } | undefined;
+    let outcome: { result: CommitResult; files: number; logged?: true } | StillRunning | undefined;
     try {
       outcome = await this.#commit(last, args);
     } finally {
-      this.#writing = false;
+      this.#freeWriteSlot('commit', leftRunning(outcome));
     }
     if (outcome === undefined) return NO_SESSION;
+    if ('running' in outcome) return this.#stillRunning('commit');
     const { result, files } = outcome;
     // A commit that threw was logged with its error name already.
     if (outcome.logged !== true) this.#deps.log(result.ok ? `git commit: ok files=${files} detached=${result.detached}` : `git commit: ${result.reason}`);
@@ -576,12 +635,12 @@ export class GitLoop {
   }
 
   /** Undefined when the loop was disposed before `git commit`. */
-  async #commit(last: GitStateArgs, args: CommitArgs): Promise<{ result: CommitResult; files: number; logged?: true } | undefined> {
+  async #commit(last: GitStateArgs, args: CommitArgs): Promise<{ result: CommitResult; files: number; logged?: true } | StillRunning | undefined> {
     const refuse = (reason: CommitRefusal) => ({ result: { ok: false, reason } as const, files: 0 });
     if (!last.available) return refuse('failed');
     if (last.truncated) return refuse('too-many');
     if (blocks(last.operation, 'commit')) return refuse('operation');
-    const ctx = this.#ctx;
+    const ctx = this.#contextUntil(this.#now() + WRITE_DEADLINE_MS);
     if (ctx === undefined) return refuse('failed');
     try {
       if (!(await this.#deps.commitIdentity(ctx))) return refuse('no-identity');
@@ -605,6 +664,7 @@ export class GitLoop {
       // The merge was concluded on the host since the last state: a blank message has nothing to stand for.
       if (blank && operation !== 'merge') return refuse('bad-args');
       const done = await this.#deps.commitIndex(ctx, args.message, blank);
+      if ('running' in done) return done;
       return done.ok ? { result: done, files: changes.rows.length } : refuse('failed');
     } catch (err) {
       this.#deps.log(`git commit: failed: ${safeErrorName(err)}`);
@@ -613,12 +673,23 @@ export class GitLoop {
   }
 }
 
+type WriteName = 'markResolved' | 'stage' | 'unstage' | 'commit';
+
 const HOST_BUSY_HINT = '호스트 git이 저장소를 쓰는 중이면 잠시 뒤 다시 하세요.';
+
+/** For every write command whose git was left running at the deadline: what it did is not known yet. */
+export const STILL_RUNNING_NOTICE: WriteNotice = {
+  id: 'gitWriteStillRunning',
+  severity: 'warn',
+  text:
+    'SchrodingerBuild: 호스트 git이 제한 시간 안에 끝나지 않아 그대로 두었습니다. 요청한 일이 되었는지는 아직 모릅니다. ' +
+    'git이 끝나면 목록을 다시 읽으니 그때 확인하세요. 그때까지 컨테이너 창의 다른 git 쓰기는 하지 않습니다.',
+};
 
 /** A stage or unstage that did nothing; `logged`: a throw already logged with its error name. */
 type PathRefusal = { reason: WriteRefusal; logged?: true };
 
-const PATH_REFUSAL_TEXT: Record<'stage' | 'unstage', Record<WriteRefusal, string>> = {
+const PATH_REFUSAL_TEXT: Record<'stage' | 'unstage', Record<Exclude<WriteRefusal, 'still-running'>, string>> = {
   stage: {
     'no-session': '편집 세션이 없습니다.',
     'bad-args': '요청의 형식이 맞지 않습니다.',
@@ -637,6 +708,7 @@ const PATH_REFUSAL_TEXT: Record<'stage' | 'unstage', Record<WriteRefusal, string
 
 /** The notification for a stage or unstage call that did nothing: the reason only. */
 export function pathRefusalNotice(kind: 'stage' | 'unstage', reason: WriteRefusal): WriteNotice {
+  if (reason === 'still-running') return STILL_RUNNING_NOTICE;
   const what = kind === 'stage' ? '스테이징하지' : '스테이징에서 빼지';
   return { id: 'gitStageIncomplete', severity: 'warn', text: `SchrodingerBuild: 컨테이너 창의 요청을 ${what} 못했습니다. ${PATH_REFUSAL_TEXT[kind][reason]}` };
 }
@@ -655,7 +727,7 @@ export function stageNotice(kind: 'stage' | 'unstage', counts: WriteCounts): Wri
   };
 }
 
-const COMMIT_REFUSAL_TEXT: Record<CommitRefusal, string> = {
+const COMMIT_REFUSAL_TEXT: Record<Exclude<CommitRefusal, 'still-running'>, string> = {
   'no-session': '편집 세션이 없습니다.',
   'bad-args': '커밋 메시지가 비었습니다.',
   busy: '다른 git 쓰기가 진행 중입니다. 잠시 뒤 다시 하세요.',
@@ -676,6 +748,7 @@ const COMMIT_REFUSAL_TEXT: Record<CommitRefusal, string> = {
  */
 export function commitNotice(result: CommitResult, files: number): WriteNotice {
   if (!result.ok) {
+    if (result.reason === 'still-running') return STILL_RUNNING_NOTICE;
     return { id: 'gitCommitFailed', severity: 'warn', text: `SchrodingerBuild: 컨테이너 창의 요청을 커밋하지 못했습니다. ${COMMIT_REFUSAL_TEXT[result.reason]}` };
   }
   const detached = result.detached

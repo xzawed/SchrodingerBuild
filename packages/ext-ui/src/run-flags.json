@@ -1,6 +1,7 @@
 [
   "--rm",
   "--read-only",
+  "--no-healthcheck",
   "--ulimit",
   "core=1",
   "--tmpfs",
@@ -16,5 +17,7 @@
   "--log-opt",
   "max-size=1g",
   "--log-opt",
-  "max-file=1"
+  "max-file=1",
+  "--label",
+  "devcontainer.metadata=[{\"remoteUser\":\"root\"}]"
 ]

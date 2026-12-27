@@ -520,6 +520,8 @@ describe('prompt answers', () => {
       if (isButtonPrompt(id)) expect(isChoice(id, choice)).toBe(true);
     }
     for (const id of Object.keys(BUTTONS)) expect((MESSAGE_IDS as readonly string[]).includes(id)).toBe(true);
+    // A measurement logs in to the server its queue names, without a person at the first login of a profile.
+    expect(BUILTIN_DEFAULTS.serverConfirm).toBe('proceed');
     // A measurement never turns workspace trust on or confirms a plaintext file without being told to.
     for (const id of ['workspaceTrustOff', 'cloneFolderTrusted', 'cloneEditorConfig'] as const) expect(BUILTIN_DEFAULTS[id]).toBe('dismiss');
   });

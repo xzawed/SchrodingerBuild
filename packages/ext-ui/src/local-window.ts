@@ -3,7 +3,7 @@ import { lstat, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { zeroize } from '@sbuild/crypto';
-import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
+import { ApiError, ServerClient } from '@sbuild/edit-client';
 import { isBuiltinDevImage } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import {
@@ -58,6 +58,7 @@ import {
   pullImage,
   removeCloneContainers,
   removeContainer,
+  removeFailedStart,
   runContainer,
   runProbe,
 } from './docker.js';
@@ -69,8 +70,9 @@ import { GIT_EMPTY_HOOKS } from './container-window.js';
 import type { UiContext } from './extension.js';
 import { OneAtATime, onChoice } from './flow-gate.js';
 import { isRequestableVersion, isUnavailableAnswer } from './keys.js';
+import { SESSION_NOT_ENDED_TEXT, confirmServer, endStoredSession, obtainToken, tokenCheckFailed } from './login.js';
 import { MAVEN_SETTINGS_SCRIPT, mavenProxySettings } from './maven-settings.js';
-import { endNotice, isEndSessionReason, loginErrorNotice, safeErrorName } from './notices.js';
+import { endNotice, isEndSessionReason, safeErrorName } from './notices.js';
 import { detectOnOpen } from './open-detect.js';
 import { readProjectConfigFile, type HostConfigRead } from './project-config-host.js';
 import { cleanupIfGoneWithin } from './repo-apply.js';
@@ -112,6 +114,7 @@ import { devImagePickItems } from './languages.js';
 import { leftoverVerdict } from './leftover.js';
 import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
 import { startStateWrites } from './install-attempts.js';
+import { START_IN_PROGRESS_TEXT, cancelSignal, unlessCanceled } from './start-rules.js';
 import { statusText } from './status.js';
 import {
   CLONE_FOLDER_TRUSTED_TEXT,
@@ -136,6 +139,9 @@ function warn(ctx: UiContext, id: MessageId, message: string, ...items: string[]
 function error(ctx: UiContext, id: MessageId, message: string, ...items: string[]): Thenable<string | undefined> {
   return ctx.prompts.message(id, 'error', PREFIX + message, undefined, ...items);
 }
+
+/** Shows one error notice. */
+type Show = (id: MessageId, message: string) => void;
 
 /**
  * True (after telling the user) when this editor cannot pass the keys to the container (`editorVerdict`). Checked before
@@ -224,9 +230,13 @@ async function attachedElsewhere(ctx: UiContext, name: string): Promise<boolean>
   return leftoverVerdict(await containerLiveness(name).catch(() => undefined), detachedAgeSec) !== 'stale';
 }
 
-/** A running container of this clone that another window may be attached to. Judged now, not earlier. */
-async function inUseElsewhere(ctx: UiContext, name: string): Promise<boolean> {
-  return (await containerRunning(name).catch(() => undefined)) === true && (await attachedElsewhere(ctx, name));
+/**
+ * A running container of this clone that another window may be attached to. Judged now, not earlier. `unknown` is the
+ * answer when Docker does not say whether the container runs.
+ */
+async function inUseElsewhere(ctx: UiContext, name: string, unknown = false): Promise<boolean> {
+  const running = await containerRunning(name).catch(() => undefined);
+  return running === undefined ? unknown : running && (await attachedElsewhere(ctx, name));
 }
 
 const IN_USE = '이 클론은 다른 창에서 편집 중입니다.';
@@ -308,10 +318,9 @@ function warnForeign(ctx: UiContext, count: number | undefined): void {
   );
 }
 
-function dataDirOverlap(ctx: UiContext): void {
+function dataDirOverlap(ctx: UiContext, show: Show = (id, message) => void error(ctx, id, message)): void {
   ctx.log('a data folder overlaps the clone');
-  void error(
-    ctx,
+  show(
     'dataDirOverlap',
     // M7 plan value table: the fixed text, no path in it.
     '사용자 데이터 폴더(임시본·보관소·보낼 곳)와 클론 폴더가 겹쳐 편집을 시작하지 않습니다.',
@@ -470,70 +479,12 @@ export async function connect(ctx: UiContext): Promise<void> {
     void error(ctx, 'gitConfigWriteFailed', 'git 설정을 쓰지 못했습니다. 이 폴더가 git 저장소인지 확인하세요.');
     return;
   }
+  // Typed a moment ago: the first login there asks nothing.
+  await confirmServer(ctx, server, projectId, { typed: true });
   ctx.log('connected the clone to a project');
   offerWorkspaceTrust(ctx, root);
   const choice = await info(ctx, 'connected', '보호된 프로젝트에 연결했습니다.', BUTTONS.connected.start);
   if (choice === BUTTONS.connected.start) await vscode.commands.executeCommand('sbuild.startEditing');
-}
-
-function tokenCheckFailed(ctx: UiContext, err: unknown): void {
-  void error(
-    ctx,
-    'tokenCheckFailed',
-    err instanceof NetworkError ? loginErrorNotice(err) : `편집을 시작하지 못했습니다(${err instanceof ApiError ? err.code : 'UNKNOWN'}).`,
-  );
-}
-
-/** Valid edit session token for the clone: the stored one if the server still accepts it, else a new login. */
-async function obtainToken(ctx: UiContext, client: ServerClient, projectId: string, cloneId: string): Promise<string | undefined> {
-  const stored = await ctx.tokens.get(projectId, cloneId);
-  if (stored !== undefined) {
-    try {
-      await client.heartbeat(stored);
-      return stored;
-    } catch (err) {
-      if (!(err instanceof ApiError && err.status === 401)) {
-        tokenCheckFailed(ctx, err);
-        return undefined;
-      }
-      await ctx.tokens.delete(projectId, cloneId);
-    }
-  }
-
-  const email = await ctx.prompts.input('email', { title: 'SchrodingerBuild 로그인 (1/3)', prompt: '이메일', ignoreFocusOut: true });
-  if (!email) return undefined;
-  const password = await ctx.prompts.input('password', {
-    title: 'SchrodingerBuild 로그인 (2/3)',
-    prompt: '비밀번호',
-    password: true,
-    ignoreFocusOut: true,
-  });
-  if (!password) return undefined;
-  const totp = await ctx.prompts.input('otp', {
-    title: 'SchrodingerBuild 로그인 (3/3)',
-    prompt: 'OTP 6자리',
-    ignoreFocusOut: true,
-    validateInput: (v) => (/^\d{6}$/.test(v.trim()) ? undefined : 'OTP는 숫자 6자리입니다.'),
-  });
-  if (!totp) return undefined;
-
-  let refreshToken: string | undefined;
-  try {
-    const login = await client.login(email.trim(), password, totp.trim());
-    refreshToken = login.refreshToken;
-    const issued = await client.issueEditSession(login.accessToken, projectId, cloneId);
-    // The container window fetches the keys again; none are kept here.
-    zeroize(issued.dek.key);
-    zeroize(issued.nameKey);
-    await ctx.tokens.store(projectId, cloneId, issued.token);
-    return issued.token;
-  } catch (err) {
-    void error(ctx, 'loginFailed', loginErrorNotice(err));
-    return undefined;
-  } finally {
-    // The login tokens served only the issuance; revoke the refresh token family right away.
-    if (refreshToken !== undefined) await client.logout(refreshToken).catch(() => {});
-  }
 }
 
 /**
@@ -626,17 +577,21 @@ async function writeConfig(ctx: UiContext, root: string, c: SbuildConfig): Promi
 /** Starting and importing share one gate: both end in this clone's container. */
 const startGate = new OneAtATime();
 
+function throughGate(ctx: UiContext, flow: () => Promise<void>): Promise<void> {
+  return startGate.run(flow, () => void info(ctx, 'startInProgress', START_IN_PROGRESS_TEXT));
+}
+
 export function startEditing(ctx: UiContext): Promise<void> {
-  return startGate.run(() => startEditingOnce(ctx));
+  return throughGate(ctx, () => startEditingOnce(ctx));
 }
 
 /** The same start with `dev.target` skipped (M13 design 5.3 step 8): nothing remembers it. */
 export function startEditingWithoutTarget(ctx: UiContext): Promise<void> {
-  return startGate.run(() => startEditingOnce(ctx, { skipTarget: true }));
+  return throughGate(ctx, () => startEditingOnce(ctx, { skipTarget: true }));
 }
 
 export function importCode(ctx: UiContext): Promise<void> {
-  return startGate.run(() => importCodeOnce(ctx));
+  return throughGate(ctx, () => importCodeOnce(ctx));
 }
 
 /** Never names the path. */
@@ -708,9 +663,9 @@ async function importCodeOnce(ctx: UiContext): Promise<void> {
 }
 
 /** True (after telling the user) when this clone's container is running and another window may be attached. */
-async function cloneInUse(ctx: UiContext, name: string): Promise<boolean> {
+async function cloneInUse(ctx: UiContext, name: string, show: Show = (id, message) => void error(ctx, id, message)): Promise<boolean> {
   if (!(await inUseElsewhere(ctx, name))) return false;
-  void error(ctx, 'cloneInUse', `${IN_USE} 그 창에서 계속하거나, 그 창에서 편집을 끝낸 뒤 다시 시도하세요.`);
+  show('cloneInUse', `${IN_USE} 그 창에서 계속하거나, 그 창에서 편집을 끝낸 뒤 다시 시도하세요.`);
   return true;
 }
 
@@ -814,13 +769,15 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
     void error(ctx, 'gitConfigReadFailed', 'git 설정을 읽지 못했습니다. 이 폴더가 git 저장소인지 확인하세요.');
     return;
   }
-  const server = (config.server !== undefined ? validServer(config.server) : undefined) ?? (await askServer(ctx));
+  const configured = config.server === undefined ? undefined : validServer(config.server);
+  const server = configured ?? (await askServer(ctx));
   if (server === undefined) return;
   const cloneId = config.cloneId !== undefined && isCloneId(config.cloneId) ? config.cloneId : randomUUID();
   const name = containerName(cloneId);
   // A folder copied together with .git shares the clone ID; do not take over the other folder's container.
   const other = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)));
-  if (other !== undefined && normalizeClonePath(other.clonePath) !== normalizeClonePath(root)) {
+  const copied = other !== undefined && normalizeClonePath(other.clonePath) !== normalizeClonePath(root);
+  if (copied) {
     if ((await containerRunning(name).catch(() => undefined)) !== false) {
       void error(
         ctx,
@@ -829,7 +786,6 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
       );
       return;
     }
-    await forgetContainer(ctx, name);
   }
   // Starting would remove a container another window may be editing in.
   if (await cloneInUse(ctx, name)) return;
@@ -866,12 +822,19 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
     throw err;
   }
 
-  // 4. Written before the token: if a later step stops, the next start reuses this clone ID and its token.
+  // 4. Without a token of this server a login comes next. Its address is confirmed before anything is written, so a stop
+  // leaves the clone and the stored token as they were.
+  const typed = configured === undefined;
+  const confirmed = typed || (await ctx.tokens.get(projectId, cloneId, server)) === undefined;
+  if (confirmed && !(await confirmServer(ctx, server, projectId, { typed }))) return;
+  // The other folder's session is over: its container does not run (step 2).
+  if (copied) await forgetContainer(ctx, name);
+  // Written before the token: if a later step stops, the next start reuses this clone ID and its token.
   if (!(await writeConfig(ctx, root, { server, projectId, cloneId, devImage: config.devImage }))) return;
 
   // 5. Edit session token
   const client = new ServerClient(server);
-  const token = await obtainToken(ctx, client, projectId, cloneId);
+  const token = await obtainToken(ctx, client, projectId, cloneId, { confirmed });
   if (token === undefined) return;
 
   // 6. schrodinger.yml, and the target of its dev.target (M13 design 5.2, 5.3 steps 1–2). A stop shows why, and its
@@ -928,71 +891,82 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
     let targetStopped: { id: StopTextId; at?: string; codes?: ProbeCode[]; unverified?: true } | undefined;
     let targetTmpfs: string[] = [];
     const started = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `${PREFIX}개발 컨테이너 준비`, cancellable: target !== undefined },
+      { location: vscode.ProgressLocation.Notification, title: `${PREFIX}개발 컨테이너 준비`, cancellable: true },
       async (progress, cancel) => {
+        // A cancel ends an image build or pull at once and is looked at again around `docker run`. The start then ends
+        // without a notice; the token stays for the next start, as after any other stop here. Only a cancel while a
+        // target's image is prepared shows that step's stop, with its button (M13 design 5.9).
+        const signal = cancelSignal(cancel);
+        signal.addEventListener('abort', () => ctx.log('start canceled'));
+        const fail = unlessCanceled(signal, (id: MessageId, message: string) => void error(ctx, id, message));
         progress.report({ message: 'Docker 확인' });
         if (!(await dockerAvailable())) {
-          void error(ctx, 'dockerUnavailable', 'Docker Desktop이 실행 중인지 확인하세요.');
+          fail('dockerUnavailable', 'Docker Desktop이 실행 중인지 확인하세요.');
           return false;
         }
         let runImage: string;
         if (target !== undefined) {
           // M13 design 5.3 step 4: the target's env image, the overlay, the probe, then the overlay's facts. The
           // Dockerfile goes to docker's stdin only; the log gets the step's fixed reason and the tmpfs count.
-          const aborter = new AbortController();
-          const canceled = cancel.onCancellationRequested(() => aborter.abort());
-          try {
-            const imagesDir = join(ctx.resourcesDir, 'images');
-            const prepared = await prepareTargetImage(
-              { ...TARGET_DEPS, recipeHash: () => overlayRecipeHash(imagesDir) },
-              {
-                projectId,
-                cloneId,
-                lang: target.lang,
-                target: target.target,
-                dockerfile: target.dockerfile,
-                devCaches: projectConfig?.dev?.caches ?? [],
-                proxy,
-                imagesDir,
-                seccompProfile: join(ctx.resourcesDir, SECCOMP_RESOURCE),
-                signal: aborter.signal,
-                step: (step) => progress.report({ message: TARGET_STEP_TEXT[step] }),
-              },
-            );
-            if (prepared.kind === 'stop') {
-              ctx.log(`target image stopped: ${prepared.id} (${prepared.reason})`);
-              targetStopped = { id: prepared.id, at: prepared.at, codes: prepared.codes, unverified: prepared.unverified };
-              return false;
-            }
-            ctx.log(`target image: env built ${prepared.envBuilt}, overlay built ${prepared.overlayBuilt}, tmpfs ${prepared.tmpfs.length}`);
-            runImage = prepared.image;
-            targetTmpfs = prepared.tmpfs;
-          } finally {
-            canceled.dispose();
+          const imagesDir = join(ctx.resourcesDir, 'images');
+          const prepared = await prepareTargetImage(
+            { ...TARGET_DEPS, recipeHash: () => overlayRecipeHash(imagesDir) },
+            {
+              projectId,
+              cloneId,
+              lang: target.lang,
+              target: target.target,
+              dockerfile: target.dockerfile,
+              devCaches: projectConfig?.dev?.caches ?? [],
+              proxy,
+              imagesDir,
+              seccompProfile: join(ctx.resourcesDir, SECCOMP_RESOURCE),
+              signal,
+              step: (step) => progress.report({ message: TARGET_STEP_TEXT[step] }),
+            },
+          );
+          if (prepared.kind === 'stop') {
+            ctx.log(`target image stopped: ${prepared.id} (${prepared.reason})`);
+            targetStopped = { id: prepared.id, at: prepared.at, codes: prepared.codes, unverified: prepared.unverified };
+            return false;
           }
+          ctx.log(`target image: env built ${prepared.envBuilt}, overlay built ${prepared.overlayBuilt}, tmpfs ${prepared.tmpfs.length}`);
+          runImage = prepared.image;
+          targetTmpfs = prepared.tmpfs;
         } else if (image.kind === 'builtin') {
           const tag = imageTag(image.lang, ctx.version);
           if (!(await imageExists(tag))) {
             progress.report({ message: `이미지 ${tag} 만드는 중` });
             ctx.out.show(true);
             ctx.log(`building ${tag}`);
-            const built = await buildDevImage(tag, join(ctx.resourcesDir, 'images'), image.lang, (text) => ctx.out.append(text), proxy);
-            if (!built) {
-              void error(ctx, 'imageBuildFailed', '개발 이미지를 만들지 못했습니다. 출력 창을 확인하세요.');
+            const built = await buildDevImage(
+              tag,
+              join(ctx.resourcesDir, 'images'),
+              image.lang,
+              (step) => ctx.log(`building ${tag}: step ${step}`),
+              signal,
+              proxy,
+            );
+            if (!built.ok) {
+              if ('canceled' in built) return false;
+              ctx.log(built.log);
+              fail('imageBuildFailed', '개발 이미지를 만들지 못했습니다. 출력 창을 확인하세요.');
               return false;
             }
           }
           if (!(await isDevImage(tag))) {
-            void error(ctx, 'imageLabelMissing', `${tag} 이미지에 개발 이미지 라벨이 없습니다.`);
+            fail('imageLabelMissing', `${tag} 이미지에 개발 이미지 라벨이 없습니다.`);
             return false;
           }
           runImage = tag;
         } else if (image.kind === 'image') {
           if (!(await imageExists(image.ref))) {
             progress.report({ message: 'schrodinger.yml의 개발 이미지 받는 중' });
-            if (!(await pullImage(image.ref))) {
+            const pulled = await pullImage(image.ref, signal);
+            if (pulled === 'canceled') return false;
+            if (pulled === 'failed') {
               ctx.log('pulling the custom image failed');
-              void error(ctx, 'customImagePullFailed', 'schrodinger.yml의 개발 이미지를 받지 못했습니다. 이미지 이름과 레지스트리 접근을 확인하세요.');
+              fail('customImagePullFailed', 'schrodinger.yml의 개발 이미지를 받지 못했습니다. 이미지 이름과 레지스트리 접근을 확인하세요.');
               return false;
             }
           }
@@ -1000,8 +974,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           const writable = editorWritablePaths({ devCaches: projectConfig?.dev?.caches ?? [], targetTmpfs: [] });
           if (facts === undefined || customImageVerdict(facts, writable) !== 'ok') {
             ctx.log(facts === undefined ? 'custom image inspect failed' : 'custom image rejected');
-            void error(
-              ctx,
+            fail(
               'customImageRejected',
               'schrodinger.yml의 개발 이미지는 SchrodingerBuild 기본 이미지를 바탕으로 해야 하고(라벨 io.sbuild.dev-image, io.sbuild.lang) 볼륨, SBUILD_ 환경변수, 로더 변수(비어 있지 않은 LD_PRELOAD·LD_AUDIT·GCONV_PATH, 편집기 컨테이너에서 쓸 수 있는 곳을 가리키는 LD_LIBRARY_PATH)를 선언하지 않아야 합니다.',
             );
@@ -1018,11 +991,11 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           await resolveDataDirsApart({ repoPath: root, dataDirs });
         } catch (err) {
           if (err instanceof DataDirOverlapError) {
-            dataDirOverlap(ctx);
+            dataDirOverlap(ctx, fail);
             return false;
           }
           ctx.log(`creating the data folders failed: ${safeErrorName(err)}`);
-          void error(ctx, 'dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
+          fail('dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
           return false;
         }
         const caches = projectConfig?.dev?.caches ?? [];
@@ -1030,12 +1003,12 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           const verdict = await ensureDevCacheVolume(projectId, cache);
           if (verdict === 'foreign') {
             ctx.log('a dev cache volume name is taken by a volume sbuild did not make');
-            void error(ctx, 'devCacheForeign', '의존성 캐시 볼륨 이름을 다른 것이 쓰고 있어 편집을 시작하지 않습니다.');
+            fail('devCacheForeign', '의존성 캐시 볼륨 이름을 다른 것이 쓰고 있어 편집을 시작하지 않습니다.');
             return false;
           }
           if (verdict === 'failed') {
             ctx.log('creating a dev cache volume failed');
-            void error(ctx, 'devCacheFailed', '의존성 캐시 볼륨을 만들지 못했습니다.');
+            fail('devCacheFailed', '의존성 캐시 볼륨을 만들지 못했습니다.');
             return false;
           }
         }
@@ -1045,11 +1018,13 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         ctx.log(`.git aliases mounted read-only: ${gitAliases.length}`);
         // Not logged: the path holds the user name.
         const seccompProfile = join(ctx.resourcesDir, SECCOMP_RESOURCE);
+        const startId = randomUUID();
         const args = runArgs({
           name,
           image: runImage,
           projectId,
           cloneId,
+          startId,
           repoPath: root,
           draftsPath: data.drafts,
           ignoredPath: data.ignored,
@@ -1063,9 +1038,10 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           seccompProfile,
           targetTmpfs,
         });
+        if (signal.aborted) return false;
         progress.report({ message: '컨테이너 시작' });
         // Again: another window may have started this clone while this one logged in.
-        if (await cloneInUse(ctx, name)) return false;
+        if (await cloneInUse(ctx, name, fail)) return false;
         // The clone's lasting record: a session that never reached its end check, or whose check was dismissed, left it
         // untrusted, and its baseline is kept (keptBaseline).
         const stored = cloneTrustFor(parseCloneTrust(ctx.ext.globalState.get(cloneTrustKey(cloneId))), root);
@@ -1095,6 +1071,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         } catch (err) {
           ctx.log(`clone baseline scan failed: ${safeErrorName(err)}`);
         }
+        // Before the warning and the stored baseline: a canceled start changes neither.
+        if (signal.aborted) return false;
         const kept = keptBaseline(stored, leftover, base);
         const { baseline, warning } = recordedStart(startBaseline(kept, base, leftover, stored), kept);
         cloneBaseline = baseline;
@@ -1111,13 +1089,14 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         try {
           await resolveDataDirsApart({ repoPath: root, dataDirs });
         } catch (err) {
-          if (err instanceof DataDirOverlapError) dataDirOverlap(ctx);
+          if (err instanceof DataDirOverlapError) dataDirOverlap(ctx, fail);
           else {
             ctx.log(`checking the data folders failed: ${safeErrorName(err)}`);
-            void error(ctx, 'dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
+            fail('dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
           }
           return false;
         }
+        if (signal.aborted) return false;
         const run = await runContainer(ctx.devRunArgs?.(args) ?? args);
         if (run.code !== 0) {
           ctx.log(
@@ -1126,25 +1105,32 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
               stderr: run.stderr,
               custom: image.kind !== 'builtin',
               importing: opts.importPath !== undefined,
-              seccompProfile,
             }),
           );
-          void error(ctx, 'dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
+          ctx.log(`the container of the failed start: ${await removeFailedStart(startId)}`);
+          if (signal.aborted) return false;
+          fail('dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
           return false;
         }
+        // Only from here on is the container of this name known to be this start's.
+        const removeCanceled = async () => {
+          ctx.log(`removing the container of the canceled start: ${await removeContainer(name)}`);
+          return false;
+        };
+        if (signal.aborted) return removeCanceled();
         // M7 Task 9: before anything runs in it, the container must have the clone read-only and the outbox.
         const mounts = mountVerdict((await containerMounts(name)) ?? '');
         if (mounts !== 'ok') {
           ctx.log(`container mounts: ${mounts}`);
           await removeContainer(name);
-          void error(ctx, 'repoMountUnsafe', '개발 컨테이너의 저장소 마운트가 읽기 전용이 아니어서 편집을 시작하지 않습니다.');
+          fail('repoMountUnsafe', '개발 컨테이너의 저장소 마운트가 읽기 전용이 아니어서 편집을 시작하지 않습니다.');
           return false;
         }
         const settings = await execScript(name, machineSettingsScript(kind), JSON.stringify(machineSettings(), null, 2));
         if (settings.code !== 0) {
           ctx.log(`writing Machine settings exited ${settings.code}`);
           await removeContainer(name);
-          void error(ctx, 'machineSettingsFailed', '개발 컨테이너에 편집기 설정을 쓰지 못했습니다.');
+          fail('machineSettingsFailed', '개발 컨테이너에 편집기 설정을 쓰지 못했습니다.');
           return false;
         }
         if (proxy !== undefined) {
@@ -1153,10 +1139,11 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           const maven = await execScript(name, MAVEN_SETTINGS_SCRIPT, mavenProxySettings(proxy)).catch(() => undefined);
           if (maven?.code !== 0) {
             ctx.log(`writing Maven proxy settings ${maven === undefined ? 'failed to run' : `exited ${maven.code}`}`);
-            void warn(ctx, 'mavenProxySettingsFailed', '개발 컨테이너에 Maven 프록시 설정을 쓰지 못했습니다. Maven 받기가 프록시를 쓰지 않습니다.');
+            if (!signal.aborted) void warn(ctx, 'mavenProxySettingsFailed', '개발 컨테이너에 Maven 프록시 설정을 쓰지 못했습니다. Maven 받기가 프록시를 쓰지 않습니다.');
           }
         }
-        return true;
+        // The cancel button is there until here.
+        return signal.aborted ? removeCanceled() : true;
       },
     );
     if (!started) {
@@ -1185,6 +1172,12 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
   await openContainerWindow(name);
 }
 
+/** Undefined for an address that cannot be used. */
+function clientFor(server: string | undefined): ServerClient | undefined {
+  const base = server === undefined ? undefined : validServer(server);
+  return base === undefined ? undefined : new ServerClient(base);
+}
+
 export async function logoutLocal(ctx: UiContext): Promise<void> {
   const root = localRoot();
   const config = root === undefined ? {} : await readSbuildConfig(root).catch(() => ({}));
@@ -1193,15 +1186,10 @@ export async function logoutLocal(ctx: UiContext): Promise<void> {
     void info(ctx, 'noSessionToLogout', '로그아웃할 편집 세션이 없습니다.');
     return;
   }
-  const token = await ctx.tokens.get(projectId, cloneId);
-  if (token === undefined) {
-    void info(ctx, 'noSessionToLogout', '로그아웃할 편집 세션이 없습니다.');
-    return;
-  }
-  const base = server === undefined ? undefined : validServer(server);
-  if (base !== undefined) await new ServerClient(base).endEditSession(token).catch(() => {});
-  await ctx.tokens.delete(projectId, cloneId);
-  void info(ctx, 'loggedOut', '로그아웃했습니다.');
+  const ended = await endStoredSession(ctx.tokens, projectId, cloneId, clientFor(server));
+  if (ended === 'none') void info(ctx, 'noSessionToLogout', '로그아웃할 편집 세션이 없습니다.');
+  else if (ended === 'ended') void info(ctx, 'loggedOut', '로그아웃했습니다.');
+  else void warn(ctx, 'sessionNotEnded', SESSION_NOT_ENDED_TEXT);
 }
 
 export async function stopEditingLocal(ctx: UiContext): Promise<void> {
@@ -1211,8 +1199,9 @@ export async function stopEditingLocal(ctx: UiContext): Promise<void> {
     void info(ctx, 'notEditing', '편집 중이 아닙니다.');
     return;
   }
-  for (const { name } of leftovers) {
-    if (await inUseElsewhere(ctx, name)) {
+  for (const { name, record } of leftovers) {
+    // Also without an answer: the stop ends the server session, and with it the session of a window that is attached.
+    if (await inUseElsewhere(ctx, name, true)) {
       const { stop } = BUTTONS.stopLiveConfirm;
       const choice = await ctx.prompts.message(
         'stopLiveConfirm',
@@ -1224,5 +1213,9 @@ export async function stopEditingLocal(ctx: UiContext): Promise<void> {
       if (choice !== stop) continue;
     }
     await cleanupContainer(ctx, name);
+    // As the stop in the container window does (`tokenAtEnd`), also when the container could not be removed.
+    if ((await endStoredSession(ctx.tokens, record.projectId, record.cloneId, clientFor(record.server))) === 'left') {
+      void warn(ctx, 'sessionNotEnded', SESSION_NOT_ENDED_TEXT);
+    }
   }
 }

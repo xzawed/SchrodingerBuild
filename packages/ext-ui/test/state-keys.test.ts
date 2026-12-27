@@ -8,6 +8,7 @@ import {
   noticeShownKey,
   parseActiveRecord,
   parseCloneTrust,
+  serverConfirmedKey,
   workspaceTrustAskedKey,
 } from '../src/state-keys.js';
 
@@ -85,4 +86,9 @@ test('the workspace trust and editor configuration records: one per profile, or 
   expect(folderTrustedNoticeKey('C:\\src\\A\\')).toBe('sbuild.folderTrusted/c:/src/a');
   expect(editorConfigSeenKey('C:\\src\\A\\')).toBe('sbuild.editorConfigSeen/c:/src/a');
   expect(editorConfigUnreadKey('C:\\src\\A\\')).toBe('sbuild.editorConfigUnread/c:/src/a');
+});
+
+test('a confirmed server address is one record per project and origin', () => {
+  expect(serverConfirmedKey(RECORD.projectId, 'https://a.example')).toBe(`sbuild.serverConfirmed/${RECORD.projectId}/https://a.example`);
+  expect(serverConfirmedKey(RECORD.projectId, 'https://a.example')).not.toBe(serverConfirmedKey(RECORD.projectId, 'https://a.example:8443'));
 });
