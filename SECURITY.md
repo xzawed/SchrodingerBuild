@@ -84,6 +84,7 @@ SchrodingerBuild does **not** try to protect against:
 
 - While you edit, decrypted code lives only in the development container's memory (tmpfs). The editor still records some plaintext on your machine: its own state and Cursor's indexing log keep file names and search terms, and Cursor's AI chat state keeps file names and the file contents the AI read. If the editor crashes while an untitled editor holds unsaved content, that content stays in the editor's `Backups` folder. The accepted locations are listed in [`docs/operations/plaintext-locations.md`](docs/operations/plaintext-locations.md).
 - Editor features that process code, such as AI assistants and third-party extensions, may read decrypted code and keep their own caches or send code to their providers. Use them according to your organization's policy.
+- SchrodingerBuild does not stop Git commands that you run on the host yourself. If you put a plaintext file into the host clone and commit it with your own Git, it is committed as plaintext. A commit made in the container window is refused while a file with a plaintext name is staged.
 
 ## Guidance for operators
 

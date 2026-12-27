@@ -97,7 +97,7 @@ import {
   versionsToFetch,
 } from './keys.js';
 import { forwardingEndReason, safeErrorName, type EndSessionReason } from './notices.js';
-import { PING_FAILURES_BEFORE_LOST, PING_MS, PING_TIMEOUT_MS, pingStep } from './ping.js';
+import { PING_FAILURES_BEFORE_LOST, PING_MS, PING_TIMEOUT_MS, PingRun } from './ping.js';
 import { RepoApplier, noSessionResult } from './repo-apply.js';
 import { BUTTONS } from './prompt-ids.js';
 import {
@@ -257,7 +257,7 @@ export class ContainerWindow {
   private activeVersion = 0;
   private rotation: Promise<void> | undefined;
   private pinging = false;
-  private pingFailures = 0;
+  private readonly pings = new PingRun();
   private deliveringKeys = false;
   private connected = true;
   private failingForSec = 0;
@@ -1498,33 +1498,49 @@ export class ContainerWindow {
     try {
       // A ping sent while WS.start runs may answer from before the session existed.
       const sentDuringStart = this.startInFlight;
+      const ping = this.pings.sent();
+      const answer = (async () => vscode.commands.executeCommand<PingResult>(WS.ping))();
       let result: PingResult | undefined;
       try {
-        result = await timeout(vscode.commands.executeCommand<PingResult>(WS.ping), PING_TIMEOUT_MS);
-      } catch {
-        result = undefined;
+        result = await timeout(answer, PING_TIMEOUT_MS);
+      } catch (err) {
+        // The next pings do not wait for a late answer, but it still counts when it comes (PingRun).
+        if (err instanceof TimeoutError) {
+          answer
+            .then(async (late) => {
+              if (late === undefined || this.ending !== undefined) return;
+              this.ctx.log('WS.ping answered after its time');
+              await this.pingAnswered(ping, late, sentDuringStart);
+            })
+            .catch(() => {
+              // Counted as unanswered already.
+            });
+        }
       }
-      if (this.ending !== undefined) return;
-      const step = pingStep(result, sentDuringStart || this.startInFlight, this.pingFailures);
-      this.pingFailures = step.failures;
-      if (step.lost) {
-        await this.end('workspace_lost');
-        return;
-      }
-      if (step.verdict === 'lost') {
-        this.ctx.log(`WS.ping failed (${step.failures}/${PING_FAILURES_BEFORE_LOST})`);
-        return;
-      }
-      if (step.pendingVersions.length === 0 || this.deliveringKeys) return;
-      // Delivery waits on the server and on the workspace engine (WS.addKeys waits for it to go idle).
-      // Pings keep the alive file and the workspace deadline moving, so they must not wait for it.
-      this.deliveringKeys = true;
-      void this.deliverPendingKeys(step.pendingVersions).finally(() => {
-        this.deliveringKeys = false;
-      });
+      await this.pingAnswered(ping, result, sentDuringStart);
     } finally {
       this.pinging = false;
     }
+  }
+
+  private async pingAnswered(ping: number, result: PingResult | undefined, sentDuringStart: boolean): Promise<void> {
+    if (this.ending !== undefined) return;
+    const step = this.pings.step(ping, result, sentDuringStart || this.startInFlight);
+    if (step.lost) {
+      await this.end('workspace_lost');
+      return;
+    }
+    if (step.verdict === 'lost') {
+      this.ctx.log(`WS.ping failed (${step.failures}/${PING_FAILURES_BEFORE_LOST})`);
+      return;
+    }
+    if (step.pendingVersions.length === 0 || this.deliveringKeys) return;
+    // Delivery waits on the server and on the workspace engine (WS.addKeys waits for it to go idle).
+    // Pings keep the alive file and the workspace deadline moving, so they must not wait for it.
+    this.deliveringKeys = true;
+    void this.deliverPendingKeys(step.pendingVersions).finally(() => {
+      this.deliveringKeys = false;
+    });
   }
 
   private async deliverPendingKeys(pending: number[]): Promise<void> {
