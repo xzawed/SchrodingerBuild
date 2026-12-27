@@ -83,6 +83,14 @@ describe('dev log redaction', () => {
     expect(JSON.parse(line).ts).toBe('2026-11-02T00:00:00.000Z');
   });
 
+  it('decides a long location that is not allowed at once', () => {
+    // 30 characters are enough to tell: trying every split of a run would take seconds here and double with each one.
+    const path = `${' '.repeat(30)}~`;
+    const start = performance.now();
+    expect(redactRecord({ path })).toEqual({ path: REDACTED });
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
   it('keeps a redacted relative location path and still redacts every other path-shaped string', () => {
     const kept = ['Cursor/logs/<canary>.log', 'User/workspaceStorage/0123456789abcdef0123456789abcdef/state.vscdb', 'a/d?.txt'];
     for (const path of kept) {

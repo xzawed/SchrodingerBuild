@@ -10,8 +10,9 @@ const SAFE_STRING = /^[A-Za-z0-9._:+-]{0,80}$/;
 const TOKEN_LIKE = /^[A-Za-z0-9_-]{32,}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 // `?` is the scan's one-character mask, so a redacted location may contain it. A segment may mix safe
-// runs with `<category>` placeholders (`pre<canary>post.txt`). TOKEN_LIKE does not apply: a segment can be a long hash.
-const LOCATION_SEGMENT = /^(?:[A-Za-z0-9._ ()@+?-]+|<[a-zA-Z]+>)+$/;
+// runs with `<category>` placeholders (`pre<canary>post.txt`). One character at a time: a run inside the repeated group
+// could be split in exponentially many ways. TOKEN_LIKE does not apply: a segment can be a long hash.
+const LOCATION_SEGMENT = /^(?:[A-Za-z0-9._ ()@+?-]|<[a-zA-Z]+>)+$/;
 const MAX_LOCATION_PATH = 240;
 
 function isLocationPath(value: string): boolean {
