@@ -171,11 +171,14 @@ async function readHead(file: string, bytes: number): Promise<Buffer> {
 
 const isGitEntry = (name: string) => name.toLowerCase() === '.git';
 
-/** Project ID from the first encrypted file header, breadth first over at most 200 files outside `.git`. */
-export async function findEncryptedProjectId(root: string): Promise<string | undefined> {
+/**
+ * Project ID from the first encrypted file header, breadth first over at most 200 files outside `.git`. `maxFolders`
+ * limits the folders too, the root included.
+ */
+export async function findEncryptedProjectId(root: string, maxFolders = Infinity): Promise<string | undefined> {
   const queue = [root];
   let read = 0;
-  while (queue.length > 0 && read < DETECT_MAX_FILES) {
+  for (let folders = 0; queue.length > 0 && read < DETECT_MAX_FILES && folders < maxFolders; folders++) {
     const dir = queue.shift()!;
     let entries;
     try {
@@ -245,10 +248,10 @@ export async function commitsBehindUpstream(root: string, opts: BehindOptions): 
   }
 }
 
-export async function detectProtectedRepo(root: string): Promise<{ projectId: string } | undefined> {
+export async function detectProtectedRepo(root: string, maxFolders?: number): Promise<{ projectId: string } | undefined> {
   // Outside a git repository there is no config to read; the headers still tell.
   const configured = await getLocal(root, 'sbuild.projectId').catch(() => undefined);
   if (configured !== undefined) return { projectId: configured };
-  const projectId = await findEncryptedProjectId(root);
+  const projectId = await findEncryptedProjectId(root, maxFolders);
   return projectId === undefined ? undefined : { projectId };
 }
