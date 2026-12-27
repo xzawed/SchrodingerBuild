@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import {
+  appMountPaths,
   appRunArgs,
+  buildMountPaths,
   buildRunArgs,
   cacheVolumeName,
   DEFAULT_PORT_BIND,
@@ -69,9 +71,10 @@ function app(extra: Partial<Parameters<typeof appRunArgs>[0]> = {}) {
 
 describe('docker arguments', () => {
   test('every kind carries the fixed flags of design 5.8', () => {
-    for (const args of [helper('build'), helper('unseal'), build(), app()]) {
+    for (const args of [helper('build'), helper('unseal'), helper('test'), build(), app()]) {
       expect(args[0]).toBe('run');
-      for (const flag of ['--rm', '-i', '--read-only']) expect(args).toContain(flag);
+      // Docker keeps the output of an image's health check whatever the log driver is, so none runs.
+      for (const flag of ['--rm', '-i', '--read-only', '--no-healthcheck']) expect(args.filter((a) => a === flag)).toEqual([flag]);
       expect(values(args, '--security-opt')).toEqual(['no-new-privileges', `seccomp=${SECCOMP}`]);
       expect(values(args, '--log-driver')).toEqual(['none']);
       expect(values(args, '--cap-drop')).toEqual(['ALL']);
@@ -92,7 +95,8 @@ describe('docker arguments', () => {
 
   test('no docker option outside the design set appears, so nothing widens the container', () => {
     const allowed = new Set([
-      '--rm', '-i', '--read-only', '--security-opt', '--log-driver', '--cap-drop', '--ulimit', '--cap-add', '--network', '--tmpfs',
+      '--rm', '-i', '--read-only', '--security-opt', '--log-driver', '--no-healthcheck', '--cap-drop', '--ulimit', '--cap-add', '--network',
+      '--tmpfs',
       '--name', '--label', '--mount', '--init', '--workdir', '--entrypoint', '--publish', '--env',
     ]);
     const cases: [string[], string][] = [
@@ -126,6 +130,22 @@ describe('docker arguments', () => {
 
   test('the profile file name is the one the generator writes', () => {
     expect(SECCOMP_FILE).toBe(GENERATED_FILE);
+  });
+
+  test('the mount paths of a build and an app container are the targets in their arguments, the guard aside', () => {
+    const targets = (args: string[]) =>
+      [
+        ...values(args, '--tmpfs').map((v) => v.replace(/:exec$/, '')),
+        ...values(args, '--mount').map((m) => /(?:^|,)target=([^,]+)/.exec(m)![1]!),
+      ]
+        .filter((path) => !path.startsWith('/.sbuild'))
+        .sort();
+    const caches = [{ volume: 'sbuild-cache-x', path: '/cache/a' }, { volume: 'sbuild-cache-y', path: '/cache/b' }];
+    const writable = ['/var/cache/x', '/data'];
+    const dataVolumes = [{ source: 'pgdata', target: '/var/lib/data' }];
+
+    expect(buildMountPaths({ caches, writable }).sort()).toEqual(targets(build({ caches, writable })));
+    expect(appMountPaths({ writable, dataVolumes }).sort()).toEqual(targets(app({ writable, dataVolumes })));
   });
 
   test('the app cannot join the host network or none', () => {

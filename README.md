@@ -297,9 +297,9 @@ Publishing a GitHub release uploads the same two files, `sbuild-ui.vsix` and `sb
 
 Then, in a clone of a protected repository:
 
-1. Run **`SchrodingerBuild: 편집 시작`** (start editing) from the command palette. The first time, it asks for the server URL. For a new, empty repository, run **`SchrodingerBuild: 보호된 프로젝트에 연결`** (connect to a protected project) first to record the server URL and project ID.
+1. Run **`SchrodingerBuild: 편집 시작`** (start editing) from the command palette. The first time, it asks for the server URL. For a new, empty repository, run **`SchrodingerBuild: 보호된 프로젝트에 연결`** (connect to a protected project) first to record the server URL and project ID. Cursor ships with workspace trust turned off, so tasks and settings stored in a folder can take effect when you open it, without a question. The extension offers to turn trust on; you do not need to trust a protected clone to edit it, but in an untrusted clone the local window's Source Control is off ([editor extension guide](docs/extension.md), in Korean).
 2. Sign in with your password and one-time code. The window reopens inside the dev container.
-3. Edit, run, test and debug as usual. Commit from the container window or on the host, and push from the local window or a host terminal.
+3. Edit, run, test and debug as usual. Commit from the container window or on the host, and push from a host terminal; in a clone you trust, the local window's Source Control can push too.
 4. Build with `sbuild build <target>` and run the result with `sbuild run <file>.sbx`. Run a target's tests with `sbuild test <target>`; the reports it picks land in `<UTC>-<8 hex>.reports` in the output folder ([docs/cli.md](docs/cli.md)).
 5. To keep a sealed file running on a server without anyone signing in, an admin creates a deploy credential for the project and the server runs `sbuild run` under systemd ([docs/operations/deploy-run.md](docs/operations/deploy-run.md), in Korean). Unattended runs are supported on Linux only.
 
@@ -377,6 +377,8 @@ flowchart TB
   ec --> ui
   proto --> targets["@sbuild/targets"]
   targets --> ui
+  tools["@sbuild/host-tools"] --> ui
+  tools --> cli
   targets --> cli["@sbuild/cli<br/>with Go guard"]
   ec --> cli
   ws -. "packaged inside the VSIX" .-> ui
@@ -394,6 +396,7 @@ packages/
   ext-ui/         sbuild-ui              host extension: login, container, window
   ext-workspace/  sbuild-workspace       container extension: sync; packaged inside sbuild-ui
   targets/        @sbuild/targets        schrodinger.yml targets: parser, rules, globs, env image tags (CLI, sbuild-ui)
+  host-tools/     @sbuild/host-tools     finds git and docker on the user's PC (CLI, sbuild-ui)
   cli/            @sbuild/cli            sbuild: sealed build and run; guard/ holds the Go guard
 images/                                  dev images (Go, Python, Rust, Node.js, C/C++, Java, C#) and the watchdog
 examples/                                one project with Rust, Go, Python, Node.js, C/C++, Java, C# build targets

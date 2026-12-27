@@ -219,7 +219,10 @@ export class Job {
     const name = `sbuild-${kind}-${this.ids.job}`;
     // Named before docker answers: if it hangs and the job is cancelled, cleanup still tries the volume.
     this.#volume = name;
-    const r = await this.until(this.#deps.docker.run(tmpfsVolumeCreateArgs(name, this.ids, kind, bytes)));
+    // Labelled with the time it is made. The job may have waited at the login questions for minutes, and another
+    // CLI's sweep would take a volume with the job's time for an old one before the helper holds it (design 5.9).
+    const ids = { ...this.ids, createdAtSec: Math.floor(this.#deps.clock.now() / 1000) };
+    const r = await this.until(this.#deps.docker.run(tmpfsVolumeCreateArgs(name, ids, kind, bytes)));
     if (r.code !== 0) {
       // Docker refused it: there is nothing to remove.
       this.#volume = undefined;

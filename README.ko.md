@@ -297,9 +297,9 @@ GitHub 릴리스를 게시하면 같은 두 파일 `sbuild-ui.vsix`와 `sbuild-c
 
 설치가 끝나면 보호된 저장소의 클론을 열고 다음 순서로 진행합니다.
 
-1. 명령 팔레트에서 **`SchrodingerBuild: 편집 시작`** 명령을 실행합니다. 처음 실행하면 서버 주소를 묻습니다. 비어 있는 새 저장소라면 먼저 **`SchrodingerBuild: 보호된 프로젝트에 연결`** 명령으로 서버 주소와 프로젝트 ID를 입력합니다.
+1. 명령 팔레트에서 **`SchrodingerBuild: 편집 시작`** 명령을 실행합니다. 처음 실행하면 서버 주소를 묻습니다. 비어 있는 새 저장소라면 먼저 **`SchrodingerBuild: 보호된 프로젝트에 연결`** 명령으로 서버 주소와 프로젝트 ID를 입력합니다. Cursor는 작업 공간 신뢰가 기본으로 꺼져 있어, 폴더에 든 작업과 설정이 폴더를 열 때 묻지 않고 적용될 수 있습니다. 확장이 신뢰를 켤지 물어보며, 보호된 클론은 신뢰하지 않아도 편집할 수 있습니다. 다만 신뢰하지 않은 클론에서는 로컬 창의 소스 제어가 꺼집니다([에디터 확장 사용법](docs/extension.md)).
 2. 비밀번호와 일회용 코드로 로그인하면 창이 개발 컨테이너 안에서 다시 열립니다.
-3. 평소처럼 편집, 실행, 테스트, 디버그를 합니다. 커밋은 컨테이너 창이나 호스트에서, push는 로컬 창이나 호스트 터미널에서 합니다.
+3. 평소처럼 편집, 실행, 테스트, 디버그를 합니다. 커밋은 컨테이너 창이나 호스트에서, push는 호스트 터미널에서 합니다. 클론을 신뢰하면 로컬 창의 소스 제어로도 push할 수 있습니다.
 4. `sbuild build <대상>`으로 빌드하고, `sbuild run <파일>.sbx`로 결과물을 실행합니다. 대상의 시험은 `sbuild test <대상>`으로 돌립니다. 고른 리포트는 출력 폴더의 `<UTC>-<8 hex>.reports`에 쓰입니다([docs/cli.md](docs/cli.md)).
 5. 사람의 로그인 없이 서버에서 봉인 파일을 계속 돌리려면, 관리자가 프로젝트의 배포 자격 증명을 만들고 서버가 systemd로 `sbuild run`을 실행합니다([docs/operations/deploy-run.md](docs/operations/deploy-run.md)). 무인 실행은 Linux에서만 지원합니다.
 
@@ -377,6 +377,8 @@ flowchart TB
   ec --> ui
   proto --> targets["@sbuild/targets"]
   targets --> ui
+  tools["@sbuild/host-tools"] --> ui
+  tools --> cli
   targets --> cli["@sbuild/cli<br/>Go 감시 프로세스 포함"]
   ec --> cli
   ws -. "VSIX에 포함" .-> ui
@@ -394,6 +396,7 @@ packages/
   ext-ui/         sbuild-ui              호스트 확장: 로그인, 컨테이너·창 관리
   ext-workspace/  sbuild-workspace       컨테이너 확장: 동기화. sbuild-ui에 포함
   targets/        @sbuild/targets        schrodinger.yml의 targets: 파서, 규칙, glob, 환경 이미지 태그(CLI, sbuild-ui)
+  host-tools/     @sbuild/host-tools     사용자 PC의 git과 docker 찾기(CLI, sbuild-ui)
   cli/            @sbuild/cli            sbuild: 봉인 빌드와 실행. guard/는 Go로 만든 감시 프로세스
 images/                                  개발 이미지(Go, Python, Rust, Node.js, C/C++, Java, C#)와 감시 프로세스
 examples/                                Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트

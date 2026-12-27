@@ -16,6 +16,8 @@ sbuild --version
 - GitHub 릴리스를 게시하면 릴리스 워크플로(`.github/workflows/release-cli.yml`)가 감시를 빌드하고(`build:guard`) CLI를 번들한 뒤(`build`) `pnpm pack`으로 묶고, 감시의 실행 비트를 그 tarball에서 확인하고(`scripts/check-cli-pack.mjs`) `sbuild-cli-<버전>.tgz`를 그 릴리스에 올린다. 릴리스가 있으면 그 파일을 받아 `npm install -g ./sbuild-cli-<버전>.tgz`로 설치해도 된다. 그때는 Go가 필요 없다.
 
 - 필요한 것: Node(최소 버전은 `packages/cli/package.json`의 `engines`), Docker. Docker Desktop이나 Linux의 rootful Docker Engine이다. Linux의 `env`는 `-S`를 알아야 한다(coreutils 8.30 이상. BusyBox의 `env`는 모른다).
+- `git`과 `docker`는 CLI가 `PATH`에서 찾아 절대 경로로 띄운다(`packages/host-tools/src/program.ts`). `PATH`의 빈 항목과 상대 경로 항목(`.` 등)은 쓰지 않는다. 현재 폴더와 그 위쪽에서 `.git`이 있는 폴더(지금 있는 클론, 서브모듈이면 바깥 클론도), 그리고 그 안의 폴더도 건너뛴다. 비교는 적힌 경로와 실제 경로로 한다. 링크, junction, `subst` 드라이브, 8.3 이름으로 클론을 가리키는 `PATH` 항목도 건너뛴다. 실제 경로를 읽지 못하면 적힌 경로만 본다. 건너뛸 폴더의 실제 경로가 드라이브나 파일 시스템의 맨 위이거나 홈 폴더를 담고 있으면 그 폴더 자신만 건너뛴다. Windows에서는 `.com`과 `.exe`만 찾는다. `PATH`가 없으면 둘 다 없는 것으로 본다.
+  - 이 규칙은 CLI가 시작된 뒤의 것이다. cmd.exe는 명령 이름을 현재 폴더에서 먼저 찾으므로, 거기서 부른 `sbuild`와 npm이 만든 `sbuild.cmd`가 부르는 `node`에는 적용되지 않는다. PowerShell에서 `sbuild.cmd`를 불러도 같다. Windows에서는 사용자 환경 변수 `NoDefaultCurrentDirectoryInExePath`를 `1`로 두면 cmd.exe도 현재 폴더를 찾지 않는다.
 - 설치한 `sbuild`로 띄운다. 묶음을 `node`로 직접 띄울 때는 `node -- <…>/sbuild.mjs`로 쓴다. `--`가 없으면 Node가 `--env-file`을 자기 선택지로도 읽어, 앱에 줄 `NODE_OPTIONS`가 CLI에도 적용된다.
 - `--network`를 여러 번 주려면 Docker 25(API 1.44) 이상이어야 한다. 더 낮은 엔진은 그 실행을 오류로 거부한다.
 - Go는 감시 바이너리(`packages/cli/guard`)를 만들 때만 필요하다. 쓰는 기계에는 필요 없다.
@@ -61,10 +63,19 @@ targets:
 - **루트는 읽기 전용이다.** 빌드 컨테이너에서 쓸 수 있는 곳은 작업 폴더(`/work/src`, tmpfs 볼륨), `/tmp`·`/root`(tmpfs), `build.writable`(tmpfs), `build.caches`(디스크 볼륨)뿐이다. 다른 곳에 쓰면 `Read-only file system`으로 실패한다.
   - 도구가 이미지 안에 쓰는 곳은 빌드 Dockerfile의 `ENV`로 옮긴다. 예: `CARGO_HOME=/cache/cargo`, `GOMODCACHE=/cache/gomod`, `GOCACHE=/root/.cache/go-build`.
   - 캐시를 이미지의 실행 파일이 든 폴더 위에 두지 않는다. 볼륨이 그 폴더를 가린다. 예를 들어 `rust` 이미지에서 `/usr/local/cargo`를 캐시로 두면 `cargo`가 사라진다.
+- **이미지가 선언한 볼륨(`VOLUME`)은 컨테이너가 그 경로를 붙일 때만 받는다.** Docker는 이미지가 선언한 경로마다 디스크 볼륨을 만들고, 루트가 읽기 전용이어도 거기에는 쓸 수 있다. 그래서 CLI는 빌드·시험·앱 컨테이너를 띄우기 전에, 이미 있던 이미지도 매번, 그 이미지 ID의 `Config.Volumes`를 읽는다. 베이스에서 물려받은 선언도 거기에 있다.
+  - 선언한 경로는 모두 그 컨테이너가 붙이는 경로와 같아야 한다. 빌드와 시험은 `/work`, `/tmp`, `/root`, `build.writable`, `build.caches`이고, 앱은 `/app`, `/tmp`, `/root`, `run.writable`, `-v`다.
+  - 끝의 `/`, 겹친 `/`, `.` 조각은 정리하고 비교한다. 붙인 경로의 아래는 같은 경로가 아니다. `/root`가 tmpfs여도 `/root/.m2`를 선언한 이미지면 그 경로를 따로 더한다.
+  - 하나라도 빠지면 컨테이너를 띄우지 않고 `환경 이미지가 선언한 볼륨(VOLUME)에 …`을 적고 1로 끝난다(배포 자격 증명으로 실행하면 2). 그 경로를 `writable`(메모리)이나 `build.caches`(디스크에 남으므로 내려받은 것만)에 더한다. `sbuild run`은 `-v`로 붙여도 된다. 그 볼륨에 앱이 쓴 것은 디스크에 남는다. 이미지의 정보를 읽지 못했을 때도 띄우지 않는다(1).
+  - 메시지는 경로를 말하지 않는다(설계 5.10). `docker image ls "sbuild-env-*"`로 이미지를 찾고, `docker image inspect --format '{{json .Config.Volumes}}' <이미지 ID>`로 본다.
+  - `writable`·`caches`·`-v`에 둘 수 없는 경로(빌드의 `/app`, 앱의 `/work`, `/work`와 `/app`의 아래, `/.sbuild`와 그 아래, 조각에 영문자·숫자·`._+@-`가 아닌 글자가 든 경로)를 선언한 이미지는 쓸 수 없다. 물려받은 `VOLUME`은 Dockerfile에서 지울 수 없으므로 베이스를 바꾼다.
+  - **이미 만든 봉인 파일도 같다.** 실행 환경 이미지가 붙이지 않는 볼륨을 선언하면, 이 확인이 없던 판에서 돌던 봉인 파일이 더는 시작하지 않는다. `-v <볼륨>:<경로>`로 붙이거나, `run.writable`에 그 경로를 더해 다시 빌드한다.
+  - 편집기는 더 엄하다. `dev.target`의 이미지가 볼륨을 하나라도 선언하면 거부한다(`docs/extension.md`).
+- **이미지의 `HEALTHCHECK`는 돌지 않는다**(`--no-healthcheck`). Docker는 그 출력을 컨테이너의 상태에 적어 두고, `--log-driver none`은 거기에 듣지 않는다. 앱이 살아 있는지는 포트로 밖에서 본다.
 - **소스는 root 소유다.** 풀린 트리는 폴더가 `0755`, 파일이 `0644`이고 root 소유다. 새 캐시 볼륨도 이미지에 그 경로가 없으면 root 소유로 만들어진다. 컨테이너는 이미지의 `USER`로 돌고 권한(capability)이 없으므로, `USER`를 root가 아닌 사용자로 바꾼 빌드 이미지는 `/work/src`에 쓰지 못한다(`Permission denied`).
 - **앱의 `/app`은 읽기 전용이다.** 앱이 쓸 곳은 `/tmp`·`/root`, `run.writable`, `-v` 데이터 볼륨이다.
 - **코어 덤프 한도를 바꿀 수 없다.** 도우미·빌드·앱 컨테이너는 모두 코어 크기 한도 1(`--ulimit core=1`)과 CLI에 든 seccomp 프로필(`dist/seccomp.json`)로 뜬다. 프로필은 Docker 기본 프로필(Docker Engine 29.10.1)에서 그 한도를 바꾸는 호출(`setrlimit`·`prlimit64`)만 거부한다. 그래서 덤프를 끄려고 한도를 0으로 내리는 프로그램(`ulimit -c 0` 등)은 `Operation not permitted`를 본다. 한도 1이 이미 덤프를 남기지 않으므로, 그 실패를 무시해도 된다. 다른 자원의 한도는 그대로 바꿀 수 있다. `dist/seccomp.json`이 없으면 Docker가 컨테이너를 띄우지 않는다. 까닭은 `docs/operations/plaintext-locations.md` "컨테이너 프로세스의 충돌 덤프"다.
-- 컨테이너 인자 전체는 설계 5.8에 있다. 그 뒤에 더한 것은 위의 seccomp 프로필이다(`packages/cli/src/docker-args.ts`의 `common`).
+- 컨테이너 인자 전체는 설계 5.8에 있다. 그 뒤에 더한 것은 위의 seccomp 프로필과 `--no-healthcheck`다(`packages/cli/src/docker-args.ts`의 `common`).
 
 ## `sbuild build [<대상>] [--out <폴더>] [--rebuild-env]`
 
@@ -73,7 +84,9 @@ targets:
 3. 이 프로젝트의 남은 볼륨을 정리한다(아래 "정리").
 4. 이메일, 비밀번호(가림), OTP로 로그인하고 빌드 토큰을 받아 키로 바꾼다.
 5. `schrodinger.yml`과 두 Dockerfile을 메모리에서 복호화하고 대상을 고른다. 대상이 하나면 이름을 생략할 수 있다.
-6. tmpfs 볼륨을 만들고 도우미가 클론을 그 안에 푼다. 그동안 빌드 환경 이미지를 만든다. 태그가 있으면 다시 만들지 않는다. 베이스는 `@sha256:` 다이제스트로 고정하기를 권한다. 다시 만들려면 `--rebuild-env`를 준다. docker build의 출력은 나오는 대로 화면에 보인다.
+6. tmpfs 볼륨을 만들고 도우미가 클론을 그 안에 푼다. 그동안 빌드 환경 이미지를 만든다. 태그가 있으면 다시 만들지 않는다. 베이스는 `@sha256:` 다이제스트로 고정하기를 권한다. docker build의 출력은 나오는 대로 화면에 보인다.
+   - 다시 만들려면 `--rebuild-env`를 준다. Docker의 빌드 캐시를 쓰지 않으므로(`--no-cache`) Dockerfile의 `RUN`이 모두 다시 돌고, 베이스를 레지스트리에 다시 물으므로(`--pull`) 태그로 쓴 베이스가 바뀌었으면 새것을 받는다. 다이제스트로 고정한 베이스는 그대로다.
+   - 그래서 `--rebuild-env`는 레지스트리에 닿아야 한다. 이 기계에만 있는 베이스(`docker load`로 들여온 것 등)로는 실패한다. 실패하면 있던 이미지는 그대로 남고, `--rebuild-env` 없이 실행하면 그것을 쓴다.
    - 도우미는 클론의 파일을 하나씩, 읽는 그 순간의 내용으로 푼다. 스냅샷이 아니므로 편집기의 저장이나 `git pull`과 겹치면 파일마다 시점이 다를 수 있다. 읽는 동안 사라지거나 종류가 바뀐 파일이 있으면 멈추므로 다시 실행한다.
    - 소스가 `build.memory`보다 크면 볼륨이 가득 차 멈춘다.
 7. 빌드 컨테이너를 감시 아래에서 돌린다. 출력은 화면에만 나온다.
@@ -120,7 +133,7 @@ targets:
 | `--network <이름>` | 앱이 붙을 사용자 Docker 네트워크. `host`와 `none`은 거부한다 |
 | `-v <볼륨>:<경로>` | 데이터 볼륨. `/app`·`/work`·`/.sbuild`(감시)와 그 아래에는 붙일 수 없다 |
 | `-- <인자>…` | 봉인 파일의 `command`에서 프로그램 뒤의 인자를 바꾼다 |
-| `--rebuild-env` | 실행 환경 이미지를 다시 만든다 |
+| `--rebuild-env` | 실행 환경 이미지를 빌드 캐시 없이 다시 만든다. 뜻과 조건은 `sbuild build`의 6과 같다 |
 | `--credential-file <파일>`, `--credential-stdin` | 로그인 대신 배포 자격 증명으로 실행한다. 하나만 줄 수 있다. 아래 "배포 자격 증명으로 실행" |
 
 CLI는 봉인 파일의 헤더(프로젝트, 키 판)만 읽고 본문은 풀지 않는다. 결과물 키로 도우미가 tmpfs 볼륨에 풀고, 앱 컨테이너가 그 볼륨을 붙인 뒤에 도우미가 끝난다. 앱이 끝나면 볼륨을 지우고 로그아웃한다(배포 자격 증명에는 로그아웃할 세션이 없다).
@@ -141,7 +154,7 @@ CLI는 봉인 파일의 헤더(프로젝트, 키 판)만 읽고 본문은 풀지
 |---|---|---|
 | 0 | 앱이 0으로 끝남 | 안 함 |
 | 1 | 앱이 스스로 0이 아닌 코드로 끝남(원래 코드는 표준오류에 적는다. 바깥의 `docker stop`도 여기다), Docker 실패, 출력을 받는 쪽이 닫힘, 그 밖의 실패 | 함 |
-| 2 | 명령줄, 서버 주소, 봉인 파일, 자격 증명 파일의 문제. 다른 프로젝트의 자격 증명, 봉인 파일의 키 판이 파기된 경우도 여기다 | 안 함 |
+| 2 | 명령줄, 서버 주소, 봉인 파일, 자격 증명 파일의 문제. 다른 프로젝트의 자격 증명, 봉인 파일의 키 판이 파기된 경우, 실행 이미지가 선언한 볼륨(`VOLUME`)을 붙이지 않은 경우도 여기다 | 안 함 |
 | 3 | 자격 증명이 폐기·만료됐거나 서버가 모름 | 안 함 |
 | 4 | 서버에 닿지 못함, 서버의 5xx·429 | 함 |
 | 130 | Ctrl+C나 SIGTERM(`systemctl stop`) | 안 함 |
