@@ -148,13 +148,16 @@ ${rest}`;
     // The client is gone, but its plugin still holds its output: the port has no result yet.
     const result = port.run(['-e', client('setTimeout(() => process.exit(0), 50);'), pidFile], undefined, undefined, ac.signal);
     result.catch(() => undefined);
-    const [pid] = await pids(pidFile);
+    const [pid, plugin] = await pids(pidFile);
     await until(() => expect(alive(pid)).toBe(false));
 
     ac.abort(reason);
 
     await expect(result).rejects.toBe(reason);
     expect(Date.now() - start).toBeLessThan(15_000);
+    // The process group outlives the client. On Windows nothing names the tree once the client is gone, so the plugin
+    // lives on there (host-tools' endTree) and afterEach ends it.
+    if (!win32) await until(() => expect(alive(plugin)).toBe(false));
   });
 
   // On Windows the kill cannot be ignored.

@@ -55,7 +55,8 @@ const ENDING_SIGNALS: readonly NodeJS.Signals[] = process.platform === 'win32' ?
 /**
  * The exit code of a client that `signal` can stop. `docker build` runs the buildx plugin as a process of its own, so
  * an abort ends the whole tree. Once aborted this always rejects with the signal's reason, also when the client ended
- * by itself in the same moment, and waits for the tree to be gone, for ABORT_WAIT_MS at most.
+ * by itself in the same moment, and waits for the tree to be gone, for ABORT_WAIT_MS at most. On Windows what a client
+ * started cannot be ended any more, not by force either, once the client itself has ended (`endTree`).
  */
 async function exitOrAborted(child: ChildProcess, signal: AbortSignal): Promise<number> {
   const exit = exitCode(child);

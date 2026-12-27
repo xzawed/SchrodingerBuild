@@ -26,7 +26,11 @@ export function treeKill(
 /** Whether `child` itself has ended. Windows may have given its PID to another process by then. */
 const ended = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
 
-/** Ends `child` and what it started. Outside Windows the child must have been started with `detached`. */
+/**
+ * Ends `child` and what it started. Outside Windows the child must have been started with `detached`; its group is
+ * there as long as anything in it. On Windows only the running child leads to the rest: once it has ended this does
+ * nothing, and what it started may live on.
+ */
 export function endTree(child: ChildProcess): void {
   const pid = child.pid;
   if (pid === undefined) {
@@ -57,7 +61,10 @@ export function endTree(child: ChildProcess): void {
 /** How long `endTreeNow` waits for `taskkill`. */
 const TASKKILL_WAIT_MS = 5_000;
 
-/** `endTree` for a caller that waits no longer, or is about to exit: by force, and done when this returns. */
+/**
+ * `endTree` for a caller that waits no longer, or is about to exit: by force, and done when this returns. It has the
+ * same limit on Windows: nothing is left to do by force there once `child` itself has ended.
+ */
 export function endTreeNow(child: ChildProcess): void {
   const { pid } = child;
   if (pid === undefined) return;
