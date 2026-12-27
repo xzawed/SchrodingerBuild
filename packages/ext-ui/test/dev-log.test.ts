@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { REDACTED, formatLogLine, redactRecord } from '../src/dev-log.js';
+import { REDACTED, formatLogLine, redactRecord, stepRecord } from '../src/dev-log.js';
+import { treeDigest } from '../src/dev-queue.js';
 import { BUTTONS, INPUT_IDS, MESSAGE_IDS, PICK_FOLDER_IDS, PICK_IDS } from '../src/prompt-ids.js';
 
 // W8 e2e: a 32-character notice id was logged as [redacted] (token-shaped), so `launch --expect-prompt` could not
@@ -56,6 +57,12 @@ describe('dev log redaction', () => {
     expect(redactRecord({ other: HASH }).other).toBe(REDACTED);
   });
 
+  it('a treeDigest result reaches the log, so the digests of two steps can be compared', () => {
+    const result = treeDigest([]);
+    expect(redactRecord({ ...result })).toEqual({ files: 0, digest: result.digest });
+    expect(redactRecord({ digest: 'not-a-digest' })).toEqual({ digest: REDACTED });
+  });
+
   it('recurses into objects, drops unsafe keys and undefined values, caps depth', () => {
     const out = redactRecord({
       settings: { 'files.autoSave': { effective: 'afterDelay', globalValue: undefined, workspaceValue: 1000 } },
@@ -85,5 +92,14 @@ describe('dev log redaction', () => {
       expect(JSON.parse(formatLogLine({ path })).path).toBe(REDACTED);
     }
     expect(JSON.parse(formatLogLine({ note: kept[0] })).note).toBe(REDACTED);
+  });
+});
+
+describe('step record', () => {
+  it("keeps the step's own fields whatever its result holds", () => {
+    const own = { index: 7, step: 'historyOpen', durationMs: 12, messages: ['gitCommitted'] };
+    const record = stepRecord(own, { ok: true, opened: true, index: 0, type: 'x', step: 'y', durationMs: 1, messages: [] });
+    expect(record).toEqual({ type: 'step', ...own, ok: true, opened: true });
+    expect(Object.keys(record).slice(0, 5)).toEqual(['type', 'index', 'step', 'durationMs', 'messages']);
   });
 });

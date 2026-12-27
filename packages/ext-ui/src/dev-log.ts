@@ -22,7 +22,7 @@ function isLocationPath(value: string): boolean {
 }
 
 /** Keys whose string values must be SHA-256 hex digests. */
-const HASH_KEYS: ReadonlySet<string> = new Set(['sha256', 'hashes', 'combined', 'bufferSha256', 'diskSha256']);
+const HASH_KEYS: ReadonlySet<string> = new Set(['sha256', 'hashes', 'combined', 'bufferSha256', 'diskSha256', 'digest']);
 const MAX_DEPTH = 5;
 const MAX_ITEMS = 10_000;
 
@@ -57,6 +57,15 @@ function redactObject(record: Record<string, unknown>, depth: number): Record<st
 
 export function redactRecord(record: Record<string, unknown>): Record<string, unknown> {
   return redactObject(record, 0);
+}
+
+/** A finished step's record. The step's own fields win: a result field of the same name never replaces them. */
+export function stepRecord(
+  own: { index: number; step: string; durationMs: number; messages: readonly string[] },
+  result: Record<string, unknown>,
+): Record<string, unknown> {
+  const fields = { type: 'step', ...own };
+  return { ...fields, ...result, ...fields };
 }
 
 /** One JSONL line: `ts` (ISO time) first, then the redacted record. */
