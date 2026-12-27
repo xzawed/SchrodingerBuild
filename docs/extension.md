@@ -540,9 +540,9 @@ targets:
 4. **덧층:** 확장에 든 `images/dev-target/Dockerfile`로 환경 이미지 위에 `tini`(Debian 꾸러미의 정적 바이너리, 판과 아키텍처별 SHA-256 고정), 감시 `sbuild-watch`, `/etc/profile.d/sbuild-path.sh`, `/run/sbuild`·`/repo`·`/workspace` 폴더, 라벨(`io.sbuild.dev-image=1`, `io.sbuild.lang`)을 얹는다. 사용자 이미지 안에서는 아무것도 실행하지 않는다(`RUN` 없음). 확인한 환경 이미지의 ID에 임시 이름(`sbuild-envpin-*`)을 붙여 그것으로 빌드하고, 성공·실패·취소 모두 그 이름을 지운다. 태그는 `sbuild-devenv-<프로젝트 ID 앞 8자>:<해시 12자>`이다. 해시에는 환경 이미지 ID, 언어, 덧층 파일 셋이 들어간다. 같은 태그가 있으면 다시 만들지 않는다. 덧층의 층이 환경 이미지의 층으로 시작하지 않으면 그 태그를 지우고 멈춘다. 상한은 10분이다. 이 빌드의 `apt-get`은 `snapshot.debian.org`의 날짜가 정해진 저장소만 읽는다. Debian의 보통 저장소는 꾸러미를 다시 빌드하면 옛 판을 치우기 때문이다. 그 호스트에 닿지 못하면 `devTargetOverlayFailed`로 멈춘다(이미 만든 덧층은 그대로 쓴다).
 5. **검사 컨테이너:** 덧층 이미지로 네트워크와 마운트 없이 고정 스크립트를 돌린다(`--read-only`, seccomp, 상한 60초). 대상의 `build.caches`·`build.writable` 경로는 표준입력으로만 받는다. 아래를 본다.
    - `/bin/sh`가 있는지
-   - glibc 2.28 이상인지(musl, 곧 Alpine은 쓸 수 없다)
+   - glibc 2.28 이상인지(musl, 곧 Alpine은 쓸 수 없다). 이미지의 `/bin/sh`가 실제로 쓰는 로더로 가린다. 그래서 glibc 이미지에 `musl` 꾸러미가 함께 있어도 된다
    - 편집기 서버와 sbuild가 쓰는 도구가 고정 `PATH`에 있는지: `libstdc++`, `ls`, `cat`, `date`, `tr`, `cut`, `rm`, `mkdir`, `touch`, `bash`, `base64`, `flock`, `uname`, `nohup`, `chmod`, `dirname`, `sed`, `mktemp`, `cp`, `mv`, `tar`, `gzip`, `stat`, `grep`(`-o`·`-l`·`-z`를 받아야 한다. busybox의 것은 `-z`가 없다), `sleep`, `timeout`, `head`
-   - 각 경로가 이미지 안에서 링크를 지나지 않는지, 이미 내용이 있는지
+   - 각 경로가 이미지 안에서 링크를 지나지 않는지, 이미 내용이 있는지(`/tmp` 아래 경로도 본다)
 6. 덧층 이미지의 정보를 "바꾼 개발 이미지"와 같은 규칙으로 본다(라벨, `VOLUME`, `SBUILD_` 환경 변수, 로더 변수). 로더 변수를 볼 때 대상의 tmpfs 경로도 쓸 수 있는 곳으로 친다.
 7. 덧층 이미지를 ID로 띄운다. 진입점은 다른 이미지와 같이 `/usr/bin/tini -- /usr/local/bin/sbuild-watch`다. 그 뒤(데이터 폴더, 캐시 볼륨, 마운트 확인, 편집기 설정, 확장 설치, 끝내기)는 기본 이미지와 같다.
 
@@ -569,7 +569,7 @@ UI 확장 로그에는 단계, 이유 코드(예: `probe musl`), tmpfs 개수만
 | `devTargetDockerfileUnreadable` | 빌드 Dockerfile이 없거나 풀리지 않거나 1 MiB를 넘음 |
 | `devTargetBuildFailed` | 환경 이미지 빌드의 실패, 시간 초과, 취소. 터미널에서 `sbuild build`를 실행하면 같은 Dockerfile의 빌드 출력을 볼 수 있다. `sbuild.containerProxy`가 있으면, `sbuild build`는 그 설정을 쓰지 않아 다른 까닭으로 실패할 수 있다고 덧붙인다. 만들었거나 있던 환경 이미지를 Docker에서 확인하지 못하면(`inspect` 실패, 다른 ID) 같은 ID에 "Docker에서 대상 환경 이미지를 확인하지 못해 대상 환경으로 시작하지 않습니다."를 띄운다. 빌드가 실패한 것이 아니라서 `sbuild build`를 가리키지 않는다 |
 | `devTargetOverlayFailed` | 덧층 빌드의 실패, 시간 초과, 확인한 층 위가 아님. 덧층부터의 취소(덧층 확인, 검사, 덧층 사실을 읽는 중). 덧층을 Docker에서 확인하지 못하면(`inspect` 실패, 다른 ID나 언어) "Docker에서 대상 환경 위에 얹은 개발 컨테이너 층을 확인하지 못해 대상 환경으로 시작하지 않습니다."다 |
-| `devTargetUnsupported` | 검사가 멈춤(`/bin/sh` 없음, musl, 오래된 glibc, 없는 도구). 문구에는 고정 설명과 도구 이름만 넣는다 |
+| `devTargetUnsupported` | 검사가 멈춤(`/bin/sh` 없음, musl, 오래된 glibc, 없는 도구). 문구에는 고정 설명과 도구 이름만 넣는다. 검사가 끝까지 돌지 못하면(Docker 오류, 60초 넘김, 읽을 수 없는 결과) 이미지의 잘못인지 알 수 없으므로 같은 ID에 "Docker에서 대상 환경 이미지로 편집기 컨테이너를 띄울 수 있는지 확인하지 못해 대상 환경으로 시작하지 않습니다."를 띄운다 |
 | `devTargetHiddenContent` | 경로에 이미지 내용이 있음. tmpfs가 그것을 가린다 |
 | `devTargetRejected` | 환경 이미지의 `ONBUILD`, 덧층 이미지의 `VOLUME`·`SBUILD_` 환경 변수·로더 변수 |
 | `devTargetMountClash` | 위 "tmpfs"의 겹침, 경로가 이미지 안의 링크를 지남 |

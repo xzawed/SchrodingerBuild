@@ -817,13 +817,22 @@ async function testImage(lang, built) {
 // M13 Task 8: a target's env image under the overlay (design 5.5), and the probe (design 5.6)
 // ---------------------------------------------------------------------------
 
-const DEBIAN = 'debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0';
+// The overlay's own Debian, so the two need one pull.
+const DEBIAN = /^FROM (\S+) AS sbuild-tini$/m.exec(fs.readFileSync(path.join(IMAGES_DIR, 'dev-target', 'Dockerfile'), 'utf8'))[1];
+// A glibc image that also has the musl package, and content below /tmp, where the editor container mounts a tmpfs.
+const GLIBC_AND_MUSL = [
+  `FROM ${DEBIAN}`,
+  'RUN apt-get update && apt-get install -y --no-install-recommends musl && ls /lib/ld-musl-*.so.1',
+  'RUN mkdir /tmp/deps && touch /tmp/deps/x',
+  '',
+].join('\n');
 const TARGET_LANG = 'cpp';
 const readExample = (rel) => fs.readFileSync(path.join(REPO_ROOT, 'examples', ...rel.split('/')), 'utf8');
 // contract: the dev image contract this overlay must keep. probe: the paths on its stdin and the lines it must write.
 const TARGET_SUBJECTS = [
   { scope: 'target:debian', dockerfile: () => `FROM ${DEBIAN}\n`, contract: true, paths: ['/cache/deps', '/etc', '/var/run/x'], expect: ['hidden 1', 'link 2'] },
   { scope: 'target:cpp-example', dockerfile: () => readExample('cpp/build.Dockerfile'), contract: true, paths: ['/cache/deps'], expect: [] },
+  { scope: 'target:glibc-and-musl', dockerfile: () => GLIBC_AND_MUSL, contract: false, paths: ['/tmp/deps', '/tmp/other'], expect: ['hidden 0'] },
   { scope: 'target:alpine', dockerfile: () => readExample('go/build.Dockerfile'), contract: false, paths: ['/cache/gomod'], expect: ['musl', 'missing libstdc++', 'missing bash', 'missing grep'] },
   { scope: 'target:no-shell', dockerfile: () => 'FROM scratch\nLABEL io.sbuild.test=1\n', contract: false, paths: [], expect: 'no-shell' },
 ];
@@ -867,7 +876,7 @@ function buildTargetSubject(subject, i) {
 function runTargetProbe(image, paths) {
   const r = docker(
     [
-      'run', '--rm', '-i', '--network', 'none', '--read-only', '--tmpfs', '/tmp', '--ulimit', 'core=1',
+      'run', '--rm', '-i', '--network', 'none', '--read-only', '--ulimit', 'core=1',
       '--security-opt', `seccomp=${SECCOMP_PROFILE}`, '--user', '0:0', '--entrypoint', '/bin/sh', ...FIXED_EXEC_ENV,
       '--label', TEST_LABEL, image, '-c', PROBE_SCRIPT,
     ],

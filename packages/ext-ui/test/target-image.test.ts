@@ -196,12 +196,14 @@ test('probe args', () => {
   expect(name).toMatch(/^sbuild-probe-01234567-[0-9a-f]{6}$/);
   const args = probeRunArgs({ name, image: ENV_ID, projectId: PROJECT, seccompProfile: SECCOMP });
   expect(args).toEqual([
-    'run', '--rm', '-i', '--network', 'none', '--read-only', '--tmpfs', '/tmp', '--ulimit', 'core=1',
+    'run', '--rm', '-i', '--network', 'none', '--read-only', '--ulimit', 'core=1',
     '--security-opt', `seccomp=${SECCOMP}`, '--user', '0:0', '--entrypoint', '/bin/sh', ...FIXED_EXEC_ENV,
     '--name', name, '--label', 'io.sbuild=1', '--label', `io.sbuild.project=${PROJECT}`, ENV_ID, '-c', PROBE_SCRIPT,
   ]);
   expect(args).not.toContain('-v');
   expect(args).not.toContain('--mount');
+  // A tmpfs would hide what the image has at a path below it.
+  expect(args).not.toContain('--tmpfs');
   expect(() => probeRunArgs({ name, image: 'sbuild-devenv-5b0d1d6e:aaaaaaaaaaaa', projectId: PROJECT, seccompProfile: SECCOMP })).toThrow(TypeError);
   expect(() => probeRunArgs({ name: '--privileged', image: ENV_ID, projectId: PROJECT, seccompProfile: SECCOMP })).toThrow(TypeError);
   expect(() => probeRunArgs({ name, image: ENV_ID, projectId: PROJECT, seccompProfile: 'unconfined' })).toThrow(TypeError);
@@ -209,6 +211,41 @@ test('probe args', () => {
   const written = [...PROBE_SCRIPT.matchAll(/echo "missing ([^"]+)"/g)].map((m) => m[1]);
   const looped = /for t in ([a-z0-9 ]+); do command -v/.exec(PROBE_SCRIPT)![1]!.split(' ');
   expect([written[0], ...looped, ...written.slice(2)]).toEqual([...PROBE_TOOLS]);
+});
+
+// The shell's own loader decides (its maps); a loader file alone only when a static shell maps none. Linux only, for /bin/sh.
+test.skipIf(process.platform !== 'linux')('the probe tells musl from glibc by the loader the shell uses', () => {
+  const lines = PROBE_SCRIPT.split('\n');
+  const libc = lines.slice(0, lines.indexOf('s=0')).join('\n');
+  expect(libc).toContain('/proc/$$/maps');
+  expect(libc).toContain('/lib/ld-musl-*.so.1');
+  const dir = mkdtempSync(join(tmpdir(), 'sbuild-libc-'));
+  try {
+    const probe = (maps: string | undefined, muslFile: boolean) => {
+      rmSync(join(dir, 'maps'), { force: true });
+      rmSync(join(dir, 'ld-musl-x86_64.so.1'), { force: true });
+      if (maps !== undefined) writeFileSync(join(dir, 'maps'), maps);
+      if (muslFile) writeFileSync(join(dir, 'ld-musl-x86_64.so.1'), '');
+      const script = libc.replaceAll('/proc/$$/maps', join(dir, 'maps')).replaceAll('/lib/ld-musl-', `${dir}/ld-musl-`);
+      return spawnSync('/bin/sh', ['-c', script], { encoding: 'utf8', input: 'stdin stays for the paths\n' });
+    };
+    const row = (path: string) => `7236-7237 r--p 00000000 00:67 996788                     ${path}\n`;
+    const heap = '5db6-5db7 rw-p 00000000 00:00 0                          [heap]\n';
+    const musl = heap + row('/bin/busybox') + row('/lib/ld-musl-x86_64.so.1');
+    for (const glibc of ['/usr/lib/x86_64-linux-gnu/libc.so.6', '/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1', '/lib/x86_64-linux-gnu/ld-2.28.so']) {
+      // The musl package's loader file beside glibc's does not make it a musl image.
+      expect(probe(heap + row('/usr/bin/dash') + row(glibc), true).stdout).toMatch(/^glibc \d+\.\d+\n$/);
+    }
+    expect(probe(musl, true).stdout).toBe('musl\n');
+    expect(probe(musl, false).stdout).toBe('musl\n');
+    // Neither loader in the maps, or no maps at all: the file decides.
+    for (const none of [heap + row('/bin/busybox'), undefined]) {
+      expect(probe(none, true)).toMatchObject({ stdout: 'musl\n', stderr: '' });
+      expect(probe(none, false).stdout).toMatch(/^glibc \d+\.\d+\n$/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // The watch finds VS Code's agent host with `grep -lz` (agent host block design 4): without it the image cannot be used.

@@ -188,9 +188,11 @@ WORKDIR /workspace
 **검사 컨테이너:** 덧층 이미지가 편집기 컨테이너가 될 수 있는지 띄우기 전에 본다. 검사의 입력은 덧층 ID와 고른 대상의 `build.caches`·`writable` 경로다. **[구현자 재량]** 같은 입력의 결과를 기억할지(수 초라 매번 돌려도 된다).
 
 - `docker run --rm`으로, 마운트 없음, `--network none`, `--read-only`, `--tmpfs /tmp`, `--ulimit core=1`, `sbuild`의 seccomp 프로필, `--user 0:0`, `--entrypoint /bin/sh`, 고정 `PATH`, 라벨 `io.sbuild=1`·`io.sbuild.project`, 고정 스크립트 하나(`-c`). 경로 목록은 스크립트가 아니라 표준입력으로 준다(경로는 `schrodinger.yml`의 값이라 컨테이너 인자에 넣지 않는다). 출력은 고정 코드 줄과 경로의 순번뿐이고, 그 밖의 줄은 무시한다. 시간 상한 60초 **[구현자 재량]**.
+  - **[2026-12-27 구현]** `--tmpfs /tmp`를 뺐다. 스크립트는 파일을 쓰지 않는데, 이 tmpfs가 이미지의 `/tmp` 아래 내용을 가려 그 아래 경로의 `hidden`을 놓쳤다.
+  - **[2026-12-27 구현]** 검사가 끝까지 돌지 못하면(Docker 오류, 상한, 읽을 수 없는 결과) `devTargetUnsupported`에 "확인하지 못함"(`unverified`) 문구를 쓴다. 이미지가 맞지 않는다고 적지 않는다.
 - `/bin/sh`가 없어 시작하지 못하면 코드 `no-shell`로 본다.
 - 보는 것(목록은 S1로 확정한다):
-  - **libc:** musl 로더(`/lib/ld-musl-*.so.1`)면 `musl`. glibc 로더가 있고 판이 편집기 서버의 하한(VS Code 원격 요구 2.28) 이상이면 통과, 아래면 `glibc-old`. 둘 다 알 수 없으면 `libc-unknown`. `/etc/os-release`로 판단하지 않는다.
+  - **libc:** musl 로더(`/lib/ld-musl-*.so.1`)면 `musl`. glibc 로더가 있고 판이 편집기 서버의 하한(VS Code 원격 요구 2.28) 이상이면 통과, 아래면 `glibc-old`. 둘 다 알 수 없으면 `libc-unknown`. `/etc/os-release`로 판단하지 않는다. **[2026-12-27 구현]** musl인지는 검사를 돌리는 `/bin/sh` 자신이 매핑한 로더(`/proc/$$/maps`)로 정한다. glibc 이미지에도 `musl` 꾸러미의 로더 파일이 있을 수 있기 때문이다. 정적 셸이라 매핑한 로더가 없을 때만 로더 파일로 정한다.
   - **`libstdc++`:** 편집기 서버의 Node가 요구한다. 없으면 `missing:libstdc++`.
   - **`sbuild` 스크립트가 쓰는 도구:** 고정 환경으로 찾는 `ls`, `cat`, `date`, `stat -c %Y`, `grep -E`·`grep -o`, `tr`, `cut`, `rm`, `mkdir`, `touch`, `head`, `timeout`, 소수 `sleep 0.2`(`images/common/sbuild-watch`, `LIVENESS_SCRIPT`, `HOST_FORWARD_CLEANUP_SCRIPT`, `listExtensionsScript`, `machineSettingsScript`, `FIND_VSCODE_SERVER`, 확장 설치의 `timeout`, `bundle-cli.ts:22–23`)와 덧층의 `sbuild-path.sh`가 쓰는 것. 없으면 `missing:<이름>`. 목록은 고정 스크립트에서 뽑아 시험으로 맞춘다 **[구현자 재량: 뽑는 방법]**.
   - **편집기 서버가 요구하는 것:** S1에서 두 편집기가 덧층에 붙을 때 실제로 쓴 것(`tar`, `bash` 등).

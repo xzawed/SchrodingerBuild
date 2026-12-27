@@ -40,9 +40,14 @@ const COMMAND_TOOLS = [
 ];
 
 export const PROBE_SCRIPT = [
-  'musl=0',
-  'for f in /lib/ld-musl-*.so.1; do if [ -e "$f" ]; then musl=1; fi; done',
-  'if [ "$musl" = 1 ]; then echo musl; else',
+  'libc=',
+  'if [ -r /proc/$$/maps ]; then',
+  '  while IFS= read -r m; do',
+  '    case "$m" in */ld-musl-*) libc=musl; break ;; */libc.so.6 | */ld-linux-*.so.* | */ld-[0-9]*.so) libc=glibc; break ;; esac',
+  '  done < /proc/$$/maps',
+  'fi',
+  'if [ -z "$libc" ]; then for f in /lib/ld-musl-*.so.1; do if [ -e "$f" ]; then libc=musl; fi; done; fi',
+  'if [ "$libc" = musl ]; then echo musl; else',
   '  v=',
   '  for f in /lib64/ld-linux-*.so.2 /lib/ld-linux-*.so.* /lib/*-linux-gnu*/ld-linux-*.so.* /usr/lib/*-linux-gnu*/ld-linux-*.so.*; do',
   '    if [ ! -e "$f" ]; then continue; fi',
