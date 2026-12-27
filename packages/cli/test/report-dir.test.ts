@@ -7,8 +7,9 @@ import {
   COMMIT_BUDGET_MS,
   COMMIT_RETRY_DELAY_MS,
   commitReports,
+  makeOutDir,
   PARTIAL_SWEEP_AGE_MS,
-  recheckReportsDir,
+  recheckOutDir,
   resolveOutDir,
   sweepPartialBundles,
   sweepPartials,
@@ -57,18 +58,26 @@ describe('resolveOutDir', () => {
     expect(await readdir(join(root, 'src'))).toEqual(['deep']);
   });
 
-  test('a path in the clone that cannot be followed is refused as one in the clone', async () => {
+  test('a path that cannot be followed is a usage error, and one in the clone is refused as such', async () => {
     const { parent, root } = await clone();
     await writeFile(join(root, 'file'), '');
     await linkFolder(join(root, 'loop'), join(root, 'loop'));
     for (const out of [join(root, 'file', 'child'), join(root, 'loop', 'child')]) {
       expect((await usage(resolveOutDir({ cwd: parent, cloneRoot: root, out }))).message, out).toBe('출력 폴더는 클론 밖이어야 합니다');
     }
-    // Outside the clone the failure stays what it is.
     await linkFolder(join(parent, 'loop'), join(parent, 'loop'));
-    const err = await resolveOutDir({ cwd: parent, cloneRoot: root, out: join('loop', 'child') }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(Error);
-    expect(err).not.toBeInstanceOf(UsageError);
+    expect((await usage(resolveOutDir({ cwd: parent, cloneRoot: root, out: join('loop', 'child') }))).message).toBe('출력 폴더의 경로를 따라갈 수 없습니다');
+  });
+
+  test('makeOutDir makes the folder with its parents, and a file in its place is a usage error', async () => {
+    const { parent } = await clone();
+    await makeOutDir(join(parent, 'a', 'b'));
+    await makeOutDir(join(parent, 'a', 'b'));
+    expect(await readdir(join(parent, 'a'))).toEqual(['b']);
+    await writeFile(join(parent, 'file'), '');
+    for (const path of [join(parent, 'file'), join(parent, 'file', 'below')]) {
+      expect((await usage(makeOutDir(path))).message, path).toBe('출력 폴더를 만들 수 없습니다');
+    }
   });
 
   test('resolveOutDir resolves a folder that does not exist yet without making it', async () => {
@@ -89,26 +98,26 @@ describe('resolveOutDir', () => {
     expect(await resolveOutDir({ cwd: join(root, 'src', 'deep'), cloneRoot: root, out: '' })).toBe(join(parent, 'clone-sbuild-out'));
   });
 
-  test('recheckReportsDir refuses a folder replaced by a link into the clone after the first check', async () => {
+  test('recheckOutDir refuses a folder replaced by a link into the clone after the first check', async () => {
     const { parent, root } = await clone();
     const out = await resolveOutDir({ cwd: parent, cloneRoot: root, out: 'out' });
     await mkdir(out);
-    expect(await recheckReportsDir(out, root)).toBe(out);
+    expect(await recheckOutDir(out, root)).toBe(out);
 
     await rmdir(out);
     await linkFolder(root, out);
 
-    await usage(recheckReportsDir(out, root));
+    await usage(recheckOutDir(out, root));
   });
 
-  test('recheckReportsDir refuses a folder that went away or became a file with a usage error', async () => {
+  test('recheckOutDir refuses a folder that went away or became a file with a usage error', async () => {
     const { parent, root } = await clone();
     const out = await resolveOutDir({ cwd: parent, cloneRoot: root, out: 'out' });
 
-    expect((await usage(recheckReportsDir(out, root))).message).toBe('출력 폴더가 없거나 폴더가 아닙니다');
+    expect((await usage(recheckOutDir(out, root))).message).toBe('출력 폴더가 없거나 폴더가 아닙니다');
 
     await writeFile(out, 'not a folder');
-    expect((await usage(recheckReportsDir(out, root))).message).toBe('출력 폴더가 없거나 폴더가 아닙니다');
+    expect((await usage(recheckOutDir(out, root))).message).toBe('출력 폴더가 없거나 폴더가 아닙니다');
   });
 });
 

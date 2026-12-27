@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
-import { constants, type Stats } from 'node:fs';
-import { chmod, lstat, mkdir, open, readdir, type FileHandle } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { chmod, mkdir, open, readdir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { normalizeRelPath } from '@sbuild/crypto';
 import { compileGlob } from '@sbuild/targets/glob';
 import { HelperError } from './errors.js';
 import { removeTreeNoFollow } from './remove.js';
+import { startFolder } from './start-folder.js';
 import type { SourceRecord } from './tree.js';
 
 /** A report to export: its path relative to the target's `dir`, and its bytes. */
@@ -40,33 +41,6 @@ interface Chosen extends Entry {
 }
 
 const byRel = (a: { rel: string }, b: { rel: string }) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
-
-function isMissing(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
-}
-
-/**
- * `/work/src/<dir>`, reached from `work` one segment at a time with lstat, so a test that replaced
- * `src`, `dir` or a parent with a symlink cannot send the walk into the helper's own folders.
- * `undefined` when the test never made the folder.
- */
-async function startFolder(work: string, dir: string): Promise<string | undefined> {
-  let at = work;
-  for (const segment of ['src', ...(dir === '' ? [] : dir.split('/'))]) {
-    at = join(at, segment);
-    let st: Stats;
-    try {
-      st = await lstat(at);
-    } catch (err) {
-      if (isMissing(err)) return undefined;
-      throw err;
-    }
-    if (st.isSymbolicLink()) throw new HelperError('NOT_REGULAR');
-    if (!st.isDirectory()) return undefined;
-  }
-  return at;
-}
 
 /** Every entry under `root` that is not a folder. Symlinks are listed, never followed. */
 async function listTree(root: string, signal: AbortSignal | undefined): Promise<Entry[]> {
