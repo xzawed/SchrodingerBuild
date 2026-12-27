@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, resolve } from 'node:path';
+import { dirname, posix, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { nodeTestFiles } from './run-node-tests.mjs';
@@ -87,9 +87,20 @@ test('the version rules run on pull requests and on the master push', () => {
 
 const CONTRACT = '.github/workflows/image-contract.yml';
 
+/** A script and the files it loads when it starts: its relative imports, and what they read beside themselves. */
+function loadedBy(file, found = new Set()) {
+  if (found.has(file)) return found;
+  found.add(file);
+  if (!file.endsWith('.mjs')) return found;
+  const text = readFileSync(resolve(ROOT, file), 'utf8');
+  for (const [, rel] of text.matchAll(/(?:from |new URL\()'(\.\.?\/[^']+)'/g)) loadedBy(posix.join(posix.dirname(file), rel), found);
+  return found;
+}
+
 test('the image contract runs by hand, and when what it measures changes', () => {
   const wf = parse(readFileSync(resolve(ROOT, CONTRACT), 'utf8'));
-  // The images, the run arguments and the probe, the seccomp profile, the two examples the targets are built from.
+  // The images, the run arguments and the probe, the seccomp profile, the language list, the two examples the
+  // targets are built from.
   const paths = [
     'images/**',
     'packages/ext-ui/src/container.ts',
@@ -98,6 +109,8 @@ test('the image contract runs by hand, and when what it measures changes', () =>
     'packages/ext-ui/src/target-start.ts',
     'scripts/lib/seccomp*',
     'scripts/lib/seccomp/**',
+    'scripts/lib/languages.mjs',
+    'packages/ext-protocol/src/languages.json',
     'examples/cpp/build.Dockerfile',
     'examples/go/build.Dockerfile',
     CONTRACT,
@@ -105,6 +118,13 @@ test('the image contract runs by hand, and when what it measures changes', () =>
   assert.deepEqual(wf.on, { push: { branches: ['master'], paths }, pull_request: { paths }, workflow_dispatch: null });
   // A renamed file would leave the job never started, not failed.
   for (const path of paths) assert.ok(existsSync(resolve(ROOT, path.replace(/(\/\*\*|\*)$/, (end) => (end === '*' ? '.mjs' : '')))), path);
+  // Without one of its files the script fails at once, and a change to that file alone would not show it.
+  const starts = (file) =>
+    paths.some((path) => {
+      if (path.endsWith('/**')) return file.startsWith(path.slice(0, -2));
+      return path.endsWith('*') ? posix.dirname(file) === posix.dirname(path) && file.startsWith(path.slice(0, -1)) : file === path;
+    });
+  assert.deepEqual([...loadedBy('images/test-images.mjs')].filter((file) => !starts(file)), []);
   assert.deepEqual(wf.concurrency, ci.concurrency);
 });
 

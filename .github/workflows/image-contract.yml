@@ -15,6 +15,8 @@ on:
       - packages/ext-ui/src/target-start.ts
       - scripts/lib/seccomp*
       - scripts/lib/seccomp/**
+      - scripts/lib/languages.mjs
+      - packages/ext-protocol/src/languages.json
       - examples/cpp/build.Dockerfile
       - examples/go/build.Dockerfile
       - .github/workflows/image-contract.yml
@@ -28,6 +30,8 @@ on:
       - packages/ext-ui/src/target-start.ts
       - scripts/lib/seccomp*
       - scripts/lib/seccomp/**
+      - scripts/lib/languages.mjs
+      - packages/ext-protocol/src/languages.json
       - examples/cpp/build.Dockerfile
       - examples/go/build.Dockerfile
       - .github/workflows/image-contract.yml
