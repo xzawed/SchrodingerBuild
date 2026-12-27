@@ -81,6 +81,15 @@ test('text typed on top of the merged text is the work of the user, not unsaved 
   expect(await showsMerged(typedAtSecondLook(doc({})))).toBe('shown');
   expect(await showsMerged(typedAtSecondLook(doc({ active: false, waits: 1 })))).toBe('shown');
 
+  // Typed during the wait after a revert that loaded the merged text: looked at before that wait.
+  const reverted = doc({});
+  reverted.fake.changed.mockImplementation(async () => {
+    reverted.state.text = 'resolved\n';
+    reverted.state.dirty = true;
+  });
+  expect(await showsMerged(reverted.fake)).toBe('shown');
+  expect(reverted.fake.changed).not.toHaveBeenCalled();
+
   // Typed on top of the old text during the wait: still told.
   const old = doc({ active: false });
   old.fake.changed.mockImplementation(async () => {
