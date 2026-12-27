@@ -84,11 +84,19 @@ test('a batch that cannot be sent does not stop the next one', () => {
   expect(w.sent).toEqual([['a'], ['b']]);
 });
 
-test('nothing is sent after dispose, neither the batch that waits nor a late event', () => {
+test('the batch that waits is not sent after dispose', () => {
   const w = start();
   w.event('a');
   w.dispose();
   expect(w.closed()).toBe(true);
+  vi.advanceTimersByTime(10 * BATCH_MS);
+  expect(w.sent).toEqual([]);
+});
+
+// Nothing waits here, so the late event starts a batch of its own.
+test('an event that comes after dispose is not sent', () => {
+  const w = start();
+  w.dispose();
   w.event('b');
   vi.advanceTimersByTime(10 * BATCH_MS);
   expect(w.sent).toEqual([]);
