@@ -19,6 +19,7 @@ import {
   type ReadObjectsResult,
   type StageResult,
   type UnstageResult,
+  noticeText,
 } from '@sbuild/ext-protocol';
 import { SyncEngine } from '@sbuild/sync';
 import * as vscode from 'vscode';
@@ -54,11 +55,11 @@ declare const __SBUILD_DEV__: boolean;
 let controller: WorkspaceController | undefined;
 
 function warn(message: string): void {
-  void vscode.window.showWarningMessage(message);
+  void vscode.window.showWarningMessage(noticeText(message));
 }
 
 function inform(message: string): void {
-  void vscode.window.showInformationMessage(message);
+  void vscode.window.showInformationMessage(noticeText(message));
 }
 
 /**
