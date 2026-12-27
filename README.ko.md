@@ -296,6 +296,15 @@ npm install -g packages/cli/dist/sbuild-cli-<버전>.tgz
 
 GitHub 릴리스를 게시하면 같은 두 파일 `sbuild-ui.vsix`와 `sbuild-cli-<버전>.tgz`가 그 릴리스에 올라갑니다. 릴리스가 생긴 뒤에는 두 파일을 받아, 받은 파일로 위의 두 설치 명령을 실행해도 됩니다.
 
+받은 파일은 [GitHub CLI](https://cli.github.com/)(2.68 이상, 로그인한 상태)로 확인합니다. `<태그>`는 그 릴리스의 태그입니다.
+
+```sh
+gh attestation verify sbuild-ui.vsix --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-vsix.yml --source-ref refs/tags/<태그>
+gh attestation verify sbuild-cli-<버전>.tgz --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-cli.yml --source-ref refs/tags/<태그>
+```
+
+성공하면 이 저장소의 릴리스 워크플로가 그 태그의 커밋으로 바로 그 파일을 만든 것입니다. 소스나 의존성에 결함이 없다는 뜻은 아니며, 저장소 자체에 해로운 변경이 들어가지 않았다는 뜻도 아닙니다. v0.2.11까지의 릴리스에는 이 출처 증명(attestation)이 없어 명령이 실패합니다.
+
 설치가 끝나면 보호된 저장소의 클론을 열고 다음 순서로 진행합니다.
 
 1. 명령 팔레트에서 **`SchrodingerBuild: 편집 시작`** 명령을 실행합니다. 처음 실행하면 서버 주소를 묻습니다. 비어 있는 새 저장소라면 먼저 **`SchrodingerBuild: 보호된 프로젝트에 연결`** 명령으로 서버 주소와 프로젝트 ID를 입력합니다. Cursor는 작업 공간 신뢰가 기본으로 꺼져 있어, 폴더에 든 작업과 설정이 폴더를 열 때 묻지 않고 적용될 수 있습니다. 확장이 신뢰를 켤지 물어보며, 보호된 클론은 신뢰하지 않아도 편집할 수 있습니다. 다만 신뢰하지 않은 클론에서는 로컬 창의 소스 제어가 꺼집니다([에디터 확장 사용법](docs/extension.md)).

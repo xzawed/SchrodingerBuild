@@ -8,9 +8,11 @@ import { sbuildSeccompJson } from './lib/seccomp.mjs';
 
 const PROFILE = 'extension/resources/seccomp.json';
 const NOTICES = 'extension/THIRD_PARTY_NOTICES.md';
+const LICENSE = 'extension/LICENSE.txt';
+const TERMS = 'Apache License\nVersion 2.0\n';
 const WORKSPACE = 'extension/resources/sbuild-workspace.vsix';
 const DOCKERFILE = 'extension/resources/images/dev-go/Dockerfile';
-const EXPECTED = { workspaceVersion: '0.3.45', files: [DOCKERFILE] };
+const EXPECTED = { workspaceVersion: '0.3.45', license: TERMS, files: [DOCKERFILE] };
 
 /** A minimal zip: deflated entries, sizes in both headers, then the central directory and its end record. */
 function zip(entries) {
@@ -53,8 +55,9 @@ function zip(entries) {
   return Buffer.concat([...locals, directory, end]);
 }
 
-/** A workspace extension VSIX with this version in its manifest. */
-const workspaceVsix = (version) => zip([['extension/package.json', JSON.stringify({ name: 'sbuild-workspace', version })], ['extension/dist/extension.cjs', '']]);
+/** A workspace extension VSIX with this version in its manifest and this license. */
+const workspaceVsix = (version, license = TERMS) =>
+  zip([['extension/package.json', JSON.stringify({ name: 'sbuild-workspace', version })], ['extension/dist/extension.cjs', ''], ...(license === null ? [] : [[LICENSE, license]])]);
 
 /** Everything a packaged VSIX must carry, with some entries replaced; `undefined` leaves one out. */
 function vsix(change = {}) {
@@ -62,6 +65,7 @@ function vsix(change = {}) {
     'extension/package.json': '{}',
     [PROFILE]: sbuildSeccompJson(),
     [NOTICES]: '# Third-party notices\n',
+    [LICENSE]: TERMS,
     [WORKSPACE]: workspaceVsix('0.3.45'),
     [DOCKERFILE]: 'FROM x\n',
     ...change,
@@ -92,6 +96,15 @@ test('a VSIX without the third-party notices fails', () => {
   assert.match(reason(vsix({ [NOTICES]: undefined })), /THIRD_PARTY_NOTICES\.md is missing/);
 });
 
+test('a VSIX without the license of the repository, in it or in the workspace extension, fails', () => {
+  assert.match(reason(vsix({ [LICENSE]: undefined })), /^extension\/LICENSE\.txt is missing/);
+  assert.match(reason(vsix({ [LICENSE]: 'MIT License\n' })), /^extension\/LICENSE\.txt differs/);
+  assert.match(reason(vsix({ [WORKSPACE]: workspaceVsix('0.3.45', null) })), /sbuild-workspace\.vsix: extension\/LICENSE\.txt is missing/);
+  assert.match(reason(vsix({ [WORKSPACE]: workspaceVsix('0.3.45', 'MIT License\n') })), /sbuild-workspace\.vsix: extension\/LICENSE\.txt differs/);
+  // A Windows checkout packages the file with its line endings.
+  assert.deepEqual(checkVsix(vsix({ [LICENSE]: TERMS.replaceAll('\n', '\r\n') }), EXPECTED), { ok: true });
+});
+
 test('a VSIX that carries the C# extension fails', () => {
   // Its terms do not let us hand it out (C# download design 1).
   assert.match(reason(vsix({ 'extension/resources/csharp-linux-x64.vsix': 'x' })), /csharp-linux-x64\.vsix must not be in it/);
@@ -117,7 +130,8 @@ test('a VSIX without a file of an image folder fails', () => {
 });
 
 test('the expected resources are the bundled VSIX files and every file of every image folder', () => {
-  const { workspaceVersion, files } = expectedResources();
+  const { workspaceVersion, license, files } = expectedResources();
+  assert.match(license, /Apache License\s+Version 2\.0/);
   assert.equal(workspaceVersion, JSON.parse(readFileSync(new URL('../packages/ext-workspace/package.json', import.meta.url), 'utf8')).version);
   assert.ok(files.includes('extension/resources/rust-analyzer-linux-x64.vsix'));
   assert.ok(!files.includes('extension/resources/csharp-linux-x64.vsix'));

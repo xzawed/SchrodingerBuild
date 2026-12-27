@@ -79,7 +79,7 @@ test('the test job checks the packaged VSIX, always', () => {
 test('the version rules run on pull requests and on the master push', () => {
   const steps = ci.jobs.test.steps.filter((step) => step.run?.startsWith('node scripts/check-ws-bump.mjs '));
   assert.deepEqual(steps, [
-    { if: "github.event_name == 'pull_request'", run: 'node scripts/check-ws-bump.mjs origin/${{ github.base_ref }}' },
+    { if: "github.event_name == 'pull_request'", run: 'node scripts/check-ws-bump.mjs "origin/$GITHUB_BASE_REF"' },
     { if: "github.event_name == 'push' && github.ref == 'refs/heads/master'", run: 'node scripts/check-ws-bump.mjs HEAD^1' },
   ]);
 });

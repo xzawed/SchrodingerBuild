@@ -35,16 +35,16 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: corepack enable
       - run: corepack pnpm install --frozen-lockfile
       # sbuild-guard (M3-A): Go only here, so the root build stays Go-free.
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: packages/cli/guard/go.mod
           cache: false
@@ -63,7 +63,7 @@ jobs:
       # Every *.test.mjs file of the repository; pnpm test runs the packages' Vitest suites only.
       - run: node scripts/run-node-tests.mjs
       - if: github.event_name == 'pull_request'
-        run: node scripts/check-ws-bump.mjs origin/${{ github.base_ref }}
+        run: node scripts/check-ws-bump.mjs "origin/$GITHUB_BASE_REF"
       - if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         run: node scripts/check-ws-bump.mjs HEAD^1
 
@@ -71,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: docker build -f docker/server.Dockerfile -t sbuild-server:check .
 
   # sbuild build and run against the runner's real Docker (M3-A Task 9).
@@ -79,13 +79,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: corepack enable
       - run: corepack pnpm install --frozen-lockfile
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: packages/cli/guard/go.mod
           cache: false
@@ -101,8 +101,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: node scripts/test-linux.mjs
@@ -113,8 +113,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: corepack enable
