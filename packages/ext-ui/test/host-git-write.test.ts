@@ -653,7 +653,7 @@ test.each([
   ['commit.cleanup', 'verbatim'],
   ['i18n.commitEncoding', 'cp949'],
 ])(
-  'the host setting %s=%s changes no message and no encoding of a commit',
+  'the host setting %s=%s changes no message that was sent, nor its encoding',
   async (key, value) => {
     const repo = await newRepo();
     const path = await diverge(repo);
@@ -669,7 +669,7 @@ test.each([
       expect(await stagePaths(ctx, [path])).toEqual({ ok: true });
       expect(await commitIndex(ctx, message, noEdit)).toMatchObject({ ok: true });
       const [header, body] = head();
-      expect(header).not.toMatch(/^encoding /m);
+      if (!noEdit) expect(header).not.toMatch(/^encoding /m);
       return body;
     };
     // The user's own config, as `git config --global` writes it.
@@ -682,6 +682,33 @@ test.each([
     // git's own merge message, without the lines that name the conflicts.
     expect(gitStatus(repo, ['merge', '-q', 'other'])).toBe(1);
     expect(await commit('three', '', true)).toBe("Merge branch 'other'\n");
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'a merge commit without a message keeps the encoding the host set: its words are from the host',
+  async () => {
+    const repo = await newRepo();
+    const path = await diverge(repo);
+    const ctx = await open(repo);
+    // '한글' in cp949, which is not UTF-8: the user's name in the global config, and the message file of the merge.
+    const words = Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]);
+    git(repo, ['config', '--unset', 'user.name']);
+    await writeFile(globalConfig, Buffer.concat([Buffer.from('[i18n]\n\tcommitEncoding = cp949\n[user]\n\tname = '), words, Buffer.from('\n')]));
+    const file = join(await tempDir('sbuild-write-message-'), 'message');
+    await writeFile(file, words);
+    expect(gitStatus(repo, ['merge', '-q', '-F', file, 'other'])).toBe(1);
+
+    await put(repo, 'f.txt', 'merged');
+    expect(await stagePaths(ctx, [path])).toEqual({ ok: true });
+    expect(await commitIndex(ctx, '', true)).toMatchObject({ ok: true });
+    // Byte for byte as the host wrote them (latin1 maps every byte to one character), under the name of their encoding.
+    const object = gitBytes(repo, ['cat-file', 'commit', 'HEAD']).toString('latin1');
+    const end = object.indexOf('\n\n');
+    expect(object.slice(end + 2)).toBe(`${words.toString('latin1')}\n`);
+    expect(object.slice(0, end)).toContain(`\nauthor ${words.toString('latin1')} <`);
+    expect(object.slice(0, end)).toMatch(/^encoding cp949$/m);
   },
   GIT_TIMEOUT_MS,
 );
