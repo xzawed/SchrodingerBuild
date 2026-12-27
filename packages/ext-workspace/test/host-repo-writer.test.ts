@@ -39,6 +39,25 @@ const cipher = (text: string) => encryptFile({ key: DEK, projectId: PROJECT, dek
 const nonceOf = (data: Buffer) => parseHeader(data).nonce.toString('hex');
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Like the real host (repo-apply.ts, RENAME_RETRY_MS), the fake one tries a rename again: Windows refuses to replace a
+ * file while the writer under test is reading it.
+ */
+const hostFs: typeof nodeFs = {
+  ...nodeFs,
+  async rename(from, to) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await nodeFs.rename(from, to);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code ?? '';
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(code) || attempt >= 20) throw err;
+        await sleep(10);
+      }
+    }
+  },
+};
+
 interface Host {
   /** Every call's arguments, as sent. */
   calls: RepoApplyArgs[];
@@ -57,7 +76,7 @@ interface Host {
  * and applies nothing; `hang` never answers.
  */
 function fakeHost(outbox: string, repo: string): Host & { call(args: RepoApplyArgs): Promise<HostAnswer> } {
-  const writer = directRepoWriter(nodeFs, repo);
+  const writer = directRepoWriter(hostFs, repo);
   const host: Host & { call(args: RepoApplyArgs): Promise<HostAnswer> } = {
     calls: [],
     staged: [],

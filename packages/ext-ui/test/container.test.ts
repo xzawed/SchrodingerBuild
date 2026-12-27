@@ -380,7 +380,7 @@ test.runIf(process.platform === 'win32')('resolveDataDirsApart refuses a clone r
     const data = join(base, 'outbox');
     await mkdir(join(data, 'proj'), { recursive: true });
     const unc = `\\\\localhost\\${base[0]!.toLowerCase()}$${join(data, 'proj').slice(2)}`;
-    if (!(await stat(unc).then(() => true, () => false))) ctx.skip();
+    if (!(await stat(unc).then(() => true, () => false))) ctx.skip('the administrative share of this drive is not reachable through localhost');
     await expect(resolveDataDirsApart({ repoPath: unc, dataDirs: [data] })).rejects.toBeInstanceOf(DataDirOverlapError);
     await mkdir(join(base, 'drafts'));
     await expect(resolveDataDirsApart({ repoPath: unc, dataDirs: [join(base, 'drafts')] })).resolves.toBeUndefined();
