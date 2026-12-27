@@ -1,0 +1,102 @@
+import { expect, test, vi } from 'vitest';
+import { MERGE_VIEW_WAITS_MS, type MergedDocument, mergeViewNotice, showsMerged } from '../src/merge-view.js';
+
+const DISK = '<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n';
+const OLD = 'a\n';
+
+/** An open document over a merged file; `reads`: how many reverts or waits it takes the editor to have the disk's text. */
+function doc(o: { text?: string; disk?: string; dirty?: boolean; active?: boolean; reverts?: number; waits?: number }) {
+  const state = { text: 'text' in o ? o.text : OLD, disk: 'disk' in o ? o.disk : DISK, dirty: o.dirty ?? false, active: o.active ?? true };
+  let reverts = 0;
+  let waits = 0;
+  const load = () => {
+    state.text = state.disk;
+  };
+  const fake = {
+    text: () => state.text,
+    dirty: () => state.dirty,
+    active: () => state.active,
+    disk: vi.fn(async () => state.disk),
+    revert: vi.fn(async () => {
+      if (++reverts === (o.reverts ?? 1)) load();
+    }),
+    wait: vi.fn(async (_ms: number) => {
+      if (++waits === o.waits) load();
+    }),
+  } satisfies MergedDocument;
+  return { fake, state };
+}
+
+test('an editor that has the merged text already is left alone', async () => {
+  for (const text of [DISK, DISK.replaceAll('\n', '\r\n')]) {
+    const { fake } = doc({ text });
+    expect(await showsMerged(fake)).toBe('shown');
+    expect(fake.revert).not.toHaveBeenCalled();
+    expect(fake.wait).not.toHaveBeenCalled();
+  }
+  // The editor leaves a BOM out and gives mixed line ends as one.
+  const { fake } = doc({ text: 'a\nb\nc\n', disk: '\ufeffa\r\nb\nc\r\n' });
+  expect(await showsMerged(fake)).toBe('shown');
+  expect(fake.revert).not.toHaveBeenCalled();
+});
+
+test('a clean editor with the text from before the merge reads the disk again', async () => {
+  const { fake, state } = doc({});
+  expect(await showsMerged(fake)).toBe('shown');
+  expect(fake.revert).toHaveBeenCalledTimes(1);
+  expect(state.text).toBe(DISK);
+});
+
+test('unsaved text is never thrown away: the user is told', async () => {
+  const { fake, state } = doc({ dirty: true });
+  expect(await showsMerged(fake)).toBe('unsaved');
+  expect(fake.revert).not.toHaveBeenCalled();
+  expect(state.text).toBe(OLD);
+
+  // Typed while the disk was read: seen after the read, right before the revert.
+  const typed = doc({});
+  typed.fake.disk.mockImplementationOnce(async () => {
+    typed.state.text = `${OLD}typed`;
+    typed.state.dirty = true;
+    return DISK;
+  });
+  expect(await showsMerged(typed.fake)).toBe('unsaved');
+  expect(typed.fake.revert).not.toHaveBeenCalled();
+});
+
+test('the revert goes to the active editor only; another one is waited for', async () => {
+  // The revert command takes whatever editor is active.
+  const { fake } = doc({ active: false, waits: 1 });
+  expect(await showsMerged(fake)).toBe('shown');
+  expect(fake.revert).not.toHaveBeenCalled();
+  expect(fake.wait).toHaveBeenCalledTimes(1);
+});
+
+test('an editor that keeps the old text is told, after a bounded wait', async () => {
+  for (const active of [true, false]) {
+    const { fake } = doc({ active, reverts: 99 });
+    expect(await showsMerged(fake)).toBe('old-text');
+    expect(fake.wait.mock.calls.map(([ms]) => ms)).toEqual(MERGE_VIEW_WAITS_MS);
+    expect(fake.revert.mock.calls.length).toBe(active ? MERGE_VIEW_WAITS_MS.length : 0);
+  }
+  expect(MERGE_VIEW_WAITS_MS.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(2_000);
+  // A revert the editor refuses is no more than one that changed nothing.
+  const { fake } = doc({ waits: 2 });
+  fake.revert.mockRejectedValue(new Error('x'));
+  expect(await showsMerged(fake)).toBe('shown');
+});
+
+test('a file that is not open, or not readable, has nothing to say', async () => {
+  for (const o of [{ text: undefined }, { disk: undefined }]) {
+    const { fake } = doc(o);
+    expect(await showsMerged(fake)).toBe('shown');
+    expect(fake.revert).not.toHaveBeenCalled();
+  }
+});
+
+test('each outcome has its own line, and none when the merge shows', () => {
+  expect(mergeViewNotice('shown', 'src/a.ts')).toBeUndefined();
+  const lines = [mergeViewNotice('unsaved', 'src/a.ts'), mergeViewNotice('old-text', 'src/a.ts')];
+  for (const line of lines) expect(line).toMatch(/^SchrodingerBuild: src\/a\.ts.*[가-힣]/);
+  expect(new Set(lines).size).toBe(2);
+});
