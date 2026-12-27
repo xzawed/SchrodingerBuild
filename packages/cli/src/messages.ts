@@ -10,7 +10,7 @@ import { RepoError } from './repo.js';
 import { UnnamedFileError } from './unnamed-file.js';
 
 // What the CLI says on screen (design 5.10): fixed text, counts, codes, the paths and target names the
-// user gave, the bundle path, and when and from which commit a bundle was made (bundle-info.ts).
+// user gave, the bundle path, the server's address, and when and from which commit a bundle was made (bundle-info.ts).
 // Never a source file name, a config value, a key, a token or an email.
 // Errors are rendered from their codes, never from their messages (AGENTS.md).
 
@@ -67,6 +67,11 @@ const IMAGE: Record<ImageError['code'], string> = {
 };
 
 const ENDS: Record<EndReason, string> = { revoked: '폐기', expired: '만료', unreachable: '서버 연락 두절' };
+
+/** Where the login or the credential goes: `ServerClient.baseUrl`, whose host is the one of the request, in ASCII. */
+export function serverLine(baseUrl: string): string {
+  return `서버: ${baseUrl}`;
+}
 
 /** `sbuild test`'s committed reports folder: the path the user gave or the default, and counts. */
 export function reportsSaved(dir: string, files: number, bytes: number): string {
