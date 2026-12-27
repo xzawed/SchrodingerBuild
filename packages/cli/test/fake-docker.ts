@@ -71,6 +71,10 @@ export class FakeDocker implements DockerPort {
   readonly removedVolumes: string[] = [];
   readonly images = new Map<string, string>();
   readonly envBuilds: string[] = [];
+  /** The volumes the next environment image declares, by its own Dockerfile or its base. */
+  envVolumes: string[] = [];
+  /** `Config` of every image by ID, as `docker image inspect` gives it. */
+  readonly imageConfigs = new Map<string, Record<string, unknown>>();
   readonly stdinEnded: string[] = [];
   /** Every chunk the CLI wrote to a helper's stdin. */
   readonly helperInput: Buffer[] = [];
@@ -125,8 +129,14 @@ export class FakeDocker implements DockerPort {
       return ok();
     }
     if (args[0] === 'image' && args[1] === 'inspect') {
-      const id = this.images.get(args.at(-1)!);
-      return id === undefined ? { code: 1, stdout: '', stderr: 'no such image' } : ok(`${id}\n`);
+      // docker takes a tag or an ID. For an image it does not have it prints an empty line and fails.
+      const ref = args.at(-1)!;
+      const id = this.images.get(ref) ?? (this.imageConfigs.has(ref) ? ref : undefined);
+      if (id === undefined) return { code: 1, stdout: '\n', stderr: `Error response from daemon: No such image: ${ref}\n` };
+      const format = valueOf(args, '--format');
+      if (format === '{{.Id}}') return ok(`${id}\n`);
+      if (format === '{{json .Config}}') return ok(`${JSON.stringify(this.imageConfigs.get(id))}\n`);
+      throw new Error(`fake docker: unexpected inspect ${args.join(' ')}`);
     }
     if (args[0] === 'build') {
       const tag = valueOf(args, '-t')!;
@@ -134,7 +144,15 @@ export class FakeDocker implements DockerPort {
       if (tag.startsWith('sbuild-env-')) this.envBuilds.push(String(input));
       await this.envBuildGate;
       if (this.envBuildCode !== 0) return { code: this.envBuildCode, stdout: '', stderr: '' };
-      this.images.set(tag, `sha256:${(++this.#n).toString(16).padStart(64, '0')}`);
+      const id = `sha256:${(++this.#n).toString(16).padStart(64, '0')}`;
+      this.images.set(tag, id);
+      this.imageConfigs.set(id, {
+        Env: ['PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'],
+        Cmd: ['/bin/sh'],
+        WorkingDir: '/',
+        // Docker leaves the key out when the image declares none (29.10).
+        ...(this.envVolumes.length === 0 ? {} : { Volumes: Object.fromEntries(this.envVolumes.map((path) => [path, {}])) }),
+      });
       return ok();
     }
     if (args[0] === 'container' && args[1] === 'inspect') {
