@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import {
   type CommitRefusal,
@@ -9,7 +11,7 @@ import {
   stagedDigest,
   stagedRowsOf,
 } from '@sbuild/ext-protocol';
-import type { FileKind, GitContext } from '../src/host-git.js';
+import { type FileKind, type GitContext, READ_DEADLINE_MS, WRITE_DEADLINE_MS } from '../src/host-git.js';
 import {
   GIT_MAX_WAIT_MS,
   GIT_QUIET_MS,
@@ -17,9 +19,11 @@ import {
   GitLoop,
   type GitLoopDeps,
   MAX_QUEUED_READS,
+  STILL_RUNNING_NOTICE,
   type WriteNotice,
   acceptGroups,
   commitNotice,
+  pathRefusalNotice,
   resolvedNotice,
   stageNotice,
 } from '../src/git-loop.js';
@@ -37,12 +41,13 @@ const CTX: GitContext = {
 };
 
 const id = (c: string): string => c.repeat(40);
-// Encrypted-looking repository paths; the log test searches for each of them.
-const A = 'mfrggzdfmztwq/conflictaaaa';
-const B = 'mfrggzdfmztwq/conflictbbbb';
-const C = 'conflictcccc';
-const D = 'changeddddd';
-const E = 'untrackedeeee';
+// Paths in the form of encrypted names; the log test searches for each of them.
+const named = (word: string): string => word.padEnd(28, 'a');
+const A = `${named('folder')}/${named('conflicta')}`;
+const B = `${named('folder')}/${named('conflictb')}`;
+const C = named('conflictc');
+const D = named('changed');
+const E = named('untracked');
 const ALL_PATHS = [A, B, C, D, E];
 
 /** Conflicts A (UU), B (UU), C (AA); D changed; E untracked. */
@@ -712,10 +717,36 @@ test('markResolved refuses paths that are not conflicts in the last state withou
   h.loop.start();
   await settle();
   // D is changed, E untracked, the third is in no state at all.
-  const result = await h.loop.markResolved({ paths: [D, E, 'nosuchpath', B] });
+  const result = await h.loop.markResolved({ paths: [D, E, named('nosuchpath'), B] });
   expect(h.stillUnmergedCalls).toEqual([[B]]);
   expect(h.addPathsCalls).toEqual([[B]]);
   expect(result).toEqual({ ok: true, resolved: 1, failed: 0, refused: 3 });
+  h.loop.dispose();
+});
+
+test('markResolved refuses and counts paths that are not encrypted, also one that is a conflict', async () => {
+  const plain = 'plain.txt';
+  const h = harness({
+    readState: async (_ctx, seq) => {
+      const state = conflictState(seq);
+      if (state.available) state.entries.push({ kind: 'unmerged', path: plain, code: 'UU', base: id('a'), ours: id('b'), theirs: id('c') });
+      return state;
+    },
+  });
+  h.loop.start();
+  await settle();
+  // The call goes on without them.
+  expect(await h.loop.markResolved({ paths: [plain, A, '../x', '.git/config', plain] })).toEqual({ ok: true, resolved: 1, failed: 0, refused: 3 });
+  expect(h.stillUnmergedCalls).toEqual([[A]]);
+  expect(h.addPathsCalls).toEqual([[A]]);
+  // None of them left: no git, and still told.
+  expect(await h.loop.markResolved({ paths: [plain] })).toEqual({ ok: true, resolved: 0, failed: 0, refused: 1 });
+  expect(h.stillUnmergedCalls).toHaveLength(1);
+  expect(h.notices).toEqual([
+    { resolved: 1, failed: 0, refused: 3 },
+    { resolved: 0, failed: 0, refused: 1 },
+  ]);
+  expect(h.logs.join('\n')).not.toContain(plain);
   h.loop.dispose();
 });
 
@@ -764,7 +795,7 @@ test('markResolved rejects malformed arguments without asking git or notifying',
   h.loop.start();
   await settle();
   const many = Array.from({ length: MAX_MARK_RESOLVED + 1 }, (_, k) => `p${k}`);
-  for (const raw of [{ paths: many }, { paths: [] }, { paths: ['../x'] }, { paths: ['.git/config'] }, { paths: [A, 3] }, null]) {
+  for (const raw of [{ paths: many }, { paths: [] }, { paths: A }, { paths: [A, 3] }, null]) {
     expect(await h.loop.markResolved(raw)).toEqual({ ok: false, reason: 'bad-args' });
   }
   expect(h.stillUnmergedCalls).toHaveLength(0);
@@ -1225,7 +1256,7 @@ test('write log lines carry counts and codes only', async () => {
   expect(lines).toContain('git commit: ok files=4 detached=false');
   const allowed = [
     /^git (?:stage|unstage): done=\d+ failed=\d+ refused=\d+$/,
-    /^git (?:stage|unstage): (?:no-session|bad-args|busy|operation|failed)$/,
+    /^git (?:stage|unstage): (?:no-session|bad-args|busy|operation|still-running|failed)$/,
     /^git (?:stage|unstage|commit): failed: \w+$/,
     /^git commit: ok files=\d+ detached=(?:true|false)$/,
     /^git commit: [a-z-]+$/,
@@ -1236,4 +1267,207 @@ test('write log lines carry counts and codes only', async () => {
     for (const path of WRITE_PATHS) expect(line).not.toContain(path);
     expect(line).not.toContain(id('c'));
   }
+});
+
+// ---- one deadline for each command ----
+
+test('the container waits longer for an answer than the host takes to give one', () => {
+  const source = (file: string): string => readFileSync(join(__dirname, '..', '..', 'ext-workspace', 'src', file), 'utf8');
+  const constant = (file: string, name: string): number => {
+    const found = new RegExp(`export const ${name} = ([\\d_]+);`).exec(source(file));
+    if (found === null) throw new Error(`${name} is not in ${file}`);
+    return Number(found[1].replaceAll('_', ''));
+  };
+  const readWait = constant('git-model.ts', 'GIT_HOST_TIMEOUT_MS');
+  const writeWait = constant('git-write.ts', 'GIT_WRITE_TIMEOUT_MS');
+  expect([READ_DEADLINE_MS, readWait]).toEqual([25_000, 30_000]);
+  expect([WRITE_DEADLINE_MS, writeWait]).toEqual([120_000, 150_000]);
+  // Room for the answer itself: up to eight objects in base64, or a state read between two timers.
+  expect(readWait - READ_DEADLINE_MS).toBeGreaterThanOrEqual(5_000);
+  expect(writeWait - WRITE_DEADLINE_MS).toBeGreaterThanOrEqual(5_000);
+
+  // Which wait each command gets: the write wait for every index write, the default (`hostCall`) for the others.
+  const wiring = source('extension.ts');
+  const longWaits = [...wiring.matchAll(/UI_GIT(?:_HISTORY)?\.(\w+), args\), GIT_WRITE_TIMEOUT_MS\)/g)].map((m) => m[1]).sort();
+  expect(longWaits).toEqual(['commit', 'markResolved', 'stage', 'unstage']);
+  const defaultWaits = [...wiring.matchAll(/hostCall\(\(\) => vscode\.commands\.executeCommand<\w+>\(UI_GIT(?:_HISTORY)?\.(\w+)(?:, args)?\)\)/g)].map((m) => m[1]);
+  expect([...new Set(defaultWaits)].sort()).toEqual(['changes', 'compare', 'log', 'readObjects', 'refs']);
+  // No call of a command goes by with a third kind of wait.
+  expect(longWaits.length + defaultWaits.length).toBe([...wiring.matchAll(/hostCall\(\(\) =>/g)].length);
+  expect(source('git-model.ts')).toContain('timeoutMs: number = GIT_HOST_TIMEOUT_MS,');
+});
+
+test('every git call of a command gets the deadline of its arrival, the wait for the slot included', async () => {
+  const seen: Array<[string, number | undefined]> = [];
+  const blobs = blockingBlobs();
+  const note = <T>(name: string, value: T) => async (ctx: GitContext): Promise<T> => {
+    seen.push([name, ctx.deadline]);
+    return value;
+  };
+  const h = await writeHarness({
+    readBlobs: (ctx, ids) => {
+      seen.push(['readBlobs', ctx.deadline]);
+      return blobs.readBlobs(ctx, ids);
+    },
+    stillUnmerged: note('stillUnmerged', new Set([P7])),
+    addPaths: note('addPaths', { ok: true }),
+    hasHead: note('hasHead', true),
+    stagePaths: note('stagePaths', { ok: true }),
+    unstagePaths: note('unstagePaths', { ok: true }),
+    commitIdentity: note('commitIdentity', true),
+    signingOn: note('signingOn', false),
+    readIndexChanges: note('readIndexChanges', { conflicts: false, hidden: 0, rows: ROWS }),
+    commitIndex: note('commitIndex', { ok: true, commit: id('c'), detached: false } as const),
+  });
+  const start = Date.now();
+  const first = h.loop.readObjects({ ids: [id('1')] });
+  await vi.advanceTimersByTimeAsync(1_000);
+  // Waits its turn: its time runs from now, not from when the slot is free.
+  const second = h.loop.withGit(note('history', 'done'));
+  await vi.advanceTimersByTimeAsync(4_000);
+  blobs.gates[0].resolve();
+  expect((await first).ok).toBe(true);
+  expect(await second).toBe('done');
+  expect(seen).toEqual([
+    ['readBlobs', start + READ_DEADLINE_MS],
+    ['history', start + 1_000 + READ_DEADLINE_MS],
+  ]);
+
+  const deadlines = async (run: () => Promise<unknown>): Promise<string[]> => {
+    seen.length = 0;
+    const until = Date.now() + WRITE_DEADLINE_MS;
+    await run();
+    expect(new Set(seen.map(([, deadline]) => deadline))).toEqual(new Set([until]));
+    await vi.advanceTimersByTimeAsync(5_000);
+    return seen.map(([name]) => name);
+  };
+  expect(await deadlines(() => h.loop.markResolved({ paths: [P7] }))).toEqual(['stillUnmerged', 'addPaths']);
+  expect(await deadlines(() => h.loop.stage({ groups: [[P2]] }))).toEqual(['stagePaths']);
+  expect(await deadlines(() => h.loop.unstage({ groups: [[P1]] }))).toEqual(['hasHead', 'unstagePaths']);
+  expect(await deadlines(() => h.loop.commit({ message: MESSAGE, digest: DIGEST }))).toEqual([
+    'commitIdentity',
+    'signingOn',
+    'hasHead',
+    'readIndexChanges',
+    'commitIndex',
+  ]);
+  h.loop.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('a call whose turn does not come by its deadline leaves the queue and never reaches git', async () => {
+  const blobs = blockingBlobs();
+  const h = harness({ readBlobs: blobs.readBlobs });
+  h.loop.start();
+  await settle();
+  const ran: string[] = [];
+  const running = watchResult(h.loop.readObjects({ ids: [id('1')] }));
+  await vi.advanceTimersByTimeAsync(1_000);
+  const object = watchResult(h.loop.readObjects({ ids: [id('2')] }));
+  const history = watchResult(h.loop.withGit(async () => ran.push('early')));
+  await vi.advanceTimersByTimeAsync(1_000);
+  const later = watchResult(h.loop.withGit(async () => ran.push('later')));
+  await vi.advanceTimersByTimeAsync(READ_DEADLINE_MS - 1_001);
+  expect([object.value, history.value]).toEqual([undefined, undefined]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(object.value).toEqual({ ok: false, reason: 'failed' });
+  expect(history.value).toBe('busy');
+  // The slot goes to the call that still has time, past the two that left.
+  blobs.gates[0].resolve();
+  await settle();
+  expect(running.value?.ok).toBe(true);
+  expect(later.value).toBe(1);
+  expect(ran).toEqual(['later']);
+  expect(h.readBlobsCalls).toEqual([[id('1')]]);
+  expect(vi.getTimerCount()).toBe(0);
+  h.loop.dispose();
+});
+
+const STILL_RUNNING = { ok: false, reason: 'still-running' };
+
+/** Each write command on `writeState`, with the dep whose git does not end. */
+const WRITE_COMMANDS = [
+  ['stage', 'stagePaths', (loop: GitLoop) => loop.stage({ groups: [[P2]] })],
+  ['unstage', 'unstagePaths', (loop: GitLoop) => loop.unstage({ groups: [[P1]] })],
+  ['commit', 'commitIndex', (loop: GitLoop) => loop.commit({ message: MESSAGE, digest: DIGEST })],
+  ['markResolved', 'addPaths', (loop: GitLoop) => loop.markResolved({ paths: [P7] })],
+] as const;
+
+test('a write whose git outlives the deadline answers still-running and keeps the write slot until git has exited', async () => {
+  for (const [name, dep, run] of WRITE_COMMANDS) {
+    for (const done of [true, false]) {
+      const git = deferred<boolean>();
+      let writes = 0;
+      const h = await writeHarness({ [dep]: async () => (++writes === 1 ? { running: git.promise } : { ok: false }) });
+      expect(await run(h.loop), name).toEqual(STILL_RUNNING);
+      // Said once, as a result nobody knows yet: neither done nor failed.
+      expect(h.writeNotices, name).toEqual([STILL_RUNNING_NOTICE]);
+      expect(h.notices).toHaveLength(0);
+      expect(h.logs.at(-1)).toBe(`git ${name}: still-running`);
+
+      // Whatever comes meanwhile is busy, for as long as git takes.
+      await vi.advanceTimersByTimeAsync(10 * WRITE_DEADLINE_MS);
+      for (const [other, , again] of WRITE_COMMANDS) expect(await again(h.loop), `${name}, then ${other}`).toEqual({ ok: false, reason: 'busy' });
+      expect(writes).toBe(1);
+
+      const reads = h.reads.length;
+      git.resolve(done);
+      await settle();
+      expect(h.logs.at(-1)).toBe(`git ${name}: ended after the limit: ${done ? 'done' : 'failed'}`);
+      // The state is read again, and the next write goes to git.
+      await vi.advanceTimersByTimeAsync(GIT_QUIET_MS);
+      expect(h.reads.length).toBe(reads + 1);
+      await run(h.loop);
+      expect(writes).toBe(2);
+      h.loop.dispose();
+    }
+  }
+});
+
+test('the still-running notice is fixed text and the only one for that answer', () => {
+  expect(STILL_RUNNING_NOTICE).toEqual({
+    id: 'gitWriteStillRunning',
+    severity: 'warn',
+    text:
+      'SchrodingerBuild: 호스트 git이 제한 시간 안에 끝나지 않아 그대로 두었습니다. 요청한 일이 되었는지는 아직 모릅니다. ' +
+      'git이 끝나면 목록을 다시 읽으니 그때 확인하세요. 그때까지 컨테이너 창의 다른 git 쓰기는 하지 않습니다.',
+  });
+  expect((MESSAGE_IDS as readonly string[]).includes(STILL_RUNNING_NOTICE.id)).toBe(true);
+  expect(pathRefusalNotice('stage', 'still-running')).toBe(STILL_RUNNING_NOTICE);
+  expect(pathRefusalNotice('unstage', 'still-running')).toBe(STILL_RUNNING_NOTICE);
+  expect(commitNotice({ ok: false, reason: 'still-running' }, 0)).toBe(STILL_RUNNING_NOTICE);
+});
+
+test('dispose waits for no git: not for a read, a write, or one left running', async () => {
+  const blobs = blockingBlobs();
+  const hung = deferred<{ ok: boolean }>();
+  const left = deferred<boolean>();
+  let stages = 0;
+  const h = await writeHarness({ readBlobs: blobs.readBlobs, unstagePaths: () => hung.promise, stagePaths: async () => (stages++, { running: left.promise }) });
+  const ended = await writeHarness({ unstagePaths: () => hung.promise });
+  expect(await h.loop.stage({ groups: [[P2]] })).toEqual(STILL_RUNNING);
+  const read = watchResult(h.loop.readObjects({ ids: [id('1')] }));
+  const queued = watchResult(h.loop.withGit(async () => 'ran'));
+  const write = watchResult(ended.loop.unstage({ groups: [[P1]] }));
+  await settle();
+  const logs = [h.logs.length, ended.logs.length];
+
+  // Synchronous: the end of the session goes on in the same turn, with no timer left behind.
+  expect(h.loop.dispose()).toBeUndefined();
+  expect(ended.loop.dispose()).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0);
+  await settle();
+  expect(queued.value).toBe('no-session');
+  expect(read.value).toBeUndefined();
+  expect(write.value).toBeUndefined();
+
+  // The git left running ends later: nothing is read, sent, logged or said for a session that is over.
+  const { length: sent } = h.sendCalls;
+  left.resolve(true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(h.sendCalls).toHaveLength(sent);
+  expect([h.logs.length, ended.logs.length]).toEqual(logs);
+  expect(await h.loop.stage({ groups: [[P2]] })).toEqual({ ok: false, reason: 'no-session' });
+  expect(stages).toBe(1);
+  expect(vi.getTimerCount()).toBe(0);
 });

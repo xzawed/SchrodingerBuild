@@ -30,6 +30,9 @@ export const editorConfigSeenKey = (clonePath: string) => `sbuild.editorConfigSe
 /** The editor start in which the user closed the notice about configuration that could not be read in full. */
 export const editorConfigUnreadKey = (clonePath: string) => `sbuild.editorConfigUnread/${normalizeClonePath(clonePath)}`;
 
+/** `true` once this profile confirmed sending a login of that project to that server (`login.ts`). */
+export const serverConfirmedKey = (projectId: string, origin: string) => `sbuild.serverConfirmed/${projectId}/${origin}`;
+
 /** SecretStorage key of the edit session token. */
 export const editSessionSecretKey = (projectId: string, cloneId: string) => `sbuild.editSession/${projectId}/${cloneId}`;
 

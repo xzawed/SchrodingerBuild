@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { BUNDLE_CHUNK_SIZE, BundleOpener, BundleSealer } from '@sbuild/crypto';
 import { describe, expect, test } from 'vitest';
 import { HelperError } from '../src/helper/errors.js';
-import { encodePayloadHead, PayloadReader, type Manifest, type PayloadEvent } from '../src/helper/payload.js';
+import { encodePayloadHead, MAX_FILES, MAX_MANIFEST_BYTES, PayloadReader, type Manifest, type PayloadEvent } from '../src/helper/payload.js';
 import { IMAGE_ID, PROJECT, RUN } from './helper-fixtures.js';
 
 type Files = Manifest['files'];
@@ -148,14 +148,37 @@ describe('payload', () => {
     expect(() => new PayloadReader().end()).toThrow(HelperError);
   });
 
-  test('a head over 1 MiB, more than 100000 files or an unknown field is refused', () => {
+  test('too many files and too long a list are told apart, and the list has room for the most files', () => {
+    const code = (files: Files): unknown => {
+      try {
+        encodePayloadHead(manifest(files));
+        return 'sealed';
+      } catch (err) {
+        return (err as HelperError).code;
+      }
+    };
+    const named = (count: number, prefix: string): Files => Array.from({ length: count }, (_, i) => ({ path: `${prefix}${i}`, mode: 0o644, size: 1234 }));
+    expect(code(named(MAX_FILES, 'out/f'))).toBe('sealed');
+    expect(code(named(MAX_FILES + 1, 'out/f'))).toBe('TOO_MANY_FILES');
+    expect(code(named(MAX_FILES, 'n'.repeat(30)))).toBe('LIST_TOO_BIG');
+    // Any other broken rule is neither limit.
+    expect(code([{ path: 'a//b', mode: 0o644, size: 0 }])).toBe('MANIFEST_INVALID');
+  });
+
+  test('a bundle that lists more files than are sealed today still opens', () => {
+    const many: Files = Array.from({ length: MAX_FILES + 5_000 }, (_, i) => ({ path: i.toString(36), mode: 0o644, size: 0 }));
+    const head = rawHead(manifest(many));
+    expect(head.length - 4).toBeLessThanOrEqual(MAX_MANIFEST_BYTES);
+
+    const { events } = readAll([head]);
+
+    expect(events.filter((e) => e.kind === 'fileEnd')).toHaveLength(many.length);
+  });
+
+  test('a head over 1 MiB or an unknown field is refused', () => {
     const length = Buffer.alloc(4);
     length.writeUInt32BE(1024 * 1024 + 1, 0);
     expect(() => new PayloadReader().push(length)).toThrow(HelperError);
-    const many: Files = Array.from({ length: 100_001 }, (_, i) => ({ path: `f${i}`, mode: 0o644, size: 0 }));
-    expect(() => encodePayloadHead(manifest(many))).toThrow(HelperError);
-    const fat: Files = Array.from({ length: 30_000 }, (_, i) => ({ path: `${'n'.repeat(30)}${i}`, mode: 0o644, size: 0 }));
-    expect(() => encodePayloadHead(manifest(fat))).toThrow(HelperError);
     for (const json of [
       { ...manifest([{ path: 'x', mode: 0o644, size: 0 }]), extra: 1 },
       manifest([{ path: 'x', mode: 0o644, size: 0, owner: 'root' } as never]),

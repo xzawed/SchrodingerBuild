@@ -8,7 +8,7 @@
  * never go to a log, a return value for the UI extension or the host. Editor and model errors are swallowed here
  * without their message, which can name a plaintext path.
  */
-import { WORKSPACE_ROOT } from '@sbuild/ext-protocol';
+import { WORKSPACE_ROOT, noticeText } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { type GitItem, type GitModel, type ItemGroup, type MergeAction, type ObjectView, type ResolveOutcome, workspaceFilePath } from './git-model.js';
 import type { CommitOutcome, GitWriter, StageOutcome, UnstageOutcome, WriteTarget } from './git-write.js';
@@ -77,13 +77,13 @@ export interface GitScm extends vscode.Disposable {
 const MAX_PROVIDE_ATTEMPTS = 3;
 
 function warn(message: string): void {
-  vscode.window.showWarningMessage(message).then(undefined, () => {});
+  vscode.window.showWarningMessage(noticeText(message)).then(undefined, () => {});
 }
 
 /** A modal question; undefined when dismissed or when the editor refuses to ask. */
 async function ask(message: string, button: string): Promise<string | undefined> {
   try {
-    return await vscode.window.showWarningMessage(message, { modal: true }, button);
+    return await vscode.window.showWarningMessage(noticeText(message), { modal: true }, button);
   } catch {
     return undefined;
   }

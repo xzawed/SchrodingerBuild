@@ -29,6 +29,7 @@ export {
   sealRecord,
 } from './sealed.js';
 export {
+  type ConsumedDraft,
   DraftStore,
   type DraftInput,
   type DraftRestore,
@@ -37,6 +38,7 @@ export {
   MAX_DRAFTS_TOTAL_BYTES,
 } from './drafts.js';
 export {
+  type ContentRecord,
   DEFAULT_VAULT_EXCLUDES,
   DEFAULT_VAULT_MAX_BYTES,
   DEFAULT_VAULT_MAX_FILES,

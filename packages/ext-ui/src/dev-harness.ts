@@ -734,6 +734,8 @@ class Harness {
     const choice = this.answer(id) ?? 'dismiss';
     const label = buttonLabel(id, choice);
     const pressed = label !== undefined && items.includes(label) ? label : undefined;
+    // The product records this answer at once, and the harness has just written its progress: not within that echo.
+    if (id === 'serverConfirm') await holdsFor(unchanged(() => this.stateSnapshot()), STATE_SETTLE);
     void this.log.write({
       type: 'prompt',
       kind: 'message',
@@ -1456,7 +1458,7 @@ class Harness {
   private async repoVersion(rel: string): Promise<Result> {
     this.containerUri('.');
     const record = this.activeRecordHere();
-    const token = record === undefined ? undefined : await this.ctx.tokens.get(record.projectId, record.cloneId);
+    const token = record === undefined ? undefined : await this.ctx.tokens.get(record.projectId, record.cloneId, record.server);
     if (record === undefined || token === undefined) return { ok: false, error: 'NoSession' };
     const keys = await new ServerClient(record.server).currentKeys(token);
     const activeVersion = keys.dek.version;
@@ -1591,7 +1593,7 @@ class Harness {
     }
     if (values.includes('session')) {
       const record = this.activeRecordHere();
-      const token = record === undefined ? undefined : await this.ctx.tokens.get(record.projectId, record.cloneId);
+      const token = record === undefined ? undefined : await this.ctx.tokens.get(record.projectId, record.cloneId, record.server);
       if (record === undefined || token === undefined) {
         wipeNeedles(needles);
         return { error: 'NoSession' };
@@ -2142,12 +2144,13 @@ class Harness {
     try {
       if (this.window === 'container') {
         const record = this.activeRecordHere();
-        if (record !== undefined) tokenPresent = (await this.ctx.tokens.get(record.projectId, record.cloneId)) !== undefined;
+        if (record !== undefined) tokenPresent = (await this.ctx.tokens.get(record.projectId, record.cloneId, record.server)) !== undefined;
       } else {
         const root = localRoot();
         const config = root === undefined ? undefined : await readSbuildConfig(root);
         if (config?.projectId !== undefined && config.cloneId !== undefined) {
-          tokenPresent = (await this.ctx.tokens.get(config.projectId, config.cloneId)) !== undefined;
+          // Any stored value counts: after an end that deletes the token nothing may be left.
+          tokenPresent = (await this.ctx.tokens.read(config.projectId, config.cloneId, undefined)) !== undefined;
         }
       }
     } catch {

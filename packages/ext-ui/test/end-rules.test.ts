@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLONE_SCAN_START_TIMEOUT_MS,
   END_CLEANUP_BUDGET_MS,
@@ -6,8 +6,11 @@ import {
   reopenDecision,
   dropsSessionRecord,
   endStateWrites,
+  tokenAtEnd,
   END_CLOSE_TIMEOUT_MS,
   END_DRAFTS_TIMEOUT_MS,
+  END_GONE_RETRY_MS,
+  END_GONE_TIMEOUT_MS,
   END_HOST_CLEANUP_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
   END_REPO_APPLY_WAIT_MS,
@@ -16,6 +19,7 @@ import {
   END_TOKEN_TIMEOUT_MS,
   UntitledSeen,
   WS_STOP_TIMEOUT_MS,
+  confirmedGone,
   untitledAction,
   writesDrafts,
 } from '../src/end-rules.js';
@@ -23,8 +27,26 @@ import { END_REASONS } from '../src/notices.js';
 import { BUTTONS, MESSAGE_IDS } from '../src/prompt-ids.js';
 import { activeKey, cloneTrustKey, installAttemptsKey, noticeKey, type CloneTrust } from '../src/state-keys.js';
 
+describe('tokenAtEnd', () => {
+  it('says for every end reason what happens to the server session and the stored token', () => {
+    expect(Object.fromEntries(END_REASONS.map((reason) => [reason, tokenAtEnd(reason)]))).toEqual({
+      stopped: 'revoke',
+      expired: 'delete',
+      revoked: 'delete',
+      unreachable: 'keep',
+      container_gone: 'keep',
+      workspace_lost: 'keep',
+      port_exposed: 'keep',
+      host_forwarding: 'keep',
+      forwarding_unchecked: 'keep',
+    });
+  });
+});
+
 describe('cleanup time limits', () => {
-  it('fit in 30 s with the container removal and the token running side by side', () => {
+  it('fit in 30 s with the container removal, its two questions and the token running side by side', () => {
+    // The removal, then whether the container is gone: asked once, and once more after a wait.
+    const removal = END_REMOVE_TIMEOUT_MS + END_GONE_TIMEOUT_MS + END_GONE_RETRY_MS + END_GONE_TIMEOUT_MS;
     expect(END_CLEANUP_BUDGET_MS).toBe(30_000);
     expect(END_CLEANUP_BUDGET_MS).toBeLessThanOrEqual(30_000);
     expect(END_CLEANUP_BUDGET_MS).toBe(
@@ -33,9 +55,9 @@ describe('cleanup time limits', () => {
         WS_STOP_TIMEOUT_MS +
         END_REPO_APPLY_WAIT_MS +
         END_CLOSE_TIMEOUT_MS +
-        Math.max(END_REMOVE_TIMEOUT_MS, END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS),
+        Math.max(removal, END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS),
     );
-    expect(END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS).toBeLessThanOrEqual(END_REMOVE_TIMEOUT_MS);
+    expect(END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS).toBeLessThanOrEqual(removal);
   });
 
   it('the cleanup budget includes the repo apply wait; the host cleanup is outside it like the clone scan', () => {
@@ -44,6 +66,51 @@ describe('cleanup time limits', () => {
     // Design 5.8: it runs once the container is confirmed gone, when the plaintext is gone too (like the clone scan).
     expect(END_HOST_CLEANUP_TIMEOUT_MS).toBe(5_000);
     expect(END_CLEANUP_BUDGET_MS).toBe(28_000 + END_REPO_APPLY_WAIT_MS);
+  });
+});
+
+describe('confirmedGone', () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** The verdict for these answers in order, how often and when it asked, and the limit each question got. */
+  async function ask(removalMs: number, ...answers: Array<boolean | undefined | Error>): Promise<{ gone: boolean; askedAt: number[]; limits: number[] }> {
+    vi.useFakeTimers();
+    const from = performance.now();
+    const askedAt: number[] = [];
+    const limits: number[] = [];
+    const pending = confirmedGone(from - removalMs, async (limitMs) => {
+      askedAt.push(performance.now() - from);
+      limits.push(limitMs);
+      const answer = answers[askedAt.length - 1];
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    return { gone: await pending, askedAt, limits };
+  }
+  const verdict = async (...answers: Array<boolean | undefined | Error>) => {
+    const { gone, askedAt } = await ask(END_REMOVE_TIMEOUT_MS, ...answers);
+    return { gone, askedAt };
+  };
+
+  it('takes the first yes, and otherwise asks once more after the wait', async () => {
+    expect(await verdict(true)).toEqual({ gone: true, askedAt: [0] });
+    expect(await verdict(false, true)).toEqual({ gone: true, askedAt: [0, END_GONE_RETRY_MS] });
+    expect(await verdict(undefined, true)).toEqual({ gone: true, askedAt: [0, END_GONE_RETRY_MS] });
+    expect(END_GONE_RETRY_MS).toBe(1_000);
+  });
+
+  it('gives the questions what a quick removal left of its limit, and never less than their own', async () => {
+    // The first keeps the wait and the second question free. The answers here take no time, so the second gets more.
+    expect((await ask(END_REMOVE_TIMEOUT_MS, false, false)).limits).toEqual([2_000, 4_000]);
+    expect((await ask(9_500, false, false)).limits).toEqual([2_000, 2_000]);
+    expect((await ask(700, false, false)).limits).toEqual([6_300, 8_300]);
+  });
+
+  it('is not gone without a yes: no answer from Docker is none', async () => {
+    for (const second of [false, undefined, new Error('x')]) {
+      expect(await verdict(new Error('x'), second)).toEqual({ gone: false, askedAt: [0, END_GONE_RETRY_MS] });
+    }
   });
 });
 

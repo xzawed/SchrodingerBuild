@@ -439,6 +439,22 @@ test('host answers are read field by field; anything else is failed', async () =
   expect(GIT_WRITE_TIMEOUT_MS).toBe(150_000);
 });
 
+test('a host write that still runs is passed on as such, and the host is the one to say it', async () => {
+  const s = setup();
+  s.model.apply(state(1, [modified('a.txt', oid(1)), stagedMod('s.txt', oid(2), oid(3))]));
+  await s.model.settled();
+  const reply = { ok: false, reason: 'still-running' } as const;
+  s.host.stage.mockResolvedValueOnce(reply);
+  expect(await s.writer.stage([t('a.txt', 'changes')], saveAll)).toEqual({ error: 'still-running' });
+  s.host.unstage.mockResolvedValueOnce(reply);
+  expect(await s.writer.unstage([t('s.txt', 'staged')])).toEqual({ error: 'still-running' });
+  s.host.commit.mockResolvedValueOnce(reply);
+  expect(await s.writer.commit('msg')).toEqual({ result: 'still-running' });
+  expect(s.notices).toEqual([]);
+  // This side is free again; whether the host is, is the host's answer.
+  expect(await s.writer.stage([t('a.txt', 'changes')], saveAll)).toMatchObject({ staged: 1 });
+});
+
 test('a settle that throws counts the path as failed and names nothing', async () => {
   const s = setup();
   s.model.apply(state(1, [modified('a.txt', oid(1)), modified('b.txt', oid(2))]));

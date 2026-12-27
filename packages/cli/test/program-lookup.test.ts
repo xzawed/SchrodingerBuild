@@ -99,12 +99,12 @@ test('a .git folder that is no repository does not narrow what counts as the clo
 describe('without git or docker on PATH', () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  test('the git calls fail as they do for any git failure', async () => {
+  test('the git calls say that there is no git, not that the folder is no clone', async () => {
     const clone = await newClone();
     vi.stubEnv('PATH', await tempDir());
 
-    await expect(findClone(clone)).rejects.toMatchObject({ name: 'RepoError', code: 'NOT_A_CLONE' });
-    await expect(cloneHead(clone)).rejects.toMatchObject({ name: 'RepoError', code: 'GIT_FAILED' });
+    await expect(findClone(clone)).rejects.toMatchObject({ name: 'RepoError', code: 'GIT_MISSING' });
+    await expect(cloneHead(clone)).rejects.toMatchObject({ name: 'RepoError', code: 'GIT_MISSING' });
   });
 
   test('docker is unavailable, and a spawned client has streams that ended', async () => {
