@@ -78,4 +78,10 @@ test('the limit is counted from when it was made', () => {
   expect(late()).toBe(false);
   at++;
   expect(late()).toBe(true);
+  // A caller's own limit.
+  const sooner = lineDiffLimit(() => at, 10);
+  at += 10;
+  expect(sooner()).toBe(false);
+  at++;
+  expect(sooner()).toBe(true);
 });

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
 import {
   type BlameOwner,
+  BUFFER_DIFF_MAX_MS,
   BlameWalk,
   LINE_DIFF_MAX_MS,
   MAX_MERGE_BYTES,
@@ -204,10 +205,20 @@ test('a step past its time leaves the walk where it was, for the caller to stop'
   expect(owners[1]).toEqual({ kind: 'boundary', reason: 'too-large' });
 });
 
-test('mapBuffer says when the comparison ran out of time', () => {
+test('mapBuffer says when the comparison ran out of time, which is less than a walk has', () => {
   const head = few(1, 5_000);
+  const buffer = few(2, 5_000);
   const owners = head.map(() => commitOwner('c1'));
-  expect(mapBuffer(head, owners, few(2, 5_000), spent())).toBe('too-slow');
+  /** `ms` have passed at every look after the first. */
+  const after = (ms: number) => {
+    let looks = 0;
+    return () => (looks++ === 0 ? 0 : ms);
+  };
+  // It repeats at every pause of the typing, and holds the extension host each time.
+  expect(BUFFER_DIFF_MAX_MS).toBe(500);
+  expect(mapBuffer(head, owners, buffer, after(BUFFER_DIFF_MAX_MS))).toHaveLength(5_000);
+  expect(mapBuffer(head, owners, buffer, after(BUFFER_DIFF_MAX_MS + 1))).toBe('too-slow');
+  expect(unchangedMapWithin(head, buffer, after(BUFFER_DIFF_MAX_MS + 1))).toHaveLength(5_000);
 });
 
 // ---- properties (design 5.6 "맞음의 기준")

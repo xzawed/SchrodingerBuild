@@ -376,7 +376,8 @@ export function sharedLoad<K, T>(pending: Map<K, Promise<T>>, key: K, start: () 
 /**
  * The editor buffer's owners: all uncommitted for a new file, all one boundary when HEAD's version does not read or the
  * buffer is not compared. `slow`: the comparison ran out of time. Given back in `opts`, it keeps later edits of that
- * buffer from comparing again, so the extension host is held up once and not at every pause of the typing.
+ * buffer from comparing again. One that ends in time runs again at every pause of the typing and holds the extension
+ * host up for as long each time, so its limit is lower than a walk's (`BUFFER_DIFF_MAX_MS`).
  */
 export function bufferOwners(
   result: Pick<BlameResult, 'noFile' | 'whole' | 'owners' | 'lines'>,

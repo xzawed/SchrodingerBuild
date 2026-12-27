@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { type CommitInfo, HISTORY_BOUNDARY_REASONS, WS } from '@sbuild/ext-protocol';
-import { type BlameOwner, LINE_DIFF_MAX_MS } from '@sbuild/sync';
+import { type BlameOwner, BUFFER_DIFF_MAX_MS } from '@sbuild/sync';
 import { GitDocTable, REOPEN_TEXT, docParts, viewText } from '../src/git-scm-rules.js';
 import type { HistoryChanges, HistoryError, HistoryFile } from '../src/history-model.js';
 import {
@@ -286,7 +286,7 @@ test('a buffer past the caps or the time of a comparison is all one boundary, an
   const few = (from: number) => Array.from({ length: 5_000 }, (_, k) => `value ${(k * k + from * k) % 7}\n`);
   const head = { noFile: false, owners: few(1).map(() => owned(C1)), lines: few(1) };
   let looks = 0;
-  const late = () => (looks++ === 0 ? 0 : LINE_DIFF_MAX_MS + 1);
+  const late = () => (looks++ === 0 ? 0 : BUFFER_DIFF_MAX_MS + 1);
   const all = few(3).map(() => boundary('too-large'));
   expect(bufferOwners(head, few(3), { now: late })).toEqual({ owners: all, slow: true });
   expect(looks).toBe(2);

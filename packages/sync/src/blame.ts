@@ -2,14 +2,14 @@
  * Line comparison and the blame walk (M9 design 5.6). Pure: no I/O, no keys. The workspace extension reads the
  * versions, decrypts them and calls `step` once per version, yielding between versions; one comparison runs
  * synchronously and is bounded by the merge caps (`MAX_MERGE_BYTES`, `MAX_MERGE_LINES`) and in time
- * (`LINE_DIFF_MAX_MS`).
+ * (`LINE_DIFF_MAX_MS`; the editor's buffer, `BUFFER_DIFF_MAX_MS`).
  *
  * Versions compare as bytes, line end included: an added or removed final newline changes that line, and `\r` is part
  * of the line (as git does). Only `mapBuffer` leaves the line ends and a leading BOM out, since the editor changes
  * both on its own. The line diff is node-diff3's (`line-diff.ts`); where a change can be split more than one way it may
  * choose other lines than git's xdiff (design L12). Tests pin the properties instead (design 5.6 "맞음의 기준").
  */
-import { type Clock, lineDiffLimit, matchLines } from './line-diff.js';
+import { BUFFER_DIFF_MAX_MS, type Clock, lineDiffLimit, matchLines } from './line-diff.js';
 import { MAX_MERGE_BYTES, MAX_MERGE_LINES, isMergeableText, splitLines } from './merge3.js';
 
 /** Why the walk stopped before a line's commit was proven. The same members as ext-protocol's `HISTORY_BOUNDARY_REASONS`. */
@@ -141,8 +141,8 @@ function shownLines(lines: readonly string[]): string[] {
  * The owners of an editor buffer from the owners of its HEAD version: a line the buffer keeps unchanged keeps its
  * owner (so lines below an inserted one keep theirs), a line it added or changed is `uncommitted`. The editor gives
  * the whole buffer one line end and leaves a BOM out, so neither makes a line a changed one, nor does an added or
- * removed final newline. `too-large`: the buffer is past the merge caps. `too-slow`: the comparison ran out of time,
- * and would again for this text.
+ * removed final newline. `too-large`: the buffer is past the merge caps. `too-slow`: the comparison did not end within
+ * `BUFFER_DIFF_MAX_MS`, and would not for this text later either.
  */
 export function mapBuffer(
   headLines: readonly string[],
@@ -155,7 +155,7 @@ export function mapBuffer(
   let bytes = 0;
   for (const line of shown) bytes += Buffer.byteLength(line, 'utf8');
   if (bytes > MAX_MERGE_BYTES) return 'too-large';
-  const map = unchangedMap(shownLines(headLines), shown, now);
+  const map = matchLines(shownLines(headLines), shown, lineDiffLimit(now, BUFFER_DIFF_MAX_MS));
   if (map === undefined) return 'too-slow';
   return Array.from(map, (from) => (from >= 0 ? headOwners[from] : { kind: 'uncommitted' as const }));
 }

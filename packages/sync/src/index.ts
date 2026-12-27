@@ -80,7 +80,7 @@ export {
   isMergeableText,
   merge3,
 } from './merge3.js';
-export { type Clock, LINE_DIFF_MAX_MS } from './line-diff.js';
+export { BUFFER_DIFF_MAX_MS, type Clock, LINE_DIFF_MAX_MS } from './line-diff.js';
 export { type BlameBoundaryReason, type BlameOwner, BlameWalk, blameLines, mapBuffer, unchangedMap } from './blame.js';
 export {
   type ChunkTable,

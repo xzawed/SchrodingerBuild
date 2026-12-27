@@ -16,6 +16,8 @@ export type Clock = () => number;
 
 /** The time one comparison may take; a merge has it once for its two comparisons. */
 export const LINE_DIFF_MAX_MS = 2_000;
+/** The same for an editor buffer: it is compared again at every pause of the typing. */
+export const BUFFER_DIFF_MAX_MS = 500;
 /** Steps of the loop between two looks at the clock: a few milliseconds. */
 export const CLOCK_STEPS = 16_384;
 
@@ -28,9 +30,9 @@ interface Match {
   before: Match | undefined;
 }
 
-/** True once `LINE_DIFF_MAX_MS` have passed since this call. */
-export function lineDiffLimit(now: Clock = () => performance.now()): () => boolean {
-  const until = now() + LINE_DIFF_MAX_MS;
+/** True once `maxMs` have passed since this call. */
+export function lineDiffLimit(now: Clock = () => performance.now(), maxMs = LINE_DIFF_MAX_MS): () => boolean {
+  const until = now() + maxMs;
   return () => now() > until;
 }
 
