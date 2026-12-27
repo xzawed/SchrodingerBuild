@@ -384,6 +384,8 @@ async function launch(o) {
     localAppData: process.env.LOCALAPPDATA ?? fail('no LOCALAPPDATA'),
     temp: tmpdir(),
     editorKind: meta.editor,
+    // B3 searches the extensions volume this launch mounts.
+    extVolume: o['ext-volume'] ?? `sbuild-${meta.editor}-ext`,
     scanImage: SCAN_IMAGE,
     // B11: files the planted fsmonitor hook and folder-open task would create on the host (forward slashes for sh and cmd).
     markerGit: join(WORK, 'b11-git-marker').replaceAll('\\', '/'),
