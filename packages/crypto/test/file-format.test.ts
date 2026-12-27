@@ -118,7 +118,7 @@ test('an older ciphertext of the path and one sealed later under an older key ve
   const both = new Map([[1, oldKey], [2, newKey]]);
   expect([before, current, later].map((data) => open(data, both))).toEqual(['before', 'current', 'later, old key']);
 
-  // Destroying the version on the server is what ends it.
+  // A client that asks the server has only what the server still gives out: destroying the version ends it there.
   const newOnly = new Map([[2, newKey]]);
   expect(open(current, newOnly)).toBe('current');
   for (const data of [before, later]) expectDecryptionError(() => open(data, newOnly), 'UNKNOWN_KEY');
