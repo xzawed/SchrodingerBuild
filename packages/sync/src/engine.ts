@@ -208,6 +208,19 @@ const MUTATING_METHODS = ['writeFile', 'rename', 'unlink', 'mkdir', 'rmdir'] as 
 /** Unwinds the current job once the engine is disposed or its keys are gone. */
 class Stopped extends Error {}
 
+/** The tracked files; `onHeld` hears of every content the repo now holds. */
+class TrackedFiles extends Map<string, Entry> {
+  constructor(private readonly onHeld: (plainRel: string, plainHash: string) => void) {
+    super();
+  }
+
+  override set(plainRel: string, entry: Entry): this {
+    super.set(plainRel, entry);
+    this.onHeld(plainRel, entry.plainHash);
+    return this;
+  }
+}
+
 /** A repo write the writer answered `failed` (or could not confirm): retryable, so `retry` runs the path again. */
 const repoWriteFailed = () => Object.assign(new Error('the repo write did not complete'), { code: 'EAGAIN' });
 
@@ -275,7 +288,9 @@ export class SyncEngine {
   private readonly batchItems: BatchItem[] = [];
   private batchBytes = 0;
 
-  private readonly state = new Map<string, Entry>();
+  private readonly state = new TrackedFiles((plainRel, plainHash) => this.noteHeld(plainRel, plainHash));
+  /** What `contentRecord` was asked about, and whether the repo or the vault has held it then or since. */
+  private readonly asked = new Map<string, boolean>();
   /**
    * Conflict copies, synced regardless of ignore rules. A moved folder has its record: below it only what was synced
    * before stays synced regardless, and the rules judge the rest, at its old path too (`isIgnored`).
@@ -410,6 +425,7 @@ export class SyncEngine {
       check: () => this.check(),
       requireKey: (key) => this.requireKey(key),
       belongs: (plainRel) => this.belongsInVault(plainRel),
+      held: (plainRel, plainHash) => this.noteHeld(plainRel, plainHash),
     });
   }
 
@@ -505,15 +521,28 @@ export class SyncEngine {
 
   /**
    * Whether the content with `plainHash` (sha256 hex) at `plainRel` outlives the workspace. `recorded`: the repo or
-   * the vault holds it for that path. `never`: neither takes such a file (an ignored one while the vault is off, or that
-   * it excludes or has no room for; a temp name of the engine; a name that cannot be encrypted). `unrecorded`: not yet,
-   * its write failed, or the file has other content by now. Does not wait for the queue, so it is safe in runExclusive.
+   * the vault holds it for that path, or has since this was first asked: the file may have been edited again by now.
+   * `never`: neither takes such a file (an ignored one while the vault is off, or that it excludes or has no room for;
+   * a temp name of the engine; a name that cannot be encrypted). `unrecorded`: not yet, its write failed, or the file has
+   * other content. Does not wait for the queue, so it is safe in runExclusive.
    */
   async contentRecord(plainRel: string, plainHash: string): Promise<ContentRecord> {
-    if (this.state.get(plainRel)?.plainHash === plainHash) return 'recorded';
+    const asked = `${plainRel}\0${plainHash}`;
+    if (this.state.get(plainRel)?.plainHash === plainHash) this.asked.set(asked, true);
+    if (this.asked.get(asked) === true) return 'recorded';
     if (neverSynced(plainRel)) return 'never';
-    if (await this.belongsInVault(plainRel)) return this.vault?.contentRecord(plainRel, plainHash) ?? 'never';
-    return this.encryptRel(plainRel, false) === undefined ? 'never' : 'unrecorded';
+    const answer = (await this.belongsInVault(plainRel))
+      ? (this.vault?.contentRecord(plainRel, plainHash) ?? 'never')
+      : this.encryptRel(plainRel, false) === undefined
+        ? 'never'
+        : 'unrecorded';
+    if (answer !== 'never') this.asked.set(asked, answer === 'recorded');
+    return answer;
+  }
+
+  private noteHeld(plainRel: string, plainHash: string): void {
+    const asked = `${plainRel}\0${plainHash}`;
+    if (this.asked.has(asked)) this.asked.set(asked, true);
   }
 
   /** Paths not vaulted this session, summed over the reasons. */

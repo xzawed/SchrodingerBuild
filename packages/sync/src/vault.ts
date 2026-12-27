@@ -99,6 +99,8 @@ export interface VaultHost {
   requireKey(key: Buffer): void;
   /** Whether a regular file at `plainRel` belongs in the vault: ignored, untracked, not a conflict copy. */
   belongs(plainRel: string): Promise<boolean>;
+  /** The vault now holds the content with this sha256 (hex) for `plainRel`. */
+  held(plainRel: string, plainHash: string): void;
 }
 
 interface VaultEntry {
@@ -472,6 +474,7 @@ export class IgnoredVault {
   private setEntry(rel: string, entry: VaultEntry): void {
     this.totalBytes += entry.size - (this.index.get(rel)?.size ?? 0);
     this.index.set(rel, entry);
+    this.host.held(rel, entry.hash);
   }
 
   private skip(reason: VaultSkipReason, rel: string): void {

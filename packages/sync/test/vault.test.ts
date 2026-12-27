@@ -1286,8 +1286,23 @@ test('contentRecord: recorded while the repo or the vault holds that content of 
     expect(await engine.contentRecord(rel, hashOf('two'))).toBe('unrecorded');
     await engine.fullRescan();
     expect(await engine.contentRecord(rel, hashOf('two'))).toBe('recorded');
-    expect(await engine.contentRecord(rel, hashOf('one'))).toBe('unrecorded');
     expect(await engine.runExclusive(() => engine.contentRecord(rel, hashOf('two')))).toBe('recorded');
+    // Another content that was never there.
+    expect(await engine.contentRecord(rel, hashOf('three'))).toBe('unrecorded');
+  }
+});
+
+test('contentRecord: a content that was asked about stays recorded once it was held, whatever the file has by then', async () => {
+  const { t, engine } = await vaulted({ gitignore: '.env\n' });
+  for (const rel of ['a.txt', '.env']) {
+    await touch(engine, t, rel, 'before');
+    expect(await engine.contentRecord(rel, hashOf('one'))).toBe('unrecorded');
+    await touch(engine, t, rel, 'one');
+    await touch(engine, t, rel, 'two');
+    expect(await engine.contentRecord(rel, hashOf('one'))).toBe('recorded');
+    // Not asked about while the file had it, and never another path's.
+    expect(await engine.contentRecord(rel, hashOf('before'))).toBe('unrecorded');
+    expect(await engine.contentRecord(`x${rel}`, hashOf('one'))).toBe('unrecorded');
   }
 });
 

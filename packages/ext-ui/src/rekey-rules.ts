@@ -27,6 +27,23 @@ export function rekeyRenewMs(expiresInSec: number): number {
   return Math.max(REKEY_RENEW_MIN_MS, Math.min(REKEY_RENEW_MAX_MS, Math.floor((expiresInSec * 1000) / 3)));
 }
 
+/**
+ * Calls `renew` every `everyMs`, one at a time, until `stop`. `stop` resolves once a call in flight has settled, so
+ * none reaches the server after the completion or the release and takes the lease again. `renew` must not reject.
+ */
+export function keepRenewing(everyMs: number, renew: () => Promise<void>): { stop(): Promise<void> } {
+  let running: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    running ??= renew().finally(() => (running = undefined));
+  }, everyMs);
+  return {
+    async stop() {
+      clearInterval(timer);
+      await running;
+    },
+  };
+}
+
 type Obj = Record<string, unknown>;
 
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);

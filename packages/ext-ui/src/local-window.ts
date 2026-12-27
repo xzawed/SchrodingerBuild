@@ -58,6 +58,7 @@ import {
   pullImage,
   removeCloneContainers,
   removeContainer,
+  removeFailedStart,
   runContainer,
   runProbe,
 } from './docker.js';
@@ -113,7 +114,7 @@ import { devImagePickItems } from './languages.js';
 import { leftoverVerdict } from './leftover.js';
 import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
 import { startStateWrites } from './install-attempts.js';
-import { START_IN_PROGRESS_TEXT, cancelSignal, removesAfterFailedRun } from './start-rules.js';
+import { START_IN_PROGRESS_TEXT, cancelSignal, unlessCanceled } from './start-rules.js';
 import { statusText } from './status.js';
 import {
   CLONE_FOLDER_TRUSTED_TEXT,
@@ -138,6 +139,9 @@ function warn(ctx: UiContext, id: MessageId, message: string, ...items: string[]
 function error(ctx: UiContext, id: MessageId, message: string, ...items: string[]): Thenable<string | undefined> {
   return ctx.prompts.message(id, 'error', PREFIX + message, undefined, ...items);
 }
+
+/** Shows one error notice. */
+type Show = (id: MessageId, message: string) => void;
 
 /**
  * True (after telling the user) when this editor cannot pass the keys to the container (`editorVerdict`). Checked before
@@ -314,10 +318,9 @@ function warnForeign(ctx: UiContext, count: number | undefined): void {
   );
 }
 
-function dataDirOverlap(ctx: UiContext): void {
+function dataDirOverlap(ctx: UiContext, show: Show = (id, message) => void error(ctx, id, message)): void {
   ctx.log('a data folder overlaps the clone');
-  void error(
-    ctx,
+  show(
     'dataDirOverlap',
     // M7 plan value table: the fixed text, no path in it.
     '사용자 데이터 폴더(임시본·보관소·보낼 곳)와 클론 폴더가 겹쳐 편집을 시작하지 않습니다.',
@@ -660,9 +663,9 @@ async function importCodeOnce(ctx: UiContext): Promise<void> {
 }
 
 /** True (after telling the user) when this clone's container is running and another window may be attached. */
-async function cloneInUse(ctx: UiContext, name: string): Promise<boolean> {
+async function cloneInUse(ctx: UiContext, name: string, show: Show = (id, message) => void error(ctx, id, message)): Promise<boolean> {
   if (!(await inUseElsewhere(ctx, name))) return false;
-  void error(ctx, 'cloneInUse', `${IN_USE} 그 창에서 계속하거나, 그 창에서 편집을 끝낸 뒤 다시 시도하세요.`);
+  show('cloneInUse', `${IN_USE} 그 창에서 계속하거나, 그 창에서 편집을 끝낸 뒤 다시 시도하세요.`);
   return true;
 }
 
@@ -895,9 +898,10 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         // target's image is prepared shows that step's stop, with its button (M13 design 5.9).
         const signal = cancelSignal(cancel);
         signal.addEventListener('abort', () => ctx.log('start canceled'));
+        const fail = unlessCanceled(signal, (id: MessageId, message: string) => void error(ctx, id, message));
         progress.report({ message: 'Docker 확인' });
         if (!(await dockerAvailable())) {
-          void error(ctx, 'dockerUnavailable', 'Docker Desktop이 실행 중인지 확인하세요.');
+          fail('dockerUnavailable', 'Docker Desktop이 실행 중인지 확인하세요.');
           return false;
         }
         let runImage: string;
@@ -946,12 +950,12 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
             if (!built.ok) {
               if ('canceled' in built) return false;
               ctx.log(built.log);
-              void error(ctx, 'imageBuildFailed', '개발 이미지를 만들지 못했습니다. 출력 창을 확인하세요.');
+              fail('imageBuildFailed', '개발 이미지를 만들지 못했습니다. 출력 창을 확인하세요.');
               return false;
             }
           }
           if (!(await isDevImage(tag))) {
-            void error(ctx, 'imageLabelMissing', `${tag} 이미지에 개발 이미지 라벨이 없습니다.`);
+            fail('imageLabelMissing', `${tag} 이미지에 개발 이미지 라벨이 없습니다.`);
             return false;
           }
           runImage = tag;
@@ -962,7 +966,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
             if (pulled === 'canceled') return false;
             if (pulled === 'failed') {
               ctx.log('pulling the custom image failed');
-              void error(ctx, 'customImagePullFailed', 'schrodinger.yml의 개발 이미지를 받지 못했습니다. 이미지 이름과 레지스트리 접근을 확인하세요.');
+              fail('customImagePullFailed', 'schrodinger.yml의 개발 이미지를 받지 못했습니다. 이미지 이름과 레지스트리 접근을 확인하세요.');
               return false;
             }
           }
@@ -970,8 +974,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           const writable = editorWritablePaths({ devCaches: projectConfig?.dev?.caches ?? [], targetTmpfs: [] });
           if (facts === undefined || customImageVerdict(facts, writable) !== 'ok') {
             ctx.log(facts === undefined ? 'custom image inspect failed' : 'custom image rejected');
-            void error(
-              ctx,
+            fail(
               'customImageRejected',
               'schrodinger.yml의 개발 이미지는 SchrodingerBuild 기본 이미지를 바탕으로 해야 하고(라벨 io.sbuild.dev-image, io.sbuild.lang) 볼륨, SBUILD_ 환경변수, 로더 변수(비어 있지 않은 LD_PRELOAD·LD_AUDIT·GCONV_PATH, 편집기 컨테이너에서 쓸 수 있는 곳을 가리키는 LD_LIBRARY_PATH)를 선언하지 않아야 합니다.',
             );
@@ -988,11 +991,11 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           await resolveDataDirsApart({ repoPath: root, dataDirs });
         } catch (err) {
           if (err instanceof DataDirOverlapError) {
-            dataDirOverlap(ctx);
+            dataDirOverlap(ctx, fail);
             return false;
           }
           ctx.log(`creating the data folders failed: ${safeErrorName(err)}`);
-          void error(ctx, 'dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
+          fail('dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
           return false;
         }
         const caches = projectConfig?.dev?.caches ?? [];
@@ -1000,12 +1003,12 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           const verdict = await ensureDevCacheVolume(projectId, cache);
           if (verdict === 'foreign') {
             ctx.log('a dev cache volume name is taken by a volume sbuild did not make');
-            void error(ctx, 'devCacheForeign', '의존성 캐시 볼륨 이름을 다른 것이 쓰고 있어 편집을 시작하지 않습니다.');
+            fail('devCacheForeign', '의존성 캐시 볼륨 이름을 다른 것이 쓰고 있어 편집을 시작하지 않습니다.');
             return false;
           }
           if (verdict === 'failed') {
             ctx.log('creating a dev cache volume failed');
-            void error(ctx, 'devCacheFailed', '의존성 캐시 볼륨을 만들지 못했습니다.');
+            fail('devCacheFailed', '의존성 캐시 볼륨을 만들지 못했습니다.');
             return false;
           }
         }
@@ -1015,11 +1018,13 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         ctx.log(`.git aliases mounted read-only: ${gitAliases.length}`);
         // Not logged: the path holds the user name.
         const seccompProfile = join(ctx.resourcesDir, SECCOMP_RESOURCE);
+        const startId = randomUUID();
         const args = runArgs({
           name,
           image: runImage,
           projectId,
           cloneId,
+          startId,
           repoPath: root,
           draftsPath: data.drafts,
           ignoredPath: data.ignored,
@@ -1036,7 +1041,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         if (signal.aborted) return false;
         progress.report({ message: '컨테이너 시작' });
         // Again: another window may have started this clone while this one logged in.
-        if (await cloneInUse(ctx, name)) return false;
+        if (await cloneInUse(ctx, name, fail)) return false;
         // The clone's lasting record: a session that never reached its end check, or whose check was dismissed, left it
         // untrusted, and its baseline is kept (keptBaseline).
         const stored = cloneTrustFor(parseCloneTrust(ctx.ext.globalState.get(cloneTrustKey(cloneId))), root);
@@ -1084,10 +1089,10 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         try {
           await resolveDataDirsApart({ repoPath: root, dataDirs });
         } catch (err) {
-          if (err instanceof DataDirOverlapError) dataDirOverlap(ctx);
+          if (err instanceof DataDirOverlapError) dataDirOverlap(ctx, fail);
           else {
             ctx.log(`checking the data folders failed: ${safeErrorName(err)}`);
-            void error(ctx, 'dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
+            fail('dataDirFailed', '임시본·보관소·보낼 곳 폴더를 만들지 못했습니다.');
           }
           return false;
         }
@@ -1102,9 +1107,9 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
               importing: opts.importPath !== undefined,
             }),
           );
-          if (removesAfterFailedRun(run.code)) ctx.log(`removing the container of the failed start: ${await removeContainer(name)}`);
+          ctx.log(`the container of the failed start: ${await removeFailedStart(startId)}`);
           if (signal.aborted) return false;
-          void error(ctx, 'dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
+          fail('dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
           return false;
         }
         // Only from here on is the container of this name known to be this start's.
@@ -1118,14 +1123,14 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         if (mounts !== 'ok') {
           ctx.log(`container mounts: ${mounts}`);
           await removeContainer(name);
-          void error(ctx, 'repoMountUnsafe', '개발 컨테이너의 저장소 마운트가 읽기 전용이 아니어서 편집을 시작하지 않습니다.');
+          fail('repoMountUnsafe', '개발 컨테이너의 저장소 마운트가 읽기 전용이 아니어서 편집을 시작하지 않습니다.');
           return false;
         }
         const settings = await execScript(name, machineSettingsScript(kind), JSON.stringify(machineSettings(), null, 2));
         if (settings.code !== 0) {
           ctx.log(`writing Machine settings exited ${settings.code}`);
           await removeContainer(name);
-          void error(ctx, 'machineSettingsFailed', '개발 컨테이너에 편집기 설정을 쓰지 못했습니다.');
+          fail('machineSettingsFailed', '개발 컨테이너에 편집기 설정을 쓰지 못했습니다.');
           return false;
         }
         if (proxy !== undefined) {
@@ -1134,7 +1139,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           const maven = await execScript(name, MAVEN_SETTINGS_SCRIPT, mavenProxySettings(proxy)).catch(() => undefined);
           if (maven?.code !== 0) {
             ctx.log(`writing Maven proxy settings ${maven === undefined ? 'failed to run' : `exited ${maven.code}`}`);
-            void warn(ctx, 'mavenProxySettingsFailed', '개발 컨테이너에 Maven 프록시 설정을 쓰지 못했습니다. Maven 받기가 프록시를 쓰지 않습니다.');
+            if (!signal.aborted) void warn(ctx, 'mavenProxySettingsFailed', '개발 컨테이너에 Maven 프록시 설정을 쓰지 못했습니다. Maven 받기가 프록시를 쓰지 않습니다.');
           }
         }
         // The cancel button is there until here.

@@ -859,6 +859,22 @@ test('with no ping at all, the periodic deadline check locks the session and sto
   expect(existsSync(alive)).toBe(false);
 });
 
+test('a rescan that outlasts the interval is not joined by another', async () => {
+  vi.useFakeTimers();
+  const { ctl, engines } = await fakeController({ now: () => 0 });
+  await ctl.start(startArgs());
+  const engine = engines[0];
+  let end!: () => void;
+  engine.fullRescan.mockImplementationOnce(() => new Promise<void>((resolve) => (end = resolve)));
+
+  await vi.advanceTimersByTimeAsync(3 * RESCAN_INTERVAL_MS);
+  expect(engine.fullRescan).toHaveBeenCalledTimes(2);
+  end();
+  await vi.advanceTimersByTimeAsync(RESCAN_INTERVAL_MS);
+  expect(engine.fullRescan).toHaveBeenCalledTimes(3);
+  await ctl.stop();
+});
+
 test('fullRescan runs every 120 s while editing and the timers are cleared at stop', async () => {
   vi.useFakeTimers();
   let now = 0;
@@ -1568,6 +1584,33 @@ test('real engine: a draft kept after a refused write goes once a later rescan h
   expect(await cloneText('b.txt')).toBe('y');
   expect(await draftNames()).toEqual([]);
   await next.ctl.stop();
+}, REAL_SESSIONS_MS);
+
+test('real engine: a restored file that was written and changed again before the first look does not keep its draft', async () => {
+  const { session, cloneText, draftNames, saveDrafts } = await realClone();
+  await saveDrafts({ plainRel: 'a.txt', text: 'x', baseHash: sha256('base') });
+  const { ctl } = await session({
+    engine: (o) => {
+      const engine = new SyncEngine(o);
+      const [idle, enqueue] = [engine.idle.bind(engine), engine.enqueueWorkspace.bind(engine)];
+      engine.enqueueWorkspace = (rel) => {
+        engine.enqueueWorkspace = enqueue;
+        engine.idle = async () => {
+          engine.idle = idle;
+          await idle();
+          await writeFile(join(o.workspaceRoot, 'a.txt'), 'x and more');
+          enqueue('a.txt');
+          await idle();
+        };
+        enqueue(rel);
+      };
+      return engine;
+    },
+  });
+  await ctl.start(startArgs(1));
+  expect(await cloneText('a.txt')).toBe('x and more');
+  expect(await draftNames()).toEqual([]);
+  await ctl.stop();
 }, REAL_SESSIONS_MS);
 
 test.each([
