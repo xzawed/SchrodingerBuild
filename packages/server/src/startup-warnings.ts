@@ -28,8 +28,11 @@ async function mailWarning(smtp: NonNullable<Config['smtp']>): Promise<string | 
     return undefined;
   } catch (err) {
     const { code, responseCode } = err as { code?: unknown; responseCode?: unknown };
-    if (code !== 'ETLS' || responseCode === undefined) {
-      return `the mail server could not be checked for TLS, mail may fail: ${sendErrorSummary(err)}`;
+    // 5xx: no such command. 4xx: the server has TLS, but not now.
+    if (code !== 'ETLS' || typeof responseCode !== 'number' || responseCode < 500) {
+      // A send can still find a way without TLS, for example with HELO, when nothing forbids it.
+      const outcome = refusesPlainMail(smtp) ? 'fail' : 'fail or go unencrypted';
+      return `the mail server could not be checked for TLS, mail may ${outcome}: ${sendErrorSummary(err)}`;
     }
     return refusesPlainMail(smtp)
       ? 'the mail server offers no TLS, which SMTP_REQUIRE_TLS or SMTP_USER requires: no mail will be sent'
