@@ -39,13 +39,14 @@ test('run-node-tests.mjs finds every tracked file that uses node:test', () => {
 });
 
 // The master rule set names these four as required checks. A job that is renamed never reports under its old name, and
-// one that a condition skips counts as passed.
+// one that a condition skips, or that waits for a job that failed, counts as passed.
 test('the required jobs keep their names and run on every change', () => {
   for (const id of ['test', 'server-image', 'cli-docker', 'linux-suite']) {
     const job = ci.jobs[id];
     assert.ok(job, id);
     assert.equal(job.name, undefined, id);
     assert.equal(job.if, undefined, id);
+    assert.equal(job.needs, undefined, id);
     assert.equal(job['runs-on'], 'ubuntu-latest', id);
   }
   assert.deepEqual(ci.on, { push: { branches: ['master'] }, pull_request: null });
@@ -61,8 +62,17 @@ test('the Windows job type-checks everything and tests every package but the ser
     'corepack enable',
     'corepack pnpm install --frozen-lockfile',
     'corepack pnpm typecheck',
-    'corepack pnpm --workspace-concurrency=1 --no-bail --filter "./packages/*" --filter "!@sbuild/server" test',
+    'corepack pnpm --workspace-concurrency=1 --no-bail --filter "./packages/*" --filter "!@sbuild/server" test --reporter=verbose',
   ]);
+});
+
+test('the test job checks the packaged VSIX, always', () => {
+  for (const script of ['check-ws-version', 'check-dev-hooks', 'check-vsix-resources']) {
+    const steps = ci.jobs.test.steps.filter((step) => step.run === `node scripts/${script}.mjs`);
+    assert.equal(steps.length, 1, script);
+    assert.equal(steps[0].if, undefined, script);
+    assert.equal(steps[0]['continue-on-error'], undefined, script);
+  }
 });
 
 test('the version rules run on pull requests and on the master push', () => {

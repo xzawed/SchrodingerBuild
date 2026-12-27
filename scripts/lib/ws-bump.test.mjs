@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { IMAGE_DIRS } from './languages.mjs';
 import { IMAGE_INPUTS, imageBumpVerdict, wsBumpVerdict } from './ws-bump.mjs';
 
+const ROOT = new URL('../../', import.meta.url);
 const MANIFEST = 'packages/ext-workspace/package.json';
 
 /** A workspace manifest with this version. */
@@ -144,21 +145,30 @@ test('files that never reach a version-tagged image need no higher UI extension 
   assert.deepEqual(imageBumpVerdict(others, '0.2.12', '0.2.12'), { ok: true, inputs: [] });
 });
 
+/** The files an image's Dockerfile copies from its context (images/), and the Dockerfile itself. */
+function dockerfileInputs(dir) {
+  const dockerfile = `images/${dir}/Dockerfile`;
+  const inputs = [dockerfile];
+  for (const line of readFileSync(new URL(dockerfile, ROOT), 'utf8').split(/\r?\n/)) {
+    if (!/^\s*(COPY|ADD)\s/i.test(line)) continue;
+    const words = line.trim().split(/\s+/).slice(1);
+    if (words.some((word) => word.startsWith('--from='))) continue;
+    for (const source of words.filter((word) => !word.startsWith('--')).slice(0, -1)) inputs.push(`images/${source}`);
+  }
+  return inputs;
+}
+
 // Every dev-<language> image is built with images/ as its context, so what counts is what the Dockerfiles copy.
 test('the version-tagged folders hold exactly what their Dockerfiles copy', () => {
-  const root = new URL('../../', import.meta.url);
-  const copied = new Set();
-  for (const dir of IMAGE_DIRS.filter((name) => name.startsWith('dev-') && name !== 'dev-target')) {
-    const dockerfile = `images/${dir}/Dockerfile`;
-    copied.add(dockerfile);
-    for (const line of readFileSync(new URL(dockerfile, root), 'utf8').split(/\r?\n/)) {
-      if (!/^\s*(COPY|ADD)\s/i.test(line)) continue;
-      const words = line.trim().split(/\s+/).slice(1);
-      if (words.some((word) => word.startsWith('--from='))) continue;
-      for (const source of words.filter((word) => !word.startsWith('--')).slice(0, -1)) copied.add(`images/${source}`);
-    }
-  }
+  const copied = new Set(IMAGE_DIRS.filter((name) => name.startsWith('dev-') && name !== 'dev-target').flatMap(dockerfileInputs));
   assert.ok(copied.has('images/common/sbuild-watch') && copied.has('images/dev-rust/lldb-dap'));
-  const tracked = execFileSync('git', ['ls-files', '-z', '--', 'images'], { cwd: root, encoding: 'utf8' }).split('\0');
+  const tracked = execFileSync('git', ['ls-files', '-z', '--', 'images'], { cwd: ROOT, encoding: 'utf8' }).split('\0');
   assert.deepEqual(tracked.filter((path) => IMAGE_INPUTS.test(path)).sort(), [...copied].sort());
+});
+
+// dev-target needs no version: its tag holds a hash of the files in OVERLAY_RECIPE, which must then be all of them.
+test('the overlay recipe lists every file its Dockerfile copies', () => {
+  const source = readFileSync(new URL('packages/ext-ui/src/target-image.ts', ROOT), 'utf8');
+  const recipe = /OVERLAY_RECIPE = \[([^\]]*)\]/.exec(source)?.[1].match(/'[^']+'/g)?.map((name) => `images/${name.slice(1, -1)}`);
+  assert.deepEqual(recipe?.sort(), dockerfileInputs('dev-target').sort());
 });

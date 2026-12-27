@@ -121,4 +121,5 @@ jobs:
       - run: corepack pnpm install --frozen-lockfile
       - run: corepack pnpm typecheck
       # One package at a time: parallel Vitest runs can collide on the shared node_modules/.vitest-cache on Windows.
-      - run: corepack pnpm --workspace-concurrency=1 --no-bail --filter "./packages/*" --filter "!@sbuild/server" test
+      # Verbose, so that the log names each skipped test and why it was skipped.
+      - run: corepack pnpm --workspace-concurrency=1 --no-bail --filter "./packages/*" --filter "!@sbuild/server" test --reporter=verbose
