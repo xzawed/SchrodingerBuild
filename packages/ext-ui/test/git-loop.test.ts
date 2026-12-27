@@ -37,12 +37,13 @@ const CTX: GitContext = {
 };
 
 const id = (c: string): string => c.repeat(40);
-// Encrypted-looking repository paths; the log test searches for each of them.
-const A = 'mfrggzdfmztwq/conflictaaaa';
-const B = 'mfrggzdfmztwq/conflictbbbb';
-const C = 'conflictcccc';
-const D = 'changeddddd';
-const E = 'untrackedeeee';
+// Paths in the form of encrypted names; the log test searches for each of them.
+const named = (word: string): string => word.padEnd(28, 'a');
+const A = `${named('folder')}/${named('conflicta')}`;
+const B = `${named('folder')}/${named('conflictb')}`;
+const C = named('conflictc');
+const D = named('changed');
+const E = named('untracked');
 const ALL_PATHS = [A, B, C, D, E];
 
 /** Conflicts A (UU), B (UU), C (AA); D changed; E untracked. */
@@ -712,10 +713,36 @@ test('markResolved refuses paths that are not conflicts in the last state withou
   h.loop.start();
   await settle();
   // D is changed, E untracked, the third is in no state at all.
-  const result = await h.loop.markResolved({ paths: [D, E, 'nosuchpath', B] });
+  const result = await h.loop.markResolved({ paths: [D, E, named('nosuchpath'), B] });
   expect(h.stillUnmergedCalls).toEqual([[B]]);
   expect(h.addPathsCalls).toEqual([[B]]);
   expect(result).toEqual({ ok: true, resolved: 1, failed: 0, refused: 3 });
+  h.loop.dispose();
+});
+
+test('markResolved refuses and counts paths that are not encrypted, also one that is a conflict', async () => {
+  const plain = 'plain.txt';
+  const h = harness({
+    readState: async (_ctx, seq) => {
+      const state = conflictState(seq);
+      if (state.available) state.entries.push({ kind: 'unmerged', path: plain, code: 'UU', base: id('a'), ours: id('b'), theirs: id('c') });
+      return state;
+    },
+  });
+  h.loop.start();
+  await settle();
+  // The call goes on without them.
+  expect(await h.loop.markResolved({ paths: [plain, A, '../x', '.git/config', plain] })).toEqual({ ok: true, resolved: 1, failed: 0, refused: 3 });
+  expect(h.stillUnmergedCalls).toEqual([[A]]);
+  expect(h.addPathsCalls).toEqual([[A]]);
+  // None of them left: no git, and still told.
+  expect(await h.loop.markResolved({ paths: [plain] })).toEqual({ ok: true, resolved: 0, failed: 0, refused: 1 });
+  expect(h.stillUnmergedCalls).toHaveLength(1);
+  expect(h.notices).toEqual([
+    { resolved: 1, failed: 0, refused: 3 },
+    { resolved: 0, failed: 0, refused: 1 },
+  ]);
+  expect(h.logs.join('\n')).not.toContain(plain);
   h.loop.dispose();
 });
 
@@ -764,7 +791,7 @@ test('markResolved rejects malformed arguments without asking git or notifying',
   h.loop.start();
   await settle();
   const many = Array.from({ length: MAX_MARK_RESOLVED + 1 }, (_, k) => `p${k}`);
-  for (const raw of [{ paths: many }, { paths: [] }, { paths: ['../x'] }, { paths: ['.git/config'] }, { paths: [A, 3] }, null]) {
+  for (const raw of [{ paths: many }, { paths: [] }, { paths: A }, { paths: [A, 3] }, null]) {
     expect(await h.loop.markResolved(raw)).toEqual({ ok: false, reason: 'bad-args' });
   }
   expect(h.stillUnmergedCalls).toHaveLength(0);

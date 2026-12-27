@@ -323,13 +323,71 @@ function mountSource(mount: Record<string, unknown>): string | undefined {
 }
 
 /**
- * A custom image's stderr carries its name, and with an import source it can carry the bind source path. Docker's error
- * for a seccomp profile it cannot open names the profile path, which holds the user name: that path is replaced.
+ * What Docker says when it fails, and the fixed words the log gets for it: the failures a user can act on
+ * (docs/extension.md lists them). Docker's own text never goes to the log: it names folders of this host, also in forms
+ * of its own (`/run/desktop/mnt/host/c/...`). The first match counts, so a full disk comes before a mount: Docker
+ * Desktop tries to make a missing Windows mount source, and that `mkdir` can fail for either.
  */
-export function dockerRunFailureLog(p: { code: number; stderr: string; custom: boolean; importing: boolean; seccompProfile?: string }): string {
-  if (p.custom || p.importing) return `docker run exited ${p.code}`;
-  const stderr = p.seccompProfile ? p.stderr.split(p.seccompProfile).join('<seccomp profile>') : p.stderr;
-  return `docker run exited ${p.code}: ${stderr.trim()}`;
+const DOCKER_FAILURES: ReadonlyArray<readonly [said: RegExp, reason: string]> = [
+  [/error during connect|failed to connect to the docker API|cannot connect to the docker daemon|for API route and version/i, 'Docker is not reachable'],
+  [/no space left on device|not enough space on the disk|not enough free space/i, 'no space left for Docker'],
+  [/container name .+ is already in use/i, 'the container name is in use'],
+  [/ports are not available|port is already allocated|address already in use/i, 'a port is in use or not allowed'],
+  [/minimum memory limit|cannot allocate memory/i, 'not enough memory'],
+  [/opening seccomp profile/i, 'the seccomp profile could not be read'],
+  [
+    /bind source path does not exist|is not shared from the host|error while creating mount source path|daemon: mkdir (?:[a-z]:|\\\\)|error mounting "\/|is not a valid Windows path|accessing specified distro mount service/i,
+    'a folder to mount is missing or not shared with Docker',
+  ],
+  [
+    /failed to resolve source metadata|failed to do request|failed to fetch|temporary failure|no such host|could not (?:resolve host|download)|handshake timeout|i\/o timeout|connection timed out|proxyconnect|x509:|toomanyrequests/i,
+    'a download failed (network or proxy)',
+  ],
+];
+
+const dockerFailureReason = (output: string): string => {
+  const reason = DOCKER_FAILURES.find(([said]) => said.test(output))?.[1];
+  return reason === undefined ? '' : `: ${reason}`;
+};
+
+/** A custom image or an import source gets the exit code only. */
+export function dockerRunFailureLog(p: { code: number; stderr: string; custom: boolean; importing: boolean }): string {
+  return `docker run exited ${p.code}${p.custom || p.importing ? '' : dockerFailureReason(p.stderr)}`;
+}
+
+/** `docker build` of a built-in image: the exit code, the step that failed, a fixed reason and where its output is. */
+export function imageBuildFailureLog(p: { code: number; stderr: string }): string {
+  // The summary of the failed step: an earlier step may have said the same words and gone on. Docker puts a time or a
+  // step number before every line a step prints, so no such line starts like this.
+  const summary = p.stderr.slice(Math.max(0, p.stderr.search(/^------\r?\n > \[/m)));
+  const step = /^ > \[(?:[^\]]* )?(\d+\/\d+)\]/m.exec(summary)?.[1];
+  // Docker has no record of a build that did not start.
+  const recorded = /^#\d+ /m.test(p.stderr);
+  return [
+    `docker build exited ${p.code}`,
+    step === undefined ? '' : ` at step ${step}`,
+    dockerFailureReason(summary),
+    recorded ? '. Docker keeps the output of its last builds: docker buildx history logs' : '',
+  ].join('');
+}
+
+/**
+ * Reads the plain progress output of `docker build` in chunks and passes on the number of each step (`2/9`) the first
+ * time its header shows. Nothing else of the output is passed on.
+ */
+export function imageBuildSteps(onStep: (step: string) => void): (text: string) => void {
+  const seen = new Set<string>();
+  let rest = '';
+  return (text) => {
+    const lines = (rest + text).split('\n');
+    rest = lines.pop()!;
+    for (const line of lines) {
+      const step = /^#\d+ \[(?:[^\]]* )?(\d+\/\d+)\]/.exec(line)?.[1];
+      if (step === undefined || seen.has(step)) continue;
+      seen.add(step);
+      onStep(step);
+    }
+  };
 }
 
 /**

@@ -422,8 +422,8 @@ export class GitLoop {
   }
 
   /**
-   * `UI_GIT.markResolved`: `git add` of the paths that are conflicts in the last state and that git still lists as
-   * unmerged; the rest are `refused`. One call at a time. Every call that gets this far is notified (L5), and the
+   * `UI_GIT.markResolved`: `git add` of the encrypted paths that are conflicts in the last state and that git still
+   * lists as unmerged; the rest are `refused`. One call at a time. Every call that gets this far is notified (L5), and the
    * state is read again afterwards.
    */
   async markResolved(raw: unknown): Promise<MarkResolvedResult> {
@@ -435,7 +435,7 @@ export class GitLoop {
     this.#writing = true;
     let counts: ResolvedCounts | undefined;
     try {
-      counts = await this.#resolve(last, args.paths);
+      counts = await this.#resolve(last, args);
     } finally {
       this.#writing = false;
     }
@@ -448,10 +448,10 @@ export class GitLoop {
   }
 
   /** Undefined when the loop was disposed before anything was staged. */
-  async #resolve(last: GitStateArgs, paths: string[]): Promise<ResolvedCounts | undefined> {
+  async #resolve(last: GitStateArgs, args: { paths: string[]; refused: number }): Promise<ResolvedCounts | undefined> {
     const conflicts = conflictPaths(last);
-    const candidates = paths.filter((path) => conflicts.has(path));
-    let refused = paths.length - candidates.length;
+    const candidates = args.paths.filter((path) => conflicts.has(path));
+    let refused = args.refused + args.paths.length - candidates.length;
     if (candidates.length === 0) return { resolved: 0, failed: 0, refused };
     const ctx = this.#ctx;
     if (ctx === undefined) return { resolved: 0, failed: candidates.length, refused };
