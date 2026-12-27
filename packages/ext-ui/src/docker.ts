@@ -11,6 +11,8 @@ import {
   devCacheVolumeAfterCreate,
   devImageBuildArgs,
   devCacheVolumeVerdict,
+  imageBuildFailureLog,
+  imageBuildSteps,
   isImageId,
   parseImageFacts,
   parseLabels,
@@ -131,16 +133,19 @@ export async function pullImage(ref: string): Promise<boolean> {
   return (await docker(['pull', '--quiet', checkImageRef(ref)], { timeoutMs: 600_000 })).code === 0;
 }
 
-/** `docker build [proxy build args] -t <tag> -f <imagesDir>/dev-<lang>/Dockerfile <imagesDir>`. */
+/**
+ * `docker build [proxy build args] -t <tag> -f <imagesDir>/dev-<lang>/Dockerfile <imagesDir>`. Docker's output stays
+ * here: the caller gets the steps' numbers as they start and, for a failure, one line to log.
+ */
 export async function buildDevImage(
   tag: string,
   imagesDir: string,
   lang: DevImage,
-  onOutput: (text: string) => void,
+  onStep: (step: string) => void,
   proxy?: string,
-): Promise<boolean> {
-  const r = await docker(devImageBuildArgs(tag, imagesDir, lang, proxy), { onOutput });
-  return r.code === 0;
+): Promise<{ ok: true } | { ok: false; log: string }> {
+  const r = await docker(devImageBuildArgs(tag, imagesDir, lang, proxy), { onOutput: imageBuildSteps(onStep) });
+  return r.code === 0 ? { ok: true } : { ok: false, log: imageBuildFailureLog(r) };
 }
 
 /**
