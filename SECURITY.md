@@ -68,14 +68,14 @@ Please give us a reasonable amount of time to fix the issue before you disclose 
 SchrodingerBuild is designed to protect against:
 
 - A leaked copy of a repository, its history, or its backups
-- Source code left on a lost device or held by a former team member
+- Source code left on a lost device or held by a former team member. Keys they took while they had access are an exception (see [Known limitations](#known-limitations))
 - An attacker who has ciphertext but no key
-- Reading code added after a user's access has been revoked
-- Moving, swapping, or tampering with encrypted files without detection
+- Reading the contents of code added after a user's access has been revoked. File names are an exception (see [Known limitations](#known-limitations))
+- Changing an encrypted file, moving it, or swapping it with a file at another path without detection. Older versions and deletions are not covered (see [Known limitations](#known-limitations))
 
 SchrodingerBuild does **not** try to protect against:
 
-- Someone with administrator access to a developer's machine reading process memory while code is decrypted
+- Anyone who can run programs as the developer, use Docker, or act as administrator on a developer's machine while code is decrypted there
 - An authorized developer deliberately copying the plaintext they can see
 - Reverse engineering of compiled binaries
 - Code that was committed in plaintext before SchrodingerBuild was adopted
@@ -85,6 +85,8 @@ SchrodingerBuild does **not** try to protect against:
 - While you edit, decrypted code lives only in the development container's memory (tmpfs). The editor still records some plaintext on your machine: its own state and Cursor's indexing log keep file names and search terms, and Cursor's AI chat state keeps file names and the file contents the AI read. If the editor crashes while an untitled editor holds unsaved content, that content stays in the editor's `Backups` folder. The accepted locations are listed in [`docs/operations/plaintext-locations.md`](docs/operations/plaintext-locations.md).
 - Editor features that process code, such as AI assistants and third-party extensions, may read decrypted code and keep their own caches or send code to their providers. Use them according to your organization's policy.
 - SchrodingerBuild does not stop Git commands that you run on the host yourself. If you put a plaintext file into the host clone and commit it with your own Git, it is committed as plaintext. A commit made in the container window is refused while a file with a plaintext name is staged.
+- Keys that a former member took while they had access keep opening what was encrypted with them: the history up to that point, and files that have not been re-encrypted yet. The key for file names does not rotate, so a former member who still receives new commits can read the names of new files, but not their contents. Revoke their Git access together with the account ([`docs/operations/offboarding.md`](docs/operations/offboarding.md)).
+- An encrypted file is bound to its content and its path, not to a point in time. A return to an older version of a file, a deleted file, and a file sealed with an old key version that someone kept are not detected. Each of these takes write access to the repository, so give that access only to people who need it, revoke it together with the account, protect your branches, and review changes in the container window, which shows the decrypted diff. Once everything has been re-encrypted, destroying the old key version stops files sealed with it from opening. The Git history encrypted with that version is then lost for good.
 
 ## Guidance for operators
 

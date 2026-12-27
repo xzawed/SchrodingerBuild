@@ -39,6 +39,8 @@ const { plaintext, header } = decryptFile({
 
 AAD는 헤더 37바이트 뒤에, `normalizeRelPath`를 거친 경로의 UTF-8을 붙인 것이다. 경로가 다르면 키가 맞아도 인증이 실패한다.
 
+인증은 내용, 경로, 프로젝트, 키 버전을 묶고 시점은 묶지 않는다. 그래서 같은 경로의 예전 암호문은 서버가 그 키 버전을 내주는 동안 그대로 열린다. 옛 키 버전을 갖고 있는 사람이 나중에 봉인한 파일도 같다. 파일이 없어진 것은 이 형식으로 알 수 없다. 이것은 저장소의 쓰기 권한과 키 버전의 파기로 다룬다([SECURITY.ko.md](../SECURITY.ko.md) "알려진 한계", [offboarding.md](operations/offboarding.md) "가져간 키로 만든 파일").
+
 `decryptFile`이 던지는 `DecryptionError.code`:
 
 | 코드 | 언제 |
