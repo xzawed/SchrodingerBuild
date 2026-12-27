@@ -288,12 +288,24 @@ Compose는 두 컨테이너의 로그를 10MB 파일 5개까지만 둔다. 로�
 
 - 연결을 여는 데 10초, 쓸 수 있는 연결이 날 때까지 기다리는 데 10초, 문장 하나에 60초다. 문장의 60초에는 잠금을 기다리는 시간도 들어간다. 마이그레이션에는 문장 한도가 없다.
 - 넘으면 그 요청은 500이고 그 연결은 버린다. 다음 요청은 새 연결을 쓴다.
-- 시간은 서버가 잰다. 데이터베이스에서 돌던 문장은 멈추지 않고, 그 트랜잭션이 잡은 잠금은 데이터베이스가 끊김을 알아차린 뒤에 풀린다. 확정(`COMMIT`)의 답을 기다리다 넘었으면 500이어도 변경이 남아 있을 수 있다. 다시 하기 전에 상태를 본다.
+- 시간은 서버가 잰다. 넘긴 문장과 그 트랜잭션이 잡은 잠금은 데이터베이스가 끊김을 알아차릴 때까지 그대로 있다. 확정(`COMMIT`)이나 트랜잭션 밖의 문장 하나의 답을 기다리다 넘었으면, 500이어도 변경이 남아 있을 수 있고 감사 행이 없을 수도 있다. 다시 하기 전에 상태를 본다.
+
+데이터베이스가 끊김을 얼마나 빨리 알아차리는지는 데이터베이스의 설정이다.
+
+- **`client_connection_check_interval`**: 기본값(0)이면 PostgreSQL은 문장이 도는 동안 연결을 보지 않는다. 잠금 하나가 오래 풀리지 않으면, 한도를 넘겨 버려진 문장들이 그 뒤에 1분에 10개까지 쌓여 데이터베이스의 연결 한도(`max_connections`, 기본 100)를 채울 수 있다. `docker-compose.yml`은 10초마다 보게 한다. `docker-compose.override.yml`에서 PostgreSQL의 `command`를 바꾸면 이 값도 함께 적는다.
+- **`idle_in_transaction_session_timeout`**: 망이 끊기거나 기계가 꺼져서 연결을 닫지 못하고 사라진 상대는 앞의 설정으로도 알 수 없다. 운영체제의 기본값이면 두 시간쯤 지나야 끊기고, 그때까지 그 트랜잭션의 잠금이 남아 다른 요청과 서버의 기동을 막을 수 있다. 데이터베이스가 다른 기계면 정해 둔다.
+
+`docker-compose.yml`을 쓰지 않으면 데이터베이스에 한 번 정한다. 새 연결부터 쓰이고, 트랜잭션 모드의 풀러 뒤에서도 된다. 앞의 것은 PostgreSQL 14부터 있고, Windows에서 도는 PostgreSQL은 받지 않는다.
+
+```sql
+ALTER DATABASE sbuild SET client_connection_check_interval = '10s';
+ALTER DATABASE sbuild SET idle_in_transaction_session_timeout = '1min';
+```
 
 연결이 암호화되지 않으면 기동한 뒤 로그에 경고를 남긴다. 막지는 않는다.
 
 - **데이터베이스:** `DATABASE_URL`이 다른 기계를 가리키는데 `sslmode`가 없을 때. 비밀번호 해시, 감싼 키, 감사 행이 그 길로 간다. `?sslmode=verify-full`을 붙인다. 사설 CA의 인증서면 `&sslrootcert=<CA 인증서 경로>`도 붙인다. 그 파일은 서버 프로세스(컨테이너)가 읽을 수 있어야 한다. 두 기계 사이가 이미 닫힌 망이면 `sslmode=disable`로 경고를 끈다. 이 기계(`localhost`, 루프백 주소, 유닉스 소켓)와 점이 없는 이름은 경고하지 않는다. 점이 없는 이름은 Compose의 서비스로 보기 때문이다. 그런 이름이 다른 기계여도 알리지 않으므로 직접 챙긴다.
-- **메일 서버:** 기동할 때 한 번 접속해 TLS를 쓸 수 있는지 본다. 로그인하거나 메일을 보내지는 않는다. `SMTP_SECURE=true`면 처음부터 TLS라서 보지 않는다. TLS를 내놓지 않는 서버에는 잠금 해제 링크와 초대 코드가 암호화되지 않은 채 간다. 둘 다 그것만으로는 로그인하지 못한다. `SMTP_REQUIRE_TLS=true`(기본 `false`)면 그런 서버로는 보내지 않는다. `SMTP_USER`가 있으면 이 값과 상관없이 TLS가 있어야 보낸다. 경고가 `no mail will be sent`로 끝나면 잠긴 사용자가 해제 메일을 받지 못하는 상태다. 접속하지 못했거나 인증서를 믿을 수 없으면 확인하지 못했다고 오류 코드와 함께 남긴다.
+- **메일 서버:** 기동할 때 한 번 접속해 TLS를 쓸 수 있는지 본다. 로그인하거나 메일을 보내지는 않는다. `SMTP_SECURE=true`면 처음부터 TLS라서 보지 않는다. TLS를 내놓지 않는 서버에는 잠금 해제 링크와 초대 코드가 암호화되지 않은 채 간다. 둘 다 그것만으로는 로그인하지 못한다. `SMTP_REQUIRE_TLS=true`(기본 `false`)면 그런 서버로는 보내지 않는다. `SMTP_USER`가 있으면 이 값과 상관없이 TLS가 있어야 보낸다. 경고가 `no mail will be sent`로 끝나면 잠긴 사용자가 해제 메일을 받지 못하는 상태다. 접속하지 못했거나 인증서를 믿을 수 없으면 확인하지 못했다고 오류 코드와 함께 남긴다. 그런 서버로는 메일이 실패할 때가 많지만, TLS를 요구하지 않았으면 암호화되지 않은 채 갈 수도 있다(예: `EHLO`를 모르는 서버).
 
 ## 기동이 실패할 때
 
@@ -303,6 +315,7 @@ Compose는 두 컨테이너의 로그를 10MB 파일 5개까지만 둔다. 로�
 |---|---|
 | `Invalid configuration: ...` | `DATABASE_URL`·`PUBLIC_BASE_URL` 누락, 빈 환경 변수(`PORT=`), 양의 정수가 아닌 숫자 값이나 범위 초과(`PORT`≤65535, `SMTP_PORT` 1–65535, `REKEY_LEASE_SEC` 1–86400, `AUDIT_RETENTION_DAYS` 1–36500, `LINK_TTL_HOURS`≤720, `UNLOCK_*`≤1440, `LOCK_*`≤1000), `true`/`false`가 아닌 불리언, `TRUST_PROXY` 형식, `PUBLIC_BASE_URL`(https만 허용, `http`는 `localhost`와 `127.0.0.1`만, 쿼리·프래그먼트·자격 증명 금지), SMTP일 때 `SMTP_HOST`·`MAIL_FROM` 누락, `SMTP_USER`와 `SMTP_PASSWORD`를 짝으로 두지 않음. 문제를 한 줄에 `;`로 모아 보여 준다 |
 | `Error: Connection terminated due to connection timeout` | `DATABASE_URL`의 주소가 10초 안에 답하지 않음. 주소와 포트, 방화벽을 본다 |
+| `Error: Query read timeout` | 다른 트랜잭션이 기동에 필요한 잠금을 1분 넘게 쥐고 있음. 대개 연결을 닫지 못하고 사라진 서버가 남긴 것이다. 표 아래의 "남은 잠금 풀기"로 간다. 마이그레이션이 그런 잠금을 만나면 한도가 없어 메시지 없이 기다린다 |
 | `ROOT_KEY_ID is required` / `ROOT_KEY_ID must be 1-255 bytes` | `ROOT_KEY_ID`가 없거나 비었거나 255바이트를 넘음 |
 | `set exactly one of ROOT_KEY or ROOT_KEY_FILE` | 둘 다 있거나 둘 다 없음. Compose 안에서는 파일이 주입되므로 `.env`에 키를 두지 않는다 |
 | `ROOT_KEY must be base64 of 32 bytes` (`ROOT_KEY_FILE ...`, `ROOT_KEY_PREVIOUS ...`, `ROOT_KEY_PREVIOUS_FILE ...`도 같음) | 잘린 값, hex, 32바이트가 아닌 키, 정규형이 아닌 base64. 앞뒤 공백과 끝 줄바꿈은 지운 뒤 검사한다. `randomBytes(32).toString('base64')` |
@@ -316,6 +329,14 @@ Compose는 두 컨테이너의 로그를 10MB 파일 5개까지만 둔다. 로�
 | 로그인은 되는데 해제·초대 메일이 없음 | `GET /admin/audit`에서 `mail.send`가 `error`인지. 메일 서버가 STARTTLS를 내놓지 않고 `SMTP_SECURE`도 거짓이면, 인증을 쓰거나(`SMTP_USER`) `SMTP_REQUIRE_TLS=true`일 때 전송은 `ETLS`로 실패한다. 기동 로그에 경고가 있다(위 "밖으로 하는 연결") |
 | 프록시 뒤에서 전원이 `429` | `TRUST_PROXY=true`는 공개 배포에 쓰지 않는다. 홉 수 또는 프록시 IP/CIDR. 서버가 그 프록시 말고 다른 경로로도 닿으면 홉 수를 쓰면 클라이언트가 `X-Forwarded-For`를 위조할 수 있다 |
 | `pnpm server:start`가 설정을 못 봄 | 프로세스는 `.env`를 자동으로 읽지 않는다. `node --env-file=.env packages/server/dist/main.js`로 띄우거나(README), 셸에 변수를 넣거나, Compose를 쓴다. 첫 관리자도 `node --env-file=.env packages/server/dist/bootstrap.js create-admin ...`로 만든다 |
+
+**남은 잠금 풀기.** psql에서 오래된 트랜잭션을 찾는다. 대개 맨 위의 `idle in transaction`이 잠금을 쥔 것이고, `active`는 그것을 기다리는 것이다. 다른 서버나 백업(`pg_dump`)이 돌고 있는 것이 아니면 그 `pid`를 끊고 서버를 다시 띄운다. PostgreSQL을 다시 띄워도 풀린다.
+
+```sql
+SELECT pid, state, now() - xact_start AS age, client_addr FROM pg_stat_activity
+ WHERE backend_type = 'client backend' AND xact_start < now() - interval '1 minute' ORDER BY xact_start;
+SELECT pg_terminate_backend(<pid>);
+```
 
 **깨진 비밀 비우기.** 마스터 키가 이미 새 루트 키로 감겨 있고 이전 키로 봉인된 비밀이 모두 깨졌으면, 키가 맞아도 서버가 뜨지 않는다. id가 적힌 자리가 깨진 값은 하나만 있어도 그렇다. 셸 명령(위 "서버 셸의 명령")도 같은 확인을 거치므로 뜨지 않는다. 데이터베이스를 백업하고, psql에서 그 비밀을 찾아 비운다.
 
