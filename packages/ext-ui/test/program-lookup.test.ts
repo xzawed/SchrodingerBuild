@@ -41,18 +41,19 @@ const PROBE = `
 import { scanCommand } from './src/dev-scan.js';
 import { docker, dockerQuiet } from './src/docker.js';
 import { openGitContext } from './src/host-git.js';
-import { commitsBehindUpstream, readSbuildConfig } from './src/repo.js';
+import { commitsBehindUpstream, projectIdInConfigFile, readSbuildConfig } from './src/repo.js';
 async function main() {
   const clone = process.cwd();
   const hooks = process.argv[2];
   const config = await readSbuildConfig(clone).then((c) => c.projectId, () => 'failed');
+  const inFile = await projectIdInConfigFile(clone, hooks);
   await commitsBehindUpstream(clone, { cwd: hooks });
   const opened = await openGitContext(clone, hooks);
   await docker(['help']);
   await dockerQuiet(['help'], { timeoutMs: 20_000 });
   await scanCommand(['git', 'help'], [], { timeoutMs: 20_000 });
   await scanCommand(['docker', 'help'], [], { timeoutMs: 20_000 });
-  process.stdout.write(JSON.stringify([config, 'unavailable' in opened ? opened.unavailable : 'opened']));
+  process.stdout.write(JSON.stringify([config, inFile, 'unavailable' in opened ? opened.unavailable : 'opened']));
 }
 void main();
 `;
@@ -78,7 +79,7 @@ async function expectNothingPlantedRuns(path: string): Promise<void> {
   const { out, started } = await runInPlanted(planted, path, [probe, hooks]);
 
   expect(started).toEqual([]);
-  expect(JSON.parse(out)).toEqual([PROJECT, 'opened']);
+  expect(JSON.parse(out)).toEqual([PROJECT, PROJECT, 'opened']);
 }
 
 // Windows looks a bare name up in the working directory before PATH.

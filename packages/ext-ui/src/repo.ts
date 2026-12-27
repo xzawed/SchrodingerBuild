@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, open, readdir } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { HEADER_LENGTH, TAG_LENGTH, isEncrypted, parseHeader } from '@sbuild/crypto';
@@ -19,6 +19,7 @@ export interface SbuildConfig {
 
 const KEYS = ['server', 'projectId', 'cloneId', 'devImage'] as const;
 const DETECT_MAX_FILES = 200;
+const CONFIG_FILE_TIMEOUT_MS = 30_000;
 
 /** Same rule as the file header in `@sbuild/crypto`; `WS.start` and `WS.scanVersions` accept only this form. */
 const LOWERCASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -53,6 +54,33 @@ async function getLocal(root: string, key: string): Promise<string | undefined> 
     // git config --get exits 1 when the key is missing.
     if ((err as { code?: unknown }).code === 1) return undefined;
     throw err;
+  }
+}
+
+/**
+ * `sbuild.projectId` as `<root>/.git/config` itself says, without running git in the folder: `git config --file` reads
+ * that one file, from the working directory `cwd` (created if missing), and does not open the files an `include.path` in
+ * it names, which `--local` does. `GIT_DIR` names a folder that does not exist, so git looks for no repository around
+ * `cwd` either: that may be below an opened home folder. Undefined without the value and on any failure, and when `.git`
+ * or `config` is a link or `.git` is the file of a linked worktree.
+ */
+export async function projectIdInConfigFile(root: string, cwd: string): Promise<string | undefined> {
+  const gitDir = join(resolve(root), '.git');
+  const file = join(gitDir, 'config');
+  try {
+    if (!(await lstat(gitDir)).isDirectory() || !(await lstat(file)).isFile()) return undefined;
+    await mkdir(cwd, { recursive: true });
+    const { stdout } = await run(gitProgram(root), ['config', '--file', file, '--no-includes', '--get', 'sbuild.projectId'], {
+      cwd,
+      env: { ...scrubbedGitEnv(), GIT_DIR: join(cwd, 'no-repository') },
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: CONFIG_FILE_TIMEOUT_MS,
+    });
+    const value = stdout.trim();
+    return value === '' ? undefined : value;
+  } catch {
+    return undefined;
   }
 }
 

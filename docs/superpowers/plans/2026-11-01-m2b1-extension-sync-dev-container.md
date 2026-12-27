@@ -775,7 +775,7 @@
     - `"name": "sbuild-ui"`, `"publisher": "sbuild"`, `"displayName": "SchrodingerBuild"`, `"version": "0.1.0"`, `"private": true`
     - `"engines": { "vscode": "^1.90.0" }`, `"extensionKind": ["ui"]`, `"main": "./dist/extension.cjs"`
     - `"activationEvents": ["onStartupFinished"]`
-    - `"capabilities": { "untrustedWorkspaces": { "supported": true }, "virtualWorkspaces": false }`. 저장소의 코드를 실행하지 않는다. `git config --local` 읽기·쓰기와 파일 헤더 읽기만 한다.
+    - `"capabilities": { "untrustedWorkspaces": { "supported": true }, "virtualWorkspaces": false }`. 저장소의 코드를 실행하지 않는다. `git config --local` 읽기·쓰기와 파일 헤더 읽기만 한다. **[2026-12-27 덧붙임]** 뒤의 까닭은 호스트 git을 부르기 시작한 M4부터 맞지 않는다. `true`인 까닭은 보호된 클론을 신뢰하지 않은 채 편집할 수 있게 하기 위해서다. 신뢰하지 않은 폴더에서는 사용자가 시작하기 전까지 git을 돌리지 않고, 그 뒤의 호스트 git에는 막음을 건다(`docs/extension.md` "호스트 git").
     - `contributes.commands`:
       - `sbuild.connect` "SchrodingerBuild: 보호된 프로젝트에 연결"
       - `sbuild.startEditing` "SchrodingerBuild: 편집 시작"

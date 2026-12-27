@@ -86,6 +86,7 @@ pnpm test
 - 모든 컨테이너는 `--ulimit core=1`로 띄운다(개발 컨테이너는 `run-flags.json`, CLI는 `docker-args.ts`의 `common`). WSL은 VM 안의 코어 덤프를 호스트의 `%TEMP%\wsl-crashes`로 보내고, 커널은 이 파이프 덤프에 한도 0을 적용하지 않는다. 빼거나 0으로 바꾸지 않는다(M5-B2 실측, `docs/operations/plaintext-locations.md`). 컨테이너 안에서 그 한도를 바꾸지 못하게 하는 seccomp 프로필(`scripts/lib/seccomp.mjs`)도 빼지 않는다. 개발 컨테이너는 `runArgs`가, CLI는 `common`이 붙인다.
 - 대소문자를 가리지 않는 호스트에서는 `.git`의 다른 이름(`.GIT`, 8.3 이름 `GIT~1`)이 쓰기 가능한 `/repo`를 거쳐 호스트 `.git`에 닿는다. `.git` 마운트를 바꾸면 `dotGitAliases`의 마운트도 같이 바꾼다(`packages/ext-ui/src/container.ts`, M3-B 최종 검토에서 실측).
 - M4의 호스트 git(상태, 객체, 해결 표시)은 `host-git.ts`로만 부른다. 막음과 `--no-optional-locks`(상태), 상태와 쓰기 앞에서 필터를 이름별로 끄는 것(`filtersOff`, CLI의 `cloneHead`도 같다)을 빼지 않는다. 작업 트리 파일의 내용을 읽는 호출을 더하면 거기에도 붙인다.
+- 편집기가 신뢰하지 않은 폴더에서는 사용자가 시작하기 전에 git을 돌리지 않는다. 로컬 창이 열릴 때의 판단은 `packages/ext-ui/src/open-detect.ts`에 있다.
 - 컨테이너 확장은 Machine 설정과 상관없이 호스트의 git 설정을 복사하고 SSH·GPG 에이전트를 넘길 수 있다(Cursor는 프로필의 첫 세션). 막는 것은 연결 직후와 10초마다의 `HOST_FORWARD_CLEANUP_SCRIPT`이고, 남으면 세션을 끝낸다. 설정만 믿고 이 정리를 빼지 않는다.
 - 파일 형식 v1, `normalizeRelPath`, 이름 암호화 규칙은 바꾸지 않는다. 바꾸면 기존 저장소를 열 수 없다. 새 형식 버전을 더하고 기존 골든 벡터 시험이 그대로 통과해야 한다. 암호는 Node 내장 `crypto`만 쓴다.
 - git 객체 복호화의 AAD도 머리말과 평문 경로다(`readGitObject`). 같은 바이트도 다른 경로로는 풀리지 않는다(`TAMPERED`). 경로 없이 푸는 길을 만들지 않는다.
