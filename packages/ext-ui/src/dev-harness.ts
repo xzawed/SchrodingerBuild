@@ -35,6 +35,7 @@ import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js'
 import { withExtVolume } from './dev-volume.js';
 import {
   bytesNeedles,
+  hostProgram,
   scanCommand,
   scanGit,
   scanPath,
@@ -235,8 +236,10 @@ function safeCloneFile(root: string, rel: string): string | undefined {
 
 /** NUL-separated `git ls-files`. stderr is discarded; a non-zero exit rejects. */
 function gitListedFiles(cwd: string): Promise<string[]> {
+  const file = hostProgram('git');
+  if (file === undefined) return Promise.reject(named('GitFailed'));
   return new Promise((resolve, reject) => {
-    const child = spawn('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd, env: harnessGitEnv(process.env) });
+    const child = spawn(file, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd, env: harnessGitEnv(process.env) });
     const chunks: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => chunk.fill(0));
@@ -306,8 +309,10 @@ const msSince = (t0: number) => Math.round(performance.now() - t0);
 
 /** Runs argv with `input` on standard input; output is discarded. Null on timeout or when it could not start. */
 function exitCodeOf(argv: readonly string[], input: Buffer | undefined, timeoutMs: number): Promise<number | null> {
+  const file = hostProgram(argv[0] as string);
+  if (file === undefined) return Promise.resolve(null);
   return new Promise((resolve) => {
-    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], ...spawnEnv(argv) });
+    const child = spawn(file, argv.slice(1), { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], ...spawnEnv(argv) });
     const timer = setTimeout(() => {
       child.kill();
       resolve(null);
@@ -327,8 +332,10 @@ function exitCodeOf(argv: readonly string[], input: Buffer | undefined, timeoutM
 
 /** Standard output (up to 64 KiB) and exit code; standard error is discarded. */
 function captureOutput(argv: readonly string[], timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
+  const file = hostProgram(argv[0] as string);
+  if (file === undefined) return Promise.resolve({ code: null, stdout: '' });
   return new Promise((resolve) => {
-    const child = spawn(argv[0] as string, argv.slice(1), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], ...spawnEnv(argv) });
+    const child = spawn(file, argv.slice(1), { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], ...spawnEnv(argv) });
     const chunks: Buffer[] = [];
     let size = 0;
     const timer = setTimeout(() => {
