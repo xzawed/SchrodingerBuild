@@ -252,6 +252,7 @@ export class UserService {
 
   // For the shell command, when no administrator can sign in: unlike reinvite it needs no mail and takes a
   // disabled account. In one transaction, so a failure leaves the account as it was. Same lock order as reinvite.
+  // The row is locked before the statement that changes it, for the reason given at LockoutService.
   async resetAdmin(
     userId: string,
     password: string,
@@ -261,21 +262,19 @@ export class UserService {
     const via = 'bootstrap';
     return withTx(this.#pool, async (c) => {
       const { rows } = await c.query<{ email: string; was_disabled: boolean }>(
-        `WITH cur AS (
-           SELECT id, disabled_at IS NOT NULL AS was_disabled FROM users
-            WHERE id = $1 AND role = 'admin'
-            FOR NO KEY UPDATE
-         )
-         UPDATE users u
-            SET password_hash = $2, totp_secret_enc = $3, totp_last_step = 0, disabled_at = NULL,
-                failed_password_count = 0, failed_totp_count = 0, locked_at = NULL, unlock_until = NULL
-           FROM cur
-          WHERE u.id = cur.id
-          RETURNING u.email, cur.was_disabled`,
-        [userId, passwordHash, sealed],
+        `SELECT email, disabled_at IS NOT NULL AS was_disabled FROM users
+          WHERE id = $1 AND role = 'admin' FOR NO KEY UPDATE`,
+        [userId],
       );
       const row = rows[0];
       if (!row) throw new UserNotFoundError(`no admin ${userId}`);
+      await c.query(
+        `UPDATE users
+            SET password_hash = $2, totp_secret_enc = $3, totp_last_step = 0, disabled_at = NULL,
+                failed_password_count = 0, failed_totp_count = 0, locked_at = NULL, unlock_until = NULL
+          WHERE id = $1`,
+        [userId, passwordHash, sealed],
+      );
       if (row.was_disabled) {
         await this.#audit.record({ action: 'user.enable', result: 'ok', detail: { targetUserId: userId, via } }, c);
       }

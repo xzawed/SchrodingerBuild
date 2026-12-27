@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { EditSessionError } from '../src/edit-sessions/edit-session-service.js';
 import { ProjectAccessDeniedError } from '../src/projects/project-service.js';
-import { createTestApp, waitForLockWait, type TestApp, type TestUser } from './helpers/app.js';
+import { createTestApp, passwordHashOf, waitForLockWait, type TestApp, type TestUser } from './helpers/app.js';
 
 describe('EditSessionService', () => {
   let t: TestApp;
@@ -232,8 +232,9 @@ describe('EditSessionService', () => {
 
   test('account lockout leaves edit sessions active', async () => {
     const { token } = await issue();
+    const hash = await passwordHashOf(t, user.id);
     for (let i = 0; i < t.deps.config.lockTotpThreshold; i++) {
-      await t.deps.lockout.recordFailure(user.id, 'totp', {});
+      await t.deps.lockout.recordFailure(user.id, hash, 'totp', {});
     }
     const { rows } = await t.deps.pool.query('SELECT locked_at FROM users WHERE id = $1', [user.id]);
     expect(rows[0].locked_at).toBeInstanceOf(Date);

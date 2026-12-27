@@ -56,6 +56,12 @@ export async function openEditSession(
   return res.json();
 }
 
+/** The hash a login of this user checks the password against. */
+export async function passwordHashOf(app: TestApp, userId: string): Promise<string> {
+  const { rows } = await app.deps.pool.query<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = $1', [userId]);
+  return rows[0]!.password_hash;
+}
+
 // Waits until `backends` of them, each running a statement that contains `fragment`, are blocked on a lock.
 export async function waitForLockWait(app: TestApp, fragment: string, backends = 1): Promise<void> {
   for (let i = 0; ; i++) {
