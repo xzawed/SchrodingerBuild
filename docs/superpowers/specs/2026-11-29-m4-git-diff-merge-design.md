@@ -117,7 +117,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
   - 빈 훅 폴더는 확장 전역 저장소(`globalStorageUri`)의 `git-empty-hooks`다. 호스트 위치라 컨테이너가 쓸 수 없다. 비어 있지 않으면 M4를 켜지 않는다. `-c core.hooksPath=<폴더>`에는 경로를 받은 그대로 넘긴다. git 2.56은 `C:\…\tbad\bhooks`의 `\t`·`\b`를 풀지 않고 그대로 썼다.
   - 환경: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_CEILING_DIRECTORIES`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`·`GIT_CONFIG_KEY_*`·`GIT_CONFIG_VALUE_*`를 넘기지 않고, `GIT_TERMINAL_PROMPT=0`과 `GIT_NO_LAZY_FETCH=1`(부분 클론에서 `cat-file`이 원격을 부르지 않게, git 2.44부터)을 둔다. 모든 호출에 `--literal-pathspecs`를 넣고 경로 인자 앞에 `--`를 둔다.
   - 클론이 작업 트리의 맨 위인지는 `rev-parse --show-toplevel`과 클론 경로(링크를 푼 실제 경로도)를 `path.resolve`로 같은 꼴로 바꿔 비교한다. Windows에서만 대소문자를 무시한다. Git for Windows는 `C:/…`처럼 `/`로 답한다(2.56). 다른 저장소 안의 폴더면 `not-a-repo`로 M4만 끈다.
-  - 사용자 git 설정의 `include.path`나 `includeIf`가 클론 작업 트리 안의 파일을 가리키면, 컨테이너가 그 파일로 `core.attributesFile`이나 필터를 정할 수 있다. 막지 못한다. 사용자 설정이 그렇지 않은 것을 전제로 하고 `docs/extension.md`에 적었다.
+  - 사용자 git 설정의 `include.path`나 `includeIf`가 클론 작업 트리 안의 파일을 가리키면, 컨테이너가 그 파일로 `core.attributesFile`이나 필터를 정할 수 있다. 막지 못한다. 사용자 설정이 그렇지 않은 것을 전제로 하고 `docs/extension.md`에 적었다. **[2026-12-27 덧붙임]** 필터는 이제 이름별로 끈다(7.1 S5의 덧붙임). `core.attributesFile`과 그 밖의 속성에만 이 한계가 남는다.
   - 재암호화 확인 창이 upstream보다 뒤처진 커밋 수를 셀 때는 `git -C <클론> -c core.fsmonitor=false rev-list --count HEAD..@{upstream} --` 하나만 부른다. 작업 트리, 인덱스, `.gitattributes`를 읽지 않는다. 환경은 위와 같이 정리하고 클론 밖(`git-empty-hooks`)에서 돌린다(#128).
 
 ### 6.3 명령 (`ext-protocol`)
@@ -305,7 +305,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
 
 - `cat-file --batch`는 어느 경우에도 프로그램을 부르지 않았다. `status`는 필터를 부르지 않았다.
 - 전역 `core.attributesFile`은 심어 보지 않았다. `.git/info/attributes`처럼 `--attr-source`가 바꾸지 않는 곳이고, 컨테이너가 쓸 수 없어 같이 받아들인다(6.2).
-- **[2026-12-27 덧붙임]** 필터는 이제 받아들이지 않는다. 암호문에는 필터가 할 일이 없으므로, 어느 속성 파일이 골랐든 끈다. 상태와 쓰기마다 바로 앞에 `filter.<이름>`을 모두 읽어 이름별로 끈다(`packages/host-tools/src/git-filters.ts`, `host-git.ts`의 `filtersOff`). 넘길 수 없는 이름이 있으면 git을 부르지 않고 `failed`다. 위의 "`status`는 필터를 부르지 않았다"는 이 실측의 조건에서만 맞다. 추적하는 파일의 내용은 같고 시각만 인덱스와 다르면 `status`도 `clean`과 `process`를 부른다(git 2.56으로 실측). 필터 말고 `text`·`working-tree-encoding` 같은 속성은 전처럼 받아들인다. 지금 동작은 `docs/extension.md` "호스트 git"에 있다.
+- **[2026-12-27 덧붙임]** 필터는 이제 받아들이지 않는다. 암호문에는 필터가 할 일이 없으므로, 어느 속성 파일이 골랐든 상태와 쓰기마다 이름별로 끈다. 위의 "`status`는 필터를 부르지 않았다"는 이 실측의 조건에서만 맞다. 필터 말고 `text`·`working-tree-encoding` 같은 속성은 전처럼 받아들인다. 지금 동작은 `docs/extension.md` "호스트 git"에 있다.
 - **M4 밖의 발견:** 같은 심은 `.gitattributes`는 편집 세션 동안 사용자가 호스트에서 직접 하는 `git add`와 커밋에도 걸린다. 그 커밋에 LFS 포인터나 바이트가 바뀐 암호문이 들어갈 수 있다. 세션 끝 클론 검사(M3-B 5.12)가 심은 파일을 찾지만 그때는 이미 커밋된 뒤다. 그래서 후속 작업으로 두고 요청자에게 알린다(12장).
 
 **S6 비교 화면이 호스트에 남기는 것 → 이번 검색에서 내용·경로 0건, 감춘 입력 칸의 값은 남음**
