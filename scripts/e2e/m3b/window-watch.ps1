@@ -64,6 +64,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   if ($verb -eq 'look') {
     Update-Editors
     $known = @([SbuildWindow]::Of([int[]]@($editors.Keys)) | ForEach-Object { "$_" })
+    # One window stays a list: ConvertTo-Json unrolls only an array that is piped to it, not one inside the table.
     $answer = @{ processes = $editors.Count; windows = @($known | ForEach-Object { @{ h = $_; minimized = [SbuildWindow]::Minimized([long]$_) } }) }
   } else {
     $ok = $false

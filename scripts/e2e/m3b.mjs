@@ -36,7 +36,7 @@ import { WINDOW_RECORD, agentHostVerdict, endWatchShortfalls, harnessEntries, un
 import { processRoots } from './m3b-procs.mjs';
 import { profileSettings } from './m3b-profile.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
-import { followWindows, windowHelper } from './m3b-window.mjs';
+import { followWindows, sameLaunch, windowHelper } from './m3b-window.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
 if (MAJOR < 22 || (MAJOR === 22 && MINOR < 5)) {
@@ -394,13 +394,13 @@ async function watchWindow(o) {
   const p = profile(o.profile);
   readMeta(p);
   const { queueFile, log } = runFiles(p);
-  const read = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : undefined);
-  const queue = read(queueFile) ?? fail(`no queue of ${p.name}; launch it first`);
+  const same = sameLaunch(queueFile);
+  if (!same()) fail(`no queue of ${p.name}; launch it first`);
   // M13 gives a queue up to 4 hours.
   const deadline = Date.now() + Number(o['max-min'] ?? 300) * 60_000;
   const over = () => {
-    // Another queue file is another launch, with a watch and a log of its own.
-    if (Date.now() > deadline || read(queueFile) !== queue) return 'now';
+    // Another launch has a watch and a log of its own.
+    if (Date.now() > deadline || !same()) return 'now';
     return readLog(log).some((e) => e.type === 'queueDone' || e.type === 'queueInvalid') ? 'last' : undefined;
   };
   await watchWindows(p, { keepBehind: o['keep-behind'] === true, over }).done;

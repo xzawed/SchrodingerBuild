@@ -2,6 +2,7 @@
 // unresponsive after a minute or two, which spoils the run, so the run's log has to say when that happened.
 // m3b/window-watch.ps1 looks and acts; what to do and what to record is decided here, so the tests run it.
 import { spawn } from 'node:child_process';
+import { statSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
@@ -55,7 +56,11 @@ export function windowChanges(state, seen, { keepBehind, at }) {
  * @param {(ms: number) => Promise<unknown>} p.sleep
  * @param {() => number} [p.now]
  */
-export async function followWindows({ ask, record, over, keepBehind = false, sleep, now = Date.now }) {
+export async function followWindows({ ask, record: write, over, keepBehind = false, sleep, now = Date.now }) {
+  // Asked again here: it can have turned to 'now' during a look.
+  const record = (entry) => {
+    if (over() !== 'now') write(entry);
+  };
   let state = { count: 0, windows: new Map() };
   let watching = false;
   let seenAt = now();
@@ -78,9 +83,16 @@ export async function followWindows({ ask, record, over, keepBehind = false, sle
       await sleep(LOOK_MS);
     }
   } catch {
-    // The driver closes the helper when it stops the watch, also in the middle of a request.
-    if (over() !== 'now') record({ event: 'watchFailed' });
+    // The driver closes the helper when it stops the watch, also in the middle of a request: then nothing is recorded.
+    record({ event: 'watchFailed' });
   }
+}
+
+/** Tells whether `queueFile` is still the one written for this launch: every launch writes it anew, also with the same text. */
+export function sameLaunch(queueFile) {
+  const written = () => statSync(queueFile, { throwIfNoEntry: false })?.mtimeMs;
+  const before = written();
+  return () => before !== undefined && written() === before;
 }
 
 /** The Windows helper for one profile: a line in, a JSON line out. It ends when its input does, so also with this process. */

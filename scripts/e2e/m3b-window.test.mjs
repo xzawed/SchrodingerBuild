@@ -2,10 +2,11 @@
 // The watch over an isolated editor's window, on a stand-in for its Windows helper. The last tests run the helper itself
 // for a profile that does not exist, so it finds and touches no window.
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { followWindows, windowChanges, windowHelper } from './m3b-window.mjs';
+import { followWindows, sameLaunch, windowChanges, windowHelper } from './m3b-window.mjs';
 
 const START = { count: 0, windows: new Map() };
 /** Runs `looks` (each a list of [handle, minimized]) through windowChanges, one every 2 s. */
@@ -53,12 +54,13 @@ test('a second window gets its own number and goes behind on its own first look'
   assert.deepEqual(third, [[{ event: 'minimized', window: 2 }], ['restore 9']]);
 });
 
-/** A run of followWindows on `looks` with a clock that only `sleep` moves. After the last look the queue is over. */
-async function follow(looks, { keepBehind = false, ok = true, over = (n) => (n >= looks.length ? 'now' : undefined) } = {}) {
+/** A run of followWindows on `looks` with a clock that only `sleep` moves. It is stopped in the wait after the last look. */
+async function follow(looks, { keepBehind = false, ok = true, over = () => undefined } = {}) {
   const records = [];
   const asked = [];
   let at = 0;
   let next = 0;
+  let stopped = false;
   await followWindows({
     ask: async (line) => {
       asked.push(line);
@@ -69,10 +71,11 @@ async function follow(looks, { keepBehind = false, ok = true, over = (n) => (n >
       return look;
     },
     record: (r) => records.push(r),
-    over: () => over(next),
+    over: () => (stopped ? 'now' : over(next)),
     keepBehind,
     sleep: async (ms) => {
       at += ms;
+      stopped = next >= looks.length;
     },
     now: () => at,
   });
@@ -105,6 +108,29 @@ test('when the queue is over the watch looks once more: what happened since the 
   assert.deepEqual(broken.records.at(-1), { event: 'watchFailed' });
 });
 
+test('a launch that comes during a look gets no record of the watch before it: the log is already the new one', async () => {
+  const { records } = await follow([seen(['7', false]), seen(['7', true])], { over: (n) => (n >= 2 ? 'now' : undefined) });
+  assert.deepEqual(records.map((r) => r.event), ['watching', 'seen']);
+});
+
+test('the same queue launched again is another launch', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'sbuild-window-'));
+  try {
+    const file = join(folder, 'queue.json');
+    writeFileSync(file, '{}');
+    const same = sameLaunch(file);
+    assert.equal(same(), true);
+    const until = Date.now() + 20;
+    while (Date.now() < until);
+    writeFileSync(file, '{}');
+    assert.equal(same(), false);
+    rmSync(file);
+    assert.equal(same(), false);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test('without keep-behind nothing but looks is asked for', async () => {
   const { records, asked } = await follow([seen(['7', false]), seen(['7', true]), seen(['7', false])]);
   assert.deepEqual(records.map((r) => r.event), ['watching', 'seen', 'minimized', 'restored']);
@@ -128,7 +154,7 @@ test('a watch that broke says so: a run without records of a minimized window th
   const { records } = await follow([seen(['7', false]), new Error('the helper ended'), seen(['7', false])]);
   assert.deepEqual(records, [{ event: 'watching', keepBehind: false }, { event: 'seen', window: 1 }, { event: 'watchFailed' }]);
   // The driver closed the helper because the queue was over: that is not a failure.
-  assert.deepEqual((await follow([seen(['7', false]), new Error('closed')])).records, [{ event: 'watching', keepBehind: false }, { event: 'seen', window: 1 }]);
+  assert.deepEqual((await follow([seen(['7', false]), new Error('closed')], { over: (n) => (n >= 2 ? 'now' : undefined) })).records, [{ event: 'watching', keepBehind: false }, { event: 'seen', window: 1 }]);
 });
 
 const skip = process.platform !== 'win32' && 'a Windows helper';
