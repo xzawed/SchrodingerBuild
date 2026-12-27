@@ -122,7 +122,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 
 액세스 토큰만으로 데이터 키를 주는 라우트는 없다. 데이터 키는 편집 세션(아래)과 빌드 토큰의 교환으로만 나간다. 둘의 발급은 비밀번호+OTP로 로그인한 지 `EDIT_SESSION_LOGIN_MAX_AGE_SEC`(기본 300초) 안의 액세스 토큰만 받는다. 넘었거나 `/auth/refresh`로 받은 토큰이면 `401 REAUTH_REQUIRED`이고 `reason: reauth_required`로 남는다. 이 검사가 멤버 검사보다 먼저다. 용도가 `run`인 토큰도 같다.
 
-멤버가 아니면 `403 FORBIDDEN`이고 `result=denied`(`reason: not_member`)인 감사 행이 남는다. `action`은 빌드 토큰 발급이면 `build_token.issue`, 재암호화 완료면 `rekey.complete`, 프로젝트 조회면 `project.read`다. 빌드 토큰 발급의 거부에는 `purpose`도 남는다. 이 행과 위의 `reauth_required` 행은 사용자마다 이름별로 1분에 `TOKEN_RATE_LIMIT_PER_MIN`개까지다(위 "공통 HTTP"의 표). 멤버의 프로젝트 조회는 기록하지 않는다. 이미 비활성인 계정의 액세스 토큰은 라우트에 들어가기 전에 `requireUser`가 `authenticate`에서 `401 USER_DISABLED`로 거부한다. 그때는 이 감사 행이 없다.
+멤버가 아니면 `403 FORBIDDEN`이고 `result=denied`(`reason: not_member`)인 감사 행이 남는다. `action`은 빌드 토큰 발급이면 `build_token.issue`, 재암호화 완료면 `rekey.complete`, 프로젝트 조회면 `project.read`다. 빌드 토큰 발급의 거부에는 `purpose`도 남는다. 이 행과 빌드 토큰 발급의 `reauth_required` 행은 사용자마다 이름별로 1분에 `TOKEN_RATE_LIMIT_PER_MIN`개까지다(위 "공통 HTTP"의 표). 멤버의 프로젝트 조회는 기록하지 않는다. 이미 비활성인 계정의 액세스 토큰은 라우트에 들어가기 전에 `requireUser`가 `authenticate`에서 `401 USER_DISABLED`로 거부한다. 그때는 이 감사 행이 없다.
 
 | 메서드 | 경로 | 성공 |
 |---|---|---|
