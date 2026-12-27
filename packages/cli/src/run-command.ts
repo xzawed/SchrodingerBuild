@@ -22,6 +22,11 @@ import { GUARD_DEADLINE_S } from './timing.js';
 
 const DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const MIB = 1024 * 1024;
+/**
+ * The size of the tmpfs a bundle is unsealed into; an upper bound, no memory is set aside. tmpfs charges whole pages
+ * (4 KiB), and the list of a bundle (MAX_MANIFEST_BYTES) can name fewer than 32,768 files: 34 bytes is its shortest entry.
+ */
+export const runVolumeBytes = (bundleBytes: number): number => bundleBytes + Math.max(bundleBytes, 128 * MIB);
 /** How long to wait for the app container to be running before the helper lets the volume go. */
 const APP_START_WAIT_MS = 60_000;
 
@@ -136,10 +141,9 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
     const guard = await deps.guardMount();
     await assertBinds([dirname(bundlePath)], guard);
     const client = deps.client(server);
-    const volumeBytes = Math.max(64 * MIB, 2 * header.size);
     job = new Job(deps, header.projectId);
     const helperImage = await job.untilForced(deps.helperImage(job.signal));
-    ctx = { bundlePath, projectId: header.projectId, guard, helperImage, seccompProfile: deps.seccompProfile(), volumeBytes };
+    ctx = { bundlePath, projectId: header.projectId, guard, helperImage, seccompProfile: deps.seccompProfile(), volumeBytes: runVolumeBytes(header.size) };
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, header.projectId, job.ids.createdAtSec));
     access =

@@ -1,6 +1,6 @@
 import { lstat, mkdir, readdir, readFile, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { basename, join } from 'node:path';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { EXIT } from '../src/build-command.js';
 import { decodeFrame, type TestFrame } from '../src/helper/frame.js';
 import { PARTIAL_SWEEP_AGE_MS } from '../src/report-dir.js';
@@ -8,8 +8,21 @@ import { reportsDirName, testCommand } from '../src/test-command.js';
 import { SESSION_CHECK_MS } from '../src/timing.js';
 import { answers, countingPrompter, errAtFirstQuestion, everyKey, everyText, harness, makeClone, SERVER, type Harness } from './command-fixtures.js';
 import { parseMount, type ContainerContext } from './fake-docker.js';
-import { listFiles, until, useTempDirs, win32, writeFiles } from './helper-fixtures.js';
+import { cipherPath, listFiles, until, useTempDirs, win32, writeFiles } from './helper-fixtures.js';
 import { findSecrets } from './secret-search.js';
+
+// A file whose open never returns, as on a network folder that went away.
+const stuck = vi.hoisted(() => ({ name: undefined as string | undefined, asked: false }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const hang = (path: unknown) => stuck.name !== undefined && String(path).endsWith(stuck.name) && (stuck.asked = true);
+  const open: typeof actual.open = (path, ...rest) => (hang(path) ? new Promise(() => undefined) : actual.open(path, ...rest));
+  return { ...actual, open };
+});
+afterEach(() => {
+  stuck.name = undefined;
+  stuck.asked = false;
+});
 
 const tempDir = useTempDirs();
 const REPORTS = /^\d{8}T\d{6}Z-[0-9a-f]{8}\.reports$/;
@@ -269,6 +282,19 @@ describe('sbuild test', () => {
       expect(await readdir(outDir)).toEqual([]);
       expect(h.err()).toContain('리포트를 꺼내지 못했습니다');
     }
+  });
+
+  test('Ctrl+C ends the command while a file of the clone does not answer', async () => {
+    const { root, keys, h, run } = await setup();
+    stuck.name = basename(cipherPath(root, keys, 'schrodinger.yml'));
+
+    const code = run();
+    await until(() => expect(stuck.asked).toBe(true));
+    h.interrupt();
+
+    expect(await code).toBe(EXIT.INTERRUPTED);
+    expect(h.docker.calls).toEqual(['volume ls']);
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
   });
 
   test('a second Ctrl+C ends at once', async () => {

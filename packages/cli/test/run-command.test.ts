@@ -6,7 +6,8 @@ import { BundleSealer, deriveArtifactKey } from '@sbuild/crypto';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { EXIT } from '../src/build-command.js';
 import { InputReader } from '../src/helper/frame.js';
-import { runCommand } from '../src/run-command.js';
+import { MAX_MANIFEST_BYTES } from '../src/helper/payload.js';
+import { runCommand, runVolumeBytes } from '../src/run-command.js';
 import {
   BUNDLE_RUN, RUN_DOCKERFILE, SECCOMP_PROFILE, SERVER, countingPrompter, errAtFirstQuestion, everyKey, everyText, harness, interruptAtSweep, makeBundle, makeClone,
 } from './command-fixtures.js';
@@ -86,6 +87,19 @@ const FORCED = '감시와 도우미가 표준입력이 닫힌 것을 보고';
 afterEach(() => {
   denied.path = undefined;
   delete process.env.SBUILD_SERVER;
+});
+
+/** What tmpfs charges for these files: whole pages. */
+const pagesOf = (files: number, size: number) => files * Math.ceil(size / 4096) * 4096;
+
+test('the run volume holds every bundle that its list can name, small files included', () => {
+  const entry = (size: number) => JSON.stringify({ path: 'a', mode: 0o644, size }).length + 1;
+  for (const size of [1, 100, 1_500, 4_096, 4_200, 100_000]) {
+    const most = Math.floor(MAX_MANIFEST_BYTES / entry(size));
+    for (const files of [1, 16_500, 20_000, most]) {
+      expect(runVolumeBytes(files * size), `${files} files of ${size} bytes`).toBeGreaterThanOrEqual(pagesOf(files, size));
+    }
+  }
 });
 
 describe('sbuild run', () => {

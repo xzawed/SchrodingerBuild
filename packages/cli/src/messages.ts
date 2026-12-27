@@ -22,7 +22,7 @@ const REPO: Record<RepoError['code'], string> = {
   NOT_A_CLONE: '현재 폴더가 git 클론 안에 있지 않습니다',
   NO_PROJECT: '클론의 git config에 올바른 sbuild.projectId가 없습니다. 편집기에서 한 번 연 클론인지 확인하세요',
   NO_SERVER: '클론의 git config에 sbuild.server가 없습니다',
-  GIT_FAILED: 'git이 클론을 읽지 못했습니다. 클론에서 `git status`를 실행하면 git이 이유를 알려 줍니다',
+  GIT_FAILED: 'git이 클론을 읽지 못했습니다. 클론에서 `git status`를 실행하면 이유가 보일 수 있습니다',
   FILE_MISSING: '설정이 가리키는 파일이 클론에 없습니다',
   FILE_UNREADABLE: `클론의 파일을 읽거나 복호화하지 못했습니다. 심볼릭 링크와 ${mib(MAX_CLONE_FILE_BYTES)}가 넘는 파일은 읽지 않습니다`,
 };
