@@ -1,7 +1,7 @@
 # M15 linux-arm64 설계: 언어 서버와 에뮬레이션 실측
 
 - 작성: 2026-12-26
-- 상태: **승인됨(2026-12-26).** 요청자가 승인했고 D1은 "넣지 않음", D2는 "러너도 한 번"으로 정했다(10장). 계획은 `docs/superpowers/plans/`에 따로 쓴다. Grok의 읽기 전용 검토(MUST 1, SHOULD 3, NIT 1과 구현자 질문 5)를 반영했다.
+- 상태: **승인됨(2026-12-26).** 요청자가 승인했고 D1은 "넣지 않음", D2는 "러너도 한 번"으로 정했다(10장). **[2026-12-27 덧붙임]** 요청자가 이 마일스톤을 2027년 1월로 미뤘다. 아직 시작하지 않았다. 계획은 `docs/superpowers/plans/`에 따로 쓴다. Grok의 읽기 전용 검토(MUST 1, SHOULD 3, NIT 1과 구현자 질문 5)를 반영했다.
 - 상위 문서: 로드맵(`2026-12-11-phase1-completion-roadmap-design.md`) 7장 W10 순서 9. M3-B 설계(`2026-11-28-m3b-dev-loop-design.md`) 5.2와 11장, M5 언어 설계(`2026-12-12-m5-languages-design.md`) 7장, seccomp 계획(`docs/superpowers/plans/2026-12-14-core-limit-seccomp.md`). 이 범위 안에서 이 문서와 다르면 이 문서가 우선한다.
 - 범위: arm64 Linux 컨테이너를 돌리는 Docker(Apple Silicon의 Docker Desktop, arm64 Linux 서버)에서의 편집기 컨테이너와 CLI. 호스트가 arm64인 Windows와 32비트 ARM은 다루지 않는다.
 
