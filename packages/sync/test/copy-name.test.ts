@@ -1,6 +1,6 @@
 import { MAX_NAME_BYTES } from '@sbuild/crypto';
 import { expect, test } from 'vitest';
-import { copyStamp, draftCopyOriginal, freeCopyName } from '../src/copy-name.js';
+import { copyStamp, draftCopyOriginal, freeCopyName, isDraftCopyName } from '../src/copy-name.js';
 
 const at = new Date('2026-11-03T01:02:03.456Z');
 
@@ -30,6 +30,20 @@ test('draftCopyOriginal recovers the original path of a draft copy only', () => 
   expect(draftCopyOriginal('x.sbuild-conflict-20261103T010203Z')).toBeUndefined();
   expect(draftCopyOriginal('.sbuild-draft-20261103T010203Z')).toBeUndefined();
   expect(draftCopyOriginal('a/b.sbuild-draft-20261103T010203Z/c')).toBeUndefined();
+});
+
+test('isDraftCopyName knows every name freeCopyName gives a draft copy, cut ones included', async () => {
+  for (const name of ['b.txt', '가'.repeat(47), 'a'.repeat(MAX_NAME_BYTES), 'x.sbuild-draft-20261103T010203Z']) {
+    const taken = new Set<string>();
+    for (let n = 1; n <= 11; n++) {
+      const copy = await freeCopyName(name, 'draft', at, async (r) => taken.has(r));
+      expect(isDraftCopyName(copy, name)).toBe(true);
+      expect(isDraftCopyName(copy, `${name.slice(0, -1)}_`)).toBe(Buffer.byteLength(name) > 120);
+      taken.add(copy);
+    }
+    expect(isDraftCopyName(await freeCopyName(name, 'conflict', at, async () => false), name)).toBe(false);
+    expect(isDraftCopyName(name, name)).toBe(false);
+  }
 });
 
 test('draftCopyOriginal takes off one level of a copy of a copy', () => {

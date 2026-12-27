@@ -59,6 +59,9 @@ export function vaultFileName(nameKey: Buffer, plainRel: string): string {
 
 export type VaultSkipReason = 'too-large' | 'limit' | 'kept-record';
 
+/** What `SyncEngine.contentRecord` answers; see there. */
+export type ContentRecord = 'recorded' | 'unrecorded' | 'never';
+
 /** A record whose file was already in the workspace and took it over is counted nowhere. */
 export interface VaultRestore {
   restored: number;
@@ -154,6 +157,18 @@ export class IgnoredVault {
     let count = 0;
     for (const paths of this.skippedPaths.values()) count += paths.size;
     return count;
+  }
+
+  /**
+   * `SyncEngine.contentRecord` for an ignored, untracked file. `never` for what the excludes and the limits refuse. A
+   * failed restore, a failed write and a kept record may be over at the next start, so they are `unrecorded`.
+   */
+  contentRecord(plainRel: string, plainHash: string): ContentRecord {
+    // An entry's hash describes the record in place, also while its file is newer.
+    if (this.index.get(plainRel)?.hash === plainHash) return 'recorded';
+    if (isVaultExcluded(plainRel, this.config.excludes)) return 'never';
+    const skippedAs = (reason: VaultSkipReason) => this.skippedPaths.get(reason)?.has(plainRel) === true;
+    return skippedAs('too-large') || skippedAs('limit') ? 'never' : 'unrecorded';
   }
 
   /** True if the index holds `plainRel` or anything under it. */
