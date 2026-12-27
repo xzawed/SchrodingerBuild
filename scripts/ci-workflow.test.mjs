@@ -52,7 +52,7 @@ test('the required jobs keep their names and run on every change', () => {
   assert.deepEqual(ci.on, { push: { branches: ['master'] }, pull_request: null });
 });
 
-test('the Windows job type-checks everything and tests every package but the server, one package at a time', () => {
+test('the Windows job type-checks everything, tests every package but the server, one at a time, and the scripts', () => {
   const job = ci.jobs['windows-suite'];
   assert.ok(job, 'windows-suite');
   assert.equal(job['runs-on'], 'windows-latest');
@@ -63,6 +63,7 @@ test('the Windows job type-checks everything and tests every package but the ser
     'corepack pnpm install --frozen-lockfile',
     'corepack pnpm typecheck',
     'corepack pnpm --workspace-concurrency=1 --no-bail --filter "./packages/*" --filter "!@sbuild/server" test --reporter=verbose',
+    'node scripts/run-node-tests.mjs',
   ]);
 });
 

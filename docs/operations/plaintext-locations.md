@@ -82,7 +82,7 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 | 위치 | 들어가는 것 | 근거 |
 |---|---|---|
 | 환경 이미지 `sbuild-env-<프로젝트 8자>:<Dockerfile 해시 12자>`의 설정과 기록(`docker image history`) | 빌드·실행 Dockerfile의 명령(`ENV` 등) | L4. Dockerfile에는 환경만 둔다 |
-| BuildKit 빌드 기록(`docker buildx history`, Docker Desktop의 Builds) | 출처(provenance) 첨부의 `runDetails.metadata.buildkit_metadata.source.infos[].data`에 Dockerfile 전문(base64). 라벨에 프로젝트 ID | L4. 지우려면 라벨로 골라 `docker buildx history rm <ref>`. `--all`은 다른 프로젝트의 기록도 지운다 |
+| BuildKit 빌드 기록(`docker buildx history`, Docker Desktop의 Builds) | 출처(provenance) 첨부의 `runDetails.metadata.buildkit_metadata.source.infos[].data`에 Dockerfile 전문(base64). 라벨에 프로젝트 ID | L4. 지우려면 라벨로 골라 `docker buildx history rm <ref>`. `--all`은 다른 프로젝트의 기록도 지운다. `docker buildx history ls`는 최근 50개만 보인다. 지운 뒤 다시 보면 그 앞의 기록이 나오지만, 지우지 않는 기록이 50개를 채우면 그보다 오래된 것은 보이지 않는다 |
 | 캐시 볼륨 `sbuild-cache-<프로젝트 8자>-<경로 해시 12자>` | 빌드가 내려받은 의존성 | L5. 컴파일 캐시를 두면 파생물이 남는다 |
 | 도는 동안의 빌드·앱 컨테이너 설정(`docker inspect`) | 대상의 명령과 작업 폴더(`/work/src/<dir>`), 봉인 파일의 `run.env`, `-e`·`--env-file`로 준 값 | 설계 5.6, L13. 컨테이너는 `--rm`이라 끝나면 함께 지워진다 |
 | CLI가 죽은 뒤 남은 볼륨 객체 | 이름과 라벨뿐이다. 내용은 마지막 컨테이너와 함께 사라졌다 | 다음 실행이 10분 지난 것을 지운다(`docs/cli.md` "정리") |
@@ -179,8 +179,10 @@ M7부터 엔진은 클론에 직접 쓰지 않는다. 암호문을 보낼 곳에
 
 ## 검색이 빠뜨리는 곳
 
-스파이크와 하네스가 같이 적용한다.
+스파이크와 하네스가 같이 적용한다. 첫 항목은 하네스에만 해당한다.
 
+- 요청자의 홈 폴더 바로 아래에 있는 편집기 폴더(`~\.cursor`, `~\.vscode`, `~\.vscode-shared`, `~\.copilot`)는 하네스가 검색하지 않는다. 요청자가 평소에 쓰는 편집기의 데이터가 함께 있어서 하네스가 읽지 않기로 했다. 격리 프로필(`--user-data-dir`)로 띄운 Cursor도 요청자의 `~\.cursor`를 함께 쓴다(위 M2-B2 관찰). 이 폴더에 평문이 남지 않는다는 근거는 하네스의 큐가 아니라 따로 한 검색이다. M2 스파이크와 M2-B4가 앞의 셋을 찾았고, M4 스파이크 S6이 `~\.cursor`와 `~\.vscode`에서 측정 중에 바뀐 파일을 찾았다(모두 0건). 그 뒤로는 찾지 않았고, `~\.copilot`은 찾은 적이 없다.
+- 읽지 못한 파일(다른 프로세스가 잡고 있는 것 등)은 검색하지 못한 것이다. 하네스의 `secretScan`은 그 수를 대상마다 `unreadable`로 남기고, `m3b.mjs launch`가 요약에 찍는다. 편집기 안에서 도는 검색이라 그 편집기가 연 파일은 늘 있을 수 있어, 파일 수 상한(`maxFiles`)을 둔 대상이 아니면 이것으로 실패하지 않는다. 보고서에는 0건과 함께 이 수를 적는다.
 - 압축 파일(zip, gz 등) 안은 검색하지 않는다.
 - LevelDB `.ldb`(snappy)와 Chromium 디스크 캐시의 압축된 항목은 풀지 않는다.
 - Docker 가상 머신 디스크(`*.vhdx`)는 검색하지 않는다. 이름 있는 볼륨은 따로 검색한다.

@@ -23,6 +23,64 @@ export function endWatchShortfalls(entries) {
   return out;
 }
 
+/**
+ * What `secretScan` steps could not read (a file another process holds open): `<index>:<target label> <count>` for each
+ * target that has any. The step does not fail on them, so the run has to show them. Undefined without such a step.
+ *
+ * @param {Array<Record<string, unknown>>} entries
+ * @returns {string[] | undefined}
+ */
+export function unreadableFiles(entries) {
+  const scans = entries.filter((e) => e.type === 'step' && e.step === 'secretScan' && Array.isArray(e.targets));
+  if (scans.length === 0) return undefined;
+  return scans.flatMap((e) => e.targets.filter((t) => t.unreadable > 0).map((t) => `${e.index}:${t.label} ${t.unreadable}`));
+}
+
+/** The type of the records m3b-window.mjs adds to the harness's log. */
+export const WINDOW_RECORD = 'editorWindow';
+
+/** The harness's own records. The window's are the driver's, and come before the harness starts. */
+export function harnessEntries(entries) {
+  return entries.filter((e) => e.type !== WINDOW_RECORD);
+}
+
+/** Whether the window watch said how it ended: it writes nothing after that. */
+export function windowWatchOver(entries) {
+  return entries.some((e) => e.type === WINDOW_RECORD && ['watched', 'watchFailed', 'editorGone'].includes(e.event));
+}
+
+/**
+ * One line on the editor's window during the run (m3b-window.mjs): a minimized window makes its times worthless. One that
+ * was not seen restored or closed counts until the last record of the run.
+ */
+export function windowLine(entries) {
+  const of = (event) => entries.filter((e) => e.type === WINDOW_RECORD && e.event === event);
+  const failed = of('watchFailed').length > 0;
+  const gone = of('editorGone').length > 0;
+  if (of('watching').length === 0) return `window: ${failed ? 'the watch ended early' : 'not watched'}`;
+  const minimized = of('minimized').length;
+  const ended = [...of('restored'), ...of('closed')];
+  const open = new Map();
+  for (const e of entries.filter((x) => x.type === WINDOW_RECORD)) {
+    if (e.event === 'minimized') open.set(e.window, Date.parse(e.ts));
+    else if (e.event === 'restored' || e.event === 'closed') open.delete(e.window);
+  }
+  const last = Math.max(...entries.map((e) => Date.parse(e.ts)).filter((ms) => !Number.isNaN(ms)));
+  const minimizedMs = ended.reduce((n, e) => n + e.minimizedMs, 0) + [...open.values()].reduce((n, since) => n + (last - since), 0);
+  const sent = of('sentBehind');
+  const refused = sent.filter((e) => e.ok !== true).length;
+  const parts = [];
+  if (of('seen').length === 0) parts.push('none seen');
+  else if (minimized > 0) parts.push(`minimized ${minimized} time(s), ${Math.round(minimizedMs / 1000)} s in all${open.size > 0 ? `, ${open.size} still minimized at the end` : ''}`);
+  // Not when the watch ended before the run: what came after is not known.
+  else if (!failed && !gone) parts.push(of('watched').length > 0 ? 'never seen minimized' : 'not minimized at any look, but the end was not looked at');
+  if (sent.length > refused) parts.push(`sent behind ${sent.length - refused} time(s)`);
+  if (refused > 0) parts.push(`could not be sent behind ${refused} time(s)`);
+  if (gone) parts.push('the editor was gone, the watch ended');
+  if (failed) parts.push('the watch ended early');
+  return `window: ${parts.join('; ')}`;
+}
+
 /** Two samples further apart than this leave a hole in which a channel could have come and gone. */
 const MAX_GAP_MS = 2_000;
 

@@ -18,7 +18,7 @@ import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostData
 import { GIT_EMPTY_HOOKS } from './container-window.js';
 import { untitledDrafts } from './end-session.js';
 import { valueEquals, variableEquals } from './dev-debug.js';
-import { formatLogLine } from './dev-log.js';
+import { formatLogLine, stepRecord } from './dev-log.js';
 import {
   commitPlantThere,
   lockIndexFile,
@@ -882,7 +882,7 @@ class Harness {
         await this.state.update(PENDING_KEY, undefined);
       }
 
-      await this.log.write({ type: 'step', index: i, step: step.step, durationMs, messages, ...result });
+      await this.log.write(stepRecord({ index: i, step: step.step, durationMs, messages }, result));
       if (!switching) await this.setProgress(i + 1);
       if (!result.ok && step.continueOnFail !== true) {
         await this.finish(false, i);
@@ -2753,7 +2753,7 @@ class Harness {
     const t0 = performance.now();
     const deadline = t0 + step.timeoutMs;
     let sides: vscode.Uri[] | undefined;
-    let index: number | undefined;
+    let fileIndex: number | undefined;
     try {
       // A pair an earlier step showed would be brought forward with no tab event (Grok review of PR #242).
       if (step.keepOpen !== true) await closeGitDocTabs();
@@ -2769,7 +2769,7 @@ class Harness {
           if (found === undefined) break;
           if (step.oldPath === undefined ? found.sides.some(isWanted) : isWanted(found.sides[1])) {
             sides = found.sides;
-            index = i;
+            fileIndex = i;
           } else if (found.opened !== undefined && !found.opened.isDirty) {
             await withTimeout(vscode.window.tabGroups.close(found.opened, true), 10_000).catch(() => false);
           }
@@ -2783,7 +2783,7 @@ class Harness {
     // take a preview tab's place, so keep it as the user would by editing or double-clicking (Grok review of PR #242).
     const pin = await keepTab(sides);
     // M10: without hashes the step only opens the tab (R9's first open loads the commit's list).
-    if (step.expectSha256 === undefined) return { ok: true, command, opened: true, schemes: sides.map(schemeLabel), index, pin, elapsedMs: msSince(t0) };
+    if (step.expectSha256 === undefined) return { ok: true, command, opened: true, schemes: sides.map(schemeLabel), fileIndex, pin, elapsedMs: msSince(t0) };
     const contents: string[] = [];
     for (let i = 0; i < sides.length; i++) contents.push(await this.gitDocContent(sides[i], step.expectSha256[i], deadline));
     const contentMatches = contents.map((c) => c === 'Matches');
@@ -2797,7 +2797,7 @@ class Harness {
       contentMatches,
       contentReasons: contents.map((c) => (c === 'Matches' ? 'ok' : c)),
       oldPathMatches,
-      index,
+      fileIndex,
       pin,
       elapsedMs: msSince(t0),
     };

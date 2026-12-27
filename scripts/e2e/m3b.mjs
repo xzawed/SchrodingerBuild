@@ -3,26 +3,26 @@
 // profiles, queue launches, and the checks a queue cannot make from inside the editor (B5 container removal times,
 // B7 peak memory, B11 whether the clone was reopened).
 //
-//   node scripts/e2e/m3b.mjs prepare --editor cursor|code --profile <name> [--proxy <url>] [--local-port-host <value>]
+//   node scripts/e2e/m3b.mjs prepare --editor cursor|code --profile <name> [--proxy <url>] [--local-port-host <value>] [--workspace-trust on|off]
 //   node scripts/e2e/m3b.mjs clone --name <name>                 an empty git repository for a new protected clone
-//   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--no-wait] [--timeout-min <n>] [--since-min <n>] [--ext-volume sbuild-e2e-ext-<n>]
+//   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--keep-behind] [--no-wait] [--timeout-min <n>] [--since-min <n>] [--ext-volume sbuild-e2e-ext-<n>]
+//   node scripts/e2e/m3b.mjs watch-window --profile <name> [--keep-behind] [--max-min <n>]    what launch --no-wait starts by itself
 //   node scripts/e2e/m3b.mjs watch-container (--clone-id <id> | --clone <path>) --out <file> [--max-min <n>]
 //   node scripts/e2e/m3b.mjs agent-host-watch (--clone-id <id> | --clone <path>) --out <file> [--min-sec <n>] [--max-min <n>] [--no-agent-host]
 //   node scripts/e2e/m3b.mjs kill-editor --profile <name>
 //   node scripts/e2e/m3b.mjs close-editor --profile <name>          WM_CLOSE, so the editor flushes its state (B3)
 //   node scripts/e2e/m3b.mjs window --profile <name> --clone <path>
-//   node scripts/e2e/m3b.mjs b11-control [--timeout-min <n>]        Docker and VS Code; a plain folder, no server
 //   node scripts/e2e/m3b.mjs bare --name <name>                  M4: a bare repository, and the M4 seed on first use
 //   node scripts/e2e/m3b.mjs clone-from --name <name> --from <bare name>   M4: a clone whose origin is that bare repository
 //   node scripts/e2e/m3b.mjs worktree --clone-name <name> --name <name>    M4: a git worktree of an M4 clone
-//   node scripts/e2e/m3b.mjs cleanup [--profile <name>] [--clone-name <name>]   also every M4 worktree, clone, bare repository, marker and seed
+//   node scripts/e2e/m3b.mjs cleanup [--profile <name>] [--clone-name <name>]   with the clone, its container; also every M4 worktree, clone, bare repository, marker and seed
 //
 // node:sqlite (Cursor's glass switch, `prepare`) needs --experimental-sqlite before Node 22.13: the driver starts
 // itself again with the flag. Output is counts, booleans, times and digests. Window titles are not printed: a
 // container window's title carries the open file's plaintext name.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -31,9 +31,12 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { LANGUAGES } from '../lib/languages.mjs';
-import { agentHostVerdict, endWatchShortfalls } from './m3b-log.mjs';
+import { removeCloneContainers } from './m3b-containers.mjs';
+import { WINDOW_RECORD, agentHostVerdict, endWatchShortfalls, harnessEntries, unreadableFiles, windowLine } from './m3b-log.mjs';
 import { processRoots } from './m3b-procs.mjs';
+import { profileSettings } from './m3b-profile.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
+import { followWindows, sameLaunch, windowHelper } from './m3b-window.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
 if (MAJOR < 22 || (MAJOR === 22 && MINOR < 5)) {
@@ -159,15 +162,16 @@ async function noGlass(ud) {
 async function prepare(o) {
   const editor = EDITORS[o.editor] ?? fail('--editor cursor|code');
   const p = profile(o.profile);
+  let settings;
+  try {
+    settings = profileSettings({ proxy: o.proxy, localPortHost: o['local-port-host'], workspaceTrust: o['workspace-trust'] });
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err));
+  }
   if (existsSync(p.ud) || existsSync(p.ext) || existsSync(p.meta)) fail(`profile ${p.name} exists; run cleanup first`);
   if (!existsSync(VSIX)) fail('no dev VSIX; run pnpm --filter sbuild-ui package:dev');
   await mkdir(join(p.ud, 'User', 'globalStorage'), { recursive: true });
   await mkdir(p.ext, { recursive: true });
-  // VS Code 1.148 opens an experimental onboarding modal ("Sign in to use GitHub Copilot") in a new profile. With it
-  // the first container window did not resolve in 9 minutes; with it off the same queue went on (2026-11-29).
-  const settings = { 'update.mode': 'none', 'workbench.welcomePage.experimentalOnboarding': false };
-  if (o.proxy !== undefined) settings['sbuild.containerProxy'] = o.proxy;
-  if (o['local-port-host'] !== undefined) settings['remote.localPortHost'] = o['local-port-host'];
   writeFileSync(join(p.ud, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
   if (o.editor === 'cursor') say(`glass switch blocked (storage windows changed: ${await noGlass(p.ud)})`);
   if (o.editor === 'code') {
@@ -180,7 +184,7 @@ async function prepare(o) {
     say(`install ${label}: exit ${code}`);
     if (code !== 0) fail('extension install failed');
   }
-  writeFileSync(p.meta, JSON.stringify({ editor: o.editor, createdAt: new Date().toISOString(), proxy: o.proxy !== undefined, localPortHost: o['local-port-host'] ?? null }));
+  writeFileSync(p.meta, JSON.stringify({ editor: o.editor, createdAt: new Date().toISOString(), proxy: o.proxy !== undefined, localPortHost: o['local-port-host'] ?? null, workspaceTrust: o['workspace-trust'] ?? null }));
   say(`profile ${p.name} ready (${o.editor})`);
 }
 
@@ -334,8 +338,10 @@ function readLog(file) {
     });
 }
 
-/** Step names, indices and ok only; prompt ids (no values). */
-/** Prints the run and returns what the exit code needs: the failed steps (continueOnFail ones too) and the prompts. */
+/**
+ * Prints the run (step names, indices and prompt ids, no values) and returns what the exit code needs: the failed steps
+ * (continueOnFail ones too) and the prompts.
+ */
 function summarize(entries) {
   const steps = entries.filter((e) => e.type === 'step' && e.phase !== 'resumed');
   // A stop the window that resumed it judged as failed logs its failure there (phase resumed). The window that started
@@ -347,8 +353,57 @@ function summarize(entries) {
   const done = entries.find((e) => e.type === 'queueDone');
   say(`steps ${steps.length}, failed ${failed.length}${failed.length > 0 ? ` (${failed.join(', ')})` : ''}`);
   say(`prompts: ${prompts.join(', ') || 'none'}`);
+  const unreadable = unreadableFiles(entries);
+  if (unreadable !== undefined) say(`files the scans could not read: ${unreadable.join(', ') || 'none'}`);
+  say(windowLine(entries));
   if (done !== undefined) say(`queueDone ok=${done.ok} failedAt=${done.failedAt ?? '-'} window=${done.window}`);
   return { failed, prompts };
+}
+
+/** The run's log and rendered queue: every launch of the profile replaces both. */
+const runFiles = (p) => ({ queueFile: join(WORK, `${p.name}-queue.json`), log: join(WORK, `${p.name}.jsonl`) });
+
+/**
+ * Watches the windows of the profile's editor and writes what happens to them into the run's log. `finish` takes one more
+ * look first, `stop` ends it as it is.
+ */
+function watchWindows(p, { keepBehind, over = () => undefined }) {
+  const { log } = runFiles(p);
+  const helper = windowHelper(p.ud);
+  let ending;
+  const record = (entry) => appendFileSync(log, `${JSON.stringify({ ts: new Date().toISOString(), type: WINDOW_RECORD, ...entry })}\n`);
+  // A log folder that is gone (someone cleaned up) ends the watch, not the driver.
+  const done = followWindows({ ask: helper.ask, record, over: () => (over() === 'now' ? 'now' : (ending ?? over())), keepBehind, sleep })
+    .catch(() => undefined)
+    .finally(helper.close);
+  return {
+    done,
+    finish: () => {
+      ending = 'last';
+      return done;
+    },
+    stop: () => {
+      ending = 'now';
+      helper.close();
+    },
+  };
+}
+
+/** The same watch in a process of its own, for a launch that does not wait. It ends with the queue or with the editor. */
+async function watchWindow(o) {
+  const p = profile(o.profile);
+  readMeta(p);
+  const { queueFile, log } = runFiles(p);
+  const same = sameLaunch(queueFile);
+  if (!same()) fail(`no queue of ${p.name}; launch it first`);
+  // M13 gives a queue up to 4 hours.
+  const deadline = Date.now() + Number(o['max-min'] ?? 300) * 60_000;
+  const over = () => {
+    // Another launch has a watch and a log of its own.
+    if (Date.now() > deadline || !same()) return 'now';
+    return readLog(log).some((e) => e.type === 'queueDone' || e.type === 'queueInvalid') ? 'last' : undefined;
+  };
+  await watchWindows(p, { keepBehind: o['keep-behind'] === true, over }).done;
 }
 
 async function launch(o) {
@@ -387,9 +442,6 @@ async function launch(o) {
     // B3 searches the extensions volume this launch mounts.
     extVolume: o['ext-volume'] ?? `sbuild-${meta.editor}-ext`,
     scanImage: SCAN_IMAGE,
-    // B11: files the planted fsmonitor hook and folder-open task would create on the host (forward slashes for sh and cmd).
-    markerGit: join(WORK, 'b11-git-marker').replaceAll('\\', '/'),
-    markerTask: join(WORK, 'b11-task-marker').replaceAll('\\', '/'),
     // B10: Cursor's rust-analyzer and VS Code's C# fork must be the versions sbuild-ui pins.
     rustAnalyzerPin: pinned('rust-analyzer-linux-x64.vsix'),
     csharpPin: pinned('csharp-linux-x64.vsix'),
@@ -416,9 +468,9 @@ async function launch(o) {
     await run('docker', ['volume', 'create', '--label', 'project=SchrodingerBuild', o['ext-volume']], { windowsHide: true });
   }
   await mkdir(WORK, { recursive: true });
-  const queueFile = join(WORK, `${p.name}-queue.json`);
-  const log = join(WORK, `${p.name}.jsonl`);
+  const { queueFile, log } = runFiles(p);
   writeFileSync(queueFile, queue);
+  const same = sameLaunch(queueFile);
   rmSync(log, { force: true });
   const args = ['--user-data-dir', p.ud, '--extensions-dir', p.ext, ...(o.a11y === true ? ['--force-renderer-accessibility'] : []), clonePath];
   const child = spawn(editor.exe, args, {
@@ -428,7 +480,23 @@ async function launch(o) {
   });
   child.unref();
   say(`launched ${meta.editor} for ${p.name}; log ${log}`);
-  if (o['no-wait'] === true) return;
+  const keepBehind = o['keep-behind'] === true;
+  if (o['no-wait'] === true) {
+    const watch = [...process.execArgv, fileURLToPath(import.meta.url), 'watch-window', '--profile', p.name, ...(keepBehind ? ['--keep-behind'] : [])];
+    // Its working folder is not the caller's: a folder a process works in cannot be deleted on Windows.
+    spawn(process.execPath, watch, { detached: true, stdio: 'ignore', windowsHide: true, cwd: tmpdir() }).unref();
+    return;
+  }
+  const watch = watchWindows(p, { keepBehind, over: () => (same() ? undefined : 'now') });
+  try {
+    await waitForQueue(o, log, watch.finish);
+  } finally {
+    watch.stop();
+  }
+}
+
+/** Waits for the queue's end, prints the run and fails the command when the run failed. */
+async function waitForQueue(o, log, finishWatch) {
   const deadline = Date.now() + Number(o['timeout-min'] ?? 60) * 60_000;
   // The harness logs its activation seconds after the window opens; none means the window never reached the clone.
   const startDeadline = Date.now() + Number(o['start-min'] ?? 10) * 60_000;
@@ -438,7 +506,8 @@ async function launch(o) {
     const invalid = entries.find((e) => e.type === 'queueInvalid');
     if (invalid !== undefined) fail(`the harness refused the queue (${invalid.error ?? '-'} at ${invalid.at ?? '-'}); the editor is still open`);
     if (entries.some((e) => e.type === 'queueDone')) {
-      const { failed, prompts } = summarize(entries);
+      await finishWatch();
+      const { failed, prompts } = summarize(readLog(log));
       // A notice the run must show (a refusal: B2, B8); a queue alone cannot see one shown in the other window.
       const missing = (o['expect-prompt'] ?? []).filter((id) => !prompts.includes(id));
       if (missing.length > 0) fail(`expected prompt(s) not shown: ${missing.join(', ')}`);
@@ -449,7 +518,7 @@ async function launch(o) {
       }
       return;
     }
-    if (entries.length === 0 && Date.now() > startDeadline) fail('the harness did not start; check the window with `window --clone`');
+    if (harnessEntries(entries).length === 0 && Date.now() > startDeadline) fail('the harness did not start; check the window with `window --clone`');
     await sleep(5_000);
   }
   summarize(readLog(log));
@@ -699,68 +768,6 @@ async function windowCheck(o) {
   console.log(JSON.stringify({ windows: windows.length, detail: windows }));
 }
 
-/**
- * B11's control: the same plant (b11-plant.sh, written through a bind mount by a throwaway container) in a plain git
- * repository, opened by VS Code in a new profile that trusts it, and then `git status` alone in the planted repository.
- * When the markers appear here, "no marker" in B11 means nothing acted on the clone, not a plant that cannot fire.
- * VS Code only: an isolated Cursor profile signs into the user's Cursor account.
- */
-async function b11Control(o) {
-  if (!existsSync(EDITORS.code.exe)) fail(`no VS Code at ${EDITORS.code.exe} (SBUILD_E2E_CODE)`);
-  const p = profile('b11-control');
-  const dir = join(WORK, 'b11-control');
-  const repo = join(dir, 'clone');
-  const markerGit = join(dir, 'git-marker');
-  const markerTask = join(dir, 'task-marker');
-  if ((await editorProcesses(p.ud)).length > 0) fail(`an editor of ${p.name} is running; run cleanup --profile ${p.name}`);
-  const result = { editorTask: false, editorGit: false, gitStatus: false };
-  let failure;
-  try {
-    for (const d of [dir, p.ud, p.ext]) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
-    await mkdir(repo, { recursive: true });
-    await run('git', ['init', '-q', '-b', 'main', repo]);
-    const plant = readFileSync(join(TEMPLATES, 'b11-plant.sh'), 'utf8');
-    const slashes = (path) => path.replaceAll('\\', '/');
-    const mount = `type=bind,source=${repo},target=/repo`;
-    await run('docker', ['run', '--rm', '--label', 'project=SchrodingerBuild', '--mount', mount, SCAN_IMAGE, 'sh', '-c', plant, 'sh', slashes(markerGit), slashes(markerTask)], {
-      windowsHide: true,
-    }).catch(() => {
-      throw new Error('planting through a throwaway container failed (is Docker running?)');
-    });
-    say('planted: nested .git with an fsmonitor hook, .vscode/tasks.json that runs on folder open');
-    // A user who trusts the folder: no trust prompt, automatic tasks on.
-    await mkdir(join(p.ud, 'User'), { recursive: true });
-    await mkdir(p.ext, { recursive: true });
-    const settings = { 'update.mode': 'none', 'security.workspace.trust.enabled': false, 'task.allowAutomaticTasks': 'on', 'telemetry.telemetryLevel': 'off', 'workbench.startupEditor': 'none' };
-    writeFileSync(join(p.ud, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
-    const child = spawn(EDITORS.code.exe, ['--user-data-dir', p.ud, '--extensions-dir', p.ext, repo], { detached: true, stdio: 'ignore' });
-    child.on('error', () => undefined); // an editor that did not start leaves no markers; the result says so
-    child.unref();
-    const deadline = Date.now() + Number(o['timeout-min'] ?? 3) * 60_000;
-    while (Date.now() < deadline && !(result.editorTask && result.editorGit)) {
-      await sleep(2_000);
-      result.editorTask = existsSync(markerTask);
-      result.editorGit = existsSync(markerGit);
-    }
-    await closeEditor({ profile: p.name });
-    rmSync(markerGit, { force: true });
-    await run('git', ['-C', join(repo, 'sub'), 'status', '--porcelain'], { windowsHide: true }).catch(() => undefined);
-    result.gitStatus = existsSync(markerGit);
-  } catch (err) {
-    failure = err instanceof Error ? err.message : String(err);
-  } finally {
-    // Every way out removes the planted folder and the profile (Grok review of PR #111). A removal that fails is
-    // reported, never thrown, so the result still prints (Cursor Bugbot on PR #111).
-    await cleanupProfile({ profile: p.name }).catch(() => say(`profile ${p.name}: cleanup failed; run cleanup --profile ${p.name}`));
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => undefined);
-  }
-  const left = existsSync(dir);
-  say(left ? `control folder LEFT at ${dir}: it holds the planted hook and task; remove it without opening it` : 'control folder: removed');
-  if (failure !== undefined) fail(failure);
-  console.log(JSON.stringify({ ...result, folderRemoved: !left }));
-  if (left || !(result.editorTask && result.editorGit && result.gitStatus)) process.exit(1);
-}
-
 async function countFiles(dir) {
   let n = 0;
   let entries;
@@ -787,9 +794,23 @@ async function cleanupProfile(o) {
   say(`profile ${p.name}: ${left} file(s) could not be removed`);
 }
 
+/** An editor that was killed leaves the session's container running until the container's own watch ends it. */
+async function cleanupContainers(name, dir) {
+  const { stdout } = await run('git', ['-C', dir, 'config', '--local', 'sbuild.cloneId'], { windowsHide: true }).catch(() => ({ stdout: '' }));
+  const id = stdout.trim().toLowerCase();
+  const docker = async (...args) => (await run('docker', args, { windowsHide: true, maxBuffer: 16 * 1024 * 1024 })).stdout;
+  // The temporary folder can have a short (8.3) name in one place and its long one in the other.
+  const dirs = existsSync(dir) ? [dir, realpathSync.native(dir)] : [dir];
+  const result = await removeCloneContainers(docker, { dirs, cloneId: UUID.test(id) ? id : undefined }).catch(() => undefined);
+  if (result === undefined) say(`clone ${name}: docker did not answer; a container of it may still be there`);
+  else say(`clone ${name}: removed ${result.removed} container(s) a session had left; ${result.left} could not be removed`);
+  if (result?.elsewhere > 0) say(`clone ${name}: ${result.elsewhere} container(s) with this clone's ID stay: their /repo is another folder (a worktree?)`);
+  if (result === undefined || result.left > 0) process.exitCode = 1;
+}
+
 /**
- * `--profile`: that profile (an editor of it is stopped first). `--clone-name`: a clone made by `clone`. Always: what
- * the M4 commands made. Without `--profile` no editor is looked for.
+ * `--profile`: that profile (an editor of it is stopped first). `--clone-name`: a clone made by `clone` or `clone-from`
+ * and the container of its session. Always: what the M4 commands made. Without `--profile` no editor is looked for.
  */
 async function cleanup(o) {
   if (o.profile !== undefined) await cleanupProfile(o);
@@ -797,6 +818,7 @@ async function cleanup(o) {
   if (typeof cloneName === 'string') {
     if (!NAME.test(cloneName)) fail('--clone-name: the name given to `clone`');
     const dir = join(WORK, 'clones', cloneName);
+    await cleanupContainers(cloneName, dir);
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => undefined);
     say(`clone ${cloneName}: ${await countFiles(dir)} file(s) could not be removed`);
   }
@@ -819,12 +841,12 @@ const COMMANDS = {
   'install-dev': installDev,
   clone,
   launch,
+  'watch-window': watchWindow,
   'watch-container': watchContainer,
   'agent-host-watch': agentHostWatch,
   'kill-editor': killEditor,
   'close-editor': closeEditor,
   window: windowCheck,
-  'b11-control': b11Control,
   bare,
   'clone-from': cloneFrom,
   worktree,
@@ -839,6 +861,7 @@ const { values } = parseArgs({
     profile: { type: 'string' },
     proxy: { type: 'string' },
     'local-port-host': { type: 'string' },
+    'workspace-trust': { type: 'string' },
     name: { type: 'string' },
     queue: { type: 'string' },
     clone: { type: 'string' },
@@ -857,6 +880,7 @@ const { values } = parseArgs({
     'ext-volume': { type: 'string' },
     a11y: { type: 'boolean' },
     'no-wait': { type: 'boolean' },
+    'keep-behind': { type: 'boolean' },
   },
   strict: true,
 });
