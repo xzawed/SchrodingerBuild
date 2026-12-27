@@ -732,7 +732,7 @@ node scripts/e2e/m3b.mjs agent-host-watch --clone "$env:TEMP\sbuild-e2e\m3b\clon
 |---|---|
 | `queue-agent-host.json` | V1, V3, V6. 가져오기 창 하나에서 언어 서버, 터미널, 작업, 시험, 디버그를 하고, `--max-min 8`보다 길게 기다린 뒤 끝낸다. 22단계 |
 | `queue-agent-host-ai-on.json` | V2. 예제 `node-ai-on`의 `.vscode/settings.json`에 `chat.disableAIFeatures: false`가 있다 |
-| `queue-agent-host-fault.json` | V4. `fault-ready` 표시가 나오면 밖에서 아래 셋 가운데 하나를 한다. 세션이 끝나고 `endNotice.host_forwarding`이 떠야 한다. 큐는 끝나지 않으므로 로그로 본다. 그 뒤 같은 프로필로 `queue-scan.json`을 돌려 평문을 찾는다 |
+| `queue-agent-host-fault.json` | V4. `fault-ready` 표시가 나오면 밖에서 아래 셋 가운데 하나를 한다. 세션이 끝나고 `endNotice.host_forwarding`이 떠야 한다. 큐는 끝나지 않으므로 로그로 본다. 그 뒤 같은 프로필로 `queue-scan.json`을 돌려 평문을 찾는다. `--ext-volume`을 썼으면 이 실행에도 같은 이름을 준다. 그래야 그 볼륨을 찾는다 |
 | `queue-agent-host-old-image.json` | V5. 예제 `node-old-image`의 `schrodinger.yml`이 옛 이미지(`sbuild-dev-node:0.2.10`, 이 PC에 있어야 한다)를 가리킨다. 둘째 세션이 키를 넘기기 전에 `forwarding_unchecked`로 끝나야 한다 |
 | `queue-agent-host-old-start.json`, `queue-agent-host-reconnect.json` | V5. 옛 태그(v0.2.11)의 worktree에서 만든 개발 VSIX로 앞의 큐를 돌리고 `fault-ready` 뒤 `close-editor`한다. `install-dev`로 새 VSIX를 넣고 뒤의 큐를 돌린다 |
 

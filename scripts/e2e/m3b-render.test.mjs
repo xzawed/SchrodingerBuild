@@ -30,6 +30,7 @@ const launchVars = (template) => ({
   localAppData: 'C:\\AppData\\Local',
   temp: 'C:\\Temp',
   editorKind: 'cursor',
+  extVolume: 'sbuild-cursor-ext',
   scanImage: 'python:3.12-slim-bookworm@sha256:00',
   markerGit: 'C:/work/b11-git-marker',
   markerTask: 'C:/work/b11-task-marker',
