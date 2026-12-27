@@ -103,7 +103,9 @@ ${rest}`;
     let shown = '';
     screen.on('data', (d: Buffer) => (shown += d.toString()));
     const ac = new AbortController();
-    const result = port.run(['-e', client(), pidFile], undefined, screen, ac.signal);
+    // Outside Windows, where it is asked to end, the client says so on its way out, as docker does.
+    const onTerm = 'process.on("SIGTERM", () => { process.stdout.write("cancelled\\n"); process.exit(1); }); setInterval(() => {}, 1000);';
+    const result = port.run(['-e', client(onTerm), pidFile], undefined, screen, ac.signal);
     result.catch(() => undefined);
     const both = await pids(pidFile);
     await until(() => expect(shown).toContain('step\n'));

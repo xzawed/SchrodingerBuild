@@ -515,7 +515,7 @@ describe.skipIf(!enabled)('sbuild test on docker', () => {
       const outDir = await tempDir();
       const ids = { job: randomBytes(6).toString('hex'), projectId, createdAtSec: Math.floor(Date.now() / 1000) };
       const volume = `sbuild-build-${ids.job}`;
-      const image = await p.deps().helperImage();
+      const image = await p.deps().helperImage(new AbortController().signal);
       await docker(...tmpfsVolumeCreateArgs(volume, ids, 'build', 64 * 1024 * 1024));
       try {
         const helper = systemDocker.spawn(

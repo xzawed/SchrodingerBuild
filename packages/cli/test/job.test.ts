@@ -103,7 +103,7 @@ test('Ctrl+C while the helper image is built ends that build and exits 130 befor
     h.deps.helperImage = (signal) =>
       new Promise((_, reject) => {
         building = true;
-        signal?.addEventListener('abort', () => {
+        signal.addEventListener('abort', () => {
           ended = true;
           reject(signal.reason);
         });
