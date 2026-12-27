@@ -1,0 +1,41 @@
+{
+  "runId": "csharp-download-{{startMs}}",
+  "defaults": {},
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b9-first-session-csharp",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "muhammad-sammy.csharp",
+        "nifty.nifty-dotnet",
+        "ms-dotnettools.vscode-dotnet-runtime"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}

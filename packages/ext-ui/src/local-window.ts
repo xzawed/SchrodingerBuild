@@ -1025,7 +1025,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           }
           return false;
         }
-        const run = await runContainer(args);
+        const run = await runContainer(ctx.devRunArgs?.(args) ?? args);
         if (run.code !== 0) {
           ctx.log(
             dockerRunFailureLog({
