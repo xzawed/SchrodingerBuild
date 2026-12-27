@@ -79,6 +79,41 @@ describe('HTTP auth', () => {
     }
   });
 
+  test('login with control characters in the email returns 400, and ignores whitespace around it', async () => {
+    const { app, createUser } = await start();
+    const user = await createUser('developer', 'dev@test.local');
+    const login = (email: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/auth/login',
+        payload: { email, password: user.password, totp: totpCode(user.totpSecret) },
+      });
+    for (const c of ['\u0000', '\u0007', '\n', '\u007f', '\u009b']) {
+      const res = await login(`dev${c}@test.local`);
+      const label = `U+${c.charCodeAt(0).toString(16)}`;
+      expect(res.statusCode, label).toBe(400);
+      expect(res.json().error, label).toBe('BAD_REQUEST');
+    }
+    expect((await login('   ')).statusCode).toBe(401);
+    expect((await login('\tDev@Test.local\n')).statusCode).toBe(200);
+  });
+
+  test('login and refresh answers carry Cache-Control: no-store', async () => {
+    const { app, createUser } = await start();
+    const user = await createUser('developer');
+    const post = (url: string, payload: object) => app.inject({ method: 'POST', url, payload });
+    const credentials = { email: user.email, password: user.password, totp: totpCode(user.totpSecret) };
+
+    const login = await post('/auth/login', credentials);
+    const refresh = await post('/auth/refresh', { refreshToken: login.json().refreshToken });
+    const refused = [
+      await post('/auth/login', { ...credentials, password: 'wrong password!' }),
+      await post('/auth/refresh', { refreshToken: 'unknown' }),
+    ];
+    expect([login, refresh, ...refused].map((r) => r.statusCode)).toEqual([200, 200, 401, 401]);
+    for (const res of [login, refresh, ...refused]) expect(res.headers['cache-control']).toBe('no-store');
+  });
+
   test('11th login attempt in a minute returns 429', async () => {
     const { app } = await start({ config: { loginRateLimitPerMin: 10 } });
     const attempt = (remoteAddress?: string) =>

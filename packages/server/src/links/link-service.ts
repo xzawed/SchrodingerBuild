@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { zeroize } from '@sbuild/crypto';
 import type pg from 'pg';
 import type { AuditService } from '../audit/audit-service.js';
+import type { RequestMeta } from '../auth/auth-service.js';
 import type { Config } from '../config.js';
 import { withTx } from '../db/pool.js';
 import type { KeyService } from '../keys/key-service.js';
@@ -161,6 +162,7 @@ export class LinkService {
     linkId: string,
     step: LinkStep,
     client?: pg.PoolClient,
+    meta: RequestMeta = {},
   ): Promise<{ invalidated: boolean; remaining: number }> {
     assertStep(step);
     const run = async (c: pg.PoolClient): Promise<{ invalidated: boolean; remaining: number }> => {
@@ -183,7 +185,13 @@ export class LinkService {
         ).rows[0];
       if (!row) throw new LinkNotActiveError(`no link ${linkId}`);
       await this.#audit.record(
-        { userId: row.user_id, action: 'link.verify', result: 'denied', detail: { purpose: row.purpose, step } },
+        {
+          ...meta,
+          userId: row.user_id,
+          action: 'link.verify',
+          result: 'denied',
+          detail: { purpose: row.purpose, step },
+        },
         c,
       );
       const attempts = rows[0]?.attempts;
@@ -192,6 +200,7 @@ export class LinkService {
       if (invalidated) {
         await this.#audit.record(
           {
+            ...meta,
             userId: row.user_id,
             action: 'link.invalidate',
             result: 'ok',
@@ -205,7 +214,7 @@ export class LinkService {
     return client ? run(client) : withTx(this.#pool, run);
   }
 
-  async beginStep(c: pg.PoolClient, linkId: string, step: LinkStep): Promise<string> {
+  async beginStep(c: pg.PoolClient, linkId: string, step: LinkStep, meta: RequestMeta = {}): Promise<string> {
     assertStep(step);
     const stepToken = newToken();
     const { rows } = await c.query<{ user_id: string; purpose: LinkPurpose }>(
@@ -218,7 +227,7 @@ export class LinkService {
     const row = rows[0];
     if (!row) throw new LinkNotActiveError(`link ${linkId} is not active`);
     await this.#audit.record(
-      { userId: row.user_id, action: 'link.verify', result: 'ok', detail: { purpose: row.purpose, step } },
+      { ...meta, userId: row.user_id, action: 'link.verify', result: 'ok', detail: { purpose: row.purpose, step } },
       c,
     );
     return stepToken;
@@ -300,7 +309,7 @@ export class LinkService {
     }
   }
 
-  async consume(c: pg.PoolClient, linkId: string): Promise<boolean> {
+  async consume(c: pg.PoolClient, linkId: string, meta: RequestMeta = {}): Promise<boolean> {
     const { rows } = await c.query<{ user_id: string; purpose: LinkPurpose }>(
       `UPDATE account_links SET used_at = now(), ${CLEAR_SECRETS}
         WHERE id = $1 AND ${ACTIVE}
@@ -310,7 +319,7 @@ export class LinkService {
     const row = rows[0];
     if (!row) return false;
     await this.#audit.record(
-      { userId: row.user_id, action: 'link.use', result: 'ok', detail: { purpose: row.purpose } },
+      { ...meta, userId: row.user_id, action: 'link.use', result: 'ok', detail: { purpose: row.purpose } },
       c,
     );
     return true;

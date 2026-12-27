@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { AuditEntry } from '../../audit/audit-service.js';
 import type { AppDeps } from '../../deps.js';
 import { KeyDestroyedError, KeyNotFoundError, type ProjectKey } from '../../keys/key-service.js';
-import { requestMeta } from '../auth-plugin.js';
+import { denialRecorder, requestMeta } from '../auth-plugin.js';
 import { HttpError } from '../errors.js';
 
 // Path params are validated before any query: pg error messages can quote parameter values.
@@ -70,8 +70,11 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
     }
   }
 
+  const recordDenial = denialRecorder(app, deps);
   async function requireMember(req: FastifyRequest, projectId: string): Promise<void> {
-    if (!(await projectService.canAccessKeys(projectId, req.user!.userId))) throw forbidden();
+    if (await projectService.canAccessKeys(projectId, req.user!.userId)) return;
+    await recordDenial(req, { action: 'project.read', projectId, detail: { reason: 'not_member' } });
+    throw forbidden();
   }
 
   app.get('/projects', auth, async (req) => projectService.listForUser(req.user!.userId));

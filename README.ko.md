@@ -365,7 +365,7 @@ flowchart LR
   Srv --> PG[("PostgreSQL 17<br/>pgdata 볼륨")]
 ```
 
-`docker-compose.yml`은 PostgreSQL과 서버를 실행합니다. 서버 포트는 루프백 주소에만 열고, 루트 키는 Docker secret으로 전달합니다. 서버 앞에 TLS 리버스 프록시를 두고, `.env.example`에 있는 HTTPS 전용 설정을 켜세요.
+`docker-compose.yml`은 PostgreSQL과 서버를 실행합니다. 서버 포트는 루프백 주소에만 열고, 루트 키는 Docker secret으로 전달합니다. 서버 앞에 TLS 리버스 프록시를 두고, `.env.example`에 있는 HTTPS 전용 설정을 켜세요. 설정이 틀린 서버가 끝없이 다시 뜨지 않도록 처음에는 재시작 정책이 없습니다. 서버가 제대로 뜬 것을 확인했으면 `docker-compose.yml`의 `restart: unless-stopped` 줄을 켜세요. 켜지 않으면 서버가 죽거나 호스트가 다시 시작한 뒤에 멈춘 채로 있습니다.
 
 > [!WARNING]
 > 루트 키와 데이터베이스는 **각각 따로**, 안전하게 백업하세요. 데이터베이스에는 키가 래핑된 상태로만 저장되며, 이를 풀 수 있는 것은 루트 키뿐입니다. 둘 중 하나라도 백업 없이 잃으면 암호화된 코드는 복구할 수 없습니다.

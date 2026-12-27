@@ -34,6 +34,17 @@ test('the compose files publish ports on loopback only', () => {
   }
 });
 
+test('the deployment keeps bounded container logs and gives the server time to stop', () => {
+  const { services } = parse(readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8'));
+  for (const [name, service] of Object.entries(services)) {
+    assert.equal(service.logging?.driver, 'json-file', name);
+    assert.match(service.logging.options['max-size'], /^\d+m$/, name);
+    assert.match(service.logging.options['max-file'], /^\d+$/, name);
+  }
+  // Longer than the slowest mail send (a connection, a greeting and a socket timeout), which a stop waits for.
+  assert.equal(services.server.stop_grace_period, '60s');
+});
+
 // Vitest does not check types, so a test folder missing here is never type-checked.
 test("every package's typecheck covers its tests", () => {
   const configs = spawnSync('git', ['ls-files', '-z', '--', 'packages/*/tsconfig.json'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\0').filter((path) => path !== '');

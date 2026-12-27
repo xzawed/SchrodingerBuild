@@ -91,7 +91,7 @@ export class LockoutService {
     this.#send(await withTx(this.#pool, (c) => this.#claimUnlockMail(c, userId, email)));
   }
 
-  async openWindow(c: pg.PoolClient, userId: string): Promise<boolean> {
+  async openWindow(c: pg.PoolClient, userId: string, meta: RequestMeta = {}): Promise<boolean> {
     const { rowCount } = await c.query(
       `UPDATE users
           SET unlock_until = now() + make_interval(mins => $2), failed_password_count = 0, failed_totp_count = 0
@@ -99,7 +99,7 @@ export class LockoutService {
       [userId, this.#cfg.unlockWindowMin],
     );
     if (rowCount === 0) return false;
-    await this.#audit.record({ userId, action: 'account.unlock', result: 'ok', detail: { via: 'email' } }, c);
+    await this.#audit.record({ ...meta, userId, action: 'account.unlock', result: 'ok', detail: { via: 'email' } }, c);
     return true;
   }
 

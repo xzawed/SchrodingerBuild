@@ -5,6 +5,7 @@ import { MIN_PASSWORD_LENGTH } from '../../auth/password.js';
 import type { AppDeps } from '../../deps.js';
 import { EMAIL_CODE_RESEND_SEC, EMAIL_CODE_TTL_MIN } from '../../links/link-service.js';
 import type { StepResult, WeakResult } from '../../links/recovery-service.js';
+import { requestMeta } from '../auth-plugin.js';
 import { logServerError, toHttpError } from '../errors.js';
 import { html, HTML_CONTENT_TYPE, layout, LINK_PAGE_HEADERS, type SafeHtml, trustedMarkup } from '../pages/html.js';
 
@@ -169,7 +170,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
 
     scope.post('/links/:token/unlock', async (req, reply) => {
       const token = parseToken(req.params);
-      const result = token ? await recovery.unlock(token) : 'invalid';
+      const result = token ? await recovery.unlock(token, requestMeta(req)) : 'invalid';
       if (result === 'invalid') return sendInvalid(reply);
       const body =
         result === 'done'
@@ -184,7 +185,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = totpVerifyBody.parse(req.body);
-      const result = await recovery.totpVerifyPassword(token, body.password);
+      const result = await recovery.totpVerifyPassword(token, body.password, requestMeta(req));
       if (result.kind === 'qr') return send(reply, 200, layout(totpTitle, qrBody(result.svg, result.manualKey, result.stepToken)));
       return sendTotpFailure(reply, result);
     });
@@ -193,7 +194,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = totpCompleteBody.parse(req.body);
-      const result = await recovery.totpComplete(token, body.step, body.code);
+      const result = await recovery.totpComplete(token, body.step, body.code, requestMeta(req));
       if (result.kind === 'done') {
         return send(reply, 200, layout(totpTitle, html`<p>OTP를 다시 등록했습니다. 새 OTP 코드로 로그인하세요.</p>`));
       }
@@ -214,7 +215,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = passwordVerifyBody.parse(req.body);
-      const result = await recovery.passwordVerifyTotp(token, body.code);
+      const result = await recovery.passwordVerifyTotp(token, body.code, requestMeta(req));
       if (result.kind === 'password_form') return send(reply, 200, layout(passwordTitle, resetPasswordForm(result.stepToken)));
       return sendPasswordFailure(reply, result);
     });
@@ -223,7 +224,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = passwordCompleteBody.parse(req.body);
-      const result = await recovery.passwordComplete(token, body.step, body.password, body.confirm);
+      const result = await recovery.passwordComplete(token, body.step, body.password, body.confirm, requestMeta(req));
       if (result.kind === 'done') {
         return send(reply, 200, layout(passwordTitle, html`<p>비밀번호를 변경했습니다. 새 비밀번호로 로그인하세요.</p>`));
       }
@@ -252,7 +253,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = inviteVerifyBody.parse(req.body);
-      const result = await recovery.inviteVerifyCode(token, body.code);
+      const result = await recovery.inviteVerifyCode(token, body.code, requestMeta(req));
       if (result.kind === 'password_form') return send(reply, 200, layout(inviteTitle, invitePasswordForm(result.stepToken)));
       return sendInviteFailure(reply, result);
     });
@@ -261,7 +262,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = invitePasswordBody.parse(req.body);
-      const result = await recovery.invitePassword(token, body.step, body.password, body.confirm);
+      const result = await recovery.invitePassword(token, body.step, body.password, body.confirm, requestMeta(req));
       if (result.kind === 'qr') return send(reply, 200, layout(inviteTitle, qrBody(result.svg, result.manualKey, result.stepToken)));
       if (result.kind === 'weak') return send(reply, 400, layout(inviteTitle, invitePasswordForm(result.stepToken, weakMessage)));
       return sendInviteFailure(reply, result, restartMessage);
@@ -271,7 +272,7 @@ export async function registerLinkRoutes(app: FastifyInstance, deps: AppDeps): P
       const token = parseToken(req.params);
       if (!token) return sendInvalid(reply);
       const body = inviteCompleteBody.parse(req.body);
-      const result = await recovery.inviteComplete(token, body.step, body.code);
+      const result = await recovery.inviteComplete(token, body.step, body.code, requestMeta(req));
       if (result.kind === 'done') {
         return send(reply, 200, layout(inviteTitle, html`<p>등록을 마쳤습니다. 비밀번호와 OTP 코드로 로그인하세요.</p>`));
       }

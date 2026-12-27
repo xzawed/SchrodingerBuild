@@ -61,7 +61,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | 413 / 415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | Fastify가 거부한 바디. 예: `application/xml` |
 | 429 | `RATE_LIMITED` | 아래 한도. 링크 페이지는 JSON 대신 HTML |
 
-한도는 IP마다 센다. 편집 세션과 배포 자격 증명 라우트에서는 모르는 토큰만 IP마다 세고, 나머지는 세션이나 자격 증명마다 센다. `TRUST_PROXY`가 틀리면 한 프록시 뒤의 전원이 한 버킷을 쓴다. 아래 라우트 외(관리자, 프로젝트, `/me`, `/healthz`)에는 한도가 없다.
+한도는 IP마다 센다. 편집 세션과 배포 자격 증명 라우트에서는 모르는 토큰만 IP마다 세고, 나머지는 세션이나 자격 증명마다 센다. `TRUST_PROXY`가 틀리면 한 프록시 뒤의 전원이 한 버킷을 쓴다. 아래 라우트 외(관리자, 프로젝트, `/me`, `/healthz`)에는 요청 한도가 없다. 표의 마지막 줄은 요청이 아니라 감사 행의 한도다. 넘어도 응답은 그대로 403이고 행만 남지 않는다.
 
 | 라우트 | 분당 기본 한도 | 변수 | 버킷 |
 |---|---|---|---|
@@ -74,10 +74,13 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `/deploy-credentials/current...` (유효한 자격 증명) | 60 | `DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN` | 라우트별, 자격 증명마다. 검증한 뒤 센다 |
 | `/deploy-credentials/current...` (모르는 비밀·헤더 없음) | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 두 라우트가 하나, IP마다. 감사 기록 전에 센다 |
 | `/deploy-credentials/current...` (폐기·만료된 자격 증명) | 60 | `DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN` | 두 라우트가 하나, 자격 증명마다. 감사 기록 전에 센다 |
+| 감사 행 `admin.denied`, `project.read` | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 이름별, 사용자마다 |
 
 경로의 UUID는 소문자로 바꾼 뒤 비교한다. 추가 필드를 거부하는 본문은 `z.strictObject`로 선언된 것이다. `POST /admin/users`, 편집 세션 발급 `POST /projects/:id/edit-sessions`(바디 `{ "cloneId" }`), 배포 자격 증명 만들기 `POST /admin/projects/:id/deploy-credentials`가 그렇다. `POST /admin/users`에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
 
-키·빌드 토큰·초대 URL·초기화 URL 응답과 배포 자격 증명의 만들기·교환 응답에는 `Cache-Control: no-store`가 붙는다.
+로그인·갱신, 키·빌드 토큰·초대 URL·초기화 URL 응답과 배포 자격 증명의 만들기·교환 응답에는 `Cache-Control: no-store`가 붙는다.
+
+로그인과 사용자 만들기의 이메일, 프로젝트 이름에 제어 문자(유니코드 `Cc`: NUL, 줄바꿈, 탭, DEL 등)가 있으면 `400 BAD_REQUEST`다. 앞뒤 공백을 먼저 자르므로 끝에 붙은 줄바꿈은 괜찮다.
 
 ## 인증
 
@@ -117,7 +120,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 
 ## 프로젝트와 데이터 키
 
-멤버가 아니면 `403 FORBIDDEN`이고 감사 `action=key.fetch`, `result=denied`(`reason: not_member`)다. 이미 비활성인 계정의 액세스 토큰은 라우트에 들어가기 전에 `requireUser`가 `authenticate`에서 `401 USER_DISABLED`로 거부한다. 그때는 `key.fetch` 감사가 없다.
+멤버가 아니면 `403 FORBIDDEN`이고 `result=denied`(`reason: not_member`)인 감사 행이 남는다. `action`은 키 라우트면 `key.fetch`, 빌드 토큰 발급이면 `build_token.issue`, 재암호화 완료면 `rekey.complete`, 프로젝트 조회면 `project.read`다. 멤버의 프로젝트 조회는 기록하지 않는다. 이미 비활성인 계정의 액세스 토큰은 라우트에 들어가기 전에 `requireUser`가 `authenticate`에서 `401 USER_DISABLED`로 거부한다. 그때는 `key.fetch` 감사가 없다.
 
 | 메서드 | 경로 | 성공 |
 |---|---|---|
@@ -218,6 +221,12 @@ curl -sS http://127.0.0.1:8080/projects \
 
 키의 파기, 세션 폐기, 루트 키 재봉인의 감사 행은 그 변경과 같은 트랜잭션에서 쓴다. 행을 쓰지 못하면 변경도 되돌아가고 요청은 500이다.
 
+관리자가 아닌 사용자가 `/admin/...`을 부르면 `403 FORBIDDEN`이고 감사 `admin.denied`(`{ method, route }`)가 남는다. `route`는 `/admin/users/:id/disable`처럼 등록한 경로의 모양이고, 요청한 URL이나 id는 적지 않는다. 다음은 감사에 남지 않는다.
+
+- 액세스 토큰이 없거나 틀리거나 만료됐거나, 계정이 비활성이라서 난 401. 누구인지 모르거나 이미 끊은 사용자의 요청이고, 토큰 없이도 얼마든지 만들 수 있다. 편집 세션과 배포 자격 증명의 401은 위 표의 한도 안에서 남긴다.
+- 429와, `admin.denied`·`project.read`의 한도를 넘은 403.
+- 관리자 요청의 입력이 맞지 않아서 난 400·404·409. 키 파기의 두 409(위)만 남긴다.
+
 초대·초기화 URL을 다루는 규칙(두 번째 확인 수단, Slack에 URL만 공유)은 운영 문서를 따른다.
 
 ## 링크 페이지
@@ -228,11 +237,17 @@ curl -sS http://127.0.0.1:8080/projects \
 
 단계 토큰은 30분, 초대 코드는 10분 유효하고, 코드 재발송은 60초에 한 번이다. 틀린 확인은 링크당 5회까지이고 5번째에 링크가 무효가 된다. 이 값들은 환경 변수가 아니라 `packages/server/src/links/link-service.ts`의 상수(`STEP_TOKEN_TTL_MIN`, `EMAIL_CODE_TTL_MIN`, `EMAIL_CODE_RESEND_SEC`, `MAX_LINK_ATTEMPTS`)다. 비밀번호 재설정·OTP 재등록·초대가 끝나면 본인에게 변경 알림 메일이 나간다.
 
+링크로 한 일의 감사 행(`link.verify`, `link.use`, 틀린 횟수로 무효가 된 `link.invalidate`, `account.unlock`, `credential.change`)에는 요청의 `ip`가 있다. `client`는 브라우저라서 `unknown`이다. 뒤에서 보내는 메일의 `mail.send`에는 `ip`가 없다. 모르는 토큰이나 이미 끝난 링크를 연 것은 기록하지 않는다.
+
 ## 헬스와 종료
 
 `GET /healthz`는 DB에 `SELECT 1`을 하고 `{ "ok": true }`를 돌려준다. DB가 죽으면 500이다. `REQUIRE_HTTPS` 대상이 아니다.
 
-`SIGINT`/`SIGTERM`이면 스케줄러를 멈추고, 서버를 닫고, 나가던 메일이 끝날 때까지 기다린 뒤 풀을 닫는다. SMTP 한도는 연결 10초, 인사 10초, 소켓 30초라 멈춘 릴레이가 종료를 길게 잡지 않는다.
+`SIGINT`/`SIGTERM`이면 스케줄러를 멈추고, 서버를 닫고, 나가던 메일이 끝날 때까지 기다린 뒤 풀을 닫는다. SMTP 한도는 연결 10초, 인사 10초, 소켓 30초라 멈춘 릴레이가 종료를 길게 잡지 않는다. 그래도 메일 한 통에 50초까지 걸릴 수 있어서 `docker-compose.yml`은 `stop_grace_period: 60s`로 기다린다. 다른 방법으로 띄우면 강제 종료까지의 시간을 그만큼 준다. 짧으면 나가던 메일과 그 감사 행을 잃을 수 있다.
+
+Compose의 `server`에는 재시작 정책이 없다. 설정이 틀려 기동하지 못하는 서버가 끝없이 다시 뜨지 않게 하려는 것이다. 한 번 제대로 뜬 것을 확인했으면 `docker-compose.yml`의 `restart: unless-stopped` 줄을 켠다. 켜지 않으면 서버가 죽거나 호스트가 다시 시작한 뒤에 직접 띄워야 한다.
+
+Compose는 두 컨테이너의 로그를 10MB 파일 5개까지만 둔다. 더 오래 두려면 로그를 밖으로 모은다. 감사 기록은 데이터베이스에 있으므로 이 한도와 상관없다.
 
 잠금 해제 창(`UNLOCK_WINDOW_MIN`)이 지나면 계정은 그 즉시 잠긴 상태로 계산된다. 약 60초마다 도는 정리 작업이 지난 창을 지우고 감사 `account.relock`(`detail.reason=window_expired`)을 남긴다.
 

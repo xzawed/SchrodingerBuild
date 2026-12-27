@@ -5,6 +5,7 @@ import type { AppDeps } from '../../deps.js';
 import type { AuditActor } from '../../projects/project-service.js';
 import { requestMeta } from '../auth-plugin.js';
 import { HttpError } from '../errors.js';
+import { hasNoControlCharacters, NO_CONTROL_CHARACTERS } from '../validation.js';
 import { keyParams, projectParams, uuidParam } from './projects.js';
 
 const userParams = z.object({ id: uuidParam });
@@ -15,7 +16,9 @@ const createUserBody = z.strictObject({
   email: z.string().trim().max(320).pipe(z.email()),
   role: z.enum(['admin', 'developer']),
 });
-const createProjectBody = z.object({ name: z.string().trim().min(1).max(200) });
+const createProjectBody = z.object({
+  name: z.string().trim().min(1).max(200).refine(hasNoControlCharacters, NO_CONTROL_CHARACTERS),
+});
 const addMemberBody = z.object({ userId: uuidParam });
 // No body, `{}` or `{ force }`. An unknown field is refused, not ignored.
 const destroyKeyBody = z.strictObject({ force: z.boolean().optional() });
