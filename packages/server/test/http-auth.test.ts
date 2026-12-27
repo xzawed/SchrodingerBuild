@@ -375,6 +375,47 @@ describe('HTTP auth', () => {
     expect(res.json()).toEqual({ error: 'INTERNAL' });
   });
 
+  test('a 5xx logs the name, code and stack of the error and nothing else it carries', async () => {
+    const lines: string[] = [];
+    const { app } = await start({ logger: { level: 'trace', stream: { write: (l) => void lines.push(l) } } });
+    const secret = randomBytes(16).toString('hex');
+    // A pg error can carry all of these; the client holds the connection string.
+    const carried = {
+      code: '08006',
+      detail: `Key (email)=(${secret})`,
+      where: secret,
+      cause: new Error(secret),
+      client: { connectionParameters: { password: secret }, connectionString: `postgres://u:${secret}@db/x` },
+    };
+    app.get('/fail-probe', async () => {
+      throw Object.assign(new Error('connection lost'), carried);
+    });
+    app.get('/refuse-probe', async () => {
+      throw Object.assign(new Error('not acceptable'), { statusCode: 406 });
+    });
+
+    const res = await app.inject({ method: 'GET', url: '/fail-probe' });
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: 'INTERNAL' });
+    expect((await app.inject({ method: 'GET', url: '/refuse-probe' })).statusCode).toBe(406);
+
+    const failures = lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.msg === 'request failed');
+    expect(failures).toEqual([
+      {
+        level: 50,
+        time: expect.any(Number),
+        pid: expect.any(Number),
+        hostname: expect.any(String),
+        reqId: expect.any(String),
+        errName: 'Error',
+        errCode: '08006',
+        errStack: expect.stringMatching(/^Error: connection lost\r?\n\s+at /),
+        msg: 'request failed',
+      },
+    ]);
+    expect(lines.join('')).not.toContain(secret);
+  });
+
   test('unknown routes return 404 NOT_FOUND', async () => {
     const { app } = await start();
     const res = await app.inject({ method: 'GET', url: '/nope' });

@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
+import type { LightMyRequestResponse } from 'fastify';
 import { afterEach, describe, expect, test } from 'vitest';
 import { withTx } from '../src/db/pool.js';
 import { redactUrl } from '../src/http/app.js';
 import { escapeHtml, html } from '../src/http/pages/html.js';
 import type { LinkPurpose } from '../src/links/link-service.js';
 import { credentialChangedMail } from '../src/mail/templates.js';
-import { createTestApp, TEST_PASSWORD, totpCode, type TestApp, type TestUser } from './helpers/app.js';
+import { createTestApp, TEST_PASSWORD, totpCode, waitForLockWait, type TestApp, type TestUser } from './helpers/app.js';
 
 const LINK_HEADERS = {
   'referrer-policy': 'no-referrer',
@@ -425,6 +426,79 @@ describe('HTTP link pages', () => {
       `SELECT user_id, detail FROM audit_log WHERE action = 'credential.change'`,
     );
     expect(rows).toEqual([{ user_id: user.id, detail: { kind: 'password' } }]);
+  });
+
+  // Both requests are inside their transactions before either can go on, as two clicks can be.
+  async function completeTwice(t: TestApp, user: TestUser, send: Array<() => Promise<LightMyRequestResponse>>) {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const ready = new Promise<void>((resolve) => (locked = resolve));
+    const blocker = withTx(t.deps.pool, async (c) => {
+      await c.query('SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE', [user.id]);
+      locked();
+      await held;
+    });
+    await ready;
+    const both = Promise.all(send.map((s) => s()));
+    try {
+      await waitForLockWait(t, 'SELECT totp_secret_enc, totp_last_step FROM users', 2);
+    } finally {
+      release();
+      await blocker;
+    }
+    return both;
+  }
+
+  async function changesOf(t: TestApp): Promise<unknown[]> {
+    const { rows } = await t.deps.pool.query(
+      `SELECT action, detail FROM audit_log WHERE action IN ('link.use', 'credential.change') ORDER BY id`,
+    );
+    return rows;
+  }
+
+  test('password reset: of two completions at once exactly one sets its password', async () => {
+    const { t, user } = await start();
+    const token = await issue(t, user, 'password_reset');
+    const step = stepOf((await post(t, token, 'password/verify', { code: totpCode(user.totpSecret) })).body);
+    const passwords = [`${NEW_PASSWORD} one`, `${NEW_PASSWORD} two`];
+
+    const results = await completeTwice(
+      t,
+      user,
+      passwords.map((password) => () => post(t, token, 'password/complete', { step, password, confirm: password })),
+    );
+
+    expect(results.map((r) => r.statusCode).sort()).toEqual([200, 404]);
+    const winner = results.findIndex((r) => r.statusCode === 200);
+    expect(results[1 - winner]!.body).toContain('유효하지 않은 링크');
+    expect((await login(t, user, passwords[1 - winner]!, nextCode(user.totpSecret))).statusCode).toBe(401);
+    expect((await login(t, user, passwords[winner]!, nextCode(user.totpSecret))).statusCode).toBe(200);
+    expect(await changesOf(t)).toEqual([
+      { action: 'link.use', detail: { purpose: 'password_reset' } },
+      { action: 'credential.change', detail: { kind: 'password' } },
+    ]);
+    await t.deps.mail.idle();
+    expect(t.mail.sent).toEqual([credentialChangedMail(user.email, 'password')]);
+  });
+
+  test('totp reset: of two completions at once exactly one succeeds', async () => {
+    const { t, user } = await start();
+    const token = await issue(t, user, 'totp_reset');
+    const qr = await post(t, token, 'totp/verify', { password: TEST_PASSWORD });
+    const [step, key] = [stepOf(qr.body), keyOf(qr.body)];
+    const complete = () => post(t, token, 'totp/complete', { step, code: totpCode(key) });
+
+    const results = await completeTwice(t, user, [complete, complete]);
+
+    expect(results.map((r) => r.statusCode).sort()).toEqual([200, 404]);
+    expect(await changesOf(t)).toEqual([
+      { action: 'link.use', detail: { purpose: 'totp_reset' } },
+      { action: 'credential.change', detail: { kind: 'totp' } },
+    ]);
+    await t.deps.mail.idle();
+    expect(t.mail.sent).toEqual([credentialChangedMail(user.email, 'totp')]);
+    expect((await login(t, user, TEST_PASSWORD, nextCode(key))).statusCode).toBe(200);
   });
 
   test('five wrong second factors invalidate the link', async () => {
