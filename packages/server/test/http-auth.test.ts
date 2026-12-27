@@ -109,8 +109,9 @@ describe('HTTP auth', () => {
     const refused = [
       await post('/auth/login', { ...credentials, password: 'wrong password!' }),
       await post('/auth/refresh', { refreshToken: 'unknown' }),
+      await post('/auth/refresh', {}),
     ];
-    expect([login, refresh, ...refused].map((r) => r.statusCode)).toEqual([200, 200, 401, 401]);
+    expect([login, refresh, ...refused].map((r) => r.statusCode)).toEqual([200, 200, 401, 401, 400]);
     for (const res of [login, refresh, ...refused]) expect(res.headers['cache-control']).toBe('no-store');
   });
 

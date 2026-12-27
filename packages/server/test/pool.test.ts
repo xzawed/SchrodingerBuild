@@ -50,6 +50,44 @@ describe('withTx', () => {
 
     expect(db.pool.totalCount).toBe(db.pool.idleCount);
   });
+
+  test('leaves no listener behind on a client that is used again', async () => {
+    const listeners = new Set<number>();
+    for (let i = 0; i < 3; i++) await withTx(db.pool, async (c) => void listeners.add(c.listenerCount('error')));
+    expect([...listeners]).toEqual([1]);
+  });
+
+  // In a statement, and between two statements while the callback does something else.
+  test.each(['in', 'between'])('a connection lost %s statements fails the transaction, not the process', async (when) => {
+    let lost!: () => void;
+    const ended = new Promise<void>((resolve) => (lost = resolve));
+    const uncaught = vi.fn(() => lost());
+    process.on('uncaughtException', uncaught);
+    const pool = createPool(db.url);
+    const terminate = (pid: number) => db.pool.query('SELECT pg_terminate_backend($1)', [pid]);
+    try {
+      const tx = withTx(pool, async (c) => {
+        c.once('end', lost);
+        const { rows } = await c.query<{ pid: number }>('INSERT INTO t (v) VALUES (3) RETURNING pg_backend_pid() AS pid');
+        if (when === 'in') {
+          await Promise.all([c.query('SELECT pg_sleep(60)'), terminate(rows[0]!.pid)]);
+        } else {
+          await terminate(rows[0]!.pid);
+          await ended;
+        }
+      });
+      await expect(tx).rejects.toThrow();
+      await ended;
+      expect(uncaught).not.toHaveBeenCalled();
+
+      // The broken client is gone, and the next transaction gets a new connection.
+      expect(pool.totalCount).toBe(0);
+      expect(await withTx(pool, async (c) => (await c.query('SELECT v FROM t WHERE v = 3')).rows)).toEqual([]);
+    } finally {
+      process.off('uncaughtException', uncaught);
+      await pool.end();
+    }
+  });
 });
 
 describe('createPool', () => {

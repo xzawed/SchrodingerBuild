@@ -5,7 +5,7 @@ import { verifyPassword } from '../src/auth/password.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { KeyService } from '../src/keys/key-service.js';
 import { EmailTakenError, normalizeEmail, UserNotFoundError, UserService } from '../src/users/user-service.js';
-import { createTestDb } from './helpers/db.js';
+import { createTestDb, writerOf } from './helpers/db.js';
 
 type TestDb = Awaited<ReturnType<typeof createTestDb>>;
 
@@ -133,6 +133,7 @@ describe('UserService', () => {
     expect(await rotated.resealSecrets(actor)).toBe(1);
     const { rows } = await db.pool.query(`SELECT user_id, ip, detail FROM audit_log WHERE action = 'root_key.rewrap'`);
     expect(rows).toEqual([{ user_id: actor.userId, ip: actor.ip, detail: { resealed: 1 } }]);
+    expect(await writerOf(db.pool, `audit_log WHERE action = 'root_key.rewrap'`)).toBe(await writerOf(db.pool, 'users'));
   });
 
   test('list reports pending, locked, disabled and active states', async () => {
