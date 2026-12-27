@@ -3,7 +3,7 @@ import { closeSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { PassThrough, Readable } from 'node:stream';
-import { programPath, workFolder } from '@sbuild/host-tools';
+import { programPath, workFolders } from '@sbuild/host-tools';
 import { openUnnamed } from './unnamed-file.js';
 
 export interface DockerProcess {
@@ -108,7 +108,7 @@ export function createDockerPort(bin: string | (() => string | undefined)): Dock
 }
 
 /** The docker client of PATH, never one from the clone or folder the CLI runs in. */
-export const systemDocker: DockerPort = createDockerPort(() => programPath('docker', { avoid: [workFolder(process.cwd())] }));
+export const systemDocker: DockerPort = createDockerPort(() => programPath('docker', { avoid: workFolders(process.cwd()) }));
 
 export class BindSourceError extends Error {
   constructor(readonly code: 'MISSING' | 'WRONG_KIND') {
