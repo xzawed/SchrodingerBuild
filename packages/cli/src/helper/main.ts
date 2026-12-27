@@ -5,6 +5,7 @@ import { HelperError, type HelperErrorCode } from './errors.js';
 import { InputReader, REPORTS_NAME, zeroFrameKeys, type BuildFrame, type Frame, type TestFrame, type UnsealFrame } from './frame.js';
 import { collectReports, writeReports } from './reports.js';
 import { sealTo } from './seal.js';
+import { isTmpfs } from './tmpfs.js';
 import { decryptTree, type SourceRecord } from './tree.js';
 import { unsealTo } from './unseal.js';
 
@@ -24,10 +25,14 @@ export interface HelperIO {
   stdin: NodeJS.ReadableStream;
   stdout: NodeJS.WritableStream;
   paths: { cipher: string; work: string; sealed: string; bundleDir: string; app: string; reports: string };
-  /** Test seams: the tree's file read, the wait for the frame, and a wait before each report is written. */
+  /**
+   * Test seams: the tree's file read, the wait for the frame, a wait before each report is written, and the
+   * check for tmpfs. entry.ts passes none, so nothing a container is started with replaces one.
+   */
   readFile?: (path: string) => Promise<Buffer>;
   frameDeadlineMs?: number;
   beforeReportWrite?: () => Promise<void>;
+  isTmpfs?: (path: string) => Promise<boolean>;
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
@@ -161,6 +166,10 @@ export async function runHelper(io: HelperIO): Promise<number> {
   };
   try {
     const f = await until(frameArrived.promise, signal);
+    // Everything below is written to this folder in plaintext. The CLI mounts a tmpfs volume there; the helper
+    // looks for itself before the first byte.
+    const plain = f.mode === 'unseal' ? io.paths.app : io.paths.work;
+    if (!(await until((io.isTmpfs ?? isTmpfs)(plain), signal))) throw new HelperError('NOT_TMPFS');
     if (f.mode === 'build') await build(f, io, signal, emit, markReady, sealAsked.promise);
     else if (f.mode === 'unseal') await unseal(f, io, signal, emit, markReady, releaseAsked.promise);
     else await runTest(f, io, signal, emit, markReady, exportAsked.promise);

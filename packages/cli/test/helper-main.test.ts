@@ -5,8 +5,9 @@ import { PassThrough } from 'node:stream';
 import { deriveArtifactKey } from '@sbuild/crypto';
 import { describe, expect, test, vi } from 'vitest';
 import { encodeFrame, type BuildFrame, type TestFrame, type UnsealFrame } from '../src/helper/frame.js';
-import { runHelper } from '../src/helper/main.js';
+import { runHelper, type HelperIO } from '../src/helper/main.js';
 import { sealTo } from '../src/helper/seal.js';
+import { isTmpfs } from '../src/helper/tmpfs.js';
 import {
   IMAGE_ID,
   OTHER_PROJECT,
@@ -59,7 +60,7 @@ async function helperPaths(): Promise<Paths> {
 
 function start(
   paths: Paths,
-  extra: { readFile?: (path: string) => Promise<Buffer>; frameDeadlineMs?: number; beforeReportWrite?: () => Promise<void> } = {},
+  extra: Partial<HelperIO> = {},
 ) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
@@ -72,7 +73,8 @@ function start(
       text = text.slice(i + 1);
     }
   });
-  const exit = runHelper({ stdin, stdout, paths, ...extra });
+  // The temporary folders are on a disk; helper-bundle.test.ts runs the helper as a container does.
+  const exit = runHelper({ stdin, stdout, paths, isTmpfs: async () => true, ...extra });
   const next = (name: string) =>
     vi.waitFor(
       () => {
@@ -518,6 +520,47 @@ describe('runHelper unseal mode', () => {
     expect(await h.exit).toBe(1);
     expect(h.events).toEqual([{ event: 'error', code: 'WRONG_PROJECT' }]);
     expect(await readdir(paths.app)).toEqual([]);
+  });
+});
+
+describe('runHelper and where the plaintext goes', () => {
+  test('a folder that is not on tmpfs gets nothing, in every mode, and the keys are zeroed', async () => {
+    const [building, testing, unsealing] = [await buildCase(), await testCase(), await unsealCase()];
+    for (const { mode, paths, frame, folder } of [
+      { mode: 'build', ...building, folder: building.paths.work },
+      { mode: 'test', ...testing, folder: testing.paths.work },
+      { mode: 'unseal', ...unsealing, folder: unsealing.paths.app },
+    ]) {
+      const frameBytes = encodeFrame(frame);
+      const asked: string[] = [];
+      const h = start(paths, { isTmpfs: async (path) => (asked.push(path), false) });
+
+      h.stdin.write(frameBytes);
+
+      expect(await h.exit, mode).toBe(1);
+      expect(h.events, mode).toEqual([{ event: 'error', code: 'NOT_TMPFS' }]);
+      expect(asked, mode).toEqual([folder]);
+      expect(await readdir(folder), mode).toEqual([]);
+      expect(zero(frameBytes), mode).toBe(true);
+    }
+  });
+
+  test('a check that never answers does not outlive the ping deadline', async () => {
+    const { paths, frame } = await buildCase({ pingDeadlineSec: 0.2 });
+    const h = start(paths, { isTmpfs: () => new Promise<boolean>(() => {}) });
+    h.stdin.write(encodeFrame(frame));
+    expect(await h.exit).toBe(1);
+    expect(h.events).toEqual([{ event: 'error', code: 'PING_TIMEOUT' }]);
+  });
+
+  test('only a folder that is there and on tmpfs counts', async () => {
+    expect(await isTmpfs(join(await tempDir(), 'missing'))).toBe(false);
+    if (process.platform === 'linux') {
+      expect(await isTmpfs('/dev/shm')).toBe(true);
+      expect(await isTmpfs('/proc')).toBe(false);
+    } else {
+      expect(await isTmpfs(await tempDir())).toBe(false);
+    }
   });
 });
 

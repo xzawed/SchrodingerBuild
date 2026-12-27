@@ -225,9 +225,9 @@ export class FakeDocker implements DockerPort {
         app: mounts[HELPER_PATHS.app] ?? '',
         reports: mounts[HELPER_PATHS.reports] ?? '',
       };
-      exit = (this.helperOverride ? this.helperOverride(toHelper, stdout) : runHelper({ stdin: toHelper, stdout, paths })).finally(() =>
-        stdout.end(),
-      );
+      // This docker's volumes are folders on a disk.
+      const helper = () => runHelper({ stdin: toHelper, stdout, paths, isTmpfs: async () => true });
+      exit = (this.helperOverride ? this.helperOverride(toHelper, stdout) : helper()).finally(() => stdout.end());
     } else {
       let stopNow!: () => void;
       const stopped = new Promise<void>((r) => (stopNow = r));

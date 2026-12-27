@@ -77,6 +77,7 @@ pnpm test
 - 키는 명령 인자에 하나씩 최상위로 보낸다(`encodeStartArgs`, `encodeAddKeysArgs`). VS Code는 배열 안 바이트를 바이트로 넘기지 않고, 객체는 JSON으로 바뀐다(`packages/ext-protocol/src/index.ts` 주석).
 - 작업 공간 확장 번들에 들어가는 코드(ext-workspace·sync·crypto·ext-protocol의 `src`와 의존성)를 바꾸면 `packages/ext-workspace/package.json`의 버전을 올린다. `sbuild-ui`는 컨테이너에 설치된 버전이 번들한 버전과 다를 때만 다시 설치한다. CI가 PR마다 검사한다(`scripts/check-ws-bump.mjs`). 잠금 파일만 바꾸는 의존성 갱신은 검사가 잡지 못하므로 직접 올린다.
 - 도우미 이미지 태그는 `sbuild-helper:<CLI 버전>-<dist/helper 내용 해시 12자>`라서, 도우미 코드를 바꿔도 CLI 버전을 올리지 않아도 된다. 감시는 CLI 패키지의 `dist/guard`를 그대로 붙이므로 태그가 없고, 패키지에서 실행 비트를 지켜야 한다(`publishConfig.executableFiles`, `scripts/check-cli-pack.mjs`). 설계 5.11.
+- 도우미는 평문을 쓰기 전에 `/work`나 `/app`이 tmpfs인지 스스로 확인하고, 아니면 `NOT_TMPFS`로 멈춘다(`packages/cli/src/helper/tmpfs.ts`). 시험은 `runHelper`의 인자로만 바꾼다. `helper/entry.ts`가 그 인자를 넘기게 하거나, 환경 변수·명령 인자·키 틀로 끄는 길을 만들지 않는다.
 - `images/`를 바꾸면 `packages/ext-ui/package.json`의 버전을 올린다. 기본 이미지 태그가 `sbuild-dev-<언어>:<sbuild-ui 버전>`이고, 같은 태그가 있으면 다시 빌드하지 않는다(`local-window.ts`).
 - 키 버퍼는 쓴 뒤 `zeroize`한다. 0으로 채운 키로는 암호화하지 않는다.
 - 클론에 쓰는 곳은 `packages/ext-ui/src/repo-apply.ts`뿐이다(M7). 쓰는 항목은 암호화된 이름의 일반 파일과 폴더, `.sbtmp-` 임시 파일이다. 받는 형식(`isEncryptedName`)을 바꾸면 세션 끝 클론 검사(`packages/ext-ui/src/clone-check.ts`)도 바꾼다. 그 검사가 그 밖의 항목을 세션 중에 생긴 낯선 항목으로 본다. `runArgs`의 `/repo` 마운트에서 `readonly`를 빼지 않는다.
