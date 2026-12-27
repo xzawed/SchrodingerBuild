@@ -398,6 +398,17 @@ ignoredVault:
 
 일곱 모두 `tini`, `procps`, 감시 프로세스 `sbuild-watch`가 있다. 실행 중에 쓰는 곳은 모두 tmpfs다. Rust의 툴체인(`RUSTUP_HOME=/usr/local/rustup`)은 읽기 전용 이미지에 있고, `CARGO_HOME=/root/.cargo`와 `target/`은 tmpfs에 생긴다. Node.js의 npm 캐시(`/root/.npm`)와 `node_modules`도 tmpfs에 생긴다. C/C++의 `build/`와 clangd 색인(`.cache/clangd/index`)은 작업 공간(tmpfs)에 생긴다. Java의 `target/`은 작업 공간에, Maven 로컬 저장소(`/root/.m2/repository`)와 jdt.ls의 작업 공간 데이터는 `/root`에 생긴다. C#의 `bin/`·`obj/`는 작업 공간에, NuGet 전역 패키지 폴더(`/root/.nuget/packages`)는 `/root`에 생긴다.
 
+**쓰지 않는 옛 이미지.** `sbuild-ui`를 올려도 옛 판의 `sbuild-dev-<언어>:<버전>`은 남는다. 다른 편집기에 설치한 옛 판이 아직 쓸 수 있어 확장이 지우지 않는다. 저장소 이름으로 찾아, 이 PC에 설치한 `sbuild-ui`의 버전이 아닌 것을 지운다.
+
+```sh
+docker image ls --filter "reference=sbuild-dev-*"
+docker image rm sbuild-dev-go:0.2.10 sbuild-dev-node:0.2.10   # 목록에서 고른 것
+```
+
+- 라벨 `io.sbuild.dev-image`로 고르지 않는다. 기본 이미지를 바탕으로 만든 자기 이미지도 이 라벨을 물려받아 함께 지워진다. 자기 Dockerfile의 `FROM`이 가리키는 태그도 남긴다.
+- `-f`를 붙이지 않는다. 그러면 컨테이너가 쓰는 이미지는 Docker가 지우지 않는다. 지금 판의 이미지를 지웠으면 다음 편집 시작이 다시 만든다(내려받기가 필요하다).
+- `docker system prune`은 쓰지 않는다. 이 PC에 있는 다른 프로젝트의 멈춘 컨테이너, 이미지, 빌드 캐시까지 지운다. `docker image prune -a`도 다른 프로젝트의 이미지를 지운다.
+
 ## 바꾼 개발 이미지
 
 `devImage`에 이미지 참조를 쓰면 그 이미지로 컨테이너를 띄운다. 기본 이미지를 바탕(`FROM`)으로 만든다. 그래야 감시 프로세스와 라벨이 들어 있다.
