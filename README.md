@@ -295,6 +295,15 @@ npm install -g packages/cli/dist/sbuild-cli-<version>.tgz
 
 Publishing a GitHub release uploads the same two files, `sbuild-ui.vsix` and `sbuild-cli-<version>.tgz`, to it. Once a release exists, you can download them and run the two install commands on the downloaded files instead.
 
+To check a download, use the [GitHub CLI](https://cli.github.com/) (2.67 or later, signed in). `<tag>` is the tag of the release:
+
+```sh
+gh attestation verify sbuild-ui.vsix --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-vsix.yml --source-ref refs/tags/<tag>
+gh attestation verify sbuild-cli-<version>.tgz --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-cli.yml --source-ref refs/tags/<tag>
+```
+
+When it succeeds, this repository's release workflow built exactly this file from the commit of that tag. It does not show that the source or its dependencies are free of defects, or that nobody has put a harmful change into the repository itself. Releases up to v0.2.11 have no such attestation, so the command fails for them.
+
 Then, in a clone of a protected repository:
 
 1. Run **`SchrodingerBuild: 편집 시작`** (start editing) from the command palette. The first time, it asks for the server URL. For a new, empty repository, run **`SchrodingerBuild: 보호된 프로젝트에 연결`** (connect to a protected project) first to record the server URL and project ID. Cursor ships with workspace trust turned off, so tasks and settings stored in a folder can take effect when you open it, without a question. The extension offers to turn trust on; you do not need to trust a protected clone to edit it, but in an untrusted clone the local window's Source Control is off ([editor extension guide](docs/extension.md), in Korean).
