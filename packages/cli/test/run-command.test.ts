@@ -5,8 +5,11 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { EXIT } from '../src/build-command.js';
 import { InputReader } from '../src/helper/frame.js';
 import { runCommand } from '../src/run-command.js';
-import { BUNDLE_RUN, RUN_DOCKERFILE, SECCOMP_PROFILE, SERVER, countingPrompter, harness, interruptAtSweep, makeBundle, makeClone } from './command-fixtures.js';
+import {
+  BUNDLE_RUN, RUN_DOCKERFILE, SECCOMP_PROFILE, SERVER, countingPrompter, everyKey, everyText, harness, interruptAtSweep, makeBundle, makeClone,
+} from './command-fixtures.js';
 import { OTHER_PROJECT, PROJECT, listFiles, newKeys, until, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
+import { findSecrets } from './secret-search.js';
 
 // Counts every BundleOpener, so a test can tell that the CLI never opened the bundle body itself.
 const opened = vi.hoisted(() => ({ count: 0 }));
@@ -108,6 +111,80 @@ describe('sbuild run', () => {
     expect(app.args).not.toContain('MODE=test');
     expect(h.docker.envFiles).toEqual(new Map([['app', 'MODE=test\n']]));
     expect(h.server.handedOut.every((b) => b.every((x) => x === 0))).toBe(true);
+  });
+
+  test('the artifact keys go to the helper as bytes of its key frame and nowhere else, and the other keys not at all', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.deps.platform = 'linux';
+    h.docker.onApp = async () => {
+      await until(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+
+    expect(await runCommand(runParams(await bundleFor(keys), root, { env: { A: '1' } }), h.deps)).toBe(0);
+
+    expect(Object.keys(h.docker.given)).toContain('env file');
+    expect(findSecrets(everyKey(keys), everyText(h))).toEqual(['helper stdin: bytes']);
+    expect(findSecrets([keys.nameKey, ...keys.deks.values()], everyText(h))).toEqual([]);
+  });
+
+  test('a redeem answer of the wrong purpose starts nothing, and its keys are zeroed', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.server.swapPurpose = true;
+
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(EXIT.FAILED);
+
+    expect(h.server.handedOut.length).toBeGreaterThan(0);
+    expect(h.server.handedOut.every((k) => k.every((b) => b === 0))).toBe(true);
+    expect(h.docker.calls).toEqual(['volume ls']);
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+
+  test('a run section that is not one is refused before anything is built or started from it', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const bundlePath = await bundleFor(keys);
+    for (const run of [undefined, { ...RUN, ports: ['8080'] }, { ...RUN, command: [] }, { ...RUN, env: { SBUILD_X: '1' } }, { ...RUN, privileged: true }]) {
+      const h = await harness(keys, tempDir);
+      h.docker.helperOverride = readyHelper({ run });
+
+      expect(await runCommand(runParams(bundlePath, root), h.deps), JSON.stringify(run)).toBe(EXIT.USAGE);
+
+      expect(h.err()).toContain('봉인 파일의 실행 설정이 올바르지 않습니다');
+      expect(h.docker.calls).toEqual(['volume ls', 'volume create sbuild-run', 'spawn helper', 'volume rm sbuild-run']);
+    }
+  });
+
+  test('an app that ended before docker showed it running gives its own exit code, and the helper is not released', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.neverRunning = true;
+    h.docker.onApp = async () => 126;
+
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(126);
+
+    expect(helperText(h)).not.toContain('release\n');
+    expect(helperText(h)).toContain('abort\n');
+    expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-run');
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+
+  test("a volume that docker does not remove is said, and the app's exit code stays", async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.volumeRmFails = true;
+    h.docker.onApp = async () => {
+      await until(() => expect(helperText(h)).toContain('release\n'));
+      return 7;
+    };
+
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(7);
+
+    expect(h.docker.calls.filter((c) => c === 'volume rm sbuild-run').length).toBeGreaterThan(1);
+    expect(h.docker.removedVolumes).toEqual([]);
+    expect(h.err().split('볼륨을 지우지 못했습니다. 다음 실행이 정리합니다.\n')).toHaveLength(2);
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
   });
 
   test('never decrypts the bundle body itself', async () => {

@@ -131,6 +131,12 @@ export interface Harness {
   err: () => string;
 }
 
+/** All that left the CLI: what docker was given and what went to the screen, for findSecrets. */
+export const everyText = (h: Harness): Record<string, string> => ({ ...h.docker.given, stdout: h.out(), stderr: h.err() });
+
+/** Every key of the project: the DEKs, the name key and the artifact keys made from the DEKs. */
+export const everyKey = (keys: Keys): Buffer[] => [keys.nameKey, ...[...keys.deks.values()].flatMap((dek) => [dek, deriveArtifactKey(dek)])];
+
 /** Presses Ctrl+C while the start-up sweep lists volumes, the last step before the login questions. */
 export function interruptAtSweep(h: Harness): void {
   const run = h.docker.run.bind(h.docker);

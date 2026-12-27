@@ -6,8 +6,9 @@ import { signalInterrupts } from '../src/job.js';
 import { expiryWarner } from '../src/run-access.js';
 import { runCommand, type RunParams } from '../src/run-command.js';
 import type { Prompter } from '../src/session.js';
-import { countingPrompter, harness, makeBundle, SERVER, type Harness } from './command-fixtures.js';
+import { countingPrompter, everyKey, everyText, harness, makeBundle, SERVER, type Harness } from './command-fixtures.js';
 import { newKeys, OTHER_PROJECT, PROJECT, until, useTempDirs, win32 } from './helper-fixtures.js';
+import { findSecrets } from './secret-search.js';
 
 const tempDir = useTempDirs();
 const SECRET = `sbdc_${'aB3_-'.repeat(8)}xyz`;
@@ -101,20 +102,25 @@ describe('sbuild run with a deploy credential', () => {
 
   test('the secret is in no docker argument, no helper frame, no output line', async () => {
     const { h, start } = await setup();
-    const dockerArgs: string[] = [];
-    const run = h.docker.run.bind(h.docker);
-    h.docker.run = (args, input) => {
-      dockerArgs.push(...args, String(input ?? ''));
-      return run(args, input);
-    };
     const result = start();
     await released(h);
     h.server.credential!.state = 'revoked';
     await h.clock.advance(30_000);
     expect(await result).toBe(3);
-    const seen = [...dockerArgs, ...[...h.docker.spawnArgs.values()].flat(), helperText(h), h.out(), h.err()].join('\n');
-    expect(seen).not.toContain(SECRET);
-    expect(seen).not.toContain(SECRET.slice('sbdc_'.length));
+    expect(findSecrets([Buffer.from(SECRET), Buffer.from(SECRET.slice('sbdc_'.length))], everyText(h))).toEqual([]);
+    expect(findSecrets(everyKey(h.server.keys), everyText(h))).toEqual(['helper stdin: bytes']);
+  });
+
+  test('a redeem that answers for another project starts nothing, and its keys are zeroed', async () => {
+    const { h, start } = await setup();
+    h.server.credential!.redeemedProjectId = OTHER_PROJECT;
+
+    expect(await start()).toBe(1);
+
+    expect(h.server.calls).toEqual([STATUS, REDEEM]);
+    expect(h.server.handedOut).toHaveLength(2);
+    expect(h.server.handedOut.every((k) => k.every((b) => b === 0))).toBe(true);
+    expect(h.docker.calls.filter((c) => c.startsWith('spawn') || c.startsWith('volume create'))).toEqual([]);
   });
 
   test('the artifact key buffers are zeroed after the frame is written', async () => {

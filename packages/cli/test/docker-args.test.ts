@@ -82,7 +82,7 @@ describe('docker arguments', () => {
       // WSL pipes core dumps to the host and ignores a limit of 0 for a pipe; 1 makes the kernel drop them (M5-B2 e2e).
       expect(values(args, '--ulimit')).toEqual(['core=1']);
     }
-    for (const args of [helper('build'), helper('unseal')]) {
+    for (const args of [helper('build'), helper('unseal'), helper('test')]) {
       expect(values(args, '--tmpfs')).toEqual(['/tmp']);
       expect(args).not.toContain('--init');
       expect(args).not.toContain('--entrypoint');
@@ -95,26 +95,44 @@ describe('docker arguments', () => {
   });
 
   test('no docker option outside the design set appears, so nothing widens the container', () => {
-    const allowed = new Set([
-      '--rm', '-i', '--read-only', '--security-opt', '--log-driver', '--no-healthcheck', '--cap-drop', '--ulimit', '--cap-add', '--network',
-      '--tmpfs',
-      '--name', '--label', '--mount', '--init', '--workdir', '--entrypoint', '--publish', '--env',
+    const valueless = new Set(['--rm', '-i', '--read-only', '--init', '--no-healthcheck']);
+    const withValue = new Set([
+      '--security-opt', '--log-driver', '--cap-drop', '--ulimit', '--cap-add', '--network', '--tmpfs',
+      '--name', '--label', '--mount', '--workdir', '--entrypoint', '--publish', '--env', '--env-file',
     ]);
+    /** Reads `docker run` as docker does: an option with its value if it takes one, up to the first argument that is no option, the image. */
+    const read = (args: string[]) => {
+      const outside: string[] = [];
+      let i = 1;
+      for (; args[i]?.startsWith('-') === true; i++) {
+        if (withValue.has(args[i]!)) i++;
+        else if (!valueless.has(args[i]!)) outside.push(args[i]!);
+      }
+      return { outside, image: args[i] };
+    };
     const cases: [string[], string][] = [
       [helper('build'), HELPER_IMAGE],
       [helper('unseal'), HELPER_IMAGE],
+      [helper('test'), HELPER_IMAGE],
       [build(), BUILD_IMAGE],
-      [app({ networks: ['backend'], dataVolumes: [{ source: 'pgdata', target: '/var/lib/data' }] }), APP_IMAGE],
+      [build({ network: false }), BUILD_IMAGE],
+      [app({ networks: ['backend'], dataVolumes: [{ source: 'pgdata', target: '/var/lib/data' }], envFile: true }), APP_IMAGE],
     ];
     for (const [args, image] of cases) {
-      const options = args.slice(1, args.indexOf(image)).filter((a, i, all) => a.startsWith('-') && !(all[i - 1] ?? '').startsWith('--'));
-      for (const option of options) expect(allowed, option).toContain(option);
+      expect(read(args)).toEqual({ outside: [], image });
+      // Another option is found wherever it stands: after a flag that takes no value, after a value, or last.
+      for (let at = 1; at <= args.indexOf(image); at++) {
+        if (withValue.has(args[at - 1]!)) continue;
+        for (const extra of ['--privileged', '--pid=host', '--device=/dev/kvm', '-P']) {
+          expect(read(args.toSpliced(at, 0, extra)).outside, `${extra} after ${args[at - 1]}`).toEqual([extra]);
+        }
+      }
     }
   });
 
   // Seccomp plan Task 3: a process could lower its soft core limit to 0 and its crash dump reached the host through WSL.
   test('every container gets the seccomp profile right after no-new-privileges', () => {
-    for (const args of [helper('build'), helper('unseal'), build(), app()]) {
+    for (const args of [helper('build'), helper('unseal'), helper('test'), build(), app()]) {
       const at = args.indexOf('no-new-privileges');
       expect(args.slice(at - 1, at + 3)).toEqual(['--security-opt', 'no-new-privileges', '--security-opt', `seccomp=${SECCOMP}`]);
     }
