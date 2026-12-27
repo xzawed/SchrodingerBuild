@@ -6,6 +6,7 @@ import {
   reopenDecision,
   dropsSessionRecord,
   endStateWrites,
+  tokenAtEnd,
   END_CLOSE_TIMEOUT_MS,
   END_DRAFTS_TIMEOUT_MS,
   END_HOST_CLEANUP_TIMEOUT_MS,
@@ -22,6 +23,22 @@ import {
 import { END_REASONS } from '../src/notices.js';
 import { BUTTONS, MESSAGE_IDS } from '../src/prompt-ids.js';
 import { activeKey, cloneTrustKey, installAttemptsKey, noticeKey, type CloneTrust } from '../src/state-keys.js';
+
+describe('tokenAtEnd', () => {
+  it('says for every end reason what happens to the server session and the stored token', () => {
+    expect(Object.fromEntries(END_REASONS.map((reason) => [reason, tokenAtEnd(reason)]))).toEqual({
+      stopped: 'revoke',
+      expired: 'delete',
+      revoked: 'delete',
+      unreachable: 'keep',
+      container_gone: 'keep',
+      workspace_lost: 'keep',
+      port_exposed: 'keep',
+      host_forwarding: 'keep',
+      forwarding_unchecked: 'keep',
+    });
+  });
+});
 
 describe('cleanup time limits', () => {
   it('fit in 30 s with the container removal and the token running side by side', () => {

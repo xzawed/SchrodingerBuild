@@ -578,7 +578,7 @@ export class ContainerWindow {
     this.startContainerCheck();
     this.startSessionScan();
     this.watchUntitled();
-    this.token = await ctx.tokens.get(record.projectId, record.cloneId);
+    this.token = await ctx.tokens.get(record.projectId, record.cloneId, this.client.baseUrl);
     if (this.token === undefined) return this.end('stopped');
 
     // 2. Status check

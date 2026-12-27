@@ -3,7 +3,7 @@ import { lstat, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { zeroize } from '@sbuild/crypto';
-import { ApiError, NetworkError, ServerClient } from '@sbuild/edit-client';
+import { ApiError, ServerClient } from '@sbuild/edit-client';
 import { isBuiltinDevImage } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import {
@@ -69,8 +69,9 @@ import { GIT_EMPTY_HOOKS } from './container-window.js';
 import type { UiContext } from './extension.js';
 import { OneAtATime, onChoice } from './flow-gate.js';
 import { isRequestableVersion, isUnavailableAnswer } from './keys.js';
+import { SESSION_NOT_ENDED_TEXT, confirmServer, endStoredSession, obtainToken, tokenCheckFailed } from './login.js';
 import { MAVEN_SETTINGS_SCRIPT, mavenProxySettings } from './maven-settings.js';
-import { endNotice, isEndSessionReason, loginErrorNotice, safeErrorName } from './notices.js';
+import { endNotice, isEndSessionReason, safeErrorName } from './notices.js';
 import { detectOnOpen } from './open-detect.js';
 import { readProjectConfigFile, type HostConfigRead } from './project-config-host.js';
 import { cleanupIfGoneWithin } from './repo-apply.js';
@@ -470,70 +471,12 @@ export async function connect(ctx: UiContext): Promise<void> {
     void error(ctx, 'gitConfigWriteFailed', 'git 설정을 쓰지 못했습니다. 이 폴더가 git 저장소인지 확인하세요.');
     return;
   }
+  // Typed a moment ago: the first login there asks nothing.
+  await confirmServer(ctx, server, projectId, { typed: true });
   ctx.log('connected the clone to a project');
   offerWorkspaceTrust(ctx, root);
   const choice = await info(ctx, 'connected', '보호된 프로젝트에 연결했습니다.', BUTTONS.connected.start);
   if (choice === BUTTONS.connected.start) await vscode.commands.executeCommand('sbuild.startEditing');
-}
-
-function tokenCheckFailed(ctx: UiContext, err: unknown): void {
-  void error(
-    ctx,
-    'tokenCheckFailed',
-    err instanceof NetworkError ? loginErrorNotice(err) : `편집을 시작하지 못했습니다(${err instanceof ApiError ? err.code : 'UNKNOWN'}).`,
-  );
-}
-
-/** Valid edit session token for the clone: the stored one if the server still accepts it, else a new login. */
-async function obtainToken(ctx: UiContext, client: ServerClient, projectId: string, cloneId: string): Promise<string | undefined> {
-  const stored = await ctx.tokens.get(projectId, cloneId);
-  if (stored !== undefined) {
-    try {
-      await client.heartbeat(stored);
-      return stored;
-    } catch (err) {
-      if (!(err instanceof ApiError && err.status === 401)) {
-        tokenCheckFailed(ctx, err);
-        return undefined;
-      }
-      await ctx.tokens.delete(projectId, cloneId);
-    }
-  }
-
-  const email = await ctx.prompts.input('email', { title: 'SchrodingerBuild 로그인 (1/3)', prompt: '이메일', ignoreFocusOut: true });
-  if (!email) return undefined;
-  const password = await ctx.prompts.input('password', {
-    title: 'SchrodingerBuild 로그인 (2/3)',
-    prompt: '비밀번호',
-    password: true,
-    ignoreFocusOut: true,
-  });
-  if (!password) return undefined;
-  const totp = await ctx.prompts.input('otp', {
-    title: 'SchrodingerBuild 로그인 (3/3)',
-    prompt: 'OTP 6자리',
-    ignoreFocusOut: true,
-    validateInput: (v) => (/^\d{6}$/.test(v.trim()) ? undefined : 'OTP는 숫자 6자리입니다.'),
-  });
-  if (!totp) return undefined;
-
-  let refreshToken: string | undefined;
-  try {
-    const login = await client.login(email.trim(), password, totp.trim());
-    refreshToken = login.refreshToken;
-    const issued = await client.issueEditSession(login.accessToken, projectId, cloneId);
-    // The container window fetches the keys again; none are kept here.
-    zeroize(issued.dek.key);
-    zeroize(issued.nameKey);
-    await ctx.tokens.store(projectId, cloneId, issued.token);
-    return issued.token;
-  } catch (err) {
-    void error(ctx, 'loginFailed', loginErrorNotice(err));
-    return undefined;
-  } finally {
-    // The login tokens served only the issuance; revoke the refresh token family right away.
-    if (refreshToken !== undefined) await client.logout(refreshToken).catch(() => {});
-  }
 }
 
 /**
@@ -814,7 +757,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
     void error(ctx, 'gitConfigReadFailed', 'git 설정을 읽지 못했습니다. 이 폴더가 git 저장소인지 확인하세요.');
     return;
   }
-  const server = (config.server !== undefined ? validServer(config.server) : undefined) ?? (await askServer(ctx));
+  const configured = config.server === undefined ? undefined : validServer(config.server);
+  const server = configured ?? (await askServer(ctx));
   if (server === undefined) return;
   const cloneId = config.cloneId !== undefined && isCloneId(config.cloneId) ? config.cloneId : randomUUID();
   const name = containerName(cloneId);
@@ -866,7 +810,13 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
     throw err;
   }
 
-  // 4. Written before the token: if a later step stops, the next start reuses this clone ID and its token.
+  // 4. Without a token of this server a login comes next. Its address is confirmed before anything is written, so a stop
+  // leaves the clone and the stored token as they were.
+  const typed = configured === undefined;
+  if (typed || (await ctx.tokens.get(projectId, cloneId, server)) === undefined) {
+    if (!(await confirmServer(ctx, server, projectId, { typed }))) return;
+  }
+  // Written before the token: if a later step stops, the next start reuses this clone ID and its token.
   if (!(await writeConfig(ctx, root, { server, projectId, cloneId, devImage: config.devImage }))) return;
 
   // 5. Edit session token
@@ -1185,6 +1135,12 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
   await openContainerWindow(name);
 }
 
+/** Undefined for an address that cannot be used. */
+function clientFor(server: string | undefined): ServerClient | undefined {
+  const base = server === undefined ? undefined : validServer(server);
+  return base === undefined ? undefined : new ServerClient(base);
+}
+
 export async function logoutLocal(ctx: UiContext): Promise<void> {
   const root = localRoot();
   const config = root === undefined ? {} : await readSbuildConfig(root).catch(() => ({}));
@@ -1193,15 +1149,10 @@ export async function logoutLocal(ctx: UiContext): Promise<void> {
     void info(ctx, 'noSessionToLogout', '로그아웃할 편집 세션이 없습니다.');
     return;
   }
-  const token = await ctx.tokens.get(projectId, cloneId);
-  if (token === undefined) {
-    void info(ctx, 'noSessionToLogout', '로그아웃할 편집 세션이 없습니다.');
-    return;
-  }
-  const base = server === undefined ? undefined : validServer(server);
-  if (base !== undefined) await new ServerClient(base).endEditSession(token).catch(() => {});
-  await ctx.tokens.delete(projectId, cloneId);
-  void info(ctx, 'loggedOut', '로그아웃했습니다.');
+  const ended = await endStoredSession(ctx.tokens, projectId, cloneId, clientFor(server));
+  if (ended === 'none') void info(ctx, 'noSessionToLogout', '로그아웃할 편집 세션이 없습니다.');
+  else if (ended === 'ended') void info(ctx, 'loggedOut', '로그아웃했습니다.');
+  else void warn(ctx, 'sessionNotEnded', SESSION_NOT_ENDED_TEXT);
 }
 
 export async function stopEditingLocal(ctx: UiContext): Promise<void> {
@@ -1211,7 +1162,7 @@ export async function stopEditingLocal(ctx: UiContext): Promise<void> {
     void info(ctx, 'notEditing', '편집 중이 아닙니다.');
     return;
   }
-  for (const { name } of leftovers) {
+  for (const { name, record } of leftovers) {
     if (await inUseElsewhere(ctx, name)) {
       const { stop } = BUTTONS.stopLiveConfirm;
       const choice = await ctx.prompts.message(
@@ -1224,5 +1175,9 @@ export async function stopEditingLocal(ctx: UiContext): Promise<void> {
       if (choice !== stop) continue;
     }
     await cleanupContainer(ctx, name);
+    // As the stop in the container window does (`tokenAtEnd`), also when the container could not be removed.
+    if ((await endStoredSession(ctx.tokens, record.projectId, record.cloneId, clientFor(record.server))) === 'left') {
+      void warn(ctx, 'sessionNotEnded', SESSION_NOT_ENDED_TEXT);
+    }
   }
 }

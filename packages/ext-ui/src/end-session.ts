@@ -17,6 +17,7 @@ import {
   dropsSessionRecord,
   endStateWrites,
   reopenDecision,
+  tokenAtEnd,
   writesDrafts,
 } from './end-rules.js';
 import type { UiContext } from './extension.js';
@@ -120,27 +121,24 @@ async function withTimeout<T>(p: Thenable<T>, ms: number): Promise<T | undefined
   }
 }
 
-/** `stopped` ends the server session first, then the token leaves SecretStorage. */
+/** `tokenAtEnd` says what is done. The server session ends first, then the token leaves SecretStorage. */
 async function endToken(ctx: UiContext, target: EndTarget, reason: EndSessionReason): Promise<void> {
   const { record, client } = target;
-  const deleteToken = async () => {
-    const deleting = ctx.tokens.delete(record.projectId, record.cloneId).then(() => true);
-    if ((await withTimeout(deleting, END_TOKEN_DELETE_TIMEOUT_MS)) === undefined) ctx.log('token delete timed out');
-  };
+  const todo = tokenAtEnd(reason);
+  if (todo === 'keep') return;
   try {
-    if (reason === 'stopped') {
+    if (todo === 'revoke') {
       const revoke = async () => {
         // A stop pressed early in setup arrives before the window has read its token.
-        const token = target.token ?? (await ctx.tokens.get(record.projectId, record.cloneId).catch(() => undefined));
+        const token = target.token ?? (await ctx.tokens.get(record.projectId, record.cloneId, client.baseUrl).catch(() => undefined));
         if (token !== undefined) await client.endEditSession(token).catch(() => {});
       };
       if ((await withTimeout(revoke().then(() => true).catch(() => true), END_TOKEN_TIMEOUT_MS)) === undefined) {
         ctx.log('ending the server session timed out');
       }
-      await deleteToken();
-    } else if (reason === 'expired' || reason === 'revoked') {
-      await deleteToken();
     }
+    const deleting = ctx.tokens.delete(record.projectId, record.cloneId).then(() => true);
+    if ((await withTimeout(deleting, END_TOKEN_DELETE_TIMEOUT_MS)) === undefined) ctx.log('token delete timed out');
   } catch {
     // SecretStorage failures must not keep the window in the container.
   }
