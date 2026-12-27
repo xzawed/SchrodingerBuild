@@ -1307,7 +1307,7 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
 
   /** `ws`: a workspace that is already in use (window reload); without it the session gets a new, empty one. */
   const session = async (
-    opts: { ws?: string; engine?: (o: SyncEngineOptions) => EngineLike; writer?: RepoWriter; yml?: string } = {},
+    opts: { ws?: string; engine?: (o: SyncEngineOptions) => EngineLike; writer?: RepoWriter; yml?: string; rescanIntervalMs?: number } = {},
   ) => {
     const ws = opts.ws ?? join(root, `ws${++made}`);
     await mkdir(ws, { recursive: true });
@@ -1323,6 +1323,7 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
       ignoredRoot: ignored,
       outboxRoot: root,
       readProjectConfig: async () => opts.yml,
+      rescanIntervalMs: opts.rescanIntervalMs,
       ...(opts.writer === undefined ? {} : { createRepoWriter: () => opts.writer! }),
     });
     return { ctl, ws };
@@ -1425,6 +1426,37 @@ test('real engine: a draft whose text the clone refuses comes back at the next s
   const [copy] = await draftCopies(next.ws);
   expect(await cloneText('a.txt')).toBe('x');
   expect(await cloneText(copy)).toBe('y');
+  expect(await draftNames()).toEqual([]);
+  await next.ctl.stop();
+});
+
+test('real engine: a draft kept after a refused write goes once a later rescan has written its text', async () => {
+  const { session, writer, cloneText, draftNames, saveDrafts, repoRel } = await realClone({ 'a.txt': 'base', 'b.txt': 'base' });
+  await saveDrafts(
+    { plainRel: 'a.txt', text: 'x', baseHash: sha256('base') },
+    { plainRel: 'b.txt', text: 'y', baseHash: sha256('base') },
+  );
+  const [a, b] = (await draftNames()).sort();
+  let refused = (_repoRel: string) => true;
+  const { ctl, ws } = await session({
+    writer: writer((w) => (w.op === 'put' && refused(w.repoRel) ? { kind: 'rejected' } : undefined)),
+    rescanIntervalMs: 20,
+  });
+  await ctl.start(startArgs(1));
+  expect((await draftNames()).sort()).toEqual([a, b]);
+  // The clone takes one of the two again.
+  refused = (rel) => rel === repoRel('b.txt');
+  await vi.waitFor(async () => expect(await draftNames()).toHaveLength(1), { timeout: 4_000 });
+  expect(await cloneText('a.txt')).toBe('x');
+  expect(await cloneText('b.txt')).toBe('base');
+
+  // Back to the text the draft was made on: the draft must not undo that at the next start.
+  await writeFile(join(ws, 'a.txt'), 'base');
+  await ctl.stop();
+  const next = await session();
+  expect((await next.ctl.start(startArgs(1))).drafts).toEqual({ restored: 1, copies: 0, kept: 0, discarded: 0 });
+  expect(await cloneText('a.txt')).toBe('base');
+  expect(await cloneText('b.txt')).toBe('y');
   expect(await draftNames()).toEqual([]);
   await next.ctl.stop();
 });
