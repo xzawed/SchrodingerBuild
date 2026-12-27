@@ -768,7 +768,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
   const name = containerName(cloneId);
   // A folder copied together with .git shares the clone ID; do not take over the other folder's container.
   const other = parseActiveRecord(ctx.ext.globalState.get(activeKey(name)));
-  if (other !== undefined && normalizeClonePath(other.clonePath) !== normalizeClonePath(root)) {
+  const copied = other !== undefined && normalizeClonePath(other.clonePath) !== normalizeClonePath(root);
+  if (copied) {
     if ((await containerRunning(name).catch(() => undefined)) !== false) {
       void error(
         ctx,
@@ -777,7 +778,6 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
       );
       return;
     }
-    await forgetContainer(ctx, name);
   }
   // Starting would remove a container another window may be editing in.
   if (await cloneInUse(ctx, name)) return;
@@ -819,6 +819,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
   const typed = configured === undefined;
   const confirmed = typed || (await ctx.tokens.get(projectId, cloneId, server)) === undefined;
   if (confirmed && !(await confirmServer(ctx, server, projectId, { typed }))) return;
+  // The other folder's session is over: its container does not run (step 2).
+  if (copied) await forgetContainer(ctx, name);
   // Written before the token: if a later step stops, the next start reuses this clone ID and its token.
   if (!(await writeConfig(ctx, root, { server, projectId, cloneId, devImage: config.devImage }))) return;
 
