@@ -726,6 +726,7 @@
   ```
   - `issues`는 개수만이다. 평문 경로가 든 issue는 작업 공간 확장이 `showWarningMessage`로 직접 보여 준다.
   - 같은 issue는 세션마다 한 번만 보여 준다.
+    - **[2026-12-27 구현]** `CONFLICT`는 같은 경로라도 매번 새 issue로 세고 보여 준다. 충돌마다 사본이 새로 생기기 때문이다. 코드마다 처음 세 건(`CONFLICT`와 `TAMPERED`는 열 건)만 하나씩 보여 주고, 나머지는 새 issue가 2초 동안 없을 때 개수만 한 줄로 보여 준다. `issues`에는 묶은 것도 모두 든다.
 - **활성화 조건:**
   - `vscode.env.remoteName === 'attached-container'`이고, 작업 공간 폴더가 `/workspace` 하나이고, `/run/sbuild`가 있을 때만 명령을 실제로 처리한다.
   - 조건이 맞지 않으면 명령은 `Error('not an sbuild container')`로 실패한다.
