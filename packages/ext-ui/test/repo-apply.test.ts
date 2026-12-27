@@ -319,6 +319,100 @@ test('an entry changed during the copy fails', async () => {
   expect(await readdir(w.outbox)).toEqual([]);
 });
 
+/** Runs `change` on the entry right before the temp file is made, and counts the bytes and writes that go into it. */
+async function putChangedDuringCopy(
+  data: Buffer,
+  change: (entryPath: string, w: World) => Promise<void>,
+  onWrite: (w: World) => Promise<void> = async () => undefined,
+): Promise<{ w: World; result: unknown; bytes: number; writes: number }> {
+  let entryPath = '';
+  let bytes = 0;
+  let writes = 0;
+  const w = await world({
+    fs: hookedFs(
+      async (method, args) => {
+        if (method === 'open' && args[1] === 'wx') await change(entryPath, w);
+      },
+      (handle, args) =>
+        args[1] === 'wx'
+          ? (new Proxy(handle, {
+              get(target, key) {
+                if (key === 'write') {
+                  return async (buffer: Buffer, offset: number, length: number, position: number) => {
+                    writes++;
+                    bytes += length;
+                    await onWrite(w);
+                    return target.write(buffer, offset, length, position);
+                  };
+                }
+                const value = Reflect.get(target, key) as unknown;
+                return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+              },
+            }) as fsp.FileHandle)
+          : handle,
+    ),
+  });
+  const op = await putOp(w, enc('d/a'), data);
+  entryPath = join(w.outbox, (op as { entry: string }).entry);
+  return { w, result: await w.applier.apply({ ops: [op] }), bytes, writes };
+}
+
+test('an entry that grows during the copy fails without its new bytes being copied', async () => {
+  const data = cipher('a');
+  const { w, result, bytes } = await putChangedDuringCopy(data, (entry) => fsp.appendFile(entry, Buffer.alloc(100 * data.length, 1)));
+
+  expect(result).toEqual({ results: [{ kind: 'failed' }] });
+  // Never more than the size that was checked.
+  expect(bytes).toBeLessThanOrEqual(data.length);
+  expect(await tree(w.clone)).toEqual([`${enc('d')}/`]);
+  expect(await readdir(w.outbox)).toEqual([]);
+});
+
+test('an entry that shrinks during the copy fails', async () => {
+  const data = cipher('a longer text');
+  // The header stays whole, so only the length can tell.
+  const { w, result } = await putChangedDuringCopy(data, (entry) => fsp.truncate(entry, data.length - 1));
+
+  expect(result).toEqual({ results: [{ kind: 'failed' }] });
+  expect(await tree(w.clone)).toEqual([`${enc('d')}/`]);
+  expect(await readdir(w.outbox)).toEqual([]);
+});
+
+test('a copy stops at its next buffer once close stopped waiting', async () => {
+  // Three buffers and a bit.
+  const data = cipher('x'.repeat(3 * 1024 * 1024));
+  const { w, result, writes } = await putChangedDuringCopy(data, async () => undefined, (at) => at.applier.close(0));
+
+  expect(result).toEqual({ results: [{ kind: 'no-session' }] });
+  expect(writes).toBe(1);
+  expect(await tree(w.clone)).toEqual([`${enc('d')}/`]);
+  expect(await readdir(w.outbox)).toEqual([]);
+});
+
+test('a folder someone else makes in between is used, and a file there answers changed', async () => {
+  let make: 'folder' | 'file' | 'never' = 'folder';
+  let mkdirs = 0;
+  const w = await world({
+    fs: hookedFs(async (method, args) => {
+      if (method !== 'mkdir') return;
+      mkdirs++;
+      if (make === 'folder') await fsp.mkdir(String(args[0]));
+      else if (make === 'file') await writeFile(String(args[0]), 'x');
+      // Said to exist, but not there when it is looked at again.
+      else throw fsError('EEXIST');
+    }),
+  });
+
+  expect(await w.applier.apply({ ops: [{ op: 'mkdir', path: enc('d') }] })).toEqual({ results: [{ kind: 'ok' }] });
+  expect((await fsp.lstat(at(w, enc('d')))).isDirectory()).toBe(true);
+  make = 'file';
+  expect(await w.applier.apply({ ops: [{ op: 'mkdir', path: enc('f') }] })).toEqual({ results: [{ kind: 'changed' }] });
+  mkdirs = 0;
+  make = 'never';
+  expect(await w.applier.apply({ ops: [{ op: 'mkdir', path: enc('n') }] })).toEqual({ results: [{ kind: 'failed' }] });
+  expect(mkdirs).toBe(2);
+});
+
 async function linkedAncestor(type: 'dir' | 'junction'): Promise<void> {
   const w = await world();
   const outside = await tempDir('sbuild-apply-outside-');

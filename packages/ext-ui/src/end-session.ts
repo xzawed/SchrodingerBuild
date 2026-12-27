@@ -14,9 +14,11 @@ import {
   END_TOKEN_DELETE_TIMEOUT_MS,
   END_TOKEN_TIMEOUT_MS,
   WS_STOP_TIMEOUT_MS,
+  confirmedGone,
   dropsSessionRecord,
   endStateWrites,
   reopenDecision,
+  tokenAtEnd,
   writesDrafts,
 } from './end-rules.js';
 import type { UiContext } from './extension.js';
@@ -120,27 +122,24 @@ async function withTimeout<T>(p: Thenable<T>, ms: number): Promise<T | undefined
   }
 }
 
-/** `stopped` ends the server session first, then the token leaves SecretStorage. */
+/** `tokenAtEnd` says what is done. The server session ends first, then the token leaves SecretStorage. */
 async function endToken(ctx: UiContext, target: EndTarget, reason: EndSessionReason): Promise<void> {
   const { record, client } = target;
-  const deleteToken = async () => {
-    const deleting = ctx.tokens.delete(record.projectId, record.cloneId).then(() => true);
-    if ((await withTimeout(deleting, END_TOKEN_DELETE_TIMEOUT_MS)) === undefined) ctx.log('token delete timed out');
-  };
+  const todo = tokenAtEnd(reason);
+  if (todo === 'keep') return;
   try {
-    if (reason === 'stopped') {
+    if (todo === 'revoke') {
       const revoke = async () => {
         // A stop pressed early in setup arrives before the window has read its token.
-        const token = target.token ?? (await ctx.tokens.get(record.projectId, record.cloneId).catch(() => undefined));
+        const token = target.token ?? (await ctx.tokens.get(record.projectId, record.cloneId, client.baseUrl).catch(() => undefined));
         if (token !== undefined) await client.endEditSession(token).catch(() => {});
       };
       if ((await withTimeout(revoke().then(() => true).catch(() => true), END_TOKEN_TIMEOUT_MS)) === undefined) {
         ctx.log('ending the server session timed out');
       }
-      await deleteToken();
-    } else if (reason === 'expired' || reason === 'revoked') {
-      await deleteToken();
     }
+    const deleting = ctx.tokens.delete(record.projectId, record.cloneId).then(() => true);
+    if ((await withTimeout(deleting, END_TOKEN_DELETE_TIMEOUT_MS)) === undefined) ctx.log('token delete timed out');
   } catch {
     // SecretStorage failures must not keep the window in the container.
   }
@@ -226,22 +225,17 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   closing.aborted = true;
 
   // 6. Container and token side by side
-  let removed = false;
-  await Promise.all([
-    withTimeout(
+  const remove = async (): Promise<boolean> => {
+    const from = performance.now();
+    const ok = await withTimeout(
       removeContainer(name, END_REMOVE_TIMEOUT_MS).catch(() => false),
       END_REMOVE_TIMEOUT_MS,
-    ).then(
-      (ok) => {
-        removed = ok === true;
-        if (!removed) ctx.log(`docker rm -f ${name} failed`);
-      },
-      () => ctx.log(`docker rm -f ${name} timed out`),
-    ),
-    endToken(ctx, target, reason),
-  ]);
-  // M3-B design 5.12: only a container confirmed gone can no longer write into the clone.
-  if (removed) removed = (await containerGone(name).catch(() => undefined)) === true;
+    );
+    if (ok !== true) ctx.log(`docker rm -f ${name} ${ok === undefined ? 'timed out' : 'failed'}`);
+    // M3-B design 5.12: only a container confirmed gone can no longer write into the clone.
+    return confirmedGone(from, (limitMs) => withTimeout(containerGone(name, limitMs), limitMs));
+  };
+  const [removed] = await Promise.all([remove(), endToken(ctx, target, reason)]);
   ctx.log(`end: container removed=${removed}`);
 
   // 7-8. Back to the ciphertext view; the local window shows the notice (9). M3-B design 5.12: only a clone with

@@ -9,7 +9,7 @@
 // The output directory must be outside this repository. The script prints tags and archive names.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LANGS } from './lib/languages.mjs';
 
@@ -40,7 +40,8 @@ if (process.argv.length !== 3 || outArg === undefined || outArg.startsWith('-'))
 }
 const outDir = resolve(outArg);
 const rel = relative(root, outDir);
-if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) fail('output directory must be outside the repository');
+// `..name` is a name, not a step up.
+if (rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))) fail('output directory must be outside the repository');
 
 const version = JSON.parse(readFileSync(join(root, 'packages/ext-ui/package.json'), 'utf8')).version;
 if (typeof version !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) fail('sbuild-ui version is not x.y.z');

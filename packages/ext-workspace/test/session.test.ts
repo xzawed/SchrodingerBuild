@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { zeroize } from '@sbuild/crypto';
+import { decryptFile, encryptPath, zeroize } from '@sbuild/crypto';
 import {
   DEFAULT_IGNORED_MAX_BYTES,
   MAX_DESTROYED_VERSIONS,
@@ -17,7 +17,9 @@ import {
   type StartMeta,
 } from '@sbuild/ext-protocol';
 import {
+  type ContentRecord,
   DEFAULT_VAULT_EXCLUDES,
+  type DraftInput,
   DraftStore,
   type GitObjectRead,
   ImportTargetNotEmptyError,
@@ -28,11 +30,15 @@ import {
   LongJobInterruptedError,
   type MergeWriteOutcome,
   type RepoRekeyResult,
+  type RepoWrite,
+  type RepoWriteResult,
   type RepoWriter,
   type SettleOutcome,
   SyncEngine,
   type SyncEngineOptions,
   type VaultConfig,
+  directRepoWriter,
+  nodeFs,
 } from '@sbuild/sync';
 import {
   CleanHashes,
@@ -60,6 +66,8 @@ import {
   scanAllVersions,
   takeAddKeysArgs,
   takeStartArgs,
+  terminalProblems,
+  terminalWarning,
   toBuffer,
   touchAlive,
   workspaceRel,
@@ -140,6 +148,7 @@ function fakeEngine(log: string[] = [], name = 'e') {
     }),
     runExclusive: exclusiveMock(() => log.push(`exclusive:${name}`)),
     isIgnoredPath: vi.fn(async (_rel: string) => false),
+    contentRecord: vi.fn(async (_rel: string, _hash: string): Promise<ContentRecord> => 'recorded'),
     vaultSkipped: vi.fn(() => 0),
     ...fakeGitMethods(),
   };
@@ -384,6 +393,51 @@ test('autoSaveProblems lists the settings that do not match', () => {
   ).toEqual(['files.autoSave', 'files.autoSaveDelay', 'workbench.localHistory.enabled']);
 });
 
+// What the container's Machine settings give (packages/ext-ui/src/languages.ts); the project's settings come before them.
+const TERMINAL_OFF = { enablePersistentSessions: false, persistentSessionReviveProcess: 'never', shellIntegrationHistory: 0 };
+const SESSIONS = 'terminal.integrated.enablePersistentSessions';
+const REVIVE = 'terminal.integrated.persistentSessionReviveProcess';
+const HISTORY = 'terminal.integrated.shellIntegration.history';
+
+test('terminalProblems is empty for the container settings and for keys an editor does not have', () => {
+  expect(terminalProblems(TERMINAL_OFF)).toEqual([]);
+  expect(
+    terminalProblems({ enablePersistentSessions: undefined, persistentSessionReviveProcess: undefined, shellIntegrationHistory: undefined }),
+  ).toEqual([]);
+});
+
+test('terminalProblems lists the settings that keep terminal text on the host', () => {
+  // The editors' defaults, as in a container without the Machine settings.
+  expect(terminalProblems({ enablePersistentSessions: true, persistentSessionReviveProcess: 'onExit', shellIntegrationHistory: 100 })).toEqual([
+    SESSIONS,
+    REVIVE,
+    HISTORY,
+  ]);
+  expect(terminalProblems({ ...TERMINAL_OFF, enablePersistentSessions: true })).toEqual([SESSIONS]);
+  expect(terminalProblems({ ...TERMINAL_OFF, shellIntegrationHistory: 1 })).toEqual([HISTORY]);
+  for (const revive of ['onExit', 'onExitAndWindowClose', 'later']) {
+    expect(terminalProblems({ ...TERMINAL_OFF, enablePersistentSessions: true, persistentSessionReviveProcess: revive })).toEqual([SESSIONS, REVIVE]);
+    // The editors do not look at it while sessions are off.
+    expect(terminalProblems({ ...TERMINAL_OFF, persistentSessionReviveProcess: revive })).toEqual([]);
+  }
+});
+
+test('terminalProblems reads a value of the wrong type as the editors do', () => {
+  for (const off of [0, '', null]) expect(terminalProblems({ ...TERMINAL_OFF, enablePersistentSessions: off })).toEqual([]);
+  for (const on of ['false', 1, {}]) expect(terminalProblems({ ...TERMINAL_OFF, enablePersistentSessions: on })).toEqual([SESSIONS]);
+  // Anything but a number is the default of 100 commands; a limit below 0 keeps none.
+  for (const history of ['0', false, null, NaN]) expect(terminalProblems({ ...TERMINAL_OFF, shellIntegrationHistory: history })).toEqual([HISTORY]);
+  expect(terminalProblems({ ...TERMINAL_OFF, shellIntegrationHistory: -1 })).toEqual([]);
+});
+
+test('terminalWarning names the settings, what they should be and what they keep', () => {
+  const text = terminalWarning([SESSIONS, HISTORY]);
+  expect(text).toContain(`${SESSIONS}, ${HISTORY}`);
+  expect(text).toContain('이 PC');
+  // The editors cut a message at 1000 characters.
+  expect(terminalWarning([SESSIONS, REVIVE, HISTORY]).length).toBeLessThan(1000);
+});
+
 test('stop waits for the engine before zeroing keys', async () => {
   const order: string[] = [];
   let releaseDispose!: () => void;
@@ -529,6 +583,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
     restoreVault: vi.fn(async () => ({ restored: 0, kept: 0, discarded: 0, missingVersions: [] })),
     runExclusive: exclusiveMock(),
     isIgnoredPath: vi.fn(async () => false),
+    contentRecord: vi.fn(async (): Promise<ContentRecord> => 'recorded'),
     vaultSkipped: vi.fn(() => 0),
     ...fakeGitMethods(),
   };
@@ -645,6 +700,7 @@ test('controller locks after the ping deadline: keys zeroed, warning shown, aliv
         restoreVault: async () => ({ restored: 0, kept: 0, discarded: 0, missingVersions: [] }),
         runExclusive: <T>(fn: () => Promise<T>) => fn(),
         isIgnoredPath: async () => false,
+        contentRecord: async (): Promise<ContentRecord> => 'recorded',
         vaultSkipped: () => 0,
         ...fakeGitMethods(),
       };
@@ -709,6 +765,22 @@ test('with no ping at all, the periodic deadline check locks the session and sto
   // Pings after the lock never touch the alive file, so the watchdog ends the container.
   expect((await ctl.ping()).engineStopped).toBe(true);
   expect(existsSync(alive)).toBe(false);
+});
+
+test('a rescan that outlasts the interval is not joined by another', async () => {
+  vi.useFakeTimers();
+  const { ctl, engines } = await fakeController({ now: () => 0 });
+  await ctl.start(startArgs());
+  const engine = engines[0];
+  let end!: () => void;
+  engine.fullRescan.mockImplementationOnce(() => new Promise<void>((resolve) => (end = resolve)));
+
+  await vi.advanceTimersByTimeAsync(3 * RESCAN_INTERVAL_MS);
+  expect(engine.fullRescan).toHaveBeenCalledTimes(2);
+  end();
+  await vi.advanceTimersByTimeAsync(RESCAN_INTERVAL_MS);
+  expect(engine.fullRescan).toHaveBeenCalledTimes(3);
+  await ctl.stop();
 });
 
 test('fullRescan runs every 120 s while editing and the timers are cleared at stop', async () => {
@@ -1081,6 +1153,7 @@ test('restored drafts and kept records are announced on the workspace side only'
           { from: 'Untitled-1', to: 'Untitled-1.sbuild-draft-20261103T010203Z', untitled: true },
           { from: 'Untitled-2', to: 'Untitled-2.sbuild-draft-20261103T010203Z' },
         ],
+        consumed: [],
         kept: 2,
         missingVersions: [4],
       });
@@ -1237,6 +1310,308 @@ test('real engine: a draft saved before stop comes back in place at the next sta
   expect(await readFile(join(root, 'ws2', '.env'), 'utf8')).toBe('TOKEN=abc\n');
   expect(await readdir(drafts)).toEqual([]);
   await second.stop();
+});
+
+/** One clone with its drafts and vault folders; every `session` is a controller with a real engine. */
+async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
+  const root = await mkdtemp(join(tmpdir(), 'sbuild-ctl-drafts-'));
+  temps.push(root);
+  const [repo, drafts, ignored] = ['repo', 'drafts', 'ignored'].map((name) => join(root, name));
+  for (const dir of [join(repo, '.git'), drafts, ignored]) await mkdir(dir, { recursive: true });
+  const nameKey = Buffer.alloc(32, 1);
+  let made = 0;
+
+  /** `ws`: a workspace that is already in use (window reload); without it the session gets a new, empty one. */
+  const session = async (
+    opts: { ws?: string; engine?: (o: SyncEngineOptions) => EngineLike; writer?: RepoWriter; yml?: string; rescanIntervalMs?: number } = {},
+  ) => {
+    const ws = opts.ws ?? join(root, `ws${++made}`);
+    await mkdir(ws, { recursive: true });
+    const ctl = new WorkspaceController({
+      createEngine: opts.engine ?? ((o) => new SyncEngine({ ...o, retryDelaysMs: [] })),
+      watchWorkspace: () => ({ dispose: () => {} }),
+      showWarning: () => {},
+      showInfo: () => {},
+      aliveFile: join(root, 'alive'),
+      repoRoot: repo,
+      workspaceRoot: ws,
+      draftsRoot: drafts,
+      ignoredRoot: ignored,
+      outboxRoot: root,
+      readProjectConfig: async () => opts.yml,
+      rescanIntervalMs: opts.rescanIntervalMs,
+      ...(opts.writer === undefined ? {} : { createRepoWriter: () => opts.writer! }),
+    });
+    return { ctl, ws };
+  };
+  /** The clone's text of `plainRel`, undefined without a file. */
+  const cloneText = async (plainRel: string): Promise<string | undefined> => {
+    const path = join(repo, encryptPath(nameKey, plainRel));
+    if (!existsSync(path)) return undefined;
+    const { plaintext } = decryptFile({ data: await readFile(path), relPath: plainRel, getKey: () => Buffer.alloc(32, 2) });
+    return plaintext.toString('utf8');
+  };
+  const draftNames = () => readdir(drafts);
+  /** A writer to the clone that answers with `answer`, or writes when that gives nothing. */
+  const writer = (answer: (w: RepoWrite) => RepoWriteResult | undefined | Promise<RepoWriteResult | undefined>): RepoWriter => {
+    const direct = directRepoWriter(nodeFs, repo);
+    return {
+      apply: async (writes) => {
+        const results: RepoWriteResult[] = [];
+        for (const w of writes) results.push((await answer(w)) ?? (await direct.apply([w]))[0]);
+        return results;
+      },
+      removeTemps: async () => 0,
+    };
+  };
+
+  const first = await session();
+  for (const [rel, text] of Object.entries(files)) await writeFile(join(first.ws, rel), text);
+  await first.ctl.start(startArgs(1));
+  await first.ctl.stop();
+  /** Leaves drafts as an ended session does, one after the other. */
+  const saveDrafts = async (...inputs: DraftInput[]) => {
+    const keys = new KeyRing(Buffer.from(nameKey), { version: 1, key: Buffer.alloc(32, 2) });
+    const store = new DraftStore({ draftsRoot: drafts, workspaceRoot: root, projectId: PROJECT, keys, isIgnored: async () => false });
+    for (const [i, input] of inputs.entries()) {
+      const before = await draftNames();
+      expect(await store.write([input])).toEqual({ saved: 1, failed: 0 });
+      const name = (await draftNames()).find((n) => !before.includes(n))!;
+      await utimes(join(drafts, name), new Date(2026, 0, 1 + i), new Date(2026, 0, 1 + i));
+    }
+    keys.dispose();
+  };
+  return { ignored, session, writer, cloneText, draftNames, saveDrafts, repoRel: (rel: string) => encryptPath(nameKey, rel) };
+}
+
+/** For the tests that run three or four sessions with real files: a loaded PC took over 5 s. */
+const REAL_SESSIONS_MS = 30_000;
+
+const draftCopies = async (ws: string) => (await readdir(ws)).filter((name) => name.includes('.sbuild-draft-'));
+
+test('real engine: a draft stays until the clone has its text, also while a stop waits for the start', async () => {
+  const { session, writer, cloneText, draftNames, saveDrafts } = await realClone();
+  await saveDrafts({ plainRel: 'a.txt', text: 'x', baseHash: sha256('base') });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let reached!: () => void;
+  const writing = new Promise<void>((resolve) => (reached = resolve));
+  const { ctl, ws } = await session({
+    writer: writer(async () => {
+      reached();
+      await gate;
+      return undefined;
+    }),
+  });
+
+  const starting = ctl.start(startArgs(1));
+  await writing;
+  // A stop waits behind the start; the UI removes the container after its own time limit.
+  const stopping = ctl.stop();
+  expect(await readFile(join(ws, 'a.txt'), 'utf8')).toBe('x');
+  expect(await cloneText('a.txt')).toBe('base');
+  expect(await draftNames()).toHaveLength(1);
+
+  release();
+  expect((await starting).drafts).toEqual({ restored: 1, copies: 0, kept: 0, discarded: 0 });
+  await stopping;
+  expect(await cloneText('a.txt')).toBe('x');
+  expect(await draftNames()).toEqual([]);
+});
+
+test('real engine: a draft whose text the clone refuses comes back at the next start, without piling up copies', async () => {
+  const { session, writer, cloneText, draftNames, saveDrafts } = await realClone({ 'a.txt': 'base', 'b.txt': 'changed' });
+  await saveDrafts(
+    { plainRel: 'a.txt', text: 'x', baseHash: sha256('base') },
+    { plainRel: 'b.txt', text: 'y', baseHash: sha256('base') },
+  );
+  const refusing = () => session({ writer: writer((w) => (w.op === 'put' ? { kind: 'rejected' } : undefined)) });
+  const one = await refusing();
+  expect((await one.ctl.start(startArgs(1))).drafts).toEqual({ restored: 1, copies: 1, kept: 0, discarded: 0 });
+  await one.ctl.stop();
+  expect(await draftNames()).toHaveLength(2);
+  expect(await cloneText('a.txt')).toBe('base');
+
+  // A window reload: the workspace still has the copy of the last start.
+  const reloaded = await session({ ws: one.ws, writer: writer((w) => (w.op === 'put' ? { kind: 'rejected' } : undefined)) });
+  await reloaded.ctl.start(startArgs(1));
+  expect(await readFile(join(one.ws, 'a.txt'), 'utf8')).toBe('x');
+  expect(await draftCopies(one.ws)).toHaveLength(1);
+  await reloaded.ctl.stop();
+  expect(await draftNames()).toHaveLength(2);
+
+  const next = await session();
+  expect((await next.ctl.start(startArgs(1))).drafts).toEqual({ restored: 1, copies: 1, kept: 0, discarded: 0 });
+  const [copy] = await draftCopies(next.ws);
+  expect(await cloneText('a.txt')).toBe('x');
+  expect(await cloneText(copy)).toBe('y');
+  expect(await draftNames()).toEqual([]);
+  await next.ctl.stop();
+}, REAL_SESSIONS_MS);
+
+test('real engine: a draft kept after a refused write goes once a later rescan has written its text', async () => {
+  const { session, writer, cloneText, draftNames, saveDrafts, repoRel } = await realClone({ 'a.txt': 'base', 'b.txt': 'base' });
+  await saveDrafts(
+    { plainRel: 'a.txt', text: 'x', baseHash: sha256('base') },
+    { plainRel: 'b.txt', text: 'y', baseHash: sha256('base') },
+  );
+  const [a, b] = (await draftNames()).sort();
+  let refused = (_repoRel: string) => true;
+  const { ctl, ws } = await session({
+    writer: writer((w) => (w.op === 'put' && refused(w.repoRel) ? { kind: 'rejected' } : undefined)),
+    rescanIntervalMs: 20,
+  });
+  await ctl.start(startArgs(1));
+  expect((await draftNames()).sort()).toEqual([a, b]);
+  // The clone takes one of the two again.
+  refused = (rel) => rel === repoRel('b.txt');
+  await vi.waitFor(async () => expect(await draftNames()).toHaveLength(1), { timeout: 20_000 });
+  expect(await cloneText('a.txt')).toBe('x');
+  expect(await cloneText('b.txt')).toBe('base');
+
+  // Back to the text the draft was made on: the draft must not undo that at the next start.
+  await writeFile(join(ws, 'a.txt'), 'base');
+  await ctl.stop();
+  const next = await session();
+  expect((await next.ctl.start(startArgs(1))).drafts).toEqual({ restored: 1, copies: 0, kept: 0, discarded: 0 });
+  expect(await cloneText('a.txt')).toBe('base');
+  expect(await cloneText('b.txt')).toBe('y');
+  expect(await draftNames()).toEqual([]);
+  await next.ctl.stop();
+}, REAL_SESSIONS_MS);
+
+test('real engine: a restored file that was written and changed again before the first look does not keep its draft', async () => {
+  const { session, cloneText, draftNames, saveDrafts } = await realClone();
+  await saveDrafts({ plainRel: 'a.txt', text: 'x', baseHash: sha256('base') });
+  const { ctl } = await session({
+    engine: (o) => {
+      const engine = new SyncEngine(o);
+      const [idle, enqueue] = [engine.idle.bind(engine), engine.enqueueWorkspace.bind(engine)];
+      engine.enqueueWorkspace = (rel) => {
+        engine.enqueueWorkspace = enqueue;
+        engine.idle = async () => {
+          engine.idle = idle;
+          await idle();
+          await writeFile(join(o.workspaceRoot, 'a.txt'), 'x and more');
+          enqueue('a.txt');
+          await idle();
+        };
+        enqueue(rel);
+      };
+      return engine;
+    },
+  });
+  await ctl.start(startArgs(1));
+  expect(await cloneText('a.txt')).toBe('x and more');
+  expect(await draftNames()).toEqual([]);
+  await ctl.stop();
+}, REAL_SESSIONS_MS);
+
+test.each([
+  ['edits', (path: string) => writeFile(path, 'x and more'), 'x and more'],
+  ['deletes', (path: string) => rm(path), undefined],
+])('real engine: when the user %s a restored file during the first rescan, its old text does not come back', async (_what, change, left) => {
+  const { session, cloneText, draftNames, saveDrafts } = await realClone();
+  await saveDrafts({ plainRel: 'a.txt', text: 'x', baseHash: sha256('base') });
+  const { ctl, ws } = await session({
+    engine: (o) => {
+      const engine = new SyncEngine({ ...o, retryDelaysMs: [] });
+      const rescan = engine.fullRescan.bind(engine);
+      engine.fullRescan = async () => {
+        engine.fullRescan = rescan;
+        await change(join(ws, 'a.txt'));
+        await rescan();
+      };
+      return engine;
+    },
+  });
+  await ctl.start(startArgs(1));
+  await ctl.stop();
+  expect(await cloneText('a.txt')).toBe(left);
+  expect(await draftNames()).toEqual([]);
+
+  const next = await session();
+  expect((await next.ctl.start(startArgs(1))).drafts).toEqual({ restored: 0, copies: 0, kept: 0, discarded: 0 });
+  await next.ctl.stop();
+});
+
+test('real engine: an engine that stops during the first rescan leaves the drafts, and restoring them again adds nothing', async () => {
+  const { session, cloneText, draftNames, saveDrafts } = await realClone({ 'a.txt': 'base', 'b.txt': 'changed' });
+  await saveDrafts(
+    { plainRel: 'a.txt', text: 'x', baseHash: sha256('base') },
+    { plainRel: 'b.txt', text: 'y', baseHash: sha256('base') },
+  );
+  const { ctl } = await session({
+    engine: (o) => {
+      const engine = new SyncEngine({ ...o, retryDelaysMs: [] });
+      engine.fullRescan = () => engine.dispose();
+      return engine;
+    },
+  });
+  await ctl.start(startArgs(1));
+  await ctl.stop();
+  expect(await draftNames()).toHaveLength(2);
+
+  const next = await session();
+  await next.ctl.start(startArgs(1));
+  expect(await cloneText('a.txt')).toBe('x');
+  expect(await draftCopies(next.ws)).toHaveLength(1);
+  expect(await draftNames()).toEqual([]);
+  await next.ctl.stop();
+});
+
+test('real engine: of two drafts of one file, the later made on top of the earlier, both go', async () => {
+  const { session, cloneText, draftNames, saveDrafts } = await realClone();
+  await saveDrafts(
+    { plainRel: 'a.txt', text: 'x', baseHash: sha256('base') },
+    { plainRel: 'a.txt', text: 'xy', baseHash: sha256('x') },
+  );
+  const { ctl, ws } = await session();
+  await ctl.start(startArgs(1));
+  expect(await cloneText('a.txt')).toBe('xy');
+  expect(await draftCopies(ws)).toEqual([]);
+  expect(await draftNames()).toEqual([]);
+  await ctl.stop();
+});
+
+test.each([
+  ['the vault is off', '.env', { ignoredMaxBytes: 0 }],
+  ['it is over the vault size limit', '.env', { ignoredMaxBytes: 4 }],
+  ['the vault excludes it', 'data/.env', { yml: 'ignoredVault:\n  exclude: [data]\n' }],
+  ['the engine never syncs its name', '.sbtmp-notes', {}],
+])('real engine: a draft of an ignored file goes after the start when %s, so it does not come back every time', async (_why, plainRel, opts) => {
+  const { session, draftNames, saveDrafts, ignored } = await realClone({ 'a.txt': 'base', '.gitignore': '.env\n' });
+  await saveDrafts({ plainRel, text: 'TOKEN=draft' });
+  const { ignoredMaxBytes = DEFAULT_IGNORED_MAX_BYTES, yml }: { ignoredMaxBytes?: number; yml?: string } = opts;
+  const { ctl } = await session({ yml });
+  expect((await ctl.start(startArgs(1, PROJECT, ignoredMaxBytes))).drafts.copies).toBe(1);
+  expect(await draftNames()).toEqual([]);
+  expect(await readdir(ignored)).toEqual([]);
+  await ctl.stop();
+});
+
+test('real engine: a draft of an ignored file stays until the vault has it', async () => {
+  const { session, draftNames, saveDrafts, ignored } = await realClone({ '.gitignore': '.env\n' });
+  await saveDrafts({ plainRel: '.env', text: 'TOKEN=draft' });
+  const { ctl } = await session({
+    engine: (o) => {
+      const writeFile = async (path: string, ...rest: unknown[]) => {
+        if (path.startsWith(ignored)) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+        return (nodeFs.writeFile as (...args: unknown[]) => Promise<void>)(path, ...rest);
+      };
+      return new SyncEngine({ ...o, retryDelaysMs: [], fs: { ...nodeFs, writeFile: writeFile as typeof nodeFs.writeFile } });
+    },
+  });
+  await ctl.start(startArgs(1));
+  await ctl.stop();
+  expect(await draftNames()).toHaveLength(1);
+  expect(await readdir(ignored)).toEqual([]);
+
+  const next = await session();
+  expect((await next.ctl.start(startArgs(1))).drafts).toEqual({ restored: 0, copies: 1, kept: 0, discarded: 0 });
+  expect(await draftNames()).toEqual([]);
+  expect(await readdir(ignored)).toHaveLength(1);
+  await next.ctl.stop();
 });
 
 test('real engine: started again on the same workspace, ignored files go on being kept', async () => {
@@ -1777,6 +2152,40 @@ test('the writer lives with its session: after stop its handle writes nothing an
   expect(await writer.commit('m')).toEqual({ result: 'no-session' });
   expect(host.commit).not.toHaveBeenCalled();
   await ctl.stop();
+});
+
+test('stop does not wait for a host git command that never answers', async () => {
+  const never = () => new Promise<never>(() => {});
+  const conflicted = {
+    ...gitState(1),
+    entries: [...gitState(1).entries, { kind: 'unmerged', path: gitEnc('secret/c.txt'), code: 'UU', base: HEAD_ID, ours: HEAD_ID, theirs: HEAD_ID }],
+  };
+  const calls: Array<[keyof GitHost, (ctl: WorkspaceController) => Promise<unknown>]> = [
+    ['stage', (ctl) => ctl.writer!.stage([{ plainRel: 'secret/a.txt', group: 'changes' }], async () => true)],
+    ['markResolved', (ctl) => ctl.git!.resolve(['secret/c.txt'])],
+    ['readObjects', (ctl) => ctl.git!.object(HEAD_ID, 'secret/a.txt')],
+  ];
+  for (const [name, call] of calls) {
+    const host = fakeGitHost();
+    vi.mocked(host[name]).mockImplementation(never);
+    const { ctl, engines } = await fakeController({
+      setup: (engine) => {
+        gitEngine()(engine);
+        engine.settlePath.mockImplementation(async () => 'file');
+      },
+      git: host,
+    });
+    await ctl.start(startArgs());
+    expect(ctl.gitState(conflicted)).toBe(true);
+    let settled = false;
+    void call(ctl).finally(() => (settled = true));
+    await vi.waitFor(() => expect(host[name]).toHaveBeenCalled());
+    const ended = await Promise.race([ctl.stop().then(() => 'stopped'), new Promise((resolve) => setTimeout(() => resolve('waiting'), 2_000))]);
+    expect(ended, name).toBe('stopped');
+    expect(settled).toBe(false);
+    expect(engines.at(-1)!.dispose).toHaveBeenCalled();
+    expect(ctl.active).toBe(false);
+  }
 });
 
 test('stop clears the feature cache after both models', async () => {

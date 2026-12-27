@@ -1,15 +1,29 @@
 import { lstat, mkdir, readdir, readFile, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { basename, join } from 'node:path';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { EXIT } from '../src/build-command.js';
 import { decodeFrame, type TestFrame } from '../src/helper/frame.js';
 import { PARTIAL_SWEEP_AGE_MS } from '../src/report-dir.js';
 import { reportsDirName, testCommand } from '../src/test-command.js';
 import { SESSION_CHECK_MS } from '../src/timing.js';
-import { answers, countingPrompter, everyKey, everyText, harness, makeClone, type Harness } from './command-fixtures.js';
+import { answers, countingPrompter, errAtFirstQuestion, everyKey, everyText, harness, makeClone, SERVER, type Harness } from './command-fixtures.js';
 import { parseMount, type ContainerContext } from './fake-docker.js';
-import { listFiles, until, useTempDirs, win32, writeFiles } from './helper-fixtures.js';
+import { cipherPath, listFiles, until, useTempDirs, win32, writeFiles } from './helper-fixtures.js';
 import { findSecrets } from './secret-search.js';
+
+// A file whose open never returns, as on a network folder that went away.
+const stuck = vi.hoisted(() => ({ name: undefined as string | undefined, asked: false }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const hang = (path: unknown) => stuck.name !== undefined && String(path).endsWith(stuck.name) && (stuck.asked = true);
+  const open: typeof actual.open = (path, ...rest) => (hang(path) ? new Promise(() => undefined) : actual.open(path, ...rest));
+  const realpath = ((path, ...rest) => (hang(path) ? new Promise(() => undefined) : (actual.realpath as (...a: unknown[]) => unknown)(path, ...rest))) as typeof actual.realpath;
+  return { ...actual, open, realpath };
+});
+afterEach(() => {
+  stuck.name = undefined;
+  stuck.asked = false;
+});
 
 const tempDir = useTempDirs();
 const REPORTS = /^\d{8}T\d{6}Z-[0-9a-f]{8}\.reports$/;
@@ -62,6 +76,15 @@ const reportsMount = (h: Harness) => {
 };
 
 describe('sbuild test', () => {
+  test('the address of the server is on stderr before the first question', async () => {
+    const { h, run } = await setup();
+    const seen = errAtFirstQuestion(h);
+
+    expect(await run()).toBe(EXIT.OK);
+
+    expect(seen()).toBe(`서버: ${SERVER}\n`);
+  });
+
   test('an environment image that declares a volume the test container does not mount is refused', async () => {
     const { h, outDir, run } = await setup();
     h.docker.envVolumes = ['/root/.m2'];
@@ -262,6 +285,38 @@ describe('sbuild test', () => {
     }
   });
 
+  test('Ctrl+C ends the command while a file of the clone does not answer', async () => {
+    const { root, keys, h, run } = await setup();
+    stuck.name = basename(cipherPath(root, keys, 'schrodinger.yml'));
+
+    const code = run();
+    await until(() => expect(stuck.asked).toBe(true));
+    h.interrupt();
+
+    expect(await code).toBe(EXIT.INTERRUPTED);
+    expect(h.docker.calls).toEqual(['volume ls']);
+    expect(h.server.calls.at(-1)).toBe('POST /auth/logout');
+  });
+
+  test('Ctrl+C ends the command while the output folder does not answer, before the login and before the helper', async () => {
+    for (const at of ['helperImage', 'volume'] as const) {
+      const { h, outDir, run } = await setup();
+      const stick = () => (stuck.name = basename(outDir));
+      const [helperImage, docker] = [h.deps.helperImage, h.docker.run.bind(h.docker)];
+      if (at === 'helperImage') h.deps.helperImage = async (signal) => (stick(), helperImage(signal));
+      else h.docker.run = async (args, input) => (args[0] === 'volume' && args[1] === 'create' && stick(), docker(args, input));
+
+      const code = run();
+      await until(() => expect(stuck.asked).toBe(true));
+      h.interrupt();
+
+      expect(await code, at).toBe(EXIT.INTERRUPTED);
+      expect(h.docker.calls.filter((c) => c.startsWith('spawn')), at).toEqual([]);
+      expect(h.server.calls.at(-1), at).toBe(at === 'helperImage' ? undefined : 'POST /auth/logout');
+      [stuck.name, stuck.asked] = [undefined, false];
+    }
+  });
+
   test('a second Ctrl+C ends at once', async () => {
     const { h, run } = await setup();
     h.docker.stopHangs = true;
@@ -367,6 +422,31 @@ describe('sbuild test', () => {
     expect(h.docker.calls).toEqual([]);
     expect(h.err()).toContain('출력 폴더는 클론 밖이어야 합니다');
     await expect(lstat(join(root, 'reports'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  test('a reports folder replaced while the helper image is made exits 2 before the questions and the sweep', async () => {
+    for (const swap of ['file', 'link'] as const) {
+      const { root, h, outDir, run } = await setup();
+      const { prompter, asked } = countingPrompter();
+      h.deps.prompter = prompter;
+      const partial = join(root, '20261128T110000Z-0123abcd.reports.partial');
+      await mkdir(partial);
+      const old = new Date(h.clock.now() - PARTIAL_SWEEP_AGE_MS - 60_000);
+      await utimes(partial, old, old);
+      const helperImage = h.deps.helperImage;
+      h.deps.helperImage = async (signal) => {
+        await rm(outDir, { recursive: true });
+        await (swap === 'file' ? writeFile(outDir, 'x') : linkFolder(root, outDir));
+        return helperImage(signal);
+      };
+
+      expect(await run(), swap).toBe(EXIT.USAGE);
+
+      expect(asked(), swap).toBe(0);
+      expect(h.server.calls, swap).toEqual([]);
+      expect(h.err(), swap).toContain(swap === 'file' ? '출력 폴더가 없거나 폴더가 아닙니다' : '출력 폴더는 클론 밖이어야 합니다');
+      expect(await readdir(root), swap).toContain(basename(partial));
+    }
   });
 
   test('a reports folder replaced by a link into the clone before the helper exits 2', async () => {

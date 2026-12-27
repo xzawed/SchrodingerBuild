@@ -19,6 +19,7 @@ import {
   type ReadObjectsResult,
   type StageResult,
   type UnstageResult,
+  noticeText,
 } from '@sbuild/ext-protocol';
 import { SyncEngine } from '@sbuild/sync';
 import * as vscode from 'vscode';
@@ -45,6 +46,8 @@ import {
   parseProjectId,
   readProjectConfigFile,
   scanAllVersions,
+  terminalProblems,
+  terminalWarning,
   workspaceRel,
 } from './session.js';
 
@@ -54,11 +57,11 @@ declare const __SBUILD_DEV__: boolean;
 let controller: WorkspaceController | undefined;
 
 function warn(message: string): void {
-  void vscode.window.showWarningMessage(message);
+  void vscode.window.showWarningMessage(noticeText(message));
 }
 
 function inform(message: string): void {
-  void vscode.window.showInformationMessage(message);
+  void vscode.window.showInformationMessage(noticeText(message));
 }
 
 /**
@@ -151,7 +154,8 @@ export function historyHost(): HistoryHost {
 
 /**
  * The UI extension's git commands. They receive object ids and encrypted repo paths only; the workspace file is
- * read here in the container. A command that has not answered in 30 s counts as failed.
+ * read here in the container. A command that has not answered in time counts as failed: 30 s for a read, 150 s for an
+ * index write. The host answers each sooner (`READ_DEADLINE_MS` and `WRITE_DEADLINE_MS` in `ext-ui`).
  */
 function gitHost(): GitHost {
   return {
@@ -161,9 +165,9 @@ function gitHost(): GitHost {
     },
     markResolved: (paths) => {
       const args: MarkResolvedArgs = { paths };
-      return hostCall(() => vscode.commands.executeCommand<MarkResolvedResult>(UI_GIT.markResolved, args));
+      return hostCall(() => vscode.commands.executeCommand<MarkResolvedResult>(UI_GIT.markResolved, args), GIT_WRITE_TIMEOUT_MS);
     },
-    // M11: encrypted path groups, the digest and the message. The host's git may take up to 120 s (design 5.3).
+    // M11: encrypted path groups, the digest and the message.
     stage: (groups) => {
       const args: PathGroupsArgs = { groups };
       return hostCall(() => vscode.commands.executeCommand<StageResult>(UI_GIT.stage, args), GIT_WRITE_TIMEOUT_MS);
@@ -215,6 +219,21 @@ function checkAutoSave(): void {
   if (key === lastAutoSaveWarning) return;
   lastAutoSaveWarning = key;
   if (problems.length > 0) warn(autoSaveWarning(problems));
+}
+
+let lastTerminalWarning = '';
+
+function checkTerminal(): void {
+  const terminal = vscode.workspace.getConfiguration('terminal.integrated');
+  const problems = terminalProblems({
+    enablePersistentSessions: terminal.get('enablePersistentSessions'),
+    persistentSessionReviveProcess: terminal.get('persistentSessionReviveProcess'),
+    shellIntegrationHistory: terminal.get('shellIntegration.history'),
+  });
+  const key = problems.join(',');
+  if (key === lastTerminalWarning) return;
+  lastTerminalWarning = key;
+  if (problems.length > 0) warn(terminalWarning(problems));
 }
 
 /**
@@ -319,6 +338,8 @@ export function activate(context: vscode.ExtensionContext): void {
         const result = await ctl.start(args);
         lastAutoSaveWarning = '';
         checkAutoSave();
+        lastTerminalWarning = '';
+        checkTerminal();
         void activateLateExtensions(context.extension.id, sessionRunning).catch(() => undefined);
         return result;
       }, true),
@@ -366,6 +387,13 @@ export function activate(context: vscode.ExtensionContext): void {
         e.affectsConfiguration('workbench.localHistory.enabled')
       ) {
         checkAutoSave();
+      }
+      if (
+        e.affectsConfiguration('terminal.integrated.enablePersistentSessions') ||
+        e.affectsConfiguration('terminal.integrated.persistentSessionReviveProcess') ||
+        e.affectsConfiguration('terminal.integrated.shellIntegration.history')
+      ) {
+        checkTerminal();
       }
     }),
   );
