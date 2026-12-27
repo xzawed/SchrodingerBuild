@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { type CommitInfo, HISTORY_BOUNDARY_REASONS, WS } from '@sbuild/ext-protocol';
-import type { BlameOwner } from '@sbuild/sync';
+import { type BlameOwner, BUFFER_DIFF_MAX_MS } from '@sbuild/sync';
 import { GitDocTable, REOPEN_TEXT, docParts, viewText } from '../src/git-scm-rules.js';
 import type { HistoryChanges, HistoryError, HistoryFile } from '../src/history-model.js';
 import {
@@ -17,10 +17,12 @@ import {
   bufferOwners,
   changesNote,
   commitLabel,
+  commitViewNote,
   commitViewRefusal,
   commitViewTitle,
   diffTitle,
   docSource,
+  fewestFiles,
   fileDescription,
   fileTooltip,
   formatWhen,
@@ -140,9 +142,27 @@ test('a whole-commit view is titled by its short id and refused past MAX_COMMIT_
   expect(commitViewTitle(C1)).toBe(`${C1.slice(0, 8)} 커밋의 변경`);
   expect(MAX_COMMIT_VIEW_FILES).toBe(100);
   expect(commitViewRefusal(100)).toBeUndefined();
+  // Before pairing the exact count is not known: the text names the limit.
   const refusal = commitViewRefusal(101);
-  expect(refusal).toContain('101');
-  expect(refusal).toMatch(/[가-힣]/);
+  expect(refusal).toBe('SchrodingerBuild: 파일이 100개를 넘어 한 화면에 열지 않습니다. 파일마다 여세요.');
+  expect(commitViewRefusal(5_000)).toBe(refusal);
+});
+
+test('a commit view that no pairing can bring under the limit is known before pairing', () => {
+  const files = (status: HistoryFile['status'], n: number) => Array.from({ length: n }, (_, k): HistoryFile => ({ plainRel: `${status}${k}`, status }));
+  // At best every one of the fewer of D and A pairs up.
+  expect(fewestFiles([...files('D', 60), ...files('A', 90), ...files('M', 10)])).toBe(100);
+  expect(fewestFiles([...files('D', 90), ...files('A', 60), ...files('M', 11)])).toBe(101);
+  expect(fewestFiles(files('M', 3))).toBe(3);
+  expect(fewestFiles([])).toBe(0);
+});
+
+test('a commit view says what it leaves out, and nothing for a complete one', () => {
+  const complete = { shallow: false, unreadable: 0, skipped: 0, truncated: false };
+  expect(commitViewNote(complete)).toBeUndefined();
+  const text = commitViewNote({ ...complete, unreadable: 2, skipped: 1 });
+  expect(text).toBe('SchrodingerBuild: 이 커밋의 변경 — 이름을 풀 수 없는 항목 2개 뺌, 링크·하위 모듈 1개 뺌');
+  expect(commitViewNote({ ...complete, shallow: true })).toContain(changesNote({ ...complete, shallow: true }));
 });
 
 test('a merge commit says it is compared with its first parent', () => {
@@ -250,14 +270,36 @@ test('a read that runs is shared by key, and gone once it settles, failed or not
 
 test('a workspace file whose HEAD version is unreadable is all boundary, and a new file all uncommitted', () => {
   const buffer = ['a\n', 'b\n', 'c\n'];
-  expect(bufferOwners({ noFile: true, owners: [], lines: [] }, buffer)).toEqual([UNCOMMITTED, UNCOMMITTED, UNCOMMITTED]);
-  expect(bufferOwners({ noFile: false, whole: 'destroyed', owners: [], lines: [] }, buffer)).toEqual([
-    boundary('destroyed'),
-    boundary('destroyed'),
-    boundary('destroyed'),
-  ]);
+  expect(bufferOwners({ noFile: true, owners: [], lines: [] }, buffer)).toEqual({ owners: [UNCOMMITTED, UNCOMMITTED, UNCOMMITTED], slow: false });
+  expect(bufferOwners({ noFile: false, whole: 'destroyed', owners: [], lines: [] }, buffer)).toEqual({
+    owners: [boundary('destroyed'), boundary('destroyed'), boundary('destroyed')],
+    slow: false,
+  });
   // Otherwise the buffer maps onto HEAD's lines: an inserted line is uncommitted, the lines below keep their owners.
-  expect(bufferOwners({ noFile: false, owners: [owned(C1), owned(C2)], lines: ['a\n', 'c\n'] }, buffer)).toEqual([owned(C1), UNCOMMITTED, owned(C2)]);
+  const mapped = { owners: [owned(C1), UNCOMMITTED, owned(C2)], slow: false };
+  expect(bufferOwners({ noFile: false, owners: [owned(C1), owned(C2)], lines: ['a\n', 'c\n'] }, buffer)).toEqual(mapped);
+  // The editor gives a file with a BOM and mixed line ends without the BOM and with one line end.
+  expect(bufferOwners({ noFile: false, owners: [owned(C1), owned(C2)], lines: ['\ufeffa\r\n', 'c'] }, buffer)).toEqual(mapped);
+});
+
+test('a buffer past the caps or the time of a comparison is all one boundary, and a slow one is not compared again', () => {
+  const few = (from: number) => Array.from({ length: 5_000 }, (_, k) => `value ${(k * k + from * k) % 7}\n`);
+  const head = { noFile: false, owners: few(1).map(() => owned(C1)), lines: few(1) };
+  let looks = 0;
+  const late = () => (looks++ === 0 ? 0 : BUFFER_DIFF_MAX_MS + 1);
+  const all = few(3).map(() => boundary('too-large'));
+  expect(bufferOwners(head, few(3), { now: late })).toEqual({ owners: all, slow: true });
+  expect(looks).toBe(2);
+  // Known to be slow: no comparison, whatever the text is now.
+  expect(bufferOwners(head, few(1), { slow: true, now: late })).toEqual({ owners: all, slow: true });
+  expect(looks).toBe(2);
+  // Past the caps is cheap to know: asked again at the next edit.
+  const long = Array.from({ length: 50_001 }, () => 'x\n');
+  const capped = bufferOwners(head, long, { now: late });
+  expect(capped.slow).toBe(false);
+  expect(capped.owners).toHaveLength(50_001);
+  expect(capped.owners[0]).toEqual(boundary('too-large'));
+  expect(looks).toBe(2);
 });
 
 test('a gone history document reads HISTORY_GONE_TEXT and an M4 one keeps its text', () => {
@@ -284,6 +326,7 @@ test('a history document after the session ends reads REOPEN_TEXT', () => {
 test('every HistoryError has Korean text without a path', () => {
   const errors: HistoryError[] = [
     { error: 'no-session' },
+    { error: 'not-ready' },
     { error: 'unknown-commit' },
     { error: 'busy' },
     { error: 'failed' },
@@ -503,5 +546,6 @@ test('the commit view counts a pair as one file', () => {
   const files = Array.from({ length: MAX_COMMIT_VIEW_FILES - 1 }, (_, k): HistoryFile => ({ plainRel: `m${k}.txt`, status: 'M' }));
   // 101 entries before pairing, 100 after: the pair is one.
   expect(commitViewRefusal(files.length + 2)).toBeDefined();
+  expect(commitViewRefusal(fewestFiles([...files, { plainRel: 'old', status: 'D' }, { plainRel: 'new', status: 'A' }]))).toBeUndefined();
   expect(commitViewRefusal([...files, pairFile].length)).toBeUndefined();
 });
