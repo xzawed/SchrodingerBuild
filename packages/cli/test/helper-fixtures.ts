@@ -30,16 +30,19 @@ const made: string[] = [];
  */
 export const until = <T>(assertion: () => T | Promise<T>): Promise<T> => vi.waitFor(assertion, { timeout: 10_000 });
 
+/** A temporary folder that goes after the test if the file calls `useTempDirs`. */
+export async function makeTempDir(prefix = 'sbuild-helper-'): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+
 /** Temporary folders removed after each test of the file that calls this at module level. */
 export function useTempDirs(): () => Promise<string> {
   afterEach(async () => {
-    await Promise.all(made.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+    await Promise.all(made.splice(0).map((d) => rm(d, { recursive: true, force: true, maxRetries: 3 })));
   });
-  return async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'sbuild-helper-'));
-    made.push(dir);
-    return dir;
-  };
+  return () => makeTempDir();
 }
 
 export interface Keys {

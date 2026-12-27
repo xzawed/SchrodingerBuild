@@ -15,7 +15,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 // The lookup is not under test: these run on a PC without docker, too.
 const DOCKER = '/found/docker';
-vi.mock('@sbuild/host-tools', () => ({ programPath: () => DOCKER }));
+vi.mock('@sbuild/host-tools', async (importOriginal) => ({ ...(await importOriginal<typeof import('@sbuild/host-tools')>()), programPath: () => DOCKER }));
 
 type Answer = { code: number; stdout?: string } | 'hang';
 interface Call {
@@ -187,7 +187,7 @@ test('dockerQuiet keeps the time limit and reads no output', async () => {
   script = () => ({ code: 3 });
   expect(await dockerQuiet(['version'], { timeoutMs: 1234 })).toBe(3);
   expect(calls[0]!.options).toMatchObject({ stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
-  // The limit is dockerQuiet's own timer, which ends the whole process tree (docker-quiet.test.ts), not spawn's.
+  // The limit is dockerQuiet's own timer, which ends the whole process tree (host-tools' process-tree.test.ts), not spawn's.
   expect(calls[0]!.options).not.toHaveProperty('timeout');
   expect(calls[0]!.options).not.toHaveProperty('signal');
   script = () => 'hang';

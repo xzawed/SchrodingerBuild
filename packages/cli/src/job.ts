@@ -5,7 +5,7 @@ import { tmpfsVolumeCreateArgs, type GuardMount, type JobIds } from './docker-ar
 import type { DockerPort, DockerProcess } from './docker.js';
 import { HelperError, type HelperErrorCode } from './helper/errors.js';
 import type { Prompter } from './session.js';
-import { DOCKER_STOP_TIMEOUT_S, GUARD_GRACE_S, GUARD_PING_MS } from './timing.js';
+import { DOCKER_STOP_TIMEOUT_S, GUARD_DEADLINE_S, GUARD_GRACE_S, GUARD_PING_MS } from './timing.js';
 
 export interface CommandDeps {
   docker: DockerPort;
@@ -16,11 +16,14 @@ export interface CommandDeps {
   stdout: NodeJS.WritableStream;
   stderr: NodeJS.WritableStream;
   guardMount(): Promise<GuardMount>;
-  helperImage(): Promise<string>;
+  /** Builds the image when it is missing; an aborted `signal` ends that build. */
+  helperImage(signal: AbortSignal): Promise<string>;
   /** Absolute host path of the seccomp profile every container runs with (`SECCOMP_FILE` in dist). */
   seccompProfile(): string;
   /** Whether stdout or stderr failed before the job existed (main.ts: `watchOutput`). */
   outputFailed?(): boolean;
+  /** Decides how the app's environment reaches docker (docker-args.ts `appEnv`); `process.platform` unless a test says otherwise. */
+  platform?: NodeJS.Platform;
   /**
    * The uid and gid `sbuild test`'s reports are handed to (M12 design 5.4), or undefined where the
    * host has none: Windows, where Docker Desktop's file sharing writes as the host user.
@@ -207,6 +210,12 @@ export class Job {
     return until(promise, this.signal);
   }
 
+  /** For what ends by itself soon after the first interrupt: `promise`, or Cancelled at the second. */
+  untilForced<T>(promise: Promise<T>): Promise<T> {
+    promise.catch(() => undefined);
+    return Promise.race([promise, this.forced.then(() => Promise.reject(new Cancelled('interrupt')))]);
+  }
+
   cancel(why: Cancelled['why'], reason?: EndReason): void {
     if (this.signal.aborted) return;
     this.#controller.abort(new Cancelled(why, reason));
@@ -231,9 +240,9 @@ export class Job {
     return name;
   }
 
-  spawn(kind: Kind, args: string[]): Child {
+  spawn(kind: Kind, args: string[], envFile?: string): Child {
     this.signal.throwIfAborted();
-    const proc = this.#deps.docker.spawn(args);
+    const proc = this.#deps.docker.spawn(args, envFile);
     const child: Child = { kind, name: `sbuild-${kind}-${this.ids.job}`, proc, code: proc.exit, done: false, inputEnded: false };
     child.code = proc.exit.finally(() => {
       child.done = true;
@@ -269,13 +278,34 @@ export class Job {
     if (child !== undefined && !child.inputEnded) child.proc.stdin.write(`${line}\n`);
   }
 
-  /** Every GUARD_PING_MS a ping to each container still running, the helper included. */
-  startPings(): void {
-    const tick = () => {
-      for (const child of this.#children.values()) if (!child.done) this.send(child.kind, 'ping');
-      this.#stopPings = this.#deps.clock.setTimeout(tick, GUARD_PING_MS);
+  /**
+   * Every GUARD_PING_MS a ping to each container still running, the helper included. One that goes out later than the
+   * guards wait for it says so: this process stood still, and they may have ended their commands. `elapsed` is not the
+   * system clock: the guards do not count a step of that either.
+   */
+  startPings(elapsed: () => number = () => performance.now()): void {
+    let last = elapsed();
+    const tellLate = () => {
+      const now = elapsed();
+      if (now - last > GUARD_DEADLINE_S * 1000) {
+        this.#deps.stderr.write(
+          `컨테이너에 신호를 ${GUARD_DEADLINE_S}초 넘게 보내지 못했습니다. 그사이 감시와 도우미가 작업을 끝냈을 수 있습니다(출력을 받는 쪽이 읽기를 멈추거나 PC가 절전하면 생깁니다).\n`,
+        );
+      }
+      last = now;
     };
-    this.#stopPings = this.#deps.clock.setTimeout(tick, GUARD_PING_MS);
+    const tick = () => {
+      tellLate();
+      for (const child of this.#children.values()) if (!child.done) this.send(child.kind, 'ping');
+      clear = this.#deps.clock.setTimeout(tick, GUARD_PING_MS);
+    };
+    let clear = this.#deps.clock.setTimeout(tick, GUARD_PING_MS);
+    this.#stopPings = () => {
+      this.#stopPings = undefined;
+      clear();
+      // The end of a container may be seen before the timer that was due while this process stood still.
+      tellLate();
+    };
   }
 
   /** Waits a while for `kind` to exit on its own, as the helper does after sealed or release. */
