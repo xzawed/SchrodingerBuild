@@ -295,7 +295,7 @@ npm install -g packages/cli/dist/sbuild-cli-<version>.tgz
 
 Publishing a GitHub release uploads the same two files, `sbuild-ui.vsix` and `sbuild-cli-<version>.tgz`, to it. Once a release exists, you can download them and run the two install commands on the downloaded files instead.
 
-To check a download, use the [GitHub CLI](https://cli.github.com/) (2.67 or later, signed in). `<tag>` is the tag of the release:
+To check a download, use the [GitHub CLI](https://cli.github.com/) (2.68 or later, signed in). `<tag>` is the tag of the release:
 
 ```sh
 gh attestation verify sbuild-ui.vsix --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-vsix.yml --source-ref refs/tags/<tag>

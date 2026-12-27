@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -58,4 +58,23 @@ test('the command reads the tag from RELEASE_TAG and fails with the reason', () 
   assert.equal(wrong.status, 1);
   assert.match(wrong.stderr, new RegExp(`v0\\.0\\.0 is neither v${UI_VERSION.replaceAll('.', '\\.')}`));
   assert.equal(run(undefined).status, 2);
+});
+
+// The workflows run the command only, so it must ask about the commit too.
+test('the command refuses a good tag on a commit outside master', () => {
+  mkdirSync(join(repo, 'scripts'));
+  mkdirSync(join(repo, 'packages/ext-ui'), { recursive: true });
+  const script = join(repo, 'scripts/check-release-tag.mjs');
+  copyFileSync(new URL('check-release-tag.mjs', import.meta.url), script);
+  writeFileSync(join(repo, 'packages/ext-ui/package.json'), JSON.stringify({ version: '1.2.3' }));
+  const run = (tag) => spawnSync(process.execPath, [script], { env: { ...process.env, RELEASE_TAG: tag }, encoding: 'utf8' });
+
+  git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  for (const tag of ['v1.2.3', 'release-test-1']) assert.equal(run(tag).status, 0, tag);
+  git('commit', '-q', '--allow-empty', '-m', 'outside');
+  for (const tag of ['v1.2.3', 'release-test-1']) {
+    const outside = run(tag);
+    assert.equal(outside.status, 1, tag);
+    assert.match(outside.stderr, /the tag's commit is not on master/);
+  }
 });

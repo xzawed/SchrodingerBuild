@@ -481,6 +481,7 @@ flowchart LR
 - **판과 태그:** 태그는 `v<sbuild-ui 판>`이다. 언어 등록마다 `sbuild-ui`와 `sbuild-workspace`의 판이 오르므로, 판은 게시하는 커밋의 것이다. 태그와 판을 맞추는 검사는 없다(`check-ws-version`은 VSIX 안의 작업 공간 확장 판만 본다). 그래서 릴리스 노트에 세 판을 적는다: `sbuild-ui`(태그), `sbuild-workspace`, `@sbuild/cli`.
   **[2026-12-27 바뀜]** 태그를 보는 검사가 생겼다. 두 릴리스 워크플로가 만들기 전에 `scripts/check-release-tag.mjs`를 돌린다.
   - 태그는 `v<sbuild-ui 판>`이나 시험 릴리스의 `release-test-*`여야 하고, 그 커밋은 `master`에 있어야 한다. 아니면 두 파일 모두 올라가지 않는다.
+  - `v*` 태그는 저장소 규칙(`RELEASE_TAGS`)이 지우거나 옮기지 못하게 막는다. 잘못 게시하면 그 태그가 그대로 남으므로, 게시하기 전에 릴리스할 커밋에서 `RELEASE_TAG=v<판> node scripts/check-release-tag.mjs`를 먼저 돌린다.
   - `sbuild-workspace`와 `@sbuild/cli`는 판이 따로 오르므로 태그와 비교하지 않는다. 릴리스 노트에는 그대로 세 판을 적는다.
   - 워크플로는 읽기만 하는 `build` 잡과, 파일을 받아 출처 증명을 남기고 올리는 `publish` 잡으로 나뉘었다. 바뀐 워크플로는 아직 실제 릴리스에서 돌지 않았다. 다음 릴리스 전에 시험 릴리스로 돌려 볼지는 요청자가 정한다(저장소가 공개라 시험 릴리스도 보인다).
 - **릴리스 노트에 적을 것:**

@@ -24,13 +24,13 @@ Cursor와 VS Code에서 보호된 저장소를 편집하는 확장이다. 저장
   pnpm --filter sbuild-ui package       # packages/ext-ui/dist/sbuild-ui.vsix
   cursor --install-extension packages/ext-ui/dist/sbuild-ui.vsix   # VS Code는 code
   ```
-- **받은 파일 확인:** 릴리스 워크플로는 올리는 파일에 출처 증명(attestation)을 남긴다. GitHub CLI(`gh` 2.67 이상, 로그인한 상태)로 확인한다. 같은 릴리스의 CLI는 `docs/cli.md` "설치"의 명령으로 본다.
+- **받은 파일 확인:** 릴리스 워크플로는 올리는 파일에 출처 증명(attestation)을 남긴다. GitHub CLI(`gh` 2.68 이상, 로그인한 상태)로 확인한다. 같은 릴리스의 CLI는 `docs/cli.md` "설치"의 명령으로 본다.
 
   ```sh
   gh attestation verify sbuild-ui.vsix --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-vsix.yml --source-ref refs/tags/<릴리스 태그>
   ```
 
-  성공하면 이 저장소의 그 워크플로가 그 태그의 커밋으로 바로 그 파일을 만든 것이다. 소스나 의존성에 결함이 없다는 뜻은 아니고, 저장소 자체에 해로운 변경이 들어가지 않았다는 뜻도 아니다. `v0.2.11`까지의 릴리스에는 출처 증명이 없어 명령이 실패한다. 2.67보다 낮은 `gh`는 출처 증명이 없을 때도 종료 코드 0으로 끝날 수 있다(CVE-2025-25204). `sbuild-ui`가 컨테이너에 설치하는 `sbuild-workspace` VSIX는 이 파일 안에 있으므로 함께 확인된다. 편집기 마켓과 Open VSX에서 따로 받는 언어 확장은 이 확인에 들지 않는다.
+  성공하면 이 저장소의 그 워크플로가 그 태그의 커밋으로 바로 그 파일을 만든 것이다. 소스나 의존성에 결함이 없다는 뜻은 아니고, 저장소 자체에 해로운 변경이 들어가지 않았다는 뜻도 아니다. `v0.2.11`까지의 릴리스에는 출처 증명이 없어 명령이 실패한다. 2.68보다 낮은 `gh`에는 `--source-ref`가 없어 명령이 바로 실패한다. `sbuild-ui`가 컨테이너에 설치하는 `sbuild-workspace` VSIX는 이 파일 안에 있으므로 함께 확인된다. 편집기 마켓과 Open VSX에서 따로 받는 언어 확장은 이 확인에 들지 않는다.
 
 ### VS Code 처음 쓸 때
 
