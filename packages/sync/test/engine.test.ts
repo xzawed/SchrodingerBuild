@@ -385,6 +385,47 @@ test('a folder with empty subfolders deleted in the workspace goes from the repo
   expect(await folders(pair.ws)).toEqual([]);
 });
 
+/** A synced file `app` that both sides replaced with a folder: `app/a.js` in the repo, `app/empty` in the workspace. */
+async function folderOnBothSides() {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  const repoRel = await putCipher(pair.repo, keys, 'app', 'old file\n');
+  const { engine, issues } = startEngine(pair, keys);
+  await engine.initialLoad();
+  await fsp.rm(join(pair.repo, repoRel));
+  await putCipher(pair.repo, keys, 'app/a.js', 'theirs\n');
+  await fsp.rm(join(pair.ws, 'app'));
+  await fsp.mkdir(join(pair.ws, 'app/empty'), { recursive: true });
+  await engine.fullRescan();
+  expect(await folders(pair.ws)).toEqual(['app', 'app/empty']);
+  expect(await folders(pair.repo)).toHaveLength(2);
+  return { pair, keys, engine, issues };
+}
+
+test('a folder that was a synced file before does not come back empty when it is deleted in the workspace', async () => {
+  const { pair, engine, issues } = await folderOnBothSides();
+  await fsp.rm(join(pair.ws, 'app'), { recursive: true });
+  engine.enqueueWorkspace('app');
+  await engine.idle();
+  expect(await folders(pair.repo)).toEqual([]);
+  await engine.fullRescan();
+  expect(await folders(pair.ws)).toEqual([]);
+  expect(issues).toEqual([]);
+});
+
+test('a file with the content it had before it became a folder on both sides is synced again', async () => {
+  const { pair, keys, engine, issues } = await folderOnBothSides();
+  await fsp.rm(join(pair.ws, 'app'), { recursive: true });
+  await fsp.writeFile(join(pair.ws, 'app'), 'old file\n');
+  engine.enqueueWorkspace('app');
+  await engine.idle();
+  await engine.fullRescan();
+  // The repo still had the folder: the file is kept as a conflict copy, not taken for the synced one.
+  expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'app' }]);
+  const copy = (await fsp.readdir(pair.ws)).find((name) => name.startsWith('app.sbuild-conflict-'))!;
+  expect((await decryptAt(pair.repo, keys, copy)).text).toBe('old file\n');
+});
+
 test('a new repo file below a folder deleted in the workspace still arrives', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();

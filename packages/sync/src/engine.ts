@@ -1670,8 +1670,11 @@ export class SyncEngine {
           this.counters.repoDeletes++;
         }
       }
-      // Only for a folder the repo does not have: a full rescan must not send one write per folder.
-      if (st === undefined || !st.isDirectory()) {
+      if (st?.isDirectory()) {
+        // A folder on both sides: a record from when both held a file here would pass for the present state.
+        this.state.delete(plainRel);
+      } else {
+        // Only for a folder the repo does not have: a full rescan must not send one write per folder.
         // The record makes a late echo queue the folder, so a workspace delete meanwhile still prunes it.
         if (this.batching) {
           // The children's puts make the folder too. One that did not land is looked at again.
