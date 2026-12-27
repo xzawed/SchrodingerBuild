@@ -4,6 +4,8 @@
 
 11장 9번의 재실측은 M2-B4 최종 실측([보고서](../superpowers/reports/2026-11-10-m2b4-e2e.md)의 F5·F8)이다. 새로 수용할 위치는 나오지 않았다. 판정 전이던 후보는 아래 "M2-B4 판정"에 있다.
 
+이 문서의 위치는 Windows에서 쟀다(서버와 배포의 Linux 항목은 그 행에 적었다). macOS와 Linux에서 편집할 때 남는 위치는 재지 않았다.
+
 ## 수용된 위치
 
 | 위치 (Windows 기본 설치) | 들어가는 평문 | 만든 주체 | 근거 (설계 9장) |
@@ -126,7 +128,7 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 
 | 위치 | 들어가는 것 | 근거 |
 |---|---|---|
-| 의존성 캐시 볼륨 `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>`(`schrodinger.yml`의 `dev.caches`로 고른 것만) | 받은 의존성의 이름·판·내용(cargo 레지스트리·git, Go 모듈, pip의 HTTP 캐시). 비공개 의존성도 평문으로 남는다 | 요청자 결정 D7, 설계 L2. 실측 B4: 프로젝트 코드의 canary 0건. `pip`은 HTTP 캐시(`/root/.cache/pip/http-v2`)만 볼륨에 둔다. 버전이 붙은 소스 묶음을 설치하면 pip이 자기 휠을 만들어 캐시하는데, 그 `wheels/`는 tmpfs에 있다(M3-B 최종 검토에서 실측) |
+| 의존성 캐시 볼륨 `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>`(`schrodinger.yml`의 `dev.caches`로 고른 것만) | 받은 의존성의 이름·판·내용(cargo 레지스트리·git, Go 모듈, pip의 HTTP 캐시, Maven의 받은 아티팩트, NuGet의 HTTP 캐시). 비공개 의존성도 평문으로 남는다. Maven과 NuGet 캐시가 받은 것만 담는 이유와 한계는 `docs/extension.md` "컨테이너 실행 조건과 이유"의 의존성 캐시 볼륨 행에 있다 | 요청자 결정 D7, 설계 L2. 실측 B4: 프로젝트 코드의 canary 0건. `pip`은 HTTP 캐시(`/root/.cache/pip/http-v2`)만 볼륨에 둔다. 버전이 붙은 소스 묶음을 설치하면 pip이 자기 휠을 만들어 캐시하는데, 그 `wheels/`는 tmpfs에 있다(M3-B 최종 검토에서 실측) |
 | 에디터 서버·확장 볼륨 `sbuild-<kind>-bin`, `sbuild-<kind>-ext` | 에디터 서버와 확장 배포판 | 실측 B3: canary 0건(Python 언어 서버 둘이 돈 뒤에도) |
 
 ## M7 보낼 곳: 암호문만

@@ -98,7 +98,7 @@ Commit and pull request titles follow [Conventional Commits](https://www.convent
 ### TypeScript
 
 - Use `strict` mode and ESM (`"type": "module"`), with `NodeNext` module resolution. Add the `.js` extension to relative imports.
-- Validate every external input at the boundary with zod: environment variables, HTTP bodies, path parameters, query strings, and command-line arguments. Use `z.strictObject` when unknown fields must be rejected.
+- Validate every external input at the boundary. In the server (`packages/server`) use zod for environment variables, HTTP bodies, path parameters, query strings, and command-line arguments, and `z.strictObject` when unknown fields must be rejected. zod is a dependency of the server only. The other packages use hand-written parsers: follow the one that is already there (the CLI's `packages/cli/src/args.ts`, the `targets` parser in `@sbuild/targets`, the command checks in `@sbuild/ext-protocol`), and refuse malformed input instead of guessing.
 - Services receive their dependencies through constructor injection.
 - HTTP errors use `HttpError` and a `{"error":"CODE"}` response body.
 - Write code, identifiers, and comments in English. Add a comment only to explain a constraint the code cannot show on its own.

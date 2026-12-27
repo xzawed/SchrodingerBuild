@@ -108,7 +108,7 @@ sequenceDiagram
 
 The login token is used only to issue the edit session and is then discarded. A session also ends on expiry, revocation, a lost connection to the server, or a vanished container. Unsaved editors are kept as encrypted drafts and come back at the next start, except when the container vanished or sync stopped. A forced quit or a power loss leaves no draft; the 1-second autosave is what remains. If the editor crashes, the watchdog inside the container ends the container about 290 seconds later. The exact rules and timings are in [docs/extension.md](docs/extension.md#세션이-끝나는-경우와-안내-문구).
 
-Commit and push from the local window or a host terminal as usual. Git stores file contents and names as ciphertext; commit messages stay as you write them.
+Commit from the container window's Source Control view, or from the local window or a host terminal. Push from the local window or a host terminal. A commit made in the container window is carried out by the host's Git. It runs no repository hooks, and it is refused while commit signing is on, so make commits that need hooks or a signature on the host. Git stores file contents and names as ciphertext; commit messages stay as you write them.
 
 ### Sealed build and run
 
@@ -274,7 +274,7 @@ flowchart LR
 |---|---|---|
 | Node.js | 22.12 or later | Everything |
 | pnpm | 10.32.1 (`corepack enable` picks the pinned version) | Building from source |
-| Docker | Docker Desktop on Windows and macOS | Dev containers, builds, server tests |
+| Docker | Windows: Docker Desktop with the WSL2 backend. Linux: Docker Engine (rootful), measured for the `sbuild` CLI but not for editing. macOS and arm64: not measured | Dev containers, builds, server tests |
 | Editor | Cursor (measured on 3.27–3.31) or VS Code 1.144 or later; the extensions install on VS Code 1.128 or later and refuse to start editing below 1.144 | Editing |
 | Container extension | Cursor: `anysphere.remote-containers`; VS Code: `ms-vscode-remote.remote-containers` | Editing |
 | Go | 1.24 or later | Only to build the CLI's guard binary |
@@ -299,7 +299,7 @@ Then, in a clone of a protected repository:
 
 1. Run **`SchrodingerBuild: 편집 시작`** (start editing) from the command palette. The first time, it asks for the server URL. For a new, empty repository, run **`SchrodingerBuild: 보호된 프로젝트에 연결`** (connect to a protected project) first to record the server URL and project ID.
 2. Sign in with your password and one-time code. The window reopens inside the dev container.
-3. Edit, run, test and debug as usual. Commit and push from the local window or a host terminal.
+3. Edit, run, test and debug as usual. Commit from the container window or on the host, and push from the local window or a host terminal.
 4. Build with `sbuild build <target>` and run the result with `sbuild run <file>.sbx`. Run a target's tests with `sbuild test <target>`; the reports it picks land in `<UTC>-<8 hex>.reports` in the output folder ([docs/cli.md](docs/cli.md)).
 5. To keep a sealed file running on a server without anyone signing in, an admin creates a deploy credential for the project and the server runs `sbuild run` under systemd ([docs/operations/deploy-run.md](docs/operations/deploy-run.md), in Korean). Unattended runs are supported on Linux only.
 
