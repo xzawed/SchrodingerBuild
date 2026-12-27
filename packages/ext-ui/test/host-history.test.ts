@@ -32,7 +32,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, execFile: vi.fn(actual.execFile) };
 });
 
-// Real git (CI: ubuntu-latest); every test starts many git processes.
+// Real git (CI: ubuntu-latest and windows-latest); every test starts many git processes.
 const GIT_TIMEOUT_MS = 120_000;
 
 const temps: string[] = [];

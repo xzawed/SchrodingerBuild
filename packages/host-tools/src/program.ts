@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, lstatSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, posix, resolve, win32, type PlatformPath } from 'node:path';
 
@@ -13,6 +13,8 @@ export interface ProgramLookup {
   avoid?: readonly string[];
   /** The user's home folder. An avoided folder that holds it, as an avoided root does, stands for itself only. */
   home?: string;
+  /** The real path of a folder: links, `subst` drives and 8.3 names followed. Undefined when it cannot be read. */
+  realPath?(folder: string): string | undefined;
   /** Whether the program at this absolute path can be started. */
   isProgram(file: string): boolean;
 }
@@ -32,18 +34,25 @@ function isFullyAbsolute(platform: NodeJS.Platform, folder: string): boolean {
   return /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/])/.test(folder);
 }
 
-/** `inner` is `folder` or lies inside it. Compared as text (without case on Windows): links are not followed. */
+/** `inner` is `folder` or lies inside it. Compared as text (without case on Windows). */
 function holds(p: PlatformPath, folder: string, inner: string): boolean {
   const rel = p.relative(folder, inner);
   return rel !== '..' && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel);
 }
 
 function isAvoided(p: PlatformPath, entry: string, lookup: ProgramLookup): boolean {
+  const real = (folder: string) => p.resolve(lookup.realPath?.(folder) ?? folder);
+  // As written and as they really are: one folder can have several spellings, and a link inside an avoided folder
+  // leads where that folder says.
+  const either = (test: (folder: string, inner: string) => boolean, folder: string, inner: string) =>
+    test(folder, inner) || test(real(folder), real(inner));
+  const same = (folder: string, inner: string) => p.relative(folder, inner) === '';
+  const inside = (folder: string, inner: string) => holds(p, folder, inner);
   return (lookup.avoid ?? []).some((folder) => {
-    if (!holds(p, folder, entry)) return false;
+    if (!either(inside, folder, entry)) return false;
     // The programs of the system and of the user are below a root and below the home folder.
-    const wide = p.dirname(p.resolve(folder)) === p.resolve(folder) || (lookup.home !== undefined && holds(p, folder, lookup.home));
-    return !wide || p.relative(folder, entry) === '';
+    const wide = p.dirname(real(folder)) === real(folder) || (lookup.home !== undefined && either(inside, folder, lookup.home));
+    return !wide || either(same, folder, entry);
   });
 }
 
@@ -56,9 +65,10 @@ export function findProgram(name: string, lookup: ProgramLookup): string | undef
   const p = lookup.platform === 'win32' ? win32 : posix;
   const files = lookup.platform === 'win32' ? [`${name}.com`, `${name}.exe`] : [name];
   for (const entry of pathEntries(lookup.platform, lookup.path ?? '')) {
-    if (!isFullyAbsolute(lookup.platform, entry) || isAvoided(p, entry, lookup)) continue;
+    if (!isFullyAbsolute(lookup.platform, entry)) continue;
     const found = files.map((file) => p.join(entry, file)).find((file) => lookup.isProgram(file));
-    if (found !== undefined) return found;
+    // Asked last: real paths are read only for a folder that has the program.
+    if (found !== undefined && !isAvoided(p, entry, lookup)) return found;
   }
   return undefined;
 }
@@ -81,14 +91,25 @@ export function isProgramFile(file: string): boolean {
 }
 
 /**
- * The folder whose programs a command working in `cwd` does not take: the nearest folder upward with a `.git` entry (a
- * folder, or the file of a linked worktree or submodule), else `cwd` itself.
+ * The folders whose programs a command working in `cwd` does not take: `cwd` and every folder upward with a `.git` entry
+ * (a folder, or the file of a linked worktree or submodule). Not the nearest alone: git passes over a `.git` folder that
+ * is no repository, and a submodule lies in another clone.
  */
-export function workFolder(cwd: string): string {
+export function workFolders(cwd: string): string[] {
   const start = resolve(cwd);
+  const folders = [start];
   for (let dir = start; ; dir = resolve(dir, '..')) {
-    if (existsSync(join(dir, '.git'))) return dir;
-    if (resolve(dir, '..') === dir) return start;
+    if (dir !== start && existsSync(join(dir, '.git'))) folders.push(dir);
+    if (resolve(dir, '..') === dir) return folders;
+  }
+}
+
+function realFolder(folder: string): string | undefined {
+  try {
+    // The native one also writes out 8.3 names and follows `subst` drives.
+    return realpathSync.native(folder);
+  } catch {
+    return undefined;
   }
 }
 
@@ -113,7 +134,7 @@ export function programPath(name: string, options: { avoid?: readonly string[] }
   const key = JSON.stringify([process.env.PATH, avoid]);
   const last = found.get(name);
   if (last?.key === key && isProgramFile(last.file)) return last.file;
-  const file = findProgram(name, { platform: process.platform, path: process.env.PATH, avoid, home: homeFolder(), isProgram: isProgramFile });
+  const file = findProgram(name, { platform: process.platform, path: process.env.PATH, avoid, home: homeFolder(), realPath: realFolder, isProgram: isProgramFile });
   if (file === undefined) found.delete(name);
   else found.set(name, { key, file });
   return file;

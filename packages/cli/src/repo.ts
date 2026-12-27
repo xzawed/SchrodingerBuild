@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { DecryptionError, decryptFile, encryptPath, type KeyLookup } from '@sbuild/crypto';
-import { FILTER_KEYS_ARGS, filterOffArgs, programPath, workFolder } from '@sbuild/host-tools';
+import { FILTER_KEYS_ARGS, filterOffArgs, programPath, workFolders } from '@sbuild/host-tools';
 
 const run = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -40,7 +40,7 @@ function gitEnv(): NodeJS.ProcessEnv {
 
 /** `root` is the clone or a folder in it; git is never taken from that clone. */
 async function gitBytes(root: string, args: readonly string[]): Promise<Buffer> {
-  const file = programPath('git', { avoid: [workFolder(root)] });
+  const file = programPath('git', { avoid: workFolders(root) });
   // Every caller has its own RepoError for a git that fails, and a missing one is no different.
   if (file === undefined) throw Object.assign(new Error('git was not found'), { code: 'ENOENT' });
   const { stdout } = await run(file, ['-C', root, ...args], {

@@ -1,8 +1,8 @@
 import { chmod, link, lstat, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, win32 } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { findProgram, isProgramFile, programPath, workFolder, type ProgramLookup } from '../src/program.js';
+import { findProgram, isProgramFile, programPath, workFolders, type ProgramLookup } from '../src/program.js';
 
 const windows = process.platform === 'win32';
 const temps: string[] = [];
@@ -99,6 +99,32 @@ describe('findProgram on Windows', () => {
   });
 });
 
+test('an avoided folder is known by its real path too, however PATH or the caller spells it', () => {
+  // S: is a `subst` drive on the clone, C:\\Work\\link a junction to it, LONGNA~1 the 8.3 name of its parent.
+  const real: Record<string, string> = {
+    'S:\\': 'C:\\Long name\\clone',
+    'S:\\tools': 'C:\\Long name\\clone\\tools',
+    'C:\\Work\\link': 'C:\\Long name\\clone',
+    'C:\\LONGNA~1\\clone': 'C:\\Long name\\clone',
+    'C:\\Long name\\clone\\out': 'C:\\Elsewhere',
+    'C:\\H': 'C:\\Users',
+  };
+  const realPath = (folder: string) => real[folder];
+  const spelled = ['S:\\', 'S:\\tools', 'C:\\Work\\link', 'C:\\LONGNA~1\\clone', 'C:\\Long name\\clone'];
+  const good = 'C:\\Git\\cmd\\git.exe';
+  const find = (entry: string, avoid: string, home?: string) =>
+    lookup('win32', `${entry};C:\\Git\\cmd`, [win32.join(entry, 'git.exe'), good], { avoid: [avoid], home, realPath }).find('git');
+  for (const avoid of spelled.filter((folder) => folder !== 'S:\\tools')) {
+    for (const entry of spelled) expect(find(entry, avoid), `${entry} from ${avoid}`).toBe(good);
+  }
+  // Inside the clone as it is written, wherever the link there leads: what it leads to is the clone's word.
+  expect(find('C:\\Long name\\clone\\out', 'C:\\Long name\\clone')).toBe(good);
+  // A folder around the home folder still stands for itself only.
+  expect(find('C:\\Users\\u\\bin', 'C:\\H', 'C:\\Users\\u')).toBe('C:\\Users\\u\\bin\\git.exe');
+  // No real path (it could not be read): the text decides.
+  expect(find('C:\\Other', 'C:\\Long name\\clone')).toBe('C:\\Other\\git.exe');
+});
+
 describe('findProgram elsewhere', () => {
   test('takes the bare name from the first folder that has it', () => {
     const l = lookup('linux', '/none:/usr/local/bin:/usr/bin', ['/usr/bin/git', '/usr/local/bin/git', '/usr/bin/docker', '/usr/bin/go.exe']);
@@ -125,7 +151,7 @@ describe('findProgram elsewhere', () => {
   });
 });
 
-test('workFolder is the nearest folder upward with a .git entry, else the folder itself', async () => {
+test('workFolders are the folder itself and every folder upward with a .git entry', async () => {
   const root = await tempDir();
   const clone = join(root, 'clone');
   await mkdir(join(clone, '.git'), { recursive: true });
@@ -134,12 +160,14 @@ test('workFolder is the nearest folder upward with a .git entry, else the folder
   await mkdir(join(clone, 'sub', 'c'), { recursive: true });
   await writeFile(join(clone, 'sub', '.git'), 'gitdir: elsewhere');
 
-  expect(workFolder(clone)).toBe(clone);
-  expect(workFolder(join(clone, 'a', 'b'))).toBe(clone);
-  expect(workFolder(join(clone, 'sub', 'c'))).toBe(join(clone, 'sub'));
   // The temp folder may itself be inside a repository.
-  const outside = workFolder(root);
-  if (outside !== root) await expect(lstat(join(outside, '.git'))).resolves.toBeDefined();
+  const [itself, ...outside] = workFolders(root);
+  expect(itself).toBe(root);
+  for (const folder of outside) await expect(lstat(join(folder, '.git'))).resolves.toBeDefined();
+  expect(workFolders(clone)).toEqual([clone, ...outside]);
+  expect(workFolders(join(clone, 'a', 'b'))).toEqual([join(clone, 'a', 'b'), clone, ...outside]);
+  // git passes over a .git folder that is not a repository and works in the clone above, so that one counts too.
+  expect(workFolders(join(clone, 'sub', 'c'))).toEqual([join(clone, 'sub', 'c'), join(clone, 'sub'), clone, ...outside]);
 });
 
 describe('programPath', () => {
@@ -157,6 +185,19 @@ describe('programPath', () => {
     expect(programPath('sbuild-tool')).toBe(file(two));
     expect(programPath('sbuild-tool', { avoid: [two] })).toBeUndefined();
     expect(programPath('sbuild-no-such-tool')).toBeUndefined();
+  });
+
+  test('a folder link to the avoided folder is not another folder', async () => {
+    const root = await tempDir();
+    const clone = join(root, 'clone');
+    const alias = join(root, 'alias');
+    await mkdir(join(clone, 'tools'), { recursive: true });
+    await symlink(clone, alias, windows ? 'junction' : 'dir');
+    for (const dir of [clone, join(clone, 'tools')]) await tool(dir);
+    vi.stubEnv('PATH', [alias, join(alias, 'tools')].join(delimiter));
+
+    expect(programPath('sbuild-tool', { avoid: [clone] })).toBeUndefined();
+    expect(programPath('sbuild-tool')).toBe(file(alias));
   });
 
   test('a remembered path is checked again, and a miss is not remembered', async () => {

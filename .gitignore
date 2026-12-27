@@ -9,4 +9,6 @@ dist
 packages/ext-ui/resources/
 packages/ext-ui/.cache/
 .env
+.env.*
+!.env.example
 secrets/
