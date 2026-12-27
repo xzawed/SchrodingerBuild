@@ -149,10 +149,10 @@ interface Entry {
   cipherNonce: string;
 }
 
-/** A folder moved away as a conflict copy (`kindConflict`), to judge what lies below it. */
-interface MovedFolder {
+/** Where a conflict copy came from, to judge what lies below it. */
+interface MovedEntry {
   original: string;
-  /** New paths of what was synced in it, or itself a conflict copy, and of the folders above those. */
+  /** For a folder: new paths of what was synced in it, or itself a conflict copy, and of the folders above those. */
   kept: ReadonlySet<string>;
 }
 
@@ -292,10 +292,10 @@ export class SyncEngine {
   /** What `contentRecord` was asked about, and whether the repo or the vault has held it then or since. */
   private readonly asked = new Map<string, boolean>();
   /**
-   * Conflict copies, synced regardless of ignore rules. A moved folder has its record: below it only what was synced
-   * before stays synced regardless, and the rules judge the rest, at its old path too (`isIgnored`).
+   * Conflict copies, synced regardless of ignore rules. Below a copy only what was synced before stays synced
+   * regardless, and the rules judge the rest, at its old path too (`isIgnored`).
    */
-  private readonly forced = new Map<string, MovedFolder | undefined>();
+  private readonly forced = new Map<string, MovedEntry>();
   /** Ignored folders with nothing tracked under them. */
   private readonly ignoredDirs = new Set<string>();
   /** Key version → `w:<plainRel>` / `r:<repoRel>` waiting for that key. */
@@ -972,17 +972,14 @@ export class SyncEngine {
   }
 
   private isForced(plainRel: string): boolean {
-    for (const [copy, moved] of this.forced) {
-      if (plainRel === copy) return true;
-      if (isUnder(plainRel, copy) && (moved === undefined || moved.kept.has(plainRel))) return true;
-    }
+    for (const [copy, moved] of this.forced) if (plainRel === copy || moved.kept.has(plainRel)) return true;
     return false;
   }
 
   /** Where an entry was before a folder above it was moved away as a conflict copy; undefined for any other path. */
   private movedFrom(plainRel: string): string | undefined {
     for (const [copy, moved] of this.forced) {
-      if (moved === undefined || !isUnder(plainRel, copy)) continue;
+      if (!isUnder(plainRel, copy)) continue;
       // The copy's name alone does not tell when it was cut to fit.
       const before = moved.original + plainRel.slice(copy.length);
       return conflictFolderOriginal(before) ?? before;
@@ -1467,7 +1464,7 @@ export class SyncEngine {
     const abs = this.wsAbs(plainRel);
     await atomicWrite(this.fs, this.wsAbs(copy), seen);
     this.check();
-    this.forced.set(copy, undefined);
+    this.forced.set(copy, { original: plainRel, kept: new Set() });
     const st = await this.lstat(abs);
     this.check();
     if (!st?.isFile() || (await this.stillHolds(abs, sha256hex(seen)))) return;
@@ -1486,7 +1483,8 @@ export class SyncEngine {
     const copy = await this.conflictName(plainRel);
     await this.fs.rename(this.wsAbs(plainRel), this.wsAbs(copy));
     this.check();
-    this.forced.set(copy, repo.dir ? undefined : this.movedFolder(plainRel, copy));
+    // Also for what was a file when the conflict was found: a folder may have taken its place since.
+    this.forced.set(copy, this.movedEntry(plainRel, copy));
     for (const key of [...this.state.keys()]) if (isAtOrUnder(key, plainRel)) this.state.delete(key);
     if (repo.dir) {
       await this.reverseDir(repoRel, plainRel);
@@ -1499,7 +1497,7 @@ export class SyncEngine {
   }
 
   /** Read before the state forgets the folder's files. */
-  private movedFolder(original: string, copy: string): MovedFolder {
+  private movedEntry(original: string, copy: string): MovedEntry {
     const kept = new Set<string>();
     for (const key of [...this.state.keys(), ...this.forced.keys()]) {
       if (!isUnder(key, original)) continue;
