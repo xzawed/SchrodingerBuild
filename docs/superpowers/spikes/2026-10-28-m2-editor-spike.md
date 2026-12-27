@@ -352,4 +352,4 @@ host | content,name | 3780608 | <spike>\cursor-ud\User\globalStorage\state.vscdb
 
 `<spike>`는 `D:\sbuild-spike-profiles`(격리 프로필 폴더)다.
 
-읽지 못한 파일(after-cursor-ai, 18개)은 모두 다른 앱이 잠근 파일이다. Chrome, Slack, Notion, Grok Bot, Windows WebView의 `Network\Cookies`(`-journal` 포함), `Microsoft\TokenBroker\Cache\*.tbres`, `Microsoft\Windows\WebCache\V01*.log`, 잠금 화면 `settings.dat`, 배경 화면 캐시 등이다. Cursor와 VS Code 파일은 없다.
+읽지 못한 파일(after-cursor-ai, 18개)은 모두 다른 앱이 잠근 파일이다. 브라우저 등 다른 앱과 Windows WebView의 `Network\Cookies`(`-journal` 포함), `Microsoft\TokenBroker\Cache\*.tbres`, `Microsoft\Windows\WebCache\V01*.log`, 잠금 화면 `settings.dat`, 배경 화면 캐시 등이다. Cursor와 VS Code 파일은 없다.
