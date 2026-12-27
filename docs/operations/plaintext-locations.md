@@ -80,7 +80,7 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 | 위치 | 들어가는 것 | 근거 |
 |---|---|---|
 | 환경 이미지 `sbuild-env-<프로젝트 8자>:<Dockerfile 해시 12자>`의 설정과 기록(`docker image history`) | 빌드·실행 Dockerfile의 명령(`ENV` 등) | L4. Dockerfile에는 환경만 둔다 |
-| BuildKit 빌드 기록(`docker buildx history`, Docker Desktop의 Builds) | 출처(provenance) 첨부의 `runDetails.metadata.buildkit_metadata.source.infos[].data`에 Dockerfile 전문(base64). 라벨에 프로젝트 ID | L4. 지우려면 라벨로 골라 `docker buildx history rm <ref>`. `--all`은 다른 프로젝트의 기록도 지운다 |
+| BuildKit 빌드 기록(`docker buildx history`, Docker Desktop의 Builds) | 출처(provenance) 첨부의 `runDetails.metadata.buildkit_metadata.source.infos[].data`에 Dockerfile 전문(base64). 라벨에 프로젝트 ID | L4. 지우려면 라벨로 골라 `docker buildx history rm <ref>`. `--all`은 다른 프로젝트의 기록도 지운다. `docker buildx history ls`는 최근 50개만 보인다. 지운 뒤 다시 보면 그 앞의 기록이 나오지만, 지우지 않는 기록이 50개를 채우면 그보다 오래된 것은 보이지 않는다 |
 | 캐시 볼륨 `sbuild-cache-<프로젝트 8자>-<경로 해시 12자>` | 빌드가 내려받은 의존성 | L5. 컴파일 캐시를 두면 파생물이 남는다 |
 | 도는 동안의 빌드·앱 컨테이너 설정(`docker inspect`) | 대상의 명령과 작업 폴더(`/work/src/<dir>`), 봉인 파일의 `run.env`, `-e`·`--env-file`로 준 값 | 설계 5.6, L13. 컨테이너는 `--rm`이라 끝나면 함께 지워진다 |
 | CLI가 죽은 뒤 남은 볼륨 객체 | 이름과 라벨뿐이다. 내용은 마지막 컨테이너와 함께 사라졌다 | 다음 실행이 10분 지난 것을 지운다(`docs/cli.md` "정리") |

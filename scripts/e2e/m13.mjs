@@ -27,6 +27,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { removeBuildRecords } from './build-history.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT_DIR = join(tmpdir(), 'sbuild-e2e');
@@ -136,7 +137,7 @@ const mark = (window, label) => ({ step: 'mark', window, label });
  * after that wait is recorded as late (`runQueue`).
  */
 export const LOOK_MS = 15_000;
-/** e12-stopped runs a PowerShell CIM query and reads BuildKit's history, which can take longer than LOOK_MS. */
+/** e12-stopped runs a PowerShell CIM query and starts a container (`slowRuns`), which can take longer than LOOK_MS. */
 export const lookMs = (label) => (label === 'e12-stopped' ? 60_000 : LOOK_MS);
 const look = (window, label) => [mark(window, label), { step: 'wait', window, ms: lookMs(label) }];
 const check = (label, argv, expectExit = 0, extra = {}) => ({ step: 'containerCheck', window: 'container', label, argv, expectExit, ...extra });
@@ -427,7 +428,7 @@ function fail(message) {
 
 /**
  * Design 7.2's items: the queues each runs, in order, and what the driver checks after them. `import` comes first and
- * `prepare` after it. E1 and E2 share a queue; E6 runs the CLI only.
+ * `prepare` after it. E1 and E2 share a queue; E6 runs the CLI after its queue.
  */
 export const SCENARIOS = {
   import: { queues: ['queue-01-import.json'] },
@@ -557,6 +558,20 @@ export function logSummary(entries) {
 
 const m3b = (...args) => run(process.execPath, [M3B, ...args], { windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
 
+/** As `--start-min` of m3b.mjs launch: the harness logs its activation seconds after the window opens. */
+export const START_LIMIT_MS = 10 * 60_000;
+const QUEUE_LIMIT_MS = 240 * 60_000;
+
+/** Why the driver stops following a queue, or undefined while it goes on. `stopped`: a mark's check ended the session. */
+export function queueOver(entries, { elapsedMs, stopped }) {
+  const s = logSummary(entries);
+  if (s.invalid !== undefined) return 'refused';
+  if (s.done !== undefined) return 'done';
+  if (stopped) return 'stopped';
+  if (entries.length === 0 && elapsedMs > START_LIMIT_MS) return 'notStarted';
+  return elapsedMs > QUEUE_LIMIT_MS ? 'timeout' : undefined;
+}
+
 /**
  * Runs one queue in the editor and handles each `mark` as the queue logs it. `atMark` may return 'stop' (E13: the
  * trigger ended the session, so the queue never finishes). The editor is closed afterwards.
@@ -564,7 +579,7 @@ const m3b = (...args) => run(process.execPath, [M3B, ...args], { windowsHide: tr
 async function runQueue(file, ctx) {
   const log = join(M3B_WORK, `${ctx.profile}.jsonl`);
   await m3b('launch', '--profile', ctx.profile, '--queue', join(QUEUES, file), '--clone', ctx.clone, '--no-wait', ...(ctx.a11y ? ['--a11y'] : []));
-  const deadline = Date.now() + 240 * 60_000;
+  const startedAt = Date.now();
   const seen = new Set();
   let stopped = false;
   for (;;) {
@@ -582,8 +597,10 @@ async function runQueue(file, ctx) {
         record({ id: `${e.label} checked in time`, pass: false, note: 'the queue went on before the check ended' });
       }
     }
-    const s = logSummary(readLog(log));
-    if (s.invalid !== undefined || s.done !== undefined || stopped || Date.now() > deadline) {
+    const entries = readLog(log);
+    const s = logSummary(entries);
+    const over = queueOver(entries, { elapsedMs: Date.now() - startedAt, stopped });
+    if (over !== undefined) {
       await m3b('close-editor', '--profile', ctx.profile).catch(() => undefined);
       // Steps the scenario's after-hook judges do not fail the queue here (the queue then ends not ok).
       const judged = new Set(SCENARIOS[ctx.scenario]?.judged ?? []);
@@ -592,7 +609,7 @@ async function runQueue(file, ctx) {
       const pass = s.invalid === undefined && own.length === 0 && (stopped || doneOk);
       const failed = s.failed.length > 0 ? ` (${s.failed.join(', ')})` : '';
       const byDriver = s.failed.length > own.length ? `, judged by the driver ${s.failed.length - own.length}` : '';
-      record({ id: `${ctx.scenario} ${file}`, pass, note: `failed ${s.failed.length}${failed}${byDriver}, done ${s.done !== undefined}, stopped ${stopped}` });
+      record({ id: `${ctx.scenario} ${file}`, pass, note: `failed ${s.failed.length}${failed}${byDriver}, ended by ${over}` });
       if (!pass && writesYaml(file)) say('the queue may have stopped before writing schrodinger.yml back: import a new clone before the next scenario');
       return s;
     }
@@ -755,7 +772,6 @@ export function e12Timely({ noCancel, buildingAt, cancelAt, shownAt }) {
   return Number.isFinite(cancelAt) && shownAt >= cancelAt && shownAt - cancelAt <= 120_000;
 }
 
-/** BuildKit builds of this project still running: a build that outlived its docker client would be one. */
 /** The RUN of the fixture's slow.Dockerfile, the env build E12 ends. */
 export const SLOW_RUN = 'sleep 3600';
 
@@ -1021,13 +1037,9 @@ async function clean() {
     ]),
   ];
   for (const v of volumes) await quiet('volume', 'rm', v);
-  // Only this project's BuildKit records and the changed image's (they keep each Dockerfile): `--all` would take others'.
+  // Only this project's BuildKit records and the changed image's (they keep each Dockerfile).
   const ours = new RegExp(`io\\.sbuild\\.project\\s+${pid}|${CUSTOM_IMAGE.split(':')[0]}`);
-  let records = 0;
-  for (const ref of lines(await quiet('buildx', 'history', 'ls', '--format', '{{.Ref}}'))) {
-    if (!ours.test((await quiet('buildx', 'history', 'inspect', ref)) ?? '')) continue;
-    if ((await quiet('buildx', 'history', 'rm', ref)) !== undefined) records++;
-  }
+  const records = await removeBuildRecords(docker, (text) => ours.test(text));
   say(`removed ${containers.length} container(s), up to ${refs.length} image tag(s), ${volumes.length} cache volume(s), ${records} build record(s)`);
 }
 

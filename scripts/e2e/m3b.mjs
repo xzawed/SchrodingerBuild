@@ -334,8 +334,10 @@ function readLog(file) {
     });
 }
 
-/** Step names, indices and ok only; prompt ids (no values). */
-/** Prints the run and returns what the exit code needs: the failed steps (continueOnFail ones too) and the prompts. */
+/**
+ * Prints the run (step names, indices and prompt ids, no values) and returns what the exit code needs: the failed steps
+ * (continueOnFail ones too) and the prompts.
+ */
 function summarize(entries) {
   const steps = entries.filter((e) => e.type === 'step' && e.phase !== 'resumed');
   // A stop the window that resumed it judged as failed logs its failure there (phase resumed). The window that started

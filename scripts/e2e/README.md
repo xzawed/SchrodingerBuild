@@ -7,7 +7,7 @@
 - Docker Desktop, Node 22, pnpm, git
 - 저장소 루트에 `.env`와 `secrets/`가 없어야 한다. `onprem.mjs`는 둘 중 하나라도 있으면 덮어쓰지 않고 멈춘다.
 - 이미지 빌드에 프록시가 필요한 PC는 `SBUILD_BUILD_PROXY`를 설정한다(예: `http://http.docker.internal:3128`).
-- 개발 이미지(`sbuild-dev-go`, `sbuild-dev-python`)는 `images/` 스크립트로 미리 만든다.
+- 기본 개발 이미지(`sbuild-dev-<언어>:<sbuild-ui 버전>`)는 없으면 제품이 편집을 시작하면서 만든다. 그 시간이 큐의 시작 상한에 들어가므로, 재기 전에 만들어 두려면 `node scripts/pack-dev-images.mjs <저장소 밖 폴더>`를 돌린다(일곱 언어, 묶음 파일도 함께 생긴다).
 - 편집기 위치: M3-B 드라이버(`m3b.mjs`)의 기본값은 `C:\cursor\Cursor.exe`(CLI `C:\cursor\resources\app\bin\cursor.cmd`)와 `C:\Microsoft VS Code\Code.exe`(CLI `C:\Microsoft VS Code\bin\code.cmd`)다. 다른 곳에 깔았으면 `SBUILD_E2E_CURSOR`, `SBUILD_E2E_CURSOR_CLI`, `SBUILD_E2E_CODE`, `SBUILD_E2E_CODE_CLI`로 준다.
 - 컨테이너 안에서 이름 풀이가 막히는 PC는 프록시를 준다. 이미지 빌드에는 `SBUILD_BUILD_PROXY`로, 격리 프로필에는 `m3b.mjs prepare --proxy <URL>`로 준다. 이 저장소를 만든 PC는 VPN의 DNS 때문에 막혔다. 거기서는 Docker Desktop이 컨테이너에 주는 HTTP 프록시 `http://http.docker.internal:3128`로 풀렸다. 다른 PC에서는 그 주소에 프록시가 있는지 먼저 확인한다.
 
@@ -245,7 +245,7 @@ node scripts/e2e/m3a.mjs clean
 ```
 
 - 표식은 실행마다 무작위로 만들고 하네스 메모리에만 둔다. `examples/` 사본의 `__SBUILD_CANARY__`를 메모리에서 바꾸고 바로 암호화하므로 디스크에는 암호문만 닿는다. 키는 `dev1`의 `build` 토큰 교환으로 받는다.
-- 암호문 저장소는 비공개 저장소(`--testbed`, 기본 `xzawed/sbuild-m3-testbed`)의 `run-<시각>` 가지에 올리고, 새로 클론해 `sbuild.server`·`sbuild.projectId`를 적는다. 저장소가 없으면 `gh repo create --private`로 만든다.
+- 암호문 저장소는 비공개 저장소(`--testbed`, 기본 `xzawed/sbuild-m3-testbed`)의 `run-<시각>` 가지에 올리고, 새로 클론해 `sbuild.server`·`sbuild.projectId`를 적는다. 저장소가 없으면 `gh repo create --private`로 만든다. 이미 있으면 GitHub가 비공개라고 답할 때만 올리고, 아니면 `TestbedNotPrivateError`로 멈춘다.
 - 그 저장소와 클론은 `core.longpaths=true`로 만들고, 커밋에 쓴 파일이 모두 들었는지 센다. 모자라면 설정 단계에서 멈춘다. 암호화된 이름은 평문보다 길어, Java 예제의 `Server.java`는 상대 경로만 250자다. 이 설정 없이는 Windows에서 `git add -A`가 경로 한도(260자)를 넘는 폴더를 경고만 남기고 빠뜨렸다. 그래서 클래스 없는 jar가 봉인됐다(M5-B3 실측).
 - 하네스 사본의 `schrodinger.yml`에만 대상 둘이 더 있다(R5·R9). `broken`은 `exit 7`로 빌드가 실패한다. 7은 CLI 자신의 종료 코드와 겹치지 않는다. `slow`는 `sleep 900`이다.
 - CLI는 하네스의 자식 프로세스이고 로그인 세 줄을 표준입력으로 받는다. OTP는 CLI가 묻는 순간 만든다. 빌드는 `dev1`, 실행은 `dev2`로 해서 OTP 단계를 기다리는 일을 줄인다. 로그인은 한 번에 하나씩 한다.
@@ -267,9 +267,9 @@ node scripts/e2e/m3a.mjs clean
 - 하네스는 PowerShell이나 cmd에서 띄운다. Git Bash에서 띄우면 "Ctrl+C 무시" 속성이 하네스를 거쳐 CLI까지 물려져 R5의 Ctrl+C가 닿지 않는다. 이 PC에서 같은 방식으로 띄운 Node 자식은 Git Bash에서는 15초 동안 SIGINT를 받지 못했고, PowerShell에서는 0.8초 만에 받았다.
 - 에이전트는 WMI(`Win32_Process.Create`)로 띄운다. Git Bash의 자식이 되지 않게 하려는 것이다. 이때 `ProcessStartupInformation`에 `ShowWindow = 0`(`Win32_ProcessStartup`)을 줘 창을 숨긴다. 보이는 콘솔 창은 초점을 받아 키보드의 Ctrl+C를 받을 수 있다. 숨기지 않은 실행이 R5 전에 `^C`로 끝난 일이 있다(seccomp 실측, 2026-12-14). 숨겨도 R5의 Ctrl+C는 하네스가 CLI의 콘솔에 붙어 보내므로 그대로 닿는다.
 - CLI 멈춤은 `NtSuspendProcess`, 강제 종료는 `Stop-Process -Force`, 연락 두절은 `docker compose -p sbuild-e2e stop server`다.
-- 만료는 따로 돈다. 짧은 리프레시 기한은 `run`의 빌드도 끊기 때문이다. `r9`는 마지막 `run`의 클론과 봉인 파일 경로(`m3a\state.json`, 비밀 없음)를 쓴다. 시간은 OTP를 보낸 때에 기한을 더한 시각부터 잰다. 서버가 기한을 정하는 것은 로그인 왕복 뒤라서 2초를 더 준다.
+- 만료는 따로 돈다. 짧은 리프레시 기한은 `run`의 빌드도 끊기 때문이다. `r9`는 마지막 `run`의 클론과 봉인 파일 경로(`m3a\state.json`, 비밀 없음)를 쓴다. 시간은 OTP를 보낸 때에 기한을 더한 시각부터 잰다. 서버가 기한을 정하는 것은 로그인 왕복 뒤라서, 잰 시간은 실제보다 조금 길 수 있고 짧지는 않다.
 - `--hold`: R3 뒤에 앱을 다시 띄우고 `%TEMP%\sbuild-e2e\m3a\release` 파일이 생길 때까지 기다린다. 브라우저 확인(AntiGravity)은 이때 한다. 브라우저와 그 도구는 본 화면을 남기므로 R3 뒤에 한다. 하네스는 본문의 sha256만 남기고, 브라우저 쪽도 보이는 글자의 sha256을 내서 대조한다.
-- `clean`은 e2e 프로젝트 라벨의 컨테이너·볼륨·환경 이미지, 그 환경 이미지의 BuildKit 빌드 기록, `m3a` 작업 폴더를 지운다. 빌드 기록은 라벨로 골라 하나씩 지운다. `docker buildx history rm --all`은 다른 프로젝트의 기록도 지운다. 도우미 이미지(`sbuild-helper:*`, 프로젝트 라벨 없음)와 베이스 이미지는 남는다.
+- `clean`은 e2e 프로젝트 라벨의 컨테이너·볼륨·환경 이미지, 그 환경 이미지의 BuildKit 빌드 기록, `m3a` 작업 폴더를 지운다. 빌드 기록은 라벨로 골라 하나씩 지운다. `docker buildx history rm --all`은 다른 프로젝트의 기록도 지운다. 목록(`history ls`)은 최근 50개뿐이라, 더 지울 것이 없을 때까지 다시 본다(`build-history.mjs`, M12·M13·M14의 `clean`도 같다). 그래도 다른 프로젝트의 기록 50개 뒤에 있는 것은 남는다. 도우미 이미지(`sbuild-helper:*`, 프로젝트 라벨 없음)와 베이스 이미지는 남는다.
 
 ## M3-B 개발 루프 실측 (`m3b.mjs`)
 
@@ -652,7 +652,7 @@ node scripts/e2e/m13.mjs clean
 
 - 예제는 `fixtures/m13/cpp-target`이다. `fixtures/m3b/cpp`의 소스·시험·`.vscode`에, 대상 `app`의 빌드 Dockerfile(`build.Dockerfile`: Debian `trixie-slim` 다이제스트 고정, `clang`·`clangd`·`lldb`·`cmake`·`ninja-build`·`libgtest-dev`, E1이 `pgrep`으로 clangd를 찾으므로 `procps`, `/usr/local/bin/lldb-dap` 링크, 이미지 `ENV PATH`에만 있는 `m13-tool`)과 E5·E11·E12의 변형(`variants/`)을 더했다. 모든 Dockerfile 첫 줄에 Dockerfile canary(`CANARY`) 주석이 있다. 깨진 Dockerfile(`variants/broken.Dockerfile`)은 그 값을 빌드 출력에도 찍는다(E6).
 - 큐(`scripts/e2e/m13/queue-*.json`)는 `m13.mjs`의 `queueTemplates()`가 만든다. 고치면 `node scripts/e2e/m13.mjs queues`로 다시 쓰고, `m13.test.mjs`가 파일과 만든 것이 같은지 본다. 큐는 `schrodinger.yml`을 다시 써서 Dockerfile을 고른다. 그래서 큐에는 canary가 없다. `schrodinger.yml`을 바꾼 큐는 끝나기 전에 예제 판(`appYaml()`)으로 되돌린다. `packages/ext-ui/test/m13-queues.test.ts`가 큐가 쓰는 파일마다 Docker 전에 정해지는 것(파일의 멈춤, 캐시 경로 겹침)을 제품의 읽기(`readProjectConfigFile` → `planStart`, `planTargetTmpfs`)로 확인한다.
-- 드라이버는 `launch --no-wait`로 큐를 띄우고 하네스 로그를 2초마다 읽는다. 큐의 `mark`마다 그 자리에서 컨테이너(`docker inspect`)와 이미지를 본다. 큐가 끝나면 `close-editor`로 편집기를 닫는다. 결과는 `%TEMP%\sbuild-e2e\m13.jsonl`에 개수, 참·거짓, 코드, 시간으로만 남는다. 경로, 대상 이름, 빌드 출력은 남기지 않는다.
+- 드라이버는 `launch --no-wait`로 큐를 띄우고 하네스 로그를 2초마다 읽는다. 큐의 `mark`마다 그 자리에서 컨테이너(`docker inspect`)와 이미지를 본다. 큐가 끝나면 `close-editor`로 편집기를 닫는다. 하네스가 10분 안에 첫 기록을 남기지 않거나 큐가 240분을 넘기면 기다리지 않고 닫고, 결과에 끝난 까닭을 적는다(`ended by notStarted`, `timeout`). 결과는 `%TEMP%\sbuild-e2e\m13.jsonl`에 개수, 참·거짓, 코드, 시간으로만 남는다. 경로, 대상 이름, 빌드 출력은 남기지 않는다.
 - 시나리오마다 끝에 이 클론의 컨테이너, 검사 컨테이너(`sbuild-probe-<클론 8자>-*`), 고정 태그(`sbuild-envpin-*`)가 남지 않았는지 본다(E13 제외).
 - 디버그 단계(`debugRun`) 중에 끊은 실행은 그 중단점을 컨테이너 창의 작업 공간 저장소(`debug.breakpoint`)에 남긴다. 컨테이너 이름이 클론마다 같으므로 그 클론의 다음 세션이 그 중단점을 되살린다. 2026-12-18 Cursor 측정에서 다음 E1의 두 번째 디버그가 앞 단계의 `main.cpp` 6번 줄에 먼저 멈췄다. 실행을 끊었으면 새 클론으로 `import`부터 다시 한다.
 - `schrodinger.yml`을 바꾸는 큐(E3–E8, E10–E12)가 중간에 실패하면 그 판이 클론에 남는다. 같은 클론의 다음 시나리오는 그 대상으로 시작한다. 2026-12-18 Cursor 측정에서 실패한 E4 뒤에 다시 돌린 E4는 첫 세션부터 대상 `bare`로 열려 알림이 앞당겨졌다. 드라이버는 이런 실패 뒤에 알리고, 그때는 새 클론으로 `import`부터 다시 한다.
