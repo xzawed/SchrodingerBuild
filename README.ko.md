@@ -397,7 +397,7 @@ packages/
   ext-ui/         sbuild-ui              호스트 확장: 로그인, 컨테이너·창 관리
   ext-workspace/  sbuild-workspace       컨테이너 확장: 동기화. sbuild-ui에 포함
   targets/        @sbuild/targets        schrodinger.yml의 targets: 파서, 규칙, glob, 환경 이미지 태그(CLI, sbuild-ui)
-  host-tools/     @sbuild/host-tools     사용자 PC의 git과 docker 찾기, git 필터 끄기(CLI, sbuild-ui)
+  host-tools/     @sbuild/host-tools     사용자 PC의 git과 docker 찾기, git 필터 끄기, docker 클라이언트를 그것이 띄운 것까지 끝내기(CLI, sbuild-ui)
   cli/            @sbuild/cli            sbuild: 봉인 빌드와 실행. guard/는 Go로 만든 감시 프로세스
 images/                                  개발 이미지(Go, Python, Rust, Node.js, C/C++, Java, C#)와 감시 프로세스
 examples/                                Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트

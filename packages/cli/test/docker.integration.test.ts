@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { chmod, copyFile, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -11,7 +11,7 @@ import { buildCommand, EXIT, type CommandDeps } from '../src/build-command.js';
 import { cacheVolumeName, helperRunArgs, SECCOMP_FILE, tmpfsVolumeCreateArgs } from '../src/docker-args.js';
 import { systemDocker, type DockerPort } from '../src/docker.js';
 import { encodeFrame } from '../src/helper/frame.js';
-import { ensureHelperImage, guardBinary } from '../src/images.js';
+import { ensureEnvImage, ensureHelperImage, guardBinary } from '../src/images.js';
 import { runCommand } from '../src/run-command.js';
 import { reportsDirName, testCommand } from '../src/test-command.js';
 import { GUARD_DEADLINE_S, GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
@@ -66,6 +66,26 @@ describe.skipIf(!enabled)('sbuild build and run on docker', () => {
     const err: unknown = await run(bin, ['run', 'app.sbx', '--env-file', missing]).catch((e: unknown) => e);
     expect(err).toMatchObject({ code: EXIT.USAGE, stderr: `sbuild: 환경 변수 파일을 읽지 못했습니다: ${missing}\n` });
   });
+
+  // Only there does this machine show the processes of a build step.
+  test.skipIf(process.platform !== 'linux')(
+    'an aborted environment image build leaves no process of it',
+    async () => {
+      const step = `sleep ${randomInt(100_000, 1_000_000)}`;
+      const steps = async () => (await run('ps', ['-eo', 'args'])).stdout.split('\n').filter((args) => args.includes(step));
+      const controller = new AbortController();
+      const building = ensureEnvImage(systemDocker, projectId, `FROM alpine:3.20\nRUN ${step}\n`, [], false, new PassThrough().resume(), controller.signal);
+      building.catch(() => undefined);
+      await vi.waitFor(async () => expect(await steps()).not.toEqual([]), { timeout: 60_000, interval: 500 });
+
+      const reason = new Error('cancelled');
+      controller.abort(reason);
+
+      await expect(building).rejects.toBe(reason);
+      await vi.waitFor(async () => expect(await steps()).toEqual([]), { timeout: 10_000, interval: 200 });
+    },
+    120_000,
+  );
 
   test(
     'a sealed build runs, the marker never reaches the bundle bytes, and nothing of the project is left',
@@ -573,7 +593,7 @@ describe.skipIf(!enabled)('sbuild test on docker', () => {
       const outDir = await tempDir();
       const ids = { job: randomBytes(6).toString('hex'), projectId, createdAtSec: Math.floor(Date.now() / 1000) };
       const volume = `sbuild-build-${ids.job}`;
-      const image = await p.deps().helperImage();
+      const image = await p.deps().helperImage(new AbortController().signal);
       await docker(...tmpfsVolumeCreateArgs(volume, ids, 'build', 64 * 1024 * 1024));
       try {
         const helper = systemDocker.spawn(

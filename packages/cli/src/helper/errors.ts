@@ -11,6 +11,8 @@ export type HelperErrorCode =
   | 'PING_TIMEOUT'
   /** `abort`, or stdin ended. */
   | 'ABORTED'
+  /** The folder the plaintext would be written to is not on tmpfs; nothing was written. */
+  | 'NOT_TMPFS'
   /** Files of the clone did not decrypt; `failed` counts them. */
   | 'DECRYPT_FAILED'
   /** An entry of the clone vanished or changed kind while the tree was read. */

@@ -59,4 +59,10 @@ describe('helperFailed', () => {
     expect(helperFailed('WRITE_FAILED', {})).toBe('출력 폴더에 봉인 파일을 쓰지 못했습니다');
     expect(helperFailed('DECRYPT_FAILED', { failed: 3 })).toBe('클론의 파일을 복호화하지 못했습니다: 3개');
   });
+
+  test('a volume that is not on tmpfs reads the same for a build and a test', () => {
+    for (const list of ['artifacts', 'reports'] as const) {
+      expect(helperFailed('NOT_TMPFS', {}, list)).toBe('작업 볼륨이 메모리(tmpfs)에 있지 않아 평문을 쓰지 않고 멈췄습니다');
+    }
+  });
 });
