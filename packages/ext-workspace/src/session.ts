@@ -1158,12 +1158,19 @@ export class WorkspaceController {
 
       // A rescan also sends what failed before. A kept draft goes once that has worked: if the user then went back to the
       // text it was made on, the next start would put it into the file again.
-      const rescan = async () => {
+      const rescanOnce = async () => {
         await engine.fullRescan();
         for (const draft of await draftsRecorded(engine, kept, ['recorded', 'never'])) {
           kept = kept.filter((other) => other !== draft);
           if (!engine.stopped()) await this.drafts?.remove(draft.names);
         }
+      };
+      // One at a time: a rescan ends once the queue is empty, which it never is if others queue up behind it.
+      let rescanning = false;
+      const rescan = async () => {
+        if (rescanning) return;
+        rescanning = true;
+        await rescanOnce().finally(() => (rescanning = false));
       };
 
       this.deadline = new PingDeadline(this.now);

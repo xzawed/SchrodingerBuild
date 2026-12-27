@@ -767,6 +767,22 @@ test('with no ping at all, the periodic deadline check locks the session and sto
   expect(existsSync(alive)).toBe(false);
 });
 
+test('a rescan that outlasts the interval is not joined by another', async () => {
+  vi.useFakeTimers();
+  const { ctl, engines } = await fakeController({ now: () => 0 });
+  await ctl.start(startArgs());
+  const engine = engines[0];
+  let end!: () => void;
+  engine.fullRescan.mockImplementationOnce(() => new Promise<void>((resolve) => (end = resolve)));
+
+  await vi.advanceTimersByTimeAsync(3 * RESCAN_INTERVAL_MS);
+  expect(engine.fullRescan).toHaveBeenCalledTimes(2);
+  end();
+  await vi.advanceTimersByTimeAsync(RESCAN_INTERVAL_MS);
+  expect(engine.fullRescan).toHaveBeenCalledTimes(3);
+  await ctl.stop();
+});
+
 test('fullRescan runs every 120 s while editing and the timers are cleared at stop', async () => {
   vi.useFakeTimers();
   let now = 0;
