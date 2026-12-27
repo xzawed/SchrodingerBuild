@@ -8,7 +8,6 @@ import {
   END_CLONE_SCAN_TIMEOUT_MS,
   END_CLOSE_TIMEOUT_MS,
   END_DRAFTS_TIMEOUT_MS,
-  END_GONE_TIMEOUT_MS,
   END_HOST_CLEANUP_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
   END_SAVE_TIMEOUT_MS,
@@ -227,13 +226,14 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
 
   // 6. Container and token side by side
   const remove = async (): Promise<boolean> => {
+    const from = performance.now();
     const ok = await withTimeout(
       removeContainer(name, END_REMOVE_TIMEOUT_MS).catch(() => false),
       END_REMOVE_TIMEOUT_MS,
     );
     if (ok !== true) ctx.log(`docker rm -f ${name} ${ok === undefined ? 'timed out' : 'failed'}`);
     // M3-B design 5.12: only a container confirmed gone can no longer write into the clone.
-    return confirmedGone(() => withTimeout(containerGone(name, END_GONE_TIMEOUT_MS), END_GONE_TIMEOUT_MS));
+    return confirmedGone(from, (limitMs) => withTimeout(containerGone(name, limitMs), limitMs));
   };
   const [removed] = await Promise.all([remove(), endToken(ctx, target, reason)]);
   ctx.log(`end: container removed=${removed}`);

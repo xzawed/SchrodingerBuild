@@ -50,13 +50,33 @@ test('the progress of a build is its step numbers, each once', async () => {
   expect((await build(0, ['#6 [ 2/10] RUN x\n#7 [stage-1  3/10] RUN y\n'])).steps).toEqual(['2/10', '3/10']);
 });
 
-test('a build has no time limit, and a long output does not hide why it failed', async () => {
+test('a build has no time limit', async () => {
+  vi.useFakeTimers();
+  try {
+    const output = () => Object.assign(new EventEmitter(), { setEncoding: () => {} });
+    const child = Object.assign(new EventEmitter(), { pid: undefined, exitCode: null, signalCode: null, kill: vi.fn(), stdout: output(), stderr: output() });
+    vi.mocked(cp.spawn).mockReturnValue(child as never);
+    let result: unknown;
+    void buildDevImage('sbuild-dev-go:0.0.1', IMAGES, 'go', () => {}, new AbortController().signal).then((r) => (result = r));
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000);
+    expect(result).toBeUndefined();
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(vi.mocked(cp.spawn)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(cp.spawn).mock.calls[0]![2]).not.toHaveProperty('timeout');
+    child.emit('close', 0, null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result).toEqual({ ok: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a long output does not hide why a build failed', async () => {
   const long = `#6 [2/3] RUN x\n${'#6 0.540 more\n'.repeat(200_000)}`;
   expect((await build(1, [long, '------\n > [2/3] RUN x:\n0.540 No space left on device\n------\nERROR: failed to solve\n'])).result).toEqual({
     ok: false,
     log: `docker build exited 1 at step 2/3: no space left for Docker. ${KEPT}`,
   });
-  expect(vi.mocked(cp.spawn).mock.calls[0]![2]).not.toHaveProperty('timeout');
 });
 
 test('a failed build is logged with its step and a fixed reason', async () => {

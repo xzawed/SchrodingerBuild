@@ -72,26 +72,39 @@ describe('cleanup time limits', () => {
 describe('confirmedGone', () => {
   afterEach(() => vi.useRealTimers());
 
-  /** The verdict for these answers in order, and how often and when it asked. */
-  async function verdict(...answers: Array<boolean | undefined | Error>): Promise<{ gone: boolean; askedAt: number[] }> {
+  /** The verdict for these answers in order, how often and when it asked, and the limit each question got. */
+  async function ask(removalMs: number, ...answers: Array<boolean | undefined | Error>): Promise<{ gone: boolean; askedAt: number[]; limits: number[] }> {
     vi.useFakeTimers();
-    const from = Date.now();
+    const from = performance.now();
     const askedAt: number[] = [];
-    const pending = confirmedGone(async () => {
-      askedAt.push(Date.now() - from);
+    const limits: number[] = [];
+    const pending = confirmedGone(from - removalMs, async (limitMs) => {
+      askedAt.push(performance.now() - from);
+      limits.push(limitMs);
       const answer = answers[askedAt.length - 1];
       if (answer instanceof Error) throw answer;
       return answer;
     });
     await vi.advanceTimersByTimeAsync(60_000);
-    return { gone: await pending, askedAt };
+    return { gone: await pending, askedAt, limits };
   }
+  const verdict = async (...answers: Array<boolean | undefined | Error>) => {
+    const { gone, askedAt } = await ask(END_REMOVE_TIMEOUT_MS, ...answers);
+    return { gone, askedAt };
+  };
 
   it('takes the first yes, and otherwise asks once more after the wait', async () => {
     expect(await verdict(true)).toEqual({ gone: true, askedAt: [0] });
     expect(await verdict(false, true)).toEqual({ gone: true, askedAt: [0, END_GONE_RETRY_MS] });
     expect(await verdict(undefined, true)).toEqual({ gone: true, askedAt: [0, END_GONE_RETRY_MS] });
     expect(END_GONE_RETRY_MS).toBe(1_000);
+  });
+
+  it('gives the questions what a quick removal left of its limit, and never less than their own', async () => {
+    // The first keeps the wait and the second question free. The answers here take no time, so the second gets more.
+    expect((await ask(END_REMOVE_TIMEOUT_MS, false, false)).limits).toEqual([2_000, 4_000]);
+    expect((await ask(9_500, false, false)).limits).toEqual([2_000, 2_000]);
+    expect((await ask(700, false, false)).limits).toEqual([6_300, 8_300]);
   });
 
   it('is not gone without a yes: no answer from Docker is none', async () => {

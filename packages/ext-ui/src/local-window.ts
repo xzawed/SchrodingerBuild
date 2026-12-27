@@ -1064,6 +1064,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         } catch (err) {
           ctx.log(`clone baseline scan failed: ${safeErrorName(err)}`);
         }
+        // Before the warning and the stored baseline: a canceled start changes neither.
+        if (signal.aborted) return false;
         const kept = keptBaseline(stored, leftover, base);
         const { baseline, warning } = recordedStart(startBaseline(kept, base, leftover, stored), kept);
         cloneBaseline = baseline;
