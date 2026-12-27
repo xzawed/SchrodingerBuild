@@ -274,7 +274,7 @@ export class SyncEngine {
   private batchBytes = 0;
 
   private readonly state = new TrackedFiles((plainRel, plainHash) => this.noteHeld(plainRel, plainHash));
-  /** What `contentRecord` answered `unrecorded` for, and whether the repo or the vault has held it since. */
+  /** What `contentRecord` was asked about, and whether the repo or the vault has held it then or since. */
   private readonly asked = new Map<string, boolean>();
   /** Conflict copies, synced regardless of ignore rules (with everything under them). */
   private readonly forced = new Set<string>();
@@ -510,14 +510,15 @@ export class SyncEngine {
    */
   async contentRecord(plainRel: string, plainHash: string): Promise<ContentRecord> {
     const asked = `${plainRel}\0${plainHash}`;
-    if (this.asked.get(asked) === true || this.state.get(plainRel)?.plainHash === plainHash) return 'recorded';
+    if (this.state.get(plainRel)?.plainHash === plainHash) this.asked.set(asked, true);
+    if (this.asked.get(asked) === true) return 'recorded';
     if (neverSynced(plainRel)) return 'never';
     const answer = (await this.belongsInVault(plainRel))
       ? (this.vault?.contentRecord(plainRel, plainHash) ?? 'never')
       : this.encryptRel(plainRel, false) === undefined
         ? 'never'
         : 'unrecorded';
-    if (answer === 'unrecorded' && !this.asked.has(asked)) this.asked.set(asked, false);
+    if (answer !== 'never') this.asked.set(asked, answer === 'recorded');
     return answer;
   }
 

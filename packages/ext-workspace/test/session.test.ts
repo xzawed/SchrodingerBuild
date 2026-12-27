@@ -1464,6 +1464,33 @@ test('real engine: a draft kept after a refused write goes once a later rescan h
   await next.ctl.stop();
 }, REAL_SESSIONS_MS);
 
+test('real engine: a restored file that was written and changed again before the first look does not keep its draft', async () => {
+  const { session, cloneText, draftNames, saveDrafts } = await realClone();
+  await saveDrafts({ plainRel: 'a.txt', text: 'x', baseHash: sha256('base') });
+  const { ctl } = await session({
+    engine: (o) => {
+      const engine = new SyncEngine(o);
+      const [idle, enqueue] = [engine.idle.bind(engine), engine.enqueueWorkspace.bind(engine)];
+      engine.enqueueWorkspace = (rel) => {
+        engine.enqueueWorkspace = enqueue;
+        engine.idle = async () => {
+          engine.idle = idle;
+          await idle();
+          await writeFile(join(o.workspaceRoot, 'a.txt'), 'x and more');
+          enqueue('a.txt');
+          await idle();
+        };
+        enqueue(rel);
+      };
+      return engine;
+    },
+  });
+  await ctl.start(startArgs(1));
+  expect(await cloneText('a.txt')).toBe('x and more');
+  expect(await draftNames()).toEqual([]);
+  await ctl.stop();
+}, REAL_SESSIONS_MS);
+
 test.each([
   ['edits', (path: string) => writeFile(path, 'x and more'), 'x and more'],
   ['deletes', (path: string) => rm(path), undefined],
