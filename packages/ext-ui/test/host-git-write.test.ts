@@ -224,9 +224,9 @@ function configHooksSupported(repo: string): boolean {
   return list.split(/\r?\n/).some((line) => line.trim().split(/\s+/).includes('mark'));
 }
 
-test('writeGuardArgs turns off gc, maintenance, the editor and config hooks of every write event', () => {
+test('writeGuardArgs turns off gc, maintenance, the editor, rerere and config hooks of every write event', () => {
   const args = writeGuardArgs();
-  expect(args.slice(0, 6)).toEqual(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.editor=true']);
+  expect(args.slice(0, 8)).toEqual(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.editor=true', '-c', 'rerere.enabled=false']);
   for (const event of ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'post-index-change', 'reference-transaction', 'post-rewrite', 'pre-auto-gc']) {
     expect(args).toContain(`hook.${event}.enabled=false`);
   }
@@ -845,6 +845,57 @@ test.each(ATTRIBUTE_PLACES.flatMap(([place, choose]) => (['clean', 'process'] as
     await age(repo, seed.path);
     gitStatus(repo, ['status', '--porcelain']);
     expect(await marks.seen()).toEqual([`marker-${kind}`]);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'no write replays a recorded conflict resolution, so none starts a merge driver',
+  async () => {
+    const repo = await newRepo();
+    git(repo, ['config', 'rerere.enabled', 'true']);
+    // Plain text: rerere leaves binary files, as ciphertext is, alone.
+    const path = enc('f.txt');
+    const write = (text: string) => writeFile(fileOf(repo, path), text);
+    await write('base\n');
+    commitAll(repo, 'base');
+    git(repo, ['switch', '-q', '-c', 'other']);
+    await write('theirs\n');
+    commitAll(repo, 'theirs');
+    git(repo, ['switch', '-q', 'main']);
+    await write('ours\n');
+    commitAll(repo, 'ours');
+    // One merge records a resolution. The next has the same conflict, still open, and is listed for rerere.
+    expect(gitStatus(repo, ['merge', '-q', 'other'])).toBe(1);
+    const mergeRr = join(repo, '.git', 'MERGE_RR');
+    const listed = await readFile(mergeRr);
+    expect(listed.length).toBeGreaterThan(0);
+    await write('both\n');
+    commitAll(repo, 'merge');
+    git(repo, ['reset', '-q', '--hard', 'HEAD^']);
+    expect(gitStatus(repo, ['-c', 'rerere.enabled=false', 'merge', '-q', 'other'])).toBe(1);
+    await writeFile(mergeRr, listed);
+    const conflicted = await readFile(fileOf(repo, path), 'utf8');
+    expect(conflicted).toContain('<<<<<<<');
+
+    const marks = await markers();
+    git(repo, ['config', 'merge.mark.driver', marks.command('merge')]);
+    const [, choose] = ATTRIBUTE_PLACES[0];
+    await choose(repo, '* merge=mark\n');
+    const ctx = await open(repo);
+
+    expect((await available(ctx)).operation).toBe('merge');
+    expect(await stagePaths(ctx, [path])).toEqual({ ok: true });
+    expect(await unstagePaths(ctx, [path], true)).toEqual({ ok: true });
+    expect(await addPaths(ctx, [path])).toEqual({ ok: true });
+    expect(await commitIndex(ctx, 'message', false)).toMatchObject({ ok: true });
+    expect(await marks.seen()).toEqual([]);
+    expect(await readFile(fileOf(repo, path), 'utf8')).toBe(conflicted);
+
+    // Positive control: the same commit without the guard replays the resolution through the driver.
+    expect((await readFile(mergeRr)).equals(listed)).toBe(true);
+    git(repo, ['commit', '-q', '--amend', '--no-edit']);
+    expect(await marks.seen()).toEqual(['marker-merge']);
   },
   GIT_TIMEOUT_MS,
 );

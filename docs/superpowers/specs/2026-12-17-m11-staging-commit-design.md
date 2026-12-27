@@ -105,6 +105,8 @@ M11은 이 일을 컨테이너 창 안에서 끝내게 한다. 편집기에 익�
 
 **[M11 구현]** git 2.54부터 설정 파일에 정의한 훅(`hook.<이름>.command`·`hook.<이름>.event`)이 생겼고, 이 훅은 `core.hooksPath`와 `--no-verify`와 상관없이 돈다(2026-12-17, git 2.56.0.windows.2로 실측: 빈 `core.hooksPath`와 `--no-verify`로 한 커밋에서 `post-commit` 설정 훅이 돌았다). 그래서 쓰기 막음에 쓰기가 부를 수 있는 이벤트마다 `-c hook.<이벤트>.enabled=false`를 더한다(2.55부터 있는 설정. 같은 측정에서 이것으로 막혔다). 2.54에는 이름별 끄기(`hook.<이름>.enabled`)만 있으므로, 쓰기마다 먼저 `git config --null --name-only --get-regexp '^hook\.'`로 `hook.` 키를 모두 읽어 `.command`로 끝나는 키에서 이름을 고르고 `-c hook.<이름>.enabled=false`도 붙인다(이름까지 정규식으로 고르면 UTF-8 로케일에서 UTF-8이 아닌 이름을 놓치는데 git은 그 훅을 돌린다. 2026-12-17, Ubuntu 26.04의 git 2.56.1로 실측). 이름을 읽지 못하거나, 이름에 `=`가 있거나 UTF-8이 아니면(`-c`로 그 이름을 넘길 수 없다) 쓰지 않는다. 컨테이너는 `.git`에 쓸 수 없으므로 이 훅은 사용자 자신의 설정이지만, "훅은 돌지 않는다"(아래 커밋 확인)를 지키려는 것이다. M4의 해결 표시(`addPaths`)도 같은 쓰기 막음을 거친다. 시간 상한은 M4 그대로 30초다(컨테이너가 30초 기다린다, Bugbot). 상태 읽기와 확인 5의 `diff-index`에는 `--no-replace-objects`를 붙이고(HEAD 트리를 바꾼 replace ref가 스테이징된 변경을 화면과 요약값에서 함께 감추지 않게, Bugbot), `git commit`에는 `--quiet`를 붙인다(요약 출력이 큰 커밋에서 출력 상한을 넘지 않게, Bugbot). `git commit`에도 `--no-replace-objects`를 붙인다(replace ref가 인덱스와 같은 트리를 가리키면 "커밋할 것 없음"으로 끝나지 않게, Grok).
 
+**[2026-12-27 덧붙임]** 쓰기 막음에 `-c rerere.enabled=false`와 필터의 이름별 끄기를 더했다(`docs/extension.md` "호스트 git"의 "쓰기").
+
 **진행 중인 작업(셋 공통):** 작업이 `rebase`·`cherry-pick`·`revert`면 스테이징, 풀기, 커밋을 모두 거절한다(`operation`). 마지막 상태의 작업만 보지 않고, git 쓰기 바로 앞에 git 폴더를 다시 읽어(상태 읽기와 같은 `operationFrom`) 판단한다. 커밋은 확인 5의 인덱스 읽기와 함께 다시 읽는다. 상태를 보낸 뒤 호스트에서 rebase를 시작했어도 쓰지 않는다(Bugbot). 그 명령들이 다음에 만들 커밋을 인덱스 쓰기로 바꾸지 않기 위해서다(Grok 의견). 병합 중에는 스테이징과 커밋은 되고 풀기는 거절한다. 병합 중의 `restore --staged`는 이미 스테이징한 병합 결과를 HEAD 판으로 되돌려, 개발자가 모르게 한쪽 변경을 버리게 한다.
 
 **받는 경로(셋 공통):**

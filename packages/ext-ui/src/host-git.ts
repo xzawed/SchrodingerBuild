@@ -28,8 +28,10 @@
  *   off; a shallow clone's boundary stays).
  * - Blob reads take `--no-replace-objects`: the bytes are those of the id that was checked.
  * - Writes (M11 stage, unstage, commit, and M4's resolve marking) also take `writeGuardArgs`: no automatic gc or
- *   maintenance after the write, no editor (`core.editor=true`, and `GIT_EDITOR=true` for every call), and no
- *   config-defined hooks. git 2.54 added hooks defined in config (`hook.<name>.command`/`.event`), which run whatever
+ *   maintenance after the write, no editor (`core.editor=true`, and `GIT_EDITOR=true` for every call), no rerere, and no
+ *   config-defined hooks. `git commit` runs rerere at its end, which replays recorded conflict resolutions through the
+ *   merge driver the attributes pick; ciphertext has no use for it. No other call here started a merge driver (measured
+ *   with 2.56). git 2.54 added hooks defined in config (`hook.<name>.command`/`.event`), which run whatever
  *   `core.hooksPath` says (measured with 2.56). git 2.55+ turns them off per event (`hook.<event>.enabled=false`);
  *   2.54 only per name, so every write first reads the names (`hook.<name>.command`), with those of the filters, and
  *   turns each off. `git commit` adds `--no-verify` and `-c commit.gpgSign=false`. The commit message goes in on
@@ -204,6 +206,8 @@ export function writeGuardArgs(): string[] {
     'maintenance.auto=false',
     '-c',
     'core.editor=true',
+    '-c',
+    'rerere.enabled=false',
     ...WRITE_HOOK_EVENTS.flatMap((event) => ['-c', `hook.${event}.enabled=false`]),
   ];
 }
