@@ -3,7 +3,7 @@
 // profiles, queue launches, and the checks a queue cannot make from inside the editor (B5 container removal times,
 // B7 peak memory, B11 whether the clone was reopened).
 //
-//   node scripts/e2e/m3b.mjs prepare --editor cursor|code --profile <name> [--proxy <url>] [--local-port-host <value>]
+//   node scripts/e2e/m3b.mjs prepare --editor cursor|code --profile <name> [--proxy <url>] [--local-port-host <value>] [--workspace-trust on|off]
 //   node scripts/e2e/m3b.mjs clone --name <name>                 an empty git repository for a new protected clone
 //   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--no-wait] [--timeout-min <n>] [--since-min <n>] [--ext-volume sbuild-e2e-ext-<n>]
 //   node scripts/e2e/m3b.mjs watch-container (--clone-id <id> | --clone <path>) --out <file> [--max-min <n>]
@@ -32,6 +32,7 @@ import { parseArgs, promisify } from 'node:util';
 import { LANGUAGES } from '../lib/languages.mjs';
 import { agentHostVerdict, endWatchShortfalls } from './m3b-log.mjs';
 import { processRoots } from './m3b-procs.mjs';
+import { profileSettings } from './m3b-profile.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
@@ -158,15 +159,16 @@ async function noGlass(ud) {
 async function prepare(o) {
   const editor = EDITORS[o.editor] ?? fail('--editor cursor|code');
   const p = profile(o.profile);
+  let settings;
+  try {
+    settings = profileSettings({ proxy: o.proxy, localPortHost: o['local-port-host'], workspaceTrust: o['workspace-trust'] });
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err));
+  }
   if (existsSync(p.ud) || existsSync(p.ext) || existsSync(p.meta)) fail(`profile ${p.name} exists; run cleanup first`);
   if (!existsSync(VSIX)) fail('no dev VSIX; run pnpm --filter sbuild-ui package:dev');
   await mkdir(join(p.ud, 'User', 'globalStorage'), { recursive: true });
   await mkdir(p.ext, { recursive: true });
-  // VS Code 1.148 opens an experimental onboarding modal ("Sign in to use GitHub Copilot") in a new profile. With it
-  // the first container window did not resolve in 9 minutes; with it off the same queue went on (2026-11-29).
-  const settings = { 'update.mode': 'none', 'workbench.welcomePage.experimentalOnboarding': false };
-  if (o.proxy !== undefined) settings['sbuild.containerProxy'] = o.proxy;
-  if (o['local-port-host'] !== undefined) settings['remote.localPortHost'] = o['local-port-host'];
   writeFileSync(join(p.ud, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
   if (o.editor === 'cursor') say(`glass switch blocked (storage windows changed: ${await noGlass(p.ud)})`);
   if (o.editor === 'code') {
@@ -179,7 +181,7 @@ async function prepare(o) {
     say(`install ${label}: exit ${code}`);
     if (code !== 0) fail('extension install failed');
   }
-  writeFileSync(p.meta, JSON.stringify({ editor: o.editor, createdAt: new Date().toISOString(), proxy: o.proxy !== undefined, localPortHost: o['local-port-host'] ?? null }));
+  writeFileSync(p.meta, JSON.stringify({ editor: o.editor, createdAt: new Date().toISOString(), proxy: o.proxy !== undefined, localPortHost: o['local-port-host'] ?? null, workspaceTrust: o['workspace-trust'] ?? null }));
   say(`profile ${p.name} ready (${o.editor})`);
 }
 
@@ -774,6 +776,7 @@ const { values } = parseArgs({
     profile: { type: 'string' },
     proxy: { type: 'string' },
     'local-port-host': { type: 'string' },
+    'workspace-trust': { type: 'string' },
     name: { type: 'string' },
     queue: { type: 'string' },
     clone: { type: 'string' },

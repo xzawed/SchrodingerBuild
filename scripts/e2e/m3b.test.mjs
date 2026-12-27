@@ -2,7 +2,7 @@
 // Checks of the M3-B driver that run before it looks at an editor, Docker or the network.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -24,6 +24,18 @@ test('window refuses a --clone that is not a git repository', () => {
   assert.equal(r.status, 1);
   assert.match(r.stderr, /--clone/);
   assert.doesNotMatch(r.stdout, /windows/);
+});
+
+test('prepare refuses a --workspace-trust that is neither on nor off, and makes nothing', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'sbuild-m3b-test-'));
+  try {
+    const r = driver(['prepare', '--editor', 'cursor', '--profile', 'm3b-test', '--workspace-trust', 'maybe'], { TEMP: temp, TMP: temp, TMPDIR: temp });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /--workspace-trust on\|off/);
+    assert.deepEqual(readdirSync(temp), []);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 });
 
 // M4 Task 8: the bare repository, the clones made from it and a worktree, and the wider cleanup. git only.
@@ -126,15 +138,17 @@ test('clone-from and worktree refuse names and sources that are not there, and m
 // new VS Code profile has to carry the answer.
 const DEV_VSIX = fileURLToPath(new URL('../../packages/ext-ui/dist/sbuild-ui-dev.vsix', import.meta.url));
 test(
-  'prepare for VS Code records the Dev Containers attach confirmation in the new profile',
+  'prepare for VS Code writes the settings and the Dev Containers attach confirmation into the new profile',
   { skip: process.platform !== 'win32' ? 'the driver runs the editor CLI through cmd.exe' : !existsSync(DEV_VSIX) && 'no dev VSIX' },
   async () => {
     const temp = mkdtempSync(join(tmpdir(), 'sbuild-m3b-test-'));
     try {
       const cli = join(temp, 'fake-code.cmd');
       writeFileSync(cli, '@exit /b 0\r\n');
-      const r = driver(['prepare', '--editor', 'code', '--profile', 'm3b-test'], { ...tempEnv(temp), SBUILD_E2E_CODE_CLI: cli });
+      const r = driver(['prepare', '--editor', 'code', '--profile', 'm3b-test', '--workspace-trust', 'on'], { ...tempEnv(temp), SBUILD_E2E_CODE_CLI: cli });
       assert.equal(r.status, 0, r.stderr);
+      const settings = JSON.parse(readFileSync(join(temp, 'sbuild-e2e', 'profiles', 'm3b-test-ud', 'User', 'settings.json'), 'utf8'));
+      assert.equal(settings['security.workspace.trust.enabled'], true);
       const { DatabaseSync } = await import('node:sqlite');
       const db = new DatabaseSync(join(temp, 'sbuild-e2e', 'profiles', 'm3b-test-ud', 'User', 'globalStorage', 'state.vscdb'));
       try {

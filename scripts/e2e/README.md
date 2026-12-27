@@ -129,9 +129,10 @@ node scripts/e2e/onprem.mjs heartbeat <account>
     - `maxFileBytes`: 이보다 큰 파일은 읽지 않는다.
     - `skipDirs`: 루트 기준 `/` 상대 경로. 그 폴더와 아래는 걷지 않는다. 최대 64개.
     - `locations: true`: 적중 위치를 최대 50개 남긴다.
+    - `maxFiles`: 거기서 본 파일(읽은 것과 읽지 못한 것)이 이보다 많으면 단계가 실패한다. 폴더가 없으면 0개로 친다.
   - 적중 위치의 `path`는 대상 루트 기준 상대 경로다(`/`만 쓴다). 이름 검색 문자열은 대소문자를 무시하고 `<canary>`처럼 `<분류>`로 가린다. 그 다음 `[A-Za-z0-9._ ()@+-]` 밖의 글자는 한 글자씩 `?`로 바꾼다. `/`와 넣은 `<분류>`는 남긴다. 절대 경로와 canary 원문은 넣지 않는다.
   - 압축 파일(zip, gz 등) 안은 검색하지 않는다.
-  - 로그에는 대상 이름(`label`), 바이트 수, 파일 수, 분류별 건수와 함께, 대상마다 `skipped`·`locations`·`locationsTruncated`만 더한다. 절대 경로, 명령, 값, canary 원문은 남지 않는다. `locations`의 `path`는 위에서 가린 상대 경로다.
+  - 로그에는 대상 이름(`label`), 바이트 수, 파일 수, 분류별 건수, 걸린 시간(`elapsedMs`)과 함께, 대상마다 해당할 때 `unreadable`·`skipped`·`exitCode`·`error`·`locations`·`locationsTruncated`·`maxFiles`를 더한다. `unreadable`은 다른 프로세스가 잡고 있는 것처럼 읽지 못한 파일 수다. `maxFiles`가 없으면 이것으로 실패하지 않는다. `launch`가 요약에 대상마다 찍는다. 절대 경로, 명령, 값, canary 원문은 남지 않는다. `locations`의 `path`는 위에서 가린 상대 경로다.
 
 ### M2-B2 단계
 
@@ -186,7 +187,7 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
 
 | 단계 | 하는 일 | 로그에 남는 것 |
 |---|---|---|
-| `command {id}` | `sbuild.rekey` 또는 `sbuild.importCode`를 실행하고 끝날 때까지 기다린다. 모달 답은 단계의 `answers` 또는 큐 기본값 | `id`. 알림 id는 단계의 `messages` |
+| `command {id}` | `sbuild.rekey`, `sbuild.importCode`, `sbuild.startEditingWithoutTarget`(`DEV_COMMAND_IDS`) 가운데 하나를 실행하고 끝날 때까지 기다린다. 모달 답은 단계의 `answers` 또는 큐 기본값 | `id`. 알림 id는 단계의 `messages` |
 | `repoVersions` | 컨테이너 창. 호스트 클론의 `git ls-files -z --cached --others --exclude-standard` 파일마다 헤더를 읽는다 | `files`, `byVersion`, `otherProject`, `unreadable`, `plainNames` |
 | `openFile {path}` | 작업 공간 파일을 편집하지 않고 연다 | `open`, `dirty` |
 | `closeEditors` | M8 Task 5. 컨테이너 창의 편집기 탭을 모두 닫는다. 저장하지 않은 탭이 있으면 닫지 않고 실패한다(저장 질문에 큐가 멈추지 않게). 열린 탭은 같은 클론의 다음 세션에서 다시 열린다 | `closed`(닫으라고 한 탭 수), `left`(닫은 뒤 남은 탭 수) |
@@ -202,7 +203,7 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
 
 | 단계 | 하는 일 | 로그에 남는 것 |
 |---|---|---|
-| `canaryWrite {dir?, suffix?}` | `suffix`(`.go`·`.py`·`.txt`)를 붙이면 언어 서버가 그 파일을 읽는다. 이름 검색은 접미사 없는 canary 이름으로 한다 | `reused` |
+| `canaryWrite {dir?, suffix?}` | `suffix`(`.go`·`.py`·`.rs`·`.ts`·`.cpp`·`.java`·`.cs`·`.txt`)를 붙이면 언어 서버가 그 파일을 읽는다. 이름 검색은 접미사 없는 canary 이름으로 한다 | `reused` |
 | `canaryOpen {dir?, suffix?}` | 그 canary 파일을 편집하지 않고 연다 | `open`, `dirty` |
 | `searchCanary {waitMs?}` | 검색 뷰에서 CONTENT-CANARY로 작업 공간 전체를 찾고 `waitMs`(기본 3000, 0–60000) 기다린다 | `ok` |
 | `searchCount {matches, files, timeoutMs}` | 로드맵 W10-11. 검색 뷰에서 CONTENT-CANARY를 찾은 뒤 결과를 검색 편집기로 옮겨 센다. 적중 수와 파일 수가 정확히 같아질 때까지 다시 찾는다. 검색 편집기는 저장하지 않고 닫는다. 큐: `m3b/queue-search.json` | `matches`, `files`, `tries`, `editorShown`, `left`(닫지 못한 검색 편집기 수) |
@@ -227,7 +228,7 @@ node scripts/e2e/onprem.mjs down
 ```
 
 - 1층은 서버, `runArgs`로 띄운 컨테이너의 `/import` 읽기 전용 마운트, 그리고 호스트에서 호출한 동기화 엔진이다. 상태 표시줄과 창 전환은 보지 않는다.
-- 2층은 `@vscode/test-electron`으로 확장 호스트만 띄운다. Dev Containers는 쓰지 않는다. R7·R8의 폴더는 로컬 `/workspace`라서, 컨테이너 안에서와 같은 경로 검사를 탄다. `/workspace`가 심볼릭 링크면 실행 동안만 빈 디렉터리로 바꾸고 끝나면 링크를 되돌린다. 시험 대상은 문서 추적과 가져오기 거절 알림이다.
+- 2층은 `@vscode/test-electron`으로 확장 호스트만 띄운다. Dev Containers는 쓰지 않는다. R7·R8의 폴더는 로컬 `/workspace`라서, 컨테이너 안에서와 같은 경로 검사를 탄다. `/workspace`가 없으면 만들고, 심볼릭 링크면 실행 동안만 빈 디렉터리로 바꾸고 끝나면 링크를 되돌린다. 시험 대상은 문서 추적과 가져오기 거절 알림이다.
 - 3층은 작업 공간 확장 VSIX와 개발 이미지 빌드 맥락을 `resources/`에 복사한 뒤, 로컬 창에서 컨테이너 창으로 한 번 시도한다. 컨테이너 연결 확장은 CLI로 VSIX를 설치하고, 폴더가 생겼을 때만 설치된 것으로 본다. 창 전환이 안 되면 그 항목만 NOT MEASURED다.
 - `sbuild.layer2.untitled`는 개발 빌드 하네스 안에서 `SBUILD_LAYER2=1`일 때만 등록된다. 기본 빌드 번들에는 이 명령이 없다. `sbuild.ws.layer2`는 작업 공간 확장의 개발 빌드(`build:dev`, `agent-layer2.mjs`가 쓴다)에만 있고, 그 안에서도 같은 변수가 있을 때만 등록된다. `package.json`에는 없다. 반환은 개수와 참·거짓뿐이다.
 
@@ -279,7 +280,7 @@ M3-B 설계 7장(B1–B11)을 잰다. 계획: `docs/superpowers/plans/2026-11-28
 - 준비물은 위 "준비"와 같다. 서버와 계정은 `onprem.mjs up`, 개발 VSIX는 `pnpm --filter sbuild-ui package:dev`로 만든다.
 
 ```powershell
-node scripts/e2e/m3b.mjs prepare --editor cursor --profile c1            # [--proxy <URL>] [--local-port-host <값>]
+node scripts/e2e/m3b.mjs prepare --editor cursor --profile c1            # [--proxy <URL>] [--local-port-host <값>] [--workspace-trust on|off]
 node scripts/e2e/m3b.mjs clone --name rust1                              # 빈 git 저장소(새 보호 클론)
 node scripts/e2e/m3b.mjs launch --profile c1 --queue scripts/e2e/m3b/queue-rust.json --clone "$env:TEMP\sbuild-e2e\m3b\clones\rust1" --a11y
 node scripts/e2e/m3b.mjs watch-container --clone "$env:TEMP\sbuild-e2e\m3b\clones\rust1" --out "$env:TEMP\sbuild-e2e\m3b\watch.jsonl"
@@ -290,7 +291,7 @@ node scripts/e2e/m3b.mjs cleanup --profile c1 --clone-name rust1
 
 | 명령 | 하는 일 |
 |---|---|
-| `prepare` | 격리 프로필 `%TEMP%\sbuild-e2e\profiles\<이름>-ud`·`-ext`를 만든다. `User/settings.json`에 `update.mode: none`, `workbench.welcomePage.experimentalOnboarding: false`와, 주어지면 `sbuild.containerProxy`·`remote.localPortHost`를 넣는다. Cursor면 전역 `state.vscdb`에 `cursor.glassDefaultOnLogin.handledAtMs`를 넣는다. 새 프로필에는 DB가 없으므로 Cursor의 표(`ItemTable`)를 만든다. `storage.json`이 있으면 창마다 `uiState.glassMode`를 `false`로 한다. VS Code면 같은 DB의 Dev Containers 전역 상태(`ms-vscode-remote.remote-containers`)에 `userConfirmedAttachToContainerRequiresTrust: true`를 넣는다. Dev Containers 0.486.0은 프로필마다 처음 컨테이너에 붙기 전에 모달("Attaching to a container may execute arbitrary code.")로 묻고, 답하기 전에는 컨테이너 창이 열리지 않는다(M4 Task 9). 그다음 개발 VSIX와 컨테이너 확장(`anysphere.remote-containers` 또는 `ms-vscode-remote.remote-containers`)을 CLI로 설치한다 |
+| `prepare` | 격리 프로필 `%TEMP%\sbuild-e2e\profiles\<이름>-ud`·`-ext`를 만든다. `User/settings.json`에 `update.mode: none`, `workbench.welcomePage.experimentalOnboarding: false`와, 주어지면 `sbuild.containerProxy`·`remote.localPortHost`를 넣는다. `--workspace-trust on|off`면 `security.workspace.trust.enabled`도 넣는다. 주지 않으면 넣지 않고 편집기의 기본값대로 둔다(아래 "작업 공간 신뢰"). Cursor면 전역 `state.vscdb`에 `cursor.glassDefaultOnLogin.handledAtMs`를 넣는다. 새 프로필에는 DB가 없으므로 Cursor의 표(`ItemTable`)를 만든다. `storage.json`이 있으면 창마다 `uiState.glassMode`를 `false`로 한다. VS Code면 같은 DB의 Dev Containers 전역 상태(`ms-vscode-remote.remote-containers`)에 `userConfirmedAttachToContainerRequiresTrust: true`를 넣는다. Dev Containers 0.486.0은 프로필마다 처음 컨테이너에 붙기 전에 모달("Attaching to a container may execute arbitrary code.")로 묻고, 답하기 전에는 컨테이너 창이 열리지 않는다(M4 Task 9). 그다음 개발 VSIX와 컨테이너 확장(`anysphere.remote-containers` 또는 `ms-vscode-remote.remote-containers`)을 CLI로 설치한다 |
 | `install-dev` | 준비한 프로필에 지금의 개발 VSIX를 다시 설치한다. 하네스를 고친 뒤 쓴다. 그 프로필의 편집기가 떠 있으면 하지 않는다 |
 | `clone` | `%TEMP%\sbuild-e2e\m3b\clones\<이름>`에 빈 git 저장소를 만든다. 큐의 `connect`와 `sbuild.importCode`가 그곳을 보호 클론으로 만든다 |
 | `launch` | (`--ext-volume sbuild-e2e-ext-<이름>`: 요청자의 `sbuild-<kind>-ext` 대신 이 확장 볼륨을 붙인다. 없으면 라벨을 붙여 만들고, 측정 뒤 `docker volume rm`으로 지운다. 개발용 VSIX에서만 된다) 큐 템플릿을 채워 `%TEMP%\sbuild-e2e\m3b\<프로필>-queue.json`에 쓰고 `SBUILD_DEV_SCRIPT`·`SBUILD_DEV_LOG`(`<프로필>.jsonl`)를 두고 띄운다. `queueDone`을 기다려 단계 수, 실패한 단계(번호와 이름), 뜬 알림 id를 찍는다. 그 프로필의 편집기가 떠 있으면 띄우지 않는다(새 실행이 옛 환경변수의 인스턴스로 넘어간다). Cursor면 띄우기 전마다 `prepare`처럼 glass 전환을 막고, 그 뒤 편집기 프로세스를 다시 본다. 그사이 뜬 편집기는 바꾸기 전 파일을 읽었고 끝날 때 자기 값을 다시 쓰므로 띄우지 않는다. `uiState`가 없는 창은 건드리지 않는다. 저장된 glass 상태가 없고, 로그인 때의 기본값은 상태 DB 키가 막는다. 프로필이 로그인된 뒤 Cursor가 "로그인 시 glass 기본"을 다시 적용해, 세션 몇 초 만에 편집 창을 Agents 창으로 바꾼 적이 있다(두 번째 Go 세션). `--start-min`(기본 10) 안에 하네스 기록이 하나도 없으면 실패한다. 큐가 `{{projectId}}`를 쓰는데 `accounts.json`에 프로젝트 ID가 없으면 띄우지 않는다. 실패한 단계가 있으면(`continueOnFail` 단계도) 종료 코드 3이다. 실패가 예상된 실행(거부, D5 위치가 나오는 검색)은 `--allow-failed`를 준다. `--expect-prompt <id>`(여러 번)는 그 알림이 실행 중 어느 창에서든 뜨지 않았으면 실패한다. `--a11y`는 `--force-renderer-accessibility`로 띄운다. 게시자 신뢰 대화 상자(B9)를 UI 자동화로 답할 때 쓴다. `--no-wait`는 기다리지 않는다 |
@@ -340,6 +341,19 @@ git worktree remove "$env:TEMP\sbuild-e2e\v026"
 # 측정 뒤. sbuild-dev-rust:0.2.6도 측정 전에 없던 것이면 지운다
 docker image rm sbuild-e2e-oldrust:m8
 ```
+
+### 작업 공간 신뢰
+
+`security.workspace.trust.enabled`는 애플리케이션 설정이라 사용자 설정에 적은 값만 듣고, 바꾸면 편집기가 다시 시작하겠느냐고 묻는다. 그래서 `prepare`가 편집기를 띄우기 전에 적는다. 창마다 신뢰된 창인지는 하네스 로그의 `activate` 기록에 있는 `trusted`(`vscode.workspace.isTrusted`)로 본다. 2026-12-27에 격리 프로필에서 잰 것이다.
+
+| | Cursor 3.31.15 | VS Code 1.151.1 |
+|---|---|---|
+| 신뢰의 기본값 | 꺼짐. 어느 폴더든 신뢰된 것으로 본다(`trusted: true`) | 켜짐 |
+| `task.allowAutomaticTasks`의 기본값 | 켜짐. 폴더를 열 때 도는 작업(`runOn: folderOpen`)은 신뢰를 켜고 폴더를 신뢰하지 않았을 때 시작하지 않는다. 사용자 설정에서 이 값만 끄는 것으로는 막지 못한다 | 꺼짐. 저장소가 바꿀 수 없다 |
+| 신뢰를 켰을 때 컨테이너 창 | 클론마다 처음에는 신뢰되지 않은 창으로 열린다. 언어 확장을 설치할 때 "Do you trust the authors of the files in this folder?"를 묻는다. `Trust Workspace & Install`을 누르면 창이 신뢰되고 확장 호스트가 다시 시작하며, 그 뒤 작업과 디버그가 된다. 같은 클론의 다음 세션은 처음부터 신뢰된 창이고 묻지 않는다(컨테이너 이름이 클론마다 같다) | 신뢰된 창으로 열린다 |
+
+- 신뢰를 켜고 로컬 클론 창을 신뢰하지 않은 채로도 한 세션이 끝까지 된다. Cursor 3.31.15에서 가져오기, 컨테이너 창, 언어 서버, 터미널, 작업, `npm ci`, 시험, 디버그, 세션 끝까지 22단계가 모두 통과했다. VS Code 1.150.0도 같다(`docs/superpowers/reports/2026-12-27-vscode-agent-host-block-e2e.md`의 회차. 로컬 창은 `trusted: false`, 컨테이너 창은 `true`였다).
+- Cursor를 `--workspace-trust on`으로 재면 그 대화 상자에 답해야 한다. `launch --a11y`로 띄우고 `m3b/uia-trust.ps1 -Actions trust-workspace`를 함께 돌린다. 이름이 정확히 `Trust Workspace & Install`인 단추만 누른다. 게시자를 묻는 대화 상자의 `trust`·`cancel`과 이어 쓸 수 있고(`-Actions trust-workspace,trust`), 대화 상자가 뜨는 순서대로 적는다. 모르는 동작이 있으면 아무것도 누르지 않고 종료 코드 2다. 이 동작은 아직 편집기에서 돌려 보지 않았다.
 
 ### M3-B 단계
 
