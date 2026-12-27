@@ -191,6 +191,14 @@ describe('sweepPartialBundles', () => {
     expect(await sweepPartialBundles(join(dir, 'missing'), NOW)).toBe(0);
   });
 
+  test('a folder that cannot be listed has nothing to remove, while the sweep of sbuild test still fails there', async () => {
+    // A file stands in for it: root, who runs the Linux suite in the container, may list any folder.
+    const path = await file(join(await tempDir(), 'out'));
+
+    expect(await sweepPartialBundles(path, NOW)).toBe(0);
+    await expect(sweepPartials(path, NOW)).rejects.toMatchObject({ code: 'ENOTDIR' });
+  });
+
   if (!win32) {
     test('a link of that name to a file stays, and so does the file', async () => {
       const dir = await tempDir();

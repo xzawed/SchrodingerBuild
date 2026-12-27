@@ -91,15 +91,19 @@ export function sweepPartials(dir: string, nowMs: number, seams: SweepSeams = {}
   return sweepKind(PARTIAL_REPORTS, dir, nowMs, seams);
 }
 
-/** The start sweep of `sbuild build`: the `<UTC>-<8 hex>.sbx.partial` files. */
+/**
+ * The start sweep of `sbuild build`: the `<UTC>-<8 hex>.sbx.partial` files. A build only writes into the folder, so
+ * one that cannot be listed has nothing to remove and does not stop the build.
+ */
 export function sweepPartialBundles(dir: string, nowMs: number, seams: SweepSeams = {}): Promise<number> {
-  return sweepKind(PARTIAL_BUNDLE, dir, nowMs, seams);
+  return sweepKind(PARTIAL_BUNDLE, dir, nowMs, seams).catch(() => 0);
 }
 
 /**
  * Removes what `kind` names right under `dir`: real folders or regular files (never links or
  * junctions) not modified for PARTIAL_SWEEP_AGE_MS, looking at the age again right before each
- * removal: another `sbuild` may write into the same output folder. Returns how many went.
+ * removal: another `sbuild` may write into the same output folder. Returns how many went; rejects
+ * only when `dir` cannot be listed.
  */
 async function sweepKind(kind: PartialKind, dir: string, nowMs: number, seams: SweepSeams): Promise<number> {
   const look = seams.lstat ?? fsLstat;
