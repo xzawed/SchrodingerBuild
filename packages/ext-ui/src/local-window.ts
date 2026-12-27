@@ -110,7 +110,6 @@ import { devImagePickItems } from './languages.js';
 import { leftoverVerdict } from './leftover.js';
 import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
 import { startStateWrites } from './install-attempts.js';
-import { updateTogether } from './state-batch.js';
 import { statusText } from './status.js';
 import {
   CLONE_FOLDER_TRUSTED_TEXT,
@@ -190,7 +189,7 @@ function activeRecords(ctx: UiContext, clonePath: string): Array<{ name: string;
 }
 
 async function forgetContainer(ctx: UiContext, name: string): Promise<void> {
-  await updateTogether(ctx.ext.globalState, [
+  await ctx.state.write([
     [activeKey(name), undefined],
     [installAttemptsKey(name), undefined],
     [detachedKey(name), undefined],
@@ -207,7 +206,7 @@ async function showPendingNotice(ctx: UiContext, root: string): Promise<void> {
   const key = noticeKey(root);
   const reason = ctx.ext.globalState.get(key);
   if (reason === undefined) return;
-  await ctx.ext.globalState.update(key, undefined);
+  await ctx.state.write([[key, undefined]]);
   if (!isEndSessionReason(reason)) return;
   if (reason === 'stopped') void info(ctx, `endNotice.${reason}`, endNotice(reason));
   else void warn(ctx, `endNotice.${reason}`, endNotice(reason));
@@ -369,7 +368,7 @@ function showTrustNotice(ctx: UiContext, root: string, trusted: boolean): Array<
     const { enable, later, never } = BUTTONS.workspaceTrustOff;
     void warn(ctx, notice, TRUST_OFF_TEXT, enable, later, never).then((choice) => {
       if (choice === enable) void enableWorkspaceTrust(ctx);
-      else if (choice === never) void state.update(workspaceTrustAskedKey, NEVER_ASK_TRUST);
+      else if (choice === never) void ctx.state.writeLater([[workspaceTrustAskedKey, NEVER_ASK_TRUST]]);
     });
   } else if (notice === 'cloneFolderTrusted') {
     const { manage } = BUTTONS.cloneFolderTrusted;
@@ -384,7 +383,7 @@ function showTrustNotice(ctx: UiContext, root: string, trusted: boolean): Array<
  * the next window.
  */
 function offerWorkspaceTrust(ctx: UiContext, root: string): void {
-  void updateTogether(ctx.ext.globalState, showTrustNotice(ctx, root, false)).catch(() => {});
+  void ctx.state.writeLater(showTrustNotice(ctx, root, false)).catch(() => {});
 }
 
 /** Fixed text, no name from the clone. The user's confirmation covers this content only (editor-config-check.ts). */
@@ -400,11 +399,11 @@ async function warnEditorConfig(ctx: UiContext, root: string): Promise<void> {
   if (digest === undefined) {
     // Nothing to confirm, so no button: closing it is remembered for this editor start.
     await warn(ctx, 'cloneEditorConfig', editorConfigText(false));
-    await state.update(unreadKey, editorRun);
+    await ctx.state.writeLater([[unreadKey, editorRun]]);
     return;
   }
   const { confirm } = BUTTONS.cloneEditorConfig;
-  onChoice(warn(ctx, 'cloneEditorConfig', editorConfigText(true), confirm), confirm, () => state.update(key, digest));
+  onChoice(warn(ctx, 'cloneEditorConfig', editorConfigText(true), confirm), confirm, () => ctx.state.writeLater([[key, digest]]));
 }
 
 async function showDetectNotice(ctx: UiContext, root: string): Promise<boolean> {
@@ -415,7 +414,7 @@ async function showDetectNotice(ctx: UiContext, root: string): Promise<boolean> 
   const offersStart = config.projectId === undefined && ctx.ext.globalState.get(key) === undefined;
   const trustWrites = showTrustNotice(ctx, root, vscode.workspace.isTrusted);
   // One write for both notices. A record that could not be stored only shows its notice once more.
-  await updateTogether(ctx.ext.globalState, offersStart ? [[key, true], ...trustWrites] : trustWrites).catch(() => {});
+  await ctx.state.write(offersStart ? [[key, true], ...trustWrites] : trustWrites).catch(() => {});
   if (offersStart) {
     const { start, later } = BUTTONS.detectNotice;
     void info(ctx, 'detectNotice', '보호된 프로젝트입니다. 편집을 시작할까요?', start, later).then((choice) => {
@@ -1103,7 +1102,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           if (warning.baseline === 'adopted') foreignAdopted = warning.count;
         }
         // Untrusted until this session's end check passes: a crash leaves it so for the next start.
-        await ctx.ext.globalState.update(cloneTrustKey(cloneId), { baseline: cloneBaseline, trusted: false, clonePath: root } satisfies CloneTrust);
+        await ctx.state.write([[cloneTrustKey(cloneId), { baseline: cloneBaseline, trusted: false, clonePath: root } satisfies CloneTrust]]);
         ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}${kept !== undefined ? ' (kept)' : ''}`);
         // Once more right before Docker resolves the paths: the clone scan above can take seconds.
         try {
@@ -1178,7 +1177,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
     cloneBaseline,
     ...(foreignAdopted !== undefined ? { foreignAdopted } : {}),
   };
-  await updateTogether(ctx.ext.globalState, startStateWrites(name, record));
+  await ctx.state.write(startStateWrites(name, record));
   ctx.log(`container ${name} started; switching the window`);
   await openContainerWindow(name);
 }

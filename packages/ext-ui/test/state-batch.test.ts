@@ -1,5 +1,5 @@
-import { expect, test } from 'vitest';
-import { STATE_ECHO_MS, clearWrites, quietDelayMs, updateTogether, type StateWriter } from '../src/state-batch.js';
+import { describe, expect, test } from 'vitest';
+import { STATE_ECHO_MS, WindowState, clearWrites, quietDelayMs, updateTogether, type StateWriter } from '../src/state-batch.js';
 import { STATE_SETTLE } from '../src/dev-settle.js';
 
 /** A memento whose updates resolve only when released, recording what was asked when. */
@@ -50,6 +50,73 @@ test('a failed update fails the change, after every update was asked', async () 
   pending[0].reject(Object.assign(new Error('x'), { name: 'StorageError' }));
   pending[1].resolve();
   await expect(done).rejects.toMatchObject({ name: 'StorageError' });
+});
+
+describe('WindowState', () => {
+  /** A clock that only `sleep` moves, and a memento that notes the time of each update. */
+  function windowState() {
+    let at = 1_000;
+    const writes: Array<[number, string, unknown]> = [];
+    const memento: StateWriter = {
+      update: async (key, value) => {
+        writes.push([at, key, value]);
+      },
+    };
+    const sleep = async (ms: number) => {
+      const until = at + ms;
+      await Promise.resolve();
+      at = Math.max(at, until);
+    };
+    return { state: new WindowState(memento, { now: () => at, sleep }), writes, pass: (ms: number) => (at += ms) };
+  }
+
+  test('a write that can wait comes after the echo of the last one', async () => {
+    const { state, writes, pass } = windowState();
+    await state.write([['shown', 1]]);
+    pass(150);
+    await state.writeLater([['never', true]]);
+    expect(writes).toEqual([
+      [1_000, 'shown', 1],
+      [1_000 + STATE_ECHO_MS, 'never', true],
+    ]);
+    pass(STATE_ECHO_MS);
+    await state.writeLater([['seen', 2]]);
+    expect(writes.at(-1)).toEqual([1_000 + 2 * STATE_ECHO_MS, 'seen', 2]);
+  });
+
+  test('two that wait at the same time do not write together', async () => {
+    const { state, writes } = windowState();
+    await state.write([['shown', 1]]);
+    await Promise.all([state.writeLater([['a', 1]]), state.writeLater([['b', 2]])]);
+    expect(writes.map(([at]) => at)).toEqual([1_000, 1_000 + STATE_ECHO_MS, 1_000 + 2 * STATE_ECHO_MS]);
+  });
+
+  test('without a write before it nothing waits, and no entries is no write and moves no clock', async () => {
+    const { state, writes } = windowState();
+    await state.write([]);
+    await state.writeLater([['a', 1]]);
+    expect(writes).toEqual([[1_000, 'a', 1]]);
+  });
+
+  test('a record that is no longer wanted after the wait is not written', async () => {
+    const { state, writes } = windowState();
+    await state.write([['shown', 1]]);
+    let ended = false;
+    const later = state.writeLater([['a', 1]], () => ended);
+    ended = true;
+    await later;
+    expect(writes).toHaveLength(1);
+  });
+
+  test('a write that failed counts as made: it may have been stored', async () => {
+    let at = 0;
+    const slept: number[] = [];
+    const failing: StateWriter = { update: () => Promise.reject(new Error('x')) };
+    const state = new WindowState(failing, { now: () => at, sleep: async (ms) => { slept.push(ms); at += ms; } });
+    await expect(state.write([['a', 1]])).rejects.toThrow('x');
+    await expect(state.writeLater([['b', 2]])).rejects.toThrow('x');
+    expect(slept).toEqual([STATE_ECHO_MS]);
+  });
 });
 
 test('no entries is no write', async () => {
