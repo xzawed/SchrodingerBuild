@@ -1,0 +1,17 @@
+{
+  "runId": "agent-host-reconnect-{{startMs}}",
+  "defaults": {
+    "leftoverContainer": "reconnect"
+  },
+  "steps": [
+    {
+      "step": "waitFor",
+      "window": "local",
+      "condition": {
+        "kind": "messageShown",
+        "id": "endNotice.forwarding_unchecked"
+      },
+      "timeoutMs": 240000
+    }
+  ]
+}

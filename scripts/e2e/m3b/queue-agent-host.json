@@ -1,0 +1,184 @@
+{
+  "runId": "agent-host-{{startMs}}",
+  "importSource": "{{fixture:node}}",
+  "defaults": {
+    "importConfirm": "import"
+  },
+  "steps": [
+    {
+      "step": "connect",
+      "window": "local",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}"
+    },
+    {
+      "step": "command",
+      "window": "local",
+      "id": "sbuild.importCode",
+      "account": "dev1",
+      "answers": {
+        "devImage": "node"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-host-forwarding-start",
+      "argv": [
+        "sh",
+        "-c",
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; for p in /root/.gnupg/S.* /root/.docker/config.json; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 2; fi; done; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; for p in /tmp/vscode-ah-*; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 4; fi; done; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-gitconfig",
+      "argv": [
+        "sh",
+        "-c",
+        "test ! -e /root/.gitconfig && test ! -e /root/.config/git/config"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "canaryWrite",
+      "window": "container",
+      "dir": "canary",
+      "suffix": ".ts"
+    },
+    {
+      "step": "canaryFixture",
+      "window": "container",
+      "lang": "node",
+      "dir": "tests"
+    },
+    {
+      "step": "terminalCanary",
+      "window": "container"
+    },
+    {
+      "step": "runTask",
+      "window": "container",
+      "label": "m3b-print",
+      "timeoutMs": 120000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b8-npm-ci",
+      "argv": [
+        "bash",
+        "-lc",
+        "cd /workspace && npm ci"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b9-bundle-installed",
+      "argv": [
+        "sh",
+        "-c",
+        "{{file:wait-extensions.sh}}",
+        "sh",
+        "vitest.explorer"
+      ],
+      "expectExit": 0,
+      "timeoutMs": 1000000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "src/lang-check.ts",
+      "content": "import { compute } from './compute.ts';\nexport const broken: number = 'not a number';\nexport const used = compute();\n"
+    },
+    {
+      "step": "languageCheck",
+      "window": "container",
+      "path": "src/lang-check.ts",
+      "definition": {
+        "line": 2,
+        "character": 20
+      },
+      "diagnostics": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "a-tsserver",
+      "argv": [
+        "pgrep",
+        "-f",
+        "[t]sserver"
+      ],
+      "expectExit": 0
+    },
+    {
+      "step": "deleteFile",
+      "window": "container",
+      "path": "src/lang-check.ts"
+    },
+    {
+      "step": "openFile",
+      "window": "container",
+      "path": "tests/canary.test.ts"
+    },
+    {
+      "step": "runTests",
+      "window": "container",
+      "discoverMs": 120000,
+      "timeoutMs": 1800000,
+      "continueOnFail": true
+    },
+    {
+      "step": "debugRun",
+      "window": "container",
+      "config": "m3b-node",
+      "file": "src/main.ts",
+      "line": 3,
+      "variable": "answer",
+      "expect": "42",
+      "timeoutMs": 1800000
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "work-done"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 540000
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "b6-no-host-forwarding-end",
+      "argv": [
+        "sh",
+        "-c",
+        "for e in /proc/[0-9]*/environ; do for v in $(tr '\\0' '\\n' < \"$e\" 2>/dev/null | grep -E '^(SSH_AUTH_SOCK|REMOTE_CONTAINERS_IPC)=' | cut -d= -f2-); do [ -S \"$v\" ] && exit 1; done; done; for p in /root/.gnupg/S.* /root/.docker/config.json; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 2; fi; done; git config --global --get-regexp '^credential' >/dev/null 2>&1 && exit 3; for p in /tmp/vscode-ah-*; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then exit 4; fi; done; exit 0"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}

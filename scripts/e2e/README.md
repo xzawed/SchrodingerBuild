@@ -714,6 +714,33 @@ node scripts/e2e/onprem.mjs down
 
 - C8의 Ctrl+C는 M3-A와 같다. Git Bash에서 띄우면 CLI에 닿지 않는다(위 "M3-A 봉인 빌드와 실행").
 
+## 에이전트 호스트 막기 실측
+
+설계(`docs/superpowers/specs/2026-12-26-vscode-agent-host-block-design.md`) 7장의 V1–V6을 잰다. 드라이버는 `m3b.mjs`다. 예제는 Node다. 새 릴리스를 내기 전에는 그때의 최신 VS Code로 V1을 다시 잰다(로드맵 10.1).
+
+회차마다 새 프로필과 새 클론을 쓴다. `launch --no-wait` 바로 뒤에 `agent-host-watch`를 부르고, 판정이 나온 뒤 큐가 끝나기를 기다린다(`<프로필>.jsonl`의 `queueDone`).
+
+```powershell
+node scripts/e2e/m3b.mjs prepare --editor code --profile ah1          # [--proxy <URL>]
+node scripts/e2e/m3b.mjs clone --name ah1
+node scripts/e2e/m3b.mjs launch --profile ah1 --queue scripts/e2e/m3b/queue-agent-host.json --clone "$env:TEMP\sbuild-e2e\m3b\clones\ah1" --no-wait
+node scripts/e2e/m3b.mjs agent-host-watch --clone "$env:TEMP\sbuild-e2e\m3b\clones\ah1" --out "$env:TEMP\sbuild-e2e\m3b\ah1-record.txt" --max-min 8
+```
+
+| 큐 | 쓰임 |
+|---|---|
+| `queue-agent-host.json` | V1, V3, V6. 가져오기 창 하나에서 언어 서버, 터미널, 작업, 시험, 디버그를 하고, `--max-min 8`보다 길게 기다린 뒤 끝낸다. 22단계 |
+| `queue-agent-host-ai-on.json` | V2. 예제 `node-ai-on`의 `.vscode/settings.json`에 `chat.disableAIFeatures: false`가 있다 |
+| `queue-agent-host-fault.json` | V4. `fault-ready` 표시가 나오면 밖에서 아래 셋 가운데 하나를 한다. 세션이 끝나고 `endNotice.host_forwarding`이 떠야 한다. 큐는 끝나지 않으므로 로그로 본다. 그 뒤 같은 프로필로 `queue-scan.json`을 돌려 평문을 찾는다 |
+| `queue-agent-host-old-image.json` | V5. 예제 `node-old-image`의 `schrodinger.yml`이 옛 이미지(`sbuild-dev-node:0.2.10`, 이 PC에 있어야 한다)를 가리킨다. 둘째 세션이 키를 넘기기 전에 `forwarding_unchecked`로 끝나야 한다 |
+| `queue-agent-host-old-start.json`, `queue-agent-host-reconnect.json` | V5. 옛 태그(v0.2.11)의 worktree에서 만든 개발 VSIX로 앞의 큐를 돌리고 `fault-ready` 뒤 `close-editor`한다. `install-dev`로 새 VSIX를 넣고 뒤의 큐를 돌린다 |
+
+- V3: 컨테이너가 뜨자마자 `docker exec -d`로 `sleep` 300개를 띄운다. 에이전트 호스트보다 먼저 떠 있어야 한다.
+- V4의 셋: `mkdir /tmp/vscode-ah-fwd-probe`, 감시를 `kill -STOP`한 뒤 같은 `mkdir`, `kill -STOP`만. 감시는 컨테이너 안의 PID 7이고(1은 `tini`), 멈추기 전에 `/proc/7/comm`이 `sbuild-watch`인지 본다.
+- V5의 다시 연결: 닫은 뒤 2분을 넘기고(`LIVE_PING_AGE_SEC`), 5분을 넘기지 않는다. 일찍 열면 제품이 다른 창이 쓰는 중으로 보고(`containerInUse`), 늦으면 감시가 컨테이너를 끝낸다.
+- V6: `prepare --editor cursor`, `agent-host-watch --no-agent-host`. 확장 볼륨이 비어 있으면 Cursor가 게시자를 신뢰할지 묻는다. `launch --a11y`로 띄우고 `m3b/uia-trust.ps1 -Actions trust`를 함께 돌린다. 답하지 않으면 10분 뒤 `languageExtensionFailed`가 뜬다.
+- 소켓에 요청을 보내지 않는다. 호스트 쪽에 실제 자격 증명이 있다.
+
 ## 정리
 
 ```powershell

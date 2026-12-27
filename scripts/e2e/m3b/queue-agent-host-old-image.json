@@ -1,0 +1,61 @@
+{
+  "runId": "agent-host-old-image-{{startMs}}",
+  "importSource": "{{fixture:node-old-image}}",
+  "defaults": {
+    "importConfirm": "import"
+  },
+  "steps": [
+    {
+      "step": "connect",
+      "window": "local",
+      "server": "http://127.0.0.1:8080",
+      "projectId": "{{projectId}}"
+    },
+    {
+      "step": "command",
+      "window": "local",
+      "id": "sbuild.importCode",
+      "account": "dev1",
+      "answers": {
+        "devImage": "node"
+      }
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "messageShown",
+        "id": "importDone"
+      },
+      "timeoutMs": 120000
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    },
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 600000
+    },
+    {
+      "step": "waitFor",
+      "window": "local",
+      "condition": {
+        "kind": "messageShown",
+        "id": "endNotice.forwarding_unchecked"
+      },
+      "timeoutMs": 300000
+    }
+  ]
+}
