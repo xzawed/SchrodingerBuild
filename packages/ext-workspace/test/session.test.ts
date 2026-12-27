@@ -56,6 +56,7 @@ import {
   isSbuildContainer,
   parseProjectId,
   readProjectConfigFile,
+  restoreNotices,
   scanAllVersions,
   takeAddKeysArgs,
   takeStartArgs,
@@ -1151,6 +1152,16 @@ test('restored drafts and kept records are announced on the workspace side only'
   await ctl.stop();
 });
 
+test('the notice about kept records names every reason, damage and exclusion among them', async () => {
+  const { warnings, info } = restoreNotices(undefined, { kept: 3, discarded: 0 });
+  expect(info).toEqual([]);
+  expect(warnings).toHaveLength(1);
+  for (const part of ['무시 파일 3개', '키를 받지 못했거나', '손상', '무시 대상이 아니거나', '제외 목록', '한도', '저장소 파일이 있어']) {
+    expect(warnings[0]).toContain(part);
+  }
+  expect(restoreNotices(undefined, { kept: 0, discarded: 0 })).toEqual({ info: [], warnings: [] });
+});
+
 test('real drafts: a root file named Untitled-1 whose base changed gets the original-changed warning', async () => {
   const { ctl, ws, drafts, shown, infos } = await fakeController();
   await mkdir(ws, { recursive: true });
@@ -1273,6 +1284,53 @@ test('real engine: a draft saved before stop comes back in place at the next sta
   expect(await readFile(join(root, 'ws2', '.env'), 'utf8')).toBe('TOKEN=abc\n');
   expect(await readdir(drafts)).toEqual([]);
   await second.stop();
+});
+
+test('real engine: started again on the same workspace, ignored files go on being kept', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sbuild-ctl-real-'));
+  temps.push(root);
+  const repo = join(root, 'repo');
+  const drafts = join(root, 'drafts');
+  const ignored = join(root, 'ignored');
+  const [used, fresh] = [join(root, 'ws1'), join(root, 'ws2')];
+  for (const dir of [join(repo, '.git'), drafts, ignored, used, fresh]) await mkdir(dir, { recursive: true });
+  await writeFile(join(used, '.gitignore'), '*.env\n');
+  await writeFile(join(used, 'a.env'), 'TOKEN=old\n');
+  await writeFile(join(used, 'b.env'), 'TOKEN=b\n');
+
+  const shown: string[] = [];
+  const controller = (ws: string) =>
+    new WorkspaceController({
+      createEngine: (o) => new SyncEngine({ ...o, retryDelaysMs: [] }),
+      watchWorkspace: () => ({ dispose: () => {} }),
+      showWarning: (message) => shown.push(message),
+      showInfo: () => {},
+      aliveFile: join(root, 'alive'),
+      repoRoot: repo,
+      workspaceRoot: ws,
+      draftsRoot: drafts,
+      ignoredRoot: ignored,
+    });
+
+  const first = controller(used);
+  await first.start(startArgs(1));
+  await first.stop();
+  expect(await readdir(ignored)).toHaveLength(2);
+
+  // A window reload: a new extension host, the same /workspace.
+  const reloaded = controller(used);
+  const result = await reloaded.start(startArgs(1));
+  expect(result.ignored).toEqual({ restored: 0, kept: 0, discarded: 0 });
+  await writeFile(join(used, 'a.env'), 'TOKEN=new\n');
+  await rm(join(used, 'b.env'));
+  await reloaded.stop();
+  expect(shown).toEqual([]);
+
+  const next = controller(fresh);
+  expect((await next.start(startArgs(1))).ignored).toEqual({ restored: 1, kept: 0, discarded: 0 });
+  expect(await readFile(join(fresh, 'a.env'), 'utf8')).toBe('TOKEN=new\n');
+  expect(existsSync(join(fresh, 'b.env'))).toBe(false);
+  await next.stop();
 });
 
 test('CleanHashes records, overwrites and forgets the sha256 of the clean text', () => {

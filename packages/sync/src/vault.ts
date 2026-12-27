@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DecryptionError } from '@sbuild/crypto';
@@ -10,6 +10,7 @@ import {
   hasSymlinkAncestor,
   removeStaleTemps,
   sha256hex,
+  unreadableCode,
 } from './fs-util.js';
 import type { KeyRing } from './keyring.js';
 import { RECORD_OVERHEAD_BYTES, RecordError, isSafeRecordPath, openRecord, sealRecord } from './sealed.js';
@@ -41,6 +42,8 @@ export const DEFAULT_VAULT_MAX_FILES = 10_000;
 export const DEFAULT_VAULT_MAX_TOTAL_BYTES = 200 * 1024 * 1024;
 
 const RECORD_NAME = /^[0-9a-f]{64}$/;
+/** Before random hex: a damaged record set aside. `RECORD_NAME` does not match it, so no restore reads it. */
+const SET_ASIDE_SUFFIX = '.aside-';
 
 /** Entries without `/` match any path segment; entries with `/` match that path and everything under it. */
 export function isVaultExcluded(plainRel: string, excludes: readonly string[]): boolean {
@@ -56,8 +59,10 @@ export function vaultFileName(nameKey: Buffer, plainRel: string): string {
 
 export type VaultSkipReason = 'too-large' | 'limit' | 'kept-record';
 
+/** A record whose file was already in the workspace and took it over is counted nowhere. */
 export interface VaultRestore {
   restored: number;
+  /** Records left where they are, damaged ones included. */
   kept: number;
   /** Records deleted because their key version was destroyed and is not in the ring. */
   discarded: number;
@@ -73,7 +78,8 @@ export interface VaultConfig {
   maxTotalBytes?: number;
   /**
    * Once per reason per session, with the first path not vaulted. too-large: over maxBytes.
-   * limit: maxFiles or maxTotalBytes reached. kept-record: a kept record exists for the same path.
+   * limit: maxFiles or maxTotalBytes reached. kept-record: a kept record, not a damaged one, exists for the
+   * same path.
    */
   onSkipped?(reason: VaultSkipReason, plainRel: string): void;
 }
@@ -95,10 +101,22 @@ export interface VaultHost {
 interface VaultEntry {
   fileName: string;
   size: number;
+  /** NaN for a taken-over record that has not been compared with its file yet. */
   mtimeMs: number;
   hash: string;
   version: number;
 }
+
+/**
+ * The record's key was there and the record does not open: changed bytes, or not ciphertext at all. A newer format,
+ * another project's record and one that opens to another layout are not damage.
+ */
+function isDamaged(err: RecordError | DecryptionError, data: Buffer): boolean {
+  if (err instanceof DecryptionError) return err.code === 'TAMPERED';
+  return err.code === 'NOT_ENCRYPTED' && unreadableCode(data) === 'NOT_ENCRYPTED';
+}
+
+const neverCompared = (entry: VaultEntry) => Number.isNaN(entry.mtimeMs);
 
 const joinRel = (dir: string, name: string) => (dir === '' ? name : `${dir}/${name}`);
 const isUnder = (path: string, dir: string) => dir === '' || path.startsWith(`${dir}/`);
@@ -106,7 +124,8 @@ const isAtOrUnder = (path: string, dir: string) => path === dir || isUnder(path,
 
 /**
  * Encrypted copies of small ignored files under `config.root`. Runs inside engine jobs only.
- * Deletes and overwrites only records in its in-memory index (written or restored this session).
+ * Deletes and overwrites only records in its in-memory index: written or restored this session, or taken over and
+ * found equal to their file. Any other in the way of a save is copied to another name first.
  */
 export class IgnoredVault {
   private readonly config: VaultConfig;
@@ -117,6 +136,8 @@ export class IgnoredVault {
   private totalBytes = 0;
   /** Records left alone at restore: never written over or deleted. */
   private readonly keptNames = new Set<string>();
+  /** Damaged records found at restore: set aside at the next save of their path. */
+  private readonly damagedNames = new Set<string>();
   private readonly skippedPaths = new Map<VaultSkipReason, Set<string>>();
   private restoreStarted = false;
   /** Until restore() succeeds, records from earlier sessions are unread and must not be written over. */
@@ -189,7 +210,7 @@ export class IgnoredVault {
     const missing = new Set<number>();
     for (const fileName of names.filter((name) => RECORD_NAME.test(name)).sort()) {
       this.host.check();
-      let outcome: 'restored' | 'kept' | 'discarded' | 'not-a-record';
+      let outcome: 'restored' | 'taken-over' | 'kept' | 'damaged' | 'discarded' | 'not-a-record';
       try {
         outcome = await this.restoreOne(fileName, missing, destroyed);
       } catch {
@@ -198,9 +219,9 @@ export class IgnoredVault {
       }
       if (outcome === 'restored') result.restored++;
       if (outcome === 'discarded') result.discarded++;
-      if (outcome === 'kept') {
+      if (outcome === 'kept' || outcome === 'damaged') {
         result.kept++;
-        this.keptNames.add(fileName);
+        (outcome === 'kept' ? this.keptNames : this.damagedNames).add(fileName);
       }
     }
     result.missingVersions = [...missing].sort((a, b) => a - b);
@@ -212,7 +233,7 @@ export class IgnoredVault {
     fileName: string,
     missing: Set<number>,
     destroyed: ReadonlySet<number>,
-  ): Promise<'restored' | 'kept' | 'discarded' | 'not-a-record'> {
+  ): Promise<'restored' | 'taken-over' | 'kept' | 'damaged' | 'discarded' | 'not-a-record'> {
     const { fs, keys } = this.host;
     const recordAbs = join(this.config.root, fileName);
     const st = await this.lstat(recordAbs);
@@ -225,7 +246,7 @@ export class IgnoredVault {
     try {
       opened = openRecord({ kind: 'ignored', fileName, projectId: this.host.projectId, data, getKey: (v) => keys.get(v) });
     } catch (err) {
-      if (err instanceof RecordError || err instanceof DecryptionError) return 'kept';
+      if (err instanceof RecordError || err instanceof DecryptionError) return isDamaged(err, data) ? 'damaged' : 'kept';
       throw err;
     }
     if (opened.kind === 'missing-key') {
@@ -248,8 +269,21 @@ export class IgnoredVault {
     const target = this.wsAbs(rel);
     const existing = await this.lstat(target);
     this.host.check();
-    // The workspace is a fresh tmpfs: anything already there came from the repo.
-    if (existing !== undefined || !(await this.host.belongs(rel))) return 'kept';
+    if ((existing !== undefined && !existing.isFile()) || !(await this.host.belongs(rel))) return 'kept';
+    if (existing !== undefined) {
+      // A new tmpfs holds only what came from the repo, and that does not belong here. So this workspace was in use
+      // before this start (window reload, reconnect), or another program was quicker than this restore. NaN equals no
+      // mtime, so the next update compares the contents. If they differ, nobody may have seen the record's: an earlier
+      // start may have failed to open it. So it is set aside, not written over.
+      this.setEntry(rel, {
+        fileName,
+        size: content.length,
+        mtimeMs: NaN,
+        hash: sha256hex(content),
+        version: opened.dekVersion,
+      });
+      return 'taken-over';
+    }
 
     await fs.mkdir(dirname(target), { recursive: true });
     this.host.check();
@@ -279,7 +313,7 @@ export class IgnoredVault {
           meta: { path: rel },
           content,
         });
-        await atomicWrite(fs, recordAbs, resealed);
+        await atomicWrite(fs, recordAbs, resealed, { flush: true });
         this.setEntry(rel, { ...entry, version: active.version });
       } catch {
         // The old record still opens; the next change reseals it.
@@ -327,9 +361,37 @@ export class IgnoredVault {
       meta: { path: rel },
       content,
     });
-    await atomicWrite(fs, join(this.config.root, fileName), data);
+    const unseen = entry !== undefined && neverCompared(entry) && entry.hash !== hash;
+    if (unseen || this.damagedNames.has(fileName)) {
+      await this.setAside(fileName);
+      // Set aside once, also if the write below fails and is tried again. Its hash still describes the record in place.
+      if (entry !== undefined) this.setEntry(rel, { ...entry, mtimeMs: 0 });
+    }
+    await atomicWrite(fs, join(this.config.root, fileName), data, { flush: true });
     this.host.check();
     this.setEntry(rel, { fileName, size: st.size, mtimeMs: st.mtimeMs, hash, version });
+  }
+
+  /**
+   * Copies a record to another name in its folder before it is written over or deleted: a damaged one, which may still
+   * open with another key, or a taken-over one whose contents differ from its file. A copy, not a rename: until the new
+   * record is in place, a crash must leave the old one under the name a restore reads.
+   */
+  private async setAside(fileName: string): Promise<void> {
+    const recordAbs = join(this.config.root, fileName);
+    let data: Buffer | undefined;
+    try {
+      data = await this.host.fs.readFile(recordAbs);
+    } catch (err) {
+      if (errorCode(err) !== 'ENOENT') throw err;
+    }
+    this.host.check();
+    if (data !== undefined) {
+      const aside = `${recordAbs}${SET_ASIDE_SUFFIX}${randomBytes(8).toString('hex')}`;
+      await atomicWrite(this.host.fs, aside, data, { flush: true });
+      this.host.check();
+    }
+    this.damagedNames.delete(fileName);
   }
 
   /** The guarded fs does not block reads, so every entry checks for a stop. */
@@ -378,6 +440,10 @@ export class IgnoredVault {
   private async remove(rel: string): Promise<void> {
     const entry = this.index.get(rel);
     if (entry === undefined) return;
+    if (neverCompared(entry)) {
+      await this.setAside(entry.fileName);
+      this.setEntry(rel, { ...entry, mtimeMs: 0 });
+    }
     try {
       await this.host.fs.unlink(join(this.config.root, entry.fileName));
     } catch (err) {

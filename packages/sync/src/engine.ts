@@ -14,6 +14,7 @@ import { draftCopyOriginal, freeCopyName } from './copy-name.js';
 import {
   TEMP_PREFIX,
   type SyncFs,
+  type UnreadableCode,
   atomicWrite,
   errorCode,
   headNonce,
@@ -25,6 +26,7 @@ import {
   readHead,
   removeStaleTemps,
   sha256hex,
+  unreadableCode,
 } from './fs-util.js';
 import { IgnoreRules } from './ignore-rules.js';
 import { type ImportLimits, type ImportResult, importTree } from './import.js';
@@ -190,18 +192,6 @@ type RepoRead =
   | { kind: 'unavailable'; nonce: string }
   | { kind: 'missing-key'; version: number }
   | { kind: 'rejected'; code: UnreadableCode | 'WRONG_PROJECT' | 'TAMPERED' };
-
-type UnreadableCode = 'NOT_ENCRYPTED' | 'UNSUPPORTED_VERSION';
-
-/** Why a repo file's header does not read: only the format version is unknown, or it is not ciphertext at all. */
-function unreadableCode(head: Buffer): UnreadableCode {
-  try {
-    parseHeader(head);
-  } catch (err) {
-    if (err instanceof DecryptionError && err.code === 'UNSUPPORTED_VERSION') return 'UNSUPPORTED_VERSION';
-  }
-  return 'NOT_ENCRYPTED';
-}
 
 const GITIGNORE = '.gitignore';
 const GITIGNORE_DEBOUNCE_MS = 2000;
@@ -407,6 +397,7 @@ export class SyncEngine {
 
   /**
    * Inside the engine queue: reads the records and restores those whose path is ignored, untracked and absent.
+   * An ignored, untracked file already at the path takes its record over; the next update compares the two.
    * Records of a `destroyedVersions` version whose key is not in the ring are deleted.
    */
   restoreVault(opts: { destroyedVersions?: readonly number[] } = {}): Promise<VaultRestore> {

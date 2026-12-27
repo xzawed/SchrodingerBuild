@@ -28,4 +28,5 @@ test('the workspace bundle never carries the targets or host-tools package', asy
   // The bundle does carry ext-protocol, the package that could bring targets in.
   expect(inputs.some((p) => p.includes('ext-protocol/src/'))).toBe(true);
   expect(inputs.filter((p) => /(^|[\\/])(targets|host-tools)[\\/]/.test(p))).toEqual([]);
-});
+  // It bundles the whole extension, which takes seconds on a busy PC.
+}, 30_000);
