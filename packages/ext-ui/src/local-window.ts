@@ -113,7 +113,7 @@ import { devImagePickItems } from './languages.js';
 import { leftoverVerdict } from './leftover.js';
 import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
 import { startStateWrites } from './install-attempts.js';
-import { removesAfterFailedRun } from './start-rules.js';
+import { START_IN_PROGRESS_TEXT, cancelSignal, removesAfterFailedRun } from './start-rules.js';
 import { statusText } from './status.js';
 import {
   CLONE_FOLDER_TRUSTED_TEXT,
@@ -574,17 +574,21 @@ async function writeConfig(ctx: UiContext, root: string, c: SbuildConfig): Promi
 /** Starting and importing share one gate: both end in this clone's container. */
 const startGate = new OneAtATime();
 
+function throughGate(ctx: UiContext, flow: () => Promise<void>): Promise<void> {
+  return startGate.run(flow, () => void info(ctx, 'startInProgress', START_IN_PROGRESS_TEXT));
+}
+
 export function startEditing(ctx: UiContext): Promise<void> {
-  return startGate.run(() => startEditingOnce(ctx));
+  return throughGate(ctx, () => startEditingOnce(ctx));
 }
 
 /** The same start with `dev.target` skipped (M13 design 5.3 step 8): nothing remembers it. */
 export function startEditingWithoutTarget(ctx: UiContext): Promise<void> {
-  return startGate.run(() => startEditingOnce(ctx, { skipTarget: true }));
+  return throughGate(ctx, () => startEditingOnce(ctx, { skipTarget: true }));
 }
 
 export function importCode(ctx: UiContext): Promise<void> {
-  return startGate.run(() => importCodeOnce(ctx));
+  return throughGate(ctx, () => importCodeOnce(ctx));
 }
 
 /** Never names the path. */
@@ -882,8 +886,13 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
     let targetStopped: { id: StopTextId; at?: string; codes?: ProbeCode[]; unverified?: true } | undefined;
     let targetTmpfs: string[] = [];
     const started = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `${PREFIX}개발 컨테이너 준비`, cancellable: target !== undefined },
+      { location: vscode.ProgressLocation.Notification, title: `${PREFIX}개발 컨테이너 준비`, cancellable: true },
       async (progress, cancel) => {
+        // A cancel ends an image build or pull at once and is looked at again around `docker run`. The start then ends
+        // without a notice; the token stays for the next start, as after any other stop here. Only a cancel while a
+        // target's image is prepared shows that step's stop, with its button (M13 design 5.9).
+        const signal = cancelSignal(cancel);
+        signal.addEventListener('abort', () => ctx.log('start canceled'));
         progress.report({ message: 'Docker 확인' });
         if (!(await dockerAvailable())) {
           void error(ctx, 'dockerUnavailable', 'Docker Desktop이 실행 중인지 확인하세요.');
@@ -893,37 +902,31 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         if (target !== undefined) {
           // M13 design 5.3 step 4: the target's env image, the overlay, the probe, then the overlay's facts. The
           // Dockerfile goes to docker's stdin only; the log gets the step's fixed reason and the tmpfs count.
-          const aborter = new AbortController();
-          const canceled = cancel.onCancellationRequested(() => aborter.abort());
-          try {
-            const imagesDir = join(ctx.resourcesDir, 'images');
-            const prepared = await prepareTargetImage(
-              { ...TARGET_DEPS, recipeHash: () => overlayRecipeHash(imagesDir) },
-              {
-                projectId,
-                cloneId,
-                lang: target.lang,
-                target: target.target,
-                dockerfile: target.dockerfile,
-                devCaches: projectConfig?.dev?.caches ?? [],
-                proxy,
-                imagesDir,
-                seccompProfile: join(ctx.resourcesDir, SECCOMP_RESOURCE),
-                signal: aborter.signal,
-                step: (step) => progress.report({ message: TARGET_STEP_TEXT[step] }),
-              },
-            );
-            if (prepared.kind === 'stop') {
-              ctx.log(`target image stopped: ${prepared.id} (${prepared.reason})`);
-              targetStopped = { id: prepared.id, at: prepared.at, codes: prepared.codes, unverified: prepared.unverified };
-              return false;
-            }
-            ctx.log(`target image: env built ${prepared.envBuilt}, overlay built ${prepared.overlayBuilt}, tmpfs ${prepared.tmpfs.length}`);
-            runImage = prepared.image;
-            targetTmpfs = prepared.tmpfs;
-          } finally {
-            canceled.dispose();
+          const imagesDir = join(ctx.resourcesDir, 'images');
+          const prepared = await prepareTargetImage(
+            { ...TARGET_DEPS, recipeHash: () => overlayRecipeHash(imagesDir) },
+            {
+              projectId,
+              cloneId,
+              lang: target.lang,
+              target: target.target,
+              dockerfile: target.dockerfile,
+              devCaches: projectConfig?.dev?.caches ?? [],
+              proxy,
+              imagesDir,
+              seccompProfile: join(ctx.resourcesDir, SECCOMP_RESOURCE),
+              signal,
+              step: (step) => progress.report({ message: TARGET_STEP_TEXT[step] }),
+            },
+          );
+          if (prepared.kind === 'stop') {
+            ctx.log(`target image stopped: ${prepared.id} (${prepared.reason})`);
+            targetStopped = { id: prepared.id, at: prepared.at, codes: prepared.codes, unverified: prepared.unverified };
+            return false;
           }
+          ctx.log(`target image: env built ${prepared.envBuilt}, overlay built ${prepared.overlayBuilt}, tmpfs ${prepared.tmpfs.length}`);
+          runImage = prepared.image;
+          targetTmpfs = prepared.tmpfs;
         } else if (image.kind === 'builtin') {
           const tag = imageTag(image.lang, ctx.version);
           if (!(await imageExists(tag))) {
@@ -935,9 +938,11 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
               join(ctx.resourcesDir, 'images'),
               image.lang,
               (step) => ctx.log(`building ${tag}: step ${step}`),
+              signal,
               proxy,
             );
             if (!built.ok) {
+              if ('canceled' in built) return false;
               ctx.log(built.log);
               void error(ctx, 'imageBuildFailed', '개발 이미지를 만들지 못했습니다. 출력 창을 확인하세요.');
               return false;
@@ -951,7 +956,9 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
         } else if (image.kind === 'image') {
           if (!(await imageExists(image.ref))) {
             progress.report({ message: 'schrodinger.yml의 개발 이미지 받는 중' });
-            if (!(await pullImage(image.ref))) {
+            const pulled = await pullImage(image.ref, signal);
+            if (pulled === 'canceled') return false;
+            if (pulled === 'failed') {
               ctx.log('pulling the custom image failed');
               void error(ctx, 'customImagePullFailed', 'schrodinger.yml의 개발 이미지를 받지 못했습니다. 이미지 이름과 레지스트리 접근을 확인하세요.');
               return false;
@@ -1024,6 +1031,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           seccompProfile,
           targetTmpfs,
         });
+        if (signal.aborted) return false;
         progress.report({ message: '컨테이너 시작' });
         // Again: another window may have started this clone while this one logged in.
         if (await cloneInUse(ctx, name)) return false;
@@ -1079,6 +1087,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           }
           return false;
         }
+        if (signal.aborted) return false;
         const run = await runContainer(ctx.devRunArgs?.(args) ?? args);
         if (run.code !== 0) {
           ctx.log(
@@ -1090,9 +1099,16 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
             }),
           );
           if (removesAfterFailedRun(run.code)) ctx.log(`removing the container of the failed start: ${await removeContainer(name)}`);
+          if (signal.aborted) return false;
           void error(ctx, 'dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
           return false;
         }
+        // Only from here on is the container of this name known to be this start's.
+        const removeCanceled = async () => {
+          ctx.log(`removing the container of the canceled start: ${await removeContainer(name)}`);
+          return false;
+        };
+        if (signal.aborted) return removeCanceled();
         // M7 Task 9: before anything runs in it, the container must have the clone read-only and the outbox.
         const mounts = mountVerdict((await containerMounts(name)) ?? '');
         if (mounts !== 'ok') {
@@ -1117,7 +1133,8 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
             void warn(ctx, 'mavenProxySettingsFailed', '개발 컨테이너에 Maven 프록시 설정을 쓰지 못했습니다. Maven 받기가 프록시를 쓰지 않습니다.');
           }
         }
-        return true;
+        // The cancel button is there until here.
+        return signal.aborted ? removeCanceled() : true;
       },
     );
     if (!started) {
