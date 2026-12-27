@@ -511,9 +511,13 @@ export class SyncEngine {
     return this.vault?.skipped() ?? 0;
   }
 
-  /** Waits for the queue to drain, except during a long job, which would hold up key delivery. */
+  /**
+   * Waits for the queue to drain, except during a long job, which would hold up key delivery. A version marked
+   * unavailable before is readable from here on: a full rescan brings its files.
+   */
   async addKey(version: number, key: Buffer): Promise<void> {
     this.keys.add(version, key);
+    this.unavailable.delete(version);
     this.wanted.delete(version);
     this.requeuePending(version);
     if (this.longRunning === 0) await this.idle();

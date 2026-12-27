@@ -162,6 +162,35 @@ test('after markUnavailable the workspace edit is written with the active versio
   expect(issues).toEqual([{ code: 'KEY_VERSION_UNAVAILABLE', repoRel }]);
 });
 
+test('a key that arrives after markUnavailable is used: the new content comes, and a save over it becomes a conflict', async () => {
+  const ctx = async () => {
+    const synced = await syncedFile('x.txt', 'base\n');
+    const key2 = randomBytes(32);
+    await putCipher(synced.pair.repo, synced.keys, 'x.txt', 'theirs\n', { version: 2, key: key2 });
+    synced.engine.enqueueRepo(synced.repoRel);
+    await synced.engine.idle();
+    await synced.engine.markUnavailable(2);
+    expect(synced.issues).toEqual([{ code: 'KEY_VERSION_UNAVAILABLE', repoRel: synced.repoRel }]);
+    synced.issues.length = 0;
+    await synced.engine.addKey(2, Buffer.from(key2));
+    return synced;
+  };
+  {
+    const { pair, engine, issues } = await ctx();
+    await engine.fullRescan();
+    expect(await readText(join(pair.ws, 'x.txt'))).toBe('theirs\n');
+    expect(issues).toEqual([]);
+  }
+  {
+    const { pair, keys, engine, issues } = await ctx();
+    await fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n');
+    engine.enqueueWorkspace('x.txt');
+    await engine.idle();
+    await expectBothKept(pair, keys, 'x.txt');
+    expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x.txt' }]);
+  }
+});
+
 test('a conflict copy under an ignored folder is still synced', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();
