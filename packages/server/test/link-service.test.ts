@@ -311,19 +311,22 @@ describe('LinkService', () => {
     expect(() => keys.openSecret(`totp:${dev}`, sealed)).toThrow();
     expect(() => keys.openSecret(`totp:${id}`, sealed)).toThrow();
 
-    const withKeys = (provider: EnvKeyProvider) =>
-      new LinkService(db.pool, new KeyService(db.pool, provider, audit), audit, cfg);
+    const keysOf = (provider: EnvKeyProvider) => new KeyService(db.pool, provider, audit);
+    const withKeys = (provider: EnvKeyProvider) => new LinkService(db.pool, keysOf(provider), audit, cfg);
+    // The check at start, on what the links hold.
+    const check = async (provider: EnvKeyProvider) =>
+      keysOf(provider).assertSealedSecretsOpen(await links.sealedSecrets());
     const onlyB = withKeys(new EnvKeyProvider(rootB));
-    await expect(onlyB.verifySealedSecrets()).rejects.toThrow(UnknownRootKeyError);
+    await expect(check(new EnvKeyProvider(rootB))).rejects.toThrow(UnknownRootKeyError);
 
     const rotated = withKeys(new EnvKeyProvider(rootB, rootA));
-    await expect(rotated.verifySealedSecrets()).resolves.toBeUndefined();
+    await expect(check(new EnvKeyProvider(rootB, rootA))).resolves.toBeUndefined();
     expect(await rotated.resealSecrets()).toBe(1);
     expect(await rotated.resealSecrets()).toBe(0);
 
-    await expect(onlyB.verifySealedSecrets()).resolves.toBeUndefined();
+    await expect(check(new EnvKeyProvider(rootB))).resolves.toBeUndefined();
     expect(await open(onlyB)).toBe('KRSXG5CTMVRXEZLU');
-    await expect(links.verifySealedSecrets()).rejects.toThrow(UnknownRootKeyError);
+    await expect(check(new EnvKeyProvider(rootA))).rejects.toThrow(UnknownRootKeyError);
   });
 
   test('pending TOTP reseal records its row in the transaction that reseals', async () => {
