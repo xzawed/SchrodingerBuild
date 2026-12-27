@@ -7,7 +7,7 @@
  * protocol codes only.
  */
 import { type CommitInfo, type CompareMode, type GitPerson, type HistoryBoundaryReason, type HistorySummary, isObjectId } from '@sbuild/ext-protocol';
-import { type BlameOwner, mapBuffer } from '@sbuild/sync';
+import { type BlameOwner, type Clock, mapBuffer } from '@sbuild/sync';
 import type { BlameResult } from './blame-run.js';
 import type { ObjectView } from './git-model.js';
 import { type DocTarget, REOPEN_TEXT, historyQuery, viewText } from './git-scm-rules.js';
@@ -207,8 +207,23 @@ export function commitViewTitle(commit: string): string {
 
 export function commitViewRefusal(files: number): string | undefined {
   if (files <= MAX_COMMIT_VIEW_FILES) return undefined;
-  return `SchrodingerBuild: 파일이 많아(${files}개) 한 화면에 열지 않습니다. 파일마다 여세요.`;
+  return `SchrodingerBuild: 파일이 ${MAX_COMMIT_VIEW_FILES}개를 넘어 한 화면에 열지 않습니다. 파일마다 여세요.`;
 }
+
+/** The fewest files pairing can leave: every pair takes one D and one A. Past the limit, nothing has to be read for pairs. */
+export function fewestFiles(files: readonly Pick<HistoryFile, 'status'>[]): number {
+  const count = (status: HistoryFile['status']) => files.filter((f) => f.status === status).length;
+  return files.length - Math.min(count('D'), count('A'));
+}
+
+/** What the whole-commit view leaves out, as a notice of its own: that view has no line for it. */
+export function commitViewNote(c: Parameters<typeof changesNote>[0]): string | undefined {
+  const note = changesNote(c);
+  return note === undefined ? undefined : `SchrodingerBuild: 이 커밋의 변경 — ${note}`;
+}
+
+/** The first line of a branch list that is not complete. */
+export const REFS_TRUNCATED_LINE = '브랜치와 태그가 많아 일부만 보입니다';
 
 export type BufferOwner = BlameOwner | { kind: 'uncommitted' };
 
@@ -235,7 +250,7 @@ const BOUNDARY_TEXT: Record<HistoryBoundaryReason, string> = {
   'no-key': '경계 — 서버가 이 키 판을 주지 않음',
   missing: '경계 — 호스트 저장소에 이 git 객체가 없음',
   'not-text': '경계 — 텍스트가 아닌 판',
-  'too-large': '경계 — 너무 큰 판(1 MiB나 5만 줄 넘음)',
+  'too-large': '경계 — 너무 크거나(1 MiB나 5만 줄 넘음) 비교가 오래 걸리는 판',
   'path-or-damaged': '경계 — 경로가 다르거나 손상된 판',
   'walk-limit': '경계 — 걷기 상한(더 이전 기록 읽기)',
   shallow: '경계 — 얕은 클론의 끝',
@@ -277,6 +292,8 @@ export function historyErrorText(e: HistoryError): string {
   switch (e.error) {
     case 'no-session':
       return 'SchrodingerBuild: 편집 세션이 없어 기록을 볼 수 없습니다.';
+    case 'not-ready':
+      return 'SchrodingerBuild: 호스트 git 상태를 아직 읽는 중이라 기록을 볼 수 없습니다. 잠시 뒤 다시 하세요.';
     case 'unknown-commit':
       return 'SchrodingerBuild: 이 커밋은 이번 세션에서 받은 것이 아닙니다. 기록을 다시 여세요.';
     case 'busy':
@@ -327,7 +344,7 @@ export function changesNote(c: Pick<HistoryChanges, 'shallow' | 'unreadable' | '
   return parts.length === 0 ? undefined : parts.join(', ');
 }
 
-/** An editor buffer's lines, each with its own line end (`\r\n` stays in the line), as blame compares them. */
+/** An editor buffer's lines, each with its own line end; `mapBuffer` compares them without. */
 export function bufferLines(text: string): string[] {
   const lines = text.split(/(?<=\n)/);
   return lines.length > 0 && lines[lines.length - 1] === '' ? lines.slice(0, -1) : lines;
@@ -356,14 +373,22 @@ export function sharedLoad<K, T>(pending: Map<K, Promise<T>>, key: K, start: () 
   return load;
 }
 
-/** The editor buffer's owners: all uncommitted for a new file, all one boundary when HEAD's version does not read. */
-export function bufferOwners(result: Pick<BlameResult, 'noFile' | 'whole' | 'owners' | 'lines'>, bufferLines: readonly string[]): BufferOwner[] {
-  if (result.noFile) return bufferLines.map(() => ({ kind: 'uncommitted' as const }));
-  if (result.whole !== undefined) {
-    const reason = result.whole;
-    return bufferLines.map(() => ({ kind: 'boundary' as const, reason }));
-  }
-  return mapBuffer(result.lines, result.owners, bufferLines);
+/**
+ * The editor buffer's owners: all uncommitted for a new file, all one boundary when HEAD's version does not read or the
+ * buffer is not compared. `slow`: the comparison ran out of time. Given back in `opts`, it keeps later edits of that
+ * buffer from comparing again, so the extension host is held up once and not at every pause of the typing.
+ */
+export function bufferOwners(
+  result: Pick<BlameResult, 'noFile' | 'whole' | 'owners' | 'lines'>,
+  bufferLines: readonly string[],
+  opts: { slow?: boolean; now?: Clock } = {},
+): { owners: BufferOwner[]; slow: boolean } {
+  if (result.noFile) return { owners: bufferLines.map(() => ({ kind: 'uncommitted' as const })), slow: false };
+  const boundary = (reason: HistoryBoundaryReason): BufferOwner[] => bufferLines.map(() => ({ kind: 'boundary' as const, reason }));
+  if (result.whole !== undefined) return { owners: boundary(result.whole), slow: false };
+  const mapped = opts.slow === true ? 'too-slow' : mapBuffer(result.lines, result.owners, bufferLines, opts.now);
+  if (typeof mapped === 'string') return { owners: boundary('too-large'), slow: mapped === 'too-slow' };
+  return { owners: mapped, slow: false };
 }
 
 /** Counts, ranks and protocol codes only (`WS.historySummary`, AGENTS.md). */

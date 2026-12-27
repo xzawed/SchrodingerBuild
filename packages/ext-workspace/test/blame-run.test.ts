@@ -1,6 +1,6 @@
 import { expect, expectTypeOf, test, vi } from 'vitest';
 import type { ChangeStatus, CommitInfo, HistoryBoundaryReason } from '@sbuild/ext-protocol';
-import { type BlameBoundaryReason, MAX_MERGE_BYTES } from '@sbuild/sync';
+import { type BlameBoundaryReason, LINE_DIFF_MAX_MS, MAX_MERGE_BYTES } from '@sbuild/sync';
 import { BLAME_MAX_BYTES, BLAME_MAX_VERSIONS, type BlameResult, BlameRunner, type BlameTarget } from '../src/blame-run.js';
 import type { HistoryChanges, HistoryError, HistoryFile, VersionRead } from '../src/history-model.js';
 
@@ -174,11 +174,11 @@ class FakeModel {
   }
 }
 
-function setup(specs: readonly Spec[]) {
+function setup(specs: readonly Spec[], now?: () => number) {
   const { revs, blobs } = build(specs);
   const model = new FakeModel(revs, blobs);
   const yieldNow = vi.fn(async () => {});
-  const runner = new BlameRunner(model, { yieldNow });
+  const runner = new BlameRunner(model, { yieldNow, ...(now === undefined ? {} : { now }) });
   return { model, runner, yieldNow };
 }
 
@@ -236,14 +236,13 @@ test('keys are gathered before waiting', async () => {
   const onWaiting = vi.fn();
   const pending = runner.run(WORKSPACE, onWaiting);
   await vi.waitFor(() => expect(onWaiting).toHaveBeenCalledTimes(1));
-  // Every version was read before the wait, so the engine lists the three missing key versions at once.
-  expect(model.versions).toHaveBeenCalledTimes(1);
-  expect(model.read()).toEqual(new Set([blobId(1), blobId(2), blobId(3), blobId(4)]));
+  // Every version below the target was read before the wait, so the engine lists the three missing key versions at once.
+  expect(model.versions.mock.calls.map(([ids]) => ids)).toEqual([[blobId(4)], [blobId(3), blobId(2), blobId(1)]]);
   for (const version of [2, 3, 4]) model.keys.add(version);
   model.keysChanged();
   expect(who(await pending)).toEqual(['C1', 'C2', 'C3', 'C4']);
   expect(onWaiting).toHaveBeenCalledTimes(1);
-  expect(model.versions).toHaveBeenCalledTimes(2);
+  expect(model.versions).toHaveBeenCalledTimes(3);
 
   // The keys arrive after the read and before the wait: the generation was taken before the read, so nothing hangs.
   const late = setup(specs);
@@ -252,6 +251,46 @@ test('keys are gathered before waiting', async () => {
     late.model.keysChanged();
   };
   expect(who(await late.runner.run(WORKSPACE))).toEqual(['C1', 'C2', 'C3', 'C4']);
+});
+
+test('the versions below a target that is not compared are not read', async () => {
+  const below: Spec[] = [{ text: 'a\n' }, { text: 'a\nb\n' }];
+  const targets: Array<[Spec, BlameBoundaryReason]> = [
+    [{ text: 'a\u0000\n' }, 'not-text'],
+    [{ text: Buffer.alloc(MAX_MERGE_BYTES + 1, 0x61) }, 'too-large'],
+    [{ text: 'x', read: { kind: 'unreadable', reason: 'missing' } }, 'missing'],
+  ];
+  for (const [target, whole] of targets) {
+    const { model, runner } = setup([...below, target]);
+    expect(ok(await runner.run(WORKSPACE)).whole).toBe(whole);
+    expect(model.versions.mock.calls.map(([ids]) => ids)).toEqual([[blobId(3)]]);
+  }
+});
+
+/** Few different lines in no order: comparing two of these grows with the square of the lines. */
+function few(seed: number, lines: number): string {
+  let s = seed;
+  return Array.from({ length: lines }, () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return `value ${Math.floor((s / 2 ** 32) * 10)}\n`;
+  }).join('');
+}
+
+test('a comparison past its time stops the walk as too-large, and a later run tries again', async () => {
+  // The clock passes the limit at the first look inside a comparison while `slow` is on.
+  let slow = true;
+  let at = 0;
+  const now = () => (slow ? (at += LINE_DIFF_MAX_MS + 1) : at);
+  const specs: Spec[] = [{ text: few(1, 5_000) }, { text: few(2, 5_000) }, { text: `new\n${few(2, 5_000)}` }];
+  const { runner } = setup(specs, now);
+  const result = ok(await runner.run(WORKSPACE));
+  // C3's comparison is short; C2's is not, and the lines it would have settled are nobody's.
+  expect(who(result).slice(0, 2)).toEqual(['C3', '#too-large']);
+  expect(new Set(who(result))).toEqual(new Set(['C3', '#too-large']));
+  expect(result.walkOrder.map(label)).toEqual(['C3']);
+  expect(result.canContinue).toBe(false);
+  slow = false;
+  expect(new Set(who(await runner.run(WORKSPACE)))).toEqual(new Set(['C1', 'C2', 'C3']));
 });
 
 test('recreated files stop at the recreating commit', async () => {

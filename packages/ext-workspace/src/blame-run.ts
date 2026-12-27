@@ -1,17 +1,19 @@
 /*
  * The blame walk over history (M9 design 5.6–5.8): pages of the path's first-parent changes from the history model,
- * versions read a page at a time so their missing key versions reach the engine together, then `BlameWalk.step` once
- * per version, newest first, yielding to the extension host after each one. No editor API here; Task 9 shows it.
+ * the target version alone, then the older ones a page at a time so their missing key versions reach the engine
+ * together, then `BlameWalk.step` once per version, newest first, yielding to the extension host after each one. No
+ * editor API here; Task 9 shows it.
  *
  * Per change of the path, in this order (plan Task 8 Step 3): a change with no regular side (`skipped`) is a
  * `not-regular` boundary; a new side that is not the version the walk is at is a `gap`; an old side that is not a
  * regular file (created, recreated, made a file) gives every pending line to that commit and ends the walk; an old
- * version that does not read is a boundary with its reason; otherwise the walk steps to it.
+ * version that does not read is a boundary with its reason; otherwise the walk steps to it, and a comparison that runs
+ * out of time is a `too-large` boundary.
  *
  * Nothing here logs: the model already turned the host's answers into codes, and lines are plaintext.
  */
 import type { CommitInfo } from '@sbuild/ext-protocol';
-import { type BlameBoundaryReason, type BlameOwner, BlameWalk, MAX_MERGE_BYTES, blameLines } from '@sbuild/sync';
+import { type BlameBoundaryReason, type BlameOwner, BlameWalk, type Clock, MAX_MERGE_BYTES, blameLines } from '@sbuild/sync';
 import type { HistoryChanges, HistoryError, HistoryFile, HistoryModel, VersionRead } from './history-model.js';
 
 /** One walk reads at most this many versions (the target included) … */
@@ -79,7 +81,7 @@ interface State {
   whole?: BlameBoundaryReason;
   /** Stopped at the walk limit. */
   limited: boolean;
-  /** A host failure ended it: a later `run` of the same target walks again. */
+  /** A host failure or a comparison past its time ended it: a later `run` of the same target walks again. */
   failed: boolean;
   result?: BlameResult;
 }
@@ -140,6 +142,8 @@ const targetKey = (target: BlameTarget) => `${target.plainRel}\u0000${target.com
 
 export class BlameRunner {
   readonly #yieldNow: () => Promise<void>;
+  /** The clock of the comparisons; the real one unless given. */
+  readonly #now: Clock | undefined;
   #generation = 0;
   #cleared!: Promise<void>;
   #signalCleared!: () => void;
@@ -152,8 +156,9 @@ export class BlameRunner {
 
   constructor(
     private readonly model: BlameModel,
-    opts: { yieldNow?: () => Promise<void> } = {},
+    opts: { yieldNow?: () => Promise<void>; now?: Clock } = {},
   ) {
+    this.#now = opts.now;
     this.#yieldNow = opts.yieldNow ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
     this.#armCleared();
   }
@@ -381,7 +386,10 @@ export class BlameRunner {
       if (typeof lines === 'string') return this.#stop(state, lines);
       if (run.bytes + read.plaintext.length > BLAME_MAX_BYTES) return 'limit';
       run.reads.delete(oldId);
-      walk.step(info.id, lines);
+      if (!walk.step(info.id, lines)) {
+        state.failed = true;
+        return this.#stop(state, 'too-large');
+      }
       run.versions++;
       run.bytes += read.plaintext.length;
       state.current = oldId;
@@ -431,7 +439,8 @@ export class BlameRunner {
       break;
     }
     const target = targetId;
-    const read = await this.#read(state, run, target, () => [target, ...this.#chain(state, state.index, target, readRoom(run) - 1)]);
+    // Alone: the versions below it are of use only when it can be compared.
+    const read = await this.#read(state, run, target, () => [target]);
     if (read === 'no-session') return NO_SESSION;
     if (read.kind !== 'text') return this.#whole(state, reasonOf(read));
     const lines = blameLines(read.plaintext);
@@ -439,7 +448,7 @@ export class BlameRunner {
     run.reads.delete(target);
     run.versions = 1;
     run.bytes = read.plaintext.length;
-    state.walk = new BlameWalk(lines);
+    state.walk = new BlameWalk(lines, this.#now);
     state.lines = lines;
     state.current = target;
     return 'walk';

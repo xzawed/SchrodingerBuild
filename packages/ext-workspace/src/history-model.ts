@@ -60,7 +60,7 @@ export interface HistoryHost {
 }
 
 export type HistoryError =
-  | { error: 'no-session' | 'unknown-commit' | 'busy' | 'failed' | 'bad-path' }
+  | { error: 'no-session' | 'not-ready' | 'unknown-commit' | 'busy' | 'failed' | 'bad-path' }
   | { error: 'unavailable'; why: HistoryUnavailableReason };
 
 /** The host's statuses, and R for a rename pair this container found (M10): not a protocol value. */
