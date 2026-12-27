@@ -769,6 +769,45 @@ test(
   GIT_TIMEOUT_MS,
 );
 
+/**
+ * Two branches whose versions of one file conflict: merging, rebasing onto or picking `other` stops on `main`, and so
+ * does reverting `HEAD~1`. Returns the path of the file.
+ */
+async function diverge(repo: string): Promise<string> {
+  const { path } = await put(repo, 'f.txt', 'base');
+  commitAll(repo, 'base');
+  git(repo, ['switch', '-q', '-c', 'other']);
+  await put(repo, 'f.txt', 'theirs');
+  commitAll(repo, 'theirs');
+  git(repo, ['switch', '-q', 'main']);
+  for (const text of ['ours', 'ours again']) {
+    await put(repo, 'f.txt', text);
+    commitAll(repo, text);
+  }
+  return path;
+}
+
+test.each(['merge', 'apply'])(
+  'a rebase is in progress while its folder exists, and no longer after --quit: the %s backend',
+  async (backend) => {
+    const repo = await newRepo();
+    await diverge(repo);
+    const ctx = await open(repo);
+    expect(gitStatus(repo, ['rebase', '-q', `--${backend}`, 'other'])).toBe(1);
+    expect(await readdir(ctx.gitDir)).toContain(`rebase-${backend}`);
+    expect(await readOperation(ctx)).toBe('rebase');
+    expect((await available(ctx)).operation).toBe('rebase');
+
+    git(repo, ['rebase', '--quit']);
+    // git 2.56 leaves this file here; written again so that the test does not depend on it.
+    await writeFile(join(ctx.gitDir, 'REBASE_HEAD'), git(repo, ['rev-parse', 'main']));
+    expect(gitStatus(repo, ['rebase', '--abort'])).toBe(128);
+    expect(await readOperation(ctx)).toBe('none');
+    expect((await available(ctx)).operation).toBe('none');
+  },
+  GIT_TIMEOUT_MS,
+);
+
 test(
   'the git of every index write has no limit, resolve marking included; the reads around it keep theirs',
   async () => {
