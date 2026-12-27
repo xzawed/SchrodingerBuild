@@ -238,6 +238,19 @@ test('the start warning says whether the end check will ask again', () => {
   expect(adopted).toContain('다음에는 알리지 않습니다');
 });
 
+test('scanClone looks only at the chosen root entries, and at everything below them', async () => {
+  const root = await clone();
+  const { dir } = await cipherTree(root);
+  await writeFile(join(root, 'notes.txt'), 'plain');
+  await mkdir(join(root, dir, '.vscode'));
+  await mkdir(join(root, '.vscode', 'a'.repeat(28)), { recursive: true });
+  await writeFile(join(root, '.vscode', 'a'.repeat(28), 'b'.repeat(28)), 'x');
+  const only = await scanClone(root, { deadlineMs: 30_000, rootEntry: (name) => name === '.vscode' });
+  expect(foreign(only)).toHaveLength(3);
+  expect(foreign(await scan(root))).toEqual(expect.arrayContaining(foreign(only)));
+  expect(foreign(await scan(root))).toHaveLength(5);
+});
+
 test('endTrust trusts the clone only after a clean check or an explicit open with a complete scan', () => {
   const prev = [D('a')];
   const now = ok([D('a'), D('b')]);

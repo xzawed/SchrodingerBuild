@@ -297,7 +297,7 @@ Publishing a GitHub release uploads the same two files, `sbuild-ui.vsix` and `sb
 
 Then, in a clone of a protected repository:
 
-1. Run **`SchrodingerBuild: 편집 시작`** (start editing) from the command palette. The first time, it asks for the server URL. For a new, empty repository, run **`SchrodingerBuild: 보호된 프로젝트에 연결`** (connect to a protected project) first to record the server URL and project ID.
+1. Run **`SchrodingerBuild: 편집 시작`** (start editing) from the command palette. The first time, it asks for the server URL. For a new, empty repository, run **`SchrodingerBuild: 보호된 프로젝트에 연결`** (connect to a protected project) first to record the server URL and project ID. Cursor ships with workspace trust turned off, so tasks and settings stored in a folder can take effect when you open it, without a question. The extension offers to turn trust on; you do not need to trust a protected clone to edit it ([editor extension guide](docs/extension.md), in Korean).
 2. Sign in with your password and one-time code. The window reopens inside the dev container.
 3. Edit, run, test and debug as usual. Commit and push from the local window or a host terminal.
 4. Build with `sbuild build <target>` and run the result with `sbuild run <file>.sbx`. Run a target's tests with `sbuild test <target>`; the reports it picks land in `<UTC>-<8 hex>.reports` in the output folder ([docs/cli.md](docs/cli.md)).

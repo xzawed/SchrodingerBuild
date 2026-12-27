@@ -68,8 +68,12 @@ async function contentHash(path: string, kind: 'file' | 'link' | 'dir' | 'other'
  * Walks the clone without following links. Every folder is entered, so a change inside a foreign folder that was
  * already there (a host-made `.vscode`) is seen. A folder below the root that cannot be listed makes the scan
  * `incomplete`: its contents could hide anything. Throws only when the clone root itself cannot be listed.
+ * `rootEntry` limits the walk to the root entries it accepts, each with everything below it.
  */
-export async function scanClone(root: string, opts: { deadlineMs: number; now?: () => number }): Promise<CloneScan> {
+export async function scanClone(
+  root: string,
+  opts: { deadlineMs: number; now?: () => number; rootEntry?: (name: string) => boolean },
+): Promise<CloneScan> {
   const now = opts.now ?? Date.now;
   const deadline = now() + opts.deadlineMs;
   const pastDeadline = () => now() > deadline;
@@ -89,7 +93,7 @@ export async function scanClone(root: string, opts: { deadlineMs: number; now?: 
     }
     for (const entry of entries) {
       if (now() > deadline) return { kind: 'timeout' };
-      if (dir.rel === '' && entry.name === '.git') continue;
+      if (dir.rel === '' && (entry.name === '.git' || opts.rootEntry?.(entry.name) === false)) continue;
       const rel = dir.rel === '' ? entry.name : `${dir.rel}/${entry.name}`;
       const abs = join(dir.abs, entry.name);
       const kind = entry.isDirectory() ? 'dir' : entry.isFile() ? 'file' : entry.isSymbolicLink() ? 'link' : 'other';

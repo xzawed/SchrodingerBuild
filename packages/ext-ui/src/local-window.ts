@@ -89,6 +89,8 @@ import {
   activeKey,
   detachedKey,
   detectNoticeKey,
+  editorConfigSeenKey,
+  folderTrustedNoticeKey,
   installAttemptsKey,
   MAX_CLONE_BASELINE,
   cloneTrustFor,
@@ -98,9 +100,11 @@ import {
   normalizeClonePath,
   noticeKey,
   parseActiveRecord,
+  workspaceTrustAskedKey,
   type ActiveRecord,
 } from './state-keys.js';
 import { foreignAtStartText, keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from './clone-check.js';
+import { EDITOR_CONFIG_LOOK_TIMEOUT_MS, asksAboutEditorConfig, editorConfigText, lookForEditorConfig } from './editor-config-check.js';
 import { CLONE_SCAN_START_TIMEOUT_MS, END_HOST_CLEANUP_TIMEOUT_MS } from './end-rules.js';
 import { devImagePickItems } from './languages.js';
 import { leftoverVerdict } from './leftover.js';
@@ -108,6 +112,15 @@ import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-
 import { startStateWrites } from './install-attempts.js';
 import { updateTogether } from './state-batch.js';
 import { statusText } from './status.js';
+import {
+  CLONE_FOLDER_TRUSTED_TEXT,
+  NEVER_ASK_TRUST,
+  TRUST_OFF_TEXT,
+  TRUST_SETTING,
+  TRUST_WRITE_FAILED_TEXT,
+  trustNotice,
+  trustNoticeWrites,
+} from './workspace-trust.js';
 
 const PREFIX = 'SchrodingerBuild: ';
 
@@ -324,13 +337,76 @@ async function cleanupContainer(ctx: UiContext, name: string): Promise<void> {
   }
 }
 
+/** Only after the user's 켜기: this one user setting and nothing else. The editor itself then asks for its restart. */
+async function enableWorkspaceTrust(ctx: UiContext): Promise<void> {
+  try {
+    await vscode.workspace.getConfiguration().update(TRUST_SETTING, true, vscode.ConfigurationTarget.Global);
+    ctx.log('workspace trust turned on in the user settings');
+  } catch (err) {
+    ctx.log(`turning workspace trust on failed: ${safeErrorName(err)}`);
+    void error(ctx, 'workspaceTrustWriteFailed', TRUST_WRITE_FAILED_TEXT);
+  }
+}
+
+/**
+ * Shows the workspace trust notice that is due for this protected clone, if any (workspace-trust.ts), and returns its
+ * record, for the caller to write with its own (state-batch.ts). Not modal, and nothing waits for the answer.
+ */
+function showTrustNotice(ctx: UiContext, root: string, trusted: boolean): Array<readonly [string, unknown]> {
+  const state = ctx.ext.globalState;
+  const editorRun = String(process.ppid);
+  const notice = trustNotice({
+    setting: vscode.workspace.getConfiguration().get<unknown>(TRUST_SETTING),
+    trusted,
+    editorRun,
+    asked: state.get(workspaceTrustAskedKey),
+    folderShown: state.get(folderTrustedNoticeKey(root)),
+  });
+  if (notice === 'workspaceTrustOff') {
+    const { enable, later, never } = BUTTONS.workspaceTrustOff;
+    void warn(ctx, notice, TRUST_OFF_TEXT, enable, later, never).then((choice) => {
+      if (choice === enable) void enableWorkspaceTrust(ctx);
+      else if (choice === never) void state.update(workspaceTrustAskedKey, NEVER_ASK_TRUST);
+    });
+  } else if (notice === 'cloneFolderTrusted') {
+    const { manage } = BUTTONS.cloneFolderTrusted;
+    onChoice(info(ctx, notice, CLONE_FOLDER_TRUSTED_TEXT, manage), manage, () => vscode.commands.executeCommand('workbench.trust.manage'));
+  }
+  return trustNoticeWrites(notice, { editorRun, root });
+}
+
+/**
+ * The offer to turn workspace trust on, while a folder is connected or imported into. Only the offer: once the setting
+ * was changed in this window, `isTrusted` still tells the state before it, so the note about a trusted clone waits for
+ * the next window.
+ */
+function offerWorkspaceTrust(ctx: UiContext, root: string): void {
+  void updateTogether(ctx.ext.globalState, showTrustNotice(ctx, root, false)).catch(() => {});
+}
+
+/** Fixed text, no name from the clone. The user's confirmation covers this content only (editor-config-check.ts). */
+async function warnEditorConfig(ctx: UiContext, root: string): Promise<void> {
+  const key = editorConfigSeenKey(root);
+  const look = await lookForEditorConfig(root, { deadlineMs: EDITOR_CONFIG_LOOK_TIMEOUT_MS });
+  if (!look.present || !asksAboutEditorConfig(look, ctx.ext.globalState.get(key))) return;
+  const { digest } = look;
+  ctx.log(`editor configuration in the clone root: ${digest === undefined ? 'could not be read in full' : 'not confirmed'}`);
+  const { confirm } = BUTTONS.cloneEditorConfig;
+  // Without a digest there is nothing to remember, so no button either.
+  const answer = warn(ctx, 'cloneEditorConfig', editorConfigText(digest !== undefined), ...(digest === undefined ? [] : [confirm]));
+  onChoice(answer, confirm, () => ctx.ext.globalState.update(key, digest));
+}
+
 async function showDetectNotice(ctx: UiContext, root: string): Promise<boolean> {
   const detected = await detectProtectedRepo(root).catch(() => undefined);
   if (detected === undefined) return false;
   const config = await readSbuildConfig(root).catch(() => ({ projectId: undefined }));
   const key = detectNoticeKey(root);
-  if (config.projectId === undefined && ctx.ext.globalState.get(key) === undefined) {
-    await ctx.ext.globalState.update(key, true);
+  const offersStart = config.projectId === undefined && ctx.ext.globalState.get(key) === undefined;
+  const trustWrites = showTrustNotice(ctx, root, vscode.workspace.isTrusted);
+  // One write for both notices. A record that could not be stored only shows its notice once more.
+  await updateTogether(ctx.ext.globalState, offersStart ? [[key, true], ...trustWrites] : trustWrites).catch(() => {});
+  if (offersStart) {
     const { start, later } = BUTTONS.detectNotice;
     void info(ctx, 'detectNotice', '보호된 프로젝트입니다. 편집을 시작할까요?', start, later).then((choice) => {
       if (choice === start) void vscode.commands.executeCommand('sbuild.startEditing');
@@ -350,6 +426,7 @@ export async function activateLocalWindow(ctx: UiContext): Promise<void> {
     ctx.status.tooltip = 'SchrodingerBuild: 편집 시작';
     ctx.status.command = 'sbuild.startEditing';
     ctx.status.show();
+    void warnEditorConfig(ctx, root).catch((err) => ctx.log(`looking for editor configuration failed: ${safeErrorName(err)}`));
   }
 }
 
@@ -382,6 +459,7 @@ export async function connect(ctx: UiContext): Promise<void> {
     return;
   }
   ctx.log('connected the clone to a project');
+  offerWorkspaceTrust(ctx, root);
   const choice = await info(ctx, 'connected', '보호된 프로젝트에 연결했습니다.', BUTTONS.connected.start);
   if (choice === BUTTONS.connected.start) await vscode.commands.executeCommand('sbuild.startEditing');
 }
@@ -588,6 +666,7 @@ async function importCodeOnce(ctx: UiContext): Promise<void> {
     );
     return;
   }
+  offerWorkspaceTrust(ctx, root);
   if (!(await cloneIsEmpty(root).catch(() => false))) {
     void error(ctx, 'importRepoNotEmpty', '가져오기는 비어 있는 새 저장소에만 할 수 있습니다. 이 클론에 .git 말고 다른 항목이 있습니다.');
     return;

@@ -1,5 +1,14 @@
 import { expect, test } from 'vitest';
-import { cloneTrustFor, cloneTrustKey, noticeShownKey, parseActiveRecord, parseCloneTrust } from '../src/state-keys.js';
+import {
+  cloneTrustFor,
+  cloneTrustKey,
+  editorConfigSeenKey,
+  folderTrustedNoticeKey,
+  noticeShownKey,
+  parseActiveRecord,
+  parseCloneTrust,
+  workspaceTrustAskedKey,
+} from '../src/state-keys.js';
 
 const RECORD = {
   projectId: '0123abcd-4567-89ab-cdef-0123456789ab',
@@ -61,4 +70,10 @@ test('noticeShownKey keeps one record per notice', () => {
   expect(noticeShownKey('rustCodelldbLeftover')).toBe('sbuild.noticeShown/rustCodelldbLeftover');
   expect(noticeShownKey('rustDebugAdapterMissing')).toBe('sbuild.noticeShown/rustDebugAdapterMissing');
   expect(noticeShownKey('rustCodelldbLeftover')).not.toBe(noticeShownKey('rustDebugAdapterMissing'));
+});
+
+test('the workspace trust and editor configuration records: one per profile, or one per clone folder', () => {
+  expect(workspaceTrustAskedKey).toBe('sbuild.workspaceTrustAsked');
+  expect(folderTrustedNoticeKey('C:\\src\\A\\')).toBe('sbuild.folderTrusted/c:/src/a');
+  expect(editorConfigSeenKey('C:\\src\\A\\')).toBe('sbuild.editorConfigSeen/c:/src/a');
 });
