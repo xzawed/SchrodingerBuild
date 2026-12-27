@@ -24,8 +24,8 @@ const SMTP_TIMEOUTS: SmtpTimeouts = { connectionTimeout: 10_000, greetingTimeout
 export const refusesPlainMail = (smtp: NonNullable<Config['smtp']>): boolean => smtp.requireTls || smtp.user !== undefined;
 
 /**
- * Connects to the mail server over TLS, without logging in or sending anything. Only a server that has no STARTTLS
- * makes this fail with code ETLS and the responseCode of its refusal.
+ * Connects to the mail server over TLS, without logging in or sending anything. A server that refuses STARTTLS
+ * makes this fail with code ETLS and the responseCode of its refusal: 5xx when it does not know the command.
  */
 export async function verifyMailTls({ host, port, secure }: NonNullable<Config['smtp']>): Promise<void> {
   await nodemailer.createTransport({ host, port, secure, requireTLS: !secure, ...SMTP_TIMEOUTS }).verify();

@@ -170,6 +170,41 @@ async function startGate(databaseUrl: string): Promise<{ url: string; silent: bo
   return gate;
 }
 
+describe('a statement that waits for a lock longer than its limit', () => {
+  let db: TestDb;
+
+  beforeAll(async () => {
+    db = await createTestDb({ migrate: false });
+    await db.pool.query('CREATE TABLE t (v integer NOT NULL)');
+    await db.pool.query('INSERT INTO t (v) VALUES (1)');
+    // What docker-compose.yml sets for the whole server, only shorter.
+    await db.pool.query(`ALTER DATABASE ${new URL(db.url).pathname.slice(1)} SET client_connection_check_interval = '200ms'`);
+  });
+
+  afterAll(async () => {
+    await db.drop();
+  });
+
+  test('leaves the database as well, while the lock is still held', async () => {
+    const waiting = async () =>
+      (await db.pool.query(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).rowCount;
+    const pool = createPool(db.url, { queryMs: 1000 });
+    try {
+      await withTx(db.pool, async (holder) => {
+        await holder.query('SELECT v FROM t FOR UPDATE');
+        const update = () => pool.query('UPDATE t SET v = 2');
+        const statements = Promise.allSettled([update(), update(), withTx(pool, (c) => c.query('UPDATE t SET v = 2'))]);
+        await vi.waitFor(async () => expect(await waiting()).toBe(3));
+        for (const s of await statements) expect(String((s as PromiseRejectedResult).reason)).toContain('Query read timeout');
+        await vi.waitFor(async () => expect(await waiting()).toBe(0), 5000);
+      });
+      expect((await db.pool.query('SELECT v FROM t')).rows).toEqual([{ v: 1 }]);
+    } finally {
+      await pool.end();
+    }
+  });
+});
+
 describe('a database that stops answering', () => {
   let db: TestDb;
   let gate: Awaited<ReturnType<typeof startGate>>;
