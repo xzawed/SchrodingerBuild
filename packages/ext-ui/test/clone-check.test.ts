@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { encryptName } from '@sbuild/crypto';
-import { ENCRYPTED_NAME, endTrust, keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from '../src/clone-check.js';
+import { ENCRYPTED_NAME, endTrust, foreignAtStartText, keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from '../src/clone-check.js';
 import { BUTTONS } from '../src/prompt-ids.js';
 
 // Only `readdir` is replaced, and only by the test that makes one folder unlistable.
@@ -193,6 +193,49 @@ test('keptBaseline keeps the stored baseline unless the clone was trusted, no co
   // Grok review: a failed fresh scan keeps the stored baseline instead of replacing it with 'unknown'.
   expect(keptBaseline(trusted, NONE_LEFT, { kind: 'timeout' })).toEqual([D('a')]);
   expect(keptBaseline(trusted, NONE_LEFT, undefined)).toEqual([D('a')]);
+});
+
+// A trusted record is replaced by the fresh scan. What changed on the host since the last check (a pull, for one) is
+// counted against the record first; what is adopted stays as before.
+test('startBaseline counts what is new since a trusted record before the fresh scan replaces it', () => {
+  const trusted = { baseline: [D('a')], trusted: true, clonePath: 'c:/a' };
+  const start = (stored: Parameters<typeof keptBaseline>[0], scan: CloneScan | undefined, leftover = NONE_LEFT) =>
+    startBaseline(keptBaseline(stored, leftover, scan), scan, leftover, stored);
+  expect(start(trusted, ok([D('a'), D('b'), D('c')]))).toEqual({ baseline: [D('a'), D('b'), D('c')], newSincePrevious: 2 });
+  expect(start(trusted, ok([D('a')]))).toEqual({ baseline: [D('a')], newSincePrevious: 0 });
+  expect(start(trusted, ok([]))).toEqual({ baseline: [], newSincePrevious: 0 });
+  // No record: the first start of this clone in this profile has nothing to compare with.
+  expect(start(undefined, ok([D('a')]))).toEqual({ baseline: [D('a')], newSincePrevious: undefined });
+  // An unknown baseline counts every entry, as it does where a baseline is kept.
+  expect(start({ ...trusted, baseline: 'unknown' }, ok([D('a'), D('b')]))).toEqual({ baseline: [D('a'), D('b')], newSincePrevious: 2 });
+  // A scan that did not complete adopts nothing and has no count.
+  for (const scan of [{ kind: 'timeout' }, { kind: 'incomplete' }, undefined] as const) {
+    expect(start(trusted, scan)).toEqual({ baseline: [D('a')], newSincePrevious: undefined });
+  }
+  // A leftover container: the stored baseline is kept, and counts as before.
+  expect(start(trusted, ok([D('a'), D('b')]), { removed: 1, gone: true })).toEqual({ baseline: [D('a')], newSincePrevious: 1 });
+});
+
+test('a plaintext file that came between two sessions is counted at the next start', async () => {
+  const root = await clone();
+  await cipherTree(root);
+  const stored = endTrust([], 'open', await scan(root), root);
+  expect(stored).toEqual({ baseline: [], trusted: true, clonePath: root });
+  await mkdir(join(root, '.vscode'));
+  await writeFile(join(root, '.vscode', 'settings.json'), '{}');
+  const fresh = await scan(root);
+  const start = startBaseline(keptBaseline(stored, NONE_LEFT, fresh), fresh, NONE_LEFT, stored);
+  expect(start).toEqual({ baseline: foreign(fresh), newSincePrevious: 2 });
+});
+
+test('the start warning says whether the end check will ask again', () => {
+  expect(foreignAtStartText(3, 'kept')).toBe(
+    '저장소 폴더에 마지막 확인 뒤 암호문이 아닌 항목이 3개 새로 생기거나 바뀌어 있습니다. 직접 만든 것이 아니면 확인하세요. 이 세션이 끝날 때 다시 묻습니다.',
+  );
+  const adopted = foreignAtStartText(3, 'adopted');
+  expect(adopted).toContain('항목이 3개 새로 생기거나 바뀌어 있습니다. 직접 만든 것이 아니면 확인하세요.');
+  expect(adopted).not.toContain('다시 묻습니다');
+  expect(adopted).toContain('다음에는 알리지 않습니다');
 });
 
 test('endTrust trusts the clone only after a clean check or an explicit open with a complete scan', () => {

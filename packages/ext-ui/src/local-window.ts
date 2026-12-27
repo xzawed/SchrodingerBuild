@@ -100,7 +100,7 @@ import {
   parseActiveRecord,
   type ActiveRecord,
 } from './state-keys.js';
-import { keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from './clone-check.js';
+import { foreignAtStartText, keptBaseline, newForeignCount, scanClone, startBaseline, type CloneScan } from './clone-check.js';
 import { CLONE_SCAN_START_TIMEOUT_MS, END_HOST_CLEANUP_TIMEOUT_MS } from './end-rules.js';
 import { devImagePickItems } from './languages.js';
 import { leftoverVerdict } from './leftover.js';
@@ -304,13 +304,9 @@ function dataDirOverlap(ctx: UiContext): void {
   );
 }
 
-function warnForeignAtStart(ctx: UiContext, count: number): void {
+function warnForeignAtStart(ctx: UiContext, count: number, baseline: 'kept' | 'adopted'): void {
   ctx.log(`clone at start: ${count} new foreign entries since the last check`);
-  void warn(
-    ctx,
-    'cloneForeignEntriesAtStart',
-    `저장소 폴더에 마지막 확인 뒤 암호문이 아닌 항목이 ${count}개 새로 생기거나 바뀌어 있습니다. 직접 만든 것이 아니면 확인하세요. 이 세션이 끝날 때 다시 묻습니다.`,
-  );
+  void warn(ctx, 'cloneForeignEntriesAtStart', foreignAtStartText(count, baseline));
 }
 
 async function cleanupContainer(ctx: UiContext, name: string): Promise<void> {
@@ -1008,12 +1004,16 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
           ctx.log(`clone baseline scan failed: ${safeErrorName(err)}`);
         }
         const kept = keptBaseline(stored, leftover, base);
-        const start = startBaseline(kept, base, leftover);
+        const start = startBaseline(kept, base, leftover, stored);
         cloneBaseline = Array.isArray(start.baseline) && start.baseline.length > MAX_CLONE_BASELINE ? 'unknown' : start.baseline;
+        // Before the baseline is stored: one taken from this scan makes the entries known. An unknown one does not, so
+        // the end check asks about them, as with a kept one.
+        if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) {
+          warnForeignAtStart(ctx, start.newSincePrevious, kept === undefined && cloneBaseline !== 'unknown' ? 'adopted' : 'kept');
+        }
         // Untrusted until this session's end check passes: a crash leaves it so for the next start.
         await ctx.ext.globalState.update(cloneTrustKey(cloneId), { baseline: cloneBaseline, trusted: false, clonePath: root } satisfies CloneTrust);
         ctx.log(`clone baseline: ${cloneBaseline === 'unknown' ? 'unknown' : cloneBaseline.length}${kept !== undefined ? ' (kept)' : ''}`);
-        if (start.newSincePrevious !== undefined && start.newSincePrevious > 0) warnForeignAtStart(ctx, start.newSincePrevious);
         // Once more right before Docker resolves the paths: the clone scan above can take seconds.
         try {
           await resolveDataDirsApart({ repoPath: root, dataDirs });

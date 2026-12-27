@@ -117,15 +117,22 @@ export async function scanClone(root: string, opts: { deadlineMs: number; now?: 
  * old container wrote stays new, and `newSincePrevious` says how much there is now (undefined when unknown).
  * Without one, a fresh scan is trusted only when no container of this clone was left and none can be still running
  * (`leftover`): otherwise the scan may already hold what such a container wrote, and the baseline is unknown.
+ * `stored` is the clone's record. Where the fresh scan replaces a trusted one (`keptBaseline` gave no `previous`),
+ * `newSincePrevious` counts against that record: a file that reached the clone on the host between two sessions, by a
+ * pull for example, is reported once, before it becomes part of the baseline.
  */
 export function startBaseline(
   previous: readonly string[] | 'unknown' | undefined,
   scan: CloneScan | undefined,
   leftover: { removed: number; gone: boolean },
+  stored?: CloneTrust,
 ): { baseline: string[] | 'unknown'; newSincePrevious: number | undefined } {
   if (previous === undefined) {
     const trusted = scan?.kind === 'ok' && leftover.removed === 0 && leftover.gone;
-    return { baseline: trusted ? scan.foreign : 'unknown', newSincePrevious: undefined };
+    return {
+      baseline: trusted ? scan.foreign : 'unknown',
+      newSincePrevious: stored !== undefined && scan?.kind === 'ok' ? newForeignCount(stored.baseline, scan.foreign) : undefined,
+    };
   }
   return {
     baseline: previous === 'unknown' ? 'unknown' : [...previous],
@@ -148,6 +155,15 @@ export function keptBaseline(
   // A fresh scan that did not complete would replace a precise baseline with 'unknown': keep the stored one.
   if (stored.trusted && leftover.removed === 0 && leftover.gone && scan?.kind === 'ok') return undefined;
   return stored.baseline;
+}
+
+/**
+ * The warning about foreign entries that are new when editing starts; the count only. `kept`: they stay new, so the
+ * end check asks about them. `adopted`: they are part of the new baseline, and nothing asks about them again.
+ */
+export function foreignAtStartText(count: number, baseline: 'kept' | 'adopted'): string {
+  const next = baseline === 'kept' ? '이 세션이 끝날 때 다시 묻습니다.' : '지금 상태를 새 기준으로 삼으므로 다음에는 알리지 않습니다.';
+  return `저장소 폴더에 마지막 확인 뒤 암호문이 아닌 항목이 ${count}개 새로 생기거나 바뀌어 있습니다. 직접 만든 것이 아니면 확인하세요. ${next}`;
 }
 
 /**
