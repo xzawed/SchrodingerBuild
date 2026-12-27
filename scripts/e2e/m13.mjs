@@ -27,7 +27,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
-import { removeBuildRecords } from './build-history.mjs';
+import { buildRecordsText, removeBuildRecords } from './build-history.mjs';
 import { harnessEntries, windowLine } from './m3b-log.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -602,6 +602,8 @@ async function runQueue(file, ctx) {
     const s = logSummary(entries);
     const over = queueOver(entries, { elapsedMs: Date.now() - startedAt, stopped });
     if (over !== undefined) {
+      // The window watch looks once more within 2 s of the queue's end; it has to find the editor.
+      await sleep(3_000);
       await m3b('close-editor', '--profile', ctx.profile).catch(() => undefined);
       // Steps the scenario's after-hook judges do not fail the queue here (the queue then ends not ok).
       const judged = new Set(SCENARIOS[ctx.scenario]?.judged ?? []);
@@ -610,7 +612,7 @@ async function runQueue(file, ctx) {
       const pass = s.invalid === undefined && own.length === 0 && (stopped || doneOk);
       const failed = s.failed.length > 0 ? ` (${s.failed.join(', ')})` : '';
       const byDriver = s.failed.length > own.length ? `, judged by the driver ${s.failed.length - own.length}` : '';
-      record({ id: `${ctx.scenario} ${file}`, pass, note: `failed ${s.failed.length}${failed}${byDriver}, ended by ${over}; ${windowLine(entries)}` });
+      record({ id: `${ctx.scenario} ${file}`, pass, note: `failed ${s.failed.length}${failed}${byDriver}, ended by ${over}; ${windowLine(readLog(log))}` });
       if (!pass && writesYaml(file)) say('the queue may have stopped before writing schrodinger.yml back: import a new clone before the next scenario');
       return s;
     }
@@ -1040,8 +1042,8 @@ async function clean() {
   for (const v of volumes) await quiet('volume', 'rm', v);
   // Only this project's BuildKit records and the changed image's (they keep each Dockerfile).
   const ours = new RegExp(`io\\.sbuild\\.project\\s+${pid}|${CUSTOM_IMAGE.split(':')[0]}`);
-  const records = await removeBuildRecords(docker, (text) => ours.test(text));
-  say(`removed ${containers.length} container(s), up to ${refs.length} image tag(s), ${volumes.length} cache volume(s), ${records} build record(s)`);
+  const records = buildRecordsText(await removeBuildRecords(docker, (text) => ours.test(text)));
+  say(`removed ${containers.length} container(s), up to ${refs.length} image tag(s), ${volumes.length} cache volume(s), ${records}`);
 }
 
 function writeQueues() {

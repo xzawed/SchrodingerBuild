@@ -363,20 +363,27 @@ function summarize(entries) {
 /** The run's log and rendered queue: every launch of the profile replaces both. */
 const runFiles = (p) => ({ queueFile: join(WORK, `${p.name}-queue.json`), log: join(WORK, `${p.name}.jsonl`) });
 
-/** Watches the windows of the profile's editor and writes what happens to them into the run's log. Returns how to stop it. */
-function watchWindows(p, { keepBehind, over = () => false }) {
+/**
+ * Watches the windows of the profile's editor and writes what happens to them into the run's log. `finish` takes one more
+ * look first, `stop` ends it as it is.
+ */
+function watchWindows(p, { keepBehind, over = () => undefined }) {
   const { log } = runFiles(p);
   const helper = windowHelper(p.ud);
-  let stopped = false;
+  let ending;
   const record = (entry) => appendFileSync(log, `${JSON.stringify({ ts: new Date().toISOString(), type: WINDOW_RECORD, ...entry })}\n`);
   // A log folder that is gone (someone cleaned up) ends the watch, not the driver.
-  const done = followWindows({ ask: helper.ask, record, over: () => stopped || over(), keepBehind, sleep })
+  const done = followWindows({ ask: helper.ask, record, over: () => ending ?? over(), keepBehind, sleep })
     .catch(() => undefined)
     .finally(helper.close);
   return {
     done,
+    finish: () => {
+      ending = 'last';
+      return done;
+    },
     stop: () => {
-      stopped = true;
+      ending = 'now';
       helper.close();
     },
   };
@@ -391,8 +398,11 @@ async function watchWindow(o) {
   const queue = read(queueFile) ?? fail(`no queue of ${p.name}; launch it first`);
   // M13 gives a queue up to 4 hours.
   const deadline = Date.now() + Number(o['max-min'] ?? 300) * 60_000;
-  // Another queue file is another launch, with a watch of its own.
-  const over = () => Date.now() > deadline || read(queueFile) !== queue || readLog(log).some((e) => e.type === 'queueDone' || e.type === 'queueInvalid');
+  const over = () => {
+    // Another queue file is another launch, with a watch and a log of its own.
+    if (Date.now() > deadline || read(queueFile) !== queue) return 'now';
+    return readLog(log).some((e) => e.type === 'queueDone' || e.type === 'queueInvalid') ? 'last' : undefined;
+  };
   await watchWindows(p, { keepBehind: o['keep-behind'] === true, over }).done;
 }
 
@@ -478,14 +488,14 @@ async function launch(o) {
   }
   const watch = watchWindows(p, { keepBehind });
   try {
-    await waitForQueue(o, log);
+    await waitForQueue(o, log, watch.finish);
   } finally {
     watch.stop();
   }
 }
 
 /** Waits for the queue's end, prints the run and fails the command when the run failed. */
-async function waitForQueue(o, log) {
+async function waitForQueue(o, log, finishWatch) {
   const deadline = Date.now() + Number(o['timeout-min'] ?? 60) * 60_000;
   // The harness logs its activation seconds after the window opens; none means the window never reached the clone.
   const startDeadline = Date.now() + Number(o['start-min'] ?? 10) * 60_000;
@@ -495,7 +505,8 @@ async function waitForQueue(o, log) {
     const invalid = entries.find((e) => e.type === 'queueInvalid');
     if (invalid !== undefined) fail(`the harness refused the queue (${invalid.error ?? '-'} at ${invalid.at ?? '-'}); the editor is still open`);
     if (entries.some((e) => e.type === 'queueDone')) {
-      const { failed, prompts } = summarize(entries);
+      await finishWatch();
+      const { failed, prompts } = summarize(readLog(log));
       // A notice the run must show (a refusal: B2, B8); a queue alone cannot see one shown in the other window.
       const missing = (o['expect-prompt'] ?? []).filter((id) => !prompts.includes(id));
       if (missing.length > 0) fail(`expected prompt(s) not shown: ${missing.join(', ')}`);

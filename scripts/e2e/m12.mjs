@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { removeBuildRecords } from './build-history.mjs';
+import { buildRecordsText, removeBuildRecords } from './build-history.mjs';
 import {
   byProject,
   docker,
@@ -584,10 +584,10 @@ async function cleanCommand() {
   for (const v of lines(await docker('volume', 'ls', '-q', ...byProject(accounts.projectId)))) await docker('volume', 'rm', v).catch(() => undefined);
   for (const i of lines(await docker('image', 'ls', '-q', ...byProject(accounts.projectId)))) await docker('image', 'rm', '-f', i).catch(() => undefined);
   const project = new RegExp(`io\\.sbuild\\.project\\s+${accounts.projectId}`);
-  const records = await removeBuildRecords(docker, (text) => project.test(text));
+  const records = buildRecordsText(await removeBuildRecords(docker, (text) => project.test(text)));
   // The reports folders hold plaintext the measurement made: they go with the work folder.
   await rm(WORK, { recursive: true, force: true });
-  say(`removed the e2e project containers, volumes, env images and ${records} build records, and the work folder with its reports`);
+  say(`removed the e2e project containers, volumes, env images and ${records}, and the work folder with its reports`);
 }
 
 async function main() {

@@ -54,7 +54,7 @@ test('a second window gets its own number and goes behind on its own first look'
 });
 
 /** A run of followWindows on `looks` with a clock that only `sleep` moves. After the last look the queue is over. */
-async function follow(looks, { keepBehind = false, ok = true } = {}) {
+async function follow(looks, { keepBehind = false, ok = true, over = (n) => (n >= looks.length ? 'now' : undefined) } = {}) {
   const records = [];
   const asked = [];
   let at = 0;
@@ -69,7 +69,7 @@ async function follow(looks, { keepBehind = false, ok = true } = {}) {
       return look;
     },
     record: (r) => records.push(r),
-    over: () => next >= looks.length,
+    over: () => over(next),
     keepBehind,
     sleep: async (ms) => {
       at += ms;
@@ -92,6 +92,17 @@ test('the run says that it is watched, and every request to the window that was 
     { event: 'restored', window: 1, minimizedMs: 2_000 },
   ]);
   assert.deepEqual(asked, ['look', 'behind 7', 'look', 'restore 7', 'look']);
+});
+
+test('when the queue is over the watch looks once more: what happened since the last look is in the log', async () => {
+  // Minimized between the first look and the end of the queue.
+  const { records, asked } = await follow([seen(['7', false]), seen(['7', true]), seen(['7', false])], { keepBehind: true, over: (n) => (n >= 1 ? 'last' : undefined) });
+  assert.deepEqual(records.map((r) => r.event), ['watching', 'seen', 'sentBehind', 'minimized']);
+  // Told, not acted on: the run is over.
+  assert.deepEqual(asked, ['look', 'behind 7', 'look']);
+  // A last look that fails leaves that time unknown.
+  const broken = await follow([seen(['7', false]), new Error('ended')], { over: (n) => (n >= 1 ? 'last' : undefined) });
+  assert.deepEqual(broken.records.at(-1), { event: 'watchFailed' });
 });
 
 test('without keep-behind nothing but looks is asked for', async () => {

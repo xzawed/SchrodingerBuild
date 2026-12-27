@@ -42,14 +42,15 @@ export function windowChanges(state, seen, { keepBehind, at }) {
 }
 
 /**
- * Looks every 2 s until `over()`, or until no editor of the profile was there for 30 s (`editorGone`). Records: `watching`
- * once a look was answered, `seen` for each new window, `minimized`, `restored` (with the time in between), `sentBehind`,
+ * Looks every 2 s until `over()`, or until no editor of the profile was there for 30 s (`editorGone`). `over` answers
+ * 'last' when the queue ended (one more look, which only records: a window minimized since the last one is told) and 'now'
+ * when nothing may be recorded any more. Records: `watching` once a look was answered, `seen` for each new window, `minimized`, `restored` (with the time in between), `sentBehind`,
  * and `watchFailed` when it had to stop.
  *
  * @param {object} p
  * @param {(line: string) => Promise<any>} p.ask one request to the helper and its answer
  * @param {(record: Record<string, unknown>) => void} p.record
- * @param {() => boolean} p.over
+ * @param {() => 'last' | 'now' | undefined} p.over
  * @param {boolean} [p.keepBehind]
  * @param {(ms: number) => Promise<unknown>} p.sleep
  * @param {() => number} [p.now]
@@ -59,7 +60,7 @@ export async function followWindows({ ask, record, over, keepBehind = false, sle
   let watching = false;
   let seenAt = now();
   try {
-    while (!over()) {
+    for (let ending = over(); ending !== 'now'; ending = over()) {
       const { processes, windows } = await ask('look');
       const at = now();
       if (!watching) record({ event: 'watching', keepBehind });
@@ -69,6 +70,7 @@ export async function followWindows({ ask, record, over, keepBehind = false, sle
       const change = windowChanges(state, windows, { keepBehind, at });
       state = change.state;
       change.events.forEach(record);
+      if (ending === 'last') return;
       for (const a of change.actions) {
         const { ok } = await ask(`${a.verb} ${a.h}`);
         if (a.first) record({ event: 'sentBehind', window: a.window, ok });
@@ -76,8 +78,8 @@ export async function followWindows({ ask, record, over, keepBehind = false, sle
       await sleep(LOOK_MS);
     }
   } catch {
-    // The driver closes the helper when the queue is over, also in the middle of a request.
-    if (!over()) record({ event: 'watchFailed' });
+    // The driver closes the helper when it stops the watch, also in the middle of a request.
+    if (over() !== 'now') record({ event: 'watchFailed' });
   }
 }
 

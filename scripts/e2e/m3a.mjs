@@ -31,7 +31,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { LANGS } from '../lib/languages.mjs';
-import { removeBuildRecords } from './build-history.mjs';
+import { buildRecordsText, removeBuildRecords } from './build-history.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT_DIR = join(tmpdir(), 'sbuild-e2e');
@@ -956,9 +956,9 @@ async function cleanCommand() {
   for (const i of lines(await docker('image', 'ls', '-q', ...byProject(accounts.projectId)))) await docker('image', 'rm', '-f', i).catch(() => undefined);
   // The BuildKit records of the env images keep each Dockerfile (L4).
   const project = new RegExp(`io\\.sbuild\\.project\\s+${accounts.projectId}`);
-  const records = await removeBuildRecords(docker, (text) => project.test(text));
+  const records = buildRecordsText(await removeBuildRecords(docker, (text) => project.test(text)));
   await rm(WORK, { recursive: true, force: true });
-  say(`removed the e2e project containers, volumes, env images and ${records} build records, and the work folder`);
+  say(`removed the e2e project containers, volumes, env images and ${records}, and the work folder`);
 }
 
 async function main() {
