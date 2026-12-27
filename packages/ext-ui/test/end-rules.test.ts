@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLONE_SCAN_START_TIMEOUT_MS,
   END_CLEANUP_BUDGET_MS,
@@ -9,6 +9,8 @@ import {
   tokenAtEnd,
   END_CLOSE_TIMEOUT_MS,
   END_DRAFTS_TIMEOUT_MS,
+  END_GONE_RETRY_MS,
+  END_GONE_TIMEOUT_MS,
   END_HOST_CLEANUP_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
   END_REPO_APPLY_WAIT_MS,
@@ -17,6 +19,7 @@ import {
   END_TOKEN_TIMEOUT_MS,
   UntitledSeen,
   WS_STOP_TIMEOUT_MS,
+  confirmedGone,
   untitledAction,
   writesDrafts,
 } from '../src/end-rules.js';
@@ -41,7 +44,9 @@ describe('tokenAtEnd', () => {
 });
 
 describe('cleanup time limits', () => {
-  it('fit in 30 s with the container removal and the token running side by side', () => {
+  it('fit in 30 s with the container removal, its two questions and the token running side by side', () => {
+    // The removal, then whether the container is gone: asked once, and once more after a wait.
+    const removal = END_REMOVE_TIMEOUT_MS + END_GONE_TIMEOUT_MS + END_GONE_RETRY_MS + END_GONE_TIMEOUT_MS;
     expect(END_CLEANUP_BUDGET_MS).toBe(30_000);
     expect(END_CLEANUP_BUDGET_MS).toBeLessThanOrEqual(30_000);
     expect(END_CLEANUP_BUDGET_MS).toBe(
@@ -50,9 +55,9 @@ describe('cleanup time limits', () => {
         WS_STOP_TIMEOUT_MS +
         END_REPO_APPLY_WAIT_MS +
         END_CLOSE_TIMEOUT_MS +
-        Math.max(END_REMOVE_TIMEOUT_MS, END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS),
+        Math.max(removal, END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS),
     );
-    expect(END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS).toBeLessThanOrEqual(END_REMOVE_TIMEOUT_MS);
+    expect(END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS).toBeLessThanOrEqual(removal);
   });
 
   it('the cleanup budget includes the repo apply wait; the host cleanup is outside it like the clone scan', () => {
@@ -61,6 +66,38 @@ describe('cleanup time limits', () => {
     // Design 5.8: it runs once the container is confirmed gone, when the plaintext is gone too (like the clone scan).
     expect(END_HOST_CLEANUP_TIMEOUT_MS).toBe(5_000);
     expect(END_CLEANUP_BUDGET_MS).toBe(28_000 + END_REPO_APPLY_WAIT_MS);
+  });
+});
+
+describe('confirmedGone', () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** The verdict for these answers in order, and how often and when it asked. */
+  async function verdict(...answers: Array<boolean | undefined | Error>): Promise<{ gone: boolean; askedAt: number[] }> {
+    vi.useFakeTimers();
+    const from = Date.now();
+    const askedAt: number[] = [];
+    const pending = confirmedGone(async () => {
+      askedAt.push(Date.now() - from);
+      const answer = answers[askedAt.length - 1];
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    return { gone: await pending, askedAt };
+  }
+
+  it('takes the first yes, and otherwise asks once more after the wait', async () => {
+    expect(await verdict(true)).toEqual({ gone: true, askedAt: [0] });
+    expect(await verdict(false, true)).toEqual({ gone: true, askedAt: [0, END_GONE_RETRY_MS] });
+    expect(await verdict(undefined, true)).toEqual({ gone: true, askedAt: [0, END_GONE_RETRY_MS] });
+    expect(END_GONE_RETRY_MS).toBe(1_000);
+  });
+
+  it('is not gone without a yes: no answer from Docker is none', async () => {
+    for (const second of [false, undefined, new Error('x')]) {
+      expect(await verdict(new Error('x'), second)).toEqual({ gone: false, askedAt: [0, END_GONE_RETRY_MS] });
+    }
   });
 });
 

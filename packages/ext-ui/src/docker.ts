@@ -189,8 +189,8 @@ export async function imageArchitecture(container: string): Promise<string | und
 }
 
 /** True when no container (running or not) has exactly this name; undefined when docker itself failed. */
-export async function containerGone(name: string): Promise<boolean | undefined> {
-  const r = await docker(['ps', '-a', '-q', '--filter', `name=^/${checkName(name)}$`], { timeoutMs: QUICK_TIMEOUT_MS });
+export async function containerGone(name: string, timeoutMs: number): Promise<boolean | undefined> {
+  const r = await docker(['ps', '-a', '-q', '--filter', `name=^/${checkName(name)}$`], { timeoutMs });
   if (r.code !== 0) return undefined;
   return r.stdout.trim() === '';
 }
