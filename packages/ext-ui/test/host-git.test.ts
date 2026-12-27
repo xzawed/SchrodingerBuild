@@ -323,6 +323,7 @@ test('withoutGitPointers drops repository pointers and config injection in any c
     Git_Common_Dir: 'c',
     GIT_NAMESPACE: 'ns',
     GIT_CEILING_DIRECTORIES: '/x',
+    git_config: '/elsewhere/config',
     GIT_CONFIG_PARAMETERS: "'core.hookspath'='/h'",
     GIT_CONFIG_COUNT: '1',
     GIT_CONFIG_KEY_0: 'core.fsmonitor',
@@ -772,6 +773,7 @@ test('scrubbedGitEnv drops the repository and config variables in any case, adds
     // The list `withoutGitPointers` shares with the dev harness (Grok review of PR #127).
     GIT_NAMESPACE: 'ns',
     git_ceiling_directories: '/x',
+    GIT_CONFIG: '/elsewhere/config',
     GIT_CONFIG_PARAMETERS: "'core.fsmonitor'='x'",
     GIT_CONFIG_COUNT: '1',
     GIT_CONFIG_KEY_0: 'core.fsmonitor',

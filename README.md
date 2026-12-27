@@ -377,6 +377,8 @@ flowchart TB
   ec --> ui
   proto --> targets["@sbuild/targets"]
   targets --> ui
+  tools["@sbuild/host-tools"] --> ui
+  tools --> cli
   targets --> cli["@sbuild/cli<br/>with Go guard"]
   ec --> cli
   ws -. "packaged inside the VSIX" .-> ui
@@ -394,6 +396,7 @@ packages/
   ext-ui/         sbuild-ui              host extension: login, container, window
   ext-workspace/  sbuild-workspace       container extension: sync; packaged inside sbuild-ui
   targets/        @sbuild/targets        schrodinger.yml targets: parser, rules, globs, env image tags (CLI, sbuild-ui)
+  host-tools/     @sbuild/host-tools     finds git and docker on the user's PC (CLI, sbuild-ui)
   cli/            @sbuild/cli            sbuild: sealed build and run; guard/ holds the Go guard
 images/                                  dev images (Go, Python, Rust, Node.js, C/C++, Java, C#) and the watchdog
 examples/                                one project with Rust, Go, Python, Node.js, C/C++, Java, C# build targets

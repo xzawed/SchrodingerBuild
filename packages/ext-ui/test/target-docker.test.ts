@@ -13,6 +13,10 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, execFile: vi.fn(), spawn: vi.fn() };
 });
 
+// The lookup is not under test: these run on a PC without docker, too.
+const DOCKER = '/found/docker';
+vi.mock('@sbuild/host-tools', () => ({ programPath: () => DOCKER }));
+
 type Answer = { code: number; stdout?: string } | 'hang';
 interface Call {
   via: 'execFile' | 'spawn';
@@ -44,7 +48,8 @@ function fakeStdin(call: Call, onEnd: () => void) {
 
 beforeEach(() => {
   calls = [];
-  vi.mocked(cp.execFile).mockImplementation(((_cmd: string, args: string[], options: Record<string, unknown>, cb: Function) => {
+  vi.mocked(cp.execFile).mockImplementation(((file: string, args: string[], options: Record<string, unknown>, cb: Function) => {
+    expect(file).toBe(DOCKER);
     const call: Call = { via: 'execFile', args, options };
     calls.push(call);
     const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
@@ -57,7 +62,8 @@ beforeEach(() => {
     });
     return child;
   }) as never);
-  vi.mocked(cp.spawn).mockImplementation(((_cmd: string, args: string[], options: Record<string, unknown>) => {
+  vi.mocked(cp.spawn).mockImplementation(((file: string, args: string[], options: Record<string, unknown>) => {
+    expect(file).toBe(DOCKER);
     const call: Call = { via: 'spawn', args, options };
     calls.push(call);
     const child = new EventEmitter() as EventEmitter & Record<string, unknown>;

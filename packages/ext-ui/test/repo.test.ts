@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { HEADER_LENGTH, MAGIC, encryptFile } from '@sbuild/crypto';
 import {
   cloneIsEmpty,
@@ -20,6 +20,7 @@ const temps: string[] = [];
 const GIT_TIMEOUT_MS = 30_000;
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const dir of temps.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
@@ -66,6 +67,27 @@ test('write then read sbuild config through git config --local and set core.long
   execFileSync('git', ['-C', dir, 'config', '--local', 'sbuild.devImage', 'cobol']);
   execFileSync('git', ['-C', dir, 'config', '--local', 'sbuild.other.server', 'https://not-this.example']);
   expect(await readSbuildConfig(dir)).toEqual({ server: 'https://sbuild.example', projectId: PROJECT, cloneId });
+}, GIT_TIMEOUT_MS);
+
+test('GIT_DIR, GIT_WORK_TREE and GIT_CONFIG in the environment do not move the config calls to another repository', async () => {
+  const dir = await gitRepo();
+  const other = await gitRepo();
+  await writeSbuildConfig(dir, { projectId: PROJECT });
+  await writeSbuildConfig(other, { projectId: OTHER });
+
+  vi.stubEnv('GIT_DIR', join(other, '.git'));
+  vi.stubEnv('GIT_WORK_TREE', other);
+  expect(await readSbuildConfig(dir)).toEqual({ projectId: PROJECT });
+  await writeSbuildConfig(dir, { server: 'https://one.example' });
+  vi.unstubAllEnvs();
+  // git takes GIT_CONFIG for the file to work on, and refuses it together with --local.
+  vi.stubEnv('GIT_CONFIG', join(other, '.git', 'config'));
+  expect(await readSbuildConfig(dir)).toEqual({ projectId: PROJECT, server: 'https://one.example' });
+  await writeSbuildConfig(dir, { devImage: 'go' });
+  vi.unstubAllEnvs();
+
+  expect(await readSbuildConfig(dir)).toEqual({ projectId: PROJECT, server: 'https://one.example', devImage: 'go' });
+  expect(await readSbuildConfig(other)).toEqual({ projectId: OTHER });
 }, GIT_TIMEOUT_MS);
 
 test('unchanged values are not written again; a write that keeps failing rejects after the retries', async () => {

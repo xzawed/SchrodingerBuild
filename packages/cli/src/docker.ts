@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { constants } from 'node:os';
+import { PassThrough, Readable } from 'node:stream';
+import { programPath, workFolder } from '@sbuild/host-tools';
 
 export interface DockerProcess {
   stdin: NodeJS.WritableStream;
@@ -51,14 +53,23 @@ function capture(stream: NodeJS.ReadableStream): () => string {
   return () => Buffer.concat(chunks).toString('utf8');
 }
 
+/** What `spawn` gives without a docker client: the pipes of a process that ended before it read anything. */
+function notStarted(): DockerProcess {
+  return { stdin: new PassThrough().destroy(), stdout: Readable.from([]), exit: Promise.reject(new DockerUnavailableError()) };
+}
+
 /**
  * A docker client run with no shell in between (arguments are never parsed by a shell). spawn, not
- * execFile: execFile buffers a long-running container's output and kills it past maxBuffer.
+ * execFile: execFile buffers a long-running container's output and kills it past maxBuffer. `bin` is
+ * the program, or a function that finds it before each start (undefined: there is none).
  */
-export function createDockerPort(bin: string): DockerPort {
+export function createDockerPort(bin: string | (() => string | undefined)): DockerPort {
+  const program = typeof bin === 'string' ? () => bin : bin;
   return {
     async run(args, input, screen) {
-      const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const file = program();
+      if (file === undefined) throw new DockerUnavailableError();
+      const child = spawn(file, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       const exit = exitCode(child);
       const stdout = capture(child.stdout);
       const stderr = capture(child.stderr);
@@ -73,7 +84,9 @@ export function createDockerPort(bin: string): DockerPort {
     },
 
     spawn(args) {
-      const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+      const file = program();
+      if (file === undefined) return notStarted();
+      const child = spawn(file, args, { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
       const exit = exitCode(child);
       // A closed pipe surfaces as the process's exit, not as an unhandled stream error.
       child.stdin.on('error', () => undefined);
@@ -82,7 +95,8 @@ export function createDockerPort(bin: string): DockerPort {
   };
 }
 
-export const systemDocker: DockerPort = createDockerPort('docker');
+/** The docker client of PATH, never one from the clone or folder the CLI runs in. */
+export const systemDocker: DockerPort = createDockerPort(() => programPath('docker', { avoid: [workFolder(process.cwd())] }));
 
 export class BindSourceError extends Error {
   constructor(readonly code: 'MISSING' | 'WRONG_KIND') {
