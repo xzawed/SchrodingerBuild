@@ -40,7 +40,7 @@ import {
   type DevImage,
   type WatchState,
 } from './container.js';
-import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps } from './bundle-cli.js';
+import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, WORKSPACE_CLI_TIMEOUT_MS, runServerCliSteps, serverCliSteps, workspaceCliArgs } from './bundle-cli.js';
 import { containerLang, containerLogs, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
 import { foreignAtStartText, scanClone } from './clone-check.js';
 import {
@@ -127,7 +127,7 @@ const CONTAINER_CHECK_MS = 10_000;
 /**
  * Cursor asks "Do you trust the publisher?" before installing from a publisher not yet trusted, and the install
  * waits for the answer (M3-B spike S1, S6). The workspace extension is installed before pings start, so the
- * setup refreshes the alive file itself while it waits (SETUP_ALIVE_SCRIPT, M3-B design 5.5).
+ * setup refreshes the alive file itself while it installs, in VS Code as well (SETUP_ALIVE_SCRIPT, M3-B design 5.5).
  */
 const VSIX_INSTALL_TIMEOUT_MS = 300_000;
 /** Per bundle item. installExtension by ID never settles when the editor server cannot reach the gallery; it also waits on the trust dialog. */
@@ -695,7 +695,7 @@ export class ContainerWindow {
           return true;
         }
       } else {
-        await this.installWithServerCli(vsix);
+        await this.withSetupAlive(() => this.installWithServerCli(vsix));
       }
     } catch (err) {
       // The reload below counts as the attempt; after the last one the window goes back.
@@ -871,7 +871,7 @@ export class ContainerWindow {
     if (put.code !== 0) throw new InstallError('copying the workspace extension into the container failed');
     const found = (await execScript(name, FIND_VSCODE_SERVER)).stdout.trim();
     if (!VSCODE_CLI_DIR.test(found)) throw new InstallError('VS Code server not found in the container');
-    const installed = await execArgs(name, [`${found}/bin/code-server`, '--install-extension', VSIX_IN_CONTAINER, '--force']);
+    const installed = await execArgs(name, workspaceCliArgs(found, VSIX_IN_CONTAINER), WORKSPACE_CLI_TIMEOUT_MS);
     if (installed.code !== 0) throw new InstallError('installing the workspace extension failed');
   }
 

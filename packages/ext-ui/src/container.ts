@@ -431,9 +431,9 @@ export const WATCH_COMMAND = ['--', '/usr/local/bin/sbuild-watch'] as const;
 export const ALIVE_TIMEOUT_SEC = 290;
 
 /**
- * Fixed `sh -c` script: refreshes the watch's alive file while the workspace extension install waits on the
- * editor's publisher-trust dialog. Pings need that extension, and the watch counts from container start
- * (M3-B design 5.5). Runs only while that install waits, so it stops when the editor dies.
+ * Fixed `sh -c` script: refreshes the watch's alive file while the workspace extension is installed, which in Cursor
+ * waits on the editor's publisher-trust dialog. Pings need that extension, and the watch counts from container start
+ * (M3-B design 5.5). Runs only during that install, so it stops when the editor dies.
  */
 export const SETUP_ALIVE_SCRIPT = `touch ${ALIVE_FILE}`;
 
