@@ -1,7 +1,6 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { win32 } from 'node:path';
+import { execFile } from 'node:child_process';
 import { ALIVE_FILE, isImageRef, type BuiltinDevImage, type DevCacheName } from '@sbuild/ext-protocol';
-import { programPath } from '@sbuild/host-tools';
+import { programPath, runQuiet, type QuietOptions } from '@sbuild/host-tools';
 import { envImageTag } from '@sbuild/targets';
 import { isMountPath } from '@sbuild/targets/rules';
 import {
@@ -30,7 +29,7 @@ import {
   type ProbeResult,
 } from './target-image.js';
 
-// Every call is `execFile` (`spawn` in `dockerQuiet`) of the docker that `programPath` finds in PATH, with an argument
+// Every call is `execFile` (`runQuiet` in `dockerQuiet`) of the docker that `programPath` finds in PATH, with an argument
 // array, never a shell string. The only shell is `/bin/sh -c` inside the container, with a fixed script and the data
 // on stdin. Every `docker exec` carries FIXED_EXEC_ENV (M13 design 5.6).
 
@@ -291,93 +290,6 @@ export function containerLogs(name: string, since?: string): Promise<DockerResul
 export function dockerQuiet(args: string[], opts: QuietOptions): Promise<number> {
   const file = programPath('docker');
   return file === undefined ? Promise.resolve(-1) : runQuiet(file, args, opts);
-}
-
-export interface QuietOptions {
-  input?: string;
-  timeoutMs: number;
-  signal?: AbortSignal;
-}
-
-/**
- * How to end a command together with what it started. `docker build` runs the buildx plugin as a child process, and
- * BuildKit goes on with the build while the plugin is there (M13 E12 measurement). Windows ends a killed process
- * alone, so the system `taskkill /T /F` ends the tree while the command is still there to name it. Elsewhere the
- * command runs in a process group of its own (`runQuiet`) and the group gets SIGTERM, which buildx answers by
- * cancelling the build.
- */
-export function treeKill(
-  platform: NodeJS.Platform,
-  pid: number,
-  systemRoot: string | undefined,
-): { file: string; args: string[] } | { group: number } {
-  if (platform !== 'win32') return { group: -pid };
-  return { file: win32.join(systemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), args: ['/PID', String(pid), '/T', '/F'] };
-}
-
-function endTree(child: ChildProcess): void {
-  const pid = child.pid;
-  if (pid === undefined) {
-    child.kill();
-    return;
-  }
-  const how = treeKill(process.platform, pid, process.env.SystemRoot);
-  if ('group' in how) {
-    try {
-      process.kill(how.group, 'SIGTERM');
-    } catch {
-      child.kill();
-    }
-    return;
-  }
-  try {
-    const kill = spawn(how.file, how.args, { stdio: 'ignore', windowsHide: true });
-    kill.on('error', () => child.kill());
-    kill.on('close', (code) => {
-      if (code !== 0) child.kill();
-    });
-  } catch {
-    child.kill();
-  }
-}
-
-/** `dockerQuiet` for any program: the output is dropped, and the time limit and the signal end what it started too. */
-export function runQuiet(file: string, args: string[], opts: QuietOptions): Promise<number> {
-  return new Promise((resolve) => {
-    if (opts.signal?.aborted === true) {
-      resolve(-1);
-      return;
-    }
-    let settled = false;
-    let stopped = false;
-    let timer: NodeJS.Timeout | undefined;
-    let child: ChildProcess | undefined;
-    const stop = () => {
-      if (stopped || settled) return;
-      stopped = true;
-      if (child !== undefined) endTree(child);
-    };
-    const done = (code: number) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      opts.signal?.removeEventListener('abort', stop);
-      resolve(stopped ? -1 : code);
-    };
-    try {
-      // Its own process group outside Windows, so that endTree reaches the plugin as well.
-      child = spawn(file, args, { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, detached: process.platform !== 'win32' });
-    } catch {
-      done(-1);
-      return;
-    }
-    child.on('error', () => done(-1));
-    child.on('close', (code) => done(typeof code === 'number' ? code : -1));
-    child.stdin?.on('error', () => {});
-    child.stdin?.end(opts.input);
-    timer = setTimeout(stop, opts.timeoutMs);
-    opts.signal?.addEventListener('abort', stop, { once: true });
-  });
 }
 
 /** The image's ID, or undefined when it is not there (or docker failed). */

@@ -102,6 +102,38 @@ describe('images', () => {
     expect(shown).toBe('환경 이미지를 만듭니다. 베이스 이미지를 처음 받을 때는 몇 분 걸릴 수 있습니다.\n#1 [1/2] FROM docker.io/library/alpine\n');
   });
 
+  test('the signal reaches every docker call, and an abort is not an image error', async () => {
+    const dir = await helperDir();
+    const make: [string, (docker: DockerPort, signal: AbortSignal) => Promise<string>][] = [
+      ['helper', (docker, signal) => ensureHelperImage(docker, dir, '0.1.0', undefined, signal)],
+      ['env', (docker, signal) => ensureEnvImage(docker, PROJECT, 'FROM alpine\n', [], false, new PassThrough(), signal)],
+    ];
+    for (const [name, ensure] of make) {
+      const ac = new AbortController();
+      const reason = new Error('cancelled');
+      let built = false;
+      const signals: (AbortSignal | undefined)[] = [];
+      const docker: DockerPort = {
+        async run(args, _input, _screen, signal) {
+          signals.push(signal);
+          if (args.includes('{{json .Config}}')) return { code: 0, stdout: '{}\n', stderr: '' };
+          if (args[0] === 'image') return built ? { code: 0, stdout: 'sha256:abc\n', stderr: '' } : { code: 1, stdout: '', stderr: '' };
+          built = true;
+          return { code: 0, stdout: '', stderr: '' };
+        },
+        spawn() {
+          throw new Error('no');
+        },
+      };
+      await ensure(docker, ac.signal);
+      expect(signals.length, name).toBeGreaterThan(1);
+      expect(signals.every((s) => s === ac.signal), name).toBe(true);
+
+      const aborted: DockerPort = { ...docker, run: () => Promise.reject(reason) };
+      await expect(ensure(aborted, ac.signal), name).rejects.toBe(reason);
+    }
+  });
+
   describe('the volumes an environment image declares', () => {
     const ID = `sha256:${'a'.repeat(64)}`;
     const MOUNTED = ['/work', '/tmp', '/root', '/data', '/cache/x'];

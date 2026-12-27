@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, rm, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
-import { BUNDLE_HEADER_LENGTH, BundleOpener, DecryptionError, parseBundleHeader, type ArtifactKeyLookup } from '@sbuild/crypto';
+import { BUNDLE_HEADER_LENGTH, BundleOpener, DecryptionError, parseBundleHeader, type ArtifactKeyLookup, type BundleHeader } from '@sbuild/crypto';
 import { HelperError } from './errors.js';
 import { PayloadReader, type Manifest, type PayloadEvent } from './payload.js';
 
@@ -99,7 +99,7 @@ export async function unsealTo(p: {
   projectId: string;
   getArtifactKey: ArtifactKeyLookup;
   signal?: AbortSignal;
-}): Promise<{ manifest: Manifest; files: number; bytes: number }> {
+}): Promise<{ manifest: Manifest; keyVersion: number; files: number; bytes: number }> {
   const writer = new AppWriter(p.appRoot);
   let fh: FileHandle | undefined;
   try {
@@ -111,13 +111,13 @@ export async function unsealTo(p: {
     const head = Buffer.alloc(BUNDLE_HEADER_LENGTH);
     const { bytesRead } = await fh.read(head, 0, head.length, 0);
     if (bytesRead < head.length) throw new HelperError('BAD_BUNDLE');
-    let projectId: string;
+    let header: BundleHeader;
     try {
-      projectId = parseBundleHeader(head).projectId;
+      header = parseBundleHeader(head);
     } catch {
       throw new HelperError('BAD_BUNDLE');
     }
-    if (projectId !== p.projectId) throw new HelperError('WRONG_PROJECT');
+    if (header.projectId !== p.projectId) throw new HelperError('WRONG_PROJECT');
 
     const opener = new BundleOpener({ getArtifactKey: p.getArtifactKey });
     const reader = new PayloadReader();
@@ -153,7 +153,7 @@ export async function unsealTo(p: {
     await feed(last);
     reader.end();
     await writer.close();
-    return { manifest: writer.manifest!, files: writer.files, bytes: writer.bytes };
+    return { manifest: writer.manifest!, keyVersion: header.dekVersion, files: writer.files, bytes: writer.bytes };
   } catch (err) {
     await writer.close();
     await emptyFolder(p.appRoot);
