@@ -1368,6 +1368,9 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
   return { ignored, session, writer, cloneText, draftNames, saveDrafts, repoRel: (rel: string) => encryptPath(nameKey, rel) };
 }
 
+/** For the tests that run three or four sessions with real files: a loaded PC took over 5 s. */
+const REAL_SESSIONS_MS = 30_000;
+
 const draftCopies = async (ws: string) => (await readdir(ws)).filter((name) => name.includes('.sbuild-draft-'));
 
 test('real engine: a draft stays until the clone has its text, also while a stop waits for the start', async () => {
@@ -1428,7 +1431,7 @@ test('real engine: a draft whose text the clone refuses comes back at the next s
   expect(await cloneText(copy)).toBe('y');
   expect(await draftNames()).toEqual([]);
   await next.ctl.stop();
-});
+}, REAL_SESSIONS_MS);
 
 test('real engine: a draft kept after a refused write goes once a later rescan has written its text', async () => {
   const { session, writer, cloneText, draftNames, saveDrafts, repoRel } = await realClone({ 'a.txt': 'base', 'b.txt': 'base' });
@@ -1446,7 +1449,7 @@ test('real engine: a draft kept after a refused write goes once a later rescan h
   expect((await draftNames()).sort()).toEqual([a, b]);
   // The clone takes one of the two again.
   refused = (rel) => rel === repoRel('b.txt');
-  await vi.waitFor(async () => expect(await draftNames()).toHaveLength(1), { timeout: 4_000 });
+  await vi.waitFor(async () => expect(await draftNames()).toHaveLength(1), { timeout: 20_000 });
   expect(await cloneText('a.txt')).toBe('x');
   expect(await cloneText('b.txt')).toBe('base');
 
@@ -1459,7 +1462,7 @@ test('real engine: a draft kept after a refused write goes once a later rescan h
   expect(await cloneText('b.txt')).toBe('y');
   expect(await draftNames()).toEqual([]);
   await next.ctl.stop();
-});
+}, REAL_SESSIONS_MS);
 
 test.each([
   ['edits', (path: string) => writeFile(path, 'x and more'), 'x and more'],
