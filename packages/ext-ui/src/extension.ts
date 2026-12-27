@@ -44,6 +44,8 @@ export interface UiContext {
   onWorkspaceStarted?: () => void;
   /** Dev harness hook: ends this container window's session. Set only in the dev build. */
   devEndSession?: (reason: EndSessionReason) => Promise<void>;
+  /** Dev builds only, set by the harness: the container's arguments with another extensions volume. */
+  devRunArgs?: (args: string[]) => string[];
   /** Container window: the end flow is about to drop this window's session record. */
   onRecordDropped?: () => void;
 }

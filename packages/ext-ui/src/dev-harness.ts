@@ -32,6 +32,7 @@ import {
 import { httpGetBody, portCheckOk, waitForBody } from './dev-port.js';
 import { countSearchResults } from './dev-search.js';
 import { STATE_SETTLE, holdsFor, stopToJudge, unchanged } from './dev-settle.js';
+import { withExtVolume } from './dev-volume.js';
 import {
   bytesNeedles,
   scanCommand,
@@ -3337,6 +3338,9 @@ export async function installDevHarness(ctx: UiContext, endSession: (reason: End
   }
   ctx.onWorkspaceStarted = () => harness.markWorkspaceStarted();
   ctx.devEndSession = endSession;
+  const extVolume = process.env.SBUILD_DEV_EXT_VOLUME;
+  // A bad name throws at the start of the container: the user's volume must not be used instead.
+  if (extVolume !== undefined) ctx.devRunArgs = (args) => withExtVolume(args, extVolume);
   ctx.log('dev harness active');
   void harness.run().catch((err) => log.write({ type: 'harnessFailed', ...errorFields(err) }));
 }
