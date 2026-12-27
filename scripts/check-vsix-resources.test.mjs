@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { crc32, deflateRawSync } from 'node:zlib';
-import { checkVsix } from './check-vsix-resources.mjs';
+import { checkVsix, expectedResources } from './check-vsix-resources.mjs';
+import { IMAGE_DIRS } from './lib/languages.mjs';
 import { sbuildSeccompJson } from './lib/seccomp.mjs';
 
 const PROFILE = 'extension/resources/seccomp.json';
 const NOTICES = 'extension/THIRD_PARTY_NOTICES.md';
+const WORKSPACE = 'extension/resources/sbuild-workspace.vsix';
+const DOCKERFILE = 'extension/resources/images/dev-go/Dockerfile';
+const EXPECTED = { workspaceVersion: '0.3.45', files: [DOCKERFILE] };
 
 /** A minimal zip: deflated entries, sizes in both headers, then the central directory and its end record. */
 function zip(entries) {
@@ -13,7 +18,7 @@ function zip(entries) {
   const centrals = [];
   let offset = 0;
   for (const [name, text] of entries) {
-    const data = Buffer.from(text, 'utf8');
+    const data = Buffer.isBuffer(text) ? text : Buffer.from(text, 'utf8');
     const packed = deflateRawSync(data);
     const nameBytes = Buffer.from(name, 'utf8');
     const local = Buffer.alloc(30);
@@ -48,37 +53,74 @@ function zip(entries) {
   return Buffer.concat([...locals, directory, end]);
 }
 
-test('a VSIX without the profile fails', () => {
-  const r = checkVsix(zip([['extension/package.json', '{}']]));
+/** A workspace extension VSIX with this version in its manifest. */
+const workspaceVsix = (version) => zip([['extension/package.json', JSON.stringify({ name: 'sbuild-workspace', version })], ['extension/dist/extension.cjs', '']]);
+
+/** Everything a packaged VSIX must carry, with some entries replaced; `undefined` leaves one out. */
+function vsix(change = {}) {
+  const entries = {
+    'extension/package.json': '{}',
+    [PROFILE]: sbuildSeccompJson(),
+    [NOTICES]: '# Third-party notices\n',
+    [WORKSPACE]: workspaceVsix('0.3.45'),
+    [DOCKERFILE]: 'FROM x\n',
+    ...change,
+  };
+  return zip(Object.entries(entries).filter(([, data]) => data !== undefined));
+}
+
+/** The reason a VSIX is refused. */
+function reason(bytes) {
+  const r = checkVsix(bytes, EXPECTED);
   assert.equal(r.ok, false);
-  assert.match(r.reason, /seccomp\.json/);
+  return r.reason;
+}
+
+test('a VSIX without the profile fails', () => {
+  assert.match(reason(vsix({ [PROFILE]: undefined })), /seccomp\.json is missing/);
 });
 
 test('a VSIX whose profile differs fails', () => {
-  const r = checkVsix(zip([['extension/package.json', '{}'], [PROFILE, '{"defaultAction":"SCMP_ACT_ALLOW"}\n']]));
-  assert.equal(r.ok, false);
-  assert.match(r.reason, /differs/);
+  assert.match(reason(vsix({ [PROFILE]: '{"defaultAction":"SCMP_ACT_ALLOW"}\n' })), /differs/);
 });
 
-test('a VSIX with the generated profile passes', () => {
-  assert.deepEqual(checkVsix(zip([['extension/package.json', '{}'], [PROFILE, sbuildSeccompJson()], [NOTICES, '# Third-party notices\n']])), { ok: true });
+test('a VSIX with everything passes', () => {
+  assert.deepEqual(checkVsix(vsix(), EXPECTED), { ok: true });
 });
 
 test('a VSIX without the third-party notices fails', () => {
-  const r = checkVsix(zip([['extension/package.json', '{}'], [PROFILE, sbuildSeccompJson()]]));
-  assert.equal(r.ok, false);
-  assert.match(r.reason, /THIRD_PARTY_NOTICES\.md is missing/);
+  assert.match(reason(vsix({ [NOTICES]: undefined })), /THIRD_PARTY_NOTICES\.md is missing/);
 });
 
 test('a VSIX that carries the C# extension fails', () => {
   // Its terms do not let us hand it out (C# download design 1).
-  const r = checkVsix(zip([[PROFILE, sbuildSeccompJson()], [NOTICES, '# x\n'], ['extension/resources/csharp-linux-x64.vsix', 'x']]));
-  assert.equal(r.ok, false);
-  assert.match(r.reason, /csharp-linux-x64\.vsix must not be in it/);
+  assert.match(reason(vsix({ 'extension/resources/csharp-linux-x64.vsix': 'x' })), /csharp-linux-x64\.vsix must not be in it/);
 });
 
 test('a non-zip file fails', () => {
-  const r = checkVsix(Buffer.from('not a zip at all'));
-  assert.equal(r.ok, false);
-  assert.match(r.reason, /zip/);
+  assert.match(reason(Buffer.from('not a zip at all')), /zip/);
+});
+
+test('a VSIX without the workspace extension, or with another version of it, fails', () => {
+  assert.match(reason(vsix({ [WORKSPACE]: undefined })), /sbuild-workspace\.vsix is missing/);
+  assert.match(reason(vsix({ [WORKSPACE]: workspaceVsix('0.3.44') })), /sbuild-workspace\.vsix has version 0\.3\.44, not 0\.3\.45/);
+});
+
+test('a VSIX whose workspace extension cannot be read fails', () => {
+  for (const bad of ['not a zip at all', zip([['extension/dist/extension.cjs', '']]), zip([['extension/package.json', '{']])]) {
+    assert.match(reason(vsix({ [WORKSPACE]: bad })), /sbuild-workspace\.vsix could not be read/);
+  }
+});
+
+test('a VSIX without a file of an image folder fails', () => {
+  assert.match(reason(vsix({ [DOCKERFILE]: undefined })), /images\/dev-go\/Dockerfile is missing/);
+});
+
+test('the expected resources are the bundled VSIX files and every file of every image folder', () => {
+  const { workspaceVersion, files } = expectedResources();
+  assert.equal(workspaceVersion, JSON.parse(readFileSync(new URL('../packages/ext-workspace/package.json', import.meta.url), 'utf8')).version);
+  assert.ok(files.includes('extension/resources/rust-analyzer-linux-x64.vsix'));
+  assert.ok(!files.includes('extension/resources/csharp-linux-x64.vsix'));
+  for (const dir of IMAGE_DIRS) assert.ok(files.some((path) => path.startsWith(`extension/resources/images/${dir}/`)), dir);
+  for (const path of ['common/sbuild-watch', 'dev-rust/lldb-dap', 'dev-target/sbuild-path.sh']) assert.ok(files.includes(`extension/resources/images/${path}`), path);
 });
