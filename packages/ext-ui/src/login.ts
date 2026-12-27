@@ -23,7 +23,7 @@ export function loginBox(step: 1 | 2 | 3, what: string, server: string): { title
 
 export function confirmServerText(origin: string, projectId: string): { message: string; detail: string } {
   return {
-    message: `${PREFIX}이 편집기 프로필에서 이 프로젝트의 로그인에 처음 쓰는 서버 주소입니다. 이 주소로 로그인할까요?`,
+    message: `${PREFIX}이 편집기 프로필에서 이 프로젝트의 로그인에 쓴다고 아직 확인하지 않은 서버 주소입니다. 이 주소로 로그인할까요?`,
     detail: `서버: ${origin}\n프로젝트: ${projectId}\n\n계속하면 입력하는 이메일, 비밀번호, OTP를 이 주소로 보냅니다. 관리자에게 받은 주소와 다르면 취소하세요.`,
   };
 }
@@ -51,8 +51,17 @@ export function tokenCheckFailed(ctx: Pick<UiContext, 'prompts'>, err: unknown):
   void ctx.prompts.message('tokenCheckFailed', 'error', PREFIX + text, undefined);
 }
 
-/** Valid edit session token for the clone: the stored one if it is this server's and still accepted, else a new login. */
-export async function obtainToken(ctx: LoginContext, client: ServerClient, projectId: string, cloneId: string): Promise<string | undefined> {
+/**
+ * Valid edit session token for the clone: the stored one if it is this server's and still accepted, else a new login.
+ * `confirmed`: this start has already asked about the server, whether or not the answer could be stored.
+ */
+export async function obtainToken(
+  ctx: LoginContext,
+  client: ServerClient,
+  projectId: string,
+  cloneId: string,
+  opts: { confirmed?: boolean } = {},
+): Promise<string | undefined> {
   const server = client.baseUrl;
   const stored = await ctx.tokens.read(projectId, cloneId, server);
   if (stored?.token !== undefined) {
@@ -66,7 +75,7 @@ export async function obtainToken(ctx: LoginContext, client: ServerClient, proje
       }
     }
   }
-  if (!(await confirmServer(ctx, server, projectId))) return undefined;
+  if (opts.confirmed !== true && !(await confirmServer(ctx, server, projectId))) return undefined;
   // Refused by this server, or another server's, which this one is not sent.
   if (stored !== undefined) await ctx.tokens.delete(projectId, cloneId);
 

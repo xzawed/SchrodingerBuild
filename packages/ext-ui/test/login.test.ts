@@ -193,6 +193,12 @@ describe('obtainToken', () => {
     expect(p.state.size).toBe(0);
   });
 
+  it('does not ask a second time in a start that has asked, also when the answer could not be stored', async () => {
+    const p = profile();
+    expect(await obtainToken(p.ctx, server().client, PROJECT, CLONE, { confirmed: true })).toBe('tok-new');
+    expect(p.ids()).toEqual(['email', 'password', 'otp']);
+  });
+
   it('logs in again after the server refused the stored token, but not when it did not answer', async () => {
     const refused = profile({ secrets: stored(SERVER) });
     expect(await obtainToken(refused.ctx, server({ heartbeatStatus: 401 }).client, PROJECT, CLONE)).toBe('tok-new');

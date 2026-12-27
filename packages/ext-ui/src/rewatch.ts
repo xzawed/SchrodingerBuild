@@ -9,8 +9,9 @@ export const REWATCH_DELAYS_MS: readonly number[] = [1_000, 5_000, 30_000, 120_0
 export const REWATCH_STEADY_MS = 600_000;
 
 /**
- * `fs.watch` that is created again after an 'error': Node closes the broken watcher and nothing else would report a
- * change after it. `onGap` runs at the error and once the watcher is back, since a change in between was not seen.
+ * `fs.watch` that is created again after an 'error': on Windows and macOS Node closes the broken watcher and nothing
+ * else would report a change after it. On Linux a recursive one can go on after an error; it is replaced all the same.
+ * `onGap` runs at the error and once the watcher is back, since a change in between was not seen.
  * `log` gets one line per failure, with the error's name only. A folder that cannot be watched at the start is left
  * out for good, as before: it is missing, or the platform has no recursive watch.
  */

@@ -225,9 +225,13 @@ async function attachedElsewhere(ctx: UiContext, name: string): Promise<boolean>
   return leftoverVerdict(await containerLiveness(name).catch(() => undefined), detachedAgeSec) !== 'stale';
 }
 
-/** A running container of this clone that another window may be attached to. Judged now, not earlier. */
-async function inUseElsewhere(ctx: UiContext, name: string): Promise<boolean> {
-  return (await containerRunning(name).catch(() => undefined)) === true && (await attachedElsewhere(ctx, name));
+/**
+ * A running container of this clone that another window may be attached to. Judged now, not earlier. `unknown` is the
+ * answer when Docker does not say whether the container runs.
+ */
+async function inUseElsewhere(ctx: UiContext, name: string, unknown = false): Promise<boolean> {
+  const running = await containerRunning(name).catch(() => undefined);
+  return running === undefined ? unknown : running && (await attachedElsewhere(ctx, name));
 }
 
 const IN_USE = '이 클론은 다른 창에서 편집 중입니다.';
@@ -813,15 +817,14 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
   // 4. Without a token of this server a login comes next. Its address is confirmed before anything is written, so a stop
   // leaves the clone and the stored token as they were.
   const typed = configured === undefined;
-  if (typed || (await ctx.tokens.get(projectId, cloneId, server)) === undefined) {
-    if (!(await confirmServer(ctx, server, projectId, { typed }))) return;
-  }
+  const confirmed = typed || (await ctx.tokens.get(projectId, cloneId, server)) === undefined;
+  if (confirmed && !(await confirmServer(ctx, server, projectId, { typed }))) return;
   // Written before the token: if a later step stops, the next start reuses this clone ID and its token.
   if (!(await writeConfig(ctx, root, { server, projectId, cloneId, devImage: config.devImage }))) return;
 
   // 5. Edit session token
   const client = new ServerClient(server);
-  const token = await obtainToken(ctx, client, projectId, cloneId);
+  const token = await obtainToken(ctx, client, projectId, cloneId, { confirmed });
   if (token === undefined) return;
 
   // 6. schrodinger.yml, and the target of its dev.target (M13 design 5.2, 5.3 steps 1–2). A stop shows why, and its
@@ -1163,7 +1166,8 @@ export async function stopEditingLocal(ctx: UiContext): Promise<void> {
     return;
   }
   for (const { name, record } of leftovers) {
-    if (await inUseElsewhere(ctx, name)) {
+    // Also without an answer: the stop ends the server session, and with it the session of a window that is attached.
+    if (await inUseElsewhere(ctx, name, true)) {
       const { stop } = BUTTONS.stopLiveConfirm;
       const choice = await ctx.prompts.message(
         'stopLiveConfirm',
