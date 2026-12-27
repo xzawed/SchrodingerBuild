@@ -2154,6 +2154,40 @@ test('the writer lives with its session: after stop its handle writes nothing an
   await ctl.stop();
 });
 
+test('stop does not wait for a host git command that never answers', async () => {
+  const never = () => new Promise<never>(() => {});
+  const conflicted = {
+    ...gitState(1),
+    entries: [...gitState(1).entries, { kind: 'unmerged', path: gitEnc('secret/c.txt'), code: 'UU', base: HEAD_ID, ours: HEAD_ID, theirs: HEAD_ID }],
+  };
+  const calls: Array<[keyof GitHost, (ctl: WorkspaceController) => Promise<unknown>]> = [
+    ['stage', (ctl) => ctl.writer!.stage([{ plainRel: 'secret/a.txt', group: 'changes' }], async () => true)],
+    ['markResolved', (ctl) => ctl.git!.resolve(['secret/c.txt'])],
+    ['readObjects', (ctl) => ctl.git!.object(HEAD_ID, 'secret/a.txt')],
+  ];
+  for (const [name, call] of calls) {
+    const host = fakeGitHost();
+    vi.mocked(host[name]).mockImplementation(never);
+    const { ctl, engines } = await fakeController({
+      setup: (engine) => {
+        gitEngine()(engine);
+        engine.settlePath.mockImplementation(async () => 'file');
+      },
+      git: host,
+    });
+    await ctl.start(startArgs());
+    expect(ctl.gitState(conflicted)).toBe(true);
+    let settled = false;
+    void call(ctl).finally(() => (settled = true));
+    await vi.waitFor(() => expect(host[name]).toHaveBeenCalled());
+    const ended = await Promise.race([ctl.stop().then(() => 'stopped'), new Promise((resolve) => setTimeout(() => resolve('waiting'), 2_000))]);
+    expect(ended, name).toBe('stopped');
+    expect(settled).toBe(false);
+    expect(engines.at(-1)!.dispose).toHaveBeenCalled();
+    expect(ctl.active).toBe(false);
+  }
+});
+
 test('stop clears the feature cache after both models', async () => {
   const host = fakeGitHost();
   const newText = Buffer.from('head text');

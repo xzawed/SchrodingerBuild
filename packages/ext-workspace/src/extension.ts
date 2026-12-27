@@ -154,7 +154,8 @@ export function historyHost(): HistoryHost {
 
 /**
  * The UI extension's git commands. They receive object ids and encrypted repo paths only; the workspace file is
- * read here in the container. A command that has not answered in 30 s counts as failed.
+ * read here in the container. A command that has not answered in time counts as failed: 30 s for a read, 150 s for an
+ * index write. The host answers each sooner (`READ_DEADLINE_MS` and `WRITE_DEADLINE_MS` in `ext-ui`).
  */
 function gitHost(): GitHost {
   return {
@@ -164,9 +165,9 @@ function gitHost(): GitHost {
     },
     markResolved: (paths) => {
       const args: MarkResolvedArgs = { paths };
-      return hostCall(() => vscode.commands.executeCommand<MarkResolvedResult>(UI_GIT.markResolved, args));
+      return hostCall(() => vscode.commands.executeCommand<MarkResolvedResult>(UI_GIT.markResolved, args), GIT_WRITE_TIMEOUT_MS);
     },
-    // M11: encrypted path groups, the digest and the message. The host's git may take up to 120 s (design 5.3).
+    // M11: encrypted path groups, the digest and the message.
     stage: (groups) => {
       const args: PathGroupsArgs = { groups };
       return hostCall(() => vscode.commands.executeCommand<StageResult>(UI_GIT.stage, args), GIT_WRITE_TIMEOUT_MS);

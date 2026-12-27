@@ -245,8 +245,16 @@ function isCanonicalRel(rel: string): boolean {
   }
 }
 
-function trimRel(rel: string): string {
-  return rel === '.' ? '' : rel.replace(/^\.\//, '').replace(/\/+$/, '');
+/**
+ * `rel` without one leading `./` and without trailing slashes; `.` is the root (`''`). One pass from the end, in time
+ * linear in the length. Exported for its test.
+ */
+export function trimRel(rel: string): string {
+  if (rel === '.') return '';
+  const start = rel.startsWith('./') ? 2 : 0;
+  let end = rel.length;
+  while (end > start && rel[end - 1] === '/') end--;
+  return rel.slice(start, end);
 }
 
 export class SyncEngine {
