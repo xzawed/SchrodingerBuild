@@ -145,7 +145,7 @@ sequenceDiagram
   CLI->>CLI: When the app stops, delete the volume and log out
 ```
 
-A run token returns **artifact keys only**. An artifact key opens sealed `.sbx` files and nothing else, so permission to run software is not permission to read its source. Targets live in `schrodinger.yml`; [examples/](examples/README.md) has one project with Rust, Go, Python, Node.js, C/C++, Java and C# targets.
+A run token returns **artifact keys only**. An artifact key opens and seals `.sbx` files and nothing else, so permission to run software is not permission to read its source. Because it can also seal, let only the people who build write to the place `.sbx` files are kept ([deploy-run.md](docs/operations/deploy-run.md), in Korean). Targets live in `schrodinger.yml`; [examples/](examples/README.md) has one project with Rust, Go, Python, Node.js, C/C++, Java and C# targets.
 
 ### Keys
 
@@ -208,11 +208,12 @@ Each file name is encrypted segment by segment with the project name key (AES-25
 
 | 🛡️ Protects against | ⚠️ Does not protect against |
 |---|---|
-| A leaked repository, backup or clone in the hands of someone without a key | Someone with administrator rights on the developer PC reading editor or container memory, or the Docker VM's swap |
+| A leaked repository, backup or clone in the hands of someone without a key | Anyone who can run programs as the developer, use Docker, or act as administrator on the developer PC while code is decrypted there. The Docker VM's swap |
 | Modified, swapped or moved encrypted files (authenticated encryption bound to the path) | An authorized developer copying plaintext off the screen |
-| A former member's old keys against code saved after they lost access | Keys a member took while they had access: the history those keys cover, until an admin destroys those key versions. Names are the exception: the name key does not rotate, so a former member who still gets new commits can read the names of new or renamed files and folders, not their contents ([offboarding.md](docs/operations/offboarding.md)) |
+| A former member's old keys against code saved after they lost access | Keys a member took while they had access: they still open the history they cover, even after an admin destroys those key versions on the server. Names are the exception: the name key does not rotate, so a former member who still gets new commits can read the names of new or renamed files and folders, not their contents ([offboarding.md](docs/operations/offboarding.md)) |
 | A leaked run credential opening source code (run tokens get artifact keys only) | Reverse engineering of build output. For interpreted languages such as Python, the sealed artifact contains the source it ships |
-| A lost laptop: decrypting needs the key server and a valid edit session, which an admin can revoke | Build commands, dependencies and dev-container code: they see plaintext. Use trusted images and dependencies |
+| A lost laptop: decrypting needs the key server and a valid edit session, which an admin can revoke | Build commands, dependencies and dev-container code: they see plaintext, and dev-container code can change the editor server and extensions that later sessions on that PC load ([SECURITY.md](SECURITY.md#known-limitations)). Use trusted images and dependencies |
+| | A return to an older version of a file, a deleted file, or a file sealed with an old key that someone kept: none of these is detected. Control who can write to the repository ([SECURITY.md](SECURITY.md#known-limitations)) |
 | | Cursor AI chat and indexing, and the editor's own records such as file names and search history (accepted, listed in [plaintext-locations.md](docs/operations/plaintext-locations.md)) |
 | | Plaintext committed before adoption. Start protected projects in a fresh repository |
 | | The metadata in the table above: name lengths, folder shape, sizes, the clear header, Git metadata |
