@@ -74,13 +74,15 @@ export async function testCommand(
   try {
     const clone = await findClone(p.cwd);
     // Checked by real path before the folder is made, so a link into the clone never gets a folder there.
-    const reportsDir = await resolveOutDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
-    await makeOutDir(reportsDir);
+    const made = await resolveOutDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
+    await makeOutDir(made);
     const guard = await deps.guardMount();
-    await assertBinds([clone.root, reportsDir], guard);
+    await assertBinds([clone.root, made], guard);
     const client = deps.client(clone.server);
     job = new Job(deps, clone.projectId);
     const helperImage = await job.untilForced(deps.helperImage(job.signal));
+    // As in a build: checked again before the sweep deletes in the folder and before the login.
+    const reportsDir = await recheckOutDir(made, clone.root);
     ctx = { root: clone.root, projectId: clone.projectId, reportsDir, guard, helperImage, seccompProfile: deps.seccompProfile(), client };
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
     // A .partial left by a second Ctrl+C or a killed CLI (design 5.3 step 2).

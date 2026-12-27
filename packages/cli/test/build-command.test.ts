@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, realpath, rename, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { deriveArtifactKey } from '@sbuild/crypto';
@@ -446,6 +446,31 @@ describe('sbuild build', () => {
     expect(h.err()).toContain('출력 폴더');
     expect(h.err()).not.toContain('예상하지 못한');
     expect(await readFile(file, 'utf8')).toBe('x');
+  });
+
+  test('an output folder replaced while the helper image is made exits 2 before the questions and the sweep', async () => {
+    for (const swap of ['file', 'link'] as const) {
+      const { root, h, outDir, run } = await setup();
+      const { prompter, asked } = countingPrompter();
+      h.deps.prompter = prompter;
+      const partial = join(root, '20261128T110000Z-0123abcd.sbx.partial');
+      await writeFile(partial, 'x');
+      const old = new Date(h.clock.now() - PARTIAL_SWEEP_AGE_MS - 60_000);
+      await utimes(partial, old, old);
+      const helperImage = h.deps.helperImage;
+      h.deps.helperImage = async (signal) => {
+        await rm(outDir, { recursive: true });
+        await (swap === 'file' ? writeFile(outDir, 'x') : linkFolder(root, outDir));
+        return helperImage(signal);
+      };
+
+      expect(await run(), swap).toBe(EXIT.USAGE);
+
+      expect(asked(), swap).toBe(0);
+      expect(h.server.calls, swap).toEqual([]);
+      expect(h.err(), swap).toContain(swap === 'file' ? '출력 폴더가 없거나 폴더가 아닙니다' : '출력 폴더는 클론 밖이어야 합니다');
+      expect(await readdir(root), swap).toContain(basename(partial));
+    }
   });
 
   test('an output folder replaced by a link into the clone before the helper exits 2', async () => {

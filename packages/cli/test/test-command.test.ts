@@ -404,6 +404,31 @@ describe('sbuild test', () => {
     await expect(lstat(join(root, 'reports'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  test('a reports folder replaced while the helper image is made exits 2 before the questions and the sweep', async () => {
+    for (const swap of ['file', 'link'] as const) {
+      const { root, h, outDir, run } = await setup();
+      const { prompter, asked } = countingPrompter();
+      h.deps.prompter = prompter;
+      const partial = join(root, '20261128T110000Z-0123abcd.reports.partial');
+      await mkdir(partial);
+      const old = new Date(h.clock.now() - PARTIAL_SWEEP_AGE_MS - 60_000);
+      await utimes(partial, old, old);
+      const helperImage = h.deps.helperImage;
+      h.deps.helperImage = async (signal) => {
+        await rm(outDir, { recursive: true });
+        await (swap === 'file' ? writeFile(outDir, 'x') : linkFolder(root, outDir));
+        return helperImage(signal);
+      };
+
+      expect(await run(), swap).toBe(EXIT.USAGE);
+
+      expect(asked(), swap).toBe(0);
+      expect(h.server.calls, swap).toEqual([]);
+      expect(h.err(), swap).toContain(swap === 'file' ? '출력 폴더가 없거나 폴더가 아닙니다' : '출력 폴더는 클론 밖이어야 합니다');
+      expect(await readdir(root), swap).toContain(basename(partial));
+    }
+  });
+
   test('a reports folder replaced by a link into the clone before the helper exits 2', async () => {
     const { root, h, outDir, run } = await setup();
     const docker = h.docker.run.bind(h.docker);
