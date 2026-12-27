@@ -1,6 +1,8 @@
+import { once } from 'node:events';
+import { connect, createServer, type AddressInfo, type Socket } from 'node:net';
 import { inspect } from 'node:util';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createPool, withTx } from '../src/db/pool.js';
 import { createTestDb } from './helpers/db.js';
 
@@ -130,5 +132,107 @@ describe('createPool', () => {
     } finally {
       await pool.end();
     }
+  });
+});
+
+// Stands between a pool and the test database. While `silent` is set it takes what either side sends and passes
+// nothing on, like a peer that vanished without closing its connections.
+async function startGate(databaseUrl: string): Promise<{ url: string; silent: boolean; close: () => Promise<void> }> {
+  const target = new URL(databaseUrl);
+  const sockets = new Set<Socket>();
+  const server = createServer((client) => {
+    const database = connect(Number(target.port || 5432), target.hostname);
+    for (const [from, to] of [[client, database], [database, client]] as const) {
+      sockets.add(from);
+      from.on('data', (chunk) => {
+        if (!gate.silent) to.write(chunk);
+      });
+      from.on('error', () => undefined);
+      from.on('close', () => {
+        sockets.delete(from);
+        to.destroy();
+      });
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = new URL(databaseUrl);
+  url.hostname = '127.0.0.1';
+  url.port = String((server.address() as AddressInfo).port);
+  const gate = {
+    url: url.toString(),
+    silent: false,
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+  return gate;
+}
+
+describe('a database that stops answering', () => {
+  let db: TestDb;
+  let gate: Awaited<ReturnType<typeof startGate>>;
+  let pool: pg.Pool;
+
+  beforeAll(async () => {
+    db = await createTestDb({ migrate: false });
+    await db.pool.query('CREATE TABLE t (v integer NOT NULL)');
+  });
+
+  beforeEach(async () => {
+    gate = await startGate(db.url);
+  });
+
+  afterEach(async () => {
+    // First, so that an unlimited wait ends as well and the pool can close.
+    await gate.close();
+    await pool.end();
+  });
+
+  afterAll(async () => {
+    await db.drop();
+  });
+
+  test('the limits a pool has by default', () => {
+    pool = createPool(gate.url);
+    expect(pool.options).toMatchObject({ connectionTimeoutMillis: 10_000, query_timeout: 60_000, keepAlive: true });
+  });
+
+  test('a connection that gets no answer fails after its limit', async () => {
+    pool = createPool(gate.url, { connectMs: 300 });
+    gate.silent = true;
+    await expect(pool.query('SELECT 1')).rejects.toThrow(/timeout/);
+    await expect(withTx(pool, async () => undefined)).rejects.toThrow(/timeout/);
+    expect(pool.totalCount).toBe(0);
+  });
+
+  test('a statement that gets no answer fails after its limit, and the next one uses a new connection', async () => {
+    pool = createPool(gate.url, { queryMs: 1000 });
+    await pool.query('SELECT 1');
+    gate.silent = true;
+    await expect(pool.query('SELECT 1')).rejects.toThrow('Query read timeout');
+    expect(pool.totalCount).toBe(0);
+
+    gate.silent = false;
+    expect((await pool.query('SELECT 1 AS ok')).rows).toEqual([{ ok: 1 }]);
+  });
+
+  // The statement still holds the connection, so a ROLLBACK would only wait behind it for as long again.
+  test('a transaction that gets no answer is dropped without a rollback', async () => {
+    pool = createPool(gate.url, { queryMs: 1000 });
+    let statements: unknown[][] = [];
+    const tx = withTx(pool, async (c) => {
+      statements = vi.spyOn(c, 'query').mock.calls;
+      await c.query('INSERT INTO t (v) VALUES (1)');
+      gate.silent = true;
+      await c.query('INSERT INTO t (v) VALUES (2)');
+    });
+    await expect(tx).rejects.toThrow('Query read timeout');
+    expect(statements.map(([text]) => text)).toEqual(['INSERT INTO t (v) VALUES (1)', 'INSERT INTO t (v) VALUES (2)']);
+    expect(pool.totalCount).toBe(0);
+
+    gate.silent = false;
+    expect(await withTx(pool, async (c) => (await c.query('SELECT v FROM t')).rows)).toEqual([]);
   });
 });

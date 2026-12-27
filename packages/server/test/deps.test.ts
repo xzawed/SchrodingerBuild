@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import type { Config } from '../src/config.js';
 import { withTx } from '../src/db/pool.js';
@@ -46,6 +47,25 @@ describe('createDeps', () => {
     expect(created).toHaveLength(32);
     expect(created.equals(nameKey)).toBe(false);
   });
+
+  test('a migration may take longer than a statement of a request', async () => {
+    const { pool } = await open(new EnvKeyProvider(rootA));
+    // Every start reads this table first.
+    const holder = await pool.connect();
+    await holder.query('BEGIN; LOCK TABLE schema_migrations IN ACCESS EXCLUSIVE MODE');
+    const released = setTimeout(2000).then(async () => {
+      await holder.query('COMMIT');
+      holder.release();
+    });
+
+    const deps = await createDeps(config, new EnvKeyProvider(rootA), {
+      notifier: new MemoryNotifier(),
+      databaseLimits: { queryMs: 1500 },
+    });
+    opened.push(deps);
+    await released;
+    await expect(deps.pool.query('SELECT pg_sleep(10)')).rejects.toThrow('Query read timeout');
+  }, 15_000);
 
   test('the clean-up it creates follows AUDIT_RETENTION_DAYS', async () => {
     const { pool, cleanup } = await open(new EnvKeyProvider(rootA));

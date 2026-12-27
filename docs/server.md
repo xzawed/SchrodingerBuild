@@ -259,9 +259,9 @@ curl -sS http://127.0.0.1:8080/projects \
 
 ## 헬스, 정리, 종료
 
-`GET /healthz`는 DB에 `SELECT 1`을 하고 `{ "ok": true }`를 돌려준다. DB가 죽으면 500이다. `REQUIRE_HTTPS` 대상이 아니다. DB와의 연결이 요청 도중에 끊겨도 서버는 계속 돈다. 그 요청은 500이고 확정되지 않은 변경은 되돌아가며, DB가 돌아오면 다음 요청이 새 연결을 쓴다.
+`GET /healthz`는 DB에 `SELECT 1`을 하고 `{ "ok": true }`를 돌려준다. DB가 죽으면 500이다. DB가 답 없이 멈추면 아래 "밖으로 하는 연결"의 한도까지 기다린 뒤에 500이다. `REQUIRE_HTTPS` 대상이 아니다. DB와의 연결이 요청 도중에 끊겨도 서버는 계속 돈다. 그 요청은 500이고 확정되지 않은 변경은 되돌아가며, DB가 돌아오면 다음 요청이 새 연결을 쓴다.
 
-`SIGINT`/`SIGTERM`이면 스케줄러를 멈추고, 서버를 닫고, 나가던 메일과 돌던 정리의 한 단계(아래)가 끝날 때까지 기다린 뒤 풀을 닫는다. SMTP 한도는 연결 10초, 인사 10초, 소켓 30초라 멈춘 릴레이가 종료를 길게 잡지 않는다. 그래도 메일 한 통에 50초까지 걸릴 수 있어서 `docker-compose.yml`은 `stop_grace_period: 60s`로 기다린다. 다른 방법으로 띄우면 강제 종료까지의 시간을 그만큼 준다. 짧으면 나가던 메일과 그 감사 행을 잃을 수 있다.
+`SIGINT`/`SIGTERM`이면 스케줄러를 멈추고, 서버를 닫고, 나가던 메일과 돌던 정리의 한 단계(아래)가 끝날 때까지 기다린 뒤 풀을 닫는다. SMTP 한도는 연결 10초, 인사 10초, 소켓 30초라 멈춘 릴레이가 종료를 길게 잡지 않는다. 그래도 메일 한 통에 50초까지 걸릴 수 있어서 `docker-compose.yml`은 `stop_grace_period: 60s`로 기다린다. 다른 방법으로 띄우면 강제 종료까지의 시간을 그만큼 준다. 짧으면 나가던 메일과 그 감사 행을 잃을 수 있다. 답 없는 DB를 기다리는 요청이 있으면 그 시간을 넘겨 강제로 끝날 수도 있다.
 
 Compose의 `server`에는 재시작 정책이 없다. 설정이 틀려 기동하지 못하는 서버가 끝없이 다시 뜨지 않게 하려는 것이다. 한 번 제대로 뜬 것을 확인했으면 `docker-compose.yml`의 `restart: unless-stopped` 줄을 켜고 `docker compose up -d`를 다시 돌린다. 이미 뜬 컨테이너는 다시 만들 때까지 옛 정책을 쓴다. 켜지 않으면 서버가 죽거나 호스트가 다시 시작한 뒤에 직접 띄워야 한다.
 
@@ -280,6 +280,21 @@ Compose는 두 컨테이너의 로그를 10MB 파일 5개까지만 둔다. 로�
 
 잠금 해제 창(`UNLOCK_WINDOW_MIN`)이 지나면 계정은 그 즉시 잠긴 상태로 계산된다. 약 60초마다 도는 정리 작업이 지난 창을 지우고 감사 `account.relock`(`detail.reason=window_expired`)을 남긴다.
 
+## 밖으로 하는 연결
+
+서버가 먼저 거는 연결은 데이터베이스와 메일 서버 둘이다.
+
+데이터베이스가 연결을 끊지 않고 답만 멈춰도 요청이 끝없이 기다리지 않게 한도를 둔다. 환경 변수가 아니라 `packages/server/src/db/pool.ts`의 상수다.
+
+- 연결을 여는 데 10초, 쓸 수 있는 연결이 날 때까지 기다리는 데 10초, 문장 하나에 60초다. 문장의 60초에는 잠금을 기다리는 시간도 들어간다. 마이그레이션에는 문장 한도가 없다.
+- 넘으면 그 요청은 500이고 그 연결은 버린다. 다음 요청은 새 연결을 쓴다.
+- 시간은 서버가 잰다. 데이터베이스에서 돌던 문장은 멈추지 않고, 그 트랜잭션이 잡은 잠금은 데이터베이스가 끊김을 알아차린 뒤에 풀린다. 확정(`COMMIT`)의 답을 기다리다 넘었으면 500이어도 변경이 남아 있을 수 있다. 다시 하기 전에 상태를 본다.
+
+연결이 암호화되지 않으면 기동한 뒤 로그에 경고를 남긴다. 막지는 않는다.
+
+- **데이터베이스:** `DATABASE_URL`이 다른 기계를 가리키는데 `sslmode`가 없을 때. 비밀번호 해시, 감싼 키, 감사 행이 그 길로 간다. `?sslmode=verify-full`을 붙인다. 사설 CA의 인증서면 `&sslrootcert=<CA 인증서 경로>`도 붙인다. 그 파일은 서버 프로세스(컨테이너)가 읽을 수 있어야 한다. 두 기계 사이가 이미 닫힌 망이면 `sslmode=disable`로 경고를 끈다. 이 기계(`localhost`, 루프백 주소, 유닉스 소켓)와 점이 없는 이름은 경고하지 않는다. 점이 없는 이름은 Compose의 서비스로 보기 때문이다. 그런 이름이 다른 기계여도 알리지 않으므로 직접 챙긴다.
+- **메일 서버:** 기동할 때 한 번 접속해 TLS를 쓸 수 있는지 본다. 로그인하거나 메일을 보내지는 않는다. `SMTP_SECURE=true`면 처음부터 TLS라서 보지 않는다. TLS를 내놓지 않는 서버에는 잠금 해제 링크와 초대 코드가 암호화되지 않은 채 간다. 둘 다 그것만으로는 로그인하지 못한다. `SMTP_REQUIRE_TLS=true`(기본 `false`)면 그런 서버로는 보내지 않는다. `SMTP_USER`가 있으면 이 값과 상관없이 TLS가 있어야 보낸다. 경고가 `no mail will be sent`로 끝나면 잠긴 사용자가 해제 메일을 받지 못하는 상태다. 접속하지 못했거나 인증서를 믿을 수 없으면 확인하지 못했다고 오류 코드와 함께 남긴다.
+
 ## 기동이 실패할 때
 
 프로세스는 `startup failed: <이름>: <메시지>`만 찍고 종료한다. 스택과 오류 객체는 찍지 않는다. 환경 변수 검사가 루트 키보다 먼저다.
@@ -287,6 +302,7 @@ Compose는 두 컨테이너의 로그를 10MB 파일 5개까지만 둔다. 로�
 | 증상 | 확인할 것 |
 |---|---|
 | `Invalid configuration: ...` | `DATABASE_URL`·`PUBLIC_BASE_URL` 누락, 빈 환경 변수(`PORT=`), 양의 정수가 아닌 숫자 값이나 범위 초과(`PORT`≤65535, `SMTP_PORT` 1–65535, `REKEY_LEASE_SEC` 1–86400, `AUDIT_RETENTION_DAYS` 1–36500, `LINK_TTL_HOURS`≤720, `UNLOCK_*`≤1440, `LOCK_*`≤1000), `true`/`false`가 아닌 불리언, `TRUST_PROXY` 형식, `PUBLIC_BASE_URL`(https만 허용, `http`는 `localhost`와 `127.0.0.1`만, 쿼리·프래그먼트·자격 증명 금지), SMTP일 때 `SMTP_HOST`·`MAIL_FROM` 누락, `SMTP_USER`와 `SMTP_PASSWORD`를 짝으로 두지 않음. 문제를 한 줄에 `;`로 모아 보여 준다 |
+| `Error: Connection terminated due to connection timeout` | `DATABASE_URL`의 주소가 10초 안에 답하지 않음. 주소와 포트, 방화벽을 본다 |
 | `ROOT_KEY_ID is required` / `ROOT_KEY_ID must be 1-255 bytes` | `ROOT_KEY_ID`가 없거나 비었거나 255바이트를 넘음 |
 | `set exactly one of ROOT_KEY or ROOT_KEY_FILE` | 둘 다 있거나 둘 다 없음. Compose 안에서는 파일이 주입되므로 `.env`에 키를 두지 않는다 |
 | `ROOT_KEY must be base64 of 32 bytes` (`ROOT_KEY_FILE ...`, `ROOT_KEY_PREVIOUS ...`, `ROOT_KEY_PREVIOUS_FILE ...`도 같음) | 잘린 값, hex, 32바이트가 아닌 키, 정규형이 아닌 base64. 앞뒤 공백과 끝 줄바꿈은 지운 뒤 검사한다. `randomBytes(32).toString('base64')` |
@@ -297,7 +313,7 @@ Compose는 두 컨테이너의 로그를 10MB 파일 5개까지만 둔다. 로�
 | `RootKeyMismatchError: no secret sealed with root key <id> opens ...` | 그 id로 봉인된 OTP 비밀·대기 비밀이 하나도 열리지 않음. 메시지가 가리키는 변수(대개 `ROOT_KEY_PREVIOUS`나 `ROOT_KEY_PREVIOUS_FILE`)에 그 id의 진짜 키를 넣는다. 전에 쓰던 키의 백업에서 찾는다. 키가 확실히 맞으면 표 아래의 "깨진 비밀 비우기"로 간다 |
 | `UnknownRootKeyError` | OTP 비밀·대기 비밀이 모르는 루트 키 id로 봉인돼 있음. rewrap이 `rewrapped`/`resealed`/`resealedPending`을 돌려준 뒤에만 이전 키를 뺀다. 메시지의 id를 쓴 적이 없으면 키가 아니라 id가 적힌 자리가 깨진 것이다. 표 아래의 "깨진 비밀 비우기"로 간다 |
 | `EACCES`로 루트 키 파일을 못 읽음 | 컨테이너 uid 1000이 `./secrets/root_key`를 읽는지 |
-| 로그인은 되는데 해제·초대 메일이 없음 | `GET /admin/audit`에서 `mail.send`가 `error`인지. `MAIL_TRANSPORT=smtp`이고 인증을 쓰면 서버가 STARTTLS를 안 하고 `SMTP_SECURE`도 거짓이면 전송은 `ETLS`로 실패한다 |
+| 로그인은 되는데 해제·초대 메일이 없음 | `GET /admin/audit`에서 `mail.send`가 `error`인지. 메일 서버가 STARTTLS를 내놓지 않고 `SMTP_SECURE`도 거짓이면, 인증을 쓰거나(`SMTP_USER`) `SMTP_REQUIRE_TLS=true`일 때 전송은 `ETLS`로 실패한다. 기동 로그에 경고가 있다(위 "밖으로 하는 연결") |
 | 프록시 뒤에서 전원이 `429` | `TRUST_PROXY=true`는 공개 배포에 쓰지 않는다. 홉 수 또는 프록시 IP/CIDR. 서버가 그 프록시 말고 다른 경로로도 닿으면 홉 수를 쓰면 클라이언트가 `X-Forwarded-For`를 위조할 수 있다 |
 | `pnpm server:start`가 설정을 못 봄 | 프로세스는 `.env`를 자동으로 읽지 않는다. `node --env-file=.env packages/server/dist/main.js`로 띄우거나(README), 셸에 변수를 넣거나, Compose를 쓴다. 첫 관리자도 `node --env-file=.env packages/server/dist/bootstrap.js create-admin ...`로 만든다 |
 
