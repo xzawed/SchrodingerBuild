@@ -104,6 +104,26 @@ test('moving file to another path fails with TAMPERED', () => {
   expectDecryptionError(() => decryptFile({ data, relPath: 'src/B.java', getKey }), 'TAMPERED');
 });
 
+// The limit docs/crypto.md states: the AAD binds content, path, project and key version, not time.
+test('an older ciphertext of the path and one sealed later under an older key version open while that key is served', () => {
+  const [oldKey, newKey] = [generateKey(), generateKey()];
+  const seal = (key: Buffer, version: number, text: string) =>
+    encryptFile({ key, projectId, dekVersion: version, relPath, plaintext: Buffer.from(text) });
+  const before = seal(oldKey, 1, 'before');
+  const current = seal(newKey, 2, 'current');
+  const later = seal(oldKey, 1, 'later, old key');
+  const open = (data: Buffer, served: Map<number, Buffer>) =>
+    decryptFile({ data, relPath, getKey: (_id, version) => served.get(version) }).plaintext.toString();
+
+  const both = new Map([[1, oldKey], [2, newKey]]);
+  expect([before, current, later].map((data) => open(data, both))).toEqual(['before', 'current', 'later, old key']);
+
+  // Destroying the version on the server is what ends it.
+  const newOnly = new Map([[2, newKey]]);
+  expect(open(current, newOnly)).toBe('current');
+  for (const data of [before, later]) expectDecryptionError(() => open(data, newOnly), 'UNKNOWN_KEY');
+});
+
 test('flipping any single byte fails', () => {
   const { key, data } = setup();
   const anyKey: KeyLookup = () => key;
