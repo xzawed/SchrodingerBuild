@@ -548,6 +548,13 @@ export class ContainerWindow {
   private async run(): Promise<void> {
     const { ctx, name, record } = this;
 
+    if (record.foreignAdopted !== undefined) {
+      // The local window said so just before it was replaced (local-window.ts). Again when this window loads anew.
+      // Before the checks below: they can end the session, and nothing says it later.
+      const text = `SchrodingerBuild: ${foreignAtStartText(record.foreignAdopted, 'adopted')}`;
+      void ctx.prompts.message('cloneForeignEntriesAtStart', 'warn', text, undefined);
+    }
+
     // 1. Start state at the trust boundary
     if ((await containerRunning(name)) !== true) return this.end('container_gone');
     // M3-B design 5.9: the attach may have copied the host git config (the e-mail address) and forwarded host agents
@@ -566,11 +573,6 @@ export class ContainerWindow {
         void this.end('port_exposed');
       }
     });
-    if (record.foreignAdopted !== undefined) {
-      // The local window said so just before it was replaced (local-window.ts). Again when this window loads anew.
-      const text = `SchrodingerBuild: ${foreignAtStartText(record.foreignAdopted, 'adopted')}`;
-      void ctx.prompts.message('cloneForeignEntriesAtStart', 'warn', text, undefined);
-    }
     // From here on, also while the setup below waits on the editor.
     this.startContainerCheck();
     this.startSessionScan();
