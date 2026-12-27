@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { encryptFile, encryptPath, parseHeader } from '@sbuild/crypto';
+import { decryptPath, encryptFile, encryptPath, parseHeader } from '@sbuild/crypto';
 import { type SyncFs, sha256hex } from '../src/fs-util.js';
 import { KeyRing } from '../src/keyring.js';
 import { openRecord, sealRecord } from '../src/sealed.js';
@@ -271,6 +271,146 @@ test('with the vault off, a draft copy of a draft copy of an ignored file does n
   await putPlain(t.ws, `sub/${copy}`, 'TOKEN=draft\n');
   await engine.fullRescan();
   expect(await listTree(t.repo)).toEqual([encryptPath(keys.nameKey, '.gitignore')]);
+});
+
+// ---- a folder moved away as a conflict copy ------------------------------------------------
+
+/** `app` in the workspace with `files` (those in `tracked` synced first), then a file `app` in the clone, as a pull leaves it. */
+async function movedFolder(opts: {
+  gitignore: string;
+  files: Record<string, string>;
+  tracked?: string[];
+  config?: Partial<VaultConfig>;
+  /** The engine sees the pull's deletes before the new file. */
+  deletesFirst?: boolean;
+  /** The event of the workspace folder comes first. */
+  forward?: boolean;
+  folder?: string;
+}) {
+  const folder = opts.folder ?? 'app';
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  await putCipher(t.repo, keys, '.gitignore', opts.gitignore);
+  const tracked = opts.tracked ?? [];
+  for (const rel of tracked) await putCipher(t.repo, keys, rel, opts.files[rel]);
+  const ctx = await vaulted({ t, keys, config: opts.config });
+  for (const [rel, content] of Object.entries(opts.files)) {
+    if (tracked.includes(rel)) continue;
+    await putPlain(t.ws, rel, content);
+    if (opts.forward !== true) ctx.engine.enqueueWorkspace(rel);
+  }
+  await ctx.engine.idle();
+  await fsp.rm(join(t.repo, encryptPath(keys.nameKey, folder)), { recursive: true, force: true });
+  if (opts.deletesFirst) for (const rel of tracked) ctx.engine.enqueueRepo(encryptPath(keys.nameKey, rel));
+  const repoRel = await putCipher(t.repo, keys, folder, 'theirs\n');
+  if (opts.forward === true) ctx.engine.enqueueWorkspace(folder);
+  else ctx.engine.enqueueRepo(repoRel);
+  await ctx.engine.idle();
+  const copy = (await fsp.readdir(t.ws)).find((name) => name.includes('.sbuild-conflict-'))!;
+  expect(ctx.issues).toEqual([{ code: 'CONFLICT', plainRel: folder }]);
+  expect(await readText(join(t.ws, folder))).toBe('theirs\n');
+  /** Plaintext paths of the clone's files. */
+  const inRepo = async () => (await listTree(t.repo)).map((rel) => decryptPath(keys.nameKey, rel)).sort();
+  return { ...ctx, copy, inRepo };
+}
+
+for (const deletesFirst of [false, true]) {
+  test(`ignored files in a folder moved away as a conflict copy go to the vault, not to the repo (deletes first: ${deletesFirst})`, async () => {
+    const { t, keys, engine, copy, inRepo } = await movedFolder({
+      gitignore: '.env\nnode_modules/\n',
+      files: { 'app/main.js': 'mine\n', 'app/new.js': 'new\n', 'app/.env': 'A=1\n', 'app/node_modules/x/i.js': 'dep\n' },
+      tracked: ['app/main.js'],
+      deletesFirst,
+    });
+
+    const synced = [`${copy}/new.js`, ...(deletesFirst ? [] : [`${copy}/main.js`])];
+    expect(await inRepo()).toEqual(['.gitignore', 'app', ...synced].sort());
+    expect(await recordText(t, keys, `${copy}/.env`)).toBe('A=1\n');
+    expect(await readText(join(t.ws, copy, '.env'))).toBe('A=1\n');
+
+    // Nor at the next full rescan, which also drops the record of the old path.
+    await engine.fullRescan();
+    expect(await inRepo()).toEqual(['.gitignore', 'app', ...synced].sort());
+    expect(await records(t)).toEqual([vaultFileName(keys.nameKey, `${copy}/.env`)]);
+  });
+}
+
+test('a rule anchored to the old folder still applies below its conflict copy, in the next session too', async () => {
+  const { t, keys, engine, copy, inRepo } = await movedFolder({
+    gitignore: '/app/.env\n/app/gen/\n',
+    files: { 'app/main.js': 'mine\n', 'app/.env': 'A=1\n', 'app/gen/out.txt': 'built\n' },
+    tracked: ['app/main.js'],
+  });
+  // Drops the records of the old paths, as the watcher's events would.
+  await engine.fullRescan();
+  expect(await inRepo()).toEqual(['.gitignore', 'app', `${copy}/main.js`].sort());
+  expect(await records(t)).toEqual([`${copy}/.env`, `${copy}/gen/out.txt`].map((rel) => vaultFileName(keys.nameKey, rel)).sort());
+  expect(await engine.isIgnoredPath(`${copy}/.env`)).toBe(true);
+  expect(await engine.isIgnoredPath(`${copy}/main.js`)).toBe(false);
+
+  // A draft copy of such a file is ignored like the file, and a save goes to the vault.
+  const draft = `${copy}/.env.sbuild-draft-${STAMP}`;
+  await touch(engine, t, draft, 'draft\n');
+  await touch(engine, t, `${copy}/.env`, 'A=2\n');
+  expect(await inRepo()).toEqual(['.gitignore', 'app', `${copy}/main.js`].sort());
+  expect(await recordText(t, keys, draft)).toBe('draft\n');
+  await engine.dispose();
+
+  const next = await vaulted({ t: await tmpPairSharing(t), keys: new KeyRing(keys.nameKey, keys.active) });
+  expect(next.restored).toEqual({ ...NOTHING, restored: 3 });
+  expect(await readText(join(next.t.ws, copy, '.env'))).toBe('A=2\n');
+  expect(await inRepo()).toEqual(['.gitignore', 'app', `${copy}/main.js`].sort());
+});
+
+test('a tracked file in an ignored folder stays synced when the folder above moves away as a conflict copy', async () => {
+  const { t, keys, engine, copy, inRepo } = await movedFolder({
+    gitignore: 'gen/\n',
+    files: { 'app/gen/kept.txt': 'kept\n', 'app/gen/deep/kept.txt': 'deep\n', 'app/gen/new.txt': 'new\n' },
+    tracked: ['app/gen/kept.txt', 'app/gen/deep/kept.txt'],
+  });
+  const synced = ['.gitignore', 'app', `${copy}/gen/deep/kept.txt`, `${copy}/gen/kept.txt`].sort();
+  expect(await inRepo()).toEqual(synced);
+  expect((await decryptAt(t.repo, keys, `${copy}/gen/kept.txt`)).text).toBe('kept\n');
+  expect(await recordText(t, keys, `${copy}/gen/new.txt`)).toBe('new\n');
+
+  await touch(engine, t, `${copy}/gen/kept.txt`, 'kept 2\n');
+  expect((await decryptAt(t.repo, keys, `${copy}/gen/kept.txt`)).text).toBe('kept 2\n');
+  expect(await inRepo()).toEqual(synced);
+});
+
+test('the same when the workspace folder is seen first', async () => {
+  const { t, keys, copy, inRepo } = await movedFolder({
+    gitignore: '/app/.env\n',
+    files: { 'app/new.js': 'new\n', 'app/.env': 'A=1\n' },
+    forward: true,
+  });
+  expect(await inRepo()).toEqual(['.gitignore', 'app', `${copy}/new.js`].sort());
+  expect(await recordText(t, keys, `${copy}/.env`)).toBe('A=1\n');
+});
+
+test("the moved folder's own .gitignore goes with it, and a file the vault does not take reaches neither side", async () => {
+  const { t, copy, inRepo, skipped } = await movedFolder({
+    gitignore: '# none\n',
+    files: { 'app/.gitignore': 'big.bin\n', 'app/a.js': 'a\n', 'app/big.bin': 'x'.repeat(64) },
+    tracked: ['app/.gitignore', 'app/a.js'],
+    config: { maxBytes: 16 },
+  });
+  expect(await inRepo()).toEqual(['.gitignore', 'app', `${copy}/.gitignore`, `${copy}/a.js`].sort());
+  expect(await records(t)).toEqual([]);
+  expect(skipped.map(([reason]) => reason)).toEqual(['too-large']);
+});
+
+test('a folder name too long for its copy keeps its rule for the session', async () => {
+  const folder = 'n'.repeat(130);
+  const { t, keys, copy, inRepo } = await movedFolder({
+    folder,
+    gitignore: `/${folder}/.env\n`,
+    files: { [`${folder}/a.js`]: 'a\n', [`${folder}/.env`]: 'A=1\n' },
+    tracked: [`${folder}/a.js`],
+  });
+  expect(copy.startsWith(folder)).toBe(false);
+  expect(await inRepo()).toEqual(['.gitignore', folder, `${copy}/a.js`].sort());
+  expect(await recordText(t, keys, `${copy}/.env`)).toBe('A=1\n');
 });
 
 test('an ignored folder is vaulted file by file and its records go when it is removed', async () => {

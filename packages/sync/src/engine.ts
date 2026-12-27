@@ -10,7 +10,7 @@ import {
   normalizeRelPath,
   parseHeader,
 } from '@sbuild/crypto';
-import { draftCopyOriginal, freeCopyName } from './copy-name.js';
+import { conflictFolderOriginal, draftCopyOriginal, freeCopyName } from './copy-name.js';
 import {
   TEMP_PREFIX,
   type SyncFs,
@@ -149,6 +149,13 @@ interface Entry {
   cipherNonce: string;
 }
 
+/** A folder moved away as a conflict copy (`kindConflict`), to judge what lies below it. */
+interface MovedFolder {
+  original: string;
+  /** New paths of what was synced in it, or itself a conflict copy, and of the folders above those. */
+  kept: ReadonlySet<string>;
+}
+
 interface Job {
   key: string;
   run: () => Promise<void>;
@@ -269,8 +276,11 @@ export class SyncEngine {
   private batchBytes = 0;
 
   private readonly state = new Map<string, Entry>();
-  /** Conflict copies, synced regardless of ignore rules (with everything under them). */
-  private readonly forced = new Set<string>();
+  /**
+   * Conflict copies, synced regardless of ignore rules. A moved folder has its record: below it only what was synced
+   * before stays synced regardless, and the rules judge the rest, at its old path too (`isIgnored`).
+   */
+  private readonly forced = new Map<string, MovedFolder | undefined>();
   /** Ignored folders with nothing tracked under them. */
   private readonly ignoredDirs = new Set<string>();
   /** Key version → `w:<plainRel>` / `r:<repoRel>` waiting for that key. */
@@ -490,7 +500,7 @@ export class SyncEngine {
   async isIgnoredPath(plainRel: string): Promise<boolean> {
     const rel = trimRel(plainRel);
     if (rel === '') return false;
-    return this.rules.isIgnored(rel, true) || this.ignoredAsFile(rel);
+    return this.isIgnored(rel, true) || this.ignoredAsFile(rel);
   }
 
   /**
@@ -932,8 +942,30 @@ export class SyncEngine {
   }
 
   private isForced(plainRel: string): boolean {
-    for (const copy of this.forced) if (isAtOrUnder(plainRel, copy)) return true;
+    for (const [copy, moved] of this.forced) {
+      if (plainRel === copy) return true;
+      if (isUnder(plainRel, copy) && (moved === undefined || moved.kept.has(plainRel))) return true;
+    }
     return false;
+  }
+
+  /** Where an entry was before a folder above it was moved away as a conflict copy; undefined for any other path. */
+  private movedFrom(plainRel: string): string | undefined {
+    for (const [copy, moved] of this.forced) {
+      if (moved === undefined || !isUnder(plainRel, copy)) continue;
+      // The copy's name alone does not tell when it was cut to fit.
+      const before = moved.original + plainRel.slice(copy.length);
+      return conflictFolderOriginal(before) ?? before;
+    }
+    // Moved in an earlier session.
+    return conflictFolderOriginal(plainRel);
+  }
+
+  /** By the rules for its path or, below a moved folder, for its old path: a rule may name the old folder. */
+  private isIgnored(plainRel: string, isDir: boolean): boolean {
+    if (this.rules.isIgnored(plainRel, isDir)) return true;
+    const before = this.movedFrom(plainRel);
+    return before !== undefined && this.rules.isIgnored(before, isDir);
   }
 
   private forgetIgnoredDirs(plainRel: string): void {
@@ -1022,7 +1054,7 @@ export class SyncEngine {
     const ancestors = segments.slice(1).map((_, i) => segments.slice(0, i + 1).join('/'));
     if (ancestors.some((dir) => this.ignoredDirs.has(dir))) return true;
     for (const dir of ancestors) {
-      if (!this.rules.isIgnored(dir, true) || (await this.isTracked(dir, true))) continue;
+      if (!this.isIgnored(dir, true) || (await this.isTracked(dir, true))) continue;
       this.ignoredDirs.add(dir);
       return true;
     }
@@ -1032,13 +1064,13 @@ export class SyncEngine {
   /** A draft copy of an ignored file is ignored too, and so is a copy of that copy: none of them reaches the repo. */
   private draftCopyIgnored(plainRel: string): boolean {
     for (let rel = draftCopyOriginal(plainRel); rel !== undefined; rel = draftCopyOriginal(rel)) {
-      if (this.rules.isIgnored(rel, false)) return true;
+      if (this.isIgnored(rel, false)) return true;
     }
     return false;
   }
 
   private ignoredAsFile(plainRel: string): boolean {
-    return this.rules.isIgnored(plainRel, false) || this.draftCopyIgnored(plainRel);
+    return this.isIgnored(plainRel, false) || this.draftCopyIgnored(plainRel);
   }
 
   private async belongsInVault(plainRel: string): Promise<boolean> {
@@ -1369,7 +1401,7 @@ export class SyncEngine {
     const copy = await this.conflictName(plainRel);
     await atomicWrite(this.fs, this.wsAbs(copy), workspaceData);
     this.check();
-    this.forced.add(copy);
+    this.forced.set(copy, undefined);
     await this.writeWorkspace(plainRel, repoRel, repo);
     this.finishConflict(plainRel, copy);
   }
@@ -1384,11 +1416,21 @@ export class SyncEngine {
     const copy = await this.conflictName(plainRel);
     await this.fs.rename(this.wsAbs(plainRel), this.wsAbs(copy));
     this.check();
-    this.forced.add(copy);
+    this.forced.set(copy, repo.dir ? undefined : this.movedFolder(plainRel, copy));
     for (const key of [...this.state.keys()]) if (isAtOrUnder(key, plainRel)) this.state.delete(key);
     if (repo.dir) await this.reverseDir(repoRel, plainRel);
     else await this.writeWorkspace(plainRel, repoRel, repo);
     this.finishConflict(plainRel, copy);
+  }
+
+  /** Read before the state forgets the folder's files. */
+  private movedFolder(original: string, copy: string): MovedFolder {
+    const kept = new Set<string>();
+    for (const key of [...this.state.keys(), ...this.forced.keys()]) {
+      if (!isUnder(key, original)) continue;
+      for (let rel = copy + key.slice(original.length); rel !== copy && !kept.has(rel); rel = parentRel(rel)) kept.add(rel);
+    }
+    return { original, kept };
   }
 
   // ---- workspace → repo --------------------------------------------------------------------
@@ -1421,7 +1463,7 @@ export class SyncEngine {
       this.report({ code: 'UNSUPPORTED_ENTRY', plainRel });
       return;
     }
-    let ignored = this.rules.isIgnored(plainRel, isDir) || (!isDir && this.draftCopyIgnored(plainRel));
+    let ignored = this.isIgnored(plainRel, isDir) || (!isDir && this.draftCopyIgnored(plainRel));
     // A walk compared each folder's .gitignore once on the way in. One saved since then, whose event has
     // not run or was lost, must still keep a new file out of the repo: compare again before a file the
     // sync does not track yet is written. Tracked files sync whatever the rules say, so they skip this.
@@ -1435,7 +1477,7 @@ export class SyncEngine {
       (await this.rulesOutdated(plainRel))
     ) {
       await this.reloadRulesSafe();
-      ignored = this.rules.isIgnored(plainRel, false) || this.draftCopyIgnored(plainRel);
+      ignored = this.ignoredAsFile(plainRel);
     }
     if (!forced && ignored && !(await this.isTracked(plainRel, isDir))) {
       if (isDir) this.ignoredDirs.add(plainRel);
