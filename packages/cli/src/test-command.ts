@@ -13,7 +13,7 @@ import { removeTreeNoFollow } from './helper/remove.js';
 import { ensureEnvImage } from './images.js';
 import { EXIT, Job, type CommandDeps } from './job.js';
 import { helperFailed, reportsMissing, reportsNotSaved, reportsSaved, sessionEnded } from './messages.js';
-import { COMMIT_BUDGET_MS, COMMIT_RETRY_DELAY_MS, commitReports, recheckReportsDir, resolveReportsDir, sweepPartials } from './report-dir.js';
+import { COMMIT_BUDGET_MS, COMMIT_RETRY_DELAY_MS, commitReports, recheckReportsDir, resolveOutDir, sweepPartials } from './report-dir.js';
 import { findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
@@ -75,7 +75,7 @@ export async function testCommand(
   try {
     const clone = await findClone(p.cwd);
     // Checked by real path before the folder is made, so a link into the clone never gets a folder there.
-    const reportsDir = await resolveReportsDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
+    const reportsDir = await resolveOutDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
     // An output folder that cannot be made (a file is there, no permission) is the user's to fix (design 5.6).
     await mkdir(reportsDir, { recursive: true }).catch(() => {
       throw new UsageError('출력 폴더를 만들 수 없습니다');

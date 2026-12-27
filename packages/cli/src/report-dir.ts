@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { UsageError } from './args.js';
 import { removeTreeNoFollow } from './helper/remove.js';
 
-// `sbuild test`'s reports folder on the host (M12 design 5.3 steps 1, 2, 11 and 12).
+// The output folder on the host, and `sbuild test`'s reports in it (M12 design 5.3 steps 1, 2, 11 and 12).
 
 /** A `.partial` younger than this may be another `sbuild test` still writing; the start sweep leaves it. */
 export const PARTIAL_SWEEP_AGE_MS = 600_000;
@@ -43,7 +43,7 @@ async function realPathOf(path: string): Promise<string> {
 
 async function outsideClone(dir: string, cloneRoot: string): Promise<string> {
   const real = await realPathOf(dir);
-  // Plaintext in the clone would reach the host watcher and could be committed.
+  // In the clone, the host watcher would see a file that is not ciphertext, and it could be committed.
   if (isInside(real, await realpath(cloneRoot))) throw new UsageError('출력 폴더는 클론 밖이어야 합니다');
   return real;
 }
@@ -53,7 +53,7 @@ async function outsideClone(dir: string, cloneRoot: string): Promise<string> {
  * against the clone's real path before anything is made, so a link or junction into the clone is
  * refused (design 5.3 step 1, A6).
  */
-export async function resolveReportsDir(p: { cwd: string; cloneRoot: string; out: string }): Promise<string> {
+export async function resolveOutDir(p: { cwd: string; cloneRoot: string; out: string }): Promise<string> {
   return outsideClone(resolve(p.cwd, p.out === '' ? `${p.cloneRoot}-sbuild-out` : p.out), p.cloneRoot);
 }
 

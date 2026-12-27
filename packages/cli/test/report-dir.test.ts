@@ -9,7 +9,7 @@ import {
   commitReports,
   PARTIAL_SWEEP_AGE_MS,
   recheckReportsDir,
-  resolveReportsDir,
+  resolveOutDir,
   sweepPartials,
 } from '../src/report-dir.js';
 import { listFiles, useTempDirs, win32, writeFiles } from './helper-fixtures.js';
@@ -41,14 +41,14 @@ async function usage(promise: Promise<unknown>): Promise<UsageError> {
 
 const eperm = () => Object.assign(new Error('EPERM'), { code: 'EPERM' });
 
-describe('resolveReportsDir', () => {
-  test('resolveReportsDir refuses a folder inside the clone through a link or junction', async () => {
+describe('resolveOutDir', () => {
+  test('resolveOutDir refuses a folder inside the clone through a link or junction', async () => {
     const { parent, root } = await clone();
     await linkFolder(join(root, 'src'), join(parent, 'into-src'));
     await linkFolder(root, join(parent, 'into-root'));
 
     for (const out of [join(root, 'out'), root, join(parent, 'into-src'), join(parent, 'into-src', 'new', 'deeper'), join(parent, 'into-root')]) {
-      const err = await usage(resolveReportsDir({ cwd: parent, cloneRoot: root, out }));
+      const err = await usage(resolveOutDir({ cwd: parent, cloneRoot: root, out }));
       expect(err.message, out).toBe('출력 폴더는 클론 밖이어야 합니다');
     }
     // Nothing was made on the way.
@@ -56,27 +56,27 @@ describe('resolveReportsDir', () => {
     expect(await readdir(join(root, 'src'))).toEqual(['deep']);
   });
 
-  test('resolveReportsDir resolves a folder that does not exist yet without making it', async () => {
+  test('resolveOutDir resolves a folder that does not exist yet without making it', async () => {
     const { parent, root } = await clone();
     await mkdir(join(parent, 'real'));
     await linkFolder(join(parent, 'real'), join(parent, 'alias'));
 
-    expect(await resolveReportsDir({ cwd: parent, cloneRoot: root, out: join('alias', 'a', 'b') })).toBe(join(parent, 'real', 'a', 'b'));
+    expect(await resolveOutDir({ cwd: parent, cloneRoot: root, out: join('alias', 'a', 'b') })).toBe(join(parent, 'real', 'a', 'b'));
     expect(await readdir(join(parent, 'real'))).toEqual([]);
     // A folder named like a parent step is still a name.
-    expect(await resolveReportsDir({ cwd: parent, cloneRoot: root, out: '..clone-out' })).toBe(join(parent, '..clone-out'));
-    await expect(resolveReportsDir({ cwd: parent, cloneRoot: root, out: join('clone', '..inside') })).rejects.toBeInstanceOf(UsageError);
+    expect(await resolveOutDir({ cwd: parent, cloneRoot: root, out: '..clone-out' })).toBe(join(parent, '..clone-out'));
+    await expect(resolveOutDir({ cwd: parent, cloneRoot: root, out: join('clone', '..inside') })).rejects.toBeInstanceOf(UsageError);
   });
 
   test('the default reports folder is next to the clone root when run from a subfolder', async () => {
     const { parent, root } = await clone();
 
-    expect(await resolveReportsDir({ cwd: join(root, 'src', 'deep'), cloneRoot: root, out: '' })).toBe(join(parent, 'clone-sbuild-out'));
+    expect(await resolveOutDir({ cwd: join(root, 'src', 'deep'), cloneRoot: root, out: '' })).toBe(join(parent, 'clone-sbuild-out'));
   });
 
   test('recheckReportsDir refuses a folder replaced by a link into the clone after the first check', async () => {
     const { parent, root } = await clone();
-    const out = await resolveReportsDir({ cwd: parent, cloneRoot: root, out: 'out' });
+    const out = await resolveOutDir({ cwd: parent, cloneRoot: root, out: 'out' });
     await mkdir(out);
     expect(await recheckReportsDir(out, root)).toBe(out);
 
@@ -88,7 +88,7 @@ describe('resolveReportsDir', () => {
 
   test('recheckReportsDir refuses a folder that went away or became a file with a usage error', async () => {
     const { parent, root } = await clone();
-    const out = await resolveReportsDir({ cwd: parent, cloneRoot: root, out: 'out' });
+    const out = await resolveOutDir({ cwd: parent, cloneRoot: root, out: 'out' });
 
     expect((await usage(recheckReportsDir(out, root))).message).toBe('출력 폴더가 없거나 폴더가 아닙니다');
 
