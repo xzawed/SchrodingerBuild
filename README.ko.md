@@ -145,7 +145,7 @@ sequenceDiagram
   CLI->>CLI: 앱이 끝나면 볼륨 삭제, 로그아웃
 ```
 
-실행 토큰으로는 **결과물 키만** 받습니다. 결과물 키로는 봉인 파일(`.sbx`)만 열 수 있으므로, 소프트웨어를 실행할 권한이 있다고 해서 그 소스까지 읽을 수 있는 것은 아닙니다. 빌드 대상은 `schrodinger.yml`에 정의합니다. [examples/](examples/README.md)에 Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트가 있습니다.
+실행 토큰으로는 **결과물 키만** 받습니다. 결과물 키로는 봉인 파일(`.sbx`)만 열고 만들 수 있으므로, 소프트웨어를 실행할 권한이 있다고 해서 그 소스까지 읽을 수 있는 것은 아닙니다. 만들 수도 있으므로 `.sbx`를 두는 곳에는 빌드하는 사람만 쓸 수 있게 하세요([deploy-run.md](docs/operations/deploy-run.md)). 빌드 대상은 `schrodinger.yml`에 정의합니다. [examples/](examples/README.md)에 Rust, Go, Python, Node.js, C/C++, Java, C# 빌드 대상을 갖춘 예제 프로젝트가 있습니다.
 
 ### 키
 

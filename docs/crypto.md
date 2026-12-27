@@ -118,6 +118,7 @@ decryptPath(nameKey, enc);                // 'src/app.ts'
 - `deriveArtifactKey(dek)`는 HKDF-SHA256(DEK, 빈 salt, info `sbuild artifact v1`, 32바이트)다.
   - 서버는 실행 토큰을 교환할 때 이 결과물 키만 준다([server.md](server.md)).
   - 결과물 키로는 저장소 파일을 열 수 없고, DEK로는 봉인 파일을 열 수 없다.
+  - 봉인과 열기가 같은 키를 쓴다. 그래서 결과물 키를 가진 사람은 그 키로 열리는 봉인 파일을 만들 수도 있다. 열린다는 것은 그 프로젝트의 그 키 판을 가진 사람이 만들었다는 뜻일 뿐, 누가 빌드했는지를 증명하지 않는다. 운영에서 할 일은 [deploy-run.md](operations/deploy-run.md)에 있다.
 - 봉인 키는 HKDF-SHA256(결과물 키, salt = 봉인 ID, info `sbuild bundle v1`, 32바이트)다. 봉인 파일마다 다르므로, 같은 결과물 키로 봉인 파일을 아무리 많이 만들어도 nonce가 겹치지 않는다.
 
 **본문.**

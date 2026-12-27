@@ -145,7 +145,7 @@ sequenceDiagram
   CLI->>CLI: When the app stops, delete the volume and log out
 ```
 
-A run token returns **artifact keys only**. An artifact key opens sealed `.sbx` files and nothing else, so permission to run software is not permission to read its source. Targets live in `schrodinger.yml`; [examples/](examples/README.md) has one project with Rust, Go, Python, Node.js, C/C++, Java and C# targets.
+A run token returns **artifact keys only**. An artifact key opens and seals `.sbx` files and nothing else, so permission to run software is not permission to read its source. Because it can also seal, let only the people who build write to the place `.sbx` files are kept ([deploy-run.md](docs/operations/deploy-run.md), in Korean). Targets live in `schrodinger.yml`; [examples/](examples/README.md) has one project with Rust, Go, Python, Node.js, C/C++, Java and C# targets.
 
 ### Keys
 
