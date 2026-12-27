@@ -18,6 +18,9 @@ import { basename, join } from 'node:path';
  * either side, and as soon as it learns of a new state, the old line is withdrawn (`changing`, `set`, `forget`), at
  * once and not at the next save. A path without a line is judged by its content, as in an engine without a record. The
  * calls are synchronous for that: nothing may run between the withdrawal and the change.
+ *
+ * What is written to or deleted in the workspace for the user (a merge result, a deletion that settles a path, a
+ * draft, an import) keeps the line on purpose: it is the user's edit, and with the line the next engine sends it as one.
  */
 export class SyncRecord {
   private readonly dir: string;
@@ -197,6 +200,12 @@ export class SyncRecord {
       } catch {
         // Nothing left to try. The folder is the engine's own, in the container's memory.
       }
+    }
+    try {
+      // What a whole write left when it failed half way: it would take up the room that was short.
+      rmSync(`${path}.tmp`, { force: true });
+    } catch {
+      // The next engine removes it.
     }
   }
 

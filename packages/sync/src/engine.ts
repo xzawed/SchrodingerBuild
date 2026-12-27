@@ -2363,7 +2363,8 @@ export class SyncEngine {
     // have become a symlink, since the checks above.
     if ((await this.nonceOf(repoRel)) !== baseNonce) return 'stale';
     if (!(await this.insideWorkspace(plainRel))) return 'unsupported';
-    // The workspace first: should the repo write fail, the text stays there as an ordinary edit.
+    // The workspace first: should the repo write fail, the text stays there as an ordinary edit. For the next engine
+    // too, so the record keeps its line here.
     const { plainHash } = entry;
     if (!(await atomicWrite(this.fs, wsAbs, text, { ready: () => this.stillHolds(wsAbs, plainHash) }))) return 'edited';
     this.check();
@@ -2406,7 +2407,8 @@ export class SyncEngine {
       // the way may have become a symlink, since the checks above.
       if ((await this.repoMark(repoRel)) !== checked) return 'unsettled';
       if (!(await this.insideWorkspace(plainRel))) return 'unsettled';
-      // In this job: deleted outside the queue, a reverse pass in between would write the repo file back.
+      // In this job: deleted outside the queue, a reverse pass in between would write the repo file back. The record
+      // keeps its line, so that the next engine takes it for the user's deletion.
       await this.fs.unlink(wsAbs);
       this.check();
       this.counters.workspaceDeletes++;

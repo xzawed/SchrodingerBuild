@@ -1,8 +1,9 @@
+import { appendFileSync, writeFileSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { decryptPath, encryptPath } from '@sbuild/crypto';
-import type { SyncEngineOptions } from '../src/engine.js';
+import type { SyncEngine, SyncEngineOptions } from '../src/engine.js';
 import type { KeyRing } from '../src/keyring.js';
 import { type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from '../src/repo-writer.js';
 import { nodeFs } from '../src/fs-util.js';
@@ -26,6 +27,12 @@ import {
   tmpPair,
   tmpTriple,
 } from './helpers.js';
+
+// The record's writes, so that a test can make one fail.
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>();
+  return { ...real, appendFileSync: vi.fn(real.appendFileSync), writeFileSync: vi.fn(real.writeFileSync) };
+});
 
 afterEach(cleanupAll);
 
@@ -338,6 +345,40 @@ describe('a record that lags behind the last syncs is never worse than none', ()
         outcomes.push({ ...after, issues: issues.map((i) => [i.code, i.plainRel]) });
       }
       expect(outcomes[0]).toEqual(outcomes[1]);
+    });
+  }
+
+  /** What the engine changes in the workspace for the user keeps its line: the next engine sends it as the user's own. */
+  const forUser: Array<[string, 'unlink' | 'rename', (b: Box, engine: SyncEngine) => Promise<unknown>, Record<string, string>]> = [
+    ['a merge result was written to the workspace', 'rename', async (b, engine) => {
+      const baseCipher = await fsp.readFile(hostFile(b, 'a.txt'));
+      const repoRel = encryptPath(b.keys.nameKey, 'a.txt');
+      return engine.writeMergeResult({ plainRel: 'a.txt', repoRel, baseCipher, text: Buffer.from('merged\n') });
+    }, { 'a.txt': 'merged\n', 'rest.txt': 'r\n' }],
+    ['the user had a file deleted', 'unlink', (b, engine) =>
+      engine.settlePath({ plainRel: 'a.txt', repoRel: encryptPath(b.keys.nameKey, 'a.txt'), deleteWorkspace: true }), { 'rest.txt': 'r\n' }],
+  ];
+  for (const [what, method, act, expected] of forUser) {
+    test(`the process dies right after ${what}: the next engine brings it to the repo`, async () => {
+      const b = await synced({ 'a.txt': 'old\n', 'rest.txt': 'r\n' });
+      const hooked = hookedFs();
+      const { engine } = await run(b, { fs: hooked.fs });
+      let wake!: () => void;
+      const dead = new Promise<void>((died) =>
+        hooked.after(method, (path) => path === join(b.ws, 'a.txt'), () => {
+          died();
+          return new Promise((resolve) => (wake = resolve));
+        }),
+      );
+      const acting = act(b, engine).catch(() => undefined);
+      await dead;
+
+      const { issues } = await run(b);
+      const after = await sides(b);
+      wake();
+      await acting;
+      expect(after).toEqual({ ws: expected, repo: expected });
+      expect(issues).toEqual([]);
     });
   }
 
@@ -691,5 +732,51 @@ describe('SyncRecord', () => {
     record.changing(['a']);
     record.save();
     expect(read(b)).toBeUndefined();
+  });
+
+  const noSpace = () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+
+  test('a withdrawal that cannot be added empties the record, which could still be read', async () => {
+    const b = await box();
+    const record = open(b);
+    record.set(file('a', 1));
+    record.begin();
+    expect(read(b)!.files).toEqual([file('a', 1)]);
+    vi.mocked(appendFileSync).mockImplementationOnce(() => {
+      throw noSpace();
+    });
+    record.changing(['a']);
+    expect(read(b)).toBeUndefined();
+    // And nothing is kept from then on, also once there is room again.
+    record.set(file('a', 2));
+    record.agreed('a');
+    record.save();
+    expect(read(b)).toBeUndefined();
+  });
+
+  test('a whole write that fails half way leaves nothing behind that takes up room', async () => {
+    const b = await box();
+    const record = open(b);
+    record.begin();
+    // The next whole write, once the log has grown.
+    const { writeFileSync: write } = await vi.importActual<typeof import('node:fs')>('node:fs');
+    let cut = 0;
+    vi.mocked(writeFileSync).mockImplementationOnce((path, data) => {
+      cut = String(data).length / 2;
+      write(path, String(data).slice(0, cut));
+      throw noSpace();
+    });
+    const names = Array.from({ length: 100 }, (_, i) => `f${i}`);
+    for (let round = 1; round <= 10; round++) {
+      record.changing(names);
+      for (const name of names) {
+        record.set(file(name, round));
+        record.agreed(name);
+      }
+      record.save();
+    }
+    expect(cut).toBeGreaterThan(0);
+    expect(await recordFiles(b)).toEqual(['record-1']);
+    expect(await readText(await recordPath(b))).toBe('');
   });
 });
