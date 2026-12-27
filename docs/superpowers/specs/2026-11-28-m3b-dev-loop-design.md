@@ -237,6 +237,7 @@ dev:
   - `terminal.integrated.enablePersistentSessions: false`
   - `terminal.integrated.persistentSessionReviveProcess: "never"`
   - `terminal.integrated.shellIntegration.history: 0`
+  - **[2026-12-27 구현]** 프로젝트의 `.vscode/settings.json`에 같은 키가 있으면 Machine 설정보다 앞선다. 그래서 작업 공간 확장이 편집 시작과 설정이 바뀔 때 실제 값을 보고, 켜져 있으면 알린다(`terminalProblems`). 세션은 끝내지 않는다.
 - **시험 화면의 결과는 실행마다 `workspaceStorage/<id>/testResults/<id>.json`에 남는다(S6).** 끄는 설정은 없다. 내용(시험 이름, 실패 문구, 출력)이 들어가는지는 B3에서 재고 문서에 적는다.
 - 빌드 산출물과 캐시는 `/workspace`·`/root`·`/tmp` tmpfs에 생긴다. D7 캐시를 고른 경로만 디스크 볼륨이다. `target/`, `build/` 같은 무시 대상은 무시 파일 보관소의 기본 제외 목록에 이미 있다. 그래서 저장소나 보관소로 가지 않는다(`docs/extension.md` "무시 파일 보관소").
 - **앱, 시험, 디버그 세션은 컨테이너의 프로세스라 컨테이너와 함께 끝난다.** 15분 규칙은 M2가 그대로 지킨다(7장 B5).

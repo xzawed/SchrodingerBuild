@@ -397,6 +397,48 @@ export function autoSaveWarning(problems: string[]): string {
   );
 }
 
+/** The effective `terminal.integrated.*` values, as the configuration API gives them. */
+export interface TerminalSettings {
+  enablePersistentSessions: unknown;
+  persistentSessionReviveProcess: unknown;
+  shellIntegrationHistory: unknown;
+}
+
+/**
+ * Names of the effective settings with which the editor keeps terminal text on the host (M3-B design 5.11). The
+ * container's Machine settings turn all three off, but the project's `.vscode/settings.json` comes before them. Each
+ * value is read as the editors read it (VS Code 1.144.0 and 1.151.1, Cursor 3.31.15), so `undefined`, a key the editor
+ * does not have, is never a problem:
+ * - `enablePersistentSessions` is on when truthy. Alone it already keeps the titles of terminals in the editor area.
+ * - `persistentSessionReviveProcess` counts only while sessions are on. Any value but `never` keeps the output at exit;
+ *   one this code does not know counts too.
+ * - `shellIntegration.history` is the number of commands kept; a value that is no number means the default of 100.
+ */
+export function terminalProblems(s: TerminalSettings): string[] {
+  const problems: string[] = [];
+  if (s.enablePersistentSessions) {
+    problems.push('terminal.integrated.enablePersistentSessions');
+    if (s.persistentSessionReviveProcess !== undefined && s.persistentSessionReviveProcess !== 'never') {
+      problems.push('terminal.integrated.persistentSessionReviveProcess');
+    }
+  }
+  const history = s.shellIntegrationHistory;
+  if (history !== undefined && !(typeof history === 'number' && history <= 0)) {
+    problems.push('terminal.integrated.shellIntegration.history');
+  }
+  return problems;
+}
+
+export function terminalWarning(problems: string[]): string {
+  return (
+    `SchrodingerBuild: 터미널 설정이 기준과 다릅니다: ${problems.join(', ')}. ` +
+    '기준은 terminal.integrated.enablePersistentSessions=false, terminal.integrated.persistentSessionReviveProcess=never, ' +
+    'terminal.integrated.shellIntegration.history=0입니다. ' +
+    '이대로면 편집기가 터미널 출력이나 입력한 명령을 이 PC의 디스크에 평문으로 남길 수 있습니다. ' +
+    '프로젝트의 .vscode/settings.json에 이 설정이 있으면 지우세요.'
+  );
+}
+
 export function isSbuildContainer(env: { remoteName: string | undefined; folderPaths: string[]; runDirExists: boolean }): boolean {
   return (
     env.remoteName === 'attached-container' &&

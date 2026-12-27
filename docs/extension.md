@@ -798,7 +798,9 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 
 ### 컨테이너 안 편집기 설정
 
-에디터 서버의 Machine 설정(tmpfs)에 쓴다. 프로젝트의 `.vscode/settings.json`과 섞이지 않는다.
+에디터 서버의 Machine 설정(tmpfs)에 쓴다. 프로젝트의 `.vscode/settings.json` 파일은 고치지 않는다. 적용되는 값은 섞인다. 같은 키가 프로젝트의 설정에도 있으면 편집기는 프로젝트의 값을 쓴다(`machine` 범위의 키는 프로젝트에서 정할 수 없다). 그래서 아래 값은 기본값이고, 프로젝트가 바꿀 수 있다.
+
+작업 공간 확장은 편집을 시작할 때와 설정이 바뀔 때 자동 저장, 로컬 기록, 터미널 기록의 실제 값을 보고, 기준과 다르면 컨테이너 창에 알린다. 세션은 끝내지 않는다. 다른 키는 보지 않는다.
 
 - `files.autoSave: "afterDelay"`, `files.autoSaveDelay: 1000`, `workbench.localHistory.enabled: false`: 저장하지 않은 내용과 로컬 기록이 호스트에 평문으로 남지 않게 한다(설계 7장).
 - `go.toolsManagement.checkForUpdates: "off"`, `go.toolsManagement.autoUpdate: false`: 이미지의 gopls를 그대로 쓴다.
@@ -821,6 +823,9 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
     - 같이 지워지는 것: 에이전트 호스트 자기 접속점(`/tmp/vscode-ah-<16진>`, `vscode-ah-ext-*`). 그래서 컨테이너 안 VS Code 에이전트 기능(채팅 에이전트 세션)이 멈출 수 있다. 사용자가 `/tmp`에 둔 같은 이름의 파일과 컨테이너 안에서 띄운 `gpg-agent`의 소켓도 지워진다.
   - 그 결과 컨테이너 안에서는 git·SSH·GPG가 호스트의 자격 증명과 키를 쓰지 못한다(VS Code 1.149.0 이상은 위의 남는 틈을 뺀다). 푸시와 서명은 호스트에서 한다. 컨테이너 창의 커밋도 호스트의 git이 한다(위 "호스트 git"). 확장이 설정을 마치고 첫 정리가 끝나기 전의 짧은 틈은 남는다(그때는 아직 사용자 코드가 돌지 않는다).
 - `terminal.integrated.enablePersistentSessions: false`, `terminal.integrated.persistentSessionReviveProcess: "never"`, `terminal.integrated.shellIntegration.history: 0`: 에디터가 터미널 스크롤백과 명령 기록을 이 PC에 남기지 않게 한다. 켜 두면 출력과 친 명령이 작업 공간·전역 상태 DB에 남았다(M3-B 스파이크 S6).
+  - 프로젝트의 `.vscode/settings.json`이 이 키를 켜면 그 값이 앞서고, 확장이 알린다(`terminalProblems`). 알리는 때: `enablePersistentSessions`가 켜짐, 그것이 켜진 채 `persistentSessionReviveProcess`가 `never`가 아님, `history`가 0보다 크거나 숫자가 아님(편집기는 100으로 읽는다). `persistentSessionReviveProcess`만 바뀐 것은 알리지 않는다. 영속 세션이 꺼져 있으면 편집기가 그 값을 보지 않기 때문이다.
+  - 조건은 편집기 소스(VS Code 1.144.0·1.151.1)와 Cursor 3.31.15 번들을 읽고 정했다. 편집기로는 실측하지 않았다.
+  - 알림은 막지 않는다. 고치지 않고 편집을 이어 가면 남는다(위치는 `docs/operations/plaintext-locations.md` "터미널 출력과 명령 기록").
 
 ## 캐시 볼륨에 남는 것
 

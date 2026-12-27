@@ -46,6 +46,8 @@ import {
   parseProjectId,
   readProjectConfigFile,
   scanAllVersions,
+  terminalProblems,
+  terminalWarning,
   workspaceRel,
 } from './session.js';
 
@@ -218,6 +220,21 @@ function checkAutoSave(): void {
   if (problems.length > 0) warn(autoSaveWarning(problems));
 }
 
+let lastTerminalWarning = '';
+
+function checkTerminal(): void {
+  const terminal = vscode.workspace.getConfiguration('terminal.integrated');
+  const problems = terminalProblems({
+    enablePersistentSessions: terminal.get('enablePersistentSessions'),
+    persistentSessionReviveProcess: terminal.get('persistentSessionReviveProcess'),
+    shellIntegrationHistory: terminal.get('shellIntegration.history'),
+  });
+  const key = problems.join(',');
+  if (key === lastTerminalWarning) return;
+  lastTerminalWarning = key;
+  if (problems.length > 0) warn(terminalWarning(problems));
+}
+
 /**
  * Starts the extensions whose workspaceContains event the extension host checked while /workspace was still empty
  * (late-activation.ts). Runs after WS.start or import has filled the folder, until `running` turns false. Nothing is
@@ -320,6 +337,8 @@ export function activate(context: vscode.ExtensionContext): void {
         const result = await ctl.start(args);
         lastAutoSaveWarning = '';
         checkAutoSave();
+        lastTerminalWarning = '';
+        checkTerminal();
         void activateLateExtensions(context.extension.id, sessionRunning).catch(() => undefined);
         return result;
       }, true),
@@ -367,6 +386,13 @@ export function activate(context: vscode.ExtensionContext): void {
         e.affectsConfiguration('workbench.localHistory.enabled')
       ) {
         checkAutoSave();
+      }
+      if (
+        e.affectsConfiguration('terminal.integrated.enablePersistentSessions') ||
+        e.affectsConfiguration('terminal.integrated.persistentSessionReviveProcess') ||
+        e.affectsConfiguration('terminal.integrated.shellIntegration.history')
+      ) {
+        checkTerminal();
       }
     }),
   );
