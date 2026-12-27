@@ -59,7 +59,7 @@ import {
   isRepoPath,
   parseGitState,
 } from '@sbuild/ext-protocol';
-import { FILTER_KEYS_ARGS, filterOffArgs, programPath } from '@sbuild/host-tools';
+import { FILTER_KEYS_ARGS, filterOffArgs, programPath, workFolders } from '@sbuild/host-tools';
 import { conflictStyleFrom, gitSupport, gitVersion, operationFrom, parsePorcelainV2, sameFolder } from './git-status.js';
 
 export interface GitContext {
@@ -219,7 +219,7 @@ const NOT_RUN: RunResult = { code: undefined, stdout: Buffer.alloc(0), notFound:
 
 function spawnGit({ cwd: clone, hooksDir }: GitTarget, argv: string[], opts: RunOptions = {}): Promise<RunResult> {
   const maxBuffer = opts.maxBuffer ?? SMALL_MAX_BUFFER;
-  const file = programPath('git', { avoid: [clone] });
+  const file = programPath('git', { avoid: workFolders(clone) });
   if (file === undefined) return Promise.resolve({ ...NOT_RUN, notFound: true });
   return new Promise((done) => {
     const child = execFile(

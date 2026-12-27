@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { HEADER_LENGTH, TAG_LENGTH, isEncrypted, parseHeader } from '@sbuild/crypto';
 import { isBuiltinDevImage } from '@sbuild/ext-protocol';
-import { programPath } from '@sbuild/host-tools';
+import { programPath, workFolders } from '@sbuild/host-tools';
 import type { DevImage } from './container.js';
 import { scrubbedGitEnv } from './host-git.js';
 
@@ -35,7 +35,7 @@ export function isCloneId(value: string): boolean {
 
 /** The git of PATH, never one from the clone. Without one, the error code Node gives for a missing program. */
 function gitProgram(root: string): string {
-  const file = programPath('git', { avoid: [resolve(root)] });
+  const file = programPath('git', { avoid: workFolders(root) });
   if (file === undefined) throw Object.assign(new Error('git was not found'), { code: 'ENOENT' });
   return file;
 }

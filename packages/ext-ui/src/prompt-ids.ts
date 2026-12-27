@@ -29,6 +29,10 @@ export const MESSAGE_IDS = [
   'cleanupDone',
   'cleanupFailed',
   'detectNotice',
+  'workspaceTrustOff',
+  'workspaceTrustWriteFailed',
+  'cloneFolderTrusted',
+  'cloneEditorConfig',
   'noLocalFolder',
   'projectMismatch',
   'gitConfigWriteFailed',
@@ -128,6 +132,9 @@ export type MessageId = (typeof MESSAGE_IDS)[number];
 /** Button labels of the notifications that have buttons, keyed by a stable choice id. */
 export const BUTTONS = {
   detectNotice: { start: '편집 시작', later: '나중에' },
+  workspaceTrustOff: { enable: '켜기', later: '나중에', never: '다시 묻지 않기' },
+  cloneFolderTrusted: { manage: '신뢰 관리 열기' },
+  cloneEditorConfig: { confirm: '확인함' },
   leftoverContainer: { reconnect: '다시 연결', cleanup: '정리' },
   stopLiveConfirm: { stop: '끝내기' },
   connected: { start: '편집 시작' },

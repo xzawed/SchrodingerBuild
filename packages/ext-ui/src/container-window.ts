@@ -42,7 +42,7 @@ import {
 } from './container.js';
 import { LANGUAGE_CLI_TIMEOUT_MS, LANGUAGE_VSIX_COPY_TIMEOUT_MS, runServerCliSteps, serverCliSteps } from './bundle-cli.js';
 import { containerLang, containerLogs, containerRunning, execArgs, execScript, imageArchitecture } from './docker.js';
-import { scanClone } from './clone-check.js';
+import { foreignAtStartText, scanClone } from './clone-check.js';
 import {
   RUST_DEBUG_NOTICE_TEXT,
   adapterState,
@@ -112,7 +112,7 @@ import {
 import { commitsBehindUpstream } from './repo.js';
 import { SESSION_SCAN_TIMEOUT_MS, SessionScan, sessionScanNotice } from './session-scan.js';
 import { watchRepo } from './repo-watcher.js';
-import { clearWrites, quietDelayMs, updateTogether } from './state-batch.js';
+import { clearWrites } from './state-batch.js';
 import { activeKey, installAttemptsKey, noticeShownKey, parseActiveRecord, toolsNoticeKey, type ActiveRecord } from './state-keys.js';
 import { statusText } from './status.js';
 
@@ -265,8 +265,6 @@ export class ContainerWindow {
   private rekeyRequired = false;
   private workspaceReady = false;
   private rekeying = false;
-  /** When this window last wrote the global state (state-batch.ts). `start` sets it: activation may have just written. */
-  private lastStateWriteAt = 0;
   /** M8 Task 3: a Rust debug notice whose record goes with the import's record write, still to come. */
   /** Notice records (`noticeShownKey`, `toolsNoticeKey`) to write with the import's record. */
   private noticesForImportWrite: string[] = [];
@@ -298,8 +296,6 @@ export class ContainerWindow {
   }
 
   async start(): Promise<void> {
-    // Activation clears this window's close time just before (extension.ts), when one is stored.
-    this.lastStateWriteAt = performance.now();
     this.ctx.log('container window activated');
     try {
       await this.run();
@@ -553,6 +549,13 @@ export class ContainerWindow {
   private async run(): Promise<void> {
     const { ctx, name, record } = this;
 
+    if (record.foreignAdopted !== undefined) {
+      // The local window said so just before it was replaced (local-window.ts). Again when this window loads anew.
+      // Before the checks below: they can end the session, and nothing says it later.
+      const text = `SchrodingerBuild: ${foreignAtStartText(record.foreignAdopted, 'adopted')}`;
+      void ctx.prompts.message('cloneForeignEntriesAtStart', 'warn', text, undefined);
+    }
+
     // 1. Start state at the trust boundary
     if ((await containerRunning(name)) !== true) return this.end('container_gone');
     // M3-B design 5.9: the attach may have copied the host git config (the e-mail address) and forwarded host agents
@@ -674,7 +677,7 @@ export class ContainerWindow {
       await this.end('workspace_lost');
       return false;
     }
-    await this.writeState([[installAttemptsKey(name), attempts + 1]]);
+    await this.ctx.state.write([[installAttemptsKey(name), attempts + 1]]);
     ctx.log(`installing the workspace extension (attempt ${attempts + 1})`);
 
     const vsix = join(ctx.resourcesDir, 'sbuild-workspace.vsix');
@@ -717,18 +720,7 @@ export class ContainerWindow {
   /** No write when nothing is stored: a normal start then writes nothing here (state-batch.ts). */
   private async clearInstallAttempts(): Promise<void> {
     const key = installAttemptsKey(this.name);
-    await this.writeState(clearWrites(key, this.ctx.ext.globalState.get(key)));
-  }
-
-  /** One change (`updateTogether`), timed for `recordNotice`. No entries is no write. */
-  private async writeState(entries: ReadonlyArray<readonly [key: string, value: unknown]>): Promise<void> {
-    if (entries.length === 0) return;
-    this.lastStateWriteAt = performance.now();
-    try {
-      await updateTogether(this.ctx.ext.globalState, entries);
-    } finally {
-      this.lastStateWriteAt = performance.now();
-    }
+    await this.ctx.state.write(clearWrites(key, this.ctx.ext.globalState.get(key)));
   }
 
   private async installWithCommand(vsix: string): Promise<void> {
@@ -827,11 +819,7 @@ export class ContainerWindow {
       this.noticesForImportWrite.push(key);
       return;
     }
-    for (let wait = quietDelayMs(performance.now(), this.lastStateWriteAt); wait > 0; wait = quietDelayMs(performance.now(), this.lastStateWriteAt)) {
-      await sleep(wait);
-    }
-    if (this.ending !== undefined) return;
-    await this.writeState([[key, true]]);
+    await this.ctx.state.writeLater([[key, true]], () => this.ending !== undefined);
   }
 
   /**
@@ -1285,7 +1273,7 @@ export class ContainerWindow {
     const entries: Array<readonly [string, unknown]> = [[activeKey(name), record]];
     for (const key of this.noticesForImportWrite) entries.push([key, true]);
     this.noticesForImportWrite = [];
-    await this.writeState(entries);
+    await this.ctx.state.write(entries);
     if (this.ending !== undefined) return;
 
     let answer: unknown;

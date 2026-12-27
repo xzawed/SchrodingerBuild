@@ -29,8 +29,8 @@ async function tempDir(): Promise<string> {
   return dir;
 }
 
-async function newClone(): Promise<string> {
-  const clone = await tempDir();
+async function newClone(at?: string): Promise<string> {
+  const clone = at ?? (await tempDir());
   await run('git', ['init', '-q', clone]);
   await run('git', ['-C', clone, 'config', '--local', 'sbuild.projectId', PROJECT]);
   return clone;
@@ -63,7 +63,12 @@ async function main() {
 void main();
 `;
 
-async function expectNothingPlantedRuns(pathFor: (clone: string) => string | Promise<string>, calls: 'all' | 'clone' = 'all'): Promise<void> {
+/** `inner`: the calls work in a clone inside the one with the programs, as a submodule is. */
+async function expectNothingPlantedRuns(
+  pathFor: (clone: string) => string | Promise<string>,
+  calls: 'all' | 'clone' = 'all',
+  inner = false,
+): Promise<void> {
   const planted = await plantPrograms(await newClone(), await tempDir());
   const path = await pathFor(planted.dir);
   const hooks = join(await tempDir(), 'hooks');
@@ -82,7 +87,8 @@ async function expectNothingPlantedRuns(pathFor: (clone: string) => string | Pro
   });
   expect(await startedByBareName(planted, path)).toEqual([...PLANTED_NAMES]);
 
-  const { out, started } = await runInPlanted(planted, path, [probe, hooks, ...(calls === 'clone' ? [calls] : [])]);
+  const dir = inner ? await newClone(join(planted.dir, 'inner')) : planted.dir;
+  const { out, started } = await runInPlanted({ ...planted, dir }, path, [probe, hooks, ...(calls === 'clone' ? [calls] : [])]);
 
   expect(started).toEqual([]);
   expect(JSON.parse(out)).toEqual([PROJECT, PROJECT, 'opened']);
@@ -115,6 +121,12 @@ test(
       await symlink(clone, link, process.platform === 'win32' ? 'junction' : 'dir');
       return `${link}${delimiter}${process.env.PATH ?? ''}`;
     }, 'clone'),
+  TEST_MS,
+);
+
+test(
+  'git is not taken from a clone around the clone',
+  () => expectNothingPlantedRuns((clone) => `${clone}${delimiter}${process.env.PATH ?? ''}`, 'clone', true),
   TEST_MS,
 );
 
