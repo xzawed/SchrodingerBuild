@@ -1,13 +1,10 @@
 // Decisions of an editing start (local-window.ts). No vscode, so the tests can load it.
 
-/**
- * Whether a start whose `docker run` failed removes the container by its name. Only without an exit code (-1: the
- * client was stopped at its limit, or did not start), when Docker may have made the container all the same. With a
- * code Docker itself removes what it made (`--rm`), and 125 also means that the name is taken: another window may be
- * editing in that container.
- */
-export function removesAfterFailedRun(code: number): boolean {
-  return code === -1;
+/** `show` until the start is canceled: a step that ends badly after that shows no notice of its own. */
+export function unlessCanceled<A extends unknown[]>(signal: AbortSignal, show: (...args: A) => void): (...args: A) => void {
+  return (...args) => {
+    if (!signal.aborted) show(...args);
+  };
 }
 
 /** A start or an import asked for while one runs. */

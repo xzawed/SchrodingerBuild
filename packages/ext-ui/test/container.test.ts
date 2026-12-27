@@ -75,7 +75,8 @@ const DRAFTS = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\drafts\\p\\c';
 const IGNORED = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\ignored\\p\\c';
 const OUTBOX = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\outbox\\p\\c';
 const SECCOMP = 'C:\\ext\\resources\\seccomp.json';
-const DATA = { draftsPath: DRAFTS, ignoredPath: IGNORED, outboxPath: OUTBOX, seccompProfile: SECCOMP };
+const START = 'fedcba98-7654-4321-8fed-cba987654321';
+const DATA = { startId: START, draftsPath: DRAFTS, ignoredPath: IGNORED, outboxPath: OUTBOX, seccompProfile: SECCOMP };
 
 test('attachedContainerUri hex-encodes {"containerName":"/name"} and round-trips through containerNameFromAuthority', () => {
   const name = 'sbuild-0123456789ab';
@@ -120,6 +121,7 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
     '--label', 'io.sbuild=1',
     '--label', `io.sbuild.project=${PROJECT}`,
     '--label', `io.sbuild.clone=${CLONE}`,
+    '--label', `io.sbuild.start=${START}`,
     '--mount', `type=bind,source=${repoPath},target=/repo,readonly`,
     '--mount', `type=bind,source=${join(repoPath, '.git')},target=/repo/.git,readonly`,
     '--mount', `type=bind,source=${DRAFTS},target=/drafts`,
@@ -280,7 +282,7 @@ test('runArgs rejects a repoPath with a comma or a double quote', () => {
 });
 
 test('runArgs rejects a data folder with a comma, a double quote or a line break', () => {
-  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: 'D:\\r', kind: 'cursor' as const, seccompProfile: SECCOMP };
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, startId: START, repoPath: 'D:\\r', kind: 'cursor' as const, seccompProfile: SECCOMP };
   for (const bad of ['C:\\a,b\\d', 'C:\\a"b\\d', 'C:\\a\nb\\d']) {
     expect(() => runArgs({ ...base, draftsPath: bad, ignoredPath: IGNORED, outboxPath: OUTBOX })).toThrow(UnsupportedDataPathError);
     expect(() => runArgs({ ...base, draftsPath: DRAFTS, ignoredPath: bad, outboxPath: OUTBOX })).toThrow(UnsupportedDataPathError);

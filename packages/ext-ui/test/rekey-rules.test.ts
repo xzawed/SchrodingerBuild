@@ -1,9 +1,10 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import type { RekeyResult } from '@sbuild/ext-protocol';
 import {
   REKEY_RENEW_MAX_MS,
   REKEY_RENEW_MIN_MS,
   importDoneText,
+  keepRenewing,
   parseImportResult,
   parseRekeyResult,
   rekeyConfirmText,
@@ -116,5 +117,31 @@ test('parseImportResult keeps counts or a known reason only', () => {
   }
   for (const bad of [undefined, null, { ok: false, reason: 'other' }, { ...ok, files: -1 }, { ...ok, ok: 'yes' }, { ...ok, issues: undefined }]) {
     expect(parseImportResult(bad)).toBeUndefined();
+  }
+});
+
+test('keepRenewing sends one renewal at a time until it is stopped, and the stop waits for the one in flight', async () => {
+  vi.useFakeTimers();
+  try {
+    const open: Array<() => void> = [];
+    const renewal = keepRenewing(100, () => new Promise<void>((resolve) => open.push(resolve)));
+    await vi.advanceTimersByTimeAsync(99);
+    expect(open).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(201);
+    expect(open).toHaveLength(1);
+    open[0]!();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(open).toHaveLength(2);
+
+    let stopped = false;
+    const stop = renewal.stop().then(() => (stopped = true));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stopped).toBe(false);
+    open[1]!();
+    await stop;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(open).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
   }
 });

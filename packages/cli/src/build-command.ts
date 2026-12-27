@@ -110,7 +110,7 @@ export async function buildCommand(p: { cwd: string; target?: string; outDir: st
     job = new Job(deps, clone.projectId);
     const helperImage = await job.untilForced(deps.helperImage(job.signal));
     // Making the helper image can take minutes: checked again before the sweep deletes in the folder and before the login.
-    const outDir = await recheckOutDir(made, clone.root);
+    const outDir = await job.until(recheckOutDir(made, clone.root));
     ctx = { root: clone.root, projectId: clone.projectId, outDir, guard, helperImage, seccompProfile: deps.seccompProfile(), client };
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
@@ -181,7 +181,7 @@ async function runBuild(
 
     const volume = await job.createVolume('build', target.build.memoryBytes);
     // Login and the questions can take long: the folder is checked again right before it is bound.
-    const outDir = await recheckOutDir(ctx.outDir, ctx.root);
+    const outDir = await job.until(recheckOutDir(ctx.outDir, ctx.root));
     await assertBinds([ctx.root, outDir], ctx.guard);
     const helper = job.spawn(
       'helper',

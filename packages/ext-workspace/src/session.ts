@@ -1124,7 +1124,12 @@ export class WorkspaceController {
         this.drafts = drafts;
         try {
           // Inside the engine queue, so it never overlaps a reverse write from repoChanged.
-          restoredDrafts = await engine.runExclusive(() => drafts.restore({ destroyedVersions }));
+          restoredDrafts = await engine.runExclusive(async () => {
+            const result = await drafts.restore({ destroyedVersions });
+            // Asked before anything else runs: from here on the engine remembers that such a content was held.
+            for (const { plainRel, plainHash } of result.consumed) await engine.contentRecord(plainRel, plainHash);
+            return result;
+          });
         } catch (err) {
           if (engine.stopped()) throw err;
           this.deps.showWarning(DRAFTS_RESTORE_FAILED_MESSAGE);
@@ -1153,12 +1158,19 @@ export class WorkspaceController {
 
       // A rescan also sends what failed before. A kept draft goes once that has worked: if the user then went back to the
       // text it was made on, the next start would put it into the file again.
-      const rescan = async () => {
+      const rescanOnce = async () => {
         await engine.fullRescan();
         for (const draft of await draftsRecorded(engine, kept, ['recorded', 'never'])) {
           kept = kept.filter((other) => other !== draft);
           if (!engine.stopped()) await this.drafts?.remove(draft.names);
         }
+      };
+      // One at a time: a rescan ends once the queue is empty, which it never is if others queue up behind it.
+      let rescanning = false;
+      const rescan = async () => {
+        if (rescanning) return;
+        rescanning = true;
+        await rescanOnce().finally(() => (rescanning = false));
       };
 
       this.deadline = new PingDeadline(this.now);
