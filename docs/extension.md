@@ -877,6 +877,8 @@ Docker의 오류 글에는 이 PC의 폴더 경로가 들어가고, 경로에는
 |---|---|
 | `--rm`, 이름 `sbuild-<하이픈을 뺀 클론 ID 앞 12자>`, 라벨 `io.sbuild`·`io.sbuild.project`·`io.sbuild.clone`·`io.sbuild.start` | 멈추면 사라진다. 남은 컨테이너를 라벨과 이름으로 찾아 정리한다. `io.sbuild.start`는 시작마다 새 값이라, 실패한 시작이 자기 컨테이너만 지운다 |
 | `--read-only` 루트 | 평문이 컨테이너의 디스크 기반 영역(쓰기 레이어)에 쓰이지 않게 한다 |
+| `--cap-drop ALL`과 `--cap-add` 10개, `--security-opt no-new-privileges` | 안의 프로세스는 root로 돌지만 개발에 쓰는 권한만 갖고, 프로그램을 실행해 권한을 더 얻지 못한다. 남긴 것마다의 까닭과 안 되는 일은 아래 "컨테이너의 권한과 작업 수" |
+| `--pids-limit 16384` | 컨테이너 하나가 프로세스와 스레드를 끝없이 만들어 이 PC의 Docker 전체를 멈추지 않게 한다. 값의 근거와 한도에 닿았을 때의 동작은 아래 "컨테이너의 권한과 작업 수" |
 | `--ulimit core=1` | 컨테이너 안 프로세스가 비정상 종료해도 그 메모리(평문 소스, 디버그 값)가 코어 덤프로 호스트에 남지 않게 한다. WSL은 VM 안의 모든 코어 덤프를 Windows의 `%TEMP%\wsl-crashes`로 보낸다. 커널은 이 파이프 덤프에 한도 0을 적용하지 않고, 정확히 1이면 덤프를 버린다(M5-B2 실측). 컨테이너에 `CAP_SYS_RESOURCE`가 없어 안에서 한도를 올릴 수 없다. 내리는 것은 아래 seccomp 프로필이 막는다. 한계는 `docs/operations/plaintext-locations.md` |
 | `--security-opt seccomp=<확장의 resources/seccomp.json>` | Docker 기본 프로필(엔진 29.10.1)에서 코어 한도(`RLIMIT_CORE`)를 바꾸는 `setrlimit`·`prlimit64`만 `EPERM`으로 거부한다. 그래서 컨테이너 안 프로세스가 위의 한도 1을 0으로 내려 덤프를 호스트로 보낼 수 없다. `docker exec`로 뜬 편집기 서버와 언어 서버도 같은 필터를 받는다. 한도 읽기와 다른 자원은 그대로다. 덤프를 끄려고 한도를 바꾸는 프로그램은 `Operation not permitted`를 본다. 파일이 없으면 Docker가 컨테이너를 띄우지 않는다(`check-vsix-resources`가 VSIX에 파일이 있는지 본다). 경로에 사용자 이름이 들어 로그에 쓰지 않는다. 읽지 못해 `docker run`이 실패하면 고정된 말만 남긴다(위 "Docker가 실패할 때 출력 창에 남는 것"). 원천은 `scripts/lib/seccomp.mjs`, 갱신 절차는 `docs/operations/plaintext-locations.md` |
 | tmpfs `/workspace`(2 GB, `schrodinger.yml`의 `dev.memory`로 바꾼다), `/root`(2 GB), `/tmp`(1 GB), `/run/sbuild`(1 MB) | 평문 작업 공간, 홈·언어 서버 캐시·에디터 서버 데이터, 임시 파일, 생존 파일. 모두 메모리이고 컨테이너와 함께 사라진다 |
@@ -895,8 +897,50 @@ Docker의 오류 글에는 이 PC의 폴더 경로가 들어가고, 경로에는
 | 볼륨 `sbuild-<cursor\|code>-bin` → 에디터 서버 실행 파일, `sbuild-<cursor\|code>-ext` → 확장 설치본 | 연결할 때마다 내려받지 않게 캐시한다(아래) |
 | 호스트 포트 없음 | 에디터는 Docker를 통해 연결한다 |
 | 비밀값(토큰, 키)은 인자·환경변수·라벨·파일로 넘기지 않음 | 키는 확장 명령 인자로 메모리에서만 넘긴다. [M2-B1 실측](superpowers/reports/2026-11-02-m2b1-e2e.md)의 항목 M8에서 `docker inspect`, 환경변수, 로그, 볼륨 모두 0건 |
-| 감시 프로세스(`tini` 아래) | 작업 공간 확장이 UI 확장의 30초 핑마다 갱신하는 생존 파일이 290초 동안 갱신되지 않으면 컨테이너를 끝낸다. 생존 파일은 5초마다 본다. PC가 바빠 바퀴가 느려져도 이 간격은 시계(`/proc/uptime`)로 잰다. 또 0.2초마다 VS Code 에이전트 호스트 프로세스를 끝내고 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다(아래 "컨테이너 안 편집기 설정") |
+| 감시 프로세스(`tini` 아래) | 작업 공간 확장이 UI 확장의 30초 핑마다 갱신하는 생존 파일이 290초 동안 갱신되지 않으면 컨테이너를 끝낸다. 생존 파일은 5초마다 본다. PC가 바빠 바퀴가 느려져도 이 간격은 시계(`/proc/uptime`)로 잰다. 작업 수 한도에 닿아 프로그램을 띄울 수 없을 때는 셸의 기능만으로 이어서 본다. 또 0.2초마다 VS Code 에이전트 호스트 프로세스를 끝내고 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다(아래 "컨테이너 안 편집기 설정") |
 | sbuild가 컨테이너에서 돌리는 명령(`docker exec`)과 감시 프로세스는 고정 `PATH`(`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`)와 빈 `LD_PRELOAD`·`LD_LIBRARY_PATH`·`LD_AUDIT`·`GCONV_PATH`로 돈다. 셸 스크립트는 `/bin/sh -c`로 부르고, 나머지(`timeout`, `rm`, 편집기 서버 CLI)는 셸 없이 부른다 | 이미지의 `ENV PATH`가 쓰기 가능한 폴더를 앞에 두거나 로더 변수를 정해도, 전달 정리·생존 확인·설정 쓰기·설치가 다른 `rm`·`grep`·`stat`을 쓰지 않게 한다(M13 설계 5.6). 값은 `container.ts`의 `FIXED_PATH`·`FIXED_EXEC_ENV`이고, `sbuild-watch`는 `set -eu` 바로 다음에 같은 값을 정한다. 편집기가 띄우는 에디터 서버와 언어 서버는 이미지의 환경 그대로다. `pnpm images:test` 항목 12가 `/tmp`에 심은 `grep`·`stat`으로 잰다 |
+
+### 컨테이너의 권한과 작업 수
+
+`sbuild-ui` 0.2.13부터다. 그 전 판이 띄운 컨테이너에는 이 제한이 없다.
+
+**남긴 권한(capability).** Docker가 기본으로 주는 14개에서 개발에 쓰는 10개만 남긴다. 하나씩 빼 보며 정했다. 되는지 확실하지 않은 것은 남겼다.
+
+| 권한 | 쓰는 곳 |
+|---|---|
+| `CHOWN` | `chown`, 소유자가 적힌 tar 풀기, 데이터베이스의 데이터 폴더 준비 |
+| `DAC_OVERRIDE` | 다른 사용자가 소유한 파일과 폴더의 읽기와 쓰기. Linux 호스트에서는 `/repo`, `/drafts`, `/ignored`, `/outbox`가 그 PC 사용자의 소유라 엔진도 이것으로 읽고 쓴다 |
+| `FOWNER` | 다른 사용자가 소유한 파일의 모드와 시각 바꾸기(tar, `cp -a`), 스티키 폴더 안의 남의 파일 지우기 |
+| `FSETID` | 묶음을 풀 때 setgid 비트 지키기. 없으면 오류 없이 비트만 사라진다 |
+| `KILL` | 다른 사용자로 띄운 프로세스(데이터베이스 등)에 신호 보내기 |
+| `SETUID`, `SETGID` | root를 내려놓고 다른 사용자로 돌기(`su`, `runuser`, `setpriv`, `gosu`, PostgreSQL, `sshd`) |
+| `SETPCAP` | 스스로 권한을 버리는 프로그램(`setpriv --bounding-set=-all`) |
+| `SYS_CHROOT` | `chroot`, `sshd` |
+| `NET_BIND_SERVICE` | 이 권한을 파일에 붙여 배포한 프로그램의 실행. 1024보다 작은 포트를 여는 것 자체는 Docker의 네트워크 설정이 허용해 이것 없이도 된다 |
+
+**안 되는 일과 대신 할 것.**
+
+| 뺀 것 | 안 되는 일 | 대신 |
+|---|---|---|
+| `NET_RAW` | raw 소켓을 여는 프로그램(패킷 캡처 등). `ping` 파일에 이 권한이 붙은 이미지(Debian 12, Ubuntu 24.04의 패키지)에서는 `ping`이 `Operation not permitted`로 시작하지 않는다 | `cp "$(command -v ping)" /tmp/ping && /tmp/ping <주소>`. 복사하면 파일의 권한이 빠지고, 그래도 `ping`은 된다. 연결만 볼 때는 `curl`. Debian 13의 `ping`은 그대로 된다 |
+| `MKNOD` | 장치 파일 만들기(`mknod … c`, `b`) | FIFO(`mkfifo`)와 소켓은 된다 |
+| `SETFCAP` | 파일에 권한 붙이기(`setcap`) | 시험할 서버를 root로 띄운다. 낮은 포트에는 권한이 필요 없다 |
+| `AUDIT_WRITE` | 커널 감사 기록에 쓰기 | 이것이 없어 실패한 프로그램은 찾지 못했다(`su`, `sudo`, PAM을 쓰는 `sshd`로 확인) |
+| `no-new-privileges` | root가 아닌 사용자가 `sudo` 같은 setuid 프로그램으로 권한을 얻기 | 터미널은 root다. 거기서 바로 하거나, root로 시작해 `su`·`setpriv`·`gosu`로 내려간다 |
+
+- 직접 만든 이미지나 대상 환경에 뺀 권한이 파일에 붙은 프로그램이 있으면 그 프로그램은 시작하지 않는다. 이미지의 `getcap -r / 2>/dev/null`로 찾는다. 기본 이미지 일곱에는 없다.
+- 권한을 더하는 설정은 없다.
+- 잰 것(2026-12-28, Docker 엔진 29.10.2, 제품의 실행 인자): 일곱 언어의 패키지 받기, 빌드, 시험, 명령줄 디버거, 80번 포트, PostgreSQL·`sshd` 띄우기, 작업 공간의 git이 제한 전과 같았다. 두 편집기의 서버 묶음(VS Code 1.151.1, Cursor 3.31.15)을 풀어 확장 설치, 가상 터미널, 파일 감시를 불러 보는 것까지 했다. 편집기로 연결한 세션은 이 제한으로 아직 재지 않았다.
+- 봉인 빌드와 실행(CLI)의 컨테이너는 권한이 더 적다. 여기서 되는 것이 `sbuild build`에서 안 될 수 있다(`docs/cli.md`).
+
+**작업 수 한도.** 컨테이너 안 프로세스와 스레드를 합쳐 16384개까지다. 12코어 PC에서 일부러 병렬도를 24로 올려 잰 최대가 C# 1886, Java 1144, Node 478, Rust 174였고, 그 8배가 넘는 값이다. 한도까지 채운 컨테이너는 메모리를 약 3 GB 썼다.
+
+- 닿으면 새 프로세스와 스레드가 만들어지지 않는다(`Cannot fork`, `Resource temporarily unavailable`). 그동안 새 터미널도 열리지 않는다. 다시 줄면 그대로 이어진다.
+- 감시 프로세스는 한도에서도 생존 파일을 본다. 갱신되고 있으면 컨테이너를 끝내지 않고, 290초 동안 갱신되지 않으면 끝낸다. 에이전트 호스트를 끝내고 경로를 지우는 일은 프로그램이 필요해 그동안 하지 못한다. 통로가 보이면 상태 줄에는 쓴다.
+- `sbuild-ui`가 10초마다 하는 정리(아래 "컨테이너 안 편집기 설정")도 한도에서는 프로세스들을 볼 수 없다. 그때는 답을 내지 않고 실패로 끝난다. 그래서 한도에 약 30초(연속 3번) 머물면 세션이 끝난다(`forwarding_unchecked`). 저장한 내용은 다른 끝내기와 같이 남는다.
+- 이미지의 `/bin/sh`가 bash이면 감시의 한 바퀴가 한도에서 약 15초 걸리고, 약 90초 머물면 감시가 스스로 끝나 컨테이너도 끝난다. 기본 이미지의 `/bin/sh`는 모두 dash다. `sbuild-ui` 0.2.12 이하를 바탕으로 만든 이미지의 감시는 한도에 닿으면 바로 끝난다. 다시 만들면 고쳐진다.
+
+`pnpm images:test`의 항목 15가 띄운 컨테이너에서 권한, `no-new-privileges`, 한도와 거부를 재고, 항목 16이 한도에서의 감시와 정리를 잰다. 띄운 뒤의 마운트 확인은 이 인자들을 다시 보지 않는다. 마운트는 호스트의 경로에 따라 달라지지만 이 인자들은 고정이고, Docker는 적용하지 못하면 컨테이너를 띄우지 않는다.
 
 ### 컨테이너 안 편집기 설정
 
@@ -917,7 +961,7 @@ Docker의 오류 글에는 이 PC의 폴더 경로가 들어가고, 경로에는
 - `dev.containers.copyGitConfig: false`, `dev.containers.enableSSHAgentForwarding: false`, `dev.containers.enableGPGAgentForwarding: false`: 컨테이너 확장이 호스트의 git 설정(이메일 포함)을 컨테이너 `/root`에 복사하고 호스트의 SSH·GPG 에이전트를 넘기지 않게 한다(M3-B 설계 5.9). 이메일은 컨테이너 파일로 넘기지 않는 값이고, 에이전트가 넘어가면 컨테이너 안 코드가 사용자 키로 서명하거나 접속할 수 있다.
   - **이 설정만으로는 막지 못한다(M3-B 최종 검토에서 실측).** Cursor는 프로필의 첫 세션에서 이 설정을 늦게 읽어 git 설정을 복사하고 호스트 SSH 에이전트(Windows OpenSSH)를 넘겼다. VS Code의 Dev Containers는 이 키들이 `machine` 범위라 Machine 설정으로 닿지 않는다. GPG 에이전트를 넘기고, git 자격 증명 도우미와 호스트 통로(`REMOTE_CONTAINERS_IPC`)를 남겼다.
   - 그래서 컨테이너 창이 연결 직후, 다른 준비보다 먼저 정리하고, 세션 내내 10초마다(컨테이너 검사와 함께) 다시 정리한다(`HOST_FORWARD_CLEANUP_SCRIPT`). 지우는 것: `/root/.gitconfig`, `/root/.config/git/config`, `/root/.ssh/known_hosts`, `/root/.docker/config.json`, GnuPG 소켓 폴더의 소켓(`/root/.gnupg/S.*`), 넘겨진 SSH 소켓과 링크, Dev Containers의 도우미 스크립트, VS Code 에이전트 호스트 경로(`/tmp/vscode-ah-*`, 아래), 그리고 컨테이너 프로세스의 `SSH_AUTH_SOCK`·`REMOTE_CONTAINERS_IPC`가 가리키는 소켓(`/tmp`, `/root`, `/run` 아래만)이다. 소켓을 지우면 새 연결이 막힌다. 로그에는 지운 개수, 남은 개수, 통로를 보았는지만 남긴다.
-  - 지운 뒤에도 남은 것이 있으면(지우지 못한 소켓, 그 세 폴더 밖의 소켓) 세션을 끝낸다(`host_forwarding`, fail closed). 정리가 돌지 못하면 연결 직후에는 바로, 세션 중에는 연속 3번이면 끝낸다(`forwarding_unchecked`. 10초 간격이라 보통 30초. 정리 한 번은 60초 안에 답하지 않아도 실패로 세므로 길면 약 3분). 컨테이너 안 코드가 정리를 계속 실패하게 만들 수 있어서다. 컨테이너 안에서 사용자가 직접 띄운 `ssh-agent`의 소켓도 `/tmp` 아래면 지워진다.
+  - 지운 뒤에도 남은 것이 있으면(지우지 못한 소켓, 그 세 폴더 밖의 소켓) 세션을 끝낸다(`host_forwarding`, fail closed). 정리가 돌지 못하면 연결 직후에는 바로, 세션 중에는 연속 3번이면 끝낸다(`forwarding_unchecked`. 10초 간격이라 보통 30초. 작업 수 한도에 닿아 프로세스들을 볼 수 없는 것도 실패로 센다. 정리 한 번은 60초 안에 답하지 않아도 실패로 세므로 길면 약 3분). 컨테이너 안 코드가 정리를 계속 실패하게 만들 수 있어서다. 컨테이너 안에서 사용자가 직접 띄운 `ssh-agent`의 소켓도 `/tmp` 아래면 지워진다.
   - **VS Code 1.149.0 이상의 에이전트 호스트**는 설정과 상관없이 `/tmp/vscode-ah-fwd-*`에 인증 없는 git 자격 증명 통로(`git.sock`)와 SSH 에이전트 소켓을 열고, 컨테이너에 GnuPG가 있으면 그 소켓 폴더(`/root/.gnupg`)에 GPG 에이전트를 연다(M5-A 실측 발견 1). 컨테이너의 감시 프로세스(`sbuild-watch`)가 연결 전부터 0.2초마다 먼저 에이전트 호스트를 끝낸다. 환경 항목이 `VSCODE_ESM_ENTRYPOINT=vs/platform/agentHost`로 시작하는 프로세스를 찾아 `SIGKILL`을 보내므로, 보통은 통로가 생기기 전에 끝난다(프로세스가 뜬 뒤 통로까지 0.8–3.9초, `docs/superpowers/specs/2026-12-26-vscode-agent-host-block-design.md` 3장). 이어서 `/tmp/vscode-ah-*`와 `/root/.gnupg/S.*`를 지운다. GnuPG 소켓을 먼저 `-r` 없이 지우고(그 폴더가 링크여도 링크 대상의 폴더는 지우지 않는다), 그다음 자격 증명 폴더, 그다음 나머지다. 로그에는 지운 개수와, 시작할 때와 5초마다 통로 폴더(`vscode-ah-fwd-*`)를 본 적이 있는지를 고정 문구로 쓴다(`agent host channel not seen`, 한 번 본 뒤에는 늘 `agent host channel seen`). 감시 프로세스를 죽이면 컨테이너가 끝난다. 10초 정리도 같은 두 묶음을 지우고 세므로, 감시 프로세스가 지우지 못한 것이 남으면 세션이 끝난다. 큰 폴더로 지우기를 늦추면 정리 한 번이 60초 제한에 걸려 실패로 세어진다(위 연속 3번).
     - **통로가 한 번이라도 보이면 세션을 끝낸다**(`host_forwarding`). 지워도 그 전에 맺은 연결은 끊기지 않기 때문이다. VS Code 창의 `sbuild-ui`가 연결 직후와 10초마다 둘을 본다. 하나는 정리를 시작할 때 `/tmp/vscode-ah-fwd-*`가 있었는지이고, 다른 하나는 지난번에 읽은 뒤의 `docker logs`에 있는 감시 프로세스의 상태 줄이다. 창을 다시 불러오면 로그를 처음부터 읽는다. 상태 줄이 하나도 없거나, 로그를 읽지 못하거나, 한 번에 읽을 양이 64 MiB를 넘으면 정리가 돌지 못한 것과 같이 센다(위의 연결 직후와 연속 3번). 읽은 데까지에 "본 적 있음"이 있으면 끝까지 읽지 못했어도 바로 끝낸다. 사용자가 `/tmp`에 `vscode-ah-fwd-`로 시작하는 것을 만들어도 세션이 끝난다. Cursor에는 에이전트 호스트가 없어 로그는 읽지 않는다. 그래서 Cursor에서는 정리할 때 마침 폴더가 있을 때만 끝난다(보통은 감시가 0.2초 안에 먼저 지운다). Docker가 도는 VM의 시계가 30초 넘게 뒤로 가면, 새 상태 줄이 지난번보다 앞선 시각이라 세지 않아 `forwarding_unchecked`로 끝날 수 있다.
     - 잰 것(2026-12-27, VS Code 1.150.0과 1.151.1, `docs/superpowers/reports/2026-12-27-vscode-agent-host-block-e2e.md`): 보통 세션(판마다 셋), 저장소가 AI 기능을 켜 둔 세션, 프로세스 300개를 더 띄운 세션에서 통로는 한 번도 생기지 않았다. 에이전트 호스트는 세션마다 11번 떴다가 1초 안팎에 사라졌고, 약 4분 뒤에는 다시 뜨지 않았다(편집기 창이 연결을 11번 요청하고 그만둔다). 감시를 `SIGSTOP`으로 멈추면 VS Code가 실제로 통로를 열었고, 멈춘 지 19초 뒤 컨테이너가 지워졌다(두 번 재서 같음).
