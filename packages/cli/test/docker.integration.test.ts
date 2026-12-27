@@ -117,7 +117,7 @@ describe.skipIf(!enabled)('sbuild build and run on docker', () => {
       const bytes = await readFile(join(outDir, bundle!));
       expect(bytes.includes(Buffer.from(marker))).toBe(false);
 
-      expect(await runCommand({ bundlePath: join(outDir, bundle!), cwd: clone, publish: [], env: {}, networks: [], dataVolumes: [], args: [], rebuildEnv: false }, deps())).toBe(0);
+      expect(await runCommand({ bundlePath: join(outDir, bundle!), cwd: clone, publish: [], env: {}, fileEnv: {}, networks: [], dataVolumes: [], args: [], rebuildEnv: false }, deps())).toBe(0);
 
       // The executable bit survived the seal: run.sh ran and printed the marker.
       expect(out).toContain(marker);
@@ -291,6 +291,7 @@ describe.skipIf(!enabled)('sbuild run with a deploy credential on docker', () =>
           cwd: p.clone,
           publish: [],
           env: {},
+          fileEnv: {},
           networks: [],
           dataVolumes: [],
           args: [],
@@ -520,7 +521,7 @@ ${build}    run:
       const bundlePath = join(outDir, (await readdir(outDir))[0]!);
       const start = async (dataVolumes: { source: string; target: string }[]) => {
         const { stdout, text } = printed();
-        const params = { bundlePath, cwd: p.clone, publish: [], env: {}, networks: [], dataVolumes, args: [], rebuildEnv: false };
+        const params = { bundlePath, cwd: p.clone, publish: [], env: {}, fileEnv: {}, networks: [], dataVolumes, args: [], rebuildEnv: false };
         return { code: await runCommand(params, { ...p.deps(), stdout }), text: text() };
       };
       expect(await start([])).toEqual({ code: EXIT.FAILED, text: '' });

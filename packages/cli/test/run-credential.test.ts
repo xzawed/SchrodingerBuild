@@ -45,6 +45,7 @@ async function setup(): Promise<Run> {
         server: SERVER,
         publish: [],
         env: {},
+        fileEnv: {},
         networks: [],
         dataVolumes: [],
         args: [],

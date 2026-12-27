@@ -32,7 +32,7 @@ export interface RunParams {
   /** The values of -e. They win over `fileEnv`, which wins over the bundle's. */
   env: Record<string, string>;
   /** The values of --env-file. */
-  fileEnv?: Record<string, string>;
+  fileEnv: Record<string, string>;
   networks: string[];
   dataVolumes: { source: string; target: string }[];
   args: string[];
@@ -222,7 +222,7 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAcce
     const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, run.dockerfile, mounted, p.rebuildEnv, deps.stderr));
 
     await assertBinds([], ctx.guard);
-    const { env, envFile } = appEnv({ bundle: run.env, files: p.fileEnv ?? {}, flags: p.env }, deps.platform ?? process.platform);
+    const { env, envFile } = appEnv({ bundle: run.env, files: p.fileEnv, flags: p.env }, deps.platform ?? process.platform);
     const app = job.spawn(
       'app',
       appRunArgs({

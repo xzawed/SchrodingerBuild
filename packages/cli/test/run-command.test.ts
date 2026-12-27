@@ -34,6 +34,7 @@ const runParams = (bundlePath: string, cwd: string, extra: Partial<Parameters<ty
   cwd,
   publish: [],
   env: {},
+  fileEnv: {},
   networks: [],
   dataVolumes: [],
   args: [],
