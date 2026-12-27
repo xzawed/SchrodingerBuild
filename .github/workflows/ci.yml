@@ -60,10 +60,8 @@ jobs:
       - run: node scripts/check-ws-version.mjs
       - run: node scripts/check-dev-hooks.mjs
       - run: node scripts/check-vsix-resources.mjs
-      - run: node --test scripts/lib/ws-bump.test.mjs scripts/lib/seccomp.test.mjs scripts/release-workflows.test.mjs scripts/check-cli-pack.test.mjs scripts/check-vsix-resources.test.mjs
-      - run: node --test packages/ext-ui/scripts/pinned.test.mjs
-      - run: node --test scripts/lib/languages.test.mjs images/image-checks.test.mjs
-      - run: node --test scripts/e2e/m3a.test.mjs scripts/e2e/m12.test.mjs scripts/e2e/m13.test.mjs scripts/e2e/m14.test.mjs scripts/e2e/m3b.test.mjs scripts/e2e/m3b-render.test.mjs scripts/e2e/m3b-log.test.mjs scripts/e2e/m3b/python-language-servers.test.mjs scripts/e2e/m3b/rust-analyzer-source.test.mjs scripts/e2e/m3b/csharp-source.test.mjs
+      # Every *.test.mjs file of the repository; pnpm test runs the packages' Vitest suites only.
+      - run: node scripts/run-node-tests.mjs
       - if: github.event_name == 'pull_request'
         run: node scripts/check-ws-bump.mjs origin/${{ github.base_ref }}
       - if: github.event_name == 'push' && github.ref == 'refs/heads/master'
@@ -108,3 +106,20 @@ jobs:
         with:
           node-version: 22
       - run: node scripts/test-linux.mjs
+
+  # The packages' tests on Windows: junctions, UNC paths, how programs are found and ended. Not the server's: they need
+  # PostgreSQL, which the test job has. Not a required check.
+  windows-suite:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: corepack pnpm install --frozen-lockfile
+      - run: corepack pnpm typecheck
+      # One package at a time: parallel Vitest runs can collide on the shared node_modules/.vitest-cache on Windows.
+      # Verbose, so that the log names each skipped test and why it was skipped.
+      - run: corepack pnpm --workspace-concurrency=1 --no-bail --filter "./packages/*" --filter "!@sbuild/server" test --reporter=verbose
