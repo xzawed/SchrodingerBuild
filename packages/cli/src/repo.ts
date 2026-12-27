@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { DecryptionError, decryptFile, encryptPath, type KeyLookup } from '@sbuild/crypto';
-import { programPath, workFolders } from '@sbuild/host-tools';
+import { FILTER_KEYS_ARGS, filterOffArgs, programPath, workFolders } from '@sbuild/host-tools';
 
 const run = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -27,23 +27,33 @@ export class RepoError extends Error {
   }
 }
 
-// GIT_DIR, GIT_WORK_TREE and the rest would point git at another repository than the one at `root`.
+/**
+ * For every git the CLI starts. GIT_DIR, GIT_WORK_TREE and the rest would point git at another repository than the one
+ * at `root`. GIT_NO_LAZY_FETCH: a git that needs an object a partial clone lacks fails instead of asking the remote,
+ * which would start the ssh command or the credential helper of the settings. git 2.44.1 and later know it; an older one
+ * may ignore it.
+ */
 function gitEnv(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_')));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_')));
+  return { ...env, GIT_NO_LAZY_FETCH: '1' };
 }
 
 /** `root` is the clone or a folder in it; git is never taken from that clone. */
-async function git(root: string, args: string[]): Promise<string> {
+async function gitBytes(root: string, args: readonly string[]): Promise<Buffer> {
   const file = programPath('git', { avoid: workFolders(root) });
   // Every caller has its own RepoError for a git that fails, and a missing one is no different.
   if (file === undefined) throw new Error('git was not found');
   const { stdout } = await run(file, ['-C', root, ...args], {
-    encoding: 'utf8',
+    encoding: 'buffer',
     windowsHide: true,
     env: gitEnv(),
     maxBuffer: 64 * 1024 * 1024,
   });
   return stdout;
+}
+
+async function git(root: string, args: readonly string[]): Promise<string> {
+  return (await gitBytes(root, args)).toString('utf8');
 }
 
 /** git config --get exits 1 for a missing key. */
@@ -73,7 +83,25 @@ export async function findClone(cwd: string): Promise<{ root: string; server: st
   return { root, server, projectId };
 }
 
-/** The HEAD commit ('' before the first commit) and whether anything differs from it, untracked files included. */
+/** The `-c` arguments that turn off every configured filter driver; undefined when a name cannot be passed. */
+async function filtersOff(root: string): Promise<string[] | undefined> {
+  let listing: Buffer;
+  try {
+    listing = await gitBytes(root, FILTER_KEYS_ARGS);
+  } catch (err) {
+    // Exit code 1: no filter is configured.
+    if ((err as { code?: unknown }).code === 1) return [];
+    throw new RepoError('GIT_FAILED');
+  }
+  return filterOffArgs(listing);
+}
+
+/**
+ * The HEAD commit ('' before the first commit) and whether anything differs from it, untracked files included and
+ * submodules left out. The status starts none of the programs the clone's git settings name for one: no fsmonitor, no
+ * filter, no git inside a submodule, and nothing that would fetch an object a partial clone lacks (`gitEnv`, which says
+ * from which git on; the status then fails). A clone whose filters cannot be turned off counts as dirty without a status.
+ */
 export async function cloneHead(root: string): Promise<{ commit: string; dirty: boolean }> {
   let commit = '';
   try {
@@ -81,11 +109,22 @@ export async function cloneHead(root: string): Promise<{ commit: string; dirty: 
   } catch {
     // No commit yet.
   }
+  const filters = await filtersOff(root);
+  if (filters === undefined) return { commit, dirty: true };
   let status: string;
   try {
     // A plain `git status` refreshes the index and rewrites it under index.lock, which can fail the
     // editor's own git command running at the same moment.
-    status = await git(root, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal']);
+    status = await git(root, [
+      '--no-optional-locks',
+      '-c',
+      'core.fsmonitor=false',
+      ...filters,
+      'status',
+      '--porcelain',
+      '--untracked-files=normal',
+      '--ignore-submodules=all',
+    ]);
   } catch {
     throw new RepoError('GIT_FAILED');
   }

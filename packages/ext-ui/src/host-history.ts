@@ -36,7 +36,7 @@ import { type GitContext, GitOutputError, type RunResult, runGit } from './host-
 export const HISTORY_MAX_BUFFER = 64 * 1024 * 1024;
 
 /** From this git on, `GIT_NO_LAZY_FETCH` keeps a partial clone from fetching (design 5.2 "부분 클론"). */
-const NO_LAZY_FETCH_FROM = [2, 44] as const;
+const NO_LAZY_FETCH_FROM = [2, 44, 1] as const;
 
 /** Bytes per object in `cat-file --batch` output besides its content (`<id> commit <size>` LF and the closing LF). */
 const BATCH_OVERHEAD = 128;
@@ -72,12 +72,12 @@ const isId = (ctx: GitContext, value: unknown): value is string => isObjectId(va
 
 /**
  * `'partial-clone-old-git'` when the clone is a partial clone (`extensions.partialClone`, or a `remote.*.promisor`
- * that is true) and git is older than 2.44: reading an old object could make git fetch it and run the user's ssh or
+ * that is true) and git is older than 2.44.1: reading an old object could make git fetch it and run the user's ssh or
  * credential helper. M4 stays on from 2.41. Throws when git fails.
  */
 export async function historySupport(ctx: GitContext): Promise<'ok' | Exclude<HistoryUnavailableReason, GitUnavailableReason>> {
-  const [major, minor] = ctx.version;
-  if (major > NO_LAZY_FETCH_FROM[0] || (major === NO_LAZY_FETCH_FROM[0] && minor >= NO_LAZY_FETCH_FROM[1])) return 'ok';
+  const differs = NO_LAZY_FETCH_FROM.findIndex((part, i) => ctx.version[i] !== part);
+  if (differs === -1 || ctx.version[differs]! > NO_LAZY_FETCH_FROM[differs]!) return 'ok';
   return (await partialClone(ctx)) ? 'partial-clone-old-git' : 'ok';
 }
 

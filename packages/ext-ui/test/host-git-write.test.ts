@@ -1,7 +1,7 @@
 import * as cp from 'node:child_process';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest';
@@ -224,9 +224,9 @@ function configHooksSupported(repo: string): boolean {
   return list.split(/\r?\n/).some((line) => line.trim().split(/\s+/).includes('mark'));
 }
 
-test('writeGuardArgs turns off gc, maintenance, the editor and config hooks of every write event', () => {
+test('writeGuardArgs turns off gc, maintenance, the editor, rerere and config hooks of every write event', () => {
   const args = writeGuardArgs();
-  expect(args.slice(0, 6)).toEqual(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.editor=true']);
+  expect(args.slice(0, 8)).toEqual(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.editor=true', '-c', 'rerere.enabled=false']);
   for (const event of ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'post-index-change', 'reference-transaction', 'post-rewrite', 'pre-auto-gc']) {
     expect(args).toContain(`hook.${event}.enabled=false`);
   }
@@ -786,6 +786,162 @@ test(
     await writeFile(config, Buffer.concat([plain, Buffer.from('[hook "pre-commit"]\n\tenabled = true\n[hook]\n\tcommand = exit 0\n')]));
     expect(await stagePaths(ctx, [f.path])).toEqual({ ok: true });
     restore();
+  },
+  GIT_TIMEOUT_MS,
+);
+
+/** The places git learns from which files a filter is for that `--attr-source` leaves as they are. */
+const ATTRIBUTE_PLACES: ReadonlyArray<readonly [string, (repo: string, line: string | Buffer) => Promise<void>]> = [
+  [
+    '.git/info/attributes',
+    async (repo, line) => {
+      await mkdir(join(repo, '.git', 'info'), { recursive: true });
+      await writeFile(join(repo, '.git', 'info', 'attributes'), line);
+    },
+  ],
+  [
+    'core.attributesFile',
+    async (repo, line) => {
+      const file = join(await tempDir('sbuild-write-attributes-'), 'attributes');
+      await writeFile(file, line);
+      git(repo, ['config', 'core.attributesFile', file]);
+    },
+  ],
+];
+
+let ages = 0;
+/** Another time and the same bytes: to tell whether the file changed, git reads it again, through its filter. */
+async function age(repo: string, path: string): Promise<void> {
+  const time = new Date(Date.UTC(2001, 0, 1) + ++ages * 60_000);
+  await utimes(fileOf(repo, path), time, time);
+}
+
+test.each(ATTRIBUTE_PLACES.flatMap(([place, choose]) => (['clean', 'process'] as const).map((kind) => [kind, place, choose] as const)))(
+  'a required %s filter chosen in %s runs for no status and no write',
+  async (kind, _place, choose) => {
+    const repo = await newRepo();
+    const seed = await put(repo, 'seed.txt', 'seed');
+    commitAll(repo, 'seed');
+    const added = await put(repo, 'a.txt', 'a');
+    const ctx = await open(repo);
+    // After the context was opened: the names are read for every call, not once.
+    const marks = await markers();
+    git(repo, ['config', `filter.my.mark.${kind}`, marks.command(kind)]);
+    git(repo, ['config', 'filter.my.mark.required', 'true']);
+    await choose(repo, '* filter=my.mark\n');
+
+    await age(repo, seed.path);
+    expect((await available(ctx)).entries).toEqual([{ kind: 'untracked', path: added.path }]);
+    expect(await stagePaths(ctx, [added.path])).toEqual({ ok: true });
+    await age(repo, seed.path);
+    expect(await unstagePaths(ctx, [added.path], true)).toEqual({ ok: true });
+    expect(await addPaths(ctx, [added.path])).toEqual({ ok: true });
+    await age(repo, seed.path);
+    expect(await commitIndex(ctx, 'message', false)).toMatchObject({ ok: true });
+    expect(await marks.seen()).toEqual([]);
+    expect(gitBytes(repo, ['cat-file', 'blob', `HEAD:${added.path}`]).equals(added.bytes)).toBe(true);
+
+    // Positive control: the same repository without the guard runs the filter.
+    await age(repo, seed.path);
+    gitStatus(repo, ['status', '--porcelain']);
+    expect(await marks.seen()).toEqual([`marker-${kind}`]);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'no write replays a recorded conflict resolution, so none starts a merge driver',
+  async () => {
+    const repo = await newRepo();
+    git(repo, ['config', 'rerere.enabled', 'true']);
+    // Plain text: rerere leaves binary files, as ciphertext is, alone.
+    const path = enc('f.txt');
+    const write = (text: string) => writeFile(fileOf(repo, path), text);
+    await write('base\n');
+    commitAll(repo, 'base');
+    git(repo, ['switch', '-q', '-c', 'other']);
+    await write('theirs\n');
+    commitAll(repo, 'theirs');
+    git(repo, ['switch', '-q', 'main']);
+    await write('ours\n');
+    commitAll(repo, 'ours');
+    // One merge records a resolution. The next has the same conflict, still open, and is listed for rerere.
+    expect(gitStatus(repo, ['merge', '-q', 'other'])).toBe(1);
+    const mergeRr = join(repo, '.git', 'MERGE_RR');
+    const listed = await readFile(mergeRr);
+    expect(listed.length).toBeGreaterThan(0);
+    await write('both\n');
+    commitAll(repo, 'merge');
+    git(repo, ['reset', '-q', '--hard', 'HEAD^']);
+    expect(gitStatus(repo, ['-c', 'rerere.enabled=false', 'merge', '-q', 'other'])).toBe(1);
+    await writeFile(mergeRr, listed);
+    const conflicted = await readFile(fileOf(repo, path), 'utf8');
+    expect(conflicted).toContain('<<<<<<<');
+
+    const marks = await markers();
+    git(repo, ['config', 'merge.mark.driver', marks.command('merge')]);
+    const [, choose] = ATTRIBUTE_PLACES[0];
+    await choose(repo, '* merge=mark\n');
+    const ctx = await open(repo);
+
+    expect((await available(ctx)).operation).toBe('merge');
+    expect(await stagePaths(ctx, [path])).toEqual({ ok: true });
+    expect(await unstagePaths(ctx, [path], true)).toEqual({ ok: true });
+    expect(await addPaths(ctx, [path])).toEqual({ ok: true });
+    expect(await commitIndex(ctx, 'message', false)).toMatchObject({ ok: true });
+    expect(await marks.seen()).toEqual([]);
+    expect(await readFile(fileOf(repo, path), 'utf8')).toBe(conflicted);
+
+    // Positive control: the same commit without the guard replays the resolution through the driver.
+    expect((await readFile(mergeRr)).equals(listed)).toBe(true);
+    git(repo, ['commit', '-q', '--amend', '--no-edit']);
+    expect(await marks.seen()).toEqual(['marker-merge']);
+  },
+  GIT_TIMEOUT_MS,
+);
+
+test(
+  'a filter whose name cannot be passed in -c turns host git off until it is gone',
+  async () => {
+    const repo = await newRepo();
+    const seed = await put(repo, 'seed.txt', 'seed');
+    commitAll(repo, 'seed');
+    await put(repo, 'staged.txt', 'staged');
+    git(repo, ['add', '-A']);
+    const f = await put(repo, 'f.txt', 'f');
+    const ctx = await open(repo);
+    const config = join(repo, '.git', 'config');
+    const plain = await readFile(config);
+    const [, choose] = ATTRIBUTE_PLACES[0];
+    const restore = setEnv({ LC_ALL: 'C.UTF-8' });
+    try {
+      // As for config hooks: `=` would split the -c value, and bytes that are not UTF-8 cannot be passed back at all.
+      for (const name of [Buffer.from('a=b'), Buffer.from([0x68, 0xff, 0x6b])]) {
+        const marks = await markers();
+        const command = marks.command('clean').replace(/["\\]/g, '\\$&');
+        await writeFile(config, Buffer.concat([plain, Buffer.from('[filter "'), name, Buffer.from(`"]\n\tclean = "${command}"\n`)]));
+        await choose(repo, Buffer.concat([Buffer.from('* filter='), name, Buffer.from('\n')]));
+        const before = await indexHash(repo);
+        const head = git(repo, ['rev-parse', 'HEAD']);
+        await age(repo, seed.path);
+
+        expect(await readGitState(ctx, 7)).toEqual({ seq: 7, available: false, reason: 'failed' });
+        expect(await stagePaths(ctx, [f.path])).toEqual({ ok: false });
+        expect(await commitIndex(ctx, 'message', false)).toEqual({ ok: false });
+        expect(await marks.seen()).toEqual([]);
+        expect(await indexHash(repo)).toBe(before);
+        expect(git(repo, ['rev-parse', 'HEAD'])).toBe(head);
+
+        // Positive control: git itself runs a filter of that name.
+        gitStatus(repo, ['--no-optional-locks', 'status', '--porcelain']);
+        expect(await marks.seen()).toEqual(['marker-clean']);
+      }
+      await writeFile(config, plain);
+      expect((await available(ctx)).entries).toContainEqual({ kind: 'untracked', path: f.path });
+      expect(await stagePaths(ctx, [f.path])).toEqual({ ok: true });
+    } finally {
+      restore();
+    }
   },
   GIT_TIMEOUT_MS,
 );

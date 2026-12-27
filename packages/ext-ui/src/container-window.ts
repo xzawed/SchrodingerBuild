@@ -139,7 +139,8 @@ const HEARTBEAT_RETRY_MS = 5_000;
 const REKEY_LEASE_RENEW_MS = 10 * 60_000;
 /**
  * Empty folder for `core.hooksPath` in host git calls, under the extension's global storage (M4 design 6.2). Also
- * the working directory of the rekey confirmation's git call (`commitsBehindUpstream`), which must not be the clone.
+ * the working directory of git calls that must not run in the clone: the rekey confirmation's (`commitsBehindUpstream`)
+ * and the local window's look at an untrusted folder (`detectOnOpen`).
  */
 export const GIT_EMPTY_HOOKS = 'git-empty-hooks';
 /** Downloaded VSIX files, under the global storage folder. An offline PC gets them here by hand (offline-mirror.md). */
