@@ -811,8 +811,9 @@ export class SyncEngine {
     return this.attempt({ code: 'IO_ERROR', plainRel }, () => this.forward(plainRel, walked));
   }
 
-  private reverseSafe(repoRel: string): Promise<void> {
-    return this.attempt({ code: 'IO_ERROR', repoRel }, () => this.reverse(repoRel));
+  /** `gone`: reached from reverseDir, below a folder the workspace deleted. */
+  private reverseSafe(repoRel: string, gone = false): Promise<void> {
+    return this.attempt({ code: 'IO_ERROR', repoRel }, () => this.reverse(repoRel, gone));
   }
 
   private async removeTemps(): Promise<void> {
@@ -996,11 +997,14 @@ export class SyncEngine {
     }
   }
 
+  private hasRecordsUnder(plainRel: string): boolean {
+    for (const key of this.state.keys()) if (isUnder(key, plainRel)) return true;
+    return false;
+  }
+
   private async isTracked(plainRel: string, isDir: boolean): Promise<boolean> {
     if (this.state.has(plainRel)) return true;
-    if (isDir) {
-      for (const key of this.state.keys()) if (isUnder(key, plainRel)) return true;
-    }
+    if (isDir && this.hasRecordsUnder(plainRel)) return true;
     const repoRel = this.encryptRel(plainRel, false);
     if (repoRel === undefined) return false;
     if ((await this.unconfirmedAt(repoRel)) === 'stale') {
@@ -1695,13 +1699,12 @@ export class SyncEngine {
 
   private async forwardMissing(plainRel: string): Promise<void> {
     this.dropPendingUnder('w:', plainRel);
-    let touched = false;
+    const wasFile = this.state.has(plainRel);
     // Emptied folders are pruned once each at the end, deepest first, not once per removed file.
     const parents = new Set<string>();
     try {
       for (const [key, entry] of [...this.state]) {
         if (!isAtOrUnder(key, plainRel)) continue;
-        touched = true;
         if (!(await this.insideRepo(entry.repoRel))) continue;
         const stale = (await this.unconfirmedAt(entry.repoRel)) === 'stale';
         // Adopting a remembered write may have changed or dropped the record.
@@ -1739,7 +1742,8 @@ export class SyncEngine {
       throw err;
     }
     for (const parent of [...parents].sort(deepestFirst)) await this.pruneRepo(parent);
-    if (touched) return;
+    if (wasFile) return;
+    // What is left of a folder: subfolders without files, which would bring it back at the next full rescan.
     const repoRel = this.encryptRel(plainRel, false);
     if (repoRel === undefined) return;
     if (!(await this.insideRepo(repoRel))) return;
@@ -1750,12 +1754,26 @@ export class SyncEngine {
     }
     const st = await this.lstat(this.repoAbs(repoRel));
     this.check();
-    if (st?.isDirectory()) await this.pruneRepo(repoRel);
+    if (!st?.isDirectory()) return;
+    for (const dir of await this.emptyRepoFolders(repoRel)) if (!parents.has(dir)) await this.pruneRepo(dir);
+  }
+
+  /** The folders at or below a repo folder that hold nothing. A name that is not an encrypted one is left alone. */
+  private async emptyRepoFolders(dir: string): Promise<string[]> {
+    const entries = await this.fs.readdir(this.repoAbs(dir), { withFileTypes: true });
+    this.check();
+    if (entries.length === 0) return [dir];
+    const empty: string[] = [];
+    for (const entry of entries) {
+      const rel = joinRel(dir, entry.name);
+      if (entry.isDirectory() && this.decryptRel(rel) !== undefined) empty.push(...(await this.emptyRepoFolders(rel)));
+    }
+    return empty;
   }
 
   // ---- repo → workspace --------------------------------------------------------------------
 
-  private async reverse(repoRel: string): Promise<void> {
+  private async reverse(repoRel: string, gone = false): Promise<void> {
     this.check();
     if (repoRel === '') return this.reverseDir('', '');
     if (neverSynced(repoRel)) return;
@@ -1788,7 +1806,7 @@ export class SyncEngine {
       this.check();
       if (ws === undefined) return;
     }
-    return st.isDirectory() ? this.reverseDir(repoRel, plainRel) : this.reverseFile(repoRel, plainRel);
+    return st.isDirectory() ? this.reverseDir(repoRel, plainRel, gone) : this.reverseFile(repoRel, plainRel);
   }
 
   private decryptRel(repoRel: string): string | undefined {
@@ -1843,7 +1861,10 @@ export class SyncEngine {
     }
   }
 
-  private async reverseDir(repoRel: string, plainRel: string): Promise<void> {
+  private async reverseDir(repoRel: string, plainRel: string, parentGone = false): Promise<void> {
+    // The workspace deleted the folder and the forward direction has not seen that yet: not made again, or it would come
+    // back empty. Its files keep their records, so they are not written either; a new one makes the folders above it.
+    let gone = false;
     if (repoRel !== '') {
       if (!(await this.insideWorkspace(plainRel))) return;
       const wsAbs = this.wsAbs(plainRel);
@@ -1864,12 +1885,13 @@ export class SyncEngine {
         this.counters.workspaceDeletes++;
         this.noteChange(plainRel);
       }
-      await this.fs.mkdir(wsAbs, { recursive: true });
+      gone = st === undefined && (parentGone || this.hasRecordsUnder(plainRel));
+      if (!gone) await this.fs.mkdir(wsAbs, { recursive: true });
       this.check();
     }
     const names = await this.fs.readdir(this.repoAbs(repoRel));
     this.check();
-    for (const name of names) await this.reverseSafe(joinRel(repoRel, name));
+    for (const name of names) await this.reverseSafe(joinRel(repoRel, name), gone);
     const present = new Set(names);
     const vanished = new Set<string>();
     for (const entry of this.state.values()) {
