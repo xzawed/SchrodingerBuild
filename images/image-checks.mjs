@@ -5,9 +5,9 @@
 /** @type {Record<string, Array<[string[], RegExp]>>} */
 export const TOOL_CHECKS = {
   go: [
-    [['gopls', 'version'], /v0\.18\.1\b/],
-    [['go', 'version'], /^go version go1\.24/m],
-    [['dlv', 'version'], /^Version: 1\.25\.2\b/m],
+    [['gopls', 'version'], /v0\.25\.0\b/],
+    [['go', 'version'], /^go version go1\.27\b/m],
+    [['dlv', 'version'], /^Version: 1\.28\.0\b/m],
     // The login shell's PATH (the editor's, and the language tool notice's, M13 Task 10).
     [['bash', '-lc', 'command -v go'], /^\/usr\/local\/go\/bin\/go$/m],
     [['bash', '-lc', 'command -v gopls'], /^\/go\/bin\/gopls$/m],

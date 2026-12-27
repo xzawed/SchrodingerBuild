@@ -1,11 +1,11 @@
-FROM golang:1.24-bookworm@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac
+FROM golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tini procps \
  && rm -rf /var/lib/apt/lists/*
-RUN GOFLAGS= go install golang.org/x/tools/gopls@v0.18.1 \
+RUN GOFLAGS= go install golang.org/x/tools/gopls@v0.25.0 \
  && rm -rf /root/.cache /go/pkg/mod
-# Delve for the Go extension's debugger. 1.25.x is the last line that builds with Go 1.24 (M3-B spike S1).
-RUN GOFLAGS= GOBIN=/usr/local/bin go install github.com/go-delve/delve/cmd/dlv@v1.25.2 \
+# Delve for the Go extension's debugger. A Delve release knows the Go lines of its time, so it moves with the base.
+RUN GOFLAGS= GOBIN=/usr/local/bin go install github.com/go-delve/delve/cmd/dlv@v1.28.0 \
  && rm -rf /root/.cache /go/pkg/mod
 # The editor and the language tool notice read PATH from a login shell, and Debian's /etc/profile resets root's PATH
 # (M3-B spike S1): go and gopls are outside it. The Go extension finds them anyway; the notice would not (M13 Task 10).

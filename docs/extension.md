@@ -428,11 +428,11 @@ ignoredVault:
 
 ## 기본 개발 이미지
 
-확장에 든 Dockerfile(`images/dev-<언어>/`)로 만든다. 태그는 `sbuild-dev-<언어>:<sbuild-ui 버전>`이고, 같은 태그가 있으면 다시 만들지 않는다. 그래서 `images/common/`이나 `images/dev-<언어>/`를 바꾸는 PR은 `sbuild-ui` 버전을 올려야 하고, CI가 검사한다(`scripts/check-ws-bump.mjs`). 베이스 이미지는 다이제스트로 고정한다(태그를 함께 적는다).
+확장에 든 Dockerfile(`images/dev-<언어>/`)로 만든다. 태그는 `sbuild-dev-<언어>:<sbuild-ui 버전>`이고, 같은 태그가 있으면 다시 만들지 않는다. 그래서 `images/common/`이나 `images/dev-<언어>/`를 바꾸는 PR은 `sbuild-ui` 버전을 올려야 하고, CI가 검사한다(`scripts/check-ws-bump.mjs`). 베이스 이미지는 다이제스트로 고정한다(태그를 함께 적는다). 릴리스 전에 새 다이제스트와 도구 판을 본다(`docs/operations/image-updates.md`).
 
 | 언어 | 베이스 | 들어 있는 도구 |
 |---|---|---|
-| `go` | `golang:1.24-bookworm` | `gopls` 0.18.1, 디버거 `dlv` 1.25.2(Go 1.24에서 빌드되는 마지막 줄). `go`와 `gopls`는 로그인 셸에서도 찾도록 `/etc/profile.d`에 경로를 둔다(`sbuild-ui` 0.2.10부터. 언어 도구 알림이 로그인 셸로 본다) |
+| `go` | `golang:1.27-bookworm` | `gopls` 0.25.0, 디버거 `dlv` 1.28.0. `sbuild-ui` 0.2.12까지는 Go 1.24였다. Go는 이미지의 것만 쓰므로(`GOTOOLCHAIN=local`), `go.mod`가 1.27보다 새 판을 요구하면 빌드되지 않는다. 이 판의 `dlv`는 이미지 안 명령줄에서 중단점에 멈추는 것까지 확인했다. 편집기의 Go 디버그는 이 판으로 아직 재지 않았다. `go`와 `gopls`는 로그인 셸에서도 찾도록 `/etc/profile.d`에 경로를 둔다(`sbuild-ui` 0.2.10부터. 언어 도구 알림이 로그인 셸로 본다) |
 | `python` | `python:3.12-slim-bookworm` | `git` |
 | `rust` | `rust:1.88-trixie` | `rust-src`(rust-analyzer가 쓴다). trixie의 LLVM 19 `lldb`(디버그 어댑터 `lldb-dap-19`)와 `/usr/local/bin/lldb-dap` 진입점(툴체인의 값 표시 스크립트를 불러온 뒤 `lldb-dap-19`를 실행한다. 스크립트 폴더는 `/usr/local/share/sbuild-rust-lldb` 링크). `cargo`는 로그인 셸에서도 찾도록 `/etc/profile.d`에 경로를 둔다. `sbuild-ui` 0.2.6까지는 bookworm이었다 |
 | `node` | `node:26-bookworm` | Node 26, npm 11. TypeScript 언어 서버와 디버거는 편집기 내장이다. 네이티브 모듈 빌드(node-gyp)용 `python3`·`make`·`g++`와 `git`이 있는 전체 이미지다. npm 판 확인은 끈다(`NPM_CONFIG_UPDATE_NOTIFIER=false`) |
@@ -537,7 +537,7 @@ targets:
 1. **쓰기 가능한 경로(tmpfs):** 아래 "tmpfs"의 겹침을 본다. 겹치면 이미지를 만들기 전에 멈춘다.
 2. **환경 이미지:** CLI와 같은 태그(`sbuild-env-<프로젝트 ID 앞 8자>:<Dockerfile 해시 12자>`)와 라벨로 `docker build -`를 부른다(표준입력, 빌드 컨텍스트 없음). 같은 태그가 있으면 다시 만들지 않는다. CLI가 만든 것도 그대로 쓴다. 빌드 출력은 보이지 않는다. 상한은 30분이다. `sbuild.containerProxy`가 있으면 프록시 빌드 인자를 더한다(태그는 같다).
 3. 환경 이미지가 `ONBUILD`를 선언하면 멈춘다. 다음 단계의 빌드가 그것을 실행하기 때문이다.
-4. **덧층:** 확장에 든 `images/dev-target/Dockerfile`로 환경 이미지 위에 `tini`(Debian 꾸러미의 정적 바이너리, 아키텍처별 SHA-256 고정), 감시 `sbuild-watch`, `/etc/profile.d/sbuild-path.sh`, `/run/sbuild`·`/repo`·`/workspace` 폴더, 라벨(`io.sbuild.dev-image=1`, `io.sbuild.lang`)을 얹는다. 사용자 이미지 안에서는 아무것도 실행하지 않는다(`RUN` 없음). 확인한 환경 이미지의 ID에 임시 이름(`sbuild-envpin-*`)을 붙여 그것으로 빌드하고, 성공·실패·취소 모두 그 이름을 지운다. 태그는 `sbuild-devenv-<프로젝트 ID 앞 8자>:<해시 12자>`이다. 해시에는 환경 이미지 ID, 언어, 덧층 파일 셋이 들어간다. 같은 태그가 있으면 다시 만들지 않는다. 덧층의 층이 환경 이미지의 층으로 시작하지 않으면 그 태그를 지우고 멈춘다. 상한은 10분이다.
+4. **덧층:** 확장에 든 `images/dev-target/Dockerfile`로 환경 이미지 위에 `tini`(Debian 꾸러미의 정적 바이너리, 판과 아키텍처별 SHA-256 고정), 감시 `sbuild-watch`, `/etc/profile.d/sbuild-path.sh`, `/run/sbuild`·`/repo`·`/workspace` 폴더, 라벨(`io.sbuild.dev-image=1`, `io.sbuild.lang`)을 얹는다. 사용자 이미지 안에서는 아무것도 실행하지 않는다(`RUN` 없음). 확인한 환경 이미지의 ID에 임시 이름(`sbuild-envpin-*`)을 붙여 그것으로 빌드하고, 성공·실패·취소 모두 그 이름을 지운다. 태그는 `sbuild-devenv-<프로젝트 ID 앞 8자>:<해시 12자>`이다. 해시에는 환경 이미지 ID, 언어, 덧층 파일 셋이 들어간다. 같은 태그가 있으면 다시 만들지 않는다. 덧층의 층이 환경 이미지의 층으로 시작하지 않으면 그 태그를 지우고 멈춘다. 상한은 10분이다. 이 빌드의 `apt-get`은 `snapshot.debian.org`의 날짜가 정해진 저장소만 읽는다. Debian의 보통 저장소는 꾸러미를 다시 빌드하면 옛 판을 치우기 때문이다. 그 호스트에 닿지 못하면 `devTargetOverlayFailed`로 멈춘다(이미 만든 덧층은 그대로 쓴다).
 5. **검사 컨테이너:** 덧층 이미지로 네트워크와 마운트 없이 고정 스크립트를 돌린다(`--read-only`, seccomp, 상한 60초). 대상의 `build.caches`·`build.writable` 경로는 표준입력으로만 받는다. 아래를 본다.
    - `/bin/sh`가 있는지
    - glibc 2.28 이상인지(musl, 곧 Alpine은 쓸 수 없다)
@@ -997,7 +997,7 @@ Docker의 오류 글에는 이 PC의 폴더 경로가 들어가고, 경로에는
 
 ## 개발 이미지
 
-- `sbuild-dev-go:<sbuild-ui 버전>`(Go 1.24 + gopls + dlv 1.25.2), `sbuild-dev-python:<sbuild-ui 버전>`(Python 3.12), `sbuild-dev-rust:<sbuild-ui 버전>`(Rust 1.88 + rust-src + lldb 19), `sbuild-dev-node:<sbuild-ui 버전>`(Node.js 26 + npm 11), `sbuild-dev-cpp:<sbuild-ui 버전>`(clang 19 + CMake), `sbuild-dev-java:<sbuild-ui 버전>`(Temurin 21 + Maven 3.9.16), `sbuild-dev-csharp:<sbuild-ui 버전>`(.NET 10 SDK). 확장에 든 Dockerfile로 처음 쓸 때 PC에서 만든다. 라벨 `io.sbuild.dev-image`가 없으면 쓰지 않는다. 베이스와 도구는 위 "기본 개발 이미지".
+- `sbuild-dev-go:<sbuild-ui 버전>`(Go 1.27 + gopls + dlv 1.28.0), `sbuild-dev-python:<sbuild-ui 버전>`(Python 3.12), `sbuild-dev-rust:<sbuild-ui 버전>`(Rust 1.88 + rust-src + lldb 19), `sbuild-dev-node:<sbuild-ui 버전>`(Node.js 26 + npm 11), `sbuild-dev-cpp:<sbuild-ui 버전>`(clang 19 + CMake), `sbuild-dev-java:<sbuild-ui 버전>`(Temurin 21 + Maven 3.9.16), `sbuild-dev-csharp:<sbuild-ui 버전>`(.NET 10 SDK). 확장에 든 Dockerfile로 처음 쓸 때 PC에서 만든다. 라벨 `io.sbuild.dev-image`가 없으면 쓰지 않는다. 베이스와 도구는 위 "기본 개발 이미지".
 - 언어 확장은 컨테이너에 처음 연결할 때 설치한다(위 "언어 확장과 게시자 신뢰"). 컨테이너가 확장 마켓에 닿지 못하면 "언어 확장을 설치하지 못했습니다" 경고가 뜨고, 편집과 동기화는 계속된다.
 - `sbuild-workspace`는 마켓플레이스 확장이 아니다. UI 확장이 들어 있는 VSIX를 컨테이너에 설치한다. Dev Containers의 `imageConfigs/<이미지>.json`은 마켓플레이스 ID를 설치하므로 이 경로를 쓰지 않는다. 그 자동 설치가 되는지는 실측하지 않았다.
 - 오프라인 PC는 연결된 PC에서 `node scripts/pack-dev-images.mjs`로 저장한 이미지를 `docker load`한다. 태그가 있으면 확장은 다시 빌드하지 않는다. 절차는 `docs/operations/offline-mirror.md`.

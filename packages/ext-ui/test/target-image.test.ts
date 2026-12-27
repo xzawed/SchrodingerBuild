@@ -115,7 +115,7 @@ test('the overlay Dockerfile declares BASE_IMAGE before its first FROM', () => {
   expect(lines[0]).toBe('ARG BASE_IMAGE');
   const froms = lines.filter((l) => l.startsWith('FROM '));
   expect(froms).toEqual([
-    'FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS sbuild-tini',
+    expect.stringMatching(/^FROM debian:trixie-slim@sha256:[0-9a-f]{64} AS sbuild-tini$/),
     'FROM ${BASE_IMAGE}',
   ]);
   // The same base as the C/C++ image.
@@ -125,6 +125,10 @@ test('the overlay Dockerfile declares BASE_IMAGE before its first FROM', () => {
   expect(text).toContain('amd64) sum=80362ed0bcdac1fcfbf6614a205a3e399e0f1ae908cbc326d554771f16a513d4 ;;');
   expect(text).toContain('arm64) sum=cfb556e16d88ffa2d1c6d41e2a661e1a52597b279eec234ff5f2002c562c35aa ;;');
   expect(text).toContain('echo "$sum  /usr/bin/tini-static" | sha256sum -c -');
+  // That exact version, from an archive that never changes, and from no other source.
+  expect(text).toContain('rm /etc/apt/sources.list.d/debian.sources');
+  expect(text).toMatch(/http:\/\/snapshot\.debian\.org\/archive\/debian\/\d{8}T\d{6}Z trixie main' > \/etc\/apt\/sources\.list /);
+  expect(text).toContain('--no-install-recommends tini=0.19.0-3+b8 ');
   // No RUN in the user's image: after the second FROM, only COPY, ENV, ARG, LABEL and WORKDIR.
   const after = lines.slice(lines.indexOf('FROM ${BASE_IMAGE}') + 1).map((l) => l.split(' ')[0]);
   expect(new Set(after)).toEqual(new Set(['COPY', 'ENV', 'ARG', 'LABEL', 'WORKDIR']));

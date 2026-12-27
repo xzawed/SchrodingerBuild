@@ -28,7 +28,7 @@ docker build -t sbuild-dev-<lang>:<sbuild-ui 버전> -f images/dev-<lang>/Docker
 
 Dockerfile은 `FROM` 다음에도 패키지를 설치한다. 그래서 옮기는 파일은 빌드가 끝난 이미지다.
 
-- Go: `apt-get`으로 `tini`, `procps`. `go install`로 `gopls` v0.18.1과 `dlv` v1.25.2
+- Go: `apt-get`으로 `tini`, `procps`. `go install`로 `gopls` v0.25.0과 `dlv` v1.28.0
 - Python: `apt-get`으로 `tini`, `procps`, `git`
 - Rust: `apt-get`으로 `tini`, `procps`, `lldb`(trixie의 LLVM 19). `rustup component add rust-src`. 툴체인의 값 표시 스크립트 폴더(`<sysroot>/lib/rustlib/etc`)를 `/usr/local/share/sbuild-rust-lldb`로 링크하고, `/usr/local/bin/lldb-dap` 진입점(`images/dev-rust/lldb-dap`)을 복사
 - Node.js: `apt-get`으로 `tini`, `procps`
@@ -36,17 +36,20 @@ Dockerfile은 `FROM` 다음에도 패키지를 설치한다. 그래서 옮기는
 - Java: `apt-get`으로 `tini`, `procps`. Maven 이미지에서 `/usr/share/maven`을 복사(`COPY --from`)하고 `/usr/bin/mvn` 링크
 - C#: `apt-get`으로 `tini`, `procps`
 
+대상의 빌드 환경으로 편집기를 띄우는 덧층(`images/dev-target/Dockerfile`, `docs/extension.md` "대상의 빌드 환경으로 편집기 컨테이너")은 이 스크립트가 만들지 않는다. 쓰는 PC가 대상마다 만들며, 그때 Debian 베이스와 `tini` 꾸러미를 받는다. `tini`는 Debian의 보통 저장소가 아니라 `http://snapshot.debian.org/archive/debian/20261121T093758Z`에서 정해진 판(`0.19.0-3+b8`)만 받는다. 사내 미러나 프록시가 호스트를 골라 연다면 `snapshot.debian.org`도 연다. 이미지 안의 `apt`가 그 저장소의 서명을 확인하고, 빌드가 바이너리의 SHA-256을 확인한다. 인터넷도 미러도 없는 PC에서는 덧층을 만들지 못한다.
+
 기반 이미지는 멀티 아키텍처 인덱스 다이제스트로 고정한다. 오프라인 미러에 옮길 때도 이 다이제스트를 쓴다.
 
 | Dockerfile | `FROM` |
 |---|---|
-| `images/dev-go/Dockerfile` | `golang:1.24-bookworm@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac` |
-| `images/dev-python/Dockerfile` | `python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64` |
+| `images/dev-go/Dockerfile` | `golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e` |
+| `images/dev-python/Dockerfile` | `python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2` |
 | `images/dev-rust/Dockerfile` | `rust:1.88-trixie@sha256:f2a17efbe58b00470be6e73dbea79705a789ee20ee8de2dcdaf73c0c6091f1db` |
-| `images/dev-node/Dockerfile` | `node:26-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255` |
-| `images/dev-cpp/Dockerfile` | `debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0` |
-| `images/dev-java/Dockerfile` | `eclipse-temurin:21-jdk-noble@sha256:43151467884a80872f6b3683c08969a8d07188ce3d0c357da52bb7e931c350c1`. `COPY --from`은 `maven:3.9.16-eclipse-temurin-21-noble@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320` |
-| `images/dev-csharp/Dockerfile` | `mcr.microsoft.com/dotnet/sdk:10.0@sha256:aff8e56307cc2389d1b07d60a2d9512402361d445be6e24630e1edf89ae50bcd` |
+| `images/dev-node/Dockerfile` | `node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be` |
+| `images/dev-cpp/Dockerfile` | `debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979` |
+| `images/dev-java/Dockerfile` | `eclipse-temurin:21-jdk-noble@sha256:94b1944cddd1829ecf6adec6f7b0dd9eb8727320d91309cf053ee9429baf5630`. `COPY --from`은 `maven:3.9.16-eclipse-temurin-21-noble@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320` |
+| `images/dev-csharp/Dockerfile` | `mcr.microsoft.com/dotnet/sdk:10.0@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60` |
+| `images/dev-target/Dockerfile` | `images/dev-cpp/Dockerfile`과 같은 `debian:trixie-slim`(그 위에 대상의 환경 이미지) |
 
 ## 이미지를 받는 쪽
 
