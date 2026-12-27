@@ -1290,6 +1290,11 @@ test('the container waits longer for an answer than the host takes to give one',
   const wiring = source('extension.ts');
   const longWaits = [...wiring.matchAll(/UI_GIT(?:_HISTORY)?\.(\w+), args\), GIT_WRITE_TIMEOUT_MS\)/g)].map((m) => m[1]).sort();
   expect(longWaits).toEqual(['commit', 'markResolved', 'stage', 'unstage']);
+  const defaultWaits = [...wiring.matchAll(/hostCall\(\(\) => vscode\.commands\.executeCommand<\w+>\(UI_GIT(?:_HISTORY)?\.(\w+)(?:, args)?\)\)/g)].map((m) => m[1]);
+  expect([...new Set(defaultWaits)].sort()).toEqual(['changes', 'compare', 'log', 'readObjects', 'refs']);
+  // No call of a command goes by with a third kind of wait.
+  expect(longWaits.length + defaultWaits.length).toBe([...wiring.matchAll(/hostCall\(\(\) =>/g)].length);
+  expect(source('git-model.ts')).toContain('timeoutMs: number = GIT_HOST_TIMEOUT_MS,');
 });
 
 test('every git call of a command gets the deadline of its arrival, the wait for the slot included', async () => {
