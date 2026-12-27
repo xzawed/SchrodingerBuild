@@ -23,6 +23,19 @@ export function endWatchShortfalls(entries) {
   return out;
 }
 
+/**
+ * What `secretScan` steps could not read (a file another process holds open): `<index>:<target label> <count>` for each
+ * target that has any. The step does not fail on them, so the run has to show them. Undefined without such a step.
+ *
+ * @param {Array<Record<string, unknown>>} entries
+ * @returns {string[] | undefined}
+ */
+export function unreadableFiles(entries) {
+  const scans = entries.filter((e) => e.type === 'step' && e.step === 'secretScan' && Array.isArray(e.targets));
+  if (scans.length === 0) return undefined;
+  return scans.flatMap((e) => e.targets.filter((t) => t.unreadable > 0).map((t) => `${e.index}:${t.label} ${t.unreadable}`));
+}
+
 /** Two samples further apart than this leave a hole in which a channel could have come and gone. */
 const MAX_GAP_MS = 2_000;
 

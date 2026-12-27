@@ -1,7 +1,7 @@
 // node --test scripts/e2e/m3b-log.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentHostVerdict, endWatchShortfalls } from './m3b-log.mjs';
+import { agentHostVerdict, endWatchShortfalls, unreadableFiles } from './m3b-log.mjs';
 
 const watch = (index, extra = {}) => ({ type: 'step', step: 'historyEndWatch', index, ok: true, open: 2, expectOpen: 2, ...extra });
 const event = (changed) => ({ type: 'historyEndWatch', changed, open: 2 });
@@ -26,6 +26,19 @@ test('a failed, resumed or unbounded end watch is left to the step itself', () =
   assert.deepEqual(endWatchShortfalls([watch(3, { ok: false })]), []);
   assert.deepEqual(endWatchShortfalls([watch(3, { phase: 'resumed' })]), []);
   assert.deepEqual(endWatchShortfalls([watch(3, { expectOpen: undefined })]), []);
+});
+
+test('files a scan could not read are listed by target, whatever the step said', () => {
+  const scan = (index, targets, extra = {}) => ({ type: 'step', step: 'secretScan', index, ok: true, targets, ...extra });
+  const entries = [
+    scan(4, [{ label: 'temp', files: 10, unreadable: 3 }, { label: 'clone', files: 5, unreadable: 0 }, { label: 'volume', bytes: 9 }]),
+    other(5),
+    scan(6, [{ label: 'temp', files: 9, unreadable: 1 }], { ok: false }),
+  ];
+  assert.deepEqual(unreadableFiles(entries), ['4:temp 3', '6:temp 1']);
+  // No scan is not "none unreadable".
+  assert.deepEqual(unreadableFiles([scan(4, [{ label: 'clone', unreadable: 0 }])]), []);
+  assert.equal(unreadableFiles([other(5)]), undefined);
 });
 
 // Agent host block design 7 (V1-V6): one line per sample, "sample <ms> <agent hosts> <channel folders> <extension hosts>",

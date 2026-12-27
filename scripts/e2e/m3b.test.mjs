@@ -112,6 +112,22 @@ test('bare, clone-from and worktree make the M4 clones, and cleanup removes ever
   }
 });
 
+test('cleanup of a clone says when docker did not answer, and still removes the folder', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'sbuild-m3b-test-'));
+  const clone = join(temp, 'sbuild-e2e', 'm3b', 'clones', 'a');
+  try {
+    mkdirSync(clone, { recursive: true });
+    // No program is found on this path: neither git nor docker.
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'path')), ...tempEnv(temp), PATH: temp };
+    const r = spawnSync(process.execPath, [DRIVER, 'cleanup', '--clone-name', 'a'], { encoding: 'utf8', timeout: 60_000, env });
+    assert.match(r.stdout, /clone a: docker did not answer/);
+    assert.equal(existsSync(clone), false);
+    assert.equal(r.status, 1);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('clone-from and worktree refuse names and sources that are not there, and make nothing', () => {
   const temp = mkdtempSync(join(tmpdir(), 'sbuild-m4-test-'));
   const env = tempEnv(temp);

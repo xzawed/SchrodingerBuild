@@ -14,14 +14,14 @@
 //   node scripts/e2e/m3b.mjs bare --name <name>                  M4: a bare repository, and the M4 seed on first use
 //   node scripts/e2e/m3b.mjs clone-from --name <name> --from <bare name>   M4: a clone whose origin is that bare repository
 //   node scripts/e2e/m3b.mjs worktree --clone-name <name> --name <name>    M4: a git worktree of an M4 clone
-//   node scripts/e2e/m3b.mjs cleanup [--profile <name>] [--clone-name <name>]   also every M4 worktree, clone, bare repository, marker and seed
+//   node scripts/e2e/m3b.mjs cleanup [--profile <name>] [--clone-name <name>]   with the clone, its container; also every M4 worktree, clone, bare repository, marker and seed
 //
 // node:sqlite (Cursor's glass switch, `prepare`) needs --experimental-sqlite before Node 22.13: the driver starts
 // itself again with the flag. Output is counts, booleans, times and digests. Window titles are not printed: a
 // container window's title carries the open file's plaintext name.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -30,7 +30,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { LANGUAGES } from '../lib/languages.mjs';
-import { agentHostVerdict, endWatchShortfalls } from './m3b-log.mjs';
+import { removeCloneContainers } from './m3b-containers.mjs';
+import { agentHostVerdict, endWatchShortfalls, unreadableFiles } from './m3b-log.mjs';
 import { processRoots } from './m3b-procs.mjs';
 import { profileSettings } from './m3b-profile.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
@@ -350,6 +351,8 @@ function summarize(entries) {
   const done = entries.find((e) => e.type === 'queueDone');
   say(`steps ${steps.length}, failed ${failed.length}${failed.length > 0 ? ` (${failed.join(', ')})` : ''}`);
   say(`prompts: ${prompts.join(', ') || 'none'}`);
+  const unreadable = unreadableFiles(entries);
+  if (unreadable !== undefined) say(`files the scans could not read: ${unreadable.join(', ') || 'none'}`);
   if (done !== undefined) say(`queueDone ok=${done.ok} failedAt=${done.failedAt ?? '-'} window=${done.window}`);
   return { failed, prompts };
 }
@@ -725,9 +728,22 @@ async function cleanupProfile(o) {
   say(`profile ${p.name}: ${left} file(s) could not be removed`);
 }
 
+/** An editor that was killed leaves the session's container running until the container's own watch ends it. */
+async function cleanupContainers(name, dir) {
+  const { stdout } = await run('git', ['-C', dir, 'config', '--local', 'sbuild.cloneId'], { windowsHide: true }).catch(() => ({ stdout: '' }));
+  const id = stdout.trim().toLowerCase();
+  const docker = async (...args) => (await run('docker', args, { windowsHide: true, maxBuffer: 16 * 1024 * 1024 })).stdout;
+  // The temporary folder can have a short (8.3) name in one place and its long one in the other.
+  const dirs = existsSync(dir) ? [dir, realpathSync.native(dir)] : [dir];
+  const result = await removeCloneContainers(docker, { dirs, cloneId: UUID.test(id) ? id : undefined }).catch(() => undefined);
+  if (result === undefined) say(`clone ${name}: docker did not answer; a container of it may still be there`);
+  else say(`clone ${name}: removed ${result.removed} container(s) a session had left; ${result.left} could not be removed`);
+  if (result === undefined || result.left > 0) process.exitCode = 1;
+}
+
 /**
- * `--profile`: that profile (an editor of it is stopped first). `--clone-name`: a clone made by `clone`. Always: what
- * the M4 commands made. Without `--profile` no editor is looked for.
+ * `--profile`: that profile (an editor of it is stopped first). `--clone-name`: a clone made by `clone` or `clone-from`
+ * and the container of its session. Always: what the M4 commands made. Without `--profile` no editor is looked for.
  */
 async function cleanup(o) {
   if (o.profile !== undefined) await cleanupProfile(o);
@@ -735,6 +751,7 @@ async function cleanup(o) {
   if (typeof cloneName === 'string') {
     if (!NAME.test(cloneName)) fail('--clone-name: the name given to `clone`');
     const dir = join(WORK, 'clones', cloneName);
+    await cleanupContainers(cloneName, dir);
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => undefined);
     say(`clone ${cloneName}: ${await countFiles(dir)} file(s) could not be removed`);
   }
