@@ -6,7 +6,7 @@ import type { AppDeps } from '../../deps.js';
 import { EditSessionError, SessionEpochError, type EditSessionStatus } from '../../edit-sessions/edit-session-service.js';
 import { KeyDestroyedError, KeyNotFoundError, type ProjectKey } from '../../keys/key-service.js';
 import { ProjectAccessDeniedError } from '../../projects/project-service.js';
-import { requestMeta, validateEditSession } from '../auth-plugin.js';
+import { requestMeta, requireRecentLogin, validateEditSession } from '../auth-plugin.js';
 import { HttpError } from '../errors.js';
 import { keyParams, projectParams, rekeyCompleteBody, uuidParam } from './projects.js';
 
@@ -33,7 +33,7 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
   };
 
   // Keys are read before the session is checked again, so a disable or member removal that
-  // commits in between is seen by the second check: the same reasoning as fetchKey in projects.ts.
+  // commits in between is seen by the second check. The build token redeem does the same.
   async function releaseKeys(req: FastifyRequest, keys: Buffer[]): Promise<EditSessionStatus> {
     try {
       return await validateEditSession(req, editSessionService, audit);
@@ -52,11 +52,7 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
     const record = (action: string, result: AuditEntry['result'], detail: Record<string, unknown>) =>
       audit.record({ userId: user.userId, projectId: id, action, result, ...meta, detail });
 
-    const loginAgeSec = user.loginAt === undefined ? undefined : Math.floor(Date.now() / 1000) - user.loginAt;
-    if (loginAgeSec === undefined || loginAgeSec > config.editSessionLoginMaxAgeSec) {
-      await record('edit_session.issue', 'denied', { reason: 'reauth_required' });
-      throw new HttpError(401, 'REAUTH_REQUIRED');
-    }
+    await requireRecentLogin(user, config, (reason) => record('edit_session.issue', 'denied', { reason }));
 
     const { token, session } = await editSessionService
       .issue(user.userId, id, cloneId, user.sessionEpoch)

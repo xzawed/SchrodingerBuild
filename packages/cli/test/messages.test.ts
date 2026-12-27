@@ -1,3 +1,4 @@
+import { ApiError } from '@sbuild/edit-client';
 import { describe, expect, test } from 'vitest';
 import { MAX_FILES, MAX_MANIFEST_BYTES } from '../src/helper/payload.js';
 import { ImageError } from '../src/images.js';
@@ -32,6 +33,11 @@ describe('git and the login questions', () => {
 
   test('an input that ends says which answers were expected', () => {
     expect(describeError(new InputEnded())).toMatch(/입력이 끝나.*이메일, 비밀번호, OTP/);
+  });
+
+  test('a login that is too old for a build token says to run the command again', () => {
+    expect(describeError(new ApiError('issueBuildToken', 401, 'REAUTH_REQUIRED'))).toMatch(/로그인한 지 오래.*다시 실행/);
+    expect(describeError(new ApiError('login', 401, 'INVALID_CREDENTIALS'))).toBe('서버가 요청을 거부했습니다(INVALID_CREDENTIALS)');
   });
 });
 

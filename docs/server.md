@@ -11,7 +11,7 @@
 ```
 루트 키 (환경 변수 또는 파일, 32바이트)
   ├ 마스터 키 (DB에 루트 키로 래핑, 서버 밖으로 나가지 않음)
-  │    ├ 프로젝트 데이터 키 (DB에 마스터 키로 래핑, 멤버 API·편집 세션·빌드 토큰 교환으로만 평문 반환)
+  │    ├ 프로젝트 데이터 키 (DB에 마스터 키로 래핑, 편집 세션·빌드 토큰 교환으로만 평문 반환)
   │    │    └ 결과물 키 (데이터 키에서 HKDF로 파생, 저장하지 않음, 실행 토큰과 배포 자격 증명의 교환으로만 반환)
   │    └ 프로젝트 이름 키 (DB에 마스터 키로 래핑, 데이터 키를 돌려도 그대로, 편집 세션·빌드 토큰 교환으로만 평문 반환)
   ├ OTP 비밀·초대/재등록 중인 대기 OTP 비밀 (루트 키로 직접 봉인)
@@ -19,7 +19,7 @@
 ```
 
 - 루트 키는 `ROOT_KEY`와 `ROOT_KEY_FILE` 중 정확히 하나다. `ROOT_KEY_ID`(1–255바이트)는 필수이고, 이 키로 감싼 모든 값 옆에 저장된다. Compose는 `ROOT_KEY_FILE=/run/secrets/root_key`를 넣으므로 `.env`의 둘은 비워 둔다.
-- 액세스 토큰은 현재 루트 키에서 HKDF-SHA256(`access-token-v1`)으로 뽑은 키의 HS256 JWT다. `sub`는 사용자 id, `role`은 `admin` 또는 `developer`, `sep`은 발급 때 사용자의 세션 세대(`users.session_epoch`)다. 다만 요청마다 DB에서 사용자를 다시 읽어 권한은 DB의 `role`로 판단하고, 사용자가 없으면 `401 INVALID_TOKEN`, 비활성이면 `401 USER_DISABLED`, 세대가 DB와 다르면 `401 INVALID_TOKEN`이다. `sep`이 없는 토큰(이 클레임 전에 발급된 것)은 세대 0으로 본다. 루트 키를 바꾸면 이미 발급한 액세스 토큰은 즉시 무효다. 리프레시 토큰은 랜덤 32바이트(base64url)이고 DB에는 SHA-256만 있으므로, 루트 키 교체 후에도 유효 기간 안이면 `POST /auth/refresh`로 새 액세스 토큰을 받는다.
+- 액세스 토큰은 현재 루트 키에서 HKDF-SHA256(`access-token-v1`)으로 뽑은 키의 HS256 JWT다. `sub`는 사용자 id, `role`은 `admin` 또는 `developer`, `sep`은 발급 때 사용자의 세션 세대(`users.session_epoch`)다. 다만 요청마다 DB에서 사용자를 다시 읽어 권한은 DB의 `role`로 판단하고, 사용자가 없으면 `401 INVALID_TOKEN`, 비활성이면 `401 USER_DISABLED`, 세대가 DB와 다르면 `401 INVALID_TOKEN`이다. `sep`이 없거나 정수가 아닌 토큰도 `401 INVALID_TOKEN`이다. 루트 키를 바꾸면 이미 발급한 액세스 토큰은 즉시 무효다. 리프레시 토큰은 랜덤 32바이트(base64url)이고 DB에는 SHA-256만 있으므로, 루트 키 교체 후에도 유효 기간 안이면 `POST /auth/refresh`로 새 액세스 토큰을 받는다.
 - 리프레시 토큰의 만료는 로그인 때 DB 시각부터 `REFRESH_TOKEN_TTL_SEC`(기본 8시간)이다. 갱신은 그 시각을 늘리지 않고, 방금 쓴 토큰의 `expires_at`을 새 토큰에 복사한다.
 - 한 번 쓴 리프레시 토큰을 다시 내면 `401 REFRESH_REUSED`이고, 그 가족 전체가 폐기된다. 그 뒤에는 그 가족의 가장 최근 토큰도 `REFRESH_REUSED`다. 로그아웃이나 관리자 세션 폐기로 폐기된 토큰을 다시 내면 `401 INVALID_TOKEN`이다.
 - 세션 폐기(관리자 `sessions/revoke`, 초기화, 초대 재발급, 비활성화)는 그 사용자의 세션 세대를 올리고, 리프레시 토큰과 편집 세션을 모두 폐기한다. 감사 `detail`에는 `revoked`(아직 쓸 수 있던 리프레시 토큰 수)와 `editSessionsRevoked`가 남는다.
@@ -51,7 +51,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | 401 | `USER_DISABLED` | 비활성 계정의 액세스 토큰 사용 또는 리프레시 |
 | 401 | `ACCOUNT_LOCKED` | 잠긴 계정의 로그인 |
 | 401 | `BUILD_TOKEN_INVALID` / `BUILD_TOKEN_EXPIRED` / `BUILD_TOKEN_USED` | 빌드 토큰 교환 실패 |
-| 401 | `REAUTH_REQUIRED` | 편집 세션 발급에 쓴 액세스 토큰이 비밀번호+OTP 로그인 직후가 아님 |
+| 401 | `REAUTH_REQUIRED` | 편집 세션이나 빌드·실행 토큰의 발급에 쓴 액세스 토큰이 비밀번호+OTP 로그인 직후가 아님 |
 | 401 | `EDIT_SESSION_INVALID` / `EDIT_SESSION_USER_DISABLED` / `EDIT_SESSION_NOT_MEMBER` / `EDIT_SESSION_REVOKED` / `EDIT_SESSION_EXPIRED` | 편집 세션 토큰 검증 실패. 아래 편집 세션 참고 |
 | 401 | `DEPLOY_CREDENTIAL_INVALID` / `DEPLOY_CREDENTIAL_REVOKED` / `DEPLOY_CREDENTIAL_EXPIRED` | 배포 자격 증명 검증 실패. 아래 배포 자격 증명 참고 |
 | 403 | `FORBIDDEN` | 관리자가 아니거나, 프로젝트 멤버가 아님 |
@@ -61,7 +61,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | 413 / 415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | Fastify가 거부한 바디. 예: `application/xml` |
 | 429 | `RATE_LIMITED` | 아래 한도. 링크 페이지는 JSON 대신 HTML |
 
-한도는 IP마다 센다. 편집 세션과 배포 자격 증명 라우트에서는 모르는 토큰만 IP마다 세고, 나머지는 세션이나 자격 증명마다 센다. `TRUST_PROXY`가 틀리면 한 프록시 뒤의 전원이 한 버킷을 쓴다. 아래 라우트 외(관리자, 프로젝트, `/me`, `/healthz`)에는 요청 한도가 없다. 표의 마지막 줄은 요청이 아니라 감사 행의 한도다. 넘어도 응답은 그대로 403이고 행만 남지 않는다.
+한도는 IP마다 센다. 편집 세션과 배포 자격 증명 라우트에서는 모르는 토큰만 IP마다 세고, 나머지는 세션이나 자격 증명마다 센다. `TRUST_PROXY`가 틀리면 한 프록시 뒤의 전원이 한 버킷을 쓴다. 아래 라우트 외(관리자, 프로젝트, `/me`, `/healthz`)에는 요청 한도가 없다. 표의 마지막 줄은 요청이 아니라 감사 행의 한도다. 넘어도 응답은 그대로이고 행만 남지 않는다.
 
 | 라우트 | 분당 기본 한도 | 변수 | 버킷 |
 |---|---|---|---|
@@ -74,7 +74,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `/deploy-credentials/current...` (유효한 자격 증명) | 60 | `DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN` | 라우트별, 자격 증명마다. 검증한 뒤 센다 |
 | `/deploy-credentials/current...` (모르는 비밀·헤더 없음) | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 두 라우트가 하나, IP마다. 감사 기록 전에 센다 |
 | `/deploy-credentials/current...` (폐기·만료된 자격 증명) | 60 | `DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN` | 두 라우트가 하나, 자격 증명마다. 감사 기록 전에 센다 |
-| 감사 행 `admin.denied`와, 멤버가 아니어서 거부된 `project.read`, `key.fetch`, `build_token.issue`, `rekey.complete` | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 이름별, 사용자마다 |
+| 감사 행 `admin.denied`, 거부된 `build_token.issue`, 멤버가 아니어서 거부된 `project.read`와 `rekey.complete` | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 이름별, 사용자마다 |
 
 경로의 UUID는 소문자로 바꾼 뒤 비교한다. 추가 필드를 거부하는 본문은 엄격하게(`z.strictObject`나 `.strict()`) 선언된 것이다. `POST /admin/users`, 편집 세션 발급 `POST /projects/:id/edit-sessions`(바디 `{ "cloneId" }`), 빌드 토큰 발급 `POST /projects/:id/build-tokens`, 데이터 키 파기 `POST /admin/projects/:id/keys/:version/destroy`(바디 `{ "force" }`), 배포 자격 증명 만들기 `POST /admin/projects/:id/deploy-credentials`가 그렇다. `POST /admin/users`에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
 
@@ -120,14 +120,14 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 
 ## 프로젝트와 데이터 키
 
-멤버가 아니면 `403 FORBIDDEN`이고 `result=denied`(`reason: not_member`)인 감사 행이 남는다. `action`은 키 라우트면 `key.fetch`, 빌드 토큰 발급이면 `build_token.issue`, 재암호화 완료면 `rekey.complete`, 프로젝트 조회면 `project.read`다. 이 행은 사용자마다 이름별로 1분에 `TOKEN_RATE_LIMIT_PER_MIN`개까지다(위 "공통 HTTP"의 표). 멤버의 프로젝트 조회는 기록하지 않는다. 이미 비활성인 계정의 액세스 토큰은 라우트에 들어가기 전에 `requireUser`가 `authenticate`에서 `401 USER_DISABLED`로 거부한다. 그때는 `key.fetch` 감사가 없다.
+액세스 토큰만으로 데이터 키를 주는 라우트는 없다. 데이터 키는 편집 세션(아래)과 빌드 토큰의 교환으로만 나간다. 둘의 발급은 비밀번호+OTP로 로그인한 지 `EDIT_SESSION_LOGIN_MAX_AGE_SEC`(기본 300초) 안의 액세스 토큰만 받는다. 넘었거나 `/auth/refresh`로 받은 토큰이면 `401 REAUTH_REQUIRED`이고 `reason: reauth_required`로 남는다. 이 검사가 멤버 검사보다 먼저다. 용도가 `run`인 토큰도 같다.
+
+멤버가 아니면 `403 FORBIDDEN`이고 `result=denied`(`reason: not_member`)인 감사 행이 남는다. `action`은 빌드 토큰 발급이면 `build_token.issue`, 재암호화 완료면 `rekey.complete`, 프로젝트 조회면 `project.read`다. 빌드 토큰 발급의 거부에는 `purpose`도 남는다. 이 행과 위의 `reauth_required` 행은 사용자마다 이름별로 1분에 `TOKEN_RATE_LIMIT_PER_MIN`개까지다(위 "공통 HTTP"의 표). 멤버의 프로젝트 조회는 기록하지 않는다. 이미 비활성인 계정의 액세스 토큰은 라우트에 들어가기 전에 `requireUser`가 `authenticate`에서 `401 USER_DISABLED`로 거부한다. 그때는 이 감사 행이 없다.
 
 | 메서드 | 경로 | 성공 |
 |---|---|---|
 | `GET` | `/projects` | 내 프로젝트 배열(이름순). `{ id, name, rekeyRequired, activeVersion }` |
 | `GET` | `/projects/:id` | 같은 객체 하나. 멤버가 아니거나 프로젝트가 없으면 403 (없는 id와 비멤버를 구분하지 않음) |
-| `GET` | `/projects/:id/keys/active` | `{ version, key }` — `key`는 32바이트의 base64 |
-| `GET` | `/projects/:id/keys/:version` | `{ version, key, status }` — `status`는 `active` 또는 `readonly`. 파기된 버전은 410, 없는 버전은 404 |
 | `POST` | `/projects/:id/build-tokens` | 바디는 없거나, `{}`, 또는 `{ "purpose": "build" \| "run" }`이다(다른 필드는 거부). 없거나 `{}`면 `build`다. `201 { token, expiresAt }`. 토큰은 1회용이고, 기본 수명은 `BUILD_TOKEN_TTL_SEC` 300초다. 감사 상세는 `{ purpose }`다 |
 | `POST` | `/projects/:id/rekey-complete` | 바디 `{ "version": <active 버전> }`, 성공 `204`. 편집 세션이 살아 있는 재암호화 점유를 가지고 있으면 `409 REKEY_IN_PROGRESS` |
 | `POST` | `/build-tokens/redeem` | 인증 헤더 없음. 바디 `{ "token" }`(1–256자). 응답은 토큰의 용도에 따라 다르다. 빌드 토큰은 `{ projectId, purpose: "build", nameKey, keys: [{ version, key, status }] }`, 실행 토큰은 `{ projectId, purpose: "run", artifactKeys: [{ version, key, status }] }`다. `nameKey`와 `key`는 32바이트의 base64다. `active`와 `readonly`만 포함하고 파기된 버전은 빠진다. 감사 상세는 빌드면 `{ purpose, versions, nameKey: true }`, 실행이면 `{ purpose, versions }`이고, 키 바이트는 넣지 않는다 |
@@ -145,7 +145,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `POST` | `/projects/:id/edit-sessions` | 액세스 토큰. 바디 `{ "cloneId": <uuid> }`(추가 필드 거부). `201 { token, expiresAt, expiresInSec, dek: { version, key }, nameKey }` |
 | `POST` | `/edit-sessions/current/heartbeat` | `{ status: "active", expiresAt, expiresInSec, activeVersion, rekeyRequired }` |
 | `GET` | `/edit-sessions/current/keys` | `{ dek: { version, key }, nameKey }` — `dek`는 현재 `active` 버전 |
-| `GET` | `/edit-sessions/current/keys/:version` | `{ version, key, status }`. 파기된 버전은 410, 없는 버전은 404 |
+| `GET` | `/edit-sessions/current/keys/:version` | `{ version, key, status }` — `status`는 `active` 또는 `readonly`. 파기된 버전은 410, 없는 버전은 404 |
 | `POST` | `/edit-sessions/current/rekey-lease` | 바디 없음. 재암호화 점유를 얻거나 갱신한다. `{ expiresAt, expiresInSec, activeVersion }`. 다른 세션이 살아 있는 점유를 가지면 `409 REKEY_IN_PROGRESS` |
 | `DELETE` | `/edit-sessions/current/rekey-lease` | `204`. 이 세션의 점유만 푼다. 점유가 없거나 남의 것이어도 `204` |
 | `POST` | `/edit-sessions/current/rekey-complete` | 바디 `{ "version" }`, 성공 `204`이고 점유가 풀린다. 이 세션의 살아 있는 점유가 없으면 `409 REKEY_LEASE_REQUIRED`. 그 밖의 오류는 `/projects/:id/rekey-complete`와 같다 |
@@ -226,7 +226,7 @@ curl -sS http://127.0.0.1:8080/projects \
 관리자가 아닌 사용자가 `/admin/...`을 부르면 `403 FORBIDDEN`이고 감사 `admin.denied`(`{ method, route }`)가 남는다. `route`는 `/admin/users/:id/disable`처럼 등록한 경로의 모양이고, 요청한 URL이나 id는 적지 않는다. 다음은 감사에 남지 않는다.
 
 - 액세스 토큰이 없거나 틀리거나 만료됐거나, 계정이 비활성이라서 난 401. 누구인지 모르거나 이미 끊은 사용자의 요청이고, 토큰 없이도 얼마든지 만들 수 있다. 편집 세션과 배포 자격 증명의 401은 위 표의 한도 안에서 남긴다.
-- 429와, 감사 행의 한도(위 "공통 HTTP"의 표)를 넘은 403.
+- 429와, 감사 행의 한도(위 "공통 HTTP"의 표)를 넘은 거부.
 - 관리자 요청의 입력이 맞지 않아서 난 400·404·409. 키 파기의 두 409(위)만 남긴다.
 
 초대·초기화 URL을 다루는 규칙(두 번째 확인 수단, Slack에 URL만 공유)은 운영 문서를 따른다.

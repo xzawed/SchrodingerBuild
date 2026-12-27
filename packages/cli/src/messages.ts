@@ -167,6 +167,8 @@ export function describeError(err: unknown): string {
   if (err instanceof TypeError && /^invalid [a-z ]+$/.test(err.message)) return '컨테이너 인자가 규칙에 맞지 않습니다';
   if (err instanceof InvalidServerUrlError) return '서버 주소가 올바르지 않습니다';
   if (err instanceof NetworkError) return '서버에 연결하지 못했습니다';
+  // A server whose EDIT_SESSION_LOGIN_MAX_AGE_SEC is very short, or a PC that slept right after the login.
+  if (err instanceof ApiError && err.code === 'REAUTH_REQUIRED') return '로그인한 지 오래되어 서버가 키를 주지 않았습니다. 명령을 다시 실행해 새로 로그인하세요';
   if (err instanceof ApiError) return `서버가 요청을 거부했습니다(${err.code})`;
   return `예상하지 못한 오류입니다(${err instanceof Error ? err.name : typeof err})`;
 }
