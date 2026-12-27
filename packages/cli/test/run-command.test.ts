@@ -1,16 +1,17 @@
 import { randomBytes } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PassThrough } from 'node:stream';
 import { BundleSealer, deriveArtifactKey } from '@sbuild/crypto';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { EXIT } from '../src/build-command.js';
 import { InputReader } from '../src/helper/frame.js';
-import { runCommand } from '../src/run-command.js';
+import { MAX_MANIFEST_BYTES } from '../src/helper/payload.js';
+import { runCommand, runVolumeBytes } from '../src/run-command.js';
 import {
   BUNDLE_RUN, RUN_DOCKERFILE, SECCOMP_PROFILE, SERVER, countingPrompter, errAtFirstQuestion, everyKey, everyText, harness, interruptAtSweep, makeBundle, makeClone,
 } from './command-fixtures.js';
-import { IMAGE_ID, OTHER_PROJECT, OUTPUT_NAME, PROJECT, listFiles, newKeys, until, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
+import { IMAGE_ID, OTHER_PROJECT, OUTPUT_NAME, PROJECT, listFiles, newKeys, until, useTempDirs, win32, writeFiles, type Keys } from './helper-fixtures.js';
 import { findSecrets } from './secret-search.js';
 
 // Counts every BundleOpener, so a test can tell that the CLI never opened the bundle body itself.
@@ -24,6 +25,15 @@ vi.mock('@sbuild/crypto', async (importOriginal) => {
     }
   }
   return { ...actual, BundleOpener: CountingOpener };
+});
+
+// A file this account may not open: root, whom the Linux test container runs as, opens any.
+const denied = vi.hoisted(() => ({ path: undefined as string | undefined }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const open: typeof actual.open = (path, ...rest) =>
+    path === denied.path ? Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })) : actual.open(path, ...rest);
+  return { ...actual, open };
 });
 
 const tempDir = useTempDirs();
@@ -75,7 +85,21 @@ const ROTATED = '이 봉인 파일의 키 판은 교체된 옛 판입니다.';
 const FORCED = '감시와 도우미가 표준입력이 닫힌 것을 보고';
 
 afterEach(() => {
+  denied.path = undefined;
   delete process.env.SBUILD_SERVER;
+});
+
+/** What tmpfs charges for these files: whole pages. */
+const pagesOf = (files: number, size: number) => files * Math.ceil(size / 4096) * 4096;
+
+test('the run volume holds every bundle that its list can name, small files included', () => {
+  const entry = (size: number) => JSON.stringify({ path: 'a', mode: 0o644, size }).length + 1;
+  for (const size of [1, 100, 1_500, 4_096, 4_200, 100_000]) {
+    const most = Math.floor(MAX_MANIFEST_BYTES / entry(size));
+    for (const files of [1, 16_500, 20_000, most]) {
+      expect(runVolumeBytes(files * size), `${files} files of ${size} bytes`).toBeGreaterThanOrEqual(pagesOf(files, size));
+    }
+  }
 });
 
 describe('sbuild run', () => {
@@ -607,6 +631,35 @@ describe('sbuild run', () => {
 
     const args = h.docker.spawnArgs.get('app')!;
     expect(args.filter((a, i) => args[i - 1] === '--tmpfs' && a.startsWith('/var/lib/data:'))).toHaveLength(1);
+  });
+
+  test('a bundle that is a link, not a file, missing or not open to this account exits 2 before login, each with its reason', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const bundle = await bundleFor(keys);
+    const dir = await tempDir();
+    // A file link needs a privilege on Windows; a junction is a link too.
+    await symlink(win32 ? join(bundle, '..') : bundle, join(dir, 'link.sbx'), win32 ? 'junction' : 'file');
+    await mkdir(join(dir, 'folder.sbx'));
+    denied.path = bundle;
+    const kind = '봉인 파일이 일반 파일이 아닙니다';
+
+    for (const [path, reason] of [
+      [join(dir, 'link.sbx'), kind],
+      [join(dir, 'folder.sbx'), kind],
+      [join(dir, 'none.sbx'), '봉인 파일이 없습니다'],
+      [bundle, '읽기 권한'],
+    ] as const) {
+      const h = await harness(keys, tempDir);
+      const { prompter, asked } = countingPrompter();
+      h.deps.prompter = prompter;
+
+      expect(await runCommand(runParams(path, root), h.deps), path).toBe(EXIT.USAGE);
+
+      expect(asked(), path).toBe(0);
+      expect(h.server.calls, path).toEqual([]);
+      expect(h.docker.calls, path).toEqual([]);
+      expect(h.err(), path).toContain(reason);
+    }
   });
 
   test('a file that is not a bundle is refused before login', async () => {

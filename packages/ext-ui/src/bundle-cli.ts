@@ -10,6 +10,25 @@ export const LANGUAGE_CLI_TIMEOUT_MS = 90_000;
 export const LANGUAGE_VSIX_COPY_TIMEOUT_MS = 120_000;
 
 /**
+ * docker exec's timeout for the install of the workspace extension's own VSIX, a local file. The setup refreshes the
+ * container's alive file meanwhile, so this limit, and `timeout` inside the container 5 s earlier, ends an install that
+ * hangs: well below ALIVE_TIMEOUT_SEC (container.ts).
+ */
+export const WORKSPACE_CLI_TIMEOUT_MS = 120_000;
+/** The same for copying that VSIX (under 1 MB) into the container. */
+export const WORKSPACE_COPY_TIMEOUT_MS = 60_000;
+
+/** Reads the VSIX from stdin into `vsix`, a fixed path in the container; `timeout` as in `CliStep.copyScript`. */
+export function workspaceCopyScript(vsix: string): string {
+  return `timeout ${WORKSPACE_COPY_TIMEOUT_MS / 1000 - 5} cat > ${vsix}`;
+}
+
+/** The server CLI command that installs the workspace extension from `vsix`, a file in the container. */
+export function workspaceCliArgs(serverDir: string, vsix: string): string[] {
+  return ['timeout', String(WORKSPACE_CLI_TIMEOUT_MS / 1000 - 5), `${serverDir}/bin/code-server`, '--install-extension', vsix, '--force'];
+}
+
+/**
  * `copyScript` reads the VSIX from stdin into `copyTo`. docker exec's timeout only stops the client, so `timeout`
  * also stops `cat` in the container, before that limit: a copy still writing could otherwise outlive the `rm -f`.
  */
