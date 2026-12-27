@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { HEADER_LENGTH, TAG_LENGTH, isEncrypted, parseHeader } from '@sbuild/crypto';
 import { isBuiltinDevImage } from '@sbuild/ext-protocol';
+import { programPath, workFolders } from '@sbuild/host-tools';
 import type { DevImage } from './container.js';
 import { scrubbedGitEnv } from './host-git.js';
 
@@ -31,8 +32,16 @@ export function isCloneId(value: string): boolean {
   return LOWERCASE_UUID.test(value);
 }
 
+/** The git of PATH, never one from the clone. Without one, the error code Node gives for a missing program. */
+function gitProgram(root: string): string {
+  const file = programPath('git', { avoid: workFolders(root) });
+  if (file === undefined) throw Object.assign(new Error('git was not found'), { code: 'ENOENT' });
+  return file;
+}
+
+/** With `scrubbedGitEnv`: `GIT_DIR` would move `config --local` to another repository, and `GIT_CONFIG` makes git refuse it. */
 async function git(root: string, args: string[]): Promise<string> {
-  const { stdout } = await run('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true });
+  const { stdout } = await run(gitProgram(root), ['-C', root, ...args], { env: scrubbedGitEnv(), encoding: 'utf8', windowsHide: true });
   return stdout;
 }
 
@@ -197,7 +206,7 @@ export async function commitsBehindUpstream(root: string, opts: BehindOptions): 
   try {
     await mkdir(opts.cwd, { recursive: true });
     const { stdout } = await run(
-      'git',
+      gitProgram(root),
       ['-C', resolve(root), '-c', 'core.fsmonitor=false', 'rev-list', '--count', 'HEAD..@{upstream}', '--'],
       { cwd: opts.cwd, env: scrubbedGitEnv(opts.env), encoding: 'utf8', windowsHide: true },
     );

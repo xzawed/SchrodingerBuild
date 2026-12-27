@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { basename, join, relative, sep } from 'node:path';
+import { programPath } from '@sbuild/host-tools';
 import { withoutGitPointers } from './host-git.js';
 
 export type NeedleCategory =
@@ -357,12 +358,19 @@ export async function scanPath(root: string, needles: readonly Needle[], opts?: 
   return result;
 }
 
+/** The program a harness command starts: git and docker by the path the product finds, anything else as written. */
+export function hostProgram(name: string): string | undefined {
+  return name === 'git' || name === 'docker' ? programPath(name) : name;
+}
+
 /** stdout and stderr of a command, each searched as its own stream. */
 export function scanCommand(
   argv: readonly string[],
   needles: readonly Needle[],
   opts: { cwd?: string; timeoutMs: number; env?: NodeJS.ProcessEnv },
 ): Promise<TargetResult> {
+  const file = hostProgram(argv[0] as string);
+  if (file === undefined) return Promise.resolve({ bytes: 0, hits: zeroHits(), error: 'SpawnFailed' });
   return new Promise((resolve) => {
     const out = new StreamScanner(needles);
     const err = new StreamScanner(needles);
@@ -378,7 +386,7 @@ export function scanCommand(
       addHits(hits, err.hits);
       resolve({ bytes: out.bytes + err.bytes, hits, ...extra });
     };
-    const child = spawn(argv[0], argv.slice(1), { cwd: opts.cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(opts.env === undefined ? {} : { env: opts.env }) });
+    const child = spawn(file, argv.slice(1), { cwd: opts.cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(opts.env === undefined ? {} : { env: opts.env }) });
     const timer = setTimeout(() => {
       child.kill();
       finish({ error: 'Timeout' });
