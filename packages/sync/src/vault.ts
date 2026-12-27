@@ -125,7 +125,7 @@ const isAtOrUnder = (path: string, dir: string) => path === dir || isUnder(path,
 /**
  * Encrypted copies of small ignored files under `config.root`. Runs inside engine jobs only.
  * Deletes and overwrites only records in its in-memory index: written or restored this session, or taken over and
- * found equal to their file. Others in the way of a save are renamed.
+ * found equal to their file. Any other in the way of a save is copied to another name first.
  */
 export class IgnoredVault {
   private readonly config: VaultConfig;
@@ -362,24 +362,35 @@ export class IgnoredVault {
       content,
     });
     const unseen = entry !== undefined && neverCompared(entry) && entry.hash !== hash;
-    if (unseen || this.damagedNames.has(fileName)) await this.setAside(fileName);
+    if (unseen || this.damagedNames.has(fileName)) {
+      await this.setAside(fileName);
+      // Set aside once, also if the write below fails and is tried again. Its hash still describes the record in place.
+      if (entry !== undefined) this.setEntry(rel, { ...entry, mtimeMs: 0 });
+    }
     await atomicWrite(fs, join(this.config.root, fileName), data, { flush: true });
     this.host.check();
     this.setEntry(rel, { fileName, size: st.size, mtimeMs: st.mtimeMs, hash, version });
   }
 
   /**
-   * Renames a record out of its path's way: a damaged one, which may still open with another key, or a taken-over one
-   * whose contents differ from its file. Never deleted.
+   * Copies a record to another name in its folder before it is written over or deleted: a damaged one, which may still
+   * open with another key, or a taken-over one whose contents differ from its file. A copy, not a rename: until the new
+   * record is in place, a crash must leave the old one under the name a restore reads.
    */
   private async setAside(fileName: string): Promise<void> {
     const recordAbs = join(this.config.root, fileName);
+    let data: Buffer | undefined;
     try {
-      await this.host.fs.rename(recordAbs, `${recordAbs}${SET_ASIDE_SUFFIX}${randomBytes(8).toString('hex')}`);
+      data = await this.host.fs.readFile(recordAbs);
     } catch (err) {
       if (errorCode(err) !== 'ENOENT') throw err;
     }
     this.host.check();
+    if (data !== undefined) {
+      const aside = `${recordAbs}${SET_ASIDE_SUFFIX}${randomBytes(8).toString('hex')}`;
+      await atomicWrite(this.host.fs, aside, data, { flush: true });
+      this.host.check();
+    }
     this.damagedNames.delete(fileName);
   }
 
@@ -431,14 +442,14 @@ export class IgnoredVault {
     if (entry === undefined) return;
     if (neverCompared(entry)) {
       await this.setAside(entry.fileName);
-    } else {
-      try {
-        await this.host.fs.unlink(join(this.config.root, entry.fileName));
-      } catch (err) {
-        if (errorCode(err) !== 'ENOENT') throw err;
-      }
-      this.host.check();
+      this.setEntry(rel, { ...entry, mtimeMs: 0 });
     }
+    try {
+      await this.host.fs.unlink(join(this.config.root, entry.fileName));
+    } catch (err) {
+      if (errorCode(err) !== 'ENOENT') throw err;
+    }
+    this.host.check();
     this.index.delete(rel);
     this.totalBytes -= entry.size;
   }

@@ -850,6 +850,37 @@ test('a record that an earlier start could not open is not lost when a new file 
   expect(await readText(join(back.t.ws, '.env'))).toBe('TOKEN=the only copy\n');
 });
 
+// The workspace is gone with its container, so a start after a crash has only what the record's own name holds.
+test('the old record keeps its name until the new one is in its place', async () => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  await putPlain(t.ws, '.env', 'TOKEN=newer\n');
+  const ffs = faultyFs([{ method: 'rename', match: (p) => p === join(t.ignored, name), times: 100 }]);
+  const again = await vaulted({ t, keys, fs: ffs.fs });
+  await again.engine.fullRescan();
+  expect(await fsp.readFile(join(t.ignored, name))).toEqual(before);
+  // Set aside once, however often the write is tried again.
+  expect(await setAside(t)).toHaveLength(1);
+
+  // The file goes back to what the record holds: nothing to write, and the record is there.
+  await touch(again.engine, t, '.env', 'TOKEN=abc\n');
+  expect(await fsp.readFile(join(t.ignored, name))).toEqual(before);
+  await again.engine.dispose();
+  const next = await vaulted({ t: await tmpPairSharing(t), keys });
+  expect(next.restored).toEqual({ ...NOTHING, restored: 1 });
+});
+
+test('a damaged record keeps its name until the new one is in its place', async () => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  const damaged = Buffer.alloc(before.length);
+  await fsp.writeFile(join(t.ignored, name), damaged);
+  const fresh = await tmpPairSharing(t);
+  const ffs = faultyFs([{ method: 'rename', match: (p) => p === join(t.ignored, name), times: 100 }]);
+  const second = await vaulted({ t: fresh, keys, fs: ffs.fs });
+  await touch(second.engine, fresh, '.env', 'TOKEN=new\n');
+  expect(await fsp.readFile(join(t.ignored, name))).toEqual(damaged);
+  expect(await setAside(t)).toHaveLength(1);
+});
+
 test('a taken-over file that is gone before it was compared leaves its record set aside', async () => {
   const { t, keys, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
   await putPlain(t.ws, '.env', 'NEW=1\n');
