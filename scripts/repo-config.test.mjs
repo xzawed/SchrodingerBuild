@@ -33,3 +33,10 @@ test('the compose files publish ports on loopback only', () => {
     for (const port of ports) assert.match(String(port), /^127\.0\.0\.1:/, `${name}: ${port}`);
   }
 });
+
+// Vitest does not check types, so a test folder missing here is never type-checked.
+test("every package's typecheck covers its tests", () => {
+  const configs = spawnSync('git', ['ls-files', '-z', '--', 'packages/*/tsconfig.json'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\0').filter((path) => path !== '');
+  assert.ok(configs.length > 0);
+  for (const path of configs) assert.deepEqual(JSON.parse(readFileSync(resolve(ROOT, path), 'utf8')).include, ['src', 'test'], path);
+});
