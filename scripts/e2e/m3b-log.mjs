@@ -73,7 +73,7 @@ export function windowLine(entries) {
   if (of('seen').length === 0) parts.push('none seen');
   else if (minimized > 0) parts.push(`minimized ${minimized} time(s), ${Math.round(minimizedMs / 1000)} s in all${open.size > 0 ? `, ${open.size} still minimized at the end` : ''}`);
   // Not when the watch ended before the run: what came after is not known.
-  else if (!failed && !gone) parts.push('never seen minimized');
+  else if (!failed && !gone) parts.push(of('watched').length > 0 ? 'never seen minimized' : 'not minimized at any look, but the end was not looked at');
   if (sent.length > refused) parts.push(`sent behind ${sent.length - refused} time(s)`);
   if (refused > 0) parts.push(`could not be sent behind ${refused} time(s)`);
   if (gone) parts.push('no editor for 30 s, the watch ended');

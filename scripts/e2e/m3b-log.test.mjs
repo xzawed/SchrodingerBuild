@@ -38,7 +38,9 @@ test('the run says whether its window was minimized, and never by silence', () =
   const w = (event, extra = {}) => ({ type: 'editorWindow', event, window: 1, ...extra });
   const at = (sec) => ({ ts: new Date(Date.UTC(2026, 11, 27) + sec * 1_000).toISOString() });
   assert.equal(windowLine([other(3)]), 'window: not watched');
-  assert.equal(windowLine([w('watching'), w('seen'), other(3)]), 'window: never seen minimized');
+  assert.equal(windowLine([w('watching'), w('seen'), other(3), w('watched')]), 'window: never seen minimized');
+  // The watch did not say that it looked once more at the end: no "never".
+  assert.equal(windowLine([w('watching'), w('seen'), other(3)]), 'window: not minimized at any look, but the end was not looked at');
   // Nothing was looked at: that is not "never minimized".
   assert.equal(windowLine([w('watching'), other(3)]), 'window: none seen');
   assert.equal(windowLine([w('watching'), w('editorGone')]), 'window: none seen; no editor for 30 s, the watch ended');
@@ -54,7 +56,7 @@ test('the run says whether its window was minimized, and never by silence', () =
   assert.equal(windowLine([w('watching'), w('watchFailed')]), 'window: none seen; the watch ended early');
   assert.equal(windowLine([w('watching'), w('seen'), w('watchFailed')]), 'window: the watch ended early');
   assert.equal(windowLine([w('watching'), w('seen'), w('sentBehind', { ok: true }), w('editorGone')]), 'window: sent behind 1 time(s); no editor for 30 s, the watch ended');
-  assert.equal(windowLine([w('watching'), w('seen'), w('sentBehind', { ok: false })]), 'window: never seen minimized; could not be sent behind 1 time(s)');
+  assert.equal(windowLine([w('watching'), w('seen'), w('sentBehind', { ok: false }), w('watched')]), 'window: never seen minimized; could not be sent behind 1 time(s)');
   // Two windows: each one's own time.
   const two = [w('watching'), w('seen'), w('seen', { window: 2 }), w('minimized', at(0)), w('minimized', { window: 2, ...at(5) }), w('restored', { minimizedMs: 10_000, ...at(10) }), { ...other(3), ...at(20) }];
   assert.equal(windowLine(two), 'window: minimized 2 time(s), 25 s in all, 1 still minimized at the end');
