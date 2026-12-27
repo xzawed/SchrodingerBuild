@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
-import { appendFile, mkdir, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { describe, expect, test } from 'vitest';
-import { cloneHead, findClone, readEncryptedFile, RepoError } from '../src/repo.js';
-import { PROJECT, keyLookup, newKeys, useTempDirs, writeCipherTree } from './helper-fixtures.js';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { cloneHead, findClone, MAX_CLONE_FILE_BYTES, readEncryptedFile, RepoError } from '../src/repo.js';
+import { PROJECT, cipherPath, keyLookup, newKeys, useTempDirs, win32, writeCipherTree } from './helper-fixtures.js';
 
 const run = promisify(execFile);
 const tempDir = useTempDirs();
@@ -48,6 +48,18 @@ describe('findClone', () => {
 });
 
 describe('git environment', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  test('a folder outside any work tree is no clone, in whatever language git speaks', async () => {
+    const root = await newClone();
+    // Inside .git there is no work tree, wherever the temp folder lies.
+    await expect(findClone(join(root, '.git'))).rejects.toMatchObject({ code: 'NOT_A_CLONE' });
+    // git with its translations installed answers in this language, unless the CLI sets another.
+    vi.stubEnv('LC_ALL', 'C.UTF-8');
+    vi.stubEnv('LANGUAGE', 'ko');
+    await expect(findClone(join(root, '.git'))).rejects.toMatchObject({ code: 'NOT_A_CLONE' });
+  });
+
   test('GIT_DIR and GIT_WORK_TREE in the environment do not redirect the lookup', async () => {
     const mine = await newClone();
     const other = await newClone({ 'sbuild.server': 'https://elsewhere.test', 'sbuild.projectId': '7a6b5c4d-2222-4333-8444-555566667777' });
@@ -65,10 +77,12 @@ describe('git environment', () => {
   });
 
   test('a git failure is a fixed message without the path', async () => {
-    // A broken config already fails the toplevel lookup, with a fixed message.
+    // A broken config already fails the toplevel lookup: it is a clone, and git cannot read it.
     const broken = await newClone();
     await writeFile(join(broken, '.git', 'config'), '[core\nthis is not a config');
-    expect(await findClone(broken).catch((e: unknown) => e)).toMatchObject({ code: 'NOT_A_CLONE' });
+    const unread = await findClone(broken).catch((e: unknown) => e);
+    expect(unread).toMatchObject({ code: 'GIT_FAILED' });
+    expect((unread as Error).message).not.toMatch(/sbuild-helper-|\.git|config/);
     // A corrupt index fails git status after the clone was found: git's own message names the path.
     const root = await newClone();
     await writeFile(join(root, 'a.txt'), 'a');
@@ -242,5 +256,69 @@ describe('readEncryptedFile', () => {
     const err = await readEncryptedFile(root, keys.nameKey, 'schrodinger.yml', () => undefined).catch((e: unknown) => e);
     expect(err).toMatchObject({ code: 'FILE_UNREADABLE' });
     expect((err as Error).message).not.toContain('schrodinger');
+  });
+
+  test('follows no link on the way to the file, whatever it points to', async () => {
+    const root = await newClone();
+    const keys = newKeys([3]);
+    const read = (rel: string) => readEncryptedFile(root, keys.nameKey, rel, keyLookup(keys));
+    await writeCipherTree(root, keys, { 'schrodinger.yml': 'targets: {}\n', 'services/api/run.Dockerfile': 'FROM alpine\n' });
+    // Each points to the very bytes that decrypt.
+    const away = await tempDir();
+    const folder = cipherPath(root, keys, 'services');
+    await rename(folder, join(away, 'folder'));
+    await symlink(join(away, 'folder'), folder, win32 ? 'junction' : 'dir');
+    await expect(read('services/api/run.Dockerfile')).rejects.toMatchObject({ code: 'FILE_UNREADABLE' });
+
+    const file = cipherPath(root, keys, 'schrodinger.yml');
+    await rename(file, join(away, 'file'));
+    // A file link needs a privilege on Windows; a junction is a link too.
+    await symlink(join(away, win32 ? 'folder' : 'file'), file, win32 ? 'junction' : 'file');
+    await expect(read('schrodinger.yml')).rejects.toMatchObject({ code: 'FILE_UNREADABLE' });
+  });
+
+  test('takes only a regular file, and a file in place of a folder is a missing one', async () => {
+    const root = await newClone();
+    const keys = newKeys([3]);
+    const read = (rel: string) => readEncryptedFile(root, keys.nameKey, rel, keyLookup(keys));
+    await mkdir(cipherPath(root, keys, 'schrodinger.yml'));
+    await expect(read('schrodinger.yml')).rejects.toMatchObject({ code: 'FILE_UNREADABLE' });
+    await writeCipherTree(root, keys, { services: 'a file' });
+    await expect(read('services/api/run.Dockerfile')).rejects.toMatchObject({ code: 'FILE_MISSING' });
+  });
+
+  test.skipIf(win32)('does not wait on a FIFO', async () => {
+    const root = await newClone();
+    const keys = newKeys([3]);
+    const fifo = cipherPath(root, keys, 'schrodinger.yml');
+    await run('mkfifo', [fifo]);
+    let timer: NodeJS.Timeout | undefined;
+    const blocked = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        // A writer lets a read that waits go on, so the worker can end.
+        void writeFile(fifo, 'x');
+        reject(new Error('readEncryptedFile blocked on a FIFO'));
+      }, 3000);
+    });
+    try {
+      await expect(Promise.race([readEncryptedFile(root, keys.nameKey, 'schrodinger.yml', keyLookup(keys)), blocked])).rejects.toMatchObject({ code: 'FILE_UNREADABLE' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  test('reads a file up to the size limit and refuses a larger one', async () => {
+    const root = await newClone();
+    const keys = newKeys([3]);
+    const path = cipherPath(root, keys, 'schrodinger.yml');
+    await writeCipherTree(root, keys, { 'schrodinger.yml': Buffer.alloc(1000, 'a') });
+    const most = MAX_CLONE_FILE_BYTES - ((await stat(path)).size - 1000);
+
+    await writeCipherTree(root, keys, { 'schrodinger.yml': Buffer.alloc(most, 'a') });
+    expect((await stat(path)).size).toBe(MAX_CLONE_FILE_BYTES);
+    expect((await readEncryptedFile(root, keys.nameKey, 'schrodinger.yml', keyLookup(keys))).length).toBe(most);
+
+    await writeCipherTree(root, keys, { 'schrodinger.yml': Buffer.alloc(most + 1, 'a') });
+    await expect(readEncryptedFile(root, keys.nameKey, 'schrodinger.yml', keyLookup(keys))).rejects.toMatchObject({ code: 'FILE_UNREADABLE' });
   });
 });

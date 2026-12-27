@@ -1,11 +1,11 @@
-import { lstat as fsLstat, readdir, realpath, rename as fsRename, unlink } from 'node:fs/promises';
+import { lstat as fsLstat, mkdir, readdir, realpath, rename as fsRename, unlink } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { UsageError } from './args.js';
 import { removeTreeNoFollow } from './helper/remove.js';
 
-// The output folder on the host: `sbuild test`'s reports in it (M12 design 5.3 steps 1, 2, 11 and 12), and its start
-// sweep, which `sbuild build` uses too.
+// The output folder on the host, of `sbuild build` and `sbuild test`: where it may be and its start sweep, and the
+// reports a test leaves in it (M12 design 5.3 steps 1, 2, 11 and 12).
 
 /** A `.partial` younger than this may be another `sbuild` still writing; the start sweep leaves it. */
 export const PARTIAL_SWEEP_AGE_MS = 600_000;
@@ -60,9 +60,9 @@ async function realPathOf(path: string): Promise<string> {
 async function outsideClone(dir: string, cloneRoot: string): Promise<string> {
   // In the clone, the host watcher would see a file that is not ciphertext, and it could be committed.
   const refused = () => new UsageError('출력 폴더는 클론 밖이어야 합니다');
-  const real = await realPathOf(dir).catch((err: unknown) => {
+  const real = await realPathOf(dir).catch(() => {
     // A link loop, or a file where a folder should be. As written it may still be in the clone.
-    throw isInside(resolve(dir), resolve(cloneRoot)) ? refused() : err;
+    throw isInside(resolve(dir), resolve(cloneRoot)) ? refused() : new UsageError('출력 폴더의 경로를 따라갈 수 없습니다');
   });
   if (isInside(real, await realpath(cloneRoot))) throw refused();
   return real;
@@ -77,11 +77,18 @@ export async function resolveOutDir(p: { cwd: string; cloneRoot: string; out: st
   return outsideClone(resolve(p.cwd, p.out === '' ? `${p.cloneRoot}-sbuild-out` : p.out), p.cloneRoot);
 }
 
+/** Makes the folder `resolveOutDir` gave. One that cannot be made (a file is there, no permission) is the user's to fix (design 5.6: 2). */
+export async function makeOutDir(dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true }).catch(() => {
+    throw new UsageError('출력 폴더를 만들 수 없습니다');
+  });
+}
+
 /**
- * The same check again right before the helper binds the folder: login and the test can take long. A
- * folder that went away or became a file is the user's to fix, like the first check (design 5.6: 2).
+ * The same check again right before the helper binds the folder: the login can take long. A folder
+ * that went away or became a file is the user's to fix, like the first check (design 5.6: 2).
  */
-export async function recheckReportsDir(dir: string, cloneRoot: string): Promise<string> {
+export async function recheckOutDir(dir: string, cloneRoot: string): Promise<string> {
   const real = await outsideClone(dir, cloneRoot);
   const st = await fsLstat(real).catch(() => undefined);
   if (st === undefined || !st.isDirectory()) throw new UsageError('출력 폴더가 없거나 폴더가 아닙니다');

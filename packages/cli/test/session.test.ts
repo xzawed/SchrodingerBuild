@@ -1,7 +1,7 @@
 import { PassThrough, Writable } from 'node:stream';
 import { ServerClient, type EndReason, type MonitorClock } from '@sbuild/edit-client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { CLI_END_CLASSIFIER, CliSession, monitorSession, PromptCancelled, terminalPrompter, type Prompter } from '../src/session.js';
+import { CLI_END_CLASSIFIER, CliSession, InputEnded, monitorSession, PromptCancelled, terminalPrompter, type Prompter } from '../src/session.js';
 import { SESSION_CHECK_MS, UNREACHABLE_MS } from '../src/timing.js';
 
 const T0 = Date.parse('2026-11-28T12:00:00.000Z');
@@ -147,6 +147,17 @@ describe('CliSession', () => {
     expect(server.calls).toEqual(['POST /auth/login']);
     expect(server.bodies[0]).toEqual({ email: 'dev@test.local', password: 'pw', totp: '123456' });
     expect(session.accessToken).toBe('a1');
+  });
+
+  test('white space in the OTP answer is left out, and the password goes as it was typed', async () => {
+    const bodies: unknown[] = [];
+    for (const otp of ['123 456', ' 123456\t', '123\u00a0456']) {
+      const server = new FakeServer(new FakeClock());
+      const client = new ServerClient('https://sbuild.example.test', { fetch: server.fetch, client: 'cli' });
+      await CliSession.login(client, answers('dev@test.local ', ' p w ', otp), () => T0);
+      bodies.push(server.bodies[0]);
+    }
+    for (const body of bodies) expect(body).toEqual({ email: 'dev@test.local', password: ' p w ', totp: '123456' });
   });
 
   test('refreshes the access token before it expires', async () => {
@@ -366,7 +377,7 @@ describe('terminalPrompter', () => {
     expect(await piped.line('A: ')).toBe('one');
     piped.close();
     expect(pipe.destroyed).toBe(true);
-    await expect(piped.line('B: ')).rejects.toThrow('input ended');
+    await expect(piped.line('B: ')).rejects.toBeInstanceOf(InputEnded);
 
     const tty = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: () => undefined });
     tty.resume();
@@ -390,7 +401,7 @@ describe('terminalPrompter', () => {
     expect(shown).toContain('Email: ');
     expect(shown).toContain('Password: ');
     expect(shown).not.toContain('pass word');
-    await expect(prompter.line('More: ')).rejects.toThrow();
+    await expect(prompter.line('More: ')).rejects.toBeInstanceOf(InputEnded);
   });
 
   test('aborting a TTY question or secret puts the terminal back and an already-aborted one never takes it', async () => {
@@ -451,12 +462,16 @@ describe('terminalPrompter', () => {
     const outcome = await Promise.race([
       question.then(
         () => 'answered',
-        (err: Error) => err.message,
+        (err: Error) => err,
       ),
       new Promise((r) => setTimeout(() => r('still waiting'), 500)),
     ]);
-    expect(outcome).toBe('input ended');
+    expect(outcome).toBeInstanceOf(InputEnded);
     expect(input.setRawMode.mock.calls).toEqual([[true], [false]]);
+
+    const secret = prompter.secret('Password: ');
+    input.write('\u0004');
+    await expect(secret).rejects.toBeInstanceOf(InputEnded);
   });
 
   test('an abort fired by the prompt write itself (a closed pipe) still puts the terminal back and sends no login', async () => {

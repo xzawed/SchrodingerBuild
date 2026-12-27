@@ -65,7 +65,7 @@ describe('activateLate', () => {
     expect(activated).toEqual([]);
   });
 
-  it('checks a pattern shared by several extensions once and activates them in order', async () => {
+  it('checks a pattern shared by several extensions once and starts them in order', async () => {
     const { d, checked, activated } = deps(
       [
         { id: 'b.second', isActive: false, activationEvents: ['workspaceContains:package.json'] },
@@ -107,6 +107,26 @@ describe('activateLate', () => {
     });
     expect(await activateLate(d)).toEqual(['fails.first', 'then.second']);
     expect(attempted).toEqual(['fails.first', 'then.second']);
+  });
+
+  it('does not wait for an activation: one that never settles holds back none of the later ones', async () => {
+    const three: ExtensionView[] = [
+      { id: 'never.settles', isActive: false, activationEvents: ['workspaceContains:x'] },
+      { id: 'throws.at.once', isActive: false, activationEvents: ['workspaceContains:y'] },
+      { id: 'then.third', isActive: false, activationEvents: ['workspaceContains:z'] },
+    ];
+    const started: string[] = [];
+    const { d, checked } = deps(three, ['x', 'y', 'z'], {
+      activate: (id) => {
+        started.push(id);
+        if (id === 'throws.at.once') throw new Error('activation failed');
+        return id === 'never.settles' ? new Promise<void>(() => {}) : Promise.resolve();
+      },
+    });
+    const done = await Promise.race([activateLate(d), new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), 1_000))]);
+    expect(done).toEqual(['never.settles', 'throws.at.once', 'then.third']);
+    expect(started).toEqual(['never.settles', 'throws.at.once', 'then.third']);
+    expect(checked).toEqual(['x', 'y', 'z']);
   });
 
   it('stops when the session ends: no further checks or activations', async () => {

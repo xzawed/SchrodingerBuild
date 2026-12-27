@@ -1,6 +1,6 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { ALIVE_FILE, isImageRef, type BuiltinDevImage, type DevCacheName } from '@sbuild/ext-protocol';
-import { programPath, runQuiet, type QuietOptions } from '@sbuild/host-tools';
+import { endTree, programPath, runQuiet, type QuietOptions } from '@sbuild/host-tools';
 import { envImageTag } from '@sbuild/targets';
 import { isMountPath } from '@sbuild/targets/rules';
 import {
@@ -10,6 +10,8 @@ import {
   devCacheVolumeAfterCreate,
   devImageBuildArgs,
   devCacheVolumeVerdict,
+  imageBuildFailureLog,
+  imageBuildSteps,
   isImageId,
   parseImageFacts,
   parseLabels,
@@ -29,9 +31,9 @@ import {
   type ProbeResult,
 } from './target-image.js';
 
-// Every call is `execFile` (`runQuiet` in `dockerQuiet`) of the docker that `programPath` finds in PATH, with an argument
-// array, never a shell string. The only shell is `/bin/sh -c` inside the container, with a fixed script and the data
-// on stdin. Every `docker exec` carries FIXED_EXEC_ENV (M13 design 5.6).
+// Every call is `execFile` (`runQuiet` in `dockerQuiet`, `spawn` in `dockerWatched`) of the docker that `programPath`
+// finds in PATH, with an argument array, never a shell string. The only shell is `/bin/sh -c` inside the container, with
+// a fixed script and the data on stdin. Every `docker exec` carries FIXED_EXEC_ENV (M13 design 5.6).
 
 export interface DockerResult {
   /** Exit code; -1 when docker could not be started or was killed. */
@@ -42,7 +44,6 @@ export interface DockerResult {
 
 export interface DockerOptions {
   input?: Buffer | string;
-  onOutput?: (text: string) => void;
   timeoutMs?: number;
 }
 
@@ -62,11 +63,6 @@ export function docker(args: string[], opts: DockerOptions = {}): Promise<Docker
         resolve({ code, stdout, stderr });
       },
     );
-    if (opts.onOutput !== undefined) {
-      const forward = (chunk: unknown) => opts.onOutput!(String(chunk));
-      child.stdout?.on('data', forward);
-      child.stderr?.on('data', forward);
-    }
     child.stdin?.on('error', () => {});
     child.stdin?.end(opts.input);
   });
@@ -125,21 +121,68 @@ export async function containerMounts(name: string): Promise<string | undefined>
   return r.code === 0 ? r.stdout.trim() : undefined;
 }
 
-/** The output names the image, so it is dropped; only success counts. */
-export async function pullImage(ref: string): Promise<boolean> {
-  return (await docker(['pull', '--quiet', checkImageRef(ref)], { timeoutMs: 600_000 })).code === 0;
+/** The output names the image, so it is dropped; only success counts. `signal` ends the pull. */
+export async function pullImage(ref: string, signal: AbortSignal): Promise<'ok' | 'failed' | 'canceled'> {
+  const code = await dockerQuiet(['pull', '--quiet', checkImageRef(ref)], { timeoutMs: 600_000, signal });
+  if (signal.aborted) return 'canceled';
+  return code === 0 ? 'ok' : 'failed';
 }
 
-/** `docker build [proxy build args] -t <tag> -f <imagesDir>/dev-<lang>/Dockerfile <imagesDir>`. */
+/** The end of a build's error output, which holds the summary of its failure (`imageBuildFailureLog`). */
+const MAX_BUILD_STDERR = 1024 * 1024;
+
+/**
+ * A docker run without a time limit whose output is read while it runs. `signal` ends docker together with what it
+ * started, as in `dockerQuiet`: `execFile` gives its child no process group of its own, and docker's end alone leaves
+ * the buildx plugin and with it the build (M13 E12 measurement). The code is -1 then, and when docker could not start.
+ */
+function dockerWatched(args: string[], opts: { onOutput: (text: string) => void; signal: AbortSignal }): Promise<{ code: number; stderr: string }> {
+  const file = programPath('docker');
+  if (file === undefined || opts.signal.aborted) return Promise.resolve({ code: -1, stderr: '' });
+  return new Promise((resolve) => {
+    let stderr = '';
+    const child = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+    const done = (code: number) => {
+      opts.signal.removeEventListener('abort', stop);
+      resolve({ code, stderr });
+    };
+    const stop = () => {
+      endTree(child);
+      if (child.exitCode !== null || child.signalCode !== null) done(-1);
+    };
+    for (const output of [child.stdout, child.stderr]) {
+      output.setEncoding('utf8');
+      output.on('data', opts.onOutput);
+    }
+    child.stderr.on('data', (text: string) => {
+      stderr = (stderr + text).slice(-MAX_BUILD_STDERR);
+    });
+    child.on('error', () => done(-1));
+    child.on('close', (code) => done(code ?? -1));
+    // After a cancel docker's own end is enough: something it started may still hold its output open.
+    child.on('exit', () => {
+      if (opts.signal.aborted) done(-1);
+    });
+    opts.signal.addEventListener('abort', stop, { once: true });
+  });
+}
+
+/**
+ * `docker build [proxy build args] -t <tag> -f <imagesDir>/dev-<lang>/Dockerfile <imagesDir>`. Docker's output stays
+ * here: the caller gets the steps' numbers as they start and, for a failure, one line to log. A first build can take
+ * long on a slow line, so only `signal`, the user's cancel, ends it.
+ */
 export async function buildDevImage(
   tag: string,
   imagesDir: string,
   lang: DevImage,
-  onOutput: (text: string) => void,
+  onStep: (step: string) => void,
+  signal: AbortSignal,
   proxy?: string,
-): Promise<boolean> {
-  const r = await docker(devImageBuildArgs(tag, imagesDir, lang, proxy), { onOutput });
-  return r.code === 0;
+): Promise<{ ok: true } | { ok: false; log: string } | { ok: false; canceled: true }> {
+  const r = await dockerWatched(devImageBuildArgs(tag, imagesDir, lang, proxy), { onOutput: imageBuildSteps(onStep), signal });
+  if (signal.aborted) return { ok: false, canceled: true };
+  return r.code === 0 ? { ok: true } : { ok: false, log: imageBuildFailureLog(r) };
 }
 
 /**
@@ -184,8 +227,8 @@ export async function imageArchitecture(container: string): Promise<string | und
 }
 
 /** True when no container (running or not) has exactly this name; undefined when docker itself failed. */
-export async function containerGone(name: string): Promise<boolean | undefined> {
-  const r = await docker(['ps', '-a', '-q', '--filter', `name=^/${checkName(name)}$`], { timeoutMs: QUICK_TIMEOUT_MS });
+export async function containerGone(name: string, timeoutMs: number): Promise<boolean | undefined> {
+  const r = await docker(['ps', '-a', '-q', '--filter', `name=^/${checkName(name)}$`], { timeoutMs });
   if (r.code !== 0) return undefined;
   return r.stdout.trim() === '';
 }
@@ -253,6 +296,18 @@ export async function containerLiveness(name: string): Promise<Liveness | undefi
 
 export function runContainer(args: string[]): Promise<DockerResult> {
   return docker(args, { timeoutMs: 120_000 });
+}
+
+/**
+ * Removes the container that a failed `docker run` may have left, found by the label of that one start (`runArgs`). Its
+ * name may belong to another window that started the same clone meanwhile.
+ */
+export async function removeFailedStart(startId: string): Promise<'none' | 'removed' | 'failed'> {
+  const list = await docker(['ps', '-aq', '--filter', `label=io.sbuild.start=${startId}`], { timeoutMs: QUICK_TIMEOUT_MS });
+  if (list.code !== 0) return 'failed';
+  const ids = list.stdout.split(/\s+/).filter(Boolean);
+  if (ids.length === 0) return 'none';
+  return (await docker(['rm', '-f', ...ids], { timeoutMs: QUICK_TIMEOUT_MS })).code === 0 ? 'removed' : 'failed';
 }
 
 export async function removeContainer(name: string, timeoutMs = QUICK_TIMEOUT_MS): Promise<boolean> {

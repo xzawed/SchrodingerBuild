@@ -1,3 +1,4 @@
+import { noticeText } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import type { InputId, MessageId, PickFolderId, PickId } from './prompt-ids.js';
 
@@ -19,9 +20,9 @@ export interface Prompter {
 }
 
 function showMessage(severity: Severity, message: string, ...items: string[]): Thenable<string | undefined> {
-  if (severity === 'info') return vscode.window.showInformationMessage(message, ...items);
-  if (severity === 'warn') return vscode.window.showWarningMessage(message, ...items);
-  return vscode.window.showErrorMessage(message, ...items);
+  if (severity === 'info') return vscode.window.showInformationMessage(noticeText(message), ...items);
+  if (severity === 'warn') return vscode.window.showWarningMessage(noticeText(message), ...items);
+  return vscode.window.showErrorMessage(noticeText(message), ...items);
 }
 
 function showMessageWith(
@@ -30,9 +31,9 @@ function showMessageWith(
   options: vscode.MessageOptions,
   ...items: string[]
 ): Thenable<string | undefined> {
-  if (severity === 'info') return vscode.window.showInformationMessage(message, options, ...items);
-  if (severity === 'warn') return vscode.window.showWarningMessage(message, options, ...items);
-  return vscode.window.showErrorMessage(message, options, ...items);
+  if (severity === 'info') return vscode.window.showInformationMessage(noticeText(message), options, ...items);
+  if (severity === 'warn') return vscode.window.showWarningMessage(noticeText(message), options, ...items);
+  return vscode.window.showErrorMessage(noticeText(message), options, ...items);
 }
 
 /** The real editor UI. */
