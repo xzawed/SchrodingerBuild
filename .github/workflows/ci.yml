@@ -123,3 +123,5 @@ jobs:
       # One package at a time: parallel Vitest runs can collide on the shared node_modules/.vitest-cache on Windows.
       # Verbose, so that the log names each skipped test and why it was skipped.
       - run: corepack pnpm --workspace-concurrency=1 --no-bail --filter "./packages/*" --filter "!@sbuild/server" test --reporter=verbose
+      # The scripts too: the measuring harness starts PowerShell helpers, whose tests run only here.
+      - run: node scripts/run-node-tests.mjs

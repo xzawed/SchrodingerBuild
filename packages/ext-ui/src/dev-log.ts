@@ -10,8 +10,9 @@ const SAFE_STRING = /^[A-Za-z0-9._:+-]{0,80}$/;
 const TOKEN_LIKE = /^[A-Za-z0-9_-]{32,}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 // `?` is the scan's one-character mask, so a redacted location may contain it. A segment may mix safe
-// runs with `<category>` placeholders (`pre<canary>post.txt`). TOKEN_LIKE does not apply: a segment can be a long hash.
-const LOCATION_SEGMENT = /^(?:[A-Za-z0-9._ ()@+?-]+|<[a-zA-Z]+>)+$/;
+// runs with `<category>` placeholders (`pre<canary>post.txt`). One character at a time: a run inside the repeated group
+// could be split in exponentially many ways. TOKEN_LIKE does not apply: a segment can be a long hash.
+const LOCATION_SEGMENT = /^(?:[A-Za-z0-9._ ()@+?-]|<[a-zA-Z]+>)+$/;
 const MAX_LOCATION_PATH = 240;
 
 function isLocationPath(value: string): boolean {
@@ -22,7 +23,7 @@ function isLocationPath(value: string): boolean {
 }
 
 /** Keys whose string values must be SHA-256 hex digests. */
-const HASH_KEYS: ReadonlySet<string> = new Set(['sha256', 'hashes', 'combined', 'bufferSha256', 'diskSha256']);
+const HASH_KEYS: ReadonlySet<string> = new Set(['sha256', 'hashes', 'combined', 'bufferSha256', 'diskSha256', 'digest']);
 const MAX_DEPTH = 5;
 const MAX_ITEMS = 10_000;
 
@@ -57,6 +58,15 @@ function redactObject(record: Record<string, unknown>, depth: number): Record<st
 
 export function redactRecord(record: Record<string, unknown>): Record<string, unknown> {
   return redactObject(record, 0);
+}
+
+/** A finished step's record. The step's own fields win: a result field of the same name never replaces them. */
+export function stepRecord(
+  own: { index: number; step: string; durationMs: number; messages: readonly string[] },
+  result: Record<string, unknown>,
+): Record<string, unknown> {
+  const fields = { type: 'step', ...own };
+  return { ...fields, ...result, ...fields };
 }
 
 /** One JSONL line: `ts` (ISO time) first, then the redacted record. */

@@ -47,7 +47,7 @@
     {
       "step": "containerCheck",
       "window": "container",
-      "label": "b6-no-host-forwarding-first-session",
+      "label": "b6-no-host-forwarding-first",
       "argv": [
         "sh",
         "-c",
