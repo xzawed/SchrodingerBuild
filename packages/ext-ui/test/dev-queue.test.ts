@@ -2921,8 +2921,8 @@ describe('M10 harness steps (Task 6)', () => {
 // M9 Task 10: the measurement queues (scripts/e2e/m9/queue-*.json), one per window in Task 11's H1–H12 order.
 /**
  * Each step that reads the container comes after a session start, and a git or history read after a gitSummary of the
- * same session. The UI answers history commands no-session until it has handed the container its first git state
- * (GitLoop.withGit), and a gitSummary matches only after that (`available`). M10 Cursor run 2026-12-16: a history step
+ * same session. The UI answers history commands not-ready until it has handed the container its first git state
+ * (HistoryLoop), and a gitSummary matches only after that (`available`). M10 Cursor run 2026-12-16: a history step
  * right after a reopen lost that race and showed no view.
  */
 function expectReadsAfterFirstState(queues: { f: string; q: Queue }[]): void {
