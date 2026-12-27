@@ -7,6 +7,7 @@
 //   node scripts/e2e/m3b.mjs clone --name <name>                 an empty git repository for a new protected clone
 //   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--no-wait] [--timeout-min <n>] [--since-min <n>] [--ext-volume sbuild-e2e-ext-<n>]
 //   node scripts/e2e/m3b.mjs watch-container (--clone-id <id> | --clone <path>) --out <file> [--max-min <n>]
+//   node scripts/e2e/m3b.mjs agent-host-watch (--clone-id <id> | --clone <path>) --out <file> [--min-sec <n>] [--max-min <n>] [--no-agent-host]
 //   node scripts/e2e/m3b.mjs kill-editor --profile <name>
 //   node scripts/e2e/m3b.mjs close-editor --profile <name>          WM_CLOSE, so the editor flushes its state (B3)
 //   node scripts/e2e/m3b.mjs window --profile <name> --clone <path>
@@ -24,12 +25,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { connect } from 'node:net';
+import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { LANGUAGES } from '../lib/languages.mjs';
-import { endWatchShortfalls } from './m3b-log.mjs';
+import { agentHostVerdict, endWatchShortfalls } from './m3b-log.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
@@ -464,21 +466,26 @@ function portInUse(port) {
   });
 }
 
-async function cloneIdOf(o) {
+/** With `waitMs`, waits for a new clone's ID, which the import writes seconds after the launch. */
+async function cloneIdOf(o, waitMs = 0) {
   if (typeof o['clone-id'] === 'string') {
     if (!UUID.test(o['clone-id'])) fail('--clone-id must be a UUID');
     return o['clone-id'].toLowerCase();
   }
   if (typeof o.clone !== 'string') fail('--clone-id or --clone');
-  const { stdout } = await run('git', ['-C', resolve(o.clone), 'config', '--local', 'sbuild.cloneId']).catch(() => ({ stdout: '' }));
-  const id = stdout.trim();
-  if (!UUID.test(id)) fail('the clone has no sbuild.cloneId yet');
-  return id.toLowerCase();
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const { stdout } = await run('git', ['-C', resolve(o.clone), 'config', '--local', 'sbuild.cloneId'], { windowsHide: true }).catch(() => ({ stdout: '' }));
+    const id = stdout.trim();
+    if (UUID.test(id)) return id.toLowerCase();
+    if (Date.now() >= deadline) fail('the clone has no sbuild.cloneId yet');
+    await sleep(250);
+  }
 }
 
-async function containerIds(cloneId) {
+async function containerIds(cloneId, { running = false } = {}) {
   try {
-    const { stdout } = await run('docker', ['ps', '-aq', '--filter', `label=io.sbuild.clone=${cloneId}`], { windowsHide: true });
+    const { stdout } = await run('docker', ['ps', running ? '-q' : '-aq', '--filter', `label=io.sbuild.clone=${cloneId}`], { windowsHide: true });
     return stdout.split(/\s+/).filter(Boolean);
   } catch {
     return undefined;
@@ -528,6 +535,94 @@ async function watchContainer(o) {
   }
   line({ type: 'timeout', seen: seenAt !== undefined, peakBytes: peak });
   say(`no removal within ${maxMs / 60_000} min (container seen: ${seenAt !== undefined})`);
+}
+
+/**
+ * Counts in the container, about ten times a second: VS Code's agent hosts, the credential folders they open, extension
+ * hosts. Names only: no environment value is read out, and nothing is sent to a socket. It ends by itself.
+ */
+const AGENT_HOST_SAMPLES = [
+  'end=$(($(date +%s) + $1))',
+  'while t=$(date +%s%3N); [ "${t%???}" -lt "$end" ]; do',
+  "  a=$(grep -lz '^VSCODE_ESM_ENTRYPOINT=vs/platform/agentHost' /proc/[0-9]*/environ 2>/dev/null | wc -l)",
+  '  f=0; for p in /tmp/vscode-ah-fwd-*; do if [ -e "$p" ] || [ -L "$p" ]; then f=$((f + 1)); fi; done',
+  "  e=$(grep -laz -- '^--type=extensionHost' /proc/[0-9]*/cmdline 2>/dev/null | wc -l)",
+  '  echo "sample $t $a $f $e"',
+  '  sleep 0.1',
+  'done',
+  'echo "end $(date +%s%3N)"',
+].join('\n');
+
+/**
+ * Records whether VS Code's agent host ever opened a channel in the clone's container (agent host block design 7), from
+ * outside the editor, for `--max-min`. The record is judged by `agentHostVerdict`. A session that ends before that
+ * leaves a record that does not pass: what the watch saw in its last seconds is not known.
+ */
+async function agentHostWatch(o) {
+  if (typeof o.out !== 'string') fail('--out <file>');
+  const out = resolve(o.out);
+  if (existsSync(out)) fail('--out: the file is there already; one record per file');
+  const minSec = Number(o['min-sec'] ?? 300);
+  const maxSec = Math.round(Number(o['max-min'] ?? 30) * 60);
+  if (!(minSec > 0 && maxSec > 0)) fail('--min-sec and --max-min: numbers above 0');
+  const start = Date.now();
+  const cloneId = await cloneIdOf(o, maxSec * 1000);
+  let id;
+  while (id === undefined && Date.now() - start < maxSec * 1000) {
+    // Running ones only: one that is created but not started cannot be entered yet (Cursor Bugbot on PR #322).
+    const ids = (await containerIds(cloneId, { running: true })) ?? [];
+    if (ids.length > 1) fail('more than one container of this clone');
+    id = ids[0];
+    if (id === undefined) await sleep(500);
+  }
+  if (id === undefined) fail('no container of this clone came up');
+  const record = (line) => appendFileSync(out, `${line}\n`);
+  let endedAt = Infinity;
+  let spokeAt = 0;
+  let spoke = () => {};
+  // -t: Docker's time of each line. The samples' times come from the same clock, the VM's.
+  const logs = spawn('docker', ['logs', '-t', '-f', id], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+  createInterface({ input: logs.stderr }).on('line', (line) => {
+    const said = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3})\d*Z sbuild-watch: agent host channel (seen|not seen)$/.exec(line);
+    if (said === null) return;
+    spokeAt = Date.parse(`${said[1]}Z`);
+    record(`watch ${spokeAt} ${said[2].replace(' ', '-')}`);
+    if (spokeAt > endedAt) spoke();
+  });
+  const sampler = spawn('docker', ['exec', id, '/bin/sh', '-c', AGENT_HOST_SAMPLES, 'sh', String(maxSec)], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  const lines = createInterface({ input: sampler.stdout });
+  // The container goes away in the middle of a line.
+  lines.on('line', (line) => {
+    // All 13 digits: a time cut short would be an earlier one, and pass (Cursor Bugbot on PR #322).
+    const end = /^end (\d{13})$/.exec(line);
+    if (end !== null) endedAt = Number(end[1]);
+    else if (!/^sample \d{13}( \d+){3}$/.test(line)) return;
+    record(line);
+  });
+  say('recording');
+  await new Promise((done) => {
+    let open = 2;
+    const one = () => {
+      if (--open === 0) done();
+    };
+    lines.on('close', one);
+    sampler.on('error', () => done());
+    sampler.on('close', one);
+  });
+  // The watch's word on the time up to the last sample: a status line every 5 s.
+  await new Promise((done) => {
+    const timer = setTimeout(done, 15_000);
+    spoke = () => {
+      clearTimeout(timer);
+      done();
+    };
+    if (spokeAt > endedAt || logs.exitCode !== null) spoke();
+    else logs.once('close', spoke);
+  });
+  logs.kill();
+  const v = agentHostVerdict(existsSync(out) ? readFileSync(out, 'utf8') : '', { minSec, expectAgentHost: o['no-agent-host'] !== true });
+  say(`agent host record ${v.pass ? 'PASS' : 'FAIL'} ${JSON.stringify(v)}`);
+  if (!v.pass) process.exitCode = 1;
 }
 
 /** Editor processes whose command line holds this profile's user data folder. Command lines are never printed. */
@@ -716,6 +811,7 @@ const COMMANDS = {
   clone,
   launch,
   'watch-container': watchContainer,
+  'agent-host-watch': agentHostWatch,
   'kill-editor': killEditor,
   'close-editor': closeEditor,
   window: windowCheck,
@@ -742,6 +838,8 @@ const { values } = parseArgs({
     from: { type: 'string' },
     out: { type: 'string' },
     'max-min': { type: 'string' },
+    'min-sec': { type: 'string' },
+    'no-agent-host': { type: 'boolean' },
     'timeout-min': { type: 'string' },
     'start-min': { type: 'string' },
     'expect-prompt': { type: 'string', multiple: true },
