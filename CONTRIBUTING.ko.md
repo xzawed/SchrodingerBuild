@@ -98,7 +98,7 @@ pnpm test
 ### TypeScript
 
 - `strict` 모드와 ESM(`"type": "module"`), `NodeNext` 모듈 해석을 씁니다. 상대 경로 import에는 `.js` 확장자를 붙입니다.
-- 외부에서 들어오는 값은 경계에서 zod로 검증합니다. 환경변수, HTTP 본문, 경로 매개변수, 쿼리, 명령줄 인자가 해당합니다. 모르는 필드를 거부해야 하면 `z.strictObject`를 씁니다.
+- 외부에서 들어오는 값은 경계에서 검증합니다. 서버(`packages/server`)는 환경변수, HTTP 본문, 경로 매개변수, 쿼리, 명령줄 인자를 zod로 검증하고, 모르는 필드를 거부해야 하면 `z.strictObject`를 씁니다. zod는 서버만 쓰는 의존성입니다. 다른 패키지는 직접 쓴 파서로 검증합니다. 이미 있는 파서(CLI의 `packages/cli/src/args.ts`, `@sbuild/targets`의 `targets` 파서, `@sbuild/ext-protocol`의 명령 검사)를 따르고, 형식이 틀린 입력은 짐작하지 말고 거부합니다.
 - 서비스는 생성자 주입으로 의존성을 받습니다.
 - HTTP 오류는 `HttpError`와 `{"error":"CODE"}` 응답 본문을 씁니다.
 - 코드, 식별자, 주석은 영어로 씁니다. 주석은 코드만으로 드러나지 않는 제약을 설명할 때만 답니다.
