@@ -28,6 +28,7 @@ const HELPER: Record<HelperErrorCode, string> = {
   BAD_COMMAND: '도우미가 명령을 거부했습니다',
   PING_TIMEOUT: '도우미가 CLI의 신호를 받지 못해 멈췄습니다',
   ABORTED: '도우미가 중단했습니다',
+  NOT_TMPFS: '작업 볼륨이 메모리(tmpfs)에 있지 않아 평문을 쓰지 않고 멈췄습니다',
   DECRYPT_FAILED: '클론의 파일을 복호화하지 못했습니다',
   SOURCE_CHANGED: '소스를 푸는 동안 클론의 파일이 바뀌었습니다. 다시 실행하세요',
   NO_SPACE: '소스가 빌드 볼륨에 들어가지 않습니다. schrodinger.yml에서 대상의 build.memory를 늘리세요',
