@@ -2,7 +2,7 @@
 
 `docker-compose.yml`로 한 기계에 PostgreSQL과 서버를 띄우고 지키는 절차다. 환경 변수는 [`.env.example`](../../.env.example), HTTP 계약과 기동 실패의 원인은 [`docs/server.md`](../server.md)가 기준이다. 계정을 되찾는 일은 [`account-recovery.md`](account-recovery.md), 사람이 떠날 때는 [`offboarding.md`](offboarding.md)를 본다.
 
-명령은 Linux 셸(bash) 기준이고, 저장소의 최상위 폴더에서 돌린다. `keys.example.com`, `admin@example.com`은 자기 것으로 바꾼다. 백업과 복원, 올리기와 되돌리기, 프록시 설정은 2026-12-28에 시험용 스택에서 실제로 돌려 확인했다([M16 설계](../superpowers/specs/2026-12-27-m16-server-hardening-design.md) 12장).
+명령은 Linux 셸(bash) 기준이고, 저장소의 최상위 폴더에서 돌린다. Windows에서는 Git Bash에서 돌리고 `sudo` 줄은 건너뛴다. `mkdir`의 `cannot change permissions`는 넘어가도 된다. PowerShell용 명령은 5장의 백업에만 따로 적었다. `keys.example.com`, `admin@example.com`은 자기 것으로 바꾼다. 백업과 복원, 올리기와 되돌리기, 프록시 설정은 2026-12-28에 시험용 스택에서 실제로 돌려 확인했다([M16 설계](../superpowers/specs/2026-12-27-m16-server-hardening-design.md) 12장).
 
 ## 1. 비밀과 설정
 
@@ -12,7 +12,8 @@ Docker(Compose 포함)와 git이 있어야 한다.
 git clone https://github.com/xzawed/SchrodingerBuild.git && cd SchrodingerBuild
 git checkout <릴리스 태그>
 cp .env.example .env && chmod 600 .env
-mkdir -p -m 700 secrets && openssl rand -base64 32 > secrets/root_key
+mkdir -p -m 700 secrets
+openssl rand -base64 32 > secrets/root_key
 sudo chown 1000:1000 secrets/root_key && sudo chmod 0400 secrets/root_key
 ```
 
@@ -38,7 +39,7 @@ curl http://127.0.0.1:8080/healthz
 docker compose logs server
 ```
 
-- `{"ok":true}`가 나오면 떴다. 나오지 않으면 `docker compose ps -a`와 로그를 보고 [`docs/server.md`](../server.md) "기동이 실패할 때"에서 찾는다. 떴어도 로그의 경고는 읽는다.
+- `{"ok":true}`가 나오면 떴다. 서버가 뜨는 몇 초 동안은 `Empty reply from server`나 접속 실패가 나온다. 조금 뒤에 `curl`만 다시 한다. 계속 나오지 않으면 `docker compose ps -a`와 로그를 보고 [`docs/server.md`](../server.md) "기동이 실패할 때"에서 찾는다. 떴어도 로그의 경고는 읽는다.
 - 첫 관리자를 셸에서 만든다([`account-recovery.md`](account-recovery.md) "첫 관리자").
 - 3장의 프록시를 세운 뒤 로그인하고, 관리자를 한 명 더 초대한다.
 - 프로젝트와 멤버: `POST /admin/projects` `{name}`, `POST /admin/users` `{email, role}`, `POST /admin/projects/:id/members` `{userId}`.
@@ -109,6 +110,7 @@ services:
 |---|---|
 | 프로젝트 만들기 | 그 프로젝트의 데이터 키와 이름 키가 통째로 사라진다 |
 | 멤버 제외, 계정 비활성화, 키 교체 | 새 버전의 키가 사라지고, 끊은 접근이 되살아난다 |
+| 배포 자격 증명 폐기, 새어 나가서 한 비밀번호·OTP 초기화 | 끊은 접근이 되살아난다 |
 | 키 파기 | 파기한 키가 되살아난다 |
 
 서버를 멈추지 않고 한다.
@@ -117,7 +119,7 @@ services:
 mkdir -p -m 700 ../sbuild-backup
 F=../sbuild-backup/sbuild-$(date -u +%Y%m%dT%H%M%SZ).dump
 docker compose exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$F.part" &&
-  docker compose exec -T postgres pg_restore -f /dev/null < "$F.part" &&
+  docker compose exec -T postgres sh -c 'pg_restore -f /dev/null' < "$F.part" &&
   mv "$F.part" "$F" && ls -l "$F"
 ```
 
@@ -136,9 +138,12 @@ New-Item -ItemType Directory -Force ..\sbuild-backup | Out-Null
 $F = "..\sbuild-backup\sbuild-$(Get-Date -Format yyyyMMddTHHmmss).dump"
 docker compose exec -T postgres sh -c 'pg_dump -Fc -U sbuild -f /tmp/sbuild.dump sbuild && pg_restore -f /dev/null /tmp/sbuild.dump'
 if ($LASTEXITCODE -eq 0) { docker compose cp postgres:/tmp/sbuild.dump $F }
-if ($LASTEXITCODE -eq 0) { "백업했다: $F" } else { '백업하지 못했다' }
+$ok = $LASTEXITCODE -eq 0
 docker compose exec -T postgres rm -f /tmp/sbuild.dump
+if ($ok) { "OK: $F" } else { throw 'backup failed' }
 ```
+
+파일로 저장해 `powershell -File`로 예약하면 실패했을 때 종료 코드가 1이다.
 
 ## 6. 복원
 
@@ -166,6 +171,9 @@ docker compose exec -T postgres rm -f /tmp/sbuild.dump
 
    서버는 백업을 만든 릴리스로 띄운다. 지금 체크아웃한 것과 다르면 여기서 `git checkout <그 태그>`를 한다. 더 새 서버는 뜨자마자 복원한 데이터베이스에 자기 마이그레이션을 적용하고, 그것은 되돌릴 수 없다. 백업을 새 릴리스로 옮기려는 것이면 그대로 둔다.
 
+   - v0.2.11의 백업이면 태그를 바꾸지 않아도 된다. 이 문서의 릴리스와 그 사이에는 마이그레이션이 없다(7장). v0.2.11과 그 전의 서버에는 셸의 `reset-admin`과 `unlock`이 없어서, 관리자가 백업한 때의 비밀번호와 OTP로 들어가지 못하면 6.2에서 막힌다.
+   - 옛 태그를 체크아웃하면 이 문서가 없어지거나 옛것으로 바뀐다. 먼저 저장소 밖에 복사해 둔다.
+
 2. **빈 데이터베이스를 준비한다.** 서버를 빈 데이터베이스에 먼저 띄우면 안 된다. 서버가 표와 새 마스터 키를 만들어서 복원이 실패한다.
 
    새 기계면 1장대로 `.env`를 만들되 `POSTGRES_USER`, `POSTGRES_DB`, `ROOT_KEY_ID`는 백업한 때의 값으로 하고, `secrets/root_key`에 **백업한 때의 루트 키**를 넣은 뒤, PostgreSQL만 띄운다. `POSTGRES_USER`가 다르면 복원이 `role ... does not exist`로 실패한다.
@@ -174,11 +182,15 @@ docker compose exec -T postgres rm -f /tmp/sbuild.dump
    docker compose up -d --wait postgres
    ```
 
-   쓰던 기계면 지금의 데이터베이스를 다른 이름으로 남긴다. 무엇을 다시 해야 하는지 여기서 읽는다.
+   쓰던 기계면 지금의 데이터베이스를 새 이름으로 남긴다. 아래에서 옛 데이터베이스라고 하는 것이 이것이다. 무엇을 다시 해야 하는지 여기서 읽는다.
 
    ```sh
-   docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE \"$POSTGRES_DB\" RENAME TO before_restore" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+   OLD=before_restore_$(date -u +%Y%m%d_%H%M%S); echo "$OLD"
+   docker compose exec -T -e OLD="$OLD" postgres sh -c 'psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE \"$POSTGRES_DB\" RENAME TO $OLD" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
    ```
+
+   - **`ALTER DATABASE`가 나오지 않았으면 3으로 가지 않는다.** 아무것도 바뀌지 않은 것이다. `is being accessed by other users`면 붙어 있는 psql이나 백업을 끝내고 다시 한다. 성공한 뒤에는 다시 하지 않는다.
+   - 나온 이름을 적어 둔다. 6.2를 마칠 때까지 아래의 명령이 `OLD`를 쓴다. 셸을 새로 열었으면 `OLD=<적어 둔 이름>`부터 한다. 정하지 않은 셸에서는 명령이 `OLD: parameter null or not set`으로 멈춘다.
 
 3. **복원한다.** 한 트랜잭션이라 실패하면 아무것도 들어가지 않는다. `relation ... already exists`로 실패하면 데이터베이스가 비어 있지 않은 것이다. 아래 "다시 하거나 그만두기"를 본다.
 
@@ -187,31 +199,33 @@ docker compose exec -T postgres rm -f /tmp/sbuild.dump
    docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction --exit-on-error' < "$F"
    ```
 
-   PowerShell에서는 파일을 `docker compose cp`로 `postgres:/tmp/sbuild.dump`에 옮기고 `docker compose exec -T postgres pg_restore -U sbuild -d sbuild --single-transaction --exit-on-error /tmp/sbuild.dump`를 돌린 뒤 지운다.
-
 4. **서버를 띄운다.** `docker compose up -d --build server` 뒤에 `/healthz`를 본다. `--build`가 없으면 전에 만든 다른 릴리스의 이미지가 뜰 수 있다.
 
    `RootKeyMismatchError: ... unknown root key <id>`로 멈추면 `ROOT_KEY_ID`가 백업한 때와 다른 것이다.
    - `root_key`에 넣은 것이 백업한 때의 키면 `ROOT_KEY_ID`를 메시지의 id로 고친다. 새 기계에서 `.env`를 새로 만들었을 때 이렇다.
    - 백업한 뒤에 루트 키를 바꾼 것이면, 메시지의 id를 가진 옛 키를 이전 키로 넣고 다시 감싼다([`.env.example`](../../.env.example) "Root key rotation").
 
-**다시 하거나 그만두기.** 복원이 실패했으면 데이터베이스는 빈 채이므로 3만 다시 한다. 다른 백업을 복원했으면 복원한 것만 지우고 3부터 다시 한다. **`before_restore`는 지우지 않는다.** 백업 뒤의 키가 거기에만 있다. 아래 명령은 `before_restore`가 없으면 아무것도 지우지 않는다. 새 기계에는 그것이 없으므로 `psql ... &&`를 빼고 돌린다.
+**다시 하거나 그만두기.** 복원이 실패했으면 데이터베이스는 빈 채이므로 3만 다시 한다. 다른 백업을 복원했으면 복원한 것만 지우고 3부터 다시 한다. **옛 데이터베이스는 지우지 않는다.** 백업 뒤의 키가 거기에만 있다.
+
+- 아래의 두 명령은 프록시를 다시 열기 전에만 쓴다(6.2의 5). 연 뒤에는 복원한 데이터베이스에도 새 키가 생긴다. 그때 또 복원해야 하면 6.1을 처음부터 한다.
+- 두 명령은 2에서 만든 옛 데이터베이스가 있어야 지운다. `database "before_restore_..." does not exist`로 멈추면 2가 되지 않은 것이고, 지금의 데이터베이스는 그대로다. 2부터 다시 한다.
+- 새 기계에는 옛 데이터베이스가 없으므로 첫 명령에서 `-e OLD="${OLD:?}"`와 `psql ... &&`를 빼고 돌린다. 쓰던 기계에서는 빼지 않는다.
 
 ```sh
 docker compose stop server
-docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d before_restore -qc "" && dropdb -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+docker compose exec -T -e OLD="${OLD:?}" postgres sh -c 'psql -U "$POSTGRES_USER" -d "$OLD" -qc "" && dropdb --if-exists -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
 ```
 
-옛 데이터베이스로 돌아가려면 복원한 것을 지우고 이름을 되돌린 뒤, 그 데이터베이스를 쓰던 릴리스를 체크아웃하고 `docker compose up -d --build server`를 한다. 프록시를 다시 연 뒤에는(6.2의 5) 복원한 데이터베이스의 새 키로 저장한 파일이 생기므로 돌아가지 않는다.
+옛 데이터베이스로 돌아가려면 복원한 것을 지우고 이름을 되돌린 뒤, 그 데이터베이스를 쓰던 릴리스를 체크아웃하고 `docker compose up -d --build server`를 한다.
 
 ```sh
 docker compose stop server
-docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d before_restore -qc "" && dropdb -U "$POSTGRES_USER" "$POSTGRES_DB" && psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE before_restore RENAME TO \"$POSTGRES_DB\""'
+docker compose exec -T -e OLD="${OLD:?}" postgres sh -c 'psql -U "$POSTGRES_USER" -d "$OLD" -qc "" && dropdb --if-exists -U "$POSTGRES_USER" "$POSTGRES_DB" && psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE $OLD RENAME TO \"$POSTGRES_DB\""'
 ```
 
 ### 6.2 끊었던 접근을 다시 끊기
 
-비밀번호와 OTP는 백업한 때의 것이다. 관리자가 그것으로 들어가지 못하면 셸의 `reset-admin`을 쓴다([`account-recovery.md`](account-recovery.md) "들어갈 수 있는 관리자가 없을 때"). 액세스 토큰은 2장대로 받는다.
+비밀번호와 OTP는 백업한 때의 것이다. 관리자가 그것으로 들어가지 못하면 셸의 `reset-admin`을 쓴다([`account-recovery.md`](account-recovery.md) "들어갈 수 있는 관리자가 없을 때"). v0.2.11이나 그 전의 서버를 띄웠으면 이 명령이 없으므로, 이 문서의 릴리스로 올린 뒤에 쓴다(7장). 액세스 토큰은 2장대로 받는다.
 
 1. **모든 세션을 폐기한다.** 자기 것은 마지막이다. 그 순간 이 토큰도 끝나므로 다시 로그인한다.
 
@@ -225,22 +239,26 @@ docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d before_restor
    done
    ```
 
+   모든 줄에 `revoked`가 나와야 한다. `INVALID_TOKEN`이 섞였으면 토큰이 먼저 끝난 것이다. 15분이 지났거나 위의 주소가 자기 것이 아니다. 다시 로그인해 처음부터 되풀이한다.
+
 2. **사라진 키와 백업 뒤에 한 일을 찾는다.** 먼저 프로젝트마다 가장 높은 키 버전을 두 데이터베이스에서 읽어 적어 둔다. **3을 하기 전이어야 한다.** 3의 비활성화와 멤버 제외가 복원한 데이터베이스에 새 버전을 만들어서, 그 뒤에는 무엇이 사라졌는지 보이지 않는다.
 
    ```sh
-   docker compose exec -T postgres sh -c 'q=$(cat); for db in "$POSTGRES_DB" before_restore; do psql -U "$POSTGRES_USER" -d "$db" -c "$q"; done' <<'SQL'
+   docker compose exec -T postgres sh -c 'q=$(cat); for db in "$POSTGRES_DB" $(psql -U "$POSTGRES_USER" -lqtA | grep -o "^before_restore_[0-9_]*"); do psql -U "$POSTGRES_USER" -d "$db" -c "$q"; done' <<'SQL'
    SELECT current_database(), p.id, p.name, max(k.version) FROM projects p JOIN data_keys k ON k.project_id = p.id GROUP BY p.id, p.name ORDER BY p.name;
    SQL
    ```
 
-   `before_restore`의 값이 더 크면 그 사이의 버전이 사라진 버전이다. 백업한 값이 2이고 `before_restore`의 값이 4면 3과 4다. 두 값이 같으면 그 프로젝트에는 사라진 키가 없다. `before_restore`에만 있는 프로젝트는 백업 뒤에 만든 것이다. 옛 데이터베이스가 읽히지 않으면 4의 방법으로 클론에서 찾는다.
+   옛 데이터베이스의 값이 더 크면 그 사이의 버전이 사라진 버전이다. 백업한 값이 2이고 옛 데이터베이스의 값이 4면 3과 4다. 두 값이 같으면 그 프로젝트에는 사라진 키가 없다. 옛 데이터베이스에만 있는 프로젝트는 백업 뒤에 만든 것이다. 옛 데이터베이스가 읽히지 않으면 4의 방법으로 클론에서 찾는다.
 
-   **사라진 버전이 있으면 이대로 갈지 여기서 정한다.** 그 버전으로 저장한 내용은 복원한 서버로는 열 수 없고, 그 키는 `before_restore`에만 있다. 그런 파일이 얼마나 되는지는 4의 클론 명령이 버전별로 세어 준다. 그 내용이 복원으로 얻는 것보다 중요하면 6.1의 "다시 하거나 그만두기"대로 옛 데이터베이스로 돌아간다.
+   앞선 복원을 마치기 전에 또 복원한 것이면 옛 데이터베이스가 여럿 나온다. 버전은 그 가운데 가장 큰 값으로 본다. 아래의 감사 기록은 `"${OLD:?}"`를 그 이름으로 바꿔 가며 모두 읽는다.
+
+   **사라진 버전이 있으면 이대로 갈지 여기서 정한다.** 그 버전으로 저장한 내용은 복원한 서버로는 열 수 없고, 그 키는 옛 데이터베이스에만 있다. 그런 파일이 얼마나 되는지는 4의 클론 명령이 버전별로 세어 준다. 그 내용이 복원으로 얻는 것보다 중요하면 6.1의 "다시 하거나 그만두기"대로 옛 데이터베이스로 돌아간다.
 
    백업 뒤에 한 일은 옛 데이터베이스의 감사 기록에 있다. 시각은 `docker compose exec -T postgres pg_restore --list < "$F"`의 `Archive created at` 값을 `UTC`까지 그대로 넣는다. `target`은 그 일을 당한 사람이고, 그런 사람이 없는 일이면 한 사람이다. 옛 데이터베이스가 없으면 적어 둔 기록과 관리자들의 기억으로 한다.
 
    ```sh
-   docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d before_restore' <<'SQL'
+   docker compose exec -T -e OLD="${OLD:?}" postgres sh -c 'psql -U "$POSTGRES_USER" -d "$OLD"' <<'SQL'
    SELECT a.at, a.action, p.name AS project, u.email AS target, a.detail
      FROM audit_log a
      LEFT JOIN projects p ON p.id = a.project_id
@@ -264,7 +282,7 @@ docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d before_restor
    SQL
    ```
 
-4. **사라진 키가 있는 프로젝트마다 키를 교체한다. 활성 버전이, 지금까지 쓰인 가장 높은 버전(2에서 적은 `before_restore`의 값)을 넘을 때까지 되풀이한다.** 서버는 백업에 있는 버전에 이어 번호를 매기므로, 사라진 버전과 같은 번호의 다른 키가 생긴다. 3에서 생긴 버전도 그렇다. 활성 버전의 번호가 사라진 버전과 같으면 재암호화는 그 파일을 이미 새 키로 된 것으로 보고 건너뛰고, 다 끝났다고 알린다. 2에서 두 값이 같았던 프로젝트는 교체하지 않아도 된다.
+4. **사라진 키가 있는 프로젝트마다 키를 교체한다. 활성 버전이, 지금까지 쓰인 가장 높은 버전(2에서 적은 옛 데이터베이스의 값)을 넘을 때까지 되풀이한다.** 서버는 백업에 있는 버전에 이어 번호를 매기므로, 사라진 버전과 같은 번호의 다른 키가 생긴다. 3에서 생긴 버전도 그렇다. 활성 버전의 번호가 사라진 버전과 같으면 재암호화는 그 파일을 이미 새 키로 된 것으로 보고 건너뛰고, 다 끝났다고 알린다. 2에서 두 값이 같았던 프로젝트는 교체하지 않아도 된다.
 
    ```sh
    curl -sS -X POST "$KEYS/admin/projects/<프로젝트 ID>/keys/rotate" -H "authorization: Bearer $ACCESS"
@@ -288,21 +306,23 @@ docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d before_restor
 6. **프로젝트마다 한 번 재암호화한다**([`offboarding.md`](offboarding.md) "남은 개발자의 재암호화"). 사라진 버전으로 저장된 파일은 열리지 않고, 편집기는 손상됐거나 변조된 파일로 알린다. 그런 파일이 남아 있으면 재암호화가 끝나지 않는다. 편집을 끝낸 클론에서 찾는다. 이름은 암호화된 것이라 편집기가 보여 준 이름과 다르다.
 
    ```sh
-   git ls-files -z | perl -0ne '
+   git ls-files -z -co | perl -0ne '
      chomp;
      open my $f, "<:raw", $_ or next;
      read $f, my $d, 25;
      print unpack("N", substr $d, 21, 4), " $_\n" if length $d == 25 && substr($d, 0, 5) eq "SCHR\x01";' |
-     awk '$1 > <백업한 값> && $1 <= <before_restore의 값>'
+     awk '$1 > <백업한 값> && $1 <= <옛 데이터베이스의 값>'
    ```
 
-   `버전 경로`로 나온 파일마다, 백업에 있는 버전으로 저장된 마지막 커밋의 것으로 되돌린다. `git log -- <경로>`에서 커밋을 찾고 `git checkout <커밋> -- <경로>`를 한다. 위 명령에 그 파일이 또 나오면 더 앞의 커밋으로 한다. 그런 커밋이 없는 파일은 백업 뒤에 만든 것이라 `git rm`으로 지운다. 사라진 버전이 쓰인 곳이 마지막의 재암호화 커밋 하나뿐이면 `git checkout <그 앞 커밋> -- .`로 한꺼번에 되돌려도 되고, 잃는 내용이 없다. 되돌린 뒤 위 명령에 아무것도 나오지 않으면 커밋하고 다시 재암호화한다. 사라진 버전으로 고친 내용은 되찾을 수 없다.
+   `버전 경로`로 나온 파일마다, 백업에 있는 버전으로 저장된 마지막 커밋의 것으로 되돌린다. `git log -- <경로>`에서 커밋을 찾고 `git checkout <커밋> -- <경로>`를 한다. 위 명령에 그 파일이 또 나오면 더 앞의 커밋으로 한다. 그런 커밋이 없는 파일은 백업 뒤에 만든 것이라 `git rm`으로 지운다. 아직 git에 넣지 않은 파일도 나온다. 재암호화는 그런 파일도 읽기 때문이다. `rm`으로 지운다. 사라진 버전이 쓰인 곳이 마지막의 재암호화 커밋 하나뿐이면 `git checkout <그 앞 커밋> -- .`로 한꺼번에 되돌려도 되고, 잃는 내용이 없다. 되돌린 뒤 위 명령에 아무것도 나오지 않으면 커밋하고 다시 재암호화한다. 사라진 버전으로 고친 내용은 되찾을 수 없다.
 
-7. **백업을 새로 한다.** 다 끝났으면 옛 데이터베이스를 지운다. 여기에도 키와 감사 기록이 있기 때문이다. 지우면 사라진 버전의 키와 백업 뒤의 감사 기록은 어디에도 남지 않는다. 더 두어야 하면 5장의 명령에서 `"$POSTGRES_DB"`를 `before_restore`로 바꿔 먼저 백업하고, 다른 백업과 똑같이 지킨다.
+7. **백업을 새로 한다.** 다 끝났으면 옛 데이터베이스를 지운다. 여기에도 키와 감사 기록이 있기 때문이다. 지우면 사라진 버전의 키와 백업 뒤의 감사 기록은 어디에도 남지 않는다. 더 두어야 하면 5장의 명령에서 `"$POSTGRES_DB"`를 옛 데이터베이스의 이름으로 바꿔 먼저 백업하고, 다른 백업과 똑같이 지킨다.
 
    ```sh
-   docker compose exec -T postgres sh -c 'dropdb -U "$POSTGRES_USER" before_restore'
+   docker compose exec -T -e OLD="${OLD:?}" postgres sh -c 'dropdb -U "$POSTGRES_USER" "$OLD" && psql -U "$POSTGRES_USER" -l'
    ```
+
+   목록에 `before_restore_`로 시작하는 것이 더 있으면 앞선 복원에서 남은 것이다. 그 복원도 끝났으면 같은 방법으로 지운다.
 
 그 밖에 되돌아오지 않는 것:
 
@@ -323,7 +343,7 @@ curl http://127.0.0.1:8080/healthz
 docker compose logs server
 ```
 
-컨테이너를 바꾸는 몇 초 동안 서버가 답하지 않는다. 270초를 넘기면 열려 있던 편집은 잠기고(내용은 임시본으로 남는다) `sbuild run`으로 돌던 앱은 멈춘다. `docker-compose.yml`을 직접 고쳤으면 `git checkout`이 거부할 수 있다. 고친 것을 `docker-compose.override.yml`로 옮긴다(4장).
+컨테이너를 바꾸는 몇 초 동안 서버가 답하지 않는다. `curl`이 실패하면 조금 뒤에 다시 한다. 270초를 넘기면 열려 있던 편집은 잠기고(내용은 임시본으로 남는다) `sbuild run`으로 돌던 앱은 멈춘다. `docker-compose.yml`을 직접 고쳤으면 `git checkout`이 거부할 수 있다. 고친 것을 `docker-compose.override.yml`로 옮긴다(4장).
 
 되돌릴 때는 두 버전 사이에 마이그레이션이 생겼는지 먼저 본다.
 
@@ -331,6 +351,6 @@ docker compose logs server
 git diff --stat <옛 태그> <지금 태그> -- packages/server/src/db/migrations
 ```
 
-- **아무것도 나오지 않으면** `git checkout <옛 태그>`와 `docker compose up -d --build`로 끝난다. v0.2.11과 이 문서의 릴리스 사이가 그렇다.
+- **아무것도 나오지 않으면** `git checkout <옛 태그>`와 `docker compose up -d --build`로 끝난다. v0.2.11과 이 문서의 릴리스 사이가 그렇다. 옛 태그에는 이 문서가 없을 수 있으므로 저장소 밖에 복사해 두고, v0.2.11에는 셸의 `reset-admin`과 `unlock`이 없다는 것을 알고 되돌린다.
 - **파일이 나오면** 올리기 전의 백업을 6장대로 복원한다. 6.1의 순서대로 서버를 멈춘 다음 **복원하기 전에** `git checkout <옛 태그>`를 하고, 4에서 `--build`로 옛 서버를 띄운다. 새 서버를 한 번이라도 띄우면 복원한 데이터베이스에 새 마이그레이션이 다시 적용된다. 옛 서버는 그것을 알아채지 못하고 그대로 뜨므로, 떴다고 맞는 것이 아니다. 올린 뒤에 새로 생긴 키로 저장한 내용은 열 수 없게 되므로, 고친 새 릴리스로 앞으로 가는 길이 있으면 그쪽이 낫다.
 - 비밀번호 해시를 더 강한 값으로 만들기 시작한 릴리스에서 되돌릴 때는, 그 해시를 읽을 수 있는 릴리스까지만 되돌린다. 어느 릴리스가 읽는지는 [`docs/server.md`](../server.md) "인증"에 있다.
