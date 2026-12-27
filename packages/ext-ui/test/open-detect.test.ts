@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -118,6 +118,17 @@ test('an untrusted folder whose .git is not a plain folder is told by its file h
   expect(await detectOnOpen(dir, { trusted: false, cwd: await outside() })).toBeUndefined();
   await writeFile(join(dir, 'a.bin'), encrypted(PROJECT));
   expect(await detectOnOpen(dir, { trusted: false, cwd: await outside() })).toEqual({ config: {} });
+}, GIT_TIMEOUT_MS);
+
+test('an untrusted folder whose .git is a link is told by its file headers only', async () => {
+  const dir = await connectedRepo();
+  const moved = join(await tempDir(), 'elsewhere');
+  await rename(join(dir, '.git'), moved);
+  // On Windows a junction, which needs no extra rights; elsewhere the type is ignored.
+  await symlink(moved, join(dir, '.git'), 'junction');
+  expect(await detectOnOpen(dir, { trusted: true, cwd: await outside() })).toEqual({ config: { projectId: PROJECT } });
+
+  expect(await detectOnOpen(dir, { trusted: false, cwd: await outside() })).toBeUndefined();
 }, GIT_TIMEOUT_MS);
 
 test('without git the file headers still tell', async () => {
