@@ -792,6 +792,7 @@ async function cleanupContainers(name, dir) {
   const result = await removeCloneContainers(docker, { dirs, cloneId: UUID.test(id) ? id : undefined }).catch(() => undefined);
   if (result === undefined) say(`clone ${name}: docker did not answer; a container of it may still be there`);
   else say(`clone ${name}: removed ${result.removed} container(s) a session had left; ${result.left} could not be removed`);
+  if (result?.elsewhere > 0) say(`clone ${name}: ${result.elsewhere} container(s) with this clone's ID stay: their /repo is another folder (a worktree?)`);
   if (result === undefined || result.left > 0) process.exitCode = 1;
 }
 

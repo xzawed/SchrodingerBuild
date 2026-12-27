@@ -57,19 +57,23 @@ function fakeDocker(containers, { stuck = [] } = {}) {
 
 test("only the clone's containers go, running or not", async () => {
   const d = fakeDocker({ a: container(DIR), b: container(DIR.replace('rust1', 'go1'), { clone: OTHER_ID }), c: container(DIR.replace('rust1', 'wt')) });
-  assert.deepEqual(await removeCloneContainers(d.docker, { dirs: [DIR], cloneId: ID }), { removed: 1, left: 0 });
+  // `c` has the clone's ID and another folder: a worktree's, or a mount named in a way `place` does not know. It is told.
+  assert.deepEqual(await removeCloneContainers(d.docker, { dirs: [DIR], cloneId: ID }), { removed: 1, left: 0, elsewhere: 1 });
   assert.deepEqual([...d.left.keys()], ['b', 'c']);
   assert.deepEqual(d.calls[0], ['ps', '-aq', '--filter', 'label=io.sbuild.clone']);
 });
 
 test('one that cannot be removed is counted, one that went meanwhile is not', async () => {
   const stuck = fakeDocker({ a: container(DIR) }, { stuck: ['a'] });
-  assert.deepEqual(await removeCloneContainers(stuck.docker, { dirs: [DIR], cloneId: ID }), { removed: 0, left: 1 });
+  assert.deepEqual(await removeCloneContainers(stuck.docker, { dirs: [DIR], cloneId: ID }), { removed: 0, left: 1, elsewhere: 0 });
   const gone = async (...args) => {
     if (args[0] === 'ps') return 'a\n';
     throw new Error('no such container');
   };
-  assert.deepEqual(await removeCloneContainers(gone, { dirs: [DIR], cloneId: ID }), { removed: 0, left: 0 });
+  assert.deepEqual(await removeCloneContainers(gone, { dirs: [DIR], cloneId: ID }), { removed: 0, left: 0, elsewhere: 0 });
+  // Without the clone's ID nothing says that another folder's container belongs to it.
+  const other = fakeDocker({ c: container(DIR.replace('rust1', 'wt')) });
+  assert.deepEqual(await removeCloneContainers(other.docker, { dirs: [DIR], cloneId: undefined }), { removed: 0, left: 0, elsewhere: 0 });
 });
 
 test('docker that does not answer is an error, not "nothing left"', async () => {

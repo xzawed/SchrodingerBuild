@@ -44,18 +44,29 @@ export function harnessEntries(entries) {
   return entries.filter((e) => e.type !== WINDOW_RECORD);
 }
 
-/** One line on the editor's window during the run (m3b-window.mjs): a minimized window makes its times worthless. */
+/**
+ * One line on the editor's window during the run (m3b-window.mjs): a minimized window makes its times worthless. One that
+ * was not seen restored counts until the last record of the run.
+ */
 export function windowLine(entries) {
   const of = (event) => entries.filter((e) => e.type === WINDOW_RECORD && e.event === event);
   if (of('watching').length === 0) return 'window: not watched';
   const minimized = of('minimized').length;
   const restored = of('restored');
+  const open = new Map();
+  for (const e of entries.filter((x) => x.type === WINDOW_RECORD)) {
+    if (e.event === 'minimized') open.set(e.window, Date.parse(e.ts));
+    else if (e.event === 'restored') open.delete(e.window);
+  }
+  const last = Math.max(...entries.map((e) => Date.parse(e.ts)).filter((ms) => !Number.isNaN(ms)));
+  const minimizedMs = restored.reduce((n, e) => n + e.minimizedMs, 0) + [...open.values()].reduce((n, since) => n + (last - since), 0);
   const sent = of('sentBehind');
   const refused = sent.filter((e) => e.ok !== true).length;
-  const parts = [minimized === 0 ? 'never seen minimized' : `minimized ${minimized} time(s), ${Math.round(restored.reduce((n, e) => n + e.minimizedMs, 0) / 1000)} s in all`];
-  if (minimized > restored.length) parts[0] += `, ${minimized - restored.length} not seen restored`;
+  const parts = [of('seen').length === 0 ? 'none seen' : minimized === 0 ? 'never seen minimized' : `minimized ${minimized} time(s), ${Math.round(minimizedMs / 1000)} s in all`];
+  if (open.size > 0) parts[0] += `, ${open.size} still minimized at the end`;
   if (sent.length > refused) parts.push(`sent behind ${sent.length - refused} time(s)`);
   if (refused > 0) parts.push(`could not be sent behind ${refused} time(s)`);
+  if (of('editorGone').length > 0) parts.push('no editor for 30 s, the watch ended');
   if (of('watchFailed').length > 0) parts.push('the watch ended early');
   return `window: ${parts.join('; ')}`;
 }

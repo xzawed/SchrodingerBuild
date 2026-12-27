@@ -25,17 +25,23 @@ export function isCloneContainer(inspect, { dirs, cloneId }) {
 
 /**
  * Removes the clone's containers, running or not. Rejects when docker does not list containers: that is not "none left".
+ * `elsewhere` counts those with the clone's own ID and another `/repo`, a worktree's for example: they stay.
  *
  * @param {(...args: string[]) => Promise<string>} docker runs docker and gives its standard output; rejects on failure
  * @param {{ dirs: string[], cloneId: string | undefined }} clone
  */
 export async function removeCloneContainers(docker, clone) {
   const ids = (await docker('ps', '-aq', '--filter', 'label=io.sbuild.clone')).split(/\s+/).filter(Boolean);
-  const result = { removed: 0, left: 0 };
+  const result = { removed: 0, left: 0, elsewhere: 0 };
   for (const id of ids) {
     // One that ended meanwhile is gone (`--rm`): nothing to remove.
     const text = await docker('container', 'inspect', id).catch(() => undefined);
-    if (text === undefined || !isCloneContainer(JSON.parse(text)[0], clone)) continue;
+    if (text === undefined) continue;
+    const [inspect] = JSON.parse(text);
+    if (!isCloneContainer(inspect, clone)) {
+      if (clone.cloneId !== undefined && String(inspect?.Config?.Labels?.['io.sbuild.clone']).toLowerCase() === clone.cloneId) result.elsewhere += 1;
+      continue;
+    }
     if (await docker('rm', '-f', id).then(() => true, () => false)) result.removed += 1;
     else result.left += 1;
   }

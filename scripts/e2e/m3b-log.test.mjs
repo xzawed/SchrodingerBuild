@@ -36,14 +36,21 @@ test("the driver's window records are not the harness's: they come before it sta
 
 test('the run says whether its window was minimized, and never by silence', () => {
   const w = (event, extra = {}) => ({ type: 'editorWindow', event, window: 1, ...extra });
+  const at = (sec) => ({ ts: new Date(Date.UTC(2026, 11, 27) + sec * 1_000).toISOString() });
   assert.equal(windowLine([other(3)]), 'window: not watched');
-  assert.equal(windowLine([w('watching'), other(3)]), 'window: never seen minimized');
+  assert.equal(windowLine([w('watching'), w('seen'), other(3)]), 'window: never seen minimized');
+  // Nothing was looked at: that is not "never minimized".
+  assert.equal(windowLine([w('watching'), other(3)]), 'window: none seen');
+  assert.equal(windowLine([w('watching'), w('editorGone')]), 'window: none seen; no editor for 30 s, the watch ended');
   assert.equal(
-    windowLine([w('watching'), w('sentBehind', { ok: true }), w('minimized'), w('restored', { minimizedMs: 61_400 }), w('minimized')]),
-    'window: minimized 2 time(s), 61 s in all, 1 not seen restored; sent behind 1 time(s)',
+    windowLine([w('watching'), w('seen'), w('sentBehind', { ok: true }), w('minimized', at(0)), w('restored', { minimizedMs: 61_400, ...at(61) }), w('minimized', at(100)), { ...other(3), ...at(3_700) }]),
+    'window: minimized 2 time(s), 3661 s in all, 1 still minimized at the end; sent behind 1 time(s)',
   );
-  assert.equal(windowLine([w('watching'), w('minimized'), w('restored', { minimizedMs: 2_000 }), w('watchFailed')]), 'window: minimized 1 time(s), 2 s in all; the watch ended early');
-  assert.equal(windowLine([w('watching'), w('sentBehind', { ok: false })]), 'window: never seen minimized; could not be sent behind 1 time(s)');
+  assert.equal(windowLine([w('watching'), w('seen'), w('minimized', at(0)), w('restored', { minimizedMs: 2_000, ...at(2) }), w('watchFailed')]), 'window: minimized 1 time(s), 2 s in all; the watch ended early');
+  assert.equal(windowLine([w('watching'), w('seen'), w('sentBehind', { ok: false })]), 'window: never seen minimized; could not be sent behind 1 time(s)');
+  // Two windows: each one's own time.
+  const two = [w('watching'), w('seen'), w('seen', { window: 2 }), w('minimized', at(0)), w('minimized', { window: 2, ...at(5) }), w('restored', { minimizedMs: 10_000, ...at(10) }), { ...other(3), ...at(20) }];
+  assert.equal(windowLine(two), 'window: minimized 2 time(s), 25 s in all, 1 still minimized at the end');
 });
 
 test('files a scan could not read are listed by target, whatever the step said', () => {

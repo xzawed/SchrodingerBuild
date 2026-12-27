@@ -20,7 +20,7 @@ function changes(looks, keepBehind) {
 
 test('without keep-behind the watch only tells when a window was minimized and restored', () => {
   assert.deepEqual(changes([[['7', false]], [['7', false]], [['7', true]], [['7', true]], [['7', false]], [['7', false]]], false), [
-    [[], []],
+    [[{ event: 'seen', window: 1 }], []],
     [[], []],
     [[{ event: 'minimized', window: 1 }], []],
     [[], []],
@@ -31,7 +31,7 @@ test('without keep-behind the watch only tells when a window was minimized and r
 
 test('with keep-behind a window goes behind once, and comes back behind when it was minimized', () => {
   assert.deepEqual(changes([[['7', false]], [['7', false]], [['7', true]], [['7', false]], [['7', false]]], true), [
-    [[], ['behind 7']],
+    [[{ event: 'seen', window: 1 }], ['behind 7']],
     [[], []],
     [[{ event: 'minimized', window: 1 }], ['restore 7']],
     [[{ event: 'restored', window: 1, minimizedMs: 2_000 }], []],
@@ -41,7 +41,7 @@ test('with keep-behind a window goes behind once, and comes back behind when it 
 
 test('a window that stays minimized is restored again at every look, and told once', () => {
   assert.deepEqual(changes([[['7', true]], [['7', true]], [['7', true]]], true), [
-    [[{ event: 'minimized', window: 1 }], ['restore 7']],
+    [[{ event: 'seen', window: 1 }, { event: 'minimized', window: 1 }], ['restore 7']],
     [[], ['restore 7 again']],
     [[], ['restore 7 again']],
   ]);
@@ -49,7 +49,7 @@ test('a window that stays minimized is restored again at every look, and told on
 
 test('a second window gets its own number and goes behind on its own first look', () => {
   const [, second, third] = changes([[['7', false]], [['7', false], ['9', false]], [['9', true]]], true);
-  assert.deepEqual(second, [[], ['behind 9']]);
+  assert.deepEqual(second, [[{ event: 'seen', window: 2 }], ['behind 9']]);
   assert.deepEqual(third, [[{ event: 'minimized', window: 2 }], ['restore 9']]);
 });
 
@@ -85,6 +85,7 @@ test('the run says that it is watched, and every request to the window that was 
   const { records, asked } = await follow([seen(['7', false]), seen(['7', true]), seen(['7', false])], { keepBehind: true });
   assert.deepEqual(records, [
     { event: 'watching', keepBehind: true },
+    { event: 'seen', window: 1 },
     { event: 'sentBehind', window: 1, ok: true },
     { event: 'minimized', window: 1 },
     { event: 'sentBehind', window: 1, ok: true },
@@ -95,7 +96,7 @@ test('the run says that it is watched, and every request to the window that was 
 
 test('without keep-behind nothing but looks is asked for', async () => {
   const { records, asked } = await follow([seen(['7', false]), seen(['7', true]), seen(['7', false])]);
-  assert.deepEqual(records.map((r) => r.event), ['watching', 'minimized', 'restored']);
+  assert.deepEqual(records.map((r) => r.event), ['watching', 'seen', 'minimized', 'restored']);
   assert.deepEqual(asked, ['look', 'look', 'look']);
 });
 
@@ -106,14 +107,17 @@ test('a request the window refused is recorded as such', async () => {
 
 test('the watch ends when no editor of the profile was there for 30 s, not while it starts or between two looks', async () => {
   assert.equal((await follow([...Array(10).fill(NONE), seen(['7', false]), NONE, NONE, seen(['7', false])])).looks, 14);
-  assert.equal((await follow(Array(40).fill(NONE))).looks, 17);
+  const none = await follow(Array(40).fill(NONE));
+  assert.equal(none.looks, 17);
+  // It says so: what a window did after that is not in the run's log.
+  assert.deepEqual(none.records, [{ event: 'watching', keepBehind: false }, { event: 'editorGone' }]);
 });
 
 test('a watch that broke says so: a run without records of a minimized window then proves nothing', async () => {
   const { records } = await follow([seen(['7', false]), new Error('the helper ended'), seen(['7', false])]);
-  assert.deepEqual(records, [{ event: 'watching', keepBehind: false }, { event: 'watchFailed' }]);
+  assert.deepEqual(records, [{ event: 'watching', keepBehind: false }, { event: 'seen', window: 1 }, { event: 'watchFailed' }]);
   // The driver closed the helper because the queue was over: that is not a failure.
-  assert.deepEqual((await follow([seen(['7', false]), new Error('closed')])).records, [{ event: 'watching', keepBehind: false }]);
+  assert.deepEqual((await follow([seen(['7', false]), new Error('closed')])).records, [{ event: 'watching', keepBehind: false }, { event: 'seen', window: 1 }]);
 });
 
 const skip = process.platform !== 'win32' && 'a Windows helper';

@@ -30,6 +30,7 @@ export function windowChanges(state, seen, { keepBehind, at }) {
   for (const { h, minimized } of seen) {
     const before = state.windows.get(h);
     const window = before?.window ?? ++count;
+    if (before === undefined) events.push({ event: 'seen', window });
     const since = before?.minimizedAt;
     const minimizedNow = minimized && since === undefined;
     if (minimizedNow) events.push({ event: 'minimized', window });
@@ -41,8 +42,9 @@ export function windowChanges(state, seen, { keepBehind, at }) {
 }
 
 /**
- * Looks every 2 s until `over()`, or until no editor of the profile was there for 30 s. Records: `watching` once a look
- * was answered, `minimized`, `restored` (with the time in between), `sentBehind`, and `watchFailed` when it had to stop.
+ * Looks every 2 s until `over()`, or until no editor of the profile was there for 30 s (`editorGone`). Records: `watching`
+ * once a look was answered, `seen` for each new window, `minimized`, `restored` (with the time in between), `sentBehind`,
+ * and `watchFailed` when it had to stop.
  *
  * @param {object} p
  * @param {(line: string) => Promise<any>} p.ask one request to the helper and its answer
@@ -63,7 +65,7 @@ export async function followWindows({ ask, record, over, keepBehind = false, sle
       if (!watching) record({ event: 'watching', keepBehind });
       watching = true;
       if (processes > 0) seenAt = at;
-      else if (at - seenAt > GONE_MS) return;
+      else if (at - seenAt > GONE_MS) return record({ event: 'editorGone' });
       const change = windowChanges(state, windows, { keepBehind, at });
       state = change.state;
       change.events.forEach(record);
