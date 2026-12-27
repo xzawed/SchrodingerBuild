@@ -12,6 +12,7 @@ import {
   PROJECT_ID,
   cleanupAll,
   faultyFs,
+  flushLogFs,
   makeKeys,
   putPlain,
   readText,
@@ -338,6 +339,21 @@ test('drafts over the size limits fail', async () => {
     failed: 2,
   });
   expect(await fsp.readdir(draftsRoot)).toHaveLength(5);
+});
+
+test('drafts are flushed to the disk before the rename, the restored workspace files are not', async () => {
+  const log = flushLogFs();
+  const { ws, draftsRoot, store } = await setup({ fs: log.fs });
+  await putPlain(ws, 'a.txt', 'v1');
+  await store.write([
+    { plainRel: 'a.txt', text: 'in place', baseHash: hashOf('v1') },
+    { plainRel: 'b.txt', text: 'a copy' },
+    { untitledName: 'Untitled-1', text: 'untitled' },
+  ]);
+  expect(log.writes.splice(0)).toEqual(Array(3).fill({ dir: draftsRoot, flush: true }));
+
+  expect((await store.restore()).kept).toBe(0);
+  expect(log.writes).toEqual(Array(3).fill({ dir: ws, flush: false }));
 });
 
 test('a failed workspace write keeps the draft', async () => {

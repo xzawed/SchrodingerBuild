@@ -3,10 +3,10 @@ import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { encryptPath, parseHeader } from '@sbuild/crypto';
+import { encryptFile, encryptPath, parseHeader } from '@sbuild/crypto';
 import type { SyncFs } from '../src/fs-util.js';
 import { KeyRing } from '../src/keyring.js';
-import { openRecord } from '../src/sealed.js';
+import { openRecord, sealRecord } from '../src/sealed.js';
 import {
   DEFAULT_VAULT_EXCLUDES,
   DEFAULT_VAULT_MAX_BYTES,
@@ -17,11 +17,13 @@ import {
   vaultFileName,
 } from '../src/vault.js';
 import {
+  OTHER_PROJECT_ID,
   PROJECT_ID,
   type Triple,
   cleanupAll,
   decryptAt,
   faultyFs,
+  flushLogFs,
   listTree,
   makeKeys,
   putCipher,
@@ -36,6 +38,8 @@ afterEach(cleanupAll);
 
 const STAMP = '20261103T010203Z';
 const RECORD = /^[0-9a-f]{64}$/;
+/** A restore that restored, kept and discarded no record. */
+const NOTHING = { restored: 0, kept: 0, discarded: 0, missingVersions: [] };
 
 function vaultConfig(t: Triple, extra: Partial<VaultConfig> = {}): VaultConfig {
   return { root: t.ignored, excludes: DEFAULT_VAULT_EXCLUDES, maxBytes: DEFAULT_VAULT_MAX_BYTES, ...extra };
@@ -685,7 +689,7 @@ test('a failed restore leaves earlier records untouched for the rest of the sess
   expect(existsSync(join(t.repo, encryptPath(keys.nameKey, '.env')))).toBe(false);
 });
 
-test('an ignored-file event processed before restore writes no record', async () => {
+test('an ignored-file event processed before restore writes no record; the restore adopts it', async () => {
   const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
   const fresh = await tmpPairSharing(t);
   const { engine } = startEngine(fresh, keys);
@@ -694,9 +698,12 @@ test('an ignored-file event processed before restore writes no record', async ()
   await putPlain(fresh.ws, '.env', 'NEW=1\n');
   engine.enqueueWorkspace('.env');
 
-  expect(await engine.restoreVault()).toEqual({ restored: 0, kept: 1, discarded: 0, missingVersions: [] });
+  expect(await engine.restoreVault()).toEqual(NOTHING);
   expect(await fsp.readFile(join(t.ignored, name))).toEqual(before);
   expect(await readText(join(fresh.ws, '.env'))).toBe('NEW=1\n');
+  await engine.fullRescan();
+  expect(await records(t)).toEqual([name]);
+  expect(await recordText(t, keys, '.env')).toBe('NEW=1\n');
 });
 
 test('nothing is written before restore even without an earlier record', async () => {
@@ -769,6 +776,322 @@ test('restore never writes through a symlinked parent folder', async () => {
   expect(second.restored).toEqual({ restored: 0, kept: 1, discarded: 0, missingVersions: [] });
   expect(await fsp.readdir(outside)).toEqual([]);
   expect(await records(t)).toHaveLength(1);
+});
+
+// ---- started again on a workspace that is already in use (window reload, reconnect) ----------
+
+const SET_ASIDE = /^[0-9a-f]{64}\.aside-[0-9a-f]{16}$/;
+
+async function setAside(t: Triple): Promise<string[]> {
+  return (await fsp.readdir(t.ignored)).filter((name) => SET_ASIDE.test(name));
+}
+
+test('a file that is already in the workspace takes its record over, and its later saves and its deletion reach it', async () => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  const again = await vaulted({ t, keys });
+  expect(again.restored).toEqual(NOTHING);
+  // The same content under the same key is not written again.
+  expect(await fsp.readFile(join(t.ignored, name))).toEqual(before);
+
+  await touch(again.engine, t, '.env', 'TOKEN=new\n');
+  expect(await recordText(t, keys, '.env')).toBe('TOKEN=new\n');
+  expect(again.skipped).toEqual([]);
+
+  await fsp.unlink(join(t.ws, '.env'));
+  again.engine.enqueueWorkspace('.env');
+  await again.engine.idle();
+  expect(await records(t)).toEqual([]);
+  expect(existsSync(join(t.repo, encryptPath(keys.nameKey, '.env')))).toBe(false);
+});
+
+test('a file changed while no engine ran gets a new record at the next rescan, and the old one is set aside', async () => {
+  const { t, keys, name, before } = await priorRecord('secrets/\n', 'secrets/a.txt', 'old\n');
+  await putPlain(t.ws, 'secrets/a.txt', 'newer\n');
+  const again = await vaulted({ t, keys });
+  expect(again.restored).toEqual(NOTHING);
+  expect(await records(t)).toEqual([name]);
+  expect(await recordText(t, keys, 'secrets/a.txt')).toBe('newer\n');
+  expect(await readText(join(t.ws, 'secrets/a.txt'))).toBe('newer\n');
+  const [aside, ...more] = await setAside(t);
+  expect(more).toEqual([]);
+  expect(aside.startsWith(`${name}.`)).toBe(true);
+  expect(await fsp.readFile(join(t.ignored, aside))).toEqual(before);
+
+  // Only the first comparison sets a record aside. Later saves write over the record of this session.
+  await touch(again.engine, t, 'secrets/a.txt', 'newest\n');
+  expect(await recordText(t, keys, 'secrets/a.txt')).toBe('newest\n');
+  expect(await setAside(t)).toEqual([aside]);
+});
+
+// The first start could not open the record, so nobody has seen its content. Reloading is what a user would do next.
+test('a record that an earlier start could not open is not lost when a new file at its path takes it over', async () => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=the only copy\n');
+  const fresh = await tmpPairSharing(t);
+  const ffs = faultyFs([{ method: 'readFile', match: (p) => p === join(t.ignored, name), times: 1 }]);
+  const first = await vaulted({ t: fresh, keys, fs: ffs.fs });
+  expect(first.restored).toEqual({ ...NOTHING, kept: 1 });
+  await touch(first.engine, fresh, '.env', 'TOKEN=placeholder\n');
+  expect(first.skipped).toEqual([['kept-record', '.env']]);
+  await first.engine.dispose();
+
+  const again = await vaulted({ t: fresh, keys });
+  expect(again.restored).toEqual(NOTHING);
+  expect(await recordText(t, keys, '.env')).toBe('TOKEN=placeholder\n');
+  const [aside, ...more] = await setAside(t);
+  expect(more).toEqual([]);
+  expect(await fsp.readFile(join(t.ignored, aside))).toEqual(before);
+
+  // The documented way back: with its own name again it restores in a new workspace.
+  await again.engine.dispose();
+  await fsp.unlink(join(t.ignored, name));
+  await fsp.rename(join(t.ignored, aside), join(t.ignored, name));
+  const back = await vaulted({ t: await tmpPairSharing(t), keys });
+  expect(back.restored).toEqual({ ...NOTHING, restored: 1 });
+  expect(await readText(join(back.t.ws, '.env'))).toBe('TOKEN=the only copy\n');
+});
+
+// The workspace is gone with its container, so a start after a crash has only what the record's own name holds.
+test('the old record keeps its name until the new one is in its place', async () => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  await putPlain(t.ws, '.env', 'TOKEN=newer\n');
+  const ffs = faultyFs([{ method: 'rename', match: (p) => p === join(t.ignored, name), times: 100 }]);
+  const again = await vaulted({ t, keys, fs: ffs.fs });
+  await again.engine.fullRescan();
+  expect(await fsp.readFile(join(t.ignored, name))).toEqual(before);
+  // Set aside once, however often the write is tried again.
+  expect(await setAside(t)).toHaveLength(1);
+
+  // The file goes back to what the record holds: nothing to write, and the record is there.
+  await touch(again.engine, t, '.env', 'TOKEN=abc\n');
+  expect(await fsp.readFile(join(t.ignored, name))).toEqual(before);
+  await again.engine.dispose();
+  const next = await vaulted({ t: await tmpPairSharing(t), keys });
+  expect(next.restored).toEqual({ ...NOTHING, restored: 1 });
+});
+
+test('a damaged record keeps its name until the new one is in its place', async () => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  const damaged = Buffer.alloc(before.length);
+  await fsp.writeFile(join(t.ignored, name), damaged);
+  const fresh = await tmpPairSharing(t);
+  const ffs = faultyFs([{ method: 'rename', match: (p) => p === join(t.ignored, name), times: 100 }]);
+  const second = await vaulted({ t: fresh, keys, fs: ffs.fs });
+  await touch(second.engine, fresh, '.env', 'TOKEN=new\n');
+  expect(await fsp.readFile(join(t.ignored, name))).toEqual(damaged);
+  expect(await setAside(t)).toHaveLength(1);
+});
+
+test('a taken-over file that is gone before it was compared leaves its record set aside', async () => {
+  const { t, keys, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  await putPlain(t.ws, '.env', 'NEW=1\n');
+  const { engine } = startEngine(t, keys);
+  await engine.initialLoad();
+  engine.enableVault(vaultConfig(t));
+  expect(await engine.restoreVault()).toEqual(NOTHING);
+  await fsp.unlink(join(t.ws, '.env'));
+  await engine.fullRescan();
+  expect(await records(t)).toEqual([]);
+  const asides = await setAside(t);
+  expect(asides).toHaveLength(1);
+  expect(await fsp.readFile(join(t.ignored, asides[0]))).toEqual(before);
+});
+
+test('a taken-over record of an older key version is resealed with the active key', async () => {
+  const { t, keys, name } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  const rotated = new KeyRing(Buffer.from(keys.nameKey), { version: 2, key: randomBytes(32) });
+  rotated.add(1, Buffer.from(keys.get(1)!));
+  const again = await vaulted({ t, keys: rotated });
+  expect(again.restored).toEqual(NOTHING);
+  expect(parseHeader(await fsp.readFile(join(t.ignored, name))).dekVersion).toBe(2);
+  expect(await recordText(t, rotated, '.env')).toBe('TOKEN=abc\n');
+});
+
+// Its record may hold the only copy, and a record that was never restored looks the same, so it comes back.
+test('a file deleted while no engine ran comes back at the next start, and deleting it again removes its record', async () => {
+  const { t, keys } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  await fsp.unlink(join(t.ws, '.env'));
+  const again = await vaulted({ t, keys });
+  expect(again.restored).toEqual({ ...NOTHING, restored: 1 });
+  expect(await readText(join(t.ws, '.env'))).toBe('TOKEN=abc\n');
+
+  await fsp.unlink(join(t.ws, '.env'));
+  await again.engine.fullRescan();
+  expect(await records(t)).toEqual([]);
+});
+
+test('taken-over records count towards the total, with the size the file has now', async () => {
+  const { t, keys } = await priorRecord('*.log\n', 'a.log', 'a'.repeat(10));
+  await putPlain(t.ws, 'a.log', 'a'.repeat(20));
+  const again = await vaulted({ t, keys, config: { maxTotalBytes: 25 } });
+  expect(again.restored).toEqual(NOTHING);
+  expect(await recordText(t, keys, 'a.log')).toBe('a'.repeat(20));
+
+  await touch(again.engine, t, 'b.log', 'b'.repeat(6));
+  expect(again.skipped).toEqual([['limit', 'b.log']]);
+  await touch(again.engine, t, 'c.log', 'c'.repeat(5));
+  expect(await records(t)).toEqual(['a.log', 'c.log'].map((rel) => vaultFileName(keys.nameKey, rel)).sort());
+});
+
+test('the record of a taken-over file that grew over a limit is set aside', async () => {
+  const { t, keys, before } = await priorRecord('*.log\n', 'a.log', 'a'.repeat(10));
+  await putPlain(t.ws, 'a.log', 'a'.repeat(30));
+  const again = await vaulted({ t, keys, config: { maxBytes: 20 } });
+  expect(again.restored).toEqual(NOTHING);
+  expect(await records(t)).toEqual([]);
+  expect(again.skipped).toEqual([['too-large', 'a.log']]);
+  const asides = await setAside(t);
+  expect(asides).toHaveLength(1);
+  expect(await fsp.readFile(join(t.ignored, asides[0]))).toEqual(before);
+});
+
+test('records over the limits are kept as they are even if their files are in the workspace', async () => {
+  const first = await vaulted({ gitignore: '*.log\n' });
+  const { t, keys } = first;
+  for (const name of ['a', 'b']) await touch(first.engine, t, `${name}.log`, name.repeat(10));
+  await first.engine.dispose();
+  const names = await records(t);
+  const before = await Promise.all(names.map((name) => fsp.readFile(join(t.ignored, name))));
+
+  for (const config of [{ maxBytes: 5 }, { maxFiles: 1 }, { maxTotalBytes: 15 }]) {
+    const again = await vaulted({ t, keys, config });
+    expect(again.restored).toEqual({ ...NOTHING, kept: 'maxBytes' in config ? 2 : 1 });
+    await again.engine.dispose();
+    expect(await records(t)).toEqual(names);
+    expect(await Promise.all(names.map((name) => fsp.readFile(join(t.ignored, name))))).toEqual(before);
+  }
+});
+
+test('a folder or a link at the path does not take the record over', async () => {
+  for (const kind of ['folder', 'link']) {
+    const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+    await fsp.unlink(join(t.ws, '.env'));
+    if (kind === 'folder') await fsp.mkdir(join(t.ws, '.env'));
+    else await fsp.symlink(join(t.ws, 'gone'), join(t.ws, '.env'), process.platform === 'win32' ? 'junction' : 'file');
+    const again = await vaulted({ t, keys });
+    expect(again.restored).toEqual({ ...NOTHING, kept: 1 });
+    expect(await records(t)).toEqual([name]);
+    expect(await fsp.readFile(join(t.ignored, name))).toEqual(before);
+  }
+});
+
+// ---- damaged records -------------------------------------------------------------------------
+
+const DAMAGE: Array<[string, (data: Buffer) => Buffer]> = [
+  ['a flipped byte', (data) => Buffer.from(data.map((byte, i) => (i === data.length - 1 ? byte ^ 1 : byte)))],
+  ['zeros', (data) => Buffer.alloc(data.length)],
+  ['an empty file', () => Buffer.alloc(0)],
+  ['a cut header', (data) => data.subarray(0, 20)],
+  ['text', () => Buffer.from('TOKEN=abc\n'.repeat(10))],
+];
+
+test.each(DAMAGE)('a damaged record (%s) is set aside at the next save of its path, not deleted', async (_what, damage) => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  const damaged = damage(before);
+  await fsp.writeFile(join(t.ignored, name), damaged);
+
+  const fresh = await tmpPairSharing(t);
+  const second = await vaulted({ t: fresh, keys });
+  expect(second.restored).toEqual({ ...NOTHING, kept: 1 });
+  // Without a save of the path it stays where it is.
+  await second.engine.fullRescan();
+  expect(await fsp.readdir(t.ignored)).toEqual([name]);
+
+  await touch(second.engine, fresh, '.env', 'TOKEN=new\n');
+  expect(second.skipped).toEqual([]);
+  expect(second.issues).toEqual([]);
+  expect(await recordText(t, keys, '.env')).toBe('TOKEN=new\n');
+  const [aside, ...more] = await setAside(t);
+  expect(more).toEqual([]);
+  expect(aside.startsWith(`${name}.`)).toBe(true);
+  expect(await fsp.readFile(join(t.ignored, aside))).toEqual(damaged);
+
+  // Later saves replace the good record only, and a later start restores it and leaves the other alone.
+  await touch(second.engine, fresh, '.env', 'TOKEN=newer\n');
+  await second.engine.dispose();
+  const third = await vaulted({ t: await tmpPairSharing(t), keys });
+  expect(third.restored).toEqual({ ...NOTHING, restored: 1 });
+  expect(await readText(join(third.t.ws, '.env'))).toBe('TOKEN=newer\n');
+  expect(await fsp.readdir(t.ignored)).toEqual([name, aside]);
+});
+
+test('a damaged record whose file is still in the workspace is replaced from it at the next rescan', async () => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  await fsp.writeFile(join(t.ignored, name), Buffer.alloc(before.length));
+  const again = await vaulted({ t, keys });
+  expect(again.restored).toEqual({ ...NOTHING, kept: 1 });
+  expect(await recordText(t, keys, '.env')).toBe('TOKEN=abc\n');
+  expect(await setAside(t)).toHaveLength(1);
+});
+
+test('a failed write after the damaged record was set aside is tried again and sets nothing else aside', async () => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  await fsp.writeFile(join(t.ignored, name), Buffer.alloc(before.length));
+  const fresh = await tmpPairSharing(t);
+  const ffs = faultyFs([
+    { method: 'rename', match: (p) => p === join(t.ignored, name), times: 1 },
+    { method: 'writeFile', match: (p) => dirname(p) === t.ignored, times: 1 },
+  ]);
+  const second = await vaulted({ t: fresh, keys, fs: ffs.fs });
+  await touch(second.engine, fresh, '.env', 'TOKEN=new\n');
+  expect(await recordText(t, keys, '.env')).toBe('TOKEN=new\n');
+  expect(await setAside(t)).toHaveLength(1);
+  expect(second.issues).toEqual([]);
+});
+
+test('a damaged record that is gone by the next save of its path is no problem', async () => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  await fsp.writeFile(join(t.ignored, name), Buffer.alloc(before.length));
+  const fresh = await tmpPairSharing(t);
+  const second = await vaulted({ t: fresh, keys });
+  await fsp.unlink(join(t.ignored, name));
+  await touch(second.engine, fresh, '.env', 'TOKEN=new\n');
+  expect(second.issues).toEqual([]);
+  expect(await recordText(t, keys, '.env')).toBe('TOKEN=new\n');
+  expect(await setAside(t)).toEqual([]);
+});
+
+test('a record in a newer format, of another project or with another layout inside is not taken for a damaged one', async () => {
+  const { t, keys, name, before } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  const sealed = { kind: 'ignored' as const, fileName: name, dekVersion: 1, key: keys.get(1)!, content: Buffer.from('x') };
+  const newer = Buffer.from(before);
+  newer[4]++;
+  const others: Array<[string, Buffer]> = [
+    ['newer format', newer],
+    ['another project', sealRecord({ ...sealed, projectId: OTHER_PROJECT_ID, meta: { path: '.env' } })],
+    ["another path's name", sealRecord({ ...sealed, projectId: PROJECT_ID, meta: { path: 'b.env' } })],
+    ['another layout', encryptFile({ ...sealed, projectId: PROJECT_ID, relPath: `.sbuild-ignored/${name}`, plaintext: Buffer.from('{}') })],
+  ];
+  for (const [what, data] of others) {
+    await fsp.writeFile(join(t.ignored, name), data);
+    const fresh = await tmpPairSharing(t);
+    const second = await vaulted({ t: fresh, keys });
+    await touch(second.engine, fresh, '.env', 'TOKEN=new\n');
+    await second.engine.dispose();
+    expect(second.restored, what).toEqual({ ...NOTHING, kept: 1 });
+    expect(second.skipped, what).toEqual([['kept-record', '.env']]);
+    expect(await fsp.readdir(t.ignored), what).toEqual([name]);
+    expect(await fsp.readFile(join(t.ignored, name)), what).toEqual(data);
+  }
+});
+
+test('records are flushed to the disk before the rename, workspace and repo files are not', async () => {
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  const log = flushLogFs();
+  const first = await vaulted({ t, keys, gitignore: '.env\n', fs: log.fs });
+  await touch(first.engine, t, '.env', 'TOKEN=abc\n');
+  await first.engine.dispose();
+  // Restored into a new workspace and resealed there under a newer key: a workspace write, then a record write.
+  const rotated = new KeyRing(Buffer.from(keys.nameKey), { version: 2, key: randomBytes(32) });
+  rotated.add(1, Buffer.from(keys.get(1)!));
+  const fresh = await tmpPairSharing(t);
+  const second = await vaulted({ t: fresh, keys: rotated, fs: log.fs });
+  expect(second.restored).toEqual({ ...NOTHING, restored: 1 });
+
+  const flushed = (dir: string) => log.writes.filter((w) => w.dir === dir).map((w) => w.flush);
+  expect(flushed(t.ignored)).toEqual([true, true]);
+  expect(flushed(fresh.ws)).toEqual([false, false]);
+  expect(flushed(t.repo)).toEqual([false]);
 });
 
 test('restoreVault requires enableVault', async () => {
