@@ -85,6 +85,27 @@ test('initialLoad skips .git and reports foreign files without plaintext', async
   for (const issue of issues) expect(issue.plainRel).toBeUndefined();
 });
 
+test('a file named like another name of .git syncs like any file, and an unencrypted one in the clone is reported', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  // On Windows `git~1` may be this clone's `.git` itself.
+  const names = process.platform === 'win32' ? ['git~2', 'GIT~9'] : ['git~1', 'git~2', 'GIT~9'];
+  await putCipher(pair.repo, keys, 'a/git~2', 'cipher\n');
+  for (const name of names) await fsp.writeFile(join(pair.repo, name), 'plain\n');
+  const { engine, issues } = startEngine(pair, keys);
+
+  expect(await engine.initialLoad()).toEqual({ files: 1 });
+
+  expect(await listTree(pair.ws)).toEqual(['a/git~2']);
+  expect(issues.map((i) => [i.code, i.repoRel]).sort()).toEqual(names.map((name) => ['MALFORMED_NAME', name]).sort());
+  for (const name of names) expect(await readText(join(pair.repo, name))).toBe('plain\n');
+  // The other way: a workspace file of such a name goes to the clone under its encrypted name.
+  await putPlain(pair.ws, 'git~3', 'mine\n');
+  await engine.fullRescan();
+  expect(await readText(join(pair.ws, 'git~3'))).toBe('mine\n');
+  expect(existsSync(join(pair.repo, encryptPath(keys.nameKey, 'git~3')))).toBe(true);
+});
+
 test('saving over a repo file that is not ciphertext keeps the repo bytes and reports NOT_ENCRYPTED', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();

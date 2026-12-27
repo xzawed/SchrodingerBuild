@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { DEFAULT_IGNORED_MAX_BYTES, DEV_CACHE_NAMES, MAX_IGNORED_MAX_BYTES } from '@sbuild/ext-protocol';
+import { DEFAULT_IGNORED_MAX_BYTES, DEV_CACHE_NAMES, MAX_IGNORED_MAX_BYTES, isRepoPath } from '@sbuild/ext-protocol';
 import {
   DataDirOverlapError,
   FIXED_PATH,
@@ -236,6 +236,17 @@ test('isDotGitAlias accepts the case variants of .git and of its 8.3 names, noth
   // Grok review: the host folds git~1 onto GIT~1 too, and the number can go past 4.
   for (const n of ['.git', 'git', '.git.', '.git ', '.gıt', 'GIT~10', 'GIT~0', 'GITX~1', '.GIT/x', '../.GIT', '']) expect(isDotGitAlias(n)).toBe(false);
   expect(DOT_GIT_ALIAS_CANDIDATES).toHaveLength(7 + 9 * 8);
+});
+
+test('the paths of git states and histories refuse the same other names of .git as the mounts', () => {
+  for (const name of DOT_GIT_ALIAS_CANDIDATES) {
+    expect(isRepoPath(name), name).toBe(false);
+    expect(isRepoPath(`a/${name}/config`), name).toBe(false);
+  }
+  for (const name of ['git', 'git~', 'git~0', 'GIT~10', 'GITX~1', '.gıt', '.github']) {
+    expect(isDotGitAlias(name), name).toBe(false);
+    expect(isRepoPath(name), name).toBe(true);
+  }
 });
 
 test('runArgs mounts every .git alias read-only, like .git itself', () => {

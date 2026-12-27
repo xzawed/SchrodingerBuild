@@ -161,10 +161,13 @@ const MAX_PATH_CHARS = 4096;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const DRIVE_PREFIX = /^[A-Za-z]:/;
 
-/** `.git` and its case-insensitive host aliases (`.GIT`, `.git.`, `.git `, 8.3 `GIT~1`); the set `dotGitAliases` in ext-ui covers. */
+/**
+ * `.git` and what a host may read as it: the names of `DOT_GIT_ALIAS_CANDIDATES` in ext-ui (its case variants and the
+ * 8.3 names `git~1` to `git~9` in every case), each also with the trailing dots and spaces that Windows drops.
+ */
 function isDotGitAlias(part: string): boolean {
   const name = part.replace(/[ .]+$/, '').toLowerCase();
-  return name === '.git' || name === 'git~1';
+  return name === '.git' || /^git~[1-9]$/.test(name);
 }
 
 export function isObjectId(value: unknown): value is string {

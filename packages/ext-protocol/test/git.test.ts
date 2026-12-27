@@ -150,13 +150,15 @@ test('one state uses one object id length', () => {
 
 test('paths must be repo paths', () => {
   for (const bad of ['', '/a', 'a//b', 'a/../b', 'a\\b', 'a\0b', './a', 'a/.', 'a/', '..',
-    'a\x01b', 'a\x1fb', 'a\x7fb', 'a\nb', 'C:/x', 'c:foo', 'Z:', '.GIT', '.git.', '.git ', 'GIT~1', 'git~1.', 'a/.Git/config', '.git/hooks', 'x/GIT~1 ']) {
+    'a\x01b', 'a\x1fb', 'a\x7fb', 'a\nb', 'C:/x', 'c:foo', 'Z:', '.GIT', '.git.', '.git ', 'GIT~1', 'git~1.', 'a/.Git/config', '.git/hooks', 'x/GIT~1 ',
+    'git~2', 'GIT~5', 'Git~9', 'a/git~3/config', 'x/GIT~4. ']) {
     expect(parseGitState(state([{ kind: 'untracked', path: bad }])), JSON.stringify(bad)).toBeUndefined();
     expect(isRepoPath(bad), JSON.stringify(bad)).toBe(false);
   }
   expect(isRepoPath('a/b.c')).toBe(true);
   expect(isRepoPath('.gitignore')).toBe(true);
   expect(isRepoPath('.github/x')).toBe(true);
+  for (const other of ['git', 'git~', 'git~0', 'git~10', 'git~1x', 'xgit~1', 'git1']) expect(isRepoPath(other), other).toBe(true);
   expect(isRepoPath('x/C:/y')).toBe(true);
   // Leading '-' is allowed: callers always pass '--' and --literal-pathspecs.
   expect(isRepoPath('-rf')).toBe(true);

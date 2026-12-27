@@ -137,6 +137,7 @@ C에서 일의 경계는 지금과 같다. 호스트는 git과 암호문을, 컨
   - `markResolved`: 할 수 있는 일은 충돌 항목의 `git add`뿐이다. 그래도 개발자가 고르지 않은 해결을 확정할 수 있으므로 호출마다 컨테이너 창에 알린다. 호스트 `git add`도 저장소 설정의 프로그램(정리 필터, `core.fsmonitor` 등)을 부를 수 있으므로, 6.2의 막음을 똑같이 건다(S5).
 - **[M4 구현]** Task 1·5(PR #120·#125).
   - 경로 검사(`isRepoPath`)는 제어 문자, `\`, 맨 앞의 `/`, 드라이브 접두사가 붙은 첫 조각, 빈 조각·`.`·`..`, `.git`과 그 다른 이름(`git~1`, 끝의 공백과 점)을 거부한다. 맨 앞의 `-`는 받는다. 부르는 쪽이 늘 `--`와 `--literal-pathspecs`를 넘기기 때문이다.
+    - **[2026-12-28 구현]** 다른 이름에 `git~2`–`git~9`도 넣는다. `/repo`의 다른 이름 마운트(`DOT_GIT_ALIAS_CANDIDATES`)와 같은 범위이고, 두 쪽이 같은지는 `packages/ext-ui/test/container.test.ts`가 본다.
     - **[2026-12-27 구현]** `markResolved`는 암호화된 경로(`isEncryptedRepoPath`)만 넘긴다. 그 밖의 글자열은 git에 넘기지 않고 건너뛴 수에 넣는다. 호출 전체를 거절하지는 않는다.
   - `markResolved`는 경로가 **마지막으로 보낸** 상태의 충돌 항목일 때만 받는다. "마지막 상태"는 보내기가 끝나기 전에 정한다. 그다음 호스트에서 `git ls-files -u`로 아직 충돌 항목인지 다시 확인하고, 경로마다 lstat로 일반 파일이거나 없는 것(지운 파일)만 남긴다. 폴더, 심볼릭 링크, junction이거나 위 폴더가 링크면 git을 부르지 않고 실패로 센다. 남은 경로는 한 번의 `git add --pathspec-from-file=- --pathspec-file-nul`로 더하므로, 하나라도 실패하면 아무것도 더해지지 않는다.
   - 확인과 `git add` 사이에 위 폴더가 링크로 바뀌는 경우는 막지 못한다. 2026-12-05에 git 2.56.0.windows.2와 Docker Desktop으로 재 보니, git은 심볼릭 링크 너머의 경로를 더하지 않았고("beyond a symbolic link"), 컨테이너가 바인드 마운트에 만든 링크는 호스트 git이 따라가지 않아 없는 경로로 봤다. 호스트 git이 따라가는 것은 호스트에서 만든 NTFS junction뿐이다(Git for Windows 2.56은 junction인 위 폴더를 거쳐 스테이징했다). 그래서 lstat 확인이 junction을 거절한다. Linux 컨테이너는 junction을 만들 수 없다.
