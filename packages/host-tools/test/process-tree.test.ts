@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { runQuiet, treeKill } from '../src/docker.js';
+import { runQuiet, treeKill } from '../src/process-tree.js';
 
 const alive = (pid: number): boolean => {
   try {
@@ -21,11 +21,14 @@ async function until(cond: () => boolean, ms: number): Promise<void> {
   }
 }
 
-/** A command that starts a child of its own, as `docker build` starts the buildx plugin, and writes the child's PID. */
+/**
+ * A command that starts a child of its own, as `docker build` starts the buildx plugin, and writes the child's PID.
+ * Detached on Windows, where Node otherwise ends its children when it ends, which docker does not.
+ */
 const parentArgs = (pidFile: string): string[] => [
   '-e',
   `const { spawn } = require('node:child_process');
-const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: process.platform === 'win32' });
 require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));
 setInterval(() => {}, 1000);`,
 ];
