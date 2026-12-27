@@ -4,7 +4,7 @@ import * as fsp from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { encryptFile, encryptPath, parseHeader } from '@sbuild/crypto';
-import type { SyncFs } from '../src/fs-util.js';
+import { type SyncFs, sha256hex } from '../src/fs-util.js';
 import { KeyRing } from '../src/keyring.js';
 import { openRecord, sealRecord } from '../src/sealed.js';
 import {
@@ -19,6 +19,7 @@ import {
 import {
   OTHER_PROJECT_ID,
   PROJECT_ID,
+  ScriptedWriter,
   type Triple,
   cleanupAll,
   decryptAt,
@@ -234,6 +235,42 @@ test('a draft copy of an ignored file is vaulted, a draft copy of a synced file 
   expect(await engine.isIgnoredPath('secrets/a/b.txt')).toBe(true);
   expect(await engine.isIgnoredPath('a.txt')).toBe(false);
   expect(await engine.isIgnoredPath(textCopy)).toBe(false);
+});
+
+test('a draft copy of a draft copy of an ignored file is vaulted too, at any depth', async () => {
+  const { t, keys, engine } = await vaulted({ gitignore: '.env\n' });
+  const second = `.env.sbuild-draft-${STAMP}.sbuild-draft-20261104T010203Z`;
+  const third = `sub/${second}.sbuild-draft-20261105T010203Z-2`;
+  const textCopy = `a.txt.sbuild-draft-${STAMP}.sbuild-draft-20261104T010203Z`;
+  await putPlain(t.ws, second, 'TOKEN=second\n');
+  await putPlain(t.ws, third, 'TOKEN=third\n');
+  await putPlain(t.ws, textCopy, 'draft text\n');
+  await engine.fullRescan();
+
+  for (const rel of [second, third]) {
+    expect(existsSync(join(t.repo, encryptPath(keys.nameKey, rel)))).toBe(false);
+    expect(await engine.isIgnoredPath(rel)).toBe(true);
+  }
+  expect(await recordText(t, keys, second)).toBe('TOKEN=second\n');
+  expect(await recordText(t, keys, third)).toBe('TOKEN=third\n');
+  expect((await decryptAt(t.repo, keys, textCopy)).text).toBe('draft text\n');
+  expect(await engine.isIgnoredPath(textCopy)).toBe(false);
+});
+
+test('with the vault off, a draft copy of a draft copy of an ignored file does not reach the repo', async () => {
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  const copy = `.env.sbuild-draft-${STAMP}.sbuild-draft-20261104T010203Z`;
+  await putPlain(t.ws, '.gitignore', '.env\n');
+  const { engine } = startEngine(t, keys);
+  await engine.initialLoad();
+  await engine.fullRescan();
+  // Judged for a watcher event and on the rescan's walk.
+  await touch(engine, t, copy, 'TOKEN=draft\n');
+  await engine.fullRescan();
+  await putPlain(t.ws, `sub/${copy}`, 'TOKEN=draft\n');
+  await engine.fullRescan();
+  expect(await listTree(t.repo)).toEqual([encryptPath(keys.nameKey, '.gitignore')]);
 });
 
 test('an ignored folder is vaulted file by file and its records go when it is removed', async () => {
@@ -1092,6 +1129,107 @@ test('records are flushed to the disk before the rename, workspace and repo file
   expect(flushed(t.ignored)).toEqual([true, true]);
   expect(flushed(fresh.ws)).toEqual([false, false]);
   expect(flushed(t.repo)).toEqual([false]);
+});
+
+// ---- contentRecord ----------------------------------------------------------------------
+
+const hashOf = (text: string) => sha256hex(Buffer.from(text));
+
+test('contentRecord: recorded while the repo or the vault holds that content of that path', async () => {
+  const { t, engine } = await vaulted({ gitignore: '.env\n' });
+  for (const rel of ['a.txt', '.env']) {
+    expect(await engine.contentRecord(rel, hashOf('one'))).toBe('unrecorded');
+    await touch(engine, t, rel, 'one');
+    expect(await engine.contentRecord(rel, hashOf('one'))).toBe('recorded');
+    // In the workspace only, so far.
+    await putPlain(t.ws, rel, 'two');
+    expect(await engine.contentRecord(rel, hashOf('two'))).toBe('unrecorded');
+    await engine.fullRescan();
+    expect(await engine.contentRecord(rel, hashOf('two'))).toBe('recorded');
+    expect(await engine.contentRecord(rel, hashOf('one'))).toBe('unrecorded');
+    expect(await engine.runExclusive(() => engine.contentRecord(rel, hashOf('two')))).toBe('recorded');
+  }
+});
+
+test('contentRecord: a file whose write to the repo was refused is unrecorded, not never', async () => {
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  const writer = new ScriptedWriter(t.repo);
+  const { engine } = startEngine(t, keys, { repoWriter: writer });
+  await engine.initialLoad();
+  writer.nextFor(encryptPath(keys.nameKey, 'a.txt'), { kind: 'rejected' }, 'real');
+  await touch(engine, t, 'a.txt', 'one');
+  expect(await engine.contentRecord('a.txt', hashOf('one'))).toBe('unrecorded');
+  await engine.fullRescan();
+  expect(await engine.contentRecord('a.txt', hashOf('one'))).toBe('recorded');
+});
+
+test('contentRecord: never for an ignored file the vault does not take', async () => {
+  const { t, engine, skipped } = await vaulted({
+    gitignore: '.env\n*.log\nsecrets/\n',
+    config: { maxBytes: 20, maxFiles: 1, excludes: [...DEFAULT_VAULT_EXCLUDES, 'data'] },
+  });
+  await touch(engine, t, '.env', 'TOKEN=1');
+  await touch(engine, t, 'big.log', 'x'.repeat(21));
+  await touch(engine, t, 'secrets/over.txt', 'x');
+  await touch(engine, t, 'data/a.log', 'x');
+  expect(skipped).toEqual([
+    ['too-large', 'big.log'],
+    ['limit', 'secrets/over.txt'],
+  ]);
+  expect(await engine.contentRecord('.env', hashOf('TOKEN=1'))).toBe('recorded');
+  expect(await engine.contentRecord('big.log', hashOf('x'.repeat(21)))).toBe('never');
+  expect(await engine.contentRecord('secrets/over.txt', hashOf('x'))).toBe('never');
+  expect(await engine.contentRecord('data/a.log', hashOf('x'))).toBe('never');
+
+  const off = await tmpTriple();
+  await putPlain(off.ws, '.gitignore', '.env\n');
+  const { engine: noVault } = startEngine(off, makeKeys());
+  await noVault.initialLoad();
+  await touch(noVault, off, '.env', 'TOKEN=1');
+  expect(await noVault.contentRecord('.env', hashOf('TOKEN=1'))).toBe('never');
+});
+
+test('contentRecord: never for a name the engine syncs nowhere', async () => {
+  const { engine } = await vaulted({ gitignore: '.env\n' });
+  expect(await engine.contentRecord('.sbtmp-notes', hashOf('x'))).toBe('never');
+  expect(await engine.contentRecord('src/.sbtmp-notes', hashOf('x'))).toBe('never');
+  // `encryptPath` refuses a root name that starts like a drive letter.
+  expect(await engine.contentRecord('c:notes.txt', hashOf('x'))).toBe('never');
+  expect(await engine.contentRecord('src/c:notes.txt', hashOf('x'))).toBe('unrecorded');
+});
+
+test('contentRecord: unrecorded when only this session cannot keep an ignored file', async () => {
+  const { t, keys } = await priorRecord('.env\n', '.env', 'TOKEN=abc\n');
+  // The record needs a key that is not there: the vault leaves the path alone.
+  const other = new KeyRing(Buffer.from(keys.nameKey), { version: 2, key: randomBytes(32) });
+  const fresh = await tmpPairSharing(t);
+  await putPlain(fresh.ws, '.gitignore', '.env\n');
+  const kept = await vaulted({ t: fresh, keys: other });
+  await touch(kept.engine, fresh, '.env', 'NEW=1\n');
+  expect(kept.skipped).toEqual([['kept-record', '.env']]);
+  expect(await kept.engine.contentRecord('.env', hashOf('NEW=1\n'))).toBe('unrecorded');
+
+  // The vault did not open this session.
+  const third = await tmpPairSharing(t);
+  const { fs } = faultyFs([{ method: 'readdir', match: (p) => p === t.ignored, times: Infinity }]);
+  const { engine } = startEngine(third, keys, { fs });
+  await engine.initialLoad();
+  engine.enableVault(vaultConfig(third));
+  await expect(engine.restoreVault()).rejects.toThrow('EBUSY');
+  await touch(engine, third, '.env', 'NEW=1\n');
+  expect(await engine.contentRecord('.env', hashOf('NEW=1\n'))).toBe('unrecorded');
+
+  // Its record could not be written.
+  const fourth = await tmpPairSharing(t);
+  const full = faultyFs([{ method: 'writeFile', match: (p) => p.startsWith(t.ignored), times: Infinity }]);
+  const failing = startEngine(fourth, keys, { fs: full.fs, retryDelaysMs: [] });
+  await failing.engine.initialLoad();
+  failing.engine.enableVault(vaultConfig(fourth));
+  await failing.engine.restoreVault();
+  await touch(failing.engine, fourth, '.env', 'NEW=1\n');
+  expect(await failing.engine.contentRecord('.env', hashOf('NEW=1\n'))).toBe('unrecorded');
+  expect(await failing.engine.contentRecord('.env', hashOf('TOKEN=abc\n'))).toBe('recorded');
 });
 
 test('restoreVault requires enableVault', async () => {

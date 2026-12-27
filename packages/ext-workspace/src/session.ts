@@ -27,6 +27,8 @@ import {
   parseProjectConfig,
 } from '@sbuild/ext-protocol';
 import {
+  type ConsumedDraft,
+  type ContentRecord,
   DEFAULT_VAULT_EXCLUDES,
   DraftStore,
   ImportTargetNotEmptyError,
@@ -70,6 +72,7 @@ export type EngineLike = Pick<
   | 'restoreVault'
   | 'runExclusive'
   | 'isIgnoredPath'
+  | 'contentRecord'
   | 'vaultSkipped'
   | 'rekeyRepo'
   | 'importFrom'
@@ -604,6 +607,30 @@ export async function readProjectConfigFile(path: string): Promise<string | unde
   }
 }
 
+/**
+ * The restored drafts that `SyncEngine.contentRecord` gives one of `answers` for, once the queue is idle; none if the
+ * engine has stopped.
+ */
+async function draftsRecorded(
+  engine: Pick<EngineLike, 'idle' | 'runExclusive' | 'contentRecord'>,
+  drafts: readonly ConsumedDraft[],
+  answers: readonly ContentRecord[],
+): Promise<ConsumedDraft[]> {
+  if (drafts.length === 0) return [];
+  await engine.idle();
+  try {
+    return await engine.runExclusive(async () => {
+      const found: ConsumedDraft[] = [];
+      for (const draft of drafts) {
+        if (answers.includes(await engine.contentRecord(draft.plainRel, draft.plainHash))) found.push(draft);
+      }
+      return found;
+    });
+  } catch {
+    return [];
+  }
+}
+
 // ---- workspace-side notices ----------------------------------------------------------------
 // These carry plaintext paths and are shown by this extension only; nothing here goes back to the UI.
 
@@ -1104,17 +1131,39 @@ export class WorkspaceController {
         }
       }
 
+      // The restored files go out ahead of the rescan, which takes long on a large project. The user may go on with
+      // such a file meanwhile; once its restored content was recorded, that is an edit like any other.
+      const consumed = restoredDrafts?.consumed ?? [];
+      for (const { plainRel } of consumed) engine.enqueueWorkspace(plainRel);
+      const recorded = await draftsRecorded(engine, consumed, ['recorded']);
+
       disposables.push(this.deps.watchWorkspace((rel) => engine.enqueueWorkspace(rel)));
       // Catches changes made while the initial load and the restores ran.
       await engine.fullRescan();
+
+      // Now a draft goes if its content is in the repo or the vault, or if neither takes such a file (it would come back
+      // at every start). One whose write failed stays: the workspace is lost with the container.
+      const spent = new Set([...recorded, ...(await draftsRecorded(engine, consumed, ['recorded', 'never']))]);
+      for (const { names } of spent) if (!engine.stopped()) await this.drafts?.remove(names);
+      let kept = consumed.filter((draft) => !spent.has(draft));
 
       const notices = restoreNotices(restoredDrafts, ignored);
       for (const message of notices.info) this.deps.showInfo(message);
       for (const message of notices.warnings) this.deps.showWarning(message);
 
+      // A rescan also sends what failed before. A kept draft goes once that has worked: if the user then went back to the
+      // text it was made on, the next start would put it into the file again.
+      const rescan = async () => {
+        await engine.fullRescan();
+        for (const draft of await draftsRecorded(engine, kept, ['recorded', 'never'])) {
+          kept = kept.filter((other) => other !== draft);
+          if (!engine.stopped()) await this.drafts?.remove(draft.names);
+        }
+      };
+
       this.deadline = new PingDeadline(this.now);
       this.timers.push(
-        unref(setInterval(() => void engine.fullRescan(), this.deps.rescanIntervalMs ?? RESCAN_INTERVAL_MS)),
+        unref(setInterval(() => void rescan(), this.deps.rescanIntervalMs ?? RESCAN_INTERVAL_MS)),
         unref(
           setInterval(() => {
             if (this.deadline?.check()) void this.lock();

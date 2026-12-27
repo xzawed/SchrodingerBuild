@@ -32,7 +32,7 @@ import { IgnoreRules } from './ignore-rules.js';
 import { type ImportLimits, type ImportResult, importTree } from './import.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
 import { type RepoExpect, type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from './repo-writer.js';
-import { IgnoredVault, type VaultConfig, type VaultRestore } from './vault.js';
+import { type ContentRecord, IgnoredVault, type VaultConfig, type VaultRestore } from './vault.js';
 
 export type SyncIssueCode =
   | 'MALFORMED_NAME'
@@ -483,6 +483,19 @@ export class SyncEngine {
     const rel = trimRel(plainRel);
     if (rel === '') return false;
     return this.rules.isIgnored(rel, true) || this.ignoredAsFile(rel);
+  }
+
+  /**
+   * Whether the content with `plainHash` (sha256 hex) at `plainRel` outlives the workspace. `recorded`: the repo or
+   * the vault holds it for that path. `never`: neither takes such a file (an ignored one while the vault is off, or that
+   * it excludes or has no room for; a temp name of the engine; a name that cannot be encrypted). `unrecorded`: not yet,
+   * its write failed, or the file has other content by now. Does not wait for the queue, so it is safe in runExclusive.
+   */
+  async contentRecord(plainRel: string, plainHash: string): Promise<ContentRecord> {
+    if (this.state.get(plainRel)?.plainHash === plainHash) return 'recorded';
+    if (neverSynced(plainRel)) return 'never';
+    if (await this.belongsInVault(plainRel)) return this.vault?.contentRecord(plainRel, plainHash) ?? 'never';
+    return this.encryptRel(plainRel, false) === undefined ? 'never' : 'unrecorded';
   }
 
   /** Paths not vaulted this session, summed over the reasons. */
@@ -1004,10 +1017,12 @@ export class SyncEngine {
     return false;
   }
 
-  /** A draft copy of an ignored file is ignored too, so the copy never reaches the repo. */
+  /** A draft copy of an ignored file is ignored too, and so is a copy of that copy: none of them reaches the repo. */
   private draftCopyIgnored(plainRel: string): boolean {
-    const original = draftCopyOriginal(plainRel);
-    return original !== undefined && this.rules.isIgnored(original, false);
+    for (let rel = draftCopyOriginal(plainRel); rel !== undefined; rel = draftCopyOriginal(rel)) {
+      if (this.rules.isIgnored(rel, false)) return true;
+    }
+    return false;
   }
 
   private ignoredAsFile(plainRel: string): boolean {
