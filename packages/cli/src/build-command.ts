@@ -1,16 +1,17 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { join } from 'node:path';
 import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { parseTargets, selectTarget, targetFilePath, TargetSelectError } from '@sbuild/targets';
 import { UsageError } from './args.js';
 import { sweep } from './cleanup.js';
-import { buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
+import { buildMountPaths, buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
 import { assertBindSource } from './docker.js';
 import { encodeFrame } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { Cancelled, EXIT, Job, type CommandDeps } from './job.js';
 import { describeError, sessionEnded } from './messages.js';
+import { resolveOutDir } from './report-dir.js';
 import { cloneHead, findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession, PromptCancelled } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
@@ -43,11 +44,6 @@ export function utcStamp(nowMs: number): string {
 /** <UTC YYYYMMDDTHHMMSSZ>-<8 hex>.sbx: nothing from the source or the target (A5). */
 export function bundleFileName(nowMs: number): string {
   return `${utcStamp(nowMs)}-${randomBytes(4).toString('hex')}.sbx`;
-}
-
-function isInside(path: string, root: string): boolean {
-  const rel = relative(root, path);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 /** Docker Desktop binds a missing source as a new empty folder (S4), so each one is checked first. */
@@ -91,9 +87,7 @@ export async function buildCommand(p: { cwd: string; target?: string; outDir: st
   let ctx: BuildContext;
   try {
     const clone = await findClone(p.cwd);
-    const outDir = resolve(p.cwd, p.outDir === '' ? `${clone.root}-sbuild-out` : p.outDir);
-    // In the clone, the host watcher would see a file that is not ciphertext, and it could be committed.
-    if (isInside(outDir, clone.root)) throw new UsageError('출력 폴더는 클론 밖이어야 합니다');
+    const outDir = await resolveOutDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
     await mkdir(outDir, { recursive: true });
     const guard = await deps.guardMount();
     await assertBinds([clone.root, outDir], guard);
@@ -195,7 +189,9 @@ async function runBuild(
     job.startPings();
 
     // The helper unpacks while the environment image builds.
-    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, p.rebuildEnv, deps.stderr));
+    const caches = target.build.caches.map((path) => ({ volume: cacheVolumeName(ctx.projectId, path), path }));
+    const mounted = buildMountPaths({ caches, writable: target.build.writable });
+    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, mounted, p.rebuildEnv, deps.stderr));
     const ready = await job.helperEvent('ready');
     const skipped = Number(ready.skipped ?? 0);
     deps.stderr.write(`소스를 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);
@@ -208,7 +204,7 @@ async function runBuild(
         image: imageId,
         volume,
         workdir: target.dir === '' ? '/work/src' : `/work/src/${target.dir}`,
-        caches: target.build.caches.map((path) => ({ volume: cacheVolumeName(ctx.projectId, path), path })),
+        caches,
         writable: target.build.writable,
         network: target.build.network,
         guard: ctx.guard,

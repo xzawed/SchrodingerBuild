@@ -682,7 +682,7 @@ test(
     execFileSync('git', ['clone', '-q', '--no-checkout', '--filter=blob:none', pathToFileURL(server).href, partial], { env: setupEnv() });
     const pctx = await open(partial);
     expect(await historySupport({ ...pctx, version: [2, 43, 9] })).toBe('partial-clone-old-git');
-    expect(await historySupport({ ...pctx, version: [2, 44, 0] })).toBe('ok');
+    expect(await historySupport({ ...pctx, version: [2, 44, 1] })).toBe('ok');
     expect(await historySupport({ ...pctx, version: [3, 0, 0] })).toBe('ok');
   },
   GIT_TIMEOUT_MS,

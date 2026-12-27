@@ -61,6 +61,33 @@ const reportsMount = (h: Harness) => {
 };
 
 describe('sbuild test', () => {
+  test('an environment image that declares a volume the test container does not mount is refused', async () => {
+    const { h, outDir, run } = await setup();
+    h.docker.envVolumes = ['/root/.m2'];
+
+    expect(await run()).toBe(EXIT.FAILED);
+
+    expect(h.docker.calls).not.toContain('spawn build');
+    expect(h.docker.calls.at(-1)).toBe('volume rm sbuild-build');
+    expect(h.err()).toContain('sbuild: 환경 이미지가 선언한 볼륨(VOLUME)');
+    expect(h.err()).not.toContain('/root/.m2');
+    expect(await readdir(outDir)).toEqual([]);
+  });
+
+  test("declared volumes at the target's writable and cache paths are mounted in the test container", async () => {
+    const { h, run } = await setup(
+      WITH_REPORTS.replace('      artifacts: [out/app]\n', '      artifacts: [out/app]\n      caches: [/cache/x]\n      writable: [/var/lib/tool]\n'),
+    );
+    h.docker.envVolumes = ['/cache/x', '/var/lib/tool'];
+
+    expect(await run()).toBe(EXIT.OK);
+
+    const args = h.docker.spawnArgs.get('build')!;
+    expect(args.filter((a, i) => args[i - 1] === '--tmpfs' && a.startsWith('/var/lib/tool:'))).toHaveLength(1);
+    const cache = args.flatMap((a, i) => (a === '--mount' ? [parseMount(args[i + 1]!)] : [])).find((m) => m.target === '/cache/x');
+    expect(cache?.source).toMatch(/^sbuild-/);
+  });
+
   test('a passing test with reports exits 0 and commits one <UTC>-<8 hex>.reports with the helper\'s counts', async () => {
     const { h, outDir, run } = await setup();
 
