@@ -34,7 +34,7 @@ export class FakeSbuildServer {
   constructor(
     readonly projectId: string,
     readonly keys: Keys,
-    readonly activeVersion: number,
+    public activeVersion: number,
     readonly now: () => number = Date.now,
   ) {}
 

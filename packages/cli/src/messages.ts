@@ -10,7 +10,8 @@ import { RepoError } from './repo.js';
 import { UnnamedFileError } from './unnamed-file.js';
 
 // What the CLI says on screen (design 5.10): fixed text, counts, codes, the paths and target names the
-// user gave, the bundle path. Never a source file name, a config value, a key, a token or an email.
+// user gave, the bundle path, and when and from which commit a bundle was made (bundle-info.ts).
+// Never a source file name, a config value, a key, a token or an email.
 // Errors are rendered from their codes, never from their messages (AGENTS.md).
 
 const REPO: Record<RepoError['code'], string> = {
@@ -91,6 +92,11 @@ export function credentialEnded(reason: EndReason): string {
 
 export function credentialExpires(days: number): string {
   return `배포 자격 증명이 ${days}일 안에 만료됩니다. 새로 만들어 바꾸세요.`;
+}
+
+/** The server no longer seals with the bundle's key version; it still opens. */
+export function keyVersionRotated(): string {
+  return '이 봉인 파일의 키 판은 교체된 옛 판입니다. 다시 빌드하면 새 판으로 봉인합니다.';
 }
 
 /** With a deploy credential the CLI's own exit code no longer says what the app's was. */

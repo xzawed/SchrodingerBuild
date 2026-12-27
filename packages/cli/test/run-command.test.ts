@@ -39,6 +39,21 @@ const runParams = (bundlePath: string, cwd: string, extra: Partial<Parameters<ty
 });
 
 const helperText = (h: Awaited<ReturnType<typeof harness>>) => h.docker.helperInput.map((c) => c.toString('latin1')).join('');
+/** A helper that answers the frame with `ready` and these fields, and ends at release. */
+const readyHelper =
+  (fields: Record<string, unknown>) =>
+  async (stdin: NodeJS.ReadableStream, stdout: NodeJS.WritableStream): Promise<number> => {
+    const reader = new InputReader();
+    for await (const chunk of stdin as AsyncIterable<Buffer>) {
+      for (const e of reader.push(chunk)) {
+        if (e.kind === 'frame') stdout.write(`${JSON.stringify({ event: 'ready', files: 2, bytes: 17, ...fields })}\n`);
+        else if (e.line === 'release') return 0;
+      }
+    }
+    return 1;
+  };
+/** The notice about a key version that was rotated. */
+const ROTATED = '이 봉인 파일의 키 판은 교체된 옛 판입니다.';
 /** What the second Ctrl+C says: it ends every docker stdin at once. */
 const FORCED = '감시와 도우미가 표준입력이 닫힌 것을 보고';
 
@@ -99,16 +114,7 @@ describe('sbuild run', () => {
     const { root, keys } = await makeClone(tempDir);
     const h = await harness(keys, tempDir);
     // A helper that only answers, so every BundleOpener counted would be the CLI's.
-    h.docker.helperOverride = async (stdin, stdout) => {
-      const reader = new InputReader();
-      for await (const chunk of stdin as AsyncIterable<Buffer>) {
-        for (const e of reader.push(chunk)) {
-          if (e.kind === 'frame') stdout.write(`${JSON.stringify({ event: 'ready', files: 2, bytes: 17, run: RUN })}\n`);
-          else if (e.line === 'release') return 0;
-        }
-      }
-      return 1;
-    };
+    h.docker.helperOverride = readyHelper({ run: RUN });
     h.docker.onApp = async () => {
       await until(() => expect(helperText(h)).toContain('release\n'));
       return 0;
@@ -149,6 +155,59 @@ describe('sbuild run', () => {
     expect(windows.args).not.toContain('--env-file');
     expect(windows.file).toBeUndefined();
     expect(windows.env.sort()).toEqual(['DB_PASSWORD=canary-1', 'LEVEL=flag', 'MODE=test', 'PEM=canary-2\r', 'TOKEN=from-flag']);
+  });
+
+  test('says when, from which commit and with which key version the bundle was made, and not its target', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    h.docker.onApp = async () => {
+      await until(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+    const bundlePath = await makeBundle(tempDir, keys, undefined, [], { commit: 'c0ffee'.repeat(7).slice(0, 40), dirty: true });
+
+    expect(await runCommand(runParams(bundlePath, root), h.deps)).toBe(0);
+
+    const said = '봉인 파일 정보: 만든 때 2026-11-28T12:00:00Z, 커밋 c0ffeec0ffee, 커밋하지 않은 변경 있음, 키 판 2\n';
+    expect(h.err().split(said)).toHaveLength(2);
+    expect(h.err()).not.toContain('api');
+    expect(h.err()).not.toContain(ROTATED);
+  });
+
+  test('a bundle sealed before a key rotation starts, with a notice', async () => {
+    const keys = newKeys([1, 2, 3]);
+    const { root } = await makeClone(tempDir, { keys });
+    const h = await harness(keys, tempDir);
+    h.server.activeVersion = 3;
+    h.docker.onApp = async () => {
+      await until(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+
+    expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(0);
+
+    expect(h.err()).toContain('키 판 2\n');
+    expect(h.err().split(ROTATED)).toHaveLength(2);
+  });
+
+  test('a bundle that says nothing usable about itself starts all the same', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const bundlePath = await bundleFor(keys);
+    for (const bundle of [undefined, { createdAt: '\u001b[2J', commit: 'canary', dirty: 'yes', keyVersion: '1' }]) {
+      const h = await harness(keys, tempDir);
+      h.docker.helperOverride = readyHelper({ run: RUN, bundle });
+      h.docker.onApp = async () => {
+        await until(() => expect(helperText(h)).toContain('release\n'));
+        return 0;
+      };
+
+      expect(await runCommand(runParams(bundlePath, root), h.deps)).toBe(0);
+
+      expect(h.err()).toContain('봉인 파일 정보: 만든 때 모름, 커밋 모름, 변경 여부 모름, 키 판 모름\n');
+      expect(h.err()).not.toMatch(/\u001b|canary/);
+      // Without a key version there is nothing to compare with the server's answer.
+      expect(h.err()).not.toContain(ROTATED);
+    }
   });
 
   test("uses the clone's server only for the same project", async () => {

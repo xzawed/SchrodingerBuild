@@ -297,6 +297,14 @@ describe('sbuild run with a deploy credential', () => {
     expect(await result).toBe(3);
   });
 
+  test('a bundle of a rotated key version is told and still exits as the app does', async () => {
+    const { h, start } = await setup();
+    h.server.activeVersion = 1;
+    appExits(h, 0);
+    expect(await start()).toBe(0);
+    expect(h.err()).toContain('이 봉인 파일의 키 판은 교체된 옛 판입니다.');
+  });
+
   test("the app's own code is written to stderr when it is mapped to 1", async () => {
     const failed = await setup();
     appExits(failed.h, 3);
