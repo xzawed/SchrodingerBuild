@@ -158,6 +158,7 @@ describe('createDeps', () => {
 
   // Flips the last byte; a second time puts it back.
   const damage = 'UPDATE users SET totp_secret_enc = set_byte(totp_secret_enc, length(totp_secret_enc) - 1, get_byte(totp_secret_enc, length(totp_secret_enc) - 1) # 1) WHERE id = $1';
+  const damagePending = 'UPDATE account_links SET pending_totp_secret_enc = set_byte(pending_totp_secret_enc, length(pending_totp_secret_enc) - 1, get_byte(pending_totp_secret_enc, length(pending_totp_secret_enc) - 1) # 1) WHERE id = $1';
 
   test('a damaged secret does not stop the start when another value shows that the root key is right', async () => {
     const a = await open(new EnvKeyProvider(rootA));
@@ -177,6 +178,23 @@ describe('createDeps', () => {
     await a.pool.query('DELETE FROM users WHERE id = ANY($1)', [ids]);
     await a.pool.query(damage, [id]);
     await expect(open(new EnvKeyProvider(rootB)), 'the master key opens').resolves.toBeDefined();
+  });
+
+  test('OTP secrets and pending ones prove a root key for each other', async () => {
+    const a = await open(new EnvKeyProvider(rootA));
+    const { id: userId } = await newUser(a, 'dev@x.com');
+    const { url } = await withTx(a.pool, (c) => a.links.issue(c, userId, 'totp_reset', {}));
+    const linkId = (await a.links.findActive(url.slice(url.lastIndexOf('/') + 1)))!.id;
+    await withTx(a.pool, (c) => a.links.setPendingTotp(c, linkId, 'JBSWY3DPEHPK3PXP'));
+    const rotated = await open(new EnvKeyProvider(rootB, rootA));
+    expect(await rotated.keyService.rewrapMasterKeysWithCurrentRoot()).toBe(1);
+
+    await a.pool.query(damage, [userId]);
+    await expect(open(new EnvKeyProvider(rootB, rootA)), 'the pending secret opens').resolves.toBeDefined();
+    await a.pool.query(damagePending, [linkId]);
+    await expectWrongKey(new EnvKeyProvider(rootB, rootA), rootA.id, 'ROOT_KEY_PREVIOUS or ROOT_KEY_PREVIOUS_FILE');
+    await a.pool.query(damage, [userId]);
+    await expect(open(new EnvKeyProvider(rootB, rootA)), 'the OTP secret opens').resolves.toBeDefined();
   });
 
   test('a value too damaged to name its root key counts neither for nor against a key', async () => {
