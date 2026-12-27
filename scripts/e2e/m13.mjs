@@ -28,7 +28,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { buildRecordsText, removeBuildRecords } from './build-history.mjs';
-import { harnessEntries, windowLine } from './m3b-log.mjs';
+import { harnessEntries, windowLine, windowWatchOver } from './m3b-log.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT_DIR = join(tmpdir(), 'sbuild-e2e');
@@ -602,8 +602,8 @@ async function runQueue(file, ctx) {
     const s = logSummary(entries);
     const over = queueOver(entries, { elapsedMs: Date.now() - startedAt, stopped });
     if (over !== undefined) {
-      // The window watch looks once more within 2 s of the queue's end; it has to find the editor.
-      await sleep(3_000);
+      // The window watch looks once more when the queue is done, and has to find the editor then.
+      for (let i = 0; over === 'done' && i < 15 && !windowWatchOver(readLog(log)); i++) await sleep(1_000);
       await m3b('close-editor', '--profile', ctx.profile).catch(() => undefined);
       // Steps the scenario's after-hook judges do not fail the queue here (the queue then ends not ok).
       const judged = new Set(SCENARIOS[ctx.scenario]?.judged ?? []);

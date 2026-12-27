@@ -1,7 +1,7 @@
 // node --test scripts/e2e/m3b-log.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentHostVerdict, endWatchShortfalls, harnessEntries, unreadableFiles, windowLine } from './m3b-log.mjs';
+import { agentHostVerdict, endWatchShortfalls, harnessEntries, unreadableFiles, windowLine, windowWatchOver } from './m3b-log.mjs';
 
 const watch = (index, extra = {}) => ({ type: 'step', step: 'historyEndWatch', index, ok: true, open: 2, expectOpen: 2, ...extra });
 const event = (changed) => ({ type: 'historyEndWatch', changed, open: 2 });
@@ -47,6 +47,8 @@ test('the run says whether its window was minimized, and never by silence', () =
     'window: minimized 2 time(s), 3661 s in all, 1 still minimized at the end; sent behind 1 time(s)',
   );
   assert.equal(windowLine([w('watching'), w('seen'), w('minimized', at(0)), w('restored', { minimizedMs: 2_000, ...at(2) }), w('watchFailed')]), 'window: minimized 1 time(s), 2 s in all; the watch ended early');
+  // Closed while it was minimized: until then, not to the end.
+  assert.equal(windowLine([w('watching'), w('seen'), w('minimized', at(0)), w('closed', { minimizedMs: 4_000, ...at(4) }), { ...other(3), ...at(60) }]), 'window: minimized 1 time(s), 4 s in all');
   // What the window did after the watch had ended is not known: no "never".
   assert.equal(windowLine([w('watchFailed')]), 'window: the watch ended early');
   assert.equal(windowLine([w('watching'), w('watchFailed')]), 'window: none seen; the watch ended early');
@@ -56,6 +58,12 @@ test('the run says whether its window was minimized, and never by silence', () =
   // Two windows: each one's own time.
   const two = [w('watching'), w('seen'), w('seen', { window: 2 }), w('minimized', at(0)), w('minimized', { window: 2, ...at(5) }), w('restored', { minimizedMs: 10_000, ...at(10) }), { ...other(3), ...at(20) }];
   assert.equal(windowLine(two), 'window: minimized 2 time(s), 25 s in all, 1 still minimized at the end');
+});
+
+test('the window watch is over once it said how it ended', () => {
+  const w = (event) => ({ type: 'editorWindow', event });
+  assert.equal(windowWatchOver([w('watching'), w('seen'), { type: 'queueDone', ok: true }]), false);
+  for (const last of ['watched', 'watchFailed', 'editorGone']) assert.equal(windowWatchOver([w('watching'), w(last)]), true);
 });
 
 test('files a scan could not read are listed by target, whatever the step said', () => {

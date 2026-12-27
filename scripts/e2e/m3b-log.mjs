@@ -44,9 +44,14 @@ export function harnessEntries(entries) {
   return entries.filter((e) => e.type !== WINDOW_RECORD);
 }
 
+/** Whether the window watch said how it ended: it writes nothing after that. */
+export function windowWatchOver(entries) {
+  return entries.some((e) => e.type === WINDOW_RECORD && ['watched', 'watchFailed', 'editorGone'].includes(e.event));
+}
+
 /**
  * One line on the editor's window during the run (m3b-window.mjs): a minimized window makes its times worthless. One that
- * was not seen restored counts until the last record of the run.
+ * was not seen restored or closed counts until the last record of the run.
  */
 export function windowLine(entries) {
   const of = (event) => entries.filter((e) => e.type === WINDOW_RECORD && e.event === event);
@@ -54,14 +59,14 @@ export function windowLine(entries) {
   const gone = of('editorGone').length > 0;
   if (of('watching').length === 0) return `window: ${failed ? 'the watch ended early' : 'not watched'}`;
   const minimized = of('minimized').length;
-  const restored = of('restored');
+  const ended = [...of('restored'), ...of('closed')];
   const open = new Map();
   for (const e of entries.filter((x) => x.type === WINDOW_RECORD)) {
     if (e.event === 'minimized') open.set(e.window, Date.parse(e.ts));
-    else if (e.event === 'restored') open.delete(e.window);
+    else if (e.event === 'restored' || e.event === 'closed') open.delete(e.window);
   }
   const last = Math.max(...entries.map((e) => Date.parse(e.ts)).filter((ms) => !Number.isNaN(ms)));
-  const minimizedMs = restored.reduce((n, e) => n + e.minimizedMs, 0) + [...open.values()].reduce((n, since) => n + (last - since), 0);
+  const minimizedMs = ended.reduce((n, e) => n + e.minimizedMs, 0) + [...open.values()].reduce((n, since) => n + (last - since), 0);
   const sent = of('sentBehind');
   const refused = sent.filter((e) => e.ok !== true).length;
   const parts = [];

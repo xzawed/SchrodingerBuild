@@ -74,7 +74,7 @@ test('watch-window writes into the run\'s log and ends with the queue', { skip: 
     assert.ok(Math.abs(Date.now() - Date.parse(ts)) < 60_000);
     appendFileSync(log, `${JSON.stringify({ type: 'queueDone', ok: true })}\n`);
     assert.deepEqual(await ended, [0, null]);
-    assert.equal(records().length, 2);
+    assert.deepEqual(records().slice(1).map((r) => r.event ?? r.type), ['queueDone', 'watched']);
   } finally {
     child?.kill();
     rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
