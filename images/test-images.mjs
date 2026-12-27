@@ -824,21 +824,24 @@ const PRIVILEGE_STATUS = [
   'for p in 1 self; do grep -E "^(CapPrm|CapEff|CapBnd|NoNewPrivs):" /proc/$p/status; done',
   'cat /sys/fs/cgroup/pids.max 2>/dev/null || cat /sys/fs/cgroup/pids/pids.max',
 ].join('; ');
-// Prints one errno per dropped capability, 1 (EPERM) when refused: a raw socket, a capability on a file, a message to the
-// kernel's audit log (- where the kernel has no audit).
+// Prints one errno per dropped capability, 1 (EPERM) when refused: a raw socket, a capability on a file.
 const DROPPED_PERL = [
   'socket(my $raw, 2, 3, 1); print "NET_RAW ", ($raw && fileno($raw) ? 0 : $! + 0), "\n";',
   'my $arch = `uname -m`; chomp $arch; my $nr = { x86_64 => 188, aarch64 => 5 }->{$arch};',
   'my ($f, $name, $cap) = ("/tmp/sbuild-cap", "security.capability", pack("V5", 0x02000001, 1 << 10, 0, 0, 0)); open(my $o, ">", "/tmp/sbuild-cap");',
   '$! = 0; my $r = defined $nr ? syscall($nr, $f, $name, $cap, 20, 0) : 0; print "SETFCAP ", ($r == 0 ? 0 : $! + 0), "\n";',
-  'if (socket(my $a, 16, 3, 9)) { syswrite($a, pack("VvvVV", 16 + 8, 1005, 5, 1, 0) . "sbuild  "); sysread($a, my $b, 64); print "AUDIT_WRITE ", -unpack("x16 l<", $b), "\n" } else { print "AUDIT_WRITE -\n" }',
 ].join(' ');
+// A message to the kernel's audit log, as sshd sends one at a login with a terminal, which it cuts off when that is
+// refused (EPERM). A kernel without audit has nothing to refuse.
+const AUDIT_PERL =
+  'if (socket(my $a, 16, 3, 9)) { syswrite($a, pack("VvvVV", 16 + 8, 1005, 5, 1, 0) . "sbuild  "); sysread($a, my $b, 64); exit(unpack("x16 l<", $b) == -1) }';
 const KEPT_USE = [
   'd=/tmp/sbuild-own; mkdir $d && echo x > $d/f && chmod 0600 $d/f && chown -R 1000:1000 $d && chmod 0700 $d && echo "own ok"',
   'echo y >> $d/f && chmod 2755 $d && [ "$(stat -c %a $d)" = 2755 ] && echo "other ok"',
   'setpriv --reuid 1000 --regid 1000 --clear-groups --bounding-set=-all sleep 60 & p=$!',
   'sleep 0.5; [ "$(stat -c %u /proc/$p)" = 1000 ] && kill "$p" && echo "user ok"',
   'chroot / true && echo "chroot ok"',
+  `perl -e '${AUDIT_PERL}' && echo "audit ok"`,
   'echo z > /outbox/a && mv /outbox/a /outbox/b && echo "outbox ok"',
 ].join('\n');
 
@@ -858,19 +861,19 @@ function checkPrivileges(lang) {
     const node = docker(['exec', id, 'mknod', '/tmp/sbuild-null', 'c', '1', '3']);
     refused.MKNOD = node.code !== 0 && /Operation not permitted/.test(node.err) ? '1' : '0';
     const use = docker(['exec', id, '/bin/sh', '-c', KEPT_USE]);
-    const works = (use.out.match(/^(own|other|user|chroot|outbox) ok$/gm) ?? []).length;
+    const works = (use.out.match(/^(own|other|user|chroot|audit|outbox) ok$/gm) ?? []).length;
     const onHost = fs.existsSync(path.join(outbox, 'b'));
     const pass =
       want !== '0'.repeat(16) && masks.length === 6 && masks.every((mask) => mask === want) &&
       noNew.join() === '1,1' && flagValues('--pids-limit').join() === limit &&
-      dropped.length > 0 && dropped.every((name) => refused[name] === '1' || (name === 'AUDIT_WRITE' && refused[name] === '-')) &&
-      works === 5 && onHost;
+      dropped.length > 0 && dropped.every((name) => refused[name] === '1') &&
+      works === 6 && onHost;
     record(
       lang,
       PRIVILEGES_ITEM,
       pass,
       `permitted/effective/bounding of PID 1 and exec: ${[...new Set(masks)].join(',')} (want ${want} on 6: ${masks.length}); no new privileges ${noNew.join('/')}; task limit ${limit}; ` +
-        `refused (errno, want 1): ${dropped.map((name) => `${name} ${refused[name]}`).join(', ')}; kept ones in use ${works}/5${works === 5 ? '' : ` ${oneLine(use.err)}`}; outbox entry on the host ${onHost}`,
+        `refused (errno, want 1): ${dropped.map((name) => `${name} ${refused[name]}`).join(', ')}; kept ones in use ${works}/6${works === 6 ? '' : ` ${oneLine(use.err)}`}; outbox entry on the host ${onHost}`,
     );
   } finally {
     if (id) removeContainer(id);

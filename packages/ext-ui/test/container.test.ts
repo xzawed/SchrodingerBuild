@@ -78,7 +78,7 @@ const SECCOMP = 'C:\\ext\\resources\\seccomp.json';
 const START = 'fedcba98-7654-4321-8fed-cba987654321';
 const DATA = { startId: START, draftsPath: DRAFTS, ignoredPath: IGNORED, outboxPath: OUTBOX, seccompProfile: SECCOMP };
 /** What each is for: docs/extension.md "컨테이너의 권한과 작업 수". */
-const KEPT_CAPABILITIES = ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'NET_BIND_SERVICE', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT'];
+const KEPT_CAPABILITIES = ['AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'NET_BIND_SERVICE', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT'];
 
 test('attachedContainerUri hex-encodes {"containerName":"/name"} and round-trips through containerNameFromAuthority', () => {
   const name = 'sbuild-0123456789ab';

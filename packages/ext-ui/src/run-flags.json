@@ -5,6 +5,8 @@
   "--cap-drop",
   "ALL",
   "--cap-add",
+  "AUDIT_WRITE",
+  "--cap-add",
   "CHOWN",
   "--cap-add",
   "DAC_OVERRIDE",

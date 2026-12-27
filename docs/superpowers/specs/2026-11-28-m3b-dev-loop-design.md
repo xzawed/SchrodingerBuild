@@ -200,7 +200,7 @@ dev:
 - 의존성 캐시 볼륨: `dev.caches`마다 `--mount type=volume,…`.
 - 프록시 환경 변수: 5.8.
 - 호스트 포트는 여전히 열지 않는다. 권한(capability)도 더하지 않는다.
-- **[2026-12-28 구현]** 고정 인자에 `--cap-drop ALL`과 `--cap-add` 10개(`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`), `--security-opt no-new-privileges`, `--pids-limit 16384`를 더한다. Docker의 기본 권한 14개에서 `AUDIT_WRITE`, `MKNOD`, `NET_RAW`, `SETFCAP`이 빠진다. 봉인 빌드(M3-A 5.8)처럼 모두 빼지 않은 것은, 개발에서는 root를 내려놓는 서버, 다른 소유자의 파일, 로컬 데이터베이스를 그대로 쓰기 때문이다. 언어마다 잰 것, 남긴 까닭, 안 되는 일은 `docs/extension.md` "컨테이너의 권한과 작업 수"에 있다. 감시(`sbuild-watch`)는 작업 수 한도에서도 생존을 판정하고, 호스트 통로 정리는 한도에서 프로세스를 볼 수 없으면 깨끗하다고 답하지 않는다. 편집기로 연결한 세션은 아직 재지 않았다.
+- **[2026-12-28 구현]** 고정 인자에 `--cap-drop ALL`과 `--cap-add` 11개(`AUDIT_WRITE`, `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`), `--security-opt no-new-privileges`, `--pids-limit 16384`를 더한다. Docker의 기본 권한 14개에서 `MKNOD`, `NET_RAW`, `SETFCAP`이 빠진다. 봉인 빌드(M3-A 5.8)처럼 모두 빼지 않은 것은, 개발에서는 root를 내려놓는 서버, 다른 소유자의 파일, 로컬 데이터베이스를 그대로 쓰기 때문이다. 언어마다 잰 것, 남긴 까닭, 안 되는 일은 `docs/extension.md` "컨테이너의 권한과 작업 수"에 있다. 감시(`sbuild-watch`)는 작업 수 한도에서도 생존을 판정하고, 호스트 통로 정리는 한도에서 프로세스를 볼 수 없으면 깨끗하다고 답하지 않는다. 편집기로 연결한 세션은 아직 재지 않았다.
 
 ### 5.8 프록시 **[설계자 판단]**
 
