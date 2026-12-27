@@ -2,7 +2,7 @@
 // Checks of the M3-B driver that run before it looks at an editor, Docker or the network.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -24,20 +24,6 @@ test('window refuses a --clone that is not a git repository', () => {
   assert.equal(r.status, 1);
   assert.match(r.stderr, /--clone/);
   assert.doesNotMatch(r.stdout, /windows/);
-});
-
-// Grok review of PR #111: a control that cannot open its editor must not leave a planted folder behind. The driver's
-// temporary folder is a new empty one, so what this run made is all that can be there.
-test('b11-control stops before planting anything when VS Code is not there', () => {
-  const temp = mkdtempSync(join(tmpdir(), 'sbuild-m3b-test-'));
-  try {
-    const r = driver(['b11-control'], { SBUILD_E2E_CODE: join(temp, 'no-editor', 'Code.exe'), TEMP: temp, TMP: temp, TMPDIR: temp });
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /no VS Code/);
-    assert.deepEqual(readdirSync(temp), []);
-  } finally {
-    rmSync(temp, { recursive: true, force: true });
-  }
 });
 
 // M4 Task 8: the bare repository, the clones made from it and a worktree, and the wider cleanup. git only.

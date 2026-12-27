@@ -33,8 +33,6 @@ const launchVars = (template) => ({
   editorKind: 'cursor',
   extVolume: 'sbuild-cursor-ext',
   scanImage: 'python:3.12-slim-bookworm@sha256:00',
-  markerGit: 'C:/work/b11-git-marker',
-  markerTask: 'C:/work/b11-task-marker',
   rustAnalyzerPin: '0.3.0',
   csharpPin: '11.10.5-gabc',
   m4Fixture: 'C:\\repo\\scripts\\e2e\\fixtures\\m4',
