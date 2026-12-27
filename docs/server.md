@@ -38,11 +38,11 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 
 `X-Schrodinger-Client`가 `extension`, `cli`, `container` 중 하나일 때만 감사 로그의 `client`에 그 값이 남는다. 그 외에는 `unknown`이다.
 
-오류 본문은 `{"error":"<CODE>"}`이고, 요청 검증(Zod) 실패만 `message`를 더한다. Fastify 자체의 4xx(잘못된 JSON, 빈 JSON 바디, 지원하지 않는 Content-Type, 너무 큰 바디)는 본문을 인용할 수 있어 상태 코드에 맞는 코드만 남긴다. 5xx는 `{"error":"INTERNAL"}`이고, 서버 로그에는 이름·코드·스택만 남는다(pg 오류는 접속 문자열을 품을 수 있다).
+오류 본문은 `{"error":"<CODE>"}`이고, 요청 검증 실패(Zod, 없는 감사 id)만 `message`를 더한다. Fastify 자체의 4xx(잘못된 JSON, 빈 JSON 바디, 지원하지 않는 Content-Type, 너무 큰 바디)는 본문을 인용할 수 있어 상태 코드에 맞는 코드만 남긴다. 5xx는 `{"error":"INTERNAL"}`이고, 서버 로그에는 이름·코드·스택만 남는다(pg 오류는 접속 문자열을 품을 수 있다).
 
 | HTTP | `error` | 의미 |
 |---|---|---|
-| 400 | `BAD_REQUEST` | JSON이 아니거나 빈 JSON 바디, 또는 Zod 검증 실패. Zod 실패만 `message`에 `필드: 이유`가 이어진다(UUID가 아닌 경로 id 포함) |
+| 400 | `BAD_REQUEST` | JSON이 아니거나 빈 JSON 바디, Zod 검증 실패, 또는 `GET /admin/audit`의 `before`가 없는 id. 뒤의 둘만 `message`에 `필드: 이유`가 이어진다(UUID가 아닌 경로 id 포함) |
 | 400 | `HTTPS_REQUIRED` | `REQUIRE_HTTPS=true`인데 `/healthz`가 아닌 요청의 프로토콜이 https가 아님 |
 | 400 | `CANNOT_DISABLE_SELF` / `CANNOT_REINVITE_SELF` | 관리자가 자기 계정을 끄거나 다시 초대함 |
 | 401 | `INVALID_CREDENTIALS` | 로그인 거부. 아래 표 참고 |
@@ -208,7 +208,9 @@ curl -sS http://127.0.0.1:8080/projects \
 | `POST` | `/admin/projects/:id/deploy-credentials/:credentialId/revoke` | `204`. 이미 폐기됐어도 204이고 처음 시각과 이유는 그대로다. 다른 프로젝트의 것이면 404 |
 | `POST` | `/admin/master-key/rotate` | `{ rewrapped }` — 다시 감싼 데이터 키 수. 이름 키도 다시 감싸지만 이 수에는 들어가지 않고, 감사 `master_key.rotate`의 `detail.nameKeysRewrapped`에 남는다 |
 | `POST` | `/admin/root-key/rewrap` | `{ rewrapped, resealed, resealedPending }` — 다시 감싼 마스터 키, 다시 봉인한 OTP 비밀, 다시 봉인한 대기 OTP 비밀 수 |
-| `GET` | `/admin/audit` | 쿼리 `limit`(1–1000, 기본 100), `since`(오프셋이 있는 ISO-8601, 그 시각 이후 포함). 최신순. 항목은 `{ id, at, userId?, projectId?, action, result, ip?, client?, detail }` |
+| `GET` | `/admin/audit` | 쿼리 `limit`(1–1000, 기본 100), `since`(오프셋이 있는 ISO-8601, 그 시각 이후 포함), `before`(감사 id, 그 행보다 오래된 것만), `action`(이름이 정확히 같은 것만). 최신순. 항목은 `{ id, at, userId?, projectId?, action, result, ip?, client?, detail }`. 넘겨 보는 법은 아래 |
+
+감사 기록은 한 번에 1000행까지 준다. 더 오래된 행은 받은 마지막 행의 `id`를 `before`로 넣어 이어서 읽고, 빈 배열이 오면 끝이다. 순서는 `(at, id)` 내림차순이다. `at`은 그 행을 쓴 트랜잭션이 시작한 시각이라 `id`가 큰 행의 `at`이 더 이를 수 있다. 그래서 `id`만 견주어 이어 붙이지 말고 `before`를 쓴다. `before`는 `since`, `action`과 함께 쓸 수 있고, 그 행이 `action`에 맞지 않아도 된다. 없는 id면 `400 BAD_REQUEST`다. `action`에는 소문자, `_`, `.`으로 된 이름만 넣고, 쓰인 적이 없는 이름이면 빈 배열이다.
 
 비활성화는 그 계정의 미사용 링크를 무효로 하고, 그 사람이 만든 살아 있는 배포 자격 증명을 폐기하고(`revokeReason`은 `creator_disabled`), 멤버이던 프로젝트와 배포 자격 증명을 만든 적이 있는 프로젝트의 데이터 키를 돌린 뒤 세션을 끊는다. 비밀번호와 OTP 자체는 지우지 않는다. 다시 활성화하면 멤버십, 비밀번호, OTP는 그대로이고, 폐기한 배포 자격 증명은 되살아나지 않는다. 키를 돌린 프로젝트의 이전 버전은 `readonly`로 남아 멤버에게 계속 나간다. 그 버전을 파기하면 서버가 더는 내주지 않지만, 그 사람이 이미 받아 간 키는 그대로다. 파기는 재암호화와 다시 봉인하기가 끝난 뒤에 한다([`offboarding.md`](operations/offboarding.md) "남은 개발자의 재암호화").
 

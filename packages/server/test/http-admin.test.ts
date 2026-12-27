@@ -602,13 +602,66 @@ describe('HTTP admin API', () => {
 
   test('audit query is validated', async () => {
     const f = await setup();
-    const bad = ['limit=0', 'limit=1001', 'limit=abc', 'limit=1.5', 'limit=-1', 'since=yesterday', 'since=2026-13-01T00:00:00Z'];
+    const bad = [
+      'limit=0',
+      'limit=1001',
+      'limit=abc',
+      'limit=1.5',
+      'limit=-1',
+      'since=yesterday',
+      'since=2026-13-01T00:00:00Z',
+      'before=',
+      'before=0',
+      'before=-1',
+      'before=1.5',
+      'before=abc',
+      'before=9223372036854775808',
+      'before=99999999999999999999',
+      'before=1&before=2',
+      'action=',
+      'action=Login',
+      'action=login%00',
+      "action=login'--",
+      `action=${'a'.repeat(65)}`,
+    ];
     for (const q of bad) {
       const res = await f.req('GET', `/admin/audit?${q}`);
       expect(res.statusCode, q).toBe(400);
       expect(res.json().error).toBe('BAD_REQUEST');
     }
     expect((await f.req('GET', '/admin/audit?limit=1000&since=2026-01-01T00:00:00.000Z')).statusCode).toBe(200);
+  });
+
+  test('audit pages with before, filters by action and refuses an unknown id', async () => {
+    const f = await setup();
+    const projectId = await f.t.deps.projectService.create(projectName());
+    for (let i = 0; i < 3; i++) {
+      expect((await f.req('POST', `/admin/projects/${projectId}/keys/rotate`)).statusCode).toBe(200);
+    }
+    type Entry = { id: string; action: string; detail: { version?: number } };
+    const page = async (q: string): Promise<Entry[]> => {
+      const res = await f.req('GET', `/admin/audit?${q}`);
+      expect(res.statusCode, q).toBe(200);
+      return res.json<Entry[]>();
+    };
+    const all = await page('limit=1000');
+    const paged: Entry[] = [];
+    let q = 'limit=2';
+    for (let entries = await page(q); entries.length > 0 && paged.length <= all.length; entries = await page(q)) {
+      paged.push(...entries);
+      q = `limit=2&before=${entries.at(-1)!.id}`;
+    }
+    expect(paged).toEqual(all);
+
+    const rotations = await page('action=dek.rotate&limit=2');
+    expect(rotations.map((e) => [e.action, e.detail.version])).toEqual([['dek.rotate', 4], ['dek.rotate', 3]]);
+    const older = await page(`action=dek.rotate&limit=2&before=${rotations[1]!.id}`);
+    expect(older.map((e) => e.detail.version)).toEqual([2]);
+    expect(await page('action=no.such')).toEqual([]);
+
+    const unknown = await f.req('GET', '/admin/audit?before=9223372036854775807');
+    expect(unknown.statusCode).toBe(400);
+    expect(unknown.json()).toEqual({ error: 'BAD_REQUEST', message: 'before: no such audit id' });
   });
 
   test('sessions revoke ends every session of the user', async () => {

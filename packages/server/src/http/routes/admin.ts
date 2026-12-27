@@ -18,6 +18,8 @@ const createUserBody = z.strictObject({
 const createProjectBody = z.object({ name: z.string().trim().min(1).max(200) });
 const addMemberBody = z.object({ userId: uuidParam });
 
+const MAX_AUDIT_ID = 2n ** 63n - 1n;
+
 const auditQuery = z.object({
   limit: z
     .string()
@@ -28,6 +30,16 @@ const auditQuery = z.object({
   since: z.iso
     .datetime({ offset: true })
     .transform((s) => new Date(s))
+    .optional(),
+  // A bigserial id, kept as text: it can be larger than a JavaScript number holds exactly.
+  before: z
+    .string()
+    .refine((s) => /^[1-9]\d{0,18}$/.test(s) && BigInt(s) <= MAX_AUDIT_ID, 'must be an audit id')
+    .optional(),
+  action: z
+    .string()
+    .max(64)
+    .regex(/^[a-z_]+(\.[a-z_]+)*$/, 'must be an action name')
     .optional(),
 });
 

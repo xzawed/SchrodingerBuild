@@ -1,5 +1,6 @@
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { AuditRowNotFoundError } from '../audit/audit-service.js';
 import { AuthError } from '../auth/auth-service.js';
 import { BuildTokenError } from '../build-tokens/build-token-service.js';
 import {
@@ -67,6 +68,9 @@ export function toHttpError(err: unknown): { statusCode: number; body: ErrorBody
   if (err instanceof EditSessionError) return { statusCode: 401, body: { error: `EDIT_SESSION_${err.code}` } };
   if (err instanceof DeployCredentialError) return { statusCode: 401, body: { error: `DEPLOY_CREDENTIAL_${err.code}` } };
   if (err instanceof z.ZodError) return { statusCode: 400, body: { error: 'BAD_REQUEST', message: describeZodError(err) } };
+  if (err instanceof AuditRowNotFoundError) {
+    return { statusCode: 400, body: { error: 'BAD_REQUEST', message: `before: ${err.message}` } };
+  }
   if (
     err instanceof KeyNotFoundError ||
     err instanceof UserNotFoundError ||
