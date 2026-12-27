@@ -1363,15 +1363,38 @@ export class SyncEngine {
     await this.writeRepoOne({ op: 'prune', repoRel });
   }
 
-  private async writeWorkspace(plainRel: string, repoRel: string, content: RepoContent): Promise<void> {
-    if (!(await this.insideWorkspace(plainRel))) return;
+  /**
+   * Whether a workspace path still holds what the caller decided on: a file with `hash`, or nothing (`undefined`).
+   * Asked right before the path is replaced or deleted, so that a save since then is kept. The last look at the entry
+   * catches one that lands while the content is read and hashed; what stays is the gap up to the next file operation.
+   */
+  private async stillHolds(abs: string, hash: string | undefined): Promise<boolean> {
+    const before = await this.lstat(abs);
+    this.check();
+    if (before === undefined) return hash === undefined;
+    const data = hash === undefined ? undefined : await this.regularFile(abs);
+    if (data === undefined || sha256hex(data) !== hash) return false;
+    const after = await this.lstat(abs);
+    this.check();
+    return after !== undefined && after.ino === before.ino && after.size === before.size && after.mtimeMs === before.mtimeMs;
+  }
+
+  /** `ready` is asked right before the file takes its place; `changed` when it said no and nothing was written. */
+  private async writeWorkspace(
+    plainRel: string,
+    repoRel: string,
+    content: RepoContent,
+    ready: () => Promise<boolean>,
+  ): Promise<'ok' | 'changed' | 'skipped'> {
+    if (!(await this.insideWorkspace(plainRel))) return 'skipped';
     const abs = this.wsAbs(plainRel);
     await this.fs.mkdir(dirname(abs), { recursive: true });
     this.check();
-    await atomicWrite(this.fs, abs, content.plaintext);
+    if (!(await atomicWrite(this.fs, abs, content.plaintext, { ready }))) return 'changed';
     this.state.set(plainRel, { repoRel, plainHash: sha256hex(content.plaintext), cipherNonce: content.nonce });
     this.counters.workspaceWrites++;
     this.noteChange(plainRel);
+    return 'ok';
   }
 
   // ---- conflicts ---------------------------------------------------------------------------
@@ -1399,11 +1422,25 @@ export class SyncEngine {
   ): Promise<void> {
     if (!(await this.insideWorkspace(plainRel))) return;
     const copy = await this.conflictName(plainRel);
-    await atomicWrite(this.fs, this.wsAbs(copy), workspaceData);
+    const written = await this.writeWorkspace(plainRel, repoRel, repo, async () => {
+      await this.keepAsCopy(plainRel, copy, workspaceData);
+      return true;
+    });
+    if (written === 'ok') this.finishConflict(plainRel, copy);
+  }
+
+  /** `seen` is what the workspace file held when the conflict was found. */
+  private async keepAsCopy(plainRel: string, copy: string, seen: Buffer): Promise<void> {
+    const abs = this.wsAbs(plainRel);
+    await atomicWrite(this.fs, this.wsAbs(copy), seen);
     this.check();
     this.forced.set(copy, undefined);
-    await this.writeWorkspace(plainRel, repoRel, repo);
-    this.finishConflict(plainRel, copy);
+    const st = await this.lstat(abs);
+    this.check();
+    if (!st?.isFile() || (await this.stillHolds(abs, sha256hex(seen)))) return;
+    // Saved again since: the file itself becomes the copy, with whatever it holds by now.
+    await this.fs.rename(abs, this.wsAbs(copy));
+    this.check();
   }
 
   /** File on one side, folder on the other: move the workspace entry away and expand the repo one. */
@@ -1418,8 +1455,13 @@ export class SyncEngine {
     this.check();
     this.forced.set(copy, repo.dir ? undefined : this.movedFolder(plainRel, copy));
     for (const key of [...this.state.keys()]) if (isAtOrUnder(key, plainRel)) this.state.delete(key);
-    if (repo.dir) await this.reverseDir(repoRel, plainRel);
-    else await this.writeWorkspace(plainRel, repoRel, repo);
+    if (repo.dir) {
+      await this.reverseDir(repoRel, plainRel);
+    } else {
+      const written = await this.writeWorkspace(plainRel, repoRel, repo, () => this.stillHolds(this.wsAbs(plainRel), undefined));
+      // Something new took the path since the move: it is judged in a turn of its own.
+      if (written === 'changed') this.enqueueRepo(repoRel);
+    }
     this.finishConflict(plainRel, copy);
   }
 
@@ -1793,7 +1835,9 @@ export class SyncEngine {
     if (wsHash === repoHash) {
       this.state.set(plainRel, { repoRel, plainHash: repoHash, cipherNonce: repo.nonce });
     } else if (wsData === undefined || (entry !== undefined && wsHash === entry.plainHash)) {
-      await this.writeWorkspace(plainRel, repoRel, repo);
+      const written = await this.writeWorkspace(plainRel, repoRel, repo, () => this.stillHolds(wsAbs, wsHash));
+      // Saved, made or deleted since it was read above: judged again as it is now.
+      if (written === 'changed') return this.reverseFile(repoRel, plainRel);
     } else {
       await this.fileConflict(plainRel, repoRel, wsData, repo);
     }
@@ -1811,8 +1855,7 @@ export class SyncEngine {
           return;
         }
         const entry = this.state.get(plainRel);
-        const unchanged = entry !== undefined && sha256hex(await this.fs.readFile(wsAbs)) === entry.plainHash;
-        this.check();
+        const unchanged = entry !== undefined && (await this.stillHolds(wsAbs, entry.plainHash));
         if (!unchanged) return this.kindConflict(plainRel, repoRel, { dir: true });
         // The repo replaced a synced file with a folder and the workspace copy is unedited.
         await this.fs.unlink(wsAbs);
@@ -1859,9 +1902,7 @@ export class SyncEngine {
         this.state.delete(plainRel);
         continue;
       }
-      const wsHash = sha256hex(await this.fs.readFile(wsAbs));
-      this.check();
-      if (wsHash !== entry.plainHash) {
+      if (!(await this.stillHolds(wsAbs, entry.plainHash))) {
         // Edited since the last sync: write it back instead of deleting it.
         await this.forwardSafe(plainRel);
         continue;
@@ -1971,7 +2012,8 @@ export class SyncEngine {
     if ((await this.nonceOf(repoRel)) !== baseNonce) return 'stale';
     if (!(await this.insideWorkspace(plainRel))) return 'unsupported';
     // The workspace first: should the repo write fail, the text stays there as an ordinary edit.
-    await atomicWrite(this.fs, wsAbs, text);
+    const { plainHash } = entry;
+    if (!(await atomicWrite(this.fs, wsAbs, text, { ready: () => this.stillHolds(wsAbs, plainHash) }))) return 'edited';
     this.check();
     this.counters.workspaceWrites++;
     this.noteChange(plainRel);
