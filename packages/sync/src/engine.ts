@@ -3,8 +3,10 @@ import {
   DecryptionError,
   NameTooLongError,
   decryptFile,
+  decryptName,
   decryptPath,
   encryptFile,
+  encryptName,
   encryptPath,
   isEncrypted,
   normalizeRelPath,
@@ -32,6 +34,7 @@ import { IgnoreRules } from './ignore-rules.js';
 import { type ImportLimits, type ImportResult, importTree } from './import.js';
 import { type KeyRing, isZeroKey } from './keyring.js';
 import { type RepoExpect, type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from './repo-writer.js';
+import { type RecordContent, SyncRecord, type SyncedFile } from './sync-record.js';
 import { type ContentRecord, IgnoredVault, type VaultConfig, type VaultRestore } from './vault.js';
 
 export type SyncIssueCode =
@@ -80,12 +83,22 @@ export interface SyncEngineOptions {
    * and `maxBytes` of `put` data per writer call. `maxOps` must not exceed the host's `MAX_REPO_OPS`. Default: none.
    */
   batch?: { maxOps: number; maxBytes: number };
+  /**
+   * A folder of the container's memory for the record of what was last synced (`SyncRecord`): the next engine of the
+   * same workspace starts from it. Default: none, and every engine starts without one. It holds plaintext hashes, so
+   * it must not be a folder of the host or a volume.
+   */
+  recordDir?: string;
+  /** How long the queue is idle before the record is written. Default `RECORD_QUIET_MS`. */
+  recordQuietMs?: number;
 }
 
 /** As long as the host call timeout, so a call that did not answer and lands late is still recognised. */
 export const UNCONFIRMED_TTL_MS = 30_000;
 /** M7 spike S2: host writes showed in the container within 5.1 ms (p99). */
 export const UNCONFIRMED_RECHECK_MS = 250;
+/** As the editor's auto-save delay: one write of the record for a burst of saves. */
+export const RECORD_QUIET_MS = 1000;
 
 export interface RepoRekeyResult {
   /** The active version the files were rewritten with (`keys.active.version` when the rekey started). */
@@ -142,12 +155,11 @@ type RekeyOutcome =
   | { kind: 'unavailable' | 'missing-key'; version: number }
   | { kind: 'failed'; code: UnreadableCode | 'WRONG_PROJECT' | 'TAMPERED' | 'MALFORMED_NAME' | 'IO_ERROR' };
 
-/** The last state in which both sides agreed, per plaintext path. Never persisted. */
-interface Entry {
-  repoRel: string;
-  plainHash: string;
-  cipherNonce: string;
-}
+/**
+ * The last state in which both sides agreed, per plaintext path. Kept outside this process only in the container's
+ * memory, under the encrypted path (`SyncRecord`).
+ */
+type Entry = SyncedFile;
 
 /** Where a conflict copy came from, to judge what lies below it. */
 interface MovedEntry {
@@ -208,16 +220,26 @@ const MUTATING_METHODS = ['writeFile', 'rename', 'unlink', 'mkdir', 'rmdir'] as 
 /** Unwinds the current job once the engine is disposed or its keys are gone. */
 class Stopped extends Error {}
 
-/** The tracked files; `onHeld` hears of every content the repo now holds. */
+/** The tracked files; `onHeld` hears of every content the repo now holds, `record` of every change. */
 class TrackedFiles extends Map<string, Entry> {
-  constructor(private readonly onHeld: (plainRel: string, plainHash: string) => void) {
+  constructor(
+    private readonly onHeld: (plainRel: string, plainHash: string) => void,
+    private readonly record: SyncRecord | undefined,
+  ) {
     super();
   }
 
   override set(plainRel: string, entry: Entry): this {
     super.set(plainRel, entry);
+    this.record?.set(entry);
     this.onHeld(plainRel, entry.plainHash);
     return this;
+  }
+
+  override delete(plainRel: string): boolean {
+    const entry = this.get(plainRel);
+    if (entry !== undefined) this.record?.forget(entry.repoRel);
+    return super.delete(plainRel);
   }
 }
 
@@ -250,6 +272,27 @@ function isCanonicalRel(rel: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** How many recorded paths are decrypted before other work of the process gets a turn. */
+const RECORD_YIELD_EVERY = 500;
+
+/** `decryptPath` for many paths: each folder's name is worked out once. `undefined` for a path that does not decrypt. */
+function pathDecrypter(nameKey: Buffer): (repoRel: string) => string | undefined {
+  const folders = new Map<string, string | undefined>([['', '']]);
+  const decrypt = (repoRel: string): string | undefined => {
+    const dir = parentRel(repoRel);
+    if (!folders.has(dir)) folders.set(dir, decrypt(dir));
+    const parent = folders.get(dir);
+    if (parent === undefined) return undefined;
+    try {
+      return joinRel(parent, decryptName(nameKey, parent, lastSegment(repoRel)));
+    } catch (err) {
+      if (err instanceof DecryptionError) return undefined;
+      throw err;
+    }
+  };
+  return decrypt;
 }
 
 /**
@@ -288,7 +331,11 @@ export class SyncEngine {
   private readonly batchItems: BatchItem[] = [];
   private batchBytes = 0;
 
-  private readonly state = new TrackedFiles((plainRel, plainHash) => this.noteHeld(plainRel, plainHash));
+  private readonly state: TrackedFiles;
+  /** What the next engine of this container starts from; undefined without `recordDir`. */
+  private readonly record: SyncRecord | undefined;
+  private readonly recordQuietMs: number;
+  private recordTimer: ReturnType<typeof setTimeout> | undefined;
   /** What `contentRecord` was asked about, and whether the repo or the vault has held it then or since. */
   private readonly asked = new Map<string, boolean>();
   /**
@@ -349,6 +396,12 @@ export class SyncEngine {
     this.unconfirmedTtlMs = opts.unconfirmedTtlMs ?? UNCONFIRMED_TTL_MS;
     this.unconfirmedRecheckMs = opts.unconfirmedRecheckMs ?? UNCONFIRMED_RECHECK_MS;
     this.clock = opts.clock ?? (() => performance.now());
+    this.record =
+      opts.recordDir === undefined
+        ? undefined
+        : new SyncRecord({ dir: opts.recordDir, projectId: opts.projectId, workspaceRoot: opts.workspaceRoot });
+    this.recordQuietMs = opts.recordQuietMs ?? RECORD_QUIET_MS;
+    this.state = new TrackedFiles((plainRel, plainHash) => this.noteHeld(plainRel, plainHash), this.record);
     if (opts.batch !== undefined) {
       const { maxOps, maxBytes } = opts.batch;
       if (!Number.isInteger(maxOps) || maxOps < 1 || !Number.isInteger(maxBytes) || maxBytes < 1) {
@@ -362,6 +415,7 @@ export class SyncEngine {
     await this.runJob('!initial', async () => {
       this.bulk = true;
       try {
+        await this.takeRecord();
         await this.removeTemps();
         await this.reverseSafe('');
         await this.reloadRulesSafe();
@@ -370,6 +424,88 @@ export class SyncEngine {
       }
     });
     return { files: this.state.size };
+  }
+
+  /** Before anything is compared: what the last engine of this container knew, then a record of this engine's own. */
+  private async takeRecord(): Promise<void> {
+    const record = this.record;
+    if (record === undefined) return;
+    const found = record.read();
+    // On a failure the files are judged by their content. The old record goes in any case.
+    if (found !== undefined) await this.retry(() => this.adoptRecord(found));
+    this.check();
+    record.begin();
+  }
+
+  /**
+   * The state of the last engine, as if this one had synced it: a file that still has the recorded hash follows the
+   * repo, one that is gone was deleted by the user, any other was edited. All of it or nothing. Files the ignore rules
+   * keep out of the repo are never in it: the vault, which has records of its own, judges those as without this one.
+   */
+  private async adoptRecord(found: RecordContent): Promise<void> {
+    this.requireKey(this.keys.nameKey);
+    const decrypt = pathDecrypter(this.keys.nameKey);
+    let count = 0;
+    const plainOf = async (repoRel: string): Promise<string | undefined> => {
+      if (++count % RECORD_YIELD_EVERY === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+        this.check();
+      }
+      const plainRel = decrypt(repoRel);
+      return plainRel === undefined || neverSynced(plainRel) ? undefined : plainRel;
+    };
+    const files: Array<[string, Entry]> = [];
+    for (const entry of found.files) {
+      const plainRel = await plainOf(entry.repoRel);
+      if (plainRel === undefined) return;
+      files.push([plainRel, entry]);
+    }
+    const moves: Array<[string, MovedEntry]> = [];
+    for (const moved of found.moved) {
+      const copy = await plainOf(moved.copy);
+      const original = await plainOf(moved.original);
+      if (copy === undefined || original === undefined) return;
+      const kept = new Set<string>();
+      for (const repoRel of moved.kept) {
+        const plainRel = await plainOf(repoRel);
+        if (plainRel === undefined) return;
+        kept.add(plainRel);
+      }
+      moves.push([copy, { original, kept }]);
+    }
+    // Not one of them left is no workspace its user cleaned file by file: it is filled again, not emptied in the repo.
+    if (!(await this.anyFile(files.map(([plainRel]) => plainRel)))) return;
+    for (const [plainRel, entry] of files) {
+      // Nobody can decrypt the repo's copy any more: without an entry the workspace's text replaces it.
+      if (this.unavailable.size > 0 && (await this.unavailableAt(entry.repoRel))) continue;
+      this.state.set(plainRel, entry);
+    }
+    for (const [copy, moved] of moves) this.keepForced(copy, moved);
+  }
+
+  private async anyFile(plainRels: readonly string[]): Promise<boolean> {
+    for (const plainRel of plainRels) {
+      const st = await this.lstat(this.wsAbs(plainRel));
+      this.check();
+      if (st?.isFile()) return true;
+    }
+    return false;
+  }
+
+  private async unavailableAt(repoRel: string): Promise<boolean> {
+    const head = await readHead(this.fs, this.repoAbs(repoRel));
+    this.check();
+    return head !== undefined && isEncrypted(head) && this.unavailable.has(parseHeader(head).dekVersion);
+  }
+
+  /** Once the queue has been idle for a while. A queue that is busy again by then comes back here when it drains. */
+  private saveRecordLater(): void {
+    if (this.halted || this.recordTimer !== undefined || !this.record?.pending()) return;
+    this.recordTimer = setTimeout(() => {
+      this.recordTimer = undefined;
+      if (!this.halted && this.pump === undefined) this.record?.save();
+    }, this.recordQuietMs);
+    this.recordTimer.unref?.();
   }
 
   enqueueWorkspace(plainRel: string): void {
@@ -697,6 +833,9 @@ export class SyncEngine {
     // A host write in flight answers `no-session` now instead of holding the key wipe for its timeout.
     this.repoWriter.abort?.();
     await this.pump;
+    // For the next engine after a window reload or a reattach. It needs no key: the paths in it are encrypted already.
+    // At a real end of the session the container goes, and the record with it.
+    this.record?.save();
     this.flushIdle();
   }
 
@@ -732,6 +871,7 @@ export class SyncEngine {
     }
     if (this.halted) this.halt();
     this.pump = undefined;
+    this.saveRecordLater();
     this.flushIdle();
   }
 
@@ -740,6 +880,8 @@ export class SyncEngine {
     this.queued.clear();
     clearTimeout(this.gitignoreTimer);
     this.gitignoreTimer = undefined;
+    clearTimeout(this.recordTimer);
+    this.recordTimer = undefined;
     for (const timer of this.rechecks.values()) clearTimeout(timer);
     this.rechecks.clear();
     this.batchItems.length = 0;
@@ -976,6 +1118,30 @@ export class SyncEngine {
     return false;
   }
 
+  /** Adds a conflict copy to `forced` and to the record. */
+  private keepForced(copy: string, moved: MovedEntry): void {
+    this.forced.set(copy, moved);
+    if (this.record === undefined) return;
+    this.requireKey(this.keys.nameKey);
+    // `kept` names the folders between the copy and each file too, so each path is one name below a known folder.
+    const names = new Map<string, string>();
+    const encrypt = (plainRel: string): string => {
+      let repoRel = names.get(plainRel);
+      if (repoRel === undefined) {
+        const parent = parentRel(plainRel);
+        const name = encryptName(this.keys.nameKey, parent, lastSegment(plainRel));
+        repoRel = parent === '' ? name : joinRel(encrypt(parent), name);
+        names.set(plainRel, repoRel);
+      }
+      return repoRel;
+    };
+    try {
+      this.record.move({ copy: encrypt(copy), original: encrypt(moved.original), kept: [...moved.kept].map(encrypt) });
+    } catch {
+      // A name that cannot be encrypted: the next engine judges this copy by its name alone.
+    }
+  }
+
   /** Where an entry was before a folder above it was moved away as a conflict copy; undefined for any other path. */
   private movedFrom(plainRel: string): string | undefined {
     for (const [copy, moved] of this.forced) {
@@ -1146,6 +1312,7 @@ export class SyncEngine {
   private async writeRepoOne(w: RepoWrite, record?: MarkRecord): Promise<'ok' | 'changed' | 'skipped'> {
     // After the batched writes made before it: the host applies writes in the order the engine made them.
     await this.flushBatch();
+    this.noteSending([w]);
     const results = await this.repoWriter.apply([w]);
     const result = results.length === 1 ? results[0] : { kind: 'failed' as const };
     // Counted before the check: while the engine stops, check() throws.
@@ -1156,11 +1323,17 @@ export class SyncEngine {
     return outcome;
   }
 
+  /** Whether they land or not is known only from their results: until then the record says nothing of these files. */
+  private noteSending(writes: readonly RepoWrite[]): void {
+    this.record?.changing(writes.filter((w) => w.op === 'put' || w.op === 'remove').map((w) => w.repoRel));
+  }
+
   /** One write's result: its marks forgotten or remembered (M7 design 5.5), a refusal reported. */
   private writeOutcome(w: RepoWrite, record: MarkRecord | undefined, result: RepoWriteResult): WriteOutcome {
     switch (result.kind) {
       case 'ok':
         for (const [repoRel] of this.marksOf(w, result.levels)) this.unconfirmed.delete(repoRel);
+        this.record?.agreed(w.repoRel);
         return 'ok';
       case 'unconfirmed':
         // Applied by the host but not visible yet: the caller records it as written.
@@ -1217,6 +1390,7 @@ export class SyncEngine {
     const items = this.batchItems.splice(0);
     this.batchBytes = 0;
     let results: RepoWriteResult[];
+    this.noteSending(items.map((item) => item.w));
     try {
       results = await this.repoWriter.apply(items.map((item) => item.w));
     } catch {
@@ -1318,6 +1492,7 @@ export class SyncEngine {
       memory.afters = later;
       if (later.length > 0) return 'stale';
       this.unconfirmed.delete(repoRel);
+      this.record?.agreed(repoRel);
       return 'echo';
     }
     // Someone else changed it: judged as before.
@@ -1420,11 +1595,18 @@ export class SyncEngine {
     const abs = this.wsAbs(plainRel);
     await this.fs.mkdir(dirname(abs), { recursive: true });
     this.check();
+    this.record?.changing([repoRel]);
     if (!(await atomicWrite(this.fs, abs, content.plaintext, { ready }))) return 'changed';
-    this.state.set(plainRel, { repoRel, plainHash: sha256hex(content.plaintext), cipherNonce: content.nonce });
+    this.setSynced(plainRel, { repoRel, plainHash: sha256hex(content.plaintext), cipherNonce: content.nonce });
     this.counters.workspaceWrites++;
     this.noteChange(plainRel);
     return 'ok';
+  }
+
+  /** An entry whose repo side was read just now: no write of the engine is in doubt there any more. */
+  private setSynced(plainRel: string, entry: Entry): void {
+    this.record?.agreed(entry.repoRel);
+    this.state.set(plainRel, entry);
   }
 
   // ---- conflicts ---------------------------------------------------------------------------
@@ -1464,7 +1646,7 @@ export class SyncEngine {
     const abs = this.wsAbs(plainRel);
     await atomicWrite(this.fs, this.wsAbs(copy), seen);
     this.check();
-    this.forced.set(copy, { original: plainRel, kept: new Set() });
+    this.keepForced(copy, { original: plainRel, kept: new Set() });
     const st = await this.lstat(abs);
     this.check();
     if (!st?.isFile() || (await this.stillHolds(abs, sha256hex(seen)))) return;
@@ -1481,11 +1663,13 @@ export class SyncEngine {
   ): Promise<void> {
     if (!(await this.insideWorkspace(plainRel))) return;
     const copy = await this.conflictName(plainRel);
+    const gone = [...this.state].filter(([key]) => isAtOrUnder(key, plainRel));
+    this.record?.changing(gone.map(([, entry]) => entry.repoRel));
     await this.fs.rename(this.wsAbs(plainRel), this.wsAbs(copy));
     this.check();
     // Also for what was a file when the conflict was found: a folder may have taken its place since.
-    this.forced.set(copy, this.movedEntry(plainRel, copy));
-    for (const key of [...this.state.keys()]) if (isAtOrUnder(key, plainRel)) this.state.delete(key);
+    this.keepForced(copy, this.movedEntry(plainRel, copy));
+    for (const [key] of gone) this.state.delete(key);
     if (repo.dir) {
       await this.reverseDir(repoRel, plainRel);
     } else {
@@ -1627,7 +1811,7 @@ export class SyncEngine {
           return;
         case 'ok':
           if (sha256hex(repo.plaintext) === hash) {
-            this.state.set(plainRel, { repoRel, plainHash: hash, cipherNonce: repo.nonce });
+            this.setSynced(plainRel, { repoRel, plainHash: hash, cipherNonce: repo.nonce });
             return;
           }
           return this.fileConflict(plainRel, repoRel, data, repo);
@@ -1893,7 +2077,10 @@ export class SyncEngine {
   private async reverseFile(repoRel: string, plainRel: string): Promise<void> {
     const entry = this.state.get(plainRel);
     const nonce = await this.nonceOf(repoRel);
-    if (entry !== undefined && entry.repoRel === repoRel && nonce !== undefined && entry.cipherNonce === nonce) return;
+    if (entry !== undefined && entry.repoRel === repoRel && nonce !== undefined && entry.cipherNonce === nonce) {
+      this.record?.agreed(repoRel);
+      return;
+    }
     if (!(await this.insideWorkspace(plainRel))) return;
     const repo = await this.readRepo(repoRel, plainRel);
     this.dropPendingItems(`r:${repoRel}`);
@@ -1922,7 +2109,7 @@ export class SyncEngine {
     this.check();
     const wsHash = wsData === undefined ? undefined : sha256hex(wsData);
     if (wsHash === repoHash) {
-      this.state.set(plainRel, { repoRel, plainHash: repoHash, cipherNonce: repo.nonce });
+      this.setSynced(plainRel, { repoRel, plainHash: repoHash, cipherNonce: repo.nonce });
     } else if (wsData === undefined || (entry !== undefined && wsHash === entry.plainHash)) {
       const written = await this.writeWorkspace(plainRel, repoRel, repo, () => this.stillHolds(wsAbs, wsHash));
       // Saved, made or deleted since it was read above: judged again as it is now.
@@ -1954,6 +2141,7 @@ export class SyncEngine {
           return this.kindConflict(plainRel, repoRel, { dir: true });
         }
         // The repo replaced a synced file with a folder and the workspace copy is unedited.
+        this.record?.changing([repoRel]);
         await this.fs.unlink(wsAbs);
         this.check();
         this.state.delete(plainRel);
@@ -2004,6 +2192,7 @@ export class SyncEngine {
         await this.forwardSafe(plainRel);
         continue;
       }
+      this.record?.changing([entry.repoRel]);
       await this.fs.unlink(wsAbs);
       this.check();
       this.state.delete(plainRel);
