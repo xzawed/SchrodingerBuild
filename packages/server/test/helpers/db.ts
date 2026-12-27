@@ -15,6 +15,17 @@ async function adminQuery(sql: string): Promise<void> {
   }
 }
 
+/**
+ * The transaction that wrote the row `from` selects, as in `users WHERE id = $1`. An audit row and the change it
+ * records must have the same one. A test that only makes the insert fail cannot see that: the error stops the change
+ * even when the row goes through another connection.
+ */
+export async function writerOf(pool: pg.Pool, from: string, params: unknown[] = []): Promise<string> {
+  const { rows } = await pool.query<{ writer: string }>(`SELECT xmin::text AS writer FROM ${from}`, params);
+  if (rows.length !== 1) throw new Error(`expected one row, got ${rows.length}: ${from}`);
+  return rows[0]!.writer;
+}
+
 export async function createTestDb(
   opts: { migrate?: boolean } = {},
 ): Promise<{ pool: pg.Pool; url: string; drop: () => Promise<void> }> {

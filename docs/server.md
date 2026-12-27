@@ -75,7 +75,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `/deploy-credentials/current...` (모르는 비밀·헤더 없음) | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 두 라우트가 하나, IP마다. 감사 기록 전에 센다 |
 | `/deploy-credentials/current...` (폐기·만료된 자격 증명) | 60 | `DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN` | 두 라우트가 하나, 자격 증명마다. 감사 기록 전에 센다 |
 
-경로의 UUID는 소문자로 바꾼 뒤 비교한다. 추가 필드를 거부하는 본문은 `z.strictObject`로 선언된 것이다. `POST /admin/users`, 편집 세션 발급 `POST /projects/:id/edit-sessions`(바디 `{ "cloneId" }`), 배포 자격 증명 만들기 `POST /admin/projects/:id/deploy-credentials`가 그렇다. `POST /admin/users`에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
+경로의 UUID는 소문자로 바꾼 뒤 비교한다. 추가 필드를 거부하는 본문은 엄격하게(`z.strictObject`나 `.strict()`) 선언된 것이다. `POST /admin/users`, 편집 세션 발급 `POST /projects/:id/edit-sessions`(바디 `{ "cloneId" }`), 빌드 토큰 발급 `POST /projects/:id/build-tokens`, 데이터 키 파기 `POST /admin/projects/:id/keys/:version/destroy`(바디 `{ "force" }`), 배포 자격 증명 만들기 `POST /admin/projects/:id/deploy-credentials`가 그렇다. `POST /admin/users`에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
 
 키·빌드 토큰·초대 URL·초기화 URL 응답과 배포 자격 증명의 만들기·교환 응답에는 `Cache-Control: no-store`가 붙는다.
 

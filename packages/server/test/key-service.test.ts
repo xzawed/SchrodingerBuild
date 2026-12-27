@@ -13,7 +13,7 @@ import {
   RekeyRequiredError,
   RootKeyMismatchError,
 } from '../src/keys/key-service.js';
-import { createTestDb } from './helpers/db.js';
+import { createTestDb, writerOf } from './helpers/db.js';
 
 type TestDb = Awaited<ReturnType<typeof createTestDb>>;
 
@@ -436,7 +436,7 @@ describe('KeyService', () => {
     ]);
   });
 
-  test('destroyProjectKey changes nothing when its audit row cannot be written', async () => {
+  test('destroyProjectKey changes nothing when its audit row cannot be written, and writes both in one transaction', async () => {
     const svc = keyService(db.pool, providerA);
     await svc.verifyOrInit();
     const projectId = await rotatedProject(svc, false);
@@ -444,6 +444,12 @@ describe('KeyService', () => {
     await db.pool.query('ALTER TABLE audit_log RENAME TO audit_log_moved');
     await expect(svc.destroyProjectKey(projectId, 1, actor)).rejects.toThrow();
     expect(await keyStatus(projectId, 1)).toEqual({ status: 'readonly', wrapped: true });
+
+    await db.pool.query('ALTER TABLE audit_log_moved RENAME TO audit_log');
+    await svc.destroyProjectKey(projectId, 1, actor);
+    expect(await writerOf(db.pool, `audit_log WHERE action = 'dek.destroy'`)).toBe(
+      await writerOf(db.pool, 'data_keys WHERE project_id = $1 AND version = 1', [projectId]),
+    );
   });
 
   test('destroyProjectKey waits for a rekey completion in flight and then sees it', async () => {
@@ -494,6 +500,9 @@ describe('KeyService', () => {
     expect(rows).toEqual([
       { user_id: actor.userId, result: 'ok', ip: actor.ip, client: actor.client, detail: { rewrapped: 1 } },
     ]);
+    expect(await writerOf(db.pool, `audit_log WHERE action = 'root_key.rewrap'`)).toBe(
+      await writerOf(db.pool, 'master_keys WHERE retired_at IS NULL'),
+    );
   });
 
   async function nameKeyRows(): Promise<Array<{ project_id: string; master_key_id: string; wrapped: Buffer }>> {

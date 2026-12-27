@@ -10,6 +10,7 @@ import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { MemoryNotifier } from '../src/mail/notifier.js';
 import { UserDisabledError } from '../src/users/user-service.js';
 import { createTestApp, totpCode, type TestApp, type TestUser } from './helpers/app.js';
+import { writerOf } from './helpers/db.js';
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 const NEW_PASSWORD = 'long enough password';
@@ -379,7 +380,7 @@ describe('HTTP admin API', () => {
     ]);
   });
 
-  test('an admin session revocation is undone when its audit row cannot be written', async () => {
+  test('an admin session revocation and its audit row are one transaction', async () => {
     const f = await setup();
     const dev = await f.t.createUser('developer');
     const session = await f.t.loginAs(dev);
@@ -393,6 +394,12 @@ describe('HTTP admin API', () => {
     expect(await epoch()).toBe(before);
     const me = await f.t.app.inject({ method: 'GET', url: '/me', headers: bearer(session.accessToken) });
     expect(me.statusCode).toBe(200);
+
+    expect((await f.req('POST', `/admin/users/${dev.id}/sessions/revoke`)).statusCode).toBe(200);
+    expect(await epoch()).not.toBe(before);
+    expect(await writerOf(pool, `audit_log WHERE action = 'session.revoke'`)).toBe(
+      await writerOf(pool, 'users WHERE id = $1', [dev.id]),
+    );
   });
 
   test('destroy active key returns 409; destroy readonly then fetch returns 410', async () => {
