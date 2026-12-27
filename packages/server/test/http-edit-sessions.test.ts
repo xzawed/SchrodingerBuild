@@ -59,8 +59,8 @@ describe('HTTP edit sessions', () => {
   const heartbeat = (f: Fixture, token: string) =>
     f.t.app.inject({ method: 'POST', url: '/edit-sessions/current/heartbeat', headers: bearer(token) });
 
-  const admin = (f: Fixture, method: 'POST' | 'DELETE', url: string) =>
-    f.t.app.inject({ method, url, headers: bearer(f.adminToken) });
+  const admin = (f: Fixture, method: 'POST' | 'DELETE', url: string, payload?: object) =>
+    f.t.app.inject({ method, url, headers: bearer(f.adminToken), ...(payload && { payload }) });
 
   test('member issues an edit session with keys and no-store', async () => {
     const f = await setup();
@@ -340,7 +340,8 @@ describe('HTTP edit sessions', () => {
     const f = await setup();
     const s = await issue(f);
     expect((await admin(f, 'POST', `/admin/projects/${f.projectId}/keys/rotate`)).statusCode).toBe(200);
-    expect((await admin(f, 'POST', `/admin/projects/${f.projectId}/keys/1/destroy`)).statusCode).toBe(204);
+    const destroy = await admin(f, 'POST', `/admin/projects/${f.projectId}/keys/1/destroy`, { force: true });
+    expect(destroy.statusCode).toBe(204);
     const destroyed = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys/1', headers: bearer(s.token) });
     expect(destroyed.statusCode).toBe(410);
     expect(destroyed.json()).toEqual({ error: 'KEY_DESTROYED' });

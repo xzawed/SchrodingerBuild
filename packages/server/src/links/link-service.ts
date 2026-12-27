@@ -357,7 +357,7 @@ export class LinkService {
 
   // The row locks make a concurrent setPendingTotp either finish before the read or wait for
   // this transaction, so a resealed old value never overwrites a newer pending secret.
-  async resealSecrets(): Promise<number> {
+  async resealSecrets(actor: AuditActor = {}): Promise<number> {
     return withTx(this.#pool, async (c) => {
       const { rows } = await c.query<{ id: string; pending_totp_secret_enc: Buffer }>(
         `SELECT id, pending_totp_secret_enc FROM account_links
@@ -370,6 +370,10 @@ export class LinkService {
         await c.query('UPDATE account_links SET pending_totp_secret_enc = $2 WHERE id = $1', [row.id, sealed]);
         resealed++;
       }
+      await this.#audit.record(
+        { ...actor, action: 'root_key.rewrap', result: 'ok', detail: { resealedPending: resealed } },
+        c,
+      );
       return resealed;
     });
   }

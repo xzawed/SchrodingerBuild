@@ -56,7 +56,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | 401 | `DEPLOY_CREDENTIAL_INVALID` / `DEPLOY_CREDENTIAL_REVOKED` / `DEPLOY_CREDENTIAL_EXPIRED` | 배포 자격 증명 검증 실패. 아래 배포 자격 증명 참고 |
 | 403 | `FORBIDDEN` | 관리자가 아니거나, 프로젝트 멤버가 아님 |
 | 404 | `NOT_FOUND` | 사용자·프로젝트·멤버·키 버전·배포 자격 증명이 없음. 라우트 자체가 없거나 메서드가 맞지 않아도 같은 코드 |
-| 409 | `EMAIL_TAKEN` / `PROJECT_EXISTS` / `USER_DISABLED` / `USE_REINVITE` / `REKEY_STALE` / `REKEY_IN_PROGRESS` / `REKEY_LEASE_REQUIRED` / `KEY_ACTIVE` / `DEPLOY_CREDENTIAL_LIMIT` | 충돌. `USE_REINVITE`는 반대쪽 자격 증명이 없어 OTP·비밀번호 초기화를 할 수 없을 때. 재암호화 점유는 아래 편집 세션 참고 |
+| 409 | `EMAIL_TAKEN` / `PROJECT_EXISTS` / `USER_DISABLED` / `USE_REINVITE` / `REKEY_STALE` / `REKEY_IN_PROGRESS` / `REKEY_LEASE_REQUIRED` / `KEY_ACTIVE` / `REKEY_REQUIRED` / `DEPLOY_CREDENTIAL_LIMIT` | 충돌. `USE_REINVITE`는 반대쪽 자격 증명이 없어 OTP·비밀번호 초기화를 할 수 없을 때. `REKEY_REQUIRED`는 재암호화가 끝나지 않은 프로젝트의 옛 키를 파기하려 할 때(아래 관리자 API). 재암호화 점유는 아래 편집 세션 참고 |
 | 410 | `KEY_DESTROYED` | 요청한 데이터 키 버전이 파기됨 |
 | 413 / 415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | Fastify가 거부한 바디. 예: `application/xml` |
 | 429 | `RATE_LIMITED` | 아래 한도. 링크 페이지는 JSON 대신 HTML |
@@ -202,17 +202,21 @@ curl -sS http://127.0.0.1:8080/projects \
 | `POST` | `/admin/projects/:id/members` | `204`. 바디 `{ "userId" }`. 이미 멤버면 204이고 감사는 없음. 비활성 사용자는 `409 USER_DISABLED` |
 | `DELETE` | `/admin/projects/:id/members/:userId` | `{ newVersion }`. 빠지면서 데이터 키가 돈다. 멤버가 아니면 404 |
 | `POST` | `/admin/projects/:id/keys/rotate` | `{ version }` |
-| `POST` | `/admin/projects/:id/keys/:version/destroy` | `204`. `active`는 `409 KEY_ACTIVE`. 이미 파기된 버전도 204(래핑을 지우고 `destroyed`로 둔다) |
+| `POST` | `/admin/projects/:id/keys/:version/destroy` | `204`. 되돌릴 수 없다. 바디는 없거나, `{}`, 또는 `{ "force": true }`다(다른 필드는 거부). `active`는 `409 KEY_ACTIVE`이고 `force`로도 파기하지 못한다. 프로젝트가 `rekeyRequired: true`면 `409 REKEY_REQUIRED`이고, `force`면 파기한다. 이미 파기된 버전은 감사 없이 204, 없는 버전은 404다 |
 | `POST` | `/admin/projects/:id/deploy-credentials` | `201 { id, label, secret, expiresAt }`, `no-store`. 바디 `{ "label", "expiresInDays"? }`(추가 필드 거부). `label`은 영문자·숫자로 시작하는 1–64자(`A-Z a-z 0-9 . _ -`), `expiresInDays`는 1–365의 정수이고 기본 90이다. 한 프로젝트에 살아 있는 것이 20개면 `409 DEPLOY_CREDENTIAL_LIMIT` |
 | `GET` | `/admin/projects/:id/deploy-credentials` | `{ id, label, createdBy, createdAt, expiresAt, lastUsedAt, revokedAt, revokeReason }[]`(최신순). 폐기·만료된 것도 보인다. 비밀과 해시는 없다 |
 | `POST` | `/admin/projects/:id/deploy-credentials/:credentialId/revoke` | `204`. 이미 폐기됐어도 204이고 처음 시각과 이유는 그대로다. 다른 프로젝트의 것이면 404 |
 | `POST` | `/admin/master-key/rotate` | `{ rewrapped }` — 다시 감싼 데이터 키 수. 이름 키도 다시 감싸지만 이 수에는 들어가지 않고, 감사 `master_key.rotate`의 `detail.nameKeysRewrapped`에 남는다 |
-| `POST` | `/admin/root-key/rewrap` | `{ rewrapped, resealed, resealedPending }` — 다시 감싼 마스터 키, 다시 봉인한 OTP 비밀, 다시 봉인한 대기 OTP 비밀 수 |
+| `POST` | `/admin/root-key/rewrap` | `{ rewrapped, resealed, resealedPending }` — 다시 감싼 마스터 키, 다시 봉인한 OTP 비밀, 다시 봉인한 대기 OTP 비밀 수. 세 단계가 따로 확정되고 감사 `root_key.rewrap`도 단계마다 하나씩 그 수 하나를 담아 남는다. 중간에 실패하면 다시 부른다 |
 | `GET` | `/admin/audit` | 쿼리 `limit`(1–1000, 기본 100), `since`(오프셋이 있는 ISO-8601, 그 시각 이후 포함), `before`(감사 id, 그 행보다 오래된 것만), `action`(이름이 정확히 같은 것만). 최신순. 항목은 `{ id, at, userId?, projectId?, action, result, ip?, client?, detail }`. 넘겨 보는 법은 아래 |
 
 감사 기록은 한 번에 1000행까지 준다. 더 오래된 행은 받은 마지막 행의 `id`를 `before`로 넣어 이어서 읽고, 빈 배열이 오면 끝이다. 순서는 `(at, id)` 내림차순이다. `at`은 그 행을 쓴 트랜잭션이 시작한 시각이라 `id`가 큰 행의 `at`이 더 이를 수 있다. 그래서 `id`만 견주어 이어 붙이지 말고 `before`를 쓴다. `before`는 `since`, `action`과 함께 쓸 수 있고, 그 행이 `action`에 맞지 않아도 된다. 없는 id면 `400 BAD_REQUEST`다. `action`에는 소문자, `_`, `.`으로 된 이름만 넣고, 쓰인 적이 없는 이름이면 빈 배열이다.
 
 비활성화는 그 계정의 미사용 링크를 무효로 하고, 그 사람이 만든 살아 있는 배포 자격 증명을 폐기하고(`revokeReason`은 `creator_disabled`), 멤버이던 프로젝트와 배포 자격 증명을 만든 적이 있는 프로젝트의 데이터 키를 돌린 뒤 세션을 끊는다. 비밀번호와 OTP 자체는 지우지 않는다. 다시 활성화하면 멤버십, 비밀번호, OTP는 그대로이고, 폐기한 배포 자격 증명은 되살아나지 않는다. 키를 돌린 프로젝트의 이전 버전은 `readonly`로 남아 멤버에게 계속 나간다. 그 버전을 파기하면 서버가 더는 내주지 않지만, 그 사람이 이미 받아 간 키는 그대로다. 파기는 재암호화와 다시 봉인하기가 끝난 뒤에 한다([`offboarding.md`](operations/offboarding.md) "남은 개발자의 재암호화").
+
+데이터 키의 파기는 `rekeyRequired`를 본다. 켜져 있으면 아직 옛 키로 암호화된 파일이 저장소에 있을 수 있어서다. 꺼져 있다고 안전한 것은 아니다. 재암호화한 커밋이 올라가지 않았거나 다른 브랜치에 옛 키의 파일이 남은 것을 서버는 알 수 없다. 파기하기 전에 볼 것은 [`offboarding.md`](operations/offboarding.md) "파기하기 전에 확인할 것"에 있다. 감사 `dek.destroy`의 `detail`은 `{ version }`이고, 재암호화 전에 `force`로 파기했으면 `forced: true`가 붙는다. 두 409는 `result=denied`로 남고 `reason`은 `active` 또는 `rekey_required`다.
+
+키의 파기, 세션 폐기, 루트 키 재봉인의 감사 행은 그 변경과 같은 트랜잭션에서 쓴다. 행을 쓰지 못하면 변경도 되돌아가고 요청은 500이다.
 
 초대·초기화 URL을 다루는 규칙(두 번째 확인 수단, Slack에 URL만 공유)은 운영 문서를 따른다.
 

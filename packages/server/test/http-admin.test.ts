@@ -324,6 +324,77 @@ describe('HTTP admin API', () => {
     expect(await projectService.isMember(projectId, dev.id)).toBe(false);
   });
 
+  test('destroy is refused until the project is re-encrypted, or forced', async () => {
+    const f = await setup();
+    const dev = await f.t.createUser('developer');
+    const [projectId] = await memberOf(f, dev, 1);
+    const { accessToken } = await f.t.loginAs(dev);
+    const destroy = (version: number, payload?: unknown) =>
+      f.req('POST', `/admin/projects/${projectId}/keys/${version}/destroy`, payload);
+    const complete = (version: number) =>
+      f.t.app.inject({
+        method: 'POST',
+        url: `/projects/${projectId}/rekey-complete`,
+        headers: bearer(accessToken),
+        payload: { version },
+      });
+
+    expect((await f.req('POST', `/admin/projects/${projectId}/keys/rotate`)).statusCode).toBe(200);
+    for (const payload of [undefined, {}, { force: false }]) {
+      const refused = await destroy(1, payload);
+      expect(refused.statusCode, JSON.stringify(payload)).toBe(409);
+      expect(refused.json()).toEqual({ error: 'REKEY_REQUIRED' });
+    }
+    for (const payload of [{ force: 'true' }, { force: 1 }, { force: true, version: 1 }, { Force: true }, [], 'true']) {
+      const bad = await destroy(1, payload);
+      expect(bad.statusCode, JSON.stringify(payload)).toBeGreaterThanOrEqual(400);
+      expect([400, 415]).toContain(bad.statusCode);
+    }
+    const { rows: kept } = await f.t.deps.pool.query('SELECT status, wrapped IS NOT NULL AS wrapped FROM data_keys WHERE version = 1');
+    expect(kept).toEqual([{ status: 'readonly', wrapped: true }]);
+
+    expect((await complete(2)).statusCode).toBe(204);
+    expect((await destroy(1)).statusCode).toBe(204);
+
+    expect((await f.req('POST', `/admin/projects/${projectId}/keys/rotate`)).statusCode).toBe(200);
+    expect((await destroy(3, { force: true })).json()).toEqual({ error: 'KEY_ACTIVE' });
+    expect((await destroy(2)).statusCode).toBe(409);
+    expect((await destroy(2, { force: true })).statusCode).toBe(204);
+    // Destroying a destroyed version stays a silent 204, also while re-encryption is required.
+    expect((await destroy(2)).statusCode).toBe(204);
+
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT user_id, project_id, result, ip, detail FROM audit_log WHERE action = 'dek.destroy' ORDER BY id`,
+    );
+    const base = { user_id: f.admin.id, project_id: projectId, ip: '127.0.0.1' };
+    const refusedRow = (version: number, reason: string) => ({ ...base, result: 'denied', detail: { version, reason } });
+    expect(rows).toEqual([
+      refusedRow(1, 'rekey_required'),
+      refusedRow(1, 'rekey_required'),
+      refusedRow(1, 'rekey_required'),
+      { ...base, result: 'ok', detail: { version: 1 } },
+      refusedRow(3, 'active'),
+      refusedRow(2, 'rekey_required'),
+      { ...base, result: 'ok', detail: { version: 2, forced: true } },
+    ]);
+  });
+
+  test('an admin session revocation is undone when its audit row cannot be written', async () => {
+    const f = await setup();
+    const dev = await f.t.createUser('developer');
+    const session = await f.t.loginAs(dev);
+    const { pool } = f.t.deps;
+    const epoch = async () => (await pool.query('SELECT session_epoch FROM users WHERE id = $1', [dev.id])).rows[0].session_epoch;
+    const before = await epoch();
+
+    await pool.query('ALTER TABLE audit_log RENAME TO audit_log_moved');
+    expect((await f.req('POST', `/admin/users/${dev.id}/sessions/revoke`)).statusCode).toBe(500);
+    await pool.query('ALTER TABLE audit_log_moved RENAME TO audit_log');
+    expect(await epoch()).toBe(before);
+    const me = await f.t.app.inject({ method: 'GET', url: '/me', headers: bearer(session.accessToken) });
+    expect(me.statusCode).toBe(200);
+  });
+
   test('destroy active key returns 409; destroy readonly then fetch returns 410', async () => {
     const f = await setup();
     const dev = await f.t.createUser('developer');
@@ -338,7 +409,7 @@ describe('HTTP admin API', () => {
     expect(active.statusCode).toBe(409);
     expect(active.json()).toEqual({ error: 'KEY_ACTIVE' });
 
-    const destroyed = await f.req('POST', `/admin/projects/${projectId}/keys/1/destroy`);
+    const destroyed = await f.req('POST', `/admin/projects/${projectId}/keys/1/destroy`, { force: true });
     expect(destroyed.statusCode).toBe(204);
     expect(destroyed.body).toBe('');
 
@@ -355,7 +426,8 @@ describe('HTTP admin API', () => {
     );
     expect(rows).toEqual([
       { action: 'dek.rotate', user_id: f.admin.id, project_id: projectId, detail: { version: 2, reason: 'manual' } },
-      { action: 'dek.destroy', user_id: f.admin.id, project_id: projectId, detail: { version: 1 } },
+      { action: 'dek.destroy', user_id: f.admin.id, project_id: projectId, detail: { version: 2, reason: 'active' } },
+      { action: 'dek.destroy', user_id: f.admin.id, project_id: projectId, detail: { version: 1, forced: true } },
     ]);
   });
 
@@ -456,10 +528,16 @@ describe('HTTP admin API', () => {
       const { rows } = await f.t.deps.pool.query(
         `SELECT user_id, detail FROM audit_log WHERE action = 'root_key.rewrap' ORDER BY id`,
       );
-      expect(rows).toEqual([
-        { user_id: f.admin.id, detail: { rewrapped: 1, resealed: 2, resealedPending: 1 } },
-        { user_id: f.admin.id, detail: { rewrapped: 0, resealed: 0, resealedPending: 0 } },
+      // One row for each step: each reseals in its own transaction.
+      expect(rows.map((r) => r.detail)).toEqual([
+        { rewrapped: 1 },
+        { resealed: 2 },
+        { resealedPending: 1 },
+        { rewrapped: 0 },
+        { resealed: 0 },
+        { resealedPending: 0 },
       ]);
+      expect(new Set(rows.map((r) => r.user_id))).toEqual(new Set([f.admin.id]));
     } finally {
       for (const o of opened) {
         await o.app.close();

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { AuditService } from '../src/audit/audit-service.js';
@@ -329,6 +329,27 @@ describe('LinkService', () => {
     await expect(onlyB.verifySealedSecrets()).resolves.toBeUndefined();
     expect(await open(onlyB)).toBe('KRSXG5CTMVRXEZLU');
     await expect(links.verifySealedSecrets()).rejects.toThrow(UnknownRootKeyError);
+  });
+
+  test('pending TOTP reseal records its row in the transaction that reseals', async () => {
+    const dev = await createUser();
+    const id = await activeId(tokenOf((await issue(dev, 'totp_reset')).url));
+    await withTx(db.pool, (c) => links.setPendingTotp(c, id, 'JBSWY3DPEHPK3PXP'));
+    const rotatedKeys = new KeyService(db.pool, new EnvKeyProvider(rootB, rootA), audit);
+    const rotated = new LinkService(db.pool, rotatedKeys, audit, cfg);
+    const actor = { userId: randomUUID(), ip: '203.0.113.5', client: 'cli' };
+    const sealed = async (): Promise<Buffer> =>
+      (await db.pool.query('SELECT pending_totp_secret_enc AS s FROM account_links WHERE id = $1', [id])).rows[0].s;
+    const before = await sealed();
+
+    await db.pool.query('ALTER TABLE audit_log RENAME TO audit_log_moved');
+    await expect(rotated.resealSecrets(actor)).rejects.toThrow();
+    expect((await sealed()).equals(before)).toBe(true);
+
+    await db.pool.query('ALTER TABLE audit_log_moved RENAME TO audit_log');
+    expect(await rotated.resealSecrets(actor)).toBe(1);
+    const { rows } = await db.pool.query(`SELECT user_id, ip, detail FROM audit_log WHERE action = 'root_key.rewrap'`);
+    expect(rows).toEqual([{ user_id: actor.userId, ip: actor.ip, detail: { resealedPending: 1 } }]);
   });
 
   test('pending TOTP reseal waits for an in-flight setPendingTotp and keeps its value', async () => {

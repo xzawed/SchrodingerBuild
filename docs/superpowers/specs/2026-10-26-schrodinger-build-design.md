@@ -9,7 +9,7 @@
 **[2026-12-27 덧붙임]** 그 뒤에 승인된 설계와 구현이 바꾼 곳이 더 있다. 처음 글은 그대로 두고, 지금의 기준이 있는 곳을 적는다.
 
 - **3장 그림과 3.1:** 확장은 `packages/ext-ui`(로컬 창)와 `packages/ext-workspace`(컨테이너) 둘이다. 빌드의 복호화는 `images/decryptor`가 아니라 CLI의 도우미(`packages/cli/src/helper/`)가 한다. 지금의 배치는 README "저장소 구조"(영어판 "Repository layout")에 있다.
-- **4.1의 옛 DEK 버전 폐기:** 되돌릴 수 없다는 경고는 CLI가 아니라 `docs/operations/offboarding.md` "남은 개발자의 재암호화"에 있다.
+- **4.1의 옛 DEK 버전 폐기:** 되돌릴 수 없다는 경고는 CLI가 아니라 `docs/operations/offboarding.md` "남은 개발자의 재암호화"에 있다. 재암호화가 끝나지 않은 프로젝트의 폐기는 서버가 거부하고, 강제로만 할 수 있다(M16 설계 `2026-12-27-m16-server-hardening-design.md` 2장).
 - **5.4의 클라이언트 쪽 키 수명:** 액세스 토큰이 아니라 편집 세션(24시간 고정)이 끝날 때까지다(M2 설계 1.2).
 - **7.1의 빌드 흐름:** M3-A 설계(`2026-11-27-m3a-sealed-build-run-design.md`) 5.6이다.
 - **8장:** 그 장 머리의 표시를 본다.

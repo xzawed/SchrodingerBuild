@@ -6,9 +6,11 @@ import { AuditService } from '../src/audit/audit-service.js';
 import { createPool, withTx } from '../src/db/pool.js';
 import { EnvKeyProvider, type KeyProvider } from '../src/keys/key-provider.js';
 import {
+  KeyActiveError,
   KeyDestroyedError,
   KeyNotFoundError,
   KeyService,
+  RekeyRequiredError,
   RootKeyMismatchError,
 } from '../src/keys/key-service.js';
 import { createTestDb } from './helpers/db.js';
@@ -367,6 +369,131 @@ describe('KeyService', () => {
     expect(rows[0]).toEqual({ status: 'destroyed', wrapped: null });
     expect((await svc.getReadableProjectKeys(projectId)).map((k) => k.version)).toEqual([2]);
     await expect(svc.destroyProjectKey(projectId, 9)).rejects.toThrow(KeyNotFoundError);
+  });
+
+  const actor = { userId: randomUUID(), ip: '203.0.113.5', client: 'cli' };
+
+  async function destroyRows(): Promise<Array<{ user_id: string; result: string; detail: Record<string, unknown> }>> {
+    const { rows } = await db.pool.query(
+      `SELECT user_id, project_id, ip, client, result, detail FROM audit_log WHERE action = 'dek.destroy' ORDER BY id`,
+    );
+    return rows;
+  }
+
+  // Version 1 is readonly, version 2 active; a rotation through ProjectService also sets the flag.
+  async function rotatedProject(svc: KeyService, rekeyRequired: boolean): Promise<string> {
+    const projectId = await insertProject();
+    await svc.createProjectKey(projectId);
+    await svc.createProjectKey(projectId);
+    await db.pool.query('UPDATE projects SET rekey_required = $2 WHERE id = $1', [projectId, rekeyRequired]);
+    return projectId;
+  }
+
+  const keyStatus = async (projectId: string, version: number): Promise<{ status: string; wrapped: boolean }> => {
+    const { rows } = await db.pool.query<{ status: string; wrapped: boolean }>(
+      'SELECT status, wrapped IS NOT NULL AS wrapped FROM data_keys WHERE project_id = $1 AND version = $2',
+      [projectId, version],
+    );
+    return rows[0]!;
+  };
+
+  test('destroyProjectKey refuses while re-encryption is required, unless forced, and audits both', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projectId = await rotatedProject(svc, true);
+    const base = { user_id: actor.userId, project_id: projectId, ip: actor.ip, client: actor.client };
+
+    await expect(svc.destroyProjectKey(projectId, 1, actor)).rejects.toThrow(RekeyRequiredError);
+    expect(await keyStatus(projectId, 1)).toEqual({ status: 'readonly', wrapped: true });
+    await expect(svc.destroyProjectKey(projectId, 2, actor, { force: true })).rejects.toThrow(KeyActiveError);
+    expect(await keyStatus(projectId, 2)).toEqual({ status: 'active', wrapped: true });
+
+    await svc.destroyProjectKey(projectId, 1, actor, { force: true });
+    expect(await keyStatus(projectId, 1)).toEqual({ status: 'destroyed', wrapped: false });
+    // Already destroyed: nothing to refuse and nothing to record.
+    await svc.destroyProjectKey(projectId, 1, actor);
+    await svc.destroyProjectKey(projectId, 1, actor, { force: true });
+
+    expect(await destroyRows()).toEqual([
+      { ...base, result: 'denied', detail: { version: 1, reason: 'rekey_required' } },
+      { ...base, result: 'denied', detail: { version: 2, reason: 'active' } },
+      { ...base, result: 'ok', detail: { version: 1, forced: true } },
+    ]);
+  });
+
+  test('destroyProjectKey needs no force once re-encryption is complete', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projectId = await rotatedProject(svc, false);
+    await svc.createProjectKey(projectId);
+
+    await svc.destroyProjectKey(projectId, 1, actor);
+    await svc.destroyProjectKey(projectId, 2, actor, { force: true });
+    // `forced` says that a refusal was overridden, not that the caller sent the flag.
+    expect((await destroyRows()).map((r) => [r.result, r.detail])).toEqual([
+      ['ok', { version: 1 }],
+      ['ok', { version: 2 }],
+    ]);
+  });
+
+  test('destroyProjectKey changes nothing when its audit row cannot be written', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projectId = await rotatedProject(svc, false);
+
+    await db.pool.query('ALTER TABLE audit_log RENAME TO audit_log_moved');
+    await expect(svc.destroyProjectKey(projectId, 1, actor)).rejects.toThrow();
+    expect(await keyStatus(projectId, 1)).toEqual({ status: 'readonly', wrapped: true });
+  });
+
+  test('destroyProjectKey waits for a rekey completion in flight and then sees it', async () => {
+    const svc = keyService(db.pool, providerA);
+    await svc.verifyOrInit();
+    const projectId = await rotatedProject(svc, true);
+
+    const completing = await db.pool.connect();
+    try {
+      await completing.query('BEGIN');
+      await completing.query('SELECT 1 FROM projects WHERE id = $1 FOR NO KEY UPDATE', [projectId]);
+      await completing.query('UPDATE projects SET rekey_required = false WHERE id = $1', [projectId]);
+
+      const destroying = svc.destroyProjectKey(projectId, 1, actor);
+      destroying.catch(() => {});
+      for (let i = 0; ; i++) {
+        if ((await count(`pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+                            AND query LIKE '%FOR SHARE%'`)) > 0) break;
+        if (i > 200) throw new Error('destroyProjectKey never waited on the projects row');
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      // The completion reads data_keys while the destroy holds that row: neither waits for the other.
+      expect((await completing.query('SELECT status FROM data_keys WHERE project_id = $1', [projectId])).rowCount).toBe(2);
+      await completing.query('COMMIT');
+      await destroying;
+    } finally {
+      completing.release();
+    }
+    expect(await keyStatus(projectId, 1)).toEqual({ status: 'destroyed', wrapped: false });
+    expect((await destroyRows()).map((r) => r.detail)).toEqual([{ version: 1 }]);
+  });
+
+  test('rewrapMasterKeysWithCurrentRoot records its row in its own transaction', async () => {
+    const svcA = keyService(db.pool, providerA);
+    await svcA.verifyOrInit();
+    const svcB = keyService(db.pool, new EnvKeyProvider(rootB, rootA));
+
+    await db.pool.query('ALTER TABLE audit_log RENAME TO audit_log_moved');
+    await expect(svcB.rewrapMasterKeysWithCurrentRoot(actor)).rejects.toThrow();
+    expect((await currentMaster()).root_key_id).toBe('root-a');
+
+    await db.pool.query('ALTER TABLE audit_log_moved RENAME TO audit_log');
+    expect(await svcB.rewrapMasterKeysWithCurrentRoot(actor)).toBe(1);
+    expect((await currentMaster()).root_key_id).toBe('root-b');
+    const { rows } = await db.pool.query(
+      `SELECT user_id, result, ip, client, detail FROM audit_log WHERE action = 'root_key.rewrap'`,
+    );
+    expect(rows).toEqual([
+      { user_id: actor.userId, result: 'ok', ip: actor.ip, client: actor.client, detail: { rewrapped: 1 } },
+    ]);
   });
 
   async function nameKeyRows(): Promise<Array<{ project_id: string; master_key_id: string; wrapped: Buffer }>> {

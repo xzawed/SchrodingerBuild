@@ -347,7 +347,7 @@ export class UserService {
     this.#keys.assertSealedRootKeysKnown(rows.map((r) => r.totp_secret_enc));
   }
 
-  async resealSecrets(): Promise<number> {
+  async resealSecrets(actor: AuditActor = {}): Promise<number> {
     return withTx(this.#pool, async (c) => {
       const { rows } = await c.query<{ id: string; totp_secret_enc: Buffer }>(
         'SELECT id, totp_secret_enc FROM users WHERE totp_secret_enc IS NOT NULL ORDER BY id FOR NO KEY UPDATE',
@@ -359,6 +359,7 @@ export class UserService {
         await c.query('UPDATE users SET totp_secret_enc = $2 WHERE id = $1', [row.id, sealed]);
         resealed++;
       }
+      await this.#audit.record({ ...actor, action: 'root_key.rewrap', result: 'ok', detail: { resealed } }, c);
       return resealed;
     });
   }
