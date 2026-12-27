@@ -21,6 +21,14 @@ test('a parent PID that a later child got again does not hide the root', () => {
   assert.deepEqual(processRoots(list).map((x) => x.pid), [110712]);
 });
 
+test('a process without a start time still counts as a parent', () => {
+  const list = [
+    { pid: 10, ppid: 1, startedMs: 0 },
+    { pid: 11, ppid: 10, startedMs: 100 },
+  ];
+  assert.deepEqual(processRoots(list).map((x) => x.pid), [10]);
+});
+
 test('two editors have two roots', () => {
   const list = [
     { pid: 10, ppid: 1, startedMs: 100 },
