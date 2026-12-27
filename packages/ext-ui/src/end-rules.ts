@@ -84,6 +84,64 @@ export function tokenAtEnd(reason: EndSessionReason): TokenEnd {
   }
 }
 
+/** `promise`'s value, or undefined once `ms` have passed; what it does goes on then. */
+export async function withTimeout<T>(promise: PromiseLike<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve(promise),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** `tokenAtEnd` says what is done. The server session ends first, then the token leaves SecretStorage. */
+export async function endToken(
+  reason: EndSessionReason,
+  p: {
+    token: string | undefined;
+    /** The token in SecretStorage: a stop pressed early in setup arrives before the window has read its token. */
+    stored(): Promise<string | undefined>;
+    endAtServer(token: string): Promise<void>;
+    deleteStored(): Promise<void>;
+    log(line: string): void;
+  },
+): Promise<void> {
+  const todo = tokenAtEnd(reason);
+  if (todo === 'keep') return;
+  try {
+    if (todo === 'revoke') {
+      const revoke = async () => {
+        const token = p.token ?? (await p.stored().catch(() => undefined));
+        if (token !== undefined) await p.endAtServer(token).catch(() => {});
+      };
+      if ((await withTimeout(revoke().then(() => true).catch(() => true), END_TOKEN_TIMEOUT_MS)) === undefined) {
+        p.log('ending the server session timed out');
+      }
+    }
+    const deleting = p.deleteStored().then(() => true);
+    if ((await withTimeout(deleting, END_TOKEN_DELETE_TIMEOUT_MS)) === undefined) p.log('token delete timed out');
+  } catch {
+    // SecretStorage failures must not keep the window in the container.
+  }
+}
+
+/** How a session's end left the clone, for its lasting record (`endTrust`). */
+export type TrustOutcome = 'open' | 'accepted' | 'flagged' | 'stay';
+
+/**
+ * A clone that is opened again is flagged while any container of it exists (`containers`, undefined when Docker does not
+ * say): another window may have started one meanwhile.
+ */
+export async function trustOutcome(outcome: TrustOutcome, containers: () => Promise<number | undefined>): Promise<TrustOutcome> {
+  if (outcome !== 'open' && outcome !== 'accepted') return outcome;
+  return (await containers().catch(() => undefined)) === 0 ? outcome : 'flagged';
+}
+
 export type ReopenDecision = { action: 'open' } | { action: 'ask'; count: number | undefined } | { action: 'stay' };
 
 /**

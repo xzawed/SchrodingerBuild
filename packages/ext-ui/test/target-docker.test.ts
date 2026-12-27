@@ -3,7 +3,19 @@ import * as cp from 'node:child_process';
 import { join } from 'node:path';
 import { envImageTag } from '@sbuild/targets';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { buildOverlayImage, buildTargetEnvImage, containerGone, dockerQuiet, overlayOnEnv, removeFailedStart, runProbe } from '../src/docker.js';
+import {
+  buildOverlayImage,
+  buildTargetEnvImage,
+  cloneContainerCount,
+  containerGone,
+  containerRunning,
+  dockerQuiet,
+  overlayOnEnv,
+  removeCloneContainers,
+  removeContainer,
+  removeFailedStart,
+  runProbe,
+} from '../src/docker.js';
 import { overlayTag, probeName } from '../src/target-image.js';
 
 // A fake docker: every call is recorded with its stdin, and a script decides its exit code and output. `execFile` is
@@ -205,6 +217,68 @@ test('whether a container is gone is asked within the limit given, and docker wi
     script = () => answer;
     expect(await containerGone('c1', 1234)).toBeUndefined();
   }
+});
+
+// M3-B design 5.12: a clone is trusted only when docker itself said that no container of it is left.
+test('the containers of a clone are removed together, and none is left only when docker says so afterwards', async () => {
+  const list = ['ps', '-aq', '--filter', `label=io.sbuild.clone=${CLONE}`];
+  const run = async (before: Answer, rm: Answer, after: Answer) => {
+    calls = [];
+    let listed = 0;
+    script = (args) => (is(args, 'ps') ? (listed++ === 0 ? before : after) : rm);
+    return { result: await removeCloneContainers(CLONE), args: calls.map((c) => c.args) };
+  };
+  const done: Answer = { code: 0 };
+  const two: Answer = { code: 0, stdout: 'aaaaaaaaaaaa\nbbbbbbbbbbbb\n' };
+
+  expect(await run(two, done, done)).toEqual({
+    result: { removed: 2, gone: true },
+    args: [list, ['rm', '-f', 'aaaaaaaaaaaa', 'bbbbbbbbbbbb'], list],
+  });
+  expect(await run(done, done, done)).toEqual({ result: { removed: 0, gone: true }, args: [list] });
+  // What the removal itself says does not count: only the list after it.
+  expect((await run(two, { code: 1 }, done)).result).toEqual({ removed: 2, gone: true });
+  expect((await run(two, done, { code: 0, stdout: 'bbbbbbbbbbbb\n' })).result).toEqual({ removed: 2, gone: false });
+  for (const silent of [{ code: 1 }, 'hang'] as const) {
+    expect((await run(two, done, silent)).result).toEqual({ removed: 2, gone: false });
+    expect(await run(silent, done, done)).toEqual({ result: { removed: 0, gone: false }, args: [list] });
+  }
+});
+
+test('the containers of a clone are counted, running or not, and docker without an answer gives no count', async () => {
+  script = () => ({ code: 0, stdout: 'aaaaaaaaaaaa\nbbbbbbbbbbbb\n' });
+  expect(await cloneContainerCount(CLONE)).toBe(2);
+  expect(calls[0]!.args).toEqual(['ps', '-aq', '--filter', `label=io.sbuild.clone=${CLONE}`]);
+  script = () => ({ code: 0, stdout: '' });
+  expect(await cloneContainerCount(CLONE)).toBe(0);
+  for (const answer of [{ code: 1 }, 'hang'] as const) {
+    script = () => answer;
+    expect(await cloneContainerCount(CLONE)).toBeUndefined();
+  }
+});
+
+test('only a running container of this product with exactly the name counts as running', async () => {
+  script = () => ({ code: 0, stdout: 'aaaaaaaaaaaa\n' });
+  expect(await containerRunning('c1')).toBe(true);
+  expect(calls[0]!.args).toEqual(['ps', '-q', '--filter', 'name=^/c1$', '--filter', 'label=io.sbuild=1', '--filter', 'status=running']);
+  script = () => ({ code: 0, stdout: '\n' });
+  expect(await containerRunning('c1')).toBe(false);
+  for (const answer of [{ code: 1 }, 'hang'] as const) {
+    script = () => answer;
+    expect(await containerRunning('c1')).toBeUndefined();
+  }
+});
+
+test('a container is removed by name within the limit given, and only exit code 0 says that it was', async () => {
+  script = () => ({ code: 0 });
+  expect(await removeContainer('c1', 1234)).toBe(true);
+  expect(calls[0]!.args).toEqual(['rm', '-f', 'c1']);
+  expect(calls[0]!.options.timeout).toBe(1234);
+  for (const answer of [{ code: 1 }, 'hang'] as const) {
+    script = () => answer;
+    expect(await removeContainer('c1')).toBe(false);
+  }
+  expect(calls.every((c) => Number(c.options.timeout) > 0)).toBe(true);
 });
 
 function overlayScript(opts: { tag?: number; build?: Answer; layers?: [string[], string[]] }) {
