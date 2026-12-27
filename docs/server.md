@@ -76,7 +76,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 | `/deploy-credentials/current...` (폐기·만료된 자격 증명) | 60 | `DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN` | 두 라우트가 하나, 자격 증명마다. 감사 기록 전에 센다 |
 | 감사 행 `admin.denied`, `project.read` | 60 | `TOKEN_RATE_LIMIT_PER_MIN` | 이름별, 사용자마다 |
 
-경로의 UUID는 소문자로 바꾼 뒤 비교한다. 추가 필드를 거부하는 본문은 `z.strictObject`로 선언된 것이다. `POST /admin/users`, 편집 세션 발급 `POST /projects/:id/edit-sessions`(바디 `{ "cloneId" }`), 배포 자격 증명 만들기 `POST /admin/projects/:id/deploy-credentials`가 그렇다. `POST /admin/users`에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
+경로의 UUID는 소문자로 바꾼 뒤 비교한다. 추가 필드를 거부하는 본문은 엄격하게(`z.strictObject`나 `.strict()`) 선언된 것이다. `POST /admin/users`, 편집 세션 발급 `POST /projects/:id/edit-sessions`(바디 `{ "cloneId" }`), 빌드 토큰 발급 `POST /projects/:id/build-tokens`, 데이터 키 파기 `POST /admin/projects/:id/keys/:version/destroy`(바디 `{ "force" }`), 배포 자격 증명 만들기 `POST /admin/projects/:id/deploy-credentials`가 그렇다. `POST /admin/users`에 `password`를 넣으면 `400 BAD_REQUEST`(`Unrecognized key: "password"`)다. 초대는 비밀번호를 받지 않는다.
 
 로그인·갱신, 키·빌드 토큰·초대 URL·초기화 URL 응답과 배포 자격 증명의 만들기·교환 응답에는 `Cache-Control: no-store`가 붙는다.
 
@@ -214,6 +214,8 @@ curl -sS http://127.0.0.1:8080/projects \
 | `GET` | `/admin/audit` | 쿼리 `limit`(1–1000, 기본 100), `since`(오프셋이 있는 ISO-8601, 그 시각 이후 포함), `before`(감사 id, 그 행보다 오래된 것만), `action`(이름이 정확히 같은 것만). 최신순. 항목은 `{ id, at, userId?, projectId?, action, result, ip?, client?, detail }`. 넘겨 보는 법은 아래 |
 
 감사 기록은 한 번에 1000행까지 준다. 더 오래된 행은 받은 마지막 행의 `id`를 `before`로 넣어 이어서 읽고, 빈 배열이 오면 끝이다. 순서는 `(at, id)` 내림차순이다. `at`은 그 행을 쓴 트랜잭션이 시작한 시각이라 `id`가 큰 행의 `at`이 더 이를 수 있다. 그래서 `id`만 견주어 이어 붙이지 말고 `before`를 쓴다. `before`는 `since`, `action`과 함께 쓸 수 있고, 그 행이 `action`에 맞지 않아도 된다. 없는 id면 `400 BAD_REQUEST`다. `action`에는 소문자, `_`, `.`으로 된 이름만 넣고, 쓰인 적이 없는 이름이면 빈 배열이다.
+
+이어 읽는 동안 아직 끝나지 않은 요청의 행은 빠질 수 있다. 행은 그 트랜잭션이 끝나야 보이는데 `at`은 시작한 시각이라, 이미 지나온 쪽에 뒤늦게 나타난다. 모두 옮겨 두려면 다 읽은 뒤에 최신 쪽을 한 번 더 읽는다. `since`로 이어 받으면 지난번에 읽기 시작한 때보다 몇 분 앞에서부터 다시 받고, 이미 받은 행은 `id`로 거른다.
 
 비활성화는 그 계정의 미사용 링크를 무효로 하고, 그 사람이 만든 살아 있는 배포 자격 증명을 폐기하고(`revokeReason`은 `creator_disabled`), 멤버이던 프로젝트와 배포 자격 증명을 만든 적이 있는 프로젝트의 데이터 키를 돌린 뒤 세션을 끊는다. 비밀번호와 OTP 자체는 지우지 않는다. 다시 활성화하면 멤버십, 비밀번호, OTP는 그대로이고, 폐기한 배포 자격 증명은 되살아나지 않는다. 키를 돌린 프로젝트의 이전 버전은 `readonly`로 남아 멤버에게 계속 나간다. 그 버전을 파기하면 서버가 더는 내주지 않지만, 그 사람이 이미 받아 간 키는 그대로다. 파기는 재암호화와 다시 봉인하기가 끝난 뒤에 한다([`offboarding.md`](operations/offboarding.md) "남은 개발자의 재암호화").
 

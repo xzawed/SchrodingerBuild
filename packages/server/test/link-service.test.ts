@@ -12,7 +12,7 @@ import {
   type LinkPurpose,
 } from '../src/links/link-service.js';
 import { UserService } from '../src/users/user-service.js';
-import { createTestDb } from './helpers/db.js';
+import { createTestDb, writerOf } from './helpers/db.js';
 
 type TestDb = Awaited<ReturnType<typeof createTestDb>>;
 
@@ -350,6 +350,9 @@ describe('LinkService', () => {
     expect(await rotated.resealSecrets(actor)).toBe(1);
     const { rows } = await db.pool.query(`SELECT user_id, ip, detail FROM audit_log WHERE action = 'root_key.rewrap'`);
     expect(rows).toEqual([{ user_id: actor.userId, ip: actor.ip, detail: { resealedPending: 1 } }]);
+    expect(await writerOf(db.pool, `audit_log WHERE action = 'root_key.rewrap'`)).toBe(
+      await writerOf(db.pool, 'account_links WHERE id = $1', [id]),
+    );
   });
 
   test('pending TOTP reseal waits for an in-flight setPendingTotp and keeps its value', async () => {
