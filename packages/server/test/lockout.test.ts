@@ -417,12 +417,12 @@ describe('account lockout', { timeout: 30_000 }, () => {
   test('a failure whose credentials were reset to pending before it was counted does not count', async () => {
     const otpUser = await t.createUser('developer');
     await t.deps.pool.query('UPDATE users SET failed_totp_count = 4 WHERE id = $1', [otpUser.id]);
-    const otp = await raceLogin(otpUser, 'totp_secret_enc = NULL', 'WITH cur AS', () =>
+    const otp = await raceLogin(otpUser, 'totp_secret_enc = NULL', 'in_window FROM users', () =>
       login(otpUser, wrongTotpCode(otpUser.totpSecret)),
     );
     const pwUser = await t.createUser('developer');
     await t.deps.pool.query('UPDATE users SET failed_password_count = 19 WHERE id = $1', [pwUser.id]);
-    const pw = await raceLogin(pwUser, 'password_hash = NULL', 'WITH cur AS', () =>
+    const pw = await raceLogin(pwUser, 'password_hash = NULL', 'in_window FROM users', () =>
       login(pwUser, totpCode(pwUser.totpSecret), { password: `${pwUser.password}!` }),
     );
 
@@ -431,6 +431,64 @@ describe('account lockout', { timeout: 30_000 }, () => {
     expect(await lockRow(pwUser.id)).toMatchObject({ failed_password_count: 19, locked_at: null });
     expect(await audits('account.lock')).toEqual([]);
     expect(await sentMail()).toEqual([]);
+  });
+
+  // `queue` starts callers that then wait for the users row. Meanwhile one transaction has changed the row,
+  // and another holds the lock that an insert referencing the user takes (a new token or session) and keeps it.
+  async function besideAnInsert<T>(queue: () => Promise<Promise<T>[]>): Promise<PromiseSettledResult<T>[]> {
+    const insert = await t.deps.pool.connect();
+    const change = await t.deps.pool.connect();
+    try {
+      await insert.query('BEGIN');
+      await insert.query('SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE', [user.id]);
+      await change.query('BEGIN');
+      await change.query('UPDATE users SET email = email WHERE id = $1', [user.id]);
+      const callers = await queue();
+      await change.query('COMMIT');
+      return await Promise.allSettled(callers);
+    } finally {
+      await insert.query('ROLLBACK');
+      insert.release();
+      change.release();
+    }
+  }
+
+  test('failures that wait together are all counted while a session of the user inserts a row', async () => {
+    const results = await besideAnInsert(async () => {
+      const logins = Array.from({ length: 6 }, () => wrongPassword());
+      await waitForLockWait(t, 'users', 6);
+      return logins;
+    });
+    expect(results.map((r) => (r.status === 'fulfilled' ? r.value.statusCode : 'rejected'))).toEqual(Array(6).fill(401));
+    expect(await lockRow()).toMatchObject({ failed_password_count: 6, failed_totp_count: 0, locked_at: null });
+    expect((await audits('login')).map((r) => r.detail)).toEqual(Array(6).fill({ reason: 'bad_password' }));
+  });
+
+  test('an unlock succeeds while failures wait for the same account', async () => {
+    const results = await besideAnInsert<unknown>(async () => {
+      const unlock = withTx(t.deps.pool, (c) => t.deps.lockout.unlock(c, user.id, 'admin', { userId: user.id }));
+      await waitForLockWait(t, 'users');
+      const failures = Array.from({ length: 5 }, () => t.deps.lockout.recordFailure(user.id, 'password', {}));
+      await waitForLockWait(t, 'users', 6);
+      return [unlock, ...failures];
+    });
+    expect(results).toEqual([false, ...Array(5).fill(undefined)].map((value) => ({ status: 'fulfilled', value })));
+    expect(await lockRow()).toMatchObject({ failed_password_count: 5 });
+  });
+
+  test('the sweeper closes a window while links are issued for the same account', async () => {
+    await lockByOtp();
+    expect(await openWindow()).toBe(true);
+    await t.deps.pool.query(`UPDATE users SET unlock_until = now() - interval '1 second' WHERE id = $1`, [user.id]);
+    const results = await besideAnInsert<unknown>(async () => {
+      const sweep = t.deps.lockout.sweepExpiredWindows();
+      await waitForLockWait(t, 'users');
+      const links = Array.from({ length: 5 }, () => withTx(t.deps.pool, (c) => t.deps.links.issue(c, user.id, 'unlock', {})));
+      await waitForLockWait(t, 'users', 6);
+      return [sweep, ...links];
+    });
+    expect(results.map((r) => r.status)).toEqual(Array(6).fill('fulfilled'));
+    expect(results[0]).toMatchObject({ value: 1 });
   });
 
   test('locking does not revoke existing sessions', async () => {

@@ -318,6 +318,7 @@ targets:
   - 바디 `{ "purpose": "build" | "run" }`는 선택이다. 다른 필드는 거부한다.
   - 바디 없이(`Content-Type` 없이) 보낸 지금의 호출과 `{}`는 `build`다. `Content-Type: application/json`에 빈 바디는 지금처럼 `400 BAD_REQUEST`다(`docs/server.md` "공통 HTTP"). CLI는 늘 `purpose`를 적어 보낸다.
   - 응답은 그대로다. 감사 `build_token.issue`의 detail에 `{ purpose }`를 더한다.
+  - **[M16 구현, 2026-12-27]** 두 용도 모두 발급에 최근의 로그인이 있어야 한다. 비밀번호와 OTP로 로그인한 지 `EDIT_SESSION_LOGIN_MAX_AGE_SEC`(기본 5분)이 넘었거나 리프레시로 받은 액세스 토큰이면 `401 REAUTH_REQUIRED`이고, 감사 detail은 `{ purpose, reason: "reauth_required" }`다([M16 설계](2026-12-27-m16-server-hardening-design.md) 5장).
 - **`POST /build-tokens/redeem`:**
   - `build`: 지금 응답에 `purpose: "build"`만 더한다. `{ projectId, purpose, nameKey, keys }`.
   - `run`: `{ projectId, purpose: "run", artifactKeys: [{ version, key, status }] }`. `key`는 그 판 DEK에서 파생한 결과물 키(5.3)이고, 기존 `key`처럼 32바이트의 base64다. DEK와 이름 키는 없다.
