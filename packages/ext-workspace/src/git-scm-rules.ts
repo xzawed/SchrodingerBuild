@@ -6,8 +6,8 @@
  * Plaintext paths appear in these texts. They are shown only in this extension's own (container) window and are
  * never logged nor returned to the UI extension.
  */
-import type { GitOperation, GitUnavailableReason } from '@sbuild/ext-protocol';
-import { type GitItem, type ItemGroup, type MergeAction, type ObjectView, OPEN_ORDER, type ResolveOutcome } from './git-model.js';
+import { type GitOperation, type GitUnavailableReason, MAX_GIT_ENTRIES, MIN_GIT_VERSION } from '@sbuild/ext-protocol';
+import { type GitItem, type ItemGroup, MAX_COMPARE_BYTES, type MergeAction, type ObjectView, OPEN_ORDER, type ResolveOutcome } from './git-model.js';
 import { workspaceRel } from './session.js';
 
 export { OPEN_ORDER };
@@ -86,7 +86,7 @@ export function viewText(view: ObjectView): string {
     case 'unreadable':
       return UNREADABLE_TEXT[view.reason] ?? REOPEN_TEXT;
     case 'not-compared':
-      return '(SchrodingerBuild: 비교하지 않음 — 텍스트가 아니거나 5 MiB를 넘음)';
+      return `(SchrodingerBuild: 비교하지 않음 — 텍스트가 아니거나 ${MAX_COMPARE_BYTES / 1024 ** 2} MiB를 넘음)`;
     case 'gone':
       return '(SchrodingerBuild: git 상태가 바뀌었습니다. 목록에서 다시 여세요)';
     default:
@@ -537,15 +537,18 @@ export function openFailedNotice(plainRel: string): string {
   return `SchrodingerBuild: ${plainRel}를 열지 못했습니다.`;
 }
 
+/** `MIN_GIT_VERSION` as a notice names it: `2.41` for 2.41.0. */
+export const MIN_GIT_LABEL = MIN_GIT_VERSION.join('.').replace(/\.0$/, '');
+
 const UNAVAILABLE_NOTICE: Record<GitUnavailableReason, string> = {
-  'git-too-old': 'SchrodingerBuild: 호스트 git이 2.41보다 낮아 평문 비교·병합을 쓰지 않습니다.',
+  'git-too-old': `SchrodingerBuild: 호스트 git이 ${MIN_GIT_LABEL}보다 낮아 평문 비교·병합을 쓰지 않습니다.`,
   'no-git': 'SchrodingerBuild: 호스트에서 git을 찾지 못해 평문 비교·병합을 쓰지 않습니다.',
   'not-a-repo': 'SchrodingerBuild: 클론이 git 저장소의 맨 위가 아니라 평문 비교·병합을 쓰지 않습니다.',
   'hooks-folder': 'SchrodingerBuild: 호스트의 빈 훅 폴더가 비어 있지 않아 평문 비교·병합을 쓰지 않습니다.',
   failed: 'SchrodingerBuild: 호스트 git 상태를 읽지 못했습니다. 저장소가 바뀌면 다시 읽습니다.',
 };
 
-export const TRUNCATED_NOTICE = 'SchrodingerBuild: 바뀐 파일이 1만 개를 넘어 일부만 보입니다.';
+export const TRUNCATED_NOTICE = `SchrodingerBuild: 바뀐 파일이 ${MAX_GIT_ENTRIES / 10_000}만 개를 넘어 일부만 보입니다.`;
 
 /** Why rename pairs were looked for in part (M10 design 5.2). No path goes in. */
 export const PAIR_NOTICE: Record<'cap' | 'unreadable', string> = {

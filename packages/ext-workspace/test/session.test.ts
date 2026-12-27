@@ -1113,10 +1113,6 @@ test('the stop drain takes at most 6 s', () => {
   expect(STOP_DRAIN_TIMEOUT_MS).toBe(6_000);
 });
 
-test('the lock message says the seconds of the ping deadline', () => {
-  expect(LOCKED_MESSAGE).toContain(` ${PING_DEADLINE_MS / 1000}초 `);
-});
-
 test('takeStartArgs needs ignoredMaxBytes as an integer from 0 to the maximum, zeroing keys otherwise', () => {
   for (const bad of [undefined, -1, 1.5, MAX_IGNORED_MAX_BYTES + 1, '1024', null]) {
     const [meta, nameKey, key] = startArgs(2);

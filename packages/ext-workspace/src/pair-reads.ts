@@ -3,6 +3,7 @@
  * `readObjects`, added-side files from the workspace, both turned into features right away. Only features are kept
  * (hashes, sizes, chunk tables); the plaintext of a read is dropped once its features are made. No editor API here.
  */
+import { HEADER_LENGTH, TAG_LENGTH } from '@sbuild/crypto';
 import { MAX_OBJECT_BYTES, MAX_READ_OBJECTS } from '@sbuild/ext-protocol';
 import { type PairFeatures, pairFeatures } from '@sbuild/sync';
 import type { EngineLike } from './session.js';
@@ -14,10 +15,10 @@ export const FEATURE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 /** After a failed call or a `failed` item: yield, then wait these before each of three reads again. */
 export const PAIR_RETRY_DELAYS_MS: readonly number[] = [100, 400, 1600];
 /**
- * No readable blob has more plaintext than this (the host caps ciphertext at MAX_OBJECT_BYTES, and a v1 file adds
- * 53 bytes), so a larger workspace file can pair with nothing and is not read.
+ * No readable blob has more plaintext than this (the host caps ciphertext at MAX_OBJECT_BYTES, and a v1 file adds its
+ * header and tag), so a larger workspace file can pair with nothing and is not read.
  */
-export const MAX_WORKSPACE_CANDIDATE_BYTES = MAX_OBJECT_BYTES - 53;
+export const MAX_WORKSPACE_CANDIDATE_BYTES = MAX_OBJECT_BYTES - (HEADER_LENGTH + TAG_LENGTH);
 
 /** The path is part of a blob's key: the same blob decrypts only with its own path. */
 export const blobKey = (oid: string, plainRel: string): string => `b\u0000${oid}\u0000${plainRel}`;

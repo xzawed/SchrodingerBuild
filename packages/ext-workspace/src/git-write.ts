@@ -66,7 +66,7 @@ const BUSY_TEXT = '다른 git 쓰기가 진행 중입니다. 잠시 뒤 다시 �
 /** The reason lines of a commit that stopped here; the host's own refusals are the host's to announce. */
 export const COMMIT_LOCAL_TEXT = {
   'empty-message': '커밋 메시지를 쓰세요.',
-  'bad-args': '커밋 메시지가 64 KiB를 넘거나 쓸 수 없는 글자(NUL)가 있습니다.',
+  'bad-args': `커밋 메시지가 ${MAX_COMMIT_MESSAGE_BYTES / 1024} KiB를 넘거나 쓸 수 없는 글자(NUL)가 있습니다.`,
   'too-many': '변경이 많아 목록이 잘렸습니다. 호스트에서 커밋하세요.',
   conflicts: '해결하지 않은 충돌이 있습니다.',
   'nothing-staged': '스테이징된 변경이 없습니다.',

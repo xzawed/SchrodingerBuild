@@ -30,6 +30,8 @@ import {
   type ConsumedDraft,
   type ContentRecord,
   DEFAULT_VAULT_EXCLUDES,
+  DEFAULT_VAULT_MAX_FILES,
+  DEFAULT_VAULT_MAX_TOTAL_BYTES,
   DraftStore,
   ImportTargetNotEmptyError,
   ImportTooLargeError,
@@ -92,7 +94,8 @@ export const DEADLINE_CHECK_MS = 5_000;
 export const NOT_SBUILD_CONTAINER = 'not an sbuild container';
 
 export const LOCKED_MESSAGE =
-  'SchrodingerBuild: UI 확장의 응답이 290초 동안 없어 편집을 잠갔습니다. 동기화를 멈췄고 키를 지웠습니다. 컨테이너는 곧 종료됩니다.';
+  `SchrodingerBuild: UI 확장의 응답이 ${PING_DEADLINE_MS / 1000}초 동안 없어 편집을 잠갔습니다. ` +
+  '동기화를 멈췄고 키를 지웠습니다. 컨테이너는 곧 종료됩니다.';
 
 // ---- keys ----------------------------------------------------------------------------------
 
@@ -435,11 +438,14 @@ export interface AutoSaveSettings {
   localHistoryEnabled: unknown;
 }
 
+/** The longest `files.autoSaveDelay` that design 7 accepts. */
+const MAX_AUTO_SAVE_DELAY_MS = 1000;
+
 /** Names of the effective settings that differ from design 7 (autosave within 1 s, no local history). */
 export function autoSaveProblems(s: AutoSaveSettings): string[] {
   const problems: string[] = [];
   if (s.autoSave !== 'afterDelay') problems.push('files.autoSave');
-  if (typeof s.autoSaveDelay !== 'number' || !(s.autoSaveDelay <= 1000)) problems.push('files.autoSaveDelay');
+  if (typeof s.autoSaveDelay !== 'number' || !(s.autoSaveDelay <= MAX_AUTO_SAVE_DELAY_MS)) problems.push('files.autoSaveDelay');
   if (s.localHistoryEnabled !== false) problems.push('workbench.localHistory.enabled');
   return problems;
 }
@@ -447,7 +453,7 @@ export function autoSaveProblems(s: AutoSaveSettings): string[] {
 export function autoSaveWarning(problems: string[]): string {
   return (
     `SchrodingerBuild: 편집기 설정이 기준과 다릅니다: ${problems.join(', ')}. ` +
-    '기준은 files.autoSave=afterDelay, files.autoSaveDelay<=1000, workbench.localHistory.enabled=false입니다. ' +
+    `기준은 files.autoSave=afterDelay, files.autoSaveDelay<=${MAX_AUTO_SAVE_DELAY_MS}, workbench.localHistory.enabled=false입니다. ` +
     '편집 세션이 갑자기 끝나면 저장하지 않은 변경은 사라집니다.'
   );
 }
@@ -706,7 +712,10 @@ export function vaultSkippedMessage(reason: VaultSkipReason, plainRel: string, m
     case 'too-large':
       return `SchrodingerBuild: 무시 파일 ${plainRel}은(는) ${maxBytes}바이트를 넘어 보관하지 않습니다. 편집 세션이 끝나면 사라집니다.`;
     case 'limit':
-      return `SchrodingerBuild: 무시 파일 보관 한도(1만 개 또는 200MiB)에 이르러 ${plainRel} 등은 보관하지 않습니다.`;
+      return (
+        `SchrodingerBuild: 무시 파일 보관 한도(${DEFAULT_VAULT_MAX_FILES / 10_000}만 개 또는 ${DEFAULT_VAULT_MAX_TOTAL_BYTES / 1024 ** 2}MiB)에 이르러 ` +
+        `${plainRel} 등은 보관하지 않습니다.`
+      );
     case 'kept-record':
       return `SchrodingerBuild: ${plainRel}는 되살리지 못한 이전 보관본이 있어 새 내용을 보관하지 않습니다.`;
   }

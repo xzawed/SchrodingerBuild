@@ -24,6 +24,19 @@ test('every package takes the same names for files being written', () => {
   expect(inSource('packages/ext-workspace/src/history-model.ts', /\.startsWith\('(\.[^']+)'\)/)).toBe(TEMP_PREFIX);
 });
 
+test('the notice of an import over its limits says the limits of the sync engine', () => {
+  const engine = 'packages/sync/src/import.ts';
+  expect(inSource(engine, /export const MAX_IMPORT_BYTES = ([^;]+);/)).toBe('1024 ** 3');
+  expect(inSource('packages/ext-ui/src/container-window.ts', /가져올 코드가 상한\(([^)]+)\)/)).toBe(
+    `1 GiB, 파일 ${constant(engine, 'MAX_IMPORT_FILES') / 10_000}만 개`,
+  );
+});
+
+test('the history notice for a partial clone names the git version the host asks for', () => {
+  const from = inSource('packages/ext-ui/src/host-history.ts', /const NO_LAZY_FETCH_FROM = \[([\d, ]+)\]/);
+  expect(inSource('packages/ext-workspace/src/history-rules.ts', /부분 클론에서는 호스트 git ([\d.]+) 이상/)).toBe(from.replaceAll(', ', '.'));
+});
+
 test("the watch's own limit is the one runArgs gives it", () => {
   expect(Number(inSource('images/common/sbuild-watch', /\$\{SBUILD_ALIVE_TIMEOUT_SEC:-(\d+)\}/))).toBe(ALIVE_TIMEOUT_SEC);
 });
