@@ -3,7 +3,7 @@ import * as cp from 'node:child_process';
 import { join } from 'node:path';
 import { envImageTag } from '@sbuild/targets';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { buildOverlayImage, buildTargetEnvImage, containerGone, dockerQuiet, overlayOnEnv, runProbe } from '../src/docker.js';
+import { buildOverlayImage, buildTargetEnvImage, containerGone, dockerQuiet, overlayOnEnv, removeFailedStart, runProbe } from '../src/docker.js';
 import { overlayTag, probeName } from '../src/target-image.js';
 
 // A fake docker: every call is recorded with its stdin, and a script decides its exit code and output. `execFile` is
@@ -380,4 +380,24 @@ test('a probe past its limit is removed by name even when docker exits with a co
     vi.useRealTimers();
   }
 
+});
+
+test('a failed start removes only the container with its own start label, never one of the same name', async () => {
+  const start = 'fedcba98-7654-4321-8fed-cba987654321';
+  script = (args) => (args[0] === 'ps' ? { code: 0, stdout: 'aaaa\n' } : { code: 0 });
+  expect(await removeFailedStart(start)).toBe('removed');
+  expect(calls.map((c) => c.args)).toEqual([
+    ['ps', '-aq', '--filter', `label=io.sbuild.start=${start}`],
+    ['rm', '-f', 'aaaa'],
+  ]);
+
+  calls = [];
+  script = () => ({ code: 0, stdout: '' });
+  expect(await removeFailedStart(start)).toBe('none');
+  expect(calls.map((c) => c.args[0])).toEqual(['ps']);
+
+  for (const failing of ['ps', 'rm']) {
+    script = (args) => (args[0] === failing ? { code: 1 } : { code: 0, stdout: 'aaaa\n' });
+    expect(await removeFailedStart(start), failing).toBe('failed');
+  }
 });
