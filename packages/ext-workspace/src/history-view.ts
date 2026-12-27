@@ -6,7 +6,7 @@
  * Plaintext paths, subjects and author names are shown here, in this (container) window only. Nothing is logged, tree
  * item ids and command URIs carry ids and indexes only, and `WS.historySummary` returns counts and codes.
  */
-import type { CommitInfo, CompareMode, GitRef, HistorySummary } from '@sbuild/ext-protocol';
+import { type CommitInfo, type CompareMode, type GitRef, type HistorySummary, noticeText } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { BlameRunner, type BlameResult, type BlameTarget } from './blame-run.js';
 import { workspaceFilePath } from './git-model.js';
@@ -53,7 +53,7 @@ const NO_SESSION: HistoryError = { error: 'no-session' };
 const WAITING_KEYS = 'SchrodingerBuild: 옛 키 판을 받는 중입니다';
 
 function warn(message: string): void {
-  vscode.window.showWarningMessage(message).then(undefined, () => {});
+  vscode.window.showWarningMessage(noticeText(message)).then(undefined, () => {});
 }
 
 const isError = (value: unknown): value is HistoryError => typeof value === 'object' && value !== null && 'error' in value;

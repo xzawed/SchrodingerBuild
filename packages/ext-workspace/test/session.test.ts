@@ -60,6 +60,8 @@ import {
   scanAllVersions,
   takeAddKeysArgs,
   takeStartArgs,
+  terminalProblems,
+  terminalWarning,
   toBuffer,
   touchAlive,
   workspaceRel,
@@ -382,6 +384,51 @@ test('autoSaveProblems lists the settings that do not match', () => {
   expect(
     autoSaveProblems({ autoSave: undefined, autoSaveDelay: undefined, localHistoryEnabled: undefined }),
   ).toEqual(['files.autoSave', 'files.autoSaveDelay', 'workbench.localHistory.enabled']);
+});
+
+// What the container's Machine settings give (packages/ext-ui/src/languages.ts); the project's settings come before them.
+const TERMINAL_OFF = { enablePersistentSessions: false, persistentSessionReviveProcess: 'never', shellIntegrationHistory: 0 };
+const SESSIONS = 'terminal.integrated.enablePersistentSessions';
+const REVIVE = 'terminal.integrated.persistentSessionReviveProcess';
+const HISTORY = 'terminal.integrated.shellIntegration.history';
+
+test('terminalProblems is empty for the container settings and for keys an editor does not have', () => {
+  expect(terminalProblems(TERMINAL_OFF)).toEqual([]);
+  expect(
+    terminalProblems({ enablePersistentSessions: undefined, persistentSessionReviveProcess: undefined, shellIntegrationHistory: undefined }),
+  ).toEqual([]);
+});
+
+test('terminalProblems lists the settings that keep terminal text on the host', () => {
+  // The editors' defaults, as in a container without the Machine settings.
+  expect(terminalProblems({ enablePersistentSessions: true, persistentSessionReviveProcess: 'onExit', shellIntegrationHistory: 100 })).toEqual([
+    SESSIONS,
+    REVIVE,
+    HISTORY,
+  ]);
+  expect(terminalProblems({ ...TERMINAL_OFF, enablePersistentSessions: true })).toEqual([SESSIONS]);
+  expect(terminalProblems({ ...TERMINAL_OFF, shellIntegrationHistory: 1 })).toEqual([HISTORY]);
+  for (const revive of ['onExit', 'onExitAndWindowClose', 'later']) {
+    expect(terminalProblems({ ...TERMINAL_OFF, enablePersistentSessions: true, persistentSessionReviveProcess: revive })).toEqual([SESSIONS, REVIVE]);
+    // The editors do not look at it while sessions are off.
+    expect(terminalProblems({ ...TERMINAL_OFF, persistentSessionReviveProcess: revive })).toEqual([]);
+  }
+});
+
+test('terminalProblems reads a value of the wrong type as the editors do', () => {
+  for (const off of [0, '', null]) expect(terminalProblems({ ...TERMINAL_OFF, enablePersistentSessions: off })).toEqual([]);
+  for (const on of ['false', 1, {}]) expect(terminalProblems({ ...TERMINAL_OFF, enablePersistentSessions: on })).toEqual([SESSIONS]);
+  // Anything but a number is the default of 100 commands; a limit below 0 keeps none.
+  for (const history of ['0', false, null, NaN]) expect(terminalProblems({ ...TERMINAL_OFF, shellIntegrationHistory: history })).toEqual([HISTORY]);
+  expect(terminalProblems({ ...TERMINAL_OFF, shellIntegrationHistory: -1 })).toEqual([]);
+});
+
+test('terminalWarning names the settings, what they should be and what they keep', () => {
+  const text = terminalWarning([SESSIONS, HISTORY]);
+  expect(text).toContain(`${SESSIONS}, ${HISTORY}`);
+  expect(text).toContain('이 PC');
+  // The editors cut a message at 1000 characters.
+  expect(terminalWarning([SESSIONS, REVIVE, HISTORY]).length).toBeLessThan(1000);
 });
 
 test('stop waits for the engine before zeroing keys', async () => {
