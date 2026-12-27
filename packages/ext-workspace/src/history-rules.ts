@@ -270,7 +270,7 @@ const UNAVAILABLE_TEXT: Record<Extract<HistoryError, { error: 'unavailable' }>['
   'not-a-repo': 'SchrodingerBuild: 클론이 git 저장소의 맨 위가 아니라 기록을 볼 수 없습니다.',
   'hooks-folder': 'SchrodingerBuild: 호스트의 빈 훅 폴더가 비어 있지 않아 기록을 볼 수 없습니다.',
   failed: 'SchrodingerBuild: 호스트 git 상태를 읽지 못해 기록을 볼 수 없습니다.',
-  'partial-clone-old-git': 'SchrodingerBuild: 부분 클론에서는 호스트 git 2.44 이상이 있어야 기록을 볼 수 있습니다.',
+  'partial-clone-old-git': 'SchrodingerBuild: 부분 클론에서는 호스트 git 2.44.1 이상이 있어야 기록을 볼 수 있습니다.',
 };
 
 export function historyErrorText(e: HistoryError): string {

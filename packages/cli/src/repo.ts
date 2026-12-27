@@ -42,7 +42,7 @@ function gitEnv(): NodeJS.ProcessEnv {
 async function gitBytes(root: string, args: readonly string[]): Promise<Buffer> {
   const file = programPath('git', { avoid: workFolders(root) });
   // Every caller has its own RepoError for a git that fails, and a missing one is no different.
-  if (file === undefined) throw Object.assign(new Error('git was not found'), { code: 'ENOENT' });
+  if (file === undefined) throw new Error('git was not found');
   const { stdout } = await run(file, ['-C', root, ...args], {
     encoding: 'buffer',
     windowsHide: true,
@@ -83,19 +83,17 @@ export async function findClone(cwd: string): Promise<{ root: string; server: st
   return { root, server, projectId };
 }
 
-/**
- * The `-c` arguments that turn off every configured filter driver; undefined when one cannot be read or passed. Without
- * a git there is no status to run either, and that fails as every other call does.
- */
+/** The `-c` arguments that turn off every configured filter driver; undefined when a name cannot be passed. */
 async function filtersOff(root: string): Promise<string[] | undefined> {
+  let listing: Buffer;
   try {
-    return filterOffArgs(await gitBytes(root, FILTER_KEYS_ARGS));
+    listing = await gitBytes(root, FILTER_KEYS_ARGS);
   } catch (err) {
-    const { code } = err as { code?: unknown };
-    if (code === 'ENOENT') throw new RepoError('GIT_FAILED');
     // Exit code 1: no filter is configured.
-    return code === 1 ? [] : undefined;
+    if ((err as { code?: unknown }).code === 1) return [];
+    throw new RepoError('GIT_FAILED');
   }
+  return filterOffArgs(listing);
 }
 
 /**

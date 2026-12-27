@@ -190,10 +190,10 @@ describe('cloneHead', () => {
     expect(await marks.seen()).toEqual(['marker-filter']);
   });
 
-  test('records the clone as dirty when git cannot read its settings', async () => {
+  test('fails when git cannot read its settings', async () => {
     const { root } = await committedClone();
     await appendFile(join(root, '.git', 'config'), '[filter\nthis is not a config');
-    expect(await cloneHead(root)).toEqual({ commit: '', dirty: true });
+    await expect(cloneHead(root)).rejects.toMatchObject({ code: 'GIT_FAILED' });
   });
 
   test('asks no remote for an object that a partial clone lacks', async () => {
