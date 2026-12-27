@@ -62,9 +62,10 @@ export async function createDeps(config: Config, keys: KeyProvider, opts: Create
     await keyService.verifyOrInit();
     await keyService.ensureNameKeys();
     const userService = new UserService(pool, keyService, audit);
-    await userService.verifySealedSecrets();
     const links = new LinkService(pool, keyService, audit, config);
-    await links.verifySealedSecrets();
+    // Otherwise a missing or wrong previous root key only surfaces as failed logins and re-enrolments. In one
+    // call, because an OTP secret and a pending one under the same root key prove it for each other.
+    keyService.assertSealedSecretsOpen([...(await userService.sealedSecrets()), ...(await links.sealedSecrets())]);
     const tokens = new TokenService(keys, config.accessTokenTtlSec);
     const mail = new MailDispatcher(opts.notifier ?? createNotifier(config, log), audit, log);
     const lockout = new LockoutService(pool, links, mail, audit, config);

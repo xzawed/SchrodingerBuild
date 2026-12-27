@@ -92,7 +92,7 @@ interface DataKeyRow {
   master_wrapped: Buffer | null;
 }
 
-interface SealedSecret {
+export interface SealedSecret {
   context: string;
   sealed: Buffer;
 }
