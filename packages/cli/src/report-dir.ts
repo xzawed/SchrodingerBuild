@@ -42,9 +42,13 @@ async function realPathOf(path: string): Promise<string> {
 }
 
 async function outsideClone(dir: string, cloneRoot: string): Promise<string> {
-  const real = await realPathOf(dir);
   // In the clone, the host watcher would see a file that is not ciphertext, and it could be committed.
-  if (isInside(real, await realpath(cloneRoot))) throw new UsageError('출력 폴더는 클론 밖이어야 합니다');
+  const refused = () => new UsageError('출력 폴더는 클론 밖이어야 합니다');
+  const real = await realPathOf(dir).catch((err: unknown) => {
+    // A link loop, or a file where a folder should be. As written it may still be in the clone.
+    throw isInside(resolve(dir), resolve(cloneRoot)) ? refused() : err;
+  });
+  if (isInside(real, await realpath(cloneRoot))) throw refused();
   return real;
 }
 

@@ -56,6 +56,20 @@ describe('resolveOutDir', () => {
     expect(await readdir(join(root, 'src'))).toEqual(['deep']);
   });
 
+  test('a path in the clone that cannot be followed is refused as one in the clone', async () => {
+    const { parent, root } = await clone();
+    await writeFile(join(root, 'file'), '');
+    await linkFolder(join(root, 'loop'), join(root, 'loop'));
+    for (const out of [join(root, 'file', 'child'), join(root, 'loop', 'child')]) {
+      expect((await usage(resolveOutDir({ cwd: parent, cloneRoot: root, out }))).message, out).toBe('출력 폴더는 클론 밖이어야 합니다');
+    }
+    // Outside the clone the failure stays what it is.
+    await linkFolder(join(parent, 'loop'), join(parent, 'loop'));
+    const err = await resolveOutDir({ cwd: parent, cloneRoot: root, out: join('loop', 'child') }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(UsageError);
+  });
+
   test('resolveOutDir resolves a folder that does not exist yet without making it', async () => {
     const { parent, root } = await clone();
     await mkdir(join(parent, 'real'));
