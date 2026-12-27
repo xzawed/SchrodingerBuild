@@ -2,9 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { AuditService } from '../src/audit/audit-service.js';
 import type { LockoutService } from '../src/auth/lockout.js';
+import type { CleanupService } from '../src/cleanup/cleanup-service.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { KeyService } from '../src/keys/key-service.js';
-import { startLockSweeper, startScheduler } from '../src/scheduler.js';
+import { startCleanup, startLockSweeper, startScheduler } from '../src/scheduler.js';
 import { createTestDb } from './helpers/db.js';
 
 type TestDb = Awaited<ReturnType<typeof createTestDb>>;
@@ -142,6 +143,79 @@ describe('startScheduler', () => {
   test.each([0, -1, Number.NaN])('rejects intervalMs %s', (intervalMs) => {
     expect(() => startScheduler(keys, { rotationDays: 7, intervalMs, log })).toThrow(RangeError);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('startCleanup', () => {
+  let stop: (() => Promise<void>) | undefined;
+  const logs: Array<{ msg: string; err?: unknown }> = [];
+  const log = (msg: string, err?: unknown): void => {
+    logs.push({ msg, err });
+  };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  type Run = CleanupService['run'];
+  const fakeCleanup = (run: Run) =>
+    ({ run: vi.fn(run) }) as unknown as CleanupService & { run: ReturnType<typeof vi.fn<Run>> };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    logs.length = 0;
+  });
+
+  afterEach(async () => {
+    await stop?.();
+    stop = undefined;
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  test('runs at the start and once a day, and logs counts and errors without stopping', async () => {
+    const boom = new Error('boom');
+    const results: Run[] = [
+      async () => ({ refresh_tokens: 3, build_tokens: 0, edit_sessions: 12 }),
+      async () => Promise.reject(boom),
+    ];
+    const cleanup = fakeCleanup((opts) => (results.shift() ?? (async () => ({ refresh_tokens: 0 })))(opts));
+    stop = startCleanup(cleanup, { log });
+    await settle();
+    expect(logs).toEqual([{ msg: 'clean-up deleted refresh_tokens=3 edit_sessions=12', err: undefined }]);
+
+    const day = 24 * 60 * 60 * 1000;
+    vi.advanceTimersByTime(day - 1);
+    expect(cleanup.run).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    await settle();
+    expect(cleanup.run).toHaveBeenCalledTimes(2);
+    expect(logs.at(-1)).toEqual({ msg: 'clean-up failed', err: boom });
+    vi.advanceTimersByTime(day);
+    await settle();
+    expect(cleanup.run).toHaveBeenCalledTimes(3);
+    expect(logs).toHaveLength(2);
+  });
+
+  test('stop() ends a run in progress and resolves when it has ended', async () => {
+    let finish!: () => void;
+    let signal: AbortSignal | undefined;
+    const cleanup = fakeCleanup(async (opts) => {
+      signal = opts?.signal;
+      await new Promise<void>((resolve) => (finish = resolve));
+      return { refresh_tokens: 1 };
+    });
+    const stopRun = startCleanup(cleanup, { log });
+    expect(signal?.aborted).toBe(false);
+
+    let stopped = false;
+    const ended = stopRun().then(() => (stopped = true));
+    expect(signal?.aborted).toBe(true);
+    await settle();
+    expect(stopped).toBe(false);
+    finish();
+    await ended;
+    expect(logs).toEqual([{ msg: 'clean-up deleted refresh_tokens=1', err: undefined }]);
+    vi.advanceTimersByTime(7 * 24 * 60 * 60 * 1000);
+    expect(cleanup.run).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    await stopRun();
   });
 });
 

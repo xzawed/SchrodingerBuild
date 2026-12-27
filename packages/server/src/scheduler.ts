@@ -1,31 +1,32 @@
 import type { LockoutService } from './auth/lockout.js';
+import type { CleanupService } from './cleanup/cleanup-service.js';
 import type { KeyService } from './keys/key-service.js';
 
 const DEFAULT_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_LOCK_SWEEP_INTERVAL_MS = 60 * 1000;
+const DEFAULT_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 // Runs `task` now and every intervalMs, skipping a tick while the previous run is in flight.
-// `task` must handle its own errors.
-function runEvery(intervalMs: number, task: () => Promise<void>): () => void {
+// `task` must handle its own errors. The returned function stops it and resolves when no run is left.
+function runEvery(intervalMs: number, task: () => Promise<void>): () => Promise<void> {
   if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
     throw new RangeError('intervalMs must be a positive finite number');
   }
 
-  let running = false;
-  const tick = async (): Promise<void> => {
-    if (running) return;
-    running = true;
-    try {
-      await task();
-    } finally {
-      running = false;
-    }
+  let running: Promise<void> | undefined;
+  const tick = (): void => {
+    running ??= task().finally(() => {
+      running = undefined;
+    });
   };
 
-  const timer = setInterval(() => void tick(), intervalMs);
+  const timer = setInterval(tick, intervalMs);
   timer.unref();
-  void tick();
-  return () => clearInterval(timer);
+  tick();
+  return async () => {
+    clearInterval(timer);
+    await running;
+  };
 }
 
 export function startScheduler(
@@ -60,4 +61,26 @@ export function startLockSweeper(
       log('lock sweep failed', err);
     }
   });
+}
+
+// The caller must wait for the returned promise before it closes the pool: a run in progress ends after
+// the step it is at.
+export function startCleanup(
+  cleanup: CleanupService,
+  opts: { intervalMs?: number; log: (msg: string, err?: unknown) => void },
+): () => Promise<void> {
+  const { intervalMs = DEFAULT_CLEANUP_INTERVAL_MS, log } = opts;
+  const stopping = new AbortController();
+  const stop = runEvery(intervalMs, async () => {
+    try {
+      const deleted = Object.entries(await cleanup.run({ signal: stopping.signal })).filter(([, rows]) => rows > 0);
+      if (deleted.length > 0) log(`clean-up deleted ${deleted.map(([table, rows]) => `${table}=${rows}`).join(' ')}`);
+    } catch (err) {
+      log('clean-up failed', err);
+    }
+  });
+  return () => {
+    stopping.abort();
+    return stop();
+  };
 }
