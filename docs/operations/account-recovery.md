@@ -47,6 +47,13 @@
 5. 바뀐 프로젝트를 재암호화한다([`offboarding.md`](offboarding.md) "남은 개발자의 재암호화").
 6. 관리자 계정이었으면 그동안 그 계정이 한 일을 감사에서 본다. `GET /admin/audit`의 `userId`가 그 계정인 행 가운데 `user.create`, `user.enable`, `member.add`, `deploy_credential.create`, `credential.reset`, `link.issue`, `dek.destroy`다. 모르는 계정은 비활성화하고, 모르는 멤버는 빼고, 모르는 자격 증명은 폐기한다.
 
+**다른 관리자가 없으면** 셸에서 `reset-admin`을 먼저 돌린다(아래 "들어갈 수 있는 관리자가 없을 때"). 옛 비밀번호와 OTP, 모든 세션, 쓰지 않은 링크가 끝난다. 이 명령은 키를 바꾸지 않고 배포 자격 증명도 폐기하지 않으므로 여기서 끝내지 않는다. 새로 로그인해서 다음을 손으로 한다.
+
+1. 위의 6을 먼저 한다. 모르는 계정, 멤버, 자격 증명이 남아 있으면 새 키도 그리로 나간다.
+2. 프로젝트마다 `GET /admin/projects/:id/deploy-credentials`에서 `createdBy`가 그 계정인 것을 폐기한다(`POST /admin/projects/:id/deploy-credentials/:credentialId/revoke`). 그 자격 증명으로 도는 앱은 멈추므로 새 자격 증명으로 살린다.
+3. 그 계정이 멤버이거나 배포 자격 증명을 만든 적이 있는 프로젝트마다 키를 교체한다(`POST /admin/projects/:id/keys/rotate`). 이미 폐기됐거나 만료된 것도 만든 것으로 본다.
+4. 위의 3과 5를 하고, 관리자를 한 명 더 초대한다.
+
 이미 비활성화했으면 옛 비밀번호와 OTP가 남아 있어서 다시 켜는 순간 맞는다. 먼저 모든 프로젝트에서 멤버를 빼고, 켜고, 바로 다시 초대한 다음 멤버로 다시 넣는다.
 
 막지 못하는 것: 키가 바뀌기 전에 저장된 파일과 이력은 가져간 키로 계속 열린다. 이름 키는 바뀌지 않으므로, 저장소를 계속 받을 수 있으면 새 파일의 이름도 읽는다.
@@ -129,6 +136,7 @@ read -rs SECRET && printf '%s\n' "$SECRET" | docker compose exec -T server node 
 docker compose exec server node packages/server/dist/bootstrap.js reset-admin --email=admin@example.com
 ```
 
+- `reset-admin`은 로그인만 새로 정한다. 데이터 키와 그 계정이 만든 배포 자격 증명은 그대로다. 로그인을 도둑맞아서 쓰는 것이면 위 "로그인을 도둑맞았을 때"의 "다른 관리자가 없으면"을 이어서 한다.
 - `reset-admin`은 이미 관리자인 계정만 받는다. 비밀번호를 위와 같이 묻고(`--password-stdin`도 같다) 새 `otpauth://` 주소를 한 번 보여 준다. 옛 비밀번호와 OTP, 모든 세션, 쓰지 않은 링크는 그 순간 끝난다. 실패하면 아무것도 바뀌지 않으므로 다시 실행하면 된다.
 - 비활성이던 계정은 다시 켜지고, 남아 있던 멤버십도 함께 돌아온다. 퇴사한 관리자의 계정만 남아 있어서 이렇게 들어갔다면, 새 관리자를 초대하고 그 관리자가 옛 계정을 다시 비활성화한다.
 - `unlock`은 지금의 잠금만 푼다. 누가 틀린 로그인을 계속 보내고 있으면 다시 잠긴다. 감사의 거부된 `login`에 보낸 쪽의 `ip`가 있다.
