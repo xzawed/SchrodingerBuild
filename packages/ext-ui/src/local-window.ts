@@ -113,6 +113,7 @@ import { devImagePickItems } from './languages.js';
 import { leftoverVerdict } from './leftover.js';
 import { MIN_VSCODE_VERSION, editorTooOldNotice, editorVerdict } from './editor-support.js';
 import { startStateWrites } from './install-attempts.js';
+import { removesAfterFailedRun } from './start-rules.js';
 import { statusText } from './status.js';
 import {
   CLONE_FOLDER_TRUSTED_TEXT,
@@ -1088,6 +1089,7 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
               importing: opts.importPath !== undefined,
             }),
           );
+          if (removesAfterFailedRun(run.code)) ctx.log(`removing the container of the failed start: ${await removeContainer(name)}`);
           void error(ctx, 'dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);
           return false;
         }
