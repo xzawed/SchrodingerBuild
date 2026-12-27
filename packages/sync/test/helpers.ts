@@ -186,6 +186,16 @@ export function faultyFs(faults: Fault[] = []) {
   return { fs: fs as unknown as SyncFs, calls, held, release: () => release() };
 }
 
+/** nodeFs that records, for every `writeFile`, the folder written to and whether it asked for a flush. */
+export function flushLogFs() {
+  const writes: Array<{ dir: string; flush: boolean }> = [];
+  const writeFile = async (path: string, data: Buffer, options?: { flag?: string; flush?: boolean }) => {
+    writes.push({ dir: dirname(path), flush: options?.flush === true });
+    return nodeFs.writeFile(path, data, options);
+  };
+  return { fs: { ...nodeFs, writeFile: writeFile as SyncFs['writeFile'] }, writes };
+}
+
 /**
  * nodeFs that runs one armed hook right after a call: the first call of `method` with a string argument `match`
  * accepts. For `open`, the hook runs once the returned handle is closed, so a header read completes on the old bytes.

@@ -304,6 +304,7 @@ function repoIssueMessage(code: SyncIssue['code'], repoRel: string): string {
     case 'UNSUPPORTED_VERSION':
       return `${where}: 이 확장이 모르는 새 형식으로 암호화되어 작업 공간으로 가져오지 않았습니다. 확장을 업데이트하세요. ${KEPT}`;
     case 'MALFORMED_NAME':
+      // The name itself, not a count: it is the only way to find the entry in the clone. It is shown as text (`noticeText`).
       return `${where}: 이름을 복호화하지 못해 작업 공간으로 가져오지 않았습니다. 저장소 파일은 그대로 둡니다.`;
     case 'KEY_VERSION_UNAVAILABLE':
       return `${where}: 서버가 이 파일의 키 버전을 주지 않아 복호화할 수 없습니다. 같은 경로의 작업 공간 변경은 현재 키로 저장소에 씁니다(옛 내용은 git 이력에만 남습니다).`;
@@ -393,6 +394,48 @@ export function autoSaveWarning(problems: string[]): string {
     `SchrodingerBuild: 편집기 설정이 기준과 다릅니다: ${problems.join(', ')}. ` +
     '기준은 files.autoSave=afterDelay, files.autoSaveDelay<=1000, workbench.localHistory.enabled=false입니다. ' +
     '편집 세션이 갑자기 끝나면 저장하지 않은 변경은 사라집니다.'
+  );
+}
+
+/** The effective `terminal.integrated.*` values, as the configuration API gives them. */
+export interface TerminalSettings {
+  enablePersistentSessions: unknown;
+  persistentSessionReviveProcess: unknown;
+  shellIntegrationHistory: unknown;
+}
+
+/**
+ * Names of the effective settings with which the editor keeps terminal text on the host (M3-B design 5.11). The
+ * container's Machine settings turn all three off, but the project's `.vscode/settings.json` comes before them. Each
+ * value is read as the editors read it (VS Code 1.144.0 and 1.151.1, Cursor 3.31.15), so `undefined`, a key the editor
+ * does not have, is never a problem:
+ * - `enablePersistentSessions` is on when truthy. Alone it already keeps the titles of terminals in the editor area.
+ * - `persistentSessionReviveProcess` counts only while sessions are on. `onExit` and `onExitAndWindowClose` keep the output;
+ *   a value this code does not know is listed too.
+ * - `shellIntegration.history` is the number of commands kept; a value that is no number means the default of 100.
+ */
+export function terminalProblems(s: TerminalSettings): string[] {
+  const problems: string[] = [];
+  if (s.enablePersistentSessions) {
+    problems.push('terminal.integrated.enablePersistentSessions');
+    if (s.persistentSessionReviveProcess !== undefined && s.persistentSessionReviveProcess !== 'never') {
+      problems.push('terminal.integrated.persistentSessionReviveProcess');
+    }
+  }
+  const history = s.shellIntegrationHistory;
+  if (history !== undefined && !(typeof history === 'number' && history <= 0)) {
+    problems.push('terminal.integrated.shellIntegration.history');
+  }
+  return problems;
+}
+
+export function terminalWarning(problems: string[]): string {
+  return (
+    `SchrodingerBuild: 터미널 설정이 기준과 다릅니다: ${problems.join(', ')}. ` +
+    '기준은 terminal.integrated.enablePersistentSessions=false, terminal.integrated.persistentSessionReviveProcess=never, ' +
+    'terminal.integrated.shellIntegration.history=0입니다. ' +
+    '이대로면 편집기가 터미널 출력이나 입력한 명령을 이 PC의 디스크에 평문으로 남길 수 있습니다. ' +
+    '프로젝트의 .vscode/settings.json에 이 설정이 있으면 지우세요.'
   );
 }
 
@@ -631,8 +674,9 @@ export function restoreNotices(
   }
   if (ignored.kept > 0) {
     notices.warnings.push(
-      `SchrodingerBuild: 보관한 무시 파일 ${ignored.kept}개는 키를 받지 못했거나, 지금은 무시 대상이 아니거나, ` +
-        '같은 경로에 저장소 파일이 있어 되살리지 않았습니다.',
+      `SchrodingerBuild: 보관한 무시 파일 ${ignored.kept}개는 키를 받지 못했거나, 보관본이 손상되어 열리지 않거나, ` +
+        '지금은 무시 대상이 아니거나, 보관 제외 목록에 있거나, 크기나 개수 한도를 넘거나, ' +
+        '같은 경로에 저장소 파일이 있어 되살리지 않고 남겨 두었습니다.',
     );
   }
   return notices;

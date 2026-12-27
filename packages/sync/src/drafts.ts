@@ -124,7 +124,7 @@ export class DraftStore {
       const fileName = randomBytes(16).toString('hex');
       try {
         const data = sealRecord({ kind: 'draft', fileName, projectId: this.projectId, dekVersion: version, key, meta, content });
-        await atomicWrite(this.fs, join(this.draftsRoot, fileName), data);
+        await atomicWrite(this.fs, join(this.draftsRoot, fileName), data, { flush: true });
         saved++;
       } catch {
         failed++;

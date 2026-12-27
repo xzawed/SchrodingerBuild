@@ -103,7 +103,7 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
   });
   expect(args).toEqual([
     'run', '-d',
-    '--rm', '--read-only',
+    '--rm', '--read-only', '--no-healthcheck',
     '--ulimit', 'core=1',
     '--tmpfs', '/workspace:exec,size=2g',
     '--tmpfs', '/root:exec,size=2g',
@@ -111,6 +111,7 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
     '--tmpfs', '/run/sbuild:size=1m',
     // Agent host block design 4: the editor reads the watch's status lines with `docker logs`, whatever the engine's default.
     '--log-driver', 'json-file', '--log-opt', 'max-size=1g', '--log-opt', 'max-file=1',
+    '--label', 'devcontainer.metadata=[{"remoteUser":"root"}]',
     '--security-opt', `seccomp=${SECCOMP}`,
     '--entrypoint', '/usr/bin/tini',
     '--user', '0:0',
@@ -195,6 +196,27 @@ test('runArgs refuses a relative, unconfined or NUL seccomp path', () => {
   for (const bad of ['seccomp.json', 'unconfined', '', 'C:\\a\0b\\seccomp.json']) {
     expect(() => runArgs({ ...base, seccompProfile: bad })).toThrow(new TypeError('invalid seccomp profile'));
   }
+});
+
+// The container extensions take the login user, and VS Code more extensions, from this label, which an image can carry too.
+// Docker keeps the container's own value of a label the image has as well.
+test('runArgs sets the container extensions metadata label to the root user alone', () => {
+  const base = { name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA };
+  for (const kind of ['cursor', 'code'] as const) {
+    const args = runArgs({ ...base, kind });
+    const labels = args.filter((_, i) => args[i - 1] === '--label').filter((label) => label.startsWith('devcontainer.metadata='));
+    expect(labels).toHaveLength(1);
+    // Cursor reads an array only (anysphere.remote-containers 1.0.42).
+    expect(JSON.parse(labels[0]!.slice('devcontainer.metadata='.length))).toEqual([{ remoteUser: 'root' }]);
+  }
+});
+
+// Docker keeps the output of an image's HEALTHCHECK in the container's state, whatever the log driver.
+test('runArgs turns the health check of an image off', () => {
+  const args = runArgs({ name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' });
+  expect(args.filter((a) => a.includes('health'))).toEqual(['--no-healthcheck']);
+  // An option of `docker run`, so before the image.
+  expect(args.indexOf('--no-healthcheck')).toBeLessThan(args.indexOf('i'));
 });
 
 test('runArgs sets the core size limit to 1 so a crashing process leaves no dump on the host', () => {
@@ -628,22 +650,74 @@ test('checkImportSource (POSIX): absolute only, dot segments resolved', () => {
   expect(code('/')).toBe('overlap');
 });
 
-// Seccomp plan Task 2: Docker's error for a profile it cannot open names the path, and the path holds the user name.
-test('a docker run failure log hides the seccomp profile path', () => {
-  const profile = 'C:\\Users\\홍 길동\\x\\seccomp.json';
-  const stderr = `docker: opening seccomp profile (${profile}) failed: open ${profile}: The system cannot find the file specified.`;
-  const line = dockerRunFailureLog({ code: 125, stderr, custom: false, importing: false, seccompProfile: profile });
-  expect(line).not.toContain(profile);
-  expect(line).not.toContain('홍 길동');
-  expect(line).toContain('<seccomp profile>');
-  expect(line.startsWith('docker run exited 125: ')).toBe(true);
+// Docker's own text names folders of this host, and those hold the user name: the log gets fixed words only.
+const DAEMON = 'docker: Error response from daemon: ';
+const HELP = "\n\nRun 'docker run --help' for more information\n";
+const runLog = (stderr: string, code = 125) => dockerRunFailureLog({ code, stderr, custom: false, importing: false });
+const MOUNT_REASON = 'docker run exited 125: a folder to mount is missing or not shared with Docker';
+
+test('a failed mount is logged in fixed words, whichever mount and whichever form of its path Docker names', () => {
+  const data = (kind: string) => ['Users', '홍 길동', 'AppData', 'Local', 'SchrodingerBuild', kind, PROJECT, CLONE];
+  const mounts = [['work', '내 저장소'], ['work', '내 저장소', '.git'], data('drafts'), data('ignored'), data('outbox')];
+  for (const parts of mounts) {
+    const tail = parts.join('/');
+    for (const path of ['C:\\' + parts.join('\\'), 'C:/' + tail, '/c/' + tail, '/mnt/c/' + tail, '/run/desktop/mnt/host/c/' + tail, '/host_mnt/c/' + tail]) {
+      const said = [
+        `invalid mount config for type "bind": bind source path does not exist: ${path}`,
+        `Mounts denied: \nThe path ${path} is not shared from the host and is not known to Docker.`,
+        `error while creating mount source path '${path}': mkdir ${path}: file exists`,
+        `failed to create task for container: runc create failed: error mounting "/run/desktop/mnt/host/c/${tail}" to rootfs at "/repo": not a directory`,
+      ];
+      // Docker Desktop 29 tries to make a missing Windows source itself.
+      if (path.includes(':')) said.push(`mkdir ${path}: Access is denied.`, `mkdir ${path}: The system cannot find the path specified.`);
+      for (const line of said) expect(runLog(DAEMON + line + HELP), line).toBe(MOUNT_REASON);
+    }
+  }
 });
 
-test('dockerRunFailureLog keeps stderr only for a built-in image without an import source', () => {
-  expect(dockerRunFailureLog({ code: 125, stderr: ' boom \n', custom: false, importing: false })).toBe('docker run exited 125: boom');
-  expect(dockerRunFailureLog({ code: 125, stderr: 'D:\\old code\\app', custom: false, importing: true })).toBe('docker run exited 125');
-  expect(dockerRunFailureLog({ code: 1, stderr: 'registry/x', custom: true, importing: false })).toBe('docker run exited 1');
-  expect(dockerRunFailureLog({ code: 1, stderr: 'x', custom: true, importing: true })).toBe('docker run exited 1');
+test('a clone on a network or WSL path that Docker cannot mount is the same reason', () => {
+  const said = [
+    DAEMON + '\\\\server\\share\\홍 길동 is not a valid Windows path',
+    DAEMON + 'accessing specified distro mount service: stat /run/guest-services/distro-services/ubuntu.sock: no such file or directory',
+  ];
+  for (const line of said) expect(runLog(line + HELP), line).toBe(MOUNT_REASON);
+});
+
+test('the other docker failures a user can act on have fixed words too', () => {
+  const pipe = 'npipe:////./pipe/dockerDesktopLinuxEngine';
+  const cases: Array<[stderr: string, reason: string]> = [
+    [`failed to connect to the docker API at ${pipe}; check if the path is correct and if the daemon is running: open //./pipe/x`, 'Docker is not reachable'],
+    ['error during connect: Get "http://127.0.0.1:1/_ping": dial tcp 127.0.0.1:1: connection refused', 'Docker is not reachable'],
+    ['docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?', 'Docker is not reachable'],
+    [DAEMON + 'mkdir /var/lib/docker/overlay2/x: no space left on device', 'no space left for Docker'],
+    // A full disk, not a missing mount source.
+    [DAEMON + 'mkdir C:\\Users\\홍 길동\\x: There is not enough space on the disk.', 'no space left for Docker'],
+    [
+      DAEMON + `Conflict. The container name "/sbuild-0123456789ab" is already in use by container "${'1'.repeat(64)}". You have to remove (or rename) that container.`,
+      'the container name is in use',
+    ],
+    [DAEMON + 'ports are not available: exposing port TCP 127.0.0.1:135 -> 127.0.0.1:0: listen tcp4 127.0.0.1:135: bind: An attempt', 'a port is in use or not allowed'],
+    [DAEMON + 'driver failed: Bind for 0.0.0.0:80 failed: port is already allocated', 'a port is in use or not allowed'],
+    [DAEMON + 'Minimum memory limit allowed is 6MB', 'not enough memory'],
+    [DAEMON + 'OCI runtime create failed: fork/exec /proc/self/exe: cannot allocate memory', 'not enough memory'],
+    ['docker: opening seccomp profile (C:\\Users\\홍 길동\\x\\seccomp.json) failed: open C:\\Users\\홍 길동\\x\\seccomp.json: gone', 'the seccomp profile could not be read'],
+  ];
+  for (const [stderr, reason] of cases) expect(runLog(stderr + HELP), stderr).toBe(`docker run exited 125: ${reason}`);
+});
+
+test('a docker failure without known words is logged as its exit code', () => {
+  expect(runLog(DAEMON + 'boom at C:\\Users\\홍 길동\\x and /run/desktop/mnt/host/c/Users/홍 길동/x' + HELP)).toBe('docker run exited 125');
+  // Not a mount: a program the image lacks.
+  expect(runLog(DAEMON + 'exec: "/usr/bin/tini": stat /usr/bin/tini: no such file or directory' + HELP, 127)).toBe('docker run exited 127');
+  // Docker could not be started, or was stopped at the time limit.
+  expect(runLog('', -1)).toBe('docker run exited -1');
+});
+
+test('dockerRunFailureLog gives a custom image or an import source the exit code only', () => {
+  const stderr = DAEMON + 'invalid mount config for type "bind": bind source path does not exist: D:\\old code\\app';
+  expect(dockerRunFailureLog({ code: 125, stderr, custom: false, importing: true })).toBe('docker run exited 125');
+  expect(dockerRunFailureLog({ code: 125, stderr, custom: true, importing: false })).toBe('docker run exited 125');
+  expect(dockerRunFailureLog({ code: 125, stderr, custom: true, importing: true })).toBe('docker run exited 125');
 });
 
 test('the rekey and import commands are contributed', () => {

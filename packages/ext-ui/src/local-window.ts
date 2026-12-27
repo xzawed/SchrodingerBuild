@@ -931,8 +931,15 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
             progress.report({ message: `이미지 ${tag} 만드는 중` });
             ctx.out.show(true);
             ctx.log(`building ${tag}`);
-            const built = await buildDevImage(tag, join(ctx.resourcesDir, 'images'), image.lang, (text) => ctx.out.append(text), proxy);
-            if (!built) {
+            const built = await buildDevImage(
+              tag,
+              join(ctx.resourcesDir, 'images'),
+              image.lang,
+              (step) => ctx.log(`building ${tag}: step ${step}`),
+              proxy,
+            );
+            if (!built.ok) {
+              ctx.log(built.log);
               void error(ctx, 'imageBuildFailed', '개발 이미지를 만들지 못했습니다. 출력 창을 확인하세요.');
               return false;
             }
@@ -1081,7 +1088,6 @@ async function startEditingOnce(ctx: UiContext, opts: { importPath?: string; ski
               stderr: run.stderr,
               custom: image.kind !== 'builtin',
               importing: opts.importPath !== undefined,
-              seccompProfile,
             }),
           );
           void error(ctx, 'dockerRunFailed', `개발 컨테이너를 시작하지 못했습니다(종료 코드 ${run.code}). 출력 창을 확인하세요.`);

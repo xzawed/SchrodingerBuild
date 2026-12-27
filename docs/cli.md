@@ -14,6 +14,13 @@ sbuild --version
 ```
 
 - GitHub 릴리스를 게시하면 릴리스 워크플로(`.github/workflows/release-cli.yml`)가 감시를 빌드하고(`build:guard`) CLI를 번들한 뒤(`build`) `pnpm pack`으로 묶고, 감시의 실행 비트를 그 tarball에서 확인하고(`scripts/check-cli-pack.mjs`) `sbuild-cli-<버전>.tgz`를 그 릴리스에 올린다. 릴리스가 있으면 그 파일을 받아 `npm install -g ./sbuild-cli-<버전>.tgz`로 설치해도 된다. 그때는 Go가 필요 없다.
+- **받은 파일 확인:** 릴리스 워크플로는 올리는 파일에 출처 증명(attestation)을 남긴다. GitHub CLI(`gh` 2.68 이상, 로그인한 상태)로 확인한다. 릴리스 태그는 `sbuild-ui`의 버전(`v<버전>`)이고 CLI의 버전과 다르다.
+
+  ```sh
+  gh attestation verify sbuild-cli-<버전>.tgz --repo xzawed/SchrodingerBuild --signer-workflow xzawed/SchrodingerBuild/.github/workflows/release-cli.yml --source-ref refs/tags/<릴리스 태그>
+  ```
+
+  성공하면 이 저장소의 그 워크플로가 그 태그의 커밋으로 바로 그 파일을 만든 것이다. 소스나 의존성에 결함이 없다는 뜻은 아니고, 저장소 자체에 해로운 변경이 들어가지 않았다는 뜻도 아니다. `v0.2.11`까지의 릴리스에는 출처 증명이 없어 명령이 실패한다. 2.68보다 낮은 `gh`에는 `--source-ref`가 없어 명령이 바로 실패한다.
 
 - 필요한 것: Node(최소 버전은 `packages/cli/package.json`의 `engines`), Docker. Docker Desktop이나 Linux의 rootful Docker Engine이다. Linux의 `env`는 `-S`를 알아야 한다(coreutils 8.30 이상. BusyBox의 `env`는 모른다).
 - `git`과 `docker`는 CLI가 `PATH`에서 찾아 절대 경로로 띄운다(`packages/host-tools/src/program.ts`). `PATH`의 빈 항목과 상대 경로 항목(`.` 등)은 쓰지 않는다. 현재 폴더와 그 위쪽에서 `.git`이 있는 폴더(지금 있는 클론, 서브모듈이면 바깥 클론도), 그리고 그 안의 폴더도 건너뛴다. 비교는 적힌 경로와 실제 경로로 한다. 링크, junction, `subst` 드라이브, 8.3 이름으로 클론을 가리키는 `PATH` 항목도 건너뛴다. 실제 경로를 읽지 못하면 적힌 경로만 본다. 건너뛸 폴더의 실제 경로가 드라이브나 파일 시스템의 맨 위이거나 홈 폴더를 담고 있으면 그 폴더 자신만 건너뛴다. Windows에서는 `.com`과 `.exe`만 찾는다. `PATH`가 없으면 둘 다 없는 것으로 본다.
@@ -22,6 +29,8 @@ sbuild --version
 - `--network`를 여러 번 주려면 Docker 25(API 1.44) 이상이어야 한다. 더 낮은 엔진은 그 실행을 오류로 거부한다.
 - Go는 감시 바이너리(`packages/cli/guard`)를 만들 때만 필요하다. 쓰는 기계에는 필요 없다.
 - 도우미 이미지(`sbuild-helper:<버전>-<내용 해시>`)는 처음 쓸 때 CLI가 만든다.
+  - CLI를 올리면 옛 도우미 이미지가 남는다. `docker image ls --filter "reference=sbuild-helper"`로 보고, `sbuild --version`과 다른 버전의 것을 `docker image rm sbuild-helper:<버전>-<내용 해시>`로 지운다. `-f`는 붙이지 않는다. 쓰는 것을 지웠으면 다음 실행이 다시 만든다.
+  - `docker system prune`은 쓰지 않는다. 이 기계에 있는 다른 프로젝트의 멈춘 컨테이너, 이미지, 빌드 캐시까지 지운다. 편집기의 옛 이미지는 `docs/extension.md` "기본 개발 이미지"에 있다.
 
 ## `schrodinger.yml`의 `targets`
 

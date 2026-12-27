@@ -1,27 +1,35 @@
 name: Release CLI
 
 # Roadmap 9.1, condition 16: a published release (pre-releases included) gets the packed `sbuild` CLI next to the
-# sbuild-ui.vsix that release-vsix.yml uploads. The tarball is uploaded only after check-cli-pack has seen the guard
+# sbuild-ui.vsix that release-vsix.yml uploads. The tarball is handed over only after check-cli-pack has seen the guard
 # binaries keep their execute bit in that very file. The workspace extension's VSIX is never uploaded on its own.
+# Two jobs with separate rights, as in release-vsix.yml: `build` can only read, `publish` runs no code of this repository.
 on:
   release:
     types: [published]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  cli:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # check-release-tag asks whether the commit is in master's history.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+      - run: node scripts/check-release-tag.mjs
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
       - run: corepack enable
       - run: corepack pnpm install --frozen-lockfile
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: packages/cli/guard/go.mod
           cache: false
@@ -30,7 +38,34 @@ jobs:
       - run: corepack pnpm pack --pack-destination dist
         working-directory: packages/cli
       - run: node scripts/check-cli-pack.mjs packages/cli/dist/sbuild-cli-*.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbuild-cli
+          path: packages/cli/dist/sbuild-cli-*.tgz
+          if-no-files-found: error
+          # For a second run of all jobs. A week is long enough to run `publish` alone again.
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the file on the release
+      id-token: write # the signing certificate of the attestation
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbuild-cli
+      # Before the upload, so no file is on the release without its attestation.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: sbuild-cli-*.tgz
+      # --clobber: an upload that broke off can leave a file of that name, which a second run has to replace.
       - name: upload the CLI
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" packages/cli/dist/sbuild-cli-*.tgz --clobber
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" sbuild-cli-*.tgz --repo "$GITHUB_REPOSITORY" --clobber

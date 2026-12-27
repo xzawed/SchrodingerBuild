@@ -32,6 +32,14 @@ M2-B4 F5(Cursor)에서 위 작업 공간 `state.vscdb`는 정상 종료 뒤에�
 
 `%APPDATA%\{Cursor,Code}\Backups\<hash>\vscode-remote\-<id>`의 hot exit 백업. 저장한 파일의 편집은 자동 저장으로 막는다. 확장은 사용자가 자동 저장을 끄거나 지연을 늘리면 경고한다. 제목 없는 편집기는 위 표의 수용된 남은 위험이다.
 
+### 터미널 출력과 명령 기록 (M3-B)
+
+편집기의 기본 설정에서는 컨테이너 창의 터미널이 두 곳에 남는다(M3-B 스파이크 S6). `%APPDATA%\{Cursor,Code}\User\workspaceStorage\<hash>\state.vscdb`의 `terminal.integrated.bufferState`에는 화면에 나온 출력(소스 줄, 컴파일 오류, 시험 실패가 들 수 있다)이, `%APPDATA%\{Cursor,Code}\User\globalStorage\state.vscdb`의 `terminal.history.entries.commands`에는 친 명령이 남는다. 같은 파일의 `terminal.history.entries.dirs`에는 터미널이 있던 폴더의 경로가 남는다(두 편집기의 코드로 확인했고 실측하지 않았다. 아래의 명령 기록 설정이 함께 끈다).
+
+- 컨테이너 Machine 설정 `terminal.integrated.enablePersistentSessions: false`, `terminal.integrated.persistentSessionReviveProcess: "never"`, `terminal.integrated.shellIntegration.history: 0`으로 끈다. S6에서 셋을 넣자 0건이었다.
+- 프로젝트의 `.vscode/settings.json`이 같은 키를 켜면 그 값이 앞선다. 확장이 알리지만 막지 않으므로, 고치지 않으면 그 프로젝트를 편집하는 PC마다 남는다. 세션이 끝나도 지워지지 않는다. 팀은 그 파일에 이 키를 두지 않는다(`docs/extension.md` "컨테이너 안 편집기 설정").
+- `enablePersistentSessions`만 켜도 편집기 영역에 연 터미널의 제목이 작업 공간 `state.vscdb`에 남을 수 있다(편집기 번들을 읽은 것이고 실측하지 않았다).
+
 ### 편집기 컨테이너에 복사되던 호스트 git 설정 (M3-B)
 
 Cursor의 컨테이너 확장은 연결할 때마다 호스트의 git 설정(이메일 주소 포함)을 컨테이너의 `/root/.gitconfig`에, SSH known_hosts를 `/root/.ssh/known_hosts`에 복사했다(M3-B 스파이크 S5). 호스트 설정이 `~/.config/git/config`이면 `/root/.config/git/config`로 복사된다. 이메일 주소는 컨테이너 파일로 넘기지 않는 값이다(AGENTS.md).
@@ -126,12 +134,13 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 
 ## M3-B 편집기 컨테이너: Docker 쪽에 남는 것
 
-컨테이너 안에서 실행·시험·디버그할 때 평문은 `/workspace`(tmpfs)와 컨테이너 메모리에만 있다. 컨테이너가 끝나면 사라진다. 이름 있는 볼륨에 남는 것은 아래와 같다. 실측은 [M3-B 보고서](../superpowers/reports/2026-11-28-m3b-e2e.md)의 B3·B4다.
+컨테이너 안에서 실행·시험·디버그할 때 평문은 `/workspace`(tmpfs)와 컨테이너 메모리에만 있다. 컨테이너가 끝나면 사라진다. 이름 있는 볼륨과 컨테이너 로그에 남는 것은 아래와 같다. 실측은 [M3-B 보고서](../superpowers/reports/2026-11-28-m3b-e2e.md)의 B3·B4다.
 
 | 위치 | 들어가는 것 | 근거 |
 |---|---|---|
 | 의존성 캐시 볼륨 `sbuild-devcache-<프로젝트 ID 앞 8자>-<이름>`(`schrodinger.yml`의 `dev.caches`로 고른 것만) | 받은 의존성의 이름·판·내용(cargo 레지스트리·git, Go 모듈, pip의 HTTP 캐시, Maven의 받은 아티팩트, NuGet의 HTTP 캐시). 비공개 의존성도 평문으로 남는다. Maven과 NuGet 캐시가 받은 것만 담는 이유와 한계는 `docs/extension.md` "컨테이너 실행 조건과 이유"의 의존성 캐시 볼륨 행에 있다 | 요청자 결정 D7, 설계 L2. 실측 B4: 프로젝트 코드의 canary 0건. `pip`은 HTTP 캐시(`/root/.cache/pip/http-v2`)만 볼륨에 둔다. 버전이 붙은 소스 묶음을 설치하면 pip이 자기 휠을 만들어 캐시하는데, 그 `wheels/`는 tmpfs에 있다(M3-B 최종 검토에서 실측) |
-| 에디터 서버·확장 볼륨 `sbuild-<kind>-bin`, `sbuild-<kind>-ext` | 에디터 서버와 확장 배포판 | 실측 B3: canary 0건(Python 언어 서버 둘이 돈 뒤에도) |
+| 에디터 서버·확장 볼륨 `sbuild-<kind>-bin`, `sbuild-<kind>-ext` | 에디터 서버와 확장 배포판. 컨테이너 안 코드가 일부러 쓴 것도 남는다(`docs/extension.md` "믿을 수 없는 코드를 돌린 뒤") | 실측 B3: canary 0건(Python 언어 서버 둘이 돈 뒤에도) |
+| 개발 컨테이너의 로그(Docker 엔진의 디스크. Docker Desktop이면 그 가상 머신). 최대 1 GB | 감시 프로세스의 고정 문구와 개수. 편집기 서버, 터미널, 사용자 프로그램의 출력은 들어가지 않는다. 컨테이너 안 코드가 첫 프로세스의 출력에 일부러 쓴 것은 들어간다 | 컨테이너와 함께 지워진다. 까닭은 `docs/extension.md` "컨테이너 실행 조건과 이유"의 `--log-driver` 행 |
 
 ## M7 보낼 곳: 암호문만
 
