@@ -47,6 +47,12 @@ function exitCode(child: ChildProcess): Promise<number> {
 }
 
 /**
+ * The signals that end this process with no 'exit' event and nothing cancelled: the terminal went away, and Ctrl+\.
+ * Node raises SIGHUP on Windows too, when the console window is closed.
+ */
+const ENDING_SIGNALS: readonly NodeJS.Signals[] = process.platform === 'win32' ? ['SIGHUP'] : ['SIGHUP', 'SIGQUIT'];
+
+/**
  * The exit code of a client that `signal` can stop. `docker build` runs the buildx plugin as a process of its own, so
  * an abort ends the whole tree. Once aborted this always rejects with the signal's reason, also when the client ended
  * by itself in the same moment, and waits for the tree to be gone, for ABORT_WAIT_MS at most.
@@ -55,11 +61,14 @@ async function exitOrAborted(child: ChildProcess, signal: AbortSignal): Promise<
   const exit = exitCode(child);
   // A second Ctrl+C exits this process before the tree has ended. Nothing asynchronous would still run then.
   const onExit = () => endTreeNow(child);
-  // Outside Windows the client is in a session of its own (`detached`), which a closed terminal does not hang up.
-  const onHangup = () => {
-    onExit();
-    process.removeListener('SIGHUP', onHangup);
-    process.kill(process.pid, 'SIGHUP');
+  // These do not reach what the client started: outside Windows it is in a session of its own (`detached`), and on
+  // Windows the plugin outlives docker.
+  const onEndingSignal = (name: NodeJS.Signals) => {
+    endTreeNow(child);
+    process.removeListener(name, onEndingSignal);
+    // Windows cannot send SIGHUP to a process, so this one exits with the code a shell would report for it.
+    if (process.platform === 'win32') process.exit(128 + constants.signals[name]);
+    process.kill(process.pid, name);
   };
   let onAbort!: () => void;
   let timer: NodeJS.Timeout | undefined;
@@ -74,7 +83,7 @@ async function exitOrAborted(child: ChildProcess, signal: AbortSignal): Promise<
     };
   });
   signal.addEventListener('abort', onAbort, { once: true });
-  if (process.platform !== 'win32') process.on('SIGHUP', onHangup);
+  for (const name of ENDING_SIGNALS) process.on(name, onEndingSignal);
   try {
     // `waited` settles only after an abort, so its value is never returned.
     return await Promise.race([exit, waited.then(() => -1)]);
@@ -82,7 +91,7 @@ async function exitOrAborted(child: ChildProcess, signal: AbortSignal): Promise<
     clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);
     process.removeListener('exit', onExit);
-    process.removeListener('SIGHUP', onHangup);
+    for (const name of ENDING_SIGNALS) process.removeListener(name, onEndingSignal);
     signal.throwIfAborted();
   }
 }

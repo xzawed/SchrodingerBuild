@@ -215,15 +215,20 @@ const timer = setInterval(() => {
     await until(() => expect(both.filter(alive)).toEqual([]));
   });
 
-  // The client has a process group of its own there, which a closed terminal does not hang up.
-  if (!win32) {
-    test('a hang-up ends the client and then this process as before', async () => {
-      const { signal, both } = await runProbe('process.kill(process.pid, "SIGHUP");');
+  // Outside Windows the client has a process group of its own, which the terminal's signals do not reach. On Windows
+  // Node raises SIGHUP when the console window is closed. No process can send one there, so the probe emits it.
+  const endings: [what: string, then: string, end: { code: number | null; signal: NodeJS.Signals | null }][] = win32
+    ? [['a closed console window', 'process.emit("SIGHUP", "SIGHUP"); setTimeout(() => process.exit(1), 3000);', { code: 129, signal: null }]]
+    : [
+        ['a hang-up', 'process.kill(process.pid, "SIGHUP");', { code: null, signal: 'SIGHUP' }],
+        ['Ctrl+\\', 'process.kill(process.pid, "SIGQUIT");', { code: null, signal: 'SIGQUIT' }],
+      ];
+  test.each(endings)('%s ends the client and then this process as before', async (_what, then, end) => {
+    const { code, signal, both } = await runProbe(then);
 
-      expect(signal).toBe('SIGHUP');
-      await until(() => expect(both.filter(alive)).toEqual([]));
-    });
-  }
+    expect({ code, signal }).toEqual(end);
+    await until(() => expect(both.filter(alive)).toEqual([]));
+  });
 });
 
 test('assertBindSource rejects a missing path and a wrong kind', async () => {
