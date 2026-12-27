@@ -17,5 +17,7 @@ export default defineConfig({
   },
   test: {
     include: ['test/**/*.test.ts'],
+    // Several files run real git and start processes, slower on Windows.
+    testTimeout: 30_000,
   },
 });

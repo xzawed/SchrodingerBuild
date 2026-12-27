@@ -106,3 +106,19 @@ jobs:
         with:
           node-version: 22
       - run: node scripts/test-linux.mjs
+
+  # The packages' tests on Windows: junctions, UNC paths, how programs are found and ended. Not the server's: they need
+  # PostgreSQL, which the test job has. Not a required check.
+  windows-suite:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: corepack pnpm install --frozen-lockfile
+      - run: corepack pnpm typecheck
+      # One package at a time: parallel Vitest runs can collide on the shared node_modules/.vitest-cache on Windows.
+      - run: corepack pnpm --workspace-concurrency=1 --no-bail --filter "./packages/*" --filter "!@sbuild/server" test

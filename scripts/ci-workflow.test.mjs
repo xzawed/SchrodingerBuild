@@ -37,3 +37,38 @@ test('run-node-tests.mjs finds every tracked file that uses node:test', () => {
   assert.deepEqual(git('ls-files', '-z', '--', '*.test.mjs').filter((path) => !files.includes(path)), []);
   assert.ok(files.includes('scripts/ci-workflow.test.mjs'));
 });
+
+// The master rule set names these four as required checks. A job that is renamed never reports under its old name, and
+// one that a condition skips counts as passed.
+test('the required jobs keep their names and run on every change', () => {
+  for (const id of ['test', 'server-image', 'cli-docker', 'linux-suite']) {
+    const job = ci.jobs[id];
+    assert.ok(job, id);
+    assert.equal(job.name, undefined, id);
+    assert.equal(job.if, undefined, id);
+    assert.equal(job['runs-on'], 'ubuntu-latest', id);
+  }
+  assert.deepEqual(ci.on, { push: { branches: ['master'] }, pull_request: null });
+});
+
+test('the Windows job type-checks everything and tests every package but the server, one package at a time', () => {
+  const job = ci.jobs['windows-suite'];
+  assert.ok(job, 'windows-suite');
+  assert.equal(job['runs-on'], 'windows-latest');
+  assert.ok(job['timeout-minutes'] > 0 && job['timeout-minutes'] <= 30, `timeout-minutes ${job['timeout-minutes']}`);
+  const runs = job.steps.map((step) => step.run).filter((run) => run !== undefined);
+  assert.deepEqual(runs, [
+    'corepack enable',
+    'corepack pnpm install --frozen-lockfile',
+    'corepack pnpm typecheck',
+    'corepack pnpm --workspace-concurrency=1 --no-bail --filter "./packages/*" --filter "!@sbuild/server" test',
+  ]);
+});
+
+test('the version rules run on pull requests and on the master push', () => {
+  const steps = ci.jobs.test.steps.filter((step) => step.run?.startsWith('node scripts/check-ws-bump.mjs '));
+  assert.deepEqual(steps, [
+    { if: "github.event_name == 'pull_request'", run: 'node scripts/check-ws-bump.mjs origin/${{ github.base_ref }}' },
+    { if: "github.event_name == 'push' && github.ref == 'refs/heads/master'", run: 'node scripts/check-ws-bump.mjs HEAD^1' },
+  ]);
+});
