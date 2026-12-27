@@ -306,7 +306,8 @@ function repoIssueMessage(code: SyncIssue['code'], where: string): string {
     case 'UNSUPPORTED_VERSION':
       return `${where}: 이 확장이 모르는 새 형식으로 암호화되어 작업 공간으로 가져오지 않았습니다. 확장을 업데이트하세요. ${KEPT}`;
     case 'MALFORMED_NAME':
-      // The name itself, not a count: it is the only way to find the entry in the clone. It is shown as text (`noticeText`).
+      // The first ones by their own name (`IssueReporter` counts the rest): it is the only way to find the entry in the
+      // clone. It is shown as text (`noticeText`).
       return `${where}: 이름을 복호화하지 못해 작업 공간으로 가져오지 않았습니다. 저장소 파일은 그대로 둡니다.`;
     case 'KEY_VERSION_UNAVAILABLE':
       return `${where}: 서버가 이 파일의 키 버전을 주지 않아 복호화할 수 없습니다. 같은 경로의 작업 공간 변경은 현재 키로 저장소에 씁니다(옛 내용은 git 이력에만 남습니다).`;
@@ -340,11 +341,11 @@ function workspaceIssueMessage(code: SyncIssue['code'], where: string): string {
 
 /**
  * Repo-side issues are described by their encrypted path only, even if a plaintext path came along. With `rest` the text
- * is about that many more issues like this one, and names none of them.
+ * is about that many more issues of this code and side, and names none of them.
  */
 export function issueMessage(issue: SyncIssue, rest?: number): string {
   const { code, repoRel, plainRel } = issue;
-  const more = rest === undefined ? undefined : `이 밖에 ${rest}개`;
+  const more = rest === undefined ? undefined : `이 밖에 ${repoRel !== undefined ? '저장소' : '작업 공간'} 쪽 ${rest}개`;
   let text: string;
   if (code === 'KEYS_DISPOSED') text = '키가 지워져 동기화를 멈췄습니다.';
   else if (repoRel !== undefined) text = repoIssueMessage(code, more ?? (repoRel === '' ? '저장소' : `저장소 파일 ${repoRel}`));
@@ -353,15 +354,17 @@ export function issueMessage(issue: SyncIssue, rest?: number): string {
   return `SchrodingerBuild: ${text}`;
 }
 
-/** Issues of one code that get a notice each. The rest share one line. */
+/** Repo-side issues of one code that get a notice each. The rest share one line. */
 const ISSUE_NOTICES = 3;
-/** The same for the codes where each file needs a look of its own: something to merge, or damaged. */
+/**
+ * The same for damaged repo files, and for issues with a workspace path only: something to merge, or a file that is in
+ * this container and nowhere else, so its name is not shown again by the next session.
+ */
 const ISSUE_NOTICES_PER_FILE = 10;
-const PER_FILE_CODES: ReadonlySet<SyncIssue['code']> = new Set(['CONFLICT', 'TAMPERED']);
-/** The line about the rest waits until no new issue of its code came for this long. */
+/** The line about the rest waits until no new issue of its code and side came for this long. */
 export const ISSUE_QUIET_MS = 2_000;
 
-interface CodeNotices {
+interface IssueNotices {
   shown: number;
   rest: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -370,11 +373,13 @@ interface CodeNotices {
 /**
  * Shows the distinct issues of a session and counts them. Only the count leaves this extension. Every conflict is one of
  * its own, also on a path that had one before: each made another copy. The first ones of a code get a notice each, the
- * rest one line with their number, shown again with the new number when more came.
+ * rest one line with their number, shown again with the new number when more came. The repo side and the workspace side
+ * of a code are counted apart.
  */
 export class IssueReporter {
   private readonly seen = new Set<string>();
-  private readonly notices = new Map<SyncIssue['code'], CodeNotices>();
+  /** Keyed by code and side. */
+  private readonly notices = new Map<string, IssueNotices>();
   private disposed = false;
 
   constructor(private readonly show: (message: string) => void) {}
@@ -392,9 +397,11 @@ export class IssueReporter {
           : JSON.stringify([issue.code, 'w', issue.plainRel ?? null]);
     if (this.seen.has(key)) return;
     this.seen.add(key);
-    const notices = this.notices.get(issue.code) ?? { shown: 0, rest: 0 };
-    this.notices.set(issue.code, notices);
-    if (notices.shown < (PER_FILE_CODES.has(issue.code) ? ISSUE_NOTICES_PER_FILE : ISSUE_NOTICES)) {
+    const repoSide = issue.repoRel !== undefined;
+    const group = `${issue.code}:${repoSide ? 'r' : 'w'}`;
+    const notices = this.notices.get(group) ?? { shown: 0, rest: 0 };
+    this.notices.set(group, notices);
+    if (notices.shown < (repoSide && issue.code !== 'TAMPERED' ? ISSUE_NOTICES : ISSUE_NOTICES_PER_FILE)) {
       notices.shown++;
       this.tryShow(issueMessage(issue));
       return;

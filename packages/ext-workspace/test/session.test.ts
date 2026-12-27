@@ -386,7 +386,7 @@ test('after three notices of a code the rest come as one line with their number,
   expect(shown).toHaveLength(3);
   vi.advanceTimersByTime(1);
   expect(shown.slice(3)).toEqual([
-    'SchrodingerBuild: 이 밖에 2998개: 암호화되지 않은 파일이라 작업 공간으로 가져오지 않았습니다. ' + shown[0].slice(shown[0].indexOf('저장소 파일은')),
+    'SchrodingerBuild: 이 밖에 저장소 쪽 2998개: 암호화되지 않은 파일이라 작업 공간으로 가져오지 않았습니다. ' + shown[0].slice(shown[0].indexOf('저장소 파일은')),
   ]);
 
   // Known ones change nothing; new ones update the line.
@@ -395,26 +395,45 @@ test('after three notices of a code the rest come as one line with their number,
   files(3001, 3003);
   vi.advanceTimersByTime(ISSUE_QUIET_MS);
   expect(shown).toHaveLength(5);
-  expect(shown[4]).toContain('이 밖에 3000개:');
+  expect(shown[4]).toContain('이 밖에 저장소 쪽 3000개:');
   expect(reporter.count).toBe(3003);
   for (const message of shown) expect(message).not.toContain('secret');
 });
 
-test('each code has its own three notices and its own line', () => {
+test('each code has its own notices and its own line', () => {
   vi.useFakeTimers();
   const shown: string[] = [];
   const reporter = new IssueReporter((message) => shown.push(message));
 
   for (let i = 0; i < 5; i++) reporter.report({ code: 'NOT_ENCRYPTED', repoRel: `enc${i}` });
-  for (let i = 0; i < 4; i++) reporter.report({ code: 'NAME_TOO_LONG', plainRel: `long${i}` });
+  for (let i = 0; i < 4; i++) reporter.report({ code: 'UNSUPPORTED_VERSION', repoRel: `enc${i}` });
   reporter.report({ code: 'WRONG_PROJECT', repoRel: 'enc' });
   expect(shown).toHaveLength(7);
 
   vi.advanceTimersByTime(ISSUE_QUIET_MS);
   expect(shown).toHaveLength(9);
-  expect(shown[7]).toMatch(/이 밖에 2개: 암호화되지 않은/);
-  expect(shown[8]).toMatch(/이 밖에 1개: 이름이 너무 길어/);
-  for (const message of shown.slice(7)) expect(message).not.toMatch(/enc|long/);
+  expect(shown[7]).toMatch(/이 밖에 저장소 쪽 2개: 암호화되지 않은/);
+  expect(shown[8]).toMatch(/이 밖에 저장소 쪽 1개: 이 확장이 모르는/);
+  for (const message of shown.slice(7)) expect(message).not.toContain('enc');
+});
+
+test('issues of the workspace side are counted apart from the repo side of their code, and ten of them are named', () => {
+  vi.useFakeTimers();
+  for (const code of ['IO_ERROR', 'UNSUPPORTED_ENTRY', 'NAME_TOO_LONG', 'INVALID_NAME'] as const) {
+    const shown: string[] = [];
+    const reporter = new IssueReporter((message) => shown.push(message));
+    for (let i = 0; i < 5; i++) reporter.report({ code, repoRel: `enc${i}` });
+    expect(shown, code).toHaveLength(3);
+    for (let i = 0; i < 12; i++) reporter.report({ code, plainRel: `mine${i}` });
+    expect(shown.slice(3).map((message) => /mine\d+(?=:)/.exec(message)?.[0]), code).toEqual(Array.from({ length: 10 }, (_, i) => `mine${i}`));
+
+    vi.advanceTimersByTime(ISSUE_QUIET_MS);
+    expect(shown, code).toHaveLength(15);
+    expect(shown[13]).toMatch(/^SchrodingerBuild: 이 밖에 저장소 쪽 2개: /);
+    expect(shown[14]).toMatch(/^SchrodingerBuild: 이 밖에 작업 공간 쪽 2개: /);
+    for (const message of shown.slice(13)) expect(message).not.toMatch(/enc|mine/);
+    expect(reporter.count).toBe(17);
+  }
 });
 
 test('conflicts and damaged files are shown one by one up to ten, then as one line too', () => {
@@ -427,7 +446,7 @@ test('conflicts and damaged files are shown one by one up to ten, then as one li
     expect(shown, code).toHaveLength(10);
     vi.advanceTimersByTime(ISSUE_QUIET_MS);
     expect(shown, code).toHaveLength(11);
-    expect(shown[10]).toContain('이 밖에 2개:');
+    expect(shown[10]).toContain(code === 'CONFLICT' ? '이 밖에 작업 공간 쪽 2개:' : '이 밖에 저장소 쪽 2개:');
     expect(reporter.count).toBe(12);
   }
 });
