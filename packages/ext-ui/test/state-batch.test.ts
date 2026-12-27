@@ -84,6 +84,22 @@ describe('WindowState', () => {
     expect(writes.at(-1)).toEqual([1_000 + 2 * STATE_ECHO_MS, 'seen', 2]);
   });
 
+  test('the echo is counted from when the write was done, not from when it was asked', async () => {
+    let at = 0;
+    const writes: Array<[number, string]> = [];
+    const slow: StateWriter = {
+      update: async (key) => {
+        writes.push([at, key]);
+        await Promise.resolve();
+        at += 400;
+      },
+    };
+    const state = new WindowState(slow, { now: () => at, sleep: async (ms) => { at += ms; } });
+    await state.write([['a', 1]]);
+    await state.writeLater([['b', 2]]);
+    expect(writes).toEqual([[0, 'a'], [400 + STATE_ECHO_MS, 'b']]);
+  });
+
   test('two that wait at the same time do not write together', async () => {
     const { state, writes } = windowState();
     await state.write([['shown', 1]]);
