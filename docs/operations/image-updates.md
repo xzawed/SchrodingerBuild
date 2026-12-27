@@ -22,7 +22,7 @@ docker compose up -d          # 바뀐 것만 다시 띄운다
 
 | 무엇 | 어디 | 보는 것 |
 |---|---|---|
-| 베이스 이미지 | `images/dev-*/Dockerfile`(`FROM`, `COPY --from`), `examples/*/*.Dockerfile`, `packages/cli/helper/Dockerfile` | 태그의 지금 다이제스트: `docker buildx imagetools inspect <태그> --format '{{.Manifest.Digest}}'`. 그 태그의 판이 아직 보안 수정을 받는지(Go, Node.js, Rust, Alpine 등) |
+| 베이스 이미지 | `images/dev-*/Dockerfile`(`FROM`, `COPY --from`), `examples/*/*.Dockerfile`, `packages/cli/helper/Dockerfile` | 태그의 지금 다이제스트: `docker buildx imagetools inspect <태그> --format '{{.Manifest.Digest}}'`. 판을 끝까지 적은 태그(도우미의 `node:22.24.0-slim`, Maven)는 새 판이 나와도 다이제스트가 그대로이므로, 그 줄의 최신 판을 따로 본다(Node.js는 `node:22-slim`의 다이제스트와 견준다). 그 줄이 아직 보안 수정을 받는지(Go, Node.js, Rust, Alpine 등) |
 | Go 도구 | `images/dev-go/Dockerfile`의 `gopls`, `dlv` | 베이스의 Go에서 빌드되는 최신 판. Go 줄을 옮기면 감시(`packages/cli/guard/go.mod`), 예제, README도 함께 옮긴다(`images/image-checks.test.mjs`가 견준다) |
 | 그 밖의 도구 | `images/dev-java/Dockerfile`의 Maven, `packages/ext-ui/pinned-resources.json`의 확장 파일 | 새 판과 보안 권고 |
 | 덧층의 `tini` | `images/dev-target/Dockerfile` | 스냅숏이 같은 판을 계속 주므로 급하지 않다. 옮길 때는 스냅숏 날짜, 판, 아키텍처마다의 체크섬을 함께 바꾼다 |
@@ -30,4 +30,4 @@ docker compose up -d          # 바뀐 것만 다시 띄운다
 
 - `images/common/`이나 `images/dev-<언어>/`를 바꾸면 `sbuild-ui`의 판도 올린다. 올리지 않으면 이미 만든 이미지를 계속 쓴다.
 - 바꾼 뒤 `pnpm images:test`를 돌리고 [offline-mirror.md](offline-mirror.md)의 표를 맞춘다. 디버거나 언어 서버가 바뀐 언어는 편집기에서도 확인한다. 하지 못했으면 PR과 릴리스 보고서에 적는다.
-- 2026-12-27에 보았다. seccomp 사본은 그때의 최신 안정 태그 `docker-v29.10.2`의 것과 같다.
+- 2026-12-28에 보았다. 도우미는 Node.js 22.24.0(보안 릴리스)으로, Go와 Rust 예제의 실행 이미지는 지원이 끝난 Alpine 3.20에서 3.24로 옮겼다. Rust 이미지는 1.88 그대로다(M8에서 정했다). Rust는 최신 안정판만 고치므로 1.88에는 수정이 더 나오지 않는다. 옮기려면 디버그 값 표시를 편집기에서 다시 확인해야 한다. seccomp 사본은 그때의 최신 안정 태그 `docker-v29.10.2`의 것과 같다.

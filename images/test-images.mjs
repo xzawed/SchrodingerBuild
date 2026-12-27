@@ -580,7 +580,7 @@ async function checkWatchRemovesForwarding(lang) {
 }
 
 // Item 10 (Grok review of PR #150): liveness is checked on the watch's first round, as the 5 s loop did before.
-// With a 0 s timeout and no alive file the container ends at once; a first check after 25 rounds takes about 5 s.
+// With a 0 s timeout and no alive file the container ends at once; a watch that first waits its 5 s takes longer than the limit below.
 async function checkWatchChecksAtStart(lang) {
   const id = runContainer(lang, { SBUILD_ALIVE_TIMEOUT_SEC: '0' });
   const sec = await waitGone(id, performance.now(), 20);
