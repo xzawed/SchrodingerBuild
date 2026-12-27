@@ -392,9 +392,9 @@ export function commandGroup(args: readonly unknown[]): ItemGroup | undefined {
   return isRecord(first) && typeof first.id === 'string' && GROUP_IDS.includes(first.id) ? (first.id as ItemGroup) : undefined;
 }
 
-/** The message box's placeholder (design 5.8). */
+/** The message box's placeholder (design 5.8). The button comes first: in Cursor the key was never confirmed (M11 S2). */
 export function commitPlaceholder(operation: 'none' | 'merge'): string {
-  return operation === 'merge' ? '병합 커밋 메시지(비우면 git의 기본 메시지, Ctrl+Enter)' : '메시지(Ctrl+Enter로 커밋)';
+  return operation === 'merge' ? '병합 커밋 메시지(비우면 git의 기본 메시지, 커밋 단추나 Ctrl+Enter)' : '메시지(커밋 단추나 Ctrl+Enter로 커밋)';
 }
 
 /**
