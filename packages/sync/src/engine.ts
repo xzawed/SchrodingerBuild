@@ -2372,9 +2372,10 @@ export class SyncEngine {
     this.check();
     this.counters.workspaceWrites++;
     this.noteChange(plainRel);
-    // Host git writes /repo outside the queue; a window of milliseconds between these checks and the rename
-    // remains. Should the repo move on here, the workspace text and the repo both changed since the last sync,
-    // and the next forward keeps the text as the engine's usual conflict copy.
+    // Host git writes the clone outside the queue. The host looks at the nonce once more right before it renames the
+    // new file into place, so only the moment between the two remains. Should the repo move on here, the workspace
+    // text and the repo both changed since the last sync, and the next forward keeps the text as the engine's usual
+    // conflict copy.
     if ((await this.nonceOf(repoRel)) !== baseNonce) return 'stale';
     if (!(await this.insideRepo(repoRel))) return 'unsupported';
     const written = await this.writeRepo(plainRel, repoRel, text, sha256hex(text), { kind: 'nonce', nonce: baseNonce });

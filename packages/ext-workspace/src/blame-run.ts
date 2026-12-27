@@ -168,8 +168,10 @@ export class BlameRunner {
     this.#armCleared();
   }
 
-  /** The blame of `target`: the kept result, the walk already running for it, or a new walk. */
-  /** `onWaiting`: called while the walk waits for keys, also when this call joins a walk already going on. */
+  /**
+   * The blame of `target`: the kept result, the walk already running for it, or a new walk. `onWaiting` is called while
+   * the walk waits for keys, also when this call joins a walk already going on.
+   */
   run(target: BlameTarget, onWaiting?: () => void): Promise<BlameResult | HistoryError> {
     const id = targetKey(target);
     const kept = this.#kept(this.#byTarget.get(id));

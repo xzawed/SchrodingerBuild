@@ -48,8 +48,8 @@ export function historyDocText(view: ObjectView, cleared: boolean): string {
  * `<generation>/<kind>/<commit id or cmp>/<index>`: no plaintext (the editor may keep expanded ids in workspace
  * state), and unique in the tree since the commit id scopes the index. The generation grows at every refill. A file's
  * index is `<list revision>.<index>` (M10 design 5.4): a pair makes one line of two, so a new list moves the indexes.
+ * `scope` is a commit id or `cmp`; anything else (a wrong caller) becomes `x`, so no text reaches the id.
  */
-/** `scope` is a commit id or `cmp`; anything else (a wrong caller) becomes `x`, so no text reaches the id. */
 export function treeItemId(generation: number, kind: 'h' | 'c' | 'f' | 'm' | 'e', scope: string, index: number | string): string {
   const safe = scope === 'cmp' || isObjectId(scope) ? scope : 'x';
   const at = typeof index === 'number' || /^\d+\.\d+$/.test(index) ? index : 'x';

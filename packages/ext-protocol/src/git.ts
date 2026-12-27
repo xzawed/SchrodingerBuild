@@ -31,7 +31,7 @@ export const UI_GIT = {
   commit: 'sbuild.ui.git.commit', // (CommitArgs) => CommitResult (M11)
 } as const;
 
-/** Oldest git the host can use: `merge-file --diff3`/`zdiff3` and `status --porcelain=v2` behavior measured against it. */
+/** Oldest git the host can use: the guard of every host git call passes the global `--attr-source`, new in 2.41. */
 export const MIN_GIT_VERSION = [2, 41, 0] as const;
 
 export type GitOperation = 'none' | 'merge' | 'rebase' | 'cherry-pick' | 'revert';

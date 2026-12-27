@@ -567,16 +567,16 @@ export interface StatusView {
   stagedPairSkipped?: 'cap' | 'unreadable';
 }
 
-/**
- * The state's notices for one session (`M` is its model). An unavailable reason shows once per session. Undecryptable
- * names show when their count changes, and truncation when it starts: the state is read again after every save, so
- * the same count would otherwise come back each time.
- */
 /** Whether a notice line is a rename-pair notice: the view counts them for `WS.gitSummary`. */
 export function isPairNotice(line: string): boolean {
   return line === PAIR_NOTICE.cap || line === PAIR_NOTICE.unreadable;
 }
 
+/**
+ * The state's notices for one session (`M` is its model). An unavailable reason shows once per session. Undecryptable
+ * names show when their count changes, and truncation when it starts: the state is read again after every save, so
+ * the same count would otherwise come back each time.
+ */
 export class StatusNotices<M> {
   private model: M | undefined;
   private reasons = new Set<GitUnavailableReason>();

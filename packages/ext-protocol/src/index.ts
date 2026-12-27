@@ -110,6 +110,7 @@ export type ImportCodeResult =
 
 export interface PingResult {
   pendingVersions: number[];
+  /** Issues reported so far. Only the e2e harness reads this one and `ignoredSkipped`. */
   issues: number;
   engineStopped: boolean;
   /** Ignored files not vaulted this session. */
