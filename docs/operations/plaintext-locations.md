@@ -34,7 +34,7 @@ M2-B4 F5(Cursor)에서 위 작업 공간 `state.vscdb`는 정상 종료 뒤에�
 
 ### 터미널 출력과 명령 기록 (M3-B)
 
-편집기의 기본 설정에서는 컨테이너 창의 터미널이 두 곳에 남는다(M3-B 스파이크 S6). `%APPDATA%\{Cursor,Code}\User\workspaceStorage\<hash>\state.vscdb`의 `terminal.integrated.bufferState`에는 화면에 나온 출력(소스 줄, 컴파일 오류, 시험 실패가 들 수 있다)이, `%APPDATA%\{Cursor,Code}\User\globalStorage\state.vscdb`의 `terminal.history.entries.commands`에는 친 명령이 남는다.
+편집기의 기본 설정에서는 컨테이너 창의 터미널이 두 곳에 남는다(M3-B 스파이크 S6). `%APPDATA%\{Cursor,Code}\User\workspaceStorage\<hash>\state.vscdb`의 `terminal.integrated.bufferState`에는 화면에 나온 출력(소스 줄, 컴파일 오류, 시험 실패가 들 수 있다)이, `%APPDATA%\{Cursor,Code}\User\globalStorage\state.vscdb`의 `terminal.history.entries.commands`에는 친 명령이 남는다. 같은 파일의 `terminal.history.entries.dirs`에는 터미널이 있던 폴더의 경로가 남는다(두 편집기의 코드로 확인했고 실측하지 않았다. 아래의 명령 기록 설정이 함께 끈다).
 
 - 컨테이너 Machine 설정 `terminal.integrated.enablePersistentSessions: false`, `terminal.integrated.persistentSessionReviveProcess: "never"`, `terminal.integrated.shellIntegration.history: 0`으로 끈다. S6에서 셋을 넣자 0건이었다.
 - 프로젝트의 `.vscode/settings.json`이 같은 키를 켜면 그 값이 앞선다. 확장이 알리지만 막지 않으므로, 고치지 않으면 그 프로젝트를 편집하는 PC마다 남는다. 세션이 끝나도 지워지지 않는다. 팀은 그 파일에 이 키를 두지 않는다(`docs/extension.md` "컨테이너 안 편집기 설정").
