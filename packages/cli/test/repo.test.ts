@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, realpath, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir, realpath, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, test } from 'vitest';
@@ -109,6 +109,104 @@ describe('cloneHead', () => {
     expect(await cloneHead(root)).toMatchObject({ dirty: false });
 
     expect((await readFile(join(root, '.git', 'index'))).equals(index)).toBe(true);
+  });
+
+  /** A clone with one commit of `a.txt`, whose stat data is out of date: git reads the file again to compare it. */
+  async function committedClone(): Promise<{ root: string; head: string }> {
+    const root = await newClone();
+    await writeFile(join(root, 'a.txt'), 'a');
+    await git(root, 'add', 'a.txt');
+    await git(root, '-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-m', 'one');
+    await utimes(join(root, 'a.txt'), new Date('2001-01-01T00:00:00Z'), new Date('2001-01-01T00:00:00Z'));
+    return { root, head: await git(root, 'rev-parse', 'HEAD') };
+  }
+
+  /** Commands that write `marker-<name>` into the test's own folder, and the markers written so far. */
+  async function markers(): Promise<{ command: (name: string) => string; seen: () => Promise<string[]> }> {
+    const dir = await tempDir();
+    const script = join(dir, 'mark.cjs');
+    await writeFile(script, "require('node:fs').writeFileSync(require('node:path').join(__dirname, 'marker-' + process.argv[2]), 'ran');\n");
+    // git starts these through a shell; forward slashes and double quotes survive spaces and Windows paths.
+    const quoted = (path: string) => `"${path.replaceAll('\\', '/')}"`;
+    return {
+      command: (name) => `${quoted(process.execPath)} ${quoted(script)} ${name}`,
+      seen: async () => (await readdir(dir)).filter((name) => name.startsWith('marker-')).sort(),
+    };
+  }
+
+  const PLACES: ReadonlyArray<readonly [string, (root: string, line: string) => Promise<void>]> = [
+    ['.gitattributes of the work tree', (root, line) => writeFile(join(root, '.gitattributes'), line)],
+    [
+      '.git/info/attributes',
+      async (root, line) => {
+        await mkdir(join(root, '.git', 'info'), { recursive: true });
+        await writeFile(join(root, '.git', 'info', 'attributes'), line);
+      },
+    ],
+    [
+      'core.attributesFile',
+      async (root, line) => {
+        const file = join(await tempDir(), 'attributes');
+        await writeFile(file, line);
+        await git(root, 'config', '--local', 'core.attributesFile', file);
+      },
+    ],
+  ];
+
+  test.each(PLACES.flatMap(([place, choose]) => (['clean', 'process'] as const).map((kind) => [kind, place, choose] as const)))(
+    'runs neither an fsmonitor nor a required %s filter chosen in %s',
+    async (kind, place, choose) => {
+      const { root, head } = await committedClone();
+      const marks = await markers();
+      await git(root, 'config', '--local', 'core.fsmonitor', marks.command('fsmonitor'));
+      await git(root, 'config', '--local', `filter.my.mark.${kind}`, marks.command('filter'));
+      await git(root, 'config', '--local', 'filter.my.mark.required', 'true');
+      await choose(root, '* filter=my.mark\n');
+
+      // The attributes file in the work tree is itself an untracked file.
+      expect(await cloneHead(root)).toEqual({ commit: head, dirty: place.startsWith('.gitattributes') });
+      expect(await marks.seen()).toEqual([]);
+
+      // Positive control: a plain status of the same clone runs both.
+      await git(root, 'status', '--porcelain').catch(() => '');
+      expect(await marks.seen()).toEqual(['marker-filter', 'marker-fsmonitor']);
+    },
+    60_000,
+  );
+
+  test('records the clone as dirty, without a status, when a filter name cannot be switched off', async () => {
+    const { root, head } = await committedClone();
+    const marks = await markers();
+    expect(await cloneHead(root)).toEqual({ commit: head, dirty: false });
+    // `=` would end the name in a `-c` argument.
+    await appendFile(join(root, '.git', 'config'), `[filter "a=b"]\n\tclean = "${marks.command('filter').replaceAll('"', '\\"')}"\n`);
+    await mkdir(join(root, '.git', 'info'), { recursive: true });
+    await writeFile(join(root, '.git', 'info', 'attributes'), '* filter=a=b\n');
+
+    expect(await cloneHead(root)).toEqual({ commit: head, dirty: true });
+    expect(await marks.seen()).toEqual([]);
+
+    await git(root, 'status', '--porcelain');
+    expect(await marks.seen()).toEqual(['marker-filter']);
+  });
+
+  test('records the clone as dirty when git cannot read its settings', async () => {
+    const { root } = await committedClone();
+    await appendFile(join(root, '.git', 'config'), '[filter\nthis is not a config');
+    expect(await cloneHead(root)).toEqual({ commit: '', dirty: true });
+  });
+
+  test('does not run git in a submodule', async () => {
+    const { root } = await committedClone();
+    const sub = await committedClone();
+    await git(root, 'update-index', '--add', '--cacheinfo', `160000,${sub.head},sub`);
+    await git(root, '-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-m', 'sub');
+    await git(root, 'init', '-q', 'sub');
+    // A git that runs in there fails on this index.
+    await writeFile(join(root, 'sub', '.git', 'index'), 'not an index file, long enough to be read');
+    await expect(git(root, 'status', '--porcelain')).rejects.toThrow();
+
+    expect(await cloneHead(root)).toEqual({ commit: await git(root, 'rev-parse', 'HEAD'), dirty: false });
   });
 });
 
