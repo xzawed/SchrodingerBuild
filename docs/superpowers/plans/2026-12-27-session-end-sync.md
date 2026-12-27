@@ -146,7 +146,7 @@
 | S1 참: 6분째부터 타이머 사이가 3초를 넘지 않고 폴더가 3초 안에 보인다(두 편집기) | Task 9를 한다 |
 | S1 거짓(한 편집기라도) | **멈춤 조건.** Task 9를 하지 않고 결과를 요청자에게 알린다. 나머지 작업은 그대로 한다. E3은 30초와 안내(`unconfirmed`)를 그대로 보고, 되살아난 수는 적기만 한다 |
 | S2 참: 글자 수가 두 편집기에서 같다 | `WS.stop`에 인자가 없다. 제목 없는 편집기는 작업 공간 확장이 자기 문서 목록에서 읽고, `WS.saveDrafts`와 그 형식을 없앤다 |
-| S2 거짓 | `WS.stop({ untitled })`가 글을 받고, `StopResult.untitled`(다룬 수)를 더한다. UI는 `보낸 수 − untitled`를 못 남긴 수에 더한다. 신호가 먼저 왔으면, 키가 남은 동안 늦게 온 명령의 글을 이어 쓴다 |
+| S2 거짓 | `WS.stop({ untitled })`가 글을 받고, `StopResult.untitled`(다룬 수)를 더한다. UI는 `보낸 수 − untitled`를 못 남긴 수에 더한다. 신호가 먼저 왔으면 단계는 할 일이 끝나도 그 명령이 오거나 12초가 될 때까지 키를 남기고, 온 글을 이어 쓴다(UI는 어차피 답이나 13초를 기다린다). 그보다 늦게 온 글은 못 남긴 수에 든다 |
 | S3 쓰기: 300개가 6초 안에 든다 | 가장 빠른 동시 수를 `writeSaved`의 기본값으로 한다. 1초에 드는 수를 "알려진 한계"에 적는다(Task 7) |
 | S3 쓰기: 6초를 넘는다 | **멈춤 조건.** 답하지 않는 호스트를 2초 만에 놓아도 E3의 300개가 들지 않는다. Task 7을 시작하기 전에 결과와 선택지를 요청자에게 알린다 |
 | S3 세기: 50,000개의 `lstat`이 2초를 넘는다 | 잰 값을 한계로 적고, E4의 50,000개에서는 알림을 보지 않고 `lost` 0만 본다 |
@@ -419,6 +419,7 @@ export function asksWorkspaceToFinish(reason: EndSessionReason): boolean; // rep
   - `without the host the first saved file starts within 1 s`: `flushWorkspace`는 0번, 키는 4초까지.
   - `a flush, a dispose, a count, a vault pass or a draft write that never returns`: 다섯 경우 모두 12초까지 키가 지워지고 `done`으로 센 만큼 답한다.
   - `newest first until 12 s`: 못 쓴 100개, 쓰기 하나 100 ms, 동시 1 → 최근 것부터 들어가고 나머지는 `lost`.
+  - `a newer file found later goes before the older ones that still wait`: 첫 조각에서 옛 파일 50개, 다음 조각에서 새 파일 하나 → 새 파일이 바로 다음 쓰기다. 임시본 합계 한도가 모자랄 때도 같다.
   - `a count that does not finish leaves lost absent`: 찾은 것은 그동안에도 쓴다. `kept`는 센 수다. `a vault pass that does not finish leaves lost absent`, `missed adds to lost`.
   - `a file found in two partial counts is sealed once`, `deleted files are lost`
 - [ ] **Step 2: 실패하는 시험, `session.test.ts`**(진짜 엔진):
@@ -434,13 +435,13 @@ export function asksWorkspaceToFinish(reason: EndSessionReason): boolean; // rep
 - [ ] **Step 3: 실패하는 시험, 나머지.** `host-repo-writer.test.ts`: `abort while entries are being written: no host call follows`. `abort during the wait for a write to show answers no-session` → `… answers unconfirmed`. `end-rules.test.ts`: 상한의 합계 30,000, `asksWorkspaceToFinish`는 `container_gone`만 거짓.
 - [ ] **Step 4: 실패를 본다.** `pnpm --filter @sbuild/ext-protocol --filter sbuild-workspace --filter sbuild-ui test` → FAIL.
 - [ ] **Step 5: 구현, 작업 공간 쪽.**
-  - `endStep`의 기다림은 모두 남은 시각과 겨루게 하고, `disposeKeys()`는 `finally`에서 부른다. `dispose()` 뒤에 보관소(`sealIgnored`)와 못 쓴 파일을 나란히 한다. 파일은 1초씩 끊어 세고(`unwritten`), 이미 넘긴 `plainRel`을 기억해 새로 찾은 것만 최근 것부터 쓴다.
+  - `endStep`의 기다림은 모두 남은 시각과 겨루게 하고, `disposeKeys()`는 `finally`에서 부른다. `dispose()` 뒤에 보관소(`sealIgnored`)와 못 쓴 파일을 나란히 한다. 파일은 1초씩 끊어 세고(`unwritten`), 이미 넘긴 `plainRel`을 기억해 새로 찾은 것만 한 대기열에 더한다. 다음에 쓸 것은 조각과 상관없이 대기열에서 가장 최근 것이다.
   - `HeldDrafts`는 되살렸지만 아직 지우지 못한 레코드를 경로로 찾는다(지금 `startSession` 안에만 있는 `kept`를 컨트롤러로 옮긴다). 내용이 같으면 새로 쓰지 않고 남긴 것으로 센다.
   - `startSession`은 작업 공간이 비어 있지 않으면 `initialLoad()` 앞에서 `adoptBases(await drafts.savedBases())`를 부른다.
   - 지금 `draftInputs`가 말없이 버리는 편집기(100개를 넘는 제목 없는 편집기, 받지 않는 경로)는 `failed`로 센다.
   - `HostRepoWriter.stage()`는 끊긴 뒤 다음 항목에서 멈추고 호스트를 부르지 않는다. 호스트의 답을 받은 뒤 끊기면 그 답을 돌려주고, `ok`는 `unconfirmed`로 한다.
 - [ ] **Step 6: 구현, UI 쪽.** `end-session.ts`의 두 단계를 하나로 합친다. 로그: `end: WS.stop done editors=<saved>/<failed> files=<kept>/<lost|?>`, 답이 없으면 지금처럼 `timed out`.
-- [ ] **Step 7: 문서.** 한계에 적을 것: 1초에 드는 수(S3), 지운 파일은 다음 세션에 다시 보임, 시작이 끝나기 전에 끝내면 앞의 시작을 기다림, 잠금은 컨테이너의 감시와 같은 290초에서 겨루므로(5초 안) 다 쓰지 못할 수 있음, 창을 닫으면 4초까지만 씀, 메모리 매핑 쓰기.
+- [ ] **Step 7: 문서.** 한계에 적을 것: 1초에 드는 수(S3), 지운 파일은 다음 세션에 다시 보임, 시작이 끝나기 전에 끝내면 앞의 시작을 기다림, 잠금은 컨테이너의 감시와 같은 290초에서 겨루므로(5초 안) 다 쓰지 못할 수 있음, 창을 닫으면 4초까지만 씀, 세는 데 1초를 넘는 큰 작업 공간에서는 먼저 찾은 옛 파일 몇 개가 새 파일보다 먼저 들 수 있음, 메모리 매핑 쓰기.
 - [ ] **Step 8: 통과를 본다.** 같은 명령, `pnpm typecheck`, `node scripts/test-linux.mjs` → PASS. 커밋: `feat(ext-workspace): 세션 끝 Task 7 끝낼 때 못 쓴 저장 파일을 임시본으로 남긴다`.
 
 ---
@@ -494,6 +495,7 @@ export function leftoverNotice(p: { syncStarted: boolean; how: 'removed' | 'gone
 - Produces:
 ```ts
 export const END_SIGNAL_CHECK_MS = 1_000;
+export const END_SIGNAL_LATE_MAX_MS = 3_000; // S1's limit between two checks
 export function isEndSignalName(value: unknown): value is string; // /^end-[0-9a-f]{32}$/
 interface StartMeta { /* as today */ endSignal: string }
 export function newEndSignalName(): string; // memory only; a new one for every WS.start
@@ -510,12 +512,14 @@ export function raiseEndSignal(p: { outboxPath: string; name: string; log(line: 
   - `a file, a folder and a dangling link at the name each start the end step`, `another name starts nothing`
   - `a signal of an earlier session starts nothing`: 이름이 다르다.
   - `signal and WS.stop in either order and in the same tick run one step`: 둘 다 같은 답을 받고, 늦게 온 쪽은 끝날 때까지 기다린다.
+  - `a late check leaves the step less time`: 아무것도 없던 마지막 확인을 시작한 지 2.5초 → `elapsedMs` 2,500이고 UI의 13초 안에 답한다. 40초 → 3,000(S1이 참이면 생기지 않는다. 남은 시간을 모두 버리지 않으려는 상한이다).
+  - S2가 거짓일 때만: `untitled texts that come after the signal are sealed until 12 s`: 할 일이 없는 단계에 4초 뒤 온 글은 봉인되고, 13초 뒤 온 글은 `untitled`에 들지 않는다.
   - `after a signal without WS.stop the next ping says stopped`
   - `a check never overlaps itself, and the timer is gone after the step`
   - `a check in flight from an ended session does nothing to the next one`
   - `the name appears in no issue, log or result`
 - [ ] **Step 3: 실패를 본다.** `pnpm --filter @sbuild/ext-protocol --filter sbuild-workspace --filter sbuild-ui test` → FAIL.
-- [ ] **Step 4: 구현.** `endSession`은 이 창이 `WS.start`에 이름을 보냈고 `asksWorkspaceToFinish(reason)`일 때 `WS.stop`과 나란히 신호를 둔다. 컨테이너는 시작이 끝난 뒤부터 확인하고, `lstat`이 `ENOENT`·`ENOTDIR`이 아닌 오류면 없는 것으로 보고 다음에 다시 본다. 신호로 시작한 단계는 `elapsedMs: END_SIGNAL_CHECK_MS`로 부른다(UI의 13초는 확인이 늦은 만큼 먼저 시작했다).
+- [ ] **Step 4: 구현.** `endSession`은 이 창이 `WS.start`에 이름을 보냈고 `asksWorkspaceToFinish(reason)`일 때 `WS.stop`과 나란히 신호를 둔다. 컨테이너는 시작이 끝난 뒤부터 확인하고, `lstat`이 `ENOENT`·`ENOTDIR`이 아닌 오류면 없는 것으로 보고 다음에 다시 본다. 신호로 시작한 단계의 `elapsedMs`는 아무것도 없던 마지막 확인을 시작한 때부터 지난 시간이고 `END_SIGNAL_LATE_MAX_MS`를 넘지 않는다. 신호는 그 확인보다 뒤에 놓였으므로, 상한 안에서는 실제로 늦은 것보다 작지 않다(UI의 13초는 확인이 늦은 만큼 먼저 시작했다).
 - [ ] **Step 5: 문서.** M7 설계 5.6에 보낼 곳의 신호와 폴더로 둔 까닭. `plaintext-locations.md`에 신호 폴더는 비어 있고 이름은 무작위라는 것.
 - [ ] **Step 6: 통과를 본다.** 같은 명령, `node scripts/test-linux.mjs` → PASS. 커밋: `feat(ext-ui): 세션 끝 Task 9 끝내기를 보낼 곳의 신호로도 알린다`.
 
@@ -623,7 +627,7 @@ export function statusCommand(s: UiState): string; // status.ts
 |---|---|---|
 | E1 | 파일 3,000개 클론, `writeFile` 직후 `stopEditing`, 다시 시작. 옛 판과 새 판 3회씩 | 새 판은 3회 모두 그 내용의 해시가 다음 시작에 있고, 임시본에서 온 것이 아니다: 끝 로그가 `write-out: done … left=0`과 `files=0/0`, 다음 `WS.start done`이 `drafts=0/0/0/0`. 옛 판의 결과는 적기만 한다 |
 | E2 | 파일 1,000개를 바꾸고 `stopEditing`. 답 없이, `지금 끝내기`, `편집 계속`(`expectKept`) 한 번씩. 3초 안에 다 써서 알림이 뜨지 않으면 5,000개로 늘린다 | 답 없이: `left`가 줄어 0이 되고 끝나며 E1의 세 줄이 같다. `지금 끝내기`: 다음 시작에 새 내용으로 있는 수와 `files=`의 `lost`를 더하면 바꾼 수이고, `lost`가 `?`가 아니고, 사본 0, 안내의 값(`endNoticeFlags`)이 그 줄과 맞는다. `편집 계속`: 세션이 이어지고 끝에 모두 클론에 있다. 알림은 `endWriting` 하나다 |
-| E3 | 최소화 5분 뒤 300개를 바꾸고, 그 가운데 30개는 끝날 때까지 10초마다 새 내용으로 다시 쓴다. `onprem.mjs admin disable`. 끝나면 창을 되돌리고 계정을 살려 다시 시작 | 끝내기를 시작한 로그 줄부터 30초 안에 컨테이너가 없다. 다음 시작에 300개가 모두 마지막 내용이고 사본 0. 안내는 `unconfirmed` |
+| E3 | 최소화 5분 뒤 300개를 바꾸고, 그 가운데 30개는 끝날 때까지 10초마다 새 내용으로 다시 쓴다. `onprem.mjs admin disable`. 끝나면 창을 되돌리고 계정을 살려 다시 시작 | 끝내기를 시작한 로그 줄부터 30초 안에 컨테이너가 없다. 다음 시작에 270개는 마지막 내용이다. 다시 쓰던 30개는 글에 쓴 시각을 넣어 두고, 되살아난 글의 시각에 10초를 더하면 끝내기를 시작한 때보다 뒤다(끝 단계가 이미 봉인한 뒤의 쓰기는 들지 않아도 맞다). 사본 0. 안내는 `unconfirmed` |
 | E4 | 바꾼 것이 없는 끝내기 10번씩, 옛 판과 새 판. 새 판은 파일 50,000개 클론에서도 3번 | `write-out`의 `ms`와 `cleanup`의 합의 중앙값이 옛 판의 `cleanup`보다 0.5초 넘게 늘지 않는다. 알림 0. 50,000개: 3번 모두 `files=0/0`, 알림 0, 시간은 적기만 한다 |
 
 - [ ] **Step 2: 통과하지 못한 것을 고친다.** 고침마다 `master`에서 딴 `fix(…)` PR 하나다(실패하는 시험, 비어 있는 다음 판 번호). 병합한 뒤 VSIX를 새로 만들어 그 측정과 E4를 다시 잰다. 보고서 PR에는 문서만 든다. E3이 S1과 다른 까닭으로 틀리면 요청자에게 알린다.
