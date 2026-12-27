@@ -5,13 +5,14 @@ import { type ServerClient, type SessionMonitor, type SessionStatus } from '@sbu
 import { isCommandArg, isEnvKey, isEnvValue, isMountPath, LIMITS } from '@sbuild/targets';
 import { UsageError, type CredentialSource } from './args.js';
 import { assertBinds, failure, loginForJob, redeemKeys, reportFailure } from './build-command.js';
+import { bundleInfo, bundleLine } from './bundle-info.js';
 import { sweep } from './cleanup.js';
 import { readCredentialFile, readCredentialStdin } from './credential.js';
-import { appMountPaths, appRunArgs, DEFAULT_PORT_BIND, helperRunArgs, type GuardMount } from './docker-args.js';
+import { appEnv, appMountPaths, appRunArgs, DEFAULT_PORT_BIND, helperRunArgs, type GuardMount } from './docker-args.js';
 import { encodeFrame, isBundleName, isRunManifest, type RunManifest } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { AppNotStarted, EXIT, Job, type CommandDeps } from './job.js';
-import { appExited, credentialEnded, sessionEnded } from './messages.js';
+import { appExited, credentialEnded, keyVersionRotated, sessionEnded } from './messages.js';
 import { findClone } from './repo.js';
 import { CredentialAccess, expiryWarner, LoginAccess, type RunAccess } from './run-access.js';
 import { credentialAppExit, credentialFailure } from './run-exit.js';
@@ -28,7 +29,10 @@ export interface RunParams {
   cwd: string;
   server?: string;
   publish: { host: number; container: number; bind: string }[];
+  /** The values of -e. They win over `fileEnv`, which wins over the bundle's. */
   env: Record<string, string>;
+  /** The values of --env-file. */
+  fileEnv: Record<string, string>;
   networks: string[];
   dataVolumes: { source: string; target: string }[];
   args: string[];
@@ -108,7 +112,7 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
     if (new Set(p.dataVolumes.map((v) => v.target)).size !== p.dataVolumes.length) throw new UsageError('같은 경로에 데이터 볼륨을 둘 붙일 수 없습니다');
     if (p.dataVolumes.length > LIMITS.mounts) throw new UsageError(`데이터 볼륨은 ${LIMITS.mounts}개까지입니다`);
     if (p.publish.length > LIMITS.ports) throw new UsageError(`포트는 ${LIMITS.ports}개까지입니다`);
-    const env = Object.entries(p.env);
+    const env = Object.entries({ ...p.fileEnv, ...p.env });
     if (env.length > LIMITS.env || !env.every(([k, v]) => isEnvKey(k) && isEnvValue(v))) throw new UsageError(`환경 변수는 ${LIMITS.env}개까지이고 SBUILD_로 시작할 수 없습니다`);
     if (p.args.length > LIMITS.commandArgs - 1 || !p.args.every(isCommandArg)) throw new UsageError('-- 뒤의 인자는 빈 문자열이나 NUL을 담을 수 없습니다');
     const bundlePath = resolve(p.cwd, p.bundlePath);
@@ -197,10 +201,15 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAcce
     if (!isRunManifest(ready.run)) throw new UsageError('봉인 파일의 실행 설정이 올바르지 않습니다');
     const run: RunManifest = ready.run;
     deps.stderr.write(`봉인 파일을 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트\n`);
+    const about = bundleInfo(ready.bundle);
+    deps.stderr.write(`${bundleLine(about)}\n`);
+    // A notice only: what was sealed before a rotation keeps starting (M14 design 5.3).
+    if (artifactKeys.some((k) => k.version === about.keyVersion && k.status === 'readonly')) deps.stderr.write(`${keyVersionRotated()}\n`);
     const mounted = appMountPaths({ writable: run.writable, dataVolumes: p.dataVolumes });
     const imageId = await ensureEnvImage(deps.docker, ctx.projectId, run.dockerfile, mounted, p.rebuildEnv, deps.stderr, job.signal);
 
     await assertBinds([], ctx.guard);
+    const { env, envFile } = appEnv({ bundle: run.env, files: p.fileEnv, flags: p.env }, deps.platform ?? process.platform);
     const app = job.spawn(
       'app',
       appRunArgs({
@@ -209,7 +218,8 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAcce
         volume,
         // -p replaces the bundle's ports; the bundle's are published on 127.0.0.1 only.
         ports: p.publish.length > 0 ? p.publish : run.ports.map((port) => ({ host: port, container: port, bind: DEFAULT_PORT_BIND })),
-        env: { ...run.env, ...p.env },
+        env,
+        envFile: envFile !== undefined,
         writable: run.writable,
         networks: p.networks,
         dataVolumes: p.dataVolumes,
@@ -218,6 +228,7 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAcce
         command: p.args.length > 0 ? [run.command[0]!, ...p.args] : run.command,
         seccompProfile: ctx.seccompProfile,
       }),
+      envFile,
     );
     // The volume must always have a container: the helper lets go only once the app holds it (5.7).
     const state = await waitRunning(deps, job, app.name, () => app.done);

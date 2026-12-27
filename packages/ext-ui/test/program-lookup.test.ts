@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -29,14 +29,17 @@ async function tempDir(): Promise<string> {
   return dir;
 }
 
-async function newClone(): Promise<string> {
-  const clone = await tempDir();
+async function newClone(at?: string): Promise<string> {
+  const clone = at ?? (await tempDir());
   await run('git', ['init', '-q', clone]);
   await run('git', ['-C', clone, 'config', '--local', 'sbuild.projectId', PROJECT]);
   return clone;
 }
 
-/** The real modules, with the real process.cwd() and process.env of the child. `argv[2]` is the empty hooks folder. */
+/**
+ * The real modules, with the real process.cwd() and process.env of the child. `argv[2]` is the empty hooks folder;
+ * with `argv[3]` only the calls that know the clone are made (the docker calls do not, docs/extension.md).
+ */
 const PROBE = `
 import { scanCommand } from './src/dev-scan.js';
 import { docker, dockerQuiet } from './src/docker.js';
@@ -48,17 +51,25 @@ async function main() {
   const config = await readSbuildConfig(clone).then((c) => c.projectId, () => 'failed');
   await commitsBehindUpstream(clone, { cwd: hooks });
   const opened = await openGitContext(clone, hooks);
-  await docker(['help']);
-  await dockerQuiet(['help'], { timeoutMs: 20_000 });
-  await scanCommand(['git', 'help'], [], { timeoutMs: 20_000 });
-  await scanCommand(['docker', 'help'], [], { timeoutMs: 20_000 });
+  if (process.argv[3] === undefined) {
+    await docker(['help']);
+    await dockerQuiet(['help'], { timeoutMs: 20_000 });
+    await scanCommand(['git', 'help'], [], { timeoutMs: 20_000 });
+    await scanCommand(['docker', 'help'], [], { timeoutMs: 20_000 });
+  }
   process.stdout.write(JSON.stringify([config, 'unavailable' in opened ? opened.unavailable : 'opened']));
 }
 void main();
 `;
 
-async function expectNothingPlantedRuns(path: string): Promise<void> {
+/** `inner`: the calls work in a clone inside the one with the programs, as a submodule is. */
+async function expectNothingPlantedRuns(
+  pathFor: (clone: string) => string | Promise<string>,
+  calls: 'all' | 'clone' = 'all',
+  inner = false,
+): Promise<void> {
   const planted = await plantPrograms(await newClone(), await tempDir());
+  const path = await pathFor(planted.dir);
   const hooks = join(await tempDir(), 'hooks');
   await mkdir(hooks);
   const probe = join(await tempDir(), 'probe.cjs');
@@ -75,7 +86,8 @@ async function expectNothingPlantedRuns(path: string): Promise<void> {
   });
   expect(await startedByBareName(planted, path)).toEqual([...PLANTED_NAMES]);
 
-  const { out, started } = await runInPlanted(planted, path, [probe, hooks]);
+  const dir = inner ? await newClone(join(planted.dir, 'inner')) : planted.dir;
+  const { out, started } = await runInPlanted({ ...planted, dir }, path, [probe, hooks, ...(calls === 'clone' ? [calls] : [])]);
 
   expect(started).toEqual([]);
   expect(JSON.parse(out)).toEqual([PROJECT, 'opened']);
@@ -84,11 +96,38 @@ async function expectNothingPlantedRuns(path: string): Promise<void> {
 // Windows looks a bare name up in the working directory before PATH.
 test.runIf(process.platform === 'win32')(
   'on Windows git and docker are not taken from the working directory',
-  () => expectNothingPlantedRuns(process.env.PATH ?? ''),
+  () => expectNothingPlantedRuns(() => process.env.PATH ?? ''),
   TEST_MS,
 );
 
-test('git and docker are not taken from a "." entry in PATH', () => expectNothingPlantedRuns(`.${delimiter}${process.env.PATH ?? ''}`), TEST_MS);
+test(
+  'git and docker are not taken from a "." entry in PATH',
+  () => expectNothingPlantedRuns(() => `.${delimiter}${process.env.PATH ?? ''}`),
+  TEST_MS,
+);
+
+test(
+  "git is not taken from the clone's own path in PATH",
+  () => expectNothingPlantedRuns((clone) => `${clone}${delimiter}${process.env.PATH ?? ''}`, 'clone'),
+  TEST_MS,
+);
+
+test(
+  'git is not taken from a folder link to the clone in PATH',
+  () =>
+    expectNothingPlantedRuns(async (clone) => {
+      const link = join(await tempDir(), 'link');
+      await symlink(clone, link, process.platform === 'win32' ? 'junction' : 'dir');
+      return `${link}${delimiter}${process.env.PATH ?? ''}`;
+    }, 'clone'),
+  TEST_MS,
+);
+
+test(
+  'git is not taken from a clone around the clone',
+  () => expectNothingPlantedRuns((clone) => `${clone}${delimiter}${process.env.PATH ?? ''}`, 'clone', true),
+  TEST_MS,
+);
 
 test('without git on PATH the calls fail as they do when git cannot start', async () => {
   const clone = await newClone();

@@ -24,7 +24,7 @@ async function threeCommands(): Promise<{ keys: Keys; commands: [string, (deps: 
     commands: [
       ['build', (deps) => buildCommand({ ...common, outDir }, deps)],
       ['test', (deps) => testCommand({ ...common, outDir }, deps)],
-      ['run', (deps) => runCommand({ ...common, bundlePath, publish: [], env: {}, networks: [], dataVolumes: [], args: [] }, deps)],
+      ['run', (deps) => runCommand({ ...common, bundlePath, publish: [], env: {}, fileEnv: {}, networks: [], dataVolumes: [], args: [] }, deps)],
     ],
   };
 }

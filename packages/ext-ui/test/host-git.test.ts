@@ -19,7 +19,7 @@ import {
   withoutGitPointers,
 } from '../src/host-git.js';
 
-// These tests run the real git of the machine (CI: ubuntu-latest). Every test starts many git processes.
+// These tests run the real git of the machine (CI: ubuntu-latest and windows-latest). Every test starts many git processes.
 const GIT_TIMEOUT_MS = 120_000;
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const DEK = Buffer.alloc(32, 7);

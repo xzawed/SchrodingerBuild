@@ -1,11 +1,16 @@
 #!/usr/bin/env node
-// Fails a pull request when workspace-extension bundle inputs changed without a version bump.
-// The UI reinstalls sbuild-workspace only when the version string differs.
+// Fails a pull request when a change would not reach users because a version stayed the same:
+// - workspace-extension bundle inputs without a higher sbuild-workspace version: the UI reinstalls sbuild-workspace
+//   only when the version string differs.
+// - dev image files without a higher sbuild-ui version: the images' tags carry that version, and a tag that exists is
+//   not built again.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { wsBumpVerdict } from './lib/ws-bump.mjs';
+import { WORKSPACE_MANIFEST, imageBumpVerdict, wsBumpVerdict } from './lib/ws-bump.mjs';
+
+const UI_MANIFEST = 'packages/ext-ui/package.json';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const baseRef = process.argv[2];
@@ -26,13 +31,31 @@ const mergeBase = git(['merge-base', baseRef, 'HEAD']).trim();
 const changed = git(['diff', '--name-only', '--no-renames', mergeBase])
   .split(/\r?\n/)
   .filter((line) => line !== '');
-const baseVersion = JSON.parse(git(['show', `${mergeBase}:packages/ext-workspace/package.json`])).version;
-const headVersion = JSON.parse(readFileSync(join(root, 'packages/ext-workspace/package.json'), 'utf8')).version;
-const verdict = wsBumpVerdict(changed, baseVersion, headVersion);
 
-if (!verdict.ok) {
-  console.error(`check-ws-bump: ${verdict.reason}`);
-  for (const input of verdict.inputs) console.error(input);
-  process.exit(1);
+/**
+ * @param {string} path
+ * @returns {{ base: Record<string, any>, head: Record<string, any> }}
+ */
+function manifests(path) {
+  return {
+    base: JSON.parse(git(['show', `${mergeBase}:${path}`])),
+    head: JSON.parse(readFileSync(join(root, path), 'utf8')),
+  };
 }
-console.log(`check-ws-bump: ok (${verdict.inputs.length} bundle inputs changed, ${baseVersion} -> ${headVersion})`);
+
+const ws = manifests(WORKSPACE_MANIFEST);
+const ui = manifests(UI_MANIFEST);
+const checks = [
+  { what: 'bundle inputs', ...ws, verdict: wsBumpVerdict(changed, ws.base, ws.head) },
+  { what: 'dev image files', ...ui, verdict: imageBumpVerdict(changed, ui.base.version, ui.head.version) },
+];
+
+for (const { what, base, head, verdict } of checks) {
+  if (verdict.ok) {
+    console.log(`check-ws-bump: ok (${verdict.inputs.length} ${what} changed, ${head.name} ${base.version} -> ${head.version})`);
+  } else {
+    console.error(`check-ws-bump: ${verdict.reason}`);
+    for (const input of verdict.inputs) console.error(input);
+    process.exitCode = 1;
+  }
+}

@@ -1,10 +1,10 @@
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { DockerPort, DockerProcess } from '../src/docker.js';
 import { runHelper } from '../src/helper/main.js';
 import { HELPER_PATHS } from '../src/helper/paths.js';
+import { makeTempDir } from './helper-fixtures.js';
 
 /** Splits a --mount value the way docker does: a CSV record of key=value fields. */
 export function parseMount(spec: string): Record<string, string> {
@@ -62,8 +62,8 @@ export interface ContainerContext {
 }
 
 /**
- * A docker that keeps volumes in temporary folders. The helper container runs the real runHelper in
- * this process; build and app containers do what the test says.
+ * A docker that keeps volumes in temporary folders; `useTempDirs` deletes those a test leaves. The helper
+ * container runs the real runHelper in this process; build and app containers do what the test says.
  */
 export class FakeDocker implements DockerPort {
   readonly calls: string[] = [];
@@ -81,6 +81,13 @@ export class FakeDocker implements DockerPort {
   readonly containers = new Map<string, ContainerContext>();
   /** The `docker run` arguments of every spawned container, helpers included, by kind. */
   readonly spawnArgs = new Map<string, string[]>();
+  /** The env file each container's docker client was given, by kind. */
+  readonly envFiles = new Map<string, string>();
+  /**
+   * All that docker was given, by where, for findSecrets (secret-search.ts): `arguments`, `input`, `env file`
+   * and `<kind> stdin`. A copy made at once: the CLI zeroes the key frame after it wrote it. Bytes as latin1.
+   */
+  readonly given: Record<string, string> = {};
   readonly #running = new Map<string, () => void>();
   onBuild: (ctx: ContainerContext) => Promise<number> = async () => 0;
   onApp: (ctx: ContainerContext) => Promise<number> = async (ctx) => {
@@ -105,11 +112,19 @@ export class FakeDocker implements DockerPort {
   volumeCreateGate: Promise<void> = Promise.resolve();
   /** `volume create` fails as docker does when it refuses. */
   volumeCreateFails = false;
+  /** `volume rm` fails as docker does while a container still uses the volume. */
+  volumeRmFails = false;
   #inspects = 0;
   #n = 0;
 
+  #give(where: string, text: string | Buffer): void {
+    this.given[where] = (this.given[where] ?? '') + (typeof text === 'string' ? text : text.toString('latin1'));
+  }
+
   async run(args: string[], input?: string | Buffer, _screen?: NodeJS.WritableStream, signal?: AbortSignal): Promise<{ code: number; stdout: string; stderr: string }> {
     signal?.throwIfAborted();
+    this.#give('arguments', `${args.join('\0')}\0`);
+    if (input !== undefined) this.#give('input', input);
     const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
     const short = (name: string) => name.replace(/-[0-9a-f]{12}$/, '');
     if (args[0] === 'volume' && args[1] === 'create') {
@@ -117,14 +132,17 @@ export class FakeDocker implements DockerPort {
       this.calls.push(`volume create ${short(name)}`);
       await this.volumeCreateGate;
       if (this.volumeCreateFails) return { code: 1, stdout: '', stderr: 'Error response from daemon: refused' };
-      this.volumes.set(name, await mkdtemp(join(tmpdir(), 'sbuild-vol-')));
+      this.volumes.set(name, await makeTempDir('sbuild-vol-'));
       return ok(`${name}\n`);
     }
     if (args[0] === 'volume' && args[1] === 'rm') {
       const name = args.at(-1)!;
       this.calls.push(`volume rm ${short(name)}`);
+      if (this.volumeRmFails) return { code: 1, stdout: '', stderr: 'Error response from daemon: volume is in use' };
       this.removedVolumes.push(name);
+      const folder = this.volumes.get(name);
       this.volumes.delete(name);
+      if (folder !== undefined) await rm(folder, { recursive: true, force: true, maxRetries: 3 });
       return ok();
     }
     if (args[0] === 'volume' && args[1] === 'ls') {
@@ -180,12 +198,18 @@ export class FakeDocker implements DockerPort {
     throw new Error(`fake docker: unexpected run ${args.join(' ')}`);
   }
 
-  spawn(args: string[]): DockerProcess {
+  spawn(args: string[], envFile?: string): DockerProcess {
     const name = valueOf(args, '--name')!;
     const kind = name.replace(/-[0-9a-f]{12}$/, '').replace(/^sbuild-/, '');
     this.calls.push(`spawn ${kind}`);
     this.spawnArgs.set(kind, [...args]);
+    this.#give('arguments', `${args.join('\0')}\0`);
+    if (envFile !== undefined) {
+      this.envFiles.set(kind, envFile);
+      this.#give('env file', envFile);
+    }
     const stdin = new PassThrough();
+    stdin.on('data', (chunk: Buffer) => this.#give(`${kind} stdin`, chunk));
     const stdout = new PassThrough();
     // Recorded when the CLI calls end(), not when 'end' is emitted on a later tick.
     const end = stdin.end.bind(stdin);

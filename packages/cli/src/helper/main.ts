@@ -85,7 +85,8 @@ async function untilCleanedUp<T>(promise: Promise<T>, signal: AbortSignal, grace
  * The helper's whole life: read the key frame, decrypt or unseal, report one-line JSON events, and
  * exit. `abort`, the end of stdin, and a missed ping deadline stop it in every phase, because a
  * helper left running would hold the tmpfs volume and keep the plaintext alive (design 5.5).
- * Returns the exit code. Events carry counts, codes and the bundle name, never a path or a message.
+ * Returns the exit code. Events carry counts, codes and the bundle name, never a path or a message; the
+ * `ready` of an unseal also the run section and what the bundle says about its making.
  * In test mode the helper exits right after `exported`, so an `abort` after it removes nothing.
  */
 export async function runHelper(io: HelperIO): Promise<number> {
@@ -336,7 +337,10 @@ async function unseal(
   });
   const result = await untilCleanedUp(unsealing, signal, CLEANUP_GRACE_MS);
   for (const k of f.artifactKeys) zeroize(k.key);
-  emit({ event: 'ready', files: result.files, bytes: result.bytes, run: result.manifest.run });
+  const { createdAt, source, run } = result.manifest;
+  // For the screen only (design 5.5). Not the target's name.
+  const bundle = { createdAt, commit: source.commit, dirty: source.dirty, keyVersion: result.keyVersion };
+  emit({ event: 'ready', files: result.files, bytes: result.bytes, run, bundle });
   markReady();
   // The helper holds the app volume until the app container has mounted it: the content of a tmpfs
   // volume is gone once no container mounts it (spike S1).

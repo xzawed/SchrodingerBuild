@@ -52,6 +52,10 @@ class FakeServer {
   down = false;
   loseNextRefreshReply = false;
   logoutFails = false;
+  /** The server stops taking an access token this long before the time it told. */
+  accessEndsEarlyMs = 0;
+  /** Holds the reply of a refresh until the promise settles. */
+  refreshGate: Promise<void> = Promise.resolve();
   #n = 0;
   #access = new Map<string, number>();
   #current = '';
@@ -77,6 +81,7 @@ class FakeServer {
       if (token !== this.#current) return reply(401, { error: 'INVALID_TOKEN' });
       this.#used.add(token);
       const tokens = this.#issue();
+      await this.refreshGate;
       if (this.loseNextRefreshReply) {
         // The server rotated the token; only the reply is lost.
         this.loseNextRefreshReply = false;
@@ -100,7 +105,7 @@ class FakeServer {
   #issue() {
     const n = ++this.#n;
     const accessExpiresAt = this.clock.t + 15 * MINUTE;
-    this.#access.set(`a${n}`, accessExpiresAt);
+    this.#access.set(`a${n}`, accessExpiresAt - this.accessEndsEarlyMs);
     this.#current = `r${n}`;
     return {
       accessToken: `a${n}`,
@@ -157,6 +162,36 @@ describe('CliSession', () => {
     expect(session.accessToken).toBe('a2');
     expect(server.calls.slice(-2)).toEqual(['POST /auth/refresh', 'GET /me']);
     expect(ends).toEqual([]);
+  });
+
+  test('an access token the server refuses before its time is refreshed once, and the session goes on', async () => {
+    const { clock, server, session, ends } = await setup((s) => (s.accessEndsEarlyMs = 14 * MINUTE));
+
+    await clock.advance(MINUTE);
+
+    expect(server.calls.slice(-3)).toEqual(['GET /me', 'POST /auth/refresh', 'GET /me']);
+    expect(server.refreshes).toBe(1);
+    expect(session.accessToken).toBe('a2');
+    expect(ends).toEqual([]);
+  });
+
+  test('a logout while a refresh runs wins: the new tokens are not kept and nothing more is asked', async () => {
+    const { clock, server, session } = await setup();
+    stopMonitor?.();
+    clock.t += 14 * MINUTE + 30_000;
+    let answer!: () => void;
+    server.refreshGate = new Promise((r) => (answer = r));
+    const check = session.check();
+    check.catch(() => undefined);
+    await settle();
+    expect(server.calls.at(-1)).toBe('POST /auth/refresh');
+
+    await session.logout();
+    answer();
+
+    await expect(check).rejects.toMatchObject({ code: 'INVALID_TOKEN' });
+    expect(() => session.accessToken).toThrow();
+    expect(server.calls).toEqual(['POST /auth/login', 'POST /auth/refresh', 'POST /auth/logout']);
   });
 
   test('ends as revoked when me returns INVALID_TOKEN and refresh fails', async () => {
@@ -285,6 +320,33 @@ describe('terminalPrompter', () => {
     expect(await answer).toBe('pä€');
     expect(input.setRawMode.mock.calls).toEqual([[true], [false]]);
     expect(shown).toBe('Password: \n');
+  });
+
+  test('Backspace takes back one character of a TTY secret, and Ctrl+C ends it with the terminal put back', async () => {
+    const ask = () => {
+      const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode: vi.fn() });
+      input.setRawMode.mockImplementation((mode: boolean) => {
+        input.isRaw = mode;
+        return input;
+      });
+      const output = new PassThrough();
+      let shown = '';
+      output.on('data', (d: Buffer) => (shown += d.toString()));
+      const prompter = terminalPrompter(input as unknown as NodeJS.ReadStream, output as unknown as NodeJS.WriteStream);
+      return { input, answer: prompter.secret('Password: '), shown: () => shown };
+    };
+    const typed = ask();
+    // DEL and BS, a character of four bytes, and one more Backspace than there are characters.
+    typed.input.write('x\u007f\u007fpw\u{1f511}\u007f1\b2\r');
+    expect(await typed.answer).toBe('pw2');
+    expect(typed.input.setRawMode.mock.calls).toEqual([[true], [false]]);
+
+    const cancelled = ask();
+    cancelled.input.write('pw\u0003more\r');
+    await expect(cancelled.answer).rejects.toBeInstanceOf(PromptCancelled);
+    expect(cancelled.input.setRawMode.mock.calls).toEqual([[true], [false]]);
+    expect(cancelled.input.isPaused()).toBe(true);
+    for (const t of [typed, cancelled]) expect(t.shown()).toBe('Password: \n');
   });
 
   test('a piped line that never ends is given up, not collected', async () => {

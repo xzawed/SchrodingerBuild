@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { join } from 'node:path';
 import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { parseTargets, selectTarget, targetFilePath, TargetSelectError } from '@sbuild/targets';
 import { UsageError } from './args.js';
@@ -11,8 +11,8 @@ import { encodeFrame } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { Cancelled, EXIT, Job, type CommandDeps } from './job.js';
 import { describeError, sessionEnded } from './messages.js';
+import { resolveOutDir, sweepPartialBundles } from './report-dir.js';
 import { cloneHead, findClone, readEncryptedFile } from './repo.js';
-import { sweepPartialBundles } from './report-dir.js';
 import { CliSession, monitorSession, PromptCancelled } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
 
@@ -59,11 +59,6 @@ export function bundleFileName(nowMs: number): string {
   return `${utcStamp(nowMs)}-${randomBytes(4).toString('hex')}.sbx`;
 }
 
-function isInside(path: string, root: string): boolean {
-  const rel = relative(root, path);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-}
-
 /** Docker Desktop binds a missing source as a new empty folder (S4), so each one is checked first. */
 export async function assertBinds(dirs: string[], guard: GuardMount): Promise<void> {
   for (const dir of dirs) await assertBindSource(dir, 'dir');
@@ -103,9 +98,7 @@ export async function buildCommand(p: { cwd: string; target?: string; outDir: st
   let ctx: BuildContext;
   try {
     const clone = await findClone(p.cwd);
-    const outDir = resolve(p.cwd, p.outDir === '' ? `${clone.root}-sbuild-out` : p.outDir);
-    // In the clone, the host watcher would see a file that is not ciphertext, and it could be committed.
-    if (isInside(outDir, clone.root)) throw new UsageError('출력 폴더는 클론 밖이어야 합니다');
+    const outDir = await resolveOutDir({ cwd: p.cwd, cloneRoot: clone.root, out: p.outDir });
     await mkdir(outDir, { recursive: true });
     const guard = await deps.guardMount();
     await assertBinds([clone.root, outDir], guard);
