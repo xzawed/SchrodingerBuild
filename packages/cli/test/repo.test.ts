@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { appendFile, mkdir, readFile, readdir, realpath, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, test } from 'vitest';
@@ -194,6 +194,26 @@ describe('cloneHead', () => {
     const { root } = await committedClone();
     await appendFile(join(root, '.git', 'config'), '[filter\nthis is not a config');
     expect(await cloneHead(root)).toEqual({ commit: '', dirty: true });
+  });
+
+  test('asks no remote for an object that a partial clone lacks', async () => {
+    const { root, head } = await committedClone();
+    const marks = await markers();
+    await git(root, 'config', '--local', 'extensions.partialClone', 'origin');
+    await git(root, 'config', '--local', 'remote.origin.url', 'ssh://git.example.test/repo');
+    await git(root, 'config', '--local', 'remote.origin.promisor', 'true');
+    await git(root, 'config', '--local', 'core.sshCommand', marks.command('ssh'));
+    // With every object the status needs, a partial clone is read like any other.
+    expect(await cloneHead(root)).toEqual({ commit: head, dirty: false });
+
+    const tree = await git(root, 'rev-parse', 'HEAD^{tree}');
+    await rm(join(root, '.git', 'objects', tree.slice(0, 2), tree.slice(2)));
+    await expect(cloneHead(root)).rejects.toMatchObject({ code: 'GIT_FAILED' });
+    expect(await marks.seen()).toEqual([]);
+
+    // Positive control: a plain status of the same clone asks the remote for the tree.
+    await expect(git(root, 'status', '--porcelain')).rejects.toThrow();
+    expect(await marks.seen()).toEqual(['marker-ssh']);
   });
 
   test('does not run git in a submodule', async () => {

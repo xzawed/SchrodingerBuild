@@ -27,9 +27,15 @@ export class RepoError extends Error {
   }
 }
 
-// GIT_DIR, GIT_WORK_TREE and the rest would point git at another repository than the one at `root`.
+/**
+ * For every git the CLI starts. GIT_DIR, GIT_WORK_TREE and the rest would point git at another repository than the one
+ * at `root`. GIT_NO_LAZY_FETCH: a git that needs an object a partial clone lacks fails instead of asking the remote,
+ * which would start the ssh command or the credential helper of the settings. git 2.44.1 and later know it; an older one
+ * may ignore it.
+ */
 function gitEnv(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_')));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_')));
+  return { ...env, GIT_NO_LAZY_FETCH: '1' };
 }
 
 /** `root` is the clone or a folder in it; git is never taken from that clone. */
@@ -95,7 +101,8 @@ async function filtersOff(root: string): Promise<string[] | undefined> {
 /**
  * The HEAD commit ('' before the first commit) and whether anything differs from it, untracked files included and
  * submodules left out. The status starts none of the programs the clone's git settings name for one: no fsmonitor, no
- * filter, and no git inside a submodule. A clone whose filters cannot be turned off counts as dirty without a status.
+ * filter, no git inside a submodule, and nothing that would fetch an object a partial clone lacks (`gitEnv`, which says
+ * from which git on; the status then fails). A clone whose filters cannot be turned off counts as dirty without a status.
  */
 export async function cloneHead(root: string): Promise<{ commit: string; dirty: boolean }> {
   let commit = '';
