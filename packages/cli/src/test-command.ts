@@ -82,7 +82,7 @@ export async function testCommand(
     job = new Job(deps, clone.projectId);
     const helperImage = await job.untilForced(deps.helperImage(job.signal));
     // As in a build: checked again before the sweep deletes in the folder and before the login.
-    const reportsDir = await recheckOutDir(made, clone.root);
+    const reportsDir = await job.until(recheckOutDir(made, clone.root));
     ctx = { root: clone.root, projectId: clone.projectId, reportsDir, guard, helperImage, seccompProfile: deps.seccompProfile(), client };
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
     // A .partial left by a second Ctrl+C or a killed CLI (design 5.3 step 2).
@@ -149,7 +149,7 @@ async function runTest(
 
     const volume = await job.createVolume('build', target.build.memoryBytes);
     // Login and the questions can take long: the folder is checked again right before it is bound.
-    const reportsDir = await recheckOutDir(ctx.reportsDir, ctx.root);
+    const reportsDir = await job.until(recheckOutDir(ctx.reportsDir, ctx.root));
     await assertBinds([ctx.root, reportsDir], ctx.guard);
     const helper = job.spawn(
       'helper',
