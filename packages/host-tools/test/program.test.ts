@@ -121,6 +121,10 @@ test('an avoided folder is known by its real path too, however PATH or the calle
   expect(find('C:\\Long name\\clone\\out', 'C:\\Long name\\clone')).toBe(good);
   // A folder around the home folder still stands for itself only.
   expect(find('C:\\Users\\u\\bin', 'C:\\H', 'C:\\Users\\u')).toBe('C:\\Users\\u\\bin\\git.exe');
+  // An entry that is in the clone as it is written is not looked into: it may be a link to a share that does not answer.
+  const l = lookup('win32', 'C:\\Long name\\clone\\out', ['C:\\Long name\\clone\\out\\git.exe'], { avoid: ['C:\\Long name\\clone'], realPath });
+  expect(l.find('git')).toBeUndefined();
+  expect(l.seen).toEqual([]);
   // No real path (it could not be read): the text decides.
   expect(find('C:\\Other', 'C:\\Long name\\clone')).toBe('C:\\Other\\git.exe');
 });

@@ -705,7 +705,7 @@ Git이 먼저 막는 경우도 있다. 호스트 작업 트리에 아직 커밋�
 
 - 호스트 git이 2.41.0 이상이어야 한다. 전역 `--attr-source`가 2.41부터 있다. git이 없거나, 낮거나, 클론 폴더가 작업 트리의 맨 위가 아니면(다른 저장소 안의 폴더) 이 기능만 꺼진다. 편집과 동기화는 계속된다.
 - 모든 호출에 막음을 건다: `-c core.fsmonitor=false -c core.hooksPath=<빈 폴더> --attr-source=<빈 트리> --literal-pathspecs`, 경로 인자 앞에는 `--`(`git add`는 경로를 표준 입력으로 받는다). 셸을 거치지 않는다.
-  - git은 `PATH`에서 찾아 절대 경로로 띄운다(`packages/host-tools/src/program.ts`). `PATH`의 빈 항목과 상대 경로 항목(`.` 등), 클론과 그 안의 폴더는 건너뛴다. 클론이 드라이브의 맨 위이거나 홈 폴더를 담고 있을 때의 예외와 비교 방식은 CLI와 같다(`docs/cli.md`).
+  - git은 `PATH`에서 찾아 절대 경로로 띄운다(`packages/host-tools/src/program.ts`). `PATH`의 빈 항목과 상대 경로 항목(`.` 등), 클론과 그 위쪽에서 `.git`이 있는 폴더(서브모듈이면 바깥 클론), 그 안의 폴더는 건너뛴다. 그 폴더가 드라이브의 맨 위이거나 홈 폴더를 담고 있을 때의 예외와 비교 방식은 CLI와 같다(`docs/cli.md`).
   - 빈 폴더는 확장 전역 저장소의 `git-empty-hooks`다. 비어 있지 않으면 이 기능을 켜지 않는다.
   - 빈 트리 ID는 그 저장소에서 `git hash-object -t tree --stdin`(빈 입력)으로 구한다. SHA-1과 SHA-256 저장소의 값이 다르다.
   - 상태는 `--no-optional-locks`로 읽어 `index.lock`을 잡지 않고, `--no-replace-objects`로 replace ref를 따르지 않는다(M11). `--ignore-submodules=all`로 하위 모듈 안에서 git을 돌리지 않는다. 호스트 상태는 `--no-renames`이고, 컨테이너 창이 내용으로 짝짓는다(위 "이름 바꿈").
