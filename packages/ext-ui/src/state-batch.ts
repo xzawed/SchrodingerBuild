@@ -36,3 +36,41 @@ export const STATE_ECHO_MS = 700;
 export function quietDelayMs(now: number, lastWriteAt: number, quietMs = STATE_ECHO_MS): number {
   return Math.max(0, lastWriteAt + quietMs - now);
 }
+
+/**
+ * One window's global state writes. A write that something waits for goes at once (`write`); a record that can wait goes
+ * after the echo of the window's last write (`writeLater`), so it is never the third write within an echo, which would
+ * store the state from before the second.
+ */
+export class WindowState {
+  private lastWriteAt = -Infinity;
+
+  constructor(
+    private readonly state: StateWriter,
+    private readonly clock: { now: () => number; sleep: (ms: number) => Promise<unknown> } = {
+      now: () => performance.now(),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    },
+  ) {}
+
+  /** One change (`updateTogether`). No entries is no write. */
+  async write(entries: ReadonlyArray<readonly [key: string, value: unknown]>): Promise<void> {
+    if (entries.length === 0) return;
+    this.lastWriteAt = this.clock.now();
+    try {
+      await updateTogether(this.state, entries);
+    } finally {
+      this.lastWriteAt = this.clock.now();
+    }
+  }
+
+  /** `write` once the last write is past its echo. Not at all when `dropped` says so by then. */
+  async writeLater(entries: ReadonlyArray<readonly [key: string, value: unknown]>, dropped: () => boolean = () => false): Promise<void> {
+    for (let wait = this.wait(); wait > 0; wait = this.wait()) await this.clock.sleep(wait);
+    if (!dropped()) await this.write(entries);
+  }
+
+  private wait(): number {
+    return quietDelayMs(this.clock.now(), this.lastWriteAt);
+  }
+}

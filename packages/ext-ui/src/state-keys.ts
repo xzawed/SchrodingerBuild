@@ -21,6 +21,15 @@ export const noticeShownKey = (id: RustDebugNotice) => `sbuild.noticeShown/${id}
 export const toolsNoticeKey = (lang: BuiltinDevImage, missing: readonly string[]) =>
   `sbuild.noticeShown/languageToolsMissing/${lang}/${missing.join(',')}`;
 
+/** Workspace trust offer (`workspace-trust.ts`): the editor start it was last shown in, or that it must not be shown again. */
+export const workspaceTrustAskedKey = 'sbuild.workspaceTrustAsked';
+/** `true` once the note that this clone need not be trusted was shown. */
+export const folderTrustedNoticeKey = (clonePath: string) => `sbuild.folderTrusted/${normalizeClonePath(clonePath)}`;
+/** The editor configuration of the clone's root the user confirmed: one SHA-256 hex digest, never a name. */
+export const editorConfigSeenKey = (clonePath: string) => `sbuild.editorConfigSeen/${normalizeClonePath(clonePath)}`;
+/** The editor start in which the user closed the notice about configuration that could not be read in full. */
+export const editorConfigUnreadKey = (clonePath: string) => `sbuild.editorConfigUnread/${normalizeClonePath(clonePath)}`;
+
 /** SecretStorage key of the edit session token. */
 export const editSessionSecretKey = (projectId: string, cloneId: string) => `sbuild.editSession/${projectId}/${cloneId}`;
 
@@ -35,6 +44,8 @@ export interface ActiveRecord {
   importPending?: true;
   /** M3-B design 5.12: foreign entries in the clone when editing started (SHA-256 hex only, never a name). */
   cloneBaseline?: string[] | 'unknown';
+  /** How many foreign entries the baseline took in that were new since the clone's last check: the container window says so. */
+  foreignAdopted?: number;
 }
 
 /** Above this many foreign entries the baseline is not kept: every foreign entry then counts as new. */
@@ -93,5 +104,6 @@ export function parseActiveRecord(value: unknown): ActiveRecord | undefined {
     server: v.server,
     ...(v.importPending === true ? { importPending: true as const } : {}),
     ...(v.cloneBaseline !== undefined ? { cloneBaseline: parseCloneBaseline(v.cloneBaseline) } : {}),
+    ...(Number.isSafeInteger(v.foreignAdopted) && (v.foreignAdopted as number) > 0 ? { foreignAdopted: v.foreignAdopted as number } : {}),
   };
 }
