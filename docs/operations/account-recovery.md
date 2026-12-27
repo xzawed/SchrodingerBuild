@@ -30,6 +30,47 @@
 - 비활성화하면 그 계정의 미사용 링크가 모두 무효가 되며, 다시 활성화해도 되살아나지 않는다.
 - 상태 확인: `GET /admin/users`(`state`: active·pending·locked·disabled), `GET /admin/projects`, `GET /admin/projects/:id/members`.
 - 세션만 끊을 때: `POST /admin/users/:id/sessions/revoke`. 비밀번호·OTP·링크는 그대로이고 편집 세션은 함께 폐기된다. 응답 `revoked`는 그때 아직 쓸 수 있던 리프레시 토큰 수다. 이미 발급된 액세스 토큰도 즉시 `401 INVALID_TOKEN`이 된다.
+- 세션 폐기, 초기화, 초대 재발급은 이미 내준 키를 거두지 못하고 배포 자격 증명도 그대로 둔다. 남이 로그인했거나 세션을 가져갔으면 아래 "로그인을 도둑맞았을 때"대로 한다.
+
+## 로그인을 도둑맞았을 때
+
+남이 그 사람의 비밀번호와 OTP로 로그인했거나, 로그인된 PC나 세션을 가져간 때다. 본인이 시도하지 않은 잠금 해제 메일만으로는 여기에 들지 않는다. 그 메일은 로그인이 거듭 실패해서 온 것이다(아래 "알고 감수한 위험"). 들어온 사람이 있었는지는 감사에서 `result`가 `ok`인 `login`의 시각과 `ip`로 본다.
+
+로그인한 사람은 그 계정이 멤버인 프로젝트의 데이터 키와 이름 키를 받아 갈 수 있다. 세션을 끊어도 받아 간 키는 그대로라서, 키를 바꾸지 않으면 그 뒤에 저장한 파일도 그 키로 열린다. 계정을 비활성화하면 그 계정의 프로젝트마다 데이터 키가 바뀌고, 그 계정이 만든 배포 자격 증명도 폐기된다.
+
+그 사람이 계속 일하는 경우의 순서다. 다른 관리자가 한다. 자기 자신은 비활성화할 수도 다시 초대할 수도 없다.
+
+1. `POST /admin/users/:id/invite`: 비밀번호와 OTP를 비우고 세션을 끊는다. 응답의 링크는 쓰지 않는다. 비활성화한 뒤에는 이것이 `409 USER_DISABLED`로 거부되므로 먼저 한다.
+2. 바로 `POST /admin/users/:id/disable`: 키가 바뀌고 배포 자격 증명이 폐기된다. 그 사람이 만든 자격 증명으로 도는 앱은 멈추므로 새 자격 증명으로 살린다([`offboarding.md`](offboarding.md) "배포 자격 증명을 만든 관리자").
+3. Git 호스팅의 비밀번호, 접근 토큰, SSH 키를 바꾼다. 가져간 키는 암호문이 있어야 쓸모가 있다. 메일함도 함께 넘어갔으면 메일함부터 되찾는다. 초대 확인 코드가 그리로 간다.
+4. `POST /admin/users/:id/enable` 다음에 `POST /admin/users/:id/invite`를 다시 부르고, 이번 응답의 링크를 본인에게 준다. 등록을 마칠 때까지 상태는 `pending`이고 옛 비밀번호와 OTP로는 로그인하지 못한다. 멤버십은 남아 있다.
+5. 바뀐 프로젝트를 재암호화한다([`offboarding.md`](offboarding.md) "남은 개발자의 재암호화").
+6. 관리자 계정이었으면 그동안 그 계정이 한 일을 감사에서 본다. `GET /admin/audit`의 `userId`가 그 계정인 행 가운데 `user.create`, `user.enable`, `member.add`, `deploy_credential.create`, `credential.reset`, `link.issue`, `dek.destroy`다. 모르는 계정은 비활성화하고, 모르는 멤버는 빼고, 모르는 자격 증명은 폐기한다.
+
+이미 비활성화했으면 옛 비밀번호와 OTP가 남아 있어서 다시 켜는 순간 맞는다. 먼저 모든 프로젝트에서 멤버를 빼고, 켜고, 바로 다시 초대한 다음 멤버로 다시 넣는다.
+
+막지 못하는 것: 키가 바뀌기 전에 저장된 파일과 이력은 가져간 키로 계속 열린다. 이름 키는 바뀌지 않으므로, 저장소를 계속 받을 수 있으면 새 파일의 이름도 읽는다.
+
+## 계정이 거듭 잠길 때
+
+잠금은 IP와 무관하게 계정 기준으로 센다. 그래서 이메일을 아는 사람이 틀린 로그인을 계속 보내면, 풀어도 다시 잠긴다. 감사에 `account.lock`과, 해제 창 안에서 다시 잠긴 `account.relock`(`reason: failures`)이 이어지는 것이 그 표시다. 새 로그인만 막히고, 이미 열린 세션과 편집은 끊기지 않는다.
+
+1. **보낸 주소를 찾는다.** 관리자가 로그인할 수 있으면 `GET /admin/audit?action=login&limit=1000`에서 `result`가 `denied`인 행의 `ip`를 본다. 관리자도 잠겼으면 서버 셸에서 본다.
+
+   ```sh
+   docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+   SELECT a.ip, a.detail->>'reason' AS reason, u.email, count(*), max(a.at) AS last
+     FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
+    WHERE a.action = 'login' AND a.result = 'denied' AND a.at > now() - interval '1 day'
+    GROUP BY 1, 2, 3 ORDER BY count(*) DESC LIMIT 20;
+   SQL
+   ```
+
+   모든 행의 주소가 같으면 보낸 쪽이 아니라 프록시의 주소일 수 있다. `TRUST_PROXY`를 먼저 본다([`deploy-server.md`](deploy-server.md) "리버스 프록시").
+2. **그 주소를 프록시에서 막는다.** nginx면 `server` 안에 `deny <주소>;`를 넣고 `nginx -s reload`를 한다. IPv6는 한 곳에서 주소를 계속 바꿀 수 있으므로 `/64`째로 막는다. 주소가 계속 바뀌면 `/auth/login`을 사내망이나 VPN의 주소에만 연다.
+3. **막은 다음에 푼다.** `POST /admin/users/:id/unlock`이거나, 들어갈 수 있는 관리자가 없으면 셸의 `unlock`이다(아래 "들어갈 수 있는 관리자가 없을 때"). 막기 전에 풀면 횟수가 0이 될 뿐이라 다시 잠긴다.
+
+본인이 메일의 링크로 풀어도 되지만, 해제 메일은 계정마다 15분에 한 번만 나간다. 관리자 두 명의 이메일이 모두 널리 알려진 주소면 둘 다 함께 잠길 수 있다. 한 명은 알려지지 않은 주소로 만든다.
 
 ## 링크가 남의 손에 들어갔을 때 할 수 있는 일
 
