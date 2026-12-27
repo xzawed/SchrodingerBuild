@@ -19,6 +19,7 @@
 ```
 
 - 루트 키는 `ROOT_KEY`와 `ROOT_KEY_FILE` 중 정확히 하나다. `ROOT_KEY_ID`(1–255바이트)는 필수이고, 이 키로 감싼 모든 값 옆에 저장된다. Compose는 `ROOT_KEY_FILE=/run/secrets/root_key`를 넣으므로 `.env`의 둘은 비워 둔다.
+- 기동할 때 루트 키가 맞는지 실제로 열어 본다. 마스터 키가 풀려야 하고, OTP 비밀과 대기 OTP 비밀이 봉인된 루트 키 id마다 하나라도 열려야 한다. 마스터 키가 풀린 루트 키 id는 그것으로 확인된 것으로 친다. 확인된 루트 키로 봉인된 값 하나가 깨진 것은 기동을 막지 않는다. 그 사용자만 로그인하지 못하고, OTP를 다시 등록하면 된다. 그 id로 봉인된 것이 하나도 없으면 확인할 것도 없으므로 그냥 뜬다.
 - 액세스 토큰은 현재 루트 키에서 HKDF-SHA256(`access-token-v1`)으로 뽑은 키의 HS256 JWT다. `sub`는 사용자 id, `role`은 `admin` 또는 `developer`, `sep`은 발급 때 사용자의 세션 세대(`users.session_epoch`)다. 다만 요청마다 DB에서 사용자를 다시 읽어 권한은 DB의 `role`로 판단하고, 사용자가 없으면 `401 INVALID_TOKEN`, 비활성이면 `401 USER_DISABLED`, 세대가 DB와 다르면 `401 INVALID_TOKEN`이다. `sep`이 없거나 정수가 아닌 토큰도 `401 INVALID_TOKEN`이다. 루트 키를 바꾸면 이미 발급한 액세스 토큰은 즉시 무효다. 리프레시 토큰은 랜덤 32바이트(base64url)이고 DB에는 SHA-256만 있으므로, 루트 키 교체 후에도 유효 기간 안이면 `POST /auth/refresh`로 새 액세스 토큰을 받는다.
 - 리프레시 토큰의 만료는 로그인 때 DB 시각부터 `REFRESH_TOKEN_TTL_SEC`(기본 8시간)이다. 갱신은 그 시각을 늘리지 않고, 방금 쓴 토큰의 `expires_at`을 새 토큰에 복사한다.
 - 한 번 쓴 리프레시 토큰을 다시 내면 `401 REFRESH_REUSED`이고, 그 가족 전체가 폐기된다. 그 뒤에는 그 가족의 가장 최근 토큰도 `REFRESH_REUSED`다. 로그아웃이나 관리자 세션 폐기로 폐기된 토큰을 다시 내면 `401 INVALID_TOKEN`이다.
@@ -28,7 +29,7 @@
   - 로그아웃은 그 리프레시 가족만 폐기하고 세대를 올리지 않는다. 같은 사용자의 다른 액세스 토큰은 그대로다.
 - 데이터 키를 돌리면 이전 `active`는 `readonly`가 되고 프로젝트에 `rekeyRequired: true`가 선다. 멤버가 `POST /projects/:id/rekey-complete`에 현재 `active` 버전을 보내면 플래그가 내려간다. 서버는 파일이 그 버전으로 다시 암호화됐는지 확인하지 않는다. 버전이 현재 `active`가 아니면 `409 REKEY_STALE`이다. 멤버가 아니면 `403`이다.
 - 마스터 키는 기동 직후와 이후 1시간마다 나이를 본다. `MASTER_KEY_ROTATION_DAYS`(기본 7)보다 오래됐으면 돌리고, 데이터 키와 이름 키의 래핑을 새 마스터 키로 다시 감싼다. 실패한 회전은 로그(`master key rotation failed: ...`)만 남기고 프로세스는 유지된다.
-- `POST /admin/root-key/rewrap` 전에 이전 루트 키를 `ROOT_KEY_PREVIOUS_ID`와 `ROOT_KEY_PREVIOUS`로 함께 넣어야 한다. 아직 그 키로 봉인된 마스터 키·OTP·대기 비밀이 있는데 이전 키 없이 재시작하면 `RootKeyMismatchError`(마스터 키) 또는 `UnknownRootKeyError`(OTP·대기 비밀)로 기동이 거부된다. `.env.example`의 순서를 따른다.
+- `POST /admin/root-key/rewrap` 전에 이전 루트 키를 `ROOT_KEY_PREVIOUS_ID`와, `ROOT_KEY_PREVIOUS`나 `ROOT_KEY_PREVIOUS_FILE` 가운데 하나로 함께 넣어야 한다. 이전 키의 값이 틀리거나 새 키와 같으면 기동이 거부된다. 아직 그 키로 봉인된 마스터 키·OTP·대기 비밀이 있는데 이전 키 없이 재시작하면 `RootKeyMismatchError`(마스터 키) 또는 `UnknownRootKeyError`(OTP·대기 비밀)로 기동이 거부된다. `.env.example`의 순서를 따른다.
 
 ## 공통 HTTP
 
@@ -288,9 +289,12 @@ Compose는 두 컨테이너의 로그를 10MB 파일 5개까지만 둔다. 로�
 | `Invalid configuration: ...` | `DATABASE_URL`·`PUBLIC_BASE_URL` 누락, 빈 환경 변수(`PORT=`), 양의 정수가 아닌 숫자 값이나 범위 초과(`PORT`≤65535, `SMTP_PORT` 1–65535, `REKEY_LEASE_SEC` 1–86400, `AUDIT_RETENTION_DAYS` 1–36500, `LINK_TTL_HOURS`≤720, `UNLOCK_*`≤1440, `LOCK_*`≤1000), `true`/`false`가 아닌 불리언, `TRUST_PROXY` 형식, `PUBLIC_BASE_URL`(https만 허용, `http`는 `localhost`와 `127.0.0.1`만, 쿼리·프래그먼트·자격 증명 금지), SMTP일 때 `SMTP_HOST`·`MAIL_FROM` 누락, `SMTP_USER`와 `SMTP_PASSWORD`를 짝으로 두지 않음. 문제를 한 줄에 `;`로 모아 보여 준다 |
 | `ROOT_KEY_ID is required` / `ROOT_KEY_ID must be 1-255 bytes` | `ROOT_KEY_ID`가 없거나 비었거나 255바이트를 넘음 |
 | `set exactly one of ROOT_KEY or ROOT_KEY_FILE` | 둘 다 있거나 둘 다 없음. Compose 안에서는 파일이 주입되므로 `.env`에 키를 두지 않는다 |
-| `ROOT_KEY must be base64 of 32 bytes` (`ROOT_KEY_FILE ...`, `ROOT_KEY_PREVIOUS ...`도 같음) | 잘린 값, hex, 32바이트가 아닌 키, 정규형이 아닌 base64. 앞뒤 공백과 끝 줄바꿈은 지운 뒤 검사한다. `randomBytes(32).toString('base64')` |
-| `ROOT_KEY_PREVIOUS_ID and ROOT_KEY_PREVIOUS must be set together` / `previous root key id must be 1-255 bytes` / `previous root key id must differ ...` | `ROOT_KEY_PREVIOUS_ID`는 1–255바이트다. 이전 키와 짝이 맞지 않거나 현재 키와 id가 같음 |
-| `RootKeyMismatchError` | 마스터 키가 모르는 루트 키 id로 감겨 있음(이전 키 없이 재시작), 또는 같은 `ROOT_KEY_ID`에 다른 키 값을 넣음 |
+| `ROOT_KEY must be base64 of 32 bytes` (`ROOT_KEY_FILE ...`, `ROOT_KEY_PREVIOUS ...`, `ROOT_KEY_PREVIOUS_FILE ...`도 같음) | 잘린 값, hex, 32바이트가 아닌 키, 정규형이 아닌 base64. 앞뒤 공백과 끝 줄바꿈은 지운 뒤 검사한다. `randomBytes(32).toString('base64')` |
+| `ROOT_KEY_PREVIOUS_ID and ROOT_KEY_PREVIOUS (or ROOT_KEY_PREVIOUS_FILE) must be set together` / `previous root key id must be 1-255 bytes` / `previous root key id must differ ...` | `ROOT_KEY_PREVIOUS_ID`는 1–255바이트다. 이전 키와 짝이 맞지 않거나 현재 키와 id가 같음 |
+| `set only one of ROOT_KEY_PREVIOUS or ROOT_KEY_PREVIOUS_FILE` | 둘 다 있음 |
+| `ROOT_KEY (or ROOT_KEY_FILE) and ROOT_KEY_PREVIOUS (or ROOT_KEY_PREVIOUS_FILE) hold the same key ...` | 이전 키와 현재 키의 값이 같음. 새 키를 만들어 `ROOT_KEY`(또는 그 파일)에 넣지 않은 채 id만 바꾼 것이다 |
+| `RootKeyMismatchError: master key ...` | 마스터 키가 모르는 루트 키 id로 감겨 있음(이전 키 없이 재시작), 또는 같은 `ROOT_KEY_ID`에 다른 키 값을 넣음 |
+| `RootKeyMismatchError: no secret sealed with root key <id> opens ...` | 그 id로 봉인된 OTP 비밀·대기 비밀이 하나도 열리지 않음. 메시지가 가리키는 변수(대개 `ROOT_KEY_PREVIOUS`나 `ROOT_KEY_PREVIOUS_FILE`)에 그 id의 진짜 키를 넣는다. 전에 쓰던 키의 백업에서 찾는다 |
 | `UnknownRootKeyError` | OTP 비밀·대기 비밀이 모르는 루트 키 id로 봉인돼 있음. rewrap이 `rewrapped`/`resealed`/`resealedPending`을 돌려준 뒤에만 이전 키를 뺀다 |
 | `EACCES`로 루트 키 파일을 못 읽음 | 컨테이너 uid 1000이 `./secrets/root_key`를 읽는지 |
 | 로그인은 되는데 해제·초대 메일이 없음 | `GET /admin/audit`에서 `mail.send`가 `error`인지. `MAIL_TRANSPORT=smtp`이고 인증을 쓰면 서버가 STARTTLS를 안 하고 `SMTP_SECURE`도 거짓이면 전송은 `ETLS`로 실패한다 |

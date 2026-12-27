@@ -338,12 +338,14 @@ export class LinkService {
     return rows.length;
   }
 
-  // Run at startup: otherwise a dropped ROOT_KEY_PREVIOUS only surfaces as a failed re-enrolment.
+  // Run at startup: otherwise a missing or wrong ROOT_KEY_PREVIOUS only surfaces as a failed re-enrolment.
   async verifySealedSecrets(): Promise<void> {
-    const { rows } = await this.#pool.query<{ pending_totp_secret_enc: Buffer }>(
-      'SELECT pending_totp_secret_enc FROM account_links WHERE pending_totp_secret_enc IS NOT NULL',
+    const { rows } = await this.#pool.query<{ id: string; pending_totp_secret_enc: Buffer }>(
+      'SELECT id, pending_totp_secret_enc FROM account_links WHERE pending_totp_secret_enc IS NOT NULL',
     );
-    this.#keys.assertSealedRootKeysKnown(rows.map((r) => r.pending_totp_secret_enc));
+    this.#keys.assertSealedSecretsOpen(
+      rows.map((r) => ({ context: pendingTotpContext(r.id), sealed: r.pending_totp_secret_enc })),
+    );
   }
 
   // The row locks make a concurrent setPendingTotp either finish before the read or wait for

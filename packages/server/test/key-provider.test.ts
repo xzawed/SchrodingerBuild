@@ -74,13 +74,42 @@ describe('EnvKeyProvider.fromEnv', () => {
     expect(provider.byId('r0')).toBeUndefined();
   });
 
+  test('reads ROOT_KEY_PREVIOUS_FILE contents as base64', () => {
+    const previous = randomBytes(32);
+    const file = join(tmp, 'previous.key');
+    writeFileSync(file, `${b64(previous)}\n`);
+    const env = { ROOT_KEY_ID: 'r2', ROOT_KEY: b64(randomBytes(32)), ROOT_KEY_PREVIOUS_ID: 'r1', ROOT_KEY_PREVIOUS_FILE: file };
+    expect(EnvKeyProvider.fromEnv(env).byId('r1')?.key.equals(previous)).toBe(true);
+
+    expect(() => EnvKeyProvider.fromEnv({ ...env, ROOT_KEY_PREVIOUS: b64(previous) })).toThrow(
+      /set only one of ROOT_KEY_PREVIOUS or ROOT_KEY_PREVIOUS_FILE/,
+    );
+    const { ROOT_KEY_PREVIOUS_ID: _, ...withoutId } = env;
+    expect(() => EnvKeyProvider.fromEnv(withoutId)).toThrow(/must be set together/);
+    writeFileSync(file, b64(randomBytes(31)));
+    expect(() => EnvKeyProvider.fromEnv(env)).toThrow(/ROOT_KEY_PREVIOUS_FILE must be base64 of 32 bytes/);
+  });
+
+  test('rejects the same key as current and previous root key', () => {
+    const key = b64(randomBytes(32));
+    const env = { ROOT_KEY_ID: 'r2', ROOT_KEY: key, ROOT_KEY_PREVIOUS_ID: 'r1', ROOT_KEY_PREVIOUS: key };
+    try {
+      EnvKeyProvider.fromEnv(env);
+      expect.unreachable();
+    } catch (err) {
+      expect((err as Error).message).toBe(
+        'ROOT_KEY (or ROOT_KEY_FILE) and ROOT_KEY_PREVIOUS (or ROOT_KEY_PREVIOUS_FILE) hold the same key; the first must be the new one',
+      );
+    }
+  });
+
   test('rejects incomplete or conflicting previous root key settings', () => {
     const base = { ROOT_KEY_ID: 'r2', ROOT_KEY: b64(randomBytes(32)) };
     expect(() => EnvKeyProvider.fromEnv({ ...base, ROOT_KEY_PREVIOUS_ID: 'r1' })).toThrow(
-      /ROOT_KEY_PREVIOUS_ID and ROOT_KEY_PREVIOUS must be set together/,
+      /ROOT_KEY_PREVIOUS_ID and ROOT_KEY_PREVIOUS \(or ROOT_KEY_PREVIOUS_FILE\) must be set together/,
     );
     expect(() => EnvKeyProvider.fromEnv({ ...base, ROOT_KEY_PREVIOUS: b64(randomBytes(32)) })).toThrow(
-      /ROOT_KEY_PREVIOUS_ID and ROOT_KEY_PREVIOUS must be set together/,
+      /ROOT_KEY_PREVIOUS_ID and ROOT_KEY_PREVIOUS \(or ROOT_KEY_PREVIOUS_FILE\) must be set together/,
     );
     expect(() =>
       EnvKeyProvider.fromEnv({ ...base, ROOT_KEY_PREVIOUS_ID: 'r1', ROOT_KEY_PREVIOUS: b64(randomBytes(8)) }),

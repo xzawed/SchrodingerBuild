@@ -396,12 +396,14 @@ export class UserService {
     });
   }
 
-  // Run at startup: otherwise a dropped ROOT_KEY_PREVIOUS only surfaces as failed logins.
+  // Run at startup: otherwise a missing or wrong ROOT_KEY_PREVIOUS only surfaces as failed logins.
   async verifySealedSecrets(): Promise<void> {
-    const { rows } = await this.#pool.query<{ totp_secret_enc: Buffer }>(
-      'SELECT totp_secret_enc FROM users WHERE totp_secret_enc IS NOT NULL',
+    const { rows } = await this.#pool.query<{ id: string; totp_secret_enc: Buffer }>(
+      'SELECT id, totp_secret_enc FROM users WHERE totp_secret_enc IS NOT NULL',
     );
-    this.#keys.assertSealedRootKeysKnown(rows.map((r) => r.totp_secret_enc));
+    this.#keys.assertSealedSecretsOpen(
+      rows.map((r) => ({ context: totpSecretContext(r.id), sealed: r.totp_secret_enc })),
+    );
   }
 
   async resealSecrets(actor: AuditActor = {}): Promise<number> {
