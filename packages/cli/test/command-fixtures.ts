@@ -63,7 +63,7 @@ export async function makeClone(
 export const BUNDLE_RUN = { dockerfile: RUN_DOCKERFILE, command: ['./out/app', '--serve'], ports: [8080], env: { MODE: 'test' }, writable: [] };
 
 /** A bundle as `sbuild build` makes it, sealed with version 2 of `keys`. */
-export async function makeBundle(tempDir: () => Promise<string>, keys: Keys, projectId = PROJECT): Promise<string> {
+export async function makeBundle(tempDir: () => Promise<string>, keys: Keys, projectId = PROJECT, writable: string[] = []): Promise<string> {
   const root = await tempDir();
   const dir = await tempDir();
   await writeFiles(root, { 'out/app': 'compiled app', 'out/conf.toml': 'x = 1' });
@@ -74,7 +74,7 @@ export async function makeBundle(tempDir: () => Promise<string>, keys: Keys, pro
     outputName: OUTPUT_NAME,
     artifactKey: deriveArtifactKey(keys.deks.get(2)!),
     header: { projectId, dekVersion: 2, bundleId: randomBytes(16) },
-    manifest: { v: 1, target: 'api', createdAt: '2026-11-28T12:00:00.000Z', source: { commit: '', dirty: false, buildImage: IMAGE_ID }, run: BUNDLE_RUN },
+    manifest: { v: 1, target: 'api', createdAt: '2026-11-28T12:00:00.000Z', source: { commit: '', dirty: false, buildImage: IMAGE_ID }, run: { ...BUNDLE_RUN, writable } },
   });
   return join(dir, OUTPUT_NAME);
 }

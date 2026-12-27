@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, describe, expect, test, vi } from 'vitest';
 import { buildCommand, EXIT, type CommandDeps } from '../src/build-command.js';
-import { helperRunArgs, SECCOMP_FILE, tmpfsVolumeCreateArgs } from '../src/docker-args.js';
+import { cacheVolumeName, helperRunArgs, SECCOMP_FILE, tmpfsVolumeCreateArgs } from '../src/docker-args.js';
 import { systemDocker, type DockerPort } from '../src/docker.js';
 import { encodeFrame } from '../src/helper/frame.js';
 import { ensureHelperImage, guardBinary } from '../src/images.js';
@@ -157,6 +157,7 @@ const runner = () => ({ uid: process.getuid!(), gid: process.getgid!() });
 async function testProject(
   command: string,
   config = TEST_CONFIG(command),
+  dockerfiles: { build?: string; run?: string } = {},
 ): Promise<{ clone: string; keys: Keys; server: FakeSbuildServer; deps: () => CommandDeps; err: () => string }> {
   const keys = newKeys([1]);
   const clone = await tempDir();
@@ -166,7 +167,12 @@ async function testProject(
   await writeCipherTree(
     clone,
     keys,
-    { 'schrodinger.yml': config, 'build.Dockerfile': 'FROM alpine:3.20\n', 'run.Dockerfile': 'FROM alpine:3.20\n', 'marker.txt': `${marker}\n` },
+    {
+      'schrodinger.yml': config,
+      'build.Dockerfile': dockerfiles.build ?? 'FROM alpine:3.20\n',
+      'run.Dockerfile': dockerfiles.run ?? 'FROM alpine:3.20\n',
+      'marker.txt': `${marker}\n`,
+    },
     { version: 1, projectId },
   );
   const server = new FakeSbuildServer(projectId, keys, 1);
@@ -314,6 +320,144 @@ describe.skipIf(!enabled)('sbuild run with a deploy credential on docker', () =>
       expect(Date.now() - started).toBeLessThan(300_000);
       expect(p.err()).toContain('(폐기)');
       expect(p.err()).not.toContain(secret);
+      await expectNothingLeft();
+    },
+    600_000,
+  );
+});
+
+/** `/proc/mounts` as the build or the app prints it: the file system type at `path`, or undefined when nothing is mounted there. */
+const mountType = (printed: string, path: string) => new RegExp(`^\\S+ ${path} (\\S+) `, 'm').exec(printed)?.[1];
+const printed = () => {
+  let text = '';
+  const stdout = new PassThrough();
+  stdout.on('data', (d: Buffer) => (text += d.toString()));
+  return { stdout, text: () => text };
+};
+const REFUSED = 'sbuild: 환경 이미지가 선언한 볼륨(VOLUME)';
+
+// A volume an image declares is a disk volume, also under --read-only, unless the container has a mount at that path.
+describe.skipIf(!enabled)('an environment image with volumes and a health check on docker', () => {
+  const CONFIG = (build: string) => `targets:
+  app:
+    build:
+      dockerfile: build.Dockerfile
+      command: [sh, -c, "cat /etc/built /proc/mounts && mkdir -p out && cp marker.txt out/x.txt && sleep 3"]
+      artifacts: [out]
+      network: false
+${build}    run:
+      dockerfile: run.Dockerfile
+      command: [cat, /proc/mounts]
+`;
+  const cache = () => cacheVolumeName(projectId, '/cache/x');
+  const build = async (p: Awaited<ReturnType<typeof testProject>>, port: DockerPort = systemDocker, rebuildEnv = false) => {
+    const outDir = join(await tempDir(), 'out');
+    const { stdout, text } = printed();
+    const code = await buildCommand({ cwd: p.clone, outDir, rebuildEnv }, { ...p.deps(), docker: port, stdout });
+    return { code, outDir, text: text() };
+  };
+  /** The random line the image's RUN step wrote, so the same value means the same layer. */
+  const built = (text: string) => /^[0-9a-f-]{36}$/m.exec(text)?.[0];
+
+  test(
+    'declared paths that the container mounts are its tmpfs and cache, and the health check never runs',
+    async () => {
+      const p = await testProject('', CONFIG('      writable: [/data]\n      caches: [/cache/x]\n'), {
+        build: 'FROM alpine:3.20\nRUN cat /proc/sys/kernel/random/uuid > /etc/built\nVOLUME /data/ /cache//x /root\nHEALTHCHECK --interval=1s CMD echo healthy\n',
+      });
+      let inspected: Promise<string> | undefined;
+      const watched: DockerPort = {
+        run: (...args) => systemDocker.run(...args),
+        spawn: (args) => {
+          const child = systemDocker.spawn(args);
+          const name = args[args.indexOf('--name') + 1]!;
+          if (name.startsWith('sbuild-build-')) {
+            inspected = vi.waitFor(async () => {
+              const json = await docker('container', 'inspect', '--format', '{{json .}}', name);
+              expect(JSON.parse(json)).toMatchObject({ State: { Running: true } });
+              return json;
+            }, { timeout: 60_000, interval: 200 });
+            inspected.catch(() => undefined);
+          }
+          return child;
+        },
+      };
+      try {
+        const { code, text } = await build(p, watched);
+
+        expect(code, p.err()).toBe(EXIT.OK);
+        for (const path of ['/data', '/root', '/tmp', '/work']) expect(mountType(text, path), path).toBe('tmpfs');
+        expect(mountType(text, '/cache/x')).toBeDefined();
+        expect(mountType(text, '/cache/x')).not.toBe('tmpfs');
+        const container = JSON.parse(await inspected!) as {
+          Config: { Healthcheck?: { Test?: string[] } };
+          State: { Health?: unknown };
+          Mounts: { Type: string; Name?: string; Destination: string }[];
+        };
+        expect(container.Config.Healthcheck?.Test).toEqual(['NONE']);
+        expect(container.State.Health ?? null).toBeNull();
+        expect(container.Mounts.find((m) => m.Destination === '/cache/x')?.Name).toBe(cache());
+        // What docker made for the declared paths besides goes with the container.
+        const names = container.Mounts.flatMap((m) => (m.Type === 'volume' && m.Name !== cache() ? [m.Name!] : []));
+        const left = (await docker('volume', 'ls', '-q')).split('\n');
+        expect(names.filter((name) => left.includes(name))).toEqual([]);
+      } finally {
+        await docker('volume', 'rm', '-f', cache()).catch(() => undefined);
+      }
+      await expectNothingLeft();
+    },
+    600_000,
+  );
+
+  test(
+    '--rebuild-env runs the Dockerfile again, and a build without it does not',
+    async () => {
+      const p = await testProject('', CONFIG(''), { build: 'FROM alpine:3.20\nRUN cat /proc/sys/kernel/random/uuid > /etc/built\nENV REBUILD=1\n' });
+      const first = await build(p);
+      const second = await build(p);
+      const rebuilt = await build(p, systemDocker, true);
+
+      expect([first.code, second.code, rebuilt.code], p.err()).toEqual([EXIT.OK, EXIT.OK, EXIT.OK]);
+      expect(built(first.text)).toBeDefined();
+      expect(built(second.text)).toBe(built(first.text));
+      expect(built(rebuilt.text)).toBeDefined();
+      expect(built(rebuilt.text)).not.toBe(built(first.text));
+      await expectNothingLeft();
+    },
+    600_000,
+  );
+
+  test(
+    'a declared path the container does not mount is refused before it starts, and -v on it lets a run start',
+    async () => {
+      const refused = await testProject('', CONFIG('      writable: [/data]\n'), { build: 'FROM alpine:3.20\nRUN echo x > /etc/built\nVOLUME /data/sub\n' });
+      const notBuilt = await build(refused);
+      expect(notBuilt.code).toBe(EXIT.FAILED);
+      expect(notBuilt.text).toBe('');
+      expect(refused.err()).toContain(REFUSED);
+      expect(refused.err()).not.toMatch(/^sbuild: .*\/data/m);
+
+      const p = await testProject('', CONFIG(''), { build: 'FROM alpine:3.20\nRUN echo x > /etc/built\n', run: 'FROM alpine:3.20\nVOLUME /var/lib/data\n' });
+      const { code, outDir } = await build(p);
+      expect(code, p.err()).toBe(EXIT.OK);
+      const bundlePath = join(outDir, (await readdir(outDir))[0]!);
+      const start = async (dataVolumes: { source: string; target: string }[]) => {
+        const { stdout, text } = printed();
+        const params = { bundlePath, cwd: p.clone, publish: [], env: {}, networks: [], dataVolumes, args: [], rebuildEnv: false };
+        return { code: await runCommand(params, { ...p.deps(), stdout }), text: text() };
+      };
+      expect(await start([])).toEqual({ code: EXIT.FAILED, text: '' });
+      expect(p.err()).toContain(REFUSED);
+
+      const data = `sbuild-data-${randomBytes(6).toString('hex')}`;
+      await docker('volume', 'create', '--label', `io.sbuild.project=${projectId}`, data);
+      try {
+        const started = await start([{ source: data, target: '/var/lib/data' }]);
+        expect(started.code, p.err()).toBe(0);
+        expect(mountType(started.text, '/var/lib/data')).toBeDefined();
+      } finally {
+        await docker('volume', 'rm', '-f', data).catch(() => undefined);
+      }
       await expectNothingLeft();
     },
     600_000,

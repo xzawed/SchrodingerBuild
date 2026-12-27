@@ -39,6 +39,8 @@ test.each<[string, unknown, number]>([
   ['docker refused the volume', new DockerFailed('volume'), 1],
   ['docker is not there', new DockerUnavailableError(), 1],
   ['the image did not build', new ImageError('ENV_BUILD'), 1],
+  ['the image declares a volume that is not mounted', new ImageError('ENV_VOLUME'), 2],
+  ['the image could not be inspected', new ImageError('ENV_INSPECT'), 1],
   ['the app did not start', new AppNotStarted(), 1],
   ['anything else', new Error('x'), 1],
   ['not an error', undefined, 1],

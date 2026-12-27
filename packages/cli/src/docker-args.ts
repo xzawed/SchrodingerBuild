@@ -13,6 +13,7 @@ export interface JobIds {
   /** 12 lowercase hex. */
   job: string;
   projectId: string;
+  /** Unix seconds: when the job started, or, for `tmpfsVolumeCreateArgs`, when the volume is made. */
   createdAtSec: number;
 }
 
@@ -23,6 +24,8 @@ export const DEFAULT_PORT_BIND = '127.0.0.1';
 // @sbuild/targets (rules.ts) owns GUARD_DIR, so isMountPath keeps every other mount off the guard's target.
 export const GUARD_PATH = `${GUARD_DIR}/sbuild-guard`;
 const WORK_SRC = `${HELPER_PATHS.work}/src`;
+/** Every build and app container gets a tmpfs at these. */
+const DEFAULT_TMPFS = ['/tmp', '/root'];
 
 const JOB = /^[0-9a-f]{12}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -36,15 +39,16 @@ const DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 export const SECCOMP_FILE = 'seccomp.json';
 
 // The flags every container gets: removed on exit, read-only root, no privilege gain, no log files
-// (a compile error quotes source lines), no capabilities, and no core dumps. WSL pipes a crashing process's memory
-// to %TEMP%\wsl-crashes on the host and the kernel ignores a core limit of 0 for a pipe; a limit of exactly 1 makes
-// it drop the dump (M5-B2 e2e). Without CAP_SYS_RESOURCE nothing in the container can raise it again, and the seccomp
-// profile keeps anything from lowering it to 0 (seccomp plan Task 3). Docker refuses to start a container whose
-// profile file it cannot open, so a missing profile never means an unfiltered container.
+// (a compile error quotes source lines), no health check of the image's (Docker keeps what it prints in the
+// container's state, whatever the log driver is), no capabilities, and no core dumps. WSL pipes a crashing
+// process's memory to %TEMP%\wsl-crashes on the host and the kernel ignores a core limit of 0 for a pipe; a limit
+// of exactly 1 makes it drop the dump (M5-B2 e2e). Without CAP_SYS_RESOURCE nothing in the container can raise it
+// again, and the seccomp profile keeps anything from lowering it to 0 (seccomp plan Task 3). Docker refuses to start
+// a container whose profile file it cannot open, so a missing profile never means an unfiltered container.
 function common(seccompProfile: string): string[] {
   return [
     '--rm', '-i', '--read-only', '--security-opt', 'no-new-privileges', '--security-opt', `seccomp=${seccompProfile}`,
-    '--log-driver', 'none', '--cap-drop', 'ALL', '--ulimit', 'core=1',
+    '--log-driver', 'none', '--no-healthcheck', '--cap-drop', 'ALL', '--ulimit', 'core=1',
   ];
 }
 
@@ -209,6 +213,19 @@ export function helperRunArgs(p: {
   ];
 }
 
+/**
+ * The paths a build or test container has mounts of its own at, for `ensureEnvImage`: a volume its image declares
+ * at any other path would be a disk volume. The guard's folder is not among them: only the binary in it is bound.
+ */
+export function buildMountPaths(p: { caches: readonly { path: string }[]; writable: readonly string[] }): string[] {
+  return [HELPER_PATHS.work, ...DEFAULT_TMPFS, ...p.writable, ...p.caches.map((c) => c.path)];
+}
+
+/** The same for an app container. */
+export function appMountPaths(p: { writable: readonly string[]; dataVolumes: readonly { target: string }[] }): string[] {
+  return [HELPER_PATHS.app, ...DEFAULT_TMPFS, ...p.writable, ...p.dataVolumes.map((v) => v.target)];
+}
+
 export function buildRunArgs(p: {
   ids: JobIds;
   image: string;
@@ -253,7 +270,7 @@ export function buildRunArgs(p: {
     ...labels(p.ids, 'build'),
     '--mount',
     mountSpec([['type', 'volume'], ['source', p.volume], ['target', HELPER_PATHS.work]]),
-    ...tmpfs(['/tmp', '/root', ...p.writable]),
+    ...tmpfs([...DEFAULT_TMPFS, ...p.writable]),
     ...caches,
     ...guardMount(p.guard),
     '--workdir',
@@ -302,7 +319,7 @@ export function appRunArgs(p: {
     ...labels(p.ids, 'run'),
     '--mount',
     mountSpec([['type', 'volume'], ['source', p.volume], ['target', HELPER_PATHS.app], ['readonly']]),
-    ...tmpfs(['/tmp', '/root', ...p.writable]),
+    ...tmpfs([...DEFAULT_TMPFS, ...p.writable]),
     ...p.dataVolumes.flatMap((v) => ['--mount', mountSpec([['type', 'volume'], ['source', v.source], ['target', v.target]])]),
     ...p.ports.flatMap((x) => ['--publish', `${isIP(x.bind) === 6 ? `[${x.bind}]` : x.bind}:${x.host}:${x.container}`]),
     ...env.flatMap(([k, v]) => ['--env', `${k}=${v}`]),

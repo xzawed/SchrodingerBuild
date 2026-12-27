@@ -5,7 +5,7 @@ import { ApiError, type ServerClient, type SessionMonitor, type SessionStatus } 
 import { parseTargets, selectTarget, targetFilePath, TargetSelectError } from '@sbuild/targets';
 import { UsageError } from './args.js';
 import { sweep } from './cleanup.js';
-import { buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
+import { buildMountPaths, buildRunArgs, cacheVolumeName, helperRunArgs, type GuardMount } from './docker-args.js';
 import { assertBindSource } from './docker.js';
 import { encodeFrame } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
@@ -195,7 +195,9 @@ async function runBuild(
     job.startPings();
 
     // The helper unpacks while the environment image builds.
-    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, p.rebuildEnv, deps.stderr));
+    const caches = target.build.caches.map((path) => ({ volume: cacheVolumeName(ctx.projectId, path), path }));
+    const mounted = buildMountPaths({ caches, writable: target.build.writable });
+    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, mounted, p.rebuildEnv, deps.stderr));
     const ready = await job.helperEvent('ready');
     const skipped = Number(ready.skipped ?? 0);
     deps.stderr.write(`소스를 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);
@@ -208,7 +210,7 @@ async function runBuild(
         image: imageId,
         volume,
         workdir: target.dir === '' ? '/work/src' : `/work/src/${target.dir}`,
-        caches: target.build.caches.map((path) => ({ volume: cacheVolumeName(ctx.projectId, path), path })),
+        caches,
         writable: target.build.writable,
         network: target.build.network,
         guard: ctx.guard,

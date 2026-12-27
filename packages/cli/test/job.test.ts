@@ -2,6 +2,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { expect, test } from 'vitest';
 import { buildCommand, EXIT } from '../src/build-command.js';
+import { sweep } from '../src/cleanup.js';
+import type { DockerPort } from '../src/docker.js';
 import { Job, signalInterrupts, watchOutput, type CommandDeps } from '../src/job.js';
 import { runCommand } from '../src/run-command.js';
 import { testCommand } from '../src/test-command.js';
@@ -36,6 +38,40 @@ test.each(['SIGINT', 'SIGTERM'])('%s cleans up like the first Ctrl+C, for build,
     expect(h.docker.calls.at(-1), name).toMatch(/^volume rm sbuild-/);
     expect(h.server.calls.at(-1), name).toBe('POST /auth/logout');
   }
+});
+
+test("a volume is labelled with the time it is made, so another CLI's sweep leaves it alone after a slow login", async () => {
+  const { keys } = await makeClone(tempDir);
+  const h = await harness(keys, tempDir);
+  const created: string[][] = [];
+  const run = h.docker.run.bind(h.docker);
+  h.docker.run = async (args, input) => {
+    if (args[0] === 'volume' && args[1] === 'create') created.push(args);
+    return run(args, input);
+  };
+  const job = new Job(h.deps, PROJECT);
+  await h.clock.advance(660_000);
+
+  const name = await job.createVolume('build', 64 * 1024 * 1024);
+
+  const labels = Object.fromEntries(created[0]!.flatMap((a, i, all) => (all[i - 1] === '--label' ? [a.split('=') as [string, string]] : [])));
+  expect(labels['io.sbuild.created']).toBe(String(Math.floor(h.clock.now() / 1000)));
+  const removed: string[] = [];
+  const other: DockerPort = {
+    async run(args) {
+      if (args[1] === 'ls') return { code: 0, stdout: `${name}\n`, stderr: '' };
+      if (args[1] === 'inspect') return { code: 0, stdout: JSON.stringify([{ Name: name, Labels: labels }]), stderr: '' };
+      if (args[1] === 'rm') removed.push(name);
+      return { code: 0, stdout: '', stderr: '' };
+    },
+    spawn() {
+      throw new Error('no');
+    },
+  };
+  expect(await sweep(other, PROJECT, Math.floor(h.clock.now() / 1000))).toEqual({ removed: 0 });
+  // The same volume 601 s later is an old one.
+  expect(await sweep(other, PROJECT, Math.floor(h.clock.now() / 1000) + 601)).toEqual({ removed: 1 });
+  expect(removed).toEqual([name]);
 });
 
 test('watchOutput keeps a stdout or stderr error from throwing and remembers it', () => {
