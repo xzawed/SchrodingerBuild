@@ -4,7 +4,7 @@ import { MAX_FILES, MAX_MANIFEST_BYTES } from '../src/helper/payload.js';
 import { ImageError } from '../src/images.js';
 import { describeError, filesAndBytes, helperFailed } from '../src/messages.js';
 import { MAX_CLONE_FILE_BYTES, RepoError } from '../src/repo.js';
-import { InputEnded } from '../src/session.js';
+import { InputEnded, OtpFormatError } from '../src/session.js';
 import { UnnamedFileError } from '../src/unnamed-file.js';
 
 describe('describeError', () => {
@@ -33,6 +33,10 @@ describe('git and the login questions', () => {
 
   test('an input that ends says which answers were expected', () => {
     expect(describeError(new InputEnded())).toMatch(/입력이 끝나.*이메일, 비밀번호, OTP/);
+  });
+
+  test('an OTP of the wrong shape says what one looks like', () => {
+    expect(describeError(new OtpFormatError())).toMatch(/OTP는 숫자 6자리.*다시 실행/);
   });
 
   test('a login that is too old for a build token says to run the command again', () => {

@@ -99,11 +99,15 @@ async function createAdmin(
   deps: AppDeps,
   out: BootstrapIo['out'],
 ): Promise<number> {
-  if (await deps.userService.hasAdmin()) {
+  const adminExists = async (): Promise<boolean> => {
+    if (!(await deps.userService.hasAdmin())) return false;
     out('admin already exists; to get back into that account use reset-admin or unlock');
-    return 1;
-  }
+    return true;
+  };
+  if (await adminExists()) return 1;
   const password = await newPassword();
+  // Again: the prompt waits for as long as someone types, and another run can have finished meanwhile.
+  if (await adminExists()) return 1;
   let created: { id: string; totpUri: string };
   try {
     created = await deps.userService.create({ email, password, role: 'admin' });

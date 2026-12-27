@@ -250,6 +250,17 @@ describe('sbuild build', () => {
     expect(h.docker.calls.filter((c) => c.startsWith('spawn'))).toEqual([]);
   });
 
+  test('an OTP of five digits exits 1, says so and sends no login', async () => {
+    const { h, run } = await setup();
+    const lines = ['dev@test.local', '12345'];
+    h.deps.prompter = { line: async () => lines.shift()!, secret: async () => 'pw', close: () => undefined };
+
+    expect(await run()).toBe(EXIT.FAILED);
+
+    expect(h.err()).toContain('OTP는 숫자 6자리입니다');
+    expect(h.server.calls).toEqual([]);
+  });
+
   test('Ctrl+C at a login question exits 130 without an error text', async () => {
     const { h, run } = await setup();
     h.deps.prompter = {

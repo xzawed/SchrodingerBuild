@@ -7,6 +7,7 @@ import { createDeps, type AppDeps } from '../src/deps.js';
 import { EnvKeyProvider } from '../src/keys/key-provider.js';
 import { MemoryNotifier } from '../src/mail/notifier.js';
 import { PasswordInputError } from '../src/password-input.js';
+import { UserNotFoundError } from '../src/users/user-service.js';
 import { testConfig, totpCode } from './helpers/app.js';
 import { createTestDb } from './helpers/db.js';
 
@@ -119,6 +120,20 @@ describe('runBootstrap', () => {
       expect(await audits()).toEqual([]);
     });
 
+    test('refuses when an admin was created while the password was typed', async () => {
+      const code = await runBootstrap(['create-admin', '--email=second@example.com'], deps, {
+        out: (line) => lines.push(line),
+        readPassword: async () => {
+          await deps.userService.create({ email: 'first@example.com', password: PASSWORD, role: 'admin' });
+          return PASSWORD;
+        },
+      });
+      expect(code).toBe(1);
+      expect(lines).toEqual(['admin already exists; to get back into that account use reset-admin or unlock']);
+      expect(await userCount()).toBe(1);
+      expect(await audits()).toEqual([]);
+    });
+
     test('prints the admin id and otpauth uri before the audit write', async () => {
       await deps.pool.query('ALTER TABLE audit_log RENAME TO audit_log_moved');
       await expect(run(['create-admin', '--email', 'admin@example.com'])).rejects.toThrow();
@@ -208,6 +223,15 @@ describe('runBootstrap', () => {
         expect(lines).toEqual(['no administrator has this email address']);
       }
       expect(asked).toEqual([]);
+      expect(await userRow(id)).toEqual(before);
+      expect(await audits()).toEqual([]);
+    });
+
+    test('the service itself refuses an account that is not an admin', async () => {
+      const { id } = await deps.userService.create({ email: 'dev@example.com', password: PASSWORD, role: 'developer' });
+      const before = await userRow(id);
+      const reset = deps.userService.resetAdmin(id, NEW_PASSWORD, { links: deps.links, auth: deps.authService });
+      await expect(reset).rejects.toBeInstanceOf(UserNotFoundError);
       expect(await userRow(id)).toEqual(before);
       expect(await audits()).toEqual([]);
     });
