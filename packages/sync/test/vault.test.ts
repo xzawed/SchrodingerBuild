@@ -477,6 +477,40 @@ test('a conflict copy in an ignored folder stays synced when the folder above mo
   expect(await recordText(t, keys, `${moved}/gen/new.txt`)).toBe('new\n');
 });
 
+test('a synced file in an ignored folder stays synced when its folder is moved away twice in a row', async () => {
+  const hooks = hookedFs();
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  await putCipher(t.repo, keys, '.gitignore', 'gen/\n');
+  await putCipher(t.repo, keys, 'a/b/gen/kept.txt', 'kept\n');
+  await putCipher(t.repo, keys, 'a/b/x.js', 'x\n');
+  const { engine, issues } = await vaulted({ t, keys, fs: hooks.fs });
+  await putPlain(t.ws, 'a/b/gen/new.txt', 'new\n');
+  const outer = encryptPath(keys.nameKey, 'a');
+  const inner = encryptPath(keys.nameKey, 'a/b');
+  await fsp.rm(join(t.repo, inner), { recursive: true });
+  await putCipher(t.repo, keys, 'a/b', 'a file now\n');
+  // The next pull lands while the first one is applied: the moved folder's own turn has not come.
+  hooks.after('rename', (p) => p.includes('.sbuild-conflict-'), async () => {
+    await fsp.rm(join(t.repo, outer), { recursive: true });
+    await putCipher(t.repo, keys, 'a', 'a file too\n');
+    engine.enqueueRepo(outer);
+  });
+
+  engine.enqueueRepo(inner);
+  await engine.idle();
+  await engine.fullRescan();
+
+  expect(hooks.fired()).toBe(true);
+  expect(issues.map(({ plainRel }) => plainRel)).toEqual(['a/b', 'a']);
+  const moved = (await fsp.readdir(t.ws)).find((name) => name.includes('.sbuild-conflict-'))!;
+  const folder = (await fsp.readdir(join(t.ws, moved))).find((name) => name.includes('.sbuild-conflict-'))!;
+  const inRepo = (await listTree(t.repo)).map((rel) => decryptPath(keys.nameKey, rel)).sort();
+  expect(inRepo).toEqual(expect.arrayContaining(['.gitignore', 'a', `${moved}/${folder}/gen/kept.txt`, `${moved}/${folder}/x.js`]));
+  expect(inRepo.filter((rel) => rel.endsWith('new.txt'))).toEqual([]);
+  expect(await recordText(t, keys, `${moved}/${folder}/gen/new.txt`)).toBe('new\n');
+});
+
 test('a rule anchored to a folder still applies when it was moved away inside a folder that is moved away later', async () => {
   const { t, keys, engine, issues } = await vaulted({ gitignore: '/app/sub/.env\n' });
   await touch(engine, t, 'app/sub/a.js', 'a\n');

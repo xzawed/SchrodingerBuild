@@ -1499,7 +1499,9 @@ export class SyncEngine {
   /** Read before the state forgets the folder's files. */
   private movedEntry(original: string, copy: string): MovedEntry {
     const kept = new Set<string>();
-    for (const key of [...this.state.keys(), ...this.forced.keys()]) {
+    // What an earlier move kept has no record until its turn, and this move may come before it.
+    const waiting = [...this.forced.values()].flatMap((moved) => [...moved.kept]);
+    for (const key of [...this.state.keys(), ...this.forced.keys(), ...waiting]) {
       if (!isUnder(key, original)) continue;
       for (let rel = copy + key.slice(original.length); rel !== copy && !kept.has(rel); rel = parentRel(rel)) kept.add(rel);
     }
@@ -1670,10 +1672,9 @@ export class SyncEngine {
           this.counters.repoDeletes++;
         }
       }
-      if (st?.isDirectory()) {
-        // A folder on both sides: a record from when both held a file here would pass for the present state.
-        this.state.delete(plainRel);
-      } else {
+      // A folder here now: a record from when both sides held a file would pass for the present state.
+      this.state.delete(plainRel);
+      if (!st?.isDirectory()) {
         // Only for a folder the repo does not have: a full rescan must not send one write per folder.
         // The record makes a late echo queue the folder, so a workspace delete meanwhile still prunes it.
         if (this.batching) {

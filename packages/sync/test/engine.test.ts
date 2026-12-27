@@ -426,6 +426,43 @@ test('a file with the content it had before it became a folder on both sides is 
   expect((await decryptAt(pair.repo, keys, copy)).text).toBe('old file\n');
 });
 
+test('a folder made where the repo deleted the synced file does not keep the record of the file', async () => {
+  // The workspace's event comes first: the engine makes the folder in the repo, where nothing is left at the path.
+  const folderOverDeleted = async () => {
+    const pair = await tmpPair();
+    const keys = makeKeys();
+    const repoRel = await putCipher(pair.repo, keys, 'app', 'old file\n');
+    const { engine, issues } = startEngine(pair, keys);
+    await engine.initialLoad();
+    await fsp.rm(join(pair.repo, repoRel));
+    await fsp.rm(join(pair.ws, 'app'));
+    await fsp.mkdir(join(pair.ws, 'app/empty'), { recursive: true });
+    engine.enqueueWorkspace('app');
+    await engine.idle();
+    expect(await folders(pair.repo)).toHaveLength(2);
+    await fsp.rm(join(pair.ws, 'app'), { recursive: true });
+    return { pair, keys, engine, issues };
+  };
+
+  const deleted = await folderOverDeleted();
+  deleted.engine.enqueueWorkspace('app');
+  await deleted.engine.idle();
+  await deleted.engine.fullRescan();
+  expect(await folders(deleted.pair.repo)).toEqual([]);
+  expect(await folders(deleted.pair.ws)).toEqual([]);
+  expect(deleted.issues).toEqual([]);
+
+  // The old content again: a new file, not the one that was synced before.
+  const again = await folderOverDeleted();
+  await fsp.writeFile(join(again.pair.ws, 'app'), 'old file\n');
+  again.engine.enqueueWorkspace('app');
+  await again.engine.idle();
+  await again.engine.fullRescan();
+  expect(again.issues).toEqual([{ code: 'CONFLICT', plainRel: 'app' }]);
+  const copy = (await fsp.readdir(again.pair.ws)).find((name) => name.startsWith('app.sbuild-conflict-'))!;
+  expect((await decryptAt(again.pair.repo, again.keys, copy)).text).toBe('old file\n');
+});
+
 test('a new repo file below a folder deleted in the workspace still arrives', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();
