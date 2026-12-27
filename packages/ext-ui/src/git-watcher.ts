@@ -1,6 +1,6 @@
-import { watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { sameFolder } from './git-status.js';
+import { watchSteadily, type Watch } from './rewatch.js';
 
 /**
  * Where git keeps what changes the status without touching the work tree (design 6.2): the git directory, flat
@@ -22,9 +22,8 @@ export function gitWatchTargets(gitDir: string, commonDir: string): Array<{ path
  * state again: nothing here goes to the sync engine. A folder that cannot be watched is left out; the work-tree
  * watcher still brings reads.
  */
-export function watchGitDirs(gitDir: string, commonDir: string, onChange: () => void): { dispose(): void } {
+export function watchGitDirs(gitDir: string, commonDir: string, onChange: () => void, log: (line: string) => void, watch?: Watch): { dispose(): void } {
   let closed = false;
-  const watchers: FSWatcher[] = [];
   const fire = () => {
     if (closed) return;
     try {
@@ -33,20 +32,12 @@ export function watchGitDirs(gitDir: string, commonDir: string, onChange: () => 
       // The next change calls again.
     }
   };
-  for (const target of gitWatchTargets(gitDir, commonDir)) {
-    try {
-      const watcher = watch(target.path, { recursive: target.recursive }, fire);
-      // A watcher that broke (its folder went away) reads once more.
-      watcher.on('error', fire);
-      watchers.push(watcher);
-    } catch {
-      // Missing folder, or recursion the platform does not offer.
-    }
-  }
+  // A watcher that broke (its folder went away) reads once more, and again when it is back.
+  const watchers = gitWatchTargets(gitDir, commonDir).map((target) => watchSteadily({ ...target, what: 'git folder', onEvent: fire, onGap: fire, log, watch }));
   return {
     dispose() {
       closed = true;
-      for (const watcher of watchers.splice(0)) watcher.close();
+      for (const watcher of watchers.splice(0)) watcher.dispose();
     },
   };
 }

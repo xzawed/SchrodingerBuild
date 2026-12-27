@@ -6,7 +6,7 @@ import { decodeFrame, type TestFrame } from '../src/helper/frame.js';
 import { PARTIAL_SWEEP_AGE_MS } from '../src/report-dir.js';
 import { reportsDirName, testCommand } from '../src/test-command.js';
 import { SESSION_CHECK_MS } from '../src/timing.js';
-import { answers, countingPrompter, everyKey, everyText, harness, makeClone, type Harness } from './command-fixtures.js';
+import { answers, countingPrompter, errAtFirstQuestion, everyKey, everyText, harness, makeClone, SERVER, type Harness } from './command-fixtures.js';
 import { parseMount, type ContainerContext } from './fake-docker.js';
 import { listFiles, until, useTempDirs, win32, writeFiles } from './helper-fixtures.js';
 import { findSecrets } from './secret-search.js';
@@ -62,6 +62,15 @@ const reportsMount = (h: Harness) => {
 };
 
 describe('sbuild test', () => {
+  test('the address of the server is on stderr before the first question', async () => {
+    const { h, run } = await setup();
+    const seen = errAtFirstQuestion(h);
+
+    expect(await run()).toBe(EXIT.OK);
+
+    expect(seen()).toBe(`서버: ${SERVER}\n`);
+  });
+
   test('an environment image that declares a volume the test container does not mount is refused', async () => {
     const { h, outDir, run } = await setup();
     h.docker.envVolumes = ['/root/.m2'];

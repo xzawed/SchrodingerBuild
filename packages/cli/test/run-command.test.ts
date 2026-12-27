@@ -8,7 +8,7 @@ import { EXIT } from '../src/build-command.js';
 import { InputReader } from '../src/helper/frame.js';
 import { runCommand } from '../src/run-command.js';
 import {
-  BUNDLE_RUN, RUN_DOCKERFILE, SECCOMP_PROFILE, SERVER, countingPrompter, everyKey, everyText, harness, interruptAtSweep, makeBundle, makeClone,
+  BUNDLE_RUN, RUN_DOCKERFILE, SECCOMP_PROFILE, SERVER, countingPrompter, errAtFirstQuestion, everyKey, everyText, harness, interruptAtSweep, makeBundle, makeClone,
 } from './command-fixtures.js';
 import { IMAGE_ID, OTHER_PROJECT, OUTPUT_NAME, PROJECT, listFiles, newKeys, until, useTempDirs, writeFiles, type Keys } from './helper-fixtures.js';
 import { findSecrets } from './secret-search.js';
@@ -89,6 +89,20 @@ describe('sbuild run', () => {
     };
     expect(await runCommand(runParams(await bundleFor(keys), root), h.deps)).toBe(0);
     for (const kind of ['helper', 'app']) expect(h.docker.spawnArgs.get(kind), kind).toContain(`seccomp=${SECCOMP_PROFILE}`);
+  });
+
+  test('the address of the server is on stderr before the first question, the one the run uses', async () => {
+    const { root, keys } = await makeClone(tempDir);
+    const h = await harness(keys, tempDir);
+    const seen = errAtFirstQuestion(h);
+    h.docker.onApp = async () => {
+      await until(() => expect(helperText(h)).toContain('release\n'));
+      return 0;
+    };
+
+    expect(await runCommand(runParams(await bundleFor(keys), root, { server: 'https://other.example.test/' }), h.deps)).toBe(0);
+
+    expect(seen()).toBe('서버: https://other.example.test\n');
   });
 
   test('runs in the design order and builds the run image from the ready event', async () => {

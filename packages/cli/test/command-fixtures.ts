@@ -168,6 +168,23 @@ export function countingPrompter(): { prompter: Prompter; asked: () => number } 
   return { prompter: { line: answer, secret: answer, close: () => undefined }, asked: () => asked };
 }
 
+/** What the CLI had written to stderr when it asked its first question. */
+export function errAtFirstQuestion(h: Harness): () => string | undefined {
+  const { line, secret, close } = h.deps.prompter;
+  let seen: string | undefined;
+  const look = async () => {
+    // One turn, so the last write has reached the stream's reader.
+    await new Promise((r) => setImmediate(r));
+    seen ??= h.err();
+  };
+  h.deps.prompter = {
+    line: async (prompt, signal) => (await look(), line(prompt, signal)),
+    secret: async (prompt, signal) => (await look(), secret(prompt, signal)),
+    close,
+  };
+  return () => seen;
+}
+
 export async function harness(keys: Keys, tempDir: () => Promise<string>): Promise<Harness> {
   const clock = new FakeClock();
   const docker = new FakeDocker();

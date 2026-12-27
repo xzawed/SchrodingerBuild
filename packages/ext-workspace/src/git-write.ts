@@ -91,7 +91,7 @@ function operationLine(kind: Kind): string {
 }
 
 /** Paths that stopped here, by reason. A single path is named (this window only); more are counted. */
-function localLines(kind: Kind, stopped: { unsaved: string[]; unsettled: string[]; failed: string[]; refused: string[] }): string[] {
+export function localLines(kind: Kind, stopped: { unsaved: string[]; unsettled: string[]; failed: string[]; refused: string[] }): string[] {
   const out: string[] = [];
   const line = (paths: string[], one: (p: string) => string, many: (n: number) => string) => {
     if (paths.length === 1) out.push(`SchrodingerBuild: ${one(paths[0] as string)}`);

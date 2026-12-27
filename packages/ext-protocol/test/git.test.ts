@@ -231,13 +231,18 @@ test('parseReadObjectsArgs and parseMarkResolvedArgs enforce their limits', () =
   expect(parseReadObjectsArgs(null)).toBeUndefined();
   expect(parseReadObjectsArgs({ ids: 'x' })).toBeUndefined();
 
-  const paths = (n: number) => Array.from({ length: n }, (_, i) => `d/f${i}`);
+  const paths = (n: number) => Array.from({ length: n }, (_, i) => `${enc(0)}/${enc(i)}`);
   expect(parseMarkResolvedArgs({ paths: [] })).toBeUndefined();
   expect(parseMarkResolvedArgs({ paths: paths(MAX_MARK_RESOLVED + 1) })).toBeUndefined();
   expect(parseMarkResolvedArgs({ paths: paths(MAX_MARK_RESOLVED) })?.paths).toHaveLength(MAX_MARK_RESOLVED);
-  expect(parseMarkResolvedArgs({ paths: ['a', '/b'] })).toBeUndefined();
-  expect(parseMarkResolvedArgs({ paths: ['a', 'a', 'b'], junk: 1 })).toEqual({ paths: ['a', 'b'] });
+  expect(parseMarkResolvedArgs({ paths: [enc(1), enc(1), enc(2)], junk: 1 })).toEqual({ paths: [enc(1), enc(2)], refused: 0 });
+  expect(parseMarkResolvedArgs({ paths: [enc(1), 5] })).toBeUndefined();
   expect(parseMarkResolvedArgs(undefined)).toBeUndefined();
+  // Only encrypted paths are passed on. Any other string is counted once, and the rest of the call stands.
+  for (const odd of ['a', 'd/f0', `${enc(1)}/a`, `/${enc(1)}`, '../x', '.git/config', '', 'x'.repeat(5000)]) {
+    expect(parseMarkResolvedArgs({ paths: [odd, enc(1), odd] }), odd.slice(0, 40)).toEqual({ paths: [enc(1)], refused: 1 });
+  }
+  expect(parseMarkResolvedArgs({ paths: ['a', 'b'] })).toEqual({ paths: [], refused: 2 });
 
   const input = { ids: [sha1('a')] };
   const out = parseReadObjectsArgs(input);
@@ -264,7 +269,7 @@ test('validators never throw and read only own fields', () => {
   expect(parseGitState(state([Object.create({ kind: 'untracked', path: 'a' })]))).toBeUndefined();
   expect(parseGitState(Object.create({ seq: 1, available: false, reason: 'failed' }))).toBeUndefined();
   expect(parseReadObjectsArgs(Object.create({ ids: [sha1('a')] }))).toBeUndefined();
-  expect(parseMarkResolvedArgs(Object.create({ paths: ['a'] }))).toBeUndefined();
+  expect(parseMarkResolvedArgs(Object.create({ paths: [enc(1)] }))).toBeUndefined();
   const inheritedHead = Object.create({ head: sha1('1'), headMode: '100644' });
   Object.assign(inheritedHead, { kind: 'changed', path: 'a', unstaged: 'added' });
   // The inherited head is invisible, so this is a plain intent-to-add entry; as a staged deletion it lacks its head.

@@ -10,7 +10,7 @@ import { assertBindSource } from './docker.js';
 import { encodeFrame } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { Cancelled, EXIT, Job, type CommandDeps } from './job.js';
-import { describeError, filesAndBytes, sessionEnded } from './messages.js';
+import { describeError, filesAndBytes, serverLine, sessionEnded } from './messages.js';
 import { resolveOutDir, sweepPartialBundles } from './report-dir.js';
 import { cloneHead, findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession, PromptCancelled } from './session.js';
@@ -69,8 +69,10 @@ export async function assertBinds(dirs: string[], guard: GuardMount): Promise<vo
  * The login of a job. The first Ctrl+C ends a question (`CliSession.login` races each against the
  * job's signal) but lets a request in flight finish, so the session it made is logged out again. The
  * second ends the request too: a session the server may have made then stays until it expires.
+ * The server's address comes before the questions and is itself none: with a piped stdin every answer is the next line.
  */
 export function loginForJob(client: ServerClient, deps: CommandDeps, job: Job): Promise<CliSession> {
+  deps.stderr.write(`${serverLine(client.baseUrl)}\n`);
   return job.untilForced(CliSession.login(client, deps.prompter, () => deps.clock.now(), job.signal));
 }
 

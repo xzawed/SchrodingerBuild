@@ -1,5 +1,5 @@
-import { watch, type FSWatcher } from 'node:fs';
 import { normalizeRepoEvent } from './repo-events.js';
+import { watchSteadily, type Watch } from './rewatch.js';
 
 const BATCH_MS = 200;
 /** Past this many paths in one batch a full rescan is cheaper than the list. */
@@ -7,9 +7,9 @@ const MAX_PATHS = 500;
 
 /**
  * Watches the host clone recursively and hands repo-relative paths to `send` in 200 ms batches.
- * `['']` asks for a full rescan (no file name from the platform, too many paths, watcher error).
+ * `['']` asks for a full rescan (no file name from the platform, too many paths, a watcher that broke or is back).
  */
-export function watchRepo(clonePath: string, send: (repoRels: string[]) => void): { dispose(): void } {
+export function watchRepo(clonePath: string, send: (repoRels: string[]) => void, log: (line: string) => void, watch?: Watch): { dispose(): void } {
   const pending = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -30,23 +30,26 @@ export function watchRepo(clonePath: string, send: (repoRels: string[]) => void)
     timer ??= setTimeout(flush, BATCH_MS);
   };
 
-  let watcher: FSWatcher | undefined;
-  try {
-    watcher = watch(clonePath, { recursive: true }, (_event, filename) => {
+  // Without a host watcher the container still rescans the repository periodically.
+  const watcher = watchSteadily({
+    path: clonePath,
+    recursive: true,
+    what: 'repository',
+    onEvent: (_event, filename) => {
       const rel = normalizeRepoEvent(typeof filename === 'string' ? filename : null);
       if (rel !== undefined) add(rel);
-    });
-    watcher.on('error', () => add(''));
-  } catch {
-    // Without a host watcher the container still rescans the repository periodically.
-  }
+    },
+    onGap: () => add(''),
+    log,
+    watch,
+  });
 
   return {
     dispose() {
       closed = true;
       if (timer !== undefined) clearTimeout(timer);
       pending.clear();
-      watcher?.close();
+      watcher.dispose();
     },
   };
 }

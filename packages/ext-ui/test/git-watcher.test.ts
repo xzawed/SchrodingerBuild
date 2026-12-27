@@ -55,9 +55,7 @@ test('watchGitDirs calls back on a HEAD change and stops after dispose', async (
   await writeFile(join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
 
   let calls = 0;
-  const watch = watchGitDirs(gitDir, gitDir, () => {
-    calls++;
-  });
+  const watch = watchGitDirs(gitDir, gitDir, () => calls++, () => {});
   try {
     await sleep(100);
     calls = 0;
@@ -89,9 +87,7 @@ test('watchGitDirs skips a folder it cannot watch', async () => {
   // No refs folder.
   await mkdir(gitDir, { recursive: true });
   let calls = 0;
-  const watch = watchGitDirs(gitDir, gitDir, () => {
-    calls++;
-  });
+  const watch = watchGitDirs(gitDir, gitDir, () => calls++, () => {});
   try {
     await sleep(100);
     calls = 0;

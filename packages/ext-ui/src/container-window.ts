@@ -578,7 +578,7 @@ export class ContainerWindow {
     this.startContainerCheck();
     this.startSessionScan();
     this.watchUntitled();
-    this.token = await ctx.tokens.get(record.projectId, record.cloneId);
+    this.token = await ctx.tokens.get(record.projectId, record.cloneId, this.client.baseUrl);
     if (this.token === undefined) return this.end('stopped');
 
     // 2. Status check
@@ -1324,10 +1324,11 @@ export class ContainerWindow {
 
     // After sendInitialKeys: the workspace sync runs, so the container can take the git state.
     this.startGitLoop();
-    this.watcher = watchRepo(record.clonePath, (repoRels) => {
+    const onRepoChange = (repoRels: string[]) => {
       void Promise.resolve(vscode.commands.executeCommand(WS.repoChanged, { repoRels })).catch(() => {});
       this.gitLoop?.trigger();
-    });
+    };
+    this.watcher = watchRepo(record.clonePath, onRepoChange, (line) => ctx.log(line));
 
     this.startPingTimer();
     void this.ping();
@@ -1368,7 +1369,7 @@ export class ContainerWindow {
         // Not once the loop was replaced or the session is ending: stopLoops would not see the watcher.
         if (!('unavailable' in opened) && this.gitLoop === loop && this.ending === undefined) {
           this.gitWatch?.dispose();
-          this.gitWatch = watchGitDirs(opened.gitDir, opened.commonDir, () => loop.trigger());
+          this.gitWatch = watchGitDirs(opened.gitDir, opened.commonDir, () => loop.trigger(), (line) => ctx.log(line));
         }
         return opened;
       },
