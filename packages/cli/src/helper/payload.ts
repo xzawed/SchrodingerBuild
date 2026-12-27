@@ -21,9 +21,13 @@ export interface Manifest {
   run: RunManifest;
 }
 
-/** [계획 결정] design chapter 10 left these limits to the plan. */
+/** [계획 결정] design chapter 10 left these limits to the plan. Both sides apply this one. */
 export const MAX_MANIFEST_BYTES = 1024 * 1024;
-export const MAX_FILES = 100_000;
+/**
+ * The most files a bundle is sealed with. A list of so many fits MAX_MANIFEST_BYTES only with short paths, so either
+ * limit can be hit first. The unsealing side has no such rule: a bundle sealed under another number still opens.
+ */
+export const MAX_FILES = 20_000;
 
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})?$/;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
@@ -48,7 +52,7 @@ function checkManifest(m: unknown, code: HelperErrorCode): Manifest {
   if (typeof source.commit !== 'string' || !COMMIT.test(source.commit) || typeof source.dirty !== 'boolean') throw fail();
   if (typeof source.buildImage !== 'string' || !IMAGE_ID.test(source.buildImage)) throw fail();
   if (!isRunManifest(run)) throw fail();
-  if (!Array.isArray(files) || files.length === 0 || files.length > MAX_FILES) throw fail();
+  if (!Array.isArray(files) || files.length === 0) throw fail();
   const paths = new Set<string>();
   for (const f of files) {
     if (!hasKeys(f, ['path', 'mode', 'size']) || typeof f.path !== 'string') throw fail();
@@ -74,7 +78,7 @@ function checkManifest(m: unknown, code: HelperErrorCode): Manifest {
 
 /** uint32 BE length ‖ UTF-8 JSON, with the list rules applied first. */
 export function encodePayloadHead(m: Manifest): Buffer {
-  if (m.files.length > MAX_FILES) throw new HelperError('MANIFEST_INVALID');
+  if (m.files.length > MAX_FILES) throw new HelperError('TOO_MANY_FILES');
   checkManifest(m, 'MANIFEST_INVALID');
   // Fixed key order, so the same manifest always seals to the same head.
   const text = Buffer.from(
@@ -88,7 +92,7 @@ export function encodePayloadHead(m: Manifest): Buffer {
     }),
     'utf8',
   );
-  if (text.length > MAX_MANIFEST_BYTES) throw new HelperError('MANIFEST_INVALID');
+  if (text.length > MAX_MANIFEST_BYTES) throw new HelperError('LIST_TOO_BIG');
   const head = Buffer.alloc(4 + text.length);
   head.writeUInt32BE(text.length, 0);
   text.copy(head, 4);

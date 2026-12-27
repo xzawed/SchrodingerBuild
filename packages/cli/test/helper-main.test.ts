@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, rename, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { deriveArtifactKey } from '@sbuild/crypto';
@@ -18,6 +18,7 @@ import {
   newKeys,
   openBundle,
   useTempDirs,
+  win32,
   writeCipherTree,
   writeFiles,
   type Keys,
@@ -195,6 +196,44 @@ describe('runHelper build mode', () => {
     expect(h.events.at(-1)).toEqual({ event: 'error', code: 'ABORTED' });
     expect(await readdir(paths.sealed)).toEqual([]);
     expect(zero(artifactKey)).toBe(true);
+  });
+
+  test('a build folder that is a link, or in a folder that is one, is not sealed from', async () => {
+    const linkFolder = (target: string, path: string) => symlink(target, path, win32 ? 'junction' : 'dir');
+    for (const [name, segments] of [
+      ['src', ['src']],
+      ['a parent of dir', ['src', 'services']],
+      ['dir', ['src', 'services', 'api']],
+    ] as const) {
+      const { paths, frame } = await buildCase();
+      const h = start(paths);
+      h.stdin.write(encodeFrame(frame));
+      await h.next('ready');
+      await writeFiles(join(paths.work, 'src', 'services', 'api'), { 'out/app': 'compiled' });
+      // The link leads to a folder that holds a matching file.
+      const place = join(paths.work, ...segments);
+      const away = join(await tempDir(), 'away');
+      await rename(place, away);
+      await linkFolder(away, place);
+
+      h.stdin.write(`seal ${IMAGE_ID}\n`);
+
+      expect(await h.exit, name).toBe(1);
+      expect(h.events.at(-1), name).toEqual({ event: 'error', code: 'NOT_REGULAR' });
+      expect(await readdir(paths.sealed), name).toEqual([]);
+    }
+  });
+
+  test('a build that never made its folder matches nothing', async () => {
+    const { paths, frame } = await buildCase();
+    const h = start(paths);
+    h.stdin.write(encodeFrame({ ...frame, seal: { ...frame.seal, dir: 'services/web' } }));
+    await h.next('ready');
+
+    h.stdin.write(`seal ${IMAGE_ID}\n`);
+
+    expect(await h.exit).toBe(1);
+    expect(h.events.at(-1)).toEqual({ event: 'error', code: 'NO_MATCH', pattern: 0 });
   });
 
   test('an abort while sealing exits 1 and leaves no bundle', async () => {
