@@ -22,7 +22,7 @@
  *   embedded repository would become a gitlink), a symlink or a junction is refused, and a failing `add` writes no
  *   part of the index.
  * - An environment without variables that point git at another repository or add config, without pager, external
- *   diff, trace, replace-ref and graft variables (any spelling), no terminal prompt and no lazy fetch (git 2.44+;
+ *   diff, trace, replace-ref and graft variables (any spelling), no terminal prompt and no lazy fetch (git 2.44.1+;
  *   older git ignores `GIT_NO_LAZY_FETCH`). `GIT_GRAFT_FILE` names a file that does not exist in the empty hooks
  *   folder, so a planted `info/grafts` changes no parents (M9 spike S1: `--no-replace-objects` does not turn grafts
  *   off; a shallow clone's boundary stays).
@@ -152,7 +152,7 @@ export function scrubbedGitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Pr
   return {
     ...env,
     GIT_TERMINAL_PROMPT: '0',
-    // Partial clones: `cat-file` must not ask the remote for a missing object (git 2.44+; older git ignores it).
+    // Partial clones: `cat-file` must not ask the remote for a missing object (git 2.44.1+; older git ignores it).
     GIT_NO_LAZY_FETCH: '1',
   };
 }
