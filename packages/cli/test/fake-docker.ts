@@ -99,6 +99,8 @@ export class FakeDocker implements DockerPort {
   /** Replaces the real helper. */
   helperOverride: ((stdin: NodeJS.ReadableStream, stdout: NodeJS.WritableStream) => Promise<number>) | undefined;
   envBuildGate: Promise<void> = Promise.resolve();
+  /** The builds a signal ended before they were done. */
+  readonly endedBuilds: string[] = [];
   envBuildCode = 0;
   /** docker stop returns without stopping anything. */
   stopHangs = false;
@@ -119,7 +121,8 @@ export class FakeDocker implements DockerPort {
     this.given[where] = (this.given[where] ?? '') + (typeof text === 'string' ? text : text.toString('latin1'));
   }
 
-  async run(args: string[], input?: string | Buffer): Promise<{ code: number; stdout: string; stderr: string }> {
+  async run(args: string[], input?: string | Buffer, _screen?: NodeJS.WritableStream, signal?: AbortSignal): Promise<{ code: number; stdout: string; stderr: string }> {
+    signal?.throwIfAborted();
     this.#give('arguments', `${args.join('\0')}\0`);
     if (input !== undefined) this.#give('input', input);
     const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
@@ -158,9 +161,16 @@ export class FakeDocker implements DockerPort {
     }
     if (args[0] === 'build') {
       const tag = valueOf(args, '-t')!;
-      this.calls.push(`build ${tag.startsWith('sbuild-helper:') ? 'helper' : 'env'}`);
+      const kind = tag.startsWith('sbuild-helper:') ? 'helper' : 'env';
+      this.calls.push(`build ${kind}`);
       if (tag.startsWith('sbuild-env-')) this.envBuilds.push(String(input));
-      await this.envBuildGate;
+      const ended = new Promise<never>((_, reject) => {
+        signal?.addEventListener('abort', () => {
+          this.endedBuilds.push(kind);
+          reject(signal.reason);
+        });
+      });
+      await Promise.race([this.envBuildGate, ended]);
       if (this.envBuildCode !== 0) return { code: this.envBuildCode, stdout: '', stderr: '' };
       const id = `sha256:${(++this.#n).toString(16).padStart(64, '0')}`;
       this.images.set(tag, id);
@@ -239,9 +249,9 @@ export class FakeDocker implements DockerPort {
         app: mounts[HELPER_PATHS.app] ?? '',
         reports: mounts[HELPER_PATHS.reports] ?? '',
       };
-      exit = (this.helperOverride ? this.helperOverride(toHelper, stdout) : runHelper({ stdin: toHelper, stdout, paths })).finally(() =>
-        stdout.end(),
-      );
+      // This docker's volumes are folders on a disk.
+      const helper = () => runHelper({ stdin: toHelper, stdout, paths, isTmpfs: async () => true });
+      exit = (this.helperOverride ? this.helperOverride(toHelper, stdout) : helper()).finally(() => stdout.end());
     } else {
       let stopNow!: () => void;
       const stopped = new Promise<void>((r) => (stopNow = r));

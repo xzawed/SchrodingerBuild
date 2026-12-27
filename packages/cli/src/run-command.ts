@@ -1,10 +1,10 @@
 import { open, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { BUNDLE_HEADER_LENGTH, parseBundleHeader } from '@sbuild/crypto';
-import { type KeyVersion, type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
+import { type ServerClient, type SessionMonitor, type SessionStatus } from '@sbuild/edit-client';
 import { isCommandArg, isEnvKey, isEnvValue, isMountPath, LIMITS } from '@sbuild/targets';
 import { UsageError, type CredentialSource } from './args.js';
-import { assertBinds, failure, loginForJob, reportFailure } from './build-command.js';
+import { assertBinds, failure, loginForJob, redeemKeys, reportFailure } from './build-command.js';
 import { bundleInfo, bundleLine } from './bundle-info.js';
 import { sweep } from './cleanup.js';
 import { readCredentialFile, readCredentialStdin } from './credential.js';
@@ -123,8 +123,9 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
     await assertBinds([dirname(bundlePath)], guard);
     const client = deps.client(server);
     const volumeBytes = Math.max(64 * MIB, 2 * header.size);
-    ctx = { bundlePath, projectId: header.projectId, guard, helperImage: await deps.helperImage(), seccompProfile: deps.seccompProfile(), volumeBytes };
     job = new Job(deps, header.projectId);
+    const helperImage = await job.untilForced(deps.helperImage(job.signal));
+    ctx = { bundlePath, projectId: header.projectId, guard, helperImage, seccompProfile: deps.seccompProfile(), volumeBytes };
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, header.projectId, job.ids.createdAtSec));
     access =
@@ -167,24 +168,10 @@ export async function runCommand(p: RunParams, deps: CommandDeps): Promise<numbe
   }
 }
 
-/** The artifact keys. Ones that arrive after the job stopped are zeroed: nothing will use them. */
-async function redeemKeys(job: Job, access: RunAccess, projectId: string): Promise<KeyVersion[]> {
-  const redeeming = access.artifactKeys(projectId, job.signal);
-  try {
-    return await job.until(redeeming);
-  } catch (err) {
-    void redeeming.then(
-      (keys) => keys.forEach((k) => k.key.fill(0)),
-      () => undefined,
-    );
-    throw err;
-  }
-}
-
 async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAccess, ctx: RunContext, ended: (code: number) => number): Promise<number> {
   const keyBuffers: Buffer[] = [];
   try {
-    const artifactKeys = await redeemKeys(job, access, ctx.projectId);
+    const artifactKeys = await redeemKeys(job, access.artifactKeys(ctx.projectId, job.signal), (keys) => keys.map((k) => k.key));
     keyBuffers.push(...artifactKeys.map((k) => k.key));
 
     const volume = await job.createVolume('run', ctx.volumeBytes);
@@ -219,7 +206,7 @@ async function runApp(p: RunParams, deps: CommandDeps, job: Job, access: RunAcce
     // A notice only: what was sealed before a rotation keeps starting (M14 design 5.3).
     if (artifactKeys.some((k) => k.version === about.keyVersion && k.status === 'readonly')) deps.stderr.write(`${keyVersionRotated()}\n`);
     const mounted = appMountPaths({ writable: run.writable, dataVolumes: p.dataVolumes });
-    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, run.dockerfile, mounted, p.rebuildEnv, deps.stderr));
+    const imageId = await ensureEnvImage(deps.docker, ctx.projectId, run.dockerfile, mounted, p.rebuildEnv, deps.stderr, job.signal);
 
     await assertBinds([], ctx.guard);
     const { env, envFile } = appEnv({ bundle: run.env, files: p.fileEnv, flags: p.env }, deps.platform ?? process.platform);

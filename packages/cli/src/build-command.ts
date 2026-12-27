@@ -11,7 +11,7 @@ import { encodeFrame } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { Cancelled, EXIT, Job, type CommandDeps } from './job.js';
 import { describeError, filesAndBytes, sessionEnded } from './messages.js';
-import { resolveOutDir } from './report-dir.js';
+import { resolveOutDir, sweepPartialBundles } from './report-dir.js';
 import { cloneHead, findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession, PromptCancelled } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
@@ -31,6 +31,19 @@ interface BuildContext {
 /** Every key buffer of a redeem reply, of either purpose. */
 export function redeemedKeys(r: Awaited<ReturnType<ServerClient['redeemBuildToken']>>): Buffer[] {
   return r.purpose === 'build' ? [r.nameKey, ...r.keys.map((k) => k.key)] : r.artifactKeys.map((k) => k.key);
+}
+
+/** The keys of a job. Ones that arrive after the job stopped are zeroed: nothing will use them. */
+export async function redeemKeys<T>(job: Job, redeeming: Promise<T>, keysOf: (reply: T) => Buffer[]): Promise<T> {
+  try {
+    return await job.until(redeeming);
+  } catch (err) {
+    void redeeming.then(
+      (reply) => keysOf(reply).forEach((k) => k.fill(0)),
+      () => undefined,
+    );
+    throw err;
+  }
 }
 
 /** How long the helper may take to exit after `sealed` (or, for a test, after `exported`). */
@@ -58,9 +71,7 @@ export async function assertBinds(dirs: string[], guard: GuardMount): Promise<vo
  * second ends the request too: a session the server may have made then stays until it expires.
  */
 export function loginForJob(client: ServerClient, deps: CommandDeps, job: Job): Promise<CliSession> {
-  const loggingIn = CliSession.login(client, deps.prompter, () => deps.clock.now(), job.signal);
-  loggingIn.catch(() => undefined);
-  return Promise.race([loggingIn, job.forced.then(() => Promise.reject(new Cancelled('interrupt')))]);
+  return job.untilForced(CliSession.login(client, deps.prompter, () => deps.clock.now(), job.signal));
 }
 
 /** Writes what went wrong. A stopped job has already said why. */
@@ -92,10 +103,14 @@ export async function buildCommand(p: { cwd: string; target?: string; outDir: st
     const guard = await deps.guardMount();
     await assertBinds([clone.root, outDir], guard);
     const client = deps.client(clone.server);
-    ctx = { root: clone.root, projectId: clone.projectId, outDir, guard, helperImage: await deps.helperImage(), seccompProfile: deps.seccompProfile(), client };
+    // Before the helper image, so the first Ctrl+C ends a build of it instead of leaving it to run on.
     job = new Job(deps, clone.projectId);
+    const helperImage = await job.untilForced(deps.helperImage(job.signal));
+    ctx = { root: clone.root, projectId: clone.projectId, outDir, guard, helperImage, seccompProfile: deps.seccompProfile(), client };
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
+    // A .partial left by a helper that was killed while it sealed.
+    await job.until(sweepPartialBundles(outDir, deps.clock.now()));
     session = await loginForJob(client, deps, job);
   } catch (err) {
     return failure(err, deps);
@@ -138,7 +153,7 @@ async function runBuild(
   const keyBuffers: Buffer[] = [];
   try {
     const issued = await job.until(ctx.client.issueBuildToken(session.accessToken, ctx.projectId, 'build'));
-    const redeemed = await job.until(ctx.client.redeemBuildToken(issued.token));
+    const redeemed = await redeemKeys(job, ctx.client.redeemBuildToken(issued.token), redeemedKeys);
     // Every key the reply carried is zeroed in finally, whatever the purpose turned out to be.
     keyBuffers.push(...redeemedKeys(redeemed));
     if (redeemed.purpose !== 'build') throw new ApiError('redeemBuildToken', 200, 'BAD_RESPONSE');
@@ -191,7 +206,7 @@ async function runBuild(
     // The helper unpacks while the environment image builds.
     const caches = target.build.caches.map((path) => ({ volume: cacheVolumeName(ctx.projectId, path), path }));
     const mounted = buildMountPaths({ caches, writable: target.build.writable });
-    const imageId = await job.until(ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, mounted, p.rebuildEnv, deps.stderr));
+    const imageId = await ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, mounted, p.rebuildEnv, deps.stderr, job.signal);
     const ready = await job.helperEvent('ready');
     const skipped = Number(ready.skipped ?? 0);
     deps.stderr.write(`소스를 풀었습니다: ${filesAndBytes(ready)}${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);
