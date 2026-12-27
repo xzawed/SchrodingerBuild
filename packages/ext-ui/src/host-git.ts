@@ -6,8 +6,13 @@
  * - `-c core.hooksPath=<empty host folder>`: no hooks (`post-index-change` on `add`). The folder is checked empty
  *   before the first guarded call; it lives in the extension's global storage, which the container cannot write.
  * - `--attr-source=<empty tree>`: a planted work-tree `.gitattributes` (filters, `text`, `working-tree-encoding`)
- *   is ignored. `.git/info/attributes` and a global `core.attributesFile` still apply; the container cannot
- *   write either (design 7.1).
+ *   is ignored. `.git/info/attributes` and `core.attributesFile` still apply; the container cannot write either
+ *   (design 7.1), so what they say of line ends and encodings is left alone.
+ * - Filter drivers (`filter.<name>.clean`/`.process`), whichever attributes file picks them, are turned off by name
+ *   (`filtersOff`): ciphertext has no use for one. The names are read before every call that can run one: status, and
+ *   every write (`add`, `commit` and `rm --cached` ran a filter, `restore --staged` did not, measured with 2.56). The
+ *   other calls, `host-history.ts` included, read objects, refs, config and the index, never the content of a work-tree
+ *   file, and ran none.
  * - `--literal-pathspecs`, and `--` before path arguments (`add` reads its paths NUL-separated from stdin).
  * - Status: `--no-optional-locks` (no `index.lock`, so it does not get in the way of the user's git) and
  *   `--ignore-submodules=all` (it does not run git inside a populated submodule, whose git directory may sit in the
@@ -26,8 +31,9 @@
  *   maintenance after the write, no editor (`core.editor=true`, and `GIT_EDITOR=true` for every call), and no
  *   config-defined hooks. git 2.54 added hooks defined in config (`hook.<name>.command`/`.event`), which run whatever
  *   `core.hooksPath` says (measured with 2.56). git 2.55+ turns them off per event (`hook.<event>.enabled=false`);
- *   2.54 only per name, so every write first reads the names (`hook.<name>.command`) and turns each off. `git commit`
- *   adds `--no-verify` and `-c commit.gpgSign=false`. The commit message goes in on standard input only.
+ *   2.54 only per name, so every write first reads the names (`hook.<name>.command`), with those of the filters, and
+ *   turns each off. `git commit` adds `--no-verify` and `-c commit.gpgSign=false`. The commit message goes in on
+ *   standard input only.
  *
  * Every call goes through `runGit` (`execFile` of the git that `programPath` finds in PATH, no shell); only
  * `git --version` has no guard. Paths and object ids here are encrypted paths and git ids; they still never go into
@@ -51,7 +57,7 @@ import {
   isRepoPath,
   parseGitState,
 } from '@sbuild/ext-protocol';
-import { programPath } from '@sbuild/host-tools';
+import { FILTER_KEYS_ARGS, filterOffArgs, programPath } from '@sbuild/host-tools';
 import { conflictStyleFrom, gitSupport, gitVersion, operationFrom, parsePorcelainV2, sameFolder } from './git-status.js';
 
 export interface GitContext {
@@ -294,12 +300,23 @@ async function configHookNames(ctx: GitContext): Promise<string[] | undefined> {
   return names;
 }
 
-/** An index write: `writeGuardArgs`, every config hook turned off by name, `WRITE_TIMEOUT_MS`. */
+/**
+ * The arguments that turn off every configured filter driver for one call. `undefined` when the names cannot be read or
+ * one cannot be passed in `-c` (`filterOffArgs`); the call then does not run.
+ */
+async function filtersOff(ctx: GitContext): Promise<string[] | undefined> {
+  const list = await runGit(ctx, [...FILTER_KEYS_ARGS]);
+  // Exit code 1: none.
+  if (list.code === 1) return [];
+  return list.code === 0 ? filterOffArgs(list.stdout) : undefined;
+}
+
+/** An index write: `writeGuardArgs`, every config hook and filter turned off by name, `WRITE_TIMEOUT_MS`. */
 async function runWriteGit(ctx: GitContext, args: string[], opts: RunOptions = {}): Promise<RunResult> {
-  const names = await configHookNames(ctx);
-  if (names === undefined) return NOT_RUN;
+  const [names, filters] = await Promise.all([configHookNames(ctx), filtersOff(ctx)]);
+  if (names === undefined || filters === undefined) return NOT_RUN;
   const off = names.flatMap((name) => ['-c', `hook.${name}.enabled=false`]);
-  return runGit(ctx, [...writeGuardArgs(), ...off, ...args], { timeoutMs: WRITE_TIMEOUT_MS, ...opts });
+  return runGit(ctx, [...writeGuardArgs(), ...off, ...filters, ...args], { timeoutMs: WRITE_TIMEOUT_MS, ...opts });
 }
 
 /** Groups paths so one command line stays short. */
@@ -374,9 +391,11 @@ export interface GitStateLimits {
 }
 
 async function readStateOnce(ctx: GitContext, seq: number, statusMaxBytes: number): Promise<GitStateArgs | undefined> {
+  const filters = await filtersOff(ctx);
+  if (filters === undefined) return undefined;
   const status = await runGit(
     ctx,
-    ['--no-optional-locks', '--no-replace-objects', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'],
+    [...filters, '--no-optional-locks', '--no-replace-objects', 'status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'],
     { maxBuffer: statusMaxBytes },
   );
   let output = status.stdout;
