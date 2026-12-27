@@ -266,8 +266,7 @@ export class ContainerWindow {
   private rekeyRequired = false;
   private workspaceReady = false;
   private rekeying = false;
-  /** M8 Task 3: a Rust debug notice whose record goes with the import's record write, still to come. */
-  /** Notice records (`noticeShownKey`, `toolsNoticeKey`) to write with the import's record. */
+  /** Notice records (`noticeShownKey`, `toolsNoticeKey`) to write with the import's record, still to come (M8). */
   private noticesForImportWrite: string[] = [];
   private importRecordWritten = false;
   /** Versions the server answered with 410 KEY_DESTROYED, at the start and on pings. */
@@ -1430,8 +1429,9 @@ export class ContainerWindow {
   }
 
   /**
-   * W8 (roadmap 8.1): the end check's scanner and baseline on an interval, so a plaintext `.gitattributes` planted
-   * through /repo is reported before the user commits on the host. Counts only; stopLoops stops it.
+   * W8 (roadmap 8.1): the end check's scanner and baseline on an interval, so an entry that is not ciphertext is
+   * reported before the user commits on the host. /repo is read-only in the container since M7; kept as a second layer
+   * (M7 design 5.9). Counts only; stopLoops stops it.
    */
   private startSessionScan(): void {
     if (this.sessionScan !== undefined || this.ending !== undefined) return;

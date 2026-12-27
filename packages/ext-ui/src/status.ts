@@ -1,5 +1,5 @@
 export type UiState =
-  | { kind: 'local'; protectedRepo: boolean }
+  | { kind: 'local' }
   | { kind: 'editing'; remainingSec: number; connected: boolean; failingForSec: number; rekeyRequired: boolean };
 
 function remaining(sec: number): string {
@@ -17,9 +17,7 @@ function elapsed(sec: number): string {
 }
 
 export function statusText(s: UiState): string {
-  if (s.kind === 'local') {
-    return s.protectedRepo ? '$(lock) SchrodingerBuild: 보호된 프로젝트' : '$(lock) SchrodingerBuild';
-  }
+  if (s.kind === 'local') return '$(lock) SchrodingerBuild: 보호된 프로젝트';
   const parts = [`$(unlock) 편집 중 · 남은 시간 ${remaining(s.remainingSec)}`];
   if (!s.connected) parts.push(`$(warning) 서버 연결 끊김 ${elapsed(s.failingForSec)}째`);
   if (s.rekeyRequired) parts.push('재암호화 필요');
