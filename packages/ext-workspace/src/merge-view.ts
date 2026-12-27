@@ -15,7 +15,8 @@ export interface MergedDocument {
   disk(): Promise<string | undefined>;
   /** Reads the active editor's file from the disk again. */
   revert(): Promise<unknown>;
-  wait(ms: number): Promise<void>;
+  /** Settles as soon as its text changes, or after `ms`. */
+  changed(ms: number): Promise<void>;
 }
 
 /** `unsaved`: the editor holds other, unsaved text. `old-text`: it still shows another text than the disk. */
@@ -35,12 +36,20 @@ export async function showsMerged(doc: MergedDocument): Promise<MergeViewOutcome
   for (let look = 0; ; look++) {
     const disk = await doc.disk();
     // Nothing is awaited from here to the revert: text typed during the read counts as unsaved.
-    const text = doc.text();
-    if (disk === undefined || text === undefined || shown(text) === shown(disk)) return 'shown';
+    const loaded = (): boolean => {
+      const text = doc.text();
+      return disk === undefined || text === undefined || shown(text) === shown(disk);
+    };
+    if (loaded()) return 'shown';
     if (doc.dirty()) return 'unsaved';
     if (look === MERGE_VIEW_WAITS_MS.length) return 'old-text';
-    if (doc.active()) await doc.revert().catch(() => {});
-    await doc.wait(MERGE_VIEW_WAITS_MS[look]);
+    // Looked at right when the text can have come: what the user types on top of it later is not unsaved old text.
+    if (doc.active()) {
+      await doc.revert().catch(() => {});
+      if (loaded()) return 'shown';
+    }
+    await doc.changed(MERGE_VIEW_WAITS_MS[look]);
+    if (loaded()) return 'shown';
   }
 }
 

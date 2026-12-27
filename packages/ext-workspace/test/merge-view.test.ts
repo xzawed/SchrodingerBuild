@@ -20,7 +20,7 @@ function doc(o: { text?: string; disk?: string; dirty?: boolean; active?: boolea
     revert: vi.fn(async () => {
       if (++reverts === (o.reverts ?? 1)) load();
     }),
-    wait: vi.fn(async (_ms: number) => {
+    changed: vi.fn(async (_ms: number) => {
       if (++waits === o.waits) load();
     }),
   } satisfies MergedDocument;
@@ -32,7 +32,7 @@ test('an editor that has the merged text already is left alone', async () => {
     const { fake } = doc({ text });
     expect(await showsMerged(fake)).toBe('shown');
     expect(fake.revert).not.toHaveBeenCalled();
-    expect(fake.wait).not.toHaveBeenCalled();
+    expect(fake.changed).not.toHaveBeenCalled();
   }
   // The editor leaves a BOM out and gives mixed line ends as one.
   const { fake } = doc({ text: 'a\nb\nc\n', disk: '\ufeffa\r\nb\nc\r\n' });
@@ -64,19 +64,45 @@ test('unsaved text is never thrown away: the user is told', async () => {
   expect(typed.fake.revert).not.toHaveBeenCalled();
 });
 
+test('text typed on top of the merged text is the work of the user, not unsaved old text', async () => {
+  // Typed before the disk is looked at once more.
+  const typedAtSecondLook = (d: ReturnType<typeof doc>) => {
+    d.fake.disk.mockImplementationOnce(async () => {
+      d.fake.disk.mockImplementation(async () => {
+        d.state.text = 'resolved\n';
+        d.state.dirty = true;
+        return DISK;
+      });
+      return DISK;
+    });
+    return d.fake;
+  };
+  // After the revert loaded the merged text, and after the editor read the file again on its own.
+  expect(await showsMerged(typedAtSecondLook(doc({})))).toBe('shown');
+  expect(await showsMerged(typedAtSecondLook(doc({ active: false, waits: 1 })))).toBe('shown');
+
+  // Typed on top of the old text during the wait: still told.
+  const old = doc({ active: false });
+  old.fake.changed.mockImplementation(async () => {
+    old.state.text = `${OLD}typed`;
+    old.state.dirty = true;
+  });
+  expect(await showsMerged(old.fake)).toBe('unsaved');
+});
+
 test('the revert goes to the active editor only; another one is waited for', async () => {
   // The revert command takes whatever editor is active.
   const { fake } = doc({ active: false, waits: 1 });
   expect(await showsMerged(fake)).toBe('shown');
   expect(fake.revert).not.toHaveBeenCalled();
-  expect(fake.wait).toHaveBeenCalledTimes(1);
+  expect(fake.changed).toHaveBeenCalledTimes(1);
 });
 
 test('an editor that keeps the old text is told, after a bounded wait', async () => {
   for (const active of [true, false]) {
     const { fake } = doc({ active, reverts: 99 });
     expect(await showsMerged(fake)).toBe('old-text');
-    expect(fake.wait.mock.calls.map(([ms]) => ms)).toEqual(MERGE_VIEW_WAITS_MS);
+    expect(fake.changed.mock.calls.map(([ms]) => ms)).toEqual(MERGE_VIEW_WAITS_MS);
     expect(fake.revert.mock.calls.length).toBe(active ? MERGE_VIEW_WAITS_MS.length : 0);
   }
   expect(MERGE_VIEW_WAITS_MS.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(2_000);

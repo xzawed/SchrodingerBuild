@@ -431,7 +431,18 @@ export function registerGitScm(
         }
       },
       revert: async () => vscode.commands.executeCommand('workbench.action.files.revert'),
-      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      changed: (ms) =>
+        new Promise((resolve) => {
+          const done = (): void => {
+            clearTimeout(timer);
+            changes.dispose();
+            resolve();
+          };
+          const timer = setTimeout(done, ms);
+          const changes = vscode.workspace.onDidChangeTextDocument((e) => {
+            if (e.contentChanges.length > 0 && e.document === openDocument(plainRel)) done();
+          });
+        }),
     });
     const line = mergeViewNotice(outcome, plainRel);
     if (line !== undefined) warn(line);
