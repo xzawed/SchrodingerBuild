@@ -631,8 +631,9 @@ export function restoreNotices(
   }
   if (ignored.kept > 0) {
     notices.warnings.push(
-      `SchrodingerBuild: 보관한 무시 파일 ${ignored.kept}개는 키를 받지 못했거나, 지금은 무시 대상이 아니거나, ` +
-        '같은 경로에 저장소 파일이 있어 되살리지 않았습니다.',
+      `SchrodingerBuild: 보관한 무시 파일 ${ignored.kept}개는 키를 받지 못했거나, 보관본이 손상되어 열리지 않거나, ` +
+        '지금은 무시 대상이 아니거나, 보관 제외 목록에 있거나, 크기나 개수 한도를 넘거나, ' +
+        '같은 경로에 저장소 파일이 있어 되살리지 않고 남겨 두었습니다.',
     );
   }
   return notices;
