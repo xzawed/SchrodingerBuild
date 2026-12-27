@@ -50,7 +50,8 @@ const TOKEN_BYTES = 32;
 
 const ACTIVE = 'used_at IS NULL AND invalidated_at IS NULL AND expires_at > now()';
 // A used or invalidated link keeps no pending secret, step token or mail code. An expired one keeps
-// them until the next link of the same purpose supersedes it.
+// them until the next link of the same purpose supersedes it, or until the clean-up deletes the row
+// 30 days after it expired.
 const SECRET_COLUMNS = [
   'pending_totp_secret_enc',
   'step_token_hash',

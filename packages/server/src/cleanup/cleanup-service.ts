@@ -24,6 +24,8 @@ export interface CleanupOptions {
   /** Checked between two steps: once aborted, the run ends after the step in progress. */
   signal?: AbortSignal;
   batchSize?: number;
+  /** Told about a table that could not be finished; the run goes on with the next one. Without it, the run throws. */
+  onError?: (table: string, err: unknown) => void;
 }
 
 // Every step is one statement and so one short transaction. It skips rows that others hold and takes no
@@ -38,8 +40,9 @@ export class CleanupService {
     this.#cfg = cfg;
   }
 
-  /** Deletes what is due and returns the number of rows per table it got to. */
+  /** Deletes what is due and returns the number of rows per table it got to, also of one that then failed. */
   async run(opts: CleanupOptions = {}): Promise<Record<string, number>> {
+    const { signal, batchSize = DEFAULT_BATCH_SIZE, onError } = opts;
     const { auditRetentionDays } = this.#cfg;
     const due: Array<[table: string, where: string, days: number]> = Object.entries(EXPIRING).map(
       ([table, where]) => [table, where, EXPIRED_ROW_DAYS],
@@ -48,28 +51,31 @@ export class CleanupService {
 
     const deleted: Record<string, number> = {};
     for (const [table, where, days] of due) {
-      if (opts.signal?.aborted) break;
-      deleted[table] = await this.#delete(table, where, days, opts);
+      if (signal?.aborted) break;
+      deleted[table] = 0;
+      try {
+        let rows: number;
+        do {
+          rows = await this.#step(table, where, days, batchSize);
+          deleted[table] += rows;
+        } while (rows === batchSize && !signal?.aborted);
+      } catch (err) {
+        if (!onError) throw err;
+        onError(table, err);
+      }
     }
     return deleted;
   }
 
-  async #delete(table: string, where: string, days: number, opts: CleanupOptions): Promise<number> {
-    const { signal, batchSize = DEFAULT_BATCH_SIZE } = opts;
-    let total = 0;
-    let rows: number;
-    do {
-      // ARRAY(...) is evaluated once; as a plain IN, the planner may run the LIMIT again and delete more.
-      const { rowCount } = await this.#pool.query(
-        `DELETE FROM ${table} WHERE id = ANY(ARRAY(
-           SELECT t.id FROM ${table} t
-           WHERE ${where}
-           LIMIT $2 FOR UPDATE OF t SKIP LOCKED))`,
-        [days, batchSize],
-      );
-      rows = rowCount ?? 0;
-      total += rows;
-    } while (rows === batchSize && !signal?.aborted);
-    return total;
+  async #step(table: string, where: string, days: number, batchSize: number): Promise<number> {
+    // ARRAY(...) is evaluated once; as a plain IN, the planner may run the LIMIT again and delete more.
+    const { rowCount } = await this.#pool.query(
+      `DELETE FROM ${table} WHERE id = ANY(ARRAY(
+         SELECT t.id FROM ${table} t
+         WHERE ${where}
+         LIMIT $2 FOR UPDATE OF t SKIP LOCKED))`,
+      [days, batchSize],
+    );
+    return rowCount ?? 0;
   }
 }

@@ -165,6 +165,35 @@ describe('CleanupService', () => {
     expect(await cleanup.run({ signal: AbortSignal.abort() })).toEqual({});
   });
 
+  test('a table that fails keeps its count, and the others are still cleaned', async () => {
+    await insert('refresh_tokens', '31 days', 25);
+    await insert('build_tokens', '31 days', 5);
+    const { pool } = t.deps;
+    const original = pool.query.bind(pool) as (...args: unknown[]) => Promise<unknown>;
+    // The second step loses its connection.
+    const failSecondStep = () => {
+      let steps = 0;
+      return vi
+        .spyOn(pool, 'query')
+        .mockImplementation(((...args: unknown[]) =>
+          ++steps === 2 ? original('SELECT pg_terminate_backend(pg_backend_pid())') : original(...args)) as never);
+    };
+
+    const failing = failSecondStep();
+    const errors: unknown[][] = [];
+    const onError = (...args: unknown[]): void => void errors.push(args);
+    expect(await cleanup.run({ batchSize: 10, onError })).toEqual({ ...NOTHING, refresh_tokens: 10, build_tokens: 5 });
+    expect(errors).toEqual([['refresh_tokens', expect.objectContaining({ code: '57P01' })]]);
+    failing.mockRestore();
+    expect(await countOf('refresh_tokens')).toBe(15);
+
+    // Without onError nothing is swallowed.
+    failSecondStep();
+    await expect(cleanup.run({ batchSize: 10 })).rejects.toMatchObject({ code: '57P01' });
+    vi.restoreAllMocks();
+    expect(await cleanup.run()).toEqual({ ...NOTHING, refresh_tokens: 5 });
+  });
+
   test('audit rows are kept unless a retention is set, and then by their age', async () => {
     const { pool } = t.deps;
     await pool.query('TRUNCATE audit_log');

@@ -193,6 +193,20 @@ describe('startCleanup', () => {
     expect(logs).toHaveLength(2);
   });
 
+  test('logs a table that failed and the rows that were deleted all the same', async () => {
+    const boom = new Error('boom');
+    const cleanup = fakeCleanup(async (opts) => {
+      opts?.onError?.('refresh_tokens', boom);
+      return { refresh_tokens: 4000, build_tokens: 0, audit_log: 7 };
+    });
+    stop = startCleanup(cleanup, { log });
+    await settle();
+    expect(logs).toEqual([
+      { msg: 'clean-up of refresh_tokens failed', err: boom },
+      { msg: 'clean-up deleted refresh_tokens=4000 audit_log=7', err: undefined },
+    ]);
+  });
+
   test('stop() ends a run in progress and resolves when it has ended', async () => {
     let finish!: () => void;
     let signal: AbortSignal | undefined;

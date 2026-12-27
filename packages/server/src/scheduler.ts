@@ -73,7 +73,9 @@ export function startCleanup(
   const stopping = new AbortController();
   const stop = runEvery(intervalMs, async () => {
     try {
-      const deleted = Object.entries(await cleanup.run({ signal: stopping.signal })).filter(([, rows]) => rows > 0);
+      const onError = (table: string, err: unknown): void => log(`clean-up of ${table} failed`, err);
+      const counts = await cleanup.run({ signal: stopping.signal, onError });
+      const deleted = Object.entries(counts).filter(([, rows]) => rows > 0);
       if (deleted.length > 0) log(`clean-up deleted ${deleted.map(([table, rows]) => `${table}=${rows}`).join(' ')}`);
     } catch (err) {
       log('clean-up failed', err);
