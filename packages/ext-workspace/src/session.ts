@@ -410,8 +410,8 @@ export interface TerminalSettings {
  * value is read as the editors read it (VS Code 1.144.0 and 1.151.1, Cursor 3.31.15), so `undefined`, a key the editor
  * does not have, is never a problem:
  * - `enablePersistentSessions` is on when truthy. Alone it already keeps the titles of terminals in the editor area.
- * - `persistentSessionReviveProcess` counts only while sessions are on. Any value but `never` keeps the output at exit;
- *   one this code does not know counts too.
+ * - `persistentSessionReviveProcess` counts only while sessions are on. `onExit` and `onExitAndWindowClose` keep the output;
+ *   a value this code does not know is listed too.
  * - `shellIntegration.history` is the number of commands kept; a value that is no number means the default of 100.
  */
 export function terminalProblems(s: TerminalSettings): string[] {

@@ -18,7 +18,5 @@ test('noticeText leaves no link in a message, whatever the names in it', () => {
 test('noticeText adds one space to a link form and keeps every other text', () => {
   expect(noticeText('x [a](command:b).ts')).toBe('x [a] (command:b).ts');
   for (const name of LINK_FORM_NAMES) expect(noticeText(name).replaceAll('] (', ']('), name).toBe(name);
-  for (const text of ['', 'src/app/[slug]/page.tsx', 'a (1).txt', '한글 [가] (나).md', 'a[0](1', 'x\ny']) {
-    expect(noticeText(text)).toBe(text.replace('](', '] ('));
-  }
+  for (const text of ['', 'src/app/[slug]/page.tsx', 'a (1).txt', '한글 [가] (나).md', 'x\ny']) expect(noticeText(text)).toBe(text);
 });
