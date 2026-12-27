@@ -114,7 +114,8 @@ export const SESSION_NOT_ENDED_TEXT =
 
 /**
  * Ends the clone's stored edit session, at its server and on this PC. `client` is undefined without a usable address.
- * 'left': the server did not end it (a 401 says it was over already), or the token is another server's and was not sent.
+ * 'ended' includes a 401: the session was over already. 'left': the server did not end it, or the token is another
+ * server's and was not sent.
  * The token is deleted in every case.
  */
 export async function endStoredSession(
