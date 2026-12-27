@@ -1,11 +1,13 @@
 // node --test scripts/e2e/m3b.test.mjs
 // Checks of the M3-B driver that run before it looks at an editor, Docker or the network.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const DRIVER = fileURLToPath(new URL('./m3b.mjs', import.meta.url));
@@ -26,17 +28,56 @@ test('window refuses a --clone that is not a git repository', () => {
   assert.doesNotMatch(r.stdout, /windows/);
 });
 
-// Grok review of PR #111: a control that cannot open its editor must not leave a planted folder behind. The driver's
-// temporary folder is a new empty one, so what this run made is all that can be there.
-test('b11-control stops before planting anything when VS Code is not there', () => {
+test('prepare refuses a --workspace-trust that is neither on nor off, and makes nothing', () => {
   const temp = mkdtempSync(join(tmpdir(), 'sbuild-m3b-test-'));
   try {
-    const r = driver(['b11-control'], { SBUILD_E2E_CODE: join(temp, 'no-editor', 'Code.exe'), TEMP: temp, TMP: temp, TMPDIR: temp });
+    const r = driver(['prepare', '--editor', 'cursor', '--profile', 'm3b-test', '--workspace-trust', 'maybe'], { TEMP: temp, TMP: temp, TMPDIR: temp });
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /no VS Code/);
+    assert.match(r.stderr, /--workspace-trust on\|off/);
     assert.deepEqual(readdirSync(temp), []);
   } finally {
     rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('watch-window needs a prepared profile with a launched queue', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'sbuild-m3b-test-'));
+  try {
+    let r = driver(['watch-window', '--profile', 'm3b-test'], tempEnv(temp));
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /run prepare first/);
+    mkdirSync(join(temp, 'sbuild-e2e', 'profiles'), { recursive: true });
+    writeFileSync(join(temp, 'sbuild-e2e', 'profiles', 'm3b-test.json'), JSON.stringify({ editor: 'code' }));
+    r = driver(['watch-window', '--profile', 'm3b-test', '--keep-behind'], tempEnv(temp));
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /no queue/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('watch-window writes into the run\'s log and ends with the queue', { skip: process.platform !== 'win32' && 'a Windows helper', timeout: 120_000 }, async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'sbuild-m3b-test-'));
+  const work = join(temp, 'sbuild-e2e', 'm3b');
+  const log = join(work, 'm3b-test.jsonl');
+  const records = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  let child;
+  try {
+    for (const dir of [work, join(temp, 'sbuild-e2e', 'profiles')]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(temp, 'sbuild-e2e', 'profiles', 'm3b-test.json'), JSON.stringify({ editor: 'code' }));
+    writeFileSync(join(work, 'm3b-test-queue.json'), '{}');
+    child = spawn(process.execPath, [DRIVER, 'watch-window', '--profile', 'm3b-test', '--keep-behind'], { stdio: 'ignore', env: { ...process.env, ...tempEnv(temp) } });
+    const ended = once(child, 'exit');
+    while (records().length === 0 && child.exitCode === null) await sleep(200);
+    const [{ ts, ...first }] = records();
+    assert.deepEqual(first, { type: 'editorWindow', event: 'watching', keepBehind: true });
+    assert.ok(Math.abs(Date.now() - Date.parse(ts)) < 60_000);
+    appendFileSync(log, `${JSON.stringify({ type: 'queueDone', ok: true })}\n`);
+    assert.deepEqual(await ended, [0, null]);
+    assert.deepEqual(records().slice(1).map((r) => r.event ?? r.type), ['queueDone', 'editorGone']);
+  } finally {
+    child?.kill();
+    rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
 
@@ -114,6 +155,22 @@ test('bare, clone-from and worktree make the M4 clones, and cleanup removes ever
   }
 });
 
+test('cleanup of a clone says when docker did not answer, and still removes the folder', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'sbuild-m3b-test-'));
+  const clone = join(temp, 'sbuild-e2e', 'm3b', 'clones', 'a');
+  try {
+    mkdirSync(clone, { recursive: true });
+    // No program is found on this path: neither git nor docker.
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'path')), ...tempEnv(temp), PATH: temp };
+    const r = spawnSync(process.execPath, [DRIVER, 'cleanup', '--clone-name', 'a'], { encoding: 'utf8', timeout: 60_000, env });
+    assert.match(r.stdout, /clone a: docker did not answer/);
+    assert.equal(existsSync(clone), false);
+    assert.equal(r.status, 1);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('clone-from and worktree refuse names and sources that are not there, and make nothing', () => {
   const temp = mkdtempSync(join(tmpdir(), 'sbuild-m4-test-'));
   const env = tempEnv(temp);
@@ -140,15 +197,17 @@ test('clone-from and worktree refuse names and sources that are not there, and m
 // new VS Code profile has to carry the answer.
 const DEV_VSIX = fileURLToPath(new URL('../../packages/ext-ui/dist/sbuild-ui-dev.vsix', import.meta.url));
 test(
-  'prepare for VS Code records the Dev Containers attach confirmation in the new profile',
+  'prepare for VS Code writes the settings and the Dev Containers attach confirmation into the new profile',
   { skip: process.platform !== 'win32' ? 'the driver runs the editor CLI through cmd.exe' : !existsSync(DEV_VSIX) && 'no dev VSIX' },
   async () => {
     const temp = mkdtempSync(join(tmpdir(), 'sbuild-m3b-test-'));
     try {
       const cli = join(temp, 'fake-code.cmd');
       writeFileSync(cli, '@exit /b 0\r\n');
-      const r = driver(['prepare', '--editor', 'code', '--profile', 'm3b-test'], { ...tempEnv(temp), SBUILD_E2E_CODE_CLI: cli });
+      const r = driver(['prepare', '--editor', 'code', '--profile', 'm3b-test', '--workspace-trust', 'on'], { ...tempEnv(temp), SBUILD_E2E_CODE_CLI: cli });
       assert.equal(r.status, 0, r.stderr);
+      const settings = JSON.parse(readFileSync(join(temp, 'sbuild-e2e', 'profiles', 'm3b-test-ud', 'User', 'settings.json'), 'utf8'));
+      assert.equal(settings['security.workspace.trust.enabled'], true);
       const { DatabaseSync } = await import('node:sqlite');
       const db = new DatabaseSync(join(temp, 'sbuild-e2e', 'profiles', 'm3b-test-ud', 'User', 'globalStorage', 'state.vscdb'));
       try {

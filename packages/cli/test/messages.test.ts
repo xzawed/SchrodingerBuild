@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { ImageError } from '../src/images.js';
-import { describeError, helperFailed } from '../src/messages.js';
+import { describeError, filesAndBytes, helperFailed } from '../src/messages.js';
 import { UnnamedFileError } from '../src/unnamed-file.js';
 
 describe('describeError', () => {
@@ -12,6 +12,17 @@ describe('describeError', () => {
 
   test('no place for the env file says where to look', () => {
     expect(describeError(new UnnamedFileError())).toMatch(/^앱의 환경 변수를 docker에 넘길 파일을 만들지 못했습니다.*\/dev\/shm/);
+  });
+});
+
+describe('what the helper reports', () => {
+  test('counts reach the screen only as counts', () => {
+    expect(filesAndBytes({ files: 3, bytes: 0 })).toBe('파일 3개, 0바이트');
+    for (const bad of ['\u001b[2J', '3', -1, 1.5, NaN, undefined, null, {}]) expect(filesAndBytes({ files: bad, bytes: bad })).toBe('파일 ?개, ?바이트');
+  });
+
+  test('an unknown code is not repeated', () => {
+    for (const code of ['\u001b[31m\nnot a bundle', 'toString', '__proto__']) expect(helperFailed(code, {})).toBe('도우미 오류');
   });
 });
 

@@ -65,11 +65,13 @@ import { planStart, type StartConfig, type StartNotice } from './dev-target.js';
 import { devTargetStopText, type StopTextId } from './dev-target-notices.js';
 import { overlayRecipeHash, type ProbeCode } from './target-image.js';
 import { prepareTargetImage, type TargetImageDeps, type TargetStep } from './target-start.js';
+import { GIT_EMPTY_HOOKS } from './container-window.js';
 import type { UiContext } from './extension.js';
 import { OneAtATime, onChoice } from './flow-gate.js';
 import { isRequestableVersion, isUnavailableAnswer } from './keys.js';
 import { MAVEN_SETTINGS_SCRIPT, mavenProxySettings } from './maven-settings.js';
 import { endNotice, isEndSessionReason, loginErrorNotice, safeErrorName } from './notices.js';
+import { detectOnOpen } from './open-detect.js';
 import { readProjectConfigFile, type HostConfigRead } from './project-config-host.js';
 import { cleanupIfGoneWithin } from './repo-apply.js';
 import { BUTTONS, type MessageId } from './prompt-ids.js';
@@ -407,9 +409,10 @@ async function warnEditorConfig(ctx: UiContext, root: string): Promise<void> {
 }
 
 async function showDetectNotice(ctx: UiContext, root: string): Promise<boolean> {
-  const detected = await detectProtectedRepo(root).catch(() => undefined);
+  const cwd = join(ctx.ext.globalStorageUri.fsPath, GIT_EMPTY_HOOKS);
+  const detected = await detectOnOpen(root, { trusted: vscode.workspace.isTrusted, cwd }).catch(() => undefined);
   if (detected === undefined) return false;
-  const config = await readSbuildConfig(root).catch(() => ({ projectId: undefined }));
+  const { config } = detected;
   const key = detectNoticeKey(root);
   const offersStart = config.projectId === undefined && ctx.ext.globalState.get(key) === undefined;
   const trustWrites = showTrustNotice(ctx, root, vscode.workspace.isTrusted);

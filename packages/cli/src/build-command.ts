@@ -10,7 +10,7 @@ import { assertBindSource } from './docker.js';
 import { encodeFrame } from './helper/frame.js';
 import { ensureEnvImage } from './images.js';
 import { Cancelled, EXIT, Job, type CommandDeps } from './job.js';
-import { describeError, sessionEnded } from './messages.js';
+import { describeError, filesAndBytes, sessionEnded } from './messages.js';
 import { resolveOutDir, sweepPartialBundles } from './report-dir.js';
 import { cloneHead, findClone, readEncryptedFile } from './repo.js';
 import { CliSession, monitorSession, PromptCancelled } from './session.js';
@@ -209,7 +209,7 @@ async function runBuild(
     const imageId = await ensureEnvImage(deps.docker, ctx.projectId, buildDockerfile, mounted, p.rebuildEnv, deps.stderr, job.signal);
     const ready = await job.helperEvent('ready');
     const skipped = Number(ready.skipped ?? 0);
-    deps.stderr.write(`소스를 풀었습니다: 파일 ${ready.files}개, ${ready.bytes}바이트${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);
+    deps.stderr.write(`소스를 풀었습니다: ${filesAndBytes(ready)}${skipped > 0 ? `(심볼릭 링크 등 ${skipped}개는 건너뜀)` : ''}\n`);
 
     await assertBinds([], ctx.guard);
     const build = job.spawn(
@@ -236,7 +236,7 @@ async function runBuild(
     job.send('helper', `seal ${imageId}`);
     const sealed = await job.helperEvent('sealed');
     await job.settle('helper', HELPER_SETTLE_MS);
-    deps.stdout.write(`봉인 파일: ${join(ctx.outDir, String(sealed.file))} (파일 ${sealed.files}개, ${sealed.bytes}바이트)\n`);
+    deps.stdout.write(`봉인 파일: ${join(ctx.outDir, String(sealed.file))} (${filesAndBytes(sealed)})\n`);
     return EXIT.OK;
   } finally {
     for (const k of keyBuffers) k.fill(0);

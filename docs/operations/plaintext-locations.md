@@ -23,7 +23,7 @@
 | `%APPDATA%\Cursor\User\workspaceStorage\<hash>\state.vscdb-wal`(VS Code는 같은 자리의 `Code\…\state.vscdb`) — 소스 제어 메시지 칸(M11) | 컨테이너 창의 커밋 메시지 칸에 쓴 글(쓰다 버린 초안 포함) | 편집기 자체(소스 제어 입력 칸) | M11 설계 4장 가. 스파이크 S2(Cursor 3.31.15, VS Code 1.150.0): 칸의 canary는 작업 공간 상태 DB에만 남았다. 칸을 비운 뒤에도, 편집을 끝낸 뒤에도 남았다(Cursor `-wal` 8건, VS Code `state.vscdb` 2건). 전역 상태, 로그, `Backups`, AppData, LocalAppData, `%TEMP%`, 클론에는 없었다. 커밋한 메시지는 git 기록, `.git/COMMIT_EDITMSG`, reflog에 남는다(사용자가 git에 쓴 것, M4 L1). M11 실측 C10(2026-12-17, Cursor 3.31.15·VS Code 1.150.0): 컨테이너 창에서 커밋한 메시지의 canary는 git 밖(프로필의 로그·전역 상태·작업 공간 상태·`Backups`, AppData, LocalAppData, `%TEMP%`, 확장 볼륨)에서 0건이고, 클론의 git에 있었다. 호스트는 메시지를 표준 입력으로 넘기고(`commit -F -`) 로그와 알림에 넣지 않는다 |
 | `sbuild test`의 출력 폴더(기본 `<클론 폴더>-sbuild-out`)의 `<UTC>-<8 hex>.reports\` (M12) | `test.reports`로 고른 시험 리포트의 바이트(실패 문구, 스택 추적, 커버리지에 든 소스 일부 포함)와 그 상대 경로 이름. POSIX 호스트에서는 CLI를 돌린 사용자 소유의 `0700`·`0600` | `sbuild test`(사용자가 고른 리포트) | 요청자 승인(2026-12-17, M12 설계 5.8·10장). 사용자가 지울 때까지 쌓인다. 거름과 한계는 아래 "M12 시험 리포트" |
 | 같은 출력 폴더의 `<UTC>-<8 hex>.reports.partial\` (M12) | 위의 일부 | `sbuild test`가 두 번째 Ctrl+C나 CLI의 죽음으로 정리하지 못한 꺼내기 | 위와 같다. 다음 `sbuild test`가 10분 지난 것을 지운다 |
-| 봉인 파일을 systemd로 돌리는 서버의 저널(`/var/log/journal`, M14) | 앱이 화면에 쓴 출력. 스택 추적에 섞인 소스 일부가 들어갈 수 있다 | 앱과 systemd | 요청자 승인(2026-12-26, M14 설계 D5). 끄는 법은 [`deploy-run.md`](deploy-run.md) "앱의 출력은 저널에 남는다". CLI는 저널에 비밀, 자격 증명 파일의 경로, 키를 쓰지 않는다. CLI가 쓰는 것은 고정 문구, 개수, 그리고 봉인 파일을 만든 때와 소스의 커밋 ID(앞 12자), 변경 여부, 키 판이다. 대상 이름은 쓰지 않는다 |
+| 봉인 파일을 systemd로 돌리는 서버의 저널(`/var/log/journal`, M14) | 앱이 화면에 쓴 출력. 스택 추적에 섞인 소스 일부가 들어갈 수 있다 | 앱과 systemd | 요청자 승인(2026-12-26, M14 설계 D5). 끄는 법은 [`deploy-run.md`](deploy-run.md) "앱의 출력은 저널에 남는다". CLI는 저널에 비밀, 자격 증명 파일의 경로, 키를 쓰지 않는다. CLI가 쓰는 것은 고정 문구, 개수, 그리고 봉인 파일을 만든 때와 소스의 커밋 ID(앞 12자), 변경 여부, 키 판이다. 선택지로 준 환경 변수 파일이나 볼륨 경로가 틀리면 그 경로도 쓴다. 대상 이름은 쓰지 않는다 |
 | 내용이 있는 제목 없는 편집기를 연 채 강제 종료한 `Backups` | 그 편집기의 내용 | 에디터 hot exit | 요청자가 남은 위험으로 수용(2026-11-04). M2-B2 실측 N7c에서 Cursor 1건. `files.hotExit`는 애플리케이션 범위라 컨테이너 설정으로 끌 수 없다 |
 
 M2-B4 F5(Cursor)에서 위 작업 공간 `state.vscdb`는 정상 종료 뒤에만 나왔다. 강제 종료 직후에는 에디터가 상태를 아직 쓰지 않아 0건이었다. VS Code는 M2-B4에서 다시 재지 못했다(메모리 부족, 보고서 "VS Code").
@@ -82,7 +82,7 @@ M2-B1 실측 M8에서 평문 경로가 보였던 후보와, M2-B2에서 본 컨�
 | 위치 | 들어가는 것 | 근거 |
 |---|---|---|
 | 환경 이미지 `sbuild-env-<프로젝트 8자>:<Dockerfile 해시 12자>`의 설정과 기록(`docker image history`) | 빌드·실행 Dockerfile의 명령(`ENV` 등) | L4. Dockerfile에는 환경만 둔다 |
-| BuildKit 빌드 기록(`docker buildx history`, Docker Desktop의 Builds) | 출처(provenance) 첨부의 `runDetails.metadata.buildkit_metadata.source.infos[].data`에 Dockerfile 전문(base64). 라벨에 프로젝트 ID | L4. 지우려면 라벨로 골라 `docker buildx history rm <ref>`. `--all`은 다른 프로젝트의 기록도 지운다 |
+| BuildKit 빌드 기록(`docker buildx history`, Docker Desktop의 Builds) | 출처(provenance) 첨부의 `runDetails.metadata.buildkit_metadata.source.infos[].data`에 Dockerfile 전문(base64). 라벨에 프로젝트 ID | L4. 지우려면 라벨로 골라 `docker buildx history rm <ref>`. `--all`은 다른 프로젝트의 기록도 지운다. `docker buildx history ls`는 최근 50개만 보인다. 지운 뒤 다시 보면 그 앞의 기록이 나오지만, 지우지 않는 기록이 50개를 채우면 그보다 오래된 것은 보이지 않는다 |
 | 캐시 볼륨 `sbuild-cache-<프로젝트 8자>-<경로 해시 12자>` | 빌드가 내려받은 의존성 | L5. 컴파일 캐시를 두면 파생물이 남는다 |
 | 도는 동안의 빌드·앱 컨테이너 설정(`docker inspect`). Docker를 쓸 수 있는 계정이 본다 | 대상의 명령과 작업 폴더(`/work/src/<dir>`), `caches`·`writable` 경로, 봉인 파일의 `run.env`, `-e`·`--env-file`로 준 값 | 설계 5.6, L13. 컨테이너는 `--rm`이라 끝나면 함께 지워진다 |
 | 도는 동안의 프로세스 목록(`ps`, Linux의 `/proc/<PID>/cmdline`). Linux(`hidepid` 없이)와 macOS에서는 그 기계의 모든 계정이 본다 | `sbuild`의 인자: 대상 이름, 봉인 파일과 출력 폴더의 경로, `-e` 값. docker 명령의 인자: 빌드·시험의 작업 폴더(`/work/src/<dir>`)와 명령, `caches`·`writable` 경로, 앱의 명령과 `--` 뒤의 인자, `-e` 값. Docker Engine이 그 기계에서 바로 도는 Linux에서는 컨테이너 안 프로세스의 인자(컴파일러에 준 파일 이름 등)도 | 설계 5.6, 5.8. `run.env`와 `--env-file`의 값은 여기에 없다. docker의 파일 형식이 담지 못하는 값과 Windows만 예외다(`docs/cli.md` "앱에 비밀 넘기기") |
@@ -181,8 +181,10 @@ M7부터 엔진은 클론에 직접 쓰지 않는다. 암호문을 보낼 곳에
 
 ## 검색이 빠뜨리는 곳
 
-스파이크와 하네스가 같이 적용한다.
+스파이크와 하네스가 같이 적용한다. 첫 항목은 하네스에만 해당한다.
 
+- 요청자의 홈 폴더 바로 아래에 있는 편집기 폴더(`~\.cursor`, `~\.vscode`, `~\.vscode-shared`, `~\.copilot`)는 하네스가 검색하지 않는다. 요청자가 평소에 쓰는 편집기의 데이터가 함께 있어서 하네스가 읽지 않기로 했다. 격리 프로필(`--user-data-dir`)로 띄운 Cursor도 요청자의 `~\.cursor`를 함께 쓴다(위 M2-B2 관찰). 이 폴더에 평문이 남지 않는다는 근거는 하네스의 큐가 아니라 따로 한 검색이다. M2 스파이크와 M2-B4가 앞의 셋을 찾았고, M4 스파이크 S6이 `~\.cursor`와 `~\.vscode`에서 측정 중에 바뀐 파일을 찾았다(모두 0건). 그 뒤로는 찾지 않았고, `~\.copilot`은 찾은 적이 없다.
+- 읽지 못한 파일(다른 프로세스가 잡고 있는 것 등)은 검색하지 못한 것이다. 하네스의 `secretScan`은 그 수를 대상마다 `unreadable`로 남기고, `m3b.mjs launch`가 요약에 찍는다. 편집기 안에서 도는 검색이라 그 편집기가 연 파일은 늘 있을 수 있어, 파일 수 상한(`maxFiles`)을 둔 대상이 아니면 이것으로 실패하지 않는다. 보고서에는 0건과 함께 이 수를 적는다.
 - 압축 파일(zip, gz 등) 안은 검색하지 않는다.
 - LevelDB `.ldb`(snappy)와 Chromium 디스크 캐시의 압축된 항목은 풀지 않는다.
 - Docker 가상 머신 디스크(`*.vhdx`)는 검색하지 않는다. 이름 있는 볼륨은 따로 검색한다.
