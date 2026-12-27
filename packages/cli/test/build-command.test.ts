@@ -1,9 +1,10 @@
-import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { deriveArtifactKey } from '@sbuild/crypto';
 import { describe, expect, test } from 'vitest';
 import { buildCommand, EXIT } from '../src/build-command.js';
 import { watchOutput } from '../src/job.js';
+import { PARTIAL_SWEEP_AGE_MS } from '../src/report-dir.js';
 import { GUARD_PING_MS, SESSION_CHECK_MS } from '../src/timing.js';
 import { PromptCancelled } from '../src/session.js';
 import { answers, BUILD_DOCKERFILE, CONFIG, countingPrompter, harness, interruptAtSweep, makeClone, RUN_DOCKERFILE, SECCOMP_PROFILE } from './command-fixtures.js';
@@ -95,6 +96,24 @@ describe('sbuild build', () => {
     expect(helperText(h).match(/ping\n/g)?.length).toBeGreaterThanOrEqual(2);
     finish();
     expect(await result).toBe(EXIT.OK);
+  });
+
+  test('the start-up sweep removes an old partial bundle before login', async () => {
+    const { h, outDir, run } = await setup();
+    await mkdir(outDir);
+    const names = { old: '20261128T110000Z-0123abcd.sbx.partial', young: '20261128T115500Z-0123abce.sbx.partial', bundle: '20261128T110000Z-0123abcf.sbx' };
+    for (const [age, name] of Object.entries(names)) {
+      await writeFile(join(outDir, name), 'x');
+      const at = new Date(h.clock.now() - (age === 'young' ? 60_000 : PARTIAL_SWEEP_AGE_MS + 60_000));
+      await utimes(join(outDir, name), at, at);
+    }
+    const seen: string[][] = [];
+    const real = answers();
+    h.deps.prompter = { ...real, line: async (q) => (seen.push(await readdir(outDir)), real.line(q)) };
+
+    expect(await run()).toBe(EXIT.OK);
+
+    expect(seen[0]!.sort()).toEqual([names.bundle, names.young]);
   });
 
   test("a failed build aborts the helper, removes the volume and returns the build's code", async () => {

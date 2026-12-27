@@ -12,6 +12,7 @@ import { ensureEnvImage } from './images.js';
 import { Cancelled, EXIT, Job, type CommandDeps } from './job.js';
 import { describeError, sessionEnded } from './messages.js';
 import { cloneHead, findClone, readEncryptedFile } from './repo.js';
+import { sweepPartialBundles } from './report-dir.js';
 import { CliSession, monitorSession, PromptCancelled } from './session.js';
 import { GUARD_DEADLINE_S } from './timing.js';
 
@@ -102,6 +103,8 @@ export async function buildCommand(p: { cwd: string; target?: string; outDir: st
     ctx = { root: clone.root, projectId: clone.projectId, outDir, guard, helperImage, seccompProfile: deps.seccompProfile(), client };
     // Raced against Ctrl+C, so a press before the questions ends the command instead of asking them.
     await job.until(sweep(deps.docker, clone.projectId, job.ids.createdAtSec));
+    // A .partial left by a helper that was killed while it sealed.
+    await job.until(sweepPartialBundles(outDir, deps.clock.now()));
     session = await loginForJob(client, deps, job);
   } catch (err) {
     return failure(err, deps);

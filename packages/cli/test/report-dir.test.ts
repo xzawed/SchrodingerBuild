@@ -1,5 +1,5 @@
 import type { Stats } from 'node:fs';
-import { lstat, mkdir, readdir, realpath, rename, rm, rmdir, symlink, utimes, writeFile } from 'node:fs/promises';
+import { lstat, lutimes, mkdir, readdir, realpath, rename, rm, rmdir, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { UsageError } from '../src/args.js';
@@ -10,6 +10,7 @@ import {
   PARTIAL_SWEEP_AGE_MS,
   recheckReportsDir,
   resolveReportsDir,
+  sweepPartialBundles,
   sweepPartials,
 } from '../src/report-dir.js';
 import { listFiles, useTempDirs, win32, writeFiles } from './helper-fixtures.js';
@@ -146,6 +147,81 @@ describe('sweepPartials', () => {
 
     expect(reads).toBe(2);
     expect(await listFiles(path)).toEqual(['out/r.xml']);
+  });
+});
+
+describe('sweepPartialBundles', () => {
+  const old = new Date(NOW - 11 * MINUTE);
+  const file = async (path: string, at = old): Promise<string> => {
+    await writeFile(path, 'half a bundle');
+    await utimes(path, at, at);
+    return path;
+  };
+
+  test('removes only exact-name regular files older than ten minutes', async () => {
+    const dir = await tempDir();
+    await file(join(dir, `${NAME}.sbx.partial`));
+    const kept = [
+      '20261217T143000Z-0123abce.sbx.partial',
+      `${NAME}.sbx`,
+      `${NAME}.partial`,
+      `${NAME}.sbx.partial.bak`,
+      `x${NAME}.sbx.partial`,
+      'app.sbx.partial',
+      '20261217T143000Z-0123ABCF.sbx.partial',
+    ];
+    await file(join(dir, kept[0]!), new Date(NOW - 9 * MINUTE));
+    for (const name of kept.slice(1)) await file(join(dir, name));
+    // A folder of that name, one with a bundle in it, and a file deeper down.
+    const folder = '20261217T143000Z-0123abd1.sbx.partial';
+    await mkdir(join(dir, folder));
+    await file(join(dir, folder, `${NAME}.sbx.partial`));
+    await utimes(join(dir, folder), old, old);
+    // And a link to a folder outside.
+    const outside = await tempDir();
+    await file(join(outside, `${NAME}.sbx.partial`));
+    const link = '20261217T143000Z-0123abd2.sbx.partial';
+    await linkFolder(outside, join(dir, link));
+
+    expect(await sweepPartialBundles(dir, NOW)).toBe(1);
+
+    expect((await readdir(dir)).sort()).toEqual([...kept, folder, link].sort());
+    expect(await readdir(join(dir, folder))).toEqual([`${NAME}.sbx.partial`]);
+    expect(await readdir(outside)).toEqual([`${NAME}.sbx.partial`]);
+    expect(await sweepPartialBundles(join(dir, 'missing'), NOW)).toBe(0);
+  });
+
+  if (!win32) {
+    test('a link of that name to a file stays, and so does the file', async () => {
+      const dir = await tempDir();
+      const target = await file(join(await tempDir(), 'kept.sbx'));
+      const link = join(dir, `${NAME}.sbx.partial`);
+      await symlink(target, link);
+      await lutimes(link, old, old);
+
+      expect(await sweepPartialBundles(dir, NOW)).toBe(0);
+
+      expect(await readdir(dir)).toEqual([`${NAME}.sbx.partial`]);
+      expect((await lstat(target)).isFile()).toBe(true);
+    });
+  }
+
+  test('looks again right before it deletes', async () => {
+    const dir = await tempDir();
+    const path = await file(join(dir, `${NAME}.sbx.partial`));
+    let reads = 0;
+    const look = async (p: string): Promise<Stats> => {
+      const st = await lstat(p);
+      // Another sbuild build went on writing it between the two looks.
+      if (++reads === 2) return Object.assign(Object.create(Object.getPrototypeOf(st) as object) as Stats, st, { mtimeMs: NOW });
+      return st;
+    };
+
+    expect(await sweepPartialBundles(dir, NOW, { lstat: look })).toBe(0);
+
+    expect(reads).toBe(2);
+    expect(await readdir(dir)).toEqual([`${NAME}.sbx.partial`]);
+    expect((await lstat(path)).isFile()).toBe(true);
   });
 });
 
