@@ -319,6 +319,26 @@ describe('HTTP edit sessions', () => {
     });
   }
 
+  // The version the given call to validate reports is rotated out and destroyed right after it.
+  function destroyAfterCheck(f: Fixture, call: number) {
+    const sessions = f.t.deps.editSessionService;
+    const original = sessions.validate.bind(sessions);
+    let calls = 0;
+    return vi.spyOn(sessions, 'validate').mockImplementation(async (token) => {
+      const status = await original(token);
+      if (++calls === call) {
+        const keys = `/admin/projects/${f.projectId}/keys`;
+        expect((await admin(f, 'POST', `${keys}/rotate`)).statusCode).toBe(200);
+        expect((await admin(f, 'POST', `${keys}/${status.activeVersion}/destroy`, { force: true })).statusCode).toBe(204);
+      }
+      return status;
+    });
+  }
+
+  const deniedRows = async (f: Fixture) =>
+    (await f.t.deps.pool.query(`SELECT action, user_id, project_id, detail FROM audit_log WHERE result = 'denied' ORDER BY id`))
+      .rows;
+
   const keyB64 = async (f: Fixture, version: number) =>
     (await f.t.deps.keyService.getProjectKey(f.projectId, version)).key.toString('base64');
 
@@ -507,6 +527,37 @@ describe('HTTP edit sessions', () => {
     expect(res.statusCode).toBe(200);
     expect(await f.t.deps.projectService.get(f.projectId)).toMatchObject({ activeVersion: 3 });
     expect(res.json().dek).toEqual({ version: 2, key: await keyB64(f, 2) });
+  });
+
+  test('issue records the refusal when the DEK is destroyed while it is being issued', async () => {
+    const f = await setup();
+    rotateAfterFirstRead(f);
+    destroyAfterCheck(f, 1);
+    const res = await issueRaw(f, f.memberToken);
+    expect(res.statusCode).toBe(410);
+    expect(res.json()).toEqual({ error: 'KEY_DESTROYED' });
+    expect(await deniedRows(f)).toEqual([
+      { action: 'edit_session.issue', user_id: f.member.id, project_id: f.projectId, detail: { reason: 'key_destroyed' } },
+    ]);
+  });
+
+  test('GET keys records the refusal when the DEK is destroyed while it is being read', async () => {
+    const f = await setup();
+    const s = await issue(f);
+    rotateAfterFirstRead(f);
+    // Call 1 is the requireEditSession preHandler; call 2 is the check after the key read.
+    destroyAfterCheck(f, 2);
+    const res = await f.t.app.inject({ method: 'GET', url: '/edit-sessions/current/keys', headers: bearer(s.token) });
+    expect(res.statusCode).toBe(410);
+    expect(res.json()).toEqual({ error: 'KEY_DESTROYED' });
+    expect(await deniedRows(f)).toEqual([
+      {
+        action: 'key.fetch',
+        user_id: f.member.id,
+        project_id: f.projectId,
+        detail: { version: 2, reason: 'destroyed', via: 'edit_session' },
+      },
+    ]);
   });
 
   test('GET keys by version gives 404 for unknown and 410 for destroyed versions', async () => {
