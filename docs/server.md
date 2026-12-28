@@ -156,7 +156,7 @@ JSON 라우트는 `Content-Type: application/json`이다. 링크 페이지의 PO
 - 비활성화, 관리자 세션 폐기(`sessions/revoke`), 자격 증명 초기화, 초대 재발급, 멤버 제외는 편집 세션도 폐기한다. 멤버 제외는 그 프로젝트의 세션만 폐기하고 `member.remove` 감사 `detail.editSessionsRevoked`에 수를 남긴다. 에디터 확장은 30초마다 상태 확인을 보낸다. 폐기·만료는 그 확인으로 알아채며, 확장 문서의 실측은 1분 이내다.
 - 상태 확인의 `activeVersion`이 가진 버전보다 크면 새 키를 받고, `rekeyRequired`가 `true`면 재암호화 점유를 얻고 재암호화한 뒤 `rekey-complete`를 보낸다.
 - 재암호화 점유는 프로젝트마다 하나이고 편집 세션 단위다. 수명은 `REKEY_LEASE_SEC`(기본 1800초)이되 그 편집 세션의 만료 시각을 넘지 않고, 같은 세션이 다시 요청하면 갱신된다. 점유를 얻는 사이 세션이 폐기·만료되면 `401 EDIT_SESSION_REVOKED`/`EDIT_SESSION_EXPIRED`이고 점유는 생기지 않는다. 만료됐거나, 가진 세션이 폐기·만료됐으면 점유가 없는 것으로 본다. 재암호화가 도는 동안 편집기는 받은 수명(`expiresInSec`)의 3분의 1마다 갱신한다. 길어도 10분마다이다. 갱신 하나가 실패해도 다음 갱신이 이어 간다. 다만 수명이 30초보다 짧으면, 답이 없는 갱신 하나(상한 10초)로도 점유가 끊길 수 있다. `sbuild-ui` v0.2.11까지는 수명과 상관없이 10분마다 갱신하므로, `REKEY_LEASE_SEC`를 600 이하로 두려면 멤버의 확장을 먼저 모두 올린다. 그러지 않으면 수명보다 오래 걸리는 재암호화의 점유가 도중에 끊기고, 완료가 `409 REKEY_LEASE_REQUIRED`가 될 수 있다. `rekeyRequired`가 `false`여도 얻을 수 있다. 키 교체는 점유를 건드리지 않으므로, 점유 중 키가 바뀌면 완료는 `409 REKEY_STALE`이다.
-- 감사: 발급 `edit_session.issue`(ok `{ editSessionId, cloneId, version }`, denied `{ reason }`), 키 반환 `key.fetch`(`detail.via: "edit_session"`), 종료 `edit_session.end`, 토큰 검증 실패 `edit_session.auth`(denied `{ reason, route }`), 점유 `rekey.lease`(ok `{ version, leaseSec, rekeyRequired }` — `leaseSec`은 실제로 준 초, denied `{ reason: not_member | session_ended | in_progress }`), 점유 해제 `rekey.release`(푼 경우만 ok), 완료 `rekey.complete`(denied `reason`에 `no_lease`·`leased` 추가). 정상 상태 확인은 남기지 않는다. 발급하거나 현재 키를 받는 사이에 그 버전이 교체되고 파기되면 `410 KEY_DESTROYED`이고, 발급은 `reason: key_destroyed`로, 키 반환은 `{ version, reason: destroyed, via }`로 남는다. 다시 요청하면 새 버전을 받는다.
+- 감사: 발급 `edit_session.issue`(ok `{ editSessionId, cloneId, version }`, denied `{ reason }`), 키 반환 `key.fetch`(`detail.via: "edit_session"`), 종료 `edit_session.end`, 토큰 검증 실패 `edit_session.auth`(denied `{ reason, route }`), 점유 `rekey.lease`(ok `{ version, leaseSec, rekeyRequired }` — `leaseSec`은 실제로 준 초, denied `{ reason: not_member | session_ended | in_progress }`), 점유 해제 `rekey.release`(푼 경우만 ok), 완료 `rekey.complete`(denied `reason`에 `no_lease`·`leased` 추가). 정상 상태 확인은 남기지 않는다. 발급하거나 현재 키를 받는 사이에 키가 교체되고, 그 교체로 생긴 버전까지 다시 교체되어 파기되면 `410 KEY_DESTROYED`이고, 발급은 `reason: key_destroyed`로, 키 반환은 `{ version, reason: destroyed, via }`로 남는다. 다시 요청하면 새 버전을 받는다.
 
 ```sh
 curl -sS -X POST http://127.0.0.1:8080/auth/login \
@@ -172,7 +172,7 @@ curl -sS http://127.0.0.1:8080/projects \
 
 사람의 로그인 없이 봉인 파일을 여는 기계용 비밀이다. 프로젝트 하나의 결과물 키만 받을 수 있고, 데이터 키와 이름 키는 받을 수 없다. 관리자가 만들고 폐기한다(아래 관리자 API). 비밀은 `sbdc_` + 랜덤 32바이트의 base64url(43자)이고, 만들 때 한 번만 보인다. DB에는 SHA-256만 있다. 만료는 필수이고 늘릴 수 없다.
 
-아래 두 라우트는 `Authorization: Bearer <비밀>`로 부르고 바디를 쓰지 않는다. 읽을 수 없는 바디를 붙이면 비밀을 보기 전에 400·413·415로 거부한다.
+아래 두 라우트는 `Authorization: Bearer <비밀>`로 부르고 바디를 쓰지 않는다. `POST`에 읽을 수 없는 바디를 붙이면 비밀을 보기 전에 400·413·415로 거부한다. `GET`의 바디는 보지 않는다.
 
 | 메서드 | 경로 | 성공 |
 |---|---|---|
@@ -230,8 +230,8 @@ curl -sS http://127.0.0.1:8080/projects \
 - 누구의 요청인지 보기 전에 거부한 것. `HTTPS_REQUIRED`, 없는 경로나 메서드의 404, 읽을 수 없거나 너무 크거나 지원하지 않는 형식인 바디의 400·413·415, Fastify나 Node가 라우트에 넘기지 않고 답하는 4xx(깨진 URL이나 HTTP, 100자가 넘는 경로 변수 등)다. 토큰 없이도 얼마든지 만들 수 있다. `/admin/...`, 편집 세션, 배포 자격 증명의 라우트로 온 것도 같다.
 - 경로, 쿼리, 바디, 폼의 값이 형식에 맞지 않아서 난 400. 값을 쓰기 전에 거부하므로 바뀐 것이 없다. 프로젝트 라우트는 멤버인지보다 형식을 먼저 보므로 멤버가 아닌 사용자의 것도 남지 않는다. 관리자 라우트는 역할을 먼저 본다.
 - 액세스 토큰이 없거나, 틀리거나, 만료됐거나, 폐기됐거나, 계정이 비활성이라서 난 401. 누구인지 모르거나 이미 끊은 사용자의 요청이고, 토큰 없이도 얼마든지 만들 수 있다. 폐기와 겹친 편집 세션 발급(위 "키와 세션")은 남긴다. 편집 세션 토큰과 배포 자격 증명의 비밀이 거부된 401은 위 표의 한도 안에서 남긴다.
-- 429와, 감사 행의 한도(위 "공통 HTTP"의 표)를 넘은 거부.
-- 관리자에게 난 400·404·409. 권한이 확인된 사람의 요청이고 바뀐 것이 없다. 키 파기의 두 409(위)만 남긴다.
+- 429와, 감사 행의 한도(위 "공통 HTTP"의 표)를 넘은 거부. 이것까지 남기면 요청을 몰아 보내는 것만으로 감사 기록이 끝없이 늘어난다.
+- 관리자 라우트(`/admin/...`)에서 관리자에게 난 400·404·409. 권한이 확인된 사람의 요청이고 바뀐 것이 없다. 이 가운데 키 파기의 두 409(위)만 남긴다.
 - 링크 페이지에서 모르는 토큰, 이미 끝난 링크, 용도가 다른 링크의 404와, 새 비밀번호가 짧거나 두 입력이 달라서 난 400. 앞의 것은 누구의 것인지 모르거나 그 페이지에서 쓸 수 없는 링크이고, 뒤의 것은 본인 확인을 마친 사람이 다시 입력하면 된다. 틀린 비밀번호, 코드, 단계 토큰은 `link.verify`로 남기고, 5번째라서 404로 끝난 것도 남긴다.
 - HTTP 요청이 아닌 서버 셸 명령의 거부(아래 "서버 셸의 명령"). 그 명령을 쓸 수 있는 사람은 이미 DB와 루트 키를 가진 사람이다.
 
