@@ -58,8 +58,9 @@
 - 멤버가 아닌 사용자의 `GET /projects/:id`는 `project.read`다(`reason: not_member`). 없는 프로젝트의 id도 그대로 남는다. 응답은 둘을 구분하지 않는다.
 - 두 행은 사용자마다 이름별로 1분에 `TOKEN_RATE_LIMIT_PER_MIN`개까지다. 계정이 있으면 누구나 만들 수 있는 행이라서다. 넘어도 거부는 그대로이고 행만 빠진다. 이름별로 세므로 프로젝트 조회를 많이 해도 관리자 API의 행이 밀리지 않는다.
 - 멤버가 아니라서 거부하는 다른 세 요청(`key.fetch`, `build_token.issue`, `rekey.complete`)은 전부터 행을 남겼다. 같은 까닭으로 이 행에도 같은 한도를 둔다. 멤버의 요청이 남기는 행은 세지 않는다.
+- 편집 세션을 발급하거나 `GET /edit-sessions/current/keys`가 답하는 사이에 그 버전이 교체되고 파기되면 `410 KEY_DESTROYED`다. 이 두 자리에도 행이 없었다. 이제 `edit_session.issue`(`reason: key_destroyed`)와 `key.fetch`(`reason: destroyed`)로 남긴다. 버전을 골라 받는 라우트는 전부터 남겼다.
 
-액세스 토큰의 401은 기록하지 않는다. 누구의 요청인지 모르고, 토큰 없이도 얼마든지 만들 수 있다. 기록하지 않는 것의 목록은 [`docs/server.md`](../../server.md) "관리자 API"에 있다.
+액세스 토큰의 401은 기록하지 않는다. 누구의 요청인지 모르고, 토큰 없이도 얼마든지 만들 수 있다. 형식이 틀린 요청의 400, 없는 경로의 404, 모르는 링크도 전부터 기록하지 않는다. 일부러 기록하지 않는 것은 모두 [`docs/server.md`](../../server.md) "관리자 API"의 목록에 있고, `AGENTS.md`의 규칙이 그 목록을 가리킨다.
 
 ### 3.2 링크로 한 일의 주소
 
