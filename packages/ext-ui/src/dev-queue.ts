@@ -693,7 +693,7 @@ function named(name: string): Error {
 }
 
 /** Commands the harness may run. Anything else stays a `waitFor` registration check. */
-export const DEV_COMMAND_IDS = ['sbuild.rekey', 'sbuild.importCode', 'sbuild.startEditingWithoutTarget'] as const;
+export const DEV_COMMAND_IDS = ['sbuild.rekey', 'sbuild.importCode', 'sbuild.startEditingWithoutTarget', 'workbench.action.reloadWindow'] as const;
 /** The stops a start can expect (M13 design 5.9): each has a button that opens without the target or the file's settings. */
 export const EXPECTED_STOP_IDS: readonly StopTextId[] = [...DEV_TARGET_STOP_IDS, 'projectConfigUnreadable', 'projectConfigInvalid'];
 export type DevCommandId = (typeof DEV_COMMAND_IDS)[number];
@@ -2237,6 +2237,8 @@ export function expectedStopOpens(step: Step, defaults: Readonly<Record<string, 
 export function switchesWindow(step: Step, window: WindowKind | 'other', defaults: Readonly<Record<string, string>>): boolean {
   if (step.step === 'startEditing') return window === 'local' && expectedStopOpens(step, defaults) !== false;
   if (step.step === 'command' && step.id === 'sbuild.startEditingWithoutTarget') return window === 'local';
+  // The same session goes on in the window that comes back: a new engine in the same container.
+  if (step.step === 'command' && step.id === 'workbench.action.reloadWindow') return window === 'container';
   if (step.step === 'stopEditing' || step.step === 'endNow') return window === 'container';
   return step.step === 'closeWindow';
 }
