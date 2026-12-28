@@ -83,7 +83,7 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
       if (status.activeVersion !== dek.version) {
         zeroize(dek.key);
         dek = undefined;
-        // That version can be destroyed in between too. The client asks again and gets the new one.
+        // That version can be destroyed in between too. A new request gets the new one.
         dek = await keyService.getProjectKey(id, status.activeVersion).catch(async (err: unknown) => {
           if (err instanceof KeyDestroyedError) await record('edit_session.issue', 'denied', { reason: 'key_destroyed' });
           throw err;
