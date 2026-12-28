@@ -79,7 +79,11 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
       if (status.activeVersion !== dek.version) {
         zeroize(dek.key);
         dek = undefined;
-        dek = await keyService.getProjectKey(id, status.activeVersion);
+        // That version can be destroyed in between too. The client asks again and gets the new one.
+        dek = await keyService.getProjectKey(id, status.activeVersion).catch(async (err: unknown) => {
+          if (err instanceof KeyDestroyedError) await record('edit_session.issue', 'denied', { reason: 'key_destroyed' });
+          throw err;
+        });
       }
       await record('edit_session.issue', 'ok', { editSessionId: session.id, cloneId, version: dek.version });
       await record('key.fetch', 'ok', { version: dek.version, nameKey: true, via: 'edit_session' });
@@ -113,6 +117,7 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
   app.get('/edit-sessions/current/keys', sessionOpts, async (req, reply) => {
     void reply.header('cache-control', 'no-store');
     const { projectId } = req.editSession!;
+    const record = sessionAudit(req, 'key.fetch');
     let dek: ProjectKey | undefined = await keyService.getActiveProjectKey(projectId);
     let nameKey: Buffer | undefined;
     try {
@@ -123,9 +128,13 @@ export function registerEditSessionRoutes(app: FastifyInstance, deps: AppDeps): 
       if (status.activeVersion !== dek.version) {
         zeroize(dek.key);
         dek = undefined;
-        dek = await keyService.getProjectKey(projectId, status.activeVersion);
+        const version = status.activeVersion;
+        dek = await keyService.getProjectKey(projectId, version).catch(async (err: unknown) => {
+          if (err instanceof KeyDestroyedError) await record('denied', { version, reason: 'destroyed', via: 'edit_session' });
+          throw err;
+        });
       }
-      await sessionAudit(req, 'key.fetch')('ok', { version: dek.version, nameKey: true, via: 'edit_session' });
+      await record('ok', { version: dek.version, nameKey: true, via: 'edit_session' });
       return { dek: { version: dek.version, key: b64(dek.key) }, nameKey: b64(nameKey) };
     } finally {
       if (dek) zeroize(dek.key);
