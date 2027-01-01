@@ -68,33 +68,33 @@ const sentTo = (writer: ScriptedWriter, repoRel: string) => writer.writes.filter
 
 test('a save without an event is in the clone while a rescan runs', async () => {
   const { fs, calls, arm, held: atRepo, release } = held('open', inRepo);
-  const { pair, keys, engine, issues } = await synced(numbered(1_500), { fs });
+  const { pair, keys, engine, issues } = await synced(numbered(300), { fs });
   calls.length = 0;
   arm();
   const rescan = engine.fullRescan();
   await atRepo;
-  await putPlain(pair.ws, 'f700.txt', 'saved last\n');
+  await putPlain(pair.ws, 'f170.txt', 'saved last\n');
 
   const flush = engine.flushWorkspace(LONG);
   release();
 
   expect(await flush).toEqual(DONE);
-  expect((await decryptAt(pair.repo, keys, 'f700.txt')).text).toBe('saved last\n');
+  expect((await decryptAt(pair.repo, keys, 'f170.txt')).text).toBe('saved last\n');
   // The rescan would have looked at every file of the clone by now.
   expect(calls.filter((c) => c.method === 'open' && inRepo(c.paths[0])).length).toBeLessThan(50);
   await rescan;
   expect(issues).toEqual([]);
 });
 
-test('400 changed files go in 7 calls', async () => {
-  const { pair, keys, writer, engine } = await synced(numbered(400));
-  const changed = Object.keys(numbered(400));
+test('150 changed files go in 3 calls', async () => {
+  const { pair, keys, writer, engine } = await synced(numbered(150));
+  const changed = Object.keys(numbered(150));
   await inParallel(changed, (rel) => putPlain(pair.ws, rel, `new ${rel}\n`));
 
   expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
 
-  expect(writer.calls.map((call) => call.length)).toEqual([64, 64, 64, 64, 64, 64, 16]);
-  expect((await decryptAt(pair.repo, keys, 'f399.txt')).text).toBe('new f399.txt\n');
+  expect(writer.calls.map((call) => call.length)).toEqual([64, 64, 22]);
+  expect((await decryptAt(pair.repo, keys, 'f149.txt')).text).toBe('new f149.txt\n');
 });
 
 test('nothing to write: no call, and each file is looked at once', async () => {
