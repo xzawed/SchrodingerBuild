@@ -11,6 +11,7 @@ import {
   MAX_DESTROYED_VERSIONS,
   MAX_IGNORED_MAX_BYTES,
   MAX_PROJECT_CONFIG_BYTES,
+  NO_HOST_STEP,
   OUTBOX_ROOT,
   PING_DEADLINE_MS,
   encodeAddKeysArgs,
@@ -33,9 +34,11 @@ import {
   type RepoWrite,
   type RepoWriteResult,
   type RepoWriter,
+  type SavedBase,
   type SettleOutcome,
   SyncEngine,
   type SyncEngineOptions,
+  type Unwritten,
   type VaultConfig,
   directRepoWriter,
   nodeFs,
@@ -44,6 +47,7 @@ import {
   CleanHashes,
   DEADLINE_CHECK_MS,
   DRAFTS_RESTORE_FAILED_MESSAGE,
+  type DocSnapshot,
   VAULT_RESTORE_FAILED_MESSAGE,
   type EngineLike,
   ISSUE_QUIET_MS,
@@ -51,8 +55,6 @@ import {
   LOCKED_MESSAGE,
   PingDeadline,
   RESCAN_INTERVAL_MS,
-  STOP_DRAIN_TIMEOUT_MS,
-  Session,
   WorkspaceController,
   autoSaveProblems,
   cleanNoteOnChange,
@@ -151,7 +153,19 @@ function fakeEngine(log: string[] = [], name = 'e') {
     isIgnoredPath: vi.fn(async (_rel: string) => false),
     contentRecord: vi.fn(async (_rel: string, _hash: string): Promise<ContentRecord> => 'recorded'),
     vaultSkipped: vi.fn(() => 0),
+    ...fakeEndMethods((what) => log.push(`${what}:${name}`)),
     ...fakeGitMethods(),
+  };
+}
+
+/** The engine's part in the end of a session: nothing is unwritten, and the vault has everything. */
+function fakeEndMethods(note: (what: string) => void = () => {}) {
+  const nothing = async (): Promise<Unwritten> => ({ files: [], deleted: [], complete: true });
+  return {
+    adoptBases: vi.fn(async (_files: readonly SavedBase[]) => {}),
+    flushWorkspace: vi.fn((_opts: { timeoutMs: number; last?: true }) => (note('flush'), nothing())),
+    unwritten: vi.fn((_opts: { timeoutMs: number }) => nothing()),
+    sealIgnored: vi.fn(async (_opts: { timeoutMs: number }) => ({ missed: 0, complete: true })),
   };
 }
 
@@ -201,6 +215,7 @@ interface FakeControllerOptions {
   onGitChange?: () => void;
   onHistoryChange?: () => void;
   createRepoWriter?: () => RepoWriter;
+  editors?: () => readonly DraftInput[];
 }
 
 /** For the controllers over fake engines, which write nothing. */
@@ -247,6 +262,7 @@ async function fakeController(opts: FakeControllerOptions = {}) {
     onHistoryChange: opts.onHistoryChange,
     outboxRoot: join(dir, 'outbox'),
     createRepoWriter: opts.createRepoWriter ?? (() => NO_WRITER),
+    editorDrafts: opts.editors ?? (() => []),
   });
   return {
     ctl,
@@ -552,118 +568,25 @@ test('terminalWarning names the settings, what they should be and what they keep
   expect(terminalWarning([SESSIONS, REVIVE, HISTORY]).length).toBeLessThan(1000);
 });
 
-test('stop waits for the engine before zeroing keys', async () => {
-  const order: string[] = [];
-  let releaseDispose!: () => void;
-  const engine = {
-    interruptLong: vi.fn(),
-    fullRescan: vi.fn(async () => {
-      order.push('rescan');
-    }),
-    stopped: () => false,
-    idle: vi.fn(async () => {
-      order.push('idle');
-    }),
-    dispose: vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          order.push('dispose');
-          releaseDispose = () => {
-            order.push('disposed');
-            resolve();
-          };
-        }),
-    ),
-  };
-  const keys = { dispose: vi.fn(() => order.push('keys')) };
-  const watcher = { dispose: vi.fn(() => order.push('watcher')) };
-  const session = new Session(engine, keys, new IssueReporter(() => {}), [watcher]);
-
-  const stopping = session.stop();
-  for (let i = 0; i < 10; i++) await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(engine.dispose).toHaveBeenCalled();
-  expect(keys.dispose).not.toHaveBeenCalled();
-
-  releaseDispose();
-  await stopping;
-  expect(keys.dispose).toHaveBeenCalledTimes(1);
-  expect(watcher.dispose).toHaveBeenCalledTimes(1);
-  expect(order.indexOf('idle')).toBeLessThan(order.indexOf('dispose'));
-  expect(order.indexOf('disposed')).toBeLessThan(order.indexOf('keys'));
-
-  // An engine that never goes idle still gets disposed after the idle timeout.
-  const stuck = {
-    interruptLong: () => {},
-    fullRescan: async () => {},
-    stopped: () => false,
-    idle: () => new Promise<void>(() => {}),
-    dispose: vi.fn(async () => {}),
-  };
-  const stuckKeys = { dispose: vi.fn() };
-  await new Session(stuck, stuckKeys, new IssueReporter(() => {}), [], 30).stop();
-  expect(stuck.dispose).toHaveBeenCalled();
-  expect(stuckKeys.dispose).toHaveBeenCalled();
-
-  // A rescan that never finishes shares the same deadline: no idle wait after it, dispose and zeroing still happen.
-  const stuckRescan = {
-    interruptLong: () => {},
-    fullRescan: vi.fn(() => new Promise<void>(() => {})),
-    stopped: () => false,
-    idle: vi.fn(async () => {}),
-    dispose: vi.fn(async () => {}),
-  };
-  const stuckRescanKeys = { dispose: vi.fn() };
-  const started = performance.now();
-  await new Session(stuckRescan, stuckRescanKeys, new IssueReporter(() => {}), [], 50).stop();
-  expect(performance.now() - started).toBeLessThan(1_000);
-  expect(stuckRescan.fullRescan).toHaveBeenCalled();
-  expect(stuckRescan.idle).not.toHaveBeenCalled();
-  expect(stuckRescan.dispose).toHaveBeenCalled();
-  expect(stuckRescanKeys.dispose).toHaveBeenCalled();
-});
-
-test('stop interrupts long jobs, then runs a full rescan before waiting for idle and disposing', async () => {
-  const order: string[] = [];
-  const fake = (opts: { stopped?: boolean; rescanFails?: boolean; interruptFails?: boolean } = {}) => ({
-    interruptLong: vi.fn(() => {
-      order.push('interrupt');
-      if (opts.interruptFails) throw new Error('interrupt failed');
-    }),
-    fullRescan: vi.fn(async () => {
-      order.push('rescan');
-      if (opts.rescanFails) throw new Error('rescan failed');
-    }),
-    stopped: () => opts.stopped ?? false,
-    idle: vi.fn(async () => {
-      order.push('idle');
-    }),
-    dispose: vi.fn(async () => {
-      order.push('dispose');
-    }),
+test('the end of a session: the end step with its keys, and then what fed the engine', async () => {
+  const log: string[] = [];
+  const { ctl, rings, engines } = await fakeController({ log });
+  await ctl.start(startArgs());
+  const key = rings[0].get(1)!;
+  let atDispose: boolean | undefined;
+  engines[0].dispose.mockImplementation(async () => {
+    log.push('dispose:1');
+    atDispose = isZero(key);
   });
-  const keys = { dispose: vi.fn(() => order.push('keys')) };
-  const watcher = { dispose: vi.fn(() => order.push('watcher')) };
+  const keys = rings[0].dispose.bind(rings[0]);
+  rings[0].dispose = () => (log.push('keys'), keys());
+  log.length = 0;
 
-  await new Session(fake(), keys, new IssueReporter(() => {}), [watcher]).stop();
-  expect(order).toEqual(['interrupt', 'rescan', 'idle', 'dispose', 'keys', 'watcher']);
+  expect(await ctl.stop()).toEqual({ editors: { saved: 0, failed: 0 }, files: { kept: 0, lost: 0 } });
 
-  // An already stopped engine is not rescanned.
-  order.length = 0;
-  const stopped = fake({ stopped: true });
-  await new Session(stopped, keys, new IssueReporter(() => {}), []).stop();
-  expect(stopped.fullRescan).not.toHaveBeenCalled();
-  expect(order).toEqual(['interrupt', 'idle', 'dispose', 'keys']);
-
-  // A failing rescan does not prevent dispose and zeroing.
-  order.length = 0;
-  await new Session(fake({ rescanFails: true }), keys, new IssueReporter(() => {}), []).stop();
-  expect(order).toEqual(['interrupt', 'rescan', 'idle', 'dispose', 'keys']);
-
-  // Nor does a failing interrupt, which leaves the rescan in place too.
-  order.length = 0;
-  await new Session(fake({ interruptFails: true }), keys, new IssueReporter(() => {}), []).stop();
-  expect(order).toEqual(['interrupt', 'rescan', 'idle', 'dispose', 'keys']);
+  expect(log).toEqual(['interrupt:1', 'flush:1', 'dispose:1', 'keys', 'watcher']);
+  expect(atDispose).toBe(false);
+  expect(isZero(key)).toBe(true);
 });
 
 test('controller zeroes incoming keys, counts issues only, and zeroes the ring at stop', async () => {
@@ -699,6 +622,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
     isIgnoredPath: vi.fn(async () => false),
     contentRecord: vi.fn(async (): Promise<ContentRecord> => 'recorded'),
     vaultSkipped: vi.fn(() => 0),
+    ...fakeEndMethods(),
     ...fakeGitMethods(),
   };
   const watcher = { dispose: vi.fn() };
@@ -714,6 +638,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
     aliveFile: join(dir, 'alive'),
     rootExists: (path) => path === OUTBOX_ROOT,
     createRepoWriter: () => NO_WRITER,
+    editorDrafts: () => [],
   });
 
   const nameKey = new Uint8Array(32).fill(1);
@@ -817,6 +742,7 @@ test('controller locks after the ping deadline: keys zeroed, warning shown, aliv
         isIgnoredPath: async () => false,
         contentRecord: async (): Promise<ContentRecord> => 'recorded',
         vaultSkipped: () => 0,
+        ...fakeEndMethods(),
         ...fakeGitMethods(),
       };
     },
@@ -827,6 +753,7 @@ test('controller locks after the ping deadline: keys zeroed, warning shown, aliv
     now: () => now,
     rootExists: (path) => path === OUTBOX_ROOT,
     createRepoWriter: () => NO_WRITER,
+    editorDrafts: () => [],
   });
   await ctl.start(startArgs(1));
 
@@ -915,12 +842,11 @@ test('fullRescan runs every 120 s while editing and the timers are cleared at st
   // Keep the session alive past the first period so the deadline does not interfere.
   await ctl.ping();
   await ctl.stop();
-  expect(engine.fullRescan).toHaveBeenCalledTimes(3); // the final rescan inside stop
   expect(vi.getTimerCount()).toBe(0);
 
   now += 10 * PING_DEADLINE_MS;
   await vi.advanceTimersByTimeAsync(600_000);
-  expect(engine.fullRescan).toHaveBeenCalledTimes(3);
+  expect(engine.fullRescan).toHaveBeenCalledTimes(2);
   expect(ctl.locked).toBe(false);
   expect(shown).not.toContain(LOCKED_MESSAGE);
 });
@@ -1108,11 +1034,6 @@ function onlyNumbers(value: unknown): boolean {
   return false;
 }
 
-// That it fits inside sbuild-ui's WS.stop limit is in packages/ext-ui/test/constants-agree.test.ts.
-test('the stop drain takes at most 6 s', () => {
-  expect(STOP_DRAIN_TIMEOUT_MS).toBe(6_000);
-});
-
 test('takeStartArgs needs ignoredMaxBytes as an integer from 0 to the maximum, zeroing keys otherwise', () => {
   for (const bad of [undefined, -1, 1.5, MAX_IGNORED_MAX_BYTES + 1, '1024', null]) {
     const [meta, nameKey, key] = startArgs(2);
@@ -1144,6 +1065,8 @@ test('start order: load, yml, vault enable and restore, drafts restore in the qu
   expect(config.maxBytes).toBe(4096);
   expect(shown).toEqual([]);
   expect(onlyNumbers(result)).toBe(true);
+  // The workspace is empty: no file there can have a base.
+  expect(engines[0].adoptBases).not.toHaveBeenCalled();
   await ctl.stop();
 });
 
@@ -1167,18 +1090,17 @@ test('a missing /ignored or /drafts turns that feature off with one warning and 
   expect(noVault.shown[0]).toContain('보관소');
   await noVault.ctl.stop();
 
-  const noDrafts = await fakeController({ rootExists: (p) => !p.endsWith('drafts') });
+  const noDrafts = await fakeController({
+    rootExists: (p) => !p.endsWith('drafts'),
+    editors: () => [{ plainRel: 'a.txt', text: 'x' }, { untitledName: 'Untitled-1', text: 'y' }],
+  });
   await noDrafts.ctl.start(startArgs());
   expect(noDrafts.engines[0].enableVault).toHaveBeenCalledTimes(1);
   expect(noDrafts.engines[0].runExclusive).not.toHaveBeenCalled();
   expect(noDrafts.shown).toHaveLength(1);
   expect(noDrafts.shown[0]).toContain('임시본');
-  expect(await noDrafts.ctl.saveDrafts([{ plainRel: 'a.txt', text: 'x' }, { untitledName: 'Untitled-1', text: 'y' }])).toEqual({
-    saved: 0,
-    failed: 2,
-  });
+  expect(await noDrafts.ctl.stop()).toEqual({ editors: { saved: 0, failed: 2 }, files: { kept: 0 } });
   expect(await readdir(noDrafts.drafts)).toEqual([]);
-  await noDrafts.ctl.stop();
 });
 
 test('a session does not start without the outbox folder', async () => {
@@ -1369,28 +1291,93 @@ test('an engine that stops during the drafts restore fails the start and zeroes 
 test('a drafts restore failure alone warns exactly once and the session goes on', async () => {
   const { ctl, engines, shown } = await fakeController({
     setup: (engine) => engine.runExclusive.mockRejectedValue(new Error('EIO /drafts/abc src/secret.go')),
+    editors: () => [{ plainRel: 'a.txt', text: 'x' }],
   });
   const result = await ctl.start(startArgs());
   expect(result.drafts).toEqual({ restored: 0, copies: 0, kept: 0, discarded: 0 });
   expect(shown).toEqual([DRAFTS_RESTORE_FAILED_MESSAGE]);
   expect(engines[0].fullRescan).toHaveBeenCalled();
   expect(ctl.active).toBe(true);
-  expect(await ctl.saveDrafts([{ plainRel: 'a.txt', text: 'x' }])).toEqual({ saved: 1, failed: 0 });
-  await ctl.stop();
+  expect((await ctl.stop()).editors).toEqual({ saved: 1, failed: 0 });
 });
 
-test('saveDrafts without a session, after stop, and when racing stop never writes after the keys are gone', async () => {
-  const { ctl, drafts } = await fakeController();
-  expect(await ctl.saveDrafts([{ plainRel: 'a.txt', text: 'x' }])).toEqual({ saved: 0, failed: 1 });
+test('without a session that had started, no editor is kept and the number of files is not known', async () => {
+  const editors = () => [{ plainRel: 'a.txt', text: 'x' }, { untitledName: 'Untitled-1', text: 'y' }];
+  const unknown = { editors: { saved: 0, failed: 2 }, files: { kept: 0 } };
+  const { ctl, drafts, engines, ws } = await fakeController({
+    editors,
+    setup: (engine) => {
+      engine.initialLoad.mockRejectedValue(new Error('EIO'));
+      engine.unwritten.mockResolvedValue({ files: [{ plainRel: 'b.txt', mtimeMs: 1 }], deleted: [], complete: true });
+    },
+  });
+  expect(await ctl.stop()).toEqual(unknown);
+
+  await mkdir(ws);
+  await writeFile(join(ws, 'b.txt'), 'not compared with the clone yet');
+  await expect(ctl.start(startArgs())).rejects.toThrow('EIO');
+  expect(engines[0].dispose).toHaveBeenCalledTimes(1);
+  expect(await ctl.stop()).toEqual(unknown);
+  expect(await readdir(drafts)).toEqual([]);
+});
+
+test('WS.stop twice runs one step and answers the same, until the next start', async () => {
+  const { ctl, engines, drafts } = await fakeController({ editors: () => [{ plainRel: 'a.txt', text: 'x' }] });
+  await ctl.start(startArgs());
+  const answers = await Promise.all([ctl.stop(), ctl.stop()]);
+  answers.push(await ctl.stop());
+  for (const answer of answers) expect(answer).toEqual({ editors: { saved: 1, failed: 0 }, files: { kept: 0, lost: 0 } });
+  expect(engines[0].dispose).toHaveBeenCalledTimes(1);
+  expect(await readdir(drafts)).toHaveLength(1);
 
   await ctl.start(startArgs());
-  const saved = ctl.saveDrafts([{ plainRel: 'a.txt', text: 'x' }]);
-  const stopping = ctl.stop();
-  const late = ctl.saveDrafts([{ plainRel: 'b.txt', text: 'y' }]);
-  expect(await saved).toEqual({ saved: 1, failed: 0 });
-  await stopping;
-  expect(await late).toEqual({ saved: 0, failed: 1 });
-  expect(await readdir(drafts)).toHaveLength(1);
+  engines[1].unwritten.mockResolvedValue({ files: [], deleted: ['gone.txt'], complete: true });
+  expect((await ctl.stop()).files).toEqual({ kept: 0, lost: 1 });
+});
+
+test('a rescan that is late does not remove the record the end of the session counted on', async () => {
+  let editors: DraftInput[] = [{ plainRel: 'a.txt', text: 'x', baseHash: sha256('base') }];
+  const { ctl, engines, drafts, ws } = await fakeController({
+    editors: () => editors,
+    setup: (engine) => {
+      engine.contentRecord.mockResolvedValue('unrecorded');
+      engine.dispose.mockImplementation(async () => void engine.stopped.mockReturnValue(true));
+    },
+  });
+  await mkdir(ws);
+  await writeFile(join(ws, 'a.txt'), 'base');
+  await ctl.start(startArgs());
+  await ctl.stop();
+  const [record] = await readdir(drafts);
+  editors = [];
+
+  vi.useFakeTimers();
+  await ctl.start(startArgs());
+  let answer!: (record: ContentRecord) => void;
+  engines[1].contentRecord.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  engines[1].unwritten.mockResolvedValue({ files: [{ plainRel: 'a.txt', mtimeMs: 1 }], deleted: [], complete: true });
+  await vi.advanceTimersByTimeAsync(RESCAN_INTERVAL_MS);
+  expect((await ctl.stop()).files).toEqual({ kept: 1, lost: 0 });
+  expect(await readdir(drafts)).toEqual([record]);
+  // The clone had it at some time, but not when the session ended.
+  answer('recorded');
+  vi.useRealTimers();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(await readdir(drafts)).toEqual([record]);
+});
+
+test('a start over a live session finishes it first and writes no editor draft', async () => {
+  const log: string[] = [];
+  const editors = vi.fn(() => [{ plainRel: 'a.txt', text: 'x' }]);
+  const { ctl, drafts } = await fakeController({ log, editors });
+  await ctl.start(startArgs(1));
+  await ctl.start(startArgs(3));
+  // The window stays, and its editors with it.
+  expect(editors).not.toHaveBeenCalled();
+  expect(await readdir(drafts)).toEqual([]);
+  expect(log.indexOf('flush:1')).toBeGreaterThan(0);
+  expect(log.indexOf('flush:1')).toBeLessThan(log.indexOf('load:2'));
+  await ctl.stop();
 });
 
 test('real engine: a draft saved before stop comes back in place at the next start, and ignored files return', async () => {
@@ -1406,8 +1393,9 @@ test('real engine: a draft saved before stop comes back in place at the next sta
   await writeFile(join(root, 'ws1', '.gitignore'), '.env\n');
   await writeFile(join(root, 'ws1', '.env'), 'TOKEN=abc\n');
 
-  const controller = (ws: string) =>
+  const controller = (ws: string, editors: DraftInput[] = []) =>
     new WorkspaceController({
+      editorDrafts: () => editors,
       createEngine: (o) => new SyncEngine({ ...o, retryDelaysMs: [] }),
       watchWorkspace: () => ({ dispose: () => {} }),
       showWarning: () => {},
@@ -1421,10 +1409,11 @@ test('real engine: a draft saved before stop comes back in place at the next sta
       createRepoWriter: () => directRepoWriter(nodeFs, repo),
     });
 
-  const first = controller(join(root, 'ws1'));
+  const first = controller(join(root, 'ws1'), [{ plainRel: 'a.txt', text: 'x', baseHash: sha256('base') }]);
   await first.start(startArgs(1));
-  expect(await first.saveDrafts([{ plainRel: 'a.txt', text: 'x', baseHash: sha256('base') }])).toEqual({ saved: 1, failed: 0 });
-  await first.stop();
+  const ended = await first.stop();
+  expect(ended).toEqual({ editors: { saved: 1, failed: 0 }, files: { kept: 0, lost: 0 } });
+  expect(onlyNumbers(ended)).toBe(true);
   expect(await readdir(drafts)).toHaveLength(1);
   expect(await readdir(ignored)).toHaveLength(1);
 
@@ -1450,7 +1439,7 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
 
   /** `ws`: a workspace that is already in use (window reload); without it the session gets a new, empty one. */
   const session = async (
-    opts: { ws?: string; engine?: (o: SyncEngineOptions) => EngineLike; writer?: RepoWriter; yml?: string; rescanIntervalMs?: number; record?: string } = {},
+    opts: { ws?: string; engine?: (o: SyncEngineOptions) => EngineLike; writer?: RepoWriter; yml?: string; rescanIntervalMs?: number; record?: string; editors?: DraftInput[]; now?: () => number } = {},
   ) => {
     const ws = opts.ws ?? join(root, `ws${++made}`);
     await mkdir(ws, { recursive: true });
@@ -1467,6 +1456,8 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
       outboxRoot: root,
       readProjectConfig: async () => opts.yml,
       rescanIntervalMs: opts.rescanIntervalMs,
+      now: opts.now,
+      editorDrafts: () => opts.editors ?? [],
       ...(opts.record === undefined ? {} : { recordRoot: opts.record }),
       createRepoWriter: () => opts.writer ?? directRepoWriter(nodeFs, repo),
     });
@@ -1499,6 +1490,18 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
       removeTemps: async () => 0,
     };
   };
+  /** A host that never answers. `land`: it writes what it was asked for after all, once the session has ended. */
+  const silent = () => {
+    const asked: RepoWrite[] = [];
+    let abort!: () => void;
+    const aborted = new Promise<void>((resolve) => (abort = resolve));
+    const apply = async (writes: readonly RepoWrite[]): Promise<RepoWriteResult[]> => {
+      asked.push(...writes);
+      await aborted;
+      return writes.map(() => ({ kind: 'no-session' }));
+    };
+    return { asked, writer: { apply, removeTemps: async () => 0, abort }, land: () => directRepoWriter(nodeFs, repo).apply(asked) };
+  };
 
   const first = await session();
   for (const [rel, text] of Object.entries(files)) await writeFile(join(first.ws, rel), text);
@@ -1516,7 +1519,7 @@ async function realClone(files: Record<string, string> = { 'a.txt': 'base' }) {
     }
     keys.dispose();
   };
-  return { root, ignored, session, writer, cloneText, putClone, removeClone, draftNames, saveDrafts, repoRel: (rel: string) => encryptPath(nameKey, rel) };
+  return { root, ignored, session, writer, silent, cloneText, putClone, removeClone, draftNames, saveDrafts, repoRel: (rel: string) => encryptPath(nameKey, rel) };
 }
 
 /** For the tests that run three or four sessions with real files: a loaded PC took over 5 s. */
@@ -1784,6 +1787,131 @@ test('real engine: a draft of an ignored file stays until the vault has it', asy
   await next.ctl.stop();
 });
 
+test('real engine: with a host that never answers, saved files become drafts and the next start has them in place', async () => {
+  const { session, silent, cloneText, draftNames } = await realClone({
+    'a.txt': 'base',
+    'gone.txt': 'gone',
+    '.gitignore': '.env\n',
+    '.env': 'TOKEN=old\n',
+  });
+  const { ctl, ws } = await session({ writer: silent().writer });
+  await ctl.start(startArgs(1));
+  const bytes = Buffer.from([0xff, 0xfe, 0x00, 0x80]);
+  await writeFile(join(ws, 'a.txt'), 'edited');
+  await writeFile(join(ws, 'new.txt'), 'new');
+  await writeFile(join(ws, 'data.bin'), bytes);
+  await writeFile(join(ws, '.env'), 'TOKEN=new\n');
+  await rm(join(ws, 'gone.txt'));
+
+  expect(await ctl.stop()).toEqual({ editors: { saved: 0, failed: 0 }, files: { kept: 3, lost: 1 } });
+  expect(await draftNames()).toHaveLength(3);
+  expect(await cloneText('a.txt')).toBe('base');
+
+  const next = await session();
+  expect((await next.ctl.start(startArgs(1))).drafts).toEqual({ restored: 3, copies: 0, kept: 0, discarded: 0 });
+  expect(await readFile(join(next.ws, 'a.txt'), 'utf8')).toBe('edited');
+  expect(await readFile(join(next.ws, 'new.txt'), 'utf8')).toBe('new');
+  expect(await readFile(join(next.ws, 'data.bin'))).toEqual(bytes);
+  expect(await readFile(join(next.ws, '.env'), 'utf8')).toBe('TOKEN=new\n');
+  // A delete cannot be kept: the file is there again.
+  expect(await readFile(join(next.ws, 'gone.txt'), 'utf8')).toBe('gone');
+  expect(await cloneText('a.txt')).toBe('edited');
+  expect(await draftNames()).toEqual([]);
+  await next.ctl.stop();
+}, REAL_SESSIONS_MS);
+
+test('real engine: an older text that reaches the clone after the end does not make a copy', async () => {
+  const { session, silent, cloneText } = await realClone();
+  const host = silent();
+  const { ctl, ws } = await session({ writer: host.writer, rescanIntervalMs: 20 });
+  await ctl.start(startArgs(1));
+  await writeFile(join(ws, 'a.txt'), 'two');
+  await vi.waitFor(() => expect(host.asked).toHaveLength(1), { timeout: 20_000 });
+  await writeFile(join(ws, 'a.txt'), 'three');
+  expect((await ctl.stop()).files).toEqual({ kept: 1, lost: 0 });
+  expect(await host.land()).toEqual([{ kind: 'ok' }]);
+  expect(await cloneText('a.txt')).toBe('two');
+
+  const next = await session();
+  expect((await next.ctl.start(startArgs(1))).drafts).toEqual({ restored: 1, copies: 0, kept: 0, discarded: 0 });
+  expect(await readdir(next.ws)).toEqual(['a.txt']);
+  expect(await cloneText('a.txt')).toBe('three');
+  await next.ctl.stop();
+}, REAL_SESSIONS_MS);
+
+const TWENTY = Array.from({ length: 20 }, (_, i) => `f${i}.txt`);
+
+test.each([
+  ['the lock', 1],
+  ['a closing window', 0],
+])('real engine: %s does not wait for the host, and keeps %i editors', async (how, editors) => {
+  const { session, silent, draftNames } = await realClone();
+  const host = silent();
+  let now = 0;
+  const { ctl, ws } = await session({ writer: host.writer, now: () => now, editors: [{ plainRel: 'a.txt', text: 'typed' }] });
+  await ctl.start(startArgs(1));
+  for (const name of TWENTY) await writeFile(join(ws, name), name);
+
+  const from = performance.now();
+  if (how === 'the lock') {
+    now += PING_DEADLINE_MS;
+    await ctl.ping();
+    // A WS.stop that comes after it gets its answer.
+    expect(await ctl.stop()).toEqual({ editors: { saved: 1, failed: 0 }, files: { kept: 20, lost: 0 } });
+  } else {
+    await ctl.close();
+  }
+  expect(performance.now() - from).toBeLessThan(NO_HOST_STEP.filesMs + 1_000);
+  expect(host.asked).toEqual([]);
+  expect(await draftNames()).toHaveLength(20 + editors);
+}, REAL_SESSIONS_MS);
+
+test('real engine: started again on the same workspace, files that were not written make no copy', async () => {
+  const { session, silent, cloneText, draftNames } = await realClone(Object.fromEntries(TWENTY.map((name) => [name, 'base'])));
+  const one = await session({ writer: silent().writer });
+  await one.ctl.start(startArgs(1));
+  for (const name of TWENTY) await writeFile(join(one.ws, name), `new ${name}`);
+  await one.ctl.close();
+  expect(await draftNames()).toHaveLength(20);
+
+  const again = await session({ ws: one.ws });
+  const result = await again.ctl.start(startArgs(1));
+  expect(result.issues).toBe(0);
+  expect(result.drafts.copies).toBe(0);
+  expect((await readdir(one.ws)).sort()).toEqual([...TWENTY].sort());
+  for (const name of TWENTY) expect(await cloneText(name)).toBe(`new ${name}`);
+  expect(await draftNames()).toEqual([]);
+  await again.ctl.stop();
+}, REAL_SESSIONS_MS);
+
+test('real engine: sessions against a clone that refuses keep one record of a file, and the newer one in place of the older', async () => {
+  const { session, writer, draftNames } = await realClone();
+  const refusing = () => session({ writer: writer((w) => (w.op === 'put' ? { kind: 'rejected' } : undefined)) });
+  const first = await refusing();
+  await first.ctl.start(startArgs(1));
+  await writeFile(join(first.ws, 'a.txt'), 'edited');
+  expect((await first.ctl.stop()).files).toEqual({ kept: 1, lost: 0 });
+  const held = await draftNames();
+  expect(held).toHaveLength(1);
+
+  for (const text of [undefined, 'edited again'] as const) {
+    const { ctl, ws } = await refusing();
+    expect((await ctl.start(startArgs(1))).drafts).toEqual({ restored: 1, copies: 0, kept: 0, discarded: 0 });
+    expect(await readFile(join(ws, 'a.txt'), 'utf8')).toBe('edited');
+    if (text !== undefined) await writeFile(join(ws, 'a.txt'), text);
+    expect((await ctl.stop()).files).toEqual({ kept: 1, lost: 0 });
+    expect(await draftNames()).toHaveLength(1);
+    if (text === undefined) expect(await draftNames()).toEqual(held);
+    else expect(await draftNames()).not.toEqual(held);
+  }
+
+  const last = await session();
+  expect((await last.ctl.start(startArgs(1))).drafts).toEqual({ restored: 1, copies: 0, kept: 0, discarded: 0 });
+  expect(await readdir(last.ws)).toEqual(['a.txt']);
+  expect(await readFile(join(last.ws, 'a.txt'), 'utf8')).toBe('edited again');
+  await last.ctl.stop();
+}, REAL_SESSIONS_MS);
+
 test('real engine: started again on the same workspace, ignored files go on being kept', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sbuild-ctl-real-'));
   temps.push(root);
@@ -1803,6 +1931,7 @@ test('real engine: started again on the same workspace, ignored files go on bein
       watchWorkspace: () => ({ dispose: () => {} }),
       showWarning: (message) => shown.push(message),
       showInfo: () => {},
+      editorDrafts: () => [],
       aliveFile: join(root, 'alive'),
       repoRoot: repo,
       workspaceRoot: ws,
@@ -1883,44 +2012,41 @@ test.skipIf(process.platform === 'win32')('diskMatchesText answers false for a F
   expect(await diskMatchesText(fifo, '')).toBe(false);
 });
 
-test('draftInputs keeps dirty workspace files and well-formed untitled arguments only', () => {
+test('draftInputs takes dirty workspace files and every untitled editor with a text', () => {
   const hashes = new CleanHashes();
   hashes.noteClean('file:///workspace/src/a.go', 'clean');
-  const doc = (path: string, over: Partial<{ scheme: string; isDirty: boolean }> = {}) => ({
+  const doc = (path: string, over: Partial<DocSnapshot> = {}): DocSnapshot => ({
     uri: `${over.scheme ?? 'file'}://${path}`,
-    scheme: over.scheme ?? 'file',
+    scheme: 'file',
     path,
-    isDirty: over.isDirty ?? true,
+    isDirty: true,
     text: `text of ${path}`,
+    ...over,
   });
-  const docs = [
-    doc('/workspace/src/a.go'),
-    doc('/workspace/src/b.go'),
-    doc('/workspace/src/clean.go', { isDirty: false }),
-    doc('/workspace'),
-    doc('/etc/passwd'),
-    doc('/workspace/.git/config'),
-    doc('/workspace/x\u0001y'),
-    doc('Untitled-9', { scheme: 'untitled' }),
-  ];
-  const untitled = [
-    { name: 'Untitled-1', text: 'one' },
-    { name: 2, text: 'bad' },
-    { name: 'Untitled-3' },
-    'nope',
-    ...Array.from({ length: 120 }, (_, i) => ({ name: `Untitled-${i + 10}`, text: 't' })),
-  ];
-  const inputs = draftInputs(docs, hashes, { untitled });
-  const files = inputs.filter((i) => i.plainRel !== undefined);
-  expect(files).toEqual([
+  const untitled = (path: string, text = 't') => doc(path, { scheme: 'untitled', text });
+  expect(
+    draftInputs(
+      [
+        doc('/workspace/src/a.go'),
+        doc('/workspace/src/b.go'),
+        doc('/workspace/src/clean.go', { isDirty: false }),
+        doc('/workspace'),
+        doc('/etc/passwd'),
+        doc('/workspace/x\u0001y'),
+        untitled('Untitled-1', 'one'),
+        untitled('Untitled-2', ''),
+        doc('/workspace/c.go', { scheme: 'git' }),
+      ],
+      hashes,
+    ),
+  ).toEqual([
     { plainRel: 'src/a.go', text: 'text of /workspace/src/a.go', baseHash: sha256('clean') },
     { plainRel: 'src/b.go', text: 'text of /workspace/src/b.go' },
+    // The store does not take it: it counts as failed.
+    { plainRel: 'x\u0001y', text: 'text of /workspace/x\u0001y' },
+    { untitledName: 'Untitled-1', text: 'one' },
   ]);
-  const names = inputs.filter((i) => i.untitledName !== undefined);
-  expect(names).toHaveLength(100);
-  expect(names[0]).toEqual({ untitledName: 'Untitled-1', text: 'one' });
-  expect(draftInputs([], hashes, undefined)).toEqual([]);
-  expect(draftInputs([], hashes, { untitled: 'x' })).toEqual([]);
+  expect(draftInputs(Array.from({ length: 150 }, (_, i) => untitled(`Untitled-${i + 1}`)), hashes)).toHaveLength(150);
 });
 
 test('scanAllVersions merges repo, drafts and ignored versions; only a repo failure is thrown', async () => {
@@ -2070,16 +2196,13 @@ function interruptible(method: 'rekeyRepo' | 'importFrom') {
   return { state, setup };
 }
 
-test('rekey runs outside the serial chain: saveDrafts goes through meanwhile and stop interrupts it', async () => {
+test('rekey runs outside the serial chain: stop does not wait for it, but interrupts it', async () => {
   const { state, setup } = interruptible('rekeyRepo');
-  const { ctl, engines, rings, drafts } = await fakeController({ setup });
+  const { ctl, engines, rings } = await fakeController({ setup });
   await ctl.start(startArgs());
   const rekeying = ctl.rekey();
   rekeying.catch(() => {});
   await vi.waitFor(() => expect(state.started).toBe(true));
-
-  expect(await ctl.saveDrafts([{ plainRel: 'a.txt', text: 'x' }])).toEqual({ saved: 1, failed: 0 });
-  expect(await readdir(drafts)).toHaveLength(1);
 
   await ctl.stop();
   await expect(rekeying).rejects.toThrow(LongJobInterruptedError);
@@ -2189,14 +2312,12 @@ test('importCode without the import folder answers no-source and does not call t
   await ctl.stop();
 });
 
-test('importCode runs outside the serial chain: saveDrafts goes through meanwhile and stop turns it into failed', async () => {
+test('importCode runs outside the serial chain: stop does not wait for it, and it has failed', async () => {
   const { state, setup } = interruptible('importFrom');
   const { ctl, engines, rings } = await fakeController({ setup });
   await ctl.start(startArgs());
   const importing = ctl.importCode();
   await vi.waitFor(() => expect(state.started).toBe(true));
-
-  expect(await ctl.saveDrafts([{ plainRel: 'a.txt', text: 'x' }])).toEqual({ saved: 1, failed: 0 });
 
   await ctl.stop();
   expect(await importing).toEqual({ ok: false, reason: 'failed' });
@@ -2514,6 +2635,7 @@ test('real engine: a version destroyed at start is unavailable from the initial 
       watchWorkspace: () => ({ dispose: () => {} }),
       showWarning: (message) => shown.push(message),
       showInfo: () => {},
+      editorDrafts: () => [],
       aliveFile: join(root, 'alive'),
       repoRoot: repo,
       workspaceRoot: ws,

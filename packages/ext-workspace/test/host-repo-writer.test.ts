@@ -347,16 +347,55 @@ test('abort answers no-session to a call in flight and to later calls without ca
   expect(await readdir(r.outbox)).toEqual([op.entry]);
 });
 
-test('abort during the wait for a write to show answers no-session', async () => {
+test('abort during the wait for a write to show answers unconfirmed: the host has written it', async () => {
   const r = await rig({ visibleWaitMs: 5_000 });
   r.host.mode = 'never';
-  const inFlight = r.writer.apply([{ op: 'mkdir', repoRel: enc('d') }]);
+  const answers: RepoOpResult[] = [{ kind: 'ok' }, { kind: 'changed' }, { kind: 'ok', levels: 1 }];
+  const call = r.host.call.bind(r.host);
+  r.host.call = async (args) => (await call(args), { kind: 'answer', value: { results: answers } });
+  const inFlight = r.writer.apply([
+    { op: 'mkdir', repoRel: enc('d') },
+    { op: 'mkdir', repoRel: enc('e') },
+    { op: 'prune', repoRel: enc('f') },
+  ]);
   while (r.host.calls.length === 0) await sleep(1);
   await sleep(10);
   const started = performance.now();
 
   r.writer.abort();
 
-  expect(await inFlight).toEqual([{ kind: 'no-session' }]);
+  expect(await inFlight).toEqual([{ kind: 'unconfirmed' }, { kind: 'changed' }, { kind: 'unconfirmed', levels: 1 }]);
   expect(performance.now() - started).toBeLessThan(1_000);
+});
+
+test('abort while entries are being written: no host call follows', async () => {
+  let opened = 0;
+  let reached!: () => void;
+  const second = new Promise<void>((resolve) => (reached = resolve));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const r = await rig({
+    fs: {
+      ...nodeFs,
+      open: (async (...args: Parameters<typeof nodeFs.open>) => {
+        if (++opened === 2) {
+          reached();
+          await gate;
+        }
+        return nodeFs.open(...args);
+      }) as typeof nodeFs.open,
+    },
+  });
+  const puts = ['a', 'b', 'c', 'd'].map((name): RepoWrite => ({ op: 'put', repoRel: enc(name), data: cipher(name), expect: { kind: 'absent' } }));
+  const staging = r.writer.apply(puts);
+  await second;
+
+  r.writer.abort();
+  release();
+
+  expect(await staging).toEqual(puts.map(() => ({ kind: 'no-session' })));
+  expect(r.host.calls).toEqual([]);
+  // No further entry was begun, and none is left for a host that was not asked.
+  expect(opened).toBe(2);
+  expect(await readdir(r.outbox)).toEqual([]);
 });

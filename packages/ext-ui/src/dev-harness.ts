@@ -16,7 +16,6 @@ import { type HistorySummary, UI_GIT, UI_REPO, WS, WS_EXTENSION_ID, isEncryptedN
 import * as vscode from 'vscode';
 import { ATTACHED_CONTAINER, containerName, containerNameFromAuthority, hostDataDirs, reloadCanceled } from './container.js';
 import { GIT_EMPTY_HOOKS } from './container-window.js';
-import { untitledDrafts } from './end-session.js';
 import { valueEquals, variableEquals } from './dev-debug.js';
 import { formatLogLine, stepRecord } from './dev-log.js';
 import {
@@ -3287,18 +3286,6 @@ export async function installDevHarness(ctx: UiContext, endSession: (reason: End
   }
   const harness = new Harness(ctx, queue, log, join(dirname(logFile), 'm4-marker'));
   ctx.prompts = harness.prompter;
-  if (process.env.SBUILD_LAYER2 === '1') {
-    // Counts only. The extension-host measurement reads the same collector endSession sends to the container.
-    ctx.ext.subscriptions.push(
-      vscode.commands.registerCommand('sbuild.layer2.untitled', () => {
-        const drafts = untitledDrafts();
-        return {
-          count: drafts.length,
-          namesOk: drafts.every((d) => d.name === 'Untitled' || /^Untitled-\d{1,6}$/.test(d.name)),
-        };
-      }),
-    );
-  }
   ctx.onWorkspaceStarted = () => harness.markWorkspaceStarted();
   ctx.devEndSession = endSession;
   const extVolume = process.env.SBUILD_DEV_EXT_VOLUME;

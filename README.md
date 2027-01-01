@@ -101,12 +101,12 @@ sequenceDiagram
     UI->>WS: Ping
   end
   Dev->>UI: End editing
-  UI->>WS: Save, write drafts, WS.stop zeroes the keys
+  UI->>WS: Save, WS.stop (last sync, drafts, keys zeroed)
   UI->>UI: Remove the container and check the clone
   UI->>UI: Reopen the clone only if the check is clean
 ```
 
-The login token is used only to issue the edit session and is then discarded. A session also ends on expiry, revocation, a lost connection to the server, or a vanished container. Unsaved editors are kept as encrypted drafts and come back at the next start, except when the container vanished or sync stopped. A forced quit or a power loss leaves no draft; the 1-second autosave is what remains. If the editor crashes, the watchdog inside the container ends the container about 290 seconds later. The exact rules and timings are in [docs/extension.md](docs/extension.md#세션이-끝나는-경우와-안내-문구).
+The login token is used only to issue the edit session and is then discarded. A session also ends on expiry, revocation, a lost connection to the server, or a vanished container. Unsaved editors, and saved files that did not reach the clone in time, are kept as encrypted drafts and come back at the next start, except when the container vanished or the workspace extension no longer answers. Do not count on a draft after a forced quit, and a power loss leaves none; the 1-second autosave is what remains. If the editor crashes, the watchdog inside the container ends the container about 290 seconds later. The exact rules and timings are in [docs/extension.md](docs/extension.md#세션이-끝나는-경우와-안내-문구).
 
 Commit from the container window's Source Control view, or from the local window or a host terminal. Push from the local window or a host terminal. A commit made in the container window is carried out by the host's Git. It runs no repository hooks, and it is refused while commit signing is on, so make commits that need hooks or a signature on the host. Git stores file contents and names as ciphertext; commit messages stay as you write them.
 

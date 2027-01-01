@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const CHECKS = [
-  { bundle: 'packages/ext-ui/dist/extension.cjs', hooks: ['SBUILD_DEV_SCRIPT', 'SBUILD_DEV_EXT_VOLUME', 'sbuild-e2e-ext', 'devEndSession', 'sbuild.layer2.untitled'] },
+  { bundle: 'packages/ext-ui/dist/extension.cjs', hooks: ['SBUILD_DEV_SCRIPT', 'SBUILD_DEV_EXT_VOLUME', 'sbuild-e2e-ext', 'devEndSession'] },
   { bundle: 'packages/ext-workspace/dist/extension.cjs', hooks: ['sbuild.ws.layer2', 'SBUILD_LAYER2'] },
 ];
 

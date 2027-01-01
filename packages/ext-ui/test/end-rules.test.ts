@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { END_STEP, NO_HOST_STEP } from '@sbuild/ext-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLONE_SCAN_START_TIMEOUT_MS,
@@ -9,7 +10,6 @@ import {
   endStateWrites,
   tokenAtEnd,
   END_CLOSE_TIMEOUT_MS,
-  END_DRAFTS_TIMEOUT_MS,
   END_GONE_RETRY_MS,
   END_GONE_TIMEOUT_MS,
   END_HOST_CLEANUP_TIMEOUT_MS,
@@ -18,13 +18,14 @@ import {
   END_SAVE_TIMEOUT_MS,
   END_TOKEN_DELETE_TIMEOUT_MS,
   END_TOKEN_TIMEOUT_MS,
+  END_WRITE_TIMEOUT_MS,
   UntitledSeen,
-  WS_STOP_TIMEOUT_MS,
+  asksWorkspaceToFinish,
   confirmedGone,
   endToken,
+  finishedLine,
   trustOutcome,
   untitledAction,
-  writesDrafts,
 } from '../src/end-rules.js';
 import { END_REASONS, type EndSessionReason } from '../src/notices.js';
 import { BUTTONS, MESSAGE_IDS } from '../src/prompt-ids.js';
@@ -118,13 +119,18 @@ describe('cleanup time limits', () => {
     expect(END_CLEANUP_BUDGET_MS).toBeLessThanOrEqual(30_000);
     expect(END_CLEANUP_BUDGET_MS).toBe(
       END_SAVE_TIMEOUT_MS +
-        END_DRAFTS_TIMEOUT_MS +
-        WS_STOP_TIMEOUT_MS +
+        END_WRITE_TIMEOUT_MS +
         END_REPO_APPLY_WAIT_MS +
         END_CLOSE_TIMEOUT_MS +
         Math.max(removal, END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS),
     );
     expect(END_TOKEN_TIMEOUT_MS + END_TOKEN_DELETE_TIMEOUT_MS).toBeLessThanOrEqual(removal);
+  });
+
+  it('the end step of the workspace has its keys gone before the UI stops waiting', () => {
+    expect(END_WRITE_TIMEOUT_MS).toBe(13_000);
+    expect(END_STEP.filesMs).toBeLessThan(END_WRITE_TIMEOUT_MS);
+    expect(NO_HOST_STEP.filesMs).toBeLessThan(END_STEP.filesMs);
   });
 
   it('the cleanup budget includes the repo apply wait; the host cleanup is outside it like the clone scan', () => {
@@ -207,13 +213,18 @@ describe('trustOutcome', () => {
   });
 });
 
-describe('writesDrafts', () => {
-  it('writes drafts unless the workspace extension is gone or untrusted', () => {
-    const writes = END_REASONS.filter(writesDrafts);
-    expect(writes).toEqual(['stopped', 'expired', 'revoked', 'unreachable', 'port_exposed', 'host_forwarding', 'forwarding_unchecked']);
-    expect(writesDrafts('port_exposed')).toBe(true);
-    expect(writesDrafts('container_gone')).toBe(false);
-    expect(writesDrafts('workspace_lost')).toBe(false);
+describe('the end step of the workspace', () => {
+  it('is asked for unless the container is gone', () => {
+    // One that stopped by itself (workspace_lost) says what it has kept.
+    expect(END_REASONS.filter((reason) => !asksWorkspaceToFinish(reason))).toEqual(['container_gone']);
+  });
+
+  it('is logged with its counts only', () => {
+    expect(finishedLine({ editors: { saved: 2, failed: 1 }, files: { kept: 3, lost: 0 } })).toBe('editors=2/1 files=3/0');
+    expect(finishedLine({ editors: { saved: 0, failed: 0 }, files: { kept: 3 } })).toBe('editors=0/0 files=3/?');
+    for (const raw of [undefined, null, {}, { editors: { saved: 'src/a.ts', failed: 0 }, files: { kept: 0 } }]) {
+      expect(finishedLine(raw)).toBe('editors=? files=?');
+    }
   });
 });
 

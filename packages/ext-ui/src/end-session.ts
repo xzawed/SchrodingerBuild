@@ -1,5 +1,5 @@
 import type { ServerClient } from '@sbuild/edit-client';
-import { WS, type SaveDraftsResult, type UntitledDraft } from '@sbuild/ext-protocol';
+import { WS } from '@sbuild/ext-protocol';
 import * as vscode from 'vscode';
 import { endTrust, scanClone, type CloneScan } from './clone-check.js';
 import { sessionDataDirs } from './container.js';
@@ -7,19 +7,19 @@ import { cloneContainerCount, containerGone, removeContainer } from './docker.js
 import {
   END_CLONE_SCAN_TIMEOUT_MS,
   END_CLOSE_TIMEOUT_MS,
-  END_DRAFTS_TIMEOUT_MS,
   END_HOST_CLEANUP_TIMEOUT_MS,
   END_REMOVE_TIMEOUT_MS,
   END_SAVE_TIMEOUT_MS,
-  WS_STOP_TIMEOUT_MS,
+  END_WRITE_TIMEOUT_MS,
+  asksWorkspaceToFinish,
   confirmedGone,
   dropsSessionRecord,
   endStateWrites,
   endToken,
+  finishedLine,
   reopenDecision,
   trustOutcome,
   withTimeout,
-  writesDrafts,
   type TrustOutcome,
 } from './end-rules.js';
 import type { UiContext } from './extension.js';
@@ -73,20 +73,6 @@ export function untitledTabs(): UntitledTab[] {
   }
   return out;
 }
-
-/** Untitled text documents that hold content, for WS.saveDrafts. Never logged. */
-export function untitledDrafts(): UntitledDraft[] {
-  const out: UntitledDraft[] = [];
-  for (const doc of vscode.workspace.textDocuments) {
-    if (doc.uri.scheme !== 'untitled') continue;
-    const text = doc.getText();
-    if (text.length === 0) continue;
-    out.push({ name: doc.uri.path.split('/').pop() || 'Untitled', text });
-  }
-  return out;
-}
-
-const countText = (v: unknown): string => (typeof v === 'number' ? String(v) : 'n/a');
 
 /** Closes every dirty editor without saving, so no hot exit backup is left once the window switches. */
 async function revertAndCloseDirty(abort: { aborted: boolean }): Promise<void> {
@@ -147,7 +133,7 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
   target.stopLoops();
 
   // 2. Save what can be saved while the workspace extension still holds the keys. saveFiles skips
-  // untitled editors instead of opening Save As dialogs; their content goes into the drafts (3).
+  // untitled editors instead of opening Save As dialogs; the workspace extension makes drafts of them (3).
   if (reason === 'stopped') {
     try {
       const saving = Promise.resolve(vscode.commands.executeCommand('workbench.action.files.saveFiles')).then(() => true);
@@ -157,29 +143,13 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
     }
   }
 
-  // 3. Unsaved editors become encrypted drafts on the host. Only the counts come back.
-  if (writesDrafts(reason)) {
+  // 3. The workspace extension's end step (session-end design 5.3): unsaved editors become drafts, the clone gets what it
+  // does not have yet, the files it did not get become drafts too, and the keys go. Only the counts come back.
+  if (asksWorkspaceToFinish(reason)) {
     try {
-      const saving = Promise.resolve(
-        vscode.commands.executeCommand<Partial<SaveDraftsResult> | undefined>(WS.saveDrafts, { untitled: untitledDrafts() }),
-      ).then((result) => ({ result }));
-      const done = await withTimeout(saving, END_DRAFTS_TIMEOUT_MS);
-      ctx.log(
-        done === undefined
-          ? 'drafts timed out'
-          : `drafts saved=${countText(done.result?.saved)} failed=${countText(done.result?.failed)}`,
-      );
-    } catch (err) {
-      ctx.log(`drafts failed: ${safeErrorName(err)}`);
-    }
-  }
-
-  // 4. Let the workspace extension flush and drop its keys. A gone container cannot answer. A
-  // saveDrafts still running past its limit delays WS.stop in the workspace; this limit bounds both.
-  if (reason !== 'container_gone') {
-    try {
-      const stopping = Promise.resolve(vscode.commands.executeCommand(WS.stop)).then(() => true);
-      ctx.log(`end: WS.stop ${(await withTimeout(stopping, WS_STOP_TIMEOUT_MS)) === undefined ? 'timed out' : 'done'}`);
+      const finishing = Promise.resolve(vscode.commands.executeCommand<unknown>(WS.stop)).then((answer) => ({ answer }));
+      const done = await withTimeout(finishing, END_WRITE_TIMEOUT_MS);
+      ctx.log(`end: WS.stop ${done === undefined ? 'timed out' : `done ${finishedLine(done.answer)}`}`);
     } catch {
       // The container is removed next anyway.
       ctx.log('end: WS.stop failed');
@@ -188,7 +158,7 @@ export async function endSession(ctx: UiContext, target: EndTarget, reason: EndS
     ctx.log('end: WS.stop skipped');
   }
 
-  // 4b. M7 design 5.6: the last sync of step 4 wrote through the host; from here no new write reaches the clone. The
+  // 4. M7 design 5.6: the last sync of step 3 wrote through the host; from here no new write reaches the clone. The
   // calls already taken get END_REPO_APPLY_WAIT_MS, then nothing more is renamed into the clone.
   await target.closeRepoApply().catch(() => undefined);
   ctx.log('end: repo apply closed');

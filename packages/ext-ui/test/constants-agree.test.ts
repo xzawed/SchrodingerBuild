@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { TEMP_PREFIX } from '../src/clone-check.js';
 import { ALIVE_TIMEOUT_SEC } from '../src/container.js';
-import { WS_STOP_TIMEOUT_MS } from '../src/end-rules.js';
 
 // Values that must agree with a copy in a package this one does not import, read from the other side's source. More of
 // them: git-loop.test.ts (the two git waits), and packages/cli/test/timing.test.ts (the CLI's session times).
@@ -39,10 +38,6 @@ test('the history notice for a partial clone names the git version the host asks
 
 test("the watch's own limit is the one runArgs gives it", () => {
   expect(Number(inSource('images/common/sbuild-watch', /\$\{SBUILD_ALIVE_TIMEOUT_SEC:-(\d+)\}/))).toBe(ALIVE_TIMEOUT_SEC);
-});
-
-test("the workspace extension's drain at stop ends before the UI stops waiting for it", () => {
-  expect(constant('packages/ext-workspace/src/session.ts', 'STOP_DRAIN_TIMEOUT_MS')).toBeLessThan(WS_STOP_TIMEOUT_MS);
 });
 
 test('a write is remembered as unconfirmed for at least as long as the host has to answer', () => {
