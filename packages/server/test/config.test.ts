@@ -25,7 +25,7 @@ describe('loadConfig', () => {
       loginRateLimitPerMin: 10,
       tokenRateLimitPerMin: 60,
       mailTransport: 'smtp',
-      smtp: { host: 'smtp.example.com', port: 587, secure: false },
+      smtp: { host: 'smtp.example.com', port: 587, secure: false, requireTls: false },
       mailFrom: 'sbuild@example.com',
       publicBaseUrl: 'https://sbuild.example.com',
       linkTtlHours: 24,
@@ -38,7 +38,16 @@ describe('loadConfig', () => {
       editSessionRateLimitPerMin: 10,
       deployCredentialRateLimitPerMin: 60,
       rekeyLeaseSec: 1800,
+      auditRetentionDays: undefined,
     });
+  });
+
+  test('AUDIT_RETENTION_DAYS is off unless set, and refuses anything but 1 to 36500 days', () => {
+    expect(loadConfig(ENV)).toHaveProperty('auditRetentionDays', undefined);
+    expect(loadConfig({ ...ENV, AUDIT_RETENTION_DAYS: '365' }).auditRetentionDays).toBe(365);
+    for (const AUDIT_RETENTION_DAYS of ['0', '-1', 'abc', '', '1.5', '36501']) {
+      expect(() => loadConfig({ ...ENV, AUDIT_RETENTION_DAYS })).toThrow(/AUDIT_RETENTION_DAYS/);
+    }
   });
 
   test('REKEY_LEASE_SEC defaults to 1800 and is capped at a day', () => {
@@ -93,6 +102,7 @@ describe('loadConfig', () => {
       SMTP_HOST: 'smtp.sendgrid.net',
       SMTP_PORT: '465',
       SMTP_SECURE: 'true',
+      SMTP_REQUIRE_TLS: 'true',
       SMTP_USER: 'apikey',
       SMTP_PASSWORD: 'smtp-password',
       MAIL_FROM: 'SchrodingerBuild <sbuild@example.com>',
@@ -121,7 +131,7 @@ describe('loadConfig', () => {
       loginRateLimitPerMin: 5,
       tokenRateLimitPerMin: 20,
       mailTransport: 'smtp',
-      smtp: { host: 'smtp.sendgrid.net', port: 465, secure: true, user: 'apikey', password: 'smtp-password' },
+      smtp: { host: 'smtp.sendgrid.net', port: 465, secure: true, requireTls: true, user: 'apikey', password: 'smtp-password' },
       mailFrom: 'SchrodingerBuild <sbuild@example.com>',
       publicBaseUrl: 'https://sbuild.example.com/base',
       linkTtlHours: 48,
@@ -205,10 +215,13 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...SMTP_ENV, SMTP_PASSWORD: 'pw' })).toThrow(/^Invalid configuration: SMTP_USER/);
   });
 
-  test('rejects invalid MAIL_TRANSPORT, SMTP_PORT and SMTP_SECURE naming the variable', () => {
+  test('rejects invalid MAIL_TRANSPORT, SMTP_PORT, SMTP_SECURE and SMTP_REQUIRE_TLS naming the variable', () => {
     expect(() => loadConfig({ ...SMTP_ENV, MAIL_TRANSPORT: 'sendmail' })).toThrow(/MAIL_TRANSPORT/);
     expect(() => loadConfig({ ...SMTP_ENV, SMTP_PORT: '70000' })).toThrow(/SMTP_PORT/);
     expect(() => loadConfig({ ...SMTP_ENV, SMTP_SECURE: 'yes' })).toThrow(/SMTP_SECURE/);
+    for (const SMTP_REQUIRE_TLS of ['yes', '']) {
+      expect(() => loadConfig({ ...SMTP_ENV, SMTP_REQUIRE_TLS })).toThrow(/SMTP_REQUIRE_TLS/);
+    }
   });
 
   test('PUBLIC_BASE_URL must be https except localhost', () => {

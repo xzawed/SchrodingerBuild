@@ -14,7 +14,7 @@ export interface Config {
   loginRateLimitPerMin: number;
   tokenRateLimitPerMin: number;
   mailTransport: 'smtp' | 'log';
-  smtp: { host: string; port: number; secure: boolean; user?: string; password?: string } | undefined;
+  smtp: { host: string; port: number; secure: boolean; requireTls: boolean; user?: string; password?: string } | undefined;
   mailFrom: string;
   publicBaseUrl: string;
   linkTtlHours: number;
@@ -27,15 +27,18 @@ export interface Config {
   editSessionRateLimitPerMin: number;
   deployCredentialRateLimitPerMin: number;
   rekeyLeaseSec: number;
+  /** undefined: audit rows are never deleted. */
+  auditRetentionDays: number | undefined;
 }
 
-const positiveInt = (def: number, max = Number.MAX_SAFE_INTEGER) =>
+const positiveIntUpTo = (max: number) =>
   z
     .string()
     .regex(/^\d+$/, 'must be a positive integer')
     .transform(Number)
-    .pipe(z.number().int().min(1).max(max))
-    .prefault(String(def));
+    .pipe(z.number().int().min(1).max(max));
+
+const positiveInt = (def: number, max = Number.MAX_SAFE_INTEGER) => positiveIntUpTo(max).prefault(String(def));
 
 const bool = (def: boolean) =>
   z
@@ -110,6 +113,7 @@ const envSchema = z.object({
   SMTP_HOST: z.string().trim().min(1, 'must not be blank').optional(),
   SMTP_PORT: positiveInt(587, 65535),
   SMTP_SECURE: bool(false),
+  SMTP_REQUIRE_TLS: bool(false),
   SMTP_USER: optionalNonEmpty,
   SMTP_PASSWORD: optionalNonEmpty,
   MAIL_FROM: optionalNonEmpty,
@@ -124,6 +128,7 @@ const envSchema = z.object({
   EDIT_SESSION_RATE_LIMIT_PER_MIN: positiveInt(10),
   DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN: positiveInt(60),
   REKEY_LEASE_SEC: positiveInt(1800, 86400),
+  AUDIT_RETENTION_DAYS: positiveIntUpTo(36500).optional(),
 });
 
 // Startup must fail without working mail: a locked-out user can only unlock through the mailed link.
@@ -172,6 +177,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
             host: e.SMTP_HOST!,
             port: e.SMTP_PORT,
             secure: e.SMTP_SECURE,
+            requireTls: e.SMTP_REQUIRE_TLS,
             ...(e.SMTP_USER !== undefined && { user: e.SMTP_USER, password: e.SMTP_PASSWORD! }),
           }
         : undefined,
@@ -188,5 +194,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     editSessionRateLimitPerMin: e.EDIT_SESSION_RATE_LIMIT_PER_MIN,
     deployCredentialRateLimitPerMin: e.DEPLOY_CREDENTIAL_RATE_LIMIT_PER_MIN,
     rekeyLeaseSec: e.REKEY_LEASE_SEC,
+    auditRetentionDays: e.AUDIT_RETENTION_DAYS,
   };
 }
