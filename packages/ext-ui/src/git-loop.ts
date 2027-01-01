@@ -244,6 +244,11 @@ export class GitLoop {
     this.#timer = this.#setTimeout(() => this.#fire(), delay);
   }
 
+  /** Whether the first state is still to come: no command has anything to work on yet, and the session goes on. */
+  get starting(): boolean {
+    return !this.#disposed && this.#last === undefined;
+  }
+
   /** At the end of the session. Waits for no git: a call still running finds the loop disposed when it ends. */
   dispose(): void {
     this.#disposed = true;
@@ -372,12 +377,13 @@ export class GitLoop {
   /**
    * Runs `run` in the one git slot `readObjects` uses (M9 history commands): up to `MAX_QUEUED_READS` calls wait their
    * turn in order, and a call past that, or one whose turn has not come within `READ_DEADLINE_MS`, is `busy` without
-   * git. `no-session` before the first state was handed to the container and once the loop is disposed, also when that
-   * happens while `run` runs (its result is dropped).
+   * git. `not-ready` before the first state was handed to the container. `no-session` once the loop is disposed, also
+   * when that happens while `run` runs (its result is dropped).
    * `unavailable` with M4's reason while git cannot be opened. Whatever `run` throws is thrown.
    */
-  async withGit<T>(run: (ctx: GitContext) => Promise<T>): Promise<T | 'no-session' | 'busy' | { unavailable: GitUnavailableReason }> {
-    if (this.#disposed || this.#last === undefined) return 'no-session';
+  async withGit<T>(run: (ctx: GitContext) => Promise<T>): Promise<T | 'no-session' | 'not-ready' | 'busy' | { unavailable: GitUnavailableReason }> {
+    if (this.starting) return 'not-ready';
+    if (this.#disposed) return 'no-session';
     if (this.#final !== undefined) return { unavailable: this.#final };
     const deadline = this.#now() + READ_DEADLINE_MS;
     const slot = this.#takeBlobSlot(deadline);

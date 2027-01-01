@@ -15,8 +15,6 @@ import {
 import type { KeyRing } from './keyring.js';
 import { RECORD_OVERHEAD_BYTES, RecordError, isSafeRecordPath, openRecord, sealRecord } from './sealed.js';
 
-export { draftCopyOriginal } from './copy-name.js';
-
 export const DEFAULT_VAULT_EXCLUDES: readonly string[] = [
   '.venv',
   'venv',
@@ -37,7 +35,6 @@ export const DEFAULT_VAULT_EXCLUDES: readonly string[] = [
   'bin',
   'obj',
 ];
-export const DEFAULT_VAULT_MAX_BYTES = 1_048_576;
 export const DEFAULT_VAULT_MAX_FILES = 10_000;
 export const DEFAULT_VAULT_MAX_TOTAL_BYTES = 200 * 1024 * 1024;
 

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test, type TestContext } from 'vitest';
 import { encryptFile, encryptPath, parseHeader } from '@sbuild/crypto';
 import type { RepoExpect, RepoOp } from '@sbuild/ext-protocol';
-import { RepoApplier, type RepoApplyFs, cleanupHostSide, cleanupIfGone, cleanupIfGoneWithin, noSessionResult } from '../src/repo-apply.js';
+import { RepoApplier, type RepoApplyFs, SLOW_APPLY_MS, cleanupHostSide, cleanupIfGone, cleanupIfGoneWithin, noSessionResult } from '../src/repo-apply.js';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
 const OTHER_PROJECT = '9a8b7c6d-5555-4666-8777-888899990000';
@@ -35,14 +35,14 @@ interface World {
   logs: string[];
 }
 
-async function world(opts: { fs?: RepoApplyFs; renameRetryMs?: readonly number[]; clone?: string } = {}): Promise<World> {
+async function world(opts: { fs?: RepoApplyFs; renameRetryMs?: readonly number[]; clone?: string; now?: () => number } = {}): Promise<World> {
   const clone = opts.clone ?? (await tempDir('sbuild-apply-clone-'));
   if (opts.clone === undefined) await mkdir(join(clone, '.git'));
   const outbox = await tempDir('sbuild-apply-outbox-');
   const logs: string[] = [];
   const applier = new RepoApplier(
     { clonePath: clone, projectId: PROJECT, outboxPath: outbox },
-    { log: (line) => logs.push(line), fs: opts.fs, renameRetryMs: opts.renameRetryMs ?? [1, 1, 1] },
+    { log: (line) => logs.push(line), fs: opts.fs, renameRetryMs: opts.renameRetryMs ?? [1, 1, 1], ...(opts.now === undefined ? {} : { now: opts.now }) },
   );
   // Every answer in every test: kinds and levels only, so no path, name or entry id can be in it.
   const apply = applier.apply.bind(applier);
@@ -526,6 +526,31 @@ test('prune never removes the clone root', async () => {
   expect(await w.applier.apply({ ops: [{ op: 'prune', path: enc('e/f') }] })).toEqual({ results: [{ kind: 'ok', levels: 2 }] });
   expect(existsSync(clone)).toBe(true);
   expect(await readdir(clone)).toEqual([]);
+});
+
+test('a slow call is one more line with its op count and time, the wait for the calls before it included', async () => {
+  let at = 1_000;
+  /** How far each lstat of the clone moves the clock. */
+  let step = 0;
+  const w = await world({ fs: hookedFs((method) => void (method === 'lstat' && (at += step))), now: () => at });
+  const mkdirOp = (rel: string): RepoOp => ({ op: 'mkdir', path: enc(rel) });
+
+  expect(await w.applier.apply({ ops: [mkdirOp('quick')] })).toEqual({ results: [{ kind: 'ok' }] });
+  expect(w.logs).toEqual([]);
+
+  step = SLOW_APPLY_MS;
+  // The second call waits for the first: the container's clock runs for it as well.
+  const [first, second] = await Promise.all([w.applier.apply({ ops: [mkdirOp('a'), mkdirOp('b')] }), w.applier.apply({ ops: [mkdirOp('c')] })]);
+  expect([first, second]).toEqual([{ results: [{ kind: 'ok' }, { kind: 'ok' }] }, { results: [{ kind: 'ok' }] }]);
+  expect(w.logs).toHaveLength(2);
+  const read = (line: string) => /^repo apply: slow: ops=(\d+) ms=(\d+)$/.exec(line)!.slice(1).map(Number);
+  const [one, two] = w.logs.map(read);
+  expect(one[0]).toBe(2);
+  expect(two[0]).toBe(1);
+  expect(one[1]).toBeGreaterThanOrEqual(2 * SLOW_APPLY_MS);
+  expect(two[1]).toBeGreaterThan(one[1]);
+  // Well before the container gives a call up (30 s).
+  expect(SLOW_APPLY_MS).toBeLessThanOrEqual(10_000);
 });
 
 test('malformed arguments answer invalid and touch nothing', async () => {

@@ -278,7 +278,7 @@ flowchart LR
 | Docker | Windows: Docker Desktop(WSL2 백엔드). Linux: Docker Engine(rootful). `sbuild` CLI만 실측했고 편집은 재지 않았습니다. macOS와 arm64: 실측하지 않았습니다 | 개발 컨테이너, 빌드, 서버 테스트 |
 | 편집기 | Cursor(3.27–3.31에서 동작 확인) 또는 VS Code 1.144 이상. 확장은 VS Code 1.128 이상이면 설치되지만, 1.144 미만에서는 편집을 시작할 수 없음 | 편집할 때 |
 | 컨테이너 확장 | Cursor: `anysphere.remote-containers`, VS Code: `ms-vscode-remote.remote-containers` | 편집할 때 |
-| Go | 1.24 이상 | CLI의 감시 바이너리를 빌드할 때만 |
+| Go | 1.27 이상 | CLI의 감시 바이너리를 빌드할 때만 |
 
 ### 에디터 확장과 CLI 설치
 
@@ -370,7 +370,7 @@ flowchart LR
 > [!WARNING]
 > 루트 키와 데이터베이스는 **각각 따로**, 안전하게 백업하세요. 데이터베이스에는 키가 래핑된 상태로만 저장되며, 이를 풀 수 있는 것은 루트 키뿐입니다. 둘 중 하나라도 백업 없이 잃으면 암호화된 코드는 복구할 수 없습니다.
 
-운영 절차(계정 복구, 퇴사자 처리, 서버에서 봉인 파일 실행, 오프라인 미러)는 [docs/operations/](docs/operations/)에 있습니다.
+운영 절차(계정 복구, 퇴사자 처리, 서버에서 봉인 파일 실행, 서버 이미지 갱신, 오프라인 미러)는 [docs/operations/](docs/operations/)에 있습니다.
 
 ## 저장소 구조
 

@@ -1,12 +1,13 @@
 import { expect, test, vi } from 'vitest';
 import type { GitObjectRead, RenamePair } from '@sbuild/sync';
 import {
+  type ChangeCandidates,
   MAX_PAIR_ADDED,
   MAX_PAIR_DELETED,
+  type PairReads,
   changeCandidates,
   compareItems,
   stagedCandidates,
-  startChangePairing,
   startGroupPairing,
   withPairs,
 } from '../src/change-pairs.js';
@@ -127,7 +128,13 @@ test('withPairs replaces both items with one renamed change sorted like today', 
   expect(withPairs(items, [])).toEqual([...items].sort(compareItems));
 });
 
-// ---- startChangePairing ----------------------------------------------------------------------
+// ---- one group ---------------------------------------------------------------------------------
+
+/** A run over one group, read as that group's result. */
+function startChangePairing(c: ChangeCandidates, r: PairReads, cancelled: () => boolean, limits?: { deleted: number; added: number }) {
+  const run = startGroupPairing([c], r, cancelled, limits);
+  return { done: run.done.then((all) => all?.[c.group]), partial: () => run.partial().then((all) => all?.[c.group]) };
+}
 
 function reads(blobTexts: Record<string, string>, files: Record<string, string>, engineRead?: (text: string) => GitObjectRead | undefined) {
   const fetchCalls: string[][] = [];

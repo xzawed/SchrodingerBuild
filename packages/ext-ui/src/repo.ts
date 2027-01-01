@@ -225,7 +225,8 @@ export interface BehindOptions {
  * Commits the upstream has that the branch lacks, as of the last fetch (no network); undefined without an upstream,
  * for a gone upstream or a detached HEAD, and on any failure.
  *
- * Runs during a container session, whose code can write the clone's work tree. So the only git call is
+ * Runs during a container session. Its code cannot write the clone since M7 (`/repo` is read-only); the call is kept
+ * this narrow as a second layer (M7 design 5.9). The only git call is
  * `git -C <clone> -c core.fsmonitor=false rev-list --count HEAD..@{upstream} --`: it reads refs, config and commit
  * objects in `.git`, not the work tree, the index or `.gitattributes` (one planted there could pick a filter from the
  * user's config, which `git status` would run). The trailing `--` keeps git from checking whether the range is also a
