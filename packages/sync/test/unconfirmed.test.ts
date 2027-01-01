@@ -95,8 +95,9 @@ async function rig(
   const { engine, issues } = startEngine(pair, keys, {
     fs: { ...base, open },
     repoWriter,
-    // Not zero: Windows refuses to open a file for a moment after its removal, and the rechecks read just then.
-    retryDelaysMs: [10, 40, 160],
+    // Windows can refuse to open a file for a while after its removal (over 300 ms on a busy CI runner), and the rechecks
+    // read just then. Together longer than the product's own delays; only a failing read waits them out.
+    retryDelaysMs: [10, 40, 160, 640, 2560],
     now: () => FIXED,
     clock: () => now,
     unconfirmedRecheckMs: RECHECK_MS,

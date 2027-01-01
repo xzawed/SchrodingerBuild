@@ -1,6 +1,8 @@
 /*
  * The host git of M4 (design 6.2, 6.3, spikes S4 and S5): status, blob reads and resolve marking in the session's
- * host clone. The clone's work tree is written by code in the dev container, so every call is guarded:
+ * host clone. Its work tree holds ciphertext the dev container asked for and whatever a pull brought. Since M7 `/repo`
+ * is read-only in the container and only `repo-apply.ts` writes the clone for it; against the container the guards on
+ * the work tree are kept as a second layer (M7 design 5.9). Every call is guarded:
  *
  * - `-c core.fsmonitor=false`: no fsmonitor hook or daemon.
  * - `-c core.hooksPath=<empty host folder>`: no hooks (`post-index-change` on `add`). The folder is checked empty
@@ -16,8 +18,8 @@
  * - `--literal-pathspecs`, and `--` before path arguments (`add` reads its paths NUL-separated from stdin).
  * - Status: `--no-optional-locks` (no `index.lock`, so it does not get in the way of the user's git) and
  *   `--ignore-submodules=all` (it does not run git inside a populated submodule, whose git directory may sit in the
- *   work tree where the container can write). Output past the cap keeps its complete records (conflicts and tracked
- *   changes come before untracked files) and is marked truncated.
+ *   work tree). Output past the cap keeps its complete records (conflicts and tracked changes come before untracked
+ *   files) and is marked truncated.
  * - Resolve marking stages only regular files (or a deletion) under plain folders, in one `git add`: a folder (an
  *   embedded repository would become a gitlink), a symlink or a junction is refused, and a failing `add` writes no
  *   part of the index.
@@ -254,9 +256,10 @@ function spawnGit({ cwd: clone, hooksDir, deadline = Infinity }: GitTarget, argv
       file,
       argv,
       {
-        // Never the clone: a working directory the container can write must not be where git runs. It takes no part in
-        // finding git: `file` is absolute. On Windows a bare name is looked up in the working directory before PATH
-        // (measured: Node 24 / libuv 1.51, without NoDefaultCurrentDirectoryInExePath in this process's environment).
+        // Never the clone, whose content comes from the container and the remote (since M7 the container cannot write
+        // it; kept as a second layer, M7 design 5.9). It takes no part in finding git: `file` is absolute. On Windows a
+        // bare name is looked up in the working directory before PATH (measured: Node 24 / libuv 1.51, without
+        // NoDefaultCurrentDirectoryInExePath in this process's environment).
         cwd: hooksDir,
         // No grafts: the hooks folder is checked empty before the first guarded call, so this file does not exist.
         // No editor for any call (M11): a write that would ask for a message gets it from `true`.
@@ -695,7 +698,6 @@ export async function readOperation(ctx: GitContext): Promise<GitOperation | und
 const FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
 const NO_MODE = '000000';
 const DIFF_RAW = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])$/;
-const TEMP_PREFIX = '.sbtmp-';
 
 export interface IndexChanges {
   /** The index has conflict stages. */
@@ -758,7 +760,6 @@ export async function readIndexChanges(ctx: GitContext, head: boolean): Promise<
     else throw new GitOutputError('diff-index');
     const shown =
       isEncryptedRepoPath(path) &&
-      !path.split('/').some((part) => part.startsWith(TEMP_PREFIX)) &&
       (!inHead || FILE_MODES.has(headMode)) &&
       (!inIndex || FILE_MODES.has(indexMode));
     if (!shown) {
