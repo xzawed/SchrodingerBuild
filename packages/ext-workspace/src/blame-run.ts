@@ -1,17 +1,19 @@
 /*
  * The blame walk over history (M9 design 5.6–5.8): pages of the path's first-parent changes from the history model,
- * versions read a page at a time so their missing key versions reach the engine together, then `BlameWalk.step` once
- * per version, newest first, yielding to the extension host after each one. No editor API here; Task 9 shows it.
+ * the target version alone, then the older ones a page at a time so their missing key versions reach the engine
+ * together, then `BlameWalk.step` once per version, newest first, yielding to the extension host after each one. No
+ * editor API here; Task 9 shows it.
  *
  * Per change of the path, in this order (plan Task 8 Step 3): a change with no regular side (`skipped`) is a
  * `not-regular` boundary; a new side that is not the version the walk is at is a `gap`; an old side that is not a
  * regular file (created, recreated, made a file) gives every pending line to that commit and ends the walk; an old
- * version that does not read is a boundary with its reason; otherwise the walk steps to it.
+ * version that does not read is a boundary with its reason; otherwise the walk steps to it, and a comparison that runs
+ * out of time is a `too-large` boundary.
  *
  * Nothing here logs: the model already turned the host's answers into codes, and lines are plaintext.
  */
 import type { CommitInfo } from '@sbuild/ext-protocol';
-import { type BlameBoundaryReason, type BlameOwner, BlameWalk, MAX_MERGE_BYTES, blameLines } from '@sbuild/sync';
+import { type BlameBoundaryReason, type BlameOwner, BlameWalk, type Clock, MAX_MERGE_BYTES, blameLines } from '@sbuild/sync';
 import type { HistoryChanges, HistoryError, HistoryFile, HistoryModel, VersionRead } from './history-model.js';
 
 /** One walk reads at most this many versions (the target included) … */
@@ -44,6 +46,11 @@ export interface BlameResult {
   readonly canContinue: boolean;
   /** The target version does not read: every line is this boundary, and there was no walk. */
   readonly whole?: BlameBoundaryReason;
+  /**
+   * A read the host did not answer stopped it: another walk may get further. False for a `failed` boundary that every
+   * walk would find again (a cut list, a name that does not read), and for a comparison past its time.
+   */
+  readonly hostFailed: boolean;
 }
 
 /** What the runner asks of the history model. */
@@ -79,8 +86,10 @@ interface State {
   whole?: BlameBoundaryReason;
   /** Stopped at the walk limit. */
   limited: boolean;
-  /** A host failure ended it: a later `run` of the same target walks again. */
+  /** A host failure or a comparison past its time ended it: a later `run` of the same target walks again. */
   failed: boolean;
+  /** Of those, a read the host did not answer (`BlameResult.hostFailed`). */
+  hostFailed: boolean;
   result?: BlameResult;
 }
 
@@ -97,12 +106,20 @@ interface Run {
   since: number;
 }
 
+/** What the callers of one walk need of it; one that joins later can change it. */
+interface Shared {
+  /** The walk waits for keys. */
+  waiting: boolean;
+  /** Some caller shows the result also when the host failed the walk, so it is kept for the links in it. */
+  shown: boolean;
+}
+
 interface Inflight {
   readonly walk: Promise<BlameResult | HistoryError>;
   readonly modelGeneration: number;
   /** Every caller's `onWaiting`: one that joins the walk is told as well. */
   readonly listeners: Set<() => void>;
-  readonly waiting: boolean;
+  readonly shared: Shared;
 }
 
 /** A caller's callback never breaks the walk. */
@@ -140,6 +157,8 @@ const targetKey = (target: BlameTarget) => `${target.plainRel}\u0000${target.com
 
 export class BlameRunner {
   readonly #yieldNow: () => Promise<void>;
+  /** The clock of the comparisons; the real one unless given. */
+  readonly #now: Clock | undefined;
   #generation = 0;
   #cleared!: Promise<void>;
   #signalCleared!: () => void;
@@ -152,15 +171,21 @@ export class BlameRunner {
 
   constructor(
     private readonly model: BlameModel,
-    opts: { yieldNow?: () => Promise<void> } = {},
+    opts: { yieldNow?: () => Promise<void>; now?: Clock } = {},
   ) {
+    this.#now = opts.now;
     this.#yieldNow = opts.yieldNow ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
     this.#armCleared();
   }
 
-  /** The blame of `target`: the kept result, the walk already running for it, or a new walk. */
-  /** `onWaiting`: called while the walk waits for keys, also when this call joins a walk already going on. */
-  run(target: BlameTarget, onWaiting?: () => void): Promise<BlameResult | HistoryError> {
+  /**
+   * The blame of `target`: the kept result, the walk already running for it, or a new walk.
+   * `onWaiting`: called while the walk waits for keys, also when this call joins a walk already going on.
+   * `follow`: the caller keeps the lines it shows when the host fails the walk, so that result is not kept and the
+   * results kept so far, which the links in those lines name, stay.
+   */
+  run(target: BlameTarget, onWaiting?: () => void, opts: { follow?: boolean } = {}): Promise<BlameResult | HistoryError> {
+    const shown = opts.follow !== true;
     const id = targetKey(target);
     const kept = this.#kept(this.#byTarget.get(id));
     if (kept?.result !== undefined && !kept.failed) {
@@ -168,7 +193,7 @@ export class BlameRunner {
       this.#byTarget.set(id, kept.key);
       return Promise.resolve(kept.result);
     }
-    const running = this.#join(id, onWaiting);
+    const running = this.#join(id, onWaiting, shown);
     if (running !== undefined) return running;
     const state: State = {
       key: ++this.#nextKey,
@@ -184,8 +209,9 @@ export class BlameRunner {
       noFile: false,
       limited: false,
       failed: false,
+      hostFailed: false,
     };
-    return this.#launch(id, onWaiting, (waiting) => this.#go(state, id, waiting));
+    return this.#launch(id, onWaiting, shown, (waiting, shared) => this.#go(state, id, waiting, shared));
   }
 
   /** Walks on from where the result `key` stopped at the limit; the same result when it did not. */
@@ -194,9 +220,9 @@ export class BlameRunner {
     if (state?.result === undefined) return Promise.resolve(FAILED);
     if (!state.limited) return Promise.resolve(state.result);
     const id = `continue\u0000${key}`;
-    const running = this.#join(id, onWaiting);
+    const running = this.#join(id, onWaiting, true);
     if (running !== undefined) return running;
-    return this.#launch(id, onWaiting, (waiting) => this.#go(state, targetKey(state.target), waiting));
+    return this.#launch(id, onWaiting, true, (waiting, shared) => this.#go(state, targetKey(state.target), waiting, shared));
   }
 
   result(key: number): BlameResult | undefined {
@@ -242,12 +268,13 @@ export class BlameRunner {
   }
 
   /** The walk of this model generation going on for `id`, with `onWaiting` added to its listeners. */
-  #join(id: string, onWaiting: (() => void) | undefined): Promise<BlameResult | HistoryError> | undefined {
+  #join(id: string, onWaiting: (() => void) | undefined, shown: boolean): Promise<BlameResult | HistoryError> | undefined {
     const running = this.#inflight.get(id);
     if (running === undefined || running.modelGeneration !== this.model.generation()) return undefined;
+    if (shown) running.shared.shown = true;
     if (onWaiting !== undefined) {
       running.listeners.add(onWaiting);
-      if (running.waiting) callQuietly(onWaiting);
+      if (running.shared.waiting) callQuietly(onWaiting);
     }
     return running.walk;
   }
@@ -255,23 +282,17 @@ export class BlameRunner {
   #launch(
     id: string,
     onWaiting: (() => void) | undefined,
-    go: (waiting: (on: boolean) => void) => Promise<BlameResult | HistoryError>,
+    shown: boolean,
+    go: (waiting: (on: boolean) => void, shared: Readonly<Shared>) => Promise<BlameResult | HistoryError>,
   ): Promise<BlameResult | HistoryError> {
     const listeners = new Set<() => void>();
     if (onWaiting !== undefined) listeners.add(onWaiting);
-    const shared = { waiting: false };
+    const shared: Shared = { waiting: false, shown };
     const walk = go((on) => {
       shared.waiting = on;
       if (on) for (const listener of listeners) callQuietly(listener);
-    });
-    const entry: Inflight = {
-      walk,
-      modelGeneration: this.model.generation(),
-      listeners,
-      get waiting() {
-        return shared.waiting;
-      },
-    };
+    }, shared);
+    const entry: Inflight = { walk, modelGeneration: this.model.generation(), listeners, shared };
     this.#inflight.set(id, entry);
     const forget = () => {
       if (this.#inflight.get(id) === entry) this.#inflight.delete(id);
@@ -280,7 +301,7 @@ export class BlameRunner {
     return walk;
   }
 
-  async #go(state: State, id: string, waiting: (on: boolean) => void): Promise<BlameResult | HistoryError> {
+  async #go(state: State, id: string, waiting: (on: boolean) => void, shared: Readonly<Shared>): Promise<BlameResult | HistoryError> {
     const run: Run = {
       runnerGeneration: this.#generation,
       cleared: this.#cleared,
@@ -301,7 +322,7 @@ export class BlameRunner {
     if (typeof outcome === 'object') return outcome;
     state.limited = outcome === 'limit';
     state.result = this.#snapshot(state);
-    this.#store(state, id);
+    if (shared.shown || !state.hostFailed) this.#store(state, id);
     return state.result;
   }
 
@@ -334,6 +355,7 @@ export class BlameRunner {
       commits: new Map(state.commits),
       walkOrder: [...state.walkOrder],
       canContinue: state.limited,
+      hostFailed: state.hostFailed,
     };
     return state.whole === undefined ? result : { ...result, whole: state.whole };
   }
@@ -351,7 +373,7 @@ export class BlameRunner {
         const next = await this.#nextPage(state, run);
         if (next === 'no-session') return NO_SESSION;
         // The history ended with lines unproven, or the host failed mid-walk.
-        if (next !== 'ok') return this.#stop(state, 'failed');
+        if (next !== 'ok') return this.#stop(state, 'failed', next !== 'end');
         continue;
       }
       const { info, change } = state.page[state.index];
@@ -376,12 +398,18 @@ export class BlameRunner {
       const oldId = file.oldId;
       const read = await this.#read(state, run, oldId, () => [oldId, ...this.#chain(state, state.index + 1, oldId, room - 1)]);
       if (read === 'no-session') return NO_SESSION;
-      if (read.kind !== 'text') return this.#stop(state, reasonOf(read));
+      if (read.kind !== 'text') {
+        const reason = reasonOf(read);
+        return this.#stop(state, reason, reason === 'failed');
+      }
       const lines = blameLines(read.plaintext);
       if (typeof lines === 'string') return this.#stop(state, lines);
       if (run.bytes + read.plaintext.length > BLAME_MAX_BYTES) return 'limit';
       run.reads.delete(oldId);
-      walk.step(info.id, lines);
+      if (!walk.step(info.id, lines)) {
+        state.failed = true;
+        return this.#stop(state, 'too-large');
+      }
       run.versions++;
       run.bytes += read.plaintext.length;
       state.current = oldId;
@@ -431,29 +459,35 @@ export class BlameRunner {
       break;
     }
     const target = targetId;
-    const read = await this.#read(state, run, target, () => [target, ...this.#chain(state, state.index, target, readRoom(run) - 1)]);
+    // Alone: the versions below it are of use only when it can be compared.
+    const read = await this.#read(state, run, target, () => [target]);
     if (read === 'no-session') return NO_SESSION;
-    if (read.kind !== 'text') return this.#whole(state, reasonOf(read));
+    if (read.kind !== 'text') {
+      const reason = reasonOf(read);
+      return this.#whole(state, reason, reason === 'failed');
+    }
     const lines = blameLines(read.plaintext);
     if (typeof lines === 'string') return this.#whole(state, lines);
     run.reads.delete(target);
     run.versions = 1;
     run.bytes = read.plaintext.length;
-    state.walk = new BlameWalk(lines);
+    state.walk = new BlameWalk(lines, this.#now);
     state.lines = lines;
     state.current = target;
     return 'walk';
   }
 
-  #whole(state: State, reason: BlameBoundaryReason): 'done' {
+  #whole(state: State, reason: BlameBoundaryReason, hostFailed = false): 'done' {
     state.whole = reason;
     if (reason === 'failed') state.failed = true;
+    state.hostFailed = hostFailed;
     return 'done';
   }
 
-  #stop(state: State, reason: BlameBoundaryReason): 'done' {
+  #stop(state: State, reason: BlameBoundaryReason, hostFailed = false): 'done' {
     state.walk?.stop(reason);
     if (reason === 'failed') state.failed = true;
+    state.hostFailed = hostFailed;
     return 'done';
   }
 

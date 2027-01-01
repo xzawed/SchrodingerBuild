@@ -278,6 +278,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // Set once the source control exists; the model only changes after WS.start, which comes later.
   let gitChanged = (): void => {};
   let historyChanged = (): void => {};
+  let headMoved = (): void => {};
   const ctl = new WorkspaceController({
     createEngine: (opts) => new SyncEngine(opts),
     recordRoot: syncRecordDir(),
@@ -302,6 +303,7 @@ export function activate(context: vscode.ExtensionContext): void {
     () => ctl.git,
     () => ctl.history,
     () => ctl.writer,
+    () => headMoved(),
   );
   gitChanged = () => gitScm.changed();
   const historyView = registerHistoryView(() => ctl.history, gitScm);
@@ -309,6 +311,7 @@ export function activate(context: vscode.ExtensionContext): void {
     gitScm.historyChanged();
     historyView.changed();
   };
+  headMoved = () => historyView.headMoved();
   const version = String(context.extension.packageJSON.version);
   const sessionRunning = (): boolean => ctl.active && !ctl.locked;
   const hashes = new CleanHashes();
@@ -376,7 +379,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       WS.gitState,
       guarded((args: unknown) => {
-        ctl.gitState(args);
+        // A state does not say where HEAD is, but one comes after it has moved.
+        if (ctl.gitState(args)) headMoved();
       }),
     ),
     vscode.commands.registerCommand(WS.gitSummary, guarded(() => ctl.gitSummary())),
