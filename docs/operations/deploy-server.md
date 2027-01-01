@@ -200,14 +200,18 @@ if ($ok) { "OK: $F" } else { throw 'backup failed' }
      \echo '그만둔다: 이미 새 이름으로 남겼다'
      SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = :'db';
    \else
+     \set new :old _new
+     CREATE DATABASE :"new";
+     SELECT 'COMMENT ON DATABASE ' || quote_ident(:'new') || ' IS ' || quote_literal('restoring, old: ' || :'old') \gexec
+     BEGIN;
      ALTER DATABASE :"db" RENAME TO :"old";
-     CREATE DATABASE :"db";
-     SELECT 'COMMENT ON DATABASE ' || quote_ident(:'db') || ' IS ' || quote_literal('restoring, old: ' || :'old') \gexec
+     ALTER DATABASE :"new" RENAME TO :"db";
+     COMMIT;
    \endif
    SQL
    ```
 
-   - **`ALTER DATABASE`, `CREATE DATABASE`, `COMMENT` 세 줄이 나와야 3으로 간다.** 한 줄도 없으면 아무것도 바뀌지 않은 것이다. `is being accessed by other users`면 붙어 있는 psql이나 백업을 끝내고 다시 한다. 앞의 것만 나왔으면 아래 "다시 하거나 그만두기"의 첫 명령이 나머지를 한다.
+   - **마지막 줄이 `COMMIT`이어야 3으로 간다.** 그 앞에서 멈췄으면 지금의 데이터베이스는 그대로이므로 2를 다시 한다. `is being accessed by other users`면 붙어 있는 psql이나 백업을 먼저 끝낸다. 멈춘 명령이 남긴 빈 데이터베이스(`before_restore_…_new`)는 6.2의 7에서 지운다.
    - `COMMENT`는 새 데이터베이스에 옛 데이터베이스의 이름을 표시해 둔다. 아래의 지우는 명령은 이 표시가 `OLD`와 같을 때만 지운다.
    - `이미 새 이름으로 남겼다`고 나오면 이 명령을 이미 한 것이다. `OLD`를 표시에 나온 이름으로 바꾸고 3으로 간다. 이번 복원에서 한 적이 없으면 앞선 복원이 6.2의 5에서 표시를 지우지 않은 것이다. 그 복원이 끝났으면 거기의 명령으로 지우고 다시 한다.
    - 나온 이름을 적어 둔다. 6.2를 마칠 때까지 아래의 명령이 `OLD`를 쓴다. 셸을 새로 열었으면 `OLD=<적어 둔 이름>`부터 한다. 정하지 않은 셸에서는 명령이 `OLD: parameter null or not set`으로 멈춘다.
@@ -233,15 +237,19 @@ docker compose exec -T -e OLD="${OLD:?}" postgres sh -c 'psql -U "$POSTGRES_USER
 SELECT EXISTS (SELECT FROM pg_database WHERE datname = :'old') AND NOT EXISTS (SELECT FROM pg_database WHERE datname = :'db'
   AND shobj_description(oid, 'pg_database') IS DISTINCT FROM 'restoring, old: ' || :'old') AS ok \gset
 \if :ok
+  \set new :old _new
+  DROP DATABASE IF EXISTS :"new";
+  CREATE DATABASE :"new";
+  SELECT 'COMMENT ON DATABASE ' || quote_ident(:'new') || ' IS ' || quote_literal('restoring, old: ' || :'old') \gexec
   DROP DATABASE IF EXISTS :"db";
-  CREATE DATABASE :"db";
-  SELECT 'COMMENT ON DATABASE ' || quote_ident(:'db') || ' IS ' || quote_literal('restoring, old: ' || :'old') \gexec
+  ALTER DATABASE :"new" RENAME TO :"db";
 \else
   \echo '지우지 않았다: 지금의 데이터베이스는 이 이름을 남기고 만든 것이 아니다'
 \endif
 SQL
 ```
 
+- 마지막 줄이 `ALTER DATABASE`여야 3으로 간다. 그 앞에서 멈췄으면 같은 명령을 다시 한다.
 - 이 명령과 아래의 돌아가는 명령은 프록시를 다시 열기 전에만 쓴다(6.2의 5). 연 뒤에는 복원한 데이터베이스에도 새 키가 생긴다. 그때 또 복원해야 하면 6.1을 처음부터 한다.
 - `지우지 않았다`고 나오면 2가 되지 않았거나, `OLD`가 앞선 복원의 이름이거나, 이미 6.2의 5를 한 것이다. 지금의 데이터베이스는 그대로다. 2부터 다시 한다.
 - 새 기계에는 옛 데이터베이스가 없어서 이 명령이 지우지 않는다. **새 기계에서만** 다음으로 비운다. 표시를 보지 않고 지우므로 쓰던 기계에서는 쓰지 않는다.
@@ -376,7 +384,7 @@ SQL
    docker compose exec -T -e OLD="${OLD:?}" postgres sh -c 'dropdb -U "$POSTGRES_USER" "$OLD" && psql -U "$POSTGRES_USER" -l'
    ```
 
-   목록에 `before_restore_`로 시작하는 것이 더 있으면 앞선 복원에서 남은 것이다. 그 복원도 끝났으면 같은 방법으로 지운다.
+   목록에 `before_restore_`로 시작하는 것이 더 있으면 앞선 복원에서 남은 것이다. 그 복원도 끝났으면 같은 방법으로 지운다. `_new`로 끝나는 것은 6.1의 명령이 중간에 멈춰 남은 빈 것이므로 바로 지운다.
 
 그 밖에 되돌아오지 않는 것:
 
