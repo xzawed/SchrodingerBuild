@@ -267,7 +267,7 @@ flowchart LR
 |---|---|
 | Cursor나 VS Code에서 보호된 저장소 편집 | [에디터 확장 사용법](docs/extension.md) |
 | 봉인된 결과물 빌드와 실행 | [CLI 사용법](docs/cli.md), [examples/](examples/README.md) |
-| 팀에서 쓸 키 서버 운영 | [직접 운영하는 배포](#직접-운영하는-배포), [`.env.example`](.env.example), [운영 안내](docs/operations/) |
+| 팀에서 쓸 키 서버 운영 | [직접 운영하는 배포](#직접-운영하는-배포), [서버 배포·백업·복원](docs/operations/deploy-server.md), [`.env.example`](.env.example), [운영 안내](docs/operations/) |
 | SchrodingerBuild 개발에 참여 | [빌드와 테스트](#빌드와-테스트), [CONTRIBUTING.ko.md](CONTRIBUTING.ko.md), [AGENTS.md](AGENTS.md) |
 
 ### 요구 사항
@@ -347,10 +347,10 @@ pnpm test
 4. 다른 터미널에서 첫 관리자 계정을 만듭니다.
 
    ```sh
-   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password="<12자 이상>"
+   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com
    ```
 
-   값은 옵션 뒤에 `=`로 붙여 씁니다. `-`로 시작하는 비밀번호는 이 형태로만 받습니다.
+   비밀번호(12자 이상)를 두 번 묻고, 입력하는 글자는 화면에 보이지 않습니다. 스크립트에서는 비밀번호를 파이프로 넘기고 `--password-stdin`을 붙이세요. 명령 인자로는 받지 않습니다. 그다음 `otpauth://` 주소를 한 번만 출력하므로, 그 자리에서 OTP 앱에 등록하세요.
 
 5. `curl http://localhost:8080/healthz`가 `{"ok":true}`를 반환하면 서버가 정상적으로 실행 중입니다.
 
@@ -369,9 +369,13 @@ flowchart LR
 `docker-compose.yml`은 PostgreSQL과 서버를 실행합니다. 서버 포트는 루프백 주소에만 열고, 루트 키는 Docker secret으로 전달합니다. 서버 앞에 TLS 리버스 프록시를 두고, `.env.example`에 있는 HTTPS 전용 설정을 켜세요. 설정이 틀린 서버가 끝없이 다시 뜨지 않도록 처음에는 재시작 정책이 없습니다. 서버가 제대로 뜬 것을 확인했으면 `docker-compose.yml`의 `restart: unless-stopped` 줄을 켜고 `docker compose up -d`를 다시 실행하세요. 이미 뜬 컨테이너는 옛 정책을 그대로 씁니다. 켜지 않으면 서버가 죽거나 호스트가 다시 시작한 뒤에 멈춘 채로 있습니다.
 
 > [!WARNING]
-> 루트 키와 데이터베이스는 **각각 따로**, 안전하게 백업하세요. 데이터베이스에는 키가 래핑된 상태로만 저장되며, 이를 풀 수 있는 것은 루트 키뿐입니다. 둘 중 하나라도 백업 없이 잃으면 암호화된 코드는 복구할 수 없습니다.
+> 루트 키와 데이터베이스는 **각각 따로**, 안전하게 백업하세요. 데이터베이스에는 키가 래핑된 상태로만 저장되며, 이를 풀 수 있는 것은 루트 키뿐입니다. 둘 중 하나라도 백업 없이 잃으면 암호화된 코드는 복구할 수 없습니다. 키를 교체할 때마다 새 키가 생기므로 처음 한 번의 백업으로는 모자랍니다. 매일 백업하고, 프로젝트를 만들거나 키를 교체한 뒤에는 바로 한 번 더 하세요.
 
-운영 절차(계정 복구, 퇴사자 처리, 서버에서 봉인 파일 실행, 서버 이미지 갱신, 오프라인 미러)는 [docs/operations/](docs/operations/)에 있습니다.
+관리자는 두 명을 두세요. 한 명이 비밀번호나 OTP 기기를 잃어도 다른 관리자가 관리자 API로 되살릴 수 있습니다. 한 명뿐이면 서버 셸에서 명령을 실행해야 다시 들어갈 수 있습니다([account-recovery.md](docs/operations/account-recovery.md)).
+
+처음 띄우기부터 리버스 프록시, 백업, 복원, 올리기와 되돌리기까지의 순서는 [docs/operations/deploy-server.md](docs/operations/deploy-server.md)에 있습니다. 복원하면 백업 뒤에 끊은 접근도 되살아납니다. 다시 끊는 방법도 그 문서에 있습니다.
+
+그 밖의 운영 절차(계정 복구, 퇴사자 처리, 서버에서 봉인 파일 실행, 서버 이미지 갱신, 오프라인 미러)는 [docs/operations/](docs/operations/)에 있습니다.
 
 ## 저장소 구조
 
@@ -428,7 +432,7 @@ spikes/                                  폐기한 프로토타입. 빌드·테�
 | `sbuild`로 어떻게 빌드하고 실행하나요? | [docs/cli.md](docs/cli.md), [examples/README.md](examples/README.md) |
 | 서버 API는 어떻게 되나요? 오류 코드와 요청 한도는? | [docs/server.md](docs/server.md) |
 | 파일 형식과 이름 암호화는 정확히 어떻게 동작하나요? | [docs/crypto.md](docs/crypto.md) |
-| 서버는 어떻게 운영하나요? PC에 평문이 남을 수 있는 곳은? | [docs/operations/](docs/operations/), [plaintext-locations.md](docs/operations/plaintext-locations.md) |
+| 서버는 어떻게 운영하나요? PC에 평문이 남을 수 있는 곳은? | [deploy-server.md](docs/operations/deploy-server.md), [docs/operations/](docs/operations/), [plaintext-locations.md](docs/operations/plaintext-locations.md) |
 | 왜 이렇게 설계했나요? | [전체 설계](docs/superpowers/specs/2026-10-26-schrodinger-build-design.md), [에디터 설계(M2)](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md), [봉인 빌드와 실행(M3-A)](docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md), [개발 루프(M3-B)](docs/superpowers/specs/2026-11-28-m3b-dev-loop-design.md), [Git 비교·병합(M4)](docs/superpowers/specs/2026-11-29-m4-git-diff-merge-design.md), [Git 기록(M9)](docs/superpowers/specs/2026-12-16-m9-history-compare-design.md) |
 | 어떻게 검증했나요? | [docs/superpowers/reports/](docs/superpowers/reports/)의 실제 환경 검증 보고서 |
 | 어떤 설정이 있나요? | [`.env.example`](.env.example) |

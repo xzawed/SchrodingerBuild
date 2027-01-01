@@ -12,7 +12,7 @@ docker compose pull           # PostgreSQL
 docker compose up -d          # 바뀐 것만 다시 띄운다
 ```
 
-- 먼저 데이터베이스와 루트 키를 백업한다(`README.ko.md` "직접 운영하는 배포").
+- 먼저 데이터베이스를 백업한다([`deploy-server.md`](deploy-server.md) 5장). 루트 키의 백업도 있는지 본다. 릴리스를 올리고 되돌리는 순서는 그 문서의 7장에 있다.
 - 다시 띄우는 동안 서버가 잠깐 멈춘다.
 - `postgres:17`은 17 안에서만 움직인다. 주 판을 올리는 것은 이 절차가 아니다(데이터 옮기기가 필요하다).
 

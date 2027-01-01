@@ -4,6 +4,7 @@
 #   look          {"processes":<n>,"windows":[{"h":"<handle>","minimized":<bool>}]}
 #   behind <h>    {"ok":<bool>}    puts the window behind every other window
 #   restore <h>   {"ok":<bool>}    restores a minimized window, then puts it behind
+#   minimize <h>  {"ok":<bool>}    minimizes the window without taking the focus (m3b.mjs minimize-window)
 # It acts only on windows its last look gave. It never reads a title: a container window's
 # title carries the open file's plaintext name.
 param([Parameter(Mandatory = $true)][string]$UserDataDir)
@@ -33,9 +34,11 @@ public static class SbuildWindow {
     return found.ToArray();
   }
   public static bool Minimized(long h) { return IsIconic(new IntPtr(h)); }
-  // Both are only posted to the window's own thread, so an editor that hangs cannot hold this script.
+  // All three are only posted to the window's own thread, so an editor that hangs cannot hold this script.
   // SW_SHOWNOACTIVATE 4: its last size and place. VS Code takes the focus all the same (README.md "창 감시").
   public static bool Restore(long h) { return ShowWindowAsync(new IntPtr(h), 4); }
+  // SW_SHOWMINNOACTIVE 7: the window the user works in stays active.
+  public static bool Minimize(long h) { return ShowWindowAsync(new IntPtr(h), 7); }
   // HWND_BOTTOM 1; SWP_NOSIZE 1, SWP_NOMOVE 2, SWP_NOACTIVATE 0x10, SWP_ASYNCWINDOWPOS 0x4000.
   public static bool Behind(long h) { return SetWindowPos(new IntPtr(h), new IntPtr(1), 0, 0, 0, 0, 0x4013); }
 }
@@ -69,6 +72,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   } else {
     $ok = $false
     if ($known -contains $handle) {
+      if ($verb -eq 'minimize') { $ok = [SbuildWindow]::Minimize([long]$handle) }
       if ($verb -eq 'behind') { $ok = [SbuildWindow]::Behind([long]$handle) }
       if ($verb -eq 'restore') { $ok = [SbuildWindow]::Restore([long]$handle) -and [SbuildWindow]::Behind([long]$handle) }
     }

@@ -7,7 +7,8 @@ import { hasNoControlCharacters, NO_CONTROL_CHARACTERS } from '../validation.js'
 const loginBody = z.object({
   email: z.string().min(1).max(320).trim().refine(hasNoControlCharacters, NO_CONTROL_CHARACTERS),
   password: z.string().min(1).max(1024),
-  totp: z.string().min(1).max(16),
+  // Checked before the account is looked up: a code that cannot be right counts for nobody's lock.
+  totp: z.string().max(16).transform((s) => s.replace(/\s/g, '')).pipe(z.string().regex(/^\d{6}$/, 'must be six digits')),
 });
 
 const refreshBody = z.object({ refreshToken: z.string().min(1).max(512) });
