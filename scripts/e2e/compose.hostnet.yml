@@ -1,11 +1,15 @@
 # Optional overlay for scripts/e2e/onprem.mjs when SBUILD_E2E_HOSTNET=1.
-# The Docker bridge on this machine does not forward TCP between containers. Host
-# networking keeps Postgres on 127.0.0.1:5432 and the server on 127.0.0.1:8080.
+# The Docker bridge on this machine does not forward TCP between containers. On the host's
+# network nothing is published, so each service has to bind to loopback itself: Postgres on
+# 127.0.0.1:5432 and the server on 127.0.0.1:8080. The command replaces the one of docker-compose.yml, so it
+# repeats what that one sets.
 services:
   postgres:
     network_mode: host
+    command: postgres -c client_connection_check_interval=10s -c listen_addresses=127.0.0.1
   server:
     network_mode: host
     ports: !reset []
     environment:
+      HOST: 127.0.0.1
       DATABASE_URL: postgres://${POSTGRES_USER:-sbuild}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@127.0.0.1:5432/${POSTGRES_DB:-sbuild}

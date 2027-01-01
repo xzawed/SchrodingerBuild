@@ -7,7 +7,7 @@ export interface AccessClaims {
   role: 'admin' | 'developer';
   /** Epoch seconds of the password + OTP login; absent on tokens issued by refresh. */
   loginAt?: number;
-  /** users.session_epoch when the token was issued; 0 for tokens without the `sep` claim. */
+  /** users.session_epoch when the token was issued. */
   sessionEpoch: number;
 }
 
@@ -50,12 +50,10 @@ export class TokenService {
       throw new AuthError('INVALID_TOKEN');
     }
     const { sub, role, lat, sep } = payload;
-    if (typeof sub !== 'string' || (role !== 'admin' && role !== 'developer')) {
+    if (typeof sub !== 'string' || (role !== 'admin' && role !== 'developer') || !Number.isInteger(sep)) {
       throw new AuthError('INVALID_TOKEN');
     }
-    // Tokens issued before the claim existed carry none: they last until the first revocation.
-    const sessionEpoch = Number.isInteger(sep) && (sep as number) >= 0 ? (sep as number) : 0;
-    return { userId: sub, role, sessionEpoch, ...(Number.isInteger(lat) && { loginAt: lat as number }) };
+    return { userId: sub, role, sessionEpoch: sep as number, ...(Number.isInteger(lat) && { loginAt: lat as number }) };
   }
 
   #signingKey(): Uint8Array {

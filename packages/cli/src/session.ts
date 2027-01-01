@@ -38,6 +38,14 @@ export class InputEnded extends Error {
   }
 }
 
+/** The answer to the OTP question is not six digits. The server would refuse it with a code that does not say so. */
+export class OtpFormatError extends Error {
+  constructor() {
+    super('not six digits');
+    this.name = 'OtpFormatError';
+  }
+}
+
 /** Refresh when the access token has this little left. */
 const REFRESH_MARGIN_MS = 60_000;
 
@@ -82,6 +90,7 @@ export class CliSession {
     // Many authenticator apps show the code in two groups.
     const otp = (await ask(prompter.line('OTP code: ', signal))).replace(/\s+/g, '');
     signal?.throwIfAborted();
+    if (!/^\d{6}$/.test(otp)) throw new OtpFormatError();
     return new CliSession(client, await client.login(email, password, otp), now);
   }
 

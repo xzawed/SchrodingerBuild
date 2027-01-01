@@ -14,6 +14,9 @@ services:
   postgres:
     image: postgres:17
     restart: unless-stopped
+    # The server drops a connection whose statement took too long. By default PostgreSQL does not notice that while
+    # the statement waits for a lock, and the dropped ones add up until no new connection is accepted.
+    command: postgres -c client_connection_check_interval=10s
     logging: *logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-sbuild}
@@ -50,8 +53,12 @@ services:
       HOST: 0.0.0.0
       PORT: "8080"
       ROOT_KEY_FILE: /run/secrets/root_key
+      # The three root_key_previous parts of this file are for a root key rotation only (.env.example).
+      # Leave them commented out otherwise: a secret whose file is missing stops the start.
+      # ROOT_KEY_PREVIOUS_FILE: /run/secrets/root_key_previous
     secrets:
       - root_key
+      # - root_key_previous
     # Loopback only: put a TLS reverse proxy in front (REQUIRE_HTTPS=true, TRUST_PROXY set for it,
     # see .env.example). Never expose 8080 as plain HTTP on a LAN.
     ports:
@@ -60,6 +67,8 @@ services:
 secrets:
   root_key:
     file: ./secrets/root_key
+  # root_key_previous:
+  #   file: ./secrets/root_key_previous
 
 volumes:
   pgdata:

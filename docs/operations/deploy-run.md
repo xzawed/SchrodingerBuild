@@ -47,9 +47,10 @@ sudo install -d -m 0700 /etc/sbuild
 그다음 이 한 줄만 붙여 넣어 실행하고, 커서가 멈추면 비밀을 붙여 넣고 Enter를 누른다. `read -rs`는 비밀을 화면에 보이지 않는다.
 
 ```sh
-read -rs SECRET && printf '%s\n' "$SECRET" | sudo install -m 0600 /dev/stdin /etc/sbuild/app.credential; unset SECRET
+(read -rs SECRET && printf '%s\n' "$SECRET" | sudo install -m 0600 /dev/stdin /etc/sbuild/app.credential)
 ```
 
+- 바깥의 괄호를 빼지 않는다. 도중에 Ctrl+C로 멈춰도 비밀이 그 셸의 변수에 남지 않게 한다.
 - 줄을 나누거나 다른 명령과 함께 붙여 넣지 않는다. `read`가 뒤따르는 줄을 비밀로 읽고, 그 뒤에 붙인 진짜 비밀은 명령으로 실행돼 셸 기록에 남는다.
 - 비밀을 명령 인자로 쓰지 않는다. 셸 기록과 프로세스 목록에 남는다.
 
@@ -164,7 +165,7 @@ CLI는 시작할 때마다 봉인 파일을 만든 때, 소스의 커밋, 커밋
 만료 14일 전부터 시작할 때와 하루에 한 번 저널에 `배포 자격 증명이 N일 안에 만료됩니다`가 남는다. 만료를 놓치면 앱이 멈추고 스스로 돌아오지 않는다. 목록(`GET /admin/projects/:id/deploy-credentials`)의 `expiresAt`으로도 확인한다.
 
 1. 관리자가 새 자격 증명을 만든다. 옛 것은 아직 폐기하지 않는다.
-2. 서버의 `/etc/sbuild/app.credential`을 위 "서버 준비"의 명령으로 덮어쓴다. 암호화해 두었으면 평문 파일을 만들지 않고, 이 한 줄로 덮어쓴다: `read -rs SECRET && printf '%s\n' "$SECRET" | sudo systemd-creds encrypt --name=sbuild - /etc/sbuild/app.credential.enc; unset SECRET`
+2. 서버의 `/etc/sbuild/app.credential`을 위 "서버 준비"의 명령으로 덮어쓴다. 암호화해 두었으면 평문 파일을 만들지 않고, 이 한 줄로 덮어쓴다: `(read -rs SECRET && printf '%s\n' "$SECRET" | sudo systemd-creds encrypt --name=sbuild - /etc/sbuild/app.credential.enc)`
 3. `sudo systemctl restart app`. CLI는 비밀을 시작할 때만 읽으므로 다시 시작해야 바뀐다. 그동안 앱이 잠깐 멈춘다.
 4. 앱이 뜬 것을 확인하고, 목록에서 새 자격 증명의 `lastUsedAt`이 채워졌는지 본다.
 5. 옛 자격 증명을 폐기한다: `POST /admin/projects/:id/deploy-credentials/:credentialId/revoke`

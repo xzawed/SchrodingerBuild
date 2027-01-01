@@ -7,6 +7,7 @@
 //   node scripts/e2e/m3b.mjs clone --name <name>                 an empty git repository for a new protected clone
 //   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--keep-behind] [--no-wait] [--timeout-min <n>] [--since-min <n>] [--ext-volume sbuild-e2e-ext-<n>]
 //   node scripts/e2e/m3b.mjs watch-window --profile <name> [--keep-behind] [--max-min <n>]    what launch --no-wait starts by itself
+//   node scripts/e2e/m3b.mjs minimize-window --profile <name> [--after-mark <label> [--max-min <n>]]    also restore-window; not with --keep-behind
 //   node scripts/e2e/m3b.mjs watch-container (--clone-id <id> | --clone <path>) --out <file> [--max-min <n>]
 //   node scripts/e2e/m3b.mjs agent-host-watch (--clone-id <id> | --clone <path>) --out <file> [--min-sec <n>] [--max-min <n>] [--no-agent-host]
 //   node scripts/e2e/m3b.mjs kill-editor --profile <name>
@@ -36,7 +37,7 @@ import { WINDOW_RECORD, agentHostVerdict, endWatchShortfalls, harnessEntries, un
 import { processRoots } from './m3b-procs.mjs';
 import { profileSettings } from './m3b-profile.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
-import { followWindows, sameLaunch, windowHelper } from './m3b-window.mjs';
+import { followWindows, markLabel, markReached, mayMinimize, minutes, sameLaunch, setMinimized, windowHelper } from './m3b-window.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
 if (MAJOR < 22 || (MAJOR === 22 && MINOR < 5)) {
@@ -107,8 +108,23 @@ function fail(message) {
 }
 
 function profile(name) {
-  if (typeof name !== 'string' || !NAME.test(name)) fail('--profile: lowercase letters, digits and -');
+  // Editors are told by the folder `<name>-ud` in their command line, so no other name may begin with that.
+  if (typeof name !== 'string' || !NAME.test(name) || name.includes('-ud')) fail('--profile: lowercase letters, digits and -, without -ud');
   return { name, ud: join(PROFILES, `${name}-ud`), ext: join(PROFILES, `${name}-ext`), meta: join(PROFILES, `${name}.json`) };
+}
+
+/** `--max-min`, or so many minutes without it. */
+function maxMs(o, fallback) {
+  return usable(() => minutes(o['max-min'], fallback));
+}
+
+/** What an option reads as; one that cannot be used ends the command. */
+function usable(read) {
+  try {
+    return read();
+  } catch (err) {
+    return fail(err.message);
+  }
 }
 
 function readMeta(p) {
@@ -371,7 +387,7 @@ function watchWindows(p, { keepBehind, over = () => undefined }) {
   const { log } = runFiles(p);
   const helper = windowHelper(p.ud);
   let ending;
-  const record = (entry) => appendFileSync(log, `${JSON.stringify({ ts: new Date().toISOString(), type: WINDOW_RECORD, ...entry })}\n`);
+  const record = (entry) => recordWindow(log, entry);
   // A log folder that is gone (someone cleaned up) ends the watch, not the driver.
   const done = followWindows({ ask: helper.ask, record, over: () => (over() === 'now' ? 'now' : (ending ?? over())), keepBehind, sleep })
     .catch(() => undefined)
@@ -389,6 +405,10 @@ function watchWindows(p, { keepBehind, over = () => undefined }) {
   };
 }
 
+function recordWindow(log, entry) {
+  appendFileSync(log, `${JSON.stringify({ ts: new Date().toISOString(), type: WINDOW_RECORD, ...entry })}\n`);
+}
+
 /** The same watch in a process of its own, for a launch that does not wait. It ends with the queue or with the editor. */
 async function watchWindow(o) {
   const p = profile(o.profile);
@@ -397,13 +417,39 @@ async function watchWindow(o) {
   const same = sameLaunch(queueFile);
   if (!same()) fail(`no queue of ${p.name}; launch it first`);
   // M13 gives a queue up to 4 hours.
-  const deadline = Date.now() + Number(o['max-min'] ?? 300) * 60_000;
+  const deadline = Date.now() + maxMs(o, 300);
   const over = () => {
     // Another launch has a watch and a log of its own.
     if (Date.now() > deadline || !same()) return 'now';
     return readLog(log).some((e) => e.type === 'queueDone' || e.type === 'queueInvalid') ? 'last' : undefined;
   };
   await watchWindows(p, { keepBehind: o['keep-behind'] === true, over }).done;
+}
+
+/**
+ * Minimizes the windows of the profile's editor for a measurement, or brings them back. With `--after-mark` it waits for
+ * that `mark` step of the running queue first (`--max-min`, default 30).
+ */
+async function setWindow(o, minimized) {
+  const p = profile(o.profile);
+  readMeta(p);
+  const entries = () => readLog(runFiles(p).log);
+  const refuse = () => minimized && !mayMinimize(entries()) && fail(`${p.name} was launched with --keep-behind, which brings a minimized window back`);
+  refuse();
+  const label = o['after-mark'] === undefined ? undefined : usable(() => markLabel(o['after-mark']));
+  if (label !== undefined && !(await markReached({ entries, label, limitMs: maxMs(o, 30), sleep }))) fail(`the queue did not reach the mark ${label}`);
+  // A watch started during the wait counts too.
+  refuse();
+  const helper = windowHelper(p.ud);
+  try {
+    const count = await setMinimized({ ask: helper.ask, minimized, sleep });
+    say(`${minimized ? 'minimized' : 'restored'} ${count} window(s) of ${p.name}`);
+  } catch (err) {
+    console.error(`m3b: ${err instanceof Error ? err.message : 'the window helper failed'}`);
+    process.exitCode = 1;
+  } finally {
+    helper.close();
+  }
 }
 
 async function launch(o) {
@@ -472,6 +518,8 @@ async function launch(o) {
   writeFileSync(queueFile, queue);
   const same = sameLaunch(queueFile);
   rmSync(log, { force: true });
+  const keepBehind = o['keep-behind'] === true;
+  recordWindow(log, { event: 'launched', keepBehind });
   const args = ['--user-data-dir', p.ud, '--extensions-dir', p.ext, ...(o.a11y === true ? ['--force-renderer-accessibility'] : []), clonePath];
   const child = spawn(editor.exe, args, {
     detached: true,
@@ -480,7 +528,6 @@ async function launch(o) {
   });
   child.unref();
   say(`launched ${meta.editor} for ${p.name}; log ${log}`);
-  const keepBehind = o['keep-behind'] === true;
   if (o['no-wait'] === true) {
     const watch = [...process.execArgv, fileURLToPath(import.meta.url), 'watch-window', '--profile', p.name, ...(keepBehind ? ['--keep-behind'] : [])];
     // Its working folder is not the caller's: a folder a process works in cannot be deleted on Windows.
@@ -577,13 +624,13 @@ async function watchContainer(o) {
   const cloneId = await cloneIdOf(o);
   if (typeof o.out !== 'string') fail('--out <file>');
   const out = resolve(o.out);
-  const maxMs = Number(o['max-min'] ?? 30) * 60_000;
+  const limitMs = maxMs(o, 30);
   const start = Date.now();
   const line = (entry) => appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
   line({ type: 'start', cloneId });
   let seenAt;
   let peak = 0;
-  for (let i = 0; Date.now() - start < maxMs; i++) {
+  for (let i = 0; Date.now() - start < limitMs; i++) {
     const ids = await containerIds(cloneId);
     if (ids === undefined) line({ type: 'dockerFailed' });
     else if (ids.length > 0) {
@@ -606,7 +653,7 @@ async function watchContainer(o) {
     await sleep(1_000);
   }
   line({ type: 'timeout', seen: seenAt !== undefined, peakBytes: peak });
-  say(`no removal within ${maxMs / 60_000} min (container seen: ${seenAt !== undefined})`);
+  say(`no removal within ${limitMs / 60_000} min (container seen: ${seenAt !== undefined})`);
 }
 
 /**
@@ -842,6 +889,8 @@ const COMMANDS = {
   clone,
   launch,
   'watch-window': watchWindow,
+  'minimize-window': (o) => setWindow(o, true),
+  'restore-window': (o) => setWindow(o, false),
   'watch-container': watchContainer,
   'agent-host-watch': agentHostWatch,
   'kill-editor': killEditor,
@@ -870,6 +919,7 @@ const { values } = parseArgs({
     from: { type: 'string' },
     out: { type: 'string' },
     'max-min': { type: 'string' },
+    'after-mark': { type: 'string' },
     'min-sec': { type: 'string' },
     'no-agent-host': { type: 'boolean' },
     'timeout-min': { type: 'string' },

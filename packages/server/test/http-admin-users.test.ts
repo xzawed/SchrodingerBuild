@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from 'vitest';
 import type { TokenPair } from '../src/auth/auth-service.js';
 import { withTx } from '../src/db/pool.js';
 import type { LinkPurpose } from '../src/links/link-service.js';
-import { createTestApp, TEST_PASSWORD, totpCode, waitForLockWait, type TestApp, type TestUser } from './helpers/app.js';
+import { createTestApp, openEditSession, TEST_PASSWORD, totpCode, waitForLockWait, type TestApp, type TestUser } from './helpers/app.js';
 
 const NEW_PASSWORD = 'a reset passphrase';
 const URL_PATTERN = /^http:\/\/localhost:8080\/links\/[A-Za-z0-9_-]{43}$/;
@@ -306,13 +306,7 @@ describe('HTTP admin user management', () => {
     await freshStep(f.t, dev.id);
     const ok = await login(f.t, dev.email, TEST_PASSWORD, totpCode(dev.totpSecret));
     expect(ok.statusCode).toBe(200);
-    const key = await f.t.app.inject({
-      method: 'GET',
-      url: `/projects/${projectId}/keys/active`,
-      headers: bearer(ok.json<TokenPair>().accessToken),
-    });
-    expect(key.statusCode).toBe(200);
-    expect(key.json().version).toBe(2);
+    expect((await openEditSession(f.t, projectId, ok.json<TokenPair>().accessToken)).dek.version).toBe(2);
 
     const again = await f.req('POST', `/admin/users/${dev.id}/enable`);
     expect(again.statusCode).toBe(204);
