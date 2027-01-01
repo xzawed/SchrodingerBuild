@@ -10,13 +10,14 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readdir, readlink, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isEncryptedName } from '@sbuild/ext-protocol';
 import { MAX_CLONE_BASELINE, type CloneTrust } from './state-keys.js';
 
-/** Lowercase RFC 4648 base32 of IV (16 bytes) + at least one name byte: 28 characters or more (`docs/crypto.md`). */
-export const ENCRYPTED_NAME = /^[a-z2-7]{28,255}$/;
-
-/** The sync engine's atomic-write prefix (`packages/sync/src/fs-util.ts` TEMP_PREFIX). Regular files only. */
-const TEMP_PREFIX = '.sbtmp-';
+/**
+ * The prefix of a file being written, the same as the sync engine's (`packages/sync/src/fs-util.ts` TEMP_PREFIX).
+ * Regular files only.
+ */
+export const TEMP_PREFIX = '.sbtmp-';
 
 /** Foreign files larger than this are recorded by size only; the threats here are small text files. */
 const MAX_HASHED_BYTES = 16 * 1024 * 1024;
@@ -99,7 +100,7 @@ export async function scanClone(
       if (picked === 'skip') continue;
       const abs = join(dir.abs, entry.name);
       const kind = entry.isDirectory() ? 'dir' : entry.isFile() ? 'file' : entry.isSymbolicLink() ? 'link' : 'other';
-      const nameOk = ENCRYPTED_NAME.test(entry.name) || (kind === 'file' && entry.name.startsWith(TEMP_PREFIX));
+      const nameOk = (kind === 'file' && entry.name.startsWith(TEMP_PREFIX)) || isEncryptedName(entry.name);
       const foreign = dir.foreignDir || (kind !== 'dir' && kind !== 'file') || !nameOk;
       // A link is not entered, so one in place of a folder to enter is recorded itself.
       if (foreign && (picked === 'count' || kind !== 'dir')) {

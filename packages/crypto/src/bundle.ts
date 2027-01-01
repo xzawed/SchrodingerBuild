@@ -200,7 +200,6 @@ export class BundleSealer {
 export class BundleOpener {
   readonly #getArtifactKey: ArtifactKeyLookup;
   #headerBytes: Buffer | undefined;
-  #header: BundleHeader | undefined;
   #key: Buffer | undefined;
   // Ciphertext: nothing to wipe.
   readonly #queue = new Queue(false);
@@ -209,10 +208,6 @@ export class BundleOpener {
 
   constructor(p: { getArtifactKey: ArtifactKeyLookup }) {
     this.#getArtifactKey = p.getArtifactKey;
-  }
-
-  get header(): BundleHeader | undefined {
-    return this.#header;
   }
 
   push(data: Uint8Array): Buffer[] {
@@ -253,7 +248,6 @@ export class BundleOpener {
     assertKey('artifactKey', artifactKey);
     this.#key = deriveBundleKey(artifactKey, header.bundleId);
     this.#headerBytes = raw;
-    this.#header = header;
   }
 
   #open(sealed: Buffer, last: boolean): Buffer {

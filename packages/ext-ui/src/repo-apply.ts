@@ -11,6 +11,7 @@ import {
   isWellFormedOp,
   parseRepoApplyArgs,
 } from '@sbuild/ext-protocol';
+import { TEMP_PREFIX } from './clone-check.js';
 
 /*
  * The host side of `sbuild.ui.repo.apply` (M7 design 5.4): the container writes ciphertext to the outbox and the host
@@ -47,7 +48,6 @@ const nodeFs: RepoApplyFs = {
   readdir: fsp.readdir,
 };
 
-const TEMP_PREFIX = '.sbtmp-';
 /** Header and tag: the shortest ciphertext the format allows. */
 const MIN_ENTRY_BYTES = HEADER_LENGTH + TAG_LENGTH;
 const COPY_BUFFER_BYTES = 1024 * 1024;
@@ -92,6 +92,12 @@ function countLine(results: readonly RepoOpResult[]): string | undefined {
 }
 
 /**
+ * A call this slow gets a log line of its own. The container gives a call up after 30 s and then writes again, which
+ * nothing here shows: what a slow disk or a scanner does to the clone's folder is seen in these times.
+ */
+export const SLOW_APPLY_MS = 5_000;
+
+/**
  * Applies one session's calls, one at a time and in the order they came; the ops of a call in order, each on its own
  * (an op that is not `ok` does not stop the next). `close` ends the session's writing (design 5.6).
  */
@@ -99,6 +105,7 @@ export class RepoApplier {
   private readonly fs: RepoApplyFs;
   private readonly log: (line: string) => void;
   private readonly renameRetryMs: readonly number[];
+  private readonly now: () => number;
   private chain: Promise<unknown> = Promise.resolve();
   /** Set by `close`: a call that comes after it answers `no-session` for every op. */
   private closed = false;
@@ -107,11 +114,12 @@ export class RepoApplier {
 
   constructor(
     private readonly session: RepoApplySession,
-    opts: { log?(line: string): void; fs?: RepoApplyFs; renameRetryMs?: readonly number[] } = {},
+    opts: { log?(line: string): void; fs?: RepoApplyFs; renameRetryMs?: readonly number[]; now?: () => number } = {},
   ) {
     this.fs = opts.fs ?? nodeFs;
     this.log = opts.log ?? (() => undefined);
     this.renameRetryMs = opts.renameRetryMs ?? RENAME_RETRY_MS;
+    this.now = opts.now ?? (() => performance.now());
   }
 
   /** Never throws. */
@@ -122,7 +130,14 @@ export class RepoApplier {
       return Promise.resolve({ invalid: true });
     }
     if (this.closed) return Promise.resolve(this.answer(args.ops.map(() => ({ kind: 'no-session' }))));
-    const run = this.chain.then(() => this.run(args.ops));
+    const came = this.now();
+    const run = this.chain.then(async () => {
+      const result = await this.run(args.ops);
+      // From when the call came: the container's limit runs while it waits for the calls before it, too.
+      const ms = Math.round(this.now() - came);
+      if (ms >= SLOW_APPLY_MS) this.log(`repo apply: slow: ops=${args.ops.length} ms=${ms}`);
+      return result;
+    });
     this.chain = run.catch(() => undefined);
     return run;
   }

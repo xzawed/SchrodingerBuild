@@ -4,8 +4,7 @@ import { statusText } from '../src/status.js';
 const editing = { kind: 'editing' as const, remainingSec: 3725, connected: true, failingForSec: 0, rekeyRequired: false };
 
 test('local window', () => {
-  expect(statusText({ kind: 'local', protectedRepo: true })).toContain('보호된 프로젝트');
-  expect(statusText({ kind: 'local', protectedRepo: false })).not.toContain('보호된 프로젝트');
+  expect(statusText({ kind: 'local' })).toContain('보호된 프로젝트');
 });
 
 test('editing shows the remaining time', () => {

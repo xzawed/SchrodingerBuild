@@ -10,9 +10,10 @@ import {
 } from './fs-util.js';
 
 /*
- * Every change the engine makes to the repo goes through a `RepoWriter` (M7 design 5.2). The direct writer below
- * writes the repo folder itself, as the engine always did, and adds the expected-state check the host applier
- * (`sbuild-ui`) makes, so both answer the same way. Paths are repo-relative, `/`-separated and encrypted.
+ * Every change the engine makes to the repo goes through a `RepoWriter` (M7 design 5.2). In the container `/repo` is
+ * read-only and the writer asks the host (`HostRepoWriter` in `sbuild-workspace`). The direct writer below writes the
+ * repo folder itself and is for tests; it makes the expected-state check of the host applier (`sbuild-ui`), so both
+ * answer the same way. Paths are repo-relative, `/`-separated and encrypted.
  */
 
 export type RepoExpect = { kind: 'absent' } | { kind: 'nonce'; nonce: string };
@@ -38,7 +39,7 @@ export type RepoWriteResult =
   | { kind: 'no-session' };
 
 export interface RepoWriter {
-  /** One result per write, in order. Filesystem errors are thrown, as before; the engine's retry handles them. */
+  /** One result per write, in order. The direct writer throws filesystem errors; the engine's retry handles them. */
   apply(writes: readonly RepoWrite[]): Promise<RepoWriteResult[]>;
   /** Removes leftover `.sbtmp-` files on the repo side; how many. */
   removeTemps(): Promise<number>;
@@ -67,7 +68,7 @@ function matches(state: TargetState, expect: RepoExpect): boolean {
 }
 
 /**
- * Writes `repoRoot` with `fs` (the engine passes its guarded fs). Like the host applier it answers `changed` when a
+ * Writes `repoRoot` with `fs` (the engine passes its guarded fs), for tests. Like the host applier it answers `changed` when a
  * folder above the path is a link, so nothing is written through one even if the engine's own check missed it.
  */
 export function directRepoWriter(fs: SyncFs, repoRoot: string): RepoWriter {

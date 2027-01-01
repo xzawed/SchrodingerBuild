@@ -850,6 +850,32 @@ test('mergeWithMarkers asks canWrite after the reads, right before the write, an
   expect(canWrite).not.toHaveBeenCalled();
 });
 
+test('a merge that clear overtakes writes nothing: what was read belongs to the ended session', async () => {
+  const canWrite = vi.fn(() => true);
+  // During the read from the host: nothing is decrypted any more.
+  const reading = uuSetup('a\nb\nc\n', 'a\nX\nc\n', 'a\nb\nc\nd\n');
+  const gate = deferredRead(reading.host, reading.blobs);
+  const pending = reading.model.mergeWithMarkers('src/m.txt', canWrite);
+  await vi.waitFor(() => expect(gate.release).toBeDefined());
+  reading.model.clear();
+  gate.release!();
+  expect(await pending).toBe('failed');
+  expect(reading.engine.readGitObject).not.toHaveBeenCalled();
+  expect(reading.engine.writeMergeResult).not.toHaveBeenCalled();
+
+  // During the last decryption.
+  const { model, engine } = uuSetup('a\nb\nc\n', 'a\nX\nc\n', 'a\nb\nc\nd\n');
+  const read = engine.readGitObject.getMockImplementation()!;
+  engine.readGitObject.mockImplementation((data, plainRel) => {
+    if (engine.readGitObject.mock.calls.length === 3) model.clear();
+    return read(data, plainRel);
+  });
+  expect(await model.mergeWithMarkers('src/m.txt', canWrite)).toBe('failed');
+  expect(engine.readGitObject).toHaveBeenCalledTimes(3);
+  expect(engine.writeMergeResult).not.toHaveBeenCalled();
+  expect(canWrite).not.toHaveBeenCalled();
+});
+
 test('mergeWithMarkers refuses binary, too large and too complex sides without writing', async () => {
   const cases: Array<[string, string]> = [
     ['a\0b\n', 'binary'],
@@ -1983,7 +2009,7 @@ test('staged entries whose names do not decrypt or repeat a path are counted apa
     ]),
   );
   expect(model.status().unreadable).toBe(3);
-  expect(model.stagedHidden()).toBe(2);
+  expect(model.commitView().stagedHidden).toBe(2);
   model.apply(state(2, [entry('s.txt', { index: oid(3), indexMode: F, staged: 'added' })]));
-  expect(model.stagedHidden()).toBe(0);
+  expect(model.commitView().stagedHidden).toBe(0);
 });

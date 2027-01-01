@@ -130,6 +130,34 @@ test('records change only when the batch result arrives', async () => {
   expect(issues).toEqual([]);
 });
 
+test('a full rescan sends a folder replaced by a file as its removals and then the file, among batched writes', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  for (const rel of ['k/a.txt', 'k/sub/b.txt', 'z.txt']) await putCipher(pair.repo, keys, rel, `${rel}\n`);
+  const { engine, writer, issues } = batchedEngine(pair, keys);
+  await engine.initialLoad();
+  await fsp.rm(join(pair.ws, 'k'), { recursive: true });
+  await putPlain(pair.ws, 'k', 'now a file\n');
+  for (const rel of ['a.txt', 'm.txt']) await putPlain(pair.ws, rel, `${rel}\n`);
+
+  await engine.fullRescan();
+  await engine.idle();
+
+  expect(issues).toEqual([]);
+  expect(await listTree(pair.ws)).toEqual(['a.txt', 'k', 'm.txt', 'z.txt']);
+  expect(await listTree(pair.repo)).toHaveLength(4);
+  expect((await decryptAt(pair.repo, keys, 'k')).text).toBe('now a file\n');
+  const k = encryptPath(keys.nameKey, 'k');
+  const below = writer.writes.filter((w) => w.repoRel === k || w.repoRel.startsWith(`${k}/`));
+  expect(below.filter((w) => w.op === 'remove')).toHaveLength(2);
+  expect(below.at(-1)).toMatchObject({ op: 'put', repoRel: k, expect: { kind: 'absent' } });
+  expect(recordOf(engine, 'k')?.cipherNonce).toBe(nonceOfPut(putsTo(writer, k)[0]));
+  // A second look finds both sides in agreement.
+  const sent = writer.writes.length;
+  await engine.fullRescan();
+  expect(writer.writes).toHaveLength(sent);
+});
+
 test('a failed write in a batch requeues its path', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();

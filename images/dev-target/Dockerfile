@@ -3,10 +3,14 @@
 # The checked env image's ID, under a name (pin) only for this build. Global, before the first FROM, so FROM sees it.
 ARG BASE_IMAGE
 # Static tini and the empty folders, from the same Debian as the C/C++ image. The checksums pin tini's origin, and
-# they are in this file, so the overlay tag changes with them.
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS sbuild-tini
-RUN apt-get update \
- && apt-get install -y --no-install-recommends tini \
+# they are in this file, so the overlay tag changes with them. The live archive replaces a package when it is rebuilt,
+# so apt reads only a dated copy of the archive that holds this exact version. http, like Debian's own list: apt checks
+# the archive's signature, and the base has no CA certificates.
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS sbuild-tini
+RUN rm /etc/apt/sources.list.d/debian.sources \
+ && echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.pgp] http://snapshot.debian.org/archive/debian/20261121T093758Z trixie main' > /etc/apt/sources.list \
+ && apt-get -o Acquire::Retries=3 update \
+ && apt-get -o Acquire::Retries=3 install -y --no-install-recommends tini=0.19.0-3+b8 \
  && case "$(dpkg --print-architecture)" in \
       amd64) sum=80362ed0bcdac1fcfbf6614a205a3e399e0f1ae908cbc326d554771f16a513d4 ;; \
       arm64) sum=cfb556e16d88ffa2d1c6d41e2a661e1a52597b279eec234ff5f2002c562c35aa ;; \
