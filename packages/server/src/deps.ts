@@ -7,7 +7,7 @@ import { BuildTokenService } from './build-tokens/build-token-service.js';
 import { CleanupService } from './cleanup/cleanup-service.js';
 import type { Config } from './config.js';
 import { migrate } from './db/migrate.js';
-import { createPool } from './db/pool.js';
+import { createPool, type DatabaseLimits } from './db/pool.js';
 import { DeployCredentialService } from './deploy-credentials/deploy-credential-service.js';
 import { EditSessionService } from './edit-sessions/edit-session-service.js';
 import type { KeyProvider } from './keys/key-provider.js';
@@ -42,13 +42,21 @@ export interface CreateDepsOptions {
   notifier?: Notifier;
   /** Receives mail transport output and mail failures. */
   log?: (line: string) => void;
+  /** Replaces the time limits of the database connections (tests). */
+  databaseLimits?: DatabaseLimits;
 }
 
 export async function createDeps(config: Config, keys: KeyProvider, opts: CreateDepsOptions = {}): Promise<AppDeps> {
   const log = opts.log ?? ((line: string) => console.log(line));
-  const pool = createPool(config.databaseUrl);
+  const pool = createPool(config.databaseUrl, opts.databaseLimits);
   try {
-    await migrate(pool);
+    // A migration may take longer than a request, so it gets connections of its own without that limit.
+    const unlimited = createPool(config.databaseUrl, { ...opts.databaseLimits, queryMs: 0 });
+    try {
+      await migrate(unlimited);
+    } finally {
+      await unlimited.end();
+    }
     const audit = new AuditService(pool);
     const keyService = new KeyService(pool, keys, audit);
     await keyService.verifyOrInit();

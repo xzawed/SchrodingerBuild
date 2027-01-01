@@ -14,7 +14,7 @@ export interface Config {
   loginRateLimitPerMin: number;
   tokenRateLimitPerMin: number;
   mailTransport: 'smtp' | 'log';
-  smtp: { host: string; port: number; secure: boolean; user?: string; password?: string } | undefined;
+  smtp: { host: string; port: number; secure: boolean; requireTls: boolean; user?: string; password?: string } | undefined;
   mailFrom: string;
   publicBaseUrl: string;
   linkTtlHours: number;
@@ -113,6 +113,7 @@ const envSchema = z.object({
   SMTP_HOST: z.string().trim().min(1, 'must not be blank').optional(),
   SMTP_PORT: positiveInt(587, 65535),
   SMTP_SECURE: bool(false),
+  SMTP_REQUIRE_TLS: bool(false),
   SMTP_USER: optionalNonEmpty,
   SMTP_PASSWORD: optionalNonEmpty,
   MAIL_FROM: optionalNonEmpty,
@@ -176,6 +177,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
             host: e.SMTP_HOST!,
             port: e.SMTP_PORT,
             secure: e.SMTP_SECURE,
+            requireTls: e.SMTP_REQUIRE_TLS,
             ...(e.SMTP_USER !== undefined && { user: e.SMTP_USER, password: e.SMTP_PASSWORD! }),
           }
         : undefined,

@@ -75,7 +75,7 @@ describe('SmtpNotifier', () => {
     const smtp = await startSmtpServer({ authOptional: true });
     try {
       const msg = unlockMail('dev@test.local', 'http://localhost:8080/links/abc', 15);
-      await new SmtpNotifier({ host: '127.0.0.1', port: smtp.port, secure: false }, 'sbuild@test.local').send(msg);
+      await new SmtpNotifier({ host: '127.0.0.1', port: smtp.port, secure: false, requireTls: false }, 'sbuild@test.local').send(msg);
 
       expect(smtp.received).toHaveLength(1);
       const raw = smtp.received[0]!;
@@ -102,7 +102,7 @@ describe('SmtpNotifier', () => {
     });
     try {
       const sending = new SmtpNotifier(
-        { host: '127.0.0.1', port: smtp.port, secure: false, user: 'apikey', password: 'smtp-password' },
+        { host: '127.0.0.1', port: smtp.port, secure: false, requireTls: false, user: 'apikey', password: 'smtp-password' },
         'sbuild@test.local',
       ).send({ to: 'dev@test.local', subject: 'hello', text: 'plain body' });
       await expect(sending).rejects.toMatchObject({ code: 'ETLS' });
@@ -113,10 +113,24 @@ describe('SmtpNotifier', () => {
     }
   });
 
+  test('SmtpNotifier sends no mail without TLS when it is required', async () => {
+    const smtp = await startSmtpServer({ authOptional: true });
+    try {
+      const sending = new SmtpNotifier(
+        { host: '127.0.0.1', port: smtp.port, secure: false, requireTls: true },
+        'sbuild@test.local',
+      ).send({ to: 'dev@test.local', subject: 'hello', text: 'plain body' });
+      await expect(sending).rejects.toMatchObject({ code: 'ETLS' });
+      expect(smtp.received).toEqual([]);
+    } finally {
+      await smtp.close();
+    }
+  });
+
   test('SmtpNotifier gives up on a server that greets and then stalls', async () => {
     const stalled = await startStalledServer();
     try {
-      const notifier = new SmtpNotifier({ host: '127.0.0.1', port: stalled.port, secure: false }, 'sbuild@test.local', {
+      const notifier = new SmtpNotifier({ host: '127.0.0.1', port: stalled.port, secure: false, requireTls: false }, 'sbuild@test.local', {
         timeouts: { connectionTimeout: 300, greetingTimeout: 300, socketTimeout: 300 },
       });
       const started = Date.now();
@@ -294,7 +308,7 @@ describe('MailDispatcher', () => {
   test('MailDispatcher audits an error when the SMTP server stalls', async () => {
     const stalled = await startStalledServer();
     try {
-      const notifier = new SmtpNotifier({ host: '127.0.0.1', port: stalled.port, secure: false }, 'sbuild@test.local', {
+      const notifier = new SmtpNotifier({ host: '127.0.0.1', port: stalled.port, secure: false, requireTls: false }, 'sbuild@test.local', {
         timeouts: { connectionTimeout: 300, greetingTimeout: 300, socketTimeout: 300 },
       });
       const lines: string[] = [];
