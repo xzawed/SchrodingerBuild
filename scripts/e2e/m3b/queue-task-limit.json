@@ -1,0 +1,77 @@
+{
+  "runId": "m3b-task-limit-{{startMs}}",
+  "steps": [
+    {
+      "step": "startEditing",
+      "window": "local",
+      "account": "dev1",
+      "switchTimeoutMs": 1800000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r/h.txt",
+      "content": "h1\n"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 3000
+    },
+    {
+      "step": "repoVersion",
+      "window": "container",
+      "path": "r/h.txt"
+    },
+    {
+      "step": "openFile",
+      "window": "container",
+      "path": "r/a.txt"
+    },
+    {
+      "step": "editUnsaved",
+      "window": "container",
+      "path": "r/a.txt",
+      "content": "unsaved at the limit\n"
+    },
+    {
+      "step": "mark",
+      "window": "container",
+      "label": "limit-fill"
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "limit-filler-started",
+      "argv": [
+        "sh",
+        "-c",
+        "setsid perl -e '$SIG{CHLD} = \"IGNORE\"; while (1) { my $p = fork; if (!defined $p) { select(undef, undef, undef, 0.005) } elsif ($p == 0) { sleep 600; exit } }' >/dev/null 2>&1 &"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "waitFor",
+      "window": "local",
+      "condition": {
+        "kind": "messageShown",
+        "id": "endNotice.forwarding_unchecked"
+      },
+      "timeoutMs": 600000
+    },
+    {
+      "step": "hostFiles",
+      "window": "local",
+      "dir": "drafts"
+    }
+  ]
+}
