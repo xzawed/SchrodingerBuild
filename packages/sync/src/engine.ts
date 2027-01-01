@@ -374,8 +374,8 @@ export class SyncEngine {
   private readonly batchItems: BatchItem[] = [];
   /** When the first of them was put there. */
   private batchSince = 0;
-  /** While deletes go in batches: the folders the ones in this batch may leave empty, repo path to workspace path. */
-  private emptied: Map<string, string> | undefined;
+  /** While deletes go in batches: the repo folders the ones in this batch may leave empty. */
+  private emptied: Set<string> | undefined;
   /** The writes of the writer call that runs now. */
   private inFlight: ReadonlyArray<Pick<BatchItem, 'w' | 'record'>> = [];
   private batchBytes = 0;
@@ -1150,7 +1150,7 @@ export class SyncEngine {
       const seen = { folders: new Set<string>(), rules: new Set<string>() };
       return await this.batched(async () => {
         await this.takeRules(seen.rules);
-        if (this.batchLimits !== undefined) this.emptied = new Map();
+        if (this.batchLimits !== undefined) this.emptied = new Set();
         sending: for (;;) {
           const count = await this.scan.count({ timeoutMs: FLUSH_SLICE_MS, goOn: true });
           this.check();
@@ -1329,7 +1329,7 @@ export class SyncEngine {
    */
   private forwardRun(first: Job): Promise<void> {
     return this.batched(async () => {
-      this.emptied = new Map();
+      this.emptied = new Set();
       try {
         for (let job = first; ; job = this.takeJob()) {
           await this.sendBefore(job.key.slice(2));
@@ -1934,11 +1934,12 @@ export class SyncEngine {
     const items = this.batchItems.splice(0);
     this.batchBytes = 0;
     // Once each, after all else: a folder that got a new file stays.
-    for (const [repoRel, plainRel] of this.emptied ?? []) {
+    for (const repoRel of this.emptied ?? []) {
       items.push({
         w: { op: 'prune', repoRel },
         settle: (outcome) => {
-          if (outcome === 'failed') this.enqueueAgain(plainRel);
+          // By itself: nothing else asks for it while the workspace keeps the folder.
+          if (outcome === 'failed') this.schedule(`p:${repoRel}`, () => this.attempt({ code: 'IO_ERROR', repoRel }, () => this.pruneRepo(repoRel)));
         },
       });
     }
@@ -2356,8 +2357,12 @@ export class SyncEngine {
           const left = await this.lstat(this.repoAbs(repoRel));
           this.check();
           if (left?.isDirectory()) {
-            // Refused (reported) or the session is ending: the file waits for the next pass, as after any such write.
-            if (await this.repoFolderAsSynced(repoRel)) return;
+            if (await this.repoFolderAsSynced(repoRel)) {
+              // A delete that failed in a batch is tried again by itself, and this file after it. Refused then too
+              // (reported), or the session is ending: the file waits for the next pass, as after any such write.
+              if (this.emptied !== undefined) this.enqueueAgain(plainRel);
+              return;
+            }
             // The repo changed below it meanwhile.
             return this.kindConflict(plainRel, repoRel, { dir: true });
           }
@@ -2548,7 +2553,7 @@ export class SyncEngine {
           };
           if (this.emptied !== undefined) {
             const parent = parentRel(current.repoRel);
-            if (parent !== '') this.emptied.set(parent, parentRel(key));
+            if (parent !== '') this.emptied.add(parent);
             await this.writeRepoLater(w, { plainRel: key }, settle);
             continue;
           }
