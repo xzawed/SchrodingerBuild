@@ -915,8 +915,11 @@ export class SyncEngine {
 
   private askFlush(): Promise<Unwritten | undefined> {
     if (this.flush !== undefined) {
-      // What was saved since it began is written too, whether an event told of it or not.
-      if (!this.flushAsked) this.flushAgain();
+      // What was saved since is written too. Without an event it is seen if the count had been complete.
+      if (!this.flushAsked) {
+        this.flushSent.clear();
+        this.scan.againIfWhole();
+      }
       return this.flush.done;
     }
     let resolve!: (answer: Unwritten | undefined) => void;
@@ -943,34 +946,33 @@ export class SyncEngine {
     return done;
   }
 
-  private flushAgain(): void {
-    this.flushSent.clear();
-    this.scan.again();
-  }
-
   /** The body of the `!flush` job. The count leads: only what it finds is sent, and it finds on while that is written. */
   private async flushAll(): Promise<Unwritten> {
-    this.flushAgain();
+    this.flushSent.clear();
+    this.scan.again();
     this.scan.hold();
     this.bulk = true;
     try {
       await this.reloadRulesSafe();
       return await this.batched(async () => {
+        const folders = new Set<string>();
         for (;;) {
           const count = await this.scan.count({ timeoutMs: FLUSH_SLICE_MS, goOn: true });
           this.check();
           // What is gone first: its place may be wanted. Rules before anything they judge.
           const found = [...count.deleted, ...count.files.map((file) => file.plainRel)].filter((rel) => !this.flushSent.has(rel));
           const isRules = (rel: string) => lastSegment(rel) === GITIGNORE;
-          const { conflicts } = this.counters;
           for (const rel of [...found.filter(isRules), ...found.filter((rel) => !isRules(rel))]) {
+            // A .gitignore just sent: it may let in what comes next.
+            if (this.rulesDirty) await this.reloadRulesSafe();
+            const target = (await this.fileAbove(rel, folders)) ?? rel;
             this.flushSent.add(rel);
-            await this.forwardSafe(rel);
+            if (target !== rel && this.flushSent.has(target)) continue;
+            this.flushSent.add(target);
+            await this.forwardSafe(target);
           }
-          if (this.rulesDirty || this.counters.conflicts !== conflicts) {
-            await this.reloadRulesSafe();
-            this.scan.again();
-          } else if (found.length === 0 && (count.complete || this.scan.blocked)) {
+          if (this.rulesDirty) await this.reloadRulesSafe();
+          if (found.length === 0 && (count.complete || this.scan.blocked)) {
             if (this.batchItems.length === 0) return count;
             await this.flushBatch();
           }
@@ -980,6 +982,24 @@ export class SyncEngine {
       this.scan.release();
       this.bulk = false;
     }
+  }
+
+  /**
+   * The folder above `plainRel` whose place a file has in the repo: that is for the two of them to settle, and a write
+   * below it is refused until then. `folders`: those seen to be folders there.
+   */
+  private async fileAbove(plainRel: string, folders: Set<string>): Promise<string | undefined> {
+    for (let at = plainRel.indexOf('/'); at !== -1; at = plainRel.indexOf('/', at + 1)) {
+      const dir = plainRel.slice(0, at);
+      if (folders.has(dir)) continue;
+      const repoRel = this.encryptRel(dir, false);
+      const st = repoRel === undefined ? undefined : await this.lstat(this.repoAbs(repoRel)).catch(() => undefined);
+      this.check();
+      if (st === undefined) return undefined;
+      if (!st.isDirectory()) return dir;
+      folders.add(dir);
+    }
+    return undefined;
   }
 
   idle(): Promise<void> {

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { encryptPath } from '@sbuild/crypto';
 import type { SyncEngineOptions } from '../src/engine.js';
+import { type SyncFs, nodeFs } from '../src/fs-util.js';
 import type { KeyRing } from '../src/keyring.js';
 import type { Unwritten } from '../src/unwritten.js';
 import {
@@ -19,6 +20,7 @@ import {
   readText,
   startEngine,
   tmpPair,
+  tmpTriple,
 } from './helpers.js';
 
 afterEach(cleanupAll);
@@ -162,6 +164,67 @@ test('a path waiting for a retry gives way at once', async () => {
   expect(issues).toEqual([]);
 });
 
+test('a path that fails again after the wait was cut short gives way all the same', async () => {
+  const { pair, keys, writer, engine } = await synced({ 'a.txt': 'a1\n' }, { retryDelaysMs: [600_000, 600_000] });
+  await putPlain(pair.ws, 'a.txt', 'a2\n');
+  writer.next({ kind: 'failed' }, { kind: 'failed' });
+  engine.enqueueWorkspace('a.txt');
+  while (writer.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+
+  const started = performance.now();
+  expect(names(await engine.flushWorkspace(LONG)).files).toEqual(['a.txt']);
+  expect(performance.now() - started).toBeLessThan(3_000);
+  await engine.idle();
+  expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('a2\n');
+});
+
+test('a walk of the workspace gives way between two files', async () => {
+  const { pair, keys, writer, engine } = await synced({});
+  const files = Object.keys(numbered(100));
+  for (const rel of files) await putPlain(pair.ws, rel, `${rel}\n`);
+  writer.hold();
+  // Outside a rescan each file is a call of its own.
+  engine.enqueueWorkspace('');
+  await writer.held;
+
+  const flush = engine.flushWorkspace(LONG);
+  writer.release();
+
+  expect(await flush).toEqual(DONE);
+  expect(writer.calls.length).toBeLessThan(5);
+  expect(Object.keys(await inClone(pair, keys, files)).length).toBe(100);
+});
+
+for (const pruning of [false, true]) {
+  test(`${pruning ? 'the vault looking for what left it' : 'a vault walk'} gives way between two files`, async () => {
+    const t = await tmpTriple();
+    const ignored = Object.keys(numbered(60, 'ign/'));
+    await putPlain(t.ws, '.gitignore', 'ign/\n');
+    for (const rel of ignored) await putPlain(t.ws, rel, `${rel}\n`);
+    // A first walk reads a file to keep it. Later a walk looks at it once, and the check at the end of the rescan again.
+    let looks = 0;
+    const first = (path: string) => /[\\/]ign[\\/]f0\.txt$/.test(path) && (!pruning || ++looks === 2);
+    const { fs, calls, arm, held: atFile, release } = held(pruning ? 'lstat' : 'readFile', first);
+    const { engine } = startEngine(t, makeKeys(), { fs, batch: BATCH });
+    await engine.initialLoad();
+    engine.enableVault({ root: t.ignored, excludes: [], maxBytes: 1_048_576 });
+    await engine.restoreVault();
+    if (pruning) await engine.fullRescan();
+    arm();
+    const rescan = engine.fullRescan();
+    await atFile;
+    calls.length = 0;
+
+    const flush = engine.flushWorkspace(LONG);
+    release();
+
+    expect(await flush).toEqual(DONE);
+    await rescan;
+    const looked = new Set(calls.filter((c) => c.method === 'lstat' && /[\\/]ign[\\/]f\d+\.txt$/.test(c.paths[0])).map((c) => c.paths[0]));
+    expect(looked.size).toBeLessThan(5);
+  });
+}
+
 test('the rescan inside an import does not give way', async () => {
   const { pair, keys, writer, engine } = await synced({});
   const source = join(pair.ws, '..', 'source');
@@ -192,6 +255,36 @@ test('a file the host changed becomes a conflict copy and the copy is in the clo
   expect(issues.map((issue) => issue.code)).toEqual(['CONFLICT']);
 });
 
+test('conflicts of every kind, found by the flush itself', async () => {
+  const { pair, keys, engine, issues } = await synced({ 'both.txt': 'base\n', '.gitignore': '*.tmp\n' });
+  await putPlain(pair.ws, 'both.txt', 'mine\n');
+  await putCipher(pair.repo, keys, 'both.txt', 'theirs\n');
+  await putPlain(pair.ws, '.gitignore', '*.log\nlet-in/\n');
+  await putCipher(pair.repo, keys, '.gitignore', '*.out\n');
+  await putPlain(pair.ws, 'let-in/a.txt', 'not by theirs\n');
+  await putPlain(pair.ws, 'here-a-file', 'mine\n');
+  await putCipher(pair.repo, keys, 'here-a-file/below.txt', 'theirs\n');
+  await putPlain(pair.ws, 'here-a-folder/below.txt', 'mine\n');
+  await putCipher(pair.repo, keys, 'here-a-folder', 'theirs\n');
+  await putPlain(pair.ws, 'new.out', 'left out by their rules\n');
+  await putPlain(pair.ws, 'new.log', 'not by theirs\n');
+
+  expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
+
+  const tree = await listTree(pair.ws);
+  const copies = tree.filter((rel) => rel.includes('.sbuild-conflict-'));
+  expect(copies.map((rel) => rel.replace(/\.sbuild-conflict-[^/]*/, '')).sort()).toEqual(['.gitignore', 'both.txt', 'here-a-file', 'here-a-folder/below.txt']);
+  const there = ['both.txt', 'here-a-file/below.txt', 'here-a-folder'];
+  expect(await inClone(pair, keys, [...copies, ...there, 'new.out', 'new.log', 'let-in/a.txt'])).toEqual({
+    ...Object.fromEntries(copies.map((rel) => [rel, rel.startsWith('.gitignore') ? '*.log\nlet-in/\n' : 'mine\n'])),
+    ...Object.fromEntries(there.map((rel) => [rel, 'theirs\n'])),
+    'new.out': undefined,
+    'new.log': 'not by theirs\n',
+    'let-in/a.txt': 'not by theirs\n',
+  });
+  expect(issues.map((issue) => issue.code)).toEqual(['CONFLICT', 'CONFLICT', 'CONFLICT', 'CONFLICT']);
+});
+
 test('a file that became a folder and a folder that became a file', async () => {
   const { pair, keys, engine, issues } = await synced({ 'a.txt': 'a\n', 'dir/b.txt': 'b\n', 'dir/c/d.txt': 'd\n' });
   await fsp.rm(join(pair.ws, 'a.txt'));
@@ -217,7 +310,7 @@ test('a moved and a deleted file are gone from the clone', async () => {
 });
 
 test('a workspace .gitignore changed just before is applied', async () => {
-  const { pair, keys, engine } = await synced({ 'a.txt': 'a\n', '.gitignore': '*.tmp\n' });
+  const { pair, keys, writer, engine } = await synced({ 'a.txt': 'a\n', '.gitignore': '*.tmp\n' });
   await putPlain(pair.ws, '.gitignore', '*.tmp\n*.log\n');
   await putPlain(pair.ws, 'sub/new.log', 'left out\n');
   await putPlain(pair.ws, 'sub/new.txt', 'taken\n');
@@ -229,6 +322,24 @@ test('a workspace .gitignore changed just before is applied', async () => {
     'sub/new.log': undefined,
     'sub/new.txt': 'taken\n',
   });
+  // The rules are in the clone before what they let in.
+  expect(writer.writes[0].repoRel).toBe(encryptPath(keys.nameKey, '.gitignore'));
+});
+
+test('a .gitignore that lets a folder in while the flush runs is applied', async () => {
+  const { pair, keys, writer, engine } = await synced({ 'a.txt': 'a1\n', '.gitignore': 'let-in/\n' });
+  await putPlain(pair.ws, 'let-in/x.txt', 'x\n');
+  await putPlain(pair.ws, 'a.txt', 'a2\n');
+  writer.hold();
+  const first = engine.flushWorkspace(LONG);
+  await writer.held;
+  await putPlain(pair.ws, '.gitignore', '# nothing\n');
+  const second = engine.flushWorkspace(LONG);
+  writer.release();
+
+  expect(await second).toEqual(DONE);
+  expect(await first).toEqual(DONE);
+  expect(await inClone(pair, keys, ['.gitignore', 'let-in/x.txt'])).toEqual({ '.gitignore': '# nothing\n', 'let-in/x.txt': 'x\n' });
 });
 
 for (const edited of [false, true]) {
@@ -415,6 +526,22 @@ test('a second call that joins the flush writes what was saved since the first',
 
   expect(await second).toEqual(DONE);
   expect(await inClone(pair, keys, ['a.txt', 'b.txt'])).toEqual({ 'a.txt': 'a3\n', 'b.txt': 'b2\n' });
+});
+
+test('calls too short for the whole count get there together', async () => {
+  let slow = false;
+  const lstat = (async (path: string) => {
+    if (slow && path.endsWith('.txt')) await new Promise((resolve) => setTimeout(resolve, 5));
+    return nodeFs.lstat(path);
+  }) as SyncFs['lstat'];
+  const { engine } = await synced(numbered(400), { fs: { ...nodeFs, lstat } });
+  slow = true;
+
+  let calls = 0;
+  for (let complete = false; !complete && calls < 60; calls++) ({ complete } = await engine.flushWorkspace({ timeoutMs: 100 }));
+  slow = false;
+  expect(calls).toBeGreaterThan(1);
+  expect(calls).toBeLessThan(60);
 });
 
 test('a flush does not go on from a count that ran out of time', async () => {

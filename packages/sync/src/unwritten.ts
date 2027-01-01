@@ -146,6 +146,11 @@ export class UnwrittenScan {
     this.startOver = true;
   }
 
+  /** As `again`, but one that is not complete yet goes on: begun anew at every call, a long one would never end. */
+  againIfWhole(): void {
+    if (this.whole) this.startOver = true;
+  }
+
   /** The record of `plainRel` changed, or a write to it was answered. */
   recheck(plainRel: string): void {
     if (this.open && this.visited.has(plainRel)) this.touched.add(plainRel);
