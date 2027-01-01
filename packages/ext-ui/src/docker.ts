@@ -185,10 +185,6 @@ export async function buildDevImage(
   return r.code === 0 ? { ok: true } : { ok: false, log: imageBuildFailureLog(r) };
 }
 
-/**
- * A dependency cache volume (M3-B design 5.6) with the sbuild labels. A volume of that name made by anything else is
- * never mounted: it could hold anything.
- */
 /** The volume's labels; undefined when it does not exist, 'failed' when docker or its output failed. */
 async function volumeLabels(volume: string): Promise<Record<string, string> | undefined | 'failed'> {
   const inspect = await docker(['volume', 'inspect', '--format', '{{json .Labels}}', volume], { timeoutMs: QUICK_TIMEOUT_MS });
@@ -201,6 +197,10 @@ async function volumeLabels(volume: string): Promise<Record<string, string> | un
   }
 }
 
+/**
+ * A dependency cache volume (M3-B design 5.6) with the sbuild labels. A volume of that name made by anything else is
+ * never mounted: it could hold anything.
+ */
 export async function ensureDevCacheVolume(projectId: string, name: DevCacheName): Promise<'ok' | 'foreign' | 'failed'> {
   const volume = devCacheVolume(projectId, name);
   const labels = await volumeLabels(volume);
@@ -233,10 +233,10 @@ export async function containerGone(name: string, timeoutMs: number): Promise<bo
   return r.stdout.trim() === '';
 }
 
-/** Removes every container (running or not) left behind by this clone. */
 /**
- * How many there were, and whether none is left afterwards (false also when docker failed): the host clone check
- * trusts a fresh baseline only when no container of this clone was there to write into it (M3-B design 5.12).
+ * Removes every container (running or not) left behind by this clone. The result is how many there were, and whether
+ * none is left afterwards (false also when docker failed): the host clone check trusts a fresh baseline only when no
+ * container of this clone was there to write into it (M3-B design 5.12).
  */
 export async function removeCloneContainers(cloneId: string): Promise<{ removed: number; gone: boolean }> {
   const list = () => docker(['ps', '-aq', '--filter', `label=io.sbuild.clone=${cloneId}`], { timeoutMs: QUICK_TIMEOUT_MS });

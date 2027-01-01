@@ -13,9 +13,14 @@ export PATH
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT GCONV_PATH
 timeout="${SBUILD_ALIVE_TIMEOUT_SEC:-290}"
 alive=/run/sbuild/alive
+# Written at each liveness check: an alive file newer than this one was touched since.
+mark=/run/sbuild/checked
 start=$(date +%s)
-# 24 so the first round checks liveness, as the 5 s loop did before.
-round=24
+# When the alive file was last touched, by the clock of /proc/uptime. The container's start until there is one.
+read -r up idle < /proc/uptime || up=0
+seen=${up%%.*}
+# When liveness was last checked, in whole seconds of the clock below. So low that the first round checks.
+checked=-5
 removed=0
 channel='not seen'
 
@@ -38,7 +43,22 @@ end_agent_hosts() {
   done
 }
 
-while :; do
+# note <path>: a credential folder that is there, a link of that name included, is a channel.
+note() {
+  if [ -e "$1" ] || [ -L "$1" ]; then channel=seen; fi
+}
+
+# Fixed texts, read by the editor. Repeated, so a line lost from the log is said again.
+say() {
+  echo "sbuild-watch: agent host channel $channel" >&2
+}
+
+stop() {
+  echo "sbuild-watch: no liveness for ${timeout}s, stopping" >&2
+  exit 0
+}
+
+round() {
   end_agent_hosts
   removed=0
   # GnuPG's sockets first and never recursively: if container code made /root/.gnupg a link, a folder in its target
@@ -46,23 +66,54 @@ while :; do
   for p in /root/.gnupg/S.*; do drop -f "$p"; done
   # Then the credential folders, so a large folder of another name cannot delay them.
   for p in /tmp/vscode-ah-fwd-*; do
-    if [ -e "$p" ] || [ -L "$p" ]; then channel=seen; fi
+    note "$p"
     drop -rf "$p"
   done
   for p in /tmp/vscode-ah-*; do drop -rf "$p"; done
   if [ "$removed" -gt 0 ]; then echo "sbuild-watch: removed $removed forwarding path(s)" >&2; fi
-  # Status line and liveness every 25th round (5 s).
-  round=$((round + 1))
-  if [ "$round" -ge 25 ]; then
-    round=0
-    # Fixed texts, read by the editor. Repeated, so a line lost from the log is said again.
-    echo "sbuild-watch: agent host channel $channel" >&2
-    now=$(date +%s)
-    if [ -f "$alive" ]; then last=$(stat -c %Y "$alive"); else last=$start; fi
-    if [ $((now - last)) -ge "$timeout" ]; then
-      echo "sbuild-watch: no liveness for ${timeout}s, stopping" >&2
-      exit 0
-    fi
+  # Status line and liveness every 5 s. By the clock, not by counting rounds: a round is 0.2 s and its work, which grows
+  # when the PC is busy. The shell reads the seconds since boot itself, so no process is added to a round. If it cannot
+  # read them, the checks come every round rather than late.
+  read -r up idle < /proc/uptime || up=$((checked + 5))
+  up=${up%%.*}
+  if [ $((up - checked)) -ge 5 ]; then
+    checked=$up
+    say
+    now=$(date +%s) || return 1
+    if [ -f "$alive" ]; then last=$(stat -c %Y "$alive") || return 1; else last=$start; fi
+    if [ $((now - last)) -ge "$timeout" ]; then stop; fi
+    seen=$((up - (now - last)))
+    # A touch between `stat` and this line is missed. The next one, 30 s later at most, is not.
+    true > "$mark"
   fi
   sleep 0.2
+}
+
+# Liveness and the status line with the shell's own commands only, once a second, for as long as a round cannot be
+# finished. At the container's limit on tasks (--pids-limit) no program can be started, `date`, `stat` and `sleep`
+# included. That must not end a session that is alive, nor keep a container whose editor is gone.
+alone() {
+  read -r up idle < /proc/uptime || return 0
+  up=${up%%.*}
+  for p in /tmp/vscode-ah-fwd-*; do note "$p"; done
+  if [ $((up - checked)) -ge 5 ]; then
+    checked=$up
+    say
+  fi
+  if [ "$alive" -nt "$mark" ]; then
+    seen=$up
+    true > "$mark" || true
+  fi
+  if [ $((up - seen)) -ge "$timeout" ]; then stop; fi
+  # The pause: until the clock shows the next second.
+  now=$up
+  while [ "$up" = "$now" ]; do
+    read -r up idle < /proc/uptime || return 0
+    up=${up%%.*}
+  done
+}
+
+# When it cannot start a program, dash ends the script with an error. `command eval` keeps that error to the round.
+while :; do
+  command eval round || alone
 done

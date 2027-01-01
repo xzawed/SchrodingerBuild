@@ -278,7 +278,7 @@ flowchart LR
 | Docker | Windows: Docker Desktop with the WSL2 backend. Linux: Docker Engine (rootful), measured for the `sbuild` CLI but not for editing. macOS and arm64: not measured | Dev containers, builds, server tests |
 | Editor | Cursor (measured on 3.27–3.31) or VS Code 1.144 or later; the extensions install on VS Code 1.128 or later and refuse to start editing below 1.144 | Editing |
 | Container extension | Cursor: `anysphere.remote-containers`; VS Code: `ms-vscode-remote.remote-containers` | Editing |
-| Go | 1.24 or later | Only to build the CLI's guard binary |
+| Go | 1.27 or later | Only to build the CLI's guard binary |
 
 ### Install the editor extension and the CLI
 
@@ -372,7 +372,7 @@ flowchart LR
 
 Keep two administrators. One can restore the other through the admin API; with only one, getting back in after a lost password or OTP device takes a command in the server's shell ([account-recovery.md](docs/operations/account-recovery.md)).
 
-Operator procedures (account recovery, offboarding, running sealed files on a server, offline mirror) are in [docs/operations/](docs/operations/).
+Operator procedures (account recovery, offboarding, running sealed files on a server, refreshing the server's images, offline mirror) are in [docs/operations/](docs/operations/).
 
 ## Repository layout
 
