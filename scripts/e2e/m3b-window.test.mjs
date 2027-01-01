@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { followWindows, sameLaunch, windowChanges, windowHelper } from './m3b-window.mjs';
+import { followWindows, markReached, mayMinimize, sameLaunch, setMinimized, windowChanges, windowHelper } from './m3b-window.mjs';
 
 const START = { count: 0, windows: new Map() };
 /** Runs `looks` (each a list of [handle, minimized]) through windowChanges, one every 2 s. */
@@ -190,6 +190,93 @@ test('a watch that broke says so: a run without records of a minimized window th
   assert.deepEqual((await follow([seen(['7', false]), new Error('closed')], { over: (n) => (n >= 2 ? 'now' : undefined) })).records, [{ event: 'watching', keepBehind: false }, { event: 'seen', window: 1 }]);
 });
 
+/** An editor's windows on a stand-in for the helper: a request changes the window `lag` looks later, or never. */
+function editorWindows(handles, { lag = 0, ok = () => true } = {}) {
+  const windows = new Map(handles.map((h) => [h, { minimized: false, looks: 0 }]));
+  const asked = [];
+  const ask = async (line) => {
+    asked.push(line);
+    if (line === 'look') {
+      for (const w of windows.values()) if (w.next !== undefined && ++w.looks > lag) w.minimized = w.next;
+      return { processes: windows.size > 0 ? 1 : 0, windows: [...windows].map(([h, w]) => ({ h, minimized: w.minimized })) };
+    }
+    const [verb, h] = line.split(' ');
+    if (ok(h)) Object.assign(windows.get(h), { next: verb === 'minimize', looks: 0 });
+    return { ok: ok(h) };
+  };
+  return { ask, asked };
+}
+const noWait = async () => undefined;
+
+test('minimize sends the handle and parses the answer', async () => {
+  const { ask, asked } = editorWindows(['7', '9']);
+  assert.equal(await setMinimized({ ask, minimized: true, sleep: noWait }), 2);
+  assert.deepEqual(asked, ['look', 'minimize 7', 'minimize 9', 'look']);
+  asked.length = 0;
+  assert.equal(await setMinimized({ ask, minimized: false, sleep: noWait }), 2);
+  assert.deepEqual(asked, ['look', 'restore 7', 'restore 9', 'look']);
+});
+
+test('the command ends only when the windows are minimized: the request is only posted to them', async () => {
+  const { ask, asked } = editorWindows(['7'], { lag: 2 });
+  let waited = 0;
+  await setMinimized({ ask, minimized: true, sleep: async (ms) => { waited += ms; } });
+  assert.deepEqual(asked, ['look', 'minimize 7', 'look', 'look', 'look']);
+  assert.ok(waited > 0);
+  // One that never does is an error: what follows would measure an open window.
+  await assert.rejects(setMinimized({ ask: editorWindows(['7'], { lag: Infinity }).ask, minimized: true, sleep: noWait }), /still not minimized/);
+});
+
+test('an unknown handle is an error', async () => {
+  const { ask } = editorWindows(['7', '9'], { ok: (h) => h !== '9' });
+  await assert.rejects(setMinimized({ ask, minimized: true, sleep: noWait }), /refused/);
+});
+
+test('an editor without a window is an error', async () => {
+  await assert.rejects(setMinimized({ ask: editorWindows([]).ask, minimized: true, sleep: noWait }), /no window/);
+});
+
+const watching = (keepBehind) => ({ type: 'editorWindow', event: 'watching', keepBehind });
+
+test('minimize refuses a profile launched with --keep-behind', () => {
+  assert.equal(mayMinimize([watching(false)]), true);
+  assert.equal(mayMinimize([watching(true)]), false);
+  // A watch started by hand after the launch's own ended counts as well.
+  assert.equal(mayMinimize([watching(false), watching(true)]), false);
+});
+
+const mark = (label, more = {}) => ({ type: 'step', step: 'mark', label, ok: true, ...more });
+
+/** Runs markReached on logs that grow by one list at every look. */
+async function reached(logs, limitMs) {
+  let at = 0;
+  let next = 0;
+  const entries = () => logs.slice(0, Math.min(++next, logs.length)).flat();
+  const answer = await markReached({ entries, label: 'm-ready', limitMs, sleep: async (ms) => { at += ms; }, now: () => at });
+  return { answer, at };
+}
+
+test('--after-mark waits for the label and fails at its limit', async () => {
+  const late = await reached([[], [mark('other')], [mark('m-ready')]], 60_000);
+  assert.equal(late.answer, true);
+  assert.ok(late.at > 0);
+  const never = await reached([[], [mark('other')]], 60_000);
+  assert.equal(never.answer, false);
+  assert.ok(never.at >= 60_000);
+  // A step that carries the label but is no mark, or that failed, is not the moment the queue speaks of.
+  assert.equal((await reached([[{ ...mark('m-ready'), step: 'wait' }, mark('m-ready', { ok: false })]], 60_000)).answer, false);
+});
+
+test('a queue that ends without the mark is not waited for to the limit', async () => {
+  for (const end of ['queueDone', 'queueInvalid']) {
+    const { answer, at } = await reached([[], [{ type: end }]], 600_000);
+    assert.equal(answer, false);
+    assert.ok(at < 60_000, end);
+  }
+  // The mark can be the queue's last step.
+  assert.equal((await reached([[mark('m-ready'), { type: 'queueDone' }]], 600_000)).answer, true);
+});
+
 const skip = process.platform !== 'win32' && 'a Windows helper';
 const NO_PROFILE = join(tmpdir(), 'sbuild-window-no-such-profile-ud');
 
@@ -198,7 +285,7 @@ test('the helper answers a look, and refuses a window its look did not give', { 
   try {
     assert.deepEqual(await helper.ask('look'), NONE);
     // Whatever window that handle is, the look did not give it.
-    for (const line of ['behind 65552', 'restore 65552', 'behind', 'behind x', 'close 65552', '']) assert.deepEqual(await helper.ask(line), { ok: false }, line);
+    for (const line of ['behind 65552', 'restore 65552', 'minimize 65552', 'behind', 'behind x', 'close 65552', '']) assert.deepEqual(await helper.ask(line), { ok: false }, line);
     assert.deepEqual(await helper.ask('look'), NONE);
   } finally {
     helper.close();

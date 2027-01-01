@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { WINDOW_RECORD } from './m3b-log.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./m3b/window-watch.ps1', import.meta.url));
 const LOOK_MS = 2_000;
@@ -13,6 +14,10 @@ const GONE_MS = 30_000;
 /** A look takes well under a second. A helper that does not answer for this long is taken for broken. */
 const ANSWER_MS = 60_000;
 const CLOSE_MS = 10_000;
+/** How long a window gets to become minimized, or to come back: the request is only posted to it. */
+const SETTLE_MS = 10_000;
+const SETTLE_LOOK_MS = 250;
+const MARK_LOOK_MS = 1_000;
 
 /**
  * What one look changes. Windows are numbered in the order they were first seen: handles stay out of the log.
@@ -90,6 +95,53 @@ export async function followWindows({ ask, record: write, over, keepBehind = fal
   } catch {
     // The driver closes the helper when it stops the watch, also in the middle of a request: then nothing is recorded.
     record({ event: 'watchFailed' });
+  }
+}
+
+/**
+ * Minimizes the windows of the profile's editor, or brings them back behind the others, and waits until they are.
+ * Returns how many there are. Throws when there is none, when Windows refused one, or when one did not follow.
+ *
+ * @param {object} p
+ * @param {(line: string) => Promise<any>} p.ask one request to the helper and its answer
+ * @param {boolean} p.minimized
+ * @param {(ms: number) => Promise<unknown>} p.sleep
+ */
+export async function setMinimized({ ask, minimized, sleep }) {
+  const { windows } = await ask('look');
+  if (windows.length === 0) throw new Error('the editor has no window');
+  for (const { h } of windows) {
+    if (!(await ask(`${minimized ? 'minimize' : 'restore'} ${h}`)).ok) throw new Error('Windows refused the request');
+  }
+  for (let waited = 0; waited <= SETTLE_MS; waited += SETTLE_LOOK_MS) {
+    const now = (await ask('look')).windows;
+    if (now.length > 0 && now.every((w) => w.minimized === minimized)) return now.length;
+    await sleep(SETTLE_LOOK_MS);
+  }
+  throw new Error(`a window is still ${minimized ? 'not ' : ''}minimized`);
+}
+
+/** Whether the run's window may be minimized: a watch with `keepBehind` would bring it back within two seconds. */
+export function mayMinimize(entries) {
+  return !entries.some((e) => e.type === WINDOW_RECORD && e.event === 'watching' && e.keepBehind === true);
+}
+
+/**
+ * Waits until the queue passed its `mark` step with this label. False when it did not within `limitMs`, or when the
+ * queue ended without it.
+ *
+ * @param {object} p
+ * @param {() => Array<Record<string, unknown>>} p.entries the run's log as it is now
+ * @param {string} p.label
+ * @param {number} p.limitMs
+ * @param {(ms: number) => Promise<unknown>} p.sleep
+ * @param {() => number} [p.now]
+ */
+export async function markReached({ entries, label, limitMs, sleep, now = Date.now }) {
+  for (const startedAt = now(); ; await sleep(MARK_LOOK_MS)) {
+    const log = entries();
+    if (log.some((e) => e.type === 'step' && e.step === 'mark' && e.ok === true && e.label === label)) return true;
+    if (log.some((e) => e.type === 'queueDone' || e.type === 'queueInvalid') || now() - startedAt >= limitMs) return false;
   }
 }
 

@@ -7,6 +7,7 @@
 //   node scripts/e2e/m3b.mjs clone --name <name>                 an empty git repository for a new protected clone
 //   node scripts/e2e/m3b.mjs launch --profile <name> --queue <template> --clone <path> [--a11y] [--keep-behind] [--no-wait] [--timeout-min <n>] [--since-min <n>] [--ext-volume sbuild-e2e-ext-<n>]
 //   node scripts/e2e/m3b.mjs watch-window --profile <name> [--keep-behind] [--max-min <n>]    what launch --no-wait starts by itself
+//   node scripts/e2e/m3b.mjs minimize-window --profile <name> [--after-mark <label> [--max-min <n>]]    also restore-window; not with --keep-behind
 //   node scripts/e2e/m3b.mjs watch-container (--clone-id <id> | --clone <path>) --out <file> [--max-min <n>]
 //   node scripts/e2e/m3b.mjs agent-host-watch (--clone-id <id> | --clone <path>) --out <file> [--min-sec <n>] [--max-min <n>] [--no-agent-host]
 //   node scripts/e2e/m3b.mjs kill-editor --profile <name>
@@ -36,7 +37,7 @@ import { WINDOW_RECORD, agentHostVerdict, endWatchShortfalls, harnessEntries, un
 import { processRoots } from './m3b-procs.mjs';
 import { profileSettings } from './m3b-profile.mjs';
 import { pinnedVersion, render } from './m3b-render.mjs';
-import { followWindows, sameLaunch, windowHelper } from './m3b-window.mjs';
+import { followWindows, markReached, mayMinimize, sameLaunch, setMinimized, windowHelper } from './m3b-window.mjs';
 
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
 if (MAJOR < 22 || (MAJOR === 22 && MINOR < 5)) {
@@ -404,6 +405,32 @@ async function watchWindow(o) {
     return readLog(log).some((e) => e.type === 'queueDone' || e.type === 'queueInvalid') ? 'last' : undefined;
   };
   await watchWindows(p, { keepBehind: o['keep-behind'] === true, over }).done;
+}
+
+/**
+ * Minimizes the windows of the profile's editor for a measurement, or brings them back. With `--after-mark` it waits for
+ * that `mark` step of the running queue first (`--max-min`, default 30).
+ */
+async function setWindow(o, minimized) {
+  const p = profile(o.profile);
+  readMeta(p);
+  const entries = () => readLog(runFiles(p).log);
+  const refuse = () => minimized && !mayMinimize(entries()) && fail(`${p.name} was launched with --keep-behind, which brings a minimized window back`);
+  refuse();
+  const label = o['after-mark'];
+  if (label !== undefined && !(await markReached({ entries, label, limitMs: Number(o['max-min'] ?? 30) * 60_000, sleep }))) fail(`the queue did not reach the mark ${label}`);
+  // A watch started during the wait counts too.
+  refuse();
+  const helper = windowHelper(p.ud);
+  try {
+    const count = await setMinimized({ ask: helper.ask, minimized, sleep });
+    say(`${minimized ? 'minimized' : 'restored'} ${count} window(s) of ${p.name}`);
+  } catch (err) {
+    console.error(`m3b: ${err instanceof Error ? err.message : 'the window helper failed'}`);
+    process.exitCode = 1;
+  } finally {
+    helper.close();
+  }
 }
 
 async function launch(o) {
@@ -842,6 +869,8 @@ const COMMANDS = {
   clone,
   launch,
   'watch-window': watchWindow,
+  'minimize-window': (o) => setWindow(o, true),
+  'restore-window': (o) => setWindow(o, false),
   'watch-container': watchContainer,
   'agent-host-watch': agentHostWatch,
   'kill-editor': killEditor,
@@ -870,6 +899,7 @@ const { values } = parseArgs({
     from: { type: 'string' },
     out: { type: 'string' },
     'max-min': { type: 'string' },
+    'after-mark': { type: 'string' },
     'min-sec': { type: 'string' },
     'no-agent-host': { type: 'boolean' },
     'timeout-min': { type: 'string' },
