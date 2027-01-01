@@ -655,6 +655,48 @@ test('a folder that was a file for a moment is looked at again', async () => {
   writer.release();
 });
 
+test('a write that goes out while its put back file is looked at is not missed', async () => {
+  // The engine has read the newer text and waits before it sends it; the count looks at the file twice meanwhile.
+  let file = '';
+  let armed = false;
+  let goOn!: () => void;
+  const gate = new Promise<void>((resolve) => (goOn = resolve));
+  let waiting!: () => void;
+  const engineWaits = new Promise<void>((resolve) => (waiting = resolve));
+  let looks = 0;
+  const open = (async (path: string, ...rest: never[]) => {
+    if (armed && /[\\/]repo[\\/]/.test(path)) {
+      waiting();
+      await gate;
+    }
+    return nodeFs.open(path, ...rest);
+  }) as SyncFs['open'];
+  const lstat = (async (path: string) => {
+    if (armed && path === file && ++looks === 2) await fsp.writeFile(file, 'v1\n');
+    return nodeFs.lstat(path);
+  }) as SyncFs['lstat'];
+  const readFile = (async (path: string) => {
+    const data = await nodeFs.readFile(path);
+    if (armed && path === file && looks === 2) {
+      goOn();
+      await writer.held;
+    }
+    return data;
+  }) as SyncFs['readFile'];
+  const { pair, writer, engine } = await synced({ 'a.txt': 'v1\n' }, { fs: { ...nodeFs, open, lstat, readFile } });
+  file = join(pair.ws, 'a.txt');
+  await putPlain(pair.ws, 'a.txt', 'v2\n');
+  writer.hold();
+  armed = true;
+  engine.enqueueWorkspace('a.txt');
+  await engineWaits;
+  looks = 0;
+
+  expect(names(await engine.unwritten(LONG))).toEqual({ files: ['a.txt'], deleted: [], complete: true });
+  expect(looks).toBeGreaterThanOrEqual(2);
+  writer.release();
+});
+
 test('a folder that goes at the very end is seen', async () => {
   const { fs, arm } = beforeLook((path) => path.endsWith('x.txt'));
   const { pair, engine } = await synced({ 'd/a.txt': 'a\n', 'd/sub/b.txt': 'b\n' }, { fs });

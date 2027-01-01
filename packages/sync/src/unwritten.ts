@@ -67,6 +67,8 @@ export interface CountedEngine {
 }
 
 type Found = { kind: 'file'; mtimeMs: number } | { kind: 'deleted' };
+/** `absent`: no file, and none recorded. `same`: as recorded. What is under way to the host may still make either differ. */
+type Seen = Found | { kind: 'absent' } | { kind: 'same'; plainHash: string; mtimeMs: number } | { kind: 'left-out' };
 
 const GITIGNORE = '.gitignore';
 /** Files looked at together (session-end spike S3). */
@@ -216,8 +218,7 @@ export class UnwrittenScan {
       return true;
     }
     if (this.paths.length > 0) {
-      const sent = this.engine.sent();
-      await Promise.all(this.paths.splice(-LOOKS_AT_ONCE).map((rel) => this.look(rel, sent.get(rel))));
+      await Promise.all(this.paths.splice(-LOOKS_AT_ONCE).map((rel) => this.look(rel)));
       return true;
     }
     const folder = this.folders.pop();
@@ -307,19 +308,29 @@ export class UnwrittenScan {
     }
   }
 
-  private async look(rel: string, sent: Array<string | null> | undefined): Promise<void> {
+  private async look(rel: string): Promise<void> {
     if (rel !== '') {
       this.visited.add(rel);
       for (let dir = parentRel(rel); dir !== '' && !this.above.has(dir); dir = parentRel(dir)) this.above.add(dir);
     }
-    const item = await this.judge(rel, sent);
+    const seen = await this.judge(rel);
+    let item: Found | undefined;
+    if (seen.kind === 'file' || seen.kind === 'deleted') {
+      item = seen;
+    } else if (seen.kind !== 'left-out') {
+      // Asked for only now, in one turn with what follows from it: a write may have gone out during the look, and
+      // `sending` does not name what is found already.
+      const sent = this.engine.sent().get(rel) ?? [];
+      if (seen.kind === 'absent') item = sent.some((hash) => hash !== null) ? { kind: 'deleted' } : undefined;
+      else item = sent.some((hash) => hash !== seen.plainHash) ? { kind: 'file', mtimeMs: seen.mtimeMs } : undefined;
+    }
     if (item === undefined) this.found.delete(rel);
     else this.found.set(rel, item);
   }
 
-  private async judge(rel: string, sent: Array<string | null> = []): Promise<Found | undefined> {
+  private async judge(rel: string): Promise<Seen> {
     const record = this.engine.record(rel);
-    const gone = (): Found | undefined => (record !== undefined || sent.some((hash) => hash !== null) ? { kind: 'deleted' } : undefined);
+    const gone = (): Seen => (record === undefined ? { kind: 'absent' } : { kind: 'deleted' });
     const at = Date.now();
     let st: Stats;
     try {
@@ -332,11 +343,11 @@ export class UnwrittenScan {
       if (!this.walked.has(rel) && !(await this.leftOut(rel, true))) this.folders.push(rel);
       // Not readable when its turn came, and looked at again.
       const unread = this.found.get(rel);
-      return gone() ?? (this.walked.has(rel) && unread?.kind === 'file' ? unread : undefined);
+      return record === undefined && this.walked.has(rel) && unread?.kind === 'file' ? unread : gone();
     }
     if (!st.isFile()) return gone();
     const file = { kind: 'file', mtimeMs: st.mtimeMs } as const;
-    if (record === undefined) return (await this.leftOut(rel, false)) ? undefined : file;
+    if (record === undefined) return (await this.leftOut(rel, false)) ? { kind: 'left-out' } : file;
     const known = this.engine.looks.get(rel);
     let plainHash: string;
     if (known !== undefined && sameLook(known, st)) {
@@ -351,7 +362,7 @@ export class UnwrittenScan {
       // Only for a tracked file: with its record the look goes too.
       if (look !== undefined && this.engine.record(rel) !== undefined) this.engine.looks.set(rel, look);
     }
-    return plainHash === record.plainHash && sent.every((hash) => hash === plainHash) ? undefined : file;
+    return plainHash === record.plainHash ? { kind: 'same', plainHash, mtimeMs: st.mtimeMs } : file;
   }
 
   /** `lstat` follows the folders above an entry, so a linked one would show files from elsewhere. */
