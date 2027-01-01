@@ -3,6 +3,7 @@ import { MAX_NAME_BYTES } from '@sbuild/crypto';
 export type CopyKind = 'conflict' | 'draft';
 
 const DRAFT_COPY = /^(.+)\.sbuild-draft-\d{8}T\d{6}Z(?:-\d+)?$/;
+const CONFLICT_COPY = /^(.+)\.sbuild-conflict-\d{8}T\d{6}Z(?:-\d+)?$/;
 
 /** 20261103T010203Z (seconds, UTC). */
 export function copyStamp(date: Date): string {
@@ -57,4 +58,22 @@ export function draftCopyOriginal(plainRel: string): string | undefined {
   const slash = plainRel.lastIndexOf('/');
   const match = DRAFT_COPY.exec(plainRel.slice(slash + 1));
   return match === null ? undefined : plainRel.slice(0, slash + 1) + match[1];
+}
+
+/**
+ * Where an entry was before a folder above it was moved away as a conflict copy: its path with every
+ * `.sbuild-conflict-<stamp>[-n]` taken off the folder names. Undefined when no folder above it has such a name; the
+ * entry's own name does not count.
+ */
+export function conflictFolderOriginal(plainRel: string): string | undefined {
+  if (!plainRel.includes('.sbuild-conflict-')) return undefined;
+  const segments = plainRel.split('/');
+  let found = false;
+  for (let i = 0; i < segments.length - 1; i++) {
+    for (let match = CONFLICT_COPY.exec(segments[i]); match !== null; match = CONFLICT_COPY.exec(segments[i])) {
+      segments[i] = match[1];
+      found = true;
+    }
+  }
+  return found ? segments.join('/') : undefined;
 }

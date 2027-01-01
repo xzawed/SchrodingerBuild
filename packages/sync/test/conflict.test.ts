@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { MAX_NAME_BYTES, encryptFile, encryptPath } from '@sbuild/crypto';
 import {
@@ -9,6 +9,7 @@ import {
   type Pair,
   cleanupAll,
   decryptAt,
+  hookedFs,
   listTree,
   makeKeys,
   putCipher,
@@ -17,6 +18,8 @@ import {
   startEngine,
   tmpPair,
 } from './helpers.js';
+import type { SyncEngineOptions } from '../src/engine.js';
+import { TEMP_PREFIX } from '../src/fs-util.js';
 import type { KeyRing } from '../src/keyring.js';
 
 afterEach(cleanupAll);
@@ -25,11 +28,11 @@ const now = () => new Date('2026-11-01T06:25:00.123Z');
 const STAMP = '20261101T062500Z';
 const copyOf = (plainRel: string) => `${plainRel}.sbuild-conflict-${STAMP}`;
 
-async function syncedFile(plainRel: string, content: string) {
+async function syncedFile(plainRel: string, content: string, overrides: Partial<SyncEngineOptions> = {}) {
   const pair = await tmpPair();
   const keys = makeKeys();
   const repoRel = await putCipher(pair.repo, keys, plainRel, content);
-  const { engine, issues } = startEngine(pair, keys, { now });
+  const { engine, issues } = startEngine(pair, keys, { now, ...overrides });
   await engine.initialLoad();
   return { pair, keys, repoRel, engine, issues };
 }
@@ -160,6 +163,168 @@ test('after markUnavailable the workspace edit is written with the active versio
   expect(await decryptAt(pair.repo, keys, 'x.txt')).toEqual({ text: 'mine\n', version: 1 });
   expect(await listTree(pair.ws)).toEqual(['x.txt']);
   expect(issues).toEqual([{ code: 'KEY_VERSION_UNAVAILABLE', repoRel }]);
+});
+
+// ---- a save while the engine is about to replace or delete the file -------------------------
+
+/** The engine's temp file in the workspace root: written, not renamed yet. */
+const tempIn = (dir: string) => (p: string) => dirname(p) === dir && basename(p).startsWith(TEMP_PREFIX);
+
+async function expectNoTemps(pair: Pair) {
+  for (const dir of [pair.ws, pair.repo]) expect((await listTree(dir)).filter((p) => basename(p).startsWith(TEMP_PREFIX))).toEqual([]);
+}
+
+test('a save that lands while the pulled content is being written is kept as a conflict copy', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, repoRel, engine, issues } = await syncedFile('x.txt', 'base\n', { fs: hooks.fs });
+  await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+  hooks.after('writeFile', tempIn(pair.ws), () => fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n'));
+
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(hooks.fired()).toBe(true);
+  await expectBothKept(pair, keys, 'x.txt');
+  expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x.txt' }]);
+  await expectNoTemps(pair);
+});
+
+test('a save of the very content that is being pulled makes no conflict copy', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, repoRel, engine, issues } = await syncedFile('x.txt', 'base\n', { fs: hooks.fs });
+  await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+  hooks.after('writeFile', tempIn(pair.ws), () => fsp.writeFile(join(pair.ws, 'x.txt'), 'theirs\n'));
+  const { workspaceWrites } = engine.stats();
+
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(hooks.fired()).toBe(true);
+  expect(await listTree(pair.ws)).toEqual(['x.txt']);
+  expect(issues).toEqual([]);
+  // The user's own save stays in place: it is not written over, not even with the same bytes.
+  expect(engine.stats()).toMatchObject({ conflicts: 0, repoWrites: 0, workspaceWrites });
+  await expectNoTemps(pair);
+});
+
+test('a file made while a new repo file is being written to its path is kept as a conflict copy', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, engine, issues } = await syncedFile('other.txt', 'base\n', { fs: hooks.fs });
+  const repoRel = await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+  hooks.after('writeFile', tempIn(pair.ws), () => fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n'));
+
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(hooks.fired()).toBe(true);
+  await expectBothKept(pair, keys, 'x.txt');
+  expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x.txt' }]);
+  await expectNoTemps(pair);
+});
+
+test('the conflict copy holds the last save, also one that lands after the copy was written', async () => {
+  for (const enqueue of ['repo', 'workspace'] as const) {
+    const hooks = hookedFs();
+    const { pair, keys, repoRel, engine, issues } = await syncedFile('x.txt', 'base\n', { fs: hooks.fs });
+    await fsp.writeFile(join(pair.ws, 'x.txt'), 'mine, first\n');
+    await putCipher(pair.repo, keys, 'x.txt', 'theirs\n');
+    hooks.after('rename', (p) => p === join(pair.ws, copyOf('x.txt')), () => fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n'));
+
+    if (enqueue === 'repo') engine.enqueueRepo(repoRel);
+    else engine.enqueueWorkspace('x.txt');
+    await engine.idle();
+
+    expect(hooks.fired()).toBe(true);
+    await expectBothKept(pair, keys, 'x.txt');
+    expect(await listTree(pair.ws)).toEqual(['x.txt', copyOf('x.txt')]);
+    expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x.txt' }]);
+    await expectNoTemps(pair);
+  }
+});
+
+test('a file made where a folder was just moved away as a conflict copy is kept too', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, engine, issues } = await syncedFile('other.txt', 'base\n', { fs: hooks.fs });
+  await putPlain(pair.ws, 'x/a.txt', 'in the folder\n');
+  const repoRel = await putCipher(pair.repo, keys, 'x', 'theirs\n');
+  hooks.after('writeFile', tempIn(pair.ws), () => fsp.writeFile(join(pair.ws, 'x'), 'mine\n'));
+
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(hooks.fired()).toBe(true);
+  expect(await readText(join(pair.ws, 'x'))).toBe('theirs\n');
+  expect(await readText(join(pair.ws, copyOf('x'), 'a.txt'))).toBe('in the folder\n');
+  expect(await readText(join(pair.ws, `${copyOf('x')}-2`))).toBe('mine\n');
+  expect((await decryptAt(pair.repo, keys, `${copyOf('x')}-2`)).text).toBe('mine\n');
+  expect(issues).toEqual([
+    { code: 'CONFLICT', plainRel: 'x' },
+    { code: 'CONFLICT', plainRel: 'x' },
+  ]);
+  await expectNoTemps(pair);
+});
+
+test('a save right before a deletion pulled from the repo is written back instead of deleted', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, repoRel, engine, issues } = await syncedFile('x.txt', 'base\n', { fs: hooks.fs });
+  await fsp.rm(join(pair.repo, repoRel));
+  // Saved once the engine has read the unchanged content it is about to delete.
+  hooks.after('readFile', (p) => p === join(pair.ws, 'x.txt'), () => fsp.writeFile(join(pair.ws, 'x.txt'), 'mine, longer\n'));
+
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(hooks.fired()).toBe(true);
+  expect(await readText(join(pair.ws, 'x.txt'))).toBe('mine, longer\n');
+  expect((await decryptAt(pair.repo, keys, 'x.txt')).text).toBe('mine, longer\n');
+  expect(engine.stats().workspaceDeletes).toBe(0);
+  expect(issues).toEqual([]);
+});
+
+test('a save right before a pulled folder takes the place of its file is kept as a conflict copy', async () => {
+  const hooks = hookedFs();
+  const { pair, keys, repoRel, engine, issues } = await syncedFile('x', 'old file\n', { fs: hooks.fs });
+  await fsp.rm(join(pair.repo, repoRel));
+  await putCipher(pair.repo, keys, 'x/a.txt', 'theirs\n');
+  hooks.after('readFile', (p) => p === join(pair.ws, 'x'), () => fsp.writeFile(join(pair.ws, 'x'), 'mine\n'));
+
+  engine.enqueueRepo(repoRel);
+  await engine.idle();
+
+  expect(hooks.fired()).toBe(true);
+  expect(await readText(join(pair.ws, 'x', 'a.txt'))).toBe('theirs\n');
+  expect(await readText(join(pair.ws, copyOf('x')))).toBe('mine\n');
+  expect(engine.stats().workspaceDeletes).toBe(0);
+  expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x' }]);
+});
+
+test('a key that arrives after markUnavailable is used: the new content comes, and a save over it becomes a conflict', async () => {
+  const ctx = async () => {
+    const synced = await syncedFile('x.txt', 'base\n');
+    const key2 = randomBytes(32);
+    await putCipher(synced.pair.repo, synced.keys, 'x.txt', 'theirs\n', { version: 2, key: key2 });
+    synced.engine.enqueueRepo(synced.repoRel);
+    await synced.engine.idle();
+    await synced.engine.markUnavailable(2);
+    expect(synced.issues).toEqual([{ code: 'KEY_VERSION_UNAVAILABLE', repoRel: synced.repoRel }]);
+    synced.issues.length = 0;
+    await synced.engine.addKey(2, Buffer.from(key2));
+    return synced;
+  };
+  {
+    const { pair, engine, issues } = await ctx();
+    await engine.fullRescan();
+    expect(await readText(join(pair.ws, 'x.txt'))).toBe('theirs\n');
+    expect(issues).toEqual([]);
+  }
+  {
+    const { pair, keys, engine, issues } = await ctx();
+    await fsp.writeFile(join(pair.ws, 'x.txt'), 'mine\n');
+    engine.enqueueWorkspace('x.txt');
+    await engine.idle();
+    await expectBothKept(pair, keys, 'x.txt');
+    expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x.txt' }]);
+  }
 });
 
 test('a conflict copy under an ignored folder is still synced', async () => {

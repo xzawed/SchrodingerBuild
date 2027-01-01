@@ -10,6 +10,7 @@ import {
   isBuiltinDevImage,
   type ChangesResult,
   type CompareResult,
+  type HistoryFailure,
   type LogResult,
   type CommitResult,
   type MarkResolvedResult,
@@ -65,7 +66,7 @@ import { END_REPO_APPLY_WAIT_MS, UntitledSeen, untitledAction } from './end-rule
 import { endSession, untitledTabs } from './end-session.js';
 import type { UiContext } from './extension.js';
 import { GitLoop, resolvedNotice, type ResolvedCounts, type WriteNotice } from './git-loop.js';
-import { HistoryLoop } from './history-loop.js';
+import { HistoryLoop, notReadyLine } from './history-loop.js';
 import { MAX_INSTALL_ATTEMPTS, storedInstallAttempts } from './install-attempts.js';
 import { watchGitDirs } from './git-watcher.js';
 import {
@@ -361,25 +362,33 @@ export class ContainerWindow {
     return this.gitLoop.commit(raw);
   }
 
-  /** M9 history commands from the container: `no-session` until the git loop runs and once the session ends. */
+  /** The history commands' loop, or the answer without one: `not-ready` until the git loop runs, `no-session` once the session ends. */
+  private historyOr(name: string): HistoryLoop | HistoryFailure {
+    if (this.ending !== undefined) return { ok: false, reason: 'no-session' };
+    if (this.historyLoop !== undefined) return this.historyLoop;
+    this.ctx.log(notReadyLine(name));
+    return { ok: false, reason: 'not-ready' };
+  }
+
+  /** M9 history commands from the container. */
   historyRefs(raw: unknown): Promise<RefsResult> {
-    if (this.historyLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
-    return this.historyLoop.refs(raw);
+    const loop = this.historyOr('refs');
+    return loop instanceof HistoryLoop ? loop.refs(raw) : Promise.resolve(loop);
   }
 
   historyLog(raw: unknown): Promise<LogResult> {
-    if (this.historyLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
-    return this.historyLoop.log(raw);
+    const loop = this.historyOr('log');
+    return loop instanceof HistoryLoop ? loop.log(raw) : Promise.resolve(loop);
   }
 
   historyChanges(raw: unknown): Promise<ChangesResult> {
-    if (this.historyLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
-    return this.historyLoop.changes(raw);
+    const loop = this.historyOr('changes');
+    return loop instanceof HistoryLoop ? loop.changes(raw) : Promise.resolve(loop);
   }
 
   historyCompare(raw: unknown): Promise<CompareResult> {
-    if (this.historyLoop === undefined || this.ending !== undefined) return Promise.resolve({ ok: false, reason: 'no-session' });
-    return this.historyLoop.compare(raw);
+    const loop = this.historyOr('compare');
+    return loop instanceof HistoryLoop ? loop.compare(raw) : Promise.resolve(loop);
   }
 
   /**
@@ -951,7 +960,7 @@ export class ContainerWindow {
 
   /**
    * Keys for `versions`: versions the server can never answer are reported unavailable without a
-   * request; the rest go through the gate one by one. 400·404·410 mark that version unavailable, 429
+   * request; the rest go through the gate one by one. The server's own 400·404·410 mark that version unavailable, 429
    * defers the rest to a later ping, 401 propagates, and any other failure skips only that version
    * (it stays pending in the workspace and is asked for again on a later ping).
    */

@@ -4,6 +4,8 @@ The sbuild-workspace extension bundles the following packages. Their license tex
 
 ## node-diff3 4.0.0 (MIT)
 
+The extension also contains a changed copy of this package's `LCS` function (`packages/sync/src/line-diff.ts`), under the same license.
+
 ### The MIT License (MIT)
 
 diff function extracted from Project Synchrotron.
