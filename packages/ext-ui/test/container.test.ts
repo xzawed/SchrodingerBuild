@@ -77,6 +77,8 @@ const OUTBOX = 'C:\\Users\\u\\AppData\\Local\\SchrodingerBuild\\outbox\\p\\c';
 const SECCOMP = 'C:\\ext\\resources\\seccomp.json';
 const START = 'fedcba98-7654-4321-8fed-cba987654321';
 const DATA = { startId: START, draftsPath: DRAFTS, ignoredPath: IGNORED, outboxPath: OUTBOX, seccompProfile: SECCOMP };
+/** What each is for: docs/extension.md "컨테이너의 권한과 작업 수". */
+const KEPT_CAPABILITIES = ['AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'NET_BIND_SERVICE', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT'];
 
 test('attachedContainerUri hex-encodes {"containerName":"/name"} and round-trips through containerNameFromAuthority', () => {
   const name = 'sbuild-0123456789ab';
@@ -105,6 +107,10 @@ test('runArgs matches the fixed layout: pinned watch launch, data mounts, one no
   expect(args).toEqual([
     'run', '-d',
     '--rm', '--read-only', '--no-healthcheck',
+    '--cap-drop', 'ALL',
+    ...KEPT_CAPABILITIES.flatMap((name) => ['--cap-add', name]),
+    '--security-opt', 'no-new-privileges',
+    '--pids-limit', '16384',
     '--ulimit', 'core=1',
     '--tmpfs', '/workspace:exec,size=2g',
     '--tmpfs', '/root:exec,size=2g',
@@ -165,7 +171,19 @@ test('runArgs puts the seccomp profile right after the fixed flags', () => {
   expect(args.slice(0, 2)).toEqual(['run', '-d']);
   expect(args.slice(2, 2 + n)).toEqual(runFlags);
   expect(args.slice(2 + n, 4 + n)).toEqual(['--security-opt', `seccomp=${SECCOMP}`]);
-  expect(args.filter((a) => a === '--security-opt')).toHaveLength(1);
+  expect(args.filter((a) => a.startsWith('seccomp='))).toHaveLength(1);
+});
+
+// images/test-images.mjs item 15 measures the same in a running container.
+test('runArgs drops every capability except the kept ones, forbids new privileges and limits the number of tasks', () => {
+  const args = runArgs({ name: 'n', image: 'i', projectId: PROJECT, cloneId: CLONE, repoPath: '/home/u/r', ...DATA, kind: 'code' });
+  const options = args.slice(0, args.lastIndexOf('i'));
+  const values = (flag: string) => options.flatMap((a, i) => (a === flag ? [options[i + 1]] : []));
+  expect(values('--cap-drop')).toEqual(['ALL']);
+  expect(values('--cap-add')).toEqual(KEPT_CAPABILITIES);
+  expect(values('--security-opt')).toEqual(['no-new-privileges', `seccomp=${SECCOMP}`]);
+  expect(values('--pids-limit')).toEqual(['16384']);
+  expect(args).not.toContain('--privileged');
 });
 
 // M13 design 5.7: the chosen target's caches and writable paths as tmpfs, between the fixed flags and the profile.
@@ -1203,6 +1221,20 @@ test('the host forwarding cleanup removes the copied files and the forwarded age
   // It prints only counts: what it removed and what is still there afterwards (fail closed on the second).
   // The third says whether a credential folder was there when it started, removed or not.
   expect(HOST_FORWARD_CLEANUP_SCRIPT.trimEnd().endsWith('echo "$n $left $fwd"')).toBe(true);
+});
+
+// Where no process can be started (--pids-limit), the shell gives an empty list and goes on. That is no clean result:
+// images/test-images.mjs item 16 runs the script there.
+test('the host forwarding cleanup answers only when it read the sockets of every process, twice', () => {
+  const lines = HOST_FORWARD_CLEANUP_SCRIPT.split('\n');
+  const socks = lines.find((l) => l.startsWith('socks() {'));
+  expect(socks).toMatch(/done; echo end; \}$/);
+  // The names stay on the lines, so no value of an environment entry reads as the last line.
+  expect(socks).not.toContain('cut');
+  const reads = lines.filter((l) => l.startsWith('while IFS= read -r v; do'));
+  expect(reads).toHaveLength(2);
+  for (const line of reads) expect(line).toContain('do if [ "$v" = end ]; then lists=$((lists+1)); continue; fi; v=${v#*=}; ');
+  expect(lines.at(-2)).toBe('[ "$lists" = 2 ] || exit 1');
 });
 
 // Agent host forwarding plan, Task 2: VS Code 1.149.0+ opens git.sock and ssh-agent.sock in /tmp/vscode-ah-fwd-* and
