@@ -97,12 +97,13 @@ test('editors that use all 5 s leave 4 s for the flush, and those that got no tu
   const s = setup({
     editors: ['a', 'b', 'c'].map((name) => ({ plainRel: name, text: 'typed' })),
     write: async () => (await sleep(3_000), { saved: 1, failed: 0 }),
+    flush: async () => (await sleep(4_000), counted()),
   });
   const { result } = await run(s.deps);
   expect(s.at.get('flush')).toBe(END_STEP.editorsMs);
   expect(s.engine.flushWorkspace.mock.calls[0][0].timeoutMs).toBe(END_STEP.flushMs - END_STEP.editorsMs);
-  // The second one ended after its time and before the answer? It did not: nothing waited for it.
-  expect(result.editors).toEqual({ saved: 1, failed: 2 });
+  // The second one was under way at 5 s and done at 6 s. The third did not begin then.
+  expect(result.editors).toEqual({ saved: 2, failed: 1 });
   expect(s.drafts.write).toHaveBeenCalledTimes(2);
 });
 

@@ -68,47 +68,50 @@ export async function endStep(deps: EndStepDeps): Promise<StopResult> {
   let sealedEditors = 0;
   let missed: number | undefined;
   const files = new SavedFiles(deps);
-  await within(editorsMs, async () => {
-    editors = deps.editors();
-    for (const editor of editors) {
-      if (drafts === undefined || left(editorsMs) === 0) return;
-      // One call each, so that what is done counts also when a later one hangs.
-      sealedEditors += (await drafts.write([editor])).saved;
-    }
-  });
-
-  await within(0, () => engine.interruptLong());
-  if (deps.host) await within(END_STEP.flushMs, () => engine.flushWorkspace({ timeoutMs: left(END_STEP.flushMs), last: true }));
-
-  // Also where it does not return: it cuts off the host write that is under way.
-  const disposed = await within(filesMs, async () => {
-    await engine.dispose();
-    return true;
-  });
-  if (disposed) {
-    /** Calls `part` slice by slice until it is complete; undefined once the time is up. */
-    const whole = async <T extends { complete: boolean }>(part: (timeoutMs: number) => Promise<T>, each?: (answer: T) => void): Promise<T | undefined> => {
-      while (left(filesMs) > 0) {
-        const began = performance.now();
-        const answer = await part(Math.min(SLICE_MS, left(filesMs)));
-        each?.(answer);
-        if (answer.complete) return answer;
-        const pause = began + SLICE_PAUSE_MS - performance.now();
-        if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+  try {
+    await within(editorsMs, async () => {
+      editors = deps.editors();
+      for (const editor of editors) {
+        if (drafts === undefined || left(editorsMs) === 0) return;
+        // One call each, so that what is done counts also when a later one hangs.
+        sealedEditors += (await drafts.write([editor])).saved;
       }
-      return undefined;
-    };
-    await within(filesMs, () =>
-      Promise.all([
-        whole((timeoutMs) => engine.sealIgnored({ timeoutMs })).then((pass) => (missed = pass?.missed)),
-        drafts === undefined
-          ? undefined
-          : whole((timeoutMs) => engine.unwritten({ timeoutMs }), (found) => files.add(found.files)).then((found) => files.counted(found)),
-      ]),
-    );
+    });
+
+    await within(0, () => engine.interruptLong());
+    if (deps.host) await within(END_STEP.flushMs, () => engine.flushWorkspace({ timeoutMs: left(END_STEP.flushMs), last: true }));
+
+    // Also where it does not return: it cuts off the host write that is under way.
+    const disposed = await within(filesMs, async () => {
+      await engine.dispose();
+      return true;
+    });
+    if (disposed) {
+      /** Calls `part` slice by slice until it is complete; undefined once the time is up. */
+      const whole = async <T extends { complete: boolean }>(part: (timeoutMs: number) => Promise<T>, each?: (answer: T) => void): Promise<T | undefined> => {
+        while (left(filesMs) > 0) {
+          const began = performance.now();
+          const answer = await part(Math.min(SLICE_MS, left(filesMs)));
+          each?.(answer);
+          if (answer.complete) return answer;
+          const pause = began + SLICE_PAUSE_MS - performance.now();
+          if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+        }
+        return undefined;
+      };
+      await within(filesMs, () =>
+        Promise.all([
+          whole((timeoutMs) => engine.sealIgnored({ timeoutMs })).then((pass) => (missed = pass?.missed)),
+          drafts === undefined
+            ? undefined
+            : whole((timeoutMs) => engine.unwritten({ timeoutMs }), (found) => files.add(found.files)).then((found) => files.counted(found)),
+        ]),
+      );
+    }
+  } finally {
+    files.end();
+    deps.disposeKeys();
   }
-  files.end();
-  deps.disposeKeys();
   const unkept = files.unkept();
   return {
     editors: { saved: sealedEditors, failed: editors.length - sealedEditors },
