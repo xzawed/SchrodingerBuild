@@ -40,12 +40,18 @@ export function aeadDecrypt(
 ): Buffer {
   assertLength('key', key, KEY_LENGTH);
   assertLength('nonce', nonce, NONCE_LENGTH);
+  let plaintext: Buffer | undefined;
   try {
     const decipher = createDecipheriv(ALGORITHM, key, nonce, { authTagLength: TAG_LENGTH });
     decipher.setAAD(aad);
     decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    // GCM gives all of it here, and `final` only checks the tag. Nothing is copied: the plaintext can be a key, and the
+    // caller can wipe only the buffer it gets.
+    plaintext = decipher.update(ciphertext);
+    decipher.final();
+    return plaintext;
   } catch (err) {
+    if (plaintext !== undefined) zeroize(plaintext);
     throw new DecryptionError('TAMPERED', err instanceof Error ? err.message : undefined);
   }
 }

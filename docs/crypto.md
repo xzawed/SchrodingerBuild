@@ -81,7 +81,7 @@ decryptPath(nameKey, enc);                // 'src/app.ts'
 
 1. 이름은 NFC로 바꾼다. 빈 문자열, `.`, `..`, `/` 나 `\` 를 포함한 이름, U+0000–U+001F·U+007F, 짝 없는 서로게이트, 루트(부모 `''`)에서 드라이브 문자(`X:`)로 시작하는 이름은 `Error`다. UTF-8로 `MAX_NAME_BYTES`(143) 바이트를 넘으면 `NameTooLongError`(`maxBytes`, `actualBytes`)다.
 2. 부모 경로는 루트면 `''`, 아니면 `normalizeRelPath`를 거친 평문 경로다. 정규화가 거부하면 `Error`다.
-3. `nameKey`(32바이트, 아니면 `TypeError`)에서 HKDF-SHA256(salt 없음)으로 `sbuild name mac v1`, `sbuild name enc v1` 두 키를 뽑는다.
+3. `nameKey`(32바이트, 아니면 `TypeError`)에서 HKDF-SHA256(salt 없음)으로 `sbuild name mac v1`, `sbuild name enc v1` 두 키를 뽑는다. `encryptName` 등의 함수는 부를 때마다 한 번 뽑고 돌려주기 전에 지운다. 이름이 많으면 `NameCipher`를 만들어 두 키를 들고 있게 하고, 이름 키를 지울 때 `dispose()`로 함께 지운다. 이름 키만 0으로 채우면 `NameCipher`는 계속 동작한다. 편집 엔진에서는 `KeyRing`이 그것을 가진다.
 4. IV는 HMAC-SHA256(mac 키, 부모 경로 UTF-8 길이 uint32 BE ‖ 부모 경로 ‖ 이름)의 앞 16바이트다. 그래서 같은 이름도 부모가 다르면 결과가 다르다.
 5. 암호문은 AES-256-CTR(enc 키, IV, 이름)이다. 출력은 `IV ‖ 암호문`을 패딩 없는 소문자 RFC 4648 base32로 쓴 것이다. 143바이트 이름이면 255자다.
 
@@ -158,4 +158,4 @@ decryptPath(nameKey, enc);                // 'src/app.ts'
 
 `wrapKey(kek, key, context)` / `unwrapKey(kek, wrapped, context)`는 바이트열을 32바이트 키로 AES-256-GCM 감싼다. 문맥 문자열은 AAD다. 결과는 nonce 12바이트, 암호문, 태그 16바이트를 이은 버퍼다. 서버는 루트 키로 마스터 키(`master:<id>`)를, 마스터 키로 데이터 키(`dek:<projectId>:<version>`)와 이름 키(`name:<projectId>`)를 감싸고, 루트 키로 OTP 비밀을 봉인할 때 이 함수를 쓴다. 문맥 문자열이 다를 때나 키가 틀리면 `unwrapKey`는 `DecryptionError`다. 입력이 nonce+태그보다 짧으면 `MALFORMED`, GCM이 실패하면 `TAMPERED`다. `kek`가 32바이트가 아니면 `TypeError`다.
 
-`zeroize(buf)`는 그 버퍼를 0으로 채운다. 키를 다 쓴 호출부가 호출한다. 복사본은 지우지 않는다.
+`zeroize(buf)`는 그 버퍼를 0으로 채운다. 키를 다 쓴 호출부가 호출한다. 복사본은 지우지 않는다. `aeadDecrypt`(와 그것을 쓰는 `unwrapKey`)는 평문을 돌려주는 버퍼에만 두므로 그 버퍼를 지우면 된다. 인증에 실패하면 풀던 것을 스스로 지운다.
