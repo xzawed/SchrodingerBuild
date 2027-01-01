@@ -1,3 +1,4 @@
+import { randomBytes, scryptSync } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import { hashPassword, MIN_PASSWORD_LENGTH, verifyPassword } from '../src/auth/password.js';
 
@@ -45,6 +46,42 @@ describe('password', () => {
     ];
     for (const value of malformed) {
       expect(await verifyPassword('another long password', value)).toBe(false);
+    }
+  });
+
+  // What a server that hashes with these parameters stores.
+  function storedWith(password: string, N: number, r: number, p: number): string {
+    const salt = randomBytes(16);
+    const hash = scryptSync(password, salt, 64, { N, r, p, maxmem: 256 * 1024 * 1024 });
+    return ['scrypt', N, r, p, salt.toString('base64'), hash.toString('base64')].join('$');
+  }
+
+  test('verifyPassword accepts the stronger parameters of the next release, and new hashes keep the present ones', async () => {
+    const stored = storedWith('another long password', 32768, 8, 3);
+    expect(await verifyPassword('another long password', stored)).toBe(true);
+    expect(await verifyPassword('another long passwore', stored)).toBe(false);
+    // The parameters are part of what is checked: the same hash under the other accepted set is wrong.
+    expect(await verifyPassword('another long password', stored.replace('$8$3$', '$8$1$'))).toBe(false);
+
+    expect(await hashPassword('another long password')).toMatch(/^scrypt\$32768\$8\$1\$/);
+  });
+
+  test.each([
+    [16384, 8, 1],
+    [16384, 8, 3],
+    [65536, 8, 1],
+    [32768, 4, 1],
+    [32768, 16, 1],
+    [32768, 8, 2],
+    [32768, 8, 4],
+  ])('verifyPassword refuses a right hash with other parameters: N=%i r=%i p=%i', async (N, r, p) => {
+    expect(await verifyPassword('another long password', storedWith('another long password', N, r, p))).toBe(false);
+  });
+
+  test('verifyPassword refuses another spelling of accepted parameters', async () => {
+    const stored = storedWith('another long password', 32768, 8, 3);
+    for (const other of ['32768$8$03', '32768$8$+3', '32768$8$ 3', '32768$8$3.0', '0x8000$8$3', '32768$8$']) {
+      expect(await verifyPassword('another long password', stored.replace('32768$8$3', other)), other).toBe(false);
     }
   });
 
