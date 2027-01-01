@@ -92,12 +92,22 @@ interface DataKeyRow {
   master_wrapped: Buffer | null;
 }
 
-function parseSealed(sealed: Buffer): { rootKeyId: string; wrapped: Buffer } {
+export interface SealedSecret {
+  context: string;
+  sealed: Buffer;
+}
+
+/** Undefined when the value is too short to name its root key. */
+function splitSealed(sealed: Buffer): { rootKeyId: string; wrapped: Buffer } | undefined {
   const idLength = sealed[0];
-  if (idLength === undefined || idLength === 0 || sealed.length < 1 + idLength) {
-    throw new DecryptionError('MALFORMED', 'sealed secret is too short');
-  }
+  if (idLength === undefined || idLength === 0 || sealed.length < 1 + idLength) return undefined;
   return { rootKeyId: sealed.subarray(1, 1 + idLength).toString('utf8'), wrapped: sealed.subarray(1 + idLength) };
+}
+
+function parseSealed(sealed: Buffer): { rootKeyId: string; wrapped: Buffer } {
+  const parts = splitSealed(sealed);
+  if (!parts) throw new DecryptionError('MALFORMED', 'sealed secret is too short');
+  return parts;
 }
 
 async function lockMaster(c: pg.PoolClient): Promise<void> {
@@ -112,6 +122,8 @@ export class KeyService {
   readonly #pool: pg.Pool;
   readonly #keys: KeyProvider;
   readonly #audit: AuditService;
+  /** Ids of the root keys that have opened something in the checks at start. */
+  readonly #provenRootKeys = new Set<string>();
 
   constructor(pool: pg.Pool, keys: KeyProvider, audit: AuditService) {
     this.#pool = pool;
@@ -125,6 +137,7 @@ export class KeyService {
       const row = await this.#selectCurrentMaster(c);
       if (row) {
         zeroize(this.#unwrapMaster(row).key);
+        this.#provenRootKeys.add(row.root_key_id);
         return;
       }
       const master = { id: randomUUID(), key: generateKey() };
@@ -366,17 +379,50 @@ export class KeyService {
     return unwrapKey(root.key, wrapped, secretContext(context));
   }
 
-  assertSealedRootKeysKnown(sealed: Buffer[]): void {
+  /**
+   * Run at start, after verifyOrInit: refuses root keys that cannot open the sealed secrets, be it an id that
+   * is not configured or a configured id with another key. One value that opens proves a root key, and the
+   * master key counts as one. So a damaged secret does not stop the start as long as its root key is known to
+   * be right: the account it belongs to can only be repaired with a server that starts.
+   */
+  assertSealedSecretsOpen(secrets: SealedSecret[]): void {
     const unknown = new Set<string>();
-    for (const s of sealed) {
-      const { rootKeyId } = parseSealed(s);
+    const byRootKey = new Map<string, SealedSecret[]>();
+    for (const secret of secrets) {
+      const rootKeyId = splitSealed(secret.sealed)?.rootKeyId;
+      // A damaged value like any other, and it says nothing about a key.
+      if (rootKeyId === undefined) continue;
       if (!this.#keys.byId(rootKeyId)) unknown.add(rootKeyId);
+      const same = byRootKey.get(rootKeyId);
+      if (same) same.push(secret);
+      else byRootKey.set(rootKeyId, [secret]);
     }
     if (unknown.size > 0) {
       throw new UnknownRootKeyError(
         `secrets are sealed under unknown root key id(s) ${[...unknown].join(', ')}; ` +
           'keep ROOT_KEY_PREVIOUS set until POST /admin/root-key/rewrap has returned',
       );
+    }
+    for (const [rootKeyId, sealed] of byRootKey) {
+      if (this.#provenRootKeys.has(rootKeyId)) continue;
+      if (!sealed.some((secret) => this.#opens(secret))) {
+        const variable = rootKeyId === this.#keys.current().id ? 'ROOT_KEY' : 'ROOT_KEY_PREVIOUS';
+        throw new RootKeyMismatchError(
+          `no secret sealed with root key ${rootKeyId} opens with the key given for that id; ` +
+            `check ${variable} or ${variable}_FILE`,
+        );
+      }
+      this.#provenRootKeys.add(rootKeyId);
+    }
+  }
+
+  #opens({ context, sealed }: SealedSecret): boolean {
+    try {
+      zeroize(this.openSecret(context, sealed));
+      return true;
+    } catch (err) {
+      if (err instanceof DecryptionError) return false;
+      throw err;
     }
   }
 
