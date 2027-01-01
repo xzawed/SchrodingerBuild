@@ -78,6 +78,21 @@ export function denialRecorder(app: FastifyInstance, deps: Pick<AuthDeps, 'confi
   };
 }
 
+/**
+ * Refuses an access token that is not from a recent password + OTP login; one from a refresh carries no login
+ * time. Edit sessions and build tokens are issued behind it: a refresh token alone opens no source.
+ */
+export async function requireRecentLogin(
+  user: AccessClaims,
+  config: Pick<Config, 'editSessionLoginMaxAgeSec'>,
+  recordDenial: (reason: string) => Promise<void>,
+): Promise<void> {
+  const ageSec = user.loginAt === undefined ? undefined : Math.floor(Date.now() / 1000) - user.loginAt;
+  if (ageSec !== undefined && ageSec <= config.editSessionLoginMaxAgeSec) return;
+  await recordDenial('reauth_required');
+  throw new HttpError(401, 'REAUTH_REQUIRED');
+}
+
 // Needs @fastify/rate-limit registered first.
 export function registerAuth(app: FastifyInstance, deps: AuthDeps): void {
   const { config, authService, editSessionService, deployCredentials, audit } = deps;

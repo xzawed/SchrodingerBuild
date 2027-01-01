@@ -266,7 +266,7 @@ flowchart LR
 |---|---|
 | Edit a protected repository in Cursor or VS Code | [Editor extension guide](docs/extension.md) |
 | Build and run sealed artifacts | [CLI guide](docs/cli.md) and [examples/](examples/README.md) |
-| Run the key server for your team | [Self-hosted deployment](#self-hosted-deployment), [`.env.example`](.env.example), [operator guides](docs/operations/) |
+| Run the key server for your team | [Self-hosted deployment](#self-hosted-deployment), [server guide: deployment, backup, restore](docs/operations/deploy-server.md), [`.env.example`](.env.example), [operator guides](docs/operations/) |
 | Work on SchrodingerBuild itself | [Build and test](#build-and-test), [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) |
 
 ### Requirements
@@ -346,10 +346,10 @@ The server does not read `.env` by itself; pass it with Node's `--env-file`.
 4. In another terminal, create the first administrator:
 
    ```sh
-   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com --password="<at least 12 characters>"
+   node --env-file=.env packages/server/dist/bootstrap.js create-admin --email=admin@example.com
    ```
 
-   Join each value to its option with `=`. A password that starts with `-` is accepted only in this form.
+   It asks for the password (at least 12 characters) twice and does not show it. In a script, pipe the password in and add `--password-stdin`; it is never taken as an argument. It then prints an `otpauth://` address once: add it to an authenticator app.
 
 5. Check the server: `curl http://localhost:8080/healthz` returns `{"ok":true}`.
 
@@ -368,9 +368,13 @@ flowchart LR
 `docker-compose.yml` runs PostgreSQL and the server, publishes the server on the loopback interface only, and supplies the root key as a Docker secret. Put a TLS reverse proxy in front and turn on the HTTPS-only settings in `.env.example`. The server has no restart policy at first, so that a wrong setting does not make it start over and over. Once it has started properly, turn on the `restart: unless-stopped` line in `docker-compose.yml` and run `docker compose up -d` again, because a running container keeps its old policy; otherwise it stays down after a crash or a reboot.
 
 > [!WARNING]
-> Back up the root key and the database, **separately** and securely. The database holds the keys only in wrapped form, and only the root key unwraps them: losing either one without a backup makes the encrypted code unrecoverable.
+> Back up the root key and the database, **separately** and securely. The database holds the keys only in wrapped form, and only the root key unwraps them: losing either one without a backup makes the encrypted code unrecoverable. Every key rotation makes a new key, so one backup at the start is not enough: back up daily, and right after you create a project or rotate its keys.
 
-Operator procedures (account recovery, offboarding, running sealed files on a server, refreshing the server's images, offline mirror) are in [docs/operations/](docs/operations/).
+Keep two administrators. One can restore the other through the admin API; with only one, getting back in after a lost password or OTP device takes a command in the server's shell ([account-recovery.md](docs/operations/account-recovery.md)).
+
+The steps from the first start to the reverse proxy, backup, restore, upgrades and going back a version are in [docs/operations/deploy-server.md](docs/operations/deploy-server.md) (in Korean). A restore also brings back access that was revoked after the backup; that guide says how to revoke it again.
+
+The other operator procedures (account recovery, offboarding, running sealed files on a server, refreshing the server's images, offline mirror) are in [docs/operations/](docs/operations/).
 
 ## Repository layout
 
@@ -427,7 +431,7 @@ spikes/                                  discarded prototypes, not built or test
 | How do I build and run with `sbuild`? | [docs/cli.md](docs/cli.md), [examples/README.md](examples/README.md) |
 | What does the server expose? Which error codes and limits apply? | [docs/server.md](docs/server.md) |
 | What exactly is the file format, and how are names encrypted? | [docs/crypto.md](docs/crypto.md) |
-| How do I operate the server? Where may plaintext remain on a PC? | [docs/operations/](docs/operations/), [plaintext-locations.md](docs/operations/plaintext-locations.md) |
+| How do I operate the server? Where may plaintext remain on a PC? | [deploy-server.md](docs/operations/deploy-server.md), [docs/operations/](docs/operations/), [plaintext-locations.md](docs/operations/plaintext-locations.md) |
 | Why is it designed this way? | [Overall design](docs/superpowers/specs/2026-10-26-schrodinger-build-design.md), [editor design (M2)](docs/superpowers/specs/2026-10-28-m2-editor-core-design.md), [sealed build and run (M3-A)](docs/superpowers/specs/2026-11-27-m3a-sealed-build-run-design.md), [dev loop (M3-B)](docs/superpowers/specs/2026-11-28-m3b-dev-loop-design.md), [Git diff and merge (M4)](docs/superpowers/specs/2026-11-29-m4-git-diff-merge-design.md), [Git history (M9)](docs/superpowers/specs/2026-12-16-m9-history-compare-design.md) |
 | How was it verified? | End-to-end measurement reports in [docs/superpowers/reports/](docs/superpowers/reports/) |
 | Which settings exist? | [`.env.example`](.env.example) |

@@ -6,7 +6,7 @@ export type MailPurpose = 'unlock' | 'invite_code' | 'credential_changed';
 const errorSummary = (err: unknown): string => (err instanceof Error ? `${err.name}: ${err.message}` : 'unknown error');
 
 // SMTP error messages echo the server's reply, which usually quotes the recipient address: log codes only.
-function sendErrorSummary(err: unknown): string {
+export function sendErrorSummary(err: unknown): string {
   if (!(err instanceof Error)) return 'unknown error';
   const { code, responseCode } = err as { code?: unknown; responseCode?: unknown };
   return [

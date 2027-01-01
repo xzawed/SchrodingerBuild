@@ -105,23 +105,24 @@ describe('HTTP session epoch', () => {
     expect((await me(f, b.accessToken)).statusCode).toBe(200);
   });
 
-  test('a token without the sep claim counts as epoch 0', async () => {
+  test('a signed token whose sep claim is missing or malformed is refused', async () => {
     const f = await setup();
-    // The format TokenService.issue produced before the sep claim existed.
     const iat = Math.floor(Date.now() / 1000);
-    const legacy = await new SignJWT({ role: 'developer', lat: iat })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setSubject(f.member.id)
-      .setIssuedAt(iat)
-      .setExpirationTime(iat + 900)
-      .sign(deriveSubkey(f.keys.current(), 'access-token-v1'));
-    expect((await me(f, legacy)).statusCode).toBe(200);
+    const signed = (claims: Record<string, unknown>) =>
+      new SignJWT({ role: 'developer', lat: iat, ...claims })
+        .setProtectedHeader({ alg: 'HS256' })
+        .setSubject(f.member.id)
+        .setIssuedAt(iat)
+        .setExpirationTime(iat + 900)
+        .sign(deriveSubkey(f.keys.current(), 'access-token-v1'));
+    // The member's epoch is still 0, so only the claim itself can make the difference.
+    expect((await me(f, await signed({ sep: 0 }))).statusCode).toBe(200);
 
-    await revoke(f);
-
-    const refused = await me(f, legacy);
-    expect(refused.statusCode).toBe(401);
-    expect(refused.json()).toEqual({ error: 'INVALID_TOKEN' });
+    for (const claims of [{}, { sep: null }, { sep: '0' }, { sep: -1 }, { sep: 0.5 }]) {
+      const refused = await me(f, await signed(claims));
+      expect(refused.statusCode, JSON.stringify(claims)).toBe(401);
+      expect(refused.json()).toEqual({ error: 'INVALID_TOKEN' });
+    }
   });
 
   test('a token from before a disable stays refused after the user is enabled again', async () => {

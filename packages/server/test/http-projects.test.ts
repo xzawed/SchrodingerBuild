@@ -75,18 +75,25 @@ describe('HTTP projects, keys and build tokens', () => {
     expect(res.json()).toEqual({ id: f.projectId, name: expect.any(String), rekeyRequired: false, activeVersion: 1 });
   });
 
-  test('non-member gets 403 on keys, build-tokens, and project detail', async () => {
+  test('no route hands a data key to an access token', async () => {
+    const f = await setup();
+    for (const url of [`/projects/${f.projectId}/keys/active`, `/projects/${f.projectId}/keys/1`]) {
+      const res = await f.t.app.inject({ method: 'GET', url, headers: bearer(f.memberToken) });
+      expect(res.statusCode, url).toBe(404);
+      expect(res.json()).toEqual({ error: 'NOT_FOUND' });
+    }
+  });
+
+  test('non-member gets 403 on build-tokens, rekey-complete and project detail', async () => {
     const f = await setup();
     const admin = await f.t.loginAs(await f.t.createUser('admin'));
     const outsider = await f.t.loginAs(await f.t.createUser('developer'));
     const requests = [
       { method: 'GET', url: `/projects/${f.projectId}` },
-      { method: 'GET', url: `/projects/${f.projectId}/keys/active` },
-      { method: 'GET', url: `/projects/${f.projectId}/keys/1` },
       { method: 'POST', url: `/projects/${f.projectId}/build-tokens` },
       { method: 'POST', url: `/projects/${f.projectId}/rekey-complete`, payload: { version: 1 } },
       { method: 'POST', url: `/projects/${randomUUID()}/rekey-complete`, payload: { version: 1 } },
-      { method: 'GET', url: `/projects/${randomUUID()}/keys/active` },
+      { method: 'POST', url: `/projects/${randomUUID()}/build-tokens` },
     ] as const;
     for (const token of [admin.accessToken, outsider.accessToken]) {
       for (const r of requests) {
@@ -95,14 +102,8 @@ describe('HTTP projects, keys and build tokens', () => {
         expect(res.json()).toEqual({ error: 'FORBIDDEN' });
       }
     }
-    const { rows } = await f.t.deps.pool.query(
-      `SELECT action, result, detail FROM audit_log WHERE action IN ('key.fetch', 'build_token.issue') ORDER BY id`,
-    );
-    expect(rows).toHaveLength(8);
-    expect(rows.every((r) => r.result === 'denied' && r.detail.reason === 'not_member')).toBe(true);
-    const issueRows = rows.filter((r) => r.action === 'build_token.issue');
-    expect(issueRows.length).toBeGreaterThan(0);
-    for (const r of issueRows) expect(r.detail).toEqual({ reason: 'not_member', purpose: 'build' });
+    const { rows } = await f.t.deps.pool.query(`SELECT result, detail FROM audit_log WHERE action = 'build_token.issue'`);
+    expect(rows).toEqual(Array(4).fill({ result: 'denied', detail: { reason: 'not_member', purpose: 'build' } }));
     const { rows: tokens } = await f.t.deps.pool.query('SELECT count(*)::int AS n FROM build_tokens');
     expect(tokens[0].n).toBe(0);
   });
@@ -146,15 +147,12 @@ describe('HTTP projects, keys and build tokens', () => {
     expect(denied).toEqual([{ user_id: user.id }]);
   });
 
-  test('refused key, build token and rekey requests of a non-member are recorded up to the same limit, each on its own', async () => {
+  test('refused build token and rekey requests of a non-member are recorded up to the same limit, each on its own', async () => {
     const f = await setup({ tokenRateLimitPerMin: 3 });
     const outsiders = [await f.t.createUser('developer'), await f.t.createUser('developer')];
     const tokens = [(await f.t.loginAs(outsiders[0]!)).accessToken, (await f.t.loginAs(outsiders[1]!)).accessToken];
     const base = `/projects/${f.projectId}`;
-    // The two key routes share one action and so one limit.
     const requests = [
-      { method: 'GET', url: `${base}/keys/active` },
-      { method: 'GET', url: `${base}/keys/1` },
       { method: 'POST', url: `${base}/build-tokens`, payload: { purpose: 'run' } },
       { method: 'POST', url: `${base}/rekey-complete`, payload: { version: 1 } },
     ] as const;
@@ -171,7 +169,7 @@ describe('HTTP projects, keys and build tokens', () => {
       (
         await f.t.deps.pool.query(
           `SELECT action, project_id, result, ip, client, detail FROM audit_log
-            WHERE user_id = $1 AND action IN ('key.fetch', 'build_token.issue', 'rekey.complete') ORDER BY id`,
+            WHERE user_id = $1 AND action IN ('build_token.issue', 'rekey.complete') ORDER BY id`,
           [user.id],
         )
       ).rows;
@@ -186,26 +184,93 @@ describe('HTTP projects, keys and build tokens', () => {
 
     await send(tokens[0]!, 5);
     expect(await rowsOf(outsiders[0]!)).toEqual([
-      ...Array(3).fill(row('key.fetch', {})),
       ...Array(3).fill(row('build_token.issue', { purpose: 'run' })),
       ...Array(3).fill(row('rekey.complete', { version: 1 })),
     ]);
     // Another user's refusals have their own count, and a member's requests are not counted at all.
     await send(tokens[1]!, 1);
     expect(await rowsOf(outsiders[1]!)).toEqual([
-      row('key.fetch', {}),
-      row('key.fetch', { version: 1 }),
       row('build_token.issue', { purpose: 'run' }),
       row('rekey.complete', { version: 1 }),
     ]);
-    for (let i = 0; i < 5; i++) {
-      const res = await f.t.app.inject({ method: 'GET', url: `${base}/keys/active`, headers: bearer(f.memberToken) });
-      expect(res.statusCode).toBe(200);
-    }
+    for (let i = 0; i < 5; i++) await issueBuildToken(f);
     expect(await rowsOf(f.member)).toHaveLength(5);
   });
 
-  test('member fetches active key; bytes decrypt a file encrypted by @sbuild/crypto with same key', async () => {
+  const accessAfterRefresh = async (f: Fixture, user: TestUser): Promise<string> => {
+    const { refreshToken } = await f.t.loginAs(user);
+    const refreshed = await f.t.app.inject({ method: 'POST', url: '/auth/refresh', payload: { refreshToken } });
+    expect(refreshed.statusCode).toBe(200);
+    return refreshed.json().accessToken;
+  };
+
+  test('a build or run token needs a fresh login, and the refusal is recorded', async () => {
+    const f = await setup();
+    const accessToken = await accessAfterRefresh(f, f.member);
+
+    for (const purpose of ['build', 'run']) {
+      const res = await f.t.app.inject({
+        method: 'POST',
+        url: `/projects/${f.projectId}/build-tokens`,
+        headers: bearer(accessToken),
+        payload: { purpose },
+      });
+      expect(res.statusCode, purpose).toBe(401);
+      expect(res.json()).toEqual({ error: 'REAUTH_REQUIRED' });
+    }
+
+    const { pool } = f.t.deps;
+    expect((await pool.query('SELECT count(*)::int AS n FROM build_tokens')).rows[0].n).toBe(0);
+    const { rows } = await pool.query(
+      `SELECT user_id, project_id, result, ip, client, detail FROM audit_log WHERE action = 'build_token.issue' ORDER BY id`,
+    );
+    const row = { user_id: f.member.id, project_id: f.projectId, result: 'denied', ip: '127.0.0.1', client: 'unknown' };
+    expect(rows).toEqual([
+      { ...row, detail: { purpose: 'build', reason: 'reauth_required' } },
+      { ...row, detail: { purpose: 'run', reason: 'reauth_required' } },
+    ]);
+  });
+
+  test('a build token is refused once the login is older than EDIT_SESSION_LOGIN_MAX_AGE_SEC', async () => {
+    const f = await setup();
+    const loggedInAt = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(loggedInAt + 302_000);
+      const stale = await f.t.app.inject({
+        method: 'POST',
+        url: `/projects/${f.projectId}/build-tokens`,
+        headers: bearer(f.memberToken),
+      });
+      expect(stale.statusCode).toBe(401);
+      expect(stale.json()).toEqual({ error: 'REAUTH_REQUIRED' });
+
+      vi.setSystemTime(loggedInAt + 290_000);
+      await issueBuildToken(f);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('refusals for an old login share the limit on build token refusals', async () => {
+    const f = await setup({ tokenRateLimitPerMin: 3 });
+    const outsider = await f.t.createUser('developer');
+    const old = await accessAfterRefresh(f, outsider);
+    const { accessToken: fresh } = await f.t.loginAs(outsider);
+    const ask = (token: string) =>
+      f.t.app.inject({ method: 'POST', url: `/projects/${f.projectId}/build-tokens`, headers: bearer(token) });
+
+    expect((await ask(old)).statusCode).toBe(401);
+    expect((await ask(fresh)).statusCode).toBe(403);
+    for (let i = 0; i < 3; i++) expect((await ask(old)).statusCode).toBe(401);
+
+    const { rows } = await f.t.deps.pool.query(
+      `SELECT detail->>'reason' AS reason FROM audit_log WHERE action = 'build_token.issue' ORDER BY id`,
+    );
+    expect(rows.map((r) => r.reason)).toEqual(['reauth_required', 'not_member', 'reauth_required']);
+  });
+
+  test('a redeemed key decrypts a file encrypted by @sbuild/crypto with the same key', async () => {
     const f = await setup();
     const serverKey = await f.t.deps.keyService.getActiveProjectKey(f.projectId);
     const plaintext = Buffer.from('fn main() { println!("secret"); }');
@@ -217,81 +282,24 @@ describe('HTTP projects, keys and build tokens', () => {
       plaintext,
     });
 
-    const res = await f.t.app.inject({
-      method: 'GET',
-      url: `/projects/${f.projectId}/keys/active`,
-      headers: { ...bearer(f.memberToken), 'x-schrodinger-client': 'extension' },
-    });
+    const res = await redeem(f, await issueBuildToken(f));
     expect(res.statusCode).toBe(200);
-    const body = res.json();
-    expect(Object.keys(body).sort()).toEqual(['key', 'version']);
-    expect(body.version).toBe(1);
-    const fetched = Buffer.from(body.key, 'base64');
+    const [key] = res.json().keys;
+    expect(key).toEqual({ version: 1, key: expect.any(String), status: 'active' });
+    const fetched = Buffer.from(key.key, 'base64');
     expect(fetched).toHaveLength(32);
 
     const { plaintext: decrypted } = decryptFile({
       data: encrypted,
       relPath: 'src/main.rs',
-      getKey: (pid, v) => (pid === f.projectId && v === body.version ? fetched : undefined),
+      getKey: (pid, v) => (pid === f.projectId && v === key.version ? fetched : undefined),
     });
     expect(decrypted.equals(plaintext)).toBe(true);
-
-    const { rows } = await f.t.deps.pool.query(
-      `SELECT user_id, project_id, result, client, detail::text AS detail FROM audit_log WHERE action = 'key.fetch'`,
-    );
-    expect(rows).toEqual([
-      { user_id: f.member.id, project_id: f.projectId, result: 'ok', client: 'extension', detail: '{"version": 1}' },
-    ]);
-  });
-
-  test('readonly version is fetchable, destroyed version is 410', async () => {
-    const f = await setup();
-    const { keyService, pool } = f.t.deps;
-    await keyService.createProjectKey(f.projectId);
-    await keyService.createProjectKey(f.projectId);
-    await keyService.destroyProjectKey(f.projectId, 1);
-    const get = (version: string) =>
-      f.t.app.inject({ method: 'GET', url: `/projects/${f.projectId}/keys/${version}`, headers: bearer(f.memberToken) });
-
-    const readonly = await get('2');
-    expect(readonly.statusCode).toBe(200);
-    expect(readonly.json()).toEqual({ version: 2, key: expect.any(String), status: 'readonly' });
-    const expected = await keyService.getProjectKey(f.projectId, 2);
-    expect(Buffer.from(readonly.json().key, 'base64').equals(expected.key)).toBe(true);
-
-    expect((await get('3')).json()).toMatchObject({ version: 3, status: 'active' });
-
-    const destroyed = await get('1');
-    expect(destroyed.statusCode).toBe(410);
-    expect(destroyed.json()).toEqual({ error: 'KEY_DESTROYED' });
-
-    const missing = await get('4');
-    expect(missing.statusCode).toBe(404);
-    expect(missing.json()).toEqual({ error: 'NOT_FOUND' });
-
-    const { rows } = await pool.query(`SELECT result, detail FROM audit_log WHERE action = 'key.fetch' ORDER BY id`);
-    expect(rows).toEqual([
-      { result: 'ok', detail: { version: 2 } },
-      { result: 'ok', detail: { version: 3 } },
-      { result: 'denied', detail: { version: 1, reason: 'destroyed' } },
-      { result: 'denied', detail: { version: 4, reason: 'not_found' } },
-    ]);
   });
 
   test('malformed path params return 400 without reaching the database', async () => {
     const f = await setup();
-    const urls = [
-      '/projects/not-a-uuid',
-      '/projects/not-a-uuid/keys/active',
-      `/projects/${f.projectId}x/keys/1`,
-      `/projects/${f.projectId}/keys/0`,
-      `/projects/${f.projectId}/keys/-1`,
-      `/projects/${f.projectId}/keys/1.5`,
-      `/projects/${f.projectId}/keys/abc`,
-      `/projects/${f.projectId}/keys/99999999999`,
-      `/projects/${f.projectId}/keys/2147483648`,
-    ];
-    for (const url of urls) {
+    for (const url of ['/projects/not-a-uuid', `/projects/${f.projectId}x`]) {
       const res = await f.t.app.inject({ method: 'GET', url, headers: bearer(f.memberToken) });
       expect(res.statusCode, url).toBe(400);
       expect(res.json().error).toBe('BAD_REQUEST');
@@ -303,7 +311,7 @@ describe('HTTP projects, keys and build tokens', () => {
     });
     expect(post.statusCode).toBe(400);
     const { rows } = await f.t.deps.pool.query(
-      `SELECT count(*)::int AS n FROM audit_log WHERE action IN ('key.fetch', 'build_token.issue')`,
+      `SELECT count(*)::int AS n FROM audit_log WHERE action IN ('project.read', 'build_token.issue')`,
     );
     expect(rows[0].n).toBe(0);
   });
@@ -418,6 +426,54 @@ describe('HTTP projects, keys and build tokens', () => {
     ]);
   });
 
+  test('the build redeem zeroes the DEKs and the name key it read, and after a refusal too', async () => {
+    const f = await setup();
+    const { keyService, projectService } = f.t.deps;
+    await keyService.createProjectKey(f.projectId);
+    const real = {
+      keys: (await keyService.getReadableProjectKeys(f.projectId)).map((k) => k.key.toString('base64')),
+      nameKey: (await keyService.getNameKey(f.projectId)).toString('base64'),
+    };
+    const read = keyService.getReadableProjectKeys.bind(keyService);
+    const readName = keyService.getNameKey.bind(keyService);
+    const handedOut: Buffer[] = [];
+    keyService.getReadableProjectKeys = async (projectId: string) => {
+      const keys = await read(projectId);
+      handedOut.push(...keys.map((k) => k.key));
+      return keys;
+    };
+    keyService.getNameKey = async (projectId: string) => {
+      const key = await readName(projectId);
+      handedOut.push(key);
+      return key;
+    };
+    const [token, refusedToken] = [await issueBuildToken(f), await issueBuildToken(f)];
+
+    const res = await redeem(f, token);
+
+    expect(res.statusCode).toBe(200);
+    // The answer still holds the keys: it was made before they were zeroed.
+    const body = res.json() as { keys: Array<{ key: string }>; nameKey: string };
+    expect({ keys: body.keys.map((k) => k.key), nameKey: body.nameKey }).toEqual(real);
+    expect(real.keys).toHaveLength(2);
+    expect(handedOut).toHaveLength(3);
+    for (const key of handedOut) expect(key.every((b) => b === 0)).toBe(true);
+
+    handedOut.length = 0;
+    const collect = keyService.getReadableProjectKeys;
+    keyService.getReadableProjectKeys = async (projectId: string) => {
+      const keys = await collect(projectId);
+      await projectService.removeMember(f.projectId, f.member.id);
+      return keys;
+    };
+    const refused = await redeem(f, refusedToken);
+
+    expect(refused.statusCode).toBe(401);
+    expect(refused.json()).toEqual({ error: 'BUILD_TOKEN_INVALID' });
+    expect(handedOut).toHaveLength(2);
+    for (const key of handedOut) expect(key.every((b) => b === 0)).toBe(true);
+  });
+
   test('the run redeem zeroes the DEKs it read and the artifact keys it derived', async () => {
     const f = await setup();
     const { keyService } = f.t.deps;
@@ -436,6 +492,8 @@ describe('HTTP projects, keys and build tokens', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json().purpose).toBe('run');
+    const answered = (res.json().artifactKeys as Array<{ key: string }>).map((k) => Buffer.from(k.key, 'base64'));
+    expect(answered.map((key) => key.some((b) => b !== 0))).toEqual([true, true]);
     expect(handedOut).toHaveLength(2);
     for (const key of handedOut) expect(key.every((b) => b === 0)).toBe(true);
     expect(derivedKeys).toHaveLength(2);
@@ -506,11 +564,9 @@ describe('HTTP projects, keys and build tokens', () => {
   test('key responses carry Cache-Control: no-store', async () => {
     const f = await setup();
     const headers = bearer(f.memberToken);
-    const active = await f.t.app.inject({ method: 'GET', url: `/projects/${f.projectId}/keys/active`, headers });
-    const byVersion = await f.t.app.inject({ method: 'GET', url: `/projects/${f.projectId}/keys/1`, headers });
     const issue = await f.t.app.inject({ method: 'POST', url: `/projects/${f.projectId}/build-tokens`, headers });
     const redeemed = await redeem(f, issue.json().token);
-    for (const res of [active, byVersion, issue, redeemed]) {
+    for (const res of [issue, redeemed]) {
       expect(res.statusCode).toBeLessThan(300);
       expect(res.headers['cache-control']).toBe('no-store');
     }
@@ -628,8 +684,6 @@ describe('HTTP projects, keys and build tokens', () => {
 
   test('audit log never contains key material or build tokens', async () => {
     const f = await setup();
-    const headers = bearer(f.memberToken);
-    const active = await f.t.app.inject({ method: 'GET', url: `/projects/${f.projectId}/keys/active`, headers });
     const token = await issueBuildToken(f);
     const redeemed = await redeem(f, token);
     await redeem(f, token);
@@ -637,7 +691,8 @@ describe('HTTP projects, keys and build tokens', () => {
     const runRedeemed = await redeem(f, runToken);
     expect(runRedeemed.statusCode).toBe(200);
     const { rows } = await f.t.deps.pool.query(`SELECT string_agg(detail::text, ' ') AS all FROM audit_log`);
-    expect(rows[0].all).not.toContain(active.json().key);
+    expect(redeemed.json().keys).toHaveLength(1);
+    expect(rows[0].all).not.toContain(redeemed.json().keys[0].key);
     expect(rows[0].all).not.toContain(redeemed.json().nameKey);
     expect(rows[0].all).not.toContain(token);
     expect(rows[0].all).not.toContain(runToken);
