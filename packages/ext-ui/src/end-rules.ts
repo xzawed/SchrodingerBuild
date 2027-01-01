@@ -172,7 +172,8 @@ export function dropsSessionRecord(decision: ReopenDecision): boolean {
  * Every global state change of the end flow, written as one change (`updateTogether`) after the clone scan, the
  * container count and the prompt: the notice for the clone's local window with its numbers, the install attempts, the
  * clone's trust and the session record, dropped or, after a removal that was not confirmed, without `syncStarted` and
- * `leftUnconfirmed`: the notices say what is known of the last changes. Until then nothing is written, so the record and its
+ * `leftUnconfirmed`: the notices say what is known of the last changes. An end before this session's own start has no such
+ * notice, and keeps the mark for the next window to say. Until then nothing is written, so the record and its
  * baseline stay if the editor dies in between (M3-B design 5.12). Written in parts, the echo of an earlier part
  * brought the dropped record back (M4 e2e, VS Code 1.149.0).
  */
@@ -184,7 +185,8 @@ export function endStateWrites(p: {
   trust: CloneTrust;
   decision: ReopenDecision;
 }): Array<readonly [string, unknown]> {
-  const { syncStarted: _, leftUnconfirmed: __, ...record } = p.record;
+  const { syncStarted, leftUnconfirmed, ...rest } = p.record;
+  const record: ActiveRecord = syncStarted !== true && leftUnconfirmed === true ? { ...rest, leftUnconfirmed } : rest;
   return [
     [noticeKey(record.clonePath), p.reason],
     [noticeCountsKey(record.clonePath), p.counts],
