@@ -45,6 +45,13 @@ test('the deployment keeps bounded container logs and gives the server time to s
   assert.equal(services.server.stop_grace_period, '60s');
 });
 
+test('every manifest that names a license names the one in LICENSE', () => {
+  const manifests = spawnSync('git', ['ls-files', '-z', '--', 'package.json', '*/package.json'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\0').filter((path) => path !== '');
+  const named = manifests.map((path) => [path, JSON.parse(readFileSync(resolve(ROOT, path), 'utf8')).license]).filter(([, license]) => license !== undefined);
+  assert.ok(named.length > 10);
+  for (const [path, license] of named) assert.equal(license, 'Apache-2.0', path);
+});
+
 // Vitest does not check types, so a test folder missing here is never type-checked.
 test("every package's typecheck covers its tests", () => {
   const configs = spawnSync('git', ['ls-files', '-z', '--', 'packages/*/tsconfig.json'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\0').filter((path) => path !== '');

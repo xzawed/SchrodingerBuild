@@ -84,7 +84,7 @@ const DOTNET_TEST = 'nifty.nifty-dotnet';
 
 export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
   go: {
-    pickerDescription: 'Go 1.24 + gopls',
+    pickerDescription: 'Go 1.27 + gopls',
     caches: { 'go-modules': '/root/go/pkg/mod' },
     settingPrefixes: ['go.'],
     settings: {
@@ -106,6 +106,10 @@ export const LANGUAGES: Record<BuiltinDevImage, LanguageEntry> = {
       // ms-python.debugpy pulls in ms-python.python and, in Cursor, anysphere.cursorpyright; only basedpyright
       // serves Python (M3-B design 5.2, keys read from those extensions in the Task 5 check).
       'python.languageServer': 'None',
+      // In VS Code its pack also brings ms-python.vscode-python-envs, which arrives first, finds no ms-python.python and
+      // gives up for the rest of the window: the first session had no interpreter, no tests and a debug start that never
+      // answered (measured 2026-12-28). Explicitly false, because the editor turns the unset default on for some users.
+      'python.useEnvironmentsExtension': false,
       'cursorpyright.disableLanguageServices': true,
     },
     bundle: () => ({

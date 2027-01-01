@@ -62,7 +62,7 @@ export function bundleFileName(nowMs: number): string {
 /** Docker Desktop binds a missing source as a new empty folder (S4), so each one is checked first. */
 export async function assertBinds(dirs: string[], guard: GuardMount): Promise<void> {
   for (const dir of dirs) await assertBindSource(dir, 'dir');
-  if (guard.kind === 'bind') await assertBindSource(guard.source, 'file');
+  await assertBindSource(guard.source, 'file');
 }
 
 /**
