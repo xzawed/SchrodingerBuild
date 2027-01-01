@@ -177,6 +177,8 @@ interface Job {
   run: () => Promise<void>;
   /** Ends at its next entry when a flush is asked for (`checkYield`). */
   yields?: true;
+  /** Not in one run with others (`forwardRun`): its write failed there, and it is retried by itself. */
+  alone?: true;
 }
 
 type RepoContent = { plaintext: Buffer; nonce: string };
@@ -238,6 +240,8 @@ const FLUSH_SLICE_MS = 100;
 /** The last flush does not wait longer than this for one answer of the host: a minimized window's takes 30 s and more. */
 const HOST_SILENT_MS = 2_000;
 const HOST_LOOK_MS = 50;
+/** The first write of a run of saves does not wait longer than this for more: thousands of ignored paths may follow it. */
+const BATCH_RUN_WAIT_MS = 100;
 
 /** A `!flush` or `!last` job in the queue or under way; its callers wait for the same one. */
 interface Flush {
@@ -369,6 +373,10 @@ export class SyncEngine {
   /** On while a full rescan or a rekey runs with `batch` (see `batched`). */
   private batching = false;
   private readonly batchItems: BatchItem[] = [];
+  /** When the first of them was put there. */
+  private batchSince = 0;
+  /** While deletes go in batches: the repo folders the ones in this batch may leave empty. */
+  private emptied: Set<string> | undefined;
   /** The writes of the writer call that runs now. */
   private inFlight: ReadonlyArray<Pick<BatchItem, 'w' | 'record'>> = [];
   private batchBytes = 0;
@@ -593,14 +601,18 @@ export class SyncEngine {
     // passed, and reloads the rules before its next path.
     if (lastSegment(rel) === GITIGNORE) this.rulesStale = true;
     if (performance.now() < this.flushUntil) this.flushSent.delete(rel);
-    this.enqueueAgain(rel);
+    this.scheduleForward(rel, {});
   }
 
   /** For the engine's own repeats: a flush that has sent the path does not send it once more for these. */
   private enqueueAgain(rel: string): void {
+    this.scheduleForward(rel, { alone: true });
+  }
+
+  private scheduleForward(rel: string, opts: { alone?: true }): void {
     // Also after a stop, when no job comes of it any more.
     this.scan.touch(rel);
-    this.schedule(`w:${rel}`, () => this.forwardSafe(rel), { yields: true });
+    this.schedule(`w:${rel}`, () => this.forwardSafe(rel), { yields: true, ...opts });
   }
 
   enqueueRepo(repoRel: string): void {
@@ -1121,6 +1133,7 @@ export class SyncEngine {
       const seen = { folders: new Set<string>(), rules: new Set<string>() };
       return await this.batched(async () => {
         await this.takeRules(seen.rules);
+        if (this.batchLimits !== undefined) this.emptied = new Set();
         sending: for (;;) {
           const count = await this.scan.count({ timeoutMs: FLUSH_SLICE_MS, goOn: true });
           this.check();
@@ -1140,6 +1153,7 @@ export class SyncEngine {
             this.flushSent.add(rel);
             if (target !== rel && this.flushSent.has(target)) continue;
             this.flushSent.add(target);
+            await this.sendBefore(target);
             await this.forwardSafe(target);
           }
           if (this.rulesDirty) await this.reloadRulesSafe();
@@ -1150,6 +1164,7 @@ export class SyncEngine {
         }
       });
     } finally {
+      this.emptied = undefined;
       this.scan.release();
       this.bulk = false;
     }
@@ -1249,10 +1264,10 @@ export class SyncEngine {
     return this.disposed || this.keysDisposed;
   }
 
-  private schedule(key: string, run: () => Promise<void>, opts: { front?: true; yields?: true } = {}): void {
+  private schedule(key: string, run: () => Promise<void>, opts: { front?: true; yields?: true; alone?: true } = {}): void {
     if (this.halted || this.queued.has(key) || (this.ending && opts.yields)) return;
     this.queued.add(key);
-    const job: Job = { key, run, ...(opts.yields ? { yields: true } : {}) };
+    const job: Job = { key, run, ...(opts.yields ? { yields: true } : {}), ...(opts.alone ? { alone: true } : {}) };
     if (opts.front) this.queue.unshift(job);
     else this.queue.push(job);
     if (this.pump === undefined) this.pump = this.drain();
@@ -1267,11 +1282,9 @@ export class SyncEngine {
     // Let synchronous enqueues of the same path merge before the first job starts.
     await Promise.resolve();
     while (this.queue.length > 0 && !this.halted) {
-      const job = this.queue.shift()!;
-      this.queued.delete(job.key);
-      this.current = job;
+      const job = this.takeJob();
       try {
-        await job.run();
+        await (this.joins(job) ? this.forwardRun(job) : job.run());
       } catch (err) {
         // Stopped, or a bug already reported as IO_ERROR by attempt(). Of the jobs that gave way only a change of the repo
         // comes again: the flush and the next rescan do the work of the others.
@@ -1283,6 +1296,53 @@ export class SyncEngine {
     this.pump = undefined;
     this.saveRecordLater();
     this.flushIdle();
+  }
+
+  private takeJob(): Job {
+    const job = this.queue.shift()!;
+    this.queued.delete(job.key);
+    this.current = job;
+    return job;
+  }
+
+  private joins(job: Job | undefined): boolean {
+    return this.batchLimits !== undefined && job !== undefined && job.alone !== true && job.key.startsWith('w:');
+  }
+
+  /**
+   * `first` and the changes of the workspace queued right behind it, their writes in batches (session-end design 5.4): with
+   * a minimized window one call to the host takes 30 s and more. In the order of the queue; one save is one call, at once.
+   */
+  private forwardRun(first: Job): Promise<void> {
+    return this.batched(async () => {
+      this.emptied = new Set();
+      try {
+        for (let job = first; ; job = this.takeJob()) {
+          await this.sendBefore(job.key.slice(2));
+          await job.run();
+          if (this.batchItems.length > 0 && this.clock() - this.batchSince >= BATCH_RUN_WAIT_MS) await this.flushBatch();
+          if (!this.joins(this.queue[0])) break;
+        }
+        await this.flushBatch();
+      } catch (err) {
+        // The jobs before this one are out of the queue: nothing else would send what they wrote.
+        if (!(err instanceof Stopped)) await this.flushBatch();
+        throw err;
+      } finally {
+        this.emptied = undefined;
+      }
+    });
+  }
+
+  /**
+   * Before `plainRel` is looked at again: the record does not know yet of a batched write at or below it, so a file put
+   * back to its old text would pass for unchanged. A file that goes from a folder's place goes first, too.
+   */
+  private async sendBefore(plainRel: string): Promise<void> {
+    const waits = this.batchItems.some(
+      ({ w, record }) => record !== undefined && (isAtOrUnder(record.plainRel, plainRel) || (w.op === 'remove' && isUnder(plainRel, record.plainRel))),
+    );
+    if (waits) await this.flushBatch();
   }
 
   private halt(): void {
@@ -1847,9 +1907,10 @@ export class SyncEngine {
   private async writeRepoLater(w: RepoWrite, record: MarkRecord | undefined, settle: (outcome: WriteOutcome) => void): Promise<void> {
     const limits = this.batchLimits;
     if (limits === undefined) throw new Error('not batching');
+    if (this.batchItems.length === 0) this.batchSince = this.clock();
     this.batchItems.push({ w, record, settle });
     if (w.op === 'put') this.batchBytes += w.data.length;
-    if (this.batchItems.length >= limits.maxOps || this.batchBytes >= limits.maxBytes) await this.flushBatch();
+    if (this.batchItems.length + (this.emptied?.size ?? 0) >= limits.maxOps || this.batchBytes >= limits.maxBytes) await this.flushBatch();
   }
 
   /** Sends the batch in one writer call; each write's `settle` runs with its own result, in order. */
@@ -1858,6 +1919,17 @@ export class SyncEngine {
     this.check();
     const items = this.batchItems.splice(0);
     this.batchBytes = 0;
+    // Once each, after all else: a folder that got a new file stays.
+    for (const repoRel of this.emptied ?? []) {
+      items.push({
+        w: { op: 'prune', repoRel },
+        settle: (outcome) => {
+          // By itself: nothing else asks for it while the workspace keeps the folder.
+          if (outcome === 'failed') this.schedule(`p:${repoRel}`, () => this.attempt({ code: 'IO_ERROR', repoRel }, () => this.pruneRepo(repoRel)));
+        },
+      });
+    }
+    this.emptied?.clear();
     let results: RepoWriteResult[];
     try {
       results = await this.send(items);
@@ -2271,8 +2343,12 @@ export class SyncEngine {
           const left = await this.lstat(this.repoAbs(repoRel));
           this.check();
           if (left?.isDirectory()) {
-            // Refused (reported) or the session is ending: the file waits for the next pass, as after any such write.
-            if (await this.repoFolderAsSynced(repoRel)) return;
+            if (await this.repoFolderAsSynced(repoRel)) {
+              // A delete that failed in a batch is tried again by itself, and this file after it. Refused then too
+              // (reported), or the session is ending: the file waits for the next pass, as after any such write.
+              if (this.emptied !== undefined) this.enqueueAgain(plainRel);
+              return;
+            }
             // The repo changed below it meanwhile.
             return this.kindConflict(plainRel, repoRel, { dir: true });
           }
@@ -2446,17 +2522,30 @@ export class SyncEngine {
         // While a write is unconfirmed the record stands for the repo (M7 design 5.5).
         const nonce = stale ? current.cipherNonce : await this.nonceOf(current.repoRel);
         if (nonce === current.cipherNonce) {
-          const removed = await this.writeRepoOne({ op: 'remove', repoRel: current.repoRel, nonce }, { plainRel: key });
-          if (removed === 'ok') {
-            this.state.delete(key);
-            this.counters.repoDeletes++;
-            parents.add(parentRel(current.repoRel));
-            this.noteChange(key);
-          } else if (removed === 'changed') {
-            // Written since the check above: bring its content back.
-            this.state.delete(key);
-            this.enqueueRepo(current.repoRel);
+          const w: RepoWrite = { op: 'remove', repoRel: current.repoRel, nonce };
+          const settle = (removed: WriteOutcome): void => {
+            if (removed === 'ok') {
+              this.state.delete(key);
+              this.counters.repoDeletes++;
+              this.noteChange(key);
+            } else if (removed === 'changed') {
+              // Written since the check above: bring its content back.
+              this.state.delete(key);
+              this.enqueueRepo(current.repoRel);
+            } else if (removed === 'failed') {
+              // Only a batched one gets here failed.
+              this.enqueueAgain(key);
+            }
+          };
+          if (this.emptied !== undefined) {
+            const parent = parentRel(current.repoRel);
+            if (parent !== '') this.emptied.add(parent);
+            await this.writeRepoLater(w, { plainRel: key }, settle);
+            continue;
           }
+          const removed = await this.writeRepoOne(w, { plainRel: key });
+          settle(removed);
+          if (removed === 'ok') parents.add(parentRel(current.repoRel));
           continue;
         }
         this.state.delete(key);

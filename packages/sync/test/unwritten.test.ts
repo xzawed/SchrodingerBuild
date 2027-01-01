@@ -516,7 +516,7 @@ test('a file that was written meanwhile is not in the answer', async () => {
   expect(await engine.unwritten(LONG)).toEqual({ files: [], deleted: [], complete: true });
 });
 
-test('a path asked about while a count starts over is judged by rules that are loaded', async () => {
+for (const now of ['*.env\n', '']) test(`a path asked about while a count starts over is judged by the rules of then: ${JSON.stringify(now)}`, async () => {
   const { ws } = await tmpPair();
   await putPlain(ws, '.gitignore', '*.env\n');
   await putPlain(ws, 'a.env', 'a\n');
@@ -547,11 +547,12 @@ test('a path asked about while a count starts over is judged by rules that are l
   await expect.poll(() => reads.length).toBe(2);
   reads[0]();
   await pause(20);
+  await putPlain(ws, '.gitignore', now);
   for (const open of reads.splice(1)) open();
   const rest = setInterval(() => reads.splice(0).forEach((open) => open()), 5);
   try {
-    expect(await asked).toBe(true);
-    expect(names(await count).files).toEqual(['.gitignore']);
+    expect(await asked).toBe(now !== '');
+    expect(names(await count).files).toEqual(now === '' ? ['.gitignore', 'a.env'] : ['.gitignore']);
   } finally {
     clearInterval(rest);
   }

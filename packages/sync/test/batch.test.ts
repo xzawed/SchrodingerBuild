@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import * as fsp from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { encryptPath, parseHeader } from '@sbuild/crypto';
+import { decryptPath, encryptPath, parseHeader } from '@sbuild/crypto';
 import type { SyncEngine, SyncEngineOptions } from '../src/engine.js';
 import type { SyncFs } from '../src/fs-util.js';
 import type { KeyRing } from '../src/keyring.js';
@@ -182,7 +182,7 @@ test('a failed write in a batch requeues its path', async () => {
   expect(issues).toEqual([]);
 });
 
-test('normal saves are not batched', async () => {
+test('a single save is one call', async () => {
   const pair = await tmpPair();
   const keys = makeKeys();
   const { engine, writer, issues } = batchedEngine(pair, keys);
@@ -191,12 +191,332 @@ test('normal saves are not batched', async () => {
   for (const rel of ['a.txt', 'b.txt', 'c.txt']) {
     await putPlain(pair.ws, rel, `${rel}\n`);
     engine.enqueueWorkspace(rel);
+    await engine.idle();
   }
-  await engine.idle();
 
   expect(sizes(writer)).toEqual([1, 1, 1]);
   expect(engine.stats().repoWrites).toBe(3);
   expect(issues).toEqual([]);
+});
+
+// ---- Saves that wait behind a slow write (session-end design 5.4) ---------------------------
+
+/** An engine whose first write, `first.txt`, waits for `writer.release()`: what is queued meanwhile waits behind it. */
+async function behind(files: Record<string, string>, overrides: Partial<SyncEngineOptions> = {}, fsOf?: (repo: string) => SyncFs) {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  for (const [rel, text] of Object.entries(files)) await putCipher(pair.repo, keys, rel, text);
+  // A slow disk must not end a batch early.
+  const started = batchedEngine(pair, keys, { clock: () => 0, ...(fsOf === undefined ? {} : { fs: fsOf(pair.repo) }), ...overrides });
+  const { engine, writer } = started;
+  await engine.initialLoad();
+  await putPlain(pair.ws, 'first.txt', 'first\n');
+  writer.hold();
+  engine.enqueueWorkspace('first.txt');
+  await writer.held;
+  const save = async (rel: string, text: string) => {
+    await putPlain(pair.ws, rel, text);
+    engine.enqueueWorkspace(rel);
+  };
+  const remove = async (rel: string) => {
+    await fsp.rm(join(pair.ws, rel), { recursive: true });
+    engine.enqueueWorkspace(rel);
+  };
+  const go = async () => {
+    writer.release();
+    await engine.idle();
+  };
+  const ops = () => writer.calls.slice(1).map((call) => call.map((w) => `${w.op} ${decryptPath(keys.nameKey, w.repoRel)}`));
+  return { ...started, pair, keys, save, remove, go, ops };
+}
+
+const behindWith = (fsOf: (repo: string) => SyncFs, files: Record<string, string>) => behind(files, {}, fsOf);
+
+/** A base fs that runs `hook` once, before the workspace file `rel` is read. */
+function onRead(rel: string, hook: () => Promise<void> | void): (repo: string) => SyncFs {
+  let armed = true;
+  return (repo) => {
+    const base = readOnlyRepoFs(repo);
+    const readFile = (async (path: string, ...rest: never[]) => {
+      if (armed && path.endsWith(join(sep, ...rel.split('/')))) {
+        armed = false;
+        await hook();
+      }
+      return base.readFile(path, ...rest);
+    }) as SyncFs['readFile'];
+    return { ...base, readFile };
+  };
+}
+
+const text = async (pair: Pair, keys: KeyRing, rel: string) =>
+  (await decryptAt(pair.repo, keys, rel).catch((err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? undefined : Promise.reject(err))))?.text;
+
+async function foldersOf(root: string): Promise<string[]> {
+  const entries = await fsp.readdir(root, { recursive: true, withFileTypes: true });
+  return entries.filter((entry) => entry.isDirectory() && entry.name !== '.git').map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join('/'));
+}
+
+test('saves queued behind a running write go in one call in queue order', async () => {
+  const { save, go, ops, writer, engine, issues } = await behind({});
+  const files = Array.from({ length: 70 }, (_, i) => `f${69 - i}.txt`);
+  for (const rel of files) await save(rel, `${rel}\n`);
+
+  await go();
+
+  expect(sizes(writer)).toEqual([1, 64, 6]);
+  expect(ops().flat()).toEqual(files.map((rel) => `put ${rel}`));
+  expect(engine.stats().repoWrites).toBe(71);
+  expect(issues).toEqual([]);
+});
+
+test('100 deletes and a renamed folder of 100 go in at most 10 calls', async () => {
+  const names = Array.from({ length: 100 }, (_, i) => `f${i}.txt`);
+  const files = names.flatMap((name, i) => [[`gone/d${i % 4}/${name}`, 'x\n'], [`old/sub/${name}`, `${name}\n`]]);
+  const { pair, keys, engine, remove, go, writer, issues } = await behind(Object.fromEntries(files));
+  for (const [i, name] of names.entries()) await remove(`gone/d${i % 4}/${name}`);
+  await fsp.rm(join(pair.ws, 'gone'), { recursive: true });
+  await fsp.rename(join(pair.ws, 'old'), join(pair.ws, 'new'));
+  engine.enqueueWorkspace('old');
+  engine.enqueueWorkspace('new');
+
+  await go();
+
+  expect(writer.calls.length).toBeLessThanOrEqual(10);
+  expect(engine.stats()).toMatchObject({ repoWrites: 101, repoDeletes: 200 });
+  expect(await foldersOf(pair.repo)).toEqual([encryptPath(keys.nameKey, 'new'), encryptPath(keys.nameKey, 'new/sub')]);
+  expect(await listTree(pair.repo)).toHaveLength(101);
+  expect(issues).toEqual([]);
+});
+
+test('a full rescan with batching on still sends its deletes one by one', async () => {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  for (const rel of ['d/a.txt', 'd/b.txt']) await putCipher(pair.repo, keys, rel, `${rel}\n`);
+  const { engine, writer } = batchedEngine(pair, keys);
+  await engine.initialLoad();
+  await fsp.rm(join(pair.ws, 'd'), { recursive: true });
+
+  await engine.fullRescan();
+
+  expect(writer.calls.map((call) => call.map((w) => w.op))).toEqual([['remove'], ['remove'], ['prune']]);
+});
+
+test('a file put back while its write waits ends with the put-back text', async () => {
+  let t!: Awaited<ReturnType<typeof behind>>;
+  const fsOf = onRead('b.txt', () => t.save('a.txt', 'v1\n'));
+  t = await behindWith(fsOf, { 'a.txt': 'v1\n' });
+  await t.save('a.txt', 'v2\n');
+  await t.save('b.txt', 'b\n');
+
+  await t.go();
+
+  expect(await text(t.pair, t.keys, 'a.txt')).toBe('v1\n');
+  expect(await text(t.pair, t.keys, 'b.txt')).toBe('b\n');
+  expect(t.issues).toEqual([]);
+});
+
+test('a new file deleted while its write waits is not left in the clone', async () => {
+  let t!: Awaited<ReturnType<typeof behind>>;
+  const fsOf = onRead('b.txt', () => t.remove('dir'));
+  t = await behindWith(fsOf, {});
+  await t.save('dir/new.txt', 'new\n');
+  await t.save('b.txt', 'b\n');
+
+  await t.go();
+
+  expect((await listTree(t.pair.repo)).sort()).toEqual(['first.txt', 'b.txt'].map((rel) => encryptPath(t.keys.nameKey, rel)).sort());
+  expect(t.issues).toEqual([]);
+});
+
+test('a host that answers failed to every write', async () => {
+  const { save, go, writer, engine, issues } = await behind({});
+  const files = ['a.txt', 'b.txt', 'c.txt'];
+  for (const rel of files) await save(rel, `${rel}\n`);
+  for (let i = 0; i < 40; i++) writer.next({ kind: 'failed' });
+  // The first write was asked for before: it lands.
+  writer.nextFor(writer.writes[0].repoRel, 'real');
+
+  await go();
+
+  // Together once, then each alone: one try and three more.
+  expect(sizes(writer)).toEqual([1, 3, ...Array<number>(12).fill(1)]);
+  expect(issues).toEqual(files.map((plainRel) => ({ code: 'IO_ERROR', plainRel })));
+  expect(engine.stats().repoWrites).toBe(1);
+});
+
+test("a delete answered changed brings the host's file back", async () => {
+  let t!: Awaited<ReturnType<typeof behind>>;
+  const fsOf = onRead('b.txt', async () => void (await putCipher(t.pair.repo, t.keys, 'x.txt', 'theirs\n')));
+  t = await behindWith(fsOf, { 'x.txt': 'x1\n' });
+  await t.remove('x.txt');
+  await t.save('b.txt', 'b\n');
+
+  await t.go();
+
+  expect(t.ops()).toEqual([['remove x.txt', 'put b.txt']]);
+  expect(await fsp.readFile(join(t.pair.ws, 'x.txt'), 'utf8')).toBe('theirs\n');
+  expect(await text(t.pair, t.keys, 'x.txt')).toBe('theirs\n');
+  expect(t.engine.stats().repoDeletes).toBe(0);
+});
+
+test('a delete that fails among others is tried again', async () => {
+  const { pair, keys, remove, go, writer, engine, issues } = await behind({ 'dir/one.txt': '1\n', 'b.txt': 'b\n' });
+  await remove('dir/one.txt');
+  await remove('b.txt');
+  writer.nextFor(encryptPath(keys.nameKey, 'dir/one.txt'), { kind: 'failed' });
+
+  await go();
+
+  expect(await listTree(pair.repo)).toEqual([encryptPath(keys.nameKey, 'first.txt')]);
+  expect(await foldersOf(pair.repo)).toEqual([]);
+  expect(engine.stats().repoDeletes).toBe(2);
+  expect(issues).toEqual([]);
+});
+
+test.each([
+  ['once', 1],
+  // The writer refuses for good: nothing is asked for without an end, the next rescan does it.
+  ['every time', 50],
+])('a folder replaced by a file, when a delete below it fails %s', async (_what, times) => {
+  const { pair, keys, save, remove, go, writer, engine } = await behind({ 'k/a.txt': 'a\n', 'k/b.txt': 'b\n' });
+  await remove('k');
+  await save('k', 'a file now\n');
+  const refused = encryptPath(keys.nameKey, 'k/a.txt');
+  writer.nextFor(refused, ...Array(times).fill({ kind: 'failed' }));
+
+  await go();
+
+  if (times === 1) {
+    expect((await listTree(pair.repo)).sort()).toEqual([encryptPath(keys.nameKey, 'first.txt'), encryptPath(keys.nameKey, 'k')].sort());
+    expect((await decryptAt(pair.repo, keys, 'k')).text).toBe('a file now\n');
+  } else {
+    expect(await listTree(pair.repo)).toContain(refused);
+    expect(writer.calls.length).toBeLessThan(20);
+  }
+  expect(engine.stats().conflicts).toBe(0);
+});
+
+test('a folder that could not be pruned with its last file is pruned also when the workspace keeps it', async () => {
+  const { pair, keys, remove, go, writer, issues } = await behind({ 'dir/one.txt': '1\n', 'b.txt': 'b\n' });
+  await remove('dir/one.txt');
+  await remove('b.txt');
+  writer.nextFor(encryptPath(keys.nameKey, 'dir'), { kind: 'failed' });
+
+  await go();
+
+  expect(await foldersOf(pair.repo)).toEqual([]);
+  expect(await foldersOf(pair.ws)).toEqual(['dir']);
+  expect(issues).toEqual([]);
+});
+
+test('a file made again keeps its folder', async () => {
+  const { pair, keys, save, remove, go, ops, issues } = await behind({ 'dir/one.txt': '1\n', 'dir/two.txt': '2\n' });
+  await remove('dir/one.txt');
+  await remove('dir/two.txt');
+  await save('dir/new.txt', 'new\n');
+
+  await go();
+
+  // The folder is asked for once the whole call is through.
+  expect(ops()).toEqual([['remove dir/one.txt', 'remove dir/two.txt', 'put dir/new.txt', 'prune dir']]);
+  expect(await text(pair, keys, 'dir/new.txt')).toBe('new\n');
+  expect(issues).toEqual([]);
+});
+
+test('a folder that could not be pruned with its last file is pruned after all', async () => {
+  const { pair, keys, engine, remove, go, writer, issues } = await behind({ 'dir/one.txt': '1\n', 'b.txt': 'b\n' });
+  // Only the file's event has come.
+  await fsp.rm(join(pair.ws, 'dir'), { recursive: true });
+  engine.enqueueWorkspace('dir/one.txt');
+  await remove('b.txt');
+  writer.nextFor(encryptPath(keys.nameKey, 'dir'), { kind: 'failed' });
+
+  await go();
+
+  expect(await foldersOf(pair.repo)).toEqual([]);
+  expect(issues).toEqual([]);
+});
+
+test('a repo job between two saves splits the batch', async () => {
+  const { pair, keys, engine, save, go, ops } = await behind({});
+  await save('a.txt', 'a\n');
+  engine.enqueueRepo(await putCipher(pair.repo, keys, 'pulled.txt', 'p\n'));
+  await save('b.txt', 'b\n');
+
+  await go();
+
+  expect(ops()).toEqual([['put a.txt'], ['put b.txt']]);
+  expect(await fsp.readFile(join(pair.ws, 'pulled.txt'), 'utf8')).toBe('p\n');
+});
+
+test('a .gitignore goes alone in its place', async () => {
+  const { save, go, ops } = await behind({});
+  await save('a.txt', 'a\n');
+  await save('c.txt', 'c\n');
+  await save('.gitignore', '*.log\n');
+  await save('b.log', 'left out\n');
+  await save('d.txt', 'd\n');
+
+  await go();
+
+  expect(ops()).toEqual([['put a.txt', 'put c.txt'], ['put .gitignore'], ['put d.txt']]);
+});
+
+test('a save followed by many ignored paths goes first', async () => {
+  // A clock that moves on at every look: the batch has waited long enough after a hundred paths.
+  let now = 0;
+  const { engine, writer, save, go, ops } = await behind({ '.gitignore': 'node_modules/\n' }, { clock: () => now++ });
+  await save('a.txt', 'a\n');
+  for (let i = 0; i < 2_000; i++) engine.enqueueWorkspace(`node_modules/f${i}`);
+  const apply = writer.apply.bind(writer);
+  let waiting: number | undefined;
+  writer.apply = (writes) => {
+    waiting ??= (engine as unknown as { queue: unknown[] }).queue.length;
+    return apply(writes);
+  };
+
+  await go();
+
+  expect(ops()).toEqual([['put a.txt']]);
+  expect(waiting).toBeGreaterThan(1_000);
+});
+
+test('a flush asked for during a run loses none of its saves', async () => {
+  let t!: Awaited<ReturnType<typeof behind>>;
+  let flush: Promise<unknown> | undefined;
+  const fsOf = onRead('dir/f3.txt', () => void (flush = t.engine.flushWorkspace({ timeoutMs: 20_000 })));
+  t = await behindWith(fsOf, {});
+  await t.save('a.txt', 'a\n');
+  for (let i = 0; i < 9; i++) await putPlain(t.pair.ws, `dir/f${i}.txt`, `${i}\n`);
+  t.engine.enqueueWorkspace('dir');
+  await t.save('z.txt', 'z\n');
+
+  await t.go();
+
+  expect(await flush).toEqual({ files: [], deleted: [], complete: true });
+  // What the run had taken from the queue went before the flush began.
+  expect(t.ops()[0]).toContain('put a.txt');
+  expect(t.ops()[0]).not.toContain('put z.txt');
+  expect(t.ops().flat().filter((op) => op === 'put a.txt')).toHaveLength(1);
+  expect(await listTree(t.pair.repo)).toHaveLength(12);
+  expect(t.issues).toEqual([]);
+});
+
+test('a flush sends its deletes in batches too', async () => {
+  const files = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`d${i % 2}/f${i}.txt`, `${i}\n`]));
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  for (const [rel, body] of Object.entries(files)) await putCipher(pair.repo, keys, rel, body);
+  const { engine, writer } = batchedEngine(pair, keys);
+  await engine.initialLoad();
+  for (const dir of ['d0', 'd1']) await fsp.rm(join(pair.ws, dir), { recursive: true });
+  await putPlain(pair.ws, 'd0', 'a file now\n');
+
+  expect(await engine.flushWorkspace({ timeoutMs: 20_000 })).toEqual({ files: [], deleted: [], complete: true });
+
+  expect(writer.calls.length).toBeLessThanOrEqual(3);
+  expect(await foldersOf(pair.repo)).toEqual([]);
+  expect(await listTree(pair.repo)).toEqual([encryptPath(keys.nameKey, 'd0')]);
 });
 
 test('a rekey sends its rewrites in batches and counts each result when it arrives', async () => {
