@@ -473,11 +473,9 @@ test('a file deleted between the listing and the read counts as changed, without
   const target = join(pair.repo, await putCipher(pair.repo, keys, 'gone.txt', 'gone\n'));
   await putCipher(pair.repo, keys, 'ok.txt', 'ok\n');
   let armed = false;
+  let reads = 0;
   const readFile = (async (...args: unknown[]) => {
-    if (armed && args[0] === target) {
-      armed = false;
-      await fsp.unlink(target);
-    }
+    if (armed && args[0] === target && reads++ === 0) await fsp.unlink(target);
     return (nodeFs.readFile as (...a: unknown[]) => Promise<unknown>)(...args);
   }) as SyncFs['readFile'];
   const { engine, issues } = startEngine(pair, keys, { fs: { ...nodeFs, readFile } });
@@ -485,9 +483,8 @@ test('a file deleted between the listing and the read counts as changed, without
   await rotate(engine);
   armed = true;
 
-  const started = Date.now();
   expect(await engine.rekeyRepo()).toEqual(result({ rewritten: 1, changed: 1 }));
-  expect(Date.now() - started).toBeLessThan(1000);
+  expect(reads).toBe(1);
   expect(existsSync(target)).toBe(false);
   expect(issues).toEqual([]);
 });
