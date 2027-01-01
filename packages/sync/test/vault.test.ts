@@ -511,11 +511,13 @@ test('a synced file in an ignored folder stays synced when its folder is moved a
   expect(await recordText(t, keys, `${moved}/${folder}/gen/new.txt`)).toBe('new\n');
 });
 
-test('a rule anchored to a folder still applies when it was moved away inside a folder that is moved away later', async () => {
-  const { t, keys, engine, issues } = await vaulted({ gitignore: '/app/sub/.env\n' });
-  await touch(engine, t, 'app/sub/a.js', 'a\n');
-  await touch(engine, t, 'app/sub/.env', 'A=1\n');
-  for (const folder of ['app/sub', 'app']) {
+// The long name is cut in the copy's name, which then does not tell it any more.
+for (const sub of ['sub', 'n'.repeat(130)]) {
+test(`a rule anchored to a folder still applies when it was moved away inside a folder that is moved away later (${sub.length} characters)`, async () => {
+  const { t, keys, engine, issues } = await vaulted({ gitignore: `/app/${sub}/.env\n` });
+  await touch(engine, t, `app/${sub}/a.js`, 'a\n');
+  await touch(engine, t, `app/${sub}/.env`, 'A=1\n');
+  for (const folder of [`app/${sub}`, 'app']) {
     const repoRel = encryptPath(keys.nameKey, folder);
     await fsp.rm(join(t.repo, repoRel), { recursive: true });
     await putCipher(t.repo, keys, folder, 'theirs\n');
@@ -525,13 +527,14 @@ test('a rule anchored to a folder still applies when it was moved away inside a 
   // Drops the records of the old paths, as the watcher's events would.
   await engine.fullRescan();
 
-  expect(issues.map(({ plainRel }) => plainRel)).toEqual(['app/sub', 'app']);
+  expect(issues.map(({ plainRel }) => plainRel)).toEqual([`app/${sub}`, 'app']);
   const outer = (await fsp.readdir(t.ws)).find((name) => name.includes('.sbuild-conflict-'))!;
   const inner = (await fsp.readdir(join(t.ws, outer))).find((name) => name.includes('.sbuild-conflict-'))!;
   const inRepo = (await listTree(t.repo)).map((rel) => decryptPath(keys.nameKey, rel)).sort();
-  expect(inRepo).toEqual(['.gitignore', 'app', `${outer}/sub`, `${outer}/${inner}/a.js`].sort());
+  expect(inRepo).toEqual(['.gitignore', 'app', `${outer}/${sub}`, `${outer}/${inner}/a.js`].sort());
   expect(await records(t)).toEqual([vaultFileName(keys.nameKey, `${outer}/${inner}/.env`)]);
 });
+}
 
 test('an ignored folder is vaulted file by file and its records go when it is removed', async () => {
   const { t, keys, engine } = await vaulted({ gitignore: 'secrets/\n' });

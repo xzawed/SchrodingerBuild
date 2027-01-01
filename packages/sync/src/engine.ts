@@ -976,16 +976,16 @@ export class SyncEngine {
     return false;
   }
 
-  /** Where an entry was before a folder above it was moved away as a conflict copy; undefined for any other path. */
+  /** Where an entry was before the folders above it were moved away as conflict copies; undefined for any other path. */
   private movedFrom(plainRel: string): string | undefined {
-    for (const [copy, moved] of this.forced) {
-      if (!isUnder(plainRel, copy)) continue;
-      // The copy's name alone does not tell when it was cut to fit.
-      const before = moved.original + plainRel.slice(copy.length);
-      return conflictFolderOriginal(before) ?? before;
+    // Undone from the last move to the first: each is recorded under the names of its time. A copy's name alone does
+    // not tell the folder's when it was cut to fit.
+    let before = plainRel;
+    for (const [copy, moved] of [...this.forced].reverse()) {
+      if (isUnder(before, copy)) before = moved.original + before.slice(copy.length);
     }
     // Moved in an earlier session.
-    return conflictFolderOriginal(plainRel);
+    return conflictFolderOriginal(before) ?? (before === plainRel ? undefined : before);
   }
 
   /** By the rules for its path or, below a moved folder, for its old path: a rule may name the old folder. */
