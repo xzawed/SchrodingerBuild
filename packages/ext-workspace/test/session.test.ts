@@ -1471,6 +1471,25 @@ describe('the end signal in the outbox', () => {
     });
   }
 
+  test('the wait counts from when the last look that found nothing began, not from one that failed', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const fail = (code: string) => Promise.reject(Object.assign(new Error(code), { code }));
+    const { ctl, engines } = await fakeController({
+      lstat: async () => {
+        calls++;
+        if (calls === 1) return new Promise((resolve) => setTimeout(resolve, 700)).then(() => fail('ENOENT'));
+        return calls === 2 ? fail('EIO') : {};
+      },
+    });
+    await ctl.start(startArgs());
+    await vi.advanceTimersByTimeAsync(2 * END_SIGNAL_CHECK_MS);
+    await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
+    expect(calls).toBe(3);
+    expect(engines[0].flushWorkspace.mock.calls[0][0].timeoutMs).toBe(END_STEP.flushMs - 2 * END_SIGNAL_CHECK_MS);
+    await ctl.stop();
+  });
+
   test('a signal that was there before the first check has waited for an unknown time', async () => {
     vi.useFakeTimers();
     const { ctl, engines } = await fakeController({ lstat: async () => ({}) });
