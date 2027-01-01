@@ -3700,7 +3700,10 @@ describe('M13 expected stops', () => {
     const reload = parseQueue({ runId: 'reload-x', steps: [{ step: 'command', window: 'container', id: 'workbench.action.reloadWindow' }] }).steps[0]!;
     expect(reload).toMatchObject({ step: 'command', id: 'workbench.action.reloadWindow' });
     expect(switchesWindow(reload, 'container', {})).toBe(true);
-    expect(switchesWindow(reload, 'local', {})).toBe(false);
+    // Only there: in any other window the queue would not resume after it but run it again.
+    for (const window of ['local', undefined]) {
+      expect(() => parseQueue({ runId: 'reload-x', steps: [{ step: 'command', window, id: 'workbench.action.reloadWindow' }] })).toThrow('steps.0.window');
+    }
     expect(() => parseQueue({ runId: 'reload-x', steps: [{ step: 'command', window: 'container', id: 'workbench.action.quit' }] })).toThrow();
   });
 

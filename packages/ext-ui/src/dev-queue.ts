@@ -1747,6 +1747,8 @@ function parseStep(v: unknown, at: string): Step {
       return { ...common, step: 'workspaceBytes', expect: int(v, 'expect', at, 1, Number.MAX_SAFE_INTEGER) };
     case 'command':
       keys('id', 'account');
+      // `switchesWindow` knows the reload of a container window only.
+      if (v.id === 'workbench.action.reloadWindow' && common.window !== 'container') throw new QueueError(`${at}.window`);
       return drop({
         ...common,
         step: 'command',
