@@ -95,7 +95,7 @@ SchrodingerBuild does **not** try to protect against:
 If you run your own server:
 
 - Never commit `.env` or the `secrets/` directory.
-- **Back up the root key and the database separately and securely.** The database holds every key only in wrapped form, and only the root key can unwrap them. If either one is lost without a backup, encrypted code cannot be recovered.
+- **Back up the root key and the database separately and securely.** The database holds every key only in wrapped form, and only the root key can unwrap them. If either one is lost without a backup, encrypted code cannot be recovered. How to back up and restore, and which access to revoke again after a restore, is in [`docs/operations/deploy-server.md`](docs/operations/deploy-server.md).
 - Never expose the server over plain HTTP. Put it behind a TLS reverse proxy and enable the HTTPS-only settings described in `.env.example`.
 - Use the development-only mail setting (`MAIL_TRANSPORT=log`) only for local development, because it writes account links and codes to the server log.
 - Keep your deployment up to date with the latest `master`.

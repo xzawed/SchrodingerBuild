@@ -94,17 +94,16 @@ describe('UserService', () => {
     await expect(users.get(randomUUID())).rejects.toThrow(UserNotFoundError);
   });
 
-  test('verifySealedSecrets and resealSecrets skip NULL totp secrets', async () => {
+  test('sealedSecrets and resealSecrets skip NULL totp secrets', async () => {
     const pending = await users.create({ email: 'pending@x.com', password: 'long enough password', role: 'developer' });
     const sealed = await users.create({ email: 'dev@x.com', password: 'long enough password', role: 'developer' });
     await db.pool.query('UPDATE users SET totp_secret_enc = NULL WHERE id = $1', [pending.id]);
 
-    await expect(users.verifySealedSecrets()).resolves.toBeUndefined();
+    expect((await users.sealedSecrets()).map((s) => s.context)).toEqual([`totp:${sealed.id}`]);
 
     const audit = new AuditService(db.pool);
     const rotatedKeys = new KeyService(db.pool, new EnvKeyProvider({ id: 'root-b', key: randomBytes(32) }, rootA), audit);
     const rotated = new UserService(db.pool, rotatedKeys, audit);
-    await expect(rotated.verifySealedSecrets()).resolves.toBeUndefined();
     expect(await rotated.resealSecrets()).toBe(1);
     expect(await rotated.resealSecrets()).toBe(0);
 

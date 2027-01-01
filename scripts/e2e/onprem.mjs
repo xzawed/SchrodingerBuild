@@ -51,7 +51,8 @@ function compose(args, opts = {}) {
   return execFileSync('docker', ['compose', '-p', PROJECT, ...files, ...args], {
     cwd: ROOT,
     encoding: 'utf8',
-    stdio: opts.inherit ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+    stdio: opts.inherit ? 'inherit' : [opts.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    input: opts.input,
     maxBuffer: 256 * 1024 * 1024,
     env: opts.env === undefined ? process.env : { ...process.env, ...opts.env },
   });
@@ -204,13 +205,11 @@ async function up() {
   const adminPassword = randomBytes(18).toString('base64url');
   let boot;
   try {
-    boot = compose([
-      'exec', '-T', 'server', 'node', 'packages/server/dist/bootstrap.js', 'create-admin',
-      // One argument each: a base64url password can start with '-', which parseArgs refuses as a separate value.
-      '--email=admin@e2e.local', `--password=${adminPassword}`,
-    ]);
+    boot = compose(
+      ['exec', '-T', 'server', 'node', 'packages/server/dist/bootstrap.js', 'create-admin', '--email=admin@e2e.local', '--password-stdin'],
+      { input: `${adminPassword}\n` },
+    );
   } catch (err) {
-    // The error message carries the command line, which has the password.
     fail(`create-admin failed (exit ${err.status ?? 'n/a'})`);
   }
   const uri = boot.match(/otpauth:\/\/\S+/)?.[0];
