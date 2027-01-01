@@ -14,7 +14,7 @@ function databaseWarning(databaseUrl: string): string | undefined {
   // Never connected: pg works out the host and the TLS settings from the URL and its own environment variables.
   const { host, ssl } = new pg.Client({ connectionString: databaseUrl });
   // sslmode=disable is a choice as well, for a private network.
-  if (ssl || /[?&]sslmode=/.test(databaseUrl) || isOwnNetwork(host)) return undefined;
+  if (ssl || process.env.PGSSLMODE || /[?&]sslmode=/.test(databaseUrl) || isOwnNetwork(host)) return undefined;
   return (
     'DATABASE_URL names another machine and has no sslmode: password hashes, wrapped keys and audit rows go over the ' +
     'network unencrypted; add sslmode=verify-full'

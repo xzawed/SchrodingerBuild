@@ -44,6 +44,13 @@ describe('the database connection', () => {
   ])('no warning: %s', async (DATABASE_URL) => {
     expect(await warnings({ DATABASE_URL })).toEqual([]);
   });
+
+  // pg takes the mode from here when the URL has none.
+  test.each(['disable', 'verify-full'])('no warning when PGSSLMODE is %s', async (mode) => {
+    vi.stubEnv('PGSSLMODE', mode);
+    onTestFinished(() => void vi.unstubAllEnvs());
+    expect(await warnings({ DATABASE_URL: 'postgres://sbuild:db-password@db.example.com/sbuild' })).toEqual([]);
+  });
 });
 
 describe('the mail connection', () => {
