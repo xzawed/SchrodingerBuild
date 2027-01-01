@@ -368,3 +368,21 @@ test.skipIf(process.platform === 'win32')('symlinked files and folders are skipp
   expect(result).toEqual({ files: 1, bytes: 2, ignored: 0, skipped: 2 });
   expect(await listTree(pair.ws)).toEqual(['a.go']);
 });
+
+test('an import cut by a flush leaves the copied files, and the flush writes them', async () => {
+  const { pair, source } = await setup({ 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'c' });
+  const keys = makeKeys();
+  const ffs = faultyFs([{ method: 'open', match: (p) => p === join(source, 'b.txt'), times: 1, hold: true }]);
+  const { engine } = startEngine(pair, keys, { fs: ffs.fs });
+  await engine.initialLoad();
+  const outcome = engine.importFrom(source).catch((err: unknown) => err);
+  await ffs.held;
+
+  const flush = engine.flushWorkspace({ timeoutMs: 20_000 });
+  ffs.release();
+
+  expect(await outcome).toBeInstanceOf(LongJobInterruptedError);
+  expect(await flush).toEqual({ files: [], deleted: [], complete: true });
+  expect(await listTree(pair.ws)).toEqual(['a.txt']);
+  expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('a');
+});

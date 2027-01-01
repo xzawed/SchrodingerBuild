@@ -36,7 +36,7 @@ import { type KeyRing, isZeroKey } from './keyring.js';
 import { type RepoExpect, type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from './repo-writer.js';
 import { type RecordContent, SyncRecord, type SyncedFile } from './sync-record.js';
 import { type Look, type Unwritten, UnwrittenScan, neverSynced, settledLook } from './unwritten.js';
-import { type ContentRecord, IgnoredVault, type VaultConfig, type VaultRestore } from './vault.js';
+import { type ContentRecord, IgnoredVault, type VaultConfig, type VaultHost, type VaultRestore } from './vault.js';
 
 export type SyncIssueCode =
   | 'MALFORMED_NAME'
@@ -231,8 +231,21 @@ class Yielded extends Error {}
 
 /** A caller of `flushWorkspace` stops waiting for the job this long before its deadline and goes on with the count itself. */
 const FLUSH_COUNT_MS = 1_000;
+/** What `cloneAbove` answers when it took rules. No string: that is a folder, and a folder can have any name. */
+const NEW_RULES = Symbol('new rules');
 /** What the count has found by then is written before it goes on. */
 const FLUSH_SLICE_MS = 100;
+/** The last flush does not wait longer than this for one answer of the host: a minimized window's takes 30 s and more. */
+const HOST_SILENT_MS = 2_000;
+const HOST_LOOK_MS = 50;
+
+/** A `!flush` or `!last` job in the queue or under way; its callers wait for the same one. */
+interface Flush {
+  done: Promise<Unwritten | undefined>;
+  finish(answer: Unwritten | undefined): void;
+  /** Still in the queue. */
+  waiting: boolean;
+}
 
 /** The tracked files; `onHeld` hears of every content the repo now holds, `record` and `onChange` of every change. */
 class TrackedFiles extends Map<string, Entry> {
@@ -279,17 +292,6 @@ const repoWriteFailed = () => Object.assign(new Error('the repo write did not co
 const deepestFirst = (a: string, b: string) => b.split('/').length - a.split('/').length || (a < b ? -1 : a > b ? 1 : 0);
 
 const stoppedError = () => new Error('the sync engine has stopped');
-
-/** What `work` comes to, or undefined after `ms`. */
-async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), ms)));
-  try {
-    return await Promise.race([work, late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 const joinRel = (dir: string, name: string) => (dir === '' ? name : `${dir}/${name}`);
 const isUnder = (path: string, dir: string) => dir === '' || path.startsWith(`${dir}/`);
@@ -349,7 +351,9 @@ export class SyncEngine {
   private readonly projectId: string;
   private readonly keys: KeyRing;
   private readonly onIssue: (issue: SyncIssue) => void;
+  /** Refuses changes once the engine has stopped. */
   private readonly fs: SyncFs;
+  private readonly baseFs: SyncFs;
   private readonly repoWriter: RepoWriter;
   private readonly retryDelaysMs: number[];
   private readonly now: () => Date;
@@ -395,10 +399,12 @@ export class SyncEngine {
   private current: Job | undefined;
   /** Above 0 while the running job is between two steps that belong together. */
   private pinned = 0;
-  /** The `!flush` job in the queue or under way; every `flushWorkspace` call waits for the same one. */
-  private flush: { done: Promise<Unwritten | undefined>; finish(answer: Unwritten | undefined): void } | undefined;
-  /** It is still in the queue. */
-  private flushAsked = false;
+  private flush: Flush | undefined;
+  private last: Flush | undefined;
+  /** A last flush was asked for: no job that gives way is taken any more. */
+  private ending = false;
+  /** When the writes under way were sent. */
+  private sendingSince: number | undefined;
   /** Sent by that job already, and not touched from outside since. */
   private readonly flushSent = new Set<string>();
   /** When the last of its callers has its answer. From then on the job sends no path twice, so that it comes to an end. */
@@ -423,6 +429,11 @@ export class SyncEngine {
   /** Long jobs from their call until they settle, queued or running. */
   private longRunning = 0;
   private longInterrupted = false;
+  /** A flush raises it: a long job asked for under an older number ends. */
+  private longCut = 0;
+  /** `sealIgnored`, over all its calls. `checked`: the files whose record is as it should be. */
+  private readonly seal = { todo: [] as string[], checked: new Set<string>(), missed: new Set<string>(), until: 0 };
+  private sealing: Promise<boolean> | undefined;
   private readonly counters = {
     repoWrites: 0,
     workspaceWrites: 0,
@@ -437,7 +448,8 @@ export class SyncEngine {
     this.projectId = opts.projectId;
     this.keys = opts.keys;
     this.onIssue = opts.onIssue;
-    this.fs = this.guard(opts.fs ?? nodeFs);
+    this.baseFs = opts.fs ?? nodeFs;
+    this.fs = this.guard(this.baseFs);
     this.repoWriter = opts.repoWriter ?? directRepoWriter(this.fs, this.repoRoot);
     this.retryDelaysMs = opts.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
     this.now = opts.now ?? (() => new Date());
@@ -657,7 +669,7 @@ export class SyncEngine {
    * Writes repo files only; the workspace and the plaintext hashes stay as they are.
    */
   rekeyRepo(): Promise<RepoRekeyResult> {
-    return this.longJob(() => this.runExclusive(() => this.rekeyAll()));
+    return this.longJob((checkLong) => this.runExclusive(() => this.rekeyAll(checkLong)));
   }
 
   /**
@@ -666,17 +678,17 @@ export class SyncEngine {
    * is idle, so the writes the rescan requeued are done or reported.
    */
   importFrom(sourceRoot: string): Promise<ImportResult> {
-    return this.longJob(async () => {
+    return this.longJob(async (checkLong) => {
       const result = await this.runExclusive(async () => {
         const copied = await importTree({
           sourceRoot,
           workspaceRoot: this.workspaceRoot,
           repoRoot: this.repoRoot,
           fs: this.fs,
-          check: () => this.checkLong(),
+          check: checkLong,
         });
         // An interrupt during the last file's write finds no later entry to stop at.
-        this.checkLong();
+        checkLong();
         // In the same job, before the jobs the editor's file watcher queued for each copied entry: run on their own,
         // each would send its write alone instead of in the rescan's batches (M7 design 5.7, R5). They find their
         // records up to date afterwards.
@@ -691,7 +703,10 @@ export class SyncEngine {
     });
   }
 
-  /** Ends a running long job at its next entry and refuses later ones. Irreversible (for the end of a session). */
+  /**
+   * Ends a running long job at its next entry and refuses later ones. Irreversible (for the end of a session); a flush
+   * ends only those asked for before it.
+   */
   interruptLong(): void {
     this.longInterrupted = true;
   }
@@ -754,6 +769,104 @@ export class SyncEngine {
   private noteHeld(plainRel: string, plainHash: string): void {
     const asked = `${plainRel}\0${plainHash}`;
     if (this.asked.has(asked)) this.asked.set(asked, true);
+  }
+
+  /**
+   * After `dispose()` only (rejects before): brings the vault up to date with the ignored files `unwritten` finds, then
+   * prunes it, without the queue and the host. `missed`: files the vault takes but does not hold now. `complete: false`:
+   * the count or this pass is not done, and the next call goes on. With zeroed keys it writes nothing.
+   */
+  async sealIgnored(opts: { timeoutMs: number }): Promise<{ missed: number; complete: boolean }> {
+    if (!this.disposed) throw new Error('the engine is still running');
+    const { vault, seal } = this;
+    if (vault === undefined) return { missed: 0, complete: true };
+    const end = performance.now() + opts.timeoutMs;
+    // One pass at a time: a write that takes longer than its call is still at work on the vault.
+    seal.until = this.sealing === undefined ? end : Math.max(seal.until, end);
+    this.sealing ??= this.sealAll(vault).finally(() => (this.sealing = undefined));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<false>((resolve) => (timer = setTimeout(resolve, opts.timeoutMs, false)));
+    try {
+      const complete = await Promise.race([this.sealing, late]);
+      return { missed: seal.missed.size, complete };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** True once all is done. The time is looked at between two files, so every call gets on. */
+  private async sealAll(vault: IgnoredVault): Promise<boolean> {
+    // The job the stop has ended may have been at work on the vault.
+    await this.pump;
+    const zeroed = (): boolean => isZeroKey(this.keys.nameKey) || isZeroKey(this.keys.active.key);
+    const check = (): void => {
+      if (zeroed()) throw new Stopped();
+    };
+    const host: VaultHost = {
+      fs: this.baseFs,
+      workspaceRoot: this.workspaceRoot,
+      projectId: this.projectId,
+      keys: this.keys,
+      check,
+      checkYield: check,
+      requireKey: check,
+      // Without a look at the repo: of a file that only the host has put there, no conflict copy was made, and the record
+      // is all that holds the text of this workspace.
+      belongs: async (plainRel) => !neverSynced(plainRel) && !this.state.has(plainRel) && (await this.scan.leftOut(plainRel, false)),
+      held: (plainRel, plainHash) => this.noteHeld(plainRel, plainHash),
+    };
+    const { todo, checked, missed } = this.seal;
+    let again = false;
+    let old: string[] | undefined;
+    const stuck: string[] = [];
+    return vault.lent(host, async () => {
+      do {
+        if (zeroed()) return false;
+        todo.push(...this.scan.takeLeft());
+        const rel = todo.pop();
+        if (rel !== undefined) {
+          try {
+            const seen = await vault.seal(rel);
+            if (seen === 'belongs') {
+              checked.add(rel);
+            } else {
+              todo.push(...seen);
+              // Gone since it was counted, and maybe after the prune list was made.
+              old?.push(rel);
+            }
+            missed.delete(rel);
+          } catch {
+            if (zeroed()) todo.push(rel);
+            else missed.add(rel);
+          }
+          continue;
+        }
+        if (!this.scan.settled) {
+          await this.scan.count({ timeoutMs: FLUSH_SLICE_MS, goOn: true });
+          // What is ignored is not known.
+          if (this.scan.blocked) return false;
+          continue;
+        }
+        old ??= [...vault.paths()].filter((path) => !checked.has(path) && !missed.has(path));
+        const path = old.pop();
+        if (path !== undefined) {
+          try {
+            await vault.pruneOne(path);
+            checked.add(path);
+          } catch {
+            stuck.push(path);
+          }
+          continue;
+        }
+        if ((missed.size === 0 && stuck.length === 0) || again) return true;
+        // Another program may have had the file open. A record that stays brings back a file the user deleted.
+        again = true;
+        await this.sleep(this.retryDelaysMs[0] ?? 0);
+        todo.push(...missed);
+        old.push(...stuck.splice(0));
+      } while (performance.now() < this.seal.until);
+      return false;
+    });
   }
 
   /** Paths not vaulted this session, summed over the reasons. */
@@ -904,46 +1017,98 @@ export class SyncEngine {
    * clone is not walked. The job goes first in the queue, and a rescan or the work of a single path ends at its next
    * entry for it. `timeoutMs` bounds the answer and not the job: a write the host is silent about stays under way, and
    * the next call waits for the same job. On a stopped engine it only counts.
+   *
+   * `last`: the session ends, and `dispose()` comes next. The jobs that give way are dropped and none is taken any more;
+   * it goes behind the others, which a user waits for (a merge). It tries again until nothing is left or the time is up,
+   * and does not wait for a host that is silent.
    */
-  async flushWorkspace(opts: { timeoutMs: number }): Promise<Unwritten> {
-    if (this.halted) return this.unwritten(opts);
+  async flushWorkspace(opts: { timeoutMs: number; last?: true }): Promise<Unwritten> {
+    if (this.halted) return this.unwritten({ timeoutMs: opts.timeoutMs });
+    this.longCut++;
     const end = performance.now() + opts.timeoutMs;
     this.flushUntil = Math.max(this.flushUntil, end);
-    const answer = await within(this.askFlush(), Math.max(opts.timeoutMs - FLUSH_COUNT_MS, opts.timeoutMs / 2));
-    return answer ?? this.scan.count({ timeoutMs: Math.max(1, end - performance.now()), goOn: true });
+    const job = opts.last ? this.askLast() : this.askFlush();
+    const answer = await this.answerOf(job, Math.max(opts.timeoutMs - FLUSH_COUNT_MS, opts.timeoutMs / 2), opts.last);
+    return answer ?? this.scan.count({ timeoutMs: Math.min(Math.max(1, end - performance.now()), FLUSH_COUNT_MS), goOn: true });
+  }
+
+  /** What `job` comes to; undefined after `ms` and, for the last one, once the host was silent for `HOST_SILENT_MS`. */
+  private answerOf(job: Promise<Unwritten | undefined>, ms: number, last?: true): Promise<Unwritten | undefined> {
+    const asked = performance.now();
+    return new Promise((resolve) => {
+      const finish = (answer: Unwritten | undefined): void => {
+        clearTimeout(timer);
+        clearInterval(looks);
+        resolve(answer);
+      };
+      const timer = setTimeout(finish, ms, undefined);
+      const look = (): void => {
+        if (this.sendingSince !== undefined && performance.now() - Math.max(asked, this.sendingSince) >= HOST_SILENT_MS) finish(undefined);
+      };
+      const looks = last ? setInterval(look, HOST_LOOK_MS) : undefined;
+      void job.then(finish);
+    });
   }
 
   private askFlush(): Promise<Unwritten | undefined> {
     if (this.flush !== undefined) {
       // What was saved since is written too. Without an event it is seen if the count had been complete.
-      if (!this.flushAsked) {
+      if (!this.flush.waiting) {
         this.flushSent.clear();
         this.scan.againIfWhole();
       }
       return this.flush.done;
     }
+    this.flush = this.startFlush('!flush', () => this.flushAll(), () => (this.flush = undefined));
+    return this.flush.done;
+  }
+
+  private askLast(): Promise<Unwritten | undefined> {
+    if (this.last !== undefined) return this.last.done;
+    this.ending = true;
+    clearTimeout(this.gitignoreTimer);
+    this.gitignoreTimer = undefined;
+    for (const rel of this.waitingPaths()) this.scan.touch(rel);
+    for (const job of this.queue.splice(0)) {
+      if (job.yields === true) this.queued.delete(job.key);
+      else this.queue.push(job);
+    }
+    const rounds = async (): Promise<Unwritten> => {
+      for (let round = 0; ; round++) {
+        const answer = await this.flushAll();
+        const left = answer.files.length + answer.deleted.length > 0 || !answer.complete;
+        const delay = this.retryDelaysMs[Math.min(round, this.retryDelaysMs.length - 1)];
+        if (!left || delay === undefined || performance.now() + delay >= this.flushUntil) return answer;
+        await this.sleep(delay);
+        this.check();
+      }
+    };
+    this.last = this.startFlush('!last', rounds, () => undefined);
+    return this.last.done;
+  }
+
+  private startFlush(key: '!flush' | '!last', work: () => Promise<Unwritten>, over: () => void): Flush {
     let resolve!: (answer: Unwritten | undefined) => void;
     const done = new Promise<Unwritten | undefined>((r) => (resolve = r));
     const finish = (answer: Unwritten | undefined): void => {
-      this.flush = undefined;
-      this.flushAsked = false;
+      flush.waiting = false;
+      over();
       resolve(answer);
     };
-    this.flush = { done, finish };
-    this.flushAsked = true;
+    const flush: Flush = { done, finish, waiting: true };
     const run = async (): Promise<void> => {
-      this.flushAsked = false;
+      flush.waiting = false;
       let answer: Unwritten | undefined;
       try {
-        answer = await this.flushAll();
+        answer = await work();
       } finally {
         finish(answer);
       }
     };
-    this.schedule('!flush', run, { front: true });
+    this.schedule(key, run, key === '!flush' ? { front: true } : {});
     // A job that waits before a retry gives way now.
     if (this.current?.yields === true) for (const wake of [...this.wakers]) wake();
-    return done;
+    return flush;
   }
 
   /** The body of the `!flush` job. The count leads: only what it finds is sent, and it finds on while that is written. */
@@ -953,19 +1118,25 @@ export class SyncEngine {
     this.scan.hold();
     this.bulk = true;
     try {
-      await this.reloadRulesSafe();
+      const seen = { folders: new Set<string>(), rules: new Set<string>() };
       return await this.batched(async () => {
-        const folders = new Set<string>();
-        for (;;) {
+        await this.takeRules(seen.rules);
+        sending: for (;;) {
           const count = await this.scan.count({ timeoutMs: FLUSH_SLICE_MS, goOn: true });
           this.check();
           // What is gone first: its place may be wanted. Rules before anything they judge.
           const found = [...count.deleted, ...count.files.map((file) => file.plainRel)].filter((rel) => !this.flushSent.has(rel));
           const isRules = (rel: string) => lastSegment(rel) === GITIGNORE;
           for (const rel of [...found.filter(isRules), ...found.filter((rel) => !isRules(rel))]) {
-            // A .gitignore just sent: it may let in what comes next.
-            if (this.rulesDirty) await this.reloadRulesSafe();
-            const target = (await this.fileAbove(rel, folders)) ?? rel;
+            // A .gitignore just sent, or saved meanwhile: it may let in what comes next.
+            if (this.rulesDirty || this.rulesStale) await this.reloadRulesSafe();
+            const above = await this.cloneAbove(rel, seen);
+            if (above === NEW_RULES) {
+              // Judged and counted anew.
+              this.scan.again();
+              continue sending;
+            }
+            const target = above ?? rel;
             this.flushSent.add(rel);
             if (target !== rel && this.flushSent.has(target)) continue;
             this.flushSent.add(target);
@@ -985,21 +1156,64 @@ export class SyncEngine {
   }
 
   /**
-   * The folder above `plainRel` whose place a file has in the repo: that is for the two of them to settle, and a write
-   * below it is refused until then. `folders`: those seen to be folders there.
+   * The rules the repo has by now, whether an event told of them or not, before anything is judged by them. The repo is
+   * not walked: looked at are the recorded .gitignore files and the folders of the files in the vault, which another
+   * rule may let into the repo; the folders of a new file follow before it is sent (`cloneAbove`). `asked`: the folders
+   * looked at.
    */
-  private async fileAbove(plainRel: string, folders: Set<string>): Promise<string | undefined> {
+  private async takeRules(asked: Set<string>): Promise<void> {
+    const rules = [...this.state].filter(([plainRel]) => lastSegment(plainRel) === GITIGNORE).sort(([a], [b]) => (a < b ? -1 : 1));
+    for (const [, { repoRel }] of rules) await this.reverseSafe(repoRel);
+    await this.reloadRulesSafe();
+    const folders = new Set<string>();
+    for (const plainRel of this.vault?.paths() ?? []) for (let dir = plainRel; dir !== ''; ) folders.add((dir = parentRel(dir)));
+    // From the root down: what a folder's rules are worth depends on those above it.
+    for (const dir of [...folders].sort()) await this.takeRulesOf(dir, asked);
+  }
+
+  /** Takes the .gitignore the repo has in `dir` if the engine does not know of it. True when it did. */
+  private async takeRulesOf(dir: string, asked: Set<string>): Promise<boolean> {
+    if (asked.has(dir)) return false;
+    const plainRel = joinRel(dir, GITIGNORE);
+    // One in an ignored folder does not count (`IgnoreRules.reload`).
+    if (this.state.has(plainRel) || (dir !== '' && this.isIgnored(dir, true))) return false;
+    asked.add(dir);
+    const repoRel = this.encryptRel(plainRel, false);
+    if (repoRel === undefined) return false;
+    // Tried again like any look at the repo: a rule that is missed lets a file into the repo that it leaves out.
+    const found = await this.retry(() => this.lstat(this.repoAbs(repoRel)));
+    if (!found.ok || found.value === undefined) return false;
+    await this.reverseSafe(repoRel);
+    await this.reloadRulesSafe();
+    return this.state.has(plainRel);
+  }
+
+  /**
+   * What the repo has above `plainRel`, each folder looked at once. `NEW_RULES`: a .gitignore the engine did not know of,
+   * taken now. A path: the folder whose place a file has in the repo. That is for the two of them to settle, and a write
+   * below it is refused until then.
+   */
+  private async cloneAbove(plainRel: string, seen: { folders: Set<string>; rules: Set<string> }): Promise<string | typeof NEW_RULES | undefined> {
+    if (await this.takeRulesOf('', seen.rules)) return NEW_RULES;
     for (let at = plainRel.indexOf('/'); at !== -1; at = plainRel.indexOf('/', at + 1)) {
       const dir = plainRel.slice(0, at);
-      if (folders.has(dir)) continue;
-      const repoRel = this.encryptRel(dir, false);
-      const st = repoRel === undefined ? undefined : await this.lstat(this.repoAbs(repoRel)).catch(() => undefined);
-      this.check();
-      if (st === undefined) return undefined;
-      if (!st.isDirectory()) return dir;
-      folders.add(dir);
+      if (!seen.folders.has(dir)) {
+        const repoRel = this.encryptRel(dir, false);
+        const st = repoRel === undefined ? undefined : await this.inRepo(repoRel);
+        if (st === undefined) return undefined;
+        if (!st.isDirectory()) return dir;
+        seen.folders.add(dir);
+      }
+      if (await this.takeRulesOf(dir, seen.rules)) return NEW_RULES;
     }
     return undefined;
+  }
+
+  /** Undefined also when it cannot be read: the write that follows finds out. */
+  private async inRepo(repoRel: string): Promise<Stats | undefined> {
+    const st = await this.lstat(this.repoAbs(repoRel)).catch(() => undefined);
+    this.check();
+    return st;
   }
 
   idle(): Promise<void> {
@@ -1036,7 +1250,7 @@ export class SyncEngine {
   }
 
   private schedule(key: string, run: () => Promise<void>, opts: { front?: true; yields?: true } = {}): void {
-    if (this.halted || this.queued.has(key)) return;
+    if (this.halted || this.queued.has(key) || (this.ending && opts.yields)) return;
     this.queued.add(key);
     const job: Job = { key, run, ...(opts.yields ? { yields: true } : {}) };
     if (opts.front) this.queue.unshift(job);
@@ -1074,7 +1288,7 @@ export class SyncEngine {
   private halt(): void {
     for (const rel of this.waitingPaths()) this.scan.touch(rel);
     // Dropped from the queue below; one under way ends by itself.
-    if (this.flushAsked) this.flush?.finish(undefined);
+    for (const flush of [this.flush, this.last]) if (flush?.waiting) flush.finish(undefined);
     this.queue.length = 0;
     this.queued.clear();
     clearTimeout(this.gitignoreTimer);
@@ -1135,19 +1349,22 @@ export class SyncEngine {
    */
   private checkYield(): void {
     this.check();
-    if (this.flushAsked && this.pinned === 0 && this.current?.yields === true) throw new Yielded();
+    if ((this.flush?.waiting || this.last?.waiting) && this.pinned === 0 && this.current?.yields === true) throw new Yielded();
   }
 
-  private checkLong(): void {
-    this.check();
-    if (this.longInterrupted) throw new LongJobInterruptedError();
-  }
-
-  private async longJob<T>(fn: () => Promise<T>): Promise<T> {
+  /** `fn` gets the check it runs between two entries: that one throws once the job is to end. */
+  private async longJob<T>(fn: (checkLong: () => void) => Promise<T>): Promise<T> {
+    const cut = this.longCut;
+    const interrupt = (): void => {
+      if (this.longInterrupted || this.longCut !== cut) throw new LongJobInterruptedError();
+    };
     this.longRunning++;
     try {
-      if (this.longInterrupted) throw new LongJobInterruptedError();
-      return await fn();
+      interrupt();
+      return await fn(() => {
+        this.check();
+        interrupt();
+      });
     } finally {
       this.longRunning--;
     }
@@ -1566,11 +1783,13 @@ export class SyncEngine {
     this.record?.changing(items.filter(({ w }) => w.op === 'put' || w.op === 'remove').map(({ w }) => w.repoRel));
     const paths = items.flatMap(({ record }) => (record === undefined ? [] : [record.plainRel]));
     this.inFlight = items;
+    this.sendingSince = performance.now();
     for (const plainRel of paths) this.scan.sending(plainRel);
     try {
       return await this.repoWriter.apply(items.map(({ w }) => w));
     } finally {
       this.inFlight = [];
+      this.sendingSince = undefined;
       for (const plainRel of paths) this.scan.recheck(plainRel);
     }
   }
@@ -1886,6 +2105,8 @@ export class SyncEngine {
   private finishConflict(plainRel: string, copy: string): void {
     this.counters.conflicts++;
     this.report({ code: 'CONFLICT', plainRel });
+    // What was counted there has moved to the copy.
+    this.scan.touch(plainRel);
     this.enqueueWorkspace(copy);
   }
 
@@ -2729,8 +2950,8 @@ export class SyncEngine {
 
   // ---- rekey -------------------------------------------------------------------------------
 
-  private async rekeyAll(): Promise<RepoRekeyResult> {
-    this.checkLong();
+  private async rekeyAll(checkLong: () => void): Promise<RepoRekeyResult> {
+    checkLong();
     const { version, key } = this.keys.active;
     this.requireKey(key);
     const result: RepoRekeyResult = {
@@ -2747,7 +2968,6 @@ export class SyncEngine {
     };
     const unavailable = new Set<number>();
     const missing = new Set<number>();
-    const checkLong = () => this.checkLong();
     const walk = async (dir: string): Promise<void> => {
       const listed = await this.retry(() => this.fs.readdir(this.repoAbs(dir)), checkLong);
       this.check();
@@ -2757,7 +2977,7 @@ export class SyncEngine {
         return;
       }
       for (const name of listed.value) {
-        this.checkLong();
+        checkLong();
         const repoRel = joinRel(dir, name);
         if (neverSynced(repoRel)) continue;
         const probed = await this.retry(() => this.rekeyEntry(repoRel), checkLong);
