@@ -479,6 +479,32 @@ test('a host failure at the start is the error, and later a failed boundary', as
   expect(who(again)).toEqual(labels(60, 1));
 });
 
+test('a follow-up walk that the host fails leaves the kept result, whose links are still shown', async () => {
+  const { model, runner } = setup(Array.from({ length: 60 }, (_, k) => ({ text: stack(k + 1) })));
+  const busy = (skip: number) => (skip === 50 ? { error: 'busy' } as const : undefined);
+  model.onLog = busy;
+  const shown = ok(await runner.run(WORKSPACE));
+  expect(shown.hostFailed).toBe(true);
+  for (let i = 0; i < 10; i++) expect(ok(await runner.run(WORKSPACE, undefined, { follow: true })).hostFailed).toBe(true);
+  expect(runner.result(shown.key)).toBe(shown);
+  // Nor does one to another HEAD push out what other editors show.
+  for (let i = 51; i < 60; i++) await runner.run({ plainRel: PATH, commit: commitId(i) }, undefined, { follow: true });
+  expect(runner.result(shown.key)).toBe(shown);
+
+  // Shown after all: a caller that is not following joined the walk.
+  const follow = runner.run(WORKSPACE, undefined, { follow: true });
+  const joined = ok(await runner.run(WORKSPACE));
+  await follow;
+  expect(runner.result(joined.key)).toBe(joined);
+
+  // One that ends well takes the place.
+  model.onLog = undefined;
+  const again = ok(await runner.run(WORKSPACE, undefined, { follow: true }));
+  expect(again.hostFailed).toBe(false);
+  expect(runner.result(again.key)).toBe(again);
+  expect(runner.result(joined.key)).toBeUndefined();
+});
+
 test('a result says when a failure of the host stopped it, and only then', async () => {
   const top: Spec[] = [{ text: 'a\nb\n' }, { text: 'a\nb\nc\n' }];
   const stoppedBy = async (specs: readonly Spec[], prepare: (model: FakeModel) => void = () => {}) => {

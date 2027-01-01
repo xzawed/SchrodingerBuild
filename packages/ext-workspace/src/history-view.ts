@@ -861,7 +861,7 @@ export function registerHistoryView(
         pass();
         waiting();
       };
-      return runBlame(key, blame, (r) => r.run(next, waits), next);
+      return runBlame(key, blame, (r) => r.run(next, waits, { follow: true }), next);
     }
     blame.target = next;
     blame.result = undefined;
