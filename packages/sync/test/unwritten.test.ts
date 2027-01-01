@@ -285,6 +285,24 @@ test('a write without an answer counts only as long as it may still land', async
   expect(names(await engine.unwritten(LONG)).files).toEqual([]);
 });
 
+test('the texts the host may still apply are named oldest first', async () => {
+  const { pair, writer, engine } = await synced({ 'a.txt': 'v1\n' }, { retryDelaysMs: [] });
+  await putPlain(pair.ws, 'a.txt', 'v2\n');
+  writer.next({ kind: 'unanswered' });
+  engine.enqueueWorkspace('a.txt');
+  await engine.idle();
+  await putPlain(pair.ws, 'a.txt', 'v3\n');
+  writer.hold();
+  engine.enqueueWorkspace('a.txt');
+  await writer.held;
+  await putPlain(pair.ws, 'a.txt', 'v4\n');
+
+  const { files } = await engine.unwritten(LONG);
+
+  expect(files).toMatchObject([{ plainRel: 'a.txt', baseHash: sha('v1\n'), sent: [sha('v2\n'), sha('v3\n')] }]);
+  writer.release();
+});
+
 test('an answer that comes while the engine stops is still taken', async () => {
   const { pair, keys, writer, engine } = await synced({ 'a.txt': 'a1\n', 'b.txt': 'b1\n' });
   // `abort` of this writer does not cut the call short: the host finishes it and says so.

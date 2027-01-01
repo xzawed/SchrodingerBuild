@@ -33,7 +33,7 @@ const MERGE_ACTIONS: MergeAction[] = ['stale', 'edited', 'unsaved', 'binary', 't
 /** Every text of this extension that carries a repo or workspace path, with `name` in each of its places. */
 function messagesWith(name: string): string[] {
   const restored = restoreNotices(
-    { inPlace: [name, name], copies: [{ from: name, to: name }, { from: name, to: name, untitled: true }], consumed: [], kept: 1, missingVersions: [], discarded: 1 },
+    { inPlace: [name, name], copies: [{ from: name, to: name }, { from: name, to: name, untitled: true }], savedInPlace: [name], present: 0, consumed: [], kept: 1, missingVersions: [], discarded: 1 },
     { kept: 1, discarded: 1 },
   );
   return [
@@ -52,7 +52,7 @@ function messagesWith(name: string): string[] {
 test('a message shows a path in link form as text', () => {
   for (const name of LINK_FORM_NAMES) {
     const messages = messagesWith(name);
-    expect(messages).toHaveLength(2 * ISSUE_CODES.length + SKIP_REASONS.length + 3 + MERGE_ACTIONS.length + 2 + 2 * 4 + 3);
+    expect(messages).toHaveLength(2 * ISSUE_CODES.length + SKIP_REASONS.length + 4 + MERGE_ACTIONS.length + 2 + 2 * 4 + 3);
     for (const message of messages) {
       expect(editorLinks(message), message).not.toEqual([]);
       expect(editorLinks(noticeText(message)), message).toEqual([]);

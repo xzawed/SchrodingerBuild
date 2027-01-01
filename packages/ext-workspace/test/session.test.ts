@@ -1262,6 +1262,8 @@ test('restored drafts and kept records are announced on the workspace side only'
       engine.restoreVault.mockResolvedValue({ restored: 2, kept: 1, discarded: 0, missingVersions: [3] });
       engine.runExclusive.mockResolvedValue({
         inPlace: ['src/a.go'],
+        savedInPlace: ['src/saved.go', 'src/new.go'],
+        present: 3,
         copies: [
           { from: 'src/b.go', to: 'src/b.go.sbuild-draft-20261103T010203Z' },
           { from: 'Untitled-1', to: 'Untitled-1.sbuild-draft-20261103T010203Z', untitled: true },
@@ -1274,7 +1276,7 @@ test('restored drafts and kept records are announced on the workspace side only'
     },
   });
   const result = await ctl.start(startArgs());
-  expect(result.drafts).toEqual({ restored: 1, copies: 3, kept: 2, discarded: 0 });
+  expect(result.drafts).toEqual({ restored: 3, copies: 3, kept: 2, discarded: 0 });
   expect(result.ignored).toEqual({ restored: 2, kept: 1, discarded: 0 });
   expect(JSON.stringify(result)).not.toContain('src/');
   expect(onlyNumbers(result)).toBe(true);
@@ -1282,6 +1284,10 @@ test('restored drafts and kept records are announced on the workspace side only'
   expect(all).toContain('src/a.go');
   expect(all).toMatch(/임시본 2개/);
   expect(all).toMatch(/무시 파일 1개/);
+  expect(infos.filter((m) => m.includes('되살렸습니다') && !m.includes('제목 없는'))).toEqual([
+    'SchrodingerBuild: 저장소에 쓰지 못했던 파일 2개를 되살렸습니다: src/saved.go, src/new.go',
+    'SchrodingerBuild: 저장하지 않았던 수정 1개를 되살렸습니다: src/a.go',
+  ]);
   const untitledNotice = infos.find((m) => m.includes('제목 없는 편집기'));
   expect(untitledNotice).toContain('Untitled-1.sbuild-draft-20261103T010203Z');
   expect(untitledNotice).not.toContain('Untitled-2');
@@ -1290,6 +1296,11 @@ test('restored drafts and kept records are announced on the workspace side only'
   expect(changedNotice).toContain('Untitled-2 → Untitled-2.sbuild-draft-20261103T010203Z');
   expect(changedNotice).not.toContain('Untitled-1');
   await ctl.stop();
+});
+
+test('saved files whose content was already there get no notice', () => {
+  const drafts = { inPlace: [], copies: [], savedInPlace: [], present: 3, consumed: [], kept: 0, discarded: 0, missingVersions: [] };
+  expect(restoreNotices(drafts, { kept: 0, discarded: 0 })).toEqual({ info: [], warnings: [] });
 });
 
 test('the notice about kept records names every reason, damage and exclusion among them', async () => {

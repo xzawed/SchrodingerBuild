@@ -20,7 +20,7 @@ import {
   tmpPair,
 } from './helpers.js';
 import type { SyncEngineOptions } from '../src/engine.js';
-import { TEMP_PREFIX } from '../src/fs-util.js';
+import { TEMP_PREFIX, nodeFs, readCipherNonce, sha256hex } from '../src/fs-util.js';
 import type { KeyRing } from '../src/keyring.js';
 
 afterEach(cleanupAll);
@@ -884,4 +884,69 @@ test('a folder-versus-file conflict over an unavailable key version deletes the 
   expect((await decryptAt(pair.repo, keys, 'x/a.txt')).text).toBe('mine\n');
   expect(await listTree(pair.ws)).toEqual(['x/a.txt']);
   expect(engine.pendingVersions()).toEqual([]);
+});
+
+// ---- A start in a workspace that still has its files (session-end design 5.3) ---------------
+
+const hashOf = (text: string) => sha256hex(Buffer.from(text));
+
+/** A clone and a workspace with its files, and an engine that has neither loaded nor a record of them. */
+async function restarted(clone: Record<string, string>, workspace: Record<string, string>) {
+  const pair = await tmpPair();
+  const keys = makeKeys();
+  for (const [rel, text] of Object.entries(clone)) await putCipher(pair.repo, keys, rel, text);
+  for (const [rel, text] of Object.entries(workspace)) await putPlain(pair.ws, rel, text);
+  const writer = new ScriptedWriter(pair.repo);
+  const { engine, issues } = startEngine(pair, keys, { now, repoWriter: writer });
+  return { pair, keys, writer, engine, issues };
+}
+
+test('a file ahead of its base goes out as an edit', async () => {
+  const { pair, keys, writer, engine, issues } = await restarted({ 'src/x.txt': 'v1\n' }, { 'src/x.txt': 'mine\n' });
+  const nonce = await readCipherNonce(nodeFs, join(pair.repo, encryptPath(keys.nameKey, 'src/x.txt')));
+
+  await engine.adoptBases([{ plainRel: 'src/x.txt', bases: [hashOf('v0\n'), hashOf('v1\n')] }]);
+  await engine.initialLoad();
+  await engine.fullRescan();
+
+  expect(issues).toEqual([]);
+  expect(await listTree(pair.ws)).toEqual(['src/x.txt']);
+  expect((await decryptAt(pair.repo, keys, 'src/x.txt')).text).toBe('mine\n');
+  expect(writer.writes).toMatchObject([{ op: 'put', expect: { kind: 'nonce', nonce } }]);
+});
+
+test('with bases the clone has moved on from, a file becomes a conflict copy as before', async () => {
+  const { pair, keys, engine, issues } = await restarted({ 'x.txt': 'theirs\n' }, { 'x.txt': 'mine\n' });
+  await engine.adoptBases([{ plainRel: 'x.txt', bases: [hashOf('v1\n')] }]);
+  await engine.initialLoad();
+  await engine.fullRescan();
+  await expectBothKept(pair, keys, 'x.txt');
+  expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'x.txt' }]);
+});
+
+test('a base for a path with no workspace file brings the clone file in, and one without a clone file is a new file', async () => {
+  const { pair, keys, engine, issues } = await restarted({ 'x.txt': 'v1\n' }, { 'new.txt': 'mine\n' });
+  await engine.adoptBases([
+    { plainRel: 'x.txt', bases: [hashOf('v1\n')] },
+    { plainRel: 'new.txt', bases: [] },
+    { plainRel: 'gone/too.txt', bases: [hashOf('v1\n')] },
+  ]);
+  await engine.initialLoad();
+  await engine.fullRescan();
+  expect(issues).toEqual([]);
+  expect(await readText(join(pair.ws, 'x.txt'))).toBe('v1\n');
+  expect((await decryptAt(pair.repo, keys, 'new.txt')).text).toBe('mine\n');
+});
+
+test('a base is taken neither through a link, nor from a clone file that does not open, nor for a path that is not synced', async () => {
+  const { pair, keys, engine } = await restarted({ 'linked/x.txt': 'v1\n' }, { 'bad.txt': 'mine\n' });
+  const outside = await tmpPair();
+  await putPlain(outside.ws, 'x.txt', 'outside\n');
+  await fsp.symlink(outside.ws, join(pair.ws, 'linked'), 'junction');
+  await fsp.writeFile(join(pair.repo, encryptPath(keys.nameKey, 'bad.txt')), 'not encrypted');
+
+  await engine.adoptBases(['linked/x.txt', 'bad.txt', '.git/config', '../up.txt', 'a//b', ''].map((plainRel) => ({ plainRel, bases: [hashOf('v1\n')] })));
+
+  expect(await engine.initialLoad()).toEqual({ files: 0 });
+  expect(await readText(join(outside.ws, 'x.txt'))).toBe('outside\n');
 });

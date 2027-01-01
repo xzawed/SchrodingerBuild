@@ -17,6 +17,10 @@ export interface SealedMeta {
   /** Drafts: sha256 hex of the editor text (UTF-8) when it was last clean. */
   baseHash?: string;
   untitled?: boolean;
+  /** Drafts: the content was a saved file's bytes. */
+  saved?: true;
+  /** Drafts of saved files: like `baseHash`, for texts that were on their way to the clone; the newest `MAX_SENT`. */
+  sent?: string[];
 }
 
 export type RecordErrorCode = 'NOT_ENCRYPTED' | 'WRONG_PROJECT' | 'BAD_META';
@@ -38,6 +42,7 @@ const FILE_NAMES: Record<SealedKind, RegExp> = {
 const UNTITLED_PATH = /^Untitled(?:-\d{1,6})?$/;
 const HASH = /^[0-9a-f]{64}$/;
 const LENGTH_BYTES = 4;
+export const MAX_SENT = 8;
 export const MAX_META_BYTES = 64 * 1024;
 /** Bytes a sealed record adds around its content, at most. */
 export const RECORD_OVERHEAD_BYTES = HEADER_LENGTH + TAG_LENGTH + LENGTH_BYTES + MAX_META_BYTES;
@@ -59,11 +64,26 @@ export function isSafeRecordPath(path: string): boolean {
 
 function isValidMeta(meta: unknown): meta is SealedMeta {
   if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return false;
-  const { path, baseHash, untitled } = meta as Record<string, unknown>;
+  const { path, baseHash, untitled, saved, sent } = meta as Record<string, unknown>;
   if (typeof path !== 'string' || !isSafeRecordPath(path)) return false;
   if (baseHash !== undefined && (typeof baseHash !== 'string' || !HASH.test(baseHash))) return false;
   if (untitled !== undefined && typeof untitled !== 'boolean') return false;
+  if (saved !== undefined && (saved !== true || untitled === true)) return false;
+  if (sent !== undefined && !(Array.isArray(sent) && sent.length <= MAX_SENT && sent.every((hash) => typeof hash === 'string' && HASH.test(hash)))) {
+    return false;
+  }
   return untitled !== true || UNTITLED_PATH.test(path);
+}
+
+/** The known fields only. */
+function knownMeta({ path, baseHash, untitled, saved, sent }: SealedMeta): SealedMeta {
+  return {
+    path,
+    ...(baseHash === undefined ? {} : { baseHash }),
+    ...(untitled === undefined ? {} : { untitled }),
+    ...(saved === undefined ? {} : { saved }),
+    ...(sent === undefined ? {} : { sent }),
+  };
 }
 
 const recordPath = (kind: SealedKind, fileName: string) => `.sbuild-${kind}/${fileName}`;
@@ -79,10 +99,7 @@ export function sealRecord(p: {
 }): Buffer {
   if (!FILE_NAMES[p.kind].test(p.fileName) || !isValidMeta(p.meta)) throw new RecordError('BAD_META');
   if (isZeroKey(p.key)) throw new Error('refusing to encrypt with a zeroed key');
-  const meta: SealedMeta = { path: p.meta.path };
-  if (p.meta.baseHash !== undefined) meta.baseHash = p.meta.baseHash;
-  if (p.meta.untitled !== undefined) meta.untitled = p.meta.untitled;
-  const json = Buffer.from(JSON.stringify(meta), 'utf8');
+  const json = Buffer.from(JSON.stringify(knownMeta(p.meta)), 'utf8');
   if (json.length > MAX_META_BYTES) throw new RecordError('BAD_META');
   const length = Buffer.alloc(LENGTH_BYTES);
   length.writeUInt32BE(json.length);
@@ -126,11 +143,7 @@ export function openRecord(p: {
   if (!isValidMeta(meta)) throw new RecordError('BAD_META');
   return {
     kind: 'ok',
-    meta: {
-      path: meta.path,
-      ...(meta.baseHash === undefined ? {} : { baseHash: meta.baseHash }),
-      ...(meta.untitled === undefined ? {} : { untitled: meta.untitled }),
-    },
+    meta: knownMeta(meta),
     content: plaintext.subarray(metaEnd),
     dekVersion: header.dekVersion,
   };

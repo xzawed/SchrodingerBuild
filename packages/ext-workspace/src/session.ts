@@ -738,6 +738,11 @@ export function restoreNotices(
     );
   }
   if (drafts !== undefined) {
+    if (drafts.savedInPlace.length > 0) {
+      notices.info.push(
+        `SchrodingerBuild: 저장소에 쓰지 못했던 파일 ${drafts.savedInPlace.length}개를 되살렸습니다: ${listed(drafts.savedInPlace)}`,
+      );
+    }
     if (drafts.inPlace.length > 0) {
       notices.info.push(`SchrodingerBuild: 저장하지 않았던 수정 ${drafts.inPlace.length}개를 되살렸습니다: ${listed(drafts.inPlace)}`);
     }
@@ -1250,7 +1255,7 @@ export class WorkspaceController {
         pendingVersions: engine.pendingVersions(),
         issues: reporter.count,
         drafts: {
-          restored: restoredDrafts?.inPlace.length ?? 0,
+          restored: (restoredDrafts?.inPlace.length ?? 0) + (restoredDrafts?.savedInPlace.length ?? 0),
           copies: restoredDrafts?.copies.length ?? 0,
           kept: restoredDrafts?.kept ?? 0,
           discarded: restoredDrafts?.discarded ?? 0,
