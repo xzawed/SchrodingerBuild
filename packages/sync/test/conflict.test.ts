@@ -123,7 +123,6 @@ test('identical content on both sides is adopted without a conflict', async () =
     repoDeletes: 0,
     workspaceDeletes: 0,
     conflicts: 0,
-    repoUnapplied: 0,
   });
   expect(await listTree(pair.ws)).toEqual(['x.txt']);
 });

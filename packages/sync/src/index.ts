@@ -1,6 +1,7 @@
 export { KeyRing } from './keyring.js';
 export { type SyncFs, nodeFs, readCipherNonce, sha256hex } from './fs-util.js';
 export { scanRepoVersions } from './scan.js';
+export { type Unwritten, type UnwrittenFile } from './unwritten.js';
 export { type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from './repo-writer.js';
 export { isSafeRecordPath } from './sealed.js';
 export { type ConsumedDraft, type DraftInput, type DraftRestore, DraftStore } from './drafts.js';
