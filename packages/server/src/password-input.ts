@@ -3,6 +3,8 @@ import { StringDecoder } from 'node:string_decoder';
 // Far more than the longest password a login accepts (1024 characters of at most 4 bytes).
 const MAX_STDIN_BYTES = 8192;
 
+const STRAY_KEY = 'a key that types no character was pressed (an arrow key, Tab, ...); nothing was changed, start again';
+
 /** The message is safe to print: it never quotes what was read. */
 export class PasswordInputError extends Error {
   constructor(message: string) {
@@ -62,6 +64,7 @@ function typedLines(prompts: string[], input: NodeJS.ReadStream, output: Output)
     const lines: string[] = [];
     let line = '';
     let last = '';
+    let strayKey = false;
     const finish = (err?: Error): void => {
       input.removeListener('data', onData);
       input.removeListener('end', onEnd);
@@ -78,6 +81,8 @@ function typedLines(prompts: string[], input: NodeJS.ReadStream, output: Output)
         last = ch;
         if (endsCrLf) continue;
         if (ch === '\r' || ch === '\n') {
+          // Not before the line ends: the rest of it would be typed into the shell, and shown there.
+          if (strayKey) return finish(new PasswordInputError(STRAY_KEY));
           lines.push(line);
           line = '';
           if (lines.length === prompts.length) return finish();
@@ -88,6 +93,9 @@ function typedLines(prompts: string[], input: NodeJS.ReadStream, output: Output)
           line = Array.from(line).slice(0, -1).join('');
         } else if (ch >= ' ') {
           line += ch;
+        } else {
+          // An arrow key sends ESC and then characters, which would end up in the password unseen.
+          strayKey = true;
         }
       }
     };
