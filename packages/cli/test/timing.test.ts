@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { SessionMonitor } from '@sbuild/edit-client';
 import { expect, test } from 'vitest';
 import { CLEANUP_GRACE_MS, HELPER_EXIT_FLUSH_MS } from '../src/helper/main.js';
 import {
@@ -37,4 +40,21 @@ test('the guard deadline leaves room for several pings and the session check mat
   expect(GUARD_PING_MS * 3).toBeLessThanOrEqual(GUARD_DEADLINE_S * 1000);
   expect(SESSION_CHECK_MS).toBe(30_000);
   expect(UNREACHABLE_MS).toBe(270_000);
+
+  // What a monitor without times of its own, sbuild-ui's, sets its timers to.
+  const timers: number[] = [];
+  const clock = { now: () => 0, setTimeout: (_fn: () => void, ms: number) => (timers.push(ms), () => {}) };
+  const monitor = new SessionMonitor({ heartbeat: () => Promise.reject(new Error('unused')), clock });
+  monitor.start({ expiresAt: '', expiresInSec: 1 } as Parameters<typeof monitor.start>[0]);
+  monitor.stop();
+  expect(timers.sort((a, b) => a - b)).toEqual([1_000, SESSION_CHECK_MS, UNREACHABLE_MS]);
+});
+
+// The measurements time each way against numbers of their own, so that the results show them.
+test('the worst cases in scripts/e2e/m3a.mjs are those of worstCaseMs', () => {
+  const script = readFileSync(join(__dirname, '..', '..', '..', 'scripts', 'e2e', 'm3a.mjs'), 'utf8');
+  const line = /^export const WORST = \{(.+)\};$/m.exec(script.replaceAll('\r\n', '\n'));
+  const worst = [...line![1].matchAll(/([a-z-]+)'?: ([\d_]+)/g)].map((m) => [m[1], Number(m[2].replaceAll('_', ''))]);
+  const measured: CleanupPath[] = ['revoked', 'expired', 'unreachable', 'cli-exit', 'cli-hang'];
+  expect(Object.fromEntries(worst)).toEqual(Object.fromEntries(measured.map((path) => [path, worstCaseMs(path)])));
 });

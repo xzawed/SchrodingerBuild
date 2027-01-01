@@ -69,7 +69,7 @@ import { prepareTargetImage, type TargetImageDeps, type TargetStep } from './tar
 import { GIT_EMPTY_HOOKS } from './container-window.js';
 import type { UiContext } from './extension.js';
 import { OneAtATime, onChoice } from './flow-gate.js';
-import { isRequestableVersion, isUnavailableAnswer } from './keys.js';
+import { isRefusedVersion, isRequestableVersion } from './keys.js';
 import { SESSION_NOT_ENDED_TEXT, confirmServer, endStoredSession, obtainToken, tokenCheckFailed } from './login.js';
 import { MAVEN_SETTINGS_SCRIPT, mavenProxySettings } from './maven-settings.js';
 import { endNotice, isEndSessionReason, safeErrorName } from './notices.js';
@@ -443,7 +443,7 @@ export async function activateLocalWindow(ctx: UiContext): Promise<void> {
   await checkLeftoverContainers(ctx, root);
   const protectedRepo = await showDetectNotice(ctx, root);
   if (protectedRepo) {
-    ctx.status.text = statusText({ kind: 'local', protectedRepo });
+    ctx.status.text = statusText({ kind: 'local' });
     ctx.status.tooltip = 'SchrodingerBuild: 편집 시작';
     ctx.status.command = 'sbuild.startEditing';
     ctx.status.show();
@@ -518,7 +518,7 @@ async function readHostProjectConfig(
           fetched.push(k.key);
           return k.version === version ? k.key : undefined;
         } catch (err) {
-          if (isUnavailableAnswer(err)) return undefined;
+          if (isRefusedVersion(err)) return undefined;
           throw err;
         }
       },

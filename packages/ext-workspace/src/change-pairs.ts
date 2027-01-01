@@ -103,17 +103,17 @@ export interface PairReads {
   isDestroyed(version: number): boolean;
 }
 
-export interface PairRun<R = PairResult> {
+export interface PairRun {
   /**
    * The pairs of the whole run; undefined when cancelled (the session ended or the engine stopped). A run that failed
    * has no pairs and reads as unreadable, so the state still shows and the user hears that pairs were looked for in part.
    */
-  readonly done: Promise<R | undefined>;
+  readonly done: Promise<GroupPairResults | undefined>;
   /**
    * One-to-one identical pairs from what has been read so far (design 5.3), even when every side has been read and
    * `done` is still comparing. Undefined when cancelled.
    */
-  partial(): Promise<R | undefined>;
+  partial(): Promise<GroupPairResults | undefined>;
 }
 
 /** Each paired group's result; a group without candidates has none. */
@@ -123,23 +123,6 @@ const FAILED_RUN: PairResult = { pairs: [], skipped: 'unreadable', waitingKeys: 
 
 const yieldNow = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 const BLOB_STEP = 8;
-
-/**
- * Reads the first `limits.deleted` deleted and `limits.added` added candidates (the host's reads one call at a time
- * through `fetch`, the workspace files alongside) and pairs them. Past either cap the input is `capped`.
- */
-export function startChangePairing(
-  c: ChangeCandidates,
-  reads: PairReads,
-  cancelled: () => boolean,
-  limits: { deleted: number; added: number } = { deleted: MAX_PAIR_DELETED, added: MAX_PAIR_ADDED },
-): PairRun {
-  const run = startGroupPairing([c], reads, cancelled, limits);
-  return {
-    done: run.done.then((r) => r?.[c.group]),
-    partial: () => run.partial().then((r) => r?.[c.group]),
-  };
-}
 
 interface GroupReads {
   readonly c: ChangeCandidates;
@@ -151,16 +134,17 @@ interface GroupReads {
 }
 
 /**
- * Pairs each group's candidates within the group (design 5.6), with `limits` per group. The host blobs go on one line
- * in the order given (the staged group first), each group's deletions then its staged new files, each in state order,
- * BLOB_STEP at a time; the workspace files are read alongside.
+ * Pairs each group's candidates within the group (design 5.6): the first `limits.deleted` deleted and `limits.added`
+ * added ones of each. Past either cap a group's input is `capped`. The host blobs go on one line in the order given
+ * (the staged group first), each group's deletions then its staged new files, each in state order, BLOB_STEP at a time;
+ * the workspace files are read alongside.
  */
 export function startGroupPairing(
   groups: readonly ChangeCandidates[],
   reads: PairReads,
   cancelled: () => boolean,
   limits: { deleted: number; added: number } = { deleted: MAX_PAIR_DELETED, added: MAX_PAIR_ADDED },
-): PairRun<GroupPairResults> {
+): PairRun {
   const runs: GroupReads[] = groups.map((c) => {
     const deleted = c.deleted.slice(0, limits.deleted);
     const added = c.added.slice(0, limits.added);

@@ -8,7 +8,8 @@ export const WS = {
   start: 'sbuild.ws.start', // (...StartArgs) => StartResult
   ping: 'sbuild.ws.ping', // () => PingResult
   addKeys: 'sbuild.ws.addKeys', // (...AddKeysArgs) => void
-  repoChanged: 'sbuild.ws.repoChanged', // (RepoChangedArgs) => void
+  // ({ repoRels: string[] }) => void: repo-relative paths with `/` separators; '' means the whole repo.
+  repoChanged: 'sbuild.ws.repoChanged',
   stop: 'sbuild.ws.stop', // () => void
   saveDrafts: 'sbuild.ws.saveDrafts', // (SaveDraftsArgs) => SaveDraftsResult; called before stop
   rekey: 'sbuild.ws.rekey', // () => RekeyResult
@@ -34,10 +35,6 @@ export type KeyBytes = Uint8Array | ArrayBuffer;
 export interface VersionedKey {
   version: number;
   key: KeyBytes;
-}
-
-export interface ScanVersionsArgs {
-  projectId: string;
 }
 
 export interface StartMeta {
@@ -113,6 +110,7 @@ export type ImportCodeResult =
 
 export interface PingResult {
   pendingVersions: number[];
+  /** Issues reported so far. Only the e2e harness reads this one and `ignoredSkipped`. */
   issues: number;
   engineStopped: boolean;
   /** Ignored files not vaulted this session. */
@@ -157,11 +155,6 @@ export function encodeAddKeysArgs(p: {
   if (p.unavailable !== undefined) meta.unavailable = [...p.unavailable];
   if (p.destroyed !== undefined) meta.destroyed = [...p.destroyed];
   return [meta, ...p.keys.map((k) => k.key)];
-}
-
-export interface RepoChangedArgs {
-  /** Repo-relative paths with `/` separators; `''` means the whole repo. */
-  repoRels: string[];
 }
 
 export const REPO_ROOT = '/repo';

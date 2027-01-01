@@ -1,6 +1,8 @@
 /*
  * The host git of M4 (design 6.2, 6.3, spikes S4 and S5): status, blob reads and resolve marking in the session's
- * host clone. The clone's work tree is written by code in the dev container, so every call is guarded:
+ * host clone. Its work tree holds ciphertext the dev container asked for and whatever a pull brought. Since M7 `/repo`
+ * is read-only in the container and only `repo-apply.ts` writes the clone for it; against the container the guards on
+ * the work tree are kept as a second layer (M7 design 5.9). Every call is guarded:
  *
  * - `-c core.fsmonitor=false`: no fsmonitor hook or daemon.
  * - `-c core.hooksPath=<empty host folder>`: no hooks (`post-index-change` on `add`). The folder is checked empty
@@ -16,8 +18,8 @@
  * - `--literal-pathspecs`, and `--` before path arguments (`add` reads its paths NUL-separated from stdin).
  * - Status: `--no-optional-locks` (no `index.lock`, so it does not get in the way of the user's git) and
  *   `--ignore-submodules=all` (it does not run git inside a populated submodule, whose git directory may sit in the
- *   work tree where the container can write). Output past the cap keeps its complete records (conflicts and tracked
- *   changes come before untracked files) and is marked truncated.
+ *   work tree). Output past the cap keeps its complete records (conflicts and tracked changes come before untracked
+ *   files) and is marked truncated.
  * - Resolve marking stages only regular files (or a deletion) under plain folders, in one `git add`: a folder (an
  *   embedded repository would become a gitlink), a symlink or a junction is refused, and a failing `add` writes no
  *   part of the index.
@@ -47,7 +49,7 @@
  * errors or logs.
  */
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -254,9 +256,10 @@ function spawnGit({ cwd: clone, hooksDir, deadline = Infinity }: GitTarget, argv
       file,
       argv,
       {
-        // Never the clone: a working directory the container can write must not be where git runs. It takes no part in
-        // finding git: `file` is absolute. On Windows a bare name is looked up in the working directory before PATH
-        // (measured: Node 24 / libuv 1.51, without NoDefaultCurrentDirectoryInExePath in this process's environment).
+        // Never the clone, whose content comes from the container and the remote (since M7 the container cannot write
+        // it; kept as a second layer, M7 design 5.9). It takes no part in finding git: `file` is absolute. On Windows a
+        // bare name is looked up in the working directory before PATH (measured: Node 24 / libuv 1.51, without
+        // NoDefaultCurrentDirectoryInExePath in this process's environment).
         cwd: hooksDir,
         // No grafts: the hooks folder is checked empty before the first guarded call, so this file does not exist.
         // No editor for any call (M11): a write that would ask for a message gets it from `true`.
@@ -460,12 +463,8 @@ async function readStateOnce(ctx: GitContext, seq: number, statusMaxBytes: numbe
   } else if (status.code !== 0) {
     return undefined;
   }
-  let names: Set<string>;
-  try {
-    names = new Set(await readdir(ctx.gitDir));
-  } catch {
-    return undefined;
-  }
+  const operation = await readOperation(ctx);
+  if (operation === undefined) return undefined;
   const style = await runGit(ctx, ['config', '--get', 'merge.conflictStyle']);
   // Exit code 1: not set.
   if (style.code !== 0 && style.code !== 1) return undefined;
@@ -473,7 +472,7 @@ async function readStateOnce(ctx: GitContext, seq: number, statusMaxBytes: numbe
   const state: GitStateArgs = {
     seq,
     available: true,
-    operation: operationFrom(names),
+    operation,
     conflictStyle: conflictStyleFrom(style.code === 0 ? style.stdout.toString('utf8') : undefined),
     entries: parsed.entries,
     truncated: parsed.truncated || status.overflow,
@@ -667,19 +666,38 @@ export async function hasHead(ctx: GitContext): Promise<boolean> {
   throw new GitOutputError('rev-parse');
 }
 
-/** The operation in progress, judged from the git directory like the state (`operationFrom`); `undefined` when it cannot be read. */
+/**
+ * `HEAD` in the git directory of a repository whose refs are not files there: they are in a reference table
+ * (`extensions.refStorage=reftable`, git 2.45+) or outside the git directory (2.54+). git's reftable format fixes this
+ * text, and no branch can have the name.
+ */
+const HEAD_ELSEWHERE = 'ref: refs/heads/.invalid';
+
+/**
+ * The operation in progress (`operationFrom`), for the state and again right before a write; `undefined` when it cannot
+ * be read. The names in the git directory tell, except that a cherry-pick and a revert are refs: where refs are not
+ * files, git is asked for the two by their full names (a branch or tag so called is neither). `MERGE_HEAD` and the
+ * folder of a rebase are in the git directory either way (measured with 2.56).
+ */
 export async function readOperation(ctx: GitContext): Promise<GitOperation | undefined> {
+  let names: Set<string>;
   try {
-    return operationFrom(new Set(await readdir(ctx.gitDir)));
+    names = new Set(await readdir(ctx.gitDir));
   } catch {
     return undefined;
   }
+  const head = await readFile(join(ctx.gitDir, 'HEAD'), 'utf8').catch(() => '');
+  if (head.trimEnd() === HEAD_ELSEWHERE) {
+    const refs = await runGit(ctx, ['for-each-ref', '--include-root-refs', '--format=%(refname)', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']);
+    if (refs.code !== 0) return undefined;
+    for (const name of refs.stdout.toString('utf8').split('\n')) names.add(name);
+  }
+  return operationFrom(names);
 }
 
 const FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
 const NO_MODE = '000000';
 const DIFF_RAW = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])$/;
-const TEMP_PREFIX = '.sbtmp-';
 
 export interface IndexChanges {
   /** The index has conflict stages. */
@@ -742,7 +760,6 @@ export async function readIndexChanges(ctx: GitContext, head: boolean): Promise<
     else throw new GitOutputError('diff-index');
     const shown =
       isEncryptedRepoPath(path) &&
-      !path.split('/').some((part) => part.startsWith(TEMP_PREFIX)) &&
       (!inHead || FILE_MODES.has(headMode)) &&
       (!inIndex || FILE_MODES.has(indexMode));
     if (!shown) {
@@ -783,10 +800,15 @@ export async function signingOn(ctx: GitContext): Promise<boolean> {
 }
 
 /**
- * `git commit` of the index (M11 design 5.3, step 8): `--no-verify -F -` with the message on standard input, or for a
- * merge without a message `--no-edit --cleanup=strip` (git's merge message without its `# Conflicts:` lines). Then
- * the new commit id and whether HEAD is detached. `{ ok: false }` when git fails; also when the commit was made but
- * its id could not be read back, which the next state shows.
+ * `git commit` of the index (M11 design 5.3, step 8): `--no-verify --cleanup=whitespace -F -` with the message on
+ * standard input, or for a merge without a message `--no-edit --cleanup=strip` (git's merge message without its
+ * `# Conflicts:` lines). Then the new commit id and whether HEAD is detached. `{ ok: false }` when git fails; also when
+ * the commit was made but its id could not be read back, which the next state shows.
+ *
+ * The host's `commit.cleanup` and `i18n.commitEncoding` have no say in a message that was sent: the first can drop lines
+ * of it (or all of it, and the commit fails), the second names another encoding for its UTF-8 bytes. git's merge message
+ * is the host's own text, in the encoding the host set, and keeps that setting: told it is UTF-8, git rewrites other
+ * bytes as if they were Latin-1.
  */
 export async function commitIndex(
   target: GitContext,
@@ -796,7 +818,9 @@ export async function commitIndex(
   const ctx = forWrite(target);
   // `--quiet`: the summary lists every added or deleted path, which for a large commit runs past the output cap after
   // the commit is made (the commit would read as failed).
-  const args = noEdit ? ['commit', '--quiet', '--no-verify', '--no-edit', '--cleanup=strip'] : ['commit', '--quiet', '--no-verify', '-F', '-'];
+  const args = noEdit
+    ? ['commit', '--quiet', '--no-verify', '--no-edit', '--cleanup=strip']
+    : ['-c', 'i18n.commitEncoding=UTF-8', 'commit', '--quiet', '--no-verify', '--cleanup=whitespace', '-F', '-'];
   // `--no-replace-objects`: whether anything is staged is judged against the real HEAD tree, as the state and the digest
   // were (a replace ref matching the index would read as nothing to commit).
   const run = await runWriteGit(

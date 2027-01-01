@@ -85,13 +85,16 @@ export async function makeOutDir(dir: string): Promise<void> {
 }
 
 /**
- * The same check again right before the helper binds the folder: the login can take long. A folder
- * that went away or became a file is the user's to fix, like the first check (design 5.6: 2).
+ * The same check again after every long step: making the helper image, the login. `dir` is the real path the first
+ * check gave, so another real path now means that it, or a folder above it, became a link: the sweep would delete and
+ * the helper would write there. A folder that went away or became a file is the user's to fix, like the first check
+ * (design 5.6: 2).
  */
 export async function recheckOutDir(dir: string, cloneRoot: string): Promise<string> {
   const real = await outsideClone(dir, cloneRoot);
   const st = await fsLstat(real).catch(() => undefined);
   if (st === undefined || !st.isDirectory()) throw new UsageError('출력 폴더가 없거나 폴더가 아닙니다');
+  if (real !== dir) throw new UsageError('출력 폴더가 처음 확인한 뒤 다른 곳으로 바뀌었습니다');
   return real;
 }
 
