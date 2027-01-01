@@ -36,7 +36,7 @@ import { type KeyRing, isZeroKey } from './keyring.js';
 import { type RepoExpect, type RepoWrite, type RepoWriteResult, type RepoWriter, directRepoWriter } from './repo-writer.js';
 import { type RecordContent, SyncRecord, type SyncedFile } from './sync-record.js';
 import { type Look, type Unwritten, UnwrittenScan, neverSynced, settledLook } from './unwritten.js';
-import { type ContentRecord, IgnoredVault, type VaultConfig, type VaultRestore } from './vault.js';
+import { type ContentRecord, IgnoredVault, type VaultConfig, type VaultHost, type VaultRestore } from './vault.js';
 
 export type SyncIssueCode =
   | 'MALFORMED_NAME'
@@ -349,7 +349,9 @@ export class SyncEngine {
   private readonly projectId: string;
   private readonly keys: KeyRing;
   private readonly onIssue: (issue: SyncIssue) => void;
+  /** Refuses changes once the engine has stopped. */
   private readonly fs: SyncFs;
+  private readonly baseFs: SyncFs;
   private readonly repoWriter: RepoWriter;
   private readonly retryDelaysMs: number[];
   private readonly now: () => Date;
@@ -427,6 +429,9 @@ export class SyncEngine {
   private longInterrupted = false;
   /** A flush raises it: a long job asked for under an older number ends. */
   private longCut = 0;
+  /** `sealIgnored`, over all its calls. `checked`: the files whose record is as it should be. */
+  private readonly seal = { todo: [] as string[], checked: new Set<string>(), missed: new Set<string>(), until: 0 };
+  private sealing: Promise<boolean> | undefined;
   private readonly counters = {
     repoWrites: 0,
     workspaceWrites: 0,
@@ -441,7 +446,8 @@ export class SyncEngine {
     this.projectId = opts.projectId;
     this.keys = opts.keys;
     this.onIssue = opts.onIssue;
-    this.fs = this.guard(opts.fs ?? nodeFs);
+    this.baseFs = opts.fs ?? nodeFs;
+    this.fs = this.guard(this.baseFs);
     this.repoWriter = opts.repoWriter ?? directRepoWriter(this.fs, this.repoRoot);
     this.retryDelaysMs = opts.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
     this.now = opts.now ?? (() => new Date());
@@ -761,6 +767,93 @@ export class SyncEngine {
   private noteHeld(plainRel: string, plainHash: string): void {
     const asked = `${plainRel}\0${plainHash}`;
     if (this.asked.has(asked)) this.asked.set(asked, true);
+  }
+
+  /**
+   * After `dispose()` only (rejects before): brings the vault up to date with the ignored files `unwritten` finds, then
+   * prunes it, without the queue and the host. `missed`: files the vault takes but does not hold now. `complete: false`:
+   * the count or this pass is not done, and the next call goes on. With zeroed keys it writes nothing.
+   */
+  async sealIgnored(opts: { timeoutMs: number }): Promise<{ missed: number; complete: boolean }> {
+    if (!this.disposed) throw new Error('the engine is still running');
+    const { vault, seal } = this;
+    if (vault === undefined) return { missed: 0, complete: true };
+    const end = performance.now() + opts.timeoutMs;
+    // One pass at a time: a write that takes longer than its call is still at work on the vault.
+    seal.until = this.sealing === undefined ? end : Math.max(seal.until, end);
+    this.sealing ??= this.sealAll(vault).finally(() => (this.sealing = undefined));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<false>((resolve) => (timer = setTimeout(resolve, opts.timeoutMs, false)));
+    try {
+      const complete = await Promise.race([this.sealing, late]);
+      return { missed: seal.missed.size, complete };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** True once all is done. The time is looked at between two files, so every call gets on. */
+  private async sealAll(vault: IgnoredVault): Promise<boolean> {
+    // The job the stop has ended may have been at work on the vault.
+    await this.pump;
+    const zeroed = (): boolean => isZeroKey(this.keys.nameKey) || isZeroKey(this.keys.active.key);
+    const check = (): void => {
+      if (zeroed()) throw new Stopped();
+    };
+    const host: VaultHost = {
+      fs: this.baseFs,
+      workspaceRoot: this.workspaceRoot,
+      projectId: this.projectId,
+      keys: this.keys,
+      check,
+      checkYield: check,
+      requireKey: check,
+      // Without a look at the repo: of a file that only the host has put there, no conflict copy was made, and the record
+      // is all that holds the text of this workspace.
+      belongs: async (plainRel) => !neverSynced(plainRel) && !this.state.has(plainRel) && (await this.scan.leftOut(plainRel, false)),
+      held: (plainRel, plainHash) => this.noteHeld(plainRel, plainHash),
+    };
+    const { todo, checked, missed } = this.seal;
+    let again = false;
+    let old: string[] | undefined;
+    return vault.lent(host, async () => {
+      do {
+        if (zeroed()) return false;
+        todo.push(...this.scan.takeLeft());
+        const rel = todo.pop();
+        if (rel !== undefined) {
+          try {
+            const seen = await vault.seal(rel);
+            if (seen === 'belongs') checked.add(rel);
+            else todo.push(...seen);
+            missed.delete(rel);
+          } catch {
+            if (zeroed()) todo.push(rel);
+            else missed.add(rel);
+          }
+          continue;
+        }
+        if (!this.scan.settled) {
+          await this.scan.count({ timeoutMs: FLUSH_SLICE_MS, goOn: true });
+          // What is ignored is not known.
+          if (this.scan.blocked) return false;
+          continue;
+        }
+        old ??= [...vault.paths()].filter((path) => !checked.has(path) && !missed.has(path));
+        const path = old.pop();
+        if (path !== undefined) {
+          await vault.pruneOne(path).catch(() => undefined);
+          checked.add(path);
+          continue;
+        }
+        if (missed.size === 0 || again) return true;
+        // Another program may have had the file open.
+        again = true;
+        await this.sleep(this.retryDelaysMs[0] ?? 0);
+        todo.push(...missed);
+      } while (performance.now() < this.seal.until);
+      return false;
+    });
   }
 
   /** Paths not vaulted this session, summed over the reasons. */

@@ -102,6 +102,8 @@ export class UnwrittenScan {
   private readonly visited = new Set<string>();
   private readonly above = new Set<string>();
   private readonly found = new Map<string, Found>();
+  /** The files and folders this count has left out by the rules, until `takeLeft`. */
+  private readonly left = new Set<string>();
   /** To look at, again or before the walk gets there. */
   private readonly touched = new Set<string>();
   private rules: IgnoreRules;
@@ -118,6 +120,8 @@ export class UnwrittenScan {
   private held = false;
   /** The open count was complete once: only a caller that says `goOn` may take it up. */
   private whole = false;
+  /** The last count is complete and was so after the engine had stopped. */
+  settled = false;
   /** The last walk ended at rules that cannot be read: more time does not help. */
   blocked = false;
   private running: Promise<Unwritten | undefined> | undefined;
@@ -163,6 +167,12 @@ export class UnwrittenScan {
     if (this.open && !this.found.has(plainRel)) this.touched.add(plainRel);
   }
 
+  takeLeft(): string[] {
+    const left = [...this.left];
+    this.left.clear();
+    return left;
+  }
+
   async count(opts: { timeoutMs: number; fresh?: true; goOn?: true }): Promise<Unwritten> {
     if (opts.fresh === true || (this.whole && opts.goOn !== true)) this.startOver = true;
     const mine = performance.now() + opts.timeoutMs;
@@ -187,6 +197,7 @@ export class UnwrittenScan {
         if (!(await this.step()) && !this.startOver) {
           // In one turn with the last look at what was touched: nothing can change in between.
           this.open = this.whole = this.held;
+          this.settled = this.engine.stopped();
           return this.answer(true);
         }
       } while (performance.now() < this.deadline);
@@ -199,13 +210,14 @@ export class UnwrittenScan {
 
   private begin(): void {
     this.open = true;
-    this.startOver = this.whole = false;
+    this.startOver = this.whole = this.settled = false;
     this.folders = [''];
     this.paths = [];
     this.walked.clear();
     this.visited.clear();
     this.above.clear();
     this.found.clear();
+    this.left.clear();
     this.real.clear();
     this.rules = new IgnoreRules(this.engine.workspaceRoot);
     this.rulesLoaded = new Map();
@@ -327,11 +339,16 @@ export class UnwrittenScan {
       const rel = joinRel(dir, entry.name);
       if (this.engine.neverSynced(rel)) continue;
       if (entry.isDirectory()) {
-        if (!(await this.leftOut(rel, true))) this.folders.push(rel);
+        await this.addFolder(rel);
       } else if (entry.isFile() && !this.visited.has(rel)) {
         this.paths.push(rel);
       }
     }
+  }
+
+  private async addFolder(rel: string): Promise<void> {
+    if (await this.leftOut(rel, true)) this.left.add(rel);
+    else this.folders.push(rel);
   }
 
   private async look(rel: string): Promise<void> {
@@ -343,7 +360,9 @@ export class UnwrittenScan {
     let item: Found | undefined;
     if (seen.kind === 'file' || seen.kind === 'deleted') {
       item = seen;
-    } else if (seen.kind !== 'left-out') {
+    } else if (seen.kind === 'left-out') {
+      this.left.add(rel);
+    } else {
       // Asked for only now, in one turn with what follows from it: a write may have gone out during the look, and
       // `sending` does not name what is found already.
       const sent = this.engine.sent().get(rel) ?? [];
@@ -366,7 +385,7 @@ export class UnwrittenScan {
       return isGone(err) ? gone() : { kind: 'file', mtimeMs: 0 };
     }
     if (st.isDirectory()) {
-      if (!this.walked.has(rel) && !(await this.leftOut(rel, true))) this.folders.push(rel);
+      if (!this.walked.has(rel)) await this.addFolder(rel);
       // Not readable when its turn came, and looked at again.
       const unread = this.found.get(rel);
       return record === undefined && this.walked.has(rel) && unread?.kind === 'file' ? unread : gone();
@@ -408,7 +427,7 @@ export class UnwrittenScan {
   // ---- rules -------------------------------------------------------------------------------
 
   /** Kept out of the clone by the rules, as in the engine's own judgement of a path without a record. */
-  private async leftOut(rel: string, isDir: boolean): Promise<boolean> {
+  async leftOut(rel: string, isDir: boolean): Promise<boolean> {
     if (this.engine.isExempt(rel)) return false;
     if (await this.isIgnored(rel, isDir)) return true;
     if (isDir) return false;

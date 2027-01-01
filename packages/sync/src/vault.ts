@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import type { Stats } from 'node:fs';
+import type { Dirent, Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DecryptionError } from '@sbuild/crypto';
 import {
@@ -133,7 +133,7 @@ const isAtOrUnder = (path: string, dir: string) => path === dir || isUnder(path,
  */
 export class IgnoredVault {
   private readonly config: VaultConfig;
-  private readonly host: VaultHost;
+  private host: VaultHost;
   private readonly maxFiles: number;
   private readonly maxTotalBytes: number;
   private readonly index = new Map<string, VaultEntry>();
@@ -208,8 +208,39 @@ export class IgnoredVault {
     if (!this.ready) return;
     for (const rel of [...this.index.keys()]) {
       this.host.checkYield();
-      if (!(await this.stillBelongs(rel))) await this.remove(rel);
+      await this.pruneOne(rel);
     }
+  }
+
+  async pruneOne(rel: string): Promise<void> {
+    if (!(await this.stillBelongs(rel))) await this.remove(rel);
+  }
+
+  /** Runs `fn` with another host: the engine's own refuses everything once the engine has stopped. */
+  async lent<T>(host: VaultHost, fn: () => Promise<T>): Promise<T> {
+    const own = this.host;
+    this.host = host;
+    try {
+      return await fn();
+    } finally {
+      this.host = own;
+    }
+  }
+
+  /**
+   * For `SyncEngine.sealIgnored`, which asks for one path after another: brings the record of a file in line with it, if
+   * the file belongs here. The entries of a folder are returned and not gone into. Throws if the vault takes the file
+   * and could not hold it.
+   */
+  async seal(rel: string): Promise<'belongs' | string[]> {
+    if (isVaultExcluded(rel, this.config.excludes)) return [];
+    if (await hasSymlinkAncestor(this.host.fs, this.host.workspaceRoot, rel)) return [];
+    const st = await this.lstat(this.wsAbs(rel));
+    if (st?.isDirectory()) return (await this.entriesOf(rel)).map((entry) => joinRel(rel, entry.name));
+    if (!st?.isFile() || !(await this.host.belongs(rel))) return [];
+    if (!this.ready && st.size <= this.config.maxBytes) throw new Error('the records of earlier sessions are unread');
+    await this.updateFile(rel, st);
+    return 'belongs';
   }
 
   async restore(opts: { destroyedVersions?: readonly number[] } = {}): Promise<VaultRestore> {
@@ -417,18 +448,9 @@ export class IgnoredVault {
 
   /** The guarded fs does not block reads, so every entry checks for a stop. */
   private async walk(dir: string, seen: Set<string>): Promise<void> {
-    let entries;
-    try {
-      entries = await this.host.fs.readdir(this.wsAbs(dir), { withFileTypes: true });
-    } catch (err) {
-      if (['ENOENT', 'ENOTDIR'].includes(errorCode(err) ?? '')) return;
-      throw err;
-    }
-    this.host.check();
-    for (const entry of entries) {
+    for (const entry of await this.entriesOf(dir)) {
       this.host.checkYield();
       const rel = joinRel(dir, entry.name);
-      if (entry.name === '.git' || entry.name.startsWith(TEMP_PREFIX) || entry.isSymbolicLink()) continue;
       if (isVaultExcluded(rel, this.config.excludes)) continue;
       if (entry.isDirectory()) {
         await this.walk(rel, seen);
@@ -440,6 +462,18 @@ export class IgnoredVault {
         await this.updateFile(rel, st);
       }
     }
+  }
+
+  private async entriesOf(dir: string): Promise<Dirent[]> {
+    let entries: Dirent[];
+    try {
+      entries = await this.host.fs.readdir(this.wsAbs(dir), { withFileTypes: true });
+    } catch (err) {
+      if (['ENOENT', 'ENOTDIR'].includes(errorCode(err) ?? '')) return [];
+      throw err;
+    }
+    this.host.check();
+    return entries.filter((entry) => entry.name !== '.git' && !entry.name.startsWith(TEMP_PREFIX) && !entry.isSymbolicLink());
   }
 
   private async stillBelongs(rel: string): Promise<boolean> {

@@ -75,6 +75,7 @@ async function vaulted(
     keys?: KeyRing;
     destroyedVersions?: number[];
     now?: () => Date;
+    writer?: (repo: string) => ScriptedWriter;
   } = {},
 ) {
   const t = opts.t ?? (await tmpTriple());
@@ -84,6 +85,7 @@ async function vaulted(
   const { engine, issues } = startEngine(t, keys, {
     ...(opts.fs === undefined ? {} : { fs: opts.fs }),
     ...(opts.now === undefined ? {} : { now: opts.now }),
+    ...(opts.writer === undefined ? {} : { repoWriter: opts.writer(t.repo) }),
   });
   await engine.initialLoad();
   engine.enableVault(vaultConfig(t, { onSkipped: (reason, rel) => skipped.push([reason, rel]), ...opts.config }));
@@ -1733,4 +1735,190 @@ test('restoreVault requires enableVault', async () => {
   const { engine } = startEngine(t, makeKeys());
   await engine.initialLoad();
   await expect(engine.restoreVault()).rejects.toThrow();
+});
+
+// ---- sealIgnored: the end of the session, after the engine has stopped ---------------------
+
+const SEAL = { timeoutMs: 20_000 };
+const SEALED = { missed: 0, complete: true };
+
+test('sealIgnored takes a changed .env behind a write that never answers', async () => {
+  const t = await tmpTriple();
+  let writer!: ScriptedWriter;
+  await putPlain(t.ws, '.env', 'A=1\n');
+  await putPlain(t.ws, 'a.txt', 'a1\n');
+  const { keys, engine } = await vaulted({ t, gitignore: '.env\nkeys/\n', writer: (repo) => (writer = new ScriptedWriter(repo)) });
+  expect(await recordText(t, keys, '.env')).toBe('A=1\n');
+  writer.hold();
+  await putPlain(t.ws, 'a.txt', 'a2\n');
+  engine.enqueueWorkspace('a.txt');
+  await writer.held;
+  await putPlain(t.ws, '.env', 'A=2\n');
+  engine.enqueueWorkspace('.env');
+  await putPlain(t.ws, 'keys/deep/new.key', 'k\n');
+  await engine.dispose();
+
+  expect((await engine.unwritten(SEAL)).files.map((file) => file.plainRel)).toEqual(['a.txt']);
+  expect(await engine.sealIgnored(SEAL)).toEqual(SEALED);
+  expect(await recordText(t, keys, '.env')).toBe('A=2\n');
+  expect(await recordText(t, keys, 'keys/deep/new.key')).toBe('k\n');
+  // Nothing is left to do for a second call, and nothing counts twice.
+  expect(await engine.sealIgnored(SEAL)).toEqual(SEALED);
+});
+
+test('sealIgnored counts by itself when nobody has counted since the stop', async () => {
+  const { t, keys, engine } = await vaulted({ gitignore: '.env\n' });
+  await engine.dispose();
+  await putPlain(t.ws, 'sub/.env', 'B=1\n');
+
+  expect(await engine.sealIgnored(SEAL)).toEqual(SEALED);
+  expect(await recordText(t, keys, 'sub/.env')).toBe('B=1\n');
+});
+
+test('sealIgnored counts a vault write that fails, not a file the vault refuses', async () => {
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  const nameOf = (rel: string) => vaultFileName(keys.nameKey, rel);
+  // A record whose key never comes is kept as it is: its path is refused.
+  const kept = sealRecord({
+    kind: 'ignored',
+    fileName: nameOf('kept.env'),
+    projectId: PROJECT_ID,
+    dekVersion: 9,
+    key: randomBytes(32),
+    meta: { path: 'kept.env' },
+    content: Buffer.from('old'),
+  });
+  await fsp.writeFile(join(t.ignored, nameOf('kept.env')), kept);
+  let armed = false;
+  const ffs = faultyFs([{ method: 'rename', match: (p) => armed && p.endsWith(nameOf('bad.env')), times: 99, error: () => Object.assign(new Error('EACCES'), { code: 'EACCES' }) }]);
+  const { engine } = await vaulted({ t, keys, gitignore: '*.env\n', config: { maxBytes: 100, excludes: ['node_modules'] }, fs: ffs.fs });
+  await engine.dispose();
+  armed = true;
+  await putPlain(t.ws, 'bad.env', 'lost\n');
+  await putPlain(t.ws, 'big.env', 'x'.repeat(200));
+  await putPlain(t.ws, 'node_modules/x.env', 'x\n');
+  await putPlain(t.ws, 'kept.env', 'new\n');
+
+  expect(await engine.sealIgnored(SEAL)).toEqual({ missed: 1, complete: true });
+  expect(await records(t)).toEqual([nameOf('kept.env')]);
+  expect(await fsp.readFile(join(t.ignored, nameOf('kept.env')))).toEqual(kept);
+});
+
+test('sealIgnored does not count what there is no room for', async () => {
+  const { t, engine } = await vaulted({ gitignore: 'sub/\n', config: { maxFiles: 2 } });
+  await engine.dispose();
+  for (const name of ['1', '2', '3']) await putPlain(t.ws, `sub/${name}.env`, `${name}\n`);
+
+  expect(await engine.sealIgnored(SEAL)).toEqual(SEALED);
+  expect(await records(t)).toHaveLength(2);
+});
+
+test('sealIgnored drops the record of a deleted file', async () => {
+  const t = await tmpTriple();
+  for (const rel of ['gone.env', 'stays.env', 'dir/gone.env']) await putPlain(t.ws, rel, `${rel}\n`);
+  const { keys, engine } = await vaulted({ t, gitignore: '*.env\n' });
+  expect(await records(t)).toHaveLength(3);
+  await engine.dispose();
+  await fsp.rm(join(t.ws, 'gone.env'));
+  await fsp.rm(join(t.ws, 'dir'), { recursive: true });
+
+  expect(await engine.sealIgnored(SEAL)).toEqual(SEALED);
+  expect(await records(t)).toEqual([vaultFileName(keys.nameKey, 'stays.env')]);
+});
+
+test('sealIgnored keeps the text of a file the host has just added to the repo', async () => {
+  // The engine never saw the other one, so no conflict copy has this text.
+  const t = await tmpTriple();
+  await putPlain(t.ws, 'pulled.env', 'mine\n');
+  const { keys, engine } = await vaulted({ t, gitignore: '*.env\n' });
+  await engine.dispose();
+  await putPlain(t.ws, 'pulled.env', 'mine, newer\n');
+  await putCipher(t.repo, keys, 'pulled.env', 'theirs\n');
+
+  expect(await engine.sealIgnored(SEAL)).toEqual(SEALED);
+  expect(await recordText(t, keys, 'pulled.env')).toBe('mine, newer\n');
+});
+
+test('sealIgnored leaves the tracked file in an ignored folder to the repo', async () => {
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  await putCipher(t.repo, keys, 'sub/tracked.txt', 'in the repo\n');
+  const { engine } = await vaulted({ t, keys, gitignore: 'sub/\n' });
+  await putPlain(t.ws, 'sub/own.txt', 'own\n');
+  await engine.dispose();
+
+  expect(await engine.sealIgnored(SEAL)).toEqual(SEALED);
+  expect(await records(t)).toEqual([vaultFileName(keys.nameKey, 'sub/own.txt')]);
+});
+
+test('sealIgnored tries a failed write once more', async () => {
+  let armed = false;
+  const { fs } = faultyFs([{ method: 'rename', match: (p) => armed && /[0-9a-f]{64}$/.test(p), times: 1, error: () => Object.assign(new Error('EBUSY'), { code: 'EBUSY' }) }]);
+  const { t, keys, engine } = await vaulted({ gitignore: '*.env\n', fs });
+  await engine.dispose();
+  armed = true;
+  await putPlain(t.ws, 'a.env', 'a\n');
+
+  expect(await engine.sealIgnored(SEAL)).toEqual(SEALED);
+  expect(await recordText(t, keys, 'a.env')).toBe('a\n');
+});
+
+test('sealIgnored counts what a vault that was not restored cannot take', async () => {
+  const t = await tmpTriple();
+  const keys = makeKeys();
+  const { engine } = startEngine(t, keys);
+  await engine.initialLoad();
+  engine.enableVault(vaultConfig(t));
+  await putPlain(t.ws, '.gitignore', '*.env\n');
+  await putPlain(t.ws, 'a.env', 'a\n');
+  await engine.dispose();
+
+  expect(await engine.sealIgnored(SEAL)).toEqual({ missed: 1, complete: true });
+  expect(await records(t)).toEqual([]);
+});
+
+test('sealIgnored cut by its limit is not complete and goes on', async () => {
+  let slow = false;
+  const { fs } = faultyFs();
+  const readFile = (async (path: string) => {
+    if (slow && path.endsWith('.env')) await new Promise((resolve) => setTimeout(resolve, 10));
+    return fs.readFile(path);
+  }) as SyncFs['readFile'];
+  const { t, engine } = await vaulted({ gitignore: '*.env\n', fs: { ...fs, readFile } });
+  const files = Array.from({ length: 30 }, (_, i) => `f${i}.env`);
+  for (const rel of files) await putPlain(t.ws, rel, `${rel}\n`);
+  await engine.dispose();
+  await engine.unwritten(SEAL);
+  slow = true;
+
+  const first = await engine.sealIgnored({ timeoutMs: 60 });
+  expect(first).toEqual({ missed: 0, complete: false });
+  const some = (await records(t)).length;
+  expect(some).toBeGreaterThan(0);
+  expect(some).toBeLessThan(30);
+  let calls = 1;
+  while (!(await engine.sealIgnored({ timeoutMs: 60 })).complete && calls < 100) calls++;
+  expect(await records(t)).toHaveLength(30);
+  expect(calls).toBeLessThan(100);
+});
+
+test('sealIgnored rejects before dispose and writes nothing with zeroed keys', async () => {
+  const { t, keys, engine } = await vaulted({ gitignore: '*.env\n' });
+  await expect(engine.sealIgnored(SEAL)).rejects.toThrow();
+  await putPlain(t.ws, 'a.env', 'a\n');
+  await engine.dispose();
+  await engine.unwritten(SEAL);
+  keys.dispose();
+
+  expect(await engine.sealIgnored(SEAL)).toEqual({ missed: 0, complete: false });
+  expect(await records(t)).toEqual([]);
+});
+
+test('sealIgnored without a vault has nothing to do', async () => {
+  const t = await tmpTriple();
+  const { engine } = startEngine(t, makeKeys());
+  await engine.initialLoad();
+  await engine.dispose();
+  expect(await engine.sealIgnored(SEAL)).toEqual(SEALED);
 });
