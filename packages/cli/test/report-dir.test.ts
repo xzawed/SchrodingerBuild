@@ -110,6 +110,31 @@ describe('resolveOutDir', () => {
     await usage(recheckOutDir(out, root));
   });
 
+  test('recheckOutDir refuses a folder that leads somewhere else than at the first check, also outside the clone', async () => {
+    const { parent, root } = await clone();
+    const out = await resolveOutDir({ cwd: parent, cloneRoot: root, out: join('made', 'out') });
+    await mkdir(out, { recursive: true });
+    const other = join(parent, 'other');
+    await mkdir(join(other, 'out'), { recursive: true });
+
+    // The folder itself, then one above it.
+    await rmdir(out);
+    await linkFolder(join(other, 'out'), out);
+    expect((await usage(recheckOutDir(out, root))).message).toBe('출력 폴더가 처음 확인한 뒤 다른 곳으로 바뀌었습니다');
+    await rm(join(parent, 'made'), { recursive: true });
+    await linkFolder(other, join(parent, 'made'));
+    expect((await usage(recheckOutDir(out, root))).message).toBe('출력 폴더가 처음 확인한 뒤 다른 곳으로 바뀌었습니다');
+  });
+
+  test('an output folder given through a link passes the second check', async () => {
+    const { parent, root } = await clone();
+    await mkdir(join(parent, 'real'));
+    await linkFolder(join(parent, 'real'), join(parent, 'link'));
+    const out = await resolveOutDir({ cwd: parent, cloneRoot: root, out: join('link', 'New Folder') });
+    await makeOutDir(out);
+    expect(await recheckOutDir(out, root)).toBe(join(parent, 'real', 'New Folder'));
+  });
+
   test('recheckOutDir refuses a folder that went away or became a file with a usage error', async () => {
     const { parent, root } = await clone();
     const out = await resolveOutDir({ cwd: parent, cloneRoot: root, out: 'out' });

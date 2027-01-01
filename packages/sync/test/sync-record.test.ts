@@ -123,6 +123,28 @@ describe('the next engine of the same workspace', () => {
     expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'mine' }]);
   });
 
+  test.each([
+    ['an edit', 'mod/b.ts', 'edited\n'],
+    ['a new file', 'mod/new.ts', 'new\n'],
+  ])('%s saved while such a folder is being removed is kept beside the file', async (_, rel, text) => {
+    const b = await synced({ 'mod/a.ts': 'a\n', 'mod/b.ts': 'b\n' });
+    await hostRemoves(b, 'mod');
+    await putCipher(b.repo, b.keys, 'mod', 'one file\n');
+    let saved = false;
+    const unlink: typeof nodeFs.unlink = async (path) => {
+      await nodeFs.unlink(path);
+      if (saved || String(path) !== join(b.ws, 'mod', 'a.ts')) return;
+      saved = true;
+      await putPlain(b.ws, rel, text);
+    };
+    const { issues } = await run(b, { fs: { ...nodeFs, unlink } });
+    expect(saved).toBe(true);
+    // What was removed before was as last synced, and the repo has deleted it: gone, as any such file.
+    const expected = { mod: 'one file\n', [`mod.sbuild-conflict-${STAMP}/${rel.slice('mod/'.length)}`]: text };
+    expect(await sides(b)).toEqual({ ws: expected, repo: expected });
+    expect(issues).toEqual([{ code: 'CONFLICT', plainRel: 'mod' }]);
+  });
+
   test('an edit made while no engine ran goes to the repo', async () => {
     const b = await synced({ 'a.txt': 'old\n' });
     await putPlain(b.ws, 'a.txt', 'edited\n');
