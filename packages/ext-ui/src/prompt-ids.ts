@@ -107,6 +107,7 @@ export const MESSAGE_IDS = [
   'rekeyIncomplete',
   'rekeyDone',
   'rekeyFailed',
+  'rekeyCut',
   'importNotConnected',
   'importRepoNotEmpty',
   'importSourceInvalid',

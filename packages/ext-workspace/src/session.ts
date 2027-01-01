@@ -46,6 +46,7 @@ import {
   type SyncEngine,
   type SyncEngineOptions,
   type SyncIssue,
+  type Unwritten,
   type VaultSkipReason,
   scanRepoVersions,
   sha256hex,
@@ -870,7 +871,7 @@ export class WorkspaceController {
   private drafts: DraftStore | undefined;
   private held = new HeldDrafts();
   /** What the last complete `flush` of the session left, and what of it was named to the user. */
-  private left: { rels: ReadonlySet<string>; named: ReadonlySet<string> } = { rels: new Set(), named: new Set() };
+  private left: { rels: ReadonlySet<string>; named: ReadonlySet<string>; from?: Unwritten } = { rels: new Set(), named: new Set() };
   /** What the last end step answered, until the next start. */
   private ended: StopResult | undefined;
   /** The session's git model; undefined without a session. */
@@ -998,21 +999,23 @@ export class WorkspaceController {
   async flush(): Promise<FlushResult> {
     const session = this.isLocked ? undefined : this.readySession;
     if (session === undefined) throw new Error('no editing session');
-    const { files, deleted, complete } = await session.engine.flushWorkspace({ timeoutMs: FLUSH_MS });
+    const found = await session.engine.flushWorkspace({ timeoutMs: FLUSH_MS });
+    const { files, deleted, complete } = found;
     if (this.readySession !== session) throw new Error('no editing session');
     if (!complete) return {};
     const rels = [...files.map((file) => file.plainRel), ...deleted];
-    this.nameLeft(rels);
+    // Two calls at once get one answer of the engine: nothing had the time to be written between them.
+    if (this.left.from !== found) this.nameLeft(rels, found);
     return { left: rels.length };
   }
 
   /** Names in this window what does not get written. While anything of the last answer was, the rest only waits. */
-  private nameLeft(rels: readonly string[]): void {
+  private nameLeft(rels: readonly string[], from: Unwritten): void {
     const now = new Set(rels);
     const before = this.left.rels;
     const named = new Set([...this.left.named].filter((rel) => now.has(rel)));
     const staying = [...before].every((rel) => now.has(rel)) ? [...before] : [];
-    this.left = { rels: now, named };
+    this.left = { rels: now, named, from };
     if (staying.every((rel) => named.has(rel))) return;
     for (const rel of staying) named.add(rel);
     this.deps.showWarning(notWrittenMessage(staying));

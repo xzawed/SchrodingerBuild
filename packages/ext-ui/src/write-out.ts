@@ -24,6 +24,8 @@ export interface WriteOutDeps {
   notice(view: WriteOutView): PromiseLike<WriteOutChoice | undefined>;
   pick(view: WriteOutView): PromiseLike<WriteOutChoice | undefined>;
   log(line: string): void;
+  /** `지금 끝내기` in a notice of this phase that stayed on the screen after `편집 계속`: a stop the user asks for now. */
+  stopAgain(): void;
 }
 
 /** What the stop command does: `ask` is the phase below asking again, `end` a window whose sync has not started. */
@@ -37,6 +39,7 @@ export class WriteOut {
   private settle!: (end: WriteOutEnd) => void;
   private readonly settled = new Promise<WriteOutEnd>((resolve) => (this.settle = resolve));
   private over = false;
+  private kept = false;
   private quiet = true;
   private view: WriteOutView = { kind: 'writing' };
   private rounds = 0;
@@ -76,7 +79,12 @@ export class WriteOut {
   }
 
   private finish(end: WriteOutEnd): void {
+    if (this.over) {
+      if (this.kept && end === 'now') this.deps.stopAgain();
+      return;
+    }
     this.over = true;
+    this.kept = end === 'keep';
     this.settle(end);
   }
 

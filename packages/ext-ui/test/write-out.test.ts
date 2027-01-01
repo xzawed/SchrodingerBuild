@@ -30,6 +30,7 @@ function setup(answers: Array<number | 'unknown' | 'rejects' | 'nothing'> = [], 
         return answer === 'unknown' ? {} : { left: answer };
       }),
   );
+  const stopAgain = vi.fn();
   const writeOut = new WriteOut({
     save: over.save ?? (async () => {}),
     flush,
@@ -37,10 +38,11 @@ function setup(answers: Array<number | 'unknown' | 'rejects' | 'nothing'> = [], 
     notice: (view) => (notices.push(view), noticed.call()),
     pick: picked.call,
     log: (line) => lines.push(line),
+    stopAgain,
   });
   const ends: string[] = [];
   const begin = () => void writeOut.run().then((end) => ends.push(end));
-  return { writeOut, begin, ends, shown, notices, noticed, picked, lines, flush };
+  return { writeOut, begin, ends, shown, notices, noticed, picked, lines, flush, stopAgain };
 }
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
@@ -232,6 +234,29 @@ describe('supersede', () => {
     expect(s.ends).toEqual(['keep']);
     expect(s.lines).toHaveLength(1);
   });
+});
+
+test('the end-now button of a notice that outlived a keep is a stop of its own; no other late answer is', async () => {
+  for (const [first, late, again] of [
+    ['keep', 'now', 1],
+    ['keep', 'keep', 0],
+    ['keep', undefined, 0],
+    ['now', 'now', 0],
+    ['superseded', 'now', 0],
+  ] as const) {
+    const s = setup([5]);
+    s.begin();
+    await pass(WRITE_OUT_QUIET_MS);
+    void s.writeOut.askAgain();
+    if (first === 'superseded') s.writeOut.supersede();
+    else s.picked.calls[0].resolve(first);
+    await pass(0);
+    expect(s.stopAgain).not.toHaveBeenCalled();
+    s.noticed.calls[0].resolve(late);
+    await pass(0);
+    expect(s.ends).toEqual([first]);
+    expect(s.stopAgain, `${first}, then ${late}`).toHaveBeenCalledTimes(again);
+  }
 });
 
 test('a notice or a pick that fails leaves the phase running', async () => {
