@@ -12,9 +12,16 @@ export const HEAD_QUIET_MS = 1_000;
 /** While signs keep coming, HEAD is asked this long after the first. */
 export const HEAD_MAX_WAIT_MS = 5_000;
 
-/** Whether a blame shows another commit than HEAD (undefined: no commit yet, the target's `''`). A history version does not follow HEAD. */
-export function isBehindHead(blame: { readonly workspace: boolean; readonly target: BlameTarget }, head: string | undefined): boolean {
-  return blame.workspace && blame.target.commit !== (head ?? '');
+/**
+ * Whether a blame is to be walked again: it shows another commit than HEAD (undefined: no commit yet, the target's
+ * `''`), or a walk that the host failed (the first one, or one for older history, which had no other lines to keep).
+ * A history version does not follow HEAD.
+ */
+export function isBehindHead(
+  blame: { readonly workspace: boolean; readonly target: BlameTarget; readonly result?: Pick<BlameResult, 'hostFailed'> | undefined },
+  head: string | undefined,
+): boolean {
+  return blame.workspace && (blame.target.commit !== (head ?? '') || blame.result?.hostFailed === true);
 }
 
 /**

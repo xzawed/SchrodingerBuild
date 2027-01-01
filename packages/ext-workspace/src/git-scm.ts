@@ -430,6 +430,7 @@ export function registerGitScm(
           return undefined;
         }
       },
+      focus: async () => vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup'),
       revert: async () => vscode.commands.executeCommand('workbench.action.files.revert'),
       changed: (ms) =>
         new Promise((resolve) => {

@@ -17,6 +17,7 @@ function doc(o: { text?: string; disk?: string; dirty?: boolean; active?: boolea
     dirty: () => state.dirty,
     active: () => state.active,
     disk: vi.fn(async () => state.disk),
+    focus: vi.fn(async () => {}),
     revert: vi.fn(async () => {
       if (++reverts === (o.reverts ?? 1)) load();
     }),
@@ -105,6 +106,47 @@ test('the revert goes to the active editor only; another one is waited for', asy
   expect(await showsMerged(fake)).toBe('shown');
   expect(fake.revert).not.toHaveBeenCalled();
   expect(fake.changed).toHaveBeenCalledTimes(1);
+});
+
+test('the editor has the focus before the revert: in the list of open editors the command takes the files chosen there', async () => {
+  const order: string[] = [];
+  const { fake } = doc({});
+  fake.focus.mockImplementation(async () => void order.push('focus'));
+  const revert = fake.revert.getMockImplementation()!;
+  fake.revert.mockImplementation(async () => {
+    order.push('revert');
+    await revert();
+  });
+  expect(await showsMerged(fake)).toBe('shown');
+  expect(order).toEqual(['focus', 'revert']);
+
+  // No focus, no revert: it could be another file's unsaved text. The editor's own reload is waited for.
+  const refused = doc({});
+  refused.fake.focus.mockRejectedValue(new Error('x'));
+  expect(await showsMerged(refused.fake)).toBe('old-text');
+  expect(refused.fake.revert).not.toHaveBeenCalled();
+});
+
+test('what changed while the focus moved is looked at before the revert', async () => {
+  const typed = doc({});
+  typed.fake.focus.mockImplementation(async () => {
+    typed.state.text = `${OLD}typed`;
+    typed.state.dirty = true;
+  });
+  expect(await showsMerged(typed.fake)).toBe('unsaved');
+
+  const other = doc({ waits: 1 });
+  other.fake.focus.mockImplementation(async () => {
+    other.state.active = false;
+  });
+  expect(await showsMerged(other.fake)).toBe('shown');
+
+  const came = doc({});
+  came.fake.focus.mockImplementation(async () => {
+    came.state.text = DISK;
+  });
+  expect(await showsMerged(came.fake)).toBe('shown');
+  for (const { fake } of [typed, other, came]) expect(fake.revert).not.toHaveBeenCalled();
 });
 
 test('an editor that keeps the old text is told, after a bounded wait', async () => {

@@ -13,7 +13,12 @@ export interface MergedDocument {
   active(): boolean;
   /** The file's text on the disk; undefined when it does not read. */
   disk(): Promise<string | undefined>;
-  /** Reads the active editor's file from the disk again. */
+  /** Moves the focus into the active editor. */
+  focus(): Promise<unknown>;
+  /**
+   * Reads the active editor's file from the disk again. Only with the focus there: while the list of open editors has
+   * it, the command takes the files chosen in that list and drops their unsaved text.
+   */
   revert(): Promise<unknown>;
   /** Settles as soon as its text changes, or after `ms`. */
   changed(ms: number): Promise<void>;
@@ -35,7 +40,6 @@ const shown = (text: string): string => text.replace(/^\ufeff/, '').replace(/\r\
 export async function showsMerged(doc: MergedDocument): Promise<MergeViewOutcome> {
   for (let look = 0; ; look++) {
     const disk = await doc.disk();
-    // Nothing is awaited from here to the revert: text typed during the read counts as unsaved.
     const loaded = (): boolean => {
       const text = doc.text();
       return disk === undefined || text === undefined || shown(text) === shown(disk);
@@ -43,10 +47,19 @@ export async function showsMerged(doc: MergedDocument): Promise<MergeViewOutcome
     if (loaded()) return 'shown';
     if (doc.dirty()) return 'unsaved';
     if (look === MERGE_VIEW_WAITS_MS.length) return 'old-text';
-    // Looked at right when the text can have come: what the user types on top of it later is not unsaved old text.
     if (doc.active()) {
-      await doc.revert().catch(() => {});
+      const focused = await doc.focus().then(
+        () => true,
+        () => false,
+      );
+      // Nothing is awaited from here to the revert: text typed until now counts as unsaved.
       if (loaded()) return 'shown';
+      if (doc.dirty()) return 'unsaved';
+      if (focused && doc.active()) {
+        await doc.revert().catch(() => {});
+        // Looked at right when the text can have come: what the user types on top of it later is not unsaved old text.
+        if (loaded()) return 'shown';
+      }
     }
     await doc.changed(MERGE_VIEW_WAITS_MS[look]);
     if (loaded()) return 'shown';
