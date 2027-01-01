@@ -1,0 +1,143 @@
+{
+  "runId": "m3b-reattach-{{startMs}}",
+  "defaults": {
+    "leftoverContainer": "reconnect"
+  },
+  "steps": [
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "wsEngineRunning"
+      },
+      "timeoutMs": 900000
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "r/f.txt",
+        "sha256": "b9a294f298d0ed2b65ca4488a42b473ff5f75d0b9843cbea84e1b472f9a514d1"
+      },
+      "timeoutMs": 60000,
+      "continueOnFail": true
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "r/a.txt",
+        "sha256": "0111f7554519f7126c570c154b894f1fbcddf4faa126f6d644b974dab6c77411"
+      },
+      "timeoutMs": 60000,
+      "continueOnFail": true
+    },
+    {
+      "step": "waitFor",
+      "window": "container",
+      "condition": {
+        "kind": "fileSha256",
+        "path": "r/d.txt",
+        "sha256": "aa7c0aae7df2aa227cedc731deb961340e89eb853c15d6b90d474e2bb66277e3"
+      },
+      "timeoutMs": 60000,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "reattach-g-gone",
+      "argv": [
+        "sh",
+        "-c",
+        "test ! -e /workspace/r/g.txt"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 5000
+    },
+    {
+      "step": "conflictCopies",
+      "window": "container",
+      "path": "r/f.txt"
+    },
+    {
+      "step": "conflictCopies",
+      "window": "container",
+      "path": "r/g.txt"
+    },
+    {
+      "step": "conflictCopies",
+      "window": "container",
+      "path": "r/a.txt"
+    },
+    {
+      "step": "treeDigest",
+      "window": "container",
+      "root": "workspace"
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e01-caps",
+      "argv": [
+        "sh",
+        "-c",
+        "[ \"$(grep -h ^CapEff /proc/[0-9]*/status | sort -u | tr -d \"[:space:]\")\" = CapEff:00000000200405fb ]"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e01-no-new-privs",
+      "argv": [
+        "sh",
+        "-c",
+        "[ \"$(grep -h ^NoNewPrivs /proc/[0-9]*/status | sort -u | tr -d \"[:space:]\")\" = NoNewPrivs:1 ]"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "containerCheck",
+      "window": "container",
+      "label": "e01-pids-max",
+      "argv": [
+        "sh",
+        "-c",
+        "[ \"$(cat /sys/fs/cgroup/pids.max)\" = 16384 ]"
+      ],
+      "expectExit": 0,
+      "continueOnFail": true
+    },
+    {
+      "step": "writeFile",
+      "window": "container",
+      "path": "r/f.txt",
+      "content": "f3\n"
+    },
+    {
+      "step": "wait",
+      "window": "container",
+      "ms": 3000
+    },
+    {
+      "step": "repoVersion",
+      "window": "container",
+      "path": "r/f.txt"
+    },
+    {
+      "step": "stopEditing",
+      "window": "container",
+      "switchTimeoutMs": 300000
+    }
+  ]
+}
