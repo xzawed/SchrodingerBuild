@@ -3,11 +3,27 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
-import { type BlameOwner, BlameWalk, MAX_MERGE_BYTES, MAX_MERGE_LINES, blameLines, mapBuffer, unchangedMap } from '../src/index.js';
+import {
+  type BlameOwner,
+  BUFFER_DIFF_MAX_MS,
+  BlameWalk,
+  LINE_DIFF_MAX_MS,
+  MAX_MERGE_BYTES,
+  MAX_MERGE_LINES,
+  blameLines,
+  mapBuffer,
+  unchangedMap as unchangedMapWithin,
+} from '../src/index.js';
 
 const commitOwner = (commit: string): BlameOwner => ({ kind: 'commit', commit });
 const PENDING: BlameOwner = { kind: 'pending' };
 const L = (...lines: string[]): string[] => lines.map((line) => `${line}\n`);
+/** The map of a comparison that has the time it needs. */
+function unchangedMap(oldLines: readonly string[], newLines: readonly string[]): Int32Array {
+  const map = unchangedMapWithin(oldLines, newLines, () => 0);
+  if (map === undefined) throw new Error('stopped');
+  return map;
+}
 
 test('blameLines keeps line ends', () => {
   expect(blameLines(Buffer.from('a\r\nb'))).toEqual(['a\r\n', 'b']);
@@ -134,6 +150,75 @@ test('mapBuffer keeps owners below an inserted line', () => {
     { kind: 'boundary', reason: 'shallow' },
   ]);
   expect(mapBuffer([], [], L('x'))).toEqual([{ kind: 'uncommitted' }]);
+});
+
+test('mapBuffer drops a leading BOM and compares lines without their line ends', () => {
+  const owners = ['c1', 'c2', 'c3'].map(commitOwner);
+  // The editor's text of an untouched file: no BOM, one line end for the whole document.
+  expect(mapBuffer(['\ufeffa\r\n', 'b\n', 'c'], owners, ['a\n', 'b\n', 'c'])).toEqual(owners);
+  expect(mapBuffer(['a\r\n', 'b\n', 'c\r\n'], owners, ['a\r\n', 'b\r\n', 'c\r\n'])).toEqual(owners);
+  // Only a leading one, and only the line end: other text stays part of the line.
+  expect(mapBuffer(['a\n', '\ufeffb\n', 'c\n'], owners, L('a', 'b', 'c '))).toEqual([owners[0], { kind: 'uncommitted' }, { kind: 'uncommitted' }]);
+  // The walk from version to version still compares them.
+  expect([...unchangedMap(['\ufeffa\r\n', 'b\n'], ['a\r\n', 'b\r\n'])]).toEqual([-1, -1]);
+});
+
+test('mapBuffer takes no buffer past the caps', () => {
+  const head = L('a');
+  const owners = [commitOwner('c1')];
+  expect(mapBuffer(head, owners, Array.from({ length: MAX_MERGE_LINES + 1 }, () => 'a\n'))).toBe('too-large');
+  expect(mapBuffer(head, owners, ['a\n', 'x'.repeat(MAX_MERGE_BYTES)])).toBe('too-large');
+  // Bytes, not characters; line ends do not count, since the editor may have made them longer.
+  expect(mapBuffer(head, owners, ['가'.repeat(MAX_MERGE_BYTES / 2)])).toBe('too-large');
+  expect(mapBuffer(head, owners, ['a\r\n', `${'x'.repeat(MAX_MERGE_BYTES - 1)}\r\n`])).toEqual([owners[0], { kind: 'uncommitted' }]);
+});
+
+// ---- the time of one comparison
+
+/** Few different lines in no order: the loop's steps grow with the square of the lines. */
+function few(seed: number, lines: number): string[] {
+  const next = rng(seed);
+  return Array.from({ length: lines }, () => `value ${Math.floor(next() * 10)}\n`);
+}
+/** Past the limit at the second look. */
+function spent(): () => number {
+  let at = 0;
+  return () => (at += LINE_DIFF_MAX_MS);
+}
+
+test('a comparison past its time gives no map', () => {
+  expect(unchangedMapWithin(few(1, 5_000), few(2, 5_000), spent())).toBeUndefined();
+  expect(unchangedMapWithin(few(1, 5_000), few(2, 5_000), () => 0)).toHaveLength(5_000);
+  // The common case is over before the first look.
+  expect(unchangedMapWithin(L('a', 'b'), L('a', 'c'), spent())).toEqual(Int32Array.of(0, -1));
+});
+
+test('a step past its time leaves the walk where it was, for the caller to stop', () => {
+  const walk = new BlameWalk(['new\n', ...few(1, 5_000)], spent());
+  expect(walk.step('c2', few(1, 5_000))).toBe(true);
+  expect(walk.pending).toBe(5_000);
+  expect(walk.step('c1', few(2, 5_000))).toBe(false);
+  expect(walk.pending).toBe(5_000);
+  walk.stop('too-large');
+  const owners = walk.owners();
+  expect(owners[0]).toEqual(commitOwner('c2'));
+  expect(owners[1]).toEqual({ kind: 'boundary', reason: 'too-large' });
+});
+
+test('mapBuffer says when the comparison ran out of time, which is less than a walk has', () => {
+  const head = few(1, 5_000);
+  const buffer = few(2, 5_000);
+  const owners = head.map(() => commitOwner('c1'));
+  /** `ms` have passed at every look after the first. */
+  const after = (ms: number) => {
+    let looks = 0;
+    return () => (looks++ === 0 ? 0 : ms);
+  };
+  // It repeats at every pause of the typing, and holds the extension host each time.
+  expect(BUFFER_DIFF_MAX_MS).toBe(500);
+  expect(mapBuffer(head, owners, buffer, after(BUFFER_DIFF_MAX_MS))).toHaveLength(5_000);
+  expect(mapBuffer(head, owners, buffer, after(BUFFER_DIFF_MAX_MS + 1))).toBe('too-slow');
+  expect(unchangedMapWithin(head, buffer, after(BUFFER_DIFF_MAX_MS + 1))).toHaveLength(5_000);
 });
 
 // ---- properties (design 5.6 "맞음의 기준")

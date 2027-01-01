@@ -10,7 +10,7 @@ import {
   normalizeRelPath,
   parseHeader,
 } from '@sbuild/crypto';
-import { draftCopyOriginal, freeCopyName } from './copy-name.js';
+import { conflictFolderOriginal, draftCopyOriginal, freeCopyName } from './copy-name.js';
 import {
   TEMP_PREFIX,
   type SyncFs,
@@ -149,6 +149,13 @@ interface Entry {
   cipherNonce: string;
 }
 
+/** Where a conflict copy came from, to judge what lies below it. */
+interface MovedEntry {
+  original: string;
+  /** For a folder: new paths of what was synced in it, or itself a conflict copy, and of the folders above those. */
+  kept: ReadonlySet<string>;
+}
+
 interface Job {
   key: string;
   run: () => Promise<void>;
@@ -284,8 +291,11 @@ export class SyncEngine {
   private readonly state = new TrackedFiles((plainRel, plainHash) => this.noteHeld(plainRel, plainHash));
   /** What `contentRecord` was asked about, and whether the repo or the vault has held it then or since. */
   private readonly asked = new Map<string, boolean>();
-  /** Conflict copies, synced regardless of ignore rules (with everything under them). */
-  private readonly forced = new Set<string>();
+  /**
+   * Conflict copies, synced regardless of ignore rules. Below a copy only what was synced before stays synced
+   * regardless, and the rules judge the rest, at its old path too (`isIgnored`).
+   */
+  private readonly forced = new Map<string, MovedEntry>();
   /** Ignored folders with nothing tracked under them. */
   private readonly ignoredDirs = new Set<string>();
   /** Key version → `w:<plainRel>` / `r:<repoRel>` waiting for that key. */
@@ -506,7 +516,7 @@ export class SyncEngine {
   async isIgnoredPath(plainRel: string): Promise<boolean> {
     const rel = trimRel(plainRel);
     if (rel === '') return false;
-    return this.rules.isIgnored(rel, true) || this.ignoredAsFile(rel);
+    return this.isIgnored(rel, true) || this.ignoredAsFile(rel);
   }
 
   /**
@@ -540,9 +550,13 @@ export class SyncEngine {
     return this.vault?.skipped() ?? 0;
   }
 
-  /** Waits for the queue to drain, except during a long job, which would hold up key delivery. */
+  /**
+   * Waits for the queue to drain, except during a long job, which would hold up key delivery. A version marked
+   * unavailable before is readable from here on: a full rescan brings its files.
+   */
   async addKey(version: number, key: Buffer): Promise<void> {
     this.keys.add(version, key);
+    this.unavailable.delete(version);
     this.wanted.delete(version);
     this.requeuePending(version);
     if (this.longRunning === 0) await this.idle();
@@ -826,8 +840,9 @@ export class SyncEngine {
     return this.attempt({ code: 'IO_ERROR', plainRel }, () => this.forward(plainRel, walked));
   }
 
-  private reverseSafe(repoRel: string): Promise<void> {
-    return this.attempt({ code: 'IO_ERROR', repoRel }, () => this.reverse(repoRel));
+  /** `gone`: reached from reverseDir, below a folder the workspace deleted. */
+  private reverseSafe(repoRel: string, gone = false): Promise<void> {
+    return this.attempt({ code: 'IO_ERROR', repoRel }, () => this.reverse(repoRel, gone));
   }
 
   private async removeTemps(): Promise<void> {
@@ -957,8 +972,27 @@ export class SyncEngine {
   }
 
   private isForced(plainRel: string): boolean {
-    for (const copy of this.forced) if (isAtOrUnder(plainRel, copy)) return true;
+    for (const [copy, moved] of this.forced) if (plainRel === copy || moved.kept.has(plainRel)) return true;
     return false;
+  }
+
+  /** Where an entry was before the folders above it were moved away as conflict copies; undefined for any other path. */
+  private movedFrom(plainRel: string): string | undefined {
+    // Undone from the last move to the first: each is recorded under the names of its time. A copy's name alone does
+    // not tell the folder's when it was cut to fit.
+    let before = plainRel;
+    for (const [copy, moved] of [...this.forced].reverse()) {
+      if (isUnder(before, copy)) before = moved.original + before.slice(copy.length);
+    }
+    // Moved in an earlier session.
+    return conflictFolderOriginal(before) ?? (before === plainRel ? undefined : before);
+  }
+
+  /** By the rules for its path or, below a moved folder, for its old path: a rule may name the old folder. */
+  private isIgnored(plainRel: string, isDir: boolean): boolean {
+    if (this.rules.isIgnored(plainRel, isDir)) return true;
+    const before = this.movedFrom(plainRel);
+    return before !== undefined && this.rules.isIgnored(before, isDir);
   }
 
   private forgetIgnoredDirs(plainRel: string): void {
@@ -989,11 +1023,14 @@ export class SyncEngine {
     }
   }
 
+  private hasRecordsUnder(plainRel: string): boolean {
+    for (const key of this.state.keys()) if (isUnder(key, plainRel)) return true;
+    return false;
+  }
+
   private async isTracked(plainRel: string, isDir: boolean): Promise<boolean> {
     if (this.state.has(plainRel)) return true;
-    if (isDir) {
-      for (const key of this.state.keys()) if (isUnder(key, plainRel)) return true;
-    }
+    if (isDir && this.hasRecordsUnder(plainRel)) return true;
     const repoRel = this.encryptRel(plainRel, false);
     if (repoRel === undefined) return false;
     if ((await this.unconfirmedAt(repoRel)) === 'stale') {
@@ -1047,7 +1084,7 @@ export class SyncEngine {
     const ancestors = segments.slice(1).map((_, i) => segments.slice(0, i + 1).join('/'));
     if (ancestors.some((dir) => this.ignoredDirs.has(dir))) return true;
     for (const dir of ancestors) {
-      if (!this.rules.isIgnored(dir, true) || (await this.isTracked(dir, true))) continue;
+      if (!this.isIgnored(dir, true) || (await this.isTracked(dir, true))) continue;
       this.ignoredDirs.add(dir);
       return true;
     }
@@ -1057,13 +1094,13 @@ export class SyncEngine {
   /** A draft copy of an ignored file is ignored too, and so is a copy of that copy: none of them reaches the repo. */
   private draftCopyIgnored(plainRel: string): boolean {
     for (let rel = draftCopyOriginal(plainRel); rel !== undefined; rel = draftCopyOriginal(rel)) {
-      if (this.rules.isIgnored(rel, false)) return true;
+      if (this.isIgnored(rel, false)) return true;
     }
     return false;
   }
 
   private ignoredAsFile(plainRel: string): boolean {
-    return this.rules.isIgnored(plainRel, false) || this.draftCopyIgnored(plainRel);
+    return this.isIgnored(plainRel, false) || this.draftCopyIgnored(plainRel);
   }
 
   private async belongsInVault(plainRel: string): Promise<boolean> {
@@ -1356,15 +1393,38 @@ export class SyncEngine {
     await this.writeRepoOne({ op: 'prune', repoRel });
   }
 
-  private async writeWorkspace(plainRel: string, repoRel: string, content: RepoContent): Promise<void> {
-    if (!(await this.insideWorkspace(plainRel))) return;
+  /**
+   * Whether a workspace path still holds what the caller decided on: a file with `hash`, or nothing (`undefined`).
+   * Asked right before the path is replaced or deleted, so that a save since then is kept. The last look at the entry
+   * catches one that lands while the content is read and hashed; what stays is the gap up to the next file operation.
+   */
+  private async stillHolds(abs: string, hash: string | undefined): Promise<boolean> {
+    const before = await this.lstat(abs);
+    this.check();
+    if (before === undefined) return hash === undefined;
+    const data = hash === undefined ? undefined : await this.regularFile(abs);
+    if (data === undefined || sha256hex(data) !== hash) return false;
+    const after = await this.lstat(abs);
+    this.check();
+    return after !== undefined && after.ino === before.ino && after.size === before.size && after.mtimeMs === before.mtimeMs;
+  }
+
+  /** `ready` is asked right before the file takes its place; `changed` when it said no and nothing was written. */
+  private async writeWorkspace(
+    plainRel: string,
+    repoRel: string,
+    content: RepoContent,
+    ready: () => Promise<boolean>,
+  ): Promise<'ok' | 'changed' | 'skipped'> {
+    if (!(await this.insideWorkspace(plainRel))) return 'skipped';
     const abs = this.wsAbs(plainRel);
     await this.fs.mkdir(dirname(abs), { recursive: true });
     this.check();
-    await atomicWrite(this.fs, abs, content.plaintext);
+    if (!(await atomicWrite(this.fs, abs, content.plaintext, { ready }))) return 'changed';
     this.state.set(plainRel, { repoRel, plainHash: sha256hex(content.plaintext), cipherNonce: content.nonce });
     this.counters.workspaceWrites++;
     this.noteChange(plainRel);
+    return 'ok';
   }
 
   // ---- conflicts ---------------------------------------------------------------------------
@@ -1392,11 +1452,25 @@ export class SyncEngine {
   ): Promise<void> {
     if (!(await this.insideWorkspace(plainRel))) return;
     const copy = await this.conflictName(plainRel);
-    await atomicWrite(this.fs, this.wsAbs(copy), workspaceData);
+    const written = await this.writeWorkspace(plainRel, repoRel, repo, async () => {
+      await this.keepAsCopy(plainRel, copy, workspaceData);
+      return true;
+    });
+    if (written === 'ok') this.finishConflict(plainRel, copy);
+  }
+
+  /** `seen` is what the workspace file held when the conflict was found. */
+  private async keepAsCopy(plainRel: string, copy: string, seen: Buffer): Promise<void> {
+    const abs = this.wsAbs(plainRel);
+    await atomicWrite(this.fs, this.wsAbs(copy), seen);
     this.check();
-    this.forced.add(copy);
-    await this.writeWorkspace(plainRel, repoRel, repo);
-    this.finishConflict(plainRel, copy);
+    this.noteMoved(copy, { original: plainRel, kept: new Set() });
+    const st = await this.lstat(abs);
+    this.check();
+    if (!st?.isFile() || (await this.stillHolds(abs, sha256hex(seen)))) return;
+    // Saved again since: the file itself becomes the copy, with whatever it holds by now.
+    await this.fs.rename(abs, this.wsAbs(copy));
+    this.check();
   }
 
   /** File on one side, folder on the other: move the workspace entry away and expand the repo one. */
@@ -1409,11 +1483,35 @@ export class SyncEngine {
     const copy = await this.conflictName(plainRel);
     await this.fs.rename(this.wsAbs(plainRel), this.wsAbs(copy));
     this.check();
-    this.forced.add(copy);
+    // Also for what was a file when the conflict was found: a folder may have taken its place since.
+    this.noteMoved(copy, this.movedEntry(plainRel, copy));
     for (const key of [...this.state.keys()]) if (isAtOrUnder(key, plainRel)) this.state.delete(key);
-    if (repo.dir) await this.reverseDir(repoRel, plainRel);
-    else await this.writeWorkspace(plainRel, repoRel, repo);
+    if (repo.dir) {
+      await this.reverseDir(repoRel, plainRel);
+    } else {
+      const written = await this.writeWorkspace(plainRel, repoRel, repo, () => this.stillHolds(this.wsAbs(plainRel), undefined));
+      // Something new took the path since the move: it is judged in a turn of its own.
+      if (written === 'changed') this.enqueueRepo(repoRel);
+    }
     this.finishConflict(plainRel, copy);
+  }
+
+  /** `forced` stays in the order of the moves (`movedFrom`), also when the name of a copy that is gone is used again. */
+  private noteMoved(copy: string, moved: MovedEntry): void {
+    this.forced.delete(copy);
+    this.forced.set(copy, moved);
+  }
+
+  /** Read before the state forgets the folder's files. */
+  private movedEntry(original: string, copy: string): MovedEntry {
+    const kept = new Set<string>();
+    // What an earlier move kept has no record until its turn, and this move may come before it.
+    const waiting = [...this.forced.values()].flatMap((moved) => [...moved.kept]);
+    for (const key of [...this.state.keys(), ...this.forced.keys(), ...waiting]) {
+      if (!isUnder(key, original)) continue;
+      for (let rel = copy + key.slice(original.length); rel !== copy && !kept.has(rel); rel = parentRel(rel)) kept.add(rel);
+    }
+    return { original, kept };
   }
 
   // ---- workspace → repo --------------------------------------------------------------------
@@ -1446,7 +1544,7 @@ export class SyncEngine {
       this.report({ code: 'UNSUPPORTED_ENTRY', plainRel });
       return;
     }
-    let ignored = this.rules.isIgnored(plainRel, isDir) || (!isDir && this.draftCopyIgnored(plainRel));
+    let ignored = this.isIgnored(plainRel, isDir) || (!isDir && this.draftCopyIgnored(plainRel));
     // A walk compared each folder's .gitignore once on the way in. One saved since then, whose event has
     // not run or was lost, must still keep a new file out of the repo: compare again before a file the
     // sync does not track yet is written. Tracked files sync whatever the rules say, so they skip this.
@@ -1460,7 +1558,7 @@ export class SyncEngine {
       (await this.rulesOutdated(plainRel))
     ) {
       await this.reloadRulesSafe();
-      ignored = this.rules.isIgnored(plainRel, false) || this.draftCopyIgnored(plainRel);
+      ignored = this.ignoredAsFile(plainRel);
     }
     if (!forced && ignored && !(await this.isTracked(plainRel, isDir))) {
       if (isDir) this.ignoredDirs.add(plainRel);
@@ -1580,8 +1678,10 @@ export class SyncEngine {
           this.counters.repoDeletes++;
         }
       }
-      // Only for a folder the repo does not have: a full rescan must not send one write per folder.
-      if (st === undefined || !st.isDirectory()) {
+      // A folder here now: a record from when both sides held a file would pass for the present state.
+      this.state.delete(plainRel);
+      if (!st?.isDirectory()) {
+        // Only for a folder the repo does not have: a full rescan must not send one write per folder.
         // The record makes a late echo queue the folder, so a workspace delete meanwhile still prunes it.
         if (this.batching) {
           // The children's puts make the folder too. One that did not land is looked at again.
@@ -1636,13 +1736,12 @@ export class SyncEngine {
 
   private async forwardMissing(plainRel: string): Promise<void> {
     this.dropPendingUnder('w:', plainRel);
-    let touched = false;
+    const wasFile = this.state.has(plainRel);
     // Emptied folders are pruned once each at the end, deepest first, not once per removed file.
     const parents = new Set<string>();
     try {
       for (const [key, entry] of [...this.state]) {
         if (!isAtOrUnder(key, plainRel)) continue;
-        touched = true;
         if (!(await this.insideRepo(entry.repoRel))) continue;
         const stale = (await this.unconfirmedAt(entry.repoRel)) === 'stale';
         // Adopting a remembered write may have changed or dropped the record.
@@ -1680,7 +1779,8 @@ export class SyncEngine {
       throw err;
     }
     for (const parent of [...parents].sort(deepestFirst)) await this.pruneRepo(parent);
-    if (touched) return;
+    if (wasFile) return;
+    // What is left of a folder: subfolders without files, which would bring it back at the next full rescan.
     const repoRel = this.encryptRel(plainRel, false);
     if (repoRel === undefined) return;
     if (!(await this.insideRepo(repoRel))) return;
@@ -1691,12 +1791,26 @@ export class SyncEngine {
     }
     const st = await this.lstat(this.repoAbs(repoRel));
     this.check();
-    if (st?.isDirectory()) await this.pruneRepo(repoRel);
+    if (!st?.isDirectory()) return;
+    for (const dir of await this.emptyRepoFolders(repoRel)) if (!parents.has(dir)) await this.pruneRepo(dir);
+  }
+
+  /** The folders at or below a repo folder that hold nothing. A name that is not an encrypted one is left alone. */
+  private async emptyRepoFolders(dir: string): Promise<string[]> {
+    const entries = await this.fs.readdir(this.repoAbs(dir), { withFileTypes: true });
+    this.check();
+    if (entries.length === 0) return [dir];
+    const empty: string[] = [];
+    for (const entry of entries) {
+      const rel = joinRel(dir, entry.name);
+      if (entry.isDirectory() && this.decryptRel(rel) !== undefined) empty.push(...(await this.emptyRepoFolders(rel)));
+    }
+    return empty;
   }
 
   // ---- repo → workspace --------------------------------------------------------------------
 
-  private async reverse(repoRel: string): Promise<void> {
+  private async reverse(repoRel: string, gone = false): Promise<void> {
     this.check();
     if (repoRel === '') return this.reverseDir('', '');
     if (neverSynced(repoRel)) return;
@@ -1729,7 +1843,7 @@ export class SyncEngine {
       this.check();
       if (ws === undefined) return;
     }
-    return st.isDirectory() ? this.reverseDir(repoRel, plainRel) : this.reverseFile(repoRel, plainRel);
+    return st.isDirectory() ? this.reverseDir(repoRel, plainRel, gone) : this.reverseFile(repoRel, plainRel);
   }
 
   private decryptRel(repoRel: string): string | undefined {
@@ -1776,13 +1890,18 @@ export class SyncEngine {
     if (wsHash === repoHash) {
       this.state.set(plainRel, { repoRel, plainHash: repoHash, cipherNonce: repo.nonce });
     } else if (wsData === undefined || (entry !== undefined && wsHash === entry.plainHash)) {
-      await this.writeWorkspace(plainRel, repoRel, repo);
+      const written = await this.writeWorkspace(plainRel, repoRel, repo, () => this.stillHolds(wsAbs, wsHash));
+      // Saved, made or deleted since it was read above: judged again as it is now.
+      if (written === 'changed') return this.reverseFile(repoRel, plainRel);
     } else {
       await this.fileConflict(plainRel, repoRel, wsData, repo);
     }
   }
 
-  private async reverseDir(repoRel: string, plainRel: string): Promise<void> {
+  private async reverseDir(repoRel: string, plainRel: string, parentGone = false): Promise<void> {
+    // The workspace deleted the folder and the forward direction has not seen that yet: not made again, or it would come
+    // back empty. Its files keep their records, so they are not written either; a new one makes the folders above it.
+    let gone = false;
     if (repoRel !== '') {
       if (!(await this.insideWorkspace(plainRel))) return;
       const wsAbs = this.wsAbs(plainRel);
@@ -1794,8 +1913,7 @@ export class SyncEngine {
           return;
         }
         const entry = this.state.get(plainRel);
-        const unchanged = entry !== undefined && sha256hex(await this.fs.readFile(wsAbs)) === entry.plainHash;
-        this.check();
+        const unchanged = entry !== undefined && (await this.stillHolds(wsAbs, entry.plainHash));
         if (!unchanged) return this.kindConflict(plainRel, repoRel, { dir: true });
         // The repo replaced a synced file with a folder and the workspace copy is unedited.
         await this.fs.unlink(wsAbs);
@@ -1804,12 +1922,13 @@ export class SyncEngine {
         this.counters.workspaceDeletes++;
         this.noteChange(plainRel);
       }
-      await this.fs.mkdir(wsAbs, { recursive: true });
+      gone = st === undefined && (parentGone || this.hasRecordsUnder(plainRel));
+      if (!gone) await this.fs.mkdir(wsAbs, { recursive: true });
       this.check();
     }
     const names = await this.fs.readdir(this.repoAbs(repoRel));
     this.check();
-    for (const name of names) await this.reverseSafe(joinRel(repoRel, name));
+    for (const name of names) await this.reverseSafe(joinRel(repoRel, name), gone);
     const present = new Set(names);
     const vanished = new Set<string>();
     for (const entry of this.state.values()) {
@@ -1842,9 +1961,7 @@ export class SyncEngine {
         this.state.delete(plainRel);
         continue;
       }
-      const wsHash = sha256hex(await this.fs.readFile(wsAbs));
-      this.check();
-      if (wsHash !== entry.plainHash) {
+      if (!(await this.stillHolds(wsAbs, entry.plainHash))) {
         // Edited since the last sync: write it back instead of deleting it.
         await this.forwardSafe(plainRel);
         continue;
@@ -1954,7 +2071,8 @@ export class SyncEngine {
     if ((await this.nonceOf(repoRel)) !== baseNonce) return 'stale';
     if (!(await this.insideWorkspace(plainRel))) return 'unsupported';
     // The workspace first: should the repo write fail, the text stays there as an ordinary edit.
-    await atomicWrite(this.fs, wsAbs, text);
+    const { plainHash } = entry;
+    if (!(await atomicWrite(this.fs, wsAbs, text, { ready: () => this.stillHolds(wsAbs, plainHash) }))) return 'edited';
     this.check();
     this.counters.workspaceWrites++;
     this.noteChange(plainRel);

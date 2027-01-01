@@ -389,12 +389,45 @@ test('history is unavailable when git is, and when support says so', async () =>
   expect(h.deps.readRefs).not.toHaveBeenCalled();
   h.history.dispose();
   h.git.dispose();
+});
 
-  // Before the git loop sent its first state: no session.
-  const early = harness();
-  expect(await early.history.refs(undefined)).toEqual({ ok: false, reason: 'no-session' });
-  early.history.dispose();
-  early.git.dispose();
+test('before the first git state every command is not-ready, with one log line and no git', async () => {
+  const NOT_READY = { ok: false, reason: 'not-ready' };
+  const gate = deferred<GitContext>();
+  const h = harness({}, { open: () => gate.promise });
+  const commands = {
+    refs: () => h.history.refs(undefined),
+    // Whatever the arguments say: no id was handed out yet, and that is not what is wrong.
+    log: () => h.history.log({ start: id('1'), skip: 0, count: 1, firstParent: false }),
+    changes: () => h.history.changes({ commits: [id('1')] }),
+    compare: () => h.history.compare({ a: id('1'), b: id('4'), mode: 'tips' }),
+  };
+  for (const [name, run] of Object.entries(commands)) {
+    const lines = h.logs.length;
+    expect(await run(), name).toEqual(NOT_READY);
+    expect(h.logs.slice(lines), name).toEqual([`git history ${name}: not-ready`]);
+  }
+  // Started, and the first state still being read.
+  h.git.start();
+  await flush();
+  expect(await h.history.refs(undefined)).toEqual(NOT_READY);
+  expect(h.gitCalls()).toBe(0);
+  gate.resolve(CTX);
+  await flush();
+  expect((await h.history.refs(undefined)).ok).toBe(true);
+
+  // An end before the first state is an end.
+  for (const end of ['history', 'git'] as const) {
+    const early = harness();
+    early[end].dispose();
+    const lines = early.logs.length;
+    expect(await early.history.refs(undefined), end).toEqual({ ok: false, reason: 'no-session' });
+    expect(early.logs).toHaveLength(lines);
+    early.history.dispose();
+    early.git.dispose();
+  }
+  h.history.dispose();
+  h.git.dispose();
 });
 
 test('a result that arrives after dispose is no-session and issues nothing', async () => {

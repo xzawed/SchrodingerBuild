@@ -1133,6 +1133,25 @@ test('stage, unstage and commit reject malformed arguments without git or a noti
   h.loop.dispose();
 });
 
+test('withGit tells a loop before its first state from one that ended', async () => {
+  const h = harness({ readState: async (_ctx, seq) => conflictState(seq) });
+  const run = vi.fn(async () => 'ran');
+  expect(h.loop.starting).toBe(true);
+  expect(await h.loop.withGit(run)).toBe('not-ready');
+  h.loop.start();
+  await settle();
+  expect(h.loop.starting).toBe(false);
+  expect(await h.loop.withGit(run)).toBe('ran');
+  h.loop.dispose();
+  expect(h.loop.starting).toBe(false);
+  expect(await h.loop.withGit(run)).toBe('no-session');
+  expect(run).toHaveBeenCalledTimes(1);
+
+  const ended = harness();
+  ended.loop.dispose();
+  expect(await ended.loop.withGit(run)).toBe('no-session');
+});
+
 test('stage, unstage and commit before the first state or after dispose answer no-session', async () => {
   const h = harness({ readState: async (_ctx, seq) => writeState(seq) });
   expect(await h.loop.stage({ groups: [[P2]] })).toEqual({ ok: false, reason: 'no-session' });
