@@ -24,9 +24,10 @@ test('start and addKeys put every key in its own top-level argument, aligned wit
     keys: [{ version: 5, key: k5 }, { version: 2, key: k2 }],
     ignoredMaxBytes: DEFAULT_IGNORED_MAX_BYTES,
     destroyedVersions: [1],
+    endSignal: `end-${'0'.repeat(32)}`,
   });
   expect(start).toEqual([
-    { projectId: PROJECT, activeVersion: 5, versions: [5, 2], ignoredMaxBytes: DEFAULT_IGNORED_MAX_BYTES, destroyedVersions: [1] },
+    { projectId: PROJECT, activeVersion: 5, versions: [5, 2], ignoredMaxBytes: DEFAULT_IGNORED_MAX_BYTES, destroyedVersions: [1], endSignal: `end-${'0'.repeat(32)}` },
     nameKey,
     k5,
     k2,

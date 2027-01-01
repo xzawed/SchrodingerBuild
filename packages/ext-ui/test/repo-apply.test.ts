@@ -5,9 +5,10 @@ import * as fsp from 'node:fs/promises';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test, type TestContext } from 'vitest';
+import { afterEach, expect, test, vi, type TestContext } from 'vitest';
 import { encryptFile, encryptPath, parseHeader } from '@sbuild/crypto';
 import type { RepoExpect, RepoOp } from '@sbuild/ext-protocol';
+import { newEndSignalName, raiseEndSignal } from '../src/end-signal.js';
 import { RepoApplier, type RepoApplyFs, SLOW_APPLY_MS, cleanupHostSide, cleanupIfGone, cleanupIfGoneWithin, noSessionResult } from '../src/repo-apply.js';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
@@ -865,6 +866,15 @@ test('an outbox entry whose lstat fails with EACCES fails, and cleanup removes i
   expect(await readdir(w.outbox)).toEqual([]);
   expect(rmdirs).toEqual([join(w.outbox, 'dirlink')]);
   expect(existsSync(join(w.outbox, keep))).toBe(false);
+});
+
+test('the outbox cleanup removes the end signal', async () => {
+  const w = await world();
+  const lines: string[] = [];
+  raiseEndSignal({ outboxPath: w.outbox, name: newEndSignalName(), log: (line) => lines.push(line) });
+  await vi.waitFor(() => expect(lines).toEqual(['end: signal made']));
+  expect(await cleanupHostSide({ clonePath: w.clone, outboxPath: w.outbox })).toEqual({ outbox: 1, temps: 0 });
+  expect(await readdir(w.outbox)).toEqual([]);
 });
 
 test('cleanupHostSide follows no link in the outbox or the clone', async () => {

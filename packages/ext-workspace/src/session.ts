@@ -1,10 +1,13 @@
 import { constants, existsSync } from 'node:fs';
-import { open, readdir, utimes, writeFile } from 'node:fs/promises';
-import { posix } from 'node:path';
+import { lstat, open, readdir, utimes, writeFile } from 'node:fs/promises';
+import { join, posix } from 'node:path';
 import { KEY_LENGTH, zeroize } from '@sbuild/crypto';
 import {
   ALIVE_FILE,
   DRAFTS_ROOT,
+  END_SIGNAL_CHECK_MS,
+  END_SIGNAL_LATE_MAX_MS,
+  FLUSH_MS,
   IGNORED_ROOT,
   IMPORT_ROOT,
   MAX_DESTROYED_VERSIONS,
@@ -15,6 +18,7 @@ import {
   REPO_ROOT,
   WORKSPACE_ROOT,
   type AddKeysMeta,
+  type FlushResult,
   type GitSummary,
   type ImportCodeResult,
   type KeyBytes,
@@ -23,6 +27,7 @@ import {
   type StartMeta,
   type StartResult,
   type StopResult,
+  isEndSignalName,
   parseProjectConfig,
 } from '@sbuild/ext-protocol';
 import {
@@ -41,6 +46,7 @@ import {
   type SyncEngine,
   type SyncEngineOptions,
   type SyncIssue,
+  type Unwritten,
   type VaultSkipReason,
   scanRepoVersions,
   sha256hex,
@@ -177,6 +183,7 @@ interface TakenStart {
   keys: Array<{ version: number; key: Buffer }>;
   ignoredMaxBytes: number;
   destroyedVersions: number[];
+  endSignal: string;
 }
 
 /** `WS.start(meta, nameKey, ...keys)`. */
@@ -201,6 +208,8 @@ export function takeStartArgs(args: readonly unknown[]): TakenStart {
       throw new TypeError(`destroyedVersions must be a list of at most ${MAX_DESTROYED_VERSIONS} versions`);
     }
     if (new Set(destroyed).size !== destroyed.length) throw new TypeError('destroyedVersions must not repeat');
+    const endSignal = meta.endSignal;
+    if (!isEndSignalName(endSignal)) throw new TypeError('endSignal must be the name of an end signal');
     return {
       projectId,
       nameKey,
@@ -208,6 +217,7 @@ export function takeStartArgs(args: readonly unknown[]): TakenStart {
       keys,
       ignoredMaxBytes: ignoredMaxBytes as number,
       destroyedVersions: [...destroyed],
+      endSignal,
     };
   } catch (err) {
     zeroTaken(nameKey, ...taken);
@@ -693,6 +703,9 @@ function listed(items: readonly string[]): string {
   return items.length > MAX_LISTED ? `${shown} 외 ${items.length - MAX_LISTED}개` : shown;
 }
 
+export const notWrittenMessage = (plainRels: readonly string[]): string =>
+  `SchrodingerBuild: 저장소에 쓰지 못하고 있는 변경입니다: ${listed(plainRels)}`;
+
 export const NO_DRAFTS_ROOT_MESSAGE = 'SchrodingerBuild: 이 컨테이너에는 임시본 폴더가 없어 그 기능을 끕니다.';
 export const NO_IGNORED_ROOT_MESSAGE = 'SchrodingerBuild: 이 컨테이너에는 무시 파일 보관소 폴더가 없어 그 기능을 끕니다.';
 export const PROJECT_CONFIG_FAILED_MESSAGE = 'SchrodingerBuild: schrodinger.yml을 읽지 못해 기본 보관 제외 목록만 씁니다.';
@@ -809,6 +822,9 @@ export interface ControllerDeps {
    */
   createRepoWriter(): RepoWriter;
   outboxRoot?: string;
+  endSignalCheckMs?: number;
+  /** Looks for the end signal; tests only. */
+  lstat?(path: string): Promise<unknown>;
   /** The UI extension's git commands; without it every object read and resolve fails. */
   git?: GitHost;
   /** Called when the session's git model changes, and once more when a stopped session drops it. */
@@ -854,6 +870,8 @@ export class WorkspaceController {
   /** The session's drafts store; undefined without a session or a drafts folder. */
   private drafts: DraftStore | undefined;
   private held = new HeldDrafts();
+  /** What the last complete `flush` of the session left, and what of it was named to the user. */
+  private left: { rels: ReadonlySet<string>; named: ReadonlySet<string>; from?: Unwritten } = { rels: new Set(), named: new Set() };
   /** What the last end step answered, until the next start. */
   private ended: StopResult | undefined;
   /** The session's git model; undefined without a session. */
@@ -926,6 +944,7 @@ export class WorkspaceController {
       // Its editors stay in the window.
       await this.stopSession({ host: true, editors: () => [] });
       this.ended = undefined;
+      this.left = { rels: new Set(), named: new Set() };
       return this.startSession(args);
     });
   }
@@ -973,6 +992,35 @@ export class WorkspaceController {
   // rekey and importCode stay out of the serial chain so stop and the lock never wait for them; the engine queue orders
   // them, and the end step interrupts them.
 
+  /**
+   * A stop that first writes what is left (session-end design 5.2): the last sync of the end step, with the session open.
+   * Also out of the chain: the end must not wait for it. The engine cuts off a rekey or an import for it.
+   */
+  async flush(): Promise<FlushResult> {
+    const session = this.isLocked ? undefined : this.readySession;
+    if (session === undefined) throw new Error('no editing session');
+    const found = await session.engine.flushWorkspace({ timeoutMs: FLUSH_MS });
+    const { files, deleted, complete } = found;
+    if (this.readySession !== session) throw new Error('no editing session');
+    if (!complete) return {};
+    const rels = [...files.map((file) => file.plainRel), ...deleted];
+    // Two calls at once get one answer of the engine: nothing had the time to be written between them.
+    if (this.left.from !== found) this.nameLeft(rels, found);
+    return { left: rels.length };
+  }
+
+  /** Names in this window what does not get written. While anything of the last answer was, the rest only waits. */
+  private nameLeft(rels: readonly string[], from: Unwritten): void {
+    const now = new Set(rels);
+    const before = this.left.rels;
+    const named = new Set([...this.left.named].filter((rel) => now.has(rel)));
+    const staying = [...before].every((rel) => now.has(rel)) ? [...before] : [];
+    this.left = { rels: now, named, from };
+    if (staying.every((rel) => named.has(rel))) return;
+    for (const rel of staying) named.add(rel);
+    this.deps.showWarning(notWrittenMessage(staying));
+  }
+
   /** Rewrites the repo files of older key versions with the active one. Rejects until a session has started. */
   async rekey(): Promise<RekeyResult> {
     const session = this.isLocked ? undefined : this.readySession;
@@ -1019,8 +1067,10 @@ export class WorkspaceController {
   }
 
   private end(how: Pick<EndStepDeps, 'host' | 'editors'>): Promise<StopResult> {
+    const asked = performance.now();
     return this.serial(async () => {
-      this.ended ??= await this.stopSession(how);
+      // The start it may have waited for was on the caller's time too.
+      this.ended ??= await this.stopSession({ ...how, elapsedMs: performance.now() - asked });
       return this.ended ?? { editors: { saved: 0, failed: how.editors().length }, files: { kept: 0 } };
     });
   }
@@ -1069,6 +1119,8 @@ export class WorkspaceController {
       session = { engine, keys, reporter, feeds };
       this.session = session;
       this.lastIssues = 0;
+      // From here on: an end during the start waits for it, and that is time the end step has no more.
+      this.watchEndSignal(session, join(this.deps.outboxRoot ?? OUTBOX_ROOT, args.endSignal));
       // A destroyed key never comes. Told before the initial load, the engine reads files and git objects of
       // these versions as unavailable instead of waiting for them, and so never asks the server for them.
       // The same state the UI's WS.addKeys right after start reaches, which covers only versions in /repo.
@@ -1221,6 +1273,46 @@ export class WorkspaceController {
     }
   }
 
+  /**
+   * The same end as `WS.stop`, also where the window delays that command (session-end design 5.4). The name reaches no
+   * message: whatever knows it can end the session.
+   */
+  private watchEndSignal(session: Session, path: string): void {
+    const look = this.deps.lstat ?? lstat;
+    /** When the last look that found nothing began: the signal is younger, and the UI extension has waited no longer. */
+    let absentAt = -Infinity;
+    let looking = false;
+    const check = async (): Promise<void> => {
+      if (looking) return;
+      looking = true;
+      const began = performance.now();
+      try {
+        await look(path);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') absentAt = began;
+        return;
+      } finally {
+        looking = false;
+      }
+      clearInterval(timer);
+      const seenAt = performance.now();
+      const lateMs = Math.min(seenAt - absentAt, END_SIGNAL_LATE_MAX_MS);
+      await this.serial(async () => {
+        // Ended meanwhile, or even the next one: this signal was not for it.
+        if (this.session !== session) return;
+        // What it has just waited for, such as the rest of the start, counts as in `end`.
+        const elapsedMs = lateMs + performance.now() - seenAt;
+        this.ended = await this.stopSession({ host: true, editors: () => this.deps.editorDrafts(), elapsedMs });
+      }).catch(() => {
+        // As in `lock`: the keys are gone either way.
+      });
+    };
+    const timer = unref(setInterval(() => void check(), this.deps.endSignalCheckMs ?? END_SIGNAL_CHECK_MS));
+    this.timers.push(timer);
+    void check();
+  }
+
   /** `ignoredVault.exclude` from schrodinger.yml; on any failure one warning (no content) and none. */
   private async configExcludes(): Promise<string[]> {
     try {
@@ -1233,7 +1325,7 @@ export class WorkspaceController {
   }
 
   /** Runs the end step of the session, if there is one. */
-  private async stopSession(how: Pick<EndStepDeps, 'host' | 'editors'>): Promise<StopResult | undefined> {
+  private async stopSession(how: Pick<EndStepDeps, 'host' | 'editors' | 'elapsedMs'>): Promise<StopResult | undefined> {
     for (const timer of this.timers.splice(0)) clearInterval(timer);
     this.deadline = undefined;
     const { session, held } = this;

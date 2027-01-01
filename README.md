@@ -101,6 +101,7 @@ sequenceDiagram
     UI->>WS: Ping
   end
   Dev->>UI: End editing
+  UI->>WS: Write what is left (the session stays open)
   UI->>WS: Save, WS.stop (last sync, drafts, keys zeroed)
   UI->>UI: Remove the container and check the clone
   UI->>UI: Reopen the clone only if the check is clean

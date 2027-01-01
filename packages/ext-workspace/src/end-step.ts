@@ -37,6 +37,8 @@ export interface EndStepDeps {
   drafts?: Pick<DraftStore, 'write' | 'writeSaved' | 'remove'>;
   held: HeldDrafts;
   disposeKeys(): void;
+  /** How long the UI extension has been waiting already; the step has that much less time. */
+  elapsedMs?: number;
 }
 
 /** One slice of the count and of the vault pass: what was found is written meanwhile. */
@@ -49,7 +51,7 @@ const WRITES_AT_ONCE = 8;
 export async function endStep(deps: EndStepDeps): Promise<StopResult> {
   const { engine, drafts } = deps;
   const { editorsMs, filesMs } = deps.host ? END_STEP : NO_HOST_STEP;
-  const from = performance.now();
+  const from = performance.now() - (deps.elapsedMs ?? 0);
   const left = (until: number): number => Math.max(0, from + until - performance.now());
   /** What `work` gives, or undefined if it fails or is not done at `until`. */
   const within = async <T>(until: number, work: () => T | Promise<T>): Promise<T | undefined> => {

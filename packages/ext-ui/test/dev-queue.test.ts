@@ -512,6 +512,9 @@ describe('prompt answers', () => {
       if (isButtonPrompt(id)) expect(isChoice(id, choice)).toBe(true);
     }
     for (const id of Object.keys(BUTTONS)) expect((MESSAGE_IDS as readonly string[]).includes(id)).toBe(true);
+    // A run without a person goes on writing, but does not stand still until the session expires.
+    expect(BUILTIN_DEFAULTS).toMatchObject({ endWriting: 'dismiss', endWritingStuck: 'now' });
+    for (const id of ['endWriting', 'endWritingStuck'] as const) expect(Object.keys(BUTTONS[id]).sort()).toEqual(['keep', 'now']);
     // A measurement logs in to the server its queue names, without a person at the first login of a profile.
     expect(BUILTIN_DEFAULTS.serverConfirm).toBe('proceed');
     // A measurement never turns workspace trust on or confirms a plaintext file without being told to.

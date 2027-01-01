@@ -4,10 +4,14 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { decryptFile, encryptFile, encryptPath, zeroize } from '@sbuild/crypto';
 import {
   DEFAULT_IGNORED_MAX_BYTES,
+  END_SIGNAL_CHECK_MS,
+  END_SIGNAL_LATE_MAX_MS,
+  END_STEP,
+  FLUSH_MS,
   MAX_DESTROYED_VERSIONS,
   MAX_IGNORED_MAX_BYTES,
   MAX_PROJECT_CONFIG_BYTES,
@@ -185,12 +189,15 @@ function fakeGitMethods() {
   };
 }
 
+const SIGNAL = `end-${'0'.repeat(32)}`;
+
 /** `[meta, nameKey, key]` with nameKey filled with `fill` and the version 1 key with `fill + 1`. */
 function startArgs(
   fill = 1,
   projectId = PROJECT,
   ignoredMaxBytes = DEFAULT_IGNORED_MAX_BYTES,
   destroyedVersions: number[] = [],
+  endSignal = SIGNAL,
 ): [StartMeta, Uint8Array, Uint8Array] {
   const [meta, nameKey, key] = encodeStartArgs({
     projectId,
@@ -199,6 +206,7 @@ function startArgs(
     keys: [{ version: 1, key: new Uint8Array(32).fill(fill + 1) }],
     ignoredMaxBytes,
     destroyedVersions,
+    endSignal,
   });
   return [meta, nameKey as Uint8Array, key as Uint8Array];
 }
@@ -216,6 +224,8 @@ interface FakeControllerOptions {
   onHistoryChange?: () => void;
   createRepoWriter?: () => RepoWriter;
   editors?: () => readonly DraftInput[];
+  endSignalCheckMs?: number;
+  lstat?: (path: string) => Promise<unknown>;
 }
 
 /** For the controllers over fake engines, which write nothing. */
@@ -263,6 +273,8 @@ async function fakeController(opts: FakeControllerOptions = {}) {
     outboxRoot: join(dir, 'outbox'),
     createRepoWriter: opts.createRepoWriter ?? (() => NO_WRITER),
     editorDrafts: opts.editors ?? (() => []),
+    endSignalCheckMs: opts.endSignalCheckMs,
+    lstat: opts.lstat,
   });
   return {
     ctl,
@@ -277,6 +289,7 @@ async function fakeController(opts: FakeControllerOptions = {}) {
     ignored,
     ws: join(dir, 'ws'),
     importRoot: join(dir, 'import'),
+    outbox: join(dir, 'outbox'),
   };
 }
 
@@ -652,6 +665,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
       keys: [{ version: 1, key: dek }],
       ignoredMaxBytes: 0,
       destroyedVersions: [],
+      endSignal: SIGNAL,
     }),
   );
 
@@ -704,6 +718,7 @@ test('controller zeroes incoming keys, counts issues only, and zeroes the ring a
         keys: [{ version: 1, key: badDek }],
         ignoredMaxBytes: 0,
         destroyedVersions: [],
+        endSignal: SIGNAL,
       }),
     ),
   ).rejects.toThrow();
@@ -1364,6 +1379,225 @@ test('a rescan that is late does not remove the record the end of the session co
   vi.useRealTimers();
   await new Promise((resolve) => setTimeout(resolve, 100));
   expect(await readdir(drafts)).toEqual([record]);
+});
+
+// Session-end design 5.4: a minimized window lets a command through every 30-60 s, but the outbox needs no window.
+test('an end asked for during the start counts its wait: the step has that much less time', async () => {
+  vi.useFakeTimers();
+  const WAIT_MS = 2_000;
+  const { ctl, engines } = await fakeController({
+    setup: (engine) => engine.initialLoad.mockImplementation(() => new Promise((resolve) => setTimeout(resolve, WAIT_MS, { files: 0 }))),
+  });
+  const started = ctl.start(startArgs());
+  const stopped = ctl.stop();
+  await vi.waitFor(() => expect(engines[0]?.initialLoad).toHaveBeenCalled());
+  await vi.advanceTimersByTimeAsync(WAIT_MS);
+  await started;
+  await stopped;
+  const { timeoutMs } = engines[0].flushWorkspace.mock.calls[0][0];
+  expect(timeoutMs).toBeLessThanOrEqual(END_STEP.flushMs - WAIT_MS);
+  // `waitFor` moved the clock on by a little as well.
+  expect(timeoutMs).toBeGreaterThan(END_STEP.flushMs - WAIT_MS - 1_000);
+});
+
+describe('the end signal in the outbox', () => {
+  const OTHER = `end-${'1'.repeat(32)}`;
+  const answer = { editors: { saved: 1, failed: 0 }, files: { kept: 0, lost: 0 } };
+  const editors = () => [{ plainRel: 'a.txt', text: 'x' }];
+  const missing = () => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+
+  const KINDS: Record<string, (path: string) => Promise<unknown>> = {
+    'a file': (path) => writeFile(path, ''),
+    'a folder': (path) => mkdir(path),
+    'a dangling link': (path) => symlink(join(path, '..', 'nowhere'), path, 'junction'),
+  };
+  for (const [kind, make] of Object.entries(KINDS)) {
+    test(`${kind} at the name starts the end step, and WS.stop gives its answer`, async () => {
+      const { ctl, engines, outbox, drafts } = await fakeController({ editors, endSignalCheckMs: 5 });
+      await mkdir(outbox);
+      await ctl.start(startArgs());
+      await make(join(outbox, SIGNAL));
+      await vi.waitFor(() => expect(engines[0].dispose).toHaveBeenCalled(), { timeout: 5_000 });
+      expect(await ctl.stop()).toEqual(answer);
+      expect(engines[0].dispose).toHaveBeenCalledTimes(1);
+      expect(await readdir(drafts)).toHaveLength(1);
+      // Without a WS.stop the next ping is what tells the UI.
+      expect((await ctl.ping()).engineStopped).toBe(true);
+    });
+  }
+
+  test('another name, also that of an earlier session, starts nothing', async () => {
+    const { ctl, engines, outbox } = await fakeController({ endSignalCheckMs: 5 });
+    await mkdir(outbox);
+    await ctl.start(startArgs());
+    await mkdir(join(outbox, SIGNAL));
+    await vi.waitFor(() => expect(engines[0].dispose).toHaveBeenCalled(), { timeout: 5_000 });
+    await ctl.stop();
+
+    await ctl.start(startArgs(1, PROJECT, DEFAULT_IGNORED_MAX_BYTES, [], OTHER));
+    await mkdir(join(outbox, '0'.repeat(32)));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(engines[1].dispose).not.toHaveBeenCalled();
+    expect((await ctl.ping()).engineStopped).toBe(false);
+    await mkdir(join(outbox, OTHER));
+    await vi.waitFor(() => expect(engines[1].dispose).toHaveBeenCalled(), { timeout: 5_000 });
+    await ctl.stop();
+  });
+
+  for (const first of ['signal', 'WS.stop', 'both in one tick'] as const) {
+    test(`${first} first: one step, one answer, and whoever comes later waits for it`, async () => {
+      vi.useFakeTimers();
+      let there = false;
+      const { ctl, engines } = await fakeController({ editors, lstat: () => (there ? Promise.resolve({}) : missing()) });
+      await ctl.start(startArgs());
+      let flushed!: () => void;
+      engines[0].flushWorkspace.mockImplementation(() => new Promise((resolve) => (flushed = () => resolve({ files: [], deleted: [], complete: true }))));
+      const answers: unknown[] = [];
+      const stop = () => void ctl.stop().then((a) => answers.push(a));
+      if (first === 'WS.stop') stop();
+      if (first === 'both in one tick') setTimeout(stop, END_SIGNAL_CHECK_MS);
+      there = true;
+      await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS);
+      await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
+      if (first === 'signal') stop();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(answers).toEqual([]);
+      flushed();
+      await vi.waitFor(() => expect(answers).toEqual([answer]));
+      expect(engines[0].flushWorkspace).toHaveBeenCalledTimes(1);
+      expect(engines[0].dispose).toHaveBeenCalledTimes(1);
+      // The checks went with the session.
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  }
+
+  for (const [late, left] of [[2_500, END_STEP.flushMs - 2_500], [40_000, END_STEP.flushMs - END_SIGNAL_LATE_MAX_MS]] as const) {
+    test(`a check that is ${late} ms late leaves the step ${left} ms for the last sync`, async () => {
+      vi.useFakeTimers();
+      let seen!: (value: unknown) => void;
+      let calls = 0;
+      // The check after the start and the next one find nothing; the one after that hangs.
+      const { ctl, engines } = await fakeController({ lstat: () => (++calls <= 2 ? missing() : new Promise((resolve) => (seen = resolve))) });
+      await ctl.start(startArgs());
+      await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS + late);
+      expect(calls).toBe(3);
+      seen({});
+      // Before `waitFor`, which moves the clock on.
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
+      expect(engines[0].flushWorkspace.mock.calls[0][0].timeoutMs).toBe(left);
+      await ctl.stop();
+    });
+  }
+
+  test('the wait counts from when the last look that found nothing began, not from one that failed', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const fail = (code: string) => Promise.reject(Object.assign(new Error(code), { code }));
+    const { ctl, engines } = await fakeController({
+      lstat: async () => {
+        calls++;
+        if (calls === 1) return new Promise((resolve) => setTimeout(resolve, 700)).then(() => fail('ENOENT'));
+        return calls === 2 ? fail('EIO') : {};
+      },
+    });
+    await ctl.start(startArgs());
+    await vi.advanceTimersByTimeAsync(2 * END_SIGNAL_CHECK_MS);
+    await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
+    expect(calls).toBe(3);
+    expect(engines[0].flushWorkspace.mock.calls[0][0].timeoutMs).toBe(END_STEP.flushMs - 2 * END_SIGNAL_CHECK_MS);
+    await ctl.stop();
+  });
+
+  test('a signal that comes during the start has waited for the rest of it', async () => {
+    vi.useFakeTimers();
+    let there = false;
+    let looks = 0;
+    const { ctl, engines } = await fakeController({
+      lstat: () => (looks++, there ? Promise.resolve({}) : missing()),
+      setup: (engine) => engine.initialLoad.mockImplementation(() => new Promise((resolve) => setTimeout(resolve, 8_000, { files: 0 }))),
+    });
+    const started = ctl.start(startArgs());
+    await vi.waitFor(() => expect(engines[0]?.initialLoad).toHaveBeenCalled());
+    // The looks are a second apart; the one before the signal is the last that found nothing.
+    await vi.advanceTimersByTimeAsync(2_500);
+    there = true;
+    await vi.advanceTimersByTimeAsync(5_500);
+    // At the start, three that found nothing at most, and the one that saw it.
+    expect(looks).toBeLessThanOrEqual(4);
+    await started;
+    await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS);
+    await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
+    const { timeoutMs } = engines[0].flushWorkspace.mock.calls[0][0];
+    expect(timeoutMs).toBeLessThanOrEqual(END_STEP.flushMs - 5_500);
+    expect(timeoutMs).toBeGreaterThan(END_STEP.flushMs - 5_500 - 2 * END_SIGNAL_CHECK_MS);
+    await ctl.stop();
+  });
+
+  test('a signal that was there before the first check has waited for an unknown time', async () => {
+    vi.useFakeTimers();
+    const { ctl, engines } = await fakeController({ lstat: async () => ({}) });
+    await ctl.start(startArgs());
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
+    expect(engines[0].flushWorkspace.mock.calls[0][0].timeoutMs).toBe(END_STEP.flushMs - END_SIGNAL_LATE_MAX_MS);
+    await ctl.stop();
+  });
+
+  test('a folder that cannot be looked at is no signal; it is looked at again, and its name is said nowhere', async () => {
+    vi.useFakeTimers();
+    let code = 'EIO';
+    const paths: string[] = [];
+    const { ctl, engines, shown, infos, outbox } = await fakeController({
+      lstat: async (path) => {
+        paths.push(path);
+        if (code !== '') throw Object.assign(new Error(`${code}: ${path}`), { code });
+      },
+    });
+    const started = await ctl.start(startArgs());
+    await vi.advanceTimersByTimeAsync(5 * END_SIGNAL_CHECK_MS);
+    code = 'ENOTDIR';
+    await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS);
+    expect(engines[0].flushWorkspace).not.toHaveBeenCalled();
+    expect(new Set(paths)).toEqual(new Set([join(outbox, SIGNAL)]));
+    code = '';
+    await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS);
+    await vi.waitFor(() => expect(engines[0].flushWorkspace).toHaveBeenCalled());
+    const said = JSON.stringify([started, await ctl.ping(), await ctl.stop(), shown, infos]);
+    expect(said).not.toContain(SIGNAL.slice(4));
+  });
+
+  test('a check never overlaps itself, and one in flight from an ended session does nothing to the next', async () => {
+    vi.useFakeTimers();
+    const seen: Array<(value: unknown) => void> = [];
+    const { ctl, engines } = await fakeController({ lstat: () => new Promise((resolve) => seen.push(resolve)) });
+    await ctl.start(startArgs());
+    await vi.advanceTimersByTimeAsync(5 * END_SIGNAL_CHECK_MS);
+    expect(seen).toHaveLength(1);
+    await ctl.stop();
+    await ctl.start(startArgs(1, PROJECT, DEFAULT_IGNORED_MAX_BYTES, [], OTHER));
+    seen[0]({});
+    await vi.advanceTimersByTimeAsync(5 * END_SIGNAL_CHECK_MS);
+    expect(engines[1].dispose).not.toHaveBeenCalled();
+
+    // Also when the next start is already in line as the signal is seen.
+    const next = ctl.start(startArgs());
+    seen[1]({});
+    await next;
+    await vi.advanceTimersByTimeAsync(END_SIGNAL_CHECK_MS);
+    expect(engines[1].dispose).toHaveBeenCalledTimes(1);
+    expect(engines[2].dispose).not.toHaveBeenCalled();
+    await ctl.stop();
+  });
+});
+
+test('takeStartArgs needs the name of the end signal, zeroing keys otherwise', () => {
+  expect(takeStartArgs(startArgs()).endSignal).toBe(SIGNAL);
+  for (const bad of [undefined, '', '../x', '0'.repeat(32), 1]) {
+    const [meta, ...keys] = startArgs();
+    expect(() => takeStartArgs([{ ...meta, endSignal: bad }, ...keys])).toThrow('endSignal');
+    for (const key of keys) expect(key.every((b) => b === 0)).toBe(true);
+  }
 });
 
 test('a start over a live session finishes it first and writes no editor draft', async () => {
@@ -2126,6 +2360,7 @@ async function v1DraftThenV2Start(ws: string, drafts: string, destroyedVersions:
     keys: [{ version: 2, key: new Uint8Array(32).fill(2) }],
     ignoredMaxBytes: DEFAULT_IGNORED_MAX_BYTES,
     destroyedVersions,
+    endSignal: SIGNAL,
   });
 }
 
@@ -2209,6 +2444,180 @@ test('rekey runs outside the serial chain: stop does not wait for it, but interr
   expect(engines[0].interruptLong).toHaveBeenCalledTimes(1);
   expect(engines[0].dispose).toHaveBeenCalledTimes(1);
   expect(isZero(rings[0].get(1)!)).toBe(true);
+});
+
+// Session-end design 5.2: a stop the user asked for first writes what is left, with the session open.
+describe('WS.flush', () => {
+  const found = (files: string[], deleted: string[] = [], complete = true): Unwritten => ({
+    files: files.map((plainRel) => ({ plainRel, mtimeMs: 1 })),
+    deleted,
+    complete,
+  });
+  const answers = (...all: Unwritten[]) => (engine: ReturnType<typeof fakeEngine>) =>
+    void engine.flushWorkspace.mockImplementation(async () => ({ ...(all.length > 1 ? all.shift()! : all[0]) }));
+
+  test('keeps the session open and answers a count only', async () => {
+    const { ctl, engines, rings } = await fakeController({ setup: answers(found(['src/secret.ts', 'b.txt'], ['gone.txt'])) });
+    await ctl.start(startArgs());
+    expect(await ctl.flush()).toEqual({ left: 3 });
+    // No `last`: the engine goes on, and what it cut off may run again.
+    expect(engines[0].flushWorkspace.mock.calls).toEqual([[{ timeoutMs: FLUSH_MS }]]);
+    expect(engines[0].interruptLong).not.toHaveBeenCalled();
+    expect(engines[0].dispose).not.toHaveBeenCalled();
+    expect((await ctl.ping()).engineStopped).toBe(false);
+    expect(isZero(rings[0].get(1)!)).toBe(false);
+  });
+
+  test('a count that is not complete is not known', async () => {
+    const { ctl } = await fakeController({ setup: answers(found(['a.txt'], [], false)) });
+    await ctl.start(startArgs());
+    expect(await ctl.flush()).toEqual({});
+  });
+
+  test('needs a session that has started, and touches no key without one', async () => {
+    let loaded!: (value: { files: number }) => void;
+    const load = new Promise<{ files: number }>((resolve) => (loaded = resolve));
+    const { ctl, engines, rings } = await fakeController({ setup: (engine) => void engine.initialLoad.mockImplementation(() => load) });
+    await expect(ctl.flush()).rejects.toThrow('no editing session');
+    // Also while it starts: what is not loaded yet would count as written.
+    const starting = ctl.start(startArgs());
+    await vi.waitFor(() => expect(engines[0]?.initialLoad).toHaveBeenCalled());
+    await expect(ctl.flush()).rejects.toThrow('no editing session');
+    expect(engines[0].flushWorkspace).not.toHaveBeenCalled();
+    loaded({ files: 0 });
+    await starting;
+    await ctl.stop();
+    engines[0].flushWorkspace.mockClear();
+    await expect(ctl.flush()).rejects.toThrow('no editing session');
+    expect(engines[0].flushWorkspace).not.toHaveBeenCalled();
+    expect(isZero(rings[0].nameKey)).toBe(true);
+  });
+
+  test('WS.stop during one does not wait for it, and its late answer names nothing', async () => {
+    let answer!: (found: Unwritten) => void;
+    const { ctl, engines, shown } = await fakeController({
+      setup: (engine) => void engine.flushWorkspace.mockImplementationOnce(async () => found(['a.txt'])).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve))),
+    });
+    await ctl.start(startArgs());
+    await ctl.flush();
+    const flushing = ctl.flush();
+    flushing.catch(() => {});
+    await ctl.stop();
+    expect(engines[0].dispose).toHaveBeenCalledTimes(1);
+    answer(found(['a.txt']));
+    await expect(flushing).rejects.toThrow('no editing session');
+    expect(shown).toEqual([]);
+  });
+
+  test('what was left twice with nothing written in between is named in this window, and once', async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `f${i}.txt`);
+    const { ctl, shown } = await fakeController({
+      setup: answers(
+        found(['a.txt', 'b.txt']),
+        found(['b.txt']), // a.txt was written: the other one only waits
+        found(['b.txt'], [], false),
+        found(['b.txt', 'new.txt'], ['gone.txt']),
+        found(['b.txt', 'new.txt'], ['gone.txt']),
+        found(['b.txt'], ['gone.txt']),
+        found(['b.txt'], ['gone.txt']),
+        found(names),
+        found(names),
+      ),
+    });
+    await ctl.start(startArgs());
+    const flushes = async (n: number) => {
+      const before = shown.length;
+      for (let i = 0; i < n; i++) expect(onlyNumbers(await ctl.flush())).toBe(true);
+      return shown.slice(before);
+    };
+    expect(await flushes(3)).toEqual([]);
+    const [first, ...more] = await flushes(1);
+    expect(more).toEqual([]);
+    expect(first).toContain('b.txt');
+    expect(first).not.toContain('new.txt');
+    const [second] = await flushes(1);
+    for (const name of ['b.txt', 'new.txt', 'gone.txt']) expect(second).toContain(name);
+    // Fewer, and none of them new: said already.
+    expect(await flushes(2)).toEqual([]);
+    const [listed] = await flushes(2);
+    expect(listed).toContain('f9.txt');
+    expect(listed).not.toContain('f10.txt');
+    expect(listed).toContain('외 2개');
+  });
+
+  test('a name is said again once its file was written and then got stuck again, and in the next session', async () => {
+    const { ctl, shown } = await fakeController({ setup: answers(found(['a.txt']), found(['a.txt']), found([]), found(['a.txt'])) });
+    await ctl.start(startArgs());
+    const said = [];
+    for (let i = 0; i < 6; i++) {
+      await ctl.flush();
+      said.push(shown.length);
+    }
+    expect(said).toEqual([0, 1, 1, 1, 2, 2]);
+
+    await ctl.stop();
+    await ctl.start(startArgs());
+    for (let i = 0; i < 2; i++) await ctl.flush();
+    expect(shown).toHaveLength(3);
+  });
+
+  test('two calls that share one answer of the engine are one answer: nothing is named yet', async () => {
+    const { ctl, engines, shown } = await fakeController();
+    await ctl.start(startArgs());
+    const shared = Promise.resolve(found(['a.txt']));
+    engines[0].flushWorkspace.mockImplementation(() => shared);
+    expect(await Promise.all([ctl.flush(), ctl.flush()])).toEqual([{ left: 1 }, { left: 1 }]);
+    expect(shown).toEqual([]);
+    engines[0].flushWorkspace.mockImplementation(async () => found(['a.txt']));
+    await ctl.flush();
+    expect(shown).toHaveLength(1);
+  });
+
+  test('the first answer of a session names nothing: what the last one left was another\'s', async () => {
+    const { ctl, shown } = await fakeController({ setup: answers(found(['a.txt'])) });
+    await ctl.start(startArgs());
+    await ctl.flush();
+    await ctl.stop();
+    await ctl.start(startArgs());
+    await ctl.flush();
+    expect(shown).toEqual([]);
+  });
+
+  test('a real engine: two at once give one answer, a rekey is cut off, and the next one runs to its end', async () => {
+    const { session, putClone, writer } = await realClone();
+    // More than one batch: the cut is between two files.
+    for (let i = 0; i < REPO_BATCH_OPS + 6; i++) await putClone(`f${i}.txt`, 'old');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let asked = 0;
+    const { ctl, ws } = await session({ writer: writer(async () => (asked++ === 0 ? gate.then(() => undefined) : undefined)) });
+    await ctl.start(
+      encodeStartArgs({
+        projectId: PROJECT,
+        nameKey: new Uint8Array(32).fill(1),
+        activeVersion: 2,
+        keys: [1, 2].map((version) => ({ version, key: new Uint8Array(32).fill(version + 1) })),
+        ignoredMaxBytes: 0,
+        destroyedVersions: [],
+        endSignal: SIGNAL,
+      }),
+    );
+    const rekeying = ctl.rekey();
+    rekeying.catch(() => {});
+    await vi.waitFor(() => expect(asked).toBe(1));
+    await writeFile(join(ws, 'typed.txt'), 'typed');
+    const flushing = Promise.all([ctl.flush(), ctl.flush()]);
+    release();
+    await expect(rekeying).rejects.toThrow(LongJobInterruptedError);
+    expect(await flushing).toEqual([{ left: 0 }, { left: 0 }]);
+    expect(existsSync(ws)).toBe(true);
+    const again = await ctl.rekey();
+    expect(again).toMatchObject({ version: 2, failed: 0, skipped: 0 });
+    expect(again.rewritten).toBeGreaterThan(0);
+    // With a.txt and typed.txt.
+    expect(again.current + again.rewritten).toBe(REPO_BATCH_OPS + 8);
+    await ctl.stop();
+  });
 });
 
 test('the lock interrupts a running rekey and zeroes the keys', async () => {
@@ -2651,6 +3060,7 @@ test('real engine: a version destroyed at start is unavailable from the initial 
       keys: [{ version: 2, key: new Uint8Array(32).fill(3) }],
       ignoredMaxBytes: 0,
       destroyedVersions,
+      endSignal: SIGNAL,
     });
 
   // Version 1 writes a.txt into the repo; its ciphertext stands in for the HEAD blob.

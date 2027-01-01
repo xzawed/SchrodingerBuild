@@ -5,6 +5,7 @@ import { MAX_DESTROYED_VERSIONS, encodeAddKeysArgs, encodeStartArgs } from '@sbu
 import { takeAddKeysArgs, takeStartArgs } from '../src/session.js';
 
 const PROJECT = '0123abcd-4567-89ab-cdef-0123456789ab';
+const SIGNAL = `end-${'0'.repeat(32)}`;
 
 const toArrayBuffer = (v: Uint8Array | ArrayBuffer) =>
   v instanceof ArrayBuffer ? v.slice(0) : v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
@@ -47,7 +48,7 @@ for (const [editor, marshal] of Object.entries(editors)) {
     const nameKey = new Uint8Array(randomBytes(32));
     const keys = [3, 1, 7].map((version) => ({ version, key: new Uint8Array(randomBytes(32)) }));
     const delivered = marshal(
-      encodeStartArgs({ projectId: PROJECT, activeVersion: 3, nameKey, keys, ignoredMaxBytes: 2048, destroyedVersions: [2] }),
+      encodeStartArgs({ projectId: PROJECT, activeVersion: 3, nameKey, keys, ignoredMaxBytes: 2048, destroyedVersions: [2], endSignal: SIGNAL }),
     );
     expect(delivered[0]).toEqual({
       projectId: PROJECT,
@@ -55,12 +56,14 @@ for (const [editor, marshal] of Object.entries(editors)) {
       versions: [3, 1, 7],
       ignoredMaxBytes: 2048,
       destroyedVersions: [2],
+      endSignal: SIGNAL,
     });
     const taken = takeStartArgs(delivered);
     expect(taken.projectId).toBe(PROJECT);
     expect(taken.activeVersion).toBe(3);
     expect(taken.ignoredMaxBytes).toBe(2048);
     expect(taken.destroyedVersions).toEqual([2]);
+    expect(taken.endSignal).toBe(SIGNAL);
     expect(taken.nameKey.equals(Buffer.from(nameKey))).toBe(true);
     expect(taken.keys.map((k) => k.version)).toEqual([3, 1, 7]);
     taken.keys.forEach((k, i) => expect(k.key.equals(Buffer.from(keys[i].key))).toBe(true));
