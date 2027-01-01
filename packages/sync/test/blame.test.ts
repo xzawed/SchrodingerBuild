@@ -12,8 +12,8 @@ import {
   MAX_MERGE_LINES,
   blameLines,
   mapBuffer,
-  unchangedMap as unchangedMapWithin,
 } from '../src/index.js';
+import { unchangedMap as unchangedMapWithin } from '../src/blame.js';
 
 const commitOwner = (commit: string): BlameOwner => ({ kind: 'commit', commit });
 const PENDING: BlameOwner = { kind: 'pending' };

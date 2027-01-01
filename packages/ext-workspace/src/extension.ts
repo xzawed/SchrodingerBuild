@@ -140,7 +140,7 @@ function watchWorkspace(onChange: (plainRel: string) => void): vscode.Disposable
  * The UI extension's M9 history commands and M4's `readObjects`, for the history model. They receive commit ids the
  * host issued, encrypted repo paths and blob ids only. A command that has not answered in 30 s counts as failed.
  */
-export function historyHost(): HistoryHost {
+function historyHost(): HistoryHost {
   return {
     refs: () => hostCall(() => vscode.commands.executeCommand<unknown>(UI_GIT_HISTORY.refs)),
     log: (args) => hostCall(() => vscode.commands.executeCommand<unknown>(UI_GIT_HISTORY.log, args)),

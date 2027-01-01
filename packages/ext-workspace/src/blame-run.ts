@@ -35,15 +35,13 @@ export interface BlameResult {
   readonly key: number;
   /** The path is not in the target commit. */
   readonly noFile: boolean;
-  /** Per line of the target version. */
+  /** Per line of the target version. A `walk-limit` boundary: the walk stopped at its limit, and `continue` goes on. */
   readonly owners: readonly BlameOwner[];
   /** The target version, for `mapBuffer`. */
   readonly lines: readonly string[];
   readonly commits: ReadonlyMap<string, CommitInfo>;
   /** The walk's commits, newest first. Hover links index it; summary ranks count the ones that own a line. */
   readonly walkOrder: readonly string[];
-  /** Stopped at the walk limit: `continue` goes on. */
-  readonly canContinue: boolean;
   /** The target version does not read: every line is this boundary, and there was no walk. */
   readonly whole?: BlameBoundaryReason;
   /**
@@ -354,7 +352,6 @@ export class BlameRunner {
       lines: state.lines,
       commits: new Map(state.commits),
       walkOrder: [...state.walkOrder],
-      canContinue: state.limited,
       hostFailed: state.hostFailed,
     };
     return state.whole === undefined ? result : { ...result, whole: state.whole };
@@ -404,7 +401,6 @@ export class BlameRunner {
       }
       const lines = blameLines(read.plaintext);
       if (typeof lines === 'string') return this.#stop(state, lines);
-      if (run.bytes + read.plaintext.length > BLAME_MAX_BYTES) return 'limit';
       run.reads.delete(oldId);
       if (!walk.step(info.id, lines)) {
         state.failed = true;

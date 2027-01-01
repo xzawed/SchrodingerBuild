@@ -475,8 +475,8 @@ test('the box is emptied only after a commit of the very text it still holds', (
 });
 
 test('the commit box: its placeholder, the operation context key and the harness message', () => {
-  expect(commitPlaceholder('none')).toBe('메시지(Ctrl+Enter로 커밋)');
-  expect(commitPlaceholder('merge')).toBe('병합 커밋 메시지(비우면 git의 기본 메시지, Ctrl+Enter)');
+  expect(commitPlaceholder('none')).toBe('메시지(커밋 단추나 Ctrl+Enter로 커밋)');
+  expect(commitPlaceholder('merge')).toBe('병합 커밋 메시지(비우면 git의 기본 메시지, 커밋 단추나 Ctrl+Enter)');
   expect(operationContext({ available: true, operation: 'none' })).toBe('none');
   expect(operationContext({ available: true, operation: 'merge' })).toBe('merge');
   for (const operation of ['rebase', 'cherry-pick', 'revert'] as const) expect(operationContext({ available: true, operation })).toBe('other');

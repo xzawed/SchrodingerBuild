@@ -481,9 +481,10 @@ test(
     await unlink(fileOf(repo, d.path));
     git(repo, ['add', '-A']);
     git(repo, ['update-index', '--chmod=+x', '--', x.path]);
-    // What the container cannot show: a plaintext name, a link, a gitlink and an engine temp name.
+    // What the container cannot show: plaintext names, a link, a gitlink and an engine temp name.
     await writeFile(join(repo, 'plain.txt'), 'plain');
     git(repo, ['add', '--', 'plain.txt']);
+    git(repo, ['update-index', '--add', '--cacheinfo', `100644,${hm},git~2`]);
     git(repo, ['update-index', '--add', '--cacheinfo', `120000,${hm},${enc('link')}`]);
     git(repo, ['update-index', '--add', '--cacheinfo', `160000,${git(repo, ['rev-parse', 'HEAD']).trim()},${enc('sub')}`]);
     git(repo, ['update-index', '--add', '--cacheinfo', `100644,${hm},${enc('dir')}/.sbtmp-0123`]);
@@ -492,7 +493,7 @@ test(
     const changes = await readIndexChanges(ctx, true);
     const indexOf = (path: string) => git(repo, ['rev-parse', `:${path}`]).trim();
     expect(changes.conflicts).toBe(false);
-    expect(changes.hidden).toBe(4);
+    expect(changes.hidden).toBe(5);
     expect([...changes.rows].sort((p, q) => (p.path < q.path ? -1 : 1))).toEqual(
       [
         { path: m.path, staged: 'modified', head: hm, headMode: '100644', index: indexOf(m.path), indexMode: '100644' },
