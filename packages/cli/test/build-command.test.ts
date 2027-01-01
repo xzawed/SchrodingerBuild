@@ -572,7 +572,7 @@ describe('sbuild build', () => {
   test('a missing bind source is refused before docker run', async () => {
     const { h, run } = await setup();
     const missing = join(await tempDir(), 'no-guard-here');
-    h.deps.guardMount = async () => ({ kind: 'bind', source: missing });
+    h.deps.guardMount = async () => ({ source: missing });
 
     expect(await run()).toBe(EXIT.FAILED);
 

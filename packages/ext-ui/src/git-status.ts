@@ -18,6 +18,7 @@ import {
   isRepoPath,
   parseGitState,
 } from '@sbuild/ext-protocol';
+import { TEMP_PREFIX } from './clone-check.js';
 
 export interface ParsedStatus {
   entries: GitEntry[];
@@ -35,8 +36,6 @@ const CHANGE_XY = /^[.MTADRC]{2}$/;
 const RENAME_SCORE = /^[RC]\d{1,3}$/;
 /** Gitlinks and symlinks: the engine syncs neither, so the container has nothing to compare them with. */
 const SPECIAL_MODES = new Set(['160000', '120000']);
-/** The engine's atomic-write temp names (`.sbtmp-…`), the same rule as `clone-check.ts`. */
-const TEMP_PREFIX = '.sbtmp-';
 const FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
 
 /** `X` of a record (HEAD to index); `undefined` for a letter an ordinary record does not carry. */
@@ -337,9 +336,12 @@ export function sameFolder(a: string, b: string, platform: NodeJS.Platform): boo
   return posix.resolve(a) === posix.resolve(b);
 }
 
-/** The in-progress operation from the names in the git directory; the first matching row wins. */
+/**
+ * The in-progress operation from the names in the git directory; the first matching row wins. A rebase is in progress
+ * while its folder exists, as git itself judges it: `REBASE_HEAD` stays behind after `git rebase --quit`.
+ */
 export function operationFrom(names: ReadonlySet<string>): GitOperation {
-  if (names.has('REBASE_HEAD') || names.has('rebase-merge') || names.has('rebase-apply')) return 'rebase';
+  if (names.has('rebase-merge') || names.has('rebase-apply')) return 'rebase';
   if (names.has('CHERRY_PICK_HEAD')) return 'cherry-pick';
   if (names.has('REVERT_HEAD')) return 'revert';
   if (names.has('MERGE_HEAD')) return 'merge';

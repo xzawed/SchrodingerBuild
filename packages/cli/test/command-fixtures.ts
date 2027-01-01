@@ -203,7 +203,7 @@ export async function harness(keys: Keys, tempDir: () => Promise<string>): Promi
     interrupts: { on: (cb) => onInterrupt.push(cb) },
     stdout,
     stderr,
-    guardMount: async () => ({ kind: 'bind', source: guard }),
+    guardMount: async () => ({ source: guard }),
     helperImage: async () => 'sbuild-helper:0.1.0-000000000000',
     seccompProfile: () => SECCOMP_PROFILE,
     // As on Windows: no uid to hand the reports to.

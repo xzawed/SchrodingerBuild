@@ -278,7 +278,7 @@ flowchart LR
 | Docker | Windows: Docker Desktop(WSL2 백엔드). Linux: Docker Engine(rootful). `sbuild` CLI만 실측했고 편집은 재지 않았습니다. macOS와 arm64: 실측하지 않았습니다 | 개발 컨테이너, 빌드, 서버 테스트 |
 | 편집기 | Cursor(3.27–3.31에서 동작 확인) 또는 VS Code 1.144 이상. 확장은 VS Code 1.128 이상이면 설치되지만, 1.144 미만에서는 편집을 시작할 수 없음 | 편집할 때 |
 | 컨테이너 확장 | Cursor: `anysphere.remote-containers`, VS Code: `ms-vscode-remote.remote-containers` | 편집할 때 |
-| Go | 1.24 이상 | CLI의 감시 바이너리를 빌드할 때만 |
+| Go | 1.27 이상 | CLI의 감시 바이너리를 빌드할 때만 |
 
 ### 에디터 확장과 CLI 설치
 
@@ -374,7 +374,7 @@ flowchart LR
 
 처음 띄우기부터 리버스 프록시, 백업, 복원, 올리기와 되돌리기까지의 순서는 [docs/operations/deploy-server.md](docs/operations/deploy-server.md)에 있습니다. 복원하면 백업 뒤에 끊은 접근도 되살아납니다. 다시 끊는 방법도 그 문서에 있습니다.
 
-그 밖의 운영 절차(계정 복구, 퇴사자 처리, 서버에서 봉인 파일 실행, 오프라인 미러)는 [docs/operations/](docs/operations/)에 있습니다.
+그 밖의 운영 절차(계정 복구, 퇴사자 처리, 서버에서 봉인 파일 실행, 서버 이미지 갱신, 오프라인 미러)는 [docs/operations/](docs/operations/)에 있습니다.
 
 ## 저장소 구조
 

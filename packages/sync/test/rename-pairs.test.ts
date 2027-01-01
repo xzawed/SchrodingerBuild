@@ -121,11 +121,10 @@ describe('pairFeatures and commonBytes', () => {
     const f: PairFeatures = await pairFeatures(data);
     expect(f.size).toBe(160);
     expect(f.sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(f.text).toBe(true);
     expect(f.chunks?.hashes.length).toBe(10);
     expect(Array.from(f.chunks?.hashes ?? [])).toEqual([...(f.chunks?.hashes ?? [])].sort((x, y) => x - y));
     expect(f.memory).toBe(128 + 8 * 10);
-    expect((await pairFeatures(binary(100, 1))).text).toBe(false);
+    expect((await pairFeatures(binary(100, 1))).chunks).toBeUndefined();
   });
 });
 

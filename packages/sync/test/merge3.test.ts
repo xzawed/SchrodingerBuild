@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
+import { LINE_DIFF_MAX_MS } from '../src/line-diff.js';
 import {
   MAX_MERGE_BYTES,
   MAX_MERGE_LINES,
@@ -325,7 +326,15 @@ test('fixtures match git merge-file except the listed cases', () => {
   }
 });
 
+/** A clock that moves `ms` at every look, so what a comparison may do does not depend on the machine. */
+function ticking(ms: number): () => number {
+  let at = 0;
+  return () => (at += ms);
+}
+
 describe('the worst shapes under the limits', () => {
+  // More than twice what the steps between two looks took where they were measured (about 4 ms).
+  const LOOK_MS = 10;
   // Seeded PRNG so the shapes are the same on every machine.
   function rng(seed: number) {
     let s = seed >>> 0;
@@ -407,7 +416,7 @@ describe('the worst shapes under the limits', () => {
       expect(ours.length).toBeLessThanOrEqual(MAX_MERGE_BYTES);
       expect(theirs.length).toBeLessThanOrEqual(MAX_MERGE_BYTES);
       const t0 = performance.now();
-      const r = merge3({ base, ours, theirs, style: 'diff3' });
+      const r = merge3({ base, ours, theirs, style: 'diff3', now: ticking(LOOK_MS) });
       const ms = performance.now() - t0;
       console.log(`merge3 timing: ${name}: ${Math.round(ms)} ms (${r.kind})`);
       expect(r.kind).toBe('merged');
@@ -419,4 +428,41 @@ describe('the worst shapes under the limits', () => {
       expect(ms).toBeLessThan(5000);
     });
   }
+
+  // Few different lines in another order on each side: the loop's steps grow with the square of the lines.
+  const few = (seed: number, lines: number) => {
+    const r = rng(seed);
+    return join(Array.from({ length: lines }, () => `value ${Math.floor(r() * 10)}\n`));
+  };
+
+  test('few different lines, rewritten as a whole, stop at the time limit', () => {
+    const base = few(1, 20_000);
+    const other = few(2, 20_000);
+    expect(merge3({ base, ours: other, theirs: base, style: 'merge', now: ticking(LOOK_MS) })).toEqual({ kind: 'too-complex' });
+    expect(merge3({ base, ours: base, theirs: other, style: 'merge', now: ticking(LOOK_MS) })).toEqual({ kind: 'too-complex' });
+    // The same shape a tenth as long is merged.
+    expect(merge3({ base: few(1, 2_000), ours: few(2, 2_000), theirs: few(1, 2_000), style: 'merge', now: ticking(LOOK_MS) }).kind).toBe('merged');
+  });
+
+  test('the two comparisons of a merge share one limit, and the clock is the real one by default', () => {
+    const base = few(1, 5_000);
+    const looks: number[] = [];
+    const counting = () => {
+      looks.push(0);
+      return 0;
+    };
+    expect(merge3({ base, ours: few(2, 5_000), theirs: base, style: 'merge', now: counting }).kind).toBe('merged');
+    const one = looks.length;
+    expect(one).toBeGreaterThan(4);
+    // Enough time for either side alone, not for both.
+    const step = LINE_DIFF_MAX_MS / (one * 1.5);
+    expect(merge3({ base, ours: few(2, 5_000), theirs: base, style: 'merge', now: ticking(step) }).kind).toBe('merged');
+    expect(merge3({ base, ours: few(2, 5_000), theirs: few(3, 5_000), style: 'merge', now: ticking(step) })).toEqual({ kind: 'too-complex' });
+    const clock = vi.spyOn(performance, 'now').mockImplementation(ticking(LINE_DIFF_MAX_MS));
+    try {
+      expect(merge3({ base, ours: few(2, 5_000), theirs: base, style: 'merge' })).toEqual({ kind: 'too-complex' });
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });
