@@ -355,6 +355,7 @@ export class ContainerWindow {
       },
       pick: async (view) => chosen((await ctx.prompts.pick('endWritingChoice', labels.map((label) => ({ label })), { placeHolder: writeOutNotice(view) }))?.label),
       log: (line) => ctx.log(line),
+      stopAgain: () => void this.requestStop(),
     });
     this.writeOut = writeOut;
     const end = await writeOut.run();
@@ -1229,6 +1230,7 @@ export class ContainerWindow {
     const choice = await ctx.prompts.message('rekeyConfirm', 'warn', rekeyConfirmText(this.rekeyRequired, behind), { modal: true }, proceed);
     if (choice !== proceed || this.leaving()) return;
 
+    const { writeOuts } = this;
     let lease: RekeyLease;
     try {
       lease = await this.client.acquireRekeyLease(this.token!);
@@ -1247,15 +1249,18 @@ export class ContainerWindow {
     ctx.log(`rekey lease acquired (version ${lease.activeVersion})`);
     let completed = false;
     try {
-      completed = await this.rekeyUnderLease(lease);
+      completed = await this.rekeyUnderLease(lease, writeOuts);
     } finally {
       // Also while ending: only a stop revokes the server session, and a live lease blocks the others until it expires.
       if (!completed) await this.client.releaseRekeyLease(this.token!).catch(() => {});
     }
   }
 
-  /** True only when the server accepted `rekey-complete`, which also released the lease. */
-  private async rekeyUnderLease(lease: RekeyLease): Promise<boolean> {
+  /**
+   * True only when the server accepted `rekey-complete`, which also released the lease. `writeOuts`: the count as the rekey
+   * began; another one now means that a stop cut it off.
+   */
+  private async rekeyUnderLease(lease: RekeyLease, writeOuts: number): Promise<boolean> {
     const { ctx } = this;
     // From here on, not only during WS.rekey: a rotation takes from the lease's time, too.
     const renewal = keepRenewing(rekeyRenewMs(lease.expiresInSec), async () => {
@@ -1277,12 +1282,14 @@ export class ContainerWindow {
       ctx.log(`rekey: window key version ${version} is not the lease version ${lease.activeVersion}`);
       // Above it: the key changed again after the lease was taken.
       if (version > lease.activeVersion) this.rekeyStale();
+      else if (this.writeOuts !== writeOuts) this.rekeyCut();
       else this.rekeyFailed();
       return false;
     }
 
     if (result === undefined) {
-      this.rekeyFailed();
+      if (this.writeOuts !== writeOuts) this.rekeyCut();
+      else this.rekeyFailed();
       return false;
     }
     ctx.log(
@@ -1347,6 +1354,11 @@ export class ContainerWindow {
 
   private rekeyFailed(): void {
     this.tell('rekeyFailed', 'error', 'SchrodingerBuild: 재암호화하지 못했습니다. 출력 창을 확인하세요.');
+  }
+
+  /** A stop cut it off, and the user went on editing. */
+  private rekeyCut(): void {
+    this.tell('rekeyCut', 'warn', 'SchrodingerBuild: 재암호화가 편집 종료 때문에 중간에 멈췄습니다. 이미 쓴 파일은 온전합니다. 다시 실행하세요.');
   }
 
   private rekeyStale(): void {
