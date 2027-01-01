@@ -167,7 +167,7 @@ canary 이름·내용과 그 해시는 JSONL 로그와 출력 채널에 남지 �
   | `sbuild-e2e-ep:1` | `FROM sbuild-dev-go:<ui 버전>` + `ENTRYPOINT ["sleep", "infinity"]` | 시작. 고정 진입점이 덮는다 |
   | `sbuild-e2e-vol:1` | `FROM sbuild-dev-go:<ui 버전>` + `VOLUME /data` | `customImageRejected` |
   | `sbuild-e2e-env:1` | `FROM sbuild-dev-go:<ui 버전>` + `ENV SBUILD_ALIVE_TIMEOUT_SEC=999999` | `customImageRejected` |
-  | 라벨 없는 이미지 | 로컬에 있는 `golang:1.24-bookworm`. 없으면 새로 받지 말고 `FROM scratch`로 만든 `sbuild-e2e-nolabel:1` | `customImageRejected` |
+  | 라벨 없는 이미지 | 로컬에 있는 `golang:1.27-bookworm`. 없으면 새로 받지 말고 `FROM scratch`로 만든 `sbuild-e2e-nolabel:1` | `customImageRejected` |
 
 - `schrodinger.yml`의 `ignoredVault.exclude`와 `devImage`는 편집 시작 때 읽는다. 바꾼 세션에서는 적용되지 않으므로 `stopEditing` 뒤 다음 세션에서 잰다.
 - UI 로그에 측정용 이미지 이름과 yml 내용이 없는지는 출력 채널 로그 파일에서 이미지 이름 문자열로 찾는다. 측정용 이름이라 canary 규칙 대상이 아니다.

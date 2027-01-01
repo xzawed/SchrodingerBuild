@@ -1,5 +1,5 @@
 import * as fsp from 'node:fs/promises';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -111,11 +111,56 @@ test('a changed foreign file is new, an unchanged one is not', async () => {
   expect(newForeignCount('unknown', foreign(await scan(root)))).toBe(2);
 });
 
-test.skipIf(process.platform === 'win32')('a symlink with an encrypted-looking name is foreign', async () => {
+/** A link to a folder. A junction needs no privilege on Windows; elsewhere the type is ignored. */
+const linkFolder = (target: string, path: string) => symlink(target, path, 'junction');
+
+test('a folder link with an encrypted name is one foreign entry: it is not entered, and another target is new', async () => {
   const root = await clone();
   await cipherTree(root);
-  await symlink('/tmp', join(root, encryptName(KEY, '', 'link')));
-  expect(foreign(await scan(root))).toHaveLength(1);
+  const link = join(root, encryptName(KEY, '', 'link'));
+  const [target, other] = [await clone(), await clone()];
+  await writeFile(join(target, 'tasks.json'), 'x');
+  await linkFolder(target, link);
+  const baseline = foreign(await scan(root));
+  expect(baseline).toHaveLength(1);
+
+  await writeFile(join(target, 'more.json'), 'x');
+  expect(foreign(await scan(root))).toEqual(baseline);
+
+  await rm(link);
+  await linkFolder(other, link);
+  expect(newForeignCount(baseline, foreign(await scan(root)))).toBe(1);
+});
+
+test('a folder link in place of a folder of the engine is a new entry', async () => {
+  const root = await clone();
+  const { dir, sub } = await cipherTree(root);
+  const baseline = foreign(await scan(root));
+  expect(baseline).toEqual([]);
+  await rm(join(root, dir, sub), { recursive: true });
+  await linkFolder(await clone(), join(root, dir, sub));
+  expect(newForeignCount(baseline, foreign(await scan(root)))).toBe(1);
+});
+
+// The limit is stated in clone-check.ts: a change that keeps the size of such a file is not seen.
+test('a foreign file above 16 MiB is recorded by its size, one up to it by its content', async () => {
+  const limit = 16 * 1024 * 1024;
+  for (const [size, seen] of [[limit, 1], [limit + 1, 0]] as const) {
+    const root = await clone();
+    const path = join(root, 'big.bin');
+    await writeFile(path, '');
+    await truncate(path, size);
+    const baseline = foreign(await scan(root));
+    expect(baseline).toHaveLength(1);
+
+    const file = await open(path, 'r+');
+    await file.write('x', 0);
+    await file.close();
+    expect(newForeignCount(baseline, foreign(await scan(root))), String(size)).toBe(seen);
+
+    await truncate(path, limit + 2);
+    expect(newForeignCount(baseline, foreign(await scan(root))), String(size)).toBe(1);
+  }
 });
 
 test('a scan past its deadline reports timeout', async () => {
