@@ -2429,7 +2429,7 @@ describe('WS.flush', () => {
     complete,
   });
   const answers = (...all: Unwritten[]) => (engine: ReturnType<typeof fakeEngine>) =>
-    void engine.flushWorkspace.mockImplementation(async () => (all.length > 1 ? all.shift()! : all[0]));
+    void engine.flushWorkspace.mockImplementation(async () => ({ ...(all.length > 1 ? all.shift()! : all[0]) }));
 
   test('keeps the session open and answers a count only', async () => {
     const { ctl, engines, rings } = await fakeController({ setup: answers(found(['src/secret.ts', 'b.txt'], ['gone.txt'])) });
@@ -2534,6 +2534,18 @@ describe('WS.flush', () => {
     await ctl.start(startArgs());
     for (let i = 0; i < 2; i++) await ctl.flush();
     expect(shown).toHaveLength(3);
+  });
+
+  test('two calls that share one answer of the engine are one answer: nothing is named yet', async () => {
+    const { ctl, engines, shown } = await fakeController();
+    await ctl.start(startArgs());
+    const shared = Promise.resolve(found(['a.txt']));
+    engines[0].flushWorkspace.mockImplementation(() => shared);
+    expect(await Promise.all([ctl.flush(), ctl.flush()])).toEqual([{ left: 1 }, { left: 1 }]);
+    expect(shown).toEqual([]);
+    engines[0].flushWorkspace.mockImplementation(async () => found(['a.txt']));
+    await ctl.flush();
+    expect(shown).toHaveLength(1);
   });
 
   test('the first answer of a session names nothing: what the last one left was another\'s', async () => {
