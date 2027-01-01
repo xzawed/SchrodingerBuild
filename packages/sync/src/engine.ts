@@ -175,6 +175,8 @@ interface MovedEntry {
 interface Job {
   key: string;
   run: () => Promise<void>;
+  /** Ends at its next entry when a flush is asked for (`checkYield`). */
+  yields?: true;
 }
 
 type RepoContent = { plaintext: Buffer; nonce: string };
@@ -224,6 +226,14 @@ const MUTATING_METHODS = ['writeFile', 'rename', 'unlink', 'mkdir', 'rmdir'] as 
 /** Unwinds the current job once the engine is disposed or its keys are gone. */
 class Stopped extends Error {}
 
+/** Unwinds a job that gives way to a flush: no failure, neither tried again nor reported. */
+class Yielded extends Error {}
+
+/** A caller of `flushWorkspace` stops waiting for the job this long before its deadline and goes on with the count itself. */
+const FLUSH_COUNT_MS = 1_000;
+/** What the count has found by then is written before it goes on. */
+const FLUSH_SLICE_MS = 100;
+
 /** The tracked files; `onHeld` hears of every content the repo now holds, `record` and `onChange` of every change. */
 class TrackedFiles extends Map<string, Entry> {
   /** What a tracked file held when it was last read (`unwritten`). */
@@ -269,6 +279,17 @@ const repoWriteFailed = () => Object.assign(new Error('the repo write did not co
 const deepestFirst = (a: string, b: string) => b.split('/').length - a.split('/').length || (a < b ? -1 : a > b ? 1 : 0);
 
 const stoppedError = () => new Error('the sync engine has stopped');
+
+/** What `work` comes to, or undefined after `ms`. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), ms)));
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const joinRel = (dir: string, name: string) => (dir === '' ? name : `${dir}/${name}`);
 const isUnder = (path: string, dir: string) => dir === '' || path.startsWith(`${dir}/`);
@@ -371,7 +392,15 @@ export class SyncEngine {
   private readonly queue: Job[] = [];
   private readonly queued = new Set<string>();
   /** The job `drain` runs now. */
-  private current: string | undefined;
+  private current: Job | undefined;
+  /** Above 0 while the running job is between two steps that belong together. */
+  private pinned = 0;
+  /** The `!flush` job in the queue or under way; every `flushWorkspace` call waits for the same one. */
+  private flush: { done: Promise<Unwritten | undefined>; finish(answer: Unwritten | undefined): void } | undefined;
+  /** It is still in the queue. */
+  private flushAsked = false;
+  /** Sent by that job already, and not touched from outside since. */
+  private readonly flushSent = new Set<string>();
   private pump: Promise<void> | undefined;
   private readonly scan: UnwrittenScan;
   private idleWaiters: Array<() => void> = [];
@@ -549,18 +578,24 @@ export class SyncEngine {
     // Marked now, not when the job runs: a walk in progress has already compared the folders it
     // passed, and reloads the rules before its next path.
     if (lastSegment(rel) === GITIGNORE) this.rulesStale = true;
+    this.flushSent.delete(rel);
+    this.enqueueAgain(rel);
+  }
+
+  /** For the engine's own repeats: a flush that has sent the path does not send it once more for these. */
+  private enqueueAgain(rel: string): void {
     // Also after a stop, when no job comes of it any more.
     this.scan.touch(rel);
-    this.schedule(`w:${rel}`, () => this.forwardSafe(rel));
+    this.schedule(`w:${rel}`, () => this.forwardSafe(rel), { yields: true });
   }
 
   enqueueRepo(repoRel: string): void {
     const rel = trimRel(repoRel);
-    this.schedule(`r:${rel}`, () => this.reverseSafe(rel));
+    this.schedule(`r:${rel}`, () => this.reverseSafe(rel), { yields: true });
   }
 
   async fullRescan(): Promise<void> {
-    await this.runJob('!rescan', () => this.rescanAll());
+    await this.runJob('!rescan', () => this.rescanAll(), { yields: true });
   }
 
   /** The body of `fullRescan`, run inside a job already (it never waits for the queue). */
@@ -597,6 +632,7 @@ export class SyncEngine {
       projectId: this.projectId,
       keys: this.keys,
       check: () => this.check(),
+      checkYield: () => this.checkYield(),
       requireKey: (key) => this.requireKey(key),
       belongs: (plainRel) => this.belongsInVault(plainRel),
       held: (plainRel, plainHash) => this.noteHeld(plainRel, plainHash),
@@ -861,6 +897,88 @@ export class SyncEngine {
     return this.scan.count(opts);
   }
 
+  /**
+   * Brings the clone to the workspace: writes what `unwritten` finds, and answers with what is left. Never rejects. The
+   * clone is not walked. The job goes first in the queue, and a rescan or the work of a single path ends at its next
+   * entry for it. `timeoutMs` bounds the answer and not the job: a write the host is silent about stays under way, and
+   * the next call waits for the same job. On a stopped engine it only counts.
+   */
+  async flushWorkspace(opts: { timeoutMs: number }): Promise<Unwritten> {
+    if (this.halted) return this.unwritten(opts);
+    const end = performance.now() + opts.timeoutMs;
+    const answer = await within(this.askFlush(), Math.max(opts.timeoutMs - FLUSH_COUNT_MS, opts.timeoutMs / 2));
+    return answer ?? this.scan.count({ timeoutMs: Math.max(1, end - performance.now()), goOn: true });
+  }
+
+  private askFlush(): Promise<Unwritten | undefined> {
+    if (this.flush !== undefined) {
+      // What was saved since it began is written too, whether an event told of it or not.
+      if (!this.flushAsked) this.flushAgain();
+      return this.flush.done;
+    }
+    let resolve!: (answer: Unwritten | undefined) => void;
+    const done = new Promise<Unwritten | undefined>((r) => (resolve = r));
+    const finish = (answer: Unwritten | undefined): void => {
+      this.flush = undefined;
+      this.flushAsked = false;
+      resolve(answer);
+    };
+    this.flush = { done, finish };
+    this.flushAsked = true;
+    const run = async (): Promise<void> => {
+      this.flushAsked = false;
+      let answer: Unwritten | undefined;
+      try {
+        answer = await this.flushAll();
+      } finally {
+        finish(answer);
+      }
+    };
+    this.schedule('!flush', run, { front: true });
+    // A job that waits before a retry gives way now.
+    if (this.current?.yields === true) for (const wake of [...this.wakers]) wake();
+    return done;
+  }
+
+  private flushAgain(): void {
+    this.flushSent.clear();
+    this.scan.again();
+  }
+
+  /** The body of the `!flush` job. The count leads: only what it finds is sent, and it finds on while that is written. */
+  private async flushAll(): Promise<Unwritten> {
+    this.flushAgain();
+    this.scan.hold();
+    this.bulk = true;
+    try {
+      await this.reloadRulesSafe();
+      return await this.batched(async () => {
+        for (;;) {
+          const count = await this.scan.count({ timeoutMs: FLUSH_SLICE_MS, goOn: true });
+          this.check();
+          // What is gone first: its place may be wanted. Rules before anything they judge.
+          const found = [...count.deleted, ...count.files.map((file) => file.plainRel)].filter((rel) => !this.flushSent.has(rel));
+          const isRules = (rel: string) => lastSegment(rel) === GITIGNORE;
+          const { conflicts } = this.counters;
+          for (const rel of [...found.filter(isRules), ...found.filter((rel) => !isRules(rel))]) {
+            this.flushSent.add(rel);
+            await this.forwardSafe(rel);
+          }
+          if (this.rulesDirty || this.counters.conflicts !== conflicts) {
+            await this.reloadRulesSafe();
+            this.scan.again();
+          } else if (found.length === 0 && count.complete) {
+            if (this.batchItems.length === 0) return count;
+            await this.flushBatch();
+          }
+        }
+      });
+    } finally {
+      this.scan.release();
+      this.bulk = false;
+    }
+  }
+
   idle(): Promise<void> {
     if (this.pump === undefined && this.queue.length === 0) return Promise.resolve();
     return new Promise((resolve) => this.idleWaiters.push(resolve));
@@ -894,15 +1012,17 @@ export class SyncEngine {
     return this.disposed || this.keysDisposed;
   }
 
-  private schedule(key: string, run: () => Promise<void>): void {
+  private schedule(key: string, run: () => Promise<void>, opts: { front?: true; yields?: true } = {}): void {
     if (this.halted || this.queued.has(key)) return;
     this.queued.add(key);
-    this.queue.push({ key, run });
+    const job: Job = { key, run, ...(opts.yields ? { yields: true } : {}) };
+    if (opts.front) this.queue.unshift(job);
+    else this.queue.push(job);
     if (this.pump === undefined) this.pump = this.drain();
   }
 
-  private async runJob(key: string, run: () => Promise<void>): Promise<void> {
-    this.schedule(key, run);
+  private async runJob(key: string, run: () => Promise<void>, opts: { yields?: true } = {}): Promise<void> {
+    this.schedule(key, run, opts);
     await this.idle();
   }
 
@@ -912,11 +1032,13 @@ export class SyncEngine {
     while (this.queue.length > 0 && !this.halted) {
       const job = this.queue.shift()!;
       this.queued.delete(job.key);
-      this.current = job.key;
+      this.current = job;
       try {
         await job.run();
-      } catch {
-        // Stopped, or a bug already reported as IO_ERROR by attempt().
+      } catch (err) {
+        // Stopped, or a bug already reported as IO_ERROR by attempt(). Of the jobs that gave way only a change of the repo
+        // comes again: the flush and the next rescan do the work of the others.
+        if (err instanceof Yielded && job.key.startsWith('r:')) this.schedule(job.key, job.run, { yields: true });
       }
       this.current = undefined;
     }
@@ -928,6 +1050,8 @@ export class SyncEngine {
 
   private halt(): void {
     for (const rel of this.waitingPaths()) this.scan.touch(rel);
+    // Dropped from the queue below; one under way ends by itself.
+    if (this.flushAsked) this.flush?.finish(undefined);
     this.queue.length = 0;
     this.queued.clear();
     clearTimeout(this.gitignoreTimer);
@@ -943,7 +1067,7 @@ export class SyncEngine {
 
   /** The workspace paths of the running job, the queued ones and the deferred ones. */
   private waitingPaths(): string[] {
-    const keys = [...(this.current === undefined ? [] : [this.current]), ...this.queue.map((job) => job.key), ...this.rechecks.keys()];
+    const keys = [...(this.current === undefined ? [] : [this.current]), ...this.queue].map((job) => job.key).concat(...this.rechecks.keys());
     return keys.filter((key) => key.startsWith('w:')).map((key) => key.slice(2));
   }
 
@@ -980,6 +1104,15 @@ export class SyncEngine {
 
   private check(): void {
     if (this.halted) throw new Stopped();
+  }
+
+  /**
+   * Between the entries of a walk: ends a job that gives way once a flush is asked for. Not in `forward` or `reverse`
+   * themselves, which a merge and a settle call between the workspace and the repo.
+   */
+  private checkYield(): void {
+    this.check();
+    if (this.flushAsked && this.pinned === 0 && this.current?.yields === true) throw new Yielded();
   }
 
   private checkLong(): void {
@@ -1028,10 +1161,12 @@ export class SyncEngine {
         return { ok: true, value: await fn() };
       } catch (err) {
         if (err instanceof Stopped || this.halted) throw new Stopped();
+        if (err instanceof Yielded) throw err;
         if (!isRetryable(err) || attempt >= this.retryDelaysMs.length) return { ok: false };
       }
       await this.sleep(this.retryDelaysMs[attempt]);
       check();
+      this.checkYield();
     }
   }
 
@@ -1080,7 +1215,7 @@ export class SyncEngine {
       this.schedule('!gitignore', async () => {
         await this.reloadRulesSafe();
         await this.forwardSafe('');
-      });
+      }, { yields: true });
     }, GITIGNORE_DEBOUNCE_MS);
     this.gitignoreTimer.unref?.();
   }
@@ -1590,7 +1725,7 @@ export class SyncEngine {
           }
         }
         // Edited since? That edit goes out with the adopted nonce as expect.
-        this.enqueueWorkspace(record.plainRel);
+        this.enqueueAgain(record.plainRel);
       }
       memory.before = mark;
       memory.afters = later;
@@ -1621,7 +1756,7 @@ export class SyncEngine {
       this.rechecks.delete(item);
       if (this.halted) return;
       const rel = item.slice(2);
-      if (item.startsWith('w:')) this.enqueueWorkspace(rel);
+      if (item.startsWith('w:')) this.enqueueAgain(rel);
       else this.enqueueRepo(rel);
     }, this.unconfirmedRecheckMs);
     timer.unref?.();
@@ -1649,7 +1784,7 @@ export class SyncEngine {
     const settle = (outcome: WriteOutcome): void => {
       if (outcome === 'changed') this.enqueueRepo(repoRel);
       // Only a batched write gets here failed: its path's job is over, so the path goes back in the queue.
-      if (outcome === 'failed') this.enqueueWorkspace(plainRel);
+      if (outcome === 'failed') this.enqueueAgain(plainRel);
       if (outcome !== 'ok') return;
       this.state.set(plainRel, { repoRel, plainHash, cipherNonce: nonce });
       this.counters.repoWrites++;
@@ -1775,7 +1910,13 @@ export class SyncEngine {
     this.keepForced(copy, this.movedEntry(plainRel, copy));
     for (const [key] of gone) this.state.delete(key);
     if (repo.dir) {
-      await this.reverseDir(repoRel, plainRel);
+      // The path is empty until this is done, and the copy is not announced yet.
+      this.pinned++;
+      try {
+        await this.reverseDir(repoRel, plainRel);
+      } finally {
+        this.pinned--;
+      }
     } else {
       const written = await this.writeWorkspace(plainRel, repoRel, repo, () => this.stillHolds(this.wsAbs(plainRel), undefined));
       // Something new took the path since the move: it is judged in a turn of its own.
@@ -1990,7 +2131,7 @@ export class SyncEngine {
           // The children's puts make the folder too. One that did not land is looked at again.
           await this.writeRepoLater({ op: 'mkdir', repoRel }, { plainRel }, (made) => {
             if (made === 'changed') this.enqueueRepo(repoRel);
-            if (made === 'failed') this.enqueueWorkspace(plainRel);
+            if (made === 'failed') this.enqueueAgain(plainRel);
           });
         } else {
           const made = await this.writeRepoOne({ op: 'mkdir', repoRel }, { plainRel });
@@ -2028,13 +2169,19 @@ export class SyncEngine {
     if (await this.dirRulesOutdated(plainRel)) await this.reloadRulesSafe();
     // The folder's own .gitignore first, so a new folder's siblings are judged by its rules.
     const ordered = [...names.filter((n) => n === GITIGNORE), ...names.filter((n) => n !== GITIGNORE)];
-    for (const name of ordered) await this.forwardSafe(joinRel(plainRel, name), true);
+    for (const name of ordered) {
+      this.checkYield();
+      await this.forwardSafe(joinRel(plainRel, name), true);
+    }
     const present = new Set(names);
     const vanished = new Set<string>();
     for (const key of this.state.keys()) {
       if (isUnder(key, plainRel) && !present.has(childOf(key, plainRel))) vanished.add(childOf(key, plainRel));
     }
-    for (const name of vanished) await this.forwardSafe(joinRel(plainRel, name), true);
+    for (const name of vanished) {
+      this.checkYield();
+      await this.forwardSafe(joinRel(plainRel, name), true);
+    }
   }
 
   private async forwardMissing(plainRel: string): Promise<void> {
@@ -2327,7 +2474,10 @@ export class SyncEngine {
     }
     const names = await this.fs.readdir(this.repoAbs(repoRel));
     this.check();
-    for (const name of names) await this.reverseSafe(joinRel(repoRel, name), gone);
+    for (const name of names) {
+      this.checkYield();
+      await this.reverseSafe(joinRel(repoRel, name), gone);
+    }
     const present = new Set(names);
     const vanished = new Set<string>();
     for (const entry of this.state.values()) {
@@ -2335,7 +2485,10 @@ export class SyncEngine {
         vanished.add(childOf(entry.repoRel, repoRel));
       }
     }
-    for (const name of vanished) await this.reverseSafe(joinRel(repoRel, name));
+    for (const name of vanished) {
+      this.checkYield();
+      await this.reverseSafe(joinRel(repoRel, name));
+    }
   }
 
   private async reverseMissing(repoRel: string): Promise<void> {

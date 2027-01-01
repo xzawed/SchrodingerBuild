@@ -92,6 +92,8 @@ export interface VaultHost {
   keys: KeyRing;
   /** Throws once the engine has stopped. */
   check(): void;
+  /** Between two files: as `check`, and ends the running job when it has to give way to a flush. */
+  checkYield(): void;
   /** Throws, stopping the engine, if `key` has been zeroed. */
   requireKey(key: Buffer): void;
   /** Whether a regular file at `plainRel` belongs in the vault: ignored, untracked, not a conflict copy. */
@@ -200,7 +202,7 @@ export class IgnoredVault {
   async prune(): Promise<void> {
     if (!this.ready) return;
     for (const rel of [...this.index.keys()]) {
-      this.host.check();
+      this.host.checkYield();
       if (!(await this.stillBelongs(rel))) await this.remove(rel);
     }
   }
@@ -419,7 +421,7 @@ export class IgnoredVault {
     }
     this.host.check();
     for (const entry of entries) {
-      this.host.check();
+      this.host.checkYield();
       const rel = joinRel(dir, entry.name);
       if (entry.name === '.git' || entry.name.startsWith(TEMP_PREFIX) || entry.isSymbolicLink()) continue;
       if (isVaultExcluded(rel, this.config.excludes)) continue;
