@@ -155,9 +155,10 @@ test('a rescan asked to give way inside a file-versus-folder conflict finishes i
 test('a path waiting for a retry gives way at once', async () => {
   const { pair, keys, writer, engine, issues } = await synced({ 'a.txt': 'a1\n' }, { retryDelaysMs: [600_000] });
   await putPlain(pair.ws, 'a.txt', 'a2\n');
-  writer.next({ kind: 'failed' });
+  // Among the saves, and then by itself.
+  writer.next({ kind: 'failed' }, { kind: 'failed' });
   engine.enqueueWorkspace('a.txt');
-  while (writer.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+  while (writer.calls.length < 2) await new Promise((resolve) => setTimeout(resolve, 1));
 
   expect(await engine.flushWorkspace(LONG)).toEqual(DONE);
   expect((await decryptAt(pair.repo, keys, 'a.txt')).text).toBe('a2\n');
@@ -182,9 +183,9 @@ test('a flush asked for while a write fails does not wait for its retry', async 
 test('a path that fails again after the wait was cut short gives way all the same', async () => {
   const { pair, keys, writer, engine } = await synced({ 'a.txt': 'a1\n' }, { retryDelaysMs: [600_000, 600_000] });
   await putPlain(pair.ws, 'a.txt', 'a2\n');
-  writer.next({ kind: 'failed' }, { kind: 'failed' });
+  writer.next({ kind: 'failed' }, { kind: 'failed' }, { kind: 'failed' });
   engine.enqueueWorkspace('a.txt');
-  while (writer.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+  while (writer.calls.length < 2) await new Promise((resolve) => setTimeout(resolve, 1));
 
   const started = performance.now();
   expect(names(await engine.flushWorkspace(LONG)).files).toEqual(['a.txt']);

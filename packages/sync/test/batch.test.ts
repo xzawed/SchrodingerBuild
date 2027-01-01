@@ -359,6 +359,20 @@ test("a delete answered changed brings the host's file back", async () => {
   expect(t.engine.stats().repoDeletes).toBe(0);
 });
 
+test('a delete that fails among others is tried again', async () => {
+  const { pair, keys, remove, go, writer, engine, issues } = await behind({ 'dir/one.txt': '1\n', 'b.txt': 'b\n' });
+  await remove('dir/one.txt');
+  await remove('b.txt');
+  writer.nextFor(encryptPath(keys.nameKey, 'dir/one.txt'), { kind: 'failed' });
+
+  await go();
+
+  expect(await listTree(pair.repo)).toEqual([encryptPath(keys.nameKey, 'first.txt')]);
+  expect(await foldersOf(pair.repo)).toEqual([]);
+  expect(engine.stats().repoDeletes).toBe(2);
+  expect(issues).toEqual([]);
+});
+
 test('a file made again keeps its folder', async () => {
   const { pair, keys, save, remove, go, ops, issues } = await behind({ 'dir/one.txt': '1\n', 'dir/two.txt': '2\n' });
   await remove('dir/one.txt');
