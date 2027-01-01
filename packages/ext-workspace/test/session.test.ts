@@ -1304,7 +1304,7 @@ test('a drafts restore failure alone warns exactly once and the session goes on'
 test('without a session that had started, no editor is kept and the number of files is not known', async () => {
   const editors = () => [{ plainRel: 'a.txt', text: 'x' }, { untitledName: 'Untitled-1', text: 'y' }];
   const unknown = { editors: { saved: 0, failed: 2 }, files: { kept: 0 } };
-  const { ctl, drafts, engines } = await fakeController({
+  const { ctl, drafts, engines, ws } = await fakeController({
     editors,
     setup: (engine) => {
       engine.initialLoad.mockRejectedValue(new Error('EIO'));
@@ -1313,6 +1313,8 @@ test('without a session that had started, no editor is kept and the number of fi
   });
   expect(await ctl.stop()).toEqual(unknown);
 
+  await mkdir(ws);
+  await writeFile(join(ws, 'b.txt'), 'not compared with the clone yet');
   await expect(ctl.start(startArgs())).rejects.toThrow('EIO');
   expect(engines[0].dispose).toHaveBeenCalledTimes(1);
   expect(await ctl.stop()).toEqual(unknown);
@@ -1331,6 +1333,37 @@ test('WS.stop twice runs one step and answers the same, until the next start', a
   await ctl.start(startArgs());
   engines[1].unwritten.mockResolvedValue({ files: [], deleted: ['gone.txt'], complete: true });
   expect((await ctl.stop()).files).toEqual({ kept: 0, lost: 1 });
+});
+
+test('a rescan that is late does not remove the record the end of the session counted on', async () => {
+  let editors: DraftInput[] = [{ plainRel: 'a.txt', text: 'x', baseHash: sha256('base') }];
+  const { ctl, engines, drafts, ws } = await fakeController({
+    editors: () => editors,
+    setup: (engine) => {
+      engine.contentRecord.mockResolvedValue('unrecorded');
+      engine.dispose.mockImplementation(async () => void engine.stopped.mockReturnValue(true));
+    },
+  });
+  await mkdir(ws);
+  await writeFile(join(ws, 'a.txt'), 'base');
+  await ctl.start(startArgs());
+  await ctl.stop();
+  const [record] = await readdir(drafts);
+  editors = [];
+
+  vi.useFakeTimers();
+  await ctl.start(startArgs());
+  let answer!: (record: ContentRecord) => void;
+  engines[1].contentRecord.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  engines[1].unwritten.mockResolvedValue({ files: [{ plainRel: 'a.txt', mtimeMs: 1 }], deleted: [], complete: true });
+  await vi.advanceTimersByTimeAsync(RESCAN_INTERVAL_MS);
+  expect((await ctl.stop()).files).toEqual({ kept: 1, lost: 0 });
+  expect(await readdir(drafts)).toEqual([record]);
+  // The clone had it at some time, but not when the session ended.
+  answer('recorded');
+  vi.useRealTimers();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(await readdir(drafts)).toEqual([record]);
 });
 
 test('a start over a live session finishes it first and writes no editor draft', async () => {

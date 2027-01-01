@@ -123,6 +123,17 @@ test('the files begin once the flush has ended, not at 9 s', async () => {
   expect(tookMs).toBeLessThan(300);
 });
 
+test('once the keys are gone no further file begins', async () => {
+  const s = setup({
+    unwritten: async () => counted(Array.from({ length: 20 }, (_, i) => file(`${i}.txt`))),
+    writeSaved: async () => (await sleep(13_000), 'written'),
+  });
+  const { result } = await run(s.deps);
+  expect(result.files).toEqual({ kept: 0, lost: 20 });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(s.drafts.writeSaved).toHaveBeenCalledTimes(8);
+});
+
 test('without the host: no flush, the first saved file starts within 1 s, and the keys go by the shorter limit', async () => {
   const s = setup({ host: false, flush: () => never(), unwritten: async () => counted([file('a.txt'), file('b.txt')]), writeSaved: (f) => (f.plainRel === 'a.txt' ? never() : Promise.resolve('written')) });
   const { result, tookMs } = await run(s.deps);
