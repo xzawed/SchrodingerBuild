@@ -222,7 +222,8 @@ export class DraftStore {
    */
   async savedBases(): Promise<SavedBase[]> {
     const found: SavedBase[] = [];
-    for (const { name } of await this.records().catch(() => [])) {
+    for (const { name, size } of await this.records().catch(() => [])) {
+      if (size > MAX_DRAFT_RECORD_BYTES) continue;
       try {
         const opened = await this.open(name);
         if (opened.kind !== 'ok' || opened.meta.saved !== true) continue;

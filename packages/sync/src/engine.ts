@@ -588,6 +588,8 @@ export class SyncEngine {
     // Not one of them left is no workspace its user cleaned file by file: it is filled again, not emptied in the repo.
     if (!(await this.anyFile(files.map(([plainRel]) => plainRel)))) return;
     for (const [plainRel, entry] of files) {
+      // From `adoptBases`: what the clone has now, which the last engine may have sent without knowing of it.
+      if (this.state.has(plainRel)) continue;
       // Nobody can decrypt the repo's copy any more: without an entry the workspace's text replaces it.
       if (this.unavailable.size > 0 && (await this.unavailableAt(entry.repoRel))) continue;
       this.state.set(plainRel, entry);
