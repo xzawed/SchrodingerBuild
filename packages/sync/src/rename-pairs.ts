@@ -42,9 +42,7 @@ export interface PairFeatures {
   /** SHA-256 of the plaintext, hex. */
   readonly sha256: string;
   readonly size: number;
-  /** `isMergeableText`; false above MAX_CHUNKED_BYTES, where it is not checked. */
-  readonly text: boolean;
-  /** Text up to MAX_CHUNKED_BYTES only. Without it the file pairs only when identical. */
+  /** Text (`isMergeableText`) up to MAX_CHUNKED_BYTES only. Without it the file pairs only when identical. */
   readonly chunks?: ChunkTable;
   /** Estimated bytes, for a feature cache. */
   readonly memory: number;
@@ -59,10 +57,10 @@ export async function pairFeatures(plaintext: Buffer, options: FeatureOptions = 
   const sha256 = createHash('sha256').update(plaintext).digest('hex');
   const size = plaintext.length;
   if (size > MAX_CHUNKED_BYTES || !isMergeableText(plaintext)) {
-    return { sha256, size, text: false, memory: FEATURE_BASE_MEMORY };
+    return { sha256, size, memory: FEATURE_BASE_MEMORY };
   }
   const chunks = await chunkTable(plaintext, options.yieldNow);
-  return { sha256, size, text: true, chunks, memory: FEATURE_BASE_MEMORY + 8 * chunks.hashes.length };
+  return { sha256, size, chunks, memory: FEATURE_BASE_MEMORY + 8 * chunks.hashes.length };
 }
 
 async function chunkTable(data: Buffer, yieldNow: (() => Promise<void>) | undefined): Promise<ChunkTable> {

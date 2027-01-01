@@ -69,6 +69,10 @@ describe('ServerClient', () => {
     for (const bad of ['http://10.0.0.5', 'ftp://x', 'not a url', 'http://localhost.a.example']) {
       expect(() => ServerClient.normalizeBaseUrl(bad), bad).toThrow(InvalidServerUrlError);
     }
+    // Refused, not left out without a word: the address that is stored and shown is the one that was given.
+    for (const bad of ['https://user@a.example', 'https://:word@a.example', 'https://a.example/sbuild?x=1', 'https://a.example/#x']) {
+      expect(() => ServerClient.normalizeBaseUrl(bad), bad).toThrow(InvalidServerUrlError);
+    }
     expect(() => new ServerClient('http://10.0.0.5')).toThrow(InvalidServerUrlError);
   });
 

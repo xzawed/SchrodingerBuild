@@ -7,6 +7,7 @@ import { LINK_FORM_NAMES, editorLinks } from '../../ext-protocol/test/editor-lin
 import type { MergeAction } from '../src/git-model.js';
 import { deletePrompt, markersPrompt, mergeNotice, openFailedNotice } from '../src/git-scm-rules.js';
 import { localLines } from '../src/git-write.js';
+import { mergeViewNotice } from '../src/merge-view.js';
 import { issueMessage, restoreNotices, vaultSkippedMessage } from '../src/session.js';
 
 // This package is CommonJS (no import.meta); vitest defines __dirname for test files.
@@ -40,6 +41,7 @@ function messagesWith(name: string): string[] {
     ...SKIP_REASONS.map((reason) => vaultSkippedMessage(reason, name, 1)),
     ...[...restored.info, ...restored.warnings].filter((text) => text.includes(name)),
     ...MERGE_ACTIONS.map((action) => mergeNotice(action, name)!),
+    ...(['unsaved', 'old-text'] as const).map((outcome) => mergeViewNotice(outcome, name)!),
     ...(['stage', 'unstage'] as const).flatMap((kind) => localLines(kind, { unsaved: [name], unsettled: [name], failed: [name], refused: [name] })),
     openFailedNotice(name),
     markersPrompt(name),
@@ -50,7 +52,7 @@ function messagesWith(name: string): string[] {
 test('a message shows a path in link form as text', () => {
   for (const name of LINK_FORM_NAMES) {
     const messages = messagesWith(name);
-    expect(messages).toHaveLength(2 * ISSUE_CODES.length + SKIP_REASONS.length + 3 + MERGE_ACTIONS.length + 2 * 4 + 3);
+    expect(messages).toHaveLength(2 * ISSUE_CODES.length + SKIP_REASONS.length + 3 + MERGE_ACTIONS.length + 2 + 2 * 4 + 3);
     for (const message of messages) {
       expect(editorLinks(message), message).not.toEqual([]);
       expect(editorLinks(noticeText(message)), message).toEqual([]);

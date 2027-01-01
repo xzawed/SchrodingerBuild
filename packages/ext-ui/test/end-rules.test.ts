@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLONE_SCAN_START_TIMEOUT_MS,
@@ -20,10 +21,12 @@ import {
   UntitledSeen,
   WS_STOP_TIMEOUT_MS,
   confirmedGone,
+  endToken,
+  trustOutcome,
   untitledAction,
   writesDrafts,
 } from '../src/end-rules.js';
-import { END_REASONS } from '../src/notices.js';
+import { END_REASONS, type EndSessionReason } from '../src/notices.js';
 import { BUTTONS, MESSAGE_IDS } from '../src/prompt-ids.js';
 import { activeKey, cloneTrustKey, installAttemptsKey, noticeKey, type CloneTrust } from '../src/state-keys.js';
 
@@ -40,6 +43,70 @@ describe('tokenAtEnd', () => {
       host_forwarding: 'keep',
       forwarding_unchecked: 'keep',
     });
+  });
+});
+
+describe('endToken', () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** What was done, in order, with the time since the start of what did not happen at once. */
+  async function steps(reason: EndSessionReason, p: { token?: string; stored?: string | Error; server?: 'fails' | 'hangs'; store?: 'fails' | 'hangs' } = {}) {
+    vi.useFakeTimers();
+    const from = performance.now();
+    const done: string[] = [];
+    const at = (what: string) => done.push(performance.now() === from ? what : `${what} @${performance.now() - from}`);
+    const answer = (how: 'fails' | 'hangs' | undefined): Promise<void> =>
+      how === 'hangs' ? new Promise(() => {}) : how === 'fails' ? Promise.reject(new Error('x')) : Promise.resolve();
+    const pending = endToken(reason, {
+      token: p.token,
+      stored: async () => {
+        at('read');
+        if (p.stored instanceof Error) throw p.stored;
+        return p.stored;
+      },
+      endAtServer: (token) => {
+        at(`end ${token}`);
+        return answer(p.server);
+      },
+      deleteStored: () => {
+        at('delete');
+        return answer(p.store);
+      },
+      log: at,
+    }).then(() => at('over'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await pending;
+    return done;
+  }
+
+  it('ends the server session before the token is deleted, and only when the user stopped', async () => {
+    expect(await steps('stopped', { token: 'T' })).toEqual(['end T', 'delete', 'over']);
+    expect(await steps('expired', { token: 'T' })).toEqual(['delete', 'over']);
+    expect(await steps('revoked', { token: 'T' })).toEqual(['delete', 'over']);
+    for (const reason of END_REASONS.filter((r) => tokenAtEnd(r) === 'keep')) expect(await steps(reason, { token: 'T' })).toEqual(['over']);
+  });
+
+  it('a stop before the window has read its token ends the session of the stored one, and none without one', async () => {
+    expect(await steps('stopped', { stored: 'S' })).toEqual(['read', 'end S', 'delete', 'over']);
+    expect(await steps('stopped')).toEqual(['read', 'delete', 'over']);
+    expect(await steps('stopped', { stored: new Error('x') })).toEqual(['read', 'delete', 'over']);
+  });
+
+  it('a server or a store that fails or does not answer holds nothing up past its limit', async () => {
+    expect(await steps('stopped', { token: 'T', server: 'fails' })).toEqual(['end T', 'delete', 'over']);
+    expect(await steps('stopped', { token: 'T', store: 'fails' })).toEqual(['end T', 'delete', 'over']);
+    const late = END_TOKEN_TIMEOUT_MS;
+    expect(await steps('stopped', { token: 'T', server: 'hangs' })).toEqual([
+      'end T',
+      `ending the server session timed out @${late}`,
+      `delete @${late}`,
+      `over @${late}`,
+    ]);
+    expect(await steps('expired', { store: 'hangs' })).toEqual([
+      'delete',
+      `token delete timed out @${END_TOKEN_DELETE_TIMEOUT_MS}`,
+      `over @${END_TOKEN_DELETE_TIMEOUT_MS}`,
+    ]);
   });
 });
 
@@ -107,10 +174,36 @@ describe('confirmedGone', () => {
     expect((await ask(700, false, false)).limits).toEqual([6_300, 8_300]);
   });
 
+  it('asks with a limit that a child process takes, also after a removal of a fractional time', async () => {
+    // The real clock and a real process: `execFile` throws on a `timeout` that is no integer, and docker() passes it on.
+    const run = (limitMs: number) =>
+      new Promise<boolean>((resolve) => execFile(process.execPath, ['--version'], { timeout: limitMs }, (err) => resolve(err === null)));
+    expect(await confirmedGone(performance.now() - 700.25, run)).toBe(true);
+  });
+
   it('is not gone without a yes: no answer from Docker is none', async () => {
     for (const second of [false, undefined, new Error('x')]) {
       expect(await verdict(new Error('x'), second)).toEqual({ gone: false, askedAt: [0, END_GONE_RETRY_MS] });
     }
+  });
+});
+
+// M3-B design 5.12: another window may have started a container of the same clone while this session ended.
+describe('trustOutcome', () => {
+  it('an opened clone is flagged unless Docker says that no container of it is there', async () => {
+    for (const outcome of ['open', 'accepted'] as const) {
+      expect(await trustOutcome(outcome, async () => 0)).toBe(outcome);
+      expect(await trustOutcome(outcome, async () => 1)).toBe('flagged');
+      expect(await trustOutcome(outcome, async () => undefined)).toBe('flagged');
+      expect(await trustOutcome(outcome, () => Promise.reject(new Error('x')))).toBe('flagged');
+    }
+  });
+
+  it('what is not trusted anyway stays as it is, without asking', async () => {
+    const containers = vi.fn(async () => 0);
+    expect(await trustOutcome('flagged', containers)).toBe('flagged');
+    expect(await trustOutcome('stay', containers)).toBe('stay');
+    expect(containers).not.toHaveBeenCalled();
   });
 });
 

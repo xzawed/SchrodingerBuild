@@ -898,8 +898,9 @@ test('submodule and symlink rows are counted, not passed', () => {
 });
 
 test('paths that are not repo paths are counted', () => {
-  const out = raw([C1, `:000000 100644 ${Z40} ${B1} A`, '../up', `:000000 100644 ${Z40} ${B1} A`, 'a\\b', `:000000 100644 ${Z40} ${B1} A`, 'ok']);
-  expect(parseRawDiff(out, 40).records).toEqual([{ commit: C1, entries: [{ path: 'ok', status: 'A', newId: B1 }], skipped: 2, truncated: false }]);
+  const added = `:000000 100644 ${Z40} ${B1} A`;
+  const out = raw([C1, added, '../up', added, 'a\\b', added, 'git~1', added, 'git~2', added, 'ok']);
+  expect(parseRawDiff(out, 40).records).toEqual([{ commit: C1, entries: [{ path: 'ok', status: 'A', newId: B1 }], skipped: 4, truncated: false }]);
 });
 
 test('mode-only changes are M with the same id, executable files are regular, an all-zero id reads as absent', () => {

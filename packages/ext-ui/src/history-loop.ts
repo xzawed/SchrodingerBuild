@@ -91,10 +91,14 @@ export interface HistoryDeps {
 }
 
 const NO_SESSION = { ok: false, reason: 'no-session' } as const;
+const NOT_READY = { ok: false, reason: 'not-ready' } as const;
 const BAD_ARGS = { ok: false, reason: 'bad-args' } as const;
 const UNKNOWN_COMMIT = { ok: false, reason: 'unknown-commit' } as const;
 const BUSY = { ok: false, reason: 'busy' } as const;
 const FAILED = { ok: false, reason: 'failed' } as const;
+
+/** The log line of a `not-ready` answer, also of the window before the loops run. */
+export const notReadyLine = (name: string): string => `git history ${name}: not-ready`;
 
 /** A request's answer, or the failure that ends it. Thrown inside `#run` to leave the git slot with that answer. */
 class Answer {
@@ -127,8 +131,21 @@ export class HistoryLoop {
     this.#blobs.clear();
   }
 
+  /**
+   * Why no command is taken now: the session is over, or its first git state is still to come. Asked before the
+   * arguments, since no id was handed out by then.
+   */
+  #refusal(name: string): HistoryFailure | undefined {
+    if (this.#disposed) return NO_SESSION;
+    if (!this.#git.starting) return undefined;
+    this.#deps.log(notReadyLine(name));
+    return NOT_READY;
+  }
+
   /** `UI_GIT_HISTORY.refs`: takes no arguments. */
   async refs(_raw: unknown): Promise<RefsResult> {
+    const refusal = this.#refusal('refs');
+    if (refusal !== undefined) return refusal;
     return this.#run('refs', async (ctx) => {
       const found = await this.#deps.readRefs(ctx);
       return () => {
@@ -143,7 +160,8 @@ export class HistoryLoop {
 
   /** `UI_GIT_HISTORY.log`: one page of commits from an issued commit. */
   async log(raw: unknown): Promise<LogResult> {
-    if (this.#disposed) return NO_SESSION;
+    const refusal = this.#refusal('log');
+    if (refusal !== undefined) return refusal;
     const args = parseLogArgs(raw);
     if (args === undefined) return BAD_ARGS;
     if (!this.#commits.has(args.start)) return UNKNOWN_COMMIT;
@@ -175,7 +193,8 @@ export class HistoryLoop {
    * or entries, and never compared.
    */
   async changes(raw: unknown): Promise<ChangesResult> {
-    if (this.#disposed) return NO_SESSION;
+    const refusal = this.#refusal('changes');
+    if (refusal !== undefined) return refusal;
     const args = parseChangesArgs(raw);
     if (args === undefined) return BAD_ARGS;
     if (!args.commits.every((id) => this.#commits.has(id))) return UNKNOWN_COMMIT;
@@ -227,7 +246,8 @@ export class HistoryLoop {
    * Without a merge base there is nothing to compare: `bases: 'none'`, no entries (the plan's value).
    */
   async compare(raw: unknown): Promise<CompareResult> {
-    if (this.#disposed) return NO_SESSION;
+    const refusal = this.#refusal('compare');
+    if (refusal !== undefined) return refusal;
     const args = parseCompareArgs(raw);
     if (args === undefined) return BAD_ARGS;
     if (!this.#commits.has(args.a) || !this.#commits.has(args.b)) return UNKNOWN_COMMIT;
@@ -278,7 +298,7 @@ export class HistoryLoop {
    */
   async #run<R>(name: string, work: (ctx: GitContext) => Promise<() => R>): Promise<R | HistoryFailure> {
     if (this.#disposed) return NO_SESSION;
-    let outcome: (() => R) | Answer | 'no-session' | 'busy' | { unavailable: HistoryUnavailableReason };
+    let outcome: (() => R) | Answer | 'no-session' | 'not-ready' | 'busy' | { unavailable: HistoryUnavailableReason };
     try {
       outcome = await this.#git.withGit(async (ctx): Promise<(() => R) | Answer> => {
         if (this.#disposed) return new Answer(NO_SESSION);
@@ -305,6 +325,7 @@ export class HistoryLoop {
       return FAILED;
     }
     if (this.#disposed || outcome === 'no-session') return NO_SESSION;
+    if (outcome === 'not-ready') return NOT_READY;
     if (outcome === 'busy') {
       this.#deps.log(`git history ${name}: busy`);
       return BUSY;
